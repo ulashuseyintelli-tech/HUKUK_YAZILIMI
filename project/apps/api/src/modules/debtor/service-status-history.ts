@@ -5,6 +5,22 @@ export const TEBLIGAT_SYNC_NOTE = "Tebligat sonucu senkronu (D5-b-1)";
 /** Aynı tebligata sonradan girilen sonucun, önceki TK 21/2 kaydını geri aldığını yazan satırın notu. */
 export const TK212_WITHDRAWAL_NOTE = "TK 21/2 kaydı geri alındı: muhtar sonucunun yazdığı tebliğ durumu artık geçerli değil";
 
+/** Borçluya tebliğ tarihi yazan durumlar. */
+export const DELIVERY_STATUSES: readonly string[] = ["DELIVERED", "MUHTAR", "ANNOUNCEMENT"];
+
+/**
+ * Dosya borçlusunun satır kilidi ve kilit altındaki tebliğ durumu; satır yoksa boş. Durumu ya da geçmişini yazan her işlem (tebligat sonucu,
+ * elle durum, yeni deneme, geri alma) durumu okumadan ÖNCE alır: geçmiş satırının `fromStatus` alanı bayat kalmaz.
+ *
+ * Sıra: tebligat satırı → dosya borçlusu → olgu kaydı ve olay. `NO KEY`: dosya borçlusuna bağlanan yeni kayıtların (tebligat, tahsilat)
+ * yabancı anahtar denetimini bekletmez; `FOR UPDATE` bu kayıtlarla karşılıklı beklerdi.
+ */
+export async function lockServiceStatus(tx: Pick<Prisma.TransactionClient, "$queryRaw">, caseDebtorId: string): Promise<ServiceStatus | undefined> {
+  const [row] = await tx.$queryRaw<{ serviceStatus: ServiceStatus | null }[]>`
+    SELECT "serviceStatus"::text AS "serviceStatus" FROM "CaseDebtor" WHERE "id" = ${caseDebtorId} FOR NO KEY UPDATE`;
+  return row && (row.serviceStatus ?? "NOT_STARTED");
+}
+
 type Db = Pick<Prisma.TransactionClient, "serviceHistory" | "serviceOccurrence">;
 /** `tebligatId`: satırı yazan posta sonucunun tebligatı (bulunamıyorsa boş). `inForce`: satır borçlunun durumunu hâlâ belirleyebilir. */
 export type ServiceStatusRow = ServiceHistory & { tebligatId?: string; inForce: boolean };
@@ -45,6 +61,18 @@ export async function loadServiceStatusHistory(db: Db, tenantId: string, caseDeb
   return rows.reverse();
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Satırın borçluya yazdığı tebliğ tarihi. Elle kayıtta tarih girilmemişse satır yalnız kayıt anını taşır; o an tebliğ tarihi değildir ve boş
+ * döner. Girilen tarih gün başıdır (saatsiz), kayıt anıyla karışmaz.
+ */
+const deliveryDateOf = ({ toStatus, note, actionDate, createdAt }: ServiceStatusRow): Date | undefined => {
+  if (!DELIVERY_STATUSES.includes(toStatus)) return undefined;
+  const entryMoment = actionDate.getTime() % DAY_MS !== 0 && Math.abs(createdAt.getTime() - actionDate.getTime()) < 60_000;
+  return note !== TEBLIGAT_SYNC_NOTE && entryMoment ? undefined : actionDate;
+};
+
 /** Tek dosya borçlusunun verilen satırlara göre durumu. Satırı yazılmamış durum değişikliği sonraki satırın `fromStatus` alanından okunur. */
 export function serviceStateFrom(rows: ServiceStatusRow[], applies: (row: ServiceStatusRow) => boolean): ServiceState {
   const state: ServiceState = { status: "NOT_STARTED", deliveredAt: null };
@@ -54,15 +82,15 @@ export function serviceStateFrom(rows: ServiceStatusRow[], applies: (row: Servic
     previous = row.toStatus;
     if (!applies(row)) continue;
     state.status = row.toStatus;
-    if (["DELIVERED", "MUHTAR", "ANNOUNCEMENT"].includes(row.toStatus)) state.deliveredAt = row.actionDate;
+    state.deliveredAt = deliveryDateOf(row) ?? state.deliveredAt; // tarihsiz kayıt borçludaki tarihi değiştirmemiştir
     if (row.toStatus === "READY") state.deliveredAt = null; // yeni deneme tarihleri sıfırlar
   }
   return state;
 }
 
-/** Adres denemelerinden geçerli olanlar. Geçmiş yalnız tebligat sonucunun yazdığı satır varsa okunur. */
+/** Adres denemelerinden geçerli olanlar; geri alma satırı deneme değildir. Geçmiş yalnız tebligat sonucunun yazdığı satır varsa okunur. */
 export async function attemptsInForce<T extends Pick<ServiceHistory, "id" | "caseDebtorId" | "note">>(db: Db, tenantId: string, rows: T[]): Promise<T[]> {
-  const caseDebtorIds = new Set(rows.filter((row) => row.note === TEBLIGAT_SYNC_NOTE).map((row) => row.caseDebtorId));
+  const caseDebtorIds = new Set(rows.filter((row) => row.note === TEBLIGAT_SYNC_NOTE || row.note === TK212_WITHDRAWAL_NOTE).map((row) => row.caseDebtorId));
   if (!caseDebtorIds.size) return rows;
   const history = await loadServiceStatusHistory(db, tenantId, [...caseDebtorIds]);
   const outdated = new Set(history.filter((row) => !row.inForce).map((row) => row.id));

@@ -10,6 +10,7 @@ import { PrismaService } from "../../prisma/prisma.service";
 import { limited } from "@/common/f03-boundary";
 import { DebtorService } from "../debtor/debtor.service";
 import { addressFullText } from "../debtor/address-edit";
+import { DELIVERY_STATUSES } from "../debtor/service-status-history";
 import { foldField } from "@/common/address-hash.util";
 import { UetsService } from "./uets.service"; // PR-S1: UETS/KEP teslim durumu sorgulama
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
@@ -461,15 +462,11 @@ export class TebligatService {
     // incelemesine düşer (FINAL R04 ADR-3). Karar yokken davranış değişmez (K7).
     const reviewRequired = tk21Type === Tk21Type.TK_21_2 && (await this.tk21_2Refused(tenantId, tebligat));
     // Önceki girişin yazdığı 21/2 rejimi ve tarihi, sonuç incelemeye düşünce ya da başka bir sonuç girilince kalmaz.
-    const dropsTk212 = reviewRequired || (tebligat.tk21Type === Tk21Type.TK_21_2 && tk21Type !== Tk21Type.TK_21_2);
+    const dropsTk212From = (previous: Tk21Type | null | undefined) => reviewRequired || (previous === Tk21Type.TK_21_2 && tk21Type !== Tk21Type.TK_21_2);
 
     updateData.status = status;
     updateData.nextAction = reviewRequired ? null : nextAction;
 
-    if (dropsTk212) {
-      updateData.tk21Type = null;
-      updateData.tebligSayilmaDate = null;
-    }
     if (tk21Type && !reviewRequired) {
       updateData.tk21Type = tk21Type;
     }
@@ -526,10 +523,15 @@ export class TebligatService {
     // "NARROW ... WRITE-PATH ONLY" — yalnız ServiceOccurrence yazım yolu kapsamı).
     const serviceOccurrenceOccurredOn = serviceOccurredOnOverride ?? actionDate;
 
-    let withdrawal: { withdrawn: boolean; remaining?: string } = { withdrawn: false };
+    let withdrawal: { withdrawn: boolean; remaining?: string; remainingDate?: string } = { withdrawn: false };
+    let dropsTk212 = false;
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      const upd = await (tx as any).tebligat.update({ where: { id }, data: updateData });
+      // Aynı tebligata eşzamanlı girilen iki sonuç sıraya girer: önceki rejim, ötekinin yazımı bittikten sonra okunur.
+      const [current] = await tx.$queryRaw<{ tk21Type: Tk21Type | null }[]>`
+        SELECT "tk21Type"::text AS "tk21Type" FROM "Tebligat" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR NO KEY UPDATE`;
+      dropsTk212 = dropsTk212From(current?.tk21Type);
+      const upd = await (tx as any).tebligat.update({ where: { id }, data: { ...(dropsTk212 && { tk21Type: null, tebligSayilmaDate: null }), ...updateData } });
       if (dropsTk212 && tebligat.caseDebtorId) {
         withdrawal = await this.debtorService.withdrawTk212StatusInTx(tx, { tenantId, caseDebtorId: tebligat.caseDebtorId, tebligatId: id, userId: actorUserId });
       }
@@ -622,10 +624,15 @@ export class TebligatService {
       };
     }
 
+    // Yeni sonuç borçluya tebliğ tarihi yazmıyorsa, geri almadan sonra borçluda duran tarih söylenir.
+    const keptDate = shouldSync && DELIVERY_STATUSES.includes(serviceStatus) ? undefined : withdrawal.remainingDate;
     return {
       tebligat: updated,
       nextAction,
-      message: this.getNextActionMessage(nextAction, tebligat.addressType) + (dropsTk212 ? " Önceki TK 21/2 sonucu ve tarihi geri alındı." : ""),
+      message:
+        this.getNextActionMessage(nextAction, tebligat.addressType) +
+        (dropsTk212 ? " Önceki TK 21/2 sonucu ve tarihi geri alındı." : "") +
+        (keptDate ? ` Borçluda bu tebligata bağlı olmayan tebliğ tarihi duruyor: ${keptDate}.` : ""),
     };
   }
 

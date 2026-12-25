@@ -60,7 +60,7 @@ import {
 } from "./address-verification-basis";
 import { addressFullText, deleteDebtorAddress, editDebtorAddress, recordAddressHistory } from "./address-edit";
 import { AddressLegalStatus, typeDerivedFields } from "./address-legal-rules";
-import { TEBLIGAT_SYNC_NOTE, TK212_WITHDRAWAL_NOTE, loadServiceStatusHistory, serviceStateFrom, type ServiceState } from "./service-status-history";
+import { DELIVERY_STATUSES, TEBLIGAT_SYNC_NOTE, TK212_WITHDRAWAL_NOTE, loadServiceStatusHistory, lockServiceStatus, serviceStateFrom, type ServiceState } from "./service-status-history";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort — bkz. Safe çağrı deseni).
 import {
@@ -432,6 +432,9 @@ const NOTIFY_FIELD_CATEGORIES: Record<string, "identity" | "contact" | "name"> =
 
 // Cross-file alert'in dikkate aldığı audit action'ları (bkz. getCrossFileDebtorAlerts).
 const CROSS_FILE_ALERT_ACTIONS = ["DEBTOR_UPDATE", "DEBTOR_ADDRESS_UPDATE"] as const;
+
+const formatServiceDate = (date: Date | null | undefined): string =>
+  date ? new Date(date).toLocaleDateString("tr-TR", { day: "2-digit", month: "short", year: "numeric" }) : "";
 
 /** Borçlu kartı: gömülü adresler ve dosyalardaki seçili adres aynı doğrulama / hukuki durum alanlarını taşır. */
 const debtorCard = <T extends Awaited<ReturnType<DebtorService["findOne"]>>>(debtor: T) => ({
@@ -1552,6 +1555,7 @@ export class DebtorService {
       userId?: string | null;
     }
   ): Promise<{ debtorId: string; addressId: string | null; newStatus: string; channel: string | null; returnReason: string | null } | null> {
+    await lockServiceStatus(tx, params.caseDebtorId);
     const cd = await tx.caseDebtor.findFirst({
       where: { id: params.caseDebtorId, case: { tenantId: params.tenantId } },
       include: { debtor: { select: { id: true } } },
@@ -1611,14 +1615,14 @@ export class DebtorService {
    * Çağrıldığı yerler:
    * - TebligatService.recordPttResult() → "uygulanamaz" kararıyla çelişen sonuç ve 21/2 yazılmış tebligata girilen başka sonuç
    * </remarks>
-   * @returns geri alma oldu mu ve borçluda tebliğ tarihi taşıyan bir durum kaldıysa özeti
+   * @returns geri alma oldu mu; borçluda tebliğ tarihi kaldıysa durumun özeti ve tarihi
    */
   async withdrawTk212StatusInTx(
     tx: Prisma.TransactionClient,
     params: { tenantId: string; caseDebtorId: string; tebligatId: string; userId: string },
-  ): Promise<{ withdrawn: boolean; remaining?: string }> {
+  ): Promise<{ withdrawn: boolean; remaining?: string; remainingDate?: string }> {
     const { tenantId, caseDebtorId, tebligatId } = params;
-    await tx.$queryRaw`SELECT "id" FROM "CaseDebtor" WHERE "id" = ${caseDebtorId} FOR UPDATE`; // geçmiş, eşzamanlı sonuçlar bitince okunur
+    await lockServiceStatus(tx, caseDebtorId); // geçmiş, eşzamanlı yazımlar bitince okunur
     const caseDebtor = await tx.caseDebtor.findFirst({ where: { id: caseDebtorId, case: { tenantId } } });
     if (!caseDebtor) return { withdrawn: false };
 
@@ -1641,7 +1645,8 @@ export class DebtorService {
       });
     }
     const state = withdrawn ? after : current;
-    return { withdrawn, remaining: state.deliveredAt ? this.computeServiceLabel(state.status, { ...caseDebtor, ...state }) : undefined };
+    if (!state.deliveredAt) return { withdrawn };
+    return { withdrawn, remaining: this.computeServiceLabel(state.status, { ...caseDebtor, ...state }), remainingDate: formatServiceDate(state.deliveredAt) };
   }
 
   // ==================== DUPLICATE CHECK ====================
@@ -2736,14 +2741,7 @@ export class DebtorService {
    * e.g. "Tebliğ Edildi — 12.01.2026" or "İade — Adres Bulunamadı"
    */
   private computeServiceLabel(status: ServiceStatus, caseDebtor: any): string {
-    const formatDate = (date: Date | null | undefined): string => {
-      if (!date) return "";
-      return new Date(date).toLocaleDateString("tr-TR", {
-        day: "2-digit",
-        month: "short",
-        year: "numeric",
-      });
-    };
+    const formatDate = formatServiceDate;
 
     const returnReasonLabels: Record<string, string> = {
       ADDRESS_NOT_FOUND: "Adres Bulunamadı",
@@ -2866,7 +2864,6 @@ export class DebtorService {
       throw new NotFoundException("Borçlu bulunamadı");
     }
 
-    const currentStatus = (caseDebtor.serviceStatus as ServiceStatus) || "NOT_STARTED";
     const newStatus = data.status;
 
     // Direct entry mode allows skipping intermediate states
@@ -2874,23 +2871,25 @@ export class DebtorService {
     const isDirectEntryAllowed = data.directEntry && allowedDirectEntryStatuses.includes(newStatus);
 
     // Validate state transition (skip if direct entry mode)
-    if (!isDirectEntryAllowed && !this.isValidTransition(currentStatus, newStatus)) {
+    const assertTransition = (from: ServiceStatus) => {
+      if (isDirectEntryAllowed || this.isValidTransition(from, newStatus)) return;
       throw new ConflictException({
         code: "INVALID_STATUS_TRANSITION",
-        message: `${currentStatus} → ${newStatus} geçişi geçersiz`,
-        from: currentStatus,
+        message: `${from} → ${newStatus} geçişi geçersiz`,
+        from,
         to: newStatus,
-        allowed: this.getAllowedTransitions(currentStatus),
+        allowed: this.getAllowedTransitions(from),
       });
-    }
+    };
+    assertTransition((caseDebtor.serviceStatus as ServiceStatus) || "NOT_STARTED");
 
     // Parse dates
     const sentAt = data.sentAt ? new Date(data.sentAt) : null;
     const deliveredAt = data.deliveredAt ? new Date(data.deliveredAt) : null;
     const returnedAt = data.returnedAt ? new Date(data.returnedAt) : null;
 
-    // Determine actionDate based on status
-    const actionDate = deliveredAt || returnedAt || sentAt || new Date();
+    // Tebliğ tarihi girilmemişse satır kayıt anını taşır (serviceStateFrom onu tarih saymaz); gönderim / iade tarihi tebliğ tarihi yerine geçmez
+    const actionDate = deliveredAt || (DELIVERY_STATUSES.includes(newStatus) ? null : returnedAt || sentAt) || new Date();
 
     // Map frontend channel to Prisma enum (DebtorNotificationMode)
     const channelMapping: Record<string, string> = {
@@ -2921,23 +2920,27 @@ export class DebtorService {
     }
 
     try {
-      // Update case debtor
-      await this.prisma.caseDebtor.update({
-        where: { id: caseDebtorId },
-        data: {
-          serviceStatus: newStatus,
-          serviceChannel: mappedChannel as any || caseDebtor.serviceChannel,
-          trackingNo: data.trackingNo || caseDebtor.trackingNo,
-          sentAt: sentAt || caseDebtor.sentAt,
-          deliveredAt: deliveredAt || caseDebtor.deliveredAt,
-          returnedAt: returnedAt || caseDebtor.returnedAt,
-          returnReason: data.returnReason as any || caseDebtor.returnReason,
-        },
-      });
+      // Durum ile geçmiş satırı birlikte yazılır: satırı olmayan ya da sırası bozuk durum geri alma hesabını yanıltır (FINAL R04 ADR-3).
+      await this.prisma.$transaction(async (tx) => {
+        const currentStatus = await lockServiceStatus(tx, caseDebtorId);
+        if (!currentStatus) throw new NotFoundException("Borçlu bulunamadı");
+        assertTransition(currentStatus);
 
-      // Create history record with address info (non-blocking)
-      try {
-        await this.prisma.serviceHistory.create({
+        // Verilmeyen alan yazılmaz; eşzamanlı yazımın değeri eski okumayla ezilmez
+        await tx.caseDebtor.update({
+          where: { id: caseDebtorId },
+          data: {
+            serviceStatus: newStatus,
+            serviceChannel: (mappedChannel as any) || undefined,
+            trackingNo: data.trackingNo || undefined,
+            sentAt: sentAt || undefined,
+            deliveredAt: deliveredAt || undefined,
+            returnedAt: returnedAt || undefined,
+            returnReason: (data.returnReason as any) || undefined,
+          },
+        });
+
+        await tx.serviceHistory.create({
           data: {
             caseDebtorId,
             fromStatus: currentStatus,
@@ -2954,10 +2957,7 @@ export class DebtorService {
             addressText,
           },
         });
-      } catch (historyError) {
-        console.error("ServiceHistory create error:", historyError);
-        // Don't fail the main operation
-      }
+      });
 
       // PR-D4e-2/D5-b-1: tebligat sonucuna göre saha istihbaratı tetiği — ORTAK method (Tebligat→
       // CaseDebtor senkronu da AYNI method'u çağırır → istihbarat Tebligat sonuçlarında KAÇMAZ).
@@ -3064,17 +3064,22 @@ export class DebtorService {
       throw new NotFoundException("Borçlu bulunamadı");
     }
 
-    const currentStatus = (caseDebtor.serviceStatus as ServiceStatus) || "NOT_STARTED";
-
     // Only allow from RETURNED or FAILED
-    if (!["RETURNED", "FAILED"].includes(currentStatus)) {
-      throw new BadRequestException(
-        "Yeni tebligat denemesi sadece iade veya başarısız durumdan başlatılabilir"
-      );
-    }
+    const assertRetryable = (status: ServiceStatus) => {
+      if (!["RETURNED", "FAILED"].includes(status)) {
+        throw new BadRequestException(
+          "Yeni tebligat denemesi sadece iade veya başarısız durumdan başlatılabilir"
+        );
+      }
+    };
+    assertRetryable((caseDebtor.serviceStatus as ServiceStatus) || "NOT_STARTED");
 
     // Update with history
     await this.prisma.$transaction(async (tx) => {
+      const currentStatus = await lockServiceStatus(tx, caseDebtorId);
+      if (!currentStatus) throw new NotFoundException("Borçlu bulunamadı");
+      assertRetryable(currentStatus); // araya giren teslim "hazır" yazımıyla silinmez
+
       // DEBTOR-IDOR-01 (I06): FK yalnız adresin VARLIĞINI garanti eder; sahiplik
       // burada, herhangi bir yazımdan ÖNCE ve aynı transaction içinde fail-closed
       // doğrulanır. Cross-tenant adres / aynı tenant'ta başka borçlunun adresi /
@@ -3115,7 +3120,7 @@ export class DebtorService {
           deliveredAt: null,
           returnedAt: null,
           returnReason: null,
-          selectedAddressId: newAddressId || caseDebtor.selectedAddressId,
+          selectedAddressId: newAddressId || undefined,
           ...(newAddressId ? { selectedAddressSource: "USER" } : {}),
         },
       });

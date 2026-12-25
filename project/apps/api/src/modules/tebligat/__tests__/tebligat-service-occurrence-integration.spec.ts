@@ -22,6 +22,7 @@ function buildHarness(overrides: { createOccurrence?: any; appendEvent?: any } =
       update: jest.fn().mockImplementation((a: any) => Promise.resolve({ id: a.where.id, ...a.data })),
     },
     $transaction: jest.fn().mockImplementation(async (cb: any) => cb(prisma)),
+    $queryRaw: jest.fn().mockResolvedValue([{ tk21Type: null }]), // tebligat satır kilidi
   };
   const debtorService: any = {
     syncServiceStatusInTx: jest.fn().mockResolvedValue({

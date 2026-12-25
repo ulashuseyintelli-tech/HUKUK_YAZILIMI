@@ -66,6 +66,7 @@ function activeGuard() {
  */
 function build(guard = activeGuard(), row: Record<string, any> | null = caseDebtorRow()) {
   const tx = {
+    $queryRaw: jest.fn(async () => (row ? [{ serviceStatus: row.serviceStatus }] : [])), // satır kilidi ve kilit altındaki durum
     debtorAddress: {
       findFirst: jest.fn(async ({ where }: any) => {
         const found = ADDRESS_TABLE.find(
@@ -228,7 +229,9 @@ describe("I06 · adres sahipliği fail-closed", () => {
     const { service, tx } = build();
     await service.startNewServiceAttempt(TENANT_A, CASE_ID, CASE_DEBTOR_ID, USER_ID, undefined);
     expect(tx.debtorAddress.findFirst).not.toHaveBeenCalled();
-    expect(tx.caseDebtor.update.mock.calls[0][0].data.selectedAddressId).toBe("addr-own");
+    // Adres alanı hiç yazılmaz: işlem dışında okunan değerin geri yazılması, araya giren kullanıcı seçimini silerdi.
+    expect(tx.caseDebtor.update).toHaveBeenCalledTimes(1);
+    expect(tx.caseDebtor.update.mock.calls[0][0].data.selectedAddressId).toBeUndefined();
   });
 });
 

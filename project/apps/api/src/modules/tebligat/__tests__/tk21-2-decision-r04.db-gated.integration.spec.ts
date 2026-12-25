@@ -1,6 +1,10 @@
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "crypto";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
+import { AddressDiscoveryController } from "../../address-discovery/address-discovery.controller";
+import { AddressDiscoveryService } from "../../address-discovery/address-discovery.service";
+import { ConfidenceScoreService } from "../../address-discovery/confidence-score.service";
+import { CrossFileService } from "../../address-discovery/cross-file.service";
 import { recordAddressHistory } from "../../debtor/address-edit";
 import { AddressService } from "../../debtor/address.service";
 import { DebtorService } from "../../debtor/debtor.service";
@@ -66,7 +70,13 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
       const { serviceStatus, deliveredAt } = await db.caseDebtor.findUniqueOrThrow({ where: { id: caseDebtor.id } });
       return [serviceStatus, deliveredAt?.toISOString().slice(0, 10) ?? null];
     };
-    return { tenantId, address, send, left, state, service, debtorService, listed, owned, caseDebtorId: caseDebtor.id };
+    /** Elle durum yazan gerçek uç metotları (yaşam döngüsü kapısı ve ekran yanıtı taklit). */
+    Object.assign(debtorService, { prisma: db, caseDebtorLifecycleGuard: { assertActiveByCaseDebtorId: jest.fn() } });
+    jest.spyOn(debtorService, "getCaseDebtorDetail").mockResolvedValue({} as any);
+    const manual = (data: object) => debtorService.updateServiceStatus(tenantId, file.id, caseDebtor.id, "actor-1", { directEntry: true, ...data } as any);
+    const retry = () => debtorService.startNewServiceAttempt(tenantId, file.id, caseDebtor.id, "actor-1");
+    const history = () => db.serviceHistory.findMany({ where: { caseDebtorId: caseDebtor.id }, orderBy: { createdAt: "asc" } });
+    return { tenantId, address, send, left, state, service, debtorService, listed, owned, manual, retry, history, caseDebtorId: caseDebtor.id, debtorId: debtor.id, caseId: file.id, clientId: client.id };
   };
   type W = Awaited<ReturnType<typeof world>>;
 
@@ -353,6 +363,215 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
         await w.left(b);
         await w.left(b, returned("2026-07-21"));
         expect(await w.owned()).toEqual(["RETURNED", "2026-07-05"]);
+      });
+    });
+  });
+
+  describe("beşinci tur", () => {
+    const decide = (id: string) => db.debtorAddress.update({ where: { id }, data: REFUSED });
+    const on = (date: string) => ({ pttResultDate: date, ilanDate: date });
+    const delivered = (date: string) => ({ pttResult: "TESLIM_EDILDI", pttResultDate: date, ilanDate: undefined });
+    const returned = (date: string) => ({ pttResult: "TASINMIS", pttResultDate: date, ilanDate: undefined });
+
+    describe("eşzamanlı yazımda geçmişin önceki durumu bayat kalmaz", () => {
+      /** Her satırın `fromStatus` alanı bir önceki satırın sonucudur ve son satır borçludaki durumdur. */
+      const expectChain = async (w: W) => {
+        const rows = await w.history();
+        expect(rows.map((row) => row.fromStatus)).toEqual(["NOT_STARTED", ...rows.slice(0, -1).map((row) => row.toStatus)]);
+        expect((await w.owned())[0]).toBe(rows[rows.length - 1].toStatus);
+      };
+
+      it("iki tebligatın ilk sonuçları aynı anda girilir, sonra biri geri alınır: öteki geçerli tebligatın durumu ve tarihi kalır", async () => {
+        for (let round = 0; round < 10; round++) {
+          const w = await world();
+          const adr = { "2026-07-10": await w.address(), "2026-07-20": await w.address({ street: "Sentetik Öteki Sk. 9" }) };
+          const sent = { "2026-07-10": (await w.send({ addressId: adr["2026-07-10"].id })).id, "2026-07-20": (await w.send({ addressId: adr["2026-07-20"].id })).id };
+          const dates = ["2026-07-10", "2026-07-20"] as const;
+          await Promise.all(dates.map((date) => w.left(sent[date], on(date))));
+          await expectChain(w);
+          const last = (await w.owned())[1] as (typeof dates)[number];
+          await decide(adr[last].id);
+          await w.left(sent[last], on(last));
+          expect(await w.owned()).toEqual(["MUHTAR", dates.find((date) => date !== last)]);
+        }
+      });
+
+      it("posta sonucu ile elle durum yazımı aynı anda gelir", async () => {
+        for (let round = 0; round < 10; round++) {
+          const w = await world();
+          const [a, b] = [(await w.send({ addressId: (await w.address()).id })).id, (await w.send()).id];
+          await Promise.all([w.left(a, on("2026-07-10")), w.manual({ status: "DELIVERED", deliveredAt: "2026-07-15" }), w.left(b, returned("2026-07-25"))]);
+          await expectChain(w);
+        }
+      });
+
+      it("yeni deneme başlatılırken gelen sonuç: iki yazım da geçmişte sıralıdır, geçersizleşen deneme reddedilir", async () => {
+        for (let round = 0; round < 10; round++) {
+          const w = await world();
+          await w.manual({ status: "RETURNED", returnedAt: "2026-07-01" });
+          const { id } = await w.send();
+          const [attempt] = await Promise.allSettled([w.retry(), w.left(id, delivered("2026-07-10"))]);
+          await expectChain(w);
+          if (attempt.status === "rejected") expect(attempt.reason.message).toContain("sadece iade veya başarısız");
+          const [status, date] = await w.owned();
+          expect([status, date]).toEqual(["DELIVERED", "2026-07-10"]); // teslim, "hazır" yazımının altında kalmaz
+        }
+      });
+
+      it("aynı tebligata 21/2 ve teslim aynı anda girilirse teslim edilmiş kayıtta 21/2 rejimi ve tarihi kalmaz", async () => {
+        for (let round = 0; round < 12; round++) {
+          const w = await world();
+          const { id } = await w.send({ addressId: (await w.address()).id });
+          const later = new Promise((resolve) => setTimeout(resolve, round * 2)); // teslim, 21/2 yazılmadan okuyup ondan sonra yazabilsin
+          await Promise.all([w.left(id), later.then(() => w.left(id, delivered("2026-07-21")))]);
+          const { tebligat } = await w.state(id);
+          expect([tebligat.status, tebligat.tk21Type, tebligat.tebligSayilmaDate]).toEqual(
+            tebligat.status === "TESLIM_EDILDI" ? ["TESLIM_EDILDI", null, null] : ["MUHTARLIGA_BIRAKILDI", "TK_21_2", new Date("2026-07-20")],
+          );
+          await expectChain(w);
+        }
+      });
+    });
+
+    describe("geri alma satırı tebligat denemesi sayılmaz", () => {
+      /** Aynı kişinin başka dosyadaki kaydı; öteki dosya adresleri buradan okunur. */
+      const otherFile = async (w: W) => {
+        await db.debtor.update({ where: { id: w.debtorId }, data: { tckn: "10000000146" } });
+        const debtor = await db.debtor.create({ data: { tenantId: w.tenantId, type: "INDIVIDUAL", name: "Sentetik Borçlu", tckn: "10000000146" } });
+        const file = await db.case.create({ data: { tenantId: w.tenantId, clientId: w.clientId, fileNumber: `${w.tenantId}-2`, type: "GENERAL_EXECUTION", caseStatus: "DERDEST", status: "ACTIVE", isAutoMode: false, workflowStage: "PAYMENT_ORDER" } as never });
+        await db.caseDebtor.create({ data: { caseId: file.id, debtorId: debtor.id } });
+        return async () => (await new CrossFileService(db as any).getAddressesFromOtherCases(w.tenantId, debtor.id, file.id)).map((row) => [row.lastUsedAt?.toISOString().slice(0, 10), row.notificationSuccess]);
+      };
+      const scores = new ConfidenceScoreService(null as any);
+      const read = async (w: W, addressId: string) => {
+        (scores as any).prisma = db;
+        const controller = Object.assign(Object.create(AddressDiscoveryController.prototype), { confidenceScoreService: scores }) as AddressDiscoveryController;
+        const breakdown = (await controller.getConfidenceScoreBreakdown({ user: { tenantId: w.tenantId, id: "actor-1" } }, addressId)) as any;
+        return { score: await scores.computeAddressScore(w.tenantId, addressId), breakdown: [breakdown.total, breakdown.factors.successRate] };
+      };
+
+      it("21/2 yerine teslim girilir: güven puanı, dökümü ve öteki dosya adresi yalnız geçerli teslimi sayar", async () => {
+        const w = await world();
+        const { id: addressId } = await w.address();
+        const others = await otherFile(w);
+        const { id } = await w.send({ addressId });
+        await w.left(id);
+        await w.left(id, delivered("2026-07-21"));
+        const seen = { ...(await read(w, addressId)), others: await others() };
+
+        const plain = await world(); // karşılaştırma: baştan doğru girilmiş aynı teslim
+        const { id: plainAddress } = await plain.address();
+        await plain.left((await plain.send({ addressId: plainAddress })).id, delivered("2026-07-21"));
+        expect(seen).toEqual({ ...(await read(plain, plainAddress)), others: [["2026-07-21", true]] });
+      });
+
+      it("yalnız geri alma satırı ve geçersiz sonuç kalan adres hiç denenmemiş sayılır", async () => {
+        const w = await world();
+        const { id: addressId } = await w.address();
+        const others = await otherFile(w);
+        const untouched = await read(w, addressId);
+        const { id } = await w.send({ addressId });
+        await w.left(id);
+        await decide(addressId);
+        await w.left(id);
+        expect({ ...(await read(w, addressId)), others: await others() }).toEqual({ ...untouched, others: [[undefined, false]] });
+      });
+
+      it("borçlu iade durumuna döndüğünde geri alma satırı araştırmadaki başarısız tebligat sayısını artırmaz", async () => {
+        const w = await world();
+        const [first, second] = [await w.address(), await w.address({ street: "Sentetik Öteki Sk. 9" })];
+        const [a, b] = [(await w.send({ addressId: first.id })).id, (await w.send({ addressId: second.id })).id];
+        await w.left(a, returned("2026-07-10"));
+        await w.left(b);
+        await decide(second.id);
+        await w.left(b);
+        expect((await w.owned())[0]).toBe("RETURNED");
+        const research = new AddressDiscoveryService(db as any, {} as any, { getCrossFileAddressCount: async () => 0 } as any, { assertActiveByCaseDebtorId: jest.fn() } as any);
+        expect((await research.getResearchStatus(w.tenantId, w.caseDebtorId)).statistics.failedNotifications).toBe(1);
+      });
+    });
+
+    describe("21/2 yerine başka sonuç girilince mesaj borçluda kalan tebliğ tarihini söyler", () => {
+      it("tarih elle değiştirilmişse kalır ve söylenir", async () => {
+        const w = await world();
+        const address = await w.address();
+        const { id } = await w.send({ addressId: address.id });
+        await w.left(id);
+        await w.manual({ status: "MUHTAR", deliveredAt: "2026-07-22" });
+        await decide(address.id);
+        const { message } = await w.left(id, returned("2026-07-25"));
+        expect([await w.owned(), message]).toEqual([["RETURNED", "2026-07-22"], expect.stringMatching(/geri alındı\. Borçluda bu tebligata bağlı olmayan tebliğ tarihi duruyor: 22 Tem 2026\./)]);
+      });
+
+      it("öteki geçerli tebligatın tarihi söylenir; tarih kalmadıysa ya da yeni teslim yazıldıysa ek bilgi yoktur", async () => {
+        const w = await world();
+        const address = await w.address();
+        const [a, b, c] = [await w.send({ addressId: address.id }), await w.send({ addressId: address.id }), await w.send({ addressId: address.id })];
+        await w.left(a.id, delivered("2026-07-05"));
+        await w.left(b.id);
+        expect((await w.left(b.id, returned("2026-07-21"))).message).toContain("duruyor: 05 Tem 2026.");
+        await w.left(c.id);
+        expect((await w.left(c.id, delivered("2026-07-23"))).message).not.toContain("duruyor");
+
+        const v = await world();
+        const { id } = await v.send({ addressId: (await v.address()).id });
+        await v.left(id);
+        expect((await v.left(id, returned("2026-07-21"))).message).toMatch(/Önceki TK 21\/2 sonucu ve tarihi geri alındı\.$/);
+      });
+    });
+
+    describe("tebliğ tarihi girilmemiş elle kayıt geri almada tarih üretmez", () => {
+      it.each([
+        ["tarihsiz", {}],
+        ["yalnız gönderim tarihi girilmiş", { sentAt: "2026-07-02" }],
+      ])("elle teslim (%s), sonra 21/2 geri alınır: durum döner, tarih boş kalır", async (_label, dates) => {
+        const w = await world();
+        const address = await w.address();
+        const { id } = await w.send({ addressId: address.id });
+        await w.manual({ status: "DELIVERED", ...dates });
+        expect(await w.owned()).toEqual(["DELIVERED", null]);
+        await w.left(id);
+        await decide(address.id);
+        const { message } = await w.left(id);
+        expect([await w.owned(), message.includes("2026")]).toEqual([["DELIVERED", null], false]);
+      });
+
+      it("önceki sürümün yazdığı tarihsiz satır (işlem tarihi = kayıt anı) da tarih sayılmaz", async () => {
+        const w = await world();
+        const address = await w.address();
+        const { id } = await w.send({ addressId: address.id });
+        await db.caseDebtor.update({ where: { id: w.caseDebtorId }, data: { serviceStatus: "DELIVERED" } });
+        await db.serviceHistory.create({ data: { caseDebtorId: w.caseDebtorId, fromStatus: "NOT_STARTED", toStatus: "DELIVERED", actionDate: new Date() } });
+        await w.left(id);
+        await decide(address.id);
+        await w.left(id);
+        expect(await w.owned()).toEqual(["DELIVERED", null]);
+      });
+
+      it("elle girilen tarih korunur: gönderimle aynı gün ve kayıt günü girilmiş teslim de", async () => {
+        const today = new Date().toISOString().slice(0, 10);
+        for (const dates of [{ sentAt: "2026-07-02", deliveredAt: "2026-07-02" }, { deliveredAt: today }]) {
+          const w = await world();
+          const address = await w.address();
+          const { id } = await w.send({ addressId: address.id });
+          await w.manual({ status: "DELIVERED", ...dates });
+          await w.left(id);
+          await decide(address.id);
+          await w.left(id);
+          expect(await w.owned()).toEqual(["DELIVERED", dates.deliveredAt]);
+        }
+      });
+
+      it("21/2'den sonra tarihsiz elle teslim yazılmışsa 21/2'nin tarihi geri alınır, elle durum kalır", async () => {
+        const w = await world();
+        const address = await w.address();
+        const { id } = await w.send({ addressId: address.id });
+        await w.left(id);
+        await w.manual({ status: "DELIVERED" });
+        expect(await w.owned()).toEqual(["DELIVERED", "2026-07-20"]);
+        await decide(address.id);
+        await w.left(id);
+        expect(await w.owned()).toEqual(["DELIVERED", null]);
       });
     });
   });

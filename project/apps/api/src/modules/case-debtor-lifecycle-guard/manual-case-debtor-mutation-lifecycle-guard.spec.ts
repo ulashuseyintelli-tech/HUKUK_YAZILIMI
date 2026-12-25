@@ -64,16 +64,15 @@ function makeDebtorService(
     // I06: startNewServiceAttempt artık adres sahipliğini tx içinde doğruluyor;
     // bu spec'in konusu lifecycle guard olduğundan sahipli adres döndürülür.
     debtorAddress: { findFirst: jest.fn().mockResolvedValue({ id: addressId }) },
+    $queryRaw: jest.fn().mockResolvedValue([{ serviceStatus: caseDebtor.serviceStatus }]), // satır kilidi ve kilit altındaki durum
   };
 
   const prisma = {
     caseDebtor: {
       findFirst: jest.fn().mockResolvedValue(caseDebtor),
-      update: jest.fn().mockResolvedValue({}),
+      update: tx.caseDebtor.update, // yazım işlem içinde ya da dışında olsun aynı sayaç
     },
-    serviceHistory: {
-      create: jest.fn().mockResolvedValue({}),
-    },
+    serviceHistory: tx.serviceHistory,
     $transaction: jest.fn(async (callback: any) => callback(tx)),
   };
 
@@ -168,6 +167,7 @@ describe("PR-L6e manual CaseDebtor mutation passive guards", () => {
       guard as any,
     );
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ serviceStatus: "SENT" }]),
       caseDebtor: {
         findFirst: jest.fn().mockResolvedValue(
           caseDebtorRow({
