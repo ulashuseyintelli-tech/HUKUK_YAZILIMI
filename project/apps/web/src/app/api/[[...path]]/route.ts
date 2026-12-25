@@ -1,6 +1,6 @@
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
-import { pipeline, Readable } from "node:stream";
+import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import type { NextRequest } from "next/server";
 
@@ -24,8 +24,11 @@ const CONNECTION_HEADERS = new Set([
 
 /**
  * `agent: false`: her istek yeni bağlantı açar; API'nin o an kapattığı boş bağlantıya yazma isteği düşüp sonucu belirsiz kalmaz.
- * `connection: keep-alive` yine de gönderilir: yoksa API, gövdeyi okumadan verdiği yanıttan (401 / 403) sonra soketi hemen
- * kapatır, süren yükleme hata verir ve gerçek yanıt kaybolur. Bağlantı, yanıt ve gövde bitince burada kapanır.
+ *
+ * API gövdeyi okumadan da yanıt verebilir (yüklemeden önce çalışan 401 / 403 denetimi). O yanıt kaybolmasın diye:
+ * - `connection: keep-alive` gönderilir; yoksa API yanıttan hemen sonra soketi kapatır ve süren yazma hatası yanıtı ezer.
+ * - Yanıt bitince API bağlantısı burada kapanır, tarayıcının gönderdiği kalan gövde okunup atılır; okunmazsa tarayıcının
+ *   bağlantısı takılır ve sonraki isteği kopar.
  */
 function openUpstream(request: NextRequest): Promise<IncomingMessage> {
   const url = new URL(`${process.env.API_INTERNAL_URL}${request.nextUrl.pathname}${request.nextUrl.search}`);
@@ -39,10 +42,18 @@ function openUpstream(request: NextRequest): Promise<IncomingMessage> {
 
   return new Promise((resolve, reject) => {
     const send = url.protocol === "https:" ? httpsRequest : httpRequest;
-    const outgoing = send(url, { method: request.method, headers, agent: false, signal: request.signal }, resolve);
+    const outgoing = send(url, { method: request.method, headers, agent: false, signal: request.signal }, (response) => {
+      response.once("end", () => {
+        if (!outgoing.writableFinished) outgoing.destroy();
+      });
+      resolve(response);
+    });
     outgoing.on("error", reject);
     if (hasBody && request.body) {
-      pipeline(Readable.fromWeb(request.body as NodeReadableStream), outgoing, (error) => error && reject(error));
+      const body = Readable.fromWeb(request.body as NodeReadableStream);
+      body.on("error", (error) => outgoing.destroy(error));
+      outgoing.once("close", () => body.unpipe(outgoing).resume());
+      body.pipe(outgoing);
     } else {
       outgoing.end();
     }

@@ -120,13 +120,23 @@ describe("/api yolu — istek iç API'ye aynen taşınır", () => {
     server.on("request", (_req, res) => {
       res.writeHead(status, { "content-type": "application/json" }).end('{"message":"gerçek neden"}');
     });
+    const size = 8 << 20;
     const results: string[] = [];
     for (let i = 0; i < 20; i += 1) {
-      const body = new Uint8Array(8 << 20);
+      let sent = 0;
+      const body = new ReadableStream({
+        pull(controller) {
+          if (sent === size) return controller.close();
+          sent += 65536;
+          controller.enqueue(new Uint8Array(65536));
+        },
+      });
       const response = await route.POST(new NextRequest("http://localhost:3002/api/yukle", {
-        method: "POST", body, headers: { "content-type": "multipart/form-data; boundary=x", "content-length": String(body.length) },
+        method: "POST", body, duplex: "half", headers: { "content-type": "multipart/form-data; boundary=x", "content-length": String(size) },
       }));
       results.push(`${response.status} ${(await response.json()).message}`);
+      // Kalan gövde okunup atılır; okunmazsa tarayıcının bağlantısı takılır ve sonraki isteği kopar.
+      await vi.waitFor(() => expect(sent).toBe(size));
     }
     expect(results).toEqual(Array(20).fill(`${status} gerçek neden`));
     // Her istek yeni bağlantı açar: API'nin o an kapattığı boş bağlantıya yazma isteği düşmez.
