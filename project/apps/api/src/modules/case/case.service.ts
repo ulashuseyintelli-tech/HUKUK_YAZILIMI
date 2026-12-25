@@ -147,7 +147,7 @@ import { loadCaseLiabilityContext } from "../claim-liability/claim-liability.rea
 import { buildClaimLiabilityState } from "../claim-liability/claim-liability.read-model";
 import { isClaimLiabilitySelectionEnabled } from "../claim-liability/claim-liability.flag";
 import { CaseOpeningClaimRequestsService, type OpeningClaimRequestsOutcome } from "./case-opening-claim-requests.service";
-import type { OpeningClaimPlan } from "./opening-claim-requests";
+import { rebindOpeningClaimPlan, type OpeningClaimPlan } from "./opening-claim-requests";
 import {
   assertCollectionPublicUpdateAllowed,
   collectionDeleteDisabled,
@@ -169,6 +169,8 @@ import { buildClientMutationActor, ClientService, type ClientMutationActorContex
 import { LawyerService } from "../lawyer/lawyer.service";
 import { assertOfficeWriteRole } from "../office-approval/office-write-role.policy";
 import { DebtorService } from "../debtor/debtor.service";
+import { assertHiddenDebtorsIdentified, CASE_DEBTOR_BOUND_OUTSIDE_VIEW_SCOPE, debtorIdsOutsideViewScope, resolveIdentityReferences } from "../debtor/debtor-case-binding";
+import { lockDebtorIdentitiesInTx } from "../debtor/debtor-identity";
 import { DebtorType } from "@prisma/client";
 import { ClaimItemWriterRouterService } from "../claim-item/claim-item-writer-router.service";
 import { ClaimItemSourceIntegrityException } from "../claim-item/claim-item-source-integrity.guard";
@@ -1211,6 +1213,9 @@ export class CaseService {
     //    (iki gerçek aynı-isimli borçlu meşru, IR-0). NOT: legacy `address` (deprecated JSON) artık
     //    taşınmaz; kanonik adres = DebtorAddress (legacy yol UI=NO).
     if (!dto.caseDebtors?.length && dto.debtors?.length) {
+      // Aynı kimlikleri ters sırayla taşıyan iki açılış birbirini beklemesin: kimlik kilitleri baştan, sabit sırayla alınır.
+      const inlineIdentities = dto.debtors.filter((d) => !d.id && d.name && d.identityNo).map((d) => d.identityNo);
+      if (txCtx && inlineIdentities.length) await lockDebtorIdentitiesInTx(txCtx.tx, tenantId, inlineIdentities);
       for (const d of dto.debtors) {
         if (d.id || !d.name) continue;
         const isCompany = d.type === "COMPANY";
@@ -1256,15 +1261,35 @@ export class CaseService {
     };
   }
 
+  /** İstekteki kimlik başvurularını (`kimlik-ref:…`) çözülmüş Debtor.id ile değiştirir; aynı borçlu aynı rolle iki kez çıkarsa 409. */
+  private bindIdentityReferences(dto: CreateCaseDto, debtorIdByRef: ReadonlyMap<string, string>): CreateCaseDto {
+    const bind = (id: string) => debtorIdByRef.get(id) ?? id;
+    const caseDebtors = (dto.caseDebtors ?? []).map((row) => ({
+      ...row, debtorId: bind(row.debtorId), ...(row.avalForDebtorId ? { avalForDebtorId: bind(row.avalForDebtorId.trim()) } : {}),
+    }));
+    if (new Set(caseDebtors.map((row) => `${row.debtorId}|${row.role || "ASIL_BORCLU"}`)).size < caseDebtors.length) {
+      throw new ConflictException("Aynı borçlu listede aynı rolle birden çok kez yer alıyor; dosya açılmadı.");
+    }
+    const penalty = dto.checkPenaltyFormation;
+    return {
+      ...dto,
+      caseDebtors,
+      ...(penalty?.pursuedDebtorIds ? { checkPenaltyFormation: { ...penalty, pursuedDebtorIds: penalty.pursuedDebtorIds.map(bind) } } : {}),
+    };
+  }
+
   /// <remarks>
   /// Çağrıldığı yerler:
   /// - CaseService.create() → POST /cases (transaction öncesi mevcut borçlu/adres ownership guard)
   /// </remarks>
-  private async validateDebtorOwnershipBeforeCreate(tenantId: string, dto: CreateCaseDto): Promise<void> {
+  private async validateDebtorOwnershipBeforeCreate(
+    tenantId: string, dto: CreateCaseDto, visibleCase?: Prisma.CaseWhereInput,
+  ): Promise<void> {
     const caseDebtorLinks = (dto.caseDebtors || [])
       .filter((caseDebtor) => !!caseDebtor.debtorId)
       .map((caseDebtor) => ({
         debtorId: caseDebtor.debtorId,
+        identityNo: caseDebtor.identityNo,
         selectedAddressId: caseDebtor.selectedAddressId,
       }));
 
@@ -1273,6 +1298,7 @@ export class CaseService {
           .filter((debtor) => !!debtor.id)
           .map((debtor) => ({
             debtorId: debtor.id!,
+            identityNo: debtor.identityNo,
             selectedAddressId: undefined,
           }))
       : [];
@@ -1291,6 +1317,7 @@ export class CaseService {
     if (missingDebtorId) {
       throw new NotFoundException("Borçlu bulunamadı");
     }
+    await assertHiddenDebtorsIdentified(this.prisma, tenantId, debtorLinks, visibleCase); // FINAL R04 8-A
 
     const addressLinks = debtorLinks.filter((link) => !!link.selectedAddressId);
     if (addressLinks.length === 0) return;
@@ -2304,21 +2331,25 @@ export class CaseService {
     dto: CreateCaseDto,
     caseId: string,
     cekInstruments: readonly CreatedCekInstrumentRef[],
+    debtorIdByRef: ReadonlyMap<string, string> = new Map(),
   ): Promise<CheckPenaltyFormationOutcome | undefined> {
     const req = dto.checkPenaltyFormation;
     if (!req?.requested) return undefined;
     const caseDebtors = dto.caseDebtors ?? [];
     // Aynı kişinin birden çok rolü olabilir → takip listesi TEKRARSIZ (talep servisi tekrarı reddeder)
     const pursued = [...new Set(req.pursuedDebtorIds?.length ? req.pursuedDebtorIds : caseDebtors.map((d) => d.debtorId))];
+    // Önizleme özeti, istemcinin gördüğü kişi anahtarlarıyla (kimlik başvurusu dahil) hesaplanmıştır; aynı anahtarlarla yinelenir.
+    const refByDebtorId = new Map([...debtorIdByRef].map(([ref, id]) => [id, ref]));
+    const shownKey = (id: string) => refByDebtorId.get(id) ?? id;
     let serverPreview: CekFormationPreviewResult | null = null;
     let previewFailure: string | null = null;
     try {
       serverPreview = previewCekFormation({
         instruments: cekInstruments.map((i) => ({ amount: String(i.amount), currency: i.currency, isBounced: i.isBounced, bounceDate: i.bounceDate })),
         debtors: caseDebtors.map((d) => ({
-          tempId: d.debtorId,
+          tempId: shownKey(d.debtorId),
           role: d.role || 'ASIL_BORCLU',
-          avalForTempId: d.avalForDebtorId?.trim() || null,
+          avalForTempId: d.avalForDebtorId?.trim() ? shownKey(d.avalForDebtorId.trim()) : null,
           pursued: pursued.includes(d.debtorId),
         })),
       });
@@ -2779,7 +2810,7 @@ export class CaseService {
     // Açılış kalem beyanları ("faiz işler" + borçlu sorumluluğu seçimi): hiçbir yazmadan ÖNCE doğrulanır. Geçersiz
     // beyan, gösterilmemiş / değişmiş girdi ya da kapalı seçim bayrağında istek bütün olarak reddedilir → dosya, taraf
     // ve kalem hiç oluşmaz. Beyanlar kaleme YAZILMAZ; AYNI işlemin sonunda mevcut iki kişi onayına talep olarak açılır.
-    const openingClaimPlan = this.assertOpeningClaimRequestsAdmissible(dto, Boolean(historicalImport));
+    let openingClaimPlan = this.assertOpeningClaimRequestsAdmissible(dto, Boolean(historicalImport));
 
     // B.5: Başlangıç statüsü validasyonu
     if (dto.caseStatus && !isInitialStatus(dto.caseStatus as LegalCaseStatus)) {
@@ -2908,7 +2939,15 @@ export class CaseService {
       // (`checkDuplicateInternal` → where:{tenantId,...}) ve tenant-scoped create ile id üretir, yani
       // resolve SONRASI doğrulama yapmanın güvenlik katkısı yoktur. Guard'ı ÖNE almak ayrıca eski
       // sıradaki orphan'ı da kapatır: cross-tenant borçlu 404'ü artık taraf satırları yaratılmadan verilir.
-      await this.validateDebtorOwnershipBeforeCreate(tenantId, dto);
+      const visibleCase = await requireCaseViewScope(this.caseViewScopeService)?.caseRowFilter(tenantId, userId);
+      // FINAL R04 8-A: görünmeyen kayıtlı borçluya kimlik numarasıyla yapılan başvurular burada borçlu kimliğine çevrilir. Önizleme özetleri
+      // yukarıda, kullanıcıya gösterilen girdiyle (başvurularla) doğrulandı; çek önizlemesi için ters eşleme saklanır.
+      const debtorIdByRef = await resolveIdentityReferences(this.prisma, tenantId, dto.caseDebtors ?? [], visibleCase);
+      if (debtorIdByRef.size > 0) {
+        dto = this.bindIdentityReferences(dto, debtorIdByRef);
+        openingClaimPlan = openingClaimPlan && rebindOpeningClaimPlan(openingClaimPlan, debtorIdByRef);
+      }
+      await this.validateDebtorOwnershipBeforeCreate(tenantId, dto, visibleCase);
 
       // K3-L Faz 2b: lehine aval bilgisi tutarlılığı — hiçbir yazmadan ÖNCE hızlı red
       assertAvalBeneficiariesConsistent(dto.caseDebtors ?? []);
@@ -3138,6 +3177,18 @@ export class CaseService {
             createdCaseLawyers.push({ id: createdLawyer.id, lawyerRank, isResponsible: caseRole === 'RESPONSIBLE' });
             openingLawyerAssignments.push({ caseLawyerId: createdLawyer.id, lawyerId });
           }
+        }
+
+        // FINAL R04 8-A: kapsam dışındaki kayıtlı borçlu (kimlik numarası bilinerek) bu dosyaya bağlanıyorsa iz kalır; bağ yazılmadan
+        // ÖNCE ölçülür, çünkü bağdan sonra borçlu bu dosya üzerinden görünür olur.
+        const boundOutsideScope = await debtorIdsOutsideViewScope(tx, tenantId, [...new Set(
+          (dto.caseDebtors?.length ? dto.caseDebtors.map((d) => d.debtorId) : (dto.debtors ?? []).map((d) => d.id)).filter((id): id is string => !!id),
+        )], visibleCase);
+        if (boundOutsideScope.length) {
+          await this.auditService.logInTransaction(tx, {
+            tenantId, action: CASE_DEBTOR_BOUND_OUTSIDE_VIEW_SCOPE, entityType: 'CASE', entityId: newCase.id, userId,
+            metadata: { debtorIds: boundOutsideScope },
+          });
         }
 
         // 5. Borçluları - Yeni CaseDebtor formatı (öncelikli)
@@ -3469,6 +3520,7 @@ export class CaseService {
           dto,
           result.case?.id ?? '',
           createdCekInstruments,
+          debtorIdByRef,
         );
       } catch (formationError) {
         // Dosya commit edildi: K3 adımındaki beklenmeyen hata dosya yanıtını BOZMAZ, açıkça raporlanır

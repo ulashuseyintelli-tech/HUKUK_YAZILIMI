@@ -14,7 +14,7 @@ import { JwtAuthGuard } from "@/modules/auth/guards/jwt-auth.guard";
 import { CaseViewScopedBy, CaseViewScopedByObject } from "@/modules/case/case-view-scope.guard";
 import { CaseViewScopeService, requireCaseViewScope } from "@/modules/case/case-view-scope.service";
 import { ViewerWriteDenyGuard } from "@/modules/auth/guards/viewer-write-deny.guard";
-import { AddressService, CreateAddressDto, UpdateAddressDto, TK21_2RecordDto, AddressRiskFlagType } from "./address.service";
+import { AddressService, UpdateAddressDto, TK21_2RecordDto, AddressRiskFlagType } from "./address.service";
 import { DebtorCaseViewScoped } from "./debtor-case-view-scope.guard";
 
 // F02-D-2 dilim 5 (owner ek talimatı 30.10.2026): VIEWER borçlu adresi / risk bayrağı / doğrulama (MERNİS-MERSİS) / aktif adres YAZAMAZ (11 yazma). Kapalı kural OWN-13 §51 / AK-1a / B4-B6 `ViewerWriteDenyGuard`; okuma uçları DEĞİŞMEZ.
@@ -32,25 +32,16 @@ export class AddressController {
   /**
    * Get all addresses for a debtor
    */
+  @DebtorCaseViewScoped("debtorId") // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Get("debtors/:debtorId/addresses")
   async getAddresses(@Request() req: any, @Param("debtorId") debtorId: string) {
-    // K-EK-09: adres büro ana kaydıdır; son tebligat sonucu yalnız aktöre görünen dosyalardan (bayrak kapalı → süzgeç yok).
+    // K-EK-09: son tebligat sonucu yalnız aktöre görünen dosyalardan (bayrak kapalı → süzgeç yok).
     const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(req.user.tenantId, req.user.id);
     return this.addressService.getAddressesForDebtor(req.user.tenantId, debtorId, caseFilter);
   }
 
-  /**
-   * Create a new address for a debtor
-   */
-  @DebtorCaseViewScoped("debtorId") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
-  @Post("debtors/:debtorId/addresses")
-  async createAddress(
-    @Request() req: any,
-    @Param("debtorId") debtorId: string,
-    @Body() dto: CreateAddressDto
-  ) {
-    return this.addressService.create(req.user.tenantId, debtorId, dto);
-  }
+  // Adres ekleme tek uçtadır: DebtorController.addAddress → POST /debtors/:id/addresses. Burada aynı yolda ikinci bir tanım vardı ve
+  // DebtorController önce kayıtlı olduğu için hiç çalışmıyordu (R03D-06).
 
   // ==================== ADDRESS OPERATIONS ====================
 
@@ -81,6 +72,7 @@ export class AddressController {
   /**
    * Get notification history for an address
    */
+  @DebtorCaseViewScoped("addressId", "address") // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Get("addresses/:addressId/history")
   async getAddressHistory(@Request() req: any, @Param("addressId") addressId: string) {
     // F02 P3 tarama S4: tebligat geçmişi satırları yalnız aktöre görünen dosyalardan (bayrak kapalı → bugünkü çağrı).
@@ -209,6 +201,7 @@ export class AddressController {
   /**
    * Get success statistics for an address
    */
+  @DebtorCaseViewScoped("addressId", "address") // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Get("addresses/:addressId/stats")
   async getAddressStats(
     @Request() req: any,
@@ -222,6 +215,7 @@ export class AddressController {
   /**
    * Get addresses sorted by success rate
    */
+  @DebtorCaseViewScoped("debtorId") // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Get("debtors/:debtorId/addresses/sorted")
   async getAddressesSorted(
     @Request() req: any,
@@ -237,6 +231,7 @@ export class AddressController {
   /**
    * Get notification chain for a debtor
    */
+  @DebtorCaseViewScoped("debtorId") // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Get("debtors/:debtorId/notification-chain")
   async getNotificationChain(
     @Request() req: any,

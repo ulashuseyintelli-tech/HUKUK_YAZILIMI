@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { CaseViewScoped, CaseViewScopedBy, CaseViewScopedByObject } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { DebtorCaseViewScoped } from '../debtor/debtor-case-view-scope.guard';
 import { AddressTaskService, CompleteTaskParams } from './address-task.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
@@ -110,6 +111,7 @@ export class AddressTaskController {
    * Borçlu için görevleri getir
    * @remarks Çağıran: api.ts (borçlu görev listesi). Tenant=auth context.
    */
+  @DebtorCaseViewScoped('debtorId') // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Get('debtor/:debtorId')
   async getTasksForDebtor(
     @CurrentUser('tenantId') tenantId: string,
@@ -289,6 +291,7 @@ export class AddressTaskController {
    * Borçlunun yararlı adresi var mı kontrol et
    * @remarks Çağıran: api.ts#hasUsefulAddresses. Tenant=auth context (debtor relation üzerinden scope).
    */
+  @DebtorCaseViewScoped('debtorId') // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Get('debtor/:debtorId/has-useful-addresses')
   async hasUsefulAddresses(
     @CurrentUser('tenantId') tenantId: string,

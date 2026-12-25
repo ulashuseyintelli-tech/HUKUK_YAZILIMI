@@ -3136,7 +3136,7 @@ class ApiClient {
   }
 
   async copyAddressToCase(sourceAddressId: string, targetDebtorId: string) {
-    return this.request<AddressDTO>('/address-discovery/cross-file/copy-address', {
+    return this.request<{ success: boolean; message?: string; newAddressId?: string; existingAddressId?: string }>('/address-discovery/cross-file/copy-address', {
       method: 'POST',
       body: JSON.stringify({ sourceAddressId, targetDebtorId }),
     });
@@ -5067,21 +5067,23 @@ export interface CrossFileMatch {
   addressCount: number;
 }
 
+/** Sunucudaki `CrossFileAddressDto` ile aynı alanlar (R03D-07). */
 export interface CrossFileAddressDTO {
-  id: string;
-  fullText: string;
+  addressId: string;
+  street: string;
   city: string;
   district?: string;
-  type: string;
+  fullText?: string;
   source: string;
   verified: boolean;
   verificationBasis?: AddressVerificationBasis;
   /** Doğrulanmamış adres borçlunun kendi adresini bildirmeyen bir kurum yanıtından geldiyse o adresin tanımı */
   responseOrigin?: string;
-  fromCase: {
-    id: string;
-    fileNumber: string;
-  };
+  confidenceScore?: number;
+  fromCaseId: string;
+  fromCaseFileNumber: string;
+  lastUsedAt?: string;
+  notificationSuccess?: boolean;
 }
 
 export interface ConfidenceScoreBreakdown {

@@ -1,4 +1,4 @@
-import { ConflictException, Injectable } from "@nestjs/common";
+import { ConflictException, Injectable, Optional } from "@nestjs/common";
 import { PrismaService } from "@/prisma/prisma.service";
 // RFA-017: Excel client import guard'lı ClientService.create'e devredilir (duplicate bypass kapatma).
 import { ClientService, type ClientMutationActorContext } from "../client/client.service";
@@ -6,6 +6,9 @@ import { resolveClientAddress, type ClientAddressResolverRow } from "../client/c
 import * as ExcelJS from "exceljs";
 import * as PDFDocument from "pdfkit";
 import { computeDebtorMissingFields } from "../debtor/debtor.service"; // PR-D5-e: eksik bilgi sayısı
+import { writableDebtorWhere } from "../debtor/debtor-case-view-scope.guard";
+import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
+import { AuditService } from "../audit/audit.service";
 import { genericExportCaseScope, genericExportClientNames } from './generic-export-access';
 import { generalClientExportFilterSubtitle, presentGeneralClientExport } from './client-export.presenter';
 
@@ -114,6 +117,9 @@ export class ExportImportService {
     private prisma: PrismaService,
     // RFA-017: import create yolu guard'lı servise devredilir (tek-kaynak; tckn/vkn dedup + reactivate).
     private clientService: ClientService,
+    // FINAL R04 8-A: borçlu dışa aktarması (bayrak açıkken kapsam servisi zorunlu; yoksa 403)
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
+    @Optional() private readonly audit?: AuditService,
   ) {}
 
   /** Called by ExportImportController.exportClientsExcel; actor comes from verified auth context. */
@@ -468,8 +474,8 @@ export class ExportImportService {
 
   // ==================== BORÇLU EXPORT (PR-D5-e) ====================
 
-  async exportDebtorsToExcel(tenantId: string, filters?: DebtorExportFilters): Promise<Buffer> {
-    const debtors = await this.getDebtorsForExport(tenantId, filters);
+  async exportDebtorsToExcel(tenantId: string, filters?: DebtorExportFilters, actorUserId?: string): Promise<Buffer> {
+    const debtors = await this.getDebtorsForExport(tenantId, filters, actorUserId, "XLSX");
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet("Borclular");
     sheet.columns = [
@@ -503,8 +509,8 @@ export class ExportImportService {
     return Buffer.from(buffer);
   }
 
-  async exportDebtorsToPdf(tenantId: string, filters?: DebtorExportFilters): Promise<Buffer> {
-    const debtors = await this.getDebtorsForExport(tenantId, filters);
+  async exportDebtorsToPdf(tenantId: string, filters?: DebtorExportFilters, actorUserId?: string): Promise<Buffer> {
+    const debtors = await this.getDebtorsForExport(tenantId, filters, actorUserId, "PDF");
     return new Promise((resolve, reject) => {
       const chunks: Buffer[] = [];
       const doc = new PDFDocument({ size: "A4", margin: 40 });
@@ -540,9 +546,13 @@ export class ExportImportService {
     });
   }
 
-  /** Borçlu export verisi: liste filtreleriyle (search/type/riskLevel/city/sort) UYUMLU, SAYFALAMA YOK. */
-  private async getDebtorsForExport(tenantId: string, filters?: DebtorExportFilters) {
-    const where: any = { tenantId };
+  /**
+   * Borçlu export verisi: liste filtreleriyle (search/type/riskLevel/city/sort) UYUMLU, SAYFALAMA YOK. FINAL R04 8-A: satırlar listeyle aynı
+   * dosya görünümü kapsamındadır; her aktarma denetim izine yazılır (süzgecin türü yazılır, aranan metin yazılmaz). İz yazılamazsa dosya verilmez.
+   */
+  private async getDebtorsForExport(tenantId: string, filters: DebtorExportFilters | undefined, actorUserId: string | undefined, format: "XLSX" | "PDF") {
+    const visibleCase = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
+    const where: any = { tenantId, ...(visibleCase ? { AND: [writableDebtorWhere(tenantId, visibleCase)] } : {}) };
     const search = filters?.search?.trim();
     if (search) {
       where.OR = [
@@ -565,11 +575,21 @@ export class ExportImportService {
     const sortField = validSort ? (filters!.sortBy as string) : "createdAt";
     const direction = validSort && filters?.sortOrder === "asc" ? "asc" : "desc";
 
-    return this.prisma.debtor.findMany({
+    const rows = await this.prisma.debtor.findMany({
       where,
       include: { debtorAddresses: true, estateHeirs: true },
       orderBy: { [sortField]: direction },
     });
+    await this.audit?.logInTransaction(this.prisma, {
+      tenantId, action: "DEBTOR_EXPORT", entityType: "DEBTOR", userId: actorUserId,
+      metadata: {
+        format,
+        rowCount: rows.length,
+        filters: (["search", "type", "riskLevel", "city"] as const).filter((key) => filters?.[key]?.trim() && filters[key] !== "ALL"),
+        caseViewScoped: !!visibleCase,
+      },
+    });
+    return rows;
   }
 
   /** Callers: generic client XLSX/PDF exports only, never legal document readers. */

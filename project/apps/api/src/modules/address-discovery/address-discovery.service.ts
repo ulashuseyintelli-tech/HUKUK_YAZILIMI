@@ -1,6 +1,6 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
-import { AddressResearchStatus, DebtorType, Prisma } from '@prisma/client';
+import { AddressResearch, AddressResearchStatus, DebtorType, Prisma } from '@prisma/client';
 import type { ClientWorkspaceCommandActor } from '../client/client-workspace-command-authority';
 import { presentInfoRequest } from './client-info-request-redaction';
 import { ClientInfoRequestService } from './client-info-request.service';
@@ -47,6 +47,14 @@ export interface ResearchTimelineItem {
   caseDebtorLifecycleLabel?: string;
 }
 
+/** Satırı açılmamış araştırmanın okunan hâli: şemadaki varsayılan değerler, kimlik ve tarih yok. */
+const notStartedResearch = (tenantId: string, caseDebtorId: string) => ({
+  id: null, tenantId, caseDebtorId, status: AddressResearchStatus.NOT_STARTED,
+  clientInfoRequested: false, uyapQueriesCompleted: false, crossFileChecked: false, institutionLettersSent: false,
+  totalAddressesFound: 0, failedNotifications: 0,
+  startedAt: null, completedAt: null, lastSuggestion: null, lastSuggestionAt: null, createdAt: null, updatedAt: null,
+});
+
 @Injectable()
 export class AddressDiscoveryService {
   private readonly logger = new Logger(AddressDiscoveryService.name);
@@ -63,7 +71,6 @@ export class AddressDiscoveryService {
    */
   /// <remarks>
   /// Çağrıldığı yerler:
-  /// - AddressDiscoveryService.getResearchStatus() → GET /address-discovery/research/:caseDebtorId (read-looking status; may create missing research)
   /// - AddressDiscoveryService.startResearch() → POST /address-discovery/research/:caseDebtorId/start (research start)
   /// - AddressDiscoveryService.updateResearchStatus() → internal research progress update
   /// - AddressDiscoveryService.completeResearch() → PUT /address-discovery/research/:caseDebtorId/complete (historical closure)
@@ -101,7 +108,12 @@ export class AddressDiscoveryService {
   /// - AddressDiscoveryService.suggestNextAction() → GET /address-discovery/research/:caseDebtorId/suggestions (suggestion calculation)
   /// </remarks>
   async getResearchStatus(tenantId: string, caseDebtorId: string, caseFilter?: Prisma.CaseWhereInput) {
-    const research = await this.getOrCreateResearch(tenantId, caseDebtorId);
+    // Y-3 (FINAL R04): okuma satır açmaz. Kayıt yoksa başlamamış araştırma döner; pasif / olmayan dosya borçlusu yine reddedilir.
+    let research: AddressResearch | ReturnType<typeof notStartedResearch> | null = await this.findResearchForTenant(tenantId, caseDebtorId);
+    if (!research) {
+      await this.caseDebtorLifecycleGuard.assertActiveByCaseDebtorId(tenantId, caseDebtorId);
+      research = notStartedResearch(tenantId, caseDebtorId);
+    }
 
     // İlgili verileri al
     const caseDebtor = await this.prisma.caseDebtor.findFirst({
@@ -464,6 +476,7 @@ export class AddressDiscoveryService {
   /// <remarks>
   /// Çağrıldığı yerler:
   /// - AddressDiscoveryService.getOrCreateResearch() → tenant-safe existing AddressResearch lookup before optional create
+  /// - AddressDiscoveryService.getResearchStatus() → salt okuma
   /// </remarks>
   private async findResearchForTenant(tenantId: string, caseDebtorId: string) {
     return this.prisma.addressResearch.findFirst({

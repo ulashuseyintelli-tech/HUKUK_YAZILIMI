@@ -1,3 +1,4 @@
+import { DebtorType } from "@prisma/client";
 import {
   IsString,
   IsOptional,
@@ -41,6 +42,16 @@ export enum LiabilityType {
 export class AddDebtorToCaseDto {
   @IsString()
   debtorId: string;
+
+  /** Yalnız borçlu kullanıcının görünüm kapsamında değilse gerekir: borçlunun TCKN / VKN / DETSİS / muris TCKN numarası (FINAL R04 8-A). */
+  @IsString()
+  @IsOptional()
+  identityNo?: string;
+
+  /** Yalnız `debtorId` bir kimlik başvurusuysa (`kimlik-ref:…`) gerekir: numaranın hangi tür borçluya ait olduğu. */
+  @IsEnum(DebtorType)
+  @IsOptional()
+  debtorType?: DebtorType;
 
   @IsEnum(DebtorRole)
   @IsOptional()

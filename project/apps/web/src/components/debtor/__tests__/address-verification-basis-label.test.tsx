@@ -19,7 +19,7 @@ vi.mock("@/components/debtor/NewDebtorModal", () => ({ NewDebtorModal: () => nul
 
 const row = (over: Record<string, unknown>) => ({
   id: "a1", type: "MERNIS", source: "MERNIS", street: "Sentetik Sk. 1", city: "Ankara", fullText: "Sentetik Sk. 1, Ankara", legalPriority: "HIGH",
-  canApply21_2: true, verified: true, riskFlags: [], isPrimary: false, tk21_2Applied: false, fromCase: { id: "c2", fileNumber: "S-1" }, ...over,
+  canApply21_2: true, verified: true, riskFlags: [], isPrimary: false, tk21_2Applied: false, addressId: "a1", fromCaseId: "c2", fromCaseFileNumber: "S-1", ...over,
 });
 
 /** Rozeti gösteren dört ekran, aynı adres satırıyla. */

@@ -94,6 +94,30 @@ describe('dosya açılışında çek tazminatı K3 talebi (commit sonrası)', ()
     }));
   });
 
+  it('FINAL R04 8-A: önizleme kimlik başvurusuyla gösterilmişse özet aynı kalır; talep çözülmüş borçlu kimlikleriyle açılır', async () => {
+    const formation = okFormation();
+    const { service } = buildService(formation);
+    const shown = [{ debtorId: 'kimlik-ref:a', role: 'KESIDECI' }, { debtorId: 'd-aval', role: 'AVAL', avalForDebtorId: 'kimlik-ref:a' }];
+    const refs = new Map([['kimlik-ref:a', 'd-kesideci']]);
+    const dto = (service as any).bindIdentityReferences({
+      caseDebtors: shown,
+      checkPenaltyFormation: { requested: true, idempotencyKey: 'wizard-key-0001', previewHash: previewHashFor([CEK], shown), pursuedDebtorIds: ['kimlik-ref:a', 'd-aval'] },
+    }, refs);
+    expect(dto.caseDebtors).toEqual([{ debtorId: 'd-kesideci', role: 'KESIDECI' }, { debtorId: 'd-aval', role: 'AVAL', avalForDebtorId: 'd-kesideci' }]);
+    const outcome = await (service as any).requestCheckPenaltyFormationAfterCommit('t1', 'user-1', dto, 'case-1', [CEK], refs);
+    expect(outcome.skippedReason).toBeUndefined();
+    expect(formation.request).toHaveBeenCalledWith('t1', 'user-1', expect.objectContaining({ liableDebtorIds: ['d-kesideci', 'd-aval'] }));
+  });
+
+  it('FINAL R04 8-A: iki satır aynı borçluya aynı rolle çözülürse 409; farklı rol kabul edilir', () => {
+    const { service } = buildService(okFormation());
+    const bind = (roles: string[]) => (service as any).bindIdentityReferences(
+      { caseDebtors: [{ debtorId: 'd1', role: roles[0] }, { debtorId: 'kimlik-ref:a', role: roles[1] }] }, new Map([['kimlik-ref:a', 'd1']]),
+    );
+    expect(() => bind(['KESIDECI', 'KESIDECI'])).toThrow(ConflictException);
+    expect(bind(['KESIDECI', 'CIRANTA']).caseDebtors.map((d: any) => d.debtorId)).toEqual(['d1', 'd1']);
+  });
+
   it('tekrar istek: talep servisi replay döner → REPLAYED (ikinci kayıt yok; anahtar aynı)', async () => {
     const formation = okFormation(true);
     const { call } = buildService(formation);
