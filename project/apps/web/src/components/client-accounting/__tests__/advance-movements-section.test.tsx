@@ -31,11 +31,13 @@ beforeEach(() => {
   });
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
-const show = () => render(
-  <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><AdvanceMovementsSection caseId="case-1" currency="TRY" /></QueryClientProvider>,
+type Account = Parameters<typeof AdvanceMovementsSection>[0]['account'];
+const TRY_ACCOUNT: Account = { exists: true, balance: '1000', currency: 'TRY' };
+const show = (account: Account = TRY_ACCOUNT, caseCurrency = 'TRY') => render(
+  <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><AdvanceMovementsSection caseId="case-1" caseCurrency={caseCurrency} account={account} /></QueryClientProvider>,
 );
-const openForm = async () => {
-  show();
+const openForm = async (account?: Account, caseCurrency?: string) => {
+  show(account, caseCurrency);
   await waitFor(() => expect(screen.getByRole('button', { name: 'Hareket Ekle' })).not.toBeDisabled());
   fireEvent.click(screen.getByRole('button', { name: 'Hareket Ekle' }));
 };
@@ -54,6 +56,43 @@ describe('Masraf avansı hareketleri', () => {
     save();
     expect(await screen.findByRole('status')).toHaveTextContent('Hareket kaydedildi.');
     expect(posts()).toEqual([{ path: '/cases/case-1/balance/credit', key: expect.stringMatching(/.{16,}/), body: { amount: 1250.5, currency: 'TRY', clientId: 'b', source: 'manual' } }]);
+  });
+
+  it('dövizli dosyada TL avans hesabı varsa hareket TL gider; para birimi sorulmaz', async () => {
+    data = { ...OWNERSHIP, selectionRequired: false };
+    await openForm(TRY_ACCOUNT, 'USD');
+    expect(screen.queryByLabelText('Para birimi')).toBeNull();
+    set('Tutar (TRY)', '500');
+    save();
+    await waitFor(() => expect(posts().map((p) => p.body)).toEqual([{ amount: 500, currency: 'TRY', source: 'manual' }]));
+  });
+
+  it('dövizli dosyada hesap yoksa para birimi seçilmeden yazılmaz; seçilen gider', async () => {
+    data = { ...OWNERSHIP, selectionRequired: false };
+    await openForm({ exists: false }, 'USD');
+    set('Tutar', '5000');
+    save();
+    expect(await screen.findByRole('alert')).toHaveTextContent('para birimini seçin');
+    expect(posts()).toEqual([]);
+    expect(within(screen.getByLabelText('Para birimi')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Para birimi seçin', 'TRY', 'USD']);
+    set('Para birimi', 'TRY');
+    save();
+    await waitFor(() => expect(posts().map((p) => p.body)).toEqual([{ amount: 5000, currency: 'TRY', source: 'manual' }]));
+  });
+
+  it('TL dosyada hesap yoksa seçim sorulmaz, hareket TL gider', async () => {
+    data = { ...OWNERSHIP, selectionRequired: false };
+    await openForm({ exists: false }, 'TRY');
+    expect(screen.queryByLabelText('Para birimi')).toBeNull();
+    set('Tutar (TRY)', '5');
+    save();
+    await waitFor(() => expect(posts().map((p) => p.body)).toEqual([{ amount: 5, currency: 'TRY', source: 'manual' }]));
+  });
+
+  it('hesap okunamadıysa hareket eklenemez ve nedeni yazar', async () => {
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><AdvanceMovementsSection caseId="case-1" caseCurrency="USD" account={undefined} accountFailed /></QueryClientProvider>);
+    expect(await screen.findByText(/para birimi okunamadığı için/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Hareket Ekle' })).toBeDisabled();
   });
 
   it('hatadan sonra aynı içerik aynı anahtarla, değişen müvekkil yeni anahtarla gider; sunucunun nedeni gösterilir', async () => {

@@ -4,7 +4,7 @@ import { useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Card, Spinner } from '@hukuk/ui';
 import { createIdempotencyKey } from '@/lib/idempotency-key';
-import { formatMoneyString } from '@/lib/api/client-accounting';
+import { formatMoneyString, type CaseBalanceInfo } from '@/lib/api/client-accounting';
 import { caseBalanceOwnerApi, type AdvanceMovement, type AdvanceMovementKind, type AdvanceOwnership } from '@/lib/api/case-balance-owner';
 import { AccountingTable } from './AccountingTable';
 import { actionRefusalText, readRefusalText } from './read-refusal';
@@ -22,14 +22,20 @@ function movementLabel(row: AdvanceMovement) {
 /**
  * FINAL R04 K2-A — dosyanın masraf avansı hareketleri: elle yazım (çok müvekkilli dosyada müvekkil seçimi zorunlu), her hareketin
  * müvekkili ve sahibi belirsiz TEK hareketin belgeli ataması. Otomatik / toplu atama yoktur; tutar değiştirilemez.
+ *
+ * Para birimi avans HESABINDAN gelir, dosyadan değil: dövizli dosyada masraf avansı TL olabilir ve hesabın para birimi sonradan
+ * değişmez. Hesap yoksa dövizli dosyada kullanıcı seçer; hesap okunamadıysa (`account` yok) hareket eklenemez.
  */
-export function AdvanceMovementsSection({ caseId, currency }: { caseId: string; currency: string }) {
+export function AdvanceMovementsSection({ caseId, caseCurrency, account, accountFailed = false }: {
+  caseId: string; caseCurrency: string; account: CaseBalanceInfo | undefined; accountFailed?: boolean;
+}) {
   const cache = useQueryClient();
   const [writing, setWriting] = useState(false);
   const [assigning, setAssigning] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const query = useQuery({ queryKey: ['case-advance-ownership', caseId], queryFn: () => caseBalanceOwnerApi.get(caseId), retry: false });
   const data = query.data;
+  const fixedCurrency = account?.exists ? account.currency : caseCurrency === 'TRY' ? 'TRY' : null;
   const nameOf = (id: string | null) => data?.clients.find((c) => c.id === id)?.name ?? 'Bilinmeyen müvekkil';
 
   const done = (text: string) => {
@@ -45,13 +51,15 @@ export function AdvanceMovementsSection({ caseId, currency }: { caseId: string; 
       <section aria-label="Masraf avansı hareketleri">
         <div className="flex items-center justify-between mb-3">
           <h2 className="font-medium text-gray-900">Masraf Avansı Hareketleri</h2>
-          {data?.canWrite && <Button size="sm" onClick={() => { setNotice(''); setWriting((open) => !open); }}>Hareket Ekle</Button>}
+          {data?.canWrite && <Button size="sm" disabled={!account} onClick={() => { setNotice(''); setWriting((open) => !open); }}>Hareket Ekle</Button>}
         </div>
         {notice && <p role="status" className="mb-2 text-sm text-emerald-700">{notice}</p>}
         {query.isLoading && <Spinner className="w-5 h-5" />}
         {query.isError && <p role="alert" className="text-sm text-red-600">{readRefusalText(query.error, 'Avans hareketleri yüklenemedi.')}</p>}
         {data && !data.canWrite && <p role="note" className="mb-2 text-sm text-gray-600">Hareket eklemek ve müvekkilini belirlemek ortak ya da yönetici yetkisi ister.</p>}
-        {data?.canWrite && writing && <MovementForm caseId={caseId} currency={currency} data={data} onCancel={() => setWriting(false)} onDone={() => done('Hareket kaydedildi.')} />}
+        {data?.canWrite && !account && accountFailed && <p role="note" className="mb-2 text-sm text-gray-600">Avans hesabının para birimi okunamadığı için hareket eklenemiyor. Sayfayı yenileyin.</p>}
+        {/* key: hesabın para birimi form açıkken belirlenirse yazılmış tutar başka para birimine taşınmaz, form baştan açılır. */}
+        {data?.canWrite && writing && account && <MovementForm key={fixedCurrency ?? 'secim'} caseId={caseId} fixedCurrency={fixedCurrency} caseCurrency={caseCurrency} data={data} onCancel={() => setWriting(false)} onDone={() => done('Hareket kaydedildi.')} />}
         {data && (data.rows.length === 0 ? <p className="text-sm text-gray-500 py-4 text-center">Avans hareketi yok.</p> : (
           <div className="overflow-auto border rounded-lg">
             <AccountingTable head={<><th>Tarih</th><th>Tür</th><th className="text-right">Tutar</th><th>Açıklama</th><th>Müvekkil</th><th /></>}>
@@ -113,10 +121,12 @@ function ClientSelect({ id, data, value, onChange }: { id: string; data: Advance
   );
 }
 
-function MovementForm({ caseId, currency, data, onCancel, onDone }: {
-  caseId: string; currency: string; data: AdvanceOwnership; onCancel: () => void; onDone: () => void;
+function MovementForm({ caseId, fixedCurrency, caseCurrency, data, onCancel, onDone }: {
+  caseId: string; fixedCurrency: string | null; caseCurrency: string; data: AdvanceOwnership; onCancel: () => void; onDone: () => void;
 }) {
   const [kind, setKind] = useState<AdvanceMovementKind>('credit');
+  const [chosenCurrency, setChosenCurrency] = useState('');
+  const currency = fixedCurrency ?? chosenCurrency;
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
   const [clientId, setClientId] = useState('');
@@ -129,6 +139,7 @@ function MovementForm({ caseId, currency, data, onCancel, onDone }: {
     event.preventDefault();
     if (!AMOUNT.test(amount.trim()) || Number(amount.trim().replace(',', '.')) <= 0) return setError('Geçerli bir tutar girin (örnek: 1250,50).');
     if (data.selectionRequired && !clientId) return setError('Bu dosyada birden çok müvekkil var; hareketin müvekkilini seçin.');
+    if (!currency) return setError('Avans hesabının para birimini seçin.');
     const input = { amount: Number(amount.trim().replace(',', '.')), currency, ...(description.trim() ? { description: description.trim() } : {}), ...(clientId ? { clientId } : {}) };
     setBusy(true);
     setError('');
@@ -153,9 +164,20 @@ function MovementForm({ caseId, currency, data, onCancel, onDone }: {
         </select>
       </div>
       <div>
-        <label htmlFor="advance-amount" className="block text-xs font-medium text-gray-600 mb-1">Tutar ({currency})</label>
+        <label htmlFor="advance-amount" className="block text-xs font-medium text-gray-600 mb-1">{currency ? `Tutar (${currency})` : 'Tutar'}</label>
         <input id="advance-amount" inputMode="decimal" className={field} value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0,00" />
       </div>
+      {!fixedCurrency && (
+        <div>
+          <label htmlFor="advance-currency" className="block text-xs font-medium text-gray-600 mb-1">Para birimi</label>
+          <select id="advance-currency" className={field} value={chosenCurrency} onChange={(e) => setChosenCurrency(e.target.value)}>
+            <option value="">Para birimi seçin</option>
+            <option value="TRY">TRY</option>
+            <option value={caseCurrency}>{caseCurrency}</option>
+          </select>
+          <p className="mt-1 text-xs text-amber-800">Avans hesabı bu para biriminde açılır ve sonradan değiştirilemez. TL masraf ödemeleri yalnız TL hesaba işlenebilir.</p>
+        </div>
+      )}
       {data.selectionRequired && <ClientSelect id="advance-client" data={data} value={clientId} onChange={setClientId} />}
       <div>
         <label htmlFor="advance-description" className="block text-xs font-medium text-gray-600 mb-1">Açıklama</label>
