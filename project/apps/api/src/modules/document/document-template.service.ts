@@ -218,7 +218,8 @@ export class DocumentTemplateService {
     }
     const lawyer = caseData.lawyers[0]?.lawyer;
     const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(
-      this.prisma, this.auditService, tenantId, caseId, caseData.client ? [caseData.client] : [], identityAccess,
+      this.prisma, this.auditService, tenantId, caseId, caseData.client ? [caseData.client] : [],
+      (client) => [effectiveClientIdentityNo(client)], identityAccess,
     );
 
     // Tutarları hesapla — onaylı değer bağlı kanonik kalemden okunur (owner 19.11.2026): Due'daki eski tutar yerine

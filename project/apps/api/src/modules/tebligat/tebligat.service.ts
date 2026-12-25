@@ -646,26 +646,36 @@ export class TebligatService {
   }
 
   /**
-   * Tebligatın çıkarıldığı adres için "TK 21/2 uygulanamaz" kararı kayıtlı mı. Tebligat adres satırına bağlıysa yalnız o satırın (silindiyse
-   * son hâlinin) kararı geçerlidir. Bağlı değilse borçlunun metni aynı olan adresine, o yoksa MERNİS adreslerine bakılır.
+   * Tebligatın çıkarıldığı adres için "TK 21/2 uygulanamaz" kararı kayıtlı mı. Tebligat adres satırına bağlıysa yalnız o satıra (silindiyse
+   * son hâline), bağlı değilse borçlunun metni aynı olan adresine, o yoksa MERNİS adreslerine bakılır. Güncel metin tebligattakiyle
+   * eşleşmiyorsa önce o metnin geçmişteki son hâlinin kararı geçerlidir: metin düzenlenince karar satırdan düşer, evrak eski metne gitmiştir.
+   * ELIGIBILITY_CLEARED aranmaz; kullanıcının kaldırdığı karar yeniden canlanmaz.
    */
   private async tk21_2Refused(tenantId: string, tebligat: { addressId?: string | null; caseDebtorId?: string | null; addressText: string }): Promise<boolean> {
     const refused = (row: { tk21_2Eligibility: string | null }) => row.tk21_2Eligibility === "NOT_APPLICABLE";
-    const deleted = (where: Prisma.DebtorAddressHistoryWhereInput) =>
-      this.prisma.debtorAddressHistory.findMany({ where: { ...where, tenantId, event: "DELETED" } });
+    const sameText = (row: { street: string; district: string | null; city: string }) => foldField(addressFullText(row)) === foldField(tebligat.addressText);
+    const history = (where: Prisma.DebtorAddressHistoryWhereInput) =>
+      this.prisma.debtorAddressHistory.findMany({
+        where: { ...where, tenantId, event: { in: ["DELETED", "TEXT_CHANGED"] } },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      });
     if (tebligat.addressId) {
       const address = await this.prisma.debtorAddress.findFirst({ where: { id: tebligat.addressId, debtor: { tenantId } } });
-      return address ? refused(address) : (await deleted({ addressId: tebligat.addressId })).some(refused);
+      if (address && sameText(address)) return refused(address);
+      const past = await history({ addressId: tebligat.addressId });
+      const sent = past.find(sameText);
+      if (sent?.tk21_2Eligibility) return refused(sent);
+      return address ? refused(address) : past.some((row) => row.event === "DELETED" && refused(row));
     }
     if (!tebligat.caseDebtorId) return false;
     const caseDebtor = await this.prisma.caseDebtor.findFirst({ where: { id: tebligat.caseDebtorId, case: { tenantId } }, select: { debtorId: true } });
     if (!caseDebtor) return false;
     const { debtorId } = caseDebtor;
-    const sameText = (row: { street: string; district: string | null; city: string }) => foldField(addressFullText(row)) === foldField(tebligat.addressText);
     const addresses = await this.prisma.debtorAddress.findMany({ where: { debtorId } });
     const matching = addresses.filter(sameText);
     if (matching.length) return matching.some(refused);
-    return addresses.some((row) => row.type === "MERNIS" && refused(row)) || (await deleted({ debtorId })).some((row) => sameText(row) && refused(row));
+    const sent = (await history({ debtorId })).find(sameText);
+    return sent?.tk21_2Eligibility ? refused(sent) : addresses.some((row) => row.type === "MERNIS" && refused(row));
   }
 
   /**
