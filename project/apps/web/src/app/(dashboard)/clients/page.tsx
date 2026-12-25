@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import type { Client } from '@/lib/api/client.types';
+import { clientReadDeniedText } from '@/components/client/client-read-denied';
 import {
   clientDisplayName,
   clientIdentity,
@@ -57,7 +58,7 @@ export default function ClientsListPage() {
         const list = (res?.data ?? []) as Client[];
         if (active) setClients(Array.isArray(list) ? list : []);
       } catch (e: any) {
-        if (active) setError(e?.message || 'Müvekkiller yüklenemedi');
+        if (active) setError(clientReadDeniedText(e, 'liste') ?? (e?.message || 'Müvekkiller yüklenemedi'));
       } finally {
         if (active) setLoading(false);
       }
@@ -78,7 +79,7 @@ export default function ClientsListPage() {
           <h1 className="text-xl font-bold flex items-center gap-2">
             <Users className="h-5 w-5 text-primary" /> Müvekkiller
           </h1>
-          <p className="text-sm text-gray-500 mt-1">{clients.length} müvekkil</p>
+          {!error && <p className="text-sm text-gray-500 mt-1">{clients.length} müvekkil</p>}
         </div>
         <Link
           href="/clients/new"

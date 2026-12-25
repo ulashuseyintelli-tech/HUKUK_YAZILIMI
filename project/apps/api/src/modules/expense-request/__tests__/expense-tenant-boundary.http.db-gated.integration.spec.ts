@@ -22,6 +22,7 @@ import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { CasePolicyEngine } from '../../policy-engine/case-policy-engine.service';
 import { ActionCode } from '../../policy-engine/types/action-code.enum';
+import { formatTrAmount } from '../../client-statement/client-statement-pdf.document';
 import { StageTriggerModule } from '../../stage-trigger/stage-trigger.module';
 
 /**
@@ -550,7 +551,7 @@ describeWithDisposableDb('Masraf kapısı ve paket hesabı — büro (tenant) s�
         status: 201,
         body: {
           action: 'OPEN_EXPENSE_MODAL',
-          blockReason: `Yetersiz bakiye. Gerekli: ${computed.body.totalSuggested} TL, Mevcut: avans kaydı yok`,
+          blockReason: `Yetersiz bakiye. Gerekli: ${formatTrAmount(String(computed.body.totalSuggested))} TL, Mevcut: avans kaydı yok`,
           suggestion: {
             title: `${computed.body.packageName} için masraf gerekiyor`,
             description: expect.stringMatching(/^Toplam: .+ TL$/),

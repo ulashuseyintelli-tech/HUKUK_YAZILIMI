@@ -403,7 +403,8 @@ export function NewDebtorModal({ initialType, editDebtor, onSave, onClose, onUse
 
         <form onSubmit={handleSubmit} className="p-4 overflow-y-auto max-h-[calc(90vh-130px)]">
           {error && (
-            <div className="mb-4 p-3 bg-red-50 text-red-600 rounded-lg text-sm">{error}</div>
+            // Form kaydırılır, Kaydet en alttadır: hata üstte sabit kalır.
+            <div role="alert" className="sticky top-0 z-10 mb-4 p-3 bg-red-50 text-red-600 rounded-lg text-sm shadow">{error}</div>
           )}
 
           {/* Tip Seçimi */}

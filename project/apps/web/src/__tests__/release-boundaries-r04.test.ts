@@ -34,8 +34,7 @@ describe("R8-3 — API adresi web derlemesine gömülmez", () => {
   });
 
   it("hiçbir istek sabit localhost adresine yazılmaz", () => {
-    // Tek istisna örnek veri düğmesidir: sunucu adresinden açılan ekranda çalışır hâle gelmesin diye bilerek yerel bırakıldı.
-    expect(using(/^(?!\s*(?:\*|\/\/)).*fetch\(\s*["'`]https?:\/\/(localhost|127\.0\.0\.1)/m)).toEqual(["components/quick-actions.tsx"]);
+    expect(using(/^(?!\s*(?:\*|\/\/)).*fetch\(\s*["'`]https?:\/\/(localhost|127\.0\.0\.1)/m)).toEqual([]);
   });
 
   it("derleme ayarı API adresini paket ortamına koymaz", () => {

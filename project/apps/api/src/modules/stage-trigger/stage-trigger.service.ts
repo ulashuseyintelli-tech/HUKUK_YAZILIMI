@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException, BadRequestException, Logger, Inject, Optional } from '@nestjs/common';
+import { formatTrAmount } from '../client-statement/client-statement-pdf.document';
 import { PrismaService } from '@/prisma/prisma.service';
 import { CostPackageService } from '@/modules/cost-package/cost-package.service';
 import { CaseBalanceService } from '@/modules/case-balance/case-balance.service';
@@ -375,7 +376,7 @@ export class StageTriggerService {
     // Avans kaydı yoksa (okuma artık satır oluşturmaz) kullanılabilir avans yoktur → karşılaştırma ve mesaj bugünkü sıfır bakiyeyle aynı.
     const availableAdvance = balance.exists ? String(balance.balance) : '0';
     // MESAJ yokluğu "0 TL" diye (gerçek sıfır bakiye gibi) YAZMAZ — owner kararı 5: yokluk sahte sıfır kaydı gibi üretilmez.
-    const availableAdvanceText = balance.exists ? `${availableAdvance} TL` : 'avans kaydı yok';
+    const availableAdvanceText = balance.exists ? `${formatTrAmount(availableAdvance)} TL` : 'avans kaydı yok';
 
     const hidden = await totalsHidden();
 
@@ -389,7 +390,7 @@ export class StageTriggerService {
           description: hidden
             ? `Masraf avansı yönünden engel yok. Gönderim yapabilirsiniz. ${CASE_EXPENSE_TOTALS_HIDDEN_NOTICE}`
             : balance.exists
-              ? `Bakiyeniz yeterli (${availableAdvance} TL). Gönderim yapabilirsiniz.`
+              ? `Bakiyeniz yeterli (${availableAdvanceText}). Gönderim yapabilirsiniz.`
               : 'Gerekli avans tutarı yok. Gönderim yapabilirsiniz.',
           packageCode,
         },
@@ -401,10 +402,10 @@ export class StageTriggerService {
       action: 'OPEN_EXPENSE_MODAL',
       blockReason: hidden
         ? `Yetersiz bakiye. ${CASE_EXPENSE_TOTALS_HIDDEN_NOTICE}`
-        : `Yetersiz bakiye. Gerekli: ${computed.totalSuggested} TL, Mevcut: ${availableAdvanceText}`,
+        : `Yetersiz bakiye. Gerekli: ${formatTrAmount(computed.totalSuggested)} TL, Mevcut: ${availableAdvanceText}`,
       suggestion: {
         title: `${computed.packageName} için masraf gerekiyor`,
-        description: `Toplam: ${computed.totalSuggested.toLocaleString('tr-TR')} TL`,
+        description: `Toplam: ${formatTrAmount(computed.totalSuggested)} TL`,
         packageCode,
       },
     };

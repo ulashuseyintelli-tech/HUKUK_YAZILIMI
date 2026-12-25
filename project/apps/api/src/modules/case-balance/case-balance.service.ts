@@ -4,6 +4,7 @@ import { limited } from '../../common/f03-boundary';
 import { PrismaService } from '@/prisma/prisma.service';
 import { ClientNotificationService } from '@/modules/client-notification/client-notification.service';
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
+import { displayCurrency, formatTrAmount } from '@/modules/client-statement/client-statement-pdf.document';
 import { capacityFromUser, isOfficeAdminCapacity } from '@/modules/policy-engine/effective-permission-mapping';
 import {
   AccountingJournalWriterService,
@@ -14,6 +15,11 @@ import {
   type BalanceLedgerRecordedType,
   type ValidatedJournalEntryDraft,
 } from '../accounting-journal';
+
+function insufficientAdvanceMessage(available: Prisma.Decimal, required: number, currency: string): string {
+  const unit = displayCurrency(currency);
+  return `Yetersiz bakiye. Mevcut: ${formatTrAmount(available)} ${unit}, Gerekli: ${formatTrAmount(required)} ${unit}`;
+}
 
 /**
  * Case Balance Service (Masraf Avansı Ledger)
@@ -464,7 +470,7 @@ export class CaseBalanceService {
         }
       }
       if (new Prisma.Decimal(balance.balance).lt(dto.amount)) {
-        throw new InsufficientAdvanceException(`Yetersiz bakiye. Mevcut: ${balance.balance} ${currency}, Gerekli: ${dto.amount} ${currency}`);
+        throw new InsufficientAdvanceException(insufficientAdvanceMessage(balance.balance, dto.amount, currency));
       }
       // Ledger kaydı oluştur (negatif tutar)
       const ledger = await tx.balanceLedger.create({
@@ -625,7 +631,7 @@ export class CaseBalanceService {
       }
 
       if (new Prisma.Decimal(balance.balance).lt(dto.amount)) {
-        throw new InsufficientAdvanceException(`Yetersiz bakiye. Mevcut: ${balance.balance} ${currency}, Gerekli: ${dto.amount} ${currency}`);
+        throw new InsufficientAdvanceException(insufficientAdvanceMessage(balance.balance, dto.amount, currency));
       }
 
       const ledger = await tx.balanceLedger.create({

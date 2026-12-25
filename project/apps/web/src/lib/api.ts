@@ -309,11 +309,11 @@ class ApiClient {
       }
       // Network hatası - API'ye bağlanılamıyor
       if (err.name === 'TypeError' && err.message === 'Failed to fetch') {
-        throw new Error('API sunucusuna bağlanılamıyor. Lütfen API\'nin çalıştığından emin olun (http://localhost:8080). Terminalde "pnpm run dev" komutunu çalıştırın.');
+        throw new Error('Sunucuya bağlanılamıyor. İnternet bağlantınızı denetleyip yeniden deneyin; sorun sürerse büro yöneticisine bildirin.');
       }
       // ERR_CONNECTION_REFUSED
       if (err.message?.includes('ERR_CONNECTION_REFUSED') || err.message?.includes('ECONNREFUSED')) {
-        throw new Error('API sunucusu yanıt vermiyor. Lütfen API\'yi yeniden başlatın.');
+        throw new Error('Sunucu yanıt vermiyor. Biraz sonra yeniden deneyin; sorun sürerse büro yöneticisine bildirin.');
       }
       throw err;
     }
