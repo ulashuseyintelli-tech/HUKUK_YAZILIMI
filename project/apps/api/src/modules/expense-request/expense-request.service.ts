@@ -1,8 +1,9 @@
 import { withSystemCreation } from '../task/task-history';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Inject, forwardRef, Logger, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
-import { DUE_OVERLAY_CLAIM_ITEM_SELECT, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
-import { ExpenseRequestStatus, ExpenseGateType, Prisma, BalanceLedgerType } from '@prisma/client';
+import { DUE_OVERLAY_CLAIM_ITEM_SELECT, dueSyncSourceDueId, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
+import { ExpenseRequestStatus, ExpenseGateType, Prisma, BalanceLedgerType, type Case, type ClaimItem, type Due } from '@prisma/client';
+import { rateToPercent } from '@shared/types';
 import { CaseBalanceService } from '@/modules/case-balance/case-balance.service';
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
 import { OfficeService } from '@/modules/office/office.service';
@@ -42,6 +43,9 @@ import {
 
 import { findExpenseCatalogEntry } from './expense-item-catalog';
 import { InterestEngineService } from '@/modules/interest-engine/interest-engine.service';
+import { casePrincipalInterest, dueToClaimItemInput, unresolvedInterestError } from '@/modules/interest-engine/orchestration/case-principal-interest';
+import { toClaimItemInput } from '@/modules/interest-engine/orchestration/claim-item-input';
+import { readPolicyHoldClaimItemIds } from '@/modules/interest-engine/orchestration/claim-formation-policy-hold.reader';
 import { INTEREST_RATE_UNAVAILABLE_CODE } from '@/modules/interest-engine/rates/interest-rate-unavailable';
 import { InterestTypeCode } from '@/modules/interest-engine/types/domain.types';
 import { incompleteSuggestionConflictBody, loadIncompleteSuggestion } from '@/modules/cost-package/cost-package-basis';
@@ -1402,6 +1406,59 @@ export class ExpenseRequestService {
   }
 
   /**
+   * Peşin harç matrahındaki takip öncesi faiz. Her asıl alacağın faizi takip belgesiyle aynı yerden çözülür: faiz
+   * istenmeyen kalem 0, sözleşme faizi kalemde yazılı oran, değişken faiz oran tablosu (dönem içindeki değişiklik gün gün).
+   * Hesaplanamayan faiz 0 sayılmaz ve başka orana düşülmez: peşin harç yanlış çıkar → 409, hiçbir kayıt yazılmaz.
+   *
+   * <remarks>Çağrıldığı yerler: createOpeningExpenseSet().</remarks>
+   */
+  private async openingPreInterest(
+    tenantId: string,
+    caseItem: Case & { claimItems: ClaimItem[] },
+    dues: Due[],
+    from: Date,
+    to: Date,
+  ): Promise<number> {
+    const stop = (reason: string, message: string) => new ConflictException({
+      code: INTEREST_RATE_UNAVAILABLE_CODE, reason, message: `Açılış masraf talebi oluşturulmadı: ${message}`,
+    });
+    const holds = await readPolicyHoldClaimItemIds(this.prisma, tenantId, caseItem.id);
+    const items = dues.map((due) => {
+      const linked = caseItem.claimItems.find((item) => due.id && dueSyncSourceDueId(item.metadata) === due.id);
+      return linked ? toClaimItemInput(linked, holds) : dueToClaimItemInput(due, 'PRINCIPAL');
+    });
+
+    const requests = new Map<string, { principalAmount: number; interestType: InterestTypeCode; fixedRate?: number }>();
+    for (const item of casePrincipalInterest(caseItem, items)) {
+      if (item.kind === 'NO_INTEREST') continue;
+      if (item.kind === 'UNRESOLVED' || !item.interestTypeCode) {
+        const error = unresolvedInterestError(item);
+        throw stop(error.reason, error.message);
+      }
+      const key = `${item.interestTypeCode}|${item.fixedRate ?? ''}`;
+      const same = requests.get(key);
+      if (same) same.principalAmount = Math.round((same.principalAmount + item.amount) * 100) / 100;
+      else {
+        requests.set(key, {
+          principalAmount: item.amount,
+          interestType: item.interestTypeCode,
+          ...(item.fixedRate != null ? { fixedRate: Number(rateToPercent(item.fixedRate).toFixed(4)) } : {}),
+        });
+      }
+    }
+
+    let total = 0;
+    for (const request of requests.values()) {
+      const interest = await this.interestEngine?.previewCalculation({ tenantId, ...request, startDate: from.toISOString(), endDate: to.toISOString() });
+      if (interest?.success && interest.data) total += interest.data.estimatedInterest;
+      else if (interest?.error?.code !== 'INVALID_DATE_RANGE') {
+        throw stop(interest?.error?.code ?? 'SERVICE_UNAVAILABLE', interest?.error?.message ?? 'Faiz hesabı şu anda yapılamıyor. Biraz sonra yeniden deneyin.');
+      }
+    }
+    return total;
+  }
+
+  /**
    * Otomatik açılış masraf seti oluştur
    * Case oluşturulduğunda çağrılır
    *
@@ -1484,7 +1541,6 @@ export class ExpenseRequestService {
 
     // Çek/Senet takiplerinde tazminat ve komisyon ekle
     const isCek = caseItem.type === 'CHECK';
-    const isSenet = caseItem.type === 'BOND';
     
     let tazminat = 0;
     let komisyon = 0;
@@ -1503,23 +1559,7 @@ export class ExpenseRequestService {
         const takipTarihi = new Date(caseItem.caseDate);
         
         if (vadeTarihi < takipTarihi && asilAlacak > 0) {
-          // Çek / senette ticari (avans), ötekilerde yasal faiz; dönem içindeki oran değişiklikleri gün gün uygulanır.
-          const interest = await this.interestEngine?.previewCalculation({
-            tenantId,
-            principalAmount: asilAlacak,
-            startDate: vadeTarihi.toISOString(),
-            endDate: takipTarihi.toISOString(),
-            interestType: isCek || isSenet ? InterestTypeCode.COMMERCIAL_AVANS_3095_2_2 : InterestTypeCode.LEGAL_3095,
-          });
-          if (interest?.success && interest.data) takipOncesiFaiz = interest.data.estimatedInterest;
-          else if (interest?.error?.code !== 'INVALID_DATE_RANGE') {
-            // Eksik faiz 0 sayılmaz ve eski orana düşülmez: peşin harç yanlış çıkar → hiçbir kayıt yazılmadan durur.
-            throw new ConflictException({
-              code: INTEREST_RATE_UNAVAILABLE_CODE,
-              reason: interest?.error?.code ?? 'SERVICE_UNAVAILABLE',
-              message: `Açılış masraf talebi oluşturulmadı: ${interest?.error?.message ?? 'Faiz hesabı şu anda yapılamıyor. Biraz sonra yeniden deneyin.'}`,
-            });
-          }
+          takipOncesiFaiz = await this.openingPreInterest(tenantId, caseItem, canonicalPrincipalDues, vadeTarihi, takipTarihi);
         }
       }
     }
