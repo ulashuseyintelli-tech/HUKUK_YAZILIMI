@@ -524,17 +524,17 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
     describe("borçludaki tarihin hangi kayda dayandığı doğrulanamıyorsa bağ iddia edilmez", () => {
       const UNKNOWN = /borçludaki tebliğ (tarihinin|durumunun) \([^)]*20 Tem 2026\) hangi kayda dayandığı doğrulanamadı/;
       /** Olgu kaydı tutulmadan önce girilmiş 21/2 sonucu: tebligat, geçmiş satırı ve borçlu yazılıdır, olgu kaydı yoktur. */
-      const legacy = async () => {
+      const legacy = async (tebligat: object = {}) => {
         const w = await world();
         const address = await w.address();
-        const { id } = await w.send({ addressId: address.id, tk21Type: "TK_21_2", tebligSayilmaDate: new Date("2026-07-20"), status: "MUHTARLIGA_BIRAKILDI", pttResult: "MUHTARLIGA_BIRAKILDI" });
+        const { id } = await w.send({ addressId: address.id, tk21Type: "TK_21_2", tebligSayilmaDate: new Date("2026-07-20"), status: "MUHTARLIGA_BIRAKILDI", pttResult: "MUHTARLIGA_BIRAKILDI", ...tebligat });
         await db.caseDebtor.update({ where: { id: w.caseDebtorId }, data: { serviceStatus: "MUHTAR", deliveredAt: new Date("2026-07-20") } });
         await db.serviceHistory.create({ data: { caseDebtorId: w.caseDebtorId, fromStatus: "NOT_STARTED", toStatus: "MUHTAR", channel: "NORMAL", actionDate: new Date("2026-07-20"), note: TEBLIGAT_SYNC_NOTE } });
         return { w, address, id };
       };
 
-      it("olgu kaydı olmayan eski 21/2 yerine iade girilir", async () => {
-        const { w, id } = await legacy();
+      it.each([["posta sonucu yazılı", {}], ["posta sonucu alanı boş", { pttResult: null }]])("olgu kaydı olmayan eski 21/2 yerine iade girilir (%s)", async (_label, tebligat) => {
+        const { w, id } = await legacy(tebligat);
         const { message } = await w.left(id, returned("2026-07-25"));
         expect(await w.owned()).toEqual(["RETURNED", "2026-07-20"]);
         expect(message).toMatch(UNKNOWN);

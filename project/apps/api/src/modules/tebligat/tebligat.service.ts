@@ -530,7 +530,8 @@ export class TebligatService {
     const updated = await this.prisma.$transaction(async (tx) => {
       // Aynı tebligata eşzamanlı girilen iki sonuç sıraya girer: önceki rejim, ötekinin yazımı bittikten sonra okunur.
       const [current] = await tx.$queryRaw<{ tk21Type: Tk21Type | null; hadResult: boolean }[]>`
-        SELECT "tk21Type"::text AS "tk21Type", ("pttResult" IS NOT NULL OR "deliveredAt" IS NOT NULL) AS "hadResult" FROM "Tebligat" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR NO KEY UPDATE`;
+        SELECT "tk21Type"::text AS "tk21Type", ("pttResult" IS NOT NULL OR "deliveredAt" IS NOT NULL OR "tk21Type" IS NOT NULL) AS "hadResult"
+        FROM "Tebligat" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR NO KEY UPDATE`;
       dropsTk212 = dropsTk212From(current?.tk21Type);
       hadResult = !!current?.hadResult;
       const upd = await (tx as any).tebligat.update({ where: { id }, data: { ...(dropsTk212 && { tk21Type: null, tebligSayilmaDate: null }), ...updateData } });
