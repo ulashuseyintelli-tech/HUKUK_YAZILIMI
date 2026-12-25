@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const nav = vi.hoisted(() => ({ search: 'caseId=caseU' }));
 
+vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ user: { id: 'u1', tenantId: 't1', role: 'ADMIN' }, tenant: { id: 't1' } }) }));
 vi.mock('next/navigation', () => ({
   useParams: () => ({ clientId: 'c1' }),
   useSearchParams: () => new URLSearchParams(nav.search),

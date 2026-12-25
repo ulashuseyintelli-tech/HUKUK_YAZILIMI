@@ -7,6 +7,7 @@ import { apiClient } from '@/lib/api/client';
 
 const nav = vi.hoisted(() => ({ clientId: 'c1', caseId: 'case-1' }));
 vi.mock('next/navigation', () => ({ useParams: () => ({ clientId: nav.clientId }), useSearchParams: () => new URLSearchParams({ caseId: nav.caseId }), usePathname: () => '/clients/c1/accounting', useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
+vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ user: { id: 'u1', tenantId: 't1', role: 'ADMIN' }, tenant: { id: 't1' } }) }));
 vi.mock('@/lib/api/client', () => ({ apiClient: { get: vi.fn() } }));
 vi.mock('@/lib/api/client-accounting', async (original) => {
   const actual = await original<typeof import('@/lib/api/client-accounting')>();

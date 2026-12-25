@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { apiClient } from '@/lib/api/client';
 import { AdvanceMovementsSection } from '../AdvanceMovementsSection';
 
+vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ user: { id: 'u1', tenantId: 't1', role: 'ADMIN' }, tenant: { id: 't1' } }) }));
+
 /** FINAL R04 K2-A — çok müvekkilli dosyada seçim zorunlu, anahtar içeriğe bağlı, belgeli atama tek hareketle sınırlı. */
 const row = (id: string, state: string, clientId: string | null, history: unknown[] = []) => ({
   id, type: 'CREDIT', entryKind: null, amount: '150', currency: 'TRY', description: `satır ${id}`, createdAt: '2026-10-10T10:00:00.000Z',
@@ -18,29 +20,36 @@ const OWNERSHIP = {
 let request: MockInstance;
 let data: unknown;
 let fail: unknown;
+let hold: Promise<unknown> | null; // verilirse yazım yanıtı bekletilir
+let listFails: unknown;
 const posts = () => request.mock.calls.filter(([, options]) => options?.method === 'POST')
   .map(([path, options]) => ({ path, key: options.headers?.['Idempotency-Key'], body: JSON.parse(options.body) }));
 
 beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   data = OWNERSHIP;
   fail = null;
+  hold = null;
+  listFails = null;
+  sessionStorage.clear();
   request = vi.spyOn(apiClient, 'request').mockImplementation(async (_path: string, options?: RequestInit) => {
-    if (options?.method !== 'POST') return data as never;
+    if (options?.method !== 'POST') { if (listFails) throw listFails; return data as never; }
+    if (hold) return (await hold) as never;
     if (fail) throw fail;
     return { ledgerId: 'yeni' } as never;
   });
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
 type Account = Parameters<typeof AdvanceMovementsSection>[0]['account'];
 const TRY_ACCOUNT: Account = { exists: true, balance: '1000', currency: 'TRY' };
-const show = (account: Account = TRY_ACCOUNT, caseCurrency = 'TRY') => {
+const show = (account: Account = TRY_ACCOUNT, caseCurrency = 'TRY', caseId = 'case-1') => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const ui = (current: Account) => <QueryClientProvider client={client}><AdvanceMovementsSection caseId="case-1" caseCurrency={caseCurrency} account={current} /></QueryClientProvider>;
+  const ui = (current: Account) => <QueryClientProvider client={client}><AdvanceMovementsSection key={caseId} caseId={caseId} caseCurrency={caseCurrency} account={current} /></QueryClientProvider>;
   const view = render(ui(account));
   return { client, setAccount: (next: Account) => view.rerender(ui(next)) };
 };
-const openForm = async (account?: Account, caseCurrency?: string) => {
-  const shown = show(account, caseCurrency);
+const openForm = async (account?: Account, caseCurrency?: string, caseId?: string) => {
+  const shown = show(account, caseCurrency, caseId);
   await waitFor(() => expect(screen.getByRole('button', { name: 'Hareket Ekle' })).not.toBeDisabled());
   fireEvent.click(screen.getByRole('button', { name: 'Hareket Ekle' }));
   return shown;
@@ -48,6 +57,9 @@ const openForm = async (account?: Account, caseCurrency?: string) => {
 const UNCERTAIN = /Sonuç doğrulanamadı; hareket kaydedilmiş olabilir/;
 const lost = () => new TypeError('Failed to fetch');
 const set = (label: string | RegExp, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const checked = () => screen.getByRole('button', { name: 'Listeyi kontrol ettim' });
+const add = () => screen.getByRole('button', { name: 'Hareket Ekle' });
+const deferred = () => { let resolve!: (v: unknown) => void, reject!: (e: unknown) => void; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const save = () => fireEvent.click(screen.getByRole('button', { name: 'Kaydet' }));
 
 describe('Masraf avansı hareketleri', () => {
@@ -60,7 +72,7 @@ describe('Masraf avansı hareketleri', () => {
     expect(within(screen.getByLabelText('Hareketin müvekkili')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Müvekkil seçin', 'Müvekkil A', 'Müvekkil B']);
     set('Hareketin müvekkili', 'b');
     save();
-    expect(await screen.findByRole('status')).toHaveTextContent('Hareket kaydedildi.');
+    expect(await screen.findByRole('status')).toHaveTextContent(/^Hareket kaydedildi\.$/);
     expect(posts()).toEqual([{ path: '/cases/case-1/balance/credit', key: expect.stringMatching(/.{16,}/), body: { amount: 1250.5, currency: 'TRY', clientId: 'b', source: 'manual' } }]);
   });
 
@@ -134,7 +146,7 @@ describe('Masraf avansı hareketleri', () => {
     const before = reads();
     set(/Tutar/, '5000');
     save();
-    expect(await screen.findByRole('alert')).toHaveTextContent(UNCERTAIN);
+    expect(await screen.findByText(UNCERTAIN)).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent(/YAPILMADI|kaydedilemedi|Bad Gateway/);
     await waitFor(() => expect(reads()).toBeGreaterThan(before));
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['client-accounting-balance', 'case-1'] });
@@ -160,17 +172,27 @@ describe('Masraf avansı hareketleri', () => {
       if (count === 3) expect(screen.getByText(UNCERTAIN)).toBeInTheDocument();
       set(/Tutar/, '5000');
       save();
-      expect(await screen.findByRole('status')).toHaveTextContent('Hareket kaydedildi.');
+      expect(await screen.findByRole('status')).toHaveTextContent(count === 3 ? /ikinci hareket oluşmadı/ : /^Hareket kaydedildi\.$/);
       expect(posts()).toHaveLength(count);
       // Başarı yalnız kendi içeriğini doğrular; sonucu belirsiz "düzeltme" kaydının uyarısı sürer.
       expect(screen.getByText(UNCERTAIN)).toBeInTheDocument();
     }
-    fireEvent.click(screen.getByRole('button', { name: 'Listeyi kontrol ettim' }));
+    await waitFor(() => expect(checked()).not.toBeDisabled());
+    fireEvent.click(checked());
     expect(screen.queryByText(UNCERTAIN)).toBeNull();
     const [first, corrected, again, deliberate] = posts().map((p) => p.key);
     expect(corrected).not.toBe(first);
     expect(again).toBe(first);
     expect(deliberate).not.toBe(first);
+    // Onay anahtarı silmez: onaylanan içerik yine kendi anahtarıyla gider, ancak ondan sonraki aynı kayıt yenidir.
+    for (const same of [true, false]) {
+      fireEvent.click(add());
+      set(/Tutar/, '5000');
+      set('Açıklama', 'düzeltme');
+      save();
+      await screen.findByRole('status');
+      expect(posts().at(-1)!.key === corrected).toBe(same);
+    }
   });
 
   it('başka içerikli başarı, belirsiz kalan ilk kaydın uyarısını ve anahtarını silmez; aynı içeriğin başarısı uyarıyı kaldırır', async () => {
@@ -184,7 +206,7 @@ describe('Masraf avansı hareketleri', () => {
     fail = null;
     set('Açıklama', 'düzeltme');
     save();
-    expect(await screen.findByRole('status')).toHaveTextContent('Hareket kaydedildi.');
+    expect(await screen.findByRole('status')).toHaveTextContent(/^Hareket kaydedildi\.$/);
     expect(screen.getByText(UNCERTAIN)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Hareket Ekle' }));
     set(/Tutar/, '5000');
@@ -192,6 +214,221 @@ describe('Masraf avansı hareketleri', () => {
     await waitFor(() => expect(posts()).toHaveLength(3));
     await waitFor(() => expect(screen.queryByText(UNCERTAIN)).toBeNull());
     expect(posts()[2].key).toBe(posts()[0].key);
+  });
+
+  it('belirsiz kaydın tekrarında yanıt beklenirken liste onayı ve yeni form kapalıdır; o yanıt da kaybolursa anahtar aynı kalır', async () => {
+    data = { ...OWNERSHIP, selectionRequired: false };
+    fail = lost();
+    await openForm();
+    set(/Tutar/, '5000');
+    save();
+    await waitFor(() => expect(checked()).not.toBeDisabled());
+    const answer = deferred();
+    hold = answer.promise;
+    save();
+    await waitFor(() => expect(checked()).toBeDisabled());
+    expect(add()).toBeDisabled();
+    fireEvent.click(checked());
+    answer.reject(lost());
+    await waitFor(() => expect(checked()).not.toBeDisabled());
+    hold = null;
+    fail = null;
+    save();
+    expect(await screen.findByRole('status')).toHaveTextContent('ikinci hareket oluşmadı');
+    expect(new Set(posts().map((p) => p.key)).size).toBe(1);
+    expect(posts()).toHaveLength(3);
+  });
+
+  it('liste yenilenemediyse kontrol edildi denemez; yenilenince onay formu da kapatır', async () => {
+    data = { ...OWNERSHIP, selectionRequired: false };
+    await openForm();
+    fail = lost();
+    listFails = lost();
+    set(/Tutar/, '5000');
+    save();
+    expect(await screen.findByText(/Liste okunamadı/)).toBeInTheDocument();
+    expect(checked()).toBeDisabled();
+    listFails = null;
+    fireEvent.click(screen.getByRole('button', { name: 'Listeyi yenile' }));
+    await waitFor(() => expect(checked()).not.toBeDisabled());
+    fireEvent.click(checked());
+    expect(screen.queryByText(UNCERTAIN)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Kaydet' })).toBeNull();
+    expect(Object.values(sessionStorage).join()).toContain('ACKNOWLEDGED');
+  });
+
+  it('başka dosyaya geçip dönmek ya da sayfayı yenilemek uyarıyı ve anahtarı silmez; öteki dosyada uyarı yoktur; kayıtta ham içerik bulunmaz', async () => {
+    data = { ...OWNERSHIP, selectionRequired: false };
+    fail = lost();
+    await openForm();
+    set(/Tutar/, '5000');
+    set('Açıklama', 'gizli açıklama');
+    save();
+    await screen.findByText(UNCERTAIN);
+    expect(JSON.stringify(Object.entries(sessionStorage))).not.toMatch(/5000|gizli/);
+    cleanup();
+    show(TRY_ACCOUNT, 'TRY', 'case-2');
+    await screen.findByText('satır belirsiz');
+    expect(screen.queryByText(UNCERTAIN)).toBeNull();
+    cleanup();
+    fail = null;
+    await openForm();
+    expect(screen.getByText(UNCERTAIN)).toBeInTheDocument();
+    set(/Tutar/, '5000');
+    set('Açıklama', 'gizli açıklama');
+    save();
+    await waitFor(() => expect(screen.queryByText(UNCERTAIN)).toBeNull());
+    expect(posts()[1]).toEqual(posts()[0]);
+  });
+
+  it.each([['kaybolursa uyarı çıkar', false], ['gelirse kayıt kapanır', true]])('yanıt beklenirken dosya değişip dönülürse yeni gönderim kapalıdır; yanıt %s', async (_name, ok) => {
+    data = { ...OWNERSHIP, selectionRequired: false };
+    const answer = deferred();
+    hold = answer.promise;
+    await openForm();
+    set(/Tutar/, '5000');
+    save();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    cleanup();
+    show();
+    await screen.findByText('satır belirsiz');
+    expect(add()).toBeDisabled();
+    if (ok) answer.resolve({ ledgerId: 'yeni' }); else answer.reject(lost());
+    await waitFor(() => expect(add()).not.toBeDisabled());
+    expect(screen.queryAllByText(UNCERTAIN)).toHaveLength(ok ? 0 : 1);
+  });
+
+  it('sunucu yazımı geç bitirir, sayfa yenilenir ve kullanıcı hareketi görmeden onaylarsa aynı kayıt yine tek harekettir', async () => {
+    const written = new Set<string>(); // anahtar başına tek hareket yazan sunucu
+    data = { ...OWNERSHIP, selectionRequired: false };
+    hold = deferred().promise;
+    await openForm(undefined, undefined, 'case-yenilenen'); // yanıtı hiç gelmeyen istek öteki testlerin dosyasını meşgul etmesin
+    set(/Tutar/, '5000');
+    save();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    cleanup();
+    vi.resetModules(); // sayfa yenilendi: modül belleği boş, yanıt artık gelmeyecek
+    const fresh = await import('../AdvanceMovementsSection');
+    const { apiClient: freshClient } = await import('@/lib/api/client');
+    const { QueryClient: Client, QueryClientProvider: Provider } = await import('@tanstack/react-query');
+    vi.spyOn(freshClient, 'request').mockImplementation(async (_path: string, options?: RequestInit) => {
+      if (options?.method !== 'POST') return data as never;
+      written.add((options.headers as Record<string, string>)['Idempotency-Key']);
+      return { ledgerId: 'yeni' } as never;
+    });
+    render(<Provider client={new Client()}><fresh.AdvanceMovementsSection caseId="case-yenilenen" caseCurrency="TRY" account={TRY_ACCOUNT} /></Provider>);
+    expect(await screen.findByText(UNCERTAIN)).toBeInTheDocument();
+    await waitFor(() => expect(checked()).not.toBeDisabled());
+    fireEvent.click(checked());
+    expect(screen.queryByText(UNCERTAIN)).toBeNull();
+    written.add(posts()[0].key); // ilk yazım onaydan SONRA bitti
+    fireEvent.click(add());
+    set(/Tutar/, '5000');
+    save();
+    expect(await screen.findByRole('status')).toHaveTextContent('ikinci hareket oluşmadı');
+    expect(written.size).toBe(1);
+  });
+
+  it('uyarı ilk ve son gönderim anını yazar; ret metni başka dosyada görünmez, Vazgeç ve onayla kalkar', async () => {
+    data = { ...OWNERSHIP, selectionRequired: false };
+    vi.setSystemTime(new Date(2026, 9, 10, 10, 0));
+    fail = lost();
+    await openForm();
+    set(/Tutar/, '5000');
+    save();
+    expect(await screen.findByText(UNCERTAIN)).toHaveTextContent(/gönderim: 10\.10\.2026 10:00\)/);
+    vi.setSystemTime(new Date(2026, 9, 10, 14, 0));
+    const refused = Object.assign(new Error('x'), { status: 403, body: { message: 'Yetkiniz yok.' } });
+    fail = refused;
+    save();
+    expect(await screen.findByText(/Yetkiniz yok/)).toBeInTheDocument();
+    expect(screen.getByText(UNCERTAIN)).toHaveTextContent('10:00, son deneme 10.10.2026 14:00');
+    cleanup();
+    show(TRY_ACCOUNT, 'TRY', 'case-2');
+    await screen.findByText('satır belirsiz');
+    expect(screen.queryByText(/Yetkiniz yok/)).toBeNull();
+    cleanup();
+    show();
+    expect(await screen.findByText(/Yetkiniz yok/)).toBeInTheDocument();
+    await waitFor(() => expect(checked()).not.toBeDisabled());
+    fireEvent.click(checked());
+    expect(screen.queryByText(/Yetkiniz yok/)).toBeNull();
+    fireEvent.click(add());
+    set(/Tutar/, '6000');
+    save();
+    await screen.findByText(/Yetkiniz yok/);
+    fireEvent.click(screen.getByRole('button', { name: 'Vazgeç' }));
+    expect(screen.queryByText(/Yetkiniz yok/)).toBeNull();
+  });
+
+  it('bekleyen hareket kaydedilince açık müvekkil atama formu ve girilenler kalır', async () => {
+    data = { ...OWNERSHIP, selectionRequired: false };
+    const answer = deferred();
+    hold = answer.promise;
+    await openForm();
+    set(/Tutar/, '5000');
+    save();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Müvekkili belirle' }));
+    set('Gerekçe', 'Dekont');
+    answer.resolve({ ledgerId: 'yeni' });
+    expect(await screen.findByRole('status')).toHaveTextContent(/^Hareket kaydedildi\.$/);
+    expect(screen.getByLabelText('Gerekçe')).toHaveValue('Dekont');
+  });
+
+  it('yanıt beklenirken müvekkil ataması bitse ya da dosya değişip dönülse de ret nedeni görünür; atama hareket formunu kapatmaz', async () => {
+    data = { ...OWNERSHIP, selectionRequired: false };
+    const answer = deferred();
+    hold = answer.promise;
+    await openForm();
+    set(/Tutar/, '77');
+    save();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    hold = null;
+    fireEvent.click(screen.getByRole('button', { name: 'Müvekkili belirle' }));
+    set('Hareketin müvekkili', 'a');
+    set('Gerekçe', 'g');
+    set('Belge başvurusu', 'b');
+    fireEvent.click(screen.getByRole('button', { name: 'Müvekkili kaydet' }));
+    expect(await screen.findByText(/Müvekkil kaydedildi/)).toBeInTheDocument();
+    expect(screen.getByRole('form', { name: 'Avans hareketi ekle' })).toBeInTheDocument();
+    cleanup();
+    show();
+    answer.reject(Object.assign(new Error('x'), { status: 400, body: { message: 'Bakiye yetersiz.' } }));
+    expect(await screen.findByText(/Avans hareketi \(.+\): Bakiye yetersiz\./)).toBeInTheDocument();
+    expect(screen.queryByText(UNCERTAIN)).toBeNull();
+    fireEvent.click(add());
+    expect(screen.queryByText(/Avans hareketi \(.+\): Bakiye yetersiz\./)).toBeNull();
+  });
+
+  it('gönderim bilgisi tarayıcıda saklanamazsa yanıt beklenirken de uyarılır; anahtar aynı sayfada korunur', async () => {
+    data = { ...OWNERSHIP, selectionRequired: false };
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('kota'); });
+    const answer = deferred();
+    hold = answer.promise;
+    await openForm();
+    set(/Tutar/, '5000');
+    save();
+    expect(await screen.findByText(/tarayıcıda saklanamadı/)).toBeInTheDocument();
+    answer.reject(lost());
+    await screen.findByText(UNCERTAIN);
+    hold = null;
+    save();
+    await screen.findByText(/ikinci hareket oluşmadı/);
+    expect(new Set(posts().map((p) => p.key)).size).toBe(1);
+  });
+
+  it('belirsiz kaydın tekrarı reddedilirse neden gösterilir ama ilk gönderim belirsiz kalır', async () => {
+    data = { ...OWNERSHIP, selectionRequired: false };
+    fail = lost();
+    await openForm();
+    set(/Tutar/, '5000');
+    save();
+    await screen.findByText(UNCERTAIN);
+    fail = Object.assign(new Error('Oturum'), { status: 403, body: { message: 'Bu işlem için yetkiniz yok.' } });
+    save();
+    expect(await screen.findByText(/Bu işlem için yetkiniz yok\./)).toBeInTheDocument();
+    expect(screen.getByText(UNCERTAIN)).toBeInTheDocument();
   });
 
   it('belirsiz yazım hesabı açtıysa form baştan kurulur ama uyarı ve anahtar korunur', async () => {
@@ -209,7 +446,7 @@ describe('Masraf avansı hareketleri', () => {
     fail = null;
     set('Tutar (TRY)', '5000');
     save();
-    await screen.findByText('Hareket kaydedildi.');
+    await screen.findByText(/tekrarıdır; ikinci hareket oluşmadı/);
     expect(posts()[1]).toEqual(posts()[0]);
   });
 
