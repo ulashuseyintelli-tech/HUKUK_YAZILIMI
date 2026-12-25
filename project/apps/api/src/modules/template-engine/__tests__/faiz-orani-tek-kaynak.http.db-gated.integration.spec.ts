@@ -368,7 +368,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       for (const body of [doc.text, doc.word.replace(/&amp;/g, '&')]) expect(body).toContain(statement);
       // PDF metin çıkarıcısı "fi" bitişik harfini ve & işaretini çözemez; cümlenin geri kalanı aranır
       expect(doc.pdf).toContain(stripWhitespace('TCMB efektif satış kuru üzerinden TL karşılığının tahsili'));
-      expect(doc.xml).toContain(`<Statement>${statement.replace('&', '&amp;')}</Statement>`);
+      expect(doc.xml).toContain(`<Statement>${statement.replace(/&/g, '&amp;')}</Statement>`);
       expect((await outputs(await mkCase('a', '2026-08-15', [legal()]))).xml).not.toContain('<Statement>');
     });
 
@@ -520,7 +520,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       const claim = (await binary(`/template-engine/case/${caseId}/xml?type=takip-talebi`)).body.toString('utf8') as string;
       expect({ principal: tag(claim, 'Principal'), interest: tag(claim, 'Interest'), expenses: tag(claim, 'Fees'), total: tag(claim, 'Total') }).toEqual(expected);
       const order = String((await get(`/template-engine/odeme-emri/case/${caseId}`)).body.content);
-      expect(order).toMatch(new RegExp(`TOPLAM\\s*: ${tl(41_750).replace(/\./g, '\\.')}`));
+      expect(order).toMatch(new RegExp(`TOPLAM\\s*: ${tl(41_750).replace(/[\\.]/g, '\\$&')}`));
 
       const pdf = documentText(await binary(`/documents/case/${caseId}/payment-order`));
       for (const amount of [36_500, 5_000, 250, 41_750]) expect(pdf).toContain(tl(amount));
