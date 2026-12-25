@@ -313,6 +313,33 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       expect(doc.text).not.toContain('15.08.2026');
     });
 
+    it('takip tarihi saatli yazılmışsa Türkiye günü geçerlidir: 7589 yürürlük günü 01:00 açılan dosya %31', async () => {
+      const caseId = await mkCase('a', '2026-07-31', [legal()], { caseDate: new Date('2026-07-30T22:00:00.000Z') });
+      const doc = await outputs(caseId);
+      expect(doc.udf).toMatchObject({ rate: 31, rateId: rateIds.legal31, rateDate: '2026-07-31' });
+      expect(doc.xml).toContain('<FilingDate>2026-07-31</FilingDate>');
+      expect(doc.text).toContain('31.07.2026');
+      // Hesap motoru takip öncesi / sonrası ayrımını aynı günden yapar
+      const balance = await get(`/interest-engine/case/${caseId}/balance?asOfDate=2026-09-30`);
+      expect(balance.body.currencyResults[0].result.preEnforcementInterest).toBe(0);
+    });
+
+    it('yılbaşı gecesi açılan dosya yeni yılın dosyasıdır: oran yoksa belge durur', async () => {
+      const caseId = await mkCase('a', '2027-01-01', [legal()], { caseDate: new Date('2026-12-31T22:00:00.000Z') });
+      await expectEveryPathStops(caseId, 'a', 'RATE_NOT_FOUND', '01.01.2027');
+    });
+
+    it('döviz alacağının ödeme talebi cümlesi XML çıktısında da yer alır', async () => {
+      const statement = "Alacağın fiili ödeme günündeki TCMB efektif satış kuru üzerinden TL karşılığının tahsili & faizi talep edilir.";
+      const caseId = await mkCase('a', '2026-08-15', [{ code: 'CONTRACTUAL', rate: 9 }], { currency: 'USD', interestDescription: statement });
+      const doc = await outputs(caseId);
+      for (const body of [doc.text, doc.word.replace(/&amp;/g, '&')]) expect(body).toContain(statement);
+      // PDF metin çıkarıcısı "fi" bitişik harfini ve & işaretini çözemez; cümlenin geri kalanı aranır
+      expect(doc.pdf).toContain(stripWhitespace('TCMB efektif satış kuru üzerinden TL karşılığının tahsili'));
+      expect(doc.xml).toContain(`<Statement>${statement.replace('&', '&amp;')}</Statement>`);
+      expect((await outputs(await mkCase('a', '2026-08-15', [legal()]))).xml).not.toContain('<Statement>');
+    });
+
     it('oran satırı sonradan eklenince belge ve hesap motoru aynı anda aynı satırı görür (süreç içi eski sonuç yok)', async () => {
       const caseId = await mkCase('a', '2026-08-15', [{ code: 'TTK_1530' }]);
       const before = await get(`/interest-engine/case/${caseId}/balance?asOfDate=2026-09-30`);

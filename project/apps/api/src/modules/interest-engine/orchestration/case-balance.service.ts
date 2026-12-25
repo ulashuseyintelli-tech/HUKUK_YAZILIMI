@@ -45,7 +45,7 @@ import {
   type PrincipalFreeInterestResult,
 } from './principal-free-interest';
 import { ClaimBucket, AncillaryType, InterestTypeCode } from '../types/domain.types';
-import { toClaimItemInput, toISO, toNum } from './claim-item-input';
+import { filingDayOf, toClaimItemInput, toISO, toNum } from './claim-item-input';
 import { toEntityRate } from '../rates/to-entity-rate';
 import { RateEntry, RateSourceType } from '../rates/rate-entry.entity';
 import {
@@ -488,7 +488,7 @@ export class CaseBalanceService {
     const asm = assembleClaimBuckets(itemInputs, {
       interestType: caseRow.interestType ?? null,
       interestStartDate: toISO(caseRow.interestStartDate),
-      enforcementProceedingDate: toISO(caseRow.caseDate),
+      enforcementProceedingDate: filingDayOf(caseRow.caseDate),
       // K3-L KP-2
       interestTypeSource: readCaseInterestTypeSource((caseRow as { metadata?: unknown }).metadata),
     });
@@ -708,7 +708,7 @@ export class CaseBalanceService {
           claimBuckets: group.buckets,
           payments: group.payments,
           asOfDate,
-          enforcementDate: toISO(caseRow.caseDate) ?? undefined,
+          enforcementDate: filingDayOf(caseRow.caseDate) ?? undefined,
           mode: CalculationMode.PREVIEW,
           options: DEFAULT_OPTIONS,
         };
@@ -786,7 +786,7 @@ export class CaseBalanceService {
               interestPolicyHold: input?.interestPolicyHold ?? false,
             },
             asOfDate,
-            toISO(caseRow.caseDate),
+            filingDayOf(caseRow.caseDate),
             now,
             readContext,
           );

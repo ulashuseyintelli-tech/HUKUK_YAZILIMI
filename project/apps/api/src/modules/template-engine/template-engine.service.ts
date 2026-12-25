@@ -30,7 +30,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import type { ClaimItemInput } from '../interest-engine/assembler/claim-bucket-assembler';
 import { classifyClaimItemType } from '../interest-engine/classification/claim-item-classifier';
 import { casePrincipalInterest, dueToClaimItemInput } from '../interest-engine/orchestration/case-principal-interest';
-import { toClaimItemInput, toISO } from '../interest-engine/orchestration/claim-item-input';
+import { filingDayOf, toClaimItemInput } from '../interest-engine/orchestration/claim-item-input';
 import { readPolicyHoldClaimItemIds } from '../interest-engine/orchestration/claim-formation-policy-hold.reader';
 import { InterestRateUnavailableError } from '../interest-engine/rates/interest-rate-unavailable';
 import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
@@ -522,7 +522,7 @@ export class TemplateEngineService {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
     }
     // Takip tarihi hesap motorunun alanından okunur (Case.caseDate); belge ile ekran ayrı günlerin oranını basmaz
-    const filingDate = toISO(caseRecord.caseDate ?? caseRecord.startDate) ?? '';
+    const filingDate = filingDayOf(caseRecord.caseDate ?? caseRecord.startDate) ?? '';
     // Alacak kalemleri - önce claimItems, yoksa dues, yoksa boş array
     // K3-L Faz 2: belgeye TALEP EDİLEN kalemler girer (iptal/feragat ve sanal hariç; tahsil edilmiş kalem talep
     // tutarıyla kalır). Dosyada ClaimItem KAYDI varsa kaynak odur: hepsi elenmiş olsa bile eski Due kayıtlarına ya da
@@ -2249,7 +2249,8 @@ Borclu: ............................    Yediemin: ..............................
     <Rate>${escapeXml(String(data.interestInfo.rate))}</Rate>`}${data.interestInfo.rateId ? `
     <RateId>${escapeXml(data.interestInfo.rateId)}</RateId>` : ''}${data.interestInfo.rateDate ? `
     <RateDate>${escapeXml(data.interestInfo.rateDate)}</RateDate>` : ''}
-    <Description>${escapeXml(data.interestInfo.description)}</Description>
+    <Description>${escapeXml(data.interestInfo.description)}</Description>${data.interestInfo.statement?.trim() ? `
+    <Statement>${escapeXml(data.interestInfo.statement.trim())}</Statement>` : ''}
     <VariableRate>${escapeXml(String(data.interestInfo.variableRate))}</VariableRate>${(data.interestInfo.components ?? []).map((c) => `
     <Component>
       <Amount>${escapeXml(String(c.amount))}</Amount>

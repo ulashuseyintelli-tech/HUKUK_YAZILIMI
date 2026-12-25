@@ -1,4 +1,5 @@
 import type { ClaimItem } from '@prisma/client';
+import { turkeyCalendarDate } from '../../../common/turkey-calendar';
 import type { ClaimItemInput } from '../assembler/claim-bucket-assembler';
 import { mapPersistedInterestTypeCode } from '../mapping/interest-type-bridge';
 
@@ -12,6 +13,17 @@ export function toNum(v: unknown): number | null {
 export function toISO(d: Date | null | undefined): string | null {
   if (!d) return null;
   return (d instanceof Date ? d : new Date(d)).toISOString().slice(0, 10);
+}
+
+/**
+ * Dosyanın takip günü. Açılışta tarih verilmezse `Case.caseDate` o AN yazılır (saatli); gün Türkiye takviminden okunur:
+ * TSİ 00:00–02:59 arasında açılan dosya bir önceki günün (yılbaşında önceki yılın) oranına düşmez. Hesap motoru ve takip
+ * belgeleri aynı günü kullanır.
+ *
+ * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance(); TemplateEngineService.getCaseData().</remarks>
+ */
+export function filingDayOf(date: Date | null | undefined): string | null {
+  return date ? turkeyCalendarDate(new Date(date)) : null;
 }
 
 /**
