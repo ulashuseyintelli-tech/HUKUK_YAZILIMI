@@ -204,6 +204,7 @@ export class RateScheduleService {
     entry: {
       interestType: InterestTypeCode | string;
       validFrom: string;
+      validTo?: string;
       annualRate: number;
       source: RateSourceType;
       sourceRef?: string;
@@ -226,6 +227,7 @@ export class RateScheduleService {
       {
         interestType: entry.interestType as InterestTypeCode,
         validFrom: entry.validFrom,
+        validTo: entry.validTo,
         annualRate: entry.annualRate,
         source: entry.source,
         sourceRef: entry.sourceRef,

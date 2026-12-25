@@ -3,13 +3,24 @@ import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RateScheduleService } from './rate-schedule.service';
 import { InterestTypeCode, RateSourceType } from './types';
-import { derive3095RateRows, type TcmbRateChange } from './rates/derive-3095-rates';
+import { derive3095RateRows, type DerivedRateRow, type TcmbRateChange } from './rates/derive-3095-rates';
 import { fetchWithTimeout } from '../../common/fetch-with-timeout.util';
 import { SCHEDULER_TIMEZONE } from '../../common/scheduler-timezone';
+import { turkeyToday } from '../../common/turkey-calendar';
 import { reportCronJobFailure } from '../../common/cron-failure-reporting';
 import { runWithOverlapGuard } from '../../common/scheduler-overlap-guard';
 import { IntegrationErrorReporter } from '../error-log/integration-error-reporter';
 import { ACTIVE_TENANT_WHERE } from '../tenant/tenant-lifecycle';
+
+const trDay = (iso: string): string => iso.split('-').reverse().join('.');
+
+/** Tam yıl satırı iki yarıya bölünür: ilk yarısı önceden yazılmışsa ikinci yarı, yazılı satıra dokunmadan eklenir. */
+const splitHalfYears = (row: DerivedRateRow): DerivedRateRow[] => {
+  const year = row.validFrom.slice(0, 4);
+  return row.validFrom <= `${year}-06-30` && row.validTo > `${year}-06-30`
+    ? [{ ...row, validTo: `${year}-06-30` }, { ...row, validFrom: `${year}-07-01` }]
+    : [row];
+};
 
 /**
  * TCMB Faiz Oranı Senkronizasyon Servisi
@@ -113,8 +124,7 @@ export class RateSyncService {
 
     try {
       // 1. Avans faizi (ticari temerrüt için)
-      const avansAdded = await this.syncAvansRate(tenantId);
-      addedCount += avansAdded ? 1 : 0;
+      addedCount += await this.syncAvansRate(tenantId);
 
       // 2. Mevduat faizleri
       addedCount += await this.syncMevduatRates(tenantId);
@@ -126,18 +136,20 @@ export class RateSyncService {
   }
 
   /**
-   * Avans faizi (3095 md. 2/2) — TCMB değişikliği doğrudan yazılmaz: takvim yılı / 30 Haziran kuralıyla türetilen dönem satırı
-   * eklenir. Dayanak günü serinin son gözleminden sonraysa satır üretilmez. Geçmiş dönemin sonucunu değiştirecek satır da
-   * eklenmez (yalnız günlüğe yazılır); kayıtlı satır hiçbir durumda düzeltilmez.
+   * Avans faizi (3095 md. 2/2) — TCMB değişikliği doğrudan yazılmaz: takvim yılı / 30 Haziran kuralıyla türetilen dönem
+   * satırları KAPALI (validTo dolu) eklenir. Dayanak günü serinin son gözleminden sonraysa satır üretilmez; o dönemde hesap
+   * ve belge durur, durum hata kaydına yazılır. Kaçan dönem, dayanak günü görülünce tamamlanır. Kayıtlı satırın kapsadığı
+   * geçmiş dönemin sonucunu değiştirecek satır eklenmez; kayıtlı satır burada düzeltilmez.
    */
-  private async syncAvansRate(tenantId: string): Promise<boolean> {
+  private async syncAvansRate(tenantId: string): Promise<number> {
     const apiKey = process.env.TCMB_EVDS_API_KEY;
 
     if (!apiKey) {
       this.logger.debug('TCMB_EVDS_API_KEY tanımlı değil, avans sync atlanıyor');
-      return false;
+      return 0;
     }
 
+    let addedCount = 0;
     try {
       const response = await this.fetchEvdsData(this.RATE_SERIES.AVANS, apiKey);
       const changes: TcmbRateChange[] = (response?.items ?? [])
@@ -148,36 +160,71 @@ export class RateSyncService {
         }))
         .filter((change: TcmbRateChange) => change.avans > 0)
         .sort((a: TcmbRateChange, b: TcmbRateChange) => a.from.localeCompare(b.from));
-      if (changes.length === 0) return false;
+      if (changes.length === 0) return 0;
 
       const interestType = InterestTypeCode.COMMERCIAL_AVANS_3095_2_2;
-      const row = derive3095RateRows(interestType, { changes, observedThrough: changes[changes.length - 1].from }).pop();
-      if (!row) return false;
+      const today = turkeyToday();
+      const stored = await this.prisma.rateSchedule.findFirst({ where: { tenantId, interestType }, orderBy: { validFrom: 'desc' } });
+      let newest = stored && {
+        validFrom: stored.validFrom.toISOString().slice(0, 10),
+        validTo: stored.validTo?.toISOString().slice(0, 10) ?? null,
+        annualRate: Number(stored.annualRate),
+      };
+      const since = newest?.validFrom ?? `${Number(today.slice(0, 4)) - 1}-12-31`;
+      const candidates = derive3095RateRows(interestType, { changes, observedThrough: changes[changes.length - 1].from })
+        .flatMap(splitHalfYears)
+        .filter((row) => row.validFrom > since);
 
-      const newest = await this.prisma.rateSchedule.findFirst({ where: { tenantId, interestType }, orderBy: { validFrom: 'desc' } });
-      if (newest) {
-        const periodStart = new Date(row.validFrom);
-        if (newest.validFrom >= periodStart) return false;
-        if (Date.now() - periodStart.getTime() > RateSyncService.LATE_ROW_DAYS * 86_400_000) {
-          this.logger.warn(`Avans oranı ${row.validFrom} dönemi için kayıtlı değil; geçmiş hesapları değiştireceği için otomatik eklenmedi (büro ${tenantId})`);
-          return false;
+      for (const row of candidates) {
+        const covered = newest != null && (newest.validTo == null || newest.validTo >= row.validFrom);
+        if (covered && newest!.annualRate === row.annualRate) continue;
+        if (covered && Date.now() - new Date(row.validFrom).getTime() > RateSyncService.LATE_ROW_DAYS * 86_400_000) {
+          await this.reportAvansProblem(
+            tenantId,
+            `${trDay(row.validFrom)} döneminin avans oranı kayıtlı satırdan farklı; geçmiş hesapları değiştireceği için otomatik eklenmedi. Oran tablosu elle denetlenmeli.`,
+          );
+          continue;
         }
+        const added = await this.rateSchedule.addRateIfNew(
+          {
+            interestType,
+            validFrom: row.validFrom,
+            validTo: row.validTo,
+            annualRate: row.annualRate,
+            source: RateSourceType.TCMB,
+            sourceRef: `TCMB EVDS ${row.basisDate} (3095 md. 2/2)`,
+          },
+          tenantId,
+        );
+        if (added) addedCount += 1;
+        newest = row;
       }
-      return await this.rateSchedule.addRateIfNew(
-        {
-          interestType,
-          validFrom: row.validFrom,
-          annualRate: row.annualRate,
-          source: RateSourceType.TCMB,
-          sourceRef: `TCMB EVDS ${row.basisDate} (3095 md. 2/2)`,
-        },
-        tenantId,
-      );
+
+      if (newest?.validTo != null && newest.validTo < today) {
+        await this.reportAvansProblem(
+          tenantId,
+          `Avans faizi oranı ${trDay(newest.validTo)} gününden sonrası için kayıtlı değil: TCMB serisinde dönemin dayanak günü henüz görülmedi. Bu dönemde ticari faiz hesabı ve takip belgesi üretilmez.`,
+        );
+      }
     } catch (error) {
       this.logger.warn(`Avans rate sync failed: ${error}`);
     }
 
-    return false;
+    return addedCount;
+  }
+
+  /** Yöneticinin hata kaydı ekranında görünür; aynı ileti yinelenen koşuda tek kayıtta toplanır. */
+  private async reportAvansProblem(officeId: string, message: string): Promise<void> {
+    this.logger.warn(`${message} (büro ${officeId})`);
+    const office = await this.prisma.office.findUnique({ where: { id: officeId }, select: { tenantId: true } });
+    await this.errorReporter.report({
+      source: 'CRON',
+      operation: 'rateSync.syncAvansRate',
+      level: 'WARN',
+      error: new Error(message),
+      tenantId: office?.tenantId,
+      metadata: { reasonCode: 'RATE_NOT_FOUND' },
+    });
   }
 
   /**
