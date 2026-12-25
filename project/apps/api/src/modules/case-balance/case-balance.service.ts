@@ -532,7 +532,9 @@ export class CaseBalanceService {
       throw new BadRequestException({ code: 'ADVANCE_INVALID_COMMAND', message: 'Geçerli pozitif tutar ve işlem kaynağı zorunludur.' });
     }
     // K7: sistemin ürettiği kaynak elle beyan edilemez; aksi halde var olmayan bir kayda işaret eden defter satırı doğar.
-    if ([dto.source, dto.sourceId].some((value) => isSystemRecordSource(value) || value?.startsWith('expense_actual:'))) {
+    // Baştaki boşluk ve harf büyüklüğü ayrımı değiştirmez.
+    const claimed = [dto.source, dto.sourceId].map((value) => (value ?? '').trim().toLowerCase());
+    if (claimed.some((value) => isSystemRecordSource(value) || /^expense_actual(:|$)/.test(value))) {
       throw new BadRequestException({
         code: 'ADVANCE_DIRECT_SOURCE_FORBIDDEN',
         message: 'Sistemin ürettiği ödeme, masraf talebi, dağıtım ya da gerçekleşen masraf kaynağı doğrudan kullanılamaz.',

@@ -90,8 +90,8 @@ describe('resolveCaseStatementLedgerIds', () => {
     expect([ownership?.hasOtherClient('a'), ownership?.ledger.find((entry) => entry.id === 'l2')]).toEqual([false, { id: 'l2', state: 'SOURCE_UNVERIFIED', clientId: null }]);
   });
 
-  it('K7: hiçbir kayda işaret etmeyen sistem öneki çelişki değildir; bugünkü davranış sürer', async () => {
-    await expect(resolveCaseStatementLedgerIds(dbWith(alone, [], [], [row({ source: 'expense_payment' })]).db, scope)).resolves.toBeNull();
+  it.each([null, '', 'expense_payment', 'expense_payment:'])('K7: hiçbir kayda işaret etmeyen sistem öneki (sourceId=%p) çelişki değildir; bugünkü davranış sürer', async (sourceId) => {
+    await expect(resolveCaseStatementLedgerIds(dbWith(alone, [], [], [row({ source: 'expense_payment', sourceId })]).db, scope)).resolves.toBeNull();
   });
 
   it('kendi payı ve ödemesi ikinci müvekkil izi değildir', async () => {

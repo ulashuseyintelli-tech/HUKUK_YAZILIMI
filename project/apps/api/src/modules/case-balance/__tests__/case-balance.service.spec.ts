@@ -137,7 +137,7 @@ describe('CaseBalanceService ACCT-1D-1 BalanceLedger journal wiring', () => {
       const h=buildHarness(); await expect(h.service.credit('tenant-1','case-1',{amount,currency:'TRY',source:'manual'},'user-1',undefined,'invalid')).rejects.toMatchObject({status:400});
       expect(h.tx.balanceLedger.create).not.toHaveBeenCalled();
     });
-    it.each(['expense_payment:forged','disposition_line:forged','expense_request:forged','expense_actual:forged'])('cannot suppress a direct journal through a forged internal source %s', async source => {
+    it.each(['expense_payment:forged','disposition_line:forged','expense_request:forged','expense_actual:forged',' expense_request:forged','EXPENSE_PAYMENT:forged'])('cannot suppress a direct journal through a forged internal source %s', async source => {
       const h=buildHarness(); await expect(h.service.credit('tenant-1','case-1',{amount:100,currency:'TRY',source},'user-1',undefined,'forged')).rejects.toMatchObject({status:400});
       expect(h.tx.balanceLedger.create).not.toHaveBeenCalled();
     });

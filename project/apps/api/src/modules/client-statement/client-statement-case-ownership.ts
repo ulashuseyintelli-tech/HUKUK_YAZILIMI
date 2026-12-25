@@ -93,12 +93,14 @@ const namesSystemRecord = (row: LedgerOwnershipRow) => !row.postingKey?.startsWi
 /** Biçimi tanınmayan (`parseLedgerSourceRef` = null) sistem satırının yine de gösterdiği kayıt; kimlik taşımıyorsa null. */
 function claimedSource(row: LedgerOwnershipRow): (LedgerSourceRef & { readonly conflicting: boolean }) | null {
   const match = namesSystemRecord(row) ? SYSTEM_SOURCE.exec(row.source ?? '') : null;
-  const id = match?.[2] || row.sourceId;
+  const prefixed = SYSTEM_SOURCE.exec(row.sourceId ?? '');
+  const pointed = prefixed ? prefixed[2] : row.sourceId; // kimlik `sourceId` içinde önekiyle de yazılmış olabilir
+  const id = match?.[2] || pointed;
   if (!match || !id) return null;
   return {
     kind: SOURCE_KINDS[match[1] as keyof typeof SOURCE_KINDS],
     id,
-    conflicting: !!row.sourceId && row.sourceId !== id && row.sourceId !== row.source,
+    conflicting: !!pointed && pointed !== id,
   };
 }
 

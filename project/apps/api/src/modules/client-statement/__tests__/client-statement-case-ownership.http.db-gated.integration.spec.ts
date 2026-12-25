@@ -456,6 +456,8 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     ['talebi doğrulanan ama bağı çelişen ters kayıt', 'DEBIT', `expense_request:${w.expenseRequestId}:reversal`, 'celisen'],
     ['silinmiş talebi gösteren borç', 'DEBIT', 'expense_request:yok', null],
     ['kimliği yalnız sourceId taşıyan, kaydı bulunamayan satır', 'CREDIT', 'expense_payment', 'yok'],
+    ['önekli kimliği bulunamayan satır', 'CREDIT', 'expense_payment', 'expense_payment:yok'],
+    ['önekli kimliği çelişen satır', 'CREDIT', `expense_payment:${w.expenseRequestId}`, 'expense_payment:yok'],
     ['doğrudan uçtan sahibi kaydedilerek yazılmış borç', 'DEBIT', 'expense_request:yok', 'baska', true],
   ];
   const seedBroken = async ([, type, source, sourceId, recorded]: ReturnType<typeof brokenRows>[number]) => {
@@ -476,6 +478,21 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     }
     await seedBroken(brokenRows()[0]);
     expect(balances(await statement(w.clientId, { ...OCT, periodEnd: '2026-10-09T00:00:00.000Z' }))).toEqual([0, 5000]);
+  });
+
+  it('K7 — kaynağı bulunan ve çelişmeyen satır, kimliği sourceId içinde önekiyle yazılmış olsa da tek müvekkilli dosyada durdurmaz', async () => {
+    const id = w.expenseRequestId;
+    for (const [type, source, sourceId, closing] of [
+      ['CREDIT', 'expense_payment', `expense_payment:${id}`, 5150],
+      ['DEBIT', 'expense_payment', `expense_payment:${id}:reversal`, 4850],
+      ['CREDIT', `expense_payment:${id}`, `expense_payment:${id}`, 5150],
+      ['DEBIT', `expense_request:${id}:reversal`, `expense_request:${id}`, 4850],
+    ] as const) {
+      const row = await ledgerRow(type, 150, source, sourceId);
+      expect([source, sourceId, balances(await statement(w.clientId))]).toEqual([source, sourceId, [0, closing]]);
+      await db.clientStatement.updateMany({ where: { tenantId: w.tenantId }, data: { status: 'VOID' } });
+      await db.balanceLedger.delete({ where: { id: row } });
+    }
   });
 
   it('K7 — aynı satırlar çok müvekkilli dosyada da durdurur; sahip kaydı bunu aşmaz', async () => {
@@ -523,6 +540,7 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
       for (const [source, sourceId] of [
         ['expense_request:yok', 'baska'], [`expense_request:${w.expenseRequestId}`, w.expenseRequestId], ['expense_request'], ['manual', 'expense_request:yok'],
         ['expense_payment:yok', 'yok'], ['disposition_line:yok', 'yok'], ['expense_actual:k1', 'k1'],
+        [' expense_request:yok'], ['EXPENSE_REQUEST:yok'], ['manual', ' Expense_Payment:yok'], ['manual', 'expense_actual'],
       ]) {
         const res = await direct(route, source, sourceId, key && randomUUID());
         expect([route, source, res.status, res.body.code]).toEqual([route, source, 400, 'ADVANCE_DIRECT_SOURCE_FORBIDDEN']);
