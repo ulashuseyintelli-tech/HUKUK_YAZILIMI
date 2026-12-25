@@ -29,6 +29,7 @@ const describeWithDisposableDb = TEST_DB_URL ? describe : describe.skip;
 const TCKN = '10000000146';
 const STALE_TCKN = '20000000082';
 const VKN = '1234567890';
+const PASSPORT = 'U12345678';
 const NOT_ALLOWED = 'bu müvekkilin tam kimlik numarasını görme yetkiniz yok';
 const FORMATS = ['pdf', 'word', 'xml'] as const;
 type Format = (typeof FORMATS)[number];
@@ -55,6 +56,7 @@ describeWithDisposableDb('Y-60 — taslak takip talebinde müvekkil kimliği sun
   let person: string;
   let company: string;
   let withoutNumber: string;
+  let unifiedOnly: string;
   let foreign: string;
 
   beforeAll(async () => {
@@ -80,10 +82,11 @@ describeWithDisposableDb('Y-60 — taslak takip talebinde müvekkil kimliği sun
     // Türü şirkete dönmüş kayıt: kolonda kalan eski TCKN belgeye yazılmaz (K-EK-20).
     company = await newClient(tenantId, { type: 'COMPANY', displayName: 'Sentetik Kurum', companyName: 'Sentetik Kurum', vkn: VKN, tckn: STALE_TCKN, taxOffice: 'Deneme VD' });
     withoutNumber = await newClient(tenantId, { type: 'INDIVIDUAL', displayName: 'Numarasız Kişi' });
+    unifiedOnly = await newClient(tenantId, { type: 'INDIVIDUAL', displayName: 'Yabancı Kişi', identityNo: PASSPORT });
     foreign = await newClient(otherTenantId, { type: 'INDIVIDUAL', displayName: 'Öteki Kişi', tckn: TCKN });
 
     const caseId = (await prisma.case.create({ data: { tenantId, fileNumber: `Y60-${suffix}`, type: 'GENERAL_EXECUTION' } })).id;
-    for (const clientId of [person, company, withoutNumber]) await prisma.caseClient.create({ data: { caseId, clientId } });
+    for (const clientId of [person, company, withoutNumber, unifiedOnly]) await prisma.caseClient.create({ data: { caseId, clientId } });
     // VIEWER de dosyada görevlidir: reddi görevsizlikten değil rolden gelir.
     for (const key of ['assigned', 'viewer']) {
       const lawyer = await prisma.lawyer.create({ data: { tenantId, userId: users[key], name: key, surname: 'Y60' } as never });
@@ -192,6 +195,18 @@ describeWithDisposableDb('Y-60 — taslak takip talebinde müvekkil kimliği sun
     expect({ typed: text.includes('11111111110'), masked: text.includes('100****46'), note: has(text, 'numara maskeli gönderildi') })
       .toEqual({ typed: true, masked: false, note: true });
     expect(await audits()).toEqual([]);
+  });
+
+  it.each(FORMATS)('%s: numara yalnız birleşik kimlik alanındaysa not bunu söyler; numara belgeye, nota ve ize yazılmaz', async (format) => {
+    const creditors = [{ type: 'INDIVIDUAL', name: 'Yabancı Kişi', clientId: unifiedOnly }];
+    const text = await draft('assigned', format, creditors);
+    expect({
+      note: has(text, 'kayıttaki numara T.C. kimlik / vergi numarası alanında değil; elle ekleyin'), missing: has(text, 'numara yok'), printed: text.includes(PASSPORT),
+    }).toEqual({ note: true, missing: false, printed: false });
+    expect(JSON.stringify(await audits())).not.toContain(PASSPORT);
+
+    const denied = await draft('unassigned', format, creditors); // görevsiz kişi kaydın içeriğini öğrenmez
+    expect([has(denied, NOT_ALLOWED), has(denied, 'alanında değil'), denied.includes(PASSPORT)]).toEqual([true, false, false]);
   });
 
   it('metin / JSON dönen uçlar kayıtlı müvekkilin numarasını yanıta koymaz', async () => {

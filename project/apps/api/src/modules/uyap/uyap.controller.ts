@@ -1,4 +1,5 @@
-import { Controller, Get, Post, Body, Param, Query, UseGuards, Req, Res, Headers, ServiceUnavailableException } from '@nestjs/common';
+import { Controller, Get, Post, Body, Param, Query, UseGuards, Req, Res, Headers, ServiceUnavailableException, UseInterceptors } from '@nestjs/common';
+import { AddressWarningInterceptor } from '../debtor/address-warning.interceptor';
 import { Response } from 'express';
 import { UyapService } from './uyap.service';
 import { UYAP_SUBMISSION_IDENTITY, UyapXmlService } from './uyap-xml.service';
@@ -343,6 +344,7 @@ export class UyapController {
   /// - UyapController.generateXmlFromCase() → GET /uyap/xml/case/:caseId (case bazlı UYAP XML üretimi)
   /// </remarks>
   @CaseViewScoped() // K-EK-09
+  @UseInterceptors(AddressWarningInterceptor)
   @Get('xml/case/:caseId')
   async generateXmlFromCase(
     @Param('caseId') caseId: string,
@@ -373,6 +375,7 @@ export class UyapController {
   /// - UyapController.downloadXmlFromCase() → GET /uyap/xml/case/:caseId/download (case bazlı UYAP XML indirme)
   /// </remarks>
   @CaseViewScoped() // K-EK-09
+  @UseInterceptors(AddressWarningInterceptor)
   @Get('xml/case/:caseId/download')
   async downloadXmlFromCase(
     @Param('caseId') caseId: string,
@@ -415,6 +418,7 @@ export class UyapController {
   /// Mevcut aşama kısıtı KORUNUR (UYAP_SEND aşamaya bağlı); personel / avukat olmayan aktör reddedilir.
   /// </remarks>
   @CaseViewScoped() // K-EK-09
+  @UseInterceptors(AddressWarningInterceptor)
   @Post('xml/submit/:caseId')
   @CpeRequired(ActionCode.UYAP_SEND)
   async submitXmlToUyap(

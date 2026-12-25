@@ -51,6 +51,7 @@ const build = (
   const prisma: any = {
     $queryRaw: jest.fn(async (sql: TemplateStringsArray) =>
       sql.join('?').includes('FROM "Lawyer"') ? [{ id: REPLACEMENT_ID }] : [{ id: 'u-linked' }]),
+    $executeRaw: jest.fn(),
     case: { findFirst: jest.fn().mockResolvedValue(null) },
     task: { findFirst: jest.fn().mockResolvedValue(null) },
     auditLog: { findFirst: jest.fn().mockResolvedValue(null) },

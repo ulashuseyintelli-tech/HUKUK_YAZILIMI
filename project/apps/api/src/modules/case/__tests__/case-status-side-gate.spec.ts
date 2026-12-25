@@ -9,6 +9,7 @@
  */
 import { BadRequestException } from '@nestjs/common';
 import { CaseService } from '../case.service';
+import { withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
 
 function setup(currentStatus = 'DERDEST') {
   const stub = {} as any;
@@ -22,12 +23,12 @@ function setup(currentStatus = 'DERDEST') {
     caseStatus: currentStatus,
   }));
   (service as any).auditService = { log: jest.fn(async () => undefined) };
-  (service as any).prisma = {
+  (service as any).prisma = withCaseOrderTransaction({
     client: { findFirst: jest.fn(async () => ({ id: 'cli-1' })) },
     court: { findFirst: jest.fn(async () => ({ id: 'crt-1' })) },
     executionOffice: { findFirst: jest.fn(async () => ({ id: 'off-1' })) },
     case: { update: caseUpdate },
-  };
+  });
   return { service, caseUpdate };
 }
 

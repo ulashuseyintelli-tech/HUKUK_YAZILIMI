@@ -277,6 +277,40 @@ describeDb('ManifestAdminAuditService', () => {
     });
   });
 
+  describe('kapanış (R03D-11)', () => {
+    const timers = () => jest.getTimerCount();
+
+    beforeEach(() => { jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] }); });
+    afterEach(() => { jest.useRealTimers(); });
+
+    it('kapanış yazımı eşiği aşan hata olsa da geride zamanlayıcı kalmaz', async () => {
+      mockPrisma.$executeRawUnsafe.mockRejectedValue(new Error('DB unavailable'));
+      mockPrisma.$queryRaw.mockRejectedValue(new Error('DB unavailable'));
+      await service.onModuleInit();
+      for (let i = 0; i < 2; i++) {
+        service.append(createTestEvent());
+        await service.flush('manual');
+      }
+      service.append(createTestEvent());
+      await service.onModuleDestroy();
+      expect(service.getState()).toMatchObject({ mode: 'DEGRADED', totalFileSinkWrites: 3, totalDropped: 0 });
+      expect(timers()).toBe(0);
+    });
+
+    it('kapanıştan önce başlamış yazım kapanıştan sonra düşerse zamanlayıcı açılmaz', async () => {
+      const single = new ManifestAdminAuditService(mockPrisma as any, createTestConfig({ consecutiveFailThreshold: 1 }));
+      let fail!: (error: Error) => void;
+      mockPrisma.$executeRawUnsafe.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+      single.append(createTestEvent());
+      const pending = single.flush('timer');
+      await single.onModuleDestroy();
+      fail(new Error('DB unavailable'));
+      await pending;
+      expect(single.getState().mode).toBe('DEGRADED');
+      expect(timers()).toBe(0);
+    });
+  });
+
   describe('size-based flush', () => {
     it('should trigger flush when buffer reaches max size', async () => {
       // Fill buffer to max

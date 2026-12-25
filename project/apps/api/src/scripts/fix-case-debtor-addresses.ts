@@ -1,9 +1,10 @@
 /**
  * Takiplerdeki borçulara varsayılan adres ata
- * - Eğer selectedAddressId yoksa, borçunun ilk adresini seç
+ * - Eğer selectedAddressId yoksa uygulamanın varsayılan adres kuralıyla seç; başkasının ya da elverişsiz adres atanmaz
  */
 
 import { PrismaClient } from '@prisma/client';
+import { initialAddressSelection } from '../modules/debtor/address-verification-basis';
 
 const prisma = new PrismaClient();
 
@@ -33,22 +34,18 @@ async function fixCaseDebtorAddresses() {
   let skippedCount = 0;
 
   for (const cd of caseDebtorsWithoutAddress) {
-    // Borçunun adresi var mı?
-    if (cd.debtor.debtorAddresses.length > 0) {
-      // İlk adresi (veya primary olanı) seç
-      const firstAddress = cd.debtor.debtorAddresses[0];
-      
+    const selection = initialAddressSelection({}, cd.debtor.debtorAddresses);
+    const address = cd.debtor.debtorAddresses.find((row) => row.id === selection.selectedAddressId);
+    if (address) {
       await prisma.caseDebtor.update({
         where: { id: cd.id },
-        data: {
-          selectedAddressId: firstAddress.id,
-        }
+        data: selection,
       });
       
-      console.log(`✓ ${cd.case.fileNumber} - ${cd.debtor.name} → ${firstAddress.street.substring(0, 30)}...`);
+      console.log(`✓ ${cd.case.fileNumber} - ${cd.debtor.name} → ${address.street.substring(0, 30)}...`);
       updatedCount++;
     } else {
-      console.log(`⚠️ ${cd.case.fileNumber} - ${cd.debtor.name} → Borçunun hiç adresi yok!`);
+      console.log(`⚠️ ${cd.case.fileNumber} - ${cd.debtor.name} → Borçlunun kullanılabilir adresi yok!`);
       skippedCount++;
     }
   }

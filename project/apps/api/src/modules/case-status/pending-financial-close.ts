@@ -1,5 +1,6 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import type { LegalCaseStatus, Prisma } from '@prisma/client';
+import { lockCaseOrderForChange } from '../../common/case-task-order';
 import { turkeyCalendarDate } from '../../common/turkey-calendar';
 import type { AuditService } from '../audit/audit.service';
 import {
@@ -25,6 +26,7 @@ import {
  * - CaseStatusService.changeStatus() / assertNoPendingFinancialClose() → POST /case-status/:caseId/change ve onaylı statü
  *   talebinin yürütücüsü (OfficeApprovalExecutorService)
  * - CaseService.update() → PUT /cases/:id (eski `Case.status` alanı)
+ * - ActionHandlerService `update_case_status` → icrabot v28 eylemleri (eski `Case.status` alanı; Y-27)
  * - FinancialCaseCloseApprovalService.requestApproval() → kilit; kapanış beklerken gelen başka kapanış isteğinin ret kaydı
  * </remarks>
  */
@@ -113,6 +115,7 @@ export async function lockCaseStatus(
   tenantId: string,
   caseId: string,
 ): Promise<{ caseStatus: LegalCaseStatus; isAutomationEnabled: boolean }> {
+  await lockCaseOrderForChange(tx, [caseId]);
   const [row] = await tx.$queryRaw<Array<{ caseStatus: LegalCaseStatus; isAutomationEnabled: boolean }>>`
     SELECT "caseStatus"::text AS "caseStatus", "isAutomationEnabled" FROM "Case"
     WHERE "id" = ${caseId} AND "tenantId" = ${tenantId} FOR NO KEY UPDATE`;
@@ -120,7 +123,8 @@ export async function lockCaseStatus(
   return row;
 }
 
-type StatusAttempt = { tenantId: string; caseId: string; actorUserId: string; refusedStatus: string };
+/** `actorUserId` yoksa istek otomatik eylemden gelmiştir (icrabot `update_case_status`). */
+type StatusAttempt = { tenantId: string; caseId: string; actorUserId?: string; refusedStatus: string };
 
 /** Mali kapanışa takılan statü isteğinin denetim kaydı. Gerekçe metni yazılmaz. */
 export async function recordFinancialCloseRefusal(

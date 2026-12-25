@@ -37,6 +37,15 @@ const RELEASE_LOCK_SCRIPT = `
   end
 `;
 
+/** Süreyi yalnız kilit hâlâ bu lockId'deyse yeniler; düşmüş ya da başkasına geçmiş kilidi geri almaz. */
+const RENEW_LOCK_SCRIPT = `
+  if redis.call("get", KEYS[1]) == ARGV[1] then
+    return redis.call("pexpire", KEYS[1], ARGV[2])
+  else
+    return 0
+  end
+`;
+
 // ============================================================================
 // Implementation
 // ============================================================================
@@ -141,6 +150,11 @@ export class DistributedLockService implements IDistributedLock {
     }
   }
 
+  /** Çağrıldığı yer: SnapshotCleanupOrchestratorService.runOnce(). */
+  async renewLock(lockKey: string, lockId: string, ttlMs: number): Promise<boolean> {
+    return (await this.redis.eval(RENEW_LOCK_SCRIPT, 1, this.prefixKey(lockKey), lockId, ttlMs)) === 1;
+  }
+
   /**
    * Check if a lock is currently held
    * 
@@ -227,6 +241,13 @@ export class InMemoryDistributedLock implements IDistributedLock {
     }
 
     this.locks.delete(lockKey);
+    return true;
+  }
+
+  async renewLock(lockKey: string, lockId: string, ttlMs: number): Promise<boolean> {
+    const existing = this.locks.get(lockKey);
+    if (!existing || existing.lockId !== lockId || existing.expiresAt <= Date.now()) return false;
+    existing.expiresAt = Date.now() + ttlMs;
     return true;
   }
 

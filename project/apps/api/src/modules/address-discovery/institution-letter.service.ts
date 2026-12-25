@@ -1,6 +1,7 @@
 import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
+import { AddressSource } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
-import { AddressNotice, recordInstitutionAddress, UNKNOWN_CITY } from '../debtor/institution-address';
+import { AddressNotice, inResponseTransaction, recordInstitutionAddress, UNKNOWN_CITY } from '../debtor/institution-address';
 import { letterResponseSubject } from './address-response-subject';
 import { CaseDebtorLifecycleGuardService } from '../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
 import {
@@ -155,43 +156,44 @@ export class InstitutionLetterService {
       throw new BadRequestException('Sadece gönderilmiş yazılara yanıt kaydedilebilir');
     }
 
-    const respondedAt = new Date();
-    const addressNotices: AddressNotice[] = []; // doğrulanmamış kalan her adresin nedeni
+    const debtor = letter.caseDebtor.debtor;
+    const addressSource = this.getAddressSourceFromInstitution(letter.institution as InstitutionType);
+    const subject = letterResponseSubject(letter.institution, letter.letterType, debtor.type);
 
-    // Adresleri ekle
-    if (dto.addresses && dto.addresses.length > 0) {
-      const debtorId = letter.caseDebtor.debtor.id;
-      const addressSource = this.getAddressSourceFromInstitution(letter.institution as InstitutionType);
+    // Durum ve adresler tek işlemdir; yalnız hâlâ yanıt bekleyen yazı sonuçlanır (R03D-10).
+    return inResponseTransaction(this.prisma, debtor.id, async (tx) => {
+      const respondedAt = new Date();
+      const { count } = await tx.institutionLetter.updateMany({
+        where: { id: letterId, tenantId, status: 'SENT' },
+        data: {
+          status: 'RESPONDED',
+          respondedAt,
+          responseNotes: dto.responseNotes,
+          addressesFound: dto.addressesFound || dto.addresses?.length || 0,
+        },
+      });
+      if (!count) throw new BadRequestException('Sadece gönderilmiş yazılara yanıt kaydedilebilir');
 
-      const subject = letterResponseSubject(letter.institution, letter.letterType, letter.caseDebtor.debtor.type);
-
-      for (const addr of dto.addresses) {
+      const addressNotices: AddressNotice[] = []; // doğrulanmamış kalan her adresin nedeni
+      for (const addr of dto.addresses ?? []) {
         // Idempotent: aynı metinli satır varsa yenisi açılmaz. Yalnız borçlunun kendi adresini bildiren yanıt doğrular.
-        const { notice } = await recordInstitutionAddress(this.prisma, {
-          debtorId,
+        const { notice } = await recordInstitutionAddress(tx, {
+          tenantId,
+          debtorId: debtor.id,
           fullText: addr.fullAddress,
           city: addr.city || UNKNOWN_CITY,
           district: addr.district,
           street: addr.fullAddress.substring(0, 200),
-          source: addressSource as any,
+          source: addressSource,
           verifiedSource: `Kurum Yazısı - ${letterId}`,
           notDebtorAddress: subject.kind === 'DEBTOR' ? undefined : subject.about,
         }, respondedAt);
         if (notice) addressNotices.push(notice);
       }
-    }
 
-    const responded = await this.prisma.institutionLetter.update({
-      where: { id: letterId },
-      data: {
-        status: 'RESPONDED',
-        respondedAt,
-        responseNotes: dto.responseNotes,
-        addressesFound: dto.addressesFound || dto.addresses?.length || 0,
-      },
+      const responded = await tx.institutionLetter.findUniqueOrThrow({ where: { id: letterId } });
+      return { ...responded, addressNotices };
     });
-
-    return { ...responded, addressNotices };
   }
 
   /**
@@ -361,15 +363,16 @@ hakkında aşağıda belirtilen bilgilerin tarafımıza iletilmesini rica ederiz
     return requests[institution]?.[letterType] || 'İlgili bilgilerin tarafımıza iletilmesi';
   }
 
-  private getAddressSourceFromInstitution(institution: InstitutionType): string {
-    const mapping: Record<InstitutionType, string> = {
+  /** Geçersiz etiket derlenmez. Tapu'nun kendi etiketi yoktur; başka kurumun etiketi verilmez, yanıtın referansı verifiedSource'tadır. */
+  private getAddressSourceFromInstitution(institution: InstitutionType): AddressSource {
+    const mapping: Record<InstitutionType, AddressSource> = {
       [InstitutionType.SGK]: 'SGK_LETTER',
       [InstitutionType.VERGI_DAIRESI]: 'VERGI_LETTER',
       [InstitutionType.TICARET_SICILI]: 'TICARET_SICILI_LETTER',
       [InstitutionType.BELEDIYE]: 'BELEDIYE_LETTER',
-      [InstitutionType.TAPU]: 'OTHER',
+      [InstitutionType.TAPU]: 'USER_INPUT',
       [InstitutionType.NUFUS]: 'MERNIS',
     };
-    return mapping[institution] || 'OTHER';
+    return mapping[institution];
   }
 }

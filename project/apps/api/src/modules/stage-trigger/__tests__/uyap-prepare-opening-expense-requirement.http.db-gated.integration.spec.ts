@@ -698,8 +698,8 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
       expect((await prepare(caseId)).body).toEqual({
         action: 'OPEN_EXPENSE_MODAL',
         // Avans kaydı yok: yokluk "0 TL" (gerçek sıfır bakiye) diye yazılmaz — owner kararı 5
-        blockReason: 'Yetersiz bakiye. Gerekli: 957.9 TL, Mevcut: avans kaydı yok',
-        suggestion: { title: 'UYAP Öncesi / Takip Açılış Masrafları için masraf gerekiyor', description: 'Toplam: 957,9 TL', packageCode: 'UYAP_PRE' },
+        blockReason: 'Yetersiz bakiye. Gerekli: 957,90 TL, Mevcut: avans kaydı yok',
+        suggestion: { title: 'UYAP Öncesi / Takip Açılış Masrafları için masraf gerekiyor', description: 'Toplam: 957,90 TL', packageCode: 'UYAP_PRE' },
       });
 
       await credit(caseId, 957.9);
@@ -707,7 +707,7 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
       expect((await prepare(caseId)).body).toEqual({
         action: 'READY',
         caseStatus: 'READY_FOR_UYAP',
-        suggestion: { title: "UYAP'a gönderime hazır", description: 'Bakiyeniz yeterli (957.9 TL). Gönderim yapabilirsiniz.', packageCode: 'UYAP_PRE' },
+        suggestion: { title: "UYAP'a gönderime hazır", description: 'Bakiyeniz yeterli (957,90 TL). Gönderim yapabilirsiniz.', packageCode: 'UYAP_PRE' },
       });
     });
 

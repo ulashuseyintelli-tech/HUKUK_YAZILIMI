@@ -12,6 +12,7 @@ import {
   FINANCIAL_CASE_CLOSE_TARGET_TYPE,
 } from '../../case-status/financial-case-close.constants';
 import { OfficeApprovalDomainSyncService } from '../office-approval-domain-sync.service';
+import { withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
 
 const decidedAt = new Date('2026-01-01T12:00:00.000Z');
 
@@ -236,7 +237,7 @@ describe('OWN-29-C OfficeApprovalDomainSyncService financial case close', () => 
     ...over,
   });
 
-  const financialCloseTx = (count = 1) => ({
+  const financialCloseTx = (count = 1) => withCaseOrderTransaction({
     officeApprovalRequest: {
       updateMany: jest.fn().mockResolvedValue({ count }),
     },

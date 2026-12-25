@@ -20,6 +20,9 @@ interface CaseDocumentClient extends ClientIdentityColumns {
   mersisNo?: string | null;
 }
 
+/** Belgenin bu müvekkil için bastığı numaralar (boş değerler sayılmaz). Not yalnız bunlardan biri maskelendiyse yazılır. */
+type PrintedNumbers<T> = (client: T, index: number) => Array<string | null | undefined>;
+
 const masked = (value?: string | null) => (value && value.trim() ? maskIdentity(value) : null);
 
 /** Kurumda MERSİS numarası VKN'yi içerir; o da aynı kurala girer. */
@@ -44,6 +47,9 @@ function maskClient<T extends CaseDocumentClient>(client: T): T {
  * numarayla alır ve belge nedenini söyler. Numarası olan her müvekkil için izin / ret denetim izine girer (izde numara yoktur);
  * iz yazılamazsa hata yayılır ve belge verilmez.
  *
+ * Belge numaralardan yalnız bir kısmını basabilir (`printed`): maskeleme ve iz numarası olan her müvekkili kapsar, "maskeli yazıldı"
+ * notu yalnız belgede gerçekten maskeli numarası duran müvekkili sayar.
+ *
  * `access` verilmezse belge numara basmıyor demektir: satırlar maskeli döner, iz ve not oluşmaz.
  *
  * /// <remarks>
@@ -59,6 +65,7 @@ export async function protectCaseDocumentClients<T extends CaseDocumentClient>(
   tenantId: string,
   caseId: string,
   clients: T[],
+  printed: PrintedNumbers<T>,
   access?: CaseDocumentIdentityAccess,
 ): Promise<{ clients: T[]; notice?: string }> {
   const numbered = clients.filter(hasNumber);
@@ -85,7 +92,8 @@ export async function protectCaseDocumentClients<T extends CaseDocumentClient>(
     });
   }
   const isAllowed = (client: T) => !!client.id && allowed.has(client.id);
-  const denied = [...new Set(numbered.filter((client) => !isAllowed(client)).map((client) => client.displayName || client.name || 'Müvekkil'))];
+  const printsMasked = (client: T, index: number) => !isAllowed(client) && printed(client, index).some((value) => value?.trim());
+  const denied = [...new Set(clients.filter(printsMasked).map((client) => client.displayName || client.name || 'Müvekkil'))];
   return {
     clients: clients.map((client) => (isAllowed(client) ? client : maskClient(client))),
     notice:

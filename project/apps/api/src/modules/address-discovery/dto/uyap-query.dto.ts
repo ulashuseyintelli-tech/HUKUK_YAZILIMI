@@ -46,6 +46,11 @@ export class CreateUyapQueryDto {
   @IsEnum(UyapQueryType)
   queryType: UyapQueryType;
 
+  /** Bilinçli yenileme: bu türün sonuçlanmış son sorgusu. Tamamlanmış sorgu varken yeni sorgu yalnız bununla açılır. */
+  @IsOptional()
+  @IsString()
+  renewsQueryId?: string;
+
   @IsOptional()
   @IsString()
   notes?: string;

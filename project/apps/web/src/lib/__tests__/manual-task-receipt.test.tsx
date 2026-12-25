@@ -100,3 +100,27 @@ it.each(["aynı", "düzenlenmiş", "başka yüzey"])("Tamam yalnız gönderen ta
   expect(localStorage.length).toBe(0);
   expect(done).toHaveBeenCalledTimes(mode === "aynı" ? 1 : 0);
 });
+
+it.each([
+  ["uyarı varsa yazar", { code: "ASSIGNEE_CANNOT_VIEW_CASE", message: "Bu kişi dosyayı göremiyor; görevi tamamlayamaz." }],
+  ["uyarı yoksa yazmaz", undefined],
+])("Y-80: bağlantı koptuktan sonra doğrulanan görevde %s", async (_name, assigneeWarning) => {
+  enableFinishLock();
+  localStorage.setItem(key("list"), JSON.stringify({ attempt: crypto.randomUUID(), caseId: "c1", review: false }));
+  vi.mocked(api.get).mockImplementationOnce(async url => ({
+    data: { id: String(url).split("/").pop(), title: "Test", status: "PENDING", reviewRequired: false,
+      caseId: "c1", case: { id: "c1" }, tenantId: actor.tenantId, createdById: actor.id, ...(assigneeWarning ? { assigneeWarning } : {}) },
+  }) as never);
+  vi.mocked(api.getTaskHistory).mockResolvedValueOnce({
+    data: [{ id: "event", eventType: "CREATED", correlationId: "corr", fromValue: null,
+      toValue: "PENDING", kind: "HISTORY", actorType: "USER", actorUserId: actor.id, authoritySource: "CREATOR" }],
+    meta: { page: 1, limit: 20, total: 1, totalPages: 1, coverage: { creationRecorded: true } },
+  } as never);
+  function List() { return useReceipt("list").notice; }
+  render(<List />);
+  fireEvent.click(await screen.findByText("Sonucu kontrol et"));
+  const status = await screen.findByRole("status");
+  expect(status.textContent).toContain("Görev kaydedildi.");
+  if (assigneeWarning) expect(status.textContent).toContain(assigneeWarning.message);
+  else expect(status.textContent).not.toContain("göremiyor");
+});

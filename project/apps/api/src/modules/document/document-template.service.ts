@@ -283,7 +283,8 @@ export class DocumentTemplateService {
     // Üretilmeyecek belge kimlik erişim izi bırakmasın diye alacaklı numarasından ÖNCE
     if (template) assertTemplateFits(template.templateContent, amounts, interestStart);
     const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(
-      this.prisma, this.auditService, tenantId, caseId, caseData.client ? [caseData.client] : [], identityAccess,
+      this.prisma, this.auditService, tenantId, caseId, caseData.client ? [caseData.client] : [],
+      (client) => [effectiveClientIdentityNo(client)], identityAccess,
     );
 
     return {

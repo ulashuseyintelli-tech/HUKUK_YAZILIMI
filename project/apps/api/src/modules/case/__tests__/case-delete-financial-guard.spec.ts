@@ -13,6 +13,7 @@
  */
 import { ConflictException } from '@nestjs/common';
 import { CaseService } from '../case.service';
+import { withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
 
 type Counts = {
   collection?: number; offset?: number; payout?: number; manualReversal?: number;
@@ -45,11 +46,13 @@ function setup(counts: Counts = {}, opts: { deleteError?: any } = {}) {
     ? jest.fn(async () => { throw opts.deleteError; })
     : jest.fn(async () => ({ id: 'case-1' }));
   const auditLogInTx = jest.fn(async () => undefined);
-  const txMock = { case: { delete: caseDelete },
+  // İşlem içinde, dosya kilidi altında yinelenen denetim aynı sayaçları okur.
+  const footprint = Object.fromEntries(Object.entries(counters).map(([model, count]) => [model, { count }]));
+  const txMock = withCaseOrderTransaction({ ...footprint, case: { delete: caseDelete },
     clientSpecialCategoryGrantScope: { findMany: jest.fn().mockResolvedValue([]) },
     caseLawyer: { findMany: jest.fn().mockResolvedValue([]) },
     caseStaff: { findMany: jest.fn().mockResolvedValue([]) },
-  };
+  });
   const transaction = jest.fn(async (cb: any) => cb(txMock));
 
   (service as any).findOne = jest.fn(async () => ({ id: 'case-1', tenantId: 'tenant-1', fileNumber: 'F-1' }));

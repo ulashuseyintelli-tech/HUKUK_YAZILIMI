@@ -620,6 +620,7 @@ export function DebtorDetailDrawer({
                     caseDebtorId={caseDebtorId}
                     addresses={debtor.addresses || []}
                     selectedAddressId={debtor.selectedAddressId}
+                    selectionWarning={debtor.selectedAddressWarning}
                     debtorType={debtor.personType === "LEGAL" ? "LEGAL" : "NATURAL"}
                     identityNo={debtor.identityNo}
                     readOnly={isPassive}

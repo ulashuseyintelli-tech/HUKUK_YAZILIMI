@@ -21,7 +21,9 @@ import {
   templateTotalsCurrencyRejection,
 } from './template-totals-currency';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
+import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
+import { addressRows } from '@/common/f03-read-fields';
 import { claimsInterestBeforeFiling, filingClaimsOf, filingInterestOf, readFilingSelection } from './filing-claims';
 import { InterestRateUnavailableError } from '../interest-engine/rates/interest-rate-unavailable';
 import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
@@ -495,11 +497,11 @@ export class TemplateEngineService {
           include: { 
             debtor: {
               include: {
-                debtorAddresses: true,
+                debtorAddresses: addressRows(true),
                 estateHeirs: true,
               }
             },
-            selectedAddress: true,
+            selectedAddress: addressRows(true),
           } 
         }, 
         dues: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
@@ -594,8 +596,11 @@ export class TemplateEngineService {
     
     // Y-60 (16-A): alacaklının tam numarası yalnız görevli kişinin belgesine; ötekinde maskeli + not.
     // EN SON: denetim izi yazar; ret kapılarından (para birimi, faiz oranı) önce çalışırsa üretilmeyen belge için iz kalır.
+    // Belgeye yalnız TCKN / VKN sütunu taşınır; XML / UDF bütün alacaklıları, öteki biçimler yalnız ilkini basar.
+    const printsAllCreditors = identityAccess?.format === 'XML' || identityAccess?.format === 'UDF';
     const { clients: creditorClients, notice: draftIdentityNotice } = await protectCaseDocumentClients(
-      this.prisma, this.auditService, tenantId, caseId, (caseRecord.caseClients || []).map((c: any) => c.client ?? {}), identityAccess,
+      this.prisma, this.auditService, tenantId, caseId, (caseRecord.caseClients || []).map((c: any) => c.client ?? {}),
+      (client, index) => (printsAllCreditors || index === 0 ? Object.values(effectiveClientIdentityColumns<any>(client)) : []), identityAccess,
     );
 
     return {
@@ -645,26 +650,11 @@ export class TemplateEngineService {
         iban: l.lawyer?.iban,
       })),
       debtors: (caseRecord.debtors || []).map((d: any) => {
-        // Borçlu adresi: önce seçili adres, yoksa ana adres, yoksa ilk adres
-        let debtorAddress = '';
-        let debtorCity = '';
-        let debtorDistrict = '';
-        
-        // 1. Seçili adres varsa onu kullan
-        if (d.selectedAddress) {
-          debtorAddress = d.selectedAddress.street || '';
-          debtorCity = d.selectedAddress.city || '';
-          debtorDistrict = d.selectedAddress.district || '';
-        } 
-        // 2. Borçlunun adresleri varsa
-        else if (d.debtor?.debtorAddresses?.length > 0) {
-          // Ana adresi bul
-          const primaryAddr = d.debtor.debtorAddresses.find((a: any) => a.isPrimary);
-          const addr = primaryAddr || d.debtor.debtorAddresses[0];
-          debtorAddress = addr.street || '';
-          debtorCity = addr.city || '';
-          debtorDistrict = addr.district || '';
-        }
+        // Başkasının ya da elverişsiz adres belgeye kendiliğinden girmez; uyarıyı yanıta AddressWarningInterceptor ekler
+        const addr: any = effectiveDebtorAddress<any>(d, d.debtor?.debtorAddresses).address;
+        const debtorAddress = addr?.street || '';
+        const debtorCity = addr?.city || '';
+        const debtorDistrict = addr?.district || '';
         
         return { 
           type: d.debtor?.type || 'INDIVIDUAL', 

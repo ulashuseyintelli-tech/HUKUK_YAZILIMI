@@ -36,7 +36,7 @@ const mkFinancialBypass = () => ({
 // K-EK-04: statü değişikliği dosya satırını kilitler ve bekleyen mali kapanış arar; bu testlerde bekleyen talep yoktur
 // (bekleyen talep davranışı: financial-close-pending-status-lock.http.db-gated.integration.spec.ts).
 const mkTx = (caseRow: unknown) => ({
-  $queryRaw: jest.fn().mockResolvedValue([caseRow]),
+  $executeRaw: jest.fn(), $queryRaw: jest.fn().mockResolvedValue([caseRow]),
   officeApprovalRequest: { findFirst: jest.fn().mockResolvedValue(null) },
   case: { update: jest.fn().mockResolvedValue({ id: "c1", caseStatus: "ISLEMDE" }) },
   caseStatusHistory: { create: jest.fn().mockResolvedValue({}) },

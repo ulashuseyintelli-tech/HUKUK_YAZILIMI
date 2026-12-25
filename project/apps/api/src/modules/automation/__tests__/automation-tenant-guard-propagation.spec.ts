@@ -11,6 +11,7 @@
 import { ForbiddenException, InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { AutomationController } from '../automation.controller';
 import { AutomationService } from '../automation.service';
+import { withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
 
 describe('AutomationController tenant guard propagation (OD-3)', () => {
   it('GET /automation/stats — JWT kullanıcısının tenantId\'si getAutomationStats\'a aktarılır (SEC-XTEN-AUTOMATION-STATS-01)', async () => {
@@ -104,9 +105,9 @@ describe('AutomationService.toggleAutoMode tenant isolation (AUTOMATION-TOGGLE-T
   });
 
   it('enabled=true: updateMany doğru {id,tenantId} where + isAutoMode:true + nextActionAt:Date ile çağrılır (case.update KULLANILMAZ)', async () => {
-    const prisma: any = {
+    const prisma: any = withCaseOrderTransaction({
       case: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), update: jest.fn() },
-    };
+    });
     const svc = new AutomationService(prisma, {} as any, {} as any, {} as any, {} as any);
 
     await svc.toggleAutoMode('case1', true, 'tenantA');
@@ -119,9 +120,9 @@ describe('AutomationService.toggleAutoMode tenant isolation (AUTOMATION-TOGGLE-T
   });
 
   it('enabled=false: nextActionAt null olarak set edilir', async () => {
-    const prisma: any = {
+    const prisma: any = withCaseOrderTransaction({
       case: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-    };
+    });
     const svc = new AutomationService(prisma, {} as any, {} as any, {} as any, {} as any);
 
     await svc.toggleAutoMode('case1', false, 'tenantA');
@@ -133,27 +134,27 @@ describe('AutomationService.toggleAutoMode tenant isolation (AUTOMATION-TOGGLE-T
   });
 
   it('updateMany count=0 (var olmayan VEYA başka tenant\'a ait dosya) → generic NotFoundException, ayrım yapılmaz', async () => {
-    const prisma: any = {
+    const prisma: any = withCaseOrderTransaction({
       case: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
-    };
+    });
     const svc = new AutomationService(prisma, {} as any, {} as any, {} as any, {} as any);
 
     await expect(svc.toggleAutoMode('foreign-or-missing-case', true, 'tenantA')).rejects.toThrow(NotFoundException);
   });
 
   it('updateMany count=1 → başarıyla resolve olur (hata fırlatmaz)', async () => {
-    const prisma: any = {
+    const prisma: any = withCaseOrderTransaction({
       case: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-    };
+    });
     const svc = new AutomationService(prisma, {} as any, {} as any, {} as any, {} as any);
 
     await expect(svc.toggleAutoMode('case1', true, 'tenantA')).resolves.toBeUndefined();
   });
 
   it('updateMany count>1 (id primary key olduğundan yapısal olarak imkansız) → hard invariant hatası, sessizce başarı sayılmaz', async () => {
-    const prisma: any = {
+    const prisma: any = withCaseOrderTransaction({
       case: { updateMany: jest.fn().mockResolvedValue({ count: 2 }) },
-    };
+    });
     const svc = new AutomationService(prisma, {} as any, {} as any, {} as any, {} as any);
 
     await expect(svc.toggleAutoMode('case1', true, 'tenantA')).rejects.toThrow(InternalServerErrorException);

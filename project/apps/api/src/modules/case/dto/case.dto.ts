@@ -14,10 +14,12 @@ import {
   Max,
   MaxLength,
   Min,
+  IsIn,
 } from "class-validator";
 import { Type } from "class-transformer";
 import { DebtorType, DocumentSourceType, InterestAccrualStatus, InterestTypeCode } from "@prisma/client";
 import { AttorneyFeeBasis } from "../../claim-item/attorney-fee-basis";
+import { IsClaimDescription } from "../../claim-item/claim-description.validator";
 
 export enum CaseType {
   GENERAL_EXECUTION = "GENERAL_EXECUTION",
@@ -189,6 +191,11 @@ export class CaseDebtorDto {
   @IsOptional()
   selectedAddressId?: string;
 
+  /** Adresi kullanıcı açıkça seçtiyse "USER". Adres gönderilip bu alan gönderilmezse kaynak bilinmiyor kalır; "SYSTEM" yalnız sunucu yazar. */
+  @IsIn(["USER"])
+  @IsOptional()
+  selectedAddressSource?: "USER";
+
   @IsBoolean()
   @IsOptional()
   prepareNotification?: boolean;
@@ -293,6 +300,7 @@ export class DueDto {
   @IsEnum(DueType)
   type: DueType;
 
+  @IsClaimDescription()
   @IsString()
   @IsOptional()
   description?: string;

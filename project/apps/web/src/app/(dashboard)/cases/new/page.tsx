@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import React, { type Dispatch, type SetStateAction, useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, ArrowRight, Loader2, Check, Plus, X, AlertTriangle, Calculator, TrendingUp, Receipt, Banknote, FileCheck, Calendar, XCircle, Info, Search, Users, Building2, Landmark, Edit2, Trash2, Phone, Mail, AlertCircle, Settings } from "lucide-react";
@@ -24,7 +24,7 @@ import { runMutation } from "@/lib/mutation-outcome";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { readClientCreateResult, CLIENT_EXISTING_RETURNED_MESSAGE } from "@/lib/client-create-result";
 import { withClientCreateContacts } from "@/lib/client-create-contacts";
-import { buildCreateCaseDuesPayload, buildClaimDocumentFields, ClaimKalemTuruValidationError, mapClaimKalemTuruToDueType, flattenNestedYanAlacaklarRaws, formatCaseDueValidationError, formatCaseCreateAdmissionError } from "@/lib/case-due-payload";
+import { buildCreateCaseDuesPayload, buildClaimDocumentFields, claimDescriptionOrUndefined, claimKalemTuruLabel, ClaimKalemTuruValidationError, mapClaimKalemTuruToDueType, flattenNestedYanAlacaklarRaws, formatCaseDueValidationError, formatCaseCreateAdmissionError } from "@/lib/case-due-payload";
 import { buildUiInterestWriteIntent, InterestSelectionError, type InterestTypeCode as UiInterestTypeCode } from "@/lib/interest-type-resolver";
 import { aggregateListedClaimItems } from "@/lib/case-claim-live-aggregate";
 import { isPoaDuplicateSuppressed, hasPoaInput, buildPoaCreatePayload, stripPoaFields, poaCreateFailureMessage } from "@/lib/poa-ux";
@@ -111,6 +111,7 @@ import {
   sanitizeCaseDebtorsForSubmit,
   saveCaseWizardDraftState,
 } from "@/lib/case-wizard-draft";
+import { draftDebtorOf, freshlySavedDebtors, withSavedDebtors } from "@/lib/draft-debtors";
 import { caseDebtorIdentityFields, formatCaseDebtorNotFoundError } from "@/lib/debtor-identity-ref";
 import {
   CASE_FORM_SELECTION_MISSING_MESSAGE,
@@ -263,23 +264,30 @@ function hydrateClaimDraftItemsFromDues(dues: DueItem[]): ClaimDraftItem[] {
   }));
 }
 
+/** Büro avukatından dosya seçimi. Taslak tarayıcıda saklandığı için yalnız seçimde kullanılan alanlar alınır. */
+function selectedLawyerOf(l: any, isResponsible: boolean) {
+  return {
+    id: l.id,
+    name: l.name,
+    surname: l.surname,
+    displayName: l.displayName,
+    title: l.title,
+    barNumber: l.barNumber,
+    barCity: l.barCity,
+    role: l.role,
+    canSign: l.canSign || false,
+    isNew: false,
+    isResponsible,
+    hasSignatureAuthority: l.canSign || false,
+  };
+}
+
+/** Listede gösterilen kalem adı. Türü tanınmayan kalem eklenemez ve gönderilemez; eski taslakta varsa adı yazılmaz. */
 function claimItemKalemLabel(kalemTuru?: string): string {
-  switch (kalemTuru) {
-    case 'CEK': return 'Çek Bedeli';
-    case 'SENET': return 'Senet Bedeli';
-    case 'ILAM': return 'İlam Asıl Alacağı';
-    case 'FATURA': return 'Fatura Alacağı';
-    case 'KIRA': return 'Kira Alacağı';
-    case 'NAFAKA': return 'Nafaka Alacağı';
-    // PR-i2: genel fer'i/masraf etiketleri (listede net görünüm)
-    case 'MASRAF': return 'Masraf';
-    case 'YARGILAMA_GIDERI': return 'Yargılama Gideri';
-    case 'VEKALET_UCRETI': return 'Vekalet Ücreti';
-    case 'ISLEMIS_FAIZ': return 'İşlemiş Faiz';
-    case 'CEZAI_SART': return 'Cezai Şart';
-    case 'HARC': return 'Harç';
-    case 'DIGER_FERI': return "Diğer Fer'i Alacak";
-    default: return 'Alacak kalemi türü seçilmelidir.';
+  try {
+    return claimKalemTuruLabel(kalemTuru);
+  } catch {
+    return 'Tür seçilmedi';
   }
 }
 
@@ -295,7 +303,6 @@ function buildDuesFromClaimItem(item: any, startDate: string, openingDebtorIds: 
   // (type/amount/description/dueDate/interest), normal köprü mantığına girmeden.
   if (item.__legacyDue) return [item.__legacyDue as DueItem];
   const kalemTuru = item.kalemTuru as string;
-  const anaKalemLabel = claimItemKalemLabel(kalemTuru);
 
   // 1. Ana Alacak Kalemi
   if (item.bakiyeTutar && item.bakiyeTutar > 0) {
@@ -314,7 +321,7 @@ function buildDuesFromClaimItem(item: any, startDate: string, openingDebtorIds: 
     const opening = buildOpeningDueFields(item, { debtorIds: openingDebtorIds, interestIsNone: item.takipOncesiFaiz === "YOK" });
     newDues.push({
       type: anaDueType,
-      description: anaKalemLabel,
+      description: claimKalemTuruLabel(kalemTuru),
       amount: item.bakiyeTutar.toString(),
       dueDate: item.vadeTarihi || startDate,
       interestType: interestIntent?.interestType,
@@ -611,6 +618,13 @@ export default function NewCasePage() {
       setCheckPenaltyFormationRequested(false);
     }
   }, [cekFormationAvailable, shownCekPreview, checkedCekPreviewHash, checkPenaltyFormationRequested]);
+  // Borçlu adımında kaydedilen kart (ör. yeni eklenen adres) sayfanın listesine de işlenir; yoksa seçilen yeni adres
+  // istekte "borçlunun adresi değil" sayılıp düşerdi.
+  const handleCaseDebtorsChange: Dispatch<SetStateAction<CaseDebtor[]>> = (change) => {
+    const saved = freshlySavedDebtors(caseDebtors, typeof change === "function" ? change(caseDebtors) : change);
+    if (saved.length > 0) setExistingDebtors((known) => withSavedDebtors(known, saved));
+    setCaseDebtors(change);
+  };
   const claimFormCaseDebtors = useMemo(
     () => caseDebtors.map((cd) => ({ debtorId: cd.debtorId, role: cd.role, avalForDebtorId: cd.avalForDebtorId })),
     [caseDebtors],
@@ -1102,20 +1116,7 @@ export default function NewCasePage() {
         console.log("🔍 Varsayılan avukatlar:", defaultLawyers.length);
         
         if (defaultLawyers.length > 0) {
-          const selectedLawyers = defaultLawyers.map((l: any, index: number) => ({
-            id: l.id,
-            name: l.name,
-            surname: l.surname,
-            displayName: l.displayName,
-            title: l.title,
-            barNumber: l.barNumber,
-            barCity: l.barCity,
-            role: l.role,
-            canSign: l.canSign,
-            isNew: false,
-            isResponsible: index === 0,
-            hasSignatureAuthority: l.canSign,
-          }));
+          const selectedLawyers = defaultLawyers.map((l: any, index: number) => selectedLawyerOf(l, index === 0));
           console.log("✅ Varsayılan avukatlar yüklendi:", selectedLawyers.length);
           return selectedLawyers;
         }
@@ -1499,17 +1500,11 @@ export default function NewCasePage() {
     ...allCities.filter(c => !bigCities.some(b => b.toLowerCase() === c.toLowerCase()) && c.toLowerCase() !== userCity?.toLowerCase()).sort((a, b) => a.localeCompare(b, 'tr'))
   ];
 
-  const addExistingLawyer = (lawyer: any) => { 
-    if (!lawyers.find(l => l.id === lawyer.id)) {
-      setLawyers([...lawyers, { 
-        ...lawyer, 
-        canSign: lawyer.canSign || false, 
-        isNew: false,
-        isResponsible: lawyers.length === 0, // İlk eklenen sorumlu olsun
-        hasSignatureAuthority: lawyer.canSign || false,
-      }]); 
-    }
+  // İlk eklenen avukat sorumlu olur
+  const addExistingLawyer = (lawyer: any) => {
+    if (!lawyers.find(l => l.id === lawyer.id)) setLawyers([...lawyers, selectedLawyerOf(lawyer, lawyers.length === 0)]);
   };
+  const selectableLawyers = existingLawyers.filter((l: any) => l.isActive !== false && !lawyers.some((s) => s.id === l.id));
   const addNewLawyer = () => setLawyers([...lawyers, { name: "", surname: "", barNumber: "", canSign: false, isNew: true }]);
   const updateLawyer = (index: number, field: keyof Lawyer, value: any) => { const updated = [...lawyers]; updated[index] = { ...updated[index], [field]: value }; setLawyers(updated); };
   const removeLawyer = (index: number) => setLawyers(lawyers.filter((_, i) => i !== index));
@@ -2023,6 +2018,7 @@ export default function NewCasePage() {
           liabilityType: cd.liabilityType,
           notificationMode: cd.notificationMode,
           selectedAddressId: cd.selectedAddressId,
+          selectedAddressSource: cd.selectedAddressSource,
           prepareNotification: cd.prepareNotification,
           ilanenJustification: cd.ilanenJustification,
           caseNote: cd.caseNote,
@@ -2500,12 +2496,36 @@ export default function NewCasePage() {
                   {lawyers.length > 0 && <span className="text-[10px] bg-primary text-white px-1 py-0.5 rounded-full">{lawyers.length}</span>}
                 </h3>
 
+                {selectableLawyers.length > 0 && (
+                  <select
+                    aria-label="Bürodaki avukatlardan ekle"
+                    value=""
+                    onChange={(e) => {
+                      const secilen = selectableLawyers.find((l: any) => l.id === e.target.value);
+                      if (secilen) addExistingLawyer(secilen);
+                    }}
+                    className="mb-1 w-full flex-shrink-0 rounded border px-1 py-1 text-[11px]"
+                  >
+                    <option value="">Avukat seçin…</option>
+                    {selectableLawyers.map((l: any) => (
+                      <option key={l.id} value={l.id}>{l.displayName || `${l.title || "Av."} ${l.name} ${l.surname}`}</option>
+                    ))}
+                  </select>
+                )}
+
                 {lawyers.length === 0 ? (
                   <div className="flex-1 flex items-center justify-center border border-dashed rounded bg-amber-50 border-amber-200">
                     <div className="text-center p-2">
                       <AlertTriangle className="h-5 w-5 mx-auto text-amber-500 mb-1" />
-                      <p className="text-amber-800 font-medium text-xs">Varsayılan avukat yok</p>
-                      <p className="text-[10px] text-amber-600">Büro Ayarları'ndan avukat ekleyin</p>
+                      <p className="text-amber-800 font-medium text-xs">Dosyaya avukat seçilmedi</p>
+                      <p className="text-[10px] text-amber-600">
+                        {loadFailures.includes('Avukatlar')
+                          ? 'Avukat listesi yüklenemedi; sayfayı yenileyip yeniden deneyin.'
+                          : !dataLoaded ? 'Avukat listesi yükleniyor…'
+                          : selectableLawyers.length > 0
+                            ? 'Varsayılan avukat tanımlı değil; yukarıdaki listeden seçin.'
+                            : "Büroda seçilebilecek etkin avukat kaydı yok. Avukat kaydı Büro Ayarları'ndan açılır."}
+                      </p>
                     </div>
                   </div>
                 ) : (
@@ -2774,7 +2794,7 @@ export default function NewCasePage() {
           <div className="h-full flex flex-col overflow-hidden">
             <DebtorStep
               selectedDebtors={caseDebtors}
-              onDebtorsChange={setCaseDebtors}
+              onDebtorsChange={handleCaseDebtorsChange}
               creditors={creditors.map((c) => ({ name: c.name, identityNo: c.identityNo }))}
               onDebtInfoDetected={(debtInfo, documentType) => {
                 // K3-L KP-8: tek belge taraması kullanıcı teyidi olmadan BORÇ YARATMAZ. Önceden burada `dues`'a doğrudan
@@ -2966,7 +2986,7 @@ export default function NewCasePage() {
                       className={`flex items-center justify-between gap-2 rounded border px-2 py-1.5 text-sm bg-white ${editingItemIndex === i ? 'ring-2 ring-blue-400' : ''}`}
                     >
                       <span className="truncate">
-                        <span className="font-medium">{ci.raw?.__legacyDue?.description || claimItemKalemLabel(ci.raw?.kalemTuru)}</span>
+                        <span className="font-medium">{claimDescriptionOrUndefined(ci.raw?.__legacyDue?.description) || claimItemKalemLabel(ci.raw?.kalemTuru)}</span>
                         {ci.raw?.bakiyeTutar ? ` — ${Number(ci.raw.bakiyeTutar).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ${ci.raw?.currency || 'TRY'}` : ''}
                         {ci.raw?.vadeTarihi ? ` · ${ci.raw.vadeTarihi}` : ''}
                         {ci.raw?.ocrDraftId ? <span className="ml-2 text-[11px] text-emerald-700" data-testid="claim-item-ocr-source">Kaynak: evrak tarama (incelendi)</span> : null}
@@ -3097,17 +3117,7 @@ export default function NewCasePage() {
                 barNumber: l.barNumber || '',
                 barCity: l.barCity || '',
               }))}
-              debtors={caseDebtors.map(cd => {
-                const debtor = existingDebtors.find((d: any) => d.id === cd.debtorId);
-                return {
-                  type: debtor?.type || 'INDIVIDUAL',
-                  name: debtor?.displayName || debtor?.name || '',
-                  ...partyIdentityFields({ type: debtor?.type, tckn: debtor?.tckn, vkn: debtor?.vkn }),
-                  taxOffice: debtor?.taxOffice,
-                  address: debtor?.address,
-                  role: cd.role,
-                };
-              })}
+              debtors={caseDebtors.map(cd => draftDebtorOf(cd, existingDebtors) as any)}
               onItemsChange={handleClaimFormItemsChange}
               openingDeclarations={openingDeclarationsProp}
             />

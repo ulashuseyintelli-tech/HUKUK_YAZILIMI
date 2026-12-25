@@ -112,7 +112,8 @@ export class DocumentService {
     if (printed && amounts.stop) throw amounts.stop.error;
 
     const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(
-      this.prisma, this.auditService, tenantId, caseId, caseData.client ? [caseData.client] : [], identityAccess,
+      this.prisma, this.auditService, tenantId, caseId, caseData.client ? [caseData.client] : [],
+      (client) => [effectiveClientIdentityNo(client)], identityAccess,
     );
 
     return {

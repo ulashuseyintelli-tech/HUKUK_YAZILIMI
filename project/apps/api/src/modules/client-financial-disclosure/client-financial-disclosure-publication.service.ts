@@ -162,6 +162,7 @@ export class ClientFinancialDisclosurePublicationService {
         await this.assertPublishablePayload(tx, version);
         // Tercih 4: kaynağı tutmayan sürüm için gönderim niyeti yazılmaz.
         await this.assertSourceCurrent(tx, version);
+        await this.assertClientActive(tx, version);
 
         const moved = await tx.clientFinancialDisclosureVersion.updateMany({
           where: {
@@ -217,6 +218,8 @@ export class ClientFinancialDisclosurePublicationService {
         }
         // Tercih 4: sağlayıcı çağrısından ÖNCEKİ son nokta. Kaynak tutmuyorsa gönderim sahiplenilmez, e-posta gitmez.
         await this.assertSourceCurrent(tx, version);
+        // Gönderim niyetinden sonra pasifleşen müvekkile de gitmez: denetim, sahiplenmeyle aynı işlemde yeniden yapılır.
+        await this.assertClientActive(tx, version);
         const sendRequestedAt = new Date();
         const claim = await tx.clientFinancialDisclosureVersion.updateMany({
           where: {
@@ -374,6 +377,7 @@ export class ClientFinancialDisclosurePublicationService {
         }
         // Tercih 4: kaynağı tutmayan sürümün gönderim sahiplenmesi yeniden deneme için serbest bırakılmaz.
         await this.assertSourceCurrent(tx, version);
+        await this.assertClientActive(tx, version);
         const moved = await tx.clientFinancialDisclosureVersion.updateMany({
           where: {
             id: version.id, tenantId: version.tenantId, status: ClientFinancialDisclosureStatus.SEND_FAILED,
@@ -957,6 +961,29 @@ export class ClientFinancialDisclosurePublicationService {
   }
 
   /**
+   * Pasif müvekkile mali bildirim gönderilmez ve portalında yayımlanmaz (owner kararı 3, 24.12.2026).
+   * Müvekkil satırı `FOR SHARE` ile kilitlenir: eşzamanlı pasifleştirme ya bu işlemi bekler ya da burada görülür.
+   *
+   * Cagrildigi yerler: beginSend(), dispatchAndPublish(), retrySend(), publishAccepted().
+   * publishAccepted() kendi kodunu verir: orada e-posta gitmiştir, "gönderilmedi" denmez.
+   */
+  private async assertClientActive(
+    tx: Prisma.TransactionClient,
+    version: LoadedVersion,
+    code: 'DISCLOSURE_PUBLICATION_CLIENT_INACTIVE' | 'DISCLOSURE_PUBLICATION_ACCEPTED_CLIENT_INACTIVE' = 'DISCLOSURE_PUBLICATION_CLIENT_INACTIVE',
+  ): Promise<void> {
+    const rows = await tx.$queryRaw<Array<{ isActive: boolean }>>`
+      SELECT c."isActive" FROM "ClientFinancialDisclosure" d
+      JOIN "CaseClient" cc ON cc."id" = d."caseClientId"
+      JOIN "Client" c ON c."id" = cc."clientId"
+      WHERE d."id" = ${version.disclosureId} AND d."tenantId" = ${version.tenantId} AND c."tenantId" = ${version.tenantId}
+      FOR SHARE OF c`;
+    if (rows[0]?.isActive !== true) {
+      throw new ClientFinancialDisclosurePublicationError(code);
+    }
+  }
+
+  /**
    * §41.3 canonical yeterlilik — I03 ile AYNI saf predikat; ikinci kural ÜRETİLMEZ.
    *
    * B10 (owner GO 2026-09-27): aktörün `Lawyer` ve `User` satırları ÖNCE `FOR SHARE` ile kilitlenir (sıra, yetki
@@ -1024,6 +1051,9 @@ export class ClientFinancialDisclosurePublicationService {
       // burada geri alınmaz; kaynak tutmuyorsa yayın TAMAMLANMAZ, sürüm kabul kanıtıyla SEND_PENDING kalır ve
       // yinelenen komutlar e-postayı yeniden göndermez (sahiplenme dalı kabul kanıtını görüp buraya döner).
       await this.assertSourceCurrent(tx, version);
+      // Sağlayıcı çağrısı sırasında pasifleşen müvekkilin portalında yayımlanmaz; kabul kanıtı korunur, etkinleşince
+      // yayın yeniden e-posta gönderilmeden tamamlanabilir.
+      await this.assertClientActive(tx, version, 'DISCLOSURE_PUBLICATION_ACCEPTED_CLIENT_INACTIVE');
       const moved = await tx.clientFinancialDisclosureVersion.updateMany({
         where: {
           id: version.id, tenantId: version.tenantId, status: ClientFinancialDisclosureStatus.SEND_PENDING,

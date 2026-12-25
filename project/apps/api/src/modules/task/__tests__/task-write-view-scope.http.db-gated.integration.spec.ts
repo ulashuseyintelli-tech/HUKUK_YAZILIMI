@@ -382,6 +382,19 @@ describeDb("K-EK-09 — görev yazma kapsamı (gerçek HTTP + tek kullanımlık 
       }
     });
 
+    it("Y-80: oluşturma yanıtını alamayan oluşturan uyarıyı tek görev okumasında görür; başkası ve kapalı görev görmez", async () => {
+      flags(false, true);
+      const { body } = await create({ caseId: w.c.c4, assigneeId: w.u.resp });
+      const read = async (actor: string) => (await send("get", actor, `/tasks/${body.id}`)).body;
+      expect((await read(w.u.link)).assigneeWarning).toEqual(WARNING);
+      expect(await read(u.bothAll)).toMatchObject({ id: body.id });
+      expect(await read(u.bothAll)).not.toHaveProperty("assigneeWarning");
+      await db.task.update({ where: { id: body.id }, data: { status: "COMPLETED" } });
+      expect(await read(w.u.link)).not.toHaveProperty("assigneeWarning");
+      await db.task.update({ where: { id: body.id }, data: { status: "PENDING", assigneeId: w.u.link } });
+      expect(await read(w.u.link)).not.toHaveProperty("assigneeWarning");
+    });
+
     it("dosya kapsamı kapalıyken yanıt bugünküyle aynıdır", async () => {
       const res = await create({ caseId: w.c.c4, assigneeId: w.u.resp });
       expect([res.status, "assigneeWarning" in res.body]).toEqual([201, false]);

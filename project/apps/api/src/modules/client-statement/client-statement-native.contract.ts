@@ -3,6 +3,14 @@ import type { Prisma } from '@prisma/client';
 import type { ClientStatementRenderV1 } from './client-statement-render.contract';
 
 /** Canonical JSON, so PostgreSQL jsonb property ordering cannot change a document identity. */
+/** Dönemde müvekkile ait hareket, devir ya da gösterilebilecek faiz yok: hiçbir para birimi belgesi üretilemez. */
+export const E2_EMPTY_PERIOD = 'E2_EMPTY_PERIOD';
+const EMPTY_PERIOD = 'Bu dönem için bu müvekkile ait hareket ya da devir yok; para birimi başına ekstre üretilemez.';
+export const EMPTY_PERIOD_REFUSAL = { code: E2_EMPTY_PERIOD, message: EMPTY_PERIOD };
+export const EMPTY_RENEWAL_REFUSAL = { code: E2_EMPTY_PERIOD, message: `${EMPTY_PERIOD} Eski ekstre değişmedi; müvekkilin muhasebe ekranındaki "Para birimi başına ekstreler" bölümünden gerekçe yazarak geçersiz kılın.` };
+/** Caller: ClientStatementNativeService.generate() / ensureMonthly(), ClientStatementNativeMonthlyService.process(). */
+export const isEmptyPeriodRefusal = (error: unknown): boolean => (error as { response?: { code?: unknown } } | null)?.response?.code === E2_EMPTY_PERIOD;
+
 export function nativeStatementHash(value: unknown): string {
   const canonical = (v: any): any => v instanceof Date ? v.toISOString() : Array.isArray(v)
     ? v.map(canonical) : v && typeof v === 'object'

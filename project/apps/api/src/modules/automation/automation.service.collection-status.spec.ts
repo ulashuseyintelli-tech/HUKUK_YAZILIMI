@@ -1,4 +1,5 @@
 import { AutomationService } from "./automation.service";
+import { withCaseOrderTransaction } from "../../common/__tests__/case-order-prisma.mock";
 
 /**
  * COLLECTION-STATUS-FILTER-HOTFIX — AutomationService.
@@ -10,13 +11,13 @@ import { AutomationService } from "./automation.service";
  */
 describe("AutomationService — collection status filtresi (nightly riskScore)", () => {
   function makePrisma(cases: any[]) {
-    return {
+    return withCaseOrderTransaction({
       case: {
         findMany: jest.fn().mockResolvedValue(cases),
         update: jest.fn().mockResolvedValue({}),
       },
       riskReport: { create: jest.fn().mockResolvedValue({}) },
-    } as any;
+    }) as any;
   }
 
   function makeService(prisma: any) {

@@ -1,5 +1,7 @@
 import { BadRequestException, Controller, Get, Post, Body, Param, UseGuards, Req, Headers, Optional } from '@nestjs/common';
 import { F03ReadGuard } from '../../common/f03-read.guard';
+import { BalanceLedgerOwnerService } from './balance-ledger-owner.service';
+import { AssignBalanceLedgerOwnerDto } from './balance-ledger-owner.dto';
 import { CaseBalanceService, CreditBalanceDto, DebitBalanceDto, InsufficientAdvanceException, PostExpenseActualDto } from './case-balance.service';
 import { AuthGuard } from '@nestjs/passport';
 import { AdminGuard } from '@/modules/auth/guards/admin.guard';
@@ -15,7 +17,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { Request } from 'express';
 
 interface AuthRequest extends Request {
-  user: { id: string; tenantId: string };
+  user: { id: string; tenantId: string; role?: string };
 }
 
 // Owner GO 2026-10-05 (karar 5): VIEWER avans yazamaz. Aynı sınıf düzeyi koruma owner'ın 2026-09-27 kararıyla 12 denetleyiciye
@@ -29,7 +31,13 @@ export class CaseBalanceController {
     private readonly caseBalanceService: CaseBalanceService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
     @Optional() private readonly prisma?: PrismaService,
+    @Optional() private readonly ledgerOwners?: BalanceLedgerOwnerService,
   ) {}
+
+  private requireLedgerOwners(): BalanceLedgerOwnerService {
+    if (!this.ledgerOwners) throw new Error('BalanceLedgerOwnerService yapılandırılmamış');
+    return this.ledgerOwners;
+  }
 
   /**
    * Y-78 — yazım yetkisi ve kayıt değişmez; dosyanın bütün masraflarını göremeyen kişiye yeni bakiye (null), eşik bilgisi (null) ve
@@ -74,6 +82,35 @@ export class CaseBalanceController {
   ) {
     await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
     return this.caseBalanceService.getLedger(req.user.tenantId, caseId);
+  }
+
+  /**
+   * K2-A — hareketlerin müvekkili, geçmişi ve dosyanın müvekkilleri (salt okunur)
+   * GET /cases/:caseId/balance/ownership
+   */
+  @CaseViewScoped()
+  @Get('ownership')
+  async getOwnership(@Param('caseId') caseId: string, @Req() req: AuthRequest) {
+    await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
+    const ownership = await this.requireLedgerOwners().list(req.user.tenantId, caseId, req.user.id);
+    // expense-actual ucunun AdminGuard koşulu (hesap rolü); `canWrite` ise büro konumuna bakar. Ekran içindir, ucu gevşetmez.
+    return { ...ownership, canPostActualExpense: req.user.role === 'ADMIN' };
+  }
+
+  /**
+   * K2-A — sahibi belirsiz TEK hareketin müvekkilini belgeyle belirler / düzeltir; tutar ve defter satırı değişmez
+   * POST /cases/:caseId/balance/ledger/:ledgerId/owner
+   */
+  @CaseViewScoped()
+  @Post('ledger/:ledgerId/owner')
+  async assignOwner(
+    @Param('caseId') caseId: string,
+    @Param('ledgerId') ledgerId: string,
+    @Body() dto: AssignBalanceLedgerOwnerDto,
+    @Req() req: AuthRequest,
+  ) {
+    await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
+    return this.requireLedgerOwners().assign(req.user.tenantId, caseId, ledgerId, dto, req.user.id);
   }
 
   /** Yalnız yöneticinin yazdığı EXPENSE_ACTUAL satırlarını toplar; masraf talebi ve ödemesi taşımaz → masraf kapsamı aranmaz (Y-76). */

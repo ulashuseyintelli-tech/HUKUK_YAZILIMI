@@ -23,7 +23,9 @@ import {
   FileCheck,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { clientStatementApi } from '@/lib/api/client-statement';
 import type { Client } from '@/lib/api/client.types';
+import { clientReadDeniedText } from '@/components/client/client-read-denied';
 import {
   clientDisplayName,
   clientIdentity,
@@ -46,6 +48,14 @@ export default function ClientsListPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [canReview, setCanReview] = useState(false);
+
+  // Karar sunucunundur; cevap okunamazsa giriş gösterilmez, sayfa etkilenmez.
+  useEffect(() => {
+    let active = true;
+    clientStatementApi.canReviewAffected().then((allowed) => { if (active) setCanReview(allowed); }, () => undefined);
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -57,7 +67,7 @@ export default function ClientsListPage() {
         const list = (res?.data ?? []) as Client[];
         if (active) setClients(Array.isArray(list) ? list : []);
       } catch (e: any) {
-        if (active) setError(e?.message || 'Müvekkiller yüklenemedi');
+        if (active) setError(clientReadDeniedText(e, 'liste') ?? (e?.message || 'Müvekkiller yüklenemedi'));
       } finally {
         if (active) setLoading(false);
       }
@@ -78,14 +88,17 @@ export default function ClientsListPage() {
           <h1 className="text-xl font-bold flex items-center gap-2">
             <Users className="h-5 w-5 text-primary" /> Müvekkiller
           </h1>
-          <p className="text-sm text-gray-500 mt-1">{clients.length} müvekkil</p>
+          {!error && <p className="text-sm text-gray-500 mt-1">{clients.length} müvekkil</p>}
         </div>
-        <Link
-          href="/clients/new"
-          className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:opacity-90"
-        >
-          <Plus className="h-4 w-4" /> Yeni Müvekkil
-        </Link>
+        <div className="flex items-center gap-4">
+          {canReview && <Link href="/clients/statement-review" className="text-sm underline">Yenilenecek ekstreler</Link>}
+          <Link
+            href="/clients/new"
+            className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:opacity-90"
+          >
+            <Plus className="h-4 w-4" /> Yeni Müvekkil
+          </Link>
+        </div>
       </div>
 
       {/* Search */}

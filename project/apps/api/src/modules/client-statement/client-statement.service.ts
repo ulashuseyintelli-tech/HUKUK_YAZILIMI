@@ -22,7 +22,8 @@ import {
 import { CaseBalanceService, type CaseBalanceResult } from '../interest-engine/orchestration/case-balance.service';
 import { findExpenseCatalogEntry } from '../expense-request/expense-item-catalog';
 import { completedExpensePaymentReversalWhere } from '../expense-request/expense-payment-reversal-completed';
-import { resolveCaseStatementLedgerIds } from './client-statement-case-ownership';
+import { EMPTY_PERIOD_REFUSAL } from './client-statement-native.contract';
+import { lockCaseOwnership, resolveCaseStatementLedgerIds, soleClientCaseIds } from './client-statement-case-ownership';
 import { formatDateTrIstanbul } from './client-statement-pdf.document';
 import {
   projectAccruedInterest,
@@ -39,6 +40,8 @@ import {
 
 const ZERO = new Prisma.Decimal(0);
 const STATEMENT_CURRENCY = CLIENT_STATEMENT_SUPPORTED_CURRENCY;
+/** Üretim kuralı: 2 = hareketler sahibine göre (18-A, K2-A) + ortak dosyada toplam faiz yok (K1-B). Boş = daha eski kural (K3-A listesi). */
+export const CLIENT_STATEMENT_RULE_VERSION = 2;
 const INTEREST_CLAIM_ITEM_TYPES = [
   ClaimItemType.INTEREST,
   ClaimItemType.PRE_INTEREST,
@@ -64,6 +67,14 @@ export interface LineDraft {
   sourceLedgerAllocationId?: string | null;
   sourceDispositionLineId?: string | null;
   note: string | null;
+}
+
+interface StatementSnapshot {
+  opening: Prisma.Decimal;
+  closing: Prisma.Decimal;
+  lines: LineDraft[];
+  /** Dosya ekstresi: toplamanın dayandığı avans satırları (`resolveCaseStatementLedgerIds`; null = hepsi). Genel ekstrede yoktur. */
+  ownedLedgerIds?: string[] | null;
 }
 
 /**
@@ -105,9 +116,9 @@ export class ClientStatementService {
     await this.assertCaseAndClient(tenantId, caseId, dto.clientId);
 
     const caseClientId = await this.resolveCaseClientId(tenantId, caseId, dto.clientId);
-    const snap = await this.collect(tenantId, caseId, dto.clientId, periodStart, periodEnd, dto.includeRequests ?? true, caseClientId);
+    const collect = () => this.collect(tenantId, caseId, dto.clientId, periodStart, periodEnd, dto.includeRequests ?? true, caseClientId);
 
-    const created = await this.prisma.$transaction(async (tx) => {
+    const created = await this.writeStatement({ tenantId, caseId, clientId: dto.clientId, periodEnd }, collect, async (tx, snap, createdAt) => {
       // Q7: PERIOD-scoped tek-ACTIVE guard (tenant+case+client+periodStart+periodEnd). Global tek-ACTIVE
       // DEĞİL → farklı dönemler aynı anda ACTIVE olabilir. @@unique YOK (migration istenmedi); bu yüzden
       // CONCURRENCY için advisory xact lock (ClientPayout deseni): count+create aynı tx'te SERIALIZE olur →
@@ -138,6 +149,7 @@ export class ClientStatementService {
         closing: snap.closing,
         note: dto.note ?? null,
         userId,
+        createdAt,
       }, snap.lines);
 
       // Q5: mutation audit (aynı tx; logInTransaction hata yutmaz → audit yazılamazsa create rollback).
@@ -246,19 +258,20 @@ export class ClientStatementService {
    * <remarks>
    * Çağrıldığı yerler:
    * - ClientStatementController.supersede() → POST /client-statements/:id/supersede
+   * - ClientStatementMonthlyDeliveryService.renewBeforeFirstDelivery() → aylık koşu (`beforeWrite`: dönem teslimi başlamamış olmalı)
    * </remarks>
    */
-  async supersede(tenantId: string, id: string, userId: string, dto: SupersedeClientStatementDto) {
+  async supersede(tenantId: string, id: string, userId: string, dto: SupersedeClientStatementDto, beforeWrite?: (tx: Prisma.TransactionClient) => Promise<void>) {
     const old = await this.findOwned(tenantId, id);
     if (old.status !== ClientStatementStatus.ACTIVE) {
       throw new BadRequestException(`Yalnız ACTIVE ekstre supersede edilebilir (durum: ${old.status})`);
     }
     const { periodStart, periodEnd } = this.parsePeriod(dto.periodStart, dto.periodEnd);
     // Faz B: old.caseId=null → client-level yenileme (collectClientLevel); aksi halde case-level (mevcut).
-    const snap =
+    const collect = async () =>
       old.caseId === null
-        ? await this.collectClientLevel(tenantId, old.clientId, periodStart, periodEnd)
-        : await this.collect(
+        ? this.collectClientLevel(tenantId, old.clientId, periodStart, periodEnd)
+        : this.collect(
             tenantId,
             old.caseId,
             old.clientId,
@@ -268,7 +281,8 @@ export class ClientStatementService {
             await this.resolveCaseClientId(tenantId, old.caseId, old.clientId),
           );
 
-    const created = await this.prisma.$transaction(async (tx) => {
+    const created = await this.writeStatement({ tenantId, caseId: old.caseId, clientId: old.clientId, periodEnd }, collect, async (tx, snap, createdAt) => {
+      await beforeWrite?.(tx);
       // Q7: yeni dönem, supersede edilen DIŞINDA bir ACTIVE ile çakışmamalı (period-scoped tek-ACTIVE).
       // Concurrency: create() ile AYNI advisory lock anahtarı (tenant+case+client+period) → eşzamanlı
       // create/supersede serialize olur (count+yazma aynı tx). Dönem korunuyorsa tek ACTIVE = old →
@@ -300,6 +314,7 @@ export class ClientStatementService {
         closing: snap.closing,
         note: dto.note ?? null,
         userId,
+        createdAt,
       }, snap.lines);
 
       await tx.clientStatement.update({
@@ -339,6 +354,41 @@ export class ClientStatementService {
 
     if (old.caseId === null && identifyMonthlyStatementPeriod(periodStart, periodEnd)) await this.resolveCurrencySkipTasks(tenantId, created.id);
     return this.findOne(tenantId, created.id);
+  }
+
+  /**
+   * Toplama ile yazım arasında kesinleşen sahip ataması / düzeltmesi bayat ekstre bırakmaz (K3-A). Dosya ekstresinde yazım işlemi
+   * önce dosyanın sahiplik kilidini alır, sahipliği yeniden okur; toplananla aynı değilse hiçbir şey yazmadan yeniden toplar.
+   * Kilitten sonra gelen atama ekstreden sonraki tarihi taşır ve ekstre etkilenen listesinde görünür. Genel ekstre avans defteri
+   * okumaz, kilit almaz. Toplama işlemin dışında kalır (uzun faiz hesabı kilit ve bağlantı tutmaz).
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ClientStatementService.create() / supersede()
+   * </remarks>
+   */
+  private async writeStatement<T>(
+    scope: { tenantId: string; caseId: string | null; clientId: string; periodEnd: Date },
+    collect: () => Promise<StatementSnapshot>,
+    write: (tx: Prisma.TransactionClient, snap: StatementSnapshot, createdAt?: Date) => Promise<T>,
+  ): Promise<T> {
+    const { caseId, ...rest } = scope;
+    const key = (ids: string[] | null | undefined) => (ids ? [...ids].sort().join('|') : null);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const snap = await collect();
+      if (!caseId) return this.prisma.$transaction((tx) => write(tx, snap));
+      const done = await this.prisma.$transaction(async (tx) => {
+        const createdAt = await lockCaseOwnership(tx, scope.tenantId, caseId);
+        const balance = await tx.caseBalance.findFirst({ where: { caseId, tenantId: scope.tenantId }, select: { id: true } });
+        const current = await resolveCaseStatementLedgerIds(tx, { ...rest, caseId, caseBalanceId: balance?.id ?? null });
+        return key(current) === key(snap.ownedLedgerIds) ? { value: await write(tx, snap, createdAt) } : null;
+      });
+      if (done) return done.value;
+    }
+    throw new ConflictException({
+      code: 'CLIENT_STATEMENT_SOURCE_CHANGED',
+      message: 'Ekstre hazırlanırken dosyadaki avans hareketlerinin müvekkil kaydı değişti; ekstre oluşturulmadı. Lütfen yeniden deneyin.',
+    });
   }
 
   /** Post-commit repair is separately visible and never regenerates/resends a committed statement. */
@@ -512,7 +562,8 @@ export class ClientStatementService {
     };
     for (const row of observations) if (row.count > 0) add(row.currency);
     const balances = new Map<string, CaseBalanceResult>();
-    for (const caseId of [...new Set(links.map(x => x.caseId))].sort()) {
+    // K1-B: ortak dosyanın faizi bu müvekkilin belgesine girmez → hesaplanmaz, para birimi belgesi de açmaz.
+    for (const caseId of [...await soleClientCaseIds(reader, tenantId, clientId, links.map(x => x.caseId))].sort()) {
       const balance = await this.caseBalance.computeCaseBalance(tenantId, caseId, periodEnd.toISOString().slice(0, 10), reader);
       balances.set(caseId, balance);
       for (const result of balance.currencyResults) {
@@ -520,7 +571,7 @@ export class ClientStatementService {
         if (!result.result && result.skippedReason !== 'NO_BUCKETS') throw new ConflictException({ code: 'E2_INTEREST_NOT_PROVEN', reason: result.skippedReason });
       }
     }
-    if (!currencies.size) throw new BadRequestException({ code: 'E2_EMPTY_PERIOD' });
+    if (!currencies.size) throw new BadRequestException(EMPTY_PERIOD_REFUSAL);
     const documents = [];
     for (const currency of [...currencies].sort()) {
       documents.push({ currency, ...await this.collectClientLevel(tenantId, clientId, periodStart, periodEnd, { reader, currency, balances }) });
@@ -827,7 +878,8 @@ export class ClientStatementService {
     }
     const accruedInterest = await this.loadAccruedInterest(
       tenantId,
-      [...new Set(ccRows.map((row) => row.caseId))],
+      // K1-B: yalnız müvekkilin tek müvekkili olduğu dosyalar (para birimi başına belgede çağıran aynı kümeyi hesaplamıştır).
+      native ? [...native.balances.keys()] : [...await soleClientCaseIds(db, tenantId, clientId, ccRows.map((row) => row.caseId))],
       periodEnd,
       native?.reader, currency, native?.balances,
     );
@@ -859,7 +911,7 @@ export class ClientStatementService {
    *
    * Y-77 / 18-A: masraf talebi, avans defteri ve mahsubun masraf bacağı da belgenin müvekkiline süzülür (dağıtım payı ve müvekkile
    * ödeme zaten alacaklıya göre okunuyordu). Para birimi denetimi aynı kümeye bakar. Tahakkuk etmiş faiz satırı dosya toplamı
-   * bilgisidir ve öyle adlandırılır; bakiyeye girmez.
+   * bilgisidir, bakiyeye girmez ve yalnız müvekkil dosyanın tek müvekkiliyse yazılır (K1-B).
    *
    * <remarks>
    * Çağrıldığı yerler:
@@ -875,7 +927,7 @@ export class ClientStatementService {
     periodEnd: Date,
     includeRequests: boolean,
     statementCaseClientId: string | null,
-  ): Promise<{ opening: Prisma.Decimal; closing: Prisma.Decimal; lines: LineDraft[] }> {
+  ): Promise<StatementSnapshot> {
     let opening = ZERO;
     let ledgerRows: { id: string; amount: Prisma.Decimal; type: BalanceLedgerType; description: string | null; source: string | null; createdAt: Date }[] = [];
 
@@ -1176,7 +1228,7 @@ export class ClientStatementService {
       }
     }
 
-    const accruedInterest = await this.loadAccruedInterest(tenantId, [caseId], periodEnd);
+    const accruedInterest = await this.loadAccruedInterest(tenantId, [...await soleClientCaseIds(this.prisma, tenantId, clientId, [caseId])], periodEnd);
     if (accruedInterest[0]) {
       lines.push({
         lineDate: periodEnd,
@@ -1195,7 +1247,7 @@ export class ClientStatementService {
       });
     }
 
-    return { opening, closing: running, lines };
+    return { opening, closing: running, lines, ownedLedgerIds };
   }
 
   /**
@@ -1407,6 +1459,7 @@ export class ClientStatementService {
       closing: Prisma.Decimal;
       note: string | null;
       userId: string;
+      createdAt?: Date; // dosya ekstresi: sahiplik kilidi altındaki veritabanı saati
     },
     lines: LineDraft[],
   ) {
@@ -1424,6 +1477,8 @@ export class ClientStatementService {
         status: ClientStatementStatus.ACTIVE,
         note: header.note,
         generatedById: header.userId,
+        ruleVersion: CLIENT_STATEMENT_RULE_VERSION,
+        ...(header.createdAt ? { createdAt: header.createdAt } : {}),
       },
     });
 

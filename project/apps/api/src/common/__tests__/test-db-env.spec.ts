@@ -39,6 +39,12 @@ describe('resolveTestDatabaseUrl (test-infra fail-safe)', () => {
     expect(resolveTestDatabaseUrl({ TEST_DATABASE_URL: u } as any)).toBe(u);
   });
 
+  it('yolda ikinci parça (hukuk_db/test) → THROW: Prisma ilk parçaya, yani hukuk_db\'ye bağlanırdı', () => {
+    expect(() =>
+      resolveTestDatabaseUrl({ TEST_DATABASE_URL: 'postgresql://postgres:1@localhost:5432/hukuk_db/test' } as any),
+    ).toThrow(/yalnız veritabanı adı/);
+  });
+
   it('geçersiz URL → THROW', () => {
     expect(() => resolveTestDatabaseUrl({ TEST_DATABASE_URL: 'not-a-url' } as any)).toThrow();
   });

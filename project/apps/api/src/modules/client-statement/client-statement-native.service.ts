@@ -1,22 +1,30 @@
 import { systemCompletion } from '../task/task-history';
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, Injectable, NotFoundException } from '@nestjs/common';
+import { ClientStatementLineType, Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { assertClientObjectScope, clientCaseObjectScope } from '../client/client-object-scope';
 import { ACTIVE_TENANT_WHERE } from '../tenant/tenant-lifecycle';
 import { ClientStatementService } from './client-statement.service';
+import { sharedInterestCheck, type StatementRenewalBlock } from './client-statement-shared-interest';
 import { ClientStatementPdfService } from './client-statement-pdf.service';
 import { buildClientStatementRender } from './client-statement-render.mapper';
 import { resolveClientSafeFileReferences } from './client-statement-file-reference';
 import { identifyMonthlyStatementPeriod } from './client-statement-monthly-period';
+import { HELD_DELIVERY } from './client-statement-delivery-ledger.contract';
+import { maskEmail } from '../../common/pii-mask.util';
 import { buildMonthlyStatementSkipDedupeKey } from './client-statement-monthly-skip-trace';
-import { hydrateNativeRender, nativeStatementHash, nativeStatementMembership, nativeMonthlyLockKey } from './client-statement-native.contract';
+import { EMPTY_RENEWAL_REFUSAL, hydrateNativeRender, isEmptyPeriodRefusal, nativeStatementHash, nativeStatementMembership, nativeMonthlyLockKey } from './client-statement-native.contract';
 
 export interface NativeStatementActor { userId: string; role: string }
 const includeDocuments = { documents: { orderBy: { currency: 'asc' as const }, include: { artifact: { select: { sha256: true } } } },
   deliveries: { select: { status: true, attempts: true, nextRetryAt: true, sentAt: true }, orderBy: { createdAt: 'desc' as const } } };
+/** Gönderim anahtarı kapalıyken bekletilmiş teslim: hiçbir belge denenmemiştir, seti bağlamaz. */
+const NEVER_ATTEMPTED: Prisma.ClientStatementNativeDeliveryWhereInput = { ...HELD_DELIVERY };
+/** Tümleyeni: seti bağlayan teslim. `NOT` boş `lastError` satırını düşürürdü; nedeni yazılmamış kayıt da bağlar. */
+const ATTEMPTED: Prisma.ClientStatementNativeDeliveryWhereInput = {
+  OR: [{ status: { not: HELD_DELIVERY.status } }, { attempts: { not: HELD_DELIVERY.attempts } }, { lastError: null }, { lastError: { not: HELD_DELIVERY.lastError } }] };
 type NativeSet = Prisma.ClientStatementNativeSetGetPayload<{ include: typeof includeDocuments }>;
 
 /** E2 native documents are projections of existing accounting sources, never a replacement ledger. */
@@ -42,17 +50,31 @@ export class ClientStatementNativeService {
     return this.withArtifactOutcome(set);
   }
 
-  /** Trusted caller only: NativeMonthlyService, with an already resolved closed calendar month. No actorless HTTP path. */
+  /** Trusted caller only: NativeMonthlyService, with an already resolved closed calendar month. No actorless HTTP path.
+   * `renewalBlock`: gönderilmemesi gereken set yenilenemedi; işlem bütünüyle geri alındı, eski set ACTIVE durur ve insana bırakılır. */
   async ensureMonthly(tenantId: string, clientId: string, start: Date, end: Date) {
-    if (!identifyMonthlyStatementPeriod(start, end)) throw new BadRequestException('E2_MONTH_REQUIRED');
+    const period = identifyMonthlyStatementPeriod(start, end);
+    if (!period) throw new BadRequestException('E2_MONTH_REQUIRED');
+    let renewing = false;
     return this.prisma.$transaction(async tx => {
       await this.lock(tx, tenantId, clientId, start, end);
       const client = await tx.client.findFirst({ where: { id: clientId, tenantId, isActive: true, tenant: ACTIVE_TENANT_WHERE }, select: { id: true } });
       if (!client) throw new NotFoundException('Müvekkil bulunamadı');
       const existing = await tx.clientStatementNativeSet.findFirst({ where: { tenantId, clientId, periodStart: start, periodEnd: end, status: 'ACTIVE' }, include: includeDocuments });
-      if (existing) { this.assertComplete(existing); return { ...existing, generated: false }; }
-      return { ...await this.generate(tx, tenantId, clientId, 'SYSTEM_MONTHLY_STATEMENT', start, end), generated: true };
-    }, { isolationLevel: 'RepeatableRead', timeout: 60_000 });
+      if (existing) {
+        this.assertComplete(existing);
+        // K1-B: hiç denenmemiş (kaydı yok ya da yalnız bekletilmiş), ortak dosyanın toplam faizini taşıyan set gönderilmeden önce güncel kuralla yenilenir.
+        const renew = await sharedInterestCheck(tx, tenantId).set(existing) &&
+          !await tx.clientStatementNativeDelivery.count({ where: { tenantId, clientId, periodKey: period.periodKey, ...ATTEMPTED } });
+        if (!renew) return { ...existing, generated: false };
+        renewing = true;
+      }
+      return { ...await this.generate(tx, tenantId, clientId, 'SYSTEM_MONTHLY_STATEMENT', start, end, existing?.id), generated: true };
+    }, { isolationLevel: 'RepeatableRead', timeout: 60_000 }).catch((error): { renewalBlock: StatementRenewalBlock } => {
+      // Yalnız kural reddi kalıcıdır; veritabanı hatası ve eşzamanlı değişiklik olağan başarısızlık olarak kalır.
+      if (!renewing || !(error instanceof HttpException)) throw error;
+      return { renewalBlock: isEmptyPeriodRefusal(error) ? 'EMPTY_PERIOD' : 'SOURCE_REFUSED' };
+    });
   }
 
   /** Y-73 — Caller: ClientStatementNativeController.create; masraf kapsamı sorulmadan önce müvekkil kapsamı kendi yanıtını verir. */
@@ -97,6 +119,7 @@ export class ClientStatementNativeService {
       await this.assertLifecycleAvailable(tx, old);
       const changed = await tx.clientStatementNativeSet.updateMany({ where: { id: old.id, tenantId, status: 'ACTIVE' }, data: { status: 'VOID', closedAt: new Date(), closeNote: note.trim() } });
       if (changed.count !== 1) throw new ConflictException('E2_SET_NOT_ACTIVE');
+      await this.releaseHeldDelivery(tx, old, actor.userId);
       await this.audit.logInTransaction(tx, { tenantId, userId: actor.userId, action: 'UPDATE', entityType: 'ClientStatementNativeSet', entityId: old.id,
         newValues: { status: 'VOID' }, description: 'Native statement set voided', metadata: { note: note.trim() } });
       return { id: old.id, status: 'VOID' };
@@ -173,10 +196,13 @@ export class ClientStatementNativeService {
       await tx.clientStatementNativeSet.update({ where: { id: active.id }, data: { status: 'SUPERSEDED', closedAt: new Date() } });
     } else if (active) throw new ConflictException('E2_ACTIVE_SET_EXISTS');
     const sourceCutAt = (await tx.$queryRaw<{ now: Date }[]>`SELECT transaction_timestamp() AS now`)[0].now;
-    const projection = await this.statements.collectNativeClientLevel(tx, tenantId, clientId, start, end);
+    const projection = await this.statements.collectNativeClientLevel(tx, tenantId, clientId, start, end).catch(error => {
+      throw active && isEmptyPeriodRefusal(error) ? new BadRequestException(EMPTY_RENEWAL_REFUSAL) : error;
+    });
     const drafts = projection.documents;
     if (drafts.some(d => d.lines.some(l => !l.caseId))) throw new ConflictException('E2_SOURCE_PARENT_NOT_PROVEN');
     const sourceCaseIds = projection.sourceCaseIds;
+    const interestCaseIds = [...new Set(drafts.flatMap(d => d.lines.flatMap(l => l.lineType === ClientStatementLineType.INFORMATIONAL_ACCRUED_INTEREST && l.caseId ? [l.caseId] : [])))].sort();
     const linkCount = await tx.caseClient.findMany({ where: { clientId, client: { tenantId }, case: { tenantId }, caseId: { in: sourceCaseIds } }, select: { caseId: true } });
     if (new Set(linkCount.map(l => l.caseId)).size !== sourceCaseIds.length) throw new ConflictException('E2_SOURCE_PARENT_NOT_PROVEN');
     const client = await tx.client.findFirstOrThrow({ where: { tenantId, id: clientId }, select: { displayName: true, name: true, firstName: true, lastName: true } });
@@ -189,11 +215,17 @@ export class ClientStatementNativeService {
       return { currency: draft.currency, render: JSON.parse(JSON.stringify(render)) as Prisma.InputJsonValue, renderHash: nativeStatementHash(render) };
     });
     const set = await tx.clientStatementNativeSet.create({ data: { tenantId, clientId, periodStart: start, periodEnd: end, sourceCutAt,
-      generatedById: userId, sourceCaseIds, memberCount: documents.length, memberHash: nativeStatementMembership(documents), documents: { create: documents } }, include: includeDocuments });
-    if (active) await tx.clientStatementNativeSet.update({ where: { id: active.id }, data: { supersededById: set.id } });
+      generatedById: userId, sourceCaseIds, interestCaseIds, memberCount: documents.length, memberHash: nativeStatementMembership(documents), documents: { create: documents } }, include: includeDocuments });
+    let heldDeliveryMoved = false;
+    if (active) {
+      await tx.clientStatementNativeSet.update({ where: { id: active.id }, data: { supersededById: set.id } });
+      // Bekleyen teslim kaybolmaz ve eski belgeye bağlı kalmaz: aynı satır yeni sürümü bekler. Bu arada denenmeye başladıysa yazım çakışır, işlem geri alınır.
+      heldDeliveryMoved = (await tx.clientStatementNativeDelivery.updateMany({ where: { tenantId, setId: active.id, ...NEVER_ATTEMPTED },
+        data: { setId: set.id, memberHash: set.memberHash } })).count > 0;
+    }
     await this.audit.logInTransaction(tx, { tenantId, userId, action: 'CREATE', entityType: 'ClientStatementNativeSet', entityId: set.id,
       description: 'Complete native-currency client statement set generated', metadata: { clientId, sourceCutAt: sourceCutAt.toISOString(),
-        memberHash: set.memberHash, currencies: documents.map(d => d.currency), currencySkipResolutionEligible: true, ...(active ? { supersedesSetId: active.id } : {}) } });
+        memberHash: set.memberHash, currencies: documents.map(d => d.currency), currencySkipResolutionEligible: true, ...(active ? { supersedesSetId: active.id } : {}), ...(heldDeliveryMoved ? { heldDeliveryMoved } : {}) } });
     await this.resolveSkipTasks(tx, set);
     return set;
   }
@@ -220,8 +252,18 @@ export class ClientStatementNativeService {
 
   private async assertLifecycleAvailable(tx: Prisma.TransactionClient, set: NativeSet) {
     if (set.status !== 'ACTIVE') throw new ConflictException('E2_SET_NOT_ACTIVE');
-    // Once reserved, even a failed/uncertain delivery cannot be bypassed by generating a new set identity.
-    if (await tx.clientStatementNativeDelivery.count({ where: { tenantId: set.tenantId, setId: set.id } })) throw new ConflictException('E2_DELIVERY_BOUND_SET');
+    // Once attempted, even a failed/uncertain delivery cannot be bypassed by generating a new set identity. A held (never attempted) one binds nothing.
+    if (await tx.clientStatementNativeDelivery.count({ where: { tenantId: set.tenantId, setId: set.id, ...ATTEMPTED } })) throw new ConflictException('E2_DELIVERY_BOUND_SET');
+  }
+
+  /** Caller: void(). Geçersiz kılınan setin bekleyen teslimi iziyle birlikte kalkar; kalsaydı dönemin eski ve yeni bütün teslim yolunu tıkardı. */
+  private async releaseHeldDelivery(tx: Prisma.TransactionClient, set: NativeSet, userId: string) {
+    const held = await tx.clientStatementNativeDelivery.findFirst({ where: { tenantId: set.tenantId, setId: set.id, ...NEVER_ATTEMPTED } });
+    if (!held) return;
+    await tx.clientStatementNativeDelivery.delete({ where: { id: held.id } });
+    await this.audit.logInTransaction(tx, { tenantId: set.tenantId, userId, action: 'UPDATE', entityType: 'ClientStatementNativeSet', entityId: set.id,
+      description: 'Native monthly statement delivery state transition', metadata: { outcome: 'HELD_RELEASED', attempts: held.attempts, periodKey: held.periodKey,
+        memberHash: held.memberHash, recipient: maskEmail(held.recipientEmail) } });
   }
 
   private assertComplete(set: NativeSet) {

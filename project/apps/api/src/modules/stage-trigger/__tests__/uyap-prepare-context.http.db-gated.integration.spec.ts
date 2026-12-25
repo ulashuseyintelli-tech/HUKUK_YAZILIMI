@@ -302,8 +302,8 @@ describeWithDisposableDb('UYAP hazırlığı — büro / kullanıcı bağlamı v
 
       expect(prepared.body).toEqual({
         action: 'OPEN_EXPENSE_MODAL',
-        blockReason: 'Yetersiz bakiye. Gerekli: 957.9 TL, Mevcut: avans kaydı yok',
-        suggestion: { title: 'UYAP Öncesi / Takip Açılış Masrafları için masraf gerekiyor', description: 'Toplam: 957,9 TL', packageCode: 'UYAP_PRE' },
+        blockReason: 'Yetersiz bakiye. Gerekli: 957,90 TL, Mevcut: avans kaydı yok',
+        suggestion: { title: 'UYAP Öncesi / Takip Açılış Masrafları için masraf gerekiyor', description: 'Toplam: 957,90 TL', packageCode: 'UYAP_PRE' },
       });
       expect(prepared.body.blockReason).not.toContain('Mevcut: 0');
       expect(await sideEffectsOf(caseId)).toEqual(before); // okuma satır oluşturmaz
@@ -315,13 +315,13 @@ describeWithDisposableDb('UYAP hazırlığı — büro / kullanıcı bağlamı v
       const credit = (amount: number) => as(advanceUserId).post(`/cases/${caseId}/balance/credit`, { amount, currency: 'TRY', source: 'manual', description: 'masraf avansı' });
 
       expect((await credit(100)).status).toBe(201);
-      expect((await prepare(caseId)).body).toMatchObject({ action: 'OPEN_EXPENSE_MODAL', blockReason: 'Yetersiz bakiye. Gerekli: 957.9 TL, Mevcut: 100 TL' });
+      expect((await prepare(caseId)).body).toMatchObject({ action: 'OPEN_EXPENSE_MODAL', blockReason: 'Yetersiz bakiye. Gerekli: 957,90 TL, Mevcut: 100,00 TL' });
 
       expect((await credit(900)).status).toBe(201);
       expect((await prepare(caseId)).body).toEqual({
         action: 'READY',
         caseStatus: 'READY_FOR_UYAP',
-        suggestion: { title: "UYAP'a gönderime hazır", description: 'Bakiyeniz yeterli (1000 TL). Gönderim yapabilirsiniz.', packageCode: 'UYAP_PRE' },
+        suggestion: { title: "UYAP'a gönderime hazır", description: 'Bakiyeniz yeterli (1.000,00 TL). Gönderim yapabilirsiniz.', packageCode: 'UYAP_PRE' },
       });
     });
   });

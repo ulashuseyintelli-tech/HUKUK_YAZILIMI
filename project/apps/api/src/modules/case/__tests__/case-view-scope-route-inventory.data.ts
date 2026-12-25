@@ -149,6 +149,8 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /cases/:caseId/balance", "KAPILI", ""],
     ["GET /cases/:caseId/balance/ledger", "KAPILI", ""],
     ["GET /cases/:caseId/balance/expense-actual-summary", "KAPILI", ""],
+    ["GET /cases/:caseId/balance/ownership", "KAPILI", ""],
+    ["POST /cases/:caseId/balance/ledger/:ledgerId/owner", "KAPILI", ""],
     ["POST /cases/:caseId/balance/credit", "KAPILI", ""],
     ["POST /cases/:caseId/balance/debit", "KAPILI", ""],
     ["POST /cases/:caseId/balance/expense-actual", "KAPILI", ""],
@@ -427,6 +429,8 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /client-statements/:id/void", "KAPILI_ICERDE", "client-statement/client-statement.controller.ts::assertStatementWritable"],
     ["GET /client-statements/case/:caseId", "KAPILI", ""],
     ["GET /client-statements/client/:clientId", "KAPILI", ""],
+    ["GET /client-statements/review/access", "DOSYA_DISI", "yalnız aktör yetkisi döner"],
+    ["GET /client-statements/review/affected", "KAPILI_ICERDE", "client-statement/client-statement.controller.ts::assertStatementVisible"],
     ["GET /client-statements/:id", "KAPILI_ICERDE", "client-statement/client-statement.controller.ts::assertStatementVisible"],
   ],
   "client/client-address.controller.ts": [
@@ -519,6 +523,9 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
   "debtor/address.controller.ts": [
     ["GET /debtors/:debtorId/addresses", "KAPILI", ""],
     ["GET /addresses/:addressId/history", "KAPILI", ""],
+    ["GET /addresses/:addressId/changes", "KAPILI", ""],
+    ["GET /debtors/:debtorId/deleted-addresses", "KAPILI", ""],
+    ["PUT /addresses/:addressId/eligibility", "KAPILI", ""],
     ["POST /addresses/:addressId/risk-flags", "KAPILI", ""],
     ["POST /addresses/:addressId/tk21-2", "KAPILI", ""],
     ["POST /addresses/:addressId/verify/mernis", "KAPILI", ""],
@@ -981,6 +988,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
   ],
   "task/task.controller.ts": [
     ["GET /tasks", "BASKA_KAPI", "görev görünüm kapsamı (task.service.ts:139)"],
+    ["GET /tasks/review-alerts", "BASKA_KAPI", "yalnız aktörün kontrol edebildiği görevler (görev + dosya yazma kapsamı; task-assignment.service.ts::eligibleReviewerIds)"],
     ["GET /tasks/:id", "KAPILI_ICERDE", "findOneForActor"],
     ["POST /tasks", "BASKA_KAPI", "görev yalnız aktörün gördüğü dosyaya bağlanır (F03-B2; task.service.ts::assertCaseBindable, kapsam dışı 400)"],
     ["GET /tasks/:id/cancellations", "BASKA_KAPI", "görev görünüm kapsamı (task.service.ts:276)"],

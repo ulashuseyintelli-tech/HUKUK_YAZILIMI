@@ -24,8 +24,15 @@
  * - actions.<action_type>.last_status, last_action_id, last_result
  * - actions.last.success_at / fail_at timestamps
  */
-import { Injectable, Logger, Inject, forwardRef, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
+import { HttpException, Injectable, Logger, Inject, forwardRef, OnApplicationBootstrap, OnModuleDestroy, Optional } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { AuditService } from '../../audit/audit.service';
+import {
+  assertNoPendingFinancialClose,
+  auditPendingFinancialCloseRefusal,
+  FinancialCloseStatusRefusal,
+  lockCaseStatus,
+} from '../../case-status/pending-financial-close';
 import { OutboxService, OutboxFailureMarkResult } from './outbox.service';
 import { isCaseVisibleInScope, OutboxScope, outboxRowInScope, outboxScopeWhere } from './outbox-scope';
 import { TimelineService } from './timeline.service';
@@ -124,6 +131,7 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
     private readonly outbox: OutboxService,
     private readonly timeline: TimelineService,
     private readonly factStore: FactStoreService,
+    @Optional() private readonly audit?: AuditService,
   ) {
     this.registerDefaultHandlers();
   }
@@ -751,26 +759,43 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
     });
 
     // Update Case Status Handler
+    // K-EK-04 / Y-27: bekleyen mali kapanış onayı varken bu yol da dosya statüsünü değiştiremez; denetim dosya kilidi altındadır.
+    // Ret kalıcıdır (yeniden denenmez): eylem, kapanış sonuçlandıktan sonra kendiliğinden uygulanmaz.
     this.register('update_case_status', async (payload, caseId) => {
       const { status, reason } = payload;
+      // Dosyanın çağıranın bürosunda olduğu burada değil çağrıdan önce doğrulanmıştır (dispatch / executeDirectly).
+      const { tenantId } = await this.prisma.case.findUniqueOrThrow({ where: { id: caseId }, select: { tenantId: true } });
 
-      await this.prisma.case.update({
-        where: { id: caseId },
-        data: {
-          status,
-        },
-      });
+      try {
+        await auditPendingFinancialCloseRefusal(this.audit, { tenantId, caseId, refusedStatus: status }, () =>
+          this.prisma.$transaction(async (tx) => {
+            await lockCaseStatus(tx, tenantId, caseId);
+            await assertNoPendingFinancialClose(tx, tenantId, caseId);
+            await tx.case.update({
+              where: { id: caseId },
+              data: {
+                status,
+              },
+            });
 
-      // Add to lifecycle separately - use INITIAL stage for system actions
-      await this.prisma.caseLifecycle.create({
-        data: {
-          caseId,
-          stage: 'INITIAL',
-          action: 'STATUS_CHANGED',
-          description: reason || `Status changed to ${status}`,
-          triggeredBy: 'SYSTEM',
-        },
-      });
+            // Add to lifecycle separately - use INITIAL stage for system actions
+            await tx.caseLifecycle.create({
+              data: {
+                caseId,
+                stage: 'INITIAL',
+                action: 'STATUS_CHANGED',
+                description: reason || `Status changed to ${status}`,
+                triggeredBy: 'SYSTEM',
+              },
+            });
+          }),
+        );
+      } catch (error) {
+        if (error instanceof FinancialCloseStatusRefusal) {
+          throw new NonRetryableOutboxError({ reasonCode: error.code, message: error.refusal, cause: error });
+        }
+        throw error;
+      }
 
       this.logger.debug(`Case ${caseId} status updated to ${status}`);
     });
@@ -988,7 +1013,13 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
     if (typeof handler !== 'function') {
       throw new Error(`No handler for action type: ${actionType}`);
     }
-    await handler(payload, caseId);
+    try {
+      await handler(payload, caseId);
+    } catch (error) {
+      // Kuyruk yok: kalıcı reddin asıl nedeni (ör. mali kapanış, 409) çağırana döner.
+      if (error instanceof NonRetryableOutboxError && error.cause instanceof HttpException) throw error.cause;
+      throw error;
+    }
   }
 
   /**

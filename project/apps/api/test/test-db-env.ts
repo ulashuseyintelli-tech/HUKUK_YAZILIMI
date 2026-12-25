@@ -23,7 +23,10 @@ function extractDbName(url: string): string {
   } catch {
     throw new Error('TEST_DATABASE_URL ayrıştırılamadı (geçersiz URL).');
   }
-  return parsed.pathname.replace(/^\//, '');
+  const name = parsed.pathname.replace(/^\//, '');
+  // Prisma yolun yalnız İLK parçasını kullanır: '/hukuk_db/test' hukuk_db'ye bağlanır, ad kalıbını ise 'test' geçirirdi.
+  if (name.includes('/')) throw new Error('TEST_DATABASE_URL yolunda yalnız veritabanı adı olmalı.');
+  return name;
 }
 
 /**

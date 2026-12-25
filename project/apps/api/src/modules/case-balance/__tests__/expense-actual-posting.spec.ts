@@ -6,6 +6,7 @@
  */
 import { Prisma } from '@prisma/client';
 import { CaseBalanceService } from '../case-balance.service';
+import { withOwnerReads } from './owner-reads.fixture';
 
 const D = (value: number | string) => new Prisma.Decimal(value);
 const CREATED_AT = new Date('2026-08-09T10:00:00.000Z');
@@ -71,6 +72,7 @@ function buildHarness(options: {
   Object.assign(tx, { user:{findFirst:jest.fn().mockResolvedValue({lawyer:{tenantId:'tenant-1',isActive:true,lawyerRank:'PARTNER'},staffMember:null})}, case: prisma.case });
   Object.assign(tx.caseBalance,{updateMany:jest.fn().mockResolvedValue({count:1}),findUniqueOrThrow:jest.fn().mockResolvedValue({balance:D(960),lowThreshold:D(500)})});
   Object.assign(tx.caseBalance, { findUnique: prisma.caseBalance.findUnique, create: prisma.caseBalance.create });
+  withOwnerReads(tx);
   const service = new CaseBalanceService(prisma as never, journalWriter as never, clientNotification as never, dispatcher as never);
   return { balance, tx, prisma, journalWriter, clientNotification, dispatcher, service };
 }
@@ -140,7 +142,10 @@ describe('C1-B05-B postExpenseActual — typed posting + QUEUED intent', () => {
       caseClients: [{ clientId: 'client-A' }, { clientId: 'client-B' }],
       caseClientId: null,
     });
-    const result = await service.postExpenseActual('tenant-1', 'case-1', dto, 'user-1');
+    // FINAL R04 K2-A: müvekkil seçilmeden yazılmaz; seçilince yazılır ama seçim yeni bir bildirim alıcısı doğurmaz.
+    await expect(service.postExpenseActual('tenant-1', 'case-1', dto, 'user-1')).rejects.toMatchObject({ response: { code: 'ADVANCE_CLIENT_REQUIRED' } });
+    expect(tx.balanceLedger.create).not.toHaveBeenCalled();
+    const result = await service.postExpenseActual('tenant-1', 'case-1', { ...dto, clientId: 'client-A' }, 'user-1');
     expect(tx.balanceLedger.create).toHaveBeenCalledTimes(1); // finansal kayıt POSTED
     expect(clientNotification.enqueueEmailIntentInTransaction).not.toHaveBeenCalled();
     expect(dispatcher.dispatchQueuedIntent).not.toHaveBeenCalled();
@@ -184,7 +189,8 @@ describe('C1-B05-B postExpenseActual — typed posting + QUEUED intent', () => {
 
   it('yetersiz bakiye → debit() ile birebir aynı red (politika icat edilmez)', async () => {
     const { service } = buildHarness({ balance: D(100) });
-    await expect(service.postExpenseActual('tenant-1', 'case-1', dto, 'u')).rejects.toThrow('Yetersiz bakiye');
+    // FINAL-R04: tutarlar Türkçe biçimde yazılır ("1750.5 TRY" değil).
+    await expect(service.postExpenseActual('tenant-1', 'case-1', { ...dto, amount: 1750.5 }, 'u')).rejects.toThrow('Yetersiz bakiye. Mevcut: 100,00 TL, Gerekli: 1.750,50 TL');
   });
 
   // F07 R03 PR-8 (8.2): okuma ile yazım arasında bakiye değişirse (ör. satır kilidiyle çalışan ödeme ters kaydı)

@@ -6,6 +6,7 @@ import { presentInfoRequest } from './client-info-request-redaction';
 import { ClientInfoRequestService } from './client-info-request.service';
 import { CrossFileService } from './cross-file.service';
 import { CaseDebtorLifecycleGuardService } from '../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
+import { attemptsInForce } from '../debtor/service-status-history';
 
 /**
  * UYAP Sorgu Hiyerarşisi
@@ -138,7 +139,7 @@ export class AddressDiscoveryService {
         },
         serviceHistory: {
           where: { toStatus: { in: ['RETURNED', 'FAILED'] } },
-          select: { id: true },
+          select: { id: true, caseDebtorId: true, note: true },
         },
       },
     });
@@ -146,6 +147,7 @@ export class AddressDiscoveryService {
     if (!caseDebtor) {
       throw new NotFoundException('Dosya borçlusu bulunamadı');
     }
+    const failedAttempts = await attemptsInForce(this.prisma, tenantId, caseDebtor.serviceHistory);
 
     // Cross-file adres sayısı (F09 Y-48: süzgeç verilirse okuyana görünmeyen dosyanın adresi sayılmaz)
     const crossFileCount = await this.crossFileService.getCrossFileAddressCount(
@@ -178,7 +180,7 @@ export class AddressDiscoveryService {
       statistics: {
         totalAddresses: caseDebtor.debtor.debtorAddresses.length,
         verifiedAddresses: caseDebtor.debtor.debtorAddresses.filter(a => a.verified).length,
-        failedNotifications: caseDebtor.serviceHistory.length,
+        failedNotifications: failedAttempts.length,
         crossFileAddresses: crossFileCount,
         uyapQueries: {
           total: totalUyapQueries,

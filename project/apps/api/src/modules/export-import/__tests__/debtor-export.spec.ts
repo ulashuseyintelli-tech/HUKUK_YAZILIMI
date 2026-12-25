@@ -2,6 +2,7 @@
  * PR-D5-e — Borçlu export: filtre/sort where-building (liste ile uyumlu, sayfalama yok) + buffer üretimi.
  */
 
+import * as ExcelJS from "exceljs";
 import { ExportImportService } from "../export-import.service";
 
 const sampleDebtor = {
@@ -49,6 +50,20 @@ describe("ExportImportService — borçlu export (PR-D5-e)", () => {
     const buf = await svc.exportDebtorsToExcel("t1", {});
     expect(Buffer.isBuffer(buf)).toBe(true);
     expect(buf.length).toBeGreaterThan(0);
+  });
+
+  // FINAL R04 ADR-3: şehir sütunu belge ve UYAP çıktısıyla aynı varsayılan adresten gelir.
+  it.each([
+    ["birincil adres yakınınsa borçlunun kendi adresi", [{ isPrimary: true, city: "Ankara", recordedOrigin: "aile üyelerinin adresi" }, { city: "İzmir" }], "İzmir"],
+    ["birincil adres elverişsizse öteki adres", [{ isPrimary: true, city: "Ankara", serviceEligibility: "NOT_ELIGIBLE" }, { city: "İzmir" }], "İzmir"],
+    ["kullanılabilen adres yoksa boş", [{ isPrimary: true, city: "Ankara", recordedOrigin: "aile üyelerinin adresi" }], "-"],
+  ])("Şehir: %s", async (_label, addresses, expected) => {
+    const prisma = { debtor: { findMany: jest.fn().mockResolvedValue([{ ...sampleDebtor, debtorAddresses: addresses }]) } };
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load((await new ExportImportService(prisma as any, {} as any).exportDebtorsToExcel("t1", {})) as any);
+    const sheet = workbook.worksheets[0];
+    const column = (sheet.getRow(1).values as string[]).indexOf("Sehir");
+    expect(sheet.getRow(2).getCell(column).value).toBe(expected);
   });
 
   it("PDF buffer üretilir (non-empty)", async () => {

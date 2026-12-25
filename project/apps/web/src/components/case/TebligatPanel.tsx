@@ -10,6 +10,7 @@ import {
   api, Tebligat, TebligatType, TebligatAddressType, TebligatChannel, 
   TebligatStatus, TebligatPttResult, TebligatSummary, PttTrackingResult 
 } from "@/lib/api";
+import { TK21_2_REVIEW_TEXT } from "@/components/debtor/address-source";
 import { toActionErrorMessage } from "@/lib/action-error";
 
 interface TebligatPanelProps {
@@ -311,6 +312,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
                     <span className={`px-2 py-0.5 rounded text-xs font-medium ${STATUS_COLORS[teb.status]}`}>
                       {STATUS_LABELS[teb.status]}
                     </span>
+                    {teb.tk21_2ReviewRequired && <div role="status" className="text-xs text-amber-700 mt-1">{TK21_2_REVIEW_TEXT}</div>}
                     {teb.nextAction && teb.nextAction !== "TEBLIG_TAMAMLANDI" && (
                       <div className="text-xs text-amber-600 mt-1">
                         {teb.nextAction === "MERNIS_TEBLIGAT" && "→ MERNİS'e git"}
@@ -330,7 +332,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
                           <Send className="h-4 w-4" />
                         </button>
                       )}
-                      {teb.status === "GONDERILDI" && (
+                      {!readOnly && (teb.status === "GONDERILDI" || teb.tk21_2ReviewRequired) && (
                         <button
                           onClick={() => { setSelectedTebligat(teb); setShowPttResult(true); setPttForm(prev => ({ ...prev, barcodeNo: teb.barcodeNo || "" })); }}
                           className="p-1 hover:bg-green-50 rounded text-green-600"

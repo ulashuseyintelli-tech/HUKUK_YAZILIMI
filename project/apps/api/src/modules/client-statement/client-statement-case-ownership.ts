@@ -9,7 +9,8 @@ import { CLIENT_STATEMENT_SOURCE_LABELS, type ClientStatementCurrencySource } fr
  * masraf ödemesi A'nın 5.000 TL kapanışını 5.200 TL yapıyor, B'nin masraf kalemi adı ve tutarıyla A'nın belgesine yazılıyordu.
  *
  * Kural: dosya ekstresi yalnız belgenin müvekkiline bağlanabilen hareketleri taşır. Avans defteri (`BalanceLedger`) müvekkil alanı
- * taşımaz; sahibi yalnız satırın gösterdiği kayıttan (masraf ödemesi, masraf talebi, dağıtım satırı) türetilir. Türetilemeyen hareket
+ * taşımaz; sahibi satırın gösterdiği kayıttan (masraf ödemesi, masraf talebi, dağıtım satırı) türetilir, böyle bir bağı yoksa ayrı
+ * sahip kaydından (`BalanceLedgerOwner`, FINAL R04 K2-A) okunur. Belirlenemeyen hareket
  * paylaştırılmaz ve yok sayılmaz: dönem sonuna kadar böyle bir hareket varsa ekstre üretilmez (409). Belgenin müvekkili dosyaya bağlıysa
  * ve dosyada başka müvekkil izi yoksa hareketlerin hepsi onundur ve bu denetim hiçbir şeyi değiştirmez.
  */
@@ -33,7 +34,7 @@ export type LedgerSourceRef = { readonly kind: 'EXPENSE_PAYMENT' | 'EXPENSE_REQU
  * Defter satırının sistemce yazılmış kayıt bağı; yoksa null. Yalnız bilinen yazıcıların (tür, biçim) çiftleri tanınır:
  * ödeme kredisi, ödeme ters kaydı, avukatın karşıladığı talep kredisi ve dağıtımın avans mahsubu. Doğrudan avans yazımının
  * (`advance-credit|` / `advance-debit|`) kaynağı kullanıcının serbest metnidir; kayıt bağı sayılmaz.
- * Callers: resolveCaseStatementLedgerIds.
+ * Callers: loadCaseOwnership.
  */
 export function parseLedgerSourceRef(row: LedgerOwnershipRow): LedgerSourceRef | null {
   if (row.postingKey?.startsWith('advance-credit|') || row.postingKey?.startsWith('advance-debit|')) return null;
@@ -59,36 +60,65 @@ export function statementOwnershipUndetermined(sources: readonly ClientStatement
   });
 }
 
+/** Defter satırının sahip durumu: kayıttan türeyen, kaydedilmiş (yazımda ya da belgeyle), belirsiz, kaynağı doğrulanamayan. */
+export type LedgerOwnerState = 'DERIVED' | 'RECORDED' | 'UNDETERMINED' | 'SOURCE_UNVERIFIED';
+export interface LedgerOwner {
+  readonly id: string;
+  readonly state: LedgerOwnerState;
+  readonly clientId: string | null;
+}
+
+export interface CaseOwnership {
+  /** Dosyaya bugün bağlı müvekkiller: `Case.clientId` ∪ `CaseClient` (rol ayrımı yok; K5-A). */
+  readonly linkedClientIds: ReadonlySet<string>;
+  readonly ledger: readonly LedgerOwner[];
+  /** Bu müvekkilden başkasının izi var mı (adı bilinen ya da artık bulunamayan)? */
+  hasOtherClient(clientId: string): boolean;
+  /** Bu müvekkilin bakiyesinde sahibi belirlenemeyen kaynaklar (sıralı). */
+  undeterminedSources(clientId: string): ClientStatementCurrencySource[];
+}
+
+/** Sistem öneki taşıyan ama bağı tanınmayan / çelişen satır: elle yazılmış sayılmaz, belgeyle de sahiplendirilmez (K7). */
+const namesSystemRecord = (row: LedgerOwnershipRow) =>
+  !row.postingKey?.startsWith('advance-') && /^(expense_payment|expense_request|disposition_line)(:|$)/.test(row.source ?? '');
+
 /**
- * Dosya ekstresine girebilecek avans defteri satırları: `null` = müvekkil dosyaya bağlı (`Case.clientId` ya da `CaseClient`) ve
- * dosyada başka müvekkil izi yok, bütün satırlar (davranış eskisi gibi); liste = yalnız bu müvekkile bağlanan satırlar (dönem sonuna
- * kadar). Bakiyeyi etkileyen bir hareketin sahibi belirlenemiyorsa 409 fırlatır. Yalnız okur.
+ * Dosyanın müvekkilleri ve avans defteri satırlarının sahipleri (yalnız okur; dosya yoksa null). Ekstre, avans yazımı, belgeli atama
+ * ve etkilenen ekstre listesi AYNI çözümü kullanır.
  *
- * İkinci müvekkil izi: dosyanın müvekkili (`Case.clientId`), herhangi bir rolle dosya bağı, masraf talebi (iptal dahil), alacaklı
- * bağı artık dosyada bulunmayan dağıtım satırı / müvekkile ödeme (dosyadan ayrılmış müvekkil) ya da sistem bağı kaydı bulunamayan
- * veya başka müvekkile giden defter satırı (müvekkili silinmiş ödeme / talep). Müvekkil adlandırmayan satır iz DEĞİLDİR: elle avans,
+ * Müvekkil izi: dosyanın müvekkili (`Case.clientId`), herhangi bir rolle dosya bağı, masraf talebi (iptal dahil), alacaklı bağı artık
+ * dosyada bulunmayan dağıtım satırı / müvekkile ödeme (dosyadan ayrılmış müvekkil), sahip kaydı ya da sistem bağı kaydı bulunamayan
+ * defter satırı (müvekkili silinmiş ödeme / talep). Müvekkil adlandırmayan satır iz DEĞİLDİR: sahibi kaydedilmemiş elle avans,
  * gerçekleşen masraf, tanınmayan eski biçim ve alacaklısı yazılmamış avans mahsubu tek müvekkilli dosyada bakiyeye girmeyi sürdürür.
+ * Kayıttan türeyen sahip, sahip kaydından (`BalanceLedgerOwner`, en yüksek sürüm) önce gelir.
  *
  * <remarks>
  * Çağrıldığı yerler:
- * - ClientStatementService.collect() → create() / supersede() (dosya dalı) üretim öncesi
+ * - resolveCaseStatementLedgerIds() → dosya ekstresi (dönem sonuna kadar)
+ * - ClientStatementService → toplam tahakkuk faizinin gösterilebileceği dosyalar (K1-B)
+ * - sharedInterestCheck() → etkilenen eski ekstreler ve aylık teslim kapısı (K3-A)
+ * - balance-ledger-owner: resolveWriteOwner() → avans yazımı; BalanceLedgerOwnerService → liste ve belgeli atama
  * </remarks>
  */
-export async function resolveCaseStatementLedgerIds(
+export async function loadCaseOwnership(
   db: Prisma.TransactionClient,
-  scope: { tenantId: string; caseId: string; clientId: string; caseBalanceId: string | null; periodEnd: Date },
-): Promise<string[] | null> {
-  const { tenantId, caseId, clientId, caseBalanceId, periodEnd } = scope;
+  scope: { tenantId: string; caseId: string; caseBalanceId: string | null; until?: Date },
+): Promise<CaseOwnership | null> {
+  const { tenantId, caseId, caseBalanceId, until } = scope;
   const file = await db.case.findFirst({
     where: { id: caseId, tenantId },
     select: {
       clientId: true,
       caseClients: { select: { id: true, clientId: true } },
-      expenseRequests: { where: { tenantId, clientId: { not: clientId } }, select: { id: true }, take: 1 },
+      expenseRequests: { where: { tenantId }, select: { clientId: true }, distinct: ['clientId'] },
     },
   });
-  if (!file) return null; // dosya denetimi çağırandadır
+  if (!file) return null;
   const clientByLink = new Map(file.caseClients.map((link) => [link.id, link.clientId]));
+  const linkedClientIds = new Set(file.caseClients.map((link) => link.clientId));
+  if (file.clientId) linkedClientIds.add(file.clientId);
+  const named = new Set<string>([...linkedClientIds, ...file.expenseRequests.map((request) => request.clientId)]);
+  let unknownClient = false;
 
   // Etkin alacaklı: satırınki; tek alacaklılı dağıtımda satır boşsa dağıtımınki (iade doğrulamasıyla aynı türetme).
   type BeneficiaryLine = { caseClientId: string | null; disposition: { beneficiaryScope: string; caseClientId: string | null } };
@@ -98,29 +128,41 @@ export async function resolveCaseStatementLedgerIds(
     if (line.caseClientId && parent && line.caseClientId !== parent) return null;
     return line.caseClientId ?? parent;
   };
-  /** Satır ya da dağıtımı bu müvekkilden başkasını (dosyada artık bulunmayan bağ dahil) adlandırıyor mu? */
-  const namesOtherClient = (line: BeneficiaryLine) => [line.caseClientId, parentLink(line)].some((link) => !!link && clientByLink.get(link) !== clientId);
+  /** Satırın ya da dağıtımının adlandırdığı alacaklılar (dosyada artık bulunmayan bağ dahil). */
+  const linksOf = (line: BeneficiaryLine) => [line.caseClientId, parentLink(line)].filter((link): link is string => !!link);
+  const nameLinks = (line: BeneficiaryLine) => {
+    for (const link of linksOf(line)) {
+      const client = clientByLink.get(link);
+      if (client) named.add(client);
+      else unknownClient = true;
+    }
+  };
   const dispositionSelect = { select: { beneficiaryScope: true, caseClientId: true } } as const;
   const lines = await db.collectionDispositionLine.findMany({
     where: {
       type: { in: [...BALANCE_LINE_TYPES] },
-      disposition: { tenantId, caseId, status: 'POSTED', manualReversalRequiredAt: null, postedAt: { lte: periodEnd } },
+      disposition: { tenantId, caseId, status: 'POSTED', manualReversalRequiredAt: null, ...(until ? { postedAt: { lte: until } } : {}) },
     },
     select: { caseClientId: true, disposition: dispositionSelect },
   });
+  lines.forEach(nameLinks);
   const payouts = await db.clientPayout.findMany({
-    where: { tenantId, caseId, status: 'RECORDED', paidAt: { lte: periodEnd } },
+    where: { tenantId, caseId, status: 'RECORDED', ...(until ? { paidAt: { lte: until } } : {}) },
     select: { caseClientId: true },
     distinct: ['caseClientId'],
   });
   const orphanPayout = payouts.some((payout) => !clientByLink.has(payout.caseClientId));
-  const ledger = caseBalanceId
+  if (orphanPayout) unknownClient = true;
+  const rows = caseBalanceId
     ? await db.balanceLedger.findMany({
-        where: { tenantId, caseBalanceId, createdAt: { lte: periodEnd } },
-        select: { id: true, type: true, source: true, sourceId: true, postingKey: true },
+        where: { tenantId, caseBalanceId, ...(until ? { createdAt: { lte: until } } : {}) },
+        select: {
+          id: true, type: true, source: true, sourceId: true, postingKey: true,
+          owners: { orderBy: { version: 'desc' }, take: 1, select: { clientId: true } },
+        },
       })
     : [];
-  const refs = ledger.map((row) => ({ id: row.id, ref: parseLedgerSourceRef(row) }));
+  const refs = rows.map((row) => ({ row, ref: parseLedgerSourceRef(row) }));
   const idsOf = (...kinds: LedgerSourceRef['kind'][]) => [...new Set(refs.flatMap(({ ref }) => (ref && kinds.includes(ref.kind) ? [ref.id] : [])))];
 
   // Gösterilen kayıt aynı büroda ve AYNI dosyada olmalıdır; değilse bağ kanıt sayılmaz.
@@ -143,42 +185,95 @@ export async function resolveCaseStatementLedgerIds(
   const clientByRequest = new Map(requests.map((request) => [request.id, request.clientId]));
   const lineById = new Map(offsetLines.map((line) => [line.id, line]));
 
-  const owned: string[] = [];
-  let unownedLedger = false;
-  let otherClientInLedger = false;
-  for (const { id, ref } of refs) {
+  const ledger = refs.map(({ row, ref }): LedgerOwner => {
+    const recorded = row.owners?.[0]?.clientId ?? null;
+    const fromRecord = (): LedgerOwner => {
+      if (recorded) named.add(recorded);
+      return { id: row.id, state: recorded ? 'RECORDED' : 'UNDETERMINED', clientId: recorded };
+    };
+    if (!ref) return recorded || !namesSystemRecord(row) ? fromRecord() : { id: row.id, state: 'SOURCE_UNVERIFIED', clientId: null };
     let owner: string | undefined;
-    if (ref?.kind === 'DISPOSITION_LINE') {
+    if (ref.kind === 'DISPOSITION_LINE') {
       const line = lineById.get(ref.id);
+      if (line) nameLinks(line);
+      else unknownClient = true;
+      if (line && linksOf(line).length === 0) return fromRecord(); // alacaklısı yazılmamış mahsup: kimseyi adlandırmaz
       owner = line && clientByLink.get(effectiveLink(line) ?? '');
-      if (!line || namesOtherClient(line)) otherClientInLedger = true;
-    } else if (ref) {
+    } else {
       owner = (ref.kind === 'EXPENSE_PAYMENT' ? clientByPayment.get(ref.id) : undefined) ?? clientByRequest.get(ref.id);
-      if (owner !== clientId) otherClientInLedger = true;
+      if (owner) named.add(owner);
+      else unknownClient = true;
     }
-    if (!owner) unownedLedger = true;
-    else if (owner === clientId) owned.push(id);
+    return { id: row.id, state: owner ? 'DERIVED' : 'SOURCE_UNVERIFIED', clientId: owner ?? null };
+  });
+
+  return {
+    linkedClientIds,
+    ledger,
+    hasOtherClient: (clientId) => unknownClient || [...named].some((client) => client !== clientId),
+    undeterminedSources: (clientId) => {
+      const sources = new Set<ClientStatementCurrencySource>();
+      if (orphanPayout) sources.add('ClientPayout');
+      if (lines.some((line) => {
+        const link = effectiveLink(line);
+        const owner = link ? clientByLink.get(link) : undefined;
+        // Alacaklısı satırda yazılı olmayan pay ekstreye okunmaz: bu müvekkilinse sessizce eksik bakiye doğardı.
+        return !owner || (owner === clientId && !line.caseClientId);
+      })) sources.add('CollectionDisposition');
+      if (ledger.some((row) => !row.clientId)) sources.add('BalanceLedger');
+      return [...sources].sort();
+    },
+  };
+}
+
+/**
+ * Dosyanın belgeli sahip atamaları ile dosya ekstresi yazımını sıraya koyar (işlem sonuna kadar) ve kilit ALTINDAKİ veritabanı
+ * saatini döner; iki tarafın `createdAt` damgası bu saatten yazılır. İşlemin İLK kilidi olarak alınır: avans / masraf / tahsilat
+ * yolları bu anahtarı almaz, dolayısıyla bekleme döngüsü kurulamaz.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - ClientStatementService.writeStatement() → dosya ekstresi üretimi / yenilemesi
+ * - BalanceLedgerOwnerService.assign() → belgeli atama / düzeltme
+ * </remarks>
+ */
+export async function lockCaseOwnership(tx: Prisma.TransactionClient, tenantId: string, caseId: string): Promise<Date> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`balance-ledger-owner-case|${tenantId}|${caseId}`}, 0))`;
+  return (await tx.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`)[0].now;
+}
+
+/**
+ * Dosya ekstresine girebilecek avans defteri satırları: `null` = müvekkil dosyaya bağlı (`Case.clientId` ya da `CaseClient`) ve
+ * dosyada başka müvekkil izi yok, bütün satırlar (davranış eskisi gibi); liste = yalnız bu müvekkile bağlanan satırlar (dönem sonuna
+ * kadar). Bakiyeyi etkileyen bir hareketin sahibi belirlenemiyorsa 409 fırlatır. Yalnız okur; dosya denetimi çağırandadır.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - ClientStatementService.collect() → create() / supersede() (dosya dalı) üretim öncesi; writeStatement() → yazımdan hemen önce
+ * </remarks>
+ */
+export async function resolveCaseStatementLedgerIds(
+  db: Prisma.TransactionClient,
+  scope: { tenantId: string; caseId: string; clientId: string; caseBalanceId: string | null; periodEnd: Date },
+): Promise<string[] | null> {
+  const { tenantId, caseId, clientId, caseBalanceId, periodEnd } = scope;
+  const ownership = await loadCaseOwnership(db, { tenantId, caseId, caseBalanceId, until: periodEnd });
+  if (!ownership || (ownership.linkedClientIds.has(clientId) && !ownership.hasOtherClient(clientId))) return null;
+  const undetermined = ownership.undeterminedSources(clientId);
+  if (undetermined.length > 0) throw statementOwnershipUndetermined(undetermined);
+  return ownership.ledger.filter((row) => row.clientId === clientId).map((row) => row.id);
+}
+
+/**
+ * K1-B — dosya toplamı tahakkuk faizi yalnız müvekkil dosyanın TEK müvekkiliyse onun belgesine yazılır; ortak dosyada payı belirlenmiş
+ * bir faiz değildir. Verilen dosyalardan gösterilebilecek olanları döner. Callers: ClientStatementService (dosya, genel, para birimi başına).
+ */
+export async function soleClientCaseIds(db: Prisma.TransactionClient, tenantId: string, clientId: string, caseIds: Iterable<string>): Promise<Set<string>> {
+  const result = new Set<string>();
+  for (const caseId of new Set(caseIds)) {
+    const balance = await db.caseBalance.findFirst({ where: { tenantId, caseId }, select: { id: true } });
+    const ownership = await loadCaseOwnership(db, { tenantId, caseId, caseBalanceId: balance?.id ?? null });
+    if (ownership?.linkedClientIds.has(clientId) && !ownership.hasOtherClient(clientId)) result.add(caseId);
   }
-
-  const linked = file.clientId === clientId || file.caseClients.some((link) => link.clientId === clientId);
-  const otherClient =
-    (!!file.clientId && file.clientId !== clientId) ||
-    file.caseClients.some((link) => link.clientId !== clientId) ||
-    file.expenseRequests.length > 0 ||
-    orphanPayout ||
-    lines.some(namesOtherClient) ||
-    otherClientInLedger;
-  if (linked && !otherClient) return null;
-
-  const undetermined = new Set<ClientStatementCurrencySource>();
-  if (orphanPayout) undetermined.add('ClientPayout');
-  if (lines.some((line) => {
-    const link = effectiveLink(line);
-    const owner = link ? clientByLink.get(link) : undefined;
-    // Alacaklısı satırda yazılı olmayan pay ekstreye okunmaz: bu müvekkilinse sessizce eksik bakiye doğardı.
-    return !owner || (owner === clientId && !line.caseClientId);
-  })) undetermined.add('CollectionDisposition');
-  if (unownedLedger) undetermined.add('BalanceLedger');
-  if (undetermined.size > 0) throw statementOwnershipUndetermined([...undetermined].sort());
-  return owned;
+  return result;
 }

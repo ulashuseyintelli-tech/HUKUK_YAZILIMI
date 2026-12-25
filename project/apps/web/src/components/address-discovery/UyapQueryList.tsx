@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@hukuk/ui';
 import { Badge } from '@hukuk/ui';
 import { Button } from '@hukuk/ui';
@@ -12,7 +12,8 @@ import {
   Clock, 
   XCircle,
   AlertTriangle,
-  ChevronRight
+  ChevronRight,
+  RefreshCw
 } from 'lucide-react';
 import { 
   api, 
@@ -76,6 +77,9 @@ export function UyapQueryList({
   const [queries, setQueries] = useState<UyapQueryDTO[]>([]);
   const [suggestions, setSuggestions] = useState<UyapQuerySuggestion[]>([]);
   const [loading, setLoading] = useState(true);
+  const [renewError, setRenewError] = useState<string | null>(null);
+  const [renewingId, setRenewingId] = useState<string | null>(null);
+  const renewingRef = useRef(false);
 
   useEffect(() => {
     loadData();
@@ -94,6 +98,25 @@ export function UyapQueryList({
       console.error('UYAP sorguları yüklenemedi:', error);
     } finally {
       setLoading(false);
+    }
+  };
+
+  /** Sonuçlanmış sorguyu açık istekle yeniler (ADR-2). Hata ya da belirsiz sonuçta yeniden denenmez; liste kaydın son hâlini gösterir. */
+  const renew = async (query: UyapQueryDTO) => {
+    if (renewingRef.current) return;
+    const name = QUERY_TYPE_NAMES[query.queryType] || query.queryType;
+    if (!confirm(`${name} sorgusu yenilensin mi? Yeni bir sorgu kaydı açılır, önceki sorgu ve sonucu korunur.`)) return;
+    renewingRef.current = true;
+    setRenewingId(query.id);
+    setRenewError(null);
+    try {
+      await api.createUyapQuery({ caseDebtorId, queryType: query.queryType, renewsQueryId: query.id });
+    } catch (error: any) {
+      setRenewError(`${error?.message || 'Sorgu yenilenemedi'} Yeniden denemeden önce listede bekleyen sorgu olup olmadığına bakın.`);
+    } finally {
+      await loadData();
+      renewingRef.current = false;
+      setRenewingId(null);
     }
   };
 
@@ -158,6 +181,10 @@ export function UyapQueryList({
           </div>
         )}
 
+        {renewError && (
+          <p role="alert" className="p-2 rounded border border-red-200 bg-red-50 text-xs text-red-800">{renewError}</p>
+        )}
+
         {/* Query List */}
         {queries.length === 0 ? (
           <p className="text-sm text-muted-foreground text-center py-4">
@@ -185,6 +212,7 @@ export function UyapQueryList({
                       </p>
                       <p className="text-xs text-muted-foreground">
                         {formatDate(query.requestedAt)}
+                        {query.renewsQueryId && ' · önceki sorgunun yenilemesi'}
                       </p>
                     </div>
                   </div>
@@ -192,6 +220,14 @@ export function UyapQueryList({
                     {query.addressesFound > 0 && (
                       <span className="text-xs text-green-600 font-medium">
                         {query.addressesFound} adres
+                      </span>
+                    )}
+                    {!readOnly && query.canRenew && (
+                      <span onClick={(e) => e.stopPropagation()}>
+                        <Button size="sm" variant="outline" disabled={renewingId !== null} onClick={() => void renew(query)}>
+                          <RefreshCw className="w-3 h-3 mr-1" />
+                          Yenile
+                        </Button>
                       </span>
                     )}
                     <Badge className={statusConfig.color}>

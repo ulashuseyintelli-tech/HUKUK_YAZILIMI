@@ -239,6 +239,7 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["POST /cases/:caseId/balance/credit", "KAPILI", ""],
     ["POST /cases/:caseId/balance/debit", "KAPILI", ""],
     ["POST /cases/:caseId/balance/expense-actual", "KAPILI", ""],
+    ["POST /cases/:caseId/balance/ledger/:ledgerId/owner", "KAPILI", ""],
   ],
   "cost-package/cost-package.controller.ts": [
     ["POST /cost-packages/compute", "KAPILI", ""],
@@ -361,6 +362,7 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["DELETE /addresses/:addressId", "KAPILI", ""],
     ["POST /addresses/:addressId/risk-flags", "KAPILI", ""],
     ["DELETE /addresses/:addressId/risk-flags/:flag", "KAPILI", ""],
+    ["PUT /addresses/:addressId/eligibility", "KAPILI", ""],
     ["POST /addresses/:addressId/tk21-2", "KAPILI", ""],
     ["POST /addresses/:addressId/verify/mernis", "KAPILI", ""],
     ["POST /addresses/:addressId/verify/mersis", "KAPILI", ""],

@@ -6,6 +6,7 @@ import {
   Put,
   Param,
   Body,
+  ParseEnumPipe,
   UseGuards,
   Optional,
 } from "@nestjs/common";
@@ -62,10 +63,11 @@ export class NotificationController {
   async updateStatus(
     @CurrentUser("tenantId") tenantId: string,
     @Param("id") id: string,
-    @Body() body: { status: NotificationStatus; deliveredAt?: string; errorMessage?: string },
+    @Body("status", new ParseEnumPipe(NotificationStatus)) status: NotificationStatus,
+    @Body() body: { deliveredAt?: string; errorMessage?: string },
     @CurrentUser("id") actorUserId?: string
   ) {
-    return this.notificationService.updateStatus(tenantId, id, body.status, {
+    return this.notificationService.updateStatus(tenantId, id, status, {
       deliveredAt: body.deliveredAt ? new Date(body.deliveredAt) : undefined,
       errorMessage: body.errorMessage,
     }, this.caseVisibility(tenantId, actorUserId));

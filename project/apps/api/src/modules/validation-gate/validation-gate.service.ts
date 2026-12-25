@@ -1,10 +1,15 @@
 import { Injectable, OnModuleInit, Logger, Inject } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { addressRows } from '@/common/f03-read-fields';
+import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
 import { effectiveClientIdentityNo } from '../client/client-effective-identity';
 import { buildPreHacizRisk, DebtorRisk, RiskLevel, PreHacizSignal } from './pre-haciz-risk';
+
+/** effectiveDebtorAddress'in baktığı sütunlar */
+const ADDRESS_SELECT = { id: true, isPrimary: true, createdAt: true, verified: true, verifiedSource: true, recordedOrigin: true, serviceEligibility: true } as const;
 
 /**
  * @deprecated Use policy-engine/gate-checker instead
@@ -127,8 +132,8 @@ export class ValidationGateService implements OnModuleInit {
     const caseDebtors = await this.prisma.caseDebtor.findMany({
       where: { caseId },
       include: {
-        debtor: { select: { id: true, name: true, debtorAddresses: { where: { isPrimary: true }, take: 1, select: { id: true, verified: true, verifiedSource: true } } } },
-        selectedAddress: { select: { id: true, verified: true, verifiedSource: true } },
+        debtor: { select: { id: true, name: true, debtorAddresses: { select: ADDRESS_SELECT } } },
+        selectedAddress: { select: ADDRESS_SELECT },
       },
     });
 
@@ -136,7 +141,7 @@ export class ValidationGateService implements OnModuleInit {
 
     for (const cd of caseDebtors) {
       const name = cd.debtor?.name || 'Borçlu';
-      const addr = cd.selectedAddress || cd.debtor?.debtorAddresses?.[0] || null;
+      const { address: addr, warning: addressWarning } = effectiveDebtorAddress(cd, cd.debtor?.debtorAddresses);
       const signals: PreHacizSignal[] = []; // bu borçlunun sinyalleri (skor için)
 
       const pushSignal = (id: string, text: string) => {
@@ -162,10 +167,14 @@ export class ValidationGateService implements OnModuleInit {
         pushSignal('INTEL_VERIFIED_ABSENT_RECENT', 'Son 90 gün içinde borçlunun adreste BULUNMADIĞI saha teyidi var.');
       }
 
+      // FINAL R04 ADR-3: elverişsiz ya da borçlununki sayılmayan seçili adres sessizce hedef olmaz.
+      if (addressWarning && addressWarning.code !== 'NO_USABLE_ADDRESS') pushSignal(`INTEL_ADDRESS_${addressWarning.code}`, addressWarning.message);
+
       if (!addr) {
         // YENİ (D4e-5/D5-Q1 FIX): adressiz borçlu artık SESSİZ değil. Adres-ekseni sinyalleri (S2/S3)
         // değerlendirilemez; kök sinyal INTEL_NO_ADDRESS (YÜKSEK).
-        pushSignal('INTEL_NO_ADDRESS', 'Borçlunun kayıtlı adresi yok; haciz hedef adresi belirsiz.');
+        const missing = cd.debtor?.debtorAddresses?.length ? 'Borçlunun kullanılabilen adresi yok' : 'Borçlunun kayıtlı adresi yok';
+        pushSignal('INTEL_NO_ADDRESS', `${missing}; haciz hedef adresi belirsiz.`);
       } else {
         // S2: e-tebligat (UETS/KEP) teslim AMA o adres için fiziksel VERIFIED_PRESENT yok.
         const channel = (cd as any).serviceChannel;
@@ -442,7 +451,7 @@ export class ValidationGateService implements OnModuleInit {
           debtors: {
             include: {
               debtor: {
-                include: { debtorAddresses: true, estateHeirs: true }
+                include: { debtorAddresses: addressRows(true), estateHeirs: true }
               }
             }
           },

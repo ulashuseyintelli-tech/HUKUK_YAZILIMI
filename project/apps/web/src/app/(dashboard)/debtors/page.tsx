@@ -33,7 +33,7 @@ import {
   DebtorRiskLevel,
 } from "@/types/debtor";
 import { NewDebtorModal } from "@/components/debtor/NewDebtorModal";
-import { addressSourceLabel, verificationLabel, verificationNote } from "@/components/debtor/address-source";
+import { addressSourceLabel, legalStatusLabels, verificationLabel, verificationNote } from "@/components/debtor/address-source";
 import { buildDebtorQuery } from "@/lib/debtor-query";
 
 const PAGE_SIZE = 25; // PR-D3: sunucu tarafı sayfa boyutu
@@ -91,6 +91,8 @@ export default function DebtorsPage() {
   const [totalPages, setTotalPages] = useState(1);
   const [refetchToken, setRefetchToken] = useState(0);
   const refetchDebtors = () => setRefetchToken((t) => t + 1);
+  // Kart açıkken yapılan yenileme tabloyu "Yükleniyor..." ile değiştirmez; bir sonraki okumaya uygulanır.
+  const quietRefetchRef = useRef(false);
   // Stale-response guard: yalnız en son istek state'i günceller (debounce + page reset yarışı).
   const reqIdRef = useRef(0);
   // PR-D5-c: server-side sıralama. sortBy null → backend default (createdAt desc).
@@ -164,8 +166,10 @@ export default function DebtorsPage() {
 
   const fetchDebtors = async () => {
     const myReq = ++reqIdRef.current;
+    const quiet = quietRefetchRef.current;
+    quietRefetchRef.current = false;
     try {
-      setLoading(true);
+      if (!quiet) setLoading(true);
       if (myReq === reqIdRef.current) setDebtorsLoadError(null);
       const qs = buildDebtorQuery({ page: currentPage, limit: PAGE_SIZE, search: debouncedSearch, type: typeFilter, riskLevel: riskFilter, city: debouncedCity, sortBy: sortBy ?? undefined, sortOrder });
       // findAll → { data: Debtor[], meta: { total, page, limit, totalPages } }
@@ -271,8 +275,13 @@ export default function DebtorsPage() {
   };
 
   const handleDebtorUpdated = (updatedDebtor: Debtor) => {
-    setDebtors((prev) => prev.map((d) => (d.id === updatedDebtor.id ? updatedDebtor : d)));
-    setSelectedDebtor(updatedDebtor);
+    // Kayıt yanıtı dosya sayısını / satırlarını taşımaz: eldeki değer korunur, sıfıra düşmez.
+    // Tamlık bilgisini (Tam / Eksik rozeti) yalnız liste ucu hesaplar: eskisi bırakılır, liste yeniden okunur.
+    const staleCompleteness = { missingFields: undefined, missingFieldsCount: undefined, isComplete: undefined };
+    setDebtors((prev) => prev.map((d) => (d.id === updatedDebtor.id ? { ...d, ...staleCompleteness, ...updatedDebtor } : d)));
+    setSelectedDebtor((prev) => (prev?.id === updatedDebtor.id ? { ...prev, ...updatedDebtor } : updatedDebtor));
+    quietRefetchRef.current = true;
+    refetchDebtors();
   };
 
   const openNewModal = (type: DebtorType) => {
@@ -951,6 +960,9 @@ function AddressManager({
                       {verificationNote(addr) && (
                         <span className="text-xs text-gray-500">{verificationNote(addr)}</span>
                       )}
+                      {legalStatusLabels(addr).map((label) => (
+                        <span key={label} className="text-xs bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded">{label}</span>
+                      ))}
                       {addr.isPrimary && <span className="text-xs bg-primary/10 text-primary px-1.5 py-0.5 rounded">Birincil</span>}
                     </div>
                     <div className="text-gray-700 break-words">
@@ -1238,7 +1250,7 @@ function DebtorDetailModal({ debtor, onClose, onUpdate, onDelete }: DebtorDetail
 
         <div className="p-4 overflow-y-auto max-h-[calc(90vh-130px)]">
           {error && (
-            <div className="mb-4 p-3 bg-red-50 text-red-600 rounded-lg text-sm flex items-center gap-2">
+            <div role="alert" className="sticky top-0 z-10 mb-4 p-3 bg-red-50 text-red-600 rounded-lg text-sm flex items-center gap-2 shadow">
               <AlertTriangle className="h-4 w-4" /> {error}
             </div>
           )}
@@ -1483,7 +1495,7 @@ function DebtorDetailModal({ debtor, onClose, onUpdate, onDelete }: DebtorDetail
               {/* Case Count */}
               <div>
                 <label className="text-xs text-gray-500">Bağlı Dosya Sayısı</label>
-                <p className="font-medium">{debtor._count?.caseDebtors || 0} dosya</p>
+                <p className="font-medium">{debtor._count?.caseDebtors ?? debtor.caseDebtors?.length ?? 0} dosya</p>
               </div>
             </div>
           )}

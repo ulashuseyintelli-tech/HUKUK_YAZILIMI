@@ -1,5 +1,6 @@
 import { ForbiddenException, HttpException, HttpStatus } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
+import { CLIENT_INACTIVE, CLIENT_REACTIVATION_UNAVAILABLE } from '../client-notification/inactive-client';
 
 /**
  * CLIENT-P2-U03-TRACK-B-I04 — SEND, PUBLICATION AND REVERSAL RUNTIME
@@ -166,6 +167,10 @@ export const CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_INVARIANT_ERROR_CODES = [
   // F09 R03 PR-1 (tercih 4): gönderim / yayın kapısında kaynak (POSTED dağıtım + CONFIRMED tahsilat + parmak izi)
   // işlem anında yeniden okundu ve sürümün kayıtlı kaynağıyla tutmadı.
   'DISCLOSURE_PUBLICATION_SOURCE_CHANGED',
+  // Owner kararı 3 (24.12.2026): pasif müvekkile mali bildirim gönderilmez ve yayımlanmaz.
+  'DISCLOSURE_PUBLICATION_CLIENT_INACTIVE',
+  // Aynı kural, sağlayıcı kabulünden SONRA: e-posta gitmiştir, yalnız portal yayımı durur.
+  'DISCLOSURE_PUBLICATION_ACCEPTED_CLIENT_INACTIVE',
   // F09 R03 PR-3 (tercih 1 / 3): sürüm iptal edilebilir durumda değil — gönderimi sahiplenilmiş, sağlayıcı
   // kanıtı taşıyor, yayımlanmış ya da gerekçe geçersiz.
   'DISCLOSURE_PUBLICATION_CANCEL_NOT_ALLOWED',
@@ -354,6 +359,9 @@ function publicationMessage(code: ClientFinancialDisclosurePublicationErrorCode)
       'Supersession pair is not a valid published-to-approved succession within one disclosure.',
     DISCLOSURE_PUBLICATION_SOURCE_CHANGED:
       'The collection or distribution record this disclosure is based on has changed; this version may not be sent or published.',
+    DISCLOSURE_PUBLICATION_CLIENT_INACTIVE: CLIENT_INACTIVE.message,
+    DISCLOSURE_PUBLICATION_ACCEPTED_CLIENT_INACTIVE:
+      `E-posta sağlayıcı tarafından kabul edildi; müvekkil pasif olduğu için portalda yayımlanmadı. Müvekkil etkinleştirilince yayın, e-posta yeniden gönderilmeden tamamlanabilir. ${CLIENT_REACTIVATION_UNAVAILABLE}`,
     DISCLOSURE_PUBLICATION_CONCURRENT_TRANSITION:
       'A concurrent lifecycle transition already advanced this disclosure version.',
     DISCLOSURE_PUBLICATION_CANCEL_NOT_ALLOWED:

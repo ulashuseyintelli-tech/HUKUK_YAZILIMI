@@ -68,7 +68,32 @@ export interface CreateClientLevelStatementInput {
   note?: string;
 }
 
+/** FINAL R04 K3-A — yenilenmesi gerekebilecek etkin ekstre (salt okunur liste satırı). */
+export interface AffectedStatement {
+  id: string;
+  /** CURRENCY_SET para birimi başına settir; kendi `Yenile` ucu vardır. */
+  kind: 'CASE' | 'CLIENT' | 'CURRENCY_SET';
+  caseId: string | null;
+  caseNumber: string | null;
+  clientId: string;
+  clientName: string;
+  periodStart: string;
+  periodEnd: string;
+  createdAt: string;
+  reasons: ('OTHER_CLIENT_MOVEMENTS' | 'CASE_TOTAL_INTEREST' | 'OWNER_CHANGED_LATER')[];
+  /** Müvekkil pasif olduğu için bu set yenilenemez; yalnız doğruyken bulunur. */
+  clientInactive?: true;
+}
+
 export const clientStatementApi = {
+  /** Etkilenen ekstre listesi bu kullanıcıya açık mı; yalnız girişin görünürlüğü içindir. */
+  async canReviewAffected(): Promise<boolean> {
+    return (await apiClient.get<{ allowed: boolean }>('/client-statements/review/access')).data.allowed === true;
+  },
+  /** `incomplete`: görme yetkisi olmayan ekstreler listeden çıkarıldı. */
+  async listAffected(): Promise<{ items: AffectedStatement[]; incomplete: boolean }> {
+    return (await apiClient.get<{ items: AffectedStatement[]; incomplete: boolean }>('/client-statements/review/affected')).data;
+  },
   /** Only an existing monthly delivery; no caller-selected recipient, period or transport payload. */
   async recoverMonthlyDelivery(statementId: string): Promise<{ enabled: boolean; target: { outcome: string; reason?: string } | null }> {
     const response = await apiClient.post(`/client-statements/${encodeURIComponent(statementId)}/monthly-delivery/retry`);

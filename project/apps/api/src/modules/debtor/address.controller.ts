@@ -14,7 +14,7 @@ import { JwtAuthGuard } from "@/modules/auth/guards/jwt-auth.guard";
 import { CaseViewScopedBy, CaseViewScopedByObject } from "@/modules/case/case-view-scope.guard";
 import { CaseViewScopeService, requireCaseViewScope } from "@/modules/case/case-view-scope.service";
 import { ViewerWriteDenyGuard } from "@/modules/auth/guards/viewer-write-deny.guard";
-import { AddressService, UpdateAddressDto, TK21_2RecordDto, AddressRiskFlagType } from "./address.service";
+import { AddressService, AddressEligibilityDto, UpdateAddressDto, TK21_2RecordDto, AddressRiskFlagType } from "./address.service";
 import { DebtorCaseViewScoped } from "./debtor-case-view-scope.guard";
 
 // F02-D-2 dilim 5 (owner ek talimatı 30.10.2026): VIEWER borçlu adresi / risk bayrağı / doğrulama (MERNİS-MERSİS) / aktif adres YAZAMAZ (11 yazma). Kapalı kural OWN-13 §51 / AK-1a / B4-B6 `ViewerWriteDenyGuard`; okuma uçları DEĞİŞMEZ.
@@ -65,7 +65,7 @@ export class AddressController {
   @DebtorCaseViewScoped("addressId", "address") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Delete("addresses/:addressId")
   async deleteAddress(@Request() req: any, @Param("addressId") addressId: string) {
-    await this.addressService.delete(req.user.tenantId, addressId);
+    await this.addressService.delete(req.user.tenantId, addressId, req.user.id);
     return { success: true };
   }
 
@@ -80,6 +80,20 @@ export class AddressController {
     return caseFilter
       ? this.addressService.getAddressHistory(req.user.tenantId, addressId, caseFilter)
       : this.addressService.getAddressHistory(req.user.tenantId, addressId);
+  }
+
+  /** Adresin değişiklik geçmişi: önceki metin, doğrulama dayanağı, değiştiren ve zamanı. Adres gibi büro ana kaydıdır. */
+  @DebtorCaseViewScoped("addressId", "address") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
+  @Get("addresses/:addressId/changes")
+  async getAddressChanges(@Request() req: any, @Param("addressId") addressId: string) {
+    return this.addressService.getAddressChanges(req.user.tenantId, addressId);
+  }
+
+  /** Silinen adreslerin geçmişi: son hâli, kararı, kökeni ve sileni. Satır artık olmadığı için kapsam borçlu üzerinden denetlenir. */
+  @DebtorCaseViewScoped("debtorId") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
+  @Get("debtors/:debtorId/deleted-addresses")
+  async getDeletedAddresses(@Request() req: any, @Param("debtorId") debtorId: string) {
+    return this.addressService.getDeletedAddresses(req.user.tenantId, debtorId);
   }
 
   /**
@@ -111,6 +125,13 @@ export class AddressController {
     @Param("flag") flag: AddressRiskFlagType
   ) {
     return this.addressService.removeRiskFlag(req.user.tenantId, addressId, flag);
+  }
+
+  /** Tebligata elverişlilik ve TK 21/2 uygulanabilirliği kararı (FINAL R04 ADR-3); gerekçe zorunlu, önceki karar geçmişte kalır. */
+  @DebtorCaseViewScoped("addressId", "address") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
+  @Put("addresses/:addressId/eligibility")
+  async decideEligibility(@Request() req: any, @Param("addressId") addressId: string, @Body() dto: AddressEligibilityDto) {
+    return this.addressService.decideEligibility(req.user.tenantId, addressId, dto, req.user.id);
   }
 
   /**

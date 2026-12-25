@@ -17,6 +17,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CaseViewScoped, CaseViewScopedByObject } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { DebtorCaseViewScoped } from '../debtor/debtor-case-view-scope.guard';
+import { attemptsInForce } from '../debtor/service-status-history';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { AddressDiscoveryService } from './address-discovery.service';
 import { ClientInfoRequestService } from './client-info-request.service';
@@ -277,7 +278,7 @@ export class AddressDiscoveryController {
     const address = await this.confidenceScoreService['prisma'].debtorAddress.findUnique({
       where: { id: addressId },
       include: {
-        serviceHistory: { ...(caseFilter ? { where: { caseDebtor: { case: caseFilter } } } : {}), select: { toStatus: true } },
+        serviceHistory: { ...(caseFilter ? { where: { caseDebtor: { case: caseFilter } } } : {}), select: { id: true, caseDebtorId: true, note: true, toStatus: true } },
       },
     });
 
@@ -285,8 +286,9 @@ export class AddressDiscoveryController {
       return { error: 'Adres bulunamadı' };
     }
 
-    const totalNotifications = address.serviceHistory.length;
-    const successfulNotifications = address.serviceHistory.filter(
+    const attempts = await attemptsInForce(this.confidenceScoreService['prisma'], req.user.tenantId, address.serviceHistory);
+    const totalNotifications = attempts.length;
+    const successfulNotifications = attempts.filter(
       (h: any) => h.toStatus === 'DELIVERED'
     ).length;
 

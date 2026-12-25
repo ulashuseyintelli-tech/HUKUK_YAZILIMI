@@ -2,7 +2,8 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { findOrCreateDebtorAddress } from '@/common/address-hash.util'; // RFA-006 adres dedup
-import { addressVerificationFields, AddressVerificationBasis } from '../debtor/address-verification-basis';
+import { addressVerificationFields, AddressVerificationBasis, recordedOriginAfter, typeColumnsFor } from '../debtor/address-verification-basis';
+import { attemptsInForce } from '../debtor/service-status-history';
 
 export interface CrossFileMatch {
   caseId: string;
@@ -202,10 +203,11 @@ export class CrossFileService {
         serviceHistory: {
           ...(caseFilter ? { where: { caseDebtor: { case: caseFilter } } } : {}),
           orderBy: { actionDate: 'desc' },
-          take: 1,
+          select: { id: true, caseDebtorId: true, note: true, toStatus: true, actionDate: true },
         },
       },
     });
+    const attempts = new Set(await attemptsInForce(this.prisma, tenantId, addresses.flatMap((address) => address.serviceHistory)));
 
     // Mevcut dosyadaki adresleri al (duplicate kontrolü için)
     const currentDebtor = await this.prisma.debtor.findUnique({
@@ -231,7 +233,7 @@ export class CrossFileService {
       const fromCase = address.debtor.caseDebtors[0]?.case;
       if (!fromCase) continue;
 
-      const lastService = address.serviceHistory[0];
+      const lastService = address.serviceHistory.find((row) => attempts.has(row));
 
       result.push({
         addressId: address.id,
@@ -298,9 +300,11 @@ export class CrossFileService {
       postalCode: sourceAddress.postalCode,
       country: sourceAddress.country,
       fullText: sourceAddress.fullText,
+      canApply21_2: typeColumnsFor(sourceAddress, sourceAddress.type).canApply21_2,
       legalPriority: 'LOW', // Cross-file adresler düşük öncelikli
       verified: false, // Yeni dosyada doğrulanmamış
       verifiedSource: addressVerificationFields(sourceAddress).responseOrigin ? sourceAddress.verifiedSource : undefined, // kime ait yanıttan geldiği kopyada da görünür
+      recordedOrigin: recordedOriginAfter(sourceAddress), // kaynağın saha teyidi kopyaya geçmez, kökeni geçer
       isPrimary: false,
       notes: `Dosya ${sourceAddressId} kaynağından kopyalandı`,
       confidenceScore: Math.max((sourceAddress.confidenceScore || 0) - 20, 10), // Skor düşür

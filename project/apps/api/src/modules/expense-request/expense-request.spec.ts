@@ -16,6 +16,9 @@ import { Prisma } from '@prisma/client';
 import { stageExpenseRequestFingerprint } from './stage-expense-idempotency';
 import { closableExpenseFollowupTasksWhere } from './expense-task-link';
 
+// Dosya sırası kilidi gerçek veritabanı testindedir (task-case-order-f03-restricted-role); burada $executeRaw yalnız masraf seti kilidini sayar.
+jest.mock('../../common/case-task-order', () => ({ lockCaseOrderForChange: jest.fn() }));
+
 const CREATED_AT = new Date('2026-07-01T10:00:00.000Z');
 const PAYMENT_CREATED_AT = new Date('2026-07-01T11:00:00.000Z');
 const PAYMENT_DATE = new Date('2026-07-01T09:30:00.000Z');

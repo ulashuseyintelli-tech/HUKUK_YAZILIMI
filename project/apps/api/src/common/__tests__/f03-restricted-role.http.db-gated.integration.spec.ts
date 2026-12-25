@@ -24,6 +24,7 @@ import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
 import { F03_PREVIEW_ROUTES, F03_WRITE_ROUTES } from '../f03-write-matrix';
 import { f03DraftDocument, f03PreviewCalls } from './f03-preview-calls';
 import { sentetikOranSatirlari, sentetikOranSil } from '../../../test/sentetik-oran-satirlari';
+import { F03_DB_READ_RIGHTS } from './f03-read-rights';
 import { f03TestRole } from './f03-test-role';
 import { moduleGraph, WriteRoute, writeRoutesOf } from './f03-write-routes';
 
@@ -65,10 +66,26 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     return { userId: user.id, lawyerId: card.id, email, token: login.body.token as string };
   }
 
+  /**
+   * Politika 07 bu tabloları sütun sütun verir: DebtorAddress'in FINAL R04 ile gelen altı sütunu listede yoktur ve bu profilde okunamaz;
+   * EstateHeir, Asset ve DebtorCommunication'ın bugünkü bütün sütunları listededir.
+   */
+  const NEW_ADDRESS_COLUMNS = ['serviceEligibility', 'tk21_2Eligibility', 'eligibilityBasis', 'eligibilityDecidedAt', 'eligibilityDecidedById', 'recordedOrigin'];
+  async function narrowAddressRights() {
+    for (const [table, closed] of [['DebtorAddress', NEW_ADDRESS_COLUMNS], ['EstateHeir', []], ['Asset', []], ['DebtorCommunication', []]] as const) {
+      const rows = await db.$queryRaw<{ name: string }[]>`SELECT column_name AS name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ${table}`;
+      const open = rows.map((row) => row.name).filter((name) => !(closed as readonly string[]).includes(name));
+      expect(open).toHaveLength(rows.length - closed.length);
+      await db.$executeRawUnsafe(`REVOKE SELECT ON public."${table}" FROM "${role}"`);
+      await db.$executeRawUnsafe(`GRANT SELECT (${open.map((name) => `"${name}"`).join(', ')}) ON public."${table}" TO "${role}"`);
+    }
+  }
+
   beforeAll(async () => {
     // Tek kullanımlık test veritabanı: yarıda kalmış bir koşunun şeması varsa temizlenir.
     await db.$executeRawUnsafe('DROP SCHEMA IF EXISTS f03_guard CASCADE');
     await f03.create();
+    await narrowAddressRights();
     Object.assign(process.env, { DATABASE_URL: f03.url, HUKUK_F03_LIMITED_WRITES: '1', HUKUK_INTERACTIVE_ONLY: '1', JWT_SECRET: randomUUID() + randomUUID() });
     restricted = new PrismaClient({ datasources: { db: { url: f03.url } }, log: [{ emit: 'event', level: 'query' }, { emit: 'event', level: 'error' }] });
     restricted.$on('query', (event) => { statements.push(event.query); });
@@ -235,8 +252,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
 
     ...Object.fromEntries(['pdf', 'word', 'xml'].map((format) => [`POST /template-engine/takip-talebi/${format}`, () => ({
       path: `/template-engine/takip-talebi/${format}`,
-      // Rolün `rate_schedule` okuma hakkı yok: değişen oranlı taslak ayrı testte 403 ölçülür; oranı yazılı taslak üretilir.
-      body: { ...f03DraftDocument, creditors: [{ type: 'INDIVIDUAL', name: 'Sentetik Müvekkil', clientId }], interestInfo: { type: 'CONTRACTUAL', rate: 36 } },
+      body: { ...f03DraftDocument, creditors: [{ type: 'INDIVIDUAL', name: 'Sentetik Müvekkil', clientId }] },
       status: 201,
     })])),
 
@@ -315,17 +331,24 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     expect({ status: response.status, code: response.body.code, writes, refused }).toEqual({ status: 403, code: 'F03_READ_ONLY', writes: [], refused: [] });
   });
 
-  // Owner 25.12.2026: oran merkezî tablodan okunur. Yetki bu değişiklikle genişletilmedi; rol tabloyu okuyamadığı için ekran
-  // varsayılan oran basmak yerine durur. Rolün okuma hakkı kurulumda verilirse bu test bilinçli olarak güncellenir.
+  // Owner 25.12.2026: oran merkezî tablodan okunur. Politika 07 `rate_schedule` okumasını verir (`F03_DB_READ_RIGHTS`); hak
+  // kurulumda eksikse ekran varsayılan oran basmak yerine durur.
   it.each([
-    ['taslak belge', '/template-engine/takip-talebi/pdf', f03DraftDocument],
-    ['faiz ön izlemesi', '/interest-engine/preview', { principalAmount: 1000, interestType: 'LEGAL_3095', startDate: '2026-01-01', endDate: '2026-02-01' }],
-  ])('oran tablosunu okuyamayan rolde değişen oranlı %s 403 ile durur; yazma ve belge yok', async (_ad, path, body) => {
+    ['taslak belge', '/template-engine/takip-talebi/pdf', f03DraftDocument, 201],
+    ['faiz ön izlemesi', '/interest-engine/preview', { principalAmount: 1000, interestType: 'LEGAL_3095', startDate: '2026-01-01', endDate: '2026-02-01' }, 200],
+  ])('değişen oranlı %s belgeli okuma hakkıyla çalışır; hak yoksa 403 ile durur, yazma ve belge yok', async (_ad, path, body, status) => {
     await sent();
-    const response = await call('POST', path, body);
-    const { writes, refusals: refused } = await sent();
-    expect({ status: response.status, code: response.body.code, writes }).toEqual({ status: 403, code: 'F03_ROLE_DENIED', writes: [] });
-    expect(refused.length).toBeGreaterThan(0);
+    expect({ status: (await call('POST', path, body)).status, ...await sent() }).toEqual({ status, writes: [], refusals: [] });
+    const columns = F03_DB_READ_RIGHTS.rate_schedule as readonly string[];
+    await db.$executeRawUnsafe(`REVOKE SELECT ON public."rate_schedule" FROM "${role}"`);
+    try {
+      const response = await call('POST', path, body);
+      const { writes, refusals: refused } = await sent();
+      expect({ status: response.status, code: response.body.code, writes }).toEqual({ status: 403, code: 'F03_ROLE_DENIED', writes: [] });
+      expect(refused.join()).toContain('permission denied for table rate_schedule');
+    } finally {
+      await db.$executeRawUnsafe(`GRANT SELECT (${columns.map((name) => `"${name}"`).join(', ')}) ON public."rate_schedule" TO "${role}"`);
+    }
   });
 
   it('belgeli önizlemelerin hiçbiri veritabanına yazma göndermez', async () => {
@@ -383,6 +406,18 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     }
   });
 
+  // Karar 5: rolün dosya satırına hakkı yoktur; sırayı dosyayı değiştirenlerle ortak danışma kilidi kurar. Yarış:
+  // `task-case-order-f03-restricted-role` testi.
+  it('dosyaya bağlı görev açılır ve durumu değişir: rol reddi yok, dosyaya yazma yok', async () => {
+    await sent();
+    const created = await call('POST', '/tasks', { title: 'Sentetik bağlı görev', caseId });
+    expect({ status: created.status, body: created.status === 201 ? undefined : created.body }).toEqual({ status: 201, body: undefined });
+    for (const status of ['IN_PROGRESS', 'COMPLETED']) expect((await call('PUT', `/tasks/${created.body.id}`, { status })).status).toBe(200);
+    expect(await db.task.findUniqueOrThrow({ where: { id: created.body.id }, select: { caseId: true, status: true, completedByUserId: true } }))
+      .toEqual({ caseId, status: 'COMPLETED', completedByUserId: admin.userId });
+    expect(await sent()).toEqual({ writes: ['AuditLog:INSERT', 'Task:INSERT', 'Task:UPDATE', 'TaskHistoryEvent:INSERT'], refusals: [] });
+  });
+
   it('avukat hesabı incelemesi rol reddi almaz: açık hesapta durumu, kapalı hesapta neden açılamadığını söyler (K-EK-10)', async () => {
     const review = async () => {
       const response = await call('GET', `/lawyers/${lawyer.lawyerId}/account-reopen-review`);
@@ -399,17 +434,55 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     expect(await sent()).toEqual({ writes: [], refusals: [] });
   });
 
+  // `select`siz okunan tabloya politikada olmayan bir sütun eklenirse buradaki 200'ler 403 olur (sütun denetimi: `f03-write-matrix.spec.ts`).
+  it('dosya ve borçlu okumaları: açık olanlar yanıt verir, kapalı olan adıyla yazılıdır', async () => {
+    const link = await db.caseDebtor.findFirstOrThrow({ where: { caseId } });
+    const debtor = `/debtors/${link.debtorId}`;
+    await db.debtorAddress.create({ data: { debtorId: link.debtorId, type: 'DECLARED', source: 'USER_INPUT', street: 'Sentetik Sokak', city: 'Ankara', isPrimary: true } });
+    await sent();
+    const measured: Record<string, unknown> = {};
+    for (const path of ['/cases', `/cases/${caseId}`, `/cases/${caseId}/debtors`, `/debtors/case/${caseId}`, '/debtors', debtor, `${debtor}/addresses`]) {
+      const response = await call('GET', path);
+      const denied = (await sent()).refusals.map((message) => /permission denied for table (\w+)/.exec(message)?.[1]);
+      measured[path.replace(caseId, ':caseId').replace(link.debtorId, ':id')] = response.status === 200 && !denied.length ? 200 : { status: response.status, code: response.body.code, denied };
+    }
+    expect(measured).toEqual({
+      '/cases': 200, '/cases/:caseId': 200, '/cases/:caseId/debtors': 200, '/debtors/case/:caseId': 200, '/debtors': 200, '/debtors/:id': 200,
+      // KISITLI PROFİLDE KAPALI: son tebligat sonucu `ServiceHistory`den gelir; politika bu tabloyu vermez.
+      '/debtors/:id/addresses': { status: 403, code: 'F03_ROLE_DENIED', denied: ['ServiceHistory'] },
+    });
+  });
+
   describe('rolün kendi reddi (42501)', () => {
     const rows = (title: string) => db.task.count({ where: { tenantId, title } });
     const errorLogs = () => db.errorLog.count({ where: { tenantId, source: 'API' } });
 
-    it('dosyaya bağlı görev açılamaz: açık 403, satır yok, hata kaydı yok', async () => {
-      const before = await errorLogs();
-      const response = await call('POST', '/tasks', { title: 'Sentetik dosyalı görev', caseId });
-      expect({ status: response.status, body: response.body }).toEqual({ status: 403, body: ROLE_REFUSED });
-      expect((await sent()).refusals.join()).toContain('permission denied for table Case');
-      expect(await rows('Sentetik dosyalı görev')).toBe(0);
-      expect(await errorLogs()).toBe(before);
+    it('avans ve ekstrenin eski okuma ekranları bu profilde çalışır; sahip kaydına dayanan yeni ekranlar açık 403 verir (FINAL R04)', async () => {
+      const at = new Date('2026-10-10T09:00:00Z');
+      const balance = await db.caseBalance.create({ data: { tenantId, caseId, balance: 10, currency: 'TRY' } });
+      await db.balanceLedger.create({ data: { tenantId, caseBalanceId: balance.id, type: 'CREDIT', amount: 10, source: 'manual', createdAt: at } });
+      const period = { periodStart: new Date('2026-09-30T21:00:00Z'), periodEnd: new Date('2026-10-31T20:59:59.999Z') };
+      const made = await Promise.all([caseId, null].map((own) => db.clientStatement.create({
+        data: { tenantId, clientId, caseId: own, ...period, openingBalance: 0, closingBalance: 10, generatedById: admin.userId,
+          lines: { create: { lineDate: at, lineType: 'INFORMATIONAL_ACCRUED_INTEREST', refType: 'InterestEngineCaseBalance', refId: caseId, debit: 0, credit: 0, runningBalance: 10, interestAmount: 1, caseId: own ? null : caseId } } },
+      })));
+      try {
+        await sent();
+        for (const path of [`/cases/${caseId}/balance`, `/client-statements/case/${caseId}`, `/client-statements/client/${clientId}`, ...made.map((s) => `/client-statements/${s.id}`)]) {
+          expect({ path, status: (await call('GET', path)).status, refusals: (await sent()).refusals }).toEqual({ path, status: 200, refusals: [] });
+        }
+        for (const path of [`/cases/${caseId}/balance/ownership`, '/client-statements/review/affected']) {
+          const response = await call('GET', path);
+          expect({ path, status: response.status, code: response.body.code, refusals: (await sent()).refusals }).toEqual({ path, status: 403, code: 'F03_READ_ONLY', refusals: [] });
+        }
+        // Müvekkiller sayfası bağlantı için sorar: liste bu profilde kapalıdır; cevap reddedilen tablo okumadan "hayır"dır.
+        const access = await call('GET', '/client-statements/review/access');
+        expect({ status: access.status, body: access.body, refusals: (await sent()).refusals }).toEqual({ status: 200, body: { allowed: false }, refusals: [] });
+      } finally {
+        await db.clientStatement.deleteMany({ where: { tenantId } });
+        await db.balanceLedger.deleteMany({ where: { tenantId } });
+        await db.caseBalance.deleteMany({ where: { tenantId } });
+      }
     });
 
     it('belgeli listede olmayan tabloyu okuyan uç da 403 verir: izin kayıtları bu profilde kapalıdır', async () => {
@@ -424,6 +497,51 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       const { writes, refusals: refused } = await sent();
       expect(writes).toEqual(['UyapRequestLog:INSERT']);
       expect(refused.join()).toContain('permission denied for table UyapRequestLog');
+    });
+
+    it('yeni adres sütunları eski borçlu ekranlarını kapatmaz; okunamayan karar söylenir; geçmişi okuyan yeni uçlar 403 verir (FINAL R04 ADR-1 / ADR-3)', async () => {
+      const link = await db.caseDebtor.findFirstOrThrow({ where: { caseId } });
+      const address = await db.debtorAddress.create({
+        data: { debtorId: link.debtorId, type: 'MERNIS', source: 'CLIENT', street: 'Sentetik Sokak 1', city: 'Ankara', serviceEligibility: 'NOT_ELIGIBLE', tk21_2Eligibility: 'NOT_APPLICABLE' },
+      });
+      const tebligat = await db.tebligat.create({
+        data: {
+          tenantId, caseId, caseDebtorId: link.id, addressId: address.id, tebligatType: 'ODEME_EMRI', addressType: 'MERNIS', addressText: 'Sentetik Sokak 1', recipientName: 'Sentetik', channel: 'PTT',
+          status: 'MUHTARLIGA_BIRAKILDI', pttResult: 'MUHTARLIGA_BIRAKILDI', tk21Type: 'TK_21_2',
+        },
+      });
+      try {
+        await sent();
+        const denied: Record<string, unknown> = {};
+        const bodies: Record<string, any> = {};
+        for (const path of [
+          '/debtors', '/debtors/:debtorId', '/debtors/:debtorId/addresses', '/debtors/case/:caseId', '/debtors/case/:caseId/:linkId', '/cases/:caseId/debtors', '/cases/:caseId',
+          '/tebligat/case/:caseId', '/tebligat/case-debtor/:linkId', '/template-engine/takip-talebi/case/:caseId', '/uyap/xml/case/:caseId',
+        ]) {
+          const response = await call('GET', path.replace(':debtorId', link.debtorId).replace(':caseId', caseId).replace(':linkId', link.id));
+          const tables = [...(await sent()).refusals.join().matchAll(/permission denied for (\w+ \w+)/g)].map((match) => match[1]);
+          denied[path] = response.status === 200 && !tables.length ? 200 : [response.status, ...new Set(tables)];
+          bodies[path] = response.body?.data ?? response.body;
+        }
+        // Adres listesi bu profilde önceden de kapalıdır: tebligat geçmişi belgeli okuma listesinde yoktur.
+        expect(denied).toEqual({
+          '/debtors': 200, '/debtors/:debtorId': 200, '/debtors/:debtorId/addresses': [403, 'table ServiceHistory'], '/debtors/case/:caseId': 200, '/debtors/case/:caseId/:linkId': 200,
+          '/cases/:caseId/debtors': 200, '/cases/:caseId': 200, '/tebligat/case/:caseId': 200, '/tebligat/case-debtor/:linkId': 200,
+          '/template-engine/takip-talebi/case/:caseId': 200, '/uyap/xml/case/:caseId': 200,
+        });
+        // Karar kayıtlı ama okunamıyor: ne "belirlenmedi" ne de elverişli gibi görünür; kullanılan adres uyarı taşır.
+        expect(bodies['/debtors/:debtorId'].debtorAddresses.find((row: any) => row.id === address.id)).toMatchObject({ street: 'Sentetik Sokak 1', serviceEligibility: 'UNAVAILABLE', tk21_2Eligibility: 'UNAVAILABLE' });
+        expect(bodies['/debtors/case/:caseId/:linkId'].selectedAddressWarning).toContain('okunamıyor');
+        expect(bodies['/uyap/xml/case/:caseId'].addressWarnings.join()).toContain('okunamıyor');
+        for (const path of [`/addresses/${address.id}/changes`, `/debtors/${link.debtorId}/deleted-addresses`]) {
+          const response = await call('GET', path);
+          expect({ path, status: response.status, body: response.body }).toEqual({ path, status: 403, body: ROLE_REFUSED });
+          expect((await sent()).refusals.join()).toContain('permission denied for table DebtorAddress'); // adresin kendisi ya da geçmişi
+        }
+      } finally {
+        await db.tebligat.delete({ where: { id: tebligat.id } });
+        await db.debtorAddress.delete({ where: { id: address.id } });
+      }
     });
 
     it.each([

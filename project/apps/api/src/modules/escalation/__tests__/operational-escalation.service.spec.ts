@@ -80,6 +80,9 @@ const buildPrisma = () => ({
 const eventOfType = (prisma: any, type: string) =>
   prisma.escalationEvent.create.mock.calls.map((c: any) => c[0].data).find((d: any) => d.eventType === type);
 
+/** Görev satırında kalan değer: tek görevlik turda yapılan yazımların birleşimi. */
+const persisted = (prisma: any) => Object.assign({}, ...prisma.task.update.mock.calls.map(([args]: any) => args.data));
+
 describe("OperationalEscalationService.processEscalations", () => {
   beforeEach(() => {
     mockSendMail.mockReset();
@@ -97,13 +100,79 @@ describe("OperationalEscalationService.processEscalations", () => {
     const res = await svc.processEscalations(D0); // now=D0 → süre dolmadı (next=D0+3)
 
     expect(prisma.task.update).toHaveBeenCalledTimes(1);
-    const data = prisma.task.update.mock.calls[0][0].data;
+    const data = persisted(prisma);
     expect(data.escalationLevel).toBe("STAFF"); // zaman çizelgesi kalıcı
     expect(data.lastNotifiedLevel).toBeNull(); // PR-3b.2: SKIPPED → guard ilerlemez (baseline)
     expect(res).toEqual({ processed: 1, notified: 0, skipped: 1, failed: 0 });
     // K2: tier ilerlemedi → TIER_ADVANCED yok; SKIPPED bildirim izi var.
     expect(eventOfType(prisma, "TIER_ADVANCED")).toBeUndefined();
     expect(eventOfType(prisma, "NOTIFICATION_SKIPPED")).toMatchObject({ toLevel: "STAFF", deliveryStatus: "SKIPPED" });
+  });
+
+  it("tek görevin ya da tek büronun hatası öteki görevleri ve büroları durdurmaz; hata sayılır ve bildirilir", async () => {
+    const prisma = buildPrisma() as any;
+    const [t1] = await prisma.tenant.findMany();
+    const [row] = await prisma.task.findMany();
+    prisma.tenant.findMany.mockResolvedValue(["okunamayan", "t1", "t2"].map((id) => ({ ...t1, id })));
+    prisma.task.findMany.mockImplementation(async ({ where }: any) => {
+      if (where.tenantId === "okunamayan") throw new Error("sentetik okuma hatası");
+      return where.tenantId === "t1" ? [{ ...row, id: "bozuk" }, { ...row, id: "saglam" }] : [{ ...row, id: "oteki" }];
+    });
+    prisma.task.update.mockImplementation(async ({ where }: any) => {
+      if (where.id === "bozuk") throw new Error("sentetik satır hatası");
+    });
+    const report = jest.fn().mockResolvedValue(undefined);
+    const sendEmail = jest.fn().mockResolvedValue("SENT");
+    const svc = new OperationalEscalationService(prisma, { sendEmail, sendSms: jest.fn() } as any, { report } as any, {} as any);
+    jest.spyOn((svc as any).logger, "error").mockImplementation(() => undefined);
+
+    const res = await svc.processEscalations(D0);
+
+    expect(Array.from(new Set(prisma.task.update.mock.calls.map(([args]: any) => args.where.id)))).toEqual(["bozuk", "saglam", "oteki"]);
+    expect(sendEmail).toHaveBeenCalledTimes(2); // yazılamayan "bozuk" görevin iletisi gitmez
+    expect(res).toMatchObject({ processed: 3, failed: 2 });
+    expect(report.mock.calls.map(([input]) => [input.operation, input.tenantId])).toEqual([
+      ["operationalEscalation.scheduledRun", "okunamayan"], ["operationalEscalation.scheduledRun", "t1"],
+    ]);
+  });
+
+  describe("görev kaydı yazılamıyorsa ileti çoğalmaz", () => {
+    const setup = async (update: (args: any) => Promise<unknown>) => {
+      const prisma = buildPrisma() as any;
+      const [t1] = await prisma.tenant.findMany();
+      const [row] = await prisma.task.findMany();
+      prisma.tenant.findMany.mockResolvedValue(["t1", "t2"].map((id) => ({ ...t1, id })));
+      prisma.task.findMany.mockImplementation(async ({ where }: any) => ["a", "b", "c"].map((id) => ({ ...row, id: `${where.tenantId}-${id}` })));
+      prisma.task.update.mockImplementation(update);
+      const sendEmail = jest.fn().mockResolvedValue("SENT");
+      const report = jest.fn().mockResolvedValue(undefined);
+      const svc = new OperationalEscalationService(prisma, { sendEmail, sendSms: jest.fn() } as any, { report } as any, {} as any);
+      jest.spyOn((svc as any).logger, "error").mockImplementation(() => undefined);
+      return { svc, sendEmail, report };
+    };
+
+    it("yazım sürekli düşüyorsa hiçbir turda ileti gitmez; her görev hatalı sayılır", async () => {
+      const { svc, sendEmail } = await setup(async () => { throw new Error("sentetik: salt okunur veritabanı"); });
+
+      for (let tour = 0; tour < 3; tour++) {
+        expect(await svc.processEscalations(D0)).toEqual({ processed: 6, notified: 0, skipped: 0, failed: 6 });
+      }
+
+      expect(sendEmail).not.toHaveBeenCalled();
+    });
+
+    it("yazım ileti gittikten sonra düşerse tur durur: tur başına en çok bir görevin iletisi yinelenir", async () => {
+      const { svc, sendEmail, report } = await setup(async ({ data }: any) => {
+        if (data.lastNotifiedLevel) throw new Error("sentetik: gönderim sonrası yazım hatası");
+      });
+
+      for (let tour = 0; tour < 3; tour++) {
+        expect(await svc.processEscalations(D0)).toEqual({ processed: 1, notified: 1, skipped: 0, failed: 1 });
+      }
+
+      expect(sendEmail).toHaveBeenCalledTimes(3);
+      expect(report).toHaveBeenCalledTimes(3);
+    });
   });
 
   it("SMTP varsa: SENT → guard İLERLER (STAFF), e-posta personele gider, notified", async () => {
@@ -117,7 +186,7 @@ describe("OperationalEscalationService.processEscalations", () => {
     const res = await svc.processEscalations(D0);
 
     expect(prisma.staffMember.findMany).toHaveBeenCalled(); // STAFF alıcı çözüldü
-    const data = prisma.task.update.mock.calls[0][0].data;
+    const data = persisted(prisma);
     expect(data.lastNotifiedLevel).toBe("STAFF"); // başarı → guard ilerledi
     expect(res).toEqual({ processed: 1, notified: 1, skipped: 0, failed: 0 });
     // K2: NOTIFICATION_SENT izi — kanal EMAIL, 1 alıcı, metadata dolu.
@@ -138,7 +207,7 @@ describe("OperationalEscalationService.processEscalations", () => {
     const res = await svc.processEscalations(D0);
 
     expect(res).toEqual({ processed: 1, notified: 0, skipped: 0, failed: 1 });
-    const data = prisma.task.update.mock.calls[0][0].data;
+    const data = persisted(prisma);
     expect(data.lastNotifiedLevel).toBeNull(); // PR-3b.2: FAILED → guard ilerlemez → retry
     expect(data.escalationLevel).toBe("STAFF"); // tier kalıcı
     expect(data.nextFollowUpAt).toBeDefined(); // zaman çizelgesi yazıldı
@@ -159,7 +228,7 @@ describe("OperationalEscalationService.processEscalations", () => {
     const res = await svc.processEscalations(D0);
 
     expect(res).toEqual({ processed: 1, notified: 0, skipped: 0, failed: 1 });
-    expect(prisma.task.update.mock.calls[0][0].data.lastNotifiedLevel).toBe("STAFF");
+    expect(persisted(prisma).lastNotifiedLevel).toBe("STAFF");
     expect(eventOfType(prisma, "NOTIFICATION_SENT")).toBeUndefined();
     expect(eventOfType(prisma, "NOTIFICATION_FAILED")).toMatchObject({ toLevel: "STAFF", channel: "EMAIL", deliveryStatus: "UNCERTAIN" });
   });

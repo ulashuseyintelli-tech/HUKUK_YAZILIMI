@@ -652,6 +652,7 @@ model Client {
   expenseRequests                ExpenseRequest[]
   clientApprovalRequests         ClientApprovalRequest[] // Müvekkil onay defteri (PR-2)
   clientStatements               ClientStatement[] // Müvekkil ekstresi (PR-3)
+  balanceLedgerOwners            BalanceLedgerOwner[]
   clientStatementDeliveryLedgers ClientStatementDeliveryLedger[]
   clientIntakeLinks              ClientIntakeLink[] // Müvekkil dış-form intake linkleri (Faz 4.2)
   clientIntakeLinkDeliveries     ClientIntakeLinkDelivery[] // Intake link create-and-deliver artifact kayıtları
@@ -1302,6 +1303,7 @@ model Debtor {
 
   // Relations
   debtorAddresses       DebtorAddress[]
+  addressHistory        DebtorAddressHistory[]
   caseDebtors           CaseDebtor[]
   assets                Asset[]
   communications        DebtorCommunication[]
@@ -1381,12 +1383,22 @@ model DebtorAddress {
 
   // Hukuki Bilgiler
   legalPriority LegalPriority @default(MEDIUM)
-  canApply21_2  Boolean       @default(false) // TK 21/2 uygulanabilir mi?
+  canApply21_2  Boolean       @default(false) // Adres türü TK 21/2 adayı mı? Uygulanabilirlik kararı DEĞİLDİR: tk21_2Eligibility
+
+  // Hukuki uygunluk kararı (FINAL R04 ADR-3). Boş = belirlenmedi; kurum yanıtı ya da adres türü bu alanları doldurmaz.
+  serviceEligibility      String? // ELIGIBLE | NOT_ELIGIBLE
+  tk21_2Eligibility       String? // APPLICABLE | NOT_APPLICABLE
+  eligibilityBasis        String? // Kararı verenin yazdığı gerekçe
+  eligibilityDecidedById  String?
+  eligibilityDecidedAt    DateTime?
 
   // Doğrulama
   verified       Boolean   @default(false)
   verifiedAt     DateTime?
   verifiedSource String? // Sorgu referansı
+  // Adresi açan kurum yanıtı borçlunun kendi adresini bildirmiyorsa bildirdiği (R04 ADR-3): doğrulamadan bağımsızdır, hiçbir sonuç silmez.
+  // Boş: böyle bir kayıt yok ya da satır R04 öncesinden (o satırda bilgi verifiedSource metnindedir).
+  recordedOrigin String?
 
   // Risk Durumu
   riskFlags AddressRiskFlag[]
@@ -1457,6 +1469,47 @@ model DebtorAddress {
   @@index([isCurrent])
   @@index([isCurrentCandidate])
   @@index([priorityScore])
+}
+
+/// Adres değişiklik geçmişi (FINAL R04 ADR-1): satırın değişiklikten ÖNCEKİ hâli, değiştiren ve zamanı. Yalnız eklenir.
+/// addressId bilerek yabancı anahtar değildir: adres silinse de geçmişi kalır.
+model DebtorAddressHistory {
+  id        String @id @default(cuid())
+  tenantId  String
+  debtorId  String
+  debtor    Debtor @relation(fields: [debtorId], references: [id], onDelete: Cascade)
+  addressId String
+
+  event         String // TEXT_CHANGED | VERIFIED | VERIFICATION_REMOVED | ELIGIBILITY_DECIDED | ELIGIBILITY_CLEARED | DELETED
+  verifiedAfter Boolean // değişiklikten sonra satır doğrulanmış mı
+
+  // Önceki adres
+  type       String
+  source     String
+  street     String
+  city       String
+  district   String?
+  postalCode String?
+  country    String
+
+  // Önceki doğrulama
+  verified       Boolean
+  verifiedAt     DateTime?
+  verifiedSource String?
+  recordedOrigin String?
+
+  // Önceki uygunluk kararı
+  serviceEligibility     String?
+  tk21_2Eligibility      String?
+  eligibilityBasis       String?
+  eligibilityDecidedById String?
+  eligibilityDecidedAt   DateTime?
+
+  actorUserId String? // boş: kurum yanıtı kaydı
+  createdAt   DateTime @default(now())
+
+  @@index([tenantId, addressId, createdAt])
+  @@index([debtorId])
 }
 
 // ==================== CASE (TAKİP) - GENİŞLETİLMİŞ ====================
@@ -1853,6 +1906,7 @@ model CaseDebtor {
   notificationMode    DebtorNotificationMode @default(NORMAL)
   selectedAddressId   String?
   selectedAddress     DebtorAddress?         @relation(fields: [selectedAddressId], references: [id])
+  selectedAddressSource String? // SYSTEM | USER (R04): seçimi kim yaptı. Boş = bilinmiyor; geriye dönük doldurulmaz
   prepareNotification Boolean                @default(true)
   ilanenJustification String? // İlanen tebligat gerekçesi
 
@@ -5373,6 +5427,8 @@ model ClientStatement {
   lines           ClientStatementLine[]
   deliveryLedgers ClientStatementDeliveryLedger[]
 
+  ruleVersion Int? // üretim kuralı (FINAL R04): 2 = aidiyet + K1-B; null = daha eski kural (tespit bilgisi, içerik değil)
+
   @@unique([id, tenantId, clientId])
   @@index([tenantId])
   @@index([caseId])
@@ -7857,11 +7913,38 @@ model BalanceLedger {
   expensePaymentReversalOriginals ExpensePaymentReversal[] @relation("ExpensePaymentReversalOriginalBalanceLedger")
   expensePaymentReversalResults   ExpensePaymentReversal[] @relation("ExpensePaymentReversalReversalBalanceLedger")
 
+  owners BalanceLedgerOwner[]
+
+  @@unique([id, tenantId])
   @@unique([tenantId, postingKey])
   @@index([tenantId])
   @@index([caseBalanceId])
   @@index([type])
   @@index([createdAt])
+}
+
+/// Avans defteri satırının müvekkili (FINAL R04 K2-A). Satır ve tutar değişmez; sahip ayrı ve değiştirilemez kayıttır.
+/// Geçerli sahip en yüksek sürümdür; düzeltme yeni sürümle yazılır (tetikleyici UPDATE ve tekil DELETE'i reddeder).
+model BalanceLedgerOwner {
+  id              String        @id @default(cuid())
+  tenantId        String
+  balanceLedgerId String
+  balanceLedger   BalanceLedger @relation(fields: [balanceLedgerId, tenantId], references: [id, tenantId], onDelete: Cascade)
+  clientId        String
+  client          Client        @relation(fields: [clientId, tenantId], references: [id, tenantId], onDelete: NoAction)
+
+  basis        String // SOLE_CLIENT (yazımda tek müvekkil) | SELECTED (yazımda seçildi) | DOCUMENTED (belgeli atama)
+  version      Int     @default(1)
+  supersedesId String? @unique // düzeltilen önceki kayıt
+  reason       String?
+  documentRef  String?
+
+  createdById String
+  createdAt   DateTime @default(now())
+
+  @@unique([balanceLedgerId, version])
+  @@index([tenantId])
+  @@index([clientId])
 }
 
 enum BalanceLedgerType {
@@ -8024,6 +8107,11 @@ model UyapQuery {
 
   // Bulunan adresler
   addressesFound Int @default(0)
+
+  // Bilinçli yenileme (FINAL R04 ADR-2): bu sorgunun yenilediği tamamlanmış sorgu. Bir sorgu en çok bir kez yenilenir.
+  renewsQueryId String?    @unique
+  renewsQuery   UyapQuery? @relation("UyapQueryRenewal", fields: [renewsQueryId], references: [id], onDelete: SetNull)
+  renewedBy     UyapQuery? @relation("UyapQueryRenewal")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -11132,6 +11220,7 @@ model ClientStatementNativeSet {
   periodEnd DateTime
   sourceCutAt DateTime
   sourceCaseIds String[]
+  interestCaseIds String[] @default([]) // tahakkuk faizi satırlarının dosyaları (FINAL R04); faiz satırı varken boş = eski set
   memberCount Int
   memberHash String
   status ClientStatementStatus @default(ACTIVE)
@@ -11142,6 +11231,7 @@ model ClientStatementNativeSet {
   createdAt DateTime @default(now())
   documents ClientStatementNativeDocument[]
   deliveries ClientStatementNativeDelivery[]
+
   @@unique([id, tenantId, clientId])
   @@unique([id, tenantId])
   @@index([tenantId, clientId, periodStart, periodEnd])
@@ -11157,6 +11247,7 @@ model ClientStatementNativeDocument {
   renderHash String
   createdAt DateTime @default(now())
   artifact ClientStatementNativeArtifact?
+
   @@unique([setId, currency])
   @@unique([id, tenantId])
 }
@@ -11168,6 +11259,7 @@ model ClientStatementNativeArtifact {
   pdf Bytes
   sha256 String
   createdAt DateTime @default(now())
+
   @@unique([documentId, tenantId])
 }
 
@@ -11191,6 +11283,7 @@ model ClientStatementNativeDelivery {
   lastError String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
   @@unique([tenantId, clientId, periodKey])
 }
 

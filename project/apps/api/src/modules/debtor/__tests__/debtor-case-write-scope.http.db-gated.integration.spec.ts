@@ -110,7 +110,7 @@ describeDb("K-EK-09 — borçlu yazım uçları dosya görünüm kapsamı (gerç
   const side = async (k: CaseKey, rowTenant: string = k === "b1" ? w.tB : w.tA): Promise<Side> => {
     const debtor = (await db.debtor.create({ data: debtorData(rowTenant, k) })).id;
     const address = (await db.debtorAddress.create({ data: addressData(debtor, `Bir Sk. ${sequence}`, { isPrimary: true }) })).id;
-    const spare = (await db.debtorAddress.create({ data: addressData(debtor, `İki Sk. ${sequence}`) })).id;
+    const spare = (await db.debtorAddress.create({ data: addressData(debtor, `İki Sk. ${sequence}`, { type: "MERNIS", tk21_2Eligibility: "APPLICABLE" }) })).id;
     const cd = (await db.caseDebtor.create({ data: { caseId: w.c[k], debtorId: debtor, serviceStatus: "RETURNED", selectedAddressId: address } as never })).id;
     const third = (await db.thirdParty.create({ data: { tenantId: rowTenant, caseDebtorId: cd, type: "BANKA", name: `UCUNCU-${k}-${w.suffix}`, address: "Sentetik" } as never })).id;
     const external = (await db.externalCase.create({ data: { tenantId: rowTenant, caseDebtorId: cd, externalOffice: "Sentetik İcra", externalCaseNo: `2026/${sequence}`, counterpartyName: `KARSI-${k}-${w.suffix}`, claimAmount: 100 } as never })).id;

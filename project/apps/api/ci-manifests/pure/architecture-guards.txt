@@ -70,6 +70,7 @@ src/modules/summary-engine/__tests__/allocation-evidence-inventory.static-guard.
 #                     semada olmayan modele yazan handler yalniz dispatch aninda
 #                     patlar. Tek bilinen bosluk (icrabotWebhookLog) kayitlidir ve
 #                     KNOWN_GAPS listesi BUYUYEMEZ.
+src/common/__tests__/case-order-writers.static-guard.spec.ts
 src/common/__tests__/w3-async-runtime-binding.static-guard.spec.ts
 src/common/__tests__/w3-prisma-model-reference.static-guard.spec.ts
 

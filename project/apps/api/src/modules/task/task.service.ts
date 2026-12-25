@@ -43,7 +43,7 @@ import {
   statusAfterReviewDecision,
 } from "./task-review";
 import { isSameApprovalIdentity } from "@/common/approval-identity";
-import { ReviewTaskShape, TaskAssignmentService } from "./task-assignment.service";
+import { ReviewTaskShape, TaskAssignmentService, rethrowMissingCase } from "./task-assignment.service";
 import { AuditService } from "@/modules/audit/audit.service";
 import { WorkScopePermissionService } from "@/modules/work-scope-permission/work-scope-permission.service";
 import { TASK_VIEW_ALL_KEY, TASK_WRITE_HIDDEN_MESSAGE, isTaskViewScopeEnabled, taskViewWhereFor, taskWriteWhere } from "./task-view-scope";
@@ -163,7 +163,7 @@ export class TaskService {
   /**
    * FINAL R03 Y-50 — elle atanan kişi bağlı dosyayı göremiyorsa yanıta uyarı eklenir; atama engellenmez. Kural burada yazılmaz:
    * `TaskAssignmentService.candidateCanWrite` (atanan kendi görevini görür → ret yalnız dosya kapsamındandır). Uyarı yoksa alan yoktur.
-   * Çağıranlar: create, update.
+   * Çağıranlar: create, update, findOneForActor (Y-80).
    */
   private async assigneeWarning(tx: Prisma.TransactionClient, task: Task): Promise<{ assigneeWarning?: { code: string; message: string } }> {
     if (!task.assigneeId || !task.caseId || (await this.assignment.candidateCanWrite(tx, task.tenantId, task.assigneeId, task))) return {};
@@ -340,7 +340,32 @@ export class TaskService {
       throw new NotFoundException("Görev bulunamadı");
     }
 
-    return (await projectTaskCards(this.prisma, tenantId, actorUserId, [task], this.caseViewScope))[0];
+    const card = (await projectTaskCards(this.prisma, tenantId, actorUserId, [task], this.caseViewScope))[0];
+    // Y-80: oluşturma yanıtı yolda kaybolduysa oluşturan uyarıyı burada görür (ekran sonucu bu uçtan doğrular). Başkasına yazılmaz.
+    if (task.createdById !== actorUserId || CLOSED_TASK_STATUSES.has(task.status)) return card;
+    return { ...card, ...(await this.assigneeWarning(this.prisma, task)) };
+  }
+
+  /**
+   * Çağıran: TaskController.reviewAlerts → GET /tasks/review-alerts (owner kararı 1-A).
+   * İki iş günüdür kontrol bekleyen ve aktörün kontrol edebildiği görevler, en eski bekleyiş önce. Uyarı olayını zamanlayıcı
+   * yazar (`CaseTaskEscalationService.processOverdueReviewAlerts`); yalnız GÜNCEL bekleyişe ait olay sayılır.
+   */
+  async reviewAlerts(tenantId: string, actorUserId: string) {
+    const eventType = TASK_REVIEW_EVENT.OVERDUE_ALERT;
+    const rows = await this.prisma.task.findMany({
+      where: { tenantId, status: "IN_PROGRESS", reviewStatus: TASK_REVIEW_STATUS.AWAITING, OR: [{ caseId: null }, { case: { tenantId } }],
+        historyEvents: { some: { tenantId, eventType } } },
+      include: { historyEvents: { where: { tenantId, eventType }, select: { toValue: true } } },
+      orderBy: [{ reviewSubmittedAt: "asc" }, { id: "asc" }],
+    });
+    const mine: Task[] = [];
+    for (const { historyEvents, ...task } of rows) {
+      if (!historyEvents.some(event => event.toValue === task.reviewSubmittedAt?.toISOString())) continue;
+      if ((await this.assignment.eligibleReviewerIds(this.prisma, tenantId, task, task.reviewSubmittedByUserId, actorUserId)).length) mine.push(task);
+    }
+    const cards = await projectTaskCards(this.prisma, tenantId, actorUserId, mine, this.caseViewScope);
+    return { data: cards.map(card => ({ id: card.id, title: card.title, reviewSubmittedAt: card.reviewSubmittedAt })) };
   }
 
   // Çağıran: TaskController.create → POST /tasks.
@@ -406,7 +431,7 @@ export class TaskService {
       if (manualId && await this.prisma.task.findFirst({ where: { id: manualId, tenantId, createdById: userId }, select: { id: true } })) {
         throw new ConflictException({ code: "TASK_MANUAL_ATTEMPT_RECORDED", message: "Bu gönderim daha önce kaydedildi. Görevi listeden kontrol edin." });
       }
-      throw error;
+      rethrowMissingCase(error);
     }
   }
 
@@ -538,7 +563,7 @@ export class TaskService {
         ...(await this.writeCard(tx, tenantId, userId, updated)),
         ...(assignmentChanged ? await this.assigneeWarning(tx, updated) : {}),
       };
-    });
+    }).catch(rethrowMissingCase);
   }
 
   async delete(tenantId: string, id: string) {

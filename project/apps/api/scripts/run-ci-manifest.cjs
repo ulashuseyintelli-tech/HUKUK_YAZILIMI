@@ -33,7 +33,13 @@ if (!name) fail('usage: run-ci-manifest.cjs <manifest-name> --ci --forceExit --r
 
 // Bayraklar cagrida ACIKCA verilir ve burada ZORUNLU tutulur: kabuk tarafindaki
 // metin ile gercekte kosan secim/bayrak kumesi ayrisamaz (guard'lar kabugu okur).
-const REQUIRED_FLAGS = ['--ci', '--forceExit', '--runInBand', '--runTestsByPath'];
+//
+// Isci sayisi listeye baglidir: db/* listelerinin butun dosyalari TEK veritabanini paylasir → daima
+// `--runInBand`. pure/* dosyalari ortak durum tutmaz (veritabani yok; port 0, dizin mkdtemp) → jest iscileri.
+// Zamanlama olcen perf dosyasi tasiyan liste de sirali kalir.
+const SERIAL_PURE = new Set(['pure/architecture-guards']);
+const workerFlag = name.startsWith('pure/') && !SERIAL_PURE.has(name) ? '--maxWorkers=3' : '--runInBand';
+const REQUIRED_FLAGS = ['--ci', '--forceExit', workerFlag, '--runTestsByPath'];
 const flags = process.argv.slice(3);
 const missing = REQUIRED_FLAGS.filter((f) => !flags.includes(f));
 const unexpected = flags.filter((f) => !REQUIRED_FLAGS.includes(f));
@@ -69,6 +75,17 @@ for (const f of specs) {
 
 console.log(`CI-MANIFEST ${name}: ${specs.length} spec`);
 
+// jest, sifirdan farkli kodla olen isciyi sessizce yeniden baslatip ayni dosyayi yeniden kosar; --runInBand'de ayni cokme
+// butun kosuyu dusururdu. Isci cokmesi burada sayilir ve asagida FAIL olur (fork, jest yuklenmeden once sarilir).
+const childProcess = require('child_process');
+const crashedWorkers = [];
+const realFork = childProcess.fork;
+// Yerel (native) cokmede kod bos, sinyal dolu gelir. SIGTERM / SIGKILL sayilmaz: jest kapanmayan isciyi kendisi boyle durdurur.
+childProcess.fork = (...args) =>
+  realFork(...args).on('exit', (code, signal) => {
+    if (code || (signal && signal !== 'SIGTERM' && signal !== 'SIGKILL')) crashedWorkers.push(code || signal);
+  });
+
 const { runCLI } = require('jest');
 
 runCLI(
@@ -79,7 +96,8 @@ runCLI(
       : {}),
     ci: true,
     forceExit: true,
-    runInBand: true,
+    ...(workerFlag === '--runInBand' ? { runInBand: true } : { maxWorkers: 3 }),
+    ...(name.startsWith('db/') ? { globalSetup: path.join(API_DIR, 'test', 'ci-db-global-setup.ts') } : {}),
     runTestsByPath: true,
     _: specs,
     $0: 'jest',
@@ -94,6 +112,7 @@ runCLI(
       );
       process.exit(1);
     }
+    if (crashedWorkers.length) fail(`${name} jest iscisi coktu (cikis kodu / sinyal ${crashedWorkers.join(', ')})`);
     process.exit(results.success ? 0 : 1);
   })
   .catch((err) => {

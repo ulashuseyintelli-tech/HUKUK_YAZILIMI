@@ -8,6 +8,7 @@ describe("PR-D4 DebtorService.delete preflight expansion", () => {
 
   const dependencyDelegates = [
     "debtorAddress",
+    "debtorAddressHistory",
     "estateHeir",
     "asset",
     "debtorCommunication",
@@ -29,6 +30,7 @@ describe("PR-D4 DebtorService.delete preflight expansion", () => {
     expectedWhere: Record<string, unknown>;
   }> = [
     { delegate: "debtorAddress", expectedWhere: { debtorId } },
+    { delegate: "debtorAddressHistory", expectedWhere: { tenantId, debtorId } },
     { delegate: "estateHeir", expectedWhere: { debtorId } },
     { delegate: "asset", expectedWhere: { debtorId } },
     { delegate: "debtorCommunication", expectedWhere: { tenantId, debtorId } },

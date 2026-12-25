@@ -5,7 +5,9 @@ import { ClientService, type ClientMutationActorContext } from "../client/client
 import { resolveClientAddress, type ClientAddressResolverRow } from "../client/client-address-resolver";
 import * as ExcelJS from "exceljs";
 import * as PDFDocument from "pdfkit";
+import { addressRows } from "@/common/f03-read-fields";
 import { computeDebtorMissingFields } from "../debtor/debtor.service"; // PR-D5-e: eksik bilgi sayısı
+import { defaultDebtorAddress } from "../debtor/address-verification-basis";
 import { writableDebtorWhere } from "../debtor/debtor-case-view-scope.guard";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
 import { AuditService } from "../audit/audit.service";
@@ -25,8 +27,8 @@ const DEBTOR_RISK_LABELS: Record<string, string> = {
   YUKSEK: "Yuksek",
   COK_YUKSEK: "Kritik",
 };
-const debtorCity = (d: any): string =>
-  (d.debtorAddresses?.find((a: any) => a.isPrimary)?.city || d.debtorAddresses?.[0]?.city || "-");
+/** Belge ve UYAP çıktısının varsayılan adresi: başkasına ait ya da elverişsiz adresin şehri borçlunun şehri diye yazılmaz (FINAL R04 ADR-3). */
+const debtorCity = (d: any): string => defaultDebtorAddress<any>(d.debtorAddresses)?.city || "-";
 
 export interface DebtorExportFilters {
   search?: string;
@@ -577,7 +579,7 @@ export class ExportImportService {
 
     const rows = await this.prisma.debtor.findMany({
       where,
-      include: { debtorAddresses: true, estateHeirs: true },
+      include: { debtorAddresses: addressRows(true), estateHeirs: true },
       orderBy: { [sortField]: direction },
     });
     await this.audit?.logInTransaction(this.prisma, {
