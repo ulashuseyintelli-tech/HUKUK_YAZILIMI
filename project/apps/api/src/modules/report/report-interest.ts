@@ -3,10 +3,11 @@
  * ayrı bir faiz formülü ya da oran YOKTUR; `Case.interestRate` kullanılmaz. Hesaplanamayan faiz 0 değildir: tutar null
  * döner ve nedeni yazılır. Belge gününe kadar hesaplanan dosya belgeleri işlemiş faizi aynı yerden okur.
  *
- * <remarks>Çağrıldığı yerler: readCaseInterest() → ReportService, document/case-document-amounts.ts.</remarks>
+ * <remarks>Çağrıldığı yerler: readCaseInterest() → ReportService, document/case-document-amounts.ts; readPrincipalFreeInterest() → document/case-document-amounts.ts.</remarks>
  */
 import { roleRefusal } from '../../common/f03-role-refusal';
 import type { CaseBalanceResult, CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
+import type { PrincipalFreeInterestResult } from '../interest-engine/orchestration/principal-free-interest';
 import { InterestRateUnavailableError } from '../interest-engine/rates/interest-rate-unavailable';
 import type { Segment } from '../interest-engine/types/domain.types';
 import { rateToPercent } from '@shared/types';
@@ -34,6 +35,7 @@ export type ReportInterest =
     }
   | { available: false; reason: string };
 
+const RATE_MISSING = 'Faiz hesaplanamadı: faiz döneminin tamamı için büronun oran tablosunda oran yok. Oranın resmî kaynaktan tabloya eklenmesi için sistem yöneticinize başvurun.';
 const DAY_MS = 86_400_000;
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 const percent = (rate: number): number => Number(rateToPercent(rate).toFixed(4));
@@ -66,7 +68,7 @@ export function reportInterestOf(balance: CaseBalanceResult, currency: string): 
     return { available: false, reason: `Faiz hesaplanamadı: ${new InterestRateUnavailableError('UNSUPPORTED_CURRENCY', { currency }).message}` };
   }
   if (balance.diagnostics.perCurrency.some((d) => d.currency === currency && d.code === 'RATE_COVERAGE_MISSING')) {
-    return { available: false, reason: 'Faiz hesaplanamadı: faiz döneminin tamamı için büronun oran tablosunda oran yok. Oranın resmî kaynaktan tabloya eklenmesi için sistem yöneticinize başvurun.' };
+    return { available: false, reason: RATE_MISSING };
   }
   if (!row || row.skippedReason === 'NO_BUCKETS' || row.skippedReason === 'NO_PRINCIPAL_BASIS') {
     return { available: false, reason: 'Faiz hesaplanamadı: dosyada bu para biriminde faiz işleyecek asıl alacak kalemi kayıtlı değil.' };
@@ -93,9 +95,55 @@ export async function readCaseInterest(
   currency: string,
   asOfDate: string,
 ): Promise<ReportInterest> {
+  return readBalance(caseBalance, tenantId, caseId, asOfDate, (balance) => reportInterestOf(balance, currency));
+}
+
+/**
+ * Asıl alacağı olmayan dosyada (ör. ilam vekâlet ücreti) verilen kalemlere takip gününden sonra işleyen faiz. Motorun kalem
+ * bazındaki sonucudur (`principalFreeBasis`); kalemlerden biri bile hesaplanamadıysa tutar yazılmaz.
+ *
+ * <remarks>Çağrıldığı yerler: readCaseDocumentAmounts() → belge gününe kadar hesaplanan belgeler.</remarks>
+ */
+export async function readPrincipalFreeInterest(
+  caseBalance: CaseBalanceService | undefined,
+  tenantId: string,
+  caseId: string,
+  currency: string,
+  asOfDate: string,
+  claimItemIds: readonly string[],
+): Promise<{ available: true; sinceFiling: number } | { available: false; reason: string }> {
+  return readBalance(caseBalance, tenantId, caseId, asOfDate, (balance) => {
+    const rows = balance.principalFreeBasis?.find((basis) => basis.currency === currency)?.items ?? [];
+    let sinceFiling = 0;
+    for (const id of claimItemIds) {
+      const interest = rows.find((row) => row.claimItemId === id)?.interest;
+      if (interest?.reasonCode === 'START_DATE_AFTER_AS_OF') continue; // faiz henüz başlamadı: bilinen sıfır
+      if (interest?.status !== 'COMPUTED' || interest.postEnforcementInterest === null) {
+        return { available: false, reason: principalFreeReason(interest) };
+      }
+      sinceFiling += interest.postEnforcementInterest;
+    }
+    return { available: true, sinceFiling };
+  });
+}
+
+function principalFreeReason(interest: PrincipalFreeInterestResult | undefined): string {
+  if (!interest) return 'Faiz hesaplanamadı: asıl alacağı olmayan bu dosyada (ör. tahsilat işlenmişse) hesap motoru kalem faizini henüz hesaplamıyor.';
+  if (interest.status === 'UNKNOWN') return 'Faiz hesaplanamadı: alacak kaleminde faiz işleyip işlemediği belirtilmemiş. Alacak kalemini tamamlayın ya da "faiz istenmiyor" olarak işaretleyin.';
+  if (interest.reasonCode === 'RATE_COVERAGE_MISSING') return RATE_MISSING;
+  return 'Faiz hesaplanamadı: alacak kaleminde faiz türü, oranı, başlangıç tarihi ya da dayanağı eksik veya desteklenmiyor. Alacak kalemini tamamlayın ya da "faiz istenmiyor" olarak işaretleyin.';
+}
+
+async function readBalance<R>(
+  caseBalance: CaseBalanceService | undefined,
+  tenantId: string,
+  caseId: string,
+  asOfDate: string,
+  read: (balance: CaseBalanceResult) => R,
+): Promise<R | { available: false; reason: string }> {
   if (!caseBalance) return { available: false, reason: 'Faiz hesabı şu anda yapılamıyor.' };
   try {
-    return reportInterestOf(await caseBalance.computeCaseBalance(tenantId, caseId, asOfDate), currency);
+    return read(await caseBalance.computeCaseBalance(tenantId, caseId, asOfDate));
   } catch (error) {
     // Kısıtlı profilde oran tablosu kapalıysa faiz dışı bilgiler okunmaya devam eder
     if (!roleRefusal(error)) throw error;

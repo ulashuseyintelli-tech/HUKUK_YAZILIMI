@@ -1,4 +1,5 @@
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
+import { Currency } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
 import { readCaseDocumentAmounts, type InterestCutoff } from "./case-document-amounts";
 import { TemplateService, DocumentData } from "./template.service";
@@ -12,7 +13,7 @@ import { RateProviderService } from "../interest-engine/rates/rate-provider.serv
 
 /** Faizi hesaplanamayan dosyada `interest` ve `total` null döner, neden yazılır (0 değildir). */
 export type PreparedDocumentData = Omit<DocumentData, "amounts"> & {
-  amounts: { principal: number; interest: number | null; expenses: number; total: number | null; interestUntil: string; interestUnavailableReason?: string };
+  amounts: { currency: string; principal: number; interest: number | null; expenses: number; total: number | null; interestUntil: string; interestUnavailableReason?: string };
 };
 
 /** Belge türleri. `interestCutoff`: faiz ve toplamın hesaplandığı gün (bkz. InterestCutoff). */
@@ -157,6 +158,7 @@ export class DocumentService {
           }
         : undefined,
       amounts: {
+        currency: amounts.claims.totals.currency,
         principal: amounts.principal,
         interest: amounts.interest,
         expenses: amounts.expenses,
@@ -258,6 +260,7 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
     <Adres>${data.debtor.address || ""}</Adres>
   </Borclu>
   <AlacakBilgileri>
+    <ParaBirimi>${data.amounts.currency}</ParaBirimi>
     <AsilAlacak>${data.amounts.principal}</AsilAlacak>
     <Faiz>${data.amounts.interest}</Faiz>
     <Masraf>${data.amounts.expenses}</Masraf>
@@ -344,9 +347,14 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
       externalCaseNo: string;
       counterpartyName: string;
       claimAmount: number;
+      /** Öteki dosyadaki alacağın para birimi; boşsa TRY. */
+      claimCurrency?: string;
     },
     tenantId?: string,
   ): Promise<Buffer> {
+    if (externalCaseDetails.claimCurrency && !(Object.values(Currency) as string[]).includes(externalCaseDetails.claimCurrency)) {
+      throw new BadRequestException("Alacağın para birimi tanınmıyor.");
+    }
     const data = await this.printableDocumentData("ALACAK_HACZI_TALEBI", caseId, tenantId);
     const docDefinition = this.templateService.getAlacakHacziTalebiTemplate(data, externalCaseDetails);
     return this.generatePdf(docDefinition);

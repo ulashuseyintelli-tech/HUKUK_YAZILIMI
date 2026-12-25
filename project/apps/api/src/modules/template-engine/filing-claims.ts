@@ -4,7 +4,7 @@
  */
 import { DEFAULT_CASE_INTEREST_DESCRIPTION } from '../../common/case-interest-type-source';
 import type { PrismaService } from '../../prisma/prisma.service';
-import type { ClaimItemInput } from '../interest-engine/assembler/claim-bucket-assembler';
+import type { ClaimItemInput, PrincipalInterestResolution } from '../interest-engine/assembler/claim-bucket-assembler';
 import { classifyClaimItemType } from '../interest-engine/classification/claim-item-classifier';
 import { casePrincipalInterest, dueToClaimItemInput } from '../interest-engine/orchestration/case-principal-interest';
 import { readPolicyHoldClaimItemIds } from '../interest-engine/orchestration/claim-formation-policy-hold.reader';
@@ -91,18 +91,20 @@ export function filingClaimsOf(caseRecord: any): FilingClaims {
 }
 
 /**
- * Dosya belgesinin faizi: kalemler hesap motoruyla aynı eşlemeden, oran takip günü için `rate_schedule`'dan. Oran yoksa
- * `InterestRateUnavailableError` (çağıran belgeyi üretmez); varsayılan oran yoktur.
+ * Takip talebinde üzerine faiz istenen kalemler ve faiz ayarları. Boş ya da hepsi NO_INTEREST: dosyada işleyecek faiz yok.
  *
- * <remarks>Çağrıldığı yerler: filingClaimsOf() ile aynı.</remarks>
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - filingInterestOf()
+ * - readCaseDocumentAmounts() → asıl alacağı olmayan dosyada belge gününe kadar faiz istenip istenmediği
+ * </remarks>
  */
-export async function filingInterestOf(
+export async function filingInterestItems(
   prisma: PrismaService,
-  rates: Pick<RateProviderService, 'requireRateOnDate'>,
   tenantId: string,
   caseRecord: any,
-  { filingDate, totals }: Pick<FilingClaims, 'filingDate' | 'totals'>,
-): Promise<TemplateInterestInfo> {
+  totals: TemplateTotals,
+): Promise<PrincipalInterestResolution[]> {
   let items: ClaimItemInput[];
   if (caseRecord.claimItems?.length > 0) {
     const holds = await readPolicyHoldClaimItemIds(prisma, tenantId, caseRecord.id);
@@ -120,8 +122,24 @@ export async function filingInterestOf(
   } else {
     items = [{ id: caseRecord.id, itemType: 'PRINCIPAL', amount: totals.principal, currency: totals.currency, status: 'ACTIVE' }];
   }
+  return casePrincipalInterest(caseRecord, items);
+}
+
+/**
+ * Dosya belgesinin faizi: kalemler hesap motoruyla aynı eşlemeden, oran takip günü için `rate_schedule`'dan. Oran yoksa
+ * `InterestRateUnavailableError` (çağıran belgeyi üretmez); varsayılan oran yoktur.
+ *
+ * <remarks>Çağrıldığı yerler: filingClaimsOf() ile aynı.</remarks>
+ */
+export async function filingInterestOf(
+  prisma: PrismaService,
+  rates: Pick<RateProviderService, 'requireRateOnDate'>,
+  tenantId: string,
+  caseRecord: any,
+  { filingDate, totals }: Pick<FilingClaims, 'filingDate' | 'totals'>,
+): Promise<TemplateInterestInfo> {
   const requested = caseRecord.interestDescription;
   const statement = (totals.currency || 'TRY') === 'TRY' || requested === DEFAULT_CASE_INTEREST_DESCRIPTION ? null : requested;
   if (!filingDate) throw new InterestRateUnavailableError('INVALID_DATE');
-  return resolveTemplateInterest(casePrincipalInterest(caseRecord, items), { tenantId, date: filingDate, statement }, rates);
+  return resolveTemplateInterest(await filingInterestItems(prisma, tenantId, caseRecord, totals), { tenantId, date: filingDate, statement }, rates);
 }

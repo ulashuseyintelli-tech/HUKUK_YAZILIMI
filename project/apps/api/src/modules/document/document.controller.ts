@@ -339,6 +339,7 @@ export class DocumentController {
       externalCaseNo: string;
       counterpartyName: string;
       claimAmount: number;
+      claimCurrency?: string;
     },
     @CurrentUser("tenantId") tenantId: string,
     @Res() res: Response

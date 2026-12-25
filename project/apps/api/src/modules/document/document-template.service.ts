@@ -104,7 +104,8 @@ function assertTemplateFits(content: string, amounts: CaseDocumentAmounts, inter
   }
   if (!legalSentence) return;
   const info = amounts.interestInfo;
-  if (info?.accrual !== 'ACCRUES' || info.type !== 'YASAL' || !info.variableRate) {
+  // Cümle faizi "asıl alacak" tutarına ister; asıl alacağı olmayan dosyada (ör. ilam vekâlet ücreti) yazılamaz
+  if (amounts.principal <= 0 || info?.accrual !== 'ACCRUES' || info.type !== 'YASAL' || !info.variableRate) {
     throw templateNotSuitable('şablondaki "değişen oranlarda yasal faiz" cümlesi dosyanın faizine uymuyor.');
   }
   if (!interestStart) throw templateNotSuitable('şablon tek faiz başlangıç günü yazıyor, dosyada kalemlerin faizi farklı günlerde başlıyor.');

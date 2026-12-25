@@ -10,8 +10,8 @@ import { overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
 import type { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { INTEREST_RATE_UNAVAILABLE_CODE, InterestRateUnavailableError } from '../interest-engine/rates/interest-rate-unavailable';
 import type { RateProviderService } from '../interest-engine/rates/rate-provider.service';
-import { readCaseInterest } from '../report/report-interest';
-import { filingClaimsOf, filingInterestOf, type FilingClaims } from '../template-engine/filing-claims';
+import { readCaseInterest, readPrincipalFreeInterest } from '../report/report-interest';
+import { filingClaimsOf, filingInterestItems, filingInterestOf, type FilingClaims } from '../template-engine/filing-claims';
 import type { TemplateInterestInfo } from '../template-engine/template-interest-info';
 import { buildTemplateTotalsCurrencyStatus, templateTotalsCurrencyRejection } from '../template-engine/template-totals-currency';
 
@@ -31,7 +31,7 @@ export interface CaseDocumentAmounts {
   total: number | null;
   /** Faizin yazıldığı son gün (YYYY-AA-GG). */
   interestUntil: string;
-  /** Takip gününün faiz türü ve oranı; yalnız TAKIP_GUNU ve asıl alacak varken okunur. */
+  /** Takip gününün faiz türü ve oranı; yalnız TAKIP_GUNU belgesinde okunur. */
   interestInfo?: TemplateInterestInfo;
   /** Tutar basan belge bu hatayla durur. */
   stop?: { error: HttpException; reason: string };
@@ -69,26 +69,33 @@ export async function readCaseDocumentAmounts(
 
   const status = buildTemplateTotalsCurrencyStatus(claims.claimItems, { paraBirimi: currency, kaynak: 'DOSYA_PARA_BIRIMI' });
   if (!status.toplamGosterilebilir) return unknown(templateTotalsCurrencyRejection(status));
-  if (principal <= 0) return known(recordedInterest);
 
-  if (cutoff === 'TAKIP_GUNU') {
-    try {
-      // Oran yoksa takip talebi de üretilmez; ödeme emri tek başına çıkmaz
+  try {
+    if (cutoff === 'TAKIP_GUNU') {
+      // Oran yoksa takip talebi de üretilmez; ödeme emri tek başına çıkmaz. Asıl alacağı olmayan dosyada (ör. ilam vekâlet
+      // ücreti) faiz öteki kalemlere istenir; aynı denetim geçerlidir.
       if (!deps.rates) throw new InterestRateUnavailableError('SOURCE_UNREADABLE');
       return known(recordedInterest, await filingInterestOf(deps.prisma, deps.rates, tenantId, caseRecord, claims));
-    } catch (error) {
-      if (error instanceof InterestRateUnavailableError) return unknown(error.toHttp('Belge üretilmedi'));
-      if (roleRefusal(error)) return unknown(interestUnavailable('Faiz hesaplanamadı: faiz oranı tablosu bu kullanım kipinde kapalı.'));
-      throw error;
     }
+    let accrued: Awaited<ReturnType<typeof readCaseInterest | typeof readPrincipalFreeInterest>>;
+    if (principal > 0) {
+      accrued = await readCaseInterest(deps.caseBalance, tenantId, caseRecord.id, currency, today);
+    } else {
+      const requested = (await filingInterestItems(deps.prisma, tenantId, caseRecord, claims.totals)).filter((item) => item.kind !== 'NO_INTEREST');
+      if (requested.length === 0) return known(recordedInterest); // faiz istenmiyor: oran da motor da aranmaz
+      accrued = await readPrincipalFreeInterest(deps.caseBalance, tenantId, caseRecord.id, currency, today, requested.map((item) => item.claimItemId));
+    }
+    if (!accrued.available) return unknown(interestUnavailable(accrued.reason));
+    // Takip öncesi faiz yalnız takip talebinde istendiği kadardır: istenmemiş, iptal ya da feragat edilmiş kısmı motordan
+    // geri alınmaz (talep "takip tarihinden itibaren" faiz ister). Kayıtlı takip sonrası faiz kalemi (POST_INTEREST) motorun
+    // işlettiği faizin kendisidir, ikinci kez yazılmaz.
+    const postRecorded = claims.claimItems.reduce((sum, item) => sum + (item.type === 'POST_INTEREST' ? item.amount : 0), 0);
+    return known(recordedInterest - postRecorded + accrued.sinceFiling);
+  } catch (error) {
+    if (error instanceof InterestRateUnavailableError) return unknown(error.toHttp('Belge üretilmedi'));
+    if (roleRefusal(error)) return unknown(interestUnavailable('Faiz hesaplanamadı: faiz oranı tablosu bu kullanım kipinde kapalı.'));
+    throw error;
   }
-  const accrued = await readCaseInterest(deps.caseBalance, tenantId, caseRecord.id, currency, today);
-  if (!accrued.available) return unknown(interestUnavailable(accrued.reason));
-  // Talep edilen işlemiş faiz takip gününe kadarki faizdir; motorun aynı döneme ait faizi üstüne eklenmez. Kayıtlı takip
-  // sonrası faiz kalemi (POST_INTEREST) motorun işlettiği faizin kendisidir, ikinci kez yazılmaz.
-  const postRecorded = claims.claimItems.reduce((sum, item) => sum + (item.type === 'POST_INTEREST' ? item.amount : 0), 0);
-  const claimedInterest = recordedInterest - postRecorded;
-  return known(claimedInterest > 0 ? claimedInterest + accrued.sinceFiling : accrued.total);
 }
 
 const interestUnavailable = (reason: string): BadRequestException =>
