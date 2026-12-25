@@ -75,6 +75,13 @@ for (const f of specs) {
 
 console.log(`CI-MANIFEST ${name}: ${specs.length} spec`);
 
+// jest, sifirdan farkli kodla olen isciyi sessizce yeniden baslatip ayni dosyayi yeniden kosar; --runInBand'de ayni cokme
+// butun kosuyu dusururdu. Isci cokmesi burada sayilir ve asagida FAIL olur (fork, jest yuklenmeden once sarilir).
+const childProcess = require('child_process');
+const crashedWorkers = [];
+const realFork = childProcess.fork;
+childProcess.fork = (...args) => realFork(...args).on('exit', (code) => { if (code) crashedWorkers.push(code); });
+
 const { runCLI } = require('jest');
 
 runCLI(
@@ -101,6 +108,7 @@ runCLI(
       );
       process.exit(1);
     }
+    if (crashedWorkers.length) fail(`${name} jest iscisi coktu (cikis kodu ${crashedWorkers.join(', ')})`);
     process.exit(results.success ? 0 : 1);
   })
   .catch((err) => {
