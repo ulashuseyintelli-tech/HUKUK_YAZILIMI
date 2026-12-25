@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
+import { exportedClaimRows, type ExportedClaimRow } from './uyap-export-claim-rows';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { protectCaseDocumentClients } from '../client/client-document-identity';
 import { AuditService } from '../audit/audit.service';
@@ -24,7 +25,6 @@ import {
   Client,
   ClientAddress,
   Debtor,
-  Due,
   CaseType,
   ExecutionPath,
   DebtorRole,
@@ -121,6 +121,14 @@ export class UyapCaseMapperService {
       });
     }
 
+    // Alacak kalemleri — onaylı değer bağlı kanonik kalemden okunur (owner 19.11.2026): kalem ekranından onaylanan
+    // tutar / faiz Due satırına geri yazılmaz; Due'daki eski değer yerine kalemin değeri dışa aktarılır. Bağlı kalemi
+    // onayla iptal / feragat edilmiş Due dışa aktarılmaz. Tür eşlemesi (Due alt türü) ve faiz bloğu koşulu DEĞİŞMEDİ.
+    // Due satırı olmayan kalemler de eklenir. Kimlik erişim izinden ÖNCE: üretilmeyecek çıktı iz bırakmaz.
+    const alacakKalemleri = this.mapDuesToAlacakKalemleri(
+      exportedClaimRows(overlayDuesWithCanonicalItems(caseData.dues, caseData.claimItems, { caseId }), caseData.claimItems),
+    );
+
     // Tarafları oluştur
     const taraflar: UyapTaraf[] = [];
 
@@ -138,13 +146,6 @@ export class UyapCaseMapperService {
       const rol = this.mapDebtorRole(cd.role);
       taraflar.push(this.mapDebtorToTaraf(cd.debtor, rol));
     }
-
-    // Alacak kalemleri — onaylı değer bağlı kanonik kalemden okunur (owner 19.11.2026): kalem ekranından onaylanan
-    // tutar / faiz Due satırına geri yazılmaz; Due'daki eski değer yerine kalemin değeri dışa aktarılır. Bağlı kalemi
-    // onayla iptal / feragat edilmiş Due dışa aktarılmaz. Tür eşlemesi (Due alt türü) ve faiz bloğu koşulu DEĞİŞMEDİ.
-    const alacakKalemleri = this.mapDuesToAlacakKalemleri(
-      overlayDuesWithCanonicalItems(caseData.dues, caseData.claimItems, { caseId }).dues,
-    );
 
     // Çek/Senet bilgileri - claimItems üzerinden
     const cekler: UyapCekBilgisi[] = [];
@@ -345,7 +346,7 @@ export class UyapCaseMapperService {
   /**
    * Due listesini UYAP AlacakKalemi formatına dönüştür
    */
-  private mapDuesToAlacakKalemleri(dues: Due[]): UyapAlacakKalemi[] {
+  private mapDuesToAlacakKalemleri(dues: ExportedClaimRow[]): UyapAlacakKalemi[] {
     return dues.map((due) => {
       const kalem: UyapAlacakKalemi = {
         tur: this.mapDueType(due.type),

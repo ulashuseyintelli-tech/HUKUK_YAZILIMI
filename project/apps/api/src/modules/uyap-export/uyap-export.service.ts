@@ -5,6 +5,7 @@ import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-sc
 import { UyapXmlBuilderService } from './uyap-xml-builder.service';
 import { UyapCaseMapperService } from './uyap-case-mapper.service';
 import { UyapDocumentService } from './uyap-document.service';
+import { isTemplateEligibleClaimItem } from '../template-engine/template-case-classification';
 import { ExportResultDto } from './dto/uyap-export.dto';
 
 /** Gerçek kişinin ad VE soyadı ayrı alanlarda (boşluk dışı) kayıtlı mı. Tam ad (`name`) yerine GEÇMEZ. */
@@ -218,6 +219,7 @@ export class UyapExportService {
           include: { debtor: true },
         },
         dues: true,
+        claimItems: { select: { status: true, isVirtual: true } },
       },
     });
 
@@ -261,7 +263,7 @@ export class UyapExportService {
     }
 
     // Alacak kalemi kontrolü
-    if (!caseData.dues?.length) {
+    if (!caseData.dues?.length && !caseData.claimItems?.some(isTemplateEligibleClaimItem)) {
       warnings.push('Dosyada alacak kalemi tanımlı değil');
     }
 
