@@ -805,7 +805,10 @@ export class UyapXmlService {
     const { clients: creditorClients, notice: identityNotice } =
       reader === UYAP_SUBMISSION_IDENTITY
         ? { clients: caseClientRows, notice: undefined }
-        : await protectCaseDocumentClients(this.prisma, this.auditService, tenantId, caseId, caseClientRows, {
+        : await protectCaseDocumentClients(this.prisma, this.auditService, tenantId, caseId, caseClientRows, (client) => {
+            const { kisi, kurum } = this.clientToTaraf(client, UYAP_ROL_TURLERI.ALACAKLI.kod);
+            return [kisi?.tcKimlikNo, kurum?.vergiNo, kurum?.mersisNo];
+          }, {
             actorUserId: reader?.actorUserId, document: 'UYAP_E_TAKIP', format: 'XML',
           });
     for (const client of creditorClients) {

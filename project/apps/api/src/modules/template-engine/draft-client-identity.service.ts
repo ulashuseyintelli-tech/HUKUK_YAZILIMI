@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
-import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
+import { effectiveClientIdentityColumns, effectiveClientIdentityNo } from '../client/client-effective-identity';
 import { isClientObjectInScope } from '../client/client-object-scope';
 import type { TemplateData } from './template-engine.service';
 
@@ -49,7 +49,10 @@ export class DraftClientIdentityService {
         taxOffice: (identity?.vkn ? identity.taxOffice : null) ?? undefined,
       });
       if (!identity) notices.push(`${creditor.name}: bu müvekkilin tam kimlik numarasını görme yetkiniz yok.`);
-      else if (!identity.tckn && !identity.vkn) notices.push(`${creditor.name}: müvekkil kaydında numara yok.`);
+      else if (!identity.tckn && !identity.vkn) {
+        // Birleşik alandaki numara pasaport olabilir: T.C. kimlik / vergi numarası diye basılmaz, nota da yazılmaz.
+        notices.push(`${creditor.name}: ${identity.hasOtherNumber ? 'kayıttaki numara T.C. kimlik / vergi numarası alanında değil; elle ekleyin.' : 'müvekkil kaydında numara yok.'}`);
+      }
     }
     return {
       ...data,
@@ -63,9 +66,9 @@ export class DraftClientIdentityService {
     return this.prisma.$transaction(async (tx) => {
       const allowed = await isClientObjectInScope(tx, tenantId, userId, clientId);
       const client = allowed
-        ? await tx.client.findFirst({ where: { id: clientId, tenantId }, select: { type: true, tckn: true, vkn: true, taxOffice: true } })
+        ? await tx.client.findFirst({ where: { id: clientId, tenantId }, select: { type: true, tckn: true, vkn: true, identityNo: true, taxOffice: true } })
         : null;
-      const identity = client ? { ...effectiveClientIdentityColumns(client), taxOffice: client.taxOffice } : null;
+      const identity = client ? { ...effectiveClientIdentityColumns(client), hasOtherNumber: !!effectiveClientIdentityNo(client), taxOffice: client.taxOffice } : null;
       await this.audit.logInTransaction(tx, {
         tenantId,
         userId,

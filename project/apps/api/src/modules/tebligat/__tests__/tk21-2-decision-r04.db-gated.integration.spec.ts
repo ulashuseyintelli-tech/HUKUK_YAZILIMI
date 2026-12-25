@@ -120,6 +120,95 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
     await expectReview(w, id, await w.left(id));
   });
 
+  describe("adres metni sonradan değişince eski metne çıkarılmış tebligat o metnin kararına bağlı kalır", () => {
+    const NEW = { street: "Sentetik Yeni Sk. 5" };
+    const addresses = new AddressService(db as any, {} as any, {} as any, {} as any);
+    beforeAll(() => {
+      Object.assign(addresses, { prisma: db, audit: { log: jest.fn(), logInTransaction: jest.fn() }, crossCaseNotification: { notifyFieldGroupChanges: jest.fn() } });
+    });
+    /** Gerçek düzenleme ve karar yolları; karar satırdan düşer, geçmişte kalır. */
+    const edit = (w: W, id: string, dto: object) => addresses.update(w.tenantId, id, dto as any, { userId: "actor-1" } as any);
+    const decide = async (w: W, id: string, tk21_2Eligibility: string) => {
+      const { updatedAt } = await db.debtorAddress.findUniqueOrThrow({ where: { id } });
+      return addresses.decideEligibility(w.tenantId, id, { tk21_2Eligibility, basis: "Sentetik gerekçe", expectedUpdatedAt: updatedAt.toISOString() } as any, "actor-1");
+    };
+    const LINKS = [["adrese bağlı", true], ["adrese bağlı değil", false]] as const;
+    const sent = async (linked: boolean) => {
+      const w = await world();
+      const address = await w.address();
+      return { w, address, id: (await w.send(linked ? { addressId: address.id } : {})).id };
+    };
+    const expectWritten = async (w: W, id: string) => {
+      const response = await w.left(id);
+      expect([(await w.state(id)).tebligat.tk21Type, response.reviewRequired, (await w.listed(id)).tk21_2ReviewRequired]).toEqual(["TK_21_2", undefined, false]);
+    };
+
+    it.each(LINKS)("%s: metin düzenlendikten sonra girilen sonuç incelemeye düşer", async (_label, linked) => {
+      const { w, address, id } = await sent(linked);
+      await decide(w, address.id, "NOT_APPLICABLE");
+      await edit(w, address.id, NEW);
+      expect((await db.debtorAddress.findUniqueOrThrow({ where: { id: address.id } })).tk21_2Eligibility).toBeNull();
+      await expectReview(w, id, await w.left(id));
+    });
+
+    it.each(LINKS)("%s: düzenlemeden sonra adres silinse de eski metnin kararı bulunur", async (_label, linked) => {
+      const { w, address, id } = await sent(linked);
+      await decide(w, address.id, "NOT_APPLICABLE");
+      await edit(w, address.id, NEW);
+      await deleteDebtorAddress(db as any, w.tenantId, address.id, "actor-1");
+      await expectReview(w, id, await w.left(id));
+    });
+
+    it.each(LINKS)("%s: çelişki işareti adres düzenlenince kaybolmaz", async (_label, linked) => {
+      const { w, address, id } = await sent(linked);
+      await w.left(id);
+      await decide(w, address.id, "NOT_APPLICABLE");
+      expect((await w.listed(id)).tk21_2ReviewRequired).toBe(true);
+      await edit(w, address.id, NEW);
+      expect((await w.listed(id)).tk21_2ReviewRequired).toBe(true);
+    });
+
+    it.each(LINKS)("%s: kullanıcının açıkça kaldırdığı karar düzenlemeden önce de sonra da karar sayılmaz", async (_label, linked) => {
+      const { w, address, id } = await sent(linked);
+      await decide(w, address.id, "NOT_APPLICABLE");
+      await decide(w, address.id, "UNDETERMINED");
+      await expectWritten(w, id);
+      await edit(w, address.id, NEW);
+      await expectWritten(w, id);
+    });
+
+    it.each(LINKS)("%s: aynı metnin en son kararı geçerlidir", async (_label, linked) => {
+      const { w, address, id } = await sent(linked);
+      await decide(w, address.id, "NOT_APPLICABLE");
+      await edit(w, address.id, NEW);
+      await edit(w, address.id, { street: address.street });
+      await decide(w, address.id, "APPLICABLE");
+      await edit(w, address.id, NEW);
+      await decide(w, address.id, "NOT_APPLICABLE"); // yeni metnin kararı, eski metin için verilmiş kararın yerine geçmez
+      await expectWritten(w, id);
+    });
+
+    it.each(LINKS)("%s: karar yokken düzenleme davranışı değiştirmez (K7)", async (_label, linked) => {
+      const { w, address, id } = await sent(linked);
+      await edit(w, address.id, NEW);
+      await expectWritten(w, id);
+    });
+
+    it.each(LINKS)("%s: eski metin için hiç karar yoksa adresin bugünkü 'uygulanamaz' kararı incelemeye düşürmeyi sürdürür", async (_label, linked) => {
+      const { w, address, id } = await sent(linked);
+      await edit(w, address.id, NEW);
+      await decide(w, address.id, "NOT_APPLICABLE");
+      await expectReview(w, id, await w.left(id));
+    });
+
+    it("tebligatın metni hiçbir kayıtla eşleşmiyorsa bağlı adresin kararı geçerli kalır", async () => {
+      const w = await world();
+      const address = await w.address(REFUSED);
+      const { id } = await w.send({ addressId: address.id, addressText: "Sentetik Tebliğ Sokağı No: 7 Ankara" });
+      await expectReview(w, id, await w.left(id));
+    });
+  });
+
   it("yeniden girilen sonuç önceki 21/2 tarihini bırakmaz", async () => {
     const w = await world();
     const address = await w.address();
