@@ -456,7 +456,7 @@ export interface PrincipalInterestResolution {
  * değildir (belge "takip tarihinden itibaren" ister) ve denetim alanları eksik faizsizlik beyanı faizsiz sayılır (belge
  * faiz istemez; motor yine çözülmemiş sayar).
  *
- * <remarks>Çağrıldığı yerler: TemplateEngineService.resolveCaseInterest() → takip talebi / ödeme emri / icra emri.</remarks>
+ * <remarks>Çağrıldığı yerler: casePrincipalInterest() → takip belgeleri ve açılış masraf talebi.</remarks>
  */
 export function resolvePrincipalInterest(
   items: ClaimItemInput[],

@@ -132,6 +132,11 @@ export class RateProviderService {
    * Get rates for a period
    */
   async getRatesForPeriod(options: RateQueryOptions): Promise<RateEntry[]> {
+    // Kayıtlı oran tablosu önbelleksiz okunur: bakiye, belge ve ön izleme aynı anda aynı satırı görür
+    if (this.usePrisma && this.prisma && options.tenantId) {
+      return this.fetchRatesFromPrisma(options);
+    }
+
     const cacheKey = `rates:${options.interestType}:${options.startDate}:${options.endDate}:${options.currency || 'TRY'}:${options.tenantId || 'default'}`;
 
     // Check cache
@@ -140,15 +145,7 @@ export class RateProviderService {
       return cached;
     }
 
-    let result: RateEntry[];
-
-    if (this.usePrisma && this.prisma && options.tenantId) {
-      // Fetch from Prisma
-      result = await this.fetchRatesFromPrisma(options);
-    } else {
-      // Use in-memory store
-      result = this.filterInMemoryRates(options);
-    }
+    const result = this.filterInMemoryRates(options);
 
     // Cache result
     this.setCache(cacheKey, result);
@@ -156,7 +153,7 @@ export class RateProviderService {
     return result;
   }
 
-  /** Called by CaseBalanceService for an immutable E2 source cut; bypasses shared cache only in this read context. */
+  /** Called by CaseBalanceService for an immutable E2 source cut; reads through the caller's transaction. */
   async getRatesForPeriodInTransaction(options: RateQueryOptions, reader: Prisma.TransactionClient): Promise<RateEntry[]> {
     return this.usePrisma && options.tenantId ? this.fetchRatesFromPrisma(options, reader) : this.filterInMemoryRates(options);
   }

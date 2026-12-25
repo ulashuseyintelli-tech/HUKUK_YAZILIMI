@@ -9,6 +9,7 @@
  */
 import type { PrincipalInterestResolution } from '../interest-engine/assembler/claim-bucket-assembler';
 import { tryMapInterestTypeString } from '../interest-engine/mapping/interest-type-bridge';
+import { unresolvedInterestError } from '../interest-engine/orchestration/case-principal-interest';
 import { InterestRateUnavailableError } from '../interest-engine/rates/interest-rate-unavailable';
 import type { RateProviderService } from '../interest-engine/rates/rate-provider.service';
 import { InterestTypeCode } from '../interest-engine/types/domain.types';
@@ -105,8 +106,7 @@ export async function resolveTemplateInterest(
     if (item.kind === 'NO_INTEREST') continue;
     const interestTypeCode = item.interestTypeCode;
     if (item.kind === 'UNRESOLVED' || !interestTypeCode) {
-      const reason = item.reasonCode === 'UNSUPPORTED_INTEREST_TYPE' || item.reasonCode === 'FIXED_RATE_REQUIRED' ? item.reasonCode : 'INTEREST_UNRESOLVED';
-      throw new InterestRateUnavailableError(reason, { interestType: interestTypeCode, rawInterestType: item.detail, date });
+      throw unresolvedInterestError(item, date);
     }
     let next: TemplateInterestComponent;
     if (item.kind === 'FIXED') {

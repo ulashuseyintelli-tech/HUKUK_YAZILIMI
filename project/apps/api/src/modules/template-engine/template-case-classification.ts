@@ -377,6 +377,12 @@ export function getClaimItemTypeLabel(type: string): string {
 const PRINCIPAL_TYPES = new Set(['PRINCIPAL', 'ASIL_ALACAK', 'KIRA_ALACAGI', 'NAFAKA', 'KIRA', 'AIDAT', 'PRIM']);
 const INTEREST_TYPES = new Set(['INTEREST', 'ISLEMIS_FAIZ', 'PRE_INTEREST', 'POST_INTEREST']);
 
+/** Kalemin toplamdaki kovası (`computeTemplateTotals`); faiz çözümü de aynı ayrımı kullanır. */
+export function templateTotalsBucket(type: string): 'principal' | 'interest' | 'fees' {
+  const key = String(type).toUpperCase();
+  return PRINCIPAL_TYPES.has(key) ? 'principal' : INTEREST_TYPES.has(key) ? 'interest' : 'fees';
+}
+
 export interface TemplateTotals {
   principal: number;
   interest: number;
@@ -409,9 +415,9 @@ export function computeTemplateTotals(
   let fees = 0;
   for (const item of claimItems) {
     const amount = Number(item.amount) || 0;
-    const type = String(item.type).toUpperCase();
-    if (PRINCIPAL_TYPES.has(type)) principal += amount;
-    else if (INTEREST_TYPES.has(type)) interest += amount;
+    const bucket = templateTotalsBucket(item.type);
+    if (bucket === 'principal') principal += amount;
+    else if (bucket === 'interest') interest += amount;
     else fees += amount;
   }
   principal = money(principal);

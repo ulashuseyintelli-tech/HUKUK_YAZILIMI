@@ -297,6 +297,71 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       expect(doc.udf.components.map((c: any) => [c.amount, c.rate, c.rateId ?? null])).toEqual([[10_000, 31, rateIds.legal31], [5_000, 36.5, null]]);
       expect(doc.xml.match(/<Component>/g)).toHaveLength(2);
     });
+
+    it.each([
+      ['başlangıç tarihi takip tarihinden farklı', { startDate: day('2026-08-15') }],
+      ['başlangıç tarihi boş (önceden bugünün oranına düşüyordu)', { startDate: null }],
+    ])('takip tarihi hesap motoruyla aynı alandan (caseDate) okunur — %s', async (_name, extra) => {
+      const caseId = await mkCase('a', '2026-07-30', [legal()], extra);
+      const doc = await outputs(caseId);
+      const engine = await engineRate(caseId, '2026-07-30', '2026-09-30');
+      expect(engine).toEqual({ rate: 0.24, rateId: rateIds.legal24 });
+      expect(doc.udf).toMatchObject({ rate: 24, rateId: engine.rateId, rateDate: '2026-07-30' });
+      expect(doc.xml).toContain('<FilingDate>2026-07-30</FilingDate>');
+      expect(doc.text).toContain('30.07.2026');
+      expect(doc.text).not.toContain('15.08.2026');
+    });
+
+    it('oran satırı sonradan eklenince belge ve hesap motoru aynı anda aynı satırı görür (süreç içi eski sonuç yok)', async () => {
+      const caseId = await mkCase('a', '2026-08-15', [{ code: 'TTK_1530' }]);
+      const before = await get(`/interest-engine/case/${caseId}/balance?asOfDate=2026-09-30`);
+      expect(before.body.currencyResults[0].result).toBeNull(); // oran yok: hesap durur
+      const rateId = await mkRate('TTK_1530', 0.43, '2026-01-01', '2026-12-31');
+      try {
+        expect((await outputs(caseId)).udf).toMatchObject({ rate: 43, rateId });
+        expect(await engineRate(caseId, '2026-08-15', '2026-09-30')).toEqual({ rate: 0.43, rateId });
+      } finally {
+        await db.rateSchedule.delete({ where: { id: rateId } });
+      }
+    });
+  });
+
+  describe('alacak kalemi kaydı olmayan eski dosya (yalnız dosya kalemi / Due)', () => {
+    const mkDueCase = async (caseDate: string, dues: Array<Record<string, unknown>>) => {
+      const caseId = await mkCase('a', caseDate, []);
+      for (const due of dues) {
+        await db.due.create({ data: { caseId, type: 'PRINCIPAL', amount: 36_500, dueDate: day(caseDate), ...due } as never });
+      }
+      return caseId;
+    };
+
+    it.each([
+      ['zengin faiz kodu', { interestTypeCode: 'CONTRACTUAL', interestRate: 36.5 }],
+      ['eski ad (OZEL)', { interestType: 'OZEL', interestRate: 36.5 }],
+    ])('yazılı sözleşme oranı belgeye basılır, dosya düzeyi yasal faize düşülmez — %s', async (_name, due) => {
+      const doc = await outputs(await mkDueCase('2026-08-15', [due]));
+      expect(doc.udf).toMatchObject({ rate: 36.5, variableRate: false });
+      const phrase = '(YILLIK %36,50 (SÖZLEŞME) sabit oranda) faizi ile';
+      expect(doc.text).toContain(phrase);
+      expect(doc.word).toContain(phrase);
+      expect(doc.pdf).toContain(stripWhitespace(phrase));
+    });
+
+    it('kalem türü yazılı değilse dosya düzeyi faiz türü kullanılır; türleri farklı kalemler ayrı yazılır', async () => {
+      const doc = await outputs(await mkDueCase('2026-08-15', [{ amount: 10_000 }, { amount: 5_000, interestTypeCode: 'CONTRACTUAL', interestRate: 36.5 }]));
+      expect(doc.udf.components.map((c: any) => [c.amount, c.rate, c.rateId ?? null])).toEqual([[10_000, 31, rateIds.legal31], [5_000, 36.5, null]]);
+    });
+
+    it('sözleşme faizi seçilmiş ama oran yazılmamışsa ya da tür desteklenmiyorsa belge durur', async () => {
+      await expectEveryPathStops(await mkDueCase('2026-08-15', [{ interestType: 'OZEL' }]), 'a', 'FIXED_RATE_REQUIRED', 'oran yazılmamış');
+      await expectEveryPathStops(await mkDueCase('2026-08-15', [{ interestType: 'YOKSUN' }]), 'a', 'UNSUPPORTED_INTEREST_TYPE', 'YOKSUN');
+    });
+
+    it('üzerinde faiz işlemeyen kalem için faiz istenmez', async () => {
+      const doc = await outputs(await mkDueCase('2026-08-15', [{ accruesInterest: false }]));
+      expect(doc.udf).toMatchObject({ accrual: 'NO_INTEREST' });
+      expect(doc.text).not.toMatch(/YILLIK/);
+    });
   });
 
   describe('oran yok → bütün biçimler aynı hatayla durur', () => {
