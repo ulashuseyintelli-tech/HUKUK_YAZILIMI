@@ -82,6 +82,35 @@ const CASES: Array<[string, string]> = [
   ["kapanmamış CDATA", "<dosya><![CDATA[x</dosya>"],
   ["bildirimden önce boşluk", ' <?xml version="1.0"?><dosya/>'],
   ["HTML", "<!doctype html><img src=x onerror=alert(1)>"],
+  ["tanımsız öğe öneki", "<x:dosya/>"],
+  ["tanımsız öznitelik öneki", '<dosya a:b="1"/>'],
+  ["boş önek", "<:dosya/>"],
+  ["boş yerel ad", "<dosya:/>"],
+  ["iki iki nokta", '<a:b:dosya xmlns:a="u"/>'],
+  ["önek boş ad alanına bağlanamaz", '<x:dosya xmlns:x=""/>'],
+  ["aynı ad alanında yinelenen öznitelik", '<dosya xmlns:a="u" xmlns:b="u" a:x="1" b:x="2"/>'],
+  ["ayrı ad alanında aynı yerel ad", '<dosya xmlns:a="u" xmlns:b="v" a:x="1" b:x="2" x="3"/>'],
+  ["önek kapsamı öğeyle biter", '<dosya><a xmlns:x="u"><x:b/></a><x:c/></dosya>'],
+  ["kendini kapatan öğenin öneki sonrakine geçmez", '<dosya><x:a xmlns:x="u"/><x:b/></dosya>'],
+  ["içteki bildirim bitince dıştaki geçerlidir", '<dosya xmlns:x="u"><a xmlns:x="v"/><x:taraf/></dosya>'],
+  ["varsayılan ad alanı kaldırılabilir", '<dosya xmlns="u"><taraf xmlns=""/></dosya>'],
+  ["bildirilmeden xml öneki", '<dosya xml:lang="tr"/>'],
+  ["xml öneki kendi ad alanına bağlanabilir", '<dosya xmlns:xml="http://www.w3.org/XML/1998/namespace"/>'],
+  ["xml öneki başka ad alanına bağlanamaz", '<dosya xmlns:xml="u"/>'],
+  ["başka önek xml ad alanına bağlanamaz", '<dosya xmlns:x="http://www.w3.org/XML/1998/namespace"/>'],
+  ["xmlns öneki bildirilemez", '<dosya xmlns:xmlns="u"/>'],
+  ["xmlns ad alanı bağlanamaz", '<dosya xmlns:x="http://www.w3.org/2000/xmlns/"/>'],
+  ["öğede xmlns öneki", "<xmlns:dosya/>"],
+  ["XML bildiriminde sürüm yok", '<?xml encoding="UTF-8"?><dosya/>'],
+  ["XML bildirimi anlamsız", "<?xml foo?><dosya/>"],
+  ["XML bildirimi boş", "<?xml ?><dosya/>"],
+  ["XML bildiriminde geçersiz sürüm", '<?xml version="2.0"?><dosya/>'],
+  ["XML bildiriminde sıra yanlış", '<?xml version="1.0" standalone="yes" encoding="UTF-8"?><dosya/>'],
+  ["XML bildiriminde geçersiz standalone", '<?xml version="1.0" standalone="evet"?><dosya/>'],
+  ["XML bildirimi tam", "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><dosya/>"],
+  ["adda orta nokta", "<dosya><a·b/></dosya>"],
+  ["adda izinsiz harf", "<dosya><aªb/></dosya>"],
+  ["ad rakamla başlayamaz", "<dosya><1a/></dosya>"],
 ];
 
 describe("XML içe aktarma ön izlemesi", () => {
@@ -101,6 +130,28 @@ describe("XML içe aktarma ön izlemesi", () => {
   it("gömülü DOCTYPE tanımı eksik değerle okunmaz, gerekçeyle reddedilir", () => {
     const xml = '<!DOCTYPE dosya [<!ENTITY t "5">]><dosya><alacakKalemi><tutar>&t;</tutar></alacakKalemi></dosya>';
     expect(() => readExchangeXmlSummary(xml)).toThrow("gömülü DOCTYPE tanımı desteklenmiyor");
+  });
+
+  it("dış DTD bildiren belgede tanımsız varlık reddedilir", () => {
+    expect(() => readExchangeXmlSummary('<!DOCTYPE dosya SYSTEM "exchange.dtd"><dosya>&yok;</dosya>')).toThrow("Geçersiz XML formatı");
+  });
+
+  it("PUBLIC kimliğinde izinsiz karakter reddedilir, geçerli kimlik okunur", () => {
+    expect(() => readExchangeXmlSummary('<!DOCTYPE dosya PUBLIC "-//A<B" "c.dtd"><dosya/>')).toThrow("Geçersiz XML formatı");
+    expect(readExchangeXmlSummary('<!DOCTYPE dosya PUBLIC "-//A//B" "c.dtd"><dosya takipTuru="2"/>').takipTuru).toBe("2");
+  });
+
+  it("hedefi bozuk işlem yönergesi reddedilir (tarayıcı gibi; jsdom kabul eder)", () => {
+    expect(() => readExchangeXmlSummary("<dosya><?a?b ?></dosya>")).toThrow("Geçersiz XML formatı");
+  });
+
+  /** Tarayıcı URI olmayan ad alanı adını reddeder, jsdom kabul eder; bu yüzden önceki okumayla karşılaştırılmaz. */
+  it.each(["a b", "urn:ş", "ht'tp://x", "://x", "http://x:y/", "http://x:/", "http://x/%zz", "http://x/[a]"])("URI olmayan ad alanı adı reddedilir: %s", (uri) => {
+    expect(() => readExchangeXmlSummary(`<dosya xmlns:x="${uri}"/>`)).toThrow("Geçersiz XML formatı");
+  });
+
+  it.each(["urn:x", "http://a.b:80/c?d#e", "http://u@[::1]/", "//a/b", "../a", "http://x/%C5%9F"])("URI olan ad alanı adı okunur: %s", (uri) => {
+    expect(readExchangeXmlSummary(`<x:dosya xmlns:x="${uri}" takipTuru="3"/>`).takipTuru).toBe("3");
   });
 
   it("çok derin ve çok büyük belge takılmaz", () => {

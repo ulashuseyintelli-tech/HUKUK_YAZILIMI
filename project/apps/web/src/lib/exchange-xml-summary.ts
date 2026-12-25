@@ -2,8 +2,10 @@
  * Yerel exchange.dtd biçimindeki XML'in içe aktarma ön izlemesi için dar okuyucu.
  *
  * Dosya içeriği hiçbir aşamada tarayıcının HTML/XML ayrıştırıcısına verilmez ve DOM düğümü üretilmez
- * (CodeQL js/xss-through-dom). Biçimi bozuk belge reddedilir. DOCTYPE içinde gömülü tanım (internal subset)
- * ve tanımsız varlık desteklenmez: ön izleme eksik değer göstermek yerine hata verir.
+ * (CodeQL js/xss-through-dom). XML 1.0 biçimi ve ad alanı kuralları (önek, yinelenen öznitelik, XML bildirimi)
+ * denetlenir. Okuyucu tarayıcıdan daha katıdır: DOCTYPE içinde gömülü tanım (internal subset), dış DTD bildiren
+ * belgede tanımsız varlık ve tarayıcının hoş gördüğü kural dışı yazım (ör. version="1.") reddedilir. Ön izleme
+ * eksik değer göstermek yerine hata verir.
  */
 export interface ExchangeXmlSummary {
   dosyaTipi: string;
@@ -22,24 +24,40 @@ interface XmlElement {
   qName: string;
   localName: string;
   attributes: Map<string, string>;
+  /** Bu öğede bildirilen ad alanı önekleri; öğe kapanınca kapsamdan çıkar. */
+  declaredPrefixes: string[];
   elementEnd: number;
   textStart: number;
   textEnd: number;
 }
 
-const NAME = String.raw`[\p{L}_:][\p{L}\p{M}\p{N}_:.\-]*`;
+/** XML 1.0 (5. baskı) NameStartChar / NameChar, iki nokta hariç; NAME ad alanlı addır (önek:yerel). */
+const NAME_START = String.raw`A-Z_a-z\u{C0}-\u{D6}\u{D8}-\u{F6}\u{F8}-\u{2FF}\u{370}-\u{37D}\u{37F}-\u{1FFF}\u{200C}\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2FEF}\u{3001}-\u{D7FF}\u{F900}-\u{FDCF}\u{FDF0}-\u{FFFD}\u{10000}-\u{EFFFF}`;
+const NC_NAME = String.raw`[${NAME_START}][${NAME_START}\-.0-9\u{B7}\u{300}-\u{36F}\u{203F}\u{2040}]*`;
+const NAME = `${NC_NAME}(?::${NC_NAME})?`;
 const LITERAL = `(?:"[^"]*"|'[^']*')`;
-const XML_DECLARATION = /<\?xml[ \t\n][^?<>]*\?>/y;
+const PUBLIC_ID = String.raw`(?:"[ \n\-'()+,./:=?;!*#@$_%A-Za-z0-9]*"|'[ \n\-()+,./:=?;!*#@$_%A-Za-z0-9]*')`;
+const XML_DECLARATION =
+  /<\?xml[ \t\n]+version[ \t\n]*=[ \t\n]*(["'])1\.[0-9]+\1(?:[ \t\n]+encoding[ \t\n]*=[ \t\n]*(["'])[A-Za-z][A-Za-z0-9._-]*\2)?(?:[ \t\n]+standalone[ \t\n]*=[ \t\n]*(["'])(?:yes|no)\3)?[ \t\n]*\?>/y;
 const DOCTYPE = new RegExp(
-  `<!DOCTYPE[ \\t\\n]+${NAME}(?:[ \\t\\n]+(?:SYSTEM|PUBLIC[ \\t\\n]+${LITERAL})[ \\t\\n]+${LITERAL})?[ \\t\\n]*([>[])`,
+  `<!DOCTYPE[ \\t\\n]+${NAME}(?:[ \\t\\n]+(?:SYSTEM|PUBLIC[ \\t\\n]+${PUBLIC_ID})[ \\t\\n]+${LITERAL})?[ \\t\\n]*([>[])`,
   "uy",
 );
-const PROCESSING_INSTRUCTION = new RegExp(`<\\?(${NAME})(?=[ \\t\\n?])`, "uy");
+const PROCESSING_INSTRUCTION = new RegExp(`<\\?(${NC_NAME})(?=[ \\t\\n]|\\?>)`, "uy");
 const OPEN_TAG = new RegExp(`<(${NAME})`, "uy");
 const ATTRIBUTE = new RegExp(`[ \\t\\n]+(${NAME})[ \\t\\n]*=[ \\t\\n]*(?:"([^"<]*)"|'([^'<]*)')`, "uy");
 const OPEN_TAG_END = /[ \t\n]*(\/?)>/y;
 const CLOSE_TAG = new RegExp(`</(${NAME})[ \\t\\n]*>`, "uy");
 const FORBIDDEN_CHARACTER = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/;
+const XML_NAMESPACE = "http://www.w3.org/XML/1998/namespace";
+const XMLNS_NAMESPACE = "http://www.w3.org/2000/xmlns/";
+/** RFC 3986 URI başvurusu: ad alanı adı buna uymuyorsa tarayıcı da belgeyi reddeder. */
+const URI_CHARACTER = String.raw`(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/]|%[0-9A-Fa-f]{2})`;
+const URI_REFERENCE = new RegExp(
+  String.raw`^(?:[A-Za-z][A-Za-z0-9+.\-]*:|(?![^/?#]*:))` +
+    String.raw`(?://(?:(?:[A-Za-z0-9\-._~!$&'()*+,;=:]|%[0-9A-Fa-f]{2})*@)?(?:\[[0-9A-Fa-f:.]+\]|(?:[A-Za-z0-9\-._~!$&'()*+,;=]|%[0-9A-Fa-f]{2})*)(?::[0-9]+)?(?=[/?#]|$)|(?!//))` +
+    String.raw`${URI_CHARACTER}*(?:\?(?:${URI_CHARACTER}|\?)*)?(?:#(?:${URI_CHARACTER}|\?)*)?$`,
+);
 const PREDEFINED_ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
 
 function invalid(): Error {
@@ -61,6 +79,39 @@ function decodeEntities(value: string): string {
   });
 }
 
+/** Öğenin ad alanı bildirimlerini kapsama ekler, öneklerini denetler; bildirilen önekleri döner. */
+function bindNamespaces(qName: string, attributes: Map<string, string>, scope: Map<string, string[]>): string[] {
+  const declared: string[] = [];
+  for (const [name, uri] of attributes) {
+    if (name !== "xmlns" && !name.startsWith("xmlns:")) continue;
+    const prefix = name.slice(6);
+    if (prefix === "xmlns" || uri === XMLNS_NAMESPACE || !URI_REFERENCE.test(uri)) throw invalid();
+    if ((prefix === "xml") !== (uri === XML_NAMESPACE)) throw invalid();
+    if (!prefix) continue;
+    if (!uri) throw invalid();
+    const uris = scope.get(prefix);
+    if (uris) uris.push(uri);
+    else scope.set(prefix, [uri]);
+    declared.push(prefix);
+  }
+  const namespaceOf = (prefix: string): string => {
+    const uri = scope.get(prefix)?.at(-1);
+    if (!uri) throw invalid();
+    return uri;
+  };
+  const elementColon = qName.indexOf(":");
+  if (elementColon > 0) namespaceOf(qName.slice(0, elementColon));
+  const expandedNames = new Set<string>();
+  for (const name of attributes.keys()) {
+    const colon = name.indexOf(":");
+    if (colon < 0 || name.startsWith("xmlns:")) continue;
+    const expanded = `${name.slice(colon + 1)} ${namespaceOf(name.slice(0, colon))}`;
+    if (expandedNames.has(expanded)) throw invalid();
+    expandedNames.add(expanded);
+  }
+  return declared;
+}
+
 function readElements(source: string): { elements: XmlElement[]; texts: string[] } {
   const xml = source.replace(/\r\n?/g, "\n");
   if (FORBIDDEN_CHARACTER.test(xml)) throw invalid();
@@ -68,6 +119,7 @@ function readElements(source: string): { elements: XmlElement[]; texts: string[]
   const elements: XmlElement[] = [];
   const texts: string[] = [];
   const open: XmlElement[] = [];
+  const scope = new Map<string, string[]>([["xml", [XML_NAMESPACE]]]);
   let doctypeSeen = false;
   let position = 0;
 
@@ -87,6 +139,7 @@ function readElements(source: string): { elements: XmlElement[]; texts: string[]
   const close = (element: XmlElement) => {
     element.elementEnd = elements.length;
     element.textEnd = texts.length;
+    element.declaredPrefixes.forEach((prefix) => scope.get(prefix)?.pop());
   };
 
   take(XML_DECLARATION);
@@ -131,6 +184,7 @@ function readElements(source: string): { elements: XmlElement[]; texts: string[]
         qName: tag[1],
         localName: tag[1].slice(tag[1].indexOf(":") + 1),
         attributes,
+        declaredPrefixes: bindNamespaces(tag[1], attributes, scope),
         elementEnd: 0,
         textStart: texts.length,
         textEnd: 0,
