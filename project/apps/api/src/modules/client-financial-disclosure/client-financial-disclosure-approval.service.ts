@@ -547,7 +547,13 @@ export class ClientFinancialDisclosureApprovalService {
         ) {
           throw new ClientFinancialDisclosureApprovalError('DISCLOSURE_APPROVAL_STALE_SNAPSHOT');
         }
-        if (request.requesterUserId === request.approverUserId) {
+        // F1 / R05: kayıtlı kararın taşınması da ofis onayıdır; `completeOfficeApproval` ile AYNI kişi kuralları
+        // (K-A1 sınır, bayrak açıkken kanıt; OFF/OD-11, kişi düzeyinde ayrılık). Yalnız hesap kimliği yetmez.
+        await this.assertDisclosureIdentitiesProven(tx, version.tenantId, [
+          { party: 'REQUESTER', userId: request.requesterUserId },
+          { party: 'OFFICE_APPROVER', userId: request.approverUserId },
+        ]);
+        if (await isSameApprovalIdentity(tx, request.requesterUserId, request.approverUserId, version.tenantId)) {
           throw new ClientFinancialDisclosureApprovalAuthorizationError(
             'DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN',
           );
