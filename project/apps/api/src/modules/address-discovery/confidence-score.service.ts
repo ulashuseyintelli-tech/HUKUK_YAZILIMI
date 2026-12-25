@@ -1,6 +1,7 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AddressSource, Prisma } from '@prisma/client';
+import { attemptsInForce } from '../debtor/service-status-history';
 
 /**
  * Güven Skoru Hesaplama Servisi
@@ -226,7 +227,7 @@ export class ConfidenceScoreService {
       include: {
         serviceHistory: {
           ...(caseFilter ? { where: { caseDebtor: { case: caseFilter } } } : {}),
-          select: { toStatus: true },
+          select: { id: true, caseDebtorId: true, note: true, toStatus: true },
         },
       },
     });
@@ -236,8 +237,9 @@ export class ConfidenceScoreService {
     }
 
     // Tebligat istatistiklerini hesapla
-    const totalNotifications = address.serviceHistory.length;
-    const successfulNotifications = address.serviceHistory.filter(
+    const attempts = await attemptsInForce(this.prisma, tenantId, address.serviceHistory);
+    const totalNotifications = attempts.length;
+    const successfulNotifications = attempts.filter(
       h => h.toStatus === 'DELIVERED'
     ).length;
 
