@@ -431,7 +431,7 @@ export class UyapCaseMapperService {
   private mapInterestTypeToCode(interestType: string): string {
     const codeMap: Record<string, string> = {
       YASAL: 'FAIZT00002',
-      TICARI: 'FAIZT00017',
+      TICARI: 'FAIZT00007', // 3095 md. 2/2 avans: hesap motoru ve belgeyle aynı tür (UYAP_INTEREST_CROSSWALK)
       AVANS: 'FAIZT00007',
       TEMERRUT: 'FAIZT00002',
       BANKA_MEVDUAT: 'FAIZT00011',
@@ -450,7 +450,7 @@ export class UyapCaseMapperService {
   private getInterestTypeDescription(interestType: string): string {
     const descMap: Record<string, string> = {
       YASAL: 'Adi Kanuni Faiz',
-      TICARI: 'TTK 1530. Madde Temerrüt Faizi',
+      TICARI: 'Reeskont Avans',
       AVANS: 'Reeskont Avans',
       TEMERRUT: 'Adi Kanuni Faiz',
       BANKA_MEVDUAT: 'Bankalarca 1 Yıla Kadar Vadeli Mevduatlara Fiilen Uygulanan Azami Faiz (TL)',
