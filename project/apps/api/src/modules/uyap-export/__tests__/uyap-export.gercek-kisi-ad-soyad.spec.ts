@@ -33,7 +33,7 @@ const caseRow = (clients: any[], debtors: any[]) => ({
   id: 'case-1', fileNumber: '2026/1', uyapBirimKodu: 'SENTETIK-001',
   caseClients: clients.map((c) => ({ client: c })),
   debtors: debtors.map((d) => ({ debtor: d })),
-  dues: [{ id: 'due-1' }],
+  dues: [{ id: 'due-1', type: 'PRINCIPAL', amount: 100, currency: 'TRY' }],
 });
 
 describe('K-3 — gerçek kişi ad / soyad kapısı (validateCaseForExport)', () => {

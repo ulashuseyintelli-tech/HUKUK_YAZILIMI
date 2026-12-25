@@ -18,6 +18,7 @@ const activeCaseDebtor = {
 };
 
 const caseRecord = {
+  id: 'case-1',
   fileNumber: '2026/1',
   startDate: new Date('2026-01-01T00:00:00.000Z'),
   type: 'CHECK',
