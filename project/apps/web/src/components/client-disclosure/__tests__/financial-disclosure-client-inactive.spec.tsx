@@ -1,0 +1,87 @@
+/** Owner kararı 3 — pasif müvekkile mali bildirim gönderilmez; ekran nedeni yazar. Kararı sunucu verir. */
+import { beforeEach, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { FinancialDisclosureWorkspace } from '@/components/client-disclosure/FinancialDisclosureWorkspace';
+import { DISCLOSURE_CLIENT_INACTIVE_TEXT } from '@/components/client-disclosure/disclosure-client-inactive';
+
+const { fd } = vi.hoisted(() => ({
+  fd: {
+    list: vi.fn(), getDetail: vi.fn(), getHistory: vi.fn(), listPreparationSources: vi.fn(), getPreview: vi.fn(),
+    getRecipientSelection: vi.fn(), getTimeline: vi.fn(), publish: vi.fn(), retryPublication: vi.fn(),
+  },
+}));
+vi.mock('@/lib/api/client-financial-disclosure', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/api/client-financial-disclosure')>(),
+  clientFinancialDisclosureApi: fd,
+}));
+vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ user: { id: 'fd-fixture-actor', tenantId: 'fd-fixture-tenant' } }) }));
+
+const actions = {
+  canRequestOfficeApproval: false, canCompleteOfficeApproval: false, canRequestContentApproval: false,
+  canCompleteContentApproval: false, canReconcileConsumedApproval: false, canPublish: false,
+  canRetryPublication: false, canReverse: false, canSupersede: false,
+};
+const row = {
+  disclosureId: 'd1', versionId: 'v1', version: 1, status: 'CONTENT_APPROVED', clientName: 'Sentetik Müvekkil',
+  officeFileNumber: 'S-1', currency: 'TRY', totalCollected: '10.00', clientNetAmount: '10.00',
+  updatedAt: '2026-08-08T10:00:00.000Z', publishedAt: null, isCurrentEffective: false, actions,
+};
+const detail = {
+  ...row, lines: [{ type: 'CLIENT_NET', amount: '10.00' }],
+  approval: { officeRequestedAt: null, officeApprovedAt: null, contentApprovedAt: null },
+  delivery: { state: 'NOT_REQUESTED', sendRequestedAt: null, providerAcceptedAt: null, publishedAt: null },
+  supersedesVersionId: null, supersededByVersionId: null, correctionReason: null, reversedAt: null, cancelledAt: null,
+  sourceStatus: 'CURRENT',
+};
+const refused = { status: 409, body: { code: 'DISCLOSURE_PUBLICATION_CLIENT_INACTIVE' } };
+const show = (extra: object = {}) => {
+  const item = { ...row, ...extra };
+  fd.list.mockResolvedValue({ surface: 'OFFICE_LIST', items: [item] });
+  fd.getDetail.mockResolvedValue({ ...detail, ...extra });
+  fd.getHistory.mockResolvedValue({ surface: 'OFFICE_HISTORY', disclosureId: 'd1', currentEffectiveVersionId: null, items: [item] });
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <FinancialDisclosureWorkspace clientId="client-scope" />
+    </QueryClientProvider>,
+  );
+};
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  fd.listPreparationSources.mockResolvedValue({ surface: 'OFFICE_PREPARATION_SOURCES', items: [] });
+  fd.getPreview.mockResolvedValue({ surface: 'OFFICE_PREVIEW', rendered: { contractVersion: 'ClientFinancialDisclosureRenderV1', subject: 'k', text: 'm' } });
+  fd.getTimeline.mockResolvedValue({ surface: 'OFFICE_TIMELINE', events: [] });
+  fd.getRecipientSelection.mockResolvedValue({
+    options: [{ label: 'Kayıt', email: 'alici@example.test' }], selectedRecipient: { label: 'Kayıt', email: 'alici@example.test' },
+  });
+});
+
+it('sunucu müvekkili pasif bildirirse neden ekranda yazar', async () => {
+  show({ clientInactive: true });
+  expect(await screen.findByTestId('financial-disclosure-client-inactive')).toHaveTextContent(DISCLOSURE_CLIENT_INACTIVE_TEXT);
+  // Müvekkili etkinleştiren ekran yok; uyarı yapılamayan adımı yapılabilir gibi göstermez.
+  expect(screen.getByTestId('financial-disclosure-client-inactive')).toHaveTextContent(/Etkinleştirme şu anda uygulama ekranlarından yapılamıyor\.$/);
+});
+
+it('müvekkil etkinse neden yazılmaz', async () => {
+  show();
+  expect(await screen.findByText('CLIENT_NET')).toBeTruthy();
+  expect(screen.queryByTestId('financial-disclosure-client-inactive')).toBeNull();
+});
+
+it('ekran açıkken pasifleşen müvekkile yayın reddedilirse genel hata yerine neden yazar', async () => {
+  fd.publish.mockRejectedValue(refused);
+  show({ actions: { ...actions, canPublish: true } });
+  const button = await screen.findByRole('button', { name: 'Yayınla ve gönder' });
+  await vi.waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  expect(await screen.findByText(DISCLOSURE_CLIENT_INACTIVE_TEXT)).toHaveAttribute('role', 'alert');
+});
+
+it('yeniden gönderme reddedilirse neden yazar', async () => {
+  fd.retryPublication.mockRejectedValue(refused);
+  show({ status: 'SEND_PENDING', delivery: { ...detail.delivery, state: 'FAILED_RETRY_AVAILABLE' }, actions: { ...actions, canRetryPublication: true } });
+  fireEvent.click(await screen.findByRole('button', { name: /retry/ }));
+  expect(await screen.findByText(DISCLOSURE_CLIENT_INACTIVE_TEXT)).toHaveAttribute('role', 'alert');
+});

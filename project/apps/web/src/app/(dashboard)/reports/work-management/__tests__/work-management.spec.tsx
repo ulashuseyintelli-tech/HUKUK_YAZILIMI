@@ -57,6 +57,23 @@ describe('İş yönetimi ve günlük özet', () => {
     expect(getWorkManagement).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    [{ enabled: false, lastRunAt: null, lastRunFailed: false }, 'Kapalı', 'bilinmiyor'],
+    [{ enabled: true, lastRunAt: null, lastRunFailed: false }, 'Açık', 'bilinmiyor (sunucu başladığından beri biten tur yok)'],
+    [{ enabled: true, lastRunAt: '2026-11-28T11:00:00.000Z', lastRunFailed: false }, 'Açık', '28.11.2026 14:00:00 TSİ'],
+    [{ enabled: true, lastRunAt: '2026-11-28T11:00:00.000Z', lastRunFailed: true }, 'Açık', '28.11.2026 14:00:00 TSİ (tur hatayla bitti)'],
+  ])('yöneticiye uyarı motorunun durumunu salt okunur yazar %j', async (escalationEngine, state, lastRun) => {
+    getWorkManagement.mockResolvedValue({ ...report, data: { ...data, escalationEngine } });
+    render(<WorkManagementPage />);
+    const box = await screen.findByTestId('escalation-engine');
+    expect(box).toHaveTextContent(`Ayar: ${state}.`);
+    expect(box).toHaveTextContent(`Son çalışma: ${lastRun}`);
+    expect(box).not.toHaveTextContent(/çalışıyor/);
+    expect(within(box).queryByRole('button')).toBeNull();
+    expect(within(box).queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByText(/zamanlanmış işlerin ve eskalasyonun/i)).toBeNull();
+  });
+
   it('görevleri büro genelinde gören VIEWER için kısıtlı havuzlar boş dağılım gibi sunulmaz', async () => {
     auth.user.role = 'VIEWER';
     getWorkManagement.mockResolvedValue({ ...report, data: { ...data, byPool: null, withoutApprover: null } });

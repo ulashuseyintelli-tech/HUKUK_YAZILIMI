@@ -171,10 +171,28 @@ function Digest({ data, meta, refresh }: Report & { refresh: () => void }) {
         <Distribution label="Kişi" rows={data.byPerson} />
         <Distribution label="Havuz" rows={data.byPool} />
       </div>
-      <p className="text-xs text-muted-foreground">
-        Sunucudan zamanlanmış işlerin ve eskalasyonun çalıştığına dair doğrulama alınamıyor.
-      </p>
+      {data.escalationEngine ? <EscalationEngine {...data.escalationEngine} /> : (
+        <p className="text-xs text-muted-foreground">
+          Sunucudan zamanlanmış işlerin ve eskalasyonun çalıştığına dair doğrulama alınamıyor.
+        </p>
+      )}
     </>
+  );
+}
+
+/** Owner kararı 2-A: salt okunur. Ayar buradan değişmez; son çalışma bilinmiyorsa "çalışıyor" denmez. */
+function EscalationEngine({ enabled, lastRunAt, lastRunFailed }: NonNullable<Report['data']['escalationEngine']>) {
+  return (
+    <section data-testid="escalation-engine" className="rounded-xl border bg-white p-4 text-sm">
+      <h2 className="font-semibold">Otomatik uyarı motoru (dosya görevleri ve bekleyen kontroller)</h2>
+      <p className="mt-1">Ayar: {enabled ? 'Açık' : 'Kapalı'}.</p>
+      <p>
+        Son çalışma: {lastRunAt
+          ? new Date(lastRunAt).toLocaleString('tr-TR', { timeZone: 'Europe/Istanbul' }) + ' TSİ' + (lastRunFailed ? ' (tur hatayla bitti)' : '')
+          : enabled ? 'bilinmiyor (sunucu başladığından beri biten tur yok)' : 'bilinmiyor'}
+      </p>
+      <p className="mt-1 text-xs text-muted-foreground">Ayar bu ekrandan değiştirilemez. Öteki zamanlanmış işler için doğrulama alınamıyor.</p>
+    </section>
   );
 }
 

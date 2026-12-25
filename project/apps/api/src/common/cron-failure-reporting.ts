@@ -21,7 +21,7 @@ export function reportCronJobFailure(
   error: unknown,
   options?: { tenantId?: string; reasonCode?: string; metadata?: Record<string, unknown> },
 ): void {
-  void reporter
+  void Promise.resolve(reporter
     .report({
       source: "CRON",
       operation: jobId,
@@ -32,6 +32,6 @@ export function reportCronJobFailure(
         outcome: "FAILED_TERMINAL",
         reasonCode: options?.reasonCode ?? "UNHANDLED_EXCEPTION",
       },
-    })
+    }))
     .catch(() => {});
 }

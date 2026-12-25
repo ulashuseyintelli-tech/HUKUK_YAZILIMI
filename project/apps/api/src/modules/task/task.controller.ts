@@ -37,6 +37,12 @@ export class TaskController {
     return this.taskService.findAll(tenantId, query, userId);
   }
 
+  /** Owner kararı 1-A: aktörün kontrol etmesini iki iş günüdür bekleyen görevler (uygulama içi uyarı). `:id`'den önce durur. */
+  @Get("review-alerts")
+  reviewAlerts(@CurrentUser("tenantId") tenantId: string, @CurrentUser("id") userId: string) {
+    return this.taskService.reviewAlerts(tenantId, userId);
+  }
+
   /** F02 P3 tarama S10: tek görev okuması listeyle aynı görev kapsamına bağlıdır; gömülü dosya yalnız dosya görünürse döner. */
   @Get(":id")
   @RetryJwtReadOnDisconnect()

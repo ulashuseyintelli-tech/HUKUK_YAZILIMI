@@ -91,7 +91,7 @@ describeDb("FINAL-R03 — vekâlet yaşam döngüsü (gerçek HTTP + PostgreSQL)
       const res = await create();
       expect([res.status, res.body]).toEqual([
         409,
-        { message: "Pasif müvekkile vekalet eklenemez; önce müvekkili etkinleştirin.", reasonCode: "POA_CLIENT_INACTIVE" },
+        { message: "Pasif müvekkile vekalet eklenemez; önce müvekkili etkinleştirin. Etkinleştirme şu anda uygulama ekranlarından yapılamıyor.", reasonCode: "POA_CLIENT_INACTIVE" },
       ]);
       expect(await state()).toEqual(before);
     });

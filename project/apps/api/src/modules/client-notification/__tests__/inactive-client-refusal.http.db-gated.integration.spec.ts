@@ -32,7 +32,7 @@ const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('INACTIVE_CLIENT_REFUSAL_TEST_DATABASE_REQUIRED');
 const dbDescribe = url ? describe : describe.skip;
 
-const INACTIVE_TEXT = /^Müvekkil pasif.*gönderilmedi.*etkinleştirin/;
+const INACTIVE_TEXT = /^Müvekkil pasif.*gönderilmedi.*etkinleştirin\. Etkinleştirme şu anda uygulama ekranlarından yapılamıyor\.$/;
 
 dbDescribe('F09 K20 — pasif müvekkile gönderim reddi (HTTP + PostgreSQL + yerel sahte SMTP)', () => {
   jest.setTimeout(90_000);
