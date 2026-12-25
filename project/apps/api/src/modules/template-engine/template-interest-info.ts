@@ -159,16 +159,20 @@ export const ownInterestStart = (item: { startDate?: string | null; dueDate?: st
   item.startDate ?? item.dueDate ?? filingDate;
 
 /**
- * Faizin takipten önce işlemeye başladığı istenen dosyada talep cümlesinin başlangıcı. Kalemin faiz başlangıcı vadesiyse
- * "vade"; değilse hesap motorunun kullandığı gün yazılır ki cümle ile belgeye giren tutar aynı günden başlasın.
+ * Talep cümlesinin faiz başlangıcı. Takip öncesi faiz isteniyorsa (`beforeFiling`, kambiyo senet) kalemin faiz başlangıcı
+ * vadesiyse "vade", değilse kayıtlı günü; istenmiyorsa takip günü, faizi takipten SONRA başlayan kalemde kendi günü yazılır.
+ * Cümle ile hesap motorunun belgeye giren tutarı aynı günden başlar.
  *
  * <remarks>Çağrıldığı yerler: filingInterestOf() → dosya kaydından; TemplateEngineService.resolveDraftInterest() → taslak.</remarks>
  */
-export function interestStartBeforeFiling(
+export function claimedInterestStart(
   items: ReadonlyArray<PrincipalInterestResolution & { dueDate?: string }>,
   filingDate: string,
+  beforeFiling: boolean,
 ): Pick<TemplateInterestInfo, 'startsFrom' | 'startDates'> {
-  const accruing = items.filter((item) => item.kind !== 'NO_INTEREST');
+  const accruing = items
+    .filter((item) => item.kind !== 'NO_INTEREST')
+    .map((item) => (beforeFiling ? item : { ...item, dueDate: undefined, startDate: item.startDate && item.startDate > filingDate ? item.startDate : filingDate }));
   if (accruing.length === 0) return {};
   if (accruing.every((item) => !item.startDate || item.startDate === item.dueDate)) return { startsFrom: 'VADE' };
   if (accruing.every((item) => item.startDate === filingDate)) return {};

@@ -23,7 +23,7 @@ import {
   type ProceedingSelection,
   type TemplateTotals,
 } from './template-case-classification';
-import { interestStartBeforeFiling, ownInterestStart, resolveTemplateInterest, type TemplateInterestInfo } from './template-interest-info';
+import { claimedInterestStart, ownInterestStart, resolveTemplateInterest, type TemplateInterestInfo } from './template-interest-info';
 
 export interface FilingClaimItem {
   type: string;
@@ -143,7 +143,7 @@ export async function readFilingSelection(prisma: PrismaService, caseRecord: any
  * Çağrıldığı yerler:
  * - filingInterestOf() ve TemplateEngineService.resolveDraftInterest() → talep cümlesinin başlangıcı
  * - readCaseDocumentAmounts() → belge gününe kadar hesaplanan tutar
- * - readFilingInterestStart() → iki UYAP XML'inin faiz başlangıcı
+ * - readFilingInterestStart() → iki UYAP XML'inin ve eski şablonun faiz başlangıcı
  * </remarks>
  */
 export function claimsInterestBeforeFiling(kind: ProceedingKind, records: readonly any[]): boolean {
@@ -166,14 +166,17 @@ export const DOCUMENT_KIND_UNKNOWN =
   'Takip öncesi faizin istenip istenmediği belirlenemedi: kambiyo takibinde belge türü (çek / senet) belli değil. Dosyaya kambiyo senedi kaydı ekleyin ya da takip türünü (Kambiyo - Çek / Kambiyo - Senet) seçin.';
 
 /**
- * UYAP çıktısındaki alacak satırının faiz başlangıcı, takip talebinin cümlesiyle aynı kuraldan: takip öncesi faiz istenmiyorsa
- * ya da ayrıca kaydedilmişse takip günü; kambiyo senette satırın kendi günü. Böylece kayıtlı dönem ikinci kez istenmez, feragat
- * edilen faiz geri gelmez. `caseRecord`: `claimItems`, `formType` ve `takipTuru` ile (varsa `dues`) yüklenmiş dosya.
+ * UYAP çıktılarındaki ve eski şablondaki alacak satırının faiz başlangıcı: satırın onaylı günü (owner 19.11.2026). Yalnız takip
+ * öncesi faiz AYRICA kayıtlıysa (iptal / feragat dahil) takipten önceki gün takip gününe çekilir: kayıtlı dönem ikinci kez
+ * istenmez, feragat edilen faiz geri gelmez. Takipten sonra başlayan faiz hiçbir durumda öne alınmaz.
+ * AÇIK OWNER KARARI: kaydı olmayan takip öncesi faizde takip talebinin cümlesi (kambiyo senet dışında) "takip tarihinden" der.
+ * `caseRecord`: `claimItems`, `formType` ve `takipTuru` ile (varsa `dues`) yüklenmiş dosya.
  *
  * <remarks>
  * Çağrıldığı yerler:
  * - UyapXmlService.getCaseDataForExchange() → GET /uyap/xml/case/:caseId ve gönderim
- * - UyapCaseMapperService.readExportableCase() → /uyap-export çıktıları
+ * - readExportedClaims() → /uyap-export çıktıları ve ön doğrulaması
+ * - DocumentTemplateService.prepareVariablesFromCase() → GET /documents/case/:caseId/generate/:templateCode
  * </remarks>
  */
 export async function readFilingInterestStart(prisma: PrismaService, caseRecord: any): Promise<FilingInterestStart> {
@@ -184,12 +187,15 @@ export async function readFilingInterestStart(prisma: PrismaService, caseRecord:
   if (claimsInterestBeforeFiling(kind, records)) {
     return (row) => ownInterestStart({ startDate: toISO(row.interestStartDate), dueDate: toISO(row.dueDate) }, filingDate);
   }
-  const undecided = kind === 'KAMBIYO_BELGE_TURU_BELIRSIZ' && !hasRecordedInterestBeforeFiling(records);
+  const recorded = hasRecordedInterestBeforeFiling(records);
   return (row) => {
-    if (undecided && (toISO(row.interestStartDate) ?? filingDate) < filingDate) {
+    const own = toISO(row.interestStartDate) ?? filingDate;
+    if (own >= filingDate) return own;
+    if (recorded) return filingDate;
+    if (kind === 'KAMBIYO_BELGE_TURU_BELIRSIZ') {
       throw new BadRequestException({ code: 'BELGE_TURU_BELIRSIZ', message: `Belge üretilmedi: ${DOCUMENT_KIND_UNKNOWN}` });
     }
-    return filingDate;
+    return own;
   };
 }
 
@@ -249,7 +255,8 @@ export async function filingInterestOf(
   const items = await filingInterestItems(prisma, tenantId, caseRecord, totals);
   const info = await resolveTemplateInterest(items, { tenantId, date: filingDate, statement }, rates);
   const records = filingRecordsOf(caseRecord);
-  if (!kind || info.accrual !== 'ACCRUES' || !claimsInterestBeforeFiling(kind, records)) return info;
+  if (!kind || info.accrual !== 'ACCRUES') return info;
   const dueDates = new Map(records.map((item) => [item.id, toISO(item.dueDate) ?? undefined]));
-  return { ...info, ...interestStartBeforeFiling(items.map((item) => ({ ...item, dueDate: dueDates.get(item.claimItemId) })), filingDate) };
+  const own = items.map((item) => ({ ...item, dueDate: dueDates.get(item.claimItemId) }));
+  return { ...info, ...claimedInterestStart(own, filingDate, claimsInterestBeforeFiling(kind, records)) };
 }

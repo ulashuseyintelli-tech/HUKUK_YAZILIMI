@@ -4,11 +4,17 @@
  */
 import { BadRequestException } from '@nestjs/common';
 import type { ClaimItem, ClaimItemType, Due, DueType } from '@prisma/client';
-import { dueSyncSourceDueId, type DueCanonicalView } from '../case/due-canonical-overlay';
+import type { PrismaService } from '../../prisma/prisma.service';
+import { dueSyncSourceDueId, overlayDuesWithCanonicalItems, type DueCanonicalView } from '../case/due-canonical-overlay';
 import { mapDueTypeToClaimItemType } from '../case/due-to-claim-item.mapper';
+import { readFilingInterestStart } from '../template-engine/filing-claims';
 import { getClaimItemTypeLabel, isTemplateEligibleClaimItem, templateTotalsBucket } from '../template-engine/template-case-classification';
 
-export type ExportedClaimRow = Pick<Due, 'type' | 'description' | 'amount' | 'currency' | 'interestType' | 'interestStartDate' | 'interestRate'> & { dueDate: Date | null };
+export type ExportedClaimRow = Pick<Due, 'type' | 'description' | 'amount' | 'currency' | 'interestType' | 'interestStartDate' | 'interestRate'> & {
+  dueDate: Date | null;
+  /** Talep edilen faiz başlangıcı (YYYY-AA-GG); readExportedClaims() doldurur. */
+  interestStart?: string | null;
+};
 
 const DUE_TYPE_OF_ITEM: Readonly<Record<ClaimItemType, DueType>> = {
   PRINCIPAL: 'PRINCIPAL',
@@ -53,11 +59,7 @@ function totalsOf(rows: ReadonlyArray<{ type: string; amount: unknown; currency:
  * Bağ işareti olmayan eski kayıtta aynı alacak hem Due hem kalem olarak durabilir. Toplamlar tutuyorsa Due satırları tek
  * başına yazılır; tutmuyorsa hangisinin doğru olduğu bilinemez ve çıktı durur (borç ne eksik ne iki kez yazılır).
  *
- * <remarks>
- * Çağrıldığı yerler:
- * - UyapExportService.validateCaseForExport() → ön doğrulama (dosya numaralı ileti)
- * - UyapCaseMapperService.readExportableCase() → XML satırları
- * </remarks>
+ * <remarks>Çağrıldığı yerler: readExportedClaims().</remarks>
  */
 export function exportedClaimRows<T extends Due>(view: DueCanonicalView<T>, claimItems: readonly ClaimItem[]): ExportedClaimRow[] {
   const items = claimItems.filter((item) => isTemplateEligibleClaimItem(item));
@@ -77,4 +79,24 @@ export function exportedClaimRows<T extends Due>(view: DueCanonicalView<T>, clai
     });
   }
   return [...view.dues, ...items.filter((item) => !view.sources.has(dueSyncSourceDueId(item.metadata) ?? '')).map(rowOfItem)];
+}
+
+/**
+ * Dışa aktarılan satırlar ve faiz başlangıçları. Onaylı değer bağlı kanonik kalemden okunur (owner 19.11.2026): kalem
+ * ekranından onaylanan tutar / faiz Due satırına geri yazılmaz. Satırlar uyuşmuyorsa, para birimi ayrışmışsa ya da belge türü
+ * belirsizse durur. `caseRecord`: `dues`, `claimItems`, `formType` ve `takipTuru` ile yüklenmiş dosya.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - UyapExportService.validateCaseForExport() → ön doğrulama (dosya numaralı ileti)
+ * - UyapCaseMapperService.readExportableCase() → XML satırları
+ * </remarks>
+ */
+export async function readExportedClaims<T extends Due>(
+  prisma: PrismaService,
+  caseRecord: { id: string; dues: T[]; claimItems: ClaimItem[] },
+): Promise<ExportedClaimRow[]> {
+  const rows = exportedClaimRows(overlayDuesWithCanonicalItems(caseRecord.dues, caseRecord.claimItems, { caseId: caseRecord.id }), caseRecord.claimItems);
+  const startOf = await readFilingInterestStart(prisma, caseRecord);
+  return rows.map((row) => ({ ...row, interestStart: row.interestType && row.interestStartDate ? startOf(row) : null }));
 }

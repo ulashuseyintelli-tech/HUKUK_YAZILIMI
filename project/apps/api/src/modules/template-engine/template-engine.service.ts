@@ -30,8 +30,8 @@ import { RateProviderService } from '../interest-engine/rates/rate-provider.serv
 import {
   draftInterestResolution,
   INTEREST_NOT_RESOLVED,
+  claimedInterestStart,
   interestClause,
-  interestStartBeforeFiling,
   interestStatement,
   resolveTemplateInterest,
   type TemplateInterestInfo,
@@ -790,8 +790,8 @@ export class TemplateEngineService {
       if (!date) throw new InterestRateUnavailableError('INVALID_DATE');
       const items = draftInterestResolution(data.interestInfo ?? {}, totals.principal || totals.total - totals.interest, totals.currency);
       const info = await resolveTemplateInterest(items, { tenantId, date }, this.rateProvider);
-      const beforeFiling = info.accrual === 'ACCRUES' && claimsInterestBeforeFiling(proceedingSelection!.kind, claimItems);
-      return beforeFiling ? { ...info, ...interestStartBeforeFiling(items, date) } : info;
+      if (info.accrual !== 'ACCRUES') return info;
+      return { ...info, ...claimedInterestStart(items, date, claimsInterestBeforeFiling(proceedingSelection!.kind, claimItems)) };
     });
     return { ...draft, interestInfo };
   }

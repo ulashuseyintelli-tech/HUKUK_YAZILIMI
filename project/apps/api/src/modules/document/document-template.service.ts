@@ -7,6 +7,7 @@ import { protectCaseDocumentClients, type CaseDocumentIdentityAccess } from '../
 import { AuditService } from '../audit/audit.service';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
+import { readFilingInterestStart, type FilingInterestStart } from '../template-engine/filing-claims';
 import { templateTotalsBucket } from '../template-engine/template-case-classification';
 
 export interface TemplateVariables {
@@ -82,20 +83,21 @@ const templateNotSuitable = (reason: string): BadRequestException =>
   });
 
 /**
- * Alacaklı asıl alacak kalemlerinin ortak faiz başlangıcı (YYYY-AA-GG); kalemde yazılı değilse dosyanınki, o da yoksa takip
- * günü. Kalemlerin günü farklıysa `null`.
+ * Asıl alacak kalemlerinin ortak faiz başlangıcı (YYYY-AA-GG), UYAP çıktılarıyla aynı kuraldan; kalemde yazılı değilse
+ * dosyanınki okunur. Kalemlerin günü farklıysa `null`.
  */
-function interestStartOf(caseStart: Date | null | undefined, { claimItems, filingDate }: CaseDocumentAmounts['claims']): string | null {
-  const fallback = caseStart ? caseStart.toISOString().slice(0, 10) : filingDate;
-  const starts = new Set(claimItems.filter((i) => templateTotalsBucket(i.type) === 'principal').map((i) => i.interestStartDate ?? fallback));
-  return starts.size > 1 ? null : [...starts][0] ?? fallback;
+function interestStartOf(startOf: FilingInterestStart, caseStart: Date | null, { claimItems, filingDate }: CaseDocumentAmounts['claims']): string | null {
+  const dateOf = (iso?: string) => (iso ? new Date(iso) : null);
+  const principal = claimItems.filter((i) => templateTotalsBucket(i.type) === 'principal');
+  const starts = new Set(principal.map((i) => startOf({ interestStartDate: dateOf(i.interestStartDate) ?? caseStart, dueDate: dateOf(i.dueDate) }) ?? filingDate));
+  return starts.size > 1 ? null : [...starts][0] ?? filingDate;
 }
 
 /**
  * Eski şablon ancak dosyayla uyuşuyorsa basılır: tutar basan şablon faiz / toplam bilinmiyorsa öteki belgeler gibi durur;
  * sabit "TL" ve sabit yasal faiz cümlesi gerçek para birimine ve faize uymuyorsa belge üretilmez.
  */
-function assertTemplateFits(content: string, amounts: CaseDocumentAmounts, interestStart: string | null): void {
+function assertTemplateFits(content: string, amounts: CaseDocumentAmounts, interestStart: string | null | undefined): void {
   const legalSentence = printsLegalInterestSentence(content);
   if (amounts.stop && (legalSentence || /\{\{(principal|interest|expenses|total)\b/.test(content))) throw amounts.stop.error;
   const { currency } = amounts.claims.totals;
@@ -108,7 +110,7 @@ function assertTemplateFits(content: string, amounts: CaseDocumentAmounts, inter
   if (amounts.principal <= 0 || info?.accrual !== 'ACCRUES' || info.type !== 'YASAL' || !info.variableRate) {
     throw templateNotSuitable('şablondaki "değişen oranlarda yasal faiz" cümlesi dosyanın faizine uymuyor.');
   }
-  if (!interestStart) throw templateNotSuitable('şablon tek faiz başlangıç günü yazıyor, dosyada kalemlerin faizi farklı günlerde başlıyor.');
+  if (interestStart === null) throw templateNotSuitable('şablon tek faiz başlangıç günü yazıyor, dosyada kalemlerin faizi farklı günlerde başlıyor.');
 }
 
 @Injectable()
@@ -273,13 +275,17 @@ export class DocumentTemplateService {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
     }
     const lawyer = caseData.lawyers[0]?.lawyer;
+    const caseRecord = { ...caseData, claimItems: await this.prisma.claimItem.findMany({ where: { caseId, tenantId } }) };
     const amounts = await readCaseDocumentAmounts(
       { prisma: this.prisma, rates: this.rateProvider, caseBalance: this.caseBalance },
       tenantId,
-      { ...caseData, claimItems: await this.prisma.claimItem.findMany({ where: { caseId, tenantId } }) },
+      caseRecord,
       template ? cutoffOfCategory(template.category) : 'TAKIP_GUNU',
     );
-    const interestStart = interestStartOf(caseData.interestStartDate, amounts.claims);
+    // Belge türü belirsiz kambiyo dosyası yalnız başlangıç günü basan şablonda durur
+    const interestStart = !template || template.templateContent.includes('interestStartDate')
+      ? interestStartOf(await readFilingInterestStart(this.prisma, caseRecord), caseData.interestStartDate, amounts.claims)
+      : undefined;
     // Üretilmeyecek belge kimlik erişim izi bırakmasın diye alacaklı numarasından ÖNCE
     if (template) assertTemplateFits(template.templateContent, amounts, interestStart);
     const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(

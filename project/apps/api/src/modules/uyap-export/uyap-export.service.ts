@@ -5,8 +5,7 @@ import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-sc
 import { UyapXmlBuilderService } from './uyap-xml-builder.service';
 import { UyapCaseMapperService } from './uyap-case-mapper.service';
 import { UyapDocumentService } from './uyap-document.service';
-import { overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
-import { exportedClaimRows } from './uyap-export-claim-rows';
+import { readExportedClaims } from './uyap-export-claim-rows';
 import { ExportResultDto } from './dto/uyap-export.dto';
 
 /** Gerçek kişinin ad VE soyadı ayrı alanlarda (boşluk dışı) kayıtlı mı. Tam ad (`name`) yerine GEÇMEZ. */
@@ -223,6 +222,8 @@ export class UyapExportService {
         },
         dues: true,
         claimItems: true,
+        formType: true,
+        takipTuru: true,
       },
     });
 
@@ -267,8 +268,7 @@ export class UyapExportService {
 
     // Alacak kalemi kontrolü
     try {
-      const claimItems = caseData.claimItems ?? [];
-      if (exportedClaimRows(overlayDuesWithCanonicalItems(caseData.dues ?? [], claimItems, { caseId }), claimItems).length === 0) {
+      if ((await readExportedClaims(this.prisma, { ...caseData, dues: caseData.dues ?? [], claimItems: caseData.claimItems ?? [] })).length === 0) {
         warnings.push('Dosyada alacak kalemi tanımlı değil');
       }
     } catch (error) {

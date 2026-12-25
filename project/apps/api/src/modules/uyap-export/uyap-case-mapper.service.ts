@@ -1,8 +1,6 @@
 import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
-import { overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
-import { readFilingInterestStart, type FilingInterestStart } from '../template-engine/filing-claims';
-import { exportedClaimRows, type ExportedClaimRow } from './uyap-export-claim-rows';
+import { readExportedClaims, type ExportedClaimRow } from './uyap-export-claim-rows';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { protectCaseDocumentClients } from '../client/client-document-identity';
 import { AuditService } from '../audit/audit.service';
@@ -132,10 +130,7 @@ export class UyapCaseMapperService {
     // tutar / faiz Due satırına geri yazılmaz; Due'daki eski değer yerine kalemin değeri dışa aktarılır. Bağlı kalemi
     // onayla iptal / feragat edilmiş Due dışa aktarılmaz. Tür eşlemesi (Due alt türü) ve faiz bloğu koşulu DEĞİŞMEDİ.
     // Due satırı olmayan kalemler de eklenir.
-    const alacakKalemleri = this.mapDuesToAlacakKalemleri(
-      exportedClaimRows(overlayDuesWithCanonicalItems(caseData.dues, caseData.claimItems, { caseId }), caseData.claimItems),
-      await readFilingInterestStart(this.prisma, caseData),
-    );
+    const alacakKalemleri = this.mapDuesToAlacakKalemleri(await readExportedClaims(this.prisma, caseData));
     return { caseData, takipTuru, alacakKalemleri };
   }
 
@@ -362,7 +357,7 @@ export class UyapCaseMapperService {
   /**
    * Due listesini UYAP AlacakKalemi formatına dönüştür
    */
-  private mapDuesToAlacakKalemleri(dues: ExportedClaimRow[], interestStartOf?: FilingInterestStart): UyapAlacakKalemi[] {
+  private mapDuesToAlacakKalemleri(dues: ExportedClaimRow[]): UyapAlacakKalemi[] {
     return dues.map((due) => {
       const kalem: UyapAlacakKalemi = {
         tur: this.mapDueType(due.type),
@@ -374,7 +369,7 @@ export class UyapCaseMapperService {
       // Faiz bilgisi ekle
       if (due.interestType && due.interestStartDate) {
         kalem.faiz = {
-          baslangicTarihi: interestStartOf?.(due) ?? due.interestStartDate.toISOString().split('T')[0],
+          baslangicTarihi: due.interestStart ?? due.interestStartDate.toISOString().split('T')[0],
           faizTuruKodu: this.mapInterestTypeToCode(due.interestType),
           faizTuruAciklama: this.getInterestTypeDescription(due.interestType),
           faizOrani: due.interestRate ? Number(due.interestRate) : undefined,

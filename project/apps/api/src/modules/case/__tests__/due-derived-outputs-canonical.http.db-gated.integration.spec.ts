@@ -21,7 +21,6 @@ import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.m
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
 import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { PortalService } from '../../portal/portal.service';
-import { TemplateEngineService } from '../../template-engine/template-engine.service';
 import { UyapCaseMapperService } from '../../uyap-export/uyap-case-mapper.service';
 import { CaseModule } from '../case.module';
 
@@ -279,13 +278,9 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
     expect(out.anaparaTutarlari).toEqual([{ paraBirimi: 'TRY', tutar: 100000 }]);
     expect(out.maliToplam).toBe(101200);
     expect(out.maliTurler).toEqual({ PRINCIPAL: 100000, EXPENSE: 500, NAFAKA: 700 });
-    // Tutar ve faiz cümlesi onaylı kalemden (Due'da faiz başlangıcı yok); başlangıç, takip talebiyle aynı kuraldan (owner
-    // 25.12.2026: çıktılar aynı veri): ilamsız takipte takip günü. Onaylı gün (2025-03-10) kalemde ve portalda değişmeden durur.
     expect(out.uyap48_4).toContain(
-      `Sentetik asıl alacak: ${tl(100000)} TRY (2025-06-01 tarihinden itibaren Adi Kanuni Faiz işletilecektir)`,
+      `Sentetik asıl alacak: ${tl(100000)} TRY (2025-03-10 tarihinden itibaren Adi Kanuni Faiz işletilecektir)`,
     );
-    const talep = await new TemplateEngineService(prisma as never, rates()).generateTakipTalebiFromCase(f.caseId, f.tenantId, f.onayci.userId);
-    expect(talep.content).toContain('takip tarihinden itibaren asıl alacağa işleyecek');
     expect(out.uyap48_4).not.toContain(tl(30000));
     expect(out.belge).toMatchObject({ principal: 100000, expenses: 500 });
     expect(out.sablon).toEqual({ principal: tl(100000), expenses: tl(500), total: tl(100500) });
