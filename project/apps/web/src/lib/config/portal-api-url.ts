@@ -20,18 +20,14 @@
  * FALLBACK SÖZLEŞMESİ (canonical emsal: lib/config/feature-flags.ts assertNoMockInProduction):
  *   development / test : `NEXT_PUBLIC_API_URL` yoksa açık `http://localhost:8080` fallback'i
  *                        YALNIZ BU CONFIG KATMANINDA uygulanır.
- *   production         : `NEXT_PUBLIC_API_URL` yok/boş ise SESSİZ localhost fallback YOKTUR —
- *                        `console.error` + `throw` ile fail-fast edilir.
+ *   production         : localhost fallback'i YOKTUR. Değişken hiç verilmemişse tarayıcıda AYNI ORIGIN;
+ *                        geçersiz değerde ve sunucu tarafında `console.error` + `throw` (fail-fast).
  */
 
-const DEV_FALLBACK_BASE_URL = "http://localhost:8080";
+import { DEFAULT_API_BASE_URL } from "../api-base-url";
 
 /** Yalnız http/https kabul edilir — `javascript:`/`data:` gibi şemalar reddedilir. */
 const ALLOWED_PROTOCOLS = new Set(["http:", "https:"]);
-
-function isProduction(): boolean {
-  return process.env.NODE_ENV === "production";
-}
 
 /**
  * Ham env değerini doğrular ve sondaki `/` karakterlerini temizler.
@@ -63,6 +59,9 @@ export function resolvePortalApiBaseUrl(): string {
   const normalized = normalizeBaseUrl(process.env.NEXT_PUBLIC_API_URL);
   if (normalized) return normalized;
 
+  // `NODE_ENV` doğrudan karşılaştırılır: üretim derlemesinde bu dal ve içindeki adres paketten düşer (R8-3).
+  if (process.env.NODE_ENV !== "production") return DEFAULT_API_BASE_URL;
+
   // AYNI ORIGIN MODU (2026-09-21): production'da env yoksa ve kod TARAYICIDA çalışıyorsa taban
   // BOŞ döner; istekler `/api/...` olarak sayfanın kendi origin'ine gider ve kenar katmanı `/api`
   // yolunu API'ye yönlendirir. Bu SESSİZ localhost fallback'i DEĞİLDİR — localhost'a hiç gidilmez;
@@ -73,18 +72,14 @@ export function resolvePortalApiBaseUrl(): string {
   // (boşluk, `javascript:`, protokolsüz host) yapılandırma hatasıdır ve aşağıda eskisi gibi fail-fast eder.
   const raw = process.env.NEXT_PUBLIC_API_URL;
   const notConfigured = raw === undefined || raw === "";
-  if (isProduction() && notConfigured && typeof window !== "undefined") return "";
+  if (notConfigured && typeof window !== "undefined") return "";
 
-  if (isProduction()) {
-    const error = new Error(
-      "[CONFIG] NEXT_PUBLIC_API_URL production'da tanımlı ve geçerli bir http(s) URL olmalıdır. " +
-        "localhost fallback'i production'da uygulanmaz.",
-    );
-    console.error(error);
-    throw error;
-  }
-
-  return DEV_FALLBACK_BASE_URL;
+  const error = new Error(
+    "[CONFIG] NEXT_PUBLIC_API_URL production'da tanımlı ve geçerli bir http(s) URL olmalıdır. " +
+      "localhost fallback'i production'da uygulanmaz.",
+  );
+  console.error(error);
+  throw error;
 }
 
 /**

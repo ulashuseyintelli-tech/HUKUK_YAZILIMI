@@ -37,6 +37,10 @@ describe("R8-3 — API adresi web derlemesine gömülmez", () => {
     expect(using(/^(?!\s*(?:\*|\/\/)).*fetch\(\s*["'`]https?:\/\/(localhost|127\.0\.0\.1)/m)).toEqual([]);
   });
 
+  it("yerel API adresi kodda yalnız geliştirme varsayılanı olarak, tek yerde durur", () => {
+    expect(using(/^(?!\s*(?:\*|\/\/|\/\*)).*https?:\/\/(localhost|127\.0\.0\.1):\d/m)).toEqual(["lib/api-base-url.ts"]);
+  });
+
   it("derleme ayarı API adresini paket ortamına koymaz", () => {
     expect(readFileSync(resolve(SRC, "../next.config.js"), "utf8")).not.toMatch(/NEXT_PUBLIC_API_URL/);
   });
