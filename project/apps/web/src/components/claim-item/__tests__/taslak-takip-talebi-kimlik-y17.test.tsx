@@ -159,4 +159,12 @@ describe("FINAL-R04 — borçlu adresi taslak belgede sessizce boş kalmaz", () 
     await adresler([{ type: "INDIVIDUAL", name: "Adressiz Borçlu" }]);
     expect(screen.getByTestId("taslak-belge-borclu-notu").textContent).toContain("Adresi olmayan borçlu: Adressiz Borçlu");
   });
+
+  it("kayıtlı adresi olup hiçbiri kullanılamayan borçluya 'adresi olmayan' denmez; neden ve yapılacak iş söylenir", async () => {
+    await adresler([{ type: "INDIVIDUAL", name: "Kullanılamayan Borçlu", address: "", noUsableAddress: true }]);
+    const not = screen.getByTestId("taslak-belge-borclu-notu").textContent!;
+    expect(not).toContain("Kayıtlı adresleri kendiliğinden kullanılamayan borçlu: Kullanılamayan Borçlu");
+    expect(not).toContain("Borçlu adımında adres seçin");
+    expect(not).not.toContain("Adresi olmayan borçlu");
+  });
 });

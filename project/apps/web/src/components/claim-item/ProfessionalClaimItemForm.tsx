@@ -483,7 +483,7 @@ interface Props {
   executionOffice?: { name: string; city: string; uyapCode?: string };
   creditors?: Array<{ clientId?: string; type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; taxOffice?: string; address?: string }>;
   lawyers?: Array<{ name: string; barNumber: string; barCity: string; address?: string }>;
-  debtors?: Array<{ type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; taxOffice?: string; address?: string; city?: string; district?: string; addressNotice?: string; role?: string }>;
+  debtors?: Array<{ type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; taxOffice?: string; address?: string; city?: string; district?: string; addressNotice?: string; noUsableAddress?: boolean; role?: string }>;
   /** K3-L Faz 2b: dosya borçluları (rol + lehine aval) — çek tazminatı taslak önizlemesinde sorumlu kümesi için */
   caseDebtors?: CheckPenaltyPreviewDebtor[];
   /**
@@ -1449,7 +1449,8 @@ export function ProfessionalClaimItemForm({
   const maskeliKimlikliTaraflar = [...(creditors || []).filter((p) => !identityWrittenByServer(p)), ...(debtors || [])]
     .filter(hasMaskedIdentity).map((p) => p.name || 'adsız taraf');
   const adresiAcilistaGelecekler = (debtors || []).filter((d) => d.addressNotice && !d.address).map((d) => d.name || 'adsız borçlu');
-  const adressizBorclular = (debtors || []).filter((d) => !d.address && !d.addressNotice).map((d) => d.name || 'adsız borçlu');
+  const adressizBorclular = (debtors || []).filter((d) => !d.address && !d.addressNotice && !d.noUsableAddress).map((d) => d.name || 'adsız borçlu');
+  const kullanilamayanAdresliler = (debtors || []).filter((d) => d.noUsableAddress).map((d) => d.name || 'adsız borçlu');
   const TASLAK_BELGE_ENGEL_MESAJI = "Masraf hesaplanamadığı için taslak belge (PDF / XML) üretilemez.";
   const tahsilOranlariGecerli = (!paraBirimiKisitli || satirAlani("tahsil_0")?.durum === "GECERLI") && !masrafHesaplanamadi;
   // Tutar yerine "gösterilemez" / "hesaplanamadı" yazılan toplam satırı vurgulu tutar biçimiyle (büyük, renkli) basılmaz
@@ -2661,12 +2662,16 @@ export function ProfessionalClaimItemForm({
                 </p>
               )}
               {/* FINAL-R04: borçlunun adresi taslakta sessizce boş kalmaz; kapsam dışı kayıtlı borçluda kayıttaki bilgi açıklanmaz */}
-              {isCalculated && hesapOzeti.length > 0 && (adresiAcilistaGelecekler.length > 0 || adressizBorclular.length > 0) && (
+              {isCalculated && hesapOzeti.length > 0 && (adresiAcilistaGelecekler.length > 0 || adressizBorclular.length > 0 || kullanilamayanAdresliler.length > 0) && (
                 <p data-testid="taslak-belge-borclu-notu" className="text-[9px] text-amber-800">
                   {adresiAcilistaGelecekler.length > 0 && (
                     <>Taslakta sizin yazdığınız ad kullanılır; kayıtlı ad ve adres dosya açılınca kayıttan gelir: {adresiAcilistaGelecekler.join(', ')}. </>
                   )}
-                  {adressizBorclular.length > 0 && <>Adresi olmayan borçlu: {adressizBorclular.join(', ')}. Taslakta adres boş kalır.</>}
+                  {adressizBorclular.length > 0 && <>Adresi olmayan borçlu: {adressizBorclular.join(', ')}. Taslakta adres boş kalır. </>}
+                  {kullanilamayanAdresliler.length > 0 && (
+                    <>Kayıtlı adresleri kendiliğinden kullanılamayan borçlu: {kullanilamayanAdresliler.join(', ')} (adres tebligata elverişsiz
+                    ya da borçlunun kendi adresi sayılmıyor). Taslakta adres boş kalır; Borçlu adımında adres seçin.</>
+                  )}
                 </p>
               )}
               {/* Takip Talebi İndirme Butonları */}
