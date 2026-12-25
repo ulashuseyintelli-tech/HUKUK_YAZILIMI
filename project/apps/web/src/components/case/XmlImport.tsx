@@ -11,28 +11,17 @@ import {
   FileText,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { readExchangeXmlSummary, type ExchangeXmlSummary } from "@/lib/exchange-xml-summary";
 
 interface XmlImportProps {
   onImportComplete?: (caseId: string) => void;
-}
-
-interface ParsedXmlData {
-  dosyaTipi: string;
-  takipTuru: string;
-  mahiyetKodu: string;
-  birimKodu: string;
-  takipTarihi: string;
-  tarafSayisi: number;
-  alacakKalemiSayisi: number;
-  toplamTutar: number;
-  paraBirimi: string;
 }
 
 export function XmlImport({ onImportComplete }: XmlImportProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [parsing, setParsing] = useState(false);
-  const [parsedData, setParsedData] = useState<ParsedXmlData | null>(null);
+  const [parsedData, setParsedData] = useState<ExchangeXmlSummary | null>(null);
   const [xmlContent, setXmlContent] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
@@ -56,7 +45,7 @@ export function XmlImport({ onImportComplete }: XmlImportProps) {
       
       // XML'i parse et
       setParsing(true);
-      const parsed = parseXml(content);
+      const parsed = readExchangeXmlSummary(content);
       setParsedData(parsed);
     } catch (err: any) {
       setError(err.message || 'XML dosyası okunamadı');
@@ -64,44 +53,6 @@ export function XmlImport({ onImportComplete }: XmlImportProps) {
       setUploading(false);
       setParsing(false);
     }
-  };
-
-  const parseXml = (xml: string): ParsedXmlData => {
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(xml, 'text/xml');
-    
-    // Parse error kontrolü
-    const parseError = doc.querySelector('parsererror');
-    if (parseError) {
-      throw new Error('Geçersiz XML formatı');
-    }
-
-    const dosya = doc.querySelector('dosya');
-    if (!dosya) {
-      throw new Error('XML içinde <dosya> elementi bulunamadı');
-    }
-
-    const taraflar = doc.querySelectorAll('taraf');
-    const alacakKalemleri = doc.querySelectorAll('alacakKalemi');
-    
-    // Toplam tutarı hesapla
-    let toplamTutar = 0;
-    alacakKalemleri.forEach(kalem => {
-      const tutar = kalem.querySelector('tutar')?.textContent;
-      if (tutar) toplamTutar += parseFloat(tutar);
-    });
-
-    return {
-      dosyaTipi: dosya.getAttribute('dosyaTipi') || '1',
-      takipTuru: dosya.getAttribute('takipTuru') || '1',
-      mahiyetKodu: dosya.getAttribute('mahiyetKodu') || '',
-      birimKodu: dosya.getAttribute('birimKodu') || '',
-      takipTarihi: dosya.getAttribute('takipTarihi') || '',
-      tarafSayisi: taraflar.length,
-      alacakKalemiSayisi: alacakKalemleri.length,
-      toplamTutar,
-      paraBirimi: dosya.getAttribute('paraBirimi') || 'TL',
-    };
   };
 
   const handleImport = async () => {
