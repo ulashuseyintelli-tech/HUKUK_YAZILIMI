@@ -3,16 +3,15 @@
  * alacak iki kez yazılmaz. Gerçek HTTP kanıtı: template-engine/__tests__/faiz-orani-tek-kaynak.http.db-gated.integration.spec.ts
  */
 import { ClaimItemType } from '@prisma/client';
-import { overlayDuesWithCanonicalItems } from '../../case/due-canonical-overlay';
-import { exportedClaimRows, exportedClaims, missingInterestWarnings } from '../uyap-export-claim-rows';
+import { exportedClaims, missingInterestWarnings } from '../uyap-export-claim-rows';
 
 const due = (id: string, amount: number, extra: object = {}) => ({ id, type: 'PRINCIPAL', amount, currency: 'TRY', description: id, ...extra });
 const item = (id: string, amount: number, extra: object = {}) => ({ id, itemType: 'PRINCIPAL', status: 'ACTIVE', amount, currency: 'TRY', description: id, metadata: null, ...extra });
 const bound = (dueId: string) => ({ metadata: { dueSync: { sourceDueId: dueId } } });
 const rows = (dues: object[], items: object[]) =>
-  exportedClaimRows(overlayDuesWithCanonicalItems(dues as never[], items as never), items as never).map((r) => [r.type, r.description, Number(r.amount), r.currency]);
+  exportedClaims({ id: 'c', caseDate: new Date('2026-07-01'), dues, claimItems: items } as never).map((r) => [r.type, r.description, Number(r.amount), r.currency]);
 
-describe('exportedClaimRows', () => {
+describe('exportedClaims', () => {
   it('kalem kaydı olmayan eski dosyada yalnız Due satırları yazılır', () => {
     expect(rows([due('d1', 100)], [])).toEqual([['PRINCIPAL', 'd1', 100, 'TRY']]);
   });
@@ -69,6 +68,34 @@ describe('exportedClaimRows', () => {
     // Bağlı kalemin dayanağı Due satırına taşınır; bağsız Due'da faiz işlemez işareti okunur
     expect(warnings([due('d1', 1, { interestType: null, interestStartDate: null })], [item('i1', 1, { interestType: 'YASAL', interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE', ...bound('d1') })])).toEqual([]);
     expect(warnings([due('d1', 1, { accruesInterest: false })], [])).toEqual([]);
+  });
+
+  it('türü zengin kodda kayıtlı ama yazılamayan faiz "kayıtlı değil" diye bildirilmez; gerçekten eksik olan gün ayrıca söylenir', () => {
+    const warnings = (item_: object) => missingInterestWarnings(exportedClaims({ id: 'c', caseDate: new Date('2026-07-01'), dues: [], claimItems: [item('x', 1, item_)] } as never));
+    const start = { interestStartDate: new Date('2026-07-01') };
+    for (const [interestTypeCode, name] of [['CONTRACTUAL', 'sözleşme faizi'], ['MEVDUAT_TL_KAMU', 'mevduat faizi'], ['TTK_1530', 'TTK m.1530']]) {
+      const [text, ...rest] = warnings({ interestTypeCode, ...start });
+      expect(rest).toEqual([]);
+      expect(text).toContain(name);
+      expect(text).toContain("UYAP'ta elle girin");
+      expect(text).not.toMatch(/kayıtlı değil|tamamlayın/);
+    }
+    expect(warnings({ interestTypeCode: 'CONTRACTUAL' })[0]).toMatch(/elle girin.*faiz başlangıç günü kayıtlı değil/);
+  });
+
+  it('bağsız eski kayıt: masraf / işlemiş faiz satırının yazılmayan faiz alanları fark sayılmaz; eşdeğer tür adları aynıdır', () => {
+    const start = { interestStartDate: new Date('2026-07-01') };
+    expect(rows(
+      [due('d1', 100, { interestType: 'AVANS', ...start }), due('d2', 5, { type: 'EXPENSE' }), due('d3', 7, { type: 'INTEREST', interestType: 'YASAL' })],
+      [item('i1', 100, { interestType: 'TICARI', interestTypeCode: 'COMMERCIAL_AVANS_3095_2_2', ...start }), item('i2', 5, { itemType: 'EXPENSE', interestAccrualStatus: 'NO_INTEREST' }), item('i3', 7, { itemType: 'INTEREST', interestAccrualStatus: 'NO_INTEREST' })],
+    ).map(([, name]) => name)).toEqual(['d1', 'd2', 'd3']);
+  });
+
+  it('bağlı ve bağsız eski kayıt birlikteyse yalnız bağsız olanın yerine kalem yazılır', () => {
+    expect(rows(
+      [due('d1', 60, { type: 'KIRA' }), due('d2', 40)],
+      [item('i1', 60, bound('d1')), item('i2', 40, { interestType: 'YASAL', interestStartDate: new Date('2026-07-01') })],
+    )).toEqual([['KIRA', 'i1', 60, 'TRY'], ['PRINCIPAL', 'i2', 40, 'TRY']]);
   });
 
   it('her kalem türü bir UYAP satır türüne eşlenir; açıklaması boş kalem Türkçe adıyla yazılır', () => {

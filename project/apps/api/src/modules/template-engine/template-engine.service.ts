@@ -25,7 +25,7 @@ import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
 import { claimsInterestBeforeFiling, filingClaimsOf, filingInterestOf, readFilingSelection } from './filing-claims';
-import { InterestRateUnavailableError } from '../interest-engine/rates/interest-rate-unavailable';
+import { InterestRateUnavailableError, stopWithoutRate } from '../interest-engine/rates/interest-rate-unavailable';
 import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
 import {
   draftInterestResolution,
@@ -519,7 +519,7 @@ export class TemplateEngineService {
     const { selection, instruments } = await readFilingSelection(this.prisma, caseRecord);
     // Dilekçeler faiz oranı basmaz (PETITION ve karşılıksız çek şikâyeti): oran aranmaz.
     const interestInfo = officialTotals === 'CASE'
-      ? await this.stopWithoutRate(() => filingInterestOf(this.prisma, this.rateProvider, tenantId, caseRecord, { filingDate, totals }, selection.kind))
+      ? await stopWithoutRate(() => filingInterestOf(this.prisma, this.rateProvider, tenantId, caseRecord, { filingDate, totals }, selection.kind))
       : INTEREST_NOT_RESOLVED;
     // Kira bilgilerini çek
     let leaseInfo: TemplateData['leaseInfo'] = undefined;
@@ -785,7 +785,7 @@ export class TemplateEngineService {
   async resolveDraftInterest(data: TemplateData, tenantId: string): Promise<TemplateData> {
     const draft = this.normalizeClientDraft(data);
     const { totals, claimItems, proceedingSelection } = draft;
-    const interestInfo = await this.stopWithoutRate(async () => {
+    const interestInfo = await stopWithoutRate(async () => {
       const date = toTurkeyCalendarDay(String(data.filingDate ?? ''));
       if (!date) throw new InterestRateUnavailableError('INVALID_DATE');
       const items = draftInterestResolution(data.interestInfo ?? {}, totals.principal || totals.total - totals.interest, totals.currency);
@@ -794,15 +794,6 @@ export class TemplateEngineService {
       return { ...info, ...claimedInterestStart(items, date, claimsInterestBeforeFiling(proceedingSelection!.kind, claimItems)) };
     });
     return { ...draft, interestInfo };
-  }
-
-  private async stopWithoutRate<T>(resolve: () => Promise<T>): Promise<T> {
-    try {
-      return await resolve();
-    } catch (error) {
-      if (error instanceof InterestRateUnavailableError) throw error.toHttp('Belge üretilmedi');
-      throw error;
-    }
   }
 
   private renderTemplate(template: any, data: TemplateData): string {

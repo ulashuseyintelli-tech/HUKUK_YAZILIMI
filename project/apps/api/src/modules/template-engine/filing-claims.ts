@@ -10,7 +10,7 @@ import { classifyClaimItemType } from '../interest-engine/classification/claim-i
 import { casePrincipalInterest, dueToClaimItemInput } from '../interest-engine/orchestration/case-principal-interest';
 import { readPolicyHoldClaimItemIds } from '../interest-engine/orchestration/claim-formation-policy-hold.reader';
 import { filingDayOf, toClaimItemInput, toISO } from '../interest-engine/orchestration/claim-item-input';
-import { InterestRateUnavailableError } from '../interest-engine/rates/interest-rate-unavailable';
+import { InterestRateUnavailableError, stopWithoutRate } from '../interest-engine/rates/interest-rate-unavailable';
 import type { RateProviderService } from '../interest-engine/rates/rate-provider.service';
 import {
   computeTemplateTotals,
@@ -267,7 +267,7 @@ export async function filingInterestItems(
  * `InterestRateUnavailableError` (çağıran belgeyi üretmez); varsayılan oran yoktur. `kind`: talep cümlesinin başlangıcı için;
  * cümle basmayan çağıran vermez.
  *
- * <remarks>Çağrıldığı yerler: filingClaimsOf() ile aynı.</remarks>
+ * <remarks>Çağrıldığı yerler: filingClaimsOf() ile aynı; ayrıca requireFilingInterest() → UYAP çıktıları.</remarks>
  */
 export async function filingInterestOf(
   prisma: PrismaService,
@@ -287,4 +287,23 @@ export async function filingInterestOf(
   const dueDates = new Map(records.map((item) => [item.id, toISO(item.dueDate) ?? undefined]));
   const own = items.map((item) => ({ ...item, dueDate: dueDates.get(item.claimItemId) }));
   return { ...info, ...claimedInterestStart(own, filingDate, claimsInterestBeforeFiling(kind, records)) };
+}
+
+/**
+ * UYAP çıktısının kapısı: takip talebi faiz oranı yüzünden üretilemiyorsa çıktı da aynı 400 ile durur (owner 25.12.2026,
+ * 4. madde). Faiz istenmeyen ve elle sabit oranlı kalem oran aramaz. `caseRecord`: `claimItems` ve `dues` ile yüklenmiş dosya.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - UyapXmlService.getCaseDataForExchange() → GET /uyap/xml/case/:caseId, indirme ve gönderim
+ * - UyapExportService.validateCaseForExport() → /uyap-export ön doğrulaması ve çıktıları
+ * </remarks>
+ */
+export async function requireFilingInterest(
+  prisma: PrismaService,
+  rates: Pick<RateProviderService, 'requireRateOnDate'>,
+  tenantId: string,
+  caseRecord: any,
+): Promise<void> {
+  await stopWithoutRate(() => filingInterestOf(prisma, rates, tenantId, caseRecord, filingClaimsOf(caseRecord)));
 }

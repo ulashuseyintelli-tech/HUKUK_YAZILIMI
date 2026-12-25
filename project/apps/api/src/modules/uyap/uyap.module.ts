@@ -1,6 +1,7 @@
 import { Module, OnModuleInit, forwardRef } from '@nestjs/common';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { PoaModule } from '../poa/poa.module';
+import { InterestEngineModule } from '../interest-engine/interest-engine.module';
 import { PolicyEngineModule } from '../policy-engine/policy-engine.module';
 import { ValidationGateModule } from '../validation-gate/validation-gate.module'; // PR-D4e-6: haciz karar-anı risk audit
 import { PermissionDiagnosticsModule } from '../permission-diagnostics/permission-diagnostics.module';
@@ -61,6 +62,7 @@ export * from './uyap-codes';
     ExpenseBlockReasonModule,
     CaseDebtorLifecycleGuardModule,
     CaseViewScopeModule,
+    InterestEngineModule, // faiz oranı kapısı (RateProviderService)
   ],
   controllers: [UyapController],
   providers: [

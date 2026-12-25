@@ -8,7 +8,8 @@ import { AuditService } from '../audit/audit.service';
 import { create } from 'xmlbuilder2';
 import { turkeyToday } from '../../common/turkey-calendar';
 import { filingDayOf } from '../interest-engine/orchestration/claim-item-input';
-import { filingInterestStartOf, type FilingInterestStart } from '../template-engine/filing-claims';
+import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
+import { filingInterestStartOf, requireFilingInterest, type FilingInterestStart } from '../template-engine/filing-claims';
 import { isTemplateEligibleClaimItem } from '../template-engine/template-case-classification';
 import { DebtorRole } from '@prisma/client';
 import {
@@ -484,6 +485,7 @@ export class UyapXmlService {
   constructor(
     private prisma: PrismaService,
     @Optional() private readonly auditService: AuditService = new AuditService(prisma),
+    @Optional() private readonly rateProvider: RateProviderService = new RateProviderService(prisma),
   ) {}
 
   /**
@@ -782,6 +784,7 @@ export class UyapXmlService {
           } 
         },
         claimItems: true,
+        dues: true, // kalem kaydı olmayan eski dosyada faiz oranı kapısı
         formType: true,
         mahiyetTipi: true,
       },
@@ -794,6 +797,7 @@ export class UyapXmlService {
     if (!caseRecord.debtors?.length) {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
     }
+    await requireFilingInterest(this.prisma, this.rateProvider, tenantId, caseRecord); // kimlik erişim izinden önce
 
     // Takip türü ve yolunu belirle
     const { dosyaTipi, takipTuru, takipYolu, takipSekli, mahiyetKodu } = 

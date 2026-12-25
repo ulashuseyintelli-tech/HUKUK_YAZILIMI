@@ -12,6 +12,7 @@
 import { HttpStatus } from '@nestjs/common';
 import { UyapExportService } from '../uyap-export.service';
 import { UyapExportController } from '../uyap-export.controller';
+import { sentetikOran } from '../../template-engine/__tests__/sentetik-oran';
 
 const client = (over: Record<string, unknown> = {}) => ({
   type: 'PERSON', firstName: 'Sentetik', lastName: 'Müvekkil', displayName: 'Sentetik Müvekkil', name: 'Sentetik Müvekkil',
@@ -26,11 +27,11 @@ function serviceWith(caseRow: any) {
   const prisma = { case: { findFirst: jest.fn(async () => caseRow), findMany: jest.fn(async () => [caseRow]) } };
   const mapper = { mapCasesToETakipDosyasi: jest.fn(async () => ({ takipTalepleri: [] })) };
   const xml = { buildXml: jest.fn(() => '<xml/>') };
-  const service = new UyapExportService(prisma as any, xml as any, mapper as any, {} as any);
+  const service = new UyapExportService(prisma as any, xml as any, mapper as any, {} as any, undefined, sentetikOran());
   return { service, mapper };
 }
 const caseRow = (clients: any[], debtors: any[]) => ({
-  id: 'case-1', fileNumber: '2026/1', uyapBirimKodu: 'SENTETIK-001',
+  id: 'case-1', fileNumber: '2026/1', caseDate: new Date('2026-07-01'), uyapBirimKodu: 'SENTETIK-001',
   caseClients: clients.map((c) => ({ client: c })),
   debtors: debtors.map((d) => ({ debtor: d })),
   dues: [{ id: 'due-1', type: 'PRINCIPAL', amount: 100, currency: 'TRY' }],

@@ -8,6 +8,7 @@
  * - template-engine/template-interest-info.ts → belge üretimi (Word, PDF, metin, XML, UDF)
  * - InterestEngineService.previewCalculation() → form ön izlemesi
  * - ExpenseRequestService → otomatik masraf matrahı
+ * - stopWithoutRate() → takip belgeleri ve UYAP çıktıları
  * - CaseBalanceService (döviz alacağının tanı iletisi), report-interest.ts
  * </remarks>
  */
@@ -101,5 +102,23 @@ export class InterestRateUnavailableError extends Error {
       },
       HttpStatus.BAD_REQUEST,
     );
+  }
+}
+
+/**
+ * Belge ya da UYAP çıktısı üretimi: faiz çözülemiyorsa istemciye dönen 400 (`INTEREST_RATE_UNAVAILABLE`).
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - TemplateEngineService.getCaseData() / resolveDraftInterest() → takip belgeleri ve taslaklar
+ * - requireFilingInterest() → iki UYAP çıktısı
+ * </remarks>
+ */
+export async function stopWithoutRate<T>(resolve: () => Promise<T>): Promise<T> {
+  try {
+    return await resolve();
+  } catch (error) {
+    if (error instanceof InterestRateUnavailableError) throw error.toHttp('Belge üretilmedi');
+    throw error;
   }
 }

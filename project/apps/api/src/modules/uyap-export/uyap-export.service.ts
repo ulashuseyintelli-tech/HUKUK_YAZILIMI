@@ -6,7 +6,9 @@ import { UyapXmlBuilderService } from './uyap-xml-builder.service';
 import { UyapCaseMapperService } from './uyap-case-mapper.service';
 import { UyapDocumentService } from './uyap-document.service';
 import { exportedClaims, missingInterestWarnings } from './uyap-export-claim-rows';
-import { ExportResultDto } from './dto/uyap-export.dto';
+import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
+import { requireFilingInterest } from '../template-engine/filing-claims';
+import { ExportResultDto, ExportStop } from './dto/uyap-export.dto';
 
 /** Gerçek kişinin ad VE soyadı ayrı alanlarda (boşluk dışı) kayıtlı mı. Tam ad (`name`) yerine GEÇMEZ. */
 function hasSeparateFullName(person: { firstName?: string | null; lastName?: string | null }): boolean {
@@ -35,6 +37,7 @@ export class UyapExportService {
     private documentService: UyapDocumentService,
     // K-EK-09: yalnız dosya görünüm kapsamı bayrağı açıkken kullanılır; bayrak açık + servis yok → 403 (fail-closed).
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
+    @Optional() private readonly rateProvider: RateProviderService = new RateProviderService(prisma),
   ) {}
 
   /**
@@ -72,6 +75,8 @@ export class UyapExportService {
       errors.push(...validationResult.errors);
       return {
         success: false,
+        code: validationResult.code,
+        reason: validationResult.reason,
         fileName: '',
         fileSize: 0,
         caseCount: 0,
@@ -143,6 +148,7 @@ export class UyapExportService {
     const warnings: string[] = [];
     const errors: string[] = [];
     const validCaseIds: string[] = [];
+    let stop: ExportStop = {};
 
     // Her case için validasyon
     for (const caseId of caseIds) {
@@ -151,6 +157,7 @@ export class UyapExportService {
       if (validationResult.errors.length > 0) {
         const caseInfo = cases.find(c => c.id === caseId);
         errors.push(`${caseInfo?.fileNumber}: ${validationResult.errors.join(', ')}`);
+        if (!stop.code) stop = { code: validationResult.code, reason: validationResult.reason };
       } else {
         validCaseIds.push(caseId);
         warnings.push(...validationResult.warnings.map(w => 
@@ -162,6 +169,7 @@ export class UyapExportService {
     if (validCaseIds.length === 0 || (allOrNothing && errors.length > 0)) {
       return {
         success: false,
+        ...stop,
         fileName: '',
         fileSize: 0,
         caseCount: 0,
@@ -208,9 +216,17 @@ export class UyapExportService {
     isValid: boolean;
     errors: string[];
     warnings: string[];
-  }> {
+  } & ExportStop> {
     const errors: string[] = [];
     const warnings: string[] = [];
+    let stop: ExportStop = {};
+    // Üretilemeyecek dosya: neden, dosya numarasıyla birlikte öteki doğrulama hataları gibi bildirilir
+    const stopWith = (error: unknown) => {
+      if (!(error instanceof HttpException)) throw error;
+      errors.push(error.message);
+      const { code, reason } = error.getResponse() as ExportStop;
+      if (!stop.code) stop = { code, reason };
+    };
 
     const caseData = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
@@ -264,15 +280,16 @@ export class UyapExportService {
       }
     }
 
+    // Faiz oranı: takip talebi duruyorsa UYAP dosyası da aynı kod ve nedenle durur
+    await requireFilingInterest(this.prisma, this.rateProvider, tenantId, caseData).catch(stopWith);
+
     // Alacak kalemi kontrolü
     try {
       const rows = exportedClaims({ ...caseData, dues: caseData.dues ?? [], claimItems: caseData.claimItems ?? [] });
       if (rows.length === 0) warnings.push('Dosyada alacak kalemi tanımlı değil');
       warnings.push(...missingInterestWarnings(rows));
     } catch (error) {
-      // Alacak satırları yazılamayan dosya: neden, dosya numarasıyla birlikte öteki doğrulama hataları gibi bildirilir
-      if (!(error instanceof HttpException)) throw error;
-      errors.push(error.message);
+      stopWith(error);
     }
 
     // UYAP birim kodu kontrolü
@@ -282,6 +299,7 @@ export class UyapExportService {
 
     return {
       isValid: errors.length === 0,
+      ...stop,
       errors,
       warnings,
     };
