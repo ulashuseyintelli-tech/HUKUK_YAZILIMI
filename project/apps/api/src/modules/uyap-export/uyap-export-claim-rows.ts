@@ -8,7 +8,7 @@ import { dueSyncSourceDueId, type DueCanonicalView } from '../case/due-canonical
 import { mapDueTypeToClaimItemType } from '../case/due-to-claim-item.mapper';
 import { getClaimItemTypeLabel, isTemplateEligibleClaimItem, templateTotalsBucket } from '../template-engine/template-case-classification';
 
-export type ExportedClaimRow = Pick<Due, 'type' | 'description' | 'amount' | 'currency' | 'interestType' | 'interestStartDate' | 'interestRate'>;
+export type ExportedClaimRow = Pick<Due, 'type' | 'description' | 'amount' | 'currency' | 'interestType' | 'interestStartDate' | 'interestRate'> & { dueDate: Date | null };
 
 const DUE_TYPE_OF_ITEM: Readonly<Record<ClaimItemType, DueType>> = {
   PRINCIPAL: 'PRINCIPAL',
@@ -33,6 +33,7 @@ const rowOfItem = (item: ClaimItem): ExportedClaimRow => ({
   description: item.description || getClaimItemTypeLabel(item.itemType),
   amount: item.demandedAmount ?? item.amount,
   currency: item.currency,
+  dueDate: item.dueDate,
   interestType: item.interestType,
   interestStartDate: item.interestStartDate,
   interestRate: item.interestRate,

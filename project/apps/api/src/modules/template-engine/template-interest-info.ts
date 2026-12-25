@@ -154,6 +154,10 @@ export async function resolveTemplateInterest(
   };
 }
 
+/** Takip öncesi faizi istenen kalemin başlangıcı: kayıtlı gün, yoksa vade, o da yoksa takip günü. */
+export const ownInterestStart = (item: { startDate?: string | null; dueDate?: string | null }, filingDate: string): string =>
+  item.startDate ?? item.dueDate ?? filingDate;
+
 /**
  * Faizin takipten önce işlemeye başladığı istenen dosyada talep cümlesinin başlangıcı. Kalemin faiz başlangıcı vadesiyse
  * "vade"; değilse hesap motorunun kullandığı gün yazılır ki cümle ile belgeye giren tutar aynı günden başlasın.
@@ -170,7 +174,7 @@ export function interestStartBeforeFiling(
   if (accruing.every((item) => item.startDate === filingDate)) return {};
   return {
     startsFrom: 'DATES',
-    startDates: accruing.map((item) => ({ amount: item.amount, currency: item.currency, date: item.startDate ?? item.dueDate ?? filingDate })),
+    startDates: accruing.map((item) => ({ amount: item.amount, currency: item.currency, date: ownInterestStart(item, filingDate) })),
   };
 }
 

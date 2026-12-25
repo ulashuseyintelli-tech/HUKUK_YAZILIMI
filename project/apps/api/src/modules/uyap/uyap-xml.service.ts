@@ -8,6 +8,7 @@ import { AuditService } from '../audit/audit.service';
 import { create } from 'xmlbuilder2';
 import { turkeyToday } from '../../common/turkey-calendar';
 import { filingDayOf } from '../interest-engine/orchestration/claim-item-input';
+import { readFilingInterestStart, type FilingInterestStart } from '../template-engine/filing-claims';
 import { isTemplateEligibleClaimItem } from '../template-engine/template-case-classification';
 import { DebtorRole } from '@prisma/client';
 import {
@@ -782,6 +783,7 @@ export class UyapXmlService {
         },
         claimItems: true,
         formType: true,
+        takipTuru: true,
         mahiyetTipi: true,
       },
     });
@@ -849,7 +851,7 @@ export class UyapXmlService {
     }));
 
     // Alacak kalemleri
-    const alacakKalemleri = this.buildAlacakKalemleri(caseRecord);
+    const alacakKalemleri = this.buildAlacakKalemleri(caseRecord, await readFilingInterestStart(this.prisma, caseRecord));
 
     // Çek/Senet bilgileri
     let cekler: UyapCek[] | undefined;
@@ -1059,14 +1061,14 @@ export class UyapXmlService {
     return mapping[role];
   }
 
-  private buildAlacakKalemleri(caseRecord: any): UyapAlacakKalemi[] {
+  private buildAlacakKalemleri(caseRecord: any, interestStartOf?: FilingInterestStart): UyapAlacakKalemi[] {
     const kalemleri: UyapAlacakKalemi[] = [];
     let siraNo = 1;
 
     // ClaimItems'dan: takip talebine giren kalemler, talep tutarıyla (iptal / feragat edilen kalem yazılmaz)
     const recorded = caseRecord.claimItems || [];
     for (const ci of recorded.filter(isTemplateEligibleClaimItem)) {
-      const faiz = this.projectClaimItemInterest(ci);
+      const faiz = this.projectClaimItemInterest(ci, interestStartOf);
       kalemleri.push({
         siraNo: siraNo++,
         aciklama: ci.description || 'Alacak',
@@ -1102,7 +1104,7 @@ export class UyapXmlService {
     return kalemleri;
   }
 
-  private projectClaimItemInterest(claimItem: any): UyapFaiz | undefined {
+  private projectClaimItemInterest(claimItem: any, interestStartOf?: FilingInterestStart): UyapFaiz | undefined {
     const result = resolveDormantNumericInterestProjection({
       claimItemId: claimItem.id,
       interestAccrualStatus: claimItem.interestAccrualStatus,
@@ -1123,7 +1125,8 @@ export class UyapXmlService {
     return {
       faizTuru: result.numericCode,
       faizOrani: result.interestRate ?? undefined,
-      baslangicTarihi: result.interestStartDate,
+      // Kayıtlı gün yukarıda doğrulandı; talepte istenen başlangıç takip talebinin kuralındandır
+      baslangicTarihi: interestStartOf?.(claimItem) ?? result.interestStartDate,
       islemisFaiz: claimItem.interestAmount ? Number(claimItem.interestAmount) : undefined,
     };
   }

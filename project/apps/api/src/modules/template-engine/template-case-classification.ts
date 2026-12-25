@@ -477,6 +477,10 @@ export function orderLawyersForSignature<T extends { hasSignatureAuthority?: boo
 const CLIENT_CLAIM_TYPE_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   COMMISSION: 'OTHER',
   KOMISYON: 'OTHER',
+  // Eski web sürümü asıl alacağı ekrandaki kalem türüyle gönderiyordu
+  ...Object.fromEntries(
+    ['CEK', 'SENET', 'FATURA', 'KREDI', 'BANKA', 'IPOTEK', 'REHIN', 'ILAM', 'NAFAKA_BIRIKIMIS', 'NAFAKA_ISLEYECEK'].map((type) => [type, 'PRINCIPAL']),
+  ),
 });
 
 export function normalizeClientClaimItemType(type: string): string {
@@ -512,6 +516,7 @@ const CLIENT_PENALTY_TYPES = new Set(['COMPENSATION', 'CEK_TAZMINATI', 'CHECK_PE
  *  - istemcinin kendi hesapladığı ÇEK TAZMİNATI satırı (kör "asıl alacak × %10") belgeye ve toplama GİRMEZ: kayıtlı
  *    kalem değildir; `draftExcludedItems` içinde raporlanır ve taslakta not olarak belirtilir;
  *  - toplamlar SUNUCUDA kalan kalemlerden yeniden hesaplanır (istemci toplamı ezilir);
+ *  - işlemiş faizi yalnız toplamda gönderen eski istemcide o tutar faiz satırı olur: belgeden düşmez, dönemi ikinci kez istenmez;
  *  - takip yolu yalnız AÇIK etiketten çözülür; avukat adı veride değiştirilmez (unvan üretim yerinde tek kez);
  *  - K3-L Faz 2b: SUNUCU taslak hesabı verildiyse (`serverDraftPenalty`) çek tazminatı satırı O tutarla, açıkça
  *    "TASLAK — onay bekliyor" etiketiyle eklenir ve toplama girer; istemcinin kendi satırı yine kullanılmaz;
@@ -519,7 +524,7 @@ const CLIENT_PENALTY_TYPES = new Set(['COMPENSATION', 'CEK_TAZMINATI', 'CHECK_PE
  *
  * /// <remarks>
  * /// Çağrıldığı yerler:
- * ///  - TemplateEngineService.generateTakipTalebiWord()/generateTakipTalebiPdf() (istemci yolu)
+ * ///  - TemplateEngineService.normalizeClientDraft() (istemci yolu, bütün biçimler)
  * /// </remarks>
  */
 export function normalizeClientTemplateData<T extends {
@@ -552,6 +557,10 @@ export function normalizeClientTemplateData<T extends {
     claimItems.push({ ...item, type, description: item.description || getClaimItemTypeLabel(type), amount: Number(item.amount) || 0 });
   }
   const currency = data.totals?.currency || claimItems[0]?.currency || 'TRY';
+  const interestTotal = Number(data.totals?.interest) || 0;
+  if (interestTotal > 0 && !claimItems.some((item) => item.amount > 0 && templateTotalsBucket(item.type) === 'interest')) {
+    claimItems.push({ type: 'INTEREST', description: getClaimItemTypeLabel('INTEREST'), amount: interestTotal, currency } as T['claimItems'][number]);
+  }
   const draftComputedItems: Array<{ type: 'CHECK_PENALTY'; amount: number; currency: string; source: 'SERVER_PREVIEW'; previewHash: string }> = [];
   let draftPenaltyNotice: string | undefined;
   if (serverDraftPenalty?.status === 'HESAPLANDI' && serverDraftPenalty.amount > 0) {

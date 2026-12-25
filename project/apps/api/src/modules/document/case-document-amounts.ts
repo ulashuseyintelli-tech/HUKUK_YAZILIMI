@@ -12,6 +12,7 @@ import { INTEREST_RATE_UNAVAILABLE_CODE, InterestRateUnavailableError } from '..
 import type { RateProviderService } from '../interest-engine/rates/rate-provider.service';
 import { readCaseInterest, readPrincipalFreeInterest } from '../report/report-interest';
 import {
+  DOCUMENT_KIND_UNKNOWN,
   claimsInterestBeforeFiling,
   filingClaimsOf,
   filingInterestItems,
@@ -115,9 +116,6 @@ export async function readCaseDocumentAmounts(
     throw error;
   }
 }
-
-const DOCUMENT_KIND_UNKNOWN =
-  'Takip öncesi faizin istenip istenmediği belirlenemedi: kambiyo takibinde belge türü (çek / senet) belli değil. Dosyaya kambiyo senedi kaydı ekleyin ya da takip türünü (Kambiyo - Çek / Kambiyo - Senet) seçin.';
 
 const interestUnavailable = (reason: string): BadRequestException =>
   new BadRequestException({ code: INTEREST_RATE_UNAVAILABLE_CODE, reason: 'CASE_INTEREST_UNAVAILABLE', message: `Belge üretilmedi: ${reason}` });

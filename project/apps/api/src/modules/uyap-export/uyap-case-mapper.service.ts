@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
+import { readFilingInterestStart, type FilingInterestStart } from '../template-engine/filing-claims';
 import { exportedClaimRows, type ExportedClaimRow } from './uyap-export-claim-rows';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { protectCaseDocumentClients } from '../client/client-document-identity';
@@ -97,6 +98,8 @@ export class UyapCaseMapperService {
         claimItems: true,
         caseInstruments: { select: { id: true } },
         dues: true,
+        formType: true,
+        takipTuru: true,
       },
     });
 
@@ -131,6 +134,7 @@ export class UyapCaseMapperService {
     // Due satırı olmayan kalemler de eklenir.
     const alacakKalemleri = this.mapDuesToAlacakKalemleri(
       exportedClaimRows(overlayDuesWithCanonicalItems(caseData.dues, caseData.claimItems, { caseId }), caseData.claimItems),
+      await readFilingInterestStart(this.prisma, caseData),
     );
     return { caseData, takipTuru, alacakKalemleri };
   }
@@ -358,7 +362,7 @@ export class UyapCaseMapperService {
   /**
    * Due listesini UYAP AlacakKalemi formatına dönüştür
    */
-  private mapDuesToAlacakKalemleri(dues: ExportedClaimRow[]): UyapAlacakKalemi[] {
+  private mapDuesToAlacakKalemleri(dues: ExportedClaimRow[], interestStartOf?: FilingInterestStart): UyapAlacakKalemi[] {
     return dues.map((due) => {
       const kalem: UyapAlacakKalemi = {
         tur: this.mapDueType(due.type),
@@ -370,7 +374,7 @@ export class UyapCaseMapperService {
       // Faiz bilgisi ekle
       if (due.interestType && due.interestStartDate) {
         kalem.faiz = {
-          baslangicTarihi: due.interestStartDate.toISOString().split('T')[0],
+          baslangicTarihi: interestStartOf?.(due) ?? due.interestStartDate.toISOString().split('T')[0],
           faizTuruKodu: this.mapInterestTypeToCode(due.interestType),
           faizTuruAciklama: this.getInterestTypeDescription(due.interestType),
           faizOrani: due.interestRate ? Number(due.interestRate) : undefined,

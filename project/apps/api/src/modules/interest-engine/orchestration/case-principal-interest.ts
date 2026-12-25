@@ -60,14 +60,20 @@ export function casePrincipalInterest(source: CaseInterestSource, items: ClaimIt
  * <remarks>Çağrıldığı yerler: casePrincipalInterest() çağıranları (belge, açılış masraf talebi).</remarks>
  */
 export function dueToClaimItemInput(
-  due: Pick<Due, 'id' | 'amount' | 'currency' | 'interestType' | 'interestTypeCode' | 'interestRate' | 'accruesInterest'>,
+  due: Pick<Due, 'id' | 'amount' | 'currency' | 'interestType' | 'interestTypeCode' | 'interestRate' | 'interestStartDate' | 'accruesInterest'>,
   itemType: 'PRINCIPAL' | 'INTEREST',
 ): ClaimItemInput {
   const base = { id: due.id, itemType, amount: toNum(due.amount) ?? 0, currency: due.currency, status: 'ACTIVE' };
   if (itemType === 'PRINCIPAL' && due.accruesInterest === false) return { ...base, interestAccrualStatus: 'NO_INTEREST' };
   const mapped = due.interestType ? tryMapInterestTypeString(due.interestType) : null;
   const code = due.interestTypeCode ? mapPersistedInterestTypeCode(due.interestTypeCode) : mapped?.ok ? mapped.code : null;
-  return { ...base, interestTypeCode: code, interestType: code ? null : due.interestType, interestRate: toNum(due.interestRate) };
+  return {
+    ...base,
+    interestTypeCode: code,
+    interestType: code ? null : due.interestType,
+    interestRate: toNum(due.interestRate),
+    interestStartDate: toISO(due.interestStartDate),
+  };
 }
 
 /** Faizi çözülemeyen kalem → kullanıcıya ne yapacağını söyleyen tek hata. */

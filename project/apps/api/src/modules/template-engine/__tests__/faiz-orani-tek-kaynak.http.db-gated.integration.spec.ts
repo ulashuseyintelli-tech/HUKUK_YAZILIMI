@@ -9,6 +9,8 @@ import { INestApplication } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import * as AdmZip from 'adm-zip';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import * as request from 'supertest';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
@@ -37,6 +39,8 @@ if (process.env.CI && !TEST_DB_URL) throw new Error('FAIZ-ORANI-TEK-KAYNAK DB ga
 const describeDb = TEST_DB_URL ? describe : describe.skip;
 
 const REJECTION_CODE = 'INTEREST_RATE_UNAVAILABLE';
+/** Web ekranının üç düğmesinin gönderdiği gövdeler; web testi (taslak-belge-tek-govde) ekranı bu dosyayla karşılaştırır. */
+const webDraftBodies = JSON.parse(readFileSync(join(__dirname, 'fixtures/web-taslak-govdeleri.json'), 'utf8')) as Record<string, { word: any; pdf: any; xml: any }>;
 const KINDS = ['takip-talebi', 'odeme-emri', 'icra-emri'] as const;
 
 type RateKey = 'legal24' | 'legal31' | 'avans4425' | 'avans3975';
@@ -364,8 +368,8 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
   });
 
   describe('alacak kalemi kaydı olmayan eski dosya (yalnız dosya kalemi / Due)', () => {
-    const mkDueCase = async (caseDate: string, dues: Array<Record<string, unknown>>) => {
-      const caseId = await mkCase('a', caseDate, []);
+    const mkDueCase = async (caseDate: string, dues: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}) => {
+      const caseId = await mkCase('a', caseDate, [], extra);
       for (const due of dues) {
         await db.due.create({ data: { caseId, type: 'PRINCIPAL', amount: 36_500, dueDate: day(caseDate), ...due } as never });
       }
@@ -382,6 +386,20 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       expect(doc.text).toContain(phrase);
       expect(doc.word).toContain(phrase);
       expect(doc.pdf).toContain(stripWhitespace(phrase));
+    });
+
+    it.each<[string, Record<string, unknown>, string, RegExp]>([
+      ['faiz başlangıcı vadeden farklı: kayıtlı gün', { interestStartDate: day('2026-02-10') }, '10.02.2026 tarihinden', /<StartsFrom>DATES<\/StartsFrom>\s*<StartDate>2026-02-10</],
+      ['faiz başlangıcı vadeyle aynı: vade', { interestStartDate: day('2026-01-15') }, 'vade tarihinden', /<StartsFrom>VADE</],
+      ['faiz başlangıcı yazılmamış: vade', {}, 'vade tarihinden', /<StartsFrom>VADE</],
+    ])('kambiyo senet dosyasında talep cümlesi Due satırının faiz başlangıcını yazar — %s', async (_name, due, start, xml) => {
+      const caseId = await mkDueCase('2026-07-01', [{ interestTypeCode: 'CONTRACTUAL', interestRate: 36.5, dueDate: day('2026-01-15'), ...due }], { type: 'BOND', proceedingType: 'CAMBIO' });
+      const doc = await outputs(caseId);
+      const phrase = ` ve ${start} itibaren asıl alacağa işleyecek (YILLIK`;
+      expect(doc.text).toContain(phrase);
+      expect(doc.word).toContain(phrase);
+      expect(doc.pdf).toContain(stripWhitespace(phrase));
+      expect(doc.xml).toMatch(xml);
     });
 
     it('kalem türü yazılı değilse dosya düzeyi faiz türü kullanılır; türleri farklı kalemler ayrı yazılır', async () => {
@@ -719,6 +737,46 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
         expect((await get(`/uyap-export/validate/${caseId}`)).body.warnings).not.toContain('Dosyada alacak kalemi tanımlı değil');
       });
 
+      it.each<[string, ItemInput[], number]>([
+        ['kayıtlı işlemiş faiz: dönem tutar olarak yazılır, ikinci kez istenmez', [recorded('INTEREST', 240)], 240],
+        ['feragat edilmiş işlemiş faiz geri gelmez', [recorded('INTEREST', 240, { status: 'WAIVED' })], 0],
+        ['takip öncesi faiz kaydı yok', [], 0],
+      ])('iki UYAP XML faizi takip talebi gibi takip gününden ister — %s', async (_name, interest, amount) => {
+        // Kalemin faiz başlangıcı takipten 10 gün önce: 36.500 × %24 × 10/365 = 240 TL
+        const caseId = await mkCase('a', '2026-07-01', [legal({ start: '2026-06-21' }), ...interest]);
+        expect((await outputs(caseId)).text).toContain(' ve takip tarihinden itibaren asıl alacağa işleyecek (YILLIK');
+        const text = claimText(await binary(`/uyap-export/download/${caseId}`));
+        expect(text).toContain(`Asıl alacak: ${tl(36_500)} TRY (2026-07-01 tarihinden itibaren Adi Kanuni Faiz`);
+        expect(text.includes(`INTEREST: ${tl(240)} TRY`)).toBe(amount > 0);
+        const eTakip = (await get(`/uyap/xml/case/${caseId}`)).body.xml as string;
+        expect([...eTakip.matchAll(/<baslangicTarihi>([^<]*)</g)].map((m) => m[1])).toEqual(['2026-07-01']);
+        for (const out of [text, eTakip]) expect(out).not.toContain('2026-06-21');
+      });
+
+      it('eski dosyada (yalnız Due) da dışa aktarım faizi takip gününden ister', async () => {
+        const caseId = await mkCase('a', '2026-07-01', []);
+        await db.due.create({ data: { caseId, type: 'PRINCIPAL', amount: 36_500, currency: 'TRY', dueDate: day('2026-06-21'), interestType: 'YASAL', interestStartDate: day('2026-06-21') } as never });
+        await db.due.create({ data: { caseId, type: 'INTEREST', amount: 240, currency: 'TRY', dueDate: day('2026-07-01') } as never });
+        expect(claimText(await binary(`/uyap-export/download/${caseId}`))).toContain(`${tl(36_500)} TRY (2026-07-01 tarihinden itibaren`);
+      });
+
+      it.each<[string, ItemInput[], string, string]>([
+        ['kayıtlı faiz yok: kaydın kendi günü', [], '2026-02-10', '10.02.2026'],
+        ['kayıtlı işlemiş faiz', [recorded('INTEREST', 240)], '2026-07-01', 'takip'],
+        ['feragat edilmiş işlemiş faiz', [recorded('INTEREST', 240, { status: 'WAIVED' })], '2026-07-01', 'takip'],
+      ])('kambiyo senet dosyasında e-Takip XML başlangıcı takip talebinin cümlesiyle aynıdır — %s', async (_name, interest, start, printed) => {
+        const caseId = await mkCase('a', '2026-07-01', [legal({ start: '2026-02-10', due: '2026-01-15' }), ...interest], { type: 'BOND', proceedingType: 'CAMBIO' });
+        expect((await outputs(caseId)).text).toContain(` ve ${printed} tarihinden itibaren asıl alacağa işleyecek (YILLIK`);
+        const eTakip = (await get(`/uyap/xml/case/${caseId}`)).body.xml as string;
+        expect([...eTakip.matchAll(/<baslangicTarihi>([^<]*)</g)].map((m) => m[1])).toEqual([start]);
+      });
+
+      it('çek mi senet mi olduğu belirsiz kambiyo dosyasında takip öncesi faiz sessizce düşmez, e-Takip XML durur', async () => {
+        const caseId = await mkCase('a', '2026-07-01', [legal({ start: '2026-02-10' })], { proceedingType: 'CAMBIO' });
+        const res = await get(`/uyap/xml/case/${caseId}`);
+        expect({ status: res.status, message: res.body.message }).toEqual({ status: 400, message: expect.stringContaining('çek / senet') });
+      });
+
       it('aralarında bağ işareti olmayan eski kayıtta aynı alacak iki kez yazılmaz; toplamlar ayrışıyorsa dışa aktarım durur', async () => {
         const same = await mkCase('a', '2026-07-01', [legal()]);
         await mkDue(same, 36_500);
@@ -967,6 +1025,71 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
         expect(wordText((await post('/template-engine/takip-talebi/word', body).responseType('blob')).body as Buffer)).toContain(phrase);
         expect(extractPdfText((await post('/template-engine/takip-talebi/pdf', body).responseType('blob')).body as Buffer).text).toContain(stripWhitespace(phrase));
       }
+    });
+
+    describe('bütün biçimler aynı normalize edilmiş talebi basar', () => {
+      const money = (n: number) => n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      /** Her biçimin bastığı toplam ve faiz başlangıcı; biçim kendi gövdesini alır. */
+      const expectSame = async (bodies: { word: any; pdf: any; xml: any }, start: 'takip' | 'vade', commission = 0) => {
+        const total = 1010 + commission;
+        const send = async (format: string, body: any) => {
+          const res = await post(`/template-engine/takip-talebi/${format}`, body).responseType('blob');
+          expect({ format, status: res.status }).toEqual({ format, status: 201 });
+          return res.body as Buffer;
+        };
+        const phrase = ` ve ${start} tarihinden itibaren asıl alacağa işleyecek (YILLIK`;
+        const word = wordText(await send('word', bodies.word));
+        const pdf = extractPdfText(await send('pdf', bodies.pdf)).text;
+        for (const [name, text, clean] of [['word', word, (x: string) => x], ['pdf', pdf, stripWhitespace]] as const) {
+          expect({ name, start: text.includes(clean(phrase)), interest: text.includes(money(10)), total: text.includes(money(total)) }).toEqual({ name, start: true, interest: true, total: true });
+        }
+        const xml = (await send('xml', bodies.xml)).toString('utf8');
+        const value = (tag: string) => [...xml.matchAll(new RegExp(`<${tag}>([^<]*)</${tag}>`, 'g'))].map((m) => m[1]);
+        expect({ principal: value('Principal'), interest: value('Interest'), fees: value('Fees'), total: value('Total'), rows: value('Amount'), startsFrom: value('StartsFrom') })
+          .toEqual({ principal: ['1000'], interest: ['10'], fees: [String(commission)], total: [String(total)], rows: ['1000', '10', ...(commission ? [String(commission)] : [])], startsFrom: start === 'vade' ? ['VADE'] : [] });
+        for (const body of Object.values(bodies)) {
+          const udf = (await post('/template-engine/takip-talebi/udf', body)).body.content.sections as any[];
+          const claims = udf.find((s) => s.type === 'CLAIMS').data;
+          expect(claims.totals).toMatchObject({ principal: 1000, interest: 10, fees: commission, total });
+          expect(claims.claimItems.map((c: any) => [c.type, c.amount])).toEqual([['PRINCIPAL', 1000], ['INTEREST', 10], ...(commission ? [['OTHER', commission]] : [])]);
+          expect(udf.find((s) => s.type === 'INTEREST').data.interestInfo.startsFrom).toBe(start === 'vade' ? 'VADE' : undefined);
+        }
+      };
+
+      it.each([['SENET', 3], ['KREDI', 0]])('web ekranının üç düğmesinin gerçek gövdesi — %s', async (kalem, commission) => {
+        await expectSame(webDraftBodies[kalem], 'takip', commission);
+      });
+
+      it('eski web sürümünün gövdesi: işlemiş faiz yalnız toplamda; kaybolmaz ve ikinci kez istenmez', async () => {
+        const word = { ...draft({ type: 'YASAL' }, '2026-08-15'), caseType: 'KAMBIYO_SENET', subCategory: 'SENET' };
+        const total = { principal: 1000, interest: 10, fees: 1431.1, total: 2441.1, currency: 'TRY' }; // fees: icra masrafı tahmini
+        const single = { ...word, claimItems: [{ type: 'SENET', description: 'Senet', amount: 1000, currency: 'TRY', dueDate: '2026-01-15' }], totals: total };
+        await expectSame({ word: single, pdf: single, xml: single }, 'takip');
+      });
+
+      it('istemcinin çek tazminatı satırı ve toplamı hiçbir biçimde kullanılmaz; sunucu hesabı bir kez girer', async () => {
+        const body = {
+          ...draft({ type: 'YASAL' }, '2026-08-15'), caseType: 'KAMBIYO_CEK', subCategory: 'CEK',
+          claimItems: [{ type: 'PRINCIPAL', description: 'Çek alacağı', amount: 1000, currency: 'TRY' }, { type: 'COMPENSATION', description: 'Tazminat', amount: 777, currency: 'TRY' }],
+          totals: { principal: 1000, interest: 0, fees: 777, total: 1777, currency: 'TRY' },
+        };
+        const xml = ((await post('/template-engine/takip-talebi/xml', body).responseType('blob')).body as Buffer).toString('utf8');
+        expect(xml).toContain('<Total>1000</Total>');
+        expect(xml).not.toContain('777');
+        const udf = (await post('/template-engine/takip-talebi/udf', body)).body.content.sections as any[];
+        expect(udf.find((s) => s.type === 'CLAIMS').data.totals.total).toBe(1000);
+
+        // Karşılıksız çek kaydı ve keşideci verilince sunucunun hesapladığı %10 her biçimde bir kez yer alır
+        const withPreview = { ...body, cekFormationPreview: { instruments: [{ amount: 1000, currency: 'TRY', isBounced: true, bounceDate: '2026-08-10' }], debtors: [{ tempId: 'd-1', role: 'KESIDECI' }] } };
+        const send = async (format: string) => (await post(`/template-engine/takip-talebi/${format}`, withPreview).responseType('blob')).body as Buffer;
+        expect(wordText(await send('word'))).toContain('1.100,00');
+        expect(extractPdfText(await send('pdf')).text).toContain('1.100,00');
+        const penaltyXml = (await send('xml')).toString('utf8');
+        expect(penaltyXml).toContain('<Total>1100</Total>');
+        expect(penaltyXml.match(/<Type>CHECK_PENALTY</g)).toHaveLength(1);
+        const penaltyUdf = (await post('/template-engine/takip-talebi/udf', withPreview)).body.content.sections as any[];
+        expect(penaltyUdf.find((s) => s.type === 'CLAIMS').data.totals).toMatchObject({ fees: 100, total: 1100 });
+      });
     });
 
     it('kullanıcının yazdığı sabit / sözleşme oranı korunur', async () => {

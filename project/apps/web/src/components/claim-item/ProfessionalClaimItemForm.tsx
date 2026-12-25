@@ -8,7 +8,7 @@ import {
   type OpeningClaimDeclaration,
   type OpeningInterestDisposition,
 } from "@/lib/case-opening-claims";
-import { isPrincipalClaimKalemTuru } from "@/lib/case-due-payload";
+import { isPrincipalClaimKalemTuru, mapClaimKalemTuruToDueType } from "@/lib/case-due-payload";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { caseClaimCurrencyMatches, CASE_CLAIM_CURRENCY_MESSAGE } from "@/lib/case-claim-currency";
 import {
@@ -622,6 +622,49 @@ const faizSecimiUygula = (prev: AlacakKalemi, secim: { oncesi: string } | { sonr
 
 const islemisFaizEtiketi = (faizTuru: string): string =>
   faizTuru === "YASAL" ? "YASAL" : faizTuru.startsWith("TICARI") ? "TİCARİ" : INTEREST_TYPE_LABELS[faizTuru as InterestTypeCode];
+
+const ASIL_ALACAK_ETIKETLERI: Record<string, string> = {
+  CEK: "Çek alacağı", SENET: "Senet alacağı", KIRA: "Kira alacağı", FATURA: "Fatura alacağı", ILAM: "İlam alacağı",
+};
+
+/**
+ * Taslak belgenin alacak kalemleri ve toplamları — Word, PDF ve XML için TEK kaynak. Satırlar ekrandaki hesap özetinden gelir;
+ * icra masrafı tahmini takip talebinin alacağı değildir, yazılmaz. Asıl alacak olmayan kalem (işlemiş faiz, vekâlet ücreti)
+ * kendi türüyle gider ki üzerine faiz istenmesin. Çek tazminatı satırı GÖNDERİLMEZ: sunucu `cekFormationPreview`'dan hesaplar.
+ */
+const taslakAlacagi = (kalem: AlacakKalemi, hesapOzeti: HesapOzetiSatir[]) => {
+  const currency = kalem.currency || "TRY";
+  const tutar = (key: string) => hesapOzeti.find((h) => h.key === key)?.tutar || 0;
+  const asilAlacak = tutar("asil_alacak") || kalem.bakiyeTutar || 0;
+  const asilMi = isPrincipalClaimKalemTuru(kalem.kalemTuru);
+  const satirlar = [
+    {
+      type: asilMi ? "PRINCIPAL" : (mapClaimKalemTuruToDueType(kalem.kalemTuru) as string),
+      // Boş açıklamayı sunucu kalem türünün adıyla doldurur
+      description: ASIL_ALACAK_ETIKETLERI[kalem.kalemTuru] ?? (kalem.aciklama || (asilMi ? "Asıl Alacak" : "")),
+      amount: asilAlacak,
+      currency,
+      dueDate: kalem.vadeTarihi,
+    },
+    { type: "INTEREST", description: `İşlemiş Faiz (${islemisFaizEtiketi(kalem.takipOncesiFaiz || "YOK")})`, amount: tutar("takip_oncesi_faiz"), currency },
+    { type: "COMMISSION", description: "Komisyon alacağı", amount: tutar("komisyon"), currency, dueDate: kalem.vadeTarihi },
+  ];
+  const claimItems = satirlar.filter((satir) => satir.amount > 0);
+  const topla = (secim: (type: string) => boolean) =>
+    Math.round(claimItems.filter((satir) => secim(satir.type)).reduce((toplam, satir) => toplam + satir.amount, 0) * 100) / 100;
+  return {
+    claimItems,
+    totals: {
+      principal: topla((type) => type === "PRINCIPAL"),
+      interest: topla((type) => type === "INTEREST"),
+      fees: topla((type) => type !== "PRINCIPAL" && type !== "INTEREST"),
+      total: topla(() => true),
+      currency,
+    },
+    // Tazminat girdisi belgedeki asıl alacak satırıyla AYNI tutardan (bayat hesap özetiyle tutarsızlık olmasın)
+    asilAlacak,
+  };
+};
 
 /**
  * Backend API'den masraf preview hesaplama (TEK KAYNAK)
@@ -1491,6 +1534,83 @@ export function ProfessionalClaimItemForm({
   // Tutar yerine "gösterilemez" / "hesaplanamadı" yazılan toplam satırı vurgulu tutar biçimiyle (büyük, renkli) basılmaz
   const toplamSinifi = (key: string, vurgulu: string): string =>
     masrafaBagliToplam(key) || (paraBirimiKisitli && satirAlani(key)?.durum !== "GECERLI") ? "font-medium text-gray-500" : vurgulu;
+
+  /** Taslak takip talebinin gövdesi: üç biçim aynı veriyi gönderir. Tek fark, XML'in adres alanına açıklama yazılmamasıdır. */
+  const taslakBelgeGovdesi = (adresNotuYaz: boolean) => {
+    const taraf = (p: any) => {
+      const isCompany = isCorporateParty(p.type);
+      return {
+        type: isCompany ? "COMPANY" : "INDIVIDUAL",
+        name: isCompany
+          ? (p.companyName || p.name || p.displayName || "")
+          : (`${p.firstName || ""} ${p.lastName || ""}`.trim() || p.name || ""),
+        // Şahıs için TC, Kurum için VKN
+        ...draftPartyIdentity(p),
+        address: p.address || "",
+        city: p.city || "",
+        district: p.district || "",
+      };
+    };
+    const { claimItems, totals, asilAlacak } = taslakAlacagi(kalem, hesapOzeti);
+    return {
+      fileNumber: fileNumber || "",
+      filingDate: takipTarihi,
+      executionOffice: executionOffice || { name: "", city: "" },
+      creditors: (creditors || []).map(taraf),
+      lawyers: (lawyers || []).map((l: any) => ({
+        name: l.name || `${l.firstName || ""} ${l.lastName || ""}`.trim(),
+        barNumber: l.barNumber || l.baroSicilNo || "",
+        barCity: l.barCity || l.baroIl || "",
+        address: l.address || "",
+        phone: l.phone || "",
+        fax: l.fax || "",
+        bankName: l.bankName || "",
+        branchName: l.branchName || "",
+        iban: l.iban || "",
+      })),
+      debtors: (debtors || []).map((d: any) => ({
+        ...taraf(d),
+        address: d.address || (adresNotuYaz ? d.addressNotice : "") || "",
+        role: d.role || "Borçlu",
+      })),
+      claimItems,
+      totals,
+      interestInfo: taslakFaizBilgisi(kalem),
+      caseType: _caseType,
+      subCategory: kalem.kalemTuru || "GENEL",
+      executionPath: "HACIZ",
+      ...(kalem.kalemTuru === "CEK" ? { cekFormationPreview: buildCekPreviewRequest({ ...kalem, bakiyeTutar: asilAlacak }, caseDebtors) } : {}),
+    };
+  };
+
+  const taslakBelgeIndir = async (bicim: "Word" | "PDF" | "XML") => {
+    // Takip formu seçilmeden taslak belge üretilmez (önceden sessizce 'ILAMSIZ' gönderiliyordu)
+    if (!_caseType) {
+      alert(CASE_FORM_SELECTION_REQUIRED_FOR_DOCUMENT_MESSAGE);
+      return;
+    }
+    try {
+      // Ortak kimlik doğrulama: "Beni hatırla" açık (localStorage) ve kapalı (sessionStorage) oturum
+      if (!api.getToken()) {
+        alert("Oturum süresi dolmuş. Lütfen tekrar giriş yapın.");
+        return;
+      }
+      const govde = taslakBelgeGovdesi(bicim !== "XML");
+      const [blob, uzanti] =
+        bicim === "Word" ? [await api.downloadTakipTalebiWord(govde), "docx"]
+        : bicim === "PDF" ? [await api.downloadTakipTalebiPdf(govde), "pdf"]
+        : [await api.downloadTakipTalebiXml(govde), "xml"];
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `takip-talebi-${fileNumber || "belge"}.${uzanti}`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      console.error(`${bicim} indirme hatası:`, err);
+      alert(`${bicim} dosyası oluşturulamadı: ${err.message}`);
+    }
+  };
 
 
   // ============================================================================
@@ -2717,167 +2837,7 @@ export function ProfessionalClaimItemForm({
                 <div className="flex gap-1">
                   <button
                     type="button"
-                    onClick={async () => {
-                      // Takip formu seçilmeden taslak belge üretilmez (önceden sessizce 'ILAMSIZ' gönderiliyordu)
-                      if (!_caseType) {
-                        alert(CASE_FORM_SELECTION_REQUIRED_FOR_DOCUMENT_MESSAGE);
-                        return;
-                      }
-                      try {
-                        // Ortak kimlik doğrulama: "Beni hatırla" açık (localStorage) ve kapalı (sessionStorage) oturum
-                        if (!api.getToken()) {
-                          alert('Oturum süresi dolmuş. Lütfen tekrar giriş yapın.');
-                          return;
-                        }
-                        
-                        // Creditors verisini düzgün formatla - type'a göre TC veya VKN
-                        const formattedCreditors = (creditors || []).map((c: any) => {
-                          const isCompany = isCorporateParty(c.type);
-                          return {
-                            type: isCompany ? 'COMPANY' : 'INDIVIDUAL',
-                            name: isCompany 
-                              ? (c.companyName || c.name || c.displayName || '')
-                              : (`${c.firstName || ''} ${c.lastName || ''}`.trim() || c.name || ''),
-                            // Şahıs için TC, Kurum için VKN
-                            ...draftPartyIdentity(c),
-                            address: c.address || '',
-                            city: c.city || '',
-                            district: c.district || '',
-                          };
-                        });
-                        
-                        // Lawyers verisini düzgün formatla
-                        const formattedLawyers = (lawyers || []).map((l: any) => ({
-                          name: l.name || `${l.firstName || ''} ${l.lastName || ''}`.trim(),
-                          barNumber: l.barNumber || l.baroSicilNo || '',
-                          barCity: l.barCity || l.baroIl || '',
-                          address: l.address || '',
-                          phone: l.phone || '',
-                          fax: l.fax || '',
-                          bankName: l.bankName || '',
-                          branchName: l.branchName || '',
-                          iban: l.iban || '',
-                        }));
-                        
-                        // Debtors verisini düzgün formatla - type'a göre TC veya VKN
-                        const formattedDebtors = (debtors || []).map((d: any) => {
-                          const isCompany = isCorporateParty(d.type);
-                          return {
-                            type: isCompany ? 'COMPANY' : 'INDIVIDUAL',
-                            name: isCompany 
-                              ? (d.companyName || d.name || d.displayName || '')
-                              : (`${d.firstName || ''} ${d.lastName || ''}`.trim() || d.name || ''),
-                            // Şahıs için TC, Kurum için VKN
-                            ...draftPartyIdentity(d),
-                            address: d.address || d.addressNotice || '',
-                            city: d.city || '',
-                            district: d.district || '',
-                            role: d.role || 'Borçlu',
-                          };
-                        });
-                        
-                        // HesapOzeti'nden claimItems oluştur
-                        const claimItems: any[] = [];
-                        
-                        // Asıl alacak
-                        const asilAlacak = hesapOzeti.find(h => h.key === 'asil_alacak');
-                        if (asilAlacak && asilAlacak.tutar > 0) {
-                          const kalemLabel = kalem.kalemTuru === 'CEK' ? 'Çek alacağı' : 
-                                            kalem.kalemTuru === 'SENET' ? 'Senet alacağı' : 
-                                            kalem.kalemTuru === 'KIRA' ? 'Kira alacağı' :
-                                            kalem.kalemTuru === 'FATURA' ? 'Fatura alacağı' :
-                                            kalem.kalemTuru === 'ILAM' ? 'İlam alacağı' :
-                                            kalem.aciklama || 'Asıl Alacak';
-                          claimItems.push({
-                            type: 'PRINCIPAL',
-                            description: kalemLabel,
-                            amount: asilAlacak.tutar,
-                            currency: kalem.currency || 'TRY',
-                            dueDate: kalem.vadeTarihi,
-                          });
-                        }
-                        
-                        // Takip öncesi faiz
-                        const takipOncesiFaiz = hesapOzeti.find(h => h.key === 'takip_oncesi_faiz');
-                        if (takipOncesiFaiz && takipOncesiFaiz.tutar > 0) {
-                          claimItems.push({
-                            type: 'INTEREST',
-                            description: `İşlemiş Faiz (${islemisFaizEtiketi(kalem.takipOncesiFaiz)})`,
-                            amount: takipOncesiFaiz.tutar,
-                            currency: kalem.currency || 'TRY',
-                          });
-                        }
-                        
-                        // K3-L Faz 2b: çek tazminatı satırı istemciden GÖNDERİLMEZ. Sunucu, aşağıdaki `cekFormationPreview`
-                        // girdisinden (çek + borçlu rolleri) tutarı kendisi hesaplar ve belgede TASLAK olarak gösterir.
-                        
-                        // Komisyon - çek ve senet için
-                        const komisyon = hesapOzeti.find(h => h.key === 'komisyon');
-                        if (komisyon && komisyon.tutar > 0) {
-                          claimItems.push({
-                            type: 'COMMISSION',
-                            description: 'Komisyon alacağı',
-                            amount: komisyon.tutar,
-                            currency: kalem.currency || 'TRY',
-                            dueDate: kalem.vadeTarihi,
-                          });
-                        }
-                        
-                        // İlamlı takip yan alacakları
-                        if (kalem.kalemTuru === 'ILAM') {
-                          hesapOzeti.filter(h => h.key.startsWith('yan_alacak_')).forEach(yan => {
-                            if (yan.tutar > 0) {
-                              claimItems.push({
-                                type: 'EXPENSE',
-                                description: yan.label,
-                                amount: yan.tutar,
-                                currency: kalem.currency || 'TRY',
-                              });
-                            }
-                          });
-                        }
-                        
-                        // Toplam
-                        const takipTutari = hesapOzeti.find(h => h.key === 'takip_tutari');
-                        const totalAmount = takipTutari?.tutar || claimItems.reduce((sum, item) => sum + item.amount, 0);
-                        
-                        const templateData = {
-                          fileNumber: fileNumber || '',
-                          filingDate: takipTarihi,
-                          executionOffice: executionOffice || { name: '', city: '' },
-                          creditors: formattedCreditors,
-                          lawyers: formattedLawyers,
-                          debtors: formattedDebtors,
-                          claimItems: claimItems,
-                          totals: {
-                            principal: asilAlacak?.tutar || kalem.bakiyeTutar || 0,
-                            interest: takipOncesiFaiz?.tutar || 0,
-                            fees: komisyon?.tutar || 0,
-                            total: totalAmount,
-                            currency: kalem.currency || 'TRY',
-                          },
-                          interestInfo: taslakFaizBilgisi(kalem),
-                          caseType: _caseType,
-                          subCategory: kalem.kalemTuru || 'GENEL',
-                          executionPath: 'HACIZ',
-                          // Tazminat girdisi belgedeki asıl alacak satırıyla AYNI tutardan (bayat hesap özetiyle tutarsızlık olmasın)
-                          ...(kalem.kalemTuru === 'CEK'
-                            ? { cekFormationPreview: buildCekPreviewRequest({ ...kalem, bakiyeTutar: asilAlacak?.tutar || kalem.bakiyeTutar || 0 }, caseDebtors) }
-                            : {}),
-                        };
-                        
-                        const blob = await api.downloadTakipTalebiWord(templateData);
-                        const url = URL.createObjectURL(blob);
-                        const a = document.createElement('a');
-                        a.href = url;
-                        a.download = `takip-talebi-${fileNumber || 'belge'}.docx`;
-                        a.click();
-                        URL.revokeObjectURL(url);
-                      } catch (err: any) {
-                        console.error('Word indirme hatası:', err);
-                        alert(`Word dosyası oluşturulamadı: ${err.message}`);
-                      }
-                    }}
+                    onClick={() => taslakBelgeIndir("Word")}
                     disabled={taslakWordEngelli}
                     title={taslakWordEngelli ? TASLAK_BELGE_ENGEL_MESAJI : undefined}
                     className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 bg-blue-600 text-white rounded hover:bg-blue-700 text-[10px] disabled:opacity-50 disabled:cursor-not-allowed"
@@ -2887,93 +2847,7 @@ export function ProfessionalClaimItemForm({
                   </button>
                   <button
                     type="button"
-                    onClick={async () => {
-                      // Takip formu seçilmeden taslak belge üretilmez (önceden sessizce 'ILAMSIZ' gönderiliyordu)
-                      if (!_caseType) {
-                        alert(CASE_FORM_SELECTION_REQUIRED_FOR_DOCUMENT_MESSAGE);
-                        return;
-                      }
-                      try {
-                        // Ortak kimlik doğrulama: "Beni hatırla" açık (localStorage) ve kapalı (sessionStorage) oturum
-                        if (!api.getToken()) {
-                          alert('Oturum süresi dolmuş. Lütfen tekrar giriş yapın.');
-                          return;
-                        }
-                        
-                        // Creditors verisini düzgün formatla
-                        const formattedCreditors = (creditors || []).map((c: any) => ({
-                          type: c.type || 'COMPANY',
-                          name: c.companyName || c.name || c.displayName || '',
-                          ...draftPartyIdentity(c),
-                          address: c.address || '',
-                          city: c.city || '',
-                          district: c.district || '',
-                        }));
-                        
-                        // Lawyers verisini düzgün formatla
-                        const formattedLawyers = (lawyers || []).map((l: any) => ({
-                          name: l.name || `${l.firstName || ''} ${l.lastName || ''}`.trim(),
-                          barNumber: l.barNumber || l.baroSicilNo || '',
-                          barCity: l.barCity || l.baroIl || '',
-                          address: l.address || '',
-                          phone: l.phone || '',
-                          fax: l.fax || '',
-                          bankName: l.bankName || '',
-                          branchName: l.branchName || '',
-                          iban: l.iban || '',
-                        }));
-                        
-                        // Debtors verisini düzgün formatla
-                        const formattedDebtors = (debtors || []).map((d: any) => ({
-                          type: d.type || 'COMPANY',
-                          name: d.companyName || d.name || d.displayName || `${d.firstName || ''} ${d.lastName || ''}`.trim(),
-                          ...draftPartyIdentity(d),
-                          address: d.address || d.addressNotice || '',
-                          city: d.city || '',
-                          district: d.district || '',
-                          role: d.role || 'Borçlu',
-                        }));
-                        
-                        const templateData = {
-                          fileNumber: fileNumber || '',
-                          filingDate: takipTarihi,
-                          executionOffice: executionOffice || { name: '', city: '' },
-                          creditors: formattedCreditors,
-                          lawyers: formattedLawyers,
-                          debtors: formattedDebtors,
-                          claimItems: [{
-                            type: kalem.kalemTuru || 'PRINCIPAL',
-                            description: kalem.aciklama || 'Asıl Alacak',
-                            amount: kalem.bakiyeTutar || 0,
-                            currency: kalem.currency || 'TRY',
-                            dueDate: kalem.vadeTarihi,
-                          }],
-                          totals: {
-                            principal: kalem.bakiyeTutar || 0,
-                            interest: hesapOzeti.find(h => h.key === 'takip_oncesi_faiz')?.tutar || 0,
-                            fees: hesapOzeti.find(h => h.key === 'icra_masraflari')?.tutar || 0,
-                            total: hesapOzeti.find(h => h.key === 'son_borc')?.tutar || 0,
-                            currency: kalem.currency || 'TRY',
-                          },
-                          interestInfo: taslakFaizBilgisi(kalem),
-                          caseType: _caseType,
-                          subCategory: kalem.kalemTuru || 'GENEL',
-                          executionPath: 'HACIZ',
-                          ...(kalem.kalemTuru === 'CEK' ? { cekFormationPreview: buildCekPreviewRequest(kalem, caseDebtors) } : {}),
-                        };
-                        
-                        const blob = await api.downloadTakipTalebiPdf(templateData);
-                        const url = URL.createObjectURL(blob);
-                        const a = document.createElement('a');
-                        a.href = url;
-                        a.download = `takip-talebi-${fileNumber || 'belge'}.pdf`;
-                        a.click();
-                        URL.revokeObjectURL(url);
-                      } catch (err: any) {
-                        console.error('PDF indirme hatası:', err);
-                        alert(`PDF dosyası oluşturulamadı: ${err.message}`);
-                      }
-                    }}
+                    onClick={() => taslakBelgeIndir("PDF")}
                     disabled={taslakBelgeEngelli}
                     title={taslakBelgeEngelli ? TASLAK_BELGE_ENGEL_MESAJI : undefined}
                     data-testid="taslak-belge-pdf"
@@ -2984,93 +2858,7 @@ export function ProfessionalClaimItemForm({
                   </button>
                   <button
                     type="button"
-                    onClick={async () => {
-                      // Takip formu seçilmeden taslak belge üretilmez (önceden sessizce 'ILAMSIZ' gönderiliyordu)
-                      if (!_caseType) {
-                        alert(CASE_FORM_SELECTION_REQUIRED_FOR_DOCUMENT_MESSAGE);
-                        return;
-                      }
-                      try {
-                        // Ortak kimlik doğrulama: "Beni hatırla" açık (localStorage) ve kapalı (sessionStorage) oturum
-                        if (!api.getToken()) {
-                          alert('Oturum süresi dolmuş. Lütfen tekrar giriş yapın.');
-                          return;
-                        }
-                        
-                        // Creditors verisini düzgün formatla
-                        const formattedCreditors = (creditors || []).map((c: any) => ({
-                          type: c.type || 'COMPANY',
-                          name: c.companyName || c.name || c.displayName || '',
-                          ...draftPartyIdentity(c),
-                          address: c.address || '',
-                          city: c.city || '',
-                          district: c.district || '',
-                        }));
-                        
-                        // Lawyers verisini düzgün formatla
-                        const formattedLawyers = (lawyers || []).map((l: any) => ({
-                          name: l.name || `${l.firstName || ''} ${l.lastName || ''}`.trim(),
-                          barNumber: l.barNumber || l.baroSicilNo || '',
-                          barCity: l.barCity || l.baroIl || '',
-                          address: l.address || '',
-                          phone: l.phone || '',
-                          fax: l.fax || '',
-                          bankName: l.bankName || '',
-                          branchName: l.branchName || '',
-                          iban: l.iban || '',
-                        }));
-                        
-                        // Debtors verisini düzgün formatla
-                        const formattedDebtors = (debtors || []).map((d: any) => ({
-                          type: d.type || 'COMPANY',
-                          name: d.companyName || d.name || d.displayName || `${d.firstName || ''} ${d.lastName || ''}`.trim(),
-                          ...draftPartyIdentity(d),
-                          address: d.address || '',
-                          city: d.city || '',
-                          district: d.district || '',
-                          role: d.role || 'Borçlu',
-                        }));
-                        
-                        const templateData = {
-                          fileNumber: fileNumber || '',
-                          filingDate: takipTarihi,
-                          executionOffice: executionOffice || { name: '', city: '' },
-                          creditors: formattedCreditors,
-                          lawyers: formattedLawyers,
-                          debtors: formattedDebtors,
-                          claimItems: [{
-                            type: kalem.kalemTuru || 'PRINCIPAL',
-                            description: kalem.aciklama || 'Asıl Alacak',
-                            amount: kalem.bakiyeTutar || 0,
-                            currency: kalem.currency || 'TRY',
-                            dueDate: kalem.vadeTarihi,
-                          }],
-                          totals: {
-                            principal: kalem.bakiyeTutar || 0,
-                            interest: hesapOzeti.find(h => h.key === 'takip_oncesi_faiz')?.tutar || 0,
-                            fees: hesapOzeti.find(h => h.key === 'icra_masraflari')?.tutar || 0,
-                            total: hesapOzeti.find(h => h.key === 'son_borc')?.tutar || 0,
-                            currency: kalem.currency || 'TRY',
-                          },
-                          interestInfo: taslakFaizBilgisi(kalem),
-                          caseType: _caseType,
-                          subCategory: kalem.kalemTuru || 'GENEL',
-                          executionPath: 'HACIZ',
-                        };
-                        
-                        
-                        const blob = await api.downloadTakipTalebiXml(templateData);
-                        const url = URL.createObjectURL(blob);
-                        const a = document.createElement('a');
-                        a.href = url;
-                        a.download = `takip-talebi-${fileNumber || 'belge'}.xml`;
-                        a.click();
-                        URL.revokeObjectURL(url);
-                      } catch (err: any) {
-                        console.error('XML indirme hatası:', err);
-                        alert(`XML dosyası oluşturulamadı: ${err.message}`);
-                      }
-                    }}
+                    onClick={() => taslakBelgeIndir("XML")}
                     disabled={taslakBelgeEngelli}
                     title={taslakBelgeEngelli ? TASLAK_BELGE_ENGEL_MESAJI : undefined}
                     data-testid="taslak-belge-xml"

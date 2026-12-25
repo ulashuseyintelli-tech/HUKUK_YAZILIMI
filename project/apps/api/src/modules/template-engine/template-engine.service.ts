@@ -776,13 +776,15 @@ export class TemplateEngineService {
   }
 
   /**
-   * Taslak belgenin faizini sunucuda çözer: istemcinin gönderdiği oran ve faiz metni kullanılmaz (kullanıcının yazdığı
+   * Taslak belgenin TEK normalize edilmiş verisi: kalemler ve toplamlar sunucuda kurulur, bütün biçimler (metin, Word, PDF, XML,
+   * UDF) bu sonucu basar. Faiz de burada çözülür: istemcinin gönderdiği oran ve faiz metni kullanılmaz (kullanıcının yazdığı
    * sabit / sözleşme oranı hariç). Belge üreten bütün taslak yolları ÖNCE bunu çağırır (denetim izi yazılmadan).
    *
    * <remarks>Çağrıldığı yerler: TemplateEngineController taslak POST uçları (takip talebi, ödeme emri, icra emri).</remarks>
    */
   async resolveDraftInterest(data: TemplateData, tenantId: string): Promise<TemplateData> {
-    const { totals, claimItems, proceedingSelection } = this.normalizeClientDraft(data);
+    const draft = this.normalizeClientDraft(data);
+    const { totals, claimItems, proceedingSelection } = draft;
     const interestInfo = await this.stopWithoutRate(async () => {
       const date = toTurkeyCalendarDay(String(data.filingDate ?? ''));
       if (!date) throw new InterestRateUnavailableError('INVALID_DATE');
@@ -791,7 +793,7 @@ export class TemplateEngineService {
       const beforeFiling = info.accrual === 'ACCRUES' && claimsInterestBeforeFiling(proceedingSelection!.kind, claimItems);
       return beforeFiling ? { ...info, ...interestStartBeforeFiling(items, date) } : info;
     });
-    return { ...data, interestInfo };
+    return { ...draft, interestInfo };
   }
 
   private async stopWithoutRate<T>(resolve: () => Promise<T>): Promise<T> {
@@ -1795,7 +1797,7 @@ Borclu: ............................    Yediemin: ..............................
    */
   async generateTakipTalebiPdf(data: TemplateData): Promise<Buffer> {
     // K3-L Faz 2: istemci verisi → normalize (tip takma adları, unvan, toplamlar sunucuda) + TASLAK işareti
-    return this.generateTakipTalebiPdfFormatted(this.normalizeClientDraft(data));
+    return this.generateTakipTalebiPdfFormatted(this.asDraft(data));
   }
 
   /**
@@ -1805,12 +1807,20 @@ Borclu: ............................    Yediemin: ..............................
    *
    * /// <remarks>
    * /// Çağrıldığı yerler:
-   * ///  - TemplateEngineService.generateTakipTalebiPdf() / generateTakipTalebiWord() (istemci yolu)
+   * ///  - TemplateEngineService.resolveDraftInterest() (bütün taslak uçları), asDraft()
    * /// </remarks>
    */
   private normalizeClientDraft(data: TemplateData): TemplateData {
     const { cekFormationPreview, ...rest } = data;
     return normalizeClientTemplateData(rest, this.resolveServerDraftPenalty(cekFormationPreview)) as TemplateData;
+  }
+
+  /**
+   * `resolveDraftInterest` sonucu yeniden normalize EDİLMEZ: sunucunun eklediği tazminat satırı istemci satırı sanılıp atılırdı.
+   * `isDraft` istemciden gelemez (DTO kabul etmez).
+   */
+  private asDraft(data: TemplateData): TemplateData {
+    return data.isDraft ? data : this.normalizeClientDraft(data);
   }
 
   private resolveServerDraftPenalty(input?: CekFormationPreviewInput): ServerDraftPenalty | null {
@@ -1832,14 +1842,14 @@ Borclu: ............................    Yediemin: ..............................
    */
   async generateTakipTalebiWord(data: TemplateData): Promise<Buffer> {
     // K3-L Faz 2: istemci verisi → normalize (tip takma adları, unvan, toplamlar sunucuda) + TASLAK işareti
-    return this.generateTakipTalebiWordFormatted(this.normalizeClientDraft(data));
+    return this.generateTakipTalebiWordFormatted(this.asDraft(data));
   }
 
   /**
    * Takip Talebi'ni UDF (UYAP Document Format) olarak oluştur
    */
   generateTakipTalebiUdf(data: TemplateData): UdfDocument {
-    return this.createUdfDocument(data, 'TAKIP_TALEBI', 'ORNEK_1');
+    return this.createUdfDocument(this.asDraft(data), 'TAKIP_TALEBI', 'ORNEK_1');
   }
 
   /**
@@ -1969,7 +1979,7 @@ Borclu: ............................    Yediemin: ..............................
    * Takip Talebi'ni XML formatında oluştur
    */
   generateTakipTalebiXml(data: TemplateData): string {
-    return this.createXmlDocument(data, 'TAKIP_TALEBI', 'ORNEK_1');
+    return this.createXmlDocument(this.asDraft(data), 'TAKIP_TALEBI', 'ORNEK_1');
   }
 
   /**
