@@ -11,7 +11,16 @@ import type { CaseBalanceService } from '../interest-engine/orchestration/case-b
 import { INTEREST_RATE_UNAVAILABLE_CODE, InterestRateUnavailableError } from '../interest-engine/rates/interest-rate-unavailable';
 import type { RateProviderService } from '../interest-engine/rates/rate-provider.service';
 import { readCaseInterest, readPrincipalFreeInterest } from '../report/report-interest';
-import { filingClaimsOf, filingInterestItems, filingInterestOf, type FilingClaims } from '../template-engine/filing-claims';
+import {
+  claimsInterestBeforeFiling,
+  filingClaimsOf,
+  filingInterestItems,
+  filingInterestOf,
+  filingRecordsOf,
+  hasRecordedInterestBeforeFiling,
+  readFilingSelection,
+  type FilingClaims,
+} from '../template-engine/filing-claims';
 import type { TemplateInterestInfo } from '../template-engine/template-interest-info';
 import { buildTemplateTotalsCurrencyStatus, templateTotalsCurrencyRejection } from '../template-engine/template-totals-currency';
 
@@ -41,7 +50,7 @@ const round2 = (n: number): number => Math.round(n * 100) / 100;
 const stopOf = (error: HttpException): NonNullable<CaseDocumentAmounts['stop']> => ({ error, reason: error.message.replace(/^Belge üretilmedi: /, '') });
 
 /**
- * `caseRecord`: `dues` ve bütün alanlarıyla `claimItems` yüklenmiş dosya. Faiz ya da toplam bilinemiyorsa atmaz, `stop`
+ * `caseRecord`: `dues`, `formType`, `takipTuru` ve bütün alanlarıyla `claimItems` yüklenmiş dosya. Faiz ya da toplam bilinemiyorsa atmaz, `stop`
  * döner: önizleme açık kalır, belge üreten çağıran durur.
  *
  * <remarks>
@@ -86,17 +95,29 @@ export async function readCaseDocumentAmounts(
       accrued = await readPrincipalFreeInterest(deps.caseBalance, tenantId, caseRecord.id, currency, today, requested.map((item) => item.claimItemId));
     }
     if (!accrued.available) return unknown(interestUnavailable(accrued.reason));
-    // Takip öncesi faiz yalnız takip talebinde istendiği kadardır: istenmemiş, iptal ya da feragat edilmiş kısmı motordan
-    // geri alınmaz (talep "takip tarihinden itibaren" faiz ister). Kayıtlı takip sonrası faiz kalemi (POST_INTEREST) motorun
-    // işlettiği faizin kendisidir, ikinci kez yazılmaz.
+    // Takip öncesi faiz yalnız takip talebinde istendiği kadardır: kayıtlı tutar; kayıt yoksa ve talep faizi vadeden
+    // istiyorsa (kambiyo senet) motorun hesabı. İstenmemiş, iptal ya da feragat edilmiş kısım motordan geri alınmaz.
+    let beforeFiling = accrued.total - accrued.sinceFiling;
+    const records = filingRecordsOf(caseRecord);
+    if (round2(beforeFiling) > 0 && !hasRecordedInterestBeforeFiling(records)) {
+      const { kind } = (await readFilingSelection(deps.prisma, caseRecord)).selection;
+      if (kind === 'KAMBIYO_BELGE_TURU_BELIRSIZ') return unknown(interestUnavailable(DOCUMENT_KIND_UNKNOWN));
+      if (!claimsInterestBeforeFiling(kind, records)) beforeFiling = 0;
+    } else {
+      beforeFiling = 0;
+    }
+    // Kayıtlı takip sonrası faiz kalemi (POST_INTEREST) motorun işlettiği faizin kendisidir, ikinci kez yazılmaz.
     const postRecorded = claims.claimItems.reduce((sum, item) => sum + (item.type === 'POST_INTEREST' ? item.amount : 0), 0);
-    return known(recordedInterest - postRecorded + accrued.sinceFiling);
+    return known(recordedInterest - postRecorded + beforeFiling + accrued.sinceFiling);
   } catch (error) {
     if (error instanceof InterestRateUnavailableError) return unknown(error.toHttp('Belge üretilmedi'));
     if (roleRefusal(error)) return unknown(interestUnavailable('Faiz hesaplanamadı: faiz oranı tablosu bu kullanım kipinde kapalı.'));
     throw error;
   }
 }
+
+const DOCUMENT_KIND_UNKNOWN =
+  'Takip öncesi faizin istenip istenmediği belirlenemedi: kambiyo takibinde belge türü (çek / senet) belli değil. Dosyaya kambiyo senedi kaydı ekleyin ya da takip türünü (Kambiyo - Çek / Kambiyo - Senet) seçin.';
 
 const interestUnavailable = (reason: string): BadRequestException =>
   new BadRequestException({ code: INTEREST_RATE_UNAVAILABLE_CODE, reason: 'CASE_INTEREST_UNAVAILABLE', message: `Belge üretilmedi: ${reason}` });

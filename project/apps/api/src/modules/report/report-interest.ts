@@ -99,7 +99,7 @@ export async function readCaseInterest(
 }
 
 /**
- * Asıl alacağı olmayan dosyada (ör. ilam vekâlet ücreti) verilen kalemlere takip gününden sonra işleyen faiz. Motorun kalem
+ * Asıl alacağı olmayan dosyada (ör. ilam vekâlet ücreti) verilen kalemlerin faizi. Motorun kalem
  * bazındaki sonucudur (`principalFreeBasis`); kalemlerden biri bile hesaplanamadıysa tutar yazılmaz.
  *
  * <remarks>Çağrıldığı yerler: readCaseDocumentAmounts() → belge gününe kadar hesaplanan belgeler.</remarks>
@@ -111,19 +111,21 @@ export async function readPrincipalFreeInterest(
   currency: string,
   asOfDate: string,
   claimItemIds: readonly string[],
-): Promise<{ available: true; sinceFiling: number } | { available: false; reason: string }> {
+): Promise<Pick<Extract<ReportInterest, { available: true }>, 'available' | 'total' | 'sinceFiling'> | { available: false; reason: string }> {
   return readBalance(caseBalance, tenantId, caseId, asOfDate, (balance) => {
     const rows = balance.principalFreeBasis?.find((basis) => basis.currency === currency)?.items ?? [];
+    let total = 0;
     let sinceFiling = 0;
     for (const id of claimItemIds) {
       const interest = rows.find((row) => row.claimItemId === id)?.interest;
       if (interest?.reasonCode === 'START_DATE_AFTER_AS_OF') continue; // faiz henüz başlamadı: bilinen sıfır
-      if (interest?.status !== 'COMPUTED' || interest.postEnforcementInterest === null) {
+      if (interest?.status !== 'COMPUTED' || interest.postEnforcementInterest === null || interest.totalInterest === null) {
         return { available: false, reason: principalFreeReason(interest) };
       }
+      total += interest.totalInterest;
       sinceFiling += interest.postEnforcementInterest;
     }
-    return { available: true, sinceFiling };
+    return { available: true, total, sinceFiling };
   });
 }
 

@@ -10,7 +10,6 @@ import {
   isTemplateEligibleClaimItem,
   normalizeClientTemplateData,
   orderLawyersForSignature,
-  resolveProceedingSelection,
   resolveProceedingSelectionFromLabels,
   TAKIP_TALEBI_TEMPLATE_BY_KIND,
   type ProceedingKind,
@@ -23,13 +22,14 @@ import {
 } from './template-totals-currency';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
 import { PrismaService } from '../../prisma/prisma.service';
-import { filingClaimsOf, filingInterestOf } from './filing-claims';
+import { claimsInterestBeforeFiling, filingClaimsOf, filingInterestOf, readFilingSelection } from './filing-claims';
 import { InterestRateUnavailableError } from '../interest-engine/rates/interest-rate-unavailable';
 import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
 import {
   draftInterestResolution,
   INTEREST_NOT_RESOLVED,
   interestClause,
+  interestStartBeforeFiling,
   interestStatement,
   resolveTemplateInterest,
   type TemplateInterestInfo,
@@ -514,30 +514,14 @@ export class TemplateEngineService {
     }
     const { filingDate, claimItems, totals } = filingClaimsOf(caseRecord);
     if (officialTotals) this.assertTotalsCurrencyValid(caseId, claimItems, totals.currency, officialTotals);
+    const { selection, instruments } = await readFilingSelection(this.prisma, caseRecord);
     // Dilekçeler faiz oranı basmaz (PETITION ve karşılıksız çek şikâyeti): oran aranmaz.
     const interestInfo = officialTotals === 'CASE'
-      ? await this.stopWithoutRate(() => filingInterestOf(this.prisma, this.rateProvider, tenantId, caseRecord, { filingDate, totals }))
+      ? await this.stopWithoutRate(() => filingInterestOf(this.prisma, this.rateProvider, tenantId, caseRecord, { filingDate, totals }, selection.kind))
       : INTEREST_NOT_RESOLVED;
-    // Seçilen form: ilişki yoksa Case.subType form kodundan (sihirbaz form kodunu subType'a yazar)
-    const selectedFormType =
-      caseRecord.formType ??
-      (caseRecord.subType
-        ? ((await this.prisma.formType?.findUnique?.({ where: { code: String(caseRecord.subType) } })) ?? null)
-        : null);
-    const classificationSource = {
-      type: caseRecord.type,
-      subCategory: caseRecord.subCategory,
-      subType: caseRecord.subType,
-      proceedingType: caseRecord.proceedingType,
-      takipTuruCode: caseRecord.takipTuru?.code ?? null,
-      executionPath: caseRecord.executionPath ?? null,
-      formType: selectedFormType,
-    };
-    const preKind = resolveProceedingSelection(classificationSource, []).kind;
-    
     // Kira bilgilerini çek
     let leaseInfo: TemplateData['leaseInfo'] = undefined;
-    if (preKind === 'KIRA' || caseRecord.subCategory === 'KIRA') {
+    if (selection.kind === 'KIRA' || caseRecord.subCategory === 'KIRA') {
       const lease = await (this.prisma as any).caseLease.findFirst({ where: { caseId } });
       if (lease) {
         leaseInfo = {
@@ -553,7 +537,7 @@ export class TemplateEngineService {
     
     // İlam bilgilerini çek
     let courtInfo: TemplateData['courtInfo'] = undefined;
-    if (preKind === 'ILAMLI' || preKind === 'NAFAKA' || caseRecord.subCategory === 'NAFAKA') {
+    if (selection.kind === 'ILAMLI' || selection.kind === 'NAFAKA' || caseRecord.subCategory === 'NAFAKA') {
       const judgment = await (this.prisma as any).caseJudgment.findFirst({ where: { caseId } });
       if (judgment) {
         courtInfo = {
@@ -567,39 +551,30 @@ export class TemplateEngineService {
     }
     
     // Çek/Senet bilgilerini çek
-    let instrumentInfos: TemplateInstrumentInfo[] = [];
-    // Kambiyo senedi kayıtları (madde 8 metni) takip yolundan BAĞIMSIZ yüklenir: senet ilamsız takipte de
-    // "borcun sebebi"dir. Yükleme, takip yolu seçimi DEĞİLDİR.
-    if (isKambiyoKind(preKind) || ['CHECK', 'BOND'].includes(caseRecord.type) || ['CEK', 'SENET', 'KAMBIYO_CEK', 'KAMBIYO_SENET'].includes(caseRecord.subCategory)) {
-      const instruments = await (this.prisma as any).caseInstrument.findMany({
-        where: { caseId },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      });
-      instrumentInfos = instruments.map((instrument: any) => {
-        // Tutarı yazıyla ifade et
-        const amountText = this.numberToWords(Number(instrument.amount || 0));
+    const instrumentInfos: TemplateInstrumentInfo[] = instruments.map((instrument: any) => {
+      // Tutarı yazıyla ifade et
+      const amountText = this.numberToWords(Number(instrument.amount || 0));
 
-        return {
-          type: instrument.instrumentType || 'CEK',
-          serialNo: instrument.serialNo || instrument.instrumentNo,
-          instrumentNo: instrument.instrumentNo,
-          issueDate: instrument.issueDate?.toISOString().split('T')[0],
-          dueDate: instrument.maturityDate?.toISOString().split('T')[0] || instrument.dueDate?.toISOString().split('T')[0],
-          presentationDate: instrument.presentmentDate?.toISOString().split('T')[0] || instrument.presentationDate?.toISOString().split('T')[0],
-          bankName: instrument.bankName,
-          branchName: instrument.bankBranch || instrument.branchName,
-          drawerName: instrument.drawerName,
-          endorsers: extractEndorserNames(instrument.endorsers),
-          amount: this.formatMoney(Number(instrument.amount || 0)),
-          currency: instrument.currency || 'TRY',
-          amountText: amountText,
-          issuePlace: instrument.issuePlace || instrument.bankName || '',
-          bounceAmount: this.formatMoney(Number(instrument.amount || 0)),
-          isBounced: instrument.isBounced,
-          bounceDate: instrument.bounceDate?.toISOString().split('T')[0],
-        };
-      });
-    }
+      return {
+        type: instrument.instrumentType || 'CEK',
+        serialNo: instrument.serialNo || instrument.instrumentNo,
+        instrumentNo: instrument.instrumentNo,
+        issueDate: instrument.issueDate?.toISOString().split('T')[0],
+        dueDate: instrument.maturityDate?.toISOString().split('T')[0] || instrument.dueDate?.toISOString().split('T')[0],
+        presentationDate: instrument.presentmentDate?.toISOString().split('T')[0] || instrument.presentationDate?.toISOString().split('T')[0],
+        bankName: instrument.bankName,
+        branchName: instrument.bankBranch || instrument.branchName,
+        drawerName: instrument.drawerName,
+        endorsers: extractEndorserNames(instrument.endorsers),
+        amount: this.formatMoney(Number(instrument.amount || 0)),
+        currency: instrument.currency || 'TRY',
+        amountText: amountText,
+        issuePlace: instrument.issuePlace || instrument.bankName || '',
+        bounceAmount: this.formatMoney(Number(instrument.amount || 0)),
+        isBounced: instrument.isBounced,
+        bounceDate: instrument.bounceDate?.toISOString().split('T')[0],
+      };
+    });
     const instrumentInfo = instrumentInfos[0];
     
     // Rehin/İpotek bilgilerini çek
@@ -710,7 +685,7 @@ export class TemplateEngineService {
       caseType: caseRecord.type || 'ILAMSIZ', 
       subCategory: caseRecord.subCategory || 'GENEL', 
       executionPath: caseRecord.executionPath || 'HACIZ',
-      ...this.selectionFields(resolveProceedingSelection(classificationSource, instrumentInfos.map((i) => String(i.type || '')))),
+      ...this.selectionFields(selection),
       leaseInfo,
       courtInfo,
       instrumentInfo,
@@ -817,15 +792,14 @@ export class TemplateEngineService {
    * <remarks>Çağrıldığı yerler: TemplateEngineController taslak POST uçları (takip talebi, ödeme emri, icra emri).</remarks>
    */
   async resolveDraftInterest(data: TemplateData, tenantId: string): Promise<TemplateData> {
-    const { totals } = this.normalizeClientDraft(data);
+    const { totals, claimItems, proceedingSelection } = this.normalizeClientDraft(data);
     const interestInfo = await this.stopWithoutRate(async () => {
       const date = toTurkeyCalendarDay(String(data.filingDate ?? ''));
       if (!date) throw new InterestRateUnavailableError('INVALID_DATE');
-      return resolveTemplateInterest(
-        draftInterestResolution(data.interestInfo ?? {}, totals.principal || totals.total - totals.interest, totals.currency),
-        { tenantId, date },
-        this.rateProvider,
-      );
+      const items = draftInterestResolution(data.interestInfo ?? {}, totals.principal || totals.total - totals.interest, totals.currency);
+      const info = await resolveTemplateInterest(items, { tenantId, date }, this.rateProvider);
+      const beforeFiling = info.accrual === 'ACCRUES' && claimsInterestBeforeFiling(proceedingSelection!.kind, claimItems);
+      return beforeFiling ? { ...info, ...interestStartBeforeFiling(items, date) } : info;
     });
     return { ...data, interestInfo };
   }
@@ -859,7 +833,6 @@ export class TemplateEngineService {
     content = content.replace(/\{\{totals\.total\}\}/g, this.formatMoney(data.totals.total));
     content = content.replace(/\{\{totals\.currency\}\}/g, this.getCurrencySymbol(data.totals.currency));
     content = content.replace(/\{\{interestInfo\.clause\}\}/g, () => interestClause(data.interestInfo));
-    content = content.replace(/\{\{interestInfo\.clauseFromDueDate\}\}/g, () => interestClause(data.interestInfo, 'vade'));
     content = content.replace(/\{\{interestInfo\.statement\}\}/g, () => interestStatement(data.interestInfo));
     if (data.creditors.length > 0) {
       content = content.replace(/\{\{creditor\.name\}\}/g, data.creditors[0].name);
@@ -1357,7 +1330,7 @@ Telefon:{{lawyer.phone}} - Faks:{{lawyer.fax}}
 +--------------
 {{totals.total}} {{totals.currency}}
 
-{{totals.total}} {{totals.currency}} tutarındaki senet alacağının icra gideri, vek.ücr.{{interestInfo.clauseFromDueDate}} ile tahsili talebidir.{{interestInfo.statement}} (Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır) TBK. 100.mad. gereğince kısmi ödemeler öncelikle işlemiş faiz, masraf ve fer'ilere mahsup edilecektir.
+{{totals.total}} {{totals.currency}} tutarındaki senet alacağının icra gideri, vek.ücr.{{interestInfo.clause}} ile tahsili talebidir.{{interestInfo.statement}} (Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır) TBK. 100.mad. gereğince kısmi ödemeler öncelikle işlemiş faiz, masraf ve fer'ilere mahsup edilecektir.
 
 5-Taşınır rehni veya ipotekle temin edilmiş olan bir alacak talebinde rehnedilenin ne olduğu rehnedilen üçüncü şahıslar tarafından verilmiş veya mülkiyeti üçüncü şahsa geçmiş ise adı ve soyadı, rehnedilen şey üzerinde, sonra gelen rehin hakkı varsa bu hakka sahip olan kişinin adı, soyadı, yerleşim yerindeki adresi:
 
@@ -2166,7 +2139,9 @@ Borclu: ............................    Yediemin: ..............................
     <RateId>${escapeXml(data.interestInfo.rateId)}</RateId>` : ''}${data.interestInfo.rateDate ? `
     <RateDate>${escapeXml(data.interestInfo.rateDate)}</RateDate>` : ''}
     <Description>${escapeXml(data.interestInfo.description)}</Description>${data.interestInfo.statement?.trim() ? `
-    <Statement>${escapeXml(data.interestInfo.statement.trim())}</Statement>` : ''}
+    <Statement>${escapeXml(data.interestInfo.statement.trim())}</Statement>` : ''}${data.interestInfo.startsFrom ? `
+    <StartsFrom>${escapeXml(data.interestInfo.startsFrom)}</StartsFrom>` : ''}${(data.interestInfo.startDates ?? []).map((s) => `
+    <StartDate>${escapeXml(s.date)}</StartDate>`).join('')}
     <VariableRate>${escapeXml(String(data.interestInfo.variableRate))}</VariableRate>${(data.interestInfo.components ?? []).map((c) => `
     <Component>
       <Amount>${escapeXml(String(c.amount))}</Amount>

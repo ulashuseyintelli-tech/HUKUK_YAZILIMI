@@ -433,7 +433,7 @@ export function assembleClaimBuckets(
   };
 }
 
-/** Bir asıl alacak kaleminin faiz ayarı (başlangıç tarihi hariç). */
+/** Bir asıl alacak kaleminin faiz ayarı. */
 export interface PrincipalInterestResolution {
   claimItemId: string;
   amount: number;
@@ -442,6 +442,8 @@ export interface PrincipalInterestResolution {
   interestTypeCode?: InterestTypeCode;
   /** Yalnız FIXED: kalemde yazılı yıllık oran, KESİR. */
   fixedRate?: number;
+  /** Motorun faizi başlattığı gün (YYYY-AA-GG); kayıtta yoksa boş. */
+  startDate?: string;
   /** Yalnız UNRESOLVED. */
   reasonCode?: AssemblerDiagnosticCode;
   /** Yalnız UNSUPPORTED_INTEREST_TYPE: kayıttaki ham tür. */
@@ -453,7 +455,7 @@ export interface PrincipalInterestResolution {
  * (`resolveInterestConfig`). Belge üretimi faizi buradan okur; ikinci bir tür eşlemesi yazılmaz.
  *
  * Kova üretiminden iki fark, ikisi de belgenin sorduğu soru farklı olduğu için: başlangıç tarihi eksikliği burada engel
- * değildir (belge "takip tarihinden itibaren" ister) ve denetim alanları eksik faizsizlik beyanı faizsiz sayılır (belge
+ * değildir (takip talebi kesim günü tutarını basar) ve denetim alanları eksik faizsizlik beyanı faizsiz sayılır (belge
  * faiz istemez; motor yine çözülmemiş sayar).
  *
  * <remarks>Çağrıldığı yerler: casePrincipalInterest() → takip belgeleri ve açılış masraf talebi.</remarks>
@@ -486,11 +488,12 @@ export function resolvePrincipalInterest(
       return { ...row, kind: 'UNRESOLVED', reasonCode: last?.code ?? 'MISSING_INTEREST_CONFIG', detail: last?.detail };
     }
     const interestTypeCode = resolved.interestTypeCode;
-    if (!requiresFixedRate(interestTypeCode)) return { ...row, kind: 'VARIABLE', interestTypeCode };
+    const startDate = startDateOf(item, resolved, caseInterest) ?? undefined;
+    if (!requiresFixedRate(interestTypeCode)) return { ...row, kind: 'VARIABLE', interestTypeCode, startDate };
     const fixedRate = fixedRateOf(resolved);
     return fixedRate == null
       ? { ...row, kind: 'UNRESOLVED', interestTypeCode, reasonCode: 'FIXED_RATE_REQUIRED' }
-      : { ...row, kind: 'FIXED', interestTypeCode, fixedRate };
+      : { ...row, kind: 'FIXED', interestTypeCode, fixedRate, startDate };
   });
 }
 
@@ -562,16 +565,13 @@ function buildPrincipalBucket(
   // startDate (Gb: yoksa diagnostic, tahmin yok — issueDate/dueDate fallback KESİNLİKLE YOK).
   // TBK100 Interest Accrual Contract v1: TEK istisna — provenance açıkça ENFORCEMENT_PROCEEDING_DATE
   // seçilmişse Case.caseDate'ten mekanik çözülür (sessiz tahmin DEĞİL: kaynak zaten açıkça seçilmiş).
-  let resolvedStartDate = resolved.interestStartDate;
-  if (!resolvedStartDate && item.interestStartDateProvenance === 'ENFORCEMENT_PROCEEDING_DATE') {
-    resolvedStartDate = ctx.caseInterest?.enforcementProceedingDate ?? null;
-    if (!resolvedStartDate) {
-      diagnostics.push({ code: 'MISSING_START_DATE_SOURCE_VALUE', claimItemId: item.id, detail: 'ENFORCEMENT_PROCEEDING_DATE' });
-      return null;
-    }
-  }
+  const resolvedStartDate = startDateOf(item, resolved, ctx.caseInterest);
   if (!resolvedStartDate) {
-    diagnostics.push({ code: 'MISSING_START_DATE', claimItemId: item.id });
+    diagnostics.push(
+      item.interestStartDateProvenance === 'ENFORCEMENT_PROCEEDING_DATE'
+        ? { code: 'MISSING_START_DATE_SOURCE_VALUE', claimItemId: item.id, detail: 'ENFORCEMENT_PROCEEDING_DATE' }
+        : { code: 'MISSING_START_DATE', claimItemId: item.id },
+    );
     return null;
   }
 
@@ -747,6 +747,12 @@ function resolveCaseCompatibilityType(
     }
     throw error;
   }
+}
+
+/** Kayıtlı başlangıç; yoksa ve dayanağı takip tarihiyse takip günü. Başka tarihe düşülmez. */
+function startDateOf(item: ClaimItemInput, resolved: ResolvedInterestConfig, caseInterest?: CaseInterestFallback): string | null {
+  if (resolved.interestStartDate) return resolved.interestStartDate;
+  return item.interestStartDateProvenance === 'ENFORCEMENT_PROCEEDING_DATE' ? caseInterest?.enforcementProceedingDate ?? null : null;
 }
 
 /** Kalemde yazılı yüzde → kesir; eksik, sıfır, negatif ya da sonlu olmayan değer null. */

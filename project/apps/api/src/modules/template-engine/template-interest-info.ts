@@ -43,6 +43,9 @@ export interface TemplateInterestInfo {
   components?: TemplateInterestComponent[];
   /** Dövizli dosyada kayıtlı kur / ödeme talebi cümlesi. */
   statement?: string;
+  /** Faizin istendiği başlangıç; yoksa takip günü. DATES: `startDates`. */
+  startsFrom?: 'VADE' | 'DATES';
+  startDates?: Array<{ amount: number; currency: string; date: string }>;
 }
 
 const DOCUMENT_TYPE_LABELS: Readonly<Record<InterestTypeCode, string>> = {
@@ -151,11 +154,39 @@ export async function resolveTemplateInterest(
   };
 }
 
+/**
+ * Faizin takipten önce işlemeye başladığı istenen dosyada talep cümlesinin başlangıcı. Kalemin faiz başlangıcı vadesiyse
+ * "vade"; değilse hesap motorunun kullandığı gün yazılır ki cümle ile belgeye giren tutar aynı günden başlasın.
+ *
+ * <remarks>Çağrıldığı yerler: filingInterestOf() → dosya kaydından; TemplateEngineService.resolveDraftInterest() → taslak.</remarks>
+ */
+export function interestStartBeforeFiling(
+  items: ReadonlyArray<PrincipalInterestResolution & { dueDate?: string }>,
+  filingDate: string,
+): Pick<TemplateInterestInfo, 'startsFrom' | 'startDates'> {
+  const accruing = items.filter((item) => item.kind !== 'NO_INTEREST');
+  if (accruing.length === 0) return {};
+  if (accruing.every((item) => !item.startDate || item.startDate === item.dueDate)) return { startsFrom: 'VADE' };
+  if (accruing.every((item) => item.startDate === filingDate)) return {};
+  return {
+    startsFrom: 'DATES',
+    startDates: accruing.map((item) => ({ amount: item.amount, currency: item.currency, date: item.startDate ?? item.dueDate ?? filingDate })),
+  };
+}
+
+function startOf({ startsFrom, startDates = [] }: TemplateInterestInfo): string {
+  if (startsFrom === 'VADE') return 'vade';
+  const print = (date: string) => date.split('-').reverse().join('.');
+  if (startDates.length === 0) return 'takip';
+  if (startDates.every((s) => s.date === startDates[0].date)) return print(startDates[0].date);
+  return startDates.map((s) => `${printAmount(s.amount, s.currency)} için ${print(s.date)}`).join(', ');
+}
+
 /** Talep cümlesinin faiz parçası; faiz istenmiyorsa boş (" ... icra gideri, vek.ücr. ile tahsili"). */
-export function interestClause(info: TemplateInterestInfo, startDay: 'takip' | 'vade' = 'takip'): string {
+export function interestClause(info: TemplateInterestInfo): string {
   if (info.accrual === 'NO_INTEREST' || info.accrual === 'NO_PRINCIPAL') return '';
   if (info.accrual === 'NOT_RESOLVED' || !info.description) throw new InterestRateUnavailableError('INTEREST_UNRESOLVED');
-  return ` ve ${startDay} tarihinden itibaren asıl alacağa işleyecek (${info.description}) faizi`;
+  return ` ve ${startOf(info)} tarihinden itibaren asıl alacağa işleyecek (${info.description}) faizi`;
 }
 
 /** Dövizli dosyanın kayıtlı ödeme talebi; ayrı cümle olarak. */

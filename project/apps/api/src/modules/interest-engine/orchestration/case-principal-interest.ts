@@ -9,13 +9,15 @@ import { isExplicitCaseInterestType, readCaseInterestTypeSource } from '../../..
 import { resolvePrincipalInterest, type ClaimItemInput, type PrincipalInterestResolution } from '../assembler/claim-bucket-assembler';
 import { mapPersistedInterestTypeCode, tryMapInterestTypeString } from '../mapping/interest-type-bridge';
 import { InterestRateUnavailableError } from '../rates/interest-rate-unavailable';
-import { toNum } from './claim-item-input';
+import { filingDayOf, toISO, toNum } from './claim-item-input';
 
 export interface CaseInterestSource {
   type?: string | null;
   subCategory?: string | null;
   interestType?: string | null;
   metadata?: unknown;
+  interestStartDate?: Date | null;
+  caseDate?: Date | null;
 }
 
 /**
@@ -46,6 +48,8 @@ export function casePrincipalInterest(source: CaseInterestSource, items: ClaimIt
   return resolvePrincipalInterest(items, {
     interestType: caseInterestTypeOf(source),
     interestTypeSource: readCaseInterestTypeSource(source.metadata),
+    interestStartDate: toISO(source.interestStartDate),
+    enforcementProceedingDate: filingDayOf(source.caseDate),
   });
 }
 

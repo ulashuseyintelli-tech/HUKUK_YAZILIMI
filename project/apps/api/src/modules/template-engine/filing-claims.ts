@@ -8,17 +8,21 @@ import type { ClaimItemInput, PrincipalInterestResolution } from '../interest-en
 import { classifyClaimItemType } from '../interest-engine/classification/claim-item-classifier';
 import { casePrincipalInterest, dueToClaimItemInput } from '../interest-engine/orchestration/case-principal-interest';
 import { readPolicyHoldClaimItemIds } from '../interest-engine/orchestration/claim-formation-policy-hold.reader';
-import { filingDayOf, toClaimItemInput } from '../interest-engine/orchestration/claim-item-input';
+import { filingDayOf, toClaimItemInput, toISO } from '../interest-engine/orchestration/claim-item-input';
 import { InterestRateUnavailableError } from '../interest-engine/rates/interest-rate-unavailable';
 import type { RateProviderService } from '../interest-engine/rates/rate-provider.service';
 import {
   computeTemplateTotals,
   getClaimItemTypeLabel,
+  isKambiyoKind,
   isTemplateEligibleClaimItem,
+  resolveProceedingSelection,
   templateTotalsBucket,
+  type ProceedingKind,
+  type ProceedingSelection,
   type TemplateTotals,
 } from './template-case-classification';
-import { resolveTemplateInterest, type TemplateInterestInfo } from './template-interest-info';
+import { interestStartBeforeFiling, resolveTemplateInterest, type TemplateInterestInfo } from './template-interest-info';
 
 export interface FilingClaimItem {
   type: string;
@@ -91,6 +95,69 @@ export function filingClaimsOf(caseRecord: any): FilingClaims {
 }
 
 /**
+ * Dosyanın takip yolu seçimi ve kambiyo senedi kayıtları. `caseRecord`: `formType` ve `takipTuru` ile yüklenmiş dosya.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - TemplateEngineService.getCaseData() → şablon seçimi ve madde 8 metni
+ * - readCaseDocumentAmounts() → takip öncesi faizin istenip istenmediği
+ * </remarks>
+ */
+export async function readFilingSelection(prisma: PrismaService, caseRecord: any): Promise<{ selection: ProceedingSelection; instruments: any[] }> {
+  // Seçilen form: ilişki yoksa Case.subType form kodundan (sihirbaz form kodunu subType'a yazar)
+  const formType =
+    caseRecord.formType ??
+    (caseRecord.subType
+      ? ((await prisma.formType?.findUnique?.({ where: { code: String(caseRecord.subType) } })) ?? null)
+      : null);
+  const source = {
+    type: caseRecord.type,
+    subCategory: caseRecord.subCategory,
+    subType: caseRecord.subType,
+    proceedingType: caseRecord.proceedingType,
+    takipTuruCode: caseRecord.takipTuru?.code ?? null,
+    executionPath: caseRecord.executionPath ?? null,
+    formType,
+  };
+  const selection = resolveProceedingSelection(source, []);
+  // Kambiyo senedi kayıtları (madde 8 metni) takip yolundan BAĞIMSIZ yüklenir: senet ilamsız takipte de
+  // "borcun sebebi"dir. Yükleme, takip yolu seçimi DEĞİLDİR.
+  const readsInstruments =
+    isKambiyoKind(selection.kind) || ['CHECK', 'BOND'].includes(caseRecord.type) || ['CEK', 'SENET', 'KAMBIYO_CEK', 'KAMBIYO_SENET'].includes(caseRecord.subCategory);
+  if (!readsInstruments) return { selection, instruments: [] };
+  const instruments = await prisma.caseInstrument.findMany({
+    where: { caseId: caseRecord.id },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  });
+  return { selection: resolveProceedingSelection(source, instruments.map((i) => String(i.instrumentType || 'CEK'))), instruments };
+}
+
+/**
+ * Takip talebi takip öncesi faizi tutar yazmadan mı istiyor? Yalnız kambiyo senet talebi faizi vadeden ister. Takip öncesi
+ * faiz ayrıca kaydedilmişse o kayıt belirleyicidir: tutarı talepte yazılıdır, iptal ya da feragat edilmişse istenmez; iki
+ * durumda da cümle takip tarihinden başlar (aynı dönem iki kez istenmez, vazgeçilen faiz geri gelmez).
+ * `records`: dosyanın bütün kalemleri (iptal / feragat dahil); kalem kaydı yoksa Due satırları.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - filingInterestOf() ve TemplateEngineService.resolveDraftInterest() → talep cümlesinin başlangıcı
+ * - readCaseDocumentAmounts() → belge gününe kadar hesaplanan tutar
+ * </remarks>
+ */
+export function claimsInterestBeforeFiling(kind: ProceedingKind, records: readonly any[]): boolean {
+  return kind === 'KAMBIYO_SENET' && !hasRecordedInterestBeforeFiling(records);
+}
+
+/** Takip talebinin okuduğu kayıtlar (`filingClaimsOf` ile aynı öncelik). */
+export const filingRecordsOf = (caseRecord: any): any[] => (caseRecord.claimItems?.length > 0 ? caseRecord.claimItems : caseRecord.dues ?? []);
+
+export const hasRecordedInterestBeforeFiling = (records: readonly any[]): boolean =>
+  records.some((item) => {
+    const type = String(item.type || item.itemType || '');
+    return type !== 'POST_INTEREST' && templateTotalsBucket(type) === 'interest' && item.isVirtual !== true && Number(item.demandedAmount ?? item.amount) > 0;
+  });
+
+/**
  * Takip talebinde üzerine faiz istenen kalemler ve faiz ayarları. Boş ya da hepsi NO_INTEREST: dosyada işleyecek faiz yok.
  *
  * <remarks>
@@ -127,7 +194,8 @@ export async function filingInterestItems(
 
 /**
  * Dosya belgesinin faizi: kalemler hesap motoruyla aynı eşlemeden, oran takip günü için `rate_schedule`'dan. Oran yoksa
- * `InterestRateUnavailableError` (çağıran belgeyi üretmez); varsayılan oran yoktur.
+ * `InterestRateUnavailableError` (çağıran belgeyi üretmez); varsayılan oran yoktur. `kind`: talep cümlesinin başlangıcı için;
+ * cümle basmayan çağıran vermez.
  *
  * <remarks>Çağrıldığı yerler: filingClaimsOf() ile aynı.</remarks>
  */
@@ -137,9 +205,15 @@ export async function filingInterestOf(
   tenantId: string,
   caseRecord: any,
   { filingDate, totals }: Pick<FilingClaims, 'filingDate' | 'totals'>,
+  kind?: ProceedingKind,
 ): Promise<TemplateInterestInfo> {
   const requested = caseRecord.interestDescription;
   const statement = (totals.currency || 'TRY') === 'TRY' || requested === DEFAULT_CASE_INTEREST_DESCRIPTION ? null : requested;
   if (!filingDate) throw new InterestRateUnavailableError('INVALID_DATE');
-  return resolveTemplateInterest(await filingInterestItems(prisma, tenantId, caseRecord, totals), { tenantId, date: filingDate, statement }, rates);
+  const items = await filingInterestItems(prisma, tenantId, caseRecord, totals);
+  const info = await resolveTemplateInterest(items, { tenantId, date: filingDate, statement }, rates);
+  const records = filingRecordsOf(caseRecord);
+  if (!kind || info.accrual !== 'ACCRUES' || !claimsInterestBeforeFiling(kind, records)) return info;
+  const dueDates = new Map(records.map((item) => [item.id, toISO(item.dueDate) ?? undefined]));
+  return { ...info, ...interestStartBeforeFiling(items.map((item) => ({ ...item, dueDate: dueDates.get(item.claimItemId) })), filingDate) };
 }

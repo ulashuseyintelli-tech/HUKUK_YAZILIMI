@@ -86,6 +86,7 @@ export class DocumentService {
         },
         lawyers: { include: { lawyer: true } },
         formType: true,
+        takipTuru: { select: { code: true } },
         collections: true,
         executionOffice: true, // İcra dairesi bilgilerini dahil et
         dues: true, // Alacak kalemlerini dahil et

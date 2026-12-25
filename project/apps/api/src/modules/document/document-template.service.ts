@@ -258,6 +258,8 @@ export class DocumentTemplateService {
           include: { debtor: true },
         },
         lawyers: { include: { lawyer: true } },
+        formType: true,
+        takipTuru: { select: { code: true } },
         dues: true,
       },
     });
