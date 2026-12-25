@@ -98,6 +98,64 @@ describe('exportedClaims', () => {
     )).toEqual([['KIRA', 'i1', 60, 'TRY'], ['PRINCIPAL', 'i2', 40, 'TRY']]);
   });
 
+  describe('bağsız eski kayıtta kalemin faiz alanı yazılmamışsa bu fark sayılmaz (14-20.06.2026 köprüsü faizi kaleme yazmıyordu)', () => {
+    const start = (iso: string) => ({ interestStartDate: new Date(iso) });
+    const claims = (dues: object[], items: object[]) => exportedClaims({ id: 'c', caseDate: new Date('2026-07-01'), dues, claimItems: items } as never);
+    const written = (dues: object[], items: object[]) => claims(dues, items).map((r) => [r.description, r.noInterest ? null : r.interestType ?? null, r.interestStart]);
+    const legal = { interestType: 'YASAL', ...start('2026-07-01') };
+    const KEPT = expect.stringContaining('eski alacak kaydındaki faiz yazıldı');
+    const DIFFERS = expect.stringContaining('alacak kalemlerinden farklı');
+
+    it.each([
+      ['alanların hepsi boş', {}],
+      ['tür yazılı ve aynı, gün boş; eski kayıttaki değişken oran kopyası fark değildir', { interestType: 'YASAL' }],
+      ['gün yazılı ve aynı, tür boş', start('2026-07-01')],
+    ])('Due satırındaki faiz yazılır ve bildirilir: %s', (_ad, extra) => {
+      const dues = [due('d1', 100, { ...legal, interestRate: 24 })];
+      expect(written(dues, [item('i1', 100, extra)])).toEqual([['d1', 'YASAL', '2026-07-01']]);
+      expect(missingInterestWarnings(claims(dues, [item('i1', 100, extra)]))).toEqual([KEPT]);
+    });
+
+    it('farklı günlü iki eski kayıt ve iki boş kalem: her tutar kendi eski faiziyle kalır', () => {
+      const dues = [due('d1', 60, legal), due('d2', 40, { type: 'KIRA', interestType: 'TICARI', ...start('2026-08-01') })];
+      expect(written(dues, [item('i1', 60), item('i2', 40)])).toEqual([['d1', 'YASAL', '2026-07-01'], ['d2', 'TICARI', '2026-08-01']]);
+      // Bir kalemde faiz yazılı ve eski kayıtlardan biriyle aynı: çelişki yok
+      expect(written(dues, [item('i1', 60, legal), item('i2', 40)])).toEqual([['d1', 'YASAL', '2026-07-01'], ['d2', 'TICARI', '2026-08-01']]);
+    });
+
+    it('işlemiş faiz satırındaki fark asıl alacağın faizini düşürmez; o satıra faiz istenmez', () => {
+      const dues = [due('d1', 100, legal), due('d2', 7, { type: 'INTEREST', ...legal })];
+      expect(written(dues, [item('i1', 100), item('i2', 7, { itemType: 'INTEREST' })])).toEqual([['d1', 'YASAL', '2026-07-01'], ['i2', null, null]]);
+    });
+
+    it('asıl alacağı olmayan dosyada aynı kural faiz istenen öteki kalemlere uygulanır', () => {
+      expect(written([due('d1', 9, { type: 'VEKALET_UCRETI', ...legal })], [item('i1', 9, { itemType: 'ATTORNEY_FEE' })])).toEqual([['d1', 'YASAL', '2026-07-01']]);
+    });
+
+    it('eski kayıt faiz işlemez diyorsa ya da kalemde açıkça faiz istenmiyorsa Due satırına dönülmez', () => {
+      expect(missingInterestWarnings(claims([due('d1', 100, { ...legal, accruesInterest: false })], [item('i1', 100)]))).toEqual([DIFFERS, expect.stringContaining('"i1": faiz türü ve faiz başlangıç günü kayıtlı değil')]);
+      expect(written([due('d1', 100, legal)], [item('i1', 100, { interestAccrualStatus: 'NO_INTEREST' })])).toEqual([['i1', null, null]]);
+    });
+
+    it.each([
+      ['bir kalem çelişiyor, ötekinin faizi boş', [due('d1', 60, legal), due('d2', 40, legal)], [item('i1', 60, { interestType: 'TICARI', ...start('2026-07-01') }), item('i2', 40)]],
+      ['kalemin türü farklı, günü boş', [due('d1', 100, legal)], [item('i1', 100, { interestType: 'TICARI' })]],
+      ['kalemin günü farklı, türü boş', [due('d1', 100, legal)], [item('i1', 100, start('2026-09-01'))]],
+    ])('kayıtlı faiz sessizce düşmez, hangi tutara ait olduğu da tahmin edilmez; çıktı durur: %s', (_ad, dues, items) => {
+      expect(() => claims(dues, items)).toThrow(expect.objectContaining({ response: { code: 'UYAP_EXPORT_CLAIMS_UNMATCHED', message: expect.stringContaining('faiz bilgisini tamamlayın') } }));
+    });
+  });
+
+  it('sabit oranlı ticari faiz çıktıya "Diğer" diye yazılır; tür ve oranın elle girilmesi istenir', () => {
+    const claims = (extra: object) => missingInterestWarnings(exportedClaims({ id: 'c', caseDate: new Date('2026-07-01'), dues: [], claimItems: [item('x', 1, { interestStartDate: new Date('2026-07-01'), ...extra })] } as never));
+    const [text, ...rest] = claims({ interestType: 'SABIT', interestTypeCode: 'COMMERCIAL_FIXED', interestRate: 40 });
+    expect(rest).toEqual([]);
+    expect(text).toMatch(/"x": sabit oranlı ticari faiz .*"Diğer".*UYAP'ta elle girin/);
+    expect(text).not.toContain('kayıtlı değil');
+    expect(claims({ interestType: 'SABIT' })).toEqual([text]);
+    expect(claims({ interestType: 'TICARI' })).toEqual([]);
+  });
+
   it('her kalem türü bir UYAP satır türüne eşlenir; açıklaması boş kalem Türkçe adıyla yazılır', () => {
     for (const itemType of Object.values(ClaimItemType)) {
       const [[type, description]] = rows([], [item('x', 1, { itemType, description: null })]);

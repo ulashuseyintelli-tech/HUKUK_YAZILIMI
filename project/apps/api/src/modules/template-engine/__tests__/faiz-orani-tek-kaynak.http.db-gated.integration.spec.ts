@@ -930,6 +930,32 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
           expect((await get(`/uyap-export/validate/${caseId}`)).body.warnings).toEqual(expect.arrayContaining([DIFFERS]));
         });
 
+        it.each<[string, string, string, string, Record<string, unknown>]>([
+          ['yasal', 'YASAL', 'Adi Kanuni Faiz', 'YILLIK %24,00 (YASAL)', {}],
+          ['ticari', 'TICARI', 'Reeskont Avans', 'YILLIK %39,75 (TİCARİ)', {}],
+          ['kalemde yalnız tür yazılı', 'YASAL', 'Adi Kanuni Faiz', 'YILLIK %24,00 (YASAL)', { interestType: 'YASAL' }],
+        ])('eski köprünün faiz alanı yazılmamış kalemi fark sayılmaz, istenen faiz dosyadan düşmez — %s', async (_name, interestType, written, claimed, recordedOnItem) => {
+          const caseId = await mkCase('a', '2026-06-18', [], { interestType });
+          await oldDue(caseId, 36_500, { interestType, interestStartDate: day('2026-06-18') });
+          // 14-20.06.2026 köprüsünün yazdığı biçim: bağ işareti ve faiz alanı yok
+          await db.claimItem.create({ data: { tenantId: t.a, caseId, itemType: 'PRINCIPAL', originalAmount: 36_500, demandedAmount: 36_500, amount: 36_500, currency: 'TRY', description: 'Asıl alacak', dueDate: day('2026-02-10'), ...recordedOnItem } as never });
+          expect((await outputs(caseId)).text).toContain(claimed);
+          expect(claimText(await binary(`/uyap-export/download/${caseId}`))).toContain(`${tl(36_500)} TRY (2026-06-18 tarihinden itibaren ${written} işletilecektir)`);
+          const { isValid, warnings } = (await get(`/uyap-export/validate/${caseId}`)).body;
+          expect({ isValid, faiz: warnings.filter((w: string) => w.includes('faiz')) }).toEqual({ isValid: true, faiz: [expect.stringContaining('eski alacak kaydındaki faiz yazıldı')] });
+        });
+
+        it('bir kalemin faizi eski kayıttan farklı, ötekininki hiç yazılmamışsa kayıtlı faiz düşürülmez: çıktı nedeniyle durur', async () => {
+          const caseId = await mkCase('a', '2026-07-01', [legal({ amount: 20_000 })]);
+          await db.claimItem.create({ data: { tenantId: t.a, caseId, itemType: 'PRINCIPAL', originalAmount: 16_500, demandedAmount: 16_500, amount: 16_500, currency: 'TRY', description: 'Asıl alacak' } as never });
+          await oldDue(caseId, 20_000);
+          await oldDue(caseId, 16_500);
+          const reason = expect.stringContaining('faiz bilgisini tamamlayın');
+          expect((await get(`/uyap-export/validate/${caseId}`)).body).toMatchObject({ isValid: false, errors: [reason] });
+          const res = await get(`/uyap-export/download/${caseId}`);
+          expect({ status: res.status, body: res.body }).toMatchObject({ status: 400, body: { success: false, message: reason } });
+        });
+
         it('faiz bilgisi de aynıysa eski kayıt yazılmaya devam eder, uyarı çıkmaz', async () => {
           const caseId = await mkCase('a', '2026-07-01', [legal()]);
           await oldDue(caseId, 20_000, { interestStartDate: day('2026-07-01') });
@@ -947,6 +973,13 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
         expect(warnings).toEqual([expect.stringMatching(/"Asıl alacak".*sözleşme faizi.*kayıtlı.*yazılamıyor.*UYAP'ta elle girin/)]);
         expect(warnings[0]).not.toMatch(/kayıtlı değil|tamamlayın/);
         expect(exportStarts(claimText(await binary(`/uyap-export/download/${caseId}`)))).toEqual([]);
+      });
+
+      it('sabit oranlı ticari faiz çıktıya "Diğer" yazılır; ön doğrulama tür ve oranın elle girilmesini ister', async () => {
+        const caseId = await mkCase('a', '2026-07-01', [{ type: 'SABIT', code: 'COMMERCIAL_FIXED', rate: 40 }]);
+        expect(claimText(await binary(`/uyap-export/download/${caseId}`))).toContain('(2026-07-01 tarihinden itibaren Diğer işletilecektir)');
+        const { isValid, warnings } = (await get(`/uyap-export/validate/${caseId}`)).body;
+        expect({ isValid, faiz: warnings.filter((w: string) => w.includes('faiz')) }).toEqual({ isValid: true, faiz: [expect.stringMatching(/sabit oranlı ticari faiz .*UYAP'ta elle girin/)] });
       });
 
       it('toplu aktarımda uyuşmayan dosya numarasıyla bildirilir; hiçbir dosyanın kimlik erişim izi yazılmaz', async () => {
