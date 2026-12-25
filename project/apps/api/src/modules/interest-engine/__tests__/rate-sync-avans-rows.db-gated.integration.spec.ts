@@ -128,4 +128,34 @@ describeDb('RateSyncService — avans satırları dönem sonunda kapalı yazıl�
     expect(report).toHaveBeenCalledTimes(1);
     expect(report.mock.calls[0][0].error.message).toContain('01.01.2027');
   });
+
+  it.each([
+    ['içinde bulunulan dönemin oranı kural dışı', '2026-12-25', ['kurala göre %39,75', '%37,75']],
+    ['dayanak günü hiç görülmedi', '2028-02-10', ['bitiş tarihi olmayan', '17.12.2026']],
+  ])('ucu açık eski avans satırı kullanılmaya devam ediyorsa hata kaydına yazılır — %s', async (_name, today, parts) => {
+    await store('2026-12-17', null, 0.3775);
+    const before = await rows();
+    expect(await sync(today, ['20-12-2025', '39.75'], ['17-12-2026', '37.75'])).toBe(0);
+    expect(await rows()).toEqual(before); // kayıtlı satır değiştirilmez
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(report.mock.calls[0][0]).toMatchObject({ level: 'WARN', tenantId, metadata: { reasonCode: 'RATE_NOT_FOUND' } });
+    for (const part of parts) expect(report.mock.calls[0][0].error.message).toContain(part);
+  });
+
+  it('dönemin oranıyla aynı olan ucu açık satır uyarı üretmez', async () => {
+    await store('2026-01-01', null, 0.3975);
+    expect(await sync('2026-12-25', ['20-12-2025', '39.75'], ['17-12-2026', '37.75'])).toBe(0);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Array<[string, string]>]>([
+    ['dayanak günü görülmedi', [['20-12-2025', '39.75'], ['17-12-2026', '37.75']]],
+    ['TCMB yanıtı boş', []],
+  ])('büroda hiç avans satırı yokken yazılacak satır da yoksa hata kaydına yazılır — %s', async (_name, items) => {
+    // 2026 satırları önceki yılın dayanağıyla yazılır; 2027'nin dayanağı (31.12.2026) görülmemiştir
+    await sync('2027-02-10', ...items);
+    expect(await rateOn('2027-02-10')).toBe('RATE_NOT_FOUND');
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(report.mock.calls[0][0].error.message).toMatch(/avans faizi oranı/i);
+  });
 });
