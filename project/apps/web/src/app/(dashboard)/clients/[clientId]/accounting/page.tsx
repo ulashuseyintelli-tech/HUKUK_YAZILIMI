@@ -31,6 +31,7 @@ import {
 } from '@/lib/api/client-accounting';
 import { PayoutCreateModal } from '@/components/client-accounting/PayoutCreateModal';
 import { PendingPayoutRequests } from '@/components/client-accounting/PendingPayoutRequests';
+import { AdvanceMovementsSection } from '@/components/client-accounting/AdvanceMovementsSection';
 import { StatementSection } from '@/components/client-accounting/StatementSection';
 import { ClientCariView } from '@/components/client-accounting/ClientCariView';
 import { AccountingTable } from '@/components/client-accounting/AccountingTable';
@@ -217,7 +218,7 @@ export default function ClientAccountingPage() {
           value={outstandingQ.data ? formatMoneyString(outstandingQ.data.outstanding, currency) : null}
           note={
             <>
-              Müvekkile ödenecek proceeds bakiyesi. Masraf talepleri bu tutara <strong>dâhil değildir</strong>.
+              Tahsilatlardan müvekkile ödenecek tutar. Masraf talepleri bu tutara <strong>dâhil değildir</strong>.
             </>
           }
           action={
@@ -275,7 +276,7 @@ export default function ClientAccountingPage() {
                 : formatMoneyString(balanceQ.data.balance, balanceQ.data.currency)
               : null
           }
-          note="BalanceLedger/CaseBalance kaynaklı avans hareketleri. Payout defteri değildir."
+          note="Seçili dosyanın masraf avansı bakiyesi. Müvekkile yapılan ödemeler burada yer almaz."
         />
 
         {/* 5 — Borçlu Tahsilatı */}
@@ -369,6 +370,9 @@ export default function ClientAccountingPage() {
           </>
         )}
       </Card>
+
+      {/* Masraf avansı hareketleri — elle yazım ve hareketin müvekkili (FINAL R04 K2-A) */}
+      {caseId && <AdvanceMovementsSection key={caseId} caseId={caseId} currency={currency} />}
 
       {/* Müvekkil Ekstresi — Faz 7-E: liste + Oluştur/Yenile (immutable snapshot, period-scoped) */}
       {caseId && (

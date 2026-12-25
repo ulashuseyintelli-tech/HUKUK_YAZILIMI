@@ -12,6 +12,7 @@ import { ClientStatementNativeService } from './client-statement-native.service'
 import { ClientStatementNativeMonthlyService } from './client-statement-native-monthly.service';
 import { ClientStatementController } from './client-statement.controller';
 import { ClientStatementService } from './client-statement.service';
+import { ClientStatementReviewService } from './client-statement-review.service';
 import { ClientStatementPdfService } from './client-statement-pdf.service';
 import {
   ClientStatementMonthlyDeliveryService,
@@ -44,6 +45,7 @@ import { CaseViewScopeModule } from '../case/case-view-scope.module';
     ClientStatementNativeService,
     ClientStatementNativeMonthlyService,
     ClientStatementService,
+    ClientStatementReviewService,
     ClientStatementPdfService,
     ClientStatementMonthlyDeliveryService,
     ClientStatementNotificationDeliveryAdapter,

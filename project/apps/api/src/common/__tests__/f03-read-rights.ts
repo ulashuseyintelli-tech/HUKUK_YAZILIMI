@@ -176,7 +176,7 @@ export const F03_CLOSED_READ_COLUMNS: Readonly<Record<string, readonly string[]>
   ClientPayout: ['createdAt', 'idempotencyKey', 'note', 'updatedAt'],
   ClientPortalUser: ['createdAt', 'isActive', 'passwordHash', 'resetToken', 'resetTokenExp', 'tokenVersion', 'twoFactorEnabled', 'twoFactorSecret', 'updatedAt'],
   ClientSpecialCategoryRecord: ['contentEncrypted', 'updatedAt'],
-  ClientStatement: ['generatedById', 'note', 'supersededAt', 'voidNote', 'voidedAt', 'voidedById'],
+  ClientStatement: ['generatedById', 'note', 'ruleVersion', 'supersededAt', 'voidNote', 'voidedAt', 'voidedById'],
   ClientStatementLine: ['caseClientId', 'note', 'refId', 'refType', 'sourceDispositionLineId', 'sourceLedgerAllocationId'],
   ExpenseAuditLog: ['userId'],
   NotificationQueue: ['content', 'errorMessage', 'metadata', 'recipient', 'recipientName', 'responseAt', 'subject', 'templateCode', 'updatedAt'],

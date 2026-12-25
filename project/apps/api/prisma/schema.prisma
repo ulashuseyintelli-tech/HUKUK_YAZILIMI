@@ -652,6 +652,7 @@ model Client {
   expenseRequests                ExpenseRequest[]
   clientApprovalRequests         ClientApprovalRequest[] // Müvekkil onay defteri (PR-2)
   clientStatements               ClientStatement[] // Müvekkil ekstresi (PR-3)
+  balanceLedgerOwners            BalanceLedgerOwner[]
   clientStatementDeliveryLedgers ClientStatementDeliveryLedger[]
   clientIntakeLinks              ClientIntakeLink[] // Müvekkil dış-form intake linkleri (Faz 4.2)
   clientIntakeLinkDeliveries     ClientIntakeLinkDelivery[] // Intake link create-and-deliver artifact kayıtları
@@ -5373,6 +5374,8 @@ model ClientStatement {
   lines           ClientStatementLine[]
   deliveryLedgers ClientStatementDeliveryLedger[]
 
+  ruleVersion Int? // üretim kuralı (FINAL R04): 2 = aidiyet + K1-B; null = daha eski kural (tespit bilgisi, içerik değil)
+
   @@unique([id, tenantId, clientId])
   @@index([tenantId])
   @@index([caseId])
@@ -7857,11 +7860,38 @@ model BalanceLedger {
   expensePaymentReversalOriginals ExpensePaymentReversal[] @relation("ExpensePaymentReversalOriginalBalanceLedger")
   expensePaymentReversalResults   ExpensePaymentReversal[] @relation("ExpensePaymentReversalReversalBalanceLedger")
 
+  owners BalanceLedgerOwner[]
+
+  @@unique([id, tenantId])
   @@unique([tenantId, postingKey])
   @@index([tenantId])
   @@index([caseBalanceId])
   @@index([type])
   @@index([createdAt])
+}
+
+/// Avans defteri satırının müvekkili (FINAL R04 K2-A). Satır ve tutar değişmez; sahip ayrı ve değiştirilemez kayıttır.
+/// Geçerli sahip en yüksek sürümdür; düzeltme yeni sürümle yazılır (tetikleyici UPDATE ve tekil DELETE'i reddeder).
+model BalanceLedgerOwner {
+  id              String        @id @default(cuid())
+  tenantId        String
+  balanceLedgerId String
+  balanceLedger   BalanceLedger @relation(fields: [balanceLedgerId, tenantId], references: [id, tenantId], onDelete: Cascade)
+  clientId        String
+  client          Client        @relation(fields: [clientId, tenantId], references: [id, tenantId], onDelete: NoAction)
+
+  basis        String // SOLE_CLIENT (yazımda tek müvekkil) | SELECTED (yazımda seçildi) | DOCUMENTED (belgeli atama)
+  version      Int     @default(1)
+  supersedesId String? @unique // düzeltilen önceki kayıt
+  reason       String?
+  documentRef  String?
+
+  createdById String
+  createdAt   DateTime @default(now())
+
+  @@unique([balanceLedgerId, version])
+  @@index([tenantId])
+  @@index([clientId])
 }
 
 enum BalanceLedgerType {
@@ -11132,6 +11162,7 @@ model ClientStatementNativeSet {
   periodEnd DateTime
   sourceCutAt DateTime
   sourceCaseIds String[]
+  interestCaseIds String[] @default([]) // tahakkuk faizi satırlarının dosyaları (FINAL R04); faiz satırı varken boş = eski set
   memberCount Int
   memberHash String
   status ClientStatementStatus @default(ACTIVE)
@@ -11142,6 +11173,7 @@ model ClientStatementNativeSet {
   createdAt DateTime @default(now())
   documents ClientStatementNativeDocument[]
   deliveries ClientStatementNativeDelivery[]
+
   @@unique([id, tenantId, clientId])
   @@unique([id, tenantId])
   @@index([tenantId, clientId, periodStart, periodEnd])
@@ -11157,6 +11189,7 @@ model ClientStatementNativeDocument {
   renderHash String
   createdAt DateTime @default(now())
   artifact ClientStatementNativeArtifact?
+
   @@unique([setId, currency])
   @@unique([id, tenantId])
 }
@@ -11168,6 +11201,7 @@ model ClientStatementNativeArtifact {
   pdf Bytes
   sha256 String
   createdAt DateTime @default(now())
+
   @@unique([documentId, tenantId])
 }
 
@@ -11191,6 +11225,7 @@ model ClientStatementNativeDelivery {
   lastError String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
   @@unique([tenantId, clientId, periodKey])
 }
 

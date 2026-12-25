@@ -417,6 +417,34 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     const rows = (title: string) => db.task.count({ where: { tenantId, title } });
     const errorLogs = () => db.errorLog.count({ where: { tenantId, source: 'API' } });
 
+    it('avans ve ekstrenin eski okuma ekranları bu profilde çalışır; sahip kaydına dayanan yeni ekranlar açık 403 verir (FINAL R04)', async () => {
+      const at = new Date('2026-10-10T09:00:00Z');
+      const balance = await db.caseBalance.create({ data: { tenantId, caseId, balance: 10, currency: 'TRY' } });
+      await db.balanceLedger.create({ data: { tenantId, caseBalanceId: balance.id, type: 'CREDIT', amount: 10, source: 'manual', createdAt: at } });
+      const period = { periodStart: new Date('2026-09-30T21:00:00Z'), periodEnd: new Date('2026-10-31T20:59:59.999Z') };
+      const made = await Promise.all([caseId, null].map((own) => db.clientStatement.create({
+        data: { tenantId, clientId, caseId: own, ...period, openingBalance: 0, closingBalance: 10, generatedById: admin.userId,
+          lines: { create: { lineDate: at, lineType: 'INFORMATIONAL_ACCRUED_INTEREST', refType: 'InterestEngineCaseBalance', refId: caseId, debit: 0, credit: 0, runningBalance: 10, interestAmount: 1, caseId: own ? null : caseId } } },
+      })));
+      try {
+        await sent();
+        for (const path of [`/cases/${caseId}/balance`, `/client-statements/case/${caseId}`, `/client-statements/client/${clientId}`, ...made.map((s) => `/client-statements/${s.id}`)]) {
+          expect({ path, status: (await call('GET', path)).status, refusals: (await sent()).refusals }).toEqual({ path, status: 200, refusals: [] });
+        }
+        for (const path of [`/cases/${caseId}/balance/ownership`, '/client-statements/review/affected']) {
+          const response = await call('GET', path);
+          expect({ path, status: response.status, code: response.body.code, refusals: (await sent()).refusals }).toEqual({ path, status: 403, code: 'F03_READ_ONLY', refusals: [] });
+        }
+        // Müvekkiller sayfası bağlantı için sorar: liste bu profilde kapalıdır; cevap reddedilen tablo okumadan "hayır"dır.
+        const access = await call('GET', '/client-statements/review/access');
+        expect({ status: access.status, body: access.body, refusals: (await sent()).refusals }).toEqual({ status: 200, body: { allowed: false }, refusals: [] });
+      } finally {
+        await db.clientStatement.deleteMany({ where: { tenantId } });
+        await db.balanceLedger.deleteMany({ where: { tenantId } });
+        await db.caseBalance.deleteMany({ where: { tenantId } });
+      }
+    });
+
     it('belgeli listede olmayan tabloyu okuyan uç da 403 verir: izin kayıtları bu profilde kapalıdır', async () => {
       const response = await call('GET', '/office-lifecycle/people/me/absences');
       expect({ status: response.status, body: response.body }).toEqual({ status: 403, body: ROLE_REFUSED });

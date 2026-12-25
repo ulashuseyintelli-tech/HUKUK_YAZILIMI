@@ -1,6 +1,7 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { CaseBalanceService } from '../case-balance.service';
+import { withOwnerReads } from './owner-reads.fixture';
 
 /**
  * CLIENT-P0-T04-C1 — CaseBalance tenant fail-closed containment regression suite.
@@ -75,6 +76,7 @@ function buildHarness(options: HarnessOptions = {}) {
 
   Object.assign(tx, { user: { findFirst: jest.fn(async (q:any)=>({role:'USER',lawyer:{tenantId:q.where.tenantId,isActive:true,lawyerRank:'PARTNER'},staffMember:null})) }, case: prisma.case, $executeRaw: jest.fn().mockResolvedValue(1) });
   Object.assign(tx.caseBalance, { findUnique: prisma.caseBalance.findUnique, create: prisma.caseBalance.create });
+  withOwnerReads(tx);
   const service = new CaseBalanceService(prisma as never, journalWriter as never);
   return { tx, prisma, journalWriter, service };
 }

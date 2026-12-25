@@ -81,6 +81,7 @@ const buildPrisma = () => ({
   },
   clientStatementLine: { createMany: jest.fn() },
   $executeRaw: jest.fn().mockResolvedValue(1),
+  $queryRaw: jest.fn().mockResolvedValue([{ now: new Date('2026-12-24T09:00:00Z') }]), // lockCaseOwnership: kilit altındaki veritabanı saati
   $transaction: jest.fn(),
 });
 

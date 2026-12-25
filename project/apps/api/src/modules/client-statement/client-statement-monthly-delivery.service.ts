@@ -1,8 +1,8 @@
 import { withSystemCreation } from '../task/task-history';
 import { INTERACTIVE_ONLY } from '../../common/interactive-only';
-import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, Optional, type OnModuleInit } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, Optional, type OnModuleInit } from '@nestjs/common';
 import { SchedulerRegistry } from '@nestjs/schedule';
-import { ClientStatementStatus } from '@prisma/client';
+import { ClientStatementStatus, type Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { OfficeService } from '@/modules/office/office.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
@@ -11,7 +11,10 @@ import { ACTIVE_TENANT_WHERE } from '@/modules/tenant/tenant-lifecycle';
 import { resolveSchedulerTimezone } from '../../common/scheduler-timezone';
 import { ClientStatementNativeMonthlyService, resolveStatementRecipient } from './client-statement-native-monthly.service';
 import { buildMonthlyStatementNoRecipientTask } from './client-statement-monthly-no-recipient-trace';
+import { buildMonthlyStatementRenewalTask } from './client-statement-monthly-renewal-trace';
+import { nativeMonthlyLockKey } from './client-statement-native.contract';
 import { ClientStatementService } from './client-statement.service';
+import { sharedInterestCheck, STATEMENT_RENEWAL_REQUIRED, type StatementRenewalBlock } from './client-statement-shared-interest';
 import {
   CLIENT_STATEMENT_UNSUPPORTED_CURRENCY_CODE,
   type ClientStatementCurrencySource,
@@ -112,7 +115,11 @@ export interface MonthlyDeliveryTargetResult {
   /** Üretim kararı: yeni ekstre mi, aynı dönemde zaten ACTIVE olan mı, hiç üretilmedi mi. */
   statementSource: 'GENERATED' | 'REUSED' | 'NONE';
   reason?: string;
-  /** SKIPPED_UNSUPPORTED_CURRENCY ve SKIPPED_NO_RECIPIENT: atlamanın kalıcı izi (görev) yazıldı mı? Atlama hiçbir koşulda "gönderildi" sayılmaz. */
+  /** Yalnız `statement-renewal-required`: gönderilmeyen ekstrenin dönemi. */
+  periodKey?: string;
+  /** Yalnız `statement-renewal-required`: teslimi başlamamış set güncel kuralla yenilenemedi; yoksa neden teslim kaydıdır. */
+  renewalBlock?: StatementRenewalBlock;
+  /** SKIPPED_UNSUPPORTED_CURRENCY, SKIPPED_NO_RECIPIENT ve otomatik koşuda `statement-renewal-required`: atlamanın kalıcı izi (görev) yazıldı mı? Atlama hiçbir koşulda "gönderildi" sayılmaz. */
   skipTrace?: MonthlyStatementSkipTraceResult;
   skipResolution?: import('./client-statement-monthly-skip-trace').MonthlyStatementSkipResolution;
 }
@@ -260,6 +267,7 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
     targets.push(...await this.deliverHeldPeriods(scope, period.periodKey, deliveredInRun, now));
 
     for (const target of targets) {
+      if (target.reason === STATEMENT_RENEWAL_REQUIRED && target.periodKey) target.skipTrace = await this.recordRenewalTrace(target, target.periodKey);
       if (target.statementSource === 'GENERATED') result.generated += 1;
       if (target.statementSource === 'REUSED') result.reused += 1;
       if (target.outcome === 'DELIVERED') result.delivered += 1;
@@ -341,6 +349,12 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
         );
         statementId = created.id;
         statementSource = 'GENERATED';
+      } else {
+        const renewed = await this.renewBeforeFirstDelivery(client, period, statementId);
+        if (renewed) {
+          statementId = renewed;
+          statementSource = 'GENERATED';
+        }
       }
     } catch (error: any) {
       // Yarışta ikinci koşu Conflict alır → duplicate üretim ENGELLENDİ demektir.
@@ -487,6 +501,12 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
       }
     }
 
+    // K1-B: ortak dosyanın toplam faizini taşıyan belge müvekkile gitmez. Gönderilmiş / belirsiz teslim yukarıda sonuçlanmıştır;
+    // buraya gelen belge ne denenir ne bekletilir, teslim kaydı değişmez ve yetkiliye bırakılır.
+    const stale = await sharedInterestCheck(this.prisma, client.tenantId).statement(statement).catch(() => null);
+    if (stale === null) return { ...base, statementSource, outcome: 'RECONCILIATION_REQUIRED', reason: 'delivery-evidence-unavailable' };
+    if (stale) return { ...base, statementSource, outcome: 'RECONCILIATION_REQUIRED', reason: STATEMENT_RENEWAL_REQUIRED, periodKey: period.periodKey };
+
     if (isOutboundMessagingDisabled()) {
       // Hiç denenmemiş gönderim hak düşürmez: rezervasyon alınmaz, taşıyıcıya gidilmez. Otomatik koşu dönemi bekletir.
       try {
@@ -608,6 +628,66 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
       this.logger.warn(`Aylık ekstre teslim edilemedi (${client.tenantId}/${client.id}): ${error?.message || error}`);
       await this.recordDeliveryFailure(client.tenantId, dedupeKey, reservation, error?.message, now);
       return { ...base, outcome: 'FAILED', statementSource, reason: 'delivery-error' };
+    }
+  }
+
+  /**
+   * K1-B / K3-A — hiç teslim denenmemiş, ortak dosyanın toplam faizini taşıyan etkin genel ekstreyi güncel kuralla yeniler: eski belge
+   * içeriği değişmeden SUPERSEDED olur. Dönemin teslimi (eski ya da para birimi başına, herhangi bir durumda) başlamışsa yenilemez:
+   * ikinci gönderim doğmasın diye karar `deliverStatement` kapısına ve insana kalır. Kontrol teslim rezervasyonuyla aynı dönem
+   * kilidi altında yinelenir. Yeni ekstrenin kimliği; yenileme gerekmiyorsa null.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - processClient() → aynı dönemde etkin ekstre bulunduğunda
+   * </remarks>
+   */
+  private async renewBeforeFirstDelivery(client: ClientRow, period: { periodKey: string; periodStart: Date; periodEnd: Date }, statementId: string): Promise<string | null> {
+    const statement = await this.statements.findOne(client.tenantId, statementId);
+    if (!await sharedInterestCheck(this.prisma, client.tenantId).statement(statement)) return null;
+    const scope = { tenantId: client.tenantId, clientId: client.id, periodKey: period.periodKey };
+    const started = async (db: Prisma.TransactionClient) =>
+      await db.clientStatementDeliveryLedger.count({ where: scope }) > 0 ||
+      await db.clientStatementNativeDelivery.count({ where: scope }) > 0 ||
+      await db.clientNotification.count({
+        where: { tenantId: client.tenantId, clientId: client.id, dedupeKey: { startsWith: 'STATEMENT_MONTHLY', endsWith: `:${period.periodKey}` } },
+      }) > 0;
+    if (await started(this.prisma)) return null;
+    let deliveryStarted = false;
+    try {
+      const renewed = await this.statements.supersede(client.tenantId, statementId, CLIENT_STATEMENT_MONTHLY_ACTOR,
+        { periodStart: period.periodStart.toISOString(), periodEnd: period.periodEnd.toISOString() },
+        async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${nativeMonthlyLockKey(client.tenantId, client.id, period.periodKey)}, 0))`;
+          deliveryStarted = await started(tx);
+          if (deliveryStarted) throw new ConflictException('Dönemin teslimi başlamış.');
+        });
+      return renewed.id;
+    } catch (error) {
+      // Eşzamanlı koşu / kullanıcı ekstreyi bu arada yenilediyse bu koşu geri durur.
+      if (await this.findActiveClientLevelStatementId(client, period) !== statementId) throw new ConflictException('Ekstre bu arada yenilendi.');
+      if (deliveryStarted) return null;
+      throw error;
+    }
+  }
+
+  /** Caller: runMonthlyDelivery() → `statement-renewal-required` ile gönderilmeyen her hedef (genel ekstre ve para birimi başına set). */
+  private async recordRenewalTrace({ tenantId, clientId, renewalBlock }: MonthlyDeliveryTargetResult, periodKey: string): Promise<MonthlyStatementSkipTraceResult> {
+    try {
+      const client = await this.prisma.client.findFirstOrThrow({ where: { tenantId, id: clientId } });
+      const data = buildMonthlyStatementRenewalTask({ tenantId, clientId, clientName: this.resolveClientName(client), periodKey, renewalBlock });
+      await this.prisma.task.create({ data: withSystemCreation(data, 'MONTHLY_STATEMENT_RENEWAL') });
+      return 'CREATED';
+    } catch (error: any) {
+      if (error?.code === 'P2002') return 'ALREADY_RECORDED';
+      const detail = truncateLedgerError(error?.message);
+      this.logger.error(`Gönderilmeyen aylık ekstrenin izi yazılamadı (${tenantId}/${clientId}/${periodKey}): ${detail}`);
+      if (this.errorReporter) {
+        reportCronJobFailure(this.errorReporter, CLIENT_STATEMENT_MONTHLY_JOB_ID, new Error(detail), {
+          tenantId, reasonCode: 'STATEMENT_SKIP_TRACE_WRITE_FAILED', metadata: { periodKey },
+        });
+      }
+      return 'WRITE_FAILED';
     }
   }
 

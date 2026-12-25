@@ -1,6 +1,7 @@
 import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { CaseBalanceService } from '../case-balance.service';
+import { withOwnerReads } from './owner-reads.fixture';
 
 const D = (value: number | string) => new Prisma.Decimal(value);
 const CREATED_AT = new Date('2026-06-30T09:10:11.000Z');
@@ -42,6 +43,7 @@ function buildHarness(options: { balance?: Prisma.Decimal } = {}) {
   };
   Object.assign(tx, { user: { findFirst: jest.fn().mockResolvedValue({role:'USER',lawyer:{tenantId:'tenant-1',isActive:true,lawyerRank:'PARTNER'},staffMember:null}) }, case: prisma.case, $executeRaw: jest.fn().mockResolvedValue(1) });
   Object.assign(tx.caseBalance, { findUnique: prisma.caseBalance.findUnique, create: prisma.caseBalance.create });
+  withOwnerReads(tx);
   const service = new CaseBalanceService(prisma as never, journalWriter as never);
 
   return { balance, tx, prisma, journalWriter, service };
@@ -71,7 +73,7 @@ describe('CaseBalanceService ACCT-1D-1 BalanceLedger journal wiring', () => {
       expect(h.tx.balanceLedger.create).not.toHaveBeenCalled(); expect(h.journalWriter.write).not.toHaveBeenCalled();
     });
     it('rejects a stale debit at the conditional write, before journaling', async () => {
-      const h=buildHarness(); h.tx.caseBalance.updateMany.mockResolvedValue({count:0});
+      const h=buildHarness(); h.tx.caseBalance.updateMany.mockResolvedValue({count:0}); h.tx.balanceLedger.create.mockResolvedValue({id:'ledger-1'});
       await expect(h.service.debit('tenant-1','case-1',{amount:100,currency:'TRY',source:'manual'},'user-1')).rejects.toMatchObject({status:400});
       expect(h.journalWriter.write).not.toHaveBeenCalled();
     });

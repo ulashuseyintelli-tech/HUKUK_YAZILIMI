@@ -728,6 +728,32 @@ describe("collection summary refresh", () => {
     expect(screen.getByRole("button", { name: /Dağıtım Önerisini Kaydet/ })).not.toBeDisabled();
   });
 
+  it("FINAL R04 K4-A: çok alacaklıda avans mahsubu satırı alacaklı seçilmeden gönderilmez; seçilen alacaklı gövdede gider", async () => {
+    const recommendDisposition = vi.fn().mockResolvedValue(undefined);
+    render(
+      <OperationDeck
+        caseId="case-1"
+        muhasebeKayitlari={[makeClusterDispositionAccountingRecord()]}
+        eligibleDispositionClients={[
+          { id: "case-client-1", name: "Alacaklı A", role: "ALACAKLI" },
+          { id: "case-client-2", name: "Alacaklı B", role: "ORTAK_ALACAKLI" },
+        ]}
+        onRecommendDisposition={recommendDisposition}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Dağıtım & Mutabakat/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Dağıtımı Belirle/ }));
+    fireEvent.change(screen.getByLabelText(/Dağıtım kalemi türü/), { target: { value: "OFFSET_CLIENT_ADVANCE" } });
+
+    expect(screen.getByText("Çok alacaklı dosyada müvekkil avans mahsubu satırı için alacaklı seçimi zorunlu.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Dağıtım Önerisini Kaydet/ })).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText(/Alacaklı seçimi/), { target: { value: "case-client-2" } });
+    fireEvent.click(screen.getByRole("button", { name: /Dağıtım Önerisini Kaydet/ }));
+    await waitFor(() => expect(recommendDisposition).toHaveBeenCalled());
+    expect(JSON.stringify(recommendDisposition.mock.calls[0])).toMatch(/"type":"OFFSET_CLIENT_ADVANCE"[^}]*"caseClientId":"case-client-2"/);
+  });
+
   it("non-client bucket caseClientId olmadan oneri (recommend) edilebilir", async () => {
     const recommendDisposition = vi.fn().mockResolvedValue(undefined);
 

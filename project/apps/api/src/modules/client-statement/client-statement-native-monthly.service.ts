@@ -6,7 +6,8 @@ import { OfficeApprovalService } from '../office-approval/office-approval.servic
 import { NotificationDispatcherService } from '../client-notification/notification-dispatcher.service';
 import { ACTIVE_TENANT_WHERE } from '../tenant/tenant-lifecycle';
 import { ClientStatementNativeService, type NativeStatementActor } from './client-statement-native.service';
-import { nativeMonthlyDedupeKey, nativeMonthlyLockKey } from './client-statement-native.contract';
+import { sharedInterestCheck, STATEMENT_RENEWAL_REQUIRED } from './client-statement-shared-interest';
+import { isEmptyPeriodRefusal, nativeMonthlyDedupeKey, nativeMonthlyLockKey } from './client-statement-native.contract';
 import { buildStatementAttachmentFilename, buildStatementDeliveryTokens } from './client-statement-delivery.contract';
 import { formatClosingBalanceLine, formatTrAmount } from './client-statement-pdf.document';
 import { isOutboundMessagingDisabled, OUTBOUND_DISABLED_REASON } from '../notification/outbound-messaging-switch';
@@ -55,9 +56,13 @@ export class ClientStatementNativeMonthlyService {
     if (!this.isEnabled()) return { ...base, outcome: 'RECONCILIATION_REQUIRED', reason: 'native-period-disabled' };
     try {
       const set = await this.native.ensureMonthly(tenantId, clientId, period.periodStart, period.periodEnd);
+      if ('renewalBlock' in set) {
+        return { ...base, statementSource: 'NONE', outcome: 'RECONCILIATION_REQUIRED', reason: STATEMENT_RENEWAL_REQUIRED, periodKey: period.periodKey, renewalBlock: set.renewalBlock };
+      }
       return { ...base, statementSource: set.generated ? 'GENERATED' : 'REUSED', ...await this.deliver(tenantId, set.id, now) };
     } catch (error) {
       if (error instanceof ForbiddenException) throw error;
+      if (isEmptyPeriodRefusal(error)) return { ...base, statementSource: 'NONE', outcome: 'SKIPPED_EMPTY_PERIOD' };
       return { ...base, statementSource: 'NONE', outcome: 'FAILED', reason: 'native-set-not-ready' };
     }
   }
@@ -102,7 +107,7 @@ export class ClientStatementNativeMonthlyService {
     return { enabled: true, target: await this.deliver(tenantId, setId, now, actor, reopen) };
   }
 
-  private async deliver(tenantId: string, setId: string, now: Date, actor?: NativeStatementActor, reopen = false): Promise<Pick<MonthlyDeliveryTargetResult, 'outcome' | 'reason'>> {
+  private async deliver(tenantId: string, setId: string, now: Date, actor?: NativeStatementActor, reopen = false): Promise<Pick<MonthlyDeliveryTargetResult, 'outcome' | 'reason' | 'periodKey'>> {
     const set = await this.native.findSet(this.prisma, tenantId, setId);
     const period = identifyMonthlyStatementPeriod(set.periodStart, set.periodEnd);
     if (!period) throw new ConflictException('E2_MONTH_REQUIRED');
@@ -149,6 +154,10 @@ export class ClientStatementNativeMonthlyService {
       const decision = decideDeliveryClaim(row, now);
       if (reopen && !isDeliveryClosed(row, recipientChanged)) return { outcome: 'SKIPPED_LEDGER_CLAIM_LOST' as const, reason: 'delivery-not-closed' };
       if (!reopen && decision.action === 'SKIP') return { outcome: 'SKIPPED_LEDGER_CLAIM_LOST' as const, reason: decision.reason };
+      // K1-B: ortak dosyanın toplam faizini taşıyan belge müvekkile gitmez; ne denenir ne bekletilir, kayıt değişmez.
+      if (await sharedInterestCheck(tx, tenantId).set(current)) return { outcome: 'RECONCILIATION_REQUIRED' as const, reason: STATEMENT_RENEWAL_REQUIRED, periodKey: period.periodKey };
+      // İlk teslim kaydı seti bağlar: set satırına da yazılır ki bu kilidi bekleyen yenileme, kaydı görmeyen eski görüntüsüyle seti kapatamasın (çakışır, 409).
+      if (!row) await tx.clientStatementNativeSet.update({ where: { id: setId }, data: { status: 'ACTIVE' } });
       if (isOutboundMessagingDisabled()) {
         // Hiç denenmemiş gönderim hak düşürmez: otomatik ilk teslim bekletilir, var olan kayda dokunulmaz.
         if (!row && !actor) await this.auditDelivery(tx, await tx.clientStatementNativeDelivery.create({ data: { ...heldDeliveryData(now), tenantId, clientId: set.clientId, setId,
@@ -162,7 +171,7 @@ export class ClientStatementNativeMonthlyService {
         ? { recipientChanged, recipient: maskEmail(recipientEmail), previousRecipient: maskEmail(row.recipientEmail) } : {});
       return { claim, retryFailed: pair.status === 'FAILED' };
     });
-    if (!('claim' in claimed) || !claimed.claim) return claimed as Pick<MonthlyDeliveryTargetResult, 'outcome' | 'reason'>;
+    if (!('claim' in claimed) || !claimed.claim) return claimed as Pick<MonthlyDeliveryTargetResult, 'outcome' | 'reason' | 'periodKey'>;
     const claim = claimed.claim;
     const renders = artifacts.map(a => a.render);
     const tokens = { ...buildStatementDeliveryTokens(renders[0]),

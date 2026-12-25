@@ -36,6 +36,7 @@ const mockPrisma: any = {
   clientStatement: { create: jest.fn(), update: jest.fn().mockResolvedValue({}), findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn().mockResolvedValue(0) },
   clientStatementLine: { createMany: jest.fn() },
   $executeRaw: jest.fn().mockResolvedValue(1), // pg_advisory_xact_lock (Faz 7-E concurrency guard)
+  $queryRaw: jest.fn().mockResolvedValue([{ now: new Date('2026-12-24T09:00:00Z') }]), // lockCaseOwnership: kilit altındaki veritabanı saati
   $transaction: jest.fn((fn: any) => fn(mockPrisma)),
 };
 const mockDispatcher: any = { dispatch: jest.fn().mockResolvedValue({ status: 'sent' }) };
@@ -689,7 +690,8 @@ describe('ClientStatementService', () => {
       // CASE_CONTEXT kaynakları client-level toplamada hiç çağrılmaz
       expect(mockPrisma.balanceLedger.findMany).not.toHaveBeenCalled();
       expect(mockPrisma.balanceLedger.aggregate).not.toHaveBeenCalled();
-      expect(mockPrisma.caseBalance.findFirst).not.toHaveBeenCalled();
+      // FINAL R04 K1-B: avans hesabı yalnız "dosyanın tek müvekkili mi" sorusu için aranır; tutarı okunmaz.
+      expect(mockPrisma.caseBalance.findFirst.mock.calls.every(([args]: any[]) => JSON.stringify(args.select) === '{"id":true}')).toBe(true);
       // yalnız 4 CLIENT_SPECIFIC kaynağı kullanıldı
       expect(mockPrisma.collectionDisposition.findMany).toHaveBeenCalled();
       expect(mockPrisma.clientPayout.findMany).toHaveBeenCalled();
