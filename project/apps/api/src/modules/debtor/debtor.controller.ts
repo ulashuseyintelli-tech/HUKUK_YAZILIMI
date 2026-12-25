@@ -367,9 +367,10 @@ export class DebtorController {
   deleteAddress(
     @CurrentUser("tenantId") tenantId: string,
     @Param("id") debtorId: string,
-    @Param("addressId") addressId: string
+    @Param("addressId") addressId: string,
+    @CurrentUser("id") actorUserId: string
   ) {
-    return this.debtorService.deleteAddress(tenantId, debtorId, addressId);
+    return this.debtorService.deleteAddress(tenantId, debtorId, addressId, actorUserId);
   }
 
   @DebtorCaseViewScoped("id") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)

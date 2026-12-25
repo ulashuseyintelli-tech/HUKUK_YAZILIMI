@@ -178,6 +178,8 @@ export const F03_CLOSED_READ_COLUMNS: Readonly<Record<string, readonly string[]>
   ClientSpecialCategoryRecord: ['contentEncrypted', 'updatedAt'],
   ClientStatement: ['generatedById', 'note', 'ruleVersion', 'supersededAt', 'voidNote', 'voidedAt', 'voidedById'],
   ClientStatementLine: ['caseClientId', 'note', 'refId', 'refType', 'sourceDispositionLineId', 'sourceLedgerAllocationId'],
+  // FINAL R04 ADR-1/2/3 adres kararı ve kökeni; adres okuyan yollar `addressRows` ile açık sütun ister.
+  DebtorAddress: ['eligibilityBasis', 'eligibilityDecidedAt', 'eligibilityDecidedById', 'recordedOrigin', 'serviceEligibility', 'tk21_2Eligibility'],
   ExpenseAuditLog: ['userId'],
   NotificationQueue: ['content', 'errorMessage', 'metadata', 'recipient', 'recipientName', 'responseAt', 'subject', 'templateCode', 'updatedAt'],
   PublicInstitution: [

@@ -32,6 +32,7 @@ export function UyapQueryModal({
   const [notes, setNotes] = useState('');
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
 
   // WSMR-A4-AB-20: hata durumunda eskiden hiçbir state dokunulmuyordu (yalnız
   // console.error) — boş/açıklamasız bir sorgu-türü ızgarası "yalancı boşluk"
@@ -120,7 +121,8 @@ export function UyapQueryModal({
   }, [open, caseDebtorId, loadData]);
 
   const handleSubmit = async () => {
-    if (!selectedType) return;
+    if (!selectedType || submittingRef.current) return;
+    submittingRef.current = true; // çift tıklama ikinci istek göndermez
 
     try {
       setSubmitting(true);
@@ -134,6 +136,7 @@ export function UyapQueryModal({
     } catch (error: any) {
       alert(error.message || 'Sorgu oluşturulamadı');
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };

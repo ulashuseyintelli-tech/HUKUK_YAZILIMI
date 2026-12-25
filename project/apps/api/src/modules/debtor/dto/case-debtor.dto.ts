@@ -5,6 +5,7 @@ import {
   IsEnum,
   IsBoolean,
   IsNumber,
+  IsIn,
 } from "class-validator";
 
 // ==================== ENUMS ====================
@@ -81,6 +82,11 @@ export class AddDebtorToCaseDto {
   @IsOptional()
   selectedAddressId?: string;
 
+  /** Adresi kullanıcı açıkça seçtiyse "USER". Adres gönderilip bu alan gönderilmezse kaynak bilinmiyor kalır; "SYSTEM" yalnız sunucu yazar. */
+  @IsIn(["USER"])
+  @IsOptional()
+  selectedAddressSource?: "USER";
+
   @IsBoolean()
   @IsOptional()
   prepareNotification?: boolean;
@@ -134,6 +140,11 @@ export class UpdateCaseDebtorDto {
   @IsString()
   @IsOptional()
   selectedAddressId?: string;
+
+  /** Adresi kullanıcı açıkça seçtiyse "USER". Adres gönderilip bu alan gönderilmezse kaynak bilinmiyor kalır; "SYSTEM" yalnız sunucu yazar. */
+  @IsIn(["USER"])
+  @IsOptional()
+  selectedAddressSource?: "USER";
 
   @IsBoolean()
   @IsOptional()

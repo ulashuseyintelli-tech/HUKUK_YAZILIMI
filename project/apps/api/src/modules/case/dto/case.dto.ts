@@ -14,6 +14,7 @@ import {
   Max,
   MaxLength,
   Min,
+  IsIn,
 } from "class-validator";
 import { Type } from "class-transformer";
 import { DebtorType, DocumentSourceType, InterestAccrualStatus, InterestTypeCode } from "@prisma/client";
@@ -189,6 +190,11 @@ export class CaseDebtorDto {
   @IsString()
   @IsOptional()
   selectedAddressId?: string;
+
+  /** Adresi kullanıcı açıkça seçtiyse "USER". Adres gönderilip bu alan gönderilmezse kaynak bilinmiyor kalır; "SYSTEM" yalnız sunucu yazar. */
+  @IsIn(["USER"])
+  @IsOptional()
+  selectedAddressSource?: "USER";
 
   @IsBoolean()
   @IsOptional()

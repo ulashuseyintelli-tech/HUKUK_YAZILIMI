@@ -238,6 +238,20 @@ export interface ExpensePaymentReversalResult {
   completedAt: string;
 }
 
+/** Sunucunun indirilen belgeye koyduğu adres uyarısı kodları (X-Adres-Uyari); borçlu adı ve ayrıntı dosya borçlusu ekranındadır. */
+const ADDRESS_WARNING_TEXTS: Record<string, string> = {
+  SYSTEM_SELECTION_REPLACED: "Sistemin seçtiği adres kullanılamadığı için yerine borçlunun başka adresi kullanıldı ya da adres boş bırakıldı.",
+  SELECTION_NOT_USABLE: "Kullanıcının seçtiği adres tebligata elverişsiz ya da borçluya ait sayılmıyor; belgede bu adres kullanıldı.",
+  NO_USABLE_ADDRESS: "Borçlunun kayıtlı adresleri tebligata elverişsiz ya da borçluya ait sayılmıyor; belgede adres boş bırakıldı.",
+  DECISION_UNAVAILABLE: "Belgede kullanılan adresin tebligata elverişlilik kararı bu profilde okunamıyor.",
+  SELECTION_SOURCE_UNKNOWN: "Kimin seçtiği kayıtlı olmayan bir adres tebligata elverişsiz ya da borçluya ait sayılmıyor; belgede bu adres kullanıldı.",
+};
+
+function alertAddressWarning(response: Response): void {
+  const codes = response.headers?.get?.("X-Adres-Uyari")?.split(",") ?? [];
+  if (codes.length) window.alert(["Belgedeki borçlu adresini kontrol edin:", ...codes.map((code) => ADDRESS_WARNING_TEXTS[code] ?? code)].join("\n"));
+}
+
 class ApiClient {
   private token: string | null = null;
 
@@ -850,6 +864,24 @@ class ApiClient {
     });
   }
 
+  /** Tebligata elverişlilik ve TK 21/2 kararı; gerekçe zorunlu */
+  async decideAddressEligibility(addressId: string, data: AddressEligibilityDTO) {
+    return this.request<AddressDTO>(`/addresses/${addressId}/eligibility`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    });
+  }
+
+  /** Adresin değişiklik geçmişi (önceki metin, doğrulama, karar) */
+  async getAddressChanges(addressId: string) {
+    return this.request<AddressChangeDTO[]>(`/addresses/${addressId}/changes`);
+  }
+
+  /** Borçlunun silinmiş adreslerinin geçmişi, yeniden eskiye (son hâli, kararı, sileni) */
+  async getDeletedAddresses(debtorId: string) {
+    return this.request<AddressChangeDTO[]>(`/debtors/${debtorId}/deleted-addresses`);
+  }
+
   async deleteAddress(addressId: string) {
     return this.request<{ success: boolean }>(`/addresses/${addressId}`, {
       method: "DELETE",
@@ -1277,6 +1309,7 @@ class ApiClient {
         throw buildApiHttpError(await readErrorBody(response), response.status, "İndirme hatası");
       }
       const blob = await response.blob();
+      alertAddressWarning(response);
       return { data: blob as unknown as T };
     }
     const data = await this.request<T>(endpoint, { signal: options?.signal });
@@ -1769,6 +1802,7 @@ class ApiClient {
       },
     });
     if (!response.ok) throw buildApiHttpError(await readErrorBody(response), response.status, fallbackMessage);
+    alertAddressWarning(response);
     return response.blob();
   }
 
@@ -1814,6 +1848,7 @@ class ApiClient {
       },
     });
     if (!response.ok) throw new Error("UDF indirme hatası");
+    alertAddressWarning(response);
     return response.blob();
   }
 
@@ -4278,6 +4313,8 @@ export interface Tebligat {
   ilanDate?: string;
   tebligSayilmaDate?: string;
   nextAction?: TebligatNextAction;
+  /** Posta sonucu kayıtlı "TK 21/2 uygulanamaz" kararıyla çelişiyor: sonuç incelenip yeniden girilir */
+  tk21_2ReviewRequired?: boolean;
   notes?: string;
   createdAt: string;
 }
@@ -4948,6 +4985,8 @@ export interface ClientInfoRequestDTO {
 export interface CreateUyapQueryDTO {
   caseDebtorId: string;
   queryType: UyapQueryType;
+  /** Bilinçli yenileme: bu türün sonuçlanmış son sorgusu */
+  renewsQueryId?: string;
   notes?: string;
 }
 
@@ -4971,6 +5010,10 @@ export interface UyapQueryDTO {
   /** Sorgu borçlunun kendi adresini bildirmiyorsa yanıt penceresinde gösterilen uyarı */
   addressNotice?: string;
   addressesFound: number;
+  /** Yenilediği önceki sorgu */
+  renewsQueryId?: string | null;
+  /** Türün son sorgusu sonuçlandı: açık istekle yenilenebilir */
+  canRenew?: boolean;
   requestedByUser?: { name: string; surname: string };
   caseDebtor?: {
     debtor: { id: string; name: string };
@@ -5440,7 +5483,45 @@ export type AddressVerificationBasis = "REGISTRY_RESPONSE" | "FIELD" | "MANUAL" 
 
 export type VerificationStatus = "NOT_VERIFIED" | "PENDING" | "VERIFIED" | "FAILED" | "OUTDATED";
 
-export interface AddressDTO {
+/** Sunucudaki AddressLegalStatus (FINAL R04 ADR-3): birbirinden ayrı üç bilgi. Karar yoksa UNDETERMINED, profil kararı okuyamıyorsa UNAVAILABLE gelir. */
+export interface AddressLegalStatusDTO {
+  /** Borçlunun kendi adresi mi */
+  ownAddress?: "CONFIRMED" | "NOT_CONFIRMED" | "OTHER_OR_UNCLEAR";
+  /** Hukuken tebligata elverişlilik kararı */
+  serviceEligibility?: "ELIGIBLE" | "NOT_ELIGIBLE" | "UNDETERMINED" | "UNAVAILABLE";
+  /** TK 21/2 uygulanabilirliği kararı */
+  tk21_2Eligibility?: "APPLICABLE" | "NOT_APPLICABLE" | "UNDETERMINED" | "UNAVAILABLE";
+  /** Türü TK 21/2 değerlendirmesine aday; uygulanabilir demek değildir */
+  tk21_2Candidate?: boolean;
+}
+
+export interface AddressEligibilityDTO extends Pick<AddressLegalStatusDTO, "serviceEligibility" | "tk21_2Eligibility"> {
+  basis: string;
+  /** Kararı verenin gördüğü adres kaydının zamanı */
+  expectedUpdatedAt: string;
+}
+
+/** Adresin değişiklikten önceki hâli */
+export interface AddressChangeDTO {
+  id: string;
+  addressId?: string;
+  event: "TEXT_CHANGED" | "VERIFIED" | "VERIFICATION_REMOVED" | "ELIGIBILITY_DECIDED" | "ELIGIBILITY_CLEARED" | "DELETED";
+  street: string;
+  district?: string | null;
+  city: string;
+  verified: boolean;
+  serviceEligibility?: "ELIGIBLE" | "NOT_ELIGIBLE" | null;
+  tk21_2Eligibility?: "APPLICABLE" | "NOT_APPLICABLE" | null;
+  eligibilityBasis?: string | null;
+  /** Adresin kime ait yanıttan geldiği; bilinmiyorsa boş */
+  recordedOrigin?: string | null;
+  /** Boş: kurum yanıtının kaydı */
+  actorUserId?: string | null;
+  actorName?: string | null;
+  createdAt: string;
+}
+
+export interface AddressDTO extends AddressLegalStatusDTO {
   id: string;
   type: AddressType;
   subType?: AddressSubType;
@@ -5451,12 +5532,18 @@ export interface AddressDTO {
   postalCode?: string;
   fullText: string;
   legalPriority: LegalPriority;
+  /** Yalnız TK 21/2 için kayıtlı uygulanabilir kararı varsa true */
   canApply21_2: boolean;
+  eligibilityBasis?: string;
+  eligibilityDecidedAt?: string;
+  updatedAt?: string;
   verified: boolean;
   verifiedAt?: string;
   verificationBasis?: AddressVerificationBasis;
   /** Doğrulanmamış adres borçlunun kendi adresini bildirmeyen bir kurum yanıtından geldiyse o adresin tanımı */
   responseOrigin?: string;
+  /** Aynı bilgi, adres sonradan doğrulansa da */
+  recordedOrigin?: string;
   riskFlags: AddressRiskFlag[];
   isPrimary: boolean;
   tk21_2Applied: boolean;
@@ -5501,6 +5588,8 @@ export interface BulkVerificationResultDTO {
 export interface NextAddressSuggestionDTO {
   nextAddress: AddressDTO | null;
   suggestion: string;
+  /** Önerilen adres borçlunun kendi adresi sayılmıyorsa nedeni; öneri metninde de yazar */
+  warning?: string;
   canApplyTK21_2: boolean;
   shouldAnnounce: boolean;
 }
@@ -5539,6 +5628,8 @@ export interface NotificationChainDTO {
   currentAddressId?: string;
   totalAttempts: number;
   exhaustedCount: number;
+  /** Tebligata elverişsiz kararı olan, kalan sayılmayan adresler */
+  notEligibleCount?: number;
   remainingCount: number;
   chainStatus: 'ACTIVE' | 'EXHAUSTED' | 'DELIVERED';
   recommendation: string;
@@ -5671,6 +5762,10 @@ export interface DebtorDetailDTO extends DebtorListItemDTO {
   address?: string;
   addresses?: AddressDTO[];  // Tebligat Kanunu'na uygun adres listesi
   selectedAddressId?: string; // Aktif tebligat adresi
+  /** Adresi kim seçti; UNKNOWN: kayıtlı değil */
+  selectedAddressSource?: "SYSTEM" | "USER" | "UNKNOWN";
+  /** Seçili adres elverişsizse ya da borçlununki sayılmıyorsa ne kullanıldığı ve nedeni */
+  selectedAddressWarning?: string;
   service: ServiceDTO;
   assets: AssetsDTO;
   riskFlags: string[];

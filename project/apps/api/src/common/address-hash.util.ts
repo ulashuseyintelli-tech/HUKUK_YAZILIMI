@@ -34,13 +34,23 @@ export interface NormalizableAddress {
   country?: string | null;
 }
 
-/** Adresi tek normalize anahtara indirger (street|district|city|postalCode|country). */
+const TURKEY = foldField("Türkiye");
+
+/**
+ * Adresi tek normalize anahtara indirger (street|district|city|postalCode|country). Türkiye varsayılan ülkedir ve anahtara girmez:
+ * ülkeyi göndermeyen yazma yolu ile varsayılanı açıkça yazan yol aynı adrese aynı özeti verir (R03D-08).
+ */
 export function normalizeAddress(a: NormalizableAddress): string {
-  return [a.street, a.district, a.city, a.postalCode, a.country]
+  return joinAddress({ ...a, country: foldField(a.country) === TURKEY ? null : a.country });
+}
+
+const joinAddress = (a: NormalizableAddress): string =>
+  [a.street, a.district, a.city, a.postalCode, a.country]
     .map((x) => foldField(x))
     .filter(Boolean)
     .join("|");
-}
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /**
  * Normalize adresten SHA-256 hash. False-positive guard: street VE city anlamlı değilse null döner
@@ -48,8 +58,13 @@ export function normalizeAddress(a: NormalizableAddress): string {
  */
 export function computeAddressHash(a: NormalizableAddress): string | null {
   if (!foldField(a?.street) || !foldField(a?.city)) return null;
-  return createHash("sha256").update(normalizeAddress(a)).digest("hex");
+  return sha256(normalizeAddress(a));
 }
+
+/** Aynı sokak, ilçe, il ve ülke; yazılmamış ülke Türkiye'dir. */
+const sameText = (a: NormalizableAddress, b: NormalizableAddress) =>
+  (["street", "district", "city"] as const).every((field) => foldField(a[field]) === foldField(b[field])) &&
+  (foldField(a.country) || TURKEY) === (foldField(b.country) || TURKEY);
 
 /**
  * Adres find-or-create (idempotent dedup). data.debtorId + adres alanlarından hash hesaplar:
@@ -69,10 +84,14 @@ export async function findOrCreateDebtorAddress(
     const address = await db.debtorAddress.create({ data });
     return { address, created: true };
   }
+  // Eski satırların bir bölümü özeti "TURKIYE" ile taşır; onlar da aynı adrestir.
+  const hashes = foldField(data.country) && foldField(data.country) !== TURKEY ? [hash] : [hash, sha256(joinAddress({ ...data, country: TURKEY }))];
   const existing = await db.debtorAddress.findFirst({
-    where: { debtorId: data.debtorId, addressHash: hash },
+    where: { debtorId: data.debtorId, addressHash: { in: hashes } },
   });
-  if (existing) return { address: existing, created: false };
+  if (existing && sameText(existing, data)) return { address: existing, created: false };
+  // Satırın metni özeti yenilenmeden değiştirilmiş (R04 öncesi düzenleme): eski özet başka bir adresi yutmasın.
+  if (existing) await db.debtorAddress.updateMany({ where: { id: existing.id, addressHash: existing.addressHash }, data: { addressHash: null } });
   try {
     const address = await db.debtorAddress.create({ data: { ...data, addressHash: hash } });
     return { address, created: true };
@@ -81,7 +100,7 @@ export async function findOrCreateDebtorAddress(
       const again = await db.debtorAddress.findFirst({
         where: { debtorId: data.debtorId, addressHash: hash },
       });
-      if (again) return { address: again, created: false };
+      if (again && sameText(again, data)) return { address: again, created: false };
     }
     throw e;
   }

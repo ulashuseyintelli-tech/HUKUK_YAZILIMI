@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Button, Spinner } from '@hukuk/ui';
 import { 
   Database, 
@@ -32,6 +32,7 @@ export function UyapQueryResponseModal({
   const [errorMessage, setErrorMessage] = useState('');
   const [addresses, setAddresses] = useState<AddressFromQueryDTO[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const sendingRef = useRef(false); // çift tıklama ikinci istek göndermez
   // Sonuç kaydedildi ama bazı adresler doğrulanmadı: nedenleri kullanıcı kapatana kadar görünür.
   const [notices, setNotices] = useState<AddressNoticeDTO[]>([]);
 
@@ -63,26 +64,18 @@ export function UyapQueryResponseModal({
   };
 
   const handleSubmit = async () => {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
     try {
       setSubmitting(true);
       const validAddresses = addresses.filter(a => a.fullAddress.trim());
       
-      // Record the query response
+      // Sunucu sonucu ve adresleri tek işlemde kaydeder; adresler ikinci kez gönderilmez (R03D-09)
       const recorded = await api.recordUyapQueryResponse(query.id, {
         status,
         errorMessage: status === 'FAILED' ? errorMessage : undefined,
         addresses: status === 'COMPLETED' ? validAddresses : undefined,
       });
-      
-      // If completed with addresses, process them to add to DebtorAddress
-      if (status === 'COMPLETED' && validAddresses.length > 0) {
-        try {
-          await api.processUyapQueryAddresses(query.id, validAddresses);
-        } catch (processError) {
-          console.error('Adresler işlenirken hata:', processError);
-          // Don't fail the whole operation if address processing fails
-        }
-      }
       
       // Liste yenilemesi pencereyi kaldırabildiği için bildirim varken kapanışa bırakılır.
       if (recorded.addressNotices?.length) setNotices(recorded.addressNotices);
@@ -90,6 +83,7 @@ export function UyapQueryResponseModal({
     } catch (error: any) {
       alert(error.message || 'Sonuç kaydedilemedi');
     } finally {
+      sendingRef.current = false;
       setSubmitting(false);
     }
   };

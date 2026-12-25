@@ -6,6 +6,7 @@
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import * as request from 'supertest';
+import { PrismaService } from '@/prisma/prisma.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../../auth/guards/viewer-write-deny.guard';
 import { CaseViewScopeGuard } from '../../case/case-view-scope.guard';
@@ -23,6 +24,7 @@ describe('POST /template-engine/takip-talebi/download — içerik güvenliği', 
       controllers: [TemplateEngineController],
       providers: [
         { provide: TemplateEngineService, useValue: { generateTakipTalebi: () => ({ content: CONTENT }) } },
+        { provide: PrismaService, useValue: {} }, // adres uyarısı yalnız :caseId taşıyan uçta veritabanına bakar
         { provide: DraftClientIdentityService, useValue: {} }, // bu uç kimlik çözmez (Y-60 yalnız pdf / word / xml)
       ],
     })

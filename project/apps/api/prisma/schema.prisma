@@ -1303,6 +1303,7 @@ model Debtor {
 
   // Relations
   debtorAddresses       DebtorAddress[]
+  addressHistory        DebtorAddressHistory[]
   caseDebtors           CaseDebtor[]
   assets                Asset[]
   communications        DebtorCommunication[]
@@ -1382,12 +1383,22 @@ model DebtorAddress {
 
   // Hukuki Bilgiler
   legalPriority LegalPriority @default(MEDIUM)
-  canApply21_2  Boolean       @default(false) // TK 21/2 uygulanabilir mi?
+  canApply21_2  Boolean       @default(false) // Adres türü TK 21/2 adayı mı? Uygulanabilirlik kararı DEĞİLDİR: tk21_2Eligibility
+
+  // Hukuki uygunluk kararı (FINAL R04 ADR-3). Boş = belirlenmedi; kurum yanıtı ya da adres türü bu alanları doldurmaz.
+  serviceEligibility      String? // ELIGIBLE | NOT_ELIGIBLE
+  tk21_2Eligibility       String? // APPLICABLE | NOT_APPLICABLE
+  eligibilityBasis        String? // Kararı verenin yazdığı gerekçe
+  eligibilityDecidedById  String?
+  eligibilityDecidedAt    DateTime?
 
   // Doğrulama
   verified       Boolean   @default(false)
   verifiedAt     DateTime?
   verifiedSource String? // Sorgu referansı
+  // Adresi açan kurum yanıtı borçlunun kendi adresini bildirmiyorsa bildirdiği (R04 ADR-3): doğrulamadan bağımsızdır, hiçbir sonuç silmez.
+  // Boş: böyle bir kayıt yok ya da satır R04 öncesinden (o satırda bilgi verifiedSource metnindedir).
+  recordedOrigin String?
 
   // Risk Durumu
   riskFlags AddressRiskFlag[]
@@ -1458,6 +1469,47 @@ model DebtorAddress {
   @@index([isCurrent])
   @@index([isCurrentCandidate])
   @@index([priorityScore])
+}
+
+/// Adres değişiklik geçmişi (FINAL R04 ADR-1): satırın değişiklikten ÖNCEKİ hâli, değiştiren ve zamanı. Yalnız eklenir.
+/// addressId bilerek yabancı anahtar değildir: adres silinse de geçmişi kalır.
+model DebtorAddressHistory {
+  id        String @id @default(cuid())
+  tenantId  String
+  debtorId  String
+  debtor    Debtor @relation(fields: [debtorId], references: [id], onDelete: Cascade)
+  addressId String
+
+  event         String // TEXT_CHANGED | VERIFIED | VERIFICATION_REMOVED | ELIGIBILITY_DECIDED | ELIGIBILITY_CLEARED | DELETED
+  verifiedAfter Boolean // değişiklikten sonra satır doğrulanmış mı
+
+  // Önceki adres
+  type       String
+  source     String
+  street     String
+  city       String
+  district   String?
+  postalCode String?
+  country    String
+
+  // Önceki doğrulama
+  verified       Boolean
+  verifiedAt     DateTime?
+  verifiedSource String?
+  recordedOrigin String?
+
+  // Önceki uygunluk kararı
+  serviceEligibility     String?
+  tk21_2Eligibility      String?
+  eligibilityBasis       String?
+  eligibilityDecidedById String?
+  eligibilityDecidedAt   DateTime?
+
+  actorUserId String? // boş: kurum yanıtı kaydı
+  createdAt   DateTime @default(now())
+
+  @@index([tenantId, addressId, createdAt])
+  @@index([debtorId])
 }
 
 // ==================== CASE (TAKİP) - GENİŞLETİLMİŞ ====================
@@ -1854,6 +1906,7 @@ model CaseDebtor {
   notificationMode    DebtorNotificationMode @default(NORMAL)
   selectedAddressId   String?
   selectedAddress     DebtorAddress?         @relation(fields: [selectedAddressId], references: [id])
+  selectedAddressSource String? // SYSTEM | USER (R04): seçimi kim yaptı. Boş = bilinmiyor; geriye dönük doldurulmaz
   prepareNotification Boolean                @default(true)
   ilanenJustification String? // İlanen tebligat gerekçesi
 
@@ -8054,6 +8107,11 @@ model UyapQuery {
 
   // Bulunan adresler
   addressesFound Int @default(0)
+
+  // Bilinçli yenileme (FINAL R04 ADR-2): bu sorgunun yenilediği tamamlanmış sorgu. Bir sorgu en çok bir kez yenilenir.
+  renewsQueryId String?    @unique
+  renewsQuery   UyapQuery? @relation("UyapQueryRenewal", fields: [renewsQueryId], references: [id], onDelete: SetNull)
+  renewedBy     UyapQuery? @relation("UyapQueryRenewal")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

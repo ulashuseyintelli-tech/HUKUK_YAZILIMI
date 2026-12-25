@@ -362,6 +362,7 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["DELETE /addresses/:addressId", "KAPILI", ""],
     ["POST /addresses/:addressId/risk-flags", "KAPILI", ""],
     ["DELETE /addresses/:addressId/risk-flags/:flag", "KAPILI", ""],
+    ["PUT /addresses/:addressId/eligibility", "KAPILI", ""],
     ["POST /addresses/:addressId/tk21-2", "KAPILI", ""],
     ["POST /addresses/:addressId/verify/mernis", "KAPILI", ""],
     ["POST /addresses/:addressId/verify/mersis", "KAPILI", ""],

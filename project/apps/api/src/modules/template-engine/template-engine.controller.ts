@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Param, UseGuards, Res, Query, ForbiddenException, Optional, StreamableFile } from '@nestjs/common';
+import { Controller, Get, Post, Body, Param, UseGuards, Res, Query, ForbiddenException, Optional, UseInterceptors, StreamableFile } from '@nestjs/common';
 import { Response } from 'express';
 import { IsString, IsOptional, IsArray, IsObject, ValidateNested, IsNumber, IsBoolean, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -8,6 +8,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { CaseViewScopeGuard } from '../case/case-view-scope.guard';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
 import { isCaseViewScopeEnabled } from '../case/case-view-scope';
+import { AddressWarningInterceptor } from '../debtor/address-warning.interceptor';
 import { TemplateEngineService, TemplateData, GeneratedDocument, UdfDocument } from './template-engine.service';
 import { DraftClientIdentityService } from './draft-client-identity.service';
 import { CekFormationPreviewDto } from '../claim-item/dto/claim-item.dto';
@@ -278,6 +279,7 @@ export class GenerateTakipTalebiDto {
 // `ViewerWriteDenyGuard` (JwtAuthGuard'dan SONRA). Okuma uçları (GET; dosyadan üretim/indirme dahil) DEĞİŞMEZ.
 @Controller('template-engine')
 @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
+@UseInterceptors(AddressWarningInterceptor)
 export class TemplateEngineController {
   constructor(
     private readonly templateEngineService: TemplateEngineService,

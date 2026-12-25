@@ -1,3 +1,4 @@
+import { isUsableByDefault } from "@/components/debtor/address-source";
 import { partyIdentityFields } from "@/lib/client-display";
 import { DEBTOR_IDENTITY_REF_PREFIX } from "@/lib/debtor-identity-ref";
 import { DebtorType, type CaseDebtor, type Debtor } from "@/types/debtor";
@@ -9,17 +10,20 @@ const isIdentityRef = (debtorId: string) => debtorId.startsWith(DEBTOR_IDENTITY_
 
 /**
  * Taslak takip talebindeki borçlu. Kart sayfa listesinde yoksa (sihirbazda yeni eklendi) seçili satırdaki kart kullanılır.
- * Adres kuralı kayıtlı dosyanın belgesiyle aynıdır (API template-engine): seçili adres, yoksa ana adres, yoksa ilk adres.
+ * Adres kuralı dosya açılınca uygulanacak kuraldır (API `initialAddressSelection`): seçili adres; yoksa kullanılabilen adreslerden sunucunun
+ * bildirdiği varsayılan, ana, ilk adres. Üçüncü kişinin ya da elverişsiz kararı olan adres kendiliğinden yazılmaz.
  * Kapsam dışı kayıtlı borçluda yalnız kullanıcının yazdığı ad ve numara vardır; kayıttaki ad ve adres AÇIKLANMAZ.
  */
 export function draftDebtorOf(caseDebtor: CaseDebtor, knownDebtors: readonly Debtor[]) {
   const outside = isIdentityRef(caseDebtor.debtorId);
   const debtor = knownDebtors.find((d) => d.id === caseDebtor.debtorId) ?? caseDebtor.debtor;
   const addresses = debtor?.debtorAddresses ?? [];
+  const usable = addresses.filter(isUsableByDefault);
   const address = addresses.find((a) => a.id && a.id === caseDebtor.selectedAddressId)
     ?? (caseDebtor.selectedAddressId && caseDebtor.selectedAddress?.id === caseDebtor.selectedAddressId ? caseDebtor.selectedAddress : undefined)
-    ?? addresses.find((a) => a.isPrimary)
-    ?? addresses[0];
+    ?? usable.find((a) => a.id && a.id === debtor?.defaultAddressId)
+    ?? usable.find((a) => a.isPrimary)
+    ?? usable[0];
   // Kurumda yazılan numara DETSİS olabilir; vergi numarası diye basılmaz.
   const typedIdentityNo = outside && (debtor?.type === DebtorType.INDIVIDUAL || debtor?.type === DebtorType.COMPANY) ? caseDebtor.identityNo : undefined;
   return {
@@ -30,6 +34,7 @@ export function draftDebtorOf(caseDebtor: CaseDebtor, knownDebtors: readonly Deb
     address: address?.street || "",
     city: address?.city || "",
     district: address?.district || "",
+    noUsableAddress: !address && addresses.length > 0,
     addressNotice: outside ? REGISTERED_ADDRESS_ON_OPENING : undefined,
     role: caseDebtor.role,
   };

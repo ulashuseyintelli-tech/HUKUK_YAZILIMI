@@ -13,6 +13,7 @@ import {
   History,
   ShieldCheck,
   ShieldAlert,
+  Scale,
 } from "lucide-react";
 import {
   AddressDTO,
@@ -23,7 +24,7 @@ import {
   VerificationStatus,
 } from "@/lib/api";
 import { ConfidenceScoreBadge } from "../address-discovery/ConfidenceScoreBadge";
-import { addressSourceLabel, isInstitutionSource, verificationLabel, verificationNote } from "./address-source";
+import { addressSourceLabel, isInstitutionSource, legalStatusLabels, verificationLabel, verificationNote } from "./address-source";
 
 interface AddressCardProps {
   address: AddressDTO;
@@ -32,6 +33,8 @@ interface AddressCardProps {
   onEdit?: () => void;
   onDelete?: () => void;
   onViewHistory?: () => void;
+  /** Tebligata elverişlilik / TK 21/2 kararı ve değişiklik geçmişi */
+  onEligibility?: () => void;
   /** Kurum doğrulaması yapılamıyorsa nedeni: düğme kapalı ve neden yazılı görünür. Boşsa düğme hiç sunulmaz. */
   verifyUnavailableReason?: string;
 }
@@ -43,6 +46,7 @@ export function AddressCard({
   onEdit,
   onDelete,
   onViewHistory,
+  onEligibility,
   verifyUnavailableReason,
 }: AddressCardProps) {
   const [showMenu, setShowMenu] = useState(false);
@@ -125,6 +129,18 @@ export function AddressCard({
                   >
                     <History className="w-4 h-4" />
                     Geçmiş
+                  </button>
+                )}
+                {onEligibility && (
+                  <button
+                    onClick={() => {
+                      onEligibility();
+                      setShowMenu(false);
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-sm hover:bg-gray-50 flex items-center gap-2"
+                  >
+                    <Scale className="w-4 h-4" />
+                    Tebligata elverişlilik
                   </button>
                 )}
                 {canVerify && verifyUnavailableReason && (
@@ -237,12 +253,18 @@ export function AddressCard({
           </span>
         )}
 
-        {/* TK 21/2 Badge */}
-        {address.canApply21_2 && (
-          <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-purple-100 text-purple-700">
-            TK 21/2
+        {/* Tebligata elverişlilik ve TK 21/2: yalnız kayıtlı karar (ADR-3) */}
+        {legalStatusLabels(address).map((label) => (
+          <span
+            key={label}
+            title={address.eligibilityBasis}
+            className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
+              label.endsWith("belirlenmedi") ? "bg-gray-100 text-gray-700" : "bg-purple-100 text-purple-700"
+            }`}
+          >
+            {label}
           </span>
-        )}
+        ))}
 
         {address.tk21_2Applied && (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-purple-500 text-white">

@@ -3,6 +3,7 @@ import { ValidationPipe } from "@nestjs/common";
 import { AppModule } from "./app.module";
 import { applyTrustProxy } from "./common/trust-proxy.config";
 import { listenAlsoOn, resolveListenHosts } from "./listen-address";
+import { ADDRESS_WARNING_HEADER } from "./modules/debtor/address-warning.interceptor";
 import { PublicIntakeRateLimitStore } from "./modules/client-intake-public/public-intake-rate-limit.store";
 
 async function bootstrap() {
@@ -19,6 +20,7 @@ async function bootstrap() {
   app.enableCors({
     origin: process.env.CORS_ORIGIN?.split(",") || ["http://localhost:3000"],
     credentials: true,
+    exposedHeaders: [ADDRESS_WARNING_HEADER], // tarayıcı indirilen belgenin adres uyarısını okuyabilsin
   });
 
   app.useGlobalPipes(

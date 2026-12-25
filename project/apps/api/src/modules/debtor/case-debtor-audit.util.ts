@@ -32,7 +32,7 @@ function maskTail(value: unknown, visible = 4): string | null {
 /** PII olmayan (hukuki/finansal/operasyonel sınıflandırma) alanlar — düz değer audit'e yazılabilir. */
 const PLAIN_FIELDS = new Set([
   'role', 'liabilityAmount', 'liabilityType', 'notificationMode', 'prepareNotification',
-  'selectedAddressId', 'debtorLawyerId',
+  'selectedAddressId', 'selectedAddressSource', 'debtorLawyerId',
 ]);
 /** Yapısal kimlik-benzeri — mask (son haneler). */
 const MASK_TAIL_FIELDS = new Set(['debtorLawyerBarNo']);
@@ -49,7 +49,7 @@ function sanitizeValue(field: string, value: unknown): unknown {
 
 /** İzlenen alanlar — UpdateCaseDebtorDto'nun tamamı (hukuki/finansal + operasyonel + serbest-metin). */
 export const CASE_DEBTOR_TRACKED_FIELDS = [
-  'role', 'liabilityAmount', 'liabilityType', 'notificationMode', 'selectedAddressId',
+  'role', 'liabilityAmount', 'liabilityType', 'notificationMode', 'selectedAddressId', 'selectedAddressSource',
   'prepareNotification', 'ilanenJustification', 'debtorLawyerId', 'debtorLawyerName',
   'debtorLawyerBarNo', 'caseNote', 'avalForDebtorId',
 ];

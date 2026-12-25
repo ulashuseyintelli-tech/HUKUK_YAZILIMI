@@ -21,6 +21,22 @@ describe('taslak belgenin borçlu bilgisi', () => {
     expect(draftDebtorOf(satir(), [kayit({ debtorAddresses: [adres('a5'), adres('a6')] })]).address).toBe('Sentetik Sokak a5');
   });
 
+  // FINAL R04 ADR-2 / ADR-3: seçim yoksa sunucunun seçeceği adres (varsayılan) yazılır; dosya açılınca kullanılmayacak adres taslağa geçmez.
+  it('seçim yoksa üçüncü kişiye ait ya da elverişsiz adres yazılmaz; sunucunun varsayılan adresi yazılır', () => {
+    const ucuncuKisi = { ...adres('a1', true), ownAddress: 'OTHER_OR_UNCLEAR' };
+    const elverissiz = { ...adres('a2'), serviceEligibility: 'NOT_ELIGIBLE' };
+    const kart = (debtorAddresses: object[], defaultAddressId?: string) => [kayit({ debtorAddresses, defaultAddressId } as never)];
+    expect(draftDebtorOf(satir(), kart([ucuncuKisi, elverissiz, adres('a3')])).address).toBe('Sentetik Sokak a3');
+    expect(draftDebtorOf(satir(), kart([ucuncuKisi, adres('a3'), adres('a4')], 'a4')).address).toBe('Sentetik Sokak a4');
+    expect(draftDebtorOf(satir(), kart([ucuncuKisi, elverissiz]))).toMatchObject({ address: '', city: '', district: '', noUsableAddress: true });
+    expect(draftDebtorOf(satir(), kart([])).noUsableAddress).toBe(false);
+  });
+
+  it('kullanıcının açık seçimi adres elverişsiz olsa da yazılır (K6)', () => {
+    const elverissiz = { ...adres('a2'), serviceEligibility: 'NOT_ELIGIBLE' };
+    expect(draftDebtorOf(satir({ selectedAddressId: 'a2' }), [kayit({ debtorAddresses: [adres('a1', true), elverissiz] } as never)]).address).toBe('Sentetik Sokak a2');
+  });
+
   it('sihirbazda yeni eklenen borçlu sayfa listesinde yoksa da adı ve adresiyle yazılır', () => {
     expect(draftDebtorOf(satir({ debtor: kayit(), selectedAddressId: 'a2' }), [])).toMatchObject({ name: 'Sentetik Borçlu', address: 'Sentetik Sokak a2' });
   });

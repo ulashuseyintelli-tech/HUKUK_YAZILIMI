@@ -33,6 +33,7 @@ describe("DebtorService.runServiceResultIntelligence (ORTAK istihbarat tetiği)"
 
 describe("DebtorService.syncServiceStatusInTx (Tebligat → CaseDebtor)", () => {
   const buildTx = (caseDebtor: any) => ({
+    $queryRaw: jest.fn().mockResolvedValue(caseDebtor ? [{ serviceStatus: caseDebtor.serviceStatus }] : []), // satır kilidi
     caseDebtor: { findFirst: jest.fn().mockResolvedValue(caseDebtor), update: jest.fn().mockResolvedValue({}) },
     debtorAddress: { findUnique: jest.fn().mockResolvedValue({ type: "DECLARED", street: "X", district: "K", city: "İst" }) },
     serviceHistory: { create: jest.fn().mockResolvedValue({}) },

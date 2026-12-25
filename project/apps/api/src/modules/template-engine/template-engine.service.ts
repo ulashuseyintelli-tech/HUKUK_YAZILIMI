@@ -25,7 +25,9 @@ import {
   TEMPLATE_TOTALS_CURRENCY_REJECTION_CODE,
 } from './template-totals-currency';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
+import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
+import { addressRows } from '@/common/f03-read-fields';
 import { FeeEngineService } from '../fee-engine/fee-engine.service';
 import { resolveClientAddress } from '../client/client-address-resolver';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
@@ -483,11 +485,11 @@ export class TemplateEngineService {
           include: { 
             debtor: {
               include: {
-                debtorAddresses: true,
+                debtorAddresses: addressRows(true),
                 estateHeirs: true,
               }
             },
-            selectedAddress: true,
+            selectedAddress: addressRows(true),
           } 
         }, 
         dues: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
@@ -689,26 +691,11 @@ export class TemplateEngineService {
         iban: l.lawyer?.iban,
       })),
       debtors: (caseRecord.debtors || []).map((d: any) => {
-        // Borçlu adresi: önce seçili adres, yoksa ana adres, yoksa ilk adres
-        let debtorAddress = '';
-        let debtorCity = '';
-        let debtorDistrict = '';
-        
-        // 1. Seçili adres varsa onu kullan
-        if (d.selectedAddress) {
-          debtorAddress = d.selectedAddress.street || '';
-          debtorCity = d.selectedAddress.city || '';
-          debtorDistrict = d.selectedAddress.district || '';
-        } 
-        // 2. Borçlunun adresleri varsa
-        else if (d.debtor?.debtorAddresses?.length > 0) {
-          // Ana adresi bul
-          const primaryAddr = d.debtor.debtorAddresses.find((a: any) => a.isPrimary);
-          const addr = primaryAddr || d.debtor.debtorAddresses[0];
-          debtorAddress = addr.street || '';
-          debtorCity = addr.city || '';
-          debtorDistrict = addr.district || '';
-        }
+        // Başkasının ya da elverişsiz adres belgeye kendiliğinden girmez; uyarıyı yanıta AddressWarningInterceptor ekler
+        const addr: any = effectiveDebtorAddress<any>(d, d.debtor?.debtorAddresses).address;
+        const debtorAddress = addr?.street || '';
+        const debtorCity = addr?.city || '';
+        const debtorDistrict = addr?.district || '';
         
         return { 
           type: d.debtor?.type || 'INDIVIDUAL', 

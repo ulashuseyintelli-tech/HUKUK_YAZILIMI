@@ -523,6 +523,9 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
   "debtor/address.controller.ts": [
     ["GET /debtors/:debtorId/addresses", "KAPILI", ""],
     ["GET /addresses/:addressId/history", "KAPILI", ""],
+    ["GET /addresses/:addressId/changes", "KAPILI", ""],
+    ["GET /debtors/:debtorId/deleted-addresses", "KAPILI", ""],
+    ["PUT /addresses/:addressId/eligibility", "KAPILI", ""],
     ["POST /addresses/:addressId/risk-flags", "KAPILI", ""],
     ["POST /addresses/:addressId/tk21-2", "KAPILI", ""],
     ["POST /addresses/:addressId/verify/mernis", "KAPILI", ""],

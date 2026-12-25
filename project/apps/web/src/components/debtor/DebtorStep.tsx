@@ -368,8 +368,6 @@ export function DebtorStep({ selectedDebtors, onDebtorsChange, onDebtInfoDetecte
 
 
   const addDebtorToCase = (debtor: Debtor, identityNo?: string) => {
-    const primaryAddress = debtor.debtorAddresses?.find((a) => a.isPrimary);
-    
     // Elektronik tebligat zorunlu mu?
     const isElectronicRequired = 
       debtor.type === DebtorType.COMPANY || 
@@ -389,8 +387,7 @@ export function DebtorStep({ selectedDebtors, onDebtorsChange, onDebtInfoDetecte
       tebligatLegalMethod: defaultLegalMethod,
       tebligatDeliveryType: defaultLegalMethod === TebligatLegalMethod.POSTAL ? TebligatDeliveryType.NORMAL : undefined,
       isElectronicRequired,
-      selectedAddressId: primaryAddress?.id,
-      selectedAddress: primaryAddress,
+      // selectedAddressId boş: varsayılan adresi sunucu kendi kuralıyla seçer (ADR-3); kullanıcı kartta başka adres seçebilir
       prepareNotification: true,
       isNew: false,
     };
