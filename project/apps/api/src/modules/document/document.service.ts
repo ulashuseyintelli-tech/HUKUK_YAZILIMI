@@ -356,7 +356,10 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
       throw new BadRequestException("Alacağın para birimi tanınmıyor.");
     }
     const data = await this.printableDocumentData("ALACAK_HACZI_TALEBI", caseId, tenantId);
-    const docDefinition = this.templateService.getAlacakHacziTalebiTemplate(data, externalCaseDetails);
+    const docDefinition = this.templateService.getAlacakHacziTalebiTemplate(data, {
+      ...externalCaseDetails,
+      claimCurrency: externalCaseDetails.claimCurrency || "TRY",
+    });
     return this.generatePdf(docDefinition);
   }
 
