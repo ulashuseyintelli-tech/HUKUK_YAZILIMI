@@ -1416,6 +1416,7 @@ export class ExpenseRequestService {
     tenantId: string,
     caseItem: Case & { claimItems: ClaimItem[] },
     dues: Due[],
+    interestRows: { claimItems: ClaimItem[]; dues: Due[] },
     from: Date,
     to: Date,
   ): Promise<number> {
@@ -1428,6 +1429,11 @@ export class ExpenseRequestService {
       // Tutar matrahla aynı yerden (Due görünümü) gelir; faiz ayarı bağlı kalemindir
       return linked ? { ...toClaimItemInput(linked, holds), amount: Number(due.amount) } : dueToClaimItemInput(due, 'PRINCIPAL');
     });
+    // İşlemiş faiz kalemi matraha tutar katmaz; asıl alacağın faiz ayarı onda yazılı olabilir (belge ve motorla aynı zincir)
+    const hasClaimItems = caseItem.claimItems.length + interestRows.claimItems.length > 0;
+    items.push(...(hasClaimItems
+      ? interestRows.claimItems.map((item) => toClaimItemInput(item, holds))
+      : interestRows.dues.map((due) => dueToClaimItemInput(due, 'INTEREST'))));
 
     const requests = new Map<string, { principalAmount: number; interestType: InterestTypeCode; fixedRate?: number }>();
     for (const item of casePrincipalInterest(caseItem, items)) {
@@ -1475,18 +1481,26 @@ export class ExpenseRequestService {
    */
   async createOpeningExpenseSet(caseId: string, tenantId: string, userId: string, clientId?: unknown, closedCaseReason?: unknown) {
     // Case ve client bilgilerini al
-    const caseItem = await this.prisma.case.findFirst({
+    const loaded = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
       include: {
-        claimItems: { where: { itemType: 'PRINCIPAL' } },
-        dues: { where: { type: 'PRINCIPAL' } },
+        claimItems: { where: { itemType: { in: ['PRINCIPAL', 'INTEREST'] } } },
+        dues: { where: { type: { in: ['PRINCIPAL', 'INTEREST'] } } },
         debtors: true, // Borçlu sayısı için
       },
     });
 
-    if (!caseItem) {
+    if (!loaded) {
       throw new NotFoundException('Takip bulunamadı');
     }
+    // Matrah yalnız asıl alacaktır; işlemiş faiz satırları yalnız faiz ayarı için okunur
+    const isInterest = (row: { itemType?: string; type?: string }) => (row.itemType ?? row.type) === 'INTEREST';
+    const interestRows = { claimItems: loaded.claimItems?.filter(isInterest) ?? [], dues: loaded.dues?.filter(isInterest) ?? [] };
+    const caseItem = {
+      ...loaded,
+      claimItems: loaded.claimItems?.filter((row) => !isInterest(row)) ?? [],
+      dues: loaded.dues?.filter((row) => !isInterest(row)) ?? [],
+    };
 
     // Aynı aşama için zaten masraf talebi var mı kontrol et
     const existing = await this.prisma.expenseRequest.findFirst({
@@ -1560,7 +1574,7 @@ export class ExpenseRequestService {
         const takipTarihi = new Date(caseItem.caseDate);
         
         if (vadeTarihi < takipTarihi && asilAlacak > 0) {
-          takipOncesiFaiz = await this.openingPreInterest(tenantId, caseItem, canonicalPrincipalDues, vadeTarihi, takipTarihi);
+          takipOncesiFaiz = await this.openingPreInterest(tenantId, caseItem, canonicalPrincipalDues, interestRows, vadeTarihi, takipTarihi);
         }
       }
     }

@@ -668,6 +668,26 @@ describe('ExpenseRequestService - Property Tests', () => {
           expect(calls.map((c: any) => c.interestType)).toEqual(['COMMERCIAL_AVANS_3095_2_2']);
         });
 
+        // 36.500 TL, 15.01 → 15.08.2026: belge ve motor işlemiş faiz kalemindeki %60'ı uygular (12.720 TL), yasal orana düşmez
+        const interestRow = { interestType: null, interestTypeCode: 'CONTRACTUAL', interestRate: new Decimal(60), currency: 'TRY' };
+        const contractual = [{ tenantId: 'tenant-1', principalAmount: 36500, interestType: 'CONTRACTUAL', fixedRate: 60, ...period }];
+
+        it('faiz ayarı işlemiş faiz kaleminde yazılıysa o oran kullanılır; faiz kalemi matraha asıl alacak gibi girmez', async () => {
+          const row = linked([{ amount: 36500 }]);
+          const interest = { id: 'faiz-kalemi', itemType: 'INTEREST', status: 'ACTIVE', amount: new Decimal(500), demandedAmount: new Decimal(500), metadata: null, ...interestRow };
+          const { calls, pesin } = await open({ ...row, claimItems: [...row.claimItems, interest] });
+          expect(calls).toEqual(contractual);
+          expect(pesin).toBeCloseTo((36500 + 1000) * 0.005, 2);
+        });
+
+        it('kalem kaydı olmayan eski dosyada işlemiş faiz Due satırının ayarı kullanılır', async () => {
+          const row = linked([{ amount: 36500 }]);
+          const interest = { id: 'faiz-due', type: 'INTEREST', amount: new Decimal(500), dueDate: new Date(period.startDate), ...interestRow };
+          const { calls, pesin } = await open({ ...row, claimItems: [], dues: [...row.dues, interest] });
+          expect(calls).toEqual(contractual);
+          expect(pesin).toBeCloseTo((36500 + 1000) * 0.005, 2);
+        });
+
         it('kalem kaydı olmayan eski dosyada Due satırındaki sözleşme oranı kullanılır', async () => {
           const row = linked([{ amount: 100000 }]);
           const { calls } = await open({ ...row, claimItems: [], dues: [{ ...row.dues[0], interestType: 'OZEL', interestRate: new Decimal(36.5) }] });
