@@ -1,0 +1,92 @@
+/**
+ * Dosya belgelerinin (`/documents`) tutarları. Kalemler ve kayıtlı işlemiş faiz takip talebinin okuduğu kaynaktan gelir
+ * (`filingClaimsOf`); belge türü yalnız faizin hangi güne kadar yazılacağını belirler.
+ */
+import { BadRequestException, type HttpException } from '@nestjs/common';
+import { roleRefusal } from '../../common/f03-role-refusal';
+import { turkeyToday } from '../../common/turkey-calendar';
+import type { PrismaService } from '../../prisma/prisma.service';
+import { overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
+import type { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
+import { INTEREST_RATE_UNAVAILABLE_CODE, InterestRateUnavailableError } from '../interest-engine/rates/interest-rate-unavailable';
+import type { RateProviderService } from '../interest-engine/rates/rate-provider.service';
+import { readCaseInterest } from '../report/report-interest';
+import { filingClaimsOf, filingInterestOf, type FilingClaims } from '../template-engine/filing-claims';
+import type { TemplateInterestInfo } from '../template-engine/template-interest-info';
+import { buildTemplateTotalsCurrencyStatus, templateTotalsCurrencyRejection } from '../template-engine/template-totals-currency';
+
+/**
+ * Faizin kesim günü.
+ * - TAKIP_GUNU: ödeme emri ve takip XML'i. İİK 60/1 gereği takip talebindeki tutarı taşır; basıldığı günle değişmez.
+ * - BELGE_GUNU: haciz müzekkeresi, satış talebi, 89 ihbarnameleri. Takipten sonra işleyen faiz belge gününe kadar eklenir.
+ */
+export type InterestCutoff = 'TAKIP_GUNU' | 'BELGE_GUNU';
+
+export interface CaseDocumentAmounts {
+  claims: FilingClaims;
+  principal: number;
+  expenses: number;
+  /** null: hesaplanamadı (0 değildir). */
+  interest: number | null;
+  total: number | null;
+  /** Faizin yazıldığı son gün (YYYY-AA-GG). */
+  interestUntil: string;
+  /** Takip gününün faiz türü ve oranı; yalnız TAKIP_GUNU ve asıl alacak varken okunur. */
+  interestInfo?: TemplateInterestInfo;
+  /** Tutar basan belge bu hatayla durur. */
+  stop?: { error: HttpException; reason: string };
+}
+
+const round2 = (n: number): number => Math.round(n * 100) / 100;
+const stopOf = (error: HttpException): NonNullable<CaseDocumentAmounts['stop']> => ({ error, reason: error.message.replace(/^Belge üretilmedi: /, '') });
+
+/**
+ * `caseRecord`: `dues` ve bütün alanlarıyla `claimItems` yüklenmiş dosya. Faiz ya da toplam bilinemiyorsa atmaz, `stop`
+ * döner: önizleme açık kalır, belge üreten çağıran durur.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - DocumentService.prepareDocumentData() → /documents belgeleri ve önizleme
+ * - DocumentTemplateService.prepareVariablesFromCase() → GET /documents/case/:caseId/generate/:templateCode
+ * </remarks>
+ */
+export async function readCaseDocumentAmounts(
+  deps: { prisma: PrismaService; rates?: Pick<RateProviderService, 'requireRateOnDate'>; caseBalance?: CaseBalanceService },
+  tenantId: string,
+  caseRecord: any,
+  cutoff: InterestCutoff,
+): Promise<CaseDocumentAmounts> {
+  // Bağlı Due ile kalemin para birimi ayrışmışsa burada 409 ile durulur (owner 19.11.2026)
+  overlayDuesWithCanonicalItems(caseRecord.dues ?? [], caseRecord.claimItems, { caseId: caseRecord.id });
+  const claims = filingClaimsOf(caseRecord);
+  const { principal, interest: recordedInterest, fees: expenses, currency } = claims.totals;
+  const today = turkeyToday();
+  const base = { claims, principal, expenses, interestUntil: cutoff === 'TAKIP_GUNU' ? claims.filingDate || today : today };
+  const known = (interest: number, interestInfo?: TemplateInterestInfo): CaseDocumentAmounts => ({
+    ...base, interest: round2(interest), total: round2(principal + interest + expenses), ...(interestInfo ? { interestInfo } : {}),
+  });
+  const unknown = (error: HttpException): CaseDocumentAmounts => ({ ...base, interest: null, total: null, stop: stopOf(error) });
+
+  const status = buildTemplateTotalsCurrencyStatus(claims.claimItems, { paraBirimi: currency, kaynak: 'DOSYA_PARA_BIRIMI' });
+  if (!status.toplamGosterilebilir) return unknown(templateTotalsCurrencyRejection(status));
+  if (principal <= 0) return known(recordedInterest);
+
+  if (cutoff === 'TAKIP_GUNU') {
+    try {
+      // Oran yoksa takip talebi de üretilmez; ödeme emri tek başına çıkmaz
+      if (!deps.rates) throw new InterestRateUnavailableError('SOURCE_UNREADABLE');
+      return known(recordedInterest, await filingInterestOf(deps.prisma, deps.rates, tenantId, caseRecord, claims));
+    } catch (error) {
+      if (error instanceof InterestRateUnavailableError) return unknown(error.toHttp('Belge üretilmedi'));
+      if (roleRefusal(error)) return unknown(interestUnavailable('Faiz hesaplanamadı: faiz oranı tablosu bu kullanım kipinde kapalı.'));
+      throw error;
+    }
+  }
+  const accrued = await readCaseInterest(deps.caseBalance, tenantId, caseRecord.id, currency, today);
+  if (!accrued.available) return unknown(interestUnavailable(accrued.reason));
+  // Talep edilen işlemiş faiz takip gününe kadarki faizdir; motorun aynı döneme ait faizi üstüne eklenmez
+  return known(recordedInterest > 0 ? recordedInterest + accrued.sinceFiling : accrued.total);
+}
+
+const interestUnavailable = (reason: string): BadRequestException =>
+  new BadRequestException({ code: INTEREST_RATE_UNAVAILABLE_CODE, reason: 'CASE_INTEREST_UNAVAILABLE', message: `Belge üretilmedi: ${reason}` });

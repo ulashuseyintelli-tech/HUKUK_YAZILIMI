@@ -87,7 +87,7 @@ export const INTEREST_NOT_RESOLVED: TemplateInterestInfo = { type: '', descripti
  *
  * <remarks>
  * Çağrıldığı yerler:
- * - TemplateEngineService.resolveCaseInterest() → dosya kaydından bütün takip belgeleri
+ * - filingInterestOf() → dosya kaydından bütün takip belgeleri
  * - TemplateEngineService.resolveDraftInterest() → kayıt öncesi taslak belgeler
  * </remarks>
  */

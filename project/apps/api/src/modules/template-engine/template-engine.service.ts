@@ -5,8 +5,6 @@ import {
   DRAFT_DOCUMENT_NOTICE,
   DRAFT_EXCLUDED_PENALTY_NOTICE,
   formatLawyerTitled,
-  computeTemplateTotals,
-  getClaimItemTypeLabel,
   getDebtorRoleLabelFromEnum,
   isKambiyoKind,
   isTemplateEligibleClaimItem,
@@ -15,23 +13,17 @@ import {
   resolveProceedingSelection,
   resolveProceedingSelectionFromLabels,
   TAKIP_TALEBI_TEMPLATE_BY_KIND,
-  templateTotalsBucket,
   type ProceedingKind,
   type ProceedingSelection,
   type ServerDraftPenalty,
 } from './template-case-classification';
 import {
   buildTemplateTotalsCurrencyStatus,
-  formatTemplateTotalsCurrencyRejection,
-  TEMPLATE_TOTALS_CURRENCY_REJECTION_CODE,
+  templateTotalsCurrencyRejection,
 } from './template-totals-currency';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
 import { PrismaService } from '../../prisma/prisma.service';
-import type { ClaimItemInput } from '../interest-engine/assembler/claim-bucket-assembler';
-import { classifyClaimItemType } from '../interest-engine/classification/claim-item-classifier';
-import { casePrincipalInterest, dueToClaimItemInput } from '../interest-engine/orchestration/case-principal-interest';
-import { filingDayOf, toClaimItemInput } from '../interest-engine/orchestration/claim-item-input';
-import { readPolicyHoldClaimItemIds } from '../interest-engine/orchestration/claim-formation-policy-hold.reader';
+import { filingClaimsOf, filingInterestOf } from './filing-claims';
 import { InterestRateUnavailableError } from '../interest-engine/rates/interest-rate-unavailable';
 import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
 import {
@@ -49,7 +41,6 @@ import type { TDocumentDefinitions } from 'pdfmake/interfaces';
 import { getTemplatePdfFonts, TEMPLATE_PDF_FONT } from './template-pdf-fonts';
 import { buildGridLine } from './template-pdf-text-grid';
 import { Document, Packer, Paragraph, TextRun, AlignmentType, HeadingLevel, Table, TableRow, TableCell, WidthType, BorderStyle } from 'docx';
-import { DEFAULT_CASE_INTEREST_DESCRIPTION } from '../../common/case-interest-type-source';
 import { toTurkeyCalendarDay } from '../../common/turkey-calendar';
 
 // pdfmake için dinamik import kullanacağız
@@ -521,50 +512,11 @@ export class TemplateEngineService {
     if (!caseRecord.debtors?.length) {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
     }
-    // Takip tarihi hesap motorunun alanından okunur (Case.caseDate); belge ile ekran ayrı günlerin oranını basmaz
-    const filingDate = filingDayOf(caseRecord.caseDate ?? caseRecord.startDate) ?? '';
-    // Alacak kalemleri - önce claimItems, yoksa dues, yoksa boş array
-    // K3-L Faz 2: belgeye TALEP EDİLEN kalemler girer (iptal/feragat ve sanal hariç; tahsil edilmiş kalem talep
-    // tutarıyla kalır). Dosyada ClaimItem KAYDI varsa kaynak odur: hepsi elenmiş olsa bile eski Due kayıtlarına ya da
-    // principalAmount'a DÜŞÜLMEZ
-    // (iptal edilen alacak belgeye geri gelmesin). Due/principalAmount yalnız hiç ClaimItem yokken (eski dosya).
-    const hasClaimItemRecords = (caseRecord.claimItems?.length ?? 0) > 0;
-    const eligibleClaimItems = (caseRecord.claimItems || []).filter((item: any) => isTemplateEligibleClaimItem(item));
-    const rawClaimItems = hasClaimItemRecords ? eligibleClaimItems : (caseRecord.dues?.length > 0 ? caseRecord.dues : []);
-    const claimItems = rawClaimItems.map((item: any) => ({
-      // G1: kaynak ClaimItem ise alan `itemType`, Due ise `type`. İkisini de tanı,
-      // yoksa tüm kalemler PRINCIPAL'a yığılır (faiz/masraf 0 → yanlış belge).
-      type: item.type || item.itemType || 'PRINCIPAL',
-      description: item.description || getClaimItemTypeLabel(item.type || item.itemType || 'PRINCIPAL'),
-      // Kanonik tutar demandedAmount (amount uyumluluk aynası); Due kaynağında yalnız amount
-      // İç (ofis) sorumluluk ve durum alanları DIŞ belge verisine TAŞINMAZ (UDF/XML ve hash'e sızmasın; borçlu
-      // sorumluluğundan borçlu başına farklı tutar üretilmez).
-      amount: Number(item.demandedAmount ?? item.amount) || 0,
-      currency: item.currency || 'TRY', 
-      dueDate: item.dueDate?.toISOString().split('T')[0],
-      interestType: item.interestType || 'YASAL',
-      interestAmount: item.interestAmount ? Number(item.interestAmount) : undefined,
-      interestStartDate: item.interestStartDate?.toISOString().split('T')[0],
-    }));
-    
-    // Eğer alacak kalemi yoksa, principalAmount'tan oluştur
-    if (!hasClaimItemRecords && claimItems.length === 0 && caseRecord.principalAmount) {
-      claimItems.push({
-        type: 'PRINCIPAL',
-        description: 'Asıl Alacak',
-        amount: Number(caseRecord.principalAmount),
-        currency: caseRecord.currency || 'TRY',
-        dueDate: filingDate || undefined,
-        interestType: caseRecord.interestType || 'YASAL',
-      });
-    }
-    
-    // K3-L Faz 2: listelenen HER kalem toplama girer (çek tazminatı, vekalet ücreti, vergiler dahil) → satırlar ile toplam tutar
-    const totals = computeTemplateTotals(claimItems, caseRecord.currency || 'TRY');
+    const { filingDate, claimItems, totals } = filingClaimsOf(caseRecord);
     if (officialTotals) this.assertTotalsCurrencyValid(caseId, claimItems, totals.currency, officialTotals);
     // Dilekçeler faiz oranı basmaz (PETITION ve karşılıksız çek şikâyeti): oran aranmaz.
     const interestInfo = officialTotals === 'CASE'
-      ? await this.resolveCaseInterest(caseRecord, tenantId, filingDate, totals)
+      ? await this.stopWithoutRate(() => filingInterestOf(this.prisma, this.rateProvider, tenantId, caseRecord, { filingDate, totals }))
       : INTEREST_NOT_RESOLVED;
     // Seçilen form: ilişki yoksa Case.subType form kodundan (sihirbaz form kodunu subType'a yazar)
     const selectedFormType =
@@ -821,11 +773,7 @@ export class TemplateEngineService {
       this.logger.warn(
         `[TotalsCurrency] resmi cikti reddedildi: case=${caseId} durum=${status.durum} etiket=${status.toplamEtiketi.paraBirimi} paraBirimleri=${status.paraBirimleri.join(',')}`,
       );
-      throw new BadRequestException({
-        code: TEMPLATE_TOTALS_CURRENCY_REJECTION_CODE,
-        message: formatTemplateTotalsCurrencyRejection(status),
-        paraBirimiDurumu: status,
-      });
+      throw templateTotalsCurrencyRejection(status);
     }
   }
 
@@ -860,38 +808,6 @@ export class TemplateEngineService {
   private getDebtorRoleLabel(role: string): string {
     // K3-L Faz 2: DebtorRole enum'una göre (eski anahtarlar enum'da yoktu → ham kod basılıyordu)
     return getDebtorRoleLabelFromEnum(role);
-  }
-
-  /**
-   * Dosya belgesinin faizi: kalemler hesap motoruyla aynı eşlemeden, oran takip günü için `rate_schedule`'dan. Oran yoksa
-   * belge üretilmez (400 INTEREST_RATE_UNAVAILABLE); varsayılan oran yoktur.
-   *
-   * <remarks>Çağrıldığı yerler: getCaseData() → takip talebi / ödeme emri / icra emri (bütün biçimler).</remarks>
-   */
-  private async resolveCaseInterest(caseRecord: any, tenantId: string, date: string, totals: TemplateData['totals']): Promise<TemplateInterestInfo> {
-    let items: ClaimItemInput[];
-    if (caseRecord.claimItems?.length > 0) {
-      const holds = await readPolicyHoldClaimItemIds(this.prisma, tenantId, caseRecord.id);
-      items = caseRecord.claimItems.filter((item: any) => isTemplateEligibleClaimItem(item)).map((item: any) => toClaimItemInput(item, holds));
-      if (!items.some((item) => classifyClaimItemType(item.itemType).category === 'PRINCIPAL')) {
-        // Asıl alacak kalemi olmayan dosyada (ör. yalnız vekâlet ücreti) faiz, faiz dışı kalemlere istenir
-        items = items.filter((item) => classifyClaimItemType(item.itemType).category !== 'INTEREST').map((item) => ({ ...item, itemType: 'PRINCIPAL' }));
-      }
-    } else if (caseRecord.dues?.length > 0) {
-      // Eski dosya (kalem kaydı yok): Due satırında yazılı tür / sözleşme oranı; yoksa dosya düzeyi tür
-      items = caseRecord.dues.flatMap((due: any) => {
-        const bucket = templateTotalsBucket(due.type || 'PRINCIPAL');
-        return bucket === 'fees' ? [] : [dueToClaimItemInput(due, bucket === 'principal' ? 'PRINCIPAL' : 'INTEREST')];
-      });
-    } else {
-      items = [{ id: caseRecord.id, itemType: 'PRINCIPAL', amount: totals.principal, currency: totals.currency, status: 'ACTIVE' }];
-    }
-    const requested = caseRecord.interestDescription;
-    const statement = (totals.currency || 'TRY') === 'TRY' || requested === DEFAULT_CASE_INTEREST_DESCRIPTION ? null : requested;
-    return this.stopWithoutRate(async () => {
-      if (!date) throw new InterestRateUnavailableError('INVALID_DATE');
-      return resolveTemplateInterest(casePrincipalInterest(caseRecord, items), { tenantId, date, statement }, this.rateProvider);
-    });
   }
 
   /**

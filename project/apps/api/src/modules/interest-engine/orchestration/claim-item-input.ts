@@ -33,7 +33,7 @@ export function filingDayOf(date: Date | null | undefined): string | null {
  * <remarks>
  * Çağrıldığı yerler:
  * - CaseBalanceService.computeCaseBalance() → dosya bakiyesi
- * - TemplateEngineService.resolveCaseInterest() → takip belgelerindeki faiz
+ * - filingInterestOf() → takip belgelerindeki faiz
  * </remarks>
  */
 export function toClaimItemInput(ci: ClaimItem, policyHoldClaimItemIds: ReadonlySet<string>): ClaimItemInput {

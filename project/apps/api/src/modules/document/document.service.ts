@@ -1,23 +1,37 @@
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
-import { DUE_OVERLAY_CLAIM_ITEM_SELECT, overlayDuesWithCanonicalItems } from "../case/due-canonical-overlay";
+import { readCaseDocumentAmounts, type InterestCutoff } from "./case-document-amounts";
 import { TemplateService, DocumentData } from "./template.service";
 import { TDocumentDefinitions } from "pdfmake/interfaces";
 import { resolveClientAddress } from "../client/client-address-resolver";
 import { effectiveClientIdentityNo } from "../client/client-effective-identity";
 import { protectCaseDocumentClients, xmlCommentText, type CaseDocumentIdentityAccess } from "../client/client-document-identity";
 import { AuditService } from "../audit/audit.service";
-import { turkeyToday } from "../../common/turkey-calendar";
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
-import { INTEREST_RATE_UNAVAILABLE_CODE } from "../interest-engine/rates/interest-rate-unavailable";
-import { readCaseInterest } from "../report/report-interest";
+import { RateProviderService } from "../interest-engine/rates/rate-provider.service";
 
 /** Faizi hesaplanamayan dosyada `interest` ve `total` null döner, neden yazılır (0 değildir). */
 export type PreparedDocumentData = Omit<DocumentData, "amounts"> & {
-  amounts: { principal: number; interest: number | null; expenses: number; total: number | null; interestUnavailableReason?: string };
+  amounts: { principal: number; interest: number | null; expenses: number; total: number | null; interestUntil: string; interestUnavailableReason?: string };
 };
 
-const round2 = (n: number): number => Math.round(n * 100) / 100;
+/** Belge türleri. `interestCutoff`: faiz ve toplamın hesaplandığı gün (bkz. InterestCutoff). */
+const DOCUMENT_TYPES = [
+  { code: "PAYMENT_ORDER", name: "Ödeme Emri", description: "İcra takibi ödeme emri", interestCutoff: "TAKIP_GUNU" },
+  { code: "SEIZURE_BANK", name: "Banka Haciz Müzekkeresi", description: "Banka hesaplarına haciz", interestCutoff: "BELGE_GUNU" },
+  { code: "SEIZURE_VEHICLE", name: "Araç Haciz Müzekkeresi", description: "Araç üzerine haciz", interestCutoff: "BELGE_GUNU" },
+  { code: "SEIZURE_PROPERTY", name: "Taşınmaz Haciz Müzekkeresi", description: "Taşınmaz üzerine haciz", interestCutoff: "BELGE_GUNU" },
+  { code: "SEIZURE_SALARY", name: "Maaş Haczi Müzekkeresi", description: "Maaş haczi", interestCutoff: "BELGE_GUNU" },
+  { code: "SALE_REQUEST", name: "Satış Talebi", description: "Hacizli mal satış talebi", interestCutoff: "BELGE_GUNU" },
+  { code: "IHBARNAME_89_1", name: "89/1 Haciz İhbarnamesi", description: "Birinci haciz ihbarnamesi (İİK m. 89/1)", interestCutoff: "BELGE_GUNU" },
+  { code: "IHBARNAME_89_2", name: "89/2 Haciz İhbarnamesi", description: "İkinci haciz ihbarnamesi (İİK m. 89/2)", interestCutoff: "BELGE_GUNU" },
+  { code: "IHBARNAME_89_3", name: "89/3 Haciz İhbarnamesi", description: "Üçüncü haciz ihbarnamesi (İİK m. 89/3)", interestCutoff: "BELGE_GUNU" },
+  { code: "ALACAK_HACZI_TALEBI", name: "Alacak Haczi Talebi", description: "Dosya haczi / alacak haczi talebi", interestCutoff: "BELGE_GUNU" },
+  { code: "UYAP_XML", name: "UYAP XML", description: "UYAP entegrasyon dosyası", interestCutoff: "TAKIP_GUNU" },
+] as const satisfies ReadonlyArray<{ code: string; name: string; description: string; interestCutoff: InterestCutoff }>;
+
+type DocumentTypeCode = (typeof DOCUMENT_TYPES)[number]["code"];
+const interestCutoffOf = (code: DocumentTypeCode): InterestCutoff => DOCUMENT_TYPES.find((type) => type.code === code)!.interestCutoff;
 
 @Injectable()
 export class DocumentService {
@@ -29,6 +43,7 @@ export class DocumentService {
     private templateService: TemplateService,
     @Optional() private readonly auditService: AuditService = new AuditService(prisma),
     @Optional() private readonly caseBalance?: CaseBalanceService,
+    @Optional() private readonly rateProvider?: RateProviderService,
   ) {
     // pdfmake için basit bir yaklaşım kullanacağız
   }
@@ -41,7 +56,8 @@ export class DocumentService {
   /// - DocumentService.printableDocumentData() → tutar basan bütün belgeler
   /// </remarks>
   // Y-60 (16-A): `identityAccess` yalnız alacaklı numarasını basan belgede verilir; verilmezse numara maskeli kalır.
-  async prepareDocumentData(caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess, requireTotal = false): Promise<PreparedDocumentData> {
+  // `printed`: üretilecek belge; faiz ya da toplam bilinemiyorsa durulur. Verilmezse (önizleme) takip talebinin tutarları döner.
+  async prepareDocumentData(caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess, printed?: DocumentTypeCode): Promise<PreparedDocumentData> {
     // CLIENT-SEC-H2B: fail-closed (CLIENT-SEC-H1 S2 / template-engine.service.ts::getCaseData'nın
     // aynı deseni). Opsiyonel-tenantId fail-open fallback KALDIRILDI; tüm production çağıranlar
     // zaten zorunlu tenantId geçiriyor (doğrulandı) — bu yalnız gelecekteki bir çağıran unutursa
@@ -84,37 +100,14 @@ export class DocumentService {
       throw new BadRequestException("Operasyonel çıktı için aktif borçlu bulunmuyor");
     }
     const lawyer = caseData.lawyers[0]?.lawyer;
-    // Alacak kalemlerinden toplam hesapla — onaylı değer bağlı kanonik kalemden okunur (owner 19.11.2026): Due'daki eski
-    // tutar yerine kalemin onaylı tutarı; bağlı kalemi iptal / feragat edilmiş Due toplanmaz. Tür sınıfları DEĞİŞMEDİ.
-    const dues = overlayDuesWithCanonicalItems(
-      caseData.dues ?? [],
-      await this.prisma.claimItem.findMany({ where: { caseId, tenantId }, select: DUE_OVERLAY_CLAIM_ITEM_SELECT }),
-      { caseId },
-    ).dues;
-    // Asıl alacak Due'ları VAR ama hepsinin kalemi iptal / feragat edilmişse dosyadaki eski tutara DÜŞÜLMEZ (0'dır).
-    const principalDues = dues.filter(d => d.type === 'PRINCIPAL');
-    const allPrincipalDuesClosed = principalDues.length === 0 && (caseData.dues ?? []).some(d => d.type === 'PRINCIPAL');
-    const principal = principalDues.reduce((sum, d) => sum + Number(d.amount), 0)
-      || (allPrincipalDuesClosed ? 0 : Number(caseData.principalAmount || 0));
-
-    const recordedInterest = dues
-      .filter(d => d.type === 'INTEREST')
-      .reduce((sum, d) => sum + Number(d.amount), 0) || 0;
-
-    const expenses = dues
-      .filter(d => d.type === 'EXPENSE' || d.type === 'OTHER' || d.type === 'YARGILAMA_GIDERI')
-      .reduce((sum, d) => sum + Number(d.amount), 0) || 0;
-
-    // Kayıtlı faiz tutarı yoksa işlemiş faiz bugünkü dosya bakiyesinden gelir; `Case.interestRate` kullanılmaz
-    const accrued = recordedInterest || principal <= 0
-      ? { available: true as const, total: recordedInterest }
-      : await readCaseInterest(this.caseBalance, tenantId, caseId, caseData.currency || 'TRY', turkeyToday());
+    const amounts = await readCaseDocumentAmounts(
+      { prisma: this.prisma, rates: this.rateProvider, caseBalance: this.caseBalance },
+      tenantId,
+      { ...caseData, claimItems: await this.prisma.claimItem.findMany({ where: { caseId, tenantId } }) },
+      printed ? interestCutoffOf(printed) : "TAKIP_GUNU",
+    );
     // Üretilmeyecek belge kimlik erişim izi de bırakmasın diye alacaklı numarasından ÖNCE durulur
-    if (requireTotal && !accrued.available) {
-      throw new BadRequestException({
-        code: INTEREST_RATE_UNAVAILABLE_CODE, reason: 'CASE_INTEREST_UNAVAILABLE', message: `Belge üretilmedi: ${accrued.reason}`,
-      });
-    }
+    if (printed && amounts.stop) throw amounts.stop.error;
 
     const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(
       this.prisma, this.auditService, tenantId, caseId, caseData.client ? [caseData.client] : [], identityAccess,
@@ -164,11 +157,12 @@ export class DocumentService {
           }
         : undefined,
       amounts: {
-        principal,
-        interest: accrued.available ? round2(accrued.total) : null,
-        expenses,
-        total: accrued.available ? round2(principal + accrued.total + expenses) : null,
-        ...(accrued.available ? {} : { interestUnavailableReason: accrued.reason }),
+        principal: amounts.principal,
+        interest: amounts.interest,
+        expenses: amounts.expenses,
+        total: amounts.total,
+        interestUntil: amounts.interestUntil,
+        ...(amounts.stop ? { interestUnavailableReason: amounts.stop.reason } : {}),
       },
       dates: {
         created: caseData.createdAt,
@@ -184,8 +178,10 @@ export class DocumentService {
    *
    * <remarks>Çağrıldığı yerler: ödeme emri, haciz müzekkeresi, satış talebi, UYAP XML, 89/1-2-3, alacak haczi talebi.</remarks>
    */
-  private async printableDocumentData(caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess): Promise<DocumentData> {
-    return (await this.prepareDocumentData(caseId, tenantId, identityAccess, true)) as DocumentData;
+  private async printableDocumentData(
+    code: DocumentTypeCode, caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess,
+  ): Promise<DocumentData> {
+    return (await this.prepareDocumentData(caseId, tenantId, identityAccess, code)) as DocumentData;
   }
 
   // Ödeme emri PDF oluştur
@@ -194,7 +190,7 @@ export class DocumentService {
   /// - DocumentController.getPaymentOrder() → GET /documents/case/:caseId/payment-order (ödeme emri PDF)
   /// </remarks>
   async generatePaymentOrder(caseId: string, tenantId?: string, actorUserId?: string): Promise<Buffer> {
-    const data = await this.printableDocumentData(caseId, tenantId, { actorUserId, document: 'ODEME_EMRI', format: 'PDF' });
+    const data = await this.printableDocumentData("PAYMENT_ORDER", caseId, tenantId, { actorUserId, document: 'ODEME_EMRI', format: 'PDF' });
     const docDefinition = this.templateService.getPaymentOrderTemplate(data);
     return this.generatePdf(docDefinition);
   }
@@ -210,7 +206,8 @@ export class DocumentService {
     targetDetails: any,
     tenantId?: string,
   ): Promise<Buffer> {
-    const data = await this.printableDocumentData(caseId, tenantId);
+    // Bütün haciz müzekkerelerinin kesim günü aynıdır; hedef türü (banka, araç, taşınmaz, maaş) tutarı değiştirmez
+    const data = await this.printableDocumentData("SEIZURE_BANK", caseId, tenantId);
     const docDefinition = this.templateService.getSeizureNoticeTemplate(
       data,
       targetType,
@@ -225,7 +222,7 @@ export class DocumentService {
   /// - DocumentController.getSaleRequest() → POST /documents/case/:caseId/sale-request (satış talebi PDF)
   /// </remarks>
   async generateSaleRequest(caseId: string, assetDetails: any, tenantId?: string): Promise<Buffer> {
-    const data = await this.printableDocumentData(caseId, tenantId);
+    const data = await this.printableDocumentData("SALE_REQUEST", caseId, tenantId);
     const docDefinition = this.templateService.getSaleRequestTemplate(data, assetDetails);
     return this.generatePdf(docDefinition);
   }
@@ -244,7 +241,7 @@ export class DocumentService {
   /// - DocumentController.getUyapXml() → GET /documents/case/:caseId/uyap-xml (UYAP XML belge üretimi)
   /// </remarks>
   async generateUyapXml(caseId: string, tenantId?: string, actorUserId?: string): Promise<string> {
-    const data = await this.printableDocumentData(caseId, tenantId, { actorUserId, document: 'UYAP_XML', format: 'XML' });
+    const data = await this.printableDocumentData("UYAP_XML", caseId, tenantId, { actorUserId, document: 'UYAP_XML', format: 'XML' });
 
     const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <IcraTakip>
@@ -287,7 +284,7 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
     },
     tenantId?: string,
   ): Promise<Buffer> {
-    const data = await this.printableDocumentData(caseId, tenantId);
+    const data = await this.printableDocumentData("IHBARNAME_89_1", caseId, tenantId);
     const docDefinition = this.templateService.getIhbarname89_1Template(data, thirdPartyDetails);
     return this.generatePdf(docDefinition);
   }
@@ -308,7 +305,7 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
     },
     tenantId?: string,
   ): Promise<Buffer> {
-    const data = await this.printableDocumentData(caseId, tenantId);
+    const data = await this.printableDocumentData("IHBARNAME_89_2", caseId, tenantId);
     const docDefinition = this.templateService.getIhbarname89_2Template(data, thirdPartyDetails);
     return this.generatePdf(docDefinition);
   }
@@ -330,7 +327,7 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
     },
     tenantId?: string,
   ): Promise<Buffer> {
-    const data = await this.printableDocumentData(caseId, tenantId);
+    const data = await this.printableDocumentData("IHBARNAME_89_3", caseId, tenantId);
     const docDefinition = this.templateService.getIhbarname89_3Template(data, thirdPartyDetails);
     return this.generatePdf(docDefinition);
   }
@@ -350,25 +347,13 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
     },
     tenantId?: string,
   ): Promise<Buffer> {
-    const data = await this.printableDocumentData(caseId, tenantId);
+    const data = await this.printableDocumentData("ALACAK_HACZI_TALEBI", caseId, tenantId);
     const docDefinition = this.templateService.getAlacakHacziTalebiTemplate(data, externalCaseDetails);
     return this.generatePdf(docDefinition);
   }
 
   // Belge listesi
   async getDocumentTypes() {
-    return [
-      { code: "PAYMENT_ORDER", name: "Ödeme Emri", description: "İcra takibi ödeme emri" },
-      { code: "SEIZURE_BANK", name: "Banka Haciz Müzekkeresi", description: "Banka hesaplarına haciz" },
-      { code: "SEIZURE_VEHICLE", name: "Araç Haciz Müzekkeresi", description: "Araç üzerine haciz" },
-      { code: "SEIZURE_PROPERTY", name: "Taşınmaz Haciz Müzekkeresi", description: "Taşınmaz üzerine haciz" },
-      { code: "SEIZURE_SALARY", name: "Maaş Haczi Müzekkeresi", description: "Maaş haczi" },
-      { code: "SALE_REQUEST", name: "Satış Talebi", description: "Hacizli mal satış talebi" },
-      { code: "IHBARNAME_89_1", name: "89/1 Haciz İhbarnamesi", description: "Birinci haciz ihbarnamesi (İİK m. 89/1)" },
-      { code: "IHBARNAME_89_2", name: "89/2 Haciz İhbarnamesi", description: "İkinci haciz ihbarnamesi (İİK m. 89/2)" },
-      { code: "IHBARNAME_89_3", name: "89/3 Haciz İhbarnamesi", description: "Üçüncü haciz ihbarnamesi (İİK m. 89/3)" },
-      { code: "ALACAK_HACZI_TALEBI", name: "Alacak Haczi Talebi", description: "Dosya haczi / alacak haczi talebi" },
-      { code: "UYAP_XML", name: "UYAP XML", description: "UYAP entegrasyon dosyası" },
-    ];
+    return DOCUMENT_TYPES;
   }
 }

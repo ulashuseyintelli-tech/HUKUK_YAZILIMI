@@ -38,7 +38,7 @@ export function caseInterestTypeOf(source: CaseInterestSource): string {
 /**
  * <remarks>
  * Çağrıldığı yerler:
- * - TemplateEngineService.resolveCaseInterest() → takip talebi / ödeme emri / icra emri
+ * - filingInterestOf() → takip talebi / ödeme emri / icra emri
  * - ExpenseRequestService.createOpeningExpenseSet() → peşin harç matrahındaki takip öncesi faiz
  * </remarks>
  */

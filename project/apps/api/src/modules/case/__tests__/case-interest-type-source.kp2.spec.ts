@@ -6,7 +6,7 @@
  *    bilinmeyen eski YASAL'da mevcut şablon davranışı korunur.
  */
 import { CaseService } from '../case.service';
-import { TemplateEngineService } from '../../template-engine/template-engine.service';
+import { filingInterestOf } from '../../template-engine/filing-claims';
 import {
   caseInterestTypeSourceForCreate,
   isExplicitCaseInterestType,
@@ -38,10 +38,6 @@ function createHarness() {
     ),
   };
   return { service, caseCreate };
-}
-
-function templateService(): TemplateEngineService {
-  return new TemplateEngineService({} as any, sentetikOran(), { log: jest.fn() } as any);
 }
 
 describe('K3-L KP-2: kaynak yardımcıları', () => {
@@ -95,7 +91,8 @@ describe('K3-L KP-2: dosya açılışında faiz türü kaynağı yazılır', () 
 
 describe('K3-L TK-13 (yeni dosya kısmı): şablon açıkça seçilmiş YASAL\'ı TİCARİ ile ezmez', () => {
   const determine = (record: Record<string, unknown>) => 
-    (templateService() as any).resolveCaseInterest({ id: 'c1', ...record }, 't1', '2026-08-15', { principal: 1000, interest: 0, fees: 0, total: 1000, currency: 'TRY' });
+    filingInterestOf({} as any, sentetikOran(), 't1', { id: 'c1', ...record }, { filingDate: '2026-08-15', totals: { principal: 1000, interest: 0, fees: 0, total: 1000, currency: 'TRY' } })
+      .catch((error) => { throw error.toHttp?.('Belge üretilmedi') ?? error; });
   // Kayıtlı dosyada `subCategory` yalnız GENEL / NAFAKA / DOVIZ / KIRA / CEZA olabilir; şablonu TİCARİ'ye düşüren dosya
   // TÜRÜDÜR (CHECK / BOND). Fikstür gerçek değer taşır (önceki 'CEK' değeri veritabanında bulunamaz).
   const CEK_CASE = { type: 'CHECK', subCategory: 'GENEL', currency: 'TRY', interestType: 'YASAL' };

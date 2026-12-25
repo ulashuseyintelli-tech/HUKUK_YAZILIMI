@@ -1,10 +1,13 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { DUE_OVERLAY_CLAIM_ITEM_SELECT, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
+import { readCaseDocumentAmounts, type CaseDocumentAmounts, type InterestCutoff } from './case-document-amounts';
 import { resolveClientAddress } from '../client/client-address-resolver';
 import { effectiveClientIdentityNo } from '../client/client-effective-identity';
 import { protectCaseDocumentClients, type CaseDocumentIdentityAccess } from '../client/client-document-identity';
 import { AuditService } from '../audit/audit.service';
+import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
+import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
+import { templateTotalsBucket } from '../template-engine/template-case-classification';
 
 export interface TemplateVariables {
   // Dosya Bilgileri
@@ -65,11 +68,55 @@ export interface TemplateVariables {
   [key: string]: any;
 }
 
+/** Takip talebi ve ödeme emri takip gününün tutarını, öteki belgeler belge gününün tutarını basar (bkz. InterestCutoff). */
+const cutoffOfCategory = (category: string): InterestCutoff =>
+  category === 'TAKIP_TALEBI' || category === 'ODEME_EMRI' ? 'TAKIP_GUNU' : 'BELGE_GUNU';
+
+/** Kayıtlı şablon metninde sabit yazılı faiz cümlesi. */
+const printsLegalInterestSentence = (content: string): boolean => content.toLocaleLowerCase('tr-TR').includes('değişen oranlarda yasal faiz');
+
+const templateNotSuitable = (reason: string): BadRequestException =>
+  new BadRequestException({
+    code: 'DOCUMENT_TEMPLATE_NOT_SUITABLE',
+    message: `Belge üretilmedi: ${reason} Bu eski şablon yerine dosyadan üretilen güncel takip talebi belgesini (ya da güncel ödeme emrini) kullanın.`,
+  });
+
+/**
+ * Alacaklı asıl alacak kalemlerinin ortak faiz başlangıcı (YYYY-AA-GG); kalemde yazılı değilse dosyanınki, o da yoksa takip
+ * günü. Kalemlerin günü farklıysa `null`.
+ */
+function interestStartOf(caseStart: Date | null | undefined, { claimItems, filingDate }: CaseDocumentAmounts['claims']): string | null {
+  const fallback = caseStart ? caseStart.toISOString().slice(0, 10) : filingDate;
+  const starts = new Set(claimItems.filter((i) => templateTotalsBucket(i.type) === 'principal').map((i) => i.interestStartDate ?? fallback));
+  return starts.size > 1 ? null : [...starts][0] ?? fallback;
+}
+
+/**
+ * Eski şablon ancak dosyayla uyuşuyorsa basılır: tutar basan şablon faiz / toplam bilinmiyorsa öteki belgeler gibi durur;
+ * sabit "TL" ve sabit yasal faiz cümlesi gerçek para birimine ve faize uymuyorsa belge üretilmez.
+ */
+function assertTemplateFits(content: string, amounts: CaseDocumentAmounts, interestStart: string | null): void {
+  const legalSentence = printsLegalInterestSentence(content);
+  if (amounts.stop && (legalSentence || /\{\{(principal|interest|expenses|total)\b/.test(content))) throw amounts.stop.error;
+  const { currency } = amounts.claims.totals;
+  if (currency !== 'TRY' && /\{\{(principal|interest|expenses|total)\}\}\s*TL\b/.test(content)) {
+    throw templateNotSuitable(`şablon tutarı "TL" olarak yazıyor, dosyanın para birimi ${currency}.`);
+  }
+  if (!legalSentence) return;
+  const info = amounts.interestInfo;
+  if (info?.accrual !== 'ACCRUES' || info.type !== 'YASAL' || !info.variableRate) {
+    throw templateNotSuitable('şablondaki "değişen oranlarda yasal faiz" cümlesi dosyanın faizine uymuyor.');
+  }
+  if (!interestStart) throw templateNotSuitable('şablon tek faiz başlangıç günü yazıyor, dosyada kalemlerin faizi farklı günlerde başlıyor.');
+}
+
 @Injectable()
 export class DocumentTemplateService {
   constructor(
     private prisma: PrismaService,
     @Optional() private readonly auditService: AuditService = new AuditService(prisma),
+    @Optional() private readonly caseBalance?: CaseBalanceService,
+    @Optional() private readonly rateProvider?: RateProviderService,
   ) {}
 
   // Tüm şablonları listele
@@ -178,7 +225,13 @@ export class DocumentTemplateService {
   /// - DocumentTemplateService.generateDocument() → /documents/case/:caseId/generate/:templateCode şablon verisi
   /// </remarks>
   // Y-60 (16-A): `identityAccess` yalnız alacaklı numarasını basan şablonda verilir; verilmezse numara maskeli kalır.
-  async prepareVariablesFromCase(caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess): Promise<TemplateVariables> {
+  // `template` verilirse tutarlar o belgenin kesim gününe göredir ve şablon dosyaya uymuyorsa durulur.
+  async prepareVariablesFromCase(
+    caseId: string,
+    tenantId?: string,
+    identityAccess?: CaseDocumentIdentityAccess,
+    template?: { category: string; templateContent: string },
+  ): Promise<TemplateVariables> {
     // CLIENT-SEC-H2B: fail-closed (CLIENT-SEC-H1 S2 / template-engine.service.ts::getCaseData'nın
     // aynı deseni, document.service.ts::prepareDocumentData ile tutarlı). Opsiyonel-tenantId
     // fail-open fallback KALDIRILDI; tüm production çağıranlar zaten zorunlu tenantId geçiriyor.
@@ -217,30 +270,18 @@ export class DocumentTemplateService {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
     }
     const lawyer = caseData.lawyers[0]?.lawyer;
+    const amounts = await readCaseDocumentAmounts(
+      { prisma: this.prisma, rates: this.rateProvider, caseBalance: this.caseBalance },
+      tenantId,
+      { ...caseData, claimItems: await this.prisma.claimItem.findMany({ where: { caseId, tenantId } }) },
+      template ? cutoffOfCategory(template.category) : 'TAKIP_GUNU',
+    );
+    const interestStart = interestStartOf(caseData.interestStartDate, amounts.claims);
+    // Üretilmeyecek belge kimlik erişim izi bırakmasın diye alacaklı numarasından ÖNCE
+    if (template) assertTemplateFits(template.templateContent, amounts, interestStart);
     const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(
       this.prisma, this.auditService, tenantId, caseId, caseData.client ? [caseData.client] : [], identityAccess,
     );
-
-    // Tutarları hesapla — onaylı değer bağlı kanonik kalemden okunur (owner 19.11.2026): Due'daki eski tutar yerine
-    // kalemin onaylı tutarı; bağlı kalemi iptal / feragat edilmiş Due toplanmaz. Tür sınıfları DEĞİŞMEDİ.
-    const dues = overlayDuesWithCanonicalItems(
-      caseData.dues ?? [],
-      await this.prisma.claimItem.findMany({ where: { caseId, tenantId }, select: DUE_OVERLAY_CLAIM_ITEM_SELECT }),
-      { caseId },
-    ).dues;
-    // Asıl alacak Due'ları VAR ama hepsinin kalemi iptal / feragat edilmişse dosyadaki eski tutara DÜŞÜLMEZ (0'dır).
-    const principalDues = dues.filter(d => d.type === 'PRINCIPAL');
-    const allPrincipalDuesClosed = principalDues.length === 0 && (caseData.dues ?? []).some(d => d.type === 'PRINCIPAL');
-    const principal = principalDues.reduce((sum, d) => sum + Number(d.amount), 0)
-      || (allPrincipalDuesClosed ? 0 : Number(caseData.principalAmount || 0));
-
-    const interest = dues
-      .filter(d => d.type === 'INTEREST')
-      .reduce((sum, d) => sum + Number(d.amount), 0) || 0;
-
-    const expenses = dues
-      .filter(d => d.type === 'EXPENSE' || d.type === 'OTHER' || d.type === 'YARGILAMA_GIDERI')
-      .reduce((sum, d) => sum + Number(d.amount), 0) || 0;
 
     return {
       ...(identityNotice ? { identityNotice } : {}),
@@ -282,16 +323,14 @@ export class DocumentTemplateService {
         barNumber: lawyer.barNumber || undefined,
       } : undefined,
 
-      principal: this.formatCurrency(principal),
-      interest: this.formatCurrency(interest),
-      expenses: this.formatCurrency(expenses),
-      total: this.formatCurrency(principal + interest + expenses),
+      principal: this.formatCurrency(amounts.principal),
+      interest: amounts.interest === null ? undefined : this.formatCurrency(amounts.interest),
+      expenses: this.formatCurrency(amounts.expenses),
+      total: amounts.total === null ? undefined : this.formatCurrency(amounts.total),
       currency: (caseData as any).currency || 'TRY',
 
       // Faiz bilgileri
-      interestStartDate: (caseData as any).interestStartDate 
-        ? new Date((caseData as any).interestStartDate).toLocaleDateString('tr-TR')
-        : undefined,
+      interestStartDate: interestStart ? interestStart.split('-').reverse().join('.') : undefined,
 
       // Nafaka bilgileri
       monthlyAmount: (caseData as any).monthlyNafakaAmount 
@@ -348,7 +387,7 @@ export class DocumentTemplateService {
     const template = await this.findByCode(templateCode);
     const printsIdentity = template.templateContent.includes('creditor.identityNo');
     const variables = await this.prepareVariablesFromCase(
-      caseId, tenantId, printsIdentity ? { actorUserId, document: templateCode, format: 'TEXT' } : undefined,
+      caseId, tenantId, printsIdentity ? { actorUserId, document: templateCode, format: 'TEXT' } : undefined, template,
     );
     const content = this.renderTemplate(template.templateContent, variables);
     return variables.identityNotice ? `${variables.identityNotice}\n\n${content}` : content;
