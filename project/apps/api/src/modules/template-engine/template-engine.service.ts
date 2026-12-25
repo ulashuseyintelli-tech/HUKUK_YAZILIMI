@@ -503,8 +503,11 @@ export class TemplateEngineService {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
     }
     // Y-60 (16-A): alacaklının tam numarası yalnız görevli kişinin belgesine; ötekinde maskeli + not.
+    // Belgeye yalnız TCKN / VKN sütunu taşınır; XML / UDF bütün alacaklıları, öteki biçimler yalnız ilkini basar.
+    const printsAllCreditors = identityAccess?.format === 'XML' || identityAccess?.format === 'UDF';
     const { clients: creditorClients, notice: draftIdentityNotice } = await protectCaseDocumentClients(
-      this.prisma, this.auditService, tenantId, caseId, (caseRecord.caseClients || []).map((c: any) => c.client ?? {}), identityAccess,
+      this.prisma, this.auditService, tenantId, caseId, (caseRecord.caseClients || []).map((c: any) => c.client ?? {}),
+      (client, index) => (printsAllCreditors || index === 0 ? Object.values(effectiveClientIdentityColumns<any>(client)) : []), identityAccess,
     );
     
     // Alacak kalemleri - önce claimItems, yoksa dues, yoksa boş array

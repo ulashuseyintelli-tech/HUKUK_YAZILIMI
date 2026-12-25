@@ -81,6 +81,8 @@ export interface AffectedStatement {
   periodEnd: string;
   createdAt: string;
   reasons: ('OTHER_CLIENT_MOVEMENTS' | 'CASE_TOTAL_INTEREST' | 'OWNER_CHANGED_LATER')[];
+  /** Müvekkil pasif olduğu için bu set yenilenemez; yalnız doğruyken bulunur. */
+  clientInactive?: true;
 }
 
 export const clientStatementApi = {

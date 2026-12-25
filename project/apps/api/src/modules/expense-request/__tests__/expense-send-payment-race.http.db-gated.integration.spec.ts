@@ -535,21 +535,47 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
       await expectPaidOnce(400, 'PARTIAL');
     });
 
-    it('kalanı taşımayan eski onay: aynı metin yeniden onaya sunulur, kilitlenip kalmaz', async () => {
-      await ready('remind');
-      const row = await db.officeApprovalRequest.findFirstOrThrow({ where: { targetRef: id, executionStatus: 'NOT_RUN', status: 'APPROVED' } });
+    it.each(['APPROVED', 'PENDING_APPROVAL'] as const)('kalanı taşımayan eski onay (%s): aynı metin yeniden onaya sunulur, tutar değişti denmez, kilitlenip kalmaz', async (status) => {
+      if (status === 'APPROVED') await ready('remind');
+      else {
+        await ready('send');
+        expect((await click('send')).body).toMatchObject({ success: true, newlySent: true });
+        expect((await world.remind(office, id)).body).toMatchObject({ approvalStatus: status });
+        world.smtp.received.length = 0;
+      }
+      const row = await db.officeApprovalRequest.findFirstOrThrow({ where: { targetRef: id, executionStatus: 'NOT_RUN', status } });
       const { reminderRemaining, ...older } = row.savedIntent as Record<string, unknown>;
       expect(reminderRemaining).toBe('1000.00');
       const payloadHash = stableJsonHash(older);
       await db.officeApprovalRequest.update({ where: { id: row.id }, data: { savedIntent: older as never, payloadHash } });
       const connections = world.smtp.connections();
       const asked = await world.remind(office, id);
-      expect(asked.body).toMatchObject({ approvalRequired: true, approvalStatus: 'PENDING_APPROVAL', message: expect.stringContaining('kalan tutarı değişti') });
+      expect(asked.body).toMatchObject({ approvalRequired: true, approvalStatus: 'PENDING_APPROVAL', message: expect.stringContaining('hangi kalan tutara ait olduğunu taşımıyor') });
+      expect(asked.body.message).not.toContain('değişti');
       expect(asked.body.approvalRequestId).not.toBe(row.id);
       expect(world.smtp.connections()).toBe(connections);
+      const old = await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: row.id } });
+      expect(old.status).toBe(status === 'APPROVED' ? 'APPROVED' : 'CANCELLED');
+      expect((await db.auditLog.findMany({ where: { entityId: row.id, action: 'OFFICE_APPROVAL_SUPERSEDED' } })).map((a) => a.metadata))
+        .toEqual([expect.objectContaining({ reason: 'RESUBMITTED', statusBefore: status, status: old.status, supersededByApprovalRequestId: asked.body.approvalRequestId })]);
+      // Yeni kayıt kalanı taşır: yinelenen tıklama onu yeniden açmaz.
+      expect((await world.remind(office, id)).body.approvalRequestId).toBe(asked.body.approvalRequestId);
       await world.approve(office, asked.body.approvalRequestId);
       expect((await click('remind')).body).toMatchObject({ success: true, newlySent: true });
       expect(mailTexts()).toEqual([expect.stringContaining('Toplam Tutar: 1.000,00 TL')]);
+    });
+
+    it('bekleyen onaydan sonra kalan değişti, metin tutar yazmıyor: eski kalana ait kayıt onaylanmadan yenilenir', async () => {
+      await ready('send', NOTHING, { template: 'Masraf ödemeniz bekleniyor.' });
+      expect((await click('send')).body).toMatchObject({ success: true, newlySent: true });
+      const first = (await world.remind(office, id)).body;
+      expect((await pay()).status).toBe(201);
+      const asked = (await world.remind(office, id)).body;
+      expect(asked).toMatchObject({ approvalStatus: 'PENDING_APPROVAL', message: expect.stringContaining('kalan tutarı değişti') });
+      expect(asked.approvalRequestId).not.toBe(first.approvalRequestId);
+      const rows = await db.officeApprovalRequest.findMany({ where: { id: { in: [first.approvalRequestId, asked.approvalRequestId] } } });
+      expect(Object.fromEntries(rows.map((r) => [r.id, [r.status, (r.savedIntent as any).reminderRemaining]])))
+        .toEqual({ [first.approvalRequestId]: ['CANCELLED', '1000.00'], [asked.approvalRequestId]: ['PENDING_APPROVAL', '600.00'] });
     });
   });
 

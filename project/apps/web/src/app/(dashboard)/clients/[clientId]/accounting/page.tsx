@@ -372,7 +372,7 @@ export default function ClientAccountingPage() {
       </Card>
 
       {/* Masraf avansı hareketleri — elle yazım ve hareketin müvekkili (FINAL R04 K2-A) */}
-      {caseId && <AdvanceMovementsSection key={caseId} caseId={caseId} currency={currency} />}
+      {caseId && <AdvanceMovementsSection key={caseId} caseId={caseId} caseCurrency={currency} account={balanceQ.data} accountFailed={balanceQ.isError} />}
 
       {/* Müvekkil Ekstresi — Faz 7-E: liste + Oluştur/Yenile (immutable snapshot, period-scoped) */}
       {caseId && (

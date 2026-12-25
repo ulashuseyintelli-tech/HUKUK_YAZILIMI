@@ -11,7 +11,7 @@ import {
 } from '@/lib/api/client-financial-disclosure';
 import type { DisclosureCommandOutcome } from './disclosure-command-outcome';
 import { DisclosureCorrectionPanel } from './DisclosureCorrectionPanel';
-import { DISCLOSURE_CLIENT_INACTIVE_TEXT } from './disclosure-client-inactive';
+import { DISCLOSURE_ACCEPTED_CLIENT_INACTIVE_TEXT, DISCLOSURE_CLIENT_INACTIVE_TEXT } from './disclosure-client-inactive';
 import { DisclosureCancelPanel } from './DisclosureCancelPanel';
 import { DisclosureSendClosurePanel } from './DisclosureSendClosurePanel';
 import { readDisclosureSendClosure } from './disclosure-send-closure';
@@ -277,7 +277,7 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
       {detail.isSuccess && detail.data.clientInactive === true ? (
         <p role="alert" data-testid="financial-disclosure-client-inactive"
           className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
-          {DISCLOSURE_CLIENT_INACTIVE_TEXT}
+          {detail.data.delivery.state === 'PROVIDER_ACCEPTED' ? DISCLOSURE_ACCEPTED_CLIENT_INACTIVE_TEXT : DISCLOSURE_CLIENT_INACTIVE_TEXT}
         </p>
       ) : null}
 

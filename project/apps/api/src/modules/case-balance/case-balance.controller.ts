@@ -17,7 +17,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { Request } from 'express';
 
 interface AuthRequest extends Request {
-  user: { id: string; tenantId: string };
+  user: { id: string; tenantId: string; role?: string };
 }
 
 // Owner GO 2026-10-05 (karar 5): VIEWER avans yazamaz. Aynı sınıf düzeyi koruma owner'ın 2026-09-27 kararıyla 12 denetleyiciye
@@ -92,7 +92,9 @@ export class CaseBalanceController {
   @Get('ownership')
   async getOwnership(@Param('caseId') caseId: string, @Req() req: AuthRequest) {
     await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
-    return this.requireLedgerOwners().list(req.user.tenantId, caseId, req.user.id);
+    const ownership = await this.requireLedgerOwners().list(req.user.tenantId, caseId, req.user.id);
+    // expense-actual ucunun AdminGuard koşulu (hesap rolü); `canWrite` ise büro konumuna bakar. Ekran içindir, ucu gevşetmez.
+    return { ...ownership, canPostActualExpense: req.user.role === 'ADMIN' };
   }
 
   /**

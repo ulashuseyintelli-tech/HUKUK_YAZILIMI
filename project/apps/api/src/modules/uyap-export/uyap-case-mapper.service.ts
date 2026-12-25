@@ -127,6 +127,7 @@ export class UyapCaseMapperService {
     // Alacaklı (müvekkil) - caseClients üzerinden
     const { clients: creditorClients, notice: kimlikNotu } = await protectCaseDocumentClients(
       this.prisma, this.auditService, tenantId, caseId, caseData.caseClients.flatMap((cc) => (cc.client ? [cc.client] : [])),
+      (client) => [this.mapClientToTaraf(client, 'ALACAKLI').kisi.kimlikNo],
       { actorUserId, document: 'UYAP_E_TAKIP_DISA_AKTARIM', format: 'XML' },
     );
     for (const client of creditorClients) {
