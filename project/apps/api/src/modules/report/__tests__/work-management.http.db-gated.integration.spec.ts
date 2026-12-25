@@ -164,6 +164,22 @@ describeDb('F05 yönetim özeti — gerçek JWT, Nest ve PostgreSQL', () => {
     expect(await db.permissionGrant.count({ where: { tenantId: w.tA, subjectUserId: w.u.admin } })).toBe(0);
   });
 
+  it('uyarı motoru durumu yalnız yöneticiye döner; tur çalışmadıysa son çalışma bilinmiyor kalır', async () => {
+    const previous = process.env.CASE_TASK_ESCALATION_ENABLED;
+    try {
+      delete process.env.CASE_TASK_ESCALATION_ENABLED;
+      expect((await get(w.u.admin)).body.data.escalationEngine).toEqual({ enabled: false, lastRunAt: null, lastRunFailed: false });
+      process.env.CASE_TASK_ESCALATION_ENABLED = 'true';
+      expect((await get(w.u.admin)).body.data.escalationEngine).toEqual({ enabled: true, lastRunAt: null, lastRunFailed: false });
+      const other = await get(w.u.creator);
+      expect(other.status).toBe(200);
+      expect(other.body.data).not.toHaveProperty('escalationEngine');
+    } finally {
+      if (previous === undefined) delete process.env.CASE_TASK_ESCALATION_ENABLED;
+      else process.env.CASE_TASK_ESCALATION_ENABLED = previous;
+    }
+  });
+
   it('ADMIN açık DENY varken bayrak kapalı olsa da dar kapsamda kalır', async () => {
     const grant = await db.permissionGrant.create({
       data: { tenantId: w.tA, permissionKey: TASK_VIEW_ALL_KEY, subjectUserId: w.u.admin, scope: 'GLOBAL', effect: 'DENY' },

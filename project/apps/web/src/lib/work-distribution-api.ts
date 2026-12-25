@@ -227,6 +227,10 @@ const management = z.object({
       awaitingReview: z.boolean(), reviewSubmittedAt: z.string().datetime({ offset: true }).nullable(),
       waitingMs: count.nullable(),
     }).refine(task => task.taskUrl === '/tasks?taskId=' + encodeURIComponent(task.taskId))),
+    // Yalnız yöneticiye gelir (owner kararı 2-A). `lastRunAt: null`: sunucu süreci başladığından beri biten tur yok.
+    escalationEngine: z.object({
+      enabled: z.boolean(), lastRunAt: z.string().datetime({ offset: true }).nullable(), lastRunFailed: z.boolean(),
+    }).optional(),
   }),
 });
 

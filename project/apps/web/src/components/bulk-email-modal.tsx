@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Mail, Send, X, Users, AlertCircle } from 'lucide-react';
 import { api } from '@/lib/api';
 import { unwrapEnvelope } from '@/lib/api-envelope';
+import { CLIENT_REACTIVATION_UNAVAILABLE } from '@/lib/client-reactivation';
 
 interface BulkEmailModalProps {
   isOpen: boolean;
@@ -80,7 +81,7 @@ export function BulkEmailModal({ isOpen, onClose, recipients, type }: BulkEmailM
         // F09 K20: sunucu pasif müvekkile göndermez ve sayısını bildirir; ham hata satırları (adres, sağlayıcı metni) gösterilmez.
         const inactive = body.details?.rejectedInactive;
         const inactiveNote = typeof inactive === 'number' && Number.isSafeInteger(inactive) && inactive > 0 && inactive <= failed
-          ? ` ${inactive} alıcıya, müvekkil pasif olduğu için gönderilmedi; göndermek için önce müvekkili etkinleştirin.` : '';
+          ? ` ${inactive} alıcıya, müvekkil pasif olduğu için gönderilmedi; göndermek için önce müvekkili etkinleştirin. ${CLIENT_REACTIVATION_UNAVAILABLE}.` : '';
         setOutcome({ complete: failed === 0, message: `Sunucu kabulü: ${sent}. Başarısız/belirsiz sonuç: ${failed}.${inactiveNote} Alıcıya teslim teyidi değildir. Otomatik tekrar yapılmadı.` });
       }
     } catch (e: unknown) {

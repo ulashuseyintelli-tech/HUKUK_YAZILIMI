@@ -113,6 +113,8 @@ export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
    * `CHANGED`: kaynak artık bu sürümü taşımıyor. Kapanmış sürümlerde `null`; alanı göndermeyen eski yanıtlarda yok.
    */
   readonly sourceStatus?: 'CURRENT' | 'CHANGED' | null;
+  /** Müvekkil pasif olduğu için bu açık sürüm gönderilemez / yayımlanamaz; yalnız doğruyken bulunur. */
+  readonly clientInactive?: true;
   /** Kapatılacak gönderim yoksa `null`; eski sunucuda alan yoktur. */
   readonly sendClosure?: OfficeDisclosureSendClosure | null;
   /** F09 K5 — yayımlanmamış düzeltmenin tutarları yerine geçeceği sürümle aynı mı? Engellemeyen uyarı; eski sunucuda alan yoktur. */

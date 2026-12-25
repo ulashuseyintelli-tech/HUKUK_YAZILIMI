@@ -68,6 +68,7 @@ const CLIENT_NAME_SELECT = {
   lastName: true,
   companyName: true,
   name: true,
+  isActive: true,
 } as const;
 
 const OFFICE_SUMMARY_SELECT = {
@@ -347,6 +348,7 @@ export class ClientFinancialDisclosureOfficeService {
       reversedAt: this.iso(version.reversedAt),
       cancelledAt: this.iso(version.cancelledAt),
       sourceStatus: await this.sourceStatus(scope.tenantId, version),
+      ...(this.clientInactive(version) ? { clientInactive: true as const } : {}),
       sendClosure,
       correctionAmountsUnchanged: await this.correctionAmountsUnchanged(scope.tenantId, version),
     };
@@ -780,6 +782,12 @@ export class ClientFinancialDisclosureOfficeService {
     };
   }
 
+  /** Owner kararı 3: açık sürümün müvekkili pasif mi? Yetki değildir; nihai kapı yayın servisindedir. */
+  private clientInactive(version: Pick<OfficeSummaryVersion, 'status' | 'disclosure'>): boolean {
+    const closed: readonly ClientFinancialDisclosureStatus[] = ['PUBLISHED', 'SUPERSEDED', 'REVERSED', 'CANCELLED'];
+    return version.disclosure.caseClient.client.isActive === false && !closed.includes(version.status);
+  }
+
   /** F09 Y-37: detaydaki `RECONCILIATION_REQUIRED` ayrımının `SEND_FAILED` karşılığı; yetenek üretmez, yalnız rozet içindir. */
   private deliveryUnverified(status: ClientFinancialDisclosureStatus, evidence: DisclosureDeliveryEvidence | undefined) {
     return status === ClientFinancialDisclosureStatus.SEND_FAILED && evidence === 'UNKNOWN' ? { deliveryUnverified: true as const } : {};
@@ -819,7 +827,7 @@ export class ClientFinancialDisclosureOfficeService {
   private actions(
     status: OfficeDisclosureStatus,
     request: ApprovalRequestProjection | undefined,
-    version: {
+    version: Pick<OfficeSummaryVersion, 'status' | 'disclosure'> & {
       officeApprovedById: string | null;
       supersededByVersion?: { id: string; status?: string } | null;
       sendRequestedAt: Date | null;
@@ -835,6 +843,7 @@ export class ClientFinancialDisclosureOfficeService {
     const write = isDisclosureWriteEnabled();
     const publish = write && isDisclosurePublicationEnabled();
     const eligible = resolved.approverEligible;
+    const clientActive = !this.clientInactive(version);
     return {
       canRequestOfficeApproval: write && status === 'DRAFT',
       canCompleteOfficeApproval:
@@ -862,9 +871,9 @@ export class ClientFinancialDisclosureOfficeService {
         request.status === 'APPROVED' &&
         request.approverUserId !== null &&
         request.approverUserId === actorUserId,
-      canPublish: publish && eligible &&
+      canPublish: publish && eligible && clientActive &&
         (status === 'CONTENT_APPROVED' || (status === 'SEND_PENDING' && evidence === 'NONE')),
-      canRetryPublication: publish && eligible &&
+      canRetryPublication: publish && eligible && clientActive &&
         ((status === 'SEND_FAILED' && evidence === 'REJECTED') || (status === 'SEND_PENDING' && evidence === 'ACCEPTED')),
       // F09 R03 PR-3: yalnız gönderimi bekleyen (SEND_PENDING) düzeltme varken geri alma gösterilmez; servis aynı
       // durumda 409 verir (PR-1 N9). Gönderimi başarısız kalmış (SEND_FAILED) düzeltme geri almayı kilitlemez:

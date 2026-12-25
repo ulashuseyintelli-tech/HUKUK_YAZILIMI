@@ -231,9 +231,11 @@ export class TaskAssignmentService {
    * da bağlı dosyayı göremeyen yönetici "kontrol edebilecek kişi" SAYILMAZ (rol tek başına kapsam üretmez). Sorgular sıralıdır
    * (işlem istemcisi eşzamanlı sorgu çalıştırmaz).
    *
-   * @remarks Çağrıldığı yer: assertReviewerExists() → create / update / setReviewRequirement.
+   * `only` verilirse yalnız o kişi sınanır.
+   *
+   * @remarks Çağrıldığı yerler: assertReviewerExists() → create / update / setReviewRequirement; TaskService.reviewAlerts().
    */
-  private async eligibleReviewerIds(db: Prisma.TransactionClient, tenantId: string, shape: ReviewTaskShape, doerUserId: string | null): Promise<string[]> {
+  async eligibleReviewerIds(db: Prisma.TransactionClient, tenantId: string, shape: ReviewTaskShape, doerUserId: string | null, only?: string): Promise<string[]> {
     const admins = await db.user.findMany({ where: { tenantId, isActive: true, role: "ADMIN" }, select: { id: true } });
     const candidates = new Set(admins.map(admin => admin.id));
     if (shape.createdById) {
@@ -242,6 +244,7 @@ export class TaskAssignmentService {
     }
     const eligible: string[] = [];
     for (const candidate of candidates) {
+      if (only !== undefined && candidate !== only) continue;
       if (doerUserId && (await isSameApprovalIdentity(db, candidate, doerUserId, tenantId))) continue;
       if (!(await this.candidateCanWrite(db, tenantId, candidate, shape))) continue;
       eligible.push(candidate);

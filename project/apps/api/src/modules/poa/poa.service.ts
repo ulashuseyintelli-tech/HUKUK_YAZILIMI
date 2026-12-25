@@ -16,6 +16,7 @@ import {
   runAuthorizedClientWorkspaceCommand,
   type ClientWorkspaceCommandActor,
 } from "../client/client-workspace-command-authority";
+import { CLIENT_REACTIVATION_UNAVAILABLE } from "../client-notification/inactive-client";
 
 export const POA_UPLOAD_ALLOWED_MIME_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/jpg"] as const;
 export const POA_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
@@ -499,7 +500,7 @@ export class PoaService {
     }
     if (!client.isActive) {
       throw new ConflictException({
-        message: "Pasif müvekkile vekalet eklenemez; önce müvekkili etkinleştirin.",
+        message: `Pasif müvekkile vekalet eklenemez; önce müvekkili etkinleştirin. ${CLIENT_REACTIVATION_UNAVAILABLE}`,
         reasonCode: "POA_CLIENT_INACTIVE",
       });
     }

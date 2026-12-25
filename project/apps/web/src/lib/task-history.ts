@@ -96,6 +96,8 @@ export function describeTaskHistoryEvent(item: TaskHistoryItem): string {
       return "Kontrol işareti kaldırıldı";
     case "REVIEW_SUBMITTED":
       return "Tamamlandı bildirildi; kontrole gönderildi";
+    case "REVIEW_OVERDUE_ALERT":
+      return "Kontrole iki iş günü bakılmadı; kontrolcü uygulama içinde uyarıldı";
     case "REVIEW_APPROVED":
       return "Kontrol: onaylandı — görev tamamlandı";
     case "REVIEW_REVISION_REQUESTED":

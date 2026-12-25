@@ -6,6 +6,7 @@
  */
 
 import { CaseTaskEscalationService } from "../case-task-escalation.service";
+import { caseTaskEscalationStatus } from "../case-task-escalation-status";
 import { addDays } from "../escalation-logic";
 
 const D0 = new Date(2026, 5, 1, 9, 0, 0);
@@ -73,6 +74,9 @@ const buildNotifier = (email: "SENT" | "FAILED" | "UNCERTAIN" | "SKIPPED" = "SEN
 const eventOfType = (prisma: any, type: string) =>
   prisma.caseTaskEscalationEvent.create.mock.calls.map((c: any) => c[0].data).find((d: any) => d.eventType === type);
 
+/** Görev satırında kalan değer: tek görevlik turda yapılan yazımların birleşimi. */
+const persisted = (prisma: any) => Object.assign({}, ...prisma.task.update.mock.calls.map(([args]: any) => args.data));
+
 describe("CaseTaskEscalationService — RESPONSIBLE owner-rebind (G4b)", () => {
   afterEach(() => {
     delete process.env.CASE_TASK_ESCALATION_ENABLED;
@@ -88,7 +92,7 @@ describe("CaseTaskEscalationService — RESPONSIBLE owner-rebind (G4b)", () => {
     expect(notifier.sendEmail).toHaveBeenCalledTimes(1);
     expect(notifier.sendEmail.mock.calls[0][1]).toBe("lawyer@buro.com"); // owner
     expect(notifier.sendEmail.mock.calls[0][1]).not.toBe("ayse@buro.com"); // assignee (doer) DEĞİL
-    const data = prisma.task.update.mock.calls[0][0].data;
+    const data = persisted(prisma);
     expect(data.caseEscalationLevel).toBe("RESPONSIBLE");
     expect(data.caseLastNotifiedLevel).toBe("RESPONSIBLE");
     expect(res).toEqual({ processed: 1, notified: 1, skipped: 0, failed: 0 });
@@ -137,7 +141,7 @@ describe("CaseTaskEscalationService — RESPONSIBLE owner-rebind (G4b)", () => {
     const res = await svc.processCaseTaskEscalations(D0);
 
     expect(notifier.sendEmail).not.toHaveBeenCalled();
-    const data = prisma.task.update.mock.calls[0][0].data;
+    const data = persisted(prisma);
     expect(data.caseEscalationLevel).toBe("RESPONSIBLE"); // zaman çizelgesi kalıcı
     expect(data.caseLastNotifiedLevel).toBeNull(); // SKIPPED → guard ilerlemez
     expect(res).toEqual({ processed: 1, notified: 0, skipped: 1, failed: 0 });
@@ -165,7 +169,7 @@ describe("CaseTaskEscalationService — RESPONSIBLE owner-rebind (G4b)", () => {
     const res = await svc.processCaseTaskEscalations(D0);
 
     expect(res).toEqual({ processed: 1, notified: 0, skipped: 0, failed: 1 });
-    const data = prisma.task.update.mock.calls[0][0].data;
+    const data = persisted(prisma);
     expect(data.caseLastNotifiedLevel).toBeNull();
     expect(data.caseEscalationLevel).toBe("RESPONSIBLE");
     expect(eventOfType(prisma, "NOTIFICATION_FAILED")).toMatchObject({ toLevel: "RESPONSIBLE", deliveryStatus: "FAILED" });
@@ -179,7 +183,7 @@ describe("CaseTaskEscalationService — RESPONSIBLE owner-rebind (G4b)", () => {
     const res = await svc.processCaseTaskEscalations(D0);
 
     expect(res).toEqual({ processed: 1, notified: 0, skipped: 0, failed: 1 });
-    expect(prisma.task.update.mock.calls[0][0].data.caseLastNotifiedLevel).toBe("RESPONSIBLE");
+    expect(persisted(prisma).caseLastNotifiedLevel).toBe("RESPONSIBLE");
     expect(eventOfType(prisma, "NOTIFICATION_SENT")).toBeUndefined();
     expect(eventOfType(prisma, "NOTIFICATION_FAILED")).toMatchObject({ toLevel: "RESPONSIBLE", deliveryStatus: "UNCERTAIN" });
   });
@@ -195,7 +199,7 @@ describe("CaseTaskEscalationService — RESPONSIBLE owner-rebind (G4b)", () => {
 
     await svc.processCaseTaskEscalations(now);
 
-    const data = prisma.task.update.mock.calls[0][0].data;
+    const data = persisted(prisma);
     expect(data.caseEscalationLevel).toBe("MANAGER");
     expect(prisma.lawyer.findMany).toHaveBeenCalled();
     expect(notifier.sendEmail.mock.calls[0][1]).toBe("mgr@buro.com");
@@ -215,6 +219,115 @@ describe("CaseTaskEscalationService — RESPONSIBLE owner-rebind (G4b)", () => {
     expect(prisma.task.findMany.mock.calls[0][0].include).toEqual({ case: { select: { fileNumber: true } } });
     expect(where.assigneeId).toBeUndefined(); // G4b: assigneeId artık filtrelenmez
     expect(where.status).toEqual({ in: ["PENDING", "IN_PROGRESS"] });
+  });
+});
+
+describe("CaseTaskEscalationService — tek görevin hatası turu durdurmaz", () => {
+  afterEach(() => {
+    delete process.env.CASE_TASK_ESCALATION_ENABLED;
+  });
+  const setup = (prisma: any) => {
+    const report = jest.fn().mockResolvedValue(undefined);
+    const notifier = buildNotifier("SENT");
+    const svc = new CaseTaskEscalationService(prisma, notifier as any, { report } as any);
+    jest.spyOn((svc as any).logger, "error").mockImplementation(() => undefined);
+    return { svc, report, notifier };
+  };
+  const twoOffices = () => {
+    const prisma = buildPrisma() as any;
+    prisma.tenant.findMany.mockResolvedValue([{ id: "t1", office: office() }, { id: "t2", office: office() }]);
+    prisma.task.findMany.mockImplementation(async ({ where }: any) =>
+      where.reviewStatus ? [] : where.tenantId === "t1" ? [task({ id: "bozuk" }), task({ id: "saglam" })] : [task({ id: "oteki" })]);
+    return prisma;
+  };
+  const updated = (prisma: any) => Array.from(new Set(prisma.task.update.mock.calls.map(([args]: any) => args.where.id)));
+
+  it("eskalasyon: düşen görev hatalı sayılır; aynı büronun ve öteki büronun görevleri işlenir, tur 'hatalı' kaydedilir", async () => {
+    const prisma = twoOffices();
+    prisma.task.update.mockImplementation(async ({ where }: any) => {
+      if (where.id === "bozuk") throw new Error("sentetik satır hatası");
+    });
+    const { svc, report, notifier } = setup(prisma);
+
+    const res = await svc.processCaseTaskEscalations(D0);
+
+    expect(updated(prisma)).toEqual(["bozuk", "saglam", "oteki"]);
+    expect(notifier.sendEmail).toHaveBeenCalledTimes(1); // yalnız "saglam": "bozuk" yazılamaz, "oteki" büronun alıcısı yok
+    expect(res).toMatchObject({ processed: 3, failed: 1 });
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(report.mock.calls[0][0]).toMatchObject({ operation: "caseTaskEscalation.scheduledRun", tenantId: "t1" });
+
+    process.env.CASE_TASK_ESCALATION_ENABLED = "true";
+    await svc.scheduledRun();
+    expect(caseTaskEscalationStatus()).toMatchObject({ lastRunFailed: true });
+  });
+
+  it("eskalasyon: yazım sürekli düşüyorsa hiçbir turda ileti gitmez; her görev hatalı sayılır", async () => {
+    const prisma = twoOffices();
+    prisma.task.update.mockRejectedValue(new Error("sentetik: salt okunur veritabanı"));
+    const { svc, notifier } = setup(prisma);
+
+    for (let tour = 0; tour < 3; tour++) {
+      expect(await svc.processCaseTaskEscalations(D0)).toEqual({ processed: 3, notified: 0, skipped: 0, failed: 3, taskErrors: 3 });
+    }
+
+    expect(notifier.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("eskalasyon: yazım ileti gittikten sonra düşerse tur durur, tur başına en çok bir görevin iletisi yinelenir", async () => {
+    const prisma = twoOffices();
+    prisma.task.update.mockImplementation(async ({ data }: any) => {
+      if (data.caseLastNotifiedLevel) throw new Error("sentetik: gönderim sonrası yazım hatası");
+    });
+    const { svc, report, notifier } = setup(prisma);
+
+    for (let tour = 0; tour < 3; tour++) {
+      expect(await svc.processCaseTaskEscalations(D0)).toEqual({ processed: 1, notified: 1, skipped: 0, failed: 1, taskErrors: 1 });
+    }
+
+    expect(notifier.sendEmail).toHaveBeenCalledTimes(3);
+    expect(report).toHaveBeenCalledTimes(3);
+  });
+
+  it("eskalasyon: bir büronun görev listesi okunamazsa öteki büro işlenir", async () => {
+    const prisma = twoOffices();
+    const read = prisma.task.findMany.getMockImplementation();
+    prisma.task.findMany.mockImplementation(async (args: any) => {
+      if (args.where.tenantId === "t1") throw new Error("sentetik okuma hatası");
+      return read(args);
+    });
+    const { svc, report } = setup(prisma);
+
+    await svc.processCaseTaskEscalations(D0);
+
+    expect(updated(prisma)).toEqual(["oteki"]);
+    expect(report.mock.calls[0][0]).toMatchObject({ tenantId: "t1" });
+  });
+
+  it("kontrol uyarısı: özel gün okuması düşen büro öteki büronun uyarısını engellemez, tur 'hatalı' kaydedilir", async () => {
+    const prisma = buildPrisma() as any;
+    const reviewSubmittedAt = new Date("2020-01-06T10:00:00+03:00");
+    prisma.tenant.findMany.mockResolvedValue([]);
+    prisma.task.findMany.mockResolvedValue([
+      { id: "a", tenantId: "t1", reviewSubmittedAt }, { id: "b", tenantId: "t2", reviewSubmittedAt },
+    ]);
+    prisma.task.count = jest.fn().mockResolvedValue(1);
+    prisma.specialDay = { findMany: jest.fn(async ({ where }: any) => {
+      if (where.OR[0].tenantId === "t1") throw new Error("sentetik okuma hatası");
+      return [];
+    }) };
+    prisma.taskHistoryEvent = { count: jest.fn().mockResolvedValue(0), create: jest.fn().mockResolvedValue({}) };
+    prisma.$queryRaw = jest.fn().mockResolvedValue([]);
+    prisma.$transaction = (run: any) => run(prisma);
+    const { svc, report } = setup(prisma);
+
+    process.env.CASE_TASK_ESCALATION_ENABLED = "true";
+    await svc.scheduledRun();
+
+    expect(prisma.taskHistoryEvent.create.mock.calls.map(([args]: any) => args.data.taskId)).toEqual(["b"]);
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(report.mock.calls[0][0]).toMatchObject({ operation: "caseTaskEscalation.overdueReviewAlerts", tenantId: "t1" });
+    expect(caseTaskEscalationStatus()).toMatchObject({ lastRunFailed: true });
   });
 });
 
