@@ -60,7 +60,7 @@ import {
 } from "./address-verification-basis";
 import { addressFullText, deleteDebtorAddress, editDebtorAddress, recordAddressHistory } from "./address-edit";
 import { AddressLegalStatus, typeDerivedFields } from "./address-legal-rules";
-import { DELIVERY_STATUSES, TEBLIGAT_SYNC_NOTE, TK212_WITHDRAWAL_NOTE, loadServiceStatusHistory, lockHistoryAddress, lockServiceStatus, serviceStateFrom, type ServiceState } from "./service-status-history";
+import { DELIVERY_STATUSES, TEBLIGAT_SYNC_NOTE, TK212_WITHDRAWAL_NOTE, isSourceKnown, loadServiceStatusHistory, lockHistoryAddress, lockServiceStatus, serviceStateFrom, type ServiceState } from "./service-status-history";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort — bkz. Safe çağrı deseni).
 import {
@@ -1612,12 +1612,12 @@ export class DebtorService {
    * Çağrıldığı yerler:
    * - TebligatService.recordPttResult() → "uygulanamaz" kararıyla çelişen sonuç ve 21/2 yazılmış tebligata girilen başka sonuç
    * </remarks>
-   * @returns geri alma oldu mu; borçluda tebliğ tarihi kaldıysa durumun özeti ve tarihi
+   * @returns geri alma oldu mu; borçluda tebliğ tarihi kaldıysa durumun özeti ve tarihi, durumun ve tarihin dayandığı kaydın bilinip bilinmediği
    */
   async withdrawTk212StatusInTx(
     tx: Prisma.TransactionClient,
     params: { tenantId: string; caseDebtorId: string; tebligatId: string; userId: string },
-  ): Promise<{ withdrawn: boolean; remaining?: string; remainingDate?: string }> {
+  ): Promise<{ withdrawn: boolean; remaining?: string; remainingDate?: string; statusSourceKnown?: boolean; dateSourceKnown?: boolean }> {
     const { tenantId, caseDebtorId, tebligatId } = params;
     await lockServiceStatus(tx, caseDebtorId); // geçmiş, eşzamanlı yazımlar bitince okunur
     const caseDebtor = await tx.caseDebtor.findFirst({ where: { id: caseDebtorId, case: { tenantId } } });
@@ -1628,7 +1628,8 @@ export class DebtorService {
     const before = serviceStateFrom(rows, (row) => row.inForce);
     const after = serviceStateFrom(rows, (row) => row.inForce && row.tebligatId !== tebligatId);
     const same = (a: ServiceState, b: ServiceState) => a.status === b.status && a.deliveredAt?.getTime() === b.deliveredAt?.getTime();
-    const withdrawn = same(before, current) && !same(before, after);
+    const explained = same(before, current); // değilse borçludaki durum geçmişten çıkmaz, dayandığı kayıt bilinmez
+    const withdrawn = explained && !same(before, after);
 
     if (withdrawn) {
       const own = rows.find((row) => row.inForce && row.tebligatId === tebligatId)!;
@@ -1644,7 +1645,14 @@ export class DebtorService {
     }
     const state = withdrawn ? after : current;
     if (!state.deliveredAt) return { withdrawn };
-    return { withdrawn, remaining: this.computeServiceLabel(state.status, { ...caseDebtor, ...state }), remainingDate: formatServiceDate(state.deliveredAt) };
+    const source = withdrawn ? after : before;
+    return {
+      withdrawn,
+      remaining: this.computeServiceLabel(state.status, { ...caseDebtor, ...state }),
+      remainingDate: formatServiceDate(state.deliveredAt),
+      statusSourceKnown: explained && isSourceKnown(source.statusRow),
+      dateSourceKnown: explained && isSourceKnown(source.dateRow),
+    };
   }
 
   // ==================== DUPLICATE CHECK ====================

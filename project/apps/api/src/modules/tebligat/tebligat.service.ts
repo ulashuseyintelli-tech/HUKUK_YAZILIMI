@@ -523,14 +523,16 @@ export class TebligatService {
     // "NARROW ... WRITE-PATH ONLY" — yalnız ServiceOccurrence yazım yolu kapsamı).
     const serviceOccurrenceOccurredOn = serviceOccurredOnOverride ?? actionDate;
 
-    let withdrawal: { withdrawn: boolean; remaining?: string; remainingDate?: string } = { withdrawn: false };
+    let withdrawal: Awaited<ReturnType<DebtorService["withdrawTk212StatusInTx"]>> = { withdrawn: false };
     let dropsTk212 = false;
+    let hadResult = false; // sonuç girilmemiş tebligat borçluya hiçbir şey yazmamıştır
 
     const updated = await this.prisma.$transaction(async (tx) => {
       // Aynı tebligata eşzamanlı girilen iki sonuç sıraya girer: önceki rejim, ötekinin yazımı bittikten sonra okunur.
-      const [current] = await tx.$queryRaw<{ tk21Type: Tk21Type | null }[]>`
-        SELECT "tk21Type"::text AS "tk21Type" FROM "Tebligat" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR NO KEY UPDATE`;
+      const [current] = await tx.$queryRaw<{ tk21Type: Tk21Type | null; hadResult: boolean }[]>`
+        SELECT "tk21Type"::text AS "tk21Type", ("pttResult" IS NOT NULL OR "deliveredAt" IS NOT NULL) AS "hadResult" FROM "Tebligat" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR NO KEY UPDATE`;
       dropsTk212 = dropsTk212From(current?.tk21Type);
+      hadResult = !!current?.hadResult;
       const upd = await (tx as any).tebligat.update({ where: { id }, data: { ...(dropsTk212 && { tk21Type: null, tebligSayilmaDate: null }), ...updateData } });
       if (dropsTk212 && tebligat.caseDebtorId) {
         withdrawal = await this.debtorService.withdrawTk212StatusInTx(tx, { tenantId, caseDebtorId: tebligat.caseDebtorId, tebligatId: id, userId: actorUserId });
@@ -608,7 +610,8 @@ export class TebligatService {
     }
 
     if (reviewRequired) {
-      const { withdrawn, remaining } = withdrawal;
+      const { withdrawn, remaining, statusSourceKnown, dateSourceKnown } = withdrawal;
+      const sourceUnknown = hadResult && !(statusSourceKnown && dateSourceKnown);
       return {
         tebligat: updated,
         synced: false,
@@ -618,22 +621,26 @@ export class TebligatService {
           (withdrawn ? ", borçlunun önceki tebliğ durumu ve tarihi geri alındı" : "") +
           (!remaining
             ? ""
-            : withdrawn
-              ? `; borçluda önceki kayda dayanan durum var: ${remaining}`
-              : `; borçludaki tebliğ durumu (${remaining}) bu sonuca bağlı olmadığı için değişmedi`) +
+            : sourceUnknown
+              ? `; borçludaki tebliğ durumunun (${remaining}) hangi kayda dayandığı doğrulanamadı${withdrawn ? "" : ", bu yüzden geri alınmadı"}`
+              : withdrawn
+                ? `; borçluda önceki kayda dayanan durum var: ${remaining}`
+                : `; borçludaki tebliğ durumu (${remaining}) bu sonuca bağlı olmadığı için değişmedi`) +
           ". Sonucu inceleyin; karar değişecekse adres kartında değiştirip sonucu yeniden girin.",
       };
     }
 
     // Yeni sonuç borçluya tebliğ tarihi yazmıyorsa, geri almadan sonra borçluda duran tarih söylenir.
     const keptDate = shouldSync && DELIVERY_STATUSES.includes(serviceStatus) ? undefined : withdrawal.remainingDate;
+    const dateUnknown = !!keptDate && hadResult && !withdrawal.dateSourceKnown;
     return {
       tebligat: updated,
       nextAction,
       message:
         this.getNextActionMessage(nextAction, tebligat.addressType) +
-        (dropsTk212 ? " Önceki TK 21/2 sonucu ve tarihi geri alındı." : "") +
-        (keptDate ? ` Borçluda bu tebligata bağlı olmayan tebliğ tarihi duruyor: ${keptDate}.` : ""),
+        (dropsTk212 ? ` ${dateUnknown ? "Tebligattaki önceki" : "Önceki"} TK 21/2 sonucu ve tarihi geri alındı.` : "") +
+        (dateUnknown ? ` Dikkat: borçludaki tebliğ tarihinin (${keptDate}) hangi kayda dayandığı doğrulanamadı; bu tarih geri alınmadı, kontrol edin.` : "") +
+        (keptDate && !dateUnknown ? ` Borçluda bu tebligata bağlı olmayan tebliğ tarihi duruyor: ${keptDate}.` : ""),
     };
   }
 

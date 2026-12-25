@@ -33,7 +33,11 @@ export async function lockHistoryAddress(tx: Pick<Prisma.TransactionClient, "$qu
 type Db = Pick<Prisma.TransactionClient, "serviceHistory" | "serviceOccurrence">;
 /** `tebligatId`: satırı yazan posta sonucunun tebligatı (bulunamıyorsa boş). `inForce`: satır borçlunun durumunu hâlâ belirleyebilir. */
 export type ServiceStatusRow = ServiceHistory & { tebligatId?: string; inForce: boolean };
-export type ServiceState = { status: ServiceStatus; deliveredAt: Date | null };
+/** `statusRow` / `dateRow`: durumu ve tebliğ tarihini yazan satır; satırı yoksa boş. */
+export type ServiceState = { status: ServiceStatus; deliveredAt: Date | null; statusRow?: ServiceStatusRow; dateRow?: ServiceStatusRow };
+
+/** Satırın hangi kayda ait olduğu belli mi: elle yazılmıştır ya da tebligatı bulunmuştur. Olgu kaydı olmayan tebligat satırı belirsizdir. */
+export const isSourceKnown = (row: ServiceStatusRow | undefined): boolean => !!row && (row.note !== TEBLIGAT_SYNC_NOTE || !!row.tebligatId);
 
 /**
  * Dosya borçlularının tebliğ geçmişi, eskiden yeniye. Bir tebligatın yalnız son sonucu geçerlidir: sonradan yeniden girilen ya da TK 21/2
@@ -87,12 +91,13 @@ export function serviceStateFrom(rows: ServiceStatusRow[], applies: (row: Servic
   const state: ServiceState = { status: "NOT_STARTED", deliveredAt: null };
   let previous: ServiceStatus = "NOT_STARTED";
   for (const row of rows) {
-    if (row.fromStatus && row.fromStatus !== previous) state.status = row.fromStatus;
+    if (row.fromStatus && row.fromStatus !== previous) Object.assign(state, { status: row.fromStatus, statusRow: undefined });
     previous = row.toStatus;
     if (!applies(row)) continue;
-    state.status = row.toStatus;
-    state.deliveredAt = deliveryDateOf(row) ?? state.deliveredAt; // tarihsiz kayıt borçludaki tarihi değiştirmemiştir
-    if (row.toStatus === "READY") state.deliveredAt = null; // yeni deneme tarihleri sıfırlar
+    Object.assign(state, { status: row.toStatus, statusRow: row });
+    const deliveredAt = deliveryDateOf(row);
+    if (deliveredAt) Object.assign(state, { deliveredAt, dateRow: row }); // tarihsiz kayıt borçludaki tarihi değiştirmemiştir
+    if (row.toStatus === "READY") Object.assign(state, { deliveredAt: null, dateRow: undefined }); // yeni deneme tarihleri sıfırlar
   }
   return state;
 }

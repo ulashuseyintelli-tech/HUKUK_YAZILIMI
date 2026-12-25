@@ -8,6 +8,7 @@ import { CrossFileService } from "../../address-discovery/cross-file.service";
 import { deleteDebtorAddress, recordAddressHistory } from "../../debtor/address-edit";
 import { AddressService } from "../../debtor/address.service";
 import { DebtorService } from "../../debtor/debtor.service";
+import { TEBLIGAT_SYNC_NOTE } from "../../debtor/service-status-history";
 import { AggregateVersionAllocator } from "../../icrabot/domain-event-ingest/aggregate-version-allocator";
 import { DomainEventIngestService } from "../../icrabot/domain-event-ingest/domain-event-ingest.service";
 import { ServiceOccurrenceService } from "../service-occurrence/service-occurrence.service";
@@ -517,6 +518,68 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
         const { id } = await v.send({ addressId: (await v.address()).id });
         await v.left(id);
         expect((await v.left(id, returned("2026-07-21"))).message).toMatch(/Önceki TK 21\/2 sonucu ve tarihi geri alındı\.$/);
+      });
+    });
+
+    describe("borçludaki tarihin hangi kayda dayandığı doğrulanamıyorsa bağ iddia edilmez", () => {
+      const UNKNOWN = /borçludaki tebliğ (tarihinin|durumunun) \([^)]*20 Tem 2026\) hangi kayda dayandığı doğrulanamadı/;
+      /** Olgu kaydı tutulmadan önce girilmiş 21/2 sonucu: tebligat, geçmiş satırı ve borçlu yazılıdır, olgu kaydı yoktur. */
+      const legacy = async () => {
+        const w = await world();
+        const address = await w.address();
+        const { id } = await w.send({ addressId: address.id, tk21Type: "TK_21_2", tebligSayilmaDate: new Date("2026-07-20"), status: "MUHTARLIGA_BIRAKILDI", pttResult: "MUHTARLIGA_BIRAKILDI" });
+        await db.caseDebtor.update({ where: { id: w.caseDebtorId }, data: { serviceStatus: "MUHTAR", deliveredAt: new Date("2026-07-20") } });
+        await db.serviceHistory.create({ data: { caseDebtorId: w.caseDebtorId, fromStatus: "NOT_STARTED", toStatus: "MUHTAR", channel: "NORMAL", actionDate: new Date("2026-07-20"), note: TEBLIGAT_SYNC_NOTE } });
+        return { w, address, id };
+      };
+
+      it("olgu kaydı olmayan eski 21/2 yerine iade girilir", async () => {
+        const { w, id } = await legacy();
+        const { message } = await w.left(id, returned("2026-07-25"));
+        expect(await w.owned()).toEqual(["RETURNED", "2026-07-20"]);
+        expect(message).toMatch(UNKNOWN);
+        expect(message).toContain("Tebligattaki önceki TK 21/2 sonucu ve tarihi geri alındı");
+        expect(message).not.toContain("bağlı olma");
+      });
+
+      it("olgu kaydı olmayan eski 21/2, 'uygulanamaz' kararından sonra incelemeye düşer", async () => {
+        const { w, address, id } = await legacy();
+        await decide(address.id);
+        const { message } = await w.left(id);
+        expect(await w.owned()).toEqual(["MUHTAR", "2026-07-20"]);
+        expect(message).toMatch(UNKNOWN);
+        expect(message).not.toContain("bağlı olma");
+      });
+
+      it("yeni girilen 21/2 geri alınınca borçlu olgu kaydı olmayan eski satıra döner", async () => {
+        const { w, address, id } = await legacy();
+        await w.left(id, { pttResultDate: "2026-07-22" });
+        const reentered = await w.left(id, returned("2026-07-25"));
+        expect(await w.owned()).toEqual(["RETURNED", "2026-07-20"]);
+        expect(reentered.message).toMatch(UNKNOWN);
+        expect(reentered.message).not.toContain("bağlı olma");
+
+        const other = await legacy();
+        await other.w.left(other.id, { pttResultDate: "2026-07-22" });
+        await decide(other.address.id);
+        const review = await other.w.left(other.id);
+        expect(await other.w.owned()).toEqual(["MUHTAR", "2026-07-20"]);
+        expect(review.message).toMatch(UNKNOWN);
+        expect(review.message).not.toContain("önceki kayda dayanan");
+        expect(address.id).not.toBe(other.address.id);
+      });
+
+      it("borçludaki durum geçmişten çıkmıyorsa, daha önce sonuç girilmiş tebligat için de kaynak bilinmez", async () => {
+        const w = await world();
+        const address = await w.address();
+        const { id } = await w.send({ addressId: address.id });
+        await w.left(id, { pttResultDate: "2026-07-10" });
+        await db.caseDebtor.update({ where: { id: w.caseDebtorId }, data: { deliveredAt: new Date("2026-07-20") } }); // satırı yok
+        await decide(address.id);
+        const { message } = await w.left(id);
+        expect(await w.owned()).toEqual(["MUHTAR", "2026-07-20"]);
+        expect(message).toMatch(UNKNOWN);
+        expect(message).not.toContain("bağlı olma");
       });
     });
 
