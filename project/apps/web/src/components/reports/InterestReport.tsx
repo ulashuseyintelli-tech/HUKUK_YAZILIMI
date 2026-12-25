@@ -5,6 +5,7 @@ import { api } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { TrendingUp, Loader2, Search, Calendar } from "lucide-react";
 import { turkeyToday } from "@/lib/turkey-calendar";
+import { formatReportAmount as formatCurrency, reportInterestTypeLabel } from "./report-interest-display";
 
 interface InterestReportData {
   caseInfo: {
@@ -14,13 +15,17 @@ interface InterestReportData {
     currency: string;
   };
   interestDetails: {
-    type: string;
-    rate: number;
+    type: string | null;
+    rate: number | null;
     startDate: string;
     endDate: string;
     days: number;
-    calculatedAmount: number;
+    /** Hesaplanamadıysa null (0 değil); neden unavailableReason'dadır */
+    calculatedAmount: number | null;
+    unavailableReason?: string;
   };
+  /** Oranın ya da matrahın değiştiği dönemler (bitiş günü hariç) */
+  periods?: { startDate: string; endDate: string; days: number; rate: number; principal: number; interest: number }[];
   dailyBreakdown?: {
     date: string;
     principal: number;
@@ -30,8 +35,8 @@ interface InterestReportData {
   }[];
   summary: {
     totalDays: number;
-    averageRate: number;
-    totalInterest: number;
+    averageRate: number | null;
+    totalInterest: number | null;
   };
   generatedAt: string;
 }
@@ -68,18 +73,11 @@ export function InterestReport() {
     }
   };
 
-  const formatCurrency = (amount: number, currency = "TRY") => {
-    return new Intl.NumberFormat("tr-TR", { style: "currency", currency }).format(amount);
-  };
-
-  const formatDate = (dateStr: string) => new Date(dateStr).toLocaleDateString("tr-TR");
-
-  const interestTypeLabels: Record<string, string> = {
-    YASAL: "Yasal Faiz",
-    TICARI: "Ticari Faiz",
-    AVANS: "Avans Faizi",
-    OZEL: "Özel Faiz",
-  };
+  const formatDate = (dateStr: string) =>
+    new Date(dateStr).toLocaleDateString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric" });
+  // Dönem içinde oran değiştiyse tek sayı tutar ve güne göre ortalamadır; dönemler ayrıca listelenir
+  const rateLabel = (report?.periods?.length ?? 0) > 1 ? "Ortalama Oran" : "Yıllık Oran";
+  const rateText = report?.interestDetails.rate == null ? "-" : `%${report.interestDetails.rate}`;
 
   return (
     <div className="space-y-6">
@@ -135,6 +133,11 @@ export function InterestReport() {
       {/* Rapor Sonucu */}
       {report && (
         <div className="space-y-4">
+          {report.interestDetails.unavailableReason && (
+            <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+              {report.interestDetails.unavailableReason}
+            </p>
+          )}
           {/* Özet Kartları */}
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
             <div className="bg-white rounded-xl border p-4">
@@ -144,11 +147,9 @@ export function InterestReport() {
               </p>
             </div>
             <div className="bg-white rounded-xl border p-4">
-              <p className="text-sm text-muted-foreground">Faiz Oranı</p>
-              <p className="text-xl font-bold">%{report.interestDetails.rate}</p>
-              <p className="text-xs text-muted-foreground">
-                {interestTypeLabels[report.interestDetails.type] || report.interestDetails.type}
-              </p>
+              <p className="text-sm text-muted-foreground">{rateLabel}</p>
+              <p className="text-xl font-bold">{rateText}</p>
+              <p className="text-xs text-muted-foreground">{reportInterestTypeLabel(report.interestDetails.type)}</p>
             </div>
             <div className="bg-white rounded-xl border p-4">
               <p className="text-sm text-muted-foreground">Toplam Gün</p>
@@ -176,11 +177,11 @@ export function InterestReport() {
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 p-4 bg-gray-50 rounded-lg">
               <div>
                 <p className="text-sm text-muted-foreground">Faiz Türü</p>
-                <p className="font-medium">{interestTypeLabels[report.interestDetails.type] || report.interestDetails.type}</p>
+                <p className="font-medium">{reportInterestTypeLabel(report.interestDetails.type)}</p>
               </div>
               <div>
-                <p className="text-sm text-muted-foreground">Yıllık Oran</p>
-                <p className="font-medium">%{report.interestDetails.rate}</p>
+                <p className="text-sm text-muted-foreground">{rateLabel}</p>
+                <p className="font-medium">{rateText}</p>
               </div>
               <div>
                 <p className="text-sm text-muted-foreground">Gün Sayısı</p>
@@ -194,6 +195,39 @@ export function InterestReport() {
               </div>
             </div>
           </div>
+
+          {/* Oran dönemleri */}
+          {report.periods && report.periods.length > 0 && (
+            <div className="bg-white rounded-xl border p-6">
+              <h4 className="font-semibold mb-4">Faiz Dönemleri</h4>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-gray-50">
+                    <tr>
+                      <th className="text-left px-3 py-2">Başlangıç</th>
+                      <th className="text-left px-3 py-2">Bitiş (hariç)</th>
+                      <th className="text-right px-3 py-2">Gün</th>
+                      <th className="text-right px-3 py-2">Oran</th>
+                      <th className="text-right px-3 py-2">Ana Para</th>
+                      <th className="text-right px-3 py-2">Faiz</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {report.periods.map((p, i) => (
+                      <tr key={i} data-testid="faiz-donemi">
+                        <td className="px-3 py-2">{formatDate(p.startDate)}</td>
+                        <td className="px-3 py-2">{formatDate(p.endDate)}</td>
+                        <td className="px-3 py-2 text-right">{p.days}</td>
+                        <td className="px-3 py-2 text-right">%{p.rate}</td>
+                        <td className="px-3 py-2 text-right">{formatCurrency(p.principal, report.caseInfo.currency)}</td>
+                        <td className="px-3 py-2 text-right">{formatCurrency(p.interest, report.caseInfo.currency)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           {/* Günlük Dağılım */}
           {report.dailyBreakdown && report.dailyBreakdown.length > 0 && (

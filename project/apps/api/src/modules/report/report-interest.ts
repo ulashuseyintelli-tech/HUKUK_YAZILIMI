@@ -1,0 +1,89 @@
+/**
+ * Dosya raporlarının faizi: hesap motorunun dosya bakiyesinden (`CaseBalanceService.computeCaseBalance`) okunur. Raporda
+ * ayrı bir faiz formülü ya da oran YOKTUR; `Case.interestRate` kullanılmaz. Hesaplanamayan faiz 0 değildir: tutar null
+ * döner ve nedeni yazılır.
+ *
+ * <remarks>Çağrıldığı yerler: ReportService.getCaseDebtReport() / getInterestReport().</remarks>
+ */
+import type { CaseBalanceResult } from '../interest-engine/orchestration/case-balance.service';
+import type { Segment } from '../interest-engine/types/domain.types';
+import { rateToPercent } from '@shared/types';
+
+export interface ReportInterestPeriod {
+  startDate: string;
+  /** Hariç. */
+  endDate: string;
+  days: number;
+  /** Yıllık yüzde. */
+  rate: number;
+  principal: number;
+  interest: number;
+}
+
+export type ReportInterest =
+  | { available: true; total: number; interestType: string | null; segments: Segment[] }
+  | { available: false; reason: string };
+
+const DAY_MS = 86_400_000;
+const round2 = (n: number): number => Math.round(n * 100) / 100;
+const percent = (rate: number): number => Number(rateToPercent(rate).toFixed(4));
+const daysBetween = (from: string, to: string): number => Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / DAY_MS));
+const isoDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+
+export function reportInterestOf(balance: CaseBalanceResult, currency: string): ReportInterest {
+  const row = balance.currencyResults.find((r) => r.currency === currency);
+  if (row?.result) {
+    return { available: true, total: row.result.totalInterest, interestType: row.result.interestType, segments: row.result.segments };
+  }
+  const unresolved = (balance.unsimulatedPrincipals ?? []).filter((p) => p.currency === currency);
+  // Bütün asıl alacakta "faiz istenmiyor" beyanı var: faiz bilinen sıfırdır
+  if (row?.skippedReason === 'NON_ACCRUING_NOT_SIMULATED' && unresolved.every((p) => p.kind === 'NON_ACCRUING') && row.grossPrincipal === 0) {
+    return { available: true, total: 0, interestType: null, segments: [] };
+  }
+  if (balance.diagnostics.perCurrency.some((d) => d.currency === currency && d.code === 'RATE_COVERAGE_MISSING')) {
+    return { available: false, reason: 'Faiz hesaplanamadı: faiz döneminin tamamı için büronun oran tablosunda oran yok. Oranın resmî kaynaktan tabloya eklenmesi için sistem yöneticinize başvurun.' };
+  }
+  if (!row || row.skippedReason === 'NO_BUCKETS' || row.skippedReason === 'NO_PRINCIPAL_BASIS') {
+    return { available: false, reason: 'Faiz hesaplanamadı: dosyada bu para biriminde faiz işleyecek asıl alacak kalemi kayıtlı değil.' };
+  }
+  if (row.skippedReason === 'INTEREST_UNRESOLVED') {
+    return { available: false, reason: 'Faiz hesaplanamadı: asıl alacak kaleminde faiz türü, oranı ya da başlangıç tarihi eksik. Alacak kalemini tamamlayın ya da "faiz istenmiyor" olarak işaretleyin.' };
+  }
+  return { available: false, reason: 'Faiz hesaplanamadı. Ayrıntı için dosyanın hesap özetine bakın.' };
+}
+
+/** Motor bölümlerinin [from, to) aralığına düşen kısmı; bölüm faizi gün sayısıyla orantılanır. */
+export function interestPeriods(segments: readonly Segment[], from: string, to: string): ReportInterestPeriod[] {
+  return segments.flatMap((s) => {
+    const startDate = s.periodStart > from ? s.periodStart : from;
+    const endDate = s.periodEnd < to ? s.periodEnd : to;
+    const days = daysBetween(startDate, endDate);
+    if (days === 0 || s.days === 0) return [];
+    return [{ startDate, endDate, days, rate: percent(s.rate), principal: s.principal, interest: (s.segmentInterest * days) / s.days }];
+  });
+}
+
+/** Tutar ve güne göre ağırlıklı yıllık yüzde; faiz işlemeyen dönemde null. */
+export function averageRate(periods: readonly ReportInterestPeriod[]): number | null {
+  const weight = periods.reduce((sum, p) => sum + p.principal * p.days, 0);
+  return weight > 0 ? round2(periods.reduce((sum, p) => sum + p.rate * p.principal * p.days, 0) / weight) : null;
+}
+
+/** Son `limit` günün günlük faizi (gün bitişi hariç aralık). */
+export function dailyInterest(periods: readonly ReportInterestPeriod[], from: string, to: string, limit: number) {
+  const count = Math.min(daysBetween(from, to), limit);
+  let cumulative = 0;
+  return Array.from({ length: count }, (_, i) => {
+    const date = isoDay(Date.parse(to) - (count - i) * DAY_MS);
+    const active = periods.filter((p) => p.startDate <= date && date < p.endDate).map((p) => ({ ...p, days: 1, interest: p.interest / p.days }));
+    const interest = active.reduce((sum, p) => sum + p.interest, 0);
+    cumulative += interest;
+    return {
+      date,
+      principal: round2(active.reduce((sum, p) => sum + p.principal, 0)),
+      rate: averageRate(active) ?? 0,
+      dailyInterest: round2(interest),
+      cumulativeInterest: round2(cumulative),
+    };
+  });
+}

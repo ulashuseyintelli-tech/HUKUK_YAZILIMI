@@ -74,7 +74,9 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
       new ReceiptObjectScopeAuthorizationService(prisma as any, { isSecretConfigured: () => false } as any),
     );
   const caseService = () => Object.assign(Object.create(CaseService.prototype), { prisma }) as CaseService;
-  const reports = () => new ReportService(prisma as any, collections(), {} as any);
+  // Bu test yalnız tahsilatın borçtan düşülmesini ölçer; faiz bilinen 0 verilir (raporun faizi artık hesap motorundan gelir)
+  const zeroInterest = { computeCaseBalance: async () => ({ currencyResults: [{ currency: 'TRY', grossPrincipal: 0, result: { totalInterest: 0, interestType: 'LEGAL_3095', segments: [] } }], diagnostics: { perCurrency: [] } }) } as any;
+  const reports = () => new ReportService(prisma as any, collections(), {} as any, undefined, zeroInterest);
   const clientCari = () => new ClientSettlementReadService(prisma as any);
   const recommendations = () =>
     new DistributionRecommendationService(

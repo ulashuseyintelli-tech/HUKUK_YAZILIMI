@@ -15,6 +15,7 @@ import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseModule } from '../../case/case.module';
 import { InterestEngineModule } from '../../interest-engine/interest-engine.module';
 import { PdfModule } from '../../pdf/pdf.module';
+import { ReportModule } from '../../report/report.module';
 import { TemplateEngineModule } from '../template-engine.module';
 import { extractPdfText, stripWhitespace } from './pdf-text-extract';
 
@@ -198,7 +199,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await db.$connect();
-    app = await buildScopeApp(() => db, [CaseModule, InterestEngineModule, TemplateEngineModule, PdfModule]);
+    app = await buildScopeApp(() => db, [CaseModule, InterestEngineModule, TemplateEngineModule, PdfModule, ReportModule]);
     for (const k of ['a', 'b', 'c'] as const) {
       const tenantId = t[k];
       await db.tenant.create({ data: { id: tenantId, name: tenantId, slug: tenantId } });
@@ -361,6 +362,32 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       const doc = await outputs(await mkDueCase('2026-08-15', [{ accruesInterest: false }]));
       expect(doc.udf).toMatchObject({ accrual: 'NO_INTEREST' });
       expect(doc.text).not.toMatch(/YILLIK/);
+    });
+  });
+
+  describe('dosya borç raporu ve faiz raporu', () => {
+    it('faiz hesap motorunun sonucudur; dosyadaki eski oran alanı kullanılmaz', async () => {
+      const caseId = await mkCase('a', '2026-07-01', [legal()], { principalAmount: 36_500, interestRate: 9, interestStartDate: day('2026-07-01') });
+      const balance = await get(`/interest-engine/case/${caseId}/balance?asOfDate=2026-09-30`);
+      const total = balance.body.currencyResults[0].result.totalInterest;
+      expect(total).toBeCloseTo(2_611, 2); // 30 gün × %24 + 61 gün × %31
+
+      const debt = await get(`/reports/case-debt/${caseId}?calculationDate=2026-09-30`);
+      expect(debt.body.data.claimDetails).toMatchObject({ interestAmount: total, interestType: 'LEGAL_3095', totalClaim: 39_111 });
+      expect(debt.body.data.balance).toMatchObject({ remainingDebt: 39_111, remainingInterest: total });
+      const interest = await get(`/reports/interest/${caseId}?endDate=2026-09-30`);
+      expect(interest.body.data.summary).toMatchObject({ totalDays: 91, totalInterest: total });
+      expect(interest.body.data.periods.map((p: any) => [p.startDate, p.rate])).toEqual([['2026-07-01', 24], ['2026-07-31', 31]]);
+    });
+
+    it('oran yoksa faiz ve ona dayanan toplam yazılmaz (0 değil null)', async () => {
+      const caseId = await mkCase('a', '2026-12-01', [legal()], { principalAmount: 36_500, interestRate: 9, interestStartDate: day('2026-12-01') });
+      const debt = await get(`/reports/case-debt/${caseId}?calculationDate=2027-01-15`);
+      expect(debt.status).toBe(200);
+      expect(debt.body.data.claimDetails).toMatchObject({ interestAmount: null, totalClaim: null, interestUnavailableReason: expect.stringContaining('oran tablosunda oran yok') });
+      expect(debt.body.data.balance.remainingDebt).toBeNull();
+      const interest = await get(`/reports/interest/${caseId}?endDate=2027-01-15`);
+      expect(interest.body.data.interestDetails).toMatchObject({ calculatedAmount: null, rate: null });
     });
   });
 

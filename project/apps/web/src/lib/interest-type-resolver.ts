@@ -135,7 +135,7 @@ const API_TO_UI_MAP: Record<ApiInterestTypeCode, InterestTypeCode> = {
   'MEVDUAT_EUR_KAMU': 'KAMU_BANKA_TL',
 };
 
-function isApiInterestTypeCode(value: string): value is ApiInterestTypeCode {
+export function isApiInterestTypeCode(value: string): value is ApiInterestTypeCode {
   return Object.prototype.hasOwnProperty.call(API_TO_UI_MAP, value);
 }
 
