@@ -1,11 +1,12 @@
 /**
  * Dosya raporlarının faizi: hesap motorunun dosya bakiyesinden (`CaseBalanceService.computeCaseBalance`) okunur. Raporda
  * ayrı bir faiz formülü ya da oran YOKTUR; `Case.interestRate` kullanılmaz. Hesaplanamayan faiz 0 değildir: tutar null
- * döner ve nedeni yazılır.
+ * döner ve nedeni yazılır. Dosya belgeleri (`DocumentService`) işlemiş faizi aynı yerden okur.
  *
- * <remarks>Çağrıldığı yerler: ReportService.getCaseDebtReport() / getInterestReport().</remarks>
+ * <remarks>Çağrıldığı yerler: readCaseInterest() → ReportService, DocumentService.</remarks>
  */
-import type { CaseBalanceResult } from '../interest-engine/orchestration/case-balance.service';
+import { roleRefusal } from '../../common/f03-role-refusal';
+import type { CaseBalanceResult, CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { InterestRateUnavailableError } from '../interest-engine/rates/interest-rate-unavailable';
 import type { Segment } from '../interest-engine/types/domain.types';
 import { rateToPercent } from '@shared/types';
@@ -66,6 +67,32 @@ export function reportInterestOf(balance: CaseBalanceResult, currency: string): 
     return { available: false, reason: 'Faiz hesaplanamadı: asıl alacak kaleminde faiz türü, oranı ya da başlangıç tarihi eksik. Alacak kalemini tamamlayın ya da "faiz istenmiyor" olarak işaretleyin.' };
   }
   return { available: false, reason: 'Faiz hesaplanamadı. Ayrıntı için dosyanın hesap özetine bakın.' };
+}
+
+/**
+ * Dosyanın `asOfDate` gününe kadar işlemiş faizi; okunamıyorsa 0 değil "hesaplanamadı".
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - ReportService.getCaseDebtReport() / getInterestReport()
+ * - DocumentService.prepareDocumentData() → ödeme emri, müzekkere, ihbarname, UYAP XML tutarları
+ * </remarks>
+ */
+export async function readCaseInterest(
+  caseBalance: CaseBalanceService | undefined,
+  tenantId: string,
+  caseId: string,
+  currency: string,
+  asOfDate: string,
+): Promise<ReportInterest> {
+  if (!caseBalance) return { available: false, reason: 'Faiz hesabı şu anda yapılamıyor.' };
+  try {
+    return reportInterestOf(await caseBalance.computeCaseBalance(tenantId, caseId, asOfDate), currency);
+  } catch (error) {
+    // Kısıtlı profilde oran tablosu kapalıysa faiz dışı bilgiler okunmaya devam eder
+    if (!roleRefusal(error)) throw error;
+    return { available: false, reason: 'Faiz hesaplanamadı: faiz oranı tablosu bu kullanım kipinde kapalı.' };
+  }
 }
 
 /** Motor bölümlerinin [from, to) aralığına düşen kısmı; bölüm faizi gün sayısıyla orantılanır. */

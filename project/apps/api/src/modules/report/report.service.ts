@@ -8,7 +8,7 @@ import { collectionReportCurrency, resolveCollectionReportScope } from '../colle
 import { turkeyTodayAsUtcMidnight } from '../../common/turkey-calendar';
 import { roleRefusal } from '../../common/f03-role-refusal';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
-import { averageRate, dailyInterest, interestPeriods, reportInterestOf, type ReportInterest } from './report-interest';
+import { averageRate, dailyInterest, interestPeriods, readCaseInterest } from './report-interest';
 import { ValidationGateService } from "../validation-gate/validation-gate.service"; // D4e-8: pre-haciz risk teşhisi
 import { readWorkDistribution } from './work-distribution';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
@@ -39,18 +39,6 @@ export class ReportService {
     private readonly workScope?: WorkScopePermissionService,
     private readonly caseBalance?: CaseBalanceService,
   ) {}
-
-  /** Raporların faizi dosya bakiyesiyle aynı motordan okunur; okunamıyorsa 0 değil "hesaplanamadı". */
-  private async caseInterest(tenantId: string, caseId: string, currency: string, asOfDate: string): Promise<ReportInterest> {
-    if (!this.caseBalance) return { available: false, reason: 'Faiz hesabı şu anda yapılamıyor.' };
-    try {
-      return reportInterestOf(await this.caseBalance.computeCaseBalance(tenantId, caseId, asOfDate), currency);
-    } catch (error) {
-      // Kısıtlı profilde oran tablosu kapalıysa raporun faiz dışı kısmı okunmaya devam eder
-      if (!roleRefusal(error)) throw error;
-      return { available: false, reason: 'Faiz hesaplanamadı: faiz oranı tablosu bu kullanım kipinde kapalı.' };
-    }
-  }
 
   // 1. Müvekkil Bazlı Durum Raporu
   async getClientReport(tenantId: string, clientId?: string, caseFilter?: Prisma.CaseWhereInput) {
@@ -661,7 +649,7 @@ export class ReportService {
     const principalAmount = Number(caseData.principalAmount || 0);
     const currency = caseData.currency || 'TRY';
     const asOfDate = calcDate.toISOString().slice(0, 10);
-    const interest = await this.caseInterest(tenantId, caseId, currency, asOfDate);
+    const interest = await readCaseInterest(this.caseBalance, tenantId, caseId, currency, asOfDate);
     const interestAmount = interest.available ? interest.total : null;
     const periods = interest.available ? interestPeriods(interest.segments, '0000-01-01', asOfDate) : [];
     const interestStart = periods.map((p) => p.startDate).sort()[0];
@@ -769,7 +757,7 @@ export class ReportService {
     const currency = caseData.currency || 'TRY';
     // K3-L KP-11: bitiş (hesap) tarihi verilmezse Türkiye takvimine göre bugün
     const to = (endDate ? new Date(endDate) : turkeyTodayAsUtcMidnight()).toISOString().slice(0, 10);
-    const interest = await this.caseInterest(tenantId, caseId, currency, to);
+    const interest = await readCaseInterest(this.caseBalance, tenantId, caseId, currency, to);
 
     // Dönem: istenen gün, ama faizin motorda işlemeye başladığı günden önce değil
     const requested = startDate ? new Date(startDate).toISOString().slice(0, 10) : null;
