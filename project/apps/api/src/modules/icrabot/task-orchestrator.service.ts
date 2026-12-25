@@ -1,5 +1,6 @@
 import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { writeCaseInOrder } from '@/common/case-task-order';
 import { 
   BotTask, 
   BotTaskStatus, 
@@ -304,10 +305,10 @@ export class TaskOrchestratorService {
     }
 
     if (Object.keys(caseUpdates).length > 0) {
-      await this.prisma.case.update({
+      await writeCaseInOrder(this.prisma, [caseId], this.prisma.case.update({
         where: { id: caseId },
         data: caseUpdates,
-      });
+      }));
     }
   }
 

@@ -1,6 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { NotificationService } from './notification.service';
 import { NotificationStatus } from '@prisma/client';
+import { withCaseOrderTransaction } from '../../common/__tests__/case-order-prisma.mock';
 
 /**
  * P0 — Tenant boundary + IDOR hardening (notification.service.ts).
@@ -18,7 +19,7 @@ import { NotificationStatus } from '@prisma/client';
  */
 describe('NotificationService — tenant boundary', () => {
   function makePrisma() {
-    return {
+    return withCaseOrderTransaction({
       case: { findFirst: jest.fn(), update: jest.fn() },
       caseLifecycle: { create: jest.fn() },
       notificationQueue: {
@@ -29,7 +30,7 @@ describe('NotificationService — tenant boundary', () => {
         create: jest.fn(),
         count: jest.fn(),
       },
-    } as any;
+    }) as any;
   }
 
   describe('updateStatus (IDOR)', () => {

@@ -1,5 +1,6 @@
 import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { writeCaseInOrder } from '@/common/case-task-order';
 import { RecipeService } from './recipe.service';
 import { TaskOrchestratorService } from './task-orchestrator.service';
 import { EvidenceService } from './evidence.service';
@@ -129,12 +130,12 @@ export class IcrabotService {
     await this.caseService.patchFlags(tenantId, caseId, { isAutomationEnabled: true }, { userId });
 
     // Kullanıcı otomasyon toggle'ı (isAutoMode): CAN-P0-002-A2 kapsamı, davranış DEĞİŞMEDİ.
-    await this.prisma.case.update({
+    await writeCaseInOrder(this.prisma, [caseId], this.prisma.case.update({
       where: { id: caseId },
       data: {
         isAutoMode: true,
       },
-    });
+    }));
 
     this.logger.log(`Automation started for case ${caseId}: ${tasks.length} tasks enqueued`);
 
@@ -172,12 +173,12 @@ export class IcrabotService {
     await this.caseService.patchFlags(tenantId, caseId, { isAutomationEnabled: false }, { userId });
 
     // Kullanıcı otomasyon toggle'ı (isAutoMode): CAN-P0-002-A2 kapsamı, davranış DEĞİŞMEDİ.
-    await this.db.case.update({
+    await writeCaseInOrder(this.prisma, [caseId], this.db.case.update({
       where: { id: caseId },
       data: {
         isAutoMode: false,
       },
-    });
+    }));
 
     this.logger.log(`Automation stopped for case ${caseId}`);
   }
@@ -383,12 +384,12 @@ export class IcrabotService {
     }
 
     // Aşamayı güncelle
-    await this.prisma.case.update({
+    await writeCaseInOrder(this.prisma, [caseId], this.prisma.case.update({
       where: { id: caseId },
       data: {
         workflowStage: this.mapStageToWorkflow(transition.newStage) as any,
       },
-    });
+    }));
 
     // Lifecycle event ekle
     await this.prisma.caseLifecycle.create({

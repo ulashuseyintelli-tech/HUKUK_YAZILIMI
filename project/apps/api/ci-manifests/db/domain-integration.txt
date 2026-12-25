@@ -380,6 +380,8 @@ src/common/__tests__/w3-f03-scheduler-timezone-runtime.db-gated.integration.spec
 #   K-EK-12 / Y-10: kisitli profil GERCEK AppModule + HTTP + belgeli haklarla kurulmus gercek PostgreSQL rolu ile;
 #   izin matrisinin her satiri calisir, oteki butun yazma uclari 403, rolun reddi (42501) 403 F03_ROLE_DENIED.
 src/common/__tests__/f03-restricted-role.http.db-gated.integration.spec.ts
+#   Karar 5: kisitli rolde dosyaya bagli gorev acma / durum degistirme ile dosya degisikliginin sirasi, iki yonde.
+src/modules/task/__tests__/task-case-order-f03-restricted-role.http.db-gated.integration.spec.ts
 #   Y-38: kisitli rolle masraf gorunumu 200; okunamayan gonderim / geri alma bilgisi acik alanla.
 src/modules/expense-request/__tests__/expense-view-f03-restricted-role.http.db-gated.integration.spec.ts
 #   K-EK-13: scripts/f03-guard-v1.sql gercek PostgreSQL'de; kurulan islev F03 paketindekiyle ayni, eksikse acilis reddi.

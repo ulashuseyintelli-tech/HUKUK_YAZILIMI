@@ -11,6 +11,7 @@
 
 import { NotFoundException } from '@nestjs/common';
 import { WorkflowEngine } from '../workflow-engine.service';
+import { withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
 
 const validCaseRow = {
   id: 'case1',
@@ -31,7 +32,7 @@ function buildEngine(caseFindFirstResult: any, movedCount = 1) {
     },
   };
   // Aşama değişikliği tek etkileşimli transaction'dır: geri çağrı aynı istemciyle koşar (koşullu güncelleme + geçiş satırı)
-  prisma.$transaction = jest.fn(async (fn: (tx: any) => Promise<unknown>) => fn(prisma));
+  withCaseOrderTransaction(prisma);
   const expenseRequestService: any = {
     createStageExpenseSet: jest.fn().mockResolvedValue(undefined),
   };
@@ -202,6 +203,7 @@ describe('WorkflowEngine.executeRule → updateCaseStage tenant propagation', ()
     );
     expect(updateCaseStageCall).toBeDefined();
     expect(updateCaseStageCall![0].where).toEqual({ id: 'case1', tenantId: 'tenant1' });
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    // Aşama geçişi tek etkileşimli işlemdir; kural sayacı ayrıca kilitle birlikte (dizi biçimli) yazılır.
+    expect(prisma.$transaction.mock.calls.map(([work]: any[]) => typeof work)).toEqual(['function', 'object']);
   });
 });

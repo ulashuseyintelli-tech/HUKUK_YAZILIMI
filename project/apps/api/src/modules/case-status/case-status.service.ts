@@ -1,5 +1,6 @@
 import { Injectable, Logger, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { lockCaseOrderForChange } from '@/common/case-task-order';
 import { LegalCaseStatus, type Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import {
@@ -113,6 +114,7 @@ export async function applyCaseStatusChange(
   }
 
   const applyInTransaction = async (tx: any) => {
+    if (!lockAndCheck) await lockCaseOrderForChange(tx, [caseId]);
     const current = lockAndCheck ? await lockAndCheck(tx) : caseData;
     const oldStatus = current.caseStatus;
     const automationMode = STATUS_AUTOMATION_CONFIG[newStatus];

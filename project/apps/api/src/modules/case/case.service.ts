@@ -21,6 +21,7 @@ import {
 } from "./debtor-ledger-balance";
 import { OfficeApprovalService } from "../office-approval/office-approval.service";
 import { maskIban } from "@/common/pii-mask.util";
+import { isMissingRow, lockCaseOrderForChange, writeCaseInOrder } from "@/common/case-task-order";
 import { resolveClientAddress } from "../client/client-address-resolver";
 import { presentInternalClient } from "../client/client-internal-read.presenter";
 import { CLIENT_CASE_MEMBERSHIP_ROLES, clientCaseMembershipWhere } from "../client/client-case-membership";
@@ -3764,6 +3765,7 @@ export class CaseService {
     }
 
     const write = async (db: Prisma.TransactionClient) => {
+      await lockCaseOrderForChange(db, [id]);
       if (!guardClassification) return db.case.update({ where: { id }, data });
       // Denetimden sonra takip türü (eşzamanlı toplu güncelleme) değiştiyse çelişki sızmasın: koşullu yazma
       const written = await db.case.updateMany({
@@ -3782,6 +3784,8 @@ export class CaseService {
     // Değişmeyen değer yazılmaz: bayat okumayla eşzamanlı bir durum değişikliğini geri almasın.
     const statusChanges = data.status !== undefined && data.status !== (existing as any)?.status;
     if (!statusChanges) delete data.status;
+    // Form dosya numarasını her kayıtta gönderir. Tekil alan yazımı satırı görev eklemeyle çakışan düzeyde kilitler; değişmediyse yazılmaz.
+    if (data.fileNumber === (existing as any)?.fileNumber) delete data.fileNumber;
     const updated = await (statusChanges
       ? auditPendingFinancialCloseRefusal(this.auditService, { tenantId, caseId: id, actorUserId: userId, refusedStatus: data.status }, () =>
           this.prisma.$transaction(async (tx) => {
@@ -3790,8 +3794,9 @@ export class CaseService {
             return write(tx);
           }),
         )
-      : write(this.prisma)
+      : this.prisma.$transaction(write)
     ).catch((error) => {
+      if (isMissingRow(error)) throw new NotFoundException("Dosya bulunamadı");
       // Bu gövdenin yazabildiği tek tekil alan dosya numarasıdır (büro içinde tekil) → create() ile aynı 409.
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
         throw new ConflictException(`Bu dosya numarası (${data.fileNumber}) zaten kullanılıyor`);
@@ -3821,27 +3826,27 @@ export class CaseService {
    * SAYILMAZ (her dosyada açılışta var; cascade yalnız bağ satırını siler, kimliği değil).
    * Mevcut 4 finansal sayaç (CBND-4) AYNEN korunur; hata kodu geriye-uyumluluk için değişmedi.
    */
-  private async assertNoCaseFootprint(tenantId: string, caseId: string, actorUserId: string): Promise<void> {
+  private async assertNoCaseFootprint(db: Prisma.TransactionClient, tenantId: string, caseId: string, actorUserId: string): Promise<void> {
     const [
       collectionCount, offsetCount, payoutCount, manualReversalCount,
       ledgerEntryCount, claimItemCount, dueCount, tebligatCount, expenseRequestCount,
       taskCount, decisionLogCount, timelineEntryCount, documentCount,
     ] = await Promise.all([
-      this.prisma.collection.count({ where: { tenantId, caseId } }),
-      this.prisma.clientOffset.count({ where: { tenantId, OR: [{ payableCaseId: caseId }, { expenseCaseId: caseId }] } }),
-      this.prisma.clientPayout.count({ where: { tenantId, caseId } }),
-      this.prisma.clientPayoutManualReversal.count({ where: { tenantId, caseId } }),
+      db.collection.count({ where: { tenantId, caseId } }),
+      db.clientOffset.count({ where: { tenantId, OR: [{ payableCaseId: caseId }, { expenseCaseId: caseId }] } }),
+      db.clientPayout.count({ where: { tenantId, caseId } }),
+      db.clientPayoutManualReversal.count({ where: { tenantId, caseId } }),
       // CS2 footprint sayaçları — Case zaten tenant-scoped findOne ile doğrulandı; tenantId alanı
       // OLAN modellerde defense-in-depth için tenantId de eklenir, olmayanlarda yalnız caseId.
-      this.prisma.ledgerEntry.count({ where: { tenantId, caseId } }),
-      this.prisma.claimItem.count({ where: { tenantId, caseId } }),
-      this.prisma.due.count({ where: { caseId } }),
-      this.prisma.tebligat.count({ where: { tenantId, caseId } }),
-      this.prisma.expenseRequest.count({ where: { tenantId, caseId } }),
-      this.prisma.task.count({ where: { tenantId, caseId } }),
-      this.prisma.decisionLog.count({ where: { caseId } }),
-      this.prisma.icrabotTimelineEntry.count({ where: { caseId } }),
-      this.prisma.caseDocument.count({ where: { caseId } }),
+      db.ledgerEntry.count({ where: { tenantId, caseId } }),
+      db.claimItem.count({ where: { tenantId, caseId } }),
+      db.due.count({ where: { caseId } }),
+      db.tebligat.count({ where: { tenantId, caseId } }),
+      db.expenseRequest.count({ where: { tenantId, caseId } }),
+      db.task.count({ where: { tenantId, caseId } }),
+      db.decisionLog.count({ where: { caseId } }),
+      db.icrabotTimelineEntry.count({ where: { caseId } }),
+      db.caseDocument.count({ where: { caseId } }),
     ]);
 
     const blockers: string[] = [];
@@ -3878,12 +3883,17 @@ export class CaseService {
     const existing = await this.findOne(tenantId, id);
 
     // CS2: transaction'dan ÖNCE — footprint (hukuki/finansal/operasyonel iz) varsa silme hiç denenmez.
-    await this.assertNoCaseFootprint(tenantId, id, userId);
+    await this.assertNoCaseFootprint(this.prisma, tenantId, id, userId);
 
     // Transaction içinde silme ve audit log (veri bütünlüğü için)
     try {
       await this.prisma.$transaction(async (tx) => {
         const k73Subjects = await lockK73CaseSubjectsInTx(tx, tenantId, id);
+        // Satır kilidi dosyaya yeni kayıt bağlanmasını durdurur; ilk denetimden sonra açılan görev silmeyle birlikte kaybolmasın.
+        await lockCaseOrderForChange(tx, [id]);
+        const locked = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "Case" WHERE "tenantId" = ${tenantId} AND "id" = ${id} FOR UPDATE`;
+        if (!locked.length) throw new NotFoundException("Dosya bulunamadı");
+        await this.assertNoCaseFootprint(tx, tenantId, id, userId);
         await tx.case.delete({
           where: { id },
         });
@@ -4065,10 +4075,10 @@ export class CaseService {
 
     if (data.showToClient !== undefined) return this.patchClientVisibility(tenantId, id, data, actor?.userId);
 
-    const updated = await this.prisma.case.update({
+    const updated = await writeCaseInOrder(this.prisma, [id], this.prisma.case.update({
       where: { id },
       data,
-    });
+    }));
 
     // CS2: flag değişimi audit'i — standalone log() (update() ile aynı desen; tek update, tx yok).
     // oldValues/newValues yalnız gerçekten yazılan alanlar (ham dto değil, filtrelenmiş data).
@@ -4223,6 +4233,7 @@ export class CaseService {
     const result = conflictingSubForms.length > 0
       // Denetimden sonra bir dosyanın alt formu çelişkili hâle geldiyse (eşzamanlı güncelleme) kısmi yazım olmaz
       ? await this.prisma.$transaction(async (tx) => {
+        await lockCaseOrderForChange(tx, caseIds);
         const expected = await tx.case.count({ where: { id: { in: caseIds }, tenantId } });
         const written = await tx.case.updateMany({
           where: {
@@ -4240,13 +4251,13 @@ export class CaseService {
         }
         return written;
       })
-      : await this.prisma.case.updateMany({
+      : await writeCaseInOrder(this.prisma, caseIds, this.prisma.case.updateMany({
         where: {
           id: { in: caseIds },
           tenantId,
         },
         data: batchData,
-      });
+      }));
 
     // ASSIGN-4c: toplu güncellemeyi tek özet CASE UPDATE olarak audit'le (dosya-başına audit YOK).
     await this.auditService.log({
@@ -4286,13 +4297,13 @@ export class CaseService {
     let fixedCount = 0;
     for (const c of casesWithoutUyap) {
       if (c.executionOffice?.uyapCode) {
-        await this.prisma.case.update({
+        await writeCaseInOrder(this.prisma, [c.id], this.prisma.case.update({
           where: { id: c.id },
           data: {
             uyapBirimKodu: c.executionOffice.uyapCode,
             hasUyapWarning: false,
           },
-        });
+        }));
         fixedCount++;
       }
     }

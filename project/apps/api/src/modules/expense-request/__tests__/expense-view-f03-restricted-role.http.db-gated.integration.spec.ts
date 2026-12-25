@@ -1,6 +1,6 @@
 /**
- * FINAL R03 Y-38 ve eki — kısıtlı profilde dosyanın masraf görünümü: gerçek AppModule, gerçek HTTP ve yalnız belgeli (policy06)
- * hakları taşıyan gerçek PostgreSQL rolü. Rol `ExpenseAuditLog` ve `ExpensePaymentReversal` okuyamaz; ek hak VERİLMEZ.
+ * FINAL R03 Y-38 ve eki — kısıtlı profilde dosyanın masraf görünümü: gerçek AppModule, gerçek HTTP ve yalnız belgeli (policy07)
+ * hakları taşıyan gerçek PostgreSQL rolü. Rol `ExpensePaymentReversal`i hiç, `ExpenseAuditLog`u bütünüyle (`userId`) okuyamaz; ek hak VERİLMEZ.
  *
  * Talep, tutar, ödeme ve durum eksiksiz döner; okunamayan iki bilgi `null` / "yok" diye değil, `auditInfoUnavailable` ile bildirilir.
  * Rol burada kurulur, testin sonunda silinir. Bütün veri sentetiktir.
@@ -116,7 +116,7 @@ describeDb('FINAL R03 Y-38 — kısıtlı rolle masraf görünümü', () => {
     }
   });
 
-  it('rolün iki tabloyu okuma hakkı yoktur (düzenek kanıtı)', async () => {
+  it('rol iki tablonun satırını bütünüyle okuyamaz (düzenek kanıtı)', async () => {
     await expect(restricted.expenseAuditLog.findFirst()).rejects.toThrow(/42501|permission denied/);
     await expect(restricted.expensePaymentReversal.findFirst()).rejects.toThrow(/42501|permission denied/);
   });
