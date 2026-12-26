@@ -269,6 +269,7 @@ src/modules/address-discovery/__tests__/client-info-email-template-escape-f08.sp
 # baglantinin hic kurulmamasi KESIN ret.
 src/modules/notification/__tests__/email-provider-delivery-outcome.spec.ts
 # K-EK-21: uc e-posta tasiyicisinda 4 sn sinir; ileti verilmediyse kesin gonderilmedi, verildiyse belirsiz (gercek nodemailer, 127.0.0.1 sahte SMTP).
+src/modules/notification/__tests__/smtp-address-length.spec.ts
 src/modules/notification/__tests__/smtp-time-limit.spec.ts
 # K-EK-23: tek gonderim kapali anahtari + canli kipte sahte tasiyici yasagi
 src/modules/notification/__tests__/outbound-messaging-switch.spec.ts

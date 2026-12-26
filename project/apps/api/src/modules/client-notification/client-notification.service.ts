@@ -11,7 +11,7 @@ import { fetchWithTimeout } from "../../common/fetch-with-timeout.util";
 import { maskEmail, maskPhone } from "../../common/pii-mask.util";
 import * as nodemailer from "nodemailer";
 import { isOutboundMessagingDisabled, missingEmailProviderSettings, OUTBOUND_DISABLED_REASON, OUTBOUND_MESSAGING_DISABLED } from '../notification/outbound-messaging-switch';
-import { EMAIL_TEMPORARILY_UNAVAILABLE, SMTP_TEMPORARILY_UNAVAILABLE_REASON, SmtpDelivery } from '../notification/smtp-delivery';
+import { EMAIL_TEMPORARILY_UNAVAILABLE, SMTP_TEMPORARILY_UNAVAILABLE_REASON, SmtpDelivery, withBoundedAddresses } from '../notification/smtp-delivery';
 import { clientEmailRecipient } from './client-email-recipient';
 import { assertClientStillActive, CLIENT_INACTIVE, CLIENT_INACTIVE_REASON, isClientInactiveError, PRE_SEND_CHECK_INCOMPLETE_REASON } from './inactive-client';
 import { ExpenseSendApprovalService, type ExpenseSendContext } from './expense-send-approval.service';
@@ -944,13 +944,13 @@ export class ClientNotificationService {
     const fromName = smtpSettings.smtpFromName || "Hukuk Bürosu";
     const fromEmail = smtpSettings.smtpFromEmail || smtpSettings.smtpUser;
     try {
-      await transporter.sendMail({
+      await transporter.sendMail(withBoundedAddresses({
         from: `"${fromName}" <${fromEmail}>`,
         to: recipientEmail,
         subject: dto.subject,
         ...(attachments ? { attachments } : {}),
         html: safeHtmlBody,
-      });
+      }));
     } catch (error: any) {
       // OWNER SAFETY: provider çağrısı BAŞLADIKTAN sonra outcome sınıflandırması (K-EK-21).
       // FAILED yalnız iletinin KESİN gönderilmediği kanıtlıysa: kalıcı ret ya da ileti verilmeden önceki geçici hata
@@ -1717,12 +1717,12 @@ export class ClientNotificationService {
       const delivery = new SmtpDelivery();
       let accepted = false;
       try {
-        await this.openSmtp(smtpSettings, delivery).sendMail({
+        await this.openSmtp(smtpSettings, delivery).sendMail(withBoundedAddresses({
           from: smtpSettings.smtpFromEmail || smtpSettings.smtpUser,
           to: recipient.email!,
           subject: subject,
           text: `Sayın ${recipient.name},\n\n${message}`,
-        });
+        }));
         accepted = true;
 
         // Bildirim kaydı oluştur
