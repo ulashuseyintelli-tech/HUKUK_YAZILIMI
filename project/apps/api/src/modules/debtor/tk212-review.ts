@@ -3,6 +3,7 @@ import { limited } from "@/common/f03-boundary";
 import { foldField } from "@/common/address-hash.util";
 import type { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
 import { addressFullText } from "./address-edit";
+import { debtorLinkOf, isThirdPartyNotice, TO_DEBTOR_TYPES } from "./tebligat-debtor-link";
 
 /** Muhtara bırakıldı, ancak TK 21/2 rejimi ve tarihi yazılmadı: insan incelemesi bekler (TebligatService.recordPttResult). */
 export const AWAITING_TK21_2_REVIEW = {
@@ -25,7 +26,7 @@ export type Tk212Decision = "APPLICABLE" | "NOT_APPLICABLE" | "OTHER_TEXT" | nul
  * kararı yetmez. ELIGIBILITY_CLEARED aranmaz; kullanıcının kaldırdığı karar yeniden canlanmaz.
  */
 export async function tk212DecisionOf(
-  db: Db, tenantId: string, tebligat: { addressId?: string | null; caseDebtorId?: string | null; addressText: string },
+  db: Db, tenantId: string, tebligat: { caseId: string; tebligatType: string; addressId?: string | null; caseDebtorId?: string | null; addressText: string },
 ): Promise<Tk212Decision> {
   type Row = { tk21_2Eligibility: string | null };
   /** Çelişen iki karardan "uygulanamaz" geçerlidir. */
@@ -37,14 +38,13 @@ export async function tk212DecisionOf(
       where: { ...where, tenantId, event: { in: ["DELETED", "TEXT_CHANGED"] } },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     });
-  const link = tebligat.caseDebtorId
-    ? await db.caseDebtor.findFirst({ where: { id: tebligat.caseDebtorId, case: { tenantId } }, select: { debtorId: true } })
-    : null;
+  const link = await debtorLinkOf(db, tenantId, tebligat);
   const addresses = link ? await db.debtorAddress.findMany({ where: { debtorId: link.debtorId } }) : [];
+  const matching = addresses.filter(sameText);
   if (tebligat.addressId) {
     const address = await db.debtorAddress.findFirst({ where: { id: tebligat.addressId, debtor: { tenantId } } });
     if (address && sameText(address)) return either([address]);
-    const readded = address ? null : either(addresses.filter(sameText));
+    const readded = address ? null : either(matching);
     if (readded) return readded;
     const past = await history({ addressId: tebligat.addressId });
     const sent = either(past.filter(sameText).slice(0, 1));
@@ -53,7 +53,6 @@ export async function tk212DecisionOf(
     return past.some((row) => row.event === "TEXT_CHANGED") ? elsewhere(last) : either(last);
   }
   if (!link) return null;
-  const matching = addresses.filter(sameText);
   if (matching.length) return either(matching);
   return either((await history({ debtorId: link.debtorId })).filter(sameText).slice(0, 1)) ?? elsewhere(addresses.filter((row) => row.type === "MERNIS"));
 }
@@ -83,8 +82,11 @@ const SEPARATE_REVIEW: Partial<Record<DebtorType, { to: string; of: string }>> =
 };
 
 /** Tebligatın borçlusu ayrı inceleme isteyen türdeyse o tür. Borçlu bağı yoksa dosyanın etkin borçlularına bakılır; `mixed`: başka tür de var. */
-export async function separateReviewOf(db: Db, tenantId: string, caseId: string, caseDebtorId: string | null | undefined) {
+export async function separateReviewOf(
+  db: Db, tenantId: string, { caseId, caseDebtorId, tebligatType }: { caseId: string; caseDebtorId?: string | null; tebligatType: string },
+) {
   let types: DebtorType[];
+  if (!caseDebtorId && isThirdPartyNotice(tebligatType)) return null; // muhatap dosya borçlusu değil
   if (caseDebtorId) {
     const link = await db.caseDebtor.findFirst({ where: { id: caseDebtorId, case: { tenantId } }, select: { debtorId: true } });
     const debtor = link && (await db.debtor.findUnique({ where: { id: link.debtorId }, select: { type: true } }));
@@ -100,9 +102,6 @@ export async function separateReviewOf(db: Db, tenantId: string, caseId: string,
   return found ? { ...SEPARATE_REVIEW[found]!, mixed: types.some((type) => type !== found) } : null;
 }
 
-/** Süresi takip türü kuralından okunabilen tebligatlar; öteki evrakta bu kural kullanılmaz. */
-const PERIOD_TYPES: readonly string[] = ["ODEME_EMRI", "ICRA_EMRI", "TAHLIYE_EMRI"];
-
 const showDate = (date: Date) => date.toLocaleDateString("tr-TR", { day: "2-digit", month: "short", year: "numeric" });
 
 export interface Tk212Review {
@@ -116,7 +115,8 @@ type ReviewedTebligat = Pick<Tebligat, "caseId" | "tebligatType" | "addressText"
 
 /**
  * İnceleme bekleyen muhtar sonucunun olası son günü ve açıklaması (R06b S21 K7). Okuma anında hesaplanır, hiçbir yere kesin süre olarak
- * yazılmaz. Gün sayısı mevcut takip türü kuralından gelir. İhbar tarihi yoksa kayıtlı en erken tarihten sayılır ve bu söylenir.
+ * yazılmaz. Gün sayısı mevcut takip türü kuralından gelir ve yalnız muhatabı borçlu olan evrakta kullanılır.
+ * İhbar tarihi yoksa kayıtlı en erken tarihten sayılır ve bu söylenir.
  */
 export async function describeTk212Review(
   db: Db, periods: Pick<LegalPeriodCalculationService, "possibleLastDay"> | undefined, tenantId: string, tebligat: ReviewedTebligat,
@@ -124,7 +124,7 @@ export async function describeTk212Review(
   const known = [tebligat.muhtarlikDate, tebligat.pttResultDate].filter((date): date is Date => !!date).sort((a, b) => a.getTime() - b.getTime());
   const from = tebligat.ilanDate ?? known[0];
   const lastDay =
-    from && periods && !limited && PERIOD_TYPES.includes(tebligat.tebligatType) ? await periods.possibleLastDay(tenantId, tebligat.caseId, from) : null;
+    from && periods && !limited && TO_DEBTOR_TYPES.includes(tebligat.tebligatType) ? await periods.possibleLastDay(tenantId, tebligat.caseId, from) : null;
   const deadline = lastDay
     ? `Olası son gün: ${showDate(lastDay)}${tebligat.ilanDate ? "" : " (ihbar tarihi eksik; kayıtlı en erken tarihten hesaplandı)"}.`
     : "Olası süre hesaplanamadı; hemen inceleyin.";
@@ -134,8 +134,13 @@ export async function describeTk212Review(
 
 async function reviewReason(db: Db, tenantId: string, tebligat: ReviewedTebligat): Promise<[string, string]> {
   if (limited) return ["TK 21/2 incelemesi bekliyor.", ""]; // kısıtlı profil adres kararını okuyamaz
-  const separate = await separateReviewOf(db, tenantId, tebligat.caseId, tebligat.caseDebtorId);
-  if (separate) return [`${separate.of[0].toLocaleUpperCase("tr")}${separate.of.slice(1)} tebligatı ayrı inceleme gerektirir.`, "Sonucu görevli avukat incelesin."];
+  const separate = await separateReviewOf(db, tenantId, tebligat);
+  if (separate && !separate.mixed) return [`${separate.of[0].toLocaleUpperCase("tr")}${separate.of.slice(1)} tebligatı ayrı inceleme gerektirir.`, "Sonucu görevli avukat incelesin."];
+  if (!tebligat.caseDebtorId && isThirdPartyNotice(tebligat.tebligatType)) {
+    return ["Evrakın muhatabı dosya borçlusu değil; adresi için TK 21/2 kararı kayıtlı değildir.", "Sonucu görevli avukat incelesin."];
+  }
+  const link = await debtorLinkOf(db, tenantId, tebligat);
+  if (!link) return ["Tebligatın hangi borçluya çıkarıldığı kayıtlı değil.", "Posta sonucunu borçlusunu seçerek yeniden girin."];
   switch (await tk212DecisionOf(db, tenantId, tebligat)) {
     case "NOT_APPLICABLE":
       return ["Bu adres için TK 21/2 uygulanamaz kararı kayıtlı.", "Sonucu inceleyin; karar değişecekse adres kartında değiştirip sonucu yeniden girin."];
@@ -146,10 +151,7 @@ async function reviewReason(db: Db, tenantId: string, tebligat: ReviewedTebligat
         ? ["TK 21/2 uygulanabilir kararı kayıtlı.", "Posta sonucunu yeniden girin."]
         : ["TK 21/2 uygulanabilir kararı kayıtlı, ancak ihbar tarihi girilmemiş.", "Posta sonucunu ihbar tarihiyle yeniden girin."];
   }
-  const link = tebligat.caseDebtorId
-    ? await db.caseDebtor.findFirst({ where: { id: tebligat.caseDebtorId, case: { tenantId } }, select: { debtorId: true } })
-    : null;
-  const previous = link && (await previousDecisionOf(db, tenantId, link.debtorId, tebligat.addressText));
+  const previous = await previousDecisionOf(db, tenantId, link.debtorId, tebligat.addressText);
   return [
     `TK 21/2 kararı yok.${previous?.tk21_2Eligibility ? " Bu adres metninin önceki kararı kendiliğinden geçerli olmaz; gerekçesi adres kartındadır." : ""}`,
     "Kararı görevli avukat adres kartında kaydetsin, sonra sonuç yeniden girilsin.",

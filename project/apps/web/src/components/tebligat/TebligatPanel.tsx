@@ -10,6 +10,7 @@ import { api, type AddressJustification, type Tk212ReviewDTO } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { TK21_2_REVIEW_TEXT } from "@/components/debtor/address-source";
 import { asksAddressReason, ForeignAddressReasonFields } from "@/components/debtor/ForeignAddressReason";
+import { CaseDebtorSelect, debtorToSend } from "./CaseDebtorSelect";
 
 // Tebligat Türleri
 const TebligatTypeLabels: Record<string, string> = {
@@ -92,6 +93,8 @@ const NextActionLabels: Record<string, string> = {
 
 interface Tebligat {
   id: string;
+  caseId: string;
+  caseDebtorId?: string | null;
   tebligatType: string;
   addressType: string;
   addressText: string;
@@ -623,6 +626,7 @@ function NewTebligatModal({ caseId, caseDebtorId, priorityCheck, priorityCheckUn
   const effectiveMustUseBilinen = Boolean(priorityCheck?.mustUseBilinen) || priorityCheckUnavailable;
   /** Sunucu isteyince açılır: adres borçluya ait sayılmıyor (R06b S21 K6) */
   const [addressReason, setAddressReason] = useState<AddressJustification | null>(null);
+  const [chosenDebtor, setChosenDebtor] = useState("");
   const [formData, setFormData] = useState({
     tebligatType: "ODEME_EMRI",
     addressType: priorityCheck?.mustUseBilinen ? "BILINEN" : "BILINEN",
@@ -651,7 +655,7 @@ function NewTebligatModal({ caseId, caseDebtorId, priorityCheck, priorityCheckUn
       setSaving(true);
       await api.post("/tebligat", {
         caseId,
-        caseDebtorId,
+        caseDebtorId: debtorToSend(formData.tebligatType, caseDebtorId, chosenDebtor),
         ...formData,
         ...addressReason,
       });
@@ -712,6 +716,8 @@ function NewTebligatModal({ caseId, caseDebtorId, priorityCheck, priorityCheckUn
               ))}
             </select>
           </div>
+
+          {!caseDebtorId && <CaseDebtorSelect caseId={caseId} tebligatType={formData.tebligatType} value={chosenDebtor} onChange={setChosenDebtor} />}
 
           {/* Adres Türü */}
           <div>
@@ -857,6 +863,7 @@ interface PttResultModalProps {
 
 function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
   const [saving, setSaving] = useState(false);
+  const [chosenDebtor, setChosenDebtor] = useState("");
   const [formData, setFormData] = useState({
     pttResult: "",
     pttResultDate: new Date().toISOString().split("T")[0],
@@ -877,6 +884,7 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
     try {
       setSaving(true);
       const res = await api.post(`/tebligat/${tebligat.id}/ptt-result`, {
+        caseDebtorId: chosenDebtor || undefined,
         pttResult: formData.pttResult,
         pttResultDate: formData.pttResultDate,
         pttResultNote: formData.pttResultNote,
@@ -1039,6 +1047,8 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
             />
           </div>
 
+          {!tebligat.caseDebtorId && <CaseDebtorSelect recorded caseId={tebligat.caseId} tebligatType={tebligat.tebligatType} value={chosenDebtor} onChange={setChosenDebtor} />}
+
           {/* Butonlar */}
           <div className="flex gap-2 pt-2">
             <button
@@ -1083,6 +1093,7 @@ function MernisTebligatModal({ tebligat, onClose, onSaved }: MernisTebligatModal
   const [saving, setSaving] = useState(false);
   const [mernisAddress, setMernisAddress] = useState("");
   const [addressReason, setAddressReason] = useState<AddressJustification | null>(null);
+  const [chosenDebtor, setChosenDebtor] = useState("");
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1092,7 +1103,7 @@ function MernisTebligatModal({ tebligat, onClose, onSaved }: MernisTebligatModal
     }
     try {
       setSaving(true);
-      await api.post(`/tebligat/${tebligat.id}/create-mernis`, { mernisAddress, ...addressReason });
+      await api.post(`/tebligat/${tebligat.id}/create-mernis`, { mernisAddress, caseDebtorId: chosenDebtor || undefined, ...addressReason });
       onSaved();
     } catch (err: any) {
       if (asksAddressReason(err)) setAddressReason((current) => current ?? {});
@@ -1120,6 +1131,7 @@ function MernisTebligatModal({ tebligat, onClose, onSaved }: MernisTebligatModal
           <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-sm text-blue-700">
             Başarısız tebligat için MERNİS adresine yeni tebligat oluşturulur. TK 21/2 uygulanabilirliği adres kaydındaki karara bağlıdır.
           </div>
+          {!tebligat.caseDebtorId && <CaseDebtorSelect recorded caseId={tebligat.caseId} tebligatType={tebligat.tebligatType} value={chosenDebtor} onChange={setChosenDebtor} />}
           <div>
             <label className="block text-sm font-medium mb-1">MERNİS Adresi *</label>
             <textarea

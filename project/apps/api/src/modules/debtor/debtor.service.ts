@@ -16,10 +16,10 @@ import { lockTaskProducerActor } from "../task/task-producer-actor";
 import { lockProducerTask, reopenOperationalTask } from "../task/operational-task-reopen";
 import { CaseViewScopeService, requireCaseViewScope } from "@/modules/case/case-view-scope.service";
 import { normalizePersonName } from "@/common/name-match.util";
-import { Prisma, type AddressSource, type AddressType as CanonicalAddressType, type Task } from "@prisma/client";
+import { Prisma, type AddressSource, type AddressType as CanonicalAddressType, type DebtorAddress, type Task } from "@prisma/client";
 import { partyDb, type PartyWriteTxContext } from "@/common/party-write-tx";
 // RFA-006: adres dedup (normalize + hash); tüm write yolları ortak helper kullanır.
-import { computeAddressHash, findOrCreateDebtorAddress } from "@/common/address-hash.util";
+import { computeAddressHash, findOrCreateDebtorAddress, foldField } from "@/common/address-hash.util";
 // Gate-4: TCKN/VKN format+checksum (tek-kaynak; OCR/import/Party Registry ile ortak helper).
 import { isValidTckn, isValidVkn } from "@/common/identity-validation.util";
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
@@ -1573,7 +1573,11 @@ export class DebtorService {
     if (!cd) return null; // hedef CaseDebtor yok → NO-OP
 
     const fromStatus = cd.serviceStatus || "NOT_STARTED";
-    const targetAddressId = params.addressId ?? cd.selectedAddressId ?? null;
+    // Adres satırına bağlanmamış tebligat, metni aynı olan adresin denemesidir; metin verilmişse borçluda seçili adres onun yerine geçmez.
+    const written = !params.addressId && params.addressText ? foldField(params.addressText) : null;
+    const targetAddressId = written
+      ? (await tx.debtorAddress.findMany({ where: { debtorId: cd.debtor.id }, orderBy: { createdAt: "asc" } })).find((row: DebtorAddress) => foldField(addressFullText(row)) === written)?.id ?? null
+      : params.addressId ?? cd.selectedAddressId ?? null;
     const actionDate = params.actionDate ?? new Date();
 
     await tx.caseDebtor.update({
@@ -1591,7 +1595,7 @@ export class DebtorService {
     const address = targetAddressId ? await lockHistoryAddress(tx, targetAddressId) : null;
     const addressId = address ? targetAddressId : null;
     const addressType: string | null = address?.type ?? null;
-    const addressText = address ? [address.street, address.district, address.city].filter(Boolean).join(", ") : targetAddressId ? params.addressText ?? null : null;
+    const addressText = address ? [address.street, address.district, address.city].filter(Boolean).join(", ") : targetAddressId || written ? params.addressText ?? null : null;
 
     await tx.serviceHistory.create({
       data: {

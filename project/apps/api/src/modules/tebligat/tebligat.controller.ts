@@ -273,7 +273,7 @@ export class TebligatController {
   createMernisTebligat(
     @CurrentUser("tenantId") tenantId: string,
     @Param("id") id: string,
-    @Body() body: { mernisAddress: string } & AddressJustificationInput,
+    @Body() body: { mernisAddress: string; caseDebtorId?: string } & AddressJustificationInput,
     @CurrentUser("id") userId?: string
   ) {
     return this.tebligatService.createMernisTebligat(tenantId, id, body.mernisAddress, body, userId);

@@ -2137,6 +2137,8 @@ class ApiClient {
   }
 
   async recordPttResult(id: string, data: {
+    /** Yalnız borçlu bağı olmayan eski tebligatta: sonucun ait olduğu dosya borçlusu */
+    caseDebtorId?: string;
     pttResult: TebligatPttResult;
     pttResultDate?: string;
     pttResultNote?: string;

@@ -161,6 +161,11 @@ export class RecordPttResultDto {
   @IsEnum(TebligatPttResult)
   pttResult: TebligatPttResult;
 
+  /** Yalnız borçlu bağı olmayan eski tebligatta: sonucun ait olduğu dosya borçlusu (R06b S21 K7). */
+  @IsOptional()
+  @IsString()
+  caseDebtorId?: string;
+
   @IsOptional()
   @IsDateString()
   pttResultDate?: string;

@@ -1,0 +1,167 @@
+// CaseLifecycleModule zincirinin çektiği pdf-poppler Linux'ta import anında çıkar; bu test PDF dönüştürmez.
+jest.mock("pdf-poppler", () => ({
+  convert: async () => {
+    throw new Error("pdf-poppler is stubbed in unit tests");
+  },
+}));
+
+import { INestApplication } from "@nestjs/common";
+import { PrismaClient } from "@prisma/client";
+import * as request from "supertest";
+import { buildScopeApp, createScopeWorld, scopeFlag, scopeHttp, ScopeWorld } from "../../../../test/p3-scope-world";
+import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
+import { AuditModule } from "../../audit/audit.module";
+import { DebtorModule } from "../../debtor/debtor.module";
+import { TebligatModule } from "../tebligat.module";
+
+/**
+ * FINAL R06b S21 K6–K8 — ekranın gerçekten gönderdiği gövdeyle (borçlu ve adres kimliği olmadan) tebligat akışı.
+ * Gerçek HTTP + tek kullanımlık PostgreSQL; bütün veri sentetiktir. Olgu kayıtları silinemediği için dünya temizlenmez, adları tekildir.
+ */
+const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !TEST_DB_URL) throw new Error("Tebligat debtor link (R06b) requires TEST_DATABASE_URL in CI.");
+const describeDb = TEST_DB_URL ? describe : describe.skip;
+
+describeDb("FINAL R06b S21 — ekrandan açılan tebligatın borçlusu ve incelemesi (gerçek HTTP + tek kullanımlık PostgreSQL)", () => {
+  jest.setTimeout(180_000);
+  let db: PrismaClient;
+  let app: INestApplication;
+  let w: ScopeWorld;
+  const flag = scopeFlag();
+  const http = scopeHttp(() => app);
+  let sequence = 0;
+  const DATES = { pttResultDate: "2026-07-22", ilanDate: "2026-07-20" };
+  const WHICH = "Tebligatın hangi borçluya çıkarılacağını seçin.";
+
+  beforeAll(async () => {
+    db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
+    await db.$connect();
+    app = await buildScopeApp(() => db, [AuditModule, DebtorModule, TebligatModule]);
+    w = await createScopeWorld(db, "bag-r06b");
+    flag.off();
+  });
+  afterAll(async () => {
+    flag.restore();
+    await app?.close();
+    await db?.$disconnect();
+  });
+
+  const world = async (address: object = {}) => {
+    const { clientId } = await db.case.findUniqueOrThrow({ where: { id: w.c.c4 } });
+    const file = await db.case.create({
+      data: {
+        tenantId: w.tA, clientId, fileNumber: `BAG-${++sequence}-${w.suffix}`, type: "GENERAL_EXECUTION", proceedingType: "GENERAL_EXECUTION",
+        caseStatus: "DERDEST", status: "ACTIVE", isAutoMode: false, workflowStage: "PAYMENT_ORDER",
+      } as never,
+    });
+    /** Dosyaya borçlu ve MERNİS adresi ekler. */
+    const debtor = async (type = "INDIVIDUAL", over: object = {}, link: object = {}) => {
+      const row = await db.debtor.create({ data: { tenantId: w.tA, type: type as never, name: `Sentetik Borçlu ${++sequence}` } });
+      const { id: caseDebtorId } = await db.caseDebtor.create({ data: { caseId: file.id, debtorId: row.id, ...link } as never });
+      const a = await db.debtorAddress.create({
+        data: { debtorId: row.id, street: `Sentetik Bağ Sk. ${sequence}`, city: "Ankara", type: "MERNIS", source: "MERNIS", tk21_2Eligibility: "APPLICABLE", ...over } as never,
+      });
+      return { debtorId: row.id, caseDebtorId, addressId: a.id, street: a.street, text: `${a.street}, Ankara` };
+    };
+    const own = await debtor("INDIVIDUAL", address);
+    /** Canlı ekranın gönderdiği gövde. */
+    const create = (body: object = {}) =>
+      http.post(w.u.link, "/tebligat", { caseId: file.id, tebligatType: "ODEME_EMRI", addressType: "BILINEN", addressText: own.text, recipientName: "Sentetik Borçlu", channel: "PTT", ...body });
+    const mernis = (id: string, body: object = {}) => http.post(w.u.link, `/tebligat/${id}/create-mernis`, { mernisAddress: own.text, ...body });
+    /** Eski ekranın bıraktığı, borçlu bağı olmayan kayıt. */
+    const old = async (extra: object = {}) =>
+      (await db.tebligat.create({
+        data: { tenantId: w.tA, caseId: file.id, tebligatType: "ODEME_EMRI", addressType: "MERNIS", addressText: own.text, recipientName: "Sentetik Borçlu", channel: "PTT", status: "GONDERILDI", ...extra } as never,
+      })).id;
+    const result = (id: string, body: object = {}) => http.post(w.u.link, `/tebligat/${id}/ptt-result`, { pttResult: "MUHTARLIGA_BIRAKILDI", ...DATES, ...body });
+    const row = (id: string) => db.tebligat.findUniqueOrThrow({ where: { id } });
+    const shown = async () => Object.fromEntries((await http.get(w.u.link, `/debtors/case/${file.id}`)).body.items.map((item: any) => [item.caseDebtorId, item]));
+    const manual = (body: object) =>
+      request(app.getHttpServer()).put(`/debtors/case/${file.id}/${own.caseDebtorId}/service`).set("x-test-user-id", w.u.link).send({ status: "MUHTAR", directEntry: true, deliveredAt: "2026-07-20", ...body });
+    return { caseId: file.id, ...own, debtor, create, mernis, old, result, row, shown, manual };
+  };
+  const codes = (item: { issues: { code: string }[] }) => item.issues.map((issue) => issue.code).filter((code) => /^(SERVICE|TK21)/.test(code));
+
+  describe("borçlu bağı (K7)", () => {
+    it("tek etkin borçluda ekranın gövdesi yeter: bağ kurulur, kayıtlı 'uygulanabilir' kararı bulunur, inceleme açılmaz", async () => {
+      const t = await world();
+      const selected = await db.debtorAddress.create({ data: { debtorId: t.debtorId, street: "Sentetik Seçili Sk. 1", city: "Ankara", type: "DECLARED", source: "CLIENT" } as never });
+      await db.caseDebtor.update({ where: { id: t.caseDebtorId }, data: { selectedAddressId: selected.id } });
+      const known = (await t.create()).body;
+      expect(known.caseDebtorId).toBe(t.caseDebtorId);
+      expect((await t.result(known.id, { pttResult: "TASINMIS", ilanDate: undefined })).status).toBe(201);
+      const second = (await t.mernis(known.id)).body;
+      expect(second.caseDebtorId).toBe(t.caseDebtorId);
+      expect((await t.result(second.id)).body.reviewRequired).toBeUndefined();
+      expect(await t.row(second.id)).toMatchObject({ tk21Type: "TK_21_2", caseDebtorId: t.caseDebtorId });
+      expect((await t.shown())[t.caseDebtorId].serviceStatus).toBe("MUHTAR");
+      // Geçmiş satırı evrakın yazıldığı adresi taşır; borçluda seçili başka adres onun yerine geçmez.
+      const attempts = await db.serviceHistory.findMany({ where: { caseDebtorId: t.caseDebtorId } });
+      expect(attempts.map((row) => row.addressId)).toEqual([t.addressId, t.addressId]);
+    });
+
+    it("birden çok etkin borçluda seçim istenir; ayrılmış borçlu sayılmaz; 89 ihbarnamesi ve belirsiz evrak borçluya bağlanmaz", async () => {
+      const t = await world();
+      const other = await t.debtor("INDIVIDUAL", {}, { lifecycleStatus: "PASSIVE", passivatedAt: new Date("2026-07-01") });
+      expect((await t.create()).body.caseDebtorId).toBe(t.caseDebtorId);
+      const third = await t.create({ tebligatType: "HACIZ_IHBARNAMESI_89_1" });
+      expect([third.status, third.body.caseDebtorId ?? null]).toEqual([201, null]);
+      expect((await t.create({ tebligatType: "DIGER" })).body.caseDebtorId ?? null).toBeNull();
+      await db.caseDebtor.update({ where: { id: other.caseDebtorId }, data: { lifecycleStatus: "ACTIVE", passivatedAt: null } as never });
+      const refused = await t.create();
+      expect([refused.status, refused.body.message]).toEqual([400, `Dosyada birden çok borçlu var. ${WHICH}`]);
+      expect((await t.create({ caseDebtorId: other.caseDebtorId, addressText: other.text })).body.caseDebtorId).toBe(other.caseDebtorId);
+    });
+
+    it("eski bağsız kayıt: tek borçluda sonuçla birlikte bağlanır, inceleme kapanabilir", async () => {
+      const t = await world({ tk21_2Eligibility: null });
+      const id = await t.old();
+      expect((await t.result(id)).body).toMatchObject({ reviewRequired: true });
+      expect((await t.row(id)).caseDebtorId).toBe(t.caseDebtorId);
+      await db.debtorAddress.update({ where: { id: t.addressId }, data: { tk21_2Eligibility: "APPLICABLE" } });
+      expect((await t.result(id)).body.reviewRequired).toBeUndefined();
+      expect((await t.row(id)).tk21Type).toBe("TK_21_2");
+    });
+
+    it("eski bağsız kayıt, birden çok borçlu: borçlu seçilene kadar inceleme sürer; bağ sonra değiştirilemez, başka dosyanın borçlusu kabul edilmez", async () => {
+      const t = await world();
+      const [other, foreign] = [await t.debtor(), await world()];
+      const id = await t.old();
+      const first = (await t.result(id)).body;
+      expect([first.reviewRequired, first.message]).toEqual([true, expect.stringContaining("Posta sonucunu borçlusunu seçerek yeniden girin.")]);
+      expect((await t.result(id, { caseDebtorId: foreign.caseDebtorId })).status).toBe(400);
+      expect((await t.row(id)).caseDebtorId).toBeNull();
+      expect((await t.result(id, { caseDebtorId: t.caseDebtorId })).body.reviewRequired).toBeUndefined();
+      expect(await t.row(id)).toMatchObject({ caseDebtorId: t.caseDebtorId, tk21Type: "TK_21_2" });
+      expect((await t.result(id, { caseDebtorId: other.caseDebtorId })).status).toBe(400);
+    });
+
+    it("eşzamanlı iki farklı seçimden yalnız biri bağlanır", async () => {
+      const t = await world();
+      const other = await t.debtor();
+      const id = await t.old();
+      const statuses = (await Promise.all([t.caseDebtorId, other.caseDebtorId].map((caseDebtorId) => t.result(id, { caseDebtorId })))).map((res) => res.status).sort();
+      expect(statuses[0]).toBe(201);
+      expect([400, 409]).toContain(statuses[1]);
+    });
+
+    it("eski bağsız iade MERNİS adımının önceki denemesi sayılır; birden çok borçluda MERNİS adımı seçim ister", async () => {
+      const t = await world();
+      const id = await t.old({ addressType: "BILINEN", status: "IADE_GELDI", pttResult: "TASINMIS", nextAction: "MERNIS_TEBLIGAT" });
+      expect((await t.create({ addressType: "MERNIS" })).status).toBe(201);
+      await t.debtor();
+      expect((await t.mernis(id)).body.message).toContain(WHICH);
+      expect((await t.mernis(id, { caseDebtorId: t.caseDebtorId })).body.caseDebtorId).toBe(t.caseDebtorId);
+    });
+  });
+
+  describe("tereke ve kamu borçlusu (K8)", () => {
+    it("karma dosyada borçlu seçilmezse seçim istenir, olağan borçlu seçilince tebligat açılır, kamu borçlusunda açılmaz", async () => {
+      const t = await world();
+      const institution = await t.debtor("PUBLIC_INSTITUTION");
+      expect((await t.create()).body.message).toContain(WHICH);
+      expect((await t.create({ caseDebtorId: t.caseDebtorId })).status).toBe(201);
+      expect((await t.create({ caseDebtorId: institution.caseDebtorId })).status).toBe(400);
+    });
+  });
+});
