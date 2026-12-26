@@ -169,11 +169,24 @@ dbDescribe('Y-63 — varsayılan bildirim şablonları tek listeden (HTTP + Post
       clients.sendTemplateNotification(clientId, tenantId, actorId, `y63-${key}-${suffix}`, { templateCode, ...(caseId ? { caseId } : {}) });
     return { tenantId, actorId, clientId, caseIds, sent, target, send, dispatcher };
   };
-  /** Gövdede "Ad:" biçiminde değeri boş kalmış satır yok; konu dosya numarasıyla başlar. */
-  const expectNoBlankField = (mail: { subject: string; body: string }) => {
-    expect(mail.body).not.toMatch(/(No|Dairesi):[ \t]*$/m);
-    expect(mail.subject).not.toMatch(/^\s*-/);
+  /** R06 / S29 (talimat tercihi): müvekkile giden metin birebir budur; kişi ve dosya bilgisi taşımaz. */
+  const TEXT = {
+    GENEL_BILGILENDIRME: {
+      subject: 'Bilgilendirme',
+      body: 'Sayın müvekkilimiz, büromuzda yürütülen işlemler hakkında bilgi almak için bizimle iletişime geçebilirsiniz. Saygılarımızla, Telli Hukuk.',
+    },
+    DOSYA_DURUMU: {
+      subject: 'Dosya Bilgisi',
+      body: 'Sayın müvekkilimiz, dosyanızla ilgili bir bilgilendirme bulunmaktadır. Ayrıntılar için büromuzla iletişime geçebilirsiniz. Saygılarımızla, Telli Hukuk.',
+    },
   };
+  /** Kuraldan önce kurulan bürodaki değiştirilmemiş metin. */
+  const PREVIOUS = {
+    subject: '{{caseFileNumber}} - Dosya Bilgisi',
+    body: 'Sayın {{clientName}},\n\nDosyanızın büromuzdaki kayıt bilgileri aşağıdadır:\n\nDosya No: {{caseFileNumber}}\nİcra Dosya No: {{executionFileNumber}}\nİcra Dairesi: {{executionOfficeName}}\n\nDosyanızın güncel durumu için bizimle iletişime geçebilirsiniz.\n\nSaygılarımızla',
+  };
+  const setTemplate = (tenantId: string, code: string, data: { subject?: string; body?: string }) =>
+    db.messageTemplate.updateMany({ where: { tenantId, code }, data });
 
   it.each([...CLIENT_TEMPLATE_NOTIFICATION_CODES])('yüklenen %s metni katalog hedefiyle, eksik alan kalmadan gönderilir', async (templateCode) => {
     const office = await createSender(`gonderim-${templateCode.toLowerCase()}`, [{ visible: true, execution: true }]);
@@ -184,23 +197,62 @@ dbDescribe('Y-63 — varsayılan bildirim şablonları tek listeden (HTTP + Post
 
     expect(result.status).toBe('sent');
     expect(office.sent).toHaveLength(1);
-    expect(office.sent[0].body).toContain('Sentetik Müvekkil');
-    expect(`${office.sent[0].subject}${office.sent[0].body}`).not.toMatch(/{{|<p>/);
-    expectNoBlankField(office.sent[0]);
-    if (templateCode === 'DOSYA_DURUMU') {
-      expect(office.sent[0].subject).toContain(`-0-${suffix}`);
-      expect(office.sent[0].body).toContain('2026/1 Esas');
-    }
+    expect(office.sent[0]).toMatchObject(TEXT[templateCode]);
   });
 
-  it('dosyanın icra numarası ve dairesi kayıtlı değilse dosya durumu bildirimi boş satır taşımaz', async () => {
-    const office = await createSender('icrasiz', [{ visible: true }]);
+  it.each([
+    ['konusuna', 'GENEL_BILGILENDIRME', { subject: 'Bilgi {{clientName}}' }],
+    ['gövdesine', 'DOSYA_DURUMU', { body: 'Dosyanız: {{ caseFileNumber }}' }],
+    ['gövdesine tanınmayan', 'DOSYA_DURUMU', { body: 'Tutar: {{tutar-alani}}' }],
+  ] as const)('R06 / S29 — büro şablonunun %s alan eklenmişse bildirim gönderilmez (400, nedeni yazar); alan kalkınca büronun metni gider', async (_where, code, data) => {
+    const office = await createSender(`alan-${code.toLowerCase()}-${Object.keys(data)[0]}-${_where.length}`, [{ visible: true, execution: true }]);
+    await setTemplate(office.tenantId, code, data);
+
+    await expect(office.send(code, office.caseIds[0])).rejects.toMatchObject({
+      status: 400, response: { code: 'TEMPLATE_FIELDS_NOT_ALLOWED', message: expect.stringContaining('kişi ya da dosya alanı kullanılamaz') },
+    });
+    const resent = await office.dispatcher.resendForActor(office.tenantId, office.actorId, {
+      clientId: office.clientId, caseId: office.caseIds[0], templateCode: code, type: code, refType: 'Sentetik', refId: 's29', tokens: { clientName: 'X', caseFileNumber: 'Y' },
+    });
+    expect(resent).toMatchObject({ status: 'failed', failureCode: 'TEMPLATE_FIELDS_NOT_ALLOWED' });
+    expect(office.sent).toEqual([]);
+
+    await setTemplate(office.tenantId, code, { subject: 'Büronun konusu', body: 'Büronun alansız metni' });
+    expect((await office.send(code, office.caseIds[0])).status).toBe('sent');
+    expect(office.sent).toEqual([expect.objectContaining({ subject: 'Büronun konusu', body: 'Büronun alansız metni' })]);
+  });
+
+  it('R06 / S29 — önceki kurulumun değiştirilmemiş metni yerine yeni metin gider; kayıtlı şablon değişmez', async () => {
+    const office = await createSender('onceki', [{ visible: true, execution: true }]);
+    await setTemplate(office.tenantId, 'DOSYA_DURUMU', PREVIOUS);
 
     expect((await office.send('DOSYA_DURUMU', office.caseIds[0])).status).toBe('sent');
 
-    expectNoBlankField(office.sent[0]);
-    expect(office.sent[0].body).toMatch(/İcra Dosya No: Henüz kayıtlı değil$/m);
-    expect(office.sent[0].body).toMatch(/İcra Dairesi: Henüz kayıtlı değil$/m);
+    expect(office.sent).toEqual([expect.objectContaining(TEXT.DOSYA_DURUMU)]);
+    expect((await templates(office.tenantId)).find((row) => row.code === 'DOSYA_DURUMU')).toMatchObject(PREVIOUS);
+  });
+
+  it('R06 / S29 — alanlı metin kaydedilemez ve önizlenemez; öteki şablonlarda alan kullanılmaya devam eder', async () => {
+    const { tenantId, actorId } = await createOffice('yazim');
+    expect((await loadDefaults(actorId)).status).toBe(201);
+    const before = await templates(tenantId);
+    const id = (code: string) => before.find((row) => row.code === code)!.id;
+    const put = (code: string, data: object) => new MessageTemplateService(prisma, audit).update(tenantId, id(code), data as never);
+    const refused = { status: 400, response: { code: 'TEMPLATE_FIELDS_NOT_ALLOWED' } };
+
+    await expect(put('GENEL_BILGILENDIRME', { body: 'Sayın {{clientName}}' })).rejects.toMatchObject(refused);
+    await expect(put('DOSYA_DURUMU', { subject: '{{caseFileNumber}}' })).rejects.toMatchObject(refused);
+    expect(await templates(tenantId)).toEqual(before);
+    await put('CASE_OPENED', { body: 'Sayın {{clientName}}' });
+
+    const bare = await createOffice('yazim-yeni');
+    await expect(new MessageTemplateService(prisma, audit).create(bare.tenantId, {
+      code: 'DOSYA_DURUMU', name: 'Özel', category: 'CLIENT_INFO', channel: 'EMAIL', body: 'Dosya {{caseFileNumber}}',
+    })).rejects.toMatchObject(refused);
+    expect(await templates(bare.tenantId)).toEqual([]);
+
+    await setTemplate(tenantId, 'DOSYA_DURUMU', { body: 'Dosya {{caseFileNumber}}' });
+    expect((await post(`/message-templates/${id('DOSYA_DURUMU')}/render`, actorId)).status).toBe(400);
   });
 
   it('birden çok görünür dosyada katalog dosya seçmez; sunucu seçilmemiş dosya durumu bildirimini reddeder', async () => {
@@ -212,7 +264,7 @@ dbDescribe('Y-63 — varsayılan bildirim şablonları tek listeden (HTTP + Post
 
     expect((await office.send('GENEL_BILGILENDIRME')).status).toBe('sent');
     expect((await office.send('DOSYA_DURUMU', office.caseIds[1])).status).toBe('sent');
-    expect(office.sent[1].subject).toContain(`-1-${suffix}`);
+    expect(office.sent[1]).toMatchObject({ caseId: office.caseIds[1], ...TEXT.DOSYA_DURUMU });
   });
 
   it('görünmeyen ikinci dosya seçim istetmez: katalog görünür tek dosyayı verir', async () => {

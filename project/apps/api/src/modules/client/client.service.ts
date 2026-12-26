@@ -11,7 +11,8 @@ import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { PoaExpiryDeliveryService, type PoaExpiryDeliveryRunResult } from '../automation/poa-expiry-delivery.service';
 import { NotificationDispatcherService, type DispatchResult } from '../client-notification/notification-dispatcher.service';
-import { assertCaseStatusNotificationComplete, CASE_STATUS_FIELD_NOT_RECORDED } from '../client-notification/case-status-notification';
+import { assertCaseStatusNotificationComplete } from '../client-notification/case-status-notification';
+import { TEMPLATE_FIELDS_NOT_ALLOWED, TEMPLATE_FIELDS_NOT_ALLOWED_MESSAGE } from '../message-template/message-template-defaults';
 import { ClientNotificationHistoryAccessService } from '../client-notification/client-notification-history-access.service';
 import { buildClientFieldDiff, buildContactsDiff, buildClientRemoveSnapshot } from './client-audit.util';
 import { Prisma, type Client } from '@prisma/client';
@@ -1089,7 +1090,7 @@ export class ClientService {
 
     const client = await this.prisma.client.findFirst({
       where: { id, tenantId, isActive: true },
-      select: { id: true, name: true, firstName: true, lastName: true, email: true },
+      select: { id: true },
     });
     if (!client) throw new NotFoundException('Client not found');
 
@@ -1100,29 +1101,25 @@ export class ClientService {
             tenantId,
             caseClients: { some: { clientId: client.id } },
           },
-          select: {
-            id: true,
-            fileNumber: true,
-            executionFileNumber: true,
-            executionOffice: { select: { name: true } },
-          },
+          select: { id: true },
         })
       : null;
     if (input.caseId && !relatedCase) throw new NotFoundException('Case not found');
 
-    const tokens = buildTemplateNotificationTokens(client, relatedCase);
     const dedupeKey = this.buildTemplateNotificationDedupeKey(client.id, input.templateCode, relatedCase?.id ?? null, normalizedKey);
     const dispatch = await this.notificationDispatcher.dispatch(tenantId, userId, {
       clientId: client.id,
       caseId: relatedCase?.id,
       templateCode: input.templateCode,
       type: templateNotificationType(input.templateCode),
-      tokens,
-      persistedTokens: tokens,
+      tokens: {}, // R06 / S29: bu iki bildirim kişi ya da dosya alanı taşımaz
       refType: 'ClientWorkspaceTemplateNotification',
       refId: [client.id, relatedCase?.id ?? 'client', normalizedKey].join(':'),
       dedupeKey,
     });
+    if (dispatch.failureCode === TEMPLATE_FIELDS_NOT_ALLOWED) {
+      throw new BadRequestException({ code: TEMPLATE_FIELDS_NOT_ALLOWED, message: TEMPLATE_FIELDS_NOT_ALLOWED_MESSAGE });
+    }
 
     return buildTemplateNotificationCommandResult(client.id, relatedCase?.id ?? null, input.templateCode, dispatch);
   }
@@ -3016,23 +3013,6 @@ function buildDocumentRequestCommandResult(
     ...(notificationId ? { notificationId } : {}),
   };
 }
-function buildTemplateNotificationTokens(
-  client: { name?: string | null; firstName?: string | null; lastName?: string | null; email?: string | null },
-  relatedCase: { fileNumber?: string | null; executionFileNumber?: string | null; executionOffice?: { name?: string | null } | null } | null,
-): Record<string, string> {
-  const clientName = client.name || [client.firstName, client.lastName].filter(Boolean).join(' ') || 'M\u00fcvekkil';
-  return {
-    clientName,
-    caseFileNumber: relatedCase?.fileNumber ?? '',
-    executionFileNumber: relatedCase ? relatedCase.executionFileNumber?.trim() || CASE_STATUS_FIELD_NOT_RECORDED : '',
-    executionOfficeName: relatedCase ? relatedCase.executionOffice?.name?.trim() || CASE_STATUS_FIELD_NOT_RECORDED : '',
-    lawyerName: '',
-    officeName: '',
-    officePhone: '',
-    officeEmail: '',
-  };
-}
-
 function templateNotificationType(templateCode: ClientTemplateNotificationCode): string {
   if (templateCode === 'DOSYA_DURUMU') return 'DOSYA_DURUMU';
   return 'GENEL_BILGILENDIRME';

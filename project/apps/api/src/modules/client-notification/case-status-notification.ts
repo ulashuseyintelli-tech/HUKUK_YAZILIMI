@@ -1,9 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 
-/** Dosya durumu bildirimi (varsayılan şablon `DOSYA_DURUMU`): konu ve gövdesi dosya bilgisinden oluşur. */
+/** Dosya durumu bildirimi (varsayılan şablon `DOSYA_DURUMU`): hangi dosya için gönderildiği seçilir; metni dosya bilgisi taşımaz (R06 / S29). */
 export const CASE_STATUS_TEMPLATE_CODE = 'DOSYA_DURUMU';
-/** Dosyada karşılığı kayıtlı olmayan alanın müvekkile giden metni (boş satır yerine). */
-export const CASE_STATUS_FIELD_NOT_RECORDED = 'Henüz kayıtlı değil';
 const CASE_STATUS_FIELDS = ['caseFileNumber', 'executionFileNumber', 'executionOfficeName'] as const;
 
 /**

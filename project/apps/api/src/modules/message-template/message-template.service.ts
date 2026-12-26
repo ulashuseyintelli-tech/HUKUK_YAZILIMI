@@ -1,4 +1,4 @@
-import { defaultMessageTemplateRows, defaultMessageTemplateTokens } from './message-template-defaults';
+import { defaultMessageTemplateRows, defaultMessageTemplateTokens, fieldFreeTemplate } from './message-template-defaults';
 import { Injectable, NotFoundException, ConflictException, Optional } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
@@ -116,6 +116,7 @@ export class MessageTemplateService {
   }
 
   async create(tenantId: string, dto: CreateMessageTemplateDto) {
+    fieldFreeTemplate(dto.code, dto);
     // Check if code already exists
     const existing = await this.prisma.messageTemplate.findFirst({
       where: { tenantId, code: dto.code },
@@ -146,6 +147,7 @@ export class MessageTemplateService {
   async update(tenantId: string, id: string, input: UpdateMessageTemplateDto) {
     const dto = await validateMessageTemplateUpdate(input);
     const existing = await this.findOne(tenantId, id);
+    fieldFreeTemplate(existing.code, { subject: dto.subject ?? existing.subject, body: dto.body ?? existing.body });
 
     // System templates can only update body and subject
     if (existing.isSystem) {
