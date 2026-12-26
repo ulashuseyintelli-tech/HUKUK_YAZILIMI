@@ -7,8 +7,7 @@ import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonic
 
 /**
  * P4-1 — OfficeApprovalService substrate testleri.
- * KESİN: generic self-approval YASAK; DBIND §5 gereği yalnız CLIENT_PAYOUT_POST approve() için
- * PayoutApprovalPolicy eligible üst-seviye aktör istisnası var · approver=PARTNER∨canApproveOfficeActions ·
+ * KESİN: self-approval bütün türlerde YASAK (R06 / S34: müvekkile ödeme istisnası da kaldırıldı) · approver=PARTNER∨canApproveOfficeActions ·
  * status state-machine guard'lı · execution yalnız APPROVED'da · audit ham savedIntent SIZDIRMAZ (yalnız payloadHash).
  */
 
@@ -383,18 +382,10 @@ describe('PAYOUT-APPROVAL-2 OfficeApprovalService — actionCode dispatcher (CLI
     await expect(svc.approve('oar-1', APPROVER)).rejects.toBeInstanceOf(ForbiddenException);
   });
 
-  it('DBIND §5: eligible PARTNER kendi CLIENT_PAYOUT_POST talebini approve() ile onaylayabilir', async () => {
-    const selfPartner = partner({ id: REQUESTER });
-    const { svc, prisma } = make({
-      reqSeq: [payoutReq(), payoutReq({ status: 'APPROVED', approverUserId: REQUESTER })],
-      approverUser: selfPartner,
-    });
-
-    const res = await svc.approve('oar-1', REQUESTER, 'dbind §5');
-
-    expect(res.status).toBe('APPROVED');
-    expect(prisma.user.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: REQUESTER } }));
-    expect(prisma.officeApprovalRequest.updateMany).toHaveBeenCalledTimes(1);
+  it('R06 / S34: PARTNER kendi CLIENT_PAYOUT_POST talebini onaylayamaz; karar yazılmaz', async () => {
+    const { svc, prisma } = make({ reqSeq: [payoutReq()], approverUser: partner({ id: REQUESTER }) });
+    await expect(svc.approve('oar-1', REQUESTER)).rejects.toMatchObject({ status: 400, response: { code: 'SELF_APPROVAL_FORBIDDEN' } });
+    expect(prisma.officeApprovalRequest.updateMany).not.toHaveBeenCalled();
   });
 
   it('OWN-29-B: DBIND §5 COLLECTION_VOID icin uygulanmaz; eligible PARTNER self-approve edemez', async () => {
@@ -447,13 +438,13 @@ describe('PAYOUT-APPROVAL-2 OfficeApprovalService — actionCode dispatcher (CLI
     expect(prisma.officeApprovalRequest.updateMany).not.toHaveBeenCalled();
   });
 
-  it('DBIND §5: self requester CLIENT_PAYOUT_POST icin eligible degilse yine Forbidden ve karar yazilmaz', async () => {
+  it('R06 / S34: yetkisiz talep eden kendi CLIENT_PAYOUT_POST talebinde öz-onay reddini alır; karar yazılmaz', async () => {
     const { svc, prisma } = make({
       reqSeq: [payoutReq()],
       approverUser: { id: REQUESTER, isActive: true, tenantId: TENANT, lawyer: null },
     });
 
-    await expect(svc.approve('oar-1', REQUESTER)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(svc.approve('oar-1', REQUESTER)).rejects.toBeInstanceOf(BadRequestException);
     expect(prisma.officeApprovalRequest.updateMany).not.toHaveBeenCalled();
   });
 });
@@ -801,24 +792,17 @@ describe('OFFICE SLICE-02 — Self-Approval Person-Identity Enforcement (OFF/OD-
     expect(res.status).toBe('APPROVED');
   });
 
-  it('11. CLIENT_PAYOUT_POST: eligible PARTNER, FARKLI ama AYNI-Person UserAccount üzerinden bile self-approve EDEMEZ (istisna genişletilmedi)', async () => {
+  it('11. R06 / S34: CLIENT_PAYOUT_POST talebini aynı kişinin ikinci hesabı da onaylayamaz', async () => {
     const payoutReq = (over: Record<string, unknown> = {}) => mkReq({ actionCode: 'CLIENT_PAYOUT_POST', targetType: 'CLIENT_PAYOUT_REQUEST', targetRef: 'idem-1', ...over });
     const { svc, prisma } = make({
       reqSeq: [payoutReq(), payoutReq({ status: 'APPROVED', approverUserId: APPROVER2 })],
       usersById: {
         [REQUESTER]: { lawyer: { tenantId: TENANT, tckn: SYNTHETIC_TCKN }, staffMember: null },
-        // APPROVER2, REQUESTER'la AYNI tckn'i taşıyor (Person-match) ama FARKLI bir UserAccount —
-        // istisna yalnız approverUserId===requesterUserId (LİTERAL aynı hesap) için tanımlı, bu senaryo
-        // için isSameApprovalIdentity TRUE döner ama actionCode dalı hâlâ PayoutApprovalPolicy'yi DEĞİL,
-        // assertNotSelfApproval'ı tetikler MI? — HAYIR: assertApproveSelfApprovalPolicy CLIENT_PAYOUT_POST
-        // ise PayoutApprovalPolicy.assertEligible'ı çağırır (istisna TÜM Person-match'lere, yalnız actionCode'a
-        // göre uygulanıyor) — bu, ratifiye contract'ın "istisna actionCode bazlı, requester-kimliği bazlı DEĞİL"
-        // tasarımının doğal, kabul edilmiş bir sonucudur; bu test bunu AÇIKÇA belgeler.
         [APPROVER2]: eligiblePartnerWithIdentity({ tckn: SYNTHETIC_TCKN }),
       },
     });
-    const res = await svc.approve('oar-1', APPROVER2, 'dbind §5 cross-account');
-    expect(res.status).toBe('APPROVED');
+    await expect(svc.approve('oar-1', APPROVER2)).rejects.toMatchObject({ status: 400, response: { code: 'SELF_APPROVAL_FORBIDDEN' } });
+    expect(prisma.officeApprovalRequest.updateMany).not.toHaveBeenCalled();
   });
 
   it('13. reject(): farklı UserAccount + AYNI Person → reject (Person-aware block approve() dışında da çalışır)', async () => {

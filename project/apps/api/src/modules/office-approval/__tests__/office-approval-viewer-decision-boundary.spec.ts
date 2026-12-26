@@ -191,12 +191,12 @@ describe('2) rol kaynağı — karar anında DB\'den okunan rol', () => {
     expect(h.store.get('oar-a')).toMatchObject({ status: 'APPROVED', approverUserId: 'u-x' });
   });
 
-  it('DBIND §5 öz-onay istisnası VIEWER\'a açılmaz: VIEWER-PARTNER kendi CLIENT_PAYOUT_POST talebini onaylayamaz', async () => {
+  it('öz-onay istisnası yoktur (R06 / S34) ve VIEWER karar veremez: VIEWER-PARTNER kendi CLIENT_PAYOUT_POST talebini onaylayamaz', async () => {
     const h = officeHarness({ 'u-vp': { id: 'u-vp', role: 'VIEWER', lawyer: PARTNER } }, [
       pending('oar-self', 'CLIENT_PAYOUT_POST', { requesterUserId: 'u-vp' }),
     ]);
-    const err = await h.svc.approve('oar-self', 'u-vp', 'uygun').catch((e: unknown) => e);
-    expectDecisionDenied(err);
+    // Öz-onay yasağı rol denetiminden önce çalışır: 400; yazma yok.
+    await expect(h.svc.approve('oar-self', 'u-vp', 'uygun')).rejects.toMatchObject({ status: 400, response: { code: 'SELF_APPROVAL_FORBIDDEN' } });
     h.expectNoWrites('oar-self');
   });
 

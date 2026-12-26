@@ -196,19 +196,25 @@ describeDb('K-EK-03 — tek ve iki kişilik büroda bağımsız onay (gerçek HT
     expect(await works[work].done(owner)).toBe(true);
   });
 
-  it('kendi karar kuralı olan türlerde bu neden yazılmaz: müvekkile ödemede dar istisna (DBIND §5) sürer, mali bildirim kendi ekranındadır', async () => {
+  it('mali bildirimde bu neden yazılmaz (kendi ekranındadır); R06 / S34: müvekkile ödemede tek avukat kendi talebini onaylayamaz, neden yazılır ve talep bekler', async () => {
     const { tenantId, partner } = await office();
     const owner = await partner(1);
     for (const [actionCode, targetType] of [
-      ['CLIENT_PAYOUT_POST', 'CLIENT_PAYOUT_REQUEST'], ['CLIENT_FINANCIAL_DISCLOSURE_APPROVE', 'CLIENT_FINANCIAL_DISCLOSURE_VERSION'],
+      ['CLIENT_FINANCIAL_DISCLOSURE_APPROVE', 'CLIENT_FINANCIAL_DISCLOSURE_VERSION'], ['CLIENT_PAYOUT_POST', 'CLIENT_PAYOUT_REQUEST'],
     ]) {
       const request = await approvals.createPendingRequest({
         tenantId, requesterUserId: owner, actionCode, targetType, targetRef: 'sentetik', savedIntent: {}, idempotencyKey: randomUUID(),
       });
       for (const source of [request, await detail(owner, request.id)]) {
         expect([actionCode, source]).toEqual([actionCode, expect.objectContaining({ independentApproverCount: 0 })]);
-        expect(source).not.toHaveProperty('blockedReason');
+        expect((source as { blockedReason?: string }).blockedReason).toBe(actionCode === 'CLIENT_PAYOUT_POST' ? 'NO_INDEPENDENT_APPROVER' : undefined);
       }
+      if (actionCode !== 'CLIENT_PAYOUT_POST') continue;
+      const own = await http.post(owner, `/office-approvals/${request.id}/approve`);
+      expect([own.status, own.body.code]).toEqual([400, 'SELF_APPROVAL_FORBIDDEN']);
+      const second = await partner(2);
+      expect((await detail(second, request.id)).canDecide).toBe(true);
+      expect((await http.post(second, `/office-approvals/${request.id}/approve`)).status).toBe(201);
     }
   });
 });

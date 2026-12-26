@@ -219,8 +219,8 @@ export function PayoutCreateModal({
                 )}
               </div>
               <p className="text-xs text-gray-600">
-                Bu tutarda payout <strong>onay talebi</strong> oluşturulacak; PARTNER/MANAGER onayı
-                sonrası kesinleşecektir. Devam edilsin mi?
+                Bu tutarda payout <strong>onay talebi</strong> oluşturulacak; sizden başka bir yetkili
+                onayladıktan sonra kesinleştirilebilecektir. Devam edilsin mi?
               </p>
               {submitError && (
                 <div className="flex items-start gap-2 text-red-600 text-xs">
