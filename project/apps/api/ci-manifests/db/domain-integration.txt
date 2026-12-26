@@ -546,6 +546,9 @@ src/modules/stage-trigger/__tests__/uyap-prepare-opening-expense-requirement.htt
 #   ayni); avans yoklugu "0 TL" diye yazilmaz. Duzeltmesiz kodla 14 testin 11i DUSER, 3 kontrol GECER (RED kanitlandi). Gercek UYAP
 #   gonderimi YOK. Bu konum bilerek dosya sonu DEGIL: es zamanli PR lar sona ekler.
 src/modules/stage-trigger/__tests__/uyap-prepare-context.http.db-gated.integration.spec.ts
+# R06b A3: UYAP hazirligi odeyen muvekkil belirsizse (ortak dosya, muvekkilsiz dosya) ya da avans TL degilse hazir demez, nedenini yazar; gonderim yapmaz.
+#   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 6 testin 6'si duser.
+src/modules/stage-trigger/__tests__/uyap-prepare-payer.http.db-gated.integration.spec.ts
 
 # ── MUHASEBE DEFTERI: ACILIS DEVRI (owner karari 2026-10-02 "O1 + O2") ──
 #   Ekstre acilisi sabit 0,00 idi; kapanis yalniz donem ici hareketlerin toplamiydi. Donem baslangicindan ONCEKI

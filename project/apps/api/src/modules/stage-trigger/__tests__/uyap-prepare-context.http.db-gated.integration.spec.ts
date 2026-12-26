@@ -318,7 +318,7 @@ describeWithDisposableDb('UYAP hazırlığı — büro / kullanıcı bağlamı v
       expect((await prepare(caseId)).body).toEqual({
         action: 'READY',
         caseStatus: 'READY_FOR_UYAP',
-        suggestion: { title: "UYAP'a gönderime hazır", description: 'Bakiyeniz yeterli (1.000,00 TL). Gönderim yapabilirsiniz.', packageCode: 'UYAP_PRE' },
+        suggestion: { title: 'Masraf kontrolü tamamlandı', description: 'Masraf avansı yeterli (1.000,00 TL). Bu sonuç UYAP gönderimi yapmaz; gönderim yetkisi ayrıca denetlenir.', packageCode: 'UYAP_PRE' },
       });
     });
   });

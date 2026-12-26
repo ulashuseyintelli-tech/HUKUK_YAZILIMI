@@ -210,11 +210,11 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
         enter: () => db.caseBalance.update({ where: { caseId: w.caseId }, data: { balance: 811 } }),
         open: {
           action: 'READY', caseStatus: 'READY_FOR_UYAP',
-          suggestion: { title: "UYAP'a gönderime hazır", description: 'Bakiyeniz yeterli (811,00 TL). Gönderim yapabilirsiniz.', packageCode: 'UYAP_PRE' },
+          suggestion: { title: 'Masraf kontrolü tamamlandı', description: 'Masraf avansı yeterli (811,00 TL). Bu sonuç UYAP gönderimi yapmaz; gönderim yetkisi ayrıca denetlenir.', packageCode: 'UYAP_PRE' },
         },
         hidden: {
           action: 'READY', caseStatus: 'READY_FOR_UYAP',
-          suggestion: { title: "UYAP'a gönderime hazır", description: `Masraf avansı yönünden engel yok. Gönderim yapabilirsiniz. ${NOTICE}`, packageCode: 'UYAP_PRE' },
+          suggestion: { title: 'Masraf kontrolü tamamlandı', description: `Masraf avansı yönünden engel yok. Bu sonuç UYAP gönderimi yapmaz; gönderim yetkisi ayrıca denetlenir. ${NOTICE}`, packageCode: 'UYAP_PRE' },
         },
       },
     ];

@@ -700,11 +700,14 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
       });
 
       await credit(caseId, 957.9);
+      // R06b A3: bakiye yetse de bağlı müvekkili olmayan dosya hazır sayılmaz.
+      expect((await prepare(caseId)).body).toMatchObject({ action: 'BLOCKED', suggestion: { title: 'Masrafı ödeyecek müvekkil belirsiz' } });
+      await prisma.case.update({ where: { id: caseId }, data: { clientId } });
 
       expect((await prepare(caseId)).body).toEqual({
         action: 'READY',
         caseStatus: 'READY_FOR_UYAP',
-        suggestion: { title: "UYAP'a gönderime hazır", description: 'Bakiyeniz yeterli (957,90 TL). Gönderim yapabilirsiniz.', packageCode: 'UYAP_PRE' },
+        suggestion: { title: 'Masraf kontrolü tamamlandı', description: 'Masraf avansı yeterli (957,90 TL). Bu sonuç UYAP gönderimi yapmaz; gönderim yetkisi ayrıca denetlenir.', packageCode: 'UYAP_PRE' },
       });
     });
 
@@ -743,8 +746,8 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
         action: 'READY',
         caseStatus: 'READY_FOR_UYAP',
         suggestion: {
-          title: "UYAP'a gönderime hazır",
-          description: 'Kayıtlı açılış masrafı karşılandı. Gönderim yapabilirsiniz.',
+          title: 'Masraf kontrolü tamamlandı',
+          description: 'Kayıtlı açılış masrafı karşılandı. Bu sonuç UYAP gönderimi yapmaz; gönderim yetkisi ayrıca denetlenir.',
           packageCode: 'UYAP_PRE',
         },
       });
