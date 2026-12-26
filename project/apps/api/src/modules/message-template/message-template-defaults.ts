@@ -47,7 +47,7 @@ export const TEMPLATE_FIELDS_NOT_ALLOWED = 'TEMPLATE_FIELDS_NOT_ALLOWED';
 export const TEMPLATE_FIELDS_NOT_ALLOWED_MESSAGE =
   'Bu bildirimin konusunda ve metninde kişi ya da dosya alanı kullanılamaz. Alanlar şablondan kaldırılınca bildirim gönderilebilir.';
 
-const isFieldFreeTemplate = (code: string): code is keyof typeof FIELD_FREE_TEXTS =>
+export const isFieldFreeTemplate = (code: string): code is keyof typeof FIELD_FREE_TEXTS =>
   Object.prototype.hasOwnProperty.call(FIELD_FREE_TEXTS, code);
 
 /**
@@ -55,7 +55,8 @@ const isFieldFreeTemplate = (code: string): code is keyof typeof FIELD_FREE_TEXT
  * gövdesinde `{{` olan metin reddedilir (400). Öteki şablonlar aynen döner. Kural yazım anında ve gönderimde uygulanır;
  * kuraldan önce kaydedilmiş büro şablonu da alanla gönderilemez.
  *
- * @remarks Çağrıldığı yerler: MessageTemplateService.create; ClientNotificationService.createEmailTemplate; assertFieldFreeUpdate; MessageTemplateController.renderTemplate (önizleme);
+ * @remarks Çağrıldığı yerler: MessageTemplateService.create; ClientNotificationService.createEmailTemplate / getEmailTemplates /
+ * sendEmailForActor / sendSmsForActor; assertFieldFreeUpdate; MessageTemplateController.renderTemplate (önizleme);
  * NotificationDispatcherService.dispatch / dispatchQueuedIntent
  */
 export function fieldFreeTemplate<T extends { subject?: string | null; body: string }>(code: string, template: T): T {

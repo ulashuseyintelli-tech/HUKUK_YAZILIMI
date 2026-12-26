@@ -271,6 +271,54 @@ dbDescribe('F07 PR-7 — şablon ikinci yazım yolu ve ekstre resend kapısı (H
       expect([response.status, response.body]).toEqual([404, missing.body]);
       expect(await row(foreign.id)).toEqual(before);
     });
+
+    describe('müvekkil ekranından e-posta', () => {
+      const PREVIOUS = {
+        subject: '{{caseFileNumber}} - Dosya Bilgisi',
+        body: 'Sayın {{clientName}},\n\nDosyanızın büromuzdaki kayıt bilgileri aşağıdadır:\n\nDosya No: {{caseFileNumber}}\nİcra Dosya No: {{executionFileNumber}}\n'
+          + 'İcra Dairesi: {{executionOfficeName}}\n\nDosyanızın güncel durumu için bizimle iletişime geçebilirsiniz.\n\nSaygılarımızla',
+      };
+      const list = async () => (await http().get('/client-notifications/templates').set('x-test-user-id', actorId)).body as Array<{ id: string; subject: string; body: string; unavailableReason?: string }>;
+      const post = (path: string, body: object) => http().post(`/client-notifications/${path}`).set('x-test-user-id', actorId).send({ clientId, type: 'GENEL_BILGILENDIRME', ...body });
+
+      it('şablon listesi değiştirilmemiş eski metni yeni metin olarak verir; alanlı büro şablonunu nedeniyle kullanılamaz gösterir; kayıt değişmez', async () => {
+        const untouched = await makeTemplate({ code: 'DOSYA_DURUMU', category: 'CLIENT_INFO', isSystem: true, ...PREVIOUS });
+        const edited = await makeTemplate({ code: 'GENEL_BILGILENDIRME', category: 'CLIENT_INFO', isSystem: true, ...FIELDS });
+        const rows = await list();
+        const shown = rows.find((item) => item.id === untouched.id)!;
+        expect([shown.subject, shown.body.includes('{{'), shown.unavailableReason]).toEqual(['Dosya Bilgisi', false, undefined]);
+        expect(rows.find((item) => item.id === edited.id)).toMatchObject({ unavailableReason: expect.stringContaining('alanı kullanılamaz') });
+        expect(await row(untouched.id)).toMatchObject(PREVIOUS);
+      });
+
+      it('şablondan gönderim sunucunun metniyle yapılır: başka metin ve alanlı şablon 400, SMTP yok; aynı metin bir kez gider', async () => {
+        const template = await makeTemplate({ code: 'DOSYA_DURUMU', category: 'CLIENT_INFO', isSystem: true, ...PREVIOUS });
+        const edited = await makeTemplate({ code: 'GENEL_BILGILENDIRME', category: 'CLIENT_INFO', isSystem: true, ...FIELDS });
+        const before = await sideEffects();
+        // Eski açık sayfa: ad yerine konmuş ve dosya numarası elle yazılmış metin.
+        const filled = { subject: 'f07p7 - Dosya Bilgisi', body: 'Sayın Sentetik Muvekkil, Dosya No: f07p7' };
+        const changed = await post('send-email', { templateId: template.id, ...filled });
+        expect([changed.status, changed.body.code]).toEqual([400, 'TEMPLATE_TEXT_CHANGED']);
+        const unavailable = await post('send-email', { templateId: edited.id, ...filled });
+        expect([unavailable.status, unavailable.body.code]).toEqual(REFUSED);
+        expect(await sideEffects()).toMatchObject({ notifications: before.notifications, attempts: before.attempts });
+
+        const { subject, body } = (await list()).find((item) => item.id === template.id)!;
+        expect((await post('send-email', { templateId: template.id, subject, body: `${body}\r\n` })).status).toBe(201);
+        expect(attempts).toBe(before.attempts + 1);
+        // Şablonsuz serbest metin eskisi gibi gider (S29 yalnız iki genel bildirimin şablonunu kapsar).
+        expect((await post('send-email', { subject: 'Konu', body: 'Elle yazılmış metin' })).status).toBe(201);
+      });
+
+      it('genel bilgilendirme türünde doldurulmamış alan taşıyan e-posta ve SMS gönderilmez', async () => {
+        const before = await sideEffects();
+        for (const [path, body] of [['send-email', PREVIOUS], ['send-email', { subject: 'Konu', body: FIELDS.body }], ['send-sms', { body: FIELDS.body }]] as const) {
+          const refused = await post(path, body);
+          expect([path, refused.status, refused.body.code]).toEqual([path, ...REFUSED]);
+        }
+        expect(await sideEffects()).toMatchObject({ notifications: before.notifications, attempts: before.attempts });
+      });
+    });
   });
 
   describe('POST /client-notifications/resend — ekstre şablonu', () => {

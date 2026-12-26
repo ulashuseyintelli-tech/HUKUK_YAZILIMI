@@ -1526,9 +1526,14 @@ function SendEmailModal({ client, onClose }: { client: any; onClose: () => void 
             >
               <option value="">Şablon seçin veya manuel yazın</option>
               {templates.map(t => (
-                <option key={t.id} value={t.id}>{t.name}</option>
+                <option key={t.id} value={t.id} disabled={!!t.unavailableReason}>
+                  {t.unavailableReason ? `${t.name} (kullanılamaz)` : t.name}
+                </option>
               ))}
             </select>
+            {templates.filter(t => t.unavailableReason).map(t => (
+              <p key={t.id} className="mt-1 text-xs text-amber-800">{t.name}: {t.unavailableReason}</p>
+            ))}
           </div>
 
           {/* Bildirim Türü */}
