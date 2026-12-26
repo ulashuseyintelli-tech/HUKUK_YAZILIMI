@@ -259,4 +259,36 @@ describeDb("FINAL R06b S21 — ekrandan açılan tebligatın borçlusu ve incele
       expect((await t.create({ caseDebtorId: institution.caseDebtorId })).status).toBe(400);
     });
   });
+
+  describe("elle durum (K7, K8)", () => {
+    const untouched = async (t: Awaited<ReturnType<typeof world>>) => {
+      expect(await db.caseDebtor.findUniqueOrThrow({ where: { id: t.caseDebtorId } })).toMatchObject({ serviceStatus: "NOT_STARTED", deliveredAt: null });
+      expect(await db.serviceHistory.count({ where: { caseDebtorId: t.caseDebtorId } })).toBe(0);
+    };
+
+    it("kararsız MERNİS adresinde muhtar yazılmaz; olası son gün ve posta sonucu yolu söylenir; karar verilince yazılır", async () => {
+      const t = await world({ tk21_2Eligibility: null });
+      const res = await t.manual({ addressId: t.addressId });
+      expect(res.status).toBe(400);
+      for (const text of ["Olası son gün: 27 Tem 2026", "İnceleme beklemek süreyi durdurmaz.", "Tebligat kartından girin"]) expect(res.body.message).toContain(text);
+      const blind = await t.manual({});
+      expect([blind.status, blind.body.message]).toEqual([400, expect.stringContaining("adresi seçin")]);
+      await untouched(t);
+      await db.debtorAddress.update({ where: { id: t.addressId }, data: { tk21_2Eligibility: "APPLICABLE" } });
+      expect((await t.manual({ addressId: t.addressId })).status).toBe(200);
+      await db.debtorAddress.update({ where: { id: t.addressId }, data: { tk21_2Eligibility: null } });
+      expect((await t.manual({ addressId: t.addressId, notes: "Sentetik not" })).status).toBe(200); // aynı tarih: yeni kesin yazım değil
+      expect((await t.manual({ addressId: t.addressId, deliveredAt: "2026-07-24" })).status).toBe(400);
+    });
+
+    it("bilinen adreste yazılır; tereke borçlusunda hiçbir adreste yazılmaz", async () => {
+      const t = await world({ type: "DECLARED", source: "CLIENT", tk21_2Eligibility: null });
+      await db.debtor.update({ where: { id: t.debtorId }, data: { type: "ESTATE" } });
+      const res = await t.manual({ addressId: t.addressId });
+      expect([res.status, res.body.message]).toEqual([400, expect.stringContaining("Tereke borçlusunun tebligatı ayrı inceleme gerektirir.")]);
+      await untouched(t);
+      await db.debtor.update({ where: { id: t.debtorId }, data: { type: "INDIVIDUAL" } });
+      expect((await t.manual({ addressId: t.addressId })).status).toBe(200);
+    });
+  });
 });

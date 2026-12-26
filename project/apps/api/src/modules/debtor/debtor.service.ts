@@ -62,7 +62,7 @@ import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit
 import { addressFullText, deleteDebtorAddress, editDebtorAddress, recordAddressHistory } from "./address-edit";
 import { AddressLegalStatus, typeDerivedFields } from "./address-legal-rules";
 import { DELIVERY_STATUSES, TEBLIGAT_SYNC_NOTE, TK212_WITHDRAWAL_NOTE, isSourceKnown, loadServiceStatusHistory, lockHistoryAddress, lockServiceStatus, serviceStateFrom, type ServiceState } from "./service-status-history";
-import { AWAITING_TK21_2_REVIEW, describeTk212Review, type Tk212Review } from "./tk212-review";
+import { AWAITING_TK21_2_REVIEW, describeTk212Review, separateReviewOf, type Tk212Review } from "./tk212-review";
 import { debtorLinkOf, TO_DEBTOR_TYPES } from "./tebligat-debtor-link";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort — bkz. Safe çağrı deseni).
@@ -2733,6 +2733,28 @@ export class DebtorService {
     return reviews;
   }
 
+  /**
+   * Elle durum ekranı da muhtara bırakılan evrakta TK 21/2 kararı olmadan ya da tereke / kamu kurumu borçlusunda kesin tebliğ yazamaz
+   * (R06b S21 K7, K8): hiçbir şey yazılmaz, olası son gün söylenir ve posta sonucu akışına yönlendirilir.
+   */
+  private async assertMuhtarWritable(
+    tx: Prisma.TransactionClient, tenantId: string, link: { id: string; caseId: string; debtorId: string }, addressId: string | null, date: Date | null,
+  ): Promise<void> {
+    const tebligat = { caseId: link.caseId, caseDebtorId: link.id, tebligatType: "ODEME_EMRI" as const };
+    const mernis = await tx.debtorAddress.findMany({ where: { debtorId: link.debtorId, type: "MERNIS", ...(addressId && { id: addressId }) } });
+    const undecided = mernis.find((row) => row.tk21_2Eligibility !== "APPLICABLE");
+    const separate = await separateReviewOf(tx, tenantId, tebligat);
+    if (!separate && !undecided) return;
+    if (!separate && !addressId) throw new BadRequestException("Evrakın bırakıldığı adresi seçin; MERNİS adresinde TK 21/2 kararı aranır.");
+    const review = await describeTk212Review(tx, this.legalPeriodCalculationService, tenantId, {
+      ...tebligat, addressId, addressType: undecided ? "MERNIS" : "BILINEN", addressText: undecided ? addressFullText(undecided) : "", pttResultDate: date,
+    });
+    throw new BadRequestException({
+      code: "MUHTAR_REVIEW_REQUIRED",
+      message: `Muhtara bırakıldı durumu ve tebliğ tarihi buradan kesin yazılmaz; kayıt yapılmadı. ${review.text}${separate ? "" : " Evrakın posta sonucunu Tebligat kartından girin; olası süre ve inceleme görevi orada izlenir."}`,
+    });
+  }
+
   /** Kayıtlı durum değişmez (kesin tebliğ yazılmadı); yalnız "başlatılmadı" yerine evrakın muhtarda olduğu söylenir. */
   private serviceLabelOf(status: ServiceStatus, caseDebtor: any, review?: Tk212Review): string {
     return review && ["NOT_STARTED", "READY", "SENT"].includes(status) ? "Muhtara bırakıldı — inceleme bekliyor" : this.computeServiceLabel(status, caseDebtor);
@@ -2984,6 +3006,9 @@ export class DebtorService {
         if (!currentStatus) throw new NotFoundException("Borçlu bulunamadı");
         assertTransition(currentStatus);
         if (addressId && !(await lockHistoryAddress(tx, addressId))) addressId = null; // bu arada silinmiş; metni ve türü satırda kalır
+        // Önceden yazılmış muhtar kaydının tebliğ tarihine dokunmayan düzeltme (not, takip no) yeni bir kesin yazım değildir.
+        const redates = currentStatus !== "MUHTAR" || (!!deliveredAt && deliveredAt.getTime() !== caseDebtor.deliveredAt?.getTime());
+        if (newStatus === "MUHTAR" && redates) await this.assertMuhtarWritable(tx, tenantId, caseDebtor, addressId, deliveredAt);
 
         // Verilmeyen alan yazılmaz; eşzamanlı yazımın değeri eski okumayla ezilmez
         await tx.caseDebtor.update({
