@@ -354,7 +354,8 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     const actualRows = (postingKey?: string) => db.balanceLedger.findMany({ where: { tenantId, entryKind: 'EXPENSE_ACTUAL', ...(postingKey ? { postingKey } : {}) } });
     const ledgerJournals = () => db.accountingJournalEntry.count({ where: { tenantId, sourceType: 'BALANCE_LEDGER' } });
     const intents = () => db.clientNotification.findMany({ where: { tenantId } });
-    beforeEach(() => {
+    beforeEach(async () => {
+      await db.client.updateMany({ where: { tenantId }, data: { email: 'client@example.test' } }); // adressiz müvekkile bildirim hazırlanmaz (S12)
       dispatchQueuedIntent = jest.fn(async () => ({ status: 'sent' }));
       notifications = new ClientNotificationService(db as any, {} as any);
       posting = new CaseBalanceService(db, new AccountingJournalWriterService(db), notifications, { dispatchQueuedIntent } as any);
