@@ -202,6 +202,12 @@ describeDb("FINAL-R03 K-EK-20 — müvekkil kimliği etkin türe göre okunur (g
 
     it.each(["KIRA", "NAFAKA"] as const)("%s takip talebi metni de şirketin VKN'sini yazar (bu şablonlarda vergi numarası satırı yoktu)", async (subCategory) => {
       await db.case.update({ where: { id: w.c.c4 }, data: { type: "GENERAL_EXECUTION", subCategory } });
+      // Nafaka takip talebi ilam bilgisi olmadan üretilmez (YR-1)
+      if (subCategory === "NAFAKA") {
+        await db.caseJudgment.create({
+          data: { tenantId: (await db.case.findUniqueOrThrow({ where: { id: w.c.c4 } })).tenantId, caseId: w.c.c4, courtName: "Sentetik Aile Mahkemesi", caseNo: "2025/1", decisionNo: "2025/2", decisionDate: new Date("2025-12-01") },
+        });
+      }
       await seed({ type: "PERSON", tckn, identityNo: tckn });
       await update({ type: "COMPANY", companyName: COMPANY_NAME, vkn });
 

@@ -133,6 +133,10 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
       return caseId;
     };
     ids.plain = await newCase('duz', 'GENERAL_EXECUTION');
+    // İcra emri ilam bilgisi olmadan üretilmez (YR-1)
+    await prisma.caseJudgment.create({
+      data: { tenantId, caseId: ids.plain, courtName: 'Sentetik 1. Asliye Hukuk Mahkemesi', caseNo: '2025/1', decisionNo: '2025/2', decisionDate: new Date('2025-12-01') },
+    });
     ids.check = await newCase('cek', 'CHECK');
     await prisma.caseInstrument.create({
       data: { tenantId, caseId: ids.check, instrumentType: 'CEK', serialNo: 'S-1', amount: 100, currency: 'TRY', bankName: 'Sentetik Banka', issueDate: new Date('2026-01-01T00:00:00.000Z') } as never,

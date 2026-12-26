@@ -124,6 +124,8 @@ type Fingerprints = Record<string, string>;
 // yenilendi. Bu düzenekte alacaklı adresi çözümleyiciden "Sokak, İlçe/İl" olarak gelir; eski çıktı
 // ilçe / ili ikinci kez ekliyordu, yenisi bir kez yazar. Tutar satırları ve diğer 19 çıktı aynıdır;
 // metin kanıtı: template-engine-creditor-address-once-f08.spec.ts.
+// R06b YR-1: icra emri artık ilam bilgisi olmadan üretilmiyor; düzenek dosyasına ilam kaydı eklendi ve YALNIZ `*:icra-emri`
+// değerleri (ilam satırı boşken dolu oldu) yenilendi. Takip talebi, ödeme emri, dilekçe ve merkezi uç değerleri aynıdır.
 const GOLDEN: Record<string, Fingerprints> = {
   TRY: {
     'metin:takip-talebi': 'f2ee2ef82cb9cd4e7a0e59956f6357c546e0b5209f8cdcff3491af83e72e2ae9',
@@ -136,11 +138,11 @@ const GOLDEN: Record<string, Fingerprints> = {
     'udf:odeme-emri': '0d24f8786d6aa545b1c47e613b5daea09a78259e99c746d4da7707a0c7f3486e',
     'word:odeme-emri': '3d1312465b3376f6ed762b7f089003c5d1beb4796a6995525a0babbdb48e8548',
     'pdf:odeme-emri': '36fbda3432aa633e1eb5e95ebc185ca5036128c6c5eaa140063f1c6552c20ee3',
-    'metin:icra-emri': '4955095f14914c49477346d1554940092f97573817a360bdaf85d6de6df37af6',
-    'xml:icra-emri': '3ed0c759185a532f5469bb4d5645e5c305aa4ea1c0e720dd6cd0aa9601f6201a',
-    'udf:icra-emri': '1468e301efbadac9214927104034b3aa8f9a985723a54a298ba414b6dc6d8fa9',
-    'word:icra-emri': 'e9429dc8f888fb2893a9c5c62a46d48c856b1de484b23dd6ad82fdb9a9c6af54',
-    'pdf:icra-emri': 'ea5418c37402f9e42816fc8e9f80eebe372fb5528b1828200f73a32c130edca1',
+    'metin:icra-emri': 'da1a87c4956f421fb5c4ed0ceae4ff0cd0b1d6fb21b0d02585d4d6e8db4243d5',
+    'xml:icra-emri': 'c53d4b8aad30f3829a5869a9c27233a76989f335da22210bbf9e0ed40189023f',
+    'udf:icra-emri': 'f8bed1e32ca424b65221f9c3758b2ee22cbc0df26e2bd2b73be8b3566d1c7d65',
+    'word:icra-emri': '632f0d89774da2241f61c5c41c187b8965b288ed14178b4cb969d9b9f5ff27fb',
+    'pdf:icra-emri': '741ae7507dec8e4ec075e76891b5b07c4b794fa6d6796882b8f53111463e09ce',
     'dilekce:itirazin-iptali': '4b99d48c12b168d5a2c1c7ee6692405fc606e2b398fefd6a88f7a7da298c95bb',
     'dilekce-word:itirazin-iptali': 'c1e9ca87149b327a84c4d2b439f14230db336077cfd37dd0480b4826f2ea1e6a',
     'dilekce:tasarrufun-iptali': '4128d2a923c85caee93154fff48ceea03b67c8b2e5ff703b108f32ab1a31e24c',
@@ -159,11 +161,11 @@ const GOLDEN: Record<string, Fingerprints> = {
     'udf:odeme-emri': 'f429761c988079efa6c0d959d746f70e0fb515f0191243b46dc47a95cf9ebf7c',
     'word:odeme-emri': '5a753daf621589dca102e5cf2bf077c6fa5cc87ea302be2c8b738347020fba4e',
     'pdf:odeme-emri': '1f414f446830a2c663f1180d63b7bf36998d28f279200d6ba665200f10cb5327',
-    'metin:icra-emri': '55302895b065eb5f4d82c1d5dda5cbec48d9051895fc5d34e1d7692abc584c5d',
-    'xml:icra-emri': 'decc9b07ad5a29a354c4da44f5c74b4295d9f75918598a8a3fc75c436a17c777',
-    'udf:icra-emri': '1f3683933d456203722b849bb3d10b55da1cce587452e18b9427b1b8487b4486',
-    'word:icra-emri': '3d967d77159f0fef49b895418b3fe99f2ba567ebf8ad4971513b9eb3381ede22',
-    'pdf:icra-emri': 'd43c7d324da3dd7af1795259d74433f8e8cd79cb5eecd5392713e0febcfe2c30',
+    'metin:icra-emri': '4627ad59b5f0a05e3d8c403cecd47f2f90f456fcc2c5fd3ff31ca162a19719c7',
+    'xml:icra-emri': '28d74041f23da1481e4cc0e8281298d45442599bb96de3a57a4ada2b424c90f9',
+    'udf:icra-emri': '800c6c7e3d4bb7ec007098202b2ceb874da7f02638a2425a5c69c63327c86eb3',
+    'word:icra-emri': 'f80749c73b1c9a6a56b255057b65c4fdf5822186727956fb3be1fe0dd0d70af8',
+    'pdf:icra-emri': '89df6bd3045d0be5aa7f16dde795a0d4c06d6309a351413eb65c9aeed1a17e89',
   },
   MERKEZI_TRY: {
     'xml': 'ce388662b8af1e6e09e044dbfb15bd7cddaf133dae657632e25fb6a47c2d67b3',
@@ -291,6 +293,10 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
       ...body,
     });
     expect({ fileNumber, status: res.status, message: res.body?.message }).toEqual({ fileNumber, status: 201, message: undefined });
+    // İcra emri ilam bilgisi olmadan üretilmez (YR-1); burada sınanan toplam ve biçim olduğundan ilam tamdır
+    await prisma.caseJudgment.create({
+      data: { tenantId, caseId: res.body.id, courtName: 'Sentetik 1. Asliye Hukuk Mahkemesi', caseNo: '2025/1', decisionNo: '2025/2', decisionDate: new Date('2025-12-01') },
+    });
     return res.body.id as string;
   };
 

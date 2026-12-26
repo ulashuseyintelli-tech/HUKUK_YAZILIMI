@@ -300,7 +300,12 @@ describe('TemplateEngineService — resmî çıktı ret kapısı HER üretim yol
     const prisma: any = {
       case: { findFirst: jest.fn(async () => caseRecord) },
       caseInstrument: { findMany: jest.fn(async () => []) },
-      caseJudgment: { findFirst: jest.fn(async () => null) },
+      // İcra emri ilam bilgisi ister (YR-1); burada sınanan toplam denetimi olduğundan ilam tamdır
+      caseJudgment: {
+        findMany: jest.fn(async () => [
+          { courtName: 'Sentetik 1. Asliye Hukuk Mahkemesi', caseNo: '2025/1', decisionNo: '2025/2', decisionDate: new Date('2025-12-01T00:00:00.000Z') },
+        ]),
+      },
       caseLease: { findFirst: jest.fn(async () => null) },
       formType: { findUnique: jest.fn(async () => null) },
       documentArtifact: artifact,
@@ -417,7 +422,9 @@ describe('TemplateEngineService — resmî çıktı ret kapısı HER üretim yol
 
       expect(takip).toEqual(service.generateTakipTalebi(data));
       expect(odeme).toEqual(service.generateOdemeEmri(data));
-      expect(icra).toEqual(service.generateIcraEmri(data));
+      // İcra emri ayrıca ilam bilgisini basar (YR-1); ham üretime aynı bilgi verilir
+      const courtInfo = { name: 'Sentetik 1. Asliye Hukuk Mahkemesi', caseNumber: '2025/1', decisionNumber: '2025/2', decisionDate: '2025-12-01' };
+      expect(icra).toEqual(service.generateIcraEmri({ ...data, courtInfo }));
       for (const doc of [takip, odeme, icra]) expect(Object.keys(doc)).toEqual(['title', 'content', 'format', 'templateCode', 'selection']);
       expect(odeme.content).toContain(`TOPLAM          : 10.250,00 ${symbol}`);
     });
@@ -488,7 +495,9 @@ describe('ret kapısı atlanamaz — statik tarama', () => {
     const names = direct.map(({ no }) => methodOf(no)).sort();
     // Kapı yöntemi kendisi + karşılıksız çek şikayeti (tutar basmaz: yalnız çek tutarı)
     expect(names).toEqual(['generateKarsiliksizCekSikayetFromCase', 'getCaseDataForOfficialTotals']);
-    expect((source.match(/getCaseDataForOfficialTotals\(caseId, tenantId, '(CASE|PETITION)'[,)]/g) ?? []).length).toBe(11);
+    expect(
+      (source.match(/getCaseDataForOfficialTotals\(caseId, tenantId, ('(takip-talebi|odeme-emri|icra-emri|PETITION)'|this\.knownDocumentType\(documentType\))[,)]/g) ?? []).length,
+    ).toBe(11);
   });
 });
 

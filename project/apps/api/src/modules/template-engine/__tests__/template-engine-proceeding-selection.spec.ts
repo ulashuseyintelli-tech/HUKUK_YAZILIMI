@@ -51,7 +51,7 @@ function buildService(
   const prisma: any = {
     case: { findFirst: jest.fn(async () => caseRecord) },
     caseInstrument: { findMany: jest.fn(async () => extra.instruments ?? []) },
-    caseJudgment: { findFirst: jest.fn(async () => null) },
+    caseJudgment: { findMany: jest.fn(async () => []) },
     caseLease: { findFirst: jest.fn(async () => null) },
     formType: { findUnique: jest.fn(async ({ where }: any) => extra.formTypes?.[where.code] ?? null) },
     ...(extra.artifact ? { documentArtifact: extra.artifact } : {}),

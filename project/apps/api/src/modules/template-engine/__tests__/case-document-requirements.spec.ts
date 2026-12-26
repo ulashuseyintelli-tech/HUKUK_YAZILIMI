@@ -1,0 +1,63 @@
+import { BadRequestException } from '@nestjs/common';
+import { assertCaseDocumentRequirements, requiresCourtInfo, resolveCourtInfo } from '../case-document-requirements';
+import { resolveProceedingSelection } from '../template-case-classification';
+
+/** YR-1 — ilam bilgisi kaynakları ve ortak belge kapısı (SAF). Bütün değerler sentetiktir. */
+const KARAR = { courtName: 'Sentetik 3. Asliye Hukuk Mahkemesi', caseNo: '2025/101', decisionNo: '2026/202', decisionDate: new Date('2026-01-20T00:00:00Z') };
+const KALEM = {
+  metadata: { ilam: { mahkemeAdi: KARAR.courtName, esasNo: KARAR.caseNo, kararNo: KARAR.decisionNo } },
+  issueDate: '2026-01-20', status: 'ACTIVE', isVirtual: false,
+};
+const BEKLENEN = { name: KARAR.courtName, caseNumber: '2025/101', decisionNumber: '2026/202', decisionDate: '2026-01-20' };
+
+describe('resolveCourtInfo', () => {
+  it('CaseJudgment alanlarını şemadaki adlarıyla okur', () => {
+    expect(resolveCourtInfo([{ ...KARAR, judgmentSummary: 'Özet' }], [])).toEqual({ missing: [], conflicting: [], courtInfo: { ...BEKLENEN, summary: 'Özet' } });
+  });
+
+  it('kalemdeki ilam bilgisini okur; tarih kalemin ilam tarihidir', () => {
+    expect(resolveCourtInfo([], [KALEM])).toEqual({ missing: [], conflicting: [], courtInfo: BEKLENEN });
+  });
+
+  it.each([
+    ['iptal', { ...KALEM, status: 'CANCELLED' }],
+    ['sanal', { ...KALEM, isVirtual: true }],
+    ['ilamsız', { ...KALEM, metadata: null }],
+  ])('%s kalem kaynak sayılmaz', (_ad, kalem) => {
+    expect(resolveCourtInfo([], [kalem]).missing).toEqual(['mahkeme adı', 'esas no', 'karar no', 'karar tarihi']);
+  });
+
+  it('boşluktan ibaret değer boştur; bozuk tarih tahmin edilmez', () => {
+    expect(resolveCourtInfo([{ ...KARAR, caseNo: '  ', decisionDate: 'tarih değil' }], []).missing).toEqual(['esas no', 'karar tarihi']);
+  });
+
+  it('yarım kaynak, tam kaynakla çelişmiyorsa tam olan kullanılır; çelişiyorsa ikisi de kullanılmaz', () => {
+    expect(resolveCourtInfo([{ ...KARAR, decisionNo: null }], [KALEM]).courtInfo).toEqual(BEKLENEN);
+    const celiski = resolveCourtInfo([{ ...KARAR, decisionNo: null, caseNo: '2025/999' }], [KALEM]);
+    expect(celiski.conflicting).toEqual(['esas no']);
+    expect(celiski.courtInfo).toBeUndefined();
+  });
+});
+
+describe('requiresCourtInfo / assertCaseDocumentRequirements', () => {
+  it.each([
+    ['ILAMLI', null, 'takip-talebi', true],
+    ['ILAMLI', null, 'odeme-emri', true],
+    ['NAFAKA', 'NAFAKA', 'takip-talebi', true],
+    ['ILAMSIZ', 'NAFAKA', 'takip-talebi', true],
+    ['ILAMSIZ', null, 'icra-emri', true],
+    ['ILAMSIZ', null, 'takip-talebi', false],
+    ['KAMBIYO_CEK', null, 'odeme-emri', false],
+  ] as const)('%s / %s / %s → %s', (kind, subCategory, documentType, expected) => {
+    expect(requiresCourtInfo(kind, subCategory, documentType)).toBe(expected);
+  });
+
+  it('eksik alan adları hata gövdesinde ve iletide', () => {
+    const selection = resolveProceedingSelection({ proceedingType: 'JUDGMENT_ENFORCEMENT' } as never, []);
+    const run = (judgments: object[]) => () =>
+      assertCaseDocumentRequirements({ selection, documentType: 'takip-talebi', court: resolveCourtInfo(judgments, []) });
+    expect(run([KARAR])).not.toThrow();
+    expect(run([{ ...KARAR, caseNo: null }])).toThrow(BadRequestException);
+    expect(run([{ ...KARAR, caseNo: null }])).toThrow('Eksik alanlar: esas no.');
+  });
+});

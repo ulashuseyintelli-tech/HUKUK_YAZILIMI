@@ -349,6 +349,8 @@ src/modules/template-engine/__tests__/draft-takip-talebi-client-identity-y60.htt
 # Y-1: karsiliksiz cek dilekcesinin yedi ucu — cek kaydi yoksa / ilk evrak cek degilse 500 yerine nedeni soyleyen 400; cekli dosya 200;
 #   baska buro 404. Duzeltmesiz kodda 15 testin 7si DUSER.
 src/modules/template-engine/__tests__/check-complaint-without-check-y1.http.db-gated.integration.spec.ts
+# R06b YR-1 / YR-1b / S18-e: zorunlu bilgisi eksik belge hicbir yoldan uretilmez (GERCEK HTTP + disposable PostgreSQL)
+src/modules/template-engine/__tests__/case-document-requirements.http.db-gated.integration.spec.ts
 
 # Asama masraf seti — dovizli dosyada oranli kalem matrahi, /stage/OPENING yan kapisi ve eszamanli acilis istegi, GERCEK
 #   HTTP + disposable PostgreSQL. Olculen kusurlar (main ef16f07f): (1) asama seti haciz harcini (anapara x 0,0044) ve satis
