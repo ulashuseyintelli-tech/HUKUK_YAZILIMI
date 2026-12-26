@@ -1,5 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { completedExpensePaymentReversalWhere } from '../expense-request/expense-payment-reversal-completed';
 import { CLIENT_STATEMENT_SOURCE_LABELS, type ClientStatementCurrencySource } from './client-statement-currency-guard';
 
 /**
@@ -13,9 +14,24 @@ import { CLIENT_STATEMENT_SOURCE_LABELS, type ClientStatementCurrencySource } fr
  * sahip kaydından (`BalanceLedgerOwner`, FINAL R04 K2-A) okunur. Belirlenemeyen hareket
  * paylaştırılmaz ve yok sayılmaz: dönem sonuna kadar böyle bir hareket varsa ekstre üretilmez (409). Belgenin müvekkili dosyaya bağlıysa
  * ve dosyada başka müvekkil izi yoksa hareketlerin hepsi onundur ve bu denetim hiçbir şeyi değiştirmez. Tek istisna K7'dir: kaynağı
- * silinmiş / çelişen satır, sahibi kaydedilmiş olsa da, tek müvekkilli dosyada da ekstreyi durdurur.
+ * silinmiş / çelişen satır, sahibi kaydedilmiş olsa da, tek müvekkilli dosyada da ekstreyi durdurur. S10 aynı sonucu kaynağı başka biçimde
+ * doğrulanamayan satıra da uygular; satır başka müvekkilinse ve onunla sınırlıysa bu müvekkilin ekstresini durdurmaz.
  */
 export const CLIENT_STATEMENT_OWNERSHIP_UNDETERMINED_CODE = 'CLIENT_STATEMENT_OWNERSHIP_UNDETERMINED' as const;
+
+/**
+ * S10 (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak): avans satırının kaynağı neden doğrulanamadı.
+ * MISSING_RECORD: gösterdiği kayıt bu dosyada yok · UNVERIFIABLE_TEXT: elle yazılmış / bozuk yazılmış kaynak · NO_RECORD_ID: sistem adı var, kayıt
+ * numarası yok · RECORD_MISMATCH: kayıt var ama tutar, yön ya da teklik tutmuyor · OWNER_MISMATCH: yazılan müvekkil kaydınkinden farklı.
+ */
+export type LedgerSourceIssue = 'MISSING_RECORD' | 'UNVERIFIABLE_TEXT' | 'NO_RECORD_ID' | 'RECORD_MISMATCH' | 'OWNER_MISMATCH';
+const SOURCE_ISSUE_LABELS: Record<LedgerSourceIssue, string> = {
+  MISSING_RECORD: 'gösterdiği masraf ya da dağıtım kaydı bu dosyada bulunmayan hareket',
+  UNVERIFIABLE_TEXT: 'kaynağı elle ya da bozuk yazılmış, doğrulanamayan hareket',
+  NO_RECORD_ID: 'hangi kayda dayandığı yazılmamış hareket',
+  RECORD_MISMATCH: 'gösterdiği kayıtla tutarı ya da yönü uyuşmayan hareket',
+  OWNER_MISMATCH: 'yazılı müvekkili gösterdiği kayıtla uyuşmayan hareket',
+};
 
 /** Bakiyeyi oynatan dağıtım satırı türleri (`ClientStatementService.collect` ile aynı küme). */
 const BALANCE_LINE_TYPES = ['CLIENT_PAYABLE', 'CLIENT_EXPENSE_REIMBURSEMENT'] as const;
@@ -48,7 +64,7 @@ export function parseLedgerSourceRef(row: LedgerOwnershipRow): LedgerSourceRef |
 }
 
 /** Ret metni öteki müvekkilin adını, kalemini, tutarını ya da kayıt sayısını taşımaz. */
-export function statementOwnershipUndetermined(sources: readonly ClientStatementCurrencySource[]): ConflictException {
+export function statementOwnershipUndetermined(sources: readonly ClientStatementCurrencySource[], issues: readonly LedgerSourceIssue[] = []): ConflictException {
   const where = sources.map((source) => CLIENT_STATEMENT_SOURCE_LABELS[source]).join(', ');
   return new ConflictException({
     code: CLIENT_STATEMENT_OWNERSHIP_UNDETERMINED_CODE,
@@ -56,7 +72,8 @@ export function statementOwnershipUndetermined(sources: readonly ClientStatement
       'Ekstre oluşturulamadı: müvekkilin dosyayla bağı yok ya da dosyada başka müvekkilin ilişkisi veya kaydı silinmiş ya da kaynağı ' +
       'çelişen bir hareket var; ekstre bakiyesini etkileyen kayıtlar arasında hangi müvekkile ait olduğu belirlenemeyen hareket bulunuyor — ' +
       `${where}. Bu hareketler müvekkiller arasında paylaştırılmaz ve ` +
-      'yok sayılarak kesin bakiye yazılmaz; hiçbir ekstre kaydı oluşturulmadı.',
+      'yok sayılarak kesin bakiye yazılmaz; hiçbir ekstre kaydı oluşturulmadı.' +
+      (issues.length > 0 ? ` Dosyanın masraf avansı hareketlerinde düzeltilmesi gereken: ${issues.map((issue) => SOURCE_ISSUE_LABELS[issue]).join('; ')}.` : ''),
     sources: [...sources],
   });
 }
@@ -93,6 +110,8 @@ export interface CaseOwnership {
   readonly ledger: readonly LedgerOwner[];
   /** Kaynağı silinmiş / çelişen satır var mı (K7)? Dosya ekstresini durdurur; ikinci müvekkil izi sayılmaz. */
   readonly hasBrokenSource: boolean;
+  /** S10 — kaynağı doğrulanamayan ve bu müvekkilin bakiyesini etkileyen satırların nedenleri (sıralı). Yalnız dosya ekstresi okur; `state` değişmez. */
+  unverifiedSources(clientId: string): LedgerSourceIssue[];
   /** Bu müvekkilden başkasının izi var mı (adı bilinen ya da artık bulunamayan)? */
   hasOtherClient(clientId: string): boolean;
   /** Bu müvekkilin bakiyesinde sahibi belirlenemeyen kaynaklar (sıralı). */
@@ -129,6 +148,32 @@ function claimedSource(row: LedgerOwnershipRow): (LedgerSourceRef & { readonly c
     id,
     conflicting: !!pointed && pointed !== id,
   };
+}
+
+const squash = (value: string | null) => (value ?? '').replace(/\s+/g, '').toLowerCase();
+/** Sistem adı mı, bozuk yazılmış (harf, boşluk, ayraç) olanı dahil? */
+const looksLikeSystemSource = (value: string | null) => /^(expense[^a-z0-9]?(payment|request)|disposition[^a-z0-9]?line)(?![a-z])/.test(squash(value));
+
+type SourceTarget = { readonly issue: LedgerSourceIssue } | { readonly kinds: readonly LedgerSourceRef['kind'][]; readonly id: string; readonly reversal: boolean };
+
+/**
+ * Bağı tanınmayan satırın (elle yazılmış, eski biçim, sistem öneki) gösterdiği kayıt ya da neden gösteremediği; kayıt iddiası yoksa null.
+ * Serbest metin `source` tek başına iddia değildir; "manual" (ya da boş) kaynakta dolu `sourceId` doğrulanması gereken bir iddiadır.
+ */
+function statementSourceTarget(row: LedgerOwnershipRow): SourceTarget | null {
+  const exact = SYSTEM_SOURCE.exec(row.source ?? '');
+  const pointed = SYSTEM_SOURCE.exec(row.sourceId ?? '');
+  if ((!exact && looksLikeSystemSource(row.source)) || (!pointed && looksLikeSystemSource(row.sourceId))) return { issue: 'UNVERIFIABLE_TEXT' };
+  const named = exact ?? pointed;
+  const pointedId = pointed ? pointed[2] : row.sourceId?.trim();
+  if (!named) {
+    return !['', 'manual'].includes(squash(row.source)) || !pointedId ? null
+      : { kinds: ['EXPENSE_PAYMENT', 'EXPENSE_REQUEST', 'DISPOSITION_LINE'], id: pointedId, reversal: false };
+  }
+  const id = exact?.[2] || pointedId;
+  if (!id) return { issue: 'NO_RECORD_ID' };
+  if (pointedId && pointedId !== id) return { issue: 'RECORD_MISMATCH' };
+  return { kinds: [SOURCE_KINDS[named[1] as keyof typeof SOURCE_KINDS]], id, reversal: /:reversal$/.test(row.source ?? '') };
 }
 
 /**
@@ -214,26 +259,32 @@ export async function loadCaseOwnership(
     : [];
   const refs = rows.map((row) => {
     const ref = parseLedgerSourceRef(row);
-    return { row, ref, claimed: ref ? null : claimedSource(row) };
+    return { row, ref, claimed: ref ? null : claimedSource(row), target: ref ? null : statementSourceTarget(row) };
   });
   const idsOf = (...kinds: LedgerSourceRef['kind'][]) =>
-    [...new Set(refs.flatMap(({ ref, claimed }) => [ref ?? claimed].flatMap((source) => (source && kinds.includes(source.kind) ? [source.id] : []))))];
+    [...new Set(refs.flatMap(({ ref, claimed, target }) => [
+      ...[ref ?? claimed].flatMap((source) => (source && kinds.includes(source.kind) ? [source.id] : [])),
+      ...(target && 'id' in target && target.kinds.some((kind) => kinds.includes(kind)) ? [target.id] : []),
+    ]))];
 
   // Gösterilen kayıt aynı büroda ve AYNI dosyada olmalıdır; değilse bağ kanıt sayılmaz.
   const paymentIds = idsOf('EXPENSE_PAYMENT');
   const payments = paymentIds.length === 0 ? [] : await db.expensePayment.findMany({
     where: { id: { in: paymentIds }, expenseRequest: { tenantId, caseId } },
-    select: { id: true, expenseRequest: { select: { clientId: true } } },
+    select: {
+      id: true, amount: true, expenseRequest: { select: { clientId: true, currency: true } },
+      reversals: { where: completedExpensePaymentReversalWhere(tenantId), select: { amount: true } },
+    },
   });
   const requestIds = idsOf('EXPENSE_PAYMENT', 'EXPENSE_REQUEST');
   const requests = requestIds.length === 0 ? [] : await db.expenseRequest.findMany({
     where: { id: { in: requestIds }, tenantId, caseId },
-    select: { id: true, clientId: true },
+    select: { id: true, clientId: true, totalAmount: true, currency: true, payments: { select: { id: true, amount: true } } },
   });
   const lineIds = idsOf('DISPOSITION_LINE');
   const offsetLines = lineIds.length === 0 ? [] : await db.collectionDispositionLine.findMany({
     where: { id: { in: lineIds }, disposition: { tenantId, caseId } },
-    select: { id: true, caseClientId: true, disposition: dispositionSelect },
+    select: { id: true, amount: true, caseClientId: true, disposition: { select: { ...dispositionSelect.select, currency: true } } },
   });
   const clientByPayment = new Map(payments.map((payment) => [payment.id, payment.expenseRequest.clientId]));
   const clientByRequest = new Map(requests.map((request) => [request.id, request.clientId]));
@@ -271,10 +322,60 @@ export async function loadCaseOwnership(
     return { id: row.id, state: owner ? 'DERIVED' : 'SOURCE_UNVERIFIED', clientId: owner ?? null };
   });
 
+  // S10: satırın gösterdiği tek kayıt. Eski biçim ödeme kredisi talep numarası taşıyabilir; talebin tek ödemesi varsa o ödemedir.
+  const paymentById = new Map(payments.map((payment) => [payment.id, payment]));
+  const requestById = new Map(requests.map((request) => [request.id, request]));
+  const recordOf = (target: Exclude<SourceTarget, { issue: LedgerSourceIssue }>, credit: boolean) => {
+    for (const kind of target.kinds) {
+      if (kind === 'DISPOSITION_LINE') {
+        const line = lineById.get(target.id);
+        if (line) return { key: `L:${line.id}`, owner: clientByLink.get(effectiveLink(line) ?? ''), currency: line.disposition.currency, amounts: credit ? [line.amount] : [] };
+        continue;
+      }
+      const request = requestById.get(target.id);
+      if (kind === 'EXPENSE_REQUEST') {
+        if (request) return { key: `R:${request.id}`, owner: request.clientId, currency: request.currency, amounts: credit ? [request.totalAmount] : [] };
+        continue;
+      }
+      const payment = paymentById.get(target.id);
+      if (payment) {
+        return { key: `P:${payment.id}`, owner: payment.expenseRequest.clientId, currency: payment.expenseRequest.currency, amounts: credit ? [payment.amount] : payment.reversals.map((reversal) => reversal.amount) };
+      }
+      const only = request && target.kinds.length === 1 && request.payments.length === 1 ? request.payments[0] : null;
+      if (request && target.kinds.length === 1) return { key: only ? `P:${only.id}` : `R:${request.id}`, owner: request.clientId, currency: request.currency, amounts: credit && only ? [only.amount] : [] };
+    }
+    return null;
+  };
+  const checked = refs.map(({ row, ref, target }, index) => {
+    const amount = new Prisma.Decimal(row.amount ?? 0);
+    const credit = row.type === 'CREDIT';
+    const source = ref ? { kinds: [ref.kind], id: ref.id, reversal: !credit } : target;
+    const record = source && 'id' in source ? recordOf(source, credit) : null;
+    const recorded = row.owners?.[0]?.clientId ?? null;
+    const key = record && `${record.key}|${credit ? 'CREDIT' : row.type}`;
+    let issue: LedgerSourceIssue | null = null;
+    if (record?.owner && recorded && record.owner !== recorded) issue = 'OWNER_MISMATCH';
+    else if (target && 'issue' in target) issue = target.issue;
+    else if (target && !record) issue = target.kinds.length === 1 ? 'MISSING_RECORD' : 'UNVERIFIABLE_TEXT';
+    else if (target && record && !(
+      record.owner && row.currency === record.currency && record.amounts.length === 1 && amount.abs().equals(record.amounts[0]) &&
+      (credit ? amount.gt(0) && !target.reversal : row.type === 'DEBIT' && amount.lt(0))
+    )) issue = 'RECORD_MISMATCH';
+    const owners = [recorded, record?.owner ?? null, ledger[index].clientId].filter((client): client is string => !!client);
+    return { key, issue, owners, recognised: !!ref };
+  });
+  const unverified = checked.map((entry) => ({
+    ...entry,
+    // Aynı kaydı ikinci kez sayan, biçimi tanınmayan satır da doğrulanmış değildir.
+    issue: entry.issue ?? (!entry.recognised && entry.key && checked.filter((other) => other.key === entry.key).length > 1 ? 'RECORD_MISMATCH' as const : null),
+  }));
+
   return {
     linkedClientIds,
     ledger,
     hasBrokenSource,
+    unverifiedSources: (clientId) => [...new Set(unverified.flatMap(({ issue, owners }) =>
+      (issue && (owners.length === 0 || owners.includes(clientId)) ? [issue] : [])))].sort(),
     hasOtherClient: (clientId) => unknownClient || [...named].some((client) => client !== clientId),
     undeterminedSources: (clientId) => {
       const sources = new Set<ClientStatementCurrencySource>();
@@ -352,6 +453,10 @@ export async function resolveCaseStatementLedgerIds(
 ): Promise<string[] | null> {
   const { tenantId, caseId, clientId, caseBalanceId, periodEnd } = scope;
   const ownership = await loadCaseOwnership(db, { tenantId, caseId, caseBalanceId, until: periodEnd });
+  const unverified = ownership?.unverifiedSources(clientId) ?? [];
+  if (unverified.length > 0) {
+    throw statementOwnershipUndetermined([...new Set<ClientStatementCurrencySource>([...(ownership?.undeterminedSources(clientId) ?? []), 'BalanceLedger'])].sort(), unverified);
+  }
   if (!ownership || (ownership.linkedClientIds.has(clientId) && !ownership.hasOtherClient(clientId) && !ownership.hasBrokenSource)) return null;
   const undetermined = ownership.undeterminedSources(clientId);
   if (undetermined.length > 0) throw statementOwnershipUndetermined(undetermined);

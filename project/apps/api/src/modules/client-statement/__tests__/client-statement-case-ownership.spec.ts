@@ -90,8 +90,21 @@ describe('resolveCaseStatementLedgerIds', () => {
     expect([ownership?.hasOtherClient('a'), ownership?.ledger.find((entry) => entry.id === 'l2')]).toEqual([false, { id: 'l2', state: 'SOURCE_UNVERIFIED', clientId: null }]);
   });
 
-  it.each([null, '', 'expense_payment', 'expense_payment:'])('K7: hiçbir kayda işaret etmeyen sistem öneki (sourceId=%p) çelişki değildir; bugünkü davranış sürer', async (sourceId) => {
-    await expect(resolveCaseStatementLedgerIds(dbWith(alone, [], [], [row({ source: 'expense_payment', sourceId })]).db, scope)).resolves.toBeNull();
+  it.each([null, '', 'expense_payment', 'expense_payment:'])('S10 (d): hiçbir kayda işaret etmeyen sistem öneki (sourceId=%p) durdurur; ikinci müvekkil izi sayılmaz', async (sourceId) => {
+    const { db } = dbWith(alone, [], [], [row({ source: 'expense_payment', sourceId })]);
+    await expect(resolveCaseStatementLedgerIds(db, scope)).rejects.toMatchObject({ status: 409, response: { code: 'CLIENT_STATEMENT_OWNERSHIP_UNDETERMINED', sources: ['BalanceLedger'] } });
+    const ownership = await loadCaseOwnership(db, scope);
+    expect([ownership?.hasOtherClient('a'), ownership?.hasBrokenSource, ownership?.unverifiedSources('a')]).toEqual([false, false, ['NO_RECORD_ID']]);
+  });
+
+  it('S10: kayıt iddiası olmayan satırlar (elle avans, gerçekleşen masraf, düzeltme, serbest açıklama) doğrulama istemez', async () => {
+    const rows = [
+      { source: 'manual' }, { source: ' Manual ' }, { source: null }, { source: 'banka havalesi', sourceId: 'dekont' }, { type: 'ADJUST', source: 'manual_adjust' },
+      { type: 'DEBIT', source: 'expense_actual:k', sourceId: 'k', postingKey: 'k' }, { type: 'DEBIT', source: 'operation:haciz', sourceId: 'islem' }, { source: 'expense_payments_note' },
+    ].map((over, i) => row({ id: `m${i}`, ...over }));
+    const { db } = dbWith(alone, [], [], rows);
+    expect((await loadCaseOwnership(db, scope))?.unverifiedSources('a')).toEqual([]);
+    await expect(resolveCaseStatementLedgerIds(db, scope)).resolves.toBeNull();
   });
 
   it('kendi payı ve ödemesi ikinci müvekkil izi değildir', async () => {
@@ -103,4 +116,8 @@ it('ret metni kaynağı Türkçe adlandırır; tutar, ad ve kayıt sayısı taş
   const body = statementOwnershipUndetermined(['BalanceLedger', 'ClientPayout']).getResponse() as { message: string };
   expect(body.message).toContain('masraf/avans defteri, müvekkile ödeme');
   expect(body.message).not.toMatch(/\d/);
+  expect(body.message).not.toMatch(/düzeltilmesi gereken/);
+  const detailed = statementOwnershipUndetermined(['BalanceLedger'], ['MISSING_RECORD', 'UNVERIFIABLE_TEXT', 'NO_RECORD_ID', 'RECORD_MISMATCH', 'OWNER_MISMATCH']).getResponse() as { message: string };
+  expect(detailed.message).toMatch(/bulunmayan hareket; .*doğrulanamayan hareket; .*yazılmamış hareket; .*uyuşmayan hareket; .*uyuşmayan hareket\.$/);
+  expect(detailed.message).not.toMatch(/\d|_|expense|manual/i);
 });
