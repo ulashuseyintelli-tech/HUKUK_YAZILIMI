@@ -265,6 +265,7 @@ export class AddressController {
    * Get notification chain for a debtor
    */
   @DebtorCaseViewScoped("debtorId") // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
+  @UseGuards(F03ClosedSectionGuard) // R06b S26: yanıt borçlunun bütün adreslerini taşır
   @Get("debtors/:debtorId/notification-chain")
   async getNotificationChain(
     @Request() req: any,

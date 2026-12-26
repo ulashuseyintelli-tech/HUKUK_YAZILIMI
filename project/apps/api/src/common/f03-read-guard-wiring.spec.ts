@@ -75,7 +75,7 @@ describe('F03 kısıtlı profil — yazma uçlarının koruma bağı', () => {
       .filter((name) => name !== 'constructor' && Reflect.getMetadata(METHOD_METADATA, (PortalController.prototype as any)[name]) !== undefined).sort();
     expect(portal.length).toBeGreaterThan(20);
     expect(closed(PortalController)).toEqual(portal);
-    expect(closed(AddressController)).toEqual(['getAddresses', 'getAddressesSorted', 'getDeletedAddresses']);
+    expect(closed(AddressController)).toEqual(['getAddresses', 'getAddressesSorted', 'getDeletedAddresses', 'getNotificationChain']);
     expect(closed(AddressDiscoveryController)).toEqual(['getCrossFileAddresses']);
     expect(() => new F03ClosedSectionGuard().canActivate()).toThrow('Bu profilde bu bölüm kapalı.');
   });

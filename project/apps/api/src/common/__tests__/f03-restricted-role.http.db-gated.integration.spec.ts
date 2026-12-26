@@ -323,7 +323,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     // Mahsup önizlemesi yalnız dağıtım kararı onaylı masrafta sonuna kadar çalışır (F07 K8).
     const expense = await db.expenseRequest.create({ data: { tenantId, caseId, clientId, totalAmount: 100, createdById: admin.userId, expenseApprovalStatus: 'APPROVED' } });
     const costPackage = await db.costPackage.create({ data: { tenantId, code, name: 'Sentetik paket' } });
-    const template = await db.documentTemplate.create({ data: { code, name: 'Sentetik', title: 'Sentetik', category: 'TAKIP_TALEBI', templateContent: 'Sayın {{ad}}' } });
+    const template = await db.documentTemplate.create({ data: { code, name: 'Sentetik', title: 'Sentetik', category: 'HACIZ_MUZEKKERESI', templateContent: 'Sayın {{ad}}' } });
     // İşleyici okuma reddiyle yarıda kalırsa yazmadığı ölçülmüş olmaz: rol bu test boyunca her tabloyu OKUYABİLİR.
     await db.$executeRawUnsafe(`GRANT pg_read_all_data TO "${role}" WITH INHERIT TRUE`);
     try {
@@ -450,7 +450,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     const portalPaths = ['/portal/cases', `/portal/cases/${caseId}`, '/portal/financial-disclosures', '/portal/poas', '/portal/notifications', '/portal/documents', '/portal/messages'];
     const officePaths = [
       '/portal/admin/documents/pending', '/portal/admin/messages/clients', `/debtors/${link.debtorId}/addresses`, `/debtors/${link.debtorId}/addresses/sorted`,
-      `/debtors/${link.debtorId}/deleted-addresses`, `/address-discovery/cross-file/${link.debtorId}/addresses`, '/debtors/olmayan-borclu/addresses',
+      `/debtors/${link.debtorId}/deleted-addresses`, `/debtors/${link.debtorId}/notification-chain`, `/address-discovery/cross-file/${link.debtorId}/addresses`, '/debtors/olmayan-borclu/addresses',
     ];
     const requests = [...portalPaths.map((path) => [path, session] as const), ...officePaths.map((path) => [path, admin.token] as const)];
     const read = async () => {
