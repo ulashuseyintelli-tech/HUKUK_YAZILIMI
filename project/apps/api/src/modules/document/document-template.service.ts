@@ -66,6 +66,11 @@ export interface TemplateVariables {
   [key: string]: any;
 }
 
+/** Takip talebi / ödeme emri / icra emri şablonu mu? Callers: generateDocument(), DocumentController.previewTemplate(). */
+export function isCaseProceedingTemplate({ code, category }: { code: string; category: unknown }): boolean {
+  return ['TAKIP_TALEBI', 'ODEME_EMRI'].includes(String(category)) || /TAKIP_TALEBI|ODEME_EMRI|ICRA_EMRI/.test(code);
+}
+
 @Injectable()
 export class DocumentTemplateService {
   constructor(
@@ -349,7 +354,7 @@ export class DocumentTemplateService {
   async generateDocument(caseId: string, templateCode: string, tenantId?: string, actorUserId?: string): Promise<string> {
     const template = await this.findByCode(templateCode);
     // YR-1: takip talebi / ödeme emri / icra emri şablonları ilam bölümü taşımaz; öteki şablonlar etkilenmez
-    if (['TAKIP_TALEBI', 'ODEME_EMRI'].includes(String(template.category)) || /TAKIP_TALEBI|ODEME_EMRI|ICRA_EMRI/.test(templateCode)) {
+    if (isCaseProceedingTemplate({ code: templateCode, category: template.category })) {
       await assertCaseOutputAllowed(this.prisma, caseId, tenantId);
     }
     const printsIdentity = template.templateContent.includes('creditor.identityNo');

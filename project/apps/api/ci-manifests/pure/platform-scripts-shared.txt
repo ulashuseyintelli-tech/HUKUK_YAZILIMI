@@ -287,6 +287,7 @@ src/modules/document/__tests__/document-creditor-address.spec.ts
 #
 #   C2-I08 E2 — document-template alacakli adresi kanonik resolver'dan (parity)
 src/modules/document/__tests__/document-template-creditor-resolver-e2.spec.ts
+src/modules/document/__tests__/document-template-preview-gate.http.spec.ts
 src/modules/document/__tests__/document-fail-closed-tenant.spec.ts
 src/modules/template-engine/__tests__/template-engine-creditor-address.spec.ts
 # F08 R03 PR-8: alacakli adres satirinda il / ilce bir kez (PDF + Word; saf, DB yok)

@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Get,
   Post,
@@ -11,7 +12,7 @@ import {
 } from "@nestjs/common";
 import { Response } from "express";
 import { DocumentService } from "./document.service";
-import { DocumentTemplateService } from "./document-template.service";
+import { DocumentTemplateService, isCaseProceedingTemplate } from "./document-template.service";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
@@ -221,6 +222,7 @@ export class DocumentController {
   }
 
   // Şablon önizleme (değişkenlerle) — yalnız render (findByCode + renderTemplate), yazma yok → VIEWER'a açık.
+  // Takip talebi / ödeme emri / icra emri bu yoldan üretilmez: serbest değişkenlerde ilam, kira ve elle yazılan numara denetlenmez (S24).
   @Post("templates/:code/preview")
   @AllowViewerReadOnlyPost()
   async previewTemplate(
@@ -228,6 +230,12 @@ export class DocumentController {
     @Body() variables: Record<string, any>,
   ) {
     const template = await this.documentTemplateService.findByCode(code);
+    if (isCaseProceedingTemplate(template)) {
+      throw new BadRequestException({
+        code: "TEMPLATE_PREVIEW_CASE_DOCUMENT",
+        message: "Takip talebi, ödeme emri ve icra emri şablon önizlemesiyle üretilmez. Belgeyi dosya sayfasından alın.",
+      });
+    }
     const content = this.documentTemplateService.renderTemplate(
       template.templateContent,
       variables,
