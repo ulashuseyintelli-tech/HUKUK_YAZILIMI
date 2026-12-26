@@ -8,6 +8,7 @@ import {
   type PrismaClient,
 } from '@prisma/client';
 import { domainSeparatedHash } from './client-financial-disclosure-canonical';
+import { findDisclosureApprovalSamePerson } from './client-financial-disclosure-approval-separation';
 import {
   DISCLOSURE_APPROVER_CANDIDATE_SELECT,
   isDisclosureApproverEligible,
@@ -160,6 +161,7 @@ export class ClientFinancialDisclosurePublicationService {
         this.assertExactStatus(version, ClientFinancialDisclosureStatus.CONTENT_APPROVED);
         await this.assertEligibleActor(tx, input.actorUserId, version.tenantId);
         await this.assertPublishablePayload(tx, version);
+        await this.assertApprovalPeopleDistinct(tx, version);
         // Tercih 4: kaynağı tutmayan sürüm için gönderim niyeti yazılmaz.
         await this.assertSourceCurrent(tx, version);
         await this.assertClientActive(tx, version);
@@ -216,6 +218,7 @@ export class ClientFinancialDisclosurePublicationService {
           throw new ClientFinancialDisclosurePublicationError(version.sendRequestedAt !== null && version.providerMessageId === null
             ? 'DISCLOSURE_PUBLICATION_SEND_ALREADY_CLAIMED' : 'DISCLOSURE_PUBLICATION_RECONCILIATION_REQUIRED');
         }
+        await this.assertApprovalPeopleDistinct(tx, version);
         // Tercih 4: sağlayıcı çağrısından ÖNCEKİ son nokta. Kaynak tutmuyorsa gönderim sahiplenilmez, e-posta gitmez.
         await this.assertSourceCurrent(tx, version);
         // Gönderim niyetinden sonra pasifleşen müvekkile de gitmez: denetim, sahiplenmeyle aynı işlemde yeniden yapılır.
@@ -375,6 +378,7 @@ export class ClientFinancialDisclosurePublicationService {
         if (evidence !== 'REJECTED') {
           throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_RECONCILIATION_REQUIRED');
         }
+        await this.assertApprovalPeopleDistinct(tx, version);
         // Tercih 4: kaynağı tutmayan sürümün gönderim sahiplenmesi yeniden deneme için serbest bırakılmaz.
         await this.assertSourceCurrent(tx, version);
         await this.assertClientActive(tx, version);
@@ -957,6 +961,29 @@ export class ClientFinancialDisclosurePublicationService {
     });
     if (state !== 'CURRENT') {
       throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_SOURCE_CHANGED');
+    }
+  }
+
+  /**
+   * OFF/OD-11 — onaylar ayrı kişilerden gelmiyorsa e-posta gönderilmez (403). Kişi eşitliği onaydan SONRA bağlanan ya da
+   * tamamlanan kartla belli olabilir; bu yüzden onay anındaki kural gönderimden önce, kök kilidi altında yeniden uygulanır.
+   *
+   * Cagrildigi yerler: beginSend(), dispatchAndPublish() (sahiplenmeden önce), retrySend().
+   * publishAccepted() çağırmaz: e-posta gitmiştir ve sağlayıcının kabul ettiği gönderim kapatılamaz (K2); tek çıkışı
+   * yayının tamamlanmasıdır.
+   */
+  private async assertApprovalPeopleDistinct(tx: Prisma.TransactionClient, version: LoadedVersion): Promise<void> {
+    const request = version.officeApprovalRequestId === null ? null : await tx.officeApprovalRequest.findFirst({
+      where: { id: version.officeApprovalRequestId, tenantId: version.tenantId },
+      select: { requesterUserId: true },
+    });
+    // Onaylayanların varlığı `assertPublishablePayload` ile önceden doğrulanmıştır.
+    if (await findDisclosureApprovalSamePerson(tx, version.tenantId, {
+      requesterUserId: request?.requesterUserId ?? null,
+      officeApproverUserId: version.officeApprovedById as string,
+      contentApproverUserId: version.contentApprovedById as string,
+    })) {
+      throw new ClientFinancialDisclosurePublicationAuthorizationError('DISCLOSURE_PUBLICATION_SAME_PERSON_APPROVAL');
     }
   }
 

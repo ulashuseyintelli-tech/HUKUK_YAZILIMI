@@ -145,6 +145,8 @@ export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
   readonly sourceStatus: OfficeDisclosureSourceStatus | null;
   /** Müvekkil pasif olduğu için bu açık sürüm gönderilemez / yayımlanamaz. Yalnız doğruyken bulunur. */
   readonly clientInactive?: true;
+  /** OFF/OD-11: onaylar ayrı kişilerden gelmediği için bu sürüm gönderilemez. Yalnız doğruyken bulunur; kişi bilgisi taşımaz. */
+  readonly samePersonApproval?: true;
   /** F09 K1 — kapatılacak bir gönderim yoksa (hiç gönderilmemiş, yayımlanmış, iptal edilmiş) `null`. */
   readonly sendClosure: OfficeDisclosureSendClosure | null;
   /**
