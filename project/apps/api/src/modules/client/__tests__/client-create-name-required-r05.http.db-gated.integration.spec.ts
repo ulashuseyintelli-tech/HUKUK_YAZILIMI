@@ -96,6 +96,66 @@ describeDb("POST /clients — ad zorunludur (gerçek HTTP + PostgreSQL)", () => 
     expect(await db.client.findUniqueOrThrow({ where: { id }, select: { notes: true, displayName: true } })).toEqual({ notes: "sentetik not", displayName: "Sentetik Düzenleme" });
   });
 
+  // R06b S2: adsız müvekkil dosya açılışından ya da düzenlemeden de oluşmaz.
+  it.each([["PERSON", "   "], ["COMPANY", " \t "], ["PUBLIC", "  "], ["PERSON", ""]])("dosya açılışı: adı boş satır içi alacaklı (%s, %j) → 400; dosya, müvekkil ve avukat kaydı oluşmaz", async (type, name) => {
+    const side = async () => [await count(), await db.case.count({ where: { tenantId: w.tA } }), await db.lawyer.count({ where: { tenantId: w.tA } }), await db.auditLog.count({ where: { tenantId: w.tA } })];
+    const before = await side();
+    const res = await http.post(w.u.link, "/cases", {
+      fileNumber: `R06AD-${w.suffix}`, type: "GENERAL_EXECUTION",
+      creditors: [{ type: "PERSON", name: "Sentetik Geçerli" }, { type, name }],
+      lawyers: [{ id: w.lawyer.link, name: "Av", surname: "P3" }],
+      debtors: [{ type: "INDIVIDUAL", name: "Sentetik Borçlu" }],
+    });
+    expect([res.status, res.body.message]).toEqual([400, "Alacaklının adı zorunludur"]);
+    expect(await side()).toEqual(before);
+  });
+
+  describe("düzenleme (yönetici)", () => {
+    // Ad düzenlemesi ADMIN hesap ve müvekkilin dosyasında görev ister.
+    beforeAll(async () => { await db.user.update({ where: { id: w.u.link }, data: { role: "ADMIN" } }); });
+    afterAll(async () => { await db.user.update({ where: { id: w.u.link }, data: { role: "USER" } }); });
+    const make = async (data: object) => {
+      const client = await db.client.create({ data: { tenantId: w.tA, ...data } as never });
+      await db.caseClient.create({ data: { caseId: w.c.c4, clientId: client.id } });
+      return client;
+    };
+    const put = async (id: string, body: object) => {
+      const { version } = await db.client.findUniqueOrThrow({ where: { id }, select: { version: true } });
+      return request(app.getHttpServer()).put(`/clients/${id}`).set("x-test-user-id", w.u.link).send({ ...body, expectedVersion: version });
+    };
+    const row = (id: string) => db.client.findUniqueOrThrow({ where: { id } });
+    const PERSON = { type: "PERSON", name: "Sentetik Ad", displayName: "Sentetik Ad", firstName: "Sentetik", lastName: "Ad" };
+    const COMPANY = { type: "COMPANY", name: "Sentetik Kurum", displayName: "Sentetik Kurum", companyName: "Sentetik Kurum" };
+
+    it.each([
+      ["kişi, ad ve soyad boş", PERSON, { firstName: "", lastName: " " }],
+      ["kişi, tür de gönderilmiş", PERSON, { type: "PERSON", firstName: " ", lastName: "" }],
+      ["kurum, yalnız boşluk", COMPANY, { companyName: "   " }],
+      ["kurum, boş", COMPANY, { companyName: "" }],
+    ])("adı boşaltan düzenleme 400; kayıt değişmez: %s", async (_label, data, body) => {
+      const { id } = await make(data);
+      const before = await row(id);
+      const res = await put(id, body);
+      expect([res.status, res.body.message]).toEqual([400, "Müvekkilin adı boş bırakılamaz"]);
+      expect(await row(id)).toEqual(before);
+    });
+
+    it("tek kelimelik ada düzenleme ve ad göndermeyen eski adsız kayıt düzenlemesi kabul edilir", async () => {
+      const named = await make(PERSON);
+      expect((await put(named.id, { firstName: "Tekad", lastName: "" })).status).toBe(200);
+      expect((await row(named.id)).displayName).toBe("Tekad");
+      const nameless = await make({ type: "PERSON", name: "", displayName: "" });
+      expect((await put(nameless.id, { type: "PERSON", notes: "sentetik not" })).status).toBe(200);
+      expect(await row(nameless.id)).toMatchObject({ notes: "sentetik not", displayName: "" });
+    });
+
+    it("ad parçaları boş eski kayıtta yalnız tür gönderilince görünen ad silinmez", async () => {
+      const { id } = await make({ type: "PERSON", name: "Sentetik Eski", displayName: "Sentetik Eski" });
+      expect((await put(id, { type: "PERSON", notes: "sentetik not" })).status).toBe(200);
+      expect(await row(id)).toMatchObject({ name: "Sentetik Eski", displayName: "Sentetik Eski", notes: "sentetik not" });
+    });
+  });
+
   it("dosya açılışı: tek kelimelik kişi adı, kurum ve kamu alacaklısı eskisi gibi kabul edilir", async () => {
     const res = await http.post(w.u.link, "/cases", {
       fileNumber: `R05AD-${w.suffix}`, type: "GENERAL_EXECUTION",

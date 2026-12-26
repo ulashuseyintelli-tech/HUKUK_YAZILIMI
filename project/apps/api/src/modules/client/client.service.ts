@@ -1987,11 +1987,19 @@ export class ClientService {
       data.firstName !== undefined ||
       data.lastName !== undefined;
     const effectiveType = data.type ?? existing.type;
-    const displayName = !identityTouched
+    let displayName = !identityTouched
       ? undefined
       : effectiveType === 'COMPANY' || effectiveType === 'PUBLIC'
         ? (data.companyName ?? existing.companyName)
         : `${data.firstName ?? existing.firstName ?? ''} ${data.lastName ?? existing.lastName ?? ''}`.trim();
+
+    // R06b S2: ad alanı gönderilmiş ve sonuç ad boşsa kayıt adsız kalırdı. Ad göndermeyen düzenleme reddedilmez, eldeki adı da silmez.
+    if (identityTouched && !displayName?.trim()) {
+      if (data.companyName !== undefined || data.firstName !== undefined || data.lastName !== undefined) {
+        throw new BadRequestException('Müvekkilin adı boş bırakılamaz');
+      }
+      displayName = undefined;
+    }
 
     // Birincil telefon ve email
     f03.checkChannels(data);

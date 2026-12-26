@@ -1137,6 +1137,9 @@ export class CaseService {
     txCtx?: PartyWriteTxContext,
     visibleCase?: Prisma.CaseWhereInput,
   ): Promise<void> {
+    // R06b S2: adsız alacaklı ilk yazmadan önce reddedilir. Tek kelimelik ad geçerlidir (POST /clients'taki ad ve soyad şartı burada yok).
+    if (dto.creditors?.some((creditor) => !creditor.id && !creditor.name?.trim())) throw new BadRequestException("Alacaklının adı zorunludur");
+
     // 0) AK-1a + AK-2 (owner GO 2026-09-10): avukat tarafının YETKİ reddi İLK kalıcı yazmadan ÖNCE verilir
     //    (fail-fast); önceden müvekkil yazılıp sonraki adımda avukat 403'ü dönebiliyordu.
     //    Transaction refactor'ı DEĞİLDİR: yalnız yetki kararı öne alınır, create kendi kontrollerini yine uygular.
