@@ -1,4 +1,4 @@
-import { F03ReadGuard } from '../../common/f03-read.guard';
+import { F03ClosedSectionGuard, F03ReadGuard } from '../../common/f03-read.guard';
 import {
   Controller,
   Get,
@@ -189,6 +189,7 @@ export class AddressDiscoveryController {
    * Diğer dosyalardaki adresleri getir
    */
   @DebtorCaseViewScoped('debtorId') // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
+  @UseGuards(F03ClosedSectionGuard) // R06b S26: kısıtlı profilde adres listeleri kapalıdır
   @Get('cross-file/:debtorId/addresses')
   async getCrossFileAddresses(
     @Request() req: any,

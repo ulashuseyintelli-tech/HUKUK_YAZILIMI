@@ -738,7 +738,7 @@ export class TemplateEngineService {
   }
 
   /** Metin belgede not başa yazılır (PDF / Word / XML / UDF kendi yerinde gösterir). */
-  private withIdentityNotice(doc: GeneratedDocument, data: TemplateData): GeneratedDocument {
+  withIdentityNotice(doc: GeneratedDocument, data: TemplateData): GeneratedDocument {
     return data.draftIdentityNotice ? { ...doc, content: `${data.draftIdentityNotice}\n\n${doc.content}` } : doc;
   }
 

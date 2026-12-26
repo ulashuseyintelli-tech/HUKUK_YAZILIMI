@@ -28,6 +28,27 @@ export const readOnlyRefusal = () => new ForbiddenException({
   message: 'Bu profilde bu bölüm yalnızca okunabilir.',
 });
 
+/**
+ * R06b S26 — talimat tercihi (26.12.2026), kesin onay ayrıca alınacak: kurumun yazılı izin kapsamı netleşene kadar kısıtlı profilde
+ * müvekkil portalı ve borçlu adres listeleri kapalıdır. Kapı yalnız uygulama ayarına bakar: veritabanı rolü fazla yetkiliyken de, önceden
+ * açılmış oturumla da kapalı kalır. Kayda bakmadan döner; aranan kaydın var olup olmadığını söylemez. Tam profilde hiçbir şey değişmez.
+ */
+@Injectable()
+export class F03ClosedSectionGuard implements CanActivate {
+  canActivate(): boolean {
+    refuseClosedSection();
+    return true;
+  }
+}
+
+/**
+ * Çağrıldığı yerler: F03ClosedSectionGuard; borçlu listesi ile dışa aktarmasının şehir süzgeci (toplu çıktı adres taşımaz, süzgeç de
+ * kimin hangi şehirde olduğunu söylemez).
+ */
+export function refuseClosedSection(): void {
+  if (limited) throw new ForbiddenException({ code: 'F03_SECTION_CLOSED', message: 'Bu profilde bu bölüm kapalı.' });
+}
+
 // Attach only to controllers backed by SELECT-only relations.
 // Existing authentication, office, case and role guards still run independently.
 @Injectable()

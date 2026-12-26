@@ -20,7 +20,7 @@ import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { Prisma } from '@prisma/client';
 import { EMPTY } from 'rxjs';
 import { AppModule } from '../app.module';
-import { F03_CLOSED_READ_COLUMNS, F03_DB_READ_RIGHTS } from './__tests__/f03-read-rights';
+import { F03_CLOSED_READ_COLUMNS, F03_DB_READ_RIGHTS, F03_TEST_REASONED_READS, F03_TEST_ROLE_READS } from './__tests__/f03-read-rights';
 import { moduleGraph, WriteRoute, writeRoutesOf } from './__tests__/f03-write-routes';
 import * as policy from './f03-boundary';
 import { F03ReadGuard } from './f03-read.guard';
@@ -136,6 +136,24 @@ describe('F03 kısıtlı profil — yazma izin matrisi ile rotaların karşıla�
         .map(([key, value]) => [key, Array.isArray(value) ? [...value].sort() : value === true ? true : sorted(value)]);
       const digest = createHash('sha256').update(JSON.stringify([sorted(F03_DB_READ_RIGHTS), sorted(F03_DB_WRITE_RIGHTS)])).digest('hex');
       expect(digest).toBe('08d750123beffd6fc84fdb26a4bff71bac2fb111283ddcb19ddc09abeefe7810');
+    });
+
+    // R06b EK-M8: test rolü politikadan geniş olamaz; sekiz tabloda yalnız gerekçesi yazılı alanı okur.
+    it('test rolü politikanın alt kümesidir; sekiz tabloda gerekçesi yazılmamış alan verilmez', () => {
+      const eight = ['Asset', 'ClaimItemLiabilityParty', 'DebtorCommunication', 'EstateHeir', 'ExpenseAuditLog', 'PortalDocument', 'PortalMessage', 'rate_schedule'];
+      expect(Object.keys(F03_TEST_REASONED_READS).sort()).toEqual([...eight].sort());
+      const wider = Object.entries(F03_TEST_ROLE_READS).flatMap(([table, rights]) => {
+        const policyRights = F03_DB_READ_RIGHTS[table];
+        if (policyRights === true) return [];
+        return rights === true ? [table] : rights.filter((column) => !policyRights?.includes(column)).map((column) => `${table}.${column}`);
+      });
+      expect(wider).toEqual([]);
+      for (const table of eight) {
+        const fields = F03_TEST_REASONED_READS[table];
+        expect(F03_TEST_ROLE_READS[table] ?? []).toEqual(Object.keys(fields));
+        expect(Object.values(fields).filter((reason) => !reason.trim())).toEqual([]);
+      }
+      expect(eight.filter((table) => table in F03_TEST_ROLE_READS)).toEqual(['Asset', 'DebtorCommunication', 'EstateHeir']);
     });
 
     it.each(['DebtorAddress', 'Tebligat', 'ClientStatement'])('%s modeline eklenen yeni sütunu bu denetim yakalar', (table) => {

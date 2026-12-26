@@ -77,6 +77,8 @@ describeDb("FINAL-R03 K-EK-09 — istihbarat beyanı yazma kapsamı (gerçek HTT
     app.useLogger(false);
     w = await createScopeWorld(db, "istihbarat-yazim");
     for (const tenantId of [w.tA, w.tB]) debtor[tenantId] = (await db.debtor.create({ data: { tenantId, type: "COMPANY", name: `Sentetik Borçlu ${w.suffix}` } })).id;
+    // R06b S25: beyanın borçlusu dosyanın borçlusudur (dosyasız borçlu yalnız kaydı açana ve yetkili yöneticiye açıktır).
+    for (const [k, tenantId] of [["c4", w.tA], ["c6", w.tA], ["b1", w.tB]] as const) await db.caseDebtor.create({ data: { caseId: w.c[k], debtorId: debtor[tenantId] } });
     // İşlem yetkisi (PARTNER kartı): c4'ü gören `link`; hiçbir dosyayı görmeyen `nobody`; büro geneli `allow`; büro B'de `v.allow`.
     await db.lawyer.update({ where: { id: w.lawyer.link }, data: { lawyerRank: "PARTNER" } });
     for (const [tenantId, userId] of [[w.tA, w.u.nobody], [w.tA, w.u.allow], [w.tB, w.v.allow]]) {
@@ -91,6 +93,7 @@ describeDb("FINAL-R03 K-EK-09 — istihbarat beyanı yazma kapsamı (gerçek HTT
     await w?.cleanup(async (tenants) => {
       const where = { tenantId: { in: tenants } };
       await db.clientIntelStatement.deleteMany({ where });
+      await db.caseDebtor.deleteMany({ where: { case: where } });
       await db.debtor.deleteMany({ where });
     });
     await app?.close();

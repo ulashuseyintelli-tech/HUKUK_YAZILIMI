@@ -173,6 +173,7 @@ import { BankSettlementEvidenceWriterService } from '../../../bank/bank-settleme
 import { BankCandidateSettlementTransitionService } from '../../../bank/bank-candidate-settlement-transition.service';
 // R04 (F02-D-2 dilim 2): tarife yazma + belge artifact üretimi
 import { TariffController } from '../../../tariff/tariff.controller';
+import { TariffChangeService } from '../../../tariff/tariff-change.service';
 import { TariffService } from '../../../tariff/tariff.service';
 import { GazetteWatcherService } from '../../../tariff/gazette-watcher.service';
 import { TemplateEngineController } from '../../../template-engine/template-engine.controller';
@@ -482,6 +483,7 @@ describe('F02-D / J-27: VIEWER yazma reddi — consumer uygulaması (gerçek JWT
         { provide: BankCandidateSettlementTransitionService, useValue: stubService('BankCandidateSettlementTransitionService') },
         // R04 (F02-D-2 dilim 2) servisleri (stub; dosya yazma YOK, dış RSS çekimi YOK, artifact kaydı YOK)
         { provide: TariffService, useValue: stubService('TariffService') },
+        { provide: TariffChangeService, useValue: stubService('TariffChangeService') },
         { provide: GazetteWatcherService, useValue: stubService('GazetteWatcherService') },
         { provide: TemplateEngineService, useValue: stubService('TemplateEngineService') },
         { provide: DraftClientIdentityService, useValue: stubService('DraftClientIdentityService') },

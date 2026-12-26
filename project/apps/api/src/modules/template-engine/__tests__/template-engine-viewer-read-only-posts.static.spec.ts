@@ -13,7 +13,8 @@ import { join } from 'path';
  *     yazma yapmaz. Saf bir yola yazma / denetim izi / dış çağrı eklenirse → KIRMIZI.
  *
  *  4. Y-60 (owner kararı 16-A): taslak PDF / Word / XML uçları veriyi önce `DraftClientIdentityService`ten geçirir. Bu hizmet yalnız
- *     müvekkil numarasına erişimin denetim izini yazar; iş verisi yazmaz.
+ *     müvekkil numarasına erişimin denetim izini yazar; iş verisi yazmaz. Metin / JSON / UDF takip talebi uçları elle yazılan numarayı
+ *     aynı hizmetin denetiminden geçirir (R06b S24); hiçbir takip talebi ucu istek gövdesini doğrudan basmaz.
  *
  * HTTP davranışı (VIEWER → 403 yazma rotasında, saf POST'lar açık) `auth/guards/__tests__/f02d-j27-viewer-write-deny-consumers.http.spec.ts`
  * ile ölçülür; bu spec yalnız "saf" iddiasının kaynağa bağlı kalmasını bekler.
@@ -95,6 +96,14 @@ describe('F02-D-2 dilim 2 — template-engine VIEWER saf üretim POST bekçisi (
     const identitySrc = readFileSync(join(__dirname, '..', 'draft-client-identity.service.ts'), 'utf8');
     expect(identitySrc).toContain('this.audit.logInTransaction(tx,');
     expect(identitySrc).not.toMatch(/\.(create|createMany|update|updateMany|upsert|delete|deleteMany)\(|console\.|logger/);
+  });
+
+  it('R06b S24: metin, önizleme, indirme ve UDF takip talebi uçları elle yazılan numarayı denetletir', () => {
+    const handlers = ctrlSrc.split(/^\s*@(?=(?:Post|Get)\()/m).slice(1);
+    const pathOf = (handler: string) => /^Post\('([^']*)'\)/.exec(handler)?.[1];
+    const checking = handlers.filter((handler) => /this\.(draftText\(dto|draftClientIdentity\.checkTypedNumbers\()/.test(handler)).map(pathOf);
+    expect(checking).toEqual(['takip-talebi', 'takip-talebi/preview', 'takip-talebi/download', 'takip-talebi/udf']);
+    expect(ctrlSrc).not.toMatch(/generateTakipTalebi\w*\(dto/);
   });
 
   it("kör değil: saf POST'ların servis metotları bu dosyada sınıf metodu olarak tanımlı", () => {

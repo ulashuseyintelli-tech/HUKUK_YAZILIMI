@@ -16,6 +16,7 @@ import { ClientNotificationHistoryAccessService } from '../client-notification/c
 import { buildClientFieldDiff, buildContactsDiff, buildClientRemoveSnapshot } from './client-audit.util';
 import { Prisma, type Client } from '@prisma/client';
 import { partyDb, runPartyWrite, type PartyWriteTxContext } from '../../common/party-write-tx';
+import { assertNewClientName } from './dto/create-client.dto';
 import { withSystemCreation, systemTransition, TASK_HISTORY_PRODUCER_CLIENT_CONTACT } from '../task/task-history';
 import {
   assertChangedIdentityChecksum,
@@ -1632,6 +1633,7 @@ export class ClientService {
     // DAR ATOMİKLİK (owner GO 2026-09-12): POST /cases satır içi müvekkili, dosya yazmalarıyla AYNI
     // transaction'a katılır. VERİLMEZSE davranış BİREBİR eskisi gibidir (kendi $transaction'ı).
     txCtx?: PartyWriteTxContext,
+    options: { requireName?: boolean } = {},
   ) {
     // Yazma yolundaki İLGİLİ okuma/yazmalar ortak transaction client'ından yapılır.
     const db = partyDb(this.prisma, txCtx);
@@ -1694,6 +1696,9 @@ export class ClientService {
         return { ...presentInternalClient(result as any, 'CONTACT_DETAIL'), _existingReturned: true, _reactivated: false };
       }
     }
+
+    // Dedup'tan SONRA: vekaletname taraması kayıtlı müvekkili adsız, yalnız kimlik numarasıyla arayabilir.
+    if (options.requireName) assertNewClientName(data);
 
     // Task A/Faz 1 (owner-locked 2026-06-30): GERÇEKTEN YENİ kayıt için TCKN/VKN mod-10/11 checksum zorunlu.
     // Dedup/reactivate'TEN SONRA → legacy (geçersiz-checksum) müvekkilin yeniden-eklenmesi/reactivate'i
@@ -1982,11 +1987,19 @@ export class ClientService {
       data.firstName !== undefined ||
       data.lastName !== undefined;
     const effectiveType = data.type ?? existing.type;
-    const displayName = !identityTouched
+    let displayName = !identityTouched
       ? undefined
       : effectiveType === 'COMPANY' || effectiveType === 'PUBLIC'
         ? (data.companyName ?? existing.companyName)
         : `${data.firstName ?? existing.firstName ?? ''} ${data.lastName ?? existing.lastName ?? ''}`.trim();
+
+    // R06b S2: ad alanı gönderilmiş ve sonuç ad boşsa kayıt adsız kalırdı. Ad göndermeyen düzenleme reddedilmez, eldeki adı da silmez.
+    if (identityTouched && !displayName?.trim()) {
+      if (data.companyName !== undefined || data.firstName !== undefined || data.lastName !== undefined) {
+        throw new BadRequestException('Müvekkilin adı boş bırakılamaz');
+      }
+      displayName = undefined;
+    }
 
     // Birincil telefon ve email
     f03.checkChannels(data);

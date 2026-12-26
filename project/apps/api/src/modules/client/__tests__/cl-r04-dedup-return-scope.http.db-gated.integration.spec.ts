@@ -201,6 +201,40 @@ dbDescribe('CL-R04 — POST /clients dedup dönüşü: K16 kapsamı, genel 409, 
     expect(await db.client.count({ where: { tenantId: tenant, tckn: '10000000214' } })).toBe(1);
   });
 
+  // R05 karar 47: ad şartı yalnız YENİ kayıt içindir; vekaletname taraması kayıtlı müvekkili adsız, yalnız kimlik numarasıyla arayabilir.
+  it.each([['TCKN', { type: 'PERSON', tckn: RAW.tckn }], ['boşluklu ad', { type: 'PERSON', firstName: ' ', lastName: '', tckn: RAW.tckn }]])(
+    'KABUL-9: adsız gövde + kayıtlı kimlik (%s) → kapsam içinde 201 _existingReturned, yazma yok', async (_label, body) => {
+      const u = await actor('USER', 'LAWYER');
+      await assignToCase(u);
+      const before = await snapshot();
+      const res = await post(u.id, body);
+      expect([res.status, res.body.data?._existingReturned, res.body.data?.id]).toEqual([201, true, activeClient]);
+      expect(await snapshot()).toEqual(before);
+    });
+
+  it('KABUL-10: adsız gövde + kapsam dışı kayıt → genel 409; kapsam içi pasif kayıt → DUPLICATE_IDENTITY_INACTIVE; yazma yok', async () => {
+    const outside = await actor('USER', 'LAWYER');
+    const inside = await actor('USER', 'LAWYER');
+    await db.caseClient.create({ data: { caseId, clientId: inactiveClient } });
+    await assignToCase(inside);
+    const before = await snapshot();
+    expectGenericConflict(await post(outside.id, { type: 'PERSON', tckn: RAW.tckn }));
+    expectGenericConflict(await post(outside.id, { type: 'PERSON', tckn: RAW.inactiveTckn }));
+    const res = await post(inside.id, { type: 'PERSON', tckn: RAW.inactiveTckn });
+    expect([res.status, res.body.code]).toEqual([409, 'DUPLICATE_IDENTITY_INACTIVE']);
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it('KABUL-11: adsız gövde + yeni kimlik → 400, kayıt açılmaz', async () => {
+    const u = await actor('USER', 'LAWYER');
+    const before = await snapshot();
+    const person = await post(u.id, { type: 'PERSON', tckn: '10000000214' });
+    expect([person.status, person.body.message]).toEqual([400, 'Ad ve soyad zorunludur']);
+    const company = await post(u.id, { type: 'COMPANY', vkn: '1234567890' });
+    expect([company.status, company.body.message]).toEqual([400, 'Kurum adı zorunludur']);
+    expect(await snapshot()).toEqual(before);
+  });
+
   it('KABUL-8: reaktivasyon yalnız mevcut yetkili lifecycle ucu — eligible PARTNER PUT /clients/:id isActive:true ile aktifleştirir; USER (kart LAWYER) 403', async () => {
     const partner = await actor('ADMIN', 'PARTNER');
     const plain = await actor('USER', 'LAWYER');

@@ -21,8 +21,8 @@ import { DebtorModule } from "../debtor.module";
 
 /**
  * FINAL R04 8-A (owner kararı 24.12.2026) — borçlu listesi, sayaçları, araması, kartı ve dışa aktarması dosya görünümü kapsamına uyar.
- * Kural yeni değildir: borçlu, dosyalarından en az biri aktöre görünüyorsa ya da hiçbir dosyaya bağlı değilse (K-EK-09, büro ana kaydı)
- * görünür. Yalnız görünmeyen dosyalara bağlı borçlu = var olmayan borçlu. Bayrak kapalıyken davranış değişmez; büro geneli görme izni
+ * Borçlu, dosyalarından en az biri aktöre görünüyorsa görünür. R06b S25 — talimat tercihi (26.12.2026), kesin onay ayrıca alınacak:
+ * dosyasız borçluyu yalnız kaydı açan ile yetkili yönetici (ADMIN rolü VE ortak / yönetici konumu) görür. Yalnız görünmeyen dosyalara bağlı borçlu = var olmayan borçlu. Bayrak kapalıyken davranış değişmez; büro geneli görme izni
  * olan (`allow`) süzülmez.
  * Gerçek HTTP + tek kullanımlık PostgreSQL. Veri sentetiktir.
  */
@@ -55,6 +55,7 @@ describeDb("FINAL R04 8-A — borçlu listesi / kartı / dışa aktarması dosya
   const id = {} as Record<Key, string>;
   let clientId = "";
   let foreign = "";
+  const managers = {} as Record<"manager" | "partner" | "disabled", string>;
   const mark = (k: string) => `BRC-${k}-${w.suffix}`;
   const names = (res: request.Response) => (res.body.data as Array<{ name: string }>).map((x) => x.name).filter((n) => n.startsWith("BRC-")).sort();
   const put = (actor: string, path: string, body: object) => request(app.getHttpServer()).put(path).set("x-test-user-id", actor).send(body);
@@ -78,6 +79,15 @@ describeDb("FINAL R04 8-A — borçlu listesi / kartı / dışa aktarması dosya
     await mk("c6", 3, ["c6"]);
     await mk("shared", 4, CASES);
     await mk("orphan", 5, []);
+    // Dosyasız borçluyu `link` açtı; `resp` yalnız düzenledi.
+    await db.auditLog.createMany({ data: [["DEBTOR_CREATE", w.u.link], ["DEBTOR_UPDATE", w.u.resp]].map(([action, userId]) => ({ tenantId: w.tA, action, userId, entityType: "DEBTOR", entityId: d.orphan })) });
+    const mkManager = async (key: keyof typeof managers, role: "ADMIN" | "USER", isActive = true) => {
+      managers[key] = (await db.user.create({ data: { tenantId: w.tA, email: `dlist-${key}-${w.suffix}@example.test`, name: key, surname: "P3", role } })).id;
+      await db.lawyer.create({ data: { tenantId: w.tA, userId: managers[key], name: "Av", surname: key, lawyerRank: "PARTNER", isActive } as never });
+    };
+    await mkManager("manager", "ADMIN");
+    await mkManager("partner", "USER");
+    await mkManager("disabled", "ADMIN", false);
     foreign = (await db.debtor.create({ data: { tenantId: w.tB, type: "COMPANY", name: `BRC-b1-${w.suffix}` } as never })).id;
     clientId = (await db.client.create({ data: { tenantId: w.tA, type: "INDIVIDUAL", name: "Sentetik Müvekkil", displayName: "Sentetik Müvekkil" } as never })).id;
     await db.caseClient.create({ data: { caseId: w.c.c4, clientId, role: "ALACAKLI" } as never });
@@ -100,13 +110,16 @@ describeDb("FINAL R04 8-A — borçlu listesi / kartı / dışa aktarması dosya
   });
   afterEach(() => flag.off());
 
-  /** link yalnız c4'ü, resp yalnız c1'i görür; nobody hiçbir dosyayı; allow büro geneli. Dosyasız borçlu herkese görünür. */
+  /** link yalnız c4'ü, resp yalnız c1'i görür; nobody hiçbir dosyayı; allow büro geneli. Dosyasız borçluyu `link` açmıştır. */
   const SEEN: Array<[string, () => string, Key[]]> = [
     ["CaseLawyer (c4)", () => w.u.link, ["c4", "shared", "orphan"]],
-    ["Dosya Sorumlusu (c1)", () => w.u.resp, ["c1", "shared", "orphan"]],
-    ["ilişkisiz", () => w.u.nobody, ["orphan"]],
-    ["ADMIN rolü, izin yok", () => w.u.admin, ["orphan"]],
-    ["büro geneli izin", () => w.u.allow, ["c1", "c4", "c6", "shared", "orphan"]],
+    ["Dosya Sorumlusu (c1)", () => w.u.resp, ["c1", "shared"]],
+    ["ilişkisiz", () => w.u.nobody, []],
+    ["ADMIN rolü, konum yok", () => w.u.admin, []],
+    ["yetkili yönetici (ADMIN + ortak)", () => managers.manager, ["orphan"]],
+    ["ortak, ADMIN rolü yok", () => managers.partner, []],
+    ["ADMIN + pasif ortak kartı", () => managers.disabled, []],
+    ["büro geneli dosya görme izni", () => w.u.allow, ["c1", "c4", "c6", "shared"]],
   ];
   const ALL: Key[] = ["c1", "c4", "c6", "shared", "orphan"];
 
@@ -133,7 +146,8 @@ describeDb("FINAL R04 8-A — borçlu listesi / kartı / dışa aktarması dosya
       }
     }
     const stats = (await http.get(actor(), "/debtors/statistics")).body;
-    expect(stats).toEqual({ total: seen.length, byType: { INDIVIDUAL: seen.length }, byRisk: { YUKSEK: seen.length }, recentlyAdded: seen.length });
+    const groups = (key: string) => (seen.length ? { [key]: seen.length } : {});
+    expect(stats).toEqual({ total: seen.length, byType: groups("INDIVIDUAL"), byRisk: groups("YUKSEK"), recentlyAdded: seen.length });
   });
 
   it("listede dosya sayısı yalnız görünen dosyaları sayar; görünmeyen dosya olduğu söylenmez", async () => {
@@ -159,6 +173,13 @@ describeDb("FINAL R04 8-A — borçlu listesi / kartı / dışa aktarması dosya
     for (const k of ["c4", "shared", "orphan"] as const) {
       for (const path of [...byDebtor(d[k]), ...byAddress(addr[k])]) expect([k, path, (await http.get(w.u.link, path)).status]).toEqual([k, path, 200]);
     }
+    // R06b S25: başkasının açtığı dosyasız borçlu, var olmayan borçludur; yetkili yöneticiye açıktır.
+    for (const actor of [w.u.resp, w.u.nobody, w.u.admin, w.u.allow, managers.partner]) {
+      for (const path of byDebtor(d.orphan)) expectHiddenResponse(await http.get(actor, path), DEBTOR_404, [mark("orphan"), id.orphan]);
+      for (const path of byAddress(addr.orphan)) expectHiddenResponse(await http.get(actor, path), ADDRESS_404, [mark("orphan")]);
+      expectHiddenResponse(await put(actor, `/debtors/${d.orphan}`, { phone: "03120000001" }), DEBTOR_404, [mark("orphan")]);
+    }
+    for (const path of [...byDebtor(d.orphan), ...byAddress(addr.orphan)]) expect([path, (await http.get(managers.manager, path)).status]).toEqual([path, 200]);
     for (const path of [...byDebtor(d.c6), ...byAddress(addr.c6)]) expect([path, (await http.get(w.u.allow, path)).status]).toEqual([path, 200]);
   });
 
@@ -227,22 +248,30 @@ describeDb("FINAL R04 8-A — borçlu listesi / kartı / dışa aktarması dosya
 
   describe("mükerrer kimlik", () => {
     const person = (k: Key, extra: object = {}) => ({ type: "INDIVIDUAL", firstName: "Yeni", lastName: "Kişi", tckn: id[k], ...extra });
+    const REVIEW = { statusCode: undefined, code: "DEBTOR_REVIEW_REQUIRED", message: "Bu işlem için yetkili incelemesi gerekiyor. Kayıt yapılmadı; büro yöneticinize başvurun." };
+    const review = (res: request.Response) => ({ ...res.body, statusCode: undefined });
     const countOf = (k: Key) => db.debtor.count({ where: { tenantId: w.tA, tckn: id[k] } });
     const leaks = () => [d.c6, mark("c6"), "existingDebtor\":{", id.c6, w.c.c6, w.fileNo("c6")];
 
-    it("görünen borçluda bugünkü 409 (mevcut kayıt bilgisiyle); görünmeyende kayıt açılmaz ama ad, tür ve dosya söylenmez", async () => {
+    it("görünen borçluda bugünkü 409 (mevcut kayıt bilgisiyle); görünmeyende kayıt açılmaz, kaydın varlığı da söylenmez; çakışan kayıt denetim izine yazılır", async () => {
       flag.on();
       const shown = await http.post(w.u.link, "/debtors", person("c4"));
       expect([shown.status, shown.body.code, shown.body.existingDebtor]).toEqual([409, "DUPLICATE_IDENTITY", { id: d.c4, name: mark("c4"), type: "INDIVIDUAL", identityNo: id.c4 }]);
       const hidden = await http.post(w.u.link, "/debtors", person("c6"));
-      expect([hidden.status, hidden.body.code, hidden.body.outsideViewScope, "debtorRef" in hidden.body, "existingDebtor" in hidden.body]).toEqual([409, "DUPLICATE_IDENTITY", true, false, false]);
+      expect([hidden.status, review(hidden)]).toEqual([409, REVIEW]);
       for (const leak of leaks()) expect(JSON.stringify(hidden.body)).not.toContain(leak);
-      const check = await http.post(w.u.link, "/debtors/check-duplicate", { type: "INDIVIDUAL", tckn: id.c6 });
-      expect(check.body).toEqual({ isDuplicate: true, existingDebtor: null, outsideViewScope: true });
+      const check = (tckn: string) => http.post(w.u.link, "/debtors/check-duplicate", { type: "INDIVIDUAL", tckn }).then((res) => [res.status, res.body]);
+      expect(await check(id.c6)).toEqual(await check(tckn(parseInt(w.suffix, 16) % 90_000_000 + 77))); // görünmeyen = var olmayan
       const edit = await put(w.u.link, `/debtors/${d.c4}`, { tckn: id.c6 });
-      expect([edit.status, edit.body.code, "existingDebtor" in edit.body]).toEqual([409, "DUPLICATE_IDENTITY", false]);
+      expect([edit.status, review(edit)]).toEqual([409, REVIEW]);
       for (const leak of leaks()) expect(JSON.stringify(edit.body)).not.toContain(leak);
       expect([await countOf("c4"), await countOf("c6")]).toEqual([1, 1]);
+      const trail = await db.auditLog.findMany({ where: { tenantId: w.tA, action: "DEBTOR_REVIEW_REQUIRED" }, orderBy: { createdAt: "asc" } });
+      expect(trail.map((a) => [a.entityId, a.userId, a.metadata])).toEqual([[d.c6, w.u.link, { operation: "CREATE" }], [d.c6, w.u.link, { operation: "UPDATE" }]]);
+      expect(JSON.stringify(trail)).not.toContain(id.c6);
+      // Başkasının açtığı dosyasız borçlu da aynı yanıtı alır.
+      const orphan = await http.post(w.u.resp, "/debtors", person("orphan"));
+      expect([orphan.status, review(orphan), await countOf("orphan")]).toEqual([409, REVIEW, 1]);
     });
 
     it("kimliksiz benzer ad: adaylar yalnız görünen borçlulardır; yalnız görünmeyen aday varsa kayıt açılır ve denetim izine işaretlenir", async () => {
@@ -272,47 +301,42 @@ describeDb("FINAL R04 8-A — borçlu listesi / kartı / dışa aktarması dosya
         caseDebtors,
       });
       const linksOf = (k: Key) => db.caseDebtor.count({ where: { debtorId: d[k] } });
-      const bindAudits = () => db.auditLog.findMany({ where: { tenantId: w.tA, action: "CASE_DEBTOR_BOUND_OUTSIDE_VIEW_SCOPE" } });
 
-      it("dosya açılışı: görünmeyen borçlu kimlik numarası bilinmeden bağlanamaz (var olmayan borçluyla aynı 404)", async () => {
+      it("dosya açılışı: görünmeyen borçlu kimlik numarası bilinse de bağlanamaz (var olmayan borçluyla aynı 404)", async () => {
         flag.on();
         const before = await db.case.count({ where: { tenantId: w.tA } });
         const missing = await http.post(w.u.link, "/cases", opening("YOK", [{ debtorId: w.missing }]));
         expect([missing.status, missing.body.message]).toEqual([404, "Borçlu bulunamadı"]);
-        for (const extra of [{}, { identityNo: "" }, { identityNo: id.c1 }]) {
+        for (const extra of [{}, { identityNo: "" }, { identityNo: id.c1 }, { identityNo: id.c6 }]) {
           const res = await http.post(w.u.link, "/cases", opening("GIZLI", [{ debtorId: d.c6, ...extra }]));
           expect([res.status, res.body]).toEqual([404, missing.body]);
         }
         expect([await db.case.count({ where: { tenantId: w.tA } }), await linksOf("c6")]).toEqual([before, 1]);
       });
 
-      it("dosya açılışı: kimlik numarası eşleşirse mevcut kayıt bağlanır, mükerrer borçlu doğmaz, bağlama denetim izine yazılır", async () => {
+      it("dosya açılışı: satır içi borçlunun numarası görünmeyen kayda aitse dosya açılmaz, kaydın varlığı söylenmez; görünen kayıt yeniden kullanılır", async () => {
         flag.on();
-        const res = await http.post(w.u.link, "/cases", opening("BAGLA", [{ debtorId: d.c6, identityNo: id.c6 }, { debtorId: d.c4 }]));
-        expect(res.status).toBe(201);
-        const rows = await db.caseDebtor.findMany({ where: { caseId: res.body.id }, select: { debtorId: true } });
-        expect(rows.map((r) => r.debtorId).sort()).toEqual([d.c4, d.c6].sort());
-        expect(await countOf("c6")).toBe(1);
-        const audits = await bindAudits();
-        expect(audits.map((a) => [a.entityType, a.entityId, a.userId, a.metadata])).toEqual([["CASE", res.body.id, w.u.link, { debtorIds: [d.c6] }]]);
-        expect(JSON.stringify(audits)).not.toContain(id.c6);
-        await db.auditLog.deleteMany({ where: { id: { in: audits.map((a) => a.id) } } });
-        await db.caseDebtor.deleteMany({ where: { caseId: res.body.id } });
+        const inline = (k: Key) => ({ ...opening(`SATIR-${k}`, []), caseDebtors: undefined, debtors: [{ type: "INDIVIDUAL", name: "Yazılan Ad", identityNo: id[k] }] });
+        const before = await db.case.count({ where: { tenantId: w.tA } });
+        const res = await http.post(w.u.link, "/cases", inline("c6"));
+        expect([res.status, review(res)]).toEqual([409, REVIEW]);
+        for (const leak of leaks()) expect(JSON.stringify(res.body)).not.toContain(leak);
+        expect([await db.case.count({ where: { tenantId: w.tA } }), await linksOf("c6"), await countOf("c6")]).toEqual([before, 1, 1]);
+        expect(await db.auditLog.count({ where: { tenantId: w.tA, action: "DEBTOR_REVIEW_REQUIRED", entityId: d.c6, metadata: { path: ["operation"], equals: "CASE_OPENING" } } })).toBe(1);
+        const shown = await http.post(w.u.link, "/cases", inline("c4"));
+        expect([shown.status, await countOf("c4")]).toEqual([201, 1]);
+        expect(await db.caseDebtor.count({ where: { caseId: shown.body.id, debtorId: d.c4 } })).toBe(1);
+        await db.caseDebtor.deleteMany({ where: { caseId: shown.body.id } });
       });
 
       it("var olan dosyaya ekleme (tekil ve toplu) aynı kuraldadır", async () => {
         flag.on();
         const add = (body: object | object[], bulk = false) => http.post(w.u.link, `/cases/${w.c.c4}/debtors${bulk ? "/bulk" : ""}`, body);
-        for (const body of [{ debtorId: w.missing }, { debtorId: d.c1 }, { debtorId: d.c1, identityNo: id.c6 }]) expectHiddenResponse(await add(body), DEBTOR_404, [mark("c1"), id.c1]);
+        for (const body of [{ debtorId: w.missing }, { debtorId: d.c1 }, { debtorId: d.c1, identityNo: id.c1 }]) expectHiddenResponse(await add(body), DEBTOR_404, [mark("c1"), id.c1]);
         const bulk = await add([{ debtorId: d.c1 }, { debtorId: w.missing }], true);
         expect(bulk.body).toEqual({ success: [], errors: [{ debtorId: d.c1, error: "Borçlu bulunamadı" }, { debtorId: w.missing, error: "Borçlu bulunamadı" }] });
         expect((await add({ debtorId: d.orphan })).status).toBe(201);
         await db.caseDebtor.deleteMany({ where: { debtorId: d.orphan } });
-        const bound = await add({ debtorId: d.c1, identityNo: id.c1 });
-        expect([bound.status, bound.body.debtorId]).toEqual([201, d.c1]);
-        const audits = await bindAudits();
-        expect(audits.map((a) => [a.entityId, a.userId, a.metadata])).toEqual([[w.c.c4, w.u.link, { debtorIds: [d.c1] }]]);
-        await db.caseDebtor.deleteMany({ where: { debtorId: d.c1, caseId: w.c.c4 } });
       });
 
       it("bayrak kapalıyken bağlama bugünkü gibi kimlik numarası istemez", async () => {

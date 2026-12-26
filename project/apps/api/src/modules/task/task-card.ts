@@ -1,8 +1,9 @@
 import { ForbiddenException } from "@nestjs/common";
 import type { Prisma, Task } from "@prisma/client";
 import { clientObjectScope } from "../client/client-object-scope";
+import { isCaseViewScopeEnabled } from "../case/case-view-scope";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
-import { writableDebtorWhere } from "../debtor/debtor-case-view-scope.guard";
+import { debtorScopeWhere } from "../debtor/debtor-case-view-scope.guard";
 import { expenseTaskClosureReasons } from "../expense-request/expense-task-link";
 import { isExpenseViewScopeEnabled } from "../expense-request/expense-view-scope";
 import { TASK_HISTORY_ACTOR, TASK_HISTORY_EVENT } from "./task-history";
@@ -30,10 +31,10 @@ async function visibleClients(db: Db, tenantId: string, actorId: string | undefi
 async function visibleDebtorWhere(
   db: Db, tenantId: string, actorId: string | undefined, caseViewScope: CaseViewScopeService | undefined,
 ): Promise<Prisma.DebtorWhereInput> {
-  if (!caseViewScope) return { tenantId };
+  if (!caseViewScope || !isCaseViewScopeEnabled()) return { tenantId };
   if (!actorId) return { id: { in: [] } };
   const scope = await caseViewScope.scopeWhere(tenantId, actorId, db);
-  return writableDebtorWhere(tenantId, { tenantId, ...(scope ? { AND: [scope] } : {}) });
+  return debtorScopeWhere(db, tenantId, actorId, { tenantId, ...(scope ? { AND: [scope] } : {}) });
 }
 
 /** projectTaskCards ve TaskService.findHistory yalnız aktörün görebildiği dosya numaralarını alır. */

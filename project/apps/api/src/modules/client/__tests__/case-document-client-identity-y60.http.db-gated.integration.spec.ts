@@ -24,7 +24,8 @@ import { UyapModule } from '../../uyap/uyap.module';
 
 /**
  * Y-60 (owner kararı 16-A) — kural yalnız sihirbaz taslağında değil, DOSYADAN üretilen her belgede aynıdır:
- *  - Müvekkilin tam TCKN / VKN'si yalnız müvekkilin dosyasında görevli etkin kullanıcının belgesine yazılır.
+ *  - Müvekkilin tam TCKN / VKN'si yalnız BELGESİ ÜRETİLEN dosyada görevli etkin kullanıcının belgesine yazılır; müvekkilin başka
+ *    dosyasında görevli olmak yetmez (R06b S24: talimat tercihi 26.12.2026, kesin onay ayrıca alınacak).
  *  - Görevsiz kişi, yönetici ve VIEWER belgeyi alır; numara maskelidir ve belge nedenini söyler.
  *  - Her erişim denetim izine girer, izde numara yoktur; iz yazılamazsa belge verilmez.
  * GERÇEK HTTP + tek kullanımlık PostgreSQL. Numaralar sentetiktir; dosya görünüm kapsamı bayrağı kapalıdır.
@@ -213,6 +214,23 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
       const rows = await accesses();
       expect(rows.length).toBeGreaterThan(0);
       expect(rows.map((row) => [row.userId, row.decisionResult])).toEqual(rows.map(() => [users[user], 'DENY']));
+      await prisma.auditLog.deleteMany({ where: { tenantId } });
+    }
+  });
+
+  // R06b S24: `assigned` bu iki dosyada görevli değildir, aynı müvekkillerin öteki dosyalarında görevlidir.
+  it('müvekkilin yalnız başka dosyasında görevli kişi hiçbir belgede tam numara almaz; ret izlenir', async () => {
+    const target = { ...ids, plain: await newCase('baska-duz', 'GENERAL_EXECUTION'), check: await newCase('baska-cek', 'CHECK') };
+    await prisma.caseInstrument.create({
+      data: { tenantId, caseId: target.check, instrumentType: 'CEK', serialNo: 'S-1', amount: 100, currency: 'TRY', bankName: 'Sentetik Banka', issueDate: new Date('2026-01-01T00:00:00.000Z') } as never,
+    });
+    for (const route of ROUTES) {
+      const text = await document('assigned', route, target);
+      expect({ route: route.name, leaked: NUMBERS.test(text), masked: text.includes(MASKED_TCKN), notice: text.includes('yetkinizyok') })
+        .toEqual({ route: route.name, leaked: false, masked: true, notice: true });
+      const rows = await accesses();
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows.map((row) => [row.userId, row.decisionResult])).toEqual(rows.map(() => [users.assigned, 'DENY']));
       await prisma.auditLog.deleteMany({ where: { tenantId } });
     }
   });

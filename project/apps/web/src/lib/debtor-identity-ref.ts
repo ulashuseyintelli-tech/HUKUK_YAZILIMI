@@ -1,12 +1,10 @@
 import { DebtorType, type CaseDebtor, type Debtor } from "@/types/debtor";
 
-/** API `DEBTOR_IDENTITY_REF_PREFIX` ile aynı: görünmeyen kayıtlı borçlunun id'si yerine geçen, istemcinin ürettiği başvuru. */
+/**
+ * API `DEBTOR_IDENTITY_REF_PREFIX` ile aynı: borçlu id'si yerine geçen başvuru. Ekran artık üretmez (R06b S25: görünmeyen borçlu kimlik
+ * numarasıyla bağlanamaz); tarayıcıda saklı eski taslaklar taşıyabilir.
+ */
 export const DEBTOR_IDENTITY_REF_PREFIX = "kimlik-ref:";
-
-/** Yalnız bu isteğin satırlarını birbirine bağlar (ör. "lehine aval"); kimlik numarası ya da ad taşımaz. */
-export function createDebtorIdentityRef(): string {
-  return `${DEBTOR_IDENTITY_REF_PREFIX}${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
 
 /** Borçlunun türüne ait kimlik numarası (tereke borçlusunda murisin TCKN'si). */
 export function debtorIdentityNoOf(debtor: Debtor | undefined): string | undefined {
@@ -21,8 +19,8 @@ export function debtorIdentityNoOf(debtor: Debtor | undefined): string | undefin
 }
 
 /**
- * Dosya açma isteğinde borçlu satırının kimlik alanları. Numara HER borçlu için yollanır: borçlu seçildikten sonra kullanıcının görünüm
- * kapsamından çıkmışsa sunucu bağlamayı bu numarayla kabul eder. Tür yalnız başvuruda gerekir.
+ * Dosya açma isteğinde borçlu satırının kimlik alanları. Sunucu numarayı ve türü yalnız başvuruda (`kimlik-ref:…`) okur ve yalnız
+ * kullanıcının gördüğü borçluya çözer.
  */
 export function caseDebtorIdentityFields(caseDebtor: CaseDebtor): { identityNo?: string; debtorType?: DebtorType } {
   const identityNo = caseDebtor.identityNo || debtorIdentityNoOf(caseDebtor.debtor);
@@ -35,5 +33,5 @@ export function formatCaseDebtorNotFoundError(error: unknown): string | null {
   const { status, body } = (error ?? {}) as { status?: number; body?: { message?: unknown } };
   if (status !== 404 || body?.message !== "Borçlu bulunamadı") return null;
   return "Dosya açılmadı: seçili borçlulardan biri artık görüntülenemiyor (kayıt silinmiş ya da görünüm kapsamınızdan çıkmış olabilir). "
-    + "Girdiğiniz bilgiler silinmedi. Borçlu adımında ilgili borçluyu listeden çıkarıp \"Yeni Borçlu\" ile kimlik numarasıyla yeniden ekleyin.";
+    + "Girdiğiniz bilgiler silinmedi. Bu borçluyla devam etmek için yetkili incelemesi gerekir; büro yöneticinize başvurun ya da borçluyu listeden çıkarın.";
 }

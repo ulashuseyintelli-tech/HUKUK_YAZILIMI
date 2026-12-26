@@ -10,6 +10,7 @@ import {
   Request,
   Optional,
 } from "@nestjs/common";
+import { F03ClosedSectionGuard } from "../../common/f03-read.guard";
 import { JwtAuthGuard } from "@/modules/auth/guards/jwt-auth.guard";
 import { CaseViewScopedBy, CaseViewScopedByObject } from "@/modules/case/case-view-scope.guard";
 import { CaseViewScopeService, requireCaseViewScope } from "@/modules/case/case-view-scope.service";
@@ -33,6 +34,7 @@ export class AddressController {
    * Get all addresses for a debtor
    */
   @DebtorCaseViewScoped("debtorId") // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
+  @UseGuards(F03ClosedSectionGuard) // R06b S26: kısıtlı profilde adres listeleri kapalıdır
   @Get("debtors/:debtorId/addresses")
   async getAddresses(@Request() req: any, @Param("debtorId") debtorId: string) {
     // K-EK-09: son tebligat sonucu yalnız aktöre görünen dosyalardan (bayrak kapalı → süzgeç yok).
@@ -91,6 +93,7 @@ export class AddressController {
 
   /** Silinen adreslerin geçmişi: son hâli, kararı, kökeni ve sileni. Satır artık olmadığı için kapsam borçlu üzerinden denetlenir. */
   @DebtorCaseViewScoped("debtorId") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
+  @UseGuards(F03ClosedSectionGuard) // R06b S26: kısıtlı profilde adres listeleri kapalıdır
   @Get("debtors/:debtorId/deleted-addresses")
   async getDeletedAddresses(@Request() req: any, @Param("debtorId") debtorId: string) {
     return this.addressService.getDeletedAddresses(req.user.tenantId, debtorId);
@@ -237,6 +240,7 @@ export class AddressController {
    * Get addresses sorted by success rate
    */
   @DebtorCaseViewScoped("debtorId") // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
+  @UseGuards(F03ClosedSectionGuard) // R06b S26: kısıtlı profilde adres listeleri kapalıdır
   @Get("debtors/:debtorId/addresses/sorted")
   async getAddressesSorted(
     @Request() req: any,

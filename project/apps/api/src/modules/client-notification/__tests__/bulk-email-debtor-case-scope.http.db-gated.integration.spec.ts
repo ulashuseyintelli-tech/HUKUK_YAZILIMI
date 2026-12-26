@@ -42,6 +42,8 @@ describeDb("K-EK-09 — toplu e-posta borçlu alıcı kapsamı (gerçek HTTP + t
       debtor[k] = row.id;
       if (k !== "free") await db.caseDebtor.create({ data: { caseId: w.c[k], debtorId: row.id } as never });
     }
+    // Dosyasız borçlunun kaydını `link` açtı (R06b S25: başkasının açtığı dosyasız kayıt görünmez).
+    await db.auditLog.create({ data: { tenantId: w.tA, userId: w.u.link, action: "DEBTOR_CREATE", entityType: "DEBTOR", entityId: debtor.free } as never });
     await db.lawyer.updateMany({ where: { id: w.lawyer.link }, data: { lawyerRank: "PARTNER" } });
   });
 
@@ -68,8 +70,10 @@ describeDb("K-EK-09 — toplu e-posta borçlu alıcı kapsamı (gerçek HTTP + t
       expectHiddenResponse(await send(w.u.link, recipients), DEBTOR_NOT_FOUND, [w.suffix, "@example.test"]);
   });
 
-  it("bayrak AÇIK: görünen dosyanın borçlusu ve dosyasız borçlu alıcı olabilir", async () => {
+  it("bayrak AÇIK: görünen dosyanın borçlusu ve kendi açtığı dosyasız borçlu alıcı olabilir; başkasının açtığı dosyasız borçlu 404 (R06b S25)", async () => {
     flag.on();
     passed(await send(w.u.link, [debtor.c4, debtor.free]));
+    await db.auditLog.updateMany({ where: { entityId: debtor.free }, data: { userId: w.u.allow } });
+    expectHiddenResponse(await send(w.u.link, [debtor.free]), DEBTOR_NOT_FOUND, [w.suffix, "@example.test"]);
   });
 });

@@ -2,7 +2,7 @@ import { Injectable, NotFoundException, ConflictException, BadRequestException, 
 import { lockPeople } from "../office-lifecycle/lifecycle-locks";
 import { lockK73CaseSubjectsInTx, revokeLostK73ScopesInTx } from '../client/client-special-category-access';
 import { PrismaService } from "@/prisma/prisma.service";
-import { addressRows } from "@/common/f03-read-fields";
+import { addressRows, limited } from "@/common/f03-read-fields";
 import { assertNotOffboardingInTx, lastLifecycleAction } from "../office-lifecycle/access-state";
 import { buildCheckPenaltySummary, type CheckInstrumentRow, type CheckPenaltyItemRow } from "./check-penalty-summary";
 import { hasPendingCheckPenaltyFormation } from "../claim-item/formation-cek/check-penalty-formation-status";
@@ -171,7 +171,7 @@ import { buildClientMutationActor, ClientService, type ClientMutationActorContex
 import { LawyerService } from "../lawyer/lawyer.service";
 import { assertOfficeWriteRole } from "../office-approval/office-write-role.policy";
 import { DebtorService } from "../debtor/debtor.service";
-import { assertHiddenDebtorsIdentified, CASE_DEBTOR_BOUND_OUTSIDE_VIEW_SCOPE, debtorIdsOutsideViewScope, resolveIdentityReferences } from "../debtor/debtor-case-binding";
+import { assertDebtorsInViewScope, DEBTOR_REVIEW_REQUIRED, debtorIdsOutsideViewScope, debtorReviewRequired, resolveIdentityReferences } from "../debtor/debtor-case-binding";
 import { lockDebtorIdentitiesInTx } from "../debtor/debtor-identity";
 import { DebtorType } from "@prisma/client";
 import { ClaimItemWriterRouterService } from "../claim-item/claim-item-writer-router.service";
@@ -1135,7 +1135,11 @@ export class CaseService {
     // DEĞİLDİR — bu yol kullanıcı tarafından dolaylı tetiklenir. Actor bağlamı zorunlu.
     clientMutationActor: ClientMutationActorContext,
     txCtx?: PartyWriteTxContext,
+    visibleCase?: Prisma.CaseWhereInput,
   ): Promise<void> {
+    // R06b S2: adsız alacaklı ilk yazmadan önce reddedilir. Tek kelimelik ad geçerlidir (POST /clients'taki ad ve soyad şartı burada yok).
+    if (dto.creditors?.some((creditor) => !creditor.id && !creditor.name?.trim())) throw new BadRequestException("Alacaklının adı zorunludur");
+
     // 0) AK-1a + AK-2 (owner GO 2026-09-10): avukat tarafının YETKİ reddi İLK kalıcı yazmadan ÖNCE verilir
     //    (fail-fast); önceden müvekkil yazılıp sonraki adımda avukat 403'ü dönebiliyordu.
     //    Transaction refactor'ı DEĞİLDİR: yalnız yetki kararı öne alınır, create kendi kontrollerini yine uygular.
@@ -1240,7 +1244,16 @@ export class CaseService {
         } catch (e: any) {
           const body = e?.response ?? e;
           if (body?.code === "DUPLICATE_IDENTITY" && body?.existingDebtor?.id) {
-            d.id = body.existingDebtor.id; // kimlik eşleşmesi → mevcut reuse
+            const existingId: string = body.existingDebtor.id;
+            const actorUserId = clientMutationActor?.userId || undefined;
+            // R06b S25: aktöre görünmeyen kayıt kimlik numarasıyla bağlanmaz; nötr ret, ayrıntı yalnız denetim izinde.
+            if ((await debtorIdsOutsideViewScope(txCtx?.tx ?? this.prisma, tenantId, actorUserId, [existingId], visibleCase)).length) {
+              await this.auditService.log({
+                tenantId, action: DEBTOR_REVIEW_REQUIRED, entityType: "DEBTOR", entityId: existingId, userId: actorUserId, metadata: { operation: "CASE_OPENING" },
+              });
+              throw debtorReviewRequired();
+            }
+            d.id = existingId; // kimlik eşleşmesi → mevcut reuse
           } else if (body?.code === "SIMILAR_NAME_REVIEW") {
             const forced: any = await this.debtorService.create(tenantId, { ...mapped, forceCreate: true }, undefined, txCtx);
             d.id = forced.id;
@@ -1285,13 +1298,12 @@ export class CaseService {
   /// - CaseService.create() → POST /cases (transaction öncesi mevcut borçlu/adres ownership guard)
   /// </remarks>
   private async validateDebtorOwnershipBeforeCreate(
-    tenantId: string, dto: CreateCaseDto, visibleCase?: Prisma.CaseWhereInput,
+    tenantId: string, dto: CreateCaseDto, visibleCase?: Prisma.CaseWhereInput, actorUserId?: string,
   ): Promise<void> {
     const caseDebtorLinks = (dto.caseDebtors || [])
       .filter((caseDebtor) => !!caseDebtor.debtorId)
       .map((caseDebtor) => ({
         debtorId: caseDebtor.debtorId,
-        identityNo: caseDebtor.identityNo,
         selectedAddressId: caseDebtor.selectedAddressId,
       }));
 
@@ -1300,7 +1312,6 @@ export class CaseService {
           .filter((debtor) => !!debtor.id)
           .map((debtor) => ({
             debtorId: debtor.id!,
-            identityNo: debtor.identityNo,
             selectedAddressId: undefined,
           }))
       : [];
@@ -1319,7 +1330,7 @@ export class CaseService {
     if (missingDebtorId) {
       throw new NotFoundException("Borçlu bulunamadı");
     }
-    await assertHiddenDebtorsIdentified(this.prisma, tenantId, debtorLinks, visibleCase); // FINAL R04 8-A
+    await assertDebtorsInViewScope(this.prisma, tenantId, actorUserId, debtorIds, visibleCase); // R06b S25
 
     const addressLinks = debtorLinks.filter((link) => !!link.selectedAddressId);
     if (addressLinks.length === 0) return;
@@ -1730,11 +1741,11 @@ export class CaseService {
                   identityNo: true,
                   phone: true,
                   email: true,
-                  addresses: true,
+                  addresses: !limited, // R06b S26: kısıtlı profilde dosya listesi adres taşımaz
                 } 
               },
               selectedAddress: {
-                select: { id: true, street: true, city: true }
+                select: { id: true, street: !limited, city: !limited }
               }
             },
           },
@@ -2934,14 +2945,14 @@ export class CaseService {
       // resolve SONRASI doğrulama yapmanın güvenlik katkısı yoktur. Guard'ı ÖNE almak ayrıca eski
       // sıradaki orphan'ı da kapatır: cross-tenant borçlu 404'ü artık taraf satırları yaratılmadan verilir.
       const visibleCase = await requireCaseViewScope(this.caseViewScopeService)?.caseRowFilter(tenantId, userId);
-      // FINAL R04 8-A: görünmeyen kayıtlı borçluya kimlik numarasıyla yapılan başvurular burada borçlu kimliğine çevrilir. Önizleme özetleri
+      // FINAL R04 8-A: kimlik numarasıyla yapılan başvurular burada, aktörün gördüğü borçlunun kimliğine çevrilir. Önizleme özetleri
       // yukarıda, kullanıcıya gösterilen girdiyle (başvurularla) doğrulandı; çek önizlemesi için ters eşleme saklanır.
-      const debtorIdByRef = await resolveIdentityReferences(this.prisma, tenantId, dto.caseDebtors ?? [], visibleCase);
+      const debtorIdByRef = await resolveIdentityReferences(this.prisma, tenantId, userId, dto.caseDebtors ?? [], visibleCase);
       if (debtorIdByRef.size > 0) {
         dto = this.bindIdentityReferences(dto, debtorIdByRef);
         openingClaimPlan = openingClaimPlan && rebindOpeningClaimPlan(openingClaimPlan, debtorIdByRef);
       }
-      await this.validateDebtorOwnershipBeforeCreate(tenantId, dto, visibleCase);
+      await this.validateDebtorOwnershipBeforeCreate(tenantId, dto, visibleCase, userId);
 
       // K3-L Faz 2b: lehine aval bilgisi tutarlılığı — hiçbir yazmadan ÖNCE hızlı red
       assertAvalBeneficiariesConsistent(dto.caseDebtors ?? []);
@@ -2959,7 +2970,7 @@ export class CaseService {
         // tx içinde duplicate guard bypass'lı tx.client/lawyer/debtor.create kalmaz.
         // ADIM 0 (AK-1a VIEWER + AK-2 ayrıcalık) yetki reddi İLK kalıcı yazmadan ÖNCE verilir ve
         // transaction'ın en başında olduğu için hiçbir satır yazılmaz (403 → boş rollback).
-        await this.resolveInlinePartiesInTx(tenantId, dto, clientMutationActor, partyTxCtx);
+        await this.resolveInlinePartiesInTx(tenantId, dto, clientMutationActor, partyTxCtx, visibleCase);
 
         // Satır içinde eşleşen avukat da artık kimliğiyle biliniyor. Case yazılmadan önce
         // seçili ve varsayılan adayları birlikte sabitle. Sonradan eklenen varsayılan kilitli değildir.
@@ -3173,17 +3184,9 @@ export class CaseService {
           }
         }
 
-        // FINAL R04 8-A: kapsam dışındaki kayıtlı borçlu (kimlik numarası bilinerek) bu dosyaya bağlanıyorsa iz kalır; bağ yazılmadan
-        // ÖNCE ölçülür, çünkü bağdan sonra borçlu bu dosya üzerinden görünür olur.
-        const boundOutsideScope = await debtorIdsOutsideViewScope(tx, tenantId, [...new Set(
-          (dto.caseDebtors?.length ? dto.caseDebtors.map((d) => d.debtorId) : (dto.debtors ?? []).map((d) => d.id)).filter((id): id is string => !!id),
-        )], visibleCase);
-        if (boundOutsideScope.length) {
-          await this.auditService.logInTransaction(tx, {
-            tenantId, action: CASE_DEBTOR_BOUND_OUTSIDE_VIEW_SCOPE, entityType: 'CASE', entityId: newCase.id, userId,
-            metadata: { debtorIds: boundOutsideScope },
-          });
-        }
+        // R06b S25: işlem öncesi denetimden sonra görünürlük değişmiş olabilir; bağ yazılmadan ÖNCE yinelenir (bağdan sonra borçlu bu
+        // dosya üzerinden görünür olur). Satır içi borçluda aynı denetim resolveInlinePartiesInTx'tedir.
+        if (dto.caseDebtors?.length) await assertDebtorsInViewScope(tx, tenantId, userId, dto.caseDebtors.map((d) => d.debtorId), visibleCase);
 
         // 5. Borçluları - Yeni CaseDebtor formatı (öncelikli)
         if (dto.caseDebtors && dto.caseDebtors.length > 0) {

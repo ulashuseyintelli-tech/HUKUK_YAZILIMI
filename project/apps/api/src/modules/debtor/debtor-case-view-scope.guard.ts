@@ -2,6 +2,7 @@ import { applyDecorators, CanActivate, ExecutionContext, ForbiddenException, Inj
 import { Reflector } from "@nestjs/core";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
+import { isAdvanceActor } from "../case-balance/balance-ledger-owner";
 import { isCaseViewScopeEnabled } from "../case/case-view-scope";
 import { CaseViewScopeService } from "../case/case-view-scope.service";
 
@@ -16,18 +17,44 @@ export const DEBTOR_RECORD_NOT_FOUND: Readonly<Record<DebtorScopedRecord, string
   address: "Adres bulunamadı",
 };
 
-/** Aktörün görebildiği ve yazabildiği borçlu ana kaydı (kural aşağıda; FINAL R04 8-A ile okuma da aynı kuraldadır). `visibleCase` = CaseViewScopeService.caseRowFilter sonucu. */
-export function writableDebtorWhere(tenantId: string, visibleCase: Prisma.CaseWhereInput | undefined): Prisma.DebtorWhereInput {
-  return { tenantId, OR: [{ caseDebtors: { none: {} } }, { caseDebtors: { some: { case: visibleCase } } }] };
+/**
+ * Aktörün görebildiği ve yazabildiği borçlu ana kaydı (kural aşağıda; FINAL R04 8-A ile okuma da aynı kuraldadır).
+ * `visibleCase` = CaseViewScopeService.caseRowFilter sonucu; yok = kapsam bayrağı kapalı → büronun bütün borçluları, ek sorgu yok.
+ *
+ * R06b S25 — talimat tercihi (26.12.2026), kesin onay ayrıca alınacak: dosyasız borçluyu yalnız kaydı açan kullanıcı ile yetkili yönetici
+ * (ADMIN hesap rolü VE büroda ortak / yönetici konumu) görür. Kaydı açan, DEBTOR_CREATE denetim izinden okunur; izi olmayan eski ya da
+ * aktarılmış kayıt yalnız yetkili yöneticiye açıktır. Büro geneli dosya görme izni dosyasız borçluyu AÇMAZ.
+ */
+export async function debtorScopeWhere(
+  db: Prisma.TransactionClient, tenantId: string, actorUserId: string | null | undefined, visibleCase: Prisma.CaseWhereInput | undefined,
+): Promise<Prisma.DebtorWhereInput> {
+  if (!visibleCase) return { tenantId };
+  const linked: Prisma.DebtorWhereInput = { caseDebtors: { some: { case: visibleCase } } };
+  if (!actorUserId) return { tenantId, ...linked };
+  if (await isAuthorizedManager(db, tenantId, actorUserId)) return { tenantId, OR: [linked, { caseDebtors: { none: {} } }] };
+  // Yalnız hâlâ dosyasız olan kayıtlar taranır; dosyaya bağlanan borçluda dosya kuralı geçerlidir.
+  const own = await db.$queryRaw<Array<{ id: string }>>`
+    SELECT d."id" FROM "Debtor" d
+    WHERE d."tenantId" = ${tenantId}
+      AND NOT EXISTS (SELECT 1 FROM "CaseDebtor" cd WHERE cd."debtorId" = d."id")
+      AND EXISTS (SELECT 1 FROM "AuditLog" a WHERE a."tenantId" = d."tenantId" AND a."entityType" = 'DEBTOR' AND a."entityId" = d."id"
+                    AND a."action" = 'DEBTOR_CREATE' AND a."userId" = ${actorUserId})`;
+  return { tenantId, OR: [linked, { caseDebtors: { none: {} }, id: { in: own.map((row) => row.id) } }] };
+}
+
+/** Yetkili yönetici: ADMIN hesap rolü tek başına, ortak / yönetici konumu tek başına yetmez. */
+async function isAuthorizedManager(db: Prisma.TransactionClient, tenantId: string, userId: string): Promise<boolean> {
+  return (await db.user.count({ where: { id: userId, tenantId, role: "ADMIN" } })) > 0 && isAdvanceActor(db, tenantId, userId);
 }
 
 /**
  * K-EK-09 (owner 23.12.2026: "yazma daima dosya kapsamı + işlem yetkisi ile sınırlı") — borçlu ana kaydı ve adresine YAZAN uçların kapısı.
  * Borçlunun tek bir dosyası yoktur; kural: borçlu aktörün bürosunda VE
  *  - dosyalarından en az biri aktöre görünür (görünürlük kuralı CaseViewScopeService'tedir; burada yeni kural yoktur), YA DA
- *  - hiçbir dosyaya bağlı değildir (büro ana kaydı: dosya açma sihirbazı borçluyu dosyadan önce açar ve düzeltir).
+ *  - hiçbir dosyaya bağlı değildir ve kaydı aktör açmıştır (dosya açma sihirbazı borçluyu dosyadan önce açar ve düzeltir) ya da aktör
+ *    yetkili yöneticidir (R06b S25).
  * Yalnız görünmeyen dosyalara bağlı borçlu = var olmayan borçlu = aynı 404. FINAL R04 8-A (owner 24.12.2026): borçlu / adres kimliğiyle
- * OKUYAN uçlar da bu kapıyı taşır; liste, sayaç ve dışa aktarma aynı kuralı satır süzgeci olarak kullanır (`writableDebtorWhere`).
+ * OKUYAN uçlar da bu kapıyı taşır; liste, sayaç ve dışa aktarma aynı kuralı satır süzgeci olarak kullanır (`debtorScopeWhere`).
  *
  * Yöntem düzeyinde kullanılır; sınıf düzeyindeki kimlik / VIEWER kapılarından SONRA, handler'dan ÖNCE çalışır; işlem yetkileri ayrıca sürer.
  * Bayrak kapalı → sorgu yok, geçer. Bayrak açık + servis ya da kayıt türü yok → 403 (fail-closed).
@@ -50,7 +77,7 @@ export class DebtorCaseViewScopeGuard implements CanActivate {
     const tenantId = req.user?.tenantId;
     const id = req.params?.[meta.param];
     const visibleCase = await this.scope.caseRowFilter(tenantId, req.user?.id); // aktör / kiracı yoksa 403
-    const writable = writableDebtorWhere(tenantId, visibleCase);
+    const writable = await debtorScopeWhere(this.prisma, tenantId, req.user?.id, visibleCase);
     const found =
       typeof id !== "string" || !id
         ? 0

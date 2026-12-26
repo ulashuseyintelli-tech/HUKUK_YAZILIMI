@@ -42,8 +42,9 @@ function maskClient<T extends CaseDocumentClient>(client: T): T {
 /**
  * Y-60 (owner kararı 16-A) — DOSYADAN üretilen belgelerde müvekkilin tam TCKN / VKN'si.
  *
- * Kural sihirbaz taslağıyla aynıdır (`draft-client-identity.service.ts`): tam numara yalnız müvekkilin en az bir dosyasında
- * görevli etkin kullanıcının belgesine yazılır (K16, `client-object-scope.ts`; VIEWER dahil değildir). Ötekiler belgeyi maskeli
+ * Tam numara yalnız BELGESİ ÜRETİLEN dosyada görevli etkin kullanıcının belgesine yazılır (K16, `client-object-scope.ts`; VIEWER
+ * dahil değildir). Müvekkilin başka bir dosyasında görevli olmak yetmez (R06b S24: talimat tercihi 26.12.2026, kesin onay ayrıca
+ * alınacak). Dosyası henüz olmayan sihirbaz taslağının kuralı `draft-client-identity.service.ts` içindedir. Ötekiler belgeyi maskeli
  * numarayla alır ve belge nedenini söyler. Numarası olan her müvekkil için izin / ret denetim izine girer (izde numara yoktur);
  * iz yazılamazsa hata yayılır ve belge verilmez.
  *
@@ -75,7 +76,7 @@ export async function protectCaseDocumentClients<T extends CaseDocumentClient>(
   if (access && actorUserId && ids.length > 0) {
     await prisma.$transaction(async (tx) => {
       for (const clientId of ids) {
-        const inScope = await isClientObjectInScope(tx, tenantId, actorUserId, clientId);
+        const inScope = await isClientObjectInScope(tx, tenantId, actorUserId, clientId, caseId);
         const { tckn, vkn } = effectiveClientIdentityColumns(numbered.find((client) => client.id === clientId)!);
         await audit.logInTransaction(tx, {
           tenantId,

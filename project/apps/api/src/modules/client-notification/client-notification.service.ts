@@ -4,7 +4,7 @@ import { assertClientObjectScope } from '../client/client-object-scope';
 import { Injectable, Logger, BadRequestException, NotFoundException, ForbiddenException, Optional, ServiceUnavailableException } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
 import { looseCaseIdWhere } from "../case/case-view-scope.service";
-import { DEBTOR_RECORD_NOT_FOUND, writableDebtorWhere } from "../debtor/debtor-case-view-scope.guard";
+import { DEBTOR_RECORD_NOT_FOUND, debtorScopeWhere } from "../debtor/debtor-case-view-scope.guard";
 import { PrismaService } from "../../prisma/prisma.service";
 import { OfficeService } from "../office/office.service";
 import { fetchWithTimeout } from "../../common/fetch-with-timeout.util";
@@ -666,7 +666,7 @@ export class ClientNotificationService {
       // K-EK-09: borçlu alıcı, borçlu ana kaydına yazmayla aynı kapsamı ister. Bir alıcı bile kapsam dışıysa kısmî gönderim olmaz;
       // yalnız görünmeyen dosyalara bağlı borçlu var olmayan borçluyla aynı 404'ü alır. Bayrak kapalıyken verilmez (ek sorgu yok).
       const recipients = [...new Set(data.recipients)];
-      const writable = await this.prisma.debtor.count({ where: { id: { in: recipients }, ...writableDebtorWhere(tenantId, await visibleCase()) } });
+      const writable = await this.prisma.debtor.count({ where: { id: { in: recipients }, ...(await debtorScopeWhere(this.prisma, tenantId, userId, await visibleCase())) } });
       if (writable !== recipients.length) throw new NotFoundException(DEBTOR_RECORD_NOT_FOUND.debtor);
     }
     return this.sendBulkEmail(tenantId, userId, data);

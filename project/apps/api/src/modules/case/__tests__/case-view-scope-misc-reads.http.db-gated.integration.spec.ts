@@ -112,6 +112,8 @@ describeDb("F02 P3 tarama S5 / S6 / S7 — kalan dosyaya bağlı okumalar (gerç
       const tenantId = tenantOf(k);
       const caseId = w.c[k];
       const clientId = client[tenantId];
+      // R06b S25: dosyasız borçluyu yalnız kaydı açan ve yetkili yönetici görür; beyan borçlusu bu yüzden dosyaya bağlıdır.
+      await db.caseDebtor.create({ data: { caseId, debtorId: k === "b1" ? debtorB : debtor.shared } as never });
       await db.case.update({ where: { id: caseId }, data: { riskScore: 80, status: "ACTIVE", isAutoMode: true } as never });
       intel[k] = (
         await db.clientIntelStatement.create({ data: { tenantId, caseId, debtorId: k === "b1" ? debtorB : debtor.shared, category: "INCOME_SOURCE", value: mark("BEYAN", k), createdById: k === "b1" ? w.v.allow : w.u.admin } as never })
@@ -163,6 +165,7 @@ describeDb("F02 P3 tarama S5 / S6 / S7 — kalan dosyaya bağlı okumalar (gerç
         await db.clientIntakeSubmission.deleteMany({ where: { tenantId } }).catch(() => undefined);
         await db.clientIntakeLink.deleteMany({ where: { tenantId } }).catch(() => undefined);
         await db.clientIntelStatement.deleteMany({ where: { tenantId } }).catch(() => undefined);
+        await db.caseDebtor.deleteMany({ where: { case: { tenantId } } }).catch(() => undefined);
         await db.debtor.deleteMany({ where: { tenantId } }).catch(() => undefined);
         await db.client.deleteMany({ where: { tenantId } }).catch(() => undefined);
       }
@@ -291,7 +294,8 @@ describeDb("F02 P3 tarama S5 / S6 / S7 — kalan dosyaya bağlı okumalar (gerç
       flag.on();
       for (const [label, actor, visible] of w.visibility) {
         const res = await http.get(actor, listPath(r));
-        expect([label, res.status]).toEqual([label, 200]);
+        // Borçlu adresinde hiçbir dosyasını görmeyen kişi borçluyu da görmez: yanıt var olmayan borçluyla aynıdır (FINAL R04 8-A, R06b S25).
+        expect([label, res.status]).toEqual([label, !r.path && (visible as ACaseKey[]).length === 0 ? 404 : 200]);
         for (const k of A_CASE_KEYS) expect([label, k, text(res).includes(r.marks(k))]).toEqual([label, k, (visible as ACaseKey[]).includes(k)]);
         if (r.caseless) expect([label, "dosyasız", text(res).includes(mark(r.caseless, "dosyasiz"))]).toEqual([label, "dosyasız", true]);
         expect(text(res)).not.toContain(r.marks("b1"));

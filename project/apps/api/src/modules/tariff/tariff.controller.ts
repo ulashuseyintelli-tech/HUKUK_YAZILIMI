@@ -1,7 +1,8 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, Request, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { TariffService, TariffData, TariffSummary } from './tariff.service';
+import { TariffChangeService } from './tariff-change.service';
 import { GazetteWatcherService, GazetteNotification } from './gazette-watcher.service';
 import type { Tariff as SharedTariff } from '@shared/types';
 
@@ -15,6 +16,7 @@ export class TariffController {
   constructor(
     private readonly tariffService: TariffService,
     private readonly gazetteWatcher: GazetteWatcherService,
+    private readonly changes: TariffChangeService,
   ) {}
 
   // Tum tarifeleri listele
@@ -43,37 +45,52 @@ export class TariffController {
     return tariff;
   }
 
+  // R06b S27 (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak): dört yazma da yetki, dayanak (`basis`) ve denetim iziyle
+  // TariffChangeService'ten geçer; ret 400 / 403 / 409'dur.
   // Yeni tarife olustur (onceki yildan kopyala)
   @Post(':year/create')
-  createTariff(@Param('year') year: string): { success: boolean; message: string; tariff?: TariffData } {
-    const yearNum = parseInt(year);
-    const emptyTariff = this.tariffService.createEmptyTariff(yearNum);
-    const result = this.tariffService.saveTariff(yearNum, emptyTariff);
-    return { ...result, tariff: result.success ? emptyTariff : undefined };
+  async createTariff(
+    @Param('year') year: string,
+    @Body() body: { basis?: unknown },
+    @Request() req: any,
+  ): Promise<{ success: boolean; message: string; tariff: TariffData }> {
+    const tariff = await this.changes.create(req.user, Number(year), body?.basis);
+    return { success: true, message: `${year} yili tarifesi kaydedildi`, tariff };
   }
 
   // Tarifeyi guncelle
   @Put(':year')
-  updateTariff(
+  async updateTariff(
     @Param('year') year: string,
-    @Body() data: TariffData,
-  ): { success: boolean; message: string } {
-    return this.tariffService.saveTariff(parseInt(year), data);
+    @Body() body: TariffData & { basis?: unknown },
+    @Request() req: any,
+  ): Promise<{ success: boolean; message: string }> {
+    const { basis, ...data } = body ?? ({} as TariffData & { basis?: unknown });
+    await this.changes.update(req.user, Number(year), data, basis);
+    return { success: true, message: `${year} yili tarifesi kaydedildi` };
   }
 
-  // Tarifeyi sil
+  // Tarifeyi geri cek (metin saklanir)
   @Delete(':year')
-  deleteTariff(@Param('year') year: string): { success: boolean; message: string } {
-    return this.tariffService.deleteTariff(parseInt(year));
+  async deleteTariff(
+    @Param('year') year: string,
+    @Body() body: { basis?: unknown },
+    @Request() req: any,
+  ): Promise<{ success: boolean; message: string }> {
+    await this.changes.retire(req.user, Number(year), body?.basis);
+    return { success: true, message: `${year} yili tarifesi geri cekildi` };
   }
 
   // JSON'dan import et
   @Post(':year/import')
-  importTariff(
+  async importTariff(
     @Param('year') year: string,
-    @Body() jsonData: any,
-  ): { success: boolean; message: string } {
-    return this.tariffService.importFromJSON(parseInt(year), jsonData);
+    @Body() body: any,
+    @Request() req: any,
+  ): Promise<{ success: boolean; message: string }> {
+    const { basis, ...jsonData } = body ?? {};
+    await this.changes.import(req.user, Number(year), jsonData, basis);
+    return { success: true, message: `${year} yili tarifesi kaydedildi` };
   }
 
   // JSON olarak export et
