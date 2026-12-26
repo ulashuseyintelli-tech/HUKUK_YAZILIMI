@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { assertCaseDocumentRequirements, requiresCourtInfo, resolveCourtInfo } from '../case-document-requirements';
-import { resolveProceedingSelection } from '../template-case-classification';
+import { hasRentMark, resolveProceedingSelection } from '../template-case-classification';
 
 /** YR-1 — ilam bilgisi kaynakları ve ortak belge kapısı (SAF). Bütün değerler sentetiktir. */
 const KARAR = { courtName: 'Sentetik 3. Asliye Hukuk Mahkemesi', caseNo: '2025/101', decisionNo: '2026/202', decisionDate: new Date('2026-01-20T00:00:00Z') };
@@ -53,11 +53,25 @@ describe('requiresCourtInfo / assertCaseDocumentRequirements', () => {
   });
 
   it('eksik alan adları hata gövdesinde ve iletide', () => {
-    const selection = resolveProceedingSelection({ proceedingType: 'JUDGMENT_ENFORCEMENT' } as never, []);
+    const source = { proceedingType: 'JUDGMENT_ENFORCEMENT' };
+    const selection = resolveProceedingSelection(source);
     const run = (judgments: object[]) => () =>
-      assertCaseDocumentRequirements({ selection, documentType: 'takip-talebi', court: resolveCourtInfo(judgments, []) });
+      assertCaseDocumentRequirements({ selection, source, documentType: 'takip-talebi', court: resolveCourtInfo(judgments, []) });
     expect(run([KARAR])).not.toThrow();
     expect(run([{ ...KARAR, caseNo: null }])).toThrow(BadRequestException);
     expect(run([{ ...KARAR, caseNo: null }])).toThrow('Eksik alanlar: esas no.');
+  });
+
+  it.each<[string, Record<string, unknown>, boolean]>([
+    ['dosya türü', { type: 'RENTAL' }, true],
+    ['takip yolu', { executionPath: 'TAHLIYE' }, true],
+    ['alt kategori', { subCategory: 'KIRA' }, true],
+    ['takip türü', { takipTuruCode: 'ILAMSIZ_TAHLIYE' }, true],
+    ['alt tür', { subType: 'KIRA' }, true],
+    ['form', { formType: { isRental: true } }, true],
+    ['işaret yok', { type: 'GENERAL_EXECUTION', executionPath: 'HACIZ', subCategory: 'GENEL' }, false],
+  ])('kira işareti — %s: seçili takip yolu başka olsa da görülür, yol seçilmemişse kira sayılır', (_ad, data, expected) => {
+    expect(hasRentMark({ ...data, proceedingType: 'GENERAL_EXECUTION' })).toBe(expected);
+    expect(resolveProceedingSelection(data).kind === 'KIRA').toBe(expected);
   });
 });

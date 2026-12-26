@@ -145,6 +145,11 @@ function selectionFromExplicitLabel(
     case 'ILAMSIZ_TAHLIYE':
     case 'KIRA_ALACAK':
     case 'TAHLIYE':
+    case 'HACIZ_TAHLIYE':
+    case 'KIRA':
+    case 'RENTAL':
+    case 'RENT':
+    case 'EVICTION':
       return plain('KIRA');
     case 'ILAMLI':
     case 'ILAMLI_GENEL':
@@ -192,6 +197,20 @@ function withExecutionPath(selection: ProceedingSelection, source: ProceedingCla
     .filter((w) => w !== 'KAMBIYO_BELGE_TURU_BELIRSIZ' && w !== 'KAMBIYO_BELGE_TURU_KARISIK')
     .concat(selection.warnings.includes('TAKIP_YOLU_ICIN_OZEL_SABLON_YOK') ? [] : ['TAKIP_YOLU_ICIN_OZEL_SABLON_YOK']);
   return { ...selection, kind: 'ILAMSIZ', warnings };
+}
+
+/**
+ * Dosyanın HERHANGİ bir sınıflandırma alanı kira / tahliye diyor mu (dosya türü, alt kategori, takip yolu, takip türü, alt
+ * tür, form). Başka alan başka yol gösterse de işaret düşmez: çelişkili dosyada kira maddesi boş belge çıkmasın.
+ *
+ * /// <remarks>
+ * /// Çağrıldığı yerler:
+ * ///  - resolveProceedingSelection(), assertCaseDocumentRequirements(), assertClientDraftRequirements(), findCaseOutputBlock()
+ * /// </remarks>
+ */
+export function hasRentMark(source: ProceedingClassificationSource): boolean {
+  const labels = [source.type, source.subCategory, source.executionPath, source.proceedingType, source.takipTuruCode, source.subType, source.formType?.procedureType];
+  return Boolean(source.formType?.isRental) || labels.some((label) => selectionFromExplicitLabel(label, 'CLIENT_LABEL', [], [])?.kind === 'KIRA');
 }
 
 function notSelected(hasKambiyoDocument: boolean): ProceedingSelection {
@@ -269,7 +288,7 @@ export function resolveProceedingSelection(
 
   const subCategory = String(source.subCategory ?? '').toUpperCase();
   if (subCategory === 'NAFAKA') return { kind: 'NAFAKA', basis: 'LEGACY_SUBCATEGORY', explicit: true, warnings: [] };
-  if (subCategory === 'KIRA') return { kind: 'KIRA', basis: 'LEGACY_SUBCATEGORY', explicit: true, warnings: [] };
+  if (hasRentMark(source)) return { kind: 'KIRA', basis: 'LEGACY_SUBCATEGORY', explicit: true, warnings: [] };
 
   const hasKambiyoDocument =
     instrumentTypes.some((t) => documentKindOfInstrument(t) !== null) || source.type === 'CHECK' || source.type === 'BOND';

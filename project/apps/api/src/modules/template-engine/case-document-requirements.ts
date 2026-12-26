@@ -1,7 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
 import {
+  hasRentMark,
   isTemplateEligibleClaimItem,
   resolveProceedingSelectionFromLabels,
+  type ProceedingClassificationSource,
   type ProceedingKind,
   type ProceedingSelection,
 } from './template-case-classification';
@@ -128,10 +130,11 @@ export function requiresCourtInfo(kind: ProceedingKind, subCategory: string | nu
   return documentType === 'icra-emri' || kind === 'ILAMLI' || kind === 'NAFAKA' || String(subCategory ?? '').toUpperCase() === 'NAFAKA';
 }
 
-/** Belge kira bilgisi basar mı: takip yolu ya da alt kategori kira (icra emri kira maddesi taşımaz). */
-export function requiresRentInfo(kind: ProceedingKind, subCategory: string | null | undefined, documentType: CaseDocumentType): boolean {
-  return documentType !== 'icra-emri' && (kind === 'KIRA' || String(subCategory ?? '').toUpperCase() === 'KIRA');
+/** Belge kira bilgisi basar mı: dosyanın herhangi bir alanı kira / tahliye diyor (icra emri kira maddesi taşımaz). */
+export function requiresRentInfo(source: ProceedingClassificationSource, documentType: CaseDocumentType): boolean {
+  return documentType !== 'icra-emri' && hasRentMark(source);
 }
+
 
 export const DOCUMENT_KIND_UNCLEAR_MESSAGE =
   'Kambiyo takibinde belge türü (çek / senet) belirlenemedi; belge üretilmedi. Dosyaya kambiyo senedi kaydı ekleyin ya da takip türünü (Kambiyo - Çek / Kambiyo - Senet) seçin.';
@@ -169,14 +172,14 @@ export function courtInfoError(resolution: Pick<CourtInfoResolution, 'missing' |
 /** ORTAK BELGE KAPISI: dosya kaydından üretilen her takip talebi / ödeme emri / icra emri, biçim seçilmeden önce. */
 export function assertCaseDocumentRequirements(input: {
   readonly selection: ProceedingSelection;
-  readonly subCategory?: string | null;
+  readonly source: ProceedingClassificationSource;
   readonly documentType: CaseDocumentType;
   readonly court: CourtInfoResolution;
 }): void {
-  const { selection, subCategory, documentType, court } = input;
+  const { selection, source, documentType, court } = input;
   if (selection.kind === 'KAMBIYO_BELGE_TURU_BELIRSIZ') throw documentKindUnclearError(selection.warnings);
-  if (requiresRentInfo(selection.kind, subCategory, documentType)) throw rentInfoError();
-  if (requiresCourtInfo(selection.kind, subCategory, documentType) && !court.courtInfo) throw courtInfoError(court);
+  if (requiresRentInfo(source, documentType)) throw rentInfoError();
+  if (requiresCourtInfo(selection.kind, source.subCategory, documentType) && !court.courtInfo) throw courtInfoError(court);
 }
 
 /**
@@ -189,7 +192,7 @@ export function assertCaseDocumentRequirements(input: {
  * /// </remarks>
  */
 export function assertClientDraftRequirements(
-  data: { readonly caseType?: string | null; readonly subCategory?: string | null },
+  data: { readonly caseType?: string | null; readonly subCategory?: string | null; readonly executionPath?: string | null },
   documentType: CaseDocumentType,
 ): void {
   const selections = [
@@ -208,6 +211,6 @@ export function assertClientDraftRequirements(
       eksikAlanlar: REQUIRED_FIELDS.map(([, label]) => label),
     });
   }
-  if (selections.some((s) => requiresRentInfo(s.kind, null, documentType))) throw rentInfoError();
+  if (requiresRentInfo({ type: data.caseType, subCategory: data.subCategory, executionPath: data.executionPath }, documentType)) throw rentInfoError();
   if (selections[0].kind === 'KAMBIYO_BELGE_TURU_BELIRSIZ') throw documentKindUnclearError(selections[0].warnings);
 }

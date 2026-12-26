@@ -419,6 +419,31 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
 
   /** Yan yollar: takip yolu alanı ilamlı / kira demese de dosyanın başka alanı ya da kaydı öyle diyorsa çıktı durur. */
   describe('dosyadaki başka işaretler', () => {
+    const IKI_BELGE = ['takip-talebi', 'odeme-emri'] as const;
+
+    it.each<[string, Record<string, unknown>]>([
+      ['dosya türü kira', { type: 'RENTAL' }],
+      ['takip yolu tahliye', { executionPath: 'TAHLIYE' }],
+      ['ikisi birlikte', { type: 'RENTAL', executionPath: 'TAHLIYE' }],
+      ['kira türü, takip yolu ilamsız seçili (çelişki)', { type: 'RENTAL', proceedingType: 'GENERAL_EXECUTION' }],
+      ['tahliye, takip yolu kambiyo seçili (çelişki)', { type: 'CHECK', proceedingType: 'CAMBIO', executionPath: 'TAHLIYE' }],
+      ['kira alt türü, takip yolu ilamsız seçili (çelişki)', { subType: 'ILAMSIZ_KIRA', proceedingType: 'GENERAL_EXECUTION' }],
+    ])('%s: hiçbir yol kira bilgisi olmadan çıktı vermez', async (_ad, data) => {
+      const caseId = await seedCase(data);
+      await expectRejected(casePaths(caseId, IKI_BELGE), 'KIRA_BILGISI_EKSIK', ['kira türü']);
+      await expectOutsideRejected(caseId, 'Kira bilgisi');
+    });
+
+    it('düzenleme ekranının ucuyla kiraya çevrilen dosyada belge durur', async () => {
+      const caseId = await seedCase({});
+      expect((await request(app.getHttpServer()).put(`/cases/${caseId}`).set('x-test-user-id', adminId).send({ type: 'RENTAL' })).status).toBe(200);
+      await expectRejected(casePaths(caseId, IKI_BELGE), 'KIRA_BILGISI_EKSIK', ['kira türü']);
+    });
+
+    it('kira işaretli dosyada ilam bilgisi tamsa icra emri üretilir', async () => {
+      await expectProduced(casePaths(await seedCase({ type: 'RENTAL' }, { items: [TAM_ILAM] }), ['icra-emri']));
+    });
+
     it('türü belirsiz ya da karışık kambiyo dosyası kapı dışındaki uçlardan da çıkmaz; türü belli dosya çıkar', async () => {
       const cek = { instrumentType: 'CEK', serialNo: 'S-1', amount: 1000, currency: 'TRY', issueDate: new Date('2026-01-02') };
       const kambiyo = { proceedingType: 'CAMBIO' };
@@ -465,6 +490,8 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
     it('kira etiketli taslak üretilmez', async () => {
       expect(await statuses(DRAFT_PATHS, draft('ILAMSIZ', 'KIRA'))).toEqual(all(DRAFT_PATHS, 'KIRA_BILGISI_EKSIK'));
       expect(await statuses(DRAFT_PATHS, draft('KIRA', 'GENEL'))).toEqual(all(DRAFT_PATHS, 'KIRA_BILGISI_EKSIK'));
+      expect(await statuses(DRAFT_PATHS, draft('RENTAL', 'GENEL'))).toEqual(all(DRAFT_PATHS, 'KIRA_BILGISI_EKSIK'));
+      expect(await statuses(DRAFT_PATHS, draft('ILAMSIZ', 'GENEL', 'TAHLIYE'))).toEqual(all(DRAFT_PATHS, 'KIRA_BILGISI_EKSIK'));
     });
 
     it('kambiyo taslağında belge türü belirsizse hiçbir biçim üretilmez; tür belliyse üretilir', async () => {

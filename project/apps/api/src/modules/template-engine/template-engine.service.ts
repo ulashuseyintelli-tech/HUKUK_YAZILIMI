@@ -634,7 +634,7 @@ export class TemplateEngineService {
     const instrumentInfo = instrumentInfos[0];
     const selection = resolveProceedingSelection(classificationSource, instrumentInfos.map((i) => String(i.type || '')));
     if (documentType) {
-      assertCaseDocumentRequirements({ selection, subCategory: caseRecord.subCategory, documentType, court });
+      assertCaseDocumentRequirements({ selection, source: classificationSource, documentType, court });
     }
     
     // Rehin/İpotek bilgilerini çek

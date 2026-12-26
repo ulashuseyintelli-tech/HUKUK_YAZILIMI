@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
-import { DOCUMENT_KIND_UNCLEAR_CODE, DOCUMENT_KIND_UNCLEAR_MESSAGE } from './case-document-requirements';
-import { isKambiyoKind, resolveProceedingSelection } from './template-case-classification';
+import { DOCUMENT_KIND_UNCLEAR_CODE, DOCUMENT_KIND_UNCLEAR_MESSAGE, RENT_MISSING_CODE } from './case-document-requirements';
+import { hasRentMark, isKambiyoKind, resolveProceedingSelection } from './template-case-classification';
 
 /**
  * Ortak belge kapısının dışında kalan dosya çıktıları (UYAP dışa aktarımı, UYAP XML, eski belge uçları). Bu üreticiler
@@ -54,8 +54,8 @@ export async function findCaseOutputBlock(reader: unknown, caseId: string, tenan
   if (kind === 'ILAMLI' || kind === 'NAFAKA' || row.subCategory === 'NAFAKA') {
     return { code: 'ILAM_BOLUMU_YAZILAMIYOR', message: `Bu çıktı biçiminde ilam bölümü yazılamadığından ilamlı dosyada üretilmedi. ${DOCUMENT_PAGE_HINT}` };
   }
-  if (kind === 'KIRA' || row.subCategory === 'KIRA') {
-    return { code: 'KIRA_BILGISI_EKSIK', message: 'Kira bilgisi (kira türü, sözleşme şekli, yıllık kira bedeli) kaydedilemediğinden ve bu çıktıya yazılamadığından kira dosyasında üretilmedi.' };
+  if (hasRentMark(source)) {
+    return { code: RENT_MISSING_CODE, message: 'Kira bilgisi (kira türü, sözleşme şekli, yıllık kira bedeli) kaydedilemediğinden ve bu çıktıya yazılamadığından kira dosyasında üretilmedi.' };
   }
   return null;
 }
