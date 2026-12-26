@@ -12,6 +12,7 @@
 import { createHash } from "node:crypto";
 import { BadRequestException } from "@nestjs/common";
 import { TaskService } from "../task.service";
+import { syntheticPeople } from "../../office-approval/__tests__/synthetic-tckn.fixture";
 
 /**
  * F03-A1: update() durum geçişi kararını satır kilidi altında verir (işlem + `FOR UPDATE`).
@@ -638,7 +639,7 @@ describe("TaskService — F03-C görev içi bağımsız ilk kontrol", () => {
       { role: opts.actorRole ?? "USER" },
     );
     prisma.$tx.user.findMany = jest.fn().mockResolvedValue((opts.admins ?? []).map(id => ({ id })));
-    prisma.$tx.user.findUnique = jest.fn().mockResolvedValue({ lawyer: null, staffMember: null });
+    prisma.$tx.user.findUnique = jest.fn(syntheticPeople("t1"));
     const audit = auditMock();
     return { prisma, audit, svc: serviceOf(prisma, undefined, audit) };
   };

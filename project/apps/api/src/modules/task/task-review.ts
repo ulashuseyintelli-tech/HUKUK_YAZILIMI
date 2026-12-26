@@ -10,7 +10,8 @@
  *   sayan tüketiciler (rapor, performans) görevi kontrol onayına kadar saymaz. Eski derleme yeni kolonları okumaz ve görevi
  *   "devam ediyor" görür.
  * - Kontrol edebilenler (K5b-a): aynı büronun aktif ADMIN'leri + görevi oluşturan; işi yapanla AYNI KİŞİ olan (kişi düzeyi,
- *   `common/approval-identity`) hariç.
+ *   `common/approval-identity`) hariç. Karar anında iki tarafın kişi kimliği de kanıtlı olmalıdır (R06 / S34, B2); kanıtsızsa
+ *   görev kontrolde bekler. Teslim engellenmez: kart tamamlanınca karar verilebilir.
  */
 export const TASK_REVIEW_STATUS = {
   /** İşi yapan tamamladı; farklı bir kişinin kararı bekleniyor. */
@@ -58,6 +59,26 @@ export const TASK_REVIEW_ERROR = {
   /** Görev kontrole tabi tutulamaz (sistem görevi / kapalı görev). */
   NOT_APPLICABLE: "TASK_REVIEW_NOT_APPLICABLE",
 } as const;
+
+/** Kişi kimliği kanıtsız tarafın kontrol kararına etkisi. Kişi adı ya da numarası taşımaz. */
+export function taskReviewUnprovenMessage(unproven: readonly string[]): string {
+  const who = [unproven.includes("REQUESTER") && "işi yapanın", unproven.includes("APPROVER") && "kontrol edenin"].filter(Boolean).join(" ve ");
+  return `Kontrol kararı verilmedi: ${who} kişi kartı ya da kartında tek ve geçerli TCKN yok. Büro yöneticisi kartı tamamlayınca karar verilebilir; görev kontrolde bekliyor.`;
+}
+
+/**
+ * Teslimde ve bekleyen kontrol uyarısında yazılan bilgi: teslim ENGELLENMEZ, ama eksik kart tamamlanmadan karar verilemez.
+ * `TaskService.review()` ile aynı kanıt kuralı (`findUnresolvedApprovalParties`); kişi adı ya da numarası taşımaz.
+ */
+export function taskReviewIdentityNotice(doerMissing: boolean, reviewer: "NONE_PROVEN" | "SELF_UNPROVEN" | null): string | undefined {
+  const who = [
+    doerMissing && "işi yapanın",
+    reviewer === "NONE_PROVEN" && "kontrol edecek kişinin",
+    reviewer === "SELF_UNPROVEN" && "kontrol edenin",
+  ].filter(Boolean).join(" ve ");
+  if (!who) return undefined;
+  return `Kontrol kararı şu an verilemez: ${who} kişi kartı ya da kartında tek ve geçerli TCKN yok. Büro yöneticisi kartı tamamlayınca karar verilebilir.`;
+}
 
 export interface TaskReviewState {
   status: string;
@@ -109,3 +130,10 @@ export function reviewEventForDecision(decision: TaskReviewDecision): string {
   if (decision === TASK_REVIEW_DECISION.REQUEST_REVISION) return TASK_REVIEW_EVENT.REVISION_REQUESTED;
   return TASK_REVIEW_EVENT.REJECTED;
 }
+
+/** Kontrol bekleyen işin uyarı eşiği (owner kararı 1-A). */
+export const REVIEW_OVERDUE_BUSINESS_DAYS = 2;
+
+/** R06 / S28: iki iş günü uyarısının kendi ayarı; çalışırken okunur. Görev yükseltme ayarından bağımsızdır, yalnız "false" kapatır. */
+export const isReviewOverdueAlertEnabled = (env: NodeJS.ProcessEnv = process.env): boolean =>
+  env.TASK_REVIEW_OVERDUE_ALERT_ENABLED?.trim().toLowerCase() !== "false";

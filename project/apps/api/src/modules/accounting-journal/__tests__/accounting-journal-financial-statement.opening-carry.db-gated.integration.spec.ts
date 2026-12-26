@@ -41,6 +41,7 @@ interface Creditor {
 interface Scenario {
   tenantId: string;
   userId: string;
+  requesterUserId: string;
   caseId: string;
   currency: 'TRY' | 'USD';
   dispositionId: string;
@@ -99,6 +100,14 @@ describeDb('Muhasebe Defteri: açılış devri (gerçek PostgreSQL)', () => {
     });
     await prisma.lawyer.create({
       data: { tenantId: tenant.id, name: 'Açılış', surname: 'Ortak', lawyerRank: 'PARTNER', userId: user.id, tckn: '10000000146' },
+    });
+    // R06 / S34: ödeme talebini açan, onaylayandan ayrı kanıtlı kişidir.
+    const requester = await prisma.user.create({
+      data: { tenantId: tenant.id, email: `acilis-talep-${sfx}@example.test`, name: 'Açılış', surname: 'Talep', passwordHash: 'x'.repeat(20) },
+      select: { id: true },
+    });
+    await prisma.lawyer.create({
+      data: { tenantId: tenant.id, name: 'Açılış', surname: 'Talep', userId: requester.id, tckn: '98765432150' },
     });
 
     const kase = await prisma.case.create({
@@ -177,6 +186,7 @@ describeDb('Muhasebe Defteri: açılış devri (gerçek PostgreSQL)', () => {
     return {
       tenantId: tenant.id,
       userId: user.id,
+      requesterUserId: requester.id,
       caseId: kase.id,
       currency,
       dispositionId: disposition.id,
@@ -199,7 +209,7 @@ describeDb('Muhasebe Defteri: açılış devri (gerçek PostgreSQL)', () => {
       currency: s.currency,
       idempotencyKey: `acilis-payout-${randomUUID()}`,
     };
-    const requested = await payout.requestPayout(s.tenantId, dto, { userId: s.userId });
+    const requested = await payout.requestPayout(s.tenantId, dto, { userId: s.requesterUserId });
     await approval.approve(requested.approvalRequestId, s.userId);
     await payout.finalize(s.tenantId, requested.approvalRequestId, dto, { userId: s.userId });
     await setEntryDate(s, 'CLIENT_PAYOUT', at);

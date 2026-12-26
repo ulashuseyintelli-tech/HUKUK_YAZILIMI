@@ -199,6 +199,7 @@ import { OcrService } from '../../../ocr/ocr.service';
 import { OcrFeedbackService } from '../../../ocr/ocr-feedback.service';
 import { LimitationEngineController } from '../../../limitation-engine/limitation-engine.controller';
 import { LimitationEngineService } from '../../../limitation-engine/limitation-engine.service';
+import { LimitationWarningService } from '../../../limitation-engine/limitation-warning.service';
 import { InterestEngineController } from '../../../interest-engine/interest-engine.controller';
 import { InterestEngineService } from '../../../interest-engine/interest-engine.service';
 import { AuditWriterService } from '../../../interest-engine/audit/audit-writer.service';
@@ -499,6 +500,7 @@ describe('F02-D / J-27: VIEWER yazma reddi — consumer uygulaması (gerçek JWT
         { provide: OcrService, useValue: stubService('OcrService') },
         { provide: OcrFeedbackService, useValue: stubService('OcrFeedbackService') },
         { provide: LimitationEngineService, useValue: stubService('LimitationEngineService') },
+        { provide: LimitationWarningService, useValue: stubService('LimitationWarningService') },
         { provide: InterestEngineService, useValue: stubService('InterestEngineService') },
         { provide: AuditWriterService, useValue: stubService('AuditWriterService') },
         { provide: TraceExporterService, useValue: stubService('TraceExporterService') },

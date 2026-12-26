@@ -35,6 +35,7 @@ import {
 } from '../../client-financial-disclosure/client-financial-disclosure-approval.contract';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
 import { syntheticTckn } from './synthetic-tckn.fixture';
+import { syntheticPeople } from './synthetic-tckn.fixture';
 
 const TENANT = 't1';
 const REQUESTER = 'u-req';
@@ -190,12 +191,12 @@ describe('2) rol kaynağı — karar anında DB\'den okunan rol', () => {
     expect(h.store.get('oar-a')).toMatchObject({ status: 'APPROVED', approverUserId: 'u-x' });
   });
 
-  it('DBIND §5 öz-onay istisnası VIEWER\'a açılmaz: VIEWER-PARTNER kendi CLIENT_PAYOUT_POST talebini onaylayamaz', async () => {
+  it('öz-onay istisnası yoktur (R06 / S34) ve VIEWER karar veremez: VIEWER-PARTNER kendi CLIENT_PAYOUT_POST talebini onaylayamaz', async () => {
     const h = officeHarness({ 'u-vp': { id: 'u-vp', role: 'VIEWER', lawyer: PARTNER } }, [
       pending('oar-self', 'CLIENT_PAYOUT_POST', { requesterUserId: 'u-vp' }),
     ]);
-    const err = await h.svc.approve('oar-self', 'u-vp', 'uygun').catch((e: unknown) => e);
-    expectDecisionDenied(err);
+    // Öz-onay yasağı rol denetiminden önce çalışır: 400; yazma yok.
+    await expect(h.svc.approve('oar-self', 'u-vp', 'uygun')).rejects.toMatchObject({ status: 400, response: { code: 'SELF_APPROVAL_FORBIDDEN' } });
     h.expectNoWrites('oar-self');
   });
 
@@ -263,6 +264,7 @@ const fdRequest = (over: Row = {}): Row => ({
 });
 
 function fdHarness(opts: { version: Row; request: Row; actor: UserRow }) {
+  const people = syntheticPeople(TENANT);
   const tx: any = {
     $executeRaw: jest.fn(async () => 1),
     $queryRaw: jest.fn(async () => []), // B10: aktör satırı FOR SHARE kilidi
@@ -275,11 +277,11 @@ function fdHarness(opts: { version: Row; request: Row; actor: UserRow }) {
       updateMany: jest.fn(async () => ({ count: 1 })),
     },
     user: {
-      findUnique: jest.fn(async () => ({
+      findUnique: jest.fn(async (args: { where: { id: string } }) => ({
+        ...(await people(args)),
         id: opts.actor.id,
         role: opts.actor.role,
         isActive: true,
-        tenantId: TENANT,
         lawyer: opts.actor.lawyer,
       })),
     },

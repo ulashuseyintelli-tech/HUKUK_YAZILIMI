@@ -13,6 +13,7 @@ import {
   serializeClientFinancialDisclosureRenderOutput,
 } from '../client-financial-disclosure-renderer.contract';
 import { ClientFinancialDisclosureWriterService } from '../client-financial-disclosure-writer.service';
+import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 
 /**
  * CLIENT-P2-U03-TRACK-B-I04 — gerçek PostgreSQL send/publication/reversal suite.
@@ -167,6 +168,7 @@ describeDb('CLIENT-P2-U03-TRACK-B-I04 — disclosure publication (gerçek Postgr
     await sql(`INSERT INTO "Lawyer"("id","tenantId","userId","name","surname","lawyerRank","canApproveOfficeActions","updatedAt") VALUES
       ${lw(uP1, tA, 'PARTNER', false)}, ${lw(uP2, tA, 'PARTNER', false)},
       ${lw(uPlain, tA, 'LAWYER', false)}, ${lw(uOther, tB, 'PARTNER', false)}, ${lw(uActor, tA, 'PARTNER', false)}`);
+    await proveTestIdentities(prisma, tA, [uReq, uP1, uP2, uPlain, uActor]);
   });
 
   afterAll(async () => {
@@ -181,6 +183,7 @@ describeDb('CLIENT-P2-U03-TRACK-B-I04 — disclosure publication (gerçek Postgr
     await sql(`DELETE FROM "CollectionDisposition" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "Collection" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "Lawyer" WHERE "tenantId" IN ('${tA}','${tB}')`);
+    await sql(`DELETE FROM "StaffMember" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "User" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "CaseClient" WHERE id = '${ccA}'`);
     await sql(`DELETE FROM "Case" WHERE "tenantId" IN ('${tA}','${tB}')`);

@@ -1,5 +1,6 @@
 import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards, Req } from '@nestjs/common';
 import { MessageTemplateService, CreateMessageTemplateDto, UpdateMessageTemplateDto, TemplateTokens } from './message-template.service';
+import { fieldFreeTemplate } from './message-template-defaults';
 import { AuthGuard } from '@nestjs/passport';
 import { MessageTemplateCategory, MessageTemplateChannel } from '@prisma/client';
 import { Request } from 'express';
@@ -73,7 +74,7 @@ export class MessageTemplateController {
   @Post(':id/render')
   async renderTemplate(@Req() req: AuthRequest, @Param('id') id: string, @Body() tokens: TemplateTokens) {
     const template = await this.service.findOne(req.user.tenantId, id);
-    return this.service.renderTemplate(template, tokens);
+    return this.service.renderTemplate(fieldFreeTemplate(template.code, template), tokens);
   }
 
   // Eksik varsayılan şablonları ekle; var olan şablon değişmez (F07 K17)

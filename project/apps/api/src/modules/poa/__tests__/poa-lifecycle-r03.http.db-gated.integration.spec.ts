@@ -5,6 +5,9 @@ jest.mock("pdf-poppler", () => ({
   },
 }));
 
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
@@ -54,7 +57,10 @@ describeDb("FINAL-R03 — vekâlet yaşam döngüsü (gerçek HTTP + PostgreSQL)
     audits: await db.auditLog.count({ where: { tenantId: w.tA } }),
   });
 
+  const DATA_ROOT = realpathSync.native(mkdtempSync(join(tmpdir(), "poa-s31-")));
+  const previousDataRoot = process.env.HUKUK_DATA_ROOT;
   beforeAll(async () => {
+    process.env.HUKUK_DATA_ROOT = DATA_ROOT; // belgeler depoya değil geçici dizine yazılır
     db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL! } } });
     await db.$connect();
     app = await buildScopeApp(() => db, [AuditModule, ClientModule, PoaModule]);
@@ -63,6 +69,9 @@ describeDb("FINAL-R03 — vekâlet yaşam döngüsü (gerçek HTTP + PostgreSQL)
   afterAll(async () => {
     await app?.close();
     await db?.$disconnect();
+    if (previousDataRoot === undefined) delete process.env.HUKUK_DATA_ROOT;
+    else process.env.HUKUK_DATA_ROOT = previousDataRoot;
+    rmSync(DATA_ROOT, { recursive: true, force: true });
   });
 
   beforeEach(async () => {
@@ -75,6 +84,8 @@ describeDb("FINAL-R03 — vekâlet yaşam döngüsü (gerçek HTTP + PostgreSQL)
   afterEach(async () => {
     await w.cleanup(async (tenants) => {
       for (const tenantId of tenants) {
+        await db.taskHistoryEvent.deleteMany({ where: { tenantId } });
+        await db.task.deleteMany({ where: { tenantId } });
         await db.poaCaseLink.deleteMany({ where: { tenantId } });
         await db.poaLawyer.deleteMany({ where: { tenantId } });
         await db.clientPowerOfAttorney.deleteMany({ where: { tenantId } });
@@ -150,7 +161,9 @@ describeDb("FINAL-R03 — vekâlet yaşam döngüsü (gerçek HTTP + PostgreSQL)
 
   describe("K-28 — süresi dolmuş vekâletin iptali", () => {
     const get = (path: string, actor = w.u.link) => agent().get(path).set("x-test-user-id", actor);
-    const cancel = (id: string, actor = w.u.link) => agent().delete(`/poa/${id}`).set("x-test-user-id", actor);
+    /** R06 / S31: süresi dolmuş vekâletin iptali açık teyit ister. */
+    const cancel = (id: string, actor = w.u.link) => agent().delete(`/poa/${id}?confirmExpired=true`).set("x-test-user-id", actor);
+    const cancelUnconfirmed = (id: string) => agent().delete(`/poa/${id}`).set("x-test-user-id", w.u.link);
 
     /** Gece işinin bıraktığı hâl: süreli, bitiş tarihi geçmiş, durumu EXPIRED; c4'e bağlı ve belgesi yüklü. */
     async function expiredPoa() {
@@ -183,6 +196,21 @@ describeDb("FINAL-R03 — vekâlet yaşam döngüsü (gerçek HTTP + PostgreSQL)
       expect(kept).toEqual(original);
       expect(after.lawyers).toEqual(before.lawyers);
       expect(after.caseLinks).toEqual(before.caseLinks);
+    });
+
+    it("R06 / S31 — açık teyit olmadan iptal 409; hiçbir satır değişmez. Teyitli iptalin tekrarı başarı döner, iz çoğalmaz", async () => {
+      const { id } = await expiredPoa();
+      const before = await state();
+      const refused = await cancelUnconfirmed(id);
+      expect([refused.status, refused.body.code]).toEqual([409, "POA_EXPIRED_REVOKE_CONFIRMATION_REQUIRED"]);
+      expect(await state()).toEqual(before);
+
+      expect((await Promise.all([cancel(id), cancel(id)])).map((res) => res.status)).toEqual([200, 200]);
+      const after = await state();
+      const again = await cancelUnconfirmed(id);
+      expect([again.status, again.body]).toEqual([200, { success: true }]);
+      expect(await state()).toEqual(after);
+      expect(await db.auditLog.count({ where: { tenantId: w.tA, action: "POA_REVOKE" } })).toBe(1);
     });
 
     it("iptal sonrası vekâlet geçersiz okunur; kayıt ve bağlı dosya listesi tarihçede görünür kalır", async () => {
@@ -222,6 +250,86 @@ describeDb("FINAL-R03 — vekâlet yaşam döngüsü (gerçek HTTP + PostgreSQL)
       expect((await cancel(id, w.u.viewer)).status).toBe(403);
       expect((await cancel(id, w.v.allow)).status).toBe(404); // başka büro
       expect(await state()).toEqual(before);
+    });
+  });
+
+  describe("R06 / S31 — sonradan gelen azil belgesi incelemeye alınır", () => {
+    const PDF = Buffer.from("%PDF-1.4 sentetik azil");
+    const receive = (id: string, options: { actor?: string; body?: Buffer; type?: string; fields?: Record<string, string> } = {}) => {
+      const req = agent().post(`/poa/${id}/dismissal-documents`).set("x-test-user-id", options.actor ?? w.u.link);
+      for (const [name, value] of Object.entries(options.fields ?? {})) req.field(name, value);
+      return req.attach("file", options.body ?? PDF, { filename: "azil.pdf", contentType: options.type ?? "application/pdf" });
+    };
+    const list = (id: string, actor = w.u.link) => agent().get(`/poa/${id}/dismissal-documents`).set("x-test-user-id", actor);
+    const received = () => db.auditLog.findMany({ where: { tenantId: w.tA, action: "POA_DISMISSAL_RECEIVED" } });
+    const tasks = () => db.task.findMany({ where: { tenantId: w.tA, title: "Azil belgesini inceleyin" } });
+    const NOTICE = { notaryName: "Sentetik 1. Noterliği", noticeDate: "2026-05-04", journalNo: "2026/77" };
+    let id: string;
+    beforeEach(async () => {
+      id = (await create(w.u.link, { isLimited: true, validUntil: "2026-04-01T00:00:00.000Z" })).body.id;
+      await db.clientPowerOfAttorney.update({ where: { id }, data: { status: "EXPIRED" } });
+    });
+
+    it("belge kaydı ve tek inceleme görevi oluşur; vekâletin hiçbir alanı değişmez; belge aynen indirilir", async () => {
+      const before = await state();
+      const res = await receive(id, { fields: NOTICE });
+      expect([res.status, res.body.status]).toEqual([201, "RECEIVED"]);
+      const { audits: _before, ...unchanged } = before;
+      expect(await state()).toMatchObject(unchanged);
+      expect(await tasks()).toEqual([expect.objectContaining({ id: res.body.taskId, clientId, assigneeId: w.u.link, status: "PENDING", priority: "HIGH" })]);
+      expect((await received()).map((row) => [row.entityId, row.userId])).toEqual([[id, w.u.link]]);
+
+      const rows = (await list(id)).body;
+      expect(rows).toEqual([{ id: res.body.recordId, receivedAt: expect.any(String), ...NOTICE, fileName: "azil.pdf" }]);
+      const file = await agent().get(`/poa/${id}/dismissal-documents/${rows[0].id}/download`).set("x-test-user-id", w.u.link).buffer(true).parse((r, cb) => {
+        const parts: Buffer[] = []; r.on("data", (part: Buffer) => parts.push(part)); r.on("end", () => cb(null, Buffer.concat(parts)));
+      });
+      expect([file.status, (file.body as Buffer).equals(PDF)]).toEqual([200, true]);
+    });
+
+    it("aynı dosya ya da aynı noter + tarih + yevmiye ikinci kez kaydedilmez; eşzamanlı iki istekte de tek kayıt olur", async () => {
+      const [a, b] = await Promise.all([receive(id, { fields: NOTICE }), receive(id, { fields: NOTICE })]);
+      expect([a.status, b.status]).toEqual([201, 201]);
+      expect([a.body.status, b.body.status].sort()).toEqual(["ALREADY_RECEIVED", "RECEIVED"]);
+      expect(a.body.recordId).toBe(b.body.recordId);
+      const rescanned = await receive(id, { body: Buffer.from("%PDF-1.4 baska tarama"), fields: { ...NOTICE, notaryName: "SENTETİK 1 NOTERLİĞİ", journalNo: " 2026 / 77 " } });
+      expect(rescanned.body).toMatchObject({ status: "ALREADY_RECEIVED", recordId: a.body.recordId });
+      expect([(await received()).length, (await tasks()).length]).toEqual([1, 1]);
+    });
+
+    it("noter, tarih ve yevmiye yazılmadan aynı dosya: ardışık ve eşzamanlı yüklemede tek kayıt ve tek görev", async () => {
+      const first = await receive(id);
+      const again = await receive(id);
+      expect([first.status, first.body.status, again.status, again.body.status]).toEqual([201, "RECEIVED", 201, "ALREADY_RECEIVED"]);
+      expect(again.body.recordId).toBe(first.body.recordId);
+      expect([(await received()).length, (await tasks()).length]).toEqual([1, 1]);
+
+      const body = Buffer.from("%PDF-1.4 bilgisiz ikinci belge");
+      const both = await Promise.all([receive(id, { body }), receive(id, { body })]);
+      expect(both.map((res) => res.status)).toEqual([201, 201]);
+      expect(both.map((res) => res.body.status).sort()).toEqual(["ALREADY_RECEIVED", "RECEIVED"]);
+      expect(both[0].body.recordId).toBe(both[1].body.recordId);
+      expect([(await received()).length, (await tasks()).length]).toEqual([2, 2]);
+    });
+
+    it("numarasız farklı belge mükerrer sayılmaz: incelemeye alınır, görev önceki belgeyi haber verir", async () => {
+      await receive(id, { fields: NOTICE });
+      const other = await receive(id, { body: Buffer.from("%PDF-1.4 numarasiz"), fields: { noticeDate: NOTICE.noticeDate } });
+      expect(other.body.status).toBe("RECEIVED");
+      expect((await tasks()).find((task) => task.id === other.body.taskId)?.description).toContain("daha önce de azil belgesi alınmış");
+      expect(await received()).toHaveLength(2);
+    });
+
+    it("kapsam dışı 404, yetkisiz ve salt okuma rolü 403, geçersiz dosya / tarih 400; hiçbir kayıt oluşmaz", async () => {
+      const before = await state();
+      expect((await receive(id, { actor: w.v.allow })).status).toBe(404);
+      expect((await list(id, w.v.allow)).status).toBe(404);
+      expect((await receive(id, { actor: w.u.deny })).status).toBe(403);
+      expect((await receive(id, { actor: w.u.viewer })).status).toBe(403);
+      expect((await receive(id, { type: "text/plain" })).status).toBe(400);
+      for (const noticeDate of ["04.05.2026", "2026-13-45"]) expect((await receive(id, { fields: { noticeDate } })).status).toBe(400);
+      expect(await state()).toEqual(before);
+      expect(await tasks()).toEqual([]);
     });
   });
 });

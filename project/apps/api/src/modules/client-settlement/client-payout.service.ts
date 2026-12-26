@@ -20,6 +20,7 @@ import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-sc
 import { CreateClientPayoutDto } from './dto/create-client-payout.dto';
 import { ClientSettlementReadService } from './client-settlement-read.service';
 import { payoutLockKey } from './payout-lock';
+import { isSameApprovalIdentity } from '../../common/approval-identity';
 
 export interface CreatePayoutResult {
   created: boolean;
@@ -436,6 +437,13 @@ export class ClientPayoutService {
           }
           if (payoutApprovalWindow(approval.decidedAt).expired) {
             throw new ConflictException({ code: 'PAYOUT_APPROVAL_EXPIRED', message: 'Payout onayının 168 saatlik geçerliliği dolmuş veya karar zamanı doğrulanamıyor. Yeni onay isteyin.' });
+          }
+          // R06 / S34: önceki kuralla talep edenin kendisinin (ya da ikinci hesabının) onayladığı talep yeni ödeme oluşturmaz.
+          if (!approval.approverUserId || (await isSameApprovalIdentity(tx, approval.requesterUserId, approval.approverUserId, tenantId))) {
+            throw new ConflictException({
+              code: 'PAYOUT_APPROVAL_NOT_INDEPENDENT',
+              message: 'Bu ödeme talebini talep edenden başka bir yetkili onaylamamış; ödeme yapılamaz. Yeni ödeme talebi açın ve başka bir yetkilinin onayına gönderin.',
+            });
           }
         }
 

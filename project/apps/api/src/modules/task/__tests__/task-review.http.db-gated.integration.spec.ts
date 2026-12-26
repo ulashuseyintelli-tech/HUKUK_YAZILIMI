@@ -88,6 +88,7 @@ describeDb("F03-C — görev içi bağımsız ilk kontrol (gerçek HTTP + tek ku
     await lawyerCard(tA, u.creator, tc(2));
     await lawyerCard(tA, u.doer, tc(3));
     await staffCard(tA, u.doerTwinAdmin, tc(3));
+    await staffCard(tA, u.admin2, tc(4));
     u.solo = await mkUser(tSolo, "solo", "ADMIN");
     u.other = await mkUser(tB, "other", "ADMIN");
   });
@@ -237,6 +238,16 @@ describeDb("F03-C — görev içi bağımsız ilk kontrol (gerçek HTTP + tek ku
 
     it("yeniden tamamlama → farklı kişi onaylar: görev tamamlanır ve tamamlama atfı İŞİ YAPANA yazılır", async () => {
       expect((await put(u.doer, id, { status: "COMPLETED" })).status).toBe(200);
+      // R06 / S34: taraflardan birinin kişi kimliği kanıtsızsa karar verilmez, iş kontrolde bekler; kart tamamlanınca aynı kontrol sürer.
+      const people = { APPROVER: db.staffMember, REQUESTER: db.lawyer } as unknown as Record<string, PrismaClient["staffMember"]>;
+      for (const [party, userId] of [["APPROVER", u.admin2], ["REQUESTER", u.doer]] as const) {
+        const { tckn } = await people[party].findUniqueOrThrow({ where: { userId } });
+        await people[party].update({ where: { userId }, data: { tckn: null } });
+        const refused = await post(u.admin2, `/tasks/${id}/review`, { decision: "APPROVE" });
+        expect([refused.status, refused.body.code, refused.body.unproven]).toEqual([403, "APPROVAL_IDENTITY_UNPROVEN", [party]]);
+        expect((await row(id)).reviewStatus).toBe("AWAITING");
+        await people[party].update({ where: { userId }, data: { tckn } });
+      }
       const res = await post(u.admin2, `/tasks/${id}/review`, { decision: "APPROVE", note: "Sentetik onay notu" });
       expect(res.status).toBe(201);
       const t = await row(id);

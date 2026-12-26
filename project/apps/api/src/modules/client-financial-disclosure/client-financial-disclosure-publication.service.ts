@@ -8,7 +8,7 @@ import {
   type PrismaClient,
 } from '@prisma/client';
 import { domainSeparatedHash } from './client-financial-disclosure-canonical';
-import { findDisclosureApprovalSamePerson } from './client-financial-disclosure-approval-separation';
+import { disclosureParties, findDisclosureApprovalSamePerson, findUnprovenDisclosureParties } from './client-financial-disclosure-approval-separation';
 import {
   DISCLOSURE_APPROVER_CANDIDATE_SELECT,
   isDisclosureApproverEligible,
@@ -965,7 +965,8 @@ export class ClientFinancialDisclosurePublicationService {
   }
 
   /**
-   * OFF/OD-11 — onaylar ayrı kişilerden gelmiyorsa e-posta gönderilmez (403). Kişi eşitliği onaydan SONRA bağlanan ya da
+   * OFF/OD-11, R06 / S34 — onaylar ayrı kişilerden gelmiyorsa ya da taraflardan birinin kişi kimliği kanıtsızsa e-posta
+   * gönderilmez (403). Kişi eşitliği onaydan SONRA bağlanan ya da
    * tamamlanan kartla belli olabilir; bu yüzden onay anındaki kural gönderimden önce, kök kilidi altında yeniden uygulanır.
    *
    * Cagrildigi yerler: beginSend(), dispatchAndPublish() (sahiplenmeden önce), retrySend().
@@ -978,12 +979,16 @@ export class ClientFinancialDisclosurePublicationService {
       select: { requesterUserId: true },
     });
     // Onaylayanların varlığı `assertPublishablePayload` ile önceden doğrulanmıştır.
-    if (await findDisclosureApprovalSamePerson(tx, version.tenantId, {
+    const parties = {
       requesterUserId: request?.requesterUserId ?? null,
       officeApproverUserId: version.officeApprovedById as string,
       contentApproverUserId: version.contentApprovedById as string,
-    })) {
+    };
+    if (await findDisclosureApprovalSamePerson(tx, version.tenantId, parties)) {
       throw new ClientFinancialDisclosurePublicationAuthorizationError('DISCLOSURE_PUBLICATION_SAME_PERSON_APPROVAL');
+    }
+    if ((await findUnprovenDisclosureParties(tx, version.tenantId, disclosureParties(parties))).length > 0) {
+      throw new ClientFinancialDisclosurePublicationAuthorizationError('DISCLOSURE_PUBLICATION_IDENTITY_UNPROVEN');
     }
   }
 

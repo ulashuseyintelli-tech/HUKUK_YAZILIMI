@@ -72,12 +72,12 @@ import { dueApprovalNotice, dueBlockNotice } from "@/components/finance/DueModal
 import { FaizDokumuPanel } from "@/components/interest";
 import { OperationDeck } from "@/components/case-detail";
 import { IIK78_STATUTORY_INACTIVITY_DAYS } from "@/lib/iik78-inactivity";
+import { reviewSubmittedNotice } from "@/lib/task-review";
 import { CaseTaskCancelModal, CaseTaskCreateModal } from "@/components/case-detail/CaseTaskCreateModal";
 import {
   CASE_TASK_MAX_PAGES,
   CASE_TASK_OPEN_STATUSES,
   CASE_TASK_PAGE_SIZE,
-  CASE_TASK_REVIEW_SUBMITTED_TEXT,
   taskRowToDeckTask,
   taskRowsFromListResponse,
   type CaseDeckTask,
@@ -90,6 +90,7 @@ import { ClaimItemPanel } from "@/components/claim-item";
 import { HacizHistoryCard } from "@/components/case/HacizHistoryCard";
 import { TebligatCard } from "@/components/case/TebligatCard";
 import { PreHacizRiskCard } from "@/components/case/PreHacizRiskCard";
+import { CaseLimitationWarnings } from "@/components/case/CaseLimitationWarnings";
 import { ResponsiblePersonPicker } from "@/components/case/responsible-person-picker";
 import {
   getBalanceShadowDisplayDate,
@@ -3396,6 +3397,7 @@ export default function CaseDetailPage() {
             <TebligatCard caseId={caseData.id} readOnly={false} />
 
             {/* CASEDETAILTABS-MIGRATION-C3a: #116 Haciz Öncesi Risk — salt-okuma collapsible + lazy (UYAP gönderimi YOK) */}
+            <CaseLimitationWarnings caseId={caseData.id} />
             <PreHacizRiskCard caseId={caseData.id} />
 
             {/* Operasyon Masası - Accordion Paneller */}
@@ -3666,7 +3668,7 @@ export default function CaseDetailPage() {
                       if (caseTasksRequest.current.scope !== taskScope) return;
                       setTaskActionError(null);
                       // F03-C: sunucu görevi kontrole aldıysa (devam ediyor + kontrol bekliyor) "tamamlandı" denmez.
-                      setTaskActionNotice(saved?.status === 'IN_PROGRESS' && saved?.reviewStatus === 'AWAITING' ? CASE_TASK_REVIEW_SUBMITTED_TEXT : null);
+                      setTaskActionNotice(saved?.status === 'IN_PROGRESS' && saved?.reviewStatus === 'AWAITING' ? reviewSubmittedNotice(saved) : null);
                       fetchCaseTasks();
                     } catch (error) {
                       if (caseTasksRequest.current.scope !== taskScope) return;

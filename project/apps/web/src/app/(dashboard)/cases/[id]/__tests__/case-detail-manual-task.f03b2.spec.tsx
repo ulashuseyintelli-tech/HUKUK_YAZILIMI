@@ -340,7 +340,7 @@ describe('Yapılacaklar — F03-C kontrol gerekli görev', () => {
     primeTasks(rows);
     mocked.updateTask.mockImplementation(async () => {
       rows.current = [{ ...taskRow('task-1', TASK_TITLE, 'IN_PROGRESS'), reviewRequired: true, reviewStatus: 'AWAITING' }];
-      return rows.current[0];
+      return { ...rows.current[0], reviewIdentityNotice: 'Sentetik kart nedeni.' };
     });
     mountCase();
     await openTasksTab();
@@ -350,7 +350,7 @@ describe('Yapılacaklar — F03-C kontrol gerekli görev', () => {
 
     await waitFor(() => expect(mocked.updateTask).toHaveBeenCalledWith('task-1', { status: 'COMPLETED' }), WAIT);
     const notice = await screen.findByTestId('case-task-review-notice', {}, WAIT);
-    expect(norm(notice.textContent)).toContain('Görev kontrole gönderildi; onaylanınca tamamlanmış sayılır.');
+    expect(norm(notice.textContent)).toContain('Görev kontrole gönderildi; onaylanınca tamamlanmış sayılır. Sentetik kart nedeni.');
     await waitFor(() => expect(within(rowOf(TASK_TITLE)).getByTestId('task-passive-action')).toBeTruthy(), WAIT);
     expect(screen.queryByRole('alert')).toBeNull();
   });

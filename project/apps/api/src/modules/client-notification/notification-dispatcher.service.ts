@@ -1,4 +1,5 @@
 import { assertCaseStatusNotificationComplete } from './case-status-notification';
+import { TEMPLATE_FIELDS_NOT_ALLOWED, fieldFreeTemplate } from '../message-template/message-template-defaults';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { Injectable, Logger, Optional, ForbiddenException, ConflictException, NotFoundException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
@@ -44,7 +45,7 @@ export interface DispatchResult {
    * F07 R03 PR-7: yalnız `failed` sonuçta ve yalnız özgün şablonda karşılığı olmayan alan varsa
    * dolar (eksik şablon ve taşıyıcı hatası bu kodu ALMAZ). Gönderim / claim oluşmamıştır.
    */
-  failureCode?: 'TEMPLATE_FIELD_UNRESOLVED';
+  failureCode?: 'TEMPLATE_FIELD_UNRESOLVED' | typeof TEMPLATE_FIELDS_NOT_ALLOWED; // ikincisi R06 / S29
   /** Yalnız alan ADLARI (değer / kişisel veri taşımaz); `failureCode` ile birlikte dolar. */
   unresolvedTokens?: string[];
 }
@@ -99,7 +100,7 @@ export class NotificationDispatcherService {
       //    şablon için orphan claim oluşmasın.
       const template = await this.messageTemplate.findByCode(tenantId, input.templateCode);
       isExpense ||= ['EXPENSE_REQUEST', 'EXPENSE_REMINDER'].includes(template.category);
-      const source = { subject: template.subject, body: template.body };
+      const source = fieldFreeTemplate(input.templateCode, { subject: template.subject, body: template.body });
       const { subject, body } = this.messageTemplate.renderTemplate(
         input.amountCurrency ? withAmountCurrency(source, input.amountCurrency) : source,
         input.tokens,
@@ -110,7 +111,7 @@ export class NotificationDispatcherService {
         clientId: input.clientId,
         caseId: input.caseId,
         type: input.type,
-        subject: subject || template.subject || '',
+        subject: subject || source.subject || '',
         body,
         persistedSubject: persisted?.subject,
         persistedBody: persisted?.body,
@@ -198,6 +199,9 @@ export class NotificationDispatcherService {
           status: 'failed', dedupeKey, error: error.message, failureCode: 'TEMPLATE_FIELD_UNRESOLVED',
           unresolvedTokens: Array.isArray(error.tokenNames) ? [...error.tokenNames] : [],
         };
+      }
+      if (error?.response?.code === TEMPLATE_FIELDS_NOT_ALLOWED) {
+        return { status: 'failed', dedupeKey, error: error.message, failureCode: TEMPLATE_FIELDS_NOT_ALLOWED };
       }
       return { status: 'failed', dedupeKey, error: error.message };
     }
@@ -293,8 +297,9 @@ export class NotificationDispatcherService {
         if (['EXPENSE_REQUEST', 'EXPENSE_REMINDER'].includes(t.category)) {
           return { status: 'failed', notificationId: row.id, dedupeKey, error: 'expense-send-domain-required' };
         }
-        template = { id: t.id, subject: t.subject };
-        rendered = this.messageTemplate.renderTemplate({ subject: t.subject, body: t.body }, meta.tokens);
+        const source = fieldFreeTemplate(meta.templateCode, { subject: t.subject, body: t.body });
+        template = { id: t.id, subject: source.subject };
+        rendered = this.messageTemplate.renderTemplate(source, meta.tokens);
       } catch (renderError: any) {
         const reason =
           renderError?.name === 'UnresolvedTemplateTokenError'

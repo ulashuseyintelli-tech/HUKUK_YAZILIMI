@@ -223,6 +223,104 @@ dbDescribe('F07 PR-7 — şablon ikinci yazım yolu ve ekstre resend kapısı (H
     });
   });
 
+  describe('R06 / S29 — iki genel bildirimin şablonuna kişi / dosya alanı yazılamaz', () => {
+    const FIELDS = { subject: '{{caseFileNumber}}', body: 'Sayın {{clientName}}' };
+    const REFUSED = [400, 'TEMPLATE_FIELDS_NOT_ALLOWED'];
+    const create = (body: object) => http().post('/client-notifications/templates').set('x-test-user-id', actorId).send(body);
+    const count = () => db.messageTemplate.count({ where: { tenantId } });
+    afterEach(async () => { await db.messageTemplate.deleteMany({ where: { code: { in: ['GENEL_BILGILENDIRME', 'DOSYA_DURUMU'] }, tenantId: { in: [tenantId, otherTenantId] } } }); });
+
+    it.each(['GENEL_BILGILENDIRME', 'DOSYA_DURUMU'])('POST %s: konuda ya da metinde alan → 400, satır oluşmaz; alansız metin ve öteki şablon yazılır', async (code) => {
+      const base = { code, name: 'Sentetik', category: 'CLIENT_INFO', subject: 'Konu', body: 'Metin' };
+      const before = await count();
+      for (const over of [{ subject: FIELDS.subject }, { body: FIELDS.body }]) {
+        const refused = await create({ ...base, ...over });
+        expect([refused.status, refused.body.code]).toEqual(REFUSED);
+      }
+      expect(await count()).toBe(before);
+      expect((await create(base)).status).toBe(201);
+      expect((await create({ ...base, ...FIELDS, code: `ALANLI_${code}_${suffix}` })).status).toBe(201);
+    });
+
+    it.each([true, false])('PUT (sistem şablonu: %s): birleşik konu + metin denetlenir; satır değişmez', async (isSystem) => {
+      const template = await makeTemplate({ code: 'DOSYA_DURUMU', category: 'CLIENT_INFO', isSystem });
+      const before = await row(template.id);
+      for (const body of [FIELDS, { subject: FIELDS.subject }, { body: FIELDS.body }]) {
+        const refused = await put(template.id, body);
+        expect([refused.status, refused.body.code]).toEqual(REFUSED);
+      }
+      expect(await row(template.id)).toEqual(before);
+      expect((await put(template.id, { body: 'Yeni metin' })).status).toBe(200);
+      expect(await row(template.id)).toEqual({ ...before, body: 'Yeni metin' });
+    });
+
+    it('PUT: kayıtlı eski metin alan taşıyorsa yalnız konuyu düzeltmek yetmez; pasifleştirme ve tam düzeltme yapılabilir', async () => {
+      const template = await makeTemplate({ code: 'GENEL_BILGILENDIRME', category: 'CLIENT_INFO', isSystem: false, ...FIELDS });
+      const refused = await put(template.id, { subject: 'Konu' });
+      expect([refused.status, refused.body.code]).toEqual(REFUSED);
+      for (const isActive of [false, true]) expect((await put(template.id, { isActive })).status).toBe(200);
+      await templates.update(tenantId, template.id, { isActive: false } as never);
+      expect((await row(template.id)).isActive).toBe(false);
+      expect((await put(template.id, { subject: 'Konu', body: 'Metin' })).status).toBe(200);
+    });
+
+    it('başka büronun şablonu alanlı metinle de var olmayanla aynı 404 yanıtını alır', async () => {
+      const foreign = await makeTemplate({ code: 'DOSYA_DURUMU', category: 'CLIENT_INFO', isSystem: true, tenant: otherTenantId });
+      const before = await row(foreign.id);
+      const [response, missing] = [await put(foreign.id, FIELDS), await put(`yok-${suffix}`, FIELDS)];
+      expect([response.status, response.body]).toEqual([404, missing.body]);
+      expect(await row(foreign.id)).toEqual(before);
+    });
+
+    describe('müvekkil ekranından e-posta', () => {
+      const PREVIOUS = {
+        subject: '{{caseFileNumber}} - Dosya Bilgisi',
+        body: 'Sayın {{clientName}},\n\nDosyanızın büromuzdaki kayıt bilgileri aşağıdadır:\n\nDosya No: {{caseFileNumber}}\nİcra Dosya No: {{executionFileNumber}}\n'
+          + 'İcra Dairesi: {{executionOfficeName}}\n\nDosyanızın güncel durumu için bizimle iletişime geçebilirsiniz.\n\nSaygılarımızla',
+      };
+      const list = async () => (await http().get('/client-notifications/templates').set('x-test-user-id', actorId)).body as Array<{ id: string; subject: string; body: string; unavailableReason?: string }>;
+      const post = (path: string, body: object) => http().post(`/client-notifications/${path}`).set('x-test-user-id', actorId).send({ clientId, type: 'GENEL_BILGILENDIRME', ...body });
+
+      it('şablon listesi değiştirilmemiş eski metni yeni metin olarak verir; alanlı büro şablonunu nedeniyle kullanılamaz gösterir; kayıt değişmez', async () => {
+        const untouched = await makeTemplate({ code: 'DOSYA_DURUMU', category: 'CLIENT_INFO', isSystem: true, ...PREVIOUS });
+        const edited = await makeTemplate({ code: 'GENEL_BILGILENDIRME', category: 'CLIENT_INFO', isSystem: true, ...FIELDS });
+        const rows = await list();
+        const shown = rows.find((item) => item.id === untouched.id)!;
+        expect([shown.subject, shown.body.includes('{{'), shown.unavailableReason]).toEqual(['Dosya Bilgisi', false, undefined]);
+        expect(rows.find((item) => item.id === edited.id)).toMatchObject({ unavailableReason: expect.stringContaining('alanı kullanılamaz') });
+        expect(await row(untouched.id)).toMatchObject(PREVIOUS);
+      });
+
+      it('şablondan gönderim sunucunun metniyle yapılır: başka metin ve alanlı şablon 400, SMTP yok; aynı metin bir kez gider', async () => {
+        const template = await makeTemplate({ code: 'DOSYA_DURUMU', category: 'CLIENT_INFO', isSystem: true, ...PREVIOUS });
+        const edited = await makeTemplate({ code: 'GENEL_BILGILENDIRME', category: 'CLIENT_INFO', isSystem: true, ...FIELDS });
+        const before = await sideEffects();
+        // Eski açık sayfa: ad yerine konmuş ve dosya numarası elle yazılmış metin.
+        const filled = { subject: 'f07p7 - Dosya Bilgisi', body: 'Sayın Sentetik Muvekkil, Dosya No: f07p7' };
+        const changed = await post('send-email', { templateId: template.id, ...filled });
+        expect([changed.status, changed.body.code]).toEqual([400, 'TEMPLATE_TEXT_CHANGED']);
+        const unavailable = await post('send-email', { templateId: edited.id, ...filled });
+        expect([unavailable.status, unavailable.body.code]).toEqual(REFUSED);
+        expect(await sideEffects()).toMatchObject({ notifications: before.notifications, attempts: before.attempts });
+
+        const { subject, body } = (await list()).find((item) => item.id === template.id)!;
+        expect((await post('send-email', { templateId: template.id, subject, body: `${body}\r\n` })).status).toBe(201);
+        expect(attempts).toBe(before.attempts + 1);
+        // Şablonsuz serbest metin eskisi gibi gider (S29 yalnız iki genel bildirimin şablonunu kapsar).
+        expect((await post('send-email', { subject: 'Konu', body: 'Elle yazılmış metin' })).status).toBe(201);
+      });
+
+      it('genel bilgilendirme türünde doldurulmamış alan taşıyan e-posta ve SMS gönderilmez', async () => {
+        const before = await sideEffects();
+        for (const [path, body] of [['send-email', PREVIOUS], ['send-email', { subject: 'Konu', body: FIELDS.body }], ['send-sms', { body: FIELDS.body }]] as const) {
+          const refused = await post(path, body);
+          expect([path, refused.status, refused.body.code]).toEqual([path, ...REFUSED]);
+        }
+        expect(await sideEffects()).toMatchObject({ notifications: before.notifications, attempts: before.attempts });
+      });
+    });
+  });
+
   describe('POST /client-notifications/resend — ekstre şablonu', () => {
     let customStatementCode: string, infoCode: string;
     const base = () => ({ clientId, caseId, templateCode: infoCode, type: 'GENEL_BILGILENDIRME', refType: 'Other', refId: randomUUID(), tokens: {} });

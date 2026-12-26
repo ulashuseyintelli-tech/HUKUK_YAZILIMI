@@ -78,7 +78,7 @@ const TEMPLATE_NOTIFICATION_OPTIONS: Array<{ value: ClientWorkspaceTemplateNotif
   { value: 'GENEL_BILGILENDIRME', label: 'Genel bilgilendirme' },
   { value: 'DOSYA_DURUMU', label: 'Dosya durumu' },
 ];
-/** Dosya bilgisi taşıyan şablon: dosya belli değilse kullanıcı seçmeden gönderilmez (sunucu da reddeder). */
+/** Bir dosya için gönderilen şablon (metni dosya bilgisi taşımaz): dosya belli değilse kullanıcı seçmeden gönderilmez (sunucu da reddeder). */
 const CASE_STATUS_TEMPLATE_CODE: ClientWorkspaceTemplateNotificationCode = 'DOSYA_DURUMU';
 const CASE_OPTIONS_PAGE_SIZE = 200;
 const DEFAULT_TEMPLATE_NOTIFICATION_CODE: ClientWorkspaceTemplateNotificationCode = 'GENEL_BILGILENDIRME';

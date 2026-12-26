@@ -480,6 +480,7 @@ src/modules/group/__tests__/group-case-scope.http.db-gated.integration.spec.ts
 src/modules/precautionary-order/__tests__/precautionary-order-case-write-scope.http.db-gated.integration.spec.ts
 # K-EK-09 (owner 23.12.2026): dogrulama kapisi, asama tetigi, politika, sure golgesi, faiz ve zamanasimi kayit uclari dosya kapsami
 src/modules/validation-gate/__tests__/case-decision-write-scope.http.db-gated.integration.spec.ts
+src/modules/limitation-engine/__tests__/limitation-warning-trail.http.db-gated.integration.spec.ts
 # K-EK-09 (owner 23.12.2026): adres gorevi ve mal varligi sorgusu yazim uclari dosya kapsami ister
 src/modules/address-task/address-task-case-write-scope.http.db-gated.integration.spec.ts
 src/modules/asset-query/__tests__/asset-query-case-write-scope.http.db-gated.integration.spec.ts

@@ -44,6 +44,7 @@ interface Creditor {
 interface Scenario {
   tenantId: string;
   userId: string;
+  requesterUserId: string;
   caseId: string;
   collectionId: string;
   dispositionId: string;
@@ -112,6 +113,14 @@ describeDb('Muhasebe Defteri: yazıcı → okuyucu sınırı (gerçek PostgreSQL
     // Dağıtım kesinleştirme, ödeme ve mahsup için PARTNER (office-admin) kapasitesi gerekir.
     await prisma.lawyer.create({
       data: { tenantId: tenant.id, name: 'Defter', surname: 'Ortak', lawyerRank: 'PARTNER', userId: user.id, tckn: '10000000146' },
+    });
+    // R06 / S34: ödeme talebini açan, onaylayandan ayrı kanıtlı kişidir.
+    const requester = await prisma.user.create({
+      data: { tenantId: tenant.id, email: `defter-talep-${sfx}@example.test`, name: 'Defter', surname: 'Talep', passwordHash: 'x'.repeat(20) },
+      select: { id: true },
+    });
+    await prisma.lawyer.create({
+      data: { tenantId: tenant.id, name: 'Defter', surname: 'Talep', userId: requester.id, tckn: '98765432150' },
     });
 
     const kase = await prisma.case.create({
@@ -205,6 +214,7 @@ describeDb('Muhasebe Defteri: yazıcı → okuyucu sınırı (gerçek PostgreSQL
     return {
       tenantId: tenant.id,
       userId: user.id,
+      requesterUserId: requester.id,
       caseId: kase.id,
       collectionId: collection.id,
       dispositionId: disposition.id,
@@ -227,7 +237,7 @@ describeDb('Muhasebe Defteri: yazıcı → okuyucu sınırı (gerçek PostgreSQL
       currency: 'TRY',
       idempotencyKey: `defter-payout-${randomUUID()}`,
     };
-    const requested = await payout.requestPayout(s.tenantId, dto, { userId: s.userId });
+    const requested = await payout.requestPayout(s.tenantId, dto, { userId: s.requesterUserId });
     await approval.approve(requested.approvalRequestId, s.userId);
     const result = await payout.finalize(s.tenantId, requested.approvalRequestId, dto, { userId: s.userId });
     return result.payoutId;

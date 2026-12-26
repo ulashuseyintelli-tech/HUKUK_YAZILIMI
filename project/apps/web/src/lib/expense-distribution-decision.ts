@@ -18,6 +18,8 @@ export type DistributionApprovalStatus = 'PENDING_APPROVAL' | 'APPROVED' | 'REJE
 export interface DistributionDecisionInfo {
   /** Kararı verebilecek bağımsız kişi sayısı; sunucu yalnız kararı bekleyen ve iptal edilmemiş talepte üretir. */
   independentApproverCount: number | null;
+  /** Talep edenin kişi kimliği kanıtsız: kartı tamamlanana dek kimse karar veremez (R06 / S34). */
+  requesterIdentityUnproven?: true;
   /** Sunucu "bu kullanıcı bu kararı verebilir" dedi. Alan yoksa / tanınmazsa `false`: düğme çizilmez (FINAL R03 D06-3). */
   canDecide: boolean;
   decidedByName: string | null;
@@ -42,6 +44,7 @@ export interface PendingDistributionItem {
   createdAt: string;
   canDecide?: boolean;
   independentApproverCount: number | null;
+  requesterIdentityUnproven?: true;
 }
 
 export interface PendingDistributionPage {
@@ -80,6 +83,7 @@ export function readDistributionDecisionInfo(row: unknown): DistributionDecision
   const decidedAt = text(d.decidedAt);
   return {
     independentApproverCount: typeof count === 'number' && Number.isInteger(count) && count >= 0 ? count : null,
+    ...(d.requesterIdentityUnproven === true ? { requesterIdentityUnproven: true as const } : {}),
     canDecide: d.canDecide === true,
     decidedByName: text(d.decidedByName),
     decidedAt: decidedAt !== null && Number.isFinite(Date.parse(decidedAt)) ? decidedAt : null,
@@ -129,6 +133,14 @@ export function canOfferDistributionDecision(state: ExpenseDistributionState | u
 export function hasNoIndependentDistributionApprover(state: ExpenseDistributionState | undefined): boolean {
   return isAwaitingDecision(state) && state.decision.independentApproverCount === 0;
 }
+
+/** Kararı bekleyen talep, talep edenin kişi kimliği kanıtsız olduğu için karara kapalı. */
+export function isDistributionRequesterUnproven(state: ExpenseDistributionState | undefined): boolean {
+  return isAwaitingDecision(state) && state.decision.requesterIdentityUnproven === true;
+}
+
+export const DISTRIBUTION_REQUESTER_UNPROVEN_TEXT =
+  'Karar verilemiyor: talebi oluşturanın kişi kartı ya da kartında geçerli TCKN yok. Büro yöneticisi kartı tamamlayınca karar verilebilir; talep bekliyor.';
 
 export const DISTRIBUTION_NO_APPROVER_TITLE = 'Uygun bağımsız onaycı yok';
 

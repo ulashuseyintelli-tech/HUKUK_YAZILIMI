@@ -1,4 +1,85 @@
+import { BadRequestException } from '@nestjs/common';
 import { MessageTemplateCategory, MessageTemplateChannel, type Prisma } from '@prisma/client';
+
+type TemplateText = { subject: string; body: string };
+/**
+ * R06 / S29 (talimat tercihi) — müvekkile giden iki genel bildirimin metni. `previous`: önceki kurulumun metni; büroda hiç
+ * değiştirilmemişse kayıt yazılmadan yerine `current` gönderilir.
+ */
+const FIELD_FREE_TEXTS: Record<'GENEL_BILGILENDIRME' | 'DOSYA_DURUMU', { current: TemplateText; previous: TemplateText }> = {
+  GENEL_BILGILENDIRME: {
+    current: {
+      subject: 'Bilgilendirme',
+      body: 'Sayın müvekkilimiz, büromuzda yürütülen işlemler hakkında bilgi almak için bizimle iletişime geçebilirsiniz. Saygılarımızla, Telli Hukuk.',
+    },
+    previous: {
+      subject: 'Bilgilendirme',
+      body: `Sayın {{clientName}},
+
+Büromuzda yürütülen işlemleriniz hakkında bilgi almak ve sorularınızı iletmek için bizimle iletişime geçebilirsiniz.
+
+Saygılarımızla`,
+    },
+  },
+  DOSYA_DURUMU: {
+    current: {
+      subject: 'Dosya Bilgisi',
+      body: 'Sayın müvekkilimiz, dosyanızla ilgili bir bilgilendirme bulunmaktadır. Ayrıntılar için büromuzla iletişime geçebilirsiniz. Saygılarımızla, Telli Hukuk.',
+    },
+    previous: {
+      subject: '{{caseFileNumber}} - Dosya Bilgisi',
+      body: `Sayın {{clientName}},
+
+Dosyanızın büromuzdaki kayıt bilgileri aşağıdadır:
+
+Dosya No: {{caseFileNumber}}
+İcra Dosya No: {{executionFileNumber}}
+İcra Dairesi: {{executionOfficeName}}
+
+Dosyanızın güncel durumu için bizimle iletişime geçebilirsiniz.
+
+Saygılarımızla`,
+    },
+  },
+};
+
+export const TEMPLATE_FIELDS_NOT_ALLOWED = 'TEMPLATE_FIELDS_NOT_ALLOWED';
+export const TEMPLATE_FIELDS_NOT_ALLOWED_MESSAGE =
+  'Bu bildirimin konusunda ve metninde kişi ya da dosya alanı kullanılamaz. Alanlar şablondan kaldırılınca bildirim gönderilebilir.';
+
+export const isFieldFreeTemplate = (code: string): code is keyof typeof FIELD_FREE_TEXTS =>
+  Object.prototype.hasOwnProperty.call(FIELD_FREE_TEXTS, code);
+
+/**
+ * R06 / S29 — iki genel bildirimde (`GENEL_BILGILENDIRME`, `DOSYA_DURUMU`) kişi / dosya alanı kullanılamaz: konu ya da
+ * gövdesinde `{{` olan metin reddedilir (400). Öteki şablonlar aynen döner. Kural yazım anında ve gönderimde uygulanır;
+ * kuraldan önce kaydedilmiş büro şablonu da alanla gönderilemez.
+ *
+ * @remarks Çağrıldığı yerler: MessageTemplateService.create; ClientNotificationService.createEmailTemplate / getEmailTemplates /
+ * sendEmailForActor / sendSmsForActor; assertFieldFreeUpdate; MessageTemplateController.renderTemplate (önizleme);
+ * NotificationDispatcherService.dispatch / dispatchQueuedIntent
+ */
+export function fieldFreeTemplate<T extends { subject?: string | null; body: string }>(code: string, template: T): T {
+  if (!isFieldFreeTemplate(code)) return template;
+  const { current, previous } = FIELD_FREE_TEXTS[code];
+  if (template.subject === previous.subject && template.body === previous.body) return { ...template, ...current };
+  if (`${template.subject ?? ''}\n${template.body}`.includes('{{')) {
+    throw new BadRequestException({ code: TEMPLATE_FIELDS_NOT_ALLOWED, message: TEMPLATE_FIELDS_NOT_ALLOWED_MESSAGE });
+  }
+  return template;
+}
+
+/** S29 — şablon güncellemesi: kayıtlı metinle birleşen sonuç denetlenir. Metne dokunmayan değişiklik (ör. pasifleştirme) engellenmez. */
+export function assertFieldFreeUpdate(
+  existing: { code: string; subject: string | null; body: string },
+  change: { subject?: string | null; body?: string },
+): void {
+  if (change.subject === undefined && change.body === undefined) return;
+  fieldFreeTemplate(existing.code, {
+    subject: change.subject === undefined ? existing.subject : change.subject, // null = konuyu kaldır
+    body: change.body ?? existing.body,
+  });
+}
 
 /** Shared by normal bureau creation and the existing explicit default-template seed. */
 export function defaultMessageTemplateTokens(category: MessageTemplateCategory): string[] {
@@ -255,43 +336,26 @@ Son geçerlilik: {{expiresAt}}
 Saygılarımızla,
 {{officeName}}`,
       },
-      // ===== Müvekkil ekranındaki şablon bildirimi (Y-63): `CLIENT_TEMPLATE_NOTIFICATION_CODES`. Metin yalnız
-      // `buildTemplateNotificationTokens` alanlarını kullanır; büro alanları orada boş doldurulduğundan imzada kullanılmaz. =====
+      // ===== Müvekkil ekranındaki şablon bildirimi (Y-63; metin R06 / S29): alan taşımaz, bkz. `fieldFreeTemplate`. =====
       {
         code: 'GENEL_BILGILENDIRME',
         name: 'Genel Bilgilendirme',
         category: 'CLIENT_INFO' as MessageTemplateCategory,
         channel: 'EMAIL' as MessageTemplateChannel,
-        subject: 'Bilgilendirme',
-        body: `Sayın {{clientName}},
-
-Büromuzda yürütülen işlemleriniz hakkında bilgi almak ve sorularınızı iletmek için bizimle iletişime geçebilirsiniz.
-
-Saygılarımızla`,
+        ...FIELD_FREE_TEXTS.GENEL_BILGILENDIRME.current,
       },
       {
         code: 'DOSYA_DURUMU',
         name: 'Dosya Bilgisi',
         category: 'CLIENT_INFO' as MessageTemplateCategory,
         channel: 'EMAIL' as MessageTemplateChannel,
-        subject: '{{caseFileNumber}} - Dosya Bilgisi',
-        body: `Sayın {{clientName}},
-
-Dosyanızın büromuzdaki kayıt bilgileri aşağıdadır:
-
-Dosya No: {{caseFileNumber}}
-İcra Dosya No: {{executionFileNumber}}
-İcra Dairesi: {{executionOfficeName}}
-
-Dosyanızın güncel durumu için bizimle iletişime geçebilirsiniz.
-
-Saygılarımızla`,
+        ...FIELD_FREE_TEXTS.DOSYA_DURUMU.current,
       },
     ];
 
     return templates.map(template => ({
       tenantId, ...template, isActive: true, isSystem: true,
-      availableTokens: defaultMessageTemplateTokens(template.category),
+      availableTokens: isFieldFreeTemplate(template.code) ? [] : defaultMessageTemplateTokens(template.category),
     }));
 }
 

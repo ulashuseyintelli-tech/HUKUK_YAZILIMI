@@ -1,4 +1,4 @@
-import { isSameApprovalIdentity, type ApprovalIdentityDb } from '../../common/approval-identity';
+import { findUnresolvedApprovalParties, isSameApprovalIdentity, type ApprovalIdentityDb, type ApprovalIdentityParty } from '../../common/approval-identity';
 
 /** Mali bildirimin üç tarafı. `requesterUserId` yalnız bağlı onay talebi okunamıyorsa `null`. */
 export interface DisclosureApprovalParties {
@@ -16,7 +16,7 @@ export type DisclosureApprovalSamePerson =
 /**
  * OFF/OD-11 — bildirimi isteyen, ofis onayını veren ve içerik onayını veren üç AYRI KİŞİ olmalıdır. Kişi eşitliğinin
  * ölçütü `isSameApprovalIdentity`'dir (aynı hesap ya da aynı büroda geçerli TCKN kesişimi). Kimliği kanıtsız taraf burada
- * REDDEDİLMEZ: kanıt zorunluluğu ayrı kuraldır (`findUnprovenApprovalIdentities`).
+ * REDDEDİLMEZ: kanıt zorunluluğu ayrı kuraldır (`findUnprovenDisclosureParties`).
  *
  * Cagrildigi yerler:
  * - ClientFinancialDisclosureApprovalService.completeContentApproval() -> onay anı
@@ -32,4 +32,35 @@ export async function findDisclosureApprovalSamePerson(
   if (await isSameApprovalIdentity(db, officeApproverUserId, contentApproverUserId, tenantId)) return 'SAME_APPROVER';
   if (requesterUserId && await isSameApprovalIdentity(db, requesterUserId, officeApproverUserId, tenantId)) return 'REQUESTER_IS_APPROVER';
   return null;
+}
+
+/**
+ * R06 / S34 — tek kanıtlı kişi kimliği olmayan taraflar (kart yok, geçerli TCKN yok ya da kartlarda iki farklı TCKN).
+ * Ayardan bağımsızdır; hesabı okunamayan taraf da kanıtsızdır. Boş olmayan sonuçta onay da gönderim de yapılmaz.
+ *
+ * Cagrildigi yerler:
+ * - ClientFinancialDisclosureApprovalService (ofis onayı, karar kurtarma, içerik onayı)
+ * - ClientFinancialDisclosurePublicationService (ilk yayın / yeniden gönderim)
+ * - ClientFinancialDisclosureOfficeService -> ekrandaki yayın / yeniden gönderim yetenekleri
+ */
+export async function findUnprovenDisclosureParties(
+  db: ApprovalIdentityDb,
+  tenantId: string,
+  parties: ReadonlyArray<{ party: ApprovalIdentityParty; userId: string | null | undefined }>,
+): Promise<ApprovalIdentityParty[]> {
+  const unproven: ApprovalIdentityParty[] = [];
+  for (const { party, userId } of parties) {
+    if (!userId) unproven.push(party);
+    else unproven.push(...await findUnresolvedApprovalParties(db, tenantId, [{ party, userId }]));
+  }
+  return unproven;
+}
+
+/** Üç tarafın kanıt denetimi için ortak dizilim. */
+export function disclosureParties(parties: DisclosureApprovalParties): ReadonlyArray<{ party: ApprovalIdentityParty; userId: string | null }> {
+  return [
+    { party: 'REQUESTER', userId: parties.requesterUserId },
+    { party: 'OFFICE_APPROVER', userId: parties.officeApproverUserId },
+    { party: 'CONTENT_APPROVER', userId: parties.contentApproverUserId },
+  ];
 }

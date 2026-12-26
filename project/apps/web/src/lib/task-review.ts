@@ -157,6 +157,13 @@ export const REVIEW_REQUIRED_HINT =
   "Görev tamamlandığında, işi yapandan başka bir kişi (görevi görebilen büro yöneticisi ya da siz) onaylamadan tamamlanmış sayılmaz.";
 /** İşaretli görev tamamlandığında gösterilen bilgi. */
 export const REVIEW_SUBMITTED_NOTICE = "Görev kontrole gönderildi; onaylanınca tamamlanmış sayılır.";
+/** R06 / S34: kontrol kararını engelleyen eksik kişi kartı bilgisi (sunucu yanıtından); yoksa null. */
+export function reviewIdentityNoticeOf(saved: unknown): string | null {
+  const notice = (saved as { reviewIdentityNotice?: unknown } | null | undefined)?.reviewIdentityNotice;
+  return typeof notice === "string" && notice ? notice : null;
+}
+/** Kontrole gönderme bilgisi + varsa eksik kişi kartı bilgisi. */
+export const reviewSubmittedNotice = (saved: unknown): string => [REVIEW_SUBMITTED_NOTICE, reviewIdentityNoticeOf(saved)].filter(Boolean).join(" ");
 /** Kontrolde bekleyen görevde, karar veremeyen kullanıcıya gösterilen açıklama. */
 export const REVIEW_AWAITING_HINT = "Kontrol bekleniyor: kararı işi yapandan başka bir kişi (büro yöneticisi ya da görevi oluşturan) verir.";
 /** Kontrolde bekleyen görevin durumu neden değiştirilemez. */

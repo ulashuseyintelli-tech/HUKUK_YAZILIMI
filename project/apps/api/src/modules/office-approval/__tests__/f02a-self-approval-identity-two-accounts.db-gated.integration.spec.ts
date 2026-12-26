@@ -50,6 +50,7 @@ import { ClientFinancialDisclosureWriterService } from '../../client-financial-d
 import { ActionCode } from '../../policy-engine/types/action-code.enum';
 import { OfficeApprovalController } from '../office-approval.controller';
 import { OfficeApprovalService } from '../office-approval.service';
+import { syntheticTckn } from './synthetic-tckn.fixture';
 
 const TEST_DATABASE_URL = resolveTestDatabaseUrl(process.env);
 if (TEST_DATABASE_URL) {
@@ -405,19 +406,20 @@ describeWithDatabase('F02-A: öz-onay kimlik düzeyi — aynı kişinin iki hesa
   const fdStatus = async (versionId: string) =>
     (await prisma.clientFinancialDisclosureVersion.findUniqueOrThrow({ where: { id: versionId }, select: { status: true } })).status;
 
-  it.failing('F1 — BİLİNEN AÇIK (K-A1 geçiş öncesi KARTSIZ hesap; sınır dilimi ayrı PR): FD ofis onayı — kartsız ADMIN (P1) talep eder, aynı kişinin PARTNER hesabı (P1) onaylar → KURAL: DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN (bugün: onaylanır)', async () => {
+  it('F1 (R06 / S34; ayar KAPALI): FD ofis onayı — kartsız ADMIN (P1) talep eder, aynı kişinin PARTNER hesabı (P1) onaylar → DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN; sürüm bekler', async () => {
     const f = await seed();
     const versionId = await fdDraft(f.tenantId);
     const r = await fdSvc.requestOfficeApproval({ tenantId: f.tenantId, disclosureVersionId: versionId, requesterUserId: f.X.id });
     const code = await fdCode(fdSvc.completeOfficeApproval({
       tenantId: f.tenantId, disclosureVersionId: versionId, approvalRequestId: r.approvalRequestId as string, approverUserId: f.Y.id,
     }));
-    expect(code).toBe('DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN');
+    expect(code).toBe('DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN');
     expect(await fdStatus(versionId)).toBe('OFFICE_APPROVAL_PENDING');
   });
 
   it('F2: FD four-eyes — ofis onayı kartlı hesap (P1), içerik onayı aynı kişinin İKİNCİ kartlı hesabı (P1) → KURAL: DISCLOSURE_APPROVAL_FOUR_EYES_VIOLATION', async () => {
     const f = await seed();
+    await linkStaffCard(f.tenantId, f.W.id, syntheticTckn(33)); // talep eden: üçüncü, kanıtlı kişi
     const versionId = await fdDraft(f.tenantId);
     const r = await fdSvc.requestOfficeApproval({ tenantId: f.tenantId, disclosureVersionId: versionId, requesterUserId: f.W.id });
     await fdSvc.completeOfficeApproval({
@@ -435,6 +437,7 @@ describeWithDatabase('F02-A: öz-onay kimlik düzeyi — aynı kişinin iki hesa
 
   it('F3 (kontrol, farklı kişi): ofis onayı P1, içerik onayı P2 → CONTENT_APPROVED', async () => {
     const f = await seed();
+    await linkStaffCard(f.tenantId, f.W.id, syntheticTckn(33)); // talep eden: üçüncü, kanıtlı kişi
     const versionId = await fdDraft(f.tenantId);
     const r = await fdSvc.requestOfficeApproval({ tenantId: f.tenantId, disclosureVersionId: versionId, requesterUserId: f.W.id });
     await fdSvc.completeOfficeApproval({
@@ -452,6 +455,7 @@ describeWithDatabase('F02-A: öz-onay kimlik düzeyi — aynı kişinin iki hesa
 
   it('F4 (kontrol, mevcut userId kuralı): ofis ve içerik onayı AYNI hesap → DISCLOSURE_APPROVAL_FOUR_EYES_VIOLATION', async () => {
     const f = await seed();
+    await linkStaffCard(f.tenantId, f.W.id, syntheticTckn(33)); // talep eden: üçüncü, kanıtlı kişi
     const versionId = await fdDraft(f.tenantId);
     const r = await fdSvc.requestOfficeApproval({ tenantId: f.tenantId, disclosureVersionId: versionId, requesterUserId: f.W.id });
     await fdSvc.completeOfficeApproval({

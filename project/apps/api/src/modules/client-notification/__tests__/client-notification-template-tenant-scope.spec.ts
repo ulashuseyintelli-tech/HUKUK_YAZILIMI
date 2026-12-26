@@ -80,7 +80,7 @@ describe('CLIENT-SEC-H2B — client-notification template tenant-scope', () => {
     expect(res).toEqual(currentRow);
   });
 
-  it('cross-tenant update reddedilir: iki updateMany de count=0 → NotFoundException; re-read hiç çağrılmaz', async () => {
+  it('cross-tenant update reddedilir: iki updateMany de count=0 → NotFoundException; tek okuma çağıranın bürosuyla sınırlı, re-read yok', async () => {
     const { service, prisma } = build('none', null);
 
     await expect(
@@ -93,8 +93,8 @@ describe('CLIENT-SEC-H2B — client-notification template tenant-scope', () => {
       { id: 'tpl-belongs-to-tenant-A', tenantId: 'tenant-B', isSystem: true },
     ]);
     expect(prisma.messageTemplate.count).not.toHaveBeenCalled();
-    // Foreign kayıt hiç re-read edilmedi (varlık ifşası riski yok):
-    expect(prisma.messageTemplate.findFirst).not.toHaveBeenCalled();
+    // R06 / S29: tek okuma metin denetimidir ve çağıranın bürosuyla sınırlıdır; güncelleme sonrası yeniden okuma yok.
+    expect(prisma.messageTemplate.findFirst.mock.calls.map(([arg]: any[]) => arg.where)).toEqual([{ id: 'tpl-belongs-to-tenant-A', tenantId: 'tenant-B' }]);
   });
 
   it('cross-tenant, yalnız düşen alanlar: varlık sayımı da çağıranın bürosuyla sınırlı → NotFoundException; re-read yok', async () => {

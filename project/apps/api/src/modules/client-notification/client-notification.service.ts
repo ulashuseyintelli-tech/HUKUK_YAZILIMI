@@ -1,3 +1,4 @@
+import { assertFieldFreeUpdate, fieldFreeTemplate, isFieldFreeTemplate, TEMPLATE_FIELDS_NOT_ALLOWED_MESSAGE } from '../message-template/message-template-defaults';
 import { limited } from '../../common/f03-boundary';
 import { buildMonthlyStatementDedupeKey, identifyMonthlyStatementPeriod } from '../client-statement/client-statement-monthly-period';
 import { assertClientObjectScope } from '../client/client-object-scope';
@@ -639,12 +640,38 @@ export class ClientNotificationService {
   /** @remarks Called by ClientNotificationController.sendEmail after its action gate; raw transport stays internal. */
   async sendEmailForActor(tenantId: string, userId: string, dto: SendEmailDto) {
     await assertClientObjectScope(this.prisma, tenantId, userId, dto.clientId, dto.caseId ?? undefined);
-    return this.sendEmail(tenantId, userId, dto);
+    return this.sendEmail(tenantId, userId, await this.fieldFreeEmail(tenantId, dto));
+  }
+
+  /**
+   * R06 / S29 — ekrandan gönderim de iki genel bildirimin kuralına uyar: bu iki şablondan biri seçiliyse yalnız sunucunun
+   * alansız metni gider (farklı metin reddedilir); türü genel bildirim olan e-postada doldurulmamış alan bulunamaz.
+   * Şablonsuz elle yazılan metnin içeriği denetlenmez.
+   */
+  private async fieldFreeEmail(tenantId: string, dto: SendEmailDto): Promise<SendEmailDto> {
+    if (dto.templateId) {
+      const template = await this.prisma.messageTemplate.findFirst({
+        where: { id: dto.templateId, tenantId }, select: { code: true, subject: true, body: true },
+      });
+      if (template && isFieldFreeTemplate(template.code)) {
+        const text = fieldFreeTemplate(template.code, template);
+        const same = (a?: string | null, b?: string | null) => (a ?? "").replace(/\r\n/g, "\n").trim() === (b ?? "").replace(/\r\n/g, "\n").trim();
+        if (!same(dto.subject, text.subject) || !same(dto.body, text.body)) {
+          throw new BadRequestException({
+            code: "TEMPLATE_TEXT_CHANGED",
+            message: "Bu şablonun metni değiştirilerek gönderilemez. Şablonu yeniden seçin ya da şablon seçmeden kendi metninizi yazın.",
+          });
+        }
+        return { ...dto, subject: text.subject ?? dto.subject, body: text.body };
+      }
+    }
+    return { ...dto, ...fieldFreeTemplate(dto.type, { subject: dto.subject, body: dto.body }) };
   }
 
   /** @remarks Called by ClientNotificationController.sendSms after its action gate; raw transport stays internal. */
   async sendSmsForActor(tenantId: string, userId: string, dto: SendSmsDto) {
     await assertClientObjectScope(this.prisma, tenantId, userId, dto.clientId, dto.caseId ?? undefined);
+    fieldFreeTemplate(dto.type, dto); // R06 / S29: genel bildirimde doldurulmamış alan gönderilmez
     return this.sendSms(tenantId, userId, dto);
   }
 
@@ -1546,15 +1573,23 @@ export class ClientNotificationService {
     }
   }
 
-  // E-posta şablonlarını getir
+  // E-posta şablonlarını getir. R06 / S29: iki genel bildirimin metni gönderilecek hâliyle döner; kişi / dosya alanı taşıyan
+  // büro şablonu `unavailableReason` ile işaretlenir ve ekranda seçilemez. Kayıt değişmez.
   async getEmailTemplates(tenantId: string, category?: string) {
-    return this.prisma.messageTemplate.findMany({
+    const templates = await this.prisma.messageTemplate.findMany({
       where: {
         tenantId,
         isActive: true,
         ...(category ? { category: category as any } : {}),
       },
       orderBy: { name: "asc" },
+    });
+    return templates.map((template) => {
+      try {
+        return fieldFreeTemplate(template.code, template);
+      } catch {
+        return { ...template, unavailableReason: TEMPLATE_FIELDS_NOT_ALLOWED_MESSAGE };
+      }
     });
   }
 
@@ -1570,6 +1605,7 @@ export class ClientNotificationService {
       isDefault?: boolean;
     }
   ) {
+    fieldFreeTemplate(data.code, data);
     return this.prisma.messageTemplate.create({
       data: {
         tenantId,
@@ -1608,6 +1644,15 @@ export class ClientNotificationService {
       isDefault?: boolean;
     }
   ) {
+    // R06 / S29: metin değişiyorsa büro kapsamlı satırla birleşen sonuç denetlenir. Satır bu büroda yoksa aşağıdaki koşullu
+    // güncellemeler 0 satır bulur ve var olmayanla aynı 404 döner.
+    if (data.subject !== undefined || data.body !== undefined) {
+      const existing = await this.prisma.messageTemplate.findFirst({
+        where: { id: templateId, tenantId },
+        select: { code: true, subject: true, body: true },
+      });
+      if (existing) assertFieldFreeUpdate(existing, data);
+    }
     let result = await this.prisma.messageTemplate.updateMany({
       where: { id: templateId, tenantId, isSystem: false },
       data: {

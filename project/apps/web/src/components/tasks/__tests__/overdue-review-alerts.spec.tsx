@@ -28,6 +28,34 @@ it('bekleyen kontrolü gönderim günü ve görev bağlantısıyla yazar', async
   expect(screen.getByRole('link', { name: 'Sentetik kontrol' })).toHaveAttribute('href', '/tasks?taskId=' + encodeURIComponent('görev/1'));
 });
 
+it('R06 / S28: takvim eksikse uyarı yine görünür ve eksik yıl yazılır; yarım gün ve okunamayan takvim ayrı bildirilir', async () => {
+  const meta = (value: object) => get.mockResolvedValue({ data: { data: [alert], meta: value } });
+  meta({ calendarMissingYears: [2026, 2027], halfDay: true });
+  const view = render(<DashboardLayout>içerik</DashboardLayout>);
+  const box = await screen.findByTestId('overdue-review-alerts');
+  expect(box).toHaveTextContent('Sentetik kontrol');
+  expect(box).toHaveTextContent('Tatil takvimi eksik: 2026, 2027');
+  expect(box).toHaveTextContent('yarım gün');
+  meta({ calendarMissingYears: [2026], calendarUnreadable: true });
+  nav.path = '/tasks';
+  view.rerender(<DashboardLayout>içerik</DashboardLayout>);
+  await waitFor(() => expect(box).toHaveTextContent('Tatil takvimi okunamadı'));
+  expect(box).not.toHaveTextContent('takvimi eksik');
+  meta({ calendarMissingYears: [] });
+  nav.path = '/cases';
+  view.rerender(<DashboardLayout>içerik</DashboardLayout>);
+  await waitFor(() => expect(box).not.toHaveTextContent('takvimi'));
+  expect(box).toHaveTextContent('Sentetik kontrol');
+});
+
+it('R06 / S34: kişi kartı eksik olduğu için karar verilemeyen görevde neden yazılır', async () => {
+  respond([{ ...alert, decisionNotice: 'Sentetik kart nedeni' }, { ...alert, id: 'g2', title: 'İkinci' }]);
+  render(<DashboardLayout>içerik</DashboardLayout>);
+  await screen.findByTestId('overdue-review-alerts');
+  expect(screen.getByRole('link', { name: 'Sentetik kontrol' }).closest('li')).toHaveTextContent('Sentetik kart nedeni');
+  expect(screen.getByRole('link', { name: 'İkinci' }).closest('li')).not.toHaveTextContent('Sentetik kart nedeni');
+});
+
 it('uyarı yoksa ya da okunamadıysa kutu çıkmaz, sayfa açık kalır', async () => {
   respond([]);
   const view = render(<DashboardLayout>içerik</DashboardLayout>);

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
-import { DISTRIBUTION_NO_APPROVER_TITLE, type PendingDistributionItem, type PendingDistributionPage } from "@/lib/expense-distribution-decision";
+import { DISTRIBUTION_NO_APPROVER_TITLE, DISTRIBUTION_REQUESTER_UNPROVEN_TEXT, type PendingDistributionItem, type PendingDistributionPage } from "@/lib/expense-distribution-decision";
 import { relativeTime } from "@/lib/relative-time";
 
 const money = (item: PendingDistributionItem) =>
@@ -13,6 +13,7 @@ const money = (item: PendingDistributionItem) =>
 /** Yetki ve bağımsızlık sunucunun `canDecide` alanındadır; ekran rol ya da kimlik karşılaştırmaz. Alan yoksa bir şey söylenmez. */
 function decisionText(item: PendingDistributionItem): string | null {
   if (item.canDecide === true) return "Kararınızı bekliyor";
+  if (item.requesterIdentityUnproven === true) return DISTRIBUTION_REQUESTER_UNPROVEN_TEXT;
   if (item.independentApproverCount === 0) return DISTRIBUTION_NO_APPROVER_TITLE;
   return item.canDecide === false ? "Başka bir onaycının kararını bekliyor" : null;
 }

@@ -18,6 +18,7 @@ import { WorkManagementService } from "../../report/work-management.service";
 import { ReportService } from "../../report/report.service";
 import { TaskModule } from "../task.module";
 import { TASK_VIEW_SCOPE_FLAG } from "../task-view-scope";
+import { proveTestIdentities } from "../../office-approval/__tests__/synthetic-tckn.fixture";
 
 /**
  * F03-C (OFP-04; F03 R02 §2 sıra 5 ve §6 kabul ölçütü) — "kontrolde" görevin TÜKETİCİLERİ, gerçek tüketici koduyla.
@@ -75,6 +76,7 @@ describeDb("F03-C — 'kontrolde' görevin tüketicileri (gerçek tüketici kodu
     u.admin = await mkUser("admin", "ADMIN");
     u.creator = await mkUser("creator");
     u.doer = await mkUser("doer");
+    await proveTestIdentities(db, tenantId, [u.admin, u.creator, u.doer]);
     caseId = (await db.case.create({ data: { tenantId, fileNumber: `F03C-TUK-${suffix}`, type: "GENERAL_EXECUTION" } as never })).id;
   });
 
@@ -89,6 +91,7 @@ describeDb("F03-C — 'kontrolde' görevin tüketicileri (gerçek tüketici kodu
     await db.case.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await db.auditLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await db.lawyer.deleteMany({ where: { tenantId } }).catch(() => undefined);
+    await db.staffMember.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await db.office.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await db.user.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await db.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
@@ -146,7 +149,10 @@ describeDb("F03-C — 'kontrolde' görevin tüketicileri (gerçek tüketici kodu
   });
 
   it("iş dağılımı: kontrol bekleyen açık iş onayla kapanır, retle atanmamışa geçer", async () => {
-    const lawyer = await db.lawyer.create({ data: { tenantId, userId: u.doer, name: "Test", surname: "F05" } });
+    // İşi yapanın personel kartı avukat kartına dönüşür: iş dağılımı iki kartlı hesabı bir kişiye yazamaz (R06 / S34 kimliği korunur).
+    const { tckn } = await db.staffMember.findFirstOrThrow({ where: { tenantId, userId: u.doer }, select: { tckn: true } });
+    await db.staffMember.deleteMany({ where: { tenantId, userId: u.doer } });
+    const lawyer = await db.lawyer.create({ data: { tenantId, userId: u.doer, name: "Test", surname: "F05", tckn } });
     const report = app.get(ReportService);
     const read = async () => {
       const lawyers = await report.getLawyerWorkload(tenantId, u.admin);

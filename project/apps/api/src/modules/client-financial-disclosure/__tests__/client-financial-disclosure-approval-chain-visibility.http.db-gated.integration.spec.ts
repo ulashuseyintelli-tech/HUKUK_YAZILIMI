@@ -645,17 +645,17 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
     });
   });
 
-  it('E2 ofis onayını isteyenin kişi kimliği kanıtsızsa içerik onayı talebi sayım VERMEZ (yanlış "onaycı yok" alarmı yok; yinelemede de); kural aynen uygulanır', async () => {
+  it('E2 ofis onayını isteyenin kişi kimliği kanıtsızsa içerik onayı talebi sayım VERMEZ (yanlış "onaycı yok" alarmı yok; yinelemede de); içerik onayı da verilmez, kart tamamlanınca sürer', async () => {
     const lawyerId = `lw-${uReq}`;
     const original = (await prisma.lawyer.findUniqueOrThrow({ where: { id: lawyerId }, select: { tckn: true } })).tckn;
     expect(original).toBeTruthy();
     await withHttp(async (ctx) => {
       try {
-        // Kimlik kanıtı bayrağı KAPALI (varsayılan): kartında geçerli kimlik numarası olmayan kişi talep edebilir.
-        await prisma.lawyer.update({ where: { id: lawyerId }, data: { tckn: null } });
+        // Ofis onayı verildikten sonra talep edenin kartındaki kimlik numarası silindi (onay kanıtsızken verilemez: R06 / S34).
         const id = await advance(ctx, 'e2', 'DRAFT');
         await post(ctx.http, id, 'request-office-approval', uReq).expect(201);
         await post(ctx.http, id, 'complete-office-approval', uM, {}).expect(201);
+        await prisma.lawyer.update({ where: { id: lawyerId }, data: { tckn: null } });
 
         // Talep edenin kişi anahtarı yokken "bağımsız" sayılamaz: 0 uydurulmaz, alan hiç dönmez.
         const first = await post(ctx.http, id, 'request-content-approval', uSel, { approvedRecipientEmail: recipient('e2') }).expect(201);
@@ -670,6 +670,9 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
           .expect((r) => expect(r.body.code).toBe('DISCLOSURE_APPROVAL_FOUR_EYES_VIOLATION'));
         await post(ctx.http, id, 'complete-content-approval', uReq).expect(403)
           .expect((r) => expect(r.body.code).toBe('DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN'));
+        await post(ctx.http, id, 'complete-content-approval', uP1).expect(403)
+          .expect((r) => expect(r.body.code).toBe('DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN'));
+        await prisma.lawyer.update({ where: { id: lawyerId }, data: { tckn: original } });
         await post(ctx.http, id, 'complete-content-approval', uP1).expect(201)
           .expect((r) => expect(r.body.status).toBe('CONTENT_APPROVED'));
       } finally {
@@ -702,7 +705,7 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
         await post(ctx.http, unknown, 'complete-office-approval', uReq, {}).expect(403)
           .expect((r) => expect(r.body.code).toBe('DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN'));
         await post(ctx.http, unknown, 'complete-office-approval', uL, {}).expect(403)
-          .expect((r) => expect(r.body.code).toBe('DISCLOSURE_APPROVAL_NOT_ELIGIBLE'));
+          .expect((r) => expect(r.body.code).toBe('DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN'));
         expect(await persisted(unknown)).toEqual(before);
 
         // Karşı örnek: talep eden kanıtlı ve yeterli onaycıların hiçbiri etkin değil → gerçek 0 (alan döner).

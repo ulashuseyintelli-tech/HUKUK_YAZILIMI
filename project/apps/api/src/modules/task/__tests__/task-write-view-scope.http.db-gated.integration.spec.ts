@@ -15,6 +15,7 @@ import { officeFingerprint } from "../../case/__tests__/office-fingerprint";
 import { CASE_VIEW_SCOPE_FLAG } from "../../case/case-view-scope";
 import { TaskModule } from "../task.module";
 import { TASK_VIEW_ALL_KEY, TASK_VIEW_SCOPE_FLAG, TASK_WRITE_HIDDEN_MESSAGE } from "../task-view-scope";
+import { proveTestIdentities } from "../../office-approval/__tests__/synthetic-tckn.fixture";
 
 /**
  * K-EK-09 (owner kararı FINAL R03 §3, 23.12.2026) — görev YAZMA kapsamı.
@@ -120,6 +121,7 @@ describeDb("K-EK-09 — görev yazma kapsamı (gerçek HTTP + tek kullanımlık 
     u.adminTasksAll = await user("admin-tasks-all", "ADMIN", [TASK_VIEW_ALL_KEY]);
     u.bothAll = await user("both-all", "ADMIN", [TASK_VIEW_ALL_KEY, "office.cases.view_all"]);
     poolId = await mkPool(w.u.link);
+    await proveTestIdentities(db, w.tA, [w.u.admin, w.u.staff, w.u.link, u.adminTasksAll, u.bothAll]);
   });
 
   afterEach(() => flags(false, false));

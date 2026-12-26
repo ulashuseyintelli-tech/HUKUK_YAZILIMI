@@ -59,7 +59,7 @@ function buildPrisma(opts: {
       findUnique: jest.fn().mockResolvedValue(null),
       findFirst: jest.fn().mockResolvedValue(opts.approval ?? {
         id: 'oar-1', tenantId: 't1', actionCode: 'CLIENT_PAYOUT_POST', targetType: 'CLIENT_PAYOUT_REQUEST', status: 'APPROVED',
-        decidedAt: new Date(), payloadHash: stableJsonHash({ caseId: 'case1', caseClientId: 'cc-A', amount: '400', currency: 'TRY', note: null, idempotencyKey: 'k1' }),
+        requesterUserId: 'u-talep', approverUserId: 'u-onay', decidedAt: new Date(), payloadHash: stableJsonHash({ caseId: 'case1', caseClientId: 'cc-A', amount: '400', currency: 'TRY', note: null, idempotencyKey: 'k1' }),
       }),
     },
     clientPayout: {
@@ -641,6 +641,8 @@ describe('PAYOUT-APPROVAL-2 (Tasarım B) ClientPayoutService.finalize', () => {
     actionCode: 'CLIENT_PAYOUT_POST',
     targetType: 'CLIENT_PAYOUT_REQUEST',
     status: 'APPROVED',
+    requesterUserId: 'u-talep',
+    approverUserId: 'u-onay',
     decidedAt: new Date(),
     payloadHash: stableJsonHash(buildIntent()),
     ...over,
@@ -780,7 +782,7 @@ describe('M-4/J-08 payout approval validity and replay', () => {
   const deadline = new Date('2030-01-08T10:00:00.000Z');
   const intent = { caseId: 'case1', caseClientId: 'cc-A', amount: '400', currency: 'TRY', note: null, idempotencyKey: 'k1' };
   const approval = (over: any = {}) => ({ id: 'oar-1', tenantId: 't1', actionCode: 'CLIENT_PAYOUT_POST', targetType: 'CLIENT_PAYOUT_REQUEST',
-    status: 'APPROVED', decidedAt, payloadHash: stableJsonHash(intent), savedIntent: intent, ...over });
+    status: 'APPROVED', requesterUserId: 'u-talep', approverUserId: 'u-onay', decidedAt, payloadHash: stableJsonHash(intent), savedIntent: intent, ...over });
 
   afterEach(() => jest.useRealTimers());
 

@@ -31,7 +31,8 @@ import {
   REVIEW_DECISION_KINDS,
   REVIEW_DECISION_LABEL,
   REVIEW_REQUIRED_HINT,
-  REVIEW_SUBMITTED_NOTICE,
+  reviewIdentityNoticeOf,
+  reviewSubmittedNotice,
   canOfferReviewDecision,
   canOfferReviewRequirementRemoval,
   canOfferReviewRequirementSet,
@@ -620,7 +621,9 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
       resetForm();
       // Y-50: atama engellenmez; atanan dosyayı göremiyorsa sunucunun uyarısı kayıttan sonra aynen yazılır.
       const warning = (saved?.data as { assigneeWarning?: { message?: unknown } } | null | undefined)?.assigneeWarning?.message;
-      setInfoNotice(typeof warning === "string" && warning ? `Görev kaydedildi. ${warning}` : null);
+      // R06 / S34: pencereden "Tamamlandı" ile kontrole gönderilen görevde eksik kişi kartı bilgisi de yazılır.
+      const extra = [typeof warning === "string" ? warning : null, reviewIdentityNoticeOf(saved?.data)].filter(Boolean).join(" ");
+      setInfoNotice(extra ? `Görev kaydedildi. ${extra}` : null);
       loadTasks();
     } catch (e: unknown) {
       // Sunucunun nedeni (ör. kontrol edebilecek kişi yok) pencerede görünür; pencere açık kalır.
@@ -782,7 +785,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
       if (outcome.status === "SUCCESS_STALE") setStaleNotice(outcome.stale);
       // F03-C: işaretli görev tamamlanınca tamamlanmış SAYILMAZ; kontrole gider. Ekran bunu söyler (durum uydurulmaz:
       // kartın durumu yeniden okunan listeden gelir).
-      if (newStatus === "COMPLETED" && task.reviewRequired) setInfoNotice(REVIEW_SUBMITTED_NOTICE);
+      if (newStatus === "COMPLETED" && task.reviewRequired) setInfoNotice(reviewSubmittedNotice(outcome.data?.data));
     });
   };
 

@@ -45,8 +45,8 @@ const count = (accounts: DistributionApproverAccount[], requesterId: string | nu
   independentDistributionApproverCounter(accounts, T)(requesterId);
 
 describe('independentDistributionApproverCounter', () => {
-  it('sunucunun ürettiği talep (talep eden kişi yok): kimse dışlanmaz, bütün doğrudan büro onaycıları sayılır', () => {
-    expect(count([partner('a', P1), partner('b', P2), account('c', { lawyer: { rank: 'LAWYER', delegate: true } })], null)).toBe(3);
+  it('sunucunun ürettiği talep (talep eden kişi yok): kimse dışlanmaz, kimliği kanıtlı bütün doğrudan büro onaycıları sayılır', () => {
+    expect(count([partner('a', P1), partner('b', P2), account('c', { lawyer: { rank: 'LAWYER', delegate: true, tckn: P3 } })], null)).toBe(3);
     expect(count([], null)).toBe(0);
   });
 
@@ -62,13 +62,13 @@ describe('independentDistributionApproverCounter', () => {
     expect(count([partner('talep', P1), partner('b', P2), partner('c', P3)], 'talep')).toBe(2);
   });
 
-  it('talep eden onaycı değilse (kartsız / personel / sıradan avukat) kimse dışlanmaz', () => {
+  it('talep eden onaycı değilse (personel / sıradan avukat) kimse dışlanmaz; kimliği kanıtsızsa sayı üretilmez (null)', () => {
     const approvers = [partner('a', P1), partner('b', P2)];
-    expect(count([...approvers, account('admin', { role: 'ADMIN' })], 'admin')).toBe(2);
+    expect(count([...approvers, account('admin', { role: 'ADMIN' })], 'admin')).toBeNull();
     expect(count([...approvers, account('personel', { staff: { tckn: P3 } })], 'personel')).toBe(2);
     expect(count([...approvers, account('avukat', { lawyer: { rank: 'LAWYER', tckn: P3 } })], 'avukat')).toBe(2);
-    // Talep eden hesap okunamadıysa (silinmiş / başka büro) gerçek karar yalnız hesap kimliğini karşılaştırır: dışlanan yok.
-    expect(count(approvers, 'bilinmeyen-hesap')).toBe(2);
+    // Talep eden hesap okunamadıysa (silinmiş / başka büro) kişinin kim olduğu bilinemez; gerçek karar da reddeder.
+    expect(count(approvers, 'bilinmeyen-hesap')).toBeNull();
   });
 
   describe('aynı kişinin iki hesabı (aynı geçerli kimlik numarası)', () => {
@@ -86,11 +86,11 @@ describe('independentDistributionApproverCounter', () => {
       expect(count([partner('a1', P2), partner('a2', P2), partner('b', P3)], null)).toBe(2);
     });
 
-    it('kimlik numarası olmayan / geçersiz onaycı hesapları ayrı kişi sayılır (gerçek karar bunları yalnız hesap kimliğiyle ayırır)', () => {
+    it('kimlik numarası olmayan / geçersiz onaycı hesapları sayılmaz (gerçek karar bunları reddeder)', () => {
       const delegate = (id: string, tckn?: string | null) => account(id, { lawyer: { rank: 'LAWYER', delegate: true, tckn } });
-      expect(count([delegate('d1'), delegate('d2', '12345678901')], null)).toBe(2);
-      // Kimliği kanıtsız talep eden yalnız kendi hesabıyla dışlanır.
-      expect(count([delegate('d1'), delegate('d2')], 'd1')).toBe(1);
+      expect(count([delegate('d1'), delegate('d2', '12345678901'), partner('a', P1)], null)).toBe(1);
+      // Kimliği kanıtsız talep edende "0 onaycı" uydurulmaz: sayı üretilmez.
+      expect(count([delegate('d1'), partner('a', P1)], 'd1')).toBeNull();
     });
   });
 
@@ -110,9 +110,9 @@ describe('independentDistributionApproverCounter', () => {
     });
 
     it('başka büronun avukat kartındaki kimlik numarası bu büroda kişi bağı kurmaz', () => {
-      // Talep edenin kartı başka büroya aitse aday kümesi boştur: aynı numaralı ortak dışlanmaz (gerçek kararla aynı).
+      // Talep edenin kartı başka büroya aitse aday kümesi boştur: kişi kanıtlanamaz, sayı üretilmez (gerçek karar da reddeder).
       const requester = account('talep', { lawyer: { rank: 'LAWYER', tckn: P1, tenantId: 'tenant-b' } });
-      expect(count([requester, partner('ortak', P1)], 'talep')).toBe(1);
+      expect(count([requester, partner('ortak', P1)], 'talep')).toBeNull();
     });
   });
 });
@@ -181,6 +181,12 @@ describe('attachDistributionDecisionView', () => {
     expect(args.where.tenantId).toBe(T);
     expect(args.where.OR[0]).toEqual({ id: { in: ['talep', 'b'] } });
     expect(Object.keys(args.select).sort()).toEqual(['id', 'isActive', 'lawyer', 'role', 'staffMember', 'tenantId']);
+  });
+
+  it('talep edenin kimliği kanıtsızsa sayı yerine nedeni döner ve karar düğmesi çıkmaz (R06 / S34)', async () => {
+    const { db } = makeDb({ accounts: [account('talep', { role: 'ADMIN' }), partner('b', P2)] });
+    const [out] = await attachDistributionDecisionView(db, T, [row('r1')], OPTIONS);
+    expect(out.distributionDecision).toEqual(view({ requesterIdentityUnproven: true }));
   });
 
   it('görünüm kapsamı verilirse talebi göremeyen onaycı YALNIZ o talepte sayılmaz; kapsam onaycı başına bir kez sorulur (K-EK-01)', async () => {

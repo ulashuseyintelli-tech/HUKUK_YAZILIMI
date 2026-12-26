@@ -177,12 +177,36 @@ describeDb('M-4/J-08 payout actor A, 168 hours and idempotency (HTTP + disposabl
     await get(`/office-approvals/${id}`, actors.foreign).expect(404);
   });
 
-  it('VER-36 self approve is retained but self reject and revision remain denied', async () => {
+  it('R06 / S34: talep eden kendi ödeme talebini onaylayamaz, reddedemez, geri gönderemez; başka yetkili onaylayınca kesinleşir', async () => {
     const id = (await post('/client-payouts/request', fixture.actorUserId, dto()).expect(201)).body.data.approvalRequestId;
     await post(`/office-approvals/${id}/reject`, fixture.actorUserId, { note: 'self reject' }).expect(400);
     await post(`/office-approvals/${id}/request-revision`, fixture.actorUserId, { note: 'self revision' }).expect(400);
-    await post(`/office-approvals/${id}/approve`, fixture.actorUserId, {}).expect(201);
+    // Aynı hesap ve aynı kişinin ikinci hesabı (aynı TCKN).
+    await prisma.lawyer.update({ where: { userId: actors.manager }, data: { tckn: testTckn(1) } });
+    for (const self of [fixture.actorUserId, actors.manager]) {
+      expect((await post(`/office-approvals/${id}/approve`, self, {}).expect(400)).body.code).toBe('SELF_APPROVAL_FORBIDDEN');
+    }
+    expect((await prisma.officeApprovalRequest.findUniqueOrThrow({ where: { id } })).status).toBe('PENDING_APPROVAL');
+    await post(`/office-approvals/${id}/approve`, actors.partner, {}).expect(201);
     await post(`/client-payouts/${id}/finalize`, fixture.actorUserId, dto()).expect(201);
+  });
+
+  it('R06 / S34: bağımsız kişi onayı taşımayan eski onaylı talep kesinleşmez; kayıtlı ödemenin tekrar yanıtı değişmez', async () => {
+    const id = await approved();
+    await prisma.lawyer.update({ where: { userId: actors.manager }, data: { tckn: testTckn(2) } });
+    const before = await financialRows();
+    // Önceki kuralla onaylanmış: aynı hesap, talep edenin ikinci hesabı, karar vereni yazılmamış.
+    for (const approverUserId of [fixture.plainUserId, actors.manager, null]) {
+      await prisma.officeApprovalRequest.update({ where: { id }, data: { approverUserId } });
+      const refused = await post(`/client-payouts/${id}/finalize`, actors.partner, dto()).expect(409);
+      expect(refused.body.code).toBe('PAYOUT_APPROVAL_NOT_INDEPENDENT');
+      expect(await financialRows()).toEqual(before);
+    }
+    await prisma.officeApprovalRequest.update({ where: { id }, data: { approverUserId: fixture.actorUserId } });
+    const paid = await post(`/client-payouts/${id}/finalize`, actors.partner, dto()).expect(201);
+    await prisma.officeApprovalRequest.update({ where: { id }, data: { approverUserId: fixture.plainUserId } });
+    const replay = await post(`/client-payouts/${id}/finalize`, actors.partner, dto());
+    expect(replay.body.data).toMatchObject({ payoutId: paid.body.data.payoutId, idempotentReplay: true });
   });
 
   it.each([HOURS_168 + 1000, null])('expired or missing original decision date (%s) rejects 409 with unchanged financial rows', async (age) => {
@@ -274,7 +298,7 @@ describeDb('M-4/J-08 payout actor A, 168 hours and idempotency (HTTP + disposabl
     expect(rows.find((r) => r.id === id)?.status).toBe('APPROVED');
     expect(rows.find((r) => r.id === fresh)?.savedIntent).toEqual((await prisma.officeApprovalRequest.findUniqueOrThrow({ where: { id } })).savedIntent);
     expect((await financialRows()).payouts).toHaveLength(0);
-    await post(`/office-approvals/${fresh}/approve`, actors.manager, {}).expect(201);
+    await post(`/office-approvals/${fresh}/approve`, actors.partner, {}).expect(201);
     const staleRenewal = await post('/client-payouts/request', actors.partner, dto({ renewApprovalRequestId: id })).expect(201);
     expect(staleRenewal.body.data).toMatchObject({ approvalRequestId: fresh, status: 'APPROVED' });
     expect(await prisma.officeApprovalRequest.count({ where: { tenantId: fixture.tenantId, actionCode: 'CLIENT_PAYOUT_POST' } })).toBe(2);

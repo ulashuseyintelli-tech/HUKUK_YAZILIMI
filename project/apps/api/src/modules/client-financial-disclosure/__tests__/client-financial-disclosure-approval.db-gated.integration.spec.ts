@@ -7,6 +7,7 @@ import {
 } from '../client-financial-disclosure-approval.contract';
 import { parseClientFinancialDisclosureRenderOutput } from '../client-financial-disclosure-renderer.contract';
 import { ClientFinancialDisclosureWriterService } from '../client-financial-disclosure-writer.service';
+import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 
 /**
  * CLIENT-P2-U03-TRACK-B-I03 — gerçek PostgreSQL approval + concurrency suite.
@@ -75,9 +76,9 @@ describeDb('CLIENT-P2-U03-TRACK-B-I03 — disclosure approval (gerçek PostgreSQ
       disclosureVersionId: versionId,
       requesterUserId: uRequester,
     });
-    // FINAL-R01 B03-a: talep edenin avukat / personel kartı yok (kişi anahtarı yok) → "ondan bağımsız" onaycı
-    // sayılamaz. Kiracıda yeterli onaycılar varken 0 dönmek yanlış "onaycı yok" sonucuydu; alan artık DÖNMEZ.
-    expect(r).not.toHaveProperty("independentApproverCount");
+    // R06 / S34: talep edenin kişi kimliği kanıtlıdır → bağımsız onaycı sayılır. Kartsız talep edende alanın dönmediğini
+    // onay zinciri görünürlüğü testi (E2) sınar.
+    expect(r).toHaveProperty('independentApproverCount', 4);
     return { versionId, approvalRequestId: r.approvalRequestId as string };
   };
 
@@ -163,6 +164,7 @@ describeDb('CLIENT-P2-U03-TRACK-B-I03 — disclosure approval (gerçek PostgreSQ
       ${lawyer(uManager, tA, 'MANAGER', false)}, ${lawyer(uAuthorized, tA, 'LAWYER', true)},
       ${lawyer(uPlainLawyer, tA, 'LAWYER', false)}, ${lawyer(uInactive, tA, 'PARTNER', false)},
       ${lawyer(uOtherTenant, tB, 'PARTNER', false)}`);
+    await proveTestIdentities(prisma, tA, [uRequester, uPartner, uPartner2, uManager, uAuthorized, uPlainLawyer, uNoLawyer, uInactive]);
   });
 
   afterAll(async () => {
@@ -175,6 +177,7 @@ describeDb('CLIENT-P2-U03-TRACK-B-I03 — disclosure approval (gerçek PostgreSQ
     await sql(`DELETE FROM "CollectionDisposition" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "Collection" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "Lawyer" WHERE "tenantId" IN ('${tA}','${tB}')`);
+    await sql(`DELETE FROM "StaffMember" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "User" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "CaseClient" WHERE id = '${ccA}'`);
     await sql(`DELETE FROM "Case" WHERE "tenantId" IN ('${tA}','${tB}')`);
@@ -241,11 +244,12 @@ describeDb('CLIENT-P2-U03-TRACK-B-I03 — disclosure approval (gerçek PostgreSQ
     }))).toBe('DISCLOSURE_APPROVAL_NOT_ELIGIBLE');
   });
 
+  // R06 / S34: başka büronun kullanıcısının bu büroda kanıtlı kimliği olamaz; ret büro denetiminden önce gelir.
   it('[6] başka tenant kullanıcısı reddedilir (PARTNER olsa bile)', async () => {
     const { versionId, approvalRequestId } = await pending(`n6-${S}`);
     expect(await code(svc.completeOfficeApproval({
       tenantId: tA, disclosureVersionId: versionId, approvalRequestId, approverUserId: uOtherTenant,
-    }))).toBe('DISCLOSURE_APPROVAL_TENANT_MISMATCH');
+    }))).toBe('DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN');
   });
 
   it('[7] Lawyer linki OLMAYAN kullanıcı (staff) reddedilir', async () => {

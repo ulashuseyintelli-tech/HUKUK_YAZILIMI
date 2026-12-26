@@ -9,13 +9,12 @@ import {
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
 import {
   readApprovalPeople,
-  findUnprovenApprovalIdentities,
   isSameApprovalIdentity,
   resolveApprovalIdentityCandidates,
   type ApprovalIdentityParty,
 } from '../../common/approval-identity';
 import { canonicalMoney, domainSeparatedHash } from './client-financial-disclosure-canonical';
-import { findDisclosureApprovalSamePerson } from './client-financial-disclosure-approval-separation';
+import { findDisclosureApprovalSamePerson, findUnprovenDisclosureParties } from './client-financial-disclosure-approval-separation';
 import {
   DISCLOSURE_APPROVER_CANDIDATE_SELECT,
   isDisclosureApproverEligible,
@@ -292,8 +291,8 @@ export class ClientFinancialDisclosureApprovalService {
    * `verifyPersistedSnapshot() === MATCH` · statü TAM OLARAK `OFFICE_APPROVAL_PENDING`.
    */
   /**
-   * K-A1 SINIR (owner 29–30.10.2026; bayrak OFFICE_APPROVAL_IDENTITY_PROOF_REQUIRED, varsayılan KAPALI) — FD ofis/içerik
-   * onayında tarafların kişi kimliği KANITLI olmalı (kart + geçerli TCKN); kanıtsız → DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN
+   * R06 / S34 (talimat tercihi 26.12.2026) — FD ofis / içerik onayında tarafların kişi kimliği ayardan bağımsız olarak
+   * KANITLI olmalı (kart + tek geçerli TCKN); kanıtsız → DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN
    * (403), sürüm yazması YOK. Genel motordaki yüklemle AYNI kaynak (common/approval-identity).
    */
   private async assertDisclosureIdentitiesProven(
@@ -301,7 +300,7 @@ export class ClientFinancialDisclosureApprovalService {
     tenantId: string,
     parties: ReadonlyArray<{ party: ApprovalIdentityParty; userId: string | null | undefined }>,
   ): Promise<void> {
-    const unproven = await findUnprovenApprovalIdentities(tx, tenantId, parties);
+    const unproven = await findUnprovenDisclosureParties(tx, tenantId, parties);
     if (unproven.length > 0) {
       throw new ClientFinancialDisclosureApprovalAuthorizationError('DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN');
     }
@@ -386,11 +385,6 @@ export class ClientFinancialDisclosureApprovalService {
           throw new ClientFinancialDisclosureApprovalError('DISCLOSURE_APPROVAL_STALE_SNAPSHOT');
         }
 
-        // K-A1 SINIR (bayrak açıkken): talep eden ve ofis onaylayıcısının kişi kimliği KANITLI olmalı (fail-closed 403).
-        await this.assertDisclosureIdentitiesProven(tx, version.tenantId, [
-          { party: 'REQUESTER', userId: request.requesterUserId },
-          { party: 'OFFICE_APPROVER', userId: input.approverUserId },
-        ]);
         // §41.2 KARAR 2 — requester kendi talebini ONAYLAYAMAZ (fail-closed). F02-A: karşılaştırma KİŞİ
         // düzeyindedir (OFF/OD-11: aynı hesap VEYA aynı tenant'ta geçerli TCKN kesişimi), yalnız userId değil.
         if (await isSameApprovalIdentity(tx, request.requesterUserId, input.approverUserId, version.tenantId)) {
@@ -398,6 +392,11 @@ export class ClientFinancialDisclosureApprovalService {
             'DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN',
           );
         }
+        // S34: talep eden ve ofis onaylayıcısının kişi kimliği KANITLI olmalı (fail-closed 403).
+        await this.assertDisclosureIdentitiesProven(tx, version.tenantId, [
+          { party: 'REQUESTER', userId: request.requesterUserId },
+          { party: 'OFFICE_APPROVER', userId: input.approverUserId },
+        ]);
         // VIEWER ONAY KARARI SINIRI — rol karar anında, sürüm/talep yazmalarından ÖNCE okunur.
         await this.assertDecisionRoleAllowed(tx, input.approverUserId);
         await this.assertApproverEligible(tx, input.approverUserId, version.tenantId);
@@ -549,16 +548,16 @@ export class ClientFinancialDisclosureApprovalService {
           throw new ClientFinancialDisclosureApprovalError('DISCLOSURE_APPROVAL_STALE_SNAPSHOT');
         }
         // F1 / R05: kayıtlı kararın taşınması da ofis onayıdır; `completeOfficeApproval` ile AYNI kişi kuralları
-        // (K-A1 sınır, bayrak açıkken kanıt; OFF/OD-11, kişi düzeyinde ayrılık). Yalnız hesap kimliği yetmez.
-        await this.assertDisclosureIdentitiesProven(tx, version.tenantId, [
-          { party: 'REQUESTER', userId: request.requesterUserId },
-          { party: 'OFFICE_APPROVER', userId: request.approverUserId },
-        ]);
+        // (S34, kimlik kanıtı; OFF/OD-11, kişi düzeyinde ayrılık). Yalnız hesap kimliği yetmez.
         if (await isSameApprovalIdentity(tx, request.requesterUserId, request.approverUserId, version.tenantId)) {
           throw new ClientFinancialDisclosureApprovalAuthorizationError(
             'DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN',
           );
         }
+        await this.assertDisclosureIdentitiesProven(tx, version.tenantId, [
+          { party: 'REQUESTER', userId: request.requesterUserId },
+          { party: 'OFFICE_APPROVER', userId: request.approverUserId },
+        ]);
 
         // ZORUNLU KONTROL 2 — recovery GENEL bir status-advance komutu DEĞİLDİR.
         // Yalnız KARARI VEREN kişi kendi kararını bildirime uygulayabilir; başka bir
@@ -801,12 +800,6 @@ export class ClientFinancialDisclosureApprovalService {
           throw new ClientFinancialDisclosureApprovalError('DISCLOSURE_APPROVAL_STALE_SNAPSHOT');
         }
 
-        // K-A1 SINIR (bayrak açıkken): talep eden, ofis onaylayıcısı ve içerik onaylayıcısı KANITLI olmalı (fail-closed 403).
-        await this.assertDisclosureIdentitiesProven(tx, version.tenantId, [
-          { party: 'REQUESTER', userId: request.requesterUserId },
-          { party: 'OFFICE_APPROVER', userId: version.officeApprovedById },
-          { party: 'CONTENT_APPROVER', userId: input.contentApproverUserId },
-        ]);
         // §41.2 KARAR 2/4 — üç taraf ayrı KİŞİ olmalı (OFF/OD-11): talep eden hiçbir aşamayı onaylayamaz, ofis onaylayıcısı
         // içerik onaylayıcısı olamaz. F1 / R05: dayanılan ofis onayı da denetlenir; ofis onayından SONRA bağlanan kart,
         // talep eden ile ofis onaylayıcısının aynı kişi olduğunu gösterebilir. Çıkış: iptal + yeni sürüm.
@@ -819,6 +812,12 @@ export class ClientFinancialDisclosureApprovalService {
           throw new ClientFinancialDisclosureApprovalAuthorizationError(samePerson === 'SAME_APPROVER'
             ? 'DISCLOSURE_APPROVAL_FOUR_EYES_VIOLATION' : 'DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN');
         }
+        // S34: talep eden, ofis onaylayıcısı ve içerik onaylayıcısı KANITLI olmalı (fail-closed 403).
+        await this.assertDisclosureIdentitiesProven(tx, version.tenantId, [
+          { party: 'REQUESTER', userId: request.requesterUserId },
+          { party: 'OFFICE_APPROVER', userId: version.officeApprovedById },
+          { party: 'CONTENT_APPROVER', userId: input.contentApproverUserId },
+        ]);
         // VIEWER ONAY KARARI SINIRI — rol karar anında, sürüm yazmasından ÖNCE okunur.
         await this.assertDecisionRoleAllowed(tx, input.contentApproverUserId);
         await this.assertApproverEligible(tx, input.contentApproverUserId, version.tenantId);

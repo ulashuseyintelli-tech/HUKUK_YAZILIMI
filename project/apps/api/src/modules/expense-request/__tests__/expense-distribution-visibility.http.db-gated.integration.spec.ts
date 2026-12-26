@@ -294,22 +294,26 @@ describeWithDisposableDb('F06 R03 PR-5 — dağıtım kararı görünürlüğü 
       const single = await measure(tek, SYSTEM_EXPENSE_REQUESTER);
       expect(single).toMatchObject({ count: 1, accepted: ['TALEP', 'TALEP_IKINCI'], acceptedPersons: 1 });
       const many = await measure(cok, SYSTEM_EXPENSE_REQUESTER);
-      expect(many).toMatchObject({ count: 4, accepted: ['DELEGE', 'ORTAK_A', 'ORTAK_A_IKINCI', 'ORTAK_B', 'TALEP'], acceptedPersons: 4 });
+      expect(many).toMatchObject({ count: 3, accepted: ['ORTAK_A', 'ORTAK_A_IKINCI', 'ORTAK_B', 'TALEP'], acceptedPersons: 3 });
     });
 
-    it('çok onaycı: talep eden dışlanır; kimlik numarasız yetkili avukat SAYILIR ve gerçekten karar verebilir', async () => {
+    it('çok onaycı: talep eden dışlanır; kimlik numarasız yetkili avukat SAYILMAZ ve gerçekten karar veremez (S34, B2)', async () => {
       const m = await measure(cok, cok.ids.TALEP);
-      expect(m).toMatchObject({ count: 3, accepted: ['DELEGE', 'ORTAK_A', 'ORTAK_A_IKINCI', 'ORTAK_B'], acceptedPersons: 3 });
+      expect(m).toMatchObject({ count: 2, accepted: ['ORTAK_A', 'ORTAK_A_IKINCI', 'ORTAK_B'], acceptedPersons: 2 });
+      expect(m.refused.DELEGE).toBe('403:APPROVAL_IDENTITY_UNPROVEN');
       expect(m.refused.TALEP).toBe('400:SELF_APPROVAL_FORBIDDEN');
     });
 
-    it('talep eden personel hesabı, aynı kişinin ortak hesabını dışlar (kişi düzeyi); kimlik numarasız talep eden yalnız kendi hesabını dışlar', async () => {
+    it('talep eden personel hesabı, aynı kişinin ortak hesabını dışlar (kişi düzeyi); kimlik numarasız talep edenin talebi karara kapalıdır, sayı 0 değil "sayılamadı"dır (S34, B2)', async () => {
       const staff = await measure(cok, cok.ids.PERSONEL_TALEP);
-      expect(staff).toMatchObject({ count: 3, accepted: ['DELEGE', 'ORTAK_A', 'ORTAK_A_IKINCI', 'TALEP'], acceptedPersons: 3 });
+      expect(staff).toMatchObject({ count: 2, accepted: ['ORTAK_A', 'ORTAK_A_IKINCI', 'TALEP'], acceptedPersons: 2 });
       expect(staff.refused.ORTAK_B).toBe('400:SELF_APPROVAL_FORBIDDEN');
 
       const delegate = await measure(cok, cok.ids.DELEGE);
-      expect(delegate).toMatchObject({ count: 3, accepted: ['ORTAK_A', 'ORTAK_A_IKINCI', 'ORTAK_B', 'TALEP'], acceptedPersons: 3 });
+      expect(delegate).toMatchObject({ count: null, accepted: [], acceptedPersons: 0 });
+      expect(delegate.refused).toMatchObject({ TALEP: '403:APPROVAL_IDENTITY_UNPROVEN', ORTAK_A: '403:APPROVAL_IDENTITY_UNPROVEN', DELEGE: '400:SELF_APPROVAL_FORBIDDEN' });
+      const waiting = await makeRow(cok, cok.ids.DELEGE);
+      expect(await viewOf(cok, waiting)).toMatchObject({ requesterIdentityUnproven: true, canDecide: false });
     });
 
     it('masraf görünüm kapsamı açıkken (K-EK-01): talebi göremeyen onaycı 404 alır ve SAYILMAZ; dosyaya bağlı ya da büro geneli izinli onaycı sayılır', async () => {
@@ -379,7 +383,7 @@ describeWithDisposableDb('F06 R03 PR-5 — dağıtım kararı görünürlüğü 
       const pending = rows.find((r) => r.id === pendingId)!;
       const cancelled = rows.find((r) => r.id === cancelledId)!;
 
-      expect(pending.distributionDecision).toEqual({ independentApproverCount: 3, canDecide: false, decidedByName: null, decidedAt: null, rejectionNote: null, rejectionNoteRecorded: false });
+      expect(pending.distributionDecision).toEqual({ independentApproverCount: 2, canDecide: false, decidedByName: null, decidedAt: null, rejectionNote: null, rejectionNoteRecorded: false });
       expect(cancelled.distributionDecision).toEqual({ independentApproverCount: null, canDecide: false, decidedByName: null, decidedAt: null, rejectionNote: null, rejectionNoteRecorded: false });
       expect(pending).toMatchObject({ expenseApprovalStatus: 'PENDING_APPROVAL', status: 'PENDING', createdById: cok.ids.TALEP, approvedById: null, client: { id: cok.clientId } });
       // Kişisel veri: yalnız SAYI. Onaycı adaylarının hesap kimliği, adı ya da kimlik numarası yanıtta yok.
@@ -405,7 +409,7 @@ describeWithDisposableDb('F06 R03 PR-5 — dağıtım kararı görünürlüğü 
         { key: 'PERSONEL', staff: { tckn: tc(6) } },
         { key: 'IZLEYICI', role: 'VIEWER', lawyer: { rank: 'PARTNER', tckn: tc(7) } },
       ]);
-      other = await office('diger', [{ key: 'ORTAK_A', lawyer: { rank: 'PARTNER', tckn: tc(2) } }]);
+      other = await office('diger', [{ key: 'TALEP', lawyer: { rank: 'LAWYER', tckn: tc(1) } }, { key: 'ORTAK_A', lawyer: { rank: 'PARTNER', tckn: tc(2) } }]);
     });
 
     it('onay sonrası: karar veren adı + karar zamanı; gerekçe yok; sayım artık üretilmez', async () => {
@@ -498,7 +502,7 @@ describeWithDisposableDb('F06 R03 PR-5 — dağıtım kararı görünürlüğü 
     it('sayım başka büronun onaycılarını saymaz', async () => {
       // "diger" büroda tek ortak var; "karar" bürosunun iki ortağı oraya sayılmaz (ve tersi).
       const here = await makeRow(fx, fx.ids.TALEP);
-      const there = await makeRow(other, other.ids.ADMIN);
+      const there = await makeRow(other, other.ids.TALEP);
       expect((await viewOf(fx, here)).independentApproverCount).toBe(2);
       expect((await viewOf(other, there)).independentApproverCount).toBe(1);
       // Başka büronun onaycısı bu talebe karar veremez (politika kapısı ya da büro kapsamlı okuma reddeder).

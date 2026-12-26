@@ -281,6 +281,9 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["POST /limitation-engine/check", "DOSYA_DISI", "gövdedeki tür / tarihlerden saf zamanaşımı hesabı; kayıt yazmaz"],
     ["POST /limitation-engine/recommend", "DOSYA_DISI", "gövdedeki tür / tarihlerden saf takip yolu önerisi; kayıt yazmaz"],
     ["POST /limitation-engine/log-risk", "KAPILI", ""],
+    ["POST /limitation-engine/warnings", "DOSYA_DISI", "kullanıcının taslak zamanaşımı uyarısı; dosya kimliği almaz"],
+    ["POST /limitation-engine/warnings/:warningId/events", "KAPILI", ""],
+    ["POST /limitation-engine/cases/:caseId/warnings", "KAPILI", ""],
   ],
   "policy-engine/policy-engine.controller.ts": [
     ["POST /policy-engine/cases/:caseId/can-perform-action", "KAPILI", ""],

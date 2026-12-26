@@ -8,7 +8,7 @@ import { ActionCode } from '../policy-engine/types/action-code.enum';
 import { isPayoutApprover } from './client-payout-approval.policy';
 import { ledgerEffectHiddenFrom } from './ledger-correction-visibility';
 import type { ApprovalBlockedReason } from './office-approval-blocked-reason';
-import { readApprovalCaseAccess, type ApprovalCaseAccess } from './office-approval-case-scope';
+import { readApprovalCaseAccess } from './office-approval-case-scope';
 import { isDomainOwnedApprovalActionCode } from './office-approval-domain-ownership';
 import { isOfficeWriteDeniedForRole } from './office-write-role.policy';
 
@@ -17,8 +17,8 @@ import { isOfficeWriteDeniedForRole } from './office-write-role.policy';
  * talebinde hedef masraf kaydı okunamadığı için dışlanacak üretici bilinmiyor, ya da dosya kapsamı açıkken çağıran kapsam
  * servisini vermedi); 0 = gerçekten yok.
  * `blockedReason` (B03-b, K-EK-03) = talebi şu an HİÇ KİMSENİN karara bağlayamamasının nedeni; karar yolu aynı durumda
- * 400 / 403 / 404 verir. Kendi karar yolu olan türlerde (FD) yazılmaz: o akışın kuralı ayrıdır. Müvekkile ödemede "onaycı yok"
- * nedeni de yazılmaz: DBIND §5 dar istisnasıyla kanıtlı üst seviye talep eden kendi ödeme talebine karar verebilir.
+ * 400 / 403 / 404 verir. Kendi karar yolu olan türlerde (FD) yazılmaz: o akışın kuralı ayrıdır. Müvekkile ödemede talep eden
+ * kendi talebini onaylayamaz (R06 / S34); bağımsız onaycı yoksa neden yazılır ve talep bekler.
  * Y-8: dosya kapsamı açıkken yalnız talebin dosyasını GÖREN onaycı sayılır. Yeterli onaycı var ama hiçbiri dosyayı görmüyorsa
  * neden `NO_APPROVER_WITH_CASE_ACCESS`'tir (sayım kuralı ortak olduğundan mali bildirimde de yazılır).
  * Talebin dosyası bulunamıyorsa sayım null, neden `APPROVAL_CASE_NOT_FOUND`'dur ve öteki nedenlerin önündedir: onların çözümü bu
@@ -43,8 +43,7 @@ export function isDirectOfficeApprover(user: Candidate | null, tenantId: string)
 
 /**
  * Yalnız bekleyen talepler için bilgi amaçlı projeksiyon. Kişi anahtarları dışarı çıkmaz.
- * Yetki kararı transaction içinde kendi politikasıyla doğrulanır. Öz-onay istisnası
- * bağımsız ikinci bir kişi üretmez. FD kararları kendi ekranında kalır.
+ * Yetki kararı transaction içinde kendi politikasıyla doğrulanır. FD kararları kendi ekranında kalır.
  * Y-8: aktör ne talep eden ne de dosyayı görebilen biriyse satır kapalı döner (sayılamadı, karar / geri çekme yok); sayım ve neden sızmaz.
  */
 export async function readApprovalAvailability(
@@ -110,12 +109,11 @@ export async function readApprovalAvailability(
         if (generic && user.id === actorId) canDecide = true;
       }
     }
-    const noAccess = !!access && !caseMissing && eligible.size === 0 && withoutCaseAccess
-      && !(req.actionCode === ActionCode.CLIENT_PAYOUT_POST && await canDecideOwnPayout(db, req, access));
+    const noAccess = !!access && !caseMissing && eligible.size === 0 && withoutCaseAccess;
     const blockedReason = uncountable
       ?? (eligible.size === 0 && withoutExpenseAccess ? 'NO_APPROVER_WITH_EXPENSE_ACCESS' as const : undefined)
       ?? (noAccess ? 'NO_APPROVER_WITH_CASE_ACCESS' as const : undefined)
-      ?? (eligible.size === 0 && req.actionCode !== ActionCode.CLIENT_PAYOUT_POST ? 'NO_INDEPENDENT_APPROVER' as const : undefined);
+      ?? (eligible.size === 0 ? 'NO_INDEPENDENT_APPROVER' as const : undefined);
     output.set(req.id, {
       independentApproverCount: uncountable || (scoped && !access) ? null : eligible.size,
       canDecide,
@@ -125,17 +123,4 @@ export async function readApprovalAvailability(
     });
   }
   return output;
-}
-
-/** Ödeme talebinde kanıtlı üst seviye talep eden, dosyayı da görüyorsa kendi talebine karar verebilir (DBIND §5): talep kapalı değildir. */
-async function canDecideOwnPayout(db: Prisma.TransactionClient, req: Pending, access: ApprovalCaseAccess): Promise<boolean> {
-  if (!(await access.isCaseVisible(req.requesterUserId, req.id))) return false;
-  const requester = await db.user.findUnique({
-    where: { id: req.requesterUserId },
-    select: {
-      role: true, isActive: true, tenantId: true, staffMember: { select: { id: true } },
-      lawyer: { select: { tenantId: true, isActive: true, lawyerRank: true, canApproveOfficeActions: true } },
-    },
-  });
-  return !isOfficeWriteDeniedForRole(requester?.role) && isPayoutApprover(requester, req.tenantId);
 }

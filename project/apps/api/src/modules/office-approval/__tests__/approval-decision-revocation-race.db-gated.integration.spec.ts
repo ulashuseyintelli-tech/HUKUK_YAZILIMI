@@ -474,7 +474,7 @@ describeWithDisposableDb('K4-1 — genel onay kararı ile yetki iptali gerçek P
       expect((await payoutDecisionState(requestId)).status).toBe(OfficeApprovalStatus.PENDING_APPROVAL);
     });
 
-    it('öz-onay yasağı değişmedi: yetkili talep sahibi KENDİ talebini değiştirerek onaylayamaz (SELF_APPROVAL_FORBIDDEN); öz-onay istisnası yalnız normal onay', async () => {
+    it('öz-onay yasağı değişmedi: yetkili talep sahibi KENDİ talebini değiştirerek onaylayamaz (SELF_APPROVAL_FORBIDDEN); R06 / S34: normal onayda da istisna yok, başka yetkili onaylar', async () => {
       const s = await seed('payout-awc-self');
       const own = await approvals.createPendingRequest({
         tenantId: s.tenantId,
@@ -490,8 +490,9 @@ describeWithDisposableDb('K4-1 — genel onay kararı ile yetki iptali gerçek P
         message: expect.stringContaining('SELF_APPROVAL_FORBIDDEN'),
       });
       expect((await payoutDecisionState(own.id)).status).toBe(OfficeApprovalStatus.PENDING_APPROVAL);
-      // Kontrol: öz-onay istisnası (yalnız approve) korunuyor.
-      await expect(approvals.approve(own.id, s.partner.userId)).resolves.toEqual(expect.objectContaining({ status: OfficeApprovalStatus.APPROVED }));
+      await expect(approvals.approve(own.id, s.partner.userId)).rejects.toMatchObject({ status: 400, message: expect.stringContaining('SELF_APPROVAL_FORBIDDEN') });
+      expect(await payoutDecisionState(own.id)).toEqual({ status: OfficeApprovalStatus.PENDING_APPROVAL, approverUserId: null, decidedAt: null, audits: 0 });
+      await expect(approvals.approve(own.id, s.approver.userId)).resolves.toEqual(expect.objectContaining({ status: OfficeApprovalStatus.APPROVED }));
     });
 
     it('durum kapısı değişmedi: onaylanmış talepte değiştirerek onay → 409 (400 değil)', async () => {

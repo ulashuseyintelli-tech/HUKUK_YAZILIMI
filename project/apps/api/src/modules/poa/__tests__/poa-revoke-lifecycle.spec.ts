@@ -96,7 +96,7 @@ describe("P1A PoaService.delete() — revoke lifecycle", () => {
     await svc.delete(POA_ID, TENANT, { userId: "u1" });
 
     expect(prisma.clientPowerOfAttorney.updateMany).toHaveBeenCalledWith({
-      where: { id: POA_ID, client: { tenantId: TENANT } },
+      where: { id: POA_ID, client: { tenantId: TENANT }, OR: [{ status: { not: PoaStatus.REVOKED } }, { isActive: true }] },
       data: { status: PoaStatus.REVOKED, isActive: false },
     });
     expect(prisma.clientPowerOfAttorney.delete).not.toHaveBeenCalled();
@@ -143,19 +143,34 @@ describe("P1A PoaService.delete() — revoke lifecycle", () => {
     });
   });
 
-  it("zaten REVOKED/inaktif bir kayıt tekrar iptal edilirse idempotent davranır (updateMany + audit yine çalışır, hata FIRLATILMAZ)", async () => {
+  // R06 / S31: ikinci iptal başarı döner ama iz çoğaltmaz (eski beklenti: her tekrar yeni denetim satırı).
+  it("zaten iptal edilmiş kayıt tekrar iptal edilirse başarı döner; ikinci denetim satırı yazılmaz", async () => {
     const revoked = { ...EXISTING, status: PoaStatus.REVOKED, isActive: false };
     const { svc, prisma, audit } = build({ existing: revoked });
-    const result = await svc.delete(POA_ID, TENANT, { userId: "u1" });
-    expect(prisma.clientPowerOfAttorney.updateMany).toHaveBeenCalledTimes(1);
-    expect(audit.logInTransaction).toHaveBeenCalledTimes(1);
-    expect(audit.logInTransaction.mock.calls[0][1].oldValues).toEqual(revoked);
-    expect(result).toEqual({ success: true });
+    prisma.clientPowerOfAttorney.updateMany.mockResolvedValueOnce({ count: 0 });
+    expect(await svc.delete(POA_ID, TENANT, { userId: "u1" })).toEqual({ success: true });
+    expect(prisma.clientPowerOfAttorney.updateMany.mock.calls[0][0].where.OR).toEqual([{ status: { not: PoaStatus.REVOKED } }, { isActive: true }]);
+    expect(audit.logInTransaction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["durumu EXPIRED", { status: PoaStatus.EXPIRED }],
+    ["bitiş tarihi geçmiş", { isLimited: true, validUntil: new Date("2026-01-01T00:00:00Z") }],
+  ])("%s vekâlet açık teyit olmadan iptal edilmez; teyitle iptal edilir ve teyit denetim izindedir", async (_label, patch) => {
+    const { svc, prisma, audit } = build({ existing: { ...EXISTING, ...patch } });
+    await expect(svc.delete(POA_ID, TENANT, { userId: "u1" })).rejects.toMatchObject({
+      status: 409, response: { code: "POA_EXPIRED_REVOKE_CONFIRMATION_REQUIRED" },
+    });
+    expect(prisma.clientPowerOfAttorney.updateMany).not.toHaveBeenCalled();
+    expect(audit.logInTransaction).not.toHaveBeenCalled();
+    expect(await svc.delete(POA_ID, TENANT, { userId: "u1" }, { confirmExpired: true })).toEqual({ success: true });
+    expect(audit.logInTransaction.mock.calls[0][1].metadata).toEqual({ expiredRevokeConfirmed: true });
   });
 
   it("tenant-scoped: updateMany count=0 (farklı tenant/bulunamadı) → NotFoundException", async () => {
     const { svc, prisma } = build();
     prisma.clientPowerOfAttorney.updateMany.mockResolvedValueOnce({ count: 0 });
+    prisma.clientPowerOfAttorney.findFirst.mockResolvedValueOnce(EXISTING).mockResolvedValue(null);
     await expect(svc.delete(POA_ID, TENANT, { userId: "u1" })).rejects.toThrow(NotFoundException);
   });
 });

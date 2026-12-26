@@ -70,7 +70,7 @@ describe('Kanban — kontrolde bekleyen görev', () => {
   });
 
   it('"kontrol gerekli" kart Tamamlandı\'ya bırakılınca sunucu durumuna göre Kontrolde sütununa geçer ve nedeni yazılır', async () => {
-    mocked.put.mockResolvedValue({ data: { id: 'p', status: 'IN_PROGRESS', reviewRequired: true, reviewStatus: 'AWAITING' } });
+    mocked.put.mockResolvedValue({ data: { id: 'p', status: 'IN_PROGRESS', reviewRequired: true, reviewStatus: 'AWAITING', reviewIdentityNotice: 'Sentetik kart nedeni.' } });
     render(<KanbanPage />);
     await screen.findByText('Kart bekleyen');
 
@@ -81,7 +81,7 @@ describe('Kanban — kontrolde bekleyen görev', () => {
     await waitFor(() => expect(mocked.put).toHaveBeenCalledWith('/tasks/p', { status: 'COMPLETED' }));
     await waitFor(() => expect(titles(screen.getByTestId('kanban-awaiting-review-column'))).toEqual(['Kart bekleyen', 'Kart kontrolde']));
     expect(titles(column('Tamamlandı'))).toEqual([]);
-    expect(screen.getByTestId('kanban-review-notice').textContent).toContain('Görev kontrole gönderildi; onaylanınca tamamlanmış sayılır.');
+    expect(screen.getByTestId('kanban-review-notice').textContent).toContain('Görev kontrole gönderildi; onaylanınca tamamlanmış sayılır. Sentetik kart nedeni.');
   });
 
   it('işaretsiz kart Tamamlandı\'ya bırakılınca tamamlanır; kontrol bilgisi gösterilmez', async () => {

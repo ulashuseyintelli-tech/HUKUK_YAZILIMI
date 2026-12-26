@@ -8,8 +8,8 @@
 //
 // KESİN KARARLAR (Ulaş kilidi):
 //  - EventStore YOK → olgusal kayıt AuditLog'a (OFFICE_APPROVAL_*). Ham savedIntent audit'e YAZILMAZ (yalnız payloadHash).
-//  - Self-approval: approver === requester → 400 (SELF_APPROVAL_FORBIDDEN). DBIND §5 gereği yalnız
-//    CLIENT_PAYOUT_POST approve() akışında, PayoutApprovalPolicy eligible üst-seviye aktör için dar istisna vardır.
+//  - Self-approval: approver === requester → 400 (SELF_APPROVAL_FORBIDDEN). R06 / S34 (talimat tercihi 26.12.2026, kesin onay ayrıca
+//    alınacak): müvekkile ödemenin eski istisnası (DBIND §5) kaldırıldı; tek yetkilili büroda ödeme talebi bekler.
 //  - OFFICE SLICE-02 (OFF/OD-11, RATIFIED T0.3.4 REVISION 3): self-approval karşılaştırması UserAccount-eşitliğine
 //    EK OLARAK (additive, ASLA yerine değil) Lawyer/StaffMember TCKN candidate-set kesişimini de kapsar —
 //    bkz. isSameApprovalIdentity()/resolveSelfApprovalIdentityCandidates(). TCKN yalnız bu resolver İÇİNDE
@@ -184,9 +184,9 @@ export class OfficeApprovalService {
     // PR-1.3: domain-owned tur ise generic yuzey KARAR VEREMEZ (statu mutasyonundan ONCE).
     assertGenericDecisionAllowed(req.actionCode);
     this.assertStatus(req, OfficeApprovalStatus.PENDING_APPROVAL);
-    await this.assertApproveSelfApprovalPolicy(req, approverUserId);
+    await this.assertNotSelfApproval(req, approverUserId);
     await this.assertApproverEligibleForRequest(req, approverUserId);
-    return this.commitDecision(id, OfficeApprovalStatus.APPROVED, approverUserId, note ?? null, 'OFFICE_APPROVAL_APPROVED', req, 'APPROVE');
+    return this.commitDecision(id, OfficeApprovalStatus.APPROVED, approverUserId, note ?? null, 'OFFICE_APPROVAL_APPROVED', req);
   }
 
   /** Approver PENDING talebi REJECTED yapar. Gerekçe (note) ZORUNLU. İç taslak silinmez; dış-etki oluşmaz. */
@@ -197,7 +197,7 @@ export class OfficeApprovalService {
     this.assertStatus(req, OfficeApprovalStatus.PENDING_APPROVAL);
     await this.assertNotSelfApproval(req, approverUserId);
     await this.assertApproverEligibleForRequest(req, approverUserId);
-    return this.commitDecision(id, OfficeApprovalStatus.REJECTED, approverUserId, note, 'OFFICE_APPROVAL_REJECTED', req, 'NON_APPROVE');
+    return this.commitDecision(id, OfficeApprovalStatus.REJECTED, approverUserId, note, 'OFFICE_APPROVAL_REJECTED', req);
   }
 
   /**
@@ -227,7 +227,6 @@ export class OfficeApprovalService {
       note ?? null,
       'OFFICE_APPROVAL_APPROVED_WITH_CHANGES',
       req,
-      'NON_APPROVE',
       { replacementSavedIntent: replacementSavedIntent as object, replacementPayloadHash },
     );
   }
@@ -250,7 +249,7 @@ export class OfficeApprovalService {
     this.assertStatus(req, OfficeApprovalStatus.PENDING_APPROVAL);
     await this.assertNotSelfApproval(req, approverUserId);
     await this.assertApproverEligibleForRequest(req, approverUserId);
-    return this.commitDecision(id, OfficeApprovalStatus.REVISION_REQUESTED, approverUserId, note, 'OFFICE_APPROVAL_REVISION_REQUESTED', req, 'NON_APPROVE');
+    return this.commitDecision(id, OfficeApprovalStatus.REVISION_REQUESTED, approverUserId, note, 'OFFICE_APPROVAL_REVISION_REQUESTED', req);
   }
 
   /**
@@ -614,24 +613,6 @@ export class OfficeApprovalService {
   }
 
   /**
-   * DBIND §5 runtime reconciliation: generic self-approval ban korunur; yalnız CLIENT_PAYOUT_POST approve()
-   * kararında, PayoutApprovalPolicy eligible üst-seviye aktör kendi payout talebini onaylayabilir.
-   * reject/requestRevision/approveWithChanges bu istisnaya dahil değildir — istisna GENİŞLETİLMEDİ.
-   */
-  private async assertApproveSelfApprovalPolicy(
-    req: OfficeApprovalRequest,
-    approverUserId: string,
-    db: Prisma.TransactionClient = this.prisma,
-  ): Promise<void> {
-    if (!(await this.isSameApprovalIdentity(approverUserId, req.requesterUserId, req.tenantId, db))) return;
-    if (req.actionCode === ActionCode.CLIENT_PAYOUT_POST) {
-      await this.payoutApprovalPolicy.assertEligible(approverUserId, req.tenantId, db);
-      return;
-    }
-    await this.assertNotSelfApproval(req, approverUserId, db);
-  }
-
-  /**
    * Approver yeterliliği PREDİKATI (paylaşılan; P4-4 inbox filtresi + assertApproverEligible + shadow service aynı
    * lawyerRank/canApproveOfficeActions kuralını kullansın → drift YOK). aktif + aynı tenant + linkli ve ETKİN Lawyer
    * kartı (B03-c: kartı pasif hesap onaycı sayılmaz) + (PARTNER veya canApproveOfficeActions). Staff DEĞİL (Lawyer
@@ -866,8 +847,8 @@ export class OfficeApprovalService {
    * önce Lawyer sonra User):
    *  - iptal ÖNCE commit ettiyse kilitli okuma en son satırı görür → 403, karar/senkron/denetim YOK;
    *  - karar kilidi ÖNCE aldıysa iptalin UPDATE'i karar commit/rollback olana kadar BEKLER.
-   * Her yolun KENDİ kuralı ayrı ayrı yeniden değerlendirilir: karar rolü sınırı (VIEWER), yol-özel öz-onay kuralı
-   * (approve: CLIENT_PAYOUT_POST istisnası; reject / approveWithChanges / requestRevision: kesin yasak) ve
+   * Her yolun KENDİ kuralı ayrı ayrı yeniden değerlendirilir: karar rolü sınırı (VIEWER), öz-onay yasağı
+   * (bütün türlerde ve bütün karar yollarında kesin; R06 / S34) ve
    * actionCode'a göre uygunluk (payout / FD / genel). Mali YÜRÜTME kontrolü (`assertApproverExecutionAuthorityInTx`,
    * `FINANCIAL_EXECUTION_DENIED_VIEWER`) KULLANILMAZ — kararın kuralları farklıdır; yalnız kilit yardımcısı ortaktır.
    * Durum CAS'ı ve domain senkronunun stale-state kontrolleri aynen korunur.
@@ -876,7 +857,6 @@ export class OfficeApprovalService {
     tx: Prisma.TransactionClient,
     req: OfficeApprovalRequest,
     approverUserId: string,
-    selfApprovalRule: 'APPROVE' | 'NON_APPROVE',
   ): Promise<DecisionBasis | undefined> {
     const expense = req.actionCode === 'EXPENSE_REQUEST_SEND';
     if (expense) await lockExpenseRequest(tx, req.tenantId, req.targetRef);
@@ -936,11 +916,7 @@ export class OfficeApprovalService {
         }
       }
     }
-    if (selfApprovalRule === 'APPROVE') {
-      await this.assertApproveSelfApprovalPolicy(req, approverUserId, tx);
-    } else {
-      await this.assertNotSelfApproval(req, approverUserId, tx);
-    }
+    await this.assertNotSelfApproval(req, approverUserId, tx);
     if (isDelegable(req)) {
       await this.assertApprovalDecisionRoleAllowed(approverUserId, tx);
       if (!grant && !(await this.isApproverEligible(approverUserId, req.tenantId, tx))) {
@@ -977,7 +953,6 @@ export class OfficeApprovalService {
     auditAction: string,
     // Yetki yalnız talebin DEĞİŞMEZ alanlarına (talep sahibi, actionCode, tenant) dayanır; durum aşağıdaki CAS ile korunur.
     req: OfficeApprovalRequest,
-    selfApprovalRule: 'APPROVE' | 'NON_APPROVE',
     extra: Record<string, unknown> = {},
   ): Promise<OfficeApprovalRequest> {
     let updated: OfficeApprovalRequest | null = null;
@@ -985,7 +960,7 @@ export class OfficeApprovalService {
     let basis: DecisionBasis | undefined;
     await this.prisma.$transaction(async (tx) => {
       // K4-1: yetki kilit ALTINDA ve ilk yazmadan (durum CAS'ı + domain senkronu) ÖNCE.
-      basis = await this.authorizeDecisionInTx(tx, req, approverUserId, selfApprovalRule);
+      basis = await this.authorizeDecisionInTx(tx, req, approverUserId);
       if (basis?.authority === 'DELEGATED' && next === OfficeApprovalStatus.APPROVED_WITH_CHANGES) {
         throw approvalRefusal(403, 'APPROVAL_DELEGATION_CHANGES_NOT_ALLOWED', 'Süreli devir işlem içeriğini değiştirme yetkisi vermez.');
       }

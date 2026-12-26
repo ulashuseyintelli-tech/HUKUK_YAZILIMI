@@ -161,7 +161,7 @@ describeDb('B03-b — ekran bilgisi ile karar çağrısı aynı sonucu verir (ge
     const partner = await lawyer(null);
     const generic = await open(partner);
     const payout = await open(partner, { actionCode: 'CLIENT_PAYOUT_POST', targetType: 'CLIENT_PAYOUT_REQUEST' });
-    for (const [request, status, code] of [[generic, 400, 'SELF_APPROVAL_FORBIDDEN'], [payout, 403, 'APPROVAL_IDENTITY_UNPROVEN']] as const) {
+    for (const [request, status, code] of [[generic, 400, 'SELF_APPROVAL_FORBIDDEN'], [payout, 400, 'SELF_APPROVAL_FORBIDDEN']] as const) {
       const before = await state(tenantId, request.id);
       expect(await screen(partner, request.id)).toBe(false);
       const response = await http.post(partner, `/office-approvals/${request.id}/approve`);
@@ -313,11 +313,8 @@ describeDb('B03-b — ekran bilgisi ile karar çağrısı aynı sonucu verir (ge
       }
     }
     const mismatched = rows.filter(([, offered, decided]) => offered !== decided).map(([label, offered, decided]) => `${label} (ekran ${offered}, çağrı ${decided})`);
-    // Tek bilinen fark: müvekkile ödemede üst seviye aktörün KENDİ talebini onaylaması (DBIND §5; ayrı owner kararı, korunur).
-    // Ekran bu istisnayı sunmaz; sunucu yalnız kişi kimliği KANITLI aktörden kabul eder.
-    const exception = ['kanıtlı avukat', 'kanıtlı ortak', 'kanıtlı personel']
-      .map((label) => `ödeme: ${label} → aynı kişinin ikinci hesabı (ekran false, çağrı true)`);
-    expect(mismatched).toEqual(exception);
+    // R06 / S34: müvekkile ödemenin öz-onay istisnası kalktı; ekran ile çağrı arasında bilinen fark kalmadı.
+    expect(mismatched).toEqual([]);
     // Karar yalnız kanıtlı talep eden × uygun karar veren çiftlerinde açılır.
     expect(rows.filter(([, offered]) => offered).map(([label]) => label)).toEqual([
       ...['kanıtlı avukat', 'kanıtlı ortak', 'kanıtlı personel'].flatMap((r) => [`durum: ${r} → kanıtlı ortak`, `durum: ${r} → kanıtlı yetkili avukat`]),

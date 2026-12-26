@@ -215,7 +215,7 @@ function approvalMessage(code: ClientFinancialDisclosureApprovalErrorCode): stri
     DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN:
       'The requester of a disclosure may not approve any of its approval stages.',
     DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN:
-      'A party of this approval has no proven person identity (no linked person card with a valid TCKN); link the card first.',
+      'Onay verilmedi: bildirimi isteyenin ya da onaylayanlardan birinin kişi kartı veya kartında tek ve geçerli TCKN yok. Kart tamamlanınca onay verilebilir.',
     DISCLOSURE_APPROVAL_FOUR_EYES_VIOLATION:
       'Office approver and content approver must be two distinct actors.',
     DISCLOSURE_APPROVAL_TENANT_MISMATCH: 'Approval actor is outside the disclosure tenant scope.',

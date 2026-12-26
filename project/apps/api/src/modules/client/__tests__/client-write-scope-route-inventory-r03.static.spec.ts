@@ -155,6 +155,7 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["POST /poa/:id/lawyers", "MUVEKKIL_KAPSAMI", `${POA}::addLawyers`],
     ["DELETE /poa/:id/lawyers/:lawyerId", "MUVEKKIL_KAPSAMI", `${POA}::removeLawyer`],
     ["POST /poa/:id/upload", "MUVEKKIL_KAPSAMI", `${POA}::uploadFile`],
+    ["POST /poa/:id/dismissal-documents", "MUVEKKIL_KAPSAMI", `${POA}::receiveDismissal`],
     ["DELETE /poa/:id/file", "MUVEKKIL_KAPSAMI", `${POA}::deleteFile`],
   ],
   "template-engine/template-engine.controller.ts": [
