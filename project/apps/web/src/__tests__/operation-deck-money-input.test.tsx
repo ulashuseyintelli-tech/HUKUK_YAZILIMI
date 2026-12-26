@@ -6,7 +6,7 @@ import { OperationDeck } from "@/components/case-detail/OperationDeck";
  * Dağıtım satırı, avukatlık ücreti ve sabit ücret sözleşmesi tutarları ortak çözücüden (resolveMoneyInput) geçer.
  * Eskiden "1.234" sessizce 1,23 sayılıyordu; artık tahmin edilmez, neden söylenir ve istek gitmez.
  */
-const AMBIGUOUS = /Tutar kesin okunamadı/;
+const AMBIGUOUS = /Binlik ayraç kullanmadan yazın/;
 const AMBIGUOUS_INPUTS = ["1.234", "1,234", "1.234,56"];
 const EQUAL_INPUTS = ["100,00", "100.00", "100"];
 

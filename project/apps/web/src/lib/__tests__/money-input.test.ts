@@ -20,6 +20,16 @@ describe('resolveMoneyInput', () => {
       expect(result.ok ? '' : result.message).toContain('Binlik ayraç kullanmadan');
     });
 
+  it.each([['1.234,56', '1234,56'], ['1,234.56', '1234,56'], ['1.234.567', '1234567'], ['1 234', '1234'], ['1 234,5', '1234,5'], ['12.345.678,90', '12345678,90']])(
+    'tek anlamlı "%s" için belirsiz denmez; doğru yazım verilir: %s', (input, expected) => {
+      expect(resolveMoneyInput(input)).toEqual({ ok: false, reason: 'AMBIGUOUS', message: `Binlik ayraç kullanmadan yazın: ${expected}` });
+    });
+
+  it.each(['1.234', '1,234', '1.234.56', '1.234,567'])('gerçekten belirsiz "%s" için tahmin yazılmaz', (input) => {
+    const result = resolveMoneyInput(input);
+    expect(result.ok ? '' : result.message).toContain('belli değil');
+  });
+
   it.each([
     ['', 'EMPTY'], ['   ', 'EMPTY'], ['abc', 'INVALID'], ['-5', 'INVALID'], ['+5', 'INVALID'], ['1e3', 'INVALID'], ['100 TL', 'INVALID'], ['5,', 'INVALID'],
     [',50', 'INVALID'], ['1,2345', 'INVALID'], ['1..2', 'INVALID'], ['NaN', 'INVALID'], ['Infinity', 'INVALID'], ['٣', 'INVALID'],

@@ -2,7 +2,7 @@
  * Elle yazılan tutarın TEK ortak çözücüsü (talimat tercihi, 26.12.2026; kesin onay ayrıca alınacak).
  *
  * KURAL: ondalık ayraç virgül ya da nokta olabilir ("100,00" = "100.00"), en çok iki hane. Binlik ayraç YORUMLANMAZ: "1.234"
- * hem 1234 hem 1,234 okunabildiği için tahmin edilmez, neden ve doğru yazım söylenerek reddedilir. Geçersiz ya da boş giriş
+ * hem 1234 hem 1,234 okunabildiği için tahmin edilmez, neden ve doğru yazım söylenerek reddedilir ("1.234,56" gibi tek anlamlıysa ayraçsız hâli yazılır). Geçersiz ya da boş giriş
  * hiçbir zaman 0 sayılmaz. Sonuç kayan nokta kullanılmadan üretilen iki ondalıklı metindir.
  *
  * <remarks>
@@ -32,13 +32,27 @@ const MESSAGES: Record<MoneyInputRejection, string> = {
   NOT_POSITIVE: 'Tutar sıfırdan büyük olmalıdır.',
 };
 
-const reject = (reason: MoneyInputRejection): MoneyInputResult => ({ ok: false, reason, message: MESSAGES[reason] });
+const reject = (reason: MoneyInputRejection, message = MESSAGES[reason]): MoneyInputResult => ({ ok: false, reason, message });
+
+/** Binlik ayracı başka türlü okunamayan yazımın ("1.234,56", "1.234.567", "1 234") ayraçsız hâli; "1.234" gibi iki anlamlıysa null. */
+function withoutGrouping(text: string): string | null {
+  const match = /^([0-9]{1,3}([., ])[0-9]{3}(?:\2[0-9]{3})*)(?:([.,])([0-9]{1,2}))?$/.exec(text);
+  if (!match) return null;
+  const [, grouped, separator, decimal, fraction] = match;
+  const single = grouped.indexOf(separator) === grouped.lastIndexOf(separator);
+  if (decimal ? decimal === separator : single && separator !== ' ') return null;
+  return grouped.split(separator).join('').replace(/^0+(?=[0-9])/, '') + (fraction ? `,${fraction}` : '');
+}
 
 export function resolveMoneyInput(input: string, options: { readonly allowZero?: boolean } = {}): MoneyInputResult {
   const text = input.trim();
   if (text === '') return reject('EMPTY');
   const match = /^([0-9]+)(?:[.,]([0-9]{1,2}))?$/.exec(text);
-  if (!match) return reject(/^[0-9]{1,3}(?:[., ][0-9]{3})+(?:[.,][0-9]{1,2})?$/.test(text) ? 'AMBIGUOUS' : 'INVALID');
+  if (!match) {
+    const plain = withoutGrouping(text);
+    if (plain) return reject('AMBIGUOUS', `Binlik ayraç kullanmadan yazın: ${plain}`);
+    return reject(/^[0-9]{1,3}(?:[., ][0-9]{3})+(?:[.,][0-9]{1,2})?$/.test(text) ? 'AMBIGUOUS' : 'INVALID');
+  }
   const whole = match[1].replace(/^0+(?=[0-9])/, '');
   const fraction = (match[2] ?? '').padEnd(2, '0');
   if (whole.length > MAX_WHOLE_DIGITS) return reject('TOO_LARGE');
