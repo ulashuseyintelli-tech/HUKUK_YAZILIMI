@@ -130,13 +130,12 @@ describeAdvanceDb('Karar 20 — ret hiçbir mali görünümü, kabul hiçbir esk
     return sums;
   };
 
-  /** Kabul: tek defter satırı, tek sahip kaydı, tek dengeli fiş; bildirim yalnız gerçekleşen giderde ve dosyaya tek müvekkil bağlıyken; eski satırlar aynı; ekstreler uyuşur. */
+  /** Kabul: tek defter satırı, tek sahip kaydı, tek dengeli fiş; bildirim yok (sentetik müvekkillerin adresi yoktur, S12); eski satırlar aynı; ekstreler uyuşur. */
   const accepted = async (path: SpendPath, clientId: string, amount: number): Promise<Record<string, string>> => {
     const rows = await history();
-    const notified = path === 'expense-actual' && (await t.db.caseClient.count({ where: { caseId: t.w.caseId } })) === 1 ? 1 : 0;
     const { ledgerId } = await t.expectSpent(path, clientId, amount);
     expect(await expectHistoryKept(rows)).toEqual({
-      BalanceLedger: 1, BalanceLedgerOwner: 1, AccountingJournalEntry: 1, AccountingJournalLine: 2, ClientNotification: notified, ClientOffset: 0,
+      BalanceLedger: 1, BalanceLedgerOwner: 1, AccountingJournalEntry: 1, AccountingJournalLine: 2, ClientNotification: 0, ClientOffset: 0,
       ExpensePayment: 0, ClientStatement: 0, ClientStatementLine: 0,
     });
     const row = await t.db.balanceLedger.findUniqueOrThrow({ where: { id: ledgerId }, include: { owners: true } });
