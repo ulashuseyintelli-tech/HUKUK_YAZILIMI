@@ -112,6 +112,15 @@ describe('Masraf avansı hareketleri', () => {
     expect(shown()).not.toContain('eksi');
   });
 
+  it('K-8: sunucu tutar yerine yalnız neden gönderirse neden yazılır, tutar uydurulmaz', async () => {
+    data = { ...OWNERSHIP, clients: [{ ...OWNERSHIP.clients[0], availableAdvanceNote: 'Kullanılabilir tutar yazılmadı.' }, OWNERSHIP.clients[1]] };
+    await openForm();
+    set('Hareket türü', 'debit');
+    set('Hareketin müvekkili', 'a');
+    expect(screen.getByText('Kullanılabilir tutar yazılmadı.')).toBeInTheDocument();
+    expect(screen.queryByText(/kullanılabilir avansı/)).toBeNull();
+  });
+
   it('karar 20: sunucu kullanılabilir avans göndermiyorsa (tek müvekkil, eski sunucu) hiçbir tutar uydurulmaz', async () => {
     await openForm();
     set('Hareket türü', 'debit');

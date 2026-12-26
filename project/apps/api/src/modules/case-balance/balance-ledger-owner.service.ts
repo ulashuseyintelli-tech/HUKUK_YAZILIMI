@@ -46,7 +46,7 @@ export class BalanceLedgerOwnerService {
       const limits = selectionRequired && balance && ownership.linkedClientIds.has(clientId) ? advanceLimits(ownership, clientId, balance) : null;
       if (!limits) return {};
       const availableAdvanceNote = limits.own && advanceNotes(limits.available, limits.own);
-      return { availableAdvance: limits.available.toFixed(2), ...(availableAdvanceNote ? { availableAdvanceNote } : {}) };
+      return { ...(limits.disclosed ? { availableAdvance: limits.disclosed.toFixed(2) } : {}), ...(availableAdvanceNote ? { availableAdvanceNote } : {}) };
     };
     /** Müvekkilin mahsup toplamı (S7, K-5): kullanılabilir avansa eklenmez. Hesabınkinden farklı para birimindeki satır toplanmaz. */
     const offsetInReview = (clientId: string) => {

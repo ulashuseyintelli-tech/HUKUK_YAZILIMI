@@ -12,7 +12,6 @@ export interface SharedCaseAdvance {
   reason: string | null;
 }
 
-const FILE_BOUND = 'Kullanılabilir tutar dosyanın avans bakiyesiyle sınırlı; öteki müvekkillerin bilgisi korunduğu için tutarı yazılmadı.';
 const MIXED_CURRENCY = 'Dosyadaki eski bir avans hareketinin para birimi avans hesabınınkinden farklı; müvekkilin avansı hesaplanamadı.';
 const LIMITED = 'Dosyada birden çok müvekkil var; müvekkilin avansı bu kurulumda hesaplanamadı.';
 
@@ -44,12 +43,10 @@ export async function readSharedCaseAdvance(
   const ledgerIds = ownership.ledger.filter((row) => row.clientId === clientId).map((row) => row.id);
   const limits = account ? advanceLimits(ownership, clientId, account) : null;
   if (!limits?.own) return { advance: { registered: null, available: null, reason: MIXED_CURRENCY }, ledgerIds };
-  const { available, own } = limits;
+  const { available, own, disclosed } = limits;
   const registered = own.spendable.plus(own.unassignedShortfall).toFixed(2);
-  // K-8: dosya bakiyesi belirliyorsa sayı, öteki müvekkilin eksisini farktan ele verir.
-  if (available.lt(own.spendable)) return { advance: { registered, available: null, reason: FILE_BOUND }, ledgerIds };
   return {
-    advance: { registered, available: Prisma.Decimal.max(available, 0).toFixed(2), reason: advanceNotes(available, own) || null },
+    advance: { registered, available: disclosed && Prisma.Decimal.max(disclosed, 0).toFixed(2), reason: advanceNotes(available, own) || null },
     ledgerIds,
   };
 }

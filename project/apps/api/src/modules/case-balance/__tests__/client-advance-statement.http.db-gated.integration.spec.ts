@@ -202,7 +202,8 @@ describeAdvanceDb('Karar 20 — ret hiçbir mali görünümü, kabul hiçbir esk
       const old = await history();
       await refused(path, t.a, 1);
       const body = await fileLimited(path, t.b, 5000);
-      expect(body.message).toMatch(/Mevcut: 4\.400,00 TL.*Müvekkilin kendi avansı yeterli/);
+      expect(body.message).toMatch(/Müvekkilin kendi avansı yeterli/);
+      expect(body.message).not.toMatch(/4\.400|600/);
       expect(await accepted(path, t.b, 4400)).toEqual({ [t.a]: '-600.00', [t.b]: '600.00' });
       await fileLimited(path, t.b, 0.01);
       await t.credit(t.a, 600);

@@ -38,7 +38,8 @@ export interface AdvanceOwnership {
   canPostActualExpense: boolean;
   /**
    * `linked`: bugün dosyaya bağlı; yalnız bunlar seçilebilir. `availableAdvance`: ortak dosyada yeni gider için kullanılabilir tutar
-   * (sunucunun ret sınırıyla aynı; eksi olabilir). Tek müvekkilli dosyada, hesap yokken ya da hesaplanamadığında gelmez.
+   * (sunucunun ret sınırıyla aynı; eksi olabilir). Tek müvekkilli dosyada, hesap yokken, hesaplanamadığında ya da
+   * tutarı dosyanın bakiyesi belirlediğinde gelmez; son durumda yalnız `availableAdvanceNote` gelir.
    * `offsetInReview`: müvekkilin incelemedeki avans mahsubu toplamı.
    * `availableAdvanceNote`: tutarın nedeni (sunucunun ret iletisindeki açıklamanın aynısı); yazılacak neden yoksa gelmez.
    */

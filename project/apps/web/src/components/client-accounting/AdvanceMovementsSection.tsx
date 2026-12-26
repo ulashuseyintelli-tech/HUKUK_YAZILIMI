@@ -236,10 +236,9 @@ function MovementForm({ caseId, fixedCurrency, caseCurrency, data, scope, busy, 
         </div>
       )}
       {data.selectionRequired && <ClientSelect id="advance-client" data={data} value={clientId} onChange={setClientId} />}
-      {available !== undefined && (
+      {(available !== undefined || availableAdvanceNote) && (
         <p className="text-xs text-gray-600 sm:col-span-2">
-          Bu müvekkilin kullanılabilir avansı: {formatMoneyString(Number(available) < 0 ? '0' : available, currency)}
-          {availableAdvanceNote && `. ${availableAdvanceNote}`}
+          {[available !== undefined && `Bu müvekkilin kullanılabilir avansı: ${formatMoneyString(Number(available) < 0 ? '0' : available, currency)}`, availableAdvanceNote].filter(Boolean).join('. ')}
         </p>
       )}
       <div>
