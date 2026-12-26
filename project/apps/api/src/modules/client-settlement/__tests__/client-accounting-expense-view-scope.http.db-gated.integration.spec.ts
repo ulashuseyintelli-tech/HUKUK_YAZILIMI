@@ -153,7 +153,9 @@ describeDb('Y-40 — müvekkil carisinde masraf görünüm kapsamı (gerçek HTT
     });
     expect(paid.status).toBe(201);
     const caseWide = [...PATHS, caseMovements(w.caseId), 'movements?group=CASE_CONTEXT', 'movements?group=bilinmeyen'];
-    const before = await get(actors.none, 'movements'); // bayrak kapalı: bugünkü davranış, satır görünür
+    // S41: ortak dosyada öteki alacaklının satırı bayrak kapalıyken de yazılmaz.
+    for (const path of caseWide) expect(JSON.stringify((await get(actors.none, path)).body)).not.toMatch(numberTrace('777'));
+    const before = await http.get(actors.none, `/clients/${other}/accounting/movements`); // satır kendi müvekkilinin carisindedir
     expect(before.body.data.items.filter((i: { sourceType: string }) => i.sourceType === 'CASE_BALANCE').map((i: { amount: string }) => i.amount)).toEqual(['777']);
     expect(JSON.stringify(before.body)).toMatch(numberTrace('777')); // olumlu kontrol: arama gerçek tutarı bulur
 

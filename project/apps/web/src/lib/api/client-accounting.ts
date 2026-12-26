@@ -165,10 +165,15 @@ export interface ClientCaseBreakdownItem {
   advanceBalance: string;
   /** B02-EK-4 — bu para biriminde avans hesabı var mı; eski sunucuda yoktur, yokluğu "hesap yok" anlamına GELMEZ. */
   advanceAccountExists?: boolean;
+  /** Yalnız ortak dosyada gelir; o dosyada `advanceBalance` yerine bu gösterilir. */
+  advanceShared?: SharedCaseAdvance;
   needsReview: boolean;
   /** G1 — eski sunucuda yoktur (eklemeli alan); yokluğu "kapsam dışı yok" anlamına GELMEZ, yalnız bilgi verilemez. */
   paraBirimiKapsami?: ClientCaseCurrencyScope;
 }
+
+/** S41 — ortak dosyada müvekkilin avansı; `null` tutarın nedeni `reason` içindedir. Öteki müvekkilin ya da dosyanın tutarı gelmez. */
+export interface SharedCaseAdvance { registered: string | null; available: string | null; reason: string | null }
 
 /** Faz A — Müvekkil Genel Cari (client-level read-only projection). Tutarlar Decimal-string. */
 export interface ClientAccountingSummary {
@@ -191,6 +196,8 @@ export interface ClientAccountingSummary {
     advanceBalance: string;
     /** B02-EK-4 — dosyalardan en az birinde avans hesabı var mı; eski sunucuda yoktur. */
     advanceAccountExists?: boolean;
+    /** S41 — toplamda ortak dosya varsa ne toplandığı. */
+    advanceNote?: string;
   };
   needsReview: boolean;
   caseBreakdown: ClientCaseBreakdownItem[];
@@ -265,9 +272,9 @@ export interface ClientAccountingNativeGroup {
   currency: string;
   clientScoped: ClientAccountingSummary['clientScoped'] & { offsetApplied: string };
   // `advanceAccountExists` opsiyonel kalır: eski sunucunun yanıtı da geçerlidir (B02-EK-4).
-  caseScopedContext: Required<Omit<ClientAccountingSummary['caseScopedContext'], 'advanceAccountExists'>> & Pick<ClientAccountingSummary['caseScopedContext'], 'advanceAccountExists'>;
+  caseScopedContext: Required<Omit<ClientAccountingSummary['caseScopedContext'], 'advanceAccountExists' | 'advanceNote'>> & Pick<ClientAccountingSummary['caseScopedContext'], 'advanceAccountExists' | 'advanceNote'>;
   needsReview: boolean;
-  caseBreakdown: Array<Required<Omit<ClientCaseBreakdownItem, 'paraBirimiKapsami' | 'advanceAccountExists'>> & Pick<ClientCaseBreakdownItem, 'advanceAccountExists'> & {
+  caseBreakdown: Array<Required<Omit<ClientCaseBreakdownItem, 'paraBirimiKapsami' | 'advanceAccountExists' | 'advanceShared'>> & Pick<ClientCaseBreakdownItem, 'advanceAccountExists' | 'advanceShared'> & {
     currency: string; offsetPayableApplied: string; offsetExpenseApplied: string;
   }>;
 }

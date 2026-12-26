@@ -29,6 +29,7 @@ import {
   ROLE_LABELS,
   type ClientAccountingCase,
 } from '@/lib/api/client-accounting';
+import { sharedAdvanceText } from '@/components/client-accounting/AdvanceAmount';
 import { PayoutCreateModal } from '@/components/client-accounting/PayoutCreateModal';
 import { PendingPayoutRequests } from '@/components/client-accounting/PendingPayoutRequests';
 import { AdvanceMovementsSection } from '@/components/client-accounting/AdvanceMovementsSection';
@@ -97,6 +98,16 @@ export default function ClientAccountingPage() {
     queryFn: () => clientAccountingApi.getCaseBalance(caseId!),
     enabled: !!caseId,
   });
+
+  // S41: ortak dosyada kart dosya toplamını değil bu müvekkilin avansını gösterir. Anahtar, avans hareketi yazılınca kartla birlikte yenilenir.
+  const advanceCurrency = balanceQ.data?.exists ? balanceQ.data.currency : null;
+  const clientAdvanceQ = useQuery({
+    queryKey: ['client-accounting-balance', caseId, 'client', clientId, advanceCurrency],
+    queryFn: () => clientAccountingApi.getClientSummary(clientId, advanceCurrency!),
+    enabled: !!caseId && !!clientId && !!advanceCurrency,
+  });
+  const clientAdvance = clientAdvanceQ.data?.caseBreakdown.find((row) => row.caseId === caseId);
+  const sharedAdvance = clientAdvance?.advanceShared;
 
   // Kart 5 — Borçlu tahsilatı (calculation-summary.toplamTahsilat, dosya-level)
   const collectionQ = useQuery({
@@ -265,18 +276,23 @@ export default function ClientAccountingPage() {
           accent="text-slate-600"
           valueAccent="text-slate-800"
           title="Masraf/Avans Bakiyesi"
-          loading={balanceQ.isLoading}
-          error={balanceQ.isError}
-          errorText={readRefusalText(balanceQ.error, 'Yüklenemedi.')}
-          fetching={balanceQ.isFetching}
+          loading={balanceQ.isLoading || clientAdvanceQ.isLoading}
+          error={balanceQ.isError || clientAdvanceQ.isError || (clientAdvanceQ.isSuccess && !clientAdvance)}
+          errorText={readRefusalText(balanceQ.error ?? clientAdvanceQ.error, 'Yüklenemedi.')}
+          fetching={balanceQ.isFetching || clientAdvanceQ.isFetching}
           value={
             balanceQ.data
               ? balanceQ.data.exists === false
                 ? NO_ADVANCE_RECORD
-                : formatMoneyString(balanceQ.data.balance, balanceQ.data.currency)
+                : sharedAdvance
+                  ? sharedAdvance.registered === null ? '—' : formatMoneyString(sharedAdvance.registered, balanceQ.data.currency)
+                  : formatMoneyString(balanceQ.data.balance, balanceQ.data.currency)
               : null
           }
-          note="Seçili dosyanın masraf avansı bakiyesi. Müvekkile yapılan ödemeler burada yer almaz."
+          sub={sharedAdvance && advanceCurrency ? sharedAdvanceText(sharedAdvance, advanceCurrency) : undefined}
+          note={sharedAdvance
+            ? 'Dosyada birden çok müvekkil var; bu müvekkilin kayıtlı masraf avansıdır. Dosya toplamı gösterilmez.'
+            : 'Seçili dosyanın masraf avansı bakiyesi. Müvekkile yapılan ödemeler burada yer almaz.'}
         />
 
         {/* 5 — Borçlu Tahsilatı */}

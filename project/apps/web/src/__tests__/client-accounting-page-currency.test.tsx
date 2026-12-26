@@ -292,9 +292,41 @@ describe('Müvekkil Muhasebesi sayfası — para birimi', () => {
     it('KONTROL: kayıt varsa (exists:true) tutar kendi para birimiyle yazılır', async () => {
       nav.search = 'caseId=caseT';
       accounting.getCaseBalance.mockResolvedValue({ exists: true, balance: '600', currency: 'TRY' });
+      accounting.getClientSummary.mockResolvedValue({ caseBreakdown: [{ caseId: 'caseT', advanceBalance: '600' }] });
       renderPage();
       await waitForCards();
       expect(cardValue('Masraf/Avans Bakiyesi').value).toBe('₺600,00');
+    });
+  });
+
+  describe('S41 — ortak dosyada avans kartı', () => {
+    beforeEach(() => {
+      nav.search = 'caseId=caseT';
+      accounting.getCaseBalance.mockResolvedValue({ exists: true, balance: '1234', currency: 'TRY' });
+    });
+    const open = async (advanceShared: unknown) => {
+      accounting.getClientSummary.mockResolvedValue({ caseBreakdown: [{ caseId: 'caseT', advanceBalance: '1000', advanceShared }] });
+      renderPage();
+      await waitForCards();
+      expect(accounting.getClientSummary).toHaveBeenCalledWith('c1', 'TRY');
+      expect(sectionOf('Masraf/Avans Bakiyesi').textContent).not.toContain('1.234');
+      return cardValue('Masraf/Avans Bakiyesi');
+    };
+
+    it('müvekkilin kayıtlı ve kullanılabilir avansı yazılır; dosya toplamı yazılmaz', async () => {
+      expect(await open({ registered: '1000.00', available: '900.00', reason: 'Sentetik neden.' }))
+        .toEqual({ value: '₺1.000,00', sub: 'Kullanılabilir: ₺900,00. Sentetik neden.' });
+    });
+
+    it('hesaplanamayan avansta sayı uydurulmaz, neden yazılır', async () => {
+      expect(await open({ registered: null, available: null, reason: 'Hesaplanamadı.' })).toEqual({ value: '—', sub: 'Hesaplanamadı.' });
+    });
+
+    it('müvekkilin avansı okunamazsa dosya toplamı gösterilmez', async () => {
+      accounting.getClientSummary.mockRejectedValue(new Error('Bağlantı kesildi'));
+      renderPage();
+      await waitFor(() => expect(sectionOf('Masraf/Avans Bakiyesi').textContent).toContain('Yüklenemedi.'));
+      expect(sectionOf('Masraf/Avans Bakiyesi').textContent).not.toContain('1.234');
     });
   });
 });
