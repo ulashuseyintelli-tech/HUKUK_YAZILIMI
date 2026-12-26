@@ -8,6 +8,7 @@
  */
 
 import { Injectable, Logger } from '@nestjs/common';
+import { WorkflowStage } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { writeCaseInOrder } from '@/common/case-task-order';
 import { needsObjectionReview, OBJECTION_REVIEW_STAGE_MESSAGE } from '../../automation/objection-review';
@@ -204,6 +205,16 @@ export class StateMachineService {
           newVersion: currentState.version,
           previousState: currentState.currentState,
           newState: currentState.currentState,
+        };
+      }
+
+      // S3: eski aşama adlarından yalnız INITIAL dosya aşamasıdır; ötekilerin karşılığı teyit bekler, tahminle eşlenmez
+      if (!Object.prototype.hasOwnProperty.call(WorkflowStage, transitionResult.targetState!)) {
+        return {
+          success: false,
+          code: 'INVALID_TRANSITION',
+          errorMessage: 'Bu işlemin geçeceği aşamanın dosyadaki karşılığı henüz belirlenmedi; aşama değiştirilmedi.',
+          previousState: currentState.currentState,
         };
       }
 
