@@ -20,6 +20,7 @@ import { Test } from '@nestjs/testing';
 import { Prisma, PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import * as request from 'supertest';
+import { proveTestIdentities } from '../../modules/office-approval/__tests__/synthetic-tckn.fixture';
 import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
 import { F03_PREVIEW_ROUTES, F03_WRITE_ROUTES } from '../f03-write-matrix';
 import { f03DraftDocument, f03PreviewCalls } from './f03-preview-calls';
@@ -123,6 +124,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     staffId = (await db.staffMember.create({ data: { tenantId, officeId, firstName: 'Sentetik', lastName: 'Personel', staffType: 'SEKRETER' } })).id;
     admin = await person(officeId, 'yonetici', 'ADMIN', 'PARTNER');
     lawyer = await person(officeId, 'avukat', 'USER', 'LAWYER');
+    await proveTestIdentities(db, tenantId, [admin.userId, lawyer.userId]); // kontrol kararı iki kanıtlı kişi ister (R06 / S34)
   });
 
   afterAll(async () => {
