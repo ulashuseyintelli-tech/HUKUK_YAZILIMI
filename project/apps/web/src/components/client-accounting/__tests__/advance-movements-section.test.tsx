@@ -539,10 +539,10 @@ describe('Masraf avansı hareketleri', () => {
     set('Hareket türü', 'expense-actual');
     expect(screen.queryByLabelText('Hareketin müvekkili')).not.toBeInTheDocument();
     expect(screen.getByText(/bildirim e-postası gönderebilir/)).toBeInTheDocument();
-    for (const bad of ['', '0', '1.250,50', '-5', '1,234']) {
+    for (const [bad, message] of [['', 'Tutar girin'], ['0', 'sıfırdan büyük'], ['1.250,50', 'Binlik ayraç kullanmadan'], ['-5', 'Geçerli bir tutar'], ['1,234', 'Binlik ayraç kullanmadan']]) {
       set(/Tutar/, bad);
       save();
-      expect(await screen.findByRole('alert')).toHaveTextContent('Geçerli bir tutar');
+      expect(await screen.findByRole('alert')).toHaveTextContent(message);
     }
     expect(posts()).toEqual([]);
     set(/Tutar/, '25');

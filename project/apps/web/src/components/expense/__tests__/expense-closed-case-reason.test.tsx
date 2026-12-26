@@ -56,7 +56,7 @@ describe("ExpenseRequestModal — kapalı dosya uyarısı ve gerekçe", () => {
   const reasonField = () => screen.getByLabelText("Kapalı dosyada masraf gerekçesi (zorunlu)");
   const fillManual = async () => {
     await waitFor(() => expect(mocked.getExpenseCatalog).toHaveBeenCalled());
-    fireEvent.change(screen.getAllByRole("spinbutton")[0], { target: { value: "252" } });
+    fireEvent.change(screen.getAllByLabelText(/ tutarı$/)[0], { target: { value: "252" } });
   };
 
   beforeEach(() => {

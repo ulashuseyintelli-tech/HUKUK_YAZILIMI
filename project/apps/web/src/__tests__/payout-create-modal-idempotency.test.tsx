@@ -58,7 +58,7 @@ describe('PayoutCreateModal — request happy path (PAYOUT-APPROVAL-2 PR-2b)', (
 
     await waitFor(() => expect(requestPayoutMock).toHaveBeenCalledTimes(1));
     expect(requestPayoutMock).toHaveBeenCalledWith(
-      expect.objectContaining({ caseId: 'case-1', caseClientId: 'cc-1', amount: '400', currency: 'TRY' }),
+      expect.objectContaining({ caseId: 'case-1', caseClientId: 'cc-1', amount: '400.00', currency: 'TRY' }),
     );
     await waitFor(() => expect(onSuccess).toHaveBeenCalledWith({ requested: true, approvalRequestId: 'oar-1', status: 'PENDING_APPROVAL' }));
   });

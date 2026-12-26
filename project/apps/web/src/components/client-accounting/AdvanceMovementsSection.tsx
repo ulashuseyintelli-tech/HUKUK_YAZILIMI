@@ -10,6 +10,7 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import { classifyExpensePaymentFailure } from '@/lib/expense-payment-attempt';
 import { createIdempotencyKey } from '@/lib/idempotency-key';
+import { resolveMoneyInput } from '@/lib/money-input';
 import { formatMoneyString, type CaseBalanceInfo } from '@/lib/api/client-accounting';
 import { caseBalanceOwnerApi, type AdvanceMovement, type AdvanceMovementKind, type AdvanceOwnership } from '@/lib/api/case-balance-owner';
 import { AccountingTable } from './AccountingTable';
@@ -19,8 +20,6 @@ const KIND_LABELS: Record<AdvanceMovementKind, string> = { credit: 'Avans', debi
 /** Uyarıdaki gönderim ile listedeki satır eşleştirilebilsin diye ikisi de aynı biçimde (tarih + saat) yazılır. */
 const dateTime = (value: string | number) => new Date(value).toLocaleString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 const field = 'w-full border rounded px-3 py-2 text-sm';
-/** Türkçe / düz ondalık, en çok iki hane; binlik ayraç yorumlanmaz (yanlış tutar yazılmasın). */
-const AMOUNT = /^\d{1,13}([.,]\d{1,2})?$/;
 
 function movementLabel(row: AdvanceMovement) {
   if (row.entryKind === 'EXPENSE_ACTUAL') return KIND_LABELS['expense-actual'];
@@ -173,10 +172,11 @@ function MovementForm({ caseId, fixedCurrency, caseCurrency, data, scope, busy, 
     event.preventDefault();
     if (advanceAttemptInFlight(scope)) return;
     clearAdvanceRefusal(scope); // önceki denemenin ret metni yeni denemeyle karışmasın
-    if (!AMOUNT.test(amount.trim()) || Number(amount.trim().replace(',', '.')) <= 0) return setError('Geçerli bir tutar girin (örnek: 1250,50).');
+    const resolved = resolveMoneyInput(amount);
+    if (!resolved.ok) return setError(resolved.message);
     if (data.selectionRequired && !clientId) return setError('Bu dosyada birden çok müvekkil var; hareketin müvekkilini seçin.');
     if (!currency) return setError('Avans hesabının para birimini seçin.');
-    const input = { amount: Number(amount.trim().replace(',', '.')), currency, ...(description.trim() ? { description: description.trim() } : {}), ...(clientId ? { clientId } : {}) };
+    const input = { amount: Number(resolved.amount), currency, ...(description.trim() ? { description: description.trim() } : {}), ...(clientId ? { clientId } : {}) };
     setError('');
     let attempt: { key: string; resend: boolean };
     try {

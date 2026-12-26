@@ -48,8 +48,11 @@ describe('kanonik içerik', () => {
     expect(canonicalPaymentAmount('600.5')).toBe('600.50');
     expect(canonicalPaymentAmount('0600.50')).toBe('600.50');
     expect(canonicalPaymentAmount('0.10')).toBe('0.10');
-    expect(canonicalPaymentAmount('9007199254740993.10')).toBe('9007199254740993.10');
-    for (const bad of ['', '0', '0.00', '-5', '1.234', '1,50', 'abc', '1e3', ' ']) expect([bad, canonicalPaymentAmount(bad)]).toEqual([bad, null]);
+    // Talimat tercihi (26.12.2026): virgüllü ve noktalı ondalık aynı tutardır; aynı içerik aynı işlem anahtarını korur.
+    expect(canonicalPaymentAmount('1,50')).toBe('1.50');
+    expect(canonicalPaymentAmount('100,00')).toBe(canonicalPaymentAmount('100.00'));
+    expect(canonicalPaymentAmount('9007199254740.93')).toBe('9007199254740.93');
+    for (const bad of ['', '0', '0.00', '-5', '1.234', '1,234', '1.234,50', '10000000000000', 'abc', '1e3', ' ']) expect([bad, canonicalPaymentAmount(bad)]).toEqual([bad, null]);
   });
   it('tutar ya da tarih geçersizse içerik yoktur; referans kırpılır', () => {
     expect(canonicalPaymentContent({ amount: '600', date: '2031-03-09', method: 'CASH', reference: '  R1 ' }))

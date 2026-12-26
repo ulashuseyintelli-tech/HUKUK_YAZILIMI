@@ -99,7 +99,7 @@ async function fillManualAndCheckSend() {
   await waitFor(() => {
     expect(mocked.getExpenseCatalog).toHaveBeenCalled();
   });
-  const amount = screen.getAllByRole("spinbutton")[0] as HTMLInputElement;
+  const amount = screen.getAllByLabelText(/ tutarı$/)[0] as HTMLInputElement;
   fireEvent.change(amount, { target: { value: "252" } });
   fireEvent.click(screen.getByLabelText("Oluşturduktan sonra e-posta gönderim onayı iste"));
 }
@@ -518,7 +518,7 @@ describe("ExpenseRequestModal — Oluştur ve Gönder", () => {
     fireEvent.click(sendButton());
     await screen.findByTestId("expense-send-result");
 
-    const amount = screen.getAllByRole("spinbutton")[0] as HTMLInputElement;
+    const amount = screen.getAllByLabelText(/ tutarı$/)[0] as HTMLInputElement;
     expect(amount.closest("fieldset")?.disabled).toBe(true);
   });
 
@@ -571,7 +571,7 @@ describe("ExpenseRequestModal — Oluştur ve Gönder", () => {
     await waitFor(() => {
       expect(mocked.getExpenseCatalog).toHaveBeenCalled();
     });
-    fireEvent.change(screen.getAllByRole("spinbutton")[0] as HTMLInputElement, { target: { value: "252" } });
+    fireEvent.change(screen.getAllByLabelText(/ tutarı$/)[0] as HTMLInputElement, { target: { value: "252" } });
 
     fireEvent.click(screen.getByRole("button", { name: "Oluştur" }));
     await waitFor(() => {
@@ -588,7 +588,7 @@ describe("ExpenseRequestModal — Oluştur ve Gönder", () => {
     await waitFor(() => {
       expect(mocked.getExpenseCatalog).toHaveBeenCalled();
     });
-    fireEvent.change(screen.getAllByRole("spinbutton")[0] as HTMLInputElement, { target: { value: "252" } });
+    fireEvent.change(screen.getAllByLabelText(/ tutarı$/)[0] as HTMLInputElement, { target: { value: "252" } });
     fireEvent.click(screen.getByLabelText(/Kendim karşıladım/));
 
     fireEvent.click(screen.getByRole("button", { name: "Karşıladım & Kaydet" }));
@@ -608,7 +608,7 @@ describe("ExpenseRequestModal — Oluştur ve Gönder", () => {
       expect(mocked.getExpenseCatalog).toHaveBeenCalled();
     });
     expect(screen.getByText("Bu kaydı yalnız büro ortağı ya da yöneticisi yapabilir.")).toBeInTheDocument();
-    const amount = screen.getAllByRole("spinbutton")[0] as HTMLInputElement;
+    const amount = screen.getAllByLabelText(/ tutarı$/)[0] as HTMLInputElement;
     const paidByLawyer = screen.getByLabelText(/Kendim karşıladım/) as HTMLInputElement;
     fireEvent.change(amount, { target: { value: "252" } });
     fireEvent.click(paidByLawyer);

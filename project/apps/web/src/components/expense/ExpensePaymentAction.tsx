@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import { createIdempotencyKey } from '@/lib/idempotency-key';
 import { toActionError } from '@/lib/action-error';
+import { resolveMoneyInput } from '@/lib/money-input';
 import {
   canonicalPaymentContent, clearStoredAttempt, decideExpensePaymentAttempt, readStoredAttempt, reconcileExpensePaymentAttempt,
   writeStoredAttempt, type ExpensePaymentReconciliation, type ExpensePaymentScope, type StoredExpensePaymentAttempt,
@@ -117,8 +118,10 @@ export function ExpensePaymentAction({ expenseId, caseId, status, onRecorded }: 
     if (pending.current || !currency || closed) return;
     pending.current = true; setBusy(true); setOutcome(null);
     try {
+      const resolved = resolveMoneyInput(amount);
+      if (!resolved.ok) { setOutcome({ key, ok: false, message: resolved.message }); return; }
       const content = canonicalPaymentContent({ amount, date, method, reference });
-      if (!content) { setOutcome({ key, ok: false, message: 'Pozitif tutar ve ödeme tarihi gereklidir.' }); return; }
+      if (!content) { setOutcome({ key, ok: false, message: 'Geçerli bir ödeme tarihi seçin.' }); return; }
       let decision;
       try {
         decision = decideExpensePaymentAttempt({
