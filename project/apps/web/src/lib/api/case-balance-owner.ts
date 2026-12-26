@@ -43,6 +43,11 @@ export interface AdvanceOwnership {
   rows: AdvanceMovement[];
 }
 
+/** Gerçekleşen masrafın müvekkile bildirimi (S12); masraf her durumda yazılmıştır. */
+export type ExpenseActualNotification =
+  | { outcome: 'QUEUED_AND_DISPATCHED' | 'QUEUED' | 'PREPARED_NOT_SENT' | 'ALREADY_POSTED_NO_NEW_INTENT' }
+  | { outcome: 'NOT_PREPARED'; reason: 'CLIENT_INACTIVE' | 'RECIPIENT_MISSING' };
+
 const base = (caseId: string) => `/cases/${encodeURIComponent(caseId)}/balance`;
 
 export const caseBalanceOwnerApi = {
@@ -58,9 +63,9 @@ export const caseBalanceOwnerApi = {
     kind: AdvanceMovementKind,
     input: { amount: number; currency: string; description?: string; clientId?: string },
     key: string,
-  ): Promise<{ ledgerId: string }> {
+  ): Promise<{ ledgerId: string; notification?: ExpenseActualNotification }> {
     // `apiClient.post` başlık taşımaz; anahtar başlığı için `request` kullanılır.
-    return apiClient.request<{ ledgerId: string }>(`${base(caseId)}/${kind}`, {
+    return apiClient.request<{ ledgerId: string; notification?: ExpenseActualNotification }>(`${base(caseId)}/${kind}`, {
       method: 'POST',
       ...(kind === 'expense-actual'
         ? { body: JSON.stringify({ ...input, postingKey: key }) }

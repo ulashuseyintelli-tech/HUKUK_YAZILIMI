@@ -11,7 +11,7 @@ import { useAuth } from '@/lib/auth-context';
 import { classifyExpensePaymentFailure } from '@/lib/expense-payment-attempt';
 import { createIdempotencyKey } from '@/lib/idempotency-key';
 import { formatMoneyString, type CaseBalanceInfo } from '@/lib/api/client-accounting';
-import { caseBalanceOwnerApi, type AdvanceMovement, type AdvanceMovementKind, type AdvanceOwnership } from '@/lib/api/case-balance-owner';
+import { caseBalanceOwnerApi, type AdvanceMovement, type AdvanceMovementKind, type AdvanceOwnership, type ExpenseActualNotification } from '@/lib/api/case-balance-owner';
 import { AccountingTable } from './AccountingTable';
 import { actionRefusalText, readRefusalText } from './read-refusal';
 
@@ -21,6 +21,13 @@ const dateTime = (value: string | number) => new Date(value).toLocaleString('tr-
 const field = 'w-full border rounded px-3 py-2 text-sm';
 /** Türkçe / düz ondalık, en çok iki hane; binlik ayraç yorumlanmaz (yanlış tutar yazılmasın). */
 const AMOUNT = /^\d{1,13}([.,]\d{1,2})?$/;
+
+/** Masrafın müvekkile bildirimi: gönderilmediyse neden (S12). */
+function notificationText(notification: ExpenseActualNotification | undefined) {
+  if (notification?.outcome === 'PREPARED_NOT_SENT') return ' Müvekkile bildirim hazırlandı; dosyada birden çok müvekkil olduğu için gönderilmedi.';
+  if (notification?.outcome !== 'NOT_PREPARED') return '';
+  return notification.reason === 'CLIENT_INACTIVE' ? ' Müvekkil pasif olduğu için bildirim hazırlanmadı.' : ' Müvekkilin e-posta adresi olmadığı için bildirim hazırlanmadı.';
+}
 
 function movementLabel(row: AdvanceMovement) {
   if (row.entryKind === 'EXPENSE_ACTUAL') return KIND_LABELS['expense-actual'];
@@ -93,7 +100,7 @@ export function AdvanceMovementsSection({ caseId, caseCurrency, account, account
         {/* key: hesabın para birimi form açıkken belirlenirse yazılmış tutar başka para birimine taşınmaz, form baştan açılır. */}
         {data?.canWrite && writing && account && scope && <MovementForm key={fixedCurrency ?? 'secim'} caseId={caseId} fixedCurrency={fixedCurrency} caseCurrency={caseCurrency} data={data} scope={scope} busy={!!inFlight}
           onCancel={() => { clearAdvanceRefusal(scope); setWriting(false); }} onUncertain={refresh}
-          onDone={(resend) => { setWriting(false); done(resend ? 'Hareket kaydedildi. Bu, sonucu belirsiz kalan gönderiminizin tekrarıdır; ikinci hareket oluşmadı. Aynı bilgilerle ayrı bir hareket gerekiyorsa yeniden ekleyin.' : 'Hareket kaydedildi.'); }} />}
+          onDone={(resend, notification) => { setWriting(false); done(resend ? 'Hareket kaydedildi. Bu, sonucu belirsiz kalan gönderiminizin tekrarıdır; ikinci hareket oluşmadı. Aynı bilgilerle ayrı bir hareket gerekiyorsa yeniden ekleyin.' : `Hareket kaydedildi.${notificationText(notification)}`); }} />}
         {data && (data.rows.length === 0 ? <p className="text-sm text-gray-500 py-4 text-center">Avans hareketi yok.</p> : (
           <div className="overflow-auto border rounded-lg">
             <AccountingTable head={<><th>Tarih</th><th>Tür</th><th className="text-right">Tutar</th><th>Açıklama</th><th>Müvekkil</th><th /></>}>
@@ -157,7 +164,7 @@ function ClientSelect({ id, data, value, onChange }: { id: string; data: Advance
 
 function MovementForm({ caseId, fixedCurrency, caseCurrency, data, scope, busy, onCancel, onDone, onUncertain }: {
   caseId: string; fixedCurrency: string | null; caseCurrency: string; data: AdvanceOwnership;
-  scope: string; busy: boolean; onCancel: () => void; onDone: (resend: boolean) => void; onUncertain: () => void;
+  scope: string; busy: boolean; onCancel: () => void; onDone: (resend: boolean, notification?: ExpenseActualNotification) => void; onUncertain: () => void;
 }) {
   const [kind, setKind] = useState<AdvanceMovementKind>('credit');
   const [chosenCurrency, setChosenCurrency] = useState('');
@@ -183,9 +190,9 @@ function MovementForm({ caseId, fixedCurrency, caseCurrency, data, scope, busy, 
       attempt = beginAdvanceAttempt(scope, JSON.stringify([kind, input]), () => createIdempotencyKey('advance'));
     } catch (e) { return setError(actionRefusalText(e, 'Hareket kaydedilemedi.')); }
     try {
-      await caseBalanceOwnerApi.write(caseId, kind, input, attempt.key);
+      const { notification } = await caseBalanceOwnerApi.write(caseId, kind, input, attempt.key);
       finishAdvanceAttempt(scope, attempt.key, null);
-      onDone(attempt.resend);
+      onDone(attempt.resend, notification);
     } catch (e) {
       // Sunucu kesin ret vermediyse kayıt yazılmış olabilir, "yapılmadı" denmez. Yinelemenin reddi ilk gönderimi açıklamaz.
       const failure = classifyExpensePaymentFailure(e, attempt.resend);
@@ -229,8 +236,12 @@ function MovementForm({ caseId, fixedCurrency, caseCurrency, data, scope, busy, 
         <label htmlFor="advance-description" className="block text-xs font-medium text-gray-600 mb-1">Açıklama</label>
         <input id="advance-description" className={field} value={description} onChange={(e) => setDescription(e.target.value)} />
       </div>
-      {kind === 'expense-actual' && !data.selectionRequired && (
-        <p className="text-xs text-amber-800 sm:col-span-2">Bu kayıt müvekkile “gerçekleşen masraf” bildirim e-postası gönderebilir.</p>
+      {kind === 'expense-actual' && (
+        <p className="text-xs text-amber-800 sm:col-span-2">
+          {data.selectionRequired
+            ? 'Seçilen müvekkile “gerçekleşen masraf” bildirimi hazırlanır; dosyada birden çok müvekkil olduğu için kendiliğinden gönderilmez.'
+            : 'Bu kayıt müvekkile “gerçekleşen masraf” bildirim e-postası gönderebilir.'}
+        </p>
       )}
       {error && <p role="alert" className="text-sm text-red-600 sm:col-span-2">{error}</p>}
       <div className="flex justify-end gap-2 sm:col-span-2">

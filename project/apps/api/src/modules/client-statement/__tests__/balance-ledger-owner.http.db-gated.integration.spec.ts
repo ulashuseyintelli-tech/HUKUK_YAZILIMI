@@ -149,7 +149,7 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
       const debit = await write('debit', { clientId: clientB, amount: 40 });
       const actual = await write('expense-actual', { clientId: clientB, amount: 25 });
       expect([credit.status, debit.status, actual.status]).toEqual([201, 201, 201]);
-      expect(actual.body.notification).toEqual({ outcome: 'RECIPIENT_SCOPE_AMBIGUOUS' }); // yeni gönderim kuralı üretilmez
+      expect(actual.body.notification).toEqual({ outcome: 'NOT_PREPARED', reason: 'RECIPIENT_MISSING' }); // S12: sentetik müvekkilin e-posta adresi yok
       for (const res of [credit, debit, actual]) {
         expect((await owners(res.body.ledgerId)).map((o) => [o.clientId, o.basis, o.version, o.createdById, o.tenantId])).toEqual([[clientB, 'SELECTED', 1, w.adminId, w.tenantId]]);
         await inOctober(res.body.ledgerId);

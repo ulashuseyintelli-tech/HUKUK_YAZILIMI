@@ -550,6 +550,25 @@ describe('Masraf avansı hareketleri', () => {
     await waitFor(() => expect(posts()).toEqual([{ path: '/cases/case-1/balance/expense-actual', key: undefined, body: { amount: 25, currency: 'TRY', postingKey: expect.stringMatching(/.{16,}/) } }]));
   });
 
+  it('S12: ortak dosyada bildirimin gönderilmeyeceği önceden yazılır; sonuç neden hazırlanmadığını / gönderilmediğini söyler', async () => {
+    const write = async (notification: unknown) => {
+      hold = Promise.resolve({ ledgerId: 'yeni', notification });
+      await openForm();
+      set('Hareket türü', 'expense-actual');
+      expect(screen.getByText(/kendiliğinden gönderilmez/)).toBeInTheDocument();
+      expect(screen.queryByText(/gönderebilir/)).not.toBeInTheDocument();
+      set('Hareketin müvekkili', 'a');
+      set(/Tutar/, '25');
+      save();
+      const text = (await screen.findByText(/^Hareket kaydedildi\./)).textContent;
+      cleanup();
+      return text;
+    };
+    expect(await write({ outcome: 'PREPARED_NOT_SENT' })).toBe('Hareket kaydedildi. Müvekkile bildirim hazırlandı; dosyada birden çok müvekkil olduğu için gönderilmedi.');
+    expect(await write({ outcome: 'NOT_PREPARED', reason: 'CLIENT_INACTIVE' })).toBe('Hareket kaydedildi. Müvekkil pasif olduğu için bildirim hazırlanmadı.');
+    expect(await write({ outcome: 'NOT_PREPARED', reason: 'RECIPIENT_MISSING' })).toBe('Hareket kaydedildi. Müvekkilin e-posta adresi olmadığı için bildirim hazırlanmadı.');
+  });
+
   it('belgeli atama: gerekçe ve belge zorunlu; ilk atama önceki kaydı göstermez, düzeltme gösterir; tutar gönderilmez', async () => {
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'Müvekkili belirle' }));

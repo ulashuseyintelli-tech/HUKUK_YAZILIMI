@@ -2,10 +2,11 @@ import { Injectable, NotFoundException, BadRequestException, ConflictException, 
 import { Prisma } from '@prisma/client';
 import { limited } from '../../common/f03-boundary';
 import { PrismaService } from '@/prisma/prisma.service';
+import { clientEmailRecipient } from '../client-notification/client-email-recipient';
 import { ClientNotificationService } from '@/modules/client-notification/client-notification.service';
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
 import { assertAdvanceCovers, lockCaseAdvance } from './advance-sufficiency';
-import { assertAdvanceActor, recordWriteOwner, replayOwnerMatches, resolveWriteOwner, spendOwnerFrom } from './balance-ledger-owner';
+import { assertAdvanceActor, clientSelectionRequired, recordWriteOwner, replayOwnerMatches, resolveWriteOwner, spendOwnerFrom } from './balance-ledger-owner';
 import { isSystemRecordSource, loadCaseOwnership } from '@/modules/client-statement/client-statement-case-ownership';
 import {
   AccountingJournalWriterService,
@@ -96,7 +97,10 @@ export interface PostExpenseActualResult {
   notification:
     | { outcome: 'QUEUED_AND_DISPATCHED'; notificationId: string; dispatchStatus: string }
     | { outcome: 'QUEUED'; notificationId: string }
-    | { outcome: 'RECIPIENT_SCOPE_AMBIGUOUS' }
+    /** Ortak dosya: seçilen müvekkile hazırlandı, kendiliğinden gönderilmedi (S12). */
+    | { outcome: 'PREPARED_NOT_SENT'; notificationId: string }
+    /** Masraf yazıldı; masrafın müvekkili pasif ya da e-posta adresi yok (S12). */
+    | { outcome: 'NOT_PREPARED'; reason: 'CLIENT_INACTIVE' | 'RECIPIENT_MISSING' }
     | { outcome: 'ALREADY_POSTED_NO_NEW_INTENT' };
 }
 
@@ -576,43 +580,18 @@ export class CaseBalanceService {
 
     const currency = this.requireAdvanceCurrency(dto.currency);
 
-    // Dosya + KESİN creditor müvekkil çözümü (tek source-of-truth aday kümesi; belirsiz → gönderim yok).
     const caseRow = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
       select: {
         id: true,
-        clientId: true,
         fileNumber: true,
         executionFileNumber: true,
-        caseClients: { select: { clientId: true } },
       },
     });
     if (!caseRow) {
       throw new NotFoundException('Dava bulunamadı');
     }
-    const candidateClientIds = new Set<string>(caseRow.caseClients.map((cc) => cc.clientId));
-    if (caseRow.clientId) candidateClientIds.add(caseRow.clientId);
-    const recipientClientId = candidateClientIds.size === 1 ? [...candidateClientIds][0] : null;
-
-    // Bildirim token'ları (POL-4: yalnız insan-okur alanlar; raw iç ID YOK; tr-TR biçim).
-    let tokens: Record<string, string> | null = null;
-    if (recipientClientId) {
-      const [client, office] = await Promise.all([
-        this.prisma.client.findFirst({ where: { id: recipientClientId, tenantId }, select: { displayName: true, name: true } }),
-        this.prisma.office.findFirst({ where: { tenantId }, select: { name: true, phone: true } }),
-      ]);
-      tokens = {
-        clientName: client?.displayName || client?.name || 'Müvekkil',
-        caseFileNumber: caseRow.fileNumber ?? '',
-        executionFileNumber: caseRow.executionFileNumber ?? '',
-        expenseDate: new Date().toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric' }),
-        description: dto.description || 'Gerçekleşen masraf',
-        amount: dto.amount.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-        currency: currency === 'TRY' ? 'TL' : currency,
-        officeName: office?.name ?? '',
-        officePhone: office?.phone ?? '',
-      };
-    }
+    const office = await this.prisma.office.findFirst({ where: { tenantId }, select: { name: true, phone: true } });
 
     const lockKeyText = `expense-actual-post|${tenantId}|${dto.postingKey}`;
     const txResult = await this.prisma.$transaction(async (tx) => {
@@ -673,10 +652,28 @@ export class CaseBalanceService {
       }
 
       // QUEUED delivery-intent AYNI TX'te (outcome-4). Render YOK; provider YOK.
+      // Alıcı ayrıca aranmaz: masrafın deftere yazılan sahibidir (S12, talimat tercihi 26.12.2026).
+      const client = await tx.client.findFirstOrThrow({
+        where: { id: owner.clientId, tenantId },
+        select: { displayName: true, name: true, email: true, isActive: true, contacts: { select: { type: true, isPrimary: true, value: true } } },
+      });
+      const notPrepared = client.isActive === false ? ('CLIENT_INACTIVE' as const) : clientEmailRecipient(client) ? null : ('RECIPIENT_MISSING' as const);
       let intentId: string | null = null;
-      if (recipientClientId && tokens) {
+      if (!notPrepared) {
+        // Bildirim token'ları (POL-4: yalnız insan-okur alanlar; raw iç ID YOK; tr-TR biçim).
+        const tokens = {
+          clientName: client.displayName || client.name || 'Müvekkil',
+          caseFileNumber: caseRow.fileNumber ?? '',
+          executionFileNumber: caseRow.executionFileNumber ?? '',
+          expenseDate: new Date().toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric' }),
+          description: dto.description || 'Gerçekleşen masraf',
+          amount: dto.amount.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+          currency: currency === 'TRY' ? 'TL' : currency,
+          officeName: office?.name ?? '',
+          officePhone: office?.phone ?? '',
+        };
         const intent = await this.clientNotification!.enqueueEmailIntentInTransaction(tx, tenantId, userId, {
-          clientId: recipientClientId,
+          clientId: owner.clientId,
           caseId,
           type: 'MASRAF_GERCEKLESEN',
           dedupeKey: `EXPENSE_ACTUAL_POSTED:BalanceLedger:${ledger.id}:1`,
@@ -686,7 +683,8 @@ export class CaseBalanceService {
         intentId = intent.notificationId;
       }
 
-      return { alreadyPosted: false as const, ledgerId: ledger.id, intentId, newBalance: Number(updatedBalance.balance) };
+      const shared = !ownership || clientSelectionRequired(ownership);
+      return { alreadyPosted: false as const, ledgerId: ledger.id, intentId, notPrepared, shared, newBalance: Number(updatedBalance.balance) };
     });
 
     // COMMIT SONRASI best-effort teslim (outcome-5/6): başarısızlık POSTED kaydı ETKİLEMEZ.
@@ -700,13 +698,22 @@ export class CaseBalanceService {
       };
     }
     if (!txResult.intentId) {
-      this.logger.warn(`postExpenseActual: alıcı çözülemedi (aday=${candidateClientIds.size}) — bildirim üretilmedi (caseId=${caseId})`);
+      this.logger.warn(`postExpenseActual: bildirim üretilmedi (${txResult.notPrepared}, caseId=${caseId})`);
       return {
         success: true,
         alreadyPosted: false,
         ledgerId: txResult.ledgerId,
         newBalance: txResult.newBalance,
-        notification: { outcome: 'RECIPIENT_SCOPE_AMBIGUOUS' },
+        notification: { outcome: 'NOT_PREPARED', reason: txResult.notPrepared ?? 'RECIPIENT_MISSING' },
+      };
+    }
+    if (txResult.shared) {
+      return {
+        success: true,
+        alreadyPosted: false,
+        ledgerId: txResult.ledgerId,
+        newBalance: txResult.newBalance,
+        notification: { outcome: 'PREPARED_NOT_SENT', notificationId: txResult.intentId },
       };
     }
     try {

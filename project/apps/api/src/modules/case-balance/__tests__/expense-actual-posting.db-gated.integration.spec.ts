@@ -249,13 +249,13 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
     expect(reclaim.kind).toBe('RECLAIMED');
   });
 
-  it('alıcı belirsiz (2 creditor CaseClient) → posting POSTED ama intent/mail YOK (broadcast yasak)', async () => {
+  it('S12: ortak dosya (2 creditor CaseClient) → yalnız seçilen müvekkile hazırlanır, mail YOK (broadcast yasak)', async () => {
     const pk = `amb-${suffix}`;
     const result = await service.postExpenseActual(tenantId, ambiguousCaseId, { currency: 'TRY', amount: 400, postingKey: pk, clientId }, 'user-b05b');
     expect(result.success).toBe(true);
-    expect(result.notification).toEqual({ outcome: 'RECIPIENT_SCOPE_AMBIGUOUS' });
+    expect(result.notification).toEqual({ outcome: 'PREPARED_NOT_SENT', notificationId: expect.any(String) });
     expect(await prisma.balanceLedger.count({ where: { tenantId, postingKey: pk } })).toBe(1); // finansal kayıt POSTED
-    expect(await prisma.clientNotification.count({ where: { tenantId, caseId: ambiguousCaseId } })).toBe(0);
+    expect(await prisma.clientNotification.findMany({ where: { tenantId, caseId: ambiguousCaseId }, select: { clientId: true, status: true } })).toEqual([{ clientId, status: 'QUEUED' }]);
     expect(sendMail).not.toHaveBeenCalled();
   });
 
