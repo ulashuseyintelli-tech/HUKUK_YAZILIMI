@@ -10,6 +10,10 @@ import { MulterError } from 'multer';
  */
 const FLAT_FIELD_NAMES = { fieldNestingDepth: 0, fieldArrayIndexLimit: 0 };
 
+/** multer 2.5 dosya adındaki %0A / %0D / %22 dizilerini çözer; ad saklandığı ve ekranda gösterildiği için eski yazımı korunur. */
+const ENCODED_NAME_CHARACTERS: Record<string, string> = { '\n': '%0A', '\r': '%0D', '"': '%22' };
+const keepNameEncoded = (name: string) => name.replace(/[\n\r"]/g, (character) => ENCODED_NAME_CHARACTERS[character]);
+
 /**
  * Bütün dosya yükleme uçlarının TEK arayüzü; `FileInterceptor` doğrudan kullanılmaz.
  *
@@ -23,6 +27,12 @@ export function UploadFileInterceptor(fieldName: string, options: MulterOptions 
   const { fileSize, ...limits } = options.limits ?? {};
   const Base = FileInterceptor(fieldName, {
     ...options,
+    // Süzgeç, ad saklamaya ve uca verilmeden önce çalışan ilk adımdır.
+    fileFilter: (req, file, callback) => {
+      file.originalname = keepNameEncoded(file.originalname);
+      if (options.fileFilter) options.fileFilter(req, file, callback);
+      else callback(null, true);
+    },
     limits: { fieldSize: 1024 * 1024 - 1, ...limits, ...(fileSize ? { fileSize: fileSize - 1 } : {}), ...FLAT_FIELD_NAMES } as MulterOptions['limits'],
   });
 

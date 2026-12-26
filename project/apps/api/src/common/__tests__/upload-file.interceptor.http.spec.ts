@@ -20,7 +20,7 @@ class UploadProbeController {
   @Post('yukle')
   @UseInterceptors(UploadFileInterceptor('file', { limits: { fileSize: LIMIT } }))
   upload(@UploadedFile() file: Express.Multer.File | undefined, @Body() body: Record<string, string>) {
-    return { size: file?.size ?? null, body };
+    return { size: file?.size ?? null, body, ...(file && file.originalname !== 'a.pdf' ? { name: file.originalname } : {}) };
   }
 }
 
@@ -41,10 +41,10 @@ describe('UploadFileInterceptor', () => {
     await app?.close();
   });
 
-  const send = async (fields: Array<[string, string]>, size = 3, fileField = 'file') => {
+  const send = async (fields: Array<[string, string]>, size = 3, fileField = 'file', fileName = 'a.pdf') => {
     const form = new FormData();
     for (const [name, value] of fields) form.append(name, value);
-    form.append(fileField, new Blob([Buffer.alloc(size, 65)]), 'a.pdf');
+    form.append(fileField, new Blob([Buffer.alloc(size, 65)]), fileName);
     const response = await fetch(url, { method: 'POST', body: form });
     return { status: response.status, body: await response.json() };
   };
@@ -65,6 +65,16 @@ describe('UploadFileInterceptor', () => {
     const refused = { status: 413, body: { message: 'File too large', error: 'Payload Too Large', statusCode: 413 } };
     expect(await send([], LIMIT)).toEqual(refused);
     expect(await send([], LIMIT + 1)).toEqual(refused);
+  });
+
+  it.each([
+    ['a%0Ab%0D.pdf', 'a%0Ab%0D.pdf'],
+    ['a%22b.pdf', 'a%22b.pdf'],
+    ['İş ğüşöç 100%.pdf', 'İş ğüşöç 100%.pdf'],
+  ])('dosya adı satır sonu ya da tırnak taşımaz: %s', async (sent, received) => {
+    const { body } = await send([], 3, 'file', sent);
+    // multer adı latin1 okur; UTF-8'e çevirme uçların kendi işidir ve bu arayüz onu değiştirmez.
+    expect(Buffer.from(body.name, 'latin1').toString('utf8')).toBe(received);
   });
 
   it('beklenmeyen dosya alanı 400 döner', async () => {
