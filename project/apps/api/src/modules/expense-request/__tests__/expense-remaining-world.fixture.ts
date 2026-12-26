@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Currency, Prisma, PrismaClient } from '@prisma/client';
+import { accruing, INTEREST_FREE, seedClaimItem } from '../../../../test/interest-claim-seeds';
 
 /**
  * F07 R03 PR-1 — ödeme / iptal / mahsup / iade "tek kalan" testlerinin ortak sentetik dünyası (tek kullanımlık PostgreSQL).
@@ -59,8 +60,20 @@ export async function createRemainingWorld(
     },
   })).id;
   const world: RemainingWorld = { tenantId, foreignTenantId, adminId, foreignAdminId, clientId, caseId, caseClientId, expenseRequestId, suffix, currency };
+  // YR-4b: tahsilatın anapara / faiz ayrımı doğrulanamayan dosyada ekstre üretilmez; bu dünyanın dosyası kayıtlı faizsizdir.
+  await seedClaimItem(db, world, 'ATTORNEY_FEE', Number(options.payable ?? 5000), INTEREST_FREE);
   await seedPostedDisposition(db, world, [{ type: 'CLIENT_PAYABLE', amount: options.payable ?? 5000 }]);
   return world;
+}
+
+/**
+ * Para birimi başına ekstre, anaparası olmayan / faizsiz dosyanın faizini ölçemediği için durur (`E2_INTEREST_NOT_PROVEN`). Dünyanın dosyasını faizli
+ * anaparaya çevirir; faiz tahsilat gününde başlar, dolayısıyla tahsilatın faiz payı sıfırdır.
+ */
+export async function chargeInterestFromCollection(db: PrismaClient, w: RemainingWorld, day: string): Promise<void> {
+  await db.claimItem.deleteMany({ where: { tenantId: w.tenantId, caseId: w.caseId } });
+  await db.collection.updateMany({ where: { tenantId: w.tenantId, caseId: w.caseId }, data: { date: new Date(`${day}T09:00:00Z`) } });
+  await seedClaimItem(db, w, 'PRINCIPAL', 10_000, accruing(day));
 }
 
 /** Aynı büroda ek hesap (rol verilen; kart / ilişki çağıran tarafından kurulur). */
@@ -219,6 +232,7 @@ export async function cleanupRemainingWorld(db: PrismaClient, w: RemainingWorld)
   await quiet(db.collection.deleteMany({ where: { tenantId } }));
   await quiet(db.expenseRequest.deleteMany({ where: { tenantId } }));
   await quiet(db.caseBalance.deleteMany({ where: { tenantId } }));
+  await quiet(db.claimItem.deleteMany({ where: { tenantId } }));
   await db.taskHistoryEvent.deleteMany({ where: { tenantId } });
   await quiet(db.task.deleteMany({ where: { tenantId } }));
   await quiet(db.auditLog.deleteMany({ where: { tenantId } }));

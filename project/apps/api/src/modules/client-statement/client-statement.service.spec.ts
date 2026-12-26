@@ -9,6 +9,9 @@ import { CaseBalanceService } from '@/modules/interest-engine/orchestration/case
 import { ClientStatementService } from './client-statement.service';
 import { CreateClientStatementDto } from './dto/client-statement.dto';
 
+// YR-4b: tahsilat ayrımının ölçümü kendi veritabanı testindedir; bu taklit dünya kayıtlarının ayrımı doğrulanmış sayılır.
+jest.mock('./client-statement-collection-split', () => ({ ...jest.requireActual('./client-statement-collection-split'), statementSplitVerified: async () => true }));
+
 const D = (n: number) => new Prisma.Decimal(n);
 const TENANT = 'tenant-1';
 const CASE = 'case-1';

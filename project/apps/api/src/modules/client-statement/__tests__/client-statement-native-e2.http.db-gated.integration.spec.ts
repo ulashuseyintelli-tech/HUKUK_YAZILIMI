@@ -426,7 +426,8 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
   it('collected USD interest is split from the same POSTED payable credit without changing its total or TRY', async () => {
     const f = await seed({ amounts: false });
     await db.claimItem.create({ data: { tenantId: tenant.tenantId, caseId: f.caseId, itemType: 'PRINCIPAL', originalAmount: 10000, demandedAmount: 10000, amount: 10000,
-      currency: 'USD', interestTypeCode: 'CONTRACTUAL', interestRate: 10, interestStartDate: new Date('2026-10-01'), interestAccrualStatus: 'ACCRUES', createdById: tenant.userId } });
+      currency: 'USD', interestTypeCode: 'CONTRACTUAL', interestRate: 36.5, interestStartDate: new Date('2026-10-06'), // günde 10,00: ödeme gününe (11 Ekim) kadar tam 50,00 (YR-4b)
+      interestAccrualStatus: 'ACCRUES', createdById: tenant.userId } });
     const interest = await db.claimItem.create({ data: { tenantId: tenant.tenantId, caseId: f.caseId, itemType: 'INTEREST', originalAmount: 50, demandedAmount: 50, amount: 50, currency: 'USD', createdById: tenant.userId } });
     await addPostedPayable(db, { ...f, amount: 1000, currency: 'USD', postedAt: inside, key: `e2-collected-${suffix}-${seq}` });
     await addExpenseRequest(db, { ...f, amount: 1, currency: 'TRY', createdAt: inside });

@@ -13,7 +13,7 @@ import { buildScopeApp, scopeHttp } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseBalanceModule } from '../../case-balance/case-balance.module';
 import { ClientSettlementModule } from '../../client-settlement/client-settlement.module';
-import {
+import { chargeInterestFromCollection,
   cleanupRemainingWorld, createRemainingWorld, createWorldUser, offsetDto, RemainingWorld, seedApprovedReimbursement, numberTrace,
 } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
@@ -523,6 +523,7 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     expect((await db.clientStatement.findUniqueOrThrow({ where: { id: old.id } })).status).toBe('ACTIVE');
     expect(await general()).toEqual(before); // genel ekstre avans defterini okumaz
     await manualAdvance(20, '2026-10-12T10:00:00Z'); // müvekkil seçimi istenmez: çelişki ikinci müvekkil izi değildir
+    await chargeInterestFromCollection(db, w, '2026-10-02');
     const set = await http.post(w.adminId, `/client-statement-sets/client/${w.clientId}`, { periodStart: '2026-09-30T21:00:00.000Z', periodEnd: '2026-10-31T20:59:59.999Z' });
     expect(set.status).toBe(201);
     expect(set.body.documents.map((d: { render: { currency: string; closingBalance: string } }) => [d.render.currency, Number(d.render.closingBalance)])).toEqual([['TRY', before[1]]]);

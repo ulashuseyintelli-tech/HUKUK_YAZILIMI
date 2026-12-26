@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { buildScopeApp, scopeHttp } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { ClientSettlementModule } from '../../client-settlement/client-settlement.module';
-import { cleanupRemainingWorld, createRemainingWorld, RemainingWorld } from '../../expense-request/__tests__/expense-remaining-world.fixture';
+import { chargeInterestFromCollection, cleanupRemainingWorld, createRemainingWorld, RemainingWorld } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
 import { ClientStatementModule } from '../client-statement.module';
 import { ClientStatementService } from '../client-statement.service';
@@ -174,6 +174,7 @@ describeDb('Y-55 — ödeme ters kaydı ekstre ve caride (gerçek HTTP + tek kul
     await reverse(usdReversed, '2026-11-10T10:00:00Z', usdRequest);
     expect(usdKept).toBeTruthy();
 
+    await chargeInterestFromCollection(db, w, '2026-10-02');
     const native = async (period: typeof OCT) => {
       const service = app.get(ClientStatementService, { strict: false });
       const set = await db.$transaction((tx) => service.collectNativeClientLevel(tx, w.tenantId, w.clientId, at(period.periodStart), at(period.periodEnd)), { timeout: 60_000 });

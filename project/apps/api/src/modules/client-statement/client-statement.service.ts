@@ -23,6 +23,7 @@ import { CaseBalanceService, type CaseBalanceResult } from '../interest-engine/o
 import { findExpenseCatalogEntry } from '../expense-request/expense-item-catalog';
 import { completedExpensePaymentReversalWhere } from '../expense-request/expense-payment-reversal-completed';
 import { EMPTY_PERIOD_REFUSAL } from './client-statement-native.contract';
+import { COLLECTION_SPLIT_CREATE_REFUSAL, statementSplitVerified, type StatementSplitScope } from './client-statement-collection-split';
 import { lockCaseOwnership, resolveCaseStatementLedgerIds, soleClientCaseIds } from './client-statement-case-ownership';
 import { formatDateTrIstanbul } from './client-statement-pdf.document';
 import {
@@ -527,6 +528,31 @@ export class ClientStatementService {
     if (!client) throw new NotFoundException('Müvekkil bulunamadı');
   }
 
+  /**
+   * YR-4b: dönemde müvekkile pay ayrılmış bir tahsilatın anapara / faiz ayrımı doğrulanamıyorsa ekstre üretilmez (hiçbir kayıt yazılmaz).
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - collect(), collectClientLevel(), collectNativeClientLevel() → üretim ve yenileme
+   * </remarks>
+   */
+  private async assertCollectionSplit(reader: Prisma.TransactionClient, scope: StatementSplitScope): Promise<void> {
+    if (!(await statementSplitVerified(reader, this.caseBalance, scope))) throw new ConflictException(COLLECTION_SPLIT_CREATE_REFUSAL);
+  }
+
+  /**
+   * YR-4b: üretilmiş belge dışa aktarılmadan / gönderilmeden önce aynı ölçüm. Yalnız okur; belge ve teslim kaydı değişmez.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ClientStatementNativeService.download(), ClientStatementNativeMonthlyService.deliver() → para birimi başına belge
+   * - ClientStatementMonthlyDeliveryService.deliverStatement() → genel ekstre
+   * </remarks>
+   */
+  collectionSplitVerified(scope: StatementSplitScope, reader: Prisma.TransactionClient = this.prisma): Promise<boolean> {
+    return statementSplitVerified(reader, this.caseBalance, scope);
+  }
+
   /** Faz B — client-level ekstre: yalnız müvekkil var mı (tenant içi). caseId yok. */
   private async assertClient(tenantId: string, clientId: string) {
     const client = await this.prisma.client.findFirst({ where: { id: clientId, tenantId }, select: { id: true } });
@@ -572,6 +598,7 @@ export class ClientStatementService {
       }
     }
     if (!currencies.size) throw new BadRequestException(EMPTY_PERIOD_REFUSAL);
+    await this.assertCollectionSplit(reader, { tenantId, clientId, caseId: null, periodStart, periodEnd });
     const documents = [];
     for (const currency of [...currencies].sort()) {
       documents.push({ currency, ...await this.collectClientLevel(tenantId, clientId, periodStart, periodEnd, { reader, currency, balances }) });
@@ -617,6 +644,7 @@ export class ClientStatementService {
 
     // E1: ekstreye girecek kaynaklar (devir dahil) yalnız TL ise üretim sürer; aksi halde HİÇBİR kayıt yazılmadan reddedilir.
     if (!native) await this.assertClientLevelSourceCurrency(tenantId, clientId, ccIds, periodStart, periodEnd);
+    if (!native) await this.assertCollectionSplit(db, { tenantId, clientId, caseId: null, periodStart, periodEnd });
 
     // ── opening = dönem ÖNCESİ net CLIENT_SPECIFIC pozisyon (devir) ──
     let opening = ZERO;
@@ -950,6 +978,7 @@ export class ClientStatementService {
       balance?.id ?? null,
       ledgerOwner,
     );
+    if (statementCaseClientId) await this.assertCollectionSplit(this.prisma, { tenantId, clientId, caseId, periodStart, periodEnd });
 
     if (balance) {
       const agg = await this.prisma.balanceLedger.aggregate({

@@ -154,6 +154,7 @@ function makeHarness(options: { withLedger?: boolean; claimResult?: ClientStatem
   const statements: any = {
     resolveCurrencySkipTasks: jest.fn().mockResolvedValue({ outcome: 'NO_MATCH', completed: 0 }),
     createClientLevel: jest.fn().mockResolvedValue({ id: 'stmt-1' }),
+    collectionSplitVerified: jest.fn().mockResolvedValue(true), // YR-4b: ölçümün kendisi client-statement-collection-split testindedir
     findOne: jest.fn().mockResolvedValue(makeStatement()),
   };
   const office: any = { getOfficeIdentity: jest.fn().mockResolvedValue({ name: 'Deneme Hukuk Bürosu' }) };

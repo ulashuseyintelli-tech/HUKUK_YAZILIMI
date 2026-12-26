@@ -34,6 +34,9 @@ import {
 } from '../client-statement-interest-projection';
 import { ClientStatementService } from '../client-statement.service';
 
+// YR-4b: tahsilat ayrımının ölçümü kendi veritabanı testindedir; bu taklit dünya kayıtlarının ayrımı doğrulanmış sayılır.
+jest.mock('../client-statement-collection-split', () => ({ ...jest.requireActual('../client-statement-collection-split'), statementSplitVerified: async () => true }));
+
 const D = (n: number) => new Prisma.Decimal(n);
 const TENANT = 'tenant-1';
 const OTHER_TENANT = 'tenant-2';

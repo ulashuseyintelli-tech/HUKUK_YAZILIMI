@@ -14,6 +14,8 @@ import { buildMonthlyStatementNoRecipientTask } from './client-statement-monthly
 import { buildMonthlyStatementRenewalTask } from './client-statement-monthly-renewal-trace';
 import { nativeMonthlyLockKey } from './client-statement-native.contract';
 import { ClientStatementService } from './client-statement.service';
+import { isCollectionSplitRefusal, STATEMENT_SPLIT_UNVERIFIED } from './client-statement-collection-split';
+import { buildMonthlyStatementSplitTask } from './client-statement-monthly-split-trace';
 import { sharedInterestCheck, STATEMENT_RENEWAL_REQUIRED, type StatementRenewalBlock } from './client-statement-shared-interest';
 import {
   CLIENT_STATEMENT_UNSUPPORTED_CURRENCY_CODE,
@@ -115,11 +117,11 @@ export interface MonthlyDeliveryTargetResult {
   /** Üretim kararı: yeni ekstre mi, aynı dönemde zaten ACTIVE olan mı, hiç üretilmedi mi. */
   statementSource: 'GENERATED' | 'REUSED' | 'NONE';
   reason?: string;
-  /** Yalnız `statement-renewal-required`: gönderilmeyen ekstrenin dönemi. */
+  /** Yalnız `statement-renewal-required` ve `statement-collection-split-unverified`: gönderilmeyen / üretilmeyen ekstrenin dönemi. */
   periodKey?: string;
   /** Yalnız `statement-renewal-required`: teslimi başlamamış set güncel kuralla yenilenemedi; yoksa neden teslim kaydıdır. */
   renewalBlock?: StatementRenewalBlock;
-  /** SKIPPED_UNSUPPORTED_CURRENCY, SKIPPED_NO_RECIPIENT ve otomatik koşuda `statement-renewal-required`: atlamanın kalıcı izi (görev) yazıldı mı? Atlama hiçbir koşulda "gönderildi" sayılmaz. */
+  /** SKIPPED_UNSUPPORTED_CURRENCY, SKIPPED_NO_RECIPIENT ve otomatik koşuda `statement-renewal-required` / `statement-collection-split-unverified`: atlamanın kalıcı izi (görev) yazıldı mı? Atlama hiçbir koşulda "gönderildi" sayılmaz. */
   skipTrace?: MonthlyStatementSkipTraceResult;
   skipResolution?: import('./client-statement-monthly-skip-trace').MonthlyStatementSkipResolution;
 }
@@ -267,7 +269,7 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
     targets.push(...await this.deliverHeldPeriods(scope, period.periodKey, deliveredInRun, now));
 
     for (const target of targets) {
-      if (target.reason === STATEMENT_RENEWAL_REQUIRED && target.periodKey) target.skipTrace = await this.recordRenewalTrace(target, target.periodKey);
+      if ([STATEMENT_RENEWAL_REQUIRED, STATEMENT_SPLIT_UNVERIFIED].includes(target.reason ?? '') && target.periodKey) target.skipTrace = await this.recordRenewalTrace(target, target.periodKey);
       if (target.statementSource === 'GENERATED') result.generated += 1;
       if (target.statementSource === 'REUSED') result.reused += 1;
       if (target.outcome === 'DELIVERED') result.delivered += 1;
@@ -357,6 +359,10 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
         }
       }
     } catch (error: any) {
+      // YR-4b: anapara / faiz ayrımı doğrulanamadı — mükerrer koşu DEĞİLDİR; ekstre üretilmedi, dönem insana bırakılır ve iz yazılır.
+      if (isCollectionSplitRefusal(error)) {
+        return { ...base, outcome: 'RECONCILIATION_REQUIRED', statementSource: 'NONE', reason: STATEMENT_SPLIT_UNVERIFIED, periodKey: period.periodKey };
+      }
       // Yarışta ikinci koşu Conflict alır → duplicate üretim ENGELLENDİ demektir.
       if (error?.status === 409 || error?.constructor?.name === 'ConflictException') {
         return { ...base, outcome: 'SKIPPED_DUPLICATE_RUN', statementSource: 'NONE', reason: 'active-statement-race' };
@@ -506,6 +512,12 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
     const stale = await sharedInterestCheck(this.prisma, client.tenantId).statement(statement).catch(() => null);
     if (stale === null) return { ...base, statementSource, outcome: 'RECONCILIATION_REQUIRED', reason: 'delivery-evidence-unavailable' };
     if (stale) return { ...base, statementSource, outcome: 'RECONCILIATION_REQUIRED', reason: STATEMENT_RENEWAL_REQUIRED, periodKey: period.periodKey };
+    // YR-4b: anapara / faiz ayrımı doğrulanamayan belge de gönderilmez ve bekletilmez.
+    const split = await this.statements.collectionSplitVerified({
+      tenantId: client.tenantId, clientId: client.id, caseId: statement.caseId, periodStart: statement.periodStart, periodEnd: statement.periodEnd, documentAt: statement.createdAt,
+    }).catch(() => null);
+    if (split === null) return { ...base, statementSource, outcome: 'RECONCILIATION_REQUIRED', reason: 'delivery-evidence-unavailable' };
+    if (!split) return { ...base, statementSource, outcome: 'RECONCILIATION_REQUIRED', reason: STATEMENT_SPLIT_UNVERIFIED, periodKey: period.periodKey };
 
     if (isOutboundMessagingDisabled()) {
       // Hiç denenmemiş gönderim hak düşürmez: rezervasyon alınmaz, taşıyıcıya gidilmez. Otomatik koşu dönemi bekletir.
@@ -671,11 +683,12 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
     }
   }
 
-  /** Caller: runMonthlyDelivery() → `statement-renewal-required` ile gönderilmeyen her hedef (genel ekstre ve para birimi başına set). */
-  private async recordRenewalTrace({ tenantId, clientId, renewalBlock }: MonthlyDeliveryTargetResult, periodKey: string): Promise<MonthlyStatementSkipTraceResult> {
+  /** Caller: runMonthlyDelivery() → `statement-renewal-required` ya da `statement-collection-split-unverified` ile gönderilmeyen her hedef (genel ekstre ve para birimi başına set). */
+  private async recordRenewalTrace({ tenantId, clientId, renewalBlock, reason }: MonthlyDeliveryTargetResult, periodKey: string): Promise<MonthlyStatementSkipTraceResult> {
     try {
       const client = await this.prisma.client.findFirstOrThrow({ where: { tenantId, id: clientId } });
-      const data = buildMonthlyStatementRenewalTask({ tenantId, clientId, clientName: this.resolveClientName(client), periodKey, renewalBlock });
+      const input = { tenantId, clientId, clientName: this.resolveClientName(client), periodKey };
+      const data = reason === STATEMENT_SPLIT_UNVERIFIED ? buildMonthlyStatementSplitTask(input) : buildMonthlyStatementRenewalTask({ ...input, renewalBlock });
       await this.prisma.task.create({ data: withSystemCreation(data, 'MONTHLY_STATEMENT_RENEWAL') });
       return 'CREATED';
     } catch (error: any) {

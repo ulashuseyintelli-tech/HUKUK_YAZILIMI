@@ -28,10 +28,25 @@ export const renewalRequiredText = (currencySet?: CurrencySetDelivery): string =
       : currencySet === 'held' ? 'Gönderim hiç denenmediği için set yenilenebilir: seti yenileyin; bekleyen teslim yeni sürüme geçer.'
        : 'Güncel bilgi için ekstreyi yenileyin ve dönemi müvekkille elle değerlendirin.'}`;
 
+/** YR-4b (talimat tercihi 26.12.2026): belgedeki bir tahsilatın anapara / faiz ayrımı doğrulanamadığı için gönderilmedi; hiçbir şey gitmedi. */
+export const splitUnverifiedText = (currencySet?: CurrencySetDelivery): string =>
+  `Bu işlemde e-posta gönderilmedi: ekstredeki bir tahsilatın anapara ve faiz ayrımı doğrulanamadı. Dosyanın faiz bilgilerini ve tahsilatın mahsubunu kontrol edin. ${
+    currencySet === 'attempted' ? 'Gönderimi denenmiş belge seti yenilenemez; kayıtlar düzeldikten sonra dönemi müvekkille elle değerlendirin.'
+      : 'Kayıtlar düzeldikten sonra ekstreyi yenileyin.'}`;
+
+/** Belge gitmeden durduran nedenler: sonuç belirsiz değildir, e-posta çıkmamıştır. */
+const BLOCKED_TEXTS: Readonly<Record<string, (currencySet?: CurrencySetDelivery) => string>> = {
+  'statement-renewal-required': renewalRequiredText,
+  'statement-collection-split-unverified': splitUnverifiedText,
+};
+export const blockedDeliveryText = (reason: string | undefined, currencySet?: CurrencySetDelivery): string | null =>
+  reason !== undefined && Object.hasOwn(BLOCKED_TEXTS, reason) ? BLOCKED_TEXTS[reason](currencySet) : null;
+
 /** F07 K14 — yeniden açmanın sonucu: ne oldu ve ne yapılmalı. TL ve dövizli ekstre ekranları ortak kullanır. */
 export function reopenOutcomeText(result: MonthlyDeliveryActionResult, currencySet?: CurrencySetDelivery): string {
   if (!result.enabled) return 'Aylık teslim kapalı; işlem yapılmadı.';
-  if (result.target?.reason === 'statement-renewal-required') return renewalRequiredText(currencySet);
+  const blocked = blockedDeliveryText(result.target?.reason, currencySet);
+  if (blocked) return blocked;
   switch (result.target?.outcome) {
     case 'DELIVERED': return 'Sağlayıcı kabulü kaydedildi.';
     case 'RECONCILED': return 'Gönderim kanıtı uzlaştırıldı; yeni e-posta gönderilmedi.';
