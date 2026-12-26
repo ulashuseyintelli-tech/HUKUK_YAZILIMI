@@ -358,7 +358,8 @@ describe('ClientStatementService', () => {
     it('çoklu-alacaklı: create() OTOMATİK-SUPERSEDE YAPMAZ; snapshot clientId-scoped (A/B çakışmaz)', async () => {
       // ClientStatement header clientId taşır (caseId+clientId = caseClientId-eşdeğeri, CaseClient @@unique).
       // create() case+period ile otomatik-supersede YAPMAZ → B'nin collect'i A snapshot'ını bozmaz.
-      mockPrisma.case.findFirst.mockResolvedValue(CASE_ROW);
+      // S11: iki alacaklı da dosyaya bağlıdır; bağı ve hareketi olmayan müvekkile ekstre üretilmez.
+      mockPrisma.case.findFirst.mockResolvedValue({ ...CASE_ROW, caseClients: ['A', 'B'].map((clientId) => ({ id: `cc-${clientId}`, clientId })) });
       mockPrisma.caseBalance.findFirst.mockResolvedValue(null);
       mockPrisma.expenseRequest.findMany.mockResolvedValue([]);
       mockPrisma.caseClient.findFirst.mockResolvedValue(null);
