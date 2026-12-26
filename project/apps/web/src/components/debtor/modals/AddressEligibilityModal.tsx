@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { Button } from "@hukuk/ui";
 import { AddressChangeDTO, AddressDTO, AddressEligibilityContextDTO, AddressEligibilityDTO, api } from "@/lib/api";
+import { legalStatusLabels } from "../address-source";
 import { AddressChangeItem } from "./AddressChangeItem";
 
 interface AddressEligibilityModalProps {
@@ -31,6 +32,7 @@ export function AddressEligibilityModal({ address, readOnly = false, onClose, on
   const [changesError, setChangesError] = useState(false);
   const [context, setContext] = useState<AddressEligibilityContextDTO | null>(null);
   const [contextError, setContextError] = useState(false);
+  const previous = context?.previousDecision;
   const canDecide = !readOnly && !!context?.canDecide; // yalnız görevli avukat; kuralı sunucu uygular
 
   useEffect(() => {
@@ -87,6 +89,12 @@ export function AddressEligibilityModal({ address, readOnly = false, onClose, on
             {OWN_ADDRESS_LABELS[address.ownAddress ?? "NOT_CONFIRMED"]}
             {address.responseOrigin && ` (${address.responseOrigin})`}. Bu bilgi tebligata elverişliliği ya da TK 21/2 uygulanabilirliğini belirlemez.
           </p>
+          {previous && (
+            <p role="status" className="p-2 bg-amber-50 border border-amber-200 rounded text-amber-800">
+              Bu adres metni için önceki karar{previous.decidedAt && ` (${new Date(previous.decidedAt).toLocaleDateString("tr-TR")})`}: {legalStatusLabels(previous).join(", ")}.
+              {previous.basis && ` Gerekçesi: ${previous.basis}.`} Bu karar artık geçerli değil; adresi yeniden değerlendirip karar girin.
+            </p>
+          )}
           {address.eligibilityBasis && <p className="text-gray-600">Kayıtlı kararın gerekçesi: {address.eligibilityBasis}</p>}
 
           <label className="block">

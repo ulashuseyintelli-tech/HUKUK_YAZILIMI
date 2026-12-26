@@ -243,6 +243,18 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
       await expectWritten(w, id);
     });
 
+    it.each(LINKS)("%s: adres eski metnine dönünce önceki 'uygulanabilir' kararı canlanmaz; sonuç yeniden değerlendirme ister (R06b S22)", async (_label, linked) => {
+      const { w, address, id } = await sent(linked);
+      await decide(w, address.id, "APPLICABLE");
+      await edit(w, address.id, NEW);
+      await edit(w, address.id, { street: address.street });
+      const response = await w.left(id);
+      await expectReview(w, id, response);
+      expect(response.message).toContain("TK 21/2 kararı yok. Bu adres metninin önceki kararı kendiliğinden geçerli olmaz; gerekçesi adres kartındadır.");
+      await decide(w, address.id, "APPLICABLE");
+      await expectWritten(w, id);
+    });
+
     it("adres karar verilmeden silinmişse aynı metinle yeniden eklenen adresin kararı geçerlidir (K7)", async () => {
       const { w, address, id } = await sent(true);
       await deleteDebtorAddress(db as any, w.tenantId, address.id, "actor-1");

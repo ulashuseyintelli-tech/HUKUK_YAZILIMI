@@ -13,6 +13,7 @@ import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AuditModule } from "../../audit/audit.module";
 import { CaseModule } from "../../case/case.module";
 import { TebligatModule } from "../../tebligat/tebligat.module";
+import { deleteDebtorAddress } from "../address-edit";
 import { DebtorModule } from "../debtor.module";
 
 /** FINAL R06b S21 / S22 — adres kararı ve seçimi kuralları. Gerçek HTTP + tek kullanımlık PostgreSQL; bütün veri sentetiktir. */
@@ -125,6 +126,44 @@ describeDb("FINAL R06b — adres kuralları (gerçek HTTP + tek kullanımlık Po
       const id = await address((await debtor()).id);
       expect((await get(`/addresses/${id}/eligibility`, w.v.nobody)).status).toBe(404);
       expect((await decide(id, w.v.nobody)).status).toBe(404);
+    });
+  });
+
+  describe("S22 — eski metne dönen adres önceki kararı canlandırmaz", () => {
+    const decide = async (id: string, basis: string, tk21_2Eligibility = "APPLICABLE") =>
+      put(`/addresses/${id}/eligibility`, { expectedUpdatedAt: (await row(id)).updatedAt.toISOString(), basis, tk21_2Eligibility });
+    const edit = async (id: string, street: string) => expect((await put(`/addresses/${id}`, { street })).status).toBe(200);
+    const previous = async (id: string) => (await get(`/addresses/${id}/eligibility`)).body.previousDecision;
+
+    it("karar satırda boş kalır; geçmiş gerekçe gösterilir, yeni karar verilince kalkar", async () => {
+      const d = await debtor();
+      const id = await address(d.id, { type: "MERNIS", canApply21_2: true });
+      const { street } = await row(id);
+      expect(await previous(id)).toBeUndefined();
+      expect((await decide(id, "İlk değerlendirme")).status).toBe(200);
+      expect(await previous(id)).toBeUndefined(); // geçerli karar varken önceki aranmaz
+      await edit(id, `${street} Yeni`);
+      expect(await previous(id)).toBeUndefined(); // başka metnin kararı gösterilmez
+      await edit(id, street);
+      expect(await row(id)).toMatchObject({ tk21_2Eligibility: null, serviceEligibility: null, eligibilityBasis: null, eligibilityDecidedAt: null });
+      expect(await previous(id)).toEqual({ serviceEligibility: null, tk21_2Eligibility: "APPLICABLE", basis: "İlk değerlendirme", decidedAt: expect.any(String) });
+      expect((await decide(id, "Yeniden değerlendirme", "NOT_APPLICABLE")).status).toBe(200);
+      expect(await previous(id)).toBeUndefined();
+      await edit(id, `${street} Yeni`);
+      await edit(id, street);
+      expect(await previous(id)).toMatchObject({ tk21_2Eligibility: "NOT_APPLICABLE", basis: "Yeniden değerlendirme" }); // en son karar
+    });
+
+    it("silinip aynı metinle yeniden eklenen adreste de geçmiş gerekçe görünür; başka borçlunun kararı görünmez", async () => {
+      const d = await debtor();
+      const id = await address(d.id, { type: "MERNIS", canApply21_2: true });
+      const { street } = await row(id);
+      await decide(id, "Silinen adresin gerekçesi");
+      await deleteDebtorAddress(db as never, w.tA, id, w.u.link);
+      const again = await address(d.id, { type: "MERNIS", canApply21_2: true, street });
+      expect(await previous(again)).toMatchObject({ basis: "Silinen adresin gerekçesi" });
+      const other = await address((await debtor()).id, { type: "MERNIS", canApply21_2: true, street });
+      expect(await previous(other)).toBeUndefined();
     });
   });
 

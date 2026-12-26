@@ -8,6 +8,7 @@ import {
   ServiceUnavailableException,
 } from "@nestjs/common";
 import { PrismaService } from "@/prisma/prisma.service";
+import { limited } from "@/common/f03-boundary";
 import { addressRows } from "@/common/f03-read-fields";
 import { findOrCreateDebtorAddress } from "@/common/address-hash.util"; // RFA-006 adres dedup
 import {
@@ -42,6 +43,7 @@ import type { AuditActor } from "@/modules/client/client.service";
 import { DebtorCrossCaseNotificationService } from "./debtor-cross-case-notification.service";
 import { AddressJustificationInput, foreignSelectionAudit, justifyForeignAddress } from "./foreign-address-selection";
 import { attemptsInForce } from "./service-status-history";
+import { previousDecisionOf, type PreviousDecision } from "./tk212-review";
 import { ActingLawyerResolverService, CASE_ASSIGNMENT_COUNTED_ROLES } from "../lawyer/acting-lawyer-resolver.service";
 
 // Re-export for controller
@@ -594,10 +596,15 @@ export class AddressService {
     return assigned > 0;
   }
 
-  /** Karar penceresinin gösterdiği yetki bilgisi; yazma ucu aynı kuralı kendi işleminde yeniden uygular. */
-  async getEligibilityContext(tenantId: string, addressId: string, userId: string): Promise<{ canDecide: boolean }> {
+  /**
+   * Karar penceresinin gösterdiği yetki bilgisi; yazma ucu aynı kuralı kendi işleminde yeniden uygular. Adresin geçerli kararı yoksa aynı
+   * metnin önceki kararı ve gerekçesi de döner: metin eski hâline dönse de karar canlanmaz, yeniden değerlendirilir (R06b S22).
+   */
+  async getEligibilityContext(tenantId: string, addressId: string, userId: string): Promise<{ canDecide: boolean; previousDecision?: PreviousDecision }> {
     const address = await this.findAddressWithTenantCheck(tenantId, addressId);
-    return { canDecide: await this.isAssignedLawyer(this.prisma, tenantId, address.debtorId, userId) };
+    const canDecide = await this.isAssignedLawyer(this.prisma, tenantId, address.debtorId, userId);
+    if (limited || address.serviceEligibility || address.tk21_2Eligibility) return { canDecide }; // kısıtlı profil adres geçmişini okuyamaz
+    return { canDecide, previousDecision: await previousDecisionOf(this.prisma, tenantId, address.debtorId, addressFullText(address)) };
   }
 
   /**

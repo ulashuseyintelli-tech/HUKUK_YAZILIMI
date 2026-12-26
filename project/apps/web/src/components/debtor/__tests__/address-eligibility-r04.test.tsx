@@ -50,6 +50,20 @@ describe("adresin tebligata elverişliliği (ADR-3)", () => {
     expect(screen.getByText(/uygulanabilir kararı kayıtlı\./)).toBeTruthy();
   });
 
+  it("eski metne dönen adreste önceki karar gerekçesiyle gösterilir, yeni değerlendirme istenir; seçim boş gelir (R06b S22)", async () => {
+    vi.spyOn(api, "getAddressEligibility").mockResolvedValue({
+      canDecide: true, previousDecision: { serviceEligibility: null, tk21_2Eligibility: "APPLICABLE", basis: "Sentetik eski gerekçe", decidedAt: "2026-07-01T10:00:00.000Z" },
+    });
+    list(address());
+    openDecision();
+    const note = await screen.findByText(/Bu adres metni için önceki karar/);
+    expect(note.textContent).toContain("TK 21/2 uygulanabilir (karar)");
+    expect(note.textContent).toContain("Gerekçesi: Sentetik eski gerekçe");
+    expect(note.textContent).toContain("Bu karar artık geçerli değil; adresi yeniden değerlendirip karar girin.");
+    expect((screen.getByLabelText("TK 21/2") as HTMLSelectElement).value).toBe("UNDETERMINED");
+    expect((screen.getByLabelText("Gerekçe *") as HTMLTextAreaElement).value).toBe("");
+  });
+
   it("gerekçesiz karar gönderilmez; gerekçeli karar görülen kaydın zamanıyla bir kez gider", async () => {
     const decide = vi.spyOn(api, "decideAddressEligibility").mockResolvedValue(address());
     const onUpdate = vi.fn();

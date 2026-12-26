@@ -5525,6 +5525,13 @@ export interface AddressJustification {
 export interface AddressEligibilityContextDTO {
   /** Kullanıcı borçlunun dosyasında görevli avukat mı; değilse karar yazamaz */
   canDecide: boolean;
+  /** Adresin geçerli kararı yokken aynı metnin önceki kararı; yalnız gösterilir, yeni karar gerekir */
+  previousDecision?: {
+    serviceEligibility: "ELIGIBLE" | "NOT_ELIGIBLE" | null;
+    tk21_2Eligibility: "APPLICABLE" | "NOT_APPLICABLE" | null;
+    basis: string | null;
+    decidedAt: string | null;
+  };
 }
 
 /** Adresin değişiklikten önceki hâli */

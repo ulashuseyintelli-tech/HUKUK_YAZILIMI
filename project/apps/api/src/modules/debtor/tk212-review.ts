@@ -58,6 +58,24 @@ export async function tk212DecisionOf(
   return either((await history({ debtorId: link.debtorId })).filter(sameText).slice(0, 1)) ?? elsewhere(addresses.filter((row) => row.type === "MERNIS"));
 }
 
+/** Bu metin için verilmiş, bugün geçerli olmayan son karar; yalnız gösterilir, hiçbir hesaba girmez (R06b S22). */
+export interface PreviousDecision {
+  serviceEligibility: string | null;
+  tk21_2Eligibility: string | null;
+  basis: string | null;
+  decidedAt: Date | null;
+}
+
+/** Borçlunun aynı metinli adresinin geçmişteki son kararı (metin değişmiş, adres silinmiş ya da karar kalkmış olabilir). */
+export async function previousDecisionOf(db: Pick<Db, "debtorAddressHistory">, tenantId: string, debtorId: string, fullText: string): Promise<PreviousDecision | undefined> {
+  const rows = await db.debtorAddressHistory.findMany({
+    where: { tenantId, debtorId, OR: [{ serviceEligibility: { not: null } }, { tk21_2Eligibility: { not: null } }] },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+  });
+  const last = rows.find((row) => foldField(addressFullText(row)) === foldField(fullText));
+  return last && { serviceEligibility: last.serviceEligibility, tk21_2Eligibility: last.tk21_2Eligibility, basis: last.eligibilityBasis, decidedAt: last.eligibilityDecidedAt };
+}
+
 /** Tebligatı ayrı incelemeyle yürütülen borçlu türleri (R06b S21 K8): muhatap ve yol buradan belirlenmez, avukat belirler. */
 const SEPARATE_REVIEW: Partial<Record<DebtorType, { to: string; of: string }>> = {
   ESTATE: { to: "Tereke borçlusuna", of: "tereke borçlusunun" },
@@ -127,7 +145,13 @@ async function reviewReason(db: Db, tenantId: string, tebligat: ReviewedTebligat
       return tebligat.ilanDate
         ? ["TK 21/2 uygulanabilir kararı kayıtlı.", "Posta sonucunu yeniden girin."]
         : ["TK 21/2 uygulanabilir kararı kayıtlı, ancak ihbar tarihi girilmemiş.", "Posta sonucunu ihbar tarihiyle yeniden girin."];
-    default:
-      return ["TK 21/2 kararı yok.", "Kararı görevli avukat adres kartında kaydetsin, sonra sonuç yeniden girilsin."];
   }
+  const link = tebligat.caseDebtorId
+    ? await db.caseDebtor.findFirst({ where: { id: tebligat.caseDebtorId, case: { tenantId } }, select: { debtorId: true } })
+    : null;
+  const previous = link && (await previousDecisionOf(db, tenantId, link.debtorId, tebligat.addressText));
+  return [
+    `TK 21/2 kararı yok.${previous?.tk21_2Eligibility ? " Bu adres metninin önceki kararı kendiliğinden geçerli olmaz; gerekçesi adres kartındadır." : ""}`,
+    "Kararı görevli avukat adres kartında kaydetsin, sonra sonuç yeniden girilsin.",
+  ];
 }
