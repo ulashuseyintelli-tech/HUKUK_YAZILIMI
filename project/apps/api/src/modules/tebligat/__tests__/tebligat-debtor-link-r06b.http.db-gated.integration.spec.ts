@@ -155,6 +155,32 @@ describeDb("FINAL R06b S21 — ekrandan açılan tebligatın borçlusu ve incele
     });
   });
 
+  describe("borçlu listesinde görünürlük (K7)", () => {
+    const AWAITING = { status: "MUHTARLIGA_BIRAKILDI", pttResult: "MUHTARLIGA_BIRAKILDI", pttResultDate: new Date("2026-07-22"), ilanDate: new Date("2026-07-20") };
+    const review = { possibleLastDay: "2026-07-27T00:00:00.000Z" };
+
+    it("borçlusu yazılmamış eski incelemenin olası süresi borçluda görünür, 'başlatılmadı' denmez", async () => {
+      const t = await world({ tk21_2Eligibility: null });
+      await t.old(AWAITING);
+      const item = (await t.shown())[t.caseDebtorId];
+      expect(item).toMatchObject({ tk21_2Review: review, alertLevel: "DANGER", serviceLabel: "Muhtara bırakıldı — inceleme bekliyor" });
+      expect(codes(item)).toEqual(["TK21_2_REVIEW"]);
+      expect((await http.get(w.u.link, `/debtors/case/${t.caseId}/${t.caseDebtorId}`)).body.tk21_2Review).toMatchObject(review);
+    });
+
+    it("borçlusu belli değilse bütün etkin borçlularda görünür; 89 ihbarnamesi borçluya yansımaz", async () => {
+      const t = await world();
+      const other = await t.debtor();
+      await t.old({ ...AWAITING, tebligatType: "HACIZ_IHBARNAMESI_89_1" });
+      expect(Object.values(await t.shown()).map((item: any) => item.tk21_2Review)).toEqual([undefined, undefined]);
+      await t.old(AWAITING);
+      const items = await t.shown();
+      for (const id of [t.caseDebtorId, other.caseDebtorId]) {
+        expect([items[id].tk21_2Review.possibleLastDay, codes(items[id])]).toEqual([review.possibleLastDay, ["TK21_2_REVIEW"]]);
+      }
+    });
+  });
+
   describe("tereke ve kamu borçlusu (K8)", () => {
     it("karma dosyada borçlu seçilmezse seçim istenir, olağan borçlu seçilince tebligat açılır, kamu borçlusunda açılmaz", async () => {
       const t = await world();

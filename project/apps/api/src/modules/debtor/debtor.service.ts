@@ -16,7 +16,7 @@ import { lockTaskProducerActor } from "../task/task-producer-actor";
 import { lockProducerTask, reopenOperationalTask } from "../task/operational-task-reopen";
 import { CaseViewScopeService, requireCaseViewScope } from "@/modules/case/case-view-scope.service";
 import { normalizePersonName } from "@/common/name-match.util";
-import { Prisma, type AddressSource, type AddressType as CanonicalAddressType, type DebtorAddress, type Task } from "@prisma/client";
+import { Prisma, type AddressSource, type AddressType as CanonicalAddressType, type DebtorAddress, type Task, type TebligatType } from "@prisma/client";
 import { partyDb, type PartyWriteTxContext } from "@/common/party-write-tx";
 // RFA-006: adres dedup (normalize + hash); tüm write yolları ortak helper kullanır.
 import { computeAddressHash, findOrCreateDebtorAddress, foldField } from "@/common/address-hash.util";
@@ -63,6 +63,7 @@ import { addressFullText, deleteDebtorAddress, editDebtorAddress, recordAddressH
 import { AddressLegalStatus, typeDerivedFields } from "./address-legal-rules";
 import { DELIVERY_STATUSES, TEBLIGAT_SYNC_NOTE, TK212_WITHDRAWAL_NOTE, isSourceKnown, loadServiceStatusHistory, lockHistoryAddress, lockServiceStatus, serviceStateFrom, type ServiceState } from "./service-status-history";
 import { AWAITING_TK21_2_REVIEW, describeTk212Review, type Tk212Review } from "./tk212-review";
+import { debtorLinkOf, TO_DEBTOR_TYPES } from "./tebligat-debtor-link";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort — bkz. Safe çağrı deseni).
 import {
@@ -2231,7 +2232,7 @@ export class DebtorService {
     const scope = await this.debtorViewScope(tenantId, actorUserId); // FINAL R04 8-A: eş kaydın adresi yalnız görünen borçludan
     // Transform to DTOs and calculate issues
     const items: DebtorListItemDTO[] = [];
-    const reviews = await this.tk212Reviews(tenantId, caseDebtors.map((cd) => cd.id));
+    const reviews = await this.tk212Reviews(tenantId, caseId, caseDebtors);
 
     for (const cd of caseDebtors) {
       const debtor = cd.debtor;
@@ -2362,7 +2363,7 @@ export class DebtorService {
 
     const debtor = caseDebtor.debtor;
     const { address } = effectiveDebtorAddress(caseDebtor, debtor.debtorAddresses);
-    const tk21_2Review = (await this.tk212Reviews(tenantId, [caseDebtor.id])).get(caseDebtor.id);
+    const tk21_2Review = (await this.tk212Reviews(tenantId, caseId, [caseDebtor])).get(caseDebtor.id);
     const issues = this.calculateDebtorIssues(caseDebtor, debtor, address, tk21_2Review);
     const alertLevel = this.getMaxAlertLevel(issues);
     const serviceStatus = (caseDebtor.serviceStatus as ServiceStatus) || "NOT_STARTED";
@@ -2710,15 +2711,24 @@ export class DebtorService {
     return issues;
   }
 
-  /** Dosya borçlularının inceleme bekleyen muhtar sonuçları; birden çoksa olası son günü en yakın olan. */
-  private async tk212Reviews(tenantId: string, caseDebtorIds: string[]): Promise<Map<string, Tk212Review>> {
+  /**
+   * Dosya borçlularının inceleme bekleyen muhtar sonuçları; birden çoksa olası son günü en yakın olan. Borçlu bağı olmayan eski tebligat,
+   * borçlusu belliyse onda (debtorLinkOf), değilse dosyanın bütün etkin borçlularında gösterilir: süre hiçbirinde gizlenmez.
+   */
+  private async tk212Reviews(tenantId: string, caseId: string, caseDebtors: { id: string; lifecycleStatus: string }[]): Promise<Map<string, Tk212Review>> {
     const reviews = new Map<string, Tk212Review>();
-    if (!caseDebtorIds.length) return reviews;
-    const rows = await this.prisma.tebligat.findMany({ where: { tenantId, caseDebtorId: { in: caseDebtorIds }, ...AWAITING_TK21_2_REVIEW } });
+    if (!caseDebtors.length) return reviews;
+    const ids = caseDebtors.map((cd) => cd.id);
+    const rows = await this.prisma.tebligat.findMany({
+      where: { tenantId, ...AWAITING_TK21_2_REVIEW, OR: [{ caseDebtorId: { in: ids } }, { caseId, caseDebtorId: null, tebligatType: { in: [...TO_DEBTOR_TYPES] as TebligatType[] } }] },
+    });
     for (const row of rows) {
       const review = await describeTk212Review(this.prisma, this.legalPeriodCalculationService, tenantId, row);
-      const other = reviews.get(row.caseDebtorId!)?.possibleLastDay;
-      if (!other || (review.possibleLastDay && review.possibleLastDay < other)) reviews.set(row.caseDebtorId!, review);
+      const owner = row.caseDebtorId ?? (await debtorLinkOf(this.prisma, tenantId, row))?.id;
+      for (const id of owner ? [owner] : caseDebtors.filter((cd) => cd.lifecycleStatus === "ACTIVE").map((cd) => cd.id)) {
+        const other = reviews.get(id);
+        if (!other || (review.possibleLastDay && (!other.possibleLastDay || review.possibleLastDay < other.possibleLastDay))) reviews.set(id, review);
+      }
     }
     return reviews;
   }
