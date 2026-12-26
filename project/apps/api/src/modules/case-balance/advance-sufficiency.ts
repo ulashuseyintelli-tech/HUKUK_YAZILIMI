@@ -151,3 +151,38 @@ export function advanceShortfallNote(shortfall: AdvanceShortfall, currency: stri
     shortfall.fileNegative && 'Dosyanın avans bakiyesi de eksiye düşer.',
   ].filter(Boolean).join(' ');
 }
+
+/** Sahip düzeltmesinin bir müvekkile etkisi. null: eski satırın para birimi farklı, avans hesaplanamıyor. */
+export interface OwnerChangeImpact {
+  readonly clientId: string;
+  readonly advanceBefore: string | null;
+  readonly advanceAfter: string | null;
+  /** Düzeltmeden sonra müvekkilin kapatması gereken eksi. */
+  readonly openAmount: string | null;
+}
+
+/**
+ * Hareket `toClientId` müvekkiline geçerse eski ve yeni sahibin avansı (R06b A2). Yalnız bu iki müvekkil hesaplanır; fark başka
+ * müvekkile dağıtılmaz. Caller: BalanceLedgerOwnerService (önizleme, talep, onay).
+ */
+export function ownerChangeImpact(ownership: CaseOwnership, ledgerId: string, fromClientId: string | null, toClientId: string, currency: string): OwnerChangeImpact[] {
+  return [...(fromClientId ? [fromClientId] : []), toClientId].map((clientId) => {
+    const before = ownership.clientAdvance(clientId, currency).spendable;
+    const after = ownership.clientAdvance(clientId, currency, { ledgerId, clientId: toClientId }).spendable;
+    return {
+      clientId, advanceBefore: before?.toFixed(2) ?? null, advanceAfter: after?.toFixed(2) ?? null,
+      openAmount: after && Prisma.Decimal.max(after.negated(), 0).toFixed(2),
+    };
+  });
+}
+
+/** Eski ve yeni sahibin önce / sonra tutarı; eksiye düşen için açık uyarı. Caller: BalanceLedgerOwnerService (önizleme ve talep yanıtı). */
+export function ownerChangeNote(impact: readonly OwnerChangeImpact[], names: ReadonlyMap<string, string>, currency: string): string {
+  const money = (value: string) => `${formatTrAmount(new Prisma.Decimal(value))} ${displayCurrency(currency)}`;
+  return impact.map(({ clientId, advanceBefore, advanceAfter, openAmount }) => {
+    const name = names.get(clientId) ?? 'Müvekkil';
+    if (advanceBefore === null || advanceAfter === null) return `${name}: eski bir hareketin para birimi farklı olduğu için avans hesaplanamıyor.`;
+    const line = `${name}: avans ${money(advanceBefore)}; onaydan sonra ${money(advanceAfter)} olur.`;
+    return openAmount && new Prisma.Decimal(openAmount).gt(0) ? `${line} Açık tutar: ${money(openAmount)}; açık kapanmadan bu müvekkil için yeni gider yazılamaz.` : line;
+  }).join(' ');
+}

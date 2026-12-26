@@ -32,6 +32,11 @@ export interface AdvanceMovement {
   /** En yeni kayıt başta. */
   history: LedgerOwnerRecord[];
 }
+export interface AdvanceOwnerPreview {
+  currency: string;
+  clients: { clientId: string; name: string; advanceBefore: string | null; advanceAfter: string | null; openAmount: string | null }[];
+  note: string;
+}
 export interface AdvanceOwnership {
   caseId: string;
   selectionRequired: boolean;
@@ -55,6 +60,10 @@ const base = (caseId: string) => `/cases/${encodeURIComponent(caseId)}/balance`;
 export const caseBalanceOwnerApi = {
   async get(caseId: string): Promise<AdvanceOwnership> {
     return (await apiClient.get<AdvanceOwnership>(`${base(caseId)}/ownership`)).data;
+  },
+  /** Eski ve yeni sahibin önce / sonra avansı; kayıt yazmaz. */
+  async previewAssign(caseId: string, ledgerId: string, clientId: string): Promise<AdvanceOwnerPreview> {
+    return (await apiClient.get<AdvanceOwnerPreview>(`${base(caseId)}/ledger/${encodeURIComponent(ledgerId)}/owner/preview?clientId=${encodeURIComponent(clientId)}`)).data;
   },
   /** Atama talebi: sahip kaydı ancak ikinci kişi onaylayınca yazılır. `documentRef` dosyada kayıtlı evrakın kimliğidir. */
   async assign(caseId: string, ledgerId: string, input: { clientId: string; reason: string; documentRef: string; supersedesId?: string; offsetReviewed?: boolean }) {

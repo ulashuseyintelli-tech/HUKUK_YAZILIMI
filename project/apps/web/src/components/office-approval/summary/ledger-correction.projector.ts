@@ -29,12 +29,22 @@ export const projectBalanceLedgerOwner: ApprovalSummaryProjector = (intent) => {
     || !isNonEmptyString(intent.amount) || !isNonEmptyString(intent.currency) || !isNonEmptyString(intent.reason) || !isNonEmptyString(intent.movementDate)
     || !isNonEmptyString(intent.display.clientName) || !isNonEmptyString(intent.display.documentTitle)
     || (intent.previousClientId !== null && !isNonEmptyString(intent.display.previousClientName))
-    || typeof intent.unattributedOffset !== 'boolean') return { kind: 'unsafe', fields: [] };
+    || typeof intent.unattributedOffset !== 'boolean' || !Array.isArray(intent.impact) || !intent.impact.every(isRecord)) return { kind: 'unsafe', fields: [] };
+  const { currency, display, clientId } = intent;
+  const money = (value: unknown) => (isNonEmptyString(value) && isNonEmptyString(currency) ? formatAmountWithCurrency(value, currency) : 'Hesaplanamadı');
   return { kind: 'summary', fields: [
     { label: 'İşlem', value: intent.previousClientId === null ? 'Hareketin müvekkilini belirleme' : 'Hareketin müvekkilini düzeltme' },
     { label: 'Hareket', value: `${formatAmountWithCurrency(intent.amount, intent.currency)} · ${new Date(intent.movementDate).toLocaleDateString('tr-TR')}` },
     { label: 'Bugünkü müvekkil', value: isNonEmptyString(intent.display.previousClientName) ? intent.display.previousClientName : 'Belirsiz' },
     { label: 'Yeni müvekkil', value: intent.display.clientName },
+    ...intent.impact.flatMap((row) => {
+      const name = String(row.clientId === clientId ? display.clientName : display.previousClientName);
+      const open = isNonEmptyString(row.openAmount) && Number(row.openAmount) > 0;
+      return [
+        { label: `${name} avansı`, value: `${money(row.advanceBefore)} → ${money(row.advanceAfter)}`, ...(open ? { tone: 'danger' as const } : {}) },
+        ...(open ? [{ label: `${name} açık tutarı`, value: money(row.openAmount), tone: 'danger' as const }] : []),
+      ];
+    }),
     ...(intent.unattributedOffset ? [{ label: 'Eski mahsup', value: 'Dağıtım kaydında müvekkil yazmıyor; ayrıca incelendiği belirtildi', tone: 'danger' as const }] : []),
     { label: 'Dayanak evrak', value: intent.display.documentTitle },
     { label: 'Gerekçe', value: intent.reason },

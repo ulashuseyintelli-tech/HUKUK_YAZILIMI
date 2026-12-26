@@ -24,7 +24,8 @@ describe('hatalı ödeme düzeltmesi (A1)', () => {
 });
 
 const owner = {
-  version: 'BALANCE_LEDGER_OWNER_V1', caseId: 'd', amount: '300.00', currency: 'TRY', movementDate: '2026-10-10T10:00:00.000Z', previousClientId: 'a', unattributedOffset: false,
+  version: 'BALANCE_LEDGER_OWNER_V1', caseId: 'd', amount: '300.00', currency: 'TRY', movementDate: '2026-10-10T10:00:00.000Z', clientId: 'b', previousClientId: 'a', unattributedOffset: false,
+  impact: [{ clientId: 'a', advanceBefore: '100.00', advanceAfter: '-200.00', openAmount: '200.00' }, { clientId: 'b', advanceBefore: '0.00', advanceAfter: '300.00', openAmount: '0.00' }],
   reason: 'Sentetik gerekçe', documentId: 'e', display: { clientName: 'Yeni Müvekkil', previousClientName: 'Eski Müvekkil', documentTitle: 'Sentetik dekont' },
 };
 
@@ -36,7 +37,11 @@ describe('avans hareketinin müvekkili (S13)', () => {
     expect(values({ previousClientId: null, unattributedOffset: true, display: { ...owner.display, previousClientName: null } })).toMatchObject({ 'Bugünkü müvekkil': 'Belirsiz', 'Eski mahsup': expect.any(String) });
     expect(actionLabel('BALANCE_LEDGER_OWNER_ASSIGNMENT')).toBe('Avans hareketinin müvekkilini belirleme');
   });
+  it('R06b A2: iki müvekkilin önce / sonra avansını ve açığı gösterir', () => {
+    expect(values()).toMatchObject({ 'Eski Müvekkil avansı': '100,00 TRY → -200,00 TRY', 'Eski Müvekkil açık tutarı': '200,00 TRY', 'Yeni Müvekkil avansı': '0,00 TRY → 300,00 TRY' });
+    expect(values()).not.toHaveProperty('Yeni Müvekkil açık tutarı');
+  });
   it('eksik niyet özetlenmez', () => {
-    for (const change of [{ version: 'V9' }, { display: {} }, { unattributedOffset: undefined }]) expect(getApprovalSummary('BALANCE_LEDGER_OWNER_ASSIGNMENT', { ...owner, ...change }).kind).toBe('unsafe');
+    for (const change of [{ version: 'V9' }, { display: {} }, { unattributedOffset: undefined }, { impact: undefined }]) expect(getApprovalSummary('BALANCE_LEDGER_OWNER_ASSIGNMENT', { ...owner, ...change }).kind).toBe('unsafe');
   });
 });

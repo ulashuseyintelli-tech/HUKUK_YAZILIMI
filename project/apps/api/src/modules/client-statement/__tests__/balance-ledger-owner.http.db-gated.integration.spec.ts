@@ -593,8 +593,15 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
           write('expense-actual', { clientId: w.clientId, amount: 2 }),
           financial.then(() => ({ status: 201 })),
         ]);
-        expect([assigned.status, renewed.status, ...writes.map((r) => r.status)]).toEqual([201, 201, 201, 201, 201, 201]);
-        owner = { id: assigned.body.id, clientId: next };
+        expect([renewed.status, ...writes.map((r) => r.status)]).toEqual([201, 201, 201, 201, 201]);
+        // R06b A2: araya giren avans hareketi gösterilen etkiyi değiştirdiyse onay yazılmaz; bekleyen atama hareketler durunca yeniden yapılır.
+        if (assigned.status !== 201) {
+          expect([assigned.status, assigned.body.code]).toEqual([409, 'OFFICE_APPROVAL_REQUEST_STALE']);
+          expect((await owners(ledgerId)).at(-1)!.id).toBe(owner.id);
+          const again = await assign(ledgerId, { clientId: next, supersedesId: owner.id });
+          expect(again.status).toBe(201);
+          owner = { id: again.body.id, clientId: next };
+        } else owner = { id: assigned.body.id, clientId: next };
         active = renewed.body.id;
         // Ya güncel sahibi anlatır ya da etkilenen listesindedir; sessizce bayat kalmaz.
         const expected = 150 + (next === clientB ? 150 : 0);

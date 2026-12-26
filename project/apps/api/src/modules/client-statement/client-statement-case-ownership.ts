@@ -99,8 +99,11 @@ export interface CaseOwnership {
   hasOtherClient(clientId: string): boolean;
   /** Bu müvekkilin bakiyesinde sahibi belirlenemeyen kaynaklar (sıralı). */
   undeterminedSources(clientId: string): ClientStatementCurrencySource[];
-  /** Müvekkilin harcanabilir avansı; yalnız çağrılınca hesaplanır. Caller: advanceLimits() → avans yeterliliği ve sahip listesi. */
-  clientAdvance(clientId: string, currency: string): ClientAdvance;
+  /**
+   * Müvekkilin harcanabilir avansı; yalnız çağrılınca hesaplanır. `reassigned`: satırın sahibi değişseydi tutar ne olurdu (kayıt yazmaz).
+   * Callers: advanceLimits() → avans yeterliliği ve sahip listesi; ownerChangeImpact() → sahip düzeltmesinin etkisi.
+   */
+  clientAdvance(clientId: string, currency: string, reassigned?: { ledgerId: string; clientId: string }): ClientAdvance;
 }
 
 const SOURCE_KINDS = { expense_payment: 'EXPENSE_PAYMENT', expense_request: 'EXPENSE_REQUEST', disposition_line: 'DISPOSITION_LINE' } as const;
@@ -295,12 +298,13 @@ export async function loadCaseOwnership(
       if (ledger.some((row) => !row.clientId)) sources.add('BalanceLedger');
       return [...sources].sort();
     },
-    clientAdvance: (clientId, currency) => {
+    clientAdvance: (clientId, currency, reassigned) => {
       const zero = new Prisma.Decimal(0);
       let own = zero, unassigned = zero;
       let sameCurrency = true, hasDispositionOffset = false, hasAssignable = false, hasUnverifiable = false;
       rows.forEach((row, index) => {
-        const owner = ledger[index]; // `ledger` satırlarla aynı sıradadır
+        const now = ledger[index]; // `ledger` satırlarla aynı sıradadır
+        const owner = reassigned?.ledgerId === row.id ? { ...now, clientId: reassigned.clientId } : now;
         if (owner.clientId && owner.clientId !== clientId) return;
         const amount = new Prisma.Decimal(row.amount);
         if (isDispositionOffset(row, amount)) {

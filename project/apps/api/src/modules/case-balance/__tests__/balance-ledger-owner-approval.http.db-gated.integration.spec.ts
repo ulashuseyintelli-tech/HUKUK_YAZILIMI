@@ -5,6 +5,7 @@ jest.mock('pdf-poppler', () => ({
   },
 }));
 
+import { createWorldUser } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { describeAdvanceDb, Row, useAdvanceLimitWorld } from './client-advance-limit.fixture';
 
 /**
@@ -23,6 +24,73 @@ describeAdvanceDb('R06b — sahip ataması belge ve ikinci kişi ister', () => {
     expect([res.status, res.body.status]).toEqual([201, 'PENDING_APPROVAL']);
     return res.body.officeApprovalRequestId;
   };
+
+  describe('A2 — düzeltme eski sahibin avansını eksiye indirebilir', () => {
+    const preview = (ledgerId: string, clientId: string, actor = t.w.adminId) =>
+      t.http.get(actor, `/cases/${t.w.caseId}/balance/ledger/${ledgerId}/owner/preview?clientId=${clientId}`);
+    /** A'ya yazılmış 1.000 aslında B'nindir; A bu arada 700 harcamıştır. Üçüncü müvekkilin 250 TL'si vardır. */
+    const wrongOwner = async () => {
+      await t.addB();
+      const third = (await t.addClient('Ucuncualacakli')).id;
+      await t.credit(third, 250);
+      const ledgerId = await t.credit(t.a, 1000);
+      await t.expectSpent('debit', t.a, 700);
+      return { ledgerId, third, supersedesId: (await ownersOf(ledgerId))[0].id };
+    };
+
+    it('önizleme iki müvekkilin önce / sonra tutarını ve açığı verir, hiçbir kayıt yazmaz; üçüncü müvekkili yazmaz; yetkisiz göremez', async () => {
+      const { ledgerId } = await wrongOwner();
+      const before = await t.snapshot();
+      const res = await preview(ledgerId, t.b);
+      expect([res.status, res.body.clients]).toEqual([200, [
+        { clientId: t.a, name: expect.any(String), advanceBefore: '300.00', advanceAfter: '-700.00', openAmount: '700.00' },
+        { clientId: t.b, name: 'Synthetic Ortakalacakli', advanceBefore: '0.00', advanceAfter: '1000.00', openAmount: '0.00' },
+      ]]);
+      expect(res.body.note).toContain('Açık tutar: 700,00 TL');
+      expect(JSON.stringify(res.body)).not.toMatch(/Ucuncu|250/);
+      expect([await t.snapshot(), await requests()]).toEqual([before, []]);
+      const reader = await createWorldUser(t.db, t.w, 'okur');
+      expect((await preview(ledgerId, t.b, reader)).status).toBe(403);
+      expect((await preview('yok', t.b)).status).toBe(404);
+      expect((await preview(ledgerId, 'yok')).body.code).toBe('ADVANCE_CLIENT_INVALID');
+    });
+
+    it('onaycı aynı etkiyi görür; onayla A eksiye düşer, önceki kayıt kalır, B ve üçüncü müvekkile fark dağıtılmaz, A gider yazamaz', async () => {
+      const { ledgerId, third, supersedesId } = await wrongOwner();
+      const file = await t.fileBalance();
+      const res = await t.requestOwner(ledgerId, t.b, { supersedesId });
+      expect(res.body.message).toContain('Açık tutar: 700,00 TL');
+      expect(await t.shownAdvances()).toEqual({ [t.a]: '300.00', [t.b]: '0.00', [third]: '250.00' });
+      const impact = [{ clientId: t.a, advanceBefore: '300.00', advanceAfter: '-700.00', openAmount: '700.00' }, { clientId: t.b, advanceBefore: '0.00', advanceAfter: '1000.00', openAmount: '0.00' }];
+      expect((await requests())[0].savedIntent).toMatchObject({ impact });
+      expect((await t.approve(res.body.officeApprovalRequestId)).status).toBe(201);
+      expect((await ownersOf(ledgerId)).map((o) => [o.version, o.clientId, o.supersedesId])).toEqual([[1, t.a, null], [2, t.b, supersedesId]]);
+      expect(await t.fileBalance()).toBe(file);
+      expect((await t.db.auditLog.findFirstOrThrow({ where: { tenantId: t.w.tenantId, action: 'BALANCE_LEDGER_OWNER_CORRECTED' } })).metadata).toMatchObject({ impact, previousClientId: t.a });
+      expect((await t.shownAdvances())[t.a]).toBe('-700.00');
+      await t.expectClientRefused('debit', t.a, 0.01);
+      await t.expectSpent('debit', third, 250);
+    });
+
+    it('talepten sonra iki müvekkilden birinin avansı değiştiyse onay yazılmaz; ilgisiz müvekkilin hareketi talebi düşürmez', async () => {
+      const { ledgerId, third, supersedesId } = await wrongOwner();
+      const first = await open(ledgerId, t.b, { supersedesId });
+      await t.expectSpent('debit', t.a, 50);
+      expect((await t.approve(first)).body.code).toBe('OFFICE_APPROVAL_REQUEST_STALE');
+      expect(await ownersOf(ledgerId)).toHaveLength(1);
+      const second = await open(ledgerId, t.b, { supersedesId });
+      expect(second).not.toBe(first);
+      await t.credit(third, 10);
+      expect((await t.approve(second)).status).toBe(201);
+    });
+
+    it('sahibi belirsiz borcun belirlenmesi de aynı önizlemeyi verir', async () => {
+      await t.opening(300, 1000);
+      const debt = await t.legacy(-400);
+      expect((await preview(debt, t.b)).body.clients).toEqual([{ clientId: t.b, name: expect.any(String), advanceBefore: '600.00', advanceAfter: '600.00', openAmount: '0.00' }]);
+      expect((await preview(debt, t.a)).body.clients).toEqual([{ clientId: t.a, name: expect.any(String), advanceBefore: '-100.00', advanceAfter: '-100.00', openAmount: '100.00' }]);
+    });
+  });
 
   describe('S13 — evrak ve farklı ikinci kişi', () => {
     it('talep hiçbir kayıt yazmaz ve ekranda onay bekler; talep eden onaylayamaz; ikinci kişi onaylayınca sahip, belge ve iki kişi yazılır', async () => {

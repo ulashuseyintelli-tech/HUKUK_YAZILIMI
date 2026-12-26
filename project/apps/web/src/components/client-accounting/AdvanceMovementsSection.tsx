@@ -254,10 +254,13 @@ function OwnerForm({ caseId, row, data, onCancel, onDone }: {
   const [busy, setBusy] = useState(false);
   const current = row.history[0];
   const documents = data.documents ?? [];
+  // R06b A2: etki gösterilmeden talep gönderilemez.
+  const preview = useQuery({ queryKey: ['case-advance-owner-preview', caseId, row.id, clientId], queryFn: () => caseBalanceOwnerApi.previewAssign(caseId, row.id, clientId), enabled: !!clientId, retry: false, staleTime: 0, gcTime: 0 });
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!clientId || !reason.trim() || !documentRef) return setError('Müvekkil, gerekçe ve dayanak evrak zorunludur.');
+    if (!preview.data) return setError('Avans etkisi görülmeden talep gönderilemez.');
     if (row.unattributedOffset && !offsetReviewed) return setError('Eski mahsubun dağıtım kaydını ayrıca inceleyip işaretleyin.');
     setBusy(true);
     setError('');
@@ -285,6 +288,18 @@ function OwnerForm({ caseId, row, data, onCancel, onDone }: {
         </select>
         {documents.length === 0 && <p className="mt-1 text-xs text-amber-800">Bu dosyada dayanak gösterilebilecek kayıtlı evrak yok; evrak olmadan talep gönderilemez.</p>}
       </div>
+      {clientId && (
+        <div className="text-xs sm:col-span-3" aria-label="Avans etkisi" role="group">
+          {preview.isError && <p role="alert" className="text-red-600">{readRefusalText(preview.error, 'Avans etkisi hesaplanamadı.')}</p>}
+          {preview.isFetching && <p className="text-gray-600">Avans etkisi hesaplanıyor…</p>}
+          {preview.data?.clients.map((c) => (
+            <p key={c.clientId} className={Number(c.openAmount ?? 0) > 0 ? 'font-medium text-red-700' : 'text-gray-700'}>
+              {c.name}: {c.advanceBefore === null || c.advanceAfter === null ? 'eski bir hareketin para birimi farklı olduğu için avans hesaplanamıyor.' : `${formatMoneyString(c.advanceBefore, preview.data.currency)} → ${formatMoneyString(c.advanceAfter, preview.data.currency)}`}
+              {Number(c.openAmount ?? 0) > 0 && ` · Açık tutar ${formatMoneyString(c.openAmount!, preview.data.currency)}; açık kapanmadan bu müvekkil için yeni gider yazılamaz.`}
+            </p>
+          ))}
+        </div>
+      )}
       {row.unattributedOffset && (
         <label className="text-xs text-amber-800 sm:col-span-3">
           <input type="checkbox" checked={offsetReviewed} onChange={(e) => setOffsetReviewed(e.target.checked)} /> Bu eski mahsubun dağıtım kaydında müvekkil yazmıyor; dağıtım kaydını ayrıca inceledim.
@@ -294,7 +309,7 @@ function OwnerForm({ caseId, row, data, onCancel, onDone }: {
       {error && <p role="alert" className="text-sm text-red-600 sm:col-span-3">{error}</p>}
       <div className="flex justify-end gap-2 sm:col-span-3">
         <Button type="button" variant="ghost" onClick={onCancel} disabled={busy}>Vazgeç</Button>
-        <Button type="submit" disabled={busy}>{busy ? <Spinner className="w-4 h-4" /> : 'Onaya gönder'}</Button>
+        <Button type="submit" disabled={busy || preview.isFetching}>{busy ? <Spinner className="w-4 h-4" /> : 'Onaya gönder'}</Button>
       </div>
     </form>
   );

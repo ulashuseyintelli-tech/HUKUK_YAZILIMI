@@ -297,13 +297,13 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
         second: () => () => t.approve(approval, partner),
         peerWaits: [away, false], // düzeltme avans hesabını yazmaz; öne geçtiğinde kilidi hemen bırakır
         verify: async (order, expense, assigned) => {
-          expect(outcome(assigned)).toEqual([201, undefined]);
           const expenseFirst = order === 'free' ? (expense.status === 201) === away : order === 'first';
           const written = expenseFirst === away;
           expect(outcome(expense)).toEqual(written ? spent : refused);
-          // A'dan B'ye + gider önce: eksi, yazılmış giderden sonra gelen belgeli düzeltmenin sonucudur (kabul kuralı değişmedi).
-          const a = away ? (written ? -1000 : 0) : (written ? 0 : 1000);
-          expect(await books()).toEqual({ a, b: away ? 6000 : 5000, file: written ? 5000 : 6000, rows: written ? 3 : 2 });
+          // R06b A2: gider araya girerse iki kişinin gördüğü etki değişmiştir; onay sahip yazmaz ve A görülmemiş bir eksiye düşmez.
+          const stale = away && written;
+          expect(outcome(assigned)).toEqual(stale ? [409, 'OFFICE_APPROVAL_REQUEST_STALE'] : [201, undefined]);
+          expect(await books()).toEqual({ a: away || written ? 0 : 1000, b: away && !stale ? 6000 : 5000, file: written ? 5000 : 6000, rows: written ? 3 : 2 });
         },
       });
     });

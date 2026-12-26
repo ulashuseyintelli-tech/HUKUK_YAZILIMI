@@ -23,6 +23,9 @@ let data: unknown;
 let fail: unknown;
 let hold: Promise<unknown> | null; // verilirse yazım yanıtı bekletilir
 let listFails: unknown;
+let previewFails: unknown;
+const PREVIEW = { currency: 'TRY', note: 'n', clients: [{ clientId: 'b', name: 'Müvekkil B', advanceBefore: '100.00', advanceAfter: '-50.00', openAmount: '50.00' }, { clientId: 'a', name: 'Müvekkil A', advanceBefore: '0.00', advanceAfter: '150.00', openAmount: '0.00' }] };
+const effect = () => screen.findByText(/^Müvekkil A: /);
 const posts = () => request.mock.calls.filter(([, options]) => options?.method === 'POST')
   .map(([path, options]) => ({ path, key: options.headers?.['Idempotency-Key'], body: JSON.parse(options.body) }));
 
@@ -32,8 +35,10 @@ beforeEach(() => {
   fail = null;
   hold = null;
   listFails = null;
+  previewFails = null;
   sessionStorage.clear();
-  request = vi.spyOn(apiClient, 'request').mockImplementation(async (_path: string, options?: RequestInit) => {
+  request = vi.spyOn(apiClient, 'request').mockImplementation(async (path: string, options?: RequestInit) => {
+    if (path.includes('/owner/preview')) { if (previewFails) throw previewFails; return PREVIEW as never; }
     if (options?.method !== 'POST') { if (listFails) throw listFails; return data as never; }
     if (hold) return (await hold) as never;
     if (fail) throw fail;
@@ -433,6 +438,7 @@ describe('Masraf avansı hareketleri', () => {
     set('Hareketin müvekkili', 'a');
     set('Gerekçe', 'g');
     set('Dayanak evrak', 'b');
+    await effect();
     fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
     expect(await screen.findByText(/Onaylanana kadar müvekkil kaydı değişmez/)).toBeInTheDocument();
     expect(screen.getByRole('form', { name: 'Avans hareketi ekle' })).toBeInTheDocument();
@@ -519,6 +525,7 @@ describe('Masraf avansı hareketleri', () => {
     set('Hareketin müvekkili', 'a');
     set('Gerekçe', 'Dekont');
     set('Dayanak evrak', 'SENT-9');
+    await effect();
     fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
     await screen.findByText(/Onaylanana kadar müvekkil kaydı değişmez/);
     expect(screen.getByText(UNCERTAIN)).toBeInTheDocument();
@@ -555,11 +562,13 @@ describe('Masraf avansı hareketleri', () => {
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'Müvekkili belirle' }));
     set('Hareketin müvekkili', 'a');
+    await effect();
     fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('gerekçe ve dayanak evrak zorunludur');
     expect(posts()).toEqual([]);
     set('Gerekçe', 'Dekont açıklaması');
     set('Dayanak evrak', 'SENT-9');
+    await effect();
     fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
     await waitFor(() => expect(posts()).toEqual([{ path: '/cases/case-1/balance/ledger/belirsiz/owner', key: undefined, body: { clientId: 'a', reason: 'Dekont açıklaması', documentRef: 'SENT-9' } }]));
     await waitFor(() => expect(screen.queryByLabelText('Gerekçe')).not.toBeInTheDocument());
@@ -568,8 +577,30 @@ describe('Masraf avansı hareketleri', () => {
     set('Hareketin müvekkili', 'a');
     set('Gerekçe', 'Düzeltme');
     set('Dayanak evrak', 'SENT-10');
+    await effect();
     fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
     await waitFor(() => expect(posts()[1]?.body).toEqual({ clientId: 'a', reason: 'Düzeltme', documentRef: 'SENT-10', supersedesId: 'kayit-1' }));
+  });
+
+  it('R06b A2: talepten önce iki müvekkilin önce / sonra avansı ve açık görünür; etki okunamazsa talep gönderilmez', async () => {
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Müvekkili düzelt' }));
+    set('Hareketin müvekkili', 'a');
+    await effect();
+    const text = screen.getByRole('group', { name: 'Avans etkisi' }).textContent;
+    expect(text).toMatch(/Müvekkil B: .*100,00.*→.*50,00.*Açık tutar .*50,00.*yeni gider yazılamaz/);
+    expect(text).toMatch(/Müvekkil A: .*0,00.*→.*150,00/);
+    cleanup();
+    previewFails = Object.assign(new Error('x'), { status: 409, body: { message: 'Hesaplanamadı.' } });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Müvekkili belirle' }));
+    set('Hareketin müvekkili', 'a');
+    set('Gerekçe', 'g');
+    set('Dayanak evrak', 'b');
+    await screen.findByText(/Hesaplanamadı\./);
+    fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
+    expect(await screen.findByText(/etkisi görülmeden talep gönderilemez/)).toBeInTheDocument();
+    expect(posts()).toEqual([]);
   });
 
   it('R06b S13: evrak yalnız dosyanın kayıtlı evrakından seçilir; onay bekleyen talep yazar; dosyada evrak yoksa nedeni görünür', async () => {
@@ -592,6 +623,7 @@ describe('Masraf avansı hareketleri', () => {
     set('Hareketin müvekkili', 'a');
     set('Gerekçe', 'g');
     set('Dayanak evrak', 'b');
+    await effect();
     fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('ayrıca inceleyip işaretleyin');
     expect(posts()).toEqual([]);

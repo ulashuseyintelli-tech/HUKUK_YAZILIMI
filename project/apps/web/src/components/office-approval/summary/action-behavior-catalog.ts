@@ -16,7 +16,8 @@ export const ACTION_BEHAVIOR_CATALOG: Record<string, string[]> = {
   ],
   BALANCE_LEDGER_OWNER_ASSIGNMENT: [
     'Hareketin tutarı değişmez; yalnız hangi müvekkile ait olduğu kaydedilir. Önceki kayıt geçmişte kalır.',
-    'Talepten sonra kayıt ya da evrak değiştiyse onay reddedilir ve kayıt yazılmaz.',
+    'Eski müvekkilin avansı eksiye düşebilir; açık başka müvekkile dağıtılmaz ve kapanana kadar yeni gider yazılamaz.',
+    'Talepten sonra avans tutarı, kayıt ya da evrak değiştiyse onay reddedilir ve kayıt yazılmaz.',
   ],
   COLLECTION_DISPOSITION_POST: [
     "Tahsilat dağıtımı onaylanır.",
