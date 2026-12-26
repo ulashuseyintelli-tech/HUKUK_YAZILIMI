@@ -102,6 +102,29 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
     expect((await w.listed(id)).tk21_2ReviewRequired).toBe(true); // ekran sonucu yeniden girdirmeyi buna göre açar
   };
 
+  describe("R06b S21 K8 — tereke ve kamu borçlusunda posta sonucu ayrı incelemeye düşer", () => {
+    const LEAD = { ESTATE: "tereke borçlusunun", PUBLIC_INSTITUTION: "kamu kurumu borçlunun" } as const;
+    it.each([["ESTATE", true], ["PUBLIC_INSTITUTION", true], ["ESTATE", false], ["PUBLIC_INSTITUTION", false]] as const)(
+      "%s (borçlu bağı: %s): 'uygulanabilir' kararı bulunsa da TK 21/2 ve tarih yazılmaz", async (type, linked) => {
+        const w = await world();
+        await db.debtor.update({ where: { id: w.debtorId }, data: { type } });
+        await w.address({ ...REFUSED, tk21_2Eligibility: "APPLICABLE" });
+        const { id } = await w.send(linked ? {} : { caseDebtorId: null });
+        const response = await w.left(id);
+        await expectReview(w, id, response);
+        expect(response.message).toContain(`${LEAD[type]} tebligatı ayrı inceleme gerektirir`);
+      });
+
+    it("iade sonucu yazılır ama MERNİS / ilan önerilmez", async () => {
+      const w = await world({ addressType: "BILINEN" });
+      await db.debtor.update({ where: { id: w.debtorId }, data: { type: "PUBLIC_INSTITUTION" } });
+      const { id } = await w.send();
+      const response = await w.left(id, { pttResult: "TASINMIS", ilanDate: undefined });
+      expect((await w.state(id)).tebligat.status).toBe("IADE_GELDI");
+      expect(response.message).toBe("Sonuç kaydedildi. Kamu kurumu borçlunun tebligatı ayrı inceleme gerektirir; sonraki adımı görevli avukat belirlesin.");
+    });
+  });
+
   it("tebligat adrese bağlıysa o adresin kararı geçerlidir", async () => {
     const w = await world();
     const { id } = await w.send({ addressId: (await w.address(REFUSED)).id });

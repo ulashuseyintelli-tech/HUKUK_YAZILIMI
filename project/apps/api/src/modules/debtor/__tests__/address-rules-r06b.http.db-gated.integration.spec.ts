@@ -77,6 +77,17 @@ describeDb("FINAL R06b — adres kuralları (gerçek HTTP + tek kullanımlık Po
     });
   });
 
+  it("S21 K8 — tereke ve kamu borçlusunda iade sonrası TK 21/2 önerilmez", async () => {
+    const suggest = async (type: DebtorType) => {
+      const d = await debtor(type);
+      const id = await address(d.id, { type: "MERNIS", tk21_2Eligibility: "APPLICABLE", canApply21_2: true, eligibilityDecidedAt: new Date("2026-07-01") });
+      const { body } = await post(`/addresses/${id}/suggest-next`, { debtorId: d.id, returnReason: "MOVED" });
+      return [body.canApplyTK21_2, body.suggestion.includes("TK 21/2")];
+    };
+    expect(await suggest("INDIVIDUAL")).toEqual([true, true]);
+    for (const type of ["ESTATE", "PUBLIC_INSTITUTION"] as const) expect(await suggest(type)).toEqual([false, false]);
+  });
+
   describe("S21 K2 — tebligat elverişliliği / TK 21/2 kararını borçlunun dosyasında görevli avukat kaydeder", () => {
     const decide = async (id: string, user: string) =>
       put(`/addresses/${id}/eligibility`, { expectedUpdatedAt: (await row(id)).updatedAt.toISOString(), basis: "Sentetik gerekçe", tk21_2Eligibility: "APPLICABLE" }, user);

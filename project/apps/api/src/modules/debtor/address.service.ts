@@ -770,7 +770,9 @@ export class AddressService {
     );
 
     // TK 21/2 yalnız bu adres için kayıtlı uygulanabilirlik kararı varsa önerilir; karar yoksa bu söylenir (ADR-3).
+    // Tereke ve kamu kurumu borçlusunun tebligatı ayrı incelemeyle yürütülür; TK 21/2 önerilmez (R06b S21 K8).
     const tk21_2Relevant = currentAddress.tk21_2Candidate &&
+                          debtor.type !== 'ESTATE' && debtor.type !== 'PUBLIC_INSTITUTION' &&
                           !currentAddress.tk21_2Applied &&
                           (returnReason === 'ADDRESS_NOT_FOUND' || returnReason === 'MOVED' || returnReason === 'UNCLAIMED');
     const canApplyTK21_2 = tk21_2Relevant && currentAddress.canApply21_2;
