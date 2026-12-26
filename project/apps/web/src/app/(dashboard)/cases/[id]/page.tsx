@@ -72,12 +72,12 @@ import { dueApprovalNotice, dueBlockNotice } from "@/components/finance/DueModal
 import { FaizDokumuPanel } from "@/components/interest";
 import { OperationDeck } from "@/components/case-detail";
 import { IIK78_STATUTORY_INACTIVITY_DAYS } from "@/lib/iik78-inactivity";
+import { reviewSubmittedNotice } from "@/lib/task-review";
 import { CaseTaskCancelModal, CaseTaskCreateModal } from "@/components/case-detail/CaseTaskCreateModal";
 import {
   CASE_TASK_MAX_PAGES,
   CASE_TASK_OPEN_STATUSES,
   CASE_TASK_PAGE_SIZE,
-  CASE_TASK_REVIEW_SUBMITTED_TEXT,
   taskRowToDeckTask,
   taskRowsFromListResponse,
   type CaseDeckTask,
@@ -3668,7 +3668,7 @@ export default function CaseDetailPage() {
                       if (caseTasksRequest.current.scope !== taskScope) return;
                       setTaskActionError(null);
                       // F03-C: sunucu görevi kontrole aldıysa (devam ediyor + kontrol bekliyor) "tamamlandı" denmez.
-                      setTaskActionNotice(saved?.status === 'IN_PROGRESS' && saved?.reviewStatus === 'AWAITING' ? CASE_TASK_REVIEW_SUBMITTED_TEXT : null);
+                      setTaskActionNotice(saved?.status === 'IN_PROGRESS' && saved?.reviewStatus === 'AWAITING' ? reviewSubmittedNotice(saved) : null);
                       fetchCaseTasks();
                     } catch (error) {
                       if (caseTasksRequest.current.scope !== taskScope) return;

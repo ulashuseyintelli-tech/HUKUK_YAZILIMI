@@ -127,6 +127,42 @@ describeDb("1-A — bakılmayan kontrol uyarısı", () => {
     expect(await alerts(u.admin)).toEqual([id]);
   });
 
+  it("R06 / S34: kişi kartı eksik kontrolcü ve işi yapan — teslim engellenmez, eksik teslimde ve uyarıda yazılır; kart tamamlanınca kalkar", async () => {
+    const people = [u.admin, u.creator, u.doerAdmin];
+    const tcknOf = async (userId: string) => (await db.staffMember.findUniqueOrThrow({ where: { userId } })).tckn;
+    const saved = new Map(await Promise.all([...people, u.doer].map(async (id) => [id, await tcknOf(id)] as const)));
+    const setTckn = (userId: string, tckn: string | null) => db.staffMember.update({ where: { userId }, data: { tckn } });
+    const deliver = async (key: string) => {
+      const created = await send("post", u.creator, "/tasks", { title: `1A-${key}-${suffix}`, reviewRequired: true, assigneeId: u.doer });
+      const res = await send("put", u.doer, `/tasks/${created.body.id}`, { status: "COMPLETED" });
+      expect([res.status, res.body.reviewStatus]).toEqual([200, "AWAITING"]);
+      await backdate(created.body.id);
+      return res.body as { id: string; reviewIdentityNotice?: string };
+    };
+    const noticeFor = async (actor: string, id: string) => (await alertBody(actor)).data.find((row: { id: string }) => row.id === id).decisionNotice;
+    try {
+      expect(await deliver("tam")).not.toHaveProperty("reviewIdentityNotice");
+      await setTckn(u.admin, null);
+      // Kartı tam başka kontrolcü varken teslimde uyarı yok; kartı eksik kontrolcünün kendi uyarısında yazar.
+      const partial = await deliver("bir-eksik");
+      expect(partial).not.toHaveProperty("reviewIdentityNotice");
+      expect(await noticeFor(u.admin, partial.id)).toMatch(/kontrol edenin kişi kartı/);
+      expect(await noticeFor(u.creator, partial.id)).toBeUndefined();
+
+      for (const id of people) await setTckn(id, null);
+      const none = await deliver("hepsi-eksik");
+      expect(none.reviewIdentityNotice).toMatch(/kontrol edecek kişinin kişi kartı/);
+      for (const id of people) await setTckn(id, saved.get(id)!);
+      await setTckn(u.doer, null);
+      expect((await deliver("yapan-eksik")).reviewIdentityNotice).toMatch(/işi yapanın kişi kartı/);
+      expect(await noticeFor(u.creator, none.id)).toMatch(/işi yapanın kişi kartı/);
+      await setTckn(u.doer, saved.get(u.doer)!);
+      expect(await noticeFor(u.creator, none.id)).toBeUndefined();
+    } finally {
+      for (const [id, tckn] of saved) await setTckn(id, tckn);
+    }
+  });
+
   it("aynı bekleyiş için tek uyarı: yinelenen ve eşzamanlı turlar ikinci kayıt yazmaz", async () => {
     const id = await submitted("tek");
     await Promise.all([1, 2, 3].map(() => engine().processOverdueReviewAlerts(DUE)));

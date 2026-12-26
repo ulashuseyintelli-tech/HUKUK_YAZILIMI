@@ -48,6 +48,14 @@ it('R06 / S28: takvim eksikse uyarı yine görünür ve eksik yıl yazılır; ya
   expect(box).toHaveTextContent('Sentetik kontrol');
 });
 
+it('R06 / S34: kişi kartı eksik olduğu için karar verilemeyen görevde neden yazılır', async () => {
+  respond([{ ...alert, decisionNotice: 'Sentetik kart nedeni' }, { ...alert, id: 'g2', title: 'İkinci' }]);
+  render(<DashboardLayout>içerik</DashboardLayout>);
+  await screen.findByTestId('overdue-review-alerts');
+  expect(screen.getByRole('link', { name: 'Sentetik kontrol' }).closest('li')).toHaveTextContent('Sentetik kart nedeni');
+  expect(screen.getByRole('link', { name: 'İkinci' }).closest('li')).not.toHaveTextContent('Sentetik kart nedeni');
+});
+
 it('uyarı yoksa ya da okunamadıysa kutu çıkmaz, sayfa açık kalır', async () => {
   respond([]);
   const view = render(<DashboardLayout>içerik</DashboardLayout>);

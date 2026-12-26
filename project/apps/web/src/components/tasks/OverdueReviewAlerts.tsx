@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 import { api } from "@/lib/api";
 import { TASK_WRITE_EVENT } from "@/lib/task-write-event";
 
-type ReviewAlert = { id: string; title: string; reviewSubmittedAt: string };
+type ReviewAlert = { id: string; title: string; reviewSubmittedAt: string; decisionNotice?: string };
 type AlertMeta = { calendarMissingYears?: number[]; calendarUnreadable?: boolean; halfDay?: boolean };
 
 /** R06 / S28: sürenin hangi eksik bilgiyle hesaplandığı; uyarı yine gösterilir. */
@@ -88,6 +88,7 @@ export function OverdueReviewAlerts() {
           <li key={alert.id}>
             <Link href={"/tasks?taskId=" + encodeURIComponent(alert.id)} className="underline">{alert.title}</Link>
             {" "}— kontrole gönderildi: {new Date(alert.reviewSubmittedAt).toLocaleDateString("tr-TR", { timeZone: "Europe/Istanbul" })}
+            {alert.decisionNotice ? <p className="text-xs">{alert.decisionNotice}</p> : null}
           </li>
         ))}
       </ul>

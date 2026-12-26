@@ -46,6 +46,7 @@ import {
   reviewEventForDecision,
   reviewStatusAfterDecision,
   statusAfterReviewDecision,
+  taskReviewIdentityNotice,
   taskReviewUnprovenMessage,
 } from "./task-review";
 import { APPROVAL_IDENTITY_UNPROVEN, findUnresolvedApprovalParties, isSameApprovalIdentity } from "@/common/approval-identity";
@@ -174,6 +175,31 @@ export class TaskService {
   private async assigneeWarning(tx: Prisma.TransactionClient, task: Task): Promise<{ assigneeWarning?: { code: string; message: string } }> {
     if (!task.assigneeId || !task.caseId || (await this.assignment.candidateCanWrite(tx, task.tenantId, task.assigneeId, task))) return {};
     return { assigneeWarning: { code: "ASSIGNEE_CANNOT_VIEW_CASE", message: "Bu kişi dosyayı göremiyor; görevi tamamlayamaz." } };
+  }
+
+  /** Kontrol kararının kişi kimliği kanıtı; `review()`, teslim bilgisi ve bekleyen uyarı aynı ölçüyü kullanır. */
+  private unprovenReviewParties(db: TaskDb, tenantId: string, doerUserId: string | null, reviewerUserId: string) {
+    return findUnresolvedApprovalParties(db, tenantId, [
+      ...(doerUserId ? [{ party: "REQUESTER" as const, userId: doerUserId }] : []),
+      { party: "APPROVER", userId: reviewerUserId },
+    ]);
+  }
+
+  /**
+   * R06 / S34 — kontrole gönderilen görevde kart eksikse yanıta bilgi eklenir; teslim engellenmez. Kontrol edebilecek kişilerden
+   * birinin kartı bile tamsa kontrolcü yönünden bilgi yazılmaz. Eksik yoksa alan yoktur. Çağıran: update.
+   */
+  private async reviewIdentityNotice(tx: Prisma.TransactionClient, tenantId: string, shape: ReviewTaskShape, doerUserId: string): Promise<{ reviewIdentityNotice?: string }> {
+    let doerMissing = false;
+    let proven = false;
+    for (const reviewer of await this.assignment.eligibleReviewerIds(tx, tenantId, shape, doerUserId)) {
+      const unproven = await this.unprovenReviewParties(tx, tenantId, doerUserId, reviewer);
+      doerMissing ||= unproven.includes("REQUESTER");
+      proven ||= !unproven.includes("APPROVER");
+      if (proven) break;
+    }
+    const notice = taskReviewIdentityNotice(doerMissing, proven ? null : "NONE_PROVEN");
+    return notice ? { reviewIdentityNotice: notice } : {};
   }
 
   /**
@@ -392,6 +418,7 @@ export class TaskService {
       }
     }
     const mine: Task[] = [];
+    const decisionNotices = new Map<string, string>();
     const missingYears = new Set<number>();
     let halfDay = false;
     for (const { historyEvents, ...task } of rows) {
@@ -400,13 +427,16 @@ export class TaskService {
       if (!recorded && fullBusinessDaysBetween(submittedAt, now, holidays) < REVIEW_OVERDUE_BUSINESS_DAYS) continue;
       if (!(await this.assignment.eligibleReviewerIds(this.prisma, tenantId, task, task.reviewSubmittedByUserId, actorUserId)).length) continue;
       mine.push(task);
+      const unproven = await this.unprovenReviewParties(this.prisma, tenantId, task.reviewSubmittedByUserId, actorUserId);
+      const decisionNotice = taskReviewIdentityNotice(unproven.includes("REQUESTER"), unproven.includes("APPROVER") ? "SELF_UNPROVEN" : null);
+      if (decisionNotice) decisionNotices.set(task.id, decisionNotice);
       const notice = businessCalendarNotice(submittedAt, now, holidays);
       notice.missingYears.forEach(year => missingYears.add(year));
       halfDay ||= notice.halfDay;
     }
     const cards = await projectTaskCards(this.prisma, tenantId, actorUserId, mine, this.caseViewScope);
     return {
-      data: cards.map(card => ({ id: card.id, title: card.title, reviewSubmittedAt: card.reviewSubmittedAt })),
+      data: cards.map(card => ({ id: card.id, title: card.title, reviewSubmittedAt: card.reviewSubmittedAt, decisionNotice: decisionNotices.get(card.id) })),
       meta: { enabled: true, calendarMissingYears: [...missingYears].sort(), calendarUnreadable, halfDay },
     };
   }
@@ -605,6 +635,7 @@ export class TaskService {
       return {
         ...(await this.writeCard(tx, tenantId, userId, updated)),
         ...(assignmentChanged ? await this.assigneeWarning(tx, updated) : {}),
+        ...(submittedForReview ? await this.reviewIdentityNotice(tx, tenantId, reviewShape, userId) : {}),
       };
     }).catch(rethrowMissingCase);
   }
@@ -792,10 +823,7 @@ export class TaskService {
         throw new ForbiddenException({ code: TASK_REVIEW_ERROR.SAME_PERSON, message: "İşi yapan kişi kendi işini kontrol edemez (aynı kişinin başka hesabı da sayılır)." });
       }
       // R06 / S34, B2: iki tarafın kişi kimliği kanıtlı olmalı (ayardan bağımsız). Kanıtsızsa görev kontrolde bekler; kart tamamlanınca karara açılır.
-      const unproven = await findUnresolvedApprovalParties(tx, tenantId, [
-        { party: "REQUESTER", userId: doerUserId },
-        { party: "APPROVER", userId: actor.id },
-      ]);
+      const unproven = await this.unprovenReviewParties(tx, tenantId, doerUserId, actor.id);
       if (unproven.length > 0) {
         throw new ForbiddenException({ code: APPROVAL_IDENTITY_UNPROVEN, unproven, message: taskReviewUnprovenMessage(unproven) });
       }

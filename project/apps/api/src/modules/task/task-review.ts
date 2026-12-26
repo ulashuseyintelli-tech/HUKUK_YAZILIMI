@@ -66,6 +66,20 @@ export function taskReviewUnprovenMessage(unproven: readonly string[]): string {
   return `Kontrol kararı verilmedi: ${who} kişi kartı ya da kartında tek ve geçerli TCKN yok. Büro yöneticisi kartı tamamlayınca karar verilebilir; görev kontrolde bekliyor.`;
 }
 
+/**
+ * Teslimde ve bekleyen kontrol uyarısında yazılan bilgi: teslim ENGELLENMEZ, ama eksik kart tamamlanmadan karar verilemez.
+ * `TaskService.review()` ile aynı kanıt kuralı (`findUnresolvedApprovalParties`); kişi adı ya da numarası taşımaz.
+ */
+export function taskReviewIdentityNotice(doerMissing: boolean, reviewer: "NONE_PROVEN" | "SELF_UNPROVEN" | null): string | undefined {
+  const who = [
+    doerMissing && "işi yapanın",
+    reviewer === "NONE_PROVEN" && "kontrol edecek kişinin",
+    reviewer === "SELF_UNPROVEN" && "kontrol edenin",
+  ].filter(Boolean).join(" ve ");
+  if (!who) return undefined;
+  return `Kontrol kararı şu an verilemez: ${who} kişi kartı ya da kartında tek ve geçerli TCKN yok. Büro yöneticisi kartı tamamlayınca karar verilebilir.`;
+}
+
 export interface TaskReviewState {
   status: string;
   reviewRequired: boolean;
