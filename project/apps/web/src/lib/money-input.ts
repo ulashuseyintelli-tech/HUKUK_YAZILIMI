@@ -12,6 +12,7 @@
  * - PayoutCreateModal → müvekkile ödeme talebi
  * - OffsetDrawer → müvekkil mahsubu
  * - AdvanceMovementsSection → avans, borç, gerçekleşen masraf
+ * - OperationDeck → dağıtım satırı, avukatlık ücreti, sabit ücret sözleşmesi
  * </remarks>
  */
 export type MoneyInputRejection = 'EMPTY' | 'AMBIGUOUS' | 'INVALID' | 'TOO_LARGE' | 'NOT_POSITIVE';
