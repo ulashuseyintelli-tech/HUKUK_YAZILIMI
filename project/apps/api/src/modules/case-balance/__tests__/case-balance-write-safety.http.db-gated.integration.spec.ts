@@ -498,9 +498,11 @@ describeWithDisposableDb('Masraf/avans bakiyesi — VIEWER yazma sınırı ve ok
         const c=await funded('conflict'),other=await funded('other'),key=randomUUID();
         await debit(c,key).expect(201);
         for(const attempt of [debit(c,key,{...command,amount:31}),debit(c,key,{...command,amount:30.01}),debit(c,key,{...command,amount:30,source:'different'}),
-          debit(c,key,{...command,amount:30,sourceId:'s-1'}),debit(c,key,{...command,amount:30,description:'farklı açıklama'}),debit(other,key),debit(c,key,undefined,memberId)]){
+          debit(c,key,{...command,amount:30,description:'farklı açıklama'}),debit(other,key),debit(c,key,undefined,memberId)]){
           const res=await attempt;expect(res.status).toBe(409);expect(res.body.code).toBe('ADVANCE_DEBIT_KEY_CONFLICT');
         }
+        // Elle kayıt numarası ekstreyi durdurur; anahtar karşılaştırmasından önce reddedilir (S10).
+        const claimed=await debit(c,key,{...command,amount:30,sourceId:'s-1'});expect([claimed.status,claimed.body.code]).toEqual([400,'ADVANCE_SOURCE_ID_UNSUPPORTED']);
         expect(await rows(c)).toEqual({balances:1,ledger:2});expect(await balanceOf(c)).toBe('70');
         expect(await rows(other)).toEqual({balances:1,ledger:1});expect(await balanceOf(other)).toBe('100');
       });

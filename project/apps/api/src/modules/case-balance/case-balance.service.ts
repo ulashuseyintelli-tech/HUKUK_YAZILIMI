@@ -7,7 +7,7 @@ import { ClientNotificationService } from '@/modules/client-notification/client-
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
 import { assertAdvanceCovers, lockCaseAdvance } from './advance-sufficiency';
 import { assertAdvanceActor, clientSelectionRequired, recordWriteOwner, replayOwnerMatches, resolveWriteOwner, spendOwnerFrom } from './balance-ledger-owner';
-import { isSystemRecordSource, loadCaseOwnership } from '@/modules/client-statement/client-statement-case-ownership';
+import { claimsUnverifiedRecord, isSystemRecordSource, loadCaseOwnership } from '@/modules/client-statement/client-statement-case-ownership';
 import {
   AccountingJournalWriterService,
   buildAccountingJournal,
@@ -358,7 +358,7 @@ export class CaseBalanceService {
   async credit(tenantId: string, caseId: string, dto: CreditBalanceDto, userId: string, context?: ExpensePaymentCreditContext | ExpenseRequestCreditContext, directIdempotencyKey?: string) {
     let directPostingKey: string | undefined;
     if (!context) {
-      this.validateDirectInput(dto);
+      this.validateDirectInput('CREDIT', dto);
       if (typeof directIdempotencyKey !== 'string' || !/^[A-Za-z0-9._:-]{1,96}$/.test(directIdempotencyKey)) {
         throw new BadRequestException({ code: 'ADVANCE_CREDIT_KEY_REQUIRED', message: 'Geçerli Idempotency-Key zorunludur.' });
       }
@@ -438,7 +438,7 @@ export class CaseBalanceService {
   ///   isteğe bağlı Idempotency-Key başlığı beşinci parametre olarak gelir)
   /// </remarks>
   async debit(tenantId: string, caseId: string, dto: DebitBalanceDto, userId: string, directIdempotencyKey?: string) {
-    this.validateDirectInput(dto);
+    this.validateDirectInput('DEBIT', dto);
     // Anahtar İSTEĞE BAĞLIDIR: verilmezse (undefined) eski anahtarsız düşüm aynen sürer. Verilirse doğrudan
     // kredi anahtarıyla aynı sözleşme uygulanır (biçim, büro kapsamı, içerik karşılaştırması).
     let directPostingKey: string | undefined;
@@ -520,7 +520,7 @@ export class CaseBalanceService {
     };
   }
 
-  private validateDirectInput(dto: CreditBalanceDto | DebitBalanceDto): void {
+  private validateDirectInput(type: 'CREDIT' | 'DEBIT', dto: CreditBalanceDto | DebitBalanceDto): void {
     if (!Number.isFinite(dto?.amount) || dto.amount <= 0 || new Prisma.Decimal(dto.amount).decimalPlaces() > 2
       || new Prisma.Decimal(dto.amount).gt('9999999999999.99') || typeof dto.source !== 'string' || !dto.source.trim()
       || (dto.sourceId !== undefined && typeof dto.sourceId !== 'string')
@@ -534,6 +534,13 @@ export class CaseBalanceService {
       throw new BadRequestException({
         code: 'ADVANCE_DIRECT_SOURCE_FORBIDDEN',
         message: 'Sistemin ürettiği ödeme, masraf talebi, dağıtım ya da gerçekleşen masraf kaynağı doğrudan kullanılamaz.',
+      });
+    }
+    // S10: ekstre dolu kayıt numarasını doğrulanması gereken bir iddia sayar; doğrulayamayacağı satır burada yazılmaz, yoksa ekstre durur.
+    if (claimsUnverifiedRecord(type, dto.source, dto.sourceId)) {
+      throw new BadRequestException({
+        code: 'ADVANCE_SOURCE_ID_UNSUPPORTED',
+        message: 'Elle yazılan avans hareketi kayıt numarası ya da sistem kaydı adı taşıyamaz. Dekont ya da belge numarasını açıklama alanına yazın. Kayıt yapılmadı.',
       });
     }
   }

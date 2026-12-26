@@ -215,6 +215,13 @@ function statementSourceTarget(row: LedgerOwnershipRow): SourceTarget | null {
 }
 
 /**
+ * Doğrudan avans yazımı ekstrenin doğrulamak zorunda kalacağı bir kayıt mı iddia ediyor? Ekstreyle AYNI kural: kabul edilen satır ekstreyi
+ * durdurmasın. Caller: CaseBalanceService.validateDirectInput.
+ */
+export const claimsUnverifiedRecord = (type: 'CREDIT' | 'DEBIT', source: string, sourceId: string | undefined): boolean =>
+  statementSourceTarget({ id: '', type, source, sourceId: sourceId ?? null, postingKey: null }) !== null;
+
+/**
  * Dosyanın müvekkilleri ve avans defteri satırlarının sahipleri (yalnız okur; dosya yoksa null). Ekstre, avans yazımı, belgeli atama
  * ve etkilenen ekstre listesi AYNI çözümü kullanır.
  *

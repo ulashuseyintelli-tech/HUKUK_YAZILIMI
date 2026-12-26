@@ -671,6 +671,27 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     expect((await direct('debit', 'operation:haciz', undefined, null)).status).toBe(201);
   });
 
+  it('S10 — doğrudan avans uçları, ekstrenin doğrulayamayacağı kayıt numarasını kabul etmez: kabul edilen hiçbir satır ekstreyi durdurmaz', async () => {
+    await manualAdvance(150, '2026-10-10T10:00:00Z');
+    const count = () => db.balanceLedger.count({ where: { tenantId: w.tenantId } });
+    const before = await count();
+    const direct = (route: string, body: Record<string, unknown>) => http.post(w.adminId, `/cases/${w.caseId}/balance/${route}`, { amount: 5, currency: 'TRY', ...body });
+    const credit = (body: Record<string, unknown>) => request(app.getHttpServer()).post(`/cases/${w.caseId}/balance/credit`)
+      .set('x-test-user-id', w.adminId).set('Idempotency-Key', randomUUID()).send({ amount: 5, currency: 'TRY', ...body });
+    for (const res of [
+      await credit({ source: 'manual', sourceId: 'DEKONT-2026-15' }), await credit({ source: 'operation:haciz', sourceId: 'islem-1' }), await credit({ source: 'expense payment' }),
+      await direct('debit', { source: 'manual', sourceId: 'DEKONT-2026-15' }),
+    ]) {
+      expect([res.status, res.body.code]).toEqual([400, 'ADVANCE_SOURCE_ID_UNSUPPORTED']);
+      expect(res.body.message).toContain('açıklama');
+    }
+    expect(await count()).toBe(before);
+    for (const res of [
+      await credit({ source: 'manual', description: 'DEKONT-2026-15' }), await credit({ source: 'banka havalesi', sourceId: ' ' }), await direct('debit', { source: 'operation:haciz', sourceId: 'islem-1' }),
+    ]) expect([res.status, res.body.code]).toEqual([201, undefined]);
+    await statement(w.clientId, { ...OCT, periodEnd: new Date(Date.now() + 86_400_000).toISOString() });
+  });
+
   it('eski tek müvekkilli veri 409 almaz: alacaklısı yazılmamış çok alacaklı mahsubun kredisi müvekkil adlandırmaz', async () => {
     const id = await seedApprovedReimbursement(db, w, 100, 250);
     expect((await http.post(w.adminId, `/collection-dispositions/${id}/post`, {})).status).toBe(201);
