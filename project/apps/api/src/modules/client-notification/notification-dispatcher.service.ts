@@ -336,7 +336,9 @@ export class NotificationDispatcherService {
 
   /**
    * C1-B05-B — crash kurtarma: commit sonrası claim öncesi düşen QUEUED intent'ler güvenle
-   * yeniden işlenir (yalnız QUEUED; PENDING/SENT/FAILED bu taramada DOKUNULMAZ).
+   * yeniden işlenir (yalnız QUEUED; PENDING/SENT/FAILED bu taramada DOKUNULMAZ). Ortak dosyada hazırlanıp bekletilen bildirim
+   * (`metadata.manualSendOnly`, S12) atlanır ve sınırı doldurmaz; işaret bu yüzden veritabanı süzgecinde değil burada okunur
+   * (JSON alanında "değil" süzgeci işaretsiz satırı da düşürür).
    *
    * <remarks>
    * Çağrıldığı yerler:
@@ -349,14 +351,21 @@ export class NotificationDispatcherService {
     limit = 10,
   ): Promise<{ processed: number; sent: number; failed: number; skipped: number }> {
     const take = Math.min(Math.max(1, Math.floor(limit)), 50);
-    const rows = await this.prisma.clientNotification.findMany({
-      where: { tenantId, status: 'QUEUED' },
-      orderBy: { createdAt: 'asc' },
-      take,
-      select: { id: true },
-    });
+    const rows: { id: string }[] = [];
+    for (let after: string | undefined; ; ) {
+      const page = await this.prisma.clientNotification.findMany({
+        where: { tenantId, status: 'QUEUED' },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        take,
+        ...(after ? { cursor: { id: after }, skip: 1 } : {}),
+        select: { id: true, metadata: true },
+      });
+      rows.push(...page.filter((row) => (row.metadata as { manualSendOnly?: boolean } | null)?.manualSendOnly !== true));
+      if (page.length < take || rows.length >= take) break;
+      after = page[page.length - 1].id;
+    }
     const summary = { processed: 0, sent: 0, failed: 0, skipped: 0 };
-    for (const r of rows) {
+    for (const r of rows.slice(0, take)) {
       const result = await this.dispatchQueuedIntent(tenantId, userId, r.id);
       summary.processed += 1;
       summary[result.status] += 1;

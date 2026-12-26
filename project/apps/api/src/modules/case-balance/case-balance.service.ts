@@ -658,6 +658,7 @@ export class CaseBalanceService {
         select: { displayName: true, name: true, email: true, isActive: true, contacts: { select: { type: true, isPrimary: true, value: true } } },
       });
       const notPrepared = client.isActive === false ? ('CLIENT_INACTIVE' as const) : clientEmailRecipient(client) ? null : ('RECIPIENT_MISSING' as const);
+      const shared = !ownership || clientSelectionRequired(ownership);
       let intentId: string | null = null;
       if (!notPrepared) {
         // Bildirim token'ları (POL-4: yalnız insan-okur alanlar; raw iç ID YOK; tr-TR biçim).
@@ -679,11 +680,11 @@ export class CaseBalanceService {
           dedupeKey: `EXPENSE_ACTUAL_POSTED:BalanceLedger:${ledger.id}:1`,
           templateCode: 'EXPENSE_ACTUAL_POSTED',
           tokens,
+          ...(shared ? { manualSendOnly: true } : {}),
         });
         intentId = intent.notificationId;
       }
 
-      const shared = !ownership || clientSelectionRequired(ownership);
       return { alreadyPosted: false as const, ledgerId: ledger.id, intentId, notPrepared, shared, newBalance: Number(updatedBalance.balance) };
     });
 

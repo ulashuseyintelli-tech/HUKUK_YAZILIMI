@@ -10,6 +10,8 @@ jest.mock('nodemailer', () => ({ createTransport: jest.fn(() => ({ sendMail, clo
 
 import { randomUUID } from 'node:crypto';
 import { NotificationDispatcherService } from '../../client-notification/notification-dispatcher.service';
+import { defaultMessageTemplateRows } from '../../message-template/message-template-defaults';
+import { OfficeService } from '../../office/office.service';
 import { describeAdvanceDb, useAdvanceLimitWorld } from './client-advance-limit.fixture';
 
 /**
@@ -45,6 +47,43 @@ describeAdvanceDb('S12 — gerçekleşen masraf bildiriminin alıcısı', () => 
     expect(JSON.stringify(rows[0].metadata)).toContain('"clientName":"b"');
     expect(dispatch).not.toHaveBeenCalled();
     expect(sendMail).not.toHaveBeenCalled();
+  });
+
+  it('kuyruk kurtarma ucu ortak dosyanın hazırlanmış bildirimini göndermez; gönderilmeden kalmış olağan bildirimi yine gönderir', async () => {
+    sendMail.mockResolvedValue({ messageId: 'sentetik', accepted: ['a@local.test'] });
+    const smtp = jest.spyOn(t.app.get(OfficeService, { strict: false }), 'getFullSmtpSettings').mockResolvedValue({
+      smtpHost: 'smtp.local.test', smtpPort: 587, smtpSecure: false, smtpUser: 's', smtpPass: 'p', smtpFromName: 'S', smtpFromEmail: 's@local.test',
+    } as never);
+    try {
+      await t.db.messageTemplate.createMany({ data: defaultMessageTemplateRows(t.w.tenantId) });
+      await t.db.office.updateMany({ where: { tenantId: t.w.tenantId }, data: { phone: '0000' } });
+      await t.credit(undefined, 1000);
+      await email(t.a, 'a@local.test');
+      const drain = (limit?: number) => t.http.post(t.w.adminId, '/client-notifications/process-queued', limit ? { limit } : {});
+
+      await t.addB();
+      await t.credit(t.b, 200);
+      await email(t.b, 'b@local.test');
+      const prepared = await t.write('expense-actual', t.b, 50);
+      expect(prepared.body.notification.outcome).toBe('PREPARED_NOT_SENT');
+      const drained = await drain();
+      expect([drained.status, drained.body]).toEqual([201, { processed: 0, sent: 0, failed: 0, skipped: 0 }]);
+      expect(sendMail).not.toHaveBeenCalled();
+      expect((await notifications()).map((row) => row.status)).toEqual(['QUEUED']);
+
+      // Olağan bildirim commit sonrası düşmüş (kuyrukta kalmış): ondan eski bekletilen satır sınırı doldurmaz.
+      const [{ metadata }] = await notifications();
+      const { manualSendOnly: _held, ...usual } = metadata as Record<string, never>;
+      const orphan = await t.db.clientNotification.create({
+        data: { tenantId: t.w.tenantId, clientId: t.a, caseId: t.w.caseId, channel: 'EMAIL', type: 'MASRAF_GERCEKLESEN', subject: 'S', body: 'S', status: 'QUEUED', sentById: t.w.adminId, metadata: usual, dedupeKey: `EXPENSE_ACTUAL_POSTED:BalanceLedger:${randomUUID()}:1` },
+      });
+      expect((await drain(1)).body).toEqual({ processed: 1, sent: 1, failed: 0, skipped: 0 });
+      expect(sendMail.mock.calls.map(([mail]) => mail.to)).toEqual(['a@local.test']);
+      expect(Object.fromEntries((await notifications()).map((row) => [row.id, row.status]))).toEqual({ [prepared.body.notification.notificationId]: 'QUEUED', [orphan.id]: 'SENT' });
+    } finally {
+      smtp.mockRestore();
+      await t.db.messageTemplate.deleteMany({ where: { tenantId: t.w.tenantId } });
+    }
   });
 
   it('dosyadan ayrılmış müvekkilin izi kalan dosyada da kendiliğinden gönderilmez', async () => {
