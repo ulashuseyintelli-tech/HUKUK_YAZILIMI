@@ -15,7 +15,7 @@ import {
   NotFoundException,
   StreamableFile,
 } from "@nestjs/common";
-import { FileInterceptor } from "@nestjs/platform-express";
+import { UploadFileInterceptor } from "../../common/upload-file.interceptor";
 import { Response } from "express";
 import { diskStorage } from "multer";
 import { extname, resolve, sep } from "path";
@@ -319,7 +319,7 @@ export class PortalController {
   @Post("documents/upload")
   @UseGuards(PortalAuthGuard)
   @UseInterceptors(
-    FileInterceptor("file", {
+    UploadFileInterceptor("file", {
       storage: portalDocStorage,
       limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
       fileFilter: (req, file, cb) => {

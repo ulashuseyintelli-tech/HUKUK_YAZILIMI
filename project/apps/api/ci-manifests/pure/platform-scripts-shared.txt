@@ -556,6 +556,7 @@ src/common/__tests__/identity-validation.util.spec.ts
 src/common/__tests__/approval-identity-proof.spec.ts
 src/common/__tests__/request-id.middleware.spec.ts
 src/common/__tests__/test-db-env.spec.ts
+src/common/__tests__/upload-file.interceptor.http.spec.ts
 src/modules/address-task/utils/address-normalizer.spec.ts
 # R04 CodeQL js/reflected-xss: AI taslak indirmesi ek dosya + nosniff (yalniz sentetik HTTP; DB / dis cagri yok)
 src/modules/ai/ai-document-download-content-safety.http.spec.ts
