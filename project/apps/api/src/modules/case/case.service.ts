@@ -1224,6 +1224,7 @@ export class CaseService {
       // Aynı kimlikleri ters sırayla taşıyan iki açılış birbirini beklemesin: kimlik kilitleri baştan, sabit sırayla alınır.
       const inlineIdentities = dto.debtors.filter((d) => !d.id && d.name && d.identityNo).map((d) => d.identityNo);
       if (txCtx && inlineIdentities.length) await lockDebtorIdentitiesInTx(txCtx.tx, tenantId, inlineIdentities);
+      const resolvedHere = new Set<string>(); // bu istekte çözülen borçlular: ikinci kez çıkan satır yinelemedir, görünmeyen kayıt değil
       for (const d of dto.debtors) {
         if (d.id || !d.name) continue;
         const isCompany = d.type === "COMPANY";
@@ -1247,6 +1248,7 @@ export class CaseService {
           const body = e?.response ?? e;
           if (body?.code === "DUPLICATE_IDENTITY" && body?.existingDebtor?.id) {
             const existingId: string = body.existingDebtor.id;
+            if (resolvedHere.has(existingId)) throw new ConflictException("Aynı borçlu listede birden çok kez yer alıyor; dosya açılmadı.");
             const actorUserId = clientMutationActor?.userId || undefined;
             // R06b S25: aktöre görünmeyen kayıt kimlik numarasıyla bağlanmaz; nötr ret, ayrıntı yalnız denetim izinde.
             if ((await debtorIdsOutsideViewScope(txCtx?.tx ?? this.prisma, tenantId, actorUserId, [existingId], visibleCase)).length) {
@@ -1263,6 +1265,7 @@ export class CaseService {
             throw e;
           }
         }
+        if (d.id) resolvedHere.add(d.id);
       }
     }
   }

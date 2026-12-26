@@ -329,6 +329,20 @@ describeDb("FINAL R04 8-A — borçlu listesi / kartı / dışa aktarması dosya
         await db.caseDebtor.deleteMany({ where: { caseId: shown.body.id } });
       });
 
+      it.each([["açık", true], ["kapalı", false]] as const)("dosya açılışı (bayrak %s): aynı borçlu iki kez yazılmışsa neden budur; dosya, borçlu ve inceleme kaydı yazılmaz", async (_label, scoped) => {
+        if (scoped) flag.on(); else flag.off();
+        const fresh = tckn((parseInt(w.suffix, 16) % 90_000_000) + 91);
+        const reviews = () => db.auditLog.count({ where: { tenantId: w.tA, action: "DEBTOR_REVIEW_REQUIRED" } });
+        const before = [await db.case.count({ where: { tenantId: w.tA } }), await reviews(), await linksOf("c4")];
+        for (const [tag, identityNo] of [["YENI", fresh], ["KAYITLI", id.c4]]) {
+          const row = { type: "INDIVIDUAL", name: "Yazılan Ad", identityNo };
+          const res = await http.post(w.u.link, "/cases", { ...opening(`IKI-${tag}-${scoped}`, []), caseDebtors: undefined, debtors: [row, { ...row }] });
+          expect([tag, res.status, res.body.message]).toEqual([tag, 409, "Aynı borçlu listede birden çok kez yer alıyor; dosya açılmadı."]);
+        }
+        expect([await db.case.count({ where: { tenantId: w.tA } }), await reviews(), await linksOf("c4")]).toEqual(before);
+        expect(await db.debtor.count({ where: { tenantId: w.tA, tckn: fresh } })).toBe(0);
+      });
+
       it("var olan dosyaya ekleme (tekil ve toplu) aynı kuraldadır", async () => {
         flag.on();
         const add = (body: object | object[], bulk = false) => http.post(w.u.link, `/cases/${w.c.c4}/debtors${bulk ? "/bulk" : ""}`, body);
