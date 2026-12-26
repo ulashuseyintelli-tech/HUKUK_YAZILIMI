@@ -298,9 +298,6 @@ export class UyapExportService {
       }));
       farklar = compareInterestClaims(claim, lines, UYAP_MAPPED_INTEREST_TYPES);
       if (farklar.length > 0) errors.push(interestDifferenceMessage(farklar));
-      else if (lines.some((line) => line.principal && line.interestRate === null)) {
-        warnings.push('Faiz oranı UYAP dosyasında yazılı değil; takip talebinde yazılıdır.');
-      }
     }
 
     // UYAP birim kodu kontrolü

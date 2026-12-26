@@ -26,7 +26,7 @@ describe('CLIENT-DOCUMENT-ADDRESS-OUTPUT-DEFECT-R01 — alacaklı adresi hukuki 
     id: 'case-1',
     fileNumber: '2026/42',
     proceedingType: 'GENERAL_EXECUTION',
-    principalAmount: 1000,
+    principalAmount: 0, // eski XML asıl alacağa faiz istenen dosyada üretilmez (S19)
     interestRate: 0,
     createdAt: new Date('2026-01-01'),
     startDate: new Date('2026-01-01'),

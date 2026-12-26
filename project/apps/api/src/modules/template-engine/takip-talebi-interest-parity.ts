@@ -73,7 +73,8 @@ export function compareInterestClaims(
       add('faiz türü kodu', typeLabel(claim.type), `${typeLabel(line.interestType)} faizin UYAP kodu doğrulanmadı`);
     }
     if (line.interestType !== claim.type) add('faiz türü', typeLabel(claim.type), typeLabel(line.interestType));
-    if (line.interestRate !== null && (claim.rate === null || !sameNumber(line.interestRate, claim.rate))) {
+    // Bir tarafta oran yazılı, ötekinde değilse de farktır: kullanıcı oransız dosyayı fark etmeden indirmesin.
+    if (line.interestRate === null ? claim.rate !== null : claim.rate === null || !sameNumber(line.interestRate, claim.rate)) {
       add('faiz oranı', rateLabel(claim.rate), rateLabel(line.interestRate));
     }
     if (!line.interestStartDate || line.interestStartDate !== claim.startDate) {
@@ -93,6 +94,9 @@ export function compareInterestClaims(
   if (sideLine) add('yan kalem faizi', 'yalnız asıl alacağa istenir', `${amountLabel(sideLine.amount, sideLine.currency ?? '')} yan kaleme de yazılıyor`.replace('  ', ' '));
   return differences;
 }
+
+/** Takip talebi oran yazarken UYAP satırında oran kayıtlı değil mi. */
+export const lacksUyapRate = (differences: readonly InterestDifference[]): boolean => differences.some((d) => d.alan === 'faiz oranı' && d.uyap === NOT_RECORDED);
 
 export function interestDifferenceMessage(differences: readonly InterestDifference[]): string {
   const list = differences.map((d) => `${d.alan} (takip talebi: ${d.takipTalebi}; UYAP dosyası: ${d.uyap})`).join('; ');

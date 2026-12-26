@@ -186,9 +186,9 @@ describeWithDisposableDb('UYAP gönderim uçları — çalışma zamanı yetkisi
     if (opts.withDebtor) {
       const debtor = await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: `USRA borçlu ${label}` } as never });
       await prisma.caseDebtor.create({ data: { caseId, debtorId: debtor.id, role: 'ASIL_BORCLU' } as never });
-      // XML doğrulaması en az bir alacak kalemi ister; faizi takip talebiyle aynı (S19 karşılaştırması ve faiz izdüşümü kapıdan ÖNCE reddetmesin)
+      // XML doğrulaması en az bir alacak kalemi ister; faiz istenmeyen masraf kalemi (S19 karşılaştırması ve faiz izdüşümü kapıdan ÖNCE reddetmesin)
       await prisma.claimItem.create({
-        data: { tenantId, caseId, itemType: 'PRINCIPAL', originalAmount: 10_000, demandedAmount: 10_000, amount: 10_000, currency: 'TRY', interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestStartDate: new Date('2026-01-05') } as never,
+        data: { tenantId, caseId, itemType: 'EXPENSE', originalAmount: 10_000, demandedAmount: 10_000, amount: 10_000, currency: 'TRY', interestAccrualStatus: 'NO_INTEREST' } as never,
       });
     }
     return caseId;

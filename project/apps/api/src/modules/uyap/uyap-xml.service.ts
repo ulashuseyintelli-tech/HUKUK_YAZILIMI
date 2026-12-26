@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, Logger, NotFoundException, Optional } 
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
 import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary';
-import { compareInterestClaims, interestDay, interestDifferenceMessage, interestRateOf } from '../template-engine/takip-talebi-interest-parity';
+import { compareInterestClaims, interestDay, interestDifferenceMessage, lacksUyapRate, interestRateOf } from '../template-engine/takip-talebi-interest-parity';
 import { isPrincipalClaimType } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
 import { resolveClientAddress } from '../client/client-address-resolver';
@@ -1125,7 +1125,9 @@ export class UyapXmlService {
       })),
     );
     if (differences.length > 0) {
-      throw new BadRequestException({ code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI', message: interestDifferenceMessage(differences), farklar: differences });
+      // Bu biçim kanuni faizde oran taşımaz (bkz. projectClaimItemInterest): oranı kayda yazmak burada yolu açmaz, kullanıcı boşuna denemesin
+      const rateNote = lacksUyapRate(differences) ? ' Bu çıktı biçimi kanuni faiz oranını yazamadığından alacak kaydına oran girmek bu çıktıyı açmaz.' : '';
+      throw new BadRequestException({ code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI', message: interestDifferenceMessage(differences) + rateNote, farklar: differences });
     }
   }
 

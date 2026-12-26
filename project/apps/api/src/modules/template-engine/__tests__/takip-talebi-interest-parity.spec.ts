@@ -3,7 +3,7 @@ import { compareInterestClaims, interestDifferenceMessage, type UyapInterestLine
 /** S19 — takip talebi ile UYAP dosyasının faiz karşılaştırması (SAF). Değerler sentetiktir. */
 const TALEP = { type: 'YASAL', rate: 24, startDate: '2026-02-01', currency: 'TRY', principal: 1000 };
 const SATIR: UyapInterestLine = { principal: true, amount: 1000, currency: 'TRY', interestType: 'YASAL', interestRate: 24, interestStartDate: '2026-02-01' };
-const alanlar = (lines: UyapInterestLine[], claim: { startDate?: string | null; principal?: number } = {}) =>
+const alanlar = (lines: UyapInterestLine[], claim: { startDate?: string | null; principal?: number; rate?: number | null } = {}) =>
   compareInterestClaims({ ...TALEP, ...claim } as never, lines).map((d) => d.alan);
 
 describe('compareInterestClaims', () => {
@@ -12,8 +12,10 @@ describe('compareInterestClaims', () => {
     expect(alanlar([{ ...SATIR, amount: 400.1 }, { ...SATIR, amount: 599.9 }])).toEqual([]);
   });
 
-  it('oran yazılmamışsa fark değildir; yazılmış ve farklıysa farktır', () => {
-    expect(alanlar([{ ...SATIR, interestRate: null }])).toEqual([]);
+  it('oran bir tarafta yazılı değilse ya da farklıysa farktır; iki tarafta da yoksa değildir', () => {
+    expect(alanlar([{ ...SATIR, interestRate: null }])).toEqual(['faiz oranı']);
+    expect(alanlar([SATIR], { rate: null })).toEqual(['faiz oranı']);
+    expect(alanlar([{ ...SATIR, interestRate: null }], { rate: null })).toEqual([]);
     expect(alanlar([{ ...SATIR, interestRate: 24.01 }])).toEqual(['faiz oranı']);
     expect(alanlar([{ ...SATIR, interestRate: 0 }])).toEqual(['faiz oranı']);
   });

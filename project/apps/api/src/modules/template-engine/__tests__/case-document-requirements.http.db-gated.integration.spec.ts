@@ -411,6 +411,9 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
       const caseId = await seedCase({ proceedingType: 'GENERAL_EXECUTION' }, { items: [FAIZSIZ] });
       await expectProduced(outsidePaths(caseId));
       expect((await post('/uyap-export/single', { caseId })).body.success).toBe(true);
+      // Asıl alacağa faiz isteniyorsa faiz türü / oranı / günü yazmayan eski XML de çıkmaz
+      const eskiXml = await call(['eski UYAP XML', 'GET', `/documents/case/${await seedCase({ proceedingType: 'GENERAL_EXECUTION' })}/uyap-xml`]);
+      expect({ status: eskiXml.status, code: json(eskiXml).code }).toEqual({ status: 400, code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI' });
       expect((await post('/uyap-export/batch', { caseIds: [caseId] })).body).toMatchObject({ success: true, caseCount: 1 });
       const ilamli = await seedCase({ proceedingType: 'JUDGMENT_ENFORCEMENT' }, { items: [TAM_ILAM] });
       await expectProduced([['dilekçe şablonu', 'GET', `/documents/case/${ilamli}/generate/${templateCodes[2]}`]]);
