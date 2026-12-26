@@ -32,6 +32,12 @@ describe('source-bound full expense payment correction', () => {
     expect(refresh).toHaveBeenCalledOnce(); expect(screen.getByText(/özgün ödeme geçmiştedir/)).toBeTruthy();
     expect(screen.queryByRole('textbox')).toBeNull();
   });
+  it('ödeme tarihi Türkiye takvim günü olarak gün.ay.yıl yazılır, ham değer görünmez', async () => {
+    const data = source(); data.payments[0].paymentDate = '2026-11-30T21:30:00.000Z';
+    vi.mocked(api.getExpensePaymentReversalOptions).mockResolvedValue(data);
+    render(<ExpensePaymentReversalAction {...props} />); await open();
+    expect(screen.getByRole('option', { name: /600\.00/ }).textContent).toBe('600.00 TRY — 01.12.2026');
+  });
   it.each([403, 404, 409, 500])('a %s rejection is never empty or success and has no automatic retry', async status => {
     const refresh = vi.fn(); vi.mocked(api.reverseExpensePayment).mockRejectedValue(Object.assign(new Error('Kaynak reddedildi'), { status }));
     render(<ExpensePaymentReversalAction {...props} onReversed={refresh} />); await open(); confirm();

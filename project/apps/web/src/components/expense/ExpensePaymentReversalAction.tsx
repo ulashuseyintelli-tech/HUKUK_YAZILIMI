@@ -4,6 +4,9 @@ import { useEffect, useRef, useState } from 'react';
 import { api, type ExpensePaymentReversalOptions } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { toActionError } from '@/lib/action-error';
+import { turkeyCalendarDate } from '@/lib/turkey-calendar';
+
+const paymentDay = (instant: string) => turkeyCalendarDate(new Date(instant)).split('-').reverse().join('.');
 
 /** Existing case Finance row only; eligibility and every financial coordinate are server-owned. */
 export function ExpensePaymentReversalAction({ expenseId, caseId, onReversed }: {
@@ -86,7 +89,7 @@ export function ExpensePaymentReversalAction({ expenseId, caseId, onReversed }: 
         <label>Özgün ödeme<select aria-label="Ters kaydedilecek ödeme" disabled={busy || outcome?.ok} value={selected}
           onChange={event => { setSelected(event.target.value); setDocumentId(''); setConfirmed(false); }}>
           <option value="">Seçiniz</option>{source.payments.filter(row => row.eligible || row.correction).map(row => <option key={row.expensePaymentId} value={row.expensePaymentId}>
-            {row.originalAmount} {row.currency} — {row.paymentDate}</option>)}
+            {row.originalAmount} {row.currency} — {paymentDay(row.paymentDate)}</option>)}
         </select></label>
         {correction && <div className="my-1 rounded border border-amber-300 bg-amber-50 p-2">
           <p role="note">{correction.note}</p>
