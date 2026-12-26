@@ -251,6 +251,11 @@ dbDescribe('Y-63 — varsayılan bildirim şablonları tek listeden (HTTP + Post
     })).rejects.toMatchObject(refused);
     expect(await templates(bare.tenantId)).toEqual([]);
 
+    // Boş (null) konu, kayıtlı alanlı konuyu kaldırmaktır; eski konu yüzünden reddedilmez.
+    await setTemplate(tenantId, 'DOSYA_DURUMU', { subject: '{{caseFileNumber}}', body: 'Büronun alansız metni' });
+    await put('DOSYA_DURUMU', { subject: null });
+    expect((await templates(tenantId)).find((row) => row.code === 'DOSYA_DURUMU')).toMatchObject({ subject: null, body: 'Büronun alansız metni' });
+
     await setTemplate(tenantId, 'DOSYA_DURUMU', { body: 'Dosya {{caseFileNumber}}' });
     expect((await post(`/message-templates/${id('DOSYA_DURUMU')}/render`, actorId)).status).toBe(400);
   });

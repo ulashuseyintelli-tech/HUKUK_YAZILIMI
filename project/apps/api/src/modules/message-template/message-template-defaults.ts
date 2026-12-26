@@ -72,10 +72,13 @@ export function fieldFreeTemplate<T extends { subject?: string | null; body: str
 /** S29 — şablon güncellemesi: kayıtlı metinle birleşen sonuç denetlenir. Metne dokunmayan değişiklik (ör. pasifleştirme) engellenmez. */
 export function assertFieldFreeUpdate(
   existing: { code: string; subject: string | null; body: string },
-  change: { subject?: string; body?: string },
+  change: { subject?: string | null; body?: string },
 ): void {
   if (change.subject === undefined && change.body === undefined) return;
-  fieldFreeTemplate(existing.code, { subject: change.subject ?? existing.subject, body: change.body ?? existing.body });
+  fieldFreeTemplate(existing.code, {
+    subject: change.subject === undefined ? existing.subject : change.subject, // null = konuyu kaldır
+    body: change.body ?? existing.body,
+  });
 }
 
 /** Shared by normal bureau creation and the existing explicit default-template seed. */
