@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { turkeyCalendarDate, turkeyToday } from '../../common/turkey-calendar';
 import { createCanonicalSourceHash } from '../accounting-journal/accounting-journal-source-hash';
 import { checkStageExpenseIdempotencyKey } from './stage-expense-idempotency';
 
@@ -19,6 +20,24 @@ function optionalText(value: unknown, field: string): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== 'string') throw new BadRequestException(`${field} metin olmalıdır`);
   return value;
+}
+
+/**
+ * R06b S8 (talimat tercihi, 26.12.2026; kesin onay ayrıca alınacak): ileri tarihli ödeme gerçekleşmiş kaydedilmez.
+ * Ölçü an değil Türkiye takvim günüdür: ekran seçilen günü 12:00Z (15:00 TSİ) yollar, bugünün ödemesi her saatte geçer.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - ExpenseRequestService.recordPayment() → POST /expense-requests/:id/payment ve :id/receive (tekrar bakışından sonra, yazımdan önce)
+ * </remarks>
+ */
+export function assertPaymentNotInFuture(paymentDate: Date, now: Date = new Date()): void {
+  if (paymentDate.getTime() > now.getTime() && turkeyCalendarDate(paymentDate) !== turkeyToday(now)) {
+    throw new BadRequestException({
+      code: 'EXPENSE_PAYMENT_DATE_IN_FUTURE',
+      message: 'İleri tarihli ödeme kaydedilemez. Ödeme tarihi bugün ya da geçmiş bir gün olmalıdır.',
+    });
+  }
 }
 
 /** Caller: ExpenseRequestService.recordPayment, including its legacy receive alias. */

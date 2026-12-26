@@ -23,7 +23,7 @@ import { EXPENSE_GATE_OPEN_STATUSES } from './expense-gate.service';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { capacityFromUser, isOfficeAdminCapacity } from '../policy-engine/effective-permission-mapping';
 import { expensePaymentReversalReason } from './expense-payment-reversal-http.dto';
-import { normalizeExpensePayment, type PaymentInput } from './expense-payment-command';
+import { assertPaymentNotInFuture, normalizeExpensePayment, type PaymentInput } from './expense-payment-command';
 import { OfficeApprovalService } from '@/modules/office-approval/office-approval.service';
 import { ExpenseSendApprovalService } from '@/modules/client-notification/expense-send-approval.service';
 import { isSameApprovalIdentity } from '@/common/approval-identity';
@@ -2076,6 +2076,8 @@ export class ExpenseRequestService {
         });
         return { updated: updated!, request, replayed: true, paymentId: previousPayment.id };
       }
+      // Tekrar bakışından SONRA: önceden yazılmış ödemenin yinelenen isteği eski kaydı döndürmeyi sürdürür.
+      assertPaymentNotInFuture(command.paymentDate);
 
       // §3.3: avukatın karşıladığı talebe ödeme yazılmaz (avansa ikinci kredi oluşmaz); K5 kararına kadar 409.
       if (request.status === 'LAWYER_PAID') {
