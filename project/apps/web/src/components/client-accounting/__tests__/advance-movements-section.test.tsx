@@ -77,7 +77,7 @@ describe('Masraf avansı hareketleri', () => {
   });
 
   it('karar 20: borç ve gerçekleşen masrafta seçilen müvekkilin kullanılabilir avansı yazar; Kaydet kapanmaz, kararı sunucu verir', async () => {
-    data = { ...OWNERSHIP, clients: [{ ...OWNERSHIP.clients[0], availableAdvance: '400.00' }, { ...OWNERSHIP.clients[1], availableAdvance: '-600.00' }] };
+    data = { ...OWNERSHIP, clients: [{ ...OWNERSHIP.clients[0], availableAdvance: '400.00' }, { ...OWNERSHIP.clients[1], availableAdvance: '-600.00', availableAdvanceNote: 'Avans eksi; eksi kapanmadan yeni gider yazılamaz.' }] };
     await openForm();
     const shown = () => screen.queryByText(/kullanılabilir avansı/)?.textContent ?? null;
     set('Hareketin müvekkili', 'a');
@@ -95,6 +95,21 @@ describe('Masraf avansı hareketleri', () => {
     set(/Tutar/, '1000');
     save();
     await waitFor(() => expect(posts()).toHaveLength(1));
+  });
+
+  it('karar 20: tutarın nedenini sunucu yazar; belirsiz borçtan gelen eksi "Avans eksi" diye gösterilmez, neden gelmezse uydurulmaz', async () => {
+    const note = 'Müvekkili belirsiz hareketlerin net eksiği bu tutardan düşüldü; eksi kapanmadan yeni gider yazılamaz.';
+    data = { ...OWNERSHIP, clients: [{ ...OWNERSHIP.clients[0], availableAdvance: '-400.00' }, { ...OWNERSHIP.clients[1], availableAdvance: '-400.00', availableAdvanceNote: note }] };
+    await openForm();
+    const shown = () => screen.getByText(/kullanılabilir avansı/).textContent;
+    set('Hareket türü', 'debit');
+    set('Hareketin müvekkili', 'b');
+    expect(shown()).toMatch(/: \D*0,00/);
+    expect(shown()).toContain(`. ${note}`);
+    expect(shown()).not.toContain('Avans eksi');
+    set('Hareketin müvekkili', 'a');
+    expect(shown()).toMatch(/: \D*0,00\D*$/);
+    expect(shown()).not.toContain('eksi');
   });
 
   it('karar 20: sunucu kullanılabilir avans göndermiyorsa (tek müvekkil, eski sunucu) hiçbir tutar uydurulmaz', async () => {

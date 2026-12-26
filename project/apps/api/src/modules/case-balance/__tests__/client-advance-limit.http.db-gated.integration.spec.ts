@@ -106,6 +106,17 @@ describeAdvanceDb('Karar 20 — ortak dosyada gider yalnız müvekkilin kendi av
       expect(await t.fileBalance()).toBe(0);
     });
 
+    it('hiç hareketi olmayan müvekkilin tutarı belirsiz borç yüzünden eksiyse ret ve ekran aynı nedeni yazar', async () => {
+      await t.opening(1000, 0);
+      await t.legacy(-400);
+      const body = await t.expectClientRefused(path, t.b, 100);
+      expect(body.message).toMatch(/Kullanılabilir: 0,00 TL.*net eksiği bu tutardan düşüldü; eksi kapanmadan yeni gider yazılamaz\..*"Müvekkili belirle"/);
+      expect(body.message).not.toContain('Avans eksi');
+      const shown = (await t.http.get(t.w.adminId, `/cases/${t.w.caseId}/balance/ownership`)).body.clients.find((c: { id: string }) => c.id === t.b);
+      expect(shown.availableAdvance).toBe('-400.00');
+      expect(body.message).toBe(`Seçilen müvekkilin masraf avansı yetersiz. Kullanılabilir: 0,00 TL, Gerekli: 100,00 TL. Kayıt yapılmadı. ${shown.availableAdvanceNote}`);
+    });
+
     it("dağıtım mahsubu harcanamaz: B'nin mahsubu ekstresinde görünür ama A'nın parasıyla gider yazdırmaz", async () => {
       await t.opening(5000, 300);
       await t.postOffsetForB(1000);
@@ -150,6 +161,26 @@ describeAdvanceDb('Karar 20 — ortak dosyada gider yalnız müvekkilin kendi av
     expect(await t.snapshot()).toEqual(before);
     expect(await t.shownAdvances()).toEqual({ [t.a]: undefined, [t.b]: '5000.00' });
     await t.expectSpent('debit', t.b, 100); // öteki müvekkil etkilenmez
+  });
+
+  it('kısıtlı kullanıcı eski satırın para birimi uyuşmazlığını öğrenmez: kodsuz, tutarsız nötr ileti', async () => {
+    const flag = scopeFlag(EXPENSE_VIEW_SCOPE_FLAG);
+    await t.opening(1000, 5000);
+    await t.legacy(10, t.a, { currency: 'USD' });
+    const restricted = await t.restrictedPartner();
+    const before = await t.snapshot();
+    try {
+      flag.on();
+      for (const path of SPEND_PATHS) {
+        const res = await t.write(path, t.a, 1, { actor: restricted });
+        expect([res.status, res.body]).toEqual([409, {
+          statusCode: 409, error: 'Conflict', message: `Müvekkilin kullanılabilir avansı doğrulanamadı; kayıt yapılmadı. ${CASE_EXPENSE_TOTALS_HIDDEN_NOTICE}`,
+        }]);
+      }
+    } finally {
+      flag.restore();
+    }
+    expect(await t.snapshot()).toEqual(before);
   });
 
   it('gerçekleşen gider de iki ondalıktan fazlasını kabul etmez (elle borçla aynı)', async () => {

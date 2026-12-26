@@ -491,8 +491,8 @@ export class CaseBalanceService {
       await recordWriteOwner(tx, { tenantId, balanceLedgerId: ledger.id, userId, owner });
 
       // Bakiyeyi güncelle
-      // The H07 advisory lock is preserved; the conditional write also protects
-      // against writers using a row lock instead (for example the existing 3c correction).
+      // The H07 advisory lock is preserved; the conditional write is the last defence against a writer
+      // that does not take it (an older build, a direct row change).
       const changed = await tx.caseBalance.updateMany({
         where: { id: balance.id, tenantId, currency, balance: { gte: dto.amount } },
         data: {
@@ -653,8 +653,8 @@ export class CaseBalanceService {
       });
       await recordWriteOwner(tx, { tenantId, balanceLedgerId: ledger.id, userId, owner });
 
-      // Koşullu düşüm (debit() ile birebir): dosya danışma kilidini almayan bir yazar (ör. satır kilidiyle çalışan
-      // ödeme ters kaydı) okuma ile yazım arasında bakiyeyi düşürdüyse koşul güncel satırda tutmaz; işlem tamamen
+      // Koşullu düşüm (debit() ile birebir): dosyanın avans kilidini almayan bir yazar (eski derleme, doğrudan
+      // satır değişikliği) okuma ile yazım arasında bakiyeyi düşürdüyse koşul güncel satırda tutmaz; işlem tamamen
       // geri alınır (defter satırı, yevmiye, gönderim niyeti yazılmaz) ve bakiye eksiye inmez.
       const changed = await tx.caseBalance.updateMany({
         where: { id: balance.id, tenantId, currency, balance: { gte: dto.amount } },

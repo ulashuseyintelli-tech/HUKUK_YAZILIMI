@@ -167,7 +167,7 @@ function MovementForm({ caseId, fixedCurrency, caseCurrency, data, scope, busy, 
   const [clientId, setClientId] = useState('');
   const [error, setError] = useState('');
   // Karar 20: gider seçilen müvekkilin kullanılabilir avansını aşamaz. Yalnız bilgi verir; kararı sunucu verir.
-  const available = kind === 'credit' ? undefined : data.clients.find((c) => c.id === clientId)?.availableAdvance;
+  const { availableAdvance: available, availableAdvanceNote } = (kind !== 'credit' && data.clients.find((c) => c.id === clientId)) || {};
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -222,7 +222,7 @@ function MovementForm({ caseId, fixedCurrency, caseCurrency, data, scope, busy, 
       {available !== undefined && (
         <p className="text-xs text-gray-600 sm:col-span-2">
           Bu müvekkilin kullanılabilir avansı: {formatMoneyString(Number(available) < 0 ? '0' : available, currency)}
-          {Number(available) < 0 && '. Avans eksi; eksi kapanmadan yeni gider yazılamaz.'}
+          {availableAdvanceNote && `. ${availableAdvanceNote}`}
         </p>
       )}
       <div>

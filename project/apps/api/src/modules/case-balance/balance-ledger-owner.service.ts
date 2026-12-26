@@ -5,7 +5,7 @@ import { readOnlyRefusal } from '../../common/f03-read.guard';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { loadCaseOwnership, lockCaseOwnership } from '../client-statement/client-statement-case-ownership';
-import { advanceLimits, lockCaseAdvance } from './advance-sufficiency';
+import { advanceLimits, advanceNotes, lockCaseAdvance } from './advance-sufficiency';
 import { assertAdvanceActor, clientSelectionRequired, isAdvanceActor, requireLinkedClient } from './balance-ledger-owner';
 import type { AssignBalanceLedgerOwnerDto } from './balance-ledger-owner.dto';
 
@@ -44,7 +44,9 @@ export class BalanceLedgerOwnerService {
     /** Karar 20: gider sınırıyla AYNI hesap. Ortak dosya değilse, hesap yoksa ya da toplam üretilemiyorsa alan yazılmaz. */
     const availableAdvance = (clientId: string) => {
       const limits = selectionRequired && balance && ownership.linkedClientIds.has(clientId) ? advanceLimits(ownership, clientId, balance) : null;
-      return limits ? { availableAdvance: limits.available.toFixed(2) } : {};
+      if (!limits) return {};
+      const availableAdvanceNote = limits.own && advanceNotes(limits.available, limits.own);
+      return { availableAdvance: limits.available.toFixed(2), ...(availableAdvanceNote ? { availableAdvanceNote } : {}) };
     };
     return {
       caseId,

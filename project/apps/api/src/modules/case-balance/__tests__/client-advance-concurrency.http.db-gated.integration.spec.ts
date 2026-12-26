@@ -327,6 +327,33 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
       });
     });
 
+    it.each([
+      ['dosyada başka avans var: ikisi de yazılır', 5000],
+      ['dosyada başka avans yok: geri alma ancak karşılama önce yazıldıysa geçer', 0],
+    ] as const)('ödeme geri alma ↔ büronun A adına karşıladığı masraf; %s', async (_name, other) => {
+      let paymentId = '';
+      await rounds({
+        setup: async () => {
+          await t.opening(0, other);
+          paymentId = await t.payA(1000);
+          await t.expectSpent('debit', t.a, 600);
+        },
+        first: () => () => t.reversePayment(paymentId),
+        second: () => () => t.http.post(t.w.adminId, '/expense-requests', {
+          caseId: t.w.caseId, clientId: t.a, paidByLawyer: true, idempotencyKey: `k20e-${randomUUID()}`,
+          items: [{ type: 'TEBLIGAT', description: 'Sentetik tebligat gideri', amount: 600 }],
+        }),
+        peerWaits: [other > 0, true],
+        verify: async (order, reversal, covered) => {
+          expect(outcome(covered)).toEqual([201, undefined]);
+          const reversed = other > 0 || (order === 'free' ? reversal.status === 201 : order === 'second');
+          expect(outcome(reversal)).toEqual(reversed ? [201, undefined] : [409, FILE_REFUSED]);
+          const a = reversed ? 0 : 1000;
+          expect(await books()).toEqual({ a, b: other, file: other + a, rows: 3 + (other > 0 ? 1 : 0) + (reversed ? 1 : 0) });
+        },
+      });
+    });
+
     it("A'nın yeni avansı ↔ A'nın gideri: gider ancak avans önce yazıldıysa geçer", async () => {
       await rounds({
         setup: () => t.opening(0, 5000),

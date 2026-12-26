@@ -1,7 +1,8 @@
-import { BadRequestException, Controller, Get, Post, Body, Param, UseGuards, Req, Headers, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, Controller, Get, Post, Body, Param, UseGuards, Req, Headers, Optional } from '@nestjs/common';
 import { F03ReadGuard } from '../../common/f03-read.guard';
 import { BalanceLedgerOwnerService } from './balance-ledger-owner.service';
 import { AssignBalanceLedgerOwnerDto } from './balance-ledger-owner.dto';
+import { AdvanceLedgerCurrencyException } from './advance-sufficiency';
 import { CaseBalanceService, CreditBalanceDto, DebitBalanceDto, InsufficientAdvanceException, PostExpenseActualDto } from './case-balance.service';
 import { AuthGuard } from '@nestjs/passport';
 import { AdminGuard } from '@/modules/auth/guards/admin.guard';
@@ -41,7 +42,7 @@ export class CaseBalanceController {
 
   /**
    * Y-78 — yazım yetkisi ve kayıt değişmez; dosyanın bütün masraflarını göremeyen kişiye yeni bakiye (null), eşik bilgisi (null) ve
-   * "yetersiz bakiye" iletisindeki mevcut tutar yerine neden döner. Denetim yazımdan sonradır.
+   * "yetersiz bakiye" iletisindeki mevcut tutar yerine neden döner; eski satırın para birimi uyuşmazlığı da ayrıntısız ve kodsuz döner. Denetim yazımdan sonradır.
    */
   private async withoutHiddenBalance<T extends { newBalance: number; isLow?: boolean }>(req: AuthRequest, caseId: string, write: () => Promise<T>) {
     const hidden = () => caseExpenseTotalsHidden(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId);
@@ -51,6 +52,9 @@ export class CaseBalanceController {
     } catch (error) {
       if (error instanceof InsufficientAdvanceException && (await hidden())) {
         throw new BadRequestException(`Yetersiz bakiye. ${CASE_EXPENSE_TOTALS_HIDDEN_NOTICE}`);
+      }
+      if (error instanceof AdvanceLedgerCurrencyException && (await hidden())) {
+        throw new ConflictException(`Müvekkilin kullanılabilir avansı doğrulanamadı; kayıt yapılmadı. ${CASE_EXPENSE_TOTALS_HIDDEN_NOTICE}`);
       }
       throw error;
     }

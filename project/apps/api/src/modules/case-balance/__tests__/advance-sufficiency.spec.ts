@@ -118,6 +118,27 @@ describe('ileti', () => {
     expect(reduced).toMatch(/Kullanılabilir: 600,00 TL.*net eksiği bu tutardan düşüldü/);
   });
 
+  it('eksi müvekkilin kendi satırlarından değil belirsiz borçtan geliyorsa "Avans eksi" denmez; neden ve çözüm yolu yazılır', async () => {
+    const debt = [row('1000', 'a'), row('-400', null)];
+    expect(text(await refusal(debt, 'b', '600', 100))).toBe('Seçilen müvekkilin masraf avansı yetersiz. Kullanılabilir: 0,00 TL, Gerekli: 100,00 TL. '
+      + 'Kayıt yapılmadı. Müvekkili belirsiz hareketlerin net eksiği bu tutardan düşüldü; eksi kapanmadan yeni gider yazılamaz. '
+      + 'Dosyada müvekkili belirsiz avans hareketi var; avans hareketlerinde "Müvekkili belirle" ile belirlenmeden kullanılamaz.');
+    // Kendi satırları da eksiyse ikisi birlikte yazılır.
+    expect(text(await refusal([...debt, row('-50', 'b')], 'b', '550', 100))).toMatch(/Avans eksi; eksi kapanmadan yeni gider yazılamaz\. .*net eksiği bu tutardan düşüldü\./);
+  });
+
+  it('tutarı dosya bakiyesi belirliyorsa bu yazılır; müvekkilin kendi avansı eksi gösterilmez', async () => {
+    const rows = [row('600', 'a'), row('-200', 'b')];
+    expect(text(await refusal(rows, 'a', '400', 700))).toBe('Seçilen müvekkilin masraf avansı yetersiz. Kullanılabilir: 400,00 TL, Gerekli: 700,00 TL. '
+      + 'Kayıt yapılmadı. Bu tutar dosyanın avans bakiyesiyle sınırlıdır.');
+    const below = [row('100', 'a'), row('-300', 'b')];
+    for (const amount of [50, 150]) { // yalnız dosya sınırı; iki sınır birden
+      const message = text(await refusal(below, 'a', '-200', amount));
+      expect(message).toContain('Dosyanın avans bakiyesi eksi; eksi kapanmadan yeni gider yazılamaz.');
+      expect(message).not.toContain('Avans eksi');
+    }
+  });
+
   it("öteki müvekkilin mahsubu ya da farklı para birimli eski satırı A'nın yanıtını değiştirmez", async () => {
     const error = await refusal([row('400', 'a'), row('5000', 'b', { currency: 'USD' }), offset('1000', 'cc-b')], 'a', '5400', 1000);
     expect(text(error)).toBe('Seçilen müvekkilin masraf avansı yetersiz. Kullanılabilir: 400,00 TL, Gerekli: 1.000,00 TL. Kayıt yapılmadı.');

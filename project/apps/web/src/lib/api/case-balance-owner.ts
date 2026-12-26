@@ -37,8 +37,9 @@ export interface AdvanceOwnership {
   /**
    * `linked`: bugün dosyaya bağlı; yalnız bunlar seçilebilir. `availableAdvance`: ortak dosyada yeni gider için kullanılabilir tutar
    * (sunucunun ret sınırıyla aynı; eksi olabilir). Tek müvekkilli dosyada, hesap yokken ya da hesaplanamadığında gelmez.
+   * `availableAdvanceNote`: tutarın nedeni (sunucunun ret iletisindeki açıklamanın aynısı); yazılacak neden yoksa gelmez.
    */
-  clients: { id: string; name: string; linked: boolean; availableAdvance?: string }[];
+  clients: { id: string; name: string; linked: boolean; availableAdvance?: string; availableAdvanceNote?: string }[];
   rows: AdvanceMovement[];
 }
 

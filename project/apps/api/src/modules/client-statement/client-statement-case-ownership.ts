@@ -76,6 +76,8 @@ export interface ClientAdvance {
    * null: sayılan satırlardan birinin para birimi avans hesabından farklı; farklı para birimleri toplanmaz.
    */
   readonly spendable: Prisma.Decimal | null;
+  /** Müvekkilin kendi satırları (mahsup hariç) eksi mi? Eksi `spendable` yalnız belirsiz satırlardan da doğabilir. */
+  readonly ownNegative: boolean;
   /** Müvekkilin, toplama girmeyen dağıtım mahsubu var mı (karar 68 yanıtsız)? */
   readonly hasDispositionOffset: boolean;
   /** Sahibi belgeyle belirlenebilen / kaynağı doğrulanamadığı için belirlenemeyen satır var mı? */
@@ -310,6 +312,7 @@ export async function loadCaseOwnership(
       const shortfall = Prisma.Decimal.min(unassigned, zero);
       return {
         spendable: sameCurrency ? own.plus(shortfall) : null,
+        ownNegative: own.lt(0),
         hasDispositionOffset, hasAssignable, hasUnverifiable, reducedByUnassigned: shortfall.lt(0),
       };
     },

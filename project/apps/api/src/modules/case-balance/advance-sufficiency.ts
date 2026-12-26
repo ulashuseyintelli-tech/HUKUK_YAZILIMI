@@ -13,6 +13,11 @@ import { displayCurrency, formatTrAmount } from '../client-statement/client-stat
 /** İletisi tutar taşır; masraf kapsamı eksik kişiye denetleyici tutarsız iletiyle çevirir ve kodu düşürür (Y-78). Yanıt aynı 400'dür. */
 export class InsufficientAdvanceException extends BadRequestException {}
 
+/** Eski satırın para birimi hesapla uyuşmuyor. Masraf kapsamı eksik kişiye denetleyici ayrıntısını ve kodunu göstermez (Y-78). */
+export class AdvanceLedgerCurrencyException extends ConflictException {}
+
+type OwnAdvance = ClientAdvance & { spendable: Prisma.Decimal };
+
 interface AdvanceAccount {
   readonly balance: Prisma.Decimal;
   readonly currency: string;
@@ -40,12 +45,34 @@ export async function lockCaseAdvance(tx: Prisma.TransactionClient, tenantId: st
  */
 export function advanceLimits(
   ownership: CaseOwnership | null, clientId: string | null, account: AdvanceAccount,
-): { available: Prisma.Decimal; own: (ClientAdvance & { spendable: Prisma.Decimal }) | null } | null {
+): { available: Prisma.Decimal; own: OwnAdvance | null } | null {
   const file = new Prisma.Decimal(account.balance);
   if (!clientId || !ownership?.hasOtherClient(clientId)) return { available: file, own: null };
   const own = ownership.clientAdvance(clientId, account.currency);
   if (!own.spendable) return null;
   return { available: Prisma.Decimal.min(own.spendable, file), own: { ...own, spendable: own.spendable } };
+}
+
+const OFFSET_NOTE = 'Tahsilat dağıtımındaki avans mahsubu bu tutara dahil değildir.';
+const FILE_NEGATIVE_NOTE = 'Dosyanın avans bakiyesi eksi; eksi kapanmadan yeni gider yazılamaz.';
+
+/**
+ * Müvekkilin kullanılabilir tutarının nedenleri: tutarı hangi sınırın belirlediği, eksinin kaynağı ve belirsiz satırın çözüm yolu.
+ * "Avans eksi" yalnız müvekkilin KENDİ satırları eksiyse yazılır. Öteki müvekkilin adı ya da tutarı yer almaz.
+ * Callers: assertAdvanceCovers() → ret iletisi; BalanceLedgerOwnerService.list → formdaki açıklama.
+ */
+export function advanceNotes(available: Prisma.Decimal, own: OwnAdvance): string {
+  const byUnassigned = own.spendable.lt(0) && !own.ownNegative;
+  const byFile = !own.spendable.lt(0) && available.lt(own.spendable);
+  return [
+    own.ownNegative && 'Avans eksi; eksi kapanmadan yeni gider yazılamaz.',
+    byFile && (available.lt(0) ? FILE_NEGATIVE_NOTE : 'Bu tutar dosyanın avans bakiyesiyle sınırlıdır.'),
+    own.hasDispositionOffset && OFFSET_NOTE,
+    own.reducedByUnassigned
+      && `Müvekkili belirsiz hareketlerin net eksiği bu tutardan düşüldü${byUnassigned ? '; eksi kapanmadan yeni gider yazılamaz' : ''}.`,
+    own.hasAssignable && 'Dosyada müvekkili belirsiz avans hareketi var; avans hareketlerinde "Müvekkili belirle" ile belirlenmeden kullanılamaz.',
+    own.hasUnverifiable && 'Dosyada kaynağı doğrulanamayan avans hareketi var; müvekkili belirlenemediği için kullanılamaz.',
+  ].filter(Boolean).join(' ');
 }
 
 /**
@@ -55,7 +82,7 @@ export function advanceLimits(
 export function assertAdvanceCovers(ownership: CaseOwnership | null, clientId: string | null, account: AdvanceAccount, amount: number): void {
   const limits = advanceLimits(ownership, clientId, account);
   if (!limits) {
-    throw new ConflictException({
+    throw new AdvanceLedgerCurrencyException({
       code: 'ADVANCE_LEDGER_CURRENCY_INCONSISTENT',
       message:
         `Dosyadaki eski bir avans hareketinin para birimi avans hesabınınkinden (${displayCurrency(account.currency)}) farklı; müvekkilin ` +
@@ -70,25 +97,19 @@ export function assertAdvanceCovers(ownership: CaseOwnership | null, clientId: s
   if (!own) throw new InsufficientAdvanceException(`Yetersiz bakiye. Mevcut: ${money(available)}, Gerekli: ${money(required)}`);
 
   const shown = money(Prisma.Decimal.max(available, 0));
-  const notes = [
-    available.lt(0) && 'Avans eksi; eksi kapanmadan yeni gider yazılamaz.',
-    own.hasDispositionOffset && 'Tahsilat dağıtımındaki avans mahsubu bu tutara dahil değildir.',
-  ];
   if (required.lte(own.spendable)) {
     throw new InsufficientAdvanceException([
       `Yetersiz bakiye. Mevcut: ${shown}, Gerekli: ${money(required)}.`,
       'Müvekkilin kendi avansı yeterli; dosyanın avans bakiyesi bu tutarı karşılamıyor. Kayıt yapılmadı.',
-      ...notes,
+      available.lt(0) && FILE_NEGATIVE_NOTE,
+      own.hasDispositionOffset && OFFSET_NOTE,
     ].filter(Boolean).join(' '));
   }
   throw new InsufficientAdvanceException({
     code: 'ADVANCE_CLIENT_INSUFFICIENT',
     message: [
       `Seçilen müvekkilin masraf avansı yetersiz. Kullanılabilir: ${shown}, Gerekli: ${money(required)}. Kayıt yapılmadı.`,
-      ...notes,
-      own.reducedByUnassigned && 'Müvekkili belirsiz hareketlerin net eksiği bu tutardan düşüldü.',
-      own.hasAssignable && 'Dosyada müvekkili belirsiz avans hareketi var; avans hareketlerinde "Müvekkili belirle" ile belirlenmeden kullanılamaz.',
-      own.hasUnverifiable && 'Dosyada kaynağı doğrulanamayan avans hareketi var; müvekkili belirlenemediği için kullanılamaz.',
+      advanceNotes(available, own),
     ].filter(Boolean).join(' '),
   });
 }
