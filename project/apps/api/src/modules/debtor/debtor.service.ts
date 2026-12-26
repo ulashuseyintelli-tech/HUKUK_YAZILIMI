@@ -398,7 +398,7 @@ const DebtorIssueLabelMap: Record<DebtorIssueCode, string> = {
   NO_CONTACT: "İletişim bilgisi yok",
   SERVICE_NOT_STARTED: "Tebligat başlatılmadı",
   SERVICE_STUCK: "Tebligat takılı (7+ gün)",
-  TK21_2_REVIEW: "Muhtara bırakıldı; TK 21/2 incelemesi bekliyor",
+  TK21_2_REVIEW: "Muhtara bırakıldı; inceleme bekliyor",
   RETURN_REASON_MISSING: "İade sebebi girilmedi",
   DELIVERED_DATE_MISSING: "Tebliğ tarihi eksik",
   SERVICE_FAILED: "Tebligat başarısız",

@@ -16,7 +16,7 @@ import { AuditService } from "../audit/audit.service";
 import { addressVerificationFields } from "../debtor/address-verification-basis";
 import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit, justifyForeignAddress } from "../debtor/foreign-address-selection";
 import { DELIVERY_STATUSES } from "../debtor/service-status-history";
-import { AWAITING_TK21_2_REVIEW, describeTk212Review, separateReviewOf, tk212DecisionOf } from "../debtor/tk212-review";
+import { AWAITING_TK21_2_REVIEW, awaitsTk212Review, describeTk212Review, separateReviewOf, tk212DecisionOf } from "../debtor/tk212-review";
 import { CHOOSE_DEBTOR, debtorLinkOf, isThirdPartyNotice, TO_DEBTOR_TYPES } from "../debtor/tebligat-debtor-link";
 import { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
 import { closeTk212ReviewTask, openTk212ReviewTask } from "./tk212-review-task";
@@ -157,8 +157,8 @@ export class TebligatService {
    */
   private async withTk212Review<T extends object>(tenantId: string, rows: T[]) {
     return Promise.all(rows.map(async (row) => {
-      const awaiting = Object.entries(AWAITING_TK21_2_REVIEW).every(([field, value]) => ((row as Record<string, unknown>)[field] ?? null) === value);
       const tebligat = row as unknown as Tebligat;
+      const awaiting = awaitsTk212Review(tebligat);
       const contradicted = !limited && tebligat.status === "MUHTARLIGA_BIRAKILDI" && tebligat.tk21Type === "TK_21_2";
       const required = awaiting || (contradicted && (await tk212DecisionOf(this.prisma, tenantId, tebligat)) === "NOT_APPLICABLE");
       return { ...row, tk21_2ReviewRequired: required, tk21_2Review: required ? await describeTk212Review(this.prisma, this.legalPeriods, tenantId, tebligat) : undefined };
@@ -518,12 +518,14 @@ export class TebligatService {
 
     // TK 21/2 rejimi ve tebliğ sayılma tarihi yalnız "uygulanabilir" kararı ve girilmiş ihbar tarihi varken kesin yazılır; yoksa yalnız olgu
     // kaydedilir, sonuç insan incelemesine düşer (R06b S21 K7). İhbar tarihi önceki girişte yazılmış olabilir.
-    // Tereke / kamu kurumu borçlusunda karar bulunsa da rejim yazılmaz ve sonraki adım önerilmez (R06b S21 K8).
-    const suggestsPath = tk21Type === Tk21Type.TK_21_2 || nextAction === TebligatNextAction.MERNIS_TEBLIGAT || nextAction === TebligatNextAction.ILANEN_TEBLIGAT;
+    // Tereke / kamu kurumu borçlusunda karar bulunsa da rejim (TK 21/1 ve TK 20 dahil) yazılmaz ve sonraki adım önerilmez (R06b S21 K8).
+    const suggestsPath = !!tk21Type || nextAction === TebligatNextAction.MERNIS_TEBLIGAT || nextAction === TebligatNextAction.ILANEN_TEBLIGAT;
     const separate = suggestsPath ? await separateReviewOf(this.prisma, tenantId, tebligat) : null;
     const reviewRequired =
-      tk21Type === Tk21Type.TK_21_2 &&
-      (!!separate || !(dto.ilanDate || tebligat.ilanDate) || (await tk212DecisionOf(this.prisma, tenantId, tebligat)) !== "APPLICABLE");
+      !!tk21Type &&
+      (!!separate ||
+        (tk21Type === Tk21Type.TK_21_2 &&
+          (!(dto.ilanDate || tebligat.ilanDate) || (await tk212DecisionOf(this.prisma, tenantId, tebligat)) !== "APPLICABLE")));
     // Önceki girişin yazdığı 21/2 rejimi ve tarihi, sonuç incelemeye düşünce ya da başka bir sonuç girilince kalmaz.
     const dropsTk212From = (previous: Tk21Type | null | undefined) => reviewRequired || (previous === Tk21Type.TK_21_2 && tk21Type !== Tk21Type.TK_21_2);
 
@@ -571,7 +573,14 @@ export class TebligatService {
     // giriyor; SYSTEM_VERIFIED/EXTERNAL_SIGNED değil — bkz. owner brief §7-8). sourceNote bounded
     // (500 karakter — ServiceOccurrence şema/CHECK sınırı) ve sanitize edilmiş (raw payload/PII yok).
     const resolvedBarcodeNo: string | null = dto.barcodeNo || tebligat.barcodeNo || null;
-    const boundedSourceNote: string | null = dto.pttResultNote ? dto.pttResultNote.slice(0, 500) : null;
+    // İncelemedeki olgu "muhtara bırakıldı" koduyla yazılır (tebliğ geçmişi ve süre tüketicisi onu böyle tanır); posta sonucu ve TK 20 beyanı nota geçer.
+    const declared = reviewRequired
+      ? [
+          dto.pttResult !== TebligatPttResult.MUHTARLIGA_BIRAKILDI && `Posta sonucu: ${dto.pttResult}`,
+          tk21Type === Tk21Type.TK_20 && `Beyan edilen TK m.20 bilgisi: ${[dto.tk20CompletionMode, dto.tk20CompletionDate?.slice(0, 10), dto.substituteRecipientBasis].filter(Boolean).join(", ")}`,
+        ]
+      : [];
+    const boundedSourceNote: string | null = [...declared, dto.pttResultNote].filter(Boolean).join(". ").slice(0, 500) || null;
 
     // DEBTOR-OF01-HISTORY-P04-A1: deadline-hesabı için gerekli immutable context/raw fact'ler.
     // addressTypeAtOccurrence Tebligat'ın (transaction-öncesi, doğrulanmış) addressType'ından
@@ -597,7 +606,7 @@ export class TebligatService {
       // Aynı tebligata eşzamanlı girilen iki sonuç sıraya girer: önceki rejim, ötekinin yazımı bittikten sonra okunur.
       const [current] = await tx.$queryRaw<{ caseDebtorId: string | null; tk21Type: Tk21Type | null; hadResult: boolean; awaited: boolean }[]>`
         SELECT "caseDebtorId", "tk21Type"::text AS "tk21Type", ("pttResult" IS NOT NULL OR "deliveredAt" IS NOT NULL OR "tk21Type" IS NOT NULL) AS "hadResult",
-          ("pttResult" = 'MUHTARLIGA_BIRAKILDI' AND "tk21Type" IS NULL) AS "awaited"
+          ("status" = 'MUHTARLIGA_BIRAKILDI' AND "tk21Type" IS NULL) AS "awaited"
         FROM "Tebligat" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR NO KEY UPDATE`;
       if (current?.caseDebtorId && current.caseDebtorId !== caseDebtorId) {
         throw new ConflictException("Tebligat bu sırada başka bir borçluya bağlandı. Listeyi yenileyip sonucu yeniden girin.");
@@ -629,15 +638,15 @@ export class TebligatService {
         sourceTebligatId: tebligat.id,
         occurrenceType: "POSTAL_DELIVERY_RESULT",
         sourceSystemCode: "MANUAL", // owner brief §7: canlı PTT entegrasyonu gelmeden sourceSystemCode=PTT YAZILMAZ
-        sourceCode: dto.pttResult,
+        sourceCode: reviewRequired ? TebligatPttResult.MUHTARLIGA_BIRAKILDI : dto.pttResult,
         occurredOn: serviceOccurrenceOccurredOn,
         occurredAt: null,
         timePrecision: "DATE_ONLY",
         addressTypeAtOccurrence,
         serviceDateRole,
         serviceRegimeCode: reviewRequired ? undefined : serviceRegimeCode,
-        serviceCompletionMode,
-        substituteRecipientBasis,
+        serviceCompletionMode: reviewRequired ? undefined : serviceCompletionMode, // rejimsiz olgu tamamlanma biçimi taşımaz (şema kısıtı)
+        substituteRecipientBasis: reviewRequired ? undefined : substituteRecipientBasis,
         barcodeNo: resolvedBarcodeNo,
         sourceNote: boundedSourceNote,
         evidenceReference: null,
@@ -671,7 +680,7 @@ export class TebligatService {
       };
       await this.domainEventIngestService.appendInTransaction(tx, event);
 
-      if (review) await openTk212ReviewTask(tx, { tenantId, caseId: tebligat.caseId, tebligatId: id, description: review.text });
+      if (review) await openTk212ReviewTask(tx, { tenantId, caseId: tebligat.caseId, tebligatId: id, separate: !!separate, description: [review.text, ...declared].filter(Boolean).join(" ") });
       else if (current?.awaited) await closeTk212ReviewTask(tx, tenantId, id);
 
       return upd;
@@ -686,6 +695,7 @@ export class TebligatService {
     if (review) {
       const { withdrawn, remaining, statusSourceKnown, dateSourceKnown } = withdrawal;
       const sourceUnknown = hadResult && !(statusSourceKnown && dateSourceKnown);
+      const regime = tk21Type === Tk21Type.TK_21_2 ? "TK 21/2" : "tebliğ";
       return {
         tebligat: updated,
         synced: false,
@@ -693,8 +703,8 @@ export class TebligatService {
         possibleLastDay: review.possibleLastDay,
         message:
           (separate && !separate.mixed
-            ? `Muhtara bırakıldı sonucu kaydedildi, ancak ${separate.of} tebligatı ayrı inceleme gerektirir: TK 21/2 rejimi ve tarihi yazılmadı`
-            : "Muhtara bırakıldı sonucu kaydedildi, ancak TK 21/2 rejimi ve tebliğ tarihi yazılmadı") +
+            ? `Muhtara bırakıldı sonucu kaydedildi, ancak ${separate.of} tebligatı ayrı inceleme gerektirir: ${regime} rejimi ve tarihi yazılmadı`
+            : `Muhtara bırakıldı sonucu kaydedildi, ancak ${regime} rejimi ve ${tk21Type === Tk21Type.TK_21_2 ? "tebliğ " : ""}tarihi yazılmadı`) +
           (withdrawn ? ", borçlunun önceki tebliğ durumu ve tarihi geri alındı" : "") +
           (!remaining
             ? ""

@@ -12,6 +12,7 @@ import { buildScopeApp, createScopeWorld, scopeFlag, scopeHttp, ScopeWorld } fro
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AuditModule } from "../../audit/audit.module";
 import { DebtorModule } from "../../debtor/debtor.module";
+import { ServiceOccurrenceRecordedConsumerService } from "../service-occurrence/service-occurrence-recorded.consumer";
 import { TebligatModule } from "../tebligat.module";
 
 /**
@@ -213,6 +214,43 @@ describeDb("FINAL R06b S21 — ekrandan açılan tebligatın borçlusu ve incele
   });
 
   describe("tereke ve kamu borçlusu (K8)", () => {
+    const CASES = [
+      ["21/1", { ilanDate: undefined }],
+      ["21/1, tarih yok", { ilanDate: undefined, pttResultDate: undefined }],
+      ["21/1, imtina", { pttResult: "IMTINA", ilanDate: undefined }],
+      ["TK 20", { tk21Type: "TK_20", tk20CompletionMode: "NOTICE_POSTED", tk20CompletionDate: "2026-07-20" }],
+    ] as const;
+    it.each(["ESTATE", "PUBLIC_INSTITUTION"].flatMap((type) => CASES.map(([label, body]) => [type, label, body] as const)))(
+      "%s, bilinen adres, %s: rejim ve tebliğ tarihi yazılmaz, olgu ve görev yazılır", async (type, label, body) => {
+        const t = await world();
+        await db.debtor.update({ where: { id: t.debtorId }, data: { type } });
+        const id = await t.old({ addressType: "BILINEN", caseDebtorId: t.caseDebtorId });
+        const res = await t.result(id, body);
+        expect([res.status, res.body.reviewRequired, res.body.message]).toEqual([201, true, expect.stringContaining("tebliğ rejimi ve tarihi yazılmadı")]);
+        expect(await t.row(id)).toMatchObject({ status: "MUHTARLIGA_BIRAKILDI", tk21Type: null, tebligSayilmaDate: null, nextAction: null });
+        const occurrence = await db.serviceOccurrence.findFirstOrThrow({ where: { sourceTebligatId: id } });
+        expect(occurrence).toMatchObject({ serviceRegimeCode: null, serviceDateRole: null });
+        const [task] = await db.task.findMany({ where: { caseId: t.caseId } });
+        expect(task).toMatchObject({ status: "PENDING", title: "Muhtara bırakılan tebligatı inceleyin (tereke / kamu kurumu)" });
+        if (label === "TK 20") for (const text of [occurrence.sourceNote, task.description]) expect(text).toContain("NOTICE_POSTED, 2026-07-20");
+        const item = (await t.shown())[t.caseDebtorId];
+        expect([item.serviceStatus, item.deliveredAt, codes(item)]).toEqual(["NOT_STARTED", undefined, ["TK21_2_REVIEW"]]);
+        expect((await http.get(w.u.link, `/tebligat/case/${t.caseId}`)).body[0].tk21_2ReviewRequired).toBe(true);
+        const entry = await db.icrabotTimelineEntry.findFirstOrThrow({ where: { caseId: t.caseId, type: "SERVICE_OCCURRENCE_RECORDED" } });
+        await app.get(ServiceOccurrenceRecordedConsumerService).handle({ timelineEntryId: entry.id }, t.caseId, { actionId: "a", tenantId: w.tA, actionType: "t" } as never);
+        expect(await db.legalDeadlineSnapshot.count({ where: { sourceTebligatId: id } })).toBe(0);
+      });
+
+    it("olağan borçluda bilinen adres sonucu eskisi gibi yazılır; önce yazılmış sonuç tür değişince yeniden girilirse geri alınır", async () => {
+      const t = await world();
+      const id = await t.old({ addressType: "BILINEN" });
+      await t.result(id, { ilanDate: undefined });
+      expect([(await t.row(id)).tk21Type, (await t.shown())[t.caseDebtorId].serviceStatus]).toEqual(["TK_21_1", "MUHTAR"]);
+      await db.debtor.update({ where: { id: t.debtorId }, data: { type: "ESTATE" } });
+      await t.result(id, { ilanDate: undefined });
+      expect([(await t.row(id)).tk21Type, (await t.shown())[t.caseDebtorId].serviceStatus]).toEqual([null, "NOT_STARTED"]);
+    });
+
     it("karma dosyada borçlu seçilmezse seçim istenir, olağan borçlu seçilince tebligat açılır, kamu borçlusunda açılmaz", async () => {
       const t = await world();
       const institution = await t.debtor("PUBLIC_INSTITUTION");

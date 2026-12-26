@@ -5,13 +5,17 @@ import type { LegalPeriodCalculationService } from "../legal-deadline/legal-peri
 import { addressFullText } from "./address-edit";
 import { debtorLinkOf, isThirdPartyNotice, TO_DEBTOR_TYPES } from "./tebligat-debtor-link";
 
-/** Muhtara bırakıldı, ancak TK 21/2 rejimi ve tarihi yazılmadı: insan incelemesi bekler (TebligatService.recordPttResult). */
+/** Muhtara bırakıldı, ancak tebliğ rejimi ve tarihi yazılmadı: insan incelemesi bekler (TebligatService.recordPttResult). */
 export const AWAITING_TK21_2_REVIEW = {
   status: "MUHTARLIGA_BIRAKILDI",
-  pttResult: "MUHTARLIGA_BIRAKILDI",
+  pttResult: { not: null },
   tk21Type: null,
   nextAction: null,
 } satisfies Prisma.TebligatWhereInput;
+
+/** AWAITING_TK21_2_REVIEW koşulunun okunmuş satırdaki karşılığı. */
+export const awaitsTk212Review = (row: Partial<Pick<Tebligat, "status" | "pttResult" | "tk21Type" | "nextAction">>): boolean =>
+  row.status === "MUHTARLIGA_BIRAKILDI" && !!row.pttResult && !row.tk21Type && !row.nextAction;
 
 type Db = Pick<Prisma.TransactionClient, "debtorAddress" | "debtorAddressHistory" | "caseDebtor" | "debtor">;
 type AddressText = { street: string; district: string | null; city: string };
@@ -111,7 +115,7 @@ export interface Tk212Review {
 }
 
 type ReviewedTebligat = Pick<Tebligat, "caseId" | "tebligatType" | "addressText"> &
-  Partial<Pick<Tebligat, "caseDebtorId" | "addressId" | "ilanDate" | "muhtarlikDate" | "pttResultDate">>;
+  Partial<Pick<Tebligat, "caseDebtorId" | "addressId" | "addressType" | "ilanDate" | "muhtarlikDate" | "pttResultDate">>;
 
 /**
  * İnceleme bekleyen muhtar sonucunun olası son günü ve açıklaması (R06b S21 K7). Okuma anında hesaplanır, hiçbir yere kesin süre olarak
@@ -126,7 +130,7 @@ export async function describeTk212Review(
   const lastDay =
     from && periods && !limited && TO_DEBTOR_TYPES.includes(tebligat.tebligatType) ? await periods.possibleLastDay(tenantId, tebligat.caseId, from) : null;
   const deadline = lastDay
-    ? `Olası son gün: ${showDate(lastDay)}${tebligat.ilanDate ? "" : " (ihbar tarihi eksik; kayıtlı en erken tarihten hesaplandı)"}.`
+    ? `Olası son gün: ${showDate(lastDay)}${tebligat.ilanDate ? "" : ` (${tebligat.addressType === "BILINEN" ? "" : "ihbar tarihi eksik; "}kayıtlı en erken tarihten hesaplandı)`}.`
     : "Olası süre hesaplanamadı; hemen inceleyin.";
   const [reason, next] = await reviewReason(db, tenantId, tebligat);
   return { possibleLastDay: lastDay?.toISOString() ?? null, text: `${deadline} ${reason} İnceleme beklemek süreyi durdurmaz.${next && ` ${next}`}` };
