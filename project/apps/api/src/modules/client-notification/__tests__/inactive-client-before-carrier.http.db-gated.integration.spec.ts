@@ -22,7 +22,7 @@ import { ClientNotificationAuthorityAdapter } from '../client-notification-autho
 import { ClientNotificationHistoryAccessService } from '../client-notification-history-access.service';
 import { ClientNotificationController } from '../client-notification.controller';
 import { ClientNotificationService } from '../client-notification.service';
-import { CLIENT_INACTIVE, CLIENT_INACTIVE_REASON, PRE_SEND_CHECK_INCOMPLETE_REASON } from '../inactive-client';
+import { CLIENT_INACTIVE, CLIENT_INACTIVE_REASON, PRE_SEND_CHECK_INCOMPLETE_MESSAGE, PRE_SEND_CHECK_INCOMPLETE_REASON } from '../inactive-client';
 import { NotificationDispatchController } from '../notification-dispatch.controller';
 import { NotificationDispatcherService } from '../notification-dispatcher.service';
 
@@ -140,6 +140,7 @@ dbDescribe('Pasif müvekkil — taşıyıcıdan hemen önceki son denetim (HTTP 
 
   const manual = () => ({ clientId, type: 'GENEL_BILGILENDIRME', body: 'Metin' });
   const byEmail = () => post('/client-notifications/send-email', { ...manual(), subject: 'Konu' });
+  const greet = (channel: 'EMAIL' | 'SMS' | 'BOTH') => post('/greetings/send', { clientId, type: 'BIRTHDAY', channel });
   const bySms = () => post('/client-notifications/send-sms', manual());
   const resend = (force: boolean) => post('/client-notifications/resend', { clientId, templateCode: 'K3_GENEL', type: 'CLIENT_INFO', refType: 'Client', refId: clientId, force });
   const queue = () => db.clientNotification.create({ data: {
@@ -211,6 +212,23 @@ dbDescribe('Pasif müvekkil — taşıyıcıdan hemen önceki son denetim (HTTP 
       expect((await post('/greetings/send', { clientId, type: 'BIRTHDAY', channel: 'SMS' })).body).toEqual([expect.objectContaining({ status: 'FAILED' })]);
       expect(outbound()).toEqual(NOTHING_LEFT);
       expect(await rows()).toEqual([refused('SMS')]);
+    });
+
+    it('tebrik: aynı gün etkinleşince aynı satırlarla gerçekten bir kez gider; sonraki istek yeniden göndermez', async () => {
+      deactivateMidSend();
+      await greet('EMAIL');
+      await setActive(true);
+      deactivateMidSend();
+      await greet('SMS');
+      expect(await rows()).toEqual([refused('EMAIL'), refused('SMS')]);
+      expect((await greet('BOTH')).status).toBe(400);
+      expect(outbound()).toEqual(NOTHING_LEFT);
+
+      await setActive(true);
+      expect((await greet('BOTH')).body).toEqual([expect.objectContaining({ status: 'SENT' }), expect.objectContaining({ status: 'SENT' })]);
+      expect((await greet('BOTH')).body).toEqual([expect.objectContaining({ alreadySent: true }), expect.objectContaining({ alreadySent: true })]);
+      expect(await rows()).toEqual([delivered('EMAIL'), delivered('SMS')]);
+      expect(outbound()).toEqual({ smtp: 1, sms: 1 });
     });
 
     it('toplu e-posta: pasifleşen alıcı sayılarak reddedilir', async () => {
@@ -294,6 +312,35 @@ dbDescribe('Pasif müvekkil — taşıyıcıdan hemen önceki son denetim (HTTP 
       expect(response.status).toBe(500);
       expect(outbound()).toEqual(NOTHING_LEFT);
       expect(await rows()).toEqual([{ channel: 'EMAIL', status: 'FAILED', errorMessage: PRE_SEND_CHECK_INCOMPLETE_REASON, sentAt: null }]);
+    });
+
+    it.each(['EMAIL', 'SMS'] as const)('tebrik (%s), son denetim okunamazsa: sonuç "gönderilmedi"dir; eşzamanlı yeniden denemeler tek ileti çıkarır', async (channel) => {
+      let read: jest.SpyInstance | undefined;
+      whileReadingSettings = async () => { read = jest.spyOn(db.client, 'findFirst').mockRejectedValueOnce(new Error('sentetik okuma hatası')); };
+
+      const first = await greet(channel);
+      read?.mockRestore();
+      expect(first.body).toEqual([expect.objectContaining({ channel, sent: false, success: false, status: 'FAILED', error: PRE_SEND_CHECK_INCOMPLETE_MESSAGE })]);
+      expect(outbound()).toEqual(NOTHING_LEFT);
+      expect(await rows()).toEqual([{ channel, status: 'FAILED', errorMessage: PRE_SEND_CHECK_INCOMPLETE_REASON, sentAt: null }]);
+
+      await Promise.all([1, 2, 3].map(() => greet(channel)));
+      expect(await rows()).toEqual([delivered(channel)]);
+      expect(outbound()).toEqual(channel === 'EMAIL' ? { smtp: 1, sms: 0 } : { smtp: 0, sms: 1 });
+    });
+
+    it('tebrik: ret kaydı yazılamadıysa sonuç "gönderilmedi" denmez ve satır yeniden denenmez', async () => {
+      const spies: jest.SpyInstance[] = [];
+      whileReadingSettings = async () => {
+        spies.push(jest.spyOn(db.client, 'findFirst').mockRejectedValueOnce(new Error('sentetik okuma hatası')),
+          jest.spyOn(db.clientNotification, 'updateMany').mockRejectedValueOnce(new Error('sentetik yazma hatası')));
+      };
+
+      const first = await greet('EMAIL');
+      spies.forEach(spy => spy.mockRestore());
+      expect(first.body).toEqual([expect.objectContaining({ status: 'UNCONFIRMED' })]);
+      expect((await greet('EMAIL')).body).toEqual([expect.objectContaining({ status: 'PENDING' })]);
+      expect(outbound()).toEqual(NOTHING_LEFT);
     });
 
     it('taşıyıcı iletiyi aldıktan sonraki pasifleşme kaydı değiştirmez: SENT kalır', async () => {

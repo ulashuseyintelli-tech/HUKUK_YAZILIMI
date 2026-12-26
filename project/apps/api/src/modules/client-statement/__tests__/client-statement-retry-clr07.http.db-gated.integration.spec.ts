@@ -304,7 +304,10 @@ if (limited) {
     try {
       const result = await post(f.statement.id);
       expect(mail).not.toHaveBeenCalled();
-      expect(result.body.target.outcome).toBe('RECONCILIATION_REQUIRED');
+      // F07 K14: geçersiz ekstrenin çıkmamış teslimi kesin kapanır; yetki / ilişki kaybında sonuç yazılmaz.
+      const closed = kind === 'void';
+      expect(result.body.target.outcome).toBe(closed ? 'FAILED' : 'RECONCILIATION_REQUIRED');
+      expect((await state(f)).ledger?.status).toBe(closed ? 'FAILED' : 'PENDING');
       expect((await state(f)).notifications).toEqual([f.notification]);
     } finally {
       if (kind === 'authority') await db.user.update({ where: { id: tenant.userId }, data: { role: 'ADMIN' } });
@@ -316,7 +319,10 @@ if (limited) {
       await db.clientStatement.update({ where: { id: f.statement.id }, data: { status: 'VOID' } });
       return { smtpHost: 'smtp.example.test', smtpUser: 'disposable@example.test', smtpPass: 'test-only' };
     });
-    expect((await post(f.statement.id)).body.target.outcome).toBe('RECONCILIATION_REQUIRED');
+    expect((await post(f.statement.id)).body.target.outcome).toBe('FAILED');
+    expect((await state(f)).ledger?.status).toBe('FAILED');
+    expect(mail).not.toHaveBeenCalled();
+    expect((await post(f.statement.id)).body.target?.outcome).not.toBe('DELIVERED');
     expect(mail).not.toHaveBeenCalled();
   });
 
