@@ -1,11 +1,13 @@
 import { BadRequestException } from '@nestjs/common';
-import { resolveProceedingSelection } from './template-case-classification';
+import { DOCUMENT_KIND_UNCLEAR_CODE, DOCUMENT_KIND_UNCLEAR_MESSAGE } from './case-document-requirements';
+import { isKambiyoKind, resolveProceedingSelection } from './template-case-classification';
 
 /**
  * Ortak belge kapısının dışında kalan dosya çıktıları (UYAP dışa aktarımı, UYAP XML, eski belge uçları). Bu üreticiler
  * ilam bölümünü yazmaz; ilamlı / nafaka dosyasında ilam bilgisi tam olsa bile çıktı eksik olurdu, bu yüzden üretilmez
- * (YR-1). Kira bilgisini de yazmazlar; kira dosyasında da üretilmez (YR-1b). Talimat tercihi (26.12.2026), kesin onay
- * ayrıca alınacak.
+ * (YR-1). Kira bilgisini de yazmazlar; kira dosyasında da üretilmez (YR-1b). Çek / senet türü belirsiz kambiyo dosyası
+ * (S18-e) ortak kapıdaki kuralla durur. Talimat tercihi (26.12.2026),
+ * kesin onay ayrıca alınacak.
  */
 export interface CaseOutputBlock {
   readonly code: string;
@@ -18,6 +20,7 @@ const DOCUMENT_PAGE_HINT = 'Takip talebini dosya sayfasındaki belge düğmeleri
 interface CaseReader {
   readonly case: { findFirst(args: unknown): Promise<unknown> };
   readonly formType?: { findUnique?(args: unknown): Promise<unknown> };
+  readonly caseInstrument: { findMany(args: unknown): Promise<Array<{ instrumentType: string }>> };
 }
 
 /// <remarks>
@@ -40,7 +43,14 @@ export async function findCaseOutputBlock(reader: unknown, caseId: string, tenan
 
   const formType =
     row.formType ?? (row.subType ? ((await prisma.formType?.findUnique?.({ where: { code: String(row.subType) } })) ?? null) : null);
-  const { kind } = resolveProceedingSelection({ ...row, takipTuruCode: row.takipTuru?.code ?? null, formType } as never, []);
+  const source = { ...row, takipTuruCode: row.takipTuru?.code ?? null, formType };
+  let selection = resolveProceedingSelection(source);
+  if (isKambiyoKind(selection.kind)) {
+    const instruments = await prisma.caseInstrument.findMany({ where: { caseId }, select: { instrumentType: true } });
+    selection = resolveProceedingSelection(source, instruments.map((i) => String(i.instrumentType ?? '')));
+  }
+  const { kind } = selection;
+  if (kind === 'KAMBIYO_BELGE_TURU_BELIRSIZ') return { code: DOCUMENT_KIND_UNCLEAR_CODE, message: DOCUMENT_KIND_UNCLEAR_MESSAGE };
   if (kind === 'ILAMLI' || kind === 'NAFAKA' || row.subCategory === 'NAFAKA') {
     return { code: 'ILAM_BOLUMU_YAZILAMIYOR', message: `Bu çıktı biçiminde ilam bölümü yazılamadığından ilamlı dosyada üretilmedi. ${DOCUMENT_PAGE_HINT}` };
   }

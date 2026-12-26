@@ -133,13 +133,11 @@ export function requiresRentInfo(kind: ProceedingKind, subCategory: string | nul
   return documentType !== 'icra-emri' && (kind === 'KIRA' || String(subCategory ?? '').toUpperCase() === 'KIRA');
 }
 
+export const DOCUMENT_KIND_UNCLEAR_MESSAGE =
+  'Kambiyo takibinde belge türü (çek / senet) belirlenemedi; belge üretilmedi. Dosyaya kambiyo senedi kaydı ekleyin ya da takip türünü (Kambiyo - Çek / Kambiyo - Senet) seçin.';
+
 export function documentKindUnclearError(warnings: readonly string[]): BadRequestException {
-  return new BadRequestException({
-    code: DOCUMENT_KIND_UNCLEAR_CODE,
-    message:
-      'Kambiyo takibinde belge türü (çek / senet) belirlenemedi; belge üretilmedi. Dosyaya kambiyo senedi kaydı ekleyin ya da takip türünü (Kambiyo - Çek / Kambiyo - Senet) seçin.',
-    warnings,
-  });
+  return new BadRequestException({ code: DOCUMENT_KIND_UNCLEAR_CODE, message: DOCUMENT_KIND_UNCLEAR_MESSAGE, warnings });
 }
 
 /** Kira belgesinde basılan ama kaydedilecek yeri olmayan alanlar (CaseLease sütunu yok). */

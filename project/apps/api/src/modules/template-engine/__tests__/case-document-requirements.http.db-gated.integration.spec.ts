@@ -123,7 +123,7 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
     Buffer.isBuffer(res.body) ? JSON.parse((res.body as Buffer).toString('utf8')) : (res.body as Record<string, any>);
   const raw = (res: { body: unknown }): string => (Buffer.isBuffer(res.body) ? (res.body as Buffer).toString('utf8') : JSON.stringify(res.body));
 
-  type ItemSeed = { ilam?: Record<string, unknown> | null; issueDate?: string | null; status?: string };
+  type ItemSeed = { ilam?: Record<string, unknown> | null; issueDate?: string | null; status?: string; extra?: Record<string, unknown> };
   async function seedCase(
     data: Record<string, unknown>,
     options: { items?: ItemSeed[]; judgments?: Array<Record<string, unknown>>; instruments?: Array<Record<string, unknown>>; lease?: boolean } = {},
@@ -144,6 +144,7 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
           description: 'Sentetik asıl alacak', status: item.status ?? 'ACTIVE', interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestStartDate: new Date('2026-02-01'),
           ...(item.ilam ? { metadata: { ilam: item.ilam } } : {}),
           ...(item.issueDate ? { issueDate: new Date(item.issueDate) } : {}),
+          ...(item.extra ?? {}),
         } as never,
       });
     }
@@ -353,46 +354,48 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
     ['şablon ödeme emri', 'GET', `/documents/case/${caseId}/generate/${templateCodes[1]}`],
   ];
   let templateCodes: string[] = [];
+  /** Faiz istenmeyen masraf kalemi: UYAP çıktısının faiz karşılaştırması (S19) bu dosyada farka takılmaz. */
+  const FAIZSIZ: ItemSeed = { extra: { itemType: 'EXPENSE', interestAccrualStatus: 'NO_INTEREST', interestType: null, interestStartDate: null } };
+
+  beforeAll(async () => {
+    templateCodes = [`TAKIP_TALEBI_SENTETIK_${suffix}`, `ODEME_EMRI_SENTETIK_${suffix}`, `DILEKCE_SENTETIK_${suffix}`];
+    const categories = ['TAKIP_TALEBI', 'ODEME_EMRI', 'DIGER'] as const;
+    for (const [index, code] of templateCodes.entries()) {
+      await prisma.documentTemplate.create({
+        data: { code, name: code, title: code, category: categories[index], templateContent: 'Dosya: {{case.fileNumber}}' } as never,
+      });
+    }
+  });
+  afterAll(async () => {
+    await prisma.documentTemplate.deleteMany({ where: { code: { in: templateCodes } } });
+  });
+
+  async function expectOutsideRejected(caseId: string, fragment: string) {
+    const results = [];
+    for (const path of outsidePaths(caseId)) {
+      const res = await call(path);
+      results.push({ yol: path[0], durum: res.status, neden: res.status === 400 && String(json(res).message).includes(fragment) });
+    }
+    expect(results).toEqual(outsidePaths(caseId).map(([yol]) => ({ yol, durum: 400, neden: true })));
+
+    const single = await post('/uyap-export/single', { caseId });
+    expect({ success: single.body.success, xml: single.body.xml }).toEqual({ success: false, xml: undefined });
+    expect(String(single.body.errors)).toContain(fragment);
+    const validation = await get(`/uyap-export/validate/${caseId}`);
+    expect(validation.body.isValid).toBe(false);
+    expect(String(validation.body.errors)).toContain(fragment);
+    const submit = await post(`/uyap/xml/submit/${caseId}`);
+    expect(submit.status).toBeGreaterThanOrEqual(400);
+
+    // Toplu istekte tek ret bütün çıktıyı durdurur
+    const saglam = await seedCase({ proceedingType: 'GENERAL_EXECUTION' }, { items: [FAIZSIZ] });
+    const batch = await post('/uyap-export/batch', { caseIds: [saglam, caseId] });
+    expect({ success: batch.body.success, xml: batch.body.xml, count: batch.body.caseCount }).toEqual({ success: false, xml: undefined, count: 0 });
+    expect((await post('/uyap-export/batch/download', { caseIds: [saglam, caseId] })).status).toBe(400);
+    expect(await prisma.auditLog.count({ where: { tenantId, entityId: caseId } })).toBe(0);
+  }
 
   describe('ortak kapı dışındaki uçlar', () => {
-    beforeAll(async () => {
-      templateCodes = [`TAKIP_TALEBI_SENTETIK_${suffix}`, `ODEME_EMRI_SENTETIK_${suffix}`, `DILEKCE_SENTETIK_${suffix}`];
-      const categories = ['TAKIP_TALEBI', 'ODEME_EMRI', 'DIGER'] as const;
-      for (const [index, code] of templateCodes.entries()) {
-        await prisma.documentTemplate.create({
-          data: { code, name: code, title: code, category: categories[index], templateContent: 'Dosya: {{case.fileNumber}}' } as never,
-        });
-      }
-    });
-    afterAll(async () => {
-      await prisma.documentTemplate.deleteMany({ where: { code: { in: templateCodes } } });
-    });
-
-    async function expectOutsideRejected(caseId: string, fragment: string) {
-      const results = [];
-      for (const path of outsidePaths(caseId)) {
-        const res = await call(path);
-        results.push({ yol: path[0], durum: res.status, neden: res.status === 400 && String(json(res).message).includes(fragment) });
-      }
-      expect(results).toEqual(outsidePaths(caseId).map(([yol]) => ({ yol, durum: 400, neden: true })));
-
-      const single = await post('/uyap-export/single', { caseId });
-      expect({ success: single.body.success, xml: single.body.xml }).toEqual({ success: false, xml: undefined });
-      expect(String(single.body.errors)).toContain(fragment);
-      const validation = await get(`/uyap-export/validate/${caseId}`);
-      expect(validation.body.isValid).toBe(false);
-      expect(String(validation.body.errors)).toContain(fragment);
-      const submit = await post(`/uyap/xml/submit/${caseId}`);
-      expect(submit.status).toBeGreaterThanOrEqual(400);
-
-      // Toplu istekte tek ret bütün çıktıyı durdurur
-      const saglam = await seedCase({ proceedingType: 'GENERAL_EXECUTION' });
-      const batch = await post('/uyap-export/batch', { caseIds: [saglam, caseId] });
-      expect({ success: batch.body.success, xml: batch.body.xml, count: batch.body.caseCount }).toEqual({ success: false, xml: undefined, count: 0 });
-      expect((await post('/uyap-export/batch/download', { caseIds: [saglam, caseId] })).status).toBe(400);
-      expect(await prisma.auditLog.count({ where: { tenantId, entityId: caseId } })).toBe(0);
-    }
-
     it.each([
       ['ilamlı', { proceedingType: 'JUDGMENT_ENFORCEMENT' }],
       ['nafaka', { subCategory: 'NAFAKA' }],
@@ -405,10 +408,7 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
     });
 
     it('ilamsız dosya: aynı uçlar çalışmaya devam eder; ilamlı dosyada takip belgesi olmayan şablon da çalışır', async () => {
-      const caseId = await seedCase({ proceedingType: 'GENERAL_EXECUTION' });
-      // S19: UYAP dosyasının yazdığı satır takip talebiyle aynı faizi ister.
-      const gun = new Date('2026-02-01');
-      await prisma.due.create({ data: { caseId, type: 'PRINCIPAL', description: 'Sentetik', amount: 1000, currency: 'TRY', dueDate: gun, interestType: 'YASAL', interestStartDate: gun } as never });
+      const caseId = await seedCase({ proceedingType: 'GENERAL_EXECUTION' }, { items: [FAIZSIZ] });
       await expectProduced(outsidePaths(caseId));
       expect((await post('/uyap-export/single', { caseId })).body.success).toBe(true);
       expect((await post('/uyap-export/batch', { caseIds: [caseId] })).body).toMatchObject({ success: true, caseCount: 1 });
@@ -417,16 +417,33 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
     });
   });
 
+  /** Yan yollar: takip yolu alanı ilamlı / kira demese de dosyanın başka alanı ya da kaydı öyle diyorsa çıktı durur. */
+  describe('dosyadaki başka işaretler', () => {
+    it('türü belirsiz ya da karışık kambiyo dosyası kapı dışındaki uçlardan da çıkmaz; türü belli dosya çıkar', async () => {
+      const cek = { instrumentType: 'CEK', serialNo: 'S-1', amount: 1000, currency: 'TRY', issueDate: new Date('2026-01-02') };
+      const kambiyo = { proceedingType: 'CAMBIO' };
+      await expectOutsideRejected(await seedCase(kambiyo), 'belge türü (çek / senet) belirlenemedi');
+      await expectOutsideRejected(await seedCase(kambiyo, { instruments: [cek, { ...cek, instrumentType: 'BONO', serialNo: 'S-2' }] }), 'belge türü (çek / senet) belirlenemedi');
+      for (const instrumentType of ['CEK', 'BONO']) {
+        const [disaAktarim, ...digerleri] = outsidePaths(await seedCase(kambiyo, { items: [FAIZSIZ], instruments: [{ ...cek, instrumentType }] }));
+        await expectProduced(digerleri);
+        // Eski dışa aktarım senet kaydı olan dosyada bundan bağımsız, önceden var olan korumayla durur
+        await expectRejected([disaAktarim], 'LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE', []);
+      }
+      await expectProduced(outsidePaths(await seedCase({ ...kambiyo, type: 'BOND' }, { items: [FAIZSIZ] })));
+    });
+  });
+
   describe('dosyasız taslak (istemci gövdesi)', () => {
     const DRAFT_PATHS = ['takip-talebi', 'takip-talebi/preview', 'takip-talebi/download', 'takip-talebi/pdf', 'takip-talebi/word', 'takip-talebi/udf', 'takip-talebi/xml', 'odeme-emri'];
-    const draft = (caseType: string, subCategory: string) => ({
+    const draft = (caseType: string, subCategory: string, executionPath = 'HACIZ') => ({
       fileNumber: 'TASLAK', filingDate: '2026-02-01', executionOffice: { name: 'Sentetik İcra Dairesi', city: 'İstanbul' },
       creditors: [{ type: 'COMPANY', name: 'Sentetik Alacaklı A.Ş.', address: 'Sentetik Adres' }], lawyers: [],
       debtors: [{ type: 'COMPANY', name: 'Sentetik Borçlu Ltd.', address: 'Sentetik Adres' }],
       claimItems: [{ type: 'PRINCIPAL', description: 'Asıl alacak', amount: 100, currency: 'TRY' }],
       totals: { principal: 100, interest: 0, fees: 0, total: 100, currency: 'TRY' },
       interestInfo: { type: 'YASAL', description: 'yasal faizi', variableRate: true },
-      caseType, subCategory, executionPath: 'HACIZ',
+      caseType, subCategory, executionPath,
     });
     const statuses = async (paths: string[], body: object) => {
       const out: Record<string, unknown> = {};
