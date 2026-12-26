@@ -4,7 +4,8 @@ import { resolveProceedingSelection } from './template-case-classification';
 /**
  * Ortak belge kapısının dışında kalan dosya çıktıları (UYAP dışa aktarımı, UYAP XML, eski belge uçları). Bu üreticiler
  * ilam bölümünü yazmaz; ilamlı / nafaka dosyasında ilam bilgisi tam olsa bile çıktı eksik olurdu, bu yüzden üretilmez
- * (YR-1; talimat tercihi 26.12.2026, kesin onay ayrıca alınacak).
+ * (YR-1). Kira bilgisini de yazmazlar; kira dosyasında da üretilmez (YR-1b). Talimat tercihi (26.12.2026), kesin onay
+ * ayrıca alınacak.
  */
 export interface CaseOutputBlock {
   readonly code: string;
@@ -42,6 +43,9 @@ export async function findCaseOutputBlock(reader: unknown, caseId: string, tenan
   const { kind } = resolveProceedingSelection({ ...row, takipTuruCode: row.takipTuru?.code ?? null, formType } as never, []);
   if (kind === 'ILAMLI' || kind === 'NAFAKA' || row.subCategory === 'NAFAKA') {
     return { code: 'ILAM_BOLUMU_YAZILAMIYOR', message: `Bu çıktı biçiminde ilam bölümü yazılamadığından ilamlı dosyada üretilmedi. ${DOCUMENT_PAGE_HINT}` };
+  }
+  if (kind === 'KIRA' || row.subCategory === 'KIRA') {
+    return { code: 'KIRA_BILGISI_EKSIK', message: 'Kira bilgisi (kira türü, sözleşme şekli, yıllık kira bedeli) kaydedilemediğinden ve bu çıktıya yazılamadığından kira dosyasında üretilmedi.' };
   }
   return null;
 }

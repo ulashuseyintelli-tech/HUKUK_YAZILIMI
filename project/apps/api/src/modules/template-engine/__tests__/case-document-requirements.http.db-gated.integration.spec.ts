@@ -301,6 +301,29 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
     });
   });
 
+  describe('YR-1b kira bilgisi', () => {
+    // Kira türü, sözleşme şekli ve yıllık kira bedelinin kayıt alanı yok; eskiden uydurma değer basılıyordu
+    it.each([
+      ['takip yolu kira', { proceedingType: 'RENT' }],
+      ['alt kategori kira', { subCategory: 'KIRA' }],
+    ])('%s: kira sözleşmesi kaydı olsa da takip talebi ve ödeme emri üretilmez, eksik alanlar söylenir', async (_ad, data) => {
+      for (const lease of [true, false]) {
+        const caseId = await seedCase(data, { lease });
+        await expectRejected(casePaths(caseId, ['takip-talebi', 'odeme-emri']), 'KIRA_BILGISI_EKSIK', ['kira türü', 'sözleşme şekli', 'yıllık kira bedeli']);
+      }
+    });
+
+    it('kira dosyasında icra emri: ilam bilgisi tamsa üretilir ve uydurma kira değeri taşımaz; eksikse ilam nedeniyle durur', async () => {
+      const caseId = await seedCase({ subCategory: 'KIRA' }, { lease: true, items: [TAM_ILAM] });
+      await expectProduced(casePaths(caseId, ['icra-emri']));
+      for (const format of ['xml', 'udf']) {
+        const output = raw(await call(['x', 'GET', `/template-engine/case/${caseId}/${format}?type=icra-emri`]));
+        expect(output).not.toMatch(/Adi Kira|Yazılı/);
+      }
+      await expectRejected(casePaths(await seedCase({ subCategory: 'KIRA' }, { lease: true }), ['icra-emri']), 'ILAM_BILGISI_EKSIK', ['mahkeme adı']);
+    });
+  });
+
   /** Ortak kapının DIŞINDA kalan üreticiler: dosya UYAP çıktıları ve eski belge uçları. İlam / kira bölümü yazmazlar. */
   const outsidePaths = (caseId: string): Path[] => [
     ['UYAP dışa aktarım indir', 'GET', `/uyap-export/download/${caseId}`],
@@ -359,6 +382,10 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
       await expectOutsideRejected(await seedCase(data, { items: [TAM_ILAM] }), 'ilam bölümü');
     });
 
+    it('kira dosyası: kira bilgisini yazmayan hiçbir uç çıktı vermez', async () => {
+      await expectOutsideRejected(await seedCase({ subCategory: 'KIRA' }, { lease: true }), 'Kira bilgisi');
+    });
+
     it('ilamsız dosya: aynı uçlar çalışmaya devam eder; ilamlı dosyada takip belgesi olmayan şablon da çalışır', async () => {
       const caseId = await seedCase({ proceedingType: 'GENERAL_EXECUTION' });
       await expectProduced(outsidePaths(caseId));
@@ -396,6 +423,11 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
         expect(await statuses([...DRAFT_PATHS, 'icra-emri'], draft(caseType, subCategory))).toEqual(all([...DRAFT_PATHS, 'icra-emri'], 'ILAM_BILGISI_EKSIK'));
       },
     );
+
+    it('kira etiketli taslak üretilmez', async () => {
+      expect(await statuses(DRAFT_PATHS, draft('ILAMSIZ', 'KIRA'))).toEqual(all(DRAFT_PATHS, 'KIRA_BILGISI_EKSIK'));
+      expect(await statuses(DRAFT_PATHS, draft('KIRA', 'GENEL'))).toEqual(all(DRAFT_PATHS, 'KIRA_BILGISI_EKSIK'));
+    });
 
     it('ilamsız taslak üretilir; icra emri taslağı ilam bilgisi taşıyamadığından üretilmez', async () => {
       expect(await statuses(DRAFT_PATHS, draft('ILAMSIZ', 'GENEL'))).toEqual(all(DRAFT_PATHS, 201));

@@ -192,9 +192,10 @@ export interface TemplateData {
   };
   // Kira bilgileri
   leaseInfo?: { 
-    leaseType: string;            // "6 Aydan Çok Adi Kira", "6 Aydan Az Adi Kira", "Hasılat Kirası"
-    yearlyRent: string;           // Yıllık kira bedeli
-    contractType: string;         // "Yazılı", "Sözlü"
+    // Kayıt alanı olmayan üç bilgi: uydurulmaz, yoksa boş kalır ve kira belgesi üretilmez (YR-1b)
+    leaseType?: string;           // Kira türü
+    yearlyRent?: string;          // Yıllık kira bedeli
+    contractType?: string;        // Sözleşme şekli
     propertyAddress: string;      // Kiralanan taşınmaz adresi
     startDate?: string;           // Kira başlangıç tarihi
     endDate?: string;             // Kira bitiş tarihi
@@ -576,9 +577,6 @@ export class TemplateEngineService {
       const lease = await (this.prisma as any).caseLease.findFirst({ where: { caseId } });
       if (lease) {
         leaseInfo = {
-          leaseType: lease.leaseType || '6 Aydan Çok Adi Kira',
-          yearlyRent: this.formatMoney(Number(lease.yearlyRent || 0)),
-          contractType: lease.contractType || 'Yazılı',
           propertyAddress: lease.propertyAddress || '',
           startDate: lease.startDate?.toISOString().split('T')[0],
           endDate: lease.endDate?.toISOString().split('T')[0],
@@ -2358,7 +2356,7 @@ Borclu: ............................    Yediemin: ..............................
     
     // Madde 7 - Kira bilgisi
     const leaseText = data.leaseInfo
-      ? `${data.leaseInfo.leaseType}\nYıllık Kira: ${data.leaseInfo.yearlyRent}\nSözleşme: ${data.leaseInfo.contractType}\nAdres: ${data.leaseInfo.propertyAddress}`
+      ? `${data.leaseInfo.leaseType ?? ''}\nYıllık Kira: ${data.leaseInfo.yearlyRent ?? ''}\nSözleşme: ${data.leaseInfo.contractType ?? ''}\nAdres: ${data.leaseInfo.propertyAddress}`
       : '';
     
     // Madde 8 - Senet/Çek bilgisi veya borcun sebebi
@@ -2743,7 +2741,7 @@ Borclu: ............................    Yediemin: ..............................
     
     // Madde 7 - Kira bilgisi
     const leaseText = data.leaseInfo
-      ? `${data.leaseInfo.leaseType}\nYıllık Kira: ${data.leaseInfo.yearlyRent}\nSözleşme: ${data.leaseInfo.contractType}\nAdres: ${data.leaseInfo.propertyAddress}`
+      ? `${data.leaseInfo.leaseType ?? ''}\nYıllık Kira: ${data.leaseInfo.yearlyRent ?? ''}\nSözleşme: ${data.leaseInfo.contractType ?? ''}\nAdres: ${data.leaseInfo.propertyAddress}`
       : '';
     
     // Madde 8 - Senet/Çek bilgisi veya borcun sebebi

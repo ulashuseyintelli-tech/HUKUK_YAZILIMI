@@ -7,7 +7,7 @@ import {
 } from './template-case-classification';
 
 /**
- * Dosya belgesi için zorunlu bilgi denetimi (YR-1 ilam). Talimat tercihi (26.12.2026),
+ * Dosya belgesi için zorunlu bilgi denetimi (YR-1 ilam, YR-1b kira). Talimat tercihi (26.12.2026),
  * kesin onay ayrıca alınacak. SAF yardımcılar: veritabanına erişmez, eksik bilgiyi tahmin etmez, kaynaklar arasında
  * üstünlük kurmaz. Hukuki yeterlilik değerlendirmesi değildir; yalnız belgede basılan alanların dolu ve tek anlamlı
  * olduğunu denetler.
@@ -17,6 +17,7 @@ export type CaseDocumentType = 'takip-talebi' | 'odeme-emri' | 'icra-emri';
 
 export const ILAM_MISSING_CODE = 'ILAM_BILGISI_EKSIK';
 export const ILAM_CONFLICT_CODE = 'ILAM_BILGISI_CELISKILI';
+export const RENT_MISSING_CODE = 'KIRA_BILGISI_EKSIK';
 
 export interface CourtInfo {
   name: string;
@@ -126,6 +127,22 @@ export function requiresCourtInfo(kind: ProceedingKind, subCategory: string | nu
   return documentType === 'icra-emri' || kind === 'ILAMLI' || kind === 'NAFAKA' || String(subCategory ?? '').toUpperCase() === 'NAFAKA';
 }
 
+/** Belge kira bilgisi basar mı: takip yolu ya da alt kategori kira (icra emri kira maddesi taşımaz). */
+export function requiresRentInfo(kind: ProceedingKind, subCategory: string | null | undefined, documentType: CaseDocumentType): boolean {
+  return documentType !== 'icra-emri' && (kind === 'KIRA' || String(subCategory ?? '').toUpperCase() === 'KIRA');
+}
+
+/** Kira belgesinde basılan ama kaydedilecek yeri olmayan alanlar (CaseLease sütunu yok). */
+const RENT_FIELDS = ['kira türü', 'sözleşme şekli', 'yıllık kira bedeli'] as const;
+
+export function rentInfoError(): BadRequestException {
+  return new BadRequestException({
+    code: RENT_MISSING_CODE,
+    message: `Kira bilgisi eksik olduğu için belge üretilmedi. Eksik alanlar: ${RENT_FIELDS.join(', ')}. Bu bilgiler henüz kaydedilemediğinden kira takibinde takip talebi ve ödeme emri şimdilik üretilemez.`,
+    eksikAlanlar: [...RENT_FIELDS],
+  });
+}
+
 export function courtInfoError(resolution: Pick<CourtInfoResolution, 'missing' | 'conflicting'>): BadRequestException {
   if (resolution.conflicting.length > 0) {
     return new BadRequestException({
@@ -149,11 +166,12 @@ export function assertCaseDocumentRequirements(input: {
   readonly court: CourtInfoResolution;
 }): void {
   const { selection, subCategory, documentType, court } = input;
+  if (requiresRentInfo(selection.kind, subCategory, documentType)) throw rentInfoError();
   if (requiresCourtInfo(selection.kind, subCategory, documentType) && !court.courtInfo) throw courtInfoError(court);
 }
 
 /**
- * Dosyasız taslak (istemci gövdesi) kapısı. Gövdede ilam alanı YOK; bu bilgileri basması gereken taslak eksik
+ * Dosyasız taslak (istemci gövdesi) kapısı. Gövdede ilam ve kira alanı YOK; bu bilgileri basması gereken taslak eksik
  * çıkardı. Etiketlerin İKİSİNE de ayrı ayrı bakılır: ilamlı etiketi öteki alandaki genel etiketle gizlenemez.
  *
  * /// <remarks>
@@ -181,4 +199,5 @@ export function assertClientDraftRequirements(
       eksikAlanlar: REQUIRED_FIELDS.map(([, label]) => label),
     });
   }
+  if (selections.some((s) => requiresRentInfo(s.kind, null, documentType))) throw rentInfoError();
 }
