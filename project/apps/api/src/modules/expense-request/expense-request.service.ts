@@ -17,12 +17,11 @@ import { ExpenseNotificationService } from './expense-notification.service';
 import { ExpensePaymentReversalContractService, ExpensePaymentReversalRequestKind } from './expense-payment-reversal-contract.service';
 import { lockExpenseRequest } from './expense-request-lock';
 import { closeExpenseTasksInTx, syncExpenseTasksWithRemaining } from './expense-task-link';
-import { isExpenseClosedByOffsetOrReimbursement } from './expense-status-view';
+import { expenseCancelPaymentBlock, isExpenseClosedByOffsetOrReimbursement } from './expense-status-view';
 import { EXPENSE_GATE_OPEN_STATUSES } from './expense-gate.service';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { capacityFromUser, isOfficeAdminCapacity } from '../policy-engine/effective-permission-mapping';
 import { expensePaymentReversalReason } from './expense-payment-reversal-http.dto';
-import { completedExpensePaymentReversalWhere } from './expense-payment-reversal-completed';
 import { normalizeExpensePayment, type PaymentInput } from './expense-payment-command';
 import { OfficeApprovalService } from '@/modules/office-approval/office-approval.service';
 import { ExpenseSendApprovalService } from '@/modules/client-notification/expense-send-approval.service';
@@ -939,18 +938,10 @@ export class ExpenseRequestService {
       if (existing.status === 'LAWYER_PAID') {
         throw new ConflictException({ code: 'EXPENSE_CANCEL_LAWYER_PAID_BLOCKED', message: 'Avukatın karşıladığı masraf talebi bu işlemle iptal edilemez' });
       }
-      if (['RECEIVED', 'PAID', 'PARTIAL'].includes(existing.status) || new Prisma.Decimal(existing.paidTotal).gt(0)) {
-        throw new BadRequestException('Ödeme alınmış talepler iptal edilemez');
-      }
-      // FINAL R03 F07 K3: ödemelerinin TAMAMI ters çevrilmiş talep iptal edilebilir. Ters çevrilmiş sayılan ödeme: aynı büroda
-      // tamamlanmış ve tutarı ödemeye eşit ters kaydı olan ödeme. İptal ödeme, avans ve yevmiye satırlarına dokunmaz.
-      const payments = await tx.expensePayment.findMany({
-        where: { expenseRequestId: existing.id },
-        select: { amount: true, reversals: { where: completedExpensePaymentReversalWhere(tenantId), select: { amount: true } } },
-      });
-      if (payments.some((payment) => !payment.reversals.some((reversal) => reversal.amount.eq(payment.amount)))) {
-        throw new BadRequestException('Talebin ters çevrilmemiş ödemesi var; önce ödemenin tamamı ters çevrilmelidir');
-      }
+      // Karar 19: ödeme görmüş talep, ödemesinin tamamı geri alınmış olsa da iptal edilmez.
+      const payment = await tx.expensePayment.findFirst({ where: { expenseRequestId: existing.id }, select: { id: true } });
+      const paymentBlock = expenseCancelPaymentBlock({ status: existing.status, paidTotal: new Prisma.Decimal(existing.paidTotal), hasPayment: !!payment });
+      if (paymentBlock) throw new BadRequestException(paymentBlock);
       if (existing.status === 'CANCELLED') {
         if (existing.responseNotes !== cancellationReason) throw new ConflictException('İlk iptal gerekçesi değiştirilemez');
         return existing;
