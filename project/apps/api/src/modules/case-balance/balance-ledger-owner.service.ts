@@ -4,12 +4,11 @@ import { limited } from '../../common/f03-boundary';
 import { readOnlyRefusal } from '../../common/f03-read.guard';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
-import { isCaseViewScopeEnabled } from '../case/case-view-scope';
-import { CaseViewScopeService } from '../case/case-view-scope.service';
+import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { loadCaseOwnership, lockCaseOwnership } from '../client-statement/client-statement-case-ownership';
 import {
-  assertLedgerCorrectionCurrent, BALANCE_LEDGER_OWNER_ACTION_CODE, BALANCE_LEDGER_OWNER_TARGET_TYPE, ledgerCorrectionKey, ledgerCorrectionStale,
-  ledgerCorrectionUnavailable, type LedgerCorrectionIntent,
+  assertLedgerCorrectionCurrent, BALANCE_LEDGER_OWNER_ACTION_CODE, BALANCE_LEDGER_OWNER_TARGET_TYPE, ledgerCorrectionKey,
+  ledgerCorrectionUnavailable, requireRequesterAuthority, type LedgerCorrectionIntent,
 } from '../office-approval/ledger-correction-approval';
 import { approvalRequestedMessage } from '../office-approval/office-approval-blocked-reason';
 import { OfficeApprovalDomainSyncService } from '../office-approval/office-approval-domain-sync.service';
@@ -146,8 +145,11 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
    */
   private async applyApproved(tx: Prisma.TransactionClient, req: OfficeApprovalRequest): Promise<void> {
     const saved = req.savedIntent as unknown as OwnerIntent;
-    if (!(await (this.caseViewScope?.isCaseVisible(req.tenantId, req.requesterUserId, saved.caseId) ?? !isCaseViewScopeEnabled()))) throw ledgerCorrectionStale();
     const { tenantId, targetRef: ledgerId, requesterUserId: userId } = req;
+    await requireRequesterAuthority(async () => {
+      await assertAdvanceActor(tx, tenantId, userId);
+      await requireCaseViewScope(this.caseViewScope)?.assertCaseVisible(tenantId, userId, saved.caseId);
+    });
     const { intent, createdAt, current } = await this.prepare(tx, tenantId, saved.caseId, ledgerId, {
       clientId: saved.clientId, reason: saved.reason, documentRef: saved.documentId, offsetReviewed: saved.unattributedOffset,
       ...(saved.supersedesId ? { supersedesId: saved.supersedesId } : {}),

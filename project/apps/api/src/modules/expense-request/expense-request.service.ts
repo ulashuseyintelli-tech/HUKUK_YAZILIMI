@@ -31,7 +31,7 @@ import { OfficeApprovalService } from '@/modules/office-approval/office-approval
 import { approvalRequestedMessage } from '@/modules/office-approval/office-approval-blocked-reason';
 import {
   assertLedgerCorrectionCurrent, EXPENSE_PAYMENT_CORRECTION_ACTION_CODE, EXPENSE_PAYMENT_CORRECTION_TARGET_TYPE, ledgerCorrectionKey,
-  ledgerCorrectionStale, ledgerCorrectionUnavailable, type LedgerCorrectionIntent,
+  ledgerCorrectionStale, ledgerCorrectionUnavailable, requireRequesterAuthority, type LedgerCorrectionIntent,
 } from '@/modules/office-approval/ledger-correction-approval';
 import { ExpenseSendApprovalService } from '@/modules/client-notification/expense-send-approval.service';
 import { isSameApprovalIdentity } from '@/common/approval-identity';
@@ -2262,7 +2262,9 @@ export class ExpenseRequestService {
   async applyApprovedPaymentCorrection(tx: Prisma.TransactionClient, req: OfficeApprovalRequest): Promise<void> {
     const saved = req.savedIntent as { expenseRequestId?: unknown; reason?: unknown; documentId?: unknown };
     if (typeof saved?.expenseRequestId !== 'string' || typeof saved.reason !== 'string' || typeof saved.documentId !== 'string') throw ledgerCorrectionStale();
-    const target = await this.lockReversalTarget(tx, req.tenantId, saved.expenseRequestId, req.targetRef, req.requesterUserId);
+    const { expenseRequestId } = saved;
+    await requireRequesterAuthority(() => this.reversalParentForActor(tx, req.tenantId, expenseRequestId, req.requesterUserId));
+    const target = await this.lockReversalTarget(tx, req.tenantId, expenseRequestId, req.targetRef, req.requesterUserId);
     if (target.reversal || !target.shortfall) throw ledgerCorrectionStale();
     const intent = await this.paymentCorrectionIntent(tx, req.tenantId, target, target.shortfall, { reason: saved.reason, documentId: saved.documentId }, req.requesterUserId);
     assertLedgerCorrectionCurrent(req, intent);

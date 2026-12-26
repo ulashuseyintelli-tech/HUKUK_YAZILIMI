@@ -1,4 +1,4 @@
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import type { OfficeApprovalRequest, Prisma } from '@prisma/client';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
 import { approvalRefusal } from './office-approval-refusal';
@@ -45,6 +45,22 @@ export const ledgerCorrectionStale = () => approvalRefusal(
   409, 'OFFICE_APPROVAL_REQUEST_STALE',
   'Talep açıldıktan sonra kayıt, belge ya da avans tutarı değişti; düzeltme yazılmadı. Talebi reddedin ya da talep edenden geri çekip güncel tutarla yeniden göndermesini isteyin.',
 );
+
+/**
+ * Onay anında TALEP EDENE ait yetki / kapsam denetimi. Ret onaycıya kendi yetkisizliği gibi okunmasın diye ayrı kodla döner; başka
+ * hata aynen geçer. Callers: BalanceLedgerOwnerService.applyApproved, ExpenseRequestService.applyApprovedPaymentCorrection.
+ */
+export async function requireRequesterAuthority(check: () => Promise<unknown>): Promise<void> {
+  try {
+    await check();
+  } catch (error) {
+    if (!(error instanceof ForbiddenException || error instanceof NotFoundException)) throw error;
+    throw approvalRefusal(
+      409, 'OFFICE_APPROVAL_REQUESTER_NOT_AUTHORIZED',
+      'Talep edenin bu düzeltme için yetkisi ya da dosyaya ve masrafa erişimi artık yok; düzeltme yazılmadı. Talebi reddedin; düzeltme hâlâ gerekiyorsa yetkili biri yeni talep açmalıdır.',
+    );
+  }
+}
 
 /** Onay anı: kayıtlı niyet talepteki özetle ve ŞİMDİ yeniden kurulan niyetle aynı olmalıdır (tutarlar ve etkisi dahil). */
 export function assertLedgerCorrectionCurrent(req: OfficeApprovalRequest, rebuilt: LedgerCorrectionIntent): void {

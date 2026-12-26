@@ -161,7 +161,7 @@ describeAdvanceDb('R06b A1 — avansı yetmeyen ödeme düzeltmesi belge ve ikin
     }
   });
 
-  it.each(['avans değişti', 'evrak silindi', 'talep edenin yetkisi kalktı', 'ödeme başka yoldan düzeltildi'] as const)('talepten sonra %s: onay hiçbir kayıt yazmaz, talep bekler', async (change) => {
+  it.each(['avans değişti', 'evrak silindi', 'talep edenin yetkisi kalktı', 'talep edenin dosya bağı kalktı', 'ödeme başka yoldan düzeltildi'] as const)('talepten sonra %s: onay hiçbir kayıt yazmaz, talep bekler', async (change) => {
     const paymentId = await spentPayment();
     const documentId = await t.evidence();
     const requested = await t.requestCorrection(paymentId, documentId);
@@ -169,6 +169,7 @@ describeAdvanceDb('R06b A1 — avansı yetmeyen ödeme düzeltmesi belge ve ikin
     if (change === 'avans değişti') await t.credit(t.a, 100);
     if (change === 'evrak silindi') await t.db.caseDocument.delete({ where: { id: documentId } });
     if (change === 'talep edenin yetkisi kalktı') await t.db.lawyer.updateMany({ where: { userId: t.w.adminId }, data: { lawyerRank: 'LAWYER' } });
+    if (change === 'talep edenin dosya bağı kalktı') await t.db.caseLawyer.deleteMany({ where: { caseId: t.w.caseId } });
     if (change === 'ödeme başka yoldan düzeltildi') {
       await t.credit(t.a, 600);
       expect((await t.reversePayment(paymentId)).body.status).toBe('CREATED');
@@ -177,6 +178,10 @@ describeAdvanceDb('R06b A1 — avansı yetmeyen ödeme düzeltmesi belge ve ikin
     const res = await t.approve(id);
     expect(res.status).toBeGreaterThanOrEqual(400);
     if (change === 'avans değişti' || change === 'ödeme başka yoldan düzeltildi') expect(res.body.code).toBe('OFFICE_APPROVAL_REQUEST_STALE');
+    if (change.startsWith('talep edenin')) {
+      expect([res.status, res.body.code]).toEqual([409, 'OFFICE_APPROVAL_REQUESTER_NOT_AUTHORIZED']);
+      expect(res.body.message).toMatch(/^Talep edenin .*talebi reddedin/i);
+    }
     expect(await t.snapshot()).toEqual(before);
     expect((await requests())[0]).toMatchObject({ status: 'PENDING_APPROVAL', executionStatus: 'NOT_RUN', approverUserId: null });
   });

@@ -5,6 +5,7 @@ jest.mock('pdf-poppler', () => ({
   },
 }));
 
+import { CASE_VIEW_ALL_KEY, CASE_VIEW_SCOPE_FLAG } from '../../case/case-view-scope';
 import { createWorldUser } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from '../../expense-request/expense-view-scope';
 import { describeAdvanceDb, Row, useAdvanceLimitWorld } from './client-advance-limit.fixture';
@@ -241,7 +242,7 @@ describeAdvanceDb('R06b — sahip ataması belge ve ikinci kişi ister', () => {
       expect([(await ownersOf(ledgerId)).length, (await requests()).map((r) => r.status)]).toEqual([0, ['REJECTED']]);
     });
 
-    it.each(['başka atama yazıldı', 'evrak silindi', 'talep edenin yetkisi kalktı', 'müvekkil dosyadan çıkarıldı'] as const)('talepten sonra %s: onay sahip yazmaz, talep bekler', async (change) => {
+    it.each(['başka atama yazıldı', 'evrak silindi', 'talep edenin yetkisi kalktı', 'talep edenin dosya erişimi kalktı', 'müvekkil dosyadan çıkarıldı'] as const)('talepten sonra %s: onay sahip yazmaz, talep bekler', async (change) => {
       const ledgerId = await t.legacy(500);
       await t.addB();
       const documentRef = await t.evidence();
@@ -249,11 +250,24 @@ describeAdvanceDb('R06b — sahip ataması belge ve ikinci kişi ister', () => {
       if (change === 'başka atama yazıldı') expect((await t.assign(ledgerId, t.a)).status).toBe(201);
       if (change === 'evrak silindi') await t.db.caseDocument.delete({ where: { id: documentRef } });
       if (change === 'talep edenin yetkisi kalktı') await t.db.lawyer.updateMany({ where: { userId: t.w.adminId }, data: { lawyerRank: 'LAWYER' } });
+      if (change === 'talep edenin dosya erişimi kalktı') {
+        await t.db.caseLawyer.deleteMany({ where: { caseId: t.w.caseId } });
+        await t.grantView(await t.secondPartner(), CASE_VIEW_ALL_KEY);
+        process.env[CASE_VIEW_SCOPE_FLAG] = 'true';
+      }
       if (change === 'müvekkil dosyadan çıkarıldı') await t.db.caseClient.delete({ where: { id: t.linkB } });
       const before = await t.snapshot();
-      expect((await t.approve(id)).status).toBeGreaterThanOrEqual(400);
+      const res = await t.approve(id);
+      delete process.env[CASE_VIEW_SCOPE_FLAG];
+      expect(res.status).toBeGreaterThanOrEqual(400);
+      if (change.startsWith('talep edenin')) {
+        expect([res.status, res.body.code]).toEqual([409, 'OFFICE_APPROVAL_REQUESTER_NOT_AUTHORIZED']);
+        expect(res.body.message).toMatch(/^Talep edenin .*talebi reddedin/i);
+      }
       expect(await t.snapshot()).toEqual(before);
       expect((await requests())[0]).toMatchObject({ status: 'PENDING_APPROVAL', executionStatus: 'NOT_RUN' });
+      // Önerilen çözüm gerçekten açıktır: onaycı talebi reddedebilir.
+      if (change === 'talep edenin yetkisi kalktı') expect((await t.http.post(await t.secondPartner(), `/office-approvals/${id}/reject`, { note: 'Yetki kalktı' })).status).toBe(201);
     });
 
     it('iki farklı talep aynı hareket için birlikte onaylanırsa yalnız biri yazılır', async () => {
