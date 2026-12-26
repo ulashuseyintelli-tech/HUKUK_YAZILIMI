@@ -20,6 +20,7 @@ export function normalizeDueDate(value: string | null | undefined): Date | null 
 }
 import { Prisma, type Task, TaskCategory as PrismaTaskCategory, TaskStatus as PrismaTaskStatus } from "@prisma/client";
 import { PrismaService } from "@/prisma/prisma.service";
+import { limited } from "../../common/f03-boundary";
 import { CancelTaskDto, CreateTaskDto, ListTaskCancellationsQueryDto, ListTaskHistoryQueryDto, ReviewTaskDto, SetTaskReviewRequirementDto, TASK_LIST_DEFAULT_LIMIT, UpdateTaskDto } from "./dto/task.dto";
 import {
   TASK_HISTORY_ACTOR,
@@ -48,7 +49,7 @@ import { ReviewTaskShape, TaskAssignmentService, rethrowMissingCase } from "./ta
 import { AuditService } from "@/modules/audit/audit.service";
 import { WorkScopePermissionService } from "@/modules/work-scope-permission/work-scope-permission.service";
 import { TASK_VIEW_ALL_KEY, TASK_WRITE_HIDDEN_MESSAGE, isTaskViewScopeEnabled, taskViewWhereFor, taskWriteWhere } from "./task-view-scope";
-import { isCaseViewScopeEnabled } from "../case/case-view-scope";
+import { isCaseViewScopeEnabled, CASE_VIEW_ALL_KEY, caseViewWhereFor } from "../case/case-view-scope";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
 import { projectTaskCards, taskProducerIds, visibleTaskCases } from "./task-card";
 
@@ -214,12 +215,14 @@ export class TaskService {
    * aktör o dosyayı görebilmelidir: dosya görünüm kapsamı (`OFFICE_CASE_VIEW_SCOPE_ENABLED`). Kapsam dışı dosya, var olmayan /
    * başka büronun dosyasıyla AYNI 400 gövdesini alır (varlık sızmaz). Bayrak kapalı ya da büro geneli dosya izni → bugünkü
    * davranış (yalnız kiracı sınırı). Bayrak açık + servis yok → fail-closed. Dosyasız görev ve bağın kaldırılması etkilenmez.
+   * R06 / EK-E22 (talimat tercihi): kısıtlı kullanımda dosya erişimi bayraktan BAĞIMSIZ aranır (bkz. assertLimitedCaseAccess).
    *
    * @remarks Çağrıldığı yerler: create() → POST /tasks; update() → PUT /tasks/:id (yalnız `caseId` DEĞİŞİYORSA).
    */
   private async assertCaseBindable(tenantId: string, actorUserId: string, caseId: string | null | undefined): Promise<void> {
     if (caseId === undefined || caseId === null) return;
     await this.assertCaseTenant(tenantId, caseId);
+    if (limited) return this.assertLimitedCaseAccess(this.prisma, tenantId, actorUserId, caseId);
     if (!isCaseViewScopeEnabled()) return;
     if (!this.caseViewScope) {
       throw new ForbiddenException({ code: "CASE_VIEW_SCOPE_UNRESOLVED", message: "Dosya görünüm kapsamı çözümlenemedi" });
@@ -228,9 +231,22 @@ export class TaskService {
     if (visible && !visible.has(caseId)) throw new BadRequestException(INVALID_TASK_CASE_MESSAGE);
   }
 
+  /** EK-E22: kısıtlı kullanımda aktörün dosya erişimi. Kural aynı (`caseViewWhereFor`); yalnız bayrağa bakılmaz. İzin servisi yoksa 403. */
+  private async assertLimitedCaseAccess(db: TaskDb, tenantId: string, userId: string, caseId: string): Promise<void> {
+    if (!this.workScope) {
+      throw new ForbiddenException({ code: "CASE_VIEW_SCOPE_UNRESOLVED", message: "Dosya görünüm kapsamı çözümlenemedi" });
+    }
+    const scope = caseViewWhereFor(await this.workScope.resolve(db, tenantId, userId, CASE_VIEW_ALL_KEY), tenantId, userId);
+    if (scope && !(await db.case.findFirst({ where: { tenantId, id: caseId, AND: [scope] }, select: { id: true } }))) {
+      throw new BadRequestException(INVALID_TASK_CASE_MESSAGE);
+    }
+  }
+
   /** Cagrildigi yerler: create/update -> F03-B2, yalnız yeni bağ, kişi ve dosya kilitleri alındıktan sonra. */
   private async recheckCaseBinding(tx: Prisma.TransactionClient, tenantId: string, userId: string, caseId?: string | null) {
-    if (!caseId || !isCaseViewScopeEnabled()) return;
+    if (!caseId) return;
+    if (limited) return this.assertLimitedCaseAccess(tx, tenantId, userId, caseId);
+    if (!isCaseViewScopeEnabled()) return;
     if (!this.caseViewScope) {
       throw new ForbiddenException({ code: "CASE_VIEW_SCOPE_UNRESOLVED", message: "Dosya görünüm kapsamı çözümlenemedi" });
     }

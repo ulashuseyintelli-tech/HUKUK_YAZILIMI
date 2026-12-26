@@ -386,6 +386,26 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
 
   // Karar 5: rolün dosya satırına hakkı yoktur; sırayı dosyayı değiştirenlerle ortak danışma kilidi kurar. Yarış:
   // `task-case-order-f03-restricted-role` testi.
+  // R06 / EK-E22: dosya görünüm kapsamı ayarı bu testte AÇIK DEĞİLDİR; kısıtlı kullanımda erişim yine de aranır.
+  it('kapsam ayarı kapalıyken de erişilemeyen dosyaya görev açılamaz ve bağlanamaz: var olmayan dosyayla aynı 400; dosya bağı gelince açılır', async () => {
+    expect(process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED).toBeUndefined();
+    const hidden = await db.case.create({ data: { tenantId, fileNumber: `F03-E22-${suffix}`, type: 'GENERAL_EXECUTION' } });
+    const create = (own: string) => call('POST', '/tasks', { title: 'Sentetik kapsam denemesi', caseId: own });
+    const free = await call('POST', '/tasks', { title: 'Sentetik dosyasız görev' });
+    expect(free.status).toBe(201);
+    await sent();
+    const missing = await create('yok-boyle-dosya');
+    expect(missing.status).toBe(400);
+    for (const response of [await create(hidden.id), await call('PUT', `/tasks/${free.body.id}`, { caseId: hidden.id })]) {
+      expect([response.status, response.body.message]).toEqual([400, missing.body.message]);
+    }
+    expect((await sent()).writes).toEqual([]);
+    expect(await db.task.count({ where: { tenantId, title: 'Sentetik kapsam denemesi' } })).toBe(0);
+    expect((await db.task.findUniqueOrThrow({ where: { id: free.body.id } })).caseId).toBeNull();
+    await db.caseLawyer.create({ data: { caseId: hidden.id, lawyerId: admin.lawyerId } });
+    expect((await create(hidden.id)).status).toBe(201);
+  });
+
   it('dosyaya bağlı görev açılır ve durumu değişir: rol reddi yok, dosyaya yazma yok', async () => {
     await sent();
     const created = await call('POST', '/tasks', { title: 'Sentetik bağlı görev', caseId });
