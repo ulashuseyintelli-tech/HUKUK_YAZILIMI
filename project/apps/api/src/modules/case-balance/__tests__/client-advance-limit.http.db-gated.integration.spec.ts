@@ -199,12 +199,14 @@ describeAdvanceDb('Karar 20 — ortak dosyada gider yalnız müvekkilin kendi av
     await t.expectSpent('debit', t.a, 150);
   });
 
-  it('ödeme geri alma kuralı bugünkü gibidir (bilinen sınır): A eksiye düşer, B değişmez, A yeni gider yazamaz', async () => {
+  it('ödeme geri alma da aynı sınıra bakar (R06b A1): dosya yetse de tek kişi yazamaz; belge ve ikinci kişiyle A eksiye düşer, A yeni gider yazamaz', async () => {
     await t.opening(0, 5000);
     const paymentId = await t.payA(1000);
     await t.expectSpent('expense-actual', t.a, 600);
     const reversed = await t.reversePayment(paymentId);
-    expect([reversed.status, reversed.body.code]).toEqual([201, undefined]);
+    expect([reversed.status, reversed.body.code]).toEqual([409, 'EXPENSE_PAYMENT_REVERSAL_INSUFFICIENT_BALANCE']);
+    expect(await t.fileBalance()).toBe(5400);
+    await t.correctPayment(paymentId);
     expect(await t.fileBalance()).toBe(4400);
     expect(await t.shownAdvances()).toEqual({ [t.a]: '-600.00', [t.b]: '4400.00' });
     expect(await t.statementAdvance(t.b)).toBe(5000);

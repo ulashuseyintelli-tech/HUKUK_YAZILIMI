@@ -351,12 +351,12 @@ describeAdvanceDb('Karar 20 — ret hiçbir mali görünümü, kabul hiçbir esk
       expect(await accepted(path, t.a, 1000)).toEqual({ [t.a]: '0.00', [t.b]: '5000.00' });
     });
 
-    it('ödeme geri alma (bilinen sınır, owner sorusu A1): A eksiye düşer, ekstreler yine dosya bakiyesini verir, B dosya sınırında kalır', async () => {
+    it('onaylı ödeme düzeltmesi (R06b A1): A eksiye düşer, ekstreler yine dosya bakiyesini verir, B dosya sınırında kalır', async () => {
       await t.opening(0, 5000);
       const paymentId = await t.payA(1000);
       await accepted(path, t.a, 600);
       const rows = await history();
-      expect((await t.reversePayment(paymentId)).status).toBe(201);
+      await t.correctPayment(paymentId);
       await expectHistoryKept(rows);
       expect(await reconcile()).toEqual({ [t.a]: '-600.00', [t.b]: '5000.00' });
       await refused(path, t.a, 1);

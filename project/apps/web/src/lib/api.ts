@@ -222,11 +222,30 @@ export interface ExpensePaymentReversalOption {
   completedAt: string | null;
   eligible: boolean;
   blockedReason: string | null;
+  /** Yalnız avansı yetmeyen ödemede: düzeltmenin etkisi. Belge ve ikinci kişi onayı gerekir. */
+  correction?: { note: string };
+}
+/** Avans düzeltmesinin dayanağı olarak seçilebilen dosya evrakı. */
+export interface AdvanceEvidence {
+  id: string;
+  title: string;
+  createdAt: string;
 }
 export interface ExpensePaymentReversalOptions {
   expenseRequestId: string;
   caseId: string;
   payments: ExpensePaymentReversalOption[];
+  /** Yalnız düzeltme onayı gereken ödeme varken gelir. */
+  documents?: AdvanceEvidence[];
+}
+export interface ExpensePaymentCorrectionRequest {
+  status: 'PENDING_APPROVAL';
+  officeApprovalRequestId: string;
+  expensePaymentId: string;
+  expenseRequestId: string;
+  originalAmount: string;
+  currency: string;
+  message: string;
 }
 export interface ExpensePaymentReversalResult {
   status: 'CREATED' | 'REPLAYED';
@@ -2703,7 +2722,10 @@ class ApiClient {
         || typeof row.currency !== 'string' || !row.currency.trim() || typeof row.paymentDate !== 'string' || !Number.isFinite(Date.parse(row.paymentDate))
         || typeof row.eligible !== 'boolean' || !(row.blockedReason === null || typeof row.blockedReason === 'string')
         || !(row.completedAt === null || (typeof row.completedAt === 'string' && Number.isFinite(Date.parse(row.completedAt))))
-        || (row.eligible && (row.completedAt !== null || row.blockedReason !== null)))) {
+        || (row.eligible && (row.completedAt !== null || row.blockedReason !== null))
+        || (row.correction !== undefined && (row.eligible || row.completedAt !== null || typeof row.correction?.note !== 'string' || !row.correction.note)))
+      || (value.payments.some(row => row.correction) && (!Array.isArray(value.documents)
+        || value.documents.some(row => typeof row?.id !== 'string' || !row.id || typeof row.title !== 'string')))) {
       throw new Error('Ödeme düzeltme kaynağı doğrulanamadı');
     }
     return value;
@@ -2713,6 +2735,23 @@ class ApiClient {
     const value = await this.request<ExpensePaymentReversalResult>(`/expense-requests/${encodeURIComponent(id)}/payments/${encodeURIComponent(paymentId)}/reverse`, {
       method: 'POST', body: JSON.stringify({ reason }),
     });
+    return this.verifiedReversal(id, paymentId, value);
+  }
+
+  /** Avansı yetmeyen düzeltme: ikinci kişinin onayına gider. Avans bu arada yeterli olduysa sunucu ters kaydı hemen yazar. */
+  async requestExpensePaymentCorrection(id: string, paymentId: string, reason: string, documentId: string): Promise<ExpensePaymentReversalResult | ExpensePaymentCorrectionRequest> {
+    const value = await this.request<ExpensePaymentReversalResult | ExpensePaymentCorrectionRequest>(`/expense-requests/${encodeURIComponent(id)}/payments/${encodeURIComponent(paymentId)}/reverse`, {
+      method: 'POST', body: JSON.stringify({ reason, documentId }),
+    });
+    if (value?.status !== 'PENDING_APPROVAL') return this.verifiedReversal(id, paymentId, value);
+    if (value.expenseRequestId !== id || value.expensePaymentId !== paymentId || typeof value.officeApprovalRequestId !== 'string'
+      || !value.officeApprovalRequestId || typeof value.message !== 'string' || !value.message) {
+      throw new Error('Onay talebinin sonucu doğrulanamadı; güncel kayıtları yeniden okuyun');
+    }
+    return value;
+  }
+
+  private verifiedReversal(id: string, paymentId: string, value: ExpensePaymentReversalResult): ExpensePaymentReversalResult {
     if (!value || value.expenseRequestId !== id || value.expensePaymentId !== paymentId
       || !['CREATED', 'REPLAYED'].includes(value.status) || typeof value.expensePaymentReversalId !== 'string' || !value.expensePaymentReversalId
       || typeof value.originalAmount !== 'string' || !/^\d+\.\d{2}$/.test(value.originalAmount)

@@ -96,3 +96,7 @@ export async function assertAdvanceActor(db: Prisma.TransactionClient, tenantId:
     throw new ForbiddenException({ code: 'ADVANCE_WRITE_FORBIDDEN', message: 'Masraf avansı yazımı için PARTNER/MANAGER yetkisi gerekir.' });
   }
 }
+
+/** Müvekkilin görünen adı. Callers: BalanceLedgerOwnerService, ExpenseRequestService ödeme düzeltmesi. */
+export const advanceClientName = (client: Partial<Record<'displayName' | 'companyName' | 'name' | 'firstName' | 'lastName', string | null>> | null): string =>
+  client?.displayName || client?.companyName || client?.name || [client?.firstName, client?.lastName].filter(Boolean).join(' ') || 'Adsız müvekkil';

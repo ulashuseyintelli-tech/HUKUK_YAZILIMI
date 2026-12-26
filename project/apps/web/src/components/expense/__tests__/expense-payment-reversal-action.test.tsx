@@ -5,7 +5,7 @@ import { api } from '@/lib/api';
 
 const identity = vi.hoisted(() => ({ user: { id: 'actor-1', tenantId: 'tenant-1' }, tenant: { id: 'tenant-1' } }));
 vi.mock('@/lib/auth-context', () => ({ useAuth: () => identity }));
-vi.mock('@/lib/api', () => ({ api: { getExpensePaymentReversalOptions: vi.fn(), reverseExpensePayment: vi.fn() } }));
+vi.mock('@/lib/api', () => ({ api: { getExpensePaymentReversalOptions: vi.fn(), reverseExpensePayment: vi.fn(), requestExpensePaymentCorrection: vi.fn() } }));
 const props = { expenseId: 'request-1', caseId: 'case-1' };
 const source = () => ({ expenseRequestId: props.expenseId, caseId: props.caseId, payments: [{ expensePaymentId: 'payment-1',
   originalAmount: '600.00', currency: 'TRY', paymentDate: '2026-10-01T10:00:00.000Z', eligible: true, completedAt: null, blockedReason: null }] });
@@ -58,6 +58,30 @@ describe('source-bound full expense payment correction', () => {
     vi.mocked(api.getExpensePaymentReversalOptions).mockResolvedValue(data);
     render(<ExpensePaymentReversalAction {...props} />); fireEvent.click(screen.getByRole('button')); await screen.findByText('600.00 TRY — Kaynak dosya avans bakiyesi yetersiz.');
     expect(screen.queryByRole('textbox')).toBeNull(); expect(api.reverseExpensePayment).not.toHaveBeenCalled();
+  });
+  it('R06b A1: avansı yetmeyen ödemede açık tutar gösterilir; evrak seçilmeden gönderilemez ve onay beklerken tamamlandı denmez', async () => {
+    const data = source(); data.payments[0] = { ...data.payments[0], eligible: false, blockedReason: 'EXPENSE_PAYMENT_REVERSAL_INSUFFICIENT_BALANCE', correction: { note: 'Açık tutar: 200,00 TL.' } } as any;
+    vi.mocked(api.getExpensePaymentReversalOptions).mockResolvedValue({ ...data, documents: [{ id: 'evrak-1', title: 'Sentetik dekont', createdAt: '2026-10-01T10:00:00.000Z' }] });
+    vi.mocked(api.requestExpensePaymentCorrection).mockResolvedValue({ status: 'PENDING_APPROVAL', officeApprovalRequestId: 'onay-1', expenseRequestId: 'request-1',
+      expensePaymentId: 'payment-1', originalAmount: '600.00', currency: 'TRY', message: 'Onay talebi oluşturuldu, yetkili onayı bekleniyor.' });
+    const refresh = vi.fn(); render(<ExpensePaymentReversalAction {...props} onReversed={refresh} />); await open();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Ters kaydedilecek ödeme' }), { target: { value: 'payment-1' } });
+    expect(screen.getByRole('note').textContent).toContain('Açık tutar: 200,00 TL');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Yanlış ödemenin düzeltmesi' } });
+    expect((screen.getByRole('checkbox') as HTMLInputElement).disabled).toBe(true);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Dayanak evrak' }), { target: { value: 'evrak-1' } });
+    fireEvent.click(screen.getByRole('checkbox')); fireEvent.click(screen.getByRole('button', { name: 'İkinci Kişinin Onayına Gönder' }));
+    expect((await screen.findByRole('status')).textContent).toContain('Onaylanana kadar hiçbir kayıt değişmez');
+    expect(api.requestExpensePaymentCorrection).toHaveBeenCalledExactlyOnceWith('request-1', 'payment-1', 'Yanlış ödemenin düzeltmesi', 'evrak-1');
+    expect([vi.mocked(api.reverseExpensePayment).mock.calls.length, refresh.mock.calls.length]).toEqual([0, 0]);
+    expect(screen.queryByText(/özgün ödeme geçmiştedir/)).toBeNull();
+  });
+  it('R06b A1: dosyada evrak yoksa neden yazılır ve gönderme kapalıdır', async () => {
+    const data = source(); data.payments[0] = { ...data.payments[0], eligible: false, blockedReason: 'X', correction: { note: 'Açık' } } as any;
+    vi.mocked(api.getExpensePaymentReversalOptions).mockResolvedValue({ ...data, documents: [] });
+    render(<ExpensePaymentReversalAction {...props} />); await open(); fireEvent.change(screen.getByRole('combobox'), { target: { value: 'payment-1' } });
+    expect(screen.getByText(/kayıtlı evrak yok/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'İkinci Kişinin Onayına Gönder' }) as HTMLButtonElement).disabled).toBe(true);
   });
   it('retains completed acknowledgement when subsequent source refresh fails', async () => {
     const refresh = vi.fn().mockRejectedValue(new Error('read failed'));

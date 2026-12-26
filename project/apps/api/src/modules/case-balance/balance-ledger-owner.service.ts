@@ -6,7 +6,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { loadCaseOwnership, lockCaseOwnership } from '../client-statement/client-statement-case-ownership';
 import { advanceLimits, advanceNotes, lockCaseAdvance } from './advance-sufficiency';
-import { assertAdvanceActor, clientSelectionRequired, isAdvanceActor, requireLinkedClient } from './balance-ledger-owner';
+import { advanceClientName, assertAdvanceActor, clientSelectionRequired, isAdvanceActor, requireLinkedClient } from './balance-ledger-owner';
 import type { AssignBalanceLedgerOwnerDto } from './balance-ledger-owner.dto';
 
 const changed = () =>
@@ -55,7 +55,7 @@ export class BalanceLedgerOwnerService {
       canWrite: await isAdvanceActor(this.prisma, tenantId, userId),
       clients: clients.map((c) => ({
         id: c.id,
-        name: c.displayName || c.companyName || c.name || [c.firstName, c.lastName].filter(Boolean).join(' ') || 'Adsız müvekkil',
+        name: advanceClientName(c),
         linked: ownership.linkedClientIds.has(c.id),
         ...availableAdvance(c.id),
       })),

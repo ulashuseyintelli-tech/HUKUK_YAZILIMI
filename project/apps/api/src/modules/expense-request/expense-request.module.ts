@@ -6,6 +6,7 @@ import { ExpenseGateService } from './expense-gate.service';
 import { ExpenseNotificationService } from './expense-notification.service';
 import { ExpenseViewService } from './expense-view.service';
 import { ExpensePaymentReversalContractService } from './expense-payment-reversal-contract.service';
+import { ExpensePaymentCorrectionApprovalHandler } from './expense-payment-correction-approval-handler.service';
 import { PrismaModule } from '@/prisma/prisma.module';
 import { CaseBalanceModule } from '@/modules/case-balance/case-balance.module';
 import { TariffModule } from '@/modules/tariff/tariff.module';
@@ -22,7 +23,7 @@ import { TaskModule } from '@/modules/task/task.module';
 @Module({
   imports: [PrismaModule, forwardRef(() => CaseBalanceModule), TariffModule, NotificationModule, ClientNotificationModule, OfficeModule, ClientSettlementModule, PolicyEngineModule, WorkScopePermissionModule, OfficeApprovalModule, CaseViewScopeModule, TaskModule],
   controllers: [ExpenseRequestController],
-  providers: [ExpenseRequestService, ExpenseCalculatorService, ExpenseGateService, ExpenseNotificationService, ExpenseViewService, ExpensePaymentReversalContractService],
+  providers: [ExpenseRequestService, ExpenseCalculatorService, ExpenseGateService, ExpenseNotificationService, ExpenseViewService, ExpensePaymentReversalContractService, ExpensePaymentCorrectionApprovalHandler],
   exports: [ExpenseRequestService, ExpenseCalculatorService, ExpenseGateService, ExpenseNotificationService, ExpenseViewService, ExpensePaymentReversalContractService],
 })
 export class ExpenseRequestModule {}

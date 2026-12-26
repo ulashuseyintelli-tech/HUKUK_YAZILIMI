@@ -242,7 +242,7 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
       });
     });
 
-    it("gider ↔ A'nın ödemesinin geri alınması: geri alma önceyse gider reddedilir; gider önceyse geri alma bugünkü gibi yazılır (A1 sınırı)", async () => {
+    it("gider ↔ A'nın ödemesinin geri alınması: geri alma önceyse gider reddedilir; gider önceyse geri alma dosya yetse de reddedilir (R06b A1)", async () => {
       let paymentId = '';
       await rounds({
         setup: async () => {
@@ -253,12 +253,11 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
         second: () => () => t.reversePayment(paymentId),
         peerWaits: [true, true],
         verify: async (order, expense, reversal) => {
-          expect(outcome(reversal)).toEqual([201, undefined]);
           const expenseFirst = order === 'free' ? expense.status === 201 : order === 'first';
-          expect(outcome(expense)).toEqual(expenseFirst ? spent : refused);
-          // Gider yazıldıysa geri almadan ÖNCE yazılmıştır (6.000 − 1.000): A'yı eksiye düşüren gider değil, sonraki geri almadır.
+          // İkisi birden yazılamaz: A'yı eksiye düşüren düzeltme yalnız belge ve ikinci kişiyle yazılır.
+          expect([outcome(expense), outcome(reversal)]).toEqual(expenseFirst ? [spent, [409, FILE_REFUSED]] : [refused, [201, undefined]]);
           if (expenseFirst) expect(expense.body.newBalance).toBe(5000);
-          expect(await books()).toEqual(expenseFirst ? { a: -1000, b: 5000, file: 4000, rows: 4 } : { a: 0, b: 5000, file: 5000, rows: 3 });
+          expect(await books()).toEqual(expenseFirst ? { a: 0, b: 5000, file: 5000, rows: 3 } : { a: 0, b: 5000, file: 5000, rows: 3 });
         },
       });
     });
@@ -328,7 +327,7 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
     });
 
     it.each([
-      ['dosyada başka avans var: ikisi de yazılır', 5000],
+      ["dosyada B'nin avansı var: yine de ancak karşılama önce yazıldıysa geçer (R06b A1)", 5000],
       ['dosyada başka avans yok: geri alma ancak karşılama önce yazıldıysa geçer', 0],
     ] as const)('ödeme geri alma ↔ büronun A adına karşıladığı masraf; %s', async (_name, other) => {
       let paymentId = '';
@@ -343,10 +342,10 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
           caseId: t.w.caseId, clientId: t.a, paidByLawyer: true, idempotencyKey: `k20e-${randomUUID()}`,
           items: [{ type: 'TEBLIGAT', description: 'Sentetik tebligat gideri', amount: 600 }],
         }),
-        peerWaits: [other > 0, true],
+        peerWaits: [false, true],
         verify: async (order, reversal, covered) => {
           expect(outcome(covered)).toEqual([201, undefined]);
-          const reversed = other > 0 || (order === 'free' ? reversal.status === 201 : order === 'second');
+          const reversed = order === 'free' ? reversal.status === 201 : order === 'second';
           expect(outcome(reversal)).toEqual(reversed ? [201, undefined] : [409, FILE_REFUSED]);
           const a = reversed ? 0 : 1000;
           expect(await books()).toEqual({ a, b: other, file: other + a, rows: 3 + (other > 0 ? 1 : 0) + (reversed ? 1 : 0) });
@@ -436,11 +435,13 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
       expect(await books()).toEqual({ a: 400, b: 0, file: 400, rows: 2 });
     });
 
-    it("A1 SINIRI (karar bekliyor, seçilmiş kural değildir): geri alma yalnız dosya bakiyesine bakar; A eksiye düşer ve A kapatana kadar B avansının tamamını kullanamaz", async () => {
+    it("R06b A1: A eksiye yalnız onaylı düzeltmeyle düşer; açık B'ye dağıtılmaz ama A kapatana kadar B dosya bakiyesiyle sınırlı kalır", async () => {
       await t.opening(0, 5000);
       const paymentId = await t.payA(1000);
       await t.expectSpent('expense-actual', t.a, 600);
-      expect(outcome(await t.reversePayment(paymentId))).toEqual([201, undefined]);
+      expect(outcome(await t.reversePayment(paymentId))).toEqual([409, FILE_REFUSED]);
+      expect(await books()).toEqual({ a: 400, b: 5000, file: 5400, rows: 3 });
+      await t.correctPayment(paymentId);
       expect(await books()).toEqual({ a: -600, b: 5000, file: 4400, rows: 4 });
       for (const p of SPEND_PATHS) {
         await t.expectClientRefused(p, t.a, 0.01);
