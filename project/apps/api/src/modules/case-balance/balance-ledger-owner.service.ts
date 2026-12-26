@@ -16,7 +16,7 @@ import { OfficeApprovalDomainSyncService } from '../office-approval/office-appro
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { listAdvanceEvidence, requireAdvanceEvidence } from './advance-evidence';
 import { advanceLimits, advanceNotes, lockCaseAdvance, ownerChangeImpact, ownerChangeNote, type OwnerChangeImpact } from './advance-sufficiency';
-import { advanceClientName, assertAdvanceActor, clientSelectionRequired, correctableClient, isAdvanceActor, requireDetachedPeriod } from './balance-ledger-owner';
+import { advanceClientName, assertAdvanceActor, clientSelectionRequired, correctableClient, isAdvanceActor, requireDetachedPeriod, requireLinkedClient } from './balance-ledger-owner';
 import type { AssignBalanceLedgerOwnerDto } from './balance-ledger-owner.dto';
 
 const changed = () =>
