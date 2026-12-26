@@ -559,6 +559,9 @@ src/modules/accounting-journal/__tests__/accounting-journal-case-scope.http.db-g
 # Masraf/avans bakiyesi (owner GO 2026-10-05, karar 5): VIEWER avans yazamaz + okuma isteği bakiye satırı oluşturmaz (açık yokluk `exists:false`).
 #   GERÇEK HTTP + disposable PostgreSQL; düzeltmesiz main'de 13 testin 8'i düşer (VIEWER 201 yazar; GET /balance ve /ledger satır oluşturur).
 src/modules/case-balance/__tests__/case-balance-write-safety.http.db-gated.integration.spec.ts
+# R06b: gerceklesen masrafta ayni anahtar farkli icerikle (tutar, aciklama, muvekkil, dosya) 409; ayni icerik tek kayit; es zamanli iki farkli tutardan biri.
+#   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 3 testin 3'u duser.
+src/modules/case-balance/__tests__/expense-actual-replay.http.db-gated.integration.spec.ts
 # Karar 20 (MUVEKKIL BAZI): ortak dosyada elle borc ve gerceklesen gider muvekkilin KENDI avansini ve dosya bakiyesini asamaz; sahibi belirsiz
 #   satir ve dagitim mahsubu harcanamaz; tek muvekkilli dosya degismez. GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 26 testin 22si duser.
 src/modules/case-balance/__tests__/client-advance-limit.http.db-gated.integration.spec.ts

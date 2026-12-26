@@ -622,11 +622,14 @@ export class CaseBalanceService {
 
       const existing = await tx.balanceLedger.findFirst({
         where: { tenantId, postingKey: dto.postingKey },
-        select: { id: true },
+        select: { id: true, caseBalanceId: true, type: true, currency: true, entryKind: true, amount: true, description: true },
       });
       if (existing) {
-        if (!(await replayOwnerMatches(tx, existing.id, dto.clientId))) {
-          throw new ConflictException({ code: 'EXPENSE_ACTUAL_KEY_CONFLICT', message: 'Aynı masraf anahtarı başka müvekkil için kullanılamaz.' });
+        // Avans ve elle borçla aynı karşılaştırma: içeriği farklı istek "zaten işlendi" sayılsaydı yeni masraf sessizce yazılmazdı.
+        if (existing.caseBalanceId !== balance.id || existing.type !== 'DEBIT' || existing.currency !== currency
+          || existing.entryKind !== 'EXPENSE_ACTUAL' || !new Prisma.Decimal(existing.amount).eq(new Prisma.Decimal(dto.amount).neg())
+          || existing.description !== (dto.description || 'Gerçekleşen masraf') || !(await replayOwnerMatches(tx, existing.id, dto.clientId))) {
+          throw new ConflictException({ code: 'EXPENSE_ACTUAL_KEY_CONFLICT', message: 'Aynı masraf anahtarı farklı içerikle kullanılamaz. Kayıt yapılmadı.' });
         }
         // İdempotent replay: ikinci ledger/intent/mail YOK (outcome: en fazla 1). Mevcut intent'e
         // DOKUNULMAZ (QUEUED ise drain işler; PENDING/SENT/FAILED durumları korunur).

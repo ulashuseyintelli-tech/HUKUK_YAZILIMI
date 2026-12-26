@@ -162,8 +162,20 @@ describe('C1-B05-B postExpenseActual — typed posting + QUEUED intent', () => {
     expect(clientNotification.enqueueEmailIntentInTransaction).toHaveBeenCalledTimes(1);
   });
 
+  // Yazılmış satır: içerik karşılaştırması bu alanlara bakar (R06b).
+  const POSTED = { id: 'bl-existing', caseBalanceId: 'case-balance-1', type: 'DEBIT', currency: 'TRY', entryKind: 'EXPENSE_ACTUAL', amount: D(-250), description: dto.description };
+
+  it.each([['tutar', { amount: D(-251) }], ['açıklama', { description: 'Başka' }], ['dosya', { caseBalanceId: 'baska' }], ['para birimi', { currency: 'USD' }], ['tür', { entryKind: null }]])(
+    'aynı postingKey farklı %s → 409; yeni ledger/intent/mail YOK', async (_ad, over) => {
+      const { tx, clientNotification, dispatcher, service } = buildHarness({ existingPosting: { ...POSTED, ...over } });
+      await expect(service.postExpenseActual('tenant-1', 'case-1', dto, 'user-1')).rejects.toMatchObject({ status: 409, response: { code: 'EXPENSE_ACTUAL_KEY_CONFLICT' } });
+      expect(tx.balanceLedger.create).not.toHaveBeenCalled();
+      expect(clientNotification.enqueueEmailIntentInTransaction).not.toHaveBeenCalled();
+      expect(dispatcher.dispatchQueuedIntent).not.toHaveBeenCalled();
+    });
+
   it('aynı postingKey replay → alreadyPosted; yeni ledger/intent/mail YOK', async () => {
-    const { tx, clientNotification, dispatcher, service } = buildHarness({ existingPosting: { id: 'bl-existing' } });
+    const { tx, clientNotification, dispatcher, service } = buildHarness({ existingPosting: POSTED });
     const result = await service.postExpenseActual('tenant-1', 'case-1', dto, 'user-1');
     expect(tx.balanceLedger.create).not.toHaveBeenCalled();
     expect(clientNotification.enqueueEmailIntentInTransaction).not.toHaveBeenCalled();
