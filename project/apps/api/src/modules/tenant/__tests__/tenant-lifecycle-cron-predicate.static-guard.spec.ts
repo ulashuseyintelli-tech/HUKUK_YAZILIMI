@@ -10,7 +10,7 @@
  *      bu kapı o kör noktayı kapatır). Yeni bir zamanlayıcı yüzeyi eklemek bu
  *      kapıyı DÜŞÜRÜR ve yazarını sınıflandırmaya zorlar.
  *
- *  (B) PREDICATE KALICI: PR-4A'nın 24 onaylı call-site'ının HER BİRİNDE sorgu
+ *  (B) PREDICATE KALICI: PR-4A'nın 25 onaylı call-site'ının HER BİRİNDE sorgu
  *      argümanı `ACTIVE_TENANT_WHERE` tanımlayıcısını içerir. Kimlik satır
  *      numarasına DEĞİL (dosya :: kapsayan metot :: model.metod [:: metot-içi
  *      sıra)) bağlıdır — satır kaydırmak kapıyı düşürmez, yüklemi kaldırmak
@@ -84,7 +84,7 @@ const ONAYLI_ADDCRONJOB: readonly string[] = [
 ];
 
 // ---------------------------------------------------------------------------
-// (B) 24 ONAYLI PREDICATE SİTE — dosya :: kapsayanMetot :: model.metod :: metot-içi sıra
+// (B) 25 ONAYLI PREDICATE SİTE — dosya :: kapsayanMetot :: model.metod :: metot-içi sıra
 // ---------------------------------------------------------------------------
 
 interface PredicateSite {
@@ -112,8 +112,9 @@ const ONAYLI_PREDICATE_SITELERI: readonly PredicateSite[] = [
   site("modules/scheduler/scheduler.service.ts", "checkExternalCaseFollowups", "externalCase.findMany"),
   site("modules/scheduler/scheduler.service.ts", "checkTebligatStatus", "tebligat.findMany", 0),
   site("modules/scheduler/scheduler.service.ts", "checkTebligatStatus", "tebligat.findMany", 1),
-  // automation (4)
+  // automation (5)
   site("modules/automation/automation.service.ts", "processPendingCases", "case.findMany"),
+  site("modules/automation/automation.service.ts", "processPendingCases", "case.findMany", 1),
   site("modules/automation/automation.service.ts", "updateDaysLeft", "case.findMany"),
   site("modules/automation/automation.service.ts", "updateExpiredPoas", "clientPowerOfAttorney.updateMany"),
   site("modules/automation/automation.service.ts", "updateRiskScores", "case.findMany"),
@@ -274,7 +275,7 @@ describe("C15 PR-4A — cron sansüsü + ACTIVE-predicate kalıcılık kapısı 
   });
 
   // -- (B) predicate kalıcılığı ---------------------------------------------
-  describe("24 onaylı call-site ACTIVE_TENANT_WHERE taşır", () => {
+  describe("25 onaylı call-site ACTIVE_TENANT_WHERE taşır", () => {
     // Dosyaları bir kez ayrıştır.
     const dosyalar = [...new Set(ONAYLI_PREDICATE_SITELERI.map((s) => s.dosya))];
     const sfMap = new Map<string, ts.SourceFile>();

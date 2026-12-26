@@ -22,6 +22,7 @@ import { StateMachineService } from '../../policy-engine/state-machine/state-mac
 import { ActionCode } from '../../policy-engine/types/action-code.enum';
 import { SchedulerModule } from '../../scheduler/scheduler.module';
 import { AutomationModule } from '../automation.module';
+import { AutomationService } from '../automation.service';
 import { WorkflowEngine } from '../workflow-engine.service';
 
 /**
@@ -145,6 +146,36 @@ describeWithDisposableDb('itiraz denetlenmeden kesinleşme aşamasına geçilmez
     expect((await app.get(WorkflowEngine).buildContext(caseId, tenantId)).hasObjection).toBe(true);
     expect((await process(caseId)).status).toBe(201);
     expect((await prisma.case.findUniqueOrThrow({ where: { id: caseId } })).workflowStage).toBe('WAITING_RESPONSE');
+  });
+
+  it('itiraz denetimi bekleyen 51 dosya otomasyon sırasını tıkamaz; uyarıları görünür, süreleri ve aşamaları değişmez', async () => {
+    // Üç küme: kuralın uyardığı, itiraz kaydı olduğu için kuralın sustuğu ve hareket kaydı olmayan dosyalar
+    const gun = ago(3);
+    const bekleyen: string[] = [];
+    for (let i = 0; i < 51; i++) {
+      const events = [[{ stage: 'WAITING_RESPONSE', days: 12 }], [{ stage: 'OBJECTION', days: 12 }], []][i % 3];
+      bekleyen.push(await waitingCase({ nextActionAt: gun, caseStatus: i % 2 ? 'DERKENAR' : 'DERDEST' }, events));
+    }
+    for (const [i, caseId] of bekleyen.entries()) {
+      if (i % 5 === 4) continue; // tebliğ kaydı olmayan: süre hesaplanamaz, kayıtlı tarih geçerlidir
+      await prisma.notificationQueue.create({
+        data: { tenantId, caseId, type: 'REMINDER', channel: 'E_TEBLIGAT', recipient: `sentetik-${i}@example.test`, status: 'DELIVERED', deliveredAt: ago(13) } as never,
+      });
+    }
+    const hedef = await waitingCase({ workflowStage: 'ENFORCEMENT', nextActionAt: ago(1) }, [{ stage: 'ENFORCEMENT', days: 2 }]);
+    const automation = app.get(AutomationService);
+    for (let tur = 0; tur < 4; tur++) await automation.processPendingCases();
+
+    expect((await prisma.case.findUniqueOrThrow({ where: { id: hedef } })).nextActionAt!.getTime()).toBeGreaterThan(Date.now());
+    expect(await prisma.decisionLog.count({ where: { caseId: hedef, decision: { contains: 'BANK_INQUIRY' } } })).toBe(1); // kural gerçekten değerlendirildi
+    const rows = await prisma.case.findMany({ where: { id: { in: bekleyen } }, include: { lifecycleEvents: { where: { action: NOTICE } } } });
+    expect(rows.map((r) => [r.workflowStage, r.lifecycleEvents.length, r.nextActionAt! <= new Date(), r.lastAutoActionAt])).toEqual(rows.map(() => ['WAITING_RESPONSE', 1, true, null]));
+
+    // Yeni süre başlarsa (daha geç tebliğ) uyarılmış dosya da yeniden hesaplanır
+    await prisma.notificationQueue.updateMany({ where: { caseId: bekleyen[0] }, data: { deliveredAt: ago(1) } });
+    await automation.processPendingCases();
+    await automation.processPendingCases();
+    expect((await prisma.case.findUniqueOrThrow({ where: { id: bekleyen[0] } })).nextActionAt!.getTime()).toBeGreaterThan(Date.now());
   });
 
   it('aşama yazan iç yollar kesinleşme hedefini reddeder; öteki aşamalar çalışır', async () => {

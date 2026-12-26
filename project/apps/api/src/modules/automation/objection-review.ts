@@ -20,6 +20,7 @@ export const needsObjectionReview = (stage: string | null | undefined): boolean 
  * Çağrıldığı yerler:
  * - SchedulerService.processExpiredPaymentOrder()
  * - WorkflowEngine.executeRule() / applyEventRule()
+ * - AutomationService.processPendingCases()
  * </remarks>
  */
 export async function recordObjectionReviewInTx(
