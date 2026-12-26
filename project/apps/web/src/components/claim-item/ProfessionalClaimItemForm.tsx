@@ -446,27 +446,6 @@ interface HesapOzetiSatir {
   kapsamDisi?: string;
 }
 
-interface IhtiyatiHacizKarari {
-  mahkemeAdi: string;
-  kararTarihi: string;
-  esasNo: string;
-  kararNo: string;
-  kapsadigiTutar: number;
-  teminatVar: boolean;
-  teminatTuru: "NAKIT" | "TEMINAT_MEKTUBU" | "";
-  teminatTutari: number;
-  teminatOrani: number;
-  seciliBorclular: number[];
-  durum: "DRAFT" | "DECIDED" | "APPLIED" | "LIFTED";
-}
-
-interface IhtiyatiHacizMasrafi {
-  id: string;
-  tur: "HARC" | "POSTA" | "VEKALET" | "TEMINAT" | "YEDIEMIN" | "DIGER";
-  aciklama: string;
-  tutar: number;
-}
-
 interface Props {
   caseType?: string;
   formCode?: string;
@@ -475,7 +454,6 @@ interface Props {
   mahiyetKodu?: string; // Wizard'dan gelen mahiyet kodu (FATURA, KIRA, CEK, SENET, vb.)
   documentSource?: "ILAM" | "KAMBIYO" | "SOZLESME" | "VEKALETNAME" | null;
   onItemsChange?: (items: any[]) => void;
-  onPrecautionaryChange?: (data: { karar: IhtiyatiHacizKarari | null; masraflar: IhtiyatiHacizMasrafi[] }) => void;
   initialItems?: any[];
   takipTarihi?: string;
   borcluSayisi?: number;
@@ -775,7 +753,6 @@ export function ProfessionalClaimItemForm({
   takipTuruCode,
   documentSource,
   onItemsChange,
-  onPrecautionaryChange,
   initialItems,
   takipTarihi = turkeyToday(),
   borcluSayisi = 1,
@@ -1008,23 +985,6 @@ export function ProfessionalClaimItemForm({
     }
   }, [kalem.vadeTarihi, kalem.kalemTuru]);
 
-  // İhtiyati Haciz State'leri
-  const [hasIhtiyatiHaciz, setHasIhtiyatiHaciz] = useState(false);
-  const [ihtiyatiHacizKarari, setIhtiyatiHacizKarari] = useState<IhtiyatiHacizKarari>({
-    mahkemeAdi: "",
-    kararTarihi: new Date().toISOString().split("T")[0],
-    esasNo: "",
-    kararNo: "",
-    kapsadigiTutar: 0,
-    teminatVar: false,
-    teminatTuru: "",
-    teminatTutari: 0,
-    teminatOrani: 15,
-    seciliBorclular: [],
-    durum: "DRAFT",
-  });
-  const [ihtiyatiHacizMasraflari, setIhtiyatiHacizMasraflari] = useState<IhtiyatiHacizMasrafi[]>([]);
-
   // Zorunlu alan kontrolü
   const checkZorunluAlanlar = useCallback((): { valid: boolean; eksikAlanlar: string[] } => {
     const eksikAlanlar: string[] = [];
@@ -1183,20 +1143,10 @@ export function ProfessionalClaimItemForm({
       satirlar.push({ key: "icra_masraflari", label: "İcra Masrafları (Hesaplanamadı)", tutar: 0, color: "red", hesaplanamadi: true });
     }
 
-    // 8. İhtiyati Haciz Masrafları
-    let ihtiyatiHacizToplam = 0;
-    if (hasIhtiyatiHaciz && ihtiyatiHacizMasraflari.length > 0) {
-      ihtiyatiHacizMasraflari.forEach((masraf, index) => {
-        satirlar.push({ key: `ihtiyati_haciz_${index}`, label: masraf.aciklama, tutar: masraf.tutar });
-        ihtiyatiHacizToplam += masraf.tutar;
-      });
-      satirlar.push({ key: "ihtiyati_haciz_toplam", label: "İHTİYATİ HACİZ MASRAFLARI", tutar: ihtiyatiHacizToplam, bold: true, color: "orange" });
-    }
-
     // 9. Tahsil Harçları
     const pesinHarc = masrafResult.success && masrafResult.data ? masrafResult.data.breakdown.pesinHarc : 0;
-    const pesinHarcDahilTahsilHarci = (takipTutari + icraMasraflari + ihtiyatiHacizToplam) * 0.0455;
-    const pesinHarcHaricTahsilHarci = (takipTutari + icraMasraflari + ihtiyatiHacizToplam - pesinHarc) * 0.0455;
+    const pesinHarcDahilTahsilHarci = (takipTutari + icraMasraflari) * 0.0455;
+    const pesinHarcHaricTahsilHarci = (takipTutari + icraMasraflari - pesinHarc) * 0.0455;
     satirlar.push({ key: "pesin_harc_dahil_tahsil", label: "Peşin Harç Dahil Tahsil Harcı", tutar: pesinHarcDahilTahsilHarci, ...(masrafUnavailable ? { hesaplanamadi: true } : {}) });
     satirlar.push({ key: "pesin_harc_haric_tahsil", label: "Peşin Harç Hariç Tahsil Harcı", tutar: pesinHarcHaricTahsilHarci, ...(masrafUnavailable ? { hesaplanamadi: true } : {}) });
 
@@ -1251,7 +1201,7 @@ export function ProfessionalClaimItemForm({
     });
 
     // 12. Toplam Borç
-    const toplamBorc = takipTutari + icraMasraflari + ihtiyatiHacizToplam + vekaletUcreti + takipSonrasiFaiz;
+    const toplamBorc = takipTutari + icraMasraflari + vekaletUcreti + takipSonrasiFaiz;
     satirlar.push({ key: "toplam_borc", label: "Toplam Borç Tutarı", tutar: toplamBorc, bold: true, color: "blue", ...(masrafUnavailable ? { hesaplanamadi: true } : {}) });
 
     // 13. Son Borç
@@ -1294,7 +1244,7 @@ export function ProfessionalClaimItemForm({
       // PR-i3: ilamYanAlacaklar artık emit EDİLMEZ (nested emekli; standalone fer'i kalemler).
       onItemsChange([{ ...kalem, hesapOzeti: satirlar, cekTazminatOnizleme }]);
     }
-  }, [kalem, currency, takipTuruCode, takipTarihi, hesapTarihi, borcluSayisi, hasIhtiyatiHaciz, ihtiyatiHacizMasraflari, checkZorunluAlanlar, onItemsChange, faizBaslangicTercih, caseDebtors, acilisBaglami]);
+  }, [kalem, currency, takipTuruCode, takipTarihi, hesapTarihi, borcluSayisi, checkZorunluAlanlar, onItemsChange, faizBaslangicTercih, caseDebtors, acilisBaglami]);
 
   // OTOMATİK HESAPLAMA - değişiklik olduğunda 500ms sonra hesapla
   useEffect(() => {
@@ -2200,165 +2150,15 @@ export function ProfessionalClaimItemForm({
           </div>
         )}
 
-        {/* İHTİYATİ HACİZ */}
-        <div className="border rounded p-2 bg-white">
-          <div className="flex items-center justify-between">
-            <h3 className="font-medium text-xs flex items-center gap-1">
-              <Shield className="h-3 w-3 text-orange-600" />
-              İhtiyati Haciz
-            </h3>
-            <label className="flex items-center gap-1 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={hasIhtiyatiHaciz}
-                onChange={(e) => {
-                  setHasIhtiyatiHaciz(e.target.checked);
-                  if (e.target.checked) {
-                    const tumBorclular = debtors.map((_, i) => i);
-                    setIhtiyatiHacizKarari(prev => ({ ...prev, seciliBorclular: tumBorclular }));
-                  } else {
-                    setIhtiyatiHacizMasraflari([]);
-                  }
-                  if (onPrecautionaryChange) {
-                    onPrecautionaryChange({
-                      karar: e.target.checked ? ihtiyatiHacizKarari : null,
-                      masraflar: e.target.checked ? ihtiyatiHacizMasraflari : [],
-                    });
-                  }
-                }}
-                className="w-3 h-3 rounded border-gray-300 text-orange-600"
-              />
-              <span className="text-[10px] text-gray-500">Bu dosyada ihtiyati haciz kararı var</span>
-            </label>
-          </div>
-          
-          {hasIhtiyatiHaciz && (
-            <div className="mt-2 pt-2 border-t space-y-1.5">
-              <div className="grid grid-cols-5 gap-1.5">
-                <div className="col-span-2">
-                  <label className="block text-[10px] text-gray-500 mb-0.5">Mahkeme Adı</label>
-                  <input
-                    type="text"
-                    value={ihtiyatiHacizKarari.mahkemeAdi}
-                    onChange={(e) => setIhtiyatiHacizKarari(prev => ({ ...prev, mahkemeAdi: e.target.value }))}
-                    placeholder="İstanbul 1. Asliye Ticaret Mahkemesi"
-                    className="w-full border rounded px-1.5 py-0.5 text-[10px]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-gray-500 mb-0.5">Esas No</label>
-                  <input
-                    type="text"
-                    value={ihtiyatiHacizKarari.esasNo}
-                    onChange={(e) => setIhtiyatiHacizKarari(prev => ({ ...prev, esasNo: e.target.value }))}
-                    placeholder="2025/123 D.İş"
-                    className="w-full border rounded px-1.5 py-0.5 text-[10px]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-gray-500 mb-0.5">Karar No</label>
-                  <input
-                    type="text"
-                    value={ihtiyatiHacizKarari.kararNo}
-                    onChange={(e) => setIhtiyatiHacizKarari(prev => ({ ...prev, kararNo: e.target.value }))}
-                    placeholder="2025/456"
-                    className="w-full border rounded px-1.5 py-0.5 text-[10px]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-gray-500 mb-0.5">Karar Tarihi</label>
-                  <input
-                    type="date"
-                    value={ihtiyatiHacizKarari.kararTarihi}
-                    onChange={(e) => setIhtiyatiHacizKarari(prev => ({ ...prev, kararTarihi: e.target.value }))}
-                    className="w-full border rounded px-1.5 py-0.5 text-[10px]"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-5 gap-1.5">
-                <div>
-                  <label className="block text-[10px] text-gray-500 mb-0.5">Kapsadığı Tutar</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={ihtiyatiHacizKarari.kapsadigiTutar || ""}
-                    onChange={(e) => setIhtiyatiHacizKarari(prev => ({ ...prev, kapsadigiTutar: parseFloat(e.target.value) || 0 }))}
-                    placeholder="0,00"
-                    className="w-full border rounded px-1.5 py-0.5 text-[10px] text-right bg-orange-50"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-gray-500 mb-0.5">Teminat Türü</label>
-                  <select
-                    value={ihtiyatiHacizKarari.teminatTuru}
-                    onChange={(e) => setIhtiyatiHacizKarari(prev => ({ ...prev, teminatTuru: e.target.value as any, teminatVar: e.target.value !== "" }))}
-                    className="w-full border rounded px-1 py-0.5 text-[10px]"
-                  >
-                    <option value="">Teminat Yok</option>
-                    <option value="NAKIT">Nakit</option>
-                    <option value="TEMINAT_MEKTUBU">Teminat Mektubu</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[10px] text-gray-500 mb-0.5">Teminat Oranı (%)</label>
-                  <input
-                    type="number"
-                    step="1"
-                    value={ihtiyatiHacizKarari.teminatOrani || ""}
-                    onChange={(e) => setIhtiyatiHacizKarari(prev => ({ ...prev, teminatOrani: parseFloat(e.target.value) || 0 }))}
-                    placeholder="15"
-                    disabled={!ihtiyatiHacizKarari.teminatTuru}
-                    className="w-full border rounded px-1.5 py-0.5 text-[10px] text-right disabled:bg-gray-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-gray-500 mb-0.5">Teminat Tutarı</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={ihtiyatiHacizKarari.teminatTutari || ""}
-                    onChange={(e) => setIhtiyatiHacizKarari(prev => ({ ...prev, teminatTutari: parseFloat(e.target.value) || 0 }))}
-                    placeholder="0,00"
-                    disabled={!ihtiyatiHacizKarari.teminatTuru}
-                    className="w-full border rounded px-1.5 py-0.5 text-[10px] text-right disabled:bg-gray-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-gray-500 mb-0.5">
-                    Borçlular {debtors.length > 1 && `(${ihtiyatiHacizKarari.seciliBorclular.length}/${debtors.length})`}
-                  </label>
-                  {debtors.length <= 1 ? (
-                    <div className="text-[10px] text-gray-600 py-0.5 px-1.5 bg-gray-50 border rounded">
-                      {debtors[0]?.name || "Borçlu"}
-                    </div>
-                  ) : (
-                    <div className="flex flex-wrap gap-1">
-                      {debtors.map((borclu, index) => (
-                        <label key={index} className="flex items-center gap-0.5 cursor-pointer bg-gray-50 px-1 py-0.5 rounded border text-[9px]">
-                          <input
-                            type="checkbox"
-                            checked={ihtiyatiHacizKarari.seciliBorclular.includes(index)}
-                            onChange={(e) => {
-                              setIhtiyatiHacizKarari(prev => ({
-                                ...prev,
-                                seciliBorclular: e.target.checked
-                                  ? [...prev.seciliBorclular, index]
-                                  : prev.seciliBorclular.filter(i => i !== index)
-                              }));
-                            }}
-                            className="w-2.5 h-2.5 rounded border-gray-300"
-                          />
-                          <span className="truncate max-w-[60px]" title={borclu.name}>
-                            {borclu.name?.split(' ')[0] || `Borçlu ${index + 1}`}
-                          </span>
-                        </label>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
+        {/* İHTİYATİ HACİZ — YR-2 (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak): girilen bilgi kaydedilmediği için kapalı */}
+        <div className="border rounded p-2 bg-white" data-testid="ihtiyati-haciz-kapali">
+          <h3 className="font-medium text-xs flex items-center gap-1">
+            <Shield className="h-3 w-3 text-orange-600" />
+            İhtiyati Haciz
+          </h3>
+          <p className="mt-1 text-[10px] text-gray-600">
+            Bu ekrandan ihtiyati haciz bilgisi kaydedilmez. Karar ve teminat bilgisini dosyanın “Genel Not” alanına yazın.
+          </p>
         </div>
       </div>
 
@@ -2419,13 +2219,12 @@ export function ProfessionalClaimItemForm({
               // Bölüm başlıkları - üst çizgi ve arka plan ile vurgula
               const isTakipTutari = satir.key === "takip_tutari";
               const isIcraMasraflari = satir.key === "icra_masraflari";
-              const isIhtiyatiHaciz = satir.key === "ihtiyati_haciz_toplam";
               const isToplamBorc = satir.key === "toplam_borc";
               const isSonBorc = satir.key === "son_borc";
               const isVekaletUcreti = satir.key === "vekalet_ucreti";
               const isTakipSonrasiFaiz = satir.key === "takip_sonrasi_faiz";
               
-              const isBolumBasligi = isTakipTutari || isIcraMasraflari || isIhtiyatiHaciz || isVekaletUcreti || isTakipSonrasiFaiz || isToplamBorc || isSonBorc;
+              const isBolumBasligi = isTakipTutari || isIcraMasraflari || isVekaletUcreti || isTakipSonrasiFaiz || isToplamBorc || isSonBorc;
               const isAltBaslik = ["pesin_harc_dahil_tahsil", "pesin_harc_haric_tahsil"].includes(satir.key);
               
               if (satir.key === "tahsil_0") {
@@ -2479,19 +2278,6 @@ export function ProfessionalClaimItemForm({
                   >
                     <span className="font-semibold text-gray-700">İCRA MASRAFLARI</span>
                     <span className="font-semibold text-gray-700">{satirTutari(satir)}</span>
-                  </div>
-                );
-              }
-
-              // İhtiyati Haciz Toplam - turuncu arka plan
-              if (isIhtiyatiHaciz) {
-                return (
-                  <div
-                    key={satir.key}
-                    className="flex justify-between py-1 px-1.5 -mx-1.5 mt-1 border-t border-orange-300 bg-orange-50 rounded"
-                  >
-                    <span className="font-semibold text-orange-700">İHTİYATİ HACİZ MASRAFLARI</span>
-                    <span className="font-semibold text-orange-600">{satirTutari(satir)}</span>
                   </div>
                 );
               }
