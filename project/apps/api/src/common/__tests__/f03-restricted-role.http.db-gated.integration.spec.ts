@@ -24,6 +24,7 @@ import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
 import { F03_PREVIEW_ROUTES, F03_WRITE_ROUTES } from '../f03-write-matrix';
 import { f03DraftDocument, f03PreviewCalls } from './f03-preview-calls';
+import { F03_TEST_REASONED_READS } from './f03-read-rights';
 import { f03TestRole } from './f03-test-role';
 import { moduleGraph, WriteRoute, writeRoutesOf } from './f03-write-routes';
 
@@ -65,26 +66,10 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     return { userId: user.id, lawyerId: card.id, email, token: login.body.token as string };
   }
 
-  /**
-   * Politika 07 bu tabloları sütun sütun verir: DebtorAddress'in FINAL R04 ile gelen altı sütunu listede yoktur ve bu profilde okunamaz;
-   * EstateHeir, Asset ve DebtorCommunication'ın bugünkü bütün sütunları listededir.
-   */
-  const NEW_ADDRESS_COLUMNS = ['serviceEligibility', 'tk21_2Eligibility', 'eligibilityBasis', 'eligibilityDecidedAt', 'eligibilityDecidedById', 'recordedOrigin'];
-  async function narrowAddressRights() {
-    for (const [table, closed] of [['DebtorAddress', NEW_ADDRESS_COLUMNS], ['EstateHeir', []], ['Asset', []], ['DebtorCommunication', []]] as const) {
-      const rows = await db.$queryRaw<{ name: string }[]>`SELECT column_name AS name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ${table}`;
-      const open = rows.map((row) => row.name).filter((name) => !(closed as readonly string[]).includes(name));
-      expect(open).toHaveLength(rows.length - closed.length);
-      await db.$executeRawUnsafe(`REVOKE SELECT ON public."${table}" FROM "${role}"`);
-      await db.$executeRawUnsafe(`GRANT SELECT (${open.map((name) => `"${name}"`).join(', ')}) ON public."${table}" TO "${role}"`);
-    }
-  }
-
   beforeAll(async () => {
     // Tek kullanımlık test veritabanı: yarıda kalmış bir koşunun şeması varsa temizlenir.
     await db.$executeRawUnsafe('DROP SCHEMA IF EXISTS f03_guard CASCADE');
     await f03.create();
-    await narrowAddressRights();
     Object.assign(process.env, { DATABASE_URL: f03.url, HUKUK_F03_LIMITED_WRITES: '1', HUKUK_INTERACTIVE_ONLY: '1', JWT_SECRET: randomUUID() + randomUUID() });
     restricted = new PrismaClient({ datasources: { db: { url: f03.url } }, log: [{ emit: 'event', level: 'query' }, { emit: 'event', level: 'error' }] });
     restricted.$on('query', (event) => { statements.push(event.query); });
@@ -469,6 +454,33 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       await db.clientPortalUser.delete({ where: { id: portalUser.id } });
       await sent();
     }
+  });
+
+  // R06b EK-M8: sekiz tabloda toplu okuma yoktur; verilen her alan borçlu ekranı için tek tek zorunludur.
+  it('test rolü beş tabloyu hiç okuyamaz; kalan üç tabloda her alan kapatıldığında borçlu ayrıntısı 403 olur', async () => {
+    const reads = async (table: string, right: string) => {
+      const [{ allowed }] = await db.$queryRawUnsafe<Array<{ allowed: boolean }>>(`SELECT ${right}('${role}', '"${table}"', 'SELECT') AS allowed`);
+      return allowed;
+    };
+    const { debtorId } = await db.caseDebtor.findFirstOrThrow({ where: { caseId } });
+    const status = async () => (await call('GET', `/debtors/${debtorId}`)).status;
+    expect(await status()).toBe(200);
+    const unnecessary: string[] = [];
+    for (const [table, fields] of Object.entries(F03_TEST_REASONED_READS)) {
+      // Tablo düzeyinde hak yok: sonradan eklenen sütun kendiliğinden okunur olmaz.
+      expect([table, await reads(table, 'has_table_privilege'), await reads(table, 'has_any_column_privilege')]).toEqual([table, false, Object.keys(fields).length > 0]);
+      for (const field of Object.keys(fields)) {
+        await db.$executeRawUnsafe(`REVOKE SELECT ("${field}") ON public."${table}" FROM "${role}"`);
+        try {
+          if ((await status()) !== 403) unnecessary.push(`${table}.${field}`);
+        } finally {
+          await db.$executeRawUnsafe(`GRANT SELECT ("${field}") ON public."${table}" TO "${role}"`);
+        }
+      }
+    }
+    expect(unnecessary).toEqual([]);
+    expect(await status()).toBe(200);
+    await sent();
   });
 
   describe('rolün kendi reddi (42501)', () => {
