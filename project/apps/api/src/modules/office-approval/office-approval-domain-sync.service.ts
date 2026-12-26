@@ -223,7 +223,7 @@ export class OfficeApprovalDomainSyncService {
 
   /**
    * R06b — avans düzeltmesi (ödeme ters kaydı, hareketin sahibi) onayının yürütme işleyicisi; işlem kodu başına tek kayıt.
-   * Çağrıldığı yerler: BalanceLedgerOwnerService.onModuleInit(), ExpenseRequestService.onModuleInit()
+   * Çağrıldığı yerler: BalanceLedgerOwnerService.onModuleInit(), ExpensePaymentCorrectionApprovalHandler.onModuleInit()
    */
   registerLedgerCorrectionHandler(actionCode: string, handler: LedgerCorrectionHandler): void {
     if (this.ledgerCorrectionHandlers.has(actionCode)) {
