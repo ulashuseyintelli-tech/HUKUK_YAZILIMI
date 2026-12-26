@@ -387,6 +387,8 @@ src/modules/expense-request/expense-payment-atomic.db-gated.integration.spec.ts
 # FINAL R03 F07 K5 (ilk adim): 'avukat karsiladi' masraf talebinin muvekkil avansina yazdigi ilk krediyi yalniz buro ortagi / yoneticisi yazar (elle + paket ucu ayni 403; satir olusmaz); odeme / iptal reddi ve degismeyen avans korunur - gercek HTTP + disposable PostgreSQL.
 src/modules/expense-request/__tests__/expense-lawyer-paid-authority.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-unpaid-cancellation.http.db-gated.integration.spec.ts
+# Karar 19 (07.11.2026 karari): odeme gormus masraf talebi, odemesinin tamami geri alinmis olsa da iptal edilemez (kod + Turkce ileti; okuma ucu ayni nedeni verir); yeniden odeme, iki muvekkil, yetersiz avans ve onceki kuralla iptal edilmis kaydin okunmasi / ekstresi - gercek HTTP + disposable PostgreSQL.
+src/modules/expense-request/__tests__/expense-cancel-payment-history.http.db-gated.integration.spec.ts
 # FINAL R03 F07 K12: masraf talebi iptali ile odeme ters kaydi yalniz buro ortagi / yoneticisi (aktif avukat karti PARTNER / MANAGER); yetkisiz rol iki islemde ayni kod ve metinle 403 alir, mali kayit / denetim / gorev degismez; gorunmeyen talep once 404 - gercek HTTP + disposable PostgreSQL.
 src/modules/expense-request/__tests__/expense-correction-authority.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-payment-remaining.http.db-gated.integration.spec.ts
