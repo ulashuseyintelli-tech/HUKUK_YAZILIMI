@@ -117,10 +117,61 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
 
   it('işlemiş faiz kuruşu kuruşuna karşılanıyorsa mahsup olağan sırayla yapılır; bir kuruş eksikse bekletilir', async () => {
     await item('PRINCIPAL', 10_000, accruing(START));
-    const interest = await item('INTEREST', 300, { sortOrder: 1 });
-    expect(await state(await collected())).toMatchObject({ hold: null, ledger: [[['INTEREST', 300], ['PRINCIPAL', 700]]] });
-    await db.claimItem.update({ where: { id: interest }, data: { demandedAmount: 299.99 } });
+    const interest = await item('INTEREST', 300, { sortOrder: 1, demandedAmount: 299.99 });
     expect((await state(await collected())).hold?.basis).toBe('ACCRUED_EXCEEDS_CLAIMED');
+    await db.claimItem.update({ where: { id: interest }, data: { demandedAmount: 300 } });
+    expect(await state(await collected())).toMatchObject({ hold: null, ledger: [[['INTEREST', 300], ['PRINCIPAL', 700]]] });
+  });
+
+  describe('ödemelerin kayıt sırası faizi atlatmaz', () => {
+    const complete = (id: string) => http.post(w.u.resp, `/cases/${w.c.c1}/collections/${id}/allocation/complete`, { caseDebtorId });
+    const LATER = '2026-10-11'; // 40 gün → 400,00 faiz
+
+    it('faiz kalemini tüketen ileri tarihli ödemeden sonra geriye tarihli ödeme anaparaya yazılmaz, bekletilir', async () => {
+      await item('PRINCIPAL', 10_000, accruing(START));
+      await item('INTEREST', 400, { sortOrder: 1 });
+      expect(await state(await collected({ date: LATER }))).toMatchObject({ hold: null, ledger: [[['INTEREST', 400], ['PRINCIPAL', 600]]] });
+      const back = await state(await collected());
+      expect(back).toMatchObject({ hold: { status: 'HELD', basis: 'LATER_PAYMENT_ALLOCATED' }, ledger: [], shadow: 0, collectedOnItems: 1000 });
+      // Aynı günkü ikinci ödeme etkilenmez: faiz ödenmiştir, yeni faiz işlememiştir.
+      expect(await state(await collected({ date: LATER, amount: 100 }))).toMatchObject({ hold: null, ledger: [[['PRINCIPAL', 100]]] });
+    });
+
+    it('bekletilen iki ödemeden sonraki tarihli önce tamamlanırsa önceki tarihli tamamlanamaz: 409, sade ileti, kayıt değişmez', async () => {
+      await item('PRINCIPAL', 10_000, accruing(START));
+      const early = await collected();
+      const late = await collected({ date: LATER });
+      await item('INTEREST', 400, { sortOrder: 1 });
+      expect((await complete(late)).status).toBe(201);
+      const before = await state(early);
+      const refused = await complete(early);
+      expect([refused.status, refused.body.code]).toEqual([409, 'ACCRUED_INTEREST_NOT_COVERED']);
+      expect(refused.body.message).toMatch(/daha sonraki tarihli bir ödeme/);
+      expect(await state(early)).toEqual(before);
+    });
+
+    it('tarih sırasıyla tamamlanan iki ödeme geçer; ikinci ödeme yalnız yeni işleyen faizi arar', async () => {
+      await item('PRINCIPAL', 10_000, accruing(START));
+      const early = await collected();
+      const late = await collected({ date: LATER });
+      await item('INTEREST', 300, { sortOrder: 1 });
+      expect((await complete(early)).status).toBe(201);
+      expect((await complete(late)).status).toBe(409);
+      await item('INTEREST', 93, { sortOrder: 2 }); // kalan 9.300 anapara × 10 gün
+      expect((await complete(late)).status).toBe(201);
+      expect((await state(late)).ledger).toEqual([[['INTEREST', 93], ['PRINCIPAL', 907]]]);
+    });
+
+    it('kalemde tahsil edilmiş görünen faiz yeni ödemeyi karşılamış sayılmaz', async () => {
+      await item('PRINCIPAL', 10_000, accruing(START));
+      await item('INTEREST', 300, { sortOrder: 1, collectedAmount: 300 }); // ödeme kaydı yok
+      expect((await state(await collected())).hold?.basis).toBe('ACCRUED_EXCEEDS_CLAIMED');
+    });
+
+    it('kayıtlı faizsiz dosyada geriye tarihli ödeme bekletilmez', async () => {
+      await item('PRINCIPAL', 10_000, INTEREST_FREE);
+      for (const date of [LATER, PAID]) expect((await state(await collected({ date }))).hold).toBeNull();
+    });
   });
 
   it('aynı gün kendisi de dahil önceki ödemeler tabanı bozmaz; sonraki ödeme yeni işleyen faizle ölçülür', async () => {

@@ -1,6 +1,7 @@
 import { ClaimItemStatus, type Prisma } from '@prisma/client';
 import { fromCents, toCents } from '../allocation/minor-unit';
 import { claimedInterestAmount } from '../assembler/claim-bucket-assembler';
+import { turkeyCalendarDate } from '../../../common/turkey-calendar';
 import { classifyClaimItemType } from '../classification/claim-item-classifier';
 import type { CaseBalanceResult, CaseBalanceService } from './case-balance.service';
 
@@ -14,6 +15,8 @@ import type { CaseBalanceResult, CaseBalanceService } from './case-balance.servi
  * - Motorun hesaplayamadığı, kısmen hesapladığı ya da faizini hiç hesaplamadığı (faiz işleyen masraf / fer'i) dosya BİLİNMEYENDİR.
  * - Motor masraf ve fer'i kalemlerine yapılan mahsubu görmez; önceki ödemelerden sonra motorun anapara tabanı defterden
  *   farklıysa işlemiş faiz de güvenilir değildir.
+ * - Talep edilen faizin yalnız KALANI yeni ödemeyi karşılar; başka ödemenin tükettiği faiz ikinci kez sayılmaz.
+ * - Faiz işleyen dosyada daha geç tarihli bir ödeme mahsup edilmişse geriye tarihli ödeme onun ayrımını da değiştirirdi: bekletilir.
  */
 export type AccruedInterestUnresolvedReason =
   | 'BALANCE_SERVICE_UNAVAILABLE'
@@ -23,12 +26,13 @@ export type AccruedInterestUnresolvedReason =
   | 'PRINCIPAL_BASE_MISMATCH';
 
 export type AccruedInterest =
-  | { readonly resolved: true; readonly accruedCents: bigint; readonly claimedCents: bigint }
+  /** `interestBearing` false: bütün kalemler kayıtlı faizsiz; ödemelerin sırası ayrımı değiştirmez. */
+  | { readonly resolved: true; readonly accruedCents: bigint; readonly claimedCents: bigint; readonly interestBearing: boolean }
   | { readonly resolved: false; readonly reason: AccruedInterestUnresolvedReason };
 
 export interface AccruedInterestCoverage {
   readonly covered: boolean;
-  readonly reason: AccruedInterestUnresolvedReason | 'ACCRUED_EXCEEDS_CLAIMED' | null;
+  readonly reason: AccruedInterestUnresolvedReason | 'ACCRUED_EXCEEDS_CLAIMED' | 'LATER_PAYMENT_ALLOCATED' | null;
   readonly asOfDate: string;
   /** Yalnız hesaplanabildiyse dolu. */
   readonly accruedInterest: number | null;
@@ -109,29 +113,64 @@ export async function readAccruedInterest(balances: CaseBalanceReader | undefine
     .filter((item) => item.category !== 'INTEREST');
   const hasPrincipal = bases.some((item) => item.category === 'PRINCIPAL');
   // Anaparasız dosyada motor ödemeden sonra çalışmaz; bütün kalemler kayıtlı faizsizse yine de işleyen faiz yoktur.
-  if (!hasPrincipal && bases.every((item) => item.status === 'NO_INTEREST')) return { resolved: true, accruedCents: 0n, claimedCents };
+  if (!hasPrincipal && bases.every((item) => item.status === 'NO_INTEREST')) return { resolved: true, accruedCents: 0n, claimedCents, interestBearing: false };
   if (hasPrincipal && bases.some((item) => item.category !== 'PRINCIPAL' &&
     (item.status === 'ACCRUES' || (item.category === 'UNKNOWN' && item.status !== 'NO_INTEREST')))) return unresolved('ANCILLARY_INTEREST_NOT_COMPUTED');
 
   // Motor, faizi henüz başlamamış kalemi hesaplamayı reddeder. Bütün anaparanın kayıtlı başlangıcı ödeme gününde ya da sonraysa faiz yoktur.
   if (hasPrincipal && items.every((item) => classifyClaimItemType(item.itemType).category !== 'PRINCIPAL' || (item.interestAccrualStatus === 'ACCRUES' &&
-    item.interestStartDate !== null && item.interestStartDate.toISOString().slice(0, 10) >= scope.day))) return { resolved: true, accruedCents: 0n, claimedCents };
+    item.interestStartDate !== null && item.interestStartDate.toISOString().slice(0, 10) >= scope.day))) return { resolved: true, accruedCents: 0n, claimedCents, interestBearing: true };
 
   const balance = await balances.computeCaseBalance(scope.tenantId, scope.caseId, scope.day, db, { excludeCollectionId: scope.excludeCollectionId });
   // Anaparanın tamamı kayıtlı ve denetimi tam faizsizlik beyanı taşıyor: motor çalışmaz, işleyen faiz yoktur.
   const carried = balance.unsimulatedPrincipals ?? [];
   if (hasPrincipal && carried.length > 0 && carried.every((item) => item.kind === 'NON_ACCRUING') &&
     balance.currencyResults.every((row) => row.skippedReason === 'NON_ACCRUING_NOT_SIMULATED' && row.grossPrincipal === 0) &&
-    balance.diagnostics.fatal.every((item) => item.code === NON_BLOCKING_FATAL)) return { resolved: true, accruedCents: 0n, claimedCents };
+    balance.diagnostics.fatal.every((item) => item.code === NON_BLOCKING_FATAL)) return { resolved: true, accruedCents: 0n, claimedCents, interestBearing: false };
 
   const accruedCents = engineInterestCents(balance);
   if (accruedCents === null) return unresolved('INTEREST_NOT_COMPUTABLE');
   if (hasPrincipal && !(await samePrincipalBase(balances, db, scope))) return unresolved('PRINCIPAL_BASE_MISMATCH');
-  return { resolved: true, accruedCents, claimedCents };
+  return { resolved: true, accruedCents, claimedCents, interestBearing: true };
+}
+
+/** Ölçülen günden sonraki bir güne kayıtlı, mahsubu bekletilmeyen gerçekleşmiş ödeme var mı? Caller: assessAccruedInterestCoverage(). */
+async function hasLaterAllocatedPayment(db: Db, scope: AccruedInterestScope): Promise<boolean> {
+  const { tenantId, caseId, day, excludeCollectionId } = scope;
+  const collections = await db.collection.findMany({
+    where: { tenantId, caseId, status: 'CONFIRMED', ...(excludeCollectionId ? { id: { not: excludeCollectionId } } : {}), NOT: { allocationHold: { is: { status: 'HELD' } } } },
+    select: { date: true },
+  });
+  // Tahsilata bağlı olmayan eski defter ödemesi.
+  const entries = await db.ledgerEntry.findMany({
+    where: { tenantId, caseId, collectionId: null, entryType: 'PAYMENT', status: 'CONFIRMED' }, select: { entryDate: true, effectiveDate: true },
+  });
+  return [...collections.map((row) => row.date), ...entries.map((row) => row.effectiveDate ?? row.entryDate)].some((date) => turkeyCalendarDate(date) > day);
+}
+
+/** Ölçülen güne kadarki öteki ödemelerin karşıladığı faiz ve kalemlerde kalan (henüz tahsil edilmemiş) talep edilmiş faiz. */
+async function readInterestRemainder(db: Db, scope: AccruedInterestScope): Promise<{ paidCents: bigint; remainingCents: bigint }> {
+  const { tenantId, caseId, excludeCollectionId } = scope;
+  const isInterest = (itemType: string) => classifyClaimItemType(itemType).category === 'INTEREST';
+  const items = await db.claimItem.findMany({
+    where: { tenantId, caseId, status: ClaimItemStatus.ACTIVE }, select: { itemType: true, amount: true, demandedAmount: true, collectedAmount: true },
+  });
+  const remainingCents = items.filter((item) => isInterest(item.itemType)).reduce((sum, item) => {
+    const left = toCents(Number(item.demandedAmount ?? item.amount)) - toCents(Number(item.collectedAmount ?? 0));
+    return left > 0n ? sum + left : sum;
+  }, 0n);
+  // Daha geç tarihli mahsup bu noktaya gelmeden bekletilmiştir; buradaki bütün satırlar ölçülen güne kadardır.
+  const allocations = await db.ledgerAllocation.findMany({
+    where: { ledgerEntry: { tenantId, caseId, entryType: 'PAYMENT', status: 'CONFIRMED', ...(excludeCollectionId ? { NOT: { collectionId: excludeCollectionId } } : {}) } },
+    select: { amount: true, claimItem: { select: { itemType: true } } },
+  });
+  const paidCents = allocations.filter((row) => isInterest(row.claimItem.itemType)).reduce((sum, row) => sum + toCents(Number(row.amount)), 0n);
+  return { paidCents, remainingCents };
 }
 
 /**
- * YR-4: ödeme gününe kadar işlemiş faiz, kalemlerde talep edilmiş işlemiş faizle karşılanıyor mu?
+ * YR-4: ödeme gününe kadar işlemiş ve henüz ödenmemiş faiz, kalemlerde KALAN talep edilmiş faizle karşılanıyor mu? Faiz işleyen dosyada
+ * daha geç tarihli bir ödeme mahsup edilmişse sonuç hesaplanmaz, ödeme bekletilir.
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -141,9 +180,16 @@ export async function readAccruedInterest(balances: CaseBalanceReader | undefine
 export async function assessAccruedInterestCoverage(balances: CaseBalanceReader | undefined, db: Db, scope: AccruedInterestScope): Promise<AccruedInterestCoverage> {
   const interest = await readAccruedInterest(balances, db, scope);
   if (!interest.resolved) return { covered: false, reason: interest.reason, asOfDate: scope.day, accruedInterest: null, claimedInterest: null };
-  const covered = interest.accruedCents <= interest.claimedCents;
+  let reason: AccruedInterestCoverage['reason'] = null;
+  if (interest.interestBearing) {
+    if (await hasLaterAllocatedPayment(db, scope)) reason = 'LATER_PAYMENT_ALLOCATED';
+    else {
+      const { paidCents, remainingCents } = await readInterestRemainder(db, scope);
+      if (interest.accruedCents - paidCents > remainingCents) reason = 'ACCRUED_EXCEEDS_CLAIMED';
+    }
+  }
   return {
-    covered, reason: covered ? null : 'ACCRUED_EXCEEDS_CLAIMED', asOfDate: scope.day,
+    covered: reason === null, reason, asOfDate: scope.day,
     accruedInterest: fromCents(interest.accruedCents), claimedInterest: fromCents(interest.claimedCents),
   };
 }
