@@ -855,7 +855,6 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
     pttResultDate: new Date().toISOString().split("T")[0],
     pttResultNote: "",
     barcodeNo: tebligat.barcodeNo || "",
-    tk21Type: "",
     muhtarlikDate: "",
     ilanDate: "",
   });
@@ -875,7 +874,6 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
         pttResultDate: formData.pttResultDate,
         pttResultNote: formData.pttResultNote,
         barcodeNo: formData.barcodeNo,
-        tk21Type: formData.tk21Type || undefined,
         muhtarlikDate: formData.muhtarlikDate || undefined,
         ilanDate: formData.ilanDate || undefined,
       });
@@ -987,19 +985,10 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
                   TK 21 Bilgileri
                 </p>
                 
-                {/* TK 21 Türü */}
-                <div className="mb-3">
-                  <label className="block text-sm mb-1">TK 21 Türü</label>
-                  <select
-                    value={formData.tk21Type}
-                    onChange={(e) => setFormData({ ...formData, tk21Type: e.target.value })}
-                    className="w-full px-3 py-2 border rounded-lg focus:outline-none focus:border-amber-500"
-                  >
-                    <option value="">Otomatik Belirle</option>
-                    <option value="TK_21_1">TK 21/1 (Bilinen adres - aynı gün tebliğ)</option>
-                    <option value="TK_21_2">TK 21/2 (MERNİS - ihbar + 15 gün)</option>
-                  </select>
-                </div>
+                {/* Sunucu TK 21/1 - 21/2 seçimini okumaz: sonuç adres türüne ve adres kaydındaki karara bağlıdır */}
+                <p className="text-xs text-amber-700 mb-3">
+                  TK 21/1 ya da 21/2 burada seçilmez; adres türüne ve adres kaydındaki karara bakılır.
+                </p>
 
                 {/* Muhtarlık Tarihi */}
                 <div className="mb-3">
@@ -1023,7 +1012,7 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
                       className="w-full px-3 py-2 border rounded-lg focus:outline-none focus:border-amber-500"
                     />
                     <p className="text-xs text-amber-600 mt-1">
-                      Tebliğ edilmiş sayılma tarihi: İhbar + 15 gün
+                      İhbarın kapıya yapıştırıldığı tarihi yazın. Süre hesabını avukat kontrol etsin.
                     </p>
                   </div>
                 )}

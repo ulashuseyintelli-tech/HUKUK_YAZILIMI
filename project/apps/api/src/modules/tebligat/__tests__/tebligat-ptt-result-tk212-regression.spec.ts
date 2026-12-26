@@ -437,3 +437,18 @@ describe("TebligatService.determinePttResultAction — DEBTOR-OF01-HISTORY-P04-A
     expect(result.substituteRecipientBasis).toBeUndefined();
   });
 });
+
+/** FINAL R06b S21 K4: "ihbar + 15 gün" yalnız TK m.20 hesabına aittir; TK 21/2 sonucunun iletisinde geçmez. */
+describe("TebligatService.getNextActionMessage — bekleme iletisi", () => {
+  const message = (tk21Type?: Tk21Type) =>
+    (new (TebligatService as any)({}, {}, {}, {}) as any).getNextActionMessage("BEKLE", tk21Type) as string;
+
+  it("TK 21/2 iletisinde 15 gün geçmez, süreyi avukatın kontrol edeceği yazar", () => {
+    expect(message(Tk21Type.TK_21_2)).toMatch(/^TK 21\/2 .*avukat kontrol etsin/);
+    expect(message(Tk21Type.TK_21_2)).not.toMatch(/15/);
+  });
+
+  it("TK m.20 iletisi kendi maddesini ve 15 günü söyler", () => {
+    expect(message(Tk21Type.TK_20)).toBe("TK m.20 süresi bekleniyor (ihbar + 15 gün).");
+  });
+});

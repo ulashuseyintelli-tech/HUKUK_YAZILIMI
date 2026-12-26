@@ -638,7 +638,7 @@ export class TebligatService {
       tebligat: updated,
       nextAction,
       message:
-        this.getNextActionMessage(nextAction, tebligat.addressType) +
+        this.getNextActionMessage(nextAction, tk21Type) +
         (dropsTk212 ? ` ${dateUnknown ? "Tebligattaki önceki" : "Önceki"} TK 21/2 sonucu ve tarihi geri alındı.` : "") +
         (dateUnknown ? ` Dikkat: borçludaki tebliğ tarihinin (${keptDate}) hangi kayda dayandığı doğrulanamadı; bu tarih geri alınmadı, kontrol edin.` : "") +
         (keptDate && !dateUnknown ? ` Borçluda bu tebligata bağlı olmayan tebliğ tarihi duruyor: ${keptDate}.` : ""),
@@ -1064,7 +1064,7 @@ export class TebligatService {
    */
   private getNextActionMessage(
     nextAction: TebligatNextAction,
-    currentAddressType: string
+    tk21Type?: Tk21Type
   ): string {
     switch (nextAction) {
       case TebligatNextAction.MERNIS_TEBLIGAT:
@@ -1076,7 +1076,10 @@ export class TebligatService {
       case TebligatNextAction.YENI_ADRES_ARA:
         return "Yeni adres araştırması yapılmalıdır.";
       case TebligatNextAction.BEKLE:
-        return "TK 21/2 süresi bekleniyor (ihbar + 15 gün).";
+        // 15 gün yalnız TK m.20 hesabındadır (TK_20_DAYS); TK 21/2 için söylenmez (R06b S21 K4).
+        return tk21Type === Tk21Type.TK_20
+          ? `TK m.20 süresi bekleniyor (ihbar + ${this.TK_20_DAYS} gün).`
+          : "TK 21/2 sonucu kaydedildi. Tebliğ tarihini ve süreyi avukat kontrol etsin.";
       default:
         return "";
     }
