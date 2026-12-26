@@ -17,7 +17,7 @@ import { FileInterceptor } from "@nestjs/platform-express";
 import { Response } from "express";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
-import { PoaService, CreatePoaDto, UpdatePoaDto, validatePoaUploadFile } from "./poa.service";
+import { PoaService, CreatePoaDto, UpdatePoaDto, POA_UPLOAD_MAX_BYTES, validatePoaUploadFile, type PoaDismissalInput } from "./poa.service";
 import type { ClientWorkspaceCommandActor } from "../client/client-workspace-command-authority";
 import * as fs from "fs";
 import * as path from "path";
@@ -149,8 +149,31 @@ export class PoaController {
    * DELETE /api/poa/:id
    */
   @Delete(":id")
-  async delete(@Param("id") id: string, @Request() req: any) {
-    return this.poaService.delete(id, req.user.tenantId, { userId: req.user.id });
+  async delete(@Param("id") id: string, @Query("confirmExpired") confirmExpired: string | undefined, @Request() req: any) {
+    return this.poaService.delete(id, req.user.tenantId, { userId: req.user.id }, { confirmExpired: confirmExpired === "true" });
+  }
+
+  /**
+   * R06 / S31 — sonradan gelen azil belgesini incelemeye al (vekâletin durumu değişmez)
+   * POST /api/poa/:id/dismissal-documents
+   */
+  @Post(":id/dismissal-documents")
+  @UseInterceptors(FileInterceptor("file", { limits: { fileSize: POA_UPLOAD_MAX_BYTES } }))
+  async receiveDismissal(@Param("id") id: string, @UploadedFile() file: Express.Multer.File, @Body() body: PoaDismissalInput, @Request() req: any) {
+    return this.poaService.receiveDismissal(id, file, body, req.user.tenantId, this.actorOf(req));
+  }
+
+  @Get(":id/dismissal-documents")
+  async listDismissals(@Param("id") id: string, @Request() req: any) {
+    return this.poaService.listDismissals(id, req.user.tenantId, req.user.id);
+  }
+
+  @Get(":id/dismissal-documents/:recordId/download")
+  async downloadDismissal(@Param("id") id: string, @Param("recordId") recordId: string, @Request() req: any, @Res() res: Response) {
+    const result = await this.poaService.getDismissalFile(id, recordId, req.user.tenantId, req.user.id);
+    res.setHeader("Content-Type", result.mimeType);
+    res.setHeader("Content-Disposition", `attachment; filename="${result.filename}"`);
+    res.send(result.buffer);
   }
 
   /**

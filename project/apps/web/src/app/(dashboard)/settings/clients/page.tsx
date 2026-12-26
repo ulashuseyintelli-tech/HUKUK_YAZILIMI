@@ -31,6 +31,7 @@ import {
 } from "@/lib/client-mutation-capabilities";
 import { PoaScannerWizard } from "@/components/client/PoaScannerWizard";
 import { PoaCaseLinks } from "@/components/client/PoaCaseLinks";
+import { PoaDismissalDocuments } from "@/components/client/PoaDismissalDocuments";
 import { BulkEmailModal } from "@/components/bulk-email-modal";
 
 const CLIENT_TYPES = [
@@ -1949,10 +1950,17 @@ function ClientPoaModal({ client, onClose }: { client: any; onClose: () => void 
     }
   };
 
-  const handleDelete = async (poaId: string) => {
-    if (!confirm("Bu vekalet silinmez; hukuki geçmiş korunarak iptal edilir. Devam edilsin mi?")) return;
+  // R06 / S31: süresi dolmuş vekâletin iptali yetkili avukatın açık teyidini ister; sunucu teyitsiz isteği reddeder.
+  const isPoaExpired = (poa: any) =>
+    poa.status === "EXPIRED" || (poa.status !== "REVOKED" && poa.isLimited && !!poa.validUntil && new Date(poa.validUntil).getTime() < Date.now());
+
+  const handleDelete = async (poa: any) => {
+    const expired = isPoaExpired(poa);
+    if (!confirm(expired
+      ? "Bu vekaletin süresi dolmuş. İptal ederseniz durumu “İptal Edilmiş” olur; hukuki sonucunu değerlendirdiğinizi teyit ediyor musunuz? Yalnız gelen belgeyi kaydetmek için “Azil belgesi al” işlemini kullanın."
+      : "Bu vekalet silinmez; hukuki geçmiş korunarak iptal edilir. Devam edilsin mi?")) return;
     try {
-      await api.delete(`/poa/${poaId}`);
+      await api.delete(`/poa/${poa.id}${expired ? "?confirmExpired=true" : ""}`);
       await loadPoas();
     } catch (e: any) {
       alert(e.message || "İptal edilemedi");
@@ -2108,6 +2116,7 @@ function ClientPoaModal({ client, onClose }: { client: any; onClose: () => void 
                         {poa.canRelease && <span className="px-1.5 py-0.5 bg-green-100 text-green-700 rounded text-xs">İbra</span>}
                       </div>
                       <PoaCaseLinks clientId={client.id} poaId={poa.id} poaUpdatedAt={poa.updatedAt} />
+                      <PoaDismissalDocuments poaId={poa.id} />
                       {/* Dosya Yükleme/İndirme */}
                       <div className="flex items-center gap-2 mt-2 pt-2 border-t">
                         {(poa.hasFile ?? !!poa.filePath) ? (
@@ -2132,7 +2141,7 @@ function ClientPoaModal({ client, onClose }: { client: any; onClose: () => void 
                         )}
                       </div>
                     </div>
-                    <button onClick={() => handleDelete(poa.id)} className="p-1.5 text-red-500 hover:bg-red-50 rounded" title="Vekaleti iptal et">
+                    <button onClick={() => handleDelete(poa)} className="p-1.5 text-red-500 hover:bg-red-50 rounded" title="Vekaleti iptal et">
                       <Trash2 className="h-4 w-4" />
                     </button>
                   </div>
