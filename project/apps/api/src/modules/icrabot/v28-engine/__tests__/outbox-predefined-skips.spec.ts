@@ -24,7 +24,7 @@ const ISLEYICILI = ['PAYMENT_RECEIVED', 'PAYMENT_REVERSED', 'SERVICE_OCCURRENCE_
 
 const platform = { kind: 'platform' } as const;
 
-function kur(actionType: string, secenek: { caseTenant?: string; claimed?: boolean; completeError?: Error; sourceMissing?: boolean } = {}) {
+function kur(actionType: string, secenek: { caseTenant?: string; claimed?: boolean; completeError?: Error; sourceMissing?: boolean; claimLost?: boolean } = {}) {
   const row = {
     id: 'a1', caseId: 'case-1', tenantId: 'tenant-1', runId: null, actionType, idempotencyKey: 'evt:e1',
     payload: { eventId: 'e1' }, status: 'pending', attemptCount: 0, lastError: null, nextRetryAt: null,
@@ -38,8 +38,10 @@ function kur(actionType: string, secenek: { caseTenant?: string; claimed?: boole
     markDeadLetter: jest.fn(async () => undefined),
     markDone: jest.fn(async () => undefined),
     markFailed: jest.fn(async () => ({ status: 'failed', attemptCount: 1, nextRetryAt: new Date() })),
+    markFailedIfProcessing: jest.fn(async () => (secenek.claimLost ? null : { status: 'failed', attemptCount: 1, nextRetryAt: new Date() })),
     completePredefinedSkip: jest.fn(async () => {
       if (secenek.completeError) throw secenek.completeError;
+      if (secenek.claimLost) return 'CLAIM_LOST';
       return secenek.sourceMissing ? 'SOURCE_EVENT_NOT_FOUND' : 'COMPLETED';
     }),
   };
@@ -129,8 +131,21 @@ describe('S40 — dispatch', () => {
     const { svc, outbox } = kur('EVENT_PUBLISHED:CLAIM_ITEM_CREATED', { completeError: new Error('db yok') });
     const sonuc = await svc.dispatch('a1', platform);
     expect(sonuc).toEqual(expect.objectContaining({ success: false, retryScheduled: true, deadLettered: false }));
-    expect(outbox.markFailed).toHaveBeenCalledTimes(1);
+    expect(outbox.markFailedIfProcessing).toHaveBeenCalledTimes(1);
+    expect(outbox.markFailed).not.toHaveBeenCalled();
   });
+
+  it.each([['claim kaybı', undefined], ['geç gelen hata', new Error('db yok')]])(
+    '%s: satır başka işçide ya da kapalıysa durum yazılmaz', async (_ad, completeError) => {
+      const { svc, outbox, timeline } = kur('EVENT_PUBLISHED:CLAIM_ITEM_CREATED', { claimLost: true, completeError });
+      const sonuc = await svc.dispatch('a1', platform);
+      expect(sonuc).toEqual({
+        success: false, skipped: true, actionId: 'a1', actionType: 'EVENT_PUBLISHED:CLAIM_ITEM_CREATED', error: 'Action claim lost: a1',
+      });
+      expect(outbox.markFailed).not.toHaveBeenCalled();
+      expect(outbox.markDeadLetter).not.toHaveBeenCalled();
+      expect(timeline.addEntry).not.toHaveBeenCalled();
+    });
 
   it('kaynak olay kaydı yoksa etki kanıtsızdır: hata kuyruğuna düşer', async () => {
     const { svc, outbox } = kur('EVENT_PUBLISHED:CLAIM_ITEM_CREATED', { sourceMissing: true });

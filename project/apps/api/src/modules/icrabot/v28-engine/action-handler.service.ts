@@ -303,6 +303,7 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
       // security mismatch ile ayni kategoriye KONMAZ). Sahiplik henuz KANITLANAMADigi
       // icin handler yine de cagrilmaz, ama mevcut markFailed/retry-backoff yoluna gider;
       // case-timeline'a yazilmaz (sahiplik dogrulanamadi — ayni "timeline:0" gerekcesi).
+      if (predefinedSkip) return this.failPredefinedSkip(action, lookupError);
       const failure = await this.outbox.markFailed(actionId, lookupError.message, this.retryBaseMs);
       return {
         success: false,
@@ -515,15 +516,10 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
         skip,
       });
     } catch (error: any) {
-      const failure = await this.outbox.markFailed(action.id, error.message, this.retryBaseMs);
-      return {
-        ...base,
-        success: false,
-        error: error.message,
-        retryScheduled: failure.status === 'failed',
-        deadLettered: failure.status === 'dead',
-      };
+      return this.failPredefinedSkip(action, error);
     }
+
+    if (outcome === 'CLAIM_LOST') return this.predefinedSkipClaimLost(action);
 
     if (outcome === 'SOURCE_EVENT_NOT_FOUND') {
       const reasonCode = 'SKIP_SOURCE_EVENT_NOT_FOUND';
@@ -546,6 +542,31 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
       ...base,
       success: true,
       predefinedSkip: { reason: skip.reason, effectCompletedAt: skip.effectCompletedAt },
+    };
+  }
+
+  /** S40: atlama yolundaki hata; satır artık işlemde değilse durumuna dokunulmaz (kapanmış satır yeniden açılmaz). */
+  private async failPredefinedSkip(action: { id: string; actionType: string }, error: Error): Promise<ActionDispatchResult> {
+    const failure = await this.outbox.markFailedIfProcessing(action.id, error.message, this.retryBaseMs);
+    if (!failure) return this.predefinedSkipClaimLost(action);
+    return {
+      success: false,
+      actionId: action.id,
+      actionType: action.actionType,
+      error: error.message,
+      retryScheduled: failure.status === 'failed',
+      deadLettered: failure.status === 'dead',
+    };
+  }
+
+  private predefinedSkipClaimLost(action: { id: string; actionType: string }): ActionDispatchResult {
+    this.logger.warn(`Outbox action claim lost: ${action.id} (${action.actionType})`);
+    return {
+      success: false,
+      actionId: action.id,
+      actionType: action.actionType,
+      error: `Action claim lost: ${action.id}`,
+      skipped: true,
     };
   }
 

@@ -40,8 +40,8 @@ describeWithDisposableDb('S40 — olay ya tek etki ya gerekçeli atlama (gerçek
     await prisma.$disconnect();
   });
 
-  const isci = () => new ActionHandlerService(
-    db, new OutboxService(db), new TimelineService(db), new FactStoreService(db),
+  const isci = (outbox = new OutboxService(db), istemci: any = db) => new ActionHandlerService(
+    istemci, outbox, new TimelineService(db), new FactStoreService(db),
   );
 
   async function dosya() {
@@ -203,14 +203,82 @@ describeWithDisposableDb('S40 — olay ya tek etki ya gerekçeli atlama (gerçek
   it('satır işlem sırasında başkasınca geri alınmışsa kayıt da yazılmaz (ikisi tek işlem)', async () => {
     const f = await dosya();
     const action = await olayYaz(f, 'CLAIM_ITEM_CREATED');
-    // claim alınmadan (status pending) tamamlama denemesi: kayıt + durum birlikte geri alınır.
+    // claim alınmadan (status pending) tamamlama denemesi: ne kayıt yazılır ne durum değişir.
     await expect((new OutboxService(db) as any).completePredefinedSkip({
       actionId: action.id, caseId: f.caseId, tenantId: f.tenantId, runId: null, actionType: action.actionType,
       eventId: action.payload.eventId,
       skip: { actionType: action.actionType, reason: 'x', effectCompletedAt: 'y' },
-    })).rejects.toThrow();
+    })).resolves.toBe('CLAIM_LOST');
     expect(await atlamaKayitlari(f.caseId, action.id)).toHaveLength(0);
     expect((await satirOku(action.id)).status).toBe('pending');
+  });
+
+  describe('geç kalan işçi: satırı başka işçi kapattıktan sonra durum yazmaz', () => {
+    /** Bu işçinin claim'i bayat sayılıp geri alınır, ikinci işçi satırı gerekçeli atlamayla kapatır. */
+    async function digerIsciKapatir(actionId: string) {
+      await new OutboxService(db).recoverStaleProcessingActions(new Date(Date.now() + 3_600_000));
+      expect((await isci().dispatch(actionId, platform)).success).toBe(true);
+    }
+    // 6: bayat claim geri alma ve kapanışla birlikte deneme sınırına ulaşan satır (önceden `dead` oluyordu).
+    const baslat = async (attemptCount: number) => {
+      const f = await dosya();
+      const action = await olayYaz(f, 'CLAIM_ITEM_CREATED');
+      await db.icrabotOutboxAction.update({ where: { id: action.id }, data: { attemptCount } });
+      return { f, action };
+    };
+    async function kapaliKaldiginiDogrula(caseId: string, actionId: string, attemptCount: number, sonuc: any) {
+      expect(await satirOku(actionId)).toMatchObject({ status: 'done', attemptCount: attemptCount + 2, lastError: null, nextRetryAt: null });
+      expect(await atlamaKayitlari(caseId, actionId)).toHaveLength(1);
+      expect(sonuc).toEqual(expect.objectContaining({ success: false, skipped: true }));
+      expect(sonuc.retryScheduled).toBeUndefined();
+      expect(sonuc.deadLettered).toBeUndefined();
+    }
+
+    it.each([0, 6])('claim kaybı (önceki deneme %s)', async (n) => {
+      const { f, action } = await baslat(n);
+      class GecKalan extends OutboxService {
+        override async completePredefinedSkip(p: any) {
+          await digerIsciKapatir(action.id);
+          return super.completePredefinedSkip(p);
+        }
+      }
+      await kapaliKaldiginiDogrula(f.caseId, action.id, n, await isci(new GecKalan(db)).dispatch(action.id, platform));
+    });
+
+    it.each([0, 6])('atlama yazımında gerçek hata (önceki deneme %s)', async (n) => {
+      const { f, action } = await baslat(n);
+      class Hatali extends OutboxService {
+        override async completePredefinedSkip(): Promise<never> {
+          await digerIsciKapatir(action.id);
+          throw new Error('sentetik bağlantı hatası');
+        }
+      }
+      await kapaliKaldiginiDogrula(f.caseId, action.id, n, await isci(new Hatali(db)).dispatch(action.id, platform));
+    });
+
+    it.each([0, 6])('dosya sahipliği sorgusunda hata (önceki deneme %s)', async (n) => {
+      const { f, action } = await baslat(n);
+      const istemci = {
+        icrabotOutboxAction: db.icrabotOutboxAction,
+        case: { findUnique: async () => { await digerIsciKapatir(action.id); throw new Error('sentetik bağlantı hatası'); } },
+      };
+      await kapaliKaldiginiDogrula(f.caseId, action.id, n, await isci(undefined, istemci).dispatch(action.id, platform));
+    });
+  });
+
+  it.each([[0, 'failed'], [7, 'dead']])('satır hâlâ bu işçideyken hata: deneme sayılır, durum yazılır (%s -> %s)', async (n, durum) => {
+    const f = await dosya();
+    const action = await olayYaz(f, 'CLAIM_ITEM_CREATED');
+    await db.icrabotOutboxAction.update({ where: { id: action.id }, data: { attemptCount: n } });
+    class Hatali extends OutboxService {
+      override async completePredefinedSkip(): Promise<never> { throw new Error('sentetik bağlantı hatası'); }
+    }
+    const sonuc = await isci(new Hatali(db)).dispatch(action.id, platform);
+    expect(sonuc).toEqual(expect.objectContaining({ success: false, retryScheduled: durum === 'failed', deadLettered: durum === 'dead' }));
+    expect(await satirOku(action.id)).toMatchObject({
+      status: durum, attemptCount: Number(n) + 1, lastError: { error: 'sentetik bağlantı hatası' },
+    });
+    expect(await atlamaKayitlari(f.caseId, action.id)).toHaveLength(0);
   });
 
   it('eski hata kuyruğu satırı elle yeniden denenirse atlama kaydıyla kapanır', async () => {

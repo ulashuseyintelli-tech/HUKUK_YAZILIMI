@@ -50,7 +50,7 @@ export interface CompletePredefinedSkipParams {
   skip: PredefinedOutboxSkip;
 }
 
-export type PredefinedSkipOutcome = 'COMPLETED' | 'SOURCE_EVENT_NOT_FOUND';
+export type PredefinedSkipOutcome = 'COMPLETED' | 'SOURCE_EVENT_NOT_FOUND' | 'CLAIM_LOST';
 
 export interface CreateOutboxActionParams {
   caseId: string;
@@ -282,7 +282,7 @@ export class OutboxService {
    *
    * - Kaynak olay aynı dosyada aynı türle kayıtlı değilse etki kanıtsızdır; hiçbir şey yazılmaz.
    * - Dosya kilidi altında aynı satırın atlama kaydı aranır; varsa ikincisi yazılmaz (yineleme çoğaltmaz).
-   * - Satır artık bu işçide değilse (status `sent` değil) işlem bütünüyle geri alınır.
+   * - Satır artık işlemde değilse (status `sent` değil) hiçbir şey yazılmaz: CLAIM_LOST.
    *
    * /// <remarks>
    * /// Çağrıldığı yerler:
@@ -301,6 +301,12 @@ export class OutboxService {
         select: { id: true },
       });
       if (!source) return 'SOURCE_EVENT_NOT_FOUND';
+
+      const closed = await tx.icrabotOutboxAction.updateMany({
+        where: { id: params.actionId, status: 'sent' },
+        data: { status: 'done', attemptCount: { increment: 1 }, lastError: Prisma.DbNull, nextRetryAt: null },
+      });
+      if (closed.count !== 1) return 'CLAIM_LOST';
 
       const existing = await tx.icrabotTimelineEntry.findFirst({
         where: {
@@ -335,14 +341,6 @@ export class OutboxService {
           },
         });
       }
-
-      const closed = await tx.icrabotOutboxAction.updateMany({
-        where: { id: params.actionId, status: 'sent' },
-        data: { status: 'done', attemptCount: { increment: 1 }, lastError: Prisma.DbNull, nextRetryAt: null },
-      });
-      if (closed.count !== 1) {
-        throw new Error(`outbox_skip_claim_lost: ${params.actionId}`);
-      }
       return 'COMPLETED';
     });
   }
@@ -360,30 +358,46 @@ export class OutboxService {
     error: string,
     retryDelayMs = this.retryBaseMs,
   ): Promise<OutboxFailureMarkResult> {
+    const failure = await this.nextFailureState(actionId, retryDelayMs);
+    await (this.prisma as any).icrabotOutboxAction.update({
+      where: { id: actionId },
+      data: { ...failure, lastError: { error, timestamp: new Date().toISOString() } },
+    });
+    return failure;
+  }
+
+  /**
+   * S40: `markFailed` ile aynı deneme sayımı; yalnız satır hâlâ işlemdeyse (`sent`) yazar. Satır bu arada başka
+   * işçi tarafından kapatılmış ya da geri alınmışsa dokunmaz ve `null` döner.
+   *
+   * /// <remarks>
+   * /// Çağrıldığı yerler:
+   * /// - ActionHandlerService.failPredefinedSkip() → kapalı atlama listesindeki olayın hata yolu
+   * /// </remarks>
+   */
+  async markFailedIfProcessing(
+    actionId: string,
+    error: string,
+    retryDelayMs = this.retryBaseMs,
+  ): Promise<OutboxFailureMarkResult | null> {
+    const failure = await this.nextFailureState(actionId, retryDelayMs);
+    const written = await this.prisma.icrabotOutboxAction.updateMany({
+      where: { id: actionId, status: 'sent', attemptCount: failure.attemptCount - 1 },
+      data: { ...failure, lastError: { error, timestamp: new Date().toISOString() } },
+    });
+    return written.count === 1 ? failure : null;
+  }
+
+  private async nextFailureState(actionId: string, retryDelayMs: number): Promise<OutboxFailureMarkResult> {
     const action = await (this.prisma as any).icrabotOutboxAction.findUnique({
       where: { id: actionId },
     });
-
-    const newAttemptCount = (action?.attemptCount || 0) + 1;
-    const isDead = newAttemptCount >= this.maxAttempts;
-    const nextRetryAt = isDead
-      ? null
-      : new Date(Date.now() + retryDelayMs * Math.pow(2, newAttemptCount - 1));
-
-    await (this.prisma as any).icrabotOutboxAction.update({
-      where: { id: actionId },
-      data: {
-        status: isDead ? 'dead' : 'failed',
-        attemptCount: newAttemptCount,
-        lastError: { error, timestamp: new Date().toISOString() },
-        nextRetryAt,
-      },
-    });
-
+    const attemptCount = (action?.attemptCount || 0) + 1;
+    const isDead = attemptCount >= this.maxAttempts;
     return {
       status: isDead ? 'dead' : 'failed',
-      attemptCount: newAttemptCount,
-      nextRetryAt,
+      attemptCount,
+      nextRetryAt: isDead ? null : new Date(Date.now() + retryDelayMs * Math.pow(2, attemptCount - 1)),
     };
   }
 
