@@ -1,8 +1,9 @@
 import { ForbiddenException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
+import { limited } from '../../common/f03-boundary';
 import type { PrismaService } from '../../prisma/prisma.service';
 import { embeddedExpenseScope, type CaseViewScopeService } from '../case/case-view-scope.service';
-import { EXPENSE_VIEW_ALL_KEY, expenseViewWhereFor, isExpenseViewScopeEnabled } from '../expense-request/expense-view-scope';
+import { EXPENSE_VIEW_ALL_KEY, expenseCaseLinkWhere, expenseViewWhereFor, isExpenseViewScopeEnabled } from '../expense-request/expense-view-scope';
 import { ELIGIBLE_ROLES } from './client-settlement-read.service';
 import type { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 
@@ -55,7 +56,7 @@ export async function assertClientExpensesVisible(
     ...(clientOnly
       ? { clientId }
       : { OR: [{ clientId }, { case: { caseClients: { some: { clientId, role: { in: ELIGIBLE_ROLES } } } } }] }),
-  });
+  }, clientOnly ? undefined : { ...(caseId ? { id: caseId } : {}), caseClients: { some: { clientId, role: { in: ELIGIBLE_ROLES } } } });
 }
 
 /** Y-73: ekstre metni; kod cari kapısıyla aynıdır. */
@@ -76,7 +77,8 @@ export async function assertStatementExpensesVisible(
   actorUserId: string | undefined,
   source: { clientId: string } | { caseId: string },
 ): Promise<void> {
-  await assertExpensesVisible(prisma, viewScope, tenantId, actorUserId, CLIENT_STATEMENT_EXPENSE_SCOPE_DENIED, { tenantId, ...source });
+  await assertExpensesVisible(prisma, viewScope, tenantId, actorUserId, CLIENT_STATEMENT_EXPENSE_SCOPE_DENIED, { tenantId, ...source },
+    'caseId' in source ? { id: source.caseId } : undefined); // müvekkil düzeyi ekstre avans defterini okumaz
 }
 
 /** Y-76: dosyanın avans bakiyesi ve hareketleri. */
@@ -90,7 +92,8 @@ export const CASE_BALANCE_EXPENSE_SCOPE_DENIED = {
  * Y-76 — dosyanın avans bakiyesi ve defter satırları, dosyadaki bütün müvekkillerin masraf ödemelerini taşır (cari ve ekstredeki aynı
  * satırlar): dosyanın taleplerinden biri bile gizliyse 403; satır gizlenip eksik bakiye verilmez. Var olmayan ya da başka büronun
  * dosyasında talep sayısı 0'dır → bulunamadı yanıtını servis verir.
- * Callers: CaseBalanceController.{getBalance,getLedger}.
+ * R06b (talimat tercihi 26.12.2026): dosyanın gerçekleşen masrafı da sayılır ve gerçekleşen masraf özeti aynı kapıdan geçer.
+ * Callers: CaseBalanceController.{getBalance,getLedger,getOwnership,assignOwner,getActualExpenseSummary}.
  */
 export async function assertCaseBalanceExpensesVisible(
   prisma: PrismaService | undefined,
@@ -99,7 +102,7 @@ export async function assertCaseBalanceExpensesVisible(
   actorUserId: string | undefined,
   caseId: string,
 ): Promise<void> {
-  await assertExpensesVisible(prisma, viewScope, tenantId, actorUserId, CASE_BALANCE_EXPENSE_SCOPE_DENIED, { tenantId, caseId });
+  await assertExpensesVisible(prisma, viewScope, tenantId, actorUserId, CASE_BALANCE_EXPENSE_SCOPE_DENIED, { tenantId, caseId }, { id: caseId });
 }
 
 /** Y-78: bakiye, talep adedi ve toplamın yerine yazılan neden (tutar ve adet içermez). */
@@ -176,7 +179,8 @@ export async function assertJournalReportExpensesVisible(
         })
       : [];
     return { tenantId, OR: [{ AND: own }, { id: { in: offsets.map((offset) => offset.expenseRequestId) } }] };
-  });
+    // Gerçekleşen masrafın yevmiye satırı dosya taşır, müvekkil taşımaz: müvekkile / tarafa daraltan rapora girmez.
+  }, !bySubject ? {} : caseId && !clientId && !caseClientId ? { id: caseId } : undefined);
 }
 
 /**
@@ -199,7 +203,10 @@ export async function assertStatementOffsetExpensesVisible(
   });
 }
 
-/** Ortak gövde: bayrak kapalı → sorgu yok; `where` içindeki taleplerden biri bile gizliyse 403. */
+/**
+ * Ortak gövde: bayrak kapalı → sorgu yok; `where` içindeki taleplerden biri bile gizliyse 403. `cases` verilmişse yanıt o dosyaların
+ * avans hareketlerini de taşır: gerçekleşen masraf satırı taleple aynı ölçüyle (dosya bağı ya da kaydı kendisi yazmış) sayılır.
+ */
 async function assertExpensesVisible(
   prisma: PrismaService | undefined,
   viewScope: CaseViewScopeService | undefined,
@@ -207,6 +214,7 @@ async function assertExpensesVisible(
   actorUserId: string | undefined,
   denied: { code: string; message: string },
   filter: Prisma.ExpenseRequestWhereInput | ((db: PrismaService) => Promise<Prisma.ExpenseRequestWhereInput>),
+  cases?: Prisma.CaseWhereInput,
 ): Promise<void> {
   const scope = await embeddedExpenseScope(viewScope, tenantId, actorUserId);
   if (!scope) return;
@@ -216,4 +224,16 @@ async function assertExpensesVisible(
   if (total && (await prisma.expenseRequest.count({ where: { AND: [where, scope] } })) !== total) {
     throw new ForbiddenException(denied);
   }
+  if (!cases || !actorUserId) return; // aktör yoksa kapsam yukarıda zaten 403 verdi
+  // Kısıtlı profil satırın türünü ve yazanını okuyamaz: orada her borç satırı masraf sayılır (kısıtlayıcı yön).
+  const actual: Prisma.BalanceLedgerWhereInput = {
+    tenantId, caseBalance: { case: { AND: [{ tenantId }, cases] } }, ...(limited ? { type: 'DEBIT' as const } : { entryKind: 'EXPENSE_ACTUAL' as const }),
+  };
+  const posted = await prisma.balanceLedger.count({ where: actual });
+  if (!posted) return;
+  const seen: Prisma.BalanceLedgerWhereInput[] = [
+    { caseBalance: { case: expenseCaseLinkWhere(tenantId, actorUserId) } },
+    ...(limited ? [] : [{ createdById: actorUserId }]),
+  ];
+  if ((await prisma.balanceLedger.count({ where: { AND: [actual, { OR: seen }] } })) !== posted) throw new ForbiddenException(denied);
 }

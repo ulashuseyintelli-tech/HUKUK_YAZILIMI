@@ -117,10 +117,11 @@ export class CaseBalanceController {
     return this.requireLedgerOwners().assign(req.user.tenantId, caseId, ledgerId, dto, req.user.id);
   }
 
-  /** Yalnız yöneticinin yazdığı EXPENSE_ACTUAL satırlarını toplar; masraf talebi ve ödemesi taşımaz → masraf kapsamı aranmaz (Y-76). */
+  /** Yalnız EXPENSE_ACTUAL satırlarını toplar; öteki okuma uçlarıyla aynı masraf kapsamı aranır (tutar ve adet yerine neden döner). */
   @CaseViewScoped()
   @Get('expense-actual-summary')
   async getActualExpenseSummary(@Param('caseId') caseId: string, @Req() req: AuthRequest) {
+    await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
     return this.caseBalanceService.getActualExpenseSummary(req.user.tenantId, caseId);
   }
 
