@@ -92,6 +92,62 @@ describeAdvanceDb('R06b — sahip ataması belge ve ikinci kişi ister', () => {
     });
   });
 
+  describe('S9 (23) — ayrılmış müvekkilin kendi dönemindeki hareketi', () => {
+    const DATED = 'Dekont 15.03.2026 tarihli; müvekkil o tarihte dosyadaydı';
+    /** B'nin 200 TL avansı var ve dosyadan ayrılmış; A'ya yazılmış 1.000 aslında onundur. */
+    const detachedB = async () => {
+      await t.addB();
+      await t.credit(t.b, 200);
+      const ledgerId = await t.credit(t.a, 1000);
+      await t.db.caseClient.delete({ where: { id: t.linkB } });
+      return { ledgerId, supersedesId: (await ownersOf(ledgerId))[0].id };
+    };
+    const clientRow = async (id: string): Promise<Row | undefined> =>
+      (await t.http.get(t.w.adminId, `/cases/${t.w.caseId}/balance/ownership`)).body.clients.find((client: Row) => client.id === id);
+
+    it('belge, tarihli gerekçe ve ikinci kişiyle düzeltilir; dosya bağı, erişim, bildirim ve yeni yazım açılmaz', async () => {
+      const { ledgerId, supersedesId } = await detachedB();
+      expect(await clientRow(t.b)).toMatchObject({ linked: false, detached: true });
+      const undated = await t.requestOwner(ledgerId, t.b, { supersedesId });
+      expect([undated.status, undated.body.code]).toEqual([400, 'ADVANCE_DETACHED_PERIOD_REQUIRED']);
+      const id = await open(ledgerId, t.b, { supersedesId, reason: DATED });
+      expect((await requests())[0].savedIntent).toMatchObject({ detached: true, reason: DATED });
+      const before = await t.snapshot();
+      expect((await t.approve(id)).status).toBe(201);
+      expect((await ownersOf(ledgerId)).map((o) => o.clientId)).toEqual([t.a, t.b]);
+      const { owners: _owners, ...rest } = before;
+      expect(await t.snapshot()).toMatchObject(rest);
+      expect(await t.db.caseClient.count({ where: { caseId: t.w.caseId, clientId: t.b } })).toBe(0);
+      expect(await clientRow(t.b)).toMatchObject({ linked: false, detached: true });
+      for (const path of ['credit', 'debit', 'expense-actual'] as const) expect((await t.write(path, t.b, 1)).body.code).toBe('ADVANCE_CLIENT_INVALID');
+    });
+
+    it('bu dosyada izi olmayan müvekkil, başka büronunki ve olmayan kimlik aynı ret; kaynağı silinmiş satır ayrılmış müvekkile de atanamaz (22)', async () => {
+      const { ledgerId, supersedesId } = await detachedB();
+      const stranger = (await t.db.client.create({ data: { tenantId: t.w.tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Izsiz' } })).id;
+      const foreign = (await t.db.client.create({ data: { tenantId: t.w.foreignTenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Yabanci' } })).id;
+      const bodies = [];
+      for (const clientId of [stranger, foreign, 'yok']) {
+        const res = await t.requestOwner(ledgerId, clientId, { supersedesId, reason: DATED });
+        expect([res.status, res.body.code]).toEqual([400, 'ADVANCE_CLIENT_INVALID']);
+        bodies.push(JSON.stringify(res.body));
+      }
+      expect(new Set(bodies).size).toBe(1);
+      await t.db.client.delete({ where: { id: foreign } });
+      const broken = await t.legacy(50, null, { source: 'expense_payment:yok', sourceId: 'yok' });
+      expect((await t.requestOwner(broken, t.b, { reason: DATED })).body.code).toBe('BALANCE_LEDGER_OWNER_NOT_ASSIGNABLE');
+      expect(await requests()).toEqual([]);
+    });
+
+    it('talepten sonra müvekkil yeniden bağlanırsa durum değişmiştir: onay yazılmaz', async () => {
+      const { ledgerId, supersedesId } = await detachedB();
+      const id = await open(ledgerId, t.b, { supersedesId, reason: DATED });
+      await t.db.caseClient.create({ data: { caseId: t.w.caseId, clientId: t.b, role: 'ORTAK_ALACAKLI' } });
+      expect((await t.approve(id)).body.code).toBe('OFFICE_APPROVAL_REQUEST_STALE');
+      expect(await ownersOf(ledgerId)).toHaveLength(1);
+    });
+  });
+
   describe('S13 — evrak ve farklı ikinci kişi', () => {
     it('talep hiçbir kayıt yazmaz ve ekranda onay bekler; talep eden onaylayamaz; ikinci kişi onaylayınca sahip, belge ve iki kişi yazılır', async () => {
       const ledgerId = await t.legacy(500);

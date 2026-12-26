@@ -14,7 +14,7 @@ const row = (id: string, state: string, clientId: string | null, history: unknow
 const documented = { id: 'kayit-1', clientId: 'b', basis: 'DOCUMENTED', version: 1, reason: 'Sentetik gerekçe', documentRef: 'SENT-1', createdAt: '2026-11-01T10:00:00.000Z' };
 const OWNERSHIP = {
   caseId: 'case-1', selectionRequired: true, canWrite: true, canPostActualExpense: true,
-  clients: [{ id: 'a', name: 'Müvekkil A', linked: true }, { id: 'b', name: 'Müvekkil B', linked: true }, { id: 'eski', name: 'Ayrılmış', linked: false }],
+  clients: [{ id: 'a', name: 'Müvekkil A', linked: true }, { id: 'b', name: 'Müvekkil B', linked: true }, { id: 'eski', name: 'Müvekkil C', linked: false, detached: true }, { id: 'izsiz', name: 'Eski kayıt', linked: false, detached: false }],
   documents: ['b', 'SENT-9', 'SENT-10'].map((id) => ({ id, title: `Evrak ${id}`, createdAt: '2026-10-10T10:00:00.000Z' })),
   rows: [row('belirsiz', 'UNDETERMINED', null), row('kayitli', 'RECORDED', 'b', [documented]), row('turetilen', 'DERIVED', 'a'), row('kayip', 'SOURCE_UNVERIFIED', null)],
 };
@@ -580,6 +580,17 @@ describe('Masraf avansı hareketleri', () => {
     await effect();
     fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
     await waitFor(() => expect(posts()[1]?.body).toEqual({ clientId: 'a', reason: 'Düzeltme', documentRef: 'SENT-10', supersedesId: 'kayit-1' }));
+  });
+
+  it('R06b S9: ayrılmış müvekkil yalnız belgeli düzeltmede, "ayrılmış" yazısıyla seçilir; tarih istenir', async () => {
+    await openForm();
+    const options = () => within(screen.getByLabelText('Hareketin müvekkili')).getAllByRole('option').map((o) => o.textContent);
+    expect(options()).toEqual(['Müvekkil seçin', 'Müvekkil A', 'Müvekkil B']);
+    fireEvent.click(screen.getByRole('button', { name: 'Vazgeç' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Müvekkili düzelt' }));
+    expect(options()).toEqual(['Müvekkil seçin', 'Müvekkil A', 'Müvekkil B', 'Müvekkil C (ayrılmış)']);
+    set('Hareketin müvekkili', 'eski');
+    expect(screen.getByRole('note')).toHaveTextContent('tarihi yazın');
   });
 
   it('R06b A2: talepten önce iki müvekkilin önce / sonra avansı ve açık görünür; etki okunamazsa talep gönderilmez', async () => {

@@ -90,6 +90,8 @@ export interface ClientAdvance {
 export interface CaseOwnership {
   /** Dosyaya bugün bağlı müvekkiller: `Case.clientId` ∪ `CaseClient` (rol ayrımı yok; K5-A). */
   readonly linkedClientIds: ReadonlySet<string>;
+  /** Dosyada adıyla kayıtlı izi olan müvekkiller (bağlılar dahil); bağlı olmayan, dosyadan ayrılmış müvekkildir (R06b S9). */
+  readonly namedClientIds: ReadonlySet<string>;
   readonly ledger: readonly LedgerOwner[];
   /** Kaynağı silinmiş / çelişen satır var mı (K7)? Dosya ekstresini durdurur; ikinci müvekkil izi sayılmaz. */
   readonly hasBrokenSource: boolean;
@@ -282,6 +284,7 @@ export async function loadCaseOwnership(
 
   return {
     linkedClientIds,
+    namedClientIds: named,
     ledger,
     hasBrokenSource,
     unattributedOffsetIds,

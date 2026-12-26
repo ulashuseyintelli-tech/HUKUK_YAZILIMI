@@ -16,7 +16,7 @@ import { OfficeApprovalDomainSyncService } from '../office-approval/office-appro
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { listAdvanceEvidence, requireAdvanceEvidence } from './advance-evidence';
 import { advanceLimits, advanceNotes, lockCaseAdvance, ownerChangeImpact, ownerChangeNote, type OwnerChangeImpact } from './advance-sufficiency';
-import { advanceClientName, assertAdvanceActor, clientSelectionRequired, isAdvanceActor, requireLinkedClient } from './balance-ledger-owner';
+import { advanceClientName, assertAdvanceActor, clientSelectionRequired, correctableClient, isAdvanceActor, requireDetachedPeriod } from './balance-ledger-owner';
 import type { AssignBalanceLedgerOwnerDto } from './balance-ledger-owner.dto';
 
 const changed = () =>
@@ -28,6 +28,8 @@ interface OwnerIntent extends LedgerCorrectionIntent {
   readonly documentId: string;
   readonly supersedesId: string | null;
   readonly unattributedOffset: boolean;
+  /** Yeni müvekkil dosyadan ayrılmış mı (S9-23)? */
+  readonly detached: boolean;
   /** Eski (varsa) ve yeni sahibin önce / sonra avansı; onayda aynı olmalıdır (A2). */
   readonly impact: readonly OwnerChangeImpact[];
 }
@@ -68,7 +70,7 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
         })
       : [];
     const ownerById = new Map(ownership.ledger.map((row) => [row.id, row]));
-    const clientIds = new Set([...ownership.linkedClientIds, ...ownership.ledger.flatMap((row) => row.clientId ?? []), ...rows.flatMap((row) => row.owners.map((o) => o.clientId))]);
+    const clientIds = new Set([...ownership.namedClientIds, ...ownership.ledger.flatMap((row) => row.clientId ?? []), ...rows.flatMap((row) => row.owners.map((o) => o.clientId))]);
     const clients = await this.clientNames(this.prisma, tenantId, [...clientIds]);
     const canWrite = await isAdvanceActor(this.prisma, tenantId, userId);
     const documents = canWrite ? await listAdvanceEvidence(this.prisma, { tenantId, caseId, userId }) : [];
@@ -96,6 +98,8 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
         id,
         name,
         linked: ownership.linkedClientIds.has(id),
+        /** Dosyadan ayrılmış ama bu dosyada kayıtlı izi var: yalnız belgeli düzeltmede seçilebilir. */
+        detached: !ownership.linkedClientIds.has(id) && ownership.namedClientIds.has(id),
         ...availableAdvance(id),
       })),
       rows: rows.map(({ owners, ...row }) => {
@@ -182,7 +186,7 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`balance-ledger-owner|${tenantId}|${ledgerId}`}, 0))`;
     // Sahip değişince müvekkilin kullanılabilir avansı da değişir: eş zamanlı gider ya eski ya yeni sahipliği bütün olarak görür.
     await lockCaseAdvance(tx, tenantId, caseId);
-    const { ownership, movement, clientId, current, impact, names } = await this.target(tx, tenantId, caseId, ledgerId, dto.clientId);
+    const { ownership, movement, clientId, detached, current, impact, names } = await this.target(tx, tenantId, caseId, ledgerId, dto.clientId);
     const unattributedOffset = ownership.unattributedOffsetIds.has(ledgerId);
     if (unattributedOffset && dto.offsetReviewed !== true) {
       throw new ConflictException({
@@ -190,6 +194,7 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
         message: 'Bu eski mahsubun hangi müvekkile ait olduğu dağıtım kaydında yazmıyor; öteki hareketlerle birlikte atanamaz. Dağıtım kaydını ayrıca inceleyip bunu belirterek yeniden gönderin.',
       });
     }
+    if (detached) requireDetachedPeriod(dto.reason);
     if ((dto.supersedesId ?? null) !== (current?.id ?? null)) throw changed();
     if (current?.clientId === clientId) {
       throw new ConflictException({ code: 'BALANCE_LEDGER_OWNER_UNCHANGED', message: 'Hareket zaten bu müvekkile kayıtlı.' });
@@ -197,7 +202,7 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
     const document = await requireAdvanceEvidence(tx, { tenantId, caseId, userId }, dto.documentRef);
     const intent: OwnerIntent = {
       version: 'BALANCE_LEDGER_OWNER_V1', caseId, balanceLedgerId: ledgerId, clientId, previousClientId: current?.clientId ?? null, supersedesId: current?.id ?? null,
-      amount: movement.amount.toFixed(2), currency: movement.currency, movementDate: movement.createdAt.toISOString(), unattributedOffset, impact,
+      amount: movement.amount.toFixed(2), currency: movement.currency, movementDate: movement.createdAt.toISOString(), unattributedOffset, detached, impact,
       reason: dto.reason, documentId: document.id,
       display: { clientName: names.get(clientId)!, previousClientName: (current && names.get(current.clientId)) ?? null, documentTitle: document.title },
     };
@@ -220,12 +225,12 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
           : 'Bu hareketin bağlı olduğu kayıt bulunamıyor ya da çelişiyor; elle atanamaz.',
       });
     }
-    const clientId = requireLinkedClient(ownership, selected);
+    const { clientId, detached } = correctableClient(ownership, selected);
     const current = await tx.balanceLedgerOwner.findFirst({ where: { tenantId, balanceLedgerId: ledgerId }, orderBy: { version: 'desc' } });
     const from = current && current.clientId !== clientId ? current.clientId : null;
     const impact = ownerChangeImpact(ownership, ledgerId, from, clientId, balance.currency);
     const names = await this.clientNames(tx, tenantId, impact.map((entry) => entry.clientId));
-    return { ownership, movement, clientId, current, impact, names };
+    return { ownership, movement, clientId, detached, current, impact, names };
   }
 
   private async clientNames(db: Prisma.TransactionClient, tenantId: string, ids: string[]): Promise<Map<string, string>> {

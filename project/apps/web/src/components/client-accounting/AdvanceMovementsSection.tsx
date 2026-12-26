@@ -145,13 +145,13 @@ function MovementRow({ row, canWrite, nameOf, open, onOpen, children }: {
   );
 }
 
-function ClientSelect({ id, data, value, onChange }: { id: string; data: AdvanceOwnership; value: string; onChange: (value: string) => void }) {
+function ClientSelect({ id, data, value, onChange, withDetached = false }: { id: string; data: AdvanceOwnership; value: string; onChange: (value: string) => void; withDetached?: boolean }) {
   return (
     <div>
       <label htmlFor={id} className="block text-xs font-medium text-gray-600 mb-1">Hareketin müvekkili</label>
       <select id={id} className={field} value={value} onChange={(e) => onChange(e.target.value)}>
         <option value="">Müvekkil seçin</option>
-        {data.clients.filter((c) => c.linked).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        {data.clients.filter((c) => c.linked || (withDetached && c.detached)).map((c) => <option key={c.id} value={c.id}>{c.linked ? c.name : `${c.name} (ayrılmış)`}</option>)}
       </select>
     </div>
   );
@@ -275,7 +275,7 @@ function OwnerForm({ caseId, row, data, onCancel, onDone }: {
 
   return (
     <form onSubmit={submit} aria-label="Hareketin müvekkilini belirle" className="grid gap-3 p-2 sm:grid-cols-3">
-      <ClientSelect id={`owner-client-${row.id}`} data={data} value={clientId} onChange={setClientId} />
+      <ClientSelect id={`owner-client-${row.id}`} data={data} value={clientId} onChange={setClientId} withDetached />
       <div>
         <label htmlFor={`owner-reason-${row.id}`} className="block text-xs font-medium text-gray-600 mb-1">Gerekçe</label>
         <input id={`owner-reason-${row.id}`} maxLength={500} className={field} value={reason} onChange={(e) => setReason(e.target.value)} />
@@ -299,6 +299,9 @@ function OwnerForm({ caseId, row, data, onCancel, onDone }: {
             </p>
           ))}
         </div>
+      )}
+      {data.clients.some((c) => c.id === clientId && c.detached) && (
+        <p role="note" className="text-xs text-amber-800 sm:col-span-3">Bu müvekkil dosyadan ayrılmış. Gerekçeye, hareketin onun dosyada olduğu döneme ait olduğunu gösteren tarihi yazın (örnek: 15.03.2026). Dosyaya erişimi açılmaz, bildirim gönderilmez.</p>
       )}
       {row.unattributedOffset && (
         <label className="text-xs text-amber-800 sm:col-span-3">
