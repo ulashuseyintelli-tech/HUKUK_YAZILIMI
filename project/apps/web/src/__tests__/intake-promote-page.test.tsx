@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import IntakePromotePage from "@/app/(dashboard)/client-intake/[id]/promote/page";
 import { api } from "@/lib/api";
 
+vi.mock("next/navigation", () => ({ useParams: () => ({ id: "s1" }) }));
 vi.mock("@/lib/api", () => ({
   api: {
     getIntakeSubmission: vi.fn(),
@@ -52,7 +53,7 @@ describe("IntakePromotePage (field-level promote)", () => {
   it("APPROVED soft alan → Aktar → onay modalı → promoteSoftField(fieldId, debtorId)", async () => {
     getIntakeSubmission.mockResolvedValue(sub([field()]));
     promoteSoftField.mockResolvedValue({ result: "PROMOTED", clientIntelStatementId: "cis1", submissionStatus: "COMPLETED" });
-    render(<IntakePromotePage params={{ id: "s1" }} />);
+    render(<IntakePromotePage />);
     await waitFor(() => expect(getIntakeSubmission).toHaveBeenCalledWith("s1"));
     await waitFor(() => screen.getByRole("button", { name: /^Aktar$/ }));
     fireEvent.click(screen.getByRole("button", { name: /^Aktar$/ }));
@@ -64,7 +65,7 @@ describe("IntakePromotePage (field-level promote)", () => {
   it("ADDRESS → Adres olarak aktar → street/city → promoteAddressField", async () => {
     getIntakeSubmission.mockResolvedValue(sub([field({ id: "fa", category: "ADDRESS", value: "X Sok 1 Kadıköy" })]));
     promoteAddressField.mockResolvedValue({ result: "PROMOTED", debtorAddressId: "da1", submissionStatus: "COMPLETED" });
-    render(<IntakePromotePage params={{ id: "s1" }} />);
+    render(<IntakePromotePage />);
     await waitFor(() => screen.getByRole("button", { name: /Adres olarak aktar/i }));
     fireEvent.click(screen.getByRole("button", { name: /Adres olarak aktar/i }));
     await waitFor(() => screen.getByLabelText("Sokak"));
@@ -79,7 +80,7 @@ describe("IntakePromotePage (field-level promote)", () => {
 
   it("ADDRESS → street/city boş → promote ÇAĞRILMAZ (validasyon)", async () => {
     getIntakeSubmission.mockResolvedValue(sub([field({ id: "fa", category: "ADDRESS", value: "ham adres" })]));
-    render(<IntakePromotePage params={{ id: "s1" }} />);
+    render(<IntakePromotePage />);
     await waitFor(() => screen.getByRole("button", { name: /Adres olarak aktar/i }));
     fireEvent.click(screen.getByRole("button", { name: /Adres olarak aktar/i }));
     await waitFor(() => screen.getByRole("button", { name: /Kalıcı olarak aktar/i }));
@@ -90,7 +91,7 @@ describe("IntakePromotePage (field-level promote)", () => {
 
   it("ASSET → 'aktarılamaz' DISABLED, promote çağrısı yok", async () => {
     getIntakeSubmission.mockResolvedValue(sub([field({ id: "fas", category: "ASSET", value: "Araç" })]));
-    render(<IntakePromotePage params={{ id: "s1" }} />);
+    render(<IntakePromotePage />);
     await waitFor(() => screen.getByRole("button", { name: /aktarılamaz/i }));
     const btn = screen.getByRole("button", { name: /aktarılamaz/i }) as HTMLButtonElement;
     expect(btn.disabled).toBe(true);
@@ -101,21 +102,21 @@ describe("IntakePromotePage (field-level promote)", () => {
 
   it("promotedRefId dolu → 'Aktarıldı' rozet, Aktar butonu YOK", async () => {
     getIntakeSubmission.mockResolvedValue(sub([field({ promotedRefType: "ClientIntelStatement", promotedRefId: "cis-old" })]));
-    render(<IntakePromotePage params={{ id: "s1" }} />);
+    render(<IntakePromotePage />);
     await waitFor(() => screen.getByText(/Aktarıldı/));
     expect(screen.queryByRole("button", { name: /^Aktar$/ })).toBeNull();
   });
 
   it("APPROVED olmayan alan → Aktar butonu YOK ('önce onaylanmalı')", async () => {
     getIntakeSubmission.mockResolvedValue(sub([field({ reviewStatus: "PENDING" })]));
-    render(<IntakePromotePage params={{ id: "s1" }} />);
+    render(<IntakePromotePage />);
     await waitFor(() => screen.getByText(/önce onaylanmalı/i));
     expect(screen.queryByRole("button", { name: /^Aktar$/ })).toBeNull();
   });
 
   it("toplu/submission-level aktar kontrolü YOK (yalnız field-level)", async () => {
     getIntakeSubmission.mockResolvedValue(sub([field(), field({ id: "f2", category: "STRATEGY", value: "Plan" })]));
-    render(<IntakePromotePage params={{ id: "s1" }} />);
+    render(<IntakePromotePage />);
     await waitFor(() => screen.getAllByRole("button", { name: /^Aktar$/ }));
     expect(screen.queryByRole("button", { name: /tümünü aktar|gönderimi aktar|toplu/i })).toBeNull();
   });
@@ -126,7 +127,7 @@ describe("F08 R03 PR-5 — aktarım ekranı yeteneği ve gönderim durumunu okur
 
   it("yetenek ucu gönderim kimliğiyle okunur", async () => {
     getIntakeSubmission.mockResolvedValue(sub([field()]));
-    render(<IntakePromotePage params={{ id: "s1" }} />);
+    render(<IntakePromotePage />);
     await screen.findByRole("button", { name: /^Aktar$/ });
     expect(getIntakePromotionCapability).toHaveBeenCalledWith("s1");
     expect(screen.queryByTestId("promotion-lock-notice")).toBeNull();
@@ -139,7 +140,7 @@ describe("F08 R03 PR-5 — aktarım ekranı yeteneği ve gönderim durumunu okur
   ])("%s: onaylı alan olsa da aktarım düğmesi ÇIKMAZ, açıklama görünür", async (_label, arrange, text) => {
     arrange();
     getIntakeSubmission.mockResolvedValue(sub([field(), approvedAddress()]));
-    render(<IntakePromotePage params={{ id: "s1" }} />);
+    render(<IntakePromotePage />);
     expect((await screen.findByTestId("promotion-lock-notice")).textContent).toMatch(text);
     expect(screen.queryByRole("button", { name: /^Aktar$/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Adres olarak aktar/ })).toBeNull();
@@ -151,7 +152,7 @@ describe("F08 R03 PR-5 — aktarım ekranı yeteneği ve gönderim durumunu okur
     ["CLIENT_SUBMITTED", /henüz incelemeye alınmamıştır/],
   ])("gönderim %s: yetki olsa da onaylı alanda aktarım düğmesi ÇIKMAZ", async (status, text) => {
     getIntakeSubmission.mockResolvedValue({ ...sub([field(), approvedAddress()]), status });
-    render(<IntakePromotePage params={{ id: "s1" }} />);
+    render(<IntakePromotePage />);
     expect((await screen.findByTestId("promotion-lock-notice")).textContent).toMatch(text);
     expect(screen.queryByRole("button", { name: /^Aktar$/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Adres olarak aktar/ })).toBeNull();
@@ -160,14 +161,14 @@ describe("F08 R03 PR-5 — aktarım ekranı yeteneği ve gönderim durumunu okur
 
   it("kısmen aktarılmış gönderimde kalan onaylı alan aktarılabilir", async () => {
     getIntakeSubmission.mockResolvedValue({ ...sub([field({ id: "f0", promotedRefId: "ref" }), field({ id: "f1" })]), status: "PARTIALLY_PROMOTED" });
-    render(<IntakePromotePage params={{ id: "s1" }} />);
+    render(<IntakePromotePage />);
     expect(await screen.findAllByRole("button", { name: /^Aktar$/ })).toHaveLength(1);
   });
 
   async function promoteAddress(result: Record<string, unknown>, after = sub([approvedAddress()])) {
     getIntakeSubmission.mockResolvedValue(after).mockResolvedValueOnce(sub([approvedAddress()]));
     promoteAddressField.mockResolvedValue(result);
-    render(<IntakePromotePage params={{ id: "s1" }} />);
+    render(<IntakePromotePage />);
     fireEvent.click(await screen.findByRole("button", { name: /Adres olarak aktar/ }));
     const boxes = await screen.findAllByRole("textbox");
     fireEvent.change(boxes[0], { target: { value: "Sentetik Sokak 1" } });

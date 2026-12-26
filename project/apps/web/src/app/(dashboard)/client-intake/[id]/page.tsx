@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { useParams } from "next/navigation";
 import {
   api,
   IntakeSubmissionDetail,
@@ -67,7 +68,8 @@ const PROMOTION_SCREEN_CATEGORIES = new Set<IntakeFieldCategory>([
   "PAYMENT_HISTORY", "STRATEGY", "ADDRESS",
 ]);
 
-export default function IntakeSubmissionDetailPage({ params }: { params: { id: string } }) {
+export default function IntakeSubmissionDetailPage() {
+  const params = useParams<{ id: string }>();
   const [sub, setSub] = useState<IntakeSubmissionDetail | null>(null);
   const [caseLabel, setCaseLabel] = useState("");
   const [notFound, setNotFound] = useState(false);

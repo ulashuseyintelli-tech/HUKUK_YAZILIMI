@@ -3,6 +3,8 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import IntakeFormPage from "@/app/intake/[token]/page";
 import * as intakeApi from "@/lib/intake-api";
 
+const route = vi.hoisted(() => ({ params: { token: "" } }));
+vi.mock("next/navigation", () => ({ useParams: () => route.params }));
 vi.mock("@/lib/intake-api", () => ({
   getIntakeForm: vi.fn(),
   submitIntake: vi.fn(),
@@ -16,7 +18,8 @@ describe("IntakeFormPage (public form)", () => {
 
   it("scope'a göre alanları render eder (PII yok, yalnız kategoriler)", async () => {
     getIntakeForm.mockResolvedValue({ title: "Bilgi Formu", scope: ["INCOME_SOURCE", "ADDRESS"] });
-    render(<IntakeFormPage params={{ token: "t1" }} />);
+    route.params = { token: "t1" };
+    render(<IntakeFormPage />);
     await waitFor(() => expect(screen.getByText("Gelir Kaynağı")).toBeTruthy());
     expect(screen.getByText("Adres")).toBeTruthy();
     expect(screen.getByText("Bilgi Formu")).toBeTruthy();
@@ -25,7 +28,8 @@ describe("IntakeFormPage (public form)", () => {
   it("dolu alanla submit → submitIntake çağrılır → teşekkür ekranı", async () => {
     getIntakeForm.mockResolvedValue({ title: "Bilgi Formu", scope: ["INCOME_SOURCE"] });
     submitIntake.mockResolvedValue({ ok: true });
-    render(<IntakeFormPage params={{ token: "t2" }} />);
+    route.params = { token: "t2" };
+    render(<IntakeFormPage />);
     await waitFor(() => screen.getByText("Gelir Kaynağı"));
 
     const textarea = screen.getAllByRole("textbox")[0];
@@ -41,7 +45,8 @@ describe("IntakeFormPage (public form)", () => {
 
   it("boş submit → validasyon, submitIntake çağrılmaz", async () => {
     getIntakeForm.mockResolvedValue({ title: "Bilgi Formu", scope: ["INCOME_SOURCE"] });
-    render(<IntakeFormPage params={{ token: "t3" }} />);
+    route.params = { token: "t3" };
+    render(<IntakeFormPage />);
     await waitFor(() => screen.getByText("Gelir Kaynağı"));
     fireEvent.click(screen.getByRole("button", { name: /Gönder/i }));
     await waitFor(() => expect(screen.getByText(/en az bir alan/i)).toBeTruthy());
@@ -50,7 +55,8 @@ describe("IntakeFormPage (public form)", () => {
 
   it("geçersiz token → generic geçersiz mesajı", async () => {
     getIntakeForm.mockRejectedValue(new Error("Bağlantı geçersiz veya süresi dolmuş."));
-    render(<IntakeFormPage params={{ token: "bad" }} />);
+    route.params = { token: "bad" };
+    render(<IntakeFormPage />);
     await waitFor(() => expect(screen.getByText(/Bağlantı geçersiz/i)).toBeTruthy());
   });
 });

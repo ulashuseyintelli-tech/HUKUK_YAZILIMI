@@ -30,7 +30,8 @@
   },
   "pnpm": {
     "overrides": {
-      "@aws-sdk/xml-builder>fast-xml-parser": "5.3.8"
+      "@aws-sdk/xml-builder>fast-xml-parser": "5.3.8",
+      "next>sharp": "0.35.5"
     }
   },
   "engines": {
