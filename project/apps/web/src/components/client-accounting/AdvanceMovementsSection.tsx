@@ -154,6 +154,7 @@ function MovementRow({ row, canWrite, nameOf, open, onOpen, children }: {
             : row.state === 'SOURCE_UNVERIFIED' ? <Badge variant="secondary">Kaynağı doğrulanamadı</Badge>
               : nameOf(row.clientId)}
           {row.unattributedOffset && <div className="text-xs text-amber-800">Alacaklısı yazılmamış eski mahsup; ayrı incelenir.</div>}
+          {row.assignRefusal && <div className="text-xs text-amber-800">{row.assignRefusal}</div>}
           {row.pendingApproval && <div className="text-xs text-amber-800">Müvekkil belirleme talebi onay bekliyor.</div>}
           {documented.map((record) => (
             <div key={record.id} className="text-xs text-gray-500">

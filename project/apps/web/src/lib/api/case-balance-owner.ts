@@ -25,6 +25,8 @@ export interface AdvanceMovement {
   state: LedgerOwnerState;
   clientId: string | null;
   assignable: boolean;
+  /** Kaynağı doğrulanamadığı için atanamıyorsa nedeni. */
+  assignRefusal?: string;
   /** Alacaklısı yazılmamış eski mahsup: ayrı incelenir. */
   unattributedOffset?: boolean;
   /** Bu hareket için onay bekleyen atama talebi var. */

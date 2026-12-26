@@ -188,6 +188,60 @@ describeAdvanceDb('R06b — sahip ataması belge ve ikinci kişi ister', () => {
     });
   });
 
+  describe('S9 (22) — kaynağı doğrulanamayan satır elle sahiplendirilmez', () => {
+    const statementCode = async (clientId: string) => (await t.http.post(t.w.adminId, `/client-statements/case/${t.w.caseId}`, {
+      periodStart: new Date(Date.now() - 30 * 86_400_000).toISOString(), periodEnd: new Date(Date.now() + 86_400_000).toISOString(), clientId,
+    })).body.code;
+
+    it('kayıt numarası dolu ama kaydı bulunamayan satır atanamaz; liste, önizleme ve talep aynı nedeni verir, avans açılmaz', async () => {
+      await t.addB();
+      const ledgerId = await t.legacy(300, null, { sourceId: 'silinmis-odeme' });
+      const before = await t.snapshot();
+      expect(await listed(ledgerId)).toMatchObject({ state: 'UNDETERMINED', assignable: false, assignRefusal: expect.stringContaining('doğrulanamayan hareket') });
+      for (const res of [
+        await t.http.get(t.w.adminId, `/cases/${t.w.caseId}/balance/ledger/${ledgerId}/owner/preview?clientId=${t.b}`), await t.requestOwner(ledgerId, t.b),
+      ]) expect([res.status, res.body.code]).toEqual([409, 'BALANCE_LEDGER_OWNER_NOT_ASSIGNABLE']);
+      expect([await requests(), await t.snapshot(), (await t.shownAdvances())[t.b]]).toEqual([[], before, '0.00']);
+      // Çözümü "Müvekkili belirle" olmayan satır için o yol önerilmez.
+      const note = (await t.http.get(t.w.adminId, `/cases/${t.w.caseId}/balance/ownership`)).body.clients.find((client: Row) => client.id === t.b).availableAdvanceNote;
+      expect(note).toContain('kaynağı doğrulanamayan');
+      expect(note).not.toContain('Müvekkili belirle');
+    });
+
+    it("A'nın ödemesini gösteren satır B'ye atanamaz; ödemeyi ikinci kez sayan satır A'ya da atanamaz", async () => {
+      await t.addB();
+      const paymentId = await t.payA(1000);
+      const twice = await t.legacy(1000, null, { sourceId: paymentId });
+      expect(await listed(twice)).toMatchObject({ assignable: false });
+      for (const clientId of [t.a, t.b]) expect((await t.requestOwner(twice, clientId)).body.code).toBe('BALANCE_LEDGER_OWNER_NOT_ASSIGNABLE');
+      expect((await t.shownAdvances())[t.b]).toBe('0.00');
+    });
+
+    it('gösterdiği kayıt sağlam ama sahibi yanlış yazılmış satır yalnız kaydın müvekkiline düzeltilir ve ekstre açılır', async () => {
+      await t.addB();
+      const paymentId = await t.payA(1000);
+      const { id: ledgerId } = await t.db.balanceLedger.findFirstOrThrow({ where: { tenantId: t.w.tenantId, sourceId: paymentId } });
+      await t.db.balanceLedger.update({ where: { id: ledgerId }, data: { source: 'manual' } });
+      await t.db.balanceLedgerOwner.create({ data: { tenantId: t.w.tenantId, balanceLedgerId: ledgerId, clientId: t.b, basis: 'SELECTED', createdById: t.w.adminId } });
+      const supersedesId = (await ownersOf(ledgerId))[0].id;
+      expect(await statementCode(t.a)).toBe('CLIENT_STATEMENT_OWNERSHIP_UNDETERMINED');
+      const third = (await t.addClient('Ucuncualacakli')).id;
+      expect((await t.requestOwner(ledgerId, third, { supersedesId })).body).toMatchObject({ code: 'BALANCE_LEDGER_OWNER_NOT_ASSIGNABLE', message: expect.stringContaining('başka bir müvekkile ait') });
+      expect(await listed(ledgerId)).toMatchObject({ state: 'RECORDED', assignable: true });
+      expect((await t.assign(ledgerId, t.a, supersedesId)).status).toBe(201);
+      expect([await statementCode(t.a), await statementCode(t.b)]).toEqual([undefined, undefined]);
+    });
+
+    it('talepten sonra kaynağı doğrulanamaz hâle gelen satır onayda yazılmaz', async () => {
+      await t.addB();
+      const ledgerId = await t.legacy(300);
+      const id = await open(ledgerId, t.b);
+      await t.db.balanceLedger.update({ where: { id: ledgerId }, data: { sourceId: 'silinmis-odeme' } });
+      expect((await t.approve(id)).body.code).toBe('BALANCE_LEDGER_OWNER_NOT_ASSIGNABLE');
+      expect(await ownersOf(ledgerId)).toEqual([]);
+    });
+  });
+
   describe('S13 — evrak ve farklı ikinci kişi', () => {
     it('talep hiçbir kayıt yazmaz ve ekranda onay bekler; talep eden onaylayamaz; ikinci kişi onaylayınca sahip, belge ve iki kişi yazılır', async () => {
       const ledgerId = await t.legacy(500);

@@ -605,6 +605,13 @@ describe('Masraf avansı hareketleri', () => {
     expect(screen.getAllByText('Avans mahsubu (incelemede)')).toHaveLength(1);
   });
 
+  it('S9 (22): kaynağı doğrulanamayan satırda atama düğmesi yoktur, nedeni yazılır', async () => {
+    data = { ...OWNERSHIP, rows: [{ ...row('bozuk', 'UNDETERMINED', null), assignable: false, assignRefusal: 'Bu hareketin kaynağı doğrulanamadı; elle atanamaz.' }] };
+    show();
+    expect(await screen.findByText('Bu hareketin kaynağı doğrulanamadı; elle atanamaz.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Müvekkili belirle' })).toBeNull();
+  });
+
   describe('S41 / K-8: müvekkilin sayfasında liste o müvekkile daralır', () => {
     const own = { ...row('kendi', 'RECORDED', 'b', [documented]), assignable: false };
     const NARROW = { ...OWNERSHIP, narrowed: true, clients: [{ id: 'b', name: 'Müvekkil B', linked: true, availableAdvance: '200.00' }], rows: [own] };

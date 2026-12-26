@@ -32,6 +32,10 @@ const SOURCE_ISSUE_LABELS: Record<LedgerSourceIssue, string> = {
   RECORD_MISMATCH: 'gösterdiği kayıtla tutarı ya da yönü uyuşmayan hareket',
   OWNER_MISMATCH: 'yazılı müvekkili gösterdiği kayıtla uyuşmayan hareket',
 };
+/** Belgeli atamanın ret nedeni (S9-22); ekstrenin durma nedeniyle aynı ad kullanılır. Caller: BalanceLedgerOwnerService (liste, önizleme, talep, onay). */
+export const ledgerAssignRefusal = (issue: LedgerSourceIssue): string => (issue === 'OWNER_MISMATCH'
+  ? 'Bu hareketin gösterdiği kayıt başka bir müvekkile ait; hareket yalnız kaydın müvekkiline yazılabilir.'
+  : `Bu hareketin kaynağı doğrulanamadı (${SOURCE_ISSUE_LABELS[issue]}); elle atanamaz.`);
 
 /** Bakiyeyi oynatan dağıtım satırı türleri (`ClientStatementService.collect` ile aynı küme). */
 const BALANCE_LINE_TYPES = ['CLIENT_PAYABLE', 'CLIENT_EXPENSE_REIMBURSEMENT'] as const;
@@ -134,6 +138,11 @@ export interface CaseOwnership {
   readonly dispositionOffsetIds: ReadonlySet<string>;
   /** S10 — kaynağı doğrulanamayan ve bu müvekkilin bakiyesini etkileyen satırların nedenleri (sıralı). Yalnız dosya ekstresi okur; `state` değişmez. */
   unverifiedSources(clientId: string): LedgerSourceIssue[];
+  /**
+   * S9 (22) — satır `clientId` müvekkiline yazılırsa ekstreyi durduracak neden; yoksa null. `clientId` verilmezse kime yazılırsa yazılsın
+   * süren neden. Caller: BalanceLedgerOwnerService (liste, önizleme, talep, onay).
+   */
+  assignmentIssue(ledgerId: string, clientId?: string): LedgerSourceIssue | null;
   /** Bu müvekkili dosyada adlandıran bir bağ ya da kayıt var mı? */
   namesClient(clientId: string): boolean;
   /** Bu müvekkilden başkasının izi var mı (adı bilinen ya da artık bulunamayan)? */
@@ -387,22 +396,23 @@ export async function loadCaseOwnership(
     const record = source && 'id' in source ? recordOf(source, credit) : null;
     const recorded = row.owners?.[0]?.clientId ?? null;
     const key = record && `${record.key}|${credit ? 'CREDIT' : row.type}`;
-    let issue: LedgerSourceIssue | null = null;
-    if (record?.owner && recorded && record.owner !== recorded) issue = 'OWNER_MISMATCH';
-    else if (target && 'issue' in target) issue = target.issue;
+    let issue: LedgerSourceIssue | null = null; // satırın sahibinden bağımsız neden
+    if (target && 'issue' in target) issue = target.issue;
     else if (target && !record) issue = target.kinds.length === 1 ? 'MISSING_RECORD' : 'UNVERIFIABLE_TEXT';
     else if (target && record && !(
       record.owner && row.currency === record.currency && record.amounts.length === 1 && amount.abs().equals(record.amounts[0]) &&
       (credit ? amount.gt(0) && !target.reversal : row.type === 'DEBIT' && amount.lt(0))
     )) issue = 'RECORD_MISMATCH';
     const owners = [recorded, record?.owner ?? null, ledger[index].clientId].filter((client): client is string => !!client);
-    return { key, issue, owners, recognised: !!ref };
+    return { key, issue, owners, recorded, recordOwner: record?.owner, recognised: !!ref };
   });
-  const unverified = checked.map((entry) => ({
-    ...entry,
+  const ownerMismatch = (recordOwner: string | undefined, owner: string | null) => (recordOwner && owner && recordOwner !== owner ? 'OWNER_MISMATCH' as const : null);
+  const unverified = checked.map((entry) => {
     // Aynı kaydı ikinci kez sayan, biçimi tanınmayan satır da doğrulanmış değildir.
-    issue: entry.issue ?? (!entry.recognised && entry.key && checked.filter((other) => other.key === entry.key).length > 1 ? 'RECORD_MISMATCH' as const : null),
-  }));
+    const sourceIssue = entry.issue ?? (!entry.recognised && entry.key && checked.filter((other) => other.key === entry.key).length > 1 ? 'RECORD_MISMATCH' as const : null);
+    return { ...entry, sourceIssue, issue: ownerMismatch(entry.recordOwner, entry.recorded) ?? sourceIssue };
+  });
+  const checkedById = new Map(rows.map((row, index) => [row.id, unverified[index]]));
 
   return {
     linkedClientIds,
@@ -416,6 +426,10 @@ export async function loadCaseOwnership(
     },
     unverifiedSources: (clientId) => [...new Set(unverified.flatMap(({ issue, owners }) =>
       (issue && (owners.length === 0 || owners.includes(clientId)) ? [issue] : [])))].sort(),
+    assignmentIssue: (ledgerId, clientId) => {
+      const entry = checkedById.get(ledgerId);
+      return entry ? entry.sourceIssue ?? ownerMismatch(entry.recordOwner, clientId ?? null) : null;
+    },
     namesClient: (clientId) => named.has(clientId),
     hasOtherClient: (clientId) => unknownClient || [...named].some((client) => client !== clientId),
     undeterminedSources: (clientId) => {
@@ -447,7 +461,7 @@ export async function loadCaseOwnership(
         if (owner.clientId) own = own.plus(amount);
         else {
           unassigned = unassigned.plus(amount);
-          if (owner.state === 'UNDETERMINED') hasAssignable = true;
+          if (owner.state === 'UNDETERMINED' && !unverified[index].sourceIssue) hasAssignable = true;
           else hasUnverifiable = true;
         }
       });

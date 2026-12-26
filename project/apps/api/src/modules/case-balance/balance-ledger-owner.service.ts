@@ -6,7 +6,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { sharedCaseAdvanceRefusal } from '../client-settlement/shared-case-advance';
-import { loadCaseOwnership, lockCaseOwnership } from '../client-statement/client-statement-case-ownership';
+import { ledgerAssignRefusal, loadCaseOwnership, lockCaseOwnership } from '../client-statement/client-statement-case-ownership';
 import {
   assertLedgerCorrectionCurrent, BALANCE_LEDGER_OWNER_ACTION_CODE, BALANCE_LEDGER_OWNER_TARGET_TYPE, ledgerCorrectionKey,
   ledgerCorrectionUnavailable, requireRequesterAuthority, type LedgerCorrectionIntent,
@@ -130,8 +130,11 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
       rows: rows.map(({ owners, ...row }) => {
         // İki okuma arasında yazılmış satır bir sonraki yenilemede çözülür; o ana kadar atanamaz.
         const owner = ownerById.get(row.id) ?? { state: 'SOURCE_UNVERIFIED' as const, clientId: null };
+        const correctable = !narrowed && (owner.state === 'RECORDED' || owner.state === 'UNDETERMINED');
+        const issue = correctable ? ownership.assignmentIssue(row.id) : null;
         return {
-          ...row, state: owner.state, clientId: owner.clientId, assignable: !narrowed && (owner.state === 'RECORDED' || owner.state === 'UNDETERMINED'),
+          ...row, state: owner.state, clientId: owner.clientId, assignable: correctable && !issue,
+          ...(issue ? { assignRefusal: ledgerAssignRefusal(issue) } : {}),
           unattributedOffset: ownership.unattributedOffsetIds.has(row.id), pendingApproval: pending.has(row.id),
           ...(ownership.dispositionOffsetIds.has(row.id) ? { offsetInReview: true } : {}),
           history: owners.map((record) => ({ ...record, documentRef: documentLabel(record.documentRef) })),
@@ -257,6 +260,9 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
       });
     }
     const { clientId, detached } = correctableClient(ownership, selected);
+    // S9 (22): ekstreyi durduran kaynak evrakla da sahiplendirilmez; kaydı bilinen satır başka müvekkile yazılmaz.
+    const issue = ownership.assignmentIssue(ledgerId, clientId);
+    if (issue) throw new ConflictException({ code: 'BALANCE_LEDGER_OWNER_NOT_ASSIGNABLE', message: ledgerAssignRefusal(issue) });
     const current = await tx.balanceLedgerOwner.findFirst({ where: { tenantId, balanceLedgerId: ledgerId }, orderBy: { version: 'desc' } });
     const from = current && current.clientId !== clientId ? current.clientId : null;
     const impact = ownerChangeImpact(ownership, ledgerId, from, clientId, balance.currency);
