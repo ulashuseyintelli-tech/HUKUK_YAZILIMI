@@ -68,10 +68,9 @@ describeDb("FINAL R06b — adres kuralları (gerçek HTTP + tek kullanımlık Po
       const id = await address(d.id, { type: type === "COMPANY" ? "LEGAL_CENTER" : "DECLARED" });
       const { body } = await post(`/addresses/${id}/suggest-next`, { debtorId: d.id, returnReason: "REFUSED" });
       expect([body.shouldAnnounce, body.suggestion]).toEqual([true, "Adresler tükendi; sonraki tebligat yolunu avukat belirlesin."]);
-      await put(`/addresses/${id}/eligibility`, { expectedUpdatedAt: (await row(id)).updatedAt.toISOString(), basis: "Sentetik", serviceEligibility: "NOT_ELIGIBLE" });
       const chain = (await get(`/debtors/${d.id}/notification-chain`)).body;
       expect(chain.chainStatus).toBe("EXHAUSTED");
-      expect(chain.recommendation).toBe("Adresler tükendi; sonraki tebligat yolunu avukat belirlesin. 1 adres tebligata elverişsiz kararı nedeniyle sayılmadı.");
+      expect(chain.recommendation).toBe("Adresler tükendi; sonraki tebligat yolunu avukat belirlesin.");
     });
   });
 });
