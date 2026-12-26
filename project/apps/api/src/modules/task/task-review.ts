@@ -116,3 +116,10 @@ export function reviewEventForDecision(decision: TaskReviewDecision): string {
   if (decision === TASK_REVIEW_DECISION.REQUEST_REVISION) return TASK_REVIEW_EVENT.REVISION_REQUESTED;
   return TASK_REVIEW_EVENT.REJECTED;
 }
+
+/** Kontrol bekleyen işin uyarı eşiği (owner kararı 1-A). */
+export const REVIEW_OVERDUE_BUSINESS_DAYS = 2;
+
+/** R06 / S28: iki iş günü uyarısının kendi ayarı; çalışırken okunur. Görev yükseltme ayarından bağımsızdır, yalnız "false" kapatır. */
+export const isReviewOverdueAlertEnabled = (env: NodeJS.ProcessEnv = process.env): boolean =>
+  env.TASK_REVIEW_OVERDUE_ALERT_ENABLED?.trim().toLowerCase() !== "false";

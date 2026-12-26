@@ -15,13 +15,13 @@ import { reportCronJobFailure } from "../../common/cron-failure-reporting";
 import { runWithOverlapGuard } from "../../common/scheduler-overlap-guard";
 import { IntegrationErrorReporter } from "../error-log/integration-error-reporter";
 import { ACTIVE_TENANT_WHERE } from "../tenant/tenant-lifecycle";
+import { businessHolidayQuery } from "../greeting/business-calendar";
 import { fullBusinessDaysBetween, type HolidayRow } from "../greeting/turkey-business-days";
 import { systemTaskHistoryRow } from "../task/task-history";
 import { isCaseTaskEscalationEnabled, recordCaseTaskEscalationRun } from "./case-task-escalation-status";
-import { TASK_REVIEW_EVENT, TASK_REVIEW_STATUS } from "../task/task-review";
+import { REVIEW_OVERDUE_BUSINESS_DAYS, TASK_REVIEW_EVENT, TASK_REVIEW_STATUS } from "../task/task-review";
 
 /** Owner kararı 1-A: kontrole gönderilen iş bu kadar iş günü bakılmazsa kontrolcü uyarılır. */
-const REVIEW_OVERDUE_BUSINESS_DAYS = 2;
 
 /**
  * D-G3b — Dosya görevi (case-linked LEGAL_WORKFLOW) owner-first eskalasyon motoru.
@@ -248,6 +248,8 @@ export class CaseTaskEscalationService {
    *
    * Bir görevin hatası öteki görevleri ve büroları durdurmaz; sonraki tur o görevi yeniden dener.
    *
+   * R06 / S28: uyarının GÖRÜNMESİ bu tura bağlı değildir; ekran ucu süreyi okurken hesaplar. Bu tur yalnız geçmişe iz bırakır.
+   *
    * Çağrıldığı yer: scheduledRun() (motor açıksa). Bayraktan bağımsız çağrılabilir (test).
    */
   async processOverdueReviewAlerts(now: Date = new Date()): Promise<{ raised: number; failed: number }> {
@@ -264,10 +266,7 @@ export class CaseTaskEscalationService {
       try {
         let days = holidays.get(tenantId);
         if (!days) {
-          days = await this.prisma.specialDay.findMany({
-            where: { OR: [{ tenantId }, { tenantId: null }], isActive: true, type: { in: ["NATIONAL", "RELIGIOUS"] } },
-            select: { month: true, day: true, isVariable: true, year: true },
-          });
+          days = await this.prisma.specialDay.findMany(businessHolidayQuery(tenantId));
           holidays.set(tenantId, days);
         }
         if (fullBusinessDaysBetween(reviewSubmittedAt, now, days) < REVIEW_OVERDUE_BUSINESS_DAYS) continue;

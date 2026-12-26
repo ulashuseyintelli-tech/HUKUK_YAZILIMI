@@ -7,8 +7,20 @@ import { api } from "@/lib/api";
 import { TASK_WRITE_EVENT } from "@/lib/task-write-event";
 
 type ReviewAlert = { id: string; title: string; reviewSubmittedAt: string };
+type AlertMeta = { calendarMissingYears?: number[]; calendarUnreadable?: boolean; halfDay?: boolean };
 
-/** Uyarılar sunucuda saatte bir üretilir; açık sayfa bu aralıkla yeniden okur. */
+/** R06 / S28: sürenin hangi eksik bilgiyle hesaplandığı; uyarı yine gösterilir. */
+function calendarNotes(meta: AlertMeta): string[] {
+  const notes: string[] = [];
+  if (meta.calendarUnreadable) notes.push("Tatil takvimi okunamadı; süre yalnız hafta sonu ve tarihi sabit resmî tatillerle hesaplandı.");
+  else if (meta.calendarMissingYears?.length) {
+    notes.push(`Tatil takvimi eksik: ${meta.calendarMissingYears.join(", ")} yılının dinî bayram günleri tam girilmemiş. Uyarı bayram yüzünden erken çıkmış olabilir.`);
+  }
+  if (meta.halfDay) notes.push("Aralıkta yarım gün var; süre yarım gün iş günü sayılarak hesaplandı.");
+  return notes;
+}
+
+/** Süreyi sunucu her okumada hesaplar; açık sayfa bu aralıkla yeniden okur. */
 const REFRESH_MS = 5 * 60_000;
 /** Sekmeye / pencereye dönüş, son okumadan bu kadar geçmediyse yeni okuma başlatmaz. */
 const RETURN_MIN_GAP_MS = 60_000;
@@ -22,6 +34,7 @@ const RETURN_MIN_GAP_MS = 60_000;
 export function OverdueReviewAlerts() {
   const pathname = usePathname();
   const [alerts, setAlerts] = useState<ReviewAlert[]>([]);
+  const [notes, setNotes] = useState<string[]>([]);
 
   useEffect(() => {
     let current = true;
@@ -36,9 +49,12 @@ export function OverdueReviewAlerts() {
         again = false;
         lastReadAt = Date.now();
         try {
-          const res = await api.get<{ data?: ReviewAlert[] }>("/tasks/review-alerts");
+          const res = await api.get<{ data?: ReviewAlert[]; meta?: AlertMeta }>("/tasks/review-alerts");
           // Okuma sürerken yazım olduysa yanıt yazımdan önceye ait olabilir; ek okuma beklenir.
-          if (current && !again) setAlerts(Array.isArray(res?.data?.data) ? res.data.data : []);
+          if (current && !again) {
+            setAlerts(Array.isArray(res?.data?.data) ? res.data.data : []);
+            setNotes(calendarNotes(res?.data?.meta ?? {}));
+          }
         } catch {
           // Eski uyarı durur; sonraki okuma yeniden dener.
         }
@@ -75,6 +91,7 @@ export function OverdueReviewAlerts() {
           </li>
         ))}
       </ul>
+      {notes.map(note => <p key={note} className="mt-1 text-xs">{note}</p>)}
     </section>
   );
 }

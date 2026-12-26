@@ -21,6 +21,8 @@ export function normalizeDueDate(value: string | null | undefined): Date | null 
 import { Prisma, type Task, TaskCategory as PrismaTaskCategory, TaskStatus as PrismaTaskStatus } from "@prisma/client";
 import { PrismaService } from "@/prisma/prisma.service";
 import { limited } from "../../common/f03-boundary";
+import { businessCalendarNotice, businessHolidayQuery, type BusinessHolidayRow } from "../greeting/business-calendar";
+import { fullBusinessDaysBetween } from "../greeting/turkey-business-days";
 import { CancelTaskDto, CreateTaskDto, ListTaskCancellationsQueryDto, ListTaskHistoryQueryDto, ReviewTaskDto, SetTaskReviewRequirementDto, TASK_LIST_DEFAULT_LIMIT, UpdateTaskDto } from "./dto/task.dto";
 import {
   TASK_HISTORY_ACTOR,
@@ -32,6 +34,8 @@ import {
   userTaskHistoryRows,
 } from "./task-history";
 import {
+  isReviewOverdueAlertEnabled,
+  REVIEW_OVERDUE_BUSINESS_DAYS,
   TASK_REVIEW_AUTHORITY,
   TASK_REVIEW_DECISION,
   TASK_REVIEW_ERROR,
@@ -364,25 +368,47 @@ export class TaskService {
   }
 
   /**
-   * Çağıran: TaskController.reviewAlerts → GET /tasks/review-alerts (owner kararı 1-A).
-   * İki iş günüdür kontrol bekleyen ve aktörün kontrol edebildiği görevler, en eski bekleyiş önce. Uyarı olayını zamanlayıcı
-   * yazar (`CaseTaskEscalationService.processOverdueReviewAlerts`); yalnız GÜNCEL bekleyişe ait olay sayılır.
+   * Çağıran: TaskController.reviewAlerts → GET /tasks/review-alerts (owner kararı 1-A; R06 / S28).
+   * İki iş günüdür kontrol bekleyen ve aktörün kontrol edebildiği görevler, en eski bekleyiş önce. Süre OKURKEN hesaplanır:
+   * zamanlayıcının ya da genel görev yükseltme ayarının açık olması gerekmez. Zamanlayıcının bu bekleyiş için yazdığı olay
+   * varsa uyarı takvim sonradan değişse de durur. Kendi ayarı `TASK_REVIEW_OVERDUE_ALERT_ENABLED`; yalnız "false" kapatır.
+   * Takvim eksikse ya da okunamıyorsa uyarı yine çıkar; eksik yıl ve yarım gün yanıtta bildirilir.
    */
-  async reviewAlerts(tenantId: string, actorUserId: string) {
+  async reviewAlerts(tenantId: string, actorUserId: string, now: Date = new Date()) {
+    if (!isReviewOverdueAlertEnabled()) return { data: [], meta: { enabled: false, calendarMissingYears: [], calendarUnreadable: false, halfDay: false } };
     const eventType = TASK_REVIEW_EVENT.OVERDUE_ALERT;
     const rows = await this.prisma.task.findMany({
-      where: { tenantId, status: "IN_PROGRESS", reviewStatus: TASK_REVIEW_STATUS.AWAITING, OR: [{ caseId: null }, { case: { tenantId } }],
-        historyEvents: { some: { tenantId, eventType } } },
+      where: { tenantId, status: "IN_PROGRESS", reviewStatus: TASK_REVIEW_STATUS.AWAITING, reviewSubmittedAt: { not: null }, OR: [{ caseId: null }, { case: { tenantId } }] },
       include: { historyEvents: { where: { tenantId, eventType }, select: { toValue: true } } },
       orderBy: [{ reviewSubmittedAt: "asc" }, { id: "asc" }],
     });
+    let holidays: BusinessHolidayRow[] = [];
+    let calendarUnreadable = false;
+    if (rows.length > 0) {
+      try {
+        holidays = await this.prisma.specialDay.findMany(businessHolidayQuery(tenantId));
+      } catch {
+        calendarUnreadable = true; // hafta sonu ve tarihi sabit resmî tatillerle hesaplanır
+      }
+    }
     const mine: Task[] = [];
+    const missingYears = new Set<number>();
+    let halfDay = false;
     for (const { historyEvents, ...task } of rows) {
-      if (!historyEvents.some(event => event.toValue === task.reviewSubmittedAt?.toISOString())) continue;
-      if ((await this.assignment.eligibleReviewerIds(this.prisma, tenantId, task, task.reviewSubmittedByUserId, actorUserId)).length) mine.push(task);
+      const submittedAt = task.reviewSubmittedAt!;
+      const recorded = historyEvents.some(event => event.toValue === submittedAt.toISOString());
+      if (!recorded && fullBusinessDaysBetween(submittedAt, now, holidays) < REVIEW_OVERDUE_BUSINESS_DAYS) continue;
+      if (!(await this.assignment.eligibleReviewerIds(this.prisma, tenantId, task, task.reviewSubmittedByUserId, actorUserId)).length) continue;
+      mine.push(task);
+      const notice = businessCalendarNotice(submittedAt, now, holidays);
+      notice.missingYears.forEach(year => missingYears.add(year));
+      halfDay ||= notice.halfDay;
     }
     const cards = await projectTaskCards(this.prisma, tenantId, actorUserId, mine, this.caseViewScope);
-    return { data: cards.map(card => ({ id: card.id, title: card.title, reviewSubmittedAt: card.reviewSubmittedAt })) };
+    return {
+      data: cards.map(card => ({ id: card.id, title: card.title, reviewSubmittedAt: card.reviewSubmittedAt })),
+      meta: { enabled: true, calendarMissingYears: [...missingYears].sort(), calendarUnreadable, halfDay },
+    };
   }
 
   // Çağıran: TaskController.create → POST /tasks.

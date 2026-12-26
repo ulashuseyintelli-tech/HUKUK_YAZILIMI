@@ -14,13 +14,15 @@ import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { CASE_VIEW_SCOPE_FLAG } from "../../case/case-view-scope";
 import { CaseTaskEscalationService } from "../../escalation/case-task-escalation.service";
 import { TaskModule } from "../task.module";
+import { TaskService } from "../task.service";
 import { TASK_VIEW_SCOPE_FLAG } from "../task-view-scope";
 import { proveTestIdentities } from "../../office-approval/__tests__/synthetic-tckn.fixture";
 
 /**
  * Owner kararı 1-A (24.12.2026): kontrole gönderilen iş iki iş günü bakılmazsa kontrolcünün kendisine uygulama içi uyarı.
  * Aynı bekleyiş için tek uyarı; yeniden kontrole gönderilince yenisi. E-posta / SMS yok. Gerçek HTTP + PostgreSQL.
- * Tarihler sabittir: 16.11.2026 Pazartesi 14:00 TSİ gönderildi → Çarşamba biterken (19.11 00:00 TSİ) iki iş günü doldu.
+ * R06 / S28: uyarı ekran okurken hesaplanır; zamanlayıcıya ve görev yükseltme ayarına bağlı değildir. Zamanlayıcı yalnız iz yazar.
+ * Tarihler sabittir ve okuma anı `clock` ile verilir: 16.11.2026 Pazartesi 14:00 TSİ gönderildi → Çarşamba biterken (19.11 00:00 TSİ) iki iş günü doldu.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error("Overdue review alert spec requires TEST_DATABASE_URL in CI.");
@@ -39,6 +41,7 @@ describeDb("1-A — bakılmayan kontrol uyarısı", () => {
   let db: PrismaClient;
   let app: INestApplication;
   const u = { admin: "", creator: "", doer: "", doerAdmin: "", viewer: "", other: "" };
+  let clock = DUE;
   const notifier = { sendEmail: jest.fn(), sendSms: jest.fn() };
   const engine = () => new CaseTaskEscalationService(db as never, notifier as never, { report: jest.fn() } as never);
   const send = (verb: "get" | "post" | "put", actor: string, path: string, body?: object) => {
@@ -50,6 +53,7 @@ describeDb("1-A — bakılmayan kontrol uyarısı", () => {
     expect(res.status).toBe(200);
     return (res.body.data as Array<{ id: string }>).map(row => row.id);
   };
+  const alertBody = async (actor: string) => (await send("get", actor, "/tasks/review-alerts")).body;
   const events = (taskId: string) => db.taskHistoryEvent.findMany({ where: { taskId, eventType: "REVIEW_OVERDUE_ALERT" }, orderBy: { createdAt: "asc" } });
   const backdate = (id: string, reviewSubmittedAt = SUBMITTED) => db.task.update({ where: { id }, data: { reviewSubmittedAt } });
   const submitted = async (key: string, doer = u.doer) => {
@@ -64,6 +68,9 @@ describeDb("1-A — bakılmayan kontrol uyarısı", () => {
     db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await db.$connect();
     app = await buildScopeApp(() => db, [TaskModule]);
+    const service = app.get(TaskService, { strict: false });
+    const reviewAlerts = service.reviewAlerts.bind(service);
+    jest.spyOn(service, "reviewAlerts").mockImplementation((tenant, actor) => reviewAlerts(tenant, actor, clock));
     for (const id of [tenantId, otherTenant]) await db.tenant.create({ data: { id, name: id, slug: id } });
     const mk = async (tenant: string, key: string, role: "ADMIN" | "USER" | "VIEWER" = "USER") =>
       (await db.user.create({ data: { tenantId: tenant, email: `1a-${key}-${suffix}@example.test`, name: key, surname: "1A", role } })).id;
@@ -75,9 +82,10 @@ describeDb("1-A — bakılmayan kontrol uyarısı", () => {
     u.other = await mk(otherTenant, "other", "ADMIN");
     await proveTestIdentities(db, tenantId, [u.admin, u.creator, u.doer, u.doerAdmin]);
   });
-  beforeEach(() => { taskFlag.off(); caseFlag.off(); });
+  beforeEach(() => { taskFlag.off(); caseFlag.off(); clock = DUE; });
   afterEach(async () => {
     delete process.env.CASE_TASK_ESCALATION_ENABLED;
+    delete process.env.TASK_REVIEW_OVERDUE_ALERT_ENABLED;
     await db.taskHistoryEvent.deleteMany({ where: { tenantId } });
     await db.task.deleteMany({ where: { tenantId } });
     await db.specialDay.deleteMany({ where: { tenantId } });
@@ -100,9 +108,11 @@ describeDb("1-A — bakılmayan kontrol uyarısı", () => {
   it("iki iş günü dolmadan uyarı yok; dolunca kontrolcüler görür, işi yapan / VIEWER / başka büro görmez", async () => {
     const id = await submitted("esik");
     await engine().processOverdueReviewAlerts(NOT_YET);
+    clock = NOT_YET;
     expect(await alerts(u.admin)).toEqual([]);
 
-    await engine().processOverdueReviewAlerts(DUE);
+    clock = DUE;
+    expect(await events(id)).toHaveLength(0); // zamanlayıcı hiç yazmadan görünür (S28)
     for (const actor of [u.admin, u.creator, u.doerAdmin]) expect(await alerts(actor)).toEqual([id]);
     for (const actor of [u.doer, u.viewer, u.other]) expect(await alerts(actor)).toEqual([]);
     expect(await db.clientNotification.count({ where: { tenantId } })).toBe(0);
@@ -136,7 +146,8 @@ describeDb("1-A — bakılmayan kontrol uyarısı", () => {
     expect(await alerts(u.admin)).toEqual([]); // yeni bekleyiş; eski uyarı taşınmaz
     const second = new Date("2026-11-23T10:00:00+03:00");
     await backdate(id, second);
-    await engine().processOverdueReviewAlerts(new Date("2026-11-26T00:00:00+03:00"));
+    clock = new Date("2026-11-26T00:00:00+03:00");
+    await engine().processOverdueReviewAlerts(clock);
     expect(await alerts(u.admin)).toEqual([id]);
     expect((await events(id)).map(row => row.toValue)).toEqual([SUBMITTED.toISOString(), second.toISOString()]);
   });
@@ -173,6 +184,77 @@ describeDb("1-A — bakılmayan kontrol uyarısı", () => {
     process.env.CASE_TASK_ESCALATION_ENABLED = "true";
     await service.scheduledRun();
     expect(await events(id)).toHaveLength(1);
+  });
+
+  describe("R06 / S28 — süre okurken hesaplanır", () => {
+    const at = (value: string) => new Date(`${value}+03:00`);
+    /** Ramazan 3 + Kurban 4 gün; tarihler SENTETİKTİR, yalnız yılın tam girilmiş sayılmasını sağlar. */
+    const fillYear = (year: number) => db.specialDay.createMany({ data: [1, 2, 3, 4, 5, 6, 7].map((day) => ({ tenantId, name: `Sentetik bayram ${day}`, type: "RELIGIOUS", month: 2, day, isVariable: true, year })) });
+    const seenAt = async (value: string) => { clock = at(value); return alerts(u.admin); };
+
+    it.each([
+      ["cuma gönderilen iş hafta sonunu saymaz", "2026-11-20T17:00:00", "2026-11-24T23:59:00", "2026-11-25T00:00:00"],
+      ["cumartesi gönderilen iş pazartesiden sayılır", "2026-11-21T12:00:00", "2026-11-24T23:59:00", "2026-11-25T00:00:00"],
+      ["yıl geçişinde yılbaşı ve hafta sonu sayılmaz", "2026-12-30T10:00:00", "2027-01-04T23:59:00", "2027-01-05T00:00:00"],
+      ["resmî tatil sayılmaz", "2026-10-28T10:00:00", "2026-11-02T23:59:00", "2026-11-03T00:00:00"],
+    ])("%s", async (_label, submittedAt, before, due) => {
+      const id = await submitted("gecis");
+      await backdate(id, at(submittedAt));
+      expect(await seenAt(before)).toEqual([]);
+      expect(await seenAt(due)).toEqual([id]);
+      expect(await events(id)).toHaveLength(0);
+    });
+
+    it("takvimi eksik yılda uyarı kaybolmaz ve yıl bildirilir; tam girilince bildirim kalkar; bir gün bile eksikse sürer", async () => {
+      const id = await submitted("takvim");
+      await backdate(id, at("2026-12-30T10:00:00"));
+      clock = at("2027-01-05T00:00:00");
+      expect(await alertBody(u.admin)).toMatchObject({ data: [{ id }], meta: { enabled: true, calendarMissingYears: [2026, 2027], calendarUnreadable: false } });
+      await fillYear(2026);
+      await fillYear(2027);
+      expect((await alertBody(u.admin)).meta.calendarMissingYears).toEqual([]);
+      await db.specialDay.updateMany({ where: { tenantId, year: 2027, day: 7 }, data: { isActive: false } });
+      expect((await alertBody(u.admin)).meta.calendarMissingYears).toEqual([2027]);
+    });
+
+    it("takvim okunamazsa uyarı yine çıkar ve okunamadığı bildirilir", async () => {
+      const id = await submitted("okunamaz");
+      const broken = jest.spyOn((app.get(TaskService, { strict: false }) as unknown as { prisma: PrismaClient }).prisma.specialDay, "findMany").mockRejectedValue(new Error("sentetik"));
+      try {
+        expect(await alertBody(u.admin)).toMatchObject({ data: [{ id }], meta: { calendarUnreadable: true } });
+      } finally {
+        broken.mockRestore();
+      }
+    });
+
+    it("aralıktaki yarım gün sayılır ama bildirilir: 28 Ekim ve bayram arifesi", async () => {
+      const id = await submitted("yarim");
+      await backdate(id, at("2026-10-26T10:00:00"));
+      clock = at("2026-10-29T00:00:00");
+      expect(await alertBody(u.admin)).toMatchObject({ data: [{ id }], meta: { halfDay: true } });
+      await backdate(id);
+      clock = DUE;
+      expect((await alertBody(u.admin)).meta.halfDay).toBe(false);
+      await db.specialDay.create({ data: { tenantId, name: "Sentetik bayram", type: "RELIGIOUS", month: 11, day: 19, isVariable: true, year: 2026 } });
+      expect(await alertBody(u.admin)).toMatchObject({ data: [{ id }], meta: { halfDay: true } });
+    });
+
+    it("kendi ayarıyla kapanır; görev yükseltme ayarı uyarıyı etkilemez", async () => {
+      const id = await submitted("ayar");
+      for (const value of ["false", "true"]) {
+        process.env.CASE_TASK_ESCALATION_ENABLED = value;
+        expect(await alerts(u.admin)).toEqual([id]);
+      }
+      process.env.TASK_REVIEW_OVERDUE_ALERT_ENABLED = "false";
+      expect(await alertBody(u.admin)).toMatchObject({ data: [], meta: { enabled: false } });
+    });
+
+    it("yazılmış uyarı, takvime sonradan tatil eklenince kaybolmaz", async () => {
+      const id = await submitted("sonradan");
+      await engine().processOverdueReviewAlerts(DUE);
+      await db.specialDay.create({ data: { tenantId, name: "Sentetik bayram", type: "RELIGIOUS", month: 11, day: 17, isVariable: true, year: 2026 } });
+      expect(await alerts(u.admin)).toEqual([id]);
+    });
   });
 
   it("bir büronun kilitli görevi öteki büronun uyarısını engellemez; kilit kalkınca sonraki tur tamamlar", async () => {
