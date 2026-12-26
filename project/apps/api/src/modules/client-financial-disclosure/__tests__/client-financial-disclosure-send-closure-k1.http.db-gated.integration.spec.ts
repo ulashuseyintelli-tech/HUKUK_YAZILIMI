@@ -24,6 +24,9 @@ import {
 } from '../client-financial-disclosure-activation';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { scopeFlag } from '../../../../test/p3-scope-world';
+import { APPROVAL_IDENTITY_PROOF_FLAG } from '../../../common/approval-identity';
+import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 
 /**
  * F09 K1 (B) + K2 (A) — GÖNDERİMİ GEREKÇEYLE KAPATMA. GERÇEK HTTP + GERÇEK Nest bileşimi + GERÇEK PostgreSQL 16.
@@ -809,6 +812,137 @@ describeDb('F09 K1 / K2 — gönderimi gerekçeyle kapatma (HTTP + gerçek PG)',
       await detail(ctx.http, id).expect(200).expect((r) => expect(r.body.sendClosure).toMatchObject({ state: 'PROVIDER_ACCEPTED', canClose: false }));
       await closeSend(ctx.http, id, uP1, 'SEND_PENDING').expect(409).expect((r) => expect(r.body.code).toBe(CLOSE_NOT_ALLOWED));
       expect(await persisted(id)).toEqual(before);
+    });
+  });
+
+  // ── OFF/OD-11 — ONAYLAR AYRI KİŞİLERDEN GELMİYORSA GÖNDERİM YOK ─────────────────────────────────────────────
+  // Kayıt, kartlarda TCKN yokken gerçek komutlarla ilerler; kişi eşitliği sonradan belli olur. Bütün kimlikler sentetiktir.
+  describe.each([['KAPALI', false], ['AÇIK', true]] as const)('OD-11 gönderimde kişi ayrılığı (kimlik kanıtı anahtarı %s)', (_label, required) => {
+    const SAME_PERSON = 'DISCLOSURE_PUBLICATION_SAME_PERSON_APPROVAL';
+    const flag = scopeFlag(APPROVAL_IDENTITY_PROOF_FLAG);
+    const tag = required ? 'a' : 'k';
+    /** [talep eden, ofis onaycısı, içerik onaycısı] kişi numaraları; `null` = kartta TCKN yok. */
+    type People = readonly [number | null, number | null, number | null];
+    const setPeople = async (people: People) => {
+      for (const [index, userId] of [uReq, uP1, uP2].entries()) {
+        const n = people[index];
+        await prisma.lawyer.update({ where: { userId }, data: { tckn: n === null ? null : syntheticTckn(n) } });
+      }
+    };
+    const reveal = async (people: People) => { await setPeople(people); if (required) flag.on(); };
+    const SAME: ReadonlyArray<[string, People]> = [
+      ['talep eden = ofis onaycısı', [1, 1, 2]],
+      ['ofis onaycısı = içerik onaycısı', [1, 2, 2]],
+      ['talep eden = içerik onaycısı', [1, 2, 1]],
+      ['üçü aynı kişi', [1, 1, 1]],
+    ];
+    /** Üç ofis yüzeyi aynı sonucu gösterir. */
+    const screen = async (ctx: Ctx, id: string) => {
+      const { disclosureId } = (await persisted(id)).version;
+      const read = (await detail(ctx.http, id).expect(200)).body;
+      const listed = (await officeGet(ctx.http, '').expect(200)).body.items.find((i: { versionId: string }) => i.versionId === id);
+      const past = (await officeGet(ctx.http, `/disclosures/${disclosureId}/history`).expect(200)).body.items.find((i: { versionId: string }) => i.versionId === id);
+      for (const row of [listed, past]) {
+        expect(row.actions).toMatchObject({ canPublish: read.actions.canPublish, canRetryPublication: read.actions.canRetryPublication });
+      }
+      return { canPublish: read.actions.canPublish, canRetryPublication: read.actions.canRetryPublication, samePersonApproval: read.samePersonApproval };
+    };
+    const refused = async (ctx: Ctx, id: string, command: 'publish' | 'retry-publication') => {
+      const before = await persisted(id);
+      const calls = providerCalls.length;
+      const response = await post(ctx.http, id, command, uP1);
+      expect([response.status, response.body.code]).toEqual([403, SAME_PERSON]);
+      expect(response.body.message).toContain('Gönderimi kapat');
+      expect(await persisted(id)).toEqual(before);
+      expect(providerCalls).toHaveLength(calls);
+    };
+
+    beforeAll(async () => {
+      await prisma.lawyer.upsert({
+        where: { userId: uReq }, update: {},
+        create: { id: `lw-${uReq}`, tenantId: tA, userId: uReq, name: 'L', surname: 'LAWYER', lawyerRank: 'LAWYER' },
+      });
+    });
+    beforeEach(async () => { flag.off(); await setPeople([null, null, null]); });
+    afterAll(async () => { flag.restore(); await setPeople([null, null, null]); });
+
+    it.each(SAME)('SP-1 %s: kesin reddedilmiş gönderim yeniden gönderilmez (403); kapatma ve yeni sürüm yolu çalışır', async (_name, people) => {
+      await withHttp((n) => (n === 1 ? REJECTED() : OK(n)), async (ctx) => {
+        const { id } = await blocked(ctx, `sp1${tag}${people.join('')}`, 'REJECTED');
+        expect(await screen(ctx, id)).toEqual({ canPublish: false, canRetryPublication: true, samePersonApproval: undefined });
+        await reveal(people);
+        expect(await screen(ctx, id)).toEqual({ canPublish: false, canRetryPublication: false, samePersonApproval: true });
+        await refused(ctx, id, 'retry-publication');
+        await detail(ctx.http, id).expect(200).expect((r) => expect(r.body.sendClosure).toMatchObject({ state: 'AVAILABLE', canClose: true }));
+        await closeSend(ctx.http, id, uP1, 'SEND_FAILED').expect(201);
+        await officePost(ctx.http, id, 'reissue', uP1).expect(201).expect((r) => expect(r.body.status).toBe('DRAFT'));
+        expect(providerCalls).toHaveLength(1);
+      });
+    });
+
+    it.each(SAME)('SP-2 %s: ilk yayın da durur (403); hiç gönderilmemiş sürüm iptal edilir', async (_name, people) => {
+      await withHttp(OK, async (ctx) => {
+        const { id } = await advance(ctx, `sp2${tag}${people.join('')}`, 'CONTENT_APPROVED');
+        expect((await screen(ctx, id)).canPublish).toBe(true);
+        await reveal(people);
+        expect(await screen(ctx, id)).toEqual({ canPublish: false, canRetryPublication: false, samePersonApproval: true });
+        await refused(ctx, id, 'publish');
+        await post(ctx.http, id, 'cancel', uP1, { reason: 'Sentetik iptal', expectedStatus: 'CONTENT_APPROVED' }).expect(201);
+        expect(providerCalls).toHaveLength(0);
+      });
+    });
+
+    it('SP-3 gönderim niyeti yazıldıktan sonra belli olan eşitlik de sağlayıcı çağrısından önce durur (hiç gönderilmemiş ve yeniden deneme için serbest bırakılmış SEND_PENDING)', async () => {
+      await withHttp(REJECTED, async (ctx) => {
+        const { id: unsent } = await advance(ctx, `sp3u${tag}`, 'SEND_PENDING');
+        const { id: released } = await blocked(ctx, `sp3r${tag}`, 'RELEASED');
+        await reveal([1, 1, 2]);
+        for (const id of [unsent, released]) {
+          expect(await screen(ctx, id)).toEqual({ canPublish: false, canRetryPublication: false, samePersonApproval: true });
+          await refused(ctx, id, 'publish');
+        }
+        await post(ctx.http, unsent, 'cancel', uP1, { reason: 'Sentetik iptal', expectedStatus: 'SEND_PENDING' }).expect(201);
+        await closeSend(ctx.http, released, uP1, 'SEND_PENDING').expect(201);
+        expect(providerCalls).toHaveLength(1);
+      });
+    });
+
+    it.each<[string, People]>([
+      ['üç ayrı kişi', [1, 2, 3]],
+      ['talep edenin kimliği kanıtsız (bugünkü davranış; karar 8 / 61)', [null, 2, 3]],
+      ['hiçbirinin kimliği kanıtlı değil (bugünkü davranış; karar 8 / 61)', [null, null, null]],
+    ])('SP-4 %s: yeniden gönderim ve ilk yayın çalışır', async (_name, people) => {
+      await withHttp((n) => (n === 1 ? REJECTED() : OK(n)), async (ctx) => {
+        const key = `sp4${tag}${people.map((n) => n ?? 'x').join('')}`;
+        const { id: failed } = await blocked(ctx, key, 'REJECTED');
+        const { id: first } = await advance(ctx, `${key}b`, 'CONTENT_APPROVED');
+        await reveal(people);
+        expect(await screen(ctx, failed)).toEqual({ canPublish: false, canRetryPublication: true, samePersonApproval: undefined });
+        expect(await screen(ctx, first)).toEqual({ canPublish: true, canRetryPublication: false, samePersonApproval: undefined });
+        await post(ctx.http, failed, 'retry-publication', uP1).expect(201).expect((r) => expect(r.body.status).toBe('PUBLISHED'));
+        await post(ctx.http, first, 'publish', uP1).expect(201).expect((r) => expect(r.body.status).toBe('PUBLISHED'));
+        expect(providerCalls).toHaveLength(3);
+      });
+    });
+
+    it('SP-5 sonucu belirsiz gönderim 409 kalır; sağlayıcının kabul ettiği gönderimin yayını yeni e-posta olmadan tamamlanır (kapatılamadığı için tek çıkışı budur)', async () => {
+      const key = `sp5${tag}`;
+      await withHttp(async (n) => {
+        if (n === 1) return INDETERMINATE();
+        await setCollection(`${key}b`, 'CANCELLED');
+        return OK(n);
+      }, async (ctx) => {
+        const { id: uncertain } = await blocked(ctx, key, 'UNCERTAIN');
+        const { id: accepted } = await advance(ctx, `${key}b`, 'CONTENT_APPROVED');
+        await post(ctx.http, accepted, 'publish', uP1).expect(409);
+        await setCollection(`${key}b`, 'CONFIRMED');
+        await reveal([1, 1, 1]);
+        await post(ctx.http, uncertain, 'retry-publication', uP1).expect(409).expect((r) => expect(r.body.code).toBe(RECONCILIATION_REQUIRED));
+        expect(await screen(ctx, uncertain)).toEqual({ canPublish: false, canRetryPublication: false, samePersonApproval: undefined });
+        expect(await screen(ctx, accepted)).toEqual({ canPublish: false, canRetryPublication: true, samePersonApproval: undefined });
+        await post(ctx.http, accepted, 'retry-publication', uP1).expect(201).expect((r) => expect(r.body.status).toBe('PUBLISHED'));
+        expect(providerCalls).toHaveLength(2);
+      });
     });
   });
 });

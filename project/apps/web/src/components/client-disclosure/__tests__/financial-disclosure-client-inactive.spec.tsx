@@ -1,9 +1,10 @@
 /** Owner kararı 3 — pasif müvekkile mali bildirim gönderilmez; ekran nedeni yazar. Kararı sunucu verir. */
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { FinancialDisclosureWorkspace } from '@/components/client-disclosure/FinancialDisclosureWorkspace';
 import { DISCLOSURE_ACCEPTED_CLIENT_INACTIVE_TEXT, DISCLOSURE_CLIENT_INACTIVE_TEXT } from '@/components/client-disclosure/disclosure-client-inactive';
+import { DISCLOSURE_SAME_PERSON_APPROVAL_TEXT } from '@/components/client-disclosure/disclosure-same-person-approval';
 
 const { fd } = vi.hoisted(() => ({
   fd: {
@@ -110,4 +111,41 @@ it('yayını tamamlama kabul sonrası pasiflikle reddedilirse aynı ayrımı gö
   show({ ...accepted, actions: { ...actions, canRetryPublication: true } });
   fireEvent.click(await screen.findByRole('button', { name: 'Yeniden göndermeden yayınlamayı tamamla' }));
   expect(await screen.findByText(DISCLOSURE_ACCEPTED_CLIENT_INACTIVE_TEXT)).toHaveAttribute('role', 'alert');
+});
+
+describe('OFF/OD-11 — onaylar ayrı kişilerden gelmiyorsa ekran nedeni ve kapatma yolunu yazar', () => {
+  const samePerson = { status: 403, body: { code: 'DISCLOSURE_PUBLICATION_SAME_PERSON_APPROVAL' } };
+  const failed = { status: 'SEND_FAILED', delivery: { ...detail.delivery, state: 'FAILED_RETRY_AVAILABLE' } };
+
+  it('sunucu bildirirse neden yazar; yeniden gönderme düğmesi ve "başlatılabilir" ifadesi görünmez', async () => {
+    show({ ...failed, samePersonApproval: true });
+    const banner = await screen.findByTestId('financial-disclosure-same-person');
+    expect(banner).toHaveTextContent(DISCLOSURE_SAME_PERSON_APPROVAL_TEXT);
+    expect(banner).toHaveTextContent('Gönderimi kapat');
+    expect(await screen.findByText(/kabul etmediği doğrulandı/)).not.toHaveTextContent('başlatılabilir');
+    expect(screen.queryByRole('button', { name: /retry/ })).toBeNull();
+  });
+
+  it('ayrı kişilerde neden yazılmaz; yeniden gönderme sunulur', async () => {
+    show({ ...failed, actions: { ...actions, canRetryPublication: true } });
+    expect(await screen.findByRole('button', { name: /retry/ })).toBeEnabled();
+    expect(screen.getByText(/kabul etmediği doğrulandı/)).toHaveTextContent('başlatılabilir');
+    expect(screen.queryByTestId('financial-disclosure-same-person')).toBeNull();
+  });
+
+  it('ekran açıkken belli olan aynı kişi reddinde yeniden gönderme genel hata yerine nedeni yazar', async () => {
+    fd.retryPublication.mockRejectedValue(samePerson);
+    show({ ...failed, actions: { ...actions, canRetryPublication: true } });
+    fireEvent.click(await screen.findByRole('button', { name: /retry/ }));
+    expect(await screen.findByText(DISCLOSURE_SAME_PERSON_APPROVAL_TEXT)).toHaveAttribute('role', 'alert');
+  });
+
+  it('ilk yayın aynı nedenle reddedilirse de nedeni yazar', async () => {
+    fd.publish.mockRejectedValue(samePerson);
+    show({ actions: { ...actions, canPublish: true } });
+    const button = await screen.findByRole('button', { name: 'Yayınla ve gönder' });
+    await vi.waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    expect(await screen.findByText(DISCLOSURE_SAME_PERSON_APPROVAL_TEXT)).toHaveAttribute('role', 'alert');
+  });
 });

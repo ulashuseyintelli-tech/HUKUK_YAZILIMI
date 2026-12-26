@@ -108,7 +108,7 @@ describe('Bildirim Kontrol Merkezi — gönderim durumu', () => {
       ['sms-not-configured', /SMS sağlayıcısı ayarlı değil/],
       ['recipient-missing', /iletişim bilgisi.*yok/],
       ['client-inactive', /^Müvekkil pasif.*etkinleştirin\. Etkinleştirme şu anda uygulama ekranlarından yapılamıyor$/],
-      ['pre-send-check-incomplete', /son denetim tamamlanamadı; ileti gönderilmedi/],
+      ['pre-send-check-incomplete', /son denetim tamamlanamadı; ileti gönderilmedi, tekrar deneyin$/],
       ['statement-delivery-pre-send-denied', /gönderim anında değişmişti; ileti gönderilmedi$/],
       ['550 mailbox unavailable', /^550 mailbox unavailable$/],
     ];

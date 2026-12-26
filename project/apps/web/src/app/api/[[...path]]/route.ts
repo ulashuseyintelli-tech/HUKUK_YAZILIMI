@@ -39,6 +39,11 @@ function openUpstream(request: NextRequest): Promise<IncomingMessage> {
   headers.connection = "keep-alive";
   headers["x-forwarded-host"] = request.headers.get("host") ?? "";
   const hasBody = request.headers.has("transfer-encoding") || Number(request.headers.get("content-length")) > 0;
+  const upload = hasBody ? request.body : null;
+  // Next, GET / HEAD gövdesini vermez. Gövde gitmiyorsa uzunluğu da gitmez; yoksa API gelmeyecek baytları bekler.
+  if (!upload) delete headers["content-length"];
+  // Uzunluğu bilinmeyen gövde parçalı gider. Node, DELETE / OPTIONS için bunu kendiliğinden yazmaz; API gövdeyi ikinci istek sanabilir.
+  else if (!headers["content-length"]) headers["transfer-encoding"] = "chunked";
 
   return new Promise((resolve, reject) => {
     const send = url.protocol === "https:" ? httpsRequest : httpRequest;
@@ -49,8 +54,8 @@ function openUpstream(request: NextRequest): Promise<IncomingMessage> {
       resolve(response);
     });
     outgoing.on("error", reject);
-    if (hasBody && request.body) {
-      const body = Readable.fromWeb(request.body as NodeReadableStream);
+    if (upload) {
+      const body = Readable.fromWeb(upload as NodeReadableStream);
       body.on("error", (error) => outgoing.destroy(error));
       outgoing.once("close", () => body.unpipe(outgoing).resume());
       body.pipe(outgoing);

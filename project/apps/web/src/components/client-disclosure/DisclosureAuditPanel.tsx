@@ -3,6 +3,7 @@
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { disclosureClientInactiveText } from './disclosure-client-inactive';
+import { disclosureSamePersonApprovalText } from './disclosure-same-person-approval';
 import { Button, Card, Spinner } from '@hukuk/ui';
 import { History } from 'lucide-react';
 import {
@@ -92,7 +93,7 @@ export function DisclosureAuditPanel({
     onError: (cause, command) => {
       // Provider/backend ayrıntısı ve teknik hata kimlikleri office UI'a taşınmaz.
       // Metin gönderim hakkında hüküm vermez: sağlayıcı kabul edip yayın kapısı düşmüş ya da hiç gönderim denenmemiş olabilir.
-      if (currentContext.current === command.contextKey) setError({ contextKey: command.contextKey, text: disclosureClientInactiveText(cause) ?? 'İşlem tamamlanamadı; güncel gönderim durumu kontrol edilmelidir.' });
+      if (currentContext.current === command.contextKey) setError({ contextKey: command.contextKey, text: disclosureClientInactiveText(cause) ?? disclosureSamePersonApprovalText(cause) ?? 'İşlem tamamlanamadı; güncel gönderim durumu kontrol edilmelidir.' });
       // Hata dönse de sunucuda kabul kanıtı yazılmış olabilir; ekran eski hâlde kalmasın.
       void Promise.all(['office-list', 'office-history'].map((surface) =>
         queryClient.invalidateQueries({ queryKey: ['client-financial-disclosures', surface, clientId] }),
@@ -116,8 +117,8 @@ export function DisclosureAuditPanel({
 
       {deliveryFailed ? (
         <div role="alert" className="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-          E-posta sağlayıcısının bildirimi kabul etmediği doğrulandı. İçerik ve
-          alıcı mühürü korunarak kontrollü retry başlatılabilir.
+          E-posta sağlayıcısının bildirimi kabul etmediği doğrulandı.
+          {actions.canRetryPublication ? ' İçerik ve alıcı mühürü korunarak kontrollü retry başlatılabilir.' : null}
         </div>
       ) : null}
 

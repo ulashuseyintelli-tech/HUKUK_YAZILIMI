@@ -15,6 +15,7 @@ import {
   type ApprovalIdentityParty,
 } from '../../common/approval-identity';
 import { canonicalMoney, domainSeparatedHash } from './client-financial-disclosure-canonical';
+import { findDisclosureApprovalSamePerson } from './client-financial-disclosure-approval-separation';
 import {
   DISCLOSURE_APPROVER_CANDIDATE_SELECT,
   isDisclosureApproverEligible,
@@ -806,25 +807,17 @@ export class ClientFinancialDisclosureApprovalService {
           { party: 'OFFICE_APPROVER', userId: version.officeApprovedById },
           { party: 'CONTENT_APPROVER', userId: input.contentApproverUserId },
         ]);
-        // §41.2 KARAR 2/4 — requester hiçbir aşamayı onaylayamaz. F02-A: KİŞİ düzeyinde (OFF/OD-11).
-        if (await isSameApprovalIdentity(tx, request.requesterUserId, input.contentApproverUserId, version.tenantId)) {
-          throw new ClientFinancialDisclosureApprovalAuthorizationError(
-            'DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN',
-          );
-        }
-        // §41.2 KARAR 4 — ZORUNLU four-eyes: ofis onaylayıcısı içerik onaylayıcısı OLAMAZ. F02-A: KİŞİ düzeyinde —
-        // aynı kişinin ikinci hesabı four-eyes'ı sağlamaz.
-        if (await isSameApprovalIdentity(tx, version.officeApprovedById, input.contentApproverUserId, version.tenantId)) {
-          throw new ClientFinancialDisclosureApprovalAuthorizationError(
-            'DISCLOSURE_APPROVAL_FOUR_EYES_VIOLATION',
-          );
-        }
-        // F1 / R05 — dayanılan ofis onayı da kişi ayrılığını sağlamalı (OFF/OD-11): ofis onayından SONRA bağlanan kart,
+        // §41.2 KARAR 2/4 — üç taraf ayrı KİŞİ olmalı (OFF/OD-11): talep eden hiçbir aşamayı onaylayamaz, ofis onaylayıcısı
+        // içerik onaylayıcısı olamaz. F1 / R05: dayanılan ofis onayı da denetlenir; ofis onayından SONRA bağlanan kart,
         // talep eden ile ofis onaylayıcısının aynı kişi olduğunu gösterebilir. Çıkış: iptal + yeni sürüm.
-        if (await isSameApprovalIdentity(tx, request.requesterUserId, version.officeApprovedById, version.tenantId)) {
-          throw new ClientFinancialDisclosureApprovalAuthorizationError(
-            'DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN',
-          );
+        const samePerson = await findDisclosureApprovalSamePerson(tx, version.tenantId, {
+          requesterUserId: request.requesterUserId,
+          officeApproverUserId: version.officeApprovedById,
+          contentApproverUserId: input.contentApproverUserId,
+        });
+        if (samePerson) {
+          throw new ClientFinancialDisclosureApprovalAuthorizationError(samePerson === 'SAME_APPROVER'
+            ? 'DISCLOSURE_APPROVAL_FOUR_EYES_VIOLATION' : 'DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN');
         }
         // VIEWER ONAY KARARI SINIRI — rol karar anında, sürüm yazmasından ÖNCE okunur.
         await this.assertDecisionRoleAllowed(tx, input.contentApproverUserId);
