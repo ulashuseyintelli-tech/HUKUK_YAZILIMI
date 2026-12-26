@@ -1,0 +1,131 @@
+import type { DebtorType, Prisma, Tebligat } from "@prisma/client";
+import { limited } from "@/common/f03-boundary";
+import { foldField } from "@/common/address-hash.util";
+import type { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
+import { addressFullText } from "./address-edit";
+
+/** Muhtara bırakıldı, ancak TK 21/2 rejimi ve tarihi yazılmadı: insan incelemesi bekler (TebligatService.recordPttResult). */
+export const AWAITING_TK21_2_REVIEW = {
+  status: "MUHTARLIGA_BIRAKILDI",
+  pttResult: "MUHTARLIGA_BIRAKILDI",
+  tk21Type: null,
+  nextAction: null,
+} satisfies Prisma.TebligatWhereInput;
+
+type Db = Pick<Prisma.TransactionClient, "debtorAddress" | "debtorAddressHistory" | "caseDebtor" | "debtor">;
+type AddressText = { street: string; district: string | null; city: string };
+
+/** OTHER_TEXT: "uygulanabilir" kararı var ama evrakın gittiği metin için değil. */
+export type Tk212Decision = "APPLICABLE" | "NOT_APPLICABLE" | "OTHER_TEXT" | null;
+
+/**
+ * Tebligatın çıkarıldığı adres için kayıtlı TK 21/2 kararı. Tebligat adres satırına bağlıysa yalnız o satıra, bağlı değilse ya da satır
+ * silinmişse borçlunun metni aynı olan adresine, o yoksa metnin geçmişteki son hâline bakılır: metin düzenlenince karar satırdan düşer,
+ * evrak eski metne gitmiştir. Hiçbiri yoksa eldeki satırın kararı okunur; metni sonradan değişen ya da başka olan adresin "uygulanabilir"
+ * kararı yetmez. ELIGIBILITY_CLEARED aranmaz; kullanıcının kaldırdığı karar yeniden canlanmaz.
+ */
+export async function tk212DecisionOf(
+  db: Db, tenantId: string, tebligat: { addressId?: string | null; caseDebtorId?: string | null; addressText: string },
+): Promise<Tk212Decision> {
+  type Row = { tk21_2Eligibility: string | null };
+  /** Çelişen iki karardan "uygulanamaz" geçerlidir. */
+  const either = (rows: Row[]) => (["NOT_APPLICABLE", "APPLICABLE"] as const).find((decision) => rows.some((row) => row.tk21_2Eligibility === decision)) ?? null;
+  const elsewhere = (rows: Row[]): Tk212Decision => (either(rows) === "APPLICABLE" ? "OTHER_TEXT" : either(rows));
+  const sameText = (row: AddressText) => foldField(addressFullText(row)) === foldField(tebligat.addressText);
+  const history = (where: Prisma.DebtorAddressHistoryWhereInput) =>
+    db.debtorAddressHistory.findMany({
+      where: { ...where, tenantId, event: { in: ["DELETED", "TEXT_CHANGED"] } },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    });
+  const link = tebligat.caseDebtorId
+    ? await db.caseDebtor.findFirst({ where: { id: tebligat.caseDebtorId, case: { tenantId } }, select: { debtorId: true } })
+    : null;
+  const addresses = link ? await db.debtorAddress.findMany({ where: { debtorId: link.debtorId } }) : [];
+  if (tebligat.addressId) {
+    const address = await db.debtorAddress.findFirst({ where: { id: tebligat.addressId, debtor: { tenantId } } });
+    if (address && sameText(address)) return either([address]);
+    const readded = address ? null : either(addresses.filter(sameText));
+    if (readded) return readded;
+    const past = await history({ addressId: tebligat.addressId });
+    const sent = either(past.filter(sameText).slice(0, 1));
+    if (sent) return sent;
+    const last = address ? [address] : past.filter((row) => row.event === "DELETED");
+    return past.some((row) => row.event === "TEXT_CHANGED") ? elsewhere(last) : either(last);
+  }
+  if (!link) return null;
+  const matching = addresses.filter(sameText);
+  if (matching.length) return either(matching);
+  return either((await history({ debtorId: link.debtorId })).filter(sameText).slice(0, 1)) ?? elsewhere(addresses.filter((row) => row.type === "MERNIS"));
+}
+
+/** Tebligatı ayrı incelemeyle yürütülen borçlu türleri (R06b S21 K8): muhatap ve yol buradan belirlenmez, avukat belirler. */
+const SEPARATE_REVIEW: Partial<Record<DebtorType, { to: string; of: string }>> = {
+  ESTATE: { to: "Tereke borçlusuna", of: "tereke borçlusunun" },
+  PUBLIC_INSTITUTION: { to: "Kamu kurumu borçluya", of: "kamu kurumu borçlunun" },
+};
+
+/** Tebligatın borçlusu ayrı inceleme isteyen türdeyse o tür. Borçlu bağı yoksa dosyanın etkin borçlularına bakılır; `mixed`: başka tür de var. */
+export async function separateReviewOf(db: Db, tenantId: string, caseId: string, caseDebtorId: string | null | undefined) {
+  let types: DebtorType[];
+  if (caseDebtorId) {
+    const link = await db.caseDebtor.findFirst({ where: { id: caseDebtorId, case: { tenantId } }, select: { debtorId: true } });
+    const debtor = link && (await db.debtor.findUnique({ where: { id: link.debtorId }, select: { type: true } }));
+    types = debtor ? [debtor.type] : [];
+  } else {
+    const links = await db.caseDebtor.findMany({
+      where: { caseId, case: { tenantId }, lifecycleStatus: "ACTIVE" },
+      select: { debtor: { select: { type: true } } },
+    });
+    types = links.map((link) => link.debtor.type);
+  }
+  const found = types.find((type) => SEPARATE_REVIEW[type]);
+  return found ? { ...SEPARATE_REVIEW[found]!, mixed: types.some((type) => type !== found) } : null;
+}
+
+/** Süresi takip türü kuralından okunabilen tebligatlar; öteki evrakta bu kural kullanılmaz. */
+const PERIOD_TYPES: readonly string[] = ["ODEME_EMRI", "ICRA_EMRI", "TAHLIYE_EMRI"];
+
+const showDate = (date: Date) => date.toLocaleDateString("tr-TR", { day: "2-digit", month: "short", year: "numeric" });
+
+export interface Tk212Review {
+  /** Tebliğ TK 21/2'ye göre yapılmış sayılırsa sürenin olası son günü; hesaplanamıyorsa null. Kesin süre değildir. */
+  possibleLastDay: string | null;
+  text: string;
+}
+
+type ReviewedTebligat = Pick<Tebligat, "caseId" | "tebligatType" | "addressText"> &
+  Partial<Pick<Tebligat, "caseDebtorId" | "addressId" | "ilanDate" | "muhtarlikDate" | "pttResultDate">>;
+
+/**
+ * İnceleme bekleyen muhtar sonucunun olası son günü ve açıklaması (R06b S21 K7). Okuma anında hesaplanır, hiçbir yere kesin süre olarak
+ * yazılmaz. Gün sayısı mevcut takip türü kuralından gelir. İhbar tarihi yoksa kayıtlı en erken tarihten sayılır ve bu söylenir.
+ */
+export async function describeTk212Review(
+  db: Db, periods: Pick<LegalPeriodCalculationService, "possibleLastDay"> | undefined, tenantId: string, tebligat: ReviewedTebligat,
+): Promise<Tk212Review> {
+  const known = [tebligat.muhtarlikDate, tebligat.pttResultDate].filter((date): date is Date => !!date).sort((a, b) => a.getTime() - b.getTime());
+  const from = tebligat.ilanDate ?? known[0];
+  const lastDay =
+    from && periods && !limited && PERIOD_TYPES.includes(tebligat.tebligatType) ? await periods.possibleLastDay(tenantId, tebligat.caseId, from) : null;
+  const deadline = lastDay
+    ? `Olası son gün: ${showDate(lastDay)}${tebligat.ilanDate ? "" : " (ihbar tarihi eksik; kayıtlı en erken tarihten hesaplandı)"}.`
+    : "Olası süre hesaplanamadı; hemen inceleyin.";
+  const [reason, next] = await reviewReason(db, tenantId, tebligat);
+  return { possibleLastDay: lastDay?.toISOString() ?? null, text: `${deadline} ${reason} İnceleme beklemek süreyi durdurmaz.${next && ` ${next}`}` };
+}
+
+async function reviewReason(db: Db, tenantId: string, tebligat: ReviewedTebligat): Promise<[string, string]> {
+  if (limited) return ["TK 21/2 incelemesi bekliyor.", ""]; // kısıtlı profil adres kararını okuyamaz
+  const separate = await separateReviewOf(db, tenantId, tebligat.caseId, tebligat.caseDebtorId);
+  if (separate) return [`${separate.of[0].toLocaleUpperCase("tr")}${separate.of.slice(1)} tebligatı ayrı inceleme gerektirir.`, "Sonucu görevli avukat incelesin."];
+  switch (await tk212DecisionOf(db, tenantId, tebligat)) {
+    case "NOT_APPLICABLE":
+      return ["Bu adres için TK 21/2 uygulanamaz kararı kayıtlı.", "Sonucu inceleyin; karar değişecekse adres kartında değiştirip sonucu yeniden girin."];
+    case "OTHER_TEXT":
+      return ["TK 21/2 uygulanabilir kararı tebligattaki adres metni için verilmemiş.", "Adres kartındaki metin tebligattakiyle aynıyken karar girilsin, sonra sonuç yeniden girilsin."];
+    case "APPLICABLE":
+      return ["TK 21/2 uygulanabilir kararı kayıtlı.", "Posta sonucunu yeniden girin."];
+    default:
+      return ["TK 21/2 kararı yok.", "Kararı görevli avukat adres kartında kaydetsin, sonra sonuç yeniden girilsin."];
+  }
+}

@@ -119,6 +119,8 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
     pttResultDate: new Date().toISOString().split("T")[0],
     pttResultNote: "",
     barcodeNo: "",
+    muhtarlikDate: "",
+    ilanDate: "",
   });
 
   useEffect(() => {
@@ -178,6 +180,8 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
     }
   };
 
+  const toMuhtar = pttForm.pttResult === "MUHTARLIGA_BIRAKILDI";
+
   const handleRecordPttResult = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTebligat || !pttForm.pttResult) return;
@@ -188,6 +192,8 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
         pttResultDate: pttForm.pttResultDate,
         pttResultNote: pttForm.pttResultNote,
         barcodeNo: pttForm.barcodeNo || undefined,
+        muhtarlikDate: (toMuhtar && pttForm.muhtarlikDate) || undefined,
+        ilanDate: (toMuhtar && pttForm.ilanDate) || undefined,
       });
       
       alert(result.message);
@@ -236,6 +242,8 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
       pttResultDate: new Date().toISOString().split("T")[0],
       pttResultNote: "",
       barcodeNo: "",
+      muhtarlikDate: "",
+      ilanDate: "",
     });
   };
 
@@ -319,7 +327,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
                     <span className={`px-2 py-0.5 rounded text-xs font-medium ${STATUS_COLORS[teb.status]}`}>
                       {STATUS_LABELS[teb.status]}
                     </span>
-                    {teb.tk21_2ReviewRequired && <div role="status" className="text-xs text-amber-700 mt-1">{TK21_2_REVIEW_TEXT}</div>}
+                    {teb.tk21_2ReviewRequired && <div role="status" className="text-xs text-amber-700 mt-1">{teb.tk21_2Review?.text ?? TK21_2_REVIEW_TEXT}</div>}
                     {teb.nextAction && teb.nextAction !== "TEBLIG_TAMAMLANDI" && (
                       <div className="text-xs text-amber-600 mt-1">
                         {teb.nextAction === "MERNIS_TEBLIGAT" && "→ MERNİS'e git"}
@@ -525,6 +533,30 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
                   className="w-full px-2 py-1.5 text-sm border rounded"
                 />
               </div>
+              {toMuhtar && (
+                <>
+                  <label className="block text-xs font-medium text-gray-600">
+                    Muhtarlığa Bırakılma Tarihi
+                    <input
+                      type="date"
+                      value={pttForm.muhtarlikDate}
+                      onChange={(e) => setPttForm({ ...pttForm, muhtarlikDate: e.target.value })}
+                      className="w-full px-2 py-1.5 text-sm border rounded mt-1"
+                    />
+                  </label>
+                  {selectedTebligat.addressType === "MERNIS" && (
+                    <label className="block text-xs font-medium text-gray-600">
+                      İhbar Yapıştırma Tarihi (21/2)
+                      <input
+                        type="date"
+                        value={pttForm.ilanDate}
+                        onChange={(e) => setPttForm({ ...pttForm, ilanDate: e.target.value })}
+                        className="w-full px-2 py-1.5 text-sm border rounded mt-1"
+                      />
+                    </label>
+                  )}
+                </>
+              )}
               <div>
                 <label className="block text-xs font-medium text-gray-600 mb-1">Barkod No</label>
                 <input

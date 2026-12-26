@@ -124,6 +124,18 @@ export class LegalPeriodCalculationService {
   }
 
   /**
+   * Tebliğ `serviceDate` günü yapılmış SAYILIRSA sürenin son günü (R06b S21 K7): yalnız "olası" diye gösterilir, hiçbir yere yazılmaz.
+   * Gün sayısı aynı kuraldan gelir: itiraz süresi, kuralda itiraz yoksa kuralın süresi. Kural yoksa ya da süreyi mahkeme / icra müdürü
+   * belirliyorsa null.
+   */
+  async possibleLastDay(tenantId: string, caseId: string, serviceDate: Date): Promise<Date | null> {
+    const classification = await this.proceedingClassificationService.resolveProceedingClassification(tenantId, caseId);
+    const rule = classification && resolveLegalPeriodRule(classification.proceedingType, classification.subTypeCode);
+    if (!rule || rule.requiresCallerSuppliedPerformanceDays) return null;
+    return addDays(serviceDate, rule.objectionDays ?? maxOf(rule.paymentDays, rule.vacateDays, rule.performanceDays, rule.complaintDays));
+  }
+
+  /**
    * PR-2'nin objectionPeriodDays deseniyle aynı ilke: SPECIFIC_PERFORMANCE süresi kanonik
    * tabloda sabit değildir, çağıran tarafından sağlanmalıdır. Eksik/sıfır/negatif/
    * tam-sayı-olmayan/aşırı büyük girdi fail-closed reddedilir — hiçbir varsayılan üretilmez.

@@ -75,6 +75,7 @@ describe("PR-L7a DebtorService.getDebtorsForCase active-only readers", () => {
       case: {
         findFirst: jest.fn().mockResolvedValue({ id: caseId }),
       },
+      tebligat: { findMany: jest.fn().mockResolvedValue([]) },
       caseDebtor: {
         findMany: jest.fn().mockResolvedValue(caseDebtors),
       },

@@ -4292,6 +4292,12 @@ export type TebligatStatus = 'HAZIRLANDI' | 'GONDERILDI' | 'TESLIM_EDILDI' | 'IA
 export type TebligatPttResult = 'TESLIM_EDILDI' | 'AYNI_KONUTTA_TESLIM' | 'ISYERINDE_TESLIM' | 'ADRESTE_BULUNAMADI' | 'TASINMIS' | 'ADRES_YETERSIZ' | 'BINA_YIKILMIS' | 'ADRES_KAPALI' | 'IMTINA' | 'MUHTARLIGA_BIRAKILDI' | 'VEFAT' | 'TANIMIYOR' | 'DIGER';
 export type TebligatNextAction = 'MERNIS_TEBLIGAT' | 'ILANEN_TEBLIGAT' | 'TEBLIG_TAMAMLANDI' | 'YENI_ADRES_ARA' | 'BEKLE';
 
+/** TK 21/2 incelemesi bekleyen sonucun olası son günü ve açıklaması; kesin süre değildir */
+export interface Tk212ReviewDTO {
+  possibleLastDay: string | null;
+  text: string;
+}
+
 export interface Tebligat {
   id: string;
   caseId: string;
@@ -4320,6 +4326,7 @@ export interface Tebligat {
   nextAction?: TebligatNextAction;
   /** Posta sonucu kayıtlı "TK 21/2 uygulanamaz" kararıyla çelişiyor: sonuç incelenip yeniden girilir */
   tk21_2ReviewRequired?: boolean;
+  tk21_2Review?: Tk212ReviewDTO;
   notes?: string;
   createdAt: string;
 }
@@ -5352,6 +5359,7 @@ export type DebtorIssueCode =
   | "NO_CONTACT"
   | "SERVICE_NOT_STARTED"
   | "SERVICE_STUCK"
+  | "TK21_2_REVIEW"
   | "RETURN_REASON_MISSING"
   | "DELIVERED_DATE_MISSING"
   | "SERVICE_FAILED"
@@ -5391,6 +5399,8 @@ export interface DebtorListItemDTO {
   serviceLabel: string;
   /** Tebliğ tarihi - hukuki süreler için kritik */
   deliveredAt?: string;
+  /** Muhtara bırakıldı, TK 21/2 incelemesi bekliyor: olası son gün ve nedeni */
+  tk21_2Review?: Tk212ReviewDTO;
   /**
    * ⚠️ LEGACY COMPATIBILITY ALANI — değiştirilmez. GERÇEK bir kesinleşme olgusu DEĞİLDİR;
    * yalnız tebliğ + sabit 7 gün (eski/kaba bir tahmin), itiraz/durdurucu-etki gibi hiçbir

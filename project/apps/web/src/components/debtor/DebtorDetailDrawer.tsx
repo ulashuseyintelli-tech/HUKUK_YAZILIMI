@@ -575,6 +575,10 @@ export function DebtorDetailDrawer({
                   </div>
                 </div>
 
+                {debtor.tk21_2Review && (
+                  <p role="status" className="p-2 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg">{debtor.tk21_2Review.text}</p>
+                )}
+
                 {/* Contact Info - Full details */}
                 <div className="bg-slate-50 rounded-lg p-1.5 space-y-0.5">
                   {/* Identity */}

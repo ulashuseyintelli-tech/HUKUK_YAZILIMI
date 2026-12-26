@@ -62,6 +62,7 @@ import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit
 import { addressFullText, deleteDebtorAddress, editDebtorAddress, recordAddressHistory } from "./address-edit";
 import { AddressLegalStatus, typeDerivedFields } from "./address-legal-rules";
 import { DELIVERY_STATUSES, TEBLIGAT_SYNC_NOTE, TK212_WITHDRAWAL_NOTE, isSourceKnown, loadServiceStatusHistory, lockHistoryAddress, lockServiceStatus, serviceStateFrom, type ServiceState } from "./service-status-history";
+import { AWAITING_TK21_2_REVIEW, describeTk212Review, type Tk212Review } from "./tk212-review";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort — bkz. Safe çağrı deseni).
 import {
@@ -218,6 +219,7 @@ export type DebtorIssueCode =
   | "NO_CONTACT"
   | "SERVICE_NOT_STARTED"
   | "SERVICE_STUCK"
+  | "TK21_2_REVIEW"
   | "RETURN_REASON_MISSING"
   | "DELIVERED_DATE_MISSING"
   | "SERVICE_FAILED"
@@ -251,6 +253,8 @@ export interface DebtorListItemDTO {
   serviceLabel: string;
   /** Tebliğ tarihi */
   deliveredAt?: string;
+  /** Muhtara bırakıldı, TK 21/2 incelemesi bekliyor: olası son gün ve nedeni. Kesin tebliğ tarihi değildir (R06b S21 K7) */
+  tk21_2Review?: Tk212Review;
   /**
    * ⚠️ LEGACY COMPATIBILITY ALANI — değiştirilmez. GERÇEK bir kesinleşme OLGUSU DEĞİLDİR;
    * yalnız tebliğ + sabit 7 gün (eski/kaba bir TAHMİN) formülüdür, itiraz/durdurucu-etki/
@@ -393,6 +397,7 @@ const DebtorIssueLabelMap: Record<DebtorIssueCode, string> = {
   NO_CONTACT: "İletişim bilgisi yok",
   SERVICE_NOT_STARTED: "Tebligat başlatılmadı",
   SERVICE_STUCK: "Tebligat takılı (7+ gün)",
+  TK21_2_REVIEW: "Muhtara bırakıldı; TK 21/2 incelemesi bekliyor",
   RETURN_REASON_MISSING: "İade sebebi girilmedi",
   DELIVERED_DATE_MISSING: "Tebliğ tarihi eksik",
   SERVICE_FAILED: "Tebligat başarısız",
@@ -2222,11 +2227,13 @@ export class DebtorService {
     const scope = await this.debtorViewScope(tenantId, actorUserId); // FINAL R04 8-A: eş kaydın adresi yalnız görünen borçludan
     // Transform to DTOs and calculate issues
     const items: DebtorListItemDTO[] = [];
-    
+    const reviews = await this.tk212Reviews(tenantId, caseDebtors.map((cd) => cd.id));
+
     for (const cd of caseDebtors) {
       const debtor = cd.debtor;
       const { address } = effectiveDebtorAddress(cd, debtor.debtorAddresses);
-      const issues = this.calculateDebtorIssues(cd, debtor, address);
+      const tk21_2Review = reviews.get(cd.id);
+      const issues = this.calculateDebtorIssues(cd, debtor, address, tk21_2Review);
       const alertLevel = this.getMaxAlertLevel(issues);
       const serviceStatus = (cd.serviceStatus as ServiceStatus) || "NOT_STARTED";
 
@@ -2289,8 +2296,9 @@ export class DebtorService {
         addressShort: address ? `${address.district || ""}/${address.city || ""}`.replace(/^\//, "") : undefined,
         selectedAddressWarning: addressSelectionFields(cd, debtor.debtorAddresses).selectedAddressWarning,
         serviceStatus,
-        serviceLabel: this.computeServiceLabel(serviceStatus, cd),
+        serviceLabel: this.serviceLabelOf(serviceStatus, cd, tk21_2Review),
         deliveredAt: cd.deliveredAt?.toISOString(),
+        tk21_2Review,
         finalizationDate,
         finalizationRequestEligibleDate,
         finalizationEligibilitySource,
@@ -2350,7 +2358,8 @@ export class DebtorService {
 
     const debtor = caseDebtor.debtor;
     const { address } = effectiveDebtorAddress(caseDebtor, debtor.debtorAddresses);
-    const issues = this.calculateDebtorIssues(caseDebtor, debtor, address);
+    const tk21_2Review = (await this.tk212Reviews(tenantId, [caseDebtor.id])).get(caseDebtor.id);
+    const issues = this.calculateDebtorIssues(caseDebtor, debtor, address, tk21_2Review);
     const alertLevel = this.getMaxAlertLevel(issues);
     const serviceStatus = (caseDebtor.serviceStatus as ServiceStatus) || "NOT_STARTED";
     const financialSummary = await this.buildCaseDebtorFinancialSummary(tenantId, caseId, caseDebtor.id);
@@ -2405,7 +2414,8 @@ export class DebtorService {
       ...addressSelectionFields(caseDebtor, debtor.debtorAddresses),
       selectedAddressJustification: await foreignSelectionOf(this.prisma, tenantId, caseDebtor.id, caseDebtor.selectedAddress),
       serviceStatus,
-      serviceLabel: this.computeServiceLabel(serviceStatus, caseDebtor),
+      serviceLabel: this.serviceLabelOf(serviceStatus, caseDebtor, tk21_2Review),
+      tk21_2Review,
       finalizationDate,
       finalizationRequestEligibleDate,
       finalizationEligibilitySource,
@@ -2591,7 +2601,8 @@ export class DebtorService {
   private calculateDebtorIssues(
     caseDebtor: any,
     debtor: any,
-    address: any
+    address: any,
+    review?: Tk212Review
   ): DebtorIssue[] {
     const issues: DebtorIssue[] = [];
 
@@ -2632,7 +2643,12 @@ export class DebtorService {
     // Service status checks
     const status = caseDebtor.serviceStatus || "NOT_STARTED";
     
-    if (status === "NOT_STARTED") {
+    // Muhtara bırakılmış evrak için "başlatılmadı" / "takılı" yanlış olur; süre işliyor olabilir (R06b S21 K7).
+    if (review) {
+      issues.push({ code: "TK21_2_REVIEW", level: "DANGER", label: `${DebtorIssueLabelMap.TK21_2_REVIEW}. ${review.text}` });
+    }
+
+    if (status === "NOT_STARTED" && !review) {
       issues.push({
         code: "SERVICE_NOT_STARTED",
         level: "DANGER",
@@ -2640,7 +2656,7 @@ export class DebtorService {
       });
     }
 
-    if (status === "SENT" && caseDebtor.sentAt) {
+    if (status === "SENT" && caseDebtor.sentAt && !review) {
       const daysSinceSent = Math.floor(
         (Date.now() - new Date(caseDebtor.sentAt).getTime()) / (1000 * 60 * 60 * 24)
       );
@@ -2688,6 +2704,24 @@ export class DebtorService {
     }
 
     return issues;
+  }
+
+  /** Dosya borçlularının inceleme bekleyen muhtar sonuçları; birden çoksa olası son günü en yakın olan. */
+  private async tk212Reviews(tenantId: string, caseDebtorIds: string[]): Promise<Map<string, Tk212Review>> {
+    const reviews = new Map<string, Tk212Review>();
+    if (!caseDebtorIds.length) return reviews;
+    const rows = await this.prisma.tebligat.findMany({ where: { tenantId, caseDebtorId: { in: caseDebtorIds }, ...AWAITING_TK21_2_REVIEW } });
+    for (const row of rows) {
+      const review = await describeTk212Review(this.prisma, this.legalPeriodCalculationService, tenantId, row);
+      const other = reviews.get(row.caseDebtorId!)?.possibleLastDay;
+      if (!other || (review.possibleLastDay && review.possibleLastDay < other)) reviews.set(row.caseDebtorId!, review);
+    }
+    return reviews;
+  }
+
+  /** Kayıtlı durum değişmez (kesin tebliğ yazılmadı); yalnız "başlatılmadı" yerine evrakın muhtarda olduğu söylenir. */
+  private serviceLabelOf(status: ServiceStatus, caseDebtor: any, review?: Tk212Review): string {
+    return review && ["NOT_STARTED", "READY", "SENT"].includes(status) ? "Muhtara bırakıldı — inceleme bekliyor" : this.computeServiceLabel(status, caseDebtor);
   }
 
   private getMaxAlertLevel(issues: DebtorIssue[]): AlertLevel {

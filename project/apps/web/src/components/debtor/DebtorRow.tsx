@@ -80,6 +80,7 @@ export function DebtorRow({ debtor, onClick }: DebtorRowProps) {
         {debtor.addressShort && (
           <div className="text-[10px] text-slate-400 truncate">{debtor.addressShort}</div>
         )}
+        {debtor.tk21_2Review && <div role="status" className="text-[10px] text-red-700">{debtor.tk21_2Review.text}</div>}
       </div>
 
       {/* Mini Address Stats */}

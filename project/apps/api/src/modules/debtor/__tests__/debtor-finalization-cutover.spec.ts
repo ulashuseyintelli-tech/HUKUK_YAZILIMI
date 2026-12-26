@@ -82,7 +82,7 @@ describe("MPB-028(a) PR-4: DebtorService finalizationDate vs finalizationRequest
       },
       debtorAddress: { findMany: jest.fn().mockResolvedValue([]) },
       addressResearch: { findUnique: jest.fn().mockResolvedValue(null) },
-      tebligat: { findFirst: jest.fn().mockResolvedValue(tebligat) },
+      tebligat: { findFirst: jest.fn().mockResolvedValue(tebligat), findMany: jest.fn().mockResolvedValue([]) },
       collection: { findMany: jest.fn().mockResolvedValue([]) },
     };
 

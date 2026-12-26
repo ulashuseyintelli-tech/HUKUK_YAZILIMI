@@ -6,7 +6,7 @@ import {
   MapPin, Building2, FileText, Plus, ChevronRight, Loader2,
   Home, RefreshCw, Info
 } from "lucide-react";
-import { api, type AddressJustification } from "@/lib/api";
+import { api, type AddressJustification, type Tk212ReviewDTO } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { TK21_2_REVIEW_TEXT } from "@/components/debtor/address-source";
 import { asksAddressReason, ForeignAddressReasonFields } from "@/components/debtor/ForeignAddressReason";
@@ -112,6 +112,7 @@ interface Tebligat {
   tebligSayilmaDate?: string;
   nextAction?: string;
   tk21_2ReviewRequired?: boolean;
+  tk21_2Review?: Tk212ReviewDTO;
   barcodeNo?: string;
   notes?: string;
 }
@@ -502,7 +503,7 @@ export function TebligatPanel({ caseId, caseDebtorId, debtorName, readOnly = fal
               )}
 
               {t.tk21_2ReviewRequired && (
-                <p role="status" className="p-2 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-700 mb-3">{TK21_2_REVIEW_TEXT}</p>
+                <p role="status" className="p-2 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-700 mb-3">{t.tk21_2Review?.text ?? TK21_2_REVIEW_TEXT}</p>
               )}
 
               {/* Aksiyonlar — C2a: readOnly salt-okuma yüzeyinde TÜM mutation aksiyonları (gönder/PTT/MERNİS) gizlenir */}

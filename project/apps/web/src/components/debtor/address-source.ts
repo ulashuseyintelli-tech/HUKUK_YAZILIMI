@@ -38,7 +38,7 @@ export function confirmAddressSelection(address?: AddressOwnership): boolean {
   return !reasons.length || confirm(`Bu adres ${reasons.join("; ")}. Yine de seçilsin mi?`);
 }
 
-/** Posta sonucu "TK 21/2 uygulanamaz" kararıyla çelişen tebligatın satırındaki açıklama. */
+/** İnceleme bekleyen tebligat satırının açıklaması: sunucu olası son günü ve nedeni göndermezse kullanılır. */
 export const TK21_2_REVIEW_TEXT =
   "Bu adres için TK 21/2 uygulanamaz kararı var: sonucu inceleyin. Karar değişecekse adres kartında değiştirin, sonra PTT sonucunu yeniden girin.";
 

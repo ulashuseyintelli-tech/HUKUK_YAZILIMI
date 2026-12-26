@@ -5,7 +5,7 @@ import {
   Logger,
   Optional,
 } from "@nestjs/common";
-import { DebtorType, Prisma, Tebligat } from "@prisma/client";
+import { Prisma, Tebligat } from "@prisma/client";
 import { randomUUID } from "crypto";
 import { PrismaService } from "../../prisma/prisma.service";
 import { limited } from "@/common/f03-boundary";
@@ -15,6 +15,9 @@ import { AuditService } from "../audit/audit.service";
 import { addressVerificationFields } from "../debtor/address-verification-basis";
 import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit, justifyForeignAddress } from "../debtor/foreign-address-selection";
 import { DELIVERY_STATUSES } from "../debtor/service-status-history";
+import { AWAITING_TK21_2_REVIEW, describeTk212Review, separateReviewOf, tk212DecisionOf } from "../debtor/tk212-review";
+import { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
+import { closeTk212ReviewTask, openTk212ReviewTask } from "./tk212-review-task";
 import { foldField } from "@/common/address-hash.util";
 import { UetsService } from "./uets.service"; // PR-S1: UETS/KEP teslim durumu sorgulama
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
@@ -73,20 +76,6 @@ export const ELECTRONIC_DELIVERY_TO_TEBLIGAT_STATUS: Record<string, TebligatStat
   HATA: TebligatStatus.IPTAL,
 };
 
-/** Tebligatı ayrı incelemeyle yürütülen borçlu türleri (R06b S21 K8): muhatap ve yol buradan belirlenmez, avukat belirler. */
-const SEPARATE_REVIEW: Partial<Record<DebtorType, { to: string; of: string }>> = {
-  ESTATE: { to: "Tereke borçlusuna", of: "tereke borçlusunun" },
-  PUBLIC_INSTITUTION: { to: "Kamu kurumu borçluya", of: "kamu kurumu borçlunun" },
-};
-
-/** Kayıtlı "TK 21/2 uygulanamaz" kararı nedeniyle rejimi ve tarihi yazılmamış posta sonucu (recordPttResult): insan incelemesi bekler. */
-const AWAITING_TK21_2_REVIEW = {
-  status: TebligatStatus.MUHTARLIGA_BIRAKILDI,
-  pttResult: TebligatPttResult.MUHTARLIGA_BIRAKILDI,
-  tk21Type: null,
-  nextAction: null,
-};
-
 @Injectable()
 export class TebligatService {
   private readonly logger = new Logger(TebligatService.name);
@@ -105,6 +94,7 @@ export class TebligatService {
     private serviceOccurrenceService: ServiceOccurrenceService, // DEBTOR-OF01-HISTORY-P03
     private domainEventIngestService: DomainEventIngestService, // DEBTOR-OF01-HISTORY-P03
     @Optional() private readonly audit?: AuditService, // yoksa borçluya ait sayılmayan adrese tebligat yazılamaz (R06b S21 K6)
+    @Optional() private readonly legalPeriods?: LegalPeriodCalculationService, // yoksa olası süre "hesaplanamadı" diye söylenir (R06b S21 K7)
   ) {}
 
   /// <remarks>
@@ -161,14 +151,15 @@ export class TebligatService {
   /**
    * Liste satırına `tk21_2ReviewRequired` ekler: posta sonucu "TK 21/2 uygulanamaz" kararıyla çelişiyor, ekran sonucu yeniden girdirir.
    * İki hâl: rejim karar yüzünden hiç yazılmadı, ya da rejim yazıldıktan sonra bu karar verildi. İkincisi kararı okur; kısıtlı profil
-   * kararı okuyamaz ve posta sonucu da yazamaz, orada yalnız birincisi işaretlenir.
+   * kararı okuyamaz ve posta sonucu da yazamaz, orada yalnız birincisi işaretlenir. İşaretli satır olası son günü ve nedeni de taşır.
    */
   private async withTk212Review<T extends object>(tenantId: string, rows: T[]) {
     return Promise.all(rows.map(async (row) => {
       const awaiting = Object.entries(AWAITING_TK21_2_REVIEW).every(([field, value]) => ((row as Record<string, unknown>)[field] ?? null) === value);
       const tebligat = row as unknown as Tebligat;
       const contradicted = !limited && tebligat.status === "MUHTARLIGA_BIRAKILDI" && tebligat.tk21Type === "TK_21_2";
-      return { ...row, tk21_2ReviewRequired: awaiting || (contradicted && (await this.tk21_2Refused(tenantId, tebligat))) };
+      const required = awaiting || (contradicted && (await tk212DecisionOf(this.prisma, tenantId, tebligat)) === "NOT_APPLICABLE");
+      return { ...row, tk21_2ReviewRequired: required, tk21_2Review: required ? await describeTk212Review(this.prisma, this.legalPeriods, tenantId, tebligat) : undefined };
     }));
   }
 
@@ -339,31 +330,13 @@ export class TebligatService {
   /// - TebligatService.createMernisTebligat() → POST /tebligat/:id/create-mernis
   /// </remarks>
   private async assertNoSeparateReview(tenantId: string, caseId: string, caseDebtorId: string | null | undefined): Promise<void> {
-    const review = await this.separateReview(tenantId, caseId, caseDebtorId);
+    const review = await separateReviewOf(this.prisma, tenantId, caseId, caseDebtorId);
     if (!review) return;
     throw new BadRequestException(
       review.mixed
         ? "Dosyada tereke ya da kamu kurumu borçlu var. Tebligatın hangi borçluya çıkarılacağını seçin."
         : `${review.to} tebligat buradan oluşturulamaz; ayrı inceleme gerekir. Muhatabı ve tebligat yolunu görevli avukat belirlesin.`
     );
-  }
-
-  /** Tebligatın borçlusu ayrı inceleme isteyen türdeyse o tür. Borçlu bağı yoksa dosyanın etkin borçlularına bakılır; `mixed`: başka tür de var. */
-  private async separateReview(tenantId: string, caseId: string, caseDebtorId: string | null | undefined) {
-    let types: DebtorType[];
-    if (caseDebtorId) {
-      const link = await this.prisma.caseDebtor.findFirst({ where: { id: caseDebtorId, case: { tenantId } }, select: { debtorId: true } });
-      const debtor = link && (await this.prisma.debtor.findUnique({ where: { id: link.debtorId }, select: { type: true } }));
-      types = debtor ? [debtor.type] : [];
-    } else {
-      const links = await this.prisma.caseDebtor.findMany({
-        where: { caseId, case: { tenantId }, lifecycleStatus: "ACTIVE" },
-        select: { debtor: { select: { type: true } } },
-      });
-      types = links.map((link) => link.debtor.type);
-    }
-    const found = types.find((type) => SEPARATE_REVIEW[type]);
-    return found ? { ...SEPARATE_REVIEW[found]!, mixed: types.some((type) => type !== found) } : null;
   }
 
   /**
@@ -512,13 +485,15 @@ export class TebligatService {
     // incelemesine düşer (FINAL R04 ADR-3). Karar yokken davranış değişmez (K7).
     // Tereke / kamu kurumu borçlusunda karar bulunsa da rejim yazılmaz ve sonraki adım önerilmez (R06b S21 K8).
     const suggestsPath = tk21Type === Tk21Type.TK_21_2 || nextAction === TebligatNextAction.MERNIS_TEBLIGAT || nextAction === TebligatNextAction.ILANEN_TEBLIGAT;
-    const separate = suggestsPath ? await this.separateReview(tenantId, tebligat.caseId, tebligat.caseDebtorId) : null;
-    const reviewRequired = tk21Type === Tk21Type.TK_21_2 && (!!separate || (await this.tk21_2Refused(tenantId, tebligat)));
+    const separate = suggestsPath ? await separateReviewOf(this.prisma, tenantId, tebligat.caseId, tebligat.caseDebtorId) : null;
+    const reviewRequired = tk21Type === Tk21Type.TK_21_2 && (!!separate || (await tk212DecisionOf(this.prisma, tenantId, tebligat)) === "NOT_APPLICABLE");
     // Önceki girişin yazdığı 21/2 rejimi ve tarihi, sonuç incelemeye düşünce ya da başka bir sonuç girilince kalmaz.
     const dropsTk212From = (previous: Tk21Type | null | undefined) => reviewRequired || (previous === Tk21Type.TK_21_2 && tk21Type !== Tk21Type.TK_21_2);
 
     updateData.status = status;
     updateData.nextAction = reviewRequired ? null : nextAction;
+    // Olası süre bu tarihten sayılabilir: girilmemiş posta tarihi bugünün tarihiyle doldurulmaz (R06b S21 K7).
+    if (reviewRequired && !dto.pttResultDate) updateData.pttResultDate = null;
 
     if (tk21Type && !reviewRequired) {
       updateData.tk21Type = tk21Type;
@@ -576,14 +551,16 @@ export class TebligatService {
     // "NARROW ... WRITE-PATH ONLY" — yalnız ServiceOccurrence yazım yolu kapsamı).
     const serviceOccurrenceOccurredOn = serviceOccurredOnOverride ?? actionDate;
 
+    const review = reviewRequired ? await describeTk212Review(this.prisma, this.legalPeriods, tenantId, { ...tebligat, ...updateData }) : undefined;
     let withdrawal: Awaited<ReturnType<DebtorService["withdrawTk212StatusInTx"]>> = { withdrawn: false };
     let dropsTk212 = false;
     let hadResult = false; // sonuç girilmemiş tebligat borçluya hiçbir şey yazmamıştır
 
     const updated = await this.prisma.$transaction(async (tx) => {
       // Aynı tebligata eşzamanlı girilen iki sonuç sıraya girer: önceki rejim, ötekinin yazımı bittikten sonra okunur.
-      const [current] = await tx.$queryRaw<{ tk21Type: Tk21Type | null; hadResult: boolean }[]>`
-        SELECT "tk21Type"::text AS "tk21Type", ("pttResult" IS NOT NULL OR "deliveredAt" IS NOT NULL OR "tk21Type" IS NOT NULL) AS "hadResult"
+      const [current] = await tx.$queryRaw<{ tk21Type: Tk21Type | null; hadResult: boolean; awaited: boolean }[]>`
+        SELECT "tk21Type"::text AS "tk21Type", ("pttResult" IS NOT NULL OR "deliveredAt" IS NOT NULL OR "tk21Type" IS NOT NULL) AS "hadResult",
+          ("pttResult" = 'MUHTARLIGA_BIRAKILDI' AND "tk21Type" IS NULL) AS "awaited"
         FROM "Tebligat" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR NO KEY UPDATE`;
       dropsTk212 = dropsTk212From(current?.tk21Type);
       hadResult = !!current?.hadResult;
@@ -654,6 +631,9 @@ export class TebligatService {
       };
       await this.domainEventIngestService.appendInTransaction(tx, event);
 
+      if (review) await openTk212ReviewTask(tx, { tenantId, caseId: tebligat.caseId, tebligatId: id, description: review.text });
+      else if (current?.awaited) await closeTk212ReviewTask(tx, tenantId, id);
+
       return upd;
     });
 
@@ -663,13 +643,14 @@ export class TebligatService {
       await this.debtorService.runServiceResultIntelligence(tenantId, sr.debtorId, sr.addressId, sr.newStatus, sr.channel, sr.returnReason);
     }
 
-    if (reviewRequired) {
+    if (review) {
       const { withdrawn, remaining, statusSourceKnown, dateSourceKnown } = withdrawal;
       const sourceUnknown = hadResult && !(statusSourceKnown && dateSourceKnown);
       return {
         tebligat: updated,
         synced: false,
         reviewRequired: true,
+        possibleLastDay: review.possibleLastDay,
         message:
           (separate
             ? `Muhtara bırakıldı sonucu kaydedildi, ancak ${separate.of} tebligatı ayrı inceleme gerektirir: TK 21/2 rejimi ve tarihi yazılmadı`
@@ -682,7 +663,7 @@ export class TebligatService {
               : withdrawn
                 ? `; borçluda önceki kayda dayanan durum var: ${remaining}`
                 : `; borçludaki tebliğ durumu (${remaining}) bu sonuca bağlı olmadığı için değişmedi`) +
-          (separate ? ". Sonucu görevli avukat incelesin." : ". Sonucu inceleyin; karar değişecekse adres kartında değiştirip sonucu yeniden girin."),
+          `. ${review.text}`,
       };
     }
 
@@ -700,39 +681,6 @@ export class TebligatService {
         (dateUnknown ? ` Dikkat: borçludaki tebliğ tarihinin (${keptDate}) hangi kayda dayandığı doğrulanamadı; bu tarih geri alınmadı, kontrol edin.` : "") +
         (keptDate && !dateUnknown ? ` Borçluda bu tebligata bağlı olmayan tebliğ tarihi duruyor: ${keptDate}.` : ""),
     };
-  }
-
-  /**
-   * Tebligatın çıkarıldığı adres için "TK 21/2 uygulanamaz" kararı kayıtlı mı. Tebligat adres satırına bağlıysa yalnız o satıra (silindiyse
-   * son hâline), bağlı değilse borçlunun metni aynı olan adresine, o yoksa MERNİS adreslerine bakılır. Güncel metin tebligattakiyle
-   * eşleşmiyorsa önce o metnin geçmişteki son hâlinin kararı geçerlidir: metin düzenlenince karar satırdan düşer, evrak eski metne gitmiştir.
-   * ELIGIBILITY_CLEARED aranmaz; kullanıcının kaldırdığı karar yeniden canlanmaz.
-   */
-  private async tk21_2Refused(tenantId: string, tebligat: { addressId?: string | null; caseDebtorId?: string | null; addressText: string }): Promise<boolean> {
-    const refused = (row: { tk21_2Eligibility: string | null }) => row.tk21_2Eligibility === "NOT_APPLICABLE";
-    const sameText = (row: { street: string; district: string | null; city: string }) => foldField(addressFullText(row)) === foldField(tebligat.addressText);
-    const history = (where: Prisma.DebtorAddressHistoryWhereInput) =>
-      this.prisma.debtorAddressHistory.findMany({
-        where: { ...where, tenantId, event: { in: ["DELETED", "TEXT_CHANGED"] } },
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      });
-    if (tebligat.addressId) {
-      const address = await this.prisma.debtorAddress.findFirst({ where: { id: tebligat.addressId, debtor: { tenantId } } });
-      if (address && sameText(address)) return refused(address);
-      const past = await history({ addressId: tebligat.addressId });
-      const sent = past.find(sameText);
-      if (sent?.tk21_2Eligibility) return refused(sent);
-      return address ? refused(address) : past.some((row) => row.event === "DELETED" && refused(row));
-    }
-    if (!tebligat.caseDebtorId) return false;
-    const caseDebtor = await this.prisma.caseDebtor.findFirst({ where: { id: tebligat.caseDebtorId, case: { tenantId } }, select: { debtorId: true } });
-    if (!caseDebtor) return false;
-    const { debtorId } = caseDebtor;
-    const addresses = await this.prisma.debtorAddress.findMany({ where: { debtorId } });
-    const matching = addresses.filter(sameText);
-    if (matching.length) return matching.some(refused);
-    const sent = (await history({ debtorId })).find(sameText);
-    return sent?.tk21_2Eligibility ? refused(sent) : addresses.some((row) => row.type === "MERNIS" && refused(row));
   }
 
   /**
