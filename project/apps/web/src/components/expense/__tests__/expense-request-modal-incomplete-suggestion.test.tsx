@@ -108,7 +108,7 @@ const renderModal = (initialPackageCode: string = OPENING) =>
 
 const submitButton = () => screen.getByRole("button", { name: "Oluştur" });
 /** Paket kalemi satırlarındaki tutar girişleri (son ödeme tarihi vb. diğer girişler hariç). */
-const amountInputs = () => screen.getAllByRole("spinbutton") as HTMLInputElement[];
+const amountInputs = () => screen.getAllByLabelText(/ tutarı$/) as HTMLInputElement[];
 const totalBox = () => screen.getByText("Toplam Tutar").closest("div")!.parentElement as HTMLElement;
 
 describe("ExpenseRequestModal — paket önerisi", () => {
@@ -189,7 +189,7 @@ describe("ExpenseRequestModal — paket önerisi", () => {
       expect(missing).toHaveTextContent("Peşin Harç");
       expect(missing).toHaveTextContent("Tutar yok — hesaplanamadı (sıfır değildir)");
       expect(missing).toHaveTextContent("HESAPLANAMADI");
-      expect(within(missing).queryByRole("spinbutton")).toBeNull();
+      expect(within(missing).queryByRole("textbox")).toBeNull();
       expect(missing.textContent).not.toMatch(/\d/);
       // Tutarı olan kalemler: yalnız sunucunun gönderdiği beş kalem
       expect(amountInputs().map((input) => input.value)).toEqual(["615.4", "87.5", "2", "15", "138"]);
@@ -293,7 +293,7 @@ describe("ExpenseRequestModal — paket önerisi", () => {
       // Katalog yüklenince kalem türü seçilebilir (seçenekler katalogdan gelir)
       const kalemTuru = (await screen.findByRole("option", { name: "Peşin Harç" })).closest("select") as HTMLSelectElement;
       fireEvent.change(kalemTuru, { target: { value: "PESIN_HARC" } });
-      fireEvent.change(screen.getAllByRole("spinbutton")[0], { target: { value: "2150" } });
+      fireEvent.change(screen.getAllByLabelText(/ tutarı$/)[0], { target: { value: "2150" } });
       expect(totalBox()).toHaveTextContent("Toplam Tutar2.150 ₺");
       expect(submitButton()).toBeEnabled();
 
@@ -313,7 +313,7 @@ describe("ExpenseRequestModal — paket önerisi", () => {
       renderModal();
       await screen.findByTestId("paket-oneri-eksik");
       fireEvent.click(screen.getByRole("button", { name: /Manuel Giriş/ }));
-      fireEvent.change(screen.getAllByRole("spinbutton")[0], { target: { value: "150" } });
+      fireEvent.change(screen.getAllByLabelText(/ tutarı$/)[0], { target: { value: "150" } });
 
       fireEvent.click(submitButton());
 
@@ -324,7 +324,7 @@ describe("ExpenseRequestModal — paket önerisi", () => {
         items: [{ type: "TEBLIGAT_GIDERI", description: "Tebligat gönderim gideri", amount: 150 }],
       });
       // Kayıt sonrası form sıfırlanır; pencere yeniden paket moduna alınınca (paket seçili değil) eski uyarı görünmez
-      await waitFor(() => expect((screen.getAllByRole("spinbutton")[0] as HTMLInputElement).value).toBe(""));
+      await waitFor(() => expect((screen.getAllByLabelText(/ tutarı$/)[0] as HTMLInputElement).value).toBe(""));
       fireEvent.click(screen.getByRole("button", { name: /Paket Seç/ }));
 
       expect((screen.getByRole("combobox", { name: "Masraf Paketi" }) as HTMLSelectElement).value).toBe("");
@@ -341,7 +341,7 @@ describe("ExpenseRequestModal — paket önerisi", () => {
     expect(await screen.findByTestId("paket-kalem-hesaplanamadi")).toHaveTextContent("Peşin Harç");
     expect(screen.getByTestId("paket-oneri-eksik")).toHaveTextContent(SUNUCU_MESAJI);
     expect(screen.queryByText("Kalem bulunamadı")).toBeNull();
-    expect(screen.queryAllByRole("spinbutton")).toHaveLength(0);
+    expect(screen.queryAllByLabelText(/ tutarı$/)).toHaveLength(0);
     expect(submitButton()).toBeDisabled();
   });
 
@@ -358,7 +358,7 @@ describe("ExpenseRequestModal — paket önerisi", () => {
     await screen.findByText("Kalem bulunamadı");
     expect(alertSpy).toHaveBeenCalledWith("Masraf hesaplama hatası: Sunucu hatası");
     expect(screen.queryByText("Peşin Harç")).toBeNull();
-    expect(screen.queryAllByRole("spinbutton")).toHaveLength(0);
+    expect(screen.queryAllByLabelText(/ tutarı$/)).toHaveLength(0);
     expect(totalBox()).toHaveTextContent("Toplam Tutar0 ₺");
     expect(submitButton()).toBeDisabled();
   });

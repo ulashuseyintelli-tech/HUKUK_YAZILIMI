@@ -2,6 +2,7 @@
 
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { createIdempotencyKey } from '@/lib/idempotency-key';
+import { resolveMoneyInput } from '@/lib/money-input';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Button, Badge, Spinner } from '@hukuk/ui';
 import { X, ArrowLeftRight, AlertCircle, Lock, CheckCircle2, Info } from 'lucide-react';
@@ -125,8 +126,7 @@ export function OffsetDrawer({ clientId, currency, isOpen, onClose, onApplied, i
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, eligQ.data, initialSelection]);
 
-  const parsedAmount = Number((amount || '').replace(',', '.'));
-  const amountValid = amount.trim() !== '' && Number.isFinite(parsedAmount) && parsedAmount > 0;
+  const resolvedAmount = resolveMoneyInput(amount);
   const legsSelected = !!selectedBucket && !!selectedExpense;
   // C-2A: seçili bacakların backend-sağladığı azami mahsup = min(payable available, expense unpaid).
   // SADECE UX uyarısı; nihai otorite backend (400 OFFSET_EXCEEDS_AVAILABLE korunur). FE muhasebe HESAPLAMAZ.
@@ -134,7 +134,7 @@ export function OffsetDrawer({ clientId, currency, isOpen, onClose, onApplied, i
     selectedBucket && selectedExpense
       ? Math.min(Number(selectedBucket.availableOutstanding), Number(selectedExpense.unpaidAmount))
       : null;
-  const exceedsMax = selectedMax != null && Number.isFinite(selectedMax) && amountValid && parsedAmount > selectedMax;
+  const exceedsMax = selectedMax != null && Number.isFinite(selectedMax) && resolvedAmount.ok && Number(resolvedAmount.amount) > selectedMax;
 
   // Reverse-edilmiş APPLY id kümesi (REVERSAL.reversesOffsetId) → İptal butonu pasifleştirme.
   const rows = historyQ.data ?? [];
@@ -156,7 +156,7 @@ export function OffsetDrawer({ clientId, currency, isOpen, onClose, onApplied, i
   }, [reversedApplyIds, rows]);
 
   function buildInput(): CreateOffsetInput | null {
-    if (!selectedBucket || !selectedExpense || !amountValid) return null;
+    if (!selectedBucket || !selectedExpense || !resolvedAmount.ok) return null;
     return {
       clientId,
       currency,
@@ -164,7 +164,7 @@ export function OffsetDrawer({ clientId, currency, isOpen, onClose, onApplied, i
       payableCaseClientId: selectedBucket.payableCaseClientId,
       expenseCaseId: selectedExpense.expenseCaseId,
       expenseRequestId: selectedExpense.expenseRequestId,
-      amount: (amount || '').replace(',', '.'),
+      amount: resolvedAmount.amount,
       idempotencyKey: '', // preview sonrası atanır
     };
   }
@@ -305,6 +305,12 @@ export function OffsetDrawer({ clientId, currency, isOpen, onClose, onApplied, i
                     placeholder="0,00"
                     className="w-full rounded border px-3 py-2 text-sm disabled:bg-gray-100"
                   />
+                  {!resolvedAmount.ok && resolvedAmount.reason !== 'EMPTY' && (
+                    <p role="alert" className="mt-1 flex items-start gap-1 text-[11px] text-red-600">
+                      <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
+                      {resolvedAmount.message}
+                    </p>
+                  )}
                   {exceedsMax && selectedMax != null && (
                     <p className="mt-1 flex items-start gap-1 text-[11px] text-amber-600">
                       <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
@@ -317,7 +323,7 @@ export function OffsetDrawer({ clientId, currency, isOpen, onClose, onApplied, i
                 {canApply && (
                   <Button
                     variant="outline" size="sm"
-                    disabled={!legsSelected || !amountValid || previewMut.isPending}
+                    disabled={!legsSelected || !resolvedAmount.ok || previewMut.isPending}
                     onClick={() => previewMut.mutate()}
                   >
                     {previewMut.isPending ? <Spinner className="h-4 w-4" /> : 'Önizle'}

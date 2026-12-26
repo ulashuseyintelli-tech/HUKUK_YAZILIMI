@@ -801,7 +801,7 @@ describe("collection summary refresh", () => {
     fireEvent.change(screen.getByLabelText(/Dağıtım tutarı/), { target: { value: "70.00" } });
     fireEvent.click(screen.getByRole("button", { name: /Satır Ekle/ }));
 
-    expect(screen.getAllByLabelText(/Dağıtım tutarı/)[1]).toHaveValue(30);
+    expect(screen.getAllByLabelText(/Dağıtım tutarı/)[1]).toHaveValue("30.00");
     fireEvent.click(screen.getByRole("button", { name: /Dağıtım Önerisini Kaydet/ }));
 
     await waitFor(() => {
@@ -1074,8 +1074,8 @@ describe("collection summary refresh", () => {
     await waitFor(() => {
       const amounts = screen.getAllByLabelText(/Dağıtım tutarı/);
       expect(amounts).toHaveLength(2);
-      expect(amounts[0]).toHaveValue(30);
-      expect(amounts[1]).toHaveValue(70);
+      expect(amounts[0]).toHaveValue("30.00");
+      expect(amounts[1]).toHaveValue("70.00");
     });
   });
 
@@ -1327,7 +1327,7 @@ describe("collection summary refresh", () => {
     fireEvent.click(screen.getByRole("button", { name: /Yeni Sözleşme/ }));
     fireEvent.click(screen.getByRole("button", { name: /^Oluştur$/ }));
 
-    expect(await screen.findByText("Geçerli bir pozitif tutar girin.")).toBeInTheDocument();
+    expect(await screen.findByText("Tutar girin (örnek: 1250,50).")).toBeInTheDocument();
     expect(create).not.toHaveBeenCalled();
   });
 

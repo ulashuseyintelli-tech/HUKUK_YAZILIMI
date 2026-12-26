@@ -391,6 +391,8 @@ src/modules/expense-request/__tests__/expense-unpaid-cancellation.http.db-gated.
 src/modules/expense-request/__tests__/expense-cancel-payment-history.http.db-gated.integration.spec.ts
 # FINAL R03 F07 K12: masraf talebi iptali ile odeme ters kaydi yalniz buro ortagi / yoneticisi (aktif avukat karti PARTNER / MANAGER); yetkisiz rol iki islemde ayni kod ve metinle 403 alir, mali kayit / denetim / gorev degismez; gorunmeyen talep once 404 - gercek HTTP + disposable PostgreSQL.
 src/modules/expense-request/__tests__/expense-correction-authority.http.db-gated.integration.spec.ts
+# R06b S8: ileri tarihli masraf odemesi iki odeme ucunda da 400 (kayit yok, bakiye degismez); gun Turkiye takvimine gore, bugunun odemesi her saatte gecer; onceden yazilmis odemenin tekrari surer - gercek HTTP + disposable PostgreSQL.
+src/modules/expense-request/__tests__/expense-payment-future-date.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-payment-remaining.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-payment-remaining-race.db-gated.integration.spec.ts
 # T-3 olcum boslugu: masraf e-postasi / hatirlatma ile odeme ve iptal yarisi (iki yon, pg_blocking_pids); gec gelen sonuc durumu ezmez, odeme kaybolmaz, en cok bir e-posta - gercek HTTP + disposable PostgreSQL + yerel sahte SMTP.
