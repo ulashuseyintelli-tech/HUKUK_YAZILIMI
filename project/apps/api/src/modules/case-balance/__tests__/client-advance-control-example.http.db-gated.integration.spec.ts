@@ -10,7 +10,8 @@ import { CLIENT_REFUSED, describeAdvanceDb, Row, SPEND_PATHS, useAdvanceLimitWor
 
 /**
  * R06b paket B — kontrol örneği, tek dosyada baştan sona: A 1.000 / B 200. B'nin 250 gideri reddedilir; aynı anda gönderilen iki 150
- * giderden biri yazılır; sonuç A 1.000, B 50. Yeniden gönderim, talep iptali ve ödeme iadesi A'nın avansını hiç değiştirmez.
+ * giderden biri yazılır; sonuç A 1.000, B 50. Yeniden gönderim, talep iptali ve ödeme iadesi A'nın avansını hiç değiştirmez; belgeli
+ * sahip düzeltmesi yalnız iki müvekkil arasındaki payı değiştirir, dosya toplamını değiştirmez.
  * Gerçek HTTP + tek kullanımlık PostgreSQL; bütün kayıtlar sentetiktir.
  */
 describeAdvanceDb('Kontrol örneği — A 1.000 / B 200', () => {
@@ -27,7 +28,7 @@ describeAdvanceDb('Kontrol örneği — A 1.000 / B 200', () => {
   };
   const post = (path: string, body: object) => t.http.post(t.w.adminId, `/expense-requests/${path}`, body);
 
-  it.each(SPEND_PATHS)('%s: red, eşzamanlı iki gider, yeniden gönderim, iptal ve iade', async (path) => {
+  it.each(SPEND_PATHS)('%s: red, eşzamanlı iki gider, yeniden gönderim, iptal, iade ve sahip düzeltmesi', async (path) => {
     await t.opening(1000, 200);
     await expectBooks(1000, 200);
 
@@ -74,8 +75,21 @@ describeAdvanceDb('Kontrol örneği — A 1.000 / B 200', () => {
     await expectBooks(1000, 50);
     await t.expectClientRefused(path, t.b, 50.01);
 
-    // 6) Sonuç: B yalnız kendi 50'sini, A 1.000'inin tamamını kullanır.
-    await t.expectSpent(path, t.b, 50);
+    // 6) Belgeli sahip düzeltmesi: B'nin 30'u yanlışlıkla A'ya yazılmış. Düzeltilince A'dan 30 iner, B'ye 30 çıkar; dosya toplamı ve
+    //    hareketin kendisi aynı kalır, sonraki gider sınırı iki müvekkilde de yeni tutardır.
+    const misfiled = await t.credit(t.a, 30);
+    await expectBooks(1030, 50);
+    const movement = () => t.db.balanceLedger.findUniqueOrThrow({ where: { id: misfiled } });
+    const before = await movement();
+    const { id: currentOwner } = await t.db.balanceLedgerOwner.findFirstOrThrow({ where: { balanceLedgerId: misfiled } });
+    expect((await t.assign(misfiled, t.b, currentOwner)).status).toBe(201);
+    expect(await movement()).toEqual(before);
+    await expectBooks(1000, 80);
+    await t.expectClientRefused(path, t.a, 1000.01);
+    await t.expectClientRefused(path, t.b, 80.01);
+
+    // 7) Sonuç: B yalnız kendi 80'ini, A 1.000'inin tamamını kullanır.
+    await t.expectSpent(path, t.b, 80);
     await t.expectSpent(path, t.a, 1000);
     await expectBooks(0, 0);
   });
