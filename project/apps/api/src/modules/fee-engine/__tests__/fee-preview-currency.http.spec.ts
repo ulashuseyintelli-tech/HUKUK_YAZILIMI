@@ -38,7 +38,6 @@ const TARIFF: Tariff = {
     NORMAL: { amount: 250, label: 'Normal Tebligat', description: 'PTT normal tebligat' },
     UETS: { amount: 20, label: 'UETS Tebligat', description: 'Elektronik tebligat' },
   },
-  interestRates: { TRY: { YASAL: [{ startDate: '2024-01-01', rate: 24 }] } },
   penalties: { bad_check_compensation: { defaultRate: 0.1, label: 'Karşılıksız Çek Tazminatı' } },
 };
 

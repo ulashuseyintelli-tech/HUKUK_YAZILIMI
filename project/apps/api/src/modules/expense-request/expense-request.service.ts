@@ -1,8 +1,9 @@
 import { withSystemCreation } from '../task/task-history';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Inject, forwardRef, Logger, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
-import { DUE_OVERLAY_CLAIM_ITEM_SELECT, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
-import { ExpenseRequestStatus, ExpenseGateType, Prisma, BalanceLedgerType } from '@prisma/client';
+import { DUE_OVERLAY_CLAIM_ITEM_SELECT, dueSyncSourceDueId, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
+import { ExpenseRequestStatus, ExpenseGateType, Prisma, BalanceLedgerType, type Case, type ClaimItem, type Due } from '@prisma/client';
+import { rateToPercent } from '@shared/types';
 import { CaseBalanceService } from '@/modules/case-balance/case-balance.service';
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
 import { OfficeService } from '@/modules/office/office.service';
@@ -41,6 +42,12 @@ import {
 } from '@/modules/accounting-journal';
 
 import { findExpenseCatalogEntry } from './expense-item-catalog';
+import { InterestEngineService } from '@/modules/interest-engine/interest-engine.service';
+import { casePrincipalInterest, dueToClaimItemInput, unresolvedInterestError } from '@/modules/interest-engine/orchestration/case-principal-interest';
+import { toClaimItemInput } from '@/modules/interest-engine/orchestration/claim-item-input';
+import { readPolicyHoldClaimItemIds } from '@/modules/interest-engine/orchestration/claim-formation-policy-hold.reader';
+import { INTEREST_RATE_UNAVAILABLE_CODE } from '@/modules/interest-engine/rates/interest-rate-unavailable';
+import { InterestTypeCode } from '@/modules/interest-engine/types/domain.types';
 import { incompleteSuggestionConflictBody, loadIncompleteSuggestion } from '@/modules/cost-package/cost-package-basis';
 import {
   buildExpenseEmailAcceptedOutcome,
@@ -228,6 +235,8 @@ export class ExpenseRequestService {
     @Optional() @Inject(ClientSettlementReadService) private readonly settlementRead?: ClientSettlementReadService,
     // K-EK-01: yazma kapısının dosya kapsamı kuralı (dosya bayrağı açıkken zorunlu; bkz. caseWriteScopeWhere)
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
+    // Takip öncesi faiz: oran yalnız merkezî kaynaktan; servis yoksa talep oluşturulmaz (tahmini oran yok)
+    @Optional() private readonly interestEngine?: InterestEngineService,
   ) {}
 
   async findAll(tenantId: string, params?: { caseId?: string; clientId?: string; status?: ExpenseRequestStatus }, actorUserId?: string) {
@@ -1397,6 +1406,66 @@ export class ExpenseRequestService {
   }
 
   /**
+   * Peşin harç matrahındaki takip öncesi faiz. Her asıl alacağın faizi takip belgesiyle aynı yerden çözülür: faiz
+   * istenmeyen kalem 0, sözleşme faizi kalemde yazılı oran, değişken faiz oran tablosu (dönem içindeki değişiklik gün gün).
+   * Hesaplanamayan faiz 0 sayılmaz ve başka orana düşülmez: peşin harç yanlış çıkar → 409, hiçbir kayıt yazılmaz.
+   *
+   * <remarks>Çağrıldığı yerler: createOpeningExpenseSet().</remarks>
+   */
+  private async openingPreInterest(
+    tenantId: string,
+    caseItem: Case & { claimItems: ClaimItem[] },
+    dues: Due[],
+    interestRows: { claimItems: ClaimItem[]; dues: Due[] },
+    from: Date,
+    to: Date,
+  ): Promise<number> {
+    const stop = (reason: string, message: string) => new ConflictException({
+      code: INTEREST_RATE_UNAVAILABLE_CODE, reason, message: `Açılış masraf talebi oluşturulmadı: ${message}`,
+    });
+    const holds = await readPolicyHoldClaimItemIds(this.prisma, tenantId, caseItem.id);
+    const items = dues.map((due) => {
+      const linked = caseItem.claimItems.find((item) => due.id && dueSyncSourceDueId(item.metadata) === due.id);
+      // Tutar matrahla aynı yerden (Due görünümü) gelir; faiz ayarı bağlı kalemindir
+      return linked ? { ...toClaimItemInput(linked, holds), amount: Number(due.amount) } : dueToClaimItemInput(due, 'PRINCIPAL');
+    });
+    // İşlemiş faiz kalemi matraha tutar katmaz; asıl alacağın faiz ayarı onda yazılı olabilir (belge ve motorla aynı zincir)
+    const hasClaimItems = caseItem.claimItems.length + interestRows.claimItems.length > 0;
+    items.push(...(hasClaimItems
+      ? interestRows.claimItems.map((item) => toClaimItemInput(item, holds))
+      : interestRows.dues.map((due) => dueToClaimItemInput(due, 'INTEREST'))));
+
+    const requests = new Map<string, { principalAmount: number; interestType: InterestTypeCode; fixedRate?: number }>();
+    for (const item of casePrincipalInterest(caseItem, items)) {
+      if (item.kind === 'NO_INTEREST') continue;
+      if (item.kind === 'UNRESOLVED' || !item.interestTypeCode) {
+        const error = unresolvedInterestError(item);
+        throw stop(error.reason, error.message);
+      }
+      const key = `${item.interestTypeCode}|${item.fixedRate ?? ''}`;
+      const same = requests.get(key);
+      if (same) same.principalAmount = Math.round((same.principalAmount + item.amount) * 100) / 100;
+      else {
+        requests.set(key, {
+          principalAmount: item.amount,
+          interestType: item.interestTypeCode,
+          ...(item.fixedRate != null ? { fixedRate: Number(rateToPercent(item.fixedRate).toFixed(4)) } : {}),
+        });
+      }
+    }
+
+    let total = 0;
+    for (const request of requests.values()) {
+      const interest = await this.interestEngine?.previewCalculation({ tenantId, ...request, startDate: from.toISOString(), endDate: to.toISOString() });
+      if (interest?.success && interest.data) total += interest.data.estimatedInterest;
+      else if (interest?.error?.code !== 'INVALID_DATE_RANGE') {
+        throw stop(interest?.error?.code ?? 'SERVICE_UNAVAILABLE', interest?.error?.message ?? 'Faiz hesabı şu anda yapılamıyor. Biraz sonra yeniden deneyin.');
+      }
+    }
+    return total;
+  }
+
+  /**
    * Otomatik açılış masraf seti oluştur
    * Case oluşturulduğunda çağrılır
    *
@@ -1412,18 +1481,26 @@ export class ExpenseRequestService {
    */
   async createOpeningExpenseSet(caseId: string, tenantId: string, userId: string, clientId?: unknown, closedCaseReason?: unknown) {
     // Case ve client bilgilerini al
-    const caseItem = await this.prisma.case.findFirst({
+    const loaded = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
       include: {
-        claimItems: { where: { itemType: 'PRINCIPAL' } },
-        dues: { where: { type: 'PRINCIPAL' } },
+        claimItems: { where: { itemType: { in: ['PRINCIPAL', 'INTEREST'] } } },
+        dues: { where: { type: { in: ['PRINCIPAL', 'INTEREST'] } } },
         debtors: true, // Borçlu sayısı için
       },
     });
 
-    if (!caseItem) {
+    if (!loaded) {
       throw new NotFoundException('Takip bulunamadı');
     }
+    // Matrah yalnız asıl alacaktır; işlemiş faiz satırları yalnız faiz ayarı için okunur
+    const isInterest = (row: { itemType?: string; type?: string }) => (row.itemType ?? row.type) === 'INTEREST';
+    const interestRows = { claimItems: loaded.claimItems?.filter(isInterest) ?? [], dues: loaded.dues?.filter(isInterest) ?? [] };
+    const caseItem = {
+      ...loaded,
+      claimItems: loaded.claimItems?.filter((row) => !isInterest(row)) ?? [],
+      dues: loaded.dues?.filter((row) => !isInterest(row)) ?? [],
+    };
 
     // Aynı aşama için zaten masraf talebi var mı kontrol et
     const existing = await this.prisma.expenseRequest.findFirst({
@@ -1479,7 +1556,6 @@ export class ExpenseRequestService {
 
     // Çek/Senet takiplerinde tazminat ve komisyon ekle
     const isCek = caseItem.type === 'CHECK';
-    const isSenet = caseItem.type === 'BOND';
     
     let tazminat = 0;
     let komisyon = 0;
@@ -1497,11 +1573,8 @@ export class ExpenseRequestService {
         const vadeTarihi = new Date(firstDue.dueDate);
         const takipTarihi = new Date(caseItem.caseDate);
         
-        if (vadeTarihi < takipTarihi) {
-          const gunFarki = Math.floor((takipTarihi.getTime() - vadeTarihi.getTime()) / (1000 * 60 * 60 * 24));
-          // TCMB Avans faiz oranı (yaklaşık %40 yıllık)
-          const faizOrani = (isCek || isSenet) ? 0.40 : 0.24; // Ticari veya yasal faiz
-          takipOncesiFaiz = asilAlacak * faizOrani * gunFarki / 365;
+        if (vadeTarihi < takipTarihi && asilAlacak > 0) {
+          takipOncesiFaiz = await this.openingPreInterest(tenantId, caseItem, canonicalPrincipalDues, interestRows, vadeTarihi, takipTarihi);
         }
       }
     }

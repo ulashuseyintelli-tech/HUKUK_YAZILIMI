@@ -6,11 +6,15 @@
  * Requirements: 1.1-1.4, 10.2, 10.3
  */
 
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { InterestTypeCode } from '../types/domain.types';
 import { generateRateEntryHash, generateRateTableVersion } from './rate-version-hash';
+import { InterestRateUnavailableError } from './interest-rate-unavailable';
+import { findRateCoverageGaps } from '../calc-prep/rate-coverage';
+import { toEntityRate } from './to-entity-rate';
+import { roleRefusal } from '../../../common/f03-role-refusal';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TYPES
@@ -35,6 +39,25 @@ export interface RateQueryOptions {
   currency?: string;
   tenantId?: string;
 }
+
+/** Bir gün ya da dönem için ZORUNLU oran isteği: oran yoksa tahmin yerine `InterestRateUnavailableError`. */
+export interface RequiredRateQuery {
+  tenantId: string;
+  interestType: InterestTypeCode;
+  /** Alacağın para birimi. `rate_schedule` satırları TL'dir; istisna adında döviz geçen mevduat türleridir. */
+  currency?: string;
+}
+
+const FOREIGN_DEPOSIT_CURRENCY: Partial<Record<InterestTypeCode, string>> = {
+  [InterestTypeCode.MEVDUAT_USD_BANKALARCA]: 'USD',
+  [InterestTypeCode.MEVDUAT_USD_KAMU]: 'USD',
+  [InterestTypeCode.MEVDUAT_EUR_BANKALARCA]: 'EUR',
+  [InterestTypeCode.MEVDUAT_EUR_KAMU]: 'EUR',
+};
+
+/** Bu türün `rate_schedule` satırları alacağın para birimine uygulanabilir mi? Tek kural: belge, hesap motoru ve ön izleme. */
+export const rateAppliesToCurrency = (interestType: InterestTypeCode, currency: string): boolean =>
+  currency === (FOREIGN_DEPOSIT_CURRENCY[interestType] ?? 'TRY');
 
 export interface RateAtDateResult {
   rate: RateEntry | null;
@@ -66,6 +89,7 @@ const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
 @Injectable()
 export class RateProviderService {
+  private readonly logger = new Logger(RateProviderService.name);
   private cache: Map<string, CacheEntry<unknown>> = new Map();
   private cacheTTL: number = DEFAULT_CACHE_TTL_MS;
 
@@ -112,6 +136,11 @@ export class RateProviderService {
    * Get rates for a period
    */
   async getRatesForPeriod(options: RateQueryOptions): Promise<RateEntry[]> {
+    // Kayıtlı oran tablosu önbelleksiz okunur: bakiye, belge ve ön izleme aynı anda aynı satırı görür
+    if (this.usePrisma && this.prisma && options.tenantId) {
+      return this.fetchRatesFromPrisma(options);
+    }
+
     const cacheKey = `rates:${options.interestType}:${options.startDate}:${options.endDate}:${options.currency || 'TRY'}:${options.tenantId || 'default'}`;
 
     // Check cache
@@ -120,15 +149,7 @@ export class RateProviderService {
       return cached;
     }
 
-    let result: RateEntry[];
-
-    if (this.usePrisma && this.prisma && options.tenantId) {
-      // Fetch from Prisma
-      result = await this.fetchRatesFromPrisma(options);
-    } else {
-      // Use in-memory store
-      result = this.filterInMemoryRates(options);
-    }
+    const result = this.filterInMemoryRates(options);
 
     // Cache result
     this.setCache(cacheKey, result);
@@ -136,9 +157,68 @@ export class RateProviderService {
     return result;
   }
 
-  /** Called by CaseBalanceService for an immutable E2 source cut; bypasses shared cache only in this read context. */
+  /** Called by CaseBalanceService for an immutable E2 source cut; reads through the caller's transaction. */
   async getRatesForPeriodInTransaction(options: RateQueryOptions, reader: Prisma.TransactionClient): Promise<RateEntry[]> {
     return this.usePrisma && options.tenantId ? this.fetchRatesFromPrisma(options, reader) : this.filterInMemoryRates(options);
+  }
+
+  /**
+   * Belirli bir günde yürürlükte olan oran satırı. Tahmin YOK, varsayılan YOK: satır yoksa, büro yoksa, kaynak
+   * okunamıyorsa ya da para birimi bu türle uyuşmuyorsa `InterestRateUnavailableError`. Önbellek kullanılmaz (belge
+   * her zaman kayıtlı son satırı okur). Çakışan satırda en geç başlayan geçerlidir (hesap motoruyla aynı kural).
+   *
+   * <remarks>Çağrıldığı yerler: resolveTemplateInterest() → bütün takip belgeleri.</remarks>
+   */
+  async requireRateOnDate(query: RequiredRateQuery & { date: string }): Promise<RateEntry> {
+    const rows = await this.readRequired(query, query.date, query.date);
+    const rate = rows.filter((row) => row.validFrom <= query.date && (row.validTo == null || row.validTo >= query.date)).pop();
+    if (!rate || !(rate.annualRate > 0)) {
+      throw new InterestRateUnavailableError('RATE_NOT_FOUND', { interestType: query.interestType, date: query.date });
+    }
+    return rate;
+  }
+
+  /**
+   * [startDate, endDate) döneminin HER gününü kapsayan oran satırları; eksik gün varsa ilk eksik günle hata.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - InterestEngineService.previewCalculation() → POST /interest-engine/preview, POST /calc/preview/light
+   * - ExpenseRequestService → otomatik masraf matrahındaki takip öncesi faiz
+   * </remarks>
+   */
+  async requireRatesForPeriod(query: RequiredRateQuery & { startDate: string; endDate: string }): Promise<RateEntry[]> {
+    const rows = await this.readRequired(query, query.startDate, query.endDate);
+    const gaps = findRateCoverageGaps(query.interestType, query.startDate, query.endDate, rows.map(toEntityRate));
+    if (gaps.length > 0) {
+      throw new InterestRateUnavailableError('RATE_NOT_FOUND', { interestType: query.interestType, date: gaps[0].from });
+    }
+    return rows;
+  }
+
+  private async readRequired(query: RequiredRateQuery, startDate: string, endDate: string): Promise<RateEntry[]> {
+    const currency = query.currency || 'TRY';
+    if (!rateAppliesToCurrency(query.interestType, currency)) {
+      throw new InterestRateUnavailableError('UNSUPPORTED_CURRENCY', { interestType: query.interestType, currency });
+    }
+    const options = { interestType: query.interestType, startDate, endDate, tenantId: query.tenantId };
+    if (!this.usePrisma || !this.prisma) {
+      return this.rates
+        .filter((r) => r.interestType === query.interestType && r.validFrom <= endDate && (r.validTo == null || r.validTo >= startDate))
+        .sort((a, b) => a.validFrom.localeCompare(b.validFrom));
+    }
+    try {
+      const rows = await this.fetchRatesFromPrisma(options);
+      if (rows.length === 0 && !(await this.prisma.office.findUnique({ where: { tenantId: query.tenantId }, select: { id: true } }))) {
+        throw new InterestRateUnavailableError('OFFICE_NOT_FOUND', { interestType: query.interestType });
+      }
+      return rows;
+    } catch (error) {
+      // Kısıtlı profilde rolün reddi kendi açık 403 yanıtını alır (AllExceptionsFilter); "geçici arıza" gibi gösterilmez.
+      if (error instanceof InterestRateUnavailableError || roleRefusal(error)) throw error;
+      this.logger.error(`Faiz oranı kaynağı okunamadı: ${error instanceof Error ? error.name : 'bilinmeyen hata'}`);
+      throw new InterestRateUnavailableError('SOURCE_UNREADABLE', { interestType: query.interestType });
+    }
   }
 
   /**
@@ -146,6 +226,10 @@ export class RateProviderService {
    */
   private async fetchRatesFromPrisma(options: RateQueryOptions, reader: Prisma.TransactionClient | PrismaService | undefined = this.prisma): Promise<RateEntry[]> {
     if (!reader || !options.tenantId) {
+      return [];
+    }
+    // TL oranı dövize uygulanmaz: satır dönmez, dönem kapsanmamış kalır (CaseBalanceService nedeni ayrıca yazar)
+    if (options.currency && !rateAppliesToCurrency(options.interestType, options.currency)) {
       return [];
     }
 
@@ -184,7 +268,7 @@ export class RateProviderService {
       sourceId: r.versionHash,
       sourceName: r.source,
       publishedAt: r.createdAt.toISOString(),
-      currency: 'TRY', // Default, could be extended
+      currency: FOREIGN_DEPOSIT_CURRENCY[options.interestType] ?? 'TRY',
     }));
   }
 

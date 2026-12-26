@@ -16,6 +16,7 @@ import { createHash } from 'crypto';
 import { TemplateEngineService, type TemplateData } from '../template-engine.service';
 import { getTemplatePdfFonts, resetTemplatePdfFontsCacheForTest, TEMPLATE_PDF_FONT } from '../template-pdf-fonts';
 import { collectDefinitionText, extractPdfText, stripWhitespace } from './pdf-text-extract';
+import { sentetikOran } from './sentetik-oran';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const pdfmakeModule = require('pdfmake');
@@ -45,7 +46,7 @@ function baseData(overrides: Partial<TemplateData> = {}): TemplateData {
     }],
     claimItems,
     totals: { principal: 17000, interest: 1250.5, fees: 0, total: 18250.5, currency: 'TRY' },
-    interestInfo: { type: 'TICARI', rate: 24, description: 'Ticari faiz', variableRate: true },
+    interestInfo: { type: 'TICARI', rate: 24, description: 'YILLIK %24,00 (TİCARİ) değişen oranlarda', variableRate: true },
     caseType: 'GENEL_ICRA',
     subCategory: 'ILAMSIZ',
     executionPath: 'HACIZ',
@@ -85,7 +86,7 @@ function longData(): TemplateData {
 
 function buildService(data: TemplateData, prisma: Record<string, unknown> = {}) {
   const audit: any = { logAction: jest.fn(), log: jest.fn() };
-  const service = new TemplateEngineService(prisma as any, { getInterestRate: jest.fn().mockReturnValue(24) } as any, audit);
+  const service = new TemplateEngineService(prisma as any, sentetikOran(), audit);
   jest.spyOn((service as any).logger, 'log').mockImplementation(() => undefined);
   jest.spyOn(service as any, 'getCaseData').mockResolvedValue(data);
   return service;

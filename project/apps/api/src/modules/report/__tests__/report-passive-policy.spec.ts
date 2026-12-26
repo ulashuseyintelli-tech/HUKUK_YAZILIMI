@@ -81,7 +81,11 @@ describe("PR-RE2 report passive policy", () => {
         ]),
       },
     };
-    const service = new ReportService(prisma, scopedCollectionService as any, validationGate as any);
+    // Rapor faizi hesap motorundan gelir; burada bilinen 0 (sınanan: tahsilat sorgusunun kapsamı ve borçtan düşülmesi)
+    const caseBalance = {
+      computeCaseBalance: async () => ({ currencyResults: [{ currency: "TRY", grossPrincipal: 0, result: { totalInterest: 0, interestType: "LEGAL_3095", segments: [] } }], diagnostics: { perCurrency: [] } }),
+    } as any;
+    const service = new ReportService(prisma, scopedCollectionService as any, validationGate as any, undefined, caseBalance);
 
     const result = await service.getCaseDebtReport("tenant-1", "case-1");
 

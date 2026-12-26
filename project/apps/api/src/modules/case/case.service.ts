@@ -124,6 +124,7 @@ import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockC
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
 import { loadExpenseTargetStatus, EXPENSE_TARGET_MISSING, EXPENSE_TARGET_REQUIRED } from '../expense-request/expense-target';
 import type { ExpenseSendApprovalOutcome } from '../client-notification/expense-send-approval.service';
+import { INTEREST_RATE_UNAVAILABLE_CODE } from "../interest-engine/rates/interest-rate-unavailable";
 import { buildOpeningExpenseNotCreatedOutcome, OpeningExpenseNotCreatedOutcome } from "../expense-request/opening-expense-basis";
 import {
   buildOpeningExpenseEmailNotSentOutcome,
@@ -177,7 +178,8 @@ import { DebtorType } from "@prisma/client";
 import { ClaimItemWriterRouterService } from "../claim-item/claim-item-writer-router.service";
 import { ClaimItemSourceIntegrityException } from "../claim-item/claim-item-source-integrity.guard";
 import { turkeyToday } from "../../common/turkey-calendar";
-import { caseInterestTypeSourceForCreate, isUnconfirmedDefaultLegalInterest, readCaseInterestTypeSource } from "../../common/case-interest-type-source";
+import { filingDayOf } from "../interest-engine/orchestration/claim-item-input";
+import { caseInterestTypeSourceForCreate, DEFAULT_CASE_INTEREST_DESCRIPTION, isUnconfirmedDefaultLegalInterest, readCaseInterestTypeSource } from "../../common/case-interest-type-source";
 import {
   CASE_OPEN_LAWYER_PERMISSIONS_AUDIT_ACTION,
   decideCaseOpenDefaultPermissions,
@@ -1437,7 +1439,7 @@ export class CaseService {
         return `fiili ödeme tarihindeki T.C. Merkez Bankası ${currencyName} efektif satış kuru üzerinden Türk Lirası karşılığının tahsili talebidir.`;
       case CaseSubCategory.GENEL:
       default:
-        return "değişen oranlarda yasal faizi ile birlikte tahsili talebidir.";
+        return DEFAULT_CASE_INTEREST_DESCRIPTION;
     }
   }
 
@@ -2691,6 +2693,14 @@ export class CaseService {
           status: 'NOT_CREATED', reasonCode: code, message: err.getResponse().message,
           requiredInfo: ['Dosyanın Finans bölümünden masraf hedefini seçin.'],
           notCalculableItems: [], caseCurrency: '', basisCurrencies: [], tariffCurrency: 'TRY',
+          expenseEmailRequested: shouldSendEmail, expenseEmailSent: false,
+        };
+      }
+      if (code === INTEREST_RATE_UNAVAILABLE_CODE) {
+        return {
+          status: 'NOT_CREATED', reasonCode: code, message: err.getResponse().message,
+          requiredInfo: ['Takip öncesi dönemin faiz oranı'],
+          notCalculableItems: [{ itemCode: 'PESIN_HARC', label: 'Peşin Harç' }], caseCurrency: 'TRY', basisCurrencies: ['TRY'], tariffCurrency: 'TRY',
           expenseEmailRequested: shouldSendEmail, expenseEmailSent: false,
         };
       }
@@ -6239,7 +6249,7 @@ export class CaseService {
     }
 
     // K3-L KP-11: dosyada takip tarihi yoksa gösterim yedeği Türkiye takvimine göre bugün (UTC günü değil)
-    const takipTarihi = caseData.caseDate?.toISOString().split('T')[0] || turkeyToday();
+    const takipTarihi = filingDayOf(caseData.caseDate) || turkeyToday();
     const hesapTarihi = calculationDate;
 
     // 2. Asıl alacak ve kalem türü belirleme

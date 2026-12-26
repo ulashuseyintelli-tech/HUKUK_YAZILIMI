@@ -152,7 +152,7 @@ export function computedPrincipalFreeInterest(
 export function failedPrincipalFreeInterest(
   item: PrincipalFreeInterestItem,
   bucket: ClaimBucket,
-  reasonCode: 'RATE_COVERAGE_MISSING' | 'ENGINE_ERROR',
+  reasonCode: 'CURRENCY_UNSUPPORTED' | 'RATE_COVERAGE_MISSING' | 'ENGINE_ERROR',
 ): PrincipalFreeInterestResult {
   return notComputed(reasonCode, item, bucket.startDate);
 }

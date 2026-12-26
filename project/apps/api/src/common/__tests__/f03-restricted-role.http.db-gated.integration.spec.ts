@@ -23,6 +23,8 @@ import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
 import { F03_PREVIEW_ROUTES, F03_WRITE_ROUTES } from '../f03-write-matrix';
 import { f03DraftDocument, f03PreviewCalls } from './f03-preview-calls';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../test/sentetik-oran-satirlari';
+import { F03_DB_READ_RIGHTS } from './f03-read-rights';
 import { f03TestRole } from './f03-test-role';
 import { moduleGraph, WriteRoute, writeRoutesOf } from './f03-write-routes';
 
@@ -115,6 +117,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     password = randomUUID();
     tenantId = (await db.tenant.create({ data: { name: 'Sentetik büro', slug: `f03-${suffix}` } })).id;
     const officeId = (await db.office.create({ data: { tenantId, name: 'Sentetik ofis' } })).id;
+    await sentetikOranSatirlari(db, tenantId);
     caseId = (await db.case.create({ data: { tenantId, fileNumber: `F03-${suffix}`, type: 'GENERAL_EXECUTION' } })).id;
     clientId = (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Müvekkil', displayName: 'Sentetik Müvekkil', firstName: 'Sentetik', lastName: 'Müvekkil' } })).id;
     const debtorId = (await db.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu', firstName: 'Sentetik', lastName: 'Borçlu' } })).id;
@@ -143,6 +146,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       await db.staffMember.deleteMany(own);
       await db.lawyer.deleteMany(own);
       await db.user.deleteMany(own);
+      await sentetikOranSil(db, [tenantId]);
       await db.office.deleteMany(own);
       await db.tenant.deleteMany({ where: { id: tenantId } });
     } finally {
@@ -325,6 +329,26 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     const response = await call('POST', path.replace(':caseId', caseId), path.includes(':caseId') ? body : { ...body, caseId });
     const { writes, refusals: refused } = await sent();
     expect({ status: response.status, code: response.body.code, writes, refused }).toEqual({ status: 403, code: 'F03_READ_ONLY', writes: [], refused: [] });
+  });
+
+  // Owner 25.12.2026: oran merkezî tablodan okunur. Politika 07 `rate_schedule` okumasını verir (`F03_DB_READ_RIGHTS`); hak
+  // kurulumda eksikse ekran varsayılan oran basmak yerine durur.
+  it.each([
+    ['taslak belge', '/template-engine/takip-talebi/pdf', f03DraftDocument, 201],
+    ['faiz ön izlemesi', '/interest-engine/preview', { principalAmount: 1000, interestType: 'LEGAL_3095', startDate: '2026-01-01', endDate: '2026-02-01' }, 200],
+  ])('değişen oranlı %s belgeli okuma hakkıyla çalışır; hak yoksa 403 ile durur, yazma ve belge yok', async (_ad, path, body, status) => {
+    await sent();
+    expect({ status: (await call('POST', path, body)).status, ...await sent() }).toEqual({ status, writes: [], refusals: [] });
+    const columns = F03_DB_READ_RIGHTS.rate_schedule as readonly string[];
+    await db.$executeRawUnsafe(`REVOKE SELECT ON public."rate_schedule" FROM "${role}"`);
+    try {
+      const response = await call('POST', path, body);
+      const { writes, refusals: refused } = await sent();
+      expect({ status: response.status, code: response.body.code, writes }).toEqual({ status: 403, code: 'F03_ROLE_DENIED', writes: [] });
+      expect(refused.join()).toContain('permission denied for table rate_schedule');
+    } finally {
+      await db.$executeRawUnsafe(`GRANT SELECT (${columns.map((name) => `"${name}"`).join(', ')}) ON public."rate_schedule" TO "${role}"`);
+    }
   });
 
   it('belgeli önizlemelerin hiçbiri veritabanına yazma göndermez', async () => {

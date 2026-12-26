@@ -1,0 +1,1367 @@
+// CaseModule grafiği `pdf-poppler`'ı yükler; paket Linux'ta yükleme anında process.exit(1) verir (CI emsali).
+jest.mock('pdf-poppler', () => ({
+  convert: async () => {
+    throw new Error('pdf-poppler is stubbed in unit tests');
+  },
+}));
+
+import { INestApplication } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
+import * as AdmZip from 'adm-zip';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import * as request from 'supertest';
+import { buildScopeApp } from '../../../../test/p3-scope-world';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { turkeyToday } from '../../../common/turkey-calendar';
+import { CaseModule } from '../../case/case.module';
+import { DocumentModule } from '../../document/document.module';
+import { InterestEngineModule } from '../../interest-engine/interest-engine.module';
+import { PdfModule } from '../../pdf/pdf.module';
+import { ReportModule } from '../../report/report.module';
+import { UyapModule } from '../../uyap/uyap.module';
+import { UyapExportModule } from '../../uyap-export/uyap-export.module';
+import { TemplateEngineModule } from '../template-engine.module';
+import { extractPdfText, stripWhitespace } from './pdf-text-extract';
+
+/**
+ * FAİZ ORANI TEK KAYNAK — kabul testi (owner 25.12.2026, faiz-oranı kararı). Gerçek HTTP + tek kullanımlık PostgreSQL.
+ *
+ * Aynı dosya için Word, PDF, XML, UDF, metin, taslak belge, ön izleme ucu ve `computeCaseBalance` AYNI `rate_schedule`
+ * satırını kullanır. Oran bulunamazsa bütün belge biçimleri aynı Türkçe hatayla durur; kayıt ve denetim izi kalmaz.
+ *
+ * Bütün dosyalar, kişiler ve tutarlar sentetiktir. Oran satırları kaynak tablodaki dönemlerle aynıdır (kanuni 31.07.2026,
+ * avans 01.07.2025 / 01.01.2026); 2027 satırı BİLEREK yoktur.
+ */
+const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !TEST_DB_URL) throw new Error('FAIZ-ORANI-TEK-KAYNAK DB gate blocked: CI requires an approved TEST_DATABASE_URL.');
+const describeDb = TEST_DB_URL ? describe : describe.skip;
+
+const REJECTION_CODE = 'INTEREST_RATE_UNAVAILABLE';
+/** Web ekranının üç düğmesinin gönderdiği gövdeler; web testi (taslak-belge-tek-govde) ekranı bu dosyayla karşılaştırır. */
+const webDraftBodies = JSON.parse(readFileSync(join(__dirname, 'fixtures/web-taslak-govdeleri.json'), 'utf8')) as Record<string, { word: any; pdf: any; xml: any }>;
+const KINDS = ['takip-talebi', 'odeme-emri', 'icra-emri'] as const;
+
+type RateKey = 'legal24' | 'legal31' | 'avans4425' | 'avans3975';
+
+describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTTP + tek kullanımlık PostgreSQL)', () => {
+  jest.setTimeout(600_000);
+  let db: PrismaClient;
+  let app: INestApplication;
+  const suffix = randomUUID().slice(0, 8);
+  /** a: oranlı büro; b: oranı yüklenmemiş büro; c: büro kaydı olmayan kiracı. */
+  const t = { a: `test-foran-a-${suffix}`, b: `test-foran-b-${suffix}`, c: `test-foran-c-${suffix}` };
+  type T = keyof typeof t;
+  const admin = {} as Record<T, string>;
+  const office = {} as Record<T, string>;
+  const parties = {} as Record<T, { debtorId: string; clientId: string; lawyerId: string }>;
+  const rateIds = {} as Record<RateKey, string>;
+
+  const http = () => request(app.getHttpServer());
+  const get = (path: string, k: T = 'a') => http().get(path).set('x-test-user-id', admin[k]);
+  const post = (path: string, body: object, k: T = 'a') => http().post(path).set('x-test-user-id', admin[k]).send(body);
+  const day = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
+  const jsonOf = (res: { body: unknown }): Record<string, any> =>
+    Buffer.isBuffer(res.body) ? JSON.parse(res.body.toString('utf8')) : (res.body as Record<string, any>);
+
+  const mkRate = async (interestType: string, annualRate: number, validFrom: string, validTo: string | null) =>
+    (
+      await db.rateSchedule.create({
+        data: {
+          tenantId: office.a, interestType, annualRate, validFrom: day(validFrom), validTo: validTo ? day(validTo) : null,
+          source: 'TCMB', sourceRef: 'sentetik test orani', versionHash: `foran-${suffix}-${interestType}-${validFrom}`,
+        },
+      })
+    ).id;
+
+  interface ItemInput {
+    amount?: number;
+    code?: string;
+    type?: string;
+    rate?: number;
+    start?: string;
+    /** Kalemin vadesi. */
+    due?: string;
+    noInterest?: boolean;
+    /** Başlangıç günü kayıtlı değil: dayanağı takip tarihi ('TAKIP') ya da hiç yok ('YOK'). */
+    undated?: 'TAKIP' | 'YOK';
+    itemType?: string;
+    status?: string;
+  }
+  let seq = 0;
+  const mkCase = async (
+    k: T,
+    caseDate: string,
+    items: ItemInput[],
+    extra: Record<string, unknown> = {},
+  ): Promise<string> => {
+    seq += 1;
+    const created = await db.case.create({
+      data: {
+        tenantId: t[k], fileNumber: `FORAN-${seq}-${suffix}`, type: 'GENERAL_EXECUTION', currency: 'TRY',
+        interestType: 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' },
+        // Açılışın bugün yazdığı yüzdesiz açıklama: belgeleri birbirinden ayrıştırmamalı
+        interestDescription: 'değişen oranlarda yasal faizi ile birlikte tahsili talebidir.',
+        caseDate: day(caseDate), startDate: day(caseDate), ...extra,
+      } as never,
+    });
+    await db.caseClient.create({ data: { caseId: created.id, clientId: parties[k].clientId } as never });
+    await db.caseLawyer.create({ data: { caseId: created.id, lawyerId: parties[k].lawyerId } as never });
+    await db.caseDebtor.create({ data: { caseId: created.id, debtorId: parties[k].debtorId, role: 'ASIL_BORCLU' } as never });
+    for (const item of items) {
+      const amount = item.amount ?? 36_500;
+      await db.claimItem.create({
+        data: {
+          tenantId: t[k], caseId: created.id, itemType: item.itemType ?? 'PRINCIPAL', status: item.status ?? 'ACTIVE', originalAmount: amount, demandedAmount: amount, amount,
+          currency: (extra.currency as string) ?? 'TRY', description: item.itemType ?? 'Asıl alacak', dueDate: item.due ? day(item.due) : undefined,
+          ...(item.noInterest
+            ? { interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'sentetik', noInterestConfirmedById: admin[k], noInterestConfirmedAt: new Date() }
+            : {
+                interestType: item.type, interestTypeCode: item.code, interestRate: item.rate,
+                interestStartDate: item.undated ? null : day(item.start ?? caseDate),
+                interestStartDateProvenance: item.undated ? (item.undated === 'TAKIP' ? 'ENFORCEMENT_PROCEEDING_DATE' : null) : 'MANUAL_LAWYER_CONFIRMED',
+                interestAccrualStatus: 'ACCRUES',
+              }),
+        } as never,
+      });
+    }
+    return created.id;
+  };
+
+  const legal = (extra: ItemInput = {}): ItemInput => ({ type: 'YASAL', code: 'LEGAL_3095', ...extra });
+  const avans = (extra: ItemInput = {}): ItemInput => ({ type: 'TICARI', code: 'COMMERCIAL_AVANS_3095_2_2', ...extra });
+
+  const wordText = (buffer: Buffer): string =>
+    new AdmZip(buffer).readAsText('word/document.xml').split(/<[^>]*>/).join('');
+  const binary = (path: string, k: T = 'a') => get(path, k).responseType('blob');
+
+  /** Bir dosyanın bütün takip talebi çıktıları (metin, Word, PDF, XML, UDF). */
+  const outputs = async (caseId: string, k: T = 'a') => {
+    const text = await get(`/template-engine/takip-talebi/case/${caseId}`, k);
+    const word = await binary(`/template-engine/case/${caseId}/word?type=takip-talebi`, k);
+    const pdf = await binary(`/template-engine/case/${caseId}/pdf?type=takip-talebi`, k);
+    const xml = await binary(`/template-engine/case/${caseId}/xml?type=takip-talebi`, k);
+    const udf = await get(`/template-engine/case/${caseId}/udf?type=takip-talebi`, k);
+    expect([text.status, word.status, pdf.status, xml.status, udf.status]).toEqual([200, 200, 200, 200, 200]);
+    const sections = udf.body.content.sections as Array<{ type: string; data: any }>;
+    return {
+      text: String(text.body.content),
+      word: wordText(word.body as Buffer),
+      pdf: extractPdfText(pdf.body as Buffer).text,
+      xml: (xml.body as Buffer).toString('utf8'),
+      udf: sections.find((s) => s.type === 'INTEREST')!.data.interestInfo as Record<string, any>,
+    };
+  };
+
+  /** Hesap motorunun, dosya için `onDate` gününde kullandığı oran satırı. */
+  const engineRate = async (caseId: string, onDate: string, asOf: string, k: T = 'a'): Promise<{ rate: number; rateId: string }> => {
+    const res = await get(`/interest-engine/case/${caseId}/balance?asOfDate=${asOf}`, k);
+    expect(res.status).toBe(200);
+    const segments = res.body.currencyResults[0].result.segments as Array<{ periodStart: string; periodEnd: string; rate: number; rateId: string }>;
+    const hit = segments.find((s) => s.periodStart <= onDate && onDate < s.periodEnd);
+    expect(hit).toBeDefined();
+    return { rate: hit!.rate, rateId: hit!.rateId };
+  };
+
+  const counts = async (k: T) => ({
+    audits: await db.auditLog.count({ where: { tenantId: t[k] } }),
+    artifacts: await db.documentArtifact.count({ where: { tenantId: t[k] } }),
+    claimItems: await db.claimItem.count({ where: { tenantId: t[k] } }),
+    rates: await db.rateSchedule.count({ where: { tenantId: office[k] ?? '-' } }),
+  });
+
+  /** Dosya kaydından belge üreten bütün yollar (dilekçeler hariç: faiz oranı basmazlar). */
+  const officialPaths = (caseId: string): Array<['GET' | 'POST', string]> => [
+    ...KINDS.flatMap((kind): Array<['GET' | 'POST', string]> => [
+      ['GET', `/template-engine/${kind}/case/${caseId}`],
+      ...(['pdf', 'word', 'xml', 'udf'] as const).map((f): ['GET', string] => ['GET', `/template-engine/case/${caseId}/${f}?type=${kind}`]),
+      ['GET', `/template-engine/case/${caseId}/udf/download?type=${kind}`],
+      ...(['docx', 'pdf', 'xml'] as const).map((f): ['POST', string] => ['POST', `/template-engine/cases/${caseId}/documents/${f}?type=${kind}`]),
+    ]),
+    ['GET', `/pdf/takip-talebi/${caseId}`],
+  ];
+
+  async function expectEveryPathStops(caseId: string, k: T, reason: string, messagePart: string) {
+    const before = await counts(k);
+    const messages = new Set<string>();
+    const paths = officialPaths(caseId);
+    expect(paths).toHaveLength(28);
+    for (const [method, path] of paths) {
+      const res = await (method === 'GET' ? get(path, k) : post(path, {}, k)).responseType('blob');
+      const body = jsonOf(res);
+      expect({ path, status: res.status, code: body.code, reason: body.reason }).toEqual({ path, status: 400, code: REJECTION_CODE, reason });
+      expect(res.headers['content-type']).toMatch(/application\/json/);
+      messages.add(body.message);
+    }
+    expect(messages.size).toBe(1); // biçimden bağımsız TEK metin
+    const [message] = [...messages];
+    expect(message).toContain('Belge üretilmedi');
+    expect(message).toContain(messagePart);
+
+    // İki UYAP çıktısı da aynı kod, neden ve iletiyle durur (owner 25.12.2026, 4. madde)
+    for (const path of [`/uyap/xml/case/${caseId}`, `/uyap/xml/case/${caseId}/download`]) {
+      const res = await get(path, k);
+      expect({ path, status: res.status, body: res.body }).toMatchObject({ path, status: 400, body: { code: REJECTION_CODE, reason, message } });
+    }
+    const stopped = { code: REJECTION_CODE, reason, errors: [message] };
+    expect((await get(`/uyap-export/validate/${caseId}`, k)).body).toMatchObject({ isValid: false, ...stopped });
+    const single = await post('/uyap-export/single', { caseId }, k);
+    expect(single.body).toMatchObject({ success: false, ...stopped });
+    expect(single.body.xml).toBeUndefined();
+    const download = await get(`/uyap-export/download/${caseId}`, k);
+    expect({ status: download.status, body: download.body }).toMatchObject({ status: 400, body: { ...stopped, message: expect.stringContaining(message) } });
+    const batch = await post('/uyap-export/batch/download', { caseIds: [caseId] }, k);
+    expect({ status: batch.status, body: batch.body }).toMatchObject({ status: 400, body: { code: REJECTION_CODE, reason, message: expect.stringContaining(message) } });
+    expect(await counts(k)).toEqual(before); // denetim izi, artefakt, kayıt yan etkisi yok
+  }
+
+  const draft = (interestInfo: Record<string, unknown>, filingDate: string, currency = 'TRY') => ({
+    fileNumber: '2026/TASLAK', filingDate, executionOffice: { name: 'Sentetik İcra Dairesi', city: 'Ankara' },
+    creditors: [{ clientId: parties.a.clientId, type: 'INDIVIDUAL', name: 'Sentetik Alacaklı' }],
+    lawyers: [{ name: 'Sentetik Vekil', barNumber: '1', barCity: 'Ankara' }],
+    debtors: [{ type: 'INDIVIDUAL', name: 'Sentetik Borçlu' }],
+    claimItems: [{ type: 'PRINCIPAL', description: 'Asıl alacak', amount: 1000, currency }],
+    totals: { principal: 1000, interest: 0, fees: 0, total: 1000, currency },
+    interestInfo, caseType: 'ILAMSIZ', subCategory: 'GENEL', executionPath: 'HACIZ',
+  });
+  const DRAFT_PATHS = ['takip-talebi', 'takip-talebi/preview', 'takip-talebi/download', 'odeme-emri', 'icra-emri', 'takip-talebi/udf', 'takip-talebi/pdf', 'takip-talebi/word', 'takip-talebi/xml'];
+
+  beforeAll(async () => {
+    db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
+    await db.$connect();
+    app = await buildScopeApp(() => db, [CaseModule, InterestEngineModule, TemplateEngineModule, PdfModule, ReportModule, DocumentModule, UyapModule, UyapExportModule]);
+    for (const k of ['a', 'b', 'c'] as const) {
+      const tenantId = t[k];
+      await db.tenant.create({ data: { id: tenantId, name: tenantId, slug: tenantId } });
+      if (k !== 'c') office[k] = (await db.office.create({ data: { tenantId, name: `FORAN ofis ${k}` } })).id;
+      admin[k] = (await db.user.create({ data: { tenantId, email: `foran-${k}-${suffix}@example.test`, name: 'FORAN', surname: k, role: 'ADMIN' } })).id;
+      parties[k] = {
+        debtorId: (await db.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik Borçlu A.Ş.' } as never })).id,
+        clientId: (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'Sentetik Alacaklı', firstName: 'Sentetik', lastName: 'Alacaklı' } as never })).id,
+        lawyerId: (await db.lawyer.create({ data: { tenantId, name: 'Sentetik', surname: 'Vekil', barNumber: '1', barCity: 'Ankara' } as never })).id,
+      };
+    }
+    rateIds.legal24 = await mkRate('LEGAL_3095', 0.24, '2024-06-01', '2026-07-30');
+    rateIds.legal31 = await mkRate('LEGAL_3095', 0.31, '2026-07-31', '2026-12-31');
+    rateIds.avans4425 = await mkRate('COMMERCIAL_AVANS_3095_2_2', 0.4425, '2025-07-01', '2025-12-31');
+    rateIds.avans3975 = await mkRate('COMMERCIAL_AVANS_3095_2_2', 0.3975, '2026-01-01', '2026-12-31');
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    if (db) {
+      const tenantIds = Object.values(t);
+      await db.auditLog.deleteMany({ where: { tenantId: { in: tenantIds } } }).catch(() => undefined);
+      await db.rateSchedule.deleteMany({ where: { tenantId: { in: Object.values(office) } } }).catch(() => undefined);
+      await db.tenant.deleteMany({ where: { id: { in: tenantIds } } }).catch(() => undefined);
+      await db.$disconnect();
+    }
+  });
+
+  describe('aynı dosya: belge oranı ve kaynağı hesap motoruyla birebir aynı', () => {
+    it.each<[string, () => ItemInput, string, string, RateKey, number, string, string]>([
+      ['7589 öncesi son gün — kanuni', legal, '2026-07-30', '2026-09-30', 'legal24', 24, '%24,00', 'YASAL'],
+      ['7589 yürürlük günü — kanuni', legal, '2026-07-31', '2026-09-30', 'legal31', 31, '%31,00', 'YASAL'],
+      ['yıl sonu — avans', avans, '2025-12-31', '2026-02-28', 'avans4425', 44.25, '%44,25', 'TİCARİ'],
+      ['yıl başı — avans', avans, '2026-01-01', '2026-02-28', 'avans3975', 39.75, '%39,75', 'TİCARİ'],
+    ])('%s', async (_name, item, caseDate, asOf, rateKey, percent, printed, label) => {
+      const caseId = await mkCase('a', caseDate, [item()]);
+      const doc = await outputs(caseId);
+      const engine = await engineRate(caseId, caseDate, asOf);
+
+      // Hesap motoru
+      expect(engine.rateId).toBe(rateIds[rateKey]);
+      expect(engine.rate * 100).toBeCloseTo(percent, 8);
+      // Yapısal çıktılar: oran + kaynak satır
+      expect(doc.udf).toMatchObject({ rate: percent, rateId: engine.rateId, rateDate: caseDate, variableRate: true });
+      expect(doc.xml).toContain(`<Rate>${percent}</Rate>`);
+      expect(doc.xml).toContain(`<RateId>${engine.rateId}</RateId>`);
+      // Metin çıktıları: aynı cümle
+      const phrase = `(YILLIK ${printed} (${label}) değişen oranlarda) faizi ile`;
+      expect(doc.text).toContain(phrase);
+      expect(doc.word).toContain(phrase);
+      expect(doc.pdf).toContain(stripWhitespace(phrase));
+      // Ekran (form ön izlemesi): aynı günün oranı
+      const next = new Date(day(caseDate).getTime() + 86_400_000).toISOString().slice(0, 10);
+      const interestType = label === 'YASAL' ? 'LEGAL_3095' : 'COMMERCIAL_AVANS_3095_2_2';
+      const preview = await post('/interest-engine/preview', { principalAmount: 36_500, interestType, startDate: caseDate, endDate: next });
+      expect(preview.body).toMatchObject({ success: true, data: { currentRate: percent } });
+      expect(preview.body.data.estimatedInterest).toBeCloseTo(percent, 2); // 36.500 × oran × 1/365
+    });
+
+    it('dönem ortasında değişen oran: belge takip gününün oranını, motor ve ekran iki dönemi ayrı kullanır', async () => {
+      const caseId = await mkCase('a', '2026-07-01', [legal()]);
+      const doc = await outputs(caseId);
+      expect(doc.udf).toMatchObject({ rate: 24, rateId: rateIds.legal24 });
+      expect(await engineRate(caseId, '2026-07-30', '2026-09-30')).toEqual({ rate: 0.24, rateId: rateIds.legal24 });
+      expect(await engineRate(caseId, '2026-07-31', '2026-09-30')).toEqual({ rate: 0.31, rateId: rateIds.legal31 });
+
+      const balance = await get(`/interest-engine/case/${caseId}/balance?asOfDate=2026-09-30`);
+      const preview = await post('/interest-engine/preview', { principalAmount: 36_500, interestType: 'LEGAL_3095', startDate: '2026-07-01', endDate: '2026-09-30' });
+      expect(preview.body.success).toBe(true);
+      // 30 gün × %24 + 61 gün × %31, matrah 36.500 → 720 + 1.891
+      expect(preview.body.data.estimatedInterest).toBeCloseTo(2_611, 2);
+      expect(preview.body.data.estimatedInterest).toBeCloseTo(balance.body.currencyResults[0].result.totalInterest, 2);
+    });
+
+    it('açıkça yazılmış sözleşme oranı korunur: merkezî oranla ezilmez, "değişen oranlarda" denmez', async () => {
+      const caseId = await mkCase('a', '2026-08-15', [{ code: 'CONTRACTUAL', rate: 36.5 }]);
+      const doc = await outputs(caseId);
+      expect(doc.udf).toMatchObject({ rate: 36.5, variableRate: false });
+      expect(doc.udf.rateId).toBeUndefined();
+      expect(doc.xml).toContain('<Rate>36.5</Rate>');
+      const phrase = '(YILLIK %36,50 (SÖZLEŞME) sabit oranda) faizi ile';
+      expect(doc.text).toContain(phrase);
+      expect(doc.word).toContain(phrase);
+      expect(doc.pdf).toContain(stripWhitespace(phrase));
+      expect((await engineRate(caseId, '2026-08-15', '2026-09-30')).rate).toBeCloseTo(0.365, 10);
+    });
+
+    it('oranı farklı iki asıl alacak: her tutar kendi oranıyla yazılır, tek oran uydurulmaz', async () => {
+      const caseId = await mkCase('a', '2026-08-15', [legal({ amount: 10_000 }), { amount: 5_000, code: 'CONTRACTUAL', rate: 36.5 }]);
+      const doc = await outputs(caseId);
+      const phrase = '10.000,00 TL için YILLIK %31,00 (YASAL) değişen oranlarda; 5.000,00 TL için YILLIK %36,50 (SÖZLEŞME) sabit oranda';
+      expect(doc.text).toContain(phrase);
+      expect(doc.word).toContain(phrase);
+      expect(doc.pdf).toContain(stripWhitespace(phrase));
+      expect(doc.udf.rate).toBeUndefined();
+      expect(doc.udf.components.map((c: any) => [c.amount, c.rate, c.rateId ?? null])).toEqual([[10_000, 31, rateIds.legal31], [5_000, 36.5, null]]);
+      expect(doc.xml.match(/<Component>/g)).toHaveLength(2);
+    });
+
+    it.each([
+      ['başlangıç tarihi takip tarihinden farklı', { startDate: day('2026-08-15') }],
+      ['başlangıç tarihi boş (önceden bugünün oranına düşüyordu)', { startDate: null }],
+    ])('takip tarihi hesap motoruyla aynı alandan (caseDate) okunur — %s', async (_name, extra) => {
+      const caseId = await mkCase('a', '2026-07-30', [legal()], extra);
+      const doc = await outputs(caseId);
+      const engine = await engineRate(caseId, '2026-07-30', '2026-09-30');
+      expect(engine).toEqual({ rate: 0.24, rateId: rateIds.legal24 });
+      expect(doc.udf).toMatchObject({ rate: 24, rateId: engine.rateId, rateDate: '2026-07-30' });
+      expect(doc.xml).toContain('<FilingDate>2026-07-30</FilingDate>');
+      expect(doc.text).toContain('30.07.2026');
+      expect(doc.text).not.toContain('15.08.2026');
+    });
+
+    it('takip tarihi saatli yazılmışsa Türkiye günü geçerlidir: 7589 yürürlük günü 01:00 açılan dosya %31', async () => {
+      const caseId = await mkCase('a', '2026-07-31', [legal()], { caseDate: new Date('2026-07-30T22:00:00.000Z') });
+      const doc = await outputs(caseId);
+      expect(doc.udf).toMatchObject({ rate: 31, rateId: rateIds.legal31, rateDate: '2026-07-31' });
+      expect(doc.xml).toContain('<FilingDate>2026-07-31</FilingDate>');
+      expect(doc.text).toContain('31.07.2026');
+      // Hesap motoru takip öncesi / sonrası ayrımını aynı günden yapar
+      const balance = await get(`/interest-engine/case/${caseId}/balance?asOfDate=2026-09-30`);
+      expect(balance.body.currencyResults[0].result.preEnforcementInterest).toBe(0);
+      expect((await get(`/cases/${caseId}/calculation-summary?date=2026-09-30`)).body.takipTarihi).toBe('2026-07-31');
+    });
+
+    it('yılbaşı gecesi açılan dosya yeni yılın dosyasıdır: oran yoksa belge durur', async () => {
+      const caseId = await mkCase('a', '2027-01-01', [legal()], { caseDate: new Date('2026-12-31T22:00:00.000Z') });
+      await expectEveryPathStops(caseId, 'a', 'RATE_NOT_FOUND', '01.01.2027');
+    });
+
+    it('döviz alacağının ödeme talebi cümlesi XML çıktısında da yer alır', async () => {
+      const statement = "Alacağın fiili ödeme günündeki TCMB efektif satış kuru üzerinden TL karşılığının tahsili & faizi talep edilir.";
+      const caseId = await mkCase('a', '2026-08-15', [{ code: 'CONTRACTUAL', rate: 9 }], { currency: 'USD', interestDescription: statement });
+      const doc = await outputs(caseId);
+      for (const body of [doc.text, doc.word.replace(/&amp;/g, '&')]) expect(body).toContain(statement);
+      // PDF metin çıkarıcısı "fi" bitişik harfini ve & işaretini çözemez; cümlenin geri kalanı aranır
+      expect(doc.pdf).toContain(stripWhitespace('TCMB efektif satış kuru üzerinden TL karşılığının tahsili'));
+      expect(doc.xml).toContain(`<Statement>${statement.replace(/&/g, '&amp;')}</Statement>`);
+      expect((await outputs(await mkCase('a', '2026-08-15', [legal()]))).xml).not.toContain('<Statement>');
+    });
+
+    it('oran satırı sonradan eklenince belge ve hesap motoru aynı anda aynı satırı görür (süreç içi eski sonuç yok)', async () => {
+      const caseId = await mkCase('a', '2026-08-15', [{ code: 'TTK_1530' }]);
+      const before = await get(`/interest-engine/case/${caseId}/balance?asOfDate=2026-09-30`);
+      expect(before.body.currencyResults[0].result).toBeNull(); // oran yok: hesap durur
+      const rateId = await mkRate('TTK_1530', 0.43, '2026-01-01', '2026-12-31');
+      try {
+        expect((await outputs(caseId)).udf).toMatchObject({ rate: 43, rateId });
+        expect(await engineRate(caseId, '2026-08-15', '2026-09-30')).toEqual({ rate: 0.43, rateId });
+      } finally {
+        await db.rateSchedule.delete({ where: { id: rateId } });
+      }
+    });
+  });
+
+  describe('alacak kalemi kaydı olmayan eski dosya (yalnız dosya kalemi / Due)', () => {
+    const mkDueCase = async (caseDate: string, dues: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}) => {
+      const caseId = await mkCase('a', caseDate, [], extra);
+      for (const due of dues) {
+        await db.due.create({ data: { caseId, type: 'PRINCIPAL', amount: 36_500, dueDate: day(caseDate), ...due } as never });
+      }
+      return caseId;
+    };
+
+    it.each([
+      ['zengin faiz kodu', { interestTypeCode: 'CONTRACTUAL', interestRate: 36.5 }],
+      ['eski ad (OZEL)', { interestType: 'OZEL', interestRate: 36.5 }],
+    ])('yazılı sözleşme oranı belgeye basılır, dosya düzeyi yasal faize düşülmez — %s', async (_name, due) => {
+      const doc = await outputs(await mkDueCase('2026-08-15', [due]));
+      expect(doc.udf).toMatchObject({ rate: 36.5, variableRate: false });
+      const phrase = '(YILLIK %36,50 (SÖZLEŞME) sabit oranda) faizi ile';
+      expect(doc.text).toContain(phrase);
+      expect(doc.word).toContain(phrase);
+      expect(doc.pdf).toContain(stripWhitespace(phrase));
+    });
+
+    it.each<[string, Record<string, unknown>, string, RegExp]>([
+      ['faiz başlangıcı vadeden farklı: kayıtlı gün', { interestStartDate: day('2026-02-10') }, '10.02.2026 tarihinden', /<StartsFrom>DATES<\/StartsFrom>\s*<StartDate>2026-02-10</],
+      ['faiz başlangıcı vadeyle aynı: vade', { interestStartDate: day('2026-01-15') }, 'vade tarihinden', /<StartsFrom>VADE</],
+      ['faiz başlangıcı yazılmamış: vade', {}, 'vade tarihinden', /<StartsFrom>VADE</],
+    ])('kambiyo senet dosyasında talep cümlesi Due satırının faiz başlangıcını yazar — %s', async (_name, due, start, xml) => {
+      const caseId = await mkDueCase('2026-07-01', [{ interestTypeCode: 'CONTRACTUAL', interestRate: 36.5, dueDate: day('2026-01-15'), ...due }], { type: 'BOND', proceedingType: 'CAMBIO' });
+      const doc = await outputs(caseId);
+      const phrase = ` ve ${start} itibaren asıl alacağa işleyecek (YILLIK`;
+      expect(doc.text).toContain(phrase);
+      expect(doc.word).toContain(phrase);
+      expect(doc.pdf).toContain(stripWhitespace(phrase));
+      expect(doc.xml).toMatch(xml);
+    });
+
+    it('kalem türü yazılı değilse dosya düzeyi faiz türü kullanılır; türleri farklı kalemler ayrı yazılır', async () => {
+      const doc = await outputs(await mkDueCase('2026-08-15', [{ amount: 10_000 }, { amount: 5_000, interestTypeCode: 'CONTRACTUAL', interestRate: 36.5 }]));
+      expect(doc.udf.components.map((c: any) => [c.amount, c.rate, c.rateId ?? null])).toEqual([[10_000, 31, rateIds.legal31], [5_000, 36.5, null]]);
+    });
+
+    it('sözleşme faizi seçilmiş ama oran yazılmamışsa ya da tür desteklenmiyorsa belge durur', async () => {
+      await expectEveryPathStops(await mkDueCase('2026-08-15', [{ interestType: 'OZEL' }]), 'a', 'FIXED_RATE_REQUIRED', 'oran yazılmamış');
+      await expectEveryPathStops(await mkDueCase('2026-08-15', [{ interestType: 'YOKSUN' }]), 'a', 'UNSUPPORTED_INTEREST_TYPE', 'YOKSUN');
+    });
+
+    it('üzerinde faiz işlemeyen kalem için faiz istenmez', async () => {
+      const doc = await outputs(await mkDueCase('2026-08-15', [{ accruesInterest: false }]));
+      expect(doc.udf).toMatchObject({ accrual: 'NO_INTEREST' });
+      expect(doc.text).not.toMatch(/YILLIK/);
+    });
+  });
+
+  describe('dosya borç raporu ve faiz raporu', () => {
+    it('faiz hesap motorunun sonucudur; dosyadaki eski oran alanı kullanılmaz', async () => {
+      const caseId = await mkCase('a', '2026-07-01', [legal()], { principalAmount: 36_500, interestRate: 9, interestStartDate: day('2026-07-01') });
+      const balance = await get(`/interest-engine/case/${caseId}/balance?asOfDate=2026-09-30`);
+      const total = balance.body.currencyResults[0].result.totalInterest;
+      expect(total).toBeCloseTo(2_611, 2); // 30 gün × %24 + 61 gün × %31
+
+      const debt = await get(`/reports/case-debt/${caseId}?calculationDate=2026-09-30`);
+      expect(debt.body.data.claimDetails).toMatchObject({ interestAmount: total, interestType: 'LEGAL_3095', totalClaim: 39_111 });
+      expect(debt.body.data.balance).toMatchObject({ remainingDebt: 39_111, remainingInterest: total });
+      const interest = await get(`/reports/interest/${caseId}?endDate=2026-09-30`);
+      expect(interest.body.data.summary).toMatchObject({ totalDays: 91, totalInterest: total });
+      expect(interest.body.data.periods.map((p: any) => [p.startDate, p.rate])).toEqual([['2026-07-01', 24], ['2026-07-31', 31]]);
+    });
+
+    it.each([
+      ['takip tarihinden önce', '2026-06-15'],
+      ['takip günü', '2026-07-01'],
+    ])('hesap günü faiz başlangıcından sonra değilse faiz bilinen sıfırdır, toplam anaparadır — %s', async (_name, asOf) => {
+      const caseId = await mkCase('a', '2026-07-01', [legal(), { amount: 1_000, code: 'CONTRACTUAL', rate: 36.5, start: '2026-07-01' }], { principalAmount: 37_500 });
+      const balance = await get(`/interest-engine/case/${caseId}/balance?asOfDate=${asOf}`);
+      expect(balance.status).toBe(200);
+      const debt = await get(`/reports/case-debt/${caseId}?calculationDate=${asOf}`);
+      expect(debt.body.data.claimDetails).toMatchObject({ interestAmount: 0, totalClaim: 37_500 });
+      expect(debt.body.data.claimDetails.interestUnavailableReason).toBeUndefined();
+      expect(debt.body.data.balance.remainingDebt).toBe(37_500);
+    });
+
+    it('faizi henüz başlamamış alacakta gerçek faiz türü yazılır, "faiz yok" denmez; tutar 0 kalır', async () => {
+      const interestOf = async (caseId: string) => (await get(`/reports/interest/${caseId}?endDate=2026-06-15`)).body.data.interestDetails;
+      expect(await interestOf(await mkCase('a', '2026-07-01', [legal()]))).toMatchObject({ type: 'LEGAL_3095', calculatedAmount: 0 });
+      expect(await interestOf(await mkCase('a', '2026-07-01', [legal(), avans()]))).toMatchObject({ type: 'KARMA', calculatedAmount: 0 });
+      expect(await interestOf(await mkCase('a', '2026-07-01', [{ noInterest: true }]))).toMatchObject({ type: 'NO_INTEREST', calculatedAmount: 0 });
+    });
+
+    it('kalemlerden yalnız birinin faizi başlamışsa tutar uydurulmaz, gerçek neden yazılır', async () => {
+      const caseId = await mkCase('a', '2026-07-01', [legal(), { amount: 1_000, code: 'CONTRACTUAL', rate: 36.5, start: '2026-08-01' }]);
+      const debt = await get(`/reports/case-debt/${caseId}?calculationDate=2026-07-15`);
+      expect(debt.body.data.claimDetails).toMatchObject({ interestAmount: null, interestUnavailableReason: expect.stringContaining('hesap gününden sonra başlıyor') });
+    });
+
+    it('faiz işleyen ve faiz istenmeyen asıl alacak birlikteyse tutar uydurulmaz, gerçek neden yazılır', async () => {
+      const caseId = await mkCase('a', '2026-07-01', [legal(), { amount: 1_000, noInterest: true }]);
+      const debt = await get(`/reports/case-debt/${caseId}?calculationDate=2026-09-30`);
+      expect(debt.body.data.claimDetails).toMatchObject({ interestAmount: null, interestUnavailableReason: expect.stringContaining('faiz istenmeyen') });
+    });
+
+    it('oran yoksa faiz ve ona dayanan toplam yazılmaz (0 değil null)', async () => {
+      const caseId = await mkCase('a', '2026-12-01', [legal()], { principalAmount: 36_500, interestRate: 9, interestStartDate: day('2026-12-01') });
+      const debt = await get(`/reports/case-debt/${caseId}?calculationDate=2027-01-15`);
+      expect(debt.status).toBe(200);
+      expect(debt.body.data.claimDetails).toMatchObject({ interestAmount: null, totalClaim: null, interestUnavailableReason: expect.stringContaining('oran tablosunda oran yok') });
+      expect(debt.body.data.balance.remainingDebt).toBeNull();
+      const interest = await get(`/reports/interest/${caseId}?endDate=2027-01-15`);
+      expect(interest.body.data.interestDetails).toMatchObject({ calculatedAmount: null, rate: null });
+    });
+  });
+
+  describe('dosya belgeleri (/documents): işlemiş faiz ve toplam', () => {
+    const LETTERS = ['seizure-notice', 'sale-request', 'ihbarname-89-1', 'ihbarname-89-2', 'ihbarname-89-3', 'alacak-haczi-talebi'];
+    const letter = (caseId: string, name: string, k: T = 'a', extra: object = {}) => post(`/documents/case/${caseId}/${name}`, {
+      targetType: 'BANKA', targetDetails: {}, assetDetails: {}, name: 'Sentetik Banka', type: 'BANKA', firstIhbarnameDate: '2026-01-01', secondIhbarnameDate: '2026-01-15',
+      externalOffice: 'Sentetik Daire', externalCaseNo: '2026/1', counterpartyName: 'Sentetik', claimAmount: 1, ...extra,
+    }, k);
+
+    /** Kendisine faiz işlemeyen kayıtlı kalem (işlemiş faiz, masraf). */
+    const recorded = (itemType: string, amount: number, extra: ItemInput = {}): ItemInput => ({ itemType, amount, noInterest: true, ...extra });
+    const documentText = (res: { text?: string; body: unknown }): string => (Buffer.isBuffer(res.body) ? res.body.toString('utf8') : String(res.text));
+    const tl = (n: number) => n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const daysFrom = (from: string) => (Date.parse(turkeyToday()) - Date.parse(from)) / 86_400_000;
+    const tag = (xml: string, name: string) => Number(new RegExp(`<${name}>([^<]*)</${name}>`).exec(xml)?.[1]);
+
+    it('aynı dosya: takip talebi, iki ödeme emri ve iki UYAP XML aynı işlemiş faizi ve toplamı taşır (İİK 60/1)', async () => {
+      // Takip 01.07.2026; belgeler bugün üretilir. Takipten sonra işleyen faiz hiçbirine girmez. İptal edilen kalem de girmez.
+      const caseId = await mkCase('a', '2026-07-01', [
+        legal(), recorded('INTEREST', 5_000), recorded('EXPENSE', 250), recorded('INTEREST', 900, { status: 'CANCELLED' }),
+      ], { principalAmount: 36_500 });
+      const expected = { principal: 36_500, interest: 5_000, expenses: 250, total: 41_750 };
+
+      const claim = (await binary(`/template-engine/case/${caseId}/xml?type=takip-talebi`)).body.toString('utf8') as string;
+      expect({ principal: tag(claim, 'Principal'), interest: tag(claim, 'Interest'), expenses: tag(claim, 'Fees'), total: tag(claim, 'Total') }).toEqual(expected);
+      const order = String((await get(`/template-engine/odeme-emri/case/${caseId}`)).body.content);
+      expect(order).toMatch(new RegExp(`TOPLAM\\s*: ${tl(41_750).replace(/[\\.]/g, '\\$&')}`));
+
+      const pdf = documentText(await binary(`/documents/case/${caseId}/payment-order`));
+      for (const amount of [36_500, 5_000, 250, 41_750]) expect(pdf).toContain(tl(amount));
+      const xml = documentText(await get(`/documents/case/${caseId}/uyap-xml`));
+      expect({ principal: tag(xml, 'AsilAlacak'), interest: tag(xml, 'Faiz'), expenses: tag(xml, 'Masraf'), total: tag(xml, 'Toplam') }).toEqual(expected);
+
+      const eTakip = (await get(`/uyap/xml/case/${caseId}`)).body.xml as string;
+      const items = [...eTakip.matchAll(/<aciklama>([^<]*)<\/aciklama>\s*<tutar>([^<]*)<\/tutar>/g)].map((m) => [m[1], Number(m[2])] as [string, number]);
+      expect(items.filter(([name]) => name === 'INTEREST').map(([, amount]) => amount)).toEqual([5_000]);
+      expect(items.reduce((sum, [, amount]) => sum + amount, 0)).toBe(41_750);
+
+      expect((await get(`/documents/case/${caseId}/preview-data`)).body.amounts).toMatchObject({ ...expected, interestUntil: '2026-07-01' });
+    });
+
+    it('işlemiş faiz talep edilmemişse ödeme emri takipten sonraki faizi yazmaz; kayıtlı dosya kalemi değil alacak kalemi okunur', async () => {
+      const caseId = await mkCase('a', '2026-07-01', [legal()], { principalAmount: 36_500, interestRate: 9 });
+      await db.due.create({ data: { caseId, type: 'INTEREST', amount: 250, currency: 'TRY', dueDate: day('2026-07-01') } as never });
+      const claim = (await binary(`/template-engine/case/${caseId}/xml?type=takip-talebi`)).body.toString('utf8') as string;
+      expect([tag(claim, 'Interest'), tag(claim, 'Total')]).toEqual([0, 36_500]);
+      const xml = documentText(await get(`/documents/case/${caseId}/uyap-xml`));
+      expect([tag(xml, 'Faiz'), tag(xml, 'Toplam')]).toEqual([0, 36_500]);
+    });
+
+    it('haciz müzekkeresi ve 89 ihbarnameleri belge gününe kadar: talep edilen işlemiş faiz + takipten sonra işleyen', async () => {
+      // 36.500 TL × %36,5: günde 36,50 TL. Faiz takipten 10 gün önce başlar; o 10 günün karşılığı talepteki 400 TL'dir
+      const item = { code: 'CONTRACTUAL', rate: 36.5, start: '2024-12-22' };
+      const claimed = await mkCase('a', '2025-01-01', [item, recorded('INTEREST', 400), recorded('POST_INTEREST', 70)], { principalAmount: 36_500 });
+      const plain = await mkCase('a', '2025-01-01', [item], { principalAmount: 36_500 });
+      const waived = await mkCase('a', '2025-01-01', [item, recorded('INTEREST', 365, { status: 'WAIVED' })], { principalAmount: 36_500 });
+      const cancelled = await mkCase('a', '2025-01-01', [item, recorded('INTEREST', 365, { status: 'CANCELLED' })], { principalAmount: 36_500 });
+      for (const name of LETTERS.filter((x) => x !== 'ihbarname-89-2')) { // 89/2 tutar basmaz
+        const withClaim = documentText(await letter(claimed, name));
+        expect({ name, found: withClaim.includes(tl(36_500 + 400 + 36.5 * daysFrom('2025-01-01'))) }).toEqual({ name, found: true });
+        // Kayıtlı takip sonrası faiz (70 TL) motorun faizine eklenmez. Talep edilmemiş ya da vazgeçilmiş takip öncesi faiz belgeye girmez
+        for (const caseId of [plain, waived, cancelled]) {
+          expect({ name, found: documentText(await letter(caseId, name)).includes(tl(36_500 + 36.5 * daysFrom('2025-01-01'))) }).toEqual({ name, found: true });
+        }
+      }
+      // Aynı dosyanın ödeme emri takip gününde kalır (kayıtlı kalemlerin tamamı, takip talebi gibi)
+      expect(tag(documentText(await get(`/documents/case/${claimed}/uyap-xml`)), 'Toplam')).toBe(36_970);
+    });
+
+    describe('kambiyo senet takibi: faizin istendiği başlangıç takip talebinde de belgelerde de aynıdır', () => {
+      const PRINTING = LETTERS.filter((x) => x !== 'ihbarname-89-2'); // 89/2 tutar basmaz
+      const SENET = { type: 'BOND', proceedingType: 'CAMBIO', principalAmount: 36_500 };
+      const note = (extra: ItemInput = {}): ItemInput => ({ code: 'CONTRACTUAL', rate: 36.5, start: '2024-12-22', due: '2024-12-22', ...extra });
+      const expectLetters = async (caseId: string, total: number) => {
+        for (const name of PRINTING) expect({ name, found: documentText(await letter(caseId, name)).includes(tl(total)) }).toEqual({ name, found: true });
+      };
+      const expectClause = async (caseId: string, start: string) => {
+        const doc = await outputs(caseId);
+        for (const body of [doc.text, doc.word]) expect(body).toContain(` ve ${start} itibaren asıl alacağa işleyecek (YILLIK`);
+        expect(doc.pdf).toContain(stripWhitespace(`ve ${start} itibaren asıl alacağa`));
+        return doc;
+      };
+
+      it('vadeden istenen faiz: metin, Word ve PDF "vade tarihinden" der; müzekkere, satış talebi ve ihbarnameler vadeden belge gününe kadar yazar', async () => {
+        const caseId = await mkCase('a', '2025-01-01', [note()], SENET);
+        const doc = await expectClause(caseId, 'vade tarihinden');
+        expect(doc.udf).toMatchObject({ startsFrom: 'VADE' });
+        expect(doc.xml).toContain('<StartsFrom>VADE</StartsFrom>');
+        await expectLetters(caseId, 36_500 + 36.5 * daysFrom('2024-12-22'));
+        const engine = (await get(`/interest-engine/case/${caseId}/balance?asOfDate=${turkeyToday()}`)).body.currencyResults[0].result;
+        expect(engine).toMatchObject({ preEnforcementInterest: 365, totalInterest: 36.5 * daysFrom('2024-12-22') });
+        // Ödeme emri takip talebindeki tutarı taşır (İİK 60/1)
+        expect(tag(documentText(await get(`/documents/case/${caseId}/uyap-xml`)), 'Toplam')).toBe(36_500);
+      });
+
+      it('değişken oranda vadeden takibe kadarki dönem kendi oranıyla yazılır', async () => {
+        const early = await mkRate('TTK_1530', 0.24, '2026-01-01', '2026-07-30');
+        const late = await mkRate('TTK_1530', 0.31, '2026-07-31', '2099-12-31');
+        try {
+          const caseId = await mkCase('a', '2026-07-01', [{ code: 'TTK_1530', start: '2026-01-15', due: '2026-01-15' }], SENET);
+          await expectClause(caseId, 'vade tarihinden');
+          await expectLetters(caseId, 36_500 + 24 * 197 + 31 * daysFrom('2026-07-31')); // 15.01 – 30.07.2026: 197 gün
+        } finally {
+          await db.rateSchedule.deleteMany({ where: { id: { in: [early, late] } } });
+        }
+      });
+
+      it.each<[string, ItemInput, number]>([
+        ['kayıtlı işlemiş faiz: tutarı takibe kadarki dönemdir, dönem ikinci kez istenmez', recorded('INTEREST', 400), 400],
+        ['kayıtlı takip öncesi faiz', recorded('PRE_INTEREST', 300), 300],
+        ['feragat edilmiş işlemiş faiz geri alınmaz', recorded('INTEREST', 365, { status: 'WAIVED' }), 0],
+        ['iptal edilmiş işlemiş faiz geri alınmaz', recorded('INTEREST', 365, { status: 'CANCELLED' }), 0],
+      ])('takip öncesi faizi kayıtlı senet dosyasında faiz takip tarihinden istenir — %s', async (_name, interest, demanded) => {
+        const caseId = await mkCase('a', '2025-01-01', [note(), interest], SENET);
+        const doc = await expectClause(caseId, 'takip tarihinden');
+        expect(doc.xml).not.toContain('<StartsFrom>');
+        await expectLetters(caseId, 36_500 + demanded + 36.5 * daysFrom('2025-01-01'));
+      });
+
+      it('kayıtlı takip sonrası faiz vadeden isteği değiştirmez ve ikinci kez yazılmaz', async () => {
+        const caseId = await mkCase('a', '2025-01-01', [note(), recorded('POST_INTEREST', 70)], SENET);
+        await expectClause(caseId, 'vade tarihinden');
+        await expectLetters(caseId, 36_500 + 36.5 * daysFrom('2024-12-22'));
+      });
+
+      it('faiz başlangıcı vadeden farklıysa cümle kayıtlı günü yazar; birden çok senette her tutar kendi günüyle', async () => {
+        const single = await mkCase('a', '2025-01-01', [note({ start: '2024-12-27' })], SENET);
+        await expectClause(single, '27.12.2024 tarihinden');
+        await expectLetters(single, 36_500 + 36.5 * daysFrom('2024-12-27'));
+        const two = await mkCase('a', '2025-01-01', [note({ start: '2024-12-27' }), note({ amount: 3_650 })], SENET);
+        const doc = await expectClause(two, '36.500,00 TL için 27.12.2024, 3.650,00 TL için 22.12.2024 tarihinden');
+        expect(doc.xml.match(/<StartDate>[^<]*/g)).toEqual(['<StartDate>2024-12-27', '<StartDate>2024-12-22']);
+        await expectLetters(two, 40_150 + 36.5 * daysFrom('2024-12-27') + 3.65 * daysFrom('2024-12-22'));
+        const filing = await mkCase('a', '2025-01-01', [note({ start: '2025-01-01' })], SENET);
+        await expectClause(filing, 'takip tarihinden');
+        await expectLetters(filing, 36_500 + 36.5 * daysFrom('2025-01-01'));
+      });
+
+      it('senet türü dosya türünden değil takip yolundan ve senet kaydından okunur; çek takibinde ve yol seçilmemiş dosyada faiz takipten istenir', async () => {
+        const byLabel = await mkCase('a', '2025-01-01', [note()], { subType: 'KAMBIYO_SENET', principalAmount: 36_500 });
+        const byInstrument = await mkCase('a', '2025-01-01', [note()], { proceedingType: 'CAMBIO', principalAmount: 36_500 });
+        await db.caseInstrument.create({ data: { tenantId: t.a, caseId: byInstrument, instrumentType: 'SENET', serialNo: 'S1', amount: 36_500, issueDate: day('2024-11-22'), maturityDate: day('2024-12-22') } as never });
+        for (const caseId of [byLabel, byInstrument]) {
+          await expectClause(caseId, 'vade tarihinden');
+          await expectLetters(caseId, 36_500 + 36.5 * daysFrom('2024-12-22'));
+        }
+        for (const extra of [{ type: 'CHECK', proceedingType: 'CAMBIO' }, { type: 'BOND' }]) {
+          const caseId = await mkCase('a', '2025-01-01', [note()], { ...extra, principalAmount: 36_500 });
+          await expectClause(caseId, 'takip tarihinden');
+          await expectLetters(caseId, 36_500 + 36.5 * daysFrom('2025-01-01'));
+        }
+      });
+
+      it('kambiyo takibinde çek mi senet mi olduğu belli değilse takip öncesi faiz sessizce düşmez, belge durur', async () => {
+        const caseId = await mkCase('a', '2025-01-01', [note()], { proceedingType: 'CAMBIO', principalAmount: 36_500 });
+        expect((await get(`/template-engine/takip-talebi/case/${caseId}`)).body).toMatchObject({ code: 'BELGE_TURU_BELIRSIZ' });
+        for (const name of LETTERS) {
+          expect({ name, res: await letter(caseId, name) }).toMatchObject({ name, res: { status: 400, body: { code: REJECTION_CODE, message: expect.stringContaining('çek / senet') } } });
+        }
+      });
+
+      it('asıl alacağı olmayan senet dosyasında da vadeden istenen faiz yazılır', async () => {
+        const caseId = await mkCase('a', '2025-01-01', [note({ itemType: 'ATTORNEY_FEE' })], { type: 'BOND', proceedingType: 'CAMBIO' });
+        await expectClause(caseId, 'vade tarihinden');
+        await expectLetters(caseId, 36_500 + 36.5 * daysFrom('2024-12-22'));
+      });
+    });
+
+    it('asıl alacağı olmayan dosya (ör. ilam vekâlet ücreti): oran yoksa takip talebiyle birlikte her tutar belgesi durur', async () => {
+      const caseId = await mkCase('b', '2026-08-15', [legal({ itemType: 'ATTORNEY_FEE', amount: 10_000 })]);
+      const before = await counts('b');
+      for (const path of [`/template-engine/takip-talebi/case/${caseId}`, `/documents/case/${caseId}/payment-order`, `/documents/case/${caseId}/uyap-xml`]) {
+        const res = await get(path, 'b');
+        expect({ path, status: res.status, code: res.body.code, message: res.body.message }).toEqual({
+          path, status: 400, code: REJECTION_CODE, message: expect.stringContaining('15.08.2026'),
+        });
+      }
+      for (const name of LETTERS) {
+        const res = await letter(caseId, name, 'b');
+        expect({ name, status: res.status, code: res.body.code }).toEqual({ name, status: 400, code: REJECTION_CODE });
+      }
+      expect(await counts('b')).toEqual(before);
+      expect((await get(`/documents/case/${caseId}/preview-data`, 'b')).body.amounts).toMatchObject({ interest: null, total: null });
+    });
+
+    it('asıl alacağı olmayan dosya: belge gününe kadar hesap motorunun takip sonrası faizi yazılır; faizsiz kalem sıfırdır', async () => {
+      const fee = { itemType: 'ATTORNEY_FEE', code: 'CONTRACTUAL', rate: 36.5 };
+      const caseId = await mkCase('a', '2025-01-01', [{ ...fee, start: '2024-12-22' }, recorded('YARGILAMA_GIDERI', 250), recorded('INTEREST', 40)]);
+      const balance = (await get(`/interest-engine/case/${caseId}/balance?asOfDate=${turkeyToday()}`)).body;
+      const engine = balance.principalFreeBasis[0].items.find((x: { itemType: string }) => x.itemType === 'ATTORNEY_FEE').interest;
+      expect(engine).toMatchObject({ status: 'COMPUTED', postEnforcementInterest: 36.5 * daysFrom('2025-01-01') });
+      const notStarted = await mkCase('a', '2025-01-01', [{ ...fee, start: '2099-01-01' }]);
+      const none = await mkCase('b', '2025-01-01', [recorded('ATTORNEY_FEE', 36_500)]); // oransız büro: faiz istenmiyor, oran aranmaz
+      for (const name of LETTERS.filter((x) => x !== 'ihbarname-89-2')) {
+        expect({ name, found: documentText(await letter(caseId, name)).includes(tl(36_500 + 250 + 40 + engine.postEnforcementInterest)) }).toEqual({ name, found: true });
+        expect({ name, found: documentText(await letter(notStarted, name)).includes(tl(36_500)) }).toEqual({ name, found: true });
+        expect({ name, found: documentText(await letter(none, name, 'b')).includes(tl(36_500)) }).toEqual({ name, found: true });
+      }
+      // Ödeme emri takip talebindeki tutarda kalır
+      expect(tag(documentText(await get(`/documents/case/${caseId}/uyap-xml`)), 'Toplam')).toBe(36_790);
+    });
+
+    it('asıl alacağı olmayan dosyada hesap motoru istenen faizi hesaplayamıyorsa belge 0 yazmaz, nedeniyle durur', async () => {
+      const caseId = await mkCase('a', '2026-08-15', [legal({ itemType: 'ATTORNEY_FEE' })]);
+      await db.claimItem.updateMany({ where: { caseId }, data: { interestAccrualStatus: 'UNKNOWN' } });
+      expect((await get(`/documents/case/${caseId}/payment-order`)).status).toBe(200); // takip talebi de faiz istiyor, oranı var
+      for (const name of LETTERS) {
+        const res = await letter(caseId, name);
+        expect({ name, status: res.status, body: res.body }).toMatchObject({ name, status: 400, body: { code: REJECTION_CODE, message: expect.stringContaining('faiz işleyip işlemediği') } });
+      }
+    });
+
+    it('döviz dosyasında tutarlar kendi para birimiyle basılır, ₺ yazılmaz; TL dosyanın çıktısı değişmez', async () => {
+      const usd = await mkCase('a', '2026-08-15', [{ code: 'CONTRACTUAL', rate: 9 }], { currency: 'USD', principalAmount: 36_500 });
+      const order = documentText(await binary(`/documents/case/${usd}/payment-order`));
+      expect(order).toContain(`$${tl(36_500)}`);
+      expect(order).not.toContain('₺');
+      expect(documentText(await get(`/documents/case/${usd}/uyap-xml`))).toContain('<ParaBirimi>USD</ParaBirimi>');
+      expect((await get(`/documents/case/${usd}/preview-data`)).body.amounts).toMatchObject({ currency: 'USD', total: 36_500 });
+      const total = tl(36_500 + 9 * daysFrom('2026-08-15'));
+      for (const name of LETTERS.filter((x) => x !== 'ihbarname-89-2')) {
+        const text = documentText(await letter(usd, name, 'a', { claimAmount: 777, claimCurrency: 'EUR' }));
+        expect({ name, total: text.includes(`$${total}`), lira: text.includes('₺') }).toEqual({ name, total: true, lira: false });
+        if (name === 'alacak-haczi-talebi') expect(text).toContain(`€${tl(777)}`); // öteki dosyanın alacağı kendi para birimiyle
+      }
+      const lira = await mkCase('a', '2026-08-15', [{ noInterest: true }], { principalAmount: 36_500 });
+      expect(documentText(await binary(`/documents/case/${lira}/payment-order`))).toContain(`₺${tl(36_500)}`);
+      expect(documentText(await letter(lira, 'alacak-haczi-talebi', 'a', { claimAmount: 777 }))).toContain(`₺${tl(777)}`);
+      expect((await letter(lira, 'alacak-haczi-talebi', 'a', { claimCurrency: 'XYZ' })).status).toBe(400);
+      for (const claimCurrency of ['', null]) { // para birimi boş kayıt: TL
+        const res = await letter(lira, 'alacak-haczi-talebi', 'a', { claimAmount: 777, claimCurrency });
+        expect({ claimCurrency, status: res.status, lira: documentText(res).includes(`₺${tl(777)}`) }).toEqual({ claimCurrency, status: 201, lira: true });
+      }
+    });
+
+    describe('dosya ekranındaki UYAP dışa aktarımı', () => {
+      const claimText = (res: { body: unknown; text?: string }) => /<madde48_4Aciklama>([^<]*)</.exec(documentText(res))?.[1] ?? documentText(res);
+      const mkDue = (caseId: string, amount: number, type = 'PRINCIPAL') =>
+        db.due.create({ data: { caseId, type, amount, currency: 'TRY', dueDate: day('2026-07-01'), description: `Kayıt ${type}` } as never });
+      const bind = async (caseId: string, itemType: string, dueId: string) =>
+        db.claimItem.updateMany({ where: { caseId, itemType: itemType as never }, data: { metadata: { dueSync: { sourceDueId: dueId } } } });
+
+      it('kalem ekranından eklenen (Due satırı olmayan) kalem de yazılır; vazgeçilen yazılmaz', async () => {
+        const caseId = await mkCase('a', '2026-07-01', [legal(), recorded('INTEREST', 5_000), recorded('EXPENSE', 90, { status: 'WAIVED' })]);
+        await bind(caseId, 'PRINCIPAL', (await mkDue(caseId, 36_500)).id);
+        await mkDue(caseId, 700, 'NAFAKA'); // kanonik kalemi olmayan tür: Due'dan okunur
+        const res = await binary(`/uyap-export/download/${caseId}`);
+        expect(res.status).toBe(200);
+        const text = claimText(res);
+        for (const part of [`Asıl alacak: ${tl(36_500)} TRY`, `INTEREST: ${tl(5_000)} TRY`, `Kayıt NAFAKA: ${tl(700)} TRY`]) expect(text).toContain(part);
+        expect(text).not.toContain('EXPENSE');
+        expect(text.match(/ TRY/g)).toHaveLength(3);
+      });
+
+      it('hiç Due satırı yoksa bütün kalemler yazılır', async () => {
+        const caseId = await mkCase('a', '2026-07-01', [legal(), recorded('ATTORNEY_FEE', 1_250)]);
+        const text = claimText(await binary(`/uyap-export/download/${caseId}`));
+        expect(text).toContain(`Asıl alacak: ${tl(36_500)} TRY (2026-07-01 tarihinden itibaren Adi Kanuni Faiz`);
+        expect(text).toContain(`ATTORNEY_FEE: ${tl(1_250)} TRY`);
+        expect((await get(`/uyap-export/validate/${caseId}`)).body.warnings).not.toContain('Dosyada alacak kalemi tanımlı değil');
+      });
+
+      const xmlStarts = (xml: string) => [...xml.matchAll(/<baslangicTarihi>([^<]*)</g)].map((m) => m[1]);
+      const exportStarts = (text: string) => [...text.matchAll(/\((\d{4}-\d{2}-\d{2}) tarihinden itibaren/g)].map((m) => m[1]);
+
+      it.each<[string, ItemInput[], number]>([
+        ['kayıtlı işlemiş faiz: dönem tutar olarak yazılır, ikinci kez istenmez', [recorded('INTEREST', 240)], 240],
+        ['feragat edilmiş işlemiş faiz geri gelmez', [recorded('INTEREST', 240, { status: 'WAIVED' })], 0],
+        ['iptal edilmiş işlemiş faiz geri gelmez', [recorded('INTEREST', 240, { status: 'CANCELLED' })], 0],
+      ])('takip öncesi faizi kayıtlı dosyada iki UYAP XML faizi takip talebi gibi takip gününden ister — %s', async (_name, interest, amount) => {
+        // Kalemin faiz başlangıcı takipten 10 gün önce: 36.500 × %24 × 10/365 = 240 TL
+        const caseId = await mkCase('a', '2026-07-01', [legal({ start: '2026-06-21' }), ...interest]);
+        expect((await outputs(caseId)).text).toContain(' ve takip tarihinden itibaren asıl alacağa işleyecek (YILLIK');
+        const text = claimText(await binary(`/uyap-export/download/${caseId}`));
+        expect(text).toContain(`Asıl alacak: ${tl(36_500)} TRY (2026-07-01 tarihinden itibaren Adi Kanuni Faiz`);
+        expect(text.includes(`INTEREST: ${tl(240)} TRY`)).toBe(amount > 0);
+        const eTakip = (await get(`/uyap/xml/case/${caseId}`)).body.xml as string;
+        expect([...eTakip.matchAll(/<baslangicTarihi>([^<]*)</g)].map((m) => m[1])).toEqual(['2026-07-01']);
+        for (const out of [text, eTakip]) expect(out).not.toContain('2026-06-21');
+      });
+
+      it('takip öncesi faiz ayrıca kayıtlı değilse iki UYAP XML onaylı faiz başlangıcını yazar (owner 19.11.2026)', async () => {
+        const caseId = await mkCase('a', '2026-07-01', [legal({ start: '2026-06-21' })]);
+        expect(exportStarts(claimText(await binary(`/uyap-export/download/${caseId}`)))).toEqual(['2026-06-21']);
+        expect(xmlStarts((await get(`/uyap/xml/case/${caseId}`)).body.xml)).toEqual(['2026-06-21']);
+      });
+
+      it.each<[string, Record<string, unknown>, ItemInput[]]>([
+        ['ilamsız', {}, []],
+        ['ilamlı', { proceedingType: 'JUDGMENT_ENFORCEMENT' }, []],
+        ['kira', { proceedingType: 'RENT' }, []],
+        ['ilamsız, işlemiş faizi kayıtlı', {}, [recorded('INTEREST', 240)]],
+      ])('faizi takipten sonra başlayan kalemde bütün çıktılar kalemin kendi gününü yazar — %s', async (_name, extra, more) => {
+        const caseId = await mkCase('a', '2026-07-01', [legal({ start: '2026-09-01', due: '2026-09-01' }), ...more], extra);
+        const doc = await outputs(caseId);
+        for (const body of [doc.text, doc.word]) expect(body).toContain(' ve 01.09.2026 tarihinden itibaren asıl alacağa işleyecek (YILLIK');
+        expect(doc.pdf).toContain(stripWhitespace('ve 01.09.2026 tarihinden itibaren asıl alacağa'));
+        expect(doc.xml).toMatch(/<StartsFrom>DATES<\/StartsFrom>\s*<StartDate>2026-09-01</);
+        expect(doc.udf).toMatchObject({ startsFrom: 'DATES', startDates: [{ date: '2026-09-01' }] });
+        expect(exportStarts(claimText(await binary(`/uyap-export/download/${caseId}`)))).toEqual(['2026-09-01']);
+        expect(xmlStarts((await get(`/uyap/xml/case/${caseId}`)).body.xml)).toEqual(['2026-09-01']);
+        const engine = (await get(`/interest-engine/case/${caseId}/balance?asOfDate=2026-12-25`)).body.currencyResults[0].result;
+        expect(engine.segments[0].periodStart).toBe('2026-09-01');
+        expect(engine.totalInterest).toBeCloseTo(3_565, 2); // 115 gün × 31 TL
+      });
+
+      it('biri takipten sonra başlayan iki kira taksitinde her tutar kendi gününden istenir', async () => {
+        const caseId = await mkCase('a', '2026-07-01', [legal(), legal({ amount: 3_650, start: '2026-09-01' })], { proceedingType: 'RENT' });
+        expect((await outputs(caseId)).text).toContain(' ve 36.500,00 TL için 01.07.2026, 3.650,00 TL için 01.09.2026 tarihinden itibaren');
+        expect(exportStarts(claimText(await binary(`/uyap-export/download/${caseId}`))).sort()).toEqual(['2026-07-01', '2026-09-01']);
+        expect(xmlStarts((await get(`/uyap/xml/case/${caseId}`)).body.xml).sort()).toEqual(['2026-07-01', '2026-09-01']);
+      });
+
+      it('eski dosyada (yalnız Due) da dışa aktarım faizi takip gününden ister', async () => {
+        const caseId = await mkCase('a', '2026-07-01', []);
+        await db.due.create({ data: { caseId, type: 'PRINCIPAL', amount: 36_500, currency: 'TRY', dueDate: day('2026-06-21'), interestType: 'YASAL', interestStartDate: day('2026-06-21') } as never });
+        await db.due.create({ data: { caseId, type: 'INTEREST', amount: 240, currency: 'TRY', dueDate: day('2026-07-01') } as never });
+        expect(claimText(await binary(`/uyap-export/download/${caseId}`))).toContain(`${tl(36_500)} TRY (2026-07-01 tarihinden itibaren`);
+      });
+
+      it.each<[string, ItemInput[], string, string]>([
+        ['kayıtlı faiz yok: kaydın kendi günü', [], '2026-02-10', '10.02.2026'],
+        ['kayıtlı işlemiş faiz', [recorded('INTEREST', 240)], '2026-07-01', 'takip'],
+        ['feragat edilmiş işlemiş faiz', [recorded('INTEREST', 240, { status: 'WAIVED' })], '2026-07-01', 'takip'],
+      ])('kambiyo senet dosyasında e-Takip XML başlangıcı takip talebinin cümlesiyle aynıdır — %s', async (_name, interest, start, printed) => {
+        const caseId = await mkCase('a', '2026-07-01', [legal({ start: '2026-02-10', due: '2026-01-15' }), ...interest], { type: 'BOND', proceedingType: 'CAMBIO' });
+        expect((await outputs(caseId)).text).toContain(` ve ${printed} tarihinden itibaren asıl alacağa işleyecek (YILLIK`);
+        const eTakip = (await get(`/uyap/xml/case/${caseId}`)).body.xml as string;
+        expect([...eTakip.matchAll(/<baslangicTarihi>([^<]*)</g)].map((m) => m[1])).toEqual([start]);
+      });
+
+      it('belge türü belirsiz kambiyo dosyasında UYAP çıktıları durmaz: çek de senet de olsa kalemin aynı onaylı günü yazılır', async () => {
+        const unclear = await mkCase('a', '2026-07-01', [legal({ start: '2026-02-10' })], { proceedingType: 'CAMBIO' });
+        expect((await get(`/uyap-export/validate/${unclear}`)).body).toMatchObject({ isValid: true, errors: [] });
+        expect(exportStarts(claimText(await binary(`/uyap-export/download/${unclear}`)))).toEqual(['2026-02-10']);
+        const good = await mkCase('a', '2026-07-01', [legal()]);
+        expect((await post('/uyap-export/batch', { caseIds: [good, unclear] })).body).toMatchObject({ success: true, caseCount: 2 });
+        // Senet kaydı yok / çek + senet birlikte / yalnız çek / yalnız senet: e-Takip XML başlangıcı aynı
+        for (const kinds of [[], ['CEK', 'SENET'], ['CEK'], ['SENET']]) {
+          const caseId = await mkCase('a', '2026-07-01', [legal({ start: '2026-02-10', due: '2026-02-10' })], { proceedingType: 'CAMBIO' });
+          for (const instrumentType of kinds) {
+            await db.caseInstrument.create({ data: { tenantId: t.a, caseId, instrumentType, serialNo: instrumentType, amount: 36_500, issueDate: day('2026-01-10') } as never });
+          }
+          const res = await get(`/uyap/xml/case/${caseId}`);
+          expect({ kinds, status: res.status, starts: xmlStarts(res.body.xml ?? '') }).toEqual({ kinds, status: 200, starts: ['2026-02-10'] });
+        }
+      });
+
+      it.each<[string, Record<string, unknown>, ItemInput[], boolean]>([
+        ['ilamsız, dosya kalemine bağlı', {}, [], true],
+        ['ilamsız, yalnız alacak kalemi', {}, [], false],
+        ['ilamlı', { proceedingType: 'JUDGMENT_ENFORCEMENT' }, [], true],
+        ['kambiyo senet (vade takipten önce)', { type: 'BOND', proceedingType: 'CAMBIO' }, [], true],
+        ['feragat edilmiş işlemiş faiz', {}, [recorded('INTEREST', 240, { status: 'WAIVED' })], false],
+      ])('başlangıç dayanağı takip tarihi olan kalemde iki UYAP çıktısı da takip gününü yazar; faiz düşmez — %s', async (_name, extra, more, viaDue) => {
+        const caseId = await mkCase('a', '2026-07-01', [legal({ undated: 'TAKIP', due: '2026-01-15' }), ...more], extra);
+        if (viaDue) await bind(caseId, 'PRINCIPAL', (await mkDue(caseId, 36_500)).id);
+        expect((await outputs(caseId)).text).toContain(' ve takip tarihinden itibaren asıl alacağa işleyecek (YILLIK %24,00 (YASAL)');
+        const text = claimText(await binary(`/uyap-export/download/${caseId}`));
+        expect(text).toContain(`Asıl alacak: ${tl(36_500)} TRY (2026-07-01 tarihinden itibaren Adi Kanuni Faiz`);
+        const eTakip = await get(`/uyap/xml/case/${caseId}`);
+        expect({ status: eTakip.status, starts: xmlStarts(eTakip.body.xml ?? '') }).toEqual({ status: 200, starts: ['2026-07-01'] });
+        const { isValid, warnings } = (await get(`/uyap-export/validate/${caseId}`)).body;
+        expect({ isValid, faiz: warnings.filter((w: string) => w.includes('faiz')) }).toEqual({ isValid: true, faiz: [] });
+        const engine = (await get(`/interest-engine/case/${caseId}/balance?asOfDate=2026-12-25`)).body.currencyResults[0].result;
+        expect({ start: engine.segments[0].periodStart, interest: engine.totalInterest }).toEqual({ start: '2026-07-01', interest: 5_277 });
+      });
+
+      it('takip gününü Türkiye takviminden yazar: gece yarısından sonra açılan dosyada bir önceki güne düşmez', async () => {
+        const caseId = await mkCase('a', '2026-07-31', [legal({ undated: 'TAKIP' })], { caseDate: new Date('2026-07-30T22:30:00.000Z') });
+        expect(exportStarts(claimText(await binary(`/uyap-export/download/${caseId}`)))).toEqual(['2026-07-31']);
+        expect(xmlStarts((await get(`/uyap/xml/case/${caseId}`)).body.xml ?? '')).toEqual(['2026-07-31']);
+      });
+
+      it('başlangıç günü de dayanağı da olmayan kalemde faiz sessizce düşmez: ön doğrulama ve dışa aktarım kalemi adıyla bildirir', async () => {
+        const warning = expect.stringMatching(/Asıl alacak.*başlangıç/);
+        const items = await mkCase('a', '2026-07-01', [legal({ undated: 'YOK' })]);
+        const dues = await mkCase('a', '2026-07-01', []);
+        await db.due.create({ data: { caseId: dues, type: 'PRINCIPAL', amount: 36_500, currency: 'TRY', dueDate: day('2026-06-21'), description: 'Asıl alacak', interestType: 'YASAL' } as never });
+        for (const caseId of [items, dues]) {
+          expect((await get(`/uyap-export/validate/${caseId}`)).body).toMatchObject({ isValid: true, warnings: expect.arrayContaining([warning]) });
+          expect((await post('/uyap-export/single', { caseId })).body.warnings).toEqual(expect.arrayContaining([warning]));
+          expect(exportStarts(claimText(await binary(`/uyap-export/download/${caseId}`)))).toEqual([]);
+        }
+        // Faiz istenmeyen kalem ve faizi yazılan kalem uyarı üretmez
+        const quiet = await mkCase('a', '2026-07-01', [legal(), { noInterest: true }, recorded('INTEREST', 240), recorded('EXPENSE', 90)]);
+        expect((await get(`/uyap-export/validate/${quiet}`)).body.warnings.filter((w: string) => w.includes('faiz'))).toEqual([]);
+        // Eski dosya kaleminde "faiz işlemez" işareti varsa takip talebi gibi dışa aktarım da faiz istemez
+        const off = await mkCase('a', '2026-07-01', []);
+        await db.due.create({ data: { caseId: off, type: 'PRINCIPAL', amount: 36_500, currency: 'TRY', dueDate: day('2026-06-21'), description: 'Asıl alacak', interestType: 'YASAL', interestStartDate: day('2026-07-01'), accruesInterest: false } as never });
+        expect((await outputs(off)).text).not.toContain('faizi ile');
+        expect(exportStarts(claimText(await binary(`/uyap-export/download/${off}`)))).toEqual([]);
+      });
+
+      it('aralarında bağ işareti olmayan eski kayıtta aynı alacak iki kez yazılmaz; toplamlar ayrışıyorsa dışa aktarım durur', async () => {
+        const same = await mkCase('a', '2026-07-01', [legal()]);
+        await mkDue(same, 36_500);
+        expect(claimText(await binary(`/uyap-export/download/${same}`)).match(/36\.500,00 TRY/g)).toHaveLength(1);
+        const differs = await mkCase('a', '2026-07-01', [legal(), recorded('INTEREST', 5_000)]);
+        await mkDue(differs, 36_500);
+        const res = await get(`/uyap-export/download/${differs}`);
+        expect({ status: res.status, body: res.body }).toMatchObject({ status: 400, body: { success: false, message: expect.stringContaining('takip talebi') } });
+      });
+
+      describe('bağ işareti olmayan eski kayıtta tutar aynı, faiz bilgisi farklıysa alacak kalemi esas alınır', () => {
+        const oldDue = (caseId: string, amount: number, extra: Record<string, unknown> = {}) =>
+          db.due.create({ data: { caseId, type: 'PRINCIPAL', amount, currency: 'TRY', dueDate: day('2026-02-10'), description: 'Eski kayıt', interestType: 'YASAL', interestStartDate: day('2026-02-10'), ...extra } as never });
+        const DIFFERS = expect.stringContaining('alacak kalemleri yazıldı');
+
+        it.each<[string, ItemInput, Record<string, unknown>, string | null]>([
+          ['başlangıç günü farklı', legal(), {}, '2026-07-01 tarihinden itibaren Adi Kanuni Faiz'],
+          ['başlangıç dayanağı takip tarihi', legal({ undated: 'TAKIP' }), { interestStartDate: null }, '2026-07-01 tarihinden itibaren Adi Kanuni Faiz'],
+          ['kalemde faiz istenmiyor', { noInterest: true }, {}, null],
+          ['faiz türü farklı', legal(), { interestType: 'TICARI', interestStartDate: day('2026-07-01') }, '2026-07-01 tarihinden itibaren Adi Kanuni Faiz'],
+          ['eski kayıtta faiz işlemez, kalemde işler', legal(), { accruesInterest: false }, '2026-07-01 tarihinden itibaren Adi Kanuni Faiz'],
+        ])('%s', async (_name, item, due, claimed) => {
+          const caseId = await mkCase('a', '2026-07-01', [item]);
+          await oldDue(caseId, 36_500, due);
+          expect((await outputs(caseId)).text.includes('YILLIK %24,00 (YASAL)')).toBe(claimed !== null);
+          const text = claimText(await binary(`/uyap-export/download/${caseId}`));
+          expect(text).toContain(`Asıl alacak: ${tl(36_500)} TRY${claimed ? ` (${claimed}` : ''}`);
+          expect({ rows: text.match(/ TRY/g)?.length, starts: exportStarts(text) }).toEqual({ rows: 1, starts: claimed ? ['2026-07-01'] : [] });
+          expect((await get(`/uyap-export/validate/${caseId}`)).body).toMatchObject({ isValid: true, warnings: expect.arrayContaining([DIFFERS]) });
+        });
+
+        it('eski kayıtlar başka tutarlara bölünmüşse tutar eşlenmez: kalemler kendi tutar ve günüyle yazılır, kullanıcı uyarılır', async () => {
+          const caseId = await mkCase('a', '2026-07-01', [legal({ amount: 10_000 }), avans({ amount: 26_500, start: '2026-09-01' })]);
+          await oldDue(caseId, 20_000);
+          await oldDue(caseId, 16_500, { type: 'KIRA', interestType: 'TICARI' });
+          await mkDue(caseId, 700, 'NAFAKA'); // kanonik kalemi olmayan tür yine Due'dan yazılır
+          const text = claimText(await binary(`/uyap-export/download/${caseId}`));
+          for (const part of [`${tl(10_000)} TRY (2026-07-01 tarihinden itibaren Adi Kanuni Faiz`, `${tl(26_500)} TRY (2026-09-01 tarihinden itibaren Reeskont Avans`, `Kayıt NAFAKA: ${tl(700)} TRY`]) expect(text).toContain(part);
+          expect(text.match(/ TRY/g)).toHaveLength(3);
+          expect((await get(`/uyap-export/validate/${caseId}`)).body.warnings).toEqual(expect.arrayContaining([DIFFERS]));
+        });
+
+        it.each<[string, string, string, string, Record<string, unknown>]>([
+          ['yasal', 'YASAL', 'Adi Kanuni Faiz', 'YILLIK %24,00 (YASAL)', {}],
+          ['ticari', 'TICARI', 'Reeskont Avans', 'YILLIK %39,75 (TİCARİ)', {}],
+          ['kalemde yalnız tür yazılı', 'YASAL', 'Adi Kanuni Faiz', 'YILLIK %24,00 (YASAL)', { interestType: 'YASAL' }],
+        ])('eski köprünün faiz alanı yazılmamış kalemi fark sayılmaz, istenen faiz dosyadan düşmez — %s', async (_name, interestType, written, claimed, recordedOnItem) => {
+          const caseId = await mkCase('a', '2026-06-18', [], { interestType });
+          await oldDue(caseId, 36_500, { interestType, interestStartDate: day('2026-06-18') });
+          // 14-20.06.2026 köprüsünün yazdığı biçim: bağ işareti ve faiz alanı yok
+          await db.claimItem.create({ data: { tenantId: t.a, caseId, itemType: 'PRINCIPAL', originalAmount: 36_500, demandedAmount: 36_500, amount: 36_500, currency: 'TRY', description: 'Asıl alacak', dueDate: day('2026-02-10'), ...recordedOnItem } as never });
+          expect((await outputs(caseId)).text).toContain(claimed);
+          expect(claimText(await binary(`/uyap-export/download/${caseId}`))).toContain(`${tl(36_500)} TRY (2026-06-18 tarihinden itibaren ${written} işletilecektir)`);
+          const { isValid, warnings } = (await get(`/uyap-export/validate/${caseId}`)).body;
+          expect({ isValid, faiz: warnings.filter((w: string) => w.includes('faiz')) }).toEqual({ isValid: true, faiz: [expect.stringContaining('eski alacak kaydındaki faiz yazıldı')] });
+        });
+
+        it('bir kalemin faizi eski kayıttan farklı, ötekininki hiç yazılmamışsa kayıtlı faiz düşürülmez: çıktı nedeniyle durur', async () => {
+          const caseId = await mkCase('a', '2026-07-01', [legal({ amount: 20_000 })]);
+          await db.claimItem.create({ data: { tenantId: t.a, caseId, itemType: 'PRINCIPAL', originalAmount: 16_500, demandedAmount: 16_500, amount: 16_500, currency: 'TRY', description: 'Asıl alacak' } as never });
+          await oldDue(caseId, 20_000);
+          await oldDue(caseId, 16_500);
+          const reason = expect.stringContaining('faiz bilgisini tamamlayın');
+          expect((await get(`/uyap-export/validate/${caseId}`)).body).toMatchObject({ isValid: false, errors: [reason] });
+          const res = await get(`/uyap-export/download/${caseId}`);
+          expect({ status: res.status, body: res.body }).toMatchObject({ status: 400, body: { success: false, message: reason } });
+        });
+
+        it('faiz bilgisi de aynıysa eski kayıt yazılmaya devam eder, uyarı çıkmaz', async () => {
+          const caseId = await mkCase('a', '2026-07-01', [legal()]);
+          await oldDue(caseId, 20_000, { interestStartDate: day('2026-07-01') });
+          await oldDue(caseId, 16_500, { interestStartDate: day('2026-07-01') });
+          const text = claimText(await binary(`/uyap-export/download/${caseId}`));
+          expect(text.match(/Eski kayıt: /g)).toHaveLength(2);
+          expect(exportStarts(text)).toEqual(['2026-07-01', '2026-07-01']);
+          expect((await get(`/uyap-export/validate/${caseId}`)).body.warnings.filter((w: string) => w.includes('faiz'))).toEqual([]);
+        });
+      });
+
+      it('türü kayıtlı ama bu çıktıya yazılamayan faiz (sözleşme): "kayıtlı değil" denmez, elle girilmesi istenir', async () => {
+        const caseId = await mkCase('a', '2026-07-01', [{ code: 'CONTRACTUAL', rate: 36.5 }]);
+        const warnings = ((await get(`/uyap-export/validate/${caseId}`)).body.warnings as string[]).filter((w) => w.includes('faiz'));
+        expect(warnings).toEqual([expect.stringMatching(/"Asıl alacak".*sözleşme faizi.*kayıtlı.*yazılamıyor.*UYAP'ta elle girin/)]);
+        expect(warnings[0]).not.toMatch(/kayıtlı değil|tamamlayın/);
+        expect(exportStarts(claimText(await binary(`/uyap-export/download/${caseId}`)))).toEqual([]);
+      });
+
+      it('sabit oranlı ticari faiz çıktıya "Diğer" yazılır; ön doğrulama tür ve oranın elle girilmesini ister', async () => {
+        const caseId = await mkCase('a', '2026-07-01', [{ type: 'SABIT', code: 'COMMERCIAL_FIXED', rate: 40 }]);
+        expect(claimText(await binary(`/uyap-export/download/${caseId}`))).toContain('(2026-07-01 tarihinden itibaren Diğer işletilecektir)');
+        const { isValid, warnings } = (await get(`/uyap-export/validate/${caseId}`)).body;
+        expect({ isValid, faiz: warnings.filter((w: string) => w.includes('faiz')) }).toEqual({ isValid: true, faiz: [expect.stringMatching(/sabit oranlı ticari faiz .*UYAP'ta elle girin/)] });
+      });
+
+      it('toplu aktarımda uyuşmayan dosya numarasıyla bildirilir; hiçbir dosyanın kimlik erişim izi yazılmaz', async () => {
+        const client = await db.client.create({ data: { tenantId: t.a, type: 'INDIVIDUAL', name: 'Sentetik Numaralı', displayName: 'Sentetik Numaralı', firstName: 'Sentetik', lastName: 'Numaralı', tckn: '11111111110' } as never });
+        const good = await mkCase('a', '2026-07-01', [legal()]);
+        const differs = await mkCase('a', '2026-07-01', [legal()]);
+        await mkDue(differs, 40_000);
+        const mismatch = await mkCase('a', '2026-07-01', [legal()]); // bağlı Due'nun para birimi farklı
+        await bind(mismatch, 'PRINCIPAL', (await db.due.create({ data: { caseId: mismatch, type: 'PRINCIPAL', amount: 36_500, currency: 'USD', dueDate: day('2026-07-01') } as never })).id);
+        const instrument = await mkCase('a', '2026-07-01', [legal()], { type: 'BOND', proceedingType: 'CAMBIO' }); // kambiyo: bu yol üretmez
+        await db.caseInstrument.create({ data: { tenantId: t.a, caseId: instrument, instrumentType: 'SENET', serialNo: 'S2', amount: 36_500, issueDate: day('2026-06-01') } as never });
+        const ids = [good, differs, mismatch, instrument];
+        await db.caseClient.updateMany({ where: { caseId: { in: ids } }, data: { clientId: client.id } });
+        const numberOf = async (id: string) => (await db.case.findUniqueOrThrow({ where: { id } })).fileNumber;
+        const audits = () => db.auditLog.count({ where: { tenantId: t.a } });
+        const before = await audits();
+
+        for (const bad of [differs, mismatch]) {
+          expect((await get(`/uyap-export/validate/${bad}`)).body).toMatchObject({ isValid: false, errors: [expect.stringContaining('alacak kalem')] });
+          const res = await post('/uyap-export/batch/download', { caseIds: [good, bad] });
+          expect({ status: res.status, body: res.body }).toMatchObject({ status: 400, body: { message: expect.stringContaining(`${await numberOf(bad)}: `) } });
+          expect(await audits()).toBe(before);
+          // XML üretmeyen toplu denemede de hata dosya numarasıyla döner
+          const only = await post('/uyap-export/batch', { caseIds: [bad] });
+          expect(only.body).toMatchObject({ success: false, caseCount: 0, errors: [expect.stringContaining(`${await numberOf(bad)}: `)] });
+        }
+        // Eşleyicinin kendi durdurmaları da ilk dosyanın izini bırakmaz
+        expect((await post('/uyap-export/batch/download', { caseIds: [good, instrument] })).status).toBe(400);
+        expect(await audits()).toBe(before);
+        expect((await get(`/uyap-export/validate/${good}`)).body).toMatchObject({ isValid: true, errors: [] });
+        expect((await post('/uyap-export/batch/download', { caseIds: [good] })).status).toBe(201);
+        expect(await audits()).toBeGreaterThan(before);
+        // Toplu aktarım uyuşmayanı bildirir, geçerli dosyayı engellemez
+        const batch = await post('/uyap-export/batch', { caseIds: [good, differs] });
+        expect({ status: batch.status, body: batch.body }).toMatchObject({ status: 201, body: { success: true, caseCount: 1, errors: [expect.stringContaining(`${await numberOf(differs)}: `)] } });
+      });
+    });
+
+    it('kesim günü her belge türünde yazılıdır', async () => {
+      const types = (await get('/documents/types')).body as Array<{ code: string; interestCutoff: string }>;
+      const filing = types.filter((x) => x.interestCutoff === 'TAKIP_GUNU').map((x) => x.code).sort();
+      expect(filing).toEqual(['PAYMENT_ORDER', 'UYAP_XML']);
+      expect(types.filter((x) => x.interestCutoff === 'BELGE_GUNU')).toHaveLength(types.length - 2);
+    });
+
+    it('yılbaşı gecesi açılan dosyada UYAP e-Takip XML takip günü Türkiye takvimindendir', async () => {
+      const caseId = await mkCase('a', '2027-01-01', [{ code: 'CONTRACTUAL', rate: 36.5 }], { caseDate: new Date('2026-12-31T22:00:00.000Z') });
+      const xml = (await get(`/uyap/xml/case/${caseId}`)).body.xml as string;
+      expect(xml).toContain('2027-01-01');
+      expect(xml).not.toContain('2026-12-31');
+    });
+
+    it('kaynağı belirsiz YASAL kayıtlı eski çek dosyası: takip talebi TİCARİ, hesap motoru YASAL (açık owner kararı K3L-D2 R03 §3.9)', async () => {
+      // Mevcut farkı SABİTLER; doğru davranışı bildirmez. Karar verilince bu beklenti değişir.
+      const caseId = await mkCase('a', '2026-08-15', [], { type: 'CHECK', metadata: {}, principalAmount: 36_500, interestStartDate: day('2026-08-15') });
+      await db.claimItem.create({ data: { tenantId: t.a, caseId, itemType: 'PRINCIPAL', originalAmount: 36_500, demandedAmount: 36_500, amount: 36_500, currency: 'TRY', description: 'Çek' } as never });
+      expect((await outputs(caseId)).udf).toMatchObject({ rate: 39.75, interestTypeCode: 'COMMERCIAL_AVANS_3095_2_2' });
+      const balance = (await get(`/interest-engine/case/${caseId}/balance?asOfDate=2026-09-30`)).body;
+      expect(balance.currencyResults[0].result).toMatchObject({ interestType: 'LEGAL_3095' });
+      expect(balance.currencyResults[0].result.segments[0].rate).toBeCloseTo(0.31, 10);
+      expect(balance.diagnostics.assembler.map((d: { code: string }) => d.code)).toContain('CASE_INTEREST_TYPE_UNCONFIRMED');
+    });
+
+    it('para birimi karışık dosyada tek toplam basılmaz: her tutar belgesi durur', async () => {
+      const caseId = await mkCase('a', '2026-08-15', [legal()], { principalAmount: 36_500 });
+      await db.claimItem.create({ data: { tenantId: t.a, caseId, itemType: 'PRINCIPAL', originalAmount: 10, demandedAmount: 10, amount: 10, currency: 'EUR', interestTypeCode: 'CONTRACTUAL', interestRate: 5, interestStartDate: day('2026-08-15'), interestAccrualStatus: 'ACCRUES' } as never });
+      for (const res of [await get(`/documents/case/${caseId}/payment-order`), await letter(caseId, 'ihbarname-89-1')]) {
+        expect(res.status).toBe(400);
+        expect(res.body.code).toBe('BELGE_TOPLAMI_PARA_BIRIMI_GECERSIZ');
+      }
+      expect((await get(`/documents/case/${caseId}/preview-data`)).body.amounts).toMatchObject({ interest: null, total: null });
+    });
+
+    it('faiz hesaplanamıyorsa tutar basan her belge durur; ön izleme 0 değil boş ve nedenli döner; şablon listesi açık kalır', async () => {
+      const caseId = await mkCase('a', '2026-07-01', [legal()], { currency: 'USD', principalAmount: 36_500, interestRate: 9 });
+      // Numaralı müvekkil: üretilmeyen belge kimlik erişim izi de bırakmaz
+      const client = await db.client.create({ data: { tenantId: t.a, type: 'INDIVIDUAL', name: 'Sentetik', displayName: 'Sentetik', tckn: '10000000146' } as never });
+      await db.case.update({ where: { id: caseId }, data: { clientId: client.id } });
+      const before = await counts('a');
+      for (const path of ['payment-order', 'uyap-xml']) {
+        const res = await get(`/documents/case/${caseId}/${path}`);
+        expect({ path, status: res.status, body: res.body }).toMatchObject({ path, status: 400, body: { code: REJECTION_CODE, message: expect.stringContaining('TL oranı dövize uygulanmaz') } });
+      }
+      for (const name of LETTERS) {
+        const res = await letter(caseId, name);
+        expect({ name, status: res.status, code: res.body.code }).toEqual({ name, status: 400, code: REJECTION_CODE });
+      }
+      expect(await counts('a')).toEqual(before);
+      const preview = await get(`/documents/case/${caseId}/preview-data`);
+      expect(preview.body.amounts).toMatchObject({ principal: 36_500, interest: null, total: null, interestUnavailableReason: expect.stringContaining('TL oranı dövize uygulanmaz') });
+      expect((await get(`/documents/case/${caseId}/available-templates`)).status).toBe(200);
+    });
+
+    it('faiz istenmeyen dosyada işlemiş faiz bilinen sıfırdır', async () => {
+      const caseId = await mkCase('a', '2026-07-01', [{ noInterest: true }], { principalAmount: 36_500 });
+      for (const name of LETTERS) expect((await letter(caseId, name)).status).toBe(201);
+      expect((await get(`/documents/case/${caseId}/preview-data`)).body.amounts).toMatchObject({ interest: 0, total: 36_500 });
+    });
+  });
+
+  describe('eski şablon ucu (/documents/case/:id/generate/:kod)', () => {
+    const codes = {} as Record<'order' | 'claim' | 'bank' | 'plain', string>;
+    const generate = (caseId: string, key: keyof typeof codes) => get(`/documents/case/${caseId}/generate/${codes[key]}`);
+
+    beforeAll(async () => {
+      const mk = async (key: keyof typeof codes, category: string, templateContent: string) => {
+        codes[key] = `FORAN_${key}_${suffix}`;
+        await db.documentTemplate.create({ data: { code: codes[key], name: key, title: key, category, templateContent, currency: 'TRY' } as never });
+      };
+      await mk('order', 'ODEME_EMRI', 'Asıl {{principal}} TL Faiz {{interest}} TL Masraf {{expenses}} TL TOPLAM {{total}} TL');
+      await mk('claim', 'TAKIP_TALEBI', "Faiz Türü: Değişen oranlarda yasal faiz. {{principal}} TL'nin {{interestStartDate}} tarihinden itibaren işleyecek değişen oranlarda yasal faizi ile tahsili");
+      await mk('bank', 'HACIZ_MUZEKKERESI', 'ALACAK MİKTARI: {{total}} TL');
+      await mk('plain', 'DIGER', 'Borçlu {{debtor.name}}');
+    });
+    afterAll(async () => {
+      await db.documentTemplate.deleteMany({ where: { code: { in: Object.values(codes) } } });
+    });
+
+    it('kambiyo senet dosyasında haciz müzekkeresi vadeden istenen faizi de taşır', async () => {
+      const caseId = await mkCase('a', '2025-01-01', [{ code: 'CONTRACTUAL', rate: 36.5, start: '2024-12-22', due: '2024-12-22' }], { type: 'BOND', proceedingType: 'CAMBIO', principalAmount: 36_500 });
+      const total = 36_500 + 36.5 * ((Date.parse(turkeyToday()) - Date.parse('2024-12-22')) / 86_400_000);
+      expect((await generate(caseId, 'bank')).body.content).toBe(`ALACAK MİKTARI: ${total.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL`);
+    });
+
+    it('ödeme emri takip talebinin tutarını, haciz müzekkeresi belge gününün tutarını taşır', async () => {
+      const caseId = await mkCase('a', '2025-01-01', [{ code: 'CONTRACTUAL', rate: 36.5 }, { itemType: 'INTEREST', amount: 400, noInterest: true }], { principalAmount: 36_500 });
+      expect((await generate(caseId, 'order')).body.content).toBe('Asıl 36.500,00 TL Faiz 400,00 TL Masraf 0,00 TL TOPLAM 36.900,00 TL');
+      const today = 36_900 + 36.5 * ((Date.parse(turkeyToday()) - Date.parse('2025-01-01')) / 86_400_000);
+      expect((await generate(caseId, 'bank')).body.content).toBe(`ALACAK MİKTARI: ${today.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL`);
+    });
+
+    it('sabit yasal faiz cümlesi yalnız yasal faizli dosyada basılır; değilse güncel takip talebine yönlendirir', async () => {
+      const ok = await generate(await mkCase('a', '2026-08-15', [legal()]), 'claim');
+      expect(ok.body.content).toContain("36.500,00 TL'nin 15.08.2026 tarihinden itibaren işleyecek değişen oranlarda yasal faizi");
+      for (const item of [{ code: 'CONTRACTUAL', rate: 36.5 }, avans(), { noInterest: true }, legal({ itemType: 'ATTORNEY_FEE' })]) {
+        const res = await generate(await mkCase('a', '2026-08-15', [item]), 'claim');
+        expect(res.status).toBe(400);
+        expect(res.body).toMatchObject({ code: 'DOCUMENT_TEMPLATE_NOT_SUITABLE', message: expect.stringContaining('güncel takip talebi belgesini') });
+      }
+    });
+
+    it('cümle kalemin faiz başlangıcını yazar; kalemlerin başlangıcı farklıysa tek günlük şablon basılmaz', async () => {
+      const single = await generate(await mkCase('a', '2026-08-15', [{ ...legal(), start: '2026-07-20' }]), 'claim');
+      expect(single.body.content).toContain('20.07.2026 tarihinden itibaren');
+      const mixed = await generate(await mkCase('a', '2026-08-15', [legal(), { ...legal(), start: '2026-07-20' }]), 'claim');
+      expect(mixed.body).toMatchObject({ code: 'DOCUMENT_TEMPLATE_NOT_SUITABLE', message: expect.stringContaining('farklı günlerde') });
+    });
+
+    it.each<[string, ItemInput[], Record<string, unknown>, string]>([
+      ['feragat edilmiş işlemiş faiz: takip günü', [legal({ start: '2026-06-21' }), { itemType: 'INTEREST', amount: 240, noInterest: true, status: 'WAIVED' }], {}, '01.07.2026'],
+      ['iptal edilmiş işlemiş faiz: takip günü', [legal({ start: '2026-06-21' }), { itemType: 'INTEREST', amount: 240, noInterest: true, status: 'CANCELLED' }], {}, '01.07.2026'],
+      ['takipten sonra başlayan faiz: kalemin günü', [legal({ start: '2026-09-01' })], {}, '01.09.2026'],
+      ['kambiyo senet: kalemin günü', [legal({ start: '2026-02-10', due: '2026-01-15' })], { type: 'BOND', proceedingType: 'CAMBIO' }, '10.02.2026'],
+      ['kambiyo senet, dayanak takip tarihi: takip günü', [legal({ undated: 'TAKIP', due: '2026-01-15' })], { type: 'BOND', proceedingType: 'CAMBIO' }, '01.07.2026'],
+      ['kambiyo senet, gün de dayanak da yok: takip talebindeki gibi vade', [legal({ undated: 'YOK', due: '2026-01-15' })], { type: 'BOND', proceedingType: 'CAMBIO' }, '15.01.2026'],
+      ['belge türü belirsiz kambiyo: çek de senet de aynı gün', [legal({ start: '2026-02-10' })], { proceedingType: 'CAMBIO' }, '10.02.2026'],
+      ['dayanak takip tarihi, dosya düzeyi gün başka: takip günü', [legal({ undated: 'TAKIP' })], { interestStartDate: day('2026-09-01') }, '01.07.2026'],
+      ['türü de günü de yazılı olmayan kalem: dosya düzeyi gün (takip talebi ve motor gibi)', [{ undated: 'YOK' }], { interestStartDate: day('2026-09-01') }, '01.09.2026'],
+    ])('cümlenin başlangıcı UYAP çıktılarıyla aynı kuraldandır — %s', async (_name, items, extra, printed) => {
+      const res = await generate(await mkCase('a', '2026-07-01', items, extra), 'claim');
+      expect(res.body.content).toContain(`36.500,00 TL'nin ${printed} tarihinden itibaren`);
+    });
+
+    it('belge türü yalnız sonucu değiştirdiğinde (gün ve dayanak yok: senette vade, çekte takip günü) şablon durur; gün basmayan açık kalır', async () => {
+      const caseId = await mkCase('a', '2026-07-01', [legal({ undated: 'YOK', due: '2026-01-15' })], { proceedingType: 'CAMBIO' });
+      const res = await generate(caseId, 'claim');
+      expect({ status: res.status, body: res.body }).toMatchObject({ status: 400, body: { code: 'BELGE_TURU_BELIRSIZ' } });
+      for (const key of ['order', 'plain'] as const) expect((await generate(caseId, key)).status).toBe(200);
+    });
+
+    it('oran yoksa ve döviz dosyasında "TL" basan şablonda belge durur; tutar basmayan şablon açık kalır', async () => {
+      const noRate = await mkCase('b', '2026-08-15', [legal()]);
+      for (const key of ['order', 'claim', 'bank'] as const) {
+        const res = await get(`/documents/case/${noRate}/generate/${codes[key]}`, 'b');
+        expect({ key, status: res.status, code: res.body.code }).toEqual({ key, status: 400, code: REJECTION_CODE });
+      }
+      expect((await get(`/documents/case/${noRate}/generate/${codes.plain}`, 'b')).status).toBe(200);
+      const usd = await mkCase('a', '2026-08-15', [{ code: 'CONTRACTUAL', rate: 9 }], { currency: 'USD' });
+      const before = await counts('a');
+      expect((await generate(usd, 'order')).body).toMatchObject({ code: 'DOCUMENT_TEMPLATE_NOT_SUITABLE', message: expect.stringContaining('USD') });
+      expect(await counts('a')).toEqual(before);
+    });
+  });
+
+  describe('oran yok → bütün biçimler aynı hatayla durur', () => {
+    it('satırı olmayan yıl (01.01.2027): son oran sessizce uzatılmaz', async () => {
+      const caseId = await mkCase('a', '2027-01-01', [legal()]);
+      await expectEveryPathStops(caseId, 'a', 'RATE_NOT_FOUND', '01.01.2027');
+    });
+
+    it('oranı yüklenmemiş büro', async () => {
+      const caseId = await mkCase('b', '2026-08-15', [legal()]);
+      await expectEveryPathStops(caseId, 'b', 'RATE_NOT_FOUND', '15.08.2026');
+    });
+
+    it('büro kaydı olmayan kiracı', async () => {
+      const caseId = await mkCase('c', '2026-08-15', [legal()]);
+      await expectEveryPathStops(caseId, 'c', 'OFFICE_NOT_FOUND', 'büro');
+    });
+
+    it('oranı tanımlı olmayan döviz', async () => {
+      const caseId = await mkCase('a', '2026-08-15', [legal()], { currency: 'USD' });
+      await expectEveryPathStops(caseId, 'a', 'UNSUPPORTED_CURRENCY', 'USD');
+
+      // Hesap motoru ve raporlar da aynı nedenle durur: TL oranıyla 930 USD faiz üretilmez
+      const balance = await get(`/interest-engine/case/${caseId}/balance?asOfDate=2026-09-14`);
+      expect(balance.body.currencyResults).toMatchObject([{ currency: 'USD', result: null, skippedReason: 'INTEREST_UNRESOLVED' }]);
+      const debt = await get(`/reports/case-debt/${caseId}?calculationDate=2026-09-14`);
+      expect(debt.body.data.claimDetails).toMatchObject({ interestAmount: null, totalClaim: null, interestUnavailableReason: expect.stringContaining('TL oranı dövize uygulanmaz') });
+      expect(debt.body.data.balance.remainingDebt).toBeNull();
+      const interest = await get(`/reports/interest/${caseId}?endDate=2026-09-14`);
+      expect(interest.body.data.interestDetails).toMatchObject({ calculatedAmount: null, rate: null });
+    });
+
+    it('desteklenmeyen faiz türü', async () => {
+      const caseId = await mkCase('a', '2026-08-15', [{ type: 'YOKSUN' }]);
+      await expectEveryPathStops(caseId, 'a', 'UNSUPPORTED_INTEREST_TYPE', 'faiz türü');
+    });
+
+    it('ön izleme ucu da tahmin üretmez: RATE_NOT_FOUND', async () => {
+      const noRow = await post('/interest-engine/preview', { principalAmount: 1000, interestType: 'LEGAL_3095', startDate: '2026-12-01', endDate: '2027-02-01' });
+      expect(noRow.body).toMatchObject({ success: false, error: { code: 'RATE_NOT_FOUND' } });
+      const otherOffice = await post('/interest-engine/preview', { principalAmount: 1000, interestType: 'LEGAL_3095', startDate: '2026-08-01', endDate: '2026-08-15' }, 'b');
+      expect(otherOffice.body).toMatchObject({ success: false, error: { code: 'RATE_NOT_FOUND' } });
+      for (const interestType of ['TTK_1530', 'MEVDUAT_TL_BANKALARCA', 'MEVDUAT_TL_KAMU']) {
+        const res = await post('/interest-engine/preview', { principalAmount: 1000, interestType, startDate: '2026-08-01', endDate: '2026-08-15' });
+        expect(res.body).toMatchObject({ success: false, error: { code: 'RATE_NOT_FOUND' } });
+      }
+    });
+
+    it.each<[string, ItemInput[], Record<string, unknown>]>([
+      ['faiz istenmeyen kalem', [{ noInterest: true }], { status: 200, faiz: 0 }],
+      ['elle yazılmış sözleşme oranı', [{ code: 'CONTRACTUAL', rate: 36.5 }], { status: 200, faiz: 1 }],
+      // /uyap/xml bu türün UYAP kodu onaylı olmadığı için eskiden beri durur; neden oran değildir
+      ['elle yazılmış sabit ticari oran', [{ type: 'SABIT', code: 'COMMERCIAL_FIXED', rate: 40 }], { status: 400, faiz: 0, error: 'UYAP_NUMERIC_INTEREST_PROJECTION_FAILED' }],
+    ])('oransız büroda oran gerektirmeyen dosyanın UYAP çıktıları oran yüzünden durmaz — %s', async (_name, items, eTakip) => {
+      const caseId = await mkCase('b', '2026-08-15', items);
+      const xml = await get(`/uyap/xml/case/${caseId}`, 'b');
+      expect({ status: xml.status, faiz: (xml.body.xml?.match(/<baslangicTarihi>/g) ?? []).length, error: xml.body.error, code: xml.body.code }).toEqual({ ...eTakip });
+      expect((await get(`/uyap-export/validate/${caseId}`, 'b')).body).toMatchObject({ isValid: true, errors: [] });
+      expect((await get(`/uyap-export/download/${caseId}`, 'b')).status).toBe(200);
+    });
+
+    it('oransız dosya toplu indirmeyi numarasıyla durdurur; toplu aktarım öteki dosyayı engellemez', async () => {
+      const good = await mkCase('a', '2026-08-15', [legal()]);
+      const noRate = await mkCase('a', '2027-01-01', [legal()]);
+      const { fileNumber } = await db.case.findUniqueOrThrow({ where: { id: noRate } });
+      const before = await counts('a');
+      const download = await post('/uyap-export/batch/download', { caseIds: [good, noRate] });
+      expect({ status: download.status, body: download.body }).toMatchObject({ status: 400, body: { code: REJECTION_CODE, reason: 'RATE_NOT_FOUND', message: expect.stringContaining(`${fileNumber}: `) } });
+      expect(await counts('a')).toEqual(before);
+      const batch = await post('/uyap-export/batch', { caseIds: [good, noRate] });
+      expect(batch.body).toMatchObject({ success: true, caseCount: 1, errors: [expect.stringContaining(`${fileNumber}: `)] });
+    });
+
+    it('oranı eksik eski dosyada (yalnız Due) da UYAP çıktıları takip talebiyle birlikte durur', async () => {
+      const caseId = await mkCase('a', '2027-01-01', []);
+      await db.due.create({ data: { caseId, type: 'PRINCIPAL', amount: 36_500, currency: 'TRY', dueDate: day('2027-01-01'), interestType: 'YASAL', interestStartDate: day('2027-01-01') } as never });
+      await expectEveryPathStops(caseId, 'a', 'RATE_NOT_FOUND', '01.01.2027');
+    });
+
+    it('faizsiz takip talebi oran aranmadan üretilir (oransız büroda da)', async () => {
+      const caseId = await mkCase('b', '2026-08-15', [{ noInterest: true }]);
+      const doc = await outputs(caseId, 'b');
+      expect(doc.udf).toMatchObject({ accrual: 'NO_INTEREST', variableRate: false });
+      expect(doc.udf.rate).toBeUndefined();
+      expect(doc.xml).toContain('<Accrual>NO_INTEREST</Accrual>');
+      for (const body of [doc.text, doc.word, doc.pdf]) {
+        expect(body).not.toMatch(/YILLIK/);
+        expect(body).not.toMatch(/asılalacağaişleyecek|asıl alacağa işleyecek/);
+      }
+    });
+  });
+
+  describe('taslak belge (kayıt öncesi)', () => {
+    it('istemcinin gönderdiği oran kullanılmaz: sunucu tür + takip tarihi + büro ile okur', async () => {
+      const body = draft({ type: 'YASAL', rate: 99, description: 'YILLIK %99,00 (YASAL)', variableRate: true }, '2026-08-15');
+      const udf = await post('/template-engine/takip-talebi/udf', body);
+      expect(udf.status).toBe(201);
+      expect((udf.body.content.sections as any[]).find((s) => s.type === 'INTEREST').data.interestInfo).toMatchObject({ rate: 31, rateId: rateIds.legal31 });
+      const phrase = '(YILLIK %31,00 (YASAL) değişen oranlarda) faizi ile';
+      const word = await post('/template-engine/takip-talebi/word', body).responseType('blob');
+      expect(wordText(word.body as Buffer)).toContain(phrase);
+      const pdf = await post('/template-engine/takip-talebi/pdf', body).responseType('blob');
+      expect(extractPdfText(pdf.body as Buffer).text).toContain(stripWhitespace(phrase));
+      const xml = await post('/template-engine/takip-talebi/xml', body).responseType('blob');
+      expect((xml.body as Buffer).toString('utf8')).toContain('<Rate>31</Rate>');
+      expect((await post('/template-engine/takip-talebi', body)).body.content).toContain(phrase);
+    });
+
+    it('senet taslağında faiz vadeden, işlemiş faiz tutarı girilmişse takipten istenir; bütün biçimler aynı', async () => {
+      const base = { ...draft({ type: 'CONTRACTUAL', rate: 36.5, description: '', variableRate: false }, '2026-08-15'), caseType: 'KAMBIYO_SENET', subCategory: 'SENET' };
+      const withInterest = { ...base, claimItems: [...base.claimItems, { type: 'INTEREST', description: 'İşlemiş faiz', amount: 50, currency: 'TRY' }] };
+      for (const [body, start] of [[base, 'vade'], [withInterest, 'takip']] as const) {
+        const phrase = ` ve ${start} tarihinden itibaren asıl alacağa işleyecek (YILLIK %36,50`;
+        expect((await post('/template-engine/takip-talebi', body)).body.content).toContain(phrase);
+        expect(wordText((await post('/template-engine/takip-talebi/word', body).responseType('blob')).body as Buffer)).toContain(phrase);
+        expect(extractPdfText((await post('/template-engine/takip-talebi/pdf', body).responseType('blob')).body as Buffer).text).toContain(stripWhitespace(phrase));
+      }
+    });
+
+    describe('bütün biçimler aynı normalize edilmiş talebi basar', () => {
+      const money = (n: number) => n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      /** Her biçimin bastığı toplam ve faiz başlangıcı; biçim kendi gövdesini alır. */
+      const expectSame = async (bodies: { word: any; pdf: any; xml: any }, start: 'takip' | 'vade', commission = 0) => {
+        const total = 1010 + commission;
+        const send = async (format: string, body: any) => {
+          const res = await post(`/template-engine/takip-talebi/${format}`, body).responseType('blob');
+          expect({ format, status: res.status }).toEqual({ format, status: 201 });
+          return res.body as Buffer;
+        };
+        const phrase = ` ve ${start} tarihinden itibaren asıl alacağa işleyecek (YILLIK`;
+        const word = wordText(await send('word', bodies.word));
+        const pdf = extractPdfText(await send('pdf', bodies.pdf)).text;
+        for (const [name, text, clean] of [['word', word, (x: string) => x], ['pdf', pdf, stripWhitespace]] as const) {
+          expect({ name, start: text.includes(clean(phrase)), interest: text.includes(money(10)), total: text.includes(money(total)) }).toEqual({ name, start: true, interest: true, total: true });
+        }
+        const xml = (await send('xml', bodies.xml)).toString('utf8');
+        const value = (tag: string) => [...xml.matchAll(new RegExp(`<${tag}>([^<]*)</${tag}>`, 'g'))].map((m) => m[1]);
+        expect({ principal: value('Principal'), interest: value('Interest'), fees: value('Fees'), total: value('Total'), rows: value('Amount'), startsFrom: value('StartsFrom') })
+          .toEqual({ principal: ['1000'], interest: ['10'], fees: [String(commission)], total: [String(total)], rows: ['1000', '10', ...(commission ? [String(commission)] : [])], startsFrom: start === 'vade' ? ['VADE'] : [] });
+        for (const body of Object.values(bodies)) {
+          const udf = (await post('/template-engine/takip-talebi/udf', body)).body.content.sections as any[];
+          const claims = udf.find((s) => s.type === 'CLAIMS').data;
+          expect(claims.totals).toMatchObject({ principal: 1000, interest: 10, fees: commission, total });
+          expect(claims.claimItems.map((c: any) => [c.type, c.amount])).toEqual([['PRINCIPAL', 1000], ['INTEREST', 10], ...(commission ? [['OTHER', commission]] : [])]);
+          expect(udf.find((s) => s.type === 'INTEREST').data.interestInfo.startsFrom).toBe(start === 'vade' ? 'VADE' : undefined);
+        }
+      };
+
+      it.each([['SENET', 3], ['KREDI', 0]])('web ekranının üç düğmesinin gerçek gövdesi — %s', async (kalem, commission) => {
+        await expectSame(webDraftBodies[kalem], 'takip', commission);
+      });
+
+      it('eski web sürümünün gövdesi: işlemiş faiz yalnız toplamda; kaybolmaz ve ikinci kez istenmez', async () => {
+        const word = { ...draft({ type: 'YASAL' }, '2026-08-15'), caseType: 'KAMBIYO_SENET', subCategory: 'SENET' };
+        const total = { principal: 1000, interest: 10, fees: 1431.1, total: 2441.1, currency: 'TRY' }; // fees: icra masrafı tahmini
+        const single = { ...word, claimItems: [{ type: 'SENET', description: 'Senet', amount: 1000, currency: 'TRY', dueDate: '2026-01-15' }], totals: total };
+        await expectSame({ word: single, pdf: single, xml: single }, 'takip');
+      });
+
+      it('istemcinin çek tazminatı satırı ve toplamı hiçbir biçimde kullanılmaz; sunucu hesabı bir kez girer', async () => {
+        const body = {
+          ...draft({ type: 'YASAL' }, '2026-08-15'), caseType: 'KAMBIYO_CEK', subCategory: 'CEK',
+          claimItems: [{ type: 'PRINCIPAL', description: 'Çek alacağı', amount: 1000, currency: 'TRY' }, { type: 'COMPENSATION', description: 'Tazminat', amount: 777, currency: 'TRY' }],
+          totals: { principal: 1000, interest: 0, fees: 777, total: 1777, currency: 'TRY' },
+        };
+        const xml = ((await post('/template-engine/takip-talebi/xml', body).responseType('blob')).body as Buffer).toString('utf8');
+        expect(xml).toContain('<Total>1000</Total>');
+        expect(xml).not.toContain('777');
+        const udf = (await post('/template-engine/takip-talebi/udf', body)).body.content.sections as any[];
+        expect(udf.find((s) => s.type === 'CLAIMS').data.totals.total).toBe(1000);
+
+        // Karşılıksız çek kaydı ve keşideci verilince sunucunun hesapladığı %10 her biçimde bir kez yer alır
+        const withPreview = { ...body, cekFormationPreview: { instruments: [{ amount: 1000, currency: 'TRY', isBounced: true, bounceDate: '2026-08-10' }], debtors: [{ tempId: 'd-1', role: 'KESIDECI' }] } };
+        const send = async (format: string) => (await post(`/template-engine/takip-talebi/${format}`, withPreview).responseType('blob')).body as Buffer;
+        expect(wordText(await send('word'))).toContain('1.100,00');
+        expect(extractPdfText(await send('pdf')).text).toContain('1.100,00');
+        const penaltyXml = (await send('xml')).toString('utf8');
+        expect(penaltyXml).toContain('<Total>1100</Total>');
+        expect(penaltyXml.match(/<Type>CHECK_PENALTY</g)).toHaveLength(1);
+        const penaltyUdf = (await post('/template-engine/takip-talebi/udf', withPreview)).body.content.sections as any[];
+        expect(penaltyUdf.find((s) => s.type === 'CLAIMS').data.totals).toMatchObject({ fees: 100, total: 1100 });
+      });
+    });
+
+    it('kullanıcının yazdığı sabit / sözleşme oranı korunur', async () => {
+      const body = draft({ type: 'CONTRACTUAL', rate: 36.5, description: '', variableRate: false }, '2027-01-01');
+      expect((await post('/template-engine/takip-talebi', body)).body.content).toContain('(YILLIK %36,50 (SÖZLEŞME) sabit oranda) faizi ile');
+    });
+
+    it('oran yoksa bütün taslak yolları aynı hatayla durur; müvekkil numarası erişim izi yazılmaz', async () => {
+      const before = await counts('a');
+      const messages = new Set<string>();
+      for (const path of DRAFT_PATHS) {
+        const res = await post(`/template-engine/${path}`, draft({ type: 'TICARI', rate: 39.75, description: 'x', variableRate: true }, '2027-01-01')).responseType('blob');
+        const body = jsonOf(res);
+        expect({ path, status: res.status, code: body.code, reason: body.reason }).toEqual({ path, status: 400, code: REJECTION_CODE, reason: 'RATE_NOT_FOUND' });
+        messages.add(body.message);
+      }
+      expect(messages.size).toBe(1);
+      expect(await counts('a')).toEqual(before);
+    });
+  });
+});

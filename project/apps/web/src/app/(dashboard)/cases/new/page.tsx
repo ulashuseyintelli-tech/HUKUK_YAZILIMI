@@ -25,7 +25,7 @@ import { toActionErrorMessage } from "@/lib/action-error";
 import { readClientCreateResult, CLIENT_EXISTING_RETURNED_MESSAGE } from "@/lib/client-create-result";
 import { withClientCreateContacts } from "@/lib/client-create-contacts";
 import { buildCreateCaseDuesPayload, buildClaimDocumentFields, claimDescriptionOrUndefined, claimKalemTuruLabel, ClaimKalemTuruValidationError, mapClaimKalemTuruToDueType, flattenNestedYanAlacaklarRaws, formatCaseDueValidationError, formatCaseCreateAdmissionError } from "@/lib/case-due-payload";
-import { buildUiInterestWriteIntent, type InterestTypeCode as UiInterestTypeCode } from "@/lib/interest-type-resolver";
+import { buildUiInterestWriteIntent, InterestSelectionError, type InterestTypeCode as UiInterestTypeCode } from "@/lib/interest-type-resolver";
 import { aggregateListedClaimItems } from "@/lib/case-claim-live-aggregate";
 import { isPoaDuplicateSuppressed, hasPoaInput, buildPoaCreatePayload, stripPoaFields, poaCreateFailureMessage } from "@/lib/poa-ux";
 // OWN-12 ADIM C: uc muvekkil formunun ORTAK alan modeli.
@@ -158,19 +158,6 @@ const KALEM_TURU_LABELS: Record<string, string> = {
   BSMV: "BSMV",
   KKDF: "KKDF",
   DIGER: "Diğer",
-};
-
-// Faiz oranları (2024 güncel)
-// NOT: YASAL faiz dönemsel hesaplanmalı (2006-2024: %9, 2024+: %24)
-// Bu sabitler sadece referans içindir, gerçek hesaplama backend'de yapılır
-const FAIZ_ORANLARI: Record<string, number> = {
-  TICARI: 48,
-  TICARI_2007_ONCESI: 57,
-  YASAL: 24, // 2024 sonrası oran, 2024 öncesi %9
-  BANKA_TL: 50,
-  KAMU_BANKA_TL: 45,
-  KAMU_BANKA_USD: 5,
-  KAMU_BANKA_EUR: 4,
 };
 
 interface Lawyer { 
@@ -327,6 +314,7 @@ function buildDuesFromClaimItem(item: any, startDate: string, openingDebtorIds: 
           item.takipOncesiFaiz as UiInterestTypeCode,
           item.faizOrani,
           item.faizsizGerekce,
+          item.takipSonrasiFaiz as UiInterestTypeCode | undefined,
         );
     // Açılış beyanları: yalnız kullanıcının açıkça girdiği bilgi. "Faiz işler" beyanı varsa kaleme açılışta faiz
     // başlangıç / bitiş tarihi YAZILMAZ (beyan edilen başlangıç onaya gider; onay beklenirken başka tarih hesaba girmesin).
@@ -1619,7 +1607,7 @@ export default function NewCasePage() {
         applyClaimDraftItems([...claimDraftItems, entry]);
       }
     } catch (classificationError) {
-      if (classificationError instanceof ClaimKalemTuruValidationError) {
+      if (classificationError instanceof ClaimKalemTuruValidationError || classificationError instanceof InterestSelectionError) {
         setError(classificationError.message);
         return;
       }
@@ -1866,6 +1854,7 @@ export default function NewCasePage() {
       manualInstruments = claimItemsToManualInstruments(effClaimItems, FEATURE_FLAGS.MANUAL_CASE_INSTRUMENTS);
     } catch (classificationError) {
       if (classificationError instanceof ClaimKalemTuruValidationError
+        || classificationError instanceof InterestSelectionError
         || (classificationError instanceof Error && classificationError.message === CASE_CLAIM_CURRENCY_MESSAGE)) {
         setError(classificationError.message);
         return;

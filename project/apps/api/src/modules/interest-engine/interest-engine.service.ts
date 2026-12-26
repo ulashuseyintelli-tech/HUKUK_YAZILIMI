@@ -46,6 +46,10 @@ import { fromCents, toCents } from './allocation/minor-unit';
 import { LegalReportRendererService } from './reporter/legal-report-renderer.service';
 import { AuditWriterService } from './audit/audit-writer.service';
 import { InterestEngineError, InterestEngineErrorCode } from './errors/interest-engine-errors';
+import { RateProviderService } from './rates/rate-provider.service';
+import { InterestRateUnavailableError } from './rates/interest-rate-unavailable';
+import { toEntityRate } from './rates/to-entity-rate';
+import { toTurkeyCalendarDay } from '../../common/turkey-calendar';
 import { VersionPinningService } from './version/version-pinning.service';
 import { StrategySelectorService } from './strategy/strategy-selector.service';
 import { CaseTypeStrategy, CaseMetadata } from './strategy/case-type-strategy.interface';
@@ -70,6 +74,7 @@ export class InterestEngineService {
     private readonly auditWriter: AuditWriterService,
     private readonly versionPinning: VersionPinningService,
     @Optional() private readonly strategySelector?: StrategySelectorService,
+    @Optional() private readonly rateProvider?: RateProviderService,
   ) {}
 
   /**
@@ -736,11 +741,11 @@ export class InterestEngineService {
     fixedRate?: number;
     currency?: string;
     dayCountBasis?: number;
+    /** Kimliği doğrulanmış kiracı; verilmezse değişken oran okunmaz (RATE_NOT_FOUND). İstek gövdesinden ALINMAZ. */
+    tenantId?: string;
   }): Promise<InterestPreviewResult> {
     const { 
       principalAmount, 
-      startDate, 
-      endDate, 
       interestType, 
       fixedRate,
       currency = 'TRY',
@@ -749,11 +754,11 @@ export class InterestEngineService {
 
     const warnings: PreviewWarning[] = [];
 
-    // 1. Parse dates
-    const start = new Date(startDate);
-    const end = new Date(endDate);
+    // 1. Takvim günleri (oran satırları güne bağlıdır)
+    const startDate = toTurkeyCalendarDay(String(params.startDate));
+    const endDate = toTurkeyCalendarDay(String(params.endDate));
     
-    if (start >= end) {
+    if (!startDate || !endDate || startDate >= endDate) {
       return {
         success: false,
         error: {
@@ -775,16 +780,20 @@ export class InterestEngineService {
       };
     }
 
-    // 2. Get rates for period
-    const rates = this.getPreviewRates(interestType, currency, startDate, endDate, fixedRate);
-    
-    if (rates.length === 0) {
+    if (!requiresFixedRate(interestType) && !(Object.values(InterestTypeCode) as string[]).includes(interestType)) {
+      return { success: false, error: { code: 'RATE_NOT_FOUND', message: `Faiz türü tanınmıyor: ${interestType}` } };
+    }
+
+    // 2. Dönemin oranları: sabit oran kullanıcının yazdığı değerdir, değişken oran `rate_schedule` satırlarıdır.
+    // Eksik gün varsa tahmin üretilmez.
+    let rates: RateEntry[];
+    try {
+      rates = await this.getPreviewRates({ interestType: interestType as InterestTypeCode, currency, startDate, endDate, fixedRate, tenantId: params.tenantId });
+    } catch (error) {
+      if (!(error instanceof InterestRateUnavailableError)) throw error;
       return {
         success: false,
-        error: {
-          code: 'RATE_NOT_FOUND',
-          message: `Rate not found for interest type: ${interestType}`,
-        },
+        error: { code: error.reason === 'SOURCE_UNREADABLE' ? 'SERVICE_UNAVAILABLE' : 'RATE_NOT_FOUND', message: error.message },
       };
     }
 
@@ -821,7 +830,8 @@ export class InterestEngineService {
       startDate,
       interestType: interestType as InterestTypeCode,
       dayCountBasis: dayCountBasis as 365 | 360,
-      fixedRate: fixedRate !== undefined ? percentToRate(fixedRate) : undefined, // E-G2a: % → 0-1
+      // Değişken türde gövdedeki oran yok sayılır; oran kaynaktan gelir
+      fixedRate: requiresFixedRate(interestType) && fixedRate !== undefined ? percentToRate(fixedRate) : undefined, // E-G2a: % → 0-1
     };
 
     const segmentResult = this.segmentBuilder.buildSegments(
@@ -853,19 +863,16 @@ export class InterestEngineService {
       });
     }
 
-    // 6. Calculate average rate (for summary)
+    // 6. Dönemin son gününde geçerli oran; dönem içindeki değişiklik `segments`'te ayrı ayrı görünür
     const totalDays = segmentResult.segments.reduce((sum, s) => sum + s.days, 0);
-    const weightedRateSum = segmentResult.segments.reduce(
-      (sum, s) => sum + (s.rate * s.days), 0
-    );
-    const avgRate = totalDays > 0 ? (weightedRateSum / totalDays) * 100 : 0;
+    const lastSegment = segmentResult.segments[segmentResult.segments.length - 1];
 
     // 7. Return enhanced result
     return {
       success: true,
       data: {
         estimatedInterest: segmentResult.totalInterest,
-        currentRate: Math.round(avgRate * 100) / 100, // Weighted average
+        currentRate: lastSegment ? Math.round(lastSegment.rate * 10000) / 100 : 0,
         days: totalDays,
         interestType,
         dayCountBasis,
@@ -908,25 +915,20 @@ export class InterestEngineService {
     };
   }
 
-  /**
-   * Preview için rate'leri getir
-   * Gerçek rate table'dan okur
-   */
-  private getPreviewRates(
-    interestType: string, 
-    currency: string, 
-    startDate: string,
-    endDate: string,
-    fixedRate?: number,
-  ): RateEntry[] {
-    // Fixed rate için tek entry döndür
-    if (fixedRate !== undefined && (
-      interestType === 'COMMERCIAL_FIXED' ||
-      interestType === 'CONTRACTUAL'
-    )) {
+  /** Ön izleme oranları — dosya bakiyesiyle aynı kaynak (`rate_schedule`); sabit türde kullanıcının oranı. */
+  private async getPreviewRates(params: {
+    interestType: InterestTypeCode;
+    currency: string;
+    startDate: string;
+    endDate: string;
+    fixedRate?: number;
+    tenantId?: string;
+  }): Promise<RateEntry[]> {
+    const { interestType, currency, startDate, endDate, fixedRate, tenantId } = params;
+    if (requiresFixedRate(interestType) && fixedRate !== undefined) {
       return [{
         id: 'FIXED',
-        interestType: interestType as InterestTypeCode,
+        interestType,
         validFrom: startDate,
         validTo: endDate,
         annualRate: percentToRate(fixedRate), // E-G2a: % → 0-1
@@ -936,35 +938,10 @@ export class InterestEngineService {
         createdAt: new Date().toISOString(),
       }];
     }
-
-    // Current rates (2025) - gerçek değerler
-    // TODO: RateProviderService'den çekilmeli
-    const currentRates: Record<string, number> = {
-      'LEGAL_3095': 24,
-      'COMMERCIAL_AVANS_3095_2_2': 39.75,
-      'TTK_1530': 39.75,
-      'MEVDUAT_TL_BANKALARCA': 45,
-      'MEVDUAT_TL_KAMU': 42,
-      'TEFE_TUFE': 50,
-      'REESKONT': 35,
-    };
-
-    const rate = currentRates[interestType];
-    if (rate === undefined) {
-      return [];
+    if (!this.rateProvider || !tenantId) {
+      throw new InterestRateUnavailableError('OFFICE_NOT_FOUND', { interestType });
     }
-
-    return [{
-      id: `${interestType}_2025`,
-      interestType: interestType as InterestTypeCode,
-      validFrom: '2025-01-01',
-      validTo: null, // Open-ended
-      annualRate: percentToRate(rate), // E-G2a: % → 0-1
-      source: RateSourceType.TCMB,
-      sourceReference: interestType,
-      versionHash: `${interestType}-2025-01`,
-      createdAt: new Date().toISOString(),
-    }];
+    return (await this.rateProvider.requireRatesForPeriod({ tenantId, interestType, currency, startDate, endDate })).map(toEntityRate);
   }
 }
 

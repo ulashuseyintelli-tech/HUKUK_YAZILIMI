@@ -116,10 +116,12 @@ interface DraftOptions {
   instruments?: Record<string, unknown>[];
   /** Listede kalem olmasın (kalem formda bekleyecek). */
   withoutListedItem?: boolean;
+  /** Listelenen kalemin faiz alanları. */
+  interest?: Record<string, unknown>;
 }
 
 /** Gönderime hazır müvekkilli taslak (son adım): avukat, müvekkil, borçlu, dosya sorumlusu ve bir fatura kalemi. */
-const seedReadyDraft = ({ caseCurrency, itemCurrency = caseCurrency, instruments, withoutListedItem }: DraftOptions) =>
+const seedReadyDraft = ({ caseCurrency, itemCurrency = caseCurrency, instruments, withoutListedItem, interest }: DraftOptions) =>
   window.localStorage.setItem(
     DRAFT_KEY,
     JSON.stringify({
@@ -152,6 +154,7 @@ const seedReadyDraft = ({ caseCurrency, itemCurrency = caseCurrency, instruments
                 takipOncesiFaiz: 'YOK',
                 takipSonrasiFaiz: 'YOK',
                 faizsizGerekce: 'test',
+                ...interest,
                 faturaBilgileri: { faturaNo: 'FTR-9', faturaTarihi: '2026-01-05' },
               },
             },
@@ -369,5 +372,20 @@ describe('Sihirbaz son adım — gönderim öncesi metinler', () => {
     expect(push).not.toHaveBeenCalled();
     expect(screen.queryByTestId('listed-claim-items-live-aggregate')).toBeNull();
     expect((document.querySelector('input[type="number"][placeholder="0,00"]') as HTMLInputElement).value).toBe('5000');
+  });
+});
+
+describe('Sihirbaz — kaydedilemeyen faiz seçimi', () => {
+  it.each([
+    ['takip öncesi ve sonrası farklı', { takipOncesiFaiz: 'YASAL', takipSonrasiFaiz: 'TICARI_DEGISEN' }, /farklı faiz türü/],
+    ['sözleşme oranı yazılmamış', { takipOncesiFaiz: 'AKDI', takipSonrasiFaiz: 'AKDI', faizOrani: null }, /geçerli bir oran/],
+  ])('%s: dosya oluşturulmaz, neden ekranda yazar', async (_name, interest, message) => {
+    routeApi();
+    seedReadyDraft({ caseCurrency: 'TRY', interest });
+    render(<NewCasePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Takibi Oluştur' }));
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(expenseModal()).toBeNull();
+    expect(mocked.createCase).not.toHaveBeenCalled();
   });
 });

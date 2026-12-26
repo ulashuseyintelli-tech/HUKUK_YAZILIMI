@@ -291,7 +291,7 @@ claim_item_sets:
 interest_rules:
   default_post_interest:
     interestType: LEGAL
-    annualRate: null          # if null -> fetch from interest_table by date
+    annualRate: null          # if null -> oran tarifede yok; rate_schedule (interest-engine) okunur
     variableRate: true
     startDateSource: "case.filingDate"
     baseItemType: PRINCIPAL
@@ -415,29 +415,3 @@ penalty_calculators:
     formula: "principal * rate"
     default_rate: 0.10
     max_rate: 0.20
-
-# ------------------------------------------------------------
-# 9) INTEREST RATE TABLE (Varsayılan oranlar - 2024)
-# ------------------------------------------------------------
-interest_rate_table:
-  TRY:
-    LEGAL:
-      - start_date: "2024-01-01"
-        rate: 24
-    COMMERCIAL:
-      - start_date: "2024-01-01"
-        rate: 48
-  USD:
-    LEGAL:
-      - start_date: "2024-01-01"
-        rate: 9
-    COMMERCIAL:
-      - start_date: "2024-01-01"
-        rate: 12
-  EUR:
-    LEGAL:
-      - start_date: "2024-01-01"
-        rate: 9
-    COMMERCIAL:
-      - start_date: "2024-01-01"
-        rate: 12

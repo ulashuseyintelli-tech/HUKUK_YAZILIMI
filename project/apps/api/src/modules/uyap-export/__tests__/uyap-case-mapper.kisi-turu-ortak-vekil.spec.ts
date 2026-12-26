@@ -56,9 +56,8 @@ function mapperWith(caseLawyerRows: Array<{ caseId: string; lawyer: any }>) {
     },
   };
   const mapper = new UyapCaseMapperService(prisma as any);
-  jest
-    .spyOn(mapper as any, 'mapCaseToTakipTalebi')
-    .mockImplementation(async (caseId: any) => ({ dosyaBelirleyici: String(caseId) }) as any);
+  jest.spyOn(mapper as any, 'readExportableCase').mockImplementation(async (caseId: any) => caseId);
+  jest.spyOn(mapper as any, 'toTakipTalebi').mockImplementation(async (caseId: any) => ({ dosyaBelirleyici: String(caseId) }));
   return { mapper, prisma };
 }
 

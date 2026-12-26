@@ -4817,7 +4817,8 @@ export interface TemplateData {
   debtors: Array<{ type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; address?: string; role?: string }>;
   claimItems: Array<{ type: string; description: string; amount: number; currency: string; dueDate?: string }>;
   totals: { principal: number; interest: number; fees: number; total: number; currency: string };
-  interestInfo: { type: 'YASAL' | 'TICARI' | 'CUSTOM'; rate?: number; description: string; variableRate: boolean };
+  /** Faiz türü; oran yalnız kullanıcının yazdığı sabit oranda gönderilir, değişen oranı ve metni sunucu yazar. */
+  interestInfo: { type: string | null; rate?: number | null };
   caseType: string;
   subCategory: string;
   executionPath: string;

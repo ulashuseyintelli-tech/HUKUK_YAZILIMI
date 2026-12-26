@@ -125,7 +125,10 @@ export interface CaseDebtReportResult {
   claimDetails: {
     principalAmount: number;
     currency: string;
-    interestAmount: number;
+    /** Hesap motorunun faizi; hesaplanamadıysa null (0 DEĞİL) ve neden `interestUnavailableReason`'dadır. */
+    interestAmount: number | null;
+    interestUnavailableReason?: string;
+    /** Tutar ve güne göre ağırlıklı yıllık yüzde. */
     interestRate?: number;
     interestType?: string;
     interestStartDate?: string;
@@ -134,7 +137,7 @@ export interface CaseDebtReportResult {
     feeAmount: number;
     attorneyFeeAmount: number;
     otherAmount: number;
-    totalClaim: number;
+    totalClaim: number | null;
   };
   collectionDetails: {
     totalCollected: number;
@@ -146,9 +149,9 @@ export interface CaseDebtReportResult {
     allocationHeldCount: number;
   };
   balance: {
-    remainingDebt: number;
+    remainingDebt: number | null;
     remainingPrincipal: number;
-    remainingInterest: number;
+    remainingInterest: number | null;
     remainingExpense: number;
     remainingFee: number;
     remainingAttorneyFee: number;
@@ -166,13 +169,26 @@ export interface InterestReportResult {
     currency: string;
   };
   interestDetails: {
-    type: string;
-    rate: number;
+    /** Motorun faiz türü kodu; aynı günde farklı oranlar işliyorsa KARMA, faiz istenmiyorsa NO_INTEREST, hesaplanamadıysa null. */
+    type: string | null;
+    /** Tutar ve güne göre ağırlıklı yıllık yüzde. */
+    rate: number | null;
     startDate: string;
     endDate: string;
     days: number;
-    calculatedAmount: number;
+    /** Hesaplanamadıysa null (0 DEĞİL); neden `unavailableReason`'dadır. */
+    calculatedAmount: number | null;
+    unavailableReason?: string;
   };
+  /** Oranın ya da matrahın değiştiği dönemler (bitiş günü hariç). */
+  periods: {
+    startDate: string;
+    endDate: string;
+    days: number;
+    rate: number;
+    principal: number;
+    interest: number;
+  }[];
   dailyBreakdown?: {
     date: string;
     principal: number;
@@ -182,8 +198,8 @@ export interface InterestReportResult {
   }[];
   summary: {
     totalDays: number;
-    averageRate: number;
-    totalInterest: number;
+    averageRate: number | null;
+    totalInterest: number | null;
   };
   generatedAt: string;
 }

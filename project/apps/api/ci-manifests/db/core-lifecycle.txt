@@ -342,6 +342,11 @@ src/modules/claim-item/__tests__/claim-summary-currency.http.db-gated.integratio
 #   iddialari duzeltmesiz kodla gecer, eklemeli blok / baslik iddialari duser).
 src/modules/template-engine/__tests__/template-totals-currency.http.db-gated.integration.spec.ts
 
+# Faiz orani tek kaynak (owner 25.12.2026): ayni dosyada Word, PDF, XML, UDF, metin, taslak, on izleme ve computeCaseBalance ayni
+#   rate_schedule satirini kullanir; oran yoksa 28 dosya + 9 taslak yolu ayni hatayla durur, iz kalmaz. Duzeltmesiz kodda 17/17 DUSER.
+src/modules/template-engine/__tests__/faiz-orani-tek-kaynak.http.db-gated.integration.spec.ts
+src/modules/interest-engine/__tests__/rate-sync-avans-rows.db-gated.integration.spec.ts
+
 # Y-60 (owner karari 16-A): taslak takip talebinde kayitli muvekkilin tam TCKN / VKN'sini sunucu yazar; yetkisiz kiside alan bos + aciklama,
 #   her istek denetim izinde, izde numara yok. Kimlik hizmeti devre disiyken 10 testin 9'u DUSER.
 src/modules/template-engine/__tests__/draft-takip-talebi-client-identity-y60.http.db-gated.integration.spec.ts

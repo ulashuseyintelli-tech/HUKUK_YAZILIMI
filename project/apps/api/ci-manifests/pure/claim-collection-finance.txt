@@ -442,6 +442,10 @@ src/modules/expense-request/__tests__/automatic-stage-expense-set.spec.ts
 src/modules/client/__tests__/client-bank-account-h13a.spec.ts
 # MESE pilot (owner GO-COMPLETE 12.11.2026): kanuni faiz (3095 md.1) oran tablosu - resmi kaynak/kanit, bitisik kapali donemler, 7589 sonrasi %31 (reeskont x 0,80); seed-interest-rates.ts tuketir.
 src/modules/interest-engine/rates/__tests__/legal-3095-rate-table.spec.ts
+# Resmi TCMB gecmisinden donem satiri tureten tek saf islev (31.12/01.01, 30.06/01.07, 30-31.07.2026 sinirlari) ve zorunlu oran okuma.
+src/modules/interest-engine/rates/__tests__/derive-3095-rates.spec.ts
+src/modules/interest-engine/__tests__/rate-sync-avans-period.spec.ts
+src/modules/interest-engine/rates/__tests__/required-rate.spec.ts
 # Owner karari R8-4: oran yukleme betigi derleme ciktisina ve kurulum / acilis yoluna girmez.
 src/modules/interest-engine/rates/__tests__/rate-seed-not-released.static.spec.ts
 # Secimlik kalem bazli borclu sorumlulugu (karar gunlugu 2026-11-15, DEBTOR-OD07-CLAIM-LIABILITY-SELECTION-SA01): saf alan modulu - pay yuvarlama, atif cozumleme, tur / kapasite, izdusum, reddedilen girdiler, borclu bakiyesi ek alanlari.

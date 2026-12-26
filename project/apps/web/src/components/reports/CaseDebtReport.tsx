@@ -5,6 +5,7 @@ import { api } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { FileText, Calculator, Loader2, Download, Search } from "lucide-react";
 import { turkeyToday } from "@/lib/turkey-calendar";
+import { formatReportAmount as formatCurrency, reportInterestTypeLabel } from "./report-interest-display";
 
 interface CaseDebtReportData {
   caseInfo: {
@@ -19,7 +20,9 @@ interface CaseDebtReportData {
   claimDetails: {
     principalAmount: number;
     currency: string;
-    interestAmount: number;
+    /** Hesaplanamadıysa null (0 değil); neden interestUnavailableReason'dadır */
+    interestAmount: number | null;
+    interestUnavailableReason?: string;
     interestRate?: number;
     interestType?: string;
     interestStartDate?: string;
@@ -28,7 +31,7 @@ interface CaseDebtReportData {
     feeAmount: number;
     attorneyFeeAmount: number;
     otherAmount: number;
-    totalClaim: number;
+    totalClaim: number | null;
   };
   collectionDetails: {
     totalCollected: number;
@@ -40,9 +43,9 @@ interface CaseDebtReportData {
     allocationHeldCount?: number;
   };
   balance: {
-    remainingDebt: number;
+    remainingDebt: number | null;
     remainingPrincipal: number;
-    remainingInterest: number;
+    remainingInterest: number | null;
     remainingExpense: number;
     remainingFee: number;
     remainingAttorneyFee: number;
@@ -78,13 +81,6 @@ export function CaseDebtReport() {
     } finally {
       setLoading(false);
     }
-  };
-
-  const formatCurrency = (amount: number, currency = "TRY") => {
-    return new Intl.NumberFormat("tr-TR", {
-      style: "currency",
-      currency,
-    }).format(amount);
   };
 
   const formatDate = (dateStr: string) => {
@@ -183,6 +179,11 @@ export function CaseDebtReport() {
           {/* Alacak Kalemleri */}
           <div className="bg-white rounded-xl border p-6">
             <h4 className="font-semibold mb-4">Alacak Kalemleri</h4>
+            {report.claimDetails.interestUnavailableReason && (
+              <p role="alert" className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                {report.claimDetails.interestUnavailableReason}
+              </p>
+            )}
             <div className="space-y-3">
               <div className="flex justify-between py-2 border-b">
                 <span>Ana Para</span>
@@ -195,7 +196,7 @@ export function CaseDebtReport() {
                   <span>Faiz</span>
                   {report.claimDetails.interestRate && (
                     <span className="text-sm text-muted-foreground ml-2">
-                      (%{report.claimDetails.interestRate} {report.claimDetails.interestType})
+                      (%{report.claimDetails.interestRate} {reportInterestTypeLabel(report.claimDetails.interestType)})
                     </span>
                   )}
                 </div>

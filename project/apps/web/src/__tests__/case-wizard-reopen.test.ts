@@ -119,7 +119,7 @@ describe('taslak belge (Word/PDF/XML) — ortak kimlik doğrulama istemcisi', ()
     expect(src).not.toContain('localStorage.getItem("token")');
     expect(src).not.toMatch(/fetch\([^)]*template-engine\/takip-talebi/);
     for (const m of ['downloadTakipTalebiWord', 'downloadTakipTalebiPdf', 'downloadTakipTalebiXml']) {
-      expect(src).toContain(`api.${m}(templateData)`);
+      expect(src).toContain(`api.${m}(govde)`);
     }
   });
 });

@@ -13,7 +13,7 @@
  * - CaseService.create() → açılışta kaynak yazımı
  * - CaseService.getCalculationSummary() → `dosyaFaizTuru` uyarısı
  * - CaseBalanceService.computeCaseBalance() → assembler dosya düzeyi faiz türü uyarısı
- * - TemplateEngineService.determineInterestInfo() → açık seçilmiş YASAL şablonda ezilmez (TK-13)
+ * - caseInterestTypeOf() (belge ve açılış masrafı) → açık seçilmiş YASAL şablonda ezilmez (TK-13)
  * </remarks>
  */
 export type CaseInterestTypeSource = 'REQUEST_EXPLICIT' | 'SYSTEM_DEFAULT';
@@ -44,3 +44,9 @@ export function isExplicitCaseInterestType(metadata: unknown): boolean {
 export function isUnconfirmedDefaultLegalInterest(interestType: unknown, metadata: unknown): boolean {
   return interestType === 'YASAL' && !isExplicitCaseInterestType(metadata);
 }
+
+/**
+ * Dosya açılışında açıklama yazılmadığında kaydedilen hazır cümle. Faiz türünü bilmeden yazılır; belgede kalemin gerçek
+ * faiziyle çelişebileceği için kullanıcının ödeme talebi sayılmaz ve basılmaz.
+ */
+export const DEFAULT_CASE_INTEREST_DESCRIPTION = 'değişen oranlarda yasal faizi ile birlikte tahsili talebidir.';

@@ -1,0 +1,471 @@
+{
+  "SENET": {
+    "word": {
+      "fileNumber": "",
+      "filingDate": "2026-08-15",
+      "executionOffice": {
+        "name": "",
+        "city": ""
+      },
+      "creditors": [
+        {
+          "type": "INDIVIDUAL",
+          "name": "Sentetik Alacaklı",
+          "identityNo": "",
+          "taxNo": "",
+          "taxOffice": "",
+          "address": "",
+          "city": "",
+          "district": ""
+        }
+      ],
+      "lawyers": [
+        {
+          "name": "Sentetik Vekil",
+          "barNumber": "1",
+          "barCity": "Ankara",
+          "address": "",
+          "phone": "",
+          "fax": "",
+          "bankName": "",
+          "branchName": "",
+          "iban": ""
+        }
+      ],
+      "debtors": [
+        {
+          "type": "COMPANY",
+          "name": "Sentetik Borçlu A.Ş.",
+          "identityNo": "",
+          "taxNo": "",
+          "taxOffice": "",
+          "address": "",
+          "city": "",
+          "district": "",
+          "role": "Borçlu"
+        }
+      ],
+      "claimItems": [
+        {
+          "type": "PRINCIPAL",
+          "description": "Senet alacağı",
+          "amount": 1000,
+          "currency": "TRY",
+          "dueDate": "2026-08-05"
+        },
+        {
+          "type": "INTEREST",
+          "description": "İşlemiş Faiz (YASAL)",
+          "amount": 10,
+          "currency": "TRY"
+        },
+        {
+          "type": "COMMISSION",
+          "description": "Komisyon alacağı",
+          "amount": 3,
+          "currency": "TRY",
+          "dueDate": "2026-08-05"
+        }
+      ],
+      "totals": {
+        "principal": 1000,
+        "interest": 10,
+        "fees": 3,
+        "total": 1013,
+        "currency": "TRY"
+      },
+      "interestInfo": {
+        "type": "LEGAL_3095"
+      },
+      "caseType": "KAMBIYO_SENET",
+      "subCategory": "SENET",
+      "executionPath": "HACIZ"
+    },
+    "pdf": {
+      "fileNumber": "",
+      "filingDate": "2026-08-15",
+      "executionOffice": {
+        "name": "",
+        "city": ""
+      },
+      "creditors": [
+        {
+          "type": "INDIVIDUAL",
+          "name": "Sentetik Alacaklı",
+          "identityNo": "",
+          "taxNo": "",
+          "taxOffice": "",
+          "address": "",
+          "city": "",
+          "district": ""
+        }
+      ],
+      "lawyers": [
+        {
+          "name": "Sentetik Vekil",
+          "barNumber": "1",
+          "barCity": "Ankara",
+          "address": "",
+          "phone": "",
+          "fax": "",
+          "bankName": "",
+          "branchName": "",
+          "iban": ""
+        }
+      ],
+      "debtors": [
+        {
+          "type": "COMPANY",
+          "name": "Sentetik Borçlu A.Ş.",
+          "identityNo": "",
+          "taxNo": "",
+          "taxOffice": "",
+          "address": "",
+          "city": "",
+          "district": "",
+          "role": "Borçlu"
+        }
+      ],
+      "claimItems": [
+        {
+          "type": "PRINCIPAL",
+          "description": "Senet alacağı",
+          "amount": 1000,
+          "currency": "TRY",
+          "dueDate": "2026-08-05"
+        },
+        {
+          "type": "INTEREST",
+          "description": "İşlemiş Faiz (YASAL)",
+          "amount": 10,
+          "currency": "TRY"
+        },
+        {
+          "type": "COMMISSION",
+          "description": "Komisyon alacağı",
+          "amount": 3,
+          "currency": "TRY",
+          "dueDate": "2026-08-05"
+        }
+      ],
+      "totals": {
+        "principal": 1000,
+        "interest": 10,
+        "fees": 3,
+        "total": 1013,
+        "currency": "TRY"
+      },
+      "interestInfo": {
+        "type": "LEGAL_3095"
+      },
+      "caseType": "KAMBIYO_SENET",
+      "subCategory": "SENET",
+      "executionPath": "HACIZ"
+    },
+    "xml": {
+      "fileNumber": "",
+      "filingDate": "2026-08-15",
+      "executionOffice": {
+        "name": "",
+        "city": ""
+      },
+      "creditors": [
+        {
+          "type": "INDIVIDUAL",
+          "name": "Sentetik Alacaklı",
+          "identityNo": "",
+          "taxNo": "",
+          "taxOffice": "",
+          "address": "",
+          "city": "",
+          "district": ""
+        }
+      ],
+      "lawyers": [
+        {
+          "name": "Sentetik Vekil",
+          "barNumber": "1",
+          "barCity": "Ankara",
+          "address": "",
+          "phone": "",
+          "fax": "",
+          "bankName": "",
+          "branchName": "",
+          "iban": ""
+        }
+      ],
+      "debtors": [
+        {
+          "type": "COMPANY",
+          "name": "Sentetik Borçlu A.Ş.",
+          "identityNo": "",
+          "taxNo": "",
+          "taxOffice": "",
+          "address": "",
+          "city": "",
+          "district": "",
+          "role": "Borçlu"
+        }
+      ],
+      "claimItems": [
+        {
+          "type": "PRINCIPAL",
+          "description": "Senet alacağı",
+          "amount": 1000,
+          "currency": "TRY",
+          "dueDate": "2026-08-05"
+        },
+        {
+          "type": "INTEREST",
+          "description": "İşlemiş Faiz (YASAL)",
+          "amount": 10,
+          "currency": "TRY"
+        },
+        {
+          "type": "COMMISSION",
+          "description": "Komisyon alacağı",
+          "amount": 3,
+          "currency": "TRY",
+          "dueDate": "2026-08-05"
+        }
+      ],
+      "totals": {
+        "principal": 1000,
+        "interest": 10,
+        "fees": 3,
+        "total": 1013,
+        "currency": "TRY"
+      },
+      "interestInfo": {
+        "type": "LEGAL_3095"
+      },
+      "caseType": "KAMBIYO_SENET",
+      "subCategory": "SENET",
+      "executionPath": "HACIZ"
+    }
+  },
+  "KREDI": {
+    "word": {
+      "fileNumber": "",
+      "filingDate": "2026-08-15",
+      "executionOffice": {
+        "name": "",
+        "city": ""
+      },
+      "creditors": [
+        {
+          "type": "INDIVIDUAL",
+          "name": "Sentetik Alacaklı",
+          "identityNo": "",
+          "taxNo": "",
+          "taxOffice": "",
+          "address": "",
+          "city": "",
+          "district": ""
+        }
+      ],
+      "lawyers": [
+        {
+          "name": "Sentetik Vekil",
+          "barNumber": "1",
+          "barCity": "Ankara",
+          "address": "",
+          "phone": "",
+          "fax": "",
+          "bankName": "",
+          "branchName": "",
+          "iban": ""
+        }
+      ],
+      "debtors": [
+        {
+          "type": "COMPANY",
+          "name": "Sentetik Borçlu A.Ş.",
+          "identityNo": "",
+          "taxNo": "",
+          "taxOffice": "",
+          "address": "",
+          "city": "",
+          "district": "",
+          "role": "Borçlu"
+        }
+      ],
+      "claimItems": [
+        {
+          "type": "PRINCIPAL",
+          "description": "Asıl Alacak",
+          "amount": 1000,
+          "currency": "TRY",
+          "dueDate": "2026-08-05"
+        },
+        {
+          "type": "INTEREST",
+          "description": "İşlemiş Faiz (YASAL)",
+          "amount": 10,
+          "currency": "TRY"
+        }
+      ],
+      "totals": {
+        "principal": 1000,
+        "interest": 10,
+        "fees": 0,
+        "total": 1010,
+        "currency": "TRY"
+      },
+      "interestInfo": {
+        "type": "LEGAL_3095"
+      },
+      "caseType": "ILAMSIZ",
+      "subCategory": "KREDI",
+      "executionPath": "HACIZ"
+    },
+    "pdf": {
+      "fileNumber": "",
+      "filingDate": "2026-08-15",
+      "executionOffice": {
+        "name": "",
+        "city": ""
+      },
+      "creditors": [
+        {
+          "type": "INDIVIDUAL",
+          "name": "Sentetik Alacaklı",
+          "identityNo": "",
+          "taxNo": "",
+          "taxOffice": "",
+          "address": "",
+          "city": "",
+          "district": ""
+        }
+      ],
+      "lawyers": [
+        {
+          "name": "Sentetik Vekil",
+          "barNumber": "1",
+          "barCity": "Ankara",
+          "address": "",
+          "phone": "",
+          "fax": "",
+          "bankName": "",
+          "branchName": "",
+          "iban": ""
+        }
+      ],
+      "debtors": [
+        {
+          "type": "COMPANY",
+          "name": "Sentetik Borçlu A.Ş.",
+          "identityNo": "",
+          "taxNo": "",
+          "taxOffice": "",
+          "address": "",
+          "city": "",
+          "district": "",
+          "role": "Borçlu"
+        }
+      ],
+      "claimItems": [
+        {
+          "type": "PRINCIPAL",
+          "description": "Asıl Alacak",
+          "amount": 1000,
+          "currency": "TRY",
+          "dueDate": "2026-08-05"
+        },
+        {
+          "type": "INTEREST",
+          "description": "İşlemiş Faiz (YASAL)",
+          "amount": 10,
+          "currency": "TRY"
+        }
+      ],
+      "totals": {
+        "principal": 1000,
+        "interest": 10,
+        "fees": 0,
+        "total": 1010,
+        "currency": "TRY"
+      },
+      "interestInfo": {
+        "type": "LEGAL_3095"
+      },
+      "caseType": "ILAMSIZ",
+      "subCategory": "KREDI",
+      "executionPath": "HACIZ"
+    },
+    "xml": {
+      "fileNumber": "",
+      "filingDate": "2026-08-15",
+      "executionOffice": {
+        "name": "",
+        "city": ""
+      },
+      "creditors": [
+        {
+          "type": "INDIVIDUAL",
+          "name": "Sentetik Alacaklı",
+          "identityNo": "",
+          "taxNo": "",
+          "taxOffice": "",
+          "address": "",
+          "city": "",
+          "district": ""
+        }
+      ],
+      "lawyers": [
+        {
+          "name": "Sentetik Vekil",
+          "barNumber": "1",
+          "barCity": "Ankara",
+          "address": "",
+          "phone": "",
+          "fax": "",
+          "bankName": "",
+          "branchName": "",
+          "iban": ""
+        }
+      ],
+      "debtors": [
+        {
+          "type": "COMPANY",
+          "name": "Sentetik Borçlu A.Ş.",
+          "identityNo": "",
+          "taxNo": "",
+          "taxOffice": "",
+          "address": "",
+          "city": "",
+          "district": "",
+          "role": "Borçlu"
+        }
+      ],
+      "claimItems": [
+        {
+          "type": "PRINCIPAL",
+          "description": "Asıl Alacak",
+          "amount": 1000,
+          "currency": "TRY",
+          "dueDate": "2026-08-05"
+        },
+        {
+          "type": "INTEREST",
+          "description": "İşlemiş Faiz (YASAL)",
+          "amount": 10,
+          "currency": "TRY"
+        }
+      ],
+      "totals": {
+        "principal": 1000,
+        "interest": 10,
+        "fees": 0,
+        "total": 1010,
+        "currency": "TRY"
+      },
+      "interestInfo": {
+        "type": "LEGAL_3095"
+      },
+      "caseType": "ILAMSIZ",
+      "subCategory": "KREDI",
+      "executionPath": "HACIZ"
+    }
+  }
+}

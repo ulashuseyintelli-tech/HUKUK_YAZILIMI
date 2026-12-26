@@ -36,12 +36,6 @@ const MOCK_TARIFF_2025: Tariff = {
     FAST: { amount: 420.00, label: 'Hızlı Tebligat', description: 'PTT hızlı tebligat' },
     PUBLIC_ANNOUNCEMENT: { amount: null, label: 'İlanen Tebligat', description: 'Gazete ilanı' },
   },
-  interestRates: {
-    TRY: {
-      YASAL: [{ startDate: '2024-01-01', rate: 24 }],
-      TICARI: [{ startDate: '2024-01-01', rate: 48 }],
-    },
-  },
   penalties: {
     bad_check_compensation: { defaultRate: 0.10, maxRate: 0.20, label: 'Karşılıksız Çek Tazminatı' },
   },

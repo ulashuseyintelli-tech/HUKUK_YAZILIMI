@@ -11,7 +11,7 @@
 export enum InterestTypeCode {
   // ─────────────────────────────────────────────────────────────────────────
   // YASAL FAİZ (3095 sayılı Kanun m.1)
-  // Not: Nadiren değişir - 2006-2024: %9, 2024+: %24
+  // Not: dönemsel oran rate_schedule'dan okunur (7589 sonrası: önceki yıl sonu reeskont oranının %80'i)
   // ─────────────────────────────────────────────────────────────────────────
   LEGAL_3095 = 'LEGAL_3095',
 
@@ -44,7 +44,7 @@ export enum InterestTypeCode {
 // ═══════════════════════════════════════════════════════════════════════════
 
 export const InterestTypeLabels: Record<InterestTypeCode, string> = {
-  [InterestTypeCode.LEGAL_3095]: 'Yasal Faiz (%9 / %24)',
+  [InterestTypeCode.LEGAL_3095]: 'Yasal Faiz (değişen oran)',
   [InterestTypeCode.COMMERCIAL_AVANS_3095_2_2]: 'Ticari Temerrüt (TCMB Avans)',
   [InterestTypeCode.COMMERCIAL_FIXED]: 'Ticari Sabit Oran',
   [InterestTypeCode.TTK_1530]: 'TTK 1530 Geç Ödeme Faizi',

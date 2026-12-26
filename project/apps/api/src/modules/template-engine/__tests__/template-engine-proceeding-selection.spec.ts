@@ -16,6 +16,7 @@ import {
   resolveProceedingSelectionFromLabels,
   stripLawyerTitle,
 } from '../template-case-classification';
+import { sentetikOran } from './sentetik-oran';
 
 const debtor = (name: string, role: string, extra: Record<string, unknown> = {}) => ({
   id: `cd-${name}`,
@@ -56,10 +57,10 @@ function buildService(
     formType: { findUnique: jest.fn(async ({ where }: any) => extra.formTypes?.[where.code] ?? null) },
     ...(extra.artifact ? { documentArtifact: extra.artifact } : {}),
   };
-  const feeEngine: any = { getInterestRate: jest.fn().mockReturnValue(0) };
-  const service = new TemplateEngineService(prisma, feeEngine, extra.audit);
+  const rateProvider = sentetikOran();
+  const service = new TemplateEngineService(prisma, rateProvider, extra.audit);
   jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
-  const getCaseData = (): Promise<TemplateData> => (service as any).getCaseData('case-1', 't1');
+  const getCaseData = (): Promise<TemplateData> => (service as any).getCaseData('case-1', 't1', undefined, 'CASE');
   return { service, prisma, getCaseData };
 }
 
@@ -518,7 +519,7 @@ describe('üretim kaydı ve istemci önizlemesi', () => {
       debtors: [{ type: 'INDIVIDUAL', name: 'Borçlu', address: 'A' }],
       claimItems: [{ type: 'PRINCIPAL', description: 'Asıl', amount: 100, currency: 'TRY' }, { type: 'COMPENSATION', description: '', amount: 10, currency: 'TRY' }],
       totals: { principal: 1, interest: 0, fees: 0, total: 1, currency: 'TRY' },
-      interestInfo: { type: 'YASAL', description: '', variableRate: true }, caseType: 'KAMBIYO', subCategory: 'CEK', executionPath: 'HACIZ',
+      interestInfo: { type: 'YASAL', rate: 24, description: 'YILLIK %24,00 (YASAL) değişen oranlarda', variableRate: true }, caseType: 'KAMBIYO', subCategory: 'CEK', executionPath: 'HACIZ',
     } as unknown as TemplateData;
     await service.generateTakipTalebiWord(base);
     expect(spy).toHaveBeenCalledWith(expect.objectContaining({
@@ -545,7 +546,7 @@ describe('üretim kaydı ve istemci önizlemesi', () => {
         { type: 'COMPENSATION', description: '', amount: 9999, currency: 'TRY' },
       ],
       totals: { principal: 1, interest: 0, fees: 1, total: 2, currency: 'TRY' },
-      interestInfo: { type: 'YASAL', description: '', variableRate: true }, caseType: 'KAMBIYO', subCategory: 'CEK', executionPath: 'HACIZ',
+      interestInfo: { type: 'YASAL', rate: 24, description: 'YILLIK %24,00 (YASAL) değişen oranlarda', variableRate: true }, caseType: 'KAMBIYO', subCategory: 'CEK', executionPath: 'HACIZ',
     };
     const previewInput = {
       instruments: [{ amount: 10000.1, currency: 'TRY', isBounced: true, bounceDate: '2026-09-01' }],

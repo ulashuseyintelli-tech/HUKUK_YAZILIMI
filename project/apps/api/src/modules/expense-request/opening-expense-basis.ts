@@ -77,7 +77,7 @@ export interface OpeningExpenseAutomationStatus {
 
 /** Dosya açılış yanıtındaki sonuç: otomatik açılış masraf talebi OLUŞTURULMADI. */
 export interface OpeningExpenseNotCreatedOutcome extends Omit<OpeningExpenseBasisNotCalculable, 'calculable' | 'reasonCode'> {
-  readonly reasonCode: OpeningExpenseBasisNotCalculable['reasonCode'] | 'EXPENSE_TARGET_REQUIRED' | 'EXPENSE_TARGET_MISSING';
+  readonly reasonCode: OpeningExpenseBasisNotCalculable['reasonCode'] | 'EXPENSE_TARGET_REQUIRED' | 'EXPENSE_TARGET_MISSING' | 'INTEREST_RATE_UNAVAILABLE';
   readonly status: 'NOT_CREATED';
   /** Kullanıcı masraf e-postası istemiş miydi? Talep oluşmadığı için e-posta GÖNDERİLMEZ. */
   readonly expenseEmailRequested: boolean;

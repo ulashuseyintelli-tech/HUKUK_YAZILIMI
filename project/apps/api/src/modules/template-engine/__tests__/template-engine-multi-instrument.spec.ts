@@ -3,6 +3,7 @@ import {
   TemplateEngineService,
   TemplateInstrumentInfo,
 } from '../template-engine.service';
+import { sentetikOran } from './sentetik-oran';
 
 const activeCaseDebtor = {
   role: 'ASIL_BORCLU',
@@ -17,6 +18,7 @@ const activeCaseDebtor = {
 };
 
 const caseRecord = {
+  id: 'case-1',
   fileNumber: '2026/1',
   startDate: new Date('2026-01-01T00:00:00.000Z'),
   type: 'CHECK',
@@ -38,8 +40,8 @@ function buildService(instruments: any[] = []) {
     case: { findFirst: jest.fn().mockResolvedValue(caseRecord) },
     caseInstrument: { findMany: jest.fn().mockResolvedValue(instruments) },
   };
-  const feeEngine: any = { getInterestRate: jest.fn().mockReturnValue(0) };
-  return { service: new TemplateEngineService(prisma, feeEngine), prisma };
+  const rateProvider = sentetikOran();
+  return { service: new TemplateEngineService(prisma, rateProvider), prisma };
 }
 
 function makeTemplateData(
@@ -55,7 +57,7 @@ function makeTemplateData(
     debtors: [],
     claimItems: [],
     totals: { principal: 2500, interest: 0, fees: 0, total: 2500, currency: 'TRY' },
-    interestInfo: { type: 'YASAL', description: '', variableRate: true },
+    interestInfo: { type: 'YASAL', rate: 24, description: 'YILLIK %24,00 (YASAL) değişen oranlarda', variableRate: true },
     caseType: 'CHECK',
     subCategory: 'CEK',
     executionPath: 'HACIZ',

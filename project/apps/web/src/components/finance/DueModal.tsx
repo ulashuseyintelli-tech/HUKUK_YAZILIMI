@@ -33,7 +33,7 @@ export function dueTypeOptionsForMode(existingType?: string) {
 }
 
 const INTEREST_TYPES = [
-  { value: "YASAL", label: "Yasal Faiz (%24)" },
+  { value: "YASAL", label: "Yasal Faiz (değişen oran)" },
   { value: "TICARI_DEGISEN", label: "Ticari Faiz - TCMB Avans (Değişken)" },
   { value: "TICARI_SABIT", label: "Ticari Faiz - Sabit Oran" },
   { value: "OZEL", label: "Özel Oran (Sözleşme)" },

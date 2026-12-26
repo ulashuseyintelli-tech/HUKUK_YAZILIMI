@@ -91,18 +91,6 @@ export class ClaimEngineController {
     );
   }
 
-  // Faiz oranını getir
-  @Get('interest-rate')
-  getInterestRate(
-    @Query('currency') currency: string,
-    @Query('interestType') interestType: string,
-    @Query('date') date?: string,
-  ): { rate: number | null } {
-    const dateObj = date ? new Date(date) : new Date();
-    const rate = this.claimEngineService.getInterestRate(currency, interestType, dateObj);
-    return { rate };
-  }
-
   // Dosya doğrula
   @AllowViewerReadOnlyPost() // saf: dava doğrulama hesabı — DB yazma / denetim izi / dış çağrı yok (servis kaynağı yan etki haritası)
   @Post('validate')

@@ -110,12 +110,6 @@ export class FeeEngineService implements OnModuleInit {
         FAST: { amount: 420.00, label: 'Hızlı Tebligat', description: 'PTT hızlı tebligat' },
         PUBLIC_ANNOUNCEMENT: { amount: null, label: 'İlanen Tebligat', description: 'Gazete ilanı' },
       },
-      interestRates: {
-        TRY: {
-          YASAL: [{ startDate: '2024-01-01', rate: 24 }],
-          TICARI: [{ startDate: '2024-01-01', rate: 48 }],
-        },
-      },
       penalties: {
         bad_check_compensation: { defaultRate: 0.10, maxRate: 0.20, label: 'Karşılıksız Çek Tazminatı' },
       },
@@ -384,39 +378,6 @@ export class FeeEngineService implements OnModuleInit {
       }
     }
     return null;
-  }
-
-  /**
-   * Faiz oranını getir
-   * @deprecated Use interest-engine/RateProviderService instead
-   */
-  getInterestRate(
-    currency: string,
-    interestType: string,
-    date?: Date,
-    tariffYear?: number,
-  ): number {
-    this.logger.warn('fee-engine.getInterestRate() is deprecated. Use interest-engine instead.');
-    
-    const tariff = this.getTariff(tariffYear);
-    if (!tariff) return 24;
-    
-    const currencyRates = tariff.interestRates[currency];
-    if (!currencyRates) return 24;
-    
-    const typeRates = currencyRates[interestType];
-    if (!typeRates || typeRates.length === 0) return 24;
-    
-    const dateStr = (date || new Date()).toISOString().split('T')[0];
-    let applicableRate = typeRates[0].rate;
-    
-    for (const entry of typeRates) {
-      if (entry.startDate <= dateStr) {
-        applicableRate = entry.rate;
-      }
-    }
-    
-    return applicableRate;
   }
 
   /**

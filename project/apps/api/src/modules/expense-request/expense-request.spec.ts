@@ -1,3 +1,4 @@
+import { InterestEngineService } from '@/modules/interest-engine/interest-engine.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException } from '@nestjs/common';
 import { ExpenseRequestService, PaymentInput } from './expense-request.service';
@@ -131,6 +132,8 @@ const mockCaseBalanceService = {
   credit: jest.fn(),
 };
 
+const mockInterestEngine = { previewCalculation: jest.fn() };
+
 const mockJournalWriter = {
   write: jest.fn(),
 };
@@ -202,6 +205,7 @@ describe('ExpenseRequestService - Property Tests', () => {
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: ClientSettlementReadService, useValue: mockClientSettlementReadService },
         { provide: CaseBalanceService, useValue: mockCaseBalanceService },
+        { provide: InterestEngineService, useValue: mockInterestEngine },
         { provide: AccountingJournalWriterService, useValue: mockJournalWriter },
         { provide: TariffService, useValue: mockTariffService },
         { provide: ExpenseNotificationService, useValue: mockExpenseNotificationService },
@@ -585,6 +589,134 @@ describe('ExpenseRequestService - Property Tests', () => {
       // 6 items should be created
       expect(mockPrismaService.expenseRequestItem.create).toHaveBeenCalledTimes(6);
       expectLastRecordedJournalDraft('new-exp-1', '1500');
+    });
+
+    // Owner 25.12.2026: sabit %40 / %24 kaldırıldı; oran hesap motorunun kaynağından, oran yoksa talep oluşmaz.
+    describe('takip öncesi faiz', () => {
+      const overdue = (type: string) => ({
+        ...mockCase, type, currency: 'TRY', claimItems: [], caseDate: new Date('2026-08-10T00:00:00.000Z'),
+        dues: [{ type: 'PRINCIPAL', amount: new Decimal(100000), currency: 'TRY', dueDate: new Date('2026-07-01T00:00:00.000Z') }],
+      });
+
+      it.each([['GENERAL_EXECUTION', 'LEGAL_3095'], ['CHECK', 'COMMERCIAL_AVANS_3095_2_2'], ['BOND', 'COMMERCIAL_AVANS_3095_2_2']])(
+        '%s dosyasında %s oranı kiracının tablosundan istenir; peşin harç o faizle hesaplanır',
+        async (type, interestType) => {
+          mockPrismaService.case.findFirst.mockResolvedValue(overdue(type));
+          mockPrismaService.claimItem = { findMany: jest.fn().mockResolvedValue([]) };
+          mockPrismaService.expenseRequest.findFirst.mockResolvedValue(null);
+          mockPrismaService.expenseRequest.create.mockResolvedValue({ ...mockExpenseRequest, id: 'faiz-1' });
+          mockInterestEngine.previewCalculation.mockResolvedValue({ success: true, data: { estimatedInterest: 2822 } });
+
+          await service.createOpeningExpenseSet('case-1', 'tenant-1', 'user-1');
+
+          expect(mockInterestEngine.previewCalculation).toHaveBeenCalledWith({
+            tenantId: 'tenant-1', principalAmount: 100000, interestType,
+            startDate: '2026-07-01T00:00:00.000Z', endDate: '2026-08-10T00:00:00.000Z',
+          });
+          const base = type === 'CHECK' ? 100000 * 1.103 : 100000;
+          const pesin = mockPrismaService.expenseRequestItem.create.mock.calls.map(([args]: any) => args.data).find((item: any) => /Peşin/.test(item.label));
+          expect(Number(pesin.suggestedAmount)).toBeCloseTo((base + 2822) * 0.005, 2);
+        },
+      );
+
+      describe('kalemin faiz ayarı takip belgesiyle aynı çözülür', () => {
+        const period = { startDate: '2026-07-01T00:00:00.000Z', endDate: '2026-08-10T00:00:00.000Z' };
+        /** Due satırları ve her birine bağlı (onaylı) asıl alacak kalemi. */
+        const linked = (rows: Array<{ amount: number } & Record<string, unknown>>, extra: Record<string, unknown> = {}) => {
+          const claimItems = rows.map(({ amount, ...interest }, i) => ({
+            id: `kalem-${i}`, itemType: 'PRINCIPAL', status: 'ACTIVE', currency: 'TRY', amount: new Decimal(amount), demandedAmount: new Decimal(amount),
+            metadata: { dueSync: { sourceDueId: `due-${i}` } }, ...interest,
+          }));
+          const dues = rows.map(({ amount }, i) => ({ id: `due-${i}`, type: 'PRINCIPAL', amount: new Decimal(amount), currency: 'TRY', dueDate: new Date(period.startDate) }));
+          return { ...overdue('GENERAL_EXECUTION'), claimItems, dues, ...extra };
+        };
+        const open = async (caseRow: any) => {
+          mockPrismaService.case.findFirst.mockResolvedValue(caseRow);
+          mockPrismaService.claimItem = { findMany: jest.fn().mockResolvedValue(caseRow.claimItems) };
+          mockPrismaService.expenseRequest.findFirst.mockResolvedValue(null);
+          mockPrismaService.expenseRequest.create.mockResolvedValue({ ...mockExpenseRequest, id: 'faiz-2' });
+          mockInterestEngine.previewCalculation.mockResolvedValue({ success: true, data: { estimatedInterest: 1000 } });
+          await service.createOpeningExpenseSet('case-1', 'tenant-1', 'user-1');
+          const pesin = mockPrismaService.expenseRequestItem.create.mock.calls.map(([args]: any) => args.data).find((item: any) => /Peşin/.test(item.label));
+          return { calls: mockInterestEngine.previewCalculation.mock.calls.map(([args]: any) => args), pesin: Number(pesin.suggestedAmount) };
+        };
+
+        it('faiz istenmeyen alacakta oran aranmaz; matraha faiz eklenmez', async () => {
+          const { calls, pesin } = await open(linked([{ amount: 100000, interestAccrualStatus: 'NO_INTEREST' }]));
+          expect(calls).toEqual([]);
+          expect(pesin).toBeCloseTo(500, 2);
+        });
+
+        it('sözleşme faizinde kalemde yazılı oran kullanılır', async () => {
+          const { calls, pesin } = await open(linked([{ amount: 100000, interestTypeCode: 'CONTRACTUAL', interestRate: new Decimal(36.5) }]));
+          expect(calls).toEqual([{ tenantId: 'tenant-1', principalAmount: 100000, interestType: 'CONTRACTUAL', fixedRate: 36.5, ...period }]);
+          expect(pesin).toBeCloseTo(505, 2);
+        });
+
+        it('türleri farklı iki asıl alacak kendi oranıyla hesaplanır; aynı türdekiler tek istekte toplanır', async () => {
+          const { calls, pesin } = await open(linked([
+            { amount: 60000, interestTypeCode: 'CONTRACTUAL', interestRate: new Decimal(36.5) },
+            { amount: 30000, interestType: 'YASAL', interestTypeCode: 'LEGAL_3095' },
+            { amount: 10000, interestType: 'YASAL', interestTypeCode: 'LEGAL_3095' },
+          ]));
+          expect(calls).toEqual([
+            { tenantId: 'tenant-1', principalAmount: 60000, interestType: 'CONTRACTUAL', fixedRate: 36.5, ...period },
+            { tenantId: 'tenant-1', principalAmount: 40000, interestType: 'LEGAL_3095', ...period },
+          ]);
+          expect(pesin).toBeCloseTo(510, 2);
+        });
+
+        it('kalem tür taşımıyorsa dosyada seçilmiş tür geçerlidir', async () => {
+          const { calls } = await open(linked([{ amount: 100000 }], { interestType: 'TICARI' }));
+          expect(calls.map((c: any) => c.interestType)).toEqual(['COMMERCIAL_AVANS_3095_2_2']);
+        });
+
+        // 36.500 TL, 15.01 → 15.08.2026: belge ve motor işlemiş faiz kalemindeki %60'ı uygular (12.720 TL), yasal orana düşmez
+        const interestRow = { interestType: null, interestTypeCode: 'CONTRACTUAL', interestRate: new Decimal(60), currency: 'TRY' };
+        const contractual = [{ tenantId: 'tenant-1', principalAmount: 36500, interestType: 'CONTRACTUAL', fixedRate: 60, ...period }];
+
+        it('faiz ayarı işlemiş faiz kaleminde yazılıysa o oran kullanılır; faiz kalemi matraha asıl alacak gibi girmez', async () => {
+          const row = linked([{ amount: 36500 }]);
+          const interest = { id: 'faiz-kalemi', itemType: 'INTEREST', status: 'ACTIVE', amount: new Decimal(500), demandedAmount: new Decimal(500), metadata: null, ...interestRow };
+          const { calls, pesin } = await open({ ...row, claimItems: [...row.claimItems, interest] });
+          expect(calls).toEqual(contractual);
+          expect(pesin).toBeCloseTo((36500 + 1000) * 0.005, 2);
+        });
+
+        it('kalem kaydı olmayan eski dosyada işlemiş faiz Due satırının ayarı kullanılır', async () => {
+          const row = linked([{ amount: 36500 }]);
+          const interest = { id: 'faiz-due', type: 'INTEREST', amount: new Decimal(500), dueDate: new Date(period.startDate), ...interestRow };
+          const { calls, pesin } = await open({ ...row, claimItems: [], dues: [...row.dues, interest] });
+          expect(calls).toEqual(contractual);
+          expect(pesin).toBeCloseTo((36500 + 1000) * 0.005, 2);
+        });
+
+        it('kalem kaydı olmayan eski dosyada Due satırındaki sözleşme oranı kullanılır', async () => {
+          const row = linked([{ amount: 100000 }]);
+          const { calls } = await open({ ...row, claimItems: [], dues: [{ ...row.dues[0], interestType: 'OZEL', interestRate: new Decimal(36.5) }] });
+          expect(calls).toEqual([{ tenantId: 'tenant-1', principalAmount: 100000, interestType: 'CONTRACTUAL', fixedRate: 36.5, ...period }]);
+        });
+
+        it('desteklenmeyen türde hiçbir kayıt yazılmaz; ileti nedeni söyler', async () => {
+          const error = await open(linked([{ amount: 100000, interestType: 'YOKSUN' }])).catch((caught) => caught);
+          expect(error.getStatus()).toBe(409);
+          expect(error.getResponse()).toMatchObject({ code: 'INTEREST_RATE_UNAVAILABLE', reason: 'UNSUPPORTED_INTEREST_TYPE', message: expect.stringContaining('YOKSUN') });
+          expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
+        });
+      });
+
+      it('oran yoksa hiçbir kayıt yazılmaz; ileti nedeni söyler', async () => {
+        mockPrismaService.case.findFirst.mockResolvedValue(overdue('GENERAL_EXECUTION'));
+        mockPrismaService.claimItem = { findMany: jest.fn().mockResolvedValue([]) };
+        mockPrismaService.expenseRequest.findFirst.mockResolvedValue(null);
+        mockInterestEngine.previewCalculation.mockResolvedValue({ success: false, error: { code: 'RATE_NOT_FOUND', message: 'oran yok' } });
+
+        const error = await service.createOpeningExpenseSet('case-1', 'tenant-1', 'user-1').catch((caught) => caught);
+
+        expect(error.getStatus()).toBe(409);
+        expect(error.getResponse()).toEqual({ code: 'INTEREST_RATE_UNAVAILABLE', reason: 'RATE_NOT_FOUND', message: 'Açılış masraf talebi oluşturulmadı: oran yok' });
+        expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
+      });
     });
 
     it('should throw error if expense set already exists for OPENING stage', async () => {

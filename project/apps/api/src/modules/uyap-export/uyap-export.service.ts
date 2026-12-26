@@ -1,11 +1,14 @@
-import { Injectable, BadRequestException, NotFoundException, Optional } from '@nestjs/common';
+import { Injectable, BadRequestException, HttpException, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { UyapXmlBuilderService } from './uyap-xml-builder.service';
 import { UyapCaseMapperService } from './uyap-case-mapper.service';
 import { UyapDocumentService } from './uyap-document.service';
-import { ExportResultDto } from './dto/uyap-export.dto';
+import { exportedClaims, missingInterestWarnings } from './uyap-export-claim-rows';
+import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
+import { requireFilingInterest } from '../template-engine/filing-claims';
+import { ExportResultDto, ExportStop } from './dto/uyap-export.dto';
 
 /** Gerçek kişinin ad VE soyadı ayrı alanlarda (boşluk dışı) kayıtlı mı. Tam ad (`name`) yerine GEÇMEZ. */
 function hasSeparateFullName(person: { firstName?: string | null; lastName?: string | null }): boolean {
@@ -34,6 +37,7 @@ export class UyapExportService {
     private documentService: UyapDocumentService,
     // K-EK-09: yalnız dosya görünüm kapsamı bayrağı açıkken kullanılır; bayrak açık + servis yok → 403 (fail-closed).
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
+    @Optional() private readonly rateProvider: RateProviderService = new RateProviderService(prisma),
   ) {}
 
   /**
@@ -71,6 +75,8 @@ export class UyapExportService {
       errors.push(...validationResult.errors);
       return {
         success: false,
+        code: validationResult.code,
+        reason: validationResult.reason,
         fileName: '',
         fileSize: 0,
         caseCount: 0,
@@ -115,6 +121,8 @@ export class UyapExportService {
     batchName?: string,
     includeDocuments = false,
     actorUserId?: string,
+    /** İndirme (K-3): bir dosya bile geçmezse hiçbiri verilmez; XML de kimlik erişim izi de oluşmaz. */
+    allOrNothing = false,
   ): Promise<ExportResultDto> {
     // K-EK-09: dosya kimlikleri GÖVDEDEN gelir ve güvenilmezdir. Biri bile aktörün kapsamında değilse (ya da yoksa) bütün istek
     // aynı 404'ü alır; kaç dosyanın gizli olduğu söylenmez, XML üretilmez. Bayrak kapalı → ek sorgu yok, bugünkü 400 sürer.
@@ -140,6 +148,7 @@ export class UyapExportService {
     const warnings: string[] = [];
     const errors: string[] = [];
     const validCaseIds: string[] = [];
+    let stop: ExportStop = {};
 
     // Her case için validasyon
     for (const caseId of caseIds) {
@@ -148,6 +157,7 @@ export class UyapExportService {
       if (validationResult.errors.length > 0) {
         const caseInfo = cases.find(c => c.id === caseId);
         errors.push(`${caseInfo?.fileNumber}: ${validationResult.errors.join(', ')}`);
+        if (!stop.code) stop = { code: validationResult.code, reason: validationResult.reason };
       } else {
         validCaseIds.push(caseId);
         warnings.push(...validationResult.warnings.map(w => 
@@ -156,9 +166,10 @@ export class UyapExportService {
       }
     }
 
-    if (validCaseIds.length === 0) {
+    if (validCaseIds.length === 0 || (allOrNothing && errors.length > 0)) {
       return {
         success: false,
+        ...stop,
         fileName: '',
         fileSize: 0,
         caseCount: 0,
@@ -205,9 +216,17 @@ export class UyapExportService {
     isValid: boolean;
     errors: string[];
     warnings: string[];
-  }> {
+  } & ExportStop> {
     const errors: string[] = [];
     const warnings: string[] = [];
+    let stop: ExportStop = {};
+    // Üretilemeyecek dosya: neden, dosya numarasıyla birlikte öteki doğrulama hataları gibi bildirilir
+    const stopWith = (error: unknown) => {
+      if (!(error instanceof HttpException)) throw error;
+      errors.push(error.message);
+      const { code, reason } = error.getResponse() as ExportStop;
+      if (!stop.code) stop = { code, reason };
+    };
 
     const caseData = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
@@ -218,6 +237,7 @@ export class UyapExportService {
           include: { debtor: true },
         },
         dues: true,
+        claimItems: true,
       },
     });
 
@@ -260,9 +280,16 @@ export class UyapExportService {
       }
     }
 
+    // Faiz oranı: takip talebi duruyorsa UYAP dosyası da aynı kod ve nedenle durur
+    await requireFilingInterest(this.prisma, this.rateProvider, tenantId, caseData).catch(stopWith);
+
     // Alacak kalemi kontrolü
-    if (!caseData.dues?.length) {
-      warnings.push('Dosyada alacak kalemi tanımlı değil');
+    try {
+      const rows = exportedClaims({ ...caseData, dues: caseData.dues ?? [], claimItems: caseData.claimItems ?? [] });
+      if (rows.length === 0) warnings.push('Dosyada alacak kalemi tanımlı değil');
+      warnings.push(...missingInterestWarnings(rows));
+    } catch (error) {
+      stopWith(error);
     }
 
     // UYAP birim kodu kontrolü
@@ -272,6 +299,7 @@ export class UyapExportService {
 
     return {
       isValid: errors.length === 0,
+      ...stop,
       errors,
       warnings,
     };

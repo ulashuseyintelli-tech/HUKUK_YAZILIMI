@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto';
 import * as net from 'node:net';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CaseModule } from '../../case/case.module';
@@ -240,6 +241,7 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
     for (const tenantId of tenantIds) {
       await prisma.auditLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
       await prisma.taskHistoryEvent.deleteMany({ where: { tenantId } });
+      await sentetikOranSil(prisma, [tenantId]);
       await prisma.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
     }
     await prisma.$disconnect();
@@ -269,6 +271,7 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
         bankAccounts: { create: setup.accounts.map((account) => ({ ...ACCOUNT, ...(account.iban !== undefined ? { iban: account.iban } : {}), isDefault: account.isDefault })) },
       },
     });
+    await sentetikOranSatirlari(prisma, tenantId);
     if (setup.templates) await templates.seedDefaultTemplates(tenantId);
     const client = await prisma.client.create({
       data: { tenantId, type: 'COMPANY', companyName: 'OEML müvekkil', displayName: 'OEML müvekkil', ...(setup.clientEmail ? { email: setup.clientEmail } : {}) },

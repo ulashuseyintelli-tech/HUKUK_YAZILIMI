@@ -260,11 +260,10 @@ describe("K3-L Faz 2b — taslak belge isteği ve hesap özeti (kaynak kilidi)",
   const source = readFileSync("src/components/claim-item/ProfessionalClaimItemForm.tsx", "utf8");
 
   it("çek tazminatı satırı istemciden GÖNDERİLMEZ; sunucuya yalnız hesap GİRDİSİ gider (Word asıl alacakla aynı kaynaktan)", () => {
-    expect(source).not.toContain("type: 'COMPENSATION'");
-    // PDF: kalem + önizleme aynı kalem.bakiyeTutar'dan
-    expect(source.match(/cekFormationPreview: buildCekPreviewRequest\(kalem, caseDebtors\)/g) ?? []).toHaveLength(1);
-    // Word: önizleme girdisi belgedeki asıl alacak satırıyla AYNI tutardan
-    expect(source).toContain("buildCekPreviewRequest({ ...kalem, bakiyeTutar: asilAlacak?.tutar || kalem.bakiyeTutar || 0 }, caseDebtors)");
+    expect(source).not.toMatch(/type: ['"]COMPENSATION['"]/);
+    // Word, PDF ve XML tek gövdeden gider (davranış: taslak-belge-tek-govde); önizleme girdisi asıl alacak satırıyla AYNI tutardan
+    expect(source.match(/cekFormationPreview: /g) ?? []).toHaveLength(1);
+    expect(source).toContain("cekFormationPreview: buildCekPreviewRequest({ ...kalem, bakiyeTutar: asilAlacak }, caseDebtors)");
   });
 
   it("taslak tazminat takip tutarına / son borca / XML toplamına GİRMEZ (yalnız görsel TASLAK satırı)", () => {
@@ -278,7 +277,7 @@ describe("K3-L Faz 2b — taslak belge isteği ve hesap özeti (kaynak kilidi)",
   });
 
   it("kişisel veri içeren istek gövdesi tarayıcı konsoluna yazılmaz", () => {
-    expect(source).not.toMatch(/console\.log\([^)]*templateData\)/);
+    expect(source).not.toMatch(/console\.log\([^)]*(templateData|govde)\)/);
   });
 });
 
