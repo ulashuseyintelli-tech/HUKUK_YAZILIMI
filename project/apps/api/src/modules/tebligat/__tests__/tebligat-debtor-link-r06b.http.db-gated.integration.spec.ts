@@ -301,4 +301,15 @@ describeDb("FINAL R06b S21 — ekrandan açılan tebligatın borçlusu ve incele
     const { body } = await t.result(id);
     expect([body.reviewRequired, body.message]).toEqual([true, expect.stringContaining("TK 21/2 kararı yok.")]);
   });
+
+  it("incelemedeki sonuç tarihsiz yeniden girilince kayıtlı posta tarihi ve olası son gün korunur (K7)", async () => {
+    const t = await world({ tk21_2Eligibility: null });
+    const id = await t.old({ caseDebtorId: t.caseDebtorId });
+    const first = (await t.result(id, { ilanDate: undefined })).body;
+    const again = (await t.result(id, { ilanDate: undefined, pttResultDate: undefined })).body;
+    expect((await t.row(id)).pttResultDate?.toISOString().slice(0, 10)).toBe("2026-07-22");
+    expect(again.possibleLastDay).toBe(first.possibleLastDay);
+    const occurrences = await db.serviceOccurrence.findMany({ where: { sourceTebligatId: id } });
+    expect(new Set(occurrences.map((row) => row.occurredOn.toISOString().slice(0, 10)))).toEqual(new Set(["2026-07-22"]));
+  });
 });

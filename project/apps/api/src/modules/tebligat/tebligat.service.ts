@@ -531,8 +531,9 @@ export class TebligatService {
 
     updateData.status = status;
     updateData.nextAction = reviewRequired ? null : nextAction;
-    // Olası süre bu tarihten sayılabilir: girilmemiş posta tarihi bugünün tarihiyle doldurulmaz (R06b S21 K7).
-    if (reviewRequired && !dto.pttResultDate) updateData.pttResultDate = null;
+    // Olası süre bu tarihten sayılabilir: girilmemiş posta tarihi bugünün tarihiyle doldurulmaz, önce kaydedilmiş tarih korunur (R06b S21 K7).
+    const keptResultDate: Date | null = reviewRequired && !dto.pttResultDate ? tebligat.pttResultDate ?? null : null;
+    if (reviewRequired && !dto.pttResultDate) updateData.pttResultDate = keptResultDate;
 
     if (tk21Type && !reviewRequired) {
       updateData.tk21Type = tk21Type;
@@ -565,7 +566,7 @@ export class TebligatService {
     const serviceStatus = TEBLIGAT_TO_SERVICE_STATUS[status];
     const shouldSync = !reviewRequired && !!tebligat.caseDebtorId && SYNC_SERVICE_STATUSES.has(serviceStatus);
     const returnReason = status === TebligatStatus.IADE_GELDI ? (PTT_RESULT_TO_RETURN_REASON[dto.pttResult] || "OTHER") : null;
-    const actionDate = dto.pttResultDate ? new Date(dto.pttResultDate) : new Date();
+    const actionDate = dto.pttResultDate ? new Date(dto.pttResultDate) : keptResultDate ?? new Date();
 
     let syncResult: { debtorId: string; addressId: string | null; newStatus: string; channel: string | null; returnReason: string | null } | null = null;
 
