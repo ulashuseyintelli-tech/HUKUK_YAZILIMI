@@ -211,6 +211,12 @@ export interface ReimbursableExpenseCandidate {
   createdAt: string;
 }
 
+/** Kolona kuruşu kuruşuna yazılamayan kalem ya da toplam: yuvarlanıp yazılsa talebin toplamı kalemlerinden farklı olurdu. Caller: create(). */
+const itemAmountInvalid = (label: string) => new BadRequestException({
+  code: 'EXPENSE_ITEM_AMOUNT_INVALID',
+  message: `Masraf kalemi tutarı en fazla iki ondalık haneli ve talebin toplamı en çok 9.999.999.999.999,99 olmalıdır (${label}). Kayıt yapılmadı.`,
+});
+
 @Injectable()
 export class ExpenseRequestService {
   private readonly logger = new Logger(ExpenseRequestService.name);
@@ -535,6 +541,7 @@ export class ExpenseRequestService {
       if (!(Number.isFinite(item.amount) && item.amount > 0)) {
         throw new BadRequestException(`Masraf kalemi tutarı pozitif olmalı (${entry.officeLabel})`);
       }
+      if (new Prisma.Decimal(item.amount).decimalPlaces() > 2) throw itemAmountInvalid(entry.officeLabel);
       const description = (item.description ?? '').trim();
       if (!description) {
         throw new BadRequestException(`"${entry.officeLabel}" kalemi için anlamlı açıklama zorunludur`);
@@ -543,7 +550,9 @@ export class ExpenseRequestService {
     });
 
     // Calculate total
-    const totalAmount = normalizedItems.reduce((sum, item) => sum + item.amount, 0);
+    const exactTotal = normalizedItems.reduce((sum, item) => sum.plus(item.amount), new Prisma.Decimal(0));
+    if (exactTotal.gt('9999999999999.99')) throw itemAmountInvalid('toplam');
+    const totalAmount = exactTotal.toNumber();
 
     const expenseRequest = await this.writeUserExpenseRequest(tenantId, dto.caseId, dto.clientId, options?.idempotencyKey, dto.paidByLawyer ? { userId } : null, dto.closedCaseReason, (clientId) => manualExpenseRequestFingerprint({
       caseId: dto.caseId, clientId, items: normalizedItems,

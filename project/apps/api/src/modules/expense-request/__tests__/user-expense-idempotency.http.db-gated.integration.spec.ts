@@ -256,6 +256,23 @@ describeWithDisposableDb('Elle ve paket masraf talebi istek anahtarı — tekrar
       expect(await prisma.expenseRequest.count({ where: { tenantId, idempotencyKey: key } })).toBe(1);
     });
 
+    it('KURUŞ: ikiden çok ondalık haneli ya da sınırı aşan kalem 400 alır, kayıt yazılmaz; toplam kaydedilen kalemlerin tam toplamıdır', async () => {
+      const before = await footprint();
+      const line = (amount: number) => ({ type: 'DIGER', description: 'Sentetik kalem', amount });
+      for (const items of [Array.from({ length: 5 }, () => line(1.234)), [line(100), line(0.001)], [line(10_000_000_000_000)], [line(9_999_999_999_999), line(9_999_999_999_999)]]) {
+        const res = await manual(manualBody({ idempotencyKey: newKey('kurus-ret'), items }));
+        expect([res.status, res.body.code]).toEqual([400, 'EXPENSE_ITEM_AMOUNT_INVALID']);
+        expect(res.body.message).toMatch(/iki ondalık/);
+      }
+      expect(delta(await footprint(), before)).toEqual({ count: 0, items: 0, journals: 0, credits: 0 });
+
+      const res = await manual(manualBody({ idempotencyKey: newKey('kurus'), paidByLawyer: true, items: [line(0.1), line(0.2)] }));
+      expect(res.status).toBe(201);
+      const row = await prisma.expenseRequest.findUniqueOrThrow({ where: { id: res.body.id }, include: { requestItems: true } });
+      expect([row.totalAmount.toString(), row.requestItems.map((item) => item.finalAmount.toString()).sort()]).toEqual(['0.3', ['0.1', '0.2']]);
+      expect((await prisma.expenseAuditLog.findFirstOrThrow({ where: { expenseRequestId: row.id, action: 'CREATED' } })).details).toMatchObject({ totalAmount: 0.3 });
+    });
+
     it('KALEM SIRASI: aynı kalemlerin sırası değişse de aynı işlemdir (kanonik sıra) → tekrar', async () => {
       const key = newKey('manual-order');
       const first = await manual(manualBody({ idempotencyKey: key }));
