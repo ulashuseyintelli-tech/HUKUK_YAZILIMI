@@ -40,6 +40,8 @@ export interface AdvanceOwnership {
    * `availableAdvanceNote`: tutarın nedeni (sunucunun ret iletisindeki açıklamanın aynısı); yazılacak neden yoksa gelmez.
    */
   clients: { id: string; name: string; linked: boolean; availableAdvance?: string; availableAdvanceNote?: string }[];
+  /** Sahibi belirsiz hareketlerin net eksiği: belirlenene kadar her müvekkilin kullanılabilir avansından ayrılır. Yoksa gelmez. */
+  unownedShortfall?: string;
   rows: AdvanceMovement[];
 }
 

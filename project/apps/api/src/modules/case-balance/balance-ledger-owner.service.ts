@@ -48,9 +48,13 @@ export class BalanceLedgerOwnerService {
       const availableAdvanceNote = limits.own && advanceNotes(limits.available, limits.own);
       return { availableAdvance: limits.available.toFixed(2), ...(availableAdvanceNote ? { availableAdvanceNote } : {}) };
     };
+    // Sahibi belirsiz net eksik (K-1): bugünkü gibi her müvekkilden ayrılır, "incelemede" diye ayrıca gösterilir.
+    const [someClient] = ownership.linkedClientIds;
+    const shortfall = selectionRequired && balance && someClient ? advanceLimits(ownership, someClient, balance)?.own?.unassignedShortfall : undefined;
     return {
       caseId,
       selectionRequired,
+      ...(shortfall?.gt(0) ? { unownedShortfall: shortfall.toFixed(2) } : {}),
       /** Ekran yazım girişlerini buna göre gösterir; yetkiyi yazım uçları ayrıca uygular. */
       canWrite: await isAdvanceActor(this.prisma, tenantId, userId),
       clients: clients.map((c) => ({

@@ -101,6 +101,11 @@ export function AdvanceMovementsSection({ caseId, caseCurrency, account, account
         {data?.canWrite && writing && account && scope && <MovementForm key={fixedCurrency ?? 'secim'} caseId={caseId} fixedCurrency={fixedCurrency} caseCurrency={caseCurrency} data={data} scope={scope} busy={!!inFlight}
           onCancel={() => { clearAdvanceRefusal(scope); setWriting(false); }} onUncertain={refresh}
           onDone={(resend, notification) => { setWriting(false); done(resend ? 'Hareket kaydedildi. Bu, sonucu belirsiz kalan gönderiminizin tekrarıdır; ikinci hareket oluşmadı. Aynı bilgilerle ayrı bir hareket gerekiyorsa yeniden ekleyin.' : `Hareket kaydedildi.${notificationText(notification)}`); }} />}
+        {data?.unownedShortfall && (
+          <p role="note" className="mb-2 rounded border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900">
+            Sahibi belirsiz, incelemede: {formatMoneyString(data.unownedShortfall, account?.exists ? account.currency : caseCurrency)}. Bu tutar, sahibi belirlenene kadar her müvekkilin kullanılabilir avansından ayrılır; borç kaydı değildir.
+          </p>
+        )}
         {data && (data.rows.length === 0 ? <p className="text-sm text-gray-500 py-4 text-center">Avans hareketi yok.</p> : (
           <div className="overflow-auto border rounded-lg">
             <AccountingTable head={<><th>Tarih</th><th>Tür</th><th className="text-right">Tutar</th><th>Açıklama</th><th>Müvekkil</th><th /></>}>

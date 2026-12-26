@@ -85,6 +85,8 @@ export interface ClientAdvance {
   readonly hasUnverifiable: boolean;
   /** Belirsiz satırların net eksiği bu tutardan düşüldü mü? */
   readonly reducedByUnassigned: boolean;
+  /** Düşülen net eksik (artı sayı); sahibi belirlenene kadar her müvekkilden ayrılır. */
+  readonly unassignedShortfall: Prisma.Decimal;
 }
 
 export interface CaseOwnership {
@@ -313,7 +315,7 @@ export async function loadCaseOwnership(
       return {
         spendable: sameCurrency ? own.plus(shortfall) : null,
         ownNegative: own.lt(0),
-        hasDispositionOffset, hasAssignable, hasUnverifiable, reducedByUnassigned: shortfall.lt(0),
+        hasDispositionOffset, hasAssignable, hasUnverifiable, reducedByUnassigned: shortfall.lt(0), unassignedShortfall: shortfall.neg(),
       };
     },
   };

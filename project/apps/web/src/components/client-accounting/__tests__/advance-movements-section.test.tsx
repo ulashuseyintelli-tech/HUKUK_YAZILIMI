@@ -569,6 +569,17 @@ describe('Masraf avansı hareketleri', () => {
     expect(await write({ outcome: 'NOT_PREPARED', reason: 'RECIPIENT_MISSING' })).toBe('Hareket kaydedildi. Müvekkilin e-posta adresi olmadığı için bildirim hazırlanmadı.');
   });
 
+  it('Eski 20: sahibi belirsiz net eksik "incelemede" diye ayrı yazılır; yoksa hiçbir şey yazılmaz', async () => {
+    data = { ...OWNERSHIP, unownedShortfall: '100.00' };
+    show();
+    expect(await screen.findByText(/^Sahibi belirsiz, incelemede:/)).toHaveTextContent(/100,00.*her müvekkilin kullanılabilir avansından ayrılır/);
+    cleanup();
+    data = OWNERSHIP;
+    show();
+    await screen.findByRole('button', { name: 'Müvekkili belirle' });
+    expect(screen.queryByText(/incelemede/)).not.toBeInTheDocument();
+  });
+
   it('belgeli atama: gerekçe ve belge zorunlu; ilk atama önceki kaydı göstermez, düzeltme gösterir; tutar gönderilmez', async () => {
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'Müvekkili belirle' }));
