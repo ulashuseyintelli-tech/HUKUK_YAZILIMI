@@ -1209,3 +1209,13 @@ approval may be requested only after all authorized preparation is complete.
 Current status: OWNER PREPARATION DECISIONS RATIFIED / RECORD PUBLICATION IN
 PROGRESS / LIVE AUTHORITY NONE. This supersedes only the earlier F03 preparation
 decision-card “BEKLİYOR” entries; it does not imply deployment or user acceptance.
+
+## CI1-TIMEOUT60-R01 — owner atomic-publication decision (2026-12-26)
+
+<!-- GOV-COORD-AUTHORITY kind=SEMANTIC_AUTHORITY recordId=CI1-TIMEOUT60-R01-SA01 -->
+
+Owner explicitly authorizes the atomic publication route to resolve the #3488 dependency cycle, preserving tests and security controls. The earlier 45-minute decision is replaced by 60 minutes for jobs.test-suite.timeout-minutes only. This narrowly supersedes the prior 30-minute value recorded by OFFICE-CI-TIMEOUT30-SA01; historical evidence remains unchanged.
+
+Task-bound GO-COMPLETE covers governance implementation, isolated worktree, validation, PR and conditional merge. The owner requires a concrete human-approval handoff when necessary. The canonical publication procedure is the INDEPENDENTLY_APPROVED_ATOMIC_PUBLICATION section of governance-writer-coordination-contract.md; this record alone cannot satisfy its external approval gates. Separate proposed grant: CI1-TIMEOUT60-R01-ATOMIC-EG01.
+
+The implementation preserves test scope, workers, existing security checks and every other timeout. The guard receives only read-only GitHub PR metadata access. R05, live systems, production, databases and other Decision 5 patches are excluded. #3488 is retained as unmerged historical evidence until the atomic delivery succeeds; it does not authorize duplicate execution. Repository effect begins only after independent approval and successful required checks permit merge.
