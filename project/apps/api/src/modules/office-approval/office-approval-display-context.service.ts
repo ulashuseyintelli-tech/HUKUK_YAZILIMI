@@ -90,7 +90,7 @@ export class OfficeApprovalDisplayContextService {
 
   private async caseContext(request: OfficeApprovalRequest, actorUserId: string): Promise<OfficeApprovalCaseContextDto> {
     const tenantId = request.tenantId;
-    let caseId: string | null = null;
+    let caseId: string;
     let claimItemLabel: string | null = null;
 
     if (request.targetType === CLAIM_ITEM_TARGET_TYPE) {
@@ -103,8 +103,10 @@ export class OfficeApprovalDisplayContextService {
       claimItemLabel = (item.description ?? '').trim() || String(item.itemType);
     } else if (CASE_TARGET_TYPES.has(request.targetType)) {
       caseId = request.targetRef;
-    } else if (isLedgerCorrection(request) && intentCaseIdOf(request.savedIntent)) {
-      caseId = intentCaseIdOf(request.savedIntent); // R06b: dosyayı sunucu niyete yazar (APPROVAL_CASE_SOURCES 'INTENT')
+    } else if (isLedgerCorrection(request)) {
+      const intentCaseId = intentCaseIdOf(request.savedIntent);
+      if (!intentCaseId) return NOT_APPLICABLE;
+      caseId = intentCaseId; // R06b: dosyayı sunucu niyete yazar (APPROVAL_CASE_SOURCES 'INTENT')
     } else {
       return NOT_APPLICABLE;
     }

@@ -86,13 +86,17 @@ describe('avans düzeltmesi onayı — bayatlık ve tek talep', () => {
 describe('dayanak evrak', () => {
   it('yalnız bu büronun bu dosyasındaki evrak kabul edilir; seçim yoksa sorgu da yoktur', async () => {
     const caseDocument = { findMany: jest.fn().mockResolvedValue([]) }, portalDocument = { findMany: jest.fn().mockResolvedValue([]) };
-    const db = { caseDocument, portalDocument } as any;
-    for (const id of [undefined, '', 5]) await expect(requireAdvanceEvidence(db, 't', 'c', id)).rejects.toMatchObject({ response: { code: 'ADVANCE_EVIDENCE_INVALID' } });
+    const client = { findMany: jest.fn().mockResolvedValue([]) }, user = { findFirst: jest.fn().mockResolvedValue({ id: 'u' }) };
+    const db = { caseDocument, portalDocument, client, user } as any, scope = { tenantId: 't', caseId: 'c', userId: 'u' };
+    for (const id of [undefined, '', 5]) await expect(requireAdvanceEvidence(db, scope, id)).rejects.toMatchObject({ response: { code: 'ADVANCE_EVIDENCE_INVALID' } });
     expect(caseDocument.findMany).not.toHaveBeenCalled();
-    await expect(requireAdvanceEvidence(db, 't', 'c', 'x')).rejects.toMatchObject({ response: { code: 'ADVANCE_EVIDENCE_INVALID' } });
+    await expect(requireAdvanceEvidence(db, scope, 'x')).rejects.toMatchObject({ response: { code: 'ADVANCE_EVIDENCE_INVALID' } });
     expect(caseDocument.findMany.mock.calls[0][0].where).toEqual({ id: 'x', caseId: 'c', isGenerated: false, case: { tenantId: 't' } });
     expect(portalDocument.findMany.mock.calls[0][0].where).toEqual({ id: 'x', caseId: 'c', tenantId: 't', status: 'APPROVED' });
-    portalDocument.findMany.mockResolvedValue([{ id: 'x', title: 'Dekont', createdAt: new Date(0) }]);
-    await expect(requireAdvanceEvidence(db, 't', 'c', 'x')).resolves.toMatchObject({ id: 'x', title: 'Dekont' });
+    portalDocument.findMany.mockResolvedValue([{ id: 'x', title: 'Dekont', createdAt: new Date(0), clientId: 'm' }]);
+    // Müvekkili kişinin kapsamında olmayan yükleme, hiç yokmuş gibi reddedilir.
+    await expect(requireAdvanceEvidence(db, scope, 'x')).rejects.toMatchObject({ response: { code: 'ADVANCE_EVIDENCE_INVALID' } });
+    client.findMany.mockResolvedValue([{ id: 'm' }]);
+    await expect(requireAdvanceEvidence(db, scope, 'x')).resolves.toEqual({ id: 'x', title: 'Dekont', createdAt: new Date(0) });
   });
 });
