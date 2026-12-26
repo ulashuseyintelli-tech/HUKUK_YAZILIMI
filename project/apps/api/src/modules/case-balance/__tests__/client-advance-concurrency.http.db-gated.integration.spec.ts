@@ -247,12 +247,14 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
       let paymentId = '';
       // Ortak dosyada yanıt dosya toplamını yazmaz (S41); yazımın kendi sonucu sıranın kanıtı olarak hizmetten okunur.
       const service = t.app.get(CaseBalanceService, { strict: false });
-      const writes = [jest.spyOn(service, 'debit'), jest.spyOn(service, 'postExpenseActual')];
+      const debit = jest.spyOn(service, 'debit');
+      const actual = jest.spyOn(service, 'postExpenseActual');
       await rounds({
         setup: async () => {
           await t.opening(0, 5000);
           paymentId = await t.payA(1000);
-          writes.forEach((write) => write.mockClear());
+          debit.mockClear();
+          actual.mockClear();
         },
         first: spend(A, 1000),
         second: () => () => t.reversePayment(paymentId),
@@ -263,13 +265,14 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
           expect(outcome(expense)).toEqual(expenseFirst ? spent : refused);
           // Gider yazıldıysa geri almadan ÖNCE yazılmıştır (6.000 − 1.000): A'yı eksiye düşüren gider değil, sonraki geri almadır.
           if (expenseFirst) {
-            const [{ value }] = writes.flatMap((write) => write.mock.results);
+            const [{ value }] = [...debit.mock.results, ...actual.mock.results];
             expect([(await value).newBalance, expense.body.newBalance]).toEqual([5000, null]);
           }
           expect(await books()).toEqual(expenseFirst ? { a: -1000, b: 5000, file: 4000, rows: 4 } : { a: 0, b: 5000, file: 5000, rows: 3 });
         },
       });
-      writes.forEach((write) => write.mockRestore());
+      debit.mockRestore();
+      actual.mockRestore();
     });
 
     it('gider ↔ geri alma, dosyada başka avans yok: gider önceyse geri alma bugünkü 409 ile reddedilir', async () => {
