@@ -252,6 +252,55 @@ describeWithDisposableDb('Y-60 — taslak takip talebinde müvekkil kimliği sun
       expect({ printed: number.test(text), note: has(text, UNVERIFIED) }).toEqual({ printed: false, note: true });
     });
 
+    describe('karma ve ekli yazım', () => {
+      const HIDDEN_VKN = '9876543217';
+      let hidden: string;
+      beforeAll(async () => {
+        hidden = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', displayName: 'Görevsiz Kurum', companyName: 'Görevsiz Kurum', vkn: HIDDEN_VKN } as never })).id;
+      });
+
+      it.each(PATHS)('takip-talebi/%s: kendi müvekkilinin numarası öteki alandaki kapsam dışı numarayı açmaz', async (path) => {
+        // Hangi alanın basılacağını alacaklının türü seçer; iki tür de, iki yön de denenir.
+        for (const type of ['INDIVIDUAL', 'COMPANY']) {
+          for (const creditor of [{ type, identityNo: TCKN, taxNo: HIDDEN_VKN }, { type, identityNo: HIDDEN_VKN, taxNo: TCKN }]) {
+            const text = await typed('assigned', path, creditor);
+            expect({ path, creditor, hidden: text.includes(HIDDEN_VKN), note: has(text, UNVERIFIED) }).toEqual({ path, creditor, hidden: false, note: true });
+          }
+        }
+        const rows = await audits();
+        expect(new Set(rows.map((row) => `${row.entityId}:${row.decisionResult}`))).toEqual(new Set([`${person}:ALLOW`, `${hidden}:DENY`]));
+        expect(JSON.stringify(rows)).not.toContain(HIDDEN_VKN);
+      });
+
+      it('görevli olunan numara, öteki alan boş kalsa da basılır', async () => {
+        expect((await typed('assigned', 'xml', { identityNo: TCKN, taxNo: HIDDEN_VKN })).includes(TCKN)).toBe(true);
+      });
+
+      it('aynı alanda yan yana yazılan iki numaradan biri kapsam dışıysa alan boş kalır', async () => {
+        const text = await typed('assigned', 'xml', { identityNo: `${TCKN} ${HIDDEN_VKN}` });
+        expect([text.includes(HIDDEN_VKN), has(text, UNVERIFIED)]).toEqual([false, true]);
+      });
+
+      it.each([
+        ['sona ek', `${TCKN}-1`], ['bitişik ek', `${TCKN}1`], ['başa ek', `7${TCKN}`], ['ayraçlı ve ekli', '100 000 001 46 / 1'], ['uzun ek', `${TCKN}-000000000001`],
+        ['tam genişlikte rakam', [...TCKN].map((digit) => String.fromCharCode(0xff10 + Number(digit))).join('')],
+        ['başka yazının rakamları', [...TCKN].map((digit) => String.fromCharCode(0x0660 + Number(digit))).join('')],
+        ['ekli vergi numarası', `${HIDDEN_VKN}-1`], ['ekli pasaport', `${PASSPORT}-1`], ['küçük harfli pasaport', PASSPORT.toLowerCase()],
+      ])('numaraya ek ya da başka yazım denetimi atlatmaz: %s', async (_label, value) => {
+        for (const field of ['identityNo', 'taxNo']) {
+          const text = await typed('unassigned', 'xml', { [field]: value });
+          expect({ field, printed: text.includes(stripWhitespace(value)) || text.includes(stripWhitespace(value.normalize('NFKC'))), note: has(text, UNVERIFIED) })
+            .toEqual({ field, printed: false, note: true });
+        }
+      });
+
+      it('eşleşmeyen ekli değer ve kayıtsız iki alan eskisi gibi basılır, iz yazılmaz', async () => {
+        expect((await typed('unassigned', 'xml', { identityNo: '11111111110-1' })).includes('11111111110-1')).toBe(true);
+        expect((await typed('unassigned', 'xml', { type: 'COMPANY', identityNo: '11111111110', taxNo: '1111111111' })).includes('1111111111')).toBe(true);
+        expect(await audits()).toEqual([]);
+      });
+    });
+
     it('başka büronun kaydı eşleşmez ve etkilenmez', async () => {
       const other = '30000000018';
       await prisma.client.create({ data: { tenantId: otherTenantId, type: 'INDIVIDUAL', displayName: 'Öteki', tckn: other } as never });

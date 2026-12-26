@@ -12,11 +12,20 @@ export type DraftActor = { tenantId: string; userId: string; format: 'PDF' | 'WO
 
 const isMasked = (value?: string): boolean => !!value && value.includes('*');
 
-/** Yazılan değerin kayıtta aranacak biçimleri: olduğu gibi, ayraçsız ve yalnız rakam ("T.C. 100 000 001 46" da eşleşir). */
+/**
+ * Yazılan değerin kayıtta aranacak biçimleri: olduğu gibi, ayraçsız, yalnız rakam ("T.C. 100 000 001 46" da eşleşir), her bir parçası ve
+ * rakamların içindeki bütün 10 / 11 haneli diziler: numaranın başına ya da sonuna yazılan ek ("10000000146-1") eşleşmeyi bozmaz.
+ */
 const lookupForms = (value?: string): string[] => {
-  const raw = value?.trim() ?? '';
-  return [...new Set([raw, raw.replace(/[^\p{L}\p{N}]/gu, ''), raw.replace(/\D/g, '')].filter(Boolean))];
+  const raw = value?.normalize('NFKC').trim() ?? '';
+  const digits = raw.replace(/\D/g, '');
+  const windows = [10, 11].flatMap((size) => Array.from({ length: Math.max(0, digits.length - size + 1) }, (_, at) => digits.slice(at, at + size)));
+  const forms = [raw, raw.replace(/[^\p{L}\p{N}]/gu, ''), digits, ...raw.split(/[^\p{L}\p{N}]+/u), ...windows];
+  return [...new Set(forms.flatMap((form) => [form, form.toUpperCase()]).filter(Boolean))];
 };
+
+/** Olağan rakamlara çevrilemeyen başka yazı rakamı ya da denetlenemeyecek uzunluk: değer kayıtla karşılaştırılamaz. */
+const isUncheckable = (value?: string): boolean => !!value && (value.length > 200 || /[^\P{Nd}0-9]/u.test(value.normalize('NFKC')));
 
 /**
  * Y-60 (owner kararı 16-A): kayıtlı müvekkilin tam TCKN / VKN'si taslak takip talebine YALNIZ sunucuda yazılır.
@@ -95,25 +104,33 @@ export class DraftClientIdentityService {
 
   /** Numarayı kullanıcının yazdığı alacaklı. Maskeli değer ve kapsam dışı müvekkilin numarası kimlik numarası gibi basılmaz. */
   private async checkTyped<T extends TemplateData['creditors'][number]>(creditor: T, actor: DraftActor): Promise<{ creditor: T; notice?: string }> {
-    const blank = { ...creditor, identityNo: undefined, taxNo: undefined };
-    if (isMasked(creditor.identityNo) || isMasked(creditor.taxNo)) return { creditor: blank, notice: `${creditor.name}: numara maskeli gönderildi.` };
-    const numbers = [...new Set([...lookupForms(creditor.identityNo), ...lookupForms(creditor.taxNo)])];
-    if (!numbers.length || (await this.mayPrintTyped(numbers, actor))) return { creditor };
-    return { creditor: blank, notice: `${creditor.name}: numara doğrulanamadı; yetkili incelemesi gerekir.` };
+    if (isMasked(creditor.identityNo) || isMasked(creditor.taxNo)) {
+      return { creditor: { ...creditor, identityNo: undefined, taxNo: undefined }, notice: `${creditor.name}: numara maskeli gönderildi.` };
+    }
+    // Her alan ayrı denetlenir: bir alandaki numaranın yetkisi öteki alana geçmez.
+    const forms = { identityNo: lookupForms(creditor.identityNo), taxNo: lookupForms(creditor.taxNo) };
+    const numbers = [...new Set([...forms.identityNo, ...forms.taxNo])];
+    const refused = numbers.length ? await this.refusedNumbers(numbers, actor) : new Set<string>();
+    const closed = (['identityNo', 'taxNo'] as const).filter((field) => isUncheckable(creditor[field]) || forms[field].some((form) => refused.has(form)));
+    if (!closed.length) return { creditor };
+    return {
+      creditor: { ...creditor, ...Object.fromEntries(closed.map((field) => [field, undefined])) },
+      notice: `${creditor.name}: numara doğrulanamadı; yetkili incelemesi gerekir.`,
+    };
   }
 
-  /** Numara büroda kayıtlı değilse ya da kayıtlardan biri kullanıcının kapsamındaysa basılabilir. Eşleşen her kayıt için iz yazılır. */
-  private mayPrintTyped(numbers: string[], { tenantId, userId, format }: DraftActor): Promise<boolean> {
+  /** Büroda kayıtlı olup eşleştiği kayıtların hiçbiri kullanıcının kapsamında olmayan numaralar. Eşleşen her kayıt için iz yazılır. */
+  private refusedNumbers(numbers: string[], { tenantId, userId, format }: DraftActor): Promise<Set<string>> {
     return this.prisma.$transaction(async (tx) => {
       const matches = await tx.client.findMany({
         where: { tenantId, OR: [{ tckn: { in: numbers } }, { vkn: { in: numbers } }, { identityNo: { in: numbers } }] },
-        select: { id: true },
+        select: { id: true, tckn: true, vkn: true, identityNo: true },
         orderBy: { id: 'asc' },
       });
-      let allowed = matches.length === 0;
-      for (const { id } of matches) {
+      const printable = new Map<string, boolean>();
+      for (const { id, ...columns } of matches) {
         const inScope = await isClientObjectInScope(tx, tenantId, userId, id);
-        allowed ||= inScope;
+        for (const number of Object.values(columns)) if (number) printable.set(number, inScope || !!printable.get(number));
         await this.audit.logInTransaction(tx, {
           tenantId,
           userId,
@@ -125,7 +142,7 @@ export class DraftClientIdentityService {
           metadata: { document: 'TAKIP_TALEBI_TASLAK', format, typedByUser: true },
         });
       }
-      return allowed;
+      return new Set([...printable].filter(([, allowed]) => !allowed).map(([number]) => number));
     });
   }
 
