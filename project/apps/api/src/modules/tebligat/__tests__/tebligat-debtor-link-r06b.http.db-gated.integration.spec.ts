@@ -220,7 +220,7 @@ describeDb("FINAL R06b S21 — ekrandan açılan tebligatın borçlusu ve incele
       ["21/1, imtina", { pttResult: "IMTINA", ilanDate: undefined }],
       ["TK 20", { tk21Type: "TK_20", tk20CompletionMode: "NOTICE_POSTED", tk20CompletionDate: "2026-07-20" }],
     ] as const;
-    it.each(["ESTATE", "PUBLIC_INSTITUTION"].flatMap((type) => CASES.map(([label, body]) => [type, label, body] as const)))(
+    it.each((["ESTATE", "PUBLIC_INSTITUTION"] as const).flatMap((type) => CASES.map(([label, body]) => [type, label, body] as const)))(
       "%s, bilinen adres, %s: rejim ve tebliğ tarihi yazılmaz, olgu ve görev yazılır", async (type, label, body) => {
         const t = await world();
         await db.debtor.update({ where: { id: t.debtorId }, data: { type } });
