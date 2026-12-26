@@ -279,7 +279,10 @@ export async function loadCaseOwnership(
     linkedClientIds,
     ledger,
     hasBrokenSource,
-    dispositionOffsetIds: new Set(rows.filter((row) => isDispositionOffset(row, new Prisma.Decimal(row.amount))).map((row) => row.id)),
+    /** Yalnız gösterim okur; ekstrenin sahiplik çözümü tutara bakmaz. */
+    get dispositionOffsetIds() {
+      return new Set(rows.filter((row) => isDispositionOffset(row, new Prisma.Decimal(row.amount))).map((row) => row.id));
+    },
     hasOtherClient: (clientId) => unknownClient || [...named].some((client) => client !== clientId),
     undeterminedSources: (clientId) => {
       const sources = new Set<ClientStatementCurrencySource>();
