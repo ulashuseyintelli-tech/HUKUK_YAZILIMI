@@ -481,12 +481,14 @@ export class TebligatService {
       serviceOccurredOnOverride,
     } = this.determinePttResultAction(tebligat, dto);
 
-    // Kayıtlı "TK 21/2 uygulanamaz" kararı varken bu rejim ve tarihi sessizce yazılmaz: yalnız olgu kaydedilir, sonuç insan
-    // incelemesine düşer (FINAL R04 ADR-3). Karar yokken davranış değişmez (K7).
+    // TK 21/2 rejimi ve tebliğ sayılma tarihi yalnız "uygulanabilir" kararı ve girilmiş ihbar tarihi varken kesin yazılır; yoksa yalnız olgu
+    // kaydedilir, sonuç insan incelemesine düşer (R06b S21 K7). İhbar tarihi önceki girişte yazılmış olabilir.
     // Tereke / kamu kurumu borçlusunda karar bulunsa da rejim yazılmaz ve sonraki adım önerilmez (R06b S21 K8).
     const suggestsPath = tk21Type === Tk21Type.TK_21_2 || nextAction === TebligatNextAction.MERNIS_TEBLIGAT || nextAction === TebligatNextAction.ILANEN_TEBLIGAT;
     const separate = suggestsPath ? await separateReviewOf(this.prisma, tenantId, tebligat.caseId, tebligat.caseDebtorId) : null;
-    const reviewRequired = tk21Type === Tk21Type.TK_21_2 && (!!separate || (await tk212DecisionOf(this.prisma, tenantId, tebligat)) === "NOT_APPLICABLE");
+    const reviewRequired =
+      tk21Type === Tk21Type.TK_21_2 &&
+      (!!separate || !(dto.ilanDate || tebligat.ilanDate) || (await tk212DecisionOf(this.prisma, tenantId, tebligat)) !== "APPLICABLE");
     // Önceki girişin yazdığı 21/2 rejimi ve tarihi, sonuç incelemeye düşünce ya da başka bir sonuç girilince kalmaz.
     const dropsTk212From = (previous: Tk21Type | null | undefined) => reviewRequired || (previous === Tk21Type.TK_21_2 && tk21Type !== Tk21Type.TK_21_2);
 
@@ -654,7 +656,7 @@ export class TebligatService {
         message:
           (separate
             ? `Muhtara bırakıldı sonucu kaydedildi, ancak ${separate.of} tebligatı ayrı inceleme gerektirir: TK 21/2 rejimi ve tarihi yazılmadı`
-            : "Muhtara bırakıldı sonucu kaydedildi, ancak bu adres için TK 21/2 uygulanamaz kararı kayıtlı: tebliğ rejimi ve tarihi yazılmadı") +
+            : "Muhtara bırakıldı sonucu kaydedildi, ancak TK 21/2 rejimi ve tebliğ tarihi yazılmadı") +
           (withdrawn ? ", borçlunun önceki tebliğ durumu ve tarihi geri alındı" : "") +
           (!remaining
             ? ""
@@ -939,13 +941,14 @@ export class TebligatService {
       // TK m.21/2 kapıya yapıştırma tarihi doğrudan tebliğ tarihidir, +15 gün TK m.20'ye
       // ait bir kuraldır ve buraya YANLIŞLIKLA uygulanıyordu; bkz. legal-time-authority-rebase.md §1.2)
       if (tebligat.addressType === TebligatAddressType.MERNIS) {
-        const ilanTarihi = ilanDate ? new Date(ilanDate) : new Date();
+        // İhbar tarihi yoksa tarih de yoktur; bugünün tarihi yazılmaz, sonuç incelemeye düşer (recordPttResult).
+        const noticeDate = ilanDate ?? tebligat.ilanDate;
 
         return {
           status: TebligatStatus.MUHTARLIGA_BIRAKILDI,
           nextAction: TebligatNextAction.BEKLE,
           tk21Type: Tk21Type.TK_21_2,
-          tebligSayilmaDate: ilanTarihi,
+          tebligSayilmaDate: noticeDate ? new Date(noticeDate) : undefined,
           serviceRegimeCode: ServiceOccurrenceRegimeCode.TK_21_2,
         };
       }

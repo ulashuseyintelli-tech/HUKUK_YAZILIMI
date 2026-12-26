@@ -124,7 +124,9 @@ async function reviewReason(db: Db, tenantId: string, tebligat: ReviewedTebligat
     case "OTHER_TEXT":
       return ["TK 21/2 uygulanabilir kararı tebligattaki adres metni için verilmemiş.", "Adres kartındaki metin tebligattakiyle aynıyken karar girilsin, sonra sonuç yeniden girilsin."];
     case "APPLICABLE":
-      return ["TK 21/2 uygulanabilir kararı kayıtlı.", "Posta sonucunu yeniden girin."];
+      return tebligat.ilanDate
+        ? ["TK 21/2 uygulanabilir kararı kayıtlı.", "Posta sonucunu yeniden girin."]
+        : ["TK 21/2 uygulanabilir kararı kayıtlı, ancak ihbar tarihi girilmemiş.", "Posta sonucunu ihbar tarihiyle yeniden girin."];
     default:
       return ["TK 21/2 kararı yok.", "Kararı görevli avukat adres kartında kaydetsin, sonra sonuç yeniden girilsin."];
   }
