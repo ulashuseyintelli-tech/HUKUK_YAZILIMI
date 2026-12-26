@@ -15,6 +15,7 @@ import * as http from 'supertest';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { AuditService } from '../../audit/audit.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { PortalLoginRateLimitGuard } from '../../auth/guards/login-rate-limit.guard';
@@ -192,6 +193,7 @@ dbDescribe('F09 R03 PR-10 — kapanış kabul senaryosu (gerçek HTTP, portal JW
     uViewer = await person('VIEWER', 'PARTNER', true); // dosyaya bağlı olsa da salt okuyucu
     uOutsider = await person('ADMIN', null, false); // aynı kiracı, dosyaya bağlı değil
     uForeign = await person('USER', 'PARTNER', false, foreign);
+    await proveTestIdentities(db, tenant, [uPrep, uReq, uSel, uM, uP1, uP2, uViewer, uOutsider]); // R06 / S34: onay iki kanıtlı kişi ister
   });
 
   afterEach(async () => {
