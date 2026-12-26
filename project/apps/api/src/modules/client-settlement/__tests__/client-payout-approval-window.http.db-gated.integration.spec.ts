@@ -209,6 +209,34 @@ describeDb('M-4/J-08 payout actor A, 168 hours and idempotency (HTTP + disposabl
     expect(replay.body.data).toMatchObject({ payoutId: paid.body.data.payoutId, idempotentReplay: true });
   });
 
+  it.each([
+    ['onaylayanın kartında TCKN yok', 'karar verenin', () => prisma.lawyer.update({ where: { userId: fixture.actorUserId }, data: { tckn: null } })],
+    ['onaylayanın kişi kartı yok', 'karar verenin', () => prisma.lawyer.update({ where: { userId: fixture.actorUserId }, data: { userId: null } })],
+    ['talep edenin kartında TCKN yok', 'talep edenin', () => prisma.lawyer.update({ where: { userId: fixture.plainUserId }, data: { tckn: null } })],
+  ] as [string, string, () => Promise<unknown>][])('R06b / S34, B2: %s → onaylı talep kesinleşmez, ekran da sunmaz; kayıtlı ödemenin tekrar yanıtı değişmez', async (_label, party, unprove) => {
+    const id = await approved();
+    const cards = await prisma.lawyer.findMany({ where: { userId: { in: [fixture.actorUserId, fixture.plainUserId] } } });
+    await unprove();
+    const before = await financialRows();
+    const refused = await post(`/client-payouts/${id}/finalize`, actors.partner, dto());
+    expect([refused.status, refused.body.code]).toEqual([403, 'APPROVAL_IDENTITY_UNPROVEN']);
+    expect(refused.body.message).toContain(party);
+    expect(refused.body.message).toContain('yeni ödeme talebi');
+    expect(await financialRows()).toEqual(before);
+    const state = async () => (await get(`/office-approvals/${id}`, actors.partner).expect(200)).body.data.payoutExecution.canFinalize;
+    expect(await state()).toBe(false);
+
+    const restore = () => Promise.all(cards.map(({ id: cardId, userId, tckn }) => prisma.lawyer.update({ where: { id: cardId }, data: { userId, tckn } })));
+    await restore();
+    expect(await state()).toBe(true);
+    const paid = await post(`/client-payouts/${id}/finalize`, actors.partner, dto()).expect(201);
+    await unprove();
+    expect(await state()).toBe(true); // ödeme kayıtlı: yalnız önceki sonuç döner
+    const replay = await post(`/client-payouts/${id}/finalize`, actors.partner, dto());
+    expect(replay.body.data).toMatchObject({ payoutId: paid.body.data.payoutId, idempotentReplay: true });
+    await restore();
+  });
+
   it.each([HOURS_168 + 1000, null])('expired or missing original decision date (%s) rejects 409 with unchanged financial rows', async (age) => {
     const id = await approved();
     await setAge(id, age);

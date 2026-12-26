@@ -20,7 +20,7 @@ import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-sc
 import { CreateClientPayoutDto } from './dto/create-client-payout.dto';
 import { ClientSettlementReadService } from './client-settlement-read.service';
 import { payoutLockKey } from './payout-lock';
-import { isSameApprovalIdentity } from '../../common/approval-identity';
+import { APPROVAL_IDENTITY_UNPROVEN, approvalIdentityUnprovenMessage, findUnresolvedApprovalParties, isSameApprovalIdentity } from '../../common/approval-identity';
 import { parseSettlementAmount } from './settlement-amount';
 
 export interface CreatePayoutResult {
@@ -437,6 +437,17 @@ export class ClientPayoutService {
             throw new ConflictException({
               code: 'PAYOUT_APPROVAL_NOT_INDEPENDENT',
               message: 'Bu ödeme talebini talep edenden başka bir yetkili onaylamamış; ödeme yapılamaz. Yeni ödeme talebi açın ve başka bir yetkilinin onayına gönderin.',
+            });
+          }
+          // S34 / B2: kişisi kanıtlanamayan taraf ayrı kişi sayılmaz. Kayıtlı ödemenin tekrarı yukarıda yanıtlanmıştır.
+          const unproven = await findUnresolvedApprovalParties(tx, tenantId, [
+            { party: 'REQUESTER', userId: approval.requesterUserId },
+            { party: 'APPROVER', userId: approval.approverUserId },
+          ]);
+          if (unproven.length) {
+            throw new ForbiddenException({
+              code: APPROVAL_IDENTITY_UNPROVEN,
+              message: `Ödeme yapılmadı. ${approvalIdentityUnprovenMessage(unproven)} Kart bağlanamıyorsa yeni ödeme talebi açıp kişi kartı olan iki ayrı kişiyle onaylatın.`,
             });
           }
         }

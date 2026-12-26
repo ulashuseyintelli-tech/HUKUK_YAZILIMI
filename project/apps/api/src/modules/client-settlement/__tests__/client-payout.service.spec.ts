@@ -12,8 +12,10 @@ import { AuditService } from '../../audit/audit.service';
 import { PayoutApprovalPolicy, payoutApprovalWindow } from '../../office-approval/client-payout-approval.policy';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
 import { payoutLockKey } from '../payout-lock';
+import { syntheticPeople } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 
 const D = (n: number) => new Prisma.Decimal(n);
+const people = syntheticPeople('t1');
 const POSTED_AT = new Date('2026-06-01T00:00:00.000Z');
 
 function payableLine(over: any = {}) {
@@ -103,11 +105,12 @@ function buildPrisma(opts: {
     // (authorization'ı değil, payout iş mantığını kanıtlar) yetkili aktörle çalışmaya devam eder.
     // PAYOUT-APPROVAL-2: isActive/tenantId alanları PayoutApprovalPolicy.assertEligible (finalize testleri) için eklendi.
     user: {
-      findUnique: jest.fn().mockResolvedValue(
-        opts.actorUser === undefined
-          ? { isActive: true, tenantId: 't1', lawyer: { lawyerRank: 'PARTNER', canApproveOfficeActions: false }, staffMember: null }
-          : opts.actorUser,
-      ),
+      // R06b S34: talep eden ve onaylayan ayrı, kanıtlı kişilerdir (sentetik TCKN).
+      findUnique: jest.fn(async ({ where }: any) => {
+        if (opts.actorUser !== undefined && where.id === ACTOR.userId) return opts.actorUser;
+        const person = await people({ where });
+        return { ...person, isActive: true, lawyer: { ...person.staffMember, lawyerRank: 'PARTNER', canApproveOfficeActions: false }, staffMember: null };
+      }),
     },
     $transaction: jest.fn().mockImplementation(async (cb: any) => cb(tx)),
   };

@@ -473,10 +473,17 @@ export class OfficeApprovalService {
       validUntil: window.validUntil,
       approvalExpired: window.expired,
       canFinalize: approved && validIntent && canWrite && await this.isPayoutApproverEligible(actorUserId, req.tenantId) &&
-        (matches || (!recorded && !window.expired)),
+        (matches || (!recorded && !window.expired && await this.hasIndependentProvenApprover(req))),
       canRequestRenewal: approved && validIntent && canWrite && window.expired && !recorded,
       recordedPayoutId: matches ? recorded!.id : null,
     };
+  }
+
+  /** Kesinleştirmenin aradığı iki kişi kuralı (ClientPayoutService.finalize ile aynı); ekran yapılamayacak işlemi sunmaz. Caller: payoutExecutionState. */
+  private async hasIndependentProvenApprover({ requesterUserId, approverUserId, tenantId }: OfficeApprovalRequest): Promise<boolean> {
+    if (!approverUserId || await isSameApprovalIdentity(this.prisma, requesterUserId, approverUserId, tenantId)) return false;
+    const parties = [{ party: 'REQUESTER' as const, userId: requesterUserId }, { party: 'APPROVER' as const, userId: approverUserId }];
+    return (await findUnresolvedApprovalParties(this.prisma, tenantId, parties)).length === 0;
   }
 
   /**
