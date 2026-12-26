@@ -8,6 +8,7 @@ import { hasRecordedExpenseSend } from './expense-send-evidence';
 import { completedExpensePaymentReversalWhere } from './expense-payment-reversal-completed';
 import { EXPENSE_EMAIL_ATTEMPT_ACTIONS } from './opening-expense-email-outcome';
 import {
+  expenseCancelPaymentBlock,
   EXPENSE_PAST_DUE_MARK_STATUSES,
   expenseCurrencyCode,
   expensePastDueMark,
@@ -51,6 +52,8 @@ export interface ExpenseFinanceView {
   paidAmount: number;
   /** UI eligibility hint only; cancellation rechecks real history under the parent lock. */
   hasPaymentHistory?: boolean;
+  /** Karar 19: ödeme geçmişinden doğan iptal engeli (iptal komutunun ret kodu ve metni); engel yoksa `null`. Kural: `expenseCancelPaymentBlock`. */
+  cancelBlock?: { code: string; message: string } | null;
   /**
    * Kalan. Okuma uçlarında (üç görünüm, finans kalemleri) ORTAK kalan hesabıdır (`computeExpenseRemaining`: toplam − ödenen −
    * net mahsup − net iade), sıfırın altı 0'a kırpılır; `remaining` ile aynı değerdir (F07 R03 PR-5).
@@ -241,6 +244,9 @@ export class ExpenseViewService {
       totalAmount,
       paidAmount,
       hasPaymentHistory: Array.isArray(expense.payments) ? expense.payments.length > 0 : undefined,
+      cancelBlock: Array.isArray(expense.payments)
+        ? expenseCancelPaymentBlock({ status: expense.status, paidTotal: new Prisma.Decimal(expense.paidTotal || 0), hasPayment: expense.payments.length > 0 })
+        : undefined,
       remainingAmount: this.shownRemaining(totalAmount, paidAmount, extras),
       items: (expense.requestItems || []).map((item: any) => ({
         code: item.itemCode,

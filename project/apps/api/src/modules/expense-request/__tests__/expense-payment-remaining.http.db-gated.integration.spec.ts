@@ -288,26 +288,24 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal güvenliği: tek kalan, etkin mahsup
       expect((await cancel()).status).toBe(201);
     });
 
-    it('F07 K3: ödemesi tümüyle ters çevrilmiş talepte etkin mahsup / iade yine engeldir; onlar da ters çevrilince iptal geçer, avans ve yevmiye değişmez', async () => {
+    it('Karar 19: ödemesi tümüyle ters çevrilmiş talep, mahsup ve iade de ters çevrilse bile iptal edilemez; hiçbir kayıt değişmez', async () => {
       const offsetId = await applyOffset(300, 'off-hist');
       const reimbursement = await seedPostedReimbursement(db, w, 200);
       expect((await pay(100, 'synthetic-hist')).status).toBe(201);
-      expect((await cancel()).status).toBe(400); // tek etkin ödeme
+      const refused = async () => {
+        const before = await footprint(); const res = await cancel();
+        expect([res.status, res.body.code]).toEqual([400, 'EXPENSE_CANCEL_PAYMENT_HISTORY']); expect(await footprint()).toEqual(before);
+      };
+      await refused(); // tek etkin ödeme
       const payment = await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: w.expenseRequestId } });
       await active.reversePayment(w.tenantId, payment.id, { reason: 'Sentetik ödeme düzeltmesi' }, w.adminId);
-      expect((await cancel()).body.code).toBe('EXPENSE_CANCEL_ACTIVE_OFFSET');
+      await refused();
       await reverseOffset(offsetId, 'off-hist-rev');
-      expect((await cancel()).body.code).toBe('EXPENSE_CANCEL_ACTIVE_REIMBURSEMENT');
       await reimbursement.reverse();
-      const before = await footprint();
+      const settled = await footprint();
       // Kurulumda gönderim anı yok → ters kayıt sonrası durum mevcut kuralla PENDING.
-      expect([before.status, before.paidTotal, before.balance, await remaining()]).toEqual(['PENDING', '0.00', '0.00', '1000.00']);
-      const done = await cancel();
-      expect([done.status, done.body.status]).toEqual([201, 'CANCELLED']);
-      const after = await footprint();
-      expect(after).toEqual({ ...before, status: 'CANCELLED', responseNotes: 'Sentetik iptal gerekçesi', audits: after.audits });
-      expect(after.audits.filter((action) => action === 'CANCELLED')).toHaveLength(1);
-      expect(after.audits).toHaveLength(before.audits.length + 1);
+      expect([settled.status, settled.paidTotal, settled.balance, await remaining()]).toEqual(['PENDING', '0.00', '0.00', '1000.00']);
+      await refused();
     });
 
     describe('B02-EK-2 — açık (kesinleşmemiş) dağıtım satırı varken iptal reddedilir', () => {

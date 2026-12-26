@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, Logger, NotFoundException } from "@nes
 import { DEFAULT_SPECIAL_DAYS } from './default-special-days';
 import { PrismaService } from "../../prisma/prisma.service";
 import { ClientNotificationService } from "../client-notification/client-notification.service";
-import { CLIENT_INACTIVE, isClientInactiveError } from "../client-notification/inactive-client";
+import { CLIENT_INACTIVE, isClientInactiveError, PRE_SEND_CHECK_INCOMPLETE_MESSAGE, PRE_SEND_CHECK_INCOMPLETE_REASON } from "../client-notification/inactive-client";
 import { Cron, CronExpression } from "@nestjs/schedule";
 import { SCHEDULER_TIMEZONE } from "../../common/scheduler-timezone";
 import { reportCronJobFailure } from "../../common/cron-failure-reporting";
@@ -273,11 +273,13 @@ export class GreetingService {
     const day = new Date().toLocaleDateString('sv-SE', { timeZone: SCHEDULER_TIMEZONE });
     const channels: Array<'EMAIL' | 'SMS'> = channel === 'BOTH' ? ['EMAIL', 'SMS'] : [channel as 'EMAIL' | 'SMS'];
     for (const target of channels) {
-      // Stable tenant-scoped claim: same day/event/client/channel is never blindly resent.
+      // Stable tenant-scoped claim: same day/event/client/channel is never blindly resent; only a row refused before the carrier is retried.
       const dedupeKey = `greeting:${JSON.stringify([day, clientId, type, specialDayId ?? null, target])}`;
       const body = target === 'EMAIL' ? message.replace(/\n/g, '<br>') : smsMessage;
+      let notificationId: string | undefined;
       try {
-        const claim = await this.notificationService.claimNotificationSlot(tenantId, userId, { clientId, type: 'TEBRIK', subject, body, dedupeKey }, target);
+        const claim = await this.notificationService.claimNotificationSlot(tenantId, userId, { clientId, type: 'TEBRIK', subject, body, dedupeKey }, target, true);
+        notificationId = claim.notificationId;
         if (claim.kind !== 'ACQUIRED') {
           const sent = claim.kind === 'EXISTING_SENT';
           results.push({ channel: target, sent, success: sent, status: sent ? 'SENT' : claim.kind === 'EXISTING_FAILED' ? 'FAILED' : 'PENDING', notificationId: claim.notificationId, ...(sent ? { alreadySent: true } : {}) });
@@ -294,11 +296,22 @@ export class GreetingService {
           results.push({ channel: target, sent: false, success: false, status: 'FAILED', error: CLIENT_INACTIVE.message });
           continue;
         }
+        if (await this.refusedBeforeCarrier(tenantId, notificationId)) {
+          results.push({ channel: target, sent: false, success: false, status: 'FAILED', notificationId, error: PRE_SEND_CHECK_INCOMPLETE_MESSAGE });
+          continue;
+        }
         results.push({ channel: target, sent: false, success: false, status: 'UNCONFIRMED', error: 'Gönderim doğrulanamadı; bildirim kayıtlarını kontrol edin. Otomatik yeniden gönderilmedi.' });
       }
     }
 
     return results;
+  }
+
+  /** Yalnız kalıcı kayda dayanır: ret satıra yazılamadıysa ya da okunamıyorsa sonuç doğrulanmamış kalır. Caller: sendGreeting. */
+  private async refusedBeforeCarrier(tenantId: string, notificationId?: string): Promise<boolean> {
+    if (!notificationId) return false;
+    const row = await this.prisma.clientNotification.findFirst({ where: { id: notificationId, tenantId }, select: { status: true, errorMessage: true } }).catch(() => null);
+    return row?.status === 'FAILED' && row.errorMessage === PRE_SEND_CHECK_INCOMPLETE_REASON;
   }
 
   /**
@@ -313,7 +326,8 @@ export class GreetingService {
    *  3. shouldRunGreetingNow(...) === false ise atla (saat gelmedi / kapalı / bugün çalıştı).
    *  4. Tebrikleri gönder; SADECE baştan sona hatasız tamamlanırsa lastGreetingRunAt = now
    *     damgalanır (aynı-gün guard). Başarısız/kısmi/belirsiz sonuçta damga YOK.
-   *     Sonraki tick kalıcı kanal claim'ini okur; SENT/PENDING/FAILED otomatik yeniden gönderilmez.
+   *     Sonraki tick kalıcı kanal claim'ini okur; SENT/PENDING/FAILED otomatik yeniden gönderilmez;
+   *     yalnız taşıyıcıya hiç verilmeden reddedilmiş satır yeniden denenir.
    *
    * <remarks>
    * Çağrıldığı yerler:

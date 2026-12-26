@@ -1,5 +1,5 @@
 import { ConflictException } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { CLIENT_STATEMENT_SOURCE_LABELS, type ClientStatementCurrencySource } from './client-statement-currency-guard';
 
 /**
@@ -69,6 +69,24 @@ export interface LedgerOwner {
   readonly clientId: string | null;
 }
 
+/** Ortak dosyada bir müvekkilin yeni gider için kullanabileceği avans (karar 20). Ekstre bakiyesi değildir. */
+export interface ClientAdvance {
+  /**
+   * Müvekkilin satırlarının işaretli toplamı − dağıtımın avans mahsubu − sahibi belirsiz satırların net eksiği.
+   * null: sayılan satırlardan birinin para birimi avans hesabından farklı; farklı para birimleri toplanmaz.
+   */
+  readonly spendable: Prisma.Decimal | null;
+  /** Müvekkilin kendi satırları (mahsup hariç) eksi mi? Eksi `spendable` yalnız belirsiz satırlardan da doğabilir. */
+  readonly ownNegative: boolean;
+  /** Müvekkilin, toplama girmeyen dağıtım mahsubu var mı (karar 68 yanıtsız)? */
+  readonly hasDispositionOffset: boolean;
+  /** Sahibi belgeyle belirlenebilen / kaynağı doğrulanamadığı için belirlenemeyen satır var mı? */
+  readonly hasAssignable: boolean;
+  readonly hasUnverifiable: boolean;
+  /** Belirsiz satırların net eksiği bu tutardan düşüldü mü? */
+  readonly reducedByUnassigned: boolean;
+}
+
 export interface CaseOwnership {
   /** Dosyaya bugün bağlı müvekkiller: `Case.clientId` ∪ `CaseClient` (rol ayrımı yok; K5-A). */
   readonly linkedClientIds: ReadonlySet<string>;
@@ -79,6 +97,8 @@ export interface CaseOwnership {
   hasOtherClient(clientId: string): boolean;
   /** Bu müvekkilin bakiyesinde sahibi belirlenemeyen kaynaklar (sıralı). */
   undeterminedSources(clientId: string): ClientStatementCurrencySource[];
+  /** Müvekkilin harcanabilir avansı; yalnız çağrılınca hesaplanır. Caller: advanceLimits() → avans yeterliliği ve sahip listesi. */
+  clientAdvance(clientId: string, currency: string): ClientAdvance;
 }
 
 const SOURCE_KINDS = { expense_payment: 'EXPENSE_PAYMENT', expense_request: 'EXPENSE_REQUEST', disposition_line: 'DISPOSITION_LINE' } as const;
@@ -89,6 +109,13 @@ export const isSystemRecordSource = (source: string | null | undefined): boolean
 
 /** Sistem öneki taşıyan ama bağı tanınmayan / çelişen satır: elle yazılmış sayılmaz, belgeyle de sahiplendirilmez (K7). */
 const namesSystemRecord = (row: LedgerOwnershipRow) => !row.postingKey?.startsWith('advance-') && isSystemRecordSource(row.source);
+
+/**
+ * Dağıtımın avans mahsubu: `CaseBalance.balance` tutarını artırmaz ve harcanabilir sayılmaz (karar 68 yanıtsız). Sahip durumundan
+ * değil kaynağından tanınır: alacaklısı yazılmamış mahsup belgeyle atanınca `RECORDED` olur. Yalnız artı CREDIT satır dışlanır.
+ */
+const isDispositionOffset = (row: LedgerOwnershipRow, amount: Prisma.Decimal) =>
+  row.type === 'CREDIT' && amount.gt(0) && namesSystemRecord(row) && SYSTEM_SOURCE.exec(row.source ?? '')?.[1] === 'disposition_line';
 
 /** Biçimi tanınmayan (`parseLedgerSourceRef` = null) sistem satırının yine de gösterdiği kayıt; kimlik taşımıyorsa null. */
 function claimedSource(row: LedgerOwnershipRow): (LedgerSourceRef & { readonly conflicting: boolean }) | null {
@@ -120,6 +147,7 @@ function claimedSource(row: LedgerOwnershipRow): (LedgerSourceRef & { readonly c
  * - ClientStatementService → toplam tahakkuk faizinin gösterilebileceği dosyalar (K1-B)
  * - sharedInterestCheck() → etkilenen eski ekstreler ve aylık teslim kapısı (K3-A)
  * - balance-ledger-owner: resolveWriteOwner() → avans yazımı; BalanceLedgerOwnerService → liste ve belgeli atama
+ * - CaseBalanceService.debit() / postExpenseActual() → sahip ve müvekkil bazlı yeterlilik (karar 20)
  * </remarks>
  */
 export async function loadCaseOwnership(
@@ -179,7 +207,7 @@ export async function loadCaseOwnership(
     ? await db.balanceLedger.findMany({
         where: { tenantId, caseBalanceId, ...(until ? { createdAt: { lte: until } } : {}) },
         select: {
-          id: true, type: true, source: true, sourceId: true, postingKey: true,
+          id: true, type: true, source: true, sourceId: true, postingKey: true, amount: true, currency: true,
           owners: { orderBy: { version: 'desc' }, take: 1, select: { clientId: true } },
         },
       })
@@ -260,13 +288,42 @@ export async function loadCaseOwnership(
       if (ledger.some((row) => !row.clientId)) sources.add('BalanceLedger');
       return [...sources].sort();
     },
+    clientAdvance: (clientId, currency) => {
+      const zero = new Prisma.Decimal(0);
+      let own = zero, unassigned = zero;
+      let sameCurrency = true, hasDispositionOffset = false, hasAssignable = false, hasUnverifiable = false;
+      rows.forEach((row, index) => {
+        const owner = ledger[index]; // `ledger` satırlarla aynı sıradadır
+        if (owner.clientId && owner.clientId !== clientId) return;
+        const amount = new Prisma.Decimal(row.amount);
+        if (isDispositionOffset(row, amount)) {
+          if (owner.clientId) hasDispositionOffset = true;
+          return;
+        }
+        if (row.currency !== currency) sameCurrency = false;
+        if (owner.clientId) own = own.plus(amount);
+        else {
+          unassigned = unassigned.plus(amount);
+          if (owner.state === 'UNDETERMINED') hasAssignable = true;
+          else hasUnverifiable = true;
+        }
+      });
+      // Belirsiz net artı kimsenin avansına girmez; net eksi, sahibi belirlenene kadar her müvekkilden düşülür (sahip atanmaz).
+      const shortfall = Prisma.Decimal.min(unassigned, zero);
+      return {
+        spendable: sameCurrency ? own.plus(shortfall) : null,
+        ownNegative: own.lt(0),
+        hasDispositionOffset, hasAssignable, hasUnverifiable, reducedByUnassigned: shortfall.lt(0),
+      };
+    },
   };
 }
 
 /**
  * Dosyanın belgeli sahip atamaları ile dosya ekstresi yazımını sıraya koyar (işlem sonuna kadar) ve kilit ALTINDAKİ veritabanı
  * saatini döner; iki tarafın `createdAt` damgası bu saatten yazılır. İşlemin İLK kilidi olarak alınır: avans / masraf / tahsilat
- * yolları bu anahtarı almaz, dolayısıyla bekleme döngüsü kurulamaz.
+ * yolları bu anahtarı almaz, dolayısıyla bekleme döngüsü kurulamaz. Belgeli atama bundan SONRA dosyanın avans kilidini alır
+ * (`lockCaseAdvance`); avans kilidini tutan hiçbir yol bu anahtarı istememelidir.
  *
  * <remarks>
  * Çağrıldığı yerler:

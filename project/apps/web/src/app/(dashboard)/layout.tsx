@@ -13,12 +13,33 @@ export default function DashboardLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const { loading, isAuthenticated } = useAuth();
+  const { loading, isAuthenticated, sessionUnverified, retrySessionCheck, logout } = useAuth();
 
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
+      </div>
+    );
+  }
+
+  if (!isAuthenticated && sessionUnverified) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4">
+        <div role="alert" className="w-full max-w-md rounded-lg border bg-white p-6 text-center shadow-sm">
+          <h1 className="text-lg font-semibold">Oturumunuz doğrulanamadı</h1>
+          <p className="mt-2 text-sm text-slate-600">
+            Sunucudan yanıt alınamadı; oturumunuz kapatılmadı. Bağlantınızı denetleyip yeniden deneyin.
+          </p>
+          <div className="mt-4 flex justify-center gap-3">
+            <button type="button" onClick={retrySessionCheck} className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-white">
+              Yeniden dene
+            </button>
+            <button type="button" onClick={logout} className="rounded-md border px-4 py-2 text-sm font-medium">
+              Çıkış yap
+            </button>
+          </div>
+        </div>
       </div>
     );
   }

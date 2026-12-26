@@ -86,6 +86,30 @@ export function expenseReservationView(input: {
   };
 }
 
+/**
+ * Karar 19 (07.11.2026 kararı, OFFICE-EXPENSE-CANCEL-3C-SA01) — ödeme görmüş talep iptal edilemez. Kısmi ödeme, tam ödeme ve
+ * TAMAMI GERİ ALINMIŞ ödeme aynı kurala girer: ödenen toplamın sıfır olması ödeme görülmediğini göstermez, ödeme satırına bakılır.
+ * Kuralın tek yeri burasıdır: iptal komutu bununla reddeder, okuma uçları aynı nedeni `cancelBlock` ile verir, ekran onu yazar.
+ * İptal edilmiş talebe uygulanmaz: önceki kuralla iptal edilmiş, ödemesi geri alınmış kayıt olduğu gibi kalır.
+ * `null` yalnız "ödeme engel değil" demektir; öteki iptal koşullarını (yetki, mahsup, iade, dağıtım) komut denetler.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - ExpenseRequestService.cancel() → POST /expense-requests/:id/cancel (karar, talep satırı kilidi altında)
+ * - ExpenseViewService.expenseToFinanceItem() → üç görünüm ve finans kalemleri (dosya satırı)
+ * </remarks>
+ */
+export function expenseCancelPaymentBlock(input: {
+  status: string; paidTotal: Prisma.Decimal; hasPayment: boolean;
+}): { code: string; message: string } | null {
+  if (input.status === 'CANCELLED') return null;
+  if (!input.hasPayment && !input.paidTotal.gt(0) && !['RECEIVED', 'PAID', 'PARTIAL'].includes(input.status)) return null;
+  return {
+    code: 'EXPENSE_CANCEL_PAYMENT_HISTORY',
+    message: 'Ödeme görmüş masraf talebi iptal edilemez; ödemenin tamamı geri alınmış olsa da talep açık kalır ve ödeme geçmişi korunur',
+  };
+}
+
 export interface ExpenseLastEmailAttemptView {
   /** SENT: sağlayıcı kabul etti (alıcıya teslim doğrulanmaz). NOT_SENT: kesin gönderilmedi. UNCERTAIN: sonuç doğrulanamadı. */
   result: 'SENT' | 'NOT_SENT' | 'UNCERTAIN';
