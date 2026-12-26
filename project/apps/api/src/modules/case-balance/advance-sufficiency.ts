@@ -181,6 +181,23 @@ export function ownerChangeImpact(ownership: CaseOwnership, ledgerId: string, fr
   });
 }
 
+const OTHERS_AFFECTED_NOTE = 'Bu belirleme öteki müvekkillerin kullanılabilir avansını da değiştirir.';
+
+/**
+ * Belirsiz satırın eksiği her müvekkilden düşülür (K-1); sahibi belirlenince etkide adı geçmeyen müvekkillerin avansı da değişebilir.
+ * Yalnız bunun olduğu söylenir: kim olduğu ve tutar yazılmaz (K-8). Caller: BalanceLedgerOwnerService.target().
+ */
+export function ownerChangeOthersNote(ownership: CaseOwnership, ledgerId: string, impact: readonly OwnerChangeImpact[], toClientId: string, currency: string): string | undefined {
+  const shown = new Set(impact.map((row) => row.clientId));
+  const changes = [...ownership.linkedClientIds].some((clientId) => {
+    if (shown.has(clientId)) return false;
+    const before = ownership.clientAdvance(clientId, currency).spendable;
+    const after = ownership.clientAdvance(clientId, currency, { ledgerId, clientId: toClientId }).spendable;
+    return !!before && !!after && !before.eq(after);
+  });
+  return changes ? OTHERS_AFFECTED_NOTE : undefined;
+}
+
 /** Eski ve yeni sahibin önce / sonra tutarı; eksiye düşen için açık uyarı. Caller: BalanceLedgerOwnerService (önizleme ve talep yanıtı). */
 export function ownerChangeNote(impact: readonly OwnerChangeImpact[], names: ReadonlyMap<string, string>, currency: string): string {
   const money = (value: string) => `${formatTrAmount(new Prisma.Decimal(value))} ${displayCurrency(currency)}`;

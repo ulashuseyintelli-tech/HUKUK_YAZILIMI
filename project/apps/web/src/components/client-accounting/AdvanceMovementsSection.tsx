@@ -330,6 +330,7 @@ function OwnerForm({ caseId, row, data, onCancel, onDone }: {
               {Number(c.openAmount ?? 0) > 0 && ` · Açık tutar ${formatMoneyString(c.openAmount!, preview.data.currency)}; açık kapanmadan bu müvekkil için yeni gider yazılamaz.`}
             </p>
           ))}
+          {preview.data?.othersNote && <p role="note" className="text-amber-800">{preview.data.othersNote}</p>}
         </div>
       )}
       {data.clients.some((c) => c.id === clientId && c.detached) && (

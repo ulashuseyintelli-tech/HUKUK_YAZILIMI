@@ -39,6 +39,8 @@ export interface AdvanceMovement {
 export interface AdvanceOwnerPreview {
   currency: string;
   clients: { clientId: string; name: string; advanceBefore: string | null; advanceAfter: string | null; openAmount: string | null }[];
+  /** Belirleme, burada adı geçmeyen müvekkillerin avansını da değiştiriyorsa (tutar ve ad içermez). */
+  othersNote?: string;
   note: string;
 }
 export interface AdvanceOwnership {

@@ -16,7 +16,7 @@ import { approvalRequestedMessage } from '../office-approval/office-approval-blo
 import { OfficeApprovalDomainSyncService } from '../office-approval/office-approval-domain-sync.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { listAdvanceEvidence, requireAdvanceEvidence } from './advance-evidence';
-import { advanceLimits, advanceNotes, lockCaseAdvance, ownerChangeImpact, ownerChangeNote, type OwnerChangeImpact } from './advance-sufficiency';
+import { advanceLimits, advanceNotes, lockCaseAdvance, ownerChangeImpact, ownerChangeNote, ownerChangeOthersNote, type OwnerChangeImpact } from './advance-sufficiency';
 import { advanceClientName, assertAdvanceActor, clientSelectionRequired, correctableClient, isAdvanceActor, requireDetachedPeriod, requireLinkedClient } from './balance-ledger-owner';
 import type { AssignBalanceLedgerOwnerDto } from './balance-ledger-owner.dto';
 
@@ -151,8 +151,11 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
   async preview(tenantId: string, caseId: string, ledgerId: string, clientId: unknown, userId: string) {
     if (limited) throw readOnlyRefusal();
     await assertAdvanceActor(this.prisma, tenantId, userId);
-    const { impact, movement, names } = await this.target(this.prisma, tenantId, caseId, ledgerId, clientId);
-    return { currency: movement.currency, clients: impact.map((row) => ({ ...row, name: names.get(row.clientId)! })), note: ownerChangeNote(impact, names, movement.currency) };
+    const { impact, movement, names, othersNote } = await this.target(this.prisma, tenantId, caseId, ledgerId, clientId);
+    return {
+      currency: movement.currency, clients: impact.map((row) => ({ ...row, name: names.get(row.clientId)! })),
+      ...(othersNote ? { othersNote } : {}), note: [ownerChangeNote(impact, names, movement.currency), othersNote].filter(Boolean).join(' '),
+    };
   }
 
   /**
@@ -222,7 +225,7 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`balance-ledger-owner|${tenantId}|${ledgerId}`}, 0))`;
     // Sahip değişince müvekkilin kullanılabilir avansı da değişir: eş zamanlı gider ya eski ya yeni sahipliği bütün olarak görür.
     await lockCaseAdvance(tx, tenantId, caseId);
-    const { ownership, movement, clientId, detached, current, impact, names } = await this.target(tx, tenantId, caseId, ledgerId, dto.clientId);
+    const { ownership, movement, clientId, detached, current, impact, names, othersNote } = await this.target(tx, tenantId, caseId, ledgerId, dto.clientId);
     const unattributedOffset = ownership.unattributedOffsetIds.has(ledgerId);
     if (unattributedOffset && dto.offsetReviewed !== true) {
       throw new ConflictException({
@@ -242,7 +245,7 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
       reason: dto.reason, documentId: document.id,
       display: { clientName: names.get(clientId)!, previousClientName: (current && names.get(current.clientId)) ?? null, documentTitle: document.title },
     };
-    return { intent, createdAt, current, note: ownerChangeNote(impact, names, movement.currency) };
+    return { intent, createdAt, current, note: [ownerChangeNote(impact, names, movement.currency), othersNote].filter(Boolean).join(' ') };
   }
 
   /** Atanabilir hareket, seçilen müvekkil, geçerli sahip kaydı ve değişikliğin etkisi; yalnız okur. Callers: prepare(), preview(). */
@@ -269,7 +272,8 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
     const from = current && current.clientId !== clientId ? current.clientId : null;
     const impact = ownerChangeImpact(ownership, ledgerId, from, clientId, balance.currency);
     const names = await this.clientNames(tx, tenantId, impact.map((entry) => entry.clientId));
-    return { ownership, movement, clientId, detached, current, impact, names };
+    const othersNote = ownerChangeOthersNote(ownership, ledgerId, impact, clientId, balance.currency);
+    return { ownership, movement, clientId, detached, current, impact, names, othersNote };
   }
 
   private async clientNames(db: Prisma.TransactionClient, tenantId: string, ids: string[]): Promise<Map<string, string>> {

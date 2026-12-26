@@ -91,6 +91,21 @@ describeAdvanceDb('R06b — sahip ataması belge ve ikinci kişi ister', () => {
       const debt = await t.legacy(-400);
       expect((await preview(debt, t.b)).body.clients).toEqual([{ clientId: t.b, name: expect.any(String), advanceBefore: '600.00', advanceAfter: '600.00', openAmount: '0.00' }]);
       expect((await preview(debt, t.a)).body.clients).toEqual([{ clientId: t.a, name: expect.any(String), advanceBefore: '-100.00', advanceAfter: '-100.00', openAmount: '100.00' }]);
+      // Belirsiz borç her müvekkilden ayrılıyordu: belirlenince öteki müvekkilin avansı açılır; tutarı ve adı yazılmaz (K-8).
+      const others = await preview(debt, t.b);
+      expect(others.body).toMatchObject({ othersNote: expect.stringContaining('öteki müvekkillerin kullanılabilir avansını da değiştirir'), note: expect.stringContaining('öteki müvekkillerin') });
+      expect(others.body.othersNote).not.toMatch(/\d|Synthetic/);
+      expect((await t.requestOwner(debt, t.b)).body.message).toContain('öteki müvekkillerin');
+      const credit = await t.legacy(500); // bu artı, belirsiz borcu örtüyor: ayrılınca borç öteki müvekkilden yine düşülür
+      expect((await preview(credit, t.b)).body.othersNote).toContain('öteki müvekkillerin');
+    });
+
+    it('öteki müvekkilin avansı değişmiyorsa not yazılmaz', async () => {
+      await t.opening(300, 1000);
+      const credit = await t.legacy(500);
+      const { body } = await preview(credit, t.b);
+      expect(body.clients).toEqual([expect.objectContaining({ clientId: t.b, advanceBefore: '1000.00', advanceAfter: '1500.00' })]);
+      expect([body.othersNote, body.note]).toEqual([undefined, expect.not.stringContaining('öteki')]);
     });
   });
 

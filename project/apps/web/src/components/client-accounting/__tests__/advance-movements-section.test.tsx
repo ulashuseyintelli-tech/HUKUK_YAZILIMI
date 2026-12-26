@@ -25,6 +25,8 @@ let hold: Promise<unknown> | null; // verilirse yazım yanıtı bekletilir
 let listFails: unknown;
 let previewFails: unknown;
 const PREVIEW = { currency: 'TRY', note: 'n', clients: [{ clientId: 'b', name: 'Müvekkil B', advanceBefore: '100.00', advanceAfter: '-50.00', openAmount: '50.00' }, { clientId: 'a', name: 'Müvekkil A', advanceBefore: '0.00', advanceAfter: '150.00', openAmount: '0.00' }] };
+const OTHERS = 'Bu belirleme öteki müvekkillerin kullanılabilir avansını da değiştirir.';
+let othersNote: string | undefined;
 const effect = () => screen.findByText(/^Müvekkil A: /);
 const posts = () => request.mock.calls.filter(([, options]) => options?.method === 'POST')
   .map(([path, options]) => ({ path, key: options.headers?.['Idempotency-Key'], body: JSON.parse(options.body) }));
@@ -36,9 +38,10 @@ beforeEach(() => {
   hold = null;
   listFails = null;
   previewFails = null;
+  othersNote = undefined;
   sessionStorage.clear();
   request = vi.spyOn(apiClient, 'request').mockImplementation(async (path: string, options?: RequestInit) => {
-    if (path.includes('/owner/preview')) { if (previewFails) throw previewFails; return PREVIEW as never; }
+    if (path.includes('/owner/preview')) { if (previewFails) throw previewFails; return { ...PREVIEW, ...(othersNote ? { othersNote } : {}) } as never; }
     if (options?.method !== 'POST') { if (listFails) throw listFails; return data as never; }
     if (hold) return (await hold) as never;
     if (fail) throw fail;
@@ -709,6 +712,19 @@ describe('Masraf avansı hareketleri', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
     expect(await screen.findByText(/etkisi görülmeden talep gönderilemez/)).toBeInTheDocument();
     expect(posts()).toEqual([]);
+  });
+
+  it('belirleme öteki müvekkilleri de etkiliyorsa sunucunun tutarsız notu gösterilir; etkilemiyorsa uydurulmaz', async () => {
+    for (const note of [OTHERS, undefined]) {
+      othersNote = note;
+      show();
+      fireEvent.click(await screen.findByRole('button', { name: 'Müvekkili belirle' }));
+      set('Hareketin müvekkili', 'a');
+      await effect();
+      if (note) expect(within(screen.getByRole('group', { name: 'Avans etkisi' })).getByRole('note')).toHaveTextContent(note);
+      else expect(screen.queryByText(OTHERS)).toBeNull();
+      cleanup();
+    }
   });
 
   it('R06b S13: evrak yalnız dosyanın kayıtlı evrakından seçilir; onay bekleyen talep yazar; dosyada evrak yoksa nedeni görünür', async () => {
