@@ -158,7 +158,7 @@ export class PoaController {
    * POST /api/poa/:id/dismissal-documents
    */
   @Post(":id/dismissal-documents")
-  @UseInterceptors(FileInterceptor("file", { limits: { fileSize: POA_UPLOAD_MAX_BYTES } }))
+  @UseInterceptors(UploadFileInterceptor("file", { limits: { fileSize: POA_UPLOAD_MAX_BYTES } }))
   async receiveDismissal(@Param("id") id: string, @UploadedFile() file: Express.Multer.File, @Body() body: PoaDismissalInput, @Request() req: any) {
     return this.poaService.receiveDismissal(id, file, body, req.user.tenantId, this.actorOf(req));
   }
