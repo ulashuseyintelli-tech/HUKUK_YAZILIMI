@@ -291,4 +291,14 @@ describeDb("FINAL R06b S21 — ekrandan açılan tebligatın borçlusu ve incele
       expect((await t.manual({ addressId: t.addressId })).status).toBe(200);
     });
   });
+
+  it("silinip aynı metinle yeniden eklenen kararsız adreste eski 'uygulanabilir' kararı geçerli sayılmaz (S22)", async () => {
+    const t = await world();
+    const id = await t.old({ caseDebtorId: t.caseDebtorId, addressId: t.addressId });
+    expect((await request(app.getHttpServer()).delete(`/addresses/${t.addressId}`).set("x-test-user-id", w.u.link)).status).toBe(200);
+    const added = await http.post(w.u.link, `/debtors/${t.debtorId}/addresses`, { type: "MERNIS", source: "MERNIS", street: t.street, city: "Ankara" });
+    expect([added.status, added.body.tk21_2Eligibility]).toEqual([201, "UNDETERMINED"]);
+    const { body } = await t.result(id);
+    expect([body.reviewRequired, body.message]).toEqual([true, expect.stringContaining("TK 21/2 kararı yok.")]);
+  });
 });
