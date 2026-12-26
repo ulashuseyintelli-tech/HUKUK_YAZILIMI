@@ -218,7 +218,7 @@ describe('Müvekkil Muhasebesi sayfası — para birimi', () => {
       fireEvent.click(await within(modal).findByRole('button', { name: 'Onay Talebi Oluştur' }));
       await waitFor(() => expect(accounting.requestPayout).toHaveBeenCalledTimes(1));
       expect(accounting.requestPayout.mock.calls[0][0]).toEqual(
-        expect.objectContaining({ caseId: 'caseU', caseClientId: 'ccU', amount: '100', currency: 'USD' }),
+        expect.objectContaining({ caseId: 'caseU', caseClientId: 'ccU', amount: '100.00', currency: 'USD' }),
       );
     });
 
