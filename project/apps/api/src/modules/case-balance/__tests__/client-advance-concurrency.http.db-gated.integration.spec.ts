@@ -8,6 +8,7 @@ jest.mock('pdf-poppler', () => ({
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { clientOffsetLockKey } from '../../client-settlement/expense-remaining-lock';
+import { CaseBalanceService } from '../case-balance.service';
 import { CLIENT_REFUSED, describeAdvanceDb, Row, SPEND_PATHS, useAdvanceLimitWorld } from './client-advance-limit.fixture';
 
 /**
@@ -244,22 +245,33 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
 
     it("gider ↔ A'nın ödemesinin geri alınması: geri alma önceyse gider reddedilir; gider önceyse geri alma dosya yetse de reddedilir (R06b A1)", async () => {
       let paymentId = '';
+      // Ortak dosyada yanıt dosya toplamını yazmaz (S41); yazımın kendi sonucu sıranın kanıtı olarak hizmetten okunur.
+      const service = t.app.get(CaseBalanceService, { strict: false });
+      const debit = jest.spyOn(service, 'debit');
+      const actual = jest.spyOn(service, 'postExpenseActual');
       await rounds({
         setup: async () => {
           await t.opening(0, 5000);
           paymentId = await t.payA(1000);
+          debit.mockClear();
+          actual.mockClear();
         },
         first: spend(A, 1000),
         second: () => () => t.reversePayment(paymentId),
         peerWaits: [true, true],
         verify: async (order, expense, reversal) => {
           const expenseFirst = order === 'free' ? expense.status === 201 : order === 'first';
-          // İkisi birden yazılamaz: A'yı eksiye düşüren düzeltme yalnız belge ve ikinci kişiyle yazılır.
-          expect([outcome(expense), outcome(reversal)]).toEqual(expenseFirst ? [spent, [409, FILE_REFUSED]] : [refused, [201, undefined]]);
-          if (expenseFirst) expect(expense.body.newBalance).toBe(5000);
-          expect(await books()).toEqual(expenseFirst ? { a: 0, b: 5000, file: 5000, rows: 3 } : { a: 0, b: 5000, file: 5000, rows: 3 });
+            // İkisi birden yazılamaz: A'yı eksiye düşüren düzeltme yalnız belge ve ikinci kişiyle yazılır.
+            expect([outcome(expense), outcome(reversal)]).toEqual(expenseFirst ? [spent, [409, FILE_REFUSED]] : [refused, [201, undefined]]);
+            if (expenseFirst) {
+              const [{ value }] = [...debit.mock.results, ...actual.mock.results];
+              expect([(await value).newBalance, expense.body.newBalance]).toEqual([5000, null]);
+            }
+            expect(await books()).toEqual({ a: 0, b: 5000, file: 5000, rows: 3 });
         },
       });
+      debit.mockRestore();
+      actual.mockRestore();
     });
 
     it('gider ↔ geri alma, dosyada başka avans yok: gider önceyse geri alma bugünkü 409 ile reddedilir', async () => {

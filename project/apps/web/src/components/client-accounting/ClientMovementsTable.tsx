@@ -250,7 +250,8 @@ export function ClientMovementsTable({ clientId, currency = 'TRY', cases, classN
           )}
           <p className="text-[11px] text-gray-400">
             Birleşik hareket görünümüdür; tek bir yürüyen bakiye değildir. <strong>Dosya geneli</strong> satırlar
-            (borçlu tahsilatı, masraf/avans hareketi) çoklu alacaklıda doğrudan müvekkile atfedilmez.
+            (borçlu tahsilatı, masraf/avans hareketi) çoklu alacaklıda doğrudan müvekkile atfedilmez. Ortak dosyada
+            yalnız bu müvekkilin masraf/avans hareketleri listelenir.
           </p>
           {data?.expensePaymentReversalsUnavailable && (
             <p role="note" className="text-[11px] text-amber-700">Ödeme geri alma bilgisi bu kurulumda okunamıyor; geri alınmış bir tahsilat bu listede ayrıca görünmez.</p>

@@ -195,6 +195,8 @@ export interface EnqueueEmailIntentParams {
   templateCode: string;
   /** Render CLAIM anında yapılır (posting tx'i şablona bağımlı DEĞİL); token'lar intent'te taşınır. */
   tokens: Record<string, string>;
+  /** Hazırlanır ama kendiliğinden gönderilmez (ortak dosya, S12): toplu kuyruk kurtarma bu satırı atlar. */
+  manualSendOnly?: boolean;
 }
 
 export type QueuedNotificationClaimResult =
@@ -1175,7 +1177,7 @@ export class ClientNotificationService {
         body: "Gerçekleşen masraf bildirimi kuyruğa alındı (henüz gönderilmedi).",
         status: "QUEUED",
         sentById: userId,
-        metadata: { intent: "EMAIL_TEMPLATE", templateCode: params.templateCode, tokens: params.tokens },
+        metadata: { intent: "EMAIL_TEMPLATE", templateCode: params.templateCode, tokens: params.tokens, ...(params.manualSendOnly ? { manualSendOnly: true } : {}) },
         dedupeKey: params.dedupeKey,
       },
       select: { id: true },

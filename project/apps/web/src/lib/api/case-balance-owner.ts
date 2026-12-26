@@ -29,6 +29,8 @@ export interface AdvanceMovement {
   unattributedOffset?: boolean;
   /** Bu hareket için onay bekleyen atama talebi var. */
   pendingApproval?: boolean;
+  /** Tahsilat dağıtımındaki avans mahsubu: kullanılabilir avansa eklenmedi, incelemede. */
+  offsetInReview?: boolean;
   /** En yeni kayıt başta. */
   history: LedgerOwnerRecord[];
 }
@@ -40,26 +42,39 @@ export interface AdvanceOwnerPreview {
 export interface AdvanceOwnership {
   caseId: string;
   selectionRequired: boolean;
+  /** Ortak dosyada yalnız istenen müvekkilin hareketleri geldi; sahip belirleme ve düzeltme bütün hareketlerde yapılır. */
+  narrowed?: boolean;
   /** Sunucu kararı: bu kullanıcı hareket ekleyebilir / müvekkil belirleyebilir. */
   canWrite: boolean;
   /** Hesap rolü ADMIN mi: gerçekleşen masraf ucu ayrıca bunu ister. */
   canPostActualExpense: boolean;
   /**
-   * `linked`: bugün dosyaya bağlı; yeni harekette yalnız bunlar seçilebilir. `detached`: dosyadan ayrılmış, bu dosyada kaydı var; yalnız belgeli düzeltmede. `availableAdvance`: ortak dosyada yeni gider için kullanılabilir tutar
-   * (sunucunun ret sınırıyla aynı; eksi olabilir). Tek müvekkilli dosyada, hesap yokken ya da hesaplanamadığında gelmez.
+   * `linked`: bugün dosyaya bağlı; yeni harekette yalnız bunlar seçilebilir. `detached`: dosyadan ayrılmış, bu dosyada kaydı var; yalnız
+   * belgeli düzeltmede. `availableAdvance`: ortak dosyada yeni gider için kullanılabilir tutar (sunucunun ret sınırıyla aynı; eksi olabilir).
+   * Tek müvekkilli dosyada, hesap yokken, hesaplanamadığında ya da tutarı dosyanın bakiyesi belirlediğinde gelmez; son durumda yalnız
+   * `availableAdvanceNote` gelir.
+   * `offsetInReview`: müvekkilin incelemedeki avans mahsubu toplamı.
    * `availableAdvanceNote`: tutarın nedeni (sunucunun ret iletisindeki açıklamanın aynısı); yazılacak neden yoksa gelmez.
    */
-  clients: { id: string; name: string; linked: boolean; detached?: boolean; availableAdvance?: string; availableAdvanceNote?: string }[];
+  clients: { id: string; name: string; linked: boolean; detached?: boolean; availableAdvance?: string; availableAdvanceNote?: string; offsetInReview?: string }[];
   /** Atamada seçilebilen dosya evrakı; yalnız yazım yetkilisine gelir. */
   documents?: AdvanceEvidence[];
+  /** Sahibi belirsiz hareketlerin net eksiği: belirlenene kadar her müvekkilin kullanılabilir avansından ayrılır. Yoksa gelmez. */
+  unownedShortfall?: string;
   rows: AdvanceMovement[];
 }
+
+/** Gerçekleşen masrafın müvekkile bildirimi (S12); masraf her durumda yazılmıştır. */
+export type ExpenseActualNotification =
+  | { outcome: 'QUEUED_AND_DISPATCHED' | 'QUEUED' | 'PREPARED_NOT_SENT' | 'ALREADY_POSTED_NO_NEW_INTENT' }
+  | { outcome: 'NOT_PREPARED'; reason: 'CLIENT_INACTIVE' | 'RECIPIENT_MISSING' };
 
 const base = (caseId: string) => `/cases/${encodeURIComponent(caseId)}/balance`;
 
 export const caseBalanceOwnerApi = {
-  async get(caseId: string): Promise<AdvanceOwnership> {
-    return (await apiClient.get<AdvanceOwnership>(`${base(caseId)}/ownership`)).data;
+  /** `clientId` verilmezse bütün hareketler istenir; ortak dosyada onu yalnız sahip atayabilen kişi alır. */
+  async get(caseId: string, clientId?: string): Promise<AdvanceOwnership> {
+    return (await apiClient.get<AdvanceOwnership>(`${base(caseId)}/ownership${clientId ? `?clientId=${encodeURIComponent(clientId)}` : ''}`)).data;
   },
   /** Eski ve yeni sahibin önce / sonra avansı; kayıt yazmaz. */
   async previewAssign(caseId: string, ledgerId: string, clientId: string): Promise<AdvanceOwnerPreview> {
@@ -75,9 +90,9 @@ export const caseBalanceOwnerApi = {
     kind: AdvanceMovementKind,
     input: { amount: number; currency: string; description?: string; clientId?: string },
     key: string,
-  ): Promise<{ ledgerId: string }> {
+  ): Promise<{ ledgerId: string; notification?: ExpenseActualNotification }> {
     // `apiClient.post` başlık taşımaz; anahtar başlığı için `request` kullanılır.
-    return apiClient.request<{ ledgerId: string }>(`${base(caseId)}/${kind}`, {
+    return apiClient.request<{ ledgerId: string; notification?: ExpenseActualNotification }>(`${base(caseId)}/${kind}`, {
       method: 'POST',
       ...(kind === 'expense-actual'
         ? { body: JSON.stringify({ ...input, postingKey: key }) }

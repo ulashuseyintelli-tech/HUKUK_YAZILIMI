@@ -60,6 +60,11 @@ describeDb("K-EK-09 — masraf avansı yazım uçları dosya görünüm kapsamı
     await db.lawyer.updateMany({ where: { tenantId: w.tA }, data: { lawyerRank: "PARTNER" } });
     for (const userId of [w.u.nobody, w.u.admin, w.u.allow, w.u.creator]) await db.lawyer.create({ data: { tenantId: w.tA, userId, name: "Av", surname: "P3", lawyerRank: "PARTNER" } });
     await db.lawyer.create({ data: { tenantId: w.tB, userId: w.v.allow, name: "Av", surname: "P3", lawyerRank: "PARTNER" } });
+    // Gider yalnız müvekkili bağlı dosyada yazılır (R06b A4): her dosyanın bir müvekkili vardır.
+    for (const tenantId of [w.tA, w.tB]) {
+      const { id: clientId } = await db.client.create({ data: { tenantId, type: "INDIVIDUAL", firstName: "Synthetic", lastName: "Alacakli" } });
+      await db.case.updateMany({ where: { tenantId, clientId: null }, data: { clientId } });
+    }
     adminLink = (await db.user.create({ data: { tenantId: w.tA, email: `avansyaz-adminlink-${w.suffix}@example.test`, name: "adminlink", surname: "P3", role: "ADMIN" } })).id;
     const card = await db.lawyer.create({ data: { tenantId: w.tA, userId: adminLink, name: "Av", surname: "P3", lawyerRank: "PARTNER" } });
     await db.caseLawyer.create({ data: { caseId: w.c.c4, lawyerId: card.id } });
@@ -74,6 +79,9 @@ describeDb("K-EK-09 — masraf avansı yazım uçları dosya görünüm kapsamı
       await db.accountingJournalEntry.deleteMany({ where }).catch(() => undefined);
       await db.balanceLedger.deleteMany({ where }).catch(() => undefined);
       await db.caseBalance.deleteMany({ where }).catch(() => undefined);
+      await db.clientNotification.deleteMany({ where });
+      await db.case.updateMany({ where, data: { clientId: null } });
+      await db.client.deleteMany({ where });
     });
     await db?.$disconnect();
   });

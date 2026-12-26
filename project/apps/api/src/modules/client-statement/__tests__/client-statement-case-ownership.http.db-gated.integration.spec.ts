@@ -610,7 +610,7 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     expect(active.map((s) => [s.clientId, Number(s.closingBalance)]).sort()).toEqual([[w.clientId, 5000], [b.clientId, 200]].sort());
   });
 
-  it('aynı veri, bütün yüzeyler: üretim yanıtı = detay = liste = belge modeli = PDF tanımı; dosya geneli avans ayrı kalır', async () => {
+  it('aynı veri, bütün yüzeyler: üretim yanıtı = detay = liste = belge modeli = PDF tanımı; cari müvekkilin kendi avansını verir', async () => {
     await addB();
     await pay(b.requestId, 200, '2026-10-10T10:00:00.000Z');
     await pay(w.expenseRequestId, 400, '2026-10-11T10:00:00.000Z');
@@ -628,15 +628,19 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     expectNoTraceOfB([render, document]);
     expect((await app.get(ClientStatementPdfService, { strict: false }).render(render, 'ACTIVE')).subarray(0, 4).toString()).toBe('%PDF');
 
-    // Cari özet aynı verinin müvekkile özgü bileşenlerini verir; dosya geneli avans ayrı bölümdedir ve iki müvekkilde aynıdır.
+    // Cari özet aynı verinin müvekkile özgü bileşenlerini verir; ortak dosyada avans da müvekkilin kendi kayıtlı avansıdır (S41).
     expect(balances(await statement(b.clientId))).toEqual([0, 200]);
     for (const [clientId, payable, paid] of [[w.clientId, 5000, 400], [b.clientId, 0, 200]] as const) {
       const summary = await http.get(w.adminId, `/clients/${clientId}/accounting/summary?currency=TRY`);
       expect(summary.status).toBe(200);
       const { clientScoped, caseScopedContext } = summary.body.data;
-      expect([clientScoped.payableNet, clientScoped.expensePaid, caseScopedContext.advanceBalance].map(Number)).toEqual([payable, paid, 600]);
+      expect([clientScoped.payableNet, clientScoped.expensePaid, caseScopedContext.advanceBalance].map(Number)).toEqual([payable, paid, paid]);
     }
     const caseBalance = await http.get(w.adminId, `/cases/${w.caseId}/balance`);
-    expect([caseBalance.status, Number(caseBalance.body.balance)]).toEqual([200, 600]); // dosya toplamı: iki müvekkilin ödemesi
+    expect([caseBalance.status, caseBalance.body.balance]).toEqual([200, null]); // dosya toplamı ortak dosyada yazılmaz (S41 / K-8)
+    expect(Number((await db.caseBalance.findUniqueOrThrow({ where: { caseId: w.caseId } })).balance)).toBe(600); // iki müvekkilin ödemesi
+    for (const [clientId, own] of [[w.clientId, '400.00'], [b.clientId, '200.00']] as const) {
+      expect((await http.get(w.adminId, `/cases/${w.caseId}/balance?clientId=${clientId}`)).body).toMatchObject({ balance: null, advanceShared: { registered: own } });
+    }
   });
 });

@@ -85,6 +85,8 @@ export interface ClientAdvance {
   readonly hasUnverifiable: boolean;
   /** Belirsiz satırların net eksiği bu tutardan düşüldü mü? */
   readonly reducedByUnassigned: boolean;
+  /** Düşülen net eksik (artı sayı); sahibi belirlenene kadar her müvekkilden ayrılır. */
+  readonly unassignedShortfall: Prisma.Decimal;
 }
 
 export interface CaseOwnership {
@@ -97,6 +99,8 @@ export interface CaseOwnership {
   readonly hasBrokenSource: boolean;
   /** Alacaklısı yazılmamış eski avans mahsupları: sahibi kayıttan türemez, ayrı incelenir (R06b S13). */
   readonly unattributedOffsetIds: ReadonlySet<string>;
+  /** Dağıtımın avans mahsubu satırları: harcanabilir sayılmaz, "incelemede" gösterilir (S7). */
+  readonly dispositionOffsetIds: ReadonlySet<string>;
   /** Bu müvekkilden başkasının izi var mı (adı bilinen ya da artık bulunamayan)? */
   hasOtherClient(clientId: string): boolean;
   /** Bu müvekkilin bakiyesinde sahibi belirlenemeyen kaynaklar (sıralı). */
@@ -282,12 +286,17 @@ export async function loadCaseOwnership(
     return { id: row.id, state: owner ? 'DERIVED' : 'SOURCE_UNVERIFIED', clientId: owner ?? null };
   });
 
+  let offsetIds: Set<string> | undefined;
   return {
     linkedClientIds,
     namedClientIds: named,
     ledger,
     hasBrokenSource,
     unattributedOffsetIds,
+    /** Yalnız gösterim okur; ekstrenin sahiplik çözümü tutara bakmaz. İlk okunuşta bir kez ayıklanır (satır başına sorulur). */
+    get dispositionOffsetIds() {
+      return offsetIds ??= new Set(rows.filter((row) => isDispositionOffset(row, new Prisma.Decimal(row.amount))).map((row) => row.id));
+    },
     hasOtherClient: (clientId) => unknownClient || [...named].some((client) => client !== clientId),
     undeterminedSources: (clientId) => {
       const sources = new Set<ClientStatementCurrencySource>();
@@ -327,7 +336,7 @@ export async function loadCaseOwnership(
       return {
         spendable: sameCurrency ? own.plus(shortfall) : null,
         ownNegative: own.lt(0),
-        hasDispositionOffset, hasAssignable, hasUnverifiable, reducedByUnassigned: shortfall.lt(0),
+        hasDispositionOffset, hasAssignable, hasUnverifiable, reducedByUnassigned: shortfall.lt(0), unassignedShortfall: shortfall.neg(),
       };
     },
   };

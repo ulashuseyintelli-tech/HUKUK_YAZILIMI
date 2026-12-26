@@ -164,7 +164,7 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
       const debit = await write('debit', { clientId: clientB, amount: 40 });
       const actual = await write('expense-actual', { clientId: clientB, amount: 25 });
       expect([credit.status, debit.status, actual.status]).toEqual([201, 201, 201]);
-      expect(actual.body.notification).toEqual({ outcome: 'RECIPIENT_SCOPE_AMBIGUOUS' }); // yeni gönderim kuralı üretilmez
+      expect(actual.body.notification).toEqual({ outcome: 'NOT_PREPARED', reason: 'RECIPIENT_MISSING' }); // S12: sentetik müvekkilin e-posta adresi yok
       for (const res of [credit, debit, actual]) {
         expect((await owners(res.body.ledgerId)).map((o) => [o.clientId, o.basis, o.version, o.createdById, o.tenantId])).toEqual([[clientB, 'SELECTED', 1, w.adminId, w.tenantId]]);
         await inOctober(res.body.ledgerId);
@@ -366,8 +366,12 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
       const partnerView = await http.get(await partner(), `/cases/${w.caseId}/balance/ownership`);
       expect([partnerView.status, partnerView.body.canWrite, partnerView.body.canPostActualExpense]).toEqual([200, true, false]);
       expect((await write('expense-actual', { clientId: clientB }, null, await partner())).status).toBe(403);
-      const reader = await http.get(await createWorldUser(db, w, 'okur'), `/cases/${w.caseId}/balance/ownership`);
-      expect([reader.status, reader.body.canWrite, reader.body.rows.length]).toEqual([200, false, res.body.rows.length]);
+      // Sahip atayamayan kişi ortak dosyanın bütün hareketlerini alamaz; seçtiği müvekkilinkileri okur (S41 / K-8).
+      const readerId = await createWorldUser(db, w, 'okur');
+      const reader = await http.get(readerId, `/cases/${w.caseId}/balance/ownership`);
+      expect([reader.status, reader.body.code, reader.body.rows]).toEqual([403, 'ADVANCE_SHARED_CASE', undefined]);
+      const own = await http.get(readerId, `/cases/${w.caseId}/balance/ownership?clientId=${w.clientId}`);
+      expect([own.status, own.body.canWrite, own.body.rows.map((r: Row) => r.id)]).toEqual([200, false, [derived]]);
       expect(res.body.clients.map((c: Row) => c.id).sort()).toEqual([w.clientId, clientB].sort());
       const states = Object.fromEntries(res.body.rows.map((r: Row) => [r.id, [r.state, r.clientId, r.assignable]]));
       expect(states).toEqual({

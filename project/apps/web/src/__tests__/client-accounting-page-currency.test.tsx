@@ -297,4 +297,43 @@ describe('Müvekkil Muhasebesi sayfası — para birimi', () => {
       expect(cardValue('Masraf/Avans Bakiyesi').value).toBe('₺600,00');
     });
   });
+
+  describe('S41 — ortak dosyada avans kartı', () => {
+    beforeEach(() => {
+      nav.search = 'caseId=caseT';
+      // Müvekkil carisi, müvekkilin bütün dosyalarını görmeyen kişiye 403 verir; kart ona bağlı değildir.
+      accounting.getClientSummary.mockRejectedValue(new Error('Müvekkil toplamını görme yetkiniz yok.'));
+    });
+    const open = async (advanceShared: unknown) => {
+      accounting.getCaseBalance.mockResolvedValue({ exists: true, balance: null, currency: 'TRY', advanceShared });
+      renderPage();
+      await waitForCards();
+      expect(accounting.getCaseBalance).toHaveBeenCalledWith('caseT', 'c1');
+      expect(accounting.getClientSummary).not.toHaveBeenCalled();
+      return cardValue('Masraf/Avans Bakiyesi');
+    };
+
+    it('müvekkilin kayıtlı ve kullanılabilir avansı yazılır; dosya toplamı yazılmaz', async () => {
+      expect(await open({ registered: '1000.00', available: '900.00', reason: 'Sentetik neden.' }))
+        .toEqual({ value: '₺1.000,00', sub: 'Kullanılabilir: ₺900,00. Sentetik neden.' });
+    });
+
+    it('hesaplanamayan avansta sayı uydurulmaz, neden yazılır', async () => {
+      expect(await open({ registered: null, available: null, reason: 'Hesaplanamadı.' })).toEqual({ value: '—', sub: 'Hesaplanamadı.' });
+    });
+
+    it('müvekkilin avansı okunamazsa tutar yerine hata yazar', async () => {
+      accounting.getCaseBalance.mockRejectedValue(new Error('Bağlantı kesildi'));
+      renderPage();
+      await waitFor(() => expect(sectionOf('Masraf/Avans Bakiyesi').textContent).toContain('Yüklenemedi.'));
+    });
+
+    it('tek müvekkilli dosyada müvekkil carisi reddedilse de avans kartı tutarı gösterir', async () => {
+      accounting.getCaseBalance.mockResolvedValue({ exists: true, balance: '700', currency: 'TRY' });
+      renderPage();
+      await waitForCards();
+      expect(cardValue('Masraf/Avans Bakiyesi').value).toBe('₺700,00');
+      expect(accounting.getClientSummary).not.toHaveBeenCalled();
+    });
+  });
 });

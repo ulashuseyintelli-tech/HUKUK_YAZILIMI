@@ -1,0 +1,155 @@
+// Modül grafiği pdf-poppler'a uzanır; paket Linux'ta yükleme anında process.exit(1) verir (CI emsali).
+jest.mock('pdf-poppler', () => ({
+  convert: async () => {
+    throw new Error('pdf-poppler is stubbed in unit tests');
+  },
+}));
+
+import { INestApplication } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import * as request from 'supertest';
+import { buildScopeApp, scopeFlag } from '../../../../test/p3-scope-world';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { CaseBalanceModule } from '../../case-balance/case-balance.module';
+import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, RemainingWorld } from '../../expense-request/__tests__/expense-remaining-world.fixture';
+import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
+import { CasePolicyEngine } from '../../policy-engine/case-policy-engine.service';
+import { PolicyEngineModule } from '../../policy-engine/policy-engine.module';
+import { UyapModule } from '../../uyap/uyap.module';
+import { StageTriggerModule } from '../stage-trigger.module';
+
+/**
+ * R06b A3 — UYAP hazırlığı dosya toplamı yetti diye "yeterli" demez: masrafı ödeyecek müvekkil belirsizse (birden çok müvekkil, hiç
+ * müvekkil) ya da avans TL değilse sonuç hazır değildir ve nedeni yazılır. Öteki müvekkilin parasını ele veren tutar yazılmaz.
+ * Hazırlık gönderim yapmaz ve gönderim yetkisi bildirmez. Gerçek HTTP + tek kullanımlık PostgreSQL; bütün kayıtlar sentetiktir.
+ */
+const url = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !url) throw new Error('UYAP prepare payer requires TEST_DATABASE_URL in CI.');
+const describeDb = url ? describe : describe.skip;
+const SHARED =
+  'Dosyada birden çok müvekkil var; bu masrafı hangi müvekkilin ödeyeceği belirlenmediği için masraf avansı yeterli sayılmadı. ' +
+  'Müvekkillerin kullanılabilir avansını dosyanın avans hareketlerinden kontrol edin.';
+
+describeDb('A3 — UYAP hazırlığında masrafı ödeyecek müvekkil (gerçek HTTP + tek kullanımlık PostgreSQL)', () => {
+  jest.setTimeout(300_000);
+  const uyapFlag = scopeFlag('UYAP_AVAILABLE');
+  let db: PrismaClient;
+  let app: INestApplication;
+  let w: RemainingWorld;
+  let actor: string;
+  let lawyerId: string;
+
+  const post = (path: string, body: object = {}) =>
+    request(app.getHttpServer()).post(`/cases/${w.caseId}/${path}`).set('x-test-user-id', actor).set('Idempotency-Key', randomUUID()).send(body);
+  const credit = async (amount: number, clientId?: string, currency = 'TRY') => {
+    const res = await post('balance/credit', { amount, currency, source: 'manual', ...(clientId ? { clientId } : {}) });
+    expect([res.status, res.body.code]).toEqual([201, undefined]);
+  };
+  const prepare = async () => {
+    const res = await post('uyap/prepare');
+    expect(res.status).toBe(201);
+    expect(JSON.stringify(res.body)).not.toMatch(/[Gg]önderim yapabilirsiniz/);
+    expect(await db.uyapRequestLog.count({ where: { caseId: w.caseId } })).toBe(0);
+    const { cpeTraceId: _trace, ...body } = res.body as Record<string, any>;
+    return body;
+  };
+  const addPoa = async (clientId: string) => {
+    const poa = await db.clientPowerOfAttorney.create({
+      data: { tenantId: w.tenantId, clientId, dateIssued: new Date('2026-01-10'), status: 'ACTIVE', isActive: true, isLimited: false, scopeType: 'GENEL' },
+    });
+    await db.poaLawyer.create({ data: { tenantId: w.tenantId, poaId: poa.id, lawyerId } });
+  };
+  const addB = async () => {
+    const { id } = await db.client.create({ data: { tenantId: w.tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Ortakalacakli' } });
+    await db.caseClient.create({ data: { caseId: w.caseId, clientId: id, role: 'ORTAK_ALACAKLI' } });
+    await addPoa(id);
+    return id;
+  };
+
+  beforeAll(async () => {
+    uyapFlag.on();
+    db = new PrismaClient({ datasources: { db: { url } } });
+    await db.$connect();
+    app = await buildScopeApp(() => db, [ExpenseRequestModule, CaseBalanceModule, StageTriggerModule, UyapModule, PolicyEngineModule]);
+  });
+  afterAll(async () => {
+    uyapFlag.restore();
+    await app?.close();
+    await db.$disconnect();
+  });
+  beforeEach(async () => {
+    w = await createRemainingWorld(db);
+    actor = await createWorldUser(db, w, 'ortak');
+    lawyerId = (await db.lawyer.create({ data: { tenantId: w.tenantId, userId: actor, name: 'Synthetic', surname: 'Ortak', lawyerRank: 'PARTNER' } })).id;
+    await addPoa(w.clientId);
+    await db.costPackage.create({
+      data: { tenantId: w.tenantId, code: 'UYAP_PRE', name: 'Sentetik paket', isSystem: true, items: { create: [{ itemCode: 'SABIT', label: 'Sabit', defaultAmount: 700, sortOrder: 1 }] } },
+    });
+    await db.expenseRequest.deleteMany({ where: { tenantId: w.tenantId } }); // masraf kapısı geçilmiş
+  });
+  afterEach(async () => {
+    await db.poaLawyer.deleteMany({ where: { tenantId: w.tenantId } });
+    await db.clientPowerOfAttorney.deleteMany({ where: { tenantId: w.tenantId } });
+    await db.costPackage.deleteMany({ where: { tenantId: w.tenantId } });
+    await cleanupRemainingWorld(db, w);
+  });
+
+  it('tek müvekkil: kendi avansı yetiyorsa hazır, yetmiyorsa masraf penceresi', async () => {
+    await credit(699.99);
+    expect(await prepare()).toMatchObject({ action: 'OPEN_EXPENSE_MODAL', blockReason: 'Yetersiz bakiye. Gerekli: 700,00 TL, Mevcut: 699,99 TL' });
+    await credit(0.01);
+    expect(await prepare()).toEqual({
+      action: 'READY', caseStatus: 'READY_FOR_UYAP',
+      suggestion: { title: 'Masraf kontrolü tamamlandı', description: 'Masraf avansı yeterli (700,00 TL). Bu sonuç UYAP gönderimi yapmaz; gönderim yetkisi ayrıca denetlenir.', packageCode: 'UYAP_PRE' },
+    });
+  });
+
+  it('ortak dosya: dosya toplamı ve bir müvekkilin avansı yetse de hazır denmez; öteki müvekkilin tutarı yazılmaz', async () => {
+    const b = await addB();
+    await credit(100, w.clientId);
+    await credit(5000, b);
+    const body = await prepare();
+    expect(body).toEqual({ action: 'BLOCKED', blockReason: SHARED, suggestion: { title: 'Masrafı ödeyecek müvekkil belirsiz', description: SHARED } });
+    expect(JSON.stringify(body)).not.toMatch(/\d/);
+  });
+
+  it('ortak dosyada toplam da yetmiyorsa masraf penceresi açılır ama dosya toplamı yazılmaz', async () => {
+    const b = await addB();
+    await credit(100, w.clientId);
+    await credit(123, b);
+    const body = await prepare();
+    expect(body).toMatchObject({ action: 'OPEN_EXPENSE_MODAL', blockReason: 'Yetersiz bakiye. Gerekli: 700,00 TL. Dosyada birden çok müvekkil olduğu için dosya toplamı gösterilmiyor.' });
+    expect(JSON.stringify(body)).not.toMatch(/223|123/);
+  });
+
+  it('dosyadan ayrılmış müvekkilin izi kalan dosya da ortak sayılır', async () => {
+    const b = await addB();
+    await credit(5000, b);
+    await db.caseClient.deleteMany({ where: { caseId: w.caseId, clientId: b } });
+    expect(await prepare()).toMatchObject({ action: 'BLOCKED', blockReason: SHARED });
+  });
+
+  it('bağlı müvekkil yoksa hazır denmez', async () => {
+    await credit(5000);
+    // Vekaletname kapısı müvekkil ister; burada yalnız masraf kararı ölçülür.
+    const policy = jest.spyOn(app.get(CasePolicyEngine, { strict: false }), 'canPerformAction').mockResolvedValue({ allowed: true } as never);
+    await db.collectionDisposition.deleteMany({ where: { tenantId: w.tenantId } });
+    await db.caseClient.deleteMany({ where: { caseId: w.caseId } });
+    await db.case.update({ where: { id: w.caseId }, data: { clientId: null } });
+    try {
+      expect(await prepare()).toMatchObject({ action: 'BLOCKED', suggestion: { title: 'Masrafı ödeyecek müvekkil belirsiz' } });
+    } finally {
+      policy.mockRestore();
+    }
+  });
+
+  it('döviz avans TL masrafla karşılaştırılmaz', async () => {
+    await db.caseBalance.deleteMany({ where: { caseId: w.caseId } }); // hesap ilk avansın para birimiyle açılır
+    await credit(5000, undefined, 'USD');
+    expect(await prepare()).toMatchObject({
+      action: 'BLOCKED', blockReason: 'Masraf avansı hesabı USD; TL masrafla karşılaştırılamadığı için avans yeterli sayılmadı.',
+      suggestion: { title: 'Avansın para birimi farklı' },
+    });
+  });
+});

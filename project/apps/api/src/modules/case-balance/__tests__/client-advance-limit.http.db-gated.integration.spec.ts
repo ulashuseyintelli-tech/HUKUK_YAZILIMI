@@ -190,12 +190,17 @@ describeAdvanceDb('Karar 20 — ortak dosyada gider yalnız müvekkilin kendi av
     expect(await t.snapshot()).toEqual(before);
   });
 
-  it('ekrandaki kullanılabilir tutar sınırla aynıdır; tek müvekkilli dosyada yazılmaz', async () => {
+  it('K-8: tutarı dosya bakiyesi belirliyorsa ekrana sayı yerine neden gelir (farktan B\'nin eksisi çıkmasın); tek müvekkilli dosyada yazılmaz', async () => {
     await t.credit(undefined, 400);
     expect(await t.shownAdvances()).toEqual({ [t.a]: undefined });
     await t.addB();
     await t.legacy(-250, t.b);
-    expect(await t.shownAdvances()).toEqual({ [t.a]: '150.00', [t.b]: '-250.00' }); // iki sınırın küçüğü; eksi işaretli
+    expect(await t.shownAdvances()).toEqual({ [t.a]: undefined, [t.b]: '-250.00' }); // B kendi eksisini görür
+    const { clients } = (await t.http.get(t.w.adminId, `/cases/${t.w.caseId}/balance/ownership`)).body;
+    expect(clients.find((c: { id: string }) => c.id === t.a).availableAdvanceNote).toMatch(/^Kullanılabilir tutar dosyanın avans bakiyesiyle sınırlı/);
+    const refused = await t.write('debit', t.a, 151);
+    expect(refused.status).toBe(400);
+    expect(refused.body.message).toBe('Yetersiz bakiye. Gerekli: 151,00 TL. Müvekkilin kendi avansı yeterli; dosyanın avans bakiyesi bu tutarı karşılamıyor. Kayıt yapılmadı.');
     await t.expectSpent('debit', t.a, 150);
   });
 
@@ -208,7 +213,7 @@ describeAdvanceDb('Karar 20 — ortak dosyada gider yalnız müvekkilin kendi av
     expect(await t.fileBalance()).toBe(5400);
     await t.correctPayment(paymentId);
     expect(await t.fileBalance()).toBe(4400);
-    expect(await t.shownAdvances()).toEqual({ [t.a]: '-600.00', [t.b]: '4400.00' });
+    expect(await t.shownAdvances()).toEqual({ [t.a]: '-600.00', [t.b]: undefined });
     expect(await t.statementAdvance(t.b)).toBe(5000);
     await t.expectClientRefused('debit', t.a, 1);
   });

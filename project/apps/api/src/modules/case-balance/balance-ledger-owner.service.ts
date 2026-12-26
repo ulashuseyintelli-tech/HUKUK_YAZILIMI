@@ -5,6 +5,7 @@ import { readOnlyRefusal } from '../../common/f03-read.guard';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { sharedCaseAdvanceRefusal } from '../client-settlement/shared-case-advance';
 import { loadCaseOwnership, lockCaseOwnership } from '../client-statement/client-statement-case-ownership';
 import {
   assertLedgerCorrectionCurrent, BALANCE_LEDGER_OWNER_ACTION_CODE, BALANCE_LEDGER_OWNER_TARGET_TYPE, ledgerCorrectionKey,
@@ -54,11 +55,20 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
     this.domainSync?.registerLedgerCorrectionHandler(BALANCE_LEDGER_OWNER_ACTION_CODE, (tx, req) => this.applyApproved(tx, req));
   }
 
-  /** Caller: CaseBalanceController.getOwnership → GET /cases/:caseId/balance/ownership. */
-  async list(tenantId: string, caseId: string, userId: string) {
+  /**
+   * Ortak dosyada `clientId` verilirse yanıt o müvekkile daralır: öteki müvekkilin adı, hareketi, tutarı ve notu yer almaz (K-8).
+   * Verilmezse bütün hareketler gelir; onu yalnız sahip atayabilen mali yetkili alır. Tek müvekkilli dosya değişmez.
+   * Caller: CaseBalanceController.getOwnership → GET /cases/:caseId/balance/ownership.
+   */
+  async list(tenantId: string, caseId: string, userId: string, clientId?: string) {
     if (limited) throw readOnlyRefusal(); // kısıtlı profilin sahip tablosunu okuma hakkı yoktur
     const { balance, ownership } = await this.load(this.prisma, tenantId, caseId);
-    const rows = balance
+    const only = clientId === undefined ? undefined : requireLinkedClient(ownership, clientId);
+    const selectionRequired = clientSelectionRequired(ownership);
+    const canWrite = await isAdvanceActor(this.prisma, tenantId, userId);
+    if (selectionRequired && !only && !canWrite) throw sharedCaseAdvanceRefusal();
+    const narrowed = selectionRequired && !!only;
+    const allRows = balance
       ? await this.prisma.balanceLedger.findMany({
           where: { tenantId, caseBalanceId: balance.id },
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
@@ -69,26 +79,41 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
         })
       : [];
     const ownerById = new Map(ownership.ledger.map((row) => [row.id, row]));
-    const clientIds = new Set([...ownership.namedClientIds, ...ownership.ledger.flatMap((row) => row.clientId ?? []), ...rows.flatMap((row) => row.owners.map((o) => o.clientId))]);
+    const rows = narrowed
+      ? allRows.filter((row) => ownerById.get(row.id)?.clientId === only).map((row) => ({ ...row, owners: row.owners.filter((owner) => owner.clientId === only) }))
+      : allRows;
+    const clientIds = narrowed ? new Set([only]) : new Set([...ownership.namedClientIds, ...ownership.ledger.flatMap((row) => row.clientId ?? []), ...rows.flatMap((row) => row.owners.map((o) => o.clientId))]);
     const clients = await this.clientNames(this.prisma, tenantId, [...clientIds]);
-    const canWrite = await isAdvanceActor(this.prisma, tenantId, userId);
-    const documents = canWrite ? await listAdvanceEvidence(this.prisma, { tenantId, caseId, userId }) : [];
+    // Daraltılmış yanıtta atama yapılmaz: evrak adı öteki müvekkili anlatabileceği için dosya evrakı da gelmez (K-8).
+    const documents = canWrite && !narrowed ? await listAdvanceEvidence(this.prisma, { tenantId, caseId, userId }) : [];
     const titles = new Map(documents.map((document) => [document.id, document.title]));
     const documentLabel = (ref: string | null) => ref && (titles.get(ref) ?? (EVIDENCE_ID.test(ref) ? 'Dosyada kayıtlı evrak' : ref));
     const pending = new Set((canWrite ? await this.prisma.officeApprovalRequest.findMany({
       where: { tenantId, actionCode: BALANCE_LEDGER_OWNER_ACTION_CODE, status: 'PENDING_APPROVAL', targetRef: { in: rows.map((row) => row.id) } }, select: { targetRef: true },
     }) : []).map((request) => request.targetRef));
-    const selectionRequired = clientSelectionRequired(ownership);
     /** Karar 20: gider sınırıyla AYNI hesap. Ortak dosya değilse, hesap yoksa ya da toplam üretilemiyorsa alan yazılmaz. */
     const availableAdvance = (clientId: string) => {
       const limits = selectionRequired && balance && ownership.linkedClientIds.has(clientId) ? advanceLimits(ownership, clientId, balance) : null;
       if (!limits) return {};
       const availableAdvanceNote = limits.own && advanceNotes(limits.available, limits.own);
-      return { availableAdvance: limits.available.toFixed(2), ...(availableAdvanceNote ? { availableAdvanceNote } : {}) };
+      return { ...(limits.disclosed ? { availableAdvance: limits.disclosed.toFixed(2) } : {}), ...(availableAdvanceNote ? { availableAdvanceNote } : {}) };
     };
+    /** Müvekkilin mahsup toplamı (S7, K-5): kullanılabilir avansa eklenmez. Hesabınkinden farklı para birimindeki satır toplanmaz. */
+    const offsetInReview = (clientId: string) => {
+      const total = rows
+        .filter((row) => ownership.dispositionOffsetIds.has(row.id) && ownerById.get(row.id)?.clientId === clientId && row.currency === balance?.currency)
+        .reduce((sum, row) => sum.plus(row.amount), new Prisma.Decimal(0));
+      return total.gt(0) ? { offsetInReview: total.toFixed(2) } : {};
+    };
+    // Sahibi belirsiz net eksik (K-1): bugünkü gibi her müvekkilden ayrılır, "incelemede" diye ayrıca gösterilir.
+    const [someClient] = ownership.linkedClientIds;
+    const shortfall = selectionRequired && balance && someClient ? advanceLimits(ownership, someClient, balance)?.own?.unassignedShortfall : undefined;
     return {
       caseId,
       selectionRequired,
+      /** Yalnız seçilen müvekkilin hareketleri: sahip belirleme ve düzeltme bütün hareketlerde yapılır. */
+      ...(narrowed ? { narrowed } : {}),
+      ...(shortfall?.gt(0) ? { unownedShortfall: shortfall.toFixed(2) } : {}),
       /** Ekran yazım girişlerini buna göre gösterir; yetkiyi yazım uçları ayrıca uygular. */
       canWrite,
       /** Atamada seçilebilecek dayanak evrak; yalnız yazım yetkilisine gelir. */
@@ -100,13 +125,17 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
         /** Dosyadan ayrılmış ama bu dosyada kayıtlı izi var: yalnız belgeli düzeltmede seçilebilir. */
         detached: !ownership.linkedClientIds.has(id) && ownership.namedClientIds.has(id),
         ...availableAdvance(id),
+        ...offsetInReview(id),
       })),
       rows: rows.map(({ owners, ...row }) => {
         // İki okuma arasında yazılmış satır bir sonraki yenilemede çözülür; o ana kadar atanamaz.
         const owner = ownerById.get(row.id) ?? { state: 'SOURCE_UNVERIFIED' as const, clientId: null };
-        return { ...row, state: owner.state, clientId: owner.clientId, assignable: owner.state === 'RECORDED' || owner.state === 'UNDETERMINED',
+        return {
+          ...row, state: owner.state, clientId: owner.clientId, assignable: !narrowed && (owner.state === 'RECORDED' || owner.state === 'UNDETERMINED'),
           unattributedOffset: ownership.unattributedOffsetIds.has(row.id), pendingApproval: pending.has(row.id),
-          history: owners.map((record) => ({ ...record, documentRef: documentLabel(record.documentRef) })) };
+          ...(ownership.dispositionOffsetIds.has(row.id) ? { offsetInReview: true } : {}),
+          history: owners.map((record) => ({ ...record, documentRef: documentLabel(record.documentRef) })),
+        };
       }),
     };
   }

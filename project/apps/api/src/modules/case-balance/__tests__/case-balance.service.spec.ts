@@ -21,7 +21,8 @@ function buildHarness(options: { balance?: Prisma.Decimal } = {}) {
   };
   const prisma = {
     case: {
-      findFirst: jest.fn().mockResolvedValue({ id: balance.caseId }),
+      // Gider yalnız müvekkili bağlı dosyada yazılır (R06b A4).
+      findFirst: jest.fn().mockResolvedValue({ id: balance.caseId, clientId: 'client-1' }),
     },
     caseBalance: {
       findUnique: jest.fn().mockResolvedValue(balance),

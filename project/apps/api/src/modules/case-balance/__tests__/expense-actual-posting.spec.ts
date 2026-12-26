@@ -43,6 +43,7 @@ function buildHarness(options: {
         createdAt: CREATED_AT,
       }),
     },
+    client: { findFirstOrThrow: jest.fn().mockResolvedValue({ displayName: 'Deneme Müvekkil', name: null, email: 'muvekkil@local.test', isActive: true, contacts: [] }) },
     caseBalance: { update: jest.fn().mockResolvedValue({ balance: D(750), lowThreshold: D(500) }) },
   };
   const prisma = {
@@ -56,7 +57,6 @@ function buildHarness(options: {
       }),
     },
     caseBalance: { findUnique: jest.fn().mockResolvedValue(balance), create: jest.fn() },
-    client: { findFirst: jest.fn().mockResolvedValue({ displayName: 'Deneme Müvekkil', name: null }) },
     office: { findFirst: jest.fn().mockResolvedValue({ name: 'TELLİ HUKUK', phone: '0212 000 00 00' }) },
     $transaction: jest.fn().mockImplementation(async (cb: (txArg: any) => Promise<unknown>) => cb(tx)),
   };
@@ -137,7 +137,7 @@ describe('C1-B05-B postExpenseActual — typed posting + QUEUED intent', () => {
     expect(tokens.officeName).toBe('TELLİ HUKUK');
   });
 
-  it('alıcı belirsiz (2 farklı CaseClient) → intent YOK, posting yine POSTED (broadcast yasak)', async () => {
+  it('S12: ortak dosyada yalnız seçilen müvekkile hazırlanır, gönderim denenmez (broadcast yasak)', async () => {
     const { tx, clientNotification, dispatcher, service } = buildHarness({
       caseClients: [{ clientId: 'client-A' }, { clientId: 'client-B' }],
       caseClientId: null,
@@ -146,14 +146,14 @@ describe('C1-B05-B postExpenseActual — typed posting + QUEUED intent', () => {
     (tx.balanceLedger as any).findMany.mockResolvedValue([
       { id: 'bl-a', type: 'CREDIT', amount: D(1000), currency: 'TRY', source: 'manual', sourceId: null, postingKey: null, owners: [{ clientId: 'client-A' }] },
     ]);
-    // FINAL R04 K2-A: müvekkil seçilmeden yazılmaz; seçilince yazılır ama seçim yeni bir bildirim alıcısı doğurmaz.
+    // FINAL R04 K2-A: müvekkil seçilmeden yazılmaz; seçilince yazılır.
     await expect(service.postExpenseActual('tenant-1', 'case-1', dto, 'user-1')).rejects.toMatchObject({ response: { code: 'ADVANCE_CLIENT_REQUIRED' } });
     expect(tx.balanceLedger.create).not.toHaveBeenCalled();
     const result = await service.postExpenseActual('tenant-1', 'case-1', { ...dto, clientId: 'client-A' }, 'user-1');
     expect(tx.balanceLedger.create).toHaveBeenCalledTimes(1); // finansal kayıt POSTED
-    expect(clientNotification.enqueueEmailIntentInTransaction).not.toHaveBeenCalled();
+    expect(clientNotification.enqueueEmailIntentInTransaction.mock.calls.map((call: any[]) => call[3].clientId)).toEqual(['client-A']);
     expect(dispatcher.dispatchQueuedIntent).not.toHaveBeenCalled();
-    expect(result.notification).toEqual({ outcome: 'RECIPIENT_SCOPE_AMBIGUOUS' });
+    expect(result.notification).toEqual({ outcome: 'PREPARED_NOT_SENT', notificationId: 'intent-1' });
   });
 
   it('CaseClient tekil ve Case.clientId AYNI müvekkil → tek aday, intent üretilir', async () => {
@@ -162,8 +162,20 @@ describe('C1-B05-B postExpenseActual — typed posting + QUEUED intent', () => {
     expect(clientNotification.enqueueEmailIntentInTransaction).toHaveBeenCalledTimes(1);
   });
 
+  // Yazılmış satır: içerik karşılaştırması bu alanlara bakar (R06b).
+  const POSTED = { id: 'bl-existing', caseBalanceId: 'case-balance-1', type: 'DEBIT', currency: 'TRY', entryKind: 'EXPENSE_ACTUAL', amount: D(-250), description: dto.description };
+
+  it.each([['tutar', { amount: D(-251) }], ['açıklama', { description: 'Başka' }], ['dosya', { caseBalanceId: 'baska' }], ['para birimi', { currency: 'USD' }], ['tür', { entryKind: null }]])(
+    'aynı postingKey farklı %s → 409; yeni ledger/intent/mail YOK', async (_ad, over) => {
+      const { tx, clientNotification, dispatcher, service } = buildHarness({ existingPosting: { ...POSTED, ...over } });
+      await expect(service.postExpenseActual('tenant-1', 'case-1', dto, 'user-1')).rejects.toMatchObject({ status: 409, response: { code: 'EXPENSE_ACTUAL_KEY_CONFLICT' } });
+      expect(tx.balanceLedger.create).not.toHaveBeenCalled();
+      expect(clientNotification.enqueueEmailIntentInTransaction).not.toHaveBeenCalled();
+      expect(dispatcher.dispatchQueuedIntent).not.toHaveBeenCalled();
+    });
+
   it('aynı postingKey replay → alreadyPosted; yeni ledger/intent/mail YOK', async () => {
-    const { tx, clientNotification, dispatcher, service } = buildHarness({ existingPosting: { id: 'bl-existing' } });
+    const { tx, clientNotification, dispatcher, service } = buildHarness({ existingPosting: POSTED });
     const result = await service.postExpenseActual('tenant-1', 'case-1', dto, 'user-1');
     expect(tx.balanceLedger.create).not.toHaveBeenCalled();
     expect(clientNotification.enqueueEmailIntentInTransaction).not.toHaveBeenCalled();

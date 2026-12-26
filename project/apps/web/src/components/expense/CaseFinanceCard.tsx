@@ -68,7 +68,9 @@ export function CaseFinanceCard({ kind, context, refreshKey = 0 }: {
         if (rows.some(row => !validMoney(row))) throw new Error('Mali tutar doğrulanamadı');
         if (!cancelled) setView({ key, rows });
       } catch (error) {
-        if (!cancelled) setView({ key, error: true, message: toActionError(error, 'Mali kaynak okunamadı.').message });
+        // Görme izni yoksa neden arıza olarak değil bilgi olarak gösterilir; tutar hiçbir durumda gösterilmez.
+        const { code, message } = toActionError(error, 'Mali kaynak okunamadı.');
+        if (!cancelled) setView({ key, error: !code?.startsWith('EXPENSE_VIEW_SCOPE'), message });
       }
     };
     void run();

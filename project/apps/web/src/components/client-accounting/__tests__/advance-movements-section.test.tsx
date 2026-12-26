@@ -118,6 +118,15 @@ describe('Masraf avansı hareketleri', () => {
     expect(shown()).not.toContain('eksi');
   });
 
+  it('K-8: sunucu tutar yerine yalnız neden gönderirse neden yazılır, tutar uydurulmaz', async () => {
+    data = { ...OWNERSHIP, clients: [{ ...OWNERSHIP.clients[0], availableAdvanceNote: 'Kullanılabilir tutar yazılmadı.' }, OWNERSHIP.clients[1]] };
+    await openForm();
+    set('Hareket türü', 'debit');
+    set('Hareketin müvekkili', 'a');
+    expect(screen.getByText('Kullanılabilir tutar yazılmadı.')).toBeInTheDocument();
+    expect(screen.queryByText(/kullanılabilir avansı/)).toBeNull();
+  });
+
   it('karar 20: sunucu kullanılabilir avans göndermiyorsa (tek müvekkil, eski sunucu) hiçbir tutar uydurulmaz', async () => {
     await openForm();
     set('Hareket türü', 'debit');
@@ -556,6 +565,87 @@ describe('Masraf avansı hareketleri', () => {
     set(/Tutar/, '25');
     save();
     await waitFor(() => expect(posts()).toEqual([{ path: '/cases/case-1/balance/expense-actual', key: undefined, body: { amount: 25, currency: 'TRY', postingKey: expect.stringMatching(/.{16,}/) } }]));
+  });
+
+  it('S12: ortak dosyada bildirimin gönderilmeyeceği önceden yazılır; sonuç neden hazırlanmadığını / gönderilmediğini söyler', async () => {
+    const write = async (notification: unknown) => {
+      hold = Promise.resolve({ ledgerId: 'yeni', notification });
+      await openForm();
+      set('Hareket türü', 'expense-actual');
+      expect(screen.getByText(/kendiliğinden gönderilmez/)).toBeInTheDocument();
+      expect(screen.queryByText(/gönderebilir/)).not.toBeInTheDocument();
+      set('Hareketin müvekkili', 'a');
+      set(/Tutar/, '25');
+      save();
+      const text = (await screen.findByText(/^Hareket kaydedildi\./)).textContent;
+      cleanup();
+      return text;
+    };
+    expect(await write({ outcome: 'PREPARED_NOT_SENT' })).toBe('Hareket kaydedildi. Müvekkile bildirim hazırlandı; dosyada birden çok müvekkil olduğu için gönderilmedi.');
+    expect(await write({ outcome: 'NOT_PREPARED', reason: 'CLIENT_INACTIVE' })).toBe('Hareket kaydedildi. Müvekkil pasif olduğu için bildirim hazırlanmadı.');
+    expect(await write({ outcome: 'NOT_PREPARED', reason: 'RECIPIENT_MISSING' })).toBe('Hareket kaydedildi. Müvekkilin e-posta adresi olmadığı için bildirim hazırlanmadı.');
+  });
+
+  it('Eski 20: sahibi belirsiz net eksik "incelemede" diye ayrı yazılır; yoksa hiçbir şey yazılmaz', async () => {
+    data = { ...OWNERSHIP, unownedShortfall: '100.00' };
+    show();
+    expect(await screen.findByText(/^Sahibi belirsiz, incelemede:/)).toHaveTextContent(/100,00.*her müvekkilin kullanılabilir avansından ayrılır/);
+    cleanup();
+    data = OWNERSHIP;
+    show();
+    await screen.findByRole('button', { name: 'Müvekkili belirle' });
+    expect(screen.queryByText(/incelemede/)).not.toBeInTheDocument();
+  });
+
+  it('S7: avans mahsubu satırda ve müvekkil bazında "incelemede" yazılır', async () => {
+    const [first, ...rest] = OWNERSHIP.clients;
+    data = { ...OWNERSHIP, clients: [{ ...first, offsetInReview: '300.00' }, ...rest], rows: OWNERSHIP.rows.map((row, index) => (index === 0 ? { ...row, offsetInReview: true } : row)) };
+    show();
+    expect(await screen.findByText(/avans mahsubu incelemede:/)).toHaveTextContent(new RegExp(`${first.name}.*300,00.*kullanılabilir avansa eklenmez`));
+    expect(screen.getAllByText('Avans mahsubu (incelemede)')).toHaveLength(1);
+  });
+
+  describe('S41 / K-8: müvekkilin sayfasında liste o müvekkile daralır', () => {
+    const own = { ...row('kendi', 'RECORDED', 'b', [documented]), assignable: false };
+    const NARROW = { ...OWNERSHIP, narrowed: true, clients: [{ id: 'b', name: 'Müvekkil B', linked: true, availableAdvance: '200.00' }], rows: [own] };
+    const gets = () => request.mock.calls.filter(([, options]) => options?.method !== 'POST').map(([path]) => path);
+    const showFor = (narrow: unknown) => {
+      request.mockImplementation(async (path: string, options?: RequestInit) => (options?.method === 'POST' ? { ledgerId: 'yeni' } : path.includes('clientId=') ? narrow : OWNERSHIP) as never);
+      render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><AdvanceMovementsSection caseId="case-1" clientId="b" caseCurrency="TRY" account={TRY_ACCOUNT} /></QueryClientProvider>);
+    };
+    const toggle = (name: string) => screen.findByRole('button', { name });
+
+    it('yalnız seçilen müvekkil istenir; yetkili kişi bütün hareketleri kendisi açar ve geri döner', async () => {
+      showFor(NARROW);
+      expect(await screen.findByText('satır kendi')).toBeInTheDocument();
+      expect(gets()).toEqual(['/cases/case-1/balance/ownership?clientId=b']);
+      expect(screen.queryByText(/Müvekkil A/)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Müvekkili düzelt' })).toBeNull();
+      fireEvent.click(await toggle('Dosyanın bütün hareketlerini göster'));
+      expect(await screen.findByRole('button', { name: 'Müvekkili belirle' })).toBeInTheDocument();
+      expect(gets()).toContain('/cases/case-1/balance/ownership');
+      fireEvent.click(await toggle('Yalnız bu müvekkilin hareketlerini göster'));
+      await waitFor(() => expect(screen.queryByText('satır belirsiz')).toBeNull());
+    });
+
+    it('hareket ekleme formu sayfanın müvekkiliyle açılır, öteki müvekkil seçeneklerde yoktur', async () => {
+      showFor(NARROW);
+      fireEvent.click(await toggle('Hareket Ekle'));
+      expect(within(screen.getByLabelText('Hareketin müvekkili')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Müvekkil seçin', 'Müvekkil B']);
+      set(/Tutar/, '10');
+      save();
+      await waitFor(() => expect(posts().map(({ body }) => body.clientId)).toEqual(['b']));
+    });
+
+    it('yetkisi olmayan kişiye ve tek müvekkilli dosyada bütün hareketler düğmesi sunulmaz', async () => {
+      showFor({ ...NARROW, canWrite: false });
+      expect(await screen.findByText('satır kendi')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /hareketlerini göster/ })).toBeNull();
+      cleanup();
+      showFor({ ...OWNERSHIP, selectionRequired: false, clients: [OWNERSHIP.clients[1]], rows: [row('tek', 'RECORDED', 'b')] });
+      expect(await screen.findByText('satır tek')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /hareketlerini göster/ })).toBeNull();
+    });
   });
 
   it('belgeli atama: gerekçe ve belge zorunlu; ilk atama önceki kaydı göstermez, düzeltme gösterir; tutar gönderilmez', async () => {

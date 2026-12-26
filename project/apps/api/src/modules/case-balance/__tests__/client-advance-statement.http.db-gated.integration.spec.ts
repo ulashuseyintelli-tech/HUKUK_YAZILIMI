@@ -130,13 +130,12 @@ describeAdvanceDb('Karar 20 — ret hiçbir mali görünümü, kabul hiçbir esk
     return sums;
   };
 
-  /** Kabul: tek defter satırı, tek sahip kaydı, tek dengeli fiş; bildirim yalnız gerçekleşen giderde ve dosyaya tek müvekkil bağlıyken; eski satırlar aynı; ekstreler uyuşur. */
+  /** Kabul: tek defter satırı, tek sahip kaydı, tek dengeli fiş; bildirim yok (sentetik müvekkillerin adresi yoktur, S12); eski satırlar aynı; ekstreler uyuşur. */
   const accepted = async (path: SpendPath, clientId: string, amount: number): Promise<Record<string, string>> => {
     const rows = await history();
-    const notified = path === 'expense-actual' && (await t.db.caseClient.count({ where: { caseId: t.w.caseId } })) === 1 ? 1 : 0;
     const { ledgerId } = await t.expectSpent(path, clientId, amount);
     expect(await expectHistoryKept(rows)).toEqual({
-      BalanceLedger: 1, BalanceLedgerOwner: 1, AccountingJournalEntry: 1, AccountingJournalLine: 2, ClientNotification: notified, ClientOffset: 0,
+      BalanceLedger: 1, BalanceLedgerOwner: 1, AccountingJournalEntry: 1, AccountingJournalLine: 2, ClientNotification: 0, ClientOffset: 0,
       ExpensePayment: 0, ClientStatement: 0, ClientStatementLine: 0,
     });
     const row = await t.db.balanceLedger.findUniqueOrThrow({ where: { id: ledgerId }, include: { owners: true } });
@@ -203,7 +202,8 @@ describeAdvanceDb('Karar 20 — ret hiçbir mali görünümü, kabul hiçbir esk
       const old = await history();
       await refused(path, t.a, 1);
       const body = await fileLimited(path, t.b, 5000);
-      expect(body.message).toMatch(/Mevcut: 4\.400,00 TL.*Müvekkilin kendi avansı yeterli/);
+      expect(body.message).toMatch(/Müvekkilin kendi avansı yeterli/);
+      expect(body.message).not.toMatch(/4\.400|600/);
       expect(await accepted(path, t.b, 4400)).toEqual({ [t.a]: '-600.00', [t.b]: '600.00' });
       await fileLimited(path, t.b, 0.01);
       await t.credit(t.a, 600);

@@ -124,6 +124,23 @@ describeDb('Y-40 — müvekkil carisinde masraf görünüm kapsamı (gerçek HTT
     for (const path of PATHS) expect((await get(actors.linked, path)).status).toBe(200);
   });
 
+  it('masraf talebi olmayan dosyadaki tek gerçekleşen masraf da gizli sayılır; dosya satırı taşımayan hareket kümesi açık kalır', async () => {
+    await db.expenseRequest.deleteMany({ where: { tenantId: w.tenantId } });
+    const account = await db.caseBalance.create({ data: { tenantId: w.tenantId, caseId: secondCaseId, balance: D(500), currency: 'TRY' } });
+    const key = `y40-gercek-${w.suffix}`;
+    await db.balanceLedger.create({
+      data: {
+        tenantId: w.tenantId, caseBalanceId: account.id, type: 'DEBIT', amount: D(-250), currency: 'TRY', entryKind: 'EXPENSE_ACTUAL',
+        postingKey: key, source: `expense_actual:${key}`, sourceId: key, createdById: w.adminId,
+      },
+    });
+    expenseFlag.on();
+    for (const path of [...PATHS, caseMovements(secondCaseId)]) deniedBody(await get(actors.none, path));
+    for (const path of PATHS) deniedBody(await get(actors.linked, path)); // yalnız ilk dosyaya bağlı
+    for (const path of [caseMovements(w.caseId), 'movements?group=CLIENT_SPECIFIC']) expect((await get(actors.linked, path)).status).toBe(200);
+    for (const path of PATHS) expect((await get(actors.granted, path)).status).toBe(200);
+  });
+
   it('aynı dosyadaki öteki alacaklının gizli masrafı dosya geneli avans satırından ve toplamından okunamaz', async () => {
     const other = (await db.client.create({ data: { tenantId: w.tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Other' } })).id;
     const link = await db.caseClient.create({ data: { caseId: w.caseId, clientId: other, role: 'ORTAK_ALACAKLI' } });
@@ -136,7 +153,9 @@ describeDb('Y-40 — müvekkil carisinde masraf görünüm kapsamı (gerçek HTT
     });
     expect(paid.status).toBe(201);
     const caseWide = [...PATHS, caseMovements(w.caseId), 'movements?group=CASE_CONTEXT', 'movements?group=bilinmeyen'];
-    const before = await get(actors.none, 'movements'); // bayrak kapalı: bugünkü davranış, satır görünür
+    // S41: ortak dosyada öteki alacaklının satırı bayrak kapalıyken de yazılmaz.
+    for (const path of caseWide) expect(JSON.stringify((await get(actors.none, path)).body)).not.toMatch(numberTrace('777'));
+    const before = await http.get(actors.none, `/clients/${other}/accounting/movements`); // satır kendi müvekkilinin carisindedir
     expect(before.body.data.items.filter((i: { sourceType: string }) => i.sourceType === 'CASE_BALANCE').map((i: { amount: string }) => i.amount)).toEqual(['777']);
     expect(JSON.stringify(before.body)).toMatch(numberTrace('777')); // olumlu kontrol: arama gerçek tutarı bulur
 

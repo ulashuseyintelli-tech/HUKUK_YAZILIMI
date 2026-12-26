@@ -71,11 +71,15 @@ describeWithDisposableDb('Masraf/avans bakiyesi — VIEWER yazma sınırı ve ok
   let viewerId: string;
   let otherAdminId: string;
 
-  const newCase = async (label: string, tenant = tenantId, currency: 'TRY' | 'USD' = 'TRY') =>
+  /** Gider yalnız müvekkili bağlı dosyada yazılır (R06b A4); büronun tek sentetik müvekkili. */
+  const clientOf: Record<string, string> = {};
+
+  const newCase = async (label: string, tenant = tenantId, currency: 'TRY' | 'USD' = 'TRY', linked = true) =>
     (
       await prisma.case.create({
         data: {
           tenantId: tenant,
+          ...(linked ? { clientId: clientOf[tenant] } : {}),
           fileNumber: `CBWS-${suffix}-${label}`,
           type: 'GENERAL_EXECUTION',
           caseStatus: 'DERDEST',
@@ -119,7 +123,10 @@ describeWithDisposableDb('Masraf/avans bakiyesi — VIEWER yazma sınırı ve ok
     // supertest sunucuyu sahiplenmez ve kapatmaz. İstekler eşzamanlı kalır; kapanış afterAll'daki app.close() ile olur.
     await app.listen(0, '127.0.0.1');
 
-    for (const t of [tenantId, otherTenantId]) await prisma.tenant.create({ data: { id: t, name: `CI CBWS ${t}`, slug: t } });
+    for (const t of [tenantId, otherTenantId]) {
+      await prisma.tenant.create({ data: { id: t, name: `CI CBWS ${t}`, slug: t } });
+      clientOf[t] = await createClient(prisma, t, `cbws-${t}`);
+    }
     const mk = async (tenant: string, role: 'ADMIN' | 'USER' | 'VIEWER', tag: string) =>
       (await prisma.user.create({ data: { tenantId: tenant, email: `${tag}-${suffix}@example.test`, name: tag, surname: 'CBWS', role } })).id;
     adminId = await mk(tenantId, 'ADMIN', 'admin');
@@ -137,6 +144,7 @@ describeWithDisposableDb('Masraf/avans bakiyesi — VIEWER yazma sınırı ve ok
       await prisma.balanceLedger.deleteMany({ where: { tenantId: t } }).catch(() => undefined);
       await prisma.caseBalance.deleteMany({ where: { tenantId: t } }).catch(() => undefined);
       await prisma.case.deleteMany({ where: { tenantId: t } }).catch(() => undefined);
+      await prisma.client.deleteMany({ where: { tenantId: t } }).catch(() => undefined);
       await prisma.lawyer.deleteMany({where:{tenantId:t}});
       await prisma.staffMember.deleteMany({where:{tenantId:t}});
       await prisma.user.deleteMany({ where: { tenantId: t } }).catch(() => undefined);
@@ -148,7 +156,7 @@ describeWithDisposableDb('Masraf/avans bakiyesi — VIEWER yazma sınırı ve ok
 
   describe('(1) VIEWER avans yazamaz', () => {
     it('H07: direct disposition writer reaches the real transaction/account guard and rejects USD into TRY without financial mutation', async () => {
-      const caseId = await newCase('h07-disposition');
+      const caseId = await newCase('h07-disposition', tenantId, 'TRY', false); // müvekkili aşağıda bağlanır
       await request(app.getHttpServer()).post(`/cases/${caseId}/balance/credit`).set(as(adminId)).send({ amount: 5000, currency: 'TRY', source: 'manual' }).expect(201);
       const clientId = await createClient(prisma, tenantId, `h07-disp-${suffix}`);
       const caseClientId = await linkClient(prisma, caseId, clientId, adminId);

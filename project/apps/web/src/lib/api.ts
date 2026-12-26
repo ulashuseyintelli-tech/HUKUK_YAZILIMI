@@ -2942,10 +2942,12 @@ class ApiClient {
     return this.request<{
       id: string;
       caseId: string;
-      balance: number;
-      lowThreshold: number;
-      isLow: boolean;
+      /** Ortak dosyada null; nedeni balanceNotice taşır (S41). */
+      balance: number | null;
+      lowThreshold: number | null;
+      isLow: boolean | null;
       recentLedger: any[];
+      balanceNotice?: string;
     }>(`/cases/${caseId}/balance`);
   }
 
@@ -2962,7 +2964,7 @@ class ApiClient {
     /** Birden çok müvekkilli dosyada zorunlu (FINAL R04 K2-A). */
     clientId?: string;
   }, idempotencyKey: string) {
-    // Dosyanın bütün masraflarını göremeyen kişiye bakiye null döner, nedeni balanceNotice taşır (Y-78).
+    // Dosyanın bütün masraflarını göremeyen kişiye (Y-78) ve ortak dosyada (S41) bakiye null döner, nedeni balanceNotice taşır.
     return this.request<{ success: boolean; newBalance: number | null; ledgerId: string; balanceNotice?: string }>(`/cases/${caseId}/balance/credit`, {
       method: 'POST',
       headers: { 'Idempotency-Key': idempotencyKey },

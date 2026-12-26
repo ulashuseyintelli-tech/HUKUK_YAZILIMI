@@ -550,6 +550,23 @@ src/modules/stage-trigger/__tests__/uyap-prepare-opening-expense-requirement.htt
 #   ayni); avans yoklugu "0 TL" diye yazilmaz. Duzeltmesiz kodla 14 testin 11i DUSER, 3 kontrol GECER (RED kanitlandi). Gercek UYAP
 #   gonderimi YOK. Bu konum bilerek dosya sonu DEGIL: es zamanli PR lar sona ekler.
 src/modules/stage-trigger/__tests__/uyap-prepare-context.http.db-gated.integration.spec.ts
+# R06b Eski 20: sahibi belirsiz avans hareketlerinin net eksigi avans listesinde ayri doner (incelemede); sinir degismez.
+#   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 2 testin 2'si duser.
+src/modules/case-balance/__tests__/advance-unowned-in-review.http.db-gated.integration.spec.ts
+# R06b S7: tahsilat dagitimindaki avans mahsubu avans listesinde incelemede isaretiyle doner; kullanilabilir avansa eklenmez.
+#   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 1 testin 1'i duser.
+src/modules/case-balance/__tests__/advance-offset-in-review.http.db-gated.integration.spec.ts
+# R06b S41 / K-8: ortak dosyada bakiye, defter, sahiplik listesi ve yeni bakiye dosya toplamini / oteki muvekkili vermez; secilen muvekkilin kendi avansi doner.
+#   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 6 testin 5'i duser.
+src/modules/case-balance/__tests__/advance-shared-case-view.http.db-gated.integration.spec.ts
+src/modules/case-balance/__tests__/client-advance-control-example.http.db-gated.integration.spec.ts
+src/modules/client-settlement/__tests__/client-accounting-shared-advance.http.db-gated.integration.spec.ts
+# R06b S12: gerceklesen masraf bildiriminin alicisi masrafin muvekkilidir; ortak dosyada hazirlanir, kendiliginden gonderilmez; pasif / adressiz muvekkilde nedeni doner.
+#   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 5 testin 3'u duser.
+src/modules/case-balance/__tests__/expense-actual-notification.http.db-gated.integration.spec.ts
+# R06b A3: UYAP hazirligi odeyen muvekkil belirsizse (ortak dosya, muvekkilsiz dosya) ya da avans TL degilse hazir demez, nedenini yazar; gonderim yapmaz.
+#   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 6 testin 6'si duser.
+src/modules/stage-trigger/__tests__/uyap-prepare-payer.http.db-gated.integration.spec.ts
 
 # ── MUHASEBE DEFTERI: ACILIS DEVRI (owner karari 2026-10-02 "O1 + O2") ──
 #   Ekstre acilisi sabit 0,00 idi; kapanis yalniz donem ici hareketlerin toplamiydi. Donem baslangicindan ONCEKI
@@ -563,6 +580,12 @@ src/modules/accounting-journal/__tests__/accounting-journal-case-scope.http.db-g
 # Masraf/avans bakiyesi (owner GO 2026-10-05, karar 5): VIEWER avans yazamaz + okuma isteği bakiye satırı oluşturmaz (açık yokluk `exists:false`).
 #   GERÇEK HTTP + disposable PostgreSQL; düzeltmesiz main'de 13 testin 8'i düşer (VIEWER 201 yazar; GET /balance ve /ledger satır oluşturur).
 src/modules/case-balance/__tests__/case-balance-write-safety.http.db-gated.integration.spec.ts
+# R06b A4: bagli muvekkili olmayan dosyada elle borc ve gerceklesen masraf 400 (ne yapilacagi yazili), kayit yok; gelen avans degismez.
+#   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 5 testin 4'u duser.
+src/modules/case-balance/__tests__/advance-spend-without-client.http.db-gated.integration.spec.ts
+# R06b: gerceklesen masrafta ayni anahtar farkli icerikle (tutar, aciklama, muvekkil, dosya) 409; ayni icerik tek kayit; es zamanli iki farkli tutardan biri.
+#   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 3 testin 3'u duser.
+src/modules/case-balance/__tests__/expense-actual-replay.http.db-gated.integration.spec.ts
 # Karar 20 (MUVEKKIL BAZI): ortak dosyada elle borc ve gerceklesen gider muvekkilin KENDI avansini ve dosya bakiyesini asamaz; sahibi belirsiz
 #   satir ve dagitim mahsubu harcanamaz; tek muvekkilli dosya degismez. GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 26 testin 22si duser.
 src/modules/case-balance/__tests__/client-advance-limit.http.db-gated.integration.spec.ts
