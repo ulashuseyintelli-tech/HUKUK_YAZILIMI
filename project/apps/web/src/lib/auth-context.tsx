@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState, ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, ReactNode } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { api } from "./api";
 
@@ -23,6 +23,10 @@ interface AuthContextType {
   user: User | null;
   tenant: Tenant | null;
   loading: boolean;
+  /** Belirteç var ama sunucu ne doğruladı ne reddetti (ağ hatası, iptal, 5xx). Korumalı içerik AÇILMAZ. */
+  sessionUnverified: boolean;
+  /** Oturum denetimini yineler. */
+  retrySessionCheck: () => void;
   login: (email: string, password: string, tenantSlug: string, rememberMe: boolean) => Promise<void>;
   logout: () => void;
   isAuthenticated: boolean;
@@ -50,6 +54,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [tenant, setTenant] = useState<Tenant | null>(null);
   const [loading, setLoading] = useState(true);
+  const [sessionUnverified, setSessionUnverified] = useState(false);
+  // Giriş, çıkış ya da yeni denetim numarayı artırır; eski denetimin geç gelen sonucu yok sayılır.
+  const sessionCheckRef = useRef(0);
   const router = useRouter();
   const pathname = usePathname();
 
@@ -67,10 +74,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // bağlantı token'ı ve API tarafındaki doğrulama belirler. Yalnız "/intake/" öneki muaftır.
     // Ölçülen kusur: girişsiz tarayıcıda form açılır açılmaz /auth/login'e yönlendiriliyordu.
     const isIntakePublic = pathname.startsWith("/intake/");
-    if (!loading && !user && !PUBLIC_PATHS.includes(pathname) && !isPortalDelegated && !isIntakePublic) {
+    // Doğrulanamayan oturumda yönlendirme yok: sayfa terk edilirken iptal olan istek girişe götürmesin.
+    if (!loading && !user && !sessionUnverified && !PUBLIC_PATHS.includes(pathname) && !isPortalDelegated && !isIntakePublic) {
       router.push("/auth/login");
     }
-  }, [loading, user, pathname, router]);
+  }, [loading, user, sessionUnverified, pathname, router]);
 
   useEffect(() => {
     if (!loading && user && REDIRECT_WHEN_AUTHENTICATED_PATHS.includes(pathname)) {
@@ -78,26 +86,46 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [loading, user, pathname, router]);
 
-  const checkAuth = async () => {
+  const checkAuth = async (): Promise<void> => {
+    const check = ++sessionCheckRef.current;
     const token = api.getToken();
+    setSessionUnverified(false);
     if (!token) {
       setLoading(false);
       return;
     }
+    setLoading(true);
 
+    let verifiedUser: any = null;
+    let rejected = false;
     try {
-      const response = await api.me();
-      setUser(response.user);
-      setTenant(response.user?.tenant || null);
-    } catch {
-      api.clearToken();
-    } finally {
-      setLoading(false);
+      verifiedUser = (await api.me())?.user ?? null;
+    } catch (err: any) {
+      // Oturum reddi YALNIZ 401'dir; öteki hatalar belirtecin geçersiz olduğunu göstermez.
+      rejected = err?.status === 401;
     }
+
+    if (check !== sessionCheckRef.current) return;
+    // Belirteç bu arada değiştiyse (başka sekmede giriş / çıkış) sonuç eskisine aittir.
+    if (api.getToken() !== token) return checkAuth();
+
+    if (rejected) api.clearToken();
+    setUser(verifiedUser);
+    setTenant(verifiedUser?.tenant || null);
+    setSessionUnverified(!verifiedUser && !rejected);
+    setLoading(false);
+  };
+
+  /** Giriş ve çıkış oturum durumunu kendisi belirler; süren denetim artık geçersizdir. */
+  const endSessionCheck = () => {
+    sessionCheckRef.current++;
+    setSessionUnverified(false);
+    setLoading(false);
   };
 
   const login = async (email: string, password: string, tenantSlug: string, rememberMe: boolean) => {
     const response = await api.login(email, password, tenantSlug, rememberMe);
+    endSessionCheck();
     setUser(response.user);
     setTenant(response.tenant);
     router.push("/dashboard");
@@ -105,6 +133,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = () => {
     api.clearToken();
+    endSessionCheck();
     setUser(null);
     setTenant(null);
     router.push("/auth/login");
@@ -116,6 +145,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user,
         tenant,
         loading,
+        sessionUnverified,
+        retrySessionCheck: () => void checkAuth(),
         login,
         logout,
         isAuthenticated: !!user,
