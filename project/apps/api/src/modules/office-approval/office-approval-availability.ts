@@ -6,6 +6,7 @@ import { isUsableApproverCard, readApprovalPeople } from '../../common/approval-
 import { isDisclosureApproverEligible } from '../client-financial-disclosure/client-financial-disclosure-approval-eligibility';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
 import { isPayoutApprover } from './client-payout-approval.policy';
+import { ledgerEffectHiddenFrom } from './ledger-correction-visibility';
 import type { ApprovalBlockedReason } from './office-approval-blocked-reason';
 import { readApprovalCaseAccess, type ApprovalCaseAccess } from './office-approval-case-scope';
 import { isDomainOwnedApprovalActionCode } from './office-approval-domain-ownership';
@@ -76,6 +77,7 @@ export async function readApprovalAvailability(
     const generic = !isDomainOwnedApprovalActionCode(req.actionCode);
     const eligible = new Set<number>();
     let withoutCaseAccess = false; // yeterli ama talebin dosyasını göremeyen onaycı var
+    let withoutExpenseAccess = false; // dosyayı görüyor, avans düzeltmesinin tutarlarını göremiyor (R06b)
     let canDecide = false;
     let viaDelegation = false;
     const delegates = new Set(byRequest.get(req.id)?.map(row => row.delegateUserId));
@@ -99,6 +101,10 @@ export async function readApprovalAvailability(
           withoutCaseAccess = true;
           continue;
         }
+        if (await ledgerEffectHiddenFrom(db, scope, req, user.id)) {
+          withoutExpenseAccess = true;
+          continue;
+        }
         if (user.id === actorId && !authorized) viaDelegation = true;
         eligible.add(user.person);
         if (generic && user.id === actorId) canDecide = true;
@@ -107,6 +113,7 @@ export async function readApprovalAvailability(
     const noAccess = !!access && !caseMissing && eligible.size === 0 && withoutCaseAccess
       && !(req.actionCode === ActionCode.CLIENT_PAYOUT_POST && await canDecideOwnPayout(db, req, access));
     const blockedReason = uncountable
+      ?? (eligible.size === 0 && withoutExpenseAccess ? 'NO_APPROVER_WITH_EXPENSE_ACCESS' as const : undefined)
       ?? (noAccess ? 'NO_APPROVER_WITH_CASE_ACCESS' as const : undefined)
       ?? (eligible.size === 0 && req.actionCode !== ActionCode.CLIENT_PAYOUT_POST ? 'NO_INDEPENDENT_APPROVER' as const : undefined);
     output.set(req.id, {

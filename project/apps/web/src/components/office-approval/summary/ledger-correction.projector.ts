@@ -2,8 +2,15 @@ import type { ApprovalSummaryProjector } from './types';
 import { formatAmountWithCurrency } from './format';
 import { isNonEmptyString, isRecord } from './guards';
 
+/** Dosyanın bütün masraflarını göremeyen kişiye sunucu tutar yerine nedeni yazar; ekran ham veriye düşmez. */
+const hiddenEffect = (intent: unknown): ReturnType<ApprovalSummaryProjector> | null =>
+  isRecord(intent) && intent.amountsHidden === true && isNonEmptyString(intent.notice)
+    ? { kind: 'summary', fields: [{ label: 'Tutarlar', value: intent.notice, tone: 'warning' }] } : null;
+
 /** R06b A1 — hatalı masraf ödemesinin belgeli düzeltmesi. Tutarlar talep anında sunucunun yazdığı değerlerdir. */
 export const projectExpensePaymentCorrection: ApprovalSummaryProjector = (intent) => {
+  const hidden = hiddenEffect(intent);
+  if (hidden) return hidden;
   if (!isRecord(intent) || intent.version !== 'EXPENSE_PAYMENT_CORRECTION_V1' || !isRecord(intent.display)
     || !isNonEmptyString(intent.amount) || !isNonEmptyString(intent.currency) || !isNonEmptyString(intent.reason)
     || !isNonEmptyString(intent.display.clientName) || !isNonEmptyString(intent.display.documentTitle)
@@ -25,6 +32,8 @@ export const projectExpensePaymentCorrection: ApprovalSummaryProjector = (intent
 
 /** R06b S13 — avans hareketinin müvekkilini belgeyle belirleme / düzeltme. */
 export const projectBalanceLedgerOwner: ApprovalSummaryProjector = (intent) => {
+  const hidden = hiddenEffect(intent);
+  if (hidden) return hidden;
   if (!isRecord(intent) || intent.version !== 'BALANCE_LEDGER_OWNER_V1' || !isRecord(intent.display)
     || !isNonEmptyString(intent.amount) || !isNonEmptyString(intent.currency) || !isNonEmptyString(intent.reason) || !isNonEmptyString(intent.movementDate)
     || !isNonEmptyString(intent.display.clientName) || !isNonEmptyString(intent.display.documentTitle)

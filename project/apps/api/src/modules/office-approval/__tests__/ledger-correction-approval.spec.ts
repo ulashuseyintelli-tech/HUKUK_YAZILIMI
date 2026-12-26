@@ -4,6 +4,8 @@ import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonic
 import {
   assertLedgerCorrectionCurrent, BALANCE_LEDGER_OWNER_ACTION_CODE, EXPENSE_PAYMENT_CORRECTION_ACTION_CODE, ledgerCorrectionKey,
 } from '../ledger-correction-approval';
+import { hiddenLedgerIntent, ledgerEffectHiddenFrom } from '../ledger-correction-visibility';
+import { toDetailDtoForViewer } from '../office-approval-detail.presenter';
 import { OfficeApprovalDomainSyncService } from '../office-approval-domain-sync.service';
 
 /** R06b — A1, A2, S9-23 ve S13'ün ortak onay altyapısı. Değerler SENTETİK. */
@@ -80,6 +82,31 @@ describe('avans düzeltmesi onayı — bayatlık ve tek talep', () => {
     const key = (over = {}) => ledgerCorrectionKey('K', 'odeme-1', { ...intent, ...over });
     expect(key({ display: {} })).toBe(key());
     expect(key({ openAmount: '1.00' })).not.toBe(key());
+  });
+});
+
+describe('avans etkisinin görünürlüğü (Y-76)', () => {
+  const FLAG = 'OFFICE_EXPENSE_VIEW_SCOPE_ENABLED';
+  afterEach(() => { delete process.env[FLAG]; });
+
+  it('gizli etki: talep eden dahil kimseye tutar, ad ya da yeni eklenen alan dönmez; açık etki aynen döner', () => {
+    const viewer = { actorUserId: 'u', tenantId: 'tenant-1', isRequester: true, isEligibleApprover: false };
+    const hidden = toDetailDtoForViewer(request({ replacementSavedIntent: { amount: '1.00' } }), { ...viewer, ledgerEffectHidden: true });
+    expect(hidden.savedIntent).toEqual({ version: 'V1', caseId: 'case-1', amountsHidden: true, notice: expect.stringMatching(/masrafları görme yetkiniz olmadığı/) });
+    expect(hidden.replacementSavedIntent).toBeNull();
+    expect(hidden.financeVisibility).toMatchObject({ applied: true, level: 'MASKED' });
+    expect(toDetailDtoForViewer(request(), { ...viewer, ledgerEffectHidden: false }).savedIntent).toEqual(intent);
+    expect(hiddenLedgerIntent(null)).toMatchObject({ caseId: null, amountsHidden: true });
+  });
+
+  it('bayrak kapalıyken ve başka işlemde sorgu yok; bayrak açık, kapsam ya da dosya çözülemiyorsa gizlidir', async () => {
+    const db = { expenseRequest: { count: jest.fn() } } as any;
+    expect(await ledgerEffectHiddenFrom(db, undefined, request(), 'u')).toBe(false);
+    process.env[FLAG] = 'true';
+    expect(await ledgerEffectHiddenFrom(db, undefined, request({ actionCode: 'CHANGE_STATUS' }), 'u')).toBe(false);
+    expect(await ledgerEffectHiddenFrom(db, undefined, request(), 'u')).toBe(true);
+    expect(await ledgerEffectHiddenFrom(db, undefined, request({ savedIntent: {} }), 'u')).toBe(true);
+    expect(db.expenseRequest.count).not.toHaveBeenCalled();
   });
 });
 

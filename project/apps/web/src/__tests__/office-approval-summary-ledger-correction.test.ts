@@ -48,3 +48,12 @@ describe('avans hareketinin müvekkili (S13)', () => {
     for (const change of [{ version: 'V9' }, { display: {} }, { unattributedOffset: undefined }, { impact: undefined }]) expect(getApprovalSummary('BALANCE_LEDGER_OWNER_ASSIGNMENT', { ...owner, ...change }).kind).toBe('unsafe');
   });
 });
+
+describe('tutarları gizlenen düzeltme (Y-76)', () => {
+  it('iki işlemde de sunucunun nedeni özet olarak yazar; ham veriye düşmez', () => {
+    const hidden = { version: 'V1', caseId: 'd', amountsHidden: true, notice: 'Sentetik neden.' };
+    for (const code of ['EXPENSE_PAYMENT_CORRECTION', 'BALANCE_LEDGER_OWNER_ASSIGNMENT']) {
+      expect(getApprovalSummary(code, hidden)).toMatchObject({ kind: 'summary', fields: [{ label: 'Tutarlar', value: 'Sentetik neden.' }] });
+    }
+  });
+});

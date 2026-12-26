@@ -56,6 +56,7 @@ import {
 } from './approval-delegation-policy';
 import { isDirectOfficeApprover, readApprovalAvailability, type Availability } from './office-approval-availability';
 import { readApprovalCaseAccess } from './office-approval-case-scope';
+import { ledgerEffectHiddenFrom, ledgerEffectHiddenRefusal } from './ledger-correction-visibility';
 import { assertGenericDecisionAllowed } from './office-approval-domain-ownership';
 import { approvalRefusal, approvalRequestNotFound, withTargetRefusalCode } from './office-approval-refusal';
 import { assertApprovalDecisionRole, isOfficeWriteDeniedForRole } from './office-write-role.policy';
@@ -542,6 +543,11 @@ export class OfficeApprovalService {
     if (!(await access.isCaseVisible(actorUserId, req.id))) throw approvalRequestNotFound();
   }
 
+  /** OfficeApprovalController.presentDetail: avans düzeltmesinin tutarları bu kişiye kapalı mı (R06b). */
+  ledgerEffectHidden(req: OfficeApprovalRequest, actorUserId: string): Promise<boolean> {
+    return ledgerEffectHiddenFrom(this.prisma, this.caseScope, req, actorUserId);
+  }
+
   // ───────────────────────── internals ─────────────────────────
 
   private async requireRequest(id: string): Promise<OfficeApprovalRequest> {
@@ -900,6 +906,8 @@ export class OfficeApprovalService {
     }
     // Y-8: dosya görme kapsamı aktör satırları kilitliyken, öteki kurallardan ve ilk yazmadan ÖNCE yeniden okunur.
     await this.assertCaseVisible(req, approverUserId, tx);
+    // R06b: etkisini göremediği avans düzeltmesine kimse karar veremez (ekrandaki `canDecide` ile aynı kural).
+    if (await ledgerEffectHiddenFrom(tx, this.caseScope, req, approverUserId)) throw ledgerEffectHiddenRefusal();
     // B03-b: karar okumaya hizalıdır — talep eden ve karar veren TEK kanıtlı kişi olmalıdır (ekrandaki `canDecide` ile aynı
     // kural; işlem türünden ve bayraktan bağımsız). Uygunluk ve öz-onay kurallarından ÖNCE, ilk yazmadan ÖNCE.
     await this.assertPartiesProven(tx, req.tenantId, [

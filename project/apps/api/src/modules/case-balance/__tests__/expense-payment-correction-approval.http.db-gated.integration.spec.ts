@@ -6,6 +6,7 @@ jest.mock('pdf-poppler', () => ({
 }));
 
 import { createWorldUser } from '../../expense-request/__tests__/expense-remaining-world.fixture';
+import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from '../../expense-request/expense-view-scope';
 import { describeAdvanceDb, SPEND_PATHS, useAdvanceLimitWorld } from './client-advance-limit.fixture';
 
 /**
@@ -135,6 +136,29 @@ describeAdvanceDb('R06b A1 — avansı yetmeyen ödeme düzeltmesi belge ve ikin
     const replay = await t.requestCorrection(paymentId, documentId);
     expect([replay.status, replay.body.status]).toEqual([201, 'REPLAYED']);
     expect([await t.fileBalance(), (await reversals()).length]).toEqual([4400, 1]);
+  });
+
+  it('masraf görünümü kısıtlı onaycı tutarları göremez ve onaylayamaz; izinli onaycı aynı talebi görür ve onaylar', async () => {
+    const paymentId = await spentPayment();
+    const id = (await t.requestCorrection(paymentId, await t.evidence())).body.officeApprovalRequestId;
+    const restricted = await t.restrictedApprover();
+    const partner = await t.secondPartner();
+    await t.grantView(partner, EXPENSE_VIEW_ALL_KEY);
+    process.env[EXPENSE_VIEW_SCOPE_FLAG] = 'true';
+    try {
+      const seen = await t.http.get(restricted, `/office-approvals/${id}`);
+      expect(seen.body.data).toMatchObject({ canDecide: false, independentApproverCount: 1, savedIntent: { amountsHidden: true } });
+      expect(JSON.stringify(seen.body)).not.toMatch(/1000\.00|600\.00|400\.00|advanceBefore|openAmount/);
+      const before = await t.snapshot();
+      const refused = await t.approve(id, restricted);
+      expect([refused.status, refused.body.code]).toEqual([403, 'OFFICE_APPROVAL_EFFECT_HIDDEN']);
+      expect([await t.snapshot(), await reversals()]).toEqual([before, []]);
+      expect((await t.http.get(partner, `/office-approvals/${id}`)).body.data.savedIntent).toMatchObject({ openAmount: '600.00', advanceAfter: '-600.00' });
+      expect((await t.approve(id, partner)).status).toBe(201);
+      expect(await reversals()).toHaveLength(1);
+    } finally {
+      delete process.env[EXPENSE_VIEW_SCOPE_FLAG];
+    }
   });
 
   it.each(['avans değişti', 'evrak silindi', 'talep edenin yetkisi kalktı', 'ödeme başka yoldan düzeltildi'] as const)('talepten sonra %s: onay hiçbir kayıt yazmaz, talep bekler', async (change) => {

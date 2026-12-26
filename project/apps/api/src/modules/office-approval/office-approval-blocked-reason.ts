@@ -6,6 +6,7 @@
  * `OfficeApprovalService.authorizeDecisionInTx` içindedir; bu dosya yalnız aynı durumun nedenini ve çözümünü yazar.
  * `NO_INDEPENDENT_APPROVER` (K-EK-03) tek avukatlı büronun durumudur: kilit sürer, öz-onay istisnası yoktur.
  * `NO_APPROVER_WITH_CASE_ACCESS` (Y-8) yalnız dosya kapsamı açıkken yazılır: yeterli onaycı var, dosyayı gören yok.
+ * `NO_APPROVER_WITH_EXPENSE_ACCESS` (R06b) yalnız avans düzeltmesinde ve masraf kapsamı açıkken: onaycı dosyayı görüyor, tutarları göremiyor.
  * `APPROVAL_CASE_NOT_FOUND` (Y-8) yine yalnız kapsam açıkken yazılır: talebin dosyası bulunamıyor (silinmiş kayıt, tanınmayan tür);
  * erişim vermek talebi açmaz, tek yol geri çekmektir.
  *
@@ -18,6 +19,7 @@ export const APPROVAL_BLOCKED_REASONS = [
   'EXPENSE_NOT_FOUND',
   'NO_INDEPENDENT_APPROVER',
   'NO_APPROVER_WITH_CASE_ACCESS',
+  'NO_APPROVER_WITH_EXPENSE_ACCESS',
   'APPROVAL_CASE_NOT_FOUND',
 ] as const;
 export type ApprovalBlockedReason = (typeof APPROVAL_BLOCKED_REASONS)[number];
@@ -48,6 +50,11 @@ export const APPROVAL_BLOCKED_TEXT: Record<ApprovalBlockedReason, { title: strin
     title: 'Dosyayı görebilen onaycı yok',
     reason: 'Onay yetkisi olan avukat var, ancak hiçbiri talebin bağlı olduğu dosyayı göremiyor; karar için onaycının dosyayı görmesi gerekir.',
     solution: 'Onaycıyı dosyaya ekleyin (dosya ekranında "Dosya Ekibi") ya da ADMIN hesabıyla Büro Ayarları ekranında (Avukatlar) onaycının kartında "Büro Geneli Görünüm İzinleri" bölümünden "Dosyalar" için büro geneli izni verin. Talep bekler; erişim verilince karara açılır.',
+  },
+  NO_APPROVER_WITH_EXPENSE_ACCESS: {
+    title: 'Masrafları görebilen onaycı yok',
+    reason: 'Onay yetkisi olan avukat var, ancak hiçbiri dosyanın bütün masraflarını göremiyor; karar için onaycının düzeltmenin tutarlarını görmesi gerekir.',
+    solution: 'Onaycıyı dosyaya ekleyin (dosya ekranında "Dosya Ekibi") ya da ADMIN hesabıyla Büro Ayarları ekranında (Avukatlar) onaycının kartında "Büro Geneli Görünüm İzinleri" bölümünden "Masraflar" için büro geneli izni verin. Talep bekler; izin verilince karara açılır.',
   },
   APPROVAL_CASE_NOT_FOUND: {
     title: 'Talep karara kapalı',

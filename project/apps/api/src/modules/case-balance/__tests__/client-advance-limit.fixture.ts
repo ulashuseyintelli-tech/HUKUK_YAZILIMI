@@ -11,6 +11,7 @@ import {
   cleanupRemainingWorld, createRemainingWorld, createWorldPartner, createWorldUser, RemainingWorld, seedApprovedReimbursement,
 } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
+import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { CaseBalanceModule } from '../case-balance.module';
 
 /**
@@ -186,6 +187,18 @@ export class AdvanceLimitWorld {
     await this.db.lawyer.create({ data: { tenantId: this.w.tenantId, userId, name: 'Synthetic', surname: 'kisitli', lawyerRank: 'PARTNER' } });
     await this.db.permissionGrant.create({ data: { tenantId: this.w.tenantId, subjectUserId: userId, permissionKey: CASE_VIEW_ALL_KEY, effect: 'ALLOW', scope: 'GLOBAL' } });
     return userId;
+  }
+
+  /** Onay yetkisi ve kimliği tam, yalnız masraf görünümü kısıtlı onaycı. */
+  async restrictedApprover(): Promise<string> {
+    const userId = await this.restrictedPartner();
+    await this.db.lawyer.updateMany({ where: { userId }, data: { tckn: syntheticTckn(77) } });
+    return userId;
+  }
+
+  /** Büro geneli görünüm izni (dosya ya da masraf). */
+  async grantView(userId: string, permissionKey: string): Promise<void> {
+    await this.db.permissionGrant.create({ data: { tenantId: this.w.tenantId, subjectUserId: userId, permissionKey, effect: 'ALLOW', scope: 'GLOBAL' } });
   }
 
   async fileBalance(): Promise<number> {

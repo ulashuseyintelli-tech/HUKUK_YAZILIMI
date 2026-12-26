@@ -100,6 +100,15 @@ describe('tek ve iki kişilik büro — masraf e-postası ve mali kapanış (K-E
     for (const place of ['"Dosya Ekibi"', '"Büro Geneli Görünüm İzinleri"', '"Dosyalar"']) expect(Y8.solution).toContain(place);
   });
 
+  it('R06b — tutarları gören onaycı yoksa neden ve çözüm ayrı yazar; çözümdeki izin adı gerçek ekran adıdır', () => {
+    const { title, reason, solution } = APPROVAL_BLOCKED_TEXT.NO_APPROVER_WITH_EXPENSE_ACCESS;
+    render(<ApproverAvailability request={blocked('NO_APPROVER_WITH_EXPENSE_ACCESS', { independentApproverCount: 0, canCancel: true })} />);
+    for (const text of [title, reason, solution]) expect(screen.getByText(text)).toBeInTheDocument();
+    const permission = readFileSync(resolvePath(__dirname, '../../settings/work-scope-permission-card.tsx'), 'utf8');
+    expect(permission).toContain('key: "office.expenses.view_all", label: "Masraflar"');
+    expect(solution).toContain('"Masraflar"');
+  });
+
   it('Y-8 — talebin dosyası bulunamıyorsa: talep sahibi geri çekmesi gerektiğini görür; onaycı ekleme ya da izin önerilmez', () => {
     const { reason, solution } = APPROVAL_BLOCKED_TEXT.APPROVAL_CASE_NOT_FOUND;
     render(<ApproverAvailability request={blocked('APPROVAL_CASE_NOT_FOUND', { canCancel: true })} />);

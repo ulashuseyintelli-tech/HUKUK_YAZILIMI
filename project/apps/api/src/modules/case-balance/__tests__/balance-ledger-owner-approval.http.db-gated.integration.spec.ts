@@ -6,6 +6,7 @@ jest.mock('pdf-poppler', () => ({
 }));
 
 import { createWorldUser } from '../../expense-request/__tests__/expense-remaining-world.fixture';
+import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from '../../expense-request/expense-view-scope';
 import { describeAdvanceDb, Row, useAdvanceLimitWorld } from './client-advance-limit.fixture';
 
 /**
@@ -89,6 +90,44 @@ describeAdvanceDb('R06b — sahip ataması belge ve ikinci kişi ister', () => {
       const debt = await t.legacy(-400);
       expect((await preview(debt, t.b)).body.clients).toEqual([{ clientId: t.b, name: expect.any(String), advanceBefore: '600.00', advanceAfter: '600.00', openAmount: '0.00' }]);
       expect((await preview(debt, t.a)).body.clients).toEqual([{ clientId: t.a, name: expect.any(String), advanceBefore: '-100.00', advanceAfter: '-100.00', openAmount: '100.00' }]);
+    });
+  });
+
+  describe('masraf görünümü kısıtlı onaycı (Y-76)', () => {
+    afterEach(() => { delete process.env[EXPENSE_VIEW_SCOPE_FLAG]; });
+
+    it('ayrıntıda hiçbir tutar ve müvekkil adı görmez, nedeni okur; onay, ret ve revizyon kayıt yazmaz; izinli onaycı görür ve onaylar', async () => {
+      await t.addB();
+      const ledgerId = await t.credit(t.a, 1000);
+      await t.expectSpent('debit', t.a, 700);
+      const id = await open(ledgerId, t.b, { supersedesId: (await ownersOf(ledgerId))[0].id });
+      const restricted = await t.restrictedApprover();
+      process.env[EXPENSE_VIEW_SCOPE_FLAG] = 'true';
+
+      const seen = await t.http.get(restricted, `/office-approvals/${id}`);
+      expect(seen.status).toBe(200);
+      expect(seen.body.data).toMatchObject({ canDecide: false, savedIntent: { caseId: t.w.caseId, amountsHidden: true, notice: expect.stringContaining('tüm masrafları görme yetkiniz olmadığı için') } });
+      expect(JSON.stringify(seen.body)).not.toMatch(/1000\.00|700\.00|300\.00|advanceBefore|openAmount|Ortakalacakli|Sentetik dekont/);
+
+      const before = await t.snapshot();
+      for (const [path, body] of [['approve', {}], ['reject', { note: 'x' }], ['request-revision', { note: 'x' }]] as const) {
+        const res = await t.http.post(restricted, `/office-approvals/${id}/${path}`, body);
+        expect([path, res.status, res.body.code]).toEqual([path, 403, 'OFFICE_APPROVAL_EFFECT_HIDDEN']);
+        expect(JSON.stringify(res.body)).not.toMatch(/1000|700|300/);
+      }
+      expect(await t.snapshot()).toEqual(before);
+      expect((await requests())[0]).toMatchObject({ status: 'PENDING_APPROVAL', executionStatus: 'NOT_RUN', approverUserId: null });
+      // Tek uygun onaycı etkiyi göremiyorsa talep eden bunu ve çözümünü okur.
+      expect((await t.http.get(t.w.adminId, `/office-approvals/${id}`)).body.data).toMatchObject({ independentApproverCount: 0, blockedReason: 'NO_APPROVER_WITH_EXPENSE_ACCESS' });
+
+      const partner = await t.secondPartner();
+      await t.grantView(partner, EXPENSE_VIEW_ALL_KEY);
+      const full = await t.http.get(partner, `/office-approvals/${id}`);
+      expect(full.body.data).toMatchObject({ canDecide: true, independentApproverCount: 1, savedIntent: { amount: '1000.00', impact: [{ advanceAfter: '-700.00' }, { advanceAfter: '1000.00' }] } });
+      const approved = await t.approve(id, partner);
+      expect([approved.status, approved.body.data.savedIntent.amount]).toEqual([201, '1000.00']);
+      // Karardan sonra da kısıtlı kişiye tutar dönmez.
+      expect(JSON.stringify((await t.http.get(restricted, `/office-approvals/${id}`)).body)).not.toMatch(/1000\.00|700\.00|300\.00/);
     });
   });
 
