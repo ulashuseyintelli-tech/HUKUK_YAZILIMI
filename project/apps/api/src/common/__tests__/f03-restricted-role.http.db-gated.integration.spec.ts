@@ -16,6 +16,7 @@ jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('PDF bu
 
 import { randomUUID } from 'node:crypto';
 import { INestApplication, Logger, ValidationPipe } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { Prisma, PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
@@ -424,9 +425,50 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     }
     expect(measured).toEqual({
       '/cases': 200, '/cases/:caseId': 200, '/cases/:caseId/debtors': 200, '/debtors/case/:caseId': 200, '/debtors': 200, '/debtors/:id': 200,
-      // KISITLI PROFİLDE KAPALI: son tebligat sonucu `ServiceHistory`den gelir; politika bu tabloyu vermez.
-      '/debtors/:id/addresses': { status: 403, code: 'F03_ROLE_DENIED', denied: ['ServiceHistory'] },
+      // KISITLI PROFİLDE KAPALI (R06b S26): veritabanına gidilmeden, uygulama kapısında durur.
+      '/debtors/:id/addresses': { status: 403, code: 'F03_SECTION_CLOSED', denied: [] },
     });
+  });
+
+  /**
+   * R06b S26 — kapalılık veritabanı hakkına dayanmaz. Rol bu testte her tabloyu OKUYABİLİR ve portal oturumu geçerlidir: tam profilde
+   * bölümler çalışır, kısıtlı profilde aynı istekler işleyiciye ve veritabanına ulaşmadan aynı nötr 403'ü alır.
+   */
+  it('portal ve borçlu adres listeleri rol fazla yetkiliyken ve oturum açıkken de kapalıdır; tam profilde çalışır', async () => {
+    const link = await db.caseDebtor.findFirstOrThrow({ where: { caseId } });
+    const portalUser = await db.clientPortalUser.create({ data: { clientId, email: `portal-${suffix}@example.test`, passwordHash: 'sentetik' } });
+    const session = new JwtService({ secret: process.env.JWT_SECRET }).sign({ sub: portalUser.id, clientId, tenantId, type: 'portal', tokenVersion: 0 });
+    const portalPaths = ['/portal/cases', `/portal/cases/${caseId}`, '/portal/financial-disclosures', '/portal/poas', '/portal/notifications', '/portal/documents', '/portal/messages'];
+    const officePaths = [
+      '/portal/admin/documents/pending', '/portal/admin/messages/clients', `/debtors/${link.debtorId}/addresses`, `/debtors/${link.debtorId}/addresses/sorted`,
+      `/debtors/${link.debtorId}/deleted-addresses`, `/address-discovery/cross-file/${link.debtorId}/addresses`, '/debtors/olmayan-borclu/addresses',
+    ];
+    const requests = [...portalPaths.map((path) => [path, session] as const), ...officePaths.map((path) => [path, admin.token] as const)];
+    const read = async () => {
+      const answers: Array<[string, number, string | undefined]> = [];
+      for (const [path, token] of requests) {
+        const response = await call('GET', path, {}, token);
+        answers.push([path, response.status, response.body?.code]);
+      }
+      return answers;
+    };
+    await db.$executeRawUnsafe(`GRANT pg_read_all_data TO "${role}" WITH INHERIT TRUE`);
+    try {
+      boundary.limited = false;
+      const full = await read();
+      expect(full.filter(([, status]) => status === 403 || status === 401)).toEqual([]);
+      expect(full.filter(([path, status]) => status !== 200 && path !== '/debtors/olmayan-borclu/addresses')).toEqual([]);
+      boundary.limited = true;
+      await sent();
+      expect(await read()).toEqual(requests.map(([path]) => [path, 403, 'F03_SECTION_CLOSED']));
+      // Portal uçları hiçbir portal kaydı okumaz.
+      expect(statements.filter((statement) => /"(ClientPortalUser|PortalDocument|PortalMessage|DebtorAddress)"/.test(statement))).toEqual([]);
+    } finally {
+      boundary.limited = true;
+      await db.$executeRawUnsafe(`REVOKE pg_read_all_data FROM "${role}"`);
+      await db.clientPortalUser.delete({ where: { id: portalUser.id } });
+      await sent();
+    }
   });
 
   describe('rolün kendi reddi (42501)', () => {
@@ -499,9 +541,9 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
           denied[path] = response.status === 200 && !tables.length ? 200 : [response.status, ...new Set(tables)];
           bodies[path] = response.body?.data ?? response.body;
         }
-        // Adres listesi bu profilde önceden de kapalıdır: tebligat geçmişi belgeli okuma listesinde yoktur.
+        // Adres listesi bu profilde uygulama kapısıyla kapalıdır (R06b S26); veritabanına gidilmez.
         expect(denied).toEqual({
-          '/debtors': 200, '/debtors/:debtorId': 200, '/debtors/:debtorId/addresses': [403, 'table ServiceHistory'], '/debtors/case/:caseId': 200, '/debtors/case/:caseId/:linkId': 200,
+          '/debtors': 200, '/debtors/:debtorId': 200, '/debtors/:debtorId/addresses': [403], '/debtors/case/:caseId': 200, '/debtors/case/:caseId/:linkId': 200,
           '/cases/:caseId/debtors': 200, '/cases/:caseId': 200, '/tebligat/case/:caseId': 200, '/tebligat/case-debtor/:linkId': 200,
           '/template-engine/takip-talebi/case/:caseId': 200, '/uyap/xml/case/:caseId': 200,
         });
@@ -509,7 +551,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
         expect(bodies['/debtors/:debtorId'].debtorAddresses.find((row: any) => row.id === address.id)).toMatchObject({ street: 'Sentetik Sokak 1', serviceEligibility: 'UNAVAILABLE', tk21_2Eligibility: 'UNAVAILABLE' });
         expect(bodies['/debtors/case/:caseId/:linkId'].selectedAddressWarning).toContain('okunamıyor');
         expect(bodies['/uyap/xml/case/:caseId'].addressWarnings.join()).toContain('okunamıyor');
-        for (const path of [`/addresses/${address.id}/changes`, `/debtors/${link.debtorId}/deleted-addresses`]) {
+        for (const path of [`/addresses/${address.id}/changes`]) {
           const response = await call('GET', path);
           expect({ path, status: response.status, body: response.body }).toEqual({ path, status: 403, body: ROLE_REFUSED });
           expect((await sent()).refusals.join()).toContain('permission denied for table DebtorAddress'); // adresin kendisi ya da geçmişi

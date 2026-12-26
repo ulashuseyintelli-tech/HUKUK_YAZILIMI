@@ -25,7 +25,7 @@ import {
   assertSafeSegment,
   runtimeStoragePaths,
 } from "../../common/storage/runtime-storage-paths";
-import { F03ReadGuard } from "../../common/f03-read.guard";
+import { F03ClosedSectionGuard, F03ReadGuard } from "../../common/f03-read.guard";
 import { readableUploadedFileName } from "../../common/uploaded-file-name";
 import { PortalService } from "./portal.service";
 import { ClientFinancialDisclosurePortalService } from "./client-financial-disclosure-portal.service";
@@ -82,7 +82,7 @@ const OFFICE_DOCUMENT_CONTENT_TYPES: ReadonlyMap<string, string> = new Map([
 // ==================== PUBLIC ENDPOINTS (Giriş) ====================
 
 @Controller("portal")
-@UseGuards(F03ReadGuard)
+@UseGuards(F03ReadGuard, F03ClosedSectionGuard) // R06b S26: kısıtlı profilde portalın okuma uçları da kapalıdır
 export class PortalController {
   constructor(
     private readonly portalService: PortalService,
