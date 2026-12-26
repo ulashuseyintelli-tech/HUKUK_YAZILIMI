@@ -202,6 +202,8 @@ describe("C37 — yazim yuzeyi envanteri (10/10 disposition)", () => {
     expect(cfg).toMatch(/images:\s*\{\s*unoptimized:\s*true\s*,?\s*\}/);
     expect(cfg).not.toMatch(/formats\s*:/);
     expect(cfg).not.toMatch(/minimumCacheTTL/);
+    // Next 15 onceden uretilmis sayfayi .next/server/route-cache altina yazar; bu anahtar yazimi kapatir.
+    expect(cfg).toMatch(/^\s*isrFlushToDisk:\s*false\s*,?\s*$/m);
     // cacheHandler eklenirse hedefi dis kok olmalidir; release-gorece yol YASAK.
     if (/cacheHandler/.test(cfg)) {
       expect(cfg).toMatch(/HUKUK_DATA_ROOT/);

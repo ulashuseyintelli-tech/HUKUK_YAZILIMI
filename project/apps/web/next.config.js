@@ -24,6 +24,8 @@ const nextConfig = {
   // Bundle optimizasyonu
   experimental: {
     optimizePackageImports: ['lucide-react', '@hukuk/ui'],
+    // C37: Next 15 önceden üretilmiş sayfayı ilk istekte `.next/server/route-cache` altına kopyalar; sürüm köküne yazılmasın.
+    isrFlushToDisk: false,
   },
 };
 
