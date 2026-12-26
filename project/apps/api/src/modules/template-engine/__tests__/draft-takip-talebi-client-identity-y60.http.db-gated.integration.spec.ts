@@ -212,6 +212,58 @@ describeWithDisposableDb('Y-60 — taslak takip talebinde müvekkil kimliği sun
     }
   });
 
+  describe('elle yazılan numara maskeyi aşmaz (R06b S24)', () => {
+    const PATHS = ['', 'preview', 'download', 'udf', ...FORMATS];
+    const UNVERIFIED = 'numara doğrulanamadı; yetkili incelemesi gerekir';
+    /** Metin / JSON uçları ile belge uçları aynı metne indirgenir. */
+    const typed = async (user: string, path: string, creditor: object) => {
+      const response = await post(user, path, [{ type: 'INDIVIDUAL', name: 'Elle Yazılan', ...creditor }]);
+      expect({ path, status: response.status }).toEqual({ path, status: 201 });
+      return (FORMATS as readonly string[]).includes(path) ? readText(path as Format, response.body) : stripWhitespace(response.body.toString('utf8'));
+    };
+
+    it.each(PATHS)('takip-talebi/%s: kapsam dışı kayıtlı müvekkilin numarası boş kalır; not kaydı açıklamaz, ret izlenir', async (path) => {
+      for (const user of ['unassigned', 'admin', 'viewer']) {
+        const text = await typed(user, path, { identityNo: TCKN });
+        expect({ user, full: text.includes(TCKN), note: has(text, UNVERIFIED), reveals: /kayıtlı|müvekkilin|görmeyetkiniz/.test(text) })
+          .toEqual({ user, full: false, note: true, reveals: false });
+      }
+      const rows = await audits();
+      expect(rows.map((row) => [row.userId, row.entityId, row.decisionResult])).toEqual(['unassigned', 'admin', 'viewer'].map((user) => [users[user], person, 'DENY']));
+      expect(JSON.stringify(rows)).not.toContain(TCKN);
+    });
+
+    it.each(PATHS)('takip-talebi/%s: görevli kişinin yazdığı numara basılır, izlenir; kayıtsız numara izsiz basılır', async (path) => {
+      expect((await typed('assigned', path, { identityNo: TCKN })).includes(TCKN)).toBe(true);
+      expect((await audits()).map((row) => [row.userId, row.entityId, row.decisionResult])).toEqual([[users.assigned, person, 'ALLOW']]);
+      await prisma.auditLog.deleteMany({ where: { tenantId } });
+      expect((await typed('unassigned', path, { identityNo: '11111111110' })).includes('11111111110')).toBe(true);
+      expect(await audits()).toEqual([]);
+    });
+
+    it.each([
+      ['ayraçlı yazım', { identityNo: '100 000 001-46' }, /100000001-?46/],
+      ['önüne metin eklenmiş', { identityNo: `T.C. ${TCKN}` }, new RegExp(TCKN)],
+      ['vergi numarası alanına yazılmış TCKN', { taxNo: TCKN }, new RegExp(TCKN)],
+      ['kurumun vergi numarası', { taxNo: VKN }, new RegExp(VKN)],
+      ['birleşik alandaki pasaport', { identityNo: PASSPORT }, new RegExp(PASSPORT)],
+    ])('%s da eşleşir', async (_label, creditor, number) => {
+      const text = await typed('unassigned', 'xml', creditor);
+      expect({ printed: number.test(text), note: has(text, UNVERIFIED) }).toEqual({ printed: false, note: true });
+    });
+
+    it('başka büronun kaydı eşleşmez ve etkilenmez', async () => {
+      const other = '30000000018';
+      await prisma.client.create({ data: { tenantId: otherTenantId, type: 'INDIVIDUAL', displayName: 'Öteki', tckn: other } as never });
+      expect((await typed('unassigned', 'xml', { identityNo: other })).includes(other)).toBe(true);
+      expect(await audits()).toEqual([]);
+    });
+
+    it('metin uçlarında kayıtlı müvekkil satırına yazılan numara da denetlenir', async () => {
+      expect((await typed('unassigned', 'download', { clientId: person, identityNo: TCKN })).includes(TCKN)).toBe(false);
+    });
+  });
+
   it('denetim izi yazılamazsa belge verilmez; hata numarayı taşımaz', async () => {
     jest.spyOn(app.get(AuditService, { strict: false }), 'logInTransaction').mockRejectedValue(new Error('iz yazılamadı'));
     for (const format of FORMATS) {

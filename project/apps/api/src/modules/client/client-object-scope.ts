@@ -69,9 +69,10 @@ export async function isClientObjectInScope(
   tenantId: string,
   actorUserId: string | null | undefined,
   clientId: string,
+  caseId?: string,
 ): Promise<boolean> {
   try {
-    await assertClientObjectScope(db, tenantId, actorUserId, clientId);
+    await assertClientObjectScope(db, tenantId, actorUserId, clientId, caseId);
     return true;
   } catch (error) {
     if (error instanceof ForbiddenException || error instanceof NotFoundException) return false;

@@ -291,10 +291,20 @@ export class TemplateEngineController {
   /**
    * Takip Talebi (Örnek 1) belgesi oluştur - JSON data ile
    */
-  @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
+  @AllowViewerReadOnlyPost() // iş verisi yazmaz; elle yazılan numara kayıtlı müvekkile uyuyorsa denetim izi yazılır (R06b S24, draft-client-identity.service.ts)
   @Post('takip-talebi')
-  generateTakipTalebi(@Body() dto: GenerateTakipTalebiDto): GeneratedDocument {
-    return this.templateEngineService.generateTakipTalebi(dto as TemplateData);
+  async generateTakipTalebi(
+    @Body() dto: GenerateTakipTalebiDto,
+    @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
+  ): Promise<GeneratedDocument> {
+    return this.draftText(dto, tenantId, userId);
+  }
+
+  /** Taslağın metin biçimi: elle yazılan numara denetlenir, not metnin başına yazılır. */
+  private async draftText(dto: GenerateTakipTalebiDto, tenantId: string, userId: string): Promise<GeneratedDocument> {
+    const data = await this.draftClientIdentity.checkTypedNumbers(dto as TemplateData, { tenantId, userId, format: 'TEXT' });
+    return this.templateEngineService.withIdentityNotice(this.templateEngineService.generateTakipTalebi(data), data);
   }
 
   /**
@@ -317,10 +327,14 @@ export class TemplateEngineController {
   /**
    * Takip Talebi önizleme - HTML formatında
    */
-  @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
+  @AllowViewerReadOnlyPost() // iş verisi yazmaz; elle yazılan numara kayıtlı müvekkile uyuyorsa denetim izi yazılır (R06b S24, draft-client-identity.service.ts)
   @Post('takip-talebi/preview')
-  previewTakipTalebi(@Body() dto: GenerateTakipTalebiDto): { html: string } {
-    const doc = this.templateEngineService.generateTakipTalebi(dto as TemplateData);
+  async previewTakipTalebi(
+    @Body() dto: GenerateTakipTalebiDto,
+    @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
+  ): Promise<{ html: string }> {
+    const doc = await this.draftText(dto, tenantId, userId);
     // Text'i HTML'e çevir (basit dönüşüm)
     const html = `
       <div style="font-family: 'Courier New', monospace; white-space: pre-wrap; padding: 20px; background: white; border: 1px solid #ccc;">
@@ -333,10 +347,15 @@ export class TemplateEngineController {
   /**
    * Takip Talebi indir - Text dosyası olarak
    */
-  @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
+  @AllowViewerReadOnlyPost() // iş verisi yazmaz; elle yazılan numara kayıtlı müvekkile uyuyorsa denetim izi yazılır (R06b S24, draft-client-identity.service.ts)
   @Post('takip-talebi/download')
-  downloadTakipTalebi(@Body() dto: GenerateTakipTalebiDto, @Res({ passthrough: true }) res: Response): StreamableFile {
-    const doc = this.templateEngineService.generateTakipTalebi(dto as TemplateData);
+  async downloadTakipTalebi(
+    @Body() dto: GenerateTakipTalebiDto,
+    @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<StreamableFile> {
+    const doc = await this.draftText(dto, tenantId, userId);
     const content = Buffer.from(doc.content, 'utf8');
 
     // İçerik kullanıcı girdisi taşır: yalnız ek dosya olarak iner, tarayıcı türü HTML sanamaz.
@@ -515,10 +534,15 @@ export class TemplateEngineController {
   /**
    * Takip Talebi UDF oluştur - JSON data ile (UYAP'a gönderim için)
    */
-  @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
+  @AllowViewerReadOnlyPost() // iş verisi yazmaz; elle yazılan numara kayıtlı müvekkile uyuyorsa denetim izi yazılır (R06b S24, draft-client-identity.service.ts)
   @Post('takip-talebi/udf')
-  generateTakipTalebiUdf(@Body() dto: GenerateTakipTalebiDto): UdfDocument {
-    return this.templateEngineService.generateTakipTalebiUdf(dto as TemplateData);
+  async generateTakipTalebiUdf(
+    @Body() dto: GenerateTakipTalebiDto,
+    @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
+  ): Promise<UdfDocument> {
+    const data = await this.draftClientIdentity.checkTypedNumbers(dto as TemplateData, { tenantId, userId, format: 'UDF' });
+    return this.templateEngineService.generateTakipTalebiUdf(data);
   }
 
   /**
