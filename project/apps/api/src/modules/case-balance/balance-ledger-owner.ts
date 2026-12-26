@@ -41,7 +41,7 @@ export async function resolveWriteOwner(
 /**
  * Yazılacak hareketin sahibi. Seçim verildiyse dosyaya bağlı müvekkil olmalıdır; verilmediyse yalnız TEK müvekkilli dosyada o
  * müvekkildir. Dosyaya hiç müvekkil bağlı değilse null: satır bugünkü gibi yazılır ve sahibi belirsiz kalır.
- * Callers: resolveWriteOwner(); CaseBalanceService.{debit, postExpenseActual} (aynı çözüm yeterlilikte de kullanılır).
+ * Callers: resolveWriteOwner(), spendOwnerFrom().
  */
 export function writeOwnerFrom(ownership: CaseOwnership | null, clientId: unknown): WriteOwner | null {
   if (clientId !== undefined && clientId !== null) return { clientId: requireLinkedClient(ownership, clientId), basis: 'SELECTED' };
@@ -54,6 +54,21 @@ export function writeOwnerFrom(ownership: CaseOwnership | null, clientId: unknow
   }
   const [sole] = ownership.linkedClientIds;
   return sole === undefined ? null : { clientId: sole, basis: 'SOLE_CLIENT' };
+}
+
+/**
+ * Giderin müvekkili. Gelen avanstan farklı olarak bağlı müvekkili olmayan dosyada yazılmaz: kimin parasının harcandığı söylenemez
+ * (A4, talimat tercihi 26.12.2026). Callers: CaseBalanceService.{debit, postExpenseActual} (aynı çözüm yeterlilikte de kullanılır).
+ */
+export function spendOwnerFrom(ownership: CaseOwnership | null, clientId: unknown): WriteOwner {
+  const owner = writeOwnerFrom(ownership, clientId);
+  if (owner) return owner;
+  throw new BadRequestException({
+    code: 'ADVANCE_CLIENT_MISSING',
+    message:
+      'Bu dosyaya bağlı müvekkil bulunmuyor; masrafın hangi müvekkile ait olduğu belirlenemediği için kayıt yapılmadı. ' +
+      'Masraf belgesini dosyanın evraklarında saklayın; dosyanın müvekkili belirlendikten sonra masrafı kaydedin.',
+  });
 }
 
 /** Defter satırıyla aynı işlemde; Callers: CaseBalanceService (dört elle yazım yolu). */

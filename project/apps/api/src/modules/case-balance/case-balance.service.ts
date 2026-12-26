@@ -5,7 +5,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { ClientNotificationService } from '@/modules/client-notification/client-notification.service';
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
 import { assertAdvanceCovers, lockCaseAdvance } from './advance-sufficiency';
-import { assertAdvanceActor, recordWriteOwner, replayOwnerMatches, resolveWriteOwner, writeOwnerFrom } from './balance-ledger-owner';
+import { assertAdvanceActor, recordWriteOwner, replayOwnerMatches, resolveWriteOwner, spendOwnerFrom } from './balance-ledger-owner';
 import { isSystemRecordSource, loadCaseOwnership } from '@/modules/client-statement/client-statement-case-ownership';
 import {
   AccountingJournalWriterService,
@@ -471,8 +471,8 @@ export class CaseBalanceService {
         }
       }
       const ownership = await loadCaseOwnership(tx, { tenantId, caseId, caseBalanceId: balance.id });
-      const owner = writeOwnerFrom(ownership, dto.clientId); // K2-A
-      assertAdvanceCovers(ownership, owner?.clientId ?? null, balance, dto.amount); // karar 20
+      const owner = spendOwnerFrom(ownership, dto.clientId); // K2-A, A4
+      assertAdvanceCovers(ownership, owner.clientId, balance, dto.amount); // karar 20
       // Ledger kaydı oluştur (negatif tutar)
       const ledger = await tx.balanceLedger.create({
         data: {
@@ -636,8 +636,8 @@ export class CaseBalanceService {
         return { alreadyPosted: true as const, ledgerId: existing.id, intentId: null, newBalance: Number(balance.balance) };
       }
       const ownership = await loadCaseOwnership(tx, { tenantId, caseId, caseBalanceId: balance.id });
-      const owner = writeOwnerFrom(ownership, dto.clientId); // K2-A
-      assertAdvanceCovers(ownership, owner?.clientId ?? null, balance, dto.amount); // karar 20
+      const owner = spendOwnerFrom(ownership, dto.clientId); // K2-A, A4
+      assertAdvanceCovers(ownership, owner.clientId, balance, dto.amount); // karar 20
 
       const ledger = await tx.balanceLedger.create({
         data: {

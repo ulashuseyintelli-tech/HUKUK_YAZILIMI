@@ -52,7 +52,7 @@ function buildHarness(options: HarnessOptions = {}) {
     case: {
       findFirst: jest.fn(async (args: { where: { id: string; tenantId: string } }) => {
         const { id, tenantId } = args.where;
-        return caseOwner[id] === tenantId ? { id } : null;
+        return caseOwner[id] === tenantId ? { id, clientId: 'client-1' } : null; // gider bağlı müvekkil ister (R06b A4)
       }),
     },
     caseBalance: {
