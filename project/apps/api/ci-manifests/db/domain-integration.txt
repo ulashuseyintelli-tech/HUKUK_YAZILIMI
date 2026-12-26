@@ -396,6 +396,8 @@ src/modules/task/__tests__/task-case-order-f03-restricted-role.http.db-gated.int
 src/modules/expense-request/__tests__/expense-view-f03-restricted-role.http.db-gated.integration.spec.ts
 #   K-EK-13: scripts/f03-guard-v1.sql gercek PostgreSQL'de; kurulan islev F03 paketindekiyle ayni, eksikse acilis reddi.
 src/common/__tests__/f03-guard-install.db-gated.integration.spec.ts
+#   R06b S27: tarife yazimi yalniz ADMIN + ortak / yonetici; dayanak zorunlu, onceki surum ve denetim izi kalir.
+src/modules/tariff/__tests__/tariff-change.http.db-gated.integration.spec.ts
 #
 #   F02 (manuel scheduler yetki/tenant siniri): GERCEK HTTP + JWT + OfficeApproval.isApproverEligible
 #   + PostgreSQL ile yetkisiz cagrinin sifir yan etkiyle reddi, A->B tenant izolasyonu ve cron

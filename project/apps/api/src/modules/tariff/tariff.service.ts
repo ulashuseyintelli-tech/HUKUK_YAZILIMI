@@ -238,8 +238,27 @@ export class TariffService implements ITariffRepository {
     })).sort((a, b) => b.year - a.year);
   }
 
-  // Yeni tarife olustur/guncelle
-  saveTariff(year: number, data: TariffData): { success: boolean; message: string } {
+  /** Diskteki sürüm; tarife yoksa null. Caller: TariffChangeService. */
+  versionOnDisk(year: number): number | null {
+    const filePath = this.tariffFilePath(year);
+    return fs.existsSync(filePath) ? this.readVersionFromDisk(filePath) : null;
+  }
+
+  /** Bir sonraki sürüm: geri çekilmiş yıl yeniden açılsa da saklanan bir sürümün numarası yeniden kullanılmaz. */
+  nextVersion(year: number): number {
+    const kept = fs.readdirSync(this.configPath).flatMap((name) => {
+      const match = new RegExp(`^${year}\\.v(\\d+)(-\\d+)?\\.onceki$`).exec(name);
+      return match ? [Number(match[1])] : [];
+    });
+    return Math.max(this.readVersionFromDisk(this.tariffFilePath(year)), ...kept) + 1;
+  }
+
+  /**
+   * Yeni tarife olustur/guncelle. Üzerine yazmadan önce diskteki metin olduğu gibi `<yıl>.v<sürüm>.onceki` adıyla saklanır (R06b S27).
+   * `expected`: çağıranın gördüğü sürüm (null = tarife yoktu); verilmişse kilit altında karşılaştırılır, uymazsa yazılmaz.
+   * HTTP yolu yalnız TariffChangeService'tir (yetki, dayanak, denetim izi orada).
+   */
+  saveTariff(year: number, data: TariffData, expected?: number | null): { success: boolean; message: string } {
     try {
       // Veriyi dogrula
       if (!data.fixed_fees || !data.postage) {
@@ -257,8 +276,12 @@ export class TariffService implements ITariffRepository {
         return { success: false, message: `${year} yili tarifesi su an baska bir islem tarafindan yaziliyor` };
       }
       try {
+        if (expected !== undefined && this.versionOnDisk(year) !== expected) {
+          return { success: false, message: `${year} yili tarifesi bu sirada degisti` };
+        }
         data.year = year;
-        data.version = this.readVersionFromDisk(filePath) + 1;
+        data.version = this.nextVersion(year);
+        this.keepPreviousText(year, filePath);
 
         // YAML olarak kaydet — atomik: once temp, sonra rename.
         const yamlContent = yaml.dump(data, { indent: 2, lineWidth: 120 });
@@ -302,6 +325,21 @@ export class TariffService implements ITariffRepository {
     }
   }
 
+  /**
+   * Diskteki metni değiştirmeden saklar. Uzantı bilerek `.yaml` değildir: tarife yükleyicisi (eski sürümler dahil) dizindeki her
+   * `*.yaml` dosyasını yıl tarifesi sayar. Saklanan dosyanın üzerine yazılmaz; aynı metin zaten saklıysa yeniden yazılmaz.
+   */
+  private keepPreviousText(year: number, filePath: string): void {
+    if (!fs.existsSync(filePath)) return;
+    const text = fs.readFileSync(filePath, 'utf8');
+    const version = this.readVersionFromDisk(filePath);
+    for (let copy = 1; ; copy += 1) {
+      const kept = this.storage.filePath('TARIFFS', `${year}.v${version}${copy === 1 ? '' : `-${copy}`}.onceki`);
+      if (!fs.existsSync(kept)) return this.atomicWriteFile(kept, text);
+      if (fs.readFileSync(kept, 'utf8') === text) return;
+    }
+  }
+
   /** Ayni dizinde temp yaz + fsync + rename. Kismi dosya nihai ada sahip olmaz. */
   private atomicWriteFile(filePath: string, content: string): void {
     const tempPath = `${filePath}.tmp-${process.pid}-${Date.now()}`;
@@ -337,17 +375,27 @@ export class TariffService implements ITariffRepository {
     try { fs.unlinkSync(lockPath); } catch { /* yoksay */ }
   }
 
-  // Tarife sil
-  deleteTariff(year: number): { success: boolean; message: string } {
+  // Tarife geri cek: metin saklanir, yalniz etkin dosya kalkar (R06b S27). `expected` saveTariff'taki gibidir.
+  deleteTariff(year: number, expected?: number | null): { success: boolean; message: string } {
     try {
       const filePath = this.tariffFilePath(year);
-      if (fs.existsSync(filePath)) {
-        fs.unlinkSync(filePath);
-        this.tariffs.delete(year);
-        this.logger.log(`Tarife silindi: ${year}`);
-        return { success: true, message: `${year} yili tarifesi silindi` };
+      const lock = this.acquireTariffLock(year);
+      if (!lock) {
+        return { success: false, message: `${year} yili tarifesi su an baska bir islem tarafindan yaziliyor` };
       }
-      return { success: false, message: 'Tarife bulunamadi' };
+      try {
+        const version = this.versionOnDisk(year);
+        if (version === null || (expected !== undefined && version !== expected)) {
+          return { success: false, message: 'Tarife bulunamadi' };
+        }
+        this.keepPreviousText(year, filePath);
+        fs.unlinkSync(filePath);
+      } finally {
+        this.releaseTariffLock(lock);
+      }
+      this.tariffs.delete(year);
+      this.logger.log(`Tarife geri cekildi: ${year}`);
+      return { success: true, message: `${year} yili tarifesi geri cekildi` };
     } catch (error) {
       this.logger.error('Tarife silme hatasi:', error);
       return { success: false, message: 'Tarife silinemedi' };
@@ -398,23 +446,17 @@ export class TariffService implements ITariffRepository {
   }
 
   // JSON'dan tarife import et
-  importFromJSON(year: number, jsonData: any): { success: boolean; message: string } {
-    try {
-      const tariff: TariffData = {
-        version: 1,
-        year,
-        effective_date: jsonData.effective_date || `${year}-01-01`,
-        fixed_fees: jsonData.fixed_fees || {},
-        rate_fees: jsonData.rate_fees || {},
-        postage: jsonData.postage || {},
-        interest_rates: jsonData.interest_rates || {},
-        penalties: jsonData.penalties || {},
-      };
-
-      return this.saveTariff(year, tariff);
-    } catch (error) {
-      return { success: false, message: 'JSON import hatasi' };
-    }
+  fromJSON(year: number, jsonData: any): TariffData {
+    return {
+      version: 1,
+      year,
+      effective_date: jsonData.effective_date || `${year}-01-01`,
+      fixed_fees: jsonData.fixed_fees || {},
+      rate_fees: jsonData.rate_fees || {},
+      postage: jsonData.postage || {},
+      interest_rates: jsonData.interest_rates || {},
+      penalties: jsonData.penalties || {},
+    };
   }
 
   // Tarifeyi JSON olarak export et
