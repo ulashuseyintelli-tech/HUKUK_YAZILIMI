@@ -445,17 +445,34 @@ export class TariffService implements ITariffRepository {
     };
   }
 
-  // JSON'dan tarife import et
+  /** Yazılacak tarife okunabilir ve hesaplanabilir mi: beş bölüm, boş olmayan harç ve posta, sayı olan tutarlar. Caller: TariffChangeService. */
+  isComplete(year: number, data: TariffData): boolean {
+    const isObject = (value: unknown) => !!value && typeof value === 'object' && !Array.isArray(value);
+    if (!isObject(data) || !REQUIRED_TARIFF_SECTIONS.every((section) => isObject(data[section]))) return false;
+    const isAmount = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+    const [fixed, rates, postage] = [data.fixed_fees, data.rate_fees, data.postage].map((section) => Object.values(section as Record<string, any>));
+    if (!fixed.length || !postage.length) return false;
+    if (!fixed.every((fee) => isAmount(fee?.amount)) || !rates.every((fee) => isAmount(fee?.rate))) return false;
+    if (!postage.every((fee) => isObject(fee) && (fee.amount === null || isAmount(fee.amount)))) return false;
+    try {
+      this.toSharedFormat({ ...data, year });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // JSON'dan tarife import et. Gelmeyen bolum bos sayilmaz: eksik kalir ve yazimdan once reddedilir.
   fromJSON(year: number, jsonData: any): TariffData {
     return {
       version: 1,
       year,
       effective_date: jsonData.effective_date || `${year}-01-01`,
-      fixed_fees: jsonData.fixed_fees || {},
-      rate_fees: jsonData.rate_fees || {},
-      postage: jsonData.postage || {},
-      interest_rates: jsonData.interest_rates || {},
-      penalties: jsonData.penalties || {},
+      fixed_fees: jsonData.fixed_fees,
+      rate_fees: jsonData.rate_fees,
+      postage: jsonData.postage,
+      interest_rates: jsonData.interest_rates,
+      penalties: jsonData.penalties,
     };
   }
 

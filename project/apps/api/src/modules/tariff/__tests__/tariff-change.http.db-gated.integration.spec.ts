@@ -145,6 +145,37 @@ describeDb('R06b S27 — tarife değişikliği (gerçek HTTP + PostgreSQL + geç
     expect((await trail()).map((row) => row.action)).toEqual(['TARIFF_CREATE', 'TARIFF_RETIRE', 'TARIFF_CREATE']);
   });
 
+  /** Silme yasağı eksik veriyle dolanılamaz: hesap koddaki sabit tutara geçmez, tarife okunabilir kalır. */
+  const { rate_fees: _rates, interest_rates: _interest, penalties: _penalties, ...twoSections } = tariff(NOW, 200);
+  it.each([
+    ['yalnız dayanak', {}],
+    ['üç bölüm eksik', twoSections],
+    ['harç ve posta boş', { ...tariff(NOW, 200), fixed_fees: {}, postage: {} }],
+    ['harç boş', { ...tariff(NOW, 200), fixed_fees: {} }],
+    ['posta boş', { ...tariff(NOW, 200), postage: {} }],
+    ['bölüm dizi', { ...tariff(NOW, 200), rate_fees: [] }],
+    ['bölüm null', { ...tariff(NOW, 200), penalties: null }],
+    ['tutarsız harç', { ...tariff(NOW, 200), fixed_fees: { application_fee: { label: 'Sentetik' } } }],
+    ['tutar metin', { ...tariff(NOW, 200), fixed_fees: { application_fee: { amount: '200', label: 'Sentetik' } } }],
+    ['harç kaydı null', { ...tariff(NOW, 200), fixed_fees: { application_fee: null } }],
+    ['posta kaydı null', { ...tariff(NOW, 200), postage: { NORMAL: null } }],
+    ['okunamayan faiz listesi', { ...tariff(NOW, 200), interest_rates: { TRY: { YASAL: 24 } } }],
+    ['yürürlükteki harç kalemi düşmüş', { ...tariff(NOW, 200), fixed_fees: { baska: { amount: 1, label: 'Sentetik', item_type: 'FEE', applies_to: [] } } }],
+  ])('eksik tarife yazılmaz (%s): güncelleme ve içe aktarma 400; dosya, iz ve hesap değişmez', async (_name, body) => {
+    const calculator = new ExpenseCalculatorService(app.get(TariffService, { strict: false }));
+    const before = listing();
+    for (const [verb, url] of [['put', `/tariffs/${NOW}`], ['post', `/tariffs/${NOW}/import`]] as const) {
+      const response = await send(w.u.admin, verb, url, { ...body, basis: BASIS });
+      expect([url, response.status, response.body.code]).toEqual([url, 400, 'TARIFF_DATA_INVALID']);
+    }
+    expect({ files: listing(), trail: await trail(), fee: calculator.calculateBasvurmaHarci(0).toNumber() }).toEqual({ files: before, trail: [], fee: 100 });
+    expect((await request(app.getHttpServer()).get('/tariffs/active').set('x-test-user-id', w.u.admin)).status).toBe(200);
+  });
+
+  it('posta tutarı bilinmiyorsa (null) tarife yine yazılır', async () => {
+    await send(w.u.admin, 'put', `/tariffs/${NOW}`, { ...tariff(NOW, 200), postage: { NORMAL: { amount: null, label: 'Sentetik', description: 'Sentetik' } }, basis: BASIS }).expect(200);
+  });
+
   it('eşzamanlı altı güncelleme: her başarılı yazmanın bir izi ve bir saklanan öncesi var; kaybedenler 409 alır', async () => {
     const answers = await Promise.all([1, 2, 3, 4, 5, 6].map((n) => send(w.u.admin, 'put', `/tariffs/${NOW}`, { ...tariff(NOW, 1000 + n), basis: BASIS })));
     const done = answers.filter((answer) => answer.status === 200).length;

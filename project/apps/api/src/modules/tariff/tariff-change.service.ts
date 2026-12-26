@@ -48,14 +48,27 @@ export class TariffChangeService {
 
   async update(actor: TariffChangeActor, year: number, data: TariffData, basis: unknown): Promise<void> {
     const reason = await this.admit(actor, year, basis);
-    if (!data?.fixed_fees || !data.postage) throw refuse.data();
+    this.assertComplete(year, data);
     await this.save(actor, 'TARIFF_UPDATE', year, this.tariffs.versionOnDisk(year), data, reason);
   }
 
   async import(actor: TariffChangeActor, year: number, json: unknown, basis: unknown): Promise<void> {
     const reason = await this.admit(actor, year, basis);
     if (!json || typeof json !== 'object' || Array.isArray(json)) throw refuse.data();
-    await this.save(actor, 'TARIFF_IMPORT', year, this.tariffs.versionOnDisk(year), this.tariffs.fromJSON(year, json), reason);
+    const data = this.tariffs.fromJSON(year, json);
+    this.assertComplete(year, data);
+    await this.save(actor, 'TARIFF_IMPORT', year, this.tariffs.versionOnDisk(year), data, reason);
+  }
+
+  /**
+   * Eksik tarife yazılmaz: bölümü olmayan tarife okunamaz, tutarı olmayan harç kalemi için hesap koddaki sabit tutara sessizce geçer.
+   * Bu yüzden yürürlükteki tarifede bulunan bir kalem de yeni metinden düşürülemez.
+   */
+  private assertComplete(year: number, data: TariffData): void {
+    if (!this.tariffs.isComplete(year, data)) throw refuse.data();
+    const current = this.tariffs.getTariffData(year);
+    const dropped = (['fixed_fees', 'rate_fees', 'postage'] as const).some((section) => Object.keys(current?.[section] ?? {}).some((code) => !(code in data[section])));
+    if (dropped) throw refuse.data();
   }
 
   /**
