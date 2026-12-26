@@ -9,6 +9,7 @@ import { groupPageCandidatesIntoInstruments, pickPrimaryInstrument } from "./deb
 import { applyEndorsementPass, EndorsementExtractor } from "./endorsement-extractor";
 import * as sharp from "sharp";
 import * as AdmZip from "adm-zip";
+import { readZipEntry } from "./zip-entry.util";
 import * as mammoth from "mammoth";
 import {
   BAR_NUMBER_PATTERN,
@@ -1079,7 +1080,7 @@ JSON formatında yanıt ver:
         
         if (entry.entryName === "content.xml") {
           // Ana içerik - CDATA içindeki metin
-          const contentXml = entry.getData().toString("utf-8");
+          const contentXml = readZipEntry(entry).toString("utf-8");
           
           // CDATA içeriğini çıkar
           const cdataMatch = contentXml.match(/<!\[CDATA\[([\s\S]*?)\]\]>/);
@@ -1095,7 +1096,7 @@ JSON formatında yanıt ver:
           }
         } else if (entry.entryName === "documentproperties.xml") {
           // Meta veriler
-          const propsXml = entry.getData().toString("utf-8");
+          const propsXml = readZipEntry(entry).toString("utf-8");
           
           // entry key="xxx" değerlerini çıkar
           const entryRegex = /<entry key="([^"]+)">([^<]*)<\/entry>/g;
@@ -1318,7 +1319,7 @@ JSON formatında yanıt ver:
       for (const entry of zipEntries) {
         // Ana içerik word/document.xml içinde
         if (entry.entryName === "word/document.xml") {
-          const documentXml = entry.getData().toString("utf-8");
+          const documentXml = readZipEntry(entry).toString("utf-8");
           
           // <w:t> tag'leri içindeki metinleri çıkar
           const textMatches = documentXml.match(/<w:t[^>]*>([^<]*)<\/w:t>/g);
@@ -1339,7 +1340,7 @@ JSON formatında yanıt ver:
         // Alternatif: tüm XML içeriğinden metin çıkar
         for (const entry of zipEntries) {
           if (entry.entryName.endsWith(".xml") && entry.entryName.includes("word")) {
-            const xml = entry.getData().toString("utf-8");
+            const xml = readZipEntry(entry).toString("utf-8");
             // Tüm tag'leri kaldır
             const text = xml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
             if (text.length > contentText.length) {
