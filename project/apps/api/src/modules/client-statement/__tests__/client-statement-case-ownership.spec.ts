@@ -33,12 +33,13 @@ describe('parseLedgerSourceRef', () => {
 
 describe('resolveCaseStatementLedgerIds', () => {
   const scope = { tenantId: 't', caseId: 'k', clientId: 'a', caseBalanceId: 'cb', periodEnd: new Date('2026-10-31T00:00:00Z') };
-  const dbWith = (file: unknown, lines: unknown[] = [], payouts: unknown[] = [], ledgerRows: LedgerOwnershipRow[] = []) => {
+  const dbWith = (file: unknown, lines: unknown[] = [], payouts: unknown[] = [], ledgerRows: LedgerOwnershipRow[] = [], offset: unknown = null) => {
     const ledger = jest.fn().mockResolvedValue([row({ source: 'manual' }), ...ledgerRows]);
     const none = jest.fn().mockResolvedValue([]);
     const db = {
       case: { findFirst: jest.fn().mockResolvedValue(file) }, collectionDispositionLine: { findMany: jest.fn().mockResolvedValue(lines) }, clientPayout: { findMany: jest.fn().mockResolvedValue(payouts) },
       balanceLedger: { findMany: ledger }, expensePayment: { findMany: none }, expenseRequest: { findMany: none },
+      clientOffset: { findFirst: jest.fn().mockResolvedValue(offset) },
     };
     return { db: db as never, ledger };
   };
@@ -50,12 +51,17 @@ describe('resolveCaseStatementLedgerIds', () => {
     }
   });
 
-  it('dosyayla bağı olmayan müvekkilde sahipsiz defter satırı durdurur; hareket yoksa boş küme döner', async () => {
+  it('dosyayla bağı olmayan müvekkilde sahipsiz defter satırı durdurur; hareketi de yoksa ayrı nedenle durur (S11)', async () => {
     const file = { clientId: null, caseClients: [], expenseRequests: [] };
     await expect(resolveCaseStatementLedgerIds(dbWith(file).db, scope)).rejects.toMatchObject({ status: 409, response: { sources: ['BalanceLedger'] } });
     const { db, ledger } = dbWith(file);
-    await expect(resolveCaseStatementLedgerIds(db, { ...scope, caseBalanceId: null })).resolves.toEqual([]);
+    const refused = await resolveCaseStatementLedgerIds(db, { ...scope, caseBalanceId: null }).catch((error) => error);
+    expect([refused.getStatus?.(), refused.getResponse?.().code]).toEqual([409, 'CLIENT_STATEMENT_NO_CASE_RELATION']);
+    expect(refused.getResponse().message).not.toMatch(/\d|_/);
     expect(ledger).not.toHaveBeenCalled();
+    // Dosyadan ayrılmış müvekkilin dönem dışındaki tek hareketi mahsupsa ekstre alır.
+    const offset = dbWith(file, [], [], [], { id: 'mahsup' }).db;
+    await expect(resolveCaseStatementLedgerIds(offset, { ...scope, caseBalanceId: null })).resolves.toEqual([]);
   });
 
   it.each([

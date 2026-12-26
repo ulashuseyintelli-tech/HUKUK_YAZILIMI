@@ -148,6 +148,35 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     expect(await footprint()).toEqual(before);
   };
 
+  /** S11: dosyayla bağı ve hareketi olmayan müvekkile belge yazılmaz; ret, dosyanın müvekkilini ya da tutarlarını anlatmaz. */
+  const expectNoRelation = async (clientId: string, secrets: string[] = [], period = OCT) => {
+    const before = await footprint();
+    const res = await create(clientId, period);
+    expect([res.status, res.body.code]).toEqual([409, 'CLIENT_STATEMENT_NO_CASE_RELATION']);
+    expect(res.body.message).toMatch(/bu dosyayla bağı ve bu dosyada hareketi yok/);
+    const text = JSON.stringify(res.body);
+    for (const secret of ['Synthetic', B_NAME, B_ITEM, w.clientId, '5000', ...secrets]) expect(text).not.toContain(secret);
+    expect(await footprint()).toEqual(before);
+  };
+
+  it('S11 — bağı ve hareketi olmayan kişiye sıfır bakiyeli belge üretilmez; eski belgesi yenilenemez ama okunur, dosyaya eklenince ekstre alır', async () => {
+    const stranger = await mkClient('Ilgisiz');
+    await expectNoRelation(stranger);
+    await expectNoRelation(stranger, [], NOV);
+    const old = await db.clientStatement.create({
+      data: { tenantId: w.tenantId, clientId: stranger, caseId: w.caseId, currency: 'TRY', periodStart: at(OCT.periodStart), periodEnd: at(OCT.periodEnd), openingBalance: 0, closingBalance: 0, generatedById: w.adminId } as never,
+    });
+    const renewed = await http.post(w.adminId, `/client-statements/${old.id}/supersede`, OCT);
+    expect([renewed.status, renewed.body.code]).toEqual([409, 'CLIENT_STATEMENT_NO_CASE_RELATION']);
+    expect((await db.clientStatement.findUniqueOrThrow({ where: { id: old.id } })).status).toBe('ACTIVE');
+    expect((await http.get(w.adminId, `/client-statements/${old.id}`)).status).toBe(200);
+    await db.clientStatement.update({ where: { id: old.id }, data: { status: 'VOID' } });
+    const link = await db.caseClient.create({ data: { caseId: w.caseId, clientId: stranger, role: 'ALACAKLI' } });
+    expect(balances(await statement(stranger))).toEqual([0, 0]);
+    await db.caseClient.delete({ where: { id: link.id } });
+    await expectNoRelation(stranger, [], NOV); // bağ kalktı, hareket hiç olmadı
+  });
+
   it('R03 örneği: B masraf talebi ve 200 TL ödemesi A’nın 5.000 TL kapanışını değiştirmez, A’nın belgesine geçmez', async () => {
     await addB();
     expect(balances(await statement(w.clientId, { ...OCT, periodEnd: '2026-10-05T00:00:00.000Z' }))).toEqual([0, 5000]);
@@ -356,8 +385,8 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     await db.caseClient.delete({ where: { id: b.caseClientId } });
     expect(balances(await statement(w.clientId))).toEqual([0, 5000]);
     expect(balances(await statement(b.clientId))).toEqual([0, 200]);
-    const stranger = await statement(await mkClient('Ilgisiz'));
-    expect([balances(stranger), stranger.lines]).toEqual([[0, 0], []]);
+    expect(balances(await statement(b.clientId, { periodStart: '2026-09-01T00:00:00.000Z', periodEnd: '2026-09-30T00:00:00.000Z' }))).toEqual([0, 0]); // ayrılmış B'nin hareketi bu dönemden sonra
+    await expectNoRelation(await mkClient('Ilgisiz'), ['200']);
     await legacyAdvance(1234, '2026-10-12T10:00:00Z');
     expect((await create(w.clientId, NOV)).status).toBe(409);
   });
@@ -379,7 +408,7 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     await db.caseClient.deleteMany({ where: { caseId: w.caseId } });
     await db.case.update({ where: { id: w.caseId }, data: { clientId: null } });
     const stranger = await mkClient('Ilgisiz');
-    expect(balances(await statement(stranger, { ...OCT, periodEnd: '2026-10-05T00:00:00.000Z' }))).toEqual([0, 0]); // hareket yok
+    await expectNoRelation(stranger, [], { ...OCT, periodEnd: '2026-10-05T00:00:00.000Z' }); // hareket yok
     await manualAdvance(150, '2026-10-10T10:00:00Z');
     await expectStopped(stranger, OCT, ['150']);
     await expectStopped(w.clientId, NOV, ['150']); // açılış

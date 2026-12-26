@@ -78,6 +78,20 @@ export function statementOwnershipUndetermined(sources: readonly ClientStatement
   });
 }
 
+/**
+ * S11 (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak): dosyayla bağı ve bu dosyada hiçbir hareketi olmayan müvekkile ekstre
+ * üretilmez. Ret metni dosyanın müvekkilini ya da hareketlerini anlatmaz.
+ */
+export const CLIENT_STATEMENT_NO_CASE_RELATION_CODE = 'CLIENT_STATEMENT_NO_CASE_RELATION' as const;
+export function statementNoCaseRelation(): ConflictException {
+  return new ConflictException({
+    code: CLIENT_STATEMENT_NO_CASE_RELATION_CODE,
+    message:
+      'Ekstre oluşturulamadı: seçilen müvekkilin bu dosyayla bağı ve bu dosyada hareketi yok. Doğru müvekkili seçin ya da müvekkili ' +
+      'dosyaya ekleyin; hiçbir ekstre kaydı oluşturulmadı.',
+  });
+}
+
 /** Defter satırının sahip durumu: kayıttan türeyen, kaydedilmiş (yazımda ya da belgeyle), belirsiz, kaynağı doğrulanamayan. */
 export type LedgerOwnerState = 'DERIVED' | 'RECORDED' | 'UNDETERMINED' | 'SOURCE_UNVERIFIED';
 export interface LedgerOwner {
@@ -112,6 +126,8 @@ export interface CaseOwnership {
   readonly hasBrokenSource: boolean;
   /** S10 — kaynağı doğrulanamayan ve bu müvekkilin bakiyesini etkileyen satırların nedenleri (sıralı). Yalnız dosya ekstresi okur; `state` değişmez. */
   unverifiedSources(clientId: string): LedgerSourceIssue[];
+  /** Bu müvekkili dosyada adlandıran bir bağ ya da kayıt var mı? */
+  namesClient(clientId: string): boolean;
   /** Bu müvekkilden başkasının izi var mı (adı bilinen ya da artık bulunamayan)? */
   hasOtherClient(clientId: string): boolean;
   /** Bu müvekkilin bakiyesinde sahibi belirlenemeyen kaynaklar (sıralı). */
@@ -376,6 +392,7 @@ export async function loadCaseOwnership(
     hasBrokenSource,
     unverifiedSources: (clientId) => [...new Set(unverified.flatMap(({ issue, owners }) =>
       (issue && (owners.length === 0 || owners.includes(clientId)) ? [issue] : [])))].sort(),
+    namesClient: (clientId) => named.has(clientId),
     hasOtherClient: (clientId) => unknownClient || [...named].some((client) => client !== clientId),
     undeterminedSources: (clientId) => {
       const sources = new Set<ClientStatementCurrencySource>();
@@ -437,10 +454,18 @@ export async function lockCaseOwnership(tx: Prisma.TransactionClient, tenantId: 
   return (await tx.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`)[0].now;
 }
 
+/** Müvekkilin bu dosyada dönem dışında kalan bir hareketi var mı? Caller: resolveCaseStatementLedgerIds (dosyaya bağlı olmayan müvekkil). */
+async function hasMovementInCase(db: Prisma.TransactionClient, scope: { tenantId: string; caseId: string; clientId: string; caseBalanceId: string | null }): Promise<boolean> {
+  const { tenantId, caseId, clientId, caseBalanceId } = scope;
+  const offset = await db.clientOffset.findFirst({ where: { tenantId, clientId, OR: [{ payableCaseId: caseId }, { expenseCaseId: caseId }] }, select: { id: true } });
+  return offset !== null || (await loadCaseOwnership(db, { tenantId, caseId, caseBalanceId }))?.namesClient(clientId) === true;
+}
+
 /**
  * Dosya ekstresine girebilecek avans defteri satırları: `null` = müvekkil dosyaya bağlı (`Case.clientId` ya da `CaseClient`) ve
  * dosyada başka müvekkil izi ya da kaynağı silinmiş / çelişen satır (K7) yok, bütün satırlar (davranış eskisi gibi);
  * liste = yalnız bu müvekkile bağlanan satırlar (dönem sonuna kadar). Bakiyeyi etkileyen bir hareketin sahibi belirlenemiyorsa 409 fırlatır. Yalnız okur; dosya denetimi çağırandadır.
+ * S11: dosyayla bağı ve dönemi ne olursa olsun bu dosyada hareketi olmayan müvekkil de 409 alır; dosyadan ayrılmış ama hareketi olan almaz.
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -460,6 +485,7 @@ export async function resolveCaseStatementLedgerIds(
   if (!ownership || (ownership.linkedClientIds.has(clientId) && !ownership.hasOtherClient(clientId) && !ownership.hasBrokenSource)) return null;
   const undetermined = ownership.undeterminedSources(clientId);
   if (undetermined.length > 0) throw statementOwnershipUndetermined(undetermined);
+  if (!ownership.namesClient(clientId) && !(await hasMovementInCase(db, scope))) throw statementNoCaseRelation();
   return ownership.ledger.filter((row) => row.clientId === clientId).map((row) => row.id);
 }
 
