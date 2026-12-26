@@ -168,8 +168,7 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     expect(after.audits.filter(row => row.action === 'PAYMENT_REVERSED')).toHaveLength(1);
     for (const key of ['expenseApplications', 'legalLedger', 'tasks'] as const) expect(after[key]).toEqual(before[key]);
     expect(dispatch).not.toHaveBeenCalled();
-    // FINAL R03 F07 K3: ödemelerinin tamamı ters çevrilmiş talep iptal edilebilir; ödeme ve ters kayıt geçmişi durur.
-    expect(await active.cancel(tenantId, requestId, reason, actorId)).toMatchObject({ id: requestId, status: 'CANCELLED' });
+    await expect(active.cancel(tenantId, requestId, reason, actorId)).rejects.toMatchObject({ status: 400 });
     // F06 R03 PR-3: silme ucu ve servis yöntemi kaldırıldı — rota yok (404), ters kayıtlı talep ve geçmişi durur.
     expect((await http(app.getHttpServer()).delete(`/expense-requests/${requestId}`).set('x-test-user-id', actorId)).status).toBe(404);
     expect(await db.expenseRequest.count({ where: { id: requestId } })).toBe(1); expect((await snapshot()).reversals).toEqual(after.reversals);
@@ -296,23 +295,53 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     expect((await db.caseBalance.findUniqueOrThrow({ where: { id: balanceId } })).balance.toFixed(2)).toBe('300.00');
     expect(await db.expensePaymentReversal.count({ where: { tenantId } })).toBe(1);
   });
-  it('CL-R13: a direct debit cannot overdraw after the actual 3c HTTP correction commits between its read and write', async () => {
-    const original=(directBalance as any).resolveCurrencyBalance.bind(directBalance);
-    let corrected=false;
-    const spy=jest.spyOn(directBalance as any,'resolveCurrencyBalance').mockImplementationOnce(async(...args:unknown[])=>{
-      const before=await original(...args);
+  /**
+   * Karar 20: geri alma da dosyanın avans kilidini alır; giderin okuması ile yazımı arasında KESİNLEŞEMEZ, gideri bekler ve azalan bakiyeyi
+   * okur. Araya giriş bu yüzden iki parçada sınanır: (1) gerçek 3c düzeltmesi bekler, (2) kilidi almayan bir yazar (eski derleme, doğrudan
+   * satır değişikliği) bakiyeyi düşürürse koşullu yazım yine reddeder.
+   */
+  const correctionDuringRead = (target: CaseBalanceService) => {
+    const original = (target as any).resolveCurrencyBalance.bind(target);
+    const state: { reversal?: Promise<{ status: number; body: any }> } = {};
+    const spy = jest.spyOn(target as any, 'resolveCurrencyBalance').mockImplementationOnce(async (...args: unknown[]) => {
+      const before = await original(...args);
       expect(before.balance.toString()).toBe('800');
-      const reversal=await post();expect(reversal.status).toBe(201);corrected=true;
-      expect((await db.caseBalance.findUniqueOrThrow({where:{id:balanceId}})).balance.toString()).toBe('200');
+      const [{ pid }] = await (args[0] as any).$queryRaw`SELECT pg_backend_pid() AS pid`;
+      state.reversal = post().then(response => response);
+      await blockedOn(pid);
       return before;
     });
+    return { state, spy };
+  };
+  const rowDropDuringRead = (target: CaseBalanceService) => {
+    const original = (target as any).resolveCurrencyBalance.bind(target);
+    return jest.spyOn(target as any, 'resolveCurrencyBalance').mockImplementationOnce(async (...args: unknown[]) => {
+      const before = await original(...args);
+      expect(before.balance.toString()).toBe('800');
+      await db.caseBalance.update({ where: { id: balanceId }, data: { balance: 200 } });
+      return before; // eski (800) okuma: yazım anındaki koşul gerçek satırda yeniden değerlendirilmelidir
+    });
+  };
+  const directDebit = () => http(app.getHttpServer()).post('/cases/' + caseId + '/balance/debit').set('x-test-user-id', actorId).send({ amount: 500, currency: 'TRY', source: 'manual' });
+
+  it('CL-R13: a 3c HTTP correction started between a direct debit\'s read and write waits for it, re-reads and is rejected; no overdraft', async () => {
+    const { state, spy } = correctionDuringRead(directBalance);
     try {
-      const debit=await http(app.getHttpServer()).post('/cases/'+caseId+'/balance/debit').set('x-test-user-id',actorId).send({amount:500,currency:'TRY',source:'manual'});
-      expect(corrected).toBe(true);expect(debit.status).toBe(400);
-      expect((await db.caseBalance.findUniqueOrThrow({where:{id:balanceId}})).balance.toString()).toBe('200');
-      expect(await db.balanceLedger.count({where:{tenantId,source:'manual'}})).toBe(0);
-      expect(await db.expensePaymentReversal.count({where:{tenantId,status:'COMPLETED'}})).toBe(1);
-    } finally {spy.mockRestore();}
+      expect((await directDebit()).status).toBe(201);
+      const reversal = await state.reversal!;
+      expect([reversal.status, reversal.body.code]).toEqual([409, 'EXPENSE_PAYMENT_REVERSAL_INSUFFICIENT_BALANCE']);
+      expect((await db.caseBalance.findUniqueOrThrow({ where: { id: balanceId } })).balance.toString()).toBe('300');
+      expect(await db.balanceLedger.count({ where: { tenantId, source: 'manual' } })).toBe(1);
+      expect(await db.expensePaymentReversal.count({ where: { tenantId } })).toBe(0);
+    } finally { spy.mockRestore(); }
+  });
+  it('CL-R13: a direct debit cannot overdraw when the balance row drops between its read and write', async () => {
+    const spy = rowDropDuringRead(directBalance);
+    try {
+      expect((await directDebit()).status).toBe(400);
+      expect((await db.caseBalance.findUniqueOrThrow({ where: { id: balanceId } })).balance.toString()).toBe('200');
+      expect(await db.balanceLedger.count({ where: { tenantId, source: 'manual' } })).toBe(0);
+    } finally { spy.mockRestore(); }
   });
 
   // F07 R03 PR-8 (8.2): yetkili gerçekleşen-masraf düşümü (postExpenseActual) ile gerçek 3c ters kaydı arasındaki yarış.
@@ -333,28 +362,31 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     // Dıştaki temizlikten ÖNCE koşar: gönderim niyeti satırı müvekkil / dosya silinmeden kaldırılır.
     afterEach(async () => { await db.clientNotification.deleteMany({ where: { tenantId } }); });
 
-    it('cannot overdraw after the actual 3c HTTP correction commits between its read and its write; nothing of the rejected posting persists and its key stays usable', async () => {
+    it('a 3c HTTP correction started between the posting\'s read and write waits for it, re-reads and is rejected; the posting stays whole', async () => {
       const postingKey = `f07-actual-${randomUUID()}`;
-      const original = (posting as any).resolveCurrencyBalance.bind(posting);
-      let corrected = false, journalsAfterCorrection = -1;
-      const spy = jest.spyOn(posting as any, 'resolveCurrencyBalance').mockImplementationOnce(async (...args: unknown[]) => {
-        const before = await original(...args);
-        expect(before.balance.toString()).toBe('800');
-        const reversal = await post(); expect(reversal.status).toBe(201); corrected = true;
-        expect(await balanceNow()).toBe('200.00');
-        journalsAfterCorrection = await ledgerJournals();
-        return before; // eski (800) okuma: yazım anındaki koşul gerçek satırda yeniden değerlendirilmelidir
-      });
+      const { state, spy } = correctionDuringRead(posting);
+      try {
+        expect(await actual(postingKey, 500)).toMatchObject({ success: true, alreadyPosted: false, newBalance: 300 });
+        const reversal = await state.reversal!;
+        expect([reversal.status, reversal.body.code]).toEqual([409, 'EXPENSE_PAYMENT_REVERSAL_INSUFFICIENT_BALANCE']);
+        expect(await balanceNow()).toBe('300.00');
+        expect(await actualRows(postingKey)).toHaveLength(1); expect(await intents()).toHaveLength(1);
+        expect(await db.expensePaymentReversal.count({ where: { tenantId } })).toBe(0);
+      } finally { spy.mockRestore(); }
+    });
+
+    it('cannot overdraw when the balance row drops between its read and its write; nothing of the rejected posting persists and its key stays usable', async () => {
+      const postingKey = `f07-actual-${randomUUID()}`;
+      const journalsAfterCorrection = await ledgerJournals();
+      const spy = rowDropDuringRead(posting);
       try {
         await expect(actual(postingKey, 500)).rejects.toMatchObject({ status: 400 });
-        expect(corrected).toBe(true);
         expect(await balanceNow()).toBe('200.00');
         expect(await actualRows()).toHaveLength(0);
         expect(await db.balanceLedger.count({ where: { tenantId, postingKey } })).toBe(0);
         expect(await ledgerJournals()).toBe(journalsAfterCorrection);
         expect(await intents()).toHaveLength(0);
         expect(dispatchQueuedIntent).not.toHaveBeenCalled();
-        expect(await db.expensePaymentReversal.count({ where: { tenantId, status: 'COMPLETED' } })).toBe(1);
       } finally { spy.mockRestore(); }
 
       // Reddedilen işlem anahtarı TÜKETMEZ: aynı anahtar, karşılanabilir tutarla ilk kez işlenir.

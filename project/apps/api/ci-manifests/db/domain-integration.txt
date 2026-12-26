@@ -559,6 +559,15 @@ src/modules/accounting-journal/__tests__/accounting-journal-case-scope.http.db-g
 # Masraf/avans bakiyesi (owner GO 2026-10-05, karar 5): VIEWER avans yazamaz + okuma isteği bakiye satırı oluşturmaz (açık yokluk `exists:false`).
 #   GERÇEK HTTP + disposable PostgreSQL; düzeltmesiz main'de 13 testin 8'i düşer (VIEWER 201 yazar; GET /balance ve /ledger satır oluşturur).
 src/modules/case-balance/__tests__/case-balance-write-safety.http.db-gated.integration.spec.ts
+# Karar 20 (MUVEKKIL BAZI): ortak dosyada elle borc ve gerceklesen gider muvekkilin KENDI avansini ve dosya bakiyesini asamaz; sahibi belirsiz
+#   satir ve dagitim mahsubu harcanamaz; tek muvekkilli dosya degismez. GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 26 testin 22si duser.
+src/modules/case-balance/__tests__/client-advance-limit.http.db-gated.integration.spec.ts
+# Karar 20 (es zamanlilik, geri alma, iptal): gider x gider / geri alma / sahip duzeltme / buro karsilamasi / avans ve geri alma x iptal; cift basina 30 tur,
+#   20'sinde iki istegin PostgreSQL kilidinde bekledigi olculur, olu kilit 0. GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 20 testin 12'si duser.
+src/modules/case-balance/__tests__/client-advance-concurrency.http.db-gated.integration.spec.ts
+# Karar 20 mali tutarlilik: her retten sonra defter, sahip kaydi, bakiye, yevmiye, bildirim ve butun muvekkil ekstreleri / carileri ayni; her
+#   kabulden sonra ekstreler dosya bakiyesiyle uyusur, eski satirlarin ozeti degismez. GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 43 testin 43u duser.
+src/modules/case-balance/__tests__/client-advance-statement.http.db-gated.integration.spec.ts
 # Genel Cari "Dağıtım Bekleyen" (owner GO 2026-10-05, karar 6): tahsilatı iptal edilen KESİNLEŞMİŞ dağıtım, diğer okuyucularla aynı iptal işaretiyle hesaptan çıkar (negatif kırpılmaz).
 #   Gerçek ClientSettlementReadService + disposable PostgreSQL; düzeltmesiz kodda 7 testin 4'ü düşer (tahsilat iptali, kısmi dağıtım, gerçek bekleyen, iki dosyalı müvekkil).
 src/modules/client-settlement/__tests__/client-accounting-cancelled-distribution.db-gated.integration.spec.ts

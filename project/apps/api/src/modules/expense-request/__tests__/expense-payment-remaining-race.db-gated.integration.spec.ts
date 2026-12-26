@@ -416,6 +416,26 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal ↔ mahsup / iade yarışı: ortak k
       expect([after.offsets, after.paidTotal, after.status, await remaining()]).toEqual([['APPLY:400.00'], '0.00', 'PENDING', '600.00']);
     });
 
+    it.each(ENTRIES)('%s — Karar 19: önce ters kayıt (kilit altında), sonra iptal: iptal bekler ve ödenen sıfıra inse de reddedilir', async (_label, reverse) => {
+      const paymentId = await paidWorld(600);
+      const reversing = expenseService(b);
+      const state = holdAfter(reversing as object, 'reversePaymentInTransaction');
+      const [reversed, cancelled] = await race(state, settle(reverse(reversing, paymentId)), () => cancel(expenseService(a)));
+      expect([status(reversed), status(cancelled), code(cancelled)]).toEqual(['OK', 400, 'EXPENSE_CANCEL_PAYMENT_HISTORY']);
+      const after = await footprint();
+      expect([after.status, after.paidTotal, after.balance, after.audits.filter((x) => x === 'CANCELLED')]).toEqual(['PENDING', '0.00', '0.00', []]);
+    });
+
+    it.each(ENTRIES)('%s — Karar 19: önce iptal (kilit altında), sonra ters kayıt: iptal reddedilir, bekleyen ters kayıt tamamlanır', async (_label, reverse) => {
+      const paymentId = await paidWorld(600);
+      const cancelling = expenseService(b);
+      const state = holdAfter(cancelling, 'findLockedRequest');
+      const [cancelled, reversed] = await race(state, cancel(cancelling), () => settle(reverse(expenseService(a), paymentId)));
+      expect([status(cancelled), code(cancelled), status(reversed)]).toEqual([400, 'EXPENSE_CANCEL_PAYMENT_HISTORY', 'OK']);
+      const after = await footprint();
+      expect([after.status, after.paidTotal, after.audits.filter((x) => x === 'CANCELLED')]).toEqual(['PENDING', '0.00', []]);
+    });
+
     it.each(ENTRIES)('%s — önce iade (kilit altında, kayda geçmek üzere), sonra ters kayıt: ters kayıt bekler; kalan ikisini de yansıtır', async (_label, reverse) => {
       const paymentId = await paidWorld(600);
       const dispositionId = await seedApprovedReimbursement(observer, w, 400);

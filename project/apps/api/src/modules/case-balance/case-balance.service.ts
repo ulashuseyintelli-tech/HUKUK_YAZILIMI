@@ -4,9 +4,9 @@ import { limited } from '../../common/f03-boundary';
 import { PrismaService } from '@/prisma/prisma.service';
 import { ClientNotificationService } from '@/modules/client-notification/client-notification.service';
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
-import { assertAdvanceActor, recordWriteOwner, replayOwnerMatches, resolveWriteOwner } from './balance-ledger-owner';
-import { isSystemRecordSource } from '@/modules/client-statement/client-statement-case-ownership';
-import { displayCurrency, formatTrAmount } from '@/modules/client-statement/client-statement-pdf.document';
+import { assertAdvanceCovers, lockCaseAdvance } from './advance-sufficiency';
+import { assertAdvanceActor, recordWriteOwner, replayOwnerMatches, resolveWriteOwner, writeOwnerFrom } from './balance-ledger-owner';
+import { isSystemRecordSource, loadCaseOwnership } from '@/modules/client-statement/client-statement-case-ownership';
 import {
   AccountingJournalWriterService,
   buildAccountingJournal,
@@ -17,10 +17,7 @@ import {
   type ValidatedJournalEntryDraft,
 } from '../accounting-journal';
 
-function insufficientAdvanceMessage(available: Prisma.Decimal, required: number, currency: string): string {
-  const unit = displayCurrency(currency);
-  return `Yetersiz bakiye. Mevcut: ${formatTrAmount(available)} ${unit}, Gerekli: ${formatTrAmount(required)} ${unit}`;
-}
+export { InsufficientAdvanceException } from './advance-sufficiency';
 
 /**
  * Case Balance Service (Masraf Avansı Ledger)
@@ -45,9 +42,6 @@ const BalanceLedgerType = {
   ADJUST: 'ADJUST',
   REFUND: 'REFUND',
 } as const;
-
-/** İletisi mevcut bakiyeyi taşır; masraf kapsamı eksik kişiye denetleyici tutarsız iletiyle çevirir (Y-78). Yanıt gövdesi aynı 400'dür. */
-export class InsufficientAdvanceException extends BadRequestException {}
 
 export interface CreditBalanceDto {
   amount: number;
@@ -243,9 +237,8 @@ export class CaseBalanceService {
     payment = false,
   ) {
     // Aynı dosyadaki ilk kredi/harcama yarışı da aynı transaction içinde serileşir.
-    const lock = `advance-currency|${tenantId}|${caseId}`;
     // Ödeme komutu hesabı zaten satır kilidiyle tutar; ters kilit sırası kurulmaz.
-    if (!payment) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lock}, 0))`;
+    if (!payment) await lockCaseAdvance(tx, tenantId, caseId);
     const existing = await this.findExistingBalance(tenantId, caseId, tx);
     if (existing) {
       if (!existing.currency || existing.currency !== currency) {
@@ -477,10 +470,9 @@ export class CaseBalanceService {
           return { balance, ledger: existing, lowThreshold: balance.lowThreshold };
         }
       }
-      const owner = await resolveWriteOwner(tx, { tenantId, caseId, caseBalanceId: balance.id }, dto.clientId); // K2-A
-      if (new Prisma.Decimal(balance.balance).lt(dto.amount)) {
-        throw new InsufficientAdvanceException(insufficientAdvanceMessage(balance.balance, dto.amount, currency));
-      }
+      const ownership = await loadCaseOwnership(tx, { tenantId, caseId, caseBalanceId: balance.id });
+      const owner = writeOwnerFrom(ownership, dto.clientId); // K2-A
+      assertAdvanceCovers(ownership, owner?.clientId ?? null, balance, dto.amount); // karar 20
       // Ledger kaydı oluştur (negatif tutar)
       const ledger = await tx.balanceLedger.create({
         data: {
@@ -499,8 +491,8 @@ export class CaseBalanceService {
       await recordWriteOwner(tx, { tenantId, balanceLedgerId: ledger.id, userId, owner });
 
       // Bakiyeyi güncelle
-      // The H07 advisory lock is preserved; the conditional write also protects
-      // against writers using a row lock instead (for example the existing 3c correction).
+      // The H07 advisory lock is preserved; the conditional write is the last defence against a writer
+      // that does not take it (an older build, a direct row change).
       const changed = await tx.caseBalance.updateMany({
         where: { id: balance.id, tenantId, currency, balance: { gte: dto.amount } },
         data: {
@@ -574,6 +566,10 @@ export class CaseBalanceService {
     if (!Number.isFinite(dto.amount) || dto.amount <= 0) {
       throw new BadRequestException('Geçersiz tutar: pozitif sayı olmalı');
     }
+    // Elle borçla aynı: kuruşun altı deftere yuvarlanarak yazılır, bakiye ve yeterlilik ayrışırdı.
+    if (new Prisma.Decimal(dto.amount).decimalPlaces() > 2) {
+      throw new BadRequestException('Geçersiz tutar: en çok iki ondalık basamak olmalı');
+    }
     if (typeof dto.postingKey !== 'string' || !/^[A-Za-z0-9._:-]{1,120}$/.test(dto.postingKey)) {
       throw new BadRequestException('Geçersiz postingKey: 1-120 karakter, [A-Za-z0-9._:-]');
     }
@@ -636,11 +632,9 @@ export class CaseBalanceService {
         // DOKUNULMAZ (QUEUED ise drain işler; PENDING/SENT/FAILED durumları korunur).
         return { alreadyPosted: true as const, ledgerId: existing.id, intentId: null, newBalance: Number(balance.balance) };
       }
-      const owner = await resolveWriteOwner(tx, { tenantId, caseId, caseBalanceId: balance.id }, dto.clientId); // K2-A
-
-      if (new Prisma.Decimal(balance.balance).lt(dto.amount)) {
-        throw new InsufficientAdvanceException(insufficientAdvanceMessage(balance.balance, dto.amount, currency));
-      }
+      const ownership = await loadCaseOwnership(tx, { tenantId, caseId, caseBalanceId: balance.id });
+      const owner = writeOwnerFrom(ownership, dto.clientId); // K2-A
+      assertAdvanceCovers(ownership, owner?.clientId ?? null, balance, dto.amount); // karar 20
 
       const ledger = await tx.balanceLedger.create({
         data: {
@@ -659,8 +653,8 @@ export class CaseBalanceService {
       });
       await recordWriteOwner(tx, { tenantId, balanceLedgerId: ledger.id, userId, owner });
 
-      // Koşullu düşüm (debit() ile birebir): dosya danışma kilidini almayan bir yazar (ör. satır kilidiyle çalışan
-      // ödeme ters kaydı) okuma ile yazım arasında bakiyeyi düşürdüyse koşul güncel satırda tutmaz; işlem tamamen
+      // Koşullu düşüm (debit() ile birebir): dosyanın avans kilidini almayan bir yazar (eski derleme, doğrudan
+      // satır değişikliği) okuma ile yazım arasında bakiyeyi düşürdüyse koşul güncel satırda tutmaz; işlem tamamen
       // geri alınır (defter satırı, yevmiye, gönderim niyeti yazılmaz) ve bakiye eksiye inmez.
       const changed = await tx.caseBalance.updateMany({
         where: { id: balance.id, tenantId, currency, balance: { gte: dto.amount } },

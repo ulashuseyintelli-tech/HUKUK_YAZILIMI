@@ -28,25 +28,19 @@ describe('unpaid expense cancellation action', () => {
     expect(api.cancelExpenseRequest).toHaveBeenCalledExactlyOnceWith('expense-1', 'Talep artık gerekli değil');
     expect(refresh).toHaveBeenCalledOnce(); expect((screen.getByRole('button') as HTMLButtonElement).disabled).toBe(true);
   });
-  it.each([{ hasPaymentHistory: undefined }, { paidAmount: 10 }, { paidAmount: 10, hasPaymentHistory: true }, { paidAmount: undefined }, { status: 'PAID' }, { status: 'PARTIAL' }, { status: 'CANCELLED' }])('does not offer cancellation for unsafe or unknown eligibility %j', override => {
+  it.each([{ hasPaymentHistory: true }, { hasPaymentHistory: undefined }, { paidAmount: 10 }, { paidAmount: undefined }, { status: 'PAID' }, { status: 'PARTIAL' }, { status: 'CANCELLED' }])('does not offer cancellation for unsafe or unknown eligibility %j', override => {
     render(<ExpenseCancelAction {...props} {...override} />);
     expect(screen.queryByRole('button')).toBeNull(); expect(api.cancelExpenseRequest).not.toHaveBeenCalled();
   });
-  it('F07 K3: ödemeleri ters çevrilmiş talepte (ödenen 0, geçmiş var) iptal koşuluyla birlikte sunulur; ters çevrilmemiş ödeme varsa sunucunun reddi görünür', async () => {
-    const message = 'Talebin ters çevrilmemiş ödemesi var; önce ödemenin tamamı ters çevrilmelidir';
-    vi.mocked(api.cancelExpenseRequest)
-      .mockRejectedValueOnce(Object.assign(new Error('400'), { status: 400, body: { statusCode: 400, message, error: 'Bad Request' } }))
-      .mockResolvedValueOnce({ id: props.expenseId, status: 'CANCELLED' });
-    const refresh = vi.fn(); render(<ExpenseCancelAction {...props} hasPaymentHistory onCancelled={refresh} />);
-    expect(screen.getByText('Talebin ödeme geçmişi var; iptal ancak ödemelerin tamamı ters çevrilmişse yapılır.')).toBeTruthy();
-    fill(); fireEvent.click(screen.getByRole('button'));
-    expect((await screen.findByRole('alert')).textContent).toBe(message); expect(refresh).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button'));
-    expect((await screen.findByRole('status')).textContent).toContain('ödeme kayıtları geri alınmadı'); expect(refresh).toHaveBeenCalledOnce();
+  it.each(['PENDING', 'SENT', 'REMINDED', 'OVERDUE', 'PARTIAL'])('Karar 19: ödeme görmüş %s talepte düğme yoktur; sunucunun verdiği neden yazılır', status => {
+    const cancelBlock = { code: 'EXPENSE_CANCEL_PAYMENT_HISTORY', message: 'Sunucunun iptal engeli metni' };
+    render(<ExpenseCancelAction {...props} status={status} hasPaymentHistory cancelBlock={cancelBlock} />);
+    expect(screen.getByText(cancelBlock.message)).toBeTruthy();
+    expect(screen.queryByRole('button')).toBeNull(); expect(screen.queryByRole('textbox')).toBeNull();
   });
-  it('ödeme geçmişi olmayan talepte ters kayıt koşulu yazılmaz', () => {
-    render(<ExpenseCancelAction {...props} />);
-    expect(screen.queryByText(/ödemelerin tamamı ters çevrilmişse/)).toBeNull();
+  it.each(['PAID', 'RECEIVED', 'LAWYER_PAID', 'CANCELLED'])('Karar 19: kapanmış %s talepte iptal açıklaması da yazılmaz', status => {
+    const view = render(<ExpenseCancelAction {...props} status={status} hasPaymentHistory cancelBlock={{ code: 'X', message: 'Sunucunun iptal engeli metni' }} />);
+    expect(view.container.innerHTML).toBe('');
   });
   it('does not duplicate an in-flight command', async () => {
     let complete!: (value: any) => void;

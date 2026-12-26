@@ -76,6 +76,49 @@ describe('Masraf avansı hareketleri', () => {
     expect(posts()).toEqual([{ path: '/cases/case-1/balance/credit', key: expect.stringMatching(/.{16,}/), body: { amount: 1250.5, currency: 'TRY', clientId: 'b', source: 'manual' } }]);
   });
 
+  it('karar 20: borç ve gerçekleşen masrafta seçilen müvekkilin kullanılabilir avansı yazar; Kaydet kapanmaz, kararı sunucu verir', async () => {
+    data = { ...OWNERSHIP, clients: [{ ...OWNERSHIP.clients[0], availableAdvance: '400.00' }, { ...OWNERSHIP.clients[1], availableAdvance: '-600.00', availableAdvanceNote: 'Avans eksi; eksi kapanmadan yeni gider yazılamaz.' }] };
+    await openForm();
+    const shown = () => screen.queryByText(/kullanılabilir avansı/)?.textContent ?? null;
+    set('Hareketin müvekkili', 'a');
+    expect(shown()).toBeNull(); // avans girişinde sınır yoktur
+    set('Hareket türü', 'debit');
+    expect(shown()).toMatch(/^Bu müvekkilin kullanılabilir avansı: .*400,00/);
+    expect(shown()).not.toMatch(/600|eksi/); // öteki müvekkilin tutarı yazılmaz
+    set('Hareketin müvekkili', 'b');
+    expect(shown()).toMatch(/: \D*0,00.*Avans eksi; eksi kapanmadan yeni gider yazılamaz\.$/);
+    set('Hareketin müvekkili', '');
+    expect(shown()).toBeNull();
+    set('Hareket türü', 'expense-actual');
+    set('Hareketin müvekkili', 'a');
+    expect(shown()).toMatch(/400,00/);
+    set(/Tutar/, '1000');
+    save();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+  });
+
+  it('karar 20: tutarın nedenini sunucu yazar; belirsiz borçtan gelen eksi "Avans eksi" diye gösterilmez, neden gelmezse uydurulmaz', async () => {
+    const note = 'Müvekkili belirsiz hareketlerin net eksiği bu tutardan düşüldü; eksi kapanmadan yeni gider yazılamaz.';
+    data = { ...OWNERSHIP, clients: [{ ...OWNERSHIP.clients[0], availableAdvance: '-400.00' }, { ...OWNERSHIP.clients[1], availableAdvance: '-400.00', availableAdvanceNote: note }] };
+    await openForm();
+    const shown = () => screen.getByText(/kullanılabilir avansı/).textContent;
+    set('Hareket türü', 'debit');
+    set('Hareketin müvekkili', 'b');
+    expect(shown()).toMatch(/: \D*0,00/);
+    expect(shown()).toContain(`. ${note}`);
+    expect(shown()).not.toContain('Avans eksi');
+    set('Hareketin müvekkili', 'a');
+    expect(shown()).toMatch(/: \D*0,00\D*$/);
+    expect(shown()).not.toContain('eksi');
+  });
+
+  it('karar 20: sunucu kullanılabilir avans göndermiyorsa (tek müvekkil, eski sunucu) hiçbir tutar uydurulmaz', async () => {
+    await openForm();
+    set('Hareket türü', 'debit');
+    set('Hareketin müvekkili', 'a');
+    expect(screen.queryByText(/kullanılabilir avansı/)).toBeNull();
+  });
+
   it('dövizli dosyada TL avans hesabı varsa hareket TL gider; para birimi sorulmaz', async () => {
     data = { ...OWNERSHIP, selectionRequired: false };
     await openForm(TRY_ACCOUNT, 'USD');

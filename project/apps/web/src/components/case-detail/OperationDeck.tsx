@@ -179,6 +179,8 @@ interface FinanceItem {
   // Expense-specific fields
   paidAmount?: number;
   hasPaymentHistory?: boolean;
+  /** Karar 19: ödeme geçmişinden doğan iptal engeli (sunucunun kodu ve metni) */
+  cancelBlock?: { code: string; message: string } | null;
   remainingAmount?: number;
   items?: Array<{ code: string; label: string; suggestedAmount?: number; finalAmount: number; wasOverridden?: boolean }>;
   // F07 R03 PR-5 (yalnız MASRAF_TALEP; sunucunun okuma anında verdiği alanlar — bkz. components/expense/ExpenseRequestRow.tsx)
@@ -1455,7 +1457,7 @@ export function OperationDeck({
                         {caseId && financeCardsContext && rowStatus !== 'RECEIVED' && <ExpensePaymentAction expenseId={item.id} caseId={caseId} status={rowStatus ?? ''} onRecorded={onRetryExpenseRequests} />}
                         {caseId && item.hasPaymentHistory === true && <ExpensePaymentReversalAction expenseId={item.id} caseId={caseId} onReversed={onRetryExpenseRequests} />}
                         {caseId && canCancelExpenseRequests && <ExpenseCancelAction expenseId={item.id} status={rowStatus}
-                          paidAmount={item.paidAmount} hasPaymentHistory={item.hasPaymentHistory} onCancelled={() => {
+                          paidAmount={item.paidAmount} hasPaymentHistory={item.hasPaymentHistory} cancelBlock={item.cancelBlock} onCancelled={() => {
                             setConfirmedExpenseCancellations(previous => ({ caseId, ids: previous.caseId === caseId ? [...new Set([...previous.ids, item.id])] : [item.id] }));
                             onRetryExpenseRequests?.();
                           }} />}

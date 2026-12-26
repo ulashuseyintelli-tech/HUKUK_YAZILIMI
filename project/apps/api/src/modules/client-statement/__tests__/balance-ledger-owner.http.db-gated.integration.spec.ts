@@ -192,6 +192,7 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
     it('anahtar gövdeye bağlıdır: aynı istek tek kayıt; müvekkil değişirse, eklenirse ya da çıkarılırsa 409', async () => {
       await addB();
       expect((await write('credit', { clientId: w.clientId, amount: 900 })).status).toBe(201);
+      expect((await write('credit', { clientId: clientB, amount: 100 })).status).toBe(201); // karar 20: B'nin gideri kendi avansından
       for (const [path, conflict] of [['credit', 'ADVANCE_CREDIT_KEY_CONFLICT'], ['debit', 'ADVANCE_DEBIT_KEY_CONFLICT'], ['expense-actual', 'EXPENSE_ACTUAL_KEY_CONFLICT']] as const) {
         const key = `anahtar-${path}`;
         const send = (clientId?: string) => write(path, { ...(clientId ? { clientId } : {}), ...(path === 'expense-actual' ? { postingKey: key } : {}) }, key);

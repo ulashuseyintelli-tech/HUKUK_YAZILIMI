@@ -5,6 +5,7 @@ import { readOnlyRefusal } from '../../common/f03-read.guard';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { loadCaseOwnership, lockCaseOwnership } from '../client-statement/client-statement-case-ownership';
+import { advanceLimits, advanceNotes, lockCaseAdvance } from './advance-sufficiency';
 import { assertAdvanceActor, clientSelectionRequired, isAdvanceActor, requireLinkedClient } from './balance-ledger-owner';
 import type { AssignBalanceLedgerOwnerDto } from './balance-ledger-owner.dto';
 
@@ -39,15 +40,24 @@ export class BalanceLedgerOwnerService {
       where: { tenantId, id: { in: [...clientIds] } },
       select: { id: true, displayName: true, name: true, firstName: true, lastName: true, companyName: true },
     });
+    const selectionRequired = clientSelectionRequired(ownership);
+    /** Karar 20: gider sınırıyla AYNI hesap. Ortak dosya değilse, hesap yoksa ya da toplam üretilemiyorsa alan yazılmaz. */
+    const availableAdvance = (clientId: string) => {
+      const limits = selectionRequired && balance && ownership.linkedClientIds.has(clientId) ? advanceLimits(ownership, clientId, balance) : null;
+      if (!limits) return {};
+      const availableAdvanceNote = limits.own && advanceNotes(limits.available, limits.own);
+      return { availableAdvance: limits.available.toFixed(2), ...(availableAdvanceNote ? { availableAdvanceNote } : {}) };
+    };
     return {
       caseId,
-      selectionRequired: clientSelectionRequired(ownership),
+      selectionRequired,
       /** Ekran yazım girişlerini buna göre gösterir; yetkiyi yazım uçları ayrıca uygular. */
       canWrite: await isAdvanceActor(this.prisma, tenantId, userId),
       clients: clients.map((c) => ({
         id: c.id,
         name: c.displayName || c.companyName || c.name || [c.firstName, c.lastName].filter(Boolean).join(' ') || 'Adsız müvekkil',
         linked: ownership.linkedClientIds.has(c.id),
+        ...availableAdvance(c.id),
       })),
       rows: rows.map(({ owners, ...row }) => {
         // İki okuma arasında yazılmış satır bir sonraki yenilemede çözülür; o ana kadar atanamaz.
@@ -65,6 +75,8 @@ export class BalanceLedgerOwnerService {
       const createdAt = await lockCaseOwnership(tx, tenantId, caseId);
       // Aynı satırın atamaları sıraya girer; (satır, sürüm) tekilliği son savunmadır.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`balance-ledger-owner|${tenantId}|${ledgerId}`}, 0))`;
+      // Sahip değişince müvekkilin kullanılabilir avansı da değişir: eş zamanlı gider ya eski ya yeni sahipliği bütün olarak görür.
+      await lockCaseAdvance(tx, tenantId, caseId);
       const { ownership } = await this.load(tx, tenantId, caseId);
       const row = ownership.ledger.find((entry) => entry.id === ledgerId);
       if (!row) throw new NotFoundException('Avans hareketi bulunamadı');
@@ -106,7 +118,7 @@ export class BalanceLedgerOwnerService {
   }
 
   private async load(db: Prisma.TransactionClient, tenantId: string, caseId: string) {
-    const balance = await db.caseBalance.findFirst({ where: { tenantId, caseId }, select: { id: true } });
+    const balance = await db.caseBalance.findFirst({ where: { tenantId, caseId }, select: { id: true, balance: true, currency: true } });
     const ownership = await loadCaseOwnership(db, { tenantId, caseId, caseBalanceId: balance?.id ?? null });
     if (!ownership) throw new NotFoundException('Dava bulunamadı');
     return { balance, ownership };

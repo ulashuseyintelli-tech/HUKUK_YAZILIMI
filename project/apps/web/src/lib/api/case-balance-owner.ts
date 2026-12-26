@@ -34,8 +34,12 @@ export interface AdvanceOwnership {
   canWrite: boolean;
   /** Hesap rolü ADMIN mi: gerçekleşen masraf ucu ayrıca bunu ister. */
   canPostActualExpense: boolean;
-  /** `linked`: bugün dosyaya bağlı; yalnız bunlar seçilebilir. */
-  clients: { id: string; name: string; linked: boolean }[];
+  /**
+   * `linked`: bugün dosyaya bağlı; yalnız bunlar seçilebilir. `availableAdvance`: ortak dosyada yeni gider için kullanılabilir tutar
+   * (sunucunun ret sınırıyla aynı; eksi olabilir). Tek müvekkilli dosyada, hesap yokken ya da hesaplanamadığında gelmez.
+   * `availableAdvanceNote`: tutarın nedeni (sunucunun ret iletisindeki açıklamanın aynısı); yazılacak neden yoksa gelmez.
+   */
+  clients: { id: string; name: string; linked: boolean; availableAdvance?: string; availableAdvanceNote?: string }[];
   rows: AdvanceMovement[];
 }
 

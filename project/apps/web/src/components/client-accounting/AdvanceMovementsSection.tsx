@@ -166,6 +166,8 @@ function MovementForm({ caseId, fixedCurrency, caseCurrency, data, scope, busy, 
   const [description, setDescription] = useState('');
   const [clientId, setClientId] = useState('');
   const [error, setError] = useState('');
+  // Karar 20: gider seçilen müvekkilin kullanılabilir avansını aşamaz. Yalnız bilgi verir; kararı sunucu verir.
+  const { availableAdvance: available, availableAdvanceNote } = (kind !== 'credit' && data.clients.find((c) => c.id === clientId)) || {};
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -217,6 +219,12 @@ function MovementForm({ caseId, fixedCurrency, caseCurrency, data, scope, busy, 
         </div>
       )}
       {data.selectionRequired && <ClientSelect id="advance-client" data={data} value={clientId} onChange={setClientId} />}
+      {available !== undefined && (
+        <p className="text-xs text-gray-600 sm:col-span-2">
+          Bu müvekkilin kullanılabilir avansı: {formatMoneyString(Number(available) < 0 ? '0' : available, currency)}
+          {availableAdvanceNote && `. ${availableAdvanceNote}`}
+        </p>
+      )}
       <div>
         <label htmlFor="advance-description" className="block text-xs font-medium text-gray-600 mb-1">Açıklama</label>
         <input id="advance-description" className={field} value={description} onChange={(e) => setDescription(e.target.value)} />
