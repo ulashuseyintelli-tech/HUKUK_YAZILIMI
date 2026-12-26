@@ -206,7 +206,7 @@ describeWithDisposableDb('K3-L ödeyen borçluya göre tahsilat mahsubu (disposa
     await pay(f, 300, f.kesideciCd.id);
     expect(await collected(f)).toEqual({ PRINCIPAL: 500, CHECK_PENALTY: 300 });
 
-    const caseService = Object.assign(Object.create(CaseService.prototype), { prisma }) as CaseService;
+    const caseService = Object.assign(Object.create(CaseService.prototype), { prisma, collectionService: collections() }) as CaseService;
     const result = await caseService.getDebtorLedgerBalances(f.tenantId, f.caseId);
     expect(result).toMatchObject({ kaynak: 'KALICI_DEFTER', isleyenFaizDahil: false, sorumlusuBulunamayanKalemler: [] });
     const byCaseDebtor = Object.fromEntries(result.borclular.map((b) => [b.caseDebtorId, b]));
@@ -305,7 +305,7 @@ describeWithDisposableDb('K3-L ödeyen borçluya göre tahsilat mahsubu (disposa
       expect(body.header.causedBy).toBeTruthy();
 
       // Borçlu bazlı bakiye ve hesap özeti: bekletme listesi boşalır; keşidecinin kalanı düşer.
-      const caseService = Object.assign(Object.create(CaseService.prototype), { prisma }) as CaseService;
+      const caseService = Object.assign(Object.create(CaseService.prototype), { prisma, collectionService: collections() }) as CaseService;
       const balances = await caseService.getDebtorLedgerBalances(f.tenantId, f.caseId);
       expect(balances.mahsubuBekleyenTahsilatlar).toEqual([]);
       const byCd = Object.fromEntries(balances.borclular.map((b) => [b.caseDebtorId, b]));
@@ -539,7 +539,7 @@ describeWithDisposableDb('K3-L ödeyen borçluya göre tahsilat mahsubu (disposa
       expect(await prisma.icrabotTimelineEntry.count({ where: { tenantId: f.tenantId, type: 'PAYMENT_RECEIVED' } })).toBe(1);
 
       // Borçlu bakiyesi: bekleyen tahsilat nedeniyle ayrı listelenir (kimsenin kalanından düşmez).
-      const caseService = Object.assign(Object.create(CaseService.prototype), { prisma }) as CaseService;
+      const caseService = Object.assign(Object.create(CaseService.prototype), { prisma, collectionService: collections() }) as CaseService;
       const balances = await caseService.getDebtorLedgerBalances(f.tenantId, f.caseId);
       expect(balances.mahsubuBekleyenTahsilatlar).toEqual([{ collectionId: (created as any).id, tutar: 12000, paraBirimi: 'TRY', sebep: 'PAYMENT_EXCEEDS_ALLOCATABLE' }]);
 

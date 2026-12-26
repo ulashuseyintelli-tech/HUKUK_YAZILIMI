@@ -56,6 +56,7 @@ import {
 import { DomainEventIngestService } from "../icrabot/domain-event-ingest";
 import { OccurredAtConfidence } from "../icrabot/domain-event-ingest/domain-event-ingest.types";
 import { SummaryEngineService } from "../summary-engine/summary-engine.service";
+import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
 import {
   AllocationBreakdown,
   emptyBreakdown,
@@ -2077,7 +2078,8 @@ export class CollectionService {
 
     // Mevcut kapak hesabını al
     const cover = await this.calculateCover(tenantId, collection.caseId);
-    
+    if (!cover.collectionDetails) return; // YR-4: doğrulanamayan ayrımın üzerine yeni ayrım yazılmaz
+
     let remaining = amount;
     const allocations: { type: AllocationType; amount: number }[] = [];
 
@@ -2211,6 +2213,23 @@ export class CollectionService {
     return breakdown;
   }
 
+  /**
+   * YR-4: dosyada kayıtlı mahsubun anapara / faiz ayrımı doğrulanıyor mu? Doğrulanmıyorsa bu ayrımdan türeyen tutarlar kesin
+   * gösterilmez. Faiz motoru bağlı değilse mahsup edilmiş tahsilatı olan dosya doğrulanmamış sayılır. Yalnız okur.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - calculateCover() → GET /collections/cover/:caseId ve kapanış denetimi
+   * - ReportService.getCaseDebtReport() → GET /reports/case-debt/:caseId
+   * - CaseService.getDebtorLedgerBalances() → GET /cases/:id/debtor-balances
+   * </remarks>
+   */
+  allocationVerified(tenantId: string, caseId: string): Promise<boolean> {
+    return this.summaryEngine
+      ? this.summaryEngine.caseAllocationVerified(tenantId, caseId)
+      : caseAllocationVerified(this.prisma, undefined, { tenantId, caseId });
+  }
+
   async calculateCover(
     tenantId: string,
     caseId: string,
@@ -2262,9 +2281,11 @@ export class CollectionService {
       0,
     );
 
+    // YR-4: ayrımı doğrulanamayan mahsuptan kırılım ve kalan borç kesin değer olarak dönmez.
+    const allocationVerified = await this.allocationVerified(tenantId, caseId);
     // G3b: mahsup kırılımı kanonik kaynaktan (ledger-varsa-ledger / yoksa-CollectionAllocation).
     const bd = await this.getCollectedBreakdown(tenantId, caseId);
-    const collectionDetails = {
+    const collectionDetails = !allocationVerified ? null : {
       principal: bd[AllocationType.PRINCIPAL],
       interest: bd[AllocationType.INTEREST],
       expense: bd[AllocationType.EXPENSE],
@@ -2275,7 +2296,7 @@ export class CollectionService {
     };
 
     // Kalan borç
-    const remainingDebt = Math.max(0, totalClaim - totalCollected);
+    const remainingDebt = allocationVerified ? Math.max(0, totalClaim - totalCollected) : null;
 
     return {
       principalAmount,
@@ -2292,6 +2313,7 @@ export class CollectionService {
       totalCollected,
       allocationHeldAmount: allocationHold.amount,
       allocationHeldCount: allocationHold.count,
+      allocationVerified,
       collectionDetails,
       remainingDebt,
       calculationDate: calcDate.toISOString(),
@@ -2376,12 +2398,23 @@ export class CollectionService {
    */
   async checkCaseCompletion(tenantId: string, caseId: string): Promise<{
     canClose: boolean;
-    remainingDebt: number;
+    /** YR-4: kayıtlı mahsup doğrulanamıyorsa null */
+    remainingDebt: number | null;
     message: string;
     /** K3-L: mahsubu bekleyen tahsilat (varsa) — kapanış önerisi verilmez */
     allocationHeldAmount?: number;
   }> {
     const cover = await this.calculateCover(tenantId, caseId);
+
+    // YR-4: ayrımı doğrulanamayan mahsuba dayanarak kapanış önerilmez.
+    if (cover.remainingDebt === null) {
+      return {
+        canClose: false,
+        remainingDebt: null,
+        ...(cover.allocationHeldCount > 0 ? { allocationHeldAmount: cover.allocationHeldAmount } : {}),
+        message: "Tahsilatların anapara ve faiz ayrımı doğrulanamadı; kalan borç gösterilemiyor ve kapanış önerilmiyor. Dosyanın faiz bilgilerini ve tahsilatların mahsubunu kontrol edin.",
+      };
+    }
 
     // K3-L: mahsubu bekleyen tahsilat varken "kapatılabilir" denmez — para henüz hiçbir borçlu hesabına düşmedi.
     if (cover.allocationHeldCount > 0) {

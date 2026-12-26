@@ -36,7 +36,7 @@ function reportService(caseRow: Record<string, unknown>): ReportService {
     collection: { findMany: jest.fn(async () => []) },
     collectionAllocationHold: { findMany: jest.fn(async () => []) },
   };
-  const collectionService = { getCollectedBreakdown: jest.fn(async () => ({})) };
+  const collectionService = { allocationVerified: jest.fn(async () => true), getCollectedBreakdown: jest.fn(async () => ({})) };
   return new ReportService(prisma as never, collectionService as never, {} as never);
 }
 

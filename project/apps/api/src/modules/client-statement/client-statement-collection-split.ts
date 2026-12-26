@@ -1,8 +1,6 @@
 import type { Prisma } from '@prisma/client';
-import { turkeyCalendarDate } from '../../common/turkey-calendar';
-import { toCents } from '../interest-engine/allocation/minor-unit';
-import { classifyClaimItemType } from '../interest-engine/classification/claim-item-classifier';
-import { readAccruedInterest, type CaseBalanceReader } from '../interest-engine/orchestration/accrued-interest-coverage';
+import type { CaseBalanceReader } from '../interest-engine/orchestration/accrued-interest-coverage';
+import { measureCollectionSplit } from '../interest-engine/orchestration/collection-split-check';
 
 /**
  * YR-4b (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak) — ekstrenin "tahsilattan müvekkile ayrılan" ve "tahsil edilmiş faiz"
@@ -39,9 +37,6 @@ export interface StatementSplitScope {
   readonly statementId?: string;
 }
 
-const paymentOrder = (a: { day: string; createdAt: Date; id: string }, b: { day: string; createdAt: Date; id: string }) =>
-  a.day.localeCompare(b.day) || a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id);
-
 /**
  * Üretilmiş belgenin taşıdığı tahsilatlar; belgedeki bir dağıtım artık geçerli değilse (ters çevrilmiş, iptal edilmiş, elle düzeltmeye
  * bırakılmış ya da kaydı bulunamayan) null. Belgeden önce geçersiz kalmış dağıtım belgeye girmemiştir, sayılmaz.
@@ -67,8 +62,7 @@ async function documentCollections(db: Prisma.TransactionClient, scope: Statemen
 }
 
 /**
- * Dönemde müvekkile pay ayrılmış her tahsilatta kayıtlı faiz payı ölçülen paya kuruşu kuruşuna eşit mi? Ölçülen pay: ödeme gününe
- * kadar işlemiş faizden önceki ödemelerin karşıladığı düşülür; ödemenin masraf ve fer'iden artan kısmıyla sınırlıdır.
+ * Dönemde müvekkile pay ayrılmış her tahsilatta kayıtlı faiz payı ölçülen paya kuruşu kuruşuna eşit mi (`measureCollectionSplit`)?
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -94,44 +88,8 @@ export async function statementSplitVerified(db: Prisma.TransactionClient, balan
     : (await db.collectionDisposition.findMany({ where: { ...where, status: 'POSTED', manualReversalRequiredAt: null }, select: { collectionId: true } })).map((d) => d.collectionId);
   if (collections === null) return false;
   for (const collectionId of [...new Set(collections)].sort()) {
-    if (!(await splitVerified(db, balances, scope, collectionId))) return false;
+    const split = await measureCollectionSplit(db, balances, scope.tenantId, collectionId);
+    if (!split.matches || (scope.documentAt && split.recordedAt && split.recordedAt > scope.documentAt)) return false;
   }
   return true;
-}
-
-async function splitVerified(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, scope: StatementSplitScope, collectionId: string): Promise<boolean> {
-  const { tenantId, documentAt } = scope;
-  const collection = await db.collection.findFirst({ where: { id: collectionId, tenantId }, select: { id: true, caseId: true, amount: true, date: true, createdAt: true, status: true } });
-  if (!collection || collection.status !== 'CONFIRMED') return false;
-  const entries = await db.ledgerEntry.findMany({
-    where: { tenantId, caseId: collection.caseId, entryType: 'PAYMENT', status: 'CONFIRMED', collectionId: { not: null } },
-    select: {
-      collectionId: true, createdAt: true, collection: { select: { id: true, date: true, createdAt: true } },
-      allocations: { select: { amount: true, claimItem: { select: { itemType: true, metadata: true } } } },
-    },
-  });
-  const day = turkeyCalendarDate(collection.date);
-  const self = { day, createdAt: collection.createdAt, id: collection.id };
-  let recorded = 0n;
-  let beforeInterest = 0n; // masraf ve fer'i: faizden önce gelir
-  let paidEarlier = 0n;
-  for (const entry of entries) {
-    if (!entry.collection) continue;
-    const own = entry.collectionId === collectionId;
-    if (own && documentAt && entry.createdAt > documentAt) return false;
-    if (!own && paymentOrder({ ...entry.collection, day: turkeyCalendarDate(entry.collection.date) }, self) > 0) continue;
-    for (const allocation of entry.allocations) {
-      const cents = toCents(Number(allocation.amount));
-      const { category } = classifyClaimItemType(allocation.claimItem.itemType);
-      // Faize bağlı vergi faiz kademesindedir ama ekstrede faiz satırı olmaz; ana motor da saymaz → fer'i gibi düşülür.
-      const taxOnPrincipal = category === 'TAX' && (allocation.claimItem.metadata as { taxParentCategory?: unknown } | null)?.taxParentCategory === 'PRINCIPAL';
-      if (category === 'INTEREST') { if (own) recorded += cents; else paidEarlier += cents; }
-      else if (own && category !== 'PRINCIPAL' && !taxOnPrincipal) beforeInterest += cents;
-    }
-  }
-  const interest = await readAccruedInterest(balances, db, { tenantId, caseId: collection.caseId, day, excludeCollectionId: collectionId });
-  if (!interest.resolved) return false;
-  const outstanding = interest.accruedCents > paidEarlier ? interest.accruedCents - paidEarlier : 0n;
-  const available = toCents(Number(collection.amount)) - beforeInterest;
-  return recorded === (outstanding < available ? outstanding : available);
 }

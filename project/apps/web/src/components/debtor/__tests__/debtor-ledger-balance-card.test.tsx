@@ -66,6 +66,24 @@ describe("DebtorLedgerBalanceCard (K3-L)", () => {
     expect(screen.getByTestId("debtor-ledger-held").textContent).toContain("250,00 TRY");
   });
 
+  it("YR-4: mahsubun faiz ayrımı doğrulanamıyorsa kalan ve toplam yerine 'doğrulanamadı' ve nedeni yazar; bekleyen tahsilat görünür kalır", async () => {
+    getCaseDebtorLedgerBalances.mockResolvedValue({
+      ...result,
+      mahsupDogrulanamadi: true,
+      mahsupNotu: "Bu dosyadaki tahsilatların anapara ve faiz ayrımı doğrulanamadı.",
+      borclular: result.borclular.map((b) => ({ ...b, toplamlar: [], toplamDurumu: "BELIRLENEMEDI", kalemler: b.kalemler.map((k) => ({ ...k, tahsilEdilen: null, kalan: null })) })),
+    });
+    render(<DebtorLedgerBalanceCard caseId="case-1" caseDebtorId="cd-k" />);
+    await waitFor(() => expect(screen.getAllByTestId("debtor-ledger-line")).toHaveLength(2));
+    for (const line of screen.getAllByTestId("debtor-ledger-line")) {
+      expect(line.textContent).toContain("doğrulanamadı");
+      expect(line.textContent).not.toMatch(/\d/);
+    }
+    expect(screen.getByTestId("debtor-ledger-unverified").textContent).toContain("anapara ve faiz ayrımı doğrulanamadı");
+    expect(screen.queryByTestId("debtor-ledger-total")).toBeNull();
+    expect(screen.getByTestId("debtor-ledger-held").textContent).toContain("250,00 TRY");
+  });
+
   it("YR-4: işleyen faiz nedeniyle bekletilen tahsilatın nedeni sade Türkçe yazılır", async () => {
     getCaseDebtorLedgerBalances.mockResolvedValue({
       ...result,

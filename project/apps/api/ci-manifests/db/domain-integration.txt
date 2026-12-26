@@ -212,6 +212,7 @@ src/modules/collection/__tests__/collection-payer-liability-scope.db-gated.integ
 src/modules/collection/__tests__/collection-allocation-hold-readers.db-gated.integration.spec.ts
 # YR-4: işlemiş faizi kalemlerce karşılanmayan dosyada mahsup bekletilir (tahsilat kaydı durur, gölge dağıtım yazılmaz)
 src/modules/collection/__tests__/collection-accrued-interest-hold.http.db-gated.integration.spec.ts
+src/modules/report/__tests__/allocation-unverified-outputs.http.db-gated.integration.spec.ts
 #
 #   COLLECTION kalan GERCEK-DB spec'i (owner GO 2026-09-18 "OFFICE / COLLECTION CI PAKETI"):
 #     receipt-object-scope-authorization.db-gated.integration -> resolveTestDatabaseUrl + gercek

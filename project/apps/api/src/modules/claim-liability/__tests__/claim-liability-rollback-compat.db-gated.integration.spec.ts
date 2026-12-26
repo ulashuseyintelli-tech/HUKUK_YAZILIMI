@@ -261,7 +261,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — eski kod uyumluluğ
       cases: Array<{ name: string; caseId: string; balances: Record<string, any> }>;
     };
     expect(golden.cases.length).toBeGreaterThan(0);
-    const caseService = Object.assign(Object.create(CaseService.prototype), { prisma }) as CaseService;
+    const caseService = Object.assign(Object.create(CaseService.prototype), { prisma, collectionService: { allocationVerified: async () => true } }) as CaseService;
     for (const entry of golden.cases) {
       const current = (await caseService.getDebtorLedgerBalances(golden.tenantId, entry.caseId)) as Record<string, any>;
       const legacyFields = {

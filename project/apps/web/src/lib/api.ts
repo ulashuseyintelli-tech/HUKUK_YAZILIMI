@@ -6253,8 +6253,9 @@ export interface DebtorLedgerItemLineDTO {
   aciklama: string | null;
   paraBirimi: string;
   tutar: number;
-  tahsilEdilen: number;
-  kalan: number;
+  /** `mahsupDogrulanamadi` yanıtında tahsil edilen ve kalan null gelir. */
+  tahsilEdilen: number | null;
+  kalan: number | null;
   ortak: boolean;
   sorumluluk?: DebtorLedgerLineLiabilityDTO;
 }
@@ -6268,6 +6269,9 @@ export interface DebtorLedgerBalanceResultDTO {
   kaynak: "KALICI_DEFTER";
   isleyenFaizDahil: false;
   not: string;
+  /** Tahsilatların anapara / faiz ayrımı doğrulanamadı: kalan, toplam ve fazla ödeme tutarı gelmez; nedeni `mahsupNotu`. */
+  mahsupDogrulanamadi?: true;
+  mahsupNotu?: string;
   borclular: Array<{
     caseDebtorId: string;
     debtorId: string;

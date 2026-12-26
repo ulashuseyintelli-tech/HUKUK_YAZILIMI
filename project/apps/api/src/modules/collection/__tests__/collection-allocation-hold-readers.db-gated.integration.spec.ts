@@ -74,7 +74,7 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
       new AuditService(prisma as any),
       new ReceiptObjectScopeAuthorizationService(prisma as any, { isSecretConfigured: () => false } as any),
     );
-  const caseService = () => Object.assign(Object.create(CaseService.prototype), { prisma }) as CaseService;
+  const caseService = () => Object.assign(Object.create(CaseService.prototype), { prisma, collectionService: collections() }) as CaseService;
   const reports = () => new ReportService(prisma as any, collections(), {} as any);
   const clientCari = () => new ClientSettlementReadService(prisma as any);
   const recommendations = () =>

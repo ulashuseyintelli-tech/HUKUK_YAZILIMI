@@ -15,6 +15,7 @@ import {
 import { AncillaryType } from '../interest-engine/types/domain.types';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { assessAccruedInterestCoverage, type AccruedInterestCoverage } from '../interest-engine/orchestration/accrued-interest-coverage';
+import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
 import { turkeyCalendarDate } from '../../common/turkey-calendar';
 // G4a: sınıflandırma TEK OTORİTE (ikinci kopya yok). mapItemTypeToAncillary + masraf/fer'i kuralı buradan.
 import { mapItemTypeToAncillary as classifierMapAncillary, isCostItemType } from '../interest-engine/classification/claim-item-classifier';
@@ -593,6 +594,19 @@ export class SummaryEngineService implements OnModuleInit {
     excludeCollectionId?: string,
   ): Promise<AccruedInterestCoverage> {
     return assessAccruedInterestCoverage(this.caseBalance, db, { tenantId, caseId, day: turkeyCalendarDate(paymentDate), excludeCollectionId });
+  }
+
+  /**
+   * YR-4: dosyada kayıtlı mahsubun anapara / faiz ayrımı ölçülen faizle uyuşuyor mu? Uyuşmuyorsa ya da ölçülemiyorsa bu ayrımdan
+   * türeyen tutarlar kesin gösterilmez. Yalnız okur.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - CollectionService.allocationVerified() → dosya borç raporu, kapak hesabı, borçlu bakiyesi
+   * </remarks>
+   */
+  async caseAllocationVerified(tenantId: string, caseId: string): Promise<boolean> {
+    return caseAllocationVerified(this.prisma, this.caseBalance, { tenantId, caseId });
   }
 
   /**

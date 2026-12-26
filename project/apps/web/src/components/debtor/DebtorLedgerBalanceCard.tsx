@@ -153,7 +153,7 @@ export function DebtorLedgerBalanceCard({
                     )}
                   </span>
                   <span className="text-gray-900">
-                    {!s && <>kalan {fmt(kalem.kalan, kalem.paraBirimi)}</>}
+                    {!s && (kalem.kalan === null ? <>doğrulanamadı</> : <>kalan {fmt(kalem.kalan, kalem.paraBirimi)}</>)}
                     {s && s.tur === "BELIRLENMEDI" && <>ortak kalan {fmt(s.ortakKalan, kalem.paraBirimi)}</>}
                     {s && s.tur !== "BELIRLENMEDI" && s.kalanSorumluluk !== null && (
                       <>kalan sorumluluk {fmt(s.kalanSorumluluk, kalem.paraBirimi)}</>
@@ -164,6 +164,9 @@ export function DebtorLedgerBalanceCard({
               );
             })}
           </ul>
+          {data?.mahsupDogrulanamadi && (
+            <p data-testid="debtor-ledger-unverified" className="border-t pt-1 text-[11px] text-red-700">{data.mahsupNotu}</p>
+          )}
           {!own.sorumlulukOzeti &&
             own.toplamlar.map((toplam) => (
               <div
