@@ -52,6 +52,10 @@ interface ClaimItemWithInstrument {
 /**
  * Case verilerini UYAP XML formatına dönüştürür
  */
+/** Talimat tercihi (26.12.2026), kesin onay ayrıca alınacak. */
+export const DEFAULT_INTEREST_BLOCK_MESSAGE =
+  'Temerrüt faizi seçili alacak var. Temerrüt faizinin UYAP kodu doğrulanmadığından UYAP dosyası oluşturulmaz; takip talebini dosya sayfasındaki belge düğmelerinden alabilirsiniz.';
+
 @Injectable()
 export class UyapCaseMapperService {
   constructor(
@@ -430,11 +434,12 @@ export class UyapCaseMapperService {
    * Faiz türünü UYAP koduna dönüştür
    */
   private mapInterestTypeToCode(interestType: string): string {
+    // Temerrüt faizinin UYAP kodu doğrulanmadı; yasal faiz kodu yazılmaz (doğrulama ucu daha önce durdurur, bu son savunmadır)
+    if (interestType === 'TEMERRUT') throw new BadRequestException(DEFAULT_INTEREST_BLOCK_MESSAGE);
     const codeMap: Record<string, string> = {
       YASAL: 'FAIZT00002',
       TICARI: 'FAIZT00017',
       AVANS: 'FAIZT00007',
-      TEMERRUT: 'FAIZT00002',
       BANKA_MEVDUAT: 'FAIZT00011',
       KAMU_BANKASI: 'FAIZT00026',
       KREDI_KARTI_AKDI: 'FAIZT00018',
@@ -453,7 +458,6 @@ export class UyapCaseMapperService {
       YASAL: 'Adi Kanuni Faiz',
       TICARI: 'TTK 1530. Madde Temerrüt Faizi',
       AVANS: 'Reeskont Avans',
-      TEMERRUT: 'Adi Kanuni Faiz',
       BANKA_MEVDUAT: 'Bankalarca 1 Yıla Kadar Vadeli Mevduatlara Fiilen Uygulanan Azami Faiz (TL)',
       KAMU_BANKASI: 'Kamu Bankalarınca 1 Yıla Kadar Vadeli Mevduatlara Fiilen Uygulanan Azami Faiz (TL)',
       KREDI_KARTI_AKDI: 'Kredi Kartı Azami Akdi Faizi (Türk Lirası)',

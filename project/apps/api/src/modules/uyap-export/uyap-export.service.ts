@@ -1,11 +1,13 @@
 import { Injectable, BadRequestException, NotFoundException, Optional } from '@nestjs/common';
+import type { ClaimItem, Due } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { UyapXmlBuilderService } from './uyap-xml-builder.service';
-import { UyapCaseMapperService } from './uyap-case-mapper.service';
+import { DEFAULT_INTEREST_BLOCK_MESSAGE, UyapCaseMapperService } from './uyap-case-mapper.service';
 import { UyapDocumentService } from './uyap-document.service';
 import { ExportResultDto } from './dto/uyap-export.dto';
+import { DueCanonicalViewUnsafeError, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
 import { findCaseOutputBlock } from '../template-engine/case-output-boundary';
 
 /** Gerçek kişinin ad VE soyadı ayrı alanlarda (boşluk dışı) kayıtlı mı. Tam ad (`name`) yerine GEÇMEZ. */
@@ -219,6 +221,7 @@ export class UyapExportService {
           include: { debtor: true },
         },
         dues: true,
+        claimItems: true,
       },
     });
 
@@ -270,6 +273,9 @@ export class UyapExportService {
       warnings.push('Dosyada alacak kalemi tanımlı değil');
     }
 
+    const exportedDues = this.exportedDues(caseData, caseId);
+    if (exportedDues?.some((due) => due.interestType === 'TEMERRUT')) errors.push(DEFAULT_INTEREST_BLOCK_MESSAGE);
+
     // UYAP birim kodu kontrolü
     if (!caseData.uyapBirimKodu) {
       warnings.push('UYAP birim kodu tanımlı değil');
@@ -280,6 +286,19 @@ export class UyapExportService {
       errors,
       warnings,
     };
+  }
+
+  /**
+   * Dışa aktarıma giren alacak satırları (eşleyici ile aynı onaylı görünüm). Görünüm kurulamıyorsa null: dışa aktarım
+   * eşleyicide aynı hatayla zaten durur.
+   */
+  private exportedDues(caseData: { dues?: Due[]; claimItems?: ClaimItem[] }, caseId: string): Due[] | null {
+    try {
+      return overlayDuesWithCanonicalItems(caseData.dues ?? [], caseData.claimItems ?? [], { caseId }).dues;
+    } catch (error) {
+      if (error instanceof DueCanonicalViewUnsafeError) return null;
+      throw error;
+    }
   }
 
   /**
