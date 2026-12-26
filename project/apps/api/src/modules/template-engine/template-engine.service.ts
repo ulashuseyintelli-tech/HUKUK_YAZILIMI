@@ -32,6 +32,7 @@ import {
   type CaseDocumentType,
   type CourtInfo,
 } from './case-document-requirements';
+import { interestDay, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -747,6 +748,28 @@ export class TemplateEngineService {
   private identityAccess(documentType: string, format: string, actorUserId?: string): CaseDocumentIdentityAccess | undefined {
     if (documentType !== 'takip-talebi' && format !== 'XML' && format !== 'UDF') return undefined;
     return { actorUserId, document: documentType.toUpperCase().replace(/-/g, '_'), format };
+  }
+
+  /**
+   * Takip talebinin istediği faiz (UYAP çıktısıyla karşılaştırma için). Belgeyi üreten veriyle aynıdır; belge ÜRETMEZ,
+   * kimlik erişim izi yazmaz.
+   *
+   * /// <remarks>
+   * /// Çağrıldığı yerler:
+   * ///  - UyapExportService.validateCaseForExport(), UyapXmlService.getCaseDataForExchange()
+   * /// </remarks>
+   */
+  async getTakipTalebiInterestClaim(caseId: string, tenantId: string): Promise<TakipTalebiInterestClaim> {
+    const data = await this.getCaseData(caseId, tenantId);
+    // Belge kayıtsız takip tarihi yerine bugünü basar; karşılaştırmada tahmin edilmez.
+    const recorded = await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { startDate: true } });
+    return {
+      type: data.interestInfo.type,
+      rate: data.interestInfo.rate ?? null,
+      startDate: interestDay(recorded?.startDate),
+      currency: data.totals.currency,
+      principal: data.totals.principal,
+    };
   }
 
   /** Metin belgede not başa yazılır (PDF / Word / XML / UDF kendi yerinde gösterir). */

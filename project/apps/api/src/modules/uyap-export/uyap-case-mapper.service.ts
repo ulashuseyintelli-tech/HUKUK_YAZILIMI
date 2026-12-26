@@ -56,6 +56,14 @@ interface ClaimItemWithInstrument {
 export const DEFAULT_INTEREST_BLOCK_MESSAGE =
   'Temerrüt faizi seçili alacak var. Temerrüt faizinin UYAP kodu doğrulanmadığından UYAP dosyası oluşturulmaz; takip talebini dosya sayfasındaki belge düğmelerinden alabilirsiniz.';
 
+/**
+ * UYAP kodu bilinen faiz türleri. Listede olmayan tür (ör. sabit oranlı ticari faiz) için "diğer" kodu yazılmaz; dışa
+ * aktarım durur (S19-d). TEMERRUT bilerek yoktur.
+ */
+export const UYAP_MAPPED_INTEREST_TYPES: ReadonlySet<string> = new Set([
+  'YASAL', 'TICARI', 'AVANS', 'BANKA_MEVDUAT', 'KAMU_BANKASI', 'KREDI_KARTI_AKDI', 'KREDI_KARTI_GECIKME', 'REESKONT', 'OZEL',
+]);
+
 @Injectable()
 export class UyapCaseMapperService {
   constructor(

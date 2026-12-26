@@ -26,14 +26,16 @@ function serviceWith(caseRow: any) {
   const prisma = { case: { findFirst: jest.fn(async () => caseRow), findMany: jest.fn(async () => [caseRow]) } };
   const mapper = { mapCasesToETakipDosyasi: jest.fn(async () => ({ takipTalepleri: [] })) };
   const xml = { buildXml: jest.fn(() => '<xml/>') };
-  const service = new UyapExportService(prisma as any, xml as any, mapper as any, {} as any);
+  const service = new UyapExportService(prisma as any, xml as any, mapper as any, {} as any, undefined, {
+    getTakipTalebiInterestClaim: async () => ({ type: 'YASAL', rate: null, startDate: '2026-01-01', currency: 'TRY', principal: 100 }),
+  } as any);
   return { service, mapper };
 }
 const caseRow = (clients: any[], debtors: any[]) => ({
   id: 'case-1', fileNumber: '2026/1', uyapBirimKodu: 'SENTETIK-001',
   caseClients: clients.map((c) => ({ client: c })),
   debtors: debtors.map((d) => ({ debtor: d })),
-  dues: [{ id: 'due-1' }],
+  dues: [{ id: 'due-1', type: 'PRINCIPAL', amount: 100, currency: 'TRY', interestType: 'YASAL', interestRate: null, interestStartDate: new Date('2026-01-01') }],
 });
 
 describe('K-3 — gerçek kişi ad / soyad kapısı (validateCaseForExport)', () => {

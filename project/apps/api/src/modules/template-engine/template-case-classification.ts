@@ -375,6 +375,11 @@ export function getClaimItemTypeLabel(type: string): string {
 
 // Asıl alacak niteliğindeki türler (ClaimItem + eski Due türleri)
 const PRINCIPAL_TYPES = new Set(['PRINCIPAL', 'ASIL_ALACAK', 'KIRA_ALACAGI', 'NAFAKA', 'KIRA', 'AIDAT', 'PRIM']);
+/** Belge toplamında asıl alacak kovasına giren kalem türü mü. */
+export function isPrincipalClaimType(type: unknown): boolean {
+  return PRINCIPAL_TYPES.has(String(type).toUpperCase());
+}
+
 const INTEREST_TYPES = new Set(['INTEREST', 'ISLEMIS_FAIZ', 'PRE_INTEREST', 'POST_INTEREST']);
 
 export interface TemplateTotals {

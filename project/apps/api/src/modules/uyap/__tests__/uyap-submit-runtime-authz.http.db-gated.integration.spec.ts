@@ -177,7 +177,7 @@ describeWithDisposableDb('UYAP gönderim uçları — çalışma zamanı yetkisi
    */
   const openCase = async (label: string, opts: { clientId?: string; assignLawyer?: boolean; withDebtor?: boolean } = {}) => {
     const created = await prisma.case.create({
-      data: { tenantId, fileNumber: `CI-USRA-${label}-${suffix}`, type: 'GENERAL_EXECUTION', workflowStage: 'INITIAL' } as never,
+      data: { tenantId, fileNumber: `CI-USRA-${label}-${suffix}`, type: 'GENERAL_EXECUTION', workflowStage: 'INITIAL', startDate: new Date('2026-01-05') } as never,
     });
     const caseId = created.id;
     await prisma.caseClient.create({ data: { caseId, clientId: opts.clientId ?? poaClientId } });
@@ -186,9 +186,9 @@ describeWithDisposableDb('UYAP gönderim uçları — çalışma zamanı yetkisi
     if (opts.withDebtor) {
       const debtor = await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: `USRA borçlu ${label}` } as never });
       await prisma.caseDebtor.create({ data: { caseId, debtorId: debtor.id, role: 'ASIL_BORCLU' } as never });
-      // XML doğrulaması en az bir alacak kalemi ister; faizsiz kalem (faiz izdüşümü kapıdan ÖNCE reddetmesin)
+      // XML doğrulaması en az bir alacak kalemi ister; faizi takip talebiyle aynı (S19 karşılaştırması ve faiz izdüşümü kapıdan ÖNCE reddetmesin)
       await prisma.claimItem.create({
-        data: { tenantId, caseId, itemType: 'PRINCIPAL', originalAmount: 10_000, demandedAmount: 10_000, amount: 10_000, currency: 'TRY', interestAccrualStatus: 'NO_INTEREST' } as never,
+        data: { tenantId, caseId, itemType: 'PRINCIPAL', originalAmount: 10_000, demandedAmount: 10_000, amount: 10_000, currency: 'TRY', interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestStartDate: new Date('2026-01-05') } as never,
       });
     }
     return caseId;

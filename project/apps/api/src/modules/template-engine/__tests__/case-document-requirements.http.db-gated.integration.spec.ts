@@ -141,7 +141,7 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
       await prisma.claimItem.create({
         data: {
           tenantId, caseId, itemType: 'PRINCIPAL', originalAmount: 1000, demandedAmount: 1000, amount: 1000, currency: 'TRY',
-          description: 'Sentetik asıl alacak', status: item.status ?? 'ACTIVE', interestAccrualStatus: 'NO_INTEREST',
+          description: 'Sentetik asıl alacak', status: item.status ?? 'ACTIVE', interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestStartDate: new Date('2026-02-01'),
           ...(item.ilam ? { metadata: { ilam: item.ilam } } : {}),
           ...(item.issueDate ? { issueDate: new Date(item.issueDate) } : {}),
         } as never,
@@ -406,6 +406,9 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
 
     it('ilamsız dosya: aynı uçlar çalışmaya devam eder; ilamlı dosyada takip belgesi olmayan şablon da çalışır', async () => {
       const caseId = await seedCase({ proceedingType: 'GENERAL_EXECUTION' });
+      // S19: UYAP dosyasının yazdığı satır takip talebiyle aynı faizi ister.
+      const gun = new Date('2026-02-01');
+      await prisma.due.create({ data: { caseId, type: 'PRINCIPAL', description: 'Sentetik', amount: 1000, currency: 'TRY', dueDate: gun, interestType: 'YASAL', interestStartDate: gun } as never });
       await expectProduced(outsidePaths(caseId));
       expect((await post('/uyap-export/single', { caseId })).body.success).toBe(true);
       expect((await post('/uyap-export/batch', { caseIds: [caseId] })).body).toMatchObject({ success: true, caseCount: 1 });

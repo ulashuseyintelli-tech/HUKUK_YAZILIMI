@@ -159,4 +159,53 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
       await expectExportStopped(await seedCase({}, [{}, { type: 'EXPENSE', amount: 50, interestType: 'TEMERRUT' }]), ['Temerrüt faizi']);
     });
   });
+
+  describe('takip talebi ile UYAP dosyası arasında faiz farkı (S19)', () => {
+    const TUTAN = { interestStartDate: TAKIP_TARIHI, interestType: 'YASAL' };
+    const YAN = { type: 'EXPENSE', amount: 50, interestType: null, interestStartDate: null };
+
+    it('tür, başlangıç günü, para birimi ve tutar aynıysa iki yol da çıktı verir; oran yazılı değilse uyarılır', async () => {
+      const caseId = await seedCase({}, [TUTAN, YAN], [{}, { type: 'EXPENSE', amount: 50, interestType: null }]);
+      await expectExported(caseId);
+      expect((await get(paths(caseId).xml)).status).toBe(200);
+      const dogrula = await get(`/uyap-export/validate/${caseId}`);
+      expect(dogrula.body).toMatchObject({ isValid: true, farklar: [] });
+      expect(String(dogrula.body.warnings)).toContain('Faiz oranı UYAP dosyasında yazılı değil');
+    });
+
+    it.each<[string, Record<string, unknown>, Kalem[], string[]]>([
+      ['faiz türü', {}, [{ interestType: 'AVANS' }], ['faiz türü']],
+      ['faiz oranı', {}, [{ interestRate: 1 }], ['faiz oranı']],
+      ['başlangıç günü', {}, [{ interestStartDate: new Date('2026-01-10') }], ['faiz başlangıç günü']],
+      ['tutar', {}, [{ amount: 900 }], ['faiz uygulanan tutar']],
+      ['başlangıç günü kayıtlı değil: tahmin edilmez', {}, [{ interestStartDate: null }], ['faiz başlangıç günü']],
+      ['faiz bilgisi yok', {}, [{ interestType: null, interestStartDate: null }], ['faiz bilgisi']],
+      ['yan kalemde faiz', {}, [{}, { type: 'EXPENSE', amount: 50 }], ['yan kalem faizi']],
+      ['UYAP kodu doğrulanmamış tür', { interestType: 'SABIT' }, [{ interestType: 'SABIT' }], ['faiz türü kodu']],
+    ])('%s farkı: bütün uçlar durur, alan söylenir', async (_ad, data, dues, alanlar) => {
+      const caseId = await seedCase(data, dues);
+      await expectExportStopped(caseId, alanlar);
+      const farklar = (await get(`/uyap-export/validate/${caseId}`)).body.farklar as Array<{ alan: string }>;
+      expect(farklar.map((f) => f.alan)).toEqual(alanlar);
+    });
+
+    it('aynı anda birden çok alan farklıysa hepsi listelenir', async () => {
+      const caseId = await seedCase({}, [{ interestType: 'AVANS', interestStartDate: new Date('2026-01-10'), amount: 900 }]);
+      await expectExportStopped(caseId, ['faiz türü', 'faiz başlangıç günü', 'faiz uygulanan tutar']);
+    });
+
+    it.each<[string, Record<string, unknown>, Kalem[], string]>([
+      ['başlangıç günü', {}, [{ interestStartDate: new Date('2026-01-10') }], 'faiz başlangıç günü'],
+      ['faizsiz işaretli asıl alacak', {}, [{ interestType: null }], 'faiz bilgisi'],
+      ['yan kalemde faiz', {}, [{}, { type: 'EXPENSE', amount: 50 }], 'yan kalem faizi'],
+      ['dosya türü ticari, kalem yasal', { interestType: 'TICARI' }, [{}], 'faiz türü'],
+    ])('UYAP XML yolu — %s farkı: önizleme ve indirme durur', async (_ad, data, items, alan) => {
+      const caseId = await seedCase(data, [{}], items);
+      for (const path of [paths(caseId).xml, paths(caseId).xmlIndir]) {
+        const res = await get(path);
+        expect({ status: res.status, code: res.body.code, alan: String(res.body.message).includes(alan) }).toEqual({ status: 400, code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI', alan: true });
+      }
+      expect(await prisma.auditLog.count({ where: { tenantId, entityId: caseId } })).toBe(0);
+    });
+  });
 });

@@ -128,7 +128,11 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
       const debtor = await prisma.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu', firstName: 'Sentetik', lastName: 'Borçlu' } as never });
       await prisma.caseDebtor.create({ data: { caseId, debtorId: debtor.id, role: 'ASIL_BORCLU' } as never });
       await prisma.claimItem.create({
-        data: { tenantId, caseId, itemType: 'PRINCIPAL', originalAmount: 100, demandedAmount: 100, amount: 100, currency: 'TRY', interestAccrualStatus: 'NO_INTEREST' } as never,
+        data: { tenantId, caseId, itemType: 'PRINCIPAL', originalAmount: 100, demandedAmount: 100, amount: 100, currency: 'TRY', interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestStartDate: new Date('2026-01-05') } as never,
+      });
+      // S19: UYAP dosyasının yazdığı satır takip talebiyle aynı faizi ister.
+      await prisma.due.create({
+        data: { caseId, type: 'PRINCIPAL', description: 'Sentetik', amount: 100, currency: 'TRY', dueDate: new Date('2026-01-05'), interestType: 'YASAL', interestStartDate: new Date('2026-01-05') } as never,
       });
       return caseId;
     };

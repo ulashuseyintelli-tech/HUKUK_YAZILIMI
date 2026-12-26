@@ -78,7 +78,8 @@ describeDb("FINAL R04 §3 — adres kökeni, seçim kaynağı, silme geçmişi (
     Object.assign(Object.create(type.prototype), { prisma: db, feeEngine: { getInterestRate: () => 0 }, logger: { warn: () => undefined, log: () => undefined, error: () => undefined } });
   const outputs = async (d: D) => {
     const caseData = await service(TemplateEngineService).getCaseData(w.c.c4, w.tA);
-    const exchange = await service(UyapXmlService).getCaseDataForExchange(w.c.c4, w.tA);
+    // S19 faiz karşılaştırması gerçek belge verisiyle çalışır.
+    const exchange = await Object.assign(service(UyapXmlService), { templateEngine: service(TemplateEngineService) }).getCaseDataForExchange(w.c.c4, w.tA);
     const gate = await service(ValidationGateService).checkPreHacizIntelligence(w.tA, w.c.c4);
     const detail = (await get(`/debtors/case/${w.c.c4}/${d.link}`)).body;
     return {

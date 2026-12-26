@@ -20,7 +20,9 @@ function build(clientOver: Record<string, unknown>) {
     claims: [], dues: [],
   };
   const prisma: any = { case: { findFirst: jest.fn().mockResolvedValue(caseRecord) } };
-  return { svc: new UyapXmlService(prisma), prisma };
+  // S19 karşılaştırması bu testin konusu değil: dosyada alacak yok, iki tarafta da istenen faiz yok.
+  const templateEngine: any = { getTakipTalebiInterestClaim: async () => ({ type: 'YASAL', rate: null, startDate: null, currency: 'TRY', principal: 0 }) };
+  return { svc: new UyapXmlService(prisma, undefined, templateEngine), prisma };
 }
 
 describe('C2-I08 E2 — uyap-xml creditor address parity', () => {
