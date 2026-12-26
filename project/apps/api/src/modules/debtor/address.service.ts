@@ -40,6 +40,7 @@ import { AuditService } from "@/modules/audit/audit.service";
 import type { AuditActor } from "@/modules/client/client.service";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort).
 import { DebtorCrossCaseNotificationService } from "./debtor-cross-case-notification.service";
+import { AddressJustificationInput, foreignSelectionAudit, justifyForeignAddress } from "./foreign-address-selection";
 import { attemptsInForce } from "./service-status-history";
 import { ActingLawyerResolverService, CASE_ASSIGNMENT_COUNTED_ROLES } from "../lawyer/acting-lawyer-resolver.service";
 
@@ -413,7 +414,9 @@ export class AddressService {
   async setActiveAddress(
     tenantId: string,
     caseDebtorId: string,
-    addressId: string
+    addressId: string,
+    given: AddressJustificationInput = {},
+    userId?: string
   ): Promise<void> {
     await this.caseDebtorLifecycleGuard.assertActiveByCaseDebtorId(
       tenantId,
@@ -439,9 +442,15 @@ export class AddressService {
       throw new NotFoundException("Adres bulunamadı veya bu borçluya ait değil");
     }
 
-    await this.prisma.caseDebtor.update({
+    const foreign = justifyForeignAddress(address, given);
+    const select = (db: Prisma.TransactionClient) => db.caseDebtor.update({
       where: { id: caseDebtorId },
       data: { selectedAddressId: addressId, selectedAddressSource: "USER" },
+    });
+    if (!foreign) return void (await select(this.prisma));
+    await this.prisma.$transaction(async (tx) => {
+      await select(tx);
+      await this.audit.logInTransaction(tx, foreignSelectionAudit(tenantId, "CASE_DEBTOR", caseDebtorId, userId, foreign));
     });
   }
 

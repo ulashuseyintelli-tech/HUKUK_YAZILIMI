@@ -58,6 +58,7 @@ import {
   withAddressVerificationBasis,
   typeColumnsFor,
 } from "./address-verification-basis";
+import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit, foreignSelectionOf, justifyForeignAddress } from "./foreign-address-selection";
 import { addressFullText, deleteDebtorAddress, editDebtorAddress, recordAddressHistory } from "./address-edit";
 import { AddressLegalStatus, typeDerivedFields } from "./address-legal-rules";
 import { DELIVERY_STATUSES, TEBLIGAT_SYNC_NOTE, TK212_WITHDRAWAL_NOTE, isSourceKnown, loadServiceStatusHistory, lockHistoryAddress, lockServiceStatus, serviceStateFrom, type ServiceState } from "./service-status-history";
@@ -319,6 +320,8 @@ export interface DebtorDetailDTO extends DebtorListItemDTO {
   selectedAddressId?: string;
   /** Adresi kim seçti: SYSTEM | USER | UNKNOWN (kayıtlı değil); adres seçili değilse yok */
   selectedAddressSource?: string;
+  /** Borçluya ait sayılmayan adres seçilirken yazılan gerekçe ve dayanak */
+  selectedAddressJustification?: { addressReason: string; addressBasis: string; selectedAt: string };
   service: ServiceDTO;
   assets: AssetsDTO;
   riskFlags: string[];
@@ -2400,6 +2403,7 @@ export class DebtorService {
       })),
       selectedAddressId: caseDebtor.selectedAddressId || undefined,
       ...addressSelectionFields(caseDebtor, debtor.debtorAddresses),
+      selectedAddressJustification: await foreignSelectionOf(this.prisma, tenantId, caseDebtor.id, caseDebtor.selectedAddress),
       serviceStatus,
       serviceLabel: this.computeServiceLabel(serviceStatus, caseDebtor),
       finalizationDate,
@@ -3055,7 +3059,8 @@ export class DebtorService {
     caseId: string,
     caseDebtorId: string,
     userId: string,
-    newAddressId?: string
+    newAddressId?: string,
+    given: AddressJustificationInput = {}
   ): Promise<DebtorDetailDTO> {
     await this.requireCaseDebtorLifecycleGuard().assertActiveByCaseDebtorId(
       tenantId,
@@ -3098,11 +3103,13 @@ export class DebtorService {
             debtorId: caseDebtor.debtorId,
             debtor: { tenantId },
           },
-          select: { id: true },
+          select: { id: true, ...ADDRESS_ORIGIN_SELECT },
         });
         if (!ownedAddress) {
           throw new NotFoundException("Adres bulunamadı veya bu borçluya ait değil");
         }
+        const foreign = justifyForeignAddress(ownedAddress, given);
+        if (foreign) await this.audit.logInTransaction(tx, foreignSelectionAudit(tenantId, "CASE_DEBTOR", caseDebtorId, userId, foreign));
       }
 
       // Create history record

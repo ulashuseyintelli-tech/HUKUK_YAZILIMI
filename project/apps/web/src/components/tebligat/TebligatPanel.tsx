@@ -6,9 +6,10 @@ import {
   MapPin, Building2, FileText, Plus, ChevronRight, Loader2,
   Home, RefreshCw, Info
 } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, type AddressJustification } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { TK21_2_REVIEW_TEXT } from "@/components/debtor/address-source";
+import { asksAddressReason, ForeignAddressReasonFields } from "@/components/debtor/ForeignAddressReason";
 
 // Tebligat Türleri
 const TebligatTypeLabels: Record<string, string> = {
@@ -619,6 +620,8 @@ function NewTebligatModal({ caseId, caseDebtorId, priorityCheck, priorityCheckUn
   // Fail-closed: okuma hatası nedeniyle önceliği BİLMİYORSAK, biliniyormuş
   // gibi (kısıtlama yok) DEĞİL, en katı kural (mustUseBilinen) geçerli sayılır.
   const effectiveMustUseBilinen = Boolean(priorityCheck?.mustUseBilinen) || priorityCheckUnavailable;
+  /** Sunucu isteyince açılır: adres borçluya ait sayılmıyor (R06b S21 K6) */
+  const [addressReason, setAddressReason] = useState<AddressJustification | null>(null);
   const [formData, setFormData] = useState({
     tebligatType: "ODEME_EMRI",
     addressType: priorityCheck?.mustUseBilinen ? "BILINEN" : "BILINEN",
@@ -649,9 +652,11 @@ function NewTebligatModal({ caseId, caseDebtorId, priorityCheck, priorityCheckUn
         caseId,
         caseDebtorId,
         ...formData,
+        ...addressReason,
       });
       onSaved();
     } catch (err: any) {
+      if (asksAddressReason(err)) setAddressReason((current) => current ?? {});
       alert(err.message || "Tebligat oluşturulamadı");
     } finally {
       setSaving(false);
@@ -766,6 +771,7 @@ function NewTebligatModal({ caseId, caseDebtorId, priorityCheck, priorityCheckUn
               className="w-full px-3 py-2 border rounded-lg focus:outline-none focus:border-indigo-500 resize-none"
               required
             />
+            {addressReason && <ForeignAddressReasonFields value={addressReason} onChange={setAddressReason} />}
           </div>
 
           {/* İl */}
@@ -1075,6 +1081,7 @@ interface MernisTebligatModalProps {
 function MernisTebligatModal({ tebligat, onClose, onSaved }: MernisTebligatModalProps) {
   const [saving, setSaving] = useState(false);
   const [mernisAddress, setMernisAddress] = useState("");
+  const [addressReason, setAddressReason] = useState<AddressJustification | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1084,9 +1091,10 @@ function MernisTebligatModal({ tebligat, onClose, onSaved }: MernisTebligatModal
     }
     try {
       setSaving(true);
-      await api.post(`/tebligat/${tebligat.id}/create-mernis`, { mernisAddress });
+      await api.post(`/tebligat/${tebligat.id}/create-mernis`, { mernisAddress, ...addressReason });
       onSaved();
     } catch (err: any) {
+      if (asksAddressReason(err)) setAddressReason((current) => current ?? {});
       alert(err.message || "MERNİS tebligatı oluşturulamadı");
     } finally {
       setSaving(false);
@@ -1121,6 +1129,7 @@ function MernisTebligatModal({ tebligat, onClose, onSaved }: MernisTebligatModal
               className="w-full px-3 py-2 border rounded-lg focus:outline-none focus:border-indigo-500 resize-none"
               required
             />
+            {addressReason && <ForeignAddressReasonFields value={addressReason} onChange={setAddressReason} />}
           </div>
           <div className="flex gap-2 pt-2">
             <button

@@ -67,6 +67,7 @@ describe("PR-2b TebligatService.create() create validation", () => {
       },
       debtorAddress: {
         findUnique: jest.fn().mockResolvedValue(opts.debtorAddress ?? null),
+        findMany: jest.fn().mockResolvedValue([]),
       },
       tebligat: {
         findFirst: jest.fn().mockResolvedValue(opts.tebligat ?? null),

@@ -12,6 +12,7 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
+import type { AddressJustificationInput } from "../debtor/foreign-address-selection";
 import { TebligatService } from "./tebligat.service";
 import { PttTrackingService } from "./ptt-tracking.service";
 import { UetsService, UetsSendRequest } from "./uets.service";
@@ -91,9 +92,10 @@ export class TebligatController {
   @Post()
   create(
     @CurrentUser("tenantId") tenantId: string,
-    @Body() dto: CreateTebligatDto
+    @Body() dto: CreateTebligatDto,
+    @CurrentUser("id") userId?: string
   ) {
-    return this.tebligatService.create(tenantId, dto);
+    return this.tebligatService.create(tenantId, dto, userId);
   }
 
   /**
@@ -271,9 +273,10 @@ export class TebligatController {
   createMernisTebligat(
     @CurrentUser("tenantId") tenantId: string,
     @Param("id") id: string,
-    @Body() body: { mernisAddress: string }
+    @Body() body: { mernisAddress: string } & AddressJustificationInput,
+    @CurrentUser("id") userId?: string
   ) {
-    return this.tebligatService.createMernisTebligat(tenantId, id, body.mernisAddress);
+    return this.tebligatService.createMernisTebligat(tenantId, id, body.mernisAddress, body, userId);
   }
 
   // ==================== İSTATİSTİKLER ====================

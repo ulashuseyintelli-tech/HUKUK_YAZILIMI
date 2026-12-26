@@ -621,6 +621,7 @@ export function DebtorDetailDrawer({
                     addresses={debtor.addresses || []}
                     selectedAddressId={debtor.selectedAddressId}
                     selectionWarning={debtor.selectedAddressWarning}
+                    selectionJustification={debtor.selectedAddressJustification}
                     debtorType={debtor.personType === "LEGAL" ? "LEGAL" : "NATURAL"}
                     identityNo={debtor.identityNo}
                     readOnly={isPassive}
@@ -634,10 +635,10 @@ export function DebtorDetailDrawer({
                   <NotificationChainPanel
                     debtorId={debtor.id}
                     readOnly={isPassive}
-                    onAddressSelect={async (addressId) => {
+                    onAddressSelect={async (addressId, justification) => {
                       if (isPassive) return;
                       try {
-                        await api.setActiveAddress(caseDebtorId, addressId);
+                        await api.setActiveAddress(caseDebtorId, addressId, justification);
                         fetchDebtor();
                       } catch (err: any) {
                         alert(err.message || "Adres seçilemedi");

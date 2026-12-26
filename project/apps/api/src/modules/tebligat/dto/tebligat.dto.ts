@@ -145,6 +145,15 @@ export class CreateTebligatDto {
   @IsOptional()
   @IsString()
   notes?: string;
+
+  /** Borçluya ait sayılmayan adreste zorunlu gerekçe ve dayanak (R06b S21 K6). */
+  @IsString()
+  @IsOptional()
+  addressReason?: string;
+
+  @IsString()
+  @IsOptional()
+  addressBasis?: string;
 }
 
 // PTT Sonucu Kaydetme DTO

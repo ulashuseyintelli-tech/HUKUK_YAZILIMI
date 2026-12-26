@@ -7,10 +7,11 @@ import {
   FileText, MapPin, Building2, Smartphone
 } from "lucide-react";
 import { 
-  api, Tebligat, TebligatType, TebligatAddressType, TebligatChannel, 
+  AddressJustification, api, Tebligat, TebligatType, TebligatAddressType, TebligatChannel, 
   TebligatStatus, TebligatPttResult, TebligatSummary, PttTrackingResult 
 } from "@/lib/api";
 import { TK21_2_REVIEW_TEXT } from "@/components/debtor/address-source";
+import { asksAddressReason, ForeignAddressReasonFields } from "@/components/debtor/ForeignAddressReason";
 import { toActionErrorMessage } from "@/lib/action-error";
 
 interface TebligatPanelProps {
@@ -109,6 +110,9 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
     notes: "",
   });
 
+  /** Sunucu isteyince açılır: adres borçluya ait sayılmıyor (R06b S21 K6) */
+  const [addressReason, setAddressReason] = useState<AddressJustification | null>(null);
+
   // PTT sonucu form
   const [pttForm, setPttForm] = useState({
     pttResult: "" as TebligatPttResult | "",
@@ -151,12 +155,14 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
         caseId,
         caseDebtorId,
         ...form,
+        ...addressReason,
       } as any);
       await loadData();
       setShowForm(false);
       resetForm();
       onTebligatChange?.();
     } catch (err: any) {
+      if (asksAddressReason(err)) setAddressReason((current) => current ?? {});
       alert(err.message || "Tebligat olusturulamadi");
     }
   };
@@ -210,6 +216,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
   };
 
   const resetForm = () => {
+    setAddressReason(null);
     setForm({
       tebligatType: "ODEME_EMRI",
       addressType: "BILINEN",
@@ -442,6 +449,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
               rows={2}
               required
             />
+            {addressReason && <ForeignAddressReasonFields value={addressReason} onChange={setAddressReason} />}
           </div>
 
           <div className="grid grid-cols-2 gap-3">

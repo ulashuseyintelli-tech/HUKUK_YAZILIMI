@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   Logger,
+  Optional,
 } from "@nestjs/common";
 import { DebtorType, Prisma, Tebligat } from "@prisma/client";
 import { randomUUID } from "crypto";
@@ -10,6 +11,9 @@ import { PrismaService } from "../../prisma/prisma.service";
 import { limited } from "@/common/f03-boundary";
 import { DebtorService } from "../debtor/debtor.service";
 import { addressFullText } from "../debtor/address-edit";
+import { AuditService } from "../audit/audit.service";
+import { addressVerificationFields } from "../debtor/address-verification-basis";
+import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit, justifyForeignAddress } from "../debtor/foreign-address-selection";
 import { DELIVERY_STATUSES } from "../debtor/service-status-history";
 import { foldField } from "@/common/address-hash.util";
 import { UetsService } from "./uets.service"; // PR-S1: UETS/KEP teslim durumu sorgulama
@@ -93,7 +97,8 @@ export class TebligatService {
     private uetsService: UetsService, // PR-S1: UETS/KEP teslim durumu
     private caseDebtorLifecycleGuard: CaseDebtorLifecycleGuardService,
     private serviceOccurrenceService: ServiceOccurrenceService, // DEBTOR-OF01-HISTORY-P03
-    private domainEventIngestService: DomainEventIngestService // DEBTOR-OF01-HISTORY-P03
+    private domainEventIngestService: DomainEventIngestService, // DEBTOR-OF01-HISTORY-P03
+    @Optional() private readonly audit?: AuditService, // yoksa borçluya ait sayılmayan adrese tebligat yazılamaz (R06b S21 K6)
   ) {}
 
   /// <remarks>
@@ -170,7 +175,7 @@ export class TebligatService {
   /// Çağrıldığı yerler:
   /// - TebligatController.create() → POST /tebligat (tebligat oluşturma)
   /// </remarks>
-  async create(tenantId: string, dto: CreateTebligatDto) {
+  async create(tenantId: string, dto: CreateTebligatDto, actorUserId?: string) {
     // Dosya kontrolü
     const caseData = await this.prisma.case.findFirst({
       where: { id: dto.caseId, tenantId },
@@ -201,23 +206,49 @@ export class TebligatService {
       );
     }
 
-    return (this.prisma as any).tebligat.create({
-      data: {
-        tenantId,
-        caseId: dto.caseId,
-        caseDebtorId: dto.caseDebtorId,
-        tebligatType: dto.tebligatType,
-        addressType: dto.addressType,
-        addressId: dto.addressId,
-        addressText: dto.addressText,
-        city: dto.city,
-        district: dto.district,
-        recipientName: dto.recipientName,
-        recipientTcVkn: dto.recipientTcVkn,
-        channel: dto.channel,
-        status: TebligatStatus.HAZIRLANDI,
-        notes: dto.notes,
-      },
+    return this.createToAddress(tenantId, dto, actorUserId, {
+      tenantId,
+      caseId: dto.caseId,
+      caseDebtorId: dto.caseDebtorId,
+      tebligatType: dto.tebligatType,
+      addressType: dto.addressType,
+      addressId: dto.addressId,
+      addressText: dto.addressText,
+      city: dto.city,
+      district: dto.district,
+      recipientName: dto.recipientName,
+      recipientTcVkn: dto.recipientTcVkn,
+      channel: dto.channel,
+      status: TebligatStatus.HAZIRLANDI,
+      notes: dto.notes,
+    });
+  }
+
+  /**
+   * Tebligat satırını yazar (iki oluşturma yolunun ortak yeri). Bağlı ya da metni aynı olan kayıtlı adres borçluya ait sayılmıyorsa
+   * gerekçe ve dayanak ister, aynı işlemde kayda geçirir (R06b S21 K6). Metin borçlunun kendi adresiyle de aynıysa istenmez.
+   */
+  private async createToAddress(
+    tenantId: string, given: AddressJustificationInput, actorUserId: string | undefined, data: Prisma.TebligatUncheckedCreateInput,
+  ): Promise<Tebligat> {
+    const caseDebtor = data.caseDebtorId
+      ? await this.prisma.caseDebtor.findFirst({ where: { id: data.caseDebtorId, case: { tenantId } }, select: { debtorId: true } })
+      : null;
+    const addresses = caseDebtor
+      ? await this.prisma.debtorAddress.findMany({ where: { debtorId: caseDebtor.debtorId }, select: { id: true, street: true, district: true, city: true, ...ADDRESS_ORIGIN_SELECT } })
+      : [];
+    const targets = data.addressId
+      ? addresses.filter((row) => row.id === data.addressId)
+      : addresses.filter((row) => foldField(addressFullText(row)) === foldField(data.addressText));
+    const own = targets.find((row) => !addressVerificationFields(row).responseOrigin);
+    const foreign = own ? undefined : justifyForeignAddress(targets[0], given);
+    if (!foreign) return this.prisma.tebligat.create({ data });
+    if (!this.audit) throw new Error("Adres gerekçesi kayda geçirilemiyor");
+    const { audit } = this;
+    return this.prisma.$transaction(async (tx) => {
+      const tebligat = await tx.tebligat.create({ data });
+      await audit.logInTransaction(tx, foreignSelectionAudit(tenantId, "TEBLIGAT", tebligat.id, actorUserId, foreign));
+      return tebligat;
     });
   }
 
@@ -1328,7 +1359,7 @@ export class TebligatService {
   /// Çağrıldığı yerler:
   /// - TebligatController.createMernisTebligat() → POST /tebligat/:id/create-mernis (başarısız bilinen adres tebligatından MERNİS tebligatı oluşturma)
   /// </remarks>
-  async createMernisTebligat(tenantId: string, failedTebligatId: string, mernisAddress: string) {
+  async createMernisTebligat(tenantId: string, failedTebligatId: string, mernisAddress: string, given: AddressJustificationInput = {}, actorUserId?: string) {
     const failedTebligat = await this.findById(tenantId, failedTebligatId);
 
     if (failedTebligat.addressType !== TebligatAddressType.BILINEN) {
@@ -1348,20 +1379,18 @@ export class TebligatService {
     }
 
     // Yeni MERNİS tebligatı oluştur
-    const mernisTebligat = await (this.prisma as any).tebligat.create({
-      data: {
-        tenantId,
-        caseId: failedTebligat.caseId,
-        caseDebtorId: failedTebligat.caseDebtorId,
-        tebligatType: failedTebligat.tebligatType,
-        addressType: TebligatAddressType.MERNIS,
-        addressText: mernisAddress,
-        recipientName: failedTebligat.recipientName,
-        recipientTcVkn: failedTebligat.recipientTcVkn,
-        channel: failedTebligat.channel,
-        status: TebligatStatus.HAZIRLANDI,
-        notes: `Bilinen adres başarısız (${failedTebligat.pttResult}). MERNİS adresine tebligat.`,
-      },
+    const mernisTebligat = await this.createToAddress(tenantId, given, actorUserId, {
+      tenantId,
+      caseId: failedTebligat.caseId,
+      caseDebtorId: failedTebligat.caseDebtorId,
+      tebligatType: failedTebligat.tebligatType,
+      addressType: TebligatAddressType.MERNIS,
+      addressText: mernisAddress,
+      recipientName: failedTebligat.recipientName,
+      recipientTcVkn: failedTebligat.recipientTcVkn,
+      channel: failedTebligat.channel,
+      status: TebligatStatus.HAZIRLANDI,
+      notes: `Bilinen adres başarısız (${failedTebligat.pttResult}). MERNİS adresine tebligat.`,
     });
 
     // Eski tebligatın sonraki adımını güncelle

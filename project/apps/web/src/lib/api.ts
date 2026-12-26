@@ -893,12 +893,12 @@ class ApiClient {
     });
   }
 
-  async setActiveAddress(caseDebtorId: string, addressId: string) {
+  async setActiveAddress(caseDebtorId: string, addressId: string, justification?: AddressJustification) {
     return this.request<{ success: boolean }>(
       `/case-debtors/${caseDebtorId}/active-address`,
       {
         method: "POST",
-        body: JSON.stringify({ addressId }),
+        body: JSON.stringify({ addressId, ...justification }),
       }
     );
   }
@@ -5506,6 +5506,12 @@ export interface AddressEligibilityDTO extends Pick<AddressLegalStatusDTO, "serv
   expectedUpdatedAt: string;
 }
 
+/** Borçluya ait sayılmayan adres kullanılırken yazılan gerekçe ve dayanak */
+export interface AddressJustification {
+  addressReason?: string;
+  addressBasis?: string;
+}
+
 export interface AddressEligibilityContextDTO {
   /** Kullanıcı borçlunun dosyasında görevli avukat mı; değilse karar yazamaz */
   canDecide: boolean;
@@ -5776,6 +5782,8 @@ export interface DebtorDetailDTO extends DebtorListItemDTO {
   selectedAddressSource?: "SYSTEM" | "USER" | "UNKNOWN";
   /** Seçili adres elverişsizse ya da borçlununki sayılmıyorsa ne kullanıldığı ve nedeni */
   selectedAddressWarning?: string;
+  /** Borçluya ait sayılmayan adres seçilirken yazılan gerekçe ve dayanak */
+  selectedAddressJustification?: AddressJustification & { selectedAt: string };
   service: ServiceDTO;
   assets: AssetsDTO;
   riskFlags: string[];

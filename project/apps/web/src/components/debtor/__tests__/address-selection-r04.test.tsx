@@ -71,6 +71,18 @@ describe("sihirbazda borçlu adresi", () => {
     expect(chosen.onUpdate).toHaveBeenLastCalledWith({ selectedAddressId: undefined, selectedAddressSource: undefined, selectedAddress: undefined });
   });
 
+  it("başkasının adresi seçilince gerekçe ve dayanak alanları açılır; yazılan kartla taşınır, seçim değişince silinir (R06b S21 K6)", () => {
+    const { element, onUpdate } = select({ debtor: debtor(all, "c"), selectedAddressId: "a", selectedAddressSource: "USER", addressReason: "Eski" });
+    expect((screen.getByLabelText("Gerekçe *") as HTMLInputElement).value).toBe("Eski");
+    fireEvent.change(screen.getByLabelText("Dayanak *"), { target: { value: "Sentetik dayanak" } });
+    expect(onUpdate).toHaveBeenLastCalledWith({ addressReason: "Eski", addressBasis: "Sentetik dayanak" });
+    fireEvent.change(element, { target: { value: "c" } });
+    expect(onUpdate).toHaveBeenLastCalledWith({ selectedAddressId: "c", selectedAddressSource: "USER", selectedAddress: all[2], addressReason: undefined, addressBasis: undefined });
+    cleanup();
+    select({ debtor: debtor(all, "c"), selectedAddressId: "b", selectedAddressSource: "USER" });
+    expect(screen.queryByLabelText("Gerekçe *")).toBeNull();
+  });
+
   it("yararlı adres rozeti yalnız kullanılabilir adres varken çıkar", () => {
     select({ debtor: debtor(all.slice(0, 2)) });
     expect(screen.queryByTitle("Yararlı adres mevcut")).toBeNull();
@@ -88,6 +100,8 @@ describe("sihirbazda borçlu adresi", () => {
     expect(send({ selectedAddressId: "c" })).toEqual(["c", undefined]);
     expect(send({ selectedAddressId: "c", selectedAddressSource: "USER" })).toEqual(["c", "USER"]);
     expect(send({ selectedAddressId: "silinmis", selectedAddressSource: "USER" })).toEqual([undefined, undefined]);
+    const [dropped] = sanitizeCaseDebtorsForSubmit([caseDebtor({ debtor: owned, selectedAddressId: "silinmis", addressReason: "Eski", addressBasis: "Eski" })], [owned]);
+    expect([dropped.addressReason, dropped.addressBasis]).toEqual([undefined, undefined]);
   });
 });
 

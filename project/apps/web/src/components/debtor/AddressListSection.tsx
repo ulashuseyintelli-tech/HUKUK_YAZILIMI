@@ -3,13 +3,14 @@
 import { useState } from "react";
 import { Plus, MapPin, ChevronDown, ChevronUp, Lightbulb, AlertCircle, ShieldCheck } from "lucide-react";
 import { Button } from "@hukuk/ui";
-import { AddressDTO, api } from "@/lib/api";
+import { AddressDTO, AddressJustification, api, DebtorDetailDTO } from "@/lib/api";
 import { AddressCard } from "./AddressCard";
 import { AddressFormModal } from "./modals/AddressFormModal";
 import { AddressHistoryModal } from "./modals/AddressHistoryModal";
 import { AddressEligibilityModal } from "./modals/AddressEligibilityModal";
 import { DeletedAddressesModal } from "./modals/DeletedAddressesModal";
 import { confirmAddressSelection, isUsableByDefault } from "./address-source";
+import { ForeignAddressReasonModal } from "./ForeignAddressReason";
 
 type DebtorPersonType = "NATURAL" | "LEGAL";
 
@@ -23,6 +24,7 @@ interface AddressListSectionProps {
   selectedAddressId?: string;
   /** Sunucunun seçili adres uyarısı */
   selectionWarning?: string;
+  selectionJustification?: DebtorDetailDTO["selectedAddressJustification"];
   debtorType?: DebtorPersonType;
   identityNo?: string; // TCKN or VKN
   readOnly?: boolean;
@@ -38,6 +40,7 @@ export function AddressListSection({
   addresses,
   selectedAddressId,
   selectionWarning,
+  selectionJustification,
   debtorType,
   identityNo,
   readOnly = false,
@@ -50,11 +53,18 @@ export function AddressListSection({
   const [editingAddress, setEditingAddress] = useState<AddressDTO | null>(null);
   const [historyAddressId, setHistoryAddressId] = useState<string | null>(null);
   const [showDeleted, setShowDeleted] = useState(false);
+  const [reasonAddress, setReasonAddress] = useState<AddressDTO | null>(null);
 
-  const handleSetActive = async (addressId: string) => {
-    if (readOnly || !confirmAddressSelection(addresses.find((address) => address.id === addressId))) return;
+  const handleSetActive = (address: AddressDTO) => {
+    if (readOnly) return;
+    if (address.ownAddress === "OTHER_OR_UNCLEAR") setReasonAddress(address); // gerekçe ve dayanak istenir (R06b S21 K6)
+    else if (confirmAddressSelection(address)) void activate(address.id);
+  };
+
+  const activate = async (addressId: string, justification?: AddressJustification) => {
+    setReasonAddress(null);
     try {
-      await api.setActiveAddress(caseDebtorId, addressId);
+      await (justification ? api.setActiveAddress(caseDebtorId, addressId, justification) : api.setActiveAddress(caseDebtorId, addressId));
       onUpdate();
     } catch (err: any) {
       alert(err.message || "Aktif adres değiştirilemedi");
@@ -233,6 +243,12 @@ export function AddressListSection({
             </div>
           )}
 
+          {selectionJustification && (
+            <p className="text-xs text-gray-600">
+              Seçim gerekçesi: {selectionJustification.addressReason}. Dayanak: {selectionJustification.addressBasis}.
+            </p>
+          )}
+
           {/* Address List */}
           {readOnly && (
             <div className="p-2 rounded bg-gray-50 border border-gray-200 text-xs text-gray-600">
@@ -251,7 +267,7 @@ export function AddressListSection({
                   key={address.id}
                   address={address}
                   isActive={address.id === selectedAddressId}
-                  onSetActive={readOnly ? undefined : () => handleSetActive(address.id)}
+                  onSetActive={readOnly ? undefined : () => handleSetActive(address)}
                   onEdit={readOnly ? undefined : () => handleEdit(address)}
                   onDelete={readOnly ? undefined : () => handleDelete(address.id)}
                   onViewHistory={() => setHistoryAddressId(address.id)}
@@ -321,6 +337,10 @@ export function AddressListSection({
             onUpdate();
           }}
         />
+      )}
+
+      {reasonAddress && (
+        <ForeignAddressReasonModal address={reasonAddress} onClose={() => setReasonAddress(null)} onConfirm={(justification) => void activate(reasonAddress.id, justification)} />
       )}
 
       {showDeleted && <DeletedAddressesModal debtorId={debtorId} onClose={() => setShowDeleted(false)} />}

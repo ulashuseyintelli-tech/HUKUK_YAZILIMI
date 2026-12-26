@@ -94,6 +94,8 @@ export function sanitizeCaseDebtorsForSubmit(
         ...(debtor ? { debtor } : {}),
         selectedAddressId: hasSelectedAddress ? selectedAddressId : undefined,
         selectedAddressSource: hasSelectedAddress ? caseDebtor.selectedAddressSource : undefined,
+        addressReason: hasSelectedAddress ? caseDebtor.addressReason : undefined,
+        addressBasis: hasSelectedAddress ? caseDebtor.addressBasis : undefined,
       });
 
       return result;
