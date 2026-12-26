@@ -1,6 +1,6 @@
 import { Controller, Get, Post, Put, Delete, Body, Param, UseGuards, Request, Query, NotFoundException, Optional, ValidationPipe, Headers, UseInterceptors, UploadedFile } from '@nestjs/common';
 import { ArrayNotEmpty, IsArray, IsIn, IsOptional, IsString } from 'class-validator';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { UploadFileInterceptor } from '../../common/upload-file.interceptor';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { F03ReadGuard } from '../../common/f03-read.guard';
 import { AuditService } from '../audit/audit.service';
@@ -312,7 +312,7 @@ export class ClientController {
   // Client Workspace POA file upload safe endpoint (client-scoped response; raw filePath yok)
   @UseGuards(F03ReadGuard) // kısıtlı profilde bu ilişkiler salt okunur (müvekkil kartı yazımı etkilenmez)
   @Post(':clientId/poas/:poaId/file')
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(UploadFileInterceptor('file'))
   async uploadPoaFile(
     @Request() req: AuthRequest,
     @Param('clientId') clientId: string,
