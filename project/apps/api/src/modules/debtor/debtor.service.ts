@@ -1022,7 +1022,14 @@ export class DebtorService {
       detsisNo: dto.detsisNo ?? existing.detsisNo,
       deceasedTckn: dto.deceasedTckn ?? existing.deceasedTckn,
     };
-    const { name, identityNo } = this.computeNameAndIdentity(merged as CreateDebtorDto);
+    const computed = this.computeNameAndIdentity(merged as CreateDebtorDto);
+    // Eski kayıtta ad / numara yalnız birleşik alanda durabilir. Tür alanı kayıtta da istekte de boşsa kullanıcı hiçbir
+    // şey silmemiştir: birleşik değer korunur. Dolu alanın açıkça boşaltılması ve tür değişikliği eskisi gibi işler.
+    const sameType = newType === existing.type;
+    const stored = this.computeNameAndIdentity({ ...existing, type: newType } as unknown as CreateDebtorDto);
+    const blank = this.computeNameAndIdentity({ type: newType } as CreateDebtorDto).name;
+    const name = sameType && computed.name === blank && stored.name === blank ? existing.name : computed.name;
+    const identityNo = sameType && !computed.identityNo && !stored.identityNo ? existing.identityNo : computed.identityNo;
     updateData.name = name;
     updateData.identityNo = identityNo;
 
