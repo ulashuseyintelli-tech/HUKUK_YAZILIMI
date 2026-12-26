@@ -13,7 +13,7 @@ import {
   UploadedFile,
   Res,
 } from "@nestjs/common";
-import { FileInterceptor } from "@nestjs/platform-express";
+import { UploadFileInterceptor } from "../../common/upload-file.interceptor";
 import { Response } from "express";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
@@ -184,7 +184,7 @@ export class PoaController {
    * POST /api/poa/:id/upload
    */
   @Post(":id/upload")
-  @UseInterceptors(FileInterceptor("file"))
+  @UseInterceptors(UploadFileInterceptor("file"))
   async uploadFile(
     @Param("id") id: string,
     @UploadedFile() file: Express.Multer.File,
