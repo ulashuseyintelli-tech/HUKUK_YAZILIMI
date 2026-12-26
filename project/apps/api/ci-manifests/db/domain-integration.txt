@@ -586,6 +586,8 @@ src/modules/work-scope-permission/__tests__/work-scope-permission.http.db-gated.
 src/modules/client-notification/__tests__/notification-history-access.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-internal-read.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/cl-r04-dedup-return-scope.http.db-gated.integration.spec.ts
+# R05 karar 47: POST /clients adsiz muvekkil acmaz; dosya acilisi, ice aktarma ve duzenleme etkilenmez
+src/modules/client/__tests__/client-create-name-required-r05.http.db-gated.integration.spec.ts
 src/modules/export-import/__tests__/generic-export-privacy.http.db-gated.integration.spec.ts
 src/modules/client-intake-review/client-intake-review-permission.http.db-gated.integration.spec.ts
 # F08 R03 PR-4: inceleme karari + denetim tek islem, izin yeniden okuma, zit karar 409, ret gerekcesi, kismi aktarim

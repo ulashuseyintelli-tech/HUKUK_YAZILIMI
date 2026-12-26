@@ -16,6 +16,7 @@ import { ClientNotificationHistoryAccessService } from '../client-notification/c
 import { buildClientFieldDiff, buildContactsDiff, buildClientRemoveSnapshot } from './client-audit.util';
 import { Prisma, type Client } from '@prisma/client';
 import { partyDb, runPartyWrite, type PartyWriteTxContext } from '../../common/party-write-tx';
+import { assertNewClientName } from './dto/create-client.dto';
 import { withSystemCreation, systemTransition, TASK_HISTORY_PRODUCER_CLIENT_CONTACT } from '../task/task-history';
 import {
   assertChangedIdentityChecksum,
@@ -1632,6 +1633,7 @@ export class ClientService {
     // DAR ATOMİKLİK (owner GO 2026-09-12): POST /cases satır içi müvekkili, dosya yazmalarıyla AYNI
     // transaction'a katılır. VERİLMEZSE davranış BİREBİR eskisi gibidir (kendi $transaction'ı).
     txCtx?: PartyWriteTxContext,
+    options: { requireName?: boolean } = {},
   ) {
     // Yazma yolundaki İLGİLİ okuma/yazmalar ortak transaction client'ından yapılır.
     const db = partyDb(this.prisma, txCtx);
@@ -1694,6 +1696,9 @@ export class ClientService {
         return { ...presentInternalClient(result as any, 'CONTACT_DETAIL'), _existingReturned: true, _reactivated: false };
       }
     }
+
+    // Dedup'tan SONRA: vekaletname taraması kayıtlı müvekkili adsız, yalnız kimlik numarasıyla arayabilir.
+    if (options.requireName) assertNewClientName(data);
 
     // Task A/Faz 1 (owner-locked 2026-06-30): GERÇEKTEN YENİ kayıt için TCKN/VKN mod-10/11 checksum zorunlu.
     // Dedup/reactivate'TEN SONRA → legacy (geçersiz-checksum) müvekkilin yeniden-eklenmesi/reactivate'i

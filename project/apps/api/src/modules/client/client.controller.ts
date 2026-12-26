@@ -379,7 +379,8 @@ export class ClientController {
     // buradaki çağrı DEFENSE-IN-DEPTH olarak korunur. İş mantığı TEKRARLANMAZ — her iki yol
     // da AYNI merkezi `client-mutation-policy`yi kullanır (owner req. 4).
     this.clientService.assertCanCreateClient(actor);
-    const client = await this.clientService.create(tenantId, dto, actor);
+    // Ad şartı yalnız bu uçtan istenir; servis onu mükerrer kimlik denetiminden sonra uygular.
+    const client = await this.clientService.create(tenantId, dto, actor, undefined, { requireName: true });
     return { data: client };
   }
 
