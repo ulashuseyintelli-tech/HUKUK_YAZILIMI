@@ -2795,7 +2795,7 @@ export default function CaseDetailPage() {
             <h4 className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">Dosya Tarafları</h4>
             <Link href={`/cases/${caseData.id}/edit?tab=parties`} className="text-[10px] text-blue-600 hover:underline">Düzenle</Link>
           </div>
-          <div className="grid grid-cols-3 gap-2 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs">
             {/* Yetkili Avukatlar + Stj. Avukatlar + Personel */}
             <div className="bg-white border border-[#E5E7EB] rounded-lg shadow-[0_1px_2px_rgba(0,0,0,0.04)] overflow-hidden">
               <div className="px-2 py-1 bg-blue-50 border-b border-blue-100 flex items-center justify-between">
@@ -3112,9 +3112,9 @@ export default function CaseDetailPage() {
         </div>
 
         {/* ALT İÇERİK - 2 Panel */}
-        <div className="flex gap-3 p-3 min-h-[900px]">
+        <div className="flex flex-col md:flex-row gap-3 p-3 min-h-[900px]">
           {/* SOL - Finans + Notlar */}
-          <div className="flex-1 flex flex-col overflow-hidden gap-3">
+          <div className="w-full min-w-0 md:w-auto md:flex-1 flex flex-col overflow-hidden gap-3">
             {/* Finans Paneli - 2 Sütun */}
             <div className="bg-white border border-[#E5E7EB] rounded-lg shadow-[0_1px_2px_rgba(0,0,0,0.04)] p-3">
               <div className="flex gap-4">
@@ -3750,7 +3750,7 @@ export default function CaseDetailPage() {
           </div>
 
           {/* SAĞ - Hesap Özeti */}
-          <div className="w-80 flex-shrink-0 sticky top-4 space-y-3">
+          <div className="w-full order-first md:order-none md:w-80 md:flex-shrink-0 md:sticky md:top-4 space-y-3">
             <HesapOzetiPanel
               caseId={caseData.id}
               debtorCount={caseData.debtors?.length || 1}
