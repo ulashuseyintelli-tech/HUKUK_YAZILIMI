@@ -113,7 +113,8 @@ export const CASE_EXPENSE_TOTALS_HIDDEN_NOTICE =
  * Y-78 — yazım yanıtı, hazırlık kararı ve ret iletisi için `assertCaseBalanceExpensesVisible` ile AYNI kural; fırlatmaz: iş kararı ve
  * yazım değişmez, yalnız tutar gizlenir. Bayrak kapalı → false, sorgu yok. Kapsam çözülemezse true (kısıtlayıcı yön).
  * Yazım / okumadan SONRA sorulur: arada açılan gizli talebin tutarı yanıta girmez.
- * Callers: CaseBalanceController (credit, debit, expense-actual), StageTriggerService.handleUyapPrepare, CaseService.delete.
+ * Callers: CaseBalanceController (credit, debit, expense-actual), StageTriggerService.handleUyapPrepare, CaseService.delete,
+ * ClientNotificationHistoryAccessService (gerçekleşen masraf bildirimi).
  */
 export async function caseExpenseTotalsHidden(
   prisma: PrismaService | undefined,

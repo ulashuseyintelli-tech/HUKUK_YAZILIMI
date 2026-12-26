@@ -9,9 +9,13 @@ const sendMail = jest.fn();
 jest.mock('nodemailer', () => ({ createTransport: jest.fn(() => ({ sendMail, close: jest.fn() })) }));
 
 import { randomUUID } from 'node:crypto';
+import { scopeFlag } from '../../../../test/p3-scope-world';
+import { CASE_EXPENSE_TOTALS_HIDDEN_NOTICE } from '../../client-settlement/expense-visibility';
+import { ClientNotificationHistoryAccessService } from '../../client-notification/client-notification-history-access.service';
 import { NotificationDispatcherService } from '../../client-notification/notification-dispatcher.service';
 import { defaultMessageTemplateRows } from '../../message-template/message-template-defaults';
 import { OfficeService } from '../../office/office.service';
+import { EXPENSE_VIEW_SCOPE_FLAG } from '../../expense-request/expense-view-scope';
 import { describeAdvanceDb, useAdvanceLimitWorld } from './client-advance-limit.fixture';
 
 /**
@@ -83,6 +87,44 @@ describeAdvanceDb('S12 — gerçekleşen masraf bildiriminin alıcısı', () => 
     } finally {
       smtp.mockRestore();
       await t.db.messageTemplate.deleteMany({ where: { tenantId: t.w.tenantId } });
+    }
+  });
+
+  it('bildirim geçmişi: dosyanın masraflarını göremeyen yönetici durumu ve tarihi görür, tutar ile açıklama yerine nedeni alır; görebilen kişi aynen görür', async () => {
+    const flag = scopeFlag(EXPENSE_VIEW_SCOPE_FLAG);
+    flag.off();
+    try {
+      await t.opening(1000, 200);
+      await email(t.b, 'b@local.test');
+      const blind = await t.restrictedPartner();
+      expect((await t.write('expense-actual', t.b, 137, { body: { description: 'Sentetik 137 TL harç' } })).status).toBe(201);
+      const [{ id }] = await notifications();
+      // Gönderilmiş bildirimin gövdesi ve konusu şablondan doldurulmuştur.
+      await t.db.clientNotification.update({ where: { id }, data: { status: 'SENT', sentAt: new Date(), subject: 'Masraf 137,00 TL', body: 'Tutar: 137,00 TL' } });
+      const history = (actor: string, target = `case/${t.w.caseId}`) => t.http.get(actor, `/client-notifications/${target}`);
+      const before = await history(blind);
+
+      flag.on();
+      expect((await t.http.get(blind, `/cases/${t.w.caseId}/balance/expense-actual-summary`)).status).toBe(403);
+      for (const target of [`case/${t.w.caseId}`, `client/${t.b}`]) {
+        const res = await history(blind, target);
+        expect([res.status, res.body.length]).toEqual([200, 1]);
+        expect(JSON.stringify(res.body)).not.toContain('137');
+        expect(res.body[0]).toMatchObject({ id, status: 'SENT', type: 'MASRAF_GERCEKLESEN', createdAt: before.body[0].createdAt, sentAt: before.body[0].sentAt, body: CASE_EXPENSE_TOTALS_HIDDEN_NOTICE });
+      }
+      // Müvekkil zaman çizelgesi (konu satırı): yönetici, müvekkilin başka bir dosyasının avukatıdır.
+      const lawyer = await t.db.lawyer.findFirstOrThrow({ where: { userId: blind } });
+      await t.db.case.create({
+        data: { tenantId: t.w.tenantId, type: 'GENERAL_EXECUTION', fileNumber: `OTEKI-${t.w.suffix}`, caseClients: { create: { clientId: t.b, role: 'ALACAKLI' } }, lawyers: { create: { lawyerId: lawyer.id } } },
+      });
+      const timeline = await t.app.get(ClientNotificationHistoryAccessService, { strict: false }).readForTimeline(t.w.tenantId, blind, t.b, { limit: 5 });
+      expect([timeline.length, JSON.stringify(timeline).includes('137')]).toEqual([1, false]);
+      // Dosyanın avukatı masrafları görür: yanıt bayrak kapalıyken alınanla aynıdır.
+      const seen = await history(t.w.adminId);
+      expect([seen.status, seen.body]).toEqual([200, before.body]);
+      expect(seen.body[0].metadata.tokens.amount).toBe('137,00');
+    } finally {
+      flag.restore();
     }
   });
 
