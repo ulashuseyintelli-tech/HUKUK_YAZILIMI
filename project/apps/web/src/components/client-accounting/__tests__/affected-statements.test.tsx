@@ -40,6 +40,13 @@ describe('Yenilenmesi gerekebilecek ekstreler', () => {
     expect(posts()).toEqual([]);
   });
 
+  it('tahsilat ayrımı doğrulanamayan ekstrenin nedeni sade Türkçe yazar', async () => {
+    list.items = [item('ayrim', 'CLIENT', { reasons: ['COLLECTION_SPLIT_UNVERIFIED'] })];
+    show();
+    expect(await rowOf('ayrim')).toHaveTextContent('Bir tahsilatın anapara ve faiz ayrımı doğrulanamadı');
+    expect(await rowOf('ayrim')).not.toHaveTextContent(/COLLECTION|_/);
+  });
+
   it('pasif müvekkilin seti listede kalır; çalışmayan düğme yerine neden yazar', async () => {
     list.items = [item('pasif', 'CURRENCY_SET', { clientInactive: true }), item('etkin', 'CURRENCY_SET')];
     show();

@@ -1,0 +1,44 @@
+import type { PrismaClient } from '@prisma/client';
+
+/**
+ * Yalnız test yardımcısı: ana faiz motorunun ölçebildiği sentetik alacak kalemleri.
+ * `ACCRUING`: sabit %36,5 → 10.000 anaparada günde tam 10,00 faiz (oran tablosu gerekmez).
+ * `INTEREST_FREE`: denetim alanları tam faizsizlik beyanı.
+ */
+export const INTEREST_FREE = {
+  interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Sentetik faizsiz alacak', noInterestConfirmedById: 'sentetik-kullanici',
+  noInterestConfirmedAt: new Date('2026-01-01T00:00:00Z'),
+} as const;
+export const accruing = (from: string) => ({
+  interestAccrualStatus: 'ACCRUES', interestTypeCode: 'COMMERCIAL_FIXED', interestRate: 36.5, interestStartDate: new Date(`${from}T00:00:00Z`),
+  interestStartDateProvenance: 'DOCUMENT_DUE_DATE',
+} as const);
+
+export async function seedClaimItem(
+  db: PrismaClient, scope: { tenantId: string; caseId: string; currency?: string }, itemType: string, amount: number, extra: Record<string, unknown> = {},
+): Promise<string> {
+  return (await db.claimItem.create({
+    data: {
+      tenantId: scope.tenantId, caseId: scope.caseId, itemType, originalAmount: amount, demandedAmount: amount, amount, currency: scope.currency ?? 'TRY',
+      liableDebtorIds: [], ...extra,
+    } as never,
+  })).id;
+}
+
+/**
+ * Faiz motoru modülü kurulmadan doğrudan kurulan `SummaryEngineService` için: dosyada işlemiş faiz yoktur (YR-4). Faizin kendisini ölçen
+ * testler gerçek motoru kullanır; bu yardımcı yalnız mahsup sırası, borçlu kapsamı ve defter davranışını ölçen fikstürler içindir.
+ */
+export const noAccruedInterest = {
+  computeCaseBalance: async () => ({
+    source: 'NONE', currencyResults: [{ currency: 'TRY', grossPrincipal: 0, result: { totalInterest: 0, finalDebtStates: [] } }],
+    diagnostics: { fatal: [], warnings: [] }, paymentsInScope: [],
+  }),
+} as never;
+
+/** Veritabanısız (taklit işlemli) mahsup birim testleri: işlemiş faiz ölçümü "karşılanıyor" döner; ölçümün kendisi kendi testindedir. */
+export function withCoveredInterest<T extends object>(service: T): T {
+  return Object.assign(service, {
+    assessAccruedInterestCoverage: async () => ({ covered: true, reason: null, asOfDate: '2026-01-01', accruedInterest: 0, claimedInterest: 0 }),
+  });
+}

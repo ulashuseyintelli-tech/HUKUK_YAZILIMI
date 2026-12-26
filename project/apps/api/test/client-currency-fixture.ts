@@ -5,6 +5,7 @@
  * (TL / USD / boş / karma) birebir kurmak ve sonra GERÇEK HTTP uçlarını sınamaktır. Hiçbir canlı kayıt okunmaz / yazılmaz.
  * Her büro (tenant) kendi kimliğiyle kurulur ve `cleanupTenant` ile yalnız kendi kayıtları silinir.
  */
+import { INTEREST_FREE, seedClaimItem } from './interest-claim-seeds';
 import { Prisma, PrismaClient } from '@prisma/client';
 
 type Db = PrismaClient;
@@ -124,9 +125,15 @@ export async function addPostedPayable(
     currency: string;
     postedAt: Date;
     key: string;
+    /** Alacak kalemini test kendisi kurar (ya da kalemsiz dosyayı ölçer). */
+    ownClaimItems?: boolean;
   },
 ): Promise<void> {
   const amount = new Prisma.Decimal(input.amount);
+  // YR-4b: tahsilatın anapara / faiz ayrımı doğrulanamayan dosyada ekstre üretilmez; bu dünyanın dosyası kayıtlı faizsizdir.
+  if (!input.ownClaimItems && !(await prisma.claimItem.count({ where: { tenantId: input.tenantId, caseId: input.caseId } }))) {
+    await seedClaimItem(prisma, input, 'ATTORNEY_FEE', input.amount, INTEREST_FREE);
+  }
   await prisma.collection.create({
     data: {
       tenantId: input.tenantId,

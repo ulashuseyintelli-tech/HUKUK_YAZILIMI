@@ -250,6 +250,19 @@ describe("K3-L D1 — mahsubu bekleyen tahsilat gösterimi", () => {
       expect(row.textContent).toContain("1.500,00");
     });
 
+    it("YR-4: ayrımı doğrulanamayan mahsupta kalan tutarlar rakam yerine 'Doğrulanamadı' yazar, nedeni sade Türkçe görünür", async () => {
+      const data = report({ allocationVerified: false, byType: null });
+      const balance = { remainingDebt: null, remainingPrincipal: null, remainingInterest: null, remainingExpense: null, remainingFee: null, remainingAttorneyFee: null };
+      apiMock.get.mockResolvedValue({ data: { data: { ...data, balance } } });
+      await load();
+
+      const box = await screen.findByTestId("case-debt-remaining");
+      expect(box.textContent?.match(/Doğrulanamadı/g)).toHaveLength(4);
+      expect(box.textContent).toContain("Tahsilatların anapara ve faiz ayrımı doğrulanamadı");
+      expect(box.textContent).not.toMatch(/\d/);
+      expect(screen.getByText(/500,00/)).toBeInTheDocument(); // tahsilat toplamı görünür kalır
+    });
+
     it("bekletme yokken satır gösterilmez (eski yanıt biçimi dahil)", async () => {
       apiMock.get.mockResolvedValue({ data: { data: report({}) } });
       await load();

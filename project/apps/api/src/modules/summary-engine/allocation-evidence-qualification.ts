@@ -230,6 +230,14 @@ export const COLLECTED_AMOUNT_REFERENCE_MANIFEST_V1: ReadonlyArray<{
       + 'okuma; yazma ve mahsup YOK.',
   },
   {
+    path: 'src/modules/interest-engine/orchestration/accrued-interest-coverage.ts',
+    classification: 'RECONCILED_CACHE',
+    access: 'READ',
+    rationale:
+      'YR-4 (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak): faiz kaleminde kalan talep edilmiş faizi salt OKUR; '
+      + 'işlemiş faizi karşılamıyorsa mahsup beklemeye alınır. Yazma YOK.',
+  },
+  {
     path: 'src/modules/claim-liability/claim-liability.reader.ts',
     classification: 'RECONCILED_CACHE',
     access: 'READ',

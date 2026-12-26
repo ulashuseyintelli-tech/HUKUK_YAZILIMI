@@ -658,6 +658,8 @@ export class ReportService {
     // Mahsup dağılımı
     // G3b: mahsup dağılımı kanonik kaynaktan (ledger-varsa-ledger / yoksa-CollectionAllocation;
     // per-case tek kaynak, çift-sayım yok). Sıfır kovalar atlanır (eski şekle yakın).
+    // YR-4: ayrım doğrulanamıyorsa kırılım ve kalan tutarlar kesin değer olarak dönmez.
+    const allocationVerified = await this.collectionService.allocationVerified(tenantId, caseId);
     const breakdown = await this.collectionService.getCollectedBreakdown(tenantId, caseId);
     const allocatedByType: Record<string, number> = {};
     for (const [type, amount] of Object.entries(breakdown)) {
@@ -710,14 +712,17 @@ export class ReportService {
       collectionDetails: {
         totalCollected: Math.round(totalCollected * 100) / 100,
         collectionCount: allocatedCollections.length,
-        byType: allocatedByType,
+        allocationVerified,
+        byType: allocationVerified ? allocatedByType : null,
         allocationHeldAmount: allocationHold.amount,
         allocationHeldCount: allocationHold.count,
         lastCollectionDate: allocatedCollections.length > 0 
           ? [...allocatedCollections].sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime())[0]?.date?.toISOString()
           : undefined,
       },
-      balance: {
+      balance: !allocationVerified ? {
+        remainingDebt: null, remainingPrincipal: null, remainingInterest: null, remainingExpense: null, remainingFee: null, remainingAttorneyFee: null,
+      } : {
         remainingDebt: Math.round(remainingDebt * 100) / 100,
         remainingPrincipal: Math.max(0, principalAmount - (allocatedByType['PRINCIPAL'] || 0)),
         remainingInterest: Math.max(0, interestAmount - (allocatedByType['INTEREST'] || 0)),

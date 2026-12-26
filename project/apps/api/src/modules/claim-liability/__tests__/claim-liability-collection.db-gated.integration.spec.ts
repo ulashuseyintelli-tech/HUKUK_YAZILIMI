@@ -13,6 +13,7 @@ import { CollectionType, type CreateCollectionDto } from '../../collection/dto/c
 import { ReceiptObjectScopeAuthorizationService } from '../../collection/receipt-object-scope-authorization.service';
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest';
 import { TBK100AllocatorService } from '../../interest-engine/allocation/tbk100-allocator.service';
+import { noAccruedInterest } from '../../../../test/interest-claim-seeds';
 import { SummaryEngineService } from '../../summary-engine/summary-engine.service';
 import { fromKurus, legacyProjection, toKurus, type ClaimLiabilityModeValue } from '../claim-liability.domain';
 import { loadCaseLiabilityContext } from '../claim-liability.reader';
@@ -43,7 +44,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — tahsilat ve mahsup 
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await prisma.$connect();
-    engine = new SummaryEngineService(prisma as never, new TBK100AllocatorService());
+    engine = new SummaryEngineService(prisma as never, new TBK100AllocatorService(), undefined, noAccruedInterest);
     await engine.onModuleInit();
   });
 
@@ -237,7 +238,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — tahsilat ve mahsup 
     await pay(f, 5000, f.b1.caseDebtorId);
     const v = await view(f);
     expect(v.K1).toMatchObject({ C: 5000, R: 7000, kalan: { B1: 7000, B2: 7000 }, A: { B1: 5000 }, tur: 'JOINT_AND_SEVERAL' });
-    const caseService = Object.assign(Object.create(CaseService.prototype), { prisma }) as CaseService;
+    const caseService = Object.assign(Object.create(CaseService.prototype), { prisma, collectionService: collections() }) as CaseService;
     const balances = await caseService.getDebtorLedgerBalances(f.tenantId, f.caseId);
     expect(balances.dosyaKalani).toEqual([{ paraBirimi: 'TRY', kalan: 7000 }]);
     expect(balances.borclular.map((b) => b.sorumlulukOzeti?.kesinSorumluluk.toplamlar)).toEqual([
@@ -269,7 +270,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — tahsilat ve mahsup 
     expect(Number(overpayment.amount)).toBe(600);
     expect(await assertCollectionsReconciled(f)).toBe(2);
     // Kayıttan SONRA da görünür: borçlu bakiyesi okuması aşan tutarı YALNIZ atfedildiği borçluda gösterir; kalan değişmez.
-    const caseService = Object.assign(Object.create(CaseService.prototype), { prisma }) as CaseService;
+    const caseService = Object.assign(Object.create(CaseService.prototype), { prisma, collectionService: collections() }) as CaseService;
     const withOverpayment = await caseService.getDebtorLedgerBalances(f.tenantId, f.caseId);
     const b1View = withOverpayment.borclular.find((b) => b.caseDebtorId === f.b1.caseDebtorId)!;
     const b2View = withOverpayment.borclular.find((b) => b.caseDebtorId === f.b2.caseDebtorId)!;
@@ -294,7 +295,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — tahsilat ve mahsup 
     const f = await fixture('overpay-view', [{ key: 'K1', itemType: 'PRINCIPAL', amount: 4000, sortOrder: 1 }]);
     await select(f, 'K1', 'PROPORTIONAL', [{ ...f.b1, shareWeight: 1 }, { ...f.b2, shareWeight: 1 }]);
     const over = await pay(f, 2300, f.b1.caseDebtorId); // 2.000 mahsup + 300 borçlu fazla ödemesi
-    const caseService = Object.assign(Object.create(CaseService.prototype), { prisma }) as CaseService;
+    const caseService = Object.assign(Object.create(CaseService.prototype), { prisma, collectionService: collections() }) as CaseService;
     const shown = async () =>
       (await caseService.getDebtorLedgerBalances(f.tenantId, f.caseId)).borclular.map((row) => row.borcluAdinaFazlaOdeme ?? null);
     expect(await shown()).toEqual([[{ paraBirimi: 'TRY', tutar: 300, tahsilatSayisi: 1 }], null]);
@@ -321,7 +322,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — tahsilat ve mahsup 
     await assertCollectionsReconciled(f);
 
     // Tavanlı kalemi olan borçluda borçlu toplamı "belirlenemedi"; kalem satırı görünür
-    const caseService = Object.assign(Object.create(CaseService.prototype), { prisma }) as CaseService;
+    const caseService = Object.assign(Object.create(CaseService.prototype), { prisma, collectionService: collections() }) as CaseService;
     const balances = await caseService.getDebtorLedgerBalances(f.tenantId, f.caseId);
     expect(balances.borclular.map((b) => [b.toplamDurumu, b.toplamlar.length, b.kalemler.length])).toEqual([
       ['BELIRLENEMEDI', 0, 1],
@@ -418,7 +419,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — tahsilat ve mahsup 
     const created = await pay(f, 1200, f.b1.caseDebtorId, { payerName: 'Sentetik Ödeyen' });
     expect((await view(f)).K1).toMatchObject({ C: 1200, R: 3800, tur: 'UNDETERMINED', kalan: {} });
     expect(await prisma.collection.findUniqueOrThrow({ where: { id: (created as any).id } })).toMatchObject({ payerName: 'Sentetik Ödeyen', caseDebtorId: f.b1.caseDebtorId });
-    const caseService = Object.assign(Object.create(CaseService.prototype), { prisma }) as CaseService;
+    const caseService = Object.assign(Object.create(CaseService.prototype), { prisma, collectionService: collections() }) as CaseService;
     const balances = await caseService.getDebtorLedgerBalances(f.tenantId, f.caseId);
     for (const debtor of balances.borclular) {
       expect(debtor.kalemler[0].sorumluluk).toMatchObject({ tur: 'BELIRLENMEDI', kalanSorumluluk: null, ortakKalan: 3800 });
@@ -451,7 +452,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — tahsilat ve mahsup 
     expect((await view(f)).K1).toMatchObject({ C: 4000, R: 2000 });
     expect(Number((await prisma.collectionOverpayment.findUniqueOrThrow({ where: { collectionId: (created as any).id } })).amount)).toBe(800);
     await assertCollectionsReconciled(f);
-    const caseService = Object.assign(Object.create(CaseService.prototype), { prisma }) as CaseService;
+    const caseService = Object.assign(Object.create(CaseService.prototype), { prisma, collectionService: collections() }) as CaseService;
     const balances = await caseService.getDebtorLedgerBalances(f.tenantId, f.caseId);
     expect(balances.dosyaKalani).toEqual([{ paraBirimi: 'TRY', kalan: 2000 }]);
     expect(balances.borclular.map((b) => b.sorumlulukOzeti?.kesinSorumluluk)).toEqual([
@@ -514,7 +515,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — tahsilat ve mahsup 
     expect(hold).toMatchObject({ status: 'HELD', holdReason: 'ON_BEHALF_DEBTOR_NOT_LIABLE' });
     expect((hold.metadata as any).details).toMatchObject({ reasonCode: 'LIABILITY_LIMIT_EXCEEDED', restrictedSourceOrChannel: true, excessAmount: 400 });
     expect(Number(hold.amount)).toBe(900);
-    const heldView = await (Object.assign(Object.create(CaseService.prototype), { prisma }) as CaseService).getDebtorLedgerBalances(f.tenantId, f.caseId);
+    const heldView = await (Object.assign(Object.create(CaseService.prototype), { prisma, collectionService: collections() }) as CaseService).getDebtorLedgerBalances(f.tenantId, f.caseId);
     expect(heldView.mahsubuBekleyenTahsilatlar).toEqual([
       { collectionId: (created as any).id, tutar: 900, paraBirimi: 'TRY', sebep: 'LIABILITY_LIMIT_EXCEEDED' },
     ]);
@@ -598,7 +599,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — tahsilat ve mahsup 
     expect(
       [...cross.evaluations.values()].map((evaluation) => [evaluation.kind, evaluation.setId, evaluation.liableDebtorIds, evaluation.attribution.totalKurus]),
     ).toEqual([['LEGACY_RESTRICTED', null, [], 0n]]);
-    const caseService = Object.assign(Object.create(CaseService.prototype), { prisma }) as CaseService;
+    const caseService = Object.assign(Object.create(CaseService.prototype), { prisma, collectionService: collections() }) as CaseService;
     await expect(caseService.getDebtorLedgerBalances(b.tenantId, a.caseId)).rejects.toThrow('Dosya bulunamadı');
     await expect(caseService.getClaimLiabilityState(b.tenantId, a.caseId)).rejects.toThrow('Dosya bulunamadı');
     // Borçlu adına fazla ödeme gösterimi de kiracı + dosya kapsamındadır: A'da yalnız B1'de 500,00; B'nin dosyasında yok.

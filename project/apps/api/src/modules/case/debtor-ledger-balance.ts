@@ -51,8 +51,9 @@ export interface DebtorLedgerItemLine {
   readonly aciklama: string | null;
   readonly paraBirimi: string;
   readonly tutar: number;
-  readonly tahsilEdilen: number;
-  readonly kalan: number;
+  /** YR-4: kayıtlı mahsup doğrulanamıyorsa tahsil edilen ve kalan null. */
+  readonly tahsilEdilen: number | null;
+  readonly kalan: number | null;
   /** Kalem tüm borçlulara açık (ortak) mı, yalnız belirli borçlulara mı ait. */
   readonly ortak: boolean;
   /** Seçimlik sorumluluk görünümü (bağlam verildiyse). */
@@ -143,6 +144,9 @@ export interface DebtorLedgerBalanceResult {
   readonly kaynak: 'KALICI_DEFTER';
   readonly isleyenFaizDahil: false;
   readonly not: string;
+  /** YR-4: tahsilatların anapara / faiz ayrımı doğrulanamadı; kalan, toplam ve fazla ödeme tutarı yoktur, nedeni `mahsupNotu`. */
+  readonly mahsupDogrulanamadi?: true;
+  readonly mahsupNotu?: string;
   readonly borclular: readonly DebtorLedgerBalance[];
   readonly sorumlusuBulunamayanKalemler: readonly DebtorLedgerItemLine[];
   readonly mahsubuBekleyenTahsilatlar: readonly DebtorLedgerHeldCollection[];
@@ -363,5 +367,28 @@ export function buildDebtorLedgerBalances(input: {
     })),
     ...(input.liability ? { dosyaKalani: sortedRemaining(fileRemaining), sorumlulukNotu: LIABILITY_NOTE } : {}),
     ...(anyDebtorOverpayment ? { fazlaOdemeNotu: DEBTOR_OVERPAYMENT_NOTE } : {}),
+  };
+}
+
+/**
+ * YR-4: kayıtlı mahsubu doğrulanamayan dosyada kalan, tahsil edilen ve fazla ödeme tutarını çıkarır; kalemlerin kendi tutarı kalır.
+ * /// <remarks>
+ * /// Çağrıldığı yerler:
+ * ///  - CaseService.getDebtorLedgerBalances() → GET /cases/:id/debtor-balances (mahsubun faiz ayrımı doğrulanamayınca)
+ * /// </remarks>
+ */
+export function withholdUnverifiedAllocation(result: DebtorLedgerBalanceResult): DebtorLedgerBalanceResult {
+  const { borclular, sorumlusuBulunamayanKalemler, fazlaOdemeNotu: _note, dosyaKalani: _remaining, ...rest } = result;
+  const withhold = ({ sorumluluk: _liability, ...item }: DebtorLedgerItemLine): DebtorLedgerItemLine => ({ ...item, tahsilEdilen: null, kalan: null });
+  return {
+    ...rest,
+    mahsupDogrulanamadi: true,
+    mahsupNotu:
+      'Bu dosyadaki tahsilatların anapara ve faiz ayrımı doğrulanamadı; kalan borç, borçlu sorumluluğu ve fazla ödeme tutarları bu yüzden gösterilmiyor. ' +
+      'Dosyanın faiz bilgilerini ve tahsilatların mahsubunu kontrol edin.',
+    borclular: borclular.map(({ caseDebtorId, debtorId, ad, rol, kalemler }) => ({
+      caseDebtorId, debtorId, ad, rol, kalemler: kalemler.map(withhold), toplamlar: [], toplamDurumu: 'BELIRLENEMEDI',
+    })),
+    sorumlusuBulunamayanKalemler: sorumlusuBulunamayanKalemler.map(withhold),
   };
 }

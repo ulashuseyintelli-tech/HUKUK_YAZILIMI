@@ -12,6 +12,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { INTEREST_FREE } from '../../../../test/interest-claim-seeds';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { addLegacyMixedDueFixture } from '../../../../test/legacy-mixed-due-fixture';
 import { StorageModule } from '../../../common/storage/storage.module';
@@ -292,6 +293,8 @@ describeWithDisposableDb('Hesap özeti para birimi bağlamı (HTTP + disposable 
       },
       memberLawyer.userId,
     );
+    // YR-4: faiz durumu belirlenmemiş dosyada mahsup bekletilir. Bu test para birimi gösterimini ölçer; kalem denetimli faizsizdir.
+    await prisma.claimItem.updateMany({ where: { caseId }, data: { ...INTEREST_FREE, interestStartDate: null } });
     const caseDebtor = await prisma.caseDebtor.findFirstOrThrow({ where: { caseId } });
     const collection = await post(
       '/collections',

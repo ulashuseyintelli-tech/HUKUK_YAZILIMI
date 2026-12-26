@@ -33,19 +33,21 @@ interface CaseDebtReportData {
   collectionDetails: {
     totalCollected: number;
     collectionCount: number;
-    byType: Record<string, number>;
+    /** Sunucu tahsilatların anapara / faiz ayrımını doğrulayamadıysa false; kırılım ve kalanlar null gelir. */
+    allocationVerified?: boolean;
+    byType: Record<string, number> | null;
     lastCollectionDate?: string;
     /** K3-L: mahsubu bekletilen tahsilat — totalCollected / remainingDebt içinde DEĞİL */
     allocationHeldAmount?: number;
     allocationHeldCount?: number;
   };
   balance: {
-    remainingDebt: number;
-    remainingPrincipal: number;
-    remainingInterest: number;
-    remainingExpense: number;
-    remainingFee: number;
-    remainingAttorneyFee: number;
+    remainingDebt: number | null;
+    remainingPrincipal: number | null;
+    remainingInterest: number | null;
+    remainingExpense: number | null;
+    remainingFee: number | null;
+    remainingAttorneyFee: number | null;
   };
   calculationDate: string;
   generatedAt: string;
@@ -86,6 +88,8 @@ export function CaseDebtReport() {
       currency,
     }).format(amount);
   };
+
+  const formatRemaining = (amount: number | null, currency?: string) => (amount === null ? "Doğrulanamadı" : formatCurrency(amount, currency));
 
   const formatDate = (dateStr: string) => {
     return new Date(dateStr).toLocaleDateString("tr-TR");
@@ -268,23 +272,29 @@ export function CaseDebtReport() {
             </div>
 
             {/* Kalan Borç */}
-            <div className="bg-red-50 rounded-xl border border-red-200 p-6">
+            <div className="bg-red-50 rounded-xl border border-red-200 p-6" data-testid="case-debt-remaining">
               <h4 className="font-semibold mb-4 text-red-800">Kalan Borç</h4>
               <div className="text-3xl font-bold text-red-600 mb-4">
-                {formatCurrency(report.balance.remainingDebt, report.claimDetails.currency)}
+                {formatRemaining(report.balance.remainingDebt, report.claimDetails.currency)}
               </div>
+              {report.collectionDetails.allocationVerified === false && (
+                <p className="mb-3 text-sm text-red-800">
+                  Tahsilatların anapara ve faiz ayrımı doğrulanamadı; kalan tutarlar bu yüzden gösterilmiyor. Dosyanın faiz
+                  bilgilerini ve tahsilatların mahsubunu kontrol edin.
+                </p>
+              )}
               <div className="space-y-2 text-sm">
                 <div className="flex justify-between">
                   <span>Kalan Ana Para</span>
-                  <span>{formatCurrency(report.balance.remainingPrincipal, report.claimDetails.currency)}</span>
+                  <span>{formatRemaining(report.balance.remainingPrincipal, report.claimDetails.currency)}</span>
                 </div>
                 <div className="flex justify-between">
                   <span>Kalan Faiz</span>
-                  <span>{formatCurrency(report.balance.remainingInterest, report.claimDetails.currency)}</span>
+                  <span>{formatRemaining(report.balance.remainingInterest, report.claimDetails.currency)}</span>
                 </div>
                 <div className="flex justify-between">
                   <span>Kalan Masraf</span>
-                  <span>{formatCurrency(report.balance.remainingExpense, report.claimDetails.currency)}</span>
+                  <span>{formatRemaining(report.balance.remainingExpense, report.claimDetails.currency)}</span>
                 </div>
               </div>
             </div>

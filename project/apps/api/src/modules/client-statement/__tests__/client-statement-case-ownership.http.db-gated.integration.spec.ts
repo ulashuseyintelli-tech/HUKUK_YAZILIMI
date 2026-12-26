@@ -13,7 +13,7 @@ import { buildScopeApp, scopeHttp } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseBalanceModule } from '../../case-balance/case-balance.module';
 import { ClientSettlementModule } from '../../client-settlement/client-settlement.module';
-import {
+import { chargeInterestFromCollection,
   cleanupRemainingWorld, createRemainingWorld, createWorldUser, offsetDto, RemainingWorld, seedApprovedReimbursement, numberTrace,
 } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
@@ -147,6 +147,35 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     expect(text).not.toMatch(/\d{2,}[.,]?\d*\s*(TL|TRY|USD)/);
     expect(await footprint()).toEqual(before);
   };
+
+  /** S11: dosyayla bağı ve hareketi olmayan müvekkile belge yazılmaz; ret, dosyanın müvekkilini ya da tutarlarını anlatmaz. */
+  const expectNoRelation = async (clientId: string, secrets: string[] = [], period = OCT) => {
+    const before = await footprint();
+    const res = await create(clientId, period);
+    expect([res.status, res.body.code]).toEqual([409, 'CLIENT_STATEMENT_NO_CASE_RELATION']);
+    expect(res.body.message).toMatch(/bu dosyayla bağı ve bu dosyada hareketi yok/);
+    const text = JSON.stringify(res.body);
+    for (const secret of ['Synthetic', B_NAME, B_ITEM, w.clientId, '5000', ...secrets]) expect(text).not.toContain(secret);
+    expect(await footprint()).toEqual(before);
+  };
+
+  it('S11 — bağı ve hareketi olmayan kişiye sıfır bakiyeli belge üretilmez; eski belgesi yenilenemez ama okunur, dosyaya eklenince ekstre alır', async () => {
+    const stranger = await mkClient('Ilgisiz');
+    await expectNoRelation(stranger);
+    await expectNoRelation(stranger, [], NOV);
+    const old = await db.clientStatement.create({
+      data: { tenantId: w.tenantId, clientId: stranger, caseId: w.caseId, currency: 'TRY', periodStart: at(OCT.periodStart), periodEnd: at(OCT.periodEnd), openingBalance: 0, closingBalance: 0, generatedById: w.adminId } as never,
+    });
+    const renewed = await http.post(w.adminId, `/client-statements/${old.id}/supersede`, OCT);
+    expect([renewed.status, renewed.body.code]).toEqual([409, 'CLIENT_STATEMENT_NO_CASE_RELATION']);
+    expect((await db.clientStatement.findUniqueOrThrow({ where: { id: old.id } })).status).toBe('ACTIVE');
+    expect((await http.get(w.adminId, `/client-statements/${old.id}`)).status).toBe(200);
+    await db.clientStatement.update({ where: { id: old.id }, data: { status: 'VOID' } });
+    const link = await db.caseClient.create({ data: { caseId: w.caseId, clientId: stranger, role: 'ALACAKLI' } });
+    expect(balances(await statement(stranger))).toEqual([0, 0]);
+    await db.caseClient.delete({ where: { id: link.id } });
+    await expectNoRelation(stranger, [], NOV); // bağ kalktı, hareket hiç olmadı
+  });
 
   it('R03 örneği: B masraf talebi ve 200 TL ödemesi A’nın 5.000 TL kapanışını değiştirmez, A’nın belgesine geçmez', async () => {
     await addB();
@@ -356,8 +385,8 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     await db.caseClient.delete({ where: { id: b.caseClientId } });
     expect(balances(await statement(w.clientId))).toEqual([0, 5000]);
     expect(balances(await statement(b.clientId))).toEqual([0, 200]);
-    const stranger = await statement(await mkClient('Ilgisiz'));
-    expect([balances(stranger), stranger.lines]).toEqual([[0, 0], []]);
+    expect(balances(await statement(b.clientId, { periodStart: '2026-09-01T00:00:00.000Z', periodEnd: '2026-09-30T00:00:00.000Z' }))).toEqual([0, 0]); // ayrılmış B'nin hareketi bu dönemden sonra
+    await expectNoRelation(await mkClient('Ilgisiz'), ['200']);
     await legacyAdvance(1234, '2026-10-12T10:00:00Z');
     expect((await create(w.clientId, NOV)).status).toBe(409);
   });
@@ -379,7 +408,7 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     await db.caseClient.deleteMany({ where: { caseId: w.caseId } });
     await db.case.update({ where: { id: w.caseId }, data: { clientId: null } });
     const stranger = await mkClient('Ilgisiz');
-    expect(balances(await statement(stranger, { ...OCT, periodEnd: '2026-10-05T00:00:00.000Z' }))).toEqual([0, 0]); // hareket yok
+    await expectNoRelation(stranger, [], { ...OCT, periodEnd: '2026-10-05T00:00:00.000Z' }); // hareket yok
     await manualAdvance(150, '2026-10-10T10:00:00Z');
     await expectStopped(stranger, OCT, ['150']);
     await expectStopped(w.clientId, NOV, ['150']); // açılış
@@ -434,9 +463,11 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     await ledgerRow('CREDIT', 30, `expense_request:${cancelled}`, cancelled); // iptal edilmiş talep kayıt olarak durur
     await ledgerRow('CREDIT', 20, 'manual', null); // anahtarsız eski elle avans
     await ledgerRow('DEBIT', 10, 'operation:haciz', null);
-    await ledgerRow('DEBIT', 5, `expense_request:${w.expenseRequestId}:reversal`, w.expenseRequestId); // tanınmayan biçim
-    expect(balances(await statement(w.clientId))).toEqual([0, 5245]);
-    expect(balances(await statement(w.clientId, NOV))).toEqual([5245, 5245]);
+    expect(balances(await statement(w.clientId))).toEqual([0, 5250]);
+    expect(balances(await statement(w.clientId, NOV))).toEqual([5250, 5250]);
+    await db.clientStatement.updateMany({ where: { tenantId: w.tenantId }, data: { status: 'VOID' } });
+    await ledgerRow('DEBIT', 5, `expense_request:${w.expenseRequestId}:reversal`, w.expenseRequestId); // S10: tanınmayan biçim, karşılığı olan ters kayıt yok
+    await expectStopped(w.clientId, OCT, []);
   });
 
   it('silinmiş kayıt: tek müvekkilli dosyada da kaydı bulunamayan sistem bağı durdurur; veri C1 ile ayırt edilemez', async () => {
@@ -480,19 +511,108 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     expect(balances(await statement(w.clientId, { ...OCT, periodEnd: '2026-10-09T00:00:00.000Z' }))).toEqual([0, 5000]);
   });
 
-  it('K7 — kaynağı bulunan ve çelişmeyen satır, kimliği sourceId içinde önekiyle yazılmış olsa da tek müvekkilli dosyada durdurmaz', async () => {
-    const id = w.expenseRequestId;
-    for (const [type, source, sourceId, closing] of [
-      ['CREDIT', 'expense_payment', `expense_payment:${id}`, 5150],
-      ['DEBIT', 'expense_payment', `expense_payment:${id}:reversal`, 4850],
-      ['CREDIT', `expense_payment:${id}`, `expense_payment:${id}`, 5150],
-      ['DEBIT', `expense_request:${id}:reversal`, `expense_request:${id}`, 4850],
-    ] as const) {
-      const row = await ledgerRow(type, 150, source, sourceId);
-      expect([source, sourceId, balances(await statement(w.clientId))]).toEqual([source, sourceId, [0, closing]]);
-      await db.clientStatement.updateMany({ where: { tenantId: w.tenantId }, data: { status: 'VOID' } });
-      await db.balanceLedger.delete({ where: { id: row } });
+  /** Gerçek ödeme (ve istenirse tamamlanmış ters kaydı); sistemin yazdığı defter satırları silinir, yerlerine eski biçimli satır denenir. */
+  const paymentWithoutRow = async (amount: number, reversed = false) => {
+    const paymentId = await pay(w.expenseRequestId, amount, '2026-10-10T10:00:00.000Z');
+    if (reversed) {
+      await reverse(w.expenseRequestId, paymentId, '2026-10-11T10:00:00Z');
+      await db.expensePaymentReversal.updateMany({ where: { expensePaymentId: paymentId }, data: { originalBalanceLedgerId: null, reversalBalanceLedgerId: null } });
     }
+    await db.balanceLedger.deleteMany({ where: { tenantId: w.tenantId } });
+    return paymentId;
+  };
+  type Attempt = [label: string, type: 'CREDIT' | 'DEBIT', amount: number, source: string, sourceId: string | null, closing: number | null];
+  /** `closing` null ise ekstre 409 ile durur ve hiçbir kayıt yazılmaz. */
+  const attempt = async (rows: Attempt[]) => {
+    for (const [label, type, amount, source, sourceId, closing] of rows) {
+      const id = await ledgerRow(type, amount, source, sourceId);
+      if (closing === null) await expectStopped(w.clientId, OCT, [String(amount), ...(sourceId ? [sourceId] : [])]);
+      else expect([label, balances(await statement(w.clientId))]).toEqual([label, [0, closing]]);
+      await db.clientStatement.updateMany({ where: { tenantId: w.tenantId }, data: { status: 'VOID' } });
+      await db.balanceLedger.delete({ where: { id } });
+    }
+  };
+
+  it('S10 (c) — biçimi tanınmayan satır yalnız kaydı, tutarı, yönü ve tekliği doğrulanırsa geçer; bir kuruş fark ya da ters kaydı olmayan borç durdurur', async () => {
+    const id = await paymentWithoutRow(150);
+    await attempt([
+      ['kimliği önekiyle sourceId içinde', 'CREDIT', 150, 'expense_payment', `expense_payment:${id}`, 5150],
+      ['iki alan da önekli', 'CREDIT', 150, `expense_payment:${id}`, `expense_payment:${id}`, 5150],
+      ['tek ödemeli talep', 'CREDIT', 150, 'expense_payment', w.expenseRequestId, 5150],
+      ['elle yazılmış ama ödemesiyle doğrulanan', 'CREDIT', 150, 'manual', id, 5150],
+      ['bir kuruş eksik', 'CREDIT', 149.99, 'expense_payment', id, null],
+      ['ters kaydı olmayan borç', 'DEBIT', 150, 'expense_payment', `expense_payment:${id}:reversal`, null],
+      ['talebin borcu', 'DEBIT', 150, `expense_request:${w.expenseRequestId}:reversal`, `expense_request:${w.expenseRequestId}`, null],
+      ['kredi yazılmış ters kayıt', 'CREDIT', 150, `expense_payment:${id}:reversal`, id, null],
+    ]);
+    await ledgerRow('CREDIT', 150, `expense_payment:${id}`, id); // sistemin kendi satırı da duruyor: aynı ödeme iki kez sayılamaz
+    await attempt([['aynı ödemeyi ikinci kez sayan', 'CREDIT', 150, 'expense_payment', id, null]]);
+    expect(balances(await statement(w.clientId))).toEqual([0, 5150]);
+  });
+
+  it('S10 (b) — kayıt numarası yazılmış satır, kaynağı serbest metin de olsa kaydıyla doğrulanır', async () => {
+    const id = await paymentWithoutRow(150);
+    for (const source of ['elden', 'elle', 'manuel', 'tahsilat', 'masraf_odemesi', 'manual_credit']) {
+      await attempt([
+        [`${source}: kaydı yok`, 'CREDIT', 150, source, 'yokkayit', null],
+        [`${source}: tutarı farklı`, 'CREDIT', 999, source, id, null],
+        [`${source}: yönü farklı`, 'DEBIT', 150, source, id, null],
+        [`${source}: ödemesiyle doğrulanan`, 'CREDIT', 150, source, id, 5150],
+        [`${source}: kayıt numarası yok`, 'CREDIT', 150, source, null, 5150],
+      ]);
+    }
+  });
+
+  it('S10 (c) — tamamlanmış ters kaydı olan borç geçer, tutarı tutmayan durdurur', async () => {
+    const id = await paymentWithoutRow(150, true);
+    await attempt([
+      ['ters kayıt', 'DEBIT', 150, 'expense_payment', `expense_payment:${id}:reversal`, 4850],
+      ['ters kaydın tutarı farklı', 'DEBIT', 151, 'expense_payment', id, null],
+    ]);
+  });
+
+  it('S10 (a, b, d) — kaydı bulunamayan, bozuk yazılmış ya da kayıt numarası olmayan satır tek müvekkilli dosyada da durdurur; kayıt iddiası olmayan elle avans geçer', async () => {
+    const id = await paymentWithoutRow(150);
+    await attempt([
+      ['elle yazılmış, kaydı yok', 'CREDIT', 150, 'manual', 'yokkayit', null],
+      ['kaynağı boş, kaydı yok', 'CREDIT', 150, '', 'yokkayit', null],
+      ['büyük harfli', 'CREDIT', 150, `Expense_Payment:${id}`, id, null],
+      ['boşluklu', 'CREDIT', 150, ` expense_payment: ${id}`, id, null],
+      ['ayracı farklı', 'CREDIT', 150, `expense-payment:${id}`, id, null],
+      ['kimliği bozuk yazılmış', 'CREDIT', 150, 'manual', `EXPENSE_PAYMENT:${id}`, null],
+      ['kayıt numarası yok', 'CREDIT', 150, 'expense_payment', null, null],
+      ['iki nokta sonrası boş', 'CREDIT', 150, 'disposition_line:', '', null],
+      ['elle avans', 'CREDIT', 150, 'manual', null, 5150],
+      ['serbest açıklama', 'CREDIT', 150, 'banka havalesi', null, 5150],
+      ['işlem kaynağı', 'DEBIT', 150, 'operation:haciz', null, 4850],
+      ['kayıt numaralı işlem kaynağı', 'DEBIT', 150, 'operation:haciz', 'islem', 4850],
+      ['sistemin gerçekleşen masrafı', 'DEBIT', 150, 'expense_actual:anahtar', 'anahtar', 4850],
+    ]);
+    const direct = async (over: object) => (await db.balanceLedger.create({
+      data: { tenantId: w.tenantId, caseBalanceId: (await db.caseBalance.findUniqueOrThrow({ where: { caseId: w.caseId } })).id, type: 'CREDIT', amount: 150, createdAt: at('2026-10-10T10:00:00Z'), ...over } as never,
+    })).id;
+    await direct({ source: 'expense_payment:yokkayit', sourceId: 'yokkayit', postingKey: `advance-credit|${randomUUID()}` });
+    await expectStopped(w.clientId, OCT, ['150', 'yokkayit']);
+    await expectStopped(w.clientId, NOV, ['150', 'yokkayit']); // açılış
+    expect(balances(await statement(w.clientId, { ...OCT, periodEnd: '2026-10-09T00:00:00.000Z' }))).toEqual([0, 5000]); // satırdan önceki dönem
+    expect((await create(w.clientId)).body.message).toMatch(/düzeltilmesi gereken: gösterdiği masraf ya da dağıtım kaydı bu dosyada bulunmayan hareket/);
+  });
+
+  it('S10 (e) — yazılı müvekkili kaydınkinden farklı satır iki tarafı da durdurur; yalnız B’nin sorunlu satırı A’nın ekstresini durdurmaz', async () => {
+    await addB();
+    const own = (balanceLedgerId: string, clientId: string) => db.balanceLedgerOwner.create({ data: { tenantId: w.tenantId, balanceLedgerId, clientId, basis: 'SOLE_CLIENT', createdById: w.adminId } });
+    const paymentId = await pay(b.requestId, 200, '2026-10-10T10:00:00.000Z');
+    const real = await db.balanceLedger.findFirstOrThrow({ where: { tenantId: w.tenantId, source: `expense_payment:${paymentId}` } });
+    const broken = await ledgerRow('CREDIT', 45, 'expense_payment', paymentId); // ödemesi 200, satır 45
+    await own(broken, b.clientId);
+    await expectStopped(b.clientId, OCT, ['45', '200']);
+    const a = await statement(w.clientId);
+    expect(balances(a)).toEqual([0, 5000]);
+    expectNoTraceOfB(a, [paymentId, '45']);
+    await db.clientStatement.updateMany({ where: { tenantId: w.tenantId }, data: { status: 'VOID' } });
+
+    await own(real.id, w.clientId); // ödeme B'nin, satıra yazılı müvekkil A
+    for (const clientId of [w.clientId, b.clientId]) await expectStopped(clientId, OCT, ['45', '200']);
   });
 
   it('K7 — aynı satırlar çok müvekkilli dosyada da durdurur; sahip kaydı bunu aşmaz', async () => {
@@ -523,6 +643,7 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     expect((await db.clientStatement.findUniqueOrThrow({ where: { id: old.id } })).status).toBe('ACTIVE');
     expect(await general()).toEqual(before); // genel ekstre avans defterini okumaz
     await manualAdvance(20, '2026-10-12T10:00:00Z'); // müvekkil seçimi istenmez: çelişki ikinci müvekkil izi değildir
+    await chargeInterestFromCollection(db, w, '2026-10-02');
     const set = await http.post(w.adminId, `/client-statement-sets/client/${w.clientId}`, { periodStart: '2026-09-30T21:00:00.000Z', periodEnd: '2026-10-31T20:59:59.999Z' });
     expect(set.status).toBe(201);
     expect(set.body.documents.map((d: { render: { currency: string; closingBalance: string } }) => [d.render.currency, Number(d.render.closingBalance)])).toEqual([['TRY', before[1]]]);

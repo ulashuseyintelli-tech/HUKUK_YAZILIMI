@@ -232,7 +232,9 @@ export interface CoverCalculation {
   /** K3-L: mahsubu BEKLETİLEN tahsilat — borçtan düşülmedi, totalCollected içinde DEĞİL */
   allocationHeldAmount: number;
   allocationHeldCount: number;
-  collectionDetails: {
+  /** YR-4: kayıtlı mahsubun anapara / faiz ayrımı doğrulandı mı; hayırsa kırılım ve kalan borç null */
+  allocationVerified: boolean;
+  collectionDetails: null | {
     principal: number;
     interest: number;
     expense: number;
@@ -242,7 +244,7 @@ export interface CoverCalculation {
   };
   
   // Kalan Borç
-  remainingDebt: number;
+  remainingDebt: number | null;
   
   // Hesaplama Tarihi
   calculationDate: string;

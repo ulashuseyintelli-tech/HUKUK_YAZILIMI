@@ -7,7 +7,7 @@ import { formatMoneyString } from '@/lib/api/client-accounting';
 import { turkeyDayStartIso, turkeyDayEndIso } from '@/lib/financial-statement-period';
 import { turkeyCalendarDate } from '@/lib/turkey-calendar';
 import { actionRefusalText, readRefusalText } from './read-refusal';
-import { MonthlyDeliveryReopenConfirm, outboundDisabledText, renewalRequiredText, reopenOutcomeText, reservationChangedText, type MonthlyDeliveryActionResult } from './monthly-delivery-reopen';
+import { blockedDeliveryText, MonthlyDeliveryReopenConfirm, outboundDisabledText, reopenOutcomeText, reservationChangedText, type MonthlyDeliveryActionResult } from './monthly-delivery-reopen';
 
 /** K-EK-23: gönderim kapalıyken bekletilen teslim. */
 const neverAttempted = (set: NativeStatementSet) => set.deliveries?.[0]?.status === 'FAILED' && set.deliveries[0].attempts === 0;
@@ -91,14 +91,13 @@ export function NativeClientStatementSection({ clientId }: { clientId: string })
             <button type="button" className="rounded border px-2" disabled={busy || !voidNote.trim()} onClick={() => void act(() => nativeStatementApi.void(set.id, voidNote), 'Belge seti geçersiz kılındı; geçmiş korundu.')}>Seti geçersiz kıl</button>
             <button type="button" className="rounded border px-2" disabled={busy || !set.deliveries?.length} onClick={() => void act(async () => {
               const result = await nativeStatementApi.retry(set.id);
-              if (result.enabled && (result.target?.outcome === 'SKIPPED_OUTBOUND_DISABLED' || ['native-reservation-scope-changed', 'statement-renewal-required'].includes(result.target?.reason ?? ''))) return result;
+              if (result.enabled && (result.target?.outcome === 'SKIPPED_OUTBOUND_DISABLED' || result.target?.reason === 'native-reservation-scope-changed' || blockedDeliveryText(result.target?.reason))) return result;
               if (!result.enabled || !result.target || !['DELIVERED', 'RECONCILED'].includes(result.target.outcome)) throw new Error('Teslim tamamlanmadı');
               return result;
             }, result => {
               const target = (result as MonthlyDeliveryActionResult).target;
               return target?.reason === 'native-reservation-scope-changed' ? reservationChangedText(set.deliveries?.[0]?.status)
-                : target?.reason === 'statement-renewal-required' ? renewalRequiredText(neverAttempted(set) ? 'held' : 'attempted')
-                : target?.outcome === 'SKIPPED_OUTBOUND_DISABLED' ? outboundDisabledText() : 'Aylık teslimin kayıtlı sonucu doğrulandı.';
+                : blockedDeliveryText(target?.reason, neverAttempted(set) ? 'held' : 'attempted') ?? (target?.outcome === 'SKIPPED_OUTBOUND_DISABLED' ? outboundDisabledText() : 'Aylık teslimin kayıtlı sonucu doğrulandı.');
             })}>Kayıtlı aylık teslimi uzlaştır / tekrar dene</button>
             {/* F07 K14: kapalı olup olmadığına sunucu karar verir; liste alıcı değişikliğini bilmez (hiç denenmemiş teslimde de tek yol budur). */}
             {set.deliveries?.[0]?.status === 'FAILED' && (confirming === set.id

@@ -7,6 +7,7 @@ import { AuditService } from '../audit/audit.service';
 import { assertClientObjectScope, clientCaseObjectScope } from '../client/client-object-scope';
 import { ACTIVE_TENANT_WHERE } from '../tenant/tenant-lifecycle';
 import { ClientStatementService } from './client-statement.service';
+import { COLLECTION_SPLIT_EXPORT_REFUSAL } from './client-statement-collection-split';
 import { sharedInterestCheck, type StatementRenewalBlock } from './client-statement-shared-interest';
 import { ClientStatementPdfService } from './client-statement-pdf.service';
 import { buildClientStatementRender } from './client-statement-render.mapper';
@@ -128,7 +129,9 @@ export class ClientStatementNativeService {
 
   /** Callers: native HTTP PDF; all members must have verified artifacts before any download is exposed. */
   async download(tenantId: string, setId: string, currency: string, actor: NativeStatementActor) {
-    await this.get(tenantId, setId, actor);
+    const set = await this.get(tenantId, setId, actor);
+    // YR-4b: eski set değişmez ve ekranda okunur kalır; ayrımı doğrulanamayan belge dışa aktarılmaz.
+    if (!await this.statements.collectionSplitVerified({ ...set, tenantId, caseId: null, documentAt: set.sourceCutAt })) throw new ConflictException(COLLECTION_SPLIT_EXPORT_REFUSAL);
     const artifacts = await this.artifacts(tenantId, setId);
     const document = artifacts.find(d => d.currency === currency);
     if (!document) throw new NotFoundException('Belge bulunamadı');

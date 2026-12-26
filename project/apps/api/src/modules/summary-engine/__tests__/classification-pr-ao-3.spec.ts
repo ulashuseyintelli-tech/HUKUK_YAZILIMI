@@ -10,6 +10,7 @@
  *  - regresyon: FEE/EXPENSE→costs, ATTORNEY_FEE→fer'i
  */
 
+import { withCoveredInterest } from '../../../../test/interest-claim-seeds';
 import { SummaryEngineService } from '../summary-engine.service';
 import { TBK100AllocatorService } from '../../interest-engine/allocation/tbk100-allocator.service';
 
@@ -22,7 +23,7 @@ function build(claimItems: any[]) {
       return real.allocate(amt, debt, opts);
     },
   };
-  const svc = new SummaryEngineService({} as any, allocator);
+  const svc = withCoveredInterest(new SummaryEngineService({} as any, allocator));
   (svc as any).rules = { ledger_allocation: { enabled: true } };
 
   const created: any[] = [];

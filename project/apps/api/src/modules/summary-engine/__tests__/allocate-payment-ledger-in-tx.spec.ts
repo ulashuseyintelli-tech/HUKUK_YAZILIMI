@@ -7,11 +7,12 @@
  *  - ClaimItem var → LedgerEntry+LedgerAllocation + collectedAmount güncelle
  */
 
+import { withCoveredInterest } from '../../../../test/interest-claim-seeds';
 import { SummaryEngineService } from '../summary-engine.service';
 import { TBK100AllocatorService } from '../../interest-engine/allocation/tbk100-allocator.service';
 
 function buildService(opts: { enabled?: boolean; allocator?: any } = {}) {
-  const svc = new SummaryEngineService({} as any, opts.allocator);
+  const svc = withCoveredInterest(new SummaryEngineService({} as any, opts.allocator));
   // onModuleInit/YAML'a bağımlı olmadan kuralları doğrudan ver.
   (svc as any).rules = {
     ledger_allocation: { enabled: opts.enabled ?? true },

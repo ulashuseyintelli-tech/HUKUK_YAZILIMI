@@ -33,12 +33,13 @@ describe('parseLedgerSourceRef', () => {
 
 describe('resolveCaseStatementLedgerIds', () => {
   const scope = { tenantId: 't', caseId: 'k', clientId: 'a', caseBalanceId: 'cb', periodEnd: new Date('2026-10-31T00:00:00Z') };
-  const dbWith = (file: unknown, lines: unknown[] = [], payouts: unknown[] = [], ledgerRows: LedgerOwnershipRow[] = []) => {
+  const dbWith = (file: unknown, lines: unknown[] = [], payouts: unknown[] = [], ledgerRows: LedgerOwnershipRow[] = [], offset: unknown = null) => {
     const ledger = jest.fn().mockResolvedValue([row({ source: 'manual' }), ...ledgerRows]);
     const none = jest.fn().mockResolvedValue([]);
     const db = {
       case: { findFirst: jest.fn().mockResolvedValue(file) }, collectionDispositionLine: { findMany: jest.fn().mockResolvedValue(lines) }, clientPayout: { findMany: jest.fn().mockResolvedValue(payouts) },
       balanceLedger: { findMany: ledger }, expensePayment: { findMany: none }, expenseRequest: { findMany: none },
+      clientOffset: { findFirst: jest.fn().mockResolvedValue(offset) },
     };
     return { db: db as never, ledger };
   };
@@ -50,12 +51,17 @@ describe('resolveCaseStatementLedgerIds', () => {
     }
   });
 
-  it('dosyayla bağı olmayan müvekkilde sahipsiz defter satırı durdurur; hareket yoksa boş küme döner', async () => {
+  it('dosyayla bağı olmayan müvekkilde sahipsiz defter satırı durdurur; hareketi de yoksa ayrı nedenle durur (S11)', async () => {
     const file = { clientId: null, caseClients: [], expenseRequests: [] };
     await expect(resolveCaseStatementLedgerIds(dbWith(file).db, scope)).rejects.toMatchObject({ status: 409, response: { sources: ['BalanceLedger'] } });
     const { db, ledger } = dbWith(file);
-    await expect(resolveCaseStatementLedgerIds(db, { ...scope, caseBalanceId: null })).resolves.toEqual([]);
+    const refused = await resolveCaseStatementLedgerIds(db, { ...scope, caseBalanceId: null }).catch((error) => error);
+    expect([refused.getStatus?.(), refused.getResponse?.().code]).toEqual([409, 'CLIENT_STATEMENT_NO_CASE_RELATION']);
+    expect(refused.getResponse().message).not.toMatch(/\d|_/);
     expect(ledger).not.toHaveBeenCalled();
+    // Dosyadan ayrılmış müvekkilin dönem dışındaki tek hareketi mahsupsa ekstre alır.
+    const offset = dbWith(file, [], [], [], { id: 'mahsup' }).db;
+    await expect(resolveCaseStatementLedgerIds(offset, { ...scope, caseBalanceId: null })).resolves.toEqual([]);
   });
 
   it.each([
@@ -90,8 +96,34 @@ describe('resolveCaseStatementLedgerIds', () => {
     expect([ownership?.hasOtherClient('a'), ownership?.ledger.find((entry) => entry.id === 'l2')]).toEqual([false, { id: 'l2', state: 'SOURCE_UNVERIFIED', clientId: null }]);
   });
 
-  it.each([null, '', 'expense_payment', 'expense_payment:'])('K7: hiçbir kayda işaret etmeyen sistem öneki (sourceId=%p) çelişki değildir; bugünkü davranış sürer', async (sourceId) => {
-    await expect(resolveCaseStatementLedgerIds(dbWith(alone, [], [], [row({ source: 'expense_payment', sourceId })]).db, scope)).resolves.toBeNull();
+  it.each([null, '', 'expense_payment', 'expense_payment:'])('S10 (d): hiçbir kayda işaret etmeyen sistem öneki (sourceId=%p) durdurur; ikinci müvekkil izi sayılmaz', async (sourceId) => {
+    const { db } = dbWith(alone, [], [], [row({ source: 'expense_payment', sourceId })]);
+    await expect(resolveCaseStatementLedgerIds(db, scope)).rejects.toMatchObject({ status: 409, response: { code: 'CLIENT_STATEMENT_OWNERSHIP_UNDETERMINED', sources: ['BalanceLedger'] } });
+    const ownership = await loadCaseOwnership(db, scope);
+    expect([ownership?.hasOtherClient('a'), ownership?.hasBrokenSource, ownership?.unverifiedSources('a')]).toEqual([false, false, ['NO_RECORD_ID']]);
+  });
+
+  it('S10: kayıt iddiası olmayan satırlar (elle avans, gerçekleşen masraf, düzeltme, serbest açıklama) doğrulama istemez', async () => {
+    const rows = [
+      { source: 'manual' }, { source: ' Manual ' }, { source: null }, { source: 'banka havalesi' }, { source: 'elden', sourceId: ' ' }, { type: 'ADJUST', source: 'manual_adjust' },
+      { type: 'DEBIT', source: 'expense_actual:k', sourceId: 'k', postingKey: 'k' }, { type: 'DEBIT', source: 'operation:haciz', sourceId: 'islem' }, { source: 'expense_payments_note' },
+    ].map((over, i) => row({ id: `m${i}`, ...over }));
+    const { db } = dbWith(alone, [], [], rows);
+    expect((await loadCaseOwnership(db, scope))?.unverifiedSources('a')).toEqual([]);
+    await expect(resolveCaseStatementLedgerIds(db, scope)).resolves.toBeNull();
+  });
+
+  it.each([
+    ['banka havalesi', { source: 'banka havalesi', sourceId: 'dekont' }], ['elden', { source: 'elden', sourceId: 'yok' }], ['tahsilat', { source: 'tahsilat', sourceId: 'yok' }],
+    ['düzeltme', { type: 'ADJUST', source: 'manual_adjust', sourceId: 'yok' }],
+    ['başka anahtarlı gerçekleşen masraf', { type: 'DEBIT', source: 'expense_actual:k', sourceId: 'baska', postingKey: 'k' }],
+    ['alacak yazılmış gerçekleşen masraf', { source: 'expense_actual:k', sourceId: 'k', postingKey: 'k' }],
+    ['alacak yazılmış işlem', { source: 'operation:haciz', sourceId: 'islem' }],
+  ])('S10 (b): kayıt numarası yazılmış satır, kaynağın adı ne olursa olsun kaydı bulunamazsa durdurur (%s)', async (_name, over) => {
+    const { db } = dbWith(alone, [], [], [row({ id: 'm', ...over })]);
+    const ownership = await loadCaseOwnership(db, scope);
+    expect([ownership?.unverifiedSources('a'), ownership?.hasOtherClient('a')]).toEqual([['UNVERIFIABLE_TEXT'], false]);
+    await expect(resolveCaseStatementLedgerIds(db, scope)).rejects.toMatchObject({ status: 409, response: { sources: ['BalanceLedger'] } });
   });
 
   it('kendi payı ve ödemesi ikinci müvekkil izi değildir', async () => {
@@ -103,4 +135,8 @@ it('ret metni kaynağı Türkçe adlandırır; tutar, ad ve kayıt sayısı taş
   const body = statementOwnershipUndetermined(['BalanceLedger', 'ClientPayout']).getResponse() as { message: string };
   expect(body.message).toContain('masraf/avans defteri, müvekkile ödeme');
   expect(body.message).not.toMatch(/\d/);
+  expect(body.message).not.toMatch(/düzeltilmesi gereken/);
+  const detailed = statementOwnershipUndetermined(['BalanceLedger'], ['MISSING_RECORD', 'UNVERIFIABLE_TEXT', 'NO_RECORD_ID', 'RECORD_MISMATCH', 'OWNER_MISMATCH']).getResponse() as { message: string };
+  expect(detailed.message).toMatch(/bulunmayan hareket; .*doğrulanamayan hareket; .*yazılmamış hareket; .*uyuşmayan hareket; .*uyuşmayan hareket\.$/);
+  expect(detailed.message).not.toMatch(/\d|_|expense|manual/i);
 });

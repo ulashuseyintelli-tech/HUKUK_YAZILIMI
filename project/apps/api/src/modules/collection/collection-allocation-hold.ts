@@ -45,12 +45,21 @@ export const PAYMENT_EXCEEDS_ALLOCATABLE_HOLD_CODE = 'PAYMENT_EXCEEDS_ALLOCATABL
 export const PAYMENT_EXCEEDS_ALLOCATABLE_HOLD_REASON: AllocationHoldReason = 'ON_BEHALF_DEBTOR_NOT_LIABLE';
 
 /**
+ * YR-4 (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak): ödeme gününe kadar işlemiş faizin alacak kalemlerinde
+ * karşılandığı doğrulanamadı; tahsilat kaydedilir, TAMAMI bekletilir, ne deftere ne gölge dağıtıma yazılır. Enum değeri
+ * eklenmez; ayrıntı kodu yine `metadata.details.reasonCode` alanındadır.
+ */
+export const ACCRUED_INTEREST_NOT_COVERED_HOLD_CODE = 'ACCRUED_INTEREST_NOT_COVERED' as const;
+export const ACCRUED_INTEREST_NOT_COVERED_HOLD_REASON: AllocationHoldReason = 'ON_BEHALF_DEBTOR_NOT_LIABLE';
+
+/**
  * Bekletmenin gösterilecek nedeni: ayrıntı kodu varsa o, yoksa kayıtlı neden.
  */
 export function effectiveAllocationHoldReason(hold: { holdReason: unknown; metadata?: unknown }): string {
   const details = (hold.metadata as { details?: { reasonCode?: unknown } } | null | undefined)?.details;
   if (details?.reasonCode === LIABILITY_LIMIT_EXCEEDED_HOLD_CODE) return LIABILITY_LIMIT_EXCEEDED_HOLD_CODE;
   if (details?.reasonCode === PAYMENT_EXCEEDS_ALLOCATABLE_HOLD_CODE) return PAYMENT_EXCEEDS_ALLOCATABLE_HOLD_CODE;
+  if (details?.reasonCode === ACCRUED_INTEREST_NOT_COVERED_HOLD_CODE) return ACCRUED_INTEREST_NOT_COVERED_HOLD_CODE;
   return String(hold.holdReason);
 }
 
@@ -268,12 +277,14 @@ export async function assertNoActiveCollectionAllocationHold(
       status: 'HELD',
       ...(input.tenantId ? { tenantId: input.tenantId } : {}),
     },
-    select: { id: true, holdReason: true },
+    select: { id: true, holdReason: true, metadata: true },
   });
   if (hold) {
     throw new ConflictException({
       code: 'COLLECTION_ALLOCATION_HELD',
-      message: `Tahsilatın mahsubu bekletiliyor (${hold.holdReason}) — önce hesabına ödeme yapılan borçlu girilip mahsup tamamlanmalı`,
+      message: effectiveAllocationHoldReason(hold) === ACCRUED_INTEREST_NOT_COVERED_HOLD_CODE
+        ? 'Tahsilatın mahsubu bekletiliyor: ödeme gününe kadar işleyen faizin alacak kalemlerinde karşılandığı doğrulanamadı. Mahsup tamamlanmadan dağıtım yapılamaz.'
+        : `Tahsilatın mahsubu bekletiliyor (${hold.holdReason}) — önce hesabına ödeme yapılan borçlu girilip mahsup tamamlanmalı`,
     });
   }
 }

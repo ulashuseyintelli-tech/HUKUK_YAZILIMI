@@ -18,6 +18,7 @@ import { describeCheckPenaltyFormationRejection } from "./check-penalty-formatio
 import {
   DEBTOR_LEDGER_BALANCE_ITEM_STATUSES,
   buildDebtorLedgerBalances,
+  withholdUnverifiedAllocation,
   type DebtorLedgerItemRow,
 } from "./debtor-ledger-balance";
 import { OfficeApprovalService } from "../office-approval/office-approval.service";
@@ -6575,7 +6576,7 @@ export class CaseService {
       remainingAmount: row.remainingAmount,
       currency: String(row.currency || "TRY"),
     }));
-    return buildDebtorLedgerBalances({
+    const balances = buildDebtorLedgerBalances({
       heldCollections,
       debtorOverpayments,
       caseDebtors: caseData.debtors.map((cd: any) => ({
@@ -6588,6 +6589,8 @@ export class CaseService {
       items: caseData.claimItems as unknown as DebtorLedgerItemRow[],
       liability: { evaluations: liability.evaluations },
     });
+    // YR-4: tahsilatların anapara / faiz ayrımı doğrulanamıyorsa bu ayrımdan türeyen kalan ve fazla ödeme tutarı kesin gösterilmez.
+    return (await this.collectionService.allocationVerified(tenantId, caseId)) ? balances : withholdUnverifiedAllocation(balances);
   }
 
   /**

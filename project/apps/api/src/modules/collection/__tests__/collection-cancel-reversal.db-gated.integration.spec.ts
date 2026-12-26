@@ -12,6 +12,7 @@ import {
 } from '../dto/collection.dto';
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest';
 import { CaseDebtorLifecycleGuardService } from '../../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
+import { noAccruedInterest } from '../../../../test/interest-claim-seeds';
 import { SummaryEngineService } from '../../summary-engine/summary-engine.service';
 import { AccountingJournalWriterService } from '../../accounting-journal/accounting-journal.writer';
 import { CaseBalanceService } from '../../interest-engine/orchestration/case-balance.service';
@@ -178,6 +179,8 @@ describeWithDisposableDb('ADR-014 PR-1B CollectionService cancellation reversal 
     const summaryEngine = new SummaryEngineService(
       prisma as never,
       new TBK100AllocatorService(),
+      undefined,
+      noAccruedInterest,
     );
     await summaryEngine.onModuleInit();
     const journalWriter = new AccountingJournalWriterService(prisma as never);

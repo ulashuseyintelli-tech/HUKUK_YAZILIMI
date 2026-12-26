@@ -1,6 +1,7 @@
 import { ReportService } from "../report.service";
 
 const collectionService = {
+  allocationVerified: jest.fn().mockResolvedValue(true),
   getCollectedBreakdown: jest.fn().mockResolvedValue({ PRINCIPAL: 50 }),
 };
 
@@ -57,6 +58,7 @@ describe("PR-RE2 report passive policy", () => {
 
   it("case debt report collection sorgusunu tenant ve case scope ile yapar", async () => {
     const scopedCollectionService = {
+      allocationVerified: jest.fn().mockResolvedValue(true),
       getCollectedBreakdown: jest.fn().mockResolvedValue({ PRINCIPAL: 40 }),
     };
     const prisma: any = {

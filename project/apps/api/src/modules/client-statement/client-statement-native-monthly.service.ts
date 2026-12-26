@@ -6,6 +6,8 @@ import { OfficeApprovalService } from '../office-approval/office-approval.servic
 import { NotificationDispatcherService } from '../client-notification/notification-dispatcher.service';
 import { ACTIVE_TENANT_WHERE } from '../tenant/tenant-lifecycle';
 import { ClientStatementNativeService, type NativeStatementActor } from './client-statement-native.service';
+import { isCollectionSplitRefusal, STATEMENT_SPLIT_UNVERIFIED } from './client-statement-collection-split';
+import { ClientStatementService } from './client-statement.service';
 import { sharedInterestCheck, STATEMENT_RENEWAL_REQUIRED } from './client-statement-shared-interest';
 import { isEmptyPeriodRefusal, nativeMonthlyDedupeKey, nativeMonthlyLockKey } from './client-statement-native.contract';
 import { buildStatementAttachmentFilename, buildStatementDeliveryTokens } from './client-statement-delivery.contract';
@@ -30,7 +32,7 @@ export function resolveStatementRecipient(client: { email: string | null; contac
 export class ClientStatementNativeMonthlyService {
   constructor(private readonly prisma: PrismaService, private readonly native: ClientStatementNativeService,
     private readonly dispatcher: NotificationDispatcherService, private readonly approval: OfficeApprovalService,
-    private readonly audit: AuditService) {}
+    private readonly audit: AuditService, private readonly statements: ClientStatementService) {}
 
   /** Callers: existingTarget/process/recover and the existing H6 currency-refusal branch. */
   isEnabled(): boolean {
@@ -63,6 +65,7 @@ export class ClientStatementNativeMonthlyService {
     } catch (error) {
       if (error instanceof ForbiddenException) throw error;
       if (isEmptyPeriodRefusal(error)) return { ...base, statementSource: 'NONE', outcome: 'SKIPPED_EMPTY_PERIOD' };
+      if (isCollectionSplitRefusal(error)) return { ...base, statementSource: 'NONE', outcome: 'RECONCILIATION_REQUIRED', reason: STATEMENT_SPLIT_UNVERIFIED, periodKey: period.periodKey };
       return { ...base, statementSource: 'NONE', outcome: 'FAILED', reason: 'native-set-not-ready' };
     }
   }
@@ -156,6 +159,10 @@ export class ClientStatementNativeMonthlyService {
       if (!reopen && decision.action === 'SKIP') return { outcome: 'SKIPPED_LEDGER_CLAIM_LOST' as const, reason: decision.reason };
       // K1-B: ortak dosyanın toplam faizini taşıyan belge müvekkile gitmez; ne denenir ne bekletilir, kayıt değişmez.
       if (await sharedInterestCheck(tx, tenantId).set(current)) return { outcome: 'RECONCILIATION_REQUIRED' as const, reason: STATEMENT_RENEWAL_REQUIRED, periodKey: period.periodKey };
+      // YR-4b: anapara / faiz ayrımı doğrulanamayan belge de gitmez; ne denenir ne bekletilir, kayıt değişmez.
+      if (!await this.statements.collectionSplitVerified({ tenantId, clientId: set.clientId, caseId: null, periodStart: set.periodStart, periodEnd: set.periodEnd, documentAt: set.sourceCutAt }, tx)) {
+        return { outcome: 'RECONCILIATION_REQUIRED' as const, reason: STATEMENT_SPLIT_UNVERIFIED, periodKey: period.periodKey };
+      }
       // İlk teslim kaydı seti bağlar: set satırına da yazılır ki bu kilidi bekleyen yenileme, kaydı görmeyen eski görüntüsüyle seti kapatamasın (çakışır, 409).
       if (!row) await tx.clientStatementNativeSet.update({ where: { id: setId }, data: { status: 'ACTIVE' } });
       if (isOutboundMessagingDisabled()) {

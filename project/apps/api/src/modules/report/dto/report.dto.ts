@@ -139,19 +139,21 @@ export interface CaseDebtReportResult {
   collectionDetails: {
     totalCollected: number;
     collectionCount: number;
-    byType: Record<string, number>;
+    /** YR-4: kayıtlı mahsubun anapara / faiz ayrımı doğrulandı mı; hayırsa kırılım ve bütün kalan tutarlar null */
+    allocationVerified: boolean;
+    byType: Record<string, number> | null;
     lastCollectionDate?: string;
     /** K3-L: mahsubu BEKLETİLEN tahsilat — borçtan düşülmedi, totalCollected / collectionCount içinde DEĞİL */
     allocationHeldAmount: number;
     allocationHeldCount: number;
   };
   balance: {
-    remainingDebt: number;
-    remainingPrincipal: number;
-    remainingInterest: number;
-    remainingExpense: number;
-    remainingFee: number;
-    remainingAttorneyFee: number;
+    remainingDebt: number | null;
+    remainingPrincipal: number | null;
+    remainingInterest: number | null;
+    remainingExpense: number | null;
+    remainingFee: number | null;
+    remainingAttorneyFee: number | null;
   };
   calculationDate: string;
   generatedAt: string;
