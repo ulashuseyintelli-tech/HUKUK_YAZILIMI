@@ -514,7 +514,7 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
     if (stale) return { ...base, statementSource, outcome: 'RECONCILIATION_REQUIRED', reason: STATEMENT_RENEWAL_REQUIRED, periodKey: period.periodKey };
     // YR-4b: anapara / faiz ayrımı doğrulanamayan belge de gönderilmez ve bekletilmez.
     const split = await this.statements.collectionSplitVerified({
-      tenantId: client.tenantId, clientId: client.id, caseId: statement.caseId, periodStart: statement.periodStart, periodEnd: statement.periodEnd, documentAt: statement.createdAt,
+      tenantId: client.tenantId, clientId: client.id, caseId: statement.caseId, periodStart: statement.periodStart, periodEnd: statement.periodEnd, documentAt: statement.createdAt, statementId: statement.id,
     }).catch(() => null);
     if (split === null) return { ...base, statementSource, outcome: 'RECONCILIATION_REQUIRED', reason: 'delivery-evidence-unavailable' };
     if (!split) return { ...base, statementSource, outcome: 'RECONCILIATION_REQUIRED', reason: STATEMENT_SPLIT_UNVERIFIED, periodKey: period.periodKey };

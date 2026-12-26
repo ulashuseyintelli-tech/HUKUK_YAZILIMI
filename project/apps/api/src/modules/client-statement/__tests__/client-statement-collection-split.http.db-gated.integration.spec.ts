@@ -303,6 +303,67 @@ describeDb('YR-4b — ekstrede tahsilatın anapara / faiz ayrımı doğrulanır'
     expect(mail).toHaveBeenCalledTimes(1);
   });
 
+  describe.each<[string, object]>([
+    ['dağıtımı sonradan ters çevrilmiş', { status: 'REVERSED' }],
+    ['dağıtımı sonradan iptal edilmiş', { status: 'CANCELLED' }],
+    ['tahsilatı sonradan geri alınıp elle düzeltmeye bırakılmış', { manualReversalRequiredAt: new Date(Date.now() + 60_000) }],
+  ])('%s belge', (_label, data) => {
+    const invalidate = (collectionId: string) => db.collectionDisposition.update({ where: { collectionId }, data: data as never });
+
+    it('para birimi başına belge indirilmez', async () => {
+      const f = await seed();
+      const { id } = (await ROUTES['para birimi başına ekstre'](f)).body;
+      const pdf = () => http('get', `/client-statement-sets/${id}/pdf/TRY`);
+      expect((await pdf()).status).toBe(200);
+      await resplit(f.collectionId, WRONG);
+      expect((await pdf()).status).toBe(409);
+      await invalidate(f.collectionId);
+      const refusal = await pdf();
+      expect([refusal.status, refusal.body.code]).toEqual([409, CODE]);
+    });
+
+    it('genel ekstre gönderilmez; ekstre ve teslim kaydı değişmez', async () => {
+      const f = await seed();
+      const { id } = (await ROUTES['genel ekstre'](f)).body;
+      mail.mockRejectedValueOnce(Object.assign(new Error('kesin ret'), { responseCode: 550 }));
+      await run(f.clientId);
+      await db.clientStatementDeliveryLedger.updateMany({ where: { statementId: id }, data: { nextRetryAt: new Date(0) } });
+      await invalidate(f.collectionId);
+      mail.mockClear();
+      const before = await footprint(f.clientId);
+      expect(await retry(`/client-statements/${id}/monthly-delivery/retry`)).toEqual([201, 'RECONCILIATION_REQUIRED', REASON]);
+      expect(await footprint(f.clientId)).toBe(before);
+      expect(mail).not.toHaveBeenCalled();
+    });
+
+    it('para birimi başına belge gönderilmez', async () => {
+      process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'true';
+      const f = await seed();
+      const { id } = (await ROUTES['para birimi başına ekstre'](f)).body;
+      await invalidate(f.collectionId);
+      expect((await run(f.clientId))[0]).toMatchObject({ outcome: 'RECONCILIATION_REQUIRED', reason: REASON });
+      expect(await db.clientStatementNativeDelivery.count({ where: { setId: id } })).toBe(0);
+      expect(mail).not.toHaveBeenCalled();
+    });
+  });
+
+  it('belgeden önce geçersiz kalmış dağıtım belgede yoktur, belgeyi durdurmaz; satırının kaydı silinmiş ekstre gönderilmez', async () => {
+    const f = await seed();
+    const old = await newCase(f.clientId);
+    await claim(old.caseId, 'PRINCIPAL', 10_000, accruing(START));
+    await db.collectionDisposition.update({ where: { collectionId: await pay(old, null) }, data: { manualReversalRequiredAt: new Date('2026-10-12T00:00:00Z') } });
+    const set = await ROUTES['para birimi başına ekstre'](f);
+    expect([set.status, set.body.message]).toEqual([201, undefined]);
+    expect((await http('get', `/client-statement-sets/${set.body.id}/pdf/TRY`)).status).toBe(200);
+
+    const statement = (await ROUTES['genel ekstre'](f)).body;
+    const service = app.get(ClientStatementService);
+    const scope = { tenantId: tenant.tenantId, clientId: f.clientId, caseId: null, periodStart: period.periodStart, periodEnd: period.periodEnd, documentAt: new Date(), statementId: statement.id };
+    expect(await service.collectionSplitVerified(scope)).toBe(true);
+    await db.collectionDispositionLine.deleteMany({ where: { disposition: { collectionId: f.collectionId } } });
+    expect(await service.collectionSplitVerified(scope)).toBe(false);
+  });
+
   it('gerçek mükerrer koşu eskisi gibi mükerrer sayılır', async () => {
     const f = await seed();
     const service = app.get(ClientStatementService);

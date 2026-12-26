@@ -35,10 +35,36 @@ export interface StatementSplitScope {
   readonly periodEnd: Date;
   /** Üretilmiş belgede: belgenin kaynaklarını okuduğu an. Sonradan paylaştırılan tahsilat belgede yoktur; sonradan yapılan mahsup belgeyi bayatlatır. */
   readonly documentAt?: Date;
+  /** Satırları kayıtlı ekstrede ekstrenin kendisi: dağıtımlar satırların gösterdiği kayıttan da bulunur. */
+  readonly statementId?: string;
 }
 
 const paymentOrder = (a: { day: string; createdAt: Date; id: string }, b: { day: string; createdAt: Date; id: string }) =>
   a.day.localeCompare(b.day) || a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id);
+
+/**
+ * Üretilmiş belgenin taşıdığı tahsilatlar; belgedeki bir dağıtım artık geçerli değilse (ters çevrilmiş, iptal edilmiş, elle düzeltmeye
+ * bırakılmış ya da kaydı bulunamayan) null. Belgeden önce geçersiz kalmış dağıtım belgeye girmemiştir, sayılmaz.
+ * Caller: statementSplitVerified().
+ */
+async function documentCollections(db: Prisma.TransactionClient, scope: StatementSplitScope, documentAt: Date, where: Prisma.CollectionDispositionWhereInput): Promise<string[] | null> {
+  const select = { id: true, collectionId: true, status: true, manualReversalRequiredAt: true, updatedAt: true } as const;
+  const invalid = (row: { status: string; manualReversalRequiredAt: Date | null }) => row.status !== 'POSTED' || row.manualReversalRequiredAt !== null;
+  const rows = (await db.collectionDisposition.findMany({ where, select }))
+    .filter((row) => !(invalid(row) && (row.manualReversalRequiredAt ?? row.updatedAt) <= documentAt));
+  if (scope.statementId) {
+    const refs = await db.clientStatementLine.findMany({
+      where: { statementId: scope.statementId, statement: { tenantId: scope.tenantId }, refType: 'CollectionDispositionLine' }, select: { refId: true, sourceDispositionLineId: true },
+    });
+    const ids = [...new Set(refs.map((ref) => ref.sourceDispositionLineId ?? ref.refId))];
+    const lines = await db.collectionDispositionLine.findMany({
+      where: { id: { in: ids.filter((id): id is string => !!id) }, disposition: { tenantId: scope.tenantId } }, select: { type: true, disposition: { select } },
+    });
+    if (lines.length !== ids.length) return null;
+    rows.push(...lines.filter((line) => line.type === 'CLIENT_PAYABLE').map((line) => line.disposition));
+  }
+  return rows.some(invalid) ? null : rows.map((row) => row.collectionId);
+}
 
 /**
  * Dönemde müvekkile pay ayrılmış her tahsilatta kayıtlı faiz payı ölçülen paya kuruşu kuruşuna eşit mi? Ölçülen pay: ödeme gününe
@@ -56,17 +82,18 @@ export async function statementSplitVerified(db: Prisma.TransactionClient, balan
   const links = await db.caseClient.findMany({
     where: { clientId: scope.clientId, client: { tenantId: scope.tenantId }, ...(scope.caseId ? { caseId: scope.caseId } : {}) }, select: { id: true },
   });
-  if (links.length === 0) return true;
-  const dispositions = await db.collectionDisposition.findMany({
-    where: {
-      tenantId: scope.tenantId, status: 'POSTED', manualReversalRequiredAt: null, postedAt: { gte: scope.periodStart, lte: until },
-      ...(scope.caseId ? { caseId: scope.caseId } : {}),
-      lines: { some: { type: 'CLIENT_PAYABLE', caseClientId: { in: links.map((link) => link.id) } } },
-    },
-    select: { collectionId: true },
-    orderBy: { collectionId: 'asc' },
-  });
-  for (const collectionId of new Set(dispositions.map((d) => d.collectionId))) {
+  if (links.length === 0 && !scope.statementId) return true;
+  const where: Prisma.CollectionDispositionWhereInput = {
+    tenantId: scope.tenantId, postedAt: { gte: scope.periodStart, lte: until },
+    ...(scope.caseId ? { caseId: scope.caseId } : {}),
+    lines: { some: { type: 'CLIENT_PAYABLE', caseClientId: { in: links.map((link) => link.id) } } },
+  };
+  // Üretimde yalnız bugün geçerli dağıtımlar okunur; üretilmiş belgede belgenin KENDİ dağıtımları.
+  const collections = scope.documentAt
+    ? await documentCollections(db, scope, scope.documentAt, where)
+    : (await db.collectionDisposition.findMany({ where: { ...where, status: 'POSTED', manualReversalRequiredAt: null }, select: { collectionId: true } })).map((d) => d.collectionId);
+  if (collections === null) return false;
+  for (const collectionId of [...new Set(collections)].sort()) {
     if (!(await splitVerified(db, balances, scope, collectionId))) return false;
   }
   return true;
