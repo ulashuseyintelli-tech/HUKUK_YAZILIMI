@@ -21,6 +21,7 @@ import { CreateClientPayoutDto } from './dto/create-client-payout.dto';
 import { ClientSettlementReadService } from './client-settlement-read.service';
 import { payoutLockKey } from './payout-lock';
 import { isSameApprovalIdentity } from '../../common/approval-identity';
+import { parseSettlementAmount } from './settlement-amount';
 
 export interface CreatePayoutResult {
   created: boolean;
@@ -363,14 +364,7 @@ export class ClientPayoutService {
   }
 
   private parseAmount(raw: string | number): Prisma.Decimal {
-    let amount: Prisma.Decimal;
-    try {
-      amount = new Prisma.Decimal(raw as Prisma.Decimal.Value);
-    } catch {
-      throw new BadRequestException('geçersiz tutar');
-    }
-    if (amount.lte(0)) throw new BadRequestException('tutar pozitif olmalı');
-    return amount;
+    return parseSettlementAmount(raw, 'PAYOUT_AMOUNT_INVALID');
   }
 
   /** request() ve finalize() BİREBİR aynı şekli üretmeli — payload-hash karşılaştırması buna dayanır. */

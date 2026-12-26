@@ -79,6 +79,16 @@ describeDb('Mahsubun masraf ayağı kuralları (gerçek HTTP + tek kullanımlık
       })
     ).id;
 
+  it.each(['1.234', '0.001', '10000000000000', '0', '-5'])('kaydedilemeyecek tutar (%s) önizlemede ve uygulamada Türkçe nedenle reddedilir, iz bırakmaz', async (amount) => {
+    const before = await trace();
+    const { idempotencyKey, ...legs } = { ...offsetDto(w, 100, `hane-${amount}`), amount };
+    for (const res of [await http.post(w.adminId, '/client-offsets/preview', legs), await http.post(w.adminId, '/client-offsets', { ...legs, idempotencyKey })]) {
+      expect([res.status, res.body.code]).toEqual([400, 'OFFSET_AMOUNT_INVALID']);
+      expect(res.body.message).toMatch(/iki ondalık/);
+    }
+    expect(await trace()).toEqual(before);
+  });
+
   describe('F07 R03 K8 — yalnız dağıtım onayı verilmiş masraf', () => {
     const CASES: Array<[Approval, RegExp]> = [
       ['PENDING_APPROVAL', /dağıtım kararını onaylatın/],

@@ -306,6 +306,22 @@ describeDb('M-4/J-08 payout actor A, 168 hours and idempotency (HTTP + disposabl
     expect((await financialRows()).payouts[0].idempotencyKey).toBe(dto().idempotencyKey);
   });
 
+  it.each(['1.234', '0.001', '1e-3', '10000000000000'])('kaydedilemeyecek tutar (%s) talep açılmadan Türkçe nedenle reddedilir', async (amount) => {
+    const before = await financialRows();
+    const refused = await post('/client-payouts/request', fixture.plainUserId, dto({ amount }));
+    expect([refused.status, refused.body.code]).toEqual([400, 'PAYOUT_AMOUNT_INVALID']);
+    expect(refused.body.message).toMatch(/iki ondalık/);
+    expect(await prisma.officeApprovalRequest.count({ where: { tenantId: fixture.tenantId } })).toBe(0);
+    expect(await financialRows()).toEqual(before);
+  });
+
+  it('iki ondalık haneli tutar aynen talep edilir ve kesinleşir', async () => {
+    const id = (await post('/client-payouts/request', fixture.plainUserId, dto({ amount: '1.23' })).expect(201)).body.data.approvalRequestId;
+    await post(`/office-approvals/${id}/approve`, fixture.actorUserId, {}).expect(201);
+    await post(`/client-payouts/${id}/finalize`, actors.partner, dto({ amount: '1.23' })).expect(201);
+    expect((await financialRows()).payouts[0].amount.toString()).toBe('1.23');
+  });
+
   it.each([{ amount: '401' }, { currency: 'USD' }, { caseId: 'wrong-parent' }, { caseClientId: 'wrong-creditor' }])(
     'wrong approved amount/currency/parent is denied without effects: %j', async (change) => {
       const id = await approved();

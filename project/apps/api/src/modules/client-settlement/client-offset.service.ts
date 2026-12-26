@@ -16,6 +16,7 @@ import { ClientSettlementReadService } from './client-settlement-read.service';
 import { CreateClientOffsetDto, ReverseClientOffsetDto, PreviewClientOffsetDto } from './dto/client-offset.dto';
 import { clientOffsetLockKey } from './expense-remaining-lock';
 import { payoutLockKey } from './payout-lock';
+import { parseSettlementAmount } from './settlement-amount';
 import { syncExpenseTasksWithRemaining } from '../expense-request/expense-task-link';
 import { closeSettledExpenseApprovals } from '../expense-request/expense-settled-approvals';
 import { ExpenseSendApprovalService } from '../client-notification/expense-send-approval.service';
@@ -980,14 +981,7 @@ export class ClientOffsetService {
   }
 
   private parsePositiveAmount(raw: string): Prisma.Decimal {
-    let d: Prisma.Decimal;
-    try {
-      d = new Prisma.Decimal(raw);
-    } catch {
-      throw new BadRequestException('amount geçersiz');
-    }
-    if (!d.gt(ZERO)) throw new BadRequestException('amount > 0 olmalı');
-    return d;
+    return parseSettlementAmount(raw, 'OFFSET_AMOUNT_INVALID');
   }
 
   private idemSelect() {
