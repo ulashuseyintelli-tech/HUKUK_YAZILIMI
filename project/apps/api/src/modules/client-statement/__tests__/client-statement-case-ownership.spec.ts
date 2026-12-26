@@ -105,12 +105,25 @@ describe('resolveCaseStatementLedgerIds', () => {
 
   it('S10: kayıt iddiası olmayan satırlar (elle avans, gerçekleşen masraf, düzeltme, serbest açıklama) doğrulama istemez', async () => {
     const rows = [
-      { source: 'manual' }, { source: ' Manual ' }, { source: null }, { source: 'banka havalesi', sourceId: 'dekont' }, { type: 'ADJUST', source: 'manual_adjust' },
+      { source: 'manual' }, { source: ' Manual ' }, { source: null }, { source: 'banka havalesi' }, { source: 'elden', sourceId: ' ' }, { type: 'ADJUST', source: 'manual_adjust' },
       { type: 'DEBIT', source: 'expense_actual:k', sourceId: 'k', postingKey: 'k' }, { type: 'DEBIT', source: 'operation:haciz', sourceId: 'islem' }, { source: 'expense_payments_note' },
     ].map((over, i) => row({ id: `m${i}`, ...over }));
     const { db } = dbWith(alone, [], [], rows);
     expect((await loadCaseOwnership(db, scope))?.unverifiedSources('a')).toEqual([]);
     await expect(resolveCaseStatementLedgerIds(db, scope)).resolves.toBeNull();
+  });
+
+  it.each([
+    ['banka havalesi', { source: 'banka havalesi', sourceId: 'dekont' }], ['elden', { source: 'elden', sourceId: 'yok' }], ['tahsilat', { source: 'tahsilat', sourceId: 'yok' }],
+    ['düzeltme', { type: 'ADJUST', source: 'manual_adjust', sourceId: 'yok' }],
+    ['başka anahtarlı gerçekleşen masraf', { type: 'DEBIT', source: 'expense_actual:k', sourceId: 'baska', postingKey: 'k' }],
+    ['alacak yazılmış gerçekleşen masraf', { source: 'expense_actual:k', sourceId: 'k', postingKey: 'k' }],
+    ['alacak yazılmış işlem', { source: 'operation:haciz', sourceId: 'islem' }],
+  ])('S10 (b): kayıt numarası yazılmış satır, kaynağın adı ne olursa olsun kaydı bulunamazsa durdurur (%s)', async (_name, over) => {
+    const { db } = dbWith(alone, [], [], [row({ id: 'm', ...over })]);
+    const ownership = await loadCaseOwnership(db, scope);
+    expect([ownership?.unverifiedSources('a'), ownership?.hasOtherClient('a')]).toEqual([['UNVERIFIABLE_TEXT'], false]);
+    await expect(resolveCaseStatementLedgerIds(db, scope)).rejects.toMatchObject({ status: 409, response: { sources: ['BalanceLedger'] } });
   });
 
   it('kendi payı ve ödemesi ikinci müvekkil izi değildir', async () => {

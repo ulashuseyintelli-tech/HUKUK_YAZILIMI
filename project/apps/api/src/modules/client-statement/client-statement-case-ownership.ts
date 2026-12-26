@@ -174,7 +174,8 @@ type SourceTarget = { readonly issue: LedgerSourceIssue } | { readonly kinds: re
 
 /**
  * Bağı tanınmayan satırın (elle yazılmış, eski biçim, sistem öneki) gösterdiği kayıt ya da neden gösteremediği; kayıt iddiası yoksa null.
- * Serbest metin `source` tek başına iddia değildir; "manual" (ya da boş) kaynakta dolu `sourceId` doğrulanması gereken bir iddiadır.
+ * Serbest metin `source` tek başına iddia değildir; dolu `sourceId`, kaynağın adı ne olursa olsun doğrulanması gereken bir iddiadır.
+ * İstisna: ödeme / talep / dağıtım kaydına değil kendi anahtarına bakan gerçekleşen masraf ve işlem gideri (yalnız borç).
  */
 function statementSourceTarget(row: LedgerOwnershipRow): SourceTarget | null {
   const exact = SYSTEM_SOURCE.exec(row.source ?? '');
@@ -183,7 +184,8 @@ function statementSourceTarget(row: LedgerOwnershipRow): SourceTarget | null {
   const named = exact ?? pointed;
   const pointedId = pointed ? pointed[2] : row.sourceId?.trim();
   if (!named) {
-    return !['', 'manual'].includes(squash(row.source)) || !pointedId ? null
+    const ownKey = row.type === 'DEBIT' && (row.source === `expense_actual:${pointedId}` || !!row.source?.startsWith('operation:'));
+    return !pointedId || ownKey ? null
       : { kinds: ['EXPENSE_PAYMENT', 'EXPENSE_REQUEST', 'DISPOSITION_LINE'], id: pointedId, reversal: false };
   }
   const id = exact?.[2] || pointedId;

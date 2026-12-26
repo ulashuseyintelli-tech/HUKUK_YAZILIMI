@@ -550,6 +550,19 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     expect(balances(await statement(w.clientId))).toEqual([0, 5150]);
   });
 
+  it('S10 (b) — kayıt numarası yazılmış satır, kaynağı serbest metin de olsa kaydıyla doğrulanır', async () => {
+    const id = await paymentWithoutRow(150);
+    for (const source of ['elden', 'elle', 'manuel', 'tahsilat', 'masraf_odemesi', 'manual_credit']) {
+      await attempt([
+        [`${source}: kaydı yok`, 'CREDIT', 150, source, 'yokkayit', null],
+        [`${source}: tutarı farklı`, 'CREDIT', 999, source, id, null],
+        [`${source}: yönü farklı`, 'DEBIT', 150, source, id, null],
+        [`${source}: ödemesiyle doğrulanan`, 'CREDIT', 150, source, id, 5150],
+        [`${source}: kayıt numarası yok`, 'CREDIT', 150, source, null, 5150],
+      ]);
+    }
+  });
+
   it('S10 (c) — tamamlanmış ters kaydı olan borç geçer, tutarı tutmayan durdurur', async () => {
     const id = await paymentWithoutRow(150, true);
     await attempt([
@@ -572,6 +585,8 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
       ['elle avans', 'CREDIT', 150, 'manual', null, 5150],
       ['serbest açıklama', 'CREDIT', 150, 'banka havalesi', null, 5150],
       ['işlem kaynağı', 'DEBIT', 150, 'operation:haciz', null, 4850],
+      ['kayıt numaralı işlem kaynağı', 'DEBIT', 150, 'operation:haciz', 'islem', 4850],
+      ['sistemin gerçekleşen masrafı', 'DEBIT', 150, 'expense_actual:anahtar', 'anahtar', 4850],
     ]);
     const direct = async (over: object) => (await db.balanceLedger.create({
       data: { tenantId: w.tenantId, caseBalanceId: (await db.caseBalance.findUniqueOrThrow({ where: { caseId: w.caseId } })).id, type: 'CREDIT', amount: 150, createdAt: at('2026-10-10T10:00:00Z'), ...over } as never,
