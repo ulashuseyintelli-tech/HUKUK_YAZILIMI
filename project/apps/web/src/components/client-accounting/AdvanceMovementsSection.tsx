@@ -40,9 +40,12 @@ function movementLabel(row: AdvanceMovement) {
  *
  * Para birimi avans HESABINDAN gelir, dosyadan değil: dövizli dosyada masraf avansı TL olabilir ve hesabın para birimi sonradan
  * değişmez. Hesap yoksa dövizli dosyada kullanıcı seçer; hesap okunamadıysa (`account` yok) hareket eklenemez.
+ *
+ * `clientId`: müvekkilin sayfasında ortak dosyanın listesi o müvekkile daralır; öteki müvekkilin adı, hareketi ve tutarı gelmez (K-8).
+ * Sahip belirleyebilen kişi bütün hareketleri kendisi açar.
  */
-export function AdvanceMovementsSection({ caseId, caseCurrency, account, accountFailed = false }: {
-  caseId: string; caseCurrency: string; account: CaseBalanceInfo | undefined; accountFailed?: boolean;
+export function AdvanceMovementsSection({ caseId, clientId, caseCurrency, account, accountFailed = false }: {
+  caseId: string; clientId?: string; caseCurrency: string; account: CaseBalanceInfo | undefined; accountFailed?: boolean;
 }) {
   const cache = useQueryClient();
   const [writing, setWriting] = useState(false);
@@ -56,7 +59,9 @@ export function AdvanceMovementsSection({ caseId, caseCurrency, account, account
   const attempts = readAdvanceAttempts(scope);
   // Yanıtı ilk kez beklenen gönderim henüz belirsiz değildir; sayfa yenilendiyse yanıtı artık gelmeyecektir.
   const uncertain = attempts.filter((row) => row.state === 'UNCERTAIN' || (row.state === 'SENT' && row.key !== inFlight));
-  const query = useQuery({ queryKey: ['case-advance-ownership', caseId], queryFn: () => caseBalanceOwnerApi.get(caseId), retry: false });
+  const [showAll, setShowAll] = useState(false);
+  const only = showAll ? undefined : clientId;
+  const query = useQuery({ queryKey: ['case-advance-ownership', caseId, only ?? null], queryFn: () => caseBalanceOwnerApi.get(caseId, only), retry: false });
   const data = query.data;
   const fixedCurrency = account?.exists ? account.currency : caseCurrency === 'TRY' ? 'TRY' : null;
   const nameOf = (id: string | null) => data?.clients.find((c) => c.id === id)?.name ?? 'Bilinmeyen müvekkil';
@@ -88,10 +93,16 @@ export function AdvanceMovementsSection({ caseId, caseCurrency, account, account
               “Listeyi kontrol ettim” yalnız bu uyarıyı kapatır. Bu uyarı yalnız bu sekmede görünür.
             </p>
             {query.isError && <p>Liste okunamadı; kontrol için listeyi yenileyin.</p>}
+            {data?.narrowed && <p>Listede yalnız bu müvekkilin hareketleri var. Hareketi başka müvekkile yazdıysanız önce dosyanın bütün hareketlerini gösterin.</p>}
             <button type="button" className="mr-3 underline disabled:opacity-50" disabled={!!inFlight || query.isFetching} onClick={refresh}>Listeyi yenile</button>
             <button type="button" className="underline disabled:opacity-50" disabled={!!inFlight || !query.isSuccess || query.isFetching}
               onClick={() => { acknowledgeAdvanceAttempts(scope!); clearAdvanceRefusal(scope); setWriting(false); }}>Listeyi kontrol ettim</button>
           </div>
+        )}
+        {clientId && data?.canWrite && (data.narrowed || (showAll && data.selectionRequired)) && (
+          <button type="button" className="mb-2 text-sm text-blue-600 underline disabled:opacity-50" disabled={writing || !!assigning || !!inFlight} onClick={() => { setNotice(''); setShowAll((all) => !all); }}>
+            {data.narrowed ? 'Dosyanın bütün hareketlerini göster' : 'Yalnız bu müvekkilin hareketlerini göster'}
+          </button>
         )}
         {query.isLoading && <Spinner className="w-5 h-5" />}
         {query.isError && <p role="alert" className="text-sm text-red-600">{readRefusalText(query.error, 'Avans hareketleri yüklenemedi.')}</p>}
@@ -181,7 +192,7 @@ function MovementForm({ caseId, fixedCurrency, caseCurrency, data, scope, busy, 
   const currency = fixedCurrency ?? chosenCurrency;
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
-  const [clientId, setClientId] = useState('');
+  const [clientId, setClientId] = useState(data.narrowed ? data.clients[0]?.id ?? '' : '');
   const [error, setError] = useState('');
   // Karar 20: gider seçilen müvekkilin kullanılabilir avansını aşamaz. Yalnız bilgi verir; kararı sunucu verir.
   const { availableAdvance: available, availableAdvanceNote } = (kind !== 'credit' && data.clients.find((c) => c.id === clientId)) || {};

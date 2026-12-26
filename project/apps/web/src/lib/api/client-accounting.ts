@@ -116,7 +116,11 @@ export interface ExpenseCaseSummary {
  * Dosya için avans kaydı YOKSA `exists:false`: tutar ve para birimi taşımaz (sıfır bakiye ya da varsayılan / dosya para birimi
  * UYDURULMAZ — owner GO 2026-10-05, karar 5).
  */
-export type CaseBalanceInfo = { exists: true; balance: string; currency: string } | { exists: false };
+export type CaseBalanceInfo =
+  | { exists: true; balance: string; currency: string; advanceShared?: undefined }
+  /** S41 — ortak dosya: dosya toplamı gelmez, seçilen müvekkilin kendi avansı gelir. */
+  | { exists: true; balance: null; currency: string; advanceShared: SharedCaseAdvance }
+  | { exists: false };
 
 /**
  * G1 — dosya satırının istenen para birimi görünümündeki kapsamı (SUNUCU beyanı; UI hesaplamaz).
@@ -423,12 +427,13 @@ export const clientAccountingApi = {
    * Sunucu satır yokken `exists:false` döner (okuma satır oluşturmaz). Satır varsa tutar ve para birimi sunucudan gelmelidir;
    * eksikse sıfır / TRY uydurulmaz, hata verilir (kart "Yüklenemedi." yazar).
    */
-  async getCaseBalance(caseId: string): Promise<CaseBalanceInfo> {
-    const resp = await apiClient.get<{ exists?: boolean; balance?: string | number | null; currency?: string | null }>(
-      `/cases/${caseId}/balance`,
+  async getCaseBalance(caseId: string, clientId?: string): Promise<CaseBalanceInfo> {
+    const resp = await apiClient.get<{ exists?: boolean; balance?: string | number | null; currency?: string | null; advanceShared?: SharedCaseAdvance }>(
+      `/cases/${caseId}/balance${clientId ? `?clientId=${encodeURIComponent(clientId)}` : ''}`,
     );
     const data = resp.data;
     if (data?.exists === false) return { exists: false };
+    if (data?.advanceShared && data.currency) return { exists: true, balance: null, currency: data.currency, advanceShared: data.advanceShared };
     if (data?.balance === undefined || data.balance === null || !data.currency) {
       throw new Error('Avans bakiyesi yanıtı eksik: tutar veya para birimi yok');
     }

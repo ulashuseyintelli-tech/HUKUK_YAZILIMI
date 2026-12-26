@@ -28,7 +28,7 @@ interface BalanceData {
 
 export function BalanceWidget({ caseId, onCreateExpenseRequest, compact = false }: BalanceWidgetProps) {
   const [balance, setBalance] = useState<BalanceData | null>(null);
-  const [noAccount, setNoAccount] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -48,19 +48,21 @@ export function BalanceWidget({ caseId, onCreateExpenseRequest, compact = false 
     try {
       const data = await api.getCaseBalance(caseId);
       // B02-EK-4: sunucu "bu dosyada avans hesabı yok" der (exists:false, tutar null). Okuma hatası da sıfır bakiye de değildir.
-      const missing = (data as { exists?: boolean } | null)?.exists === false;
-      setNoAccount(missing);
-      if (missing) {
+      // S41: birden çok müvekkilli dosyada dosya toplamı yerine nedeni (balanceNotice) gelir.
+      const answer = data as { exists?: boolean; balance?: unknown; balanceNotice?: string } | null;
+      const reason = answer?.exists === false ? "Avans hesabı yok" : answer?.balance === null && answer.balanceNotice ? answer.balanceNotice : null;
+      setNotice(reason);
+      if (reason) {
         setBalance(null);
         return;
       }
       if (!data || typeof (data as BalanceData).balance !== "number") {
         throw new Error("MALFORMED_BALANCE_RESPONSE");
       }
-      setBalance(data);
+      setBalance(data as BalanceData);
     } catch (err: unknown) {
       setBalance(null);
-      setNoAccount(false);
+      setNotice(null);
       setError(toActionErrorMessage(err, "Masraf bakiyesi okunamadı."));
     } finally {
       setLoading(false);
@@ -107,12 +109,12 @@ export function BalanceWidget({ caseId, onCreateExpenseRequest, compact = false 
   }
 
   // Tutar, eşik ve "bakiye düşük" yazılmaz; bunlara bağlı masraf talebi çağrısı da açılmaz.
-  if (noAccount) {
+  if (notice) {
     return (
       <div className={`bg-white rounded-lg border flex items-center gap-2 text-gray-600 ${compact ? "px-3 py-2" : "p-4"}`}>
         <Wallet className="h-4 w-4 shrink-0" />
         <span className="text-sm font-medium" aria-hidden="true">—</span>
-        <span className="text-sm">Avans hesabı yok</span>
+        <span className="text-sm">{notice}</span>
         <button
           type="button"
           onClick={loadBalance}

@@ -292,7 +292,6 @@ describe('Müvekkil Muhasebesi sayfası — para birimi', () => {
     it('KONTROL: kayıt varsa (exists:true) tutar kendi para birimiyle yazılır', async () => {
       nav.search = 'caseId=caseT';
       accounting.getCaseBalance.mockResolvedValue({ exists: true, balance: '600', currency: 'TRY' });
-      accounting.getClientSummary.mockResolvedValue({ caseBreakdown: [{ caseId: 'caseT', advanceBalance: '600' }] });
       renderPage();
       await waitForCards();
       expect(cardValue('Masraf/Avans Bakiyesi').value).toBe('₺600,00');
@@ -302,14 +301,15 @@ describe('Müvekkil Muhasebesi sayfası — para birimi', () => {
   describe('S41 — ortak dosyada avans kartı', () => {
     beforeEach(() => {
       nav.search = 'caseId=caseT';
-      accounting.getCaseBalance.mockResolvedValue({ exists: true, balance: '1234', currency: 'TRY' });
+      // Müvekkil carisi, müvekkilin bütün dosyalarını görmeyen kişiye 403 verir; kart ona bağlı değildir.
+      accounting.getClientSummary.mockRejectedValue(new Error('Müvekkil toplamını görme yetkiniz yok.'));
     });
     const open = async (advanceShared: unknown) => {
-      accounting.getClientSummary.mockResolvedValue({ caseBreakdown: [{ caseId: 'caseT', advanceBalance: '1000', advanceShared }] });
+      accounting.getCaseBalance.mockResolvedValue({ exists: true, balance: null, currency: 'TRY', advanceShared });
       renderPage();
       await waitForCards();
-      expect(accounting.getClientSummary).toHaveBeenCalledWith('c1', 'TRY');
-      expect(sectionOf('Masraf/Avans Bakiyesi').textContent).not.toContain('1.234');
+      expect(accounting.getCaseBalance).toHaveBeenCalledWith('caseT', 'c1');
+      expect(accounting.getClientSummary).not.toHaveBeenCalled();
       return cardValue('Masraf/Avans Bakiyesi');
     };
 
@@ -322,11 +322,18 @@ describe('Müvekkil Muhasebesi sayfası — para birimi', () => {
       expect(await open({ registered: null, available: null, reason: 'Hesaplanamadı.' })).toEqual({ value: '—', sub: 'Hesaplanamadı.' });
     });
 
-    it('müvekkilin avansı okunamazsa dosya toplamı gösterilmez', async () => {
-      accounting.getClientSummary.mockRejectedValue(new Error('Bağlantı kesildi'));
+    it('müvekkilin avansı okunamazsa tutar yerine hata yazar', async () => {
+      accounting.getCaseBalance.mockRejectedValue(new Error('Bağlantı kesildi'));
       renderPage();
       await waitFor(() => expect(sectionOf('Masraf/Avans Bakiyesi').textContent).toContain('Yüklenemedi.'));
-      expect(sectionOf('Masraf/Avans Bakiyesi').textContent).not.toContain('1.234');
+    });
+
+    it('tek müvekkilli dosyada müvekkil carisi reddedilse de avans kartı tutarı gösterir', async () => {
+      accounting.getCaseBalance.mockResolvedValue({ exists: true, balance: '700', currency: 'TRY' });
+      renderPage();
+      await waitForCards();
+      expect(cardValue('Masraf/Avans Bakiyesi').value).toBe('₺700,00');
+      expect(accounting.getClientSummary).not.toHaveBeenCalled();
     });
   });
 });

@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Controller, Get, Post, Body, Param, UseGuards, Req, Headers, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, Controller, Get, Post, Body, Param, Query, UseGuards, Req, Headers, Optional } from '@nestjs/common';
 import { F03ReadGuard } from '../../common/f03-read.guard';
 import { BalanceLedgerOwnerService } from './balance-ledger-owner.service';
 import { AssignBalanceLedgerOwnerDto } from './balance-ledger-owner.dto';
@@ -14,6 +14,7 @@ import {
   CASE_EXPENSE_TOTALS_HIDDEN_NOTICE,
   caseExpenseTotalsHidden,
 } from '@/modules/client-settlement/expense-visibility';
+import { readCaseAdvanceView, SHARED_CASE_ADVANCE_NOTICE, sharedCaseAdvanceRefusal } from '@/modules/client-settlement/shared-case-advance';
 import { PrismaService } from '@/prisma/prisma.service';
 import { Request } from 'express';
 
@@ -40,9 +41,17 @@ export class CaseBalanceController {
     return this.ledgerOwners;
   }
 
+  /** Dosya ortaksa toplam yerine neden yazılır (S41 / K-8). */
+  private advanceView(tenantId: string, caseId: string, clientId?: string) {
+    if (!this.prisma) throw new Error('PrismaService yapılandırılmamış');
+    return readCaseAdvanceView(this.prisma, { tenantId, caseId, clientId });
+  }
+
   /**
    * Y-78 — yazım yetkisi ve kayıt değişmez; dosyanın bütün masraflarını göremeyen kişiye yeni bakiye (null), eşik bilgisi (null) ve
    * "yetersiz bakiye" iletisindeki mevcut tutar yerine neden döner; eski satırın para birimi uyuşmazlığı da ayrıntısız ve kodsuz döner. Denetim yazımdan sonradır.
+   * Ortak dosyada yeni bakiye herkes için dosya toplamıdır: aynı biçimde yerine neden döner (K-8). Yazım bittiği için bu okuma
+   * başarısız olursa istek hata vermez, tutar gizlenir.
    */
   private async withoutHiddenBalance<T extends { newBalance: number; isLow?: boolean }>(req: AuthRequest, caseId: string, write: () => Promise<T>) {
     const hidden = () => caseExpenseTotalsHidden(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId);
@@ -58,21 +67,32 @@ export class CaseBalanceController {
       }
       throw error;
     }
-    if (!(await hidden())) return result;
-    return { ...result, newBalance: null, ...('isLow' in result ? { isLow: null } : {}), balanceNotice: CASE_EXPENSE_TOTALS_HIDDEN_NOTICE };
+    const balanceNotice = (await hidden())
+      ? CASE_EXPENSE_TOTALS_HIDDEN_NOTICE
+      : (await this.advanceView(req.user.tenantId, caseId).catch(() => ({ shared: true }))).shared ? SHARED_CASE_ADVANCE_NOTICE : null;
+    if (!balanceNotice) return result;
+    return { ...result, newBalance: null, ...('isLow' in result ? { isLow: null } : {}), balanceNotice };
   }
 
   /**
-   * Dosya bakiyesini getir
+   * Dosya bakiyesini getir. Ortak dosyada toplam, eşik ve son hareketler yerine neden döner; `clientId` seçilmişse o müvekkilin
+   * kendi avansı `advanceShared` alanındadır (müvekkil carisiyle aynı hesap, yalnız dosya düzeyi kapılar).
+   * GET /cases/:caseId/balance?clientId=
    */
   @CaseViewScoped() // F02 P3-D3: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Get()
   async getBalance(
     @Param('caseId') caseId: string,
     @Req() req: AuthRequest,
+    @Query('clientId') clientId?: string,
   ) {
     await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
-    return this.caseBalanceService.getBalance(req.user.tenantId, caseId);
+    const balance = await this.caseBalanceService.getBalance(req.user.tenantId, caseId);
+    const { shared, advance } = await this.advanceView(req.user.tenantId, caseId, clientId);
+    if (!balance.exists || !shared) return balance;
+    return {
+      ...balance, balance: null, lowThreshold: null, isLow: null, recentLedger: [], balanceNotice: SHARED_CASE_ADVANCE_NOTICE, ...(advance ? { advanceShared: advance } : {}),
+    };
   }
 
   /**
@@ -85,18 +105,19 @@ export class CaseBalanceController {
     @Req() req: AuthRequest,
   ) {
     await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
+    if ((await this.advanceView(req.user.tenantId, caseId)).shared) throw sharedCaseAdvanceRefusal(); // müvekkilin satırları: /ownership?clientId=
     return this.caseBalanceService.getLedger(req.user.tenantId, caseId);
   }
 
   /**
    * K2-A — hareketlerin müvekkili, geçmişi ve dosyanın müvekkilleri (salt okunur)
-   * GET /cases/:caseId/balance/ownership
+   * GET /cases/:caseId/balance/ownership?clientId=
    */
   @CaseViewScoped()
   @Get('ownership')
-  async getOwnership(@Param('caseId') caseId: string, @Req() req: AuthRequest) {
+  async getOwnership(@Param('caseId') caseId: string, @Req() req: AuthRequest, @Query('clientId') clientId?: string) {
     await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
-    const ownership = await this.requireLedgerOwners().list(req.user.tenantId, caseId, req.user.id);
+    const ownership = await this.requireLedgerOwners().list(req.user.tenantId, caseId, req.user.id, clientId);
     // expense-actual ucunun AdminGuard koşulu (hesap rolü); `canWrite` ise büro konumuna bakar. Ekran içindir, ucu gevşetmez.
     return { ...ownership, canPostActualExpense: req.user.role === 'ADMIN' };
   }

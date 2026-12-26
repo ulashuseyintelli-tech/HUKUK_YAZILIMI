@@ -637,6 +637,10 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
       expect([clientScoped.payableNet, clientScoped.expensePaid, caseScopedContext.advanceBalance].map(Number)).toEqual([payable, paid, paid]);
     }
     const caseBalance = await http.get(w.adminId, `/cases/${w.caseId}/balance`);
-    expect([caseBalance.status, Number(caseBalance.body.balance)]).toEqual([200, 600]); // dosya toplamı: iki müvekkilin ödemesi
+    expect([caseBalance.status, caseBalance.body.balance]).toEqual([200, null]); // dosya toplamı ortak dosyada yazılmaz (S41 / K-8)
+    expect(Number((await db.caseBalance.findUniqueOrThrow({ where: { caseId: w.caseId } })).balance)).toBe(600); // iki müvekkilin ödemesi
+    for (const [clientId, own] of [[w.clientId, '400.00'], [b.clientId, '200.00']] as const) {
+      expect((await http.get(w.adminId, `/cases/${w.caseId}/balance?clientId=${clientId}`)).body).toMatchObject({ balance: null, advanceShared: { registered: own } });
+    }
   });
 });

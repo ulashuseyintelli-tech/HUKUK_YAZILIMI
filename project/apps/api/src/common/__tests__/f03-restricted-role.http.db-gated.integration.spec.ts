@@ -451,6 +451,21 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
           const response = await call('GET', path);
           expect({ path, status: response.status, code: response.body.code, refusals: (await sent()).refusals }).toEqual({ path, status: 403, code: 'F03_READ_ONLY', refusals: [] });
         }
+        // Ortak dosya (R06b S41): sahip tablosu okunmadan toplam yerine neden döner.
+        const other = await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Ortak' } });
+        const link = await db.caseClient.create({ data: { caseId, clientId: other.id, role: 'ORTAK_ALACAKLI' } });
+        try {
+          const shared = await call('GET', `/cases/${caseId}/balance?clientId=${other.id}`);
+          expect({ status: shared.status, body: shared.body, refusals: (await sent()).refusals }).toEqual({
+            status: 200, refusals: [],
+            body: expect.objectContaining({ balance: null, recentLedger: [], balanceNotice: expect.any(String), advanceShared: { registered: null, available: null, reason: expect.any(String) } }),
+          });
+          const ledger = await call('GET', `/cases/${caseId}/balance/ledger`);
+          expect({ status: ledger.status, code: ledger.body.code, refusals: (await sent()).refusals }).toEqual({ status: 403, code: 'ADVANCE_SHARED_CASE', refusals: [] });
+        } finally {
+          await db.caseClient.delete({ where: { id: link.id } });
+          await db.client.delete({ where: { id: other.id } });
+        }
         // Müvekkiller sayfası bağlantı için sorar: liste bu profilde kapalıdır; cevap reddedilen tablo okumadan "hayır"dır.
         const access = await call('GET', '/client-statements/review/access');
         expect({ status: access.status, body: access.body, refusals: (await sent()).refusals }).toEqual({ status: 200, body: { allowed: false }, refusals: [] });

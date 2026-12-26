@@ -4,6 +4,7 @@ import { limited } from '../../common/f03-boundary';
 import { readOnlyRefusal } from '../../common/f03-read.guard';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
+import { sharedCaseAdvanceRefusal } from '../client-settlement/shared-case-advance';
 import { loadCaseOwnership, lockCaseOwnership } from '../client-statement/client-statement-case-ownership';
 import { advanceLimits, advanceNotes, lockCaseAdvance } from './advance-sufficiency';
 import { assertAdvanceActor, clientSelectionRequired, isAdvanceActor, requireLinkedClient } from './balance-ledger-owner';
@@ -20,11 +21,20 @@ const changed = () =>
 export class BalanceLedgerOwnerService {
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService) {}
 
-  /** Caller: CaseBalanceController.getOwnership → GET /cases/:caseId/balance/ownership. */
-  async list(tenantId: string, caseId: string, userId: string) {
+  /**
+   * Ortak dosyada `clientId` verilirse yanıt o müvekkile daralır: öteki müvekkilin adı, hareketi, tutarı ve notu yer almaz (K-8).
+   * Verilmezse bütün hareketler gelir; onu yalnız sahip atayabilen mali yetkili alır. Tek müvekkilli dosya değişmez.
+   * Caller: CaseBalanceController.getOwnership → GET /cases/:caseId/balance/ownership.
+   */
+  async list(tenantId: string, caseId: string, userId: string, clientId?: string) {
     if (limited) throw readOnlyRefusal(); // kısıtlı profilin sahip tablosunu okuma hakkı yoktur
     const { balance, ownership } = await this.load(this.prisma, tenantId, caseId);
-    const rows = balance
+    const only = clientId === undefined ? undefined : requireLinkedClient(ownership, clientId);
+    const selectionRequired = clientSelectionRequired(ownership);
+    const canWrite = await isAdvanceActor(this.prisma, tenantId, userId);
+    if (selectionRequired && !only && !canWrite) throw sharedCaseAdvanceRefusal();
+    const narrowed = selectionRequired && !!only;
+    const allRows = balance
       ? await this.prisma.balanceLedger.findMany({
           where: { tenantId, caseBalanceId: balance.id },
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
@@ -35,12 +45,14 @@ export class BalanceLedgerOwnerService {
         })
       : [];
     const ownerById = new Map(ownership.ledger.map((row) => [row.id, row]));
-    const clientIds = new Set([...ownership.linkedClientIds, ...ownership.ledger.flatMap((row) => row.clientId ?? []), ...rows.flatMap((row) => row.owners.map((o) => o.clientId))]);
+    const rows = narrowed
+      ? allRows.filter((row) => ownerById.get(row.id)?.clientId === only).map((row) => ({ ...row, owners: row.owners.filter((owner) => owner.clientId === only) }))
+      : allRows;
+    const clientIds = narrowed ? new Set([only]) : new Set([...ownership.linkedClientIds, ...ownership.ledger.flatMap((row) => row.clientId ?? []), ...rows.flatMap((row) => row.owners.map((o) => o.clientId))]);
     const clients = await this.prisma.client.findMany({
       where: { tenantId, id: { in: [...clientIds] } },
       select: { id: true, displayName: true, name: true, firstName: true, lastName: true, companyName: true },
     });
-    const selectionRequired = clientSelectionRequired(ownership);
     /** Karar 20: gider sınırıyla AYNI hesap. Ortak dosya değilse, hesap yoksa ya da toplam üretilemiyorsa alan yazılmaz. */
     const availableAdvance = (clientId: string) => {
       const limits = selectionRequired && balance && ownership.linkedClientIds.has(clientId) ? advanceLimits(ownership, clientId, balance) : null;
@@ -61,9 +73,11 @@ export class BalanceLedgerOwnerService {
     return {
       caseId,
       selectionRequired,
+      /** Yalnız seçilen müvekkilin hareketleri: sahip belirleme ve düzeltme bütün hareketlerde yapılır. */
+      ...(narrowed ? { narrowed } : {}),
       ...(shortfall?.gt(0) ? { unownedShortfall: shortfall.toFixed(2) } : {}),
       /** Ekran yazım girişlerini buna göre gösterir; yetkiyi yazım uçları ayrıca uygular. */
-      canWrite: await isAdvanceActor(this.prisma, tenantId, userId),
+      canWrite,
       clients: clients.map((c) => ({
         id: c.id,
         name: c.displayName || c.companyName || c.name || [c.firstName, c.lastName].filter(Boolean).join(' ') || 'Adsız müvekkil',
@@ -74,7 +88,7 @@ export class BalanceLedgerOwnerService {
       rows: rows.map(({ owners, ...row }) => {
         // İki okuma arasında yazılmış satır bir sonraki yenilemede çözülür; o ana kadar atanamaz.
         const owner = ownerById.get(row.id) ?? { state: 'SOURCE_UNVERIFIED' as const, clientId: null };
-        return { ...row, state: owner.state, clientId: owner.clientId, assignable: owner.state === 'RECORDED' || owner.state === 'UNDETERMINED', ...(ownership.dispositionOffsetIds.has(row.id) ? { offsetInReview: true } : {}), history: owners };
+        return { ...row, state: owner.state, clientId: owner.clientId, assignable: !narrowed && (owner.state === 'RECORDED' || owner.state === 'UNDETERMINED'), ...(ownership.dispositionOffsetIds.has(row.id) ? { offsetInReview: true } : {}), history: owners };
       }),
     };
   }

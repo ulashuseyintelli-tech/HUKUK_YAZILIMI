@@ -32,6 +32,8 @@ export interface AdvanceMovement {
 export interface AdvanceOwnership {
   caseId: string;
   selectionRequired: boolean;
+  /** Ortak dosyada yalnız istenen müvekkilin hareketleri geldi; sahip belirleme ve düzeltme bütün hareketlerde yapılır. */
+  narrowed?: boolean;
   /** Sunucu kararı: bu kullanıcı hareket ekleyebilir / müvekkil belirleyebilir. */
   canWrite: boolean;
   /** Hesap rolü ADMIN mi: gerçekleşen masraf ucu ayrıca bunu ister. */
@@ -57,8 +59,9 @@ export type ExpenseActualNotification =
 const base = (caseId: string) => `/cases/${encodeURIComponent(caseId)}/balance`;
 
 export const caseBalanceOwnerApi = {
-  async get(caseId: string): Promise<AdvanceOwnership> {
-    return (await apiClient.get<AdvanceOwnership>(`${base(caseId)}/ownership`)).data;
+  /** `clientId` verilmezse bütün hareketler istenir; ortak dosyada onu yalnız sahip atayabilen kişi alır. */
+  async get(caseId: string, clientId?: string): Promise<AdvanceOwnership> {
+    return (await apiClient.get<AdvanceOwnership>(`${base(caseId)}/ownership${clientId ? `?clientId=${encodeURIComponent(clientId)}` : ''}`)).data;
   },
   async assign(caseId: string, ledgerId: string, input: { clientId: string; reason: string; documentRef: string; supersedesId?: string }) {
     return (await apiClient.post<{ id: string; clientId: string; version: number }>(`${base(caseId)}/ledger/${encodeURIComponent(ledgerId)}/owner`, input)).data;

@@ -597,6 +597,49 @@ describe('Masraf avansı hareketleri', () => {
     expect(screen.getAllByText('Avans mahsubu (incelemede)')).toHaveLength(1);
   });
 
+  describe('S41 / K-8: müvekkilin sayfasında liste o müvekkile daralır', () => {
+    const own = { ...row('kendi', 'RECORDED', 'b', [documented]), assignable: false };
+    const NARROW = { ...OWNERSHIP, narrowed: true, clients: [{ id: 'b', name: 'Müvekkil B', linked: true, availableAdvance: '200.00' }], rows: [own] };
+    const gets = () => request.mock.calls.filter(([, options]) => options?.method !== 'POST').map(([path]) => path);
+    const showFor = (narrow: unknown) => {
+      request.mockImplementation(async (path: string, options?: RequestInit) => (options?.method === 'POST' ? { ledgerId: 'yeni' } : path.includes('clientId=') ? narrow : OWNERSHIP) as never);
+      render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><AdvanceMovementsSection caseId="case-1" clientId="b" caseCurrency="TRY" account={TRY_ACCOUNT} /></QueryClientProvider>);
+    };
+    const toggle = (name: string) => screen.findByRole('button', { name });
+
+    it('yalnız seçilen müvekkil istenir; yetkili kişi bütün hareketleri kendisi açar ve geri döner', async () => {
+      showFor(NARROW);
+      expect(await screen.findByText('satır kendi')).toBeInTheDocument();
+      expect(gets()).toEqual(['/cases/case-1/balance/ownership?clientId=b']);
+      expect(screen.queryByText(/Müvekkil A/)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Müvekkili düzelt' })).toBeNull();
+      fireEvent.click(await toggle('Dosyanın bütün hareketlerini göster'));
+      expect(await screen.findByRole('button', { name: 'Müvekkili belirle' })).toBeInTheDocument();
+      expect(gets()).toContain('/cases/case-1/balance/ownership');
+      fireEvent.click(await toggle('Yalnız bu müvekkilin hareketlerini göster'));
+      await waitFor(() => expect(screen.queryByText('satır belirsiz')).toBeNull());
+    });
+
+    it('hareket ekleme formu sayfanın müvekkiliyle açılır, öteki müvekkil seçeneklerde yoktur', async () => {
+      showFor(NARROW);
+      fireEvent.click(await toggle('Hareket Ekle'));
+      expect(within(screen.getByLabelText('Hareketin müvekkili')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Müvekkil seçin', 'Müvekkil B']);
+      set(/Tutar/, '10');
+      save();
+      await waitFor(() => expect(posts().map(({ body }) => body.clientId)).toEqual(['b']));
+    });
+
+    it('yetkisi olmayan kişiye ve tek müvekkilli dosyada bütün hareketler düğmesi sunulmaz', async () => {
+      showFor({ ...NARROW, canWrite: false });
+      expect(await screen.findByText('satır kendi')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /hareketlerini göster/ })).toBeNull();
+      cleanup();
+      showFor({ ...OWNERSHIP, selectionRequired: false, clients: [OWNERSHIP.clients[1]], rows: [row('tek', 'RECORDED', 'b')] });
+      expect(await screen.findByText('satır tek')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /hareketlerini göster/ })).toBeNull();
+    });
+  });
+
   it('belgeli atama: gerekçe ve belge zorunlu; ilk atama önceki kaydı göstermez, düzeltme gösterir; tutar gönderilmez', async () => {
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'Müvekkili belirle' }));

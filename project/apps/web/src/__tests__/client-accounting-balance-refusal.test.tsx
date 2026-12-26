@@ -49,7 +49,7 @@ describe('Y-76 — avans bakiyesi kartında ret nedeni', () => {
     fetchMock.mockImplementation(async () => json(403, body));
     show();
     expect(await screen.findByText(REASON)).toBeInTheDocument();
-    expect(fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => !url.endsWith('/cases/case-1/balance'))).toEqual([]);
+    expect(fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => !url.endsWith('/cases/case-1/balance?clientId=c1'))).toEqual([]);
     expect(screen.queryByText('Yüklenemedi.')).toBeNull();
     expect(screen.queryByText(/hesabı yok/i)).toBeNull();
     expect(await screen.findByText(formatMoneyString('300', 'TRY'))).toBeInTheDocument();

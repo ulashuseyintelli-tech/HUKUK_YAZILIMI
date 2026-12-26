@@ -16,7 +16,7 @@ export interface WriteOwner {
 }
 
 /** Aynı gövde: müvekkilin yok, başka büronun ya da bu dosyaya bağlı olmadığı ayırt edilmez. */
-export function requireLinkedClient(ownership: CaseOwnership | null, clientId: unknown): string {
+export function requireLinkedClient(ownership: Pick<CaseOwnership, 'linkedClientIds'> | null, clientId: unknown): string {
   if (typeof clientId !== 'string' || !ownership?.linkedClientIds.has(clientId)) {
     throw new BadRequestException({ code: 'ADVANCE_CLIENT_INVALID', message: 'Seçilen müvekkil bu dosyaya bağlı değil.' });
   }
