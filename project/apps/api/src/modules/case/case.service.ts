@@ -100,6 +100,7 @@ import { InterestEngineService } from "../interest-engine/interest-engine.servic
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
 import type { CaseBalanceResult } from "../interest-engine/orchestration/case-balance.service";
 import { initialAddressSelection, withCaseDebtorAddressFields } from "../debtor/address-verification-basis";
+import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit, justifyForeignAddress } from "../debtor/foreign-address-selection";
 import { toCaseBalanceDisplay } from "../interest-engine/orchestration/case-balance-display";
 import { claimedInterestAmount } from "../interest-engine/assembler/claim-bucket-assembler";
 import { INTEREST_CLAIM_ITEM_TYPES } from "../interest-engine/classification/claim-item-classifier";
@@ -1305,6 +1306,8 @@ export class CaseService {
       .map((caseDebtor) => ({
         debtorId: caseDebtor.debtorId,
         selectedAddressId: caseDebtor.selectedAddressId,
+        addressReason: caseDebtor.addressReason,
+        addressBasis: caseDebtor.addressBasis,
       }));
 
     const legacyDebtorLinks = !dto.caseDebtors?.length
@@ -1338,14 +1341,16 @@ export class CaseService {
     const selectedAddressIds = Array.from(new Set(addressLinks.map((link) => link.selectedAddressId!)));
     const addresses = await this.prisma.debtorAddress.findMany({
       where: { id: { in: selectedAddressIds } },
-      select: { id: true, debtorId: true },
+      select: { id: true, debtorId: true, ...ADDRESS_ORIGIN_SELECT },
     });
-    const addressOwnerById = new Map(addresses.map((address) => [address.id, address.debtorId]));
+    const addressById = new Map(addresses.map((address) => [address.id, address]));
 
     for (const link of addressLinks) {
-      if (addressOwnerById.get(link.selectedAddressId!) !== link.debtorId) {
+      const address = addressById.get(link.selectedAddressId!);
+      if (address?.debtorId !== link.debtorId) {
         throw new NotFoundException("Adres bulunamadı veya bu borçluya ait değil");
       }
+      justifyForeignAddress(address, link as AddressJustificationInput); // R06b S21 K6: hiçbir kayıt yazılmadan reddedilir; işlemde yeniden denetlenip kayda geçer
     }
   }
 
@@ -3193,7 +3198,7 @@ export class CaseService {
           for (const caseDebtorDto of dto.caseDebtors) {
             // Adres seçilmediyse sunucu seçer; başkasının ya da elverişsiz adres varsayılan olmaz (ADR-3)
             const addresses = caseDebtorDto.selectedAddressId ? [] : await tx.debtorAddress.findMany({ where: { debtorId: caseDebtorDto.debtorId } });
-            await tx.caseDebtor.create({
+            const createdCaseDebtor = await tx.caseDebtor.create({
               data: {
                 caseId: newCase.id,
                 debtorId: caseDebtorDto.debtorId,
@@ -3209,6 +3214,11 @@ export class CaseService {
                 caseNote: caseDebtorDto.caseNote,
               } as any,
             });
+            if (caseDebtorDto.selectedAddressId) {
+              const address = await tx.debtorAddress.findUnique({ where: { id: caseDebtorDto.selectedAddressId }, select: { id: true, ...ADDRESS_ORIGIN_SELECT } });
+              const foreign = justifyForeignAddress(address, caseDebtorDto);
+              if (foreign) await this.auditService.logInTransaction(tx, foreignSelectionAudit(tenantId, "CASE_DEBTOR", createdCaseDebtor.id, userId, foreign));
+            }
           }
         }
         // Eski format (geriye uyumluluk) - sadece caseDebtors yoksa kullan

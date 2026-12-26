@@ -117,4 +117,13 @@ export class ServiceOccurrenceRecordedEventAccessor {
       recordedAt,
     };
   }
+
+  /** Muhtara bırakıldı, ancak TK 21/2 kararı beklediği için rejimi yazılmadı: süre bu olgudan hesaplanamaz (R06b S21 K7). */
+  async awaitsRegimeReview(tenantId: string, serviceOccurrenceId: string): Promise<boolean> {
+    const occurrence = await this.prisma.serviceOccurrence.findFirst({
+      where: { id: serviceOccurrenceId, tenantId, sourceCode: "MUHTARLIGA_BIRAKILDI", serviceRegimeCode: null, serviceDateRole: null },
+      select: { id: true },
+    });
+    return !!occurrence;
+  }
 }

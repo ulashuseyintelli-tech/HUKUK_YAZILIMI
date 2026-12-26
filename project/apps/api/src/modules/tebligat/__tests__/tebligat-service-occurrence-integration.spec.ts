@@ -23,6 +23,8 @@ function buildHarness(overrides: { createOccurrence?: any; appendEvent?: any } =
     },
     $transaction: jest.fn().mockImplementation(async (cb: any) => cb(prisma)),
     $queryRaw: jest.fn().mockResolvedValue([{ tk21Type: null }]), // tebligat satır kilidi
+    caseDebtor: { findFirst: jest.fn().mockResolvedValue({ debtorId: "d1" }) },
+    debtor: { findUnique: jest.fn().mockResolvedValue({ type: "INDIVIDUAL" }) }, // tereke / kamu kurumu denetimi (R06b S21 K8)
   };
   const debtorService: any = {
     syncServiceStatusInTx: jest.fn().mockResolvedValue({

@@ -204,6 +204,9 @@ export interface CaseDebtor {
   selectedAddressId?: string;
   /** Kullanıcı seçtiyse "USER"; kaynağı bilinmeyen eski taslak seçiminde boş */
   selectedAddressSource?: "USER";
+  /** Borçluya ait sayılmayan adres seçildiyse gerekçe ve dayanak */
+  addressReason?: string;
+  addressBasis?: string;
   selectedAddress?: DebtorAddress;
   prepareNotification: boolean;
   ilanenJustification?: string;

@@ -87,6 +87,15 @@ export class AddDebtorToCaseDto {
   @IsOptional()
   selectedAddressSource?: "USER";
 
+  /** Borçluya ait sayılmayan adreste zorunlu gerekçe ve dayanak (R06b S21 K6). */
+  @IsString()
+  @IsOptional()
+  addressReason?: string;
+
+  @IsString()
+  @IsOptional()
+  addressBasis?: string;
+
   @IsBoolean()
   @IsOptional()
   prepareNotification?: boolean;
@@ -145,6 +154,15 @@ export class UpdateCaseDebtorDto {
   @IsIn(["USER"])
   @IsOptional()
   selectedAddressSource?: "USER";
+
+  /** Borçluya ait sayılmayan adreste zorunlu gerekçe ve dayanak (R06b S21 K6). */
+  @IsString()
+  @IsOptional()
+  addressReason?: string;
+
+  @IsString()
+  @IsOptional()
+  addressBasis?: string;
 
   @IsBoolean()
   @IsOptional()

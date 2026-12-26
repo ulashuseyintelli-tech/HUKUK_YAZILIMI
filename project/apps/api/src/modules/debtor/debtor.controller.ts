@@ -142,14 +142,17 @@ export class DebtorController {
     @CurrentUser("id") userId: string,
     @Param("caseId") caseId: string,
     @Param("caseDebtorId") caseDebtorId: string,
-    @Body("newAddressId") newAddressId?: string
+    @Body("newAddressId") newAddressId?: string,
+    @Body("addressReason") addressReason?: string,
+    @Body("addressBasis") addressBasis?: string
   ) {
     return this.debtorService.startNewServiceAttempt(
       tenantId,
       caseId,
       caseDebtorId,
       userId,
-      newAddressId
+      newAddressId,
+      { addressReason, addressBasis }
     );
   }
 

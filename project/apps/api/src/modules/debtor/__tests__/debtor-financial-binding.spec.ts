@@ -46,6 +46,7 @@ function makeService(caseDebtor: any, collections: any[] = []) {
     collection: {
       findMany: jest.fn().mockResolvedValue(collections),
     },
+    tebligat: { findMany: jest.fn().mockResolvedValue([]) },
   };
 
   return {

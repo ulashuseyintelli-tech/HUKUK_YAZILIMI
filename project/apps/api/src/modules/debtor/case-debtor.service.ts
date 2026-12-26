@@ -8,6 +8,7 @@ import {
 } from "@nestjs/common";
 import { PrismaService } from "@/prisma/prisma.service";
 import { addressRows } from "@/common/f03-read-fields";
+import { ADDRESS_ORIGIN_SELECT, foreignSelectionAudit, justifyForeignAddress } from "./foreign-address-selection";
 import { Prisma, TebligatStatus } from "@prisma/client";
 import {
   AddDebtorToCaseDto,
@@ -159,9 +160,9 @@ export class CaseDebtorService {
     const avalForDebtorId = await this.resolveAvalBeneficiary(caseId, dto.debtorId, dto.role || "ASIL_BORCLU", dto.avalForDebtorId);
 
     await this.assertSelectedAddressBelongsToDebtor(dto.debtorId, dto.selectedAddressId);
+    const foreign = dto.selectedAddressId ? justifyForeignAddress(debtor.debtorAddresses.find((row) => row.id === dto.selectedAddressId), dto) : undefined;
 
-    // TODO: If prepareNotification is true, create notification record
-    return withCaseDebtorAddressFields(await this.prisma.caseDebtor.create({
+    const create = (db: Prisma.TransactionClient) => db.caseDebtor.create({
       data: {
         caseId,
         debtorId: dto.debtorId,
@@ -182,7 +183,16 @@ export class CaseDebtorService {
         debtor: { include: { debtorAddresses: true } },
         selectedAddress: true,
       },
-    }).catch(rethrowCaseDebtorConflict));
+    }).catch(rethrowCaseDebtorConflict);
+
+    // TODO: If prepareNotification is true, create notification record
+
+    if (!foreign) return withCaseDebtorAddressFields(await create(this.prisma));
+    return this.prisma.$transaction(async (tx) => {
+      const caseDebtor = await create(tx);
+      await this.audit.logInTransaction(tx, foreignSelectionAudit(tenantId, "CASE_DEBTOR", caseDebtor.id, actorUserId, foreign));
+      return withCaseDebtorAddressFields(caseDebtor);
+    });
   }
 
   /// <remarks>
@@ -239,10 +249,16 @@ export class CaseDebtorService {
 
     // K3-L: lehine aval bilgisi yalnız AVAL rolünde; rol AVAL'dan çıkarsa bilgi temizlenir (DB CHECK ile aynı kural).
     const effectiveRole = dto.role ?? caseDebtor.role;
-    const data: Record<string, unknown> = { ...dto };
+    const { addressReason, addressBasis, ...fields } = dto; // gerekçe ve dayanak sütun değildir, denetim kaydına yazılır
+    const data: Record<string, unknown> = { ...fields };
+    let foreign: ReturnType<typeof justifyForeignAddress>;
     // Başka adres seçmek kullanıcının açık seçimidir. Ekranın aynı adresi geri göndermesi seçim sayılmaz; kaynak değişmez.
     if (dto.selectedAddressId !== undefined && dto.selectedAddressId !== caseDebtor.selectedAddressId) {
       data.selectedAddressSource = dto.selectedAddressId ? "USER" : null;
+      const address = dto.selectedAddressId
+        ? await this.prisma.debtorAddress.findUnique({ where: { id: dto.selectedAddressId }, select: { id: true, ...ADDRESS_ORIGIN_SELECT } })
+        : null;
+      foreign = justifyForeignAddress(address, { addressReason, addressBasis });
     }
     if (dto.avalForDebtorId !== undefined) {
       data.avalForDebtorId = await this.resolveAvalBeneficiary(
@@ -255,7 +271,7 @@ export class CaseDebtorService {
       data.avalForDebtorId = null;
     }
 
-    const result = await this.prisma.caseDebtor.update({
+    const update = (db: Prisma.TransactionClient) => db.caseDebtor.update({
       where: { id: caseDebtorId },
       data,
       include: {
@@ -263,6 +279,13 @@ export class CaseDebtorService {
         selectedAddress: true,
       },
     });
+    const result = foreign
+      ? await this.prisma.$transaction(async (tx) => {
+          const updated = await update(tx);
+          await this.audit.logInTransaction(tx, foreignSelectionAudit(tenantId, "CASE_DEBTOR", caseDebtorId, actor?.userId, foreign!));
+          return updated;
+        })
+      : await update(this.prisma);
 
     // DBND-D2: role/liabilityAmount dahil değişen alanlar audit'e yazılır; gerçek değişiklik
     // yoksa (fieldDiff boş) audit YOK.

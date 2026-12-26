@@ -15,6 +15,7 @@ import { JwtAuthGuard } from "@/modules/auth/guards/jwt-auth.guard";
 import { CaseViewScopedBy, CaseViewScopedByObject } from "@/modules/case/case-view-scope.guard";
 import { CaseViewScopeService, requireCaseViewScope } from "@/modules/case/case-view-scope.service";
 import { ViewerWriteDenyGuard } from "@/modules/auth/guards/viewer-write-deny.guard";
+import type { AddressJustificationInput } from "./foreign-address-selection";
 import { AddressService, AddressEligibilityDto, UpdateAddressDto, TK21_2RecordDto, AddressRiskFlagType } from "./address.service";
 import { DebtorCaseViewScoped } from "./debtor-case-view-scope.guard";
 
@@ -128,6 +129,13 @@ export class AddressController {
     @Param("flag") flag: AddressRiskFlagType
   ) {
     return this.addressService.removeRiskFlag(req.user.tenantId, addressId, flag);
+  }
+
+  /** Karar penceresi: kullanıcı bu adres için karar yazabilir mi (R06b S21 K2). */
+  @DebtorCaseViewScoped("addressId", "address") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
+  @Get("addresses/:addressId/eligibility")
+  async getEligibilityContext(@Request() req: any, @Param("addressId") addressId: string) {
+    return this.addressService.getEligibilityContext(req.user.tenantId, addressId, req.user.id);
   }
 
   /** Tebligata elverişlilik ve TK 21/2 uygulanabilirliği kararı (FINAL R04 ADR-3); gerekçe zorunlu, önceki karar geçmişte kalır. */
@@ -278,12 +286,14 @@ export class AddressController {
   async setActiveAddress(
     @Request() req: any,
     @Param("caseDebtorId") caseDebtorId: string,
-    @Body() body: { addressId: string }
+    @Body() body: { addressId: string } & AddressJustificationInput
   ) {
     await this.addressService.setActiveAddress(
       req.user.tenantId,
       caseDebtorId,
-      body.addressId
+      body.addressId,
+      body,
+      req.user.id
     );
     return { success: true };
   }

@@ -2030,6 +2030,8 @@ export default function NewCasePage() {
           notificationMode: cd.notificationMode,
           selectedAddressId: cd.selectedAddressId,
           selectedAddressSource: cd.selectedAddressSource,
+          addressReason: cd.addressReason,
+          addressBasis: cd.addressBasis,
           prepareNotification: cd.prepareNotification,
           ilanenJustification: cd.ilanenJustification,
           caseNote: cd.caseNote,

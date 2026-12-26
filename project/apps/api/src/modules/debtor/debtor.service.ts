@@ -17,10 +17,10 @@ import { lockTaskProducerActor } from "../task/task-producer-actor";
 import { lockProducerTask, reopenOperationalTask } from "../task/operational-task-reopen";
 import { CaseViewScopeService, requireCaseViewScope } from "@/modules/case/case-view-scope.service";
 import { normalizePersonName } from "@/common/name-match.util";
-import { Prisma, type AddressSource, type AddressType as CanonicalAddressType, type Task } from "@prisma/client";
+import { Prisma, type AddressSource, type AddressType as CanonicalAddressType, type DebtorAddress, type Task, type TebligatType } from "@prisma/client";
 import { partyDb, type PartyWriteTxContext } from "@/common/party-write-tx";
 // RFA-006: adres dedup (normalize + hash); tüm write yolları ortak helper kullanır.
-import { computeAddressHash, findOrCreateDebtorAddress } from "@/common/address-hash.util";
+import { computeAddressHash, findOrCreateDebtorAddress, foldField } from "@/common/address-hash.util";
 // Gate-4: TCKN/VKN format+checksum (tek-kaynak; OCR/import/Party Registry ile ortak helper).
 import { isValidTckn, isValidVkn } from "@/common/identity-validation.util";
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
@@ -60,9 +60,12 @@ import {
   withAddressVerificationBasis,
   typeColumnsFor,
 } from "./address-verification-basis";
+import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit, foreignSelectionOf, justifyForeignAddress } from "./foreign-address-selection";
 import { addressFullText, deleteDebtorAddress, editDebtorAddress, recordAddressHistory } from "./address-edit";
 import { AddressLegalStatus, typeDerivedFields } from "./address-legal-rules";
 import { DELIVERY_STATUSES, TEBLIGAT_SYNC_NOTE, TK212_WITHDRAWAL_NOTE, isSourceKnown, loadServiceStatusHistory, lockHistoryAddress, lockServiceStatus, serviceStateFrom, type ServiceState } from "./service-status-history";
+import { AWAITING_TK21_2_REVIEW, describeTk212Review, separateReviewOf, type Tk212Review } from "./tk212-review";
+import { debtorLinkOf, TO_DEBTOR_TYPES } from "./tebligat-debtor-link";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort — bkz. Safe çağrı deseni).
 import {
@@ -219,6 +222,7 @@ export type DebtorIssueCode =
   | "NO_CONTACT"
   | "SERVICE_NOT_STARTED"
   | "SERVICE_STUCK"
+  | "TK21_2_REVIEW"
   | "RETURN_REASON_MISSING"
   | "DELIVERED_DATE_MISSING"
   | "SERVICE_FAILED"
@@ -252,6 +256,8 @@ export interface DebtorListItemDTO {
   serviceLabel: string;
   /** Tebliğ tarihi */
   deliveredAt?: string;
+  /** Muhtara bırakıldı, TK 21/2 incelemesi bekliyor: olası son gün ve nedeni. Kesin tebliğ tarihi değildir (R06b S21 K7) */
+  tk21_2Review?: Tk212Review;
   /**
    * ⚠️ LEGACY COMPATIBILITY ALANI — değiştirilmez. GERÇEK bir kesinleşme OLGUSU DEĞİLDİR;
    * yalnız tebliğ + sabit 7 gün (eski/kaba bir TAHMİN) formülüdür, itiraz/durdurucu-etki/
@@ -321,6 +327,8 @@ export interface DebtorDetailDTO extends DebtorListItemDTO {
   selectedAddressId?: string;
   /** Adresi kim seçti: SYSTEM | USER | UNKNOWN (kayıtlı değil); adres seçili değilse yok */
   selectedAddressSource?: string;
+  /** Borçluya ait sayılmayan adres seçilirken yazılan gerekçe ve dayanak */
+  selectedAddressJustification?: { addressReason: string; addressBasis: string; selectedAt: string };
   service: ServiceDTO;
   assets: AssetsDTO;
   riskFlags: string[];
@@ -392,6 +400,7 @@ const DebtorIssueLabelMap: Record<DebtorIssueCode, string> = {
   NO_CONTACT: "İletişim bilgisi yok",
   SERVICE_NOT_STARTED: "Tebligat başlatılmadı",
   SERVICE_STUCK: "Tebligat takılı (7+ gün)",
+  TK21_2_REVIEW: "Muhtara bırakıldı; inceleme bekliyor",
   RETURN_REASON_MISSING: "İade sebebi girilmedi",
   DELIVERED_DATE_MISSING: "Tebliğ tarihi eksik",
   SERVICE_FAILED: "Tebligat başarısız",
@@ -1586,7 +1595,11 @@ export class DebtorService {
     if (!cd) return null; // hedef CaseDebtor yok → NO-OP
 
     const fromStatus = cd.serviceStatus || "NOT_STARTED";
-    const targetAddressId = params.addressId ?? cd.selectedAddressId ?? null;
+    // Adres satırına bağlanmamış tebligat, metni aynı olan adresin denemesidir; metin verilmişse borçluda seçili adres onun yerine geçmez.
+    const written = !params.addressId && params.addressText ? foldField(params.addressText) : null;
+    const targetAddressId = written
+      ? (await tx.debtorAddress.findMany({ where: { debtorId: cd.debtor.id }, orderBy: { createdAt: "asc" } })).find((row: DebtorAddress) => foldField(addressFullText(row)) === written)?.id ?? null
+      : params.addressId ?? cd.selectedAddressId ?? null;
     const actionDate = params.actionDate ?? new Date();
 
     await tx.caseDebtor.update({
@@ -1604,7 +1617,7 @@ export class DebtorService {
     const address = targetAddressId ? await lockHistoryAddress(tx, targetAddressId) : null;
     const addressId = address ? targetAddressId : null;
     const addressType: string | null = address?.type ?? null;
-    const addressText = address ? [address.street, address.district, address.city].filter(Boolean).join(", ") : targetAddressId ? params.addressText ?? null : null;
+    const addressText = address ? [address.street, address.district, address.city].filter(Boolean).join(", ") : targetAddressId || written ? params.addressText ?? null : null;
 
     await tx.serviceHistory.create({
       data: {
@@ -2241,11 +2254,13 @@ export class DebtorService {
     const scope = await this.debtorViewScope(tenantId, actorUserId); // FINAL R04 8-A: eş kaydın adresi yalnız görünen borçludan
     // Transform to DTOs and calculate issues
     const items: DebtorListItemDTO[] = [];
-    
+    const reviews = await this.tk212Reviews(tenantId, caseId, caseDebtors);
+
     for (const cd of caseDebtors) {
       const debtor = cd.debtor;
       const { address } = effectiveDebtorAddress(cd, debtor.debtorAddresses);
-      const issues = this.calculateDebtorIssues(cd, debtor, address);
+      const tk21_2Review = reviews.get(cd.id);
+      const issues = this.calculateDebtorIssues(cd, debtor, address, tk21_2Review);
       const alertLevel = this.getMaxAlertLevel(issues);
       const serviceStatus = (cd.serviceStatus as ServiceStatus) || "NOT_STARTED";
 
@@ -2308,8 +2323,9 @@ export class DebtorService {
         addressShort: address ? `${address.district || ""}/${address.city || ""}`.replace(/^\//, "") : undefined,
         selectedAddressWarning: addressSelectionFields(cd, debtor.debtorAddresses).selectedAddressWarning,
         serviceStatus,
-        serviceLabel: this.computeServiceLabel(serviceStatus, cd),
+        serviceLabel: this.serviceLabelOf(serviceStatus, cd, tk21_2Review),
         deliveredAt: cd.deliveredAt?.toISOString(),
+        tk21_2Review,
         finalizationDate,
         finalizationRequestEligibleDate,
         finalizationEligibilitySource,
@@ -2369,7 +2385,8 @@ export class DebtorService {
 
     const debtor = caseDebtor.debtor;
     const { address } = effectiveDebtorAddress(caseDebtor, debtor.debtorAddresses);
-    const issues = this.calculateDebtorIssues(caseDebtor, debtor, address);
+    const tk21_2Review = (await this.tk212Reviews(tenantId, caseId, [caseDebtor])).get(caseDebtor.id);
+    const issues = this.calculateDebtorIssues(caseDebtor, debtor, address, tk21_2Review);
     const alertLevel = this.getMaxAlertLevel(issues);
     const serviceStatus = (caseDebtor.serviceStatus as ServiceStatus) || "NOT_STARTED";
     const financialSummary = await this.buildCaseDebtorFinancialSummary(tenantId, caseId, caseDebtor.id);
@@ -2422,8 +2439,10 @@ export class DebtorService {
       })),
       selectedAddressId: caseDebtor.selectedAddressId || undefined,
       ...addressSelectionFields(caseDebtor, debtor.debtorAddresses),
+      selectedAddressJustification: await foreignSelectionOf(this.prisma, tenantId, caseDebtor.id, caseDebtor.selectedAddress),
       serviceStatus,
-      serviceLabel: this.computeServiceLabel(serviceStatus, caseDebtor),
+      serviceLabel: this.serviceLabelOf(serviceStatus, caseDebtor, tk21_2Review),
+      tk21_2Review,
       finalizationDate,
       finalizationRequestEligibleDate,
       finalizationEligibilitySource,
@@ -2609,7 +2628,8 @@ export class DebtorService {
   private calculateDebtorIssues(
     caseDebtor: any,
     debtor: any,
-    address: any
+    address: any,
+    review?: Tk212Review
   ): DebtorIssue[] {
     const issues: DebtorIssue[] = [];
 
@@ -2650,7 +2670,12 @@ export class DebtorService {
     // Service status checks
     const status = caseDebtor.serviceStatus || "NOT_STARTED";
     
-    if (status === "NOT_STARTED") {
+    // Muhtara bırakılmış evrak için "başlatılmadı" / "takılı" yanlış olur; süre işliyor olabilir (R06b S21 K7).
+    if (review) {
+      issues.push({ code: "TK21_2_REVIEW", level: "DANGER", label: `${DebtorIssueLabelMap.TK21_2_REVIEW}. ${review.text}` });
+    }
+
+    if (status === "NOT_STARTED" && !review) {
       issues.push({
         code: "SERVICE_NOT_STARTED",
         level: "DANGER",
@@ -2658,7 +2683,7 @@ export class DebtorService {
       });
     }
 
-    if (status === "SENT" && caseDebtor.sentAt) {
+    if (status === "SENT" && caseDebtor.sentAt && !review) {
       const daysSinceSent = Math.floor(
         (Date.now() - new Date(caseDebtor.sentAt).getTime()) / (1000 * 60 * 60 * 24)
       );
@@ -2706,6 +2731,55 @@ export class DebtorService {
     }
 
     return issues;
+  }
+
+  /**
+   * Dosya borçlularının inceleme bekleyen muhtar sonuçları; birden çoksa olası son günü en yakın olan. Borçlu bağı olmayan eski tebligat,
+   * borçlusu belliyse onda (debtorLinkOf), değilse dosyanın bütün etkin borçlularında gösterilir: süre hiçbirinde gizlenmez.
+   */
+  private async tk212Reviews(tenantId: string, caseId: string, caseDebtors: { id: string; lifecycleStatus: string }[]): Promise<Map<string, Tk212Review>> {
+    const reviews = new Map<string, Tk212Review>();
+    if (!caseDebtors.length) return reviews;
+    const ids = caseDebtors.map((cd) => cd.id);
+    const rows = await this.prisma.tebligat.findMany({
+      where: { tenantId, ...AWAITING_TK21_2_REVIEW, OR: [{ caseDebtorId: { in: ids } }, { caseId, caseDebtorId: null, tebligatType: { in: [...TO_DEBTOR_TYPES] as TebligatType[] } }] },
+    });
+    for (const row of rows) {
+      const review = await describeTk212Review(this.prisma, this.legalPeriodCalculationService, tenantId, row);
+      const owner = row.caseDebtorId ?? (await debtorLinkOf(this.prisma, tenantId, row))?.id;
+      for (const id of owner ? [owner] : caseDebtors.filter((cd) => cd.lifecycleStatus === "ACTIVE").map((cd) => cd.id)) {
+        const other = reviews.get(id);
+        if (!other || (review.possibleLastDay && (!other.possibleLastDay || review.possibleLastDay < other.possibleLastDay))) reviews.set(id, review);
+      }
+    }
+    return reviews;
+  }
+
+  /**
+   * Elle durum ekranı da muhtara bırakılan evrakta TK 21/2 kararı olmadan ya da tereke / kamu kurumu borçlusunda kesin tebliğ yazamaz
+   * (R06b S21 K7, K8): hiçbir şey yazılmaz, olası son gün söylenir ve posta sonucu akışına yönlendirilir.
+   */
+  private async assertMuhtarWritable(
+    tx: Prisma.TransactionClient, tenantId: string, link: { id: string; caseId: string; debtorId: string }, addressId: string | null, date: Date | null,
+  ): Promise<void> {
+    const tebligat = { caseId: link.caseId, caseDebtorId: link.id, tebligatType: "ODEME_EMRI" as const };
+    const mernis = await tx.debtorAddress.findMany({ where: { debtorId: link.debtorId, type: "MERNIS", ...(addressId && { id: addressId }) } });
+    const undecided = mernis.find((row) => row.tk21_2Eligibility !== "APPLICABLE");
+    const separate = await separateReviewOf(tx, tenantId, tebligat);
+    if (!separate && !undecided) return;
+    if (!separate && !addressId) throw new BadRequestException("Evrakın bırakıldığı adresi seçin; MERNİS adresinde TK 21/2 kararı aranır.");
+    const review = await describeTk212Review(tx, this.legalPeriodCalculationService, tenantId, {
+      ...tebligat, addressId, addressType: undecided ? "MERNIS" : "BILINEN", addressText: undecided ? addressFullText(undecided) : "", pttResultDate: date,
+    });
+    throw new BadRequestException({
+      code: "MUHTAR_REVIEW_REQUIRED",
+      message: `Muhtara bırakıldı durumu ve tebliğ tarihi buradan kesin yazılmaz; kayıt yapılmadı. ${review.text}${separate ? "" : " Evrakın posta sonucunu Tebligat kartından girin; olası süre ve inceleme görevi orada izlenir."}`,
+    });
+  }
+
+  /** Kayıtlı durum değişmez (kesin tebliğ yazılmadı); yalnız "başlatılmadı" yerine evrakın muhtarda olduğu söylenir. */
+  private serviceLabelOf(status: ServiceStatus, caseDebtor: any, review?: Tk212Review): string {
+    return review && ["NOT_STARTED", "READY", "SENT"].includes(status) ? "Muhtara bırakıldı — inceleme bekliyor" : this.computeServiceLabel(status, caseDebtor);
   }
 
   private getMaxAlertLevel(issues: DebtorIssue[]): AlertLevel {
@@ -2954,6 +3028,9 @@ export class DebtorService {
         if (!currentStatus) throw new NotFoundException("Borçlu bulunamadı");
         assertTransition(currentStatus);
         if (addressId && !(await lockHistoryAddress(tx, addressId))) addressId = null; // bu arada silinmiş; metni ve türü satırda kalır
+        // Önceden yazılmış muhtar kaydının tebliğ tarihine dokunmayan düzeltme (not, takip no) yeni bir kesin yazım değildir.
+        const redates = currentStatus !== "MUHTAR" || (!!deliveredAt && deliveredAt.getTime() !== caseDebtor.deliveredAt?.getTime());
+        if (newStatus === "MUHTAR" && redates) await this.assertMuhtarWritable(tx, tenantId, caseDebtor, addressId, deliveredAt);
 
         // Verilmeyen alan yazılmaz; eşzamanlı yazımın değeri eski okumayla ezilmez
         await tx.caseDebtor.update({
@@ -3077,7 +3154,8 @@ export class DebtorService {
     caseId: string,
     caseDebtorId: string,
     userId: string,
-    newAddressId?: string
+    newAddressId?: string,
+    given: AddressJustificationInput = {}
   ): Promise<DebtorDetailDTO> {
     await this.requireCaseDebtorLifecycleGuard().assertActiveByCaseDebtorId(
       tenantId,
@@ -3120,11 +3198,13 @@ export class DebtorService {
             debtorId: caseDebtor.debtorId,
             debtor: { tenantId },
           },
-          select: { id: true },
+          select: { id: true, ...ADDRESS_ORIGIN_SELECT },
         });
         if (!ownedAddress) {
           throw new NotFoundException("Adres bulunamadı veya bu borçluya ait değil");
         }
+        const foreign = justifyForeignAddress(ownedAddress, given);
+        if (foreign) await this.audit.logInTransaction(tx, foreignSelectionAudit(tenantId, "CASE_DEBTOR", caseDebtorId, userId, foreign));
       }
 
       // Create history record

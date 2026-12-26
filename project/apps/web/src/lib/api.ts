@@ -864,7 +864,12 @@ class ApiClient {
     });
   }
 
-  /** Tebligata elverişlilik ve TK 21/2 kararı; gerekçe zorunlu */
+  /** Karar penceresi: kullanıcı karar yazabilir mi */
+  async getAddressEligibility(addressId: string) {
+    return this.request<AddressEligibilityContextDTO>(`/addresses/${addressId}/eligibility`);
+  }
+
+  /** Tebligata elverişlilik ve TK 21/2 kararı; gerekçe zorunlu, yalnız görevli avukat */
   async decideAddressEligibility(addressId: string, data: AddressEligibilityDTO) {
     return this.request<AddressDTO>(`/addresses/${addressId}/eligibility`, {
       method: "PUT",
@@ -888,12 +893,12 @@ class ApiClient {
     });
   }
 
-  async setActiveAddress(caseDebtorId: string, addressId: string) {
+  async setActiveAddress(caseDebtorId: string, addressId: string, justification?: AddressJustification) {
     return this.request<{ success: boolean }>(
       `/case-debtors/${caseDebtorId}/active-address`,
       {
         method: "POST",
-        body: JSON.stringify({ addressId }),
+        body: JSON.stringify({ addressId, ...justification }),
       }
     );
   }
@@ -2132,6 +2137,8 @@ class ApiClient {
   }
 
   async recordPttResult(id: string, data: {
+    /** Yalnız borçlu bağı olmayan eski tebligatta: sonucun ait olduğu dosya borçlusu */
+    caseDebtorId?: string;
     pttResult: TebligatPttResult;
     pttResultDate?: string;
     pttResultNote?: string;
@@ -4287,6 +4294,12 @@ export type TebligatStatus = 'HAZIRLANDI' | 'GONDERILDI' | 'TESLIM_EDILDI' | 'IA
 export type TebligatPttResult = 'TESLIM_EDILDI' | 'AYNI_KONUTTA_TESLIM' | 'ISYERINDE_TESLIM' | 'ADRESTE_BULUNAMADI' | 'TASINMIS' | 'ADRES_YETERSIZ' | 'BINA_YIKILMIS' | 'ADRES_KAPALI' | 'IMTINA' | 'MUHTARLIGA_BIRAKILDI' | 'VEFAT' | 'TANIMIYOR' | 'DIGER';
 export type TebligatNextAction = 'MERNIS_TEBLIGAT' | 'ILANEN_TEBLIGAT' | 'TEBLIG_TAMAMLANDI' | 'YENI_ADRES_ARA' | 'BEKLE';
 
+/** TK 21/2 incelemesi bekleyen sonucun olası son günü ve açıklaması; kesin süre değildir */
+export interface Tk212ReviewDTO {
+  possibleLastDay: string | null;
+  text: string;
+}
+
 export interface Tebligat {
   id: string;
   caseId: string;
@@ -4315,6 +4328,7 @@ export interface Tebligat {
   nextAction?: TebligatNextAction;
   /** Posta sonucu kayıtlı "TK 21/2 uygulanamaz" kararıyla çelişiyor: sonuç incelenip yeniden girilir */
   tk21_2ReviewRequired?: boolean;
+  tk21_2Review?: Tk212ReviewDTO;
   notes?: string;
   createdAt: string;
 }
@@ -5347,6 +5361,7 @@ export type DebtorIssueCode =
   | "NO_CONTACT"
   | "SERVICE_NOT_STARTED"
   | "SERVICE_STUCK"
+  | "TK21_2_REVIEW"
   | "RETURN_REASON_MISSING"
   | "DELIVERED_DATE_MISSING"
   | "SERVICE_FAILED"
@@ -5386,6 +5401,8 @@ export interface DebtorListItemDTO {
   serviceLabel: string;
   /** Tebliğ tarihi - hukuki süreler için kritik */
   deliveredAt?: string;
+  /** Muhtara bırakıldı, TK 21/2 incelemesi bekliyor: olası son gün ve nedeni */
+  tk21_2Review?: Tk212ReviewDTO;
   /**
    * ⚠️ LEGACY COMPATIBILITY ALANI — değiştirilmez. GERÇEK bir kesinleşme olgusu DEĞİLDİR;
    * yalnız tebliğ + sabit 7 gün (eski/kaba bir tahmin), itiraz/durdurucu-etki gibi hiçbir
@@ -5499,6 +5516,24 @@ export interface AddressEligibilityDTO extends Pick<AddressLegalStatusDTO, "serv
   basis: string;
   /** Kararı verenin gördüğü adres kaydının zamanı */
   expectedUpdatedAt: string;
+}
+
+/** Borçluya ait sayılmayan adres kullanılırken yazılan gerekçe ve dayanak */
+export interface AddressJustification {
+  addressReason?: string;
+  addressBasis?: string;
+}
+
+export interface AddressEligibilityContextDTO {
+  /** Kullanıcı borçlunun dosyasında görevli avukat mı; değilse karar yazamaz */
+  canDecide: boolean;
+  /** Adresin geçerli kararı yokken aynı metnin önceki kararı; yalnız gösterilir, yeni karar gerekir */
+  previousDecision?: {
+    serviceEligibility: "ELIGIBLE" | "NOT_ELIGIBLE" | null;
+    tk21_2Eligibility: "APPLICABLE" | "NOT_APPLICABLE" | null;
+    basis: string | null;
+    decidedAt: string | null;
+  };
 }
 
 /** Adresin değişiklikten önceki hâli */
@@ -5766,6 +5801,8 @@ export interface DebtorDetailDTO extends DebtorListItemDTO {
   selectedAddressSource?: "SYSTEM" | "USER" | "UNKNOWN";
   /** Seçili adres elverişsizse ya da borçlununki sayılmıyorsa ne kullanıldığı ve nedeni */
   selectedAddressWarning?: string;
+  /** Borçluya ait sayılmayan adres seçilirken yazılan gerekçe ve dayanak */
+  selectedAddressJustification?: AddressJustification & { selectedAt: string };
   service: ServiceDTO;
   assets: AssetsDTO;
   riskFlags: string[];

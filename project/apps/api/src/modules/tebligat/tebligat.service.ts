@@ -2,15 +2,24 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   Logger,
+  Optional,
 } from "@nestjs/common";
-import { DebtorType, Prisma, Tebligat } from "@prisma/client";
+import { Prisma, Tebligat } from "@prisma/client";
 import { randomUUID } from "crypto";
 import { PrismaService } from "../../prisma/prisma.service";
 import { limited } from "@/common/f03-boundary";
 import { DebtorService } from "../debtor/debtor.service";
 import { addressFullText } from "../debtor/address-edit";
+import { AuditService } from "../audit/audit.service";
+import { addressVerificationFields } from "../debtor/address-verification-basis";
+import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit, justifyForeignAddress } from "../debtor/foreign-address-selection";
 import { DELIVERY_STATUSES } from "../debtor/service-status-history";
+import { AWAITING_TK21_2_REVIEW, awaitsTk212Review, describeTk212Review, separateReviewOf, tk212DecisionOf } from "../debtor/tk212-review";
+import { CHOOSE_DEBTOR, debtorLinkOf, isThirdPartyNotice, TO_DEBTOR_TYPES } from "../debtor/tebligat-debtor-link";
+import { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
+import { closeTk212ReviewTask, openTk212ReviewTask } from "./tk212-review-task";
 import { foldField } from "@/common/address-hash.util";
 import { UetsService } from "./uets.service"; // PR-S1: UETS/KEP teslim durumu sorgulama
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
@@ -69,14 +78,6 @@ export const ELECTRONIC_DELIVERY_TO_TEBLIGAT_STATUS: Record<string, TebligatStat
   HATA: TebligatStatus.IPTAL,
 };
 
-/** Kayıtlı "TK 21/2 uygulanamaz" kararı nedeniyle rejimi ve tarihi yazılmamış posta sonucu (recordPttResult): insan incelemesi bekler. */
-const AWAITING_TK21_2_REVIEW = {
-  status: TebligatStatus.MUHTARLIGA_BIRAKILDI,
-  pttResult: TebligatPttResult.MUHTARLIGA_BIRAKILDI,
-  tk21Type: null,
-  nextAction: null,
-};
-
 @Injectable()
 export class TebligatService {
   private readonly logger = new Logger(TebligatService.name);
@@ -93,7 +94,9 @@ export class TebligatService {
     private uetsService: UetsService, // PR-S1: UETS/KEP teslim durumu
     private caseDebtorLifecycleGuard: CaseDebtorLifecycleGuardService,
     private serviceOccurrenceService: ServiceOccurrenceService, // DEBTOR-OF01-HISTORY-P03
-    private domainEventIngestService: DomainEventIngestService // DEBTOR-OF01-HISTORY-P03
+    private domainEventIngestService: DomainEventIngestService, // DEBTOR-OF01-HISTORY-P03
+    @Optional() private readonly audit?: AuditService, // yoksa borçluya ait sayılmayan adrese tebligat yazılamaz (R06b S21 K6)
+    @Optional() private readonly legalPeriods?: LegalPeriodCalculationService, // yoksa olası süre "hesaplanamadı" diye söylenir (R06b S21 K7)
   ) {}
 
   /// <remarks>
@@ -150,14 +153,15 @@ export class TebligatService {
   /**
    * Liste satırına `tk21_2ReviewRequired` ekler: posta sonucu "TK 21/2 uygulanamaz" kararıyla çelişiyor, ekran sonucu yeniden girdirir.
    * İki hâl: rejim karar yüzünden hiç yazılmadı, ya da rejim yazıldıktan sonra bu karar verildi. İkincisi kararı okur; kısıtlı profil
-   * kararı okuyamaz ve posta sonucu da yazamaz, orada yalnız birincisi işaretlenir.
+   * kararı okuyamaz ve posta sonucu da yazamaz, orada yalnız birincisi işaretlenir. İşaretli satır olası son günü ve nedeni de taşır.
    */
   private async withTk212Review<T extends object>(tenantId: string, rows: T[]) {
     return Promise.all(rows.map(async (row) => {
-      const awaiting = Object.entries(AWAITING_TK21_2_REVIEW).every(([field, value]) => ((row as Record<string, unknown>)[field] ?? null) === value);
       const tebligat = row as unknown as Tebligat;
+      const awaiting = awaitsTk212Review(tebligat);
       const contradicted = !limited && tebligat.status === "MUHTARLIGA_BIRAKILDI" && tebligat.tk21Type === "TK_21_2";
-      return { ...row, tk21_2ReviewRequired: awaiting || (contradicted && (await this.tk21_2Refused(tenantId, tebligat))) };
+      const required = awaiting || (contradicted && (await tk212DecisionOf(this.prisma, tenantId, tebligat)) === "NOT_APPLICABLE");
+      return { ...row, tk21_2ReviewRequired: required, tk21_2Review: required ? await describeTk212Review(this.prisma, this.legalPeriods, tenantId, tebligat) : undefined };
     }));
   }
 
@@ -170,7 +174,7 @@ export class TebligatService {
   /// Çağrıldığı yerler:
   /// - TebligatController.create() → POST /tebligat (tebligat oluşturma)
   /// </remarks>
-  async create(tenantId: string, dto: CreateTebligatDto) {
+  async create(tenantId: string, dto: CreateTebligatDto, actorUserId?: string) {
     // Dosya kontrolü
     const caseData = await this.prisma.case.findFirst({
       where: { id: dto.caseId, tenantId },
@@ -183,15 +187,18 @@ export class TebligatService {
     await this.validateCreateCaseDebtorAddress(
       tenantId,
       dto.caseId,
+      dto.tebligatType,
       dto.caseDebtorId,
       dto.addressId
     );
+    // Ekran borçlu göndermediyse ve evrakın muhatabı borçluysa bağ, tek etkin borçluyla kurulur; birden çoksa seçim istenir (R06b S21 K7).
+    const caseDebtorId = dto.caseDebtorId ?? (await this.soleActiveDebtor(tenantId, dto.caseId, dto.tebligatType));
 
     // Adres öncelik kontrolü
     const priorityCheck = await this.checkAddressPriority(
       tenantId,
       dto.caseId,
-      dto.caseDebtorId,
+      caseDebtorId,
       dto.addressType
     );
 
@@ -201,23 +208,54 @@ export class TebligatService {
       );
     }
 
-    return (this.prisma as any).tebligat.create({
-      data: {
-        tenantId,
-        caseId: dto.caseId,
-        caseDebtorId: dto.caseDebtorId,
-        tebligatType: dto.tebligatType,
-        addressType: dto.addressType,
-        addressId: dto.addressId,
-        addressText: dto.addressText,
-        city: dto.city,
-        district: dto.district,
-        recipientName: dto.recipientName,
-        recipientTcVkn: dto.recipientTcVkn,
-        channel: dto.channel,
-        status: TebligatStatus.HAZIRLANDI,
-        notes: dto.notes,
-      },
+    return this.createToAddress(tenantId, dto, actorUserId, {
+      tenantId,
+      caseId: dto.caseId,
+      caseDebtorId,
+      tebligatType: dto.tebligatType,
+      addressType: dto.addressType,
+      addressId: dto.addressId,
+      addressText: dto.addressText,
+      city: dto.city,
+      district: dto.district,
+      recipientName: dto.recipientName,
+      recipientTcVkn: dto.recipientTcVkn,
+      channel: dto.channel,
+      status: TebligatStatus.HAZIRLANDI,
+      notes: dto.notes,
+    });
+  }
+
+  /**
+   * Tebligat satırını yazar (iki oluşturma yolunun ortak yeri). Bağlı adres ya da metni aynı olan kayıtlı adres borçluya ait sayılmıyorsa
+   * gerekçe ve dayanak ister, aynı işlemde kayda geçirir (R06b S21 K6). Metin borçlunun kendi adresiyle de aynıysa metin için istenmez.
+   * Evrak yazılan metne gittiği için bağlı adres kendisinin olsa da metin ayrıca aranır. Borçlusu yazılmamış evrakta dosyanın etkin
+   * borçlularının adreslerine bakılır; 89 ihbarnamesinin muhatabı borçlu olmadığı için orada bu soru sorulmaz.
+   */
+  private async createToAddress(
+    tenantId: string, given: AddressJustificationInput, actorUserId: string | undefined, data: Prisma.TebligatUncheckedCreateInput,
+  ): Promise<Tebligat> {
+    const links =
+      !data.caseDebtorId && isThirdPartyNotice(data.tebligatType)
+        ? []
+        : await this.prisma.caseDebtor.findMany({
+            where: { case: { tenantId }, ...(data.caseDebtorId ? { id: data.caseDebtorId } : { caseId: data.caseId, lifecycleStatus: "ACTIVE" }) },
+            select: { debtorId: true },
+          });
+    const addresses = links.length
+      ? await this.prisma.debtorAddress.findMany({ where: { debtorId: { in: links.map((link) => link.debtorId) } }, select: { id: true, street: true, district: true, city: true, ...ADDRESS_ORIGIN_SELECT } })
+      : [];
+    const isForeign = (row: (typeof addresses)[number]) => !!addressVerificationFields(row).responseOrigin;
+    const written = addresses.filter((row) => foldField(addressFullText(row)) === foldField(data.addressText));
+    const bound = addresses.find((row) => row.id === data.addressId);
+    const foreign = justifyForeignAddress(bound && isForeign(bound) ? bound : written.every(isForeign) ? written[0] : undefined, given);
+    if (!foreign) return this.prisma.tebligat.create({ data });
+    if (!this.audit) throw new Error("Adres gerekçesi kayda geçirilemiyor");
+    const { audit } = this;
+    return this.prisma.$transaction(async (tx) => {
+      const tebligat = await tx.tebligat.create({ data });
+      await audit.logInTransaction(tx, foreignSelectionAudit(tenantId, "TEBLIGAT", tebligat.id, actorUserId, foreign));
+      return tebligat;
     });
   }
 
@@ -228,6 +266,7 @@ export class TebligatService {
   private async validateCreateCaseDebtorAddress(
     tenantId: string,
     caseId: string,
+    tebligatType: string,
     caseDebtorId?: string | null,
     addressId?: string | null
   ) {
@@ -235,7 +274,7 @@ export class TebligatService {
     const hasAddressId = addressId !== undefined && addressId !== null;
 
     if (!hasCaseDebtorId && !hasAddressId) {
-      return;
+      return this.assertNoSeparateReview(tenantId, { caseId, tebligatType });
     }
 
     if (hasAddressId && !hasCaseDebtorId) {
@@ -268,10 +307,7 @@ export class TebligatService {
         throw error;
       }
 
-      // DBND-D3A: Tereke (ESTATE) borçlu için tebligat mirasçı/temsilci bazlı
-      // olmalı; bu model henüz yok (bkz. EstateHeir). Hukukî-domain karar
-      // gelene kadar tebligat oluşturma geçici olarak reddedilir.
-      await this.assertNotEstateDebtor(caseDebtor.debtorId);
+      await this.assertNoSeparateReview(tenantId, { caseId, tebligatType, caseDebtorId: caseDebtor.id });
     }
 
     if (!hasAddressId) {
@@ -301,19 +337,37 @@ export class TebligatService {
 
   /// <remarks>
   /// Çağrıldığı yerler:
-  /// - TebligatService.validateCreateCaseDebtorAddress() → tebligat oluşturma öncesi ESTATE (tereke) borçlu kontrolü (DBND-D3A)
+  /// - TebligatService.validateCreateCaseDebtorAddress() → POST /tebligat (DBND-D3A tereke; R06b S21 K8 kamu kurumu ve borçlu bağı olmayan istek)
+  /// - TebligatService.createMernisTebligat() → POST /tebligat/:id/create-mernis
   /// </remarks>
-  private async assertNotEstateDebtor(debtorId: string): Promise<void> {
-    const debtor = await this.prisma.debtor.findUnique({
-      where: { id: debtorId },
-      select: { type: true },
-    });
+  private async assertNoSeparateReview(tenantId: string, tebligat: { caseId: string; tebligatType: string; caseDebtorId?: string | null }): Promise<void> {
+    const review = await separateReviewOf(this.prisma, tenantId, tebligat);
+    if (!review) return;
+    throw new BadRequestException(
+      review.mixed
+        ? "Dosyada tereke ya da kamu kurumu borçlu var. Tebligatın hangi borçluya çıkarılacağını seçin."
+        : `${review.to} tebligat buradan oluşturulamaz; ayrı inceleme gerekir. Muhatabı ve tebligat yolunu görevli avukat belirlesin.`
+    );
+  }
 
-    if (debtor?.type === DebtorType.ESTATE) {
-      throw new BadRequestException(
-        "Tereke borçlu için tebligat üretimi henüz desteklenmiyor. Mirasçı/temsilci bazlı tebligat modeli için hukukî-domain karar bekleniyor."
-      );
-    }
+  /** Muhatabı borçlu olan evrakta dosyanın tek etkin borçlusu. Birden çoksa seçim istenir; öteki evrakta bağ kurulmaz. */
+  private async soleActiveDebtor(tenantId: string, caseId: string, tebligatType: string): Promise<string | undefined> {
+    if (!TO_DEBTOR_TYPES.includes(tebligatType)) return undefined;
+    const links = await this.prisma.caseDebtor.findMany({ where: { caseId, case: { tenantId }, lifecycleStatus: "ACTIVE" }, select: { id: true }, take: 2 });
+    if (links.length > 1) throw new BadRequestException(CHOOSE_DEBTOR);
+    return links[0]?.id;
+  }
+
+  /**
+   * Kayıtlı tebligatın dosya borçlusu: kayıtlı bağ, yoksa kullanıcının seçtiği, o da yoksa kendiliğinden belli olan (debtorLinkOf). Kayıtlı bağ
+   * değiştirilemez; seçilen borçlu tebligatın dosyasında olmalıdır.
+   */
+  private async debtorOf(tenantId: string, tebligat: Pick<Tebligat, "caseId" | "caseDebtorId" | "tebligatType">, chosen?: string | null): Promise<string | null> {
+    if (!chosen || chosen === tebligat.caseDebtorId) return tebligat.caseDebtorId ?? (await debtorLinkOf(this.prisma, tenantId, tebligat))?.id ?? null;
+    if (tebligat.caseDebtorId) throw new BadRequestException("Tebligat dosyadaki başka bir borçluya bağlı; borçlusu buradan değiştirilemez.");
+    const link = typeof chosen === "string" && (await this.prisma.caseDebtor.findFirst({ where: { id: chosen, caseId: tebligat.caseId, case: { tenantId } }, select: { id: true } }));
+    if (!link) throw new BadRequestException("Tebligat borçlu bağlantısı geçersiz");
+    return link.id;
   }
 
   /**
@@ -437,9 +491,13 @@ export class TebligatService {
    * PTT sonucunu kaydet ve sonraki adımı belirle
    */
   async recordPttResult(tenantId: string, id: string, dto: RecordPttResultDto, actorUserId: string) {
-    const tebligat = await this.findById(tenantId, id);
+    const stored = await this.findById(tenantId, id);
+    // Eski ekranın açtığı bağsız tebligat, borçlusu belliyse ya da seçildiyse bu sonuçla birlikte borçluya bağlanır (R06b S21 K7).
+    const caseDebtorId = await this.debtorOf(tenantId, stored, dto.caseDebtorId);
+    const tebligat = { ...stored, caseDebtorId };
 
     const updateData: any = {
+      ...(caseDebtorId && !stored.caseDebtorId && { caseDebtorId }),
       pttResult: dto.pttResult,
       pttResultDate: dto.pttResultDate ? new Date(dto.pttResultDate) : new Date(),
       pttResultNote: dto.pttResultNote,
@@ -458,14 +516,24 @@ export class TebligatService {
       serviceOccurredOnOverride,
     } = this.determinePttResultAction(tebligat, dto);
 
-    // Kayıtlı "TK 21/2 uygulanamaz" kararı varken bu rejim ve tarihi sessizce yazılmaz: yalnız olgu kaydedilir, sonuç insan
-    // incelemesine düşer (FINAL R04 ADR-3). Karar yokken davranış değişmez (K7).
-    const reviewRequired = tk21Type === Tk21Type.TK_21_2 && (await this.tk21_2Refused(tenantId, tebligat));
+    // TK 21/2 rejimi ve tebliğ sayılma tarihi yalnız "uygulanabilir" kararı ve girilmiş ihbar tarihi varken kesin yazılır; yoksa yalnız olgu
+    // kaydedilir, sonuç insan incelemesine düşer (R06b S21 K7). İhbar tarihi önceki girişte yazılmış olabilir.
+    // Tereke / kamu kurumu borçlusunda karar bulunsa da rejim (TK 21/1 ve TK 20 dahil) yazılmaz ve sonraki adım önerilmez (R06b S21 K8).
+    const suggestsPath = !!tk21Type || nextAction === TebligatNextAction.MERNIS_TEBLIGAT || nextAction === TebligatNextAction.ILANEN_TEBLIGAT;
+    const separate = suggestsPath ? await separateReviewOf(this.prisma, tenantId, tebligat) : null;
+    const reviewRequired =
+      !!tk21Type &&
+      (!!separate ||
+        (tk21Type === Tk21Type.TK_21_2 &&
+          (!(dto.ilanDate || tebligat.ilanDate) || (await tk212DecisionOf(this.prisma, tenantId, tebligat)) !== "APPLICABLE")));
     // Önceki girişin yazdığı 21/2 rejimi ve tarihi, sonuç incelemeye düşünce ya da başka bir sonuç girilince kalmaz.
     const dropsTk212From = (previous: Tk21Type | null | undefined) => reviewRequired || (previous === Tk21Type.TK_21_2 && tk21Type !== Tk21Type.TK_21_2);
 
     updateData.status = status;
     updateData.nextAction = reviewRequired ? null : nextAction;
+    // Olası süre bu tarihten sayılabilir: girilmemiş posta tarihi bugünün tarihiyle doldurulmaz, önce kaydedilmiş tarih korunur (R06b S21 K7).
+    const keptResultDate: Date | null = reviewRequired && !dto.pttResultDate ? tebligat.pttResultDate ?? null : null;
+    if (reviewRequired && !dto.pttResultDate) updateData.pttResultDate = keptResultDate;
 
     if (tk21Type && !reviewRequired) {
       updateData.tk21Type = tk21Type;
@@ -498,7 +566,7 @@ export class TebligatService {
     const serviceStatus = TEBLIGAT_TO_SERVICE_STATUS[status];
     const shouldSync = !reviewRequired && !!tebligat.caseDebtorId && SYNC_SERVICE_STATUSES.has(serviceStatus);
     const returnReason = status === TebligatStatus.IADE_GELDI ? (PTT_RESULT_TO_RETURN_REASON[dto.pttResult] || "OTHER") : null;
-    const actionDate = dto.pttResultDate ? new Date(dto.pttResultDate) : new Date();
+    const actionDate = dto.pttResultDate ? new Date(dto.pttResultDate) : keptResultDate ?? new Date();
 
     let syncResult: { debtorId: string; addressId: string | null; newStatus: string; channel: string | null; returnReason: string | null } | null = null;
 
@@ -506,7 +574,14 @@ export class TebligatService {
     // giriyor; SYSTEM_VERIFIED/EXTERNAL_SIGNED değil — bkz. owner brief §7-8). sourceNote bounded
     // (500 karakter — ServiceOccurrence şema/CHECK sınırı) ve sanitize edilmiş (raw payload/PII yok).
     const resolvedBarcodeNo: string | null = dto.barcodeNo || tebligat.barcodeNo || null;
-    const boundedSourceNote: string | null = dto.pttResultNote ? dto.pttResultNote.slice(0, 500) : null;
+    // İncelemedeki olgu "muhtara bırakıldı" koduyla yazılır (tebliğ geçmişi ve süre tüketicisi onu böyle tanır); posta sonucu ve TK 20 beyanı nota geçer.
+    const declared = reviewRequired
+      ? [
+          dto.pttResult !== TebligatPttResult.MUHTARLIGA_BIRAKILDI && `Posta sonucu: ${dto.pttResult}`,
+          tk21Type === Tk21Type.TK_20 && `Beyan edilen TK m.20 bilgisi: ${[dto.tk20CompletionMode, dto.tk20CompletionDate?.slice(0, 10), dto.substituteRecipientBasis].filter(Boolean).join(", ")}`,
+        ]
+      : [];
+    const boundedSourceNote: string | null = [...declared, dto.pttResultNote].filter(Boolean).join(". ").slice(0, 500) || null;
 
     // DEBTOR-OF01-HISTORY-P04-A1: deadline-hesabı için gerekli immutable context/raw fact'ler.
     // addressTypeAtOccurrence Tebligat'ın (transaction-öncesi, doğrulanmış) addressType'ından
@@ -523,15 +598,20 @@ export class TebligatService {
     // "NARROW ... WRITE-PATH ONLY" — yalnız ServiceOccurrence yazım yolu kapsamı).
     const serviceOccurrenceOccurredOn = serviceOccurredOnOverride ?? actionDate;
 
+    const review = reviewRequired ? await describeTk212Review(this.prisma, this.legalPeriods, tenantId, { ...tebligat, ...updateData }) : undefined;
     let withdrawal: Awaited<ReturnType<DebtorService["withdrawTk212StatusInTx"]>> = { withdrawn: false };
     let dropsTk212 = false;
     let hadResult = false; // sonuç girilmemiş tebligat borçluya hiçbir şey yazmamıştır
 
     const updated = await this.prisma.$transaction(async (tx) => {
       // Aynı tebligata eşzamanlı girilen iki sonuç sıraya girer: önceki rejim, ötekinin yazımı bittikten sonra okunur.
-      const [current] = await tx.$queryRaw<{ tk21Type: Tk21Type | null; hadResult: boolean }[]>`
-        SELECT "tk21Type"::text AS "tk21Type", ("pttResult" IS NOT NULL OR "deliveredAt" IS NOT NULL OR "tk21Type" IS NOT NULL) AS "hadResult"
+      const [current] = await tx.$queryRaw<{ caseDebtorId: string | null; tk21Type: Tk21Type | null; hadResult: boolean; awaited: boolean }[]>`
+        SELECT "caseDebtorId", "tk21Type"::text AS "tk21Type", ("pttResult" IS NOT NULL OR "deliveredAt" IS NOT NULL OR "tk21Type" IS NOT NULL) AS "hadResult",
+          ("status" = 'MUHTARLIGA_BIRAKILDI' AND "tk21Type" IS NULL) AS "awaited"
         FROM "Tebligat" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR NO KEY UPDATE`;
+      if (current?.caseDebtorId && current.caseDebtorId !== caseDebtorId) {
+        throw new ConflictException("Tebligat bu sırada başka bir borçluya bağlandı. Listeyi yenileyip sonucu yeniden girin.");
+      }
       dropsTk212 = dropsTk212From(current?.tk21Type);
       hadResult = !!current?.hadResult;
       const upd = await (tx as any).tebligat.update({ where: { id }, data: { ...(dropsTk212 && { tk21Type: null, tebligSayilmaDate: null }), ...updateData } });
@@ -559,15 +639,15 @@ export class TebligatService {
         sourceTebligatId: tebligat.id,
         occurrenceType: "POSTAL_DELIVERY_RESULT",
         sourceSystemCode: "MANUAL", // owner brief §7: canlı PTT entegrasyonu gelmeden sourceSystemCode=PTT YAZILMAZ
-        sourceCode: dto.pttResult,
+        sourceCode: reviewRequired ? TebligatPttResult.MUHTARLIGA_BIRAKILDI : dto.pttResult,
         occurredOn: serviceOccurrenceOccurredOn,
         occurredAt: null,
         timePrecision: "DATE_ONLY",
         addressTypeAtOccurrence,
         serviceDateRole,
         serviceRegimeCode: reviewRequired ? undefined : serviceRegimeCode,
-        serviceCompletionMode,
-        substituteRecipientBasis,
+        serviceCompletionMode: reviewRequired ? undefined : serviceCompletionMode, // rejimsiz olgu tamamlanma biçimi taşımaz (şema kısıtı)
+        substituteRecipientBasis: reviewRequired ? undefined : substituteRecipientBasis,
         barcodeNo: resolvedBarcodeNo,
         sourceNote: boundedSourceNote,
         evidenceReference: null,
@@ -601,6 +681,9 @@ export class TebligatService {
       };
       await this.domainEventIngestService.appendInTransaction(tx, event);
 
+      if (review) await openTk212ReviewTask(tx, { tenantId, caseId: tebligat.caseId, tebligatId: id, separate: !!separate, description: [review.text, ...declared].filter(Boolean).join(" ") });
+      else if (current?.awaited) await closeTk212ReviewTask(tx, tenantId, id);
+
       return upd;
     });
 
@@ -610,15 +693,19 @@ export class TebligatService {
       await this.debtorService.runServiceResultIntelligence(tenantId, sr.debtorId, sr.addressId, sr.newStatus, sr.channel, sr.returnReason);
     }
 
-    if (reviewRequired) {
+    if (review) {
       const { withdrawn, remaining, statusSourceKnown, dateSourceKnown } = withdrawal;
       const sourceUnknown = hadResult && !(statusSourceKnown && dateSourceKnown);
+      const regime = tk21Type === Tk21Type.TK_21_2 ? "TK 21/2" : "tebliğ";
       return {
         tebligat: updated,
         synced: false,
         reviewRequired: true,
+        possibleLastDay: review.possibleLastDay,
         message:
-          "Muhtara bırakıldı sonucu kaydedildi, ancak bu adres için TK 21/2 uygulanamaz kararı kayıtlı: tebliğ rejimi ve tarihi yazılmadı" +
+          (separate && !separate.mixed
+            ? `Muhtara bırakıldı sonucu kaydedildi, ancak ${separate.of} tebligatı ayrı inceleme gerektirir: ${regime} rejimi ve tarihi yazılmadı`
+            : `Muhtara bırakıldı sonucu kaydedildi, ancak ${regime} rejimi ve ${tk21Type === Tk21Type.TK_21_2 ? "tebliğ " : ""}tarihi yazılmadı`) +
           (withdrawn ? ", borçlunun önceki tebliğ durumu ve tarihi geri alındı" : "") +
           (!remaining
             ? ""
@@ -627,7 +714,7 @@ export class TebligatService {
               : withdrawn
                 ? `; borçluda önceki kayda dayanan durum var: ${remaining}`
                 : `; borçludaki tebliğ durumu (${remaining}) bu sonuca bağlı olmadığı için değişmedi`) +
-          ". Sonucu inceleyin; karar değişecekse adres kartında değiştirip sonucu yeniden girin.",
+          `. ${review.text}`,
       };
     }
 
@@ -638,44 +725,15 @@ export class TebligatService {
       tebligat: updated,
       nextAction,
       message:
-        this.getNextActionMessage(nextAction, tebligat.addressType) +
+        (separate?.mixed
+          ? "Sonuç kaydedildi. Tebligatın hangi borçluya çıkarıldığı kayıtlı değil; sonraki tebligatı oluştururken borçluyu seçin."
+          : separate
+          ? `Sonuç kaydedildi. ${separate.of[0].toLocaleUpperCase("tr")}${separate.of.slice(1)} tebligatı ayrı inceleme gerektirir; sonraki adımı görevli avukat belirlesin.`
+          : this.getNextActionMessage(nextAction, tk21Type)) +
         (dropsTk212 ? ` ${dateUnknown ? "Tebligattaki önceki" : "Önceki"} TK 21/2 sonucu ve tarihi geri alındı.` : "") +
         (dateUnknown ? ` Dikkat: borçludaki tebliğ tarihinin (${keptDate}) hangi kayda dayandığı doğrulanamadı; bu tarih geri alınmadı, kontrol edin.` : "") +
         (keptDate && !dateUnknown ? ` Borçluda bu tebligata bağlı olmayan tebliğ tarihi duruyor: ${keptDate}.` : ""),
     };
-  }
-
-  /**
-   * Tebligatın çıkarıldığı adres için "TK 21/2 uygulanamaz" kararı kayıtlı mı. Tebligat adres satırına bağlıysa yalnız o satıra (silindiyse
-   * son hâline), bağlı değilse borçlunun metni aynı olan adresine, o yoksa MERNİS adreslerine bakılır. Güncel metin tebligattakiyle
-   * eşleşmiyorsa önce o metnin geçmişteki son hâlinin kararı geçerlidir: metin düzenlenince karar satırdan düşer, evrak eski metne gitmiştir.
-   * ELIGIBILITY_CLEARED aranmaz; kullanıcının kaldırdığı karar yeniden canlanmaz.
-   */
-  private async tk21_2Refused(tenantId: string, tebligat: { addressId?: string | null; caseDebtorId?: string | null; addressText: string }): Promise<boolean> {
-    const refused = (row: { tk21_2Eligibility: string | null }) => row.tk21_2Eligibility === "NOT_APPLICABLE";
-    const sameText = (row: { street: string; district: string | null; city: string }) => foldField(addressFullText(row)) === foldField(tebligat.addressText);
-    const history = (where: Prisma.DebtorAddressHistoryWhereInput) =>
-      this.prisma.debtorAddressHistory.findMany({
-        where: { ...where, tenantId, event: { in: ["DELETED", "TEXT_CHANGED"] } },
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      });
-    if (tebligat.addressId) {
-      const address = await this.prisma.debtorAddress.findFirst({ where: { id: tebligat.addressId, debtor: { tenantId } } });
-      if (address && sameText(address)) return refused(address);
-      const past = await history({ addressId: tebligat.addressId });
-      const sent = past.find(sameText);
-      if (sent?.tk21_2Eligibility) return refused(sent);
-      return address ? refused(address) : past.some((row) => row.event === "DELETED" && refused(row));
-    }
-    if (!tebligat.caseDebtorId) return false;
-    const caseDebtor = await this.prisma.caseDebtor.findFirst({ where: { id: tebligat.caseDebtorId, case: { tenantId } }, select: { debtorId: true } });
-    if (!caseDebtor) return false;
-    const { debtorId } = caseDebtor;
-    const addresses = await this.prisma.debtorAddress.findMany({ where: { debtorId } });
-    const matching = addresses.filter(sameText);
-    if (matching.length) return matching.some(refused);
-    const sent = (await history({ debtorId })).find(sameText);
-    return sent?.tk21_2Eligibility ? refused(sent) : addresses.some((row) => row.type === "MERNIS" && refused(row));
   }
 
   /**
@@ -934,13 +992,14 @@ export class TebligatService {
       // TK m.21/2 kapıya yapıştırma tarihi doğrudan tebliğ tarihidir, +15 gün TK m.20'ye
       // ait bir kuraldır ve buraya YANLIŞLIKLA uygulanıyordu; bkz. legal-time-authority-rebase.md §1.2)
       if (tebligat.addressType === TebligatAddressType.MERNIS) {
-        const ilanTarihi = ilanDate ? new Date(ilanDate) : new Date();
+        // İhbar tarihi yoksa tarih de yoktur; bugünün tarihi yazılmaz, sonuç incelemeye düşer (recordPttResult).
+        const noticeDate = ilanDate ?? tebligat.ilanDate;
 
         return {
           status: TebligatStatus.MUHTARLIGA_BIRAKILDI,
           nextAction: TebligatNextAction.BEKLE,
           tk21Type: Tk21Type.TK_21_2,
-          tebligSayilmaDate: ilanTarihi,
+          tebligSayilmaDate: noticeDate ? new Date(noticeDate) : undefined,
           serviceRegimeCode: ServiceOccurrenceRegimeCode.TK_21_2,
         };
       }
@@ -1064,19 +1123,22 @@ export class TebligatService {
    */
   private getNextActionMessage(
     nextAction: TebligatNextAction,
-    currentAddressType: string
+    tk21Type?: Tk21Type
   ): string {
     switch (nextAction) {
       case TebligatNextAction.MERNIS_TEBLIGAT:
         return "Bilinen adrese tebligat başarısız oldu. MERNİS adresine tebligat değerlendirilmelidir; TK 21/2 uygulanabilirliği adres kaydındaki karara bağlıdır.";
       case TebligatNextAction.ILANEN_TEBLIGAT:
-        return "MERNİS adresine de tebligat yapılamadı. İlanen tebligat başlatılmalıdır.";
+        return "MERNİS adresine de tebligat yapılamadı. Sonraki tebligat yolunu avukat belirlesin."; // teyide kadar yol önerilmez (R06b S21 K5)
       case TebligatNextAction.TEBLIG_TAMAMLANDI:
         return "Tebligat başarıyla tamamlandı.";
       case TebligatNextAction.YENI_ADRES_ARA:
         return "Yeni adres araştırması yapılmalıdır.";
       case TebligatNextAction.BEKLE:
-        return "TK 21/2 süresi bekleniyor (ihbar + 15 gün).";
+        // 15 gün yalnız TK m.20 hesabındadır (TK_20_DAYS); TK 21/2 için söylenmez (R06b S21 K4).
+        return tk21Type === Tk21Type.TK_20
+          ? `TK m.20 süresi bekleniyor (ihbar + ${this.TK_20_DAYS} gün).`
+          : "TK 21/2 sonucu kaydedildi. Tebliğ tarihini ve süreyi avukat kontrol etsin.";
       default:
         return "";
     }
@@ -1094,12 +1156,15 @@ export class TebligatService {
     caseDebtorId?: string,
     requestedAddressType?: TebligatAddressType
   ): Promise<AddressPriorityCheck> {
-    // Bu borçlu için önceki tebligatları getir
+    // Bu borçlu için önceki tebligatları getir; eski ekranın bağsız açtıkları, borçluları belliyse onun denemesidir (debtorLinkOf)
+    const unlinkedOwn = caseDebtorId && (await debtorLinkOf(this.prisma, tenantId, { caseId, tebligatType: TO_DEBTOR_TYPES[0] }))?.id === caseDebtorId;
     const previousTebligatlar = await (this.prisma as any).tebligat.findMany({
       where: {
         tenantId,
         caseId,
-        ...(caseDebtorId && { caseDebtorId }),
+        ...(unlinkedOwn
+          ? { OR: [{ caseDebtorId }, { caseDebtorId: null, tebligatType: { in: [...TO_DEBTOR_TYPES] } }] }
+          : caseDebtorId && { caseDebtorId }),
       },
       orderBy: { createdAt: "desc" },
     });
@@ -1325,7 +1390,7 @@ export class TebligatService {
   /// Çağrıldığı yerler:
   /// - TebligatController.createMernisTebligat() → POST /tebligat/:id/create-mernis (başarısız bilinen adres tebligatından MERNİS tebligatı oluşturma)
   /// </remarks>
-  async createMernisTebligat(tenantId: string, failedTebligatId: string, mernisAddress: string) {
+  async createMernisTebligat(tenantId: string, failedTebligatId: string, mernisAddress: string, given: AddressJustificationInput & { caseDebtorId?: string } = {}, actorUserId?: string) {
     const failedTebligat = await this.findById(tenantId, failedTebligatId);
 
     if (failedTebligat.addressType !== TebligatAddressType.BILINEN) {
@@ -1336,29 +1401,33 @@ export class TebligatService {
       throw new BadRequestException("Bu tebligat için MERNİS tebligatı önerilmiyor");
     }
 
-    if (failedTebligat.caseDebtorId) {
+    const { caseId, tebligatType } = failedTebligat;
+    const caseDebtorId = await this.debtorOf(tenantId, failedTebligat, given.caseDebtorId);
+    if (caseDebtorId) {
       await this.caseDebtorLifecycleGuard.assertActiveByCaseDebtorId(
         tenantId,
-        failedTebligat.caseDebtorId,
-        { expectedCaseId: failedTebligat.caseId }
+        caseDebtorId,
+        { expectedCaseId: caseId }
       );
+    }
+    await this.assertNoSeparateReview(tenantId, { caseId, tebligatType, caseDebtorId });
+    if (!caseDebtorId && TO_DEBTOR_TYPES.includes(tebligatType) && (await this.prisma.caseDebtor.count({ where: { caseId, case: { tenantId } } }))) {
+      throw new BadRequestException(CHOOSE_DEBTOR);
     }
 
     // Yeni MERNİS tebligatı oluştur
-    const mernisTebligat = await (this.prisma as any).tebligat.create({
-      data: {
-        tenantId,
-        caseId: failedTebligat.caseId,
-        caseDebtorId: failedTebligat.caseDebtorId,
-        tebligatType: failedTebligat.tebligatType,
-        addressType: TebligatAddressType.MERNIS,
-        addressText: mernisAddress,
-        recipientName: failedTebligat.recipientName,
-        recipientTcVkn: failedTebligat.recipientTcVkn,
-        channel: failedTebligat.channel,
-        status: TebligatStatus.HAZIRLANDI,
-        notes: `Bilinen adres başarısız (${failedTebligat.pttResult}). MERNİS adresine tebligat.`,
-      },
+    const mernisTebligat = await this.createToAddress(tenantId, given, actorUserId, {
+      tenantId,
+      caseId: failedTebligat.caseId,
+      caseDebtorId,
+      tebligatType,
+      addressType: TebligatAddressType.MERNIS,
+      addressText: mernisAddress,
+      recipientName: failedTebligat.recipientName,
+      recipientTcVkn: failedTebligat.recipientTcVkn,
+      channel: failedTebligat.channel,
+      status: TebligatStatus.HAZIRLANDI,
+      notes: `Bilinen adres başarısız (${failedTebligat.pttResult}). MERNİS adresine tebligat.`,
     });
 
     // Eski tebligatın sonraki adımını güncelle

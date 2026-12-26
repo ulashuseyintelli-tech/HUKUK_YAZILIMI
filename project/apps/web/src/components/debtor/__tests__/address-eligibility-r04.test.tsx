@@ -25,6 +25,7 @@ describe("adresin tebligata elverişliliği (ADR-3)", () => {
   beforeEach(() => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     vi.spyOn(api, "getAddressChanges").mockResolvedValue([]);
+    vi.spyOn(api, "getAddressEligibility").mockResolvedValue({ canDecide: true });
   });
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
@@ -49,13 +50,27 @@ describe("adresin tebligata elverişliliği (ADR-3)", () => {
     expect(screen.getByText(/uygulanabilir kararı kayıtlı\./)).toBeTruthy();
   });
 
+  it("eski metne dönen adreste önceki karar gerekçesiyle gösterilir, yeni değerlendirme istenir; seçim boş gelir (R06b S22)", async () => {
+    vi.spyOn(api, "getAddressEligibility").mockResolvedValue({
+      canDecide: true, previousDecision: { serviceEligibility: null, tk21_2Eligibility: "APPLICABLE", basis: "Sentetik eski gerekçe", decidedAt: "2026-07-01T10:00:00.000Z" },
+    });
+    list(address());
+    openDecision();
+    const note = await screen.findByText(/Bu adres metni için önceki karar/);
+    expect(note.textContent).toContain("TK 21/2 uygulanabilir (karar)");
+    expect(note.textContent).toContain("Gerekçesi: Sentetik eski gerekçe");
+    expect(note.textContent).toContain("Bu karar artık geçerli değil; adresi yeniden değerlendirip karar girin.");
+    expect((screen.getByLabelText("TK 21/2") as HTMLSelectElement).value).toBe("UNDETERMINED");
+    expect((screen.getByLabelText("Gerekçe *") as HTMLTextAreaElement).value).toBe("");
+  });
+
   it("gerekçesiz karar gönderilmez; gerekçeli karar görülen kaydın zamanıyla bir kez gider", async () => {
     const decide = vi.spyOn(api, "decideAddressEligibility").mockResolvedValue(address());
     const onUpdate = vi.fn();
     list(address(), onUpdate);
     openDecision();
+    const save = await screen.findByText("Kararı kaydet");
     fireEvent.change(screen.getByLabelText("TK 21/2"), { target: { value: "APPLICABLE" } });
-    const save = screen.getByText("Kararı kaydet");
     fireEvent.click(save);
     expect(screen.getByRole("alert").textContent).toBe("Kararın gerekçesi zorunludur");
     fireEvent.change(screen.getByLabelText("Gerekçe *"), { target: { value: " Sentetik gerekçe " } });
@@ -69,7 +84,7 @@ describe("adresin tebligata elverişliliği (ADR-3)", () => {
     vi.spyOn(api, "decideAddressEligibility").mockRejectedValue(new Error("Adres siz incelerken değişti."));
     list(address());
     openDecision();
-    fireEvent.change(screen.getByLabelText("Gerekçe *"), { target: { value: "Sentetik" } });
+    fireEvent.change(await screen.findByLabelText("Gerekçe *"), { target: { value: "Sentetik" } });
     fireEvent.click(screen.getByText("Kararı kaydet"));
     expect((await screen.findByRole("alert")).textContent).toBe("Adres siz incelerken değişti.");
   });
@@ -86,9 +101,22 @@ describe("adresin tebligata elverişliliği (ADR-3)", () => {
     expect(screen.getByText(/Sentetik Kullanıcı/)).toBeTruthy();
   });
 
-  it("pasif kayıtta karar düğmesi yoktur", () => {
+  it.each([
+    ["görevli avukat değilse", async () => ({ canDecide: false }), /yalnız borçlunun dosyasında görevli avukat kaydedebilir/],
+    ["yetki okunamazsa", async () => { throw new Error("okunamadı"); }, /Karar yetkisi okunamadı/],
+  ])("%s kararı değiştiremez: düğme yoktur, seçenekler kapalıdır ve nedeni yazar (R06b S21 K2)", async (_label, answer, reason) => {
+    vi.spyOn(api, "getAddressEligibility").mockImplementation(answer);
+    list(address());
+    openDecision();
+    expect(await screen.findByText(reason)).toBeTruthy();
+    expect(screen.queryByText("Kararı kaydet")).toBeNull();
+    expect((screen.getByLabelText("TK 21/2") as HTMLSelectElement).disabled).toBe(true);
+  });
+
+  it("pasif kayıtta karar düğmesi yoktur", async () => {
     list(address(), vi.fn(), true);
     openDecision();
+    await waitFor(() => expect(screen.getByText("Kayıtlı değişiklik yok")).toBeTruthy());
     expect(screen.queryByText("Kararı kaydet")).toBeNull();
   });
 });

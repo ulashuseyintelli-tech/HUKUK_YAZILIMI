@@ -8,6 +8,7 @@ import {
   TebligatLegalMethod, TebligatDeliveryType,
 } from "@/types/debtor";
 import { isUsableByDefault, unusableReasons } from "./address-source";
+import { ForeignAddressReasonFields } from "./ForeignAddressReason";
 
 const addressOptionLabel = (addr: DebtorAddress): string =>
   [`${addr.city}${addr.district ? ` / ${addr.district}` : ""}`, addr.street, ...unusableReasons(addr)].filter(Boolean).join(" — ") + (addr.isPrimary ? " (Ana)" : "");
@@ -209,7 +210,7 @@ export function SelectedDebtorCard({ caseDebtor, onUpdate, onRemove, onEdit, ava
                 value={selectedAddress?.id ?? ""}
                 onChange={(e) => {
                   const addr = addresses.find((a) => !!a.id && a.id === e.target.value);
-                  onUpdate({ selectedAddressId: addr?.id, selectedAddressSource: addr ? "USER" : undefined, selectedAddress: addr });
+                  onUpdate({ selectedAddressId: addr?.id, selectedAddressSource: addr ? "USER" : undefined, selectedAddress: addr, addressReason: undefined, addressBasis: undefined });
                 }}
                 className="w-full border rounded px-2 py-1.5 text-xs"
               >
@@ -227,6 +228,7 @@ export function SelectedDebtorCard({ caseDebtor, onUpdate, onRemove, onEdit, ava
               {selectionProblems.length > 0 && (
                 <p role="status" className="mt-1 text-[11px] text-amber-700">Seçilen adres: {selectionProblems.join("; ")}.</p>
               )}
+              {selectedAddress?.ownAddress === "OTHER_OR_UNCLEAR" && <ForeignAddressReasonFields value={caseDebtor} onChange={onUpdate} />}
             </>
           ) : caseDebtor.identityNo ? (
             // Görünüm kapsamı dışındaki borçlu (kimlik numarasıyla bağlanır): adresleri kullanıcıya kapalıdır
