@@ -5,7 +5,8 @@ import { ClientService, type ClientMutationActorContext } from "../client/client
 import { resolveClientAddress, type ClientAddressResolverRow } from "../client/client-address-resolver";
 import * as ExcelJS from "exceljs";
 import * as PDFDocument from "pdfkit";
-import { addressRows } from "@/common/f03-read-fields";
+import { addressRows, limited } from "@/common/f03-read-fields";
+import { refuseClosedSection } from "@/common/f03-read.guard";
 import { computeDebtorMissingFields } from "../debtor/debtor.service"; // PR-D5-e: eksik bilgi sayısı
 import { defaultDebtorAddress } from "../debtor/address-verification-basis";
 import { debtorScopeWhere } from "../debtor/debtor-case-view-scope.guard";
@@ -28,7 +29,7 @@ const DEBTOR_RISK_LABELS: Record<string, string> = {
   COK_YUKSEK: "Kritik",
 };
 /** Belge ve UYAP çıktısının varsayılan adresi: başkasına ait ya da elverişsiz adresin şehri borçlunun şehri diye yazılmaz (FINAL R04 ADR-3). */
-const debtorCity = (d: any): string => defaultDebtorAddress<any>(d.debtorAddresses)?.city || "-";
+const debtorCity = (d: any): string => limited ? "Kapalı" : defaultDebtorAddress<any>(d.debtorAddresses)?.city || "-";
 
 export interface DebtorExportFilters {
   search?: string;
@@ -570,6 +571,7 @@ export class ExportImportService {
     if (filters?.type && filters.type !== "ALL") where.type = filters.type;
     if (filters?.riskLevel && filters.riskLevel !== "ALL") where.riskLevel = filters.riskLevel;
     const city = filters?.city?.trim();
+    if (city) refuseClosedSection(); // R06b S26
     if (city) where.debtorAddresses = { some: { city: { contains: city, mode: "insensitive" } } };
 
     const SORT_ALLOWLIST = ["name", "identityNo", "type", "createdAt", "updatedAt"];
@@ -579,7 +581,7 @@ export class ExportImportService {
 
     const rows = await this.prisma.debtor.findMany({
       where,
-      include: { debtorAddresses: addressRows(true), estateHeirs: true },
+      include: { debtorAddresses: limited ? { select: { id: true } } : addressRows(true), estateHeirs: true }, // R06b S26: kısıtlı profilde yalnız adres sayısı
       orderBy: { [sortField]: direction },
     });
     await this.audit?.logInTransaction(this.prisma, {

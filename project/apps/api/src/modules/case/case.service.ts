@@ -2,7 +2,7 @@ import { Injectable, NotFoundException, ConflictException, BadRequestException, 
 import { lockPeople } from "../office-lifecycle/lifecycle-locks";
 import { lockK73CaseSubjectsInTx, revokeLostK73ScopesInTx } from '../client/client-special-category-access';
 import { PrismaService } from "@/prisma/prisma.service";
-import { addressRows } from "@/common/f03-read-fields";
+import { addressRows, limited } from "@/common/f03-read-fields";
 import { assertNotOffboardingInTx, lastLifecycleAction } from "../office-lifecycle/access-state";
 import { buildCheckPenaltySummary, type CheckInstrumentRow, type CheckPenaltyItemRow } from "./check-penalty-summary";
 import { hasPendingCheckPenaltyFormation } from "../claim-item/formation-cek/check-penalty-formation-status";
@@ -1738,11 +1738,11 @@ export class CaseService {
                   identityNo: true,
                   phone: true,
                   email: true,
-                  addresses: true,
+                  addresses: !limited, // R06b S26: kısıtlı profilde dosya listesi adres taşımaz
                 } 
               },
               selectedAddress: {
-                select: { id: true, street: true, city: true }
+                select: { id: true, street: !limited, city: !limited }
               }
             },
           },

@@ -36,11 +36,17 @@ export const readOnlyRefusal = () => new ForbiddenException({
 @Injectable()
 export class F03ClosedSectionGuard implements CanActivate {
   canActivate(): boolean {
-    if (limited) {
-      throw new ForbiddenException({ code: 'F03_SECTION_CLOSED', message: 'Bu profilde bu bölüm kapalı.' });
-    }
+    refuseClosedSection();
     return true;
   }
+}
+
+/**
+ * Çağrıldığı yerler: F03ClosedSectionGuard; borçlu listesi ile dışa aktarmasının şehir süzgeci (toplu çıktı adres taşımaz, süzgeç de
+ * kimin hangi şehirde olduğunu söylemez).
+ */
+export function refuseClosedSection(): void {
+  if (limited) throw new ForbiddenException({ code: 'F03_SECTION_CLOSED', message: 'Bu profilde bu bölüm kapalı.' });
 }
 
 // Attach only to controllers backed by SELECT-only relations.

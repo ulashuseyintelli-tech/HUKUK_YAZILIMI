@@ -11,7 +11,8 @@ import {
   Optional,
 } from "@nestjs/common";
 import { PrismaService } from "@/prisma/prisma.service";
-import { addressRows } from "@/common/f03-read-fields";
+import { addressRows, limited } from "@/common/f03-read-fields";
+import { refuseClosedSection } from "@/common/f03-read.guard";
 import { lockTaskProducerActor } from "../task/task-producer-actor";
 import { lockProducerTask, reopenOperationalTask } from "../task/operational-task-reopen";
 import { CaseViewScopeService, requireCaseViewScope } from "@/modules/case/case-view-scope.service";
@@ -437,6 +438,11 @@ const CROSS_FILE_ALERT_ACTIONS = ["DEBTOR_UPDATE", "DEBTOR_ADDRESS_UPDATE"] as c
 const formatServiceDate = (date: Date | null | undefined): string =>
   date ? new Date(date).toLocaleDateString("tr-TR", { day: "2-digit", month: "short", year: "numeric" }) : "";
 
+/** R06b S26: kısıtlı profilde toplu borçlu listesi borçlunun ve mirasçılarının adresini taşımaz. */
+const withoutAddresses = <H extends { address: unknown; city: unknown; district: unknown }, T extends { debtorAddresses: unknown; addresses: unknown; estateHeirs: H[] }>(
+  { debtorAddresses: _rows, addresses: _legacy, ...debtor }: T,
+) => ({ ...debtor, estateHeirs: debtor.estateHeirs.map(({ address: _address, city: _city, district: _district, ...heir }) => heir) });
+
 /** Borçlu kartı: gömülü adresler ve dosyalardaki seçili adres aynı doğrulama / hukuki durum alanlarını taşır. */
 const debtorCard = <T extends Awaited<ReturnType<DebtorService["findOne"]>>>(debtor: T) => ({
   ...withAddressVerificationBasis(debtor),
@@ -631,6 +637,7 @@ export class DebtorService {
 
     // City filter (from addresses)
     if (city) {
+      refuseClosedSection(); // R06b S26
       where.debtorAddresses = {
         some: { city: { contains: city, mode: "insensitive" } },
       };
@@ -640,7 +647,7 @@ export class DebtorService {
       this.prisma.debtor.findMany({
         where,
         include: {
-          debtorAddresses: addressRows(true),
+          debtorAddresses: limited ? { select: { id: true } } : addressRows(true), // R06b S26: kısıtlı profilde yalnız "adres var mı"
           estateHeirs: true,
           _count: { select: { caseDebtors: scope ? { where: { case: scope.visibleCase } } : true, assets: true } },
         },
@@ -656,7 +663,7 @@ export class DebtorService {
     const data = debtors.map((d) => {
       const missingFields = computeDebtorMissingFields(d as any);
       return {
-        ...withAddressVerificationBasis(d),
+        ...(limited ? withoutAddresses(d) : withAddressVerificationBasis(d as any)),
         missingFields,
         missingFieldsCount: missingFields.length,
         isComplete: missingFields.length === 0,

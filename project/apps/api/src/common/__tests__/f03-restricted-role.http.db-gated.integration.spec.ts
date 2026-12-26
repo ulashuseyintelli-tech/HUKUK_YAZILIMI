@@ -20,6 +20,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { Prisma, PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
+import * as ExcelJS from 'exceljs';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
 import { F03_PREVIEW_ROUTES, F03_WRITE_ROUTES } from '../f03-write-matrix';
@@ -27,6 +28,7 @@ import { f03DraftDocument, f03PreviewCalls } from './f03-preview-calls';
 import { F03_TEST_REASONED_READS } from './f03-read-rights';
 import { f03TestRole } from './f03-test-role';
 import { moduleGraph, WriteRoute, writeRoutesOf } from './f03-write-routes';
+import { extractPdfText, stripWhitespace } from '../../modules/template-engine/__tests__/pdf-text-extract';
 
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error('F03 kısıtlı rol testi CI ortamında onaylı bir TEST_DATABASE_URL ister.');
@@ -452,6 +454,68 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       boundary.limited = true;
       await db.$executeRawUnsafe(`REVOKE pg_read_all_data FROM "${role}"`);
       await db.clientPortalUser.delete({ where: { id: portalUser.id } });
+      await sent();
+    }
+  });
+
+  // R06b S26: kapalı adres listesinin verdiği bilgi toplu listeden, dışa aktarmadan ya da şehir süzgecinden alınamaz.
+  it('toplu borçlu listesi ve dışa aktarması kısıtlı profilde adres taşımaz; şehir süzgeci kapalıdır; tam profilde değişmez', async () => {
+    const street = `Sentetik Kapalı Sokak ${suffix}`;
+    const heirStreet = `Sentetik Mirasçı Sokağı ${suffix}`;
+    const debtor = await db.debtor.create({
+      data: {
+        tenantId, type: 'ESTATE', name: 'Sentetik Tereke', deceasedName: 'Sentetik Tereke', addresses: { primary: street },
+        debtorAddresses: { create: { type: 'DECLARED', source: 'USER_INPUT', street, fullText: street, city: 'Şehirsentetik', isPrimary: true } },
+        estateHeirs: { create: { name: 'Sentetik Mirasçı', address: heirStreet, city: 'Mirasşehir', district: 'Mirasilçe' } },
+      },
+      include: { debtorAddresses: true },
+    });
+    await db.caseDebtor.create({ data: { caseId, debtorId: debtor.id, selectedAddressId: debtor.debtorAddresses[0].id } });
+    const city = `city=${encodeURIComponent('Şehirsentetik')}`;
+    const file = async (kind: 'excel' | 'pdf', query = '') => {
+      const response = await request(app.getHttpServer()).get(`/api/export-import/debtors/${kind}${query}`).set('Authorization', `Bearer ${admin.token}`)
+        .buffer(true).parse((res, done) => { const parts: Buffer[] = []; res.on('data', (part: Buffer) => parts.push(part)); res.on('end', () => done(null, Buffer.concat(parts))); });
+      if (response.status !== 200) return { status: response.status, code: JSON.parse(response.body.toString()).code };
+      if (kind === 'pdf') return { status: 200, text: stripWhitespace(extractPdfText(response.body).text) };
+      const book = new ExcelJS.Workbook();
+      await book.xlsx.load(response.body);
+      return { status: 200, text: stripWhitespace(JSON.stringify(book.worksheets[0].getSheetValues())) };
+    };
+    const list = async () => {
+      const response = await call('GET', '/debtors?limit=500');
+      return { status: response.status, text: JSON.stringify(response.body), row: response.body.data.find((row: any) => row.id === debtor.id) };
+    };
+    try {
+      const closed = await list();
+      expect(closed.status).toBe(200);
+      expect(closed.text).not.toMatch(/Sentetik Kapalı Sokak|Şehirsentetik|Mirasçı Sokağı|Mirasşehir|Mirasilçe|"debtorAddresses"|"defaultAddressId"/);
+      expect(closed.row).toMatchObject({ name: 'Sentetik Tereke', estateHeirs: [{ name: 'Sentetik Mirasçı' }], _count: { caseDebtors: 1 } });
+      expect(closed.row.missingFields).not.toContain('address'); // adres var; yalnız içeriği kapalı
+      for (const kind of ['excel', 'pdf'] as const) {
+        const answer = await file(kind);
+        expect({ kind, status: answer.status, listed: answer.text?.includes('SentetikTereke'), city: answer.text?.includes('Şehirsentetik') }).toEqual({ kind, status: 200, listed: true, city: false });
+        expect(await file(kind, `?${city}`)).toEqual({ status: 403, code: 'F03_SECTION_CLOSED' });
+      }
+      const cases = await call('GET', '/cases');
+      expect([cases.status, JSON.stringify(cases.body).includes('Sentetik Tereke')]).toEqual([200, true]);
+      expect(JSON.stringify(cases.body)).not.toMatch(/Sentetik Kapalı Sokak|Şehirsentetik/);
+      const filtered = await call('GET', `/debtors?${city}`);
+      expect([filtered.status, filtered.body.code]).toEqual([403, 'F03_SECTION_CLOSED']);
+
+      await db.$executeRawUnsafe(`GRANT pg_read_all_data TO "${role}" WITH INHERIT TRUE`);
+      boundary.limited = false;
+      const open = await list();
+      expect(open.row.debtorAddresses).toMatchObject([{ street, city: 'Şehirsentetik' }]);
+      const openCases = JSON.stringify((await call('GET', '/cases')).body);
+      expect([openCases.includes(`"street":"${street}"`), openCases.includes(`"address":"${street}"`)]).toEqual([true, true]);
+      expect(open.row.estateHeirs).toMatchObject([{ address: heirStreet }]);
+      expect((await call('GET', `/debtors?${city}`)).body.data).toHaveLength(1);
+      expect((await file('excel', `?${city}`)).text).toContain('Şehirsentetik');
+    } finally {
+      boundary.limited = true;
+      await db.$executeRawUnsafe(`REVOKE pg_read_all_data FROM "${role}"`);
+      await db.caseDebtor.deleteMany({ where: { debtorId: debtor.id } });
+      await db.debtor.delete({ where: { id: debtor.id } });
       await sent();
     }
   });
