@@ -54,6 +54,7 @@ function primeCase(
     collections: [],
     debtors: lifecycles.map((ls) => ({ lifecycleStatus: ls, debtor: { assets: [] } })),
     lifecycleEvents: [],
+    _count: { lifecycleEvents: 0 },
     enforcementActions: [],
   };
   const caseDataRow = {

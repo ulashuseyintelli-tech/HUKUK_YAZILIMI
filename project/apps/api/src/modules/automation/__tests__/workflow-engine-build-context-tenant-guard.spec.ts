@@ -20,6 +20,7 @@ const validCaseRow = {
   collections: [],
   debtors: [],
   lifecycleEvents: [],
+    _count: { lifecycleEvents: 0 },
   enforcementActions: [],
 };
 

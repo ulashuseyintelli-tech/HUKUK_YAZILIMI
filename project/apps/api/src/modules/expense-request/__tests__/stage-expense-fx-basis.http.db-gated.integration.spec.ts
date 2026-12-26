@@ -543,14 +543,16 @@ describeWithDisposableDb('Aşama masraf seti — dövizli dosyada oranlı kalem 
       expect((await prisma.case.findUniqueOrThrow({ where: { id: caseId }, select: { workflowStage: true } })).workflowStage).toBe('SALE_REQUEST');
     });
 
-    it('dövizli dosya: kesinleşme aşamasındaki yeniden tebligat seti (sabit TL gider) yazılmaya devam eder', async () => {
+    it('dövizli dosya: kesinleşme aşaması ve seti otomatik yazılmaz (YR-3); yeniden tebligat seti (sabit TL gider) istenince yazılır', async () => {
       const caseId = await openCase('wf-usd-renotif', { currency: 'USD', subCategory: 'DOVIZ', ...withClient(), dues: [principal(1_000_000)] });
 
-      await engine.updateCaseStage(caseId, tenantId, 'ENFORCEMENT', 'test: kesinleşme');
+      await expect(engine.updateCaseStage(caseId, tenantId, 'ENFORCEMENT', 'test: kesinleşme')).rejects.toThrow('İtiraz durumu denetlenmeden');
+      expect(await settledStageAttempts(caseId)).toEqual([]);
+      expect(await expenseFootprint(caseId)).toEqual(EMPTY_FOOTPRINT);
 
-      expect(await settledStageAttempts(caseId)).toEqual([{ stageCode: 'RE_NOTIFICATION', userId: 'system', outcome: 'CREATED' }]);
+      expect((await stage(caseId, 'RE_NOTIFICATION')).status).toBe(201);
       const footprint = await expenseFootprint(caseId);
-      expect(footprint.requests).toEqual([expect.objectContaining(requestRow(RE_NOTIFICATION, 'system'))]);
+      expect(footprint.requests).toEqual([expect.objectContaining(requestRow(RE_NOTIFICATION, adminId))]);
       expect(footprint.journal).toEqual([journalRow(252)]);
     });
   });

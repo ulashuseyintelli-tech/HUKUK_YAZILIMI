@@ -16,6 +16,7 @@ function caseRow(collections: Array<{ amount: number; status: string }>) {
     collections,
     debtors: [],
     lifecycleEvents: [],
+    _count: { lifecycleEvents: 0 },
     enforcementActions: [],
   };
 }

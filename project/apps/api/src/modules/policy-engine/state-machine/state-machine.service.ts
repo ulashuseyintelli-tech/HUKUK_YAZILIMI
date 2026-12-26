@@ -10,6 +10,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { writeCaseInOrder } from '@/common/case-task-order';
+import { needsObjectionReview, OBJECTION_REVIEW_STAGE_MESSAGE } from '../../automation/objection-review';
 import { ActionCode } from '../types/action-code.enum';
 import { Scope } from '../types/scope.enum';
 import { ActionContext } from '../types/policy-decision.interface';
@@ -181,6 +182,16 @@ export class StateMachineService {
           success: false,
           code: 'INVALID_TRANSITION',
           errorMessage: transitionResult.reason,
+          previousState: currentState.currentState,
+        };
+      }
+
+      // YR-3: itiraz denetlenmeden kesinleşme / haciz talebi aşaması yazılmaz
+      if (transitionResult.targetState !== currentState.currentState && needsObjectionReview(transitionResult.targetState)) {
+        return {
+          success: false,
+          code: 'INVALID_TRANSITION',
+          errorMessage: OBJECTION_REVIEW_STAGE_MESSAGE,
           previousState: currentState.currentState,
         };
       }

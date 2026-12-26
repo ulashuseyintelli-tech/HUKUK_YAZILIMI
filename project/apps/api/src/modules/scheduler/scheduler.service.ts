@@ -3,6 +3,7 @@ import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../../prisma/prisma.service';
 import { writeCaseInOrder } from '@/common/case-task-order';
+import { recordObjectionReview } from '../automation/objection-review';
 import { runBatched } from './scheduler-batch.helper';
 import { SchedulerMetricsService } from './scheduler-metrics.service';
 import { TebligatService } from '../tebligat/tebligat.service'; // PR-S2: tebligat sonuç senkronu ortak kapı
@@ -88,7 +89,7 @@ export class SchedulerService {
 
   /**
    * Her gün saat 09:00'da çalışır
-   * Ödeme emri süresi dolan dosyaları kontrol eder
+   * Ödeme emri süresi dolan dosyalarda itiraz denetimi uyarısı bırakır (aşama değiştirmez)
    */
   @Cron(CronExpression.EVERY_DAY_AT_9AM, { name: 'SchedulerService.checkPaymentOrderDeadlines', timeZone: SCHEDULER_TIMEZONE })
   async checkPaymentOrderDeadlines(scope?: SchedulerScope): Promise<OverlapGuardResult> {
@@ -129,47 +130,16 @@ export class SchedulerService {
   }
 
   /**
-   * Süresi dolan ödeme emri için haciz aşamasına geç
+   * Süresi dolan ödeme emri: aşama DEĞİŞMEZ (YR-3); dosyaya itiraz denetimi uyarısı bir kez yazılır.
    */
   private async processExpiredPaymentOrder(caseData: any) {
-    this.logger.log(`🔄 Dosya işleniyor: ${caseData.fileNumber}`);
-
-    // Workflow stage'i güncelle
-    await writeCaseInOrder(this.prisma, [caseData.id], this.db.case.update({
-      where: { id: caseData.id },
-      data: {
-        workflowStage: 'ENFORCEMENT',
-        nextAutoAction: 'HACIZ_TALEBI',
-        nextActionAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000), // 3 gün sonra
-      },
-    }));
-
-    // DecisionLog'a kaydet
-    await this.db.decisionLog.create({
-      data: {
-        caseId: caseData.id,
-        decisionType: 'NEXT_ACTION',
-        decision: 'Ödeme emri süresi doldu - Haciz aşamasına geçildi',
-        reasoning: 'Ödeme emri tebliğinden itibaren 10 gün geçti, itiraz yapılmadı',
-        isAutomatic: true,
-        executedAt: new Date(),
-      },
+    const written = await recordObjectionReview(this.db, {
+      caseId: caseData.id,
+      since: caseData.nextActionAt,
+      trigger: 'Ödeme emri süresi doldu.',
     });
-
-    // Lifecycle event
-    await this.db.caseLifecycle.create({
-      data: {
-        caseId: caseData.id,
-        stage: 'ENFORCEMENT',
-        action: 'AUTO_STAGE_CHANGE',
-        description: 'Ödeme emri süresi doldu, haciz aşamasına geçildi',
-        triggeredBy: 'AUTO',
-      },
-    });
-
-    this.logger.log(`✅ ${caseData.fileNumber} haciz aşamasına geçti`);
+    if (written) this.logger.log(`Dosya ${caseData.id}: itiraz denetimi uyarısı yazıldı, aşama değiştirilmedi`);
   }
-
 
   /**
    * Her ayın 1'inde saat 08:00'da çalışır
