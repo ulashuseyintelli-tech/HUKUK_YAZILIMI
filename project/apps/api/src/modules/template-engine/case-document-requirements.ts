@@ -7,7 +7,7 @@ import {
 } from './template-case-classification';
 
 /**
- * Dosya belgesi için zorunlu bilgi denetimi (YR-1 ilam, YR-1b kira). Talimat tercihi (26.12.2026),
+ * Dosya belgesi için zorunlu bilgi denetimi (YR-1 ilam, YR-1b kira, S18-e belge türü). Talimat tercihi (26.12.2026),
  * kesin onay ayrıca alınacak. SAF yardımcılar: veritabanına erişmez, eksik bilgiyi tahmin etmez, kaynaklar arasında
  * üstünlük kurmaz. Hukuki yeterlilik değerlendirmesi değildir; yalnız belgede basılan alanların dolu ve tek anlamlı
  * olduğunu denetler.
@@ -18,6 +18,7 @@ export type CaseDocumentType = 'takip-talebi' | 'odeme-emri' | 'icra-emri';
 export const ILAM_MISSING_CODE = 'ILAM_BILGISI_EKSIK';
 export const ILAM_CONFLICT_CODE = 'ILAM_BILGISI_CELISKILI';
 export const RENT_MISSING_CODE = 'KIRA_BILGISI_EKSIK';
+export const DOCUMENT_KIND_UNCLEAR_CODE = 'BELGE_TURU_BELIRSIZ';
 
 export interface CourtInfo {
   name: string;
@@ -132,6 +133,15 @@ export function requiresRentInfo(kind: ProceedingKind, subCategory: string | nul
   return documentType !== 'icra-emri' && (kind === 'KIRA' || String(subCategory ?? '').toUpperCase() === 'KIRA');
 }
 
+export function documentKindUnclearError(warnings: readonly string[]): BadRequestException {
+  return new BadRequestException({
+    code: DOCUMENT_KIND_UNCLEAR_CODE,
+    message:
+      'Kambiyo takibinde belge türü (çek / senet) belirlenemedi; belge üretilmedi. Dosyaya kambiyo senedi kaydı ekleyin ya da takip türünü (Kambiyo - Çek / Kambiyo - Senet) seçin.',
+    warnings,
+  });
+}
+
 /** Kira belgesinde basılan ama kaydedilecek yeri olmayan alanlar (CaseLease sütunu yok). */
 const RENT_FIELDS = ['kira türü', 'sözleşme şekli', 'yıllık kira bedeli'] as const;
 
@@ -166,6 +176,7 @@ export function assertCaseDocumentRequirements(input: {
   readonly court: CourtInfoResolution;
 }): void {
   const { selection, subCategory, documentType, court } = input;
+  if (selection.kind === 'KAMBIYO_BELGE_TURU_BELIRSIZ') throw documentKindUnclearError(selection.warnings);
   if (requiresRentInfo(selection.kind, subCategory, documentType)) throw rentInfoError();
   if (requiresCourtInfo(selection.kind, subCategory, documentType) && !court.courtInfo) throw courtInfoError(court);
 }
@@ -200,4 +211,5 @@ export function assertClientDraftRequirements(
     });
   }
   if (selections.some((s) => requiresRentInfo(s.kind, null, documentType))) throw rentInfoError();
+  if (selections[0].kind === 'KAMBIYO_BELGE_TURU_BELIRSIZ') throw documentKindUnclearError(selections[0].warnings);
 }

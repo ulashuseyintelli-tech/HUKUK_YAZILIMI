@@ -26,6 +26,7 @@ import {
 } from './template-totals-currency';
 import {
   assertCaseDocumentRequirements,
+  documentKindUnclearError,
   requiresCourtInfo,
   resolveCourtInfo,
   type CaseDocumentType,
@@ -1145,12 +1146,7 @@ export class TemplateEngineService {
     const code = TAKIP_TALEBI_TEMPLATE_BY_KIND[selection.kind];
     if (!code) {
       // Takip yolu açıkça kambiyo ama belge türü (çek/senet) belirlenemedi → şablon TAHMİN EDİLMEZ
-      throw new BadRequestException({
-        code: 'BELGE_TURU_BELIRSIZ',
-        message:
-          'Kambiyo takip talebi için belge türü (çek / senet) belirlenemedi. Dosyaya kambiyo senedi kaydı ekleyin ya da takip türünü (Kambiyo - Çek / Kambiyo - Senet) seçin.',
-        warnings: selection.warnings,
-      });
+      throw documentKindUnclearError(selection.warnings);
     }
     return code;
   }

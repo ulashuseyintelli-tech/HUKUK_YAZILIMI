@@ -324,6 +324,24 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
     });
   });
 
+  describe('S18-e kambiyoda belge türü', () => {
+    const CEK = { instrumentType: 'CEK', serialNo: 'S-1', amount: 1000, currency: 'TRY', issueDate: new Date('2026-01-02') };
+
+    it('çek mi senet mi belli değilse hiçbir belge hiçbir yoldan üretilmez', async () => {
+      await expectRejected(casePaths(await seedCase({ proceedingType: 'CAMBIO' })), 'BELGE_TURU_BELIRSIZ', ['belge türü']);
+    });
+
+    it('çek ve senet birlikte kayıtlıysa tür seçilmez, belge üretilmez', async () => {
+      const caseId = await seedCase({ proceedingType: 'CAMBIO' }, { instruments: [CEK, { ...CEK, instrumentType: 'BONO', serialNo: 'S-2' }] });
+      await expectRejected(casePaths(caseId, ['takip-talebi', 'odeme-emri']), 'BELGE_TURU_BELIRSIZ', ['belge türü']);
+    });
+
+    it('türü belli kambiyo dosyası üretilmeye devam eder', async () => {
+      await expectProduced(casePaths(await seedCase({ proceedingType: 'CAMBIO' }, { instruments: [CEK] }), ['takip-talebi', 'odeme-emri']));
+      await expectProduced(casePaths(await seedCase({ proceedingType: 'CAMBIO', type: 'BOND' }), ['takip-talebi', 'odeme-emri']));
+    });
+  });
+
   /** Ortak kapının DIŞINDA kalan üreticiler: dosya UYAP çıktıları ve eski belge uçları. İlam / kira bölümü yazmazlar. */
   const outsidePaths = (caseId: string): Path[] => [
     ['UYAP dışa aktarım indir', 'GET', `/uyap-export/download/${caseId}`],
@@ -427,6 +445,11 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
     it('kira etiketli taslak üretilmez', async () => {
       expect(await statuses(DRAFT_PATHS, draft('ILAMSIZ', 'KIRA'))).toEqual(all(DRAFT_PATHS, 'KIRA_BILGISI_EKSIK'));
       expect(await statuses(DRAFT_PATHS, draft('KIRA', 'GENEL'))).toEqual(all(DRAFT_PATHS, 'KIRA_BILGISI_EKSIK'));
+    });
+
+    it('kambiyo taslağında belge türü belirsizse hiçbir biçim üretilmez; tür belliyse üretilir', async () => {
+      expect(await statuses(DRAFT_PATHS, draft('KAMBIYO', 'GENEL'))).toEqual(all(DRAFT_PATHS, 'BELGE_TURU_BELIRSIZ'));
+      expect(await statuses(DRAFT_PATHS, draft('KAMBIYO', 'SENET'))).toEqual(all(DRAFT_PATHS, 201));
     });
 
     it('ilamsız taslak üretilir; icra emri taslağı ilam bilgisi taşıyamadığından üretilmez', async () => {
