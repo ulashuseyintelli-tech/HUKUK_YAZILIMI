@@ -2,12 +2,10 @@ import * as f03 from '../../common/f03-read-fields';
 import type { Prisma } from "@prisma/client";
 import { Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
-import { writeCaseInOrder } from "@/common/case-task-order";
 import {
   NotificationType,
   NotificationChannel,
   NotificationStatus,
-  WorkflowStage,
   TriggerType,
 } from "@prisma/client";
 
@@ -73,59 +71,6 @@ export class NotificationService {
     });
   }
 
-  // Ödeme emri tebligatı oluştur
-  async createPaymentOrderNotification(
-    tenantId: string,
-    caseId: string,
-    debtorInfo: { tcNo: string; name: string; address?: string }
-  ) {
-    const caseData = await this.prisma.case.findFirst({
-      where: { id: caseId, tenantId },
-      include: { formType: true },
-    });
-
-    if (!caseData) throw new NotFoundException("Case not found");
-
-    // 10 günlük süre hesapla
-    const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 10);
-
-    const notification = await this.create({
-      caseId,
-      type: NotificationType.PAYMENT_ORDER,
-      channel: NotificationChannel.E_TEBLIGAT,
-      recipient: debtorInfo.tcNo,
-      recipientName: debtorInfo.name,
-      subject: `Ödeme Emri - ${caseData.fileNumber}`,
-      templateCode: "ODEME_EMRI_" + (caseData.formType?.code || "GENEL"),
-      expiresAt,
-      metadata: {
-        fileNumber: caseData.fileNumber,
-        principalAmount: caseData.principalAmount,
-        debtorAddress: debtorInfo.address,
-      },
-    });
-
-    // Dosya aşamasını güncelle
-    await writeCaseInOrder(this.prisma, [caseId], this.prisma.case.update({
-      where: { id: caseId },
-      data: { workflowStage: WorkflowStage.PAYMENT_ORDER },
-    }));
-
-    // Lifecycle event ekle
-    await this.prisma.caseLifecycle.create({
-      data: {
-        caseId,
-        stage: WorkflowStage.PAYMENT_ORDER,
-        action: "Ödeme emri tebligatı oluşturuldu",
-        description: `Borçlu: ${debtorInfo.name}`,
-        triggeredBy: TriggerType.MANUAL,
-      },
-    });
-
-    return notification;
-  }
-
   // Tebligat durumunu güncelle
   async updateStatus(
     tenantId: string,
@@ -147,19 +92,15 @@ export class NotificationService {
       include: { case: true },
     });
 
-    // Tebligat teslim edildiyse dosya aşamasını güncelle
-    if (status === NotificationStatus.DELIVERED && notification.caseId) {
-      await writeCaseInOrder(this.prisma, [notification.caseId], this.prisma.case.update({
-        where: { id: notification.caseId },
-        data: { workflowStage: WorkflowStage.WAITING_RESPONSE },
-      }));
-
+    // S32 / 45-b: teslim yalnız dosya hareketine yazılır. Dosyanın aşaması burada DEĞİŞMEZ; önceki aşamaya bakılmadan
+    // yazıldığında ilerlemiş dosya geri dönüyordu.
+    if (status === NotificationStatus.DELIVERED && notification.case) {
       await this.prisma.caseLifecycle.create({
         data: {
-          caseId: notification.caseId,
-          stage: WorkflowStage.WAITING_RESPONSE,
+          caseId: notification.case.id,
+          stage: notification.case.workflowStage,
           action: "Tebligat teslim edildi",
-          description: `Teslim tarihi: ${details?.deliveredAt?.toLocaleDateString("tr-TR")}`,
+          description: `Teslim tarihi: ${details?.deliveredAt?.toLocaleDateString("tr-TR") ?? "belirtilmedi"}`,
           triggeredBy: TriggerType.SYSTEM,
         },
       });
