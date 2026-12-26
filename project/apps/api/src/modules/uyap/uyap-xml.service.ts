@@ -1,6 +1,10 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
+import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary';
+import { compareInterestClaims, interestDay, interestDifferenceMessage, lacksUyapRate, interestRateOf } from '../template-engine/takip-talebi-interest-parity';
+import { isPrincipalClaimType } from '../template-engine/template-case-classification';
+import { TemplateEngineService } from '../template-engine/template-engine.service';
 import { resolveClientAddress } from '../client/client-address-resolver';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { protectCaseDocumentClients, xmlCommentText } from '../client/client-document-identity';
@@ -8,6 +12,7 @@ import { AuditService } from '../audit/audit.service';
 import { create } from 'xmlbuilder2';
 import { DebtorRole } from '@prisma/client';
 import {
+  EXPECTED_LEGACY_MIRROR,
   resolveDormantNumericInterestProjection,
   type NumericInterestProjectionAdapterResult,
 } from './numeric-interest-projection.adapter';
@@ -480,6 +485,8 @@ export class UyapXmlService {
   constructor(
     private prisma: PrismaService,
     @Optional() private readonly auditService: AuditService = new AuditService(prisma),
+    // S19: takip talebi ile faiz karşılaştırması; servis yoksa çıktı verilmez (fail-closed).
+    @Optional() private readonly templateEngine?: TemplateEngineService,
   ) {}
 
   /**
@@ -790,6 +797,9 @@ export class UyapXmlService {
     if (!caseRecord.debtors?.length) {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
     }
+    await assertCaseOutputAllowed(this.prisma, caseId, tenantId); // YR-1: kimlik erişim izinden ÖNCE
+    const alacakKalemleri = this.buildAlacakKalemleri(caseRecord);
+    await this.assertInterestMatchesTakipTalebi(caseRecord, tenantId);
 
     // Takip türü ve yolunu belirle
     const { dosyaTipi, takipTuru, takipYolu, takipSekli, mahiyetKodu } = 
@@ -844,9 +854,6 @@ export class UyapXmlService {
       imzaYetkili: cl.canSign,
       tarafIndeksleri: alacakliIndeksleri, // Alacaklıların vekili
     }));
-
-    // Alacak kalemleri
-    const alacakKalemleri = this.buildAlacakKalemleri(caseRecord);
 
     // Çek/Senet bilgileri
     let cekler: UyapCek[] | undefined;
@@ -1096,6 +1103,32 @@ export class UyapXmlService {
     }
 
     return kalemleri;
+  }
+
+  /** S19: bu XML ile takip talebi farklı faiz isterse çıktı durur; hangisinin doğru olduğu seçilmez. */
+  private async assertInterestMatchesTakipTalebi(caseRecord: any, tenantId: string): Promise<void> {
+    if (!this.templateEngine) throw new BadRequestException('Takip talebi ile faiz karşılaştırması yapılamadı; UYAP dosyası oluşturulmadı.');
+    const items: any[] = caseRecord.claimItems?.length
+      ? caseRecord.claimItems
+      : caseRecord.principalAmount
+        ? [{ itemType: 'PRINCIPAL', amount: caseRecord.principalAmount, currency: caseRecord.currency }]
+        : [];
+    const differences = compareInterestClaims(
+      await this.templateEngine.getTakipTalebiInterestClaim(caseRecord.id, tenantId),
+      items.map((item) => ({
+        principal: isPrincipalClaimType(item.itemType ?? 'PRINCIPAL'),
+        amount: Number(item.amount) || 0,
+        currency: item.currency ?? null,
+        interestType: item.interestType ?? EXPECTED_LEGACY_MIRROR[item.interestTypeCode as keyof typeof EXPECTED_LEGACY_MIRROR] ?? item.interestTypeCode ?? null,
+        interestRate: interestRateOf(item.interestRate),
+        interestStartDate: interestDay(item.interestStartDate),
+      })),
+    );
+    if (differences.length > 0) {
+      // Bu biçim kanuni faizde oran taşımaz (bkz. projectClaimItemInterest): oranı kayda yazmak burada yolu açmaz, kullanıcı boşuna denemesin
+      const rateNote = lacksUyapRate(differences) ? ' Bu çıktı biçimi kanuni faiz oranını yazamadığından alacak kaydına oran girmek bu çıktıyı açmaz.' : '';
+      throw new BadRequestException({ code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI', message: interestDifferenceMessage(differences) + rateNote, farklar: differences });
+    }
   }
 
   private projectClaimItemInterest(claimItem: any): UyapFaiz | undefined {

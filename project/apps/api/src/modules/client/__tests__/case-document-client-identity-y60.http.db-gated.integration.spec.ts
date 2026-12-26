@@ -121,7 +121,7 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
 
     newCase = async (key: string, type: string, clients = [person, company]) => {
       const caseId = (await prisma.case.create({
-        data: { tenantId, fileNumber: `Y60D-${key}-${suffix}`, type, clientId: clients[0], startDate: new Date('2026-01-05T00:00:00.000Z') } as never,
+        data: { tenantId, fileNumber: `Y60D-${key}-${suffix}`, type, ...(type === 'GENERAL_EXECUTION' ? { proceedingType: type } : {}), clientId: clients[0], startDate: new Date('2026-01-05T00:00:00.000Z') } as never,
       })).id;
       for (const [index, clientId] of clients.entries()) {
         await prisma.caseClient.create({ data: { caseId, clientId, createdAt: new Date(Date.UTC(2026, 0, 1 + index)) } as never });
@@ -129,11 +129,19 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
       const debtor = await prisma.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu', firstName: 'Sentetik', lastName: 'Borçlu' } as never });
       await prisma.caseDebtor.create({ data: { caseId, debtorId: debtor.id, role: 'ASIL_BORCLU' } as never });
       await prisma.claimItem.create({
-        data: { tenantId, caseId, itemType: 'PRINCIPAL', originalAmount: 100, demandedAmount: 100, amount: 100, currency: 'TRY', interestAccrualStatus: 'NO_INTEREST' } as never,
+        data: { tenantId, caseId, itemType: 'EXPENSE', originalAmount: 100, demandedAmount: 100, amount: 100, currency: 'TRY', interestAccrualStatus: 'NO_INTEREST' } as never,
+      });
+      // S19: faiz karşılaştırması bu testin konusu değil; dosyada faiz istenmeyen tek masraf kalemi var.
+      await prisma.due.create({
+        data: { caseId, type: 'EXPENSE', description: 'Sentetik', amount: 100, currency: 'TRY', dueDate: new Date('2026-01-05') } as never,
       });
       return caseId;
     };
     ids.plain = await newCase('duz', 'GENERAL_EXECUTION');
+    // İcra emri ilam bilgisi olmadan üretilmez (YR-1)
+    await prisma.caseJudgment.create({
+      data: { tenantId, caseId: ids.plain, courtName: 'Sentetik 1. Asliye Hukuk Mahkemesi', caseNo: '2025/1', decisionNo: '2025/2', decisionDate: new Date('2025-12-01') },
+    });
     ids.check = await newCase('cek', 'CHECK');
     await prisma.caseInstrument.create({
       data: { tenantId, caseId: ids.check, instrumentType: 'CEK', serialNo: 'S-1', amount: 100, currency: 'TRY', bankName: 'Sentetik Banka', issueDate: new Date('2026-01-01T00:00:00.000Z') } as never,

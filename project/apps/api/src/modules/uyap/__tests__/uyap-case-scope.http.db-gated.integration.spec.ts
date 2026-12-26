@@ -68,12 +68,13 @@ describeDb("K-EK-09 — UYAP uçları dosya görünüm kapsamı (gerçek HTTP + 
     client.b1 = (await db.client.create({ data: { tenantId: w.tB, type: "COMPANY", companyName: partyName("b1"), displayName: partyName("b1") } as never })).id;
     await db.caseClient.create({ data: { caseId: w.c.b1, clientId: client.b1 } });
 
-    // XML üretimi aktif borçlu + faizsiz alacak kalemi ister: iki dosya da AYNI kurulumla (gizli dosya da üretilebilir durumda).
+    // XML üretimi aktif borçlu + alacak kalemi ister; faiz istenmeyen masraf kalemi S19 farkına takılmaz: iki dosya da AYNI kurulumla (gizli dosya da üretilebilir durumda).
     for (const k of ["c4", "c6"] as const) {
       const debtor = await db.debtor.create({ data: { tenantId: w.tA, type: "COMPANY", name: `UYAP-BORCLU-${k}-${w.suffix}` } as never });
       debtorRow[k] = (await db.caseDebtor.create({ data: { caseId: w.c[k], debtorId: debtor.id, role: "ASIL_BORCLU" } as never })).id;
+      await db.case.update({ where: { id: w.c[k] }, data: { startDate: new Date("2026-01-05") } });
       await db.claimItem.create({
-        data: { tenantId: w.tA, caseId: w.c[k], itemType: "PRINCIPAL", originalAmount: 100, demandedAmount: 100, amount: 100, currency: "TRY", interestAccrualStatus: "NO_INTEREST" } as never,
+        data: { tenantId: w.tA, caseId: w.c[k], itemType: "EXPENSE", originalAmount: 100, demandedAmount: 100, amount: 100, currency: "TRY", interestAccrualStatus: "NO_INTEREST" } as never,
       });
     }
     const mkTebligat = async (k: "c4" | "c6" | "b1") => {

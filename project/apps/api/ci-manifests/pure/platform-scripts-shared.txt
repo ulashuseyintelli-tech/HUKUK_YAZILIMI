@@ -345,6 +345,9 @@ src/modules/summary-engine/__tests__/allocate-payment-ledger-in-tx.spec.ts
 src/modules/summary-engine/__tests__/allocation-authority.static-guard.spec.ts
 src/modules/summary-engine/__tests__/allocation-drift-baseline.spec.ts
 src/modules/template-engine/__tests__/template-artifact-tenant-scope.spec.ts
+# R06b YR-1 / YR-1b / S18-e: belge icin zorunlu bilgi denetimi (saf yardimci)
+src/modules/template-engine/__tests__/case-document-requirements.spec.ts
+src/modules/template-engine/__tests__/takip-talebi-interest-parity.spec.ts
 # CLIENT-ARC-07-OFFICIAL-CONSUMER-ADAPTER-I07 discovery: four sibling template-engine
 # specs existed and passed locally but were never referenced by any CI manifest or
 # ci.yml (narrow-allowlist stale-test gap). This adds no new test behavior; all four
@@ -835,6 +838,7 @@ src/modules/policy-engine/diagnostics/__tests__/k1-reviewed-linkage.core.spec.ts
 src/modules/policy-engine/fact-store/__tests__/fact-store-archived.spec.ts
 src/modules/policy-engine/fact-store/fact-store.service.collection-status.spec.ts
 src/modules/policy-engine/state-machine/__tests__/state-machine.approve-expense.spec.ts
+src/modules/policy-engine/state-machine/__tests__/stage-name-mapping.spec.ts
 src/modules/risk/risk.service.collection-status.spec.ts
 src/modules/summary-engine/__tests__/allocation-evidence-qualification.spec.ts
 src/modules/summary-engine/__tests__/allocation-representative-replay-adapter.spec.ts

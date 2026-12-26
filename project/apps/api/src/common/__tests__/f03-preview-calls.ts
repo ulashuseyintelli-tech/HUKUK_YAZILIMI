@@ -55,6 +55,8 @@ export function f03PreviewCalls(ids: PreviewIds): Record<string, { path?: string
     'POST /poa/check/valid-for-lawyers': { body: { clientId: ids.clientId, lawyerIds: [ids.lawyerId] } },
     ...Object.fromEntries(['haciz-tutanagi', 'icra-emri', 'odeme-emri', 'takip-talebi', 'takip-talebi/download',
       'takip-talebi/preview', 'takip-talebi/udf'].map((name) => [`POST /template-engine/${name}`, { body: document }])),
+    // YR-1: ekrandaki taslak ilam bilgisi taşımaz; icra emri taslağı belge üretmeden durur (yazma yine yok).
+    'POST /template-engine/icra-emri': { body: document, status: 400 },
     'POST /uyap/xml/validate': { body: { xml: '<exchangeData><dosyalar></dosyalar></exchangeData>' } },
     'POST /validation-gate/bank-claim-validation': { body: { mahiyetCode: 'BANKA' } },
   };

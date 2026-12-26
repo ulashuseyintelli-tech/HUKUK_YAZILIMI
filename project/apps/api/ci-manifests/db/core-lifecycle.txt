@@ -17,6 +17,8 @@ src/modules/automation/__tests__/enforcement-action-tenant-case-debtor-fk.db-gat
 # Otomasyon: suresi dolan tebligat olayi (buro, olay, eylem) basina TEK sonuc (owner karari 11): GERCEK HTTP + disposable PostgreSQL;
 #   esz zamanlilik (3 cagri + iki surec, bariyerli), surec yeniden baslatma, isaret-yan etki yarim kalma, 9 mutant.
 src/modules/automation/__tests__/notification-expiry-single-result.http.db-gated.integration.spec.ts
+# R06b YR-3: itiraz denetlenmeden kesinlesme asamasina gecilmez - gercek HTTP + disposable PostgreSQL
+src/modules/automation/__tests__/objection-review-before-enforcement.http.db-gated.integration.spec.ts
 src/modules/automation/__tests__/workflow-engine-build-context-tenant-guard.db-gated.integration.spec.ts
 src/modules/automation/__tests__/workflow-engine-legal-time-cutover.db-gated.integration.spec.ts
 src/modules/automation/__tests__/workflow-engine-remaining-tenant-boundaries.db-gated.integration.spec.ts
@@ -349,6 +351,8 @@ src/modules/template-engine/__tests__/draft-takip-talebi-client-identity-y60.htt
 # Y-1: karsiliksiz cek dilekcesinin yedi ucu — cek kaydi yoksa / ilk evrak cek degilse 500 yerine nedeni soyleyen 400; cekli dosya 200;
 #   baska buro 404. Duzeltmesiz kodda 15 testin 7si DUSER.
 src/modules/template-engine/__tests__/check-complaint-without-check-y1.http.db-gated.integration.spec.ts
+# R06b YR-1 / YR-1b / S18-e: zorunlu bilgisi eksik belge hicbir yoldan uretilmez (GERCEK HTTP + disposable PostgreSQL)
+src/modules/template-engine/__tests__/case-document-requirements.http.db-gated.integration.spec.ts
 
 # Asama masraf seti — dovizli dosyada oranli kalem matrahi, /stage/OPENING yan kapisi ve eszamanli acilis istegi, GERCEK
 #   HTTP + disposable PostgreSQL. Olculen kusurlar (main ef16f07f): (1) asama seti haciz harcini (anapara x 0,0044) ve satis
@@ -547,6 +551,8 @@ src/modules/expense-request/__tests__/expense-write-scope.http.db-gated.integrat
 src/modules/case/__tests__/case-view-scope-misc-reads.http.db-gated.integration.spec.ts
 # K-EK-09 (owner 23.12.2026): UYAP disa aktarim uclari dosya gorunum kapsami (tek / toplu XML, on dogrulama, aktarilabilir dosyalar; 6 uc) - gercek HTTP + disposable PostgreSQL.
 src/modules/uyap-export/__tests__/uyap-export-case-view-scope.http.db-gated.integration.spec.ts
+# R06b (TEMERRUT / S19): UYAP ciktisinda faiz denetimleri - gercek HTTP + disposable PostgreSQL
+src/modules/uyap-export/__tests__/uyap-export-interest-guards.http.db-gated.integration.spec.ts
 # FINAL R03 K-EK-09: cekirdek modul yazma uclari dosya kapsaminda - kapsam disi istek var olmayanla ayni yaniti alir, hicbir satir yazmaz.
 src/modules/case/__tests__/case-write-view-scope.http.db-gated.integration.spec.ts
 # FINAL R03 K-EK-04: mali kapanis onayi beklerken statu degisikligi 409; onay sonuclaninca yeniden mumkun; yarislar

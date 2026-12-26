@@ -13,14 +13,16 @@ const baseClient = {
 
 function build(clientOver: Record<string, unknown>) {
   const caseRecord = {
-    id: 'case-1', tenantId: 't1', fileNumber: '2026/7', executionOffice: null,
+    id: 'case-1', tenantId: 't1', proceedingType: 'GENERAL_EXECUTION', fileNumber: '2026/7', executionOffice: null,
     caseClients: [{ client: { ...baseClient, ...clientOver } }],
     lawyers: [],
     debtors: [{ debtor: { id: 'd1', type: 'INDIVIDUAL', name: 'Borçlu', tckn: '22222222220', debtorAddresses: [] } }],
     claims: [], dues: [],
   };
   const prisma: any = { case: { findFirst: jest.fn().mockResolvedValue(caseRecord) } };
-  return { svc: new UyapXmlService(prisma), prisma };
+  // S19 karşılaştırması bu testin konusu değil: dosyada alacak yok, iki tarafta da istenen faiz yok.
+  const templateEngine: any = { getTakipTalebiInterestClaim: async () => ({ type: 'YASAL', rate: null, startDate: null, currency: 'TRY', principal: 0 }) };
+  return { svc: new UyapXmlService(prisma, undefined, templateEngine), prisma };
 }
 
 describe('C2-I08 E2 — uyap-xml creditor address parity', () => {

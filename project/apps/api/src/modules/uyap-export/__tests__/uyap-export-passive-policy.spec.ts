@@ -37,6 +37,7 @@ const caseData = (debtors: any[], overrides: Record<string, unknown> = {}) => ({
   lawyers: [],
   claimItems: [],
   caseInstruments: [],
+  proceedingType: 'GENERAL_EXECUTION',
   dues: [],
   ...overrides,
 });

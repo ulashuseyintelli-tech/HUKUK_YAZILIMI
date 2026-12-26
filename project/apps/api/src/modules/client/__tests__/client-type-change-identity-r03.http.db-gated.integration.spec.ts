@@ -200,15 +200,30 @@ describeDb("FINAL-R03 K-EK-20 — müvekkil kimliği etkin türe göre okunur (g
       await expectDocuments(vkn, [tckn]);
     });
 
-    it.each(["KIRA", "NAFAKA"] as const)("%s takip talebi metni de şirketin VKN'sini yazar (bu şablonlarda vergi numarası satırı yoktu)", async (subCategory) => {
-      await db.case.update({ where: { id: w.c.c4 }, data: { type: "GENERAL_EXECUTION", subCategory } });
+    it("NAFAKA takip talebi metni de şirketin VKN'sini yazar (bu şablonda vergi numarası satırı yoktu)", async () => {
+      const { tenantId } = await db.case.update({ where: { id: w.c.c4 }, data: { type: "GENERAL_EXECUTION", subCategory: "NAFAKA" } });
+      // Nafaka takip talebi ilam bilgisi olmadan üretilmez (YR-1)
+      await db.caseJudgment.create({
+        data: { tenantId, caseId: w.c.c4, courtName: "Sentetik Aile Mahkemesi", caseNo: "2025/1", decisionNo: "2025/2", decisionDate: new Date("2025-12-01") },
+      });
       await seed({ type: "PERSON", tckn, identityNo: tckn });
       await update({ type: "COMPANY", companyName: COMPANY_NAME, vkn });
 
       const { templateCode, content } = await json(`/template-engine/takip-talebi/case/${w.c.c4}`);
-      expect(templateCode).toBe(`ORNEK_1_${subCategory}`);
+      expect(templateCode).toBe("ORNEK_1_NAFAKA");
       expect(content).toContain(`${COMPANY_NAME} (Vergi No:${vkn})`);
       expect(content).not.toContain(tckn);
+    });
+
+    it("KIRA takip talebi kira bilgisi kaydedilemediğinden üretilmez (YR-1b); eski kimlik yanıtta görünmez", async () => {
+      await db.case.update({ where: { id: w.c.c4 }, data: { type: "GENERAL_EXECUTION", subCategory: "KIRA" } });
+      await seed({ type: "PERSON", tckn, identityNo: tckn });
+      await update({ type: "COMPANY", companyName: COMPANY_NAME, vkn });
+
+      const res = await call("get", `/template-engine/takip-talebi/case/${w.c.c4}`);
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("KIRA_BILGISI_EKSIK");
+      expect(JSON.stringify(res.body)).not.toContain(tckn);
     });
 
     it("VKN girilmeden tür değişir → alan boş kalır; gerçek kişinin TCKN'si şirket kimliği yerine yazılmaz", async () => {

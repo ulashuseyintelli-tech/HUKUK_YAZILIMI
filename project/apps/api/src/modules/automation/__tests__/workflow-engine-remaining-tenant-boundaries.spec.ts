@@ -94,7 +94,7 @@ describe('WorkflowEngine.updateCaseStage tenant guard', () => {
   it('same-tenant: stage update + lifecycle kaydı PASS (tek $transaction içinde)', async () => {
     const { svc, prisma } = buildEngine({ tenantId: 'tenant1', clientId: null });
 
-    await svc.updateCaseStage('case1', 'tenant1', 'ENFORCEMENT' as any, 'test reason');
+    await svc.updateCaseStage('case1', 'tenant1', 'SEIZURE' as any, 'test reason');
 
     expect(prisma.case.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'case1', tenantId: 'tenant1' } }),
@@ -102,8 +102,8 @@ describe('WorkflowEngine.updateCaseStage tenant guard', () => {
     // Koşullu Case güncellemesi + CaseLifecycle.create tek transaction içinde — atomik davranış korunur
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(prisma.case.updateMany).toHaveBeenCalledWith({
-      where: { id: 'case1', tenantId: 'tenant1', workflowStage: { not: 'ENFORCEMENT' } },
-      data: { workflowStage: 'ENFORCEMENT' },
+      where: { id: 'case1', tenantId: 'tenant1', workflowStage: { not: 'SEIZURE' } },
+      data: { workflowStage: 'SEIZURE' },
     });
     expect(prisma.caseLifecycle.create).toHaveBeenCalledTimes(1);
   });
@@ -111,10 +111,10 @@ describe('WorkflowEngine.updateCaseStage tenant guard', () => {
   it('F06 R03 PR-2: set bekleyen geçiş işaret taşır ve masraf seti geçiş satırının kimliğinden türeyen anahtarla istenir', async () => {
     const { svc, prisma, expenseRequestService } = buildEngine({ tenantId: 'tenant1', clientId: null });
 
-    await svc.updateCaseStage('case1', 'tenant1', 'ENFORCEMENT' as any, 'test reason');
+    await svc.updateCaseStage('case1', 'tenant1', 'SEIZURE' as any, 'test reason');
 
-    expect(prisma.caseLifecycle.create.mock.calls[0][0].data.metadata).toEqual({ automationExpenseSet: { stageCode: 'RE_NOTIFICATION' } });
-    expect(expenseRequestService.createStageExpenseSet).toHaveBeenCalledWith('case1', 'RE_NOTIFICATION', 'tenant1', 'system', {
+    expect(prisma.caseLifecycle.create.mock.calls[0][0].data.metadata).toEqual({ automationExpenseSet: { stageCode: 'SEIZURE' } });
+    expect(expenseRequestService.createStageExpenseSet).toHaveBeenCalledWith('case1', 'SEIZURE', 'tenant1', 'system', {
       idempotencyKey: 'automation:STAGE_TRANSITION:gecis-1',
     });
   });
@@ -122,7 +122,7 @@ describe('WorkflowEngine.updateCaseStage tenant guard', () => {
   it('F06 R03 PR-2: dosya zaten o aşamadaysa (koşullu güncelleme 0 satır) geçiş satırı ve masraf seti YOK', async () => {
     const { svc, prisma, expenseRequestService } = buildEngine({ tenantId: 'tenant1', clientId: null }, 0);
 
-    await svc.updateCaseStage('case1', 'tenant1', 'ENFORCEMENT' as any, 'test reason');
+    await svc.updateCaseStage('case1', 'tenant1', 'SEIZURE' as any, 'test reason');
 
     expect(prisma.caseLifecycle.create).not.toHaveBeenCalled();
     expect(expenseRequestService.createStageExpenseSet).not.toHaveBeenCalled();
@@ -132,10 +132,10 @@ describe('WorkflowEngine.updateCaseStage tenant guard', () => {
     const { svc, prisma } = buildEngine(null); // findFirst({id, tenantId}) hiçbir şey bulamaz
 
     await expect(
-      svc.updateCaseStage('case1', 'other-tenant', 'ENFORCEMENT' as any, 'test reason'),
+      svc.updateCaseStage('case1', 'other-tenant', 'SEIZURE' as any, 'test reason'),
     ).rejects.toThrow(NotFoundException);
     await expect(
-      svc.updateCaseStage('case1', 'other-tenant', 'ENFORCEMENT' as any, 'test reason'),
+      svc.updateCaseStage('case1', 'other-tenant', 'SEIZURE' as any, 'test reason'),
     ).rejects.toThrow('Dosya bulunamadı');
 
     expect(prisma.$transaction).not.toHaveBeenCalled();
@@ -147,14 +147,14 @@ describe('WorkflowEngine.updateCaseStage tenant guard', () => {
     const { svc } = buildEngine(null);
 
     await expect(
-      svc.updateCaseStage('nonexistent', 'tenant1', 'ENFORCEMENT' as any, 'test reason'),
+      svc.updateCaseStage('nonexistent', 'tenant1', 'SEIZURE' as any, 'test reason'),
     ).rejects.toThrow(NotFoundException);
   });
 
   it('caseId ile ARANMAZ; sorgu her zaman id+tenantId ikilisiyle (composite) yapılır', async () => {
     const { svc, prisma } = buildEngine({ tenantId: 'tenant1', clientId: null });
 
-    await svc.updateCaseStage('case1', 'tenant1', 'ENFORCEMENT' as any, 'test reason');
+    await svc.updateCaseStage('case1', 'tenant1', 'SEIZURE' as any, 'test reason');
 
     const call = prisma.case.findFirst.mock.calls[0][0];
     expect(call.where).toEqual({ id: 'case1', tenantId: 'tenant1' });
@@ -174,6 +174,7 @@ describe('WorkflowEngine.executeRule → updateCaseStage tenant propagation', ()
       collections: [],
       debtors: [],
       lifecycleEvents: [],
+    _count: { lifecycleEvents: 0 },
       enforcementActions: [],
       notifications: [],
     });
@@ -184,7 +185,7 @@ describe('WorkflowEngine.executeRule → updateCaseStage tenant propagation', ()
           shouldTrigger: true,
           action: 'UPDATE_STAGE',
           reason: 'otomatik geçiş',
-          nextStage: 'ENFORCEMENT',
+          nextStage: 'SEIZURE',
         },
       ]),
       checkNotificationExpiry: jest.fn().mockResolvedValue(null),

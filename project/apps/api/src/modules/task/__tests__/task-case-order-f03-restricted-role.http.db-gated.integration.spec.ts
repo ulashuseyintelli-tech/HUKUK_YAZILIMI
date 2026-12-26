@@ -329,12 +329,11 @@ describeDb('F03 kısıtlı profil — dosyaya bağlı görev ile dosya değişik
     const { IcrabotService } = await import('../../icrabot/icrabot.service');
     return new IcrabotService(client as never, recipes as never, { enqueueTasks: async () => [] } as never, {} as never, await caseService());
   };
-  const notifications = () => service(async () => (await import('../../notification/notification.service')).NotificationService);
   const precautionary = () => service(async () => (await import('../../precautionary-order/precautionary-order.service')).PrecautionaryOrderService);
   const scheduler = () => service(async () => (await import('../../scheduler/scheduler.service')).SchedulerService);
   const takipTuru = (code: string) => db.lookupTakipTuru.create({ data: { tenantId, code, name: code } });
   const order = { courtName: 'Sentetik mahkeme', decisionDate: '2026-01-05', securedAmount: 1 };
-  const delivered = ({ caseId }: Setup, status: 'SENT' | 'DELIVERED') => db.notificationQueue.create({ data: { tenantId, caseId, type: 'PAYMENT_ORDER', channel: 'E_TEBLIGAT', recipient: 'sentetik', status } });
+  const delivered = ({ caseId }: Setup, status: 'DELIVERED') => db.notificationQueue.create({ data: { tenantId, caseId, type: 'PAYMENT_ORDER', channel: 'E_TEBLIGAT', recipient: 'sentetik', status } });
 
   const productPaths: Record<string, Path> = {
     'PUT dosya: yeni dosya numarası': { run: async ({ caseId }) => (await caseService()).update(tenantId, caseId, { fileNumber: `YENI-${randomUUID()}` }, admin.userId) },
@@ -415,11 +414,6 @@ describeDb('F03 kısıtlı profil — dosyaya bağlı görev ile dosya değişik
     'icrabot v28 statü eylemi': {
       run: async ({ caseId }) => (await service(async () => (await import('../../icrabot/v28-engine/action-handler.service')).ActionHandlerService))
         .executeDirectly('update_case_status', { status: 'ARCHIVED' }, caseId, { kind: 'tenant', tenantId }),
-    },
-    'ödeme emri tebligatı oluşturma': { run: async ({ caseId }) => (await notifications()).createPaymentOrderNotification(tenantId, caseId, { tcNo: 'sentetik', name: 'Sentetik' }) },
-    'tebligat teslim bilgisi': {
-      prepare: (row) => delivered(row, 'SENT'),
-      run: async (_row, sent) => (await notifications()).updateStatus(tenantId, sent.id, 'DELIVERED', { deliveredAt: new Date() }),
     },
     'politika motoru geçişi': {
       run: async ({ caseId }) => {

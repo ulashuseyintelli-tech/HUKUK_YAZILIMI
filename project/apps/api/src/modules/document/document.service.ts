@@ -1,3 +1,5 @@
+import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary';
+import { isPrincipalClaimType, isTemplateEligibleClaimItem } from '../template-engine/template-case-classification';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { DUE_OVERLAY_CLAIM_ITEM_SELECT, overlayDuesWithCanonicalItems } from "../case/due-canonical-overlay";
@@ -176,6 +178,7 @@ export class DocumentService {
   /// - DocumentController.getPaymentOrder() → GET /documents/case/:caseId/payment-order (ödeme emri PDF)
   /// </remarks>
   async generatePaymentOrder(caseId: string, tenantId?: string, actorUserId?: string): Promise<Buffer> {
+    await assertCaseOutputAllowed(this.prisma, caseId, tenantId);
     const data = await this.prepareDocumentData(caseId, tenantId, { actorUserId, document: 'ODEME_EMRI', format: 'PDF' });
     const docDefinition = this.templateService.getPaymentOrderTemplate(data);
     return this.generatePdf(docDefinition);
@@ -226,6 +229,8 @@ export class DocumentService {
   /// - DocumentController.getUyapXml() → GET /documents/case/:caseId/uyap-xml (UYAP XML belge üretimi)
   /// </remarks>
   async generateUyapXml(caseId: string, tenantId?: string, actorUserId?: string): Promise<string> {
+    await assertCaseOutputAllowed(this.prisma, caseId, tenantId);
+    await this.assertNoInterestDemanded(caseId, tenantId);
     const data = await this.prepareDocumentData(caseId, tenantId, { actorUserId, document: 'UYAP_XML', format: 'XML' });
 
     const xml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -252,6 +257,30 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
 </IcraTakip>`;
 
     return xml;
+  }
+
+  /**
+   * S19: takip talebi asıl alacağa faizi türü, oranı ve başlangıç günüyle ister; bu eski XML yalnız bir faiz TUTARI yazar.
+   * Asıl alacak içeren dosyada fark kaçınılmazdır, çıktı verilmez. Talimat tercihi (26.12.2026), kesin onay ayrıca alınacak.
+   */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - DocumentService.generateUyapXml()
+  /// </remarks>
+  private async assertNoInterestDemanded(caseId: string, tenantId?: string): Promise<void> {
+    if (!tenantId) return; // kiracısız isteği prepareDocumentData reddeder
+    const row = await this.prisma.case.findFirst({
+      where: { id: caseId, tenantId },
+      select: { principalAmount: true, claimItems: { select: { itemType: true, status: true, isVirtual: true } }, dues: { select: { type: true } } },
+    });
+    if (!row) return; // bulunamadı yanıtını prepareDocumentData verir
+    const types = [...(row.claimItems ?? []).filter(isTemplateEligibleClaimItem).map((item) => item.itemType), ...(row.dues ?? []).map((due) => due.type)];
+    if (types.some(isPrincipalClaimType) || (types.length === 0 && Number(row.principalAmount) > 0)) {
+      throw new BadRequestException({
+        code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI',
+        message: 'Bu çıktı faizin türünü, oranını ve başlangıç gününü yazamıyor; takip talebi ise bunları istiyor. UYAP dosyası oluşturulmadı; avukat takip talebini dosya sayfasından almalıdır.',
+      });
+    }
   }
 
   // 89/1 Haciz İhbarnamesi PDF oluştur

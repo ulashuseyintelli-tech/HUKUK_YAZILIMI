@@ -13,6 +13,7 @@ const activeCaseDebtor = {
 const makeCase = (debtors: any[]) => ({
   id: "case-1",
   fileNumber: "2026/1",
+  proceedingType: 'GENERAL_EXECUTION',
   principalAmount: 100,
   interestRate: 0,
   createdAt: new Date("2026-01-01"),
