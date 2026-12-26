@@ -3602,6 +3602,7 @@ export default function CaseDetailPage() {
                     status: item.finance.status,
                     paidAmount: item.finance.paidAmount,
                     hasPaymentHistory: item.finance.hasPaymentHistory,
+                    cancelBlock: item.finance.cancelBlock,
                     remainingAmount: item.finance.remainingAmount,
                     items: item.finance.items,
                     // F07 R03 PR-5: sunucunun okuma anında verdiği alanlar (eski yanıtta yoksa satır eski biçimde çizilir)
