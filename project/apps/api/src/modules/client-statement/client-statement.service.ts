@@ -24,6 +24,7 @@ import { findExpenseCatalogEntry } from '../expense-request/expense-item-catalog
 import { completedExpensePaymentReversalWhere } from '../expense-request/expense-payment-reversal-completed';
 import { EMPTY_PERIOD_REFUSAL } from './client-statement-native.contract';
 import { COLLECTION_SPLIT_CREATE_REFUSAL, statementSplitVerified, type StatementSplitScope } from './client-statement-collection-split';
+import type { CollectionSplit } from '../interest-engine/orchestration/collection-split-check';
 import { lockCaseOwnership, resolveCaseStatementLedgerIds, soleClientCaseIds } from './client-statement-case-ownership';
 import { formatDateTrIstanbul } from './client-statement-pdf.document';
 import {
@@ -547,10 +548,11 @@ export class ClientStatementService {
    * Çağrıldığı yerler:
    * - ClientStatementNativeService.download(), ClientStatementNativeMonthlyService.deliver() → para birimi başına belge
    * - ClientStatementMonthlyDeliveryService.deliverStatement() → genel ekstre
+   * - ClientStatementReviewService.list() → yenilenmesi gerekebilecek ekstreler
    * </remarks>
    */
-  collectionSplitVerified(scope: StatementSplitScope, reader: Prisma.TransactionClient = this.prisma): Promise<boolean> {
-    return statementSplitVerified(reader, this.caseBalance, scope);
+  collectionSplitVerified(scope: StatementSplitScope, reader: Prisma.TransactionClient = this.prisma, measured?: Map<string, CollectionSplit>): Promise<boolean> {
+    return statementSplitVerified(reader, this.caseBalance, scope, measured);
   }
 
   /** Faz B — client-level ekstre: yalnız müvekkil var mı (tenant içi). caseId yok. */

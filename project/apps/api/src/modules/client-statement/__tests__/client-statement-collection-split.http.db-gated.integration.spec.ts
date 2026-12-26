@@ -364,6 +364,30 @@ describeDb('YR-4b — ekstrede tahsilatın anapara / faiz ayrımı doğrulanır'
     expect(await service.collectionSplitVerified(scope)).toBe(false);
   });
 
+  it('yenilenmesi gerekebilecek ekstreler listesi ayrımı doğrulanamayan dosya, genel ve para birimi başına belgeyi nedeniyle gösterir; yalnız okur', async () => {
+    const f = await seed();
+    const ids: string[] = [];
+    for (const name of ['dosya ekstresi', 'genel ekstre', 'para birimi başına ekstre'] as const) ids.push((await ROUTES[name](f)).body.id);
+    const other = await seed();
+    await ROUTES['genel ekstre'](other);
+    const listed = async (clientId: string) => {
+      const res = await http('get', `/client-statements/review/affected?clientId=${clientId}`);
+      expect(res.status).toBe(200);
+      return res.body.items.map((row: any) => [row.kind, row.id, row.reasons]);
+    };
+    expect(await listed(f.clientId)).toEqual([]);
+    await resplit(f.collectionId, WRONG);
+    const before = await footprint(f.clientId);
+    const rows = ['CASE', 'CLIENT', 'CURRENCY_SET'].map((kind, i) => [kind, ids[i], ['COLLECTION_SPLIT_UNVERIFIED']]);
+    expect((await listed(f.clientId)).sort()).toEqual(rows);
+    expect(await listed(other.clientId)).toEqual([]);
+    expect(await footprint(f.clientId)).toBe(before);
+    await resplit(f.collectionId, RIGHT);
+    expect(await listed(f.clientId)).toEqual([]);
+    await db.collectionDisposition.update({ where: { collectionId: f.collectionId }, data: { manualReversalRequiredAt: new Date(Date.now() + 60_000) } });
+    expect((await listed(f.clientId)).sort()).toEqual(rows);
+  });
+
   it('gerçek mükerrer koşu eskisi gibi mükerrer sayılır', async () => {
     const f = await seed();
     const service = app.get(ClientStatementService);

@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import type { CaseBalanceReader } from '../interest-engine/orchestration/accrued-interest-coverage';
-import { measureCollectionSplit } from '../interest-engine/orchestration/collection-split-check';
+import { measureCollectionSplit, type CollectionSplit } from '../interest-engine/orchestration/collection-split-check';
 
 /**
  * YR-4b (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak) — ekstrenin "tahsilattan müvekkile ayrılan" ve "tahsil edilmiş faiz"
@@ -69,9 +69,12 @@ async function documentCollections(db: Prisma.TransactionClient, scope: Statemen
  * - ClientStatementService.collect() / collectClientLevel() / collectNativeClientLevel() → üretim ve yenileme
  * - ClientStatementNativeService.download(), ClientStatementNativeMonthlyService.deliver() → para birimi başına belge
  * - ClientStatementMonthlyDeliveryService.deliverStatement() → genel ekstrenin gönderimi
+ * - ClientStatementReviewService.list() → yenilenmesi gerekebilecek ekstreler; `measured` aynı tahsilatın ikinci kez ölçülmesini önler
  * </remarks>
  */
-export async function statementSplitVerified(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, scope: StatementSplitScope): Promise<boolean> {
+export async function statementSplitVerified(
+  db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, scope: StatementSplitScope, measured = new Map<string, CollectionSplit>(),
+): Promise<boolean> {
   const until = scope.documentAt && scope.documentAt < scope.periodEnd ? scope.documentAt : scope.periodEnd;
   const links = await db.caseClient.findMany({
     where: { clientId: scope.clientId, client: { tenantId: scope.tenantId }, ...(scope.caseId ? { caseId: scope.caseId } : {}) }, select: { id: true },
@@ -88,7 +91,8 @@ export async function statementSplitVerified(db: Prisma.TransactionClient, balan
     : (await db.collectionDisposition.findMany({ where: { ...where, status: 'POSTED', manualReversalRequiredAt: null }, select: { collectionId: true } })).map((d) => d.collectionId);
   if (collections === null) return false;
   for (const collectionId of [...new Set(collections)].sort()) {
-    const split = await measureCollectionSplit(db, balances, scope.tenantId, collectionId);
+    const split = measured.get(collectionId) ?? await measureCollectionSplit(db, balances, scope.tenantId, collectionId);
+    measured.set(collectionId, split);
     if (!split.matches || (scope.documentAt && split.recordedAt && split.recordedAt > scope.documentAt)) return false;
   }
   return true;
