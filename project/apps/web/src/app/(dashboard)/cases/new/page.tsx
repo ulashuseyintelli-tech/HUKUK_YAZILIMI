@@ -126,6 +126,7 @@ import {
 } from "@/lib/case-wizard-reopen";
 import { usePreSubmitValidation } from "@/hooks/useValidation";
 import { ValidationError } from "@/lib/api";
+import { linkLimitationWarnings } from "@/components/limitation/limitation-warnings";
 import { useLimitationCheck, LimitationCheckResult } from "@/hooks/useLimitationCheck";
 import { LimitationWarningModal, LimitationBanner } from "@/components/limitation/LimitationWarningModal";
 import { isCalendarDay, turkeyToday } from "@/lib/turkey-calendar";
@@ -2059,6 +2060,9 @@ export default function NewCasePage() {
       // Açılış kalem beyanlarının sonucu: açılan onay talepleri ve (varsa) açılamayanların nedeni
       const openingClaimMessage = describeOpeningClaimRequestsOutcome(response?.openingClaimRequests);
       if (openingClaimMessage) alert(openingClaimMessage);
+      // R06 / S30: kalemlerin zamanaşımı uyarıları açılan dosyaya bağlanır; "gördüm" yoksa takip görevi açılır
+      const limitationMessage = await linkLimitationWarnings(response.id, [...claimDraftItems.map((item) => item.raw), Number(claimFormBuffer?.bakiyeTutar) > 0 ? claimFormBuffer : null]);
+      if (limitationMessage) alert(limitationMessage);
       if (selectedForm) recordUsage(selectedForm.code);
       // Başarılı kayıt sonrası taslağı temizle
       clearCaseWizardDraftState({ tenantId: wizardTenantId, userId: wizardUserId });

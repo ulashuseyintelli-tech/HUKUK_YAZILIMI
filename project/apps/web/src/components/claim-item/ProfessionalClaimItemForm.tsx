@@ -28,6 +28,8 @@ import {
 import { api, TemplateData } from "@/lib/api";
 import { buildCekPreviewRequest, CHECK_PENALTY_DRAFT_NOTICE, type CheckPenaltyPreviewDebtor } from "@/lib/check-penalty-formation";
 import { LimitationBanner, LimitationStatus } from "@/components/limitation/LimitationWarningModal";
+import { LimitationWarningTrail } from "@/components/limitation/LimitationWarningTrail";
+import { newLimitationWarningId, type LimitationWarningRef } from "@/components/limitation/limitation-warnings";
 import { 
   resolveInterestType, 
   getDefaultCommercialStatus,
@@ -368,6 +370,8 @@ const FAIZ_TURU_OPTIONS = [
 // ============================================================================
 interface AlacakKalemi {
   id: string;
+  /** R06 / S30: bu tarih ve tür için oluşan zamanaşımı uyarısının kaydı; hesaba ve dosya gövdesine girmez. */
+  limitationWarning?: LimitationWarningRef;
   kalemTuru: string;
   toplamTutar: number;
   bakiyeTutar: number;
@@ -887,6 +891,7 @@ export function ProfessionalClaimItemForm({
   // Zamanaşımı durumu
   const [limitationStatus, setLimitationStatus] = useState<LimitationStatus | null>(null);
   const [checkingLimitation, setCheckingLimitation] = useState(false);
+  const [limitationInput, setLimitationInput] = useState<{ caseType: string; startDate: string; instrumentType?: string } | null>(null);
 
   // Faiz başlangıç tarihi seçimi (ilamsız takipler için)
   // "TAKIP" = Takip tarihi (varsayılan, güvenli), "VADE" = Vade tarihi (riskli ama mümkün)
@@ -1375,6 +1380,13 @@ export function ProfessionalClaimItemForm({
         // response.data doğrudan LimitationCheckResult tipinde
         if (response.data?.status) {
           setLimitationStatus(response.data.status);
+          const key = [requestBody.caseType, requestBody.instrumentType ?? "", requestBody.startDate].join("|");
+          const warns = response.data.status.level !== "GREEN";
+          setLimitationInput({ caseType, startDate: kalem.vadeTarihi, ...(instrumentType ? { instrumentType } : {}) });
+          setKalem(prev => {
+            if (warns ? prev.limitationWarning?.key === key : !prev.limitationWarning) return prev;
+            return { ...prev, limitationWarning: warns ? { id: newLimitationWarningId(), key } : undefined };
+          });
           console.log('[Zamanaşımı] Status ayarlandı:', response.data.status.level);
         } else {
           console.warn('[Zamanaşımı] Status bulunamadı:', response.data);
@@ -1683,6 +1695,9 @@ export function ProfessionalClaimItemForm({
                     <p className="mt-1 font-medium text-red-700">
                       Borçlu itiraz ederse takip iptal edilebilir. Takip başlatılmasının sonuçları alacaklıya aittir.
                     </p>
+                  )}
+                  {kalem.limitationWarning && limitationInput && !checkingLimitation && (
+                    <LimitationWarningTrail key={kalem.limitationWarning.id} warningId={kalem.limitationWarning.id} {...limitationInput} />
                   )}
                 </div>
               </div>

@@ -90,6 +90,7 @@ import { ClaimItemPanel } from "@/components/claim-item";
 import { HacizHistoryCard } from "@/components/case/HacizHistoryCard";
 import { TebligatCard } from "@/components/case/TebligatCard";
 import { PreHacizRiskCard } from "@/components/case/PreHacizRiskCard";
+import { CaseLimitationWarnings } from "@/components/case/CaseLimitationWarnings";
 import { ResponsiblePersonPicker } from "@/components/case/responsible-person-picker";
 import {
   getBalanceShadowDisplayDate,
@@ -3396,6 +3397,7 @@ export default function CaseDetailPage() {
             <TebligatCard caseId={caseData.id} readOnly={false} />
 
             {/* CASEDETAILTABS-MIGRATION-C3a: #116 Haciz Öncesi Risk — salt-okuma collapsible + lazy (UYAP gönderimi YOK) */}
+            <CaseLimitationWarnings caseId={caseData.id} />
             <PreHacizRiskCard caseId={caseData.id} />
 
             {/* Operasyon Masası - Accordion Paneller */}
