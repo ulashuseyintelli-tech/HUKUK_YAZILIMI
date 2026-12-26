@@ -5176,6 +5176,11 @@ function classifyPrChangeSet(changes, context = {}) {
   }
 
   const paths = new Set(changes.map((change) => change.path));
+  if ((context.headRef || '').startsWith('codex/gov-atomic-')) {
+    return require('./governance-atomic-publication.cjs').validateAtomicPublication({
+      ...context, changes,
+    });
+  }
   if (
     context.base === REGISTER_TEST_FIXTURE_REPAIR_I01.baseSha &&
     context.headRef === REGISTER_TEST_FIXTURE_REPAIR_I01.headRef &&
@@ -12816,6 +12821,10 @@ function validatePrScope(options) {
   assertSha(head, 'head');
   const changes = parseGitChanges(base, head, cwd);
   const classification = classifyPrChangeSet(changes, { base, head, headRef, cwd });
+
+  if (classification.mode === 'INDEPENDENTLY_APPROVED_ATOMIC_PUBLICATION') {
+    return classification; // External owner, independent review and scope verified above.
+  }
 
   if (classification.mode === 'NON_COORDINATION_PR') {
     return classification;
