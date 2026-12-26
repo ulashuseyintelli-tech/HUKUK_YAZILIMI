@@ -1,22 +1,35 @@
 import type { IZipEntry } from 'adm-zip';
+import { inflateRawSync } from 'zlib';
 
-/** DEFLATE'in ulaşabildiği en yüksek oran (RFC 1951): 258 bayt / 2 bit. */
-const MAX_DEFLATE_RATIO = 1032;
-const STORED = 0;
-const EMPTY_ENTRY_SLACK_BYTES = 64;
+const DEFLATED = 8;
+
+/** Bir arşivden okunan dosyaların açılmış boyutlarının TOPLAM sınırı. */
+export const ZIP_CONTENT_LIMIT_BYTES = 200 * 1024 * 1024;
 
 /**
- * UDF / DOCX içindeki dosyayı okumadan önce BEYAN edilen boyutu denetler. adm-zip 0.5 beyan kadar belleği okumadan
- * ayırır: 137 baytlık dosya yüzlerce MB isteyebilir; sıfır beyanı da açma tavanını kaldırır (GHSA-xcpc-8h2w-3j85,
- * GHSA-7q85-xj36-vmfc, GHSA-rcw4-f5rp-g42v). Sıkıştırılmış verinin üretemeyeceği beyan yalnız bozuk arşivde olur.
+ * Tek arşiv için okuyucu. adm-zip 0.5 BEYAN edilen boyut kadar belleği okumadan ayırır, sıfır beyanı da açma tavanını
+ * kaldırır (GHSA-xcpc-8h2w-3j85, GHSA-7q85-xj36-vmfc, GHSA-rcw4-f5rp-g42v). Bu yüzden içerik önce beyana güvenmeden
+ * ve sınırlı açılıp ölçülür; beyan ölçüme eşitse dosyayı (ve CRC denetimini) yine adm-zip okur.
  * Çağıran: OcrService (extractTextFromUdf, extractTextFromDocx).
  */
-export function readZipEntry(entry: IZipEntry): Buffer {
-  const packed = entry.getCompressedData().length;
-  const declared = entry.header.size;
-  const max = entry.header.method === STORED ? packed : packed * MAX_DEFLATE_RATIO;
-  if (declared > max || (declared === 0 && packed > EMPTY_ENTRY_SLACK_BYTES)) {
-    throw new Error('Arşivdeki dosyanın bildirilen boyutu içeriğiyle uyuşmuyor');
+export function zipEntryReader(): (entry: IZipEntry) => Buffer {
+  let remaining = ZIP_CONTENT_LIMIT_BYTES;
+  return (entry) => {
+    const actual = measure(entry, remaining);
+    if (actual > remaining) throw new Error('Arşivin içeriği çok büyük');
+    if (actual !== entry.header.size) throw new Error('Arşivdeki dosyanın bildirilen boyutu içeriğiyle uyuşmuyor');
+    remaining -= actual;
+    return entry.getData();
+  };
+}
+
+function measure(entry: IZipEntry, limit: number): number {
+  const packed = entry.getCompressedData();
+  if (entry.header.method !== DEFLATED || packed.length === 0) return packed.length;
+  try {
+    return inflateRawSync(packed, { maxOutputLength: limit + 1 }).length;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') return limit + 1;
+    throw error;
   }
-  return entry.getData();
 }

@@ -11,6 +11,7 @@ jest.mock('pdf-poppler', () => ({
 }));
 
 import * as AdmZip from 'adm-zip';
+import { ZIP_CONTENT_LIMIT_BYTES } from '../zip-entry.util';
 import { OcrService } from '../ocr.service';
 
 const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
@@ -57,6 +58,25 @@ describe('OcrService — bozuk belge', () => {
     await expect(read()).rejects.toThrow('bildirilen boyutu');
     expect(Math.max(0, ...alloc.mock.calls.map(([size]) => size))).toBeLessThan(declared);
   });
+
+  it('sıkıştırma oranının izin verdiği yalan beyan da bellek ayırtmaz', async () => {
+    // 200 bin rastgele benzeri bayt: beyan (150 MB) paketli boyutun 1032 katının altında kalır.
+    let seed = 1;
+    const noise = Array.from({ length: 200_000 }, () => String.fromCharCode(33 + ((seed = (seed * 48271) % 2147483647) % 90))).join('');
+    const declared = 150 * 1024 * 1024;
+    const archive = declareSize(zip({ 'content.xml': noise }), declared);
+    const alloc = jest.spyOn(Buffer, 'alloc');
+    await expect(service.extractTextFromUdf(archive)).rejects.toThrow('bildirilen boyutu');
+    expect(Math.max(0, ...alloc.mock.calls.map(([size]) => size))).toBeLessThan(declared);
+  });
+
+  it('boyutunu doğru bildiren aşırı büyük içerik sınırda durur; sınır arşivin TOPLAMI içindir', async () => {
+    const half = Buffer.alloc(ZIP_CONTENT_LIMIT_BYTES / 2 + 1, 32);
+    const archive = new AdmZip();
+    archive.addFile('word/a.xml', half);
+    archive.addFile('word/b.xml', half);
+    await expect(service.extractTextFromDocx(archive.toBuffer())).rejects.toThrow('çok büyük');
+  }, 60_000);
 
   it('boyutu sıfır beyan edilen dolu dosya açılmadan reddedilir', async () => {
     const full = zip({ 'content.xml': 'A'.repeat(200_000) });

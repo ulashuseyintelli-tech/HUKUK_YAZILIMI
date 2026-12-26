@@ -9,7 +9,7 @@ import { groupPageCandidatesIntoInstruments, pickPrimaryInstrument } from "./deb
 import { applyEndorsementPass, EndorsementExtractor } from "./endorsement-extractor";
 import type { SharpConstructor } from "sharp";
 import * as AdmZip from "adm-zip";
-import { readZipEntry } from "./zip-entry.util";
+import { zipEntryReader } from "./zip-entry.util";
 import * as mammoth from "mammoth";
 import {
   BAR_NUMBER_PATTERN,
@@ -1071,6 +1071,7 @@ JSON formatında yanıt ver:
       
       const zip = new AdmZip(buffer);
       const zipEntries = zip.getEntries();
+      const readZipEntry = zipEntryReader();
       
       this.logger.log(`UDF içinde ${zipEntries.length} dosya bulundu`);
       
@@ -1313,6 +1314,7 @@ JSON formatında yanıt ver:
       
       const zip = new AdmZip(buffer);
       const zipEntries = zip.getEntries();
+      const readZipEntry = zipEntryReader();
       
       this.logger.log(`DOCX içinde ${zipEntries.length} dosya bulundu`);
       
