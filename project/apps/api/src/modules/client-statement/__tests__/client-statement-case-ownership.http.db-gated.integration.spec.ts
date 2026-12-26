@@ -126,7 +126,8 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
   const rows = (s: Statement) => s.lines.map((l) => [l.lineDate.slice(0, 10), l.refType, l.lineType, Number(l.debit), Number(l.credit)]);
   /** A'nın çıktısında B'ye ait hiçbir iz yok: kalem adı, talep tutarı, ad, kimlikler. */
   const expectNoTraceOfB = (body: unknown, extra: string[] = []) => {
-    const text = JSON.stringify(body);
+    // Üretim saati iz değildir: saniyesi rastlantıyla aranan tutara eşit olabilir ("22:54:45.508Z").
+    const text = JSON.stringify(body).replace(/"createdAt":"[^"]*"/g, '');
     for (const trace of [B_ITEM, '777', B_NAME, b.clientId, b.caseClientId, b.requestId, ...extra]) {
       if (/^[\d.]+$/.test(trace)) expect(text).not.toMatch(numberTrace(trace));
       else expect(text).not.toContain(trace);
