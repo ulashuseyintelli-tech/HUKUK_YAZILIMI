@@ -26,7 +26,7 @@ import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/
 import { AddressService, type CreateAddressDto } from "./address.service";
 import { writableDebtorWhere } from "./debtor-case-view-scope.guard";
 import {
-  DEBTOR_IDENTITY_FIELDS, DEBTOR_IDENTITY_TX_OPTIONS, debtorDateInput, debtorIdentityOf, debtorIdentityWhere, lockDebtorIdentitiesInTx,
+  DEBTOR_IDENTITY_FIELDS, DEBTOR_IDENTITY_TX_OPTIONS, debtorDateInput, debtorIdentityOf, debtorIdentityWhere, lockDebtorIdentitiesInTx, lockDebtorNameInTx,
   type DebtorIdentity,
 } from "./debtor-identity";
 import {
@@ -775,24 +775,25 @@ export class DebtorService {
     // forceCreate=true ("ayrı kişi olarak kaydet") bu kontrolü bilinçli geçer.
     let similarNameOutsideScope = false;
     const hasIdentity = !!(dto.tckn || dto.vkn || dto.detsisNo);
-    if (!hasIdentity && !dto.forceCreate) {
-      const wantName = normalizePersonName(this.computeNameAndIdentity(dto).name);
-      if (wantName) {
-        const all = await db.debtor.findMany({ where: { tenantId }, select: { id: true, name: true } });
-        const similar = all
-          .filter((d) => normalizePersonName(d.name) === wantName)
-          .map((d) => ({ id: d.id, name: d.name }));
-        const candidates = await this.debtorsInScope(similar, scope?.debtor, db);
-        similarNameOutsideScope = candidates.length < similar.length; // kullanıcıya söylenmez, denetim izine yazılır
-        if (candidates.length > 0) {
-          throw new ConflictException({
-            code: "SIMILAR_NAME_REVIEW",
-            message: "Benzer isimli borçlu mevcut. Mevcut kayıt kullanılabilir veya ayrı kişi olarak yeni kayıt açılabilir.",
-            candidates,
-          });
-        }
+    const reviewName = hasIdentity || dto.forceCreate ? "" : normalizePersonName(this.computeNameAndIdentity(dto).name);
+    const assertNameReviewed = async (client: Prisma.TransactionClient) => {
+      const all = await client.debtor.findMany({ where: { tenantId }, select: { id: true, name: true } });
+      const similar = all
+        .filter((d) => normalizePersonName(d.name) === reviewName)
+        .map((d) => ({ id: d.id, name: d.name }));
+      const candidates = await this.debtorsInScope(similar, scope?.debtor, client);
+      similarNameOutsideScope = candidates.length < similar.length; // kullanıcıya söylenmez, denetim izine yazılır
+      if (candidates.length > 0) {
+        throw new ConflictException({
+          code: "SIMILAR_NAME_REVIEW",
+          message: "Benzer isimli borçlu mevcut. Mevcut kayıt kullanılabilir veya ayrı kişi olarak yeni kayıt açılabilir.",
+          candidates,
+        });
       }
-    }
+    };
+    // Dosya açılışı incelemeyi `forceCreate` ile kendisi geçer: ad kilidi almaz, uzun işlemi öteki eklemeleri bekletmez.
+    const lockName = !!reviewName && !txCtx;
+    if (reviewName && !lockName) await assertNameReviewed(db);
 
     // Compute name and identityNo
     const { name, identityNo } = this.computeNameAndIdentity(dto);
@@ -875,13 +876,17 @@ export class DebtorService {
         estateHeirs: true,
       },
     });
-    // Kimlikli kayıt: kilit + kilit altında yeniden denetim + yazma TEK işlemde (eşzamanlı istek ikinci kaydı açamaz).
+    // Kilit + kilit altında denetim (kimlikli kayıtta kimlik, kimliksizde ad) + yazma TEK işlemde: eşzamanlı istek denetimi atlayamaz.
     const lockedWrite = async (tx: Prisma.TransactionClient) => {
       await lockDebtorIdentitiesInTx(tx, tenantId, Object.values(identity));
       await assertIdentityFree(tx);
+      if (lockName) {
+        await lockDebtorNameInTx(tx, tenantId, reviewName);
+        await assertNameReviewed(tx);
+      }
       return write(tx);
     };
-    const debtor = !Object.keys(identity).length
+    const debtor = !Object.keys(identity).length && !lockName
       ? await write(db)
       : txCtx
         ? await lockedWrite(txCtx.tx)

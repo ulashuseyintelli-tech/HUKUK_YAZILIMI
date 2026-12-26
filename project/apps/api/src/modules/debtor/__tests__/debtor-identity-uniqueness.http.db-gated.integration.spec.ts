@@ -198,6 +198,83 @@ describeDb("FINAL R04 8-A — borçlu kimliği büroda tektir (gerçek HTTP + Po
     });
   });
 
+  describe("eşzamanlı ekleme — kimlik numarası yok (R05 karar 47)", () => {
+    const nameless = (lastName: string, extra: object = {}) => ({ type: "INDIVIDUAL", firstName: "Sentetik", lastName, ...extra });
+    const letters = (n: number) => String(n).replace(/\d/g, (d) => "abcdefghij"[+d]);
+    const both = (calls: Array<[string, object]>) => Promise.all(calls.map(([actor, body]) => add(actor, body)));
+    const rows = (lastName: string) => db.debtor.count({ where: { tenantId: w.tA, lastName } });
+    const total = () => db.debtor.count({ where: { tenantId: w.tA } });
+
+    it("aynı ad (yazım farkıyla da) tek kayıt olur; ötekiler mevcut adayla 409 SIMILAR_NAME_REVIEW alır", async () => {
+      for (let round = 0; round < 8; round++) {
+        const [lastName, before] = [`Adsiz${letters(nextSeed())}`, await total()];
+        const res = await both([[w.u.allow, nameless(lastName)], [w.u.allow, nameless(lastName)], [w.u.allow, nameless(` ${lastName.toUpperCase().replace(/I/g, "İ")} `)]]);
+        const made = res.filter((r) => r.status === 201);
+        const review = res.filter((r) => r.status === 409);
+        expect([made.length, review.length]).toEqual([1, 2]);
+        for (const r of review) expect([r.body.code, r.body.candidates.map((c: { id: string }) => c.id)]).toEqual(["SIMILAR_NAME_REVIEW", [made[0].body.id]]);
+        expect((await total()) - before).toBe(1);
+      }
+    });
+
+    it("onaylı 'yine de ekle' (forceCreate) ikinci kaydı açar; eşzamanlı onaylı istekler de engellenmez", async () => {
+      const lastName = `Onayli${letters(nextSeed())}`;
+      expect((await add(w.u.allow, nameless(lastName))).status).toBe(201);
+      expect((await add(w.u.allow, nameless(lastName))).body.code).toBe("SIMILAR_NAME_REVIEW");
+      const forced = nameless(lastName, { forceCreate: true });
+      expect((await both([[w.u.allow, forced], [w.u.allow, forced]])).map((r) => r.status)).toEqual([201, 201]);
+      expect(await rows(lastName)).toBe(3);
+    });
+
+    it("farklı adlar ve farklı bürolardaki aynı ad birbirini engellemez", async () => {
+      const [a, b] = [`Birinci${letters(nextSeed())}`, `Ikinci${letters(nextSeed())}`];
+      expect((await both([[w.u.allow, nameless(a)], [w.u.allow, nameless(b)], [w.v.allow, nameless(a)]])).map((r) => r.status)).toEqual([201, 201, 201]);
+    });
+
+    it("dosya açılışının satır içi borçlusu inceleme beklemez: ters sıralı aynı iki adla eşzamanlı iki dosya da açılır", async () => {
+      for (let round = 0; round < 3; round++) {
+        const inline = [`Acilis${letters(nextSeed())}`, `Acilis${letters(nextSeed())}`].map((lastName) => ({ type: "INDIVIDUAL", name: `Sentetik ${lastName}` }));
+        const res = await Promise.all([
+          http.post(w.u.link, "/cases", opening(`N${round}`, { debtors: inline })),
+          http.post(w.u.link, "/cases", opening(`M${round}`, { debtors: [...inline].reverse() })),
+        ]);
+        expect(res.map((r) => r.status)).toEqual([201, 201]);
+      }
+    });
+  });
+
+  describe("aynı borçluyu aynı dosyaya eşzamanlı ekleme (R05 karar 47)", () => {
+    const bind = (actor: string, body: object) => http.post(actor, `/cases/${w.c.c4}/debtors`, body);
+
+    it("biri 201, öteki ardışık istekteki aynı 409; tek satır oluşur", async () => {
+      for (let round = 0; round < 8; round++) {
+        const debtorId = (await add(w.u.allow, person(tckn(nextSeed()), `Bag${round}`))).body.id as string;
+        const res = (await Promise.all([bind(w.u.allow, { debtorId }), bind(w.u.allow, { debtorId })])).sort((a, b) => a.status - b.status);
+        const next = await bind(w.u.allow, { debtorId });
+        expect([next.status, next.body.message]).toEqual([409, "Bu borçlu zaten bu takipte aynı rolle mevcut"]);
+        expect([res[0].status, res[1].status, res[1].body]).toEqual([201, 409, next.body]);
+        expect(await db.caseDebtor.count({ where: { caseId: w.c.c4, debtorId } })).toBe(1);
+      }
+    });
+
+    it("kapsam dışı borçluyu kimlik numarasıyla bağlarken de aynıdır; denetim kaydı yalnız başarılı isteğe yazılır", async () => {
+      const no = tckn(nextSeed());
+      const id = (await add(w.u.allow, person(no, "GizliBag"))).body.id as string;
+      await link(id, "c6");
+      const body = { debtorId: "kimlik-ref:1", identityNo: no, debtorType: "INDIVIDUAL" };
+      const audits = () => db.auditLog.count({ where: { tenantId: w.tA, action: "CASE_DEBTOR_BOUND_OUTSIDE_VIEW_SCOPE", entityId: w.c.c4 } });
+      const before = await audits();
+      const res = (await Promise.all([bind(w.u.link, body), bind(w.u.link, body)])).map((r) => r.status).sort();
+      expect(res).toEqual([201, 409]);
+      expect(await audits()).toBe(before + 1);
+    });
+
+    it("aynı borçlu farklı rolle eşzamanlı eklenebilir", async () => {
+      const debtorId = (await add(w.u.allow, person(tckn(nextSeed()), "IkiRol"))).body.id as string;
+      expect((await Promise.all([bind(w.u.allow, { debtorId }), bind(w.u.allow, { debtorId, role: "ADI_KEFIL" })])).map((r) => r.status)).toEqual([201, 201]);
+    });
+  });
+
   describe("kimlik numarasıyla başvuru (kaydın id'si bilinmeden bağlama)", () => {
     const ref = (n: number) => `kimlik-ref:${n}`;
     async function hidden(body: object): Promise<string> {

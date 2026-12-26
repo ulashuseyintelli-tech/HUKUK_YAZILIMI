@@ -23,6 +23,19 @@ import { buildCaseDebtorFieldDiff } from "./case-debtor-audit.util";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
 import { assertHiddenDebtorsIdentified, CASE_DEBTOR_BOUND_OUTSIDE_VIEW_SCOPE, resolveIdentityReferences } from "./debtor-case-binding";
 
+const ALREADY_IN_CASE_MESSAGE = "Bu borçlu zaten bu takipte aynı rolle mevcut";
+
+/** Eşzamanlı eklemede ön denetimi geçen ikinci yazma: yalnız `[caseId, debtorId, role]` benzersizliği aynı 409'a çevrilir. */
+function rethrowCaseDebtorConflict(error: unknown): never {
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+    const target = error.meta?.target;
+    if (Array.isArray(target) && target.length === 3 && ["caseId", "debtorId", "role"].every((column) => target.includes(column))) {
+      throw new ConflictException(ALREADY_IN_CASE_MESSAGE);
+    }
+  }
+  throw error;
+}
+
 @Injectable()
 export class CaseDebtorService {
   // C1A: OfficeApprovalService passivate capability-gate için (DebtorService.
@@ -139,7 +152,7 @@ export class CaseDebtorService {
     });
 
     if (existing) {
-      throw new ConflictException("Bu borçlu zaten bu takipte aynı rolle mevcut");
+      throw new ConflictException(ALREADY_IN_CASE_MESSAGE);
     }
 
     // Validate notification mode
@@ -170,7 +183,7 @@ export class CaseDebtorService {
         debtor: { include: { debtorAddresses: true } },
         selectedAddress: true,
       },
-    });
+    }).catch(rethrowCaseDebtorConflict);
 
     // TODO: If prepareNotification is true, create notification record
 

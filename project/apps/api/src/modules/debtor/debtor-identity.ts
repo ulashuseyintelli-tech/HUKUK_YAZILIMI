@@ -75,6 +75,17 @@ export async function lockDebtorIdentitiesInTx(
   }
 }
 
+/**
+ * Büro + normalleştirilmiş ad başına işlem ömürlü danışma kilidi: kimliksiz borçluyu aynı adla aynı anda ekleyen istekler sıraya girer, ikincisi
+ * birincinin kaydını görüp "benzer isim" incelemesine düşer.
+ *
+ * Çağrıldığı yerler:
+ * - DebtorService.create() → POST /debtors (kimlik numarası yok, `forceCreate` yok)
+ */
+export async function lockDebtorNameInTx(tx: Prisma.TransactionClient, tenantId: string, normalizedName: string): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`debtor-name:${tenantId}:${normalizedName}`}, 0))`;
+}
+
 /** Gün ya da tam zaman taşıyan ISO tarihini Prisma'nın beklediği Date'e çevirir; verilmeyen alan `undefined`, silinen alan `null` kalır. */
 export function debtorDateInput(value: string | null | undefined, label: string): Date | null | undefined {
   if (value === undefined || value === null) return value;
