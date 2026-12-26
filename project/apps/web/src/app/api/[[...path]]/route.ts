@@ -42,6 +42,8 @@ function openUpstream(request: NextRequest): Promise<IncomingMessage> {
   const upload = hasBody ? request.body : null;
   // Next, GET / HEAD gövdesini vermez. Gövde gitmiyorsa uzunluğu da gitmez; yoksa API gelmeyecek baytları bekler.
   if (!upload) delete headers["content-length"];
+  // Uzunluğu bilinmeyen gövde parçalı gider. Node, DELETE / OPTIONS için bunu kendiliğinden yazmaz; API gövdeyi ikinci istek sanabilir.
+  else if (!headers["content-length"]) headers["transfer-encoding"] = "chunked";
 
   return new Promise((resolve, reject) => {
     const send = url.protocol === "https:" ? httpsRequest : httpRequest;
