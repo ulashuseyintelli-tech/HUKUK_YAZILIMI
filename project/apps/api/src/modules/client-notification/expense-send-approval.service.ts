@@ -8,7 +8,7 @@ import { approvalBlockedMessage } from '../office-approval/office-approval-block
 import { lockAndAssertExecutionRole } from '../office-approval/office-approval-execution-authority';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
 import { assertClientObjectScope } from '../client/client-object-scope';
-import { approvalIdentityUnprovenMessage, isSameApprovalIdentity, resolveApprovalIdentityCandidates, type ApprovalIdentityParty } from '../../common/approval-identity';
+import { approvalIdentityUnprovenMessage, findUnresolvedApprovalParties, isSameApprovalIdentity, resolveApprovalIdentityCandidates } from '../../common/approval-identity';
 import { maskEmail, maskIban, maskTckn } from '../../common/pii-mask.util';
 import { lockExpenseRequest } from '../expense-request/expense-request-lock';
 import { expenseReminderTurn } from '../expense-request/expense-reminder-limit';
@@ -251,9 +251,12 @@ export class ExpenseSendApprovalService {
       });
     }
     await this.assertRecordedAuthority(tx, row, locked);
-    const unproven: ApprovalIdentityParty[] = [];
-    if (!(await resolveApprovalIdentityCandidates(tx, row.requesterUserId, tenantId)).size) unproven.push('REQUESTER');
-    if (!(await resolveApprovalIdentityCandidates(tx, row.approverUserId, tenantId)).size) unproven.push('APPROVER');
+    // R06 / S34: masrafı oluşturan da kanıtlı kişi olmalı; iki farklı TCKN taşıyan hesap kanıtsızdır.
+    const unproven = await findUnresolvedApprovalParties(tx, tenantId, [
+      { party: 'REQUESTER', userId: row.requesterUserId },
+      { party: 'APPROVER', userId: row.approverUserId },
+      ...(createdById === 'system' ? [] : [{ party: 'EXPENSE_CREATOR' as const, userId: createdById }]),
+    ]);
     if (unproven.length) throw new ForbiddenException({ code: 'APPROVAL_IDENTITY_UNPROVEN', message: approvalIdentityUnprovenMessage(unproven) });
     if (await isSameApprovalIdentity(tx, row.approverUserId, row.requesterUserId, tenantId)
       || (createdById !== 'system' && await isSameApprovalIdentity(tx, row.approverUserId, createdById, tenantId))) {

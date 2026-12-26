@@ -11,6 +11,7 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_APPROVAL_INTENT_CONTRACT_VERSION,
 } from '../client-financial-disclosure-approval.contract';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
+import { syntheticPeople } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 
 /**
  * PR-1.3 — TÜKETİLMİŞ ONAY KARARI RECONCILIATION.
@@ -77,6 +78,7 @@ function buildService(opts: {
   updateCount?: number;
 }) {
   const updateMany = jest.fn().mockResolvedValue({ count: opts.updateCount ?? 1 });
+  const people = syntheticPeople(T);
   const tx = {
     $executeRaw: jest.fn().mockResolvedValue(1),
     $queryRaw: jest.fn().mockResolvedValue([]), // B10: aktör satırı FOR SHARE kilidi
@@ -91,13 +93,13 @@ function buildService(opts: {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     user: {
-      findUnique: jest.fn().mockResolvedValue(
+      findUnique: jest.fn(async (args: { where: { id: string } }) =>
         opts.approverCandidate === null
           ? null
           : {
+              ...(await people(args)),
               id: APPROVER,
               isActive: true,
-              tenantId: T,
               lawyer: { lawyerRank: 'PARTNER', canApproveOfficeActions: false },
               ...(opts.approverCandidate ?? {}),
             },

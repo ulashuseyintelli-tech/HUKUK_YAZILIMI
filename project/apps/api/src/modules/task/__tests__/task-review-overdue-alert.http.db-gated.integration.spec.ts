@@ -15,6 +15,7 @@ import { CASE_VIEW_SCOPE_FLAG } from "../../case/case-view-scope";
 import { CaseTaskEscalationService } from "../../escalation/case-task-escalation.service";
 import { TaskModule } from "../task.module";
 import { TASK_VIEW_SCOPE_FLAG } from "../task-view-scope";
+import { proveTestIdentities } from "../../office-approval/__tests__/synthetic-tckn.fixture";
 
 /**
  * Owner kararı 1-A (24.12.2026): kontrole gönderilen iş iki iş günü bakılmazsa kontrolcünün kendisine uygulama içi uyarı.
@@ -72,6 +73,7 @@ describeDb("1-A — bakılmayan kontrol uyarısı", () => {
     u.doerAdmin = await mk(tenantId, "doer-admin", "ADMIN");
     u.viewer = await mk(tenantId, "viewer", "VIEWER");
     u.other = await mk(otherTenant, "other", "ADMIN");
+    await proveTestIdentities(db, tenantId, [u.admin, u.creator, u.doer, u.doerAdmin]);
   });
   beforeEach(() => { taskFlag.off(); caseFlag.off(); });
   afterEach(async () => {
@@ -88,6 +90,7 @@ describeDb("1-A — bakılmayan kontrol uyarısı", () => {
     await app?.close();
     for (const id of [tenantId, otherTenant]) {
       await db.auditLog.deleteMany({ where: { tenantId: id } });
+      await db.staffMember.deleteMany({ where: { tenantId: id } });
       await db.user.deleteMany({ where: { tenantId: id } });
       await db.tenant.deleteMany({ where: { id } });
     }

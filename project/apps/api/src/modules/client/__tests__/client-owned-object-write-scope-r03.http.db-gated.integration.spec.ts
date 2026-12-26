@@ -18,6 +18,7 @@ import { ClientIntakeLinkModule } from "../../client-intake-link/client-intake-l
 import { PoaModule } from "../../poa/poa.module";
 import { K73_KEYS } from "../client-special-category-access";
 import { ClientModule } from "../client.module";
+import { proveTestIdentities } from "../../office-approval/__tests__/synthetic-tckn.fixture";
 
 /**
  * FINAL-R03 K-EK-09 (3) — "yazma daima dosya kapsamı + işlem yetkisi ile sınırlı"; "kapsam dışı varlık keşfi varsayılan olarak kapalı".
@@ -149,6 +150,7 @@ describeDb("FINAL-R03 K-EK-09 — kendi kimliğiyle değiştirilen müvekkil nes
     // İşlem yetkisi (PARTNER kartı): c4'ü gören `link`; c4'ü görmeyen `resp`; büro B'de `v.allow`.
     await db.lawyer.updateMany({ where: { id: { in: [w.lawyer.link, w.lawyer.resp] } }, data: { lawyerRank: "PARTNER" } });
     await db.lawyer.create({ data: { tenantId: w.tB, userId: w.v.allow, name: "Av", surname: "Ortak", lawyerRank: "PARTNER", isActive: true } });
+    await proveTestIdentities(db, w.tA, [w.u.link, w.u.resp, w.u.deny]); // saklamanın kaldırılması iki kanıtlı kişi ister (R06 / S34)
   });
 
   afterAll(async () => {

@@ -26,7 +26,7 @@ import { expensePaymentReversalReason } from './expense-payment-reversal-http.dt
 import { normalizeExpensePayment, type PaymentInput } from './expense-payment-command';
 import { OfficeApprovalService } from '@/modules/office-approval/office-approval.service';
 import { ExpenseSendApprovalService } from '@/modules/client-notification/expense-send-approval.service';
-import { isSameApprovalIdentity } from '@/common/approval-identity';
+import { APPROVAL_IDENTITY_UNPROVEN, approvalIdentityUnprovenMessage, findUnresolvedApprovalParties, isSameApprovalIdentity } from '@/common/approval-identity';
 import { attachDistributionDecisionView } from './expense-distribution-decision-view';
 export type { PaymentInput } from './expense-payment-command';
 import {
@@ -476,6 +476,7 @@ export class ExpenseRequestService {
       createdAt: row.createdAt,
       canDecide: row.distributionDecision.canDecide,
       independentApproverCount: row.distributionDecision.independentApproverCount,
+      ...(row.distributionDecision.requesterIdentityUnproven ? { requesterIdentityUnproven: true as const } : {}),
     }));
     return { items, total, page, limit };
   }
@@ -1044,6 +1045,8 @@ export class ExpenseRequestService {
    *    ya da canApproveOfficeActions; personel asla). CPE `APPROVE_EXPENSE` dosya durumu kapısı olarak kalır.
    *  - talep eden ≠ karar veren, KİŞİ düzeyinde (OD-11 B; `common/approval-identity`). SYSTEM_EXPENSE_REQUESTER talebinde
    *    talep eden kişi yoktur → karşılaştırma uygulanmaz (owner D1-A), yeterlilik yine şart.
+   *  - R06 / S34, B2: talep edenin ve karar verenin kişi kimliği kanıtlı olmalı (kart + tek geçerli TCKN; ayardan bağımsız).
+   *    Kanıtsızsa 403, yazım yok; talep bekler. Sunucunun ürettiği talepte yalnız karar verenin kanıtı aranır.
    *  - tek transaction: satır kilidi (lockExpenseRequest) → yeniden okuma → aktör kapıları (aynı kararın tekrarında da) →
    *    iptal → durum → koşullu güncelleme (yalnız PENDING_APPROVAL) + denetim. Aynı kararın tekrarı yazım ÜRETMEZ; ters
    *    karar reddedilir; yarışı kaybeden kilit sonrası yeni durumu okur ve ikinci denetim / yazım üretmez.
@@ -1081,6 +1084,13 @@ export class ExpenseRequestService {
       if (existing.expenseApprovalStatus === decision) return existing; // aynı kararın tekrarı: yazım YOK
       if (existing.expenseApprovalStatus !== 'PENDING_APPROVAL') {
         throw new BadRequestException(`Yalnız PENDING_APPROVAL masraf ${verb} (durum: ${existing.expenseApprovalStatus})`);
+      }
+      const unproven = await findUnresolvedApprovalParties(tx, tenantId, [
+        ...(existing.createdById === SYSTEM_EXPENSE_REQUESTER ? [] : [{ party: 'REQUESTER' as const, userId: existing.createdById }]),
+        { party: 'APPROVER' as const, userId },
+      ]);
+      if (unproven.length > 0) {
+        throw new ForbiddenException({ code: APPROVAL_IDENTITY_UNPROVEN, unproven, message: approvalIdentityUnprovenMessage(unproven) });
       }
 
       const decidedAt = new Date();

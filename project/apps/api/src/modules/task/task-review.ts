@@ -10,7 +10,8 @@
  *   sayan tüketiciler (rapor, performans) görevi kontrol onayına kadar saymaz. Eski derleme yeni kolonları okumaz ve görevi
  *   "devam ediyor" görür.
  * - Kontrol edebilenler (K5b-a): aynı büronun aktif ADMIN'leri + görevi oluşturan; işi yapanla AYNI KİŞİ olan (kişi düzeyi,
- *   `common/approval-identity`) hariç.
+ *   `common/approval-identity`) hariç. Karar anında iki tarafın kişi kimliği de kanıtlı olmalıdır (R06 / S34, B2); kanıtsızsa
+ *   görev kontrolde bekler. Teslim engellenmez: kart tamamlanınca karar verilebilir.
  */
 export const TASK_REVIEW_STATUS = {
   /** İşi yapan tamamladı; farklı bir kişinin kararı bekleniyor. */
@@ -58,6 +59,12 @@ export const TASK_REVIEW_ERROR = {
   /** Görev kontrole tabi tutulamaz (sistem görevi / kapalı görev). */
   NOT_APPLICABLE: "TASK_REVIEW_NOT_APPLICABLE",
 } as const;
+
+/** Kişi kimliği kanıtsız tarafın kontrol kararına etkisi. Kişi adı ya da numarası taşımaz. */
+export function taskReviewUnprovenMessage(unproven: readonly string[]): string {
+  const who = [unproven.includes("REQUESTER") && "işi yapanın", unproven.includes("APPROVER") && "kontrol edenin"].filter(Boolean).join(" ve ");
+  return `Kontrol kararı verilmedi: ${who} kişi kartı ya da kartında tek ve geçerli TCKN yok. Büro yöneticisi kartı tamamlayınca karar verilebilir; görev kontrolde bekliyor.`;
+}
 
 export interface TaskReviewState {
   status: string;

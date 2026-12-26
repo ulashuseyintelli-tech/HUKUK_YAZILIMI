@@ -37,10 +37,12 @@ import {
   DISTRIBUTION_NOTE_RESTRICTED,
   DISTRIBUTION_NOTE_UNAVAILABLE,
   DISTRIBUTION_REJECT_EXPLANATION,
+  DISTRIBUTION_REQUESTER_UNPROVEN_TEXT,
   DISTRIBUTION_STATUS_LABEL,
   canOfferDistributionDecision,
   classifyDistributionDecisionFailure,
   hasNoIndependentDistributionApprover,
+  isDistributionRequesterUnproven,
   readDistributionState,
   type DistributionApprovalStatus,
   type ExpenseDistributionState,
@@ -324,7 +326,14 @@ export function ExpenseDistributionDecisionRow({
       {noApprover && (
         <p role="note" className="mt-1 text-amber-700" data-testid={`expense-distribution-no-approver-${expenseId}`}>
           <span className="font-medium">{DISTRIBUTION_NO_APPROVER_TITLE}.</span> {DISTRIBUTION_NO_APPROVER_EXPLANATION}{" "}
-          Bu masrafı göremeyen ortak ya da avukat karar veremez ve uygun onaycı sayılmaz.
+          Bu masrafı göremeyen ortak ya da avukat karar veremez ve uygun onaycı sayılmaz. Kişi kartında geçerli TCKN
+          olmayan ortak ya da avukat da karar veremez.
+        </p>
+      )}
+
+      {isDistributionRequesterUnproven(current) && (
+        <p role="note" className="mt-1 text-amber-700" data-testid={`expense-distribution-requester-unproven-${expenseId}`}>
+          {DISTRIBUTION_REQUESTER_UNPROVEN_TEXT}
         </p>
       )}
 

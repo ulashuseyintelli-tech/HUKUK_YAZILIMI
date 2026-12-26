@@ -21,7 +21,7 @@ import {
   isDisclosurePublicationEnabled,
   isDisclosureWriteEnabled,
 } from './client-financial-disclosure-activation';
-import { findDisclosureApprovalSamePerson } from './client-financial-disclosure-approval-separation';
+import { disclosureParties, findDisclosureApprovalSamePerson, findUnprovenDisclosureParties } from './client-financial-disclosure-approval-separation';
 import {
   DISCLOSURE_APPROVER_CANDIDATE_SELECT,
   isDisclosureApproverEligible,
@@ -182,7 +182,7 @@ export class ClientFinancialDisclosureOfficeService {
     const evidence = await loadDisclosureDeliveryEvidence(this.prisma, versions);
     const reissuable = await this.loadReissuableVersionIds(scope.tenantId, versions);
     const closedSends = await this.loadClosedSends(scope.tenantId, versions);
-    const samePerson = await this.loadSamePersonApprovalIds(scope.tenantId, versions, requests, evidence);
+    const peopleBlocks = await this.loadApprovalPeopleBlocks(scope.tenantId, versions, requests, evidence);
     const seenRoots = new Set<string>();
     const items: OfficeDisclosureSummary[] = [];
 
@@ -198,7 +198,7 @@ export class ClientFinancialDisclosureOfficeService {
           evidence.get(version.id),
           reissuable.has(version.id),
           closedSends.has(version.id),
-          samePerson.has(version.id),
+          peopleBlocks.has(version.id),
         ),
       );
     }
@@ -330,13 +330,13 @@ export class ClientFinancialDisclosureOfficeService {
     );
     const evidences = await loadDisclosureDeliveryEvidence(this.prisma, [version]);
     const evidence = evidences.get(version.id);
-    const samePerson = (await this.loadSamePersonApprovalIds(
+    const peopleBlock = (await this.loadApprovalPeopleBlocks(
       scope.tenantId, [version], new Map(request ? [[request.id, request]] : []), evidences,
-    )).has(version.id);
+    )).get(version.id);
     const reissuable = await this.loadReissuableVersionIds(scope.tenantId, [version]);
     const closedSends = await this.loadClosedSends(scope.tenantId, [version]);
     const sendClosure = await this.sendClosure(version, resolved, closedSends.get(version.id));
-    const summary = this.summary(version, request, resolved, scope.actorUserId, evidence, reissuable.has(version.id), closedSends.has(version.id), samePerson);
+    const summary = this.summary(version, request, resolved, scope.actorUserId, evidence, reissuable.has(version.id), closedSends.has(version.id), peopleBlock !== undefined);
     const detail: OfficeDisclosureDetail = {
       ...summary,
       // Gönderimi bir kez denenmiş sürüm iptal edilmez, kapatılır; ekranda ikisi birlikte sunulmaz.
@@ -357,7 +357,8 @@ export class ClientFinancialDisclosureOfficeService {
       cancelledAt: this.iso(version.cancelledAt),
       sourceStatus: await this.sourceStatus(scope.tenantId, version),
       ...(this.clientInactive(version) ? { clientInactive: true as const } : {}),
-      ...(samePerson ? { samePersonApproval: true as const } : {}),
+      ...(peopleBlock === 'SAME_PERSON' ? { samePersonApproval: true as const } : {}),
+      ...(peopleBlock === 'IDENTITY_UNPROVEN' ? { approvalIdentityUnproven: true as const } : {}),
       sendClosure,
       correctionAmountsUnchanged: await this.correctionAmountsUnchanged(scope.tenantId, version),
     };
@@ -524,7 +525,7 @@ export class ClientFinancialDisclosureOfficeService {
     const evidence = await loadDisclosureDeliveryEvidence(this.prisma, versions);
     const reissuable = await this.loadReissuableVersionIds(scope.tenantId, versions);
     const closedSends = await this.loadClosedSends(scope.tenantId, versions);
-    const samePerson = await this.loadSamePersonApprovalIds(scope.tenantId, versions, requests, evidence);
+    const peopleBlocks = await this.loadApprovalPeopleBlocks(scope.tenantId, versions, requests, evidence);
     return this.safe({
       surface: 'OFFICE_HISTORY',
       disclosureId,
@@ -538,7 +539,7 @@ export class ClientFinancialDisclosureOfficeService {
           evidence.get(version.id),
           reissuable.has(version.id),
           closedSends.has(version.id),
-          samePerson.has(version.id),
+          peopleBlocks.has(version.id),
         ),
       ),
     });
@@ -772,7 +773,7 @@ export class ClientFinancialDisclosureOfficeService {
     evidence: DisclosureDeliveryEvidence = 'UNKNOWN',
     reissuable = false,
     sendClosed = false,
-    samePerson = false,
+    peopleBlocked = false,
   ): OfficeDisclosureSummary {
     const status = this.status(version.status);
     return {
@@ -788,7 +789,7 @@ export class ClientFinancialDisclosureOfficeService {
       updatedAt: this.isoRequired(version.updatedAt),
       publishedAt: this.iso(version.publishedAt),
       isCurrentEffective: this.isCurrentEffective(version),
-      actions: this.actions(status, request, version, resolved, actorUserId, evidence, reissuable, samePerson),
+      actions: this.actions(status, request, version, resolved, actorUserId, evidence, reissuable, peopleBlocked),
       ...(sendClosed ? { sendClosed: true as const } : {}),
       ...this.deliveryUnverified(version.status, evidence),
     };
@@ -837,31 +838,34 @@ export class ClientFinancialDisclosureOfficeService {
   }
 
   /**
-   * OFF/OD-11 — onayları ayrı kişilerden gelmediği için gönderilemeyen açık sürümler. Yayın servisinin gönderim öncesi
+   * OFF/OD-11, R06 / S34 — onayları ayrı kişilerden gelmediği ya da bir tarafın kişi kimliği kanıtsız olduğu için gönderilemeyen açık sürümler. Yayın servisinin gönderim öncesi
    * denetiminin GÖRÜNÜRLÜK karşılığıdır (aynı yardımcı); nihai kapı odur. Servis gibi yalnız gönderilmemiş (`NONE`) ya da
    * kesin reddedilmiş (`REJECTED`) sürüme bakar: kabul edilmiş gönderimin yayını yeni e-posta olmadan tamamlanır, sonucu
    * belirsiz gönderim zaten kapalıdır. Aynı üç hesap için bir kez sorgulanır.
    */
-  private async loadSamePersonApprovalIds(
+  private async loadApprovalPeopleBlocks(
     tenantId: string,
     versions: readonly Pick<OfficeSummaryVersion, 'id' | 'status' | 'officeApprovalRequestId' | 'officeApprovedById' | 'contentApprovedById'>[],
     requests: ReadonlyMap<string, ApprovalRequestProjection>,
     evidence: ReadonlyMap<string, DisclosureDeliveryEvidence>,
-  ): Promise<Set<string>> {
+  ): Promise<Map<string, 'SAME_PERSON' | 'IDENTITY_UNPROVEN'>> {
     const sendable: readonly ClientFinancialDisclosureStatus[] = ['CONTENT_APPROVED', 'SEND_PENDING', 'SEND_FAILED'];
-    const checked = new Map<string, boolean>();
-    const result = new Set<string>();
+    const checked = new Map<string, 'SAME_PERSON' | 'IDENTITY_UNPROVEN' | null>();
+    const result = new Map<string, 'SAME_PERSON' | 'IDENTITY_UNPROVEN'>();
     for (const version of versions) {
       const { officeApprovedById, contentApprovedById } = version;
       const delivery = evidence.get(version.id);
       if (!sendable.includes(version.status) || !officeApprovedById || !contentApprovedById || (delivery !== 'NONE' && delivery !== 'REJECTED')) continue;
       const requesterUserId = requests.get(version.officeApprovalRequestId ?? '')?.requesterUserId ?? null;
       const key = JSON.stringify([requesterUserId, officeApprovedById, contentApprovedById]);
-      const same = checked.get(key) ?? (await findDisclosureApprovalSamePerson(this.prisma, tenantId, {
-        requesterUserId, officeApproverUserId: officeApprovedById, contentApproverUserId: contentApprovedById,
-      })) !== null;
-      checked.set(key, same);
-      if (same) result.add(version.id);
+      let block = checked.get(key);
+      if (block === undefined) {
+        const parties = { requesterUserId, officeApproverUserId: officeApprovedById, contentApproverUserId: contentApprovedById };
+        block = await findDisclosureApprovalSamePerson(this.prisma, tenantId, parties) ? 'SAME_PERSON'
+          : (await findUnprovenDisclosureParties(this.prisma, tenantId, disclosureParties(parties))).length ? 'IDENTITY_UNPROVEN' : null;
+        checked.set(key, block);
+      }
+      if (block) result.set(version.id, block);
     }
     return result;
   }
@@ -881,7 +885,7 @@ export class ClientFinancialDisclosureOfficeService {
     actorUserId: string,
     evidence: DisclosureDeliveryEvidence = 'UNKNOWN',
     reissuable = false,
-    samePerson = false,
+    peopleBlocked = false,
   ): OfficeDisclosureActionCapabilities {
     const write = isDisclosureWriteEnabled();
     const publish = write && isDisclosurePublicationEnabled();
@@ -914,9 +918,9 @@ export class ClientFinancialDisclosureOfficeService {
         request.status === 'APPROVED' &&
         request.approverUserId !== null &&
         request.approverUserId === actorUserId,
-      canPublish: publish && eligible && clientActive && !samePerson &&
+      canPublish: publish && eligible && clientActive && !peopleBlocked &&
         (status === 'CONTENT_APPROVED' || (status === 'SEND_PENDING' && evidence === 'NONE')),
-      canRetryPublication: publish && eligible && clientActive && !samePerson &&
+      canRetryPublication: publish && eligible && clientActive && !peopleBlocked &&
         ((status === 'SEND_FAILED' && evidence === 'REJECTED') || (status === 'SEND_PENDING' && evidence === 'ACCEPTED')),
       // F09 R03 PR-3: yalnız gönderimi bekleyen (SEND_PENDING) düzeltme varken geri alma gösterilmez; servis aynı
       // durumda 409 verir (PR-1 N9). Gönderimi başarısız kalmış (SEND_FAILED) düzeltme geri almayı kilitlemez:

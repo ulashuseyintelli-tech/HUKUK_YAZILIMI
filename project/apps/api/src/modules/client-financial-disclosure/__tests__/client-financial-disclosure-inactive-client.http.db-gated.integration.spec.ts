@@ -15,6 +15,7 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG,
 } from '../client-financial-disclosure-activation';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 
 /**
  * Owner kararı 3 (24.12.2026) — PASİF MÜVEKKİLE MALİ BİLDİRİM GÖNDERİLMEZ. Gerçek HTTP + Nest bileşimi + PostgreSQL 16.
@@ -157,6 +158,7 @@ describeDb('Owner kararı 3 — pasif müvekkile mali bildirim (HTTP + gerçek P
       ('lw-${uP1}','${tA}','${uP1}','L','A','PARTNER'::"LawyerRank",false,now()),
       ('lw-${uP2}','${tA}','${uP2}','L','B','PARTNER'::"LawyerRank",false,now()),
       ('lw-${uForeign}','${tB}','${uForeign}','L','C','PARTNER'::"LawyerRank",false,now())`);
+    await proveTestIdentities(prisma, tA, [uReq, uP1, uP2]);
   });
 
   afterAll(async () => {
@@ -173,6 +175,7 @@ describeDb('Owner kararı 3 — pasif müvekkile mali bildirim (HTTP + gerçek P
     await sql(`DELETE FROM "ClientContact" WHERE "clientId" = '${clA}'`);
     await sql(`DELETE FROM "ClientPortalUser" WHERE id = '${puA}'`);
     await sql(`DELETE FROM "Lawyer" WHERE "tenantId" IN ('${tA}','${tB}')`);
+    await sql(`DELETE FROM "StaffMember" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "User" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "CaseClient" WHERE id = '${ccA}'`);
     await sql(`DELETE FROM "Case" WHERE "tenantId" = '${tA}'`);

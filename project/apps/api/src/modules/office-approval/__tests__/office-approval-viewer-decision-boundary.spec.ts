@@ -35,6 +35,7 @@ import {
 } from '../../client-financial-disclosure/client-financial-disclosure-approval.contract';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
 import { syntheticTckn } from './synthetic-tckn.fixture';
+import { syntheticPeople } from './synthetic-tckn.fixture';
 
 const TENANT = 't1';
 const REQUESTER = 'u-req';
@@ -263,6 +264,7 @@ const fdRequest = (over: Row = {}): Row => ({
 });
 
 function fdHarness(opts: { version: Row; request: Row; actor: UserRow }) {
+  const people = syntheticPeople(TENANT);
   const tx: any = {
     $executeRaw: jest.fn(async () => 1),
     $queryRaw: jest.fn(async () => []), // B10: aktör satırı FOR SHARE kilidi
@@ -275,11 +277,11 @@ function fdHarness(opts: { version: Row; request: Row; actor: UserRow }) {
       updateMany: jest.fn(async () => ({ count: 1 })),
     },
     user: {
-      findUnique: jest.fn(async () => ({
+      findUnique: jest.fn(async (args: { where: { id: string } }) => ({
+        ...(await people(args)),
         id: opts.actor.id,
         role: opts.actor.role,
         isActive: true,
-        tenantId: TENANT,
         lawyer: opts.actor.lawyer,
       })),
     },

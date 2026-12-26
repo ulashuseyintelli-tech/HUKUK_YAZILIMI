@@ -14,6 +14,7 @@ import {
 import { ClientFinancialDisclosureOfficeService } from '../client-financial-disclosure-office-service';
 import * as renderer from '../client-financial-disclosure-renderer';
 import { evaluateDisclosureSourceState } from '../client-financial-disclosure-source';
+import { syntheticPeople } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 
 // F09 R03 PR-1: kaynak güncelliğinin kendisi bu saf testin konusu değil (sahte istemcide kaynak tabloları yok);
 // gerçek okuma `client-financial-disclosure-source-gate.http.db-gated.integration.spec.ts` içinde gerçek
@@ -115,7 +116,7 @@ function buildPrisma(overrides?: {
       : { id: C };
   const prisma = {
     // `findUnique`: onay taraflarının kişi kartı (OFF/OD-11); burada kart yoktur, kişi eşitliği db-gated k1 spec'inde ölçülür.
-    user: { findFirst: jest.fn().mockResolvedValue(actorResult), findUnique: jest.fn().mockResolvedValue(null) },
+    user: { findFirst: jest.fn().mockResolvedValue(actorResult), findUnique: jest.fn(syntheticPeople(T)) },
     client: { findFirst: jest.fn().mockResolvedValue(clientResult) },
     caseClient: {
       findMany: jest.fn().mockResolvedValue(overrides?.caseClients ?? [{ id: CC }]),

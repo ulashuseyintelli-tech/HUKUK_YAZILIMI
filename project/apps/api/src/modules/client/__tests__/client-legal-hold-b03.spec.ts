@@ -28,6 +28,7 @@ import {
   type ClientLifecycleAssessment,
 } from '../client-data-lifecycle-gate';
 import { ClientLegalHoldService } from '../client-legal-hold.service';
+import { syntheticPeople } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 
 const actorOf = (role: 'ADMIN' | 'USER' | 'VIEWER', userId = 'u1') =>
   buildClientMutationActor({ userId, tenantId: 't1', role });
@@ -39,6 +40,7 @@ const ALL_CONFIRMED: ClientLifecycleAssessment = Object.fromEntries(
 const buildDeps = (opts: { hold?: any } = {}) => {
   const tx = {
     $executeRaw: jest.fn().mockResolvedValue(1),
+    user: { findUnique: jest.fn(syntheticPeople('t1')) },
     clientLegalHold: {
       findFirst: jest.fn().mockResolvedValue(opts.hold ?? null),
       create: jest.fn().mockImplementation(({ data }: any) => Promise.resolve({ id: 'hold-1', ...data })),
@@ -219,6 +221,24 @@ describe('ClientLegalHoldService — koyma/kaldırma (K8.4)', () => {
         metadata: expect.objectContaining({ requestedByUserId: 'maker-1', approvedByUserId: 'checker-2' }),
       }),
     );
+  });
+
+  it('taraflardan birinin kişi kimliği kanıtsızsa kaldırma onaylanmaz; saklama sürer (R06 / S34)', async () => {
+    const { svc, tx, audit } = buildDeps({
+      hold: { id: 'hold-1', tenantId: 't1', status: 'RELEASE_REQUESTED', releaseRequestedByUserId: 'maker-1', releaseReason: 'x' },
+    });
+    const people = syntheticPeople('t1');
+    for (const unproven of ['maker-1', 'checker-2']) {
+      tx.user.findUnique.mockImplementation(async (args) => {
+        const person = await people(args);
+        return args.where.id === unproven ? { ...person, staffMember: { tenantId: 't1', tckn: null as never } } : person;
+      });
+      await expect(svc.approveRelease({ tenantId: 't1', holdId: 'hold-1', actor: actorOf('ADMIN', 'checker-2') })).rejects.toMatchObject({
+        response: { code: 'APPROVAL_IDENTITY_UNPROVEN', unproven: [unproven === 'maker-1' ? 'REQUESTER' : 'APPROVER'] },
+      });
+    }
+    expect(tx.clientLegalHold.update).not.toHaveBeenCalled();
+    expect(audit.logInTransaction).not.toHaveBeenCalled();
   });
 
   it('ACTIVE olmayan hold için kaldırma talebi Conflict', async () => {

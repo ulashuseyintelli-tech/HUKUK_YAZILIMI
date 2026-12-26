@@ -44,6 +44,7 @@ import { ClientNotificationModule } from '../../client-notification/client-notif
 import { assertClientObjectScope } from '../client-object-scope';
 import { ClientCasesReadService } from '../client-cases-read.service';
 import { disableClientPortalAccessInTx } from '../client-portal-access-state';
+import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('1b acceptance requires disposable TEST_DATABASE_URL; integration SKIP is not acceptance');
@@ -371,6 +372,7 @@ dbDescribe('1b canonical Client object boundary — real Nest HTTP and PostgreSQ
     expect((await db.clientConsent.findFirstOrThrow({ where: { tenantId: tenant, clientId } })).status).toBe('REVOKED');
   });
   it('preserves legal-hold maker/checker within scope', async () => {
+    await proveTestIdentities(db, tenant, [admin, partner]);
     const placed = await req('post', `/clients/${clientId}/legal-holds`, admin, { scopeType: 'CLIENT', reason: 'Synthetic hold' }).expect(201);
     await req('post', `/clients/legal-holds/${placed.body.id}/request-release`, admin, { releaseReason: 'Synthetic release' }).expect(201);
     await req('post', `/clients/legal-holds/${placed.body.id}/approve-release`, admin, {}).expect(403);

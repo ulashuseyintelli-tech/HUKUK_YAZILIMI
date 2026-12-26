@@ -14,9 +14,10 @@ import { isValidTckn } from './identity-validation.util';
  * BİLİNEN SINIR (F02 karar listesi K-A1): kartsız hesabın aday kümesi BOŞTUR → kartsız talep eden ile aynı
  * kişinin kartlı hesabı ayrı kişi gibi görünür. Bu yüklem kimlik kanıtı ÜRETMEZ; mevcut kanıtı tüketir.
  * FINAL R03 / B03-b: genel onay motoru bu boşluğu artık KULLANMAZ — tek kanıtlı kişi anahtarı olmayan tarafın talebi
- * karara kapalıdır (`findUnresolvedApprovalParties`; ekranın kullandığı kuralla aynı). Sınır yalnız kendi karar yolu
- * olan akışlarda sürer (K-30; k30-unlinked-second-account spec'i ölçer): mali bildirim onayı (bayrak
- * `OFFICE_APPROVAL_IDENTITY_PROOF_REQUIRED` kapalıyken), masraf dağıtım kararı ve görev kontrolü (bayraktan bağımsız).
+ * karara kapalıdır (`findUnresolvedApprovalParties`; ekranın kullandığı kuralla aynı).
+ * R06 / S34 ve B2: kendi karar yolu olan akışlar da (mali bildirim onayı ve gönderimi, masraf dağıtım kararı, masraf
+ * e-postası, görev kontrolü, hukuki saklamanın kaldırılması) aynı kanıtı BAYRAKTAN BAĞIMSIZ ister (k30 spec'i ölçer).
+ * Kodla çözülemeyen kalan: bir kişinin iki kartına iki FARKLI geçerli TCKN yazılırsa iki ayrı kişi görünür.
  *
  * Sorgular SIRALIDIR: interaktif transaction istemcisi eşzamanlı sorgu çalıştırmaz.
  */
@@ -112,7 +113,8 @@ export const APPROVAL_IDENTITY_UNPROVEN = 'APPROVAL_IDENTITY_UNPROVEN';
  * Öz-onaya DUYARLI türler (owner karar listesi K-A1-sınır): COLLECTION_VOID, FINANCIAL_CASE_CLOSE,
  * CLAIM_ITEM_HIGH_IMPACT_CHANGE ve FD onayı. Değerler enum/sabitlerle BİREBİR aynıdır (saf spec drift'i yakalar);
  * policy-engine ya da collection modülüne import bağımlılığı bilinçli olarak kurulmaz.
- * B03-b'den sonra genel onay motoru kanıtı türden ve bayraktan BAĞIMSIZ ister; bayrak yalnız FD onayını etkiler.
+ * B03-b'den sonra genel onay motoru, R06 / S34'ten sonra FD onayı da kanıtı bayraktan BAĞIMSIZ ister; bayrağı okuyan
+ * karar yolu kalmamıştır (yalnız yetki kapsamı raporunda gösterilir).
  */
 export const APPROVAL_IDENTITY_PROOF_SENSITIVE_ACTION_CODES: ReadonlySet<string> = new Set([
   'COLLECTION_VOID',
@@ -149,8 +151,8 @@ export async function findUnprovenApprovalIdentities(
 }
 
 /**
- * FINAL R03 / B03-b (owner kararı B: "karar okumaya hizalanır") — genel onay motorunda TEK kanıtlı kişi anahtarı olmayan
- * taraflar. Bayraktan ve işlem türünden BAĞIMSIZDIR; kural ekranın kullandığıyla aynıdır (`provenApprovalPersonKey`).
+ * FINAL R03 / B03-b (owner kararı B: "karar okumaya hizalanır"), R06 / S34 — çift onaylı yollarda TEK kanıtlı kişi anahtarı
+ * olmayan taraflar. Bayraktan ve işlem türünden BAĞIMSIZDIR; kural ekranın kullandığıyla aynıdır (`provenApprovalPersonKey`).
  * Çağıran boş olmayan sonucu 403'e çevirir: talep açık kalır, kart bağlanınca kendiliğinden karara açılır.
  * Sorgular SIRALIDIR (interaktif transaction istemcisi).
  */

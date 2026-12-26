@@ -117,6 +117,8 @@ export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
   readonly clientInactive?: true;
   /** Onaylar ayrı kişilerden gelmediği için bu sürüm gönderilemez; yalnız doğruyken bulunur, eski sunucuda alan yoktur. */
   readonly samePersonApproval?: true;
+  /** Taraflardan birinin kişi kimliği kanıtsız olduğu için bu sürüm gönderilemez; yalnız doğruyken bulunur, eski sunucuda alan yoktur. */
+  readonly approvalIdentityUnproven?: true;
   /** Kapatılacak gönderim yoksa `null`; eski sunucuda alan yoktur. */
   readonly sendClosure?: OfficeDisclosureSendClosure | null;
   /** F09 K5 — yayımlanmamış düzeltmenin tutarları yerine geçeceği sürümle aynı mı? Engellemeyen uyarı; eski sunucuda alan yoktur. */

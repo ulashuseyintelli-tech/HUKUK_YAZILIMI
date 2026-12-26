@@ -16,6 +16,7 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG,
 } from '../client-financial-disclosure-activation';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 
 /**
  * CLIENT-FD-ACT-R01-I06 — END-TO-END ACCEPTANCE / RESTART PROOF / CONCURRENCY PROOF.
@@ -155,6 +156,7 @@ describeDb('CLIENT-FD-ACT-R01-I06 — uçtan uca kabul (gerçek Nest composition
     await sql(`INSERT INTO "Lawyer"("id","tenantId","userId","name","surname","lawyerRank","canApproveOfficeActions","updatedAt") VALUES
       ('lw-${uP1}','${tA}','${uP1}','L','A','PARTNER'::"LawyerRank",false,now()),
       ('lw-${uP2}','${tA}','${uP2}','L','B','PARTNER'::"LawyerRank",false,now())`);
+    await proveTestIdentities(prisma, tA, [uReq, uP1, uP2]);
   });
 
   afterAll(async () => {
@@ -170,6 +172,7 @@ describeDb('CLIENT-FD-ACT-R01-I06 — uçtan uca kabul (gerçek Nest composition
     await sql(`DELETE FROM "Collection" WHERE "tenantId" = '${tA}'`);
     await sql(`DELETE FROM "ClientPortalUser" WHERE id = '${puA}'`);
     await sql(`DELETE FROM "Lawyer" WHERE "tenantId" = '${tA}'`);
+    await sql(`DELETE FROM "StaffMember" WHERE "tenantId" = '${tA}'`);
     await sql(`DELETE FROM "User" WHERE "tenantId" = '${tA}'`);
     await sql(`DELETE FROM "CaseClient" WHERE id = '${ccA}'`);
     await sql(`DELETE FROM "Case" WHERE "tenantId" = '${tA}'`);

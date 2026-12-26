@@ -7,6 +7,7 @@ import { ClientFinancialDisclosureEmailDispatcher } from '../client-financial-di
 import { ClientFinancialDisclosurePublicationService } from '../client-financial-disclosure-publication.service';
 import { ClientFinancialDisclosureWriterService } from '../client-financial-disclosure-writer.service';
 import { UnconfiguredDisclosureNotificationDispatcher } from '../unconfigured-disclosure-dispatcher';
+import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 
 /**
  * CLIENT-FD-ACT-R01-I04 — GERÇEK publication servisi + GERÇEK adapter, gerçek PostgreSQL.
@@ -105,6 +106,7 @@ describeDb('CLIENT-FD-ACT-R01-I04 — dispatcher + publication (gerçek PostgreS
     await sql(`INSERT INTO "Lawyer"("id","tenantId","userId","name","surname","lawyerRank","canApproveOfficeActions","updatedAt") VALUES
       ('lw-${uP1}','${tA}','${uP1}','L','A','PARTNER'::"LawyerRank",false,now()),
       ('lw-${uP2}','${tA}','${uP2}','L','B','PARTNER'::"LawyerRank",false,now())`);
+    await proveTestIdentities(prisma, tA, [uReq, uP1, uP2]);
   });
 
   afterAll(async () => {
@@ -118,6 +120,7 @@ describeDb('CLIENT-FD-ACT-R01-I04 — dispatcher + publication (gerçek PostgreS
     await sql(`DELETE FROM "CollectionDisposition" WHERE "tenantId" = '${tA}'`);
     await sql(`DELETE FROM "Collection" WHERE "tenantId" = '${tA}'`);
     await sql(`DELETE FROM "Lawyer" WHERE "tenantId" = '${tA}'`);
+    await sql(`DELETE FROM "StaffMember" WHERE "tenantId" = '${tA}'`);
     await sql(`DELETE FROM "User" WHERE "tenantId" = '${tA}'`);
     await sql(`DELETE FROM "CaseClient" WHERE id = '${ccA}'`);
     await sql(`DELETE FROM "Case" WHERE "tenantId" = '${tA}'`);

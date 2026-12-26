@@ -41,8 +41,9 @@ import {
   reviewEventForDecision,
   reviewStatusAfterDecision,
   statusAfterReviewDecision,
+  taskReviewUnprovenMessage,
 } from "./task-review";
-import { isSameApprovalIdentity } from "@/common/approval-identity";
+import { APPROVAL_IDENTITY_UNPROVEN, findUnresolvedApprovalParties, isSameApprovalIdentity } from "@/common/approval-identity";
 import { ReviewTaskShape, TaskAssignmentService, rethrowMissingCase } from "./task-assignment.service";
 import { AuditService } from "@/modules/audit/audit.service";
 import { WorkScopePermissionService } from "@/modules/work-scope-permission/work-scope-permission.service";
@@ -747,6 +748,14 @@ export class TaskService {
       this.assignment.assertUnchanged(before, task);
       if (await isSameApprovalIdentity(tx, actor.id, doerUserId, tenantId)) {
         throw new ForbiddenException({ code: TASK_REVIEW_ERROR.SAME_PERSON, message: "İşi yapan kişi kendi işini kontrol edemez (aynı kişinin başka hesabı da sayılır)." });
+      }
+      // R06 / S34, B2: iki tarafın kişi kimliği kanıtlı olmalı (ayardan bağımsız). Kanıtsızsa görev kontrolde bekler; kart tamamlanınca karara açılır.
+      const unproven = await findUnresolvedApprovalParties(tx, tenantId, [
+        { party: "REQUESTER", userId: doerUserId },
+        { party: "APPROVER", userId: actor.id },
+      ]);
+      if (unproven.length > 0) {
+        throw new ForbiddenException({ code: APPROVAL_IDENTITY_UNPROVEN, unproven, message: taskReviewUnprovenMessage(unproven) });
       }
 
       const now = new Date();

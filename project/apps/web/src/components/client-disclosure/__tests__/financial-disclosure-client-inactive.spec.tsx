@@ -4,7 +4,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { FinancialDisclosureWorkspace } from '@/components/client-disclosure/FinancialDisclosureWorkspace';
 import { DISCLOSURE_ACCEPTED_CLIENT_INACTIVE_TEXT, DISCLOSURE_CLIENT_INACTIVE_TEXT } from '@/components/client-disclosure/disclosure-client-inactive';
-import { DISCLOSURE_SAME_PERSON_APPROVAL_TEXT } from '@/components/client-disclosure/disclosure-same-person-approval';
+import { DISCLOSURE_IDENTITY_UNPROVEN_TEXT, DISCLOSURE_SAME_PERSON_APPROVAL_TEXT } from '@/components/client-disclosure/disclosure-same-person-approval';
 
 const { fd } = vi.hoisted(() => ({
   fd: {
@@ -138,6 +138,22 @@ describe('OFF/OD-11 — onaylar ayrı kişilerden gelmiyorsa ekran nedeni ve kap
     show({ ...failed, actions: { ...actions, canRetryPublication: true } });
     fireEvent.click(await screen.findByRole('button', { name: /retry/ }));
     expect(await screen.findByText(DISCLOSURE_SAME_PERSON_APPROVAL_TEXT)).toHaveAttribute('role', 'alert');
+  });
+
+  it('R06 / S34 — taraflardan birinin kişi kimliği kanıtsızsa neden ve çözüm yazılır; gönderme düğmesi çıkmaz', async () => {
+    show({ ...failed, approvalIdentityUnproven: true });
+    const banner = await screen.findByTestId('financial-disclosure-identity-unproven');
+    expect(banner).toHaveTextContent(DISCLOSURE_IDENTITY_UNPROVEN_TEXT);
+    expect(banner).toHaveTextContent('kart tamamlanınca');
+    expect(screen.queryByTestId('financial-disclosure-same-person')).toBeNull();
+    expect(screen.queryByRole('button', { name: /retry/ })).toBeNull();
+  });
+
+  it('R06 / S34 — kanıtsız kimlik nedeniyle reddedilen yeniden gönderme genel hata yerine nedeni yazar', async () => {
+    fd.retryPublication.mockRejectedValue({ status: 403, body: { code: 'DISCLOSURE_PUBLICATION_IDENTITY_UNPROVEN' } });
+    show({ ...failed, actions: { ...actions, canRetryPublication: true } });
+    fireEvent.click(await screen.findByRole('button', { name: /retry/ }));
+    expect(await screen.findByText(DISCLOSURE_IDENTITY_UNPROVEN_TEXT)).toHaveAttribute('role', 'alert');
   });
 
   it('ilk yayın aynı nedenle reddedilirse de nedeni yazar', async () => {
