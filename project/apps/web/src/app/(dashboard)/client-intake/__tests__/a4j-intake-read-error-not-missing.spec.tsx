@@ -36,6 +36,7 @@ vi.mock('@/lib/intake-api', async (importOriginal) => ({
   getIntakeReviewCapability: vi.fn(async () => ({ canReview: true })),
 }));
 
+vi.mock('next/navigation', () => ({ useParams: () => ({ id: 'sub-1' }) }));
 vi.mock('next/link', () => ({
   default: ({ children, href }: { children: React.ReactNode; href: string }) => (
     <a href={href}>{children}</a>
@@ -71,12 +72,10 @@ beforeEach(() => {
 
 afterEach(() => cleanup());
 
-const params = { id: 'sub-1' };
-
 describe('Intake detay — okuma hatası', () => {
   it('AG HATASI: "Gönderim bulunamadı" YAZILMAZ, gorunur hata cikar', async () => {
     mocked.getIntakeSubmission.mockRejectedValue(new Error('network down'));
-    render(<IntakeSubmissionDetailPage params={params} />);
+    render(<IntakeSubmissionDetailPage />);
 
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.queryByText('Gönderim bulunamadı.')).toBeNull();
@@ -87,7 +86,7 @@ describe('Intake detay — okuma hatası', () => {
     const e = new Error('sunucu hatasi') as Error & { status?: number };
     e.status = 500;
     mocked.getIntakeSubmission.mockRejectedValue(e);
-    render(<IntakeSubmissionDetailPage params={params} />);
+    render(<IntakeSubmissionDetailPage />);
 
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.queryByText('Gönderim bulunamadı.')).toBeNull();
@@ -95,7 +94,7 @@ describe('Intake detay — okuma hatası', () => {
 
   it('404: SUNUCU dogrulamasi — "bulunamadi" DOGRU ve hata bandi YOK', async () => {
     mocked.getIntakeSubmission.mockRejectedValue(notFoundError());
-    render(<IntakeSubmissionDetailPage params={params} />);
+    render(<IntakeSubmissionDetailPage />);
 
     expect(await screen.findByText('Gönderim bulunamadı.')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
@@ -105,7 +104,7 @@ describe('Intake detay — okuma hatası', () => {
     mocked.getIntakeSubmission
       .mockRejectedValueOnce(new Error('geçici'))
       .mockResolvedValue(SUB);
-    render(<IntakeSubmissionDetailPage params={params} />);
+    render(<IntakeSubmissionDetailPage />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Tekrar dene' }));
 
@@ -117,7 +116,7 @@ describe('Intake detay — okuma hatası', () => {
 describe('Intake promote — okuma hatası', () => {
   it('AG HATASI: "Gönderim bulunamadı" YAZILMAZ', async () => {
     mocked.getIntakeSubmission.mockRejectedValue(new Error('network down'));
-    render(<IntakePromotePage params={params} />);
+    render(<IntakePromotePage />);
 
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.queryByText('Gönderim bulunamadı.')).toBeNull();
@@ -125,7 +124,7 @@ describe('Intake promote — okuma hatası', () => {
 
   it('404: "bulunamadi" DOGRU', async () => {
     mocked.getIntakeSubmission.mockRejectedValue(notFoundError());
-    render(<IntakePromotePage params={params} />);
+    render(<IntakePromotePage />);
 
     expect(await screen.findByText('Gönderim bulunamadı.')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
@@ -134,7 +133,7 @@ describe('Intake promote — okuma hatası', () => {
   it('borclu listesi OKUNAMADI: "bu dosyada borclu yok" KESIN iddiasi URETILMEZ', async () => {
     mocked.getIntakeSubmission.mockResolvedValue(SUB);
     mocked.getCaseDebtors.mockRejectedValue(new Error('network down'));
-    render(<IntakePromotePage params={params} />);
+    render(<IntakePromotePage />);
 
     const band = await screen.findByRole('alert');
     expect(band.textContent).toMatch(/Dosya borçluları yüklenemedi/i);
@@ -145,7 +144,7 @@ describe('Intake promote — okuma hatası', () => {
   it('borclu listesi GERCEKTEN bos: kesin iddia DOGRU ve hata bandi YOK', async () => {
     mocked.getIntakeSubmission.mockResolvedValue(SUB);
     mocked.getCaseDebtors.mockResolvedValue({ items: [] });
-    render(<IntakePromotePage params={params} />);
+    render(<IntakePromotePage />);
 
     expect(
       await screen.findByText('Bu dosyada borçlu yok; aktarım yapılamaz.'),
@@ -155,7 +154,7 @@ describe('Intake promote — okuma hatası', () => {
 
   it('borclu listesi basarili: secim kutusu gelir, hata YOK', async () => {
     mocked.getIntakeSubmission.mockResolvedValue(SUB);
-    render(<IntakePromotePage params={params} />);
+    render(<IntakePromotePage />);
 
     expect(await screen.findByText('Mehmet Demir')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
@@ -183,7 +182,7 @@ describe('Dosya etiketi — okunamayınca gerçek kimliğe düşer', () => {
   it('getCase HATASI: uydurma dosya no / muvekkil adi GOSTERILMEZ', async () => {
     mocked.getIntakeSubmission.mockResolvedValue(SUB);
     mocked.getCase.mockRejectedValue(new Error('network down'));
-    render(<IntakeSubmissionDetailPage params={params} />);
+    render(<IntakeSubmissionDetailPage />);
 
     // Gercek caseId gorunur...
     const label = await screen.findByText('case-1');
@@ -199,7 +198,7 @@ describe('Dosya etiketi — okunamayınca gerçek kimliğe düşer', () => {
   it('getCase HATASI sayfayi hataya DUSURMEZ (kozmetik degradasyon)', async () => {
     mocked.getIntakeSubmission.mockResolvedValue(SUB);
     mocked.getCase.mockRejectedValue(new Error('network down'));
-    render(<IntakeSubmissionDetailPage params={params} />);
+    render(<IntakeSubmissionDetailPage />);
 
     await screen.findByText('case-1');
     // Bu dal bir OKUMA HATASI bandi gerektirmez: gosterilen kimlik DOGRU.
@@ -209,7 +208,7 @@ describe('Dosya etiketi — okunamayınca gerçek kimliğe düşer', () => {
 
   it('getCase BASARILI: dostane etiket gosterilir', async () => {
     mocked.getIntakeSubmission.mockResolvedValue(SUB);
-    render(<IntakeSubmissionDetailPage params={params} />);
+    render(<IntakeSubmissionDetailPage />);
 
     expect(await screen.findByText(/2026\/123 · Ayşe Yılmaz/)).toBeTruthy();
   });
@@ -217,7 +216,7 @@ describe('Dosya etiketi — okunamayınca gerçek kimliğe düşer', () => {
   it('promote sayfasinda da ayni kural gecerli', async () => {
     mocked.getIntakeSubmission.mockResolvedValue(SUB);
     mocked.getCase.mockRejectedValue(new Error('network down'));
-    render(<IntakePromotePage params={params} />);
+    render(<IntakePromotePage />);
 
     const label = await screen.findByText('case-1');
     expect(label.textContent).toBe('case-1'); // BOS DEGER degil.

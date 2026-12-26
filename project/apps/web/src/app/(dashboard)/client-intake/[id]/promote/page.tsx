@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { useParams } from "next/navigation";
 import {
   api,
   IntakeSubmissionDetail,
@@ -64,7 +65,8 @@ function fmtDateTime(iso?: string | null): string {
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleString("tr-TR");
 }
 
-export default function IntakePromotePage({ params }: { params: { id: string } }) {
+export default function IntakePromotePage() {
+  const params = useParams<{ id: string }>();
   const [sub, setSub] = useState<IntakeSubmissionDetail | null>(null);
   const [debtors, setDebtors] = useState<DebtorOption[]>([]);
   const [debtorId, setDebtorId] = useState("");
