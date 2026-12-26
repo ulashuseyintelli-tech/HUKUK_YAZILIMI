@@ -126,19 +126,21 @@ type Fingerprints = Record<string, string>;
 // metin kanıtı: template-engine-creditor-address-once-f08.spec.ts.
 // R06b YR-1: icra emri artık ilam bilgisi olmadan üretilmiyor; düzenek dosyasına ilam kaydı eklendi ve YALNIZ `*:icra-emri`
 // değerleri (ilam satırı boşken dolu oldu) yenilendi. Takip talebi, ödeme emri, dilekçe ve merkezi uç değerleri aynıdır.
+// R06b denetim düzeltmesi: ilam kaydı olan düzenek dosyasında takip yolu artık seçilidir. `metin:*` yanıtı ve dataHash takip
+// seçiminin dayanağını da taşıdığı için YALNIZ bu 8 değer yenilendi; XML / PDF / Word / DOCX belge değerlerinin hepsi aynıdır.
 const GOLDEN: Record<string, Fingerprints> = {
   TRY: {
-    'metin:takip-talebi': 'f2ee2ef82cb9cd4e7a0e59956f6357c546e0b5209f8cdcff3491af83e72e2ae9',
+    'metin:takip-talebi': 'b625ec6b94555844dba26bf0ab28282723f4d395d0bf5ce0549ac61938133d80',
     'xml:takip-talebi': 'e145e7ea83cfa74a89b035f042145b559bb55b7049f173241460f977a1bdf21d',
     'udf:takip-talebi': '2cdc5791a1158791a2375803cd15e037a6769b89996ce57f18928b654e96398c',
     'word:takip-talebi': '1fa43ca7a910b83daa2a7c39295edb07f52d4f7e8f47d382900a60fe8b5595cb',
     'pdf:takip-talebi': '39019ef3ebcf956df299982008f643c328689beefc79a1d9527cb03e43ac82f1',
-    'metin:odeme-emri': '6591c2be5b2c039d231e93ca4a9cfffd671a42e72bfaf12ae184044b6cfa43e0',
+    'metin:odeme-emri': 'adfaa65cc7ebfc7e597ec323c906084313d21d4076e76e7b264bb14e450e8319',
     'xml:odeme-emri': '5ee9f4915d0c2740610b62377f5f6ed93375ed48d81d4f63dad8e0c5ad462e07',
     'udf:odeme-emri': '0d24f8786d6aa545b1c47e613b5daea09a78259e99c746d4da7707a0c7f3486e',
     'word:odeme-emri': '3d1312465b3376f6ed762b7f089003c5d1beb4796a6995525a0babbdb48e8548',
     'pdf:odeme-emri': '36fbda3432aa633e1eb5e95ebc185ca5036128c6c5eaa140063f1c6552c20ee3',
-    'metin:icra-emri': 'da1a87c4956f421fb5c4ed0ceae4ff0cd0b1d6fb21b0d02585d4d6e8db4243d5',
+    'metin:icra-emri': '362b667994af255b09c51e0ea09f40d51f029272fead63f6f6e6e2bbcee0803d',
     'xml:icra-emri': 'c53d4b8aad30f3829a5869a9c27233a76989f335da22210bbf9e0ed40189023f',
     'udf:icra-emri': 'f8bed1e32ca424b65221f9c3758b2ee22cbc0df26e2bd2b73be8b3566d1c7d65',
     'word:icra-emri': '632f0d89774da2241f61c5c41c187b8965b288ed14178b4cb969d9b9f5ff27fb',
@@ -151,17 +153,17 @@ const GOLDEN: Record<string, Fingerprints> = {
     'dilekce-word:dolandiricilik': '4043761f4b0b7eb6e520ddf87758bbaac18c93e69e91f0476de063d3cf407c2e',
   },
   USD: {
-    'metin:takip-talebi': 'd08dbd19426295a43349f965fc5283c414ee862229e7ee0723287a951569bb05',
+    'metin:takip-talebi': 'f42401733809d376aac211c8f8de33e767073960734296660c909595f708d79d',
     'xml:takip-talebi': '265de0a7764b548a431a39efee1b54afcc02a366e7b28fc067940bd24637f7fc',
     'udf:takip-talebi': '726d469c8014c8c6984200595875ae4d08bb829df2b25292927016c5e270a2eb',
     'word:takip-talebi': 'bebd5d1c082b2ba6013e638f20b6a96f4e8be539dcb43f7b05e5f199d7caee10',
     'pdf:takip-talebi': '26c50fdf4954a28b19beb047439a4ac8c014397ac02b4be898395634f37cfe27',
-    'metin:odeme-emri': '70b7e88967903eae740c6cc7339f97f0e8069e6457f13027ef2d5dd8bf560617',
+    'metin:odeme-emri': '5bd78fbd3e763a0057c83fb3f3e7b00175aad49f6909b6c0f9c31df9559b00da',
     'xml:odeme-emri': '2683cde64fdf8179e9f24c78a2e6e20a980bd09730f6e0ade9a4be0e6b05962c',
     'udf:odeme-emri': 'f429761c988079efa6c0d959d746f70e0fb515f0191243b46dc47a95cf9ebf7c',
     'word:odeme-emri': '5a753daf621589dca102e5cf2bf077c6fa5cc87ea302be2c8b738347020fba4e',
     'pdf:odeme-emri': '1f414f446830a2c663f1180d63b7bf36998d28f279200d6ba665200f10cb5327',
-    'metin:icra-emri': '4627ad59b5f0a05e3d8c403cecd47f2f90f456fcc2c5fd3ff31ca162a19719c7',
+    'metin:icra-emri': '1077934667ae8d708676b9043089a1b477f35fdad9084ded43bd3262797c528d',
     'xml:icra-emri': '28d74041f23da1481e4cc0e8281298d45442599bb96de3a57a4ada2b424c90f9',
     'udf:icra-emri': '800c6c7e3d4bb7ec007098202b2ceb874da7f02638a2425a5c69c63327c86eb3',
     'word:icra-emri': 'f80749c73b1c9a6a56b255057b65c4fdf5822186727956fb3be1fe0dd0d70af8',
@@ -171,13 +173,13 @@ const GOLDEN: Record<string, Fingerprints> = {
     'xml': 'ce388662b8af1e6e09e044dbfb15bd7cddaf133dae657632e25fb6a47c2d67b3',
     'docx': '1fa43ca7a910b83daa2a7c39295edb07f52d4f7e8f47d382900a60fe8b5595cb',
     'pdf': '39019ef3ebcf956df299982008f643c328689beefc79a1d9527cb03e43ac82f1',
-    'dataHash': '059909485d151caf',
+    'dataHash': 'b56e640e0a19323d',
   },
   MERKEZI_USD: {
     'xml': '00cfc25fec8a18815b79a380b130f9b200acddd4bcefc81151688801b5e88c37',
     'docx': 'bebd5d1c082b2ba6013e638f20b6a96f4e8be539dcb43f7b05e5f199d7caee10',
     'pdf': '26c50fdf4954a28b19beb047439a4ac8c014397ac02b4be898395634f37cfe27',
-    'dataHash': '0267e081cb2136a4',
+    'dataHash': '654e67479bad9b15',
   },
 };
 
@@ -293,6 +295,8 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
       ...body,
     });
     expect({ fileNumber, status: res.status, message: res.body?.message }).toEqual({ fileNumber, status: 201, message: undefined });
+    // İlam kaydı olan dosyada takip yolu seçili olmalıdır; seçim çıktıyı değiştirmez (ilamsız dosya da böyle basılırdı)
+    await prisma.case.update({ where: { id: res.body.id }, data: { proceedingType: 'GENERAL_EXECUTION' } });
     // İcra emri ilam bilgisi olmadan üretilmez (YR-1); burada sınanan toplam ve biçim olduğundan ilam tamdır
     await prisma.caseJudgment.create({
       data: { tenantId, caseId: res.body.id, courtName: 'Sentetik 1. Asliye Hukuk Mahkemesi', caseNo: '2025/1', decisionNo: '2025/2', decisionDate: new Date('2025-12-01') },
@@ -627,7 +631,7 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
         expect(produced).toEqual(GOLDEN[`MERKEZI_${currency}`]);
 
         for (const res of [xml, docx, pdf]) {
-          expect(res.headers['x-takip-yolu-secimi']).toBe('ILAMSIZ;basis=NOT_SELECTED;explicit=false');
+          expect(res.headers['x-takip-yolu-secimi']).toBe('ILAMSIZ;basis=PROCEEDING_TYPE;explicit=true');
           expect(res.headers['x-from-cache']).toBe('false');
           expect(Object.keys(res.headers).filter((name) => name.includes('para-birimi'))).toEqual([]);
         }

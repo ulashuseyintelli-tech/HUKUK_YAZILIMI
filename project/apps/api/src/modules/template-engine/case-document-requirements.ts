@@ -21,6 +21,7 @@ export const ILAM_MISSING_CODE = 'ILAM_BILGISI_EKSIK';
 export const ILAM_CONFLICT_CODE = 'ILAM_BILGISI_CELISKILI';
 export const RENT_MISSING_CODE = 'KIRA_BILGISI_EKSIK';
 export const DOCUMENT_KIND_UNCLEAR_CODE = 'BELGE_TURU_BELIRSIZ';
+export const PROCEEDING_PATH_REQUIRED_CODE = 'TAKIP_YOLU_SECILMELI';
 
 export interface CourtInfo {
   name: string;
@@ -43,6 +44,7 @@ export interface JudgmentRow {
 /** İlam bilgisi taşıyabilen alacak kalemi: ekran açılışı ilamı `metadata.ilam` + `issueDate` (ilam tarihi) olarak yazar. */
 export interface IlamClaimItemRow {
   readonly metadata?: unknown;
+  readonly sourceDocumentType?: string | null;
   readonly issueDate?: Date | string | null;
   readonly status?: string | null;
   readonly isVirtual?: boolean | null;
@@ -135,6 +137,32 @@ export function requiresRentInfo(source: ProceedingClassificationSource, documen
   return documentType !== 'icra-emri' && hasRentMark(source);
 }
 
+/** Takip yolu seçilmemiş dosyada takip yolunu sorduran kayıt. */
+export interface PathEvidence {
+  readonly judgments?: readonly unknown[] | null;
+  readonly claimItems?: readonly IlamClaimItemRow[] | null;
+  readonly leaseCount?: number;
+}
+
+/**
+ * Takip yolu SEÇİLMEMİŞ dosyada ilam ya da kira kaydı varsa neden (yoksa null). Bu dosya ilamsız sayılır ve ilgili madde
+ * boş basılırdı. Yol kayıttan tahmin edilmez. Yolu açıkça seçilmiş dosyada (ilamsız dahil) kayıt tek başına ret DEĞİLDİR.
+ *
+ * /// <remarks>
+ * /// Çağrıldığı yerler:
+ * ///  - assertCaseDocumentRequirements() (takip talebi / ödeme emri), findCaseOutputBlock() (ortak kapı dışındaki çıktılar)
+ * /// </remarks>
+ */
+export function unselectedPathReason(selection: ProceedingSelection, evidence: PathEvidence): string | null {
+  if (selection.explicit) return null;
+  const items = (evidence.claimItems ?? []).filter(isTemplateEligibleClaimItem);
+  const carries = (key: 'ilam' | 'kira') =>
+    items.some((item) => Object.values((item.metadata as Record<string, object> | null | undefined)?.[key] ?? {}).some((value) => text(value)));
+  const ilam = Boolean(evidence.judgments?.length) || carries('ilam') || items.some((item) => item.sourceDocumentType === 'ILAM' || item.sourceDocumentType === 'KARAR');
+  const kira = Boolean(evidence.leaseCount) || carries('kira') || items.some((item) => item.sourceDocumentType === 'KIRA');
+  if (!ilam && !kira) return null;
+  return `Dosyada ${ilam ? 'ilam' : 'kira'} kaydı var ama takip yolu seçilmemiş; belge üretilmedi. Dosyada takip türünü seçip yeniden deneyin.`;
+}
 
 export const DOCUMENT_KIND_UNCLEAR_MESSAGE =
   'Kambiyo takibinde belge türü (çek / senet) belirlenemedi; belge üretilmedi. Dosyaya kambiyo senedi kaydı ekleyin ya da takip türünü (Kambiyo - Çek / Kambiyo - Senet) seçin.';
@@ -175,10 +203,14 @@ export function assertCaseDocumentRequirements(input: {
   readonly source: ProceedingClassificationSource;
   readonly documentType: CaseDocumentType;
   readonly court: CourtInfoResolution;
+  readonly evidence?: PathEvidence;
 }): void {
-  const { selection, source, documentType, court } = input;
+  const { selection, source, documentType, court, evidence } = input;
   if (selection.kind === 'KAMBIYO_BELGE_TURU_BELIRSIZ') throw documentKindUnclearError(selection.warnings);
   if (requiresRentInfo(source, documentType)) throw rentInfoError();
+  // İcra emri ilamlı belgedir; kendi ilam denetimi aşağıdadır
+  const pathReason = documentType === 'icra-emri' ? null : unselectedPathReason(selection, evidence ?? {});
+  if (pathReason) throw new BadRequestException({ code: PROCEEDING_PATH_REQUIRED_CODE, message: pathReason });
   if (requiresCourtInfo(selection.kind, source.subCategory, documentType) && !court.courtInfo) throw courtInfoError(court);
 }
 

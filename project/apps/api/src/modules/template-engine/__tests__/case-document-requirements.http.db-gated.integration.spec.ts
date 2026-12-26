@@ -444,6 +444,28 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
       await expectProduced(casePaths(await seedCase({ type: 'RENTAL' }, { items: [TAM_ILAM] }), ['icra-emri']));
     });
 
+    it.each<[string, Parameters<typeof seedCase>[1]]>([
+      ['yarım ilam bilgisi taşıyan kalem', { items: [{ ilam: { mahkemeAdi: ILAM.mahkemeAdi } }] }],
+      ['belge türü ilam olan kalem', { items: [{ extra: { sourceDocumentType: 'ILAM' } }] }],
+      ['tam karar kaydı', { judgments: [TAM_KARAR] }],
+    ])('takip yolu seçilmemiş, %s: takip yolunun seçilmesi istenir', async (_ad, options) => {
+      const caseId = await seedCase({}, options);
+      await expectRejected(casePaths(caseId, IKI_BELGE), 'TAKIP_YOLU_SECILMELI', ['ilam kaydı', 'takip türünü seçip']);
+      await expectOutsideRejected(caseId, 'takip türünü seçip');
+    });
+
+    it('takip yolu seçilmemiş, kira kaydı var: takip yolunun seçilmesi istenir', async () => {
+      const caseId = await seedCase({}, { lease: true });
+      await expectRejected(casePaths(caseId, IKI_BELGE), 'TAKIP_YOLU_SECILMELI', ['kira kaydı']);
+      await expectOutsideRejected(caseId, 'kira kaydı');
+    });
+
+    it('avukat ilamsız yolu açıkça seçtiyse ilam kaydı tek başına ret nedeni değildir; iptal kalemin ilamı sayılmaz', async () => {
+      const secili = await seedCase({ proceedingType: 'GENERAL_EXECUTION' }, { items: [{ ...FAIZSIZ, ilam: ILAM }] });
+      await expectProduced([...casePaths(secili, IKI_BELGE), ...outsidePaths(secili)]);
+      await expectProduced(casePaths(await seedCase({}, { items: [{}, { ...TAM_ILAM, status: 'CANCELLED' }] }), IKI_BELGE));
+    });
+
     it('türü belirsiz ya da karışık kambiyo dosyası kapı dışındaki uçlardan da çıkmaz; türü belli dosya çıkar', async () => {
       const cek = { instrumentType: 'CEK', serialNo: 'S-1', amount: 1000, currency: 'TRY', issueDate: new Date('2026-01-02') };
       const kambiyo = { proceedingType: 'CAMBIO' };

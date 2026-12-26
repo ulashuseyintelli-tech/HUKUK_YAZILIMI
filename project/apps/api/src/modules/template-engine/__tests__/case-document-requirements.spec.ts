@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { assertCaseDocumentRequirements, requiresCourtInfo, resolveCourtInfo } from '../case-document-requirements';
+import { assertCaseDocumentRequirements, requiresCourtInfo, resolveCourtInfo, unselectedPathReason } from '../case-document-requirements';
 import { hasRentMark, resolveProceedingSelection } from '../template-case-classification';
 
 /** YR-1 — ilam bilgisi kaynakları ve ortak belge kapısı (SAF). Bütün değerler sentetiktir. */
@@ -73,5 +73,15 @@ describe('requiresCourtInfo / assertCaseDocumentRequirements', () => {
   ])('kira işareti — %s: seçili takip yolu başka olsa da görülür, yol seçilmemişse kira sayılır', (_ad, data, expected) => {
     expect(hasRentMark({ ...data, proceedingType: 'GENERAL_EXECUTION' })).toBe(expected);
     expect(resolveProceedingSelection(data).kind === 'KIRA').toBe(expected);
+  });
+
+  it('takip yolu seçilmemişse ilam / kira kaydı yolu sordurur; seçilmişse sordurmaz', () => {
+    const secilmemis = resolveProceedingSelection({ type: 'GENERAL_EXECUTION' });
+    const kararli = [{ sourceDocumentType: 'KARAR' }];
+    expect(unselectedPathReason(secilmemis, {})).toBeNull();
+    expect(unselectedPathReason(secilmemis, { claimItems: [{ metadata: { ilam: { esasNo: ' ' } } }] })).toBeNull();
+    expect(unselectedPathReason(secilmemis, { claimItems: kararli })).toContain('ilam kaydı var');
+    expect(unselectedPathReason(secilmemis, { claimItems: [{ metadata: { kira: { donemBaslangic: '2026-01-01' } } }] })).toContain('kira kaydı var');
+    expect(unselectedPathReason(resolveProceedingSelection({ proceedingType: 'GENERAL_EXECUTION' }), { claimItems: kararli, judgments: [{}], leaseCount: 1 })).toBeNull();
   });
 });

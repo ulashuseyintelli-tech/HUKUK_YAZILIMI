@@ -1,12 +1,12 @@
 import { BadRequestException } from '@nestjs/common';
-import { DOCUMENT_KIND_UNCLEAR_CODE, DOCUMENT_KIND_UNCLEAR_MESSAGE, RENT_MISSING_CODE } from './case-document-requirements';
+import { DOCUMENT_KIND_UNCLEAR_CODE, DOCUMENT_KIND_UNCLEAR_MESSAGE, PROCEEDING_PATH_REQUIRED_CODE, RENT_MISSING_CODE, unselectedPathReason } from './case-document-requirements';
 import { hasRentMark, isKambiyoKind, resolveProceedingSelection } from './template-case-classification';
 
 /**
  * Ortak belge kapısının dışında kalan dosya çıktıları (UYAP dışa aktarımı, UYAP XML, eski belge uçları). Bu üreticiler
  * ilam bölümünü yazmaz; ilamlı / nafaka dosyasında ilam bilgisi tam olsa bile çıktı eksik olurdu, bu yüzden üretilmez
  * (YR-1). Kira bilgisini de yazmazlar; kira dosyasında da üretilmez (YR-1b). Çek / senet türü belirsiz kambiyo dosyası
- * (S18-e) ortak kapıdaki kuralla durur. Talimat tercihi (26.12.2026),
+ * (S18-e) ve takip yolu seçilmemiş ilam / kira kayıtlı dosya ortak kapıdaki kuralla durur. Talimat tercihi (26.12.2026),
  * kesin onay ayrıca alınacak.
  */
 export interface CaseOutputBlock {
@@ -21,6 +21,8 @@ interface CaseReader {
   readonly case: { findFirst(args: unknown): Promise<unknown> };
   readonly formType?: { findUnique?(args: unknown): Promise<unknown> };
   readonly caseInstrument: { findMany(args: unknown): Promise<Array<{ instrumentType: string }>> };
+  readonly caseJudgment: { findMany(args: unknown): Promise<unknown[]> };
+  readonly caseLease: { count(args: unknown): Promise<number> };
 }
 
 /// <remarks>
@@ -37,6 +39,7 @@ export async function findCaseOutputBlock(reader: unknown, caseId: string, tenan
     select: {
       type: true, subCategory: true, subType: true, proceedingType: true, executionPath: true,
       takipTuru: { select: { code: true } }, formType: true,
+      claimItems: { select: { metadata: true, status: true, isVirtual: true, sourceDocumentType: true } },
     },
   })) as (Record<string, any> & { takipTuru?: { code?: string | null } | null }) | null;
   if (!row) return null; // bulunamadı yanıtını çağıran verir
@@ -57,7 +60,13 @@ export async function findCaseOutputBlock(reader: unknown, caseId: string, tenan
   if (hasRentMark(source)) {
     return { code: RENT_MISSING_CODE, message: 'Kira bilgisi (kira türü, sözleşme şekli, yıllık kira bedeli) kaydedilemediğinden ve bu çıktıya yazılamadığından kira dosyasında üretilmedi.' };
   }
-  return null;
+  if (selection.explicit) return null;
+  const [judgments, leaseCount] = await Promise.all([
+    prisma.caseJudgment.findMany({ where: { caseId, tenantId }, select: { id: true }, take: 1 }),
+    prisma.caseLease.count({ where: { caseId, tenantId } }),
+  ]);
+  const reason = unselectedPathReason(selection, { judgments, claimItems: row.claimItems, leaseCount });
+  return reason ? { code: PROCEEDING_PATH_REQUIRED_CODE, message: reason } : null;
 }
 
 export async function assertCaseOutputAllowed(reader: unknown, caseId: string, tenantId?: string): Promise<void> {

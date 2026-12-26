@@ -282,6 +282,7 @@ describe('TemplateEngineService — resmî çıktı ret kapısı HER üretim yol
       fileNumber: '2026/1',
       startDate: new Date('2026-01-01T00:00:00.000Z'),
       type: 'GENERAL_EXECUTION',
+      proceedingType: 'GENERAL_EXECUTION', // ilam kaydı olan dosyada takip yolu seçilidir
       subCategory: 'GENEL',
       executionPath: 'HACIZ',
       hasCollateral: false,

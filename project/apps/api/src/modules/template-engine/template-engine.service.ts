@@ -571,7 +571,8 @@ export class TemplateEngineService {
       executionPath: caseRecord.executionPath ?? null,
       formType: selectedFormType,
     };
-    const preKind = resolveProceedingSelection(classificationSource, []).kind;
+    const preSelection = resolveProceedingSelection(classificationSource, []);
+    const preKind = preSelection.kind;
     
     // Kira bilgilerini çek
     let leaseInfo: TemplateData['leaseInfo'] = undefined;
@@ -588,13 +589,14 @@ export class TemplateEngineService {
     
     // İlam bilgisi (YR-1): CaseJudgment kaydı ve ekrandan açılışta kaleme yazılan ilam bilgisi. Yalnız ilam basan belgede
     // yüklenir; eksik ya da çelişkili ilam belgeye TAŞINMAZ (boş mahkeme / esas / karar basılmaz).
-    const court =
-      documentType && requiresCourtInfo(preKind, caseRecord.subCategory, documentType)
-        ? resolveCourtInfo(
-            await (this.prisma as any).caseJudgment.findMany({ where: { caseId, tenantId }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }),
-            caseRecord.claimItems || [],
-          )
-        : { missing: [], conflicting: [] };
+    const printsCourt = Boolean(documentType && requiresCourtInfo(preKind, caseRecord.subCategory, documentType));
+    const checksPath = Boolean(documentType && !preSelection.explicit); // takip yolu seçilmemiş: ilam / kira kaydı aranır
+    const judgments =
+      printsCourt || checksPath
+        ? await (this.prisma as any).caseJudgment.findMany({ where: { caseId, tenantId }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] })
+        : [];
+    const leaseCount: number = checksPath ? await (this.prisma as any).caseLease.count({ where: { caseId, tenantId } }) : 0;
+    const court = printsCourt ? resolveCourtInfo(judgments, caseRecord.claimItems || []) : { missing: [], conflicting: [] };
     const courtInfo: CourtInfo | undefined = court.courtInfo;
     
     // Çek/Senet bilgilerini çek
@@ -634,7 +636,7 @@ export class TemplateEngineService {
     const instrumentInfo = instrumentInfos[0];
     const selection = resolveProceedingSelection(classificationSource, instrumentInfos.map((i) => String(i.type || '')));
     if (documentType) {
-      assertCaseDocumentRequirements({ selection, source: classificationSource, documentType, court });
+      assertCaseDocumentRequirements({ selection, source: classificationSource, documentType, court, evidence: { judgments, claimItems: caseRecord.claimItems, leaseCount } });
     }
     
     // Rehin/İpotek bilgilerini çek
