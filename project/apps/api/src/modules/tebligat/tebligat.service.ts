@@ -227,23 +227,28 @@ export class TebligatService {
   }
 
   /**
-   * Tebligat satırını yazar (iki oluşturma yolunun ortak yeri). Bağlı ya da metni aynı olan kayıtlı adres borçluya ait sayılmıyorsa
-   * gerekçe ve dayanak ister, aynı işlemde kayda geçirir (R06b S21 K6). Metin borçlunun kendi adresiyle de aynıysa istenmez.
+   * Tebligat satırını yazar (iki oluşturma yolunun ortak yeri). Bağlı adres ya da metni aynı olan kayıtlı adres borçluya ait sayılmıyorsa
+   * gerekçe ve dayanak ister, aynı işlemde kayda geçirir (R06b S21 K6). Metin borçlunun kendi adresiyle de aynıysa metin için istenmez.
+   * Evrak yazılan metne gittiği için bağlı adres kendisinin olsa da metin ayrıca aranır. Borçlusu yazılmamış evrakta dosyanın etkin
+   * borçlularının adreslerine bakılır; 89 ihbarnamesinin muhatabı borçlu olmadığı için orada bu soru sorulmaz.
    */
   private async createToAddress(
     tenantId: string, given: AddressJustificationInput, actorUserId: string | undefined, data: Prisma.TebligatUncheckedCreateInput,
   ): Promise<Tebligat> {
-    const caseDebtor = data.caseDebtorId
-      ? await this.prisma.caseDebtor.findFirst({ where: { id: data.caseDebtorId, case: { tenantId } }, select: { debtorId: true } })
-      : null;
-    const addresses = caseDebtor
-      ? await this.prisma.debtorAddress.findMany({ where: { debtorId: caseDebtor.debtorId }, select: { id: true, street: true, district: true, city: true, ...ADDRESS_ORIGIN_SELECT } })
+    const links =
+      !data.caseDebtorId && isThirdPartyNotice(data.tebligatType)
+        ? []
+        : await this.prisma.caseDebtor.findMany({
+            where: { case: { tenantId }, ...(data.caseDebtorId ? { id: data.caseDebtorId } : { caseId: data.caseId, lifecycleStatus: "ACTIVE" }) },
+            select: { debtorId: true },
+          });
+    const addresses = links.length
+      ? await this.prisma.debtorAddress.findMany({ where: { debtorId: { in: links.map((link) => link.debtorId) } }, select: { id: true, street: true, district: true, city: true, ...ADDRESS_ORIGIN_SELECT } })
       : [];
-    const targets = data.addressId
-      ? addresses.filter((row) => row.id === data.addressId)
-      : addresses.filter((row) => foldField(addressFullText(row)) === foldField(data.addressText));
-    const own = targets.find((row) => !addressVerificationFields(row).responseOrigin);
-    const foreign = own ? undefined : justifyForeignAddress(targets[0], given);
+    const isForeign = (row: (typeof addresses)[number]) => !!addressVerificationFields(row).responseOrigin;
+    const written = addresses.filter((row) => foldField(addressFullText(row)) === foldField(data.addressText));
+    const bound = addresses.find((row) => row.id === data.addressId);
+    const foreign = justifyForeignAddress(bound && isForeign(bound) ? bound : written.every(isForeign) ? written[0] : undefined, given);
     if (!foreign) return this.prisma.tebligat.create({ data });
     if (!this.audit) throw new Error("Adres gerekçesi kayda geçirilemiyor");
     const { audit } = this;

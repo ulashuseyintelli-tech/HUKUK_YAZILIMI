@@ -31,6 +31,7 @@ describeDb("FINAL R06b S21 — ekrandan açılan tebligatın borçlusu ve incele
   const http = scopeHttp(() => app);
   let sequence = 0;
   const DATES = { pttResultDate: "2026-07-22", ilanDate: "2026-07-20" };
+  const FOREIGN = { source: "UYAP", type: "MERNIS", verifiedSource: "Borçluya ait sayılmayan yanıt: aile üyelerinin adresi (UYAP 13 - sentetik)", tk21_2Eligibility: null };
   const WHICH = "Tebligatın hangi borçluya çıkarılacağını seçin.";
 
   beforeAll(async () => {
@@ -178,6 +179,36 @@ describeDb("FINAL R06b S21 — ekrandan açılan tebligatın borçlusu ve incele
       for (const id of [t.caseDebtorId, other.caseDebtorId]) {
         expect([items[id].tk21_2Review.possibleLastDay, codes(items[id])]).toEqual([review.possibleLastDay, ["TK21_2_REVIEW"]]);
       }
+    });
+  });
+
+  describe("borçluya ait sayılmayan adres (K6)", () => {
+    const REASON = { addressReason: "Sentetik gerekçe", addressBasis: "Sentetik dayanak" };
+    const audits = (id: string) => db.auditLog.count({ where: { entityId: id, action: "FOREIGN_ADDRESS_SELECTED" } });
+
+    it.each([["ödeme emri", {}], ["borçluya kendiliğinden bağlanmayan evrak", { tebligatType: "DIGER" }]])("bağsız istek, %s: gerekçe istenir, verilince iz yazılır", async (_label, extra) => {
+      const t = await world(FOREIGN);
+      const refused = await t.create(extra);
+      expect([refused.status, await db.tebligat.count({ where: { caseId: t.caseId } })]).toEqual([400, 0]);
+      const accepted = await t.create({ ...extra, ...REASON });
+      expect([accepted.status, await audits(accepted.body.id)]).toEqual([201, 1]);
+    });
+
+    it("metin başka bir borçlunun kendi adresiyse istenmez; 89 ihbarnamesinde sorulmaz", async () => {
+      const t = await world(FOREIGN);
+      expect((await t.create({ tebligatType: "HACIZ_IHBARNAMESI_89_1" })).status).toBe(201);
+      await t.debtor("INDIVIDUAL", { street: t.street });
+      expect((await t.create({ tebligatType: "DIGER" })).status).toBe(201);
+    });
+
+    it("adres kimliği borçlunun kendi adresi, yazılan metin ait sayılmayan adres: gerekçe istenir", async () => {
+      const t = await world();
+      const { street } = await db.debtorAddress.create({ data: { debtorId: t.debtorId, street: `Yabancı Sk. ${sequence}`, city: "Ankara", ...FOREIGN } as never });
+      const body = { caseDebtorId: t.caseDebtorId, addressId: t.addressId, addressText: `${street}, Ankara` };
+      expect((await t.create(body)).status).toBe(400);
+      expect((await t.create({ ...body, ...REASON })).status).toBe(201);
+      expect((await t.create({ ...body, addressText: "Serbest yazılmış başka metin" })).status).toBe(201);
+      expect((await t.create({ ...body, addressText: t.text })).status).toBe(201);
     });
   });
 
