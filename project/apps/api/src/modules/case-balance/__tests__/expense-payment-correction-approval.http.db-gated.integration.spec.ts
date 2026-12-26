@@ -77,7 +77,8 @@ describeAdvanceDb('R06b A1 — avansı yetmeyen ödeme düzeltmesi belge ve ikin
     const approver = await t.secondPartner();
     expect((await t.approve(id)).status).toBe(201);
     expect(await t.fileBalance()).toBe(4400);
-    expect(await t.shownAdvances()).toEqual({ [t.a]: '-600.00', [t.b]: '4400.00' });
+    // B'nin sınırını dosya bakiyesi belirliyor: 4.400 yazılsa A'nın açığı hesaplanabilirdi; tutar gelmez (S41).
+    expect(await t.shownAdvances()).toEqual({ [t.a]: '-600.00', [t.b]: undefined });
     expect(await t.statementAdvance(t.b)).toBe(5000); // B'nin kaydına dokunulmaz
     const [reversal] = await reversals();
     expect(reversal).toMatchObject({ status: 'COMPLETED', requestedById: t.w.adminId, expensePaymentId: paymentId });

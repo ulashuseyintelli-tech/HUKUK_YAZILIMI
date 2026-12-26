@@ -38,7 +38,7 @@ describeAdvanceDb('S41 — ortak dosyada avans okuma uçları', () => {
     for (const actor of [await reader(), t.w.adminId]) {
       const { status, body } = await get(actor, `/ownership?clientId=${t.a}`);
       expect([status, body.narrowed, body.selectionRequired, body.canWrite]).toEqual([200, true, true, actor === t.w.adminId]);
-      expect(body.clients).toEqual([{ id: t.a, name: 'Sentetik A', linked: true, availableAdvance: '1000.00' }]);
+      expect(body.clients).toEqual([{ id: t.a, name: 'Sentetik A', linked: true, detached: false, availableAdvance: '1000.00' }]);
       expect(body.rows.map((row: Row) => [row.clientId, Number(row.amount), row.assignable])).toEqual([[t.a, 1000, false]]);
       expect(JSON.stringify(body)).not.toMatch(new RegExp(`Sentetik B|${t.b}|1200|"200|"77`));
     }
