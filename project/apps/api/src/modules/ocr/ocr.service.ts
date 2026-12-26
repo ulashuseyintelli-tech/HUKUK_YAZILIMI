@@ -7,7 +7,7 @@ import { PopplerPdfPageRenderer } from "./poppler-page-renderer";
 import { extractAllPageCandidates, PageAiExtractor, parseAiJson } from "./page-candidate-extractor";
 import { groupPageCandidatesIntoInstruments, pickPrimaryInstrument } from "./debt-instrument-grouping";
 import { applyEndorsementPass, EndorsementExtractor } from "./endorsement-extractor";
-import * as sharp from "sharp";
+import type { SharpConstructor } from "sharp";
 import * as AdmZip from "adm-zip";
 import { readZipEntry } from "./zip-entry.util";
 import * as mammoth from "mammoth";
@@ -42,6 +42,8 @@ import {
 const pdfParse = require("pdf-parse");
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const pdfPoppler = require("pdf-poppler");
+// sharp 0.35 tür girişi ESM (`export default`) gösterir, çalışan modül ise işlevin kendisidir.
+const sharp: SharpConstructor = require("sharp");
 
 /**
  * Belge Sınıflandırma Sonucu
