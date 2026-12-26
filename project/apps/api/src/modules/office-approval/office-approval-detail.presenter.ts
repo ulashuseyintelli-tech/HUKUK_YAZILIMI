@@ -1,5 +1,6 @@
 import { OfficeApprovalRequest } from '@prisma/client';
 import { OfficeApprovalDetailDto, toDetailDto } from './dto/office-approval.dto';
+import { hiddenLedgerIntent } from './ledger-correction-visibility';
 import type { OfficeApprovalDisplayContextDto } from './office-approval-display-context.service';
 
 type JsonRecord = Record<string, unknown>;
@@ -11,6 +12,8 @@ export interface OfficeApprovalDetailViewerContext {
   tenantId: string;
   isRequester: boolean;
   isEligibleApprover: boolean;
+  /** R06b: avans düzeltmesinin tutarları bu kişiye kapalı (`ledgerEffectHiddenFrom`). Talep eden için de geçerlidir. */
+  ledgerEffectHidden?: boolean;
 }
 
 export interface OfficeApprovalDetailMaskingMetadata {
@@ -47,6 +50,14 @@ export function toDetailDtoForViewer(
   context: OfficeApprovalDetailViewerContext,
 ): OfficeApprovalSafeDetailDto {
   const dto = toDetailDto(request) as OfficeApprovalSafeDetailDto;
+  if (context.ledgerEffectHidden) {
+    return {
+      ...dto,
+      savedIntent: hiddenLedgerIntent(dto.savedIntent),
+      replacementSavedIntent: null,
+      financeVisibility: { applied: true, level: 'MASKED', contractVersion: null, maskedFields: ['savedIntent'] },
+    };
+  }
   const shouldMaskSavedIntent = requiresServerSideFinanceMasking(dto.savedIntent);
   const shouldMaskReplacementIntent =
     requiresServerSideFinanceMasking(dto.replacementSavedIntent) || shouldMaskSavedIntent;

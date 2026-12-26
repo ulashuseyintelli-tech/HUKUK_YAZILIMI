@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Controller, Get, Post, Body, Param, UseGuards, Req, Headers, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, Controller, Get, Post, Body, Param, Query, UseGuards, Req, Headers, Optional } from '@nestjs/common';
 import { F03ReadGuard } from '../../common/f03-read.guard';
 import { BalanceLedgerOwnerService } from './balance-ledger-owner.service';
 import { AssignBalanceLedgerOwnerDto } from './balance-ledger-owner.dto';
@@ -102,7 +102,7 @@ export class CaseBalanceController {
   }
 
   /**
-   * K2-A — sahibi belirsiz TEK hareketin müvekkilini belgeyle belirler / düzeltir; tutar ve defter satırı değişmez
+   * K2-A — sahibi belirsiz TEK hareketin müvekkilini belgeyle belirleme / düzeltme TALEBİ; ikinci kişi onaylayınca yazılır (R06b S13)
    * POST /cases/:caseId/balance/ledger/:ledgerId/owner
    */
   @CaseViewScoped()
@@ -115,6 +115,17 @@ export class CaseBalanceController {
   ) {
     await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
     return this.requireLedgerOwners().assign(req.user.tenantId, caseId, ledgerId, dto, req.user.id);
+  }
+
+  /**
+   * R06b A2 — sahip değişirse eski ve yeni müvekkilin avansı ne olur (salt okunur; talepten önce gösterilir)
+   * GET /cases/:caseId/balance/ledger/:ledgerId/owner/preview?clientId=
+   */
+  @CaseViewScoped()
+  @Get('ledger/:ledgerId/owner/preview')
+  async previewOwner(@Param('caseId') caseId: string, @Param('ledgerId') ledgerId: string, @Query('clientId') clientId: string, @Req() req: AuthRequest) {
+    await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
+    return this.requireLedgerOwners().preview(req.user.tenantId, caseId, ledgerId, clientId, req.user.id);
   }
 
   /** Yalnız yöneticinin yazdığı EXPENSE_ACTUAL satırlarını toplar; masraf talebi ve ödemesi taşımaz → masraf kapsamı aranmaz (Y-76). */

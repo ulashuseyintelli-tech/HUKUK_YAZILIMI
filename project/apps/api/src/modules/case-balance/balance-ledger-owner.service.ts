@@ -1,24 +1,58 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { ConflictException, Injectable, NotFoundException, OnModuleInit, Optional } from '@nestjs/common';
+import { Prisma, type OfficeApprovalRequest } from '@prisma/client';
 import { limited } from '../../common/f03-boundary';
 import { readOnlyRefusal } from '../../common/f03-read.guard';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
+import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { loadCaseOwnership, lockCaseOwnership } from '../client-statement/client-statement-case-ownership';
-import { advanceLimits, advanceNotes, lockCaseAdvance } from './advance-sufficiency';
-import { assertAdvanceActor, clientSelectionRequired, isAdvanceActor, requireLinkedClient } from './balance-ledger-owner';
+import {
+  assertLedgerCorrectionCurrent, BALANCE_LEDGER_OWNER_ACTION_CODE, BALANCE_LEDGER_OWNER_TARGET_TYPE, ledgerCorrectionKey,
+  ledgerCorrectionUnavailable, requireRequesterAuthority, type LedgerCorrectionIntent,
+} from '../office-approval/ledger-correction-approval';
+import { approvalRequestedMessage } from '../office-approval/office-approval-blocked-reason';
+import { OfficeApprovalDomainSyncService } from '../office-approval/office-approval-domain-sync.service';
+import { OfficeApprovalService } from '../office-approval/office-approval.service';
+import { listAdvanceEvidence, requireAdvanceEvidence } from './advance-evidence';
+import { advanceLimits, advanceNotes, lockCaseAdvance, ownerChangeImpact, ownerChangeNote, type OwnerChangeImpact } from './advance-sufficiency';
+import { advanceClientName, assertAdvanceActor, clientSelectionRequired, correctableClient, isAdvanceActor, requireDetachedPeriod } from './balance-ledger-owner';
 import type { AssignBalanceLedgerOwnerDto } from './balance-ledger-owner.dto';
 
 const changed = () =>
   new ConflictException({ code: 'BALANCE_LEDGER_OWNER_CHANGED', message: 'Hareketin sahip kaydı bu arada değişti. Listeyi yenileyip güncel kayıtla yeniden deneyin.' });
 
+interface OwnerIntent extends LedgerCorrectionIntent {
+  readonly clientId: string;
+  readonly reason: string;
+  readonly documentId: string;
+  readonly supersedesId: string | null;
+  readonly unattributedOffset: boolean;
+  /** Yeni müvekkil dosyadan ayrılmış mı (S9-23)? */
+  readonly detached: boolean;
+  /** Eski (varsa) ve yeni sahibin önce / sonra avansı; onayda aynı olmalıdır (A2). */
+  readonly impact: readonly OwnerChangeImpact[];
+}
+
+/** Evrak kimliği ekrana yazılmaz; eski serbest metin başvurular olduğu gibi kalır. */
+const EVIDENCE_ID = /^c[a-z0-9]{24}$/;
+
 /**
- * Avans hareketlerinin sahip durumu ve belgeli atama (FINAL R04 K2-A). Defter satırına, bakiyeye, yevmiyeye ve üretilmiş ekstrelere
+ * Avans hareketlerinin sahip durumu ve belgeli atama (FINAL R04 K2-A). Atama belge + farklı ikinci kişiyle yazılır (R06b S13). Defter satırına, bakiyeye, yevmiyeye ve üretilmiş ekstrelere
  * yazmaz. Otomatik ya da toplu atama yolu yoktur.
  */
 @Injectable()
-export class BalanceLedgerOwnerService {
-  constructor(private readonly prisma: PrismaService, private readonly audit: AuditService) {}
+export class BalanceLedgerOwnerService implements OnModuleInit {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditService,
+    @Optional() private readonly officeApproval?: OfficeApprovalService,
+    @Optional() private readonly domainSync?: OfficeApprovalDomainSyncService,
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
+  ) {}
+
+  onModuleInit(): void {
+    this.domainSync?.registerLedgerCorrectionHandler(BALANCE_LEDGER_OWNER_ACTION_CODE, (tx, req) => this.applyApproved(tx, req));
+  }
 
   /** Caller: CaseBalanceController.getOwnership → GET /cases/:caseId/balance/ownership. */
   async list(tenantId: string, caseId: string, userId: string) {
@@ -35,11 +69,15 @@ export class BalanceLedgerOwnerService {
         })
       : [];
     const ownerById = new Map(ownership.ledger.map((row) => [row.id, row]));
-    const clientIds = new Set([...ownership.linkedClientIds, ...ownership.ledger.flatMap((row) => row.clientId ?? []), ...rows.flatMap((row) => row.owners.map((o) => o.clientId))]);
-    const clients = await this.prisma.client.findMany({
-      where: { tenantId, id: { in: [...clientIds] } },
-      select: { id: true, displayName: true, name: true, firstName: true, lastName: true, companyName: true },
-    });
+    const clientIds = new Set([...ownership.namedClientIds, ...ownership.ledger.flatMap((row) => row.clientId ?? []), ...rows.flatMap((row) => row.owners.map((o) => o.clientId))]);
+    const clients = await this.clientNames(this.prisma, tenantId, [...clientIds]);
+    const canWrite = await isAdvanceActor(this.prisma, tenantId, userId);
+    const documents = canWrite ? await listAdvanceEvidence(this.prisma, { tenantId, caseId, userId }) : [];
+    const titles = new Map(documents.map((document) => [document.id, document.title]));
+    const documentLabel = (ref: string | null) => ref && (titles.get(ref) ?? (EVIDENCE_ID.test(ref) ? 'Dosyada kayıtlı evrak' : ref));
+    const pending = new Set((canWrite ? await this.prisma.officeApprovalRequest.findMany({
+      where: { tenantId, actionCode: BALANCE_LEDGER_OWNER_ACTION_CODE, status: 'PENDING_APPROVAL', targetRef: { in: rows.map((row) => row.id) } }, select: { targetRef: true },
+    }) : []).map((request) => request.targetRef));
     const selectionRequired = clientSelectionRequired(ownership);
     /** Karar 20: gider sınırıyla AYNI hesap. Ortak dosya değilse, hesap yoksa ya da toplam üretilemiyorsa alan yazılmaz. */
     const availableAdvance = (clientId: string) => {
@@ -52,69 +90,156 @@ export class BalanceLedgerOwnerService {
       caseId,
       selectionRequired,
       /** Ekran yazım girişlerini buna göre gösterir; yetkiyi yazım uçları ayrıca uygular. */
-      canWrite: await isAdvanceActor(this.prisma, tenantId, userId),
-      clients: clients.map((c) => ({
-        id: c.id,
-        name: c.displayName || c.companyName || c.name || [c.firstName, c.lastName].filter(Boolean).join(' ') || 'Adsız müvekkil',
-        linked: ownership.linkedClientIds.has(c.id),
-        ...availableAdvance(c.id),
+      canWrite,
+      /** Atamada seçilebilecek dayanak evrak; yalnız yazım yetkilisine gelir. */
+      documents,
+      clients: [...clients].map(([id, name]) => ({
+        id,
+        name,
+        linked: ownership.linkedClientIds.has(id),
+        /** Dosyadan ayrılmış ama bu dosyada kayıtlı izi var: yalnız belgeli düzeltmede seçilebilir. */
+        detached: !ownership.linkedClientIds.has(id) && ownership.namedClientIds.has(id),
+        ...availableAdvance(id),
       })),
       rows: rows.map(({ owners, ...row }) => {
         // İki okuma arasında yazılmış satır bir sonraki yenilemede çözülür; o ana kadar atanamaz.
         const owner = ownerById.get(row.id) ?? { state: 'SOURCE_UNVERIFIED' as const, clientId: null };
-        return { ...row, state: owner.state, clientId: owner.clientId, assignable: owner.state === 'RECORDED' || owner.state === 'UNDETERMINED', history: owners };
+        return { ...row, state: owner.state, clientId: owner.clientId, assignable: owner.state === 'RECORDED' || owner.state === 'UNDETERMINED',
+          unattributedOffset: ownership.unattributedOffsetIds.has(row.id), pendingApproval: pending.has(row.id),
+          history: owners.map((record) => ({ ...record, documentRef: documentLabel(record.documentRef) })) };
       }),
     };
   }
 
-  /** Caller: CaseBalanceController.assignOwner → POST /cases/:caseId/balance/ledger/:ledgerId/owner. */
+  /**
+   * Düzeltmenin iki müvekkile etkisi; kayıt yazmaz, talep açmaz (R06b A2).
+   * Caller: CaseBalanceController.previewOwner → GET /cases/:caseId/balance/ledger/:ledgerId/owner/preview.
+   */
+  async preview(tenantId: string, caseId: string, ledgerId: string, clientId: unknown, userId: string) {
+    if (limited) throw readOnlyRefusal();
+    await assertAdvanceActor(this.prisma, tenantId, userId);
+    const { impact, movement, names } = await this.target(this.prisma, tenantId, caseId, ledgerId, clientId);
+    return { currency: movement.currency, clients: impact.map((row) => ({ ...row, name: names.get(row.clientId)! })), note: ownerChangeNote(impact, names, movement.currency) };
+  }
+
+  /**
+   * Belgeli atama / düzeltme TALEBİ: bütün denetimler burada da koşar, hiçbir sahip kaydı yazılmaz; ikinci kişi onaylayınca yazılır.
+   * Caller: CaseBalanceController.assignOwner → POST /cases/:caseId/balance/ledger/:ledgerId/owner.
+   */
   async assign(tenantId: string, caseId: string, ledgerId: string, dto: AssignBalanceLedgerOwnerDto, userId: string) {
-    const record = await this.prisma.$transaction(async (tx) => {
+    if (!this.officeApproval) throw ledgerCorrectionUnavailable();
+    const officeApproval = this.officeApproval;
+    return this.prisma.$transaction(async (tx) => {
+      const { intent, note } = await this.prepare(tx, tenantId, caseId, ledgerId, dto, userId);
+      const request = await officeApproval.createPendingRequestInTransaction({
+        tenantId, actionCode: BALANCE_LEDGER_OWNER_ACTION_CODE, targetType: BALANCE_LEDGER_OWNER_TARGET_TYPE, targetRef: ledgerId, requesterUserId: userId,
+        savedIntent: intent, reason: dto.reason, idempotencyKey: ledgerCorrectionKey(BALANCE_LEDGER_OWNER_ACTION_CODE, ledgerId, intent),
+      }, tx);
+      return { status: 'PENDING_APPROVAL' as const, officeApprovalRequestId: request.id, balanceLedgerId: ledgerId, message: `${note} ${approvalRequestedMessage(request)}` };
+    });
+  }
+
+  /**
+   * Onaylanan atama: talep edenin yetkisi ve dosya kapsamı, hareketin durumu, önceki kayıt, müvekkil bağı ve evrak karar işleminde
+   * yeniden denetlenir; değişen talep yazılmaz. Caller: OfficeApprovalDomainSyncService (onModuleInit kaydı).
+   */
+  private async applyApproved(tx: Prisma.TransactionClient, req: OfficeApprovalRequest): Promise<void> {
+    const saved = req.savedIntent as unknown as OwnerIntent;
+    const { tenantId, targetRef: ledgerId, requesterUserId: userId } = req;
+    await requireRequesterAuthority(async () => {
       await assertAdvanceActor(tx, tenantId, userId);
-      // Önce dosya: üretilmekte olan dosya ekstresi bu atamayı ya görür ya da ondan önceki tarihi taşır (K3-A).
-      const createdAt = await lockCaseOwnership(tx, tenantId, caseId);
-      // Aynı satırın atamaları sıraya girer; (satır, sürüm) tekilliği son savunmadır.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`balance-ledger-owner|${tenantId}|${ledgerId}`}, 0))`;
-      // Sahip değişince müvekkilin kullanılabilir avansı da değişir: eş zamanlı gider ya eski ya yeni sahipliği bütün olarak görür.
-      await lockCaseAdvance(tx, tenantId, caseId);
-      const { ownership } = await this.load(tx, tenantId, caseId);
-      const row = ownership.ledger.find((entry) => entry.id === ledgerId);
-      if (!row) throw new NotFoundException('Avans hareketi bulunamadı');
-      if (row.state !== 'RECORDED' && row.state !== 'UNDETERMINED') {
-        throw new ConflictException({
-          code: 'BALANCE_LEDGER_OWNER_NOT_ASSIGNABLE',
-          message: row.state === 'DERIVED'
-            ? 'Bu hareketin müvekkili bağlı olduğu kayıttan (ödeme, masraf talebi ya da dağıtım) belirlenir; elle atanamaz.'
-            : 'Bu hareketin bağlı olduğu kayıt bulunamıyor ya da çelişiyor; elle atanamaz.',
-        });
-      }
-      const clientId = requireLinkedClient(ownership, dto.clientId);
-      const current = await tx.balanceLedgerOwner.findFirst({ where: { tenantId, balanceLedgerId: ledgerId }, orderBy: { version: 'desc' } });
-      if ((dto.supersedesId ?? null) !== (current?.id ?? null)) throw changed();
-      if (current?.clientId === clientId) {
-        throw new ConflictException({ code: 'BALANCE_LEDGER_OWNER_UNCHANGED', message: 'Hareket zaten bu müvekkile kayıtlı.' });
-      }
-      const created = await tx.balanceLedgerOwner.create({
-        data: {
-          tenantId, balanceLedgerId: ledgerId, clientId, basis: 'DOCUMENTED', version: (current?.version ?? 0) + 1, supersedesId: current?.id ?? null,
-          reason: dto.reason, documentRef: dto.documentRef, createdById: userId, createdAt,
-        },
-      });
-      await this.audit.logInTransaction(tx, {
-        tenantId,
-        userId,
-        action: current ? 'BALANCE_LEDGER_OWNER_CORRECTED' : 'BALANCE_LEDGER_OWNER_ASSIGNED',
-        entityType: 'BalanceLedgerOwner',
-        entityId: created.id,
-        description: current ? 'Avans hareketinin müvekkili belgeyle düzeltildi' : 'Avans hareketinin müvekkili belgeyle belirlendi',
-        metadata: { caseId, balanceLedgerId: ledgerId, clientId, previousClientId: current?.clientId ?? null, version: created.version, reason: dto.reason, documentRef: dto.documentRef },
-      });
-      return created;
+      await requireCaseViewScope(this.caseViewScope)?.assertCaseVisible(tenantId, userId, saved.caseId);
+    });
+    const { intent, createdAt, current } = await this.prepare(tx, tenantId, saved.caseId, ledgerId, {
+      clientId: saved.clientId, reason: saved.reason, documentRef: saved.documentId, offsetReviewed: saved.unattributedOffset,
+      ...(saved.supersedesId ? { supersedesId: saved.supersedesId } : {}),
+    }, userId);
+    assertLedgerCorrectionCurrent(req, intent);
+    const { caseId, clientId, reason, documentId } = intent;
+    const created = await tx.balanceLedgerOwner.create({
+      data: {
+        tenantId, balanceLedgerId: ledgerId, clientId, basis: 'DOCUMENTED', version: (current?.version ?? 0) + 1, supersedesId: current?.id ?? null,
+        reason, documentRef: documentId, createdById: userId, createdAt,
+      },
     }).catch((error: unknown) => {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw changed();
       throw error;
     });
-    return { id: record.id, balanceLedgerId: ledgerId, clientId: record.clientId, version: record.version };
+    await this.audit.logInTransaction(tx, {
+      tenantId,
+      userId,
+      action: current ? 'BALANCE_LEDGER_OWNER_CORRECTED' : 'BALANCE_LEDGER_OWNER_ASSIGNED',
+      entityType: 'BalanceLedgerOwner',
+      entityId: created.id,
+      description: current ? 'Avans hareketinin müvekkili belgeyle düzeltildi' : 'Avans hareketinin müvekkili belgeyle belirlendi',
+      metadata: {
+        caseId, balanceLedgerId: ledgerId, clientId, previousClientId: current?.clientId ?? null, version: created.version, reason, documentRef: documentId,
+        officeApprovalRequestId: req.id, approvedById: req.approverUserId, impact: intent.impact,
+      },
+    });
+  }
+
+  /** Atamanın kilitleri ve denetimleri; talep ve onay AYNI yoldan geçer. Hiçbir şey yazmaz. */
+  private async prepare(tx: Prisma.TransactionClient, tenantId: string, caseId: string, ledgerId: string, dto: AssignBalanceLedgerOwnerDto, userId: string) {
+    await assertAdvanceActor(tx, tenantId, userId);
+    // Önce dosya: üretilmekte olan dosya ekstresi bu atamayı ya görür ya da ondan önceki tarihi taşır (K3-A).
+    const createdAt = await lockCaseOwnership(tx, tenantId, caseId);
+    // Aynı satırın atamaları sıraya girer; (satır, sürüm) tekilliği son savunmadır.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`balance-ledger-owner|${tenantId}|${ledgerId}`}, 0))`;
+    // Sahip değişince müvekkilin kullanılabilir avansı da değişir: eş zamanlı gider ya eski ya yeni sahipliği bütün olarak görür.
+    await lockCaseAdvance(tx, tenantId, caseId);
+    const { ownership, movement, clientId, detached, current, impact, names } = await this.target(tx, tenantId, caseId, ledgerId, dto.clientId);
+    const unattributedOffset = ownership.unattributedOffsetIds.has(ledgerId);
+    if (unattributedOffset && dto.offsetReviewed !== true) {
+      throw new ConflictException({
+        code: 'BALANCE_LEDGER_OWNER_OFFSET_REVIEW_REQUIRED',
+        message: 'Bu eski mahsubun hangi müvekkile ait olduğu dağıtım kaydında yazmıyor; öteki hareketlerle birlikte atanamaz. Dağıtım kaydını ayrıca inceleyip bunu belirterek yeniden gönderin.',
+      });
+    }
+    if (detached) requireDetachedPeriod(dto.reason);
+    if ((dto.supersedesId ?? null) !== (current?.id ?? null)) throw changed();
+    if (current?.clientId === clientId) {
+      throw new ConflictException({ code: 'BALANCE_LEDGER_OWNER_UNCHANGED', message: 'Hareket zaten bu müvekkile kayıtlı.' });
+    }
+    const document = await requireAdvanceEvidence(tx, { tenantId, caseId, userId }, dto.documentRef);
+    const intent: OwnerIntent = {
+      version: 'BALANCE_LEDGER_OWNER_V1', caseId, balanceLedgerId: ledgerId, clientId, previousClientId: current?.clientId ?? null, supersedesId: current?.id ?? null,
+      amount: movement.amount.toFixed(2), currency: movement.currency, movementDate: movement.createdAt.toISOString(), unattributedOffset, detached, impact,
+      reason: dto.reason, documentId: document.id,
+      display: { clientName: names.get(clientId)!, previousClientName: (current && names.get(current.clientId)) ?? null, documentTitle: document.title },
+    };
+    return { intent, createdAt, current, note: ownerChangeNote(impact, names, movement.currency) };
+  }
+
+  /** Atanabilir hareket, seçilen müvekkil, geçerli sahip kaydı ve değişikliğin etkisi; yalnız okur. Callers: prepare(), preview(). */
+  private async target(tx: Prisma.TransactionClient, tenantId: string, caseId: string, ledgerId: string, selected: unknown) {
+    const { balance, ownership } = await this.load(tx, tenantId, caseId);
+    const row = ownership.ledger.find((entry) => entry.id === ledgerId);
+    const movement = row && balance && (await tx.balanceLedger.findFirst({
+      where: { id: ledgerId, tenantId, caseBalanceId: balance.id }, select: { amount: true, currency: true, createdAt: true },
+    }));
+    if (!row || !movement) throw new NotFoundException('Avans hareketi bulunamadı');
+    if (row.state !== 'RECORDED' && row.state !== 'UNDETERMINED') {
+      throw new ConflictException({
+        code: 'BALANCE_LEDGER_OWNER_NOT_ASSIGNABLE',
+        message: row.state === 'DERIVED'
+          ? 'Bu hareketin müvekkili bağlı olduğu kayıttan (ödeme, masraf talebi ya da dağıtım) belirlenir; elle atanamaz.'
+          : 'Bu hareketin bağlı olduğu kayıt bulunamıyor ya da çelişiyor; elle atanamaz.',
+      });
+    }
+    const { clientId, detached } = correctableClient(ownership, selected);
+    const current = await tx.balanceLedgerOwner.findFirst({ where: { tenantId, balanceLedgerId: ledgerId }, orderBy: { version: 'desc' } });
+    const from = current && current.clientId !== clientId ? current.clientId : null;
+    const impact = ownerChangeImpact(ownership, ledgerId, from, clientId, balance.currency);
+    const names = await this.clientNames(tx, tenantId, impact.map((entry) => entry.clientId));
+    return { ownership, movement, clientId, detached, current, impact, names };
+  }
+
+  private async clientNames(db: Prisma.TransactionClient, tenantId: string, ids: string[]): Promise<Map<string, string>> {
+    const clients = await db.client.findMany({
+      where: { tenantId, id: { in: ids } }, select: { id: true, displayName: true, name: true, firstName: true, lastName: true, companyName: true },
+    });
+    return new Map(clients.map((client) => [client.id, advanceClientName(client)]));
   }
 
   private async load(db: Prisma.TransactionClient, tenantId: string, caseId: string) {

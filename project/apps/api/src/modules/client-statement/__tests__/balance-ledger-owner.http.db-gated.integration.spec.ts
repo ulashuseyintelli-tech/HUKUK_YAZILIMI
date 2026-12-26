@@ -63,6 +63,7 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
   });
   beforeEach(async () => {
     w = await createRemainingWorld(db);
+    partnerId = documentId = undefined;
     const lawyer = await db.lawyer.findFirstOrThrow({ where: { tenantId: w.tenantId, userId: w.adminId } });
     await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId: lawyer.id } });
     await db.collectionDisposition.updateMany({ where: { tenantId: w.tenantId }, data: { postedAt: new Date('2026-10-02T09:00:00Z') } });
@@ -102,8 +103,22 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
       data: { tenantId: w.tenantId, caseBalanceId: balance.id, type: 'CREDIT', amount: new Prisma.Decimal(150), source: 'manual', createdAt: OCT_10, ...data } as never,
     })).id;
   };
-  const assign = (ledgerId: string, body: Row = {}, actor = w.adminId, caseId = w.caseId) =>
-    http.post(actor, `/cases/${caseId}/balance/ledger/${ledgerId}/owner`, { clientId: clientB, reason: 'Sentetik gerekçe', documentRef: 'SENT-EVRAK-1', ...body });
+  let partnerId: Promise<string> | undefined;
+  let documentId: Promise<string> | undefined;
+  const partner = () => (partnerId ??= createWorldPartner(db, w, 'ortak'));
+  const newEvidence = async (title: string) => (await db.caseDocument.create({ data: { caseId: w.caseId, documentType: 'OTHER', title } })).id;
+  const evidence = () => (documentId ??= newEvidence('SENT-EVRAK-1'));
+  const requestOwner = async (ledgerId: string, body: Row = {}, actor = w.adminId, caseId = w.caseId) =>
+    http.post(actor, `/cases/${caseId}/balance/ledger/${ledgerId}/owner`, { clientId: clientB, reason: 'Sentetik gerekçe', documentRef: await evidence(), ...body });
+  /** Talep + farklı ikinci kişinin onayı (R06b S13). Reddedilen adımın yanıtını, yoksa yazılan sahip kaydını döner. */
+  const assign = async (ledgerId: string, body: Row = {}, actor = w.adminId, caseId = w.caseId): Promise<{ status: number; body: Row }> => {
+    const requested = await requestOwner(ledgerId, body, actor, caseId);
+    if (requested.status !== 201) return requested;
+    expect(requested.body.status).toBe('PENDING_APPROVAL');
+    const approved = await http.post(actor === w.adminId ? await partner() : w.adminId, `/office-approvals/${requested.body.officeApprovalRequestId}/approve`, {});
+    if (approved.status !== 201) return approved;
+    return { status: 201, body: (await owners(ledgerId)).at(-1)! };
+  };
   const statement = (clientId: string, period = OCT) => http.post(w.adminId, `/client-statements/case/${w.caseId}`, { ...period, clientId });
   const closing = async (clientId: string) => {
     const res = await statement(clientId);
@@ -237,7 +252,7 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
       expect([res.status, res.body.code]).toEqual([201, undefined]);
       expect(await money()).toEqual(before);
       expect((await owners(ledgerId)).map((o) => [o.clientId, o.basis, o.version, o.reason, o.documentRef, o.createdById])).toEqual([
-        [clientB, 'DOCUMENTED', 1, 'Sentetik gerekçe', 'SENT-EVRAK-1', w.adminId],
+        [clientB, 'DOCUMENTED', 1, 'Sentetik gerekçe', await evidence(), w.adminId],
       ]);
       expect(await closing(w.clientId)).toBe(5000);
       expect(await closing(clientB)).toBe(150);
@@ -266,7 +281,7 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
         expect((await assign(ledgerId, {}, await createWorldUser(db, w, `kisi-${role}`, role))).status).toBe(403);
       }
       expect(await owners(ledgerId)).toEqual([]);
-      expect((await assign(ledgerId, {}, await createWorldPartner(db, w, 'ortak'))).status).toBe(201);
+      expect((await assign(ledgerId, {}, await partner())).status).toBe(201);
     });
 
     it('kayıt tek seferliktir: ikinci atama güncel kaydı göstermeden 409; düzeltme yeni sürümdür ve önceki iz kalır', async () => {
@@ -276,10 +291,11 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
       expect((await assign(ledgerId, { clientId: w.clientId })).body.code).toBe('BALANCE_LEDGER_OWNER_CHANGED');
       expect((await assign(ledgerId, { clientId: w.clientId, supersedesId: 'yok' })).body.code).toBe('BALANCE_LEDGER_OWNER_CHANGED');
       expect((await assign(ledgerId, { supersedesId: first.body.id })).body.code).toBe('BALANCE_LEDGER_OWNER_UNCHANGED');
-      const fix = await assign(ledgerId, { clientId: w.clientId, supersedesId: first.body.id, documentRef: 'SENT-EVRAK-2' });
+      const second = await newEvidence('SENT-EVRAK-2');
+      const fix = await assign(ledgerId, { clientId: w.clientId, supersedesId: first.body.id, documentRef: second });
       expect(fix.status).toBe(201);
       expect((await owners(ledgerId)).map((o) => [o.version, o.clientId, o.supersedesId, o.documentRef])).toEqual([
-        [1, clientB, null, 'SENT-EVRAK-1'], [2, w.clientId, first.body.id, 'SENT-EVRAK-2'],
+        [1, clientB, null, await evidence()], [2, w.clientId, first.body.id, second],
       ]);
       expect(await closing(w.clientId)).toBe(5150);
       expect(await closing(clientB)).toBe(0);
@@ -347,10 +363,9 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
       expect(res.body.selectionRequired).toBe(true);
       expect([res.body.canWrite, res.body.canPostActualExpense]).toEqual([true, true]);
       // Ortak ama hesap rolü USER: avans yazar, gerçekleşen masraf ucu (AdminGuard) reddeder; ekran seçeneği buna göre sunar.
-      const partner = await createWorldPartner(db, w, 'ortak');
-      const partnerView = await http.get(partner, `/cases/${w.caseId}/balance/ownership`);
+      const partnerView = await http.get(await partner(), `/cases/${w.caseId}/balance/ownership`);
       expect([partnerView.status, partnerView.body.canWrite, partnerView.body.canPostActualExpense]).toEqual([200, true, false]);
-      expect((await write('expense-actual', { clientId: clientB }, null, partner)).status).toBe(403);
+      expect((await write('expense-actual', { clientId: clientB }, null, await partner())).status).toBe(403);
       const reader = await http.get(await createWorldUser(db, w, 'okur'), `/cases/${w.caseId}/balance/ownership`);
       expect([reader.status, reader.body.canWrite, reader.body.rows.length]).toEqual([200, false, res.body.rows.length]);
       expect(res.body.clients.map((c: Row) => c.id).sort()).toEqual([w.clientId, clientB].sort());
@@ -578,8 +593,15 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
           write('expense-actual', { clientId: w.clientId, amount: 2 }),
           financial.then(() => ({ status: 201 })),
         ]);
-        expect([assigned.status, renewed.status, ...writes.map((r) => r.status)]).toEqual([201, 201, 201, 201, 201, 201]);
-        owner = { id: assigned.body.id, clientId: next };
+        expect([renewed.status, ...writes.map((r) => r.status)]).toEqual([201, 201, 201, 201, 201]);
+        // R06b A2: araya giren avans hareketi gösterilen etkiyi değiştirdiyse onay yazılmaz; bekleyen atama hareketler durunca yeniden yapılır.
+        if (assigned.status !== 201) {
+          expect([assigned.status, assigned.body.code]).toEqual([409, 'OFFICE_APPROVAL_REQUEST_STALE']);
+          expect((await owners(ledgerId)).at(-1)!.id).toBe(owner.id);
+          const again = await assign(ledgerId, { clientId: next, supersedesId: owner.id });
+          expect(again.status).toBe(201);
+          owner = { id: again.body.id, clientId: next };
+        } else owner = { id: assigned.body.id, clientId: next };
         active = renewed.body.id;
         // Ya güncel sahibi anlatır ya da etkilenen listesindedir; sessizce bayat kalmaz.
         const expected = 150 + (next === clientB ? 150 : 0);
@@ -638,7 +660,8 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
       const ledger = await db.balanceLedger.findFirstOrThrow({ where: { tenantId: w.tenantId, source: { startsWith: 'disposition_line:' } } });
       await inOctober(ledger.id);
       expect((await statement(clientB)).body.code).toBe(STOPPED);
-      expect((await assign(ledger.id)).status).toBe(201);
+      expect((await assign(ledger.id)).body.code).toBe('BALANCE_LEDGER_OWNER_OFFSET_REVIEW_REQUIRED'); // R06b S13: ayrı inceleme
+      expect((await assign(ledger.id, { offsetReviewed: true })).status).toBe(201);
       expect(await closing(clientB)).toBe(250);
     });
   });

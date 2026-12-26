@@ -23,6 +23,27 @@ export function requireLinkedClient(ownership: CaseOwnership | null, clientId: u
   return clientId;
 }
 
+/** Gerekçede gün: 15.03.2026, 15/03/2026 ya da 2026-03-15. */
+const WRITTEN_DATE = /(?<!\d)(?:(?:0?[1-9]|[12]\d|3[01])[./-](?:0?[1-9]|1[0-2])[./-](?:19|20)\d{2}|(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))(?!\d)/;
+
+/**
+ * Yalnız belgeli sahip düzeltmesinde: dosyaya bağlı müvekkil ya da bu dosyada kayıtlı izi olan AYRILMIŞ müvekkil. Ayrılmış müvekkilde
+ * hareketin onun dönemine ait olduğu belge + tarih yazılı gerekçe + ikinci kişiyle gösterilir (R06b S9-23, K-6). Dosya bağı kurmaz:
+ * erişim, bildirim ve öteki yazımlar `requireLinkedClient` kuralında kalır. Caller: BalanceLedgerOwnerService (önizleme, talep, onay).
+ */
+export function correctableClient(ownership: CaseOwnership, clientId: unknown): { clientId: string; detached: boolean } {
+  if (typeof clientId === 'string' && ownership.namedClientIds.has(clientId) && !ownership.linkedClientIds.has(clientId)) return { clientId, detached: true };
+  return { clientId: requireLinkedClient(ownership, clientId), detached: false };
+}
+
+export function requireDetachedPeriod(reason: string): void {
+  if (WRITTEN_DATE.test(reason)) return;
+  throw new BadRequestException({
+    code: 'ADVANCE_DETACHED_PERIOD_REQUIRED',
+    message: 'Seçilen müvekkil dosyadan ayrılmış. Gerekçeye, hareketin onun dosyada olduğu döneme ait olduğunu gösteren tarihi yazın (örnek: 15.03.2026). Talep açılmadı.',
+  });
+}
+
 /** Müvekkil seçimi gerekir mi: dosyaya bağlı en az bir müvekkil var ve tek müvekkilin o olduğu söylenemiyor. */
 export function clientSelectionRequired(ownership: CaseOwnership): boolean {
   const [first] = ownership.linkedClientIds;
@@ -90,9 +111,13 @@ export async function isAdvanceActor(db: Prisma.TransactionClient, tenantId: str
   return !!actor && !!profile && profile.tenantId === tenantId && profile.isActive && isOfficeAdminCapacity(capacityFromUser(actor));
 }
 
-/** Avans yazımının mevcut yetkisi. Callers: CaseBalanceService, BalanceLedgerOwnerService.assign. */
+/** Avans yazımının mevcut yetkisi. Callers: CaseBalanceService, BalanceLedgerOwnerService (talep ve onay). */
 export async function assertAdvanceActor(db: Prisma.TransactionClient, tenantId: string, userId: string): Promise<void> {
   if (!(await isAdvanceActor(db, tenantId, userId))) {
     throw new ForbiddenException({ code: 'ADVANCE_WRITE_FORBIDDEN', message: 'Masraf avansı yazımı için PARTNER/MANAGER yetkisi gerekir.' });
   }
 }
+
+/** Müvekkilin görünen adı. Callers: BalanceLedgerOwnerService, ExpenseRequestService ödeme düzeltmesi. */
+export const advanceClientName = (client: Partial<Record<'displayName' | 'companyName' | 'name' | 'firstName' | 'lastName', string | null>> | null): string =>
+  client?.displayName || client?.companyName || client?.name || [client?.firstName, client?.lastName].filter(Boolean).join(' ') || 'Adsız müvekkil';

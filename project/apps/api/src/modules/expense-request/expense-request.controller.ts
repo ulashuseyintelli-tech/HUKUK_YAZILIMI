@@ -14,7 +14,7 @@ import { Request } from 'express';
 // CPE Integration - Phase 3
 import { CpeRequired, CpeRequiredGuard } from '@/modules/policy-engine';
 import { ActionCode } from '@/modules/policy-engine/types/action-code.enum';
-import { expensePaymentReversalReason } from './expense-payment-reversal-http.dto';
+import { expensePaymentReversalInput } from './expense-payment-reversal-http.dto';
 import { checkUserExpenseIdempotencyKey } from './user-expense-idempotency';
 import { AUTOMATION_TRANSITION_KEY_EXCLUSIVE } from './automatic-stage-expense-set';
 
@@ -133,8 +133,8 @@ export class ExpenseRequestController {
   @Post(':id/payments/:paymentId/reverse')
   reversePayment(@Req() req: AuthRequest, @Param('id') id: string,
     @Param('paymentId') paymentId: string, @Body() body: unknown) {
-    return this.service.reversePaymentForActor(req.user.tenantId, id, paymentId,
-      expensePaymentReversalReason(body), req.user.id);
+    const { reason, documentId } = expensePaymentReversalInput(body);
+    return this.service.reversePaymentForActor(req.user.tenantId, id, paymentId, reason, req.user.id, documentId);
   }
 
   /**

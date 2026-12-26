@@ -99,7 +99,7 @@ export function AdvanceMovementsSection({ caseId, caseCurrency, account, account
               {data.rows.map((row) => (
                 <MovementRow key={row.id} row={row} canWrite={data.canWrite} nameOf={nameOf} open={assigning === row.id} onOpen={() => { setNotice(''); setAssigning(row.id); }}>
                   <OwnerForm caseId={caseId} row={row} data={data} onCancel={() => setAssigning(null)}
-                    onDone={() => { setAssigning(null); done('Müvekkil kaydedildi. Bu hareketi kapsayan eski ekstreler kendiliğinden değişmez.'); }} />
+                    onDone={(message) => { setAssigning(null); done(`${message} Onaylanana kadar müvekkil kaydı değişmez; onaydan sonra da bu hareketi kapsayan eski ekstreler kendiliğinden yenilenmez.`); }} />
                 </MovementRow>
               ))}
             </AccountingTable>
@@ -125,6 +125,8 @@ function MovementRow({ row, canWrite, nameOf, open, onOpen, children }: {
           {row.state === 'UNDETERMINED' ? <Badge variant="secondary">Müvekkili belirsiz</Badge>
             : row.state === 'SOURCE_UNVERIFIED' ? <Badge variant="secondary">Kaynağı doğrulanamadı</Badge>
               : nameOf(row.clientId)}
+          {row.unattributedOffset && <div className="text-xs text-amber-800">Alacaklısı yazılmamış eski mahsup; ayrı incelenir.</div>}
+          {row.pendingApproval && <div className="text-xs text-amber-800">Müvekkil belirleme talebi onay bekliyor.</div>}
           {documented.map((record) => (
             <div key={record.id} className="text-xs text-gray-500">
               {nameOf(record.clientId)} · {new Date(record.createdAt).toLocaleString('tr-TR')} · Belge: {record.documentRef} · {record.reason}
@@ -142,13 +144,13 @@ function MovementRow({ row, canWrite, nameOf, open, onOpen, children }: {
   );
 }
 
-function ClientSelect({ id, data, value, onChange }: { id: string; data: AdvanceOwnership; value: string; onChange: (value: string) => void }) {
+function ClientSelect({ id, data, value, onChange, withDetached = false }: { id: string; data: AdvanceOwnership; value: string; onChange: (value: string) => void; withDetached?: boolean }) {
   return (
     <div>
       <label htmlFor={id} className="block text-xs font-medium text-gray-600 mb-1">Hareketin müvekkili</label>
       <select id={id} className={field} value={value} onChange={(e) => onChange(e.target.value)}>
         <option value="">Müvekkil seçin</option>
-        {data.clients.filter((c) => c.linked).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        {data.clients.filter((c) => c.linked || (withDetached && c.detached)).map((c) => <option key={c.id} value={c.id}>{c.linked ? c.name : `${c.name} (ayrılmış)`}</option>)}
       </select>
     </div>
   );
@@ -242,45 +244,75 @@ function MovementForm({ caseId, fixedCurrency, caseCurrency, data, scope, busy, 
 }
 
 function OwnerForm({ caseId, row, data, onCancel, onDone }: {
-  caseId: string; row: AdvanceMovement; data: AdvanceOwnership; onCancel: () => void; onDone: () => void;
+  caseId: string; row: AdvanceMovement; data: AdvanceOwnership; onCancel: () => void; onDone: (message: string) => void;
 }) {
   const [clientId, setClientId] = useState('');
   const [reason, setReason] = useState('');
   const [documentRef, setDocumentRef] = useState('');
+  const [offsetReviewed, setOffsetReviewed] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const current = row.history[0];
+  const documents = data.documents ?? [];
+  // R06b A2: etki gösterilmeden talep gönderilemez.
+  const preview = useQuery({ queryKey: ['case-advance-owner-preview', caseId, row.id, clientId], queryFn: () => caseBalanceOwnerApi.previewAssign(caseId, row.id, clientId), enabled: !!clientId, retry: false, staleTime: 0, gcTime: 0 });
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!clientId || !reason.trim() || !documentRef.trim()) return setError('Müvekkil, gerekçe ve belge başvurusu zorunludur.');
+    if (!clientId || !reason.trim() || !documentRef) return setError('Müvekkil, gerekçe ve dayanak evrak zorunludur.');
+    if (!preview.data) return setError('Avans etkisi görülmeden talep gönderilemez.');
+    if (row.unattributedOffset && !offsetReviewed) return setError('Eski mahsubun dağıtım kaydını ayrıca inceleyip işaretleyin.');
     setBusy(true);
     setError('');
     try {
-      await caseBalanceOwnerApi.assign(caseId, row.id, { clientId, reason: reason.trim(), documentRef: documentRef.trim(), ...(current ? { supersedesId: current.id } : {}) });
-      onDone();
+      const { message } = await caseBalanceOwnerApi.assign(caseId, row.id, { clientId, reason: reason.trim(), documentRef, ...(current ? { supersedesId: current.id } : {}), ...(row.unattributedOffset ? { offsetReviewed } : {}) });
+      onDone(message);
     } catch (e) {
-      setError(actionRefusalText(e, 'Müvekkil kaydedilemedi.'));
+      setError(actionRefusalText(e, 'Talep gönderilemedi.'));
       setBusy(false);
     }
   }
 
   return (
     <form onSubmit={submit} aria-label="Hareketin müvekkilini belirle" className="grid gap-3 p-2 sm:grid-cols-3">
-      <ClientSelect id={`owner-client-${row.id}`} data={data} value={clientId} onChange={setClientId} />
+      <ClientSelect id={`owner-client-${row.id}`} data={data} value={clientId} onChange={setClientId} withDetached />
       <div>
         <label htmlFor={`owner-reason-${row.id}`} className="block text-xs font-medium text-gray-600 mb-1">Gerekçe</label>
         <input id={`owner-reason-${row.id}`} maxLength={500} className={field} value={reason} onChange={(e) => setReason(e.target.value)} />
       </div>
       <div>
-        <label htmlFor={`owner-document-${row.id}`} className="block text-xs font-medium text-gray-600 mb-1">Belge başvurusu</label>
-        <input id={`owner-document-${row.id}`} maxLength={200} className={field} value={documentRef} onChange={(e) => setDocumentRef(e.target.value)} placeholder="Evrak / dekont no" />
+        <label htmlFor={`owner-document-${row.id}`} className="block text-xs font-medium text-gray-600 mb-1">Dayanak evrak</label>
+        <select id={`owner-document-${row.id}`} className={field} value={documentRef} onChange={(e) => setDocumentRef(e.target.value)}>
+          <option value="">Evrak seçin</option>
+          {documents.map((d) => <option key={d.id} value={d.id}>{d.title}</option>)}
+        </select>
+        {documents.length === 0 && <p className="mt-1 text-xs text-amber-800">Bu dosyada dayanak gösterilebilecek kayıtlı evrak yok; evrak olmadan talep gönderilemez.</p>}
       </div>
-      <p className="text-xs text-gray-600 sm:col-span-3">Kayıt sonradan değiştirilemez; düzeltme yeni kayıtla yapılır ve önceki kayıt görünür kalır. Tutar değişmez.</p>
+      {clientId && (
+        <div className="text-xs sm:col-span-3" aria-label="Avans etkisi" role="group">
+          {preview.isError && <p role="alert" className="text-red-600">{readRefusalText(preview.error, 'Avans etkisi hesaplanamadı.')}</p>}
+          {preview.isFetching && <p className="text-gray-600">Avans etkisi hesaplanıyor…</p>}
+          {preview.data?.clients.map((c) => (
+            <p key={c.clientId} className={Number(c.openAmount ?? 0) > 0 ? 'font-medium text-red-700' : 'text-gray-700'}>
+              {c.name}: {c.advanceBefore === null || c.advanceAfter === null ? 'eski bir hareketin para birimi farklı olduğu için avans hesaplanamıyor.' : `${formatMoneyString(c.advanceBefore, preview.data.currency)} → ${formatMoneyString(c.advanceAfter, preview.data.currency)}`}
+              {Number(c.openAmount ?? 0) > 0 && ` · Açık tutar ${formatMoneyString(c.openAmount!, preview.data.currency)}; açık kapanmadan bu müvekkil için yeni gider yazılamaz.`}
+            </p>
+          ))}
+        </div>
+      )}
+      {data.clients.some((c) => c.id === clientId && c.detached) && (
+        <p role="note" className="text-xs text-amber-800 sm:col-span-3">Bu müvekkil dosyadan ayrılmış. Gerekçeye, hareketin onun dosyada olduğu döneme ait olduğunu gösteren tarihi yazın (örnek: 15.03.2026). Dosyaya erişimi açılmaz, bildirim gönderilmez.</p>
+      )}
+      {row.unattributedOffset && (
+        <label className="text-xs text-amber-800 sm:col-span-3">
+          <input type="checkbox" checked={offsetReviewed} onChange={(e) => setOffsetReviewed(e.target.checked)} /> Bu eski mahsubun dağıtım kaydında müvekkil yazmıyor; dağıtım kaydını ayrıca inceledim.
+        </label>
+      )}
+      <p className="text-xs text-gray-600 sm:col-span-3">Talep farklı bir ikinci kişinin onayına gider. Kayıt sonradan değiştirilemez; düzeltme yeni kayıtla yapılır ve önceki kayıt görünür kalır. Tutar değişmez.</p>
       {error && <p role="alert" className="text-sm text-red-600 sm:col-span-3">{error}</p>}
       <div className="flex justify-end gap-2 sm:col-span-3">
         <Button type="button" variant="ghost" onClick={onCancel} disabled={busy}>Vazgeç</Button>
-        <Button type="submit" disabled={busy}>{busy ? <Spinner className="w-4 h-4" /> : 'Müvekkili kaydet'}</Button>
+        <Button type="submit" disabled={busy || preview.isFetching}>{busy ? <Spinner className="w-4 h-4" /> : 'Onaya gönder'}</Button>
       </div>
     </form>
   );

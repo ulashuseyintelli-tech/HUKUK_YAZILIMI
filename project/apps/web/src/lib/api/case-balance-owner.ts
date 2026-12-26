@@ -1,3 +1,4 @@
+import type { AdvanceEvidence } from '@/lib/api';
 import { apiClient } from './client';
 
 /** FINAL R04 K2-A — avans hareketinin müvekkili: elle yazım, sahip durumu ve belgeli atama. Kuralı sunucu uygular. */
@@ -24,8 +25,17 @@ export interface AdvanceMovement {
   state: LedgerOwnerState;
   clientId: string | null;
   assignable: boolean;
+  /** Alacaklısı yazılmamış eski mahsup: ayrı incelenir. */
+  unattributedOffset?: boolean;
+  /** Bu hareket için onay bekleyen atama talebi var. */
+  pendingApproval?: boolean;
   /** En yeni kayıt başta. */
   history: LedgerOwnerRecord[];
+}
+export interface AdvanceOwnerPreview {
+  currency: string;
+  clients: { clientId: string; name: string; advanceBefore: string | null; advanceAfter: string | null; openAmount: string | null }[];
+  note: string;
 }
 export interface AdvanceOwnership {
   caseId: string;
@@ -35,11 +45,13 @@ export interface AdvanceOwnership {
   /** Hesap rolü ADMIN mi: gerçekleşen masraf ucu ayrıca bunu ister. */
   canPostActualExpense: boolean;
   /**
-   * `linked`: bugün dosyaya bağlı; yalnız bunlar seçilebilir. `availableAdvance`: ortak dosyada yeni gider için kullanılabilir tutar
+   * `linked`: bugün dosyaya bağlı; yeni harekette yalnız bunlar seçilebilir. `detached`: dosyadan ayrılmış, bu dosyada kaydı var; yalnız belgeli düzeltmede. `availableAdvance`: ortak dosyada yeni gider için kullanılabilir tutar
    * (sunucunun ret sınırıyla aynı; eksi olabilir). Tek müvekkilli dosyada, hesap yokken ya da hesaplanamadığında gelmez.
    * `availableAdvanceNote`: tutarın nedeni (sunucunun ret iletisindeki açıklamanın aynısı); yazılacak neden yoksa gelmez.
    */
-  clients: { id: string; name: string; linked: boolean; availableAdvance?: string; availableAdvanceNote?: string }[];
+  clients: { id: string; name: string; linked: boolean; detached?: boolean; availableAdvance?: string; availableAdvanceNote?: string }[];
+  /** Atamada seçilebilen dosya evrakı; yalnız yazım yetkilisine gelir. */
+  documents?: AdvanceEvidence[];
   rows: AdvanceMovement[];
 }
 
@@ -49,8 +61,13 @@ export const caseBalanceOwnerApi = {
   async get(caseId: string): Promise<AdvanceOwnership> {
     return (await apiClient.get<AdvanceOwnership>(`${base(caseId)}/ownership`)).data;
   },
-  async assign(caseId: string, ledgerId: string, input: { clientId: string; reason: string; documentRef: string; supersedesId?: string }) {
-    return (await apiClient.post<{ id: string; clientId: string; version: number }>(`${base(caseId)}/ledger/${encodeURIComponent(ledgerId)}/owner`, input)).data;
+  /** Eski ve yeni sahibin önce / sonra avansı; kayıt yazmaz. */
+  async previewAssign(caseId: string, ledgerId: string, clientId: string): Promise<AdvanceOwnerPreview> {
+    return (await apiClient.get<AdvanceOwnerPreview>(`${base(caseId)}/ledger/${encodeURIComponent(ledgerId)}/owner/preview?clientId=${encodeURIComponent(clientId)}`)).data;
+  },
+  /** Atama talebi: sahip kaydı ancak ikinci kişi onaylayınca yazılır. `documentRef` dosyada kayıtlı evrakın kimliğidir. */
+  async assign(caseId: string, ledgerId: string, input: { clientId: string; reason: string; documentRef: string; supersedesId?: string; offsetReviewed?: boolean }) {
+    return (await apiClient.post<{ status: 'PENDING_APPROVAL'; officeApprovalRequestId: string; message: string }>(`${base(caseId)}/ledger/${encodeURIComponent(ledgerId)}/owner`, input)).data;
   },
   /** Aynı anahtar + aynı içerik tek kayıttır; gerçekleşen masrafta anahtar gövdede (`postingKey`), ötekilerde başlıktadır. */
   async write(

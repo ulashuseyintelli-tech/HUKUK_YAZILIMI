@@ -9,6 +9,16 @@ export const ACTION_BEHAVIOR_CATALOG: Record<string, string[]> = {
     'Onay kararı e-postayı kendiliğinden göndermez. Dosyanın Finans bölümünden gönderim yapılır.',
     'Tutar, içerik veya alıcı değişirse eski onay kullanılamaz.',
   ],
+  EXPENSE_PAYMENT_CORRECTION: [
+    'Ödemenin tamamı ters kaydedilir; özgün ödeme kaydı silinmez. Bankadan para iadesi yapılmaz.',
+    'Müvekkilin avansı eksiye düşerse açık kapanana kadar bu müvekkil için yeni gider yazılamaz.',
+    'Talepten sonra avans, ödeme ya da evrak değiştiyse onay reddedilir ve kayıt yazılmaz.',
+  ],
+  BALANCE_LEDGER_OWNER_ASSIGNMENT: [
+    'Hareketin tutarı değişmez; yalnız hangi müvekkile ait olduğu kaydedilir. Önceki kayıt geçmişte kalır.',
+    'Eski müvekkilin avansı eksiye düşebilir; açık başka müvekkile dağıtılmaz ve kapanana kadar yeni gider yazılamaz.',
+    'Talepten sonra avans tutarı, kayıt ya da evrak değiştiyse onay reddedilir ve kayıt yazılmaz.',
+  ],
   COLLECTION_DISPOSITION_POST: [
     "Tahsilat dağıtımı onaylanır.",
     "Onay sonrası dağıtım post edilmeye hazır hale gelir.",

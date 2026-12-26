@@ -50,10 +50,10 @@ export class CaseViewScopeService {
    * görünüm bayrağından bağımsızdır. Bayrak kapalı → null (ek sorgu yok); açık → ALLOW için null (büro geneli), DENY / NONE
    * için varsayılan masraf kapsamı; aktör / kiracı / izin servisi yoksa 403 (fail-closed).
    */
-  async expenseScopeWhere(tenantId: string, actorUserId?: string | null): Promise<Prisma.ExpenseRequestWhereInput | null> {
+  async expenseScopeWhere(tenantId: string, actorUserId?: string | null, db: Db = this.prisma): Promise<Prisma.ExpenseRequestWhereInput | null> {
     if (!isExpenseViewScopeEnabled()) return null;
     if (!tenantId || !actorUserId || !this.workScope) throw new ForbiddenException(EXPENSE_VIEW_SCOPE_UNRESOLVED);
-    const resolution = await this.workScope.resolve(this.prisma, tenantId, actorUserId, EXPENSE_VIEW_ALL_KEY);
+    const resolution = await this.workScope.resolve(db, tenantId, actorUserId, EXPENSE_VIEW_ALL_KEY);
     return expenseViewWhereFor(resolution, tenantId, actorUserId);
   }
 
@@ -324,8 +324,9 @@ export async function embeddedExpenseScope(
   service: CaseViewScopeService | undefined,
   tenantId: string,
   actorUserId: string | null | undefined,
+  db?: Db,
 ): Promise<Prisma.ExpenseRequestWhereInput | null> {
   if (!isExpenseViewScopeEnabled()) return null;
   if (!service) throw new ForbiddenException(EXPENSE_VIEW_SCOPE_UNRESOLVED);
-  return service.expenseScopeWhere(tenantId, actorUserId);
+  return service.expenseScopeWhere(tenantId, actorUserId, db);
 }

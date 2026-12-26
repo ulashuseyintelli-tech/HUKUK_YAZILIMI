@@ -93,7 +93,7 @@ export const CASE_BALANCE_EXPENSE_SCOPE_DENIED = {
  * Callers: CaseBalanceController.{getBalance,getLedger}.
  */
 export async function assertCaseBalanceExpensesVisible(
-  prisma: PrismaService | undefined,
+  prisma: Prisma.TransactionClient | undefined,
   viewScope: CaseViewScopeService | undefined,
   tenantId: string,
   actorUserId: string | undefined,
@@ -110,10 +110,11 @@ export const CASE_EXPENSE_TOTALS_HIDDEN_NOTICE =
  * Y-78 — yazım yanıtı, hazırlık kararı ve ret iletisi için `assertCaseBalanceExpensesVisible` ile AYNI kural; fırlatmaz: iş kararı ve
  * yazım değişmez, yalnız tutar gizlenir. Bayrak kapalı → false, sorgu yok. Kapsam çözülemezse true (kısıtlayıcı yön).
  * Yazım / okumadan SONRA sorulur: arada açılan gizli talebin tutarı yanıta girmez.
- * Callers: CaseBalanceController (credit, debit, expense-actual), StageTriggerService.handleUyapPrepare, CaseService.delete.
+ * Callers: CaseBalanceController (credit, debit, expense-actual), StageTriggerService.handleUyapPrepare, CaseService.delete,
+ * ledgerEffectHiddenFrom (avans düzeltmesinin onayı; karar işleminde o işlemin istemcisiyle).
  */
 export async function caseExpenseTotalsHidden(
-  prisma: PrismaService | undefined,
+  prisma: Prisma.TransactionClient | undefined,
   viewScope: CaseViewScopeService | undefined,
   tenantId: string,
   actorUserId: string | undefined,
@@ -201,14 +202,14 @@ export async function assertStatementOffsetExpensesVisible(
 
 /** Ortak gövde: bayrak kapalı → sorgu yok; `where` içindeki taleplerden biri bile gizliyse 403. */
 async function assertExpensesVisible(
-  prisma: PrismaService | undefined,
+  prisma: Prisma.TransactionClient | undefined,
   viewScope: CaseViewScopeService | undefined,
   tenantId: string,
   actorUserId: string | undefined,
   denied: { code: string; message: string },
-  filter: Prisma.ExpenseRequestWhereInput | ((db: PrismaService) => Promise<Prisma.ExpenseRequestWhereInput>),
+  filter: Prisma.ExpenseRequestWhereInput | ((db: Prisma.TransactionClient) => Promise<Prisma.ExpenseRequestWhereInput>),
 ): Promise<void> {
-  const scope = await embeddedExpenseScope(viewScope, tenantId, actorUserId);
+  const scope = await embeddedExpenseScope(viewScope, tenantId, actorUserId, prisma);
   if (!scope) return;
   if (!prisma) throw new ForbiddenException(denied);
   const where = typeof filter === 'function' ? await filter(prisma) : filter;

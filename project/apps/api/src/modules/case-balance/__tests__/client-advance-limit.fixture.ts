@@ -8,9 +8,10 @@ import { CASE_VIEW_ALL_KEY } from '../../case/case-view-scope';
 import { ClientSettlementModule } from '../../client-settlement/client-settlement.module';
 import { ClientStatementModule } from '../../client-statement/client-statement.module';
 import {
-  cleanupRemainingWorld, createRemainingWorld, createWorldUser, RemainingWorld, seedApprovedReimbursement,
+  cleanupRemainingWorld, createRemainingWorld, createWorldPartner, createWorldUser, RemainingWorld, seedApprovedReimbursement,
 } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
+import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { CaseBalanceModule } from '../case-balance.module';
 
 /**
@@ -112,11 +113,19 @@ export class AdvanceLimitWorld {
     return row.id;
   }
 
-  /** Belgeli sahip ataması / düzeltmesi. */
-  assign(ledgerId: string, clientId: string, supersedesId?: string) {
-    return this.http.post(this.w.adminId, `/cases/${this.w.caseId}/balance/ledger/${ledgerId}/owner`, {
-      clientId, reason: 'Sentetik gerekçe', documentRef: 'SENT-EVRAK-1', ...(supersedesId ? { supersedesId } : {}),
+  /** Belgeli sahip ataması / düzeltmesinin talebi; `extra` gövdeye eklenir / üzerine yazar. */
+  async requestOwner(ledgerId: string, clientId: string, extra: Row = {}, actor = this.w.adminId) {
+    return this.http.post(actor, `/cases/${this.w.caseId}/balance/ledger/${ledgerId}/owner`, {
+      clientId, reason: 'Sentetik gerekçe', documentRef: extra.documentRef ?? await this.evidence(), ...extra,
     });
+  }
+
+  /** Atama uçtan uca: talep + ikinci kişinin onayı. Reddedilen adımın yanıtını döner. */
+  async assign(ledgerId: string, clientId: string, supersedesId?: string, extra: Row = {}): Promise<{ status: number; body: Row }> {
+    const requested = await this.requestOwner(ledgerId, clientId, { ...(supersedesId ? { supersedesId } : {}), ...extra });
+    if (requested.status !== 201) return requested;
+    expect(requested.body.status).toBe('PENDING_APPROVAL');
+    return this.approve(requested.body.officeApprovalRequestId);
   }
 
   /** A'nın masraf talebine gerçek ödeme (avansına girer); ödeme kimliğini döner. */
@@ -131,6 +140,36 @@ export class AdvanceLimitWorld {
   /** A'nın ödemesini tam ters kayıtla geri alır (yanıtı denetlemez). */
   reversePayment(paymentId: string) {
     return this.http.post(this.w.adminId, `/expense-requests/${this.w.expenseRequestId}/payments/${paymentId}/reverse`, { reason: 'Sentetik düzeltme gerekçesi' });
+  }
+
+  private approver?: { tenantId: string; id: string };
+
+  /** Talep edenden farklı, kimliği kanıtlı ikinci onaycı; her dünyada bir kez kurulur. */
+  async secondPartner(): Promise<string> {
+    if (this.approver?.tenantId !== this.w.tenantId) this.approver = { tenantId: this.w.tenantId, id: await createWorldPartner(this.db, this.w, 'ikinci') };
+    return this.approver.id;
+  }
+
+  /** Dosyaya kayıtlı sentetik evrak. */
+  async evidence(title = 'Sentetik dekont', caseId = this.w.caseId): Promise<string> {
+    return (await this.db.caseDocument.create({ data: { caseId, documentType: 'OTHER', title } })).id;
+  }
+
+  /** Avansı yetmeyen ödeme düzeltmesinin talebi: belge verilir, kayıt yazılmaz. */
+  requestCorrection(paymentId: string, documentId: string, actor = this.w.adminId) {
+    return this.http.post(actor, `/expense-requests/${this.w.expenseRequestId}/payments/${paymentId}/reverse`, { reason: 'Sentetik düzeltme gerekçesi', documentId });
+  }
+
+  async approve(approvalId: string, actor?: string) {
+    return this.http.post(actor ?? await this.secondPartner(), `/office-approvals/${approvalId}/approve`, {});
+  }
+
+  /** Belgeli düzeltmeyi uçtan uca yürütür: talep + ikinci kişinin onayı. */
+  async correctPayment(paymentId: string): Promise<void> {
+    const requested = await this.requestCorrection(paymentId, await this.evidence());
+    expect([requested.status, requested.body.status]).toEqual([201, 'PENDING_APPROVAL']);
+    const approved = await this.approve(requested.body.officeApprovalRequestId);
+    expect([approved.status, approved.body.message]).toEqual([201, undefined]);
   }
 
   /** B lehine dağıtım avans mahsubu: gerçek kesinleştirme ucu; defter satırı doğar, dosya bakiyesi artmaz (karar 68). */
@@ -148,6 +187,18 @@ export class AdvanceLimitWorld {
     await this.db.lawyer.create({ data: { tenantId: this.w.tenantId, userId, name: 'Synthetic', surname: 'kisitli', lawyerRank: 'PARTNER' } });
     await this.db.permissionGrant.create({ data: { tenantId: this.w.tenantId, subjectUserId: userId, permissionKey: CASE_VIEW_ALL_KEY, effect: 'ALLOW', scope: 'GLOBAL' } });
     return userId;
+  }
+
+  /** Onay yetkisi ve kimliği tam, yalnız masraf görünümü kısıtlı onaycı. */
+  async restrictedApprover(): Promise<string> {
+    const userId = await this.restrictedPartner();
+    await this.db.lawyer.updateMany({ where: { userId }, data: { tckn: syntheticTckn(77) } });
+    return userId;
+  }
+
+  /** Büro geneli görünüm izni (dosya ya da masraf). */
+  async grantView(userId: string, permissionKey: string): Promise<void> {
+    await this.db.permissionGrant.create({ data: { tenantId: this.w.tenantId, subjectUserId: userId, permissionKey, effect: 'ALLOW', scope: 'GLOBAL' } });
   }
 
   async fileBalance(): Promise<number> {

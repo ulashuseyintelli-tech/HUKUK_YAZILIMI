@@ -90,15 +90,22 @@ export interface ClientAdvance {
 export interface CaseOwnership {
   /** Dosyaya bugün bağlı müvekkiller: `Case.clientId` ∪ `CaseClient` (rol ayrımı yok; K5-A). */
   readonly linkedClientIds: ReadonlySet<string>;
+  /** Dosyada adıyla kayıtlı izi olan müvekkiller (bağlılar dahil); bağlı olmayan, dosyadan ayrılmış müvekkildir (R06b S9). */
+  readonly namedClientIds: ReadonlySet<string>;
   readonly ledger: readonly LedgerOwner[];
   /** Kaynağı silinmiş / çelişen satır var mı (K7)? Dosya ekstresini durdurur; ikinci müvekkil izi sayılmaz. */
   readonly hasBrokenSource: boolean;
+  /** Alacaklısı yazılmamış eski avans mahsupları: sahibi kayıttan türemez, ayrı incelenir (R06b S13). */
+  readonly unattributedOffsetIds: ReadonlySet<string>;
   /** Bu müvekkilden başkasının izi var mı (adı bilinen ya da artık bulunamayan)? */
   hasOtherClient(clientId: string): boolean;
   /** Bu müvekkilin bakiyesinde sahibi belirlenemeyen kaynaklar (sıralı). */
   undeterminedSources(clientId: string): ClientStatementCurrencySource[];
-  /** Müvekkilin harcanabilir avansı; yalnız çağrılınca hesaplanır. Caller: advanceLimits() → avans yeterliliği ve sahip listesi. */
-  clientAdvance(clientId: string, currency: string): ClientAdvance;
+  /**
+   * Müvekkilin harcanabilir avansı; yalnız çağrılınca hesaplanır. `reassigned`: satırın sahibi değişseydi tutar ne olurdu (kayıt yazmaz).
+   * Callers: advanceLimits() → avans yeterliliği ve sahip listesi; ownerChangeImpact() → sahip düzeltmesinin etkisi.
+   */
+  clientAdvance(clientId: string, currency: string, reassigned?: { ledgerId: string; clientId: string }): ClientAdvance;
 }
 
 const SOURCE_KINDS = { expense_payment: 'EXPENSE_PAYMENT', expense_request: 'EXPENSE_REQUEST', disposition_line: 'DISPOSITION_LINE' } as const;
@@ -243,6 +250,7 @@ export async function loadCaseOwnership(
   const requestOwner = (source: LedgerSourceRef) => (source.kind === 'EXPENSE_PAYMENT' ? clientByPayment.get(source.id) : undefined) ?? clientByRequest.get(source.id);
   const sourceExists = (source: LedgerSourceRef) => (source.kind === 'DISPOSITION_LINE' ? lineById.has(source.id) : requestOwner(source) !== undefined);
   let hasBrokenSource = false;
+  const unattributedOffsetIds = new Set<string>();
 
   const ledger = refs.map(({ row, ref, claimed }): LedgerOwner => {
     const recorded = row.owners?.[0]?.clientId ?? null;
@@ -261,7 +269,10 @@ export async function loadCaseOwnership(
       const line = lineById.get(ref.id);
       if (line) nameLinks(line);
       else unknownClient = true;
-      if (line && linksOf(line).length === 0) return fromRecord(); // alacaklısı yazılmamış mahsup: kimseyi adlandırmaz
+      if (line && linksOf(line).length === 0) { // alacaklısı yazılmamış mahsup: kimseyi adlandırmaz
+        unattributedOffsetIds.add(row.id);
+        return fromRecord();
+      }
       owner = line && clientByLink.get(effectiveLink(line) ?? '');
     } else {
       owner = requestOwner(ref);
@@ -273,8 +284,10 @@ export async function loadCaseOwnership(
 
   return {
     linkedClientIds,
+    namedClientIds: named,
     ledger,
     hasBrokenSource,
+    unattributedOffsetIds,
     hasOtherClient: (clientId) => unknownClient || [...named].some((client) => client !== clientId),
     undeterminedSources: (clientId) => {
       const sources = new Set<ClientStatementCurrencySource>();
@@ -288,12 +301,13 @@ export async function loadCaseOwnership(
       if (ledger.some((row) => !row.clientId)) sources.add('BalanceLedger');
       return [...sources].sort();
     },
-    clientAdvance: (clientId, currency) => {
+    clientAdvance: (clientId, currency, reassigned) => {
       const zero = new Prisma.Decimal(0);
       let own = zero, unassigned = zero;
       let sameCurrency = true, hasDispositionOffset = false, hasAssignable = false, hasUnverifiable = false;
       rows.forEach((row, index) => {
-        const owner = ledger[index]; // `ledger` satırlarla aynı sıradadır
+        const now = ledger[index]; // `ledger` satırlarla aynı sıradadır
+        const owner = reassigned?.ledgerId === row.id ? { ...now, clientId: reassigned.clientId } : now;
         if (owner.clientId && owner.clientId !== clientId) return;
         const amount = new Prisma.Decimal(row.amount);
         if (isDispositionOffset(row, amount)) {
@@ -321,14 +335,15 @@ export async function loadCaseOwnership(
 
 /**
  * Dosyanın belgeli sahip atamaları ile dosya ekstresi yazımını sıraya koyar (işlem sonuna kadar) ve kilit ALTINDAKİ veritabanı
- * saatini döner; iki tarafın `createdAt` damgası bu saatten yazılır. İşlemin İLK kilidi olarak alınır: avans / masraf / tahsilat
+ * saatini döner; iki tarafın `createdAt` damgası bu saatten yazılır. İşlemin İLK mali kilidi olarak alınır (onay kararı ondan önce
+ * yalnız kendi talep satırını ve onaylayanın paylaşımlı satır kilidini tutar): avans / masraf / tahsilat
  * yolları bu anahtarı almaz, dolayısıyla bekleme döngüsü kurulamaz. Belgeli atama bundan SONRA dosyanın avans kilidini alır
  * (`lockCaseAdvance`); avans kilidini tutan hiçbir yol bu anahtarı istememelidir.
  *
  * <remarks>
  * Çağrıldığı yerler:
  * - ClientStatementService.writeStatement() → dosya ekstresi üretimi / yenilemesi
- * - BalanceLedgerOwnerService.assign() → belgeli atama / düzeltme
+ * - BalanceLedgerOwnerService → belgeli atama / düzeltmenin talebi ve onayı
  * </remarks>
  */
 export async function lockCaseOwnership(tx: Prisma.TransactionClient, tenantId: string, caseId: string): Promise<Date> {

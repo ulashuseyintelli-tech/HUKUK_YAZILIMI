@@ -532,5 +532,7 @@ src/modules/case/__tests__/case-view-scope-artifact-tenant.static.spec.ts
 src/modules/case/__tests__/case-view-scope-global-route-inventory.static.spec.ts
 # FINAL R03 K-EK-09: cekirdek modullerin butun yazma rotalari (POST/PUT/PATCH/DELETE) dosya kapsami envanteri (kapali-hata; kapisiz yeni yazma rotasi kirmizi).
 src/modules/case/__tests__/case-write-scope-route-inventory.static.spec.ts
+# R06b: avans duzeltmelerinin (A1, A2, S9-23, S13) ortak ikinci kisi onayi - karar islemi, bayatlik, tek talep, tutarlarin gizlenmesi, dayanak evrak.
+src/modules/office-approval/__tests__/ledger-correction-approval.spec.ts
 # Due degisikligi onayinin onay altyapisindaki dali (owner karari 19.11.2026): niyet surumuyle ayrim, isleyici kaydi, kapali-hata, eski derleme reddi.
 src/modules/office-approval/__tests__/office-approval-domain-sync.case-due-change.spec.ts

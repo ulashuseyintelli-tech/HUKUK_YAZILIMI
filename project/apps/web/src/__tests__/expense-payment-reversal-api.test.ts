@@ -14,6 +14,15 @@ describe('expense full reversal SDK boundary', () => {
     expect(fetch).toHaveBeenCalledOnce(); const [path, init] = vi.mocked(fetch).mock.calls[0]; expect(path).toContain('/expense-requests/req/payments/pay/reverse');
     expect(init?.method).toBe('POST'); expect(JSON.parse(String(init?.body))).toEqual({ reason: 'original correction' });
   });
+  it('R06b A1: düzeltme talebi evrakı gönderir; onay bekleyen yanıt doğrulanır, eksik yanıt kabul edilmez', async () => {
+    const pending = { status: 'PENDING_APPROVAL', officeApprovalRequestId: 'onay', expenseRequestId: 'req', expensePaymentId: 'pay', originalAmount: '600.00', currency: 'TRY', message: 'Onay bekleniyor' };
+    response(pending); expect(await api.requestExpensePaymentCorrection('req', 'pay', 'original correction', 'evrak')).toEqual(pending);
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))).toEqual({ reason: 'original correction', documentId: 'evrak' });
+    response({ ...pending, expensePaymentId: 'baska' }); await expect(api.requestExpensePaymentCorrection('req', 'pay', 'original correction', 'evrak')).rejects.toThrow('doğrulanamadı');
+    const read = { ...data(), payments: [{ ...data().payments[0], eligible: false, blockedReason: 'X', correction: { note: 'Açık' } }] };
+    response({ ...read, documents: [] }); expect((await api.getExpensePaymentReversalOptions('req', 'case')).documents).toEqual([]);
+    response(read); await expect(api.getExpensePaymentReversalOptions('req', 'case')).rejects.toThrow('doğrulanamadı');
+  });
   it.each([{}, { ...data(), caseId: 'other' }, { ...data(), expenseRequestId: 'other' }, { ...data(), payments: null },
     { ...data(), payments: [...data().payments, ...data().payments] }, { ...data(), payments: [{ ...data().payments[0], currency: '' }] },
     { ...data(), payments: [{ ...data().payments[0], completedAt: '2026-11-08', eligible: true }] }])('rejects malformed or mismatched read %j', async value => {

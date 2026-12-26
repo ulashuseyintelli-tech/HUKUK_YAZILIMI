@@ -2,9 +2,12 @@ import { withSystemCreation } from '../task/task-history';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Inject, forwardRef, Logger, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { DUE_OVERLAY_CLAIM_ITEM_SELECT, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
-import { ExpenseRequestStatus, ExpenseGateType, Prisma, BalanceLedgerType } from '@prisma/client';
+import { ExpenseRequestStatus, ExpenseGateType, Prisma, BalanceLedgerType, type OfficeApprovalRequest } from '@prisma/client';
 import { CaseBalanceService } from '@/modules/case-balance/case-balance.service';
-import { lockCaseAdvance } from '@/modules/case-balance/advance-sufficiency';
+import { advanceClientName } from '@/modules/case-balance/balance-ledger-owner';
+import { advanceShortfall, advanceShortfallNote, lockCaseAdvance, type AdvanceShortfall } from '@/modules/case-balance/advance-sufficiency';
+import { listAdvanceEvidence, requireAdvanceEvidence } from '@/modules/case-balance/advance-evidence';
+import { loadCaseOwnership } from '@/modules/client-statement/client-statement-case-ownership';
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
 import { OfficeService } from '@/modules/office/office.service';
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
@@ -22,9 +25,14 @@ import { expenseCancelPaymentBlock, isExpenseClosedByOffsetOrReimbursement } fro
 import { EXPENSE_GATE_OPEN_STATUSES } from './expense-gate.service';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { capacityFromUser, isOfficeAdminCapacity } from '../policy-engine/effective-permission-mapping';
-import { expensePaymentReversalReason } from './expense-payment-reversal-http.dto';
+import { expensePaymentReversalInput } from './expense-payment-reversal-http.dto';
 import { assertPaymentNotInFuture, normalizeExpensePayment, type PaymentInput } from './expense-payment-command';
 import { OfficeApprovalService } from '@/modules/office-approval/office-approval.service';
+import { approvalRequestedMessage } from '@/modules/office-approval/office-approval-blocked-reason';
+import {
+  assertLedgerCorrectionCurrent, EXPENSE_PAYMENT_CORRECTION_ACTION_CODE, EXPENSE_PAYMENT_CORRECTION_TARGET_TYPE, ledgerCorrectionKey,
+  ledgerCorrectionStale, ledgerCorrectionUnavailable, requireRequesterAuthority, type LedgerCorrectionIntent,
+} from '@/modules/office-approval/ledger-correction-approval';
 import { ExpenseSendApprovalService } from '@/modules/client-notification/expense-send-approval.service';
 import { isSameApprovalIdentity } from '@/common/approval-identity';
 import { attachDistributionDecisionView } from './expense-distribution-decision-view';
@@ -131,6 +139,8 @@ export interface ReversePaymentInput {
   reason: string;
   evidenceRef?: string | null;
   kind?: ExpensePaymentReversalRequestKind;
+  /** R06b A1: onaylı düzeltmenin dayanağı ve açık tutarı; ters kaydın üst verisine ve denetim izine yazılır. */
+  correction?: Prisma.InputJsonObject;
 }
 
 export interface ReversePaymentResult {
@@ -2186,54 +2196,131 @@ export class ExpenseRequestService {
       const parent = await this.reversalParentForActor(tx, tenantId, requestId, actorUserId);
       const payments = await tx.expensePayment.findMany({ where: { expenseRequestId: parent.id }, orderBy: [{ paymentDate: 'asc' }, { id: 'asc' }] });
       const options = [];
+      let needsApproval = false;
       for (const payment of payments) {
-        let completedAt: string | null = null, blockedReason: string | null = null;
+        let completedAt: string | null = null, blockedReason: string | null = null, shortfall: AdvanceShortfall | null = null;
         try {
           const source = await this.publicReversalSource(tx, parent, payment);
           if (source.reversal) completedAt = source.reversal.completedAt!.toISOString();
           else if (parent.status === 'CANCELLED') blockedReason = 'EXPENSE_PAYMENT_PARENT_CANCELLED_BLOCKED';
-          else if (source.balance.balance.lt(payment.amount)) blockedReason = 'EXPENSE_PAYMENT_REVERSAL_INSUFFICIENT_BALANCE';
+          else {
+            shortfall = await this.reversalShortfall(tx, parent, payment, source.balance);
+            if (shortfall) blockedReason = 'EXPENSE_PAYMENT_REVERSAL_INSUFFICIENT_BALANCE';
+          }
         } catch (error) {
           if (!(error instanceof ConflictException)) throw error;
           blockedReason = 'EXPENSE_PAYMENT_REVERSAL_SOURCE_INCONSISTENT';
         }
         options.push({ expensePaymentId: payment.id, originalAmount: payment.amount.toFixed(2), currency: parent.currency,
-          paymentDate: payment.paymentDate.toISOString(), completedAt, eligible: !blockedReason && !completedAt, blockedReason });
+          paymentDate: payment.paymentDate.toISOString(), completedAt, eligible: !blockedReason && !completedAt, blockedReason,
+          // Avansı yetmeyen ödeme doğrudan düzeltilemez; belge ve ikinci kişi onayıyla düzeltilir (R06b A1).
+          ...(shortfall ? { correction: { ...shortfall, note: advanceShortfallNote(shortfall, parent.currency) } } : {}) });
+        needsApproval ||= !!shortfall;
       }
-      return { expenseRequestId: parent.id, caseId: parent.caseId, payments: options };
+      return { expenseRequestId: parent.id, caseId: parent.caseId, payments: options,
+        ...(needsApproval ? { documents: await listAdvanceEvidence(tx, { tenantId, caseId: parent.caseId, userId: actorUserId }) } : {}) };
     });
   }
 
-  /** HTTP correction: authorization precedes replay; every check and write shares the same transaction. */
-  async reversePaymentForActor(tenantId: string, requestId: string, paymentId: string, reason: string, actorUserId: string) {
-    const normalizedReason = expensePaymentReversalReason({ reason });
+  /**
+   * HTTP correction: authorization precedes replay; every check and write shares the same transaction. Müvekkilin avansı ve dosya
+   * bakiyesi yetiyorsa ters kayıt hemen yazılır; yetmiyorsa belge ister ve ikinci kişinin onayına gider (R06b A1).
+   */
+  async reversePaymentForActor(tenantId: string, requestId: string, paymentId: string, reason: string, actorUserId: string, documentId?: string) {
+    const input = expensePaymentReversalInput({ reason, ...(documentId === undefined ? {} : { documentId }) });
     return this.prisma.$transaction(async tx => {
-      // Sıra: ortak kalan kilidi (mahsup / iade / ödeme ile aynı) → talep satırı (K-EK-05: ters kayıt da kalana göre görev açar).
-      const lockTarget = await this.lockSharedRemaining(tx, tenantId, requestId);
-      await lockExpenseRequest(tx, tenantId, requestId);
-      const parent = await this.reversalParentForActor(tx, tenantId, requestId, actorUserId);
-      this.assertSharedRemainingTarget(lockTarget, parent);
-      const payment = await tx.expensePayment.findFirst({ where: { id: paymentId, expenseRequestId: parent.id } });
-      if (!payment) throw new NotFoundException('Masraf ödemesi bulunamadı');
-      const source = await this.publicReversalSource(tx, parent, payment);
-      if (source.reversal) return this.publicReversalResult(source.reversal, 'REPLAYED');
-      if (parent.status === 'CANCELLED') throw new ConflictException({ code: 'EXPENSE_PAYMENT_PARENT_CANCELLED_BLOCKED' });
-      // Dosyanın avans kilidi, hesap satırından ÖNCE (ters sıra gider yoluyla ölü kilit kurar): geri alma müvekkilin avansını azaltır,
-      // eş zamanlı gider müvekkil toplamını bundan önce okuyup sonra yazamaz (karar 20). Kabul / ret kuralı değişmez.
-      await lockCaseAdvance(tx, tenantId, parent.caseId);
-      // All new corrections sharing this account serialize, including different expense parents.
-      // NO KEY UPDATE: dağıtım, hesaba bağlı avans hareketini ortak kilitten ÖNCE yazar (satırda KEY SHARE); FOR UPDATE onunla
-      // çakışır ve iki komut birbirini beklerdi (40P01). Bakiye güncellemesi zaten bu kipte kilitler.
-      await tx.$queryRaw`SELECT "id" FROM "CaseBalance" WHERE "id" = ${source.balance.id}
-        AND "tenantId" = ${tenantId} AND "caseId" = ${parent.caseId} FOR NO KEY UPDATE`;
-      const locked = await tx.caseBalance.findFirst({ where: { id: source.balance.id, tenantId, caseId: parent.caseId } });
-      if (!locked || locked.currency !== source.credit.currency) throw new ConflictException({ code: 'EXPENSE_PAYMENT_REVERSAL_SOURCE_INCONSISTENT' });
-      if (locked.balance.lt(payment.amount)) throw new ConflictException({ code: 'EXPENSE_PAYMENT_REVERSAL_INSUFFICIENT_BALANCE', message: 'Kaynak dosya avans bakiyesi tam ters kayıt için yetersiz' });
-      await this.reversePaymentInTransaction(tx, tenantId, payment.id, { reason: normalizedReason }, actorUserId, true);
-      const completed = await this.publicReversalSource(tx, parent, payment);
-      if (!completed.reversal) throw new ConflictException({ code: 'EXPENSE_PAYMENT_REVERSAL_SOURCE_INCONSISTENT' });
-      return this.publicReversalResult(completed.reversal, 'CREATED');
+      const target = await this.lockReversalTarget(tx, tenantId, requestId, paymentId, actorUserId);
+      const { parent, payment, reversal, shortfall } = target;
+      if (reversal) return this.publicReversalResult(reversal, 'REPLAYED');
+      if (!shortfall) {
+        await this.reversePaymentInTransaction(tx, tenantId, payment.id, { reason: input.reason }, actorUserId, true);
+        const completed = await this.publicReversalSource(tx, parent, payment);
+        if (!completed.reversal) throw new ConflictException({ code: 'EXPENSE_PAYMENT_REVERSAL_SOURCE_INCONSISTENT' });
+        return this.publicReversalResult(completed.reversal, 'CREATED');
+      }
+      const note = advanceShortfallNote(shortfall, parent.currency);
+      if (input.documentId === undefined) {
+        throw new ConflictException({
+          code: 'EXPENSE_PAYMENT_REVERSAL_INSUFFICIENT_BALANCE',
+          message: `Bu ödeme kaydı doğrudan düzeltilemez; kayıt yapılmadı. ${note} Ödeme gerçekten hatalı kaydedildiyse dayanak evrakı seçip düzeltmeyi ikinci kişinin onayına gönderin.`,
+        });
+      }
+      if (!this.officeApproval) throw ledgerCorrectionUnavailable();
+      const intent = await this.paymentCorrectionIntent(tx, tenantId, target, shortfall, { reason: input.reason, documentId: input.documentId }, actorUserId);
+      const request = await this.officeApproval.createPendingRequestInTransaction({
+        tenantId, actionCode: EXPENSE_PAYMENT_CORRECTION_ACTION_CODE, targetType: EXPENSE_PAYMENT_CORRECTION_TARGET_TYPE, targetRef: payment.id,
+        requesterUserId: actorUserId, savedIntent: intent, reason: input.reason,
+        idempotencyKey: ledgerCorrectionKey(EXPENSE_PAYMENT_CORRECTION_ACTION_CODE, payment.id, intent),
+      }, tx);
+      return { status: 'PENDING_APPROVAL' as const, officeApprovalRequestId: request.id, expensePaymentId: payment.id, expenseRequestId: parent.id,
+        originalAmount: payment.amount.toFixed(2), currency: parent.currency, message: `${approvalRequestedMessage(request)} ${note}` };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+  }
+
+  /**
+   * Onaylanan düzeltme: talep edenin yetkisi, kapsamı, evrak ve tutarlar karar işleminde yeniden okunur; talepten sonra değişen
+   * hiçbir şey yazılmaz. Dosya bakiyesi yalnız bu yolda eksiye düşebilir (K-2). Caller: ExpensePaymentCorrectionApprovalHandler.
+   */
+  async applyApprovedPaymentCorrection(tx: Prisma.TransactionClient, req: OfficeApprovalRequest): Promise<void> {
+    const saved = req.savedIntent as { expenseRequestId?: unknown; reason?: unknown; documentId?: unknown };
+    if (typeof saved?.expenseRequestId !== 'string' || typeof saved.reason !== 'string' || typeof saved.documentId !== 'string') throw ledgerCorrectionStale();
+    const { expenseRequestId } = saved;
+    await requireRequesterAuthority(() => this.reversalParentForActor(tx, req.tenantId, expenseRequestId, req.requesterUserId));
+    const target = await this.lockReversalTarget(tx, req.tenantId, expenseRequestId, req.targetRef, req.requesterUserId);
+    if (target.reversal || !target.shortfall) throw ledgerCorrectionStale();
+    const intent = await this.paymentCorrectionIntent(tx, req.tenantId, target, target.shortfall, { reason: saved.reason, documentId: saved.documentId }, req.requesterUserId);
+    assertLedgerCorrectionCurrent(req, intent);
+    await this.reversePaymentInTransaction(tx, req.tenantId, target.payment.id, {
+      reason: saved.reason, evidenceRef: saved.documentId,
+      correction: { officeApprovalRequestId: req.id, approvedById: req.approverUserId!, documentId: saved.documentId, ...target.shortfall },
+    }, req.requesterUserId, true);
+    const completed = await this.publicReversalSource(tx, target.parent, target.payment);
+    if (!completed.reversal) throw new ConflictException({ code: 'EXPENSE_PAYMENT_REVERSAL_SOURCE_INCONSISTENT' });
+  }
+
+  /** Düzeltmenin kilitleri ve denetimleri; talep ve onay AYNI yoldan geçer. `reversal` doluysa düzeltme zaten yazılmıştır. */
+  private async lockReversalTarget(tx: Prisma.TransactionClient, tenantId: string, requestId: string, paymentId: string, actorUserId: string) {
+    // Sıra: ortak kalan kilidi (mahsup / iade / ödeme ile aynı) → talep satırı (K-EK-05: ters kayıt da kalana göre görev açar).
+    const lockTarget = await this.lockSharedRemaining(tx, tenantId, requestId);
+    await lockExpenseRequest(tx, tenantId, requestId);
+    const parent = await this.reversalParentForActor(tx, tenantId, requestId, actorUserId);
+    this.assertSharedRemainingTarget(lockTarget, parent);
+    const payment = await tx.expensePayment.findFirst({ where: { id: paymentId, expenseRequestId: parent.id } });
+    if (!payment) throw new NotFoundException('Masraf ödemesi bulunamadı');
+    const source = await this.publicReversalSource(tx, parent, payment);
+    if (source.reversal) return { parent, payment, reversal: source.reversal, shortfall: null };
+    if (parent.status === 'CANCELLED') throw new ConflictException({ code: 'EXPENSE_PAYMENT_PARENT_CANCELLED_BLOCKED' });
+    // Dosyanın avans kilidi, hesap satırından ÖNCE (ters sıra gider yoluyla ölü kilit kurar): geri alma müvekkilin avansını azaltır,
+    // eş zamanlı gider müvekkil toplamını bundan önce okuyup sonra yazamaz (karar 20).
+    await lockCaseAdvance(tx, tenantId, parent.caseId);
+    // All new corrections sharing this account serialize, including different expense parents.
+    // NO KEY UPDATE: dağıtım, hesaba bağlı avans hareketini ortak kilitten ÖNCE yazar (satırda KEY SHARE); FOR UPDATE onunla
+    // çakışır ve iki komut birbirini beklerdi (40P01). Bakiye güncellemesi zaten bu kipte kilitler.
+    await tx.$queryRaw`SELECT "id" FROM "CaseBalance" WHERE "id" = ${source.balance.id}
+      AND "tenantId" = ${tenantId} AND "caseId" = ${parent.caseId} FOR NO KEY UPDATE`;
+    const locked = await tx.caseBalance.findFirst({ where: { id: source.balance.id, tenantId, caseId: parent.caseId } });
+    if (!locked || locked.currency !== source.credit.currency) throw new ConflictException({ code: 'EXPENSE_PAYMENT_REVERSAL_SOURCE_INCONSISTENT' });
+    return { parent, payment, reversal: null, shortfall: await this.reversalShortfall(tx, parent, payment, locked) };
+  }
+
+  /** Ters kayıt müvekkilin avansına ve dosya bakiyesine sığıyor mu? Hesap gider sınırıyla aynıdır (karar 20). */
+  private async reversalShortfall(tx: Prisma.TransactionClient, parent: Prisma.ExpenseRequestGetPayload<{}>, payment: Prisma.ExpensePaymentGetPayload<{}>,
+    account: Prisma.CaseBalanceGetPayload<{}>) {
+    const ownership = await loadCaseOwnership(tx, { tenantId: parent.tenantId, caseId: parent.caseId, caseBalanceId: account.id });
+    return advanceShortfall(ownership, parent.clientId, account, payment.amount);
+  }
+
+  private async paymentCorrectionIntent(tx: Prisma.TransactionClient, tenantId: string,
+    { parent, payment }: { parent: Prisma.ExpenseRequestGetPayload<{}>; payment: Prisma.ExpensePaymentGetPayload<{}> },
+    shortfall: AdvanceShortfall, input: { reason: string; documentId: string }, userId: string): Promise<LedgerCorrectionIntent> {
+    const document = await requireAdvanceEvidence(tx, { tenantId, caseId: parent.caseId, userId }, input.documentId);
+    const client = await tx.client.findFirst({ where: { id: parent.clientId, tenantId }, select: { displayName: true, companyName: true, name: true, firstName: true, lastName: true } });
+    return {
+      version: 'EXPENSE_PAYMENT_CORRECTION_V1', caseId: parent.caseId, expenseRequestId: parent.id, expensePaymentId: payment.id, clientId: parent.clientId,
+      amount: payment.amount.toFixed(2), currency: parent.currency, paymentDate: payment.paymentDate.toISOString(), ...shortfall,
+      reason: input.reason, documentId: document.id,
+      display: { clientName: advanceClientName(client), documentTitle: document.title },
+    };
   }
 
   private publicReversalResult(row: Prisma.ExpensePaymentReversalGetPayload<{}>, status: 'CREATED' | 'REPLAYED') {
@@ -2425,6 +2512,7 @@ export class ExpenseRequestService {
           parentPaidTotalAfter: contract.parentAfterReversal.paidTotal,
           expenseRequestStatusBefore: parent.status,
           expenseRequestStatusAfter: nextStatus,
+          ...(input.correction ? { correction: input.correction } : {}),
         },
       },
     });
@@ -2490,6 +2578,7 @@ export class ExpenseRequestService {
           expenseRequestStatusBefore: parent.status,
           expenseRequestStatusAfter: nextStatus,
           journalStatus: journalReversal.status,
+          ...(input.correction ? { correction: input.correction } : {}),
         },
       },
     });
@@ -2509,6 +2598,7 @@ export class ExpenseRequestService {
           paidTotalAfter: contract.parentAfterReversal.paidTotal,
           statusBefore: parent.status,
           statusAfter: nextStatus,
+          ...(input.correction ? { correction: input.correction } : {}),
         },
         userId,
       },

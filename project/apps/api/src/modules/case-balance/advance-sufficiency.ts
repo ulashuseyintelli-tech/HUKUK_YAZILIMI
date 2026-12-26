@@ -7,7 +7,7 @@ import { displayCurrency, formatTrAmount } from '../client-statement/client-stat
  * Masraf avansı yeterliliği (owner kararı 20, MÜVEKKİL BAZI): ortak dosyada elle borç ve gerçekleşen gider iki sınırı birlikte aşamaz —
  * müvekkilin KENDİ avansı ve dosyanın avans bakiyesi. Başka müvekkil izi olmayan (ya da müvekkili bağlı olmayan) dosyada yalnız dosya
  * bakiyesi aranır. Müvekkil toplamı `CaseOwnership.clientAdvance` sonucudur; başka yerde ikinci bir hesap yazılmaz. Geçmiş satırlar
- * yalnız okunur. Ödeme geri almanın kabul koşulu (dosya bakiyesi) bu dosyada değildir.
+ * yalnız okunur. Hatalı ödeme kaydının düzeltilmesi aynı iki sınıra bakar; yetmiyorsa belge ve ikinci kişi onayı ister (R06b A1).
  */
 
 /** İletisi tutar taşır; masraf kapsamı eksik kişiye denetleyici tutarsız iletiyle çevirir ve kodu düşürür (Y-78). Yanıt aynı 400'dür. */
@@ -30,7 +30,7 @@ interface AdvanceAccount {
  * <remarks>
  * Çağrıldığı yerler:
  * - CaseBalanceService.resolveCurrencyBalance() → avans, borç, gerçekleşen gider, büronun karşılaması
- * - BalanceLedgerOwnerService.assign() → belgeli sahip ataması / düzeltmesi
+ * - BalanceLedgerOwnerService → belgeli sahip ataması / düzeltmesinin talebi ve onayı
  * - ExpenseRequestService.openAdvanceAccountForFirstPayment() / reversePaymentForActor()
  * </remarks>
  */
@@ -112,4 +112,77 @@ export function assertAdvanceCovers(ownership: CaseOwnership | null, clientId: s
       advanceNotes(available, own),
     ].filter(Boolean).join(' '),
   });
+}
+
+/** Avansı yetmeyen düzeltmenin etkisi. Dosya bakiyesinin TUTARI taşınmaz: farkından öteki müvekkilin avansı bulunurdu (K-8). */
+export interface AdvanceShortfall {
+  /** Müvekkilin düzeltmeden önceki / sonraki avansı (eksi olabilir). null: eski satırın para birimi farklı, hesaplanamıyor. */
+  readonly advanceBefore: string | null;
+  readonly advanceAfter: string | null;
+  /** Düzeltmeden sonra müvekkilin kapatması gereken eksi. */
+  readonly openAmount: string | null;
+  /** Dosyanın avans bakiyesi de eksiye düşer mi? */
+  readonly fileNegative: boolean;
+}
+
+/**
+ * Avanstan çıkacak tutar müvekkilin avansına ya da dosya bakiyesine sığmıyorsa etkisi; sığıyorsa null.
+ * Callers: ExpenseRequestService.{getPaymentReversalOptions, reversePaymentForActor, applyApprovedPaymentCorrection}.
+ */
+export function advanceShortfall(ownership: CaseOwnership | null, clientId: string, account: AdvanceAccount, amount: Prisma.Decimal): AdvanceShortfall | null {
+  const limits = advanceLimits(ownership, clientId, account);
+  if (limits && limits.available.gte(amount)) return null;
+  const fileNegative = new Prisma.Decimal(account.balance).lt(amount);
+  if (!limits) return { advanceBefore: null, advanceAfter: null, openAmount: null, fileNegative };
+  const before = limits.own?.spendable ?? limits.available;
+  const after = before.minus(amount);
+  return { advanceBefore: before.toFixed(2), advanceAfter: after.toFixed(2), openAmount: Prisma.Decimal.max(after.negated(), 0).toFixed(2), fileNegative };
+}
+
+/** Açık tutar uyarısı; ret iletisinde ve ekranda aynı cümle. Callers: ExpenseRequestService.{getPaymentReversalOptions, reversePaymentForActor}. */
+export function advanceShortfallNote(shortfall: AdvanceShortfall, currency: string): string {
+  const money = (value: string) => `${formatTrAmount(new Prisma.Decimal(value))} ${displayCurrency(currency)}`;
+  return [
+    shortfall.advanceBefore === null
+      ? 'Eski bir hareketin para birimi farklı olduğu için müvekkilin avansı hesaplanamıyor.'
+      : `Müvekkilin avansı ${money(shortfall.advanceBefore)}; düzeltmeden sonra ${money(shortfall.advanceAfter!)} olur.`,
+    shortfall.openAmount && new Prisma.Decimal(shortfall.openAmount).gt(0)
+      && `Açık tutar: ${money(shortfall.openAmount)}. Açık kapanmadan bu müvekkil için yeni gider yazılamaz.`,
+    shortfall.fileNegative && 'Dosyanın avans bakiyesi de eksiye düşer.',
+  ].filter(Boolean).join(' ');
+}
+
+/** Sahip düzeltmesinin bir müvekkile etkisi. null: eski satırın para birimi farklı, avans hesaplanamıyor. */
+export interface OwnerChangeImpact {
+  readonly clientId: string;
+  readonly advanceBefore: string | null;
+  readonly advanceAfter: string | null;
+  /** Düzeltmeden sonra müvekkilin kapatması gereken eksi. */
+  readonly openAmount: string | null;
+}
+
+/**
+ * Hareket `toClientId` müvekkiline geçerse eski ve yeni sahibin avansı (R06b A2). Yalnız bu iki müvekkil hesaplanır; fark başka
+ * müvekkile dağıtılmaz. Caller: BalanceLedgerOwnerService (önizleme, talep, onay).
+ */
+export function ownerChangeImpact(ownership: CaseOwnership, ledgerId: string, fromClientId: string | null, toClientId: string, currency: string): OwnerChangeImpact[] {
+  return [...(fromClientId ? [fromClientId] : []), toClientId].map((clientId) => {
+    const before = ownership.clientAdvance(clientId, currency).spendable;
+    const after = ownership.clientAdvance(clientId, currency, { ledgerId, clientId: toClientId }).spendable;
+    return {
+      clientId, advanceBefore: before?.toFixed(2) ?? null, advanceAfter: after?.toFixed(2) ?? null,
+      openAmount: after && Prisma.Decimal.max(after.negated(), 0).toFixed(2),
+    };
+  });
+}
+
+/** Eski ve yeni sahibin önce / sonra tutarı; eksiye düşen için açık uyarı. Caller: BalanceLedgerOwnerService (önizleme ve talep yanıtı). */
+export function ownerChangeNote(impact: readonly OwnerChangeImpact[], names: ReadonlyMap<string, string>, currency: string): string {
+  const money = (value: string) => `${formatTrAmount(new Prisma.Decimal(value))} ${displayCurrency(currency)}`;
+  return impact.map(({ clientId, advanceBefore, advanceAfter, openAmount }) => {
+    const name = names.get(clientId) ?? 'Müvekkil';
+    if (advanceBefore === null || advanceAfter === null) return `${name}: eski bir hareketin para birimi farklı olduğu için avans hesaplanamıyor.`;
+    const line = `${name}: avans ${money(advanceBefore)}; onaydan sonra ${money(advanceAfter)} olur.`;
+    return openAmount && new Prisma.Decimal(openAmount).gt(0) ? `${line} Açık tutar: ${money(openAmount)}; açık kapanmadan bu müvekkil için yeni gider yazılamaz.` : line;
+  }).join(' ');
 }

@@ -290,7 +290,8 @@ describeAdvanceDb('Karar 20 — ret hiçbir mali görünümü, kabul hiçbir esk
       await t.db.collectionDispositionLine.updateMany({ where: { disposition: { tenantId: t.w.tenantId }, type: 'OFFSET_CLIENT_ADVANCE' }, data: { caseClientId: null } });
       const offset = await t.db.balanceLedger.findFirstOrThrow({ where: { tenantId: t.w.tenantId, source: { startsWith: 'disposition_line' } } });
       await refused(path, t.b, 1);
-      expect((await t.assign(offset.id, t.b)).status).toBe(201);
+      expect((await t.assign(offset.id, t.b)).body.code).toBe('BALANCE_LEDGER_OWNER_OFFSET_REVIEW_REQUIRED'); // R06b S13: ayrı inceleme
+      expect((await t.assign(offset.id, t.b, undefined, { offsetReviewed: true })).status).toBe(201);
       expect(await reconcile()).toEqual({ [t.a]: '5000.00', [t.b]: '1000.00' });
       await refused(path, t.b, 1);
       await accepted(path, t.a, 5000);
@@ -351,12 +352,12 @@ describeAdvanceDb('Karar 20 — ret hiçbir mali görünümü, kabul hiçbir esk
       expect(await accepted(path, t.a, 1000)).toEqual({ [t.a]: '0.00', [t.b]: '5000.00' });
     });
 
-    it('ödeme geri alma (bilinen sınır, owner sorusu A1): A eksiye düşer, ekstreler yine dosya bakiyesini verir, B dosya sınırında kalır', async () => {
+    it('onaylı ödeme düzeltmesi (R06b A1): A eksiye düşer, ekstreler yine dosya bakiyesini verir, B dosya sınırında kalır', async () => {
       await t.opening(0, 5000);
       const paymentId = await t.payA(1000);
       await accepted(path, t.a, 600);
       const rows = await history();
-      expect((await t.reversePayment(paymentId)).status).toBe(201);
+      await t.correctPayment(paymentId);
       await expectHistoryKept(rows);
       expect(await reconcile()).toEqual({ [t.a]: '-600.00', [t.b]: '5000.00' });
       await refused(path, t.a, 1);
