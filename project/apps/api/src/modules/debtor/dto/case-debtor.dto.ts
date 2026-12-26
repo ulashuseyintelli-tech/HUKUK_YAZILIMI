@@ -44,7 +44,7 @@ export class AddDebtorToCaseDto {
   @IsString()
   debtorId: string;
 
-  /** Yalnız borçlu kullanıcının görünüm kapsamında değilse gerekir: borçlunun TCKN / VKN / DETSİS / muris TCKN numarası (FINAL R04 8-A). */
+  /** Yalnız kimlik başvurusunda (`kimlik-ref:…`) okunur: borçlunun TCKN / VKN / DETSİS / muris TCKN numarası. Görünmeyen borçluyu bağlatmaz (R06b S25). */
   @IsString()
   @IsOptional()
   identityNo?: string;

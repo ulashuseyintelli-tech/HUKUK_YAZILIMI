@@ -8,7 +8,6 @@ import {
   Debtor, DebtorType, DebtorAddress, PublicInstitutionType, EstateHeir,
   DebtorTypeLabels, PublicInstitutionTypeLabels,
 } from "@/types/debtor";
-import { createDebtorIdentityRef } from "@/lib/debtor-identity-ref";
 
 // Kamu kurumu arama sonucu tipi
 interface PublicInstitutionResult {
@@ -24,11 +23,10 @@ interface PublicInstitutionResult {
   kepAddress?: string;
 }
 
-/** Dosyaya bağlanacak kayıtlı borçlu. `outsideViewScope`: kayıt kullanıcıya görünmüyor; kart okunmaz, formda girilen kimlikle devam edilir. */
+/** Dosyaya bağlanacak kayıtlı borçlu. */
 export interface ExistingDebtorCandidate {
   id: string;
   name: string;
-  outsideViewScope?: { type: DebtorType; identityNo: string };
 }
 
 interface NewDebtorModalProps {
@@ -65,8 +63,6 @@ export function NewDebtorModal({ initialType, editDebtor, onSave, onClose, onUse
   const [error, setError] = useState("");
   // PR-D: kimliksiz benzer-isim review (otomatik merge/block YOK → kullanıcı kararı)
   const [similarReview, setSimilarReview] = useState<{ id: string; name: string }[] | null>(null);
-  // FINAL R04 8-A: kimlik numarası kullanıcının göremediği bir borçluya ait → ikinci kayıt açılmaz, kayıtlı borçluyla devam sorulur
-  const [outsideCandidate, setOutsideCandidate] = useState<ExistingDebtorCandidate | null>(null);
   // PR-U2: düzenleme (update) sırasında benzer-isim review → 2 buton (güncelle/vazgeç). Create'tekinden ayrı.
   const [updateReview, setUpdateReview] = useState<{ id: string; name: string }[] | null>(null);
 
@@ -161,7 +157,6 @@ export function NewDebtorModal({ initialType, editDebtor, onSave, onClose, onUse
     setError("");
     setSimilarReview(null);
     setUpdateReview(null);
-    setOutsideCandidate(null);
 
     // Validation
     if (type === DebtorType.INDIVIDUAL && (!firstName || !lastName)) {
@@ -196,9 +191,8 @@ export function NewDebtorModal({ initialType, editDebtor, onSave, onClose, onUse
     }
 
     setSaving(true);
-    let payload: any;
     try {
-      payload = {
+      const payload: any = {
         type,
         phone: phone || undefined,
         email: email || undefined,
@@ -262,13 +256,6 @@ export function NewDebtorModal({ initialType, editDebtor, onSave, onClose, onUse
         else setSimilarReview(err.body.candidates || []);
         return;
       }
-      const identityNo = payload?.tckn || payload?.vkn || payload?.detsisNo || payload?.deceasedTckn;
-      if (!isEditMode && onUseExisting && err?.body?.outsideViewScope && identityNo) {
-        const name = { [DebtorType.INDIVIDUAL]: `${firstName} ${lastName}`, [DebtorType.COMPANY]: companyName, [DebtorType.PUBLIC_INSTITUTION]: institutionName, [DebtorType.ESTATE]: deceasedName }[type];
-        // Sunucu görünmeyen kaydın id'sini vermez; kayda istemcinin ürettiği başvuru + kimlik numarasıyla başvurulur.
-        setOutsideCandidate({ id: createDebtorIdentityRef(), name: name.trim(), outsideViewScope: { type, identityNo } });
-        return;
-      }
       setError(err?.body?.message || err.message || "Borçlu kaydedilemedi");
     } finally {
       setSaving(false);
@@ -322,31 +309,6 @@ export function NewDebtorModal({ initialType, editDebtor, onSave, onClose, onUse
               </button>
               <button
                 onClick={() => setSimilarReview(null)}
-                className="w-full px-3 py-2 rounded-lg bg-gray-100 text-gray-700 text-sm hover:bg-gray-200"
-              >
-                Vazgeç
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-      {outsideCandidate && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-[60] p-4">
-          <div role="dialog" aria-label="Kimlik numarası kayıtlı" className="bg-white rounded-xl shadow-xl w-full max-w-md p-5">
-            <h3 className="text-base font-semibold text-gray-900 mb-2">Bu kimlik numarası büroda kayıtlı</h3>
-            <p className="text-sm text-gray-600 mb-4">
-              Kayıt görünüm kapsamınızda değil; ikinci bir kayıt açılmaz. Kayıtlı borçluyla devam ederseniz takip o borçluya bağlanır,
-              bu formda girdiğiniz öbür bilgiler (ad, adres, telefon) kaydedilmez.
-            </p>
-            <div className="flex flex-col gap-2">
-              <button
-                onClick={() => { const candidate = outsideCandidate; setOutsideCandidate(null); onUseExisting?.(candidate); }}
-                className="w-full px-3 py-2 rounded-lg bg-emerald-600 text-white text-sm hover:bg-emerald-700"
-              >
-                Kayıtlı borçluyla devam et
-              </button>
-              <button
-                onClick={() => setOutsideCandidate(null)}
                 className="w-full px-3 py-2 rounded-lg bg-gray-100 text-gray-700 text-sm hover:bg-gray-200"
               >
                 Vazgeç

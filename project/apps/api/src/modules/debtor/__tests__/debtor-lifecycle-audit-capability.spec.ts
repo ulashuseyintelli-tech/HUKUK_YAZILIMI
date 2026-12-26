@@ -55,15 +55,15 @@ function buildHarness(opts: { existing?: any; created?: any; updated?: any } = {
 }
 
 describe("DebtorService.create — Task D1A DEBTOR_CREATE audit", () => {
-  it("başarılı create → DEBTOR_CREATE audit; actor auth-context'ten; capability-gate ÇAĞRILMAZ (create gate'siz)", async () => {
+  it("başarılı create → DEBTOR_CREATE audit (kayıtla aynı işlemde); actor auth-context'ten; capability-gate ÇAĞRILMAZ (create gate'siz)", async () => {
     const { svc, audit, officeApproval } = buildHarness();
 
     await svc.create(TENANT, { type: "INDIVIDUAL", firstName: "Ali", lastName: "Veli", tckn: RAW_TCKN } as any, {
       userId: "u1",
     });
 
-    expect(audit.log).toHaveBeenCalledTimes(1);
-    const call = audit.log.mock.calls[0][0];
+    expect(audit.logInTransaction).toHaveBeenCalledTimes(1);
+    const call = audit.logInTransaction.mock.calls[0][1];
     expect(call.tenantId).toBe(TENANT);
     expect(call.action).toBe("DEBTOR_CREATE");
     expect(call.entityType).toBe("DEBTOR");
@@ -79,7 +79,7 @@ describe("DebtorService.create — Task D1A DEBTOR_CREATE audit", () => {
 
     await svc.create(TENANT, { type: "INDIVIDUAL", firstName: "Ali", lastName: "Veli", tckn: RAW_TCKN } as any);
 
-    const call = audit.log.mock.calls[0][0];
+    const call = audit.logInTransaction.mock.calls[0][1];
     expect(call.userId).toBeUndefined();
   });
 
@@ -90,7 +90,7 @@ describe("DebtorService.create — Task D1A DEBTOR_CREATE audit", () => {
       userId: "u1",
     });
 
-    expect(JSON.stringify(audit.log.mock.calls[0][0])).not.toContain(RAW_TCKN);
+    expect(JSON.stringify(audit.logInTransaction.mock.calls[0][1])).not.toContain(RAW_TCKN);
   });
 });
 

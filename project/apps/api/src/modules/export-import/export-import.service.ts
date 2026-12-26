@@ -8,7 +8,7 @@ import * as PDFDocument from "pdfkit";
 import { addressRows } from "@/common/f03-read-fields";
 import { computeDebtorMissingFields } from "../debtor/debtor.service"; // PR-D5-e: eksik bilgi sayısı
 import { defaultDebtorAddress } from "../debtor/address-verification-basis";
-import { writableDebtorWhere } from "../debtor/debtor-case-view-scope.guard";
+import { debtorScopeWhere } from "../debtor/debtor-case-view-scope.guard";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
 import { AuditService } from "../audit/audit.service";
 import { genericExportCaseScope, genericExportClientNames } from './generic-export-access';
@@ -554,7 +554,7 @@ export class ExportImportService {
    */
   private async getDebtorsForExport(tenantId: string, filters: DebtorExportFilters | undefined, actorUserId: string | undefined, format: "XLSX" | "PDF") {
     const visibleCase = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
-    const where: any = { tenantId, ...(visibleCase ? { AND: [writableDebtorWhere(tenantId, visibleCase)] } : {}) };
+    const where: any = { tenantId, ...(visibleCase ? { AND: [await debtorScopeWhere(this.prisma, tenantId, actorUserId, visibleCase)] } : {}) };
     const search = filters?.search?.trim();
     if (search) {
       where.OR = [

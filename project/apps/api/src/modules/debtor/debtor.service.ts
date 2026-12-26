@@ -24,7 +24,8 @@ import { computeAddressHash, findOrCreateDebtorAddress } from "@/common/address-
 import { isValidTckn, isValidVkn } from "@/common/identity-validation.util";
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
 import { AddressService, type CreateAddressDto } from "./address.service";
-import { writableDebtorWhere } from "./debtor-case-view-scope.guard";
+import { DEBTOR_REVIEW_REQUIRED, debtorReviewRequired } from "./debtor-case-binding";
+import { debtorScopeWhere } from "./debtor-case-view-scope.guard";
 import {
   DEBTOR_IDENTITY_FIELDS, DEBTOR_IDENTITY_TX_OPTIONS, debtorDateInput, debtorIdentityOf, debtorIdentityWhere, lockDebtorIdentitiesInTx, lockDebtorNameInTx,
   type DebtorIdentity,
@@ -469,7 +470,22 @@ export class DebtorService {
   /** FINAL R04 8-A — aktöre görünen dosya ve borçlu süzgeci; bayrak kapalı → undefined (ek sorgu yok). */
   private async debtorViewScope(tenantId: string, actorUserId: string | undefined) {
     const visibleCase = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
-    return visibleCase ? { visibleCase, debtor: writableDebtorWhere(tenantId, visibleCase) } : undefined;
+    return visibleCase ? { visibleCase, debtor: await debtorScopeWhere(this.prisma, tenantId, actorUserId, visibleCase) } : undefined;
+  }
+
+  /**
+   * Borçlu süzgecini her çağrıda yeniden hesaplar: mükerrer denetimi kimlik / ad kilidi altında yinelenirken, kilidi bekleten isteğin az önce
+   * açtığı borçlu da aktörün "kaydı açan" kümesinde görünmelidir. Aktör yok ya da bayrak kapalı → undefined.
+   */
+  private async debtorWriteScope(tenantId: string, actor: AuditActor | undefined) {
+    const visibleCase = actor ? await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actor.userId) : undefined;
+    return async (client: Prisma.TransactionClient) => (visibleCase ? debtorScopeWhere(client, tenantId, actor!.userId, visibleCase) : undefined);
+  }
+
+  /** R06b S25 — aktöre görünmeyen borçlunun kimliğiyle çakışan yazma: aktör nötr yanıt alır, çakışan kayıt denetim izine yazılır. */
+  private async hiddenDuplicateRefusal(tenantId: string, debtorId: string, operation: "CREATE" | "UPDATE", userId: string | undefined) {
+    await this.audit.log({ tenantId, action: DEBTOR_REVIEW_REQUIRED, entityType: "DEBTOR", entityId: debtorId, userId, metadata: { operation } });
+    return debtorReviewRequired();
   }
 
   /**
@@ -748,18 +764,10 @@ export class DebtorService {
     // Check for duplicates (KESİN kimlik: TCKN/VKN/DETSİS/muris TCKN) → exact duplicate engellenir.
     // FINAL R04 8-A: aktör verildiyse mevcut kayıt bilgisi yalnız görebildiği borçlu için döner. Aktörsüz çağrı (dosya açılışının satır içi
     // borçlusu) kimlik numarasıyla mevcut kaydı yeniden kullanır; yanıta borçlu bilgisi koymaz.
-    const scope = actor ? await this.debtorViewScope(tenantId, actor.userId) : undefined;
+    const visibleDebtor = await this.debtorWriteScope(tenantId, actor);
     const assertIdentityFree = async (client: Prisma.TransactionClient) => {
-      const duplicate = await this.findDuplicateInScope(tenantId, identity, scope?.debtor, undefined, client);
-      if (duplicate?.outsideViewScope) {
-        // Görünmeyen kaydın kimliği (id) de verilmez: kayda kimlik numarasıyla başvurulur (resolveIdentityReferences).
-        throw new ConflictException({
-          code: "DUPLICATE_IDENTITY",
-          message:
-            "Bu kimlik numarası büroda kayıtlı bir borçluya ait, ancak kayıt görünüm kapsamınızda değil. Yeni kayıt açılmadı. Borçluyu bir dosyaya eklemek için dosya açma ekranında \"Yeni Borçlu\" ile aynı kimlik numarasını girip kayıtlı borçluyla devam edin.",
-          outsideViewScope: true,
-        });
-      }
+      const duplicate = await this.findDuplicateInScope(tenantId, identity, await visibleDebtor(client), undefined, client);
+      if (duplicate?.outsideViewScope) throw await this.hiddenDuplicateRefusal(tenantId, duplicate.id, "CREATE", actor?.userId);
       if (duplicate) {
         throw new ConflictException({
           code: "DUPLICATE_IDENTITY",
@@ -781,7 +789,7 @@ export class DebtorService {
       const similar = all
         .filter((d) => normalizePersonName(d.name) === reviewName)
         .map((d) => ({ id: d.id, name: d.name }));
-      const candidates = await this.debtorsInScope(similar, scope?.debtor, client);
+      const candidates = await this.debtorsInScope(similar, await visibleDebtor(client), client);
       similarNameOutsideScope = candidates.length < similar.length; // kullanıcıya söylenmez, denetim izine yazılır
       if (candidates.length > 0) {
         throw new ConflictException({
@@ -878,6 +886,7 @@ export class DebtorService {
     });
     // Kilit + kilit altında denetim (kimlikli kayıtta kimlik, kimliksizde ad) + yazma TEK işlemde: eşzamanlı istek denetimi atlayamaz.
     const lockedWrite = async (tx: Prisma.TransactionClient) => {
+      if (!Object.keys(identity).length && !lockName) return write(tx);
       await lockDebtorIdentitiesInTx(tx, tenantId, Object.values(identity));
       await assertIdentityFree(tx);
       if (lockName) {
@@ -886,29 +895,21 @@ export class DebtorService {
       }
       return write(tx);
     };
-    const debtor = !Object.keys(identity).length && !lockName
-      ? await write(db)
-      : txCtx
-        ? await lockedWrite(txCtx.tx)
-        : await this.prisma.$transaction(lockedWrite, DEBTOR_IDENTITY_TX_OPTIONS);
-
-    // Task D1A: DEBTOR_CREATE audit (aktör YALNIZ auth context'ten; body/dto'dan türetilmez).
-    // create() KENDİ transaction'ına sarılı DEĞİL (mevcut davranış korunur) → standalone log().
-    // DAR ATOMİKLİK: ortak transaction verildiyse audit AYNI transaction'a yazılır (logInTransaction
-    // hata YUTMAZ → audit yazılamazsa borçlu satırı da geri alınır); aksi hâlde eski log() davranışı.
-    const debtorCreateAudit = {
-      tenantId,
-      action: 'DEBTOR_CREATE',
-      entityType: 'DEBTOR',
-      entityId: debtor.id,
-      userId: actor?.userId,
-      metadata: { fieldDiff: buildDebtorFieldDiff(null, debtor), ...(similarNameOutsideScope ? { similarNameOutsideScope } : {}) },
-    } as const;
-    if (txCtx) {
-      await this.audit.logInTransaction(txCtx.tx, { ...debtorCreateAudit });
-    } else {
-      await this.audit.log({ ...debtorCreateAudit });
-    }
+    // Task D1A: DEBTOR_CREATE audit (aktör YALNIZ auth context'ten; body/dto'dan türetilmez). R06b S25: dosyasız borçluyu görme yetkisi bu
+    // izden okunduğu için iz her yolda kayıtla AYNI işlemde yazılır; iz yazılamazsa (logInTransaction hata YUTMAZ) borçlu satırı da kalmaz.
+    const writeWithTrail = async (tx: Prisma.TransactionClient) => {
+      const row = await lockedWrite(tx);
+      await this.audit.logInTransaction(tx, {
+        tenantId,
+        action: 'DEBTOR_CREATE',
+        entityType: 'DEBTOR',
+        entityId: row.id,
+        userId: actor?.userId,
+        metadata: { fieldDiff: buildDebtorFieldDiff(null, row), ...(similarNameOutsideScope ? { similarNameOutsideScope } : {}) },
+      });
+      return row;
+    };
+    const debtor = txCtx ? await writeWithTrail(txCtx.tx) : await this.prisma.$transaction(writeWithTrail, DEBTOR_IDENTITY_TX_OPTIONS);
 
     // PR-D4c: completeness görevini senkronla (best-effort).
     // DAR ATOMİKLİK: MEVCUT commit-sonrası iş → transaction'a taşınmaz, dış transaction commit
@@ -956,7 +957,7 @@ export class DebtorService {
       this.validateIdentityFormat(newType as DebtorType, { tckn: dto.tckn, vkn: dto.vkn });
     }
 
-    const scope = actor ? await this.debtorViewScope(tenantId, actor.userId) : undefined; // FINAL R04 8-A
+    const visibleDebtor = await this.debtorWriteScope(tenantId, actor); // FINAL R04 8-A
 
     // Check for duplicates if identity number is changing. Numarası DEĞİŞMEYEN düzenleme denetlenmez: form kimliği her kayıtta yollar ve
     // mevcut verideki mükerrer kayıtların telefonu / adresi de düzenlenebilmelidir; yeni mükerrerlik doğmaz.
@@ -965,13 +966,14 @@ export class DebtorService {
     for (const field of DEBTOR_IDENTITY_FIELDS) if (given[field] && given[field] !== current[field]) changing[field] = given[field];
     const identityChanging = Object.keys(changing).length > 0;
     const assertIdentityFree = async (client: Prisma.TransactionClient) => {
-      const duplicate = await this.findDuplicateInScope(tenantId, changing, scope?.debtor, id, client);
+      const duplicate = await this.findDuplicateInScope(tenantId, changing, await visibleDebtor(client), id, client);
+      if (duplicate?.outsideViewScope) throw await this.hiddenDuplicateRefusal(tenantId, duplicate.id, "UPDATE", actor?.userId);
       if (duplicate) {
         throw new ConflictException({
           // PR-U2: create ile tutarlı code (frontend yapısal ayırt etsin). confirmSimilarNameUpdate GEÇMEZ.
           code: "DUPLICATE_IDENTITY",
           message: "Bu kimlik numarasına sahip başka bir borçlu mevcut",
-          ...(duplicate.outsideViewScope ? { outsideViewScope: true } : { existingDebtor: duplicate }),
+          existingDebtor: duplicate,
         });
       }
     };
@@ -1030,7 +1032,7 @@ export class DebtorService {
       });
       const candidatesU = await this.debtorsInScope(
         allU.filter((d) => normalizePersonName(d.name) === wantNameU).map((d) => ({ id: d.id, name: d.name })),
-        scope?.debtor
+        await visibleDebtor(this.prisma)
       );
       if (candidatesU.length > 0) {
         throw new ConflictException({
@@ -1665,7 +1667,8 @@ export class DebtorService {
   async checkDuplicate(tenantId: string, dto: CheckDuplicateDto, actorUserId?: string) {
     const scope = await this.debtorViewScope(tenantId, actorUserId); // FINAL R04 8-A
     const duplicate = await this.findDuplicateInScope(tenantId, debtorIdentityOf(dto), scope?.debtor);
-    if (duplicate?.outsideViewScope) return { isDuplicate: true, existingDebtor: null, outsideViewScope: true };
+    // R06b S25: görünmeyen kayıt, kayıt yokmuş gibi yanıtlanır (varlığı açıklanmaz); ikinci kayıt yine POST /debtors denetiminde engellenir.
+    if (duplicate?.outsideViewScope) return { isDuplicate: false, existingDebtor: null };
     return {
       isDuplicate: !!duplicate,
       existingDebtor: duplicate,
@@ -1674,7 +1677,7 @@ export class DebtorService {
 
   /**
    * Mükerrer kimlik denetimi büronun tamamına bakar (ikinci kayıt açılmasın); sonuç aktörün kapsamına göre daraltılır (FINAL R04 8-A):
-   * görünen kayıt varsa o döner, yalnız görünmeyen kayıt varsa id / ad / tür / kimlik no'suz işaret döner.
+   * görünen kayıt varsa o döner; yalnız görünmeyen kayıt varsa işaret ve id döner. Bu id yanıta KONMAZ, yalnız denetim izine yazılır.
    */
   private async findDuplicateInScope(
     tenantId: string,
@@ -1687,7 +1690,7 @@ export class DebtorService {
     if (!duplicate) return null;
     if (!visibleDebtor) return { ...duplicate, outsideViewScope: undefined };
     const shown = await this.checkDuplicateInternal(tenantId, identity, excludeId, db, visibleDebtor);
-    return shown ? { ...shown, outsideViewScope: undefined } : { outsideViewScope: true as const };
+    return shown ? { ...shown, outsideViewScope: undefined } : { id: duplicate.id, outsideViewScope: true as const };
   }
 
   private async debtorsInScope<T extends { id: string }>(

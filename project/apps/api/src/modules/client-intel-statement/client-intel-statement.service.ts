@@ -6,7 +6,7 @@ import {
   SupersedeClientIntelStatementDto,
 } from './dto/client-intel-statement.dto';
 import { AuditService } from '../audit/audit.service';
-import { writableDebtorWhere } from '../debtor/debtor-case-view-scope.guard';
+import { debtorScopeWhere } from '../debtor/debtor-case-view-scope.guard';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 
 /**
@@ -65,7 +65,7 @@ export class ClientIntelStatementService {
     const caseItem = await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { id: true } });
     if (!caseItem) throw new NotFoundException('Takip bulunamadı');
 
-    const debtor = await this.prisma.debtor.findFirst({ where: { id: dto.debtorId, ...(visibleCase ? writableDebtorWhere(tenantId, visibleCase) : { tenantId }) }, select: { id: true } });
+    const debtor = await this.prisma.debtor.findFirst({ where: { id: dto.debtorId, ...(await debtorScopeWhere(this.prisma, tenantId, userId, visibleCase)) }, select: { id: true } });
     if (!debtor) throw new NotFoundException('Borçlu bulunamadı');
 
     // 40-2: debtor↔case ilişkisi SOFT — bulunamasa da kayıt reddedilmez (cross-case yok, esnek bağ).

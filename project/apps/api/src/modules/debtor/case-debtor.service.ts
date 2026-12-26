@@ -21,7 +21,7 @@ import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/
 import type { AuditActor } from "@/modules/client/client.service";
 import { buildCaseDebtorFieldDiff } from "./case-debtor-audit.util";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
-import { assertHiddenDebtorsIdentified, CASE_DEBTOR_BOUND_OUTSIDE_VIEW_SCOPE, resolveIdentityReferences } from "./debtor-case-binding";
+import { assertDebtorsInViewScope, resolveIdentityReferences } from "./debtor-case-binding";
 
 const ALREADY_IN_CASE_MESSAGE = "Bu borçlu zaten bu takipte aynı rolle mevcut";
 
@@ -124,9 +124,8 @@ export class CaseDebtorService {
       throw new NotFoundException("Takip bulunamadı");
     }
 
-    // FINAL R04 8-A: görünmeyen kayıtlı borçluya id'siyle değil, kimlik numarasıyla başvurulur.
     const visibleCase = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
-    const references = await resolveIdentityReferences(this.prisma, tenantId, [input], visibleCase);
+    const references = await resolveIdentityReferences(this.prisma, tenantId, actorUserId, [input], visibleCase);
     const dto: AddDebtorToCaseDto = { ...input, debtorId: references.get(input.debtorId) ?? input.debtorId };
 
     // Verify debtor belongs to tenant
@@ -139,8 +138,7 @@ export class CaseDebtorService {
       throw new NotFoundException("Borçlu bulunamadı");
     }
 
-    // FINAL R04 8-A: görünmeyen borçlu ancak kimlik numarası bilinerek bağlanır (yoksa var olmayan borçluyla aynı 404).
-    const boundOutsideScope = (await assertHiddenDebtorsIdentified(this.prisma, tenantId, [dto], visibleCase)).length > 0;
+    await assertDebtorsInViewScope(this.prisma, tenantId, actorUserId, [dto.debtorId], visibleCase); // R06b S25
 
     // Check if debtor already exists in case with same role
     const existing = await this.prisma.caseDebtor.findFirst({
@@ -162,7 +160,8 @@ export class CaseDebtorService {
 
     await this.assertSelectedAddressBelongsToDebtor(dto.debtorId, dto.selectedAddressId);
 
-    const create = (db: Prisma.TransactionClient) => db.caseDebtor.create({
+    // TODO: If prepareNotification is true, create notification record
+    return withCaseDebtorAddressFields(await this.prisma.caseDebtor.create({
       data: {
         caseId,
         debtorId: dto.debtorId,
@@ -183,19 +182,7 @@ export class CaseDebtorService {
         debtor: { include: { debtorAddresses: true } },
         selectedAddress: true,
       },
-    }).catch(rethrowCaseDebtorConflict);
-
-    // TODO: If prepareNotification is true, create notification record
-
-    if (!boundOutsideScope) return withCaseDebtorAddressFields(await create(this.prisma));
-    return this.prisma.$transaction(async (tx) => {
-      const caseDebtor = await create(tx);
-      await this.audit.logInTransaction(tx, {
-        tenantId, action: CASE_DEBTOR_BOUND_OUTSIDE_VIEW_SCOPE, entityType: "CASE", entityId: caseId, userId: actorUserId,
-        metadata: { debtorIds: [dto.debtorId] },
-      });
-      return withCaseDebtorAddressFields(caseDebtor);
-    });
+    }).catch(rethrowCaseDebtorConflict));
   }
 
   /// <remarks>
