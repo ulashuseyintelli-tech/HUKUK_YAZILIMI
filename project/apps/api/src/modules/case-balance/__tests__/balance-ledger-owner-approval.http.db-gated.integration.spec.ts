@@ -296,7 +296,7 @@ describeAdvanceDb('R06b — sahip ataması belge ve ikinci kişi ister', () => {
       expect([(await ownersOf(ledgerId)).length, (await requests()).map((r) => r.status)]).toEqual([0, ['REJECTED']]);
     });
 
-    it.each(['başka atama yazıldı', 'evrak silindi', 'talep edenin yetkisi kalktı', 'talep edenin dosya erişimi kalktı', 'müvekkil dosyadan çıkarıldı'] as const)('talepten sonra %s: onay sahip yazmaz, talep bekler', async (change) => {
+    it.each(['başka atama yazıldı', 'evrak silindi', 'talep edenin yetkisi kalktı', 'talep edenin dosya erişimi kalktı', 'talep edenin masraf erişimi kalktı', 'müvekkil dosyadan çıkarıldı'] as const)('talepten sonra %s: onay sahip yazmaz, talep bekler', async (change) => {
       const ledgerId = await t.legacy(500);
       await t.addB();
       const documentRef = await t.evidence();
@@ -309,10 +309,19 @@ describeAdvanceDb('R06b — sahip ataması belge ve ikinci kişi ister', () => {
         await t.grantView(await t.secondPartner(), CASE_VIEW_ALL_KEY);
         process.env[CASE_VIEW_SCOPE_FLAG] = 'true';
       }
+      if (change === 'talep edenin masraf erişimi kalktı') {
+        const partner = await t.secondPartner();
+        await t.grantView(partner, EXPENSE_VIEW_ALL_KEY);
+        await t.db.caseLawyer.deleteMany({ where: { caseId: t.w.caseId } });
+        await t.db.expenseRequest.updateMany({ where: { tenantId: t.w.tenantId }, data: { createdById: partner, approvedById: null } });
+        process.env[EXPENSE_VIEW_SCOPE_FLAG] = 'true';
+        expect((await t.requestOwner(ledgerId, t.a)).body.code).toBe('EXPENSE_VIEW_SCOPE_CASE_BALANCE'); // yeni talep de açamaz
+      }
       if (change === 'müvekkil dosyadan çıkarıldı') await t.db.caseClient.delete({ where: { id: t.linkB } });
       const before = await t.snapshot();
       const res = await t.approve(id);
       delete process.env[CASE_VIEW_SCOPE_FLAG];
+      delete process.env[EXPENSE_VIEW_SCOPE_FLAG];
       expect(res.status).toBeGreaterThanOrEqual(400);
       if (change.startsWith('talep edenin')) {
         expect([res.status, res.body.code]).toEqual([409, 'OFFICE_APPROVAL_REQUESTER_NOT_AUTHORIZED']);

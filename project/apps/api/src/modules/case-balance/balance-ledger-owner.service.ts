@@ -5,6 +5,7 @@ import { readOnlyRefusal } from '../../common/f03-read.guard';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { assertCaseBalanceExpensesVisible } from '../client-settlement/expense-visibility';
 import { sharedCaseAdvanceRefusal } from '../client-settlement/shared-case-advance';
 import { ledgerAssignRefusal, loadCaseOwnership, lockCaseOwnership } from '../client-statement/client-statement-case-ownership';
 import {
@@ -181,6 +182,7 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
     await requireRequesterAuthority(async () => {
       await assertAdvanceActor(tx, tenantId, userId);
       await requireCaseViewScope(this.caseViewScope)?.assertCaseVisible(tenantId, userId, saved.caseId);
+      await assertCaseBalanceExpensesVisible(tx, this.caseViewScope, tenantId, userId, saved.caseId); // Y-76: talepteki kapı onayda da aranır
     });
     const { intent, createdAt, current } = await this.prepare(tx, tenantId, saved.caseId, ledgerId, {
       clientId: saved.clientId, reason: saved.reason, documentRef: saved.documentId, offsetReviewed: saved.unattributedOffset,
