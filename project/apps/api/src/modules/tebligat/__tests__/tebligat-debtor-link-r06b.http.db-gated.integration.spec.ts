@@ -312,4 +312,12 @@ describeDb("FINAL R06b S21 — ekrandan açılan tebligatın borçlusu ve incele
     const occurrences = await db.serviceOccurrence.findMany({ where: { sourceTebligatId: id } });
     expect(new Set(occurrences.map((row) => row.occurredOn.toISOString().slice(0, 10)))).toEqual(new Set(["2026-07-22"]));
   });
+
+  it("MERNİS adresinden de dönünce ilan yolu kendiliğinden önerilmez (K5)", async () => {
+    const t = await world();
+    const id = await t.old({ caseDebtorId: t.caseDebtorId });
+    const { body } = await t.result(id, { pttResult: "TASINMIS", ilanDate: undefined });
+    expect(body.message).not.toMatch(/[iİ]lan/);
+    expect((await t.row(id)).nextAction).toBe("ILANEN_TEBLIGAT");
+  });
 });

@@ -337,7 +337,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
                     {teb.nextAction && teb.nextAction !== "TEBLIG_TAMAMLANDI" && (
                       <div className="text-xs text-amber-600 mt-1">
                         {teb.nextAction === "MERNIS_TEBLIGAT" && "→ MERNİS'e git"}
-                        {teb.nextAction === "ILANEN_TEBLIGAT" && "→ Ilanen tebligat"}
+                        {teb.nextAction === "ILANEN_TEBLIGAT" && "→ Tebligat yolunu avukat belirlesin"}
                         {teb.nextAction === "BEKLE" && "⏳ Bekliyor"}
                       </div>
                     )}

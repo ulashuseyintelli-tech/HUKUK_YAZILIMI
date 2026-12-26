@@ -1129,7 +1129,7 @@ export class TebligatService {
       case TebligatNextAction.MERNIS_TEBLIGAT:
         return "Bilinen adrese tebligat başarısız oldu. MERNİS adresine tebligat değerlendirilmelidir; TK 21/2 uygulanabilirliği adres kaydındaki karara bağlıdır.";
       case TebligatNextAction.ILANEN_TEBLIGAT:
-        return "MERNİS adresine de tebligat yapılamadı. İlanen tebligat başlatılmalıdır.";
+        return "MERNİS adresine de tebligat yapılamadı. Sonraki tebligat yolunu avukat belirlesin."; // teyide kadar yol önerilmez (R06b S21 K5)
       case TebligatNextAction.TEBLIG_TAMAMLANDI:
         return "Tebligat başarıyla tamamlandı.";
       case TebligatNextAction.YENI_ADRES_ARA:

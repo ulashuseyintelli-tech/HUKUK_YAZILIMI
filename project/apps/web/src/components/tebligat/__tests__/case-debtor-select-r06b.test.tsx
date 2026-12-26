@@ -99,16 +99,18 @@ describe("canlı dosya ekranı", () => {
     expect(post.mock.calls[0][0]).toMatch(url);
   });
 
-  it("borçlusu kayıtlı tebligatta sorulmaz", async () => {
-    rows = [{ ...OLD, caseDebtorId: "cd1" }];
+  it("borçlusu kayıtlı tebligatta sorulmaz; ilan yolu düğme ya da öneri diye yazılmaz (K5)", async () => {
+    rows = [{ ...OLD, caseDebtorId: "cd1", nextAction: "ILANEN_TEBLIGAT" }];
     await open(/PTT Sonucu Gir/);
     expect(api.getCaseDebtors).not.toHaveBeenCalled();
+    expect(screen.getByText("Tebligat yolunu avukat belirlesin")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/[iİ]lanen tebligat/i);
   });
 });
 
 describe("sekmeli dosya ekranı", () => {
-  it("yeni tebligatta ve eski tebligatın sonucunda borçlu seçtirir", async () => {
-    vi.spyOn(api, "getTebligatsByCase").mockResolvedValue([OLD] as never);
+  it("yeni tebligatta ve eski tebligatın sonucunda borçlu seçtirir; ilan yolu önermez", async () => {
+    vi.spyOn(api, "getTebligatsByCase").mockResolvedValue([OLD, { ...OLD, id: "t2", nextAction: "ILANEN_TEBLIGAT", status: "IADE_GELDI" }] as never);
     vi.spyOn(api, "getTebligatSummary").mockResolvedValue(null as never);
     const create = vi.spyOn(api, "createTebligat").mockResolvedValue({} as never);
     const record = vi.spyOn(api, "recordPttResult").mockResolvedValue({ message: "" } as never);
@@ -119,6 +121,8 @@ describe("sekmeli dosya ekranı", () => {
     fill(form);
     fireEvent.submit(form);
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ caseDebtorId: "cd2" })));
+    expect(document.body.textContent).toContain("Tebligat yolunu avukat belirlesin");
+    expect(document.body.textContent).not.toMatch(/[iİ]lanen tebligat/i);
 
     fireEvent.click(await screen.findByTitle("PTT Sonucu Gir"));
     fireEvent.change(await screen.findByLabelText(/^Borçlu \*/), { target: { value: "cd1" } });

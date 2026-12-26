@@ -85,7 +85,7 @@ const PttResultLabels: Record<string, string> = {
 // Sonraki Adım Etiketleri
 const NextActionLabels: Record<string, string> = {
   MERNIS_TEBLIGAT: "MERNİS'e Tebligat Çıkar",
-  ILANEN_TEBLIGAT: "İlanen Tebligat Başlat",
+  ILANEN_TEBLIGAT: "Tebligat yolunu avukat belirlesin", // teyide kadar yol önerilmez (R06b S21 K5)
   TEBLIG_TAMAMLANDI: "Tebliğ Tamamlandı",
   YENI_ADRES_ARA: "Yeni Adres Araştır",
   BEKLE: "Süre Bekleniyor",
