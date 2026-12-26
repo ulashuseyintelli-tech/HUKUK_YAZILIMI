@@ -40,6 +40,7 @@ import { FactStoreService } from './factstore.service';
 import { maskPhone } from '../../../common/pii-mask.util';
 import { NonRetryableOutboxError } from './non-retryable-outbox.error';
 import { resolveOutboxActionOwnership } from './outbox-action-ownership';
+import { PredefinedOutboxSkip, resolvePredefinedOutboxSkip } from './outbox-predefined-skips';
 import {
   getIcrabotOutboxMaxAttempts,
   getIcrabotOutboxRetryBaseMs,
@@ -101,7 +102,10 @@ export interface ActionDispatchResult {
   retryScheduled?: boolean;
   deadLettered?: boolean;
   feedbackWritten?: boolean;
+  /** Satır alınamadı (başka işçide ya da zaten kapalı). Gerekçeli atlama DEĞİLDİR; o `predefinedSkip`tir. */
   skipped?: boolean;
+  /** S40: olay, kapalı listedeki gerekçeyle atlandı; kayıt dosya çizelgesindedir. */
+  predefinedSkip?: { reason: string; effectCompletedAt: string };
 }
 
 export interface LockInfo {
@@ -227,7 +231,9 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
     }
 
     const handler = this.handlers.get(action.actionType);
-    if (!handler) {
+    // S40: kayıtlı işleyici her zaman önceliklidir; atlama yalnız işleyicisi olmayan ve kapalı listede bulunan tür içindir.
+    const predefinedSkip = handler ? null : resolvePredefinedOutboxSkip(action.actionType);
+    if (!handler && !predefinedSkip) {
       // W3-F05-OUTBOX-NO-HANDLER-POISON-DISPOSITION-R01: kayitli handler'i olmayan
       // bir action tipi, MISSING_TENANT_ID ile AYNI desen izlenerek terminal kapatilir.
       // ONCE claim (mevcut atomik CAS — claimForProcessing) alinir: aksi halde satir
@@ -329,6 +335,10 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
         error: ownership.reason,
         deadLettered: true,
       };
+    }
+
+    if (!handler) {
+      return this.completePredefinedSkip(action, effectiveTenantId, predefinedSkip!);
     }
 
     try {
@@ -476,6 +486,67 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
         };
       }
     }
+  }
+
+  /**
+   * S40: kapalı listedeki olayı gerekçesiyle kapatır. İşleyici çalışmaz, FactStore'a yazılmaz. Kayıt yazılamazsa satır
+   * tamamlanmış sayılmaz (mevcut yeniden deneme yolu); kaynak olay bulunamazsa hata kuyruğuna düşer.
+   *
+   * /// <remarks>
+   * /// Çağrıldığı yerler:
+   * /// - dispatch() → claim ve dosya sahipliği doğrulandıktan sonra
+   * /// </remarks>
+   */
+  private async completePredefinedSkip(
+    action: { id: string; caseId: string; runId: string | null; actionType: string; payload: any; attemptCount: number },
+    tenantId: string,
+    skip: PredefinedOutboxSkip,
+  ): Promise<ActionDispatchResult> {
+    const base = { actionId: action.id, actionType: action.actionType };
+    let outcome: Awaited<ReturnType<OutboxService['completePredefinedSkip']>>;
+    try {
+      outcome = await this.outbox.completePredefinedSkip({
+        actionId: action.id,
+        caseId: action.caseId,
+        tenantId,
+        runId: action.runId,
+        actionType: action.actionType,
+        eventId: action.payload?.eventId,
+        skip,
+      });
+    } catch (error: any) {
+      const failure = await this.outbox.markFailed(action.id, error.message, this.retryBaseMs);
+      return {
+        ...base,
+        success: false,
+        error: error.message,
+        retryScheduled: failure.status === 'failed',
+        deadLettered: failure.status === 'dead',
+      };
+    }
+
+    if (outcome === 'SOURCE_EVENT_NOT_FOUND') {
+      const reasonCode = 'SKIP_SOURCE_EVENT_NOT_FOUND';
+      await this.outbox.markDeadLetter(action.id, {
+        error: reasonCode,
+        reasonCode,
+        failureClass: 'NON_RETRYABLE',
+        actionType: action.actionType,
+        tenantId,
+        attempt: action.attemptCount,
+        correlationId: action.runId ?? action.id,
+      });
+      this.logger.error(
+        `Outbox action dead-lettered: ${reasonCode} (actionId=${action.id}, actionType=${action.actionType})`,
+      );
+      return { ...base, success: false, error: reasonCode, deadLettered: true };
+    }
+
+    return {
+      ...base,
+      success: true,
+      predefinedSkip: { reason: skip.reason, effectCompletedAt: skip.effectCompletedAt },
+    };
   }
 
   /**

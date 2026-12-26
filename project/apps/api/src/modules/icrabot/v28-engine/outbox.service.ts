@@ -13,8 +13,11 @@
  * - notify_client: Müvekkile bildirim
  */
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { AggregateVersionAllocator } from '../domain-event-ingest';
 import { OutboxScope, outboxScopeWhere } from './outbox-scope';
+import type { PredefinedOutboxSkip } from './outbox-predefined-skips';
 import {
   getIcrabotOutboxMaxAttempts,
   getIcrabotOutboxRetryBaseMs,
@@ -35,6 +38,19 @@ export interface OutboxStaleRecoveryResult {
   deadCount: number;
   cutoff: Date;
 }
+
+export interface CompletePredefinedSkipParams {
+  actionId: string;
+  caseId: string;
+  tenantId: string;
+  runId: string | null;
+  actionType: string;
+  /** Satırın kaynak olay kimliği (payload.eventId). */
+  eventId: unknown;
+  skip: PredefinedOutboxSkip;
+}
+
+export type PredefinedSkipOutcome = 'COMPLETED' | 'SOURCE_EVENT_NOT_FOUND';
 
 export interface CreateOutboxActionParams {
   caseId: string;
@@ -71,6 +87,7 @@ export class OutboxService {
   private readonly maxAttempts = getIcrabotOutboxMaxAttempts();
   private readonly retryBaseMs = getIcrabotOutboxRetryBaseMs();
   private readonly staleClaimMs = getIcrabotOutboxStaleClaimMs();
+  private readonly versionAllocator = new AggregateVersionAllocator();
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -260,6 +277,76 @@ export class OutboxService {
       },
     });
   }
+  /**
+   * S40: önceden tanımlı atlamayı gerekçesiyle çizelgeye yazar ve satırı kapatır — ikisi TEK işlemde.
+   *
+   * - Kaynak olay aynı dosyada aynı türle kayıtlı değilse etki kanıtsızdır; hiçbir şey yazılmaz.
+   * - Dosya kilidi altında aynı satırın atlama kaydı aranır; varsa ikincisi yazılmaz (yineleme çoğaltmaz).
+   * - Satır artık bu işçide değilse (status `sent` değil) işlem bütünüyle geri alınır.
+   *
+   * /// <remarks>
+   * /// Çağrıldığı yerler:
+   * /// - ActionHandlerService.dispatch() → işleyicisi olmayan ama kapalı atlama listesinde bulunan olay
+   * /// </remarks>
+   */
+  async completePredefinedSkip(params: CompletePredefinedSkipParams): Promise<PredefinedSkipOutcome> {
+    const { eventId } = params;
+    if (typeof eventId !== 'string' || eventId.length === 0) return 'SOURCE_EVENT_NOT_FOUND';
+    const eventType = params.actionType.slice('EVENT_PUBLISHED:'.length);
+
+    return this.prisma.$transaction(async (tx): Promise<PredefinedSkipOutcome> => {
+      const aggregateVersion = await this.versionAllocator.next(tx, params.caseId);
+      const source = await tx.icrabotTimelineEntry.findFirst({
+        where: { caseId: params.caseId, type: eventType, body: { path: ['header', 'eventId'], equals: eventId } },
+        select: { id: true },
+      });
+      if (!source) return 'SOURCE_EVENT_NOT_FOUND';
+
+      const existing = await tx.icrabotTimelineEntry.findFirst({
+        where: {
+          caseId: params.caseId,
+          type: 'OUTCOME',
+          AND: [
+            { body: { path: ['action_id'], equals: params.actionId } },
+            { body: { path: ['status'], equals: 'skipped' } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (!existing) {
+        await tx.icrabotTimelineEntry.create({
+          data: {
+            caseId: params.caseId,
+            tenantId: params.tenantId,
+            type: 'OUTCOME',
+            title: 'Olay için ayrı işlem gerekmedi',
+            severity: 'info',
+            body: {
+              action_id: params.actionId,
+              action_type: params.actionType,
+              status: 'skipped',
+              event_id: eventId,
+              reason: params.skip.reason,
+              effect_completed_at: params.skip.effectCompletedAt,
+            },
+            runId: params.runId,
+            source: 'system',
+            aggregateVersion,
+          },
+        });
+      }
+
+      const closed = await tx.icrabotOutboxAction.updateMany({
+        where: { id: params.actionId, status: 'sent' },
+        data: { status: 'done', attemptCount: { increment: 1 }, lastError: Prisma.DbNull, nextRetryAt: null },
+      });
+      if (closed.count !== 1) {
+        throw new Error(`outbox_skip_claim_lost: ${params.actionId}`);
+      }
+      return 'COMPLETED';
+    });
+  }
+
   /**
    * Action'ı başarısız olarak işaretle (retry için).
    *
