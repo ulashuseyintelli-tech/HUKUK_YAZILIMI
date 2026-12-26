@@ -12,6 +12,7 @@ import { CollectionType, type CreateCollectionDto } from '../../collection/dto/c
 import { ReceiptObjectScopeAuthorizationService } from '../../collection/receipt-object-scope-authorization.service';
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest';
 import { TBK100AllocatorService } from '../../interest-engine/allocation/tbk100-allocator.service';
+import { noAccruedInterest } from '../../../../test/interest-claim-seeds';
 import { SummaryEngineService } from '../../summary-engine/summary-engine.service';
 import { CaseService } from '../../case/case.service';
 import { legacyProjection, type ClaimLiabilityModeValue } from '../claim-liability.domain';
@@ -45,7 +46,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — eski kod uyumluluğ
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await prisma.$connect();
-    engine = new SummaryEngineService(prisma as never, new TBK100AllocatorService());
+    engine = new SummaryEngineService(prisma as never, new TBK100AllocatorService(), undefined, noAccruedInterest);
     await engine.onModuleInit();
   });
 

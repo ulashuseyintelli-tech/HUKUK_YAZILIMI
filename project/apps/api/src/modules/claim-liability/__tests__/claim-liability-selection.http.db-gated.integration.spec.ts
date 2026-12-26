@@ -16,6 +16,7 @@ import { ReceiptObjectScopeAuthorizationService } from '../../collection/receipt
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest';
 import { TBK100AllocatorService } from '../../interest-engine/allocation/tbk100-allocator.service';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
+import { noAccruedInterest } from '../../../../test/interest-claim-seeds';
 import { SummaryEngineService } from '../../summary-engine/summary-engine.service';
 import { ClaimLiabilityModule } from '../claim-liability.module';
 
@@ -72,7 +73,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — seçim, onay ve ge�
     app.useGlobalPipes(new ValidationPipe(PRODUCTION_VALIDATION_OPTIONS));
     await app.init();
     approvals = app.get(OfficeApprovalService);
-    engine = new SummaryEngineService(prisma as never, new TBK100AllocatorService());
+    engine = new SummaryEngineService(prisma as never, new TBK100AllocatorService(), undefined, noAccruedInterest);
     await engine.onModuleInit();
   });
 

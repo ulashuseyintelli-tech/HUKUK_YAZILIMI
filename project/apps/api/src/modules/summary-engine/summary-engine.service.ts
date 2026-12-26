@@ -13,6 +13,9 @@ import {
   DEFAULT_ANCILLARY_PRIORITY,
 } from '../interest-engine/allocation/tbk100-allocator.service';
 import { AncillaryType } from '../interest-engine/types/domain.types';
+import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
+import { assessAccruedInterestCoverage, type AccruedInterestCoverage } from '../interest-engine/orchestration/accrued-interest-coverage';
+import { turkeyCalendarDate } from '../../common/turkey-calendar';
 // G4a: sınıflandırma TEK OTORİTE (ikinci kopya yok). mapItemTypeToAncillary + masraf/fer'i kuralı buradan.
 import { mapItemTypeToAncillary as classifierMapAncillary, isCostItemType } from '../interest-engine/classification/claim-item-classifier';
 import { ClaimItemService } from '../claim-item/claim-item.service';
@@ -233,6 +236,7 @@ export class SummaryEngineService implements OnModuleInit {
     private readonly prisma: PrismaService,
     @Optional() private readonly tbk100Allocator?: TBK100AllocatorService,
     @Optional() private readonly claimItemService?: ClaimItemService,
+    @Optional() private readonly caseBalance?: CaseBalanceService,
   ) {}
 
   async onModuleInit() {
@@ -572,6 +576,26 @@ export class SummaryEngineService implements OnModuleInit {
   }
 
   /**
+   * YR-4 (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak): ödeme gününe kadar işlemiş faiz alacak kalemlerinde karşılanıyor mu?
+   * Faiz motoru bağlı değilse ya da hesap yapılamıyorsa karşılanmamış sayılır (mahsup bekletilir). Yalnız okur.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - SummaryEngineService.allocatePaymentToLedgerInTx() → defter yazımından önce
+   * - CasePaymentPreviewService.preview() → ödeme önizlemesi
+   * </remarks>
+   */
+  async assessAccruedInterestCoverage(
+    db: Prisma.TransactionClient,
+    tenantId: string,
+    caseId: string,
+    paymentDate: Date,
+    excludeCollectionId?: string,
+  ): Promise<AccruedInterestCoverage> {
+    return assessAccruedInterestCoverage(this.caseBalance, db, { tenantId, caseId, day: turkeyCalendarDate(paymentDate), excludeCollectionId });
+  }
+
+  /**
    * G3a — Tahsilatı KANONİK ledger'a (LedgerEntry + LedgerAllocation) dağıtır.
    * tx-AWARE: çağıranın transaction'ında çalışır (kendi $transaction'ını AÇMAZ),
    * böylece Collection create ile aynı atomik işleme girer.
@@ -584,6 +608,7 @@ export class SummaryEngineService implements OnModuleInit {
    * <remarks>
    * Production çağrı yeri:
    * - CollectionService.create() → POST /collections (G3a forward write, aynı tx ve COL-LOCK-001 altında)
+   * - CollectionService.completeHeldAllocation() → POST /cases/:id/collections/:collectionId/allocation/complete
    * </remarks>
    */
   async allocatePaymentToLedgerInTx(
@@ -629,7 +654,7 @@ export class SummaryEngineService implements OnModuleInit {
     } = {},
   ): Promise<{
     allocated: boolean;
-    reason?: 'NO_CLAIM_ITEMS' | 'LEDGER_DISABLED' | 'LIABILITY_LIMIT_EXCEEDED' | 'UNRECONCILED_REMAINDER';
+    reason?: 'NO_CLAIM_ITEMS' | 'LEDGER_DISABLED' | 'LIABILITY_LIMIT_EXCEEDED' | 'UNRECONCILED_REMAINDER' | 'ACCRUED_INTEREST_NOT_COVERED';
     ledgerEntry: any | null;
     allocations: any[];
     diagnostics: LedgerAllocationDiagnostic[];
@@ -648,7 +673,25 @@ export class SummaryEngineService implements OnModuleInit {
       plannedAllocatedAmount: number;
       excessAmount: number;
     };
+    /** reason = 'ACCRUED_INTEREST_NOT_COVERED': ölçümün sonucu. */
+    accruedInterest?: AccruedInterestCoverage;
   }> {
+    // YR-4: işlemiş faiz karşılanmadan yapılan mahsup faizi anaparaya ya da fazla ödemeye yazar. Defter kapalı ya da kalem
+    // yokken de önce bu sorulur: çağıran, durdurulan ödemede gölge dağıtımı da yazmaz.
+    const accruedInterest = await this.assessAccruedInterestCoverage(tx, tenantId, caseId, options.entryDate ?? new Date(), options.collectionId);
+    if (!accruedInterest.covered) {
+      return {
+        allocated: false,
+        reason: 'ACCRUED_INTEREST_NOT_COVERED',
+        ledgerEntry: null,
+        allocations: [],
+        diagnostics: [],
+        excludedOutstanding: 0,
+        unsafeForOverpayment: false,
+        authorityEvidence: { allocatorMode: 'NONE', runtimePersisted: null, ledgerCollectedAmount: null },
+        accruedInterest,
+      };
+    }
     if (!this.rules?.ledger_allocation?.enabled) {
       return {
         allocated: false,

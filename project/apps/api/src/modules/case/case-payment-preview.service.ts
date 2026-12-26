@@ -141,6 +141,11 @@ export class CasePaymentPreviewService {
     // K3-L (owner kararı 2026-09-28): yalnız bazı borçlulara bağlı kalem varsa ödeyen borçlu zorunlu; kalan borç
     // yalnız o borçlunun sorumlu olduğu kalemlerden (faiz hariç — borçlu bazlı kanonik bakiye ayrı iş).
     const payerScope = await this.resolvePayerScope(tenantId, caseId, currency, input.caseDebtorId);
+    // YR-4: kayıt yolu önce işlemiş faizi sorar; karşılanmıyorsa kalan tutar reddine sıra gelmez, tahsilatın tamamı bekletilir.
+    const interestHeld =
+      payerScope.status !== "PAYER_REQUIRED" && payerScope.status !== "PAYER_NOT_LIABLE" &&
+      (await this.isHeldForAccruedInterest(tenantId, caseId, asOfDate, warnings));
+    if (interestHeld) warnings.push("ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED");
     // Seçimlik sorumluluk: borçlunun kapasitesini aşan tutar kayıttan ÖNCE gösterilir. Haciz / icra dairesi kaynağında
     // aşan ödeme mahsup edilmez → açıklayıcı ENGEL (yine de gelen tahsilat kaydedilir ve tamamı bekletilir).
     const restrictedSource =
@@ -149,7 +154,7 @@ export class CasePaymentPreviewService {
     let liability: PaymentPreviewLiabilityDto | undefined;
     if (payerScope.status === "SCOPED" && payerScope.liability) {
       const excessKurus = toKurus(amount.toDecimalPlaces(2)) - payerScope.liability.capacityKurus;
-      const exceeds = payerScope.liability.shareOrCapBound && excessKurus > 0n;
+      const exceeds = !interestHeld && payerScope.liability.shareOrCapBound && excessKurus > 0n;
       liability = {
         shareOrCapBound: payerScope.liability.shareOrCapBound,
         debtorCapacityAmount: fromKurus(payerScope.liability.capacityKurus),
@@ -171,7 +176,7 @@ export class CasePaymentPreviewService {
     // (PaymentDesignation, COL/OD-19 açık). Elle girilen ödeme KAYITTAN ÖNCE açıklayıcı engelle gösterilir; haricî kaynaklı
     // gerçekleşmiş tahsilat reddedilmez, tamamı bekletilir. Hesap, kayıt yolundaki dağıtım planıyla AYNIDIR; yine de karar
     // sunucuda kayıt anında dosya kilidi altında yeniden verilir.
-    const remainder = await this.resolveUnreconcilableRemainder({
+    const remainder = interestHeld ? undefined : await this.resolveUnreconcilableRemainder({
       tenantId,
       caseId,
       payerScope,
@@ -186,6 +191,7 @@ export class CasePaymentPreviewService {
     const allocationHeld =
       payerScope.status === "PAYER_REQUIRED" ||
       payerScope.status === "PAYER_NOT_LIABLE" ||
+      interestHeld ||
       liability?.excessHandling === "ALLOCATION_HELD_LIMIT_EXCEEDED" ||
       remainder?.handling === "ALLOCATION_HELD";
 
@@ -257,6 +263,17 @@ export class CasePaymentPreviewService {
       ...(liability ? { liability } : {}),
       ...(remainder ? { remainder } : {}),
     };
+  }
+
+  /** Caller: preview(). Ölçüm yapılamazsa önizleme sonuç uydurmaz, uyarır; kayıt anında sunucu yeniden denetler. */
+  private async isHeldForAccruedInterest(tenantId: string, caseId: string, day: string, warnings: string[]): Promise<boolean> {
+    if (!this.summaryEngine) return false;
+    try {
+      return !(await this.summaryEngine.assessAccruedInterestCoverage(this.prisma, tenantId, caseId, new Date(`${day}T00:00:00.000Z`))).covered;
+    } catch {
+      warnings.push("ALLOCATION_PLAN_UNAVAILABLE");
+      return false;
+    }
   }
 
   /**

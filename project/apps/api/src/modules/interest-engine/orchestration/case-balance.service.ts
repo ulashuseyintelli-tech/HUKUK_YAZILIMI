@@ -419,6 +419,7 @@ export class CaseBalanceService {
    * - InterestEngineController.getCaseBalanceDisplay() → GET /interest-engine/case/:caseId/balance/display (backend display contract)
    * - BalanceShadowCompareService.compare() → summary-engine vs computeBalance read-only gözlem
    * - CaseService.getCalculationSummary() → GET /cases/:id/calculation-summary (canonicalShadow + additive compatibility adapter)
+   * - assessAccruedInterestCoverage() → YR-4 mahsup kararı; `excludeCollectionId` ölçülen ödemenin kendisini dışarıda bırakır
    * - ClientStatementService.loadAccruedInterest() / collectNativeClientLevel() → informational interest; E2 passes its source transaction
    * </remarks>
    */
@@ -427,6 +428,7 @@ export class CaseBalanceService {
     caseId: string,
     asOfDate: string,
     readContext?: Prisma.TransactionClient,
+    options: { excludeCollectionId?: string } = {},
   ): Promise<CaseBalanceResult> {
     const empty: CaseBalanceResult = {
       asOfDate,
@@ -483,6 +485,7 @@ export class CaseBalanceService {
           effectiveDate: true,
           sourceType: true,
           reversesLedgerEntryId: true,
+          collectionId: true,
         },
       }),
       (readContext ?? this.prisma).collection.findMany({ where: { caseId, tenantId } }),
@@ -495,7 +498,7 @@ export class CaseBalanceService {
     // K3-L: mahsubu BEKLETİLEN tahsilat (defter kaydı yok) Collection fallback'ine girmez — girseydi ödeme sayılır,
     // sonra tamamlanınca defterden bir kez daha düşerdi (çift sayım). Bekletme ayrı diagnostic olarak raporlanır.
     const heldCollectionIds = new Set(activeAllocationHolds.map((hold) => hold.collectionId));
-    const collections = allCollections.filter((c) => !heldCollectionIds.has(c.id));
+    const collections = allCollections.filter((c) => !heldCollectionIds.has(c.id) && c.id !== options.excludeCollectionId);
     // K3-L KP-7: bekletilen tahsilatın tarihi zaten okunmuş tahsilat satırından bağlanır (ek sorgu yok) — hesap tarihi
     // kapsamı ("Toplam tahsilat" ≤ asOf) için.
     const collectionDates = new Map(allCollections.map((c) => [c.id, toISO(c.date)] as [string, string | null]));
@@ -537,7 +540,7 @@ export class CaseBalanceService {
 
     // 4. Payments (G4b-1)
     const pay = mapPayments(
-      ledgerRows.map(
+      ledgerRows.filter((e) => !options.excludeCollectionId || e.collectionId !== options.excludeCollectionId).map(
         (e): LedgerPaymentRow => ({
           id: e.id,
           tenantId: e.tenantId,

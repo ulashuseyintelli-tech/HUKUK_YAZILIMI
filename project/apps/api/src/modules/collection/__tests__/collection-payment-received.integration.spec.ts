@@ -23,6 +23,7 @@ import { CollectionService } from '../collection.service';
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest';
 import { CreateCollectionDto, CollectionSource, CollectionType } from '../dto/collection.dto';
 import { CaseDebtorLifecycleGuardService } from '../../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
+import { noAccruedInterest } from '../../../../test/interest-claim-seeds';
 import { SummaryEngineService } from '../../summary-engine/summary-engine.service';
 import { TBK100AllocatorService } from '../../interest-engine/allocation/tbk100-allocator.service';
 import { AccountingJournalWriterService } from '../../accounting-journal/accounting-journal.writer';
@@ -215,6 +216,8 @@ describeIf('CollectionService — PAYMENT_RECEIVED Integration', () => {
     const summaryEngine = new SummaryEngineService(
       prisma as any,
       new TBK100AllocatorService(),
+      undefined,
+      noAccruedInterest,
     );
     await summaryEngine.onModuleInit();
     return new CollectionService(
@@ -760,6 +763,8 @@ describeIf('CollectionService — PAYMENT_RECEIVED Integration', () => {
       const summaryEngine = new SummaryEngineService(
         prisma as any,
         new TBK100AllocatorService(),
+        undefined,
+        noAccruedInterest,
       );
       await summaryEngine.onModuleInit();
       const driftSummaryEngine = {
@@ -889,6 +894,8 @@ describeIf('CollectionService — PAYMENT_RECEIVED Integration', () => {
       const summaryEngine = new SummaryEngineService(
         prisma as any,
         new TBK100AllocatorService(),
+        undefined,
+        noAccruedInterest,
       );
       await summaryEngine.onModuleInit();
       const exactMoneyService = new CollectionService(
@@ -1037,6 +1044,8 @@ describeIf('CollectionService — PAYMENT_RECEIVED Integration', () => {
       const summaryEngine = new SummaryEngineService(
         prisma as any,
         new TBK100AllocatorService(),
+        undefined,
+        noAccruedInterest,
       );
       await summaryEngine.onModuleInit();
       const rollbackService = new CollectionService(
@@ -1201,6 +1210,8 @@ describeIf('CollectionService — PAYMENT_RECEIVED Integration', () => {
       const summaryEngine = new SummaryEngineService(
         concurrencyPrisma as any,
         new TBK100AllocatorService(),
+        undefined,
+        noAccruedInterest,
       );
       await summaryEngine.onModuleInit();
       const concurrencyService = new CollectionService(

@@ -66,6 +66,17 @@ describe("DebtorLedgerBalanceCard (K3-L)", () => {
     expect(screen.getByTestId("debtor-ledger-held").textContent).toContain("250,00 TRY");
   });
 
+  it("YR-4: işleyen faiz nedeniyle bekletilen tahsilatın nedeni sade Türkçe yazılır", async () => {
+    getCaseDebtorLedgerBalances.mockResolvedValue({
+      ...result,
+      mahsubuBekleyenTahsilatlar: [{ collectionId: "col-h", tutar: 250, paraBirimi: "TRY", sebep: "ACCRUED_INTEREST_NOT_COVERED" }],
+    });
+    render(<DebtorLedgerBalanceCard caseId="case-1" caseDebtorId="cd-k" />);
+    const held = await screen.findByTestId("debtor-ledger-held");
+    expect(held.textContent).toMatch(/işleyen faizin alacak kalemlerinde karşılandığı doğrulanamadı/);
+    expect(held.textContent).not.toMatch(/ACCRUED_INTEREST/);
+  });
+
   it("K3-L tamamlama: 'Bu borçlu hesabına mahsup et' AÇIK borçlu kimliğiyle sunucuya gider; sonuç sonrası bakiye yeniden okunur", async () => {
     completeCollectionAllocation.mockResolvedValue({
       collectionId: "col-h",

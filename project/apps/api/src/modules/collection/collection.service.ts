@@ -16,6 +16,8 @@ import {
   type CaseLiabilityAllocationScope,
 } from "../claim-liability/claim-liability.reader";
 import {
+  ACCRUED_INTEREST_NOT_COVERED_HOLD_CODE,
+  ACCRUED_INTEREST_NOT_COVERED_HOLD_REASON,
   LIABILITY_LIMIT_EXCEEDED_HOLD_CODE,
   LIABILITY_LIMIT_EXCEEDED_HOLD_REASON,
   PAYMENT_ALLOCATION_COMPLETED_EVENT,
@@ -930,6 +932,8 @@ export class CollectionService {
           message:
             ledger.reason === 'LIABILITY_LIMIT_EXCEEDED'
               ? 'Ödeme, seçilen borçlunun sorumluluğunu aşıyor ve bu kaynakta aşan tutar fazla ödeme olarak ayrılamıyor; bekletme korunur.'
+              : ledger.reason === 'ACCRUED_INTEREST_NOT_COVERED'
+                ? 'Ödeme gününe kadar işleyen faizin alacak kalemlerinde karşılandığı doğrulanamadı; mahsup yapılmadı, tahsilat kaydı ve bekletme korunur.'
               : ledger.reason === 'UNRECONCILED_REMAINDER'
                 ? `Ödeme, seçilen borçlu için mevcut kurallarla mahsup edilebilen tutarı (${formatTl(ledger.unreconciled?.plannedAllocatedAmount ?? 0)}) ` +
                   `${formatTl(ledger.unreconciled?.excessAmount ?? 0)} aşıyor ve aşan tutar kalıcı fazla ödeme / bekletme kaydına alınamıyor; ` +
@@ -1439,6 +1443,32 @@ export class CollectionService {
             refuseUnreconcilableRemainder: hasUnsupportedRestrictedPaymentSignal(dto),
           },
         );
+        if (!ledger.allocated && ledger.reason === 'ACCRUED_INTEREST_NOT_COVERED') {
+          // YR-4: işlemiş faiz kalemlerde karşılanmıyor ya da hesaplanamıyor → tahsilat kaydı korunur, TAMAMI bekletilir.
+          // `allocationHold` dolu olduğundan aşağıdaki gölge ve elle dağıtım da yazılmaz.
+          allocationHold = ACCRUED_INTEREST_NOT_COVERED_HOLD_REASON;
+          allocationHoldId = await this.holdCollectionAllocationInTx(tx, {
+            tenantId,
+            caseId: dto.caseId,
+            collectionId: collection.id,
+            amount: dto.amount,
+            currency,
+            userId,
+            holdReason: allocationHold,
+            details: {
+              reasonCode: ACCRUED_INTEREST_NOT_COVERED_HOLD_CODE,
+              basis: ledger.accruedInterest?.reason ?? null,
+              asOfDate: ledger.accruedInterest?.asOfDate ?? null,
+              accruedInterest: ledger.accruedInterest?.accruedInterest ?? null,
+              claimedInterest: ledger.accruedInterest?.claimedInterest ?? null,
+              onBehalfCaseDebtorId: dto.caseDebtorId ?? null,
+            },
+          });
+          this.logger.warn(
+            `collection allocation held (case=${dto.caseId}, collection=${collection.id}, reason=${ACCRUED_INTEREST_NOT_COVERED_HOLD_CODE}, ` +
+              `basis=${ledger.accruedInterest?.reason ?? 'UNKNOWN'})`,
+          );
+        }
         if (!ledger.allocated && ledger.reason === 'UNRECONCILED_REMAINDER') {
           const allocatable = ledger.unreconciled?.plannedAllocatedAmount ?? 0;
           const excess = ledger.unreconciled?.excessAmount ?? 0;
@@ -1539,7 +1569,7 @@ export class CollectionService {
           if (settled.overpaymentId) overpaymentId = settled.overpaymentId;
           heldOverpaymentAmount = settled.heldOverpaymentAmount;
         }
-        if (!ledger.allocated && ledger.reason !== 'LIABILITY_LIMIT_EXCEEDED' && ledger.reason !== 'UNRECONCILED_REMAINDER') {
+        if (!ledger.allocated && !allocationHold) {
           this.logger.warn(
             `case has no claimItems; payment not ledger-allocated ` +
               `(case=${dto.caseId}, collection=${collection.id}, reason=${ledger.reason})`,

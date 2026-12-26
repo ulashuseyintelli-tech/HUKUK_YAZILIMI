@@ -21,6 +21,7 @@ import { RateProviderService } from '../../interest-engine/rates/rate-provider.s
 import { SegmentBuilderService } from '../../interest-engine/segments/segment-builder.service';
 import { VersionPinningService } from '../../interest-engine/version/version-pinning.service';
 import { ReportService } from '../../report/report.service';
+import { noAccruedInterest } from '../../../../test/interest-claim-seeds';
 import { SummaryEngineService } from '../../summary-engine/summary-engine.service';
 import { EXCLUDE_ALLOCATION_HELD_COLLECTIONS } from '../collection-allocation-hold';
 import { createCollectionMutationTrace } from '../collection-audit';
@@ -52,7 +53,7 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await prisma.$connect();
-    engine = new SummaryEngineService(prisma as never, new TBK100AllocatorService());
+    engine = new SummaryEngineService(prisma as never, new TBK100AllocatorService(), undefined, noAccruedInterest);
     await engine.onModuleInit();
   });
 

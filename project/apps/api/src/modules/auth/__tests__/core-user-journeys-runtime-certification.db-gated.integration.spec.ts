@@ -39,6 +39,7 @@ import { OfficeController } from '../../office/office.controller';
 import { OfficeService } from '../../office/office.service';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
 import { OfficeF01AuthorizationGuard } from '../../office-approval/office-f01-authorization.guard';
+import { noAccruedInterest } from '../../../../test/interest-claim-seeds';
 import { SummaryEngineService } from '../../summary-engine/summary-engine.service';
 import { TBK100AllocatorService } from '../../interest-engine/allocation/tbk100-allocator.service';
 import { AuthService } from '../auth.service';
@@ -796,7 +797,7 @@ describeWithDisposableDb('R01 W2 core user journeys - controlled Nest runtime an
       domainEvents,
     );
 
-    summaryEngine = new SummaryEngineService(prisma as never, new TBK100AllocatorService());
+    summaryEngine = new SummaryEngineService(prisma as never, new TBK100AllocatorService(), undefined, noAccruedInterest);
     await summaryEngine.onModuleInit();
     journalWriter = new AccountingJournalWriterService(prisma as never);
     collectionService = new CollectionService(

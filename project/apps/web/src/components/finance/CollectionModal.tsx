@@ -47,6 +47,8 @@ const PREVIEW_WARNING_LABELS: Record<string, string> = {
     "Ödeme seçilen borçlunun sorumluluğunu aşıyor; aşan tutar başka borçluya aktarılmaz, bu borçlu adına fazla ödeme olarak izlenir.",
   ALLOCATION_HELD_PAYMENT_EXCEEDS_ALLOCATABLE:
     "Tahsilat kaydedilecek; ödeme mevcut kurallarla mahsup edilebilen tutarı aşıyor ve aşan tutar kalıcı kayda alınamadığı için tahsilatın tamamı mahsup bekletilecek.",
+  ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED:
+    "Tahsilat kaydedilecek; ödeme gününe kadar işleyen faizin alacak kalemlerinde karşılandığı doğrulanamadığı için tahsilatın tamamı mahsup bekletilecek.",
   ALLOCATION_PLAN_UNAVAILABLE:
     "Mahsup planı önizlemede kurulamadı; kayıt anında sunucu aynı denetimi yeniden yapar.",
 };
@@ -643,7 +645,9 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
                 <p className="font-medium">Dağıtım önizlemesi</p>
                 {previewResult.distributionPreview.status === "BLOCKED" ? (
                   <p className="mt-1 text-amber-800" data-testid="collection-preview-distribution-blocked">
-                    {previewResult.remainder?.handling === "ALLOCATION_HELD"
+                    {previewResult.acceptance.warnings.includes("ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED")
+                      ? "Mahsup bekletileceği için dağıtım önerilmez; işleyen faizin alacak kalemlerinde karşılandığı doğrulanınca bekletilen tahsilat mahsup edilebilir."
+                      : previewResult.remainder?.handling === "ALLOCATION_HELD"
                       ? "Mahsup bekletileceği için dağıtım önerilmez; ödeme mevcut kurallarla mahsup edilebilen tutarı aştığı için mahsup yapılmaz. Alacak kalemleri ya da sorumluluk seçimi güncellenip tutar mahsup edilebilir olduğunda bekletilen tahsilat tamamlanabilir."
                       : previewResult.liability?.excessHandling === "ALLOCATION_HELD_LIMIT_EXCEEDED"
                       ? // Borçlu ZATEN seçili: bekletmenin nedeni borçlunun girilmemesi değil, sorumluluğun aşılmasıdır.
