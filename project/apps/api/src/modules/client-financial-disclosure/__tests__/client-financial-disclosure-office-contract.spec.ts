@@ -114,7 +114,8 @@ function buildPrisma(overrides?: {
       ? overrides.client
       : { id: C };
   const prisma = {
-    user: { findFirst: jest.fn().mockResolvedValue(actorResult) },
+    // `findUnique`: onay taraflarının kişi kartı (OFF/OD-11); burada kart yoktur, kişi eşitliği db-gated k1 spec'inde ölçülür.
+    user: { findFirst: jest.fn().mockResolvedValue(actorResult), findUnique: jest.fn().mockResolvedValue(null) },
     client: { findFirst: jest.fn().mockResolvedValue(clientResult) },
     caseClient: {
       findMany: jest.fn().mockResolvedValue(overrides?.caseClients ?? [{ id: CC }]),

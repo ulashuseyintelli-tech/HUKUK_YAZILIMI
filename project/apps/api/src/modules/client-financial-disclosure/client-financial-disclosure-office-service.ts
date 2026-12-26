@@ -21,6 +21,7 @@ import {
   isDisclosurePublicationEnabled,
   isDisclosureWriteEnabled,
 } from './client-financial-disclosure-activation';
+import { findDisclosureApprovalSamePerson } from './client-financial-disclosure-approval-separation';
 import {
   DISCLOSURE_APPROVER_CANDIDATE_SELECT,
   isDisclosureApproverEligible,
@@ -87,6 +88,7 @@ const OFFICE_SUMMARY_SELECT = {
   officeApprovalRequestId: true,
   officeApprovedAt: true,
   officeApprovedById: true,
+  contentApprovedById: true,
   publishedAt: true,
   supersededByVersion: { select: { id: true, status: true } },
   updatedAt: true,
@@ -180,6 +182,7 @@ export class ClientFinancialDisclosureOfficeService {
     const evidence = await loadDisclosureDeliveryEvidence(this.prisma, versions);
     const reissuable = await this.loadReissuableVersionIds(scope.tenantId, versions);
     const closedSends = await this.loadClosedSends(scope.tenantId, versions);
+    const samePerson = await this.loadSamePersonApprovalIds(scope.tenantId, versions, requests, evidence);
     const seenRoots = new Set<string>();
     const items: OfficeDisclosureSummary[] = [];
 
@@ -195,6 +198,7 @@ export class ClientFinancialDisclosureOfficeService {
           evidence.get(version.id),
           reissuable.has(version.id),
           closedSends.has(version.id),
+          samePerson.has(version.id),
         ),
       );
     }
@@ -324,11 +328,15 @@ export class ClientFinancialDisclosureOfficeService {
       version.officeApprovalRequestId,
       version.id,
     );
-    const evidence = (await loadDisclosureDeliveryEvidence(this.prisma, [version])).get(version.id);
+    const evidences = await loadDisclosureDeliveryEvidence(this.prisma, [version]);
+    const evidence = evidences.get(version.id);
+    const samePerson = (await this.loadSamePersonApprovalIds(
+      scope.tenantId, [version], new Map(request ? [[request.id, request]] : []), evidences,
+    )).has(version.id);
     const reissuable = await this.loadReissuableVersionIds(scope.tenantId, [version]);
     const closedSends = await this.loadClosedSends(scope.tenantId, [version]);
     const sendClosure = await this.sendClosure(version, resolved, closedSends.get(version.id));
-    const summary = this.summary(version, request, resolved, scope.actorUserId, evidence, reissuable.has(version.id), closedSends.has(version.id));
+    const summary = this.summary(version, request, resolved, scope.actorUserId, evidence, reissuable.has(version.id), closedSends.has(version.id), samePerson);
     const detail: OfficeDisclosureDetail = {
       ...summary,
       // Gönderimi bir kez denenmiş sürüm iptal edilmez, kapatılır; ekranda ikisi birlikte sunulmaz.
@@ -349,6 +357,7 @@ export class ClientFinancialDisclosureOfficeService {
       cancelledAt: this.iso(version.cancelledAt),
       sourceStatus: await this.sourceStatus(scope.tenantId, version),
       ...(this.clientInactive(version) ? { clientInactive: true as const } : {}),
+      ...(samePerson ? { samePersonApproval: true as const } : {}),
       sendClosure,
       correctionAmountsUnchanged: await this.correctionAmountsUnchanged(scope.tenantId, version),
     };
@@ -515,6 +524,7 @@ export class ClientFinancialDisclosureOfficeService {
     const evidence = await loadDisclosureDeliveryEvidence(this.prisma, versions);
     const reissuable = await this.loadReissuableVersionIds(scope.tenantId, versions);
     const closedSends = await this.loadClosedSends(scope.tenantId, versions);
+    const samePerson = await this.loadSamePersonApprovalIds(scope.tenantId, versions, requests, evidence);
     return this.safe({
       surface: 'OFFICE_HISTORY',
       disclosureId,
@@ -528,6 +538,7 @@ export class ClientFinancialDisclosureOfficeService {
           evidence.get(version.id),
           reissuable.has(version.id),
           closedSends.has(version.id),
+          samePerson.has(version.id),
         ),
       ),
     });
@@ -761,6 +772,7 @@ export class ClientFinancialDisclosureOfficeService {
     evidence: DisclosureDeliveryEvidence = 'UNKNOWN',
     reissuable = false,
     sendClosed = false,
+    samePerson = false,
   ): OfficeDisclosureSummary {
     const status = this.status(version.status);
     return {
@@ -776,7 +788,7 @@ export class ClientFinancialDisclosureOfficeService {
       updatedAt: this.isoRequired(version.updatedAt),
       publishedAt: this.iso(version.publishedAt),
       isCurrentEffective: this.isCurrentEffective(version),
-      actions: this.actions(status, request, version, resolved, actorUserId, evidence, reissuable),
+      actions: this.actions(status, request, version, resolved, actorUserId, evidence, reissuable, samePerson),
       ...(sendClosed ? { sendClosed: true as const } : {}),
       ...this.deliveryUnverified(version.status, evidence),
     };
@@ -824,6 +836,36 @@ export class ClientFinancialDisclosureOfficeService {
     return result;
   }
 
+  /**
+   * OFF/OD-11 — onayları ayrı kişilerden gelmediği için gönderilemeyen açık sürümler. Yayın servisinin gönderim öncesi
+   * denetiminin GÖRÜNÜRLÜK karşılığıdır (aynı yardımcı); nihai kapı odur. Servis gibi yalnız gönderilmemiş (`NONE`) ya da
+   * kesin reddedilmiş (`REJECTED`) sürüme bakar: kabul edilmiş gönderimin yayını yeni e-posta olmadan tamamlanır, sonucu
+   * belirsiz gönderim zaten kapalıdır. Aynı üç hesap için bir kez sorgulanır.
+   */
+  private async loadSamePersonApprovalIds(
+    tenantId: string,
+    versions: readonly Pick<OfficeSummaryVersion, 'id' | 'status' | 'officeApprovalRequestId' | 'officeApprovedById' | 'contentApprovedById'>[],
+    requests: ReadonlyMap<string, ApprovalRequestProjection>,
+    evidence: ReadonlyMap<string, DisclosureDeliveryEvidence>,
+  ): Promise<Set<string>> {
+    const sendable: readonly ClientFinancialDisclosureStatus[] = ['CONTENT_APPROVED', 'SEND_PENDING', 'SEND_FAILED'];
+    const checked = new Map<string, boolean>();
+    const result = new Set<string>();
+    for (const version of versions) {
+      const { officeApprovedById, contentApprovedById } = version;
+      const delivery = evidence.get(version.id);
+      if (!sendable.includes(version.status) || !officeApprovedById || !contentApprovedById || (delivery !== 'NONE' && delivery !== 'REJECTED')) continue;
+      const requesterUserId = requests.get(version.officeApprovalRequestId ?? '')?.requesterUserId ?? null;
+      const key = JSON.stringify([requesterUserId, officeApprovedById, contentApprovedById]);
+      const same = checked.get(key) ?? (await findDisclosureApprovalSamePerson(this.prisma, tenantId, {
+        requesterUserId, officeApproverUserId: officeApprovedById, contentApproverUserId: contentApprovedById,
+      })) !== null;
+      checked.set(key, same);
+      if (same) result.add(version.id);
+    }
+    return result;
+  }
+
   private actions(
     status: OfficeDisclosureStatus,
     request: ApprovalRequestProjection | undefined,
@@ -839,6 +881,7 @@ export class ClientFinancialDisclosureOfficeService {
     actorUserId: string,
     evidence: DisclosureDeliveryEvidence = 'UNKNOWN',
     reissuable = false,
+    samePerson = false,
   ): OfficeDisclosureActionCapabilities {
     const write = isDisclosureWriteEnabled();
     const publish = write && isDisclosurePublicationEnabled();
@@ -871,9 +914,9 @@ export class ClientFinancialDisclosureOfficeService {
         request.status === 'APPROVED' &&
         request.approverUserId !== null &&
         request.approverUserId === actorUserId,
-      canPublish: publish && eligible && clientActive &&
+      canPublish: publish && eligible && clientActive && !samePerson &&
         (status === 'CONTENT_APPROVED' || (status === 'SEND_PENDING' && evidence === 'NONE')),
-      canRetryPublication: publish && eligible && clientActive &&
+      canRetryPublication: publish && eligible && clientActive && !samePerson &&
         ((status === 'SEND_FAILED' && evidence === 'REJECTED') || (status === 'SEND_PENDING' && evidence === 'ACCEPTED')),
       // F09 R03 PR-3: yalnız gönderimi bekleyen (SEND_PENDING) düzeltme varken geri alma gösterilmez; servis aynı
       // durumda 409 verir (PR-1 N9). Gönderimi başarısız kalmış (SEND_FAILED) düzeltme geri almayı kilitlemez:

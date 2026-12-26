@@ -24,6 +24,10 @@ export const CLIENT_INACTIVE_REASON = 'client-inactive';
 
 /** Son denetim okuma hatasıyla tamamlanamadı: taşıyıcı çağrılmadı, müvekkilin durumu bilinmiyor. */
 export const PRE_SEND_CHECK_INCOMPLETE_REASON = 'pre-send-check-incomplete';
+export const PRE_SEND_CHECK_INCOMPLETE_MESSAGE = 'Gönderim öncesi son denetim tamamlanamadı; ileti gönderilmedi, tekrar deneyin';
+
+/** Taşıyıcı çağrılmadan önce yazılan ret nedenleri: ileti kesin çıkmamıştır. Sağlayıcı reddi ve belirsiz sonuç bu kümede yer almaz. */
+export const NEVER_REACHED_CARRIER_REASONS = [CLIENT_INACTIVE_REASON, PRE_SEND_CHECK_INCOMPLETE_REASON] as const;
 
 /**
  * Taşıyıcıdan hemen önceki etkinlik denetimi (owner kararı 3): ilk denetimden sonra, ayar okunurken ya da onay işlenirken

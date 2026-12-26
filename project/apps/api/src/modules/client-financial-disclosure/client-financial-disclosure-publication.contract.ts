@@ -144,6 +144,8 @@ export const CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_AUTHORIZATION_ERROR_CODES =
   'DISCLOSURE_PUBLICATION_NOT_ELIGIBLE',
   'DISCLOSURE_PUBLICATION_TENANT_MISMATCH',
   'DISCLOSURE_PUBLICATION_PROVIDER_NOT_PRODUCTION',
+  // OFF/OD-11: talep eden, ofis onaylayıcısı ve içerik onaylayıcısı üç ayrı kişi değil; e-posta gönderilmez.
+  'DISCLOSURE_PUBLICATION_SAME_PERSON_APPROVAL',
 ] as const;
 
 /**
@@ -333,6 +335,8 @@ function publicationMessage(code: ClientFinancialDisclosurePublicationErrorCode)
       'Publication actor is outside the disclosure tenant scope.',
     DISCLOSURE_PUBLICATION_PROVIDER_NOT_PRODUCTION:
       'Configured notification provider is not an approved production provider.',
+    DISCLOSURE_PUBLICATION_SAME_PERSON_APPROVAL:
+      'Bildirimi isteyen ile onaylayanlar üç ayrı kişi değil; e-posta gönderilmedi. Gönderim daha önce denendiyse “Gönderimi kapat”, hiç denenmediyse “Vazgeç / iptal et” ile kapatın; sonra yeni bildirim hazırlayıp ayrı kişilere onaylatın.',
     DISCLOSURE_PUBLICATION_VERSION_NOT_FOUND:
       'Disclosure version was not found in the requested tenant scope.',
     DISCLOSURE_PUBLICATION_STATUS_INVALID:

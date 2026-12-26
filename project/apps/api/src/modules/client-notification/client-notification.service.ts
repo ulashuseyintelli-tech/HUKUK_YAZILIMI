@@ -13,7 +13,7 @@ import * as nodemailer from "nodemailer";
 import { isOutboundMessagingDisabled, missingEmailProviderSettings, OUTBOUND_DISABLED_REASON, OUTBOUND_MESSAGING_DISABLED } from '../notification/outbound-messaging-switch';
 import { EMAIL_TEMPORARILY_UNAVAILABLE, SMTP_TEMPORARILY_UNAVAILABLE_REASON, SmtpDelivery } from '../notification/smtp-delivery';
 import { clientEmailRecipient } from './client-email-recipient';
-import { assertClientStillActive, CLIENT_INACTIVE, CLIENT_INACTIVE_REASON, isClientInactiveError, PRE_SEND_CHECK_INCOMPLETE_REASON } from './inactive-client';
+import { assertClientStillActive, CLIENT_INACTIVE, CLIENT_INACTIVE_REASON, isClientInactiveError, NEVER_REACHED_CARRIER_REASONS, PRE_SEND_CHECK_INCOMPLETE_REASON } from './inactive-client';
 import { ExpenseSendApprovalService, type ExpenseSendContext } from './expense-send-approval.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { isClientObjectInScope } from '../client/client-object-scope';
@@ -1011,6 +1011,8 @@ export class ClientNotificationService {
    * bırakılır; provider ağ çağrısı bu tx'in DIŞINDA yapılır. İki concurrent çağrıdan yalnız biri
    * ACQUIRED alır; diğeri EXISTING_PENDING görür (Inv-1: SENT/PENDING/FAILED üçü de EXISTING —
    * normal dispatch FAILED'ı da retry etmez, retry yalnız resend yolundan force ile).
+   * `retryNeverSent` (yalnız tebrik): taşıyıcıya hiç verilmeden reddedilmiş FAILED satır aynı kilit altında yeniden alınır.
+   * Taşıyıcıya ulaşmış ya da ulaşmış olabilecek satır (SENT, PENDING, başka nedenli FAILED) hiçbir zaman yeniden alınmaz.
    * Callers: NotificationDispatcherService.dispatch (default EMAIL), GreetingService.sendGreeting (EMAIL/SMS).
    */
   async claimNotificationSlot(
@@ -1018,6 +1020,7 @@ export class ClientNotificationService {
     userId: string,
     dto: SendEmailDto,
     channel: 'EMAIL' | 'SMS' = 'EMAIL',
+    retryNeverSent = false,
   ): Promise<NotificationClaimResult> {
     if (!dto.dedupeKey) {
       throw new BadRequestException("claimNotificationSlot: dedupeKey zorunlu");
@@ -1042,6 +1045,13 @@ export class ClientNotificationService {
         }
         if (existing.status === "SENT") return { kind: "EXISTING_SENT", notificationId: existing.id };
         if (existing.status === "PENDING") return { kind: "EXISTING_PENDING", notificationId: existing.id };
+        if (retryNeverSent) {
+          const reclaimed = await tx.clientNotification.updateMany({
+            where: { id: existing.id, tenantId, status: 'FAILED', sentAt: null, deliveredAt: null, errorMessage: { in: [...NEVER_REACHED_CARRIER_REASONS] } },
+            data: { status: 'PENDING', errorMessage: null, subject: dto.persistedSubject ?? dto.subject, body: safePersistedBody },
+          });
+          if (reclaimed.count === 1) return { kind: 'ACQUIRED', notificationId: existing.id };
+        }
         // FAILED (veya diğer terminal): normal dispatch RETRY ETMEZ (Inv-1).
         return { kind: "EXISTING_FAILED", notificationId: existing.id };
       }

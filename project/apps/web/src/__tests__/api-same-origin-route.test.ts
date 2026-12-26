@@ -86,6 +86,17 @@ describe("/api yolu — istek iç API'ye aynen taşınır", () => {
     expect(seen[0].headers.upgrade).toBeUndefined();
   });
 
+  // Next, GET / HEAD gövdesini rotaya vermez; uzunluk başlığı yine de taşınırsa API gelmeyecek baytları bekler.
+  it.each(["GET", "HEAD"] as const)("gövdesi iletilmeyen %s isteği gövde başlığı taşımaz ve asılı kalmaz", async (method) => {
+    const response = await route[method](new NextRequest("http://localhost:3002/api/x", {
+      method, headers: { "content-length": "7", "transfer-encoding": "chunked" }, signal: AbortSignal.timeout(3000),
+    }));
+    expect(response.status).toBe(200);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].headers).not.toHaveProperty("content-length");
+    expect(seen[0].headers).not.toHaveProperty("transfer-encoding");
+  });
+
   it("çerezler ayrı ayrı, özel başlıklar aynen döner; iç adres yanıtta görünmez", async () => {
     const response = await route.GET(new NextRequest("http://localhost:3002/api/x"));
     expect(response.headers.getSetCookie()).toEqual(["a=1", "b=2"]);
@@ -150,6 +161,15 @@ describe("/api yolu — istek iç API'ye aynen taşınır", () => {
     }
     expect(seen).toHaveLength(10);
     expect(connections).toBe(10);
+  });
+
+  // Çerçevesiz yazılan gövde kaybolur ya da API onu aynı bağlantıdaki İKİNCİ istek olarak okur.
+  it.each(["DELETE", "OPTIONS", "PATCH", "POST", "PUT"] as const)("uzunluğu bildirilmeyen %s gövdesi de tek istek olarak, eksiksiz gider", async (method) => {
+    const body = "GET /api/ikinci HTTP/1.1\r\nHost: x\r\n\r\n";
+    const response = await route[method](new NextRequest("http://localhost:3002/api/x", { method, body, headers: { "transfer-encoding": "chunked" } }));
+    expect(response.status).toBe(200);
+    await response.text();
+    expect(seen.map((r) => [r.method, r.url, r.body])).toEqual([[method, "/api/x", body]]);
   });
 
   it("API'nin kullandığı bütün yöntemler taşınır", () => {
