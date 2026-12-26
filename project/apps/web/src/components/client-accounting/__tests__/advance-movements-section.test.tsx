@@ -727,6 +727,14 @@ describe('Masraf avansı hareketleri', () => {
     }
   });
 
+  it('müvekkil belirleme formu tablonun değil görünen alanın enindedir: dar ekranda yatay kaydırma istemez', async () => {
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Müvekkili belirle' }));
+    const pinned = screen.getByRole('form', { name: 'Hareketin müvekkilini belirle' }).parentElement!;
+    expect(pinned).toHaveClass('sticky', 'left-2.5', 'w-[calc(100cqw-1.25rem)]');
+    expect(pinned.closest('.overflow-auto')).toHaveClass('[container-type:inline-size]');
+  });
+
   it('R06b S13: evrak yalnız dosyanın kayıtlı evrakından seçilir; onay bekleyen talep yazar; dosyada evrak yoksa nedeni görünür', async () => {
     data = { ...OWNERSHIP, rows: [{ ...OWNERSHIP.rows[0], pendingApproval: true }] };
     show();

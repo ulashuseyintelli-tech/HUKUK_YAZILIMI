@@ -122,7 +122,7 @@ export function AdvanceMovementsSection({ caseId, clientId, caseCurrency, accoun
           </p>
         ))}
         {data && (data.rows.length === 0 ? <p className="text-sm text-gray-500 py-4 text-center">Avans hareketi yok.</p> : (
-          <div className="overflow-auto border rounded-lg">
+          <div className="overflow-auto border rounded-lg [container-type:inline-size]">
             <AccountingTable head={<><th>Tarih</th><th>Tür</th><th className="text-right">Tutar</th><th>Açıklama</th><th>Müvekkil</th><th /></>}>
               {data.rows.map((row) => (
                 <MovementRow key={row.id} row={row} canWrite={data.canWrite} nameOf={nameOf} open={assigning === row.id} onOpen={() => { setNotice(''); setAssigning(row.id); }}>
@@ -168,7 +168,7 @@ function MovementRow({ row, canWrite, nameOf, open, onOpen, children }: {
           )}
         </td>
       </tr>
-      {open && <tr><td colSpan={6} className="bg-gray-50">{children}</td></tr>}
+      {open && <tr><td colSpan={6} className="bg-gray-50">{/* Tablo geniş, form görünen alan kadar: dar ekranda tablo kaysa da form yerinde kalır. */}<div className="sticky left-2.5 w-[calc(100cqw-1.25rem)]">{children}</div></td></tr>}
     </>
   );
 }
