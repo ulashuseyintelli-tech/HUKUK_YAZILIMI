@@ -492,6 +492,8 @@ src/modules/address-discovery/__tests__/address-research-read-without-write.http
 src/modules/debtor/__tests__/address-registry-verification-no-fake-success.http.db-gated.integration.spec.ts
 # FINAL R04 §3: adres dogrulamasi, hukuki uygunluk (belirlenmedi dahil), kurum yaniti ve UYAP sorgusu yenileme kurallari - gercek HTTP + disposable PostgreSQL.
 src/modules/debtor/__tests__/address-rules-r04.http.db-gated.integration.spec.ts
+# FINAL R06b S21 / S22: adres kararini gorevli avukat kaydeder, tukenen adreste yol onerilmez - gercek HTTP + disposable PostgreSQL.
+src/modules/debtor/__tests__/address-rules-r06b.http.db-gated.integration.spec.ts
 # FINAL R04 ADR-3 ikinci tur: adres kökeni kalıcı, seçim kaynağı ayrı, silinen adres geçmişi, çıktı uyarısı - gercek HTTP + disposable PostgreSQL.
 src/modules/debtor/__tests__/address-selection-origin-r04.http.db-gated.integration.spec.ts
 # FINAL R03 2-C (Y-30): kullanicinin yazdigi kaynak etiketi adresi dogrulamaz; duzenleme dogrulama durumunu degistirmez

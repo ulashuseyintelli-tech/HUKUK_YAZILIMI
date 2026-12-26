@@ -146,6 +146,9 @@ export interface AddressDTO extends AddressLegalStatus {
   confidenceScore?: number;
 }
 
+/** Adres kalmayınca verilen öneri: TK 35 / ilan yolu hukuki teyit almadan önerilmez (R06b S21 K5). */
+const ADDRESSES_EXHAUSTED = "Adresler tükendi; sonraki tebligat yolunu avukat belirlesin.";
+
 /** MERNİS / MERSİS ile gerçek bağlantı yok: doğrulama ucu bu yanıtla durur, hiçbir alan yazmaz (FINAL R03 düzeltmesi 2-C, Y-30). */
 const registryNotConnected = () =>
   new ServiceUnavailableException({
@@ -739,14 +742,9 @@ export class AddressService {
       suggestion = 'Bu adres için TK 21/2 uygulanabilir kararı kayıtlı: muhtara teslim yapılabilir.';
     } else if (nextAddress) {
       suggestion = `Sıradaki adres: ${AddressTypeLabels[nextAddress.type]} - ${nextAddress.fullText.substring(0, 50)}...`;
-    } else if (debtor.type === 'COMPANY') {
-      // For companies, suggest TK 35 (announcement)
-      shouldAnnounce = true;
-      suggestion = 'Tüm adresler tükendi. TK 35 (ilan yoluyla tebligat) önerilir.';
     } else {
-      // For individuals, suggest TK 21/2 or announcement
       shouldAnnounce = true;
-      suggestion = 'Tüm adresler tükendi. İlan yoluyla tebligat önerilir.';
+      suggestion = ADDRESSES_EXHAUSTED;
     }
 
     if (tk21_2Relevant && currentAddress.tk21_2Eligibility === 'UNDETERMINED') {
@@ -972,11 +970,7 @@ export class AddressService {
     if (chainStatus === 'DELIVERED') {
       recommendation = 'Tebligat başarıyla tamamlandı.';
     } else if (chainStatus === 'EXHAUSTED') {
-      if (debtor.type === 'COMPANY') {
-        recommendation = 'Tüm adresler tükendi. TK 35 (ilan yoluyla tebligat) uygulanmalıdır.';
-      } else {
-        recommendation = 'Tüm adresler tükendi. İlan yoluyla tebligat veya TK 21/2 değerlendirilmelidir.';
-      }
+      recommendation = ADDRESSES_EXHAUSTED;
     } else if (nextAvailable) {
       const warning = foreignAddressWarning(nextAvailable.address);
       recommendation = `Sıradaki adres: ${AddressTypeLabels[nextAvailable.address.type]}${warning ? `. ${warning}` : ''}`;

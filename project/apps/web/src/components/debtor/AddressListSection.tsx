@@ -135,7 +135,7 @@ export function AddressListSection({
       if (hasLegalCenter && !hasBranch && !hasKep) {
         return {
           type: "success",
-          message: "✓ TK m.12 uyumlu: Ticaret Sicili merkez adresi mevcut. İade halinde TK 35 uygulanabilir."
+          message: "✓ TK m.12 uyumlu: Ticaret Sicili merkez adresi mevcut. İade halinde sonraki tebligat yolunu avukat belirlesin."
         };
       }
     }
