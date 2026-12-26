@@ -3,6 +3,8 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
+  Optional,
   ServiceUnavailableException,
 } from "@nestjs/common";
 import { PrismaService } from "@/prisma/prisma.service";
@@ -16,6 +18,7 @@ import {
   LegalPriority,
   DebtorType,
   ServiceReturnReason,
+  CaseLawyerRole,
   Prisma,
 } from "@prisma/client";
 import { addressFullText, deleteDebtorAddress, editDebtorAddress, recordAddressHistory } from "./address-edit";
@@ -38,6 +41,7 @@ import type { AuditActor } from "@/modules/client/client.service";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort).
 import { DebtorCrossCaseNotificationService } from "./debtor-cross-case-notification.service";
 import { attemptsInForce } from "./service-status-history";
+import { ActingLawyerResolverService, CASE_ASSIGNMENT_COUNTED_ROLES } from "../lawyer/acting-lawyer-resolver.service";
 
 // Re-export for controller
 export type AddressRiskFlagType = AddressRiskFlag;
@@ -164,7 +168,8 @@ export class AddressService {
     private prisma: PrismaService,
     private readonly caseDebtorLifecycleGuard: CaseDebtorLifecycleGuardService,
     private readonly audit: AuditService,
-    private readonly crossCaseNotification: DebtorCrossCaseNotificationService
+    private readonly crossCaseNotification: DebtorCrossCaseNotificationService,
+    @Optional() private readonly actingLawyer?: ActingLawyerResolverService, // yoksa karar yazılamaz
   ) {}
 
   // ==================== CRUD OPERATIONS ====================
@@ -559,7 +564,35 @@ export class AddressService {
   // ==================== TEBLİGATA ELVERİŞLİLİK (ADR-3) ====================
 
   /**
-   * Adresin tebligata elverişliliği ve TK 21/2 uygulanabilirliği için gerekçeli karar yazar. Kurum yanıtı ve doğrulama bu kararı vermez;
+   * Kullanıcı, borçlunun en az bir dosyasında görevli etkin avukat mı (R06b S21 K2). Görevli: dosya sorumlusu ya da geçerli avukat
+   * ataması (CASE_ASSIGNMENT_COUNTED_ROLES); stajyer, yardımcı rolü, personel ve yönetici rolü tek başına yetmez.
+   */
+  private async isAssignedLawyer(tx: Prisma.TransactionClient, tenantId: string, debtorId: string, userId: string): Promise<boolean> {
+    const acting = await this.actingLawyer?.tryResolve({ userId, tenantId }, tx as unknown as PrismaService);
+    if (!acting?.resolved) return false;
+    const ofDebtor = { tenantId, debtors: { some: { debtorId } } };
+    const assigned = await tx.lawyer.count({
+      where: {
+        id: acting.actingLawyer.lawyerId,
+        lawyerRank: { not: "INTERN" },
+        role: { not: "INTERN" },
+        OR: [
+          { responsibleForCases: { some: ofDebtor } },
+          { caseLawyers: { some: { role: { in: [...CASE_ASSIGNMENT_COUNTED_ROLES] as CaseLawyerRole[] }, case: ofDebtor } } },
+        ],
+      },
+    });
+    return assigned > 0;
+  }
+
+  /** Karar penceresinin gösterdiği yetki bilgisi; yazma ucu aynı kuralı kendi işleminde yeniden uygular. */
+  async getEligibilityContext(tenantId: string, addressId: string, userId: string): Promise<{ canDecide: boolean }> {
+    const address = await this.findAddressWithTenantCheck(tenantId, addressId);
+    return { canDecide: await this.isAssignedLawyer(this.prisma, tenantId, address.debtorId, userId) };
+  }
+
+  /**
+   * Adresin tebligata elverişliliği ve TK 21/2 uygulanabilirliği için gerekçeli karar yazar; yalnız görevli avukat yazabilir (R06b S21 K2). Kurum yanıtı ve doğrulama bu kararı vermez;
    * önceki karar geçmişte kalır, adresin metni ya da türü değişince karar düşer (editDebtorAddress).
    */
   async decideEligibility(tenantId: string, addressId: string, dto: AddressEligibilityDto, userId: string): Promise<AddressDTO> {
@@ -591,6 +624,9 @@ export class AddressService {
 
     const cleared = !serviceEligibility && !tk21_2Eligibility;
     const updated = await this.prisma.$transaction(async (tx) => {
+      if (!(await this.isAssignedLawyer(tx, tenantId, address.debtorId, userId))) {
+        throw new ForbiddenException("Bu kararı yalnız borçlunun dosyasında görevli avukat kaydedebilir.");
+      }
       const { count } = await tx.debtorAddress.updateMany({
         where: { id: addressId, updatedAt: expectedUpdatedAt },
         data: {

@@ -73,4 +73,44 @@ describeDb("FINAL R06b — adres kuralları (gerçek HTTP + tek kullanımlık Po
       expect(chain.recommendation).toBe("Adresler tükendi; sonraki tebligat yolunu avukat belirlesin.");
     });
   });
+
+  describe("S21 K2 — tebligat elverişliliği / TK 21/2 kararını borçlunun dosyasında görevli avukat kaydeder", () => {
+    const decide = async (id: string, user: string) =>
+      put(`/addresses/${id}/eligibility`, { expectedUpdatedAt: (await row(id)).updatedAt.toISOString(), basis: "Sentetik gerekçe", tk21_2Eligibility: "APPLICABLE" }, user);
+    const lawyerUser = async (rank: "LAWYER" | "INTERN", role: "ASSIGNED" | "ASSISTANT", isActive = true) => {
+      const key = `r06b-${++sequence}-${w.suffix}`;
+      const user = await db.user.create({ data: { tenantId: w.tA, email: `${key}@example.test`, name: key, surname: "P3" } });
+      const lawyer = await db.lawyer.create({ data: { tenantId: w.tA, userId: user.id, name: "Av", surname: key, lawyerRank: rank, isActive } });
+      await db.caseLawyer.create({ data: { caseId: w.c.c4, lawyerId: lawyer.id, role } });
+      return user.id;
+    };
+    const cases: Array<[string, () => string | Promise<string>, "c1" | "c4" | "c5", boolean]> = [
+      ["dosyaya atanmış avukat", () => w.u.link, "c4", true],
+      ["dosya sorumlusu avukat", () => w.u.resp, "c1", true],
+      ["başka dosyanın avukatı", () => w.u.resp, "c4", false],
+      ["dosyada görevli personel", () => w.u.staff, "c5", false],
+      ["avukat olmayan yönetici", () => w.u.admin, "c4", false],
+      ["dosyadaki yardımcı rolü", () => lawyerUser("LAWYER", "ASSISTANT"), "c4", false],
+      ["dosyadaki stajyer", () => lawyerUser("INTERN", "ASSIGNED"), "c4", false],
+      ["pasif avukat", () => lawyerUser("LAWYER", "ASSIGNED", false), "c4", false],
+    ];
+    it.each(cases)("%s", async (_label, actor, caseKey, allowed) => {
+      const d = await debtor("INDIVIDUAL", w.c[caseKey]);
+      const id = await address(d.id, { type: "MERNIS", canApply21_2: true });
+      const before = await row(id);
+      const user = await actor();
+      expect((await get(`/addresses/${id}/eligibility`, user)).body.canDecide).toBe(allowed); // karar penceresi düğmeyi buna göre gösterir
+      const res = await decide(id, user);
+      expect(res.status).toBe(allowed ? 200 : 403);
+      if (allowed) return expect(await row(id)).toMatchObject({ tk21_2Eligibility: "APPLICABLE", eligibilityDecidedById: user });
+      expect(res.body.message).toBe("Bu kararı yalnız borçlunun dosyasında görevli avukat kaydedebilir.");
+      expect([await row(id), await db.debtorAddressHistory.count({ where: { addressId: id } })]).toEqual([before, 0]);
+    });
+
+    it("başka büronun kullanıcısı adresi hiç bulamaz", async () => {
+      const id = await address((await debtor()).id);
+      expect((await get(`/addresses/${id}/eligibility`, w.v.nobody)).status).toBe(404);
+      expect((await decide(id, w.v.nobody)).status).toBe(404);
+    });
+  });
 });

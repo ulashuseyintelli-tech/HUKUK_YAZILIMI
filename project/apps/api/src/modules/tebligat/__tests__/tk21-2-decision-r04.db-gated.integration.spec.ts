@@ -11,6 +11,7 @@ import { DebtorService } from "../../debtor/debtor.service";
 import { TEBLIGAT_SYNC_NOTE } from "../../debtor/service-status-history";
 import { AggregateVersionAllocator } from "../../icrabot/domain-event-ingest/aggregate-version-allocator";
 import { DomainEventIngestService } from "../../icrabot/domain-event-ingest/domain-event-ingest.service";
+import { ActingLawyerResolverService } from "../../lawyer/acting-lawyer-resolver.service";
 import { ServiceOccurrenceService } from "../service-occurrence/service-occurrence.service";
 import { TebligatService } from "../tebligat.service";
 
@@ -76,8 +77,16 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
     jest.spyOn(debtorService, "getCaseDebtorDetail").mockResolvedValue({} as any);
     const manual = (data: object) => debtorService.updateServiceStatus(tenantId, file.id, caseDebtor.id, "actor-1", { directEntry: true, ...data } as any);
     const retry = () => debtorService.startNewServiceAttempt(tenantId, file.id, caseDebtor.id, "actor-1");
+    /** Dosya sorumlusu avukatın kullanıcısı; ilk çağrıda açılır. */
+    const lawyerUser = async (): Promise<string> => {
+      const { responsibleLawyer } = await db.case.findUniqueOrThrow({ where: { id: file.id }, include: { responsibleLawyer: true } });
+      if (responsibleLawyer?.userId) return responsibleLawyer.userId;
+      const user = await db.user.create({ data: { tenantId, email: `${tenantId}@example.test`, name: "Sentetik", surname: "Avukat" } });
+      await db.case.update({ where: { id: file.id }, data: { responsibleLawyer: { create: { tenantId, userId: user.id, name: "Sentetik", surname: "Avukat" } } } });
+      return user.id;
+    };
     const history = () => db.serviceHistory.findMany({ where: { caseDebtorId: caseDebtor.id }, orderBy: { createdAt: "asc" } });
-    return { tenantId, address, send, left, state, service, debtorService, listed, owned, manual, retry, history, caseDebtorId: caseDebtor.id, debtorId: debtor.id, caseId: file.id, clientId: client.id };
+    return { tenantId, address, send, left, state, service, debtorService, listed, owned, manual, retry, history, lawyerUser, caseDebtorId: caseDebtor.id, debtorId: debtor.id, caseId: file.id, clientId: client.id };
   };
   type W = Awaited<ReturnType<typeof world>>;
 
@@ -124,13 +133,13 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
     const NEW = { street: "Sentetik Yeni Sk. 5" };
     const addresses = new AddressService(db as any, {} as any, {} as any, {} as any);
     beforeAll(() => {
-      Object.assign(addresses, { prisma: db, audit: { log: jest.fn(), logInTransaction: jest.fn() }, crossCaseNotification: { notifyFieldGroupChanges: jest.fn() } });
+      Object.assign(addresses, { prisma: db, actingLawyer: new ActingLawyerResolverService(db as any), audit: { log: jest.fn(), logInTransaction: jest.fn() }, crossCaseNotification: { notifyFieldGroupChanges: jest.fn() } });
     });
     /** Gerçek düzenleme ve karar yolları; karar satırdan düşer, geçmişte kalır. */
     const edit = (w: W, id: string, dto: object) => addresses.update(w.tenantId, id, dto as any, { userId: "actor-1" } as any);
     const decide = async (w: W, id: string, tk21_2Eligibility: string) => {
       const { updatedAt } = await db.debtorAddress.findUniqueOrThrow({ where: { id } });
-      return addresses.decideEligibility(w.tenantId, id, { tk21_2Eligibility, basis: "Sentetik gerekçe", expectedUpdatedAt: updatedAt.toISOString() } as any, "actor-1");
+      return addresses.decideEligibility(w.tenantId, id, { tk21_2Eligibility, basis: "Sentetik gerekçe", expectedUpdatedAt: updatedAt.toISOString() } as any, await w.lawyerUser());
     };
     const LINKS = [["adrese bağlı", true], ["adrese bağlı değil", false]] as const;
     const sent = async (linked: boolean) => {

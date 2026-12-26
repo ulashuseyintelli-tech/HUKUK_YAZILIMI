@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { Button } from "@hukuk/ui";
-import { AddressChangeDTO, AddressDTO, AddressEligibilityDTO, api } from "@/lib/api";
+import { AddressChangeDTO, AddressDTO, AddressEligibilityContextDTO, AddressEligibilityDTO, api } from "@/lib/api";
 import { AddressChangeItem } from "./AddressChangeItem";
 
 interface AddressEligibilityModalProps {
@@ -29,12 +29,19 @@ export function AddressEligibilityModal({ address, readOnly = false, onClose, on
   const [isSaving, setIsSaving] = useState(false);
   const [changes, setChanges] = useState<AddressChangeDTO[] | null>(null);
   const [changesError, setChangesError] = useState(false);
+  const [context, setContext] = useState<AddressEligibilityContextDTO | null>(null);
+  const [contextError, setContextError] = useState(false);
+  const canDecide = !readOnly && !!context?.canDecide; // yalnız görevli avukat; kuralı sunucu uygular
 
   useEffect(() => {
     let current = true;
     api.getAddressChanges(address.id).then(
       (rows) => current && setChanges(rows),
       () => current && setChangesError(true),
+    );
+    api.getAddressEligibility(address.id).then(
+      (answer) => current && setContext(answer),
+      () => current && setContextError(true),
     );
     return () => {
       current = false;
@@ -87,7 +94,7 @@ export function AddressEligibilityModal({ address, readOnly = false, onClose, on
             <select
               value={service}
               onChange={(e) => setService(e.target.value as NonNullable<AddressEligibilityDTO["serviceEligibility"]>)}
-              disabled={readOnly}
+              disabled={!canDecide}
               className="w-full px-3 py-2 border rounded-lg"
             >
               <option value="UNDETERMINED">Belirlenmedi</option>
@@ -100,7 +107,7 @@ export function AddressEligibilityModal({ address, readOnly = false, onClose, on
             <select
               value={tk21_2}
               onChange={(e) => setTk21_2(e.target.value as NonNullable<AddressEligibilityDTO["tk21_2Eligibility"]>)}
-              disabled={readOnly}
+              disabled={!canDecide}
               className="w-full px-3 py-2 border rounded-lg"
             >
               <option value="UNDETERMINED">Belirlenmedi</option>
@@ -108,7 +115,12 @@ export function AddressEligibilityModal({ address, readOnly = false, onClose, on
               <option value="NOT_APPLICABLE">Uygulanamaz</option>
             </select>
           </label>
-          {!readOnly && (
+          {!readOnly && !canDecide && (context || contextError) && (
+            <p role="status" className="p-2 bg-gray-50 border rounded text-gray-700">
+              {contextError ? "Karar yetkisi okunamadı; pencereyi kapatıp yeniden açın." : "Bu kararı yalnız borçlunun dosyasında görevli avukat kaydedebilir."}
+            </p>
+          )}
+          {canDecide && (
             <>
               <label className="block">
                 <span className="block font-medium mb-1">Gerekçe *</span>

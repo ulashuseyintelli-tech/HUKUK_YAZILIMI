@@ -864,7 +864,12 @@ class ApiClient {
     });
   }
 
-  /** Tebligata elverişlilik ve TK 21/2 kararı; gerekçe zorunlu */
+  /** Karar penceresi: kullanıcı karar yazabilir mi */
+  async getAddressEligibility(addressId: string) {
+    return this.request<AddressEligibilityContextDTO>(`/addresses/${addressId}/eligibility`);
+  }
+
+  /** Tebligata elverişlilik ve TK 21/2 kararı; gerekçe zorunlu, yalnız görevli avukat */
   async decideAddressEligibility(addressId: string, data: AddressEligibilityDTO) {
     return this.request<AddressDTO>(`/addresses/${addressId}/eligibility`, {
       method: "PUT",
@@ -5499,6 +5504,11 @@ export interface AddressEligibilityDTO extends Pick<AddressLegalStatusDTO, "serv
   basis: string;
   /** Kararı verenin gördüğü adres kaydının zamanı */
   expectedUpdatedAt: string;
+}
+
+export interface AddressEligibilityContextDTO {
+  /** Kullanıcı borçlunun dosyasında görevli avukat mı; değilse karar yazamaz */
+  canDecide: boolean;
 }
 
 /** Adresin değişiklikten önceki hâli */

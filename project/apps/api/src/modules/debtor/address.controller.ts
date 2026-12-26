@@ -127,6 +127,13 @@ export class AddressController {
     return this.addressService.removeRiskFlag(req.user.tenantId, addressId, flag);
   }
 
+  /** Karar penceresi: kullanıcı bu adres için karar yazabilir mi (R06b S21 K2). */
+  @DebtorCaseViewScoped("addressId", "address") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
+  @Get("addresses/:addressId/eligibility")
+  async getEligibilityContext(@Request() req: any, @Param("addressId") addressId: string) {
+    return this.addressService.getEligibilityContext(req.user.tenantId, addressId, req.user.id);
+  }
+
   /** Tebligata elverişlilik ve TK 21/2 uygulanabilirliği kararı (FINAL R04 ADR-3); gerekçe zorunlu, önceki karar geçmişte kalır. */
   @DebtorCaseViewScoped("addressId", "address") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Put("addresses/:addressId/eligibility")
