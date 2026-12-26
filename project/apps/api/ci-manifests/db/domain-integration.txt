@@ -552,6 +552,7 @@ src/modules/case-balance/__tests__/advance-unowned-in-review.http.db-gated.integ
 # R06b S7: tahsilat dagitimindaki avans mahsubu avans listesinde incelemede isaretiyle doner; kullanilabilir avansa eklenmez.
 #   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 1 testin 1'i duser.
 src/modules/case-balance/__tests__/advance-offset-in-review.http.db-gated.integration.spec.ts
+src/modules/case-balance/__tests__/client-advance-control-example.http.db-gated.integration.spec.ts
 src/modules/client-settlement/__tests__/client-accounting-shared-advance.http.db-gated.integration.spec.ts
 # R06b S12: gerceklesen masraf bildiriminin alicisi masrafin muvekkilidir; ortak dosyada hazirlanir, kendiliginden gonderilmez; pasif / adressiz muvekkilde nedeni doner.
 #   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 5 testin 3'u duser.
