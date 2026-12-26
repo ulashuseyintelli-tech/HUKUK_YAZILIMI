@@ -36,6 +36,7 @@
       "@nestjs/platform-express>multer": "2.5.0",
       "express>body-parser": "1.20.9",
       "express>path-to-regexp": "0.1.13",
+      "next>postcss": "8.5.23",
       "next>sharp": "0.35.5"
     }
   },
