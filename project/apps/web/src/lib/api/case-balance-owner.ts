@@ -1,3 +1,4 @@
+import type { AdvanceEvidence } from '@/lib/api';
 import { apiClient } from './client';
 
 /** FINAL R04 K2-A — avans hareketinin müvekkili: elle yazım, sahip durumu ve belgeli atama. Kuralı sunucu uygular. */
@@ -24,6 +25,10 @@ export interface AdvanceMovement {
   state: LedgerOwnerState;
   clientId: string | null;
   assignable: boolean;
+  /** Alacaklısı yazılmamış eski mahsup: ayrı incelenir. */
+  unattributedOffset?: boolean;
+  /** Bu hareket için onay bekleyen atama talebi var. */
+  pendingApproval?: boolean;
   /** En yeni kayıt başta. */
   history: LedgerOwnerRecord[];
 }
@@ -40,6 +45,8 @@ export interface AdvanceOwnership {
    * `availableAdvanceNote`: tutarın nedeni (sunucunun ret iletisindeki açıklamanın aynısı); yazılacak neden yoksa gelmez.
    */
   clients: { id: string; name: string; linked: boolean; availableAdvance?: string; availableAdvanceNote?: string }[];
+  /** Atamada seçilebilen dosya evrakı; yalnız yazım yetkilisine gelir. */
+  documents?: AdvanceEvidence[];
   rows: AdvanceMovement[];
 }
 
@@ -49,8 +56,9 @@ export const caseBalanceOwnerApi = {
   async get(caseId: string): Promise<AdvanceOwnership> {
     return (await apiClient.get<AdvanceOwnership>(`${base(caseId)}/ownership`)).data;
   },
-  async assign(caseId: string, ledgerId: string, input: { clientId: string; reason: string; documentRef: string; supersedesId?: string }) {
-    return (await apiClient.post<{ id: string; clientId: string; version: number }>(`${base(caseId)}/ledger/${encodeURIComponent(ledgerId)}/owner`, input)).data;
+  /** Atama talebi: sahip kaydı ancak ikinci kişi onaylayınca yazılır. `documentRef` dosyada kayıtlı evrakın kimliğidir. */
+  async assign(caseId: string, ledgerId: string, input: { clientId: string; reason: string; documentRef: string; supersedesId?: string; offsetReviewed?: boolean }) {
+    return (await apiClient.post<{ status: 'PENDING_APPROVAL'; officeApprovalRequestId: string; message: string }>(`${base(caseId)}/ledger/${encodeURIComponent(ledgerId)}/owner`, input)).data;
   },
   /** Aynı anahtar + aynı içerik tek kayıttır; gerçekleşen masrafta anahtar gövdede (`postingKey`), ötekilerde başlıktadır. */
   async write(

@@ -90,7 +90,7 @@ export async function isAdvanceActor(db: Prisma.TransactionClient, tenantId: str
   return !!actor && !!profile && profile.tenantId === tenantId && profile.isActive && isOfficeAdminCapacity(capacityFromUser(actor));
 }
 
-/** Avans yazımının mevcut yetkisi. Callers: CaseBalanceService, BalanceLedgerOwnerService.assign. */
+/** Avans yazımının mevcut yetkisi. Callers: CaseBalanceService, BalanceLedgerOwnerService (talep ve onay). */
 export async function assertAdvanceActor(db: Prisma.TransactionClient, tenantId: string, userId: string): Promise<void> {
   if (!(await isAdvanceActor(db, tenantId, userId))) {
     throw new ForbiddenException({ code: 'ADVANCE_WRITE_FORBIDDEN', message: 'Masraf avansı yazımı için PARTNER/MANAGER yetkisi gerekir.' });

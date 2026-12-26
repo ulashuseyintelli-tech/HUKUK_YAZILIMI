@@ -22,3 +22,21 @@ export const projectExpensePaymentCorrection: ApprovalSummaryProjector = (intent
     { label: 'Gerekçe', value: intent.reason },
   ] };
 };
+
+/** R06b S13 — avans hareketinin müvekkilini belgeyle belirleme / düzeltme. */
+export const projectBalanceLedgerOwner: ApprovalSummaryProjector = (intent) => {
+  if (!isRecord(intent) || intent.version !== 'BALANCE_LEDGER_OWNER_V1' || !isRecord(intent.display)
+    || !isNonEmptyString(intent.amount) || !isNonEmptyString(intent.currency) || !isNonEmptyString(intent.reason) || !isNonEmptyString(intent.movementDate)
+    || !isNonEmptyString(intent.display.clientName) || !isNonEmptyString(intent.display.documentTitle)
+    || (intent.previousClientId !== null && !isNonEmptyString(intent.display.previousClientName))
+    || typeof intent.unattributedOffset !== 'boolean') return { kind: 'unsafe', fields: [] };
+  return { kind: 'summary', fields: [
+    { label: 'İşlem', value: intent.previousClientId === null ? 'Hareketin müvekkilini belirleme' : 'Hareketin müvekkilini düzeltme' },
+    { label: 'Hareket', value: `${formatAmountWithCurrency(intent.amount, intent.currency)} · ${new Date(intent.movementDate).toLocaleDateString('tr-TR')}` },
+    { label: 'Bugünkü müvekkil', value: isNonEmptyString(intent.display.previousClientName) ? intent.display.previousClientName : 'Belirsiz' },
+    { label: 'Yeni müvekkil', value: intent.display.clientName },
+    ...(intent.unattributedOffset ? [{ label: 'Eski mahsup', value: 'Dağıtım kaydında müvekkil yazmıyor; ayrıca incelendiği belirtildi', tone: 'danger' as const }] : []),
+    { label: 'Dayanak evrak', value: intent.display.documentTitle },
+    { label: 'Gerekçe', value: intent.reason },
+  ] };
+};

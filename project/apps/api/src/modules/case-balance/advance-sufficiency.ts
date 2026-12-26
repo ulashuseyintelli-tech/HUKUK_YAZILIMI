@@ -30,7 +30,7 @@ interface AdvanceAccount {
  * <remarks>
  * Çağrıldığı yerler:
  * - CaseBalanceService.resolveCurrencyBalance() → avans, borç, gerçekleşen gider, büronun karşılaması
- * - BalanceLedgerOwnerService.assign() → belgeli sahip ataması / düzeltmesi
+ * - BalanceLedgerOwnerService → belgeli sahip ataması / düzeltmesinin talebi ve onayı
  * - ExpenseRequestService.openAdvanceAccountForFirstPayment() / reversePaymentForActor()
  * </remarks>
  */

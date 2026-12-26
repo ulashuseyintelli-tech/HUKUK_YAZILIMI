@@ -32,6 +32,7 @@ export const APPROVAL_CASE_SOURCES: Readonly<Record<string, CaseSource>> = {
   CLIENT_PAYOUT_REQUEST: 'INTENT',
   // R06b: avans düzeltmesinde dosyayı sunucu niyete yazar.
   EXPENSE_PAYMENT: 'INTENT',
+  BALANCE_LEDGER: 'INTENT',
   ExpenseRequest: (db, tenantId, ids) => db.expenseRequest.findMany({ where: { tenantId, id: { in: ids } }, select }),
   // Kısıtlı profilin rolü mali bildirim sürümünü okuyamaz: talep kapalı kalır, kutunun geri kalanı açılır.
   ClientFinancialDisclosureVersion: async (db, tenantId, ids) => limited ? [] : (await db.clientFinancialDisclosureVersion.findMany({

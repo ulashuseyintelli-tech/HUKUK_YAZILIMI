@@ -290,7 +290,8 @@ describeAdvanceDb('Karar 20 — ret hiçbir mali görünümü, kabul hiçbir esk
       await t.db.collectionDispositionLine.updateMany({ where: { disposition: { tenantId: t.w.tenantId }, type: 'OFFSET_CLIENT_ADVANCE' }, data: { caseClientId: null } });
       const offset = await t.db.balanceLedger.findFirstOrThrow({ where: { tenantId: t.w.tenantId, source: { startsWith: 'disposition_line' } } });
       await refused(path, t.b, 1);
-      expect((await t.assign(offset.id, t.b)).status).toBe(201);
+      expect((await t.assign(offset.id, t.b)).body.code).toBe('BALANCE_LEDGER_OWNER_OFFSET_REVIEW_REQUIRED'); // R06b S13: ayrı inceleme
+      expect((await t.assign(offset.id, t.b, undefined, { offsetReviewed: true })).status).toBe(201);
       expect(await reconcile()).toEqual({ [t.a]: '5000.00', [t.b]: '1000.00' });
       await refused(path, t.b, 1);
       await accepted(path, t.a, 5000);

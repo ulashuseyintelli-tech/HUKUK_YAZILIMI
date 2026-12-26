@@ -102,7 +102,7 @@ export class CaseBalanceController {
   }
 
   /**
-   * K2-A — sahibi belirsiz TEK hareketin müvekkilini belgeyle belirler / düzeltir; tutar ve defter satırı değişmez
+   * K2-A — sahibi belirsiz TEK hareketin müvekkilini belgeyle belirleme / düzeltme TALEBİ; ikinci kişi onaylayınca yazılır (R06b S13)
    * POST /cases/:caseId/balance/ledger/:ledgerId/owner
    */
   @CaseViewScoped()

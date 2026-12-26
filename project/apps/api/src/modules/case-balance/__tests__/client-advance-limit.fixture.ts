@@ -112,11 +112,19 @@ export class AdvanceLimitWorld {
     return row.id;
   }
 
-  /** Belgeli sahip ataması / düzeltmesi. */
-  assign(ledgerId: string, clientId: string, supersedesId?: string) {
-    return this.http.post(this.w.adminId, `/cases/${this.w.caseId}/balance/ledger/${ledgerId}/owner`, {
-      clientId, reason: 'Sentetik gerekçe', documentRef: 'SENT-EVRAK-1', ...(supersedesId ? { supersedesId } : {}),
+  /** Belgeli sahip ataması / düzeltmesinin talebi; `extra` gövdeye eklenir / üzerine yazar. */
+  async requestOwner(ledgerId: string, clientId: string, extra: Row = {}, actor = this.w.adminId) {
+    return this.http.post(actor, `/cases/${this.w.caseId}/balance/ledger/${ledgerId}/owner`, {
+      clientId, reason: 'Sentetik gerekçe', documentRef: extra.documentRef ?? await this.evidence(), ...extra,
     });
+  }
+
+  /** Atama uçtan uca: talep + ikinci kişinin onayı. Reddedilen adımın yanıtını döner. */
+  async assign(ledgerId: string, clientId: string, supersedesId?: string, extra: Row = {}): Promise<{ status: number; body: Row }> {
+    const requested = await this.requestOwner(ledgerId, clientId, { ...(supersedesId ? { supersedesId } : {}), ...extra });
+    if (requested.status !== 201) return requested;
+    expect(requested.body.status).toBe('PENDING_APPROVAL');
+    return this.approve(requested.body.officeApprovalRequestId);
   }
 
   /** A'nın masraf talebine gerçek ödeme (avansına girer); ödeme kimliğini döner. */

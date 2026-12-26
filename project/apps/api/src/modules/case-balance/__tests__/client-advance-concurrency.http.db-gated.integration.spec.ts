@@ -282,16 +282,19 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
 
     it.each(["A'dan B'ye", "B'den A'ya"] as const)('gider ↔ sahip düzeltme (%s): gider eski ya da yeni sahipliği bütün olarak görür', async (direction) => {
       const away = direction === "A'dan B'ye";
-      let row = { id: '', owner: '' };
+      let approval = '';
+      let partner = '';
       await rounds({
         setup: async () => {
           await t.addB();
           const id = await t.credit(away ? t.a : t.b, 1000);
           await t.credit(t.b, 5000);
-          row = { id, owner: (await t.db.balanceLedgerOwner.findFirstOrThrow({ where: { balanceLedgerId: id } })).id };
+          const owner = await t.db.balanceLedgerOwner.findFirstOrThrow({ where: { balanceLedgerId: id } });
+          partner = await t.secondPartner();
+          approval = (await t.requestOwner(id, away ? t.b : t.a, { supersedesId: owner.id })).body.officeApprovalRequestId; // talep kayıt yazmaz; yarışan onaydır
         },
         first: spend(A, 1000),
-        second: () => () => t.assign(row.id, away ? t.b : t.a, row.owner),
+        second: () => () => t.approve(approval, partner),
         peerWaits: [away, false], // düzeltme avans hesabını yazmaz; öne geçtiğinde kilidi hemen bırakır
         verify: async (order, expense, assigned) => {
           expect(outcome(assigned)).toEqual([201, undefined]);

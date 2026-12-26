@@ -12,6 +12,7 @@ const ACTION_LABELS: Record<string, string> = {
   CLIENT_FINANCIAL_DISCLOSURE_APPROVE: "Müvekkile mali bildirim onayı",
   EXPENSE_REQUEST_SEND: "Masraf talebinin müvekkile gönderilmesi",
   EXPENSE_PAYMENT_CORRECTION: "Hatalı masraf ödemesinin düzeltilmesi",
+  BALANCE_LEDGER_OWNER_ASSIGNMENT: "Avans hareketinin müvekkilini belirleme",
 };
 
 /** Aynı eylem kodu altında kayıtlı niyetin işlem türüne göre daha dar ad (yalnız tanınan sürüm). */
@@ -31,6 +32,7 @@ const TARGET_TYPE_LABELS: Record<string, string> = {
   ClientFinancialDisclosureVersion: "Mali bildirim sürümü",
   ExpenseRequest: "Masraf talebi",
   EXPENSE_PAYMENT: "Masraf ödemesi",
+  BALANCE_LEDGER: "Masraf avansı hareketi",
 };
 
 const EXECUTION_STATUS_LABELS: Record<string, string> = {
