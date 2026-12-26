@@ -98,20 +98,47 @@ describe("dosya sayfası", () => {
   const row = { warningId: ID, message: "Sentetik uyarı", createdAt: "2026-05-05T09:00:00.000Z", firstShownAt: null, seenBy: [] as { name: string; at: string }[], seenByMe: false };
   const open = () => act(async () => { fireEvent.click(screen.getByRole("button", { name: /Zamanaşımı uyarıları/ })); });
 
-  it("kapalıyken okumaz; açılınca gösterimi kaydeder; 'gördüm' ayrı tıklamadır ve görevi kapatmadığı yazılır", async () => {
+  it("kapalıyken yanıt bekleyen sayılır, gösterim yazılmaz; açılınca gösterimi kaydeder; 'gördüm' ayrı tıklamadır ve görevi kapatmadığı yazılır", async () => {
     get.mockResolvedValue({ data: { available: true, canMarkSeen: true, warnings: [row] } });
     post.mockResolvedValue({ data: {} });
     render(<CaseLimitationWarnings caseId="d1" />);
-    expect(get).not.toHaveBeenCalled();
+    // B5: kapalı bölüm yanıtsız uyarıyı saklamaz; okuma "gösterildi" kaydı değildir.
+    expect(await screen.findByText("1 uyarı yanıt bekliyor")).toBeTruthy();
+    expect(post).not.toHaveBeenCalled();
     await open();
-    expect(screen.getByText(/Gördüm: yanıt yok/)).toBeTruthy();
+    expect(screen.getByText(/Gördüm: yanıt bekliyor/)).toBeTruthy();
     expect(screen.getByText(/takip görevini kapatmaz/)).toBeTruthy();
     expect(calls().map(([, event]) => event)).toEqual(["SHOWN"]);
     get.mockResolvedValue({ data: { available: true, canMarkSeen: true, warnings: [{ ...row, seenByMe: true, seenBy: [{ name: "Sentetik Avukat", at: row.createdAt }] }] } });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Gördüm" })); });
     expect(post.mock.calls.at(-1)).toEqual([`/limitation-engine/warnings/${ID}/events`, { event: "SEEN", caseId: "d1" }]);
     expect(screen.getByText(/Sentetik Avukat/)).toBeTruthy();
+    expect(screen.queryByText(/yanıt bekliyor/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Gördüm" })).toBeNull();
+  });
+
+  it("kapalıyken: yanıtsız uyarı yoksa sayı yazılmaz; okunamazsa sessiz kalınmaz", async () => {
+    get.mockResolvedValueOnce({ data: { available: true, canMarkSeen: true, warnings: [{ ...row, seenBy: [{ name: "Sentetik Avukat", at: row.createdAt }] }] } });
+    render(<CaseLimitationWarnings caseId="d1" />);
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(/yanıt bekliyor/)).toBeNull();
+    cleanup();
+    get.mockRejectedValueOnce(new Error("x"));
+    render(<CaseLimitationWarnings caseId="d1" />);
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Zamanaşımı uyarıları/ })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("başka dosyaya geçilince önceki dosyanın geç gelen yanıtı gösterilmez", async () => {
+    let late!: (value: unknown) => void;
+    get.mockImplementation((url: string) => url.includes("/d1/")
+      ? new Promise((resolve) => { late = resolve; }) as never
+      : Promise.resolve({ data: { available: true, canMarkSeen: true, warnings: [] } }) as never);
+    const view = render(<CaseLimitationWarnings caseId="d1" />);
+    view.rerender(<CaseLimitationWarnings caseId="d2" />);
+    await act(async () => { late({ data: { available: true, canMarkSeen: true, warnings: [row] } }); });
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/yanıt bekliyor/)).toBeNull();
   });
 
   it("kapalı kullanım, boş liste ve okuma hatası birbirinden ayrılır", async () => {
@@ -120,7 +147,7 @@ describe("dosya sayfası", () => {
       [{ available: true, canMarkSeen: true, warnings: [] }, /sürenin dolmadığını göstermez/],
       [null, /./],
     ] as const) {
-      if (response) get.mockResolvedValueOnce({ data: response }); else get.mockRejectedValueOnce(new Error("x"));
+      if (response) get.mockResolvedValue({ data: response }); else get.mockRejectedValue(new Error("x"));
       render(<CaseLimitationWarnings caseId="d1" />);
       await open();
       if (response) expect(screen.getByText(text)).toBeTruthy(); else expect(screen.getByRole("alert")).toBeTruthy();
