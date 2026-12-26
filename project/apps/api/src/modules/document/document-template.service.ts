@@ -1,3 +1,4 @@
+import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { DUE_OVERLAY_CLAIM_ITEM_SELECT, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
@@ -347,6 +348,10 @@ export class DocumentTemplateService {
   /// </remarks>
   async generateDocument(caseId: string, templateCode: string, tenantId?: string, actorUserId?: string): Promise<string> {
     const template = await this.findByCode(templateCode);
+    // YR-1: takip talebi / ödeme emri / icra emri şablonları ilam bölümü taşımaz; öteki şablonlar etkilenmez
+    if (['TAKIP_TALEBI', 'ODEME_EMRI'].includes(String(template.category)) || /TAKIP_TALEBI|ODEME_EMRI|ICRA_EMRI/.test(templateCode)) {
+      await assertCaseOutputAllowed(this.prisma, caseId, tenantId);
+    }
     const printsIdentity = template.templateContent.includes('creditor.identityNo');
     const variables = await this.prepareVariablesFromCase(
       caseId, tenantId, printsIdentity ? { actorUserId, document: templateCode, format: 'TEXT' } : undefined,

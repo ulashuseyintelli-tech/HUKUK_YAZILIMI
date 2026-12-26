@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import {
   isTemplateEligibleClaimItem,
+  resolveProceedingSelectionFromLabels,
   type ProceedingKind,
   type ProceedingSelection,
 } from './template-case-classification';
@@ -149,4 +150,35 @@ export function assertCaseDocumentRequirements(input: {
 }): void {
   const { selection, subCategory, documentType, court } = input;
   if (requiresCourtInfo(selection.kind, subCategory, documentType) && !court.courtInfo) throw courtInfoError(court);
+}
+
+/**
+ * Dosyasız taslak (istemci gövdesi) kapısı. Gövdede ilam alanı YOK; bu bilgileri basması gereken taslak eksik
+ * çıkardı. Etiketlerin İKİSİNE de ayrı ayrı bakılır: ilamlı etiketi öteki alandaki genel etiketle gizlenemez.
+ *
+ * /// <remarks>
+ * /// Çağrıldığı yerler:
+ * ///  - TemplateEngineController: POST takip-talebi, /preview, /download, /pdf, /word, /udf, /xml, odeme-emri, icra-emri
+ * /// </remarks>
+ */
+export function assertClientDraftRequirements(
+  data: { readonly caseType?: string | null; readonly subCategory?: string | null },
+  documentType: CaseDocumentType,
+): void {
+  const selections = [
+    resolveProceedingSelectionFromLabels(data.caseType, data.subCategory),
+    resolveProceedingSelectionFromLabels(data.caseType, null),
+    resolveProceedingSelectionFromLabels(null, data.subCategory),
+  ];
+  // Kalem türü etiketi 'ILAM' (yeni dosya formu) de ilam bilgisi gerektirir
+  const labels = [data.caseType, data.subCategory].map((l) => String(l ?? '').trim().toUpperCase());
+  const court = selections.some((s) => requiresCourtInfo(s.kind, null, documentType)) || labels.some((l) => l === 'ILAM' || l.startsWith('ILAMLI') || l.startsWith('NAFAKA'));
+  if (court) {
+    throw new BadRequestException({
+      code: ILAM_MISSING_CODE,
+      message:
+        'Bu ekrandaki taslakta ilam bilgisi (mahkeme adı, esas no, karar no, karar tarihi) yer almadığı için belge üretilmedi. Dosyayı ilam bilgileriyle kaydedip belgeyi dosya sayfasından alın.',
+      eksikAlanlar: REQUIRED_FIELDS.map(([, label]) => label),
+    });
+  }
 }

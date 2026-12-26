@@ -9,6 +9,7 @@ import { CaseViewScopeGuard } from '../case/case-view-scope.guard';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
 import { isCaseViewScopeEnabled } from '../case/case-view-scope';
 import { AddressWarningInterceptor } from '../debtor/address-warning.interceptor';
+import { assertClientDraftRequirements } from './case-document-requirements';
 import { TemplateEngineService, TemplateData, GeneratedDocument, UdfDocument } from './template-engine.service';
 import { DraftClientIdentityService } from './draft-client-identity.service';
 import { CekFormationPreviewDto } from '../claim-item/dto/claim-item.dto';
@@ -294,6 +295,7 @@ export class TemplateEngineController {
   @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
   @Post('takip-talebi')
   generateTakipTalebi(@Body() dto: GenerateTakipTalebiDto): GeneratedDocument {
+    assertClientDraftRequirements(dto, 'takip-talebi');
     return this.templateEngineService.generateTakipTalebi(dto as TemplateData);
   }
 
@@ -320,6 +322,7 @@ export class TemplateEngineController {
   @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
   @Post('takip-talebi/preview')
   previewTakipTalebi(@Body() dto: GenerateTakipTalebiDto): { html: string } {
+    assertClientDraftRequirements(dto, 'takip-talebi');
     const doc = this.templateEngineService.generateTakipTalebi(dto as TemplateData);
     // Text'i HTML'e çevir (basit dönüşüm)
     const html = `
@@ -336,6 +339,7 @@ export class TemplateEngineController {
   @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
   @Post('takip-talebi/download')
   downloadTakipTalebi(@Body() dto: GenerateTakipTalebiDto, @Res({ passthrough: true }) res: Response): StreamableFile {
+    assertClientDraftRequirements(dto, 'takip-talebi');
     const doc = this.templateEngineService.generateTakipTalebi(dto as TemplateData);
     const content = Buffer.from(doc.content, 'utf8');
 
@@ -362,6 +366,7 @@ export class TemplateEngineController {
   @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
   @Post('odeme-emri')
   generateOdemeEmri(@Body() dto: GenerateTakipTalebiDto): GeneratedDocument {
+    assertClientDraftRequirements(dto, 'odeme-emri');
     return this.templateEngineService.generateOdemeEmri(dto as TemplateData);
   }
 
@@ -387,6 +392,7 @@ export class TemplateEngineController {
   @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
   @Post('icra-emri')
   generateIcraEmri(@Body() dto: GenerateTakipTalebiDto): GeneratedDocument {
+    assertClientDraftRequirements(dto, 'icra-emri');
     return this.templateEngineService.generateIcraEmri(dto as TemplateData);
   }
 
@@ -430,6 +436,7 @@ export class TemplateEngineController {
     @CurrentUser('id') userId: string,
     @Res() res: Response,
   ): Promise<void> {
+    assertClientDraftRequirements(dto, 'takip-talebi');
     const data = await this.draftClientIdentity.resolve(dto as TemplateData, { tenantId, userId, format: 'PDF' });
     const pdfBuffer = await this.templateEngineService.generateTakipTalebiPdf(data);
     
@@ -477,6 +484,7 @@ export class TemplateEngineController {
     @Res() res: Response,
   ): Promise<void> {
     // K3-L Faz 2: istek gövdesi (TCKN/VKN/IBAN/adres) LOGLANMAZ; çıktı sunucu tarafında TASLAK olarak işaretlenir
+    assertClientDraftRequirements(dto, 'takip-talebi');
     const data = await this.draftClientIdentity.resolve(dto as TemplateData, { tenantId, userId, format: 'WORD' });
     const wordBuffer = await this.templateEngineService.generateTakipTalebiWord(data);
     
@@ -518,6 +526,7 @@ export class TemplateEngineController {
   @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
   @Post('takip-talebi/udf')
   generateTakipTalebiUdf(@Body() dto: GenerateTakipTalebiDto): UdfDocument {
+    assertClientDraftRequirements(dto, 'takip-talebi');
     return this.templateEngineService.generateTakipTalebiUdf(dto as TemplateData);
   }
 
@@ -577,6 +586,7 @@ export class TemplateEngineController {
     @CurrentUser('id') userId: string,
     @Res() res: Response,
   ): Promise<void> {
+    assertClientDraftRequirements(dto, 'takip-talebi');
     const data = await this.draftClientIdentity.resolve(dto as TemplateData, { tenantId, userId, format: 'XML' });
     const xmlContent = this.templateEngineService.generateTakipTalebiXml(data);
     

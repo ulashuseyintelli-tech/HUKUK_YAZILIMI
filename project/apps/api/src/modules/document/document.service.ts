@@ -1,3 +1,4 @@
+import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { DUE_OVERLAY_CLAIM_ITEM_SELECT, overlayDuesWithCanonicalItems } from "../case/due-canonical-overlay";
@@ -176,6 +177,7 @@ export class DocumentService {
   /// - DocumentController.getPaymentOrder() → GET /documents/case/:caseId/payment-order (ödeme emri PDF)
   /// </remarks>
   async generatePaymentOrder(caseId: string, tenantId?: string, actorUserId?: string): Promise<Buffer> {
+    await assertCaseOutputAllowed(this.prisma, caseId, tenantId);
     const data = await this.prepareDocumentData(caseId, tenantId, { actorUserId, document: 'ODEME_EMRI', format: 'PDF' });
     const docDefinition = this.templateService.getPaymentOrderTemplate(data);
     return this.generatePdf(docDefinition);
@@ -226,6 +228,7 @@ export class DocumentService {
   /// - DocumentController.getUyapXml() → GET /documents/case/:caseId/uyap-xml (UYAP XML belge üretimi)
   /// </remarks>
   async generateUyapXml(caseId: string, tenantId?: string, actorUserId?: string): Promise<string> {
+    await assertCaseOutputAllowed(this.prisma, caseId, tenantId);
     const data = await this.prepareDocumentData(caseId, tenantId, { actorUserId, document: 'UYAP_XML', format: 'XML' });
 
     const xml = `<?xml version="1.0" encoding="UTF-8"?>

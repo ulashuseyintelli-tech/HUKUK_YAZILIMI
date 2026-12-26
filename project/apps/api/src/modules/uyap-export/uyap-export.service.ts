@@ -6,6 +6,7 @@ import { UyapXmlBuilderService } from './uyap-xml-builder.service';
 import { UyapCaseMapperService } from './uyap-case-mapper.service';
 import { UyapDocumentService } from './uyap-document.service';
 import { ExportResultDto } from './dto/uyap-export.dto';
+import { findCaseOutputBlock } from '../template-engine/case-output-boundary';
 
 /** Gerçek kişinin ad VE soyadı ayrı alanlarda (boşluk dışı) kayıtlı mı. Tam ad (`name`) yerine GEÇMEZ. */
 function hasSeparateFullName(person: { firstName?: string | null; lastName?: string | null }): boolean {
@@ -156,7 +157,8 @@ export class UyapExportService {
       }
     }
 
-    if (validCaseIds.length === 0) {
+    // Toplu istekte tek ret bütün çıktıyı durdurur: eksik dosya kümesi "tamam" gibi görünmesin (indirme ucu K-3 ile aynı)
+    if (errors.length > 0 || validCaseIds.length === 0) {
       return {
         success: false,
         fileName: '',
@@ -188,7 +190,6 @@ export class UyapExportService {
       caseCount: validCaseIds.length,
       xml,
       warnings,
-      errors: errors.length > 0 ? errors : undefined,
     };
   }
 
@@ -225,6 +226,10 @@ export class UyapExportService {
       errors.push('Dosya bulunamadı');
       return { isValid: false, errors, warnings };
     }
+
+    // YR-1: ilam bölümünü yazmayan çıktı ilamlı / nafaka dosyasında üretilmez
+    const outputBlock = await findCaseOutputBlock(this.prisma, caseId, tenantId);
+    if (outputBlock) errors.push(outputBlock.message);
 
     // Müvekkil kontrolü
     if (!caseData.caseClients?.length) {
