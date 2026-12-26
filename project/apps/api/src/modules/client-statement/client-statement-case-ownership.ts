@@ -95,6 +95,8 @@ export interface CaseOwnership {
   readonly ledger: readonly LedgerOwner[];
   /** Kaynağı silinmiş / çelişen satır var mı (K7)? Dosya ekstresini durdurur; ikinci müvekkil izi sayılmaz. */
   readonly hasBrokenSource: boolean;
+  /** Dağıtımın avans mahsubu satırları: harcanabilir sayılmaz, "incelemede" gösterilir (S7). */
+  readonly dispositionOffsetIds: ReadonlySet<string>;
   /** Bu müvekkilden başkasının izi var mı (adı bilinen ya da artık bulunamayan)? */
   hasOtherClient(clientId: string): boolean;
   /** Bu müvekkilin bakiyesinde sahibi belirlenemeyen kaynaklar (sıralı). */
@@ -277,6 +279,7 @@ export async function loadCaseOwnership(
     linkedClientIds,
     ledger,
     hasBrokenSource,
+    dispositionOffsetIds: new Set(rows.filter((row) => isDispositionOffset(row, new Prisma.Decimal(row.amount))).map((row) => row.id)),
     hasOtherClient: (clientId) => unknownClient || [...named].some((client) => client !== clientId),
     undeterminedSources: (clientId) => {
       const sources = new Set<ClientStatementCurrencySource>();

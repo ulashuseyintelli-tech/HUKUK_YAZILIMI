@@ -48,6 +48,13 @@ export class BalanceLedgerOwnerService {
       const availableAdvanceNote = limits.own && advanceNotes(limits.available, limits.own);
       return { availableAdvance: limits.available.toFixed(2), ...(availableAdvanceNote ? { availableAdvanceNote } : {}) };
     };
+    /** Müvekkilin mahsup toplamı (S7, K-5): kullanılabilir avansa eklenmez. Hesabınkinden farklı para birimindeki satır toplanmaz. */
+    const offsetInReview = (clientId: string) => {
+      const total = rows
+        .filter((row) => ownership.dispositionOffsetIds.has(row.id) && ownerById.get(row.id)?.clientId === clientId && row.currency === balance?.currency)
+        .reduce((sum, row) => sum.plus(row.amount), new Prisma.Decimal(0));
+      return total.gt(0) ? { offsetInReview: total.toFixed(2) } : {};
+    };
     // Sahibi belirsiz net eksik (K-1): bugünkü gibi her müvekkilden ayrılır, "incelemede" diye ayrıca gösterilir.
     const [someClient] = ownership.linkedClientIds;
     const shortfall = selectionRequired && balance && someClient ? advanceLimits(ownership, someClient, balance)?.own?.unassignedShortfall : undefined;
@@ -62,11 +69,12 @@ export class BalanceLedgerOwnerService {
         name: c.displayName || c.companyName || c.name || [c.firstName, c.lastName].filter(Boolean).join(' ') || 'Adsız müvekkil',
         linked: ownership.linkedClientIds.has(c.id),
         ...availableAdvance(c.id),
+        ...offsetInReview(c.id),
       })),
       rows: rows.map(({ owners, ...row }) => {
         // İki okuma arasında yazılmış satır bir sonraki yenilemede çözülür; o ana kadar atanamaz.
         const owner = ownerById.get(row.id) ?? { state: 'SOURCE_UNVERIFIED' as const, clientId: null };
-        return { ...row, state: owner.state, clientId: owner.clientId, assignable: owner.state === 'RECORDED' || owner.state === 'UNDETERMINED', history: owners };
+        return { ...row, state: owner.state, clientId: owner.clientId, assignable: owner.state === 'RECORDED' || owner.state === 'UNDETERMINED', ...(ownership.dispositionOffsetIds.has(row.id) ? { offsetInReview: true } : {}), history: owners };
       }),
     };
   }

@@ -24,6 +24,8 @@ export interface AdvanceMovement {
   state: LedgerOwnerState;
   clientId: string | null;
   assignable: boolean;
+  /** Tahsilat dağıtımındaki avans mahsubu: kullanılabilir avansa eklenmedi, incelemede. */
+  offsetInReview?: boolean;
   /** En yeni kayıt başta. */
   history: LedgerOwnerRecord[];
 }
@@ -37,9 +39,10 @@ export interface AdvanceOwnership {
   /**
    * `linked`: bugün dosyaya bağlı; yalnız bunlar seçilebilir. `availableAdvance`: ortak dosyada yeni gider için kullanılabilir tutar
    * (sunucunun ret sınırıyla aynı; eksi olabilir). Tek müvekkilli dosyada, hesap yokken ya da hesaplanamadığında gelmez.
+   * `offsetInReview`: müvekkilin incelemedeki avans mahsubu toplamı.
    * `availableAdvanceNote`: tutarın nedeni (sunucunun ret iletisindeki açıklamanın aynısı); yazılacak neden yoksa gelmez.
    */
-  clients: { id: string; name: string; linked: boolean; availableAdvance?: string; availableAdvanceNote?: string }[];
+  clients: { id: string; name: string; linked: boolean; availableAdvance?: string; availableAdvanceNote?: string; offsetInReview?: string }[];
   /** Sahibi belirsiz hareketlerin net eksiği: belirlenene kadar her müvekkilin kullanılabilir avansından ayrılır. Yoksa gelmez. */
   unownedShortfall?: string;
   rows: AdvanceMovement[];

@@ -106,6 +106,11 @@ export function AdvanceMovementsSection({ caseId, caseCurrency, account, account
             Sahibi belirsiz, incelemede: {formatMoneyString(data.unownedShortfall, account?.exists ? account.currency : caseCurrency)}. Bu tutar, sahibi belirlenene kadar her müvekkilin kullanılabilir avansından ayrılır; borç kaydı değildir.
           </p>
         )}
+        {data?.clients.filter((client) => client.offsetInReview).map((client) => (
+          <p key={client.id} role="note" className="mb-2 rounded border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900">
+            {client.name} için avans mahsubu incelemede: {formatMoneyString(client.offsetInReview!, account?.exists ? account.currency : caseCurrency)}. Serbest avans olduğu belgelenmedikçe kullanılabilir avansa eklenmez.
+          </p>
+        ))}
         {data && (data.rows.length === 0 ? <p className="text-sm text-gray-500 py-4 text-center">Avans hareketi yok.</p> : (
           <div className="overflow-auto border rounded-lg">
             <AccountingTable head={<><th>Tarih</th><th>Tür</th><th className="text-right">Tutar</th><th>Açıklama</th><th>Müvekkil</th><th /></>}>
@@ -131,7 +136,7 @@ function MovementRow({ row, canWrite, nameOf, open, onOpen, children }: {
     <>
       <tr>
         <td className="whitespace-nowrap">{dateTime(row.createdAt)}</td>
-        <td>{movementLabel(row)}</td>
+        <td>{row.offsetInReview ? 'Avans mahsubu (incelemede)' : movementLabel(row)}</td>
         <td className="text-right">{formatMoneyString(row.amount, row.currency)}</td>
         <td className="text-gray-600">{row.description ?? '—'}</td>
         <td>

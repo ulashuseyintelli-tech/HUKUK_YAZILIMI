@@ -549,6 +549,9 @@ src/modules/stage-trigger/__tests__/uyap-prepare-context.http.db-gated.integrati
 # R06b Eski 20: sahibi belirsiz avans hareketlerinin net eksigi avans listesinde ayri doner (incelemede); sinir degismez.
 #   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 2 testin 2'si duser.
 src/modules/case-balance/__tests__/advance-unowned-in-review.http.db-gated.integration.spec.ts
+# R06b S7: tahsilat dagitimindaki avans mahsubu avans listesinde incelemede isaretiyle doner; kullanilabilir avansa eklenmez.
+#   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 1 testin 1'i duser.
+src/modules/case-balance/__tests__/advance-offset-in-review.http.db-gated.integration.spec.ts
 # R06b S12: gerceklesen masraf bildiriminin alicisi masrafin muvekkilidir; ortak dosyada hazirlanir, kendiliginden gonderilmez; pasif / adressiz muvekkilde nedeni doner.
 #   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 5 testin 3'u duser.
 src/modules/case-balance/__tests__/expense-actual-notification.http.db-gated.integration.spec.ts

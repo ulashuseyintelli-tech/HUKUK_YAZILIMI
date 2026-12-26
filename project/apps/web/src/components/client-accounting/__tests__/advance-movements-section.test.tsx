@@ -580,6 +580,14 @@ describe('Masraf avansı hareketleri', () => {
     expect(screen.queryByText(/incelemede/)).not.toBeInTheDocument();
   });
 
+  it('S7: avans mahsubu satırda ve müvekkil bazında "incelemede" yazılır', async () => {
+    const [first, ...rest] = OWNERSHIP.clients;
+    data = { ...OWNERSHIP, clients: [{ ...first, offsetInReview: '300.00' }, ...rest], rows: OWNERSHIP.rows.map((row, index) => (index === 0 ? { ...row, offsetInReview: true } : row)) };
+    show();
+    expect(await screen.findByText(/avans mahsubu incelemede:/)).toHaveTextContent(new RegExp(`${first.name}.*300,00.*kullanılabilir avansa eklenmez`));
+    expect(screen.getAllByText('Avans mahsubu (incelemede)')).toHaveLength(1);
+  });
+
   it('belgeli atama: gerekçe ve belge zorunlu; ilk atama önceki kaydı göstermez, düzeltme gösterir; tutar gönderilmez', async () => {
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'Müvekkili belirle' }));
