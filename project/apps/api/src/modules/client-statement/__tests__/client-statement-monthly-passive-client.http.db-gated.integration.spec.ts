@@ -290,6 +290,42 @@ describeDb('Pasif müvekkilin ilk aylık ekstresi (gerçek HTTP / atılabilir ve
     });
   });
 
+  /** Teslim sırasında belge değişirse sonuç yine yazılır: eski belgenin PENDING satırı dönemin yeni ekstresini kilitlemez. */
+  describe('teslim sırasında geçersiz kılınan / yenilenen ekstre', () => {
+    const closeStatement = (f: Fixture, status: 'VOID' | 'SUPERSEDED') => status === 'VOID'
+      ? db.clientStatement.updateMany({ where: { clientId: f.clientId, status: 'ACTIVE' }, data: { status } })
+      : db.clientStatement.findFirstOrThrow({ where: { clientId: f.clientId, status: 'ACTIVE' } }).then(row => app.get(ClientStatementService)
+        .supersede(tenant.tenantId, row.id, tenant.userId, { periodStart: row.periodStart.toISOString(), periodEnd: row.periodEnd.toISOString() }));
+
+    it.each(['VOID', 'SUPERSEDED'] as const)('%s, taşıyıcıdan önce: eski teslim FAILED kapanır; yeni ekstrenin tükenen teslimini yetkili bir kez açabilir', async (status) => {
+      const f = await seed();
+      office.getFullSmtpSettings.mockImplementationOnce(async () => { await closeStatement(f, status); return smtp; });
+      expect(await run(f)).toMatchObject([{ outcome: 'FAILED' }]);
+      expect(mailsTo(f)).toBe(0);
+      expect(await records(f)).toMatchObject({ ledgers: [{ status: 'FAILED', attempts: 1 }], notifications: [{ status: 'FAILED', errorMessage: 'statement-delivery-pre-send-denied' }] });
+
+      mail.mockRejectedValue(Object.assign(new Error('sentetik ret'), { responseCode: 550 }));
+      for (let i = 0; i < 3; i += 1) { await run(f); await makeDue(f); }
+      const next = await db.clientStatement.findFirstOrThrow({ where: { clientId: f.clientId, status: 'ACTIVE' } });
+      expect(await db.clientStatementDeliveryLedger.findFirstOrThrow({ where: { statementId: next.id } })).toMatchObject({ status: 'FAILED', attempts: 3 });
+      mail.mockReset().mockResolvedValue({ messageId: 'test-only' });
+      expect((await post(`/client-statements/${next.id}/monthly-delivery/reopen`)).body.target).toMatchObject({ outcome: 'DELIVERED' });
+      expect(mailsTo(f)).toBe(1);
+    });
+
+    it.each([['kabul', 'SENT', 'DELIVERED'], ['belirsiz', 'PENDING', 'RECONCILIATION_REQUIRED']])('taşıyıcı çağrıldıktan sonra (%s): defter %s olur, "gönderilmedi" yazılmaz', async (_ad, ledger, outcome) => {
+      const f = await seed();
+      mail.mockImplementationOnce(async () => {
+        await closeStatement(f, 'VOID');
+        if (ledger === 'PENDING') throw new Error('sentetik belirsiz sonuç');
+        return { messageId: 'test-only' };
+      });
+      expect(await run(f)).toMatchObject([{ outcome }]);
+      expect(await records(f)).toMatchObject({ ledgers: [{ status: ledger, attempts: 1 }], notifications: [{ status: ledger }] });
+      expect(mailsTo(f)).toBe(1);
+    });
+  });
+
   describe('dövizli belge seti: üretim ile gönderim arasında pasifleşme', () => {
     const setIdOf = async (f: Fixture) => (await db.clientStatementNativeSet.findFirstOrThrow({ where: { clientId: f.clientId } })).id;
     const reopen = async (f: Fixture) => post(`/client-statement-sets/${await setIdOf(f)}/monthly-delivery/reopen`);
