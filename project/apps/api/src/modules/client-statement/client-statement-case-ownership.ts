@@ -275,13 +275,14 @@ export async function loadCaseOwnership(
     return { id: row.id, state: owner ? 'DERIVED' : 'SOURCE_UNVERIFIED', clientId: owner ?? null };
   });
 
+  let offsetIds: Set<string> | undefined;
   return {
     linkedClientIds,
     ledger,
     hasBrokenSource,
-    /** Yalnız gösterim okur; ekstrenin sahiplik çözümü tutara bakmaz. */
+    /** Yalnız gösterim okur; ekstrenin sahiplik çözümü tutara bakmaz. İlk okunuşta bir kez ayıklanır (satır başına sorulur). */
     get dispositionOffsetIds() {
-      return new Set(rows.filter((row) => isDispositionOffset(row, new Prisma.Decimal(row.amount))).map((row) => row.id));
+      return offsetIds ??= new Set(rows.filter((row) => isDispositionOffset(row, new Prisma.Decimal(row.amount))).map((row) => row.id));
     },
     hasOtherClient: (clientId) => unknownClient || [...named].some((client) => client !== clientId),
     undeterminedSources: (clientId) => {

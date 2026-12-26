@@ -5,6 +5,7 @@ jest.mock('pdf-poppler', () => ({
   },
 }));
 
+import { loadCaseOwnership } from '../../client-statement/client-statement-case-ownership';
 import { describeAdvanceDb, Row, useAdvanceLimitWorld } from './client-advance-limit.fixture';
 
 /**
@@ -24,5 +25,14 @@ describeAdvanceDb('S7 — avans mahsubunun incelemede gösterimi', () => {
     expect(Object.fromEntries(res.body.clients.map((c: Row) => [c.id, [c.availableAdvance, c.offsetInReview]]))).toEqual({ [t.a]: ['400.00', undefined], [t.b]: ['300.00', '700.00'] });
     await t.expectClientRefused('debit', t.b, 301);
     expect(await t.fileBalance()).toBe(700);
+  });
+
+  it('mahsup satırları bir okumada bir kez ayıklanır: her hareket için yeniden taranmaz', async () => {
+    await t.opening(400, 300);
+    await t.postOffsetForB(700);
+    const { id: caseBalanceId } = await t.db.caseBalance.findUniqueOrThrow({ where: { caseId: t.w.caseId } });
+    const ownership = await loadCaseOwnership(t.db, { tenantId: t.w.tenantId, caseId: t.w.caseId, caseBalanceId });
+    expect(ownership?.dispositionOffsetIds.size).toBe(1);
+    expect(ownership?.dispositionOffsetIds).toBe(ownership?.dispositionOffsetIds);
   });
 });
