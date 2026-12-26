@@ -29,17 +29,21 @@ export function clientSelectionRequired(ownership: CaseOwnership): boolean {
   return first !== undefined && ownership.hasOtherClient(first);
 }
 
-/**
- * Yazılacak hareketin sahibi. Seçim verildiyse dosyaya bağlı müvekkil olmalıdır; verilmediyse yalnız TEK müvekkilli dosyada o
- * müvekkildir. Dosyaya hiç müvekkil bağlı değilse null: satır bugünkü gibi yazılır ve sahibi belirsiz kalır.
- * Callers: CaseBalanceService.{credit (doğrudan), debit, postExpenseActual, adjust}.
- */
+/** Callers: CaseBalanceService.{credit (doğrudan), adjust}. */
 export async function resolveWriteOwner(
   tx: Prisma.TransactionClient,
   scope: { tenantId: string; caseId: string; caseBalanceId: string },
   clientId: unknown,
 ): Promise<WriteOwner | null> {
-  const ownership = await loadCaseOwnership(tx, scope);
+  return writeOwnerFrom(await loadCaseOwnership(tx, scope), clientId);
+}
+
+/**
+ * Yazılacak hareketin sahibi. Seçim verildiyse dosyaya bağlı müvekkil olmalıdır; verilmediyse yalnız TEK müvekkilli dosyada o
+ * müvekkildir. Dosyaya hiç müvekkil bağlı değilse null: satır bugünkü gibi yazılır ve sahibi belirsiz kalır.
+ * Callers: resolveWriteOwner(); CaseBalanceService.{debit, postExpenseActual} (aynı çözüm yeterlilikte de kullanılır).
+ */
+export function writeOwnerFrom(ownership: CaseOwnership | null, clientId: unknown): WriteOwner | null {
   if (clientId !== undefined && clientId !== null) return { clientId: requireLinkedClient(ownership, clientId), basis: 'SELECTED' };
   if (!ownership) return null;
   if (clientSelectionRequired(ownership)) {

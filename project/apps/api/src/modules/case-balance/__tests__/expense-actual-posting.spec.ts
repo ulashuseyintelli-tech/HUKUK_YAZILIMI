@@ -142,6 +142,10 @@ describe('C1-B05-B postExpenseActual — typed posting + QUEUED intent', () => {
       caseClients: [{ clientId: 'client-A' }, { clientId: 'client-B' }],
       caseClientId: null,
     });
+    // Karar 20: ortak dosyada gider müvekkilin kendi avansından yazılır.
+    (tx.balanceLedger as any).findMany.mockResolvedValue([
+      { id: 'bl-a', type: 'CREDIT', amount: D(1000), currency: 'TRY', source: 'manual', sourceId: null, postingKey: null, owners: [{ clientId: 'client-A' }] },
+    ]);
     // FINAL R04 K2-A: müvekkil seçilmeden yazılmaz; seçilince yazılır ama seçim yeni bir bildirim alıcısı doğurmaz.
     await expect(service.postExpenseActual('tenant-1', 'case-1', dto, 'user-1')).rejects.toMatchObject({ response: { code: 'ADVANCE_CLIENT_REQUIRED' } });
     expect(tx.balanceLedger.create).not.toHaveBeenCalled();
@@ -183,6 +187,7 @@ describe('C1-B05-B postExpenseActual — typed posting + QUEUED intent', () => {
     const { prisma, service } = buildHarness();
     await expect(service.postExpenseActual('tenant-1', 'case-1', { currency: 'TRY', amount: 0, postingKey: 'pk' }, 'u')).rejects.toThrow('Geçersiz tutar');
     await expect(service.postExpenseActual('tenant-1', 'case-1', { currency: 'TRY', amount: -5, postingKey: 'pk' }, 'u')).rejects.toThrow('Geçersiz tutar');
+    await expect(service.postExpenseActual('tenant-1', 'case-1', { currency: 'TRY', amount: 10.005, postingKey: 'pk' }, 'u')).rejects.toThrow('en çok iki ondalık');
     await expect(service.postExpenseActual('tenant-1', 'case-1', { currency: 'TRY', amount: 10, postingKey: 'kötü anahtar!' }, 'u')).rejects.toThrow('Geçersiz postingKey');
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });

@@ -224,6 +224,7 @@ src/modules/automation/__tests__/workflow-engine-collection-consumer.spec.ts
 src/modules/automation/__tests__/workflow-engine-legal-time-cutover.spec.ts
 src/modules/automation/__tests__/workflow-engine-remaining-tenant-boundaries.spec.ts
 src/modules/automation/__tests__/workflow-engine-remaining-tenant-boundaries.static-guard.spec.ts
+src/modules/case-balance/__tests__/advance-sufficiency.spec.ts
 src/modules/case-balance/__tests__/case-balance-tenant-isolation.spec.ts
 src/modules/case-balance/__tests__/f03-balance-read.spec.ts
 # FINAL-R01 K-1/K-2/K-3: kisitli profilde salt okunur iliskilere yazan uclarin koruma bagi (metadata + gercek koruma).

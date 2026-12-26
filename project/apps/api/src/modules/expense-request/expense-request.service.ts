@@ -4,6 +4,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { DUE_OVERLAY_CLAIM_ITEM_SELECT, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
 import { ExpenseRequestStatus, ExpenseGateType, Prisma, BalanceLedgerType } from '@prisma/client';
 import { CaseBalanceService } from '@/modules/case-balance/case-balance.service';
+import { lockCaseAdvance } from '@/modules/case-balance/advance-sufficiency';
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
 import { OfficeService } from '@/modules/office/office.service';
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
@@ -2016,8 +2017,7 @@ export class ExpenseRequestService {
     const { candidates } = await loadExpenseTargetStatus(tx, caseId, tenantId);
     if (candidates.length !== 1 || candidates[0].clientId !== clientId) return false;
     await tx.$queryRaw`SELECT id FROM "Case" WHERE id = ${caseId} AND "tenantId" = ${tenantId} FOR KEY SHARE`;
-    const lock = `advance-currency|${tenantId}|${caseId}`;
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lock}, 0))`;
+    await lockCaseAdvance(tx, tenantId, caseId);
     // Kilit beklenirken hesap başka bir işlemde açılmış olabilir → ikinci hesap yazılmaz, var olan hesap kullanılır.
     const opened = await tx.caseBalance.createMany({
       data: [{ tenantId, caseId, currency, balance: 0, lowThreshold: 500 }], skipDuplicates: true,
@@ -2216,6 +2216,9 @@ export class ExpenseRequestService {
       const source = await this.publicReversalSource(tx, parent, payment);
       if (source.reversal) return this.publicReversalResult(source.reversal, 'REPLAYED');
       if (parent.status === 'CANCELLED') throw new ConflictException({ code: 'EXPENSE_PAYMENT_PARENT_CANCELLED_BLOCKED' });
+      // Dosyanın avans kilidi, hesap satırından ÖNCE (ters sıra gider yoluyla ölü kilit kurar): geri alma müvekkilin avansını azaltır,
+      // eş zamanlı gider müvekkil toplamını bundan önce okuyup sonra yazamaz (karar 20). Kabul / ret kuralı değişmez.
+      await lockCaseAdvance(tx, tenantId, parent.caseId);
       // All new corrections sharing this account serialize, including different expense parents.
       // NO KEY UPDATE: dağıtım, hesaba bağlı avans hareketini ortak kilitten ÖNCE yazar (satırda KEY SHARE); FOR UPDATE onunla
       // çakışır ve iki komut birbirini beklerdi (40P01). Bakiye güncellemesi zaten bu kipte kilitler.
