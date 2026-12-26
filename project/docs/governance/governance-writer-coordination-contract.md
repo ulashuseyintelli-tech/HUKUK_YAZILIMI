@@ -220,7 +220,8 @@ grant exists at base this publication is consumed; branch renaming cannot reuse 
 The exact positive scope is `.github/workflows/ci.yml`,
 `project/scripts/governance-coordination.cjs`, its existing `.test.cjs`,
 `project/scripts/governance-atomic-publication.cjs`, this contract, the protected-path
-policy, `decision-log.md` and the single new task grant. Only regular-file A/M
+policy, `project/scripts/orchestration-v2/orchestrator/orchestrator.cjs` for protected-path
+alignment, `decision-log.md` and the single new task grant. Only regular-file A/M
 changes are eligible; rename, deletion, symlink, mode changes and all other paths
 are rejected. The owner envelope hashes every resulting file, including the grant.
 No request/result/register may be folded into an atomic publication.

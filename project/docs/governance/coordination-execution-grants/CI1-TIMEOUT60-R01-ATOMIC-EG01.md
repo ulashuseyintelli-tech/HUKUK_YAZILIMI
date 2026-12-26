@@ -4,7 +4,7 @@
 
 This file mechanically records the owner's task-specific GO-COMPLETE and atomic-publication instruction. It is a proposal, not self-authorizing evidence. It becomes admissible only after the external owner envelope and independent exact-head review required by the coordination contract. Single-use; no live or R05 authority.
 
-Semantic authority: CI1-TIMEOUT60-R01-SA01 in decision-log.md. Scope: the exact eight paths below; preserve test coverage, security checks, workers and all other timeout values. GH_TOKEN grants only read access for external approval verification.
+Semantic authority: CI1-TIMEOUT60-R01-SA01 in decision-log.md. Scope: the exact nine paths below; preserve test coverage, security checks, workers and all other timeout values. GH_TOKEN grants only read access for external approval verification.
 
 <!-- GOV_COORD_ATOMIC_PUBLICATION_JSON_BEGIN -->
 ```json
@@ -49,6 +49,10 @@ Semantic authority: CI1-TIMEOUT60-R01-SA01 in decision-log.md. Scope: the exact 
     {
       "status": "M",
       "path": "project/scripts/governance-coordination.test.cjs"
+    },
+    {
+      "status": "M",
+      "path": "project/scripts/orchestration-v2/orchestrator/orchestrator.cjs"
     }
   ]
 }

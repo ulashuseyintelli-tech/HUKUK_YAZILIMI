@@ -13,6 +13,7 @@ const ALLOWED = new Set([
   'project/scripts/governance-coordination.cjs',
   'project/scripts/governance-coordination.test.cjs',
   'project/scripts/governance-atomic-publication.cjs',
+  'project/scripts/orchestration-v2/orchestrator/orchestrator.cjs',
   'project/docs/governance/governance-writer-coordination-contract.md',
   'project/docs/governance/governance-writer-coordination-protected-paths.json',
   DECISIONS,
