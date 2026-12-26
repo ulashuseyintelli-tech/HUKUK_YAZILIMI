@@ -297,6 +297,21 @@ describeDb("FINAL-R03 — vekâlet yaşam döngüsü (gerçek HTTP + PostgreSQL)
       expect([(await received()).length, (await tasks()).length]).toEqual([1, 1]);
     });
 
+    it("noter, tarih ve yevmiye yazılmadan aynı dosya: ardışık ve eşzamanlı yüklemede tek kayıt ve tek görev", async () => {
+      const first = await receive(id);
+      const again = await receive(id);
+      expect([first.status, first.body.status, again.status, again.body.status]).toEqual([201, "RECEIVED", 201, "ALREADY_RECEIVED"]);
+      expect(again.body.recordId).toBe(first.body.recordId);
+      expect([(await received()).length, (await tasks()).length]).toEqual([1, 1]);
+
+      const body = Buffer.from("%PDF-1.4 bilgisiz ikinci belge");
+      const both = await Promise.all([receive(id, { body }), receive(id, { body })]);
+      expect(both.map((res) => res.status)).toEqual([201, 201]);
+      expect(both.map((res) => res.body.status).sort()).toEqual(["ALREADY_RECEIVED", "RECEIVED"]);
+      expect(both[0].body.recordId).toBe(both[1].body.recordId);
+      expect([(await received()).length, (await tasks()).length]).toEqual([2, 2]);
+    });
+
     it("numarasız farklı belge mükerrer sayılmaz: incelemeye alınır, görev önceki belgeyi haber verir", async () => {
       await receive(id, { fields: NOTICE });
       const other = await receive(id, { body: Buffer.from("%PDF-1.4 numarasiz"), fields: { noticeDate: NOTICE.noticeDate } });
