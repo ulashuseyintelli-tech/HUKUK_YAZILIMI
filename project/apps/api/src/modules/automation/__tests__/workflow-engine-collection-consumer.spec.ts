@@ -39,6 +39,7 @@ function ruleContext(
     tenantId,
     currentStage: WorkflowStage.COLLECTION,
     daysSinceLastAction: 0,
+    lastActionAt: new Date(0),
     hasPayment: true,
     hasObjection: false,
     totalDebt: 100,

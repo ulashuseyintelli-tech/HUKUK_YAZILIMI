@@ -3,7 +3,7 @@ import { compareInterestClaims, interestDifferenceMessage, type UyapInterestLine
 /** S19 — takip talebi ile UYAP dosyasının faiz karşılaştırması (SAF). Değerler sentetiktir. */
 const TALEP = { type: 'YASAL', rate: 24, startDate: '2026-02-01', currency: 'TRY', principal: 1000 };
 const SATIR: UyapInterestLine = { principal: true, amount: 1000, currency: 'TRY', interestType: 'YASAL', interestRate: 24, interestStartDate: '2026-02-01' };
-const alanlar = (lines: UyapInterestLine[], claim: Partial<typeof TALEP> & { startDate?: string | null } = {}) =>
+const alanlar = (lines: UyapInterestLine[], claim: { startDate?: string | null; principal?: number } = {}) =>
   compareInterestClaims({ ...TALEP, ...claim } as never, lines).map((d) => d.alan);
 
 describe('compareInterestClaims', () => {
