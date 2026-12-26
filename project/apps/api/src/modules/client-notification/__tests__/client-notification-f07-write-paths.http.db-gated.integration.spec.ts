@@ -223,6 +223,56 @@ dbDescribe('F07 PR-7 — şablon ikinci yazım yolu ve ekstre resend kapısı (H
     });
   });
 
+  describe('R06 / S29 — iki genel bildirimin şablonuna kişi / dosya alanı yazılamaz', () => {
+    const FIELDS = { subject: '{{caseFileNumber}}', body: 'Sayın {{clientName}}' };
+    const REFUSED = [400, 'TEMPLATE_FIELDS_NOT_ALLOWED'];
+    const create = (body: object) => http().post('/client-notifications/templates').set('x-test-user-id', actorId).send(body);
+    const count = () => db.messageTemplate.count({ where: { tenantId } });
+    afterEach(async () => { await db.messageTemplate.deleteMany({ where: { code: { in: ['GENEL_BILGILENDIRME', 'DOSYA_DURUMU'] }, tenantId: { in: [tenantId, otherTenantId] } } }); });
+
+    it.each(['GENEL_BILGILENDIRME', 'DOSYA_DURUMU'])('POST %s: konuda ya da metinde alan → 400, satır oluşmaz; alansız metin ve öteki şablon yazılır', async (code) => {
+      const base = { code, name: 'Sentetik', category: 'CLIENT_INFO', subject: 'Konu', body: 'Metin' };
+      const before = await count();
+      for (const over of [{ subject: FIELDS.subject }, { body: FIELDS.body }]) {
+        const refused = await create({ ...base, ...over });
+        expect([refused.status, refused.body.code]).toEqual(REFUSED);
+      }
+      expect(await count()).toBe(before);
+      expect((await create(base)).status).toBe(201);
+      expect((await create({ ...base, ...FIELDS, code: `ALANLI_${code}_${suffix}` })).status).toBe(201);
+    });
+
+    it.each([true, false])('PUT (sistem şablonu: %s): birleşik konu + metin denetlenir; satır değişmez', async (isSystem) => {
+      const template = await makeTemplate({ code: 'DOSYA_DURUMU', category: 'CLIENT_INFO', isSystem });
+      const before = await row(template.id);
+      for (const body of [FIELDS, { subject: FIELDS.subject }, { body: FIELDS.body }]) {
+        const refused = await put(template.id, body);
+        expect([refused.status, refused.body.code]).toEqual(REFUSED);
+      }
+      expect(await row(template.id)).toEqual(before);
+      expect((await put(template.id, { body: 'Yeni metin' })).status).toBe(200);
+      expect(await row(template.id)).toEqual({ ...before, body: 'Yeni metin' });
+    });
+
+    it('PUT: kayıtlı eski metin alan taşıyorsa yalnız konuyu düzeltmek yetmez; pasifleştirme ve tam düzeltme yapılabilir', async () => {
+      const template = await makeTemplate({ code: 'GENEL_BILGILENDIRME', category: 'CLIENT_INFO', isSystem: false, ...FIELDS });
+      const refused = await put(template.id, { subject: 'Konu' });
+      expect([refused.status, refused.body.code]).toEqual(REFUSED);
+      for (const isActive of [false, true]) expect((await put(template.id, { isActive })).status).toBe(200);
+      await templates.update(tenantId, template.id, { isActive: false } as never);
+      expect((await row(template.id)).isActive).toBe(false);
+      expect((await put(template.id, { subject: 'Konu', body: 'Metin' })).status).toBe(200);
+    });
+
+    it('başka büronun şablonu alanlı metinle de var olmayanla aynı 404 yanıtını alır', async () => {
+      const foreign = await makeTemplate({ code: 'DOSYA_DURUMU', category: 'CLIENT_INFO', isSystem: true, tenant: otherTenantId });
+      const before = await row(foreign.id);
+      const [response, missing] = [await put(foreign.id, FIELDS), await put(`yok-${suffix}`, FIELDS)];
+      expect([response.status, response.body]).toEqual([404, missing.body]);
+      expect(await row(foreign.id)).toEqual(before);
+    });
+  });
+
   describe('POST /client-notifications/resend — ekstre şablonu', () => {
     let customStatementCode: string, infoCode: string;
     const base = () => ({ clientId, caseId, templateCode: infoCode, type: 'GENEL_BILGILENDIRME', refType: 'Other', refId: randomUUID(), tokens: {} });

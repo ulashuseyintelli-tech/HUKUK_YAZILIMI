@@ -55,7 +55,7 @@ const isFieldFreeTemplate = (code: string): code is keyof typeof FIELD_FREE_TEXT
  * gövdesinde `{{` olan metin reddedilir (400). Öteki şablonlar aynen döner. Kural yazım anında ve gönderimde uygulanır;
  * kuraldan önce kaydedilmiş büro şablonu da alanla gönderilemez.
  *
- * @remarks Çağrıldığı yerler: MessageTemplateService.create / update; MessageTemplateController.renderTemplate (önizleme);
+ * @remarks Çağrıldığı yerler: MessageTemplateService.create; ClientNotificationService.createEmailTemplate; assertFieldFreeUpdate; MessageTemplateController.renderTemplate (önizleme);
  * NotificationDispatcherService.dispatch / dispatchQueuedIntent
  */
 export function fieldFreeTemplate<T extends { subject?: string | null; body: string }>(code: string, template: T): T {
@@ -66,6 +66,15 @@ export function fieldFreeTemplate<T extends { subject?: string | null; body: str
     throw new BadRequestException({ code: TEMPLATE_FIELDS_NOT_ALLOWED, message: TEMPLATE_FIELDS_NOT_ALLOWED_MESSAGE });
   }
   return template;
+}
+
+/** S29 — şablon güncellemesi: kayıtlı metinle birleşen sonuç denetlenir. Metne dokunmayan değişiklik (ör. pasifleştirme) engellenmez. */
+export function assertFieldFreeUpdate(
+  existing: { code: string; subject: string | null; body: string },
+  change: { subject?: string; body?: string },
+): void {
+  if (change.subject === undefined && change.body === undefined) return;
+  fieldFreeTemplate(existing.code, { subject: change.subject ?? existing.subject, body: change.body ?? existing.body });
 }
 
 /** Shared by normal bureau creation and the existing explicit default-template seed. */

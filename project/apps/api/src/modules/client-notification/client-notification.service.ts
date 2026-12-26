@@ -1,3 +1,4 @@
+import { assertFieldFreeUpdate, fieldFreeTemplate } from '../message-template/message-template-defaults';
 import { limited } from '../../common/f03-boundary';
 import { buildMonthlyStatementDedupeKey, identifyMonthlyStatementPeriod } from '../client-statement/client-statement-monthly-period';
 import { assertClientObjectScope } from '../client/client-object-scope';
@@ -1568,6 +1569,7 @@ export class ClientNotificationService {
       isDefault?: boolean;
     }
   ) {
+    fieldFreeTemplate(data.code, data);
     return this.prisma.messageTemplate.create({
       data: {
         tenantId,
@@ -1606,6 +1608,15 @@ export class ClientNotificationService {
       isDefault?: boolean;
     }
   ) {
+    // R06 / S29: metin değişiyorsa büro kapsamlı satırla birleşen sonuç denetlenir. Satır bu büroda yoksa aşağıdaki koşullu
+    // güncellemeler 0 satır bulur ve var olmayanla aynı 404 döner.
+    if (data.subject !== undefined || data.body !== undefined) {
+      const existing = await this.prisma.messageTemplate.findFirst({
+        where: { id: templateId, tenantId },
+        select: { code: true, subject: true, body: true },
+      });
+      if (existing) assertFieldFreeUpdate(existing, data);
+    }
     let result = await this.prisma.messageTemplate.updateMany({
       where: { id: templateId, tenantId, isSystem: false },
       data: {
