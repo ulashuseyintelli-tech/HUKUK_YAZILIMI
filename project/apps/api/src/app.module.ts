@@ -113,6 +113,7 @@ import { MetricsRegistryModule } from "./modules/metrics-registry/metrics-regist
 import { HttpMetricsMiddleware } from "./modules/metrics-registry/http-metrics.middleware";
 import { RequestIdMiddleware } from "./common/request-id.middleware";
 import { F03ProfileModule } from "./common/f03-profile.module";
+import { SchemaStartupCheck } from "./common/schema-startup-check";
 // TODO: IcrabotModule geçici olarak devre dışı - Prisma client regenerate gerekli
 // import { IcrabotModule } from "./modules/icrabot/icrabot.module";
 
@@ -275,6 +276,7 @@ function getConditionalImports(): Type<unknown>[] {
     // Conditional imports (Sprint 2F)
     ...getConditionalImports(),
   ],
+  providers: [SchemaStartupCheck], // migration'ı eksik veritabanıyla açılmaz
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {

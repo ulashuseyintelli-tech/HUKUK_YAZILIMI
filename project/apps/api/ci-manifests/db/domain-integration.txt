@@ -414,6 +414,8 @@ src/modules/client-settlement/__tests__/client-accounting-advance-f03-restricted
 src/modules/expense-request/__tests__/expense-view-f03-restricted-role.http.db-gated.integration.spec.ts
 #   K-EK-13: scripts/f03-guard-v1.sql gercek PostgreSQL'de; kurulan islev F03 paketindekiyle ayni, eksikse acilis reddi.
 src/common/__tests__/f03-guard-install.db-gated.integration.spec.ts
+#   Kurulum provasi B8: migration'i eksik veritabaniyla API acilmaz (tam ve kisitli rol); bekleyen gecmis icin uyari.
+src/common/__tests__/schema-startup-check.db-gated.integration.spec.ts
 #   R06b S27: tarife yazimi yalniz ADMIN + ortak / yonetici; dayanak zorunlu, onceki surum ve denetim izi kalir.
 src/modules/tariff/__tests__/tariff-change.http.db-gated.integration.spec.ts
 #

@@ -131,17 +131,17 @@ describeDb('19-A — işlemiş faizi yazılmamış dosya onaysız kapatılmaz', 
   });
 
   // Eylemin sonucu dosyayı gören herkese açıktır (soru 61-A): faiz yazılmış olsa da olmasa da ret aynıdır.
-  it('icrabot kapanış eylemi faiz durumundan bağımsız aynı reddi alır; onaylı kapanıştan sonra uygulanır', async () => {
+  it.each(['CLOSED', 'ARCHIVED'])('icrabot kapanış eylemi (%s) faiz durumundan bağımsız aynı reddi alır; onaylı kapanıştan sonra uygulanır', async (status) => {
     await item('PRINCIPAL', 10_000, accruing('2026-09-01'));
     const handler = (app.get(ActionHandlerService, { strict: false }) as any).handlers.get('update_case_status');
-    const refused = () => expect(handler({ status: 'CLOSED' }, w.c.c1)).rejects.toMatchObject({ name: 'NonRetryableOutboxError', reasonCode: 'CASE_CLOSE_FINANCE_SCOPE_REVIEW' });
+    const refused = () => expect(handler({ status }, w.c.c1)).rejects.toMatchObject({ name: 'NonRetryableOutboxError', reasonCode: 'CASE_CLOSE_FINANCE_SCOPE_REVIEW' });
     await refused();
     await item('INTEREST', 9_000, { sortOrder: 1 });
     await refused();
     expect((await current()).status).toBe('ACTIVE');
     await db.case.update({ where: { id: w.c.c1 }, data: { caseStatus: 'SULH' } });
-    await handler({ status: 'CLOSED' }, w.c.c1);
-    expect((await current()).status).toBe('CLOSED');
+    await handler({ status }, w.c.c1);
+    expect((await current()).status).toBe(status);
   });
 
   // Soru 61-A × 19-A: mali izni eksik kişinin yanıtı ve onay talebinin oluşması dosyanın mali durumuna göre değişmez.

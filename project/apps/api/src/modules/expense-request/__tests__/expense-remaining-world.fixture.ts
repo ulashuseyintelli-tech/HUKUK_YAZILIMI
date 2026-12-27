@@ -264,8 +264,17 @@ export async function cleanupRemainingWorld(db: PrismaClient, w: RemainingWorld)
   await quiet(db.tenant.deleteMany({ where: { id: { in: [tenantId, w.foreignTenantId] } } }));
 }
 
+/** Biçimi belli rastgele değerler: ISO zaman, UUID, bu dünyanın `f07p1-c29d777e-892` eki (UUID'nin ilk 12 karakteri), sha256 özeti, cuid. */
+const RANDOM_VALUE = new RegExp([
+  String.raw`\d{4}-\d\d-\d\dT[\d:.]+Z`,
+  '(?<![0-9a-f])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9a-f])',
+  '(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{3}(?![0-9a-f])',
+  '(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])',
+  '(?<![0-9a-z])c[0-9a-z]{24}(?![0-9a-z])',
+].join('|'), 'gi');
+
 /**
- * Çıktıda bir sayının (tutar, hata kodu) kendisini arar: "777", "777,00", "-777". Rastgele üretilen kimliğin parçasını saymaz
- * (`f07p1-c29d777e-892`); düz `toContain('777')` bu yüzden ara sıra nedensiz düşüyordu.
+ * Gizli tutar araması için yanıt metni: rastgele değerler çıkarılır, geri kalan her şey durur. Aranan sayı düz `toContain` ile aranır;
+ * böylece onu içeren daha büyük sayı (1777) da yakalanır, kimliğin içinde rastlanan rakam ise testi düşürmez.
  */
-export const numberTrace = (value: string) => new RegExp(`(?<![0-9a-z]|[0-9a-z]-)${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![0-9a-z]|-[0-9a-z])`, 'i');
+export const withoutRandomValues = (body: unknown): string => JSON.stringify(body).replace(RANDOM_VALUE, '*');

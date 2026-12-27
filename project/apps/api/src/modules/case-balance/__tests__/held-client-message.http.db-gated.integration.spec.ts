@@ -11,7 +11,7 @@ jest.mock('nodemailer', () => ({ createTransport: jest.fn(() => ({ sendMail, clo
 import { defaultMessageTemplateRows } from '../../message-template/message-template-defaults';
 import { OfficeService } from '../../office/office.service';
 import { clientFinanceKey } from '../../work-scope-permission/client-finance-scope';
-import { numberTrace } from '../../expense-request/__tests__/expense-remaining-world.fixture';
+import { withoutRandomValues } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { describeAdvanceDb, Row, useAdvanceLimitWorld } from './client-advance-limit.fixture';
 
 /**
@@ -78,6 +78,16 @@ describeAdvanceDb('Soru 15 (A) — ortak dosyada mali iletinin tek tek gönderil
     return userId;
   };
 
+  it('gizli tutar araması: sayıyı içeren daha büyük sayıyı da bulur; rastgele kimlik, özet ve saatteki rakama takılmaz', () => {
+    for (const leak of ['777', 'Tutar 777,43 TL', { amount: '777.43' }, { total: 1777 }, 'Toplam 1777.43 TL', '1.777,43', 'fark-1777', '77743'])
+      expect([leak, withoutRandomValues(leak).includes('777')]).toEqual([leak, true]);
+    const noise = {
+      uuid: 'c29d777e-8927-4777-a777-777777777777', suffix: 'f07p1-c29d777e-777', file: 'F07P1-7779d77e-892', email: 'admin-c29d777e-777@example.test',
+      contentHash: '777a'.repeat(16), id: `c${'m777'.repeat(6)}`, key: 'office.client_finance.view:cm77777777777777777777777', at: '2026-12-28T10:17:05.777Z',
+    };
+    expect(withoutRandomValues(noise)).not.toContain('777');
+  });
+
   it('önizleme ve gönderim: yalnız seçilen müvekkile tek ileti; numara, tutar, açıklama ve öteki müvekkil yazmaz, imza kayıtlı ad', async () => {
     const forA = await prepare(t.a, 777.43);
     const forB = await prepare(t.b, 666.31);
@@ -86,9 +96,7 @@ describeAdvanceDb('Soru 15 (A) — ortak dosyada mali iletinin tek tek gönderil
     expect(listed.body.messages.map((message: Row) => [message.id, message.clientId, message.clientName, message.state, message.blockedReason]))
       .toEqual([[forA, t.a, 'Birinci Alacakli', 'READY', null], [forB, t.b, 'Ikinci Alacakli', 'READY', null]]);
     const { fileNumber } = await t.db.case.findUniqueOrThrow({ where: { id: t.w.caseId } });
-    // Rakam, rastgele kimliğin ve özetin içinde de geçebilir; aranan ayrı duran tutardır.
-    expect(['"contentHash":"9a666b777"', 'Tutar 777,43 TL', '"amount":"777.43"', '"amount":666.31'].map((text) => numberTrace('777').test(text) || numberTrace('666').test(text))).toEqual([false, true, true, true]);
-    for (const amount of ['777', '666']) expect(JSON.stringify(listed.body)).not.toMatch(numberTrace(amount));
+    for (const amount of ['777', '666']) expect(withoutRandomValues(listed.body)).not.toContain(amount);
     for (const trace of [fileNumber, 'bilirkişi', 'metadata', 'birinci@local.test', 'ikinci@local.test']) expect(JSON.stringify(listed.body)).not.toContain(trace);
     expect(sendMail).not.toHaveBeenCalled();
 
