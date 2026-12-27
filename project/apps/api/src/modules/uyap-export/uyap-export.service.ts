@@ -8,10 +8,10 @@ import { DEFAULT_INTEREST_BLOCK_MESSAGE, UYAP_MAPPED_INTEREST_TYPES, UyapCaseMap
 import { UyapDocumentService } from './uyap-document.service';
 import { ExportResultDto } from './dto/uyap-export.dto';
 import { DueCanonicalViewUnsafeError, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
-import { findCaseOutputBlock } from '../template-engine/case-output-boundary';
+import { findCaseOutputBlock, findIlamRecordWarning } from '../template-engine/case-output-boundary';
 import { INTEREST_RATE_UNVERIFIED_MESSAGE } from '../template-engine/interest-rate-gate';
 import { compareInterestClaims, interestDay, interestDifferenceMessage, interestRateOf, type InterestDifference } from '../template-engine/takip-talebi-interest-parity';
-import { isPrincipalClaimType } from '../template-engine/template-case-classification';
+import { isPrincipalClaimType, NO_ACTIVE_CLAIM_MESSAGE } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
 
 /** Gerçek kişinin ad VE soyadı ayrı alanlarda (boşluk dışı) kayıtlı mı. Tam ad (`name`) yerine GEÇMEZ. */
@@ -242,6 +242,8 @@ export class UyapExportService {
     // YR-1: ilam bölümünü yazmayan çıktı ilamlı / nafaka dosyasında üretilmez
     const outputBlock = await findCaseOutputBlock(this.prisma, caseId, tenantId);
     if (outputBlock) errors.push(outputBlock.message);
+    const ilamWarning = await findIlamRecordWarning(this.prisma, caseId, tenantId);
+    if (ilamWarning) warnings.push(ilamWarning);
 
     // Müvekkil kontrolü
     if (!caseData.caseClients?.length) {
@@ -283,6 +285,7 @@ export class UyapExportService {
     }
 
     const exportedDues = this.exportedDues(caseData, caseId);
+    if (caseData.dues?.length && exportedDues?.length === 0) errors.push(NO_ACTIVE_CLAIM_MESSAGE);
     if (exportedDues?.some((due) => due.interestType === 'TEMERRUT')) errors.push(DEFAULT_INTEREST_BLOCK_MESSAGE);
 
     // S19: fark varsa kesin çıktı durur. Dosya başka nedenle zaten durmuşsa karşılaştırma yapılmaz.

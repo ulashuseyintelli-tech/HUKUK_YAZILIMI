@@ -9,6 +9,7 @@ import { CaseViewScopeGuard } from '../case/case-view-scope.guard';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
 import { isCaseViewScopeEnabled } from '../case/case-view-scope';
 import { AddressWarningInterceptor } from '../debtor/address-warning.interceptor';
+import { PATH_WARNING_HEADER, PathWarningInterceptor } from './path-warning.interceptor';
 import { assertClientDraftRequirements } from './case-document-requirements';
 import { TemplateEngineService, TemplateData, GeneratedDocument, UdfDocument } from './template-engine.service';
 import { DraftClientIdentityService } from './draft-client-identity.service';
@@ -322,6 +323,7 @@ export class TemplateEngineController {
   /// - TemplateEngineController.generateTakipTalebiFromCase() → GET /template-engine/takip-talebi/case/:caseId (case bazlı takip talebi üretimi)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('takip-talebi/case/:caseId')
   async generateTakipTalebiFromCase(
     @Param('caseId') caseId: string,
@@ -400,6 +402,7 @@ export class TemplateEngineController {
   /// - TemplateEngineController.generateOdemeEmriFromCase() → GET /template-engine/odeme-emri/case/:caseId (case bazlı ödeme emri üretimi)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('odeme-emri/case/:caseId')
   async generateOdemeEmriFromCase(
     @Param('caseId') caseId: string,
@@ -475,6 +478,7 @@ export class TemplateEngineController {
   /// - TemplateEngineController.downloadPdfFromCase() → GET /template-engine/case/:caseId/pdf (case bazlı PDF indirme)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('case/:caseId/pdf')
   async downloadPdfFromCase(
     @Param('caseId') caseId: string,
@@ -523,6 +527,7 @@ export class TemplateEngineController {
   /// - TemplateEngineController.downloadWordFromCase() → GET /template-engine/case/:caseId/word (case bazlı Word indirme)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('case/:caseId/word')
   async downloadWordFromCase(
     @Param('caseId') caseId: string,
@@ -565,6 +570,7 @@ export class TemplateEngineController {
   /// - TemplateEngineController.generateUdfFromCase() → GET /template-engine/case/:caseId/udf (case bazlı UDF üretimi)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('case/:caseId/udf')
   async generateUdfFromCase(
     @Param('caseId') caseId: string,
@@ -583,6 +589,7 @@ export class TemplateEngineController {
   /// - TemplateEngineController.downloadUdfFromCase() → GET /template-engine/case/:caseId/udf/download (case bazlı UDF indirme)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('case/:caseId/udf/download')
   async downloadUdfFromCase(
     @Param('caseId') caseId: string,
@@ -630,6 +637,7 @@ export class TemplateEngineController {
   /// - TemplateEngineController.downloadXmlFromCase() → GET /template-engine/case/:caseId/xml (case bazlı XML indirme)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('case/:caseId/xml')
   async downloadXmlFromCase(
     @Param('caseId') caseId: string,
@@ -938,6 +946,7 @@ export class TemplateEngineController {
   // düzeyindeki kimlik + VIEWER yazım reddinden SONRA, render / dosya yazımı / DocumentArtifact + denetim kaydından ÖNCE çalışır;
   // kapsam dışı istek kalıcı çıktı üretmez (404). Tek başına belge üretme yetkisi VERMEZ.
   @UseGuards(CaseViewScopeGuard)
+  @UseInterceptors(PathWarningInterceptor)
   @Post('cases/:caseId/documents/:format')
   async generateDocumentFromCase(
     @Param('caseId') caseId: string,
@@ -959,7 +968,8 @@ export class TemplateEngineController {
     // K3-L Faz 2: şablonun dayandığı takip yolu seçimi sessiz bırakılmaz (yalnız ASCII kodlar)
     if (result.selection) {
       res.setHeader('X-Takip-Yolu-Secimi', `${result.selection.kind};basis=${result.selection.basis};explicit=${result.selection.explicit}`);
-      if (result.selection.warnings.length > 0) res.setHeader('X-Takip-Yolu-Uyari', result.selection.warnings.join(','));
+      const warnings = [res.getHeader(PATH_WARNING_HEADER), ...result.selection.warnings].filter(Boolean); // önce konan uyarı ezilmez
+      if (warnings.length > 0) res.setHeader(PATH_WARNING_HEADER, warnings.join(','));
     }
     
     const mimeTypes: Record<string, string> = {

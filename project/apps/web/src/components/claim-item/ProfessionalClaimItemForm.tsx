@@ -29,7 +29,7 @@ import { api, TemplateData } from "@/lib/api";
 import { buildCekPreviewRequest, CHECK_PENALTY_DRAFT_NOTICE, type CheckPenaltyPreviewDebtor } from "@/lib/check-penalty-formation";
 import { LimitationBanner, LimitationStatus } from "@/components/limitation/LimitationWarningModal";
 import { LimitationWarningTrail } from "@/components/limitation/LimitationWarningTrail";
-import { newLimitationWarningId, type LimitationWarningRef } from "@/components/limitation/limitation-warnings";
+import { limitationCheckInputOf, limitationKeyOf, newLimitationWarningId, type LimitationCheckInput, type LimitationWarningRef } from "@/components/limitation/limitation-warnings";
 import { 
   resolveInterestType, 
   getDefaultCommercialStatus,
@@ -372,6 +372,8 @@ interface AlacakKalemi {
   id: string;
   /** R06 / S30: bu tarih ve tür için oluşan zamanaşımı uyarısının kaydı; hesaba ve dosya gövdesine girmez. */
   limitationWarning?: LimitationWarningRef;
+  /** Zamanaşımı denetiminden sonuç alınan son tür ve tarih; bugünkü değerden farklıysa kalem denetlenmemiştir. */
+  limitationCheckedKey?: string;
   kalemTuru: string;
   toplamTutar: number;
   bakiyeTutar: number;
@@ -881,7 +883,9 @@ export function ProfessionalClaimItemForm({
   // Zamanaşımı durumu
   const [limitationStatus, setLimitationStatus] = useState<LimitationStatus | null>(null);
   const [checkingLimitation, setCheckingLimitation] = useState(false);
-  const [limitationInput, setLimitationInput] = useState<{ caseType: string; startDate: string; instrumentType?: string } | null>(null);
+  const [limitationInput, setLimitationInput] = useState<LimitationCheckInput | null>(null);
+  const [limitationFailed, setLimitationFailed] = useState(false);
+  const [limitationAttempt, setLimitationAttempt] = useState(0);
 
   // Faiz başlangıç tarihi seçimi (ilamsız takipler için)
   // "TAKIP" = Takip tarihi (varsayılan, güvenli), "VADE" = Vade tarihi (riskli ama mümkün)
@@ -1287,86 +1291,51 @@ export function ProfessionalClaimItemForm({
     return () => clearTimeout(timer);
   }, [kalem.bakiyeTutar, kalem.vadeTarihi, kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz, kalem.kalemTuru, hesapTarihi, kalem.cekBilgileri?.cekSeriNo, kalem.cekBilgileri?.bankaVeSube, kalem.cekBilgileri?.ibrazTarihi, kalem.cekBilgileri?.karsiliksiz, kalem.cekBilgileri?.karsiliksizTarihi, faizBaslangicTercih, hesapla]);
 
-  // ZAMANAŞIMI KONTROLÜ - vade tarihi değiştiğinde kontrol et
+  // ZAMANAŞIMI KONTROLÜ - vade tarihi değiştiğinde kontrol et. Sonuç gelene kadar kalem denetlenmemiş sayılır.
   useEffect(() => {
-    if (!kalem.vadeTarihi) {
+    const input = limitationCheckInputOf(kalem);
+    setLimitationFailed(false);
+    if (!input) {
       setLimitationStatus(null);
+      setCheckingLimitation(false);
       return;
     }
+    const key = limitationKeyOf(input);
+    let current = true; // tarih / tür değişince önceki isteğin yanıtı yazılmaz
 
     const checkLimitation = async () => {
       setCheckingLimitation(true);
       try {
-        // Kalem türünden takip türünü belirle
-        let caseType = "ILAMSIZ";
-        let instrumentType: string | null = null;
-        
-        if (kalem.kalemTuru === "CEK") {
-          caseType = "KAMBIYO";
-          instrumentType = "CEK";
-        } else if (kalem.kalemTuru === "SENET") {
-          caseType = "KAMBIYO";
-          instrumentType = "BONO";
-        } else if (kalem.kalemTuru === "ILAM") {
-          caseType = "ILAMLI";
-        } else if (kalem.kalemTuru === "KIRA") {
-          caseType = "KIRA";
-        } else if (kalem.kalemTuru === "FATURA") {
-          caseType = "ILAMSIZ";
-        } else if (kalem.kalemTuru === "ASIL_ALACAK") {
-          caseType = "GENEL";
-        } else if (kalem.kalemTuru === "NAFAKA" || kalem.kalemTuru === "NAFAKA_BIRIKIMIS" || kalem.kalemTuru === "NAFAKA_ISLEYECEK") {
-          caseType = "NAFAKA";
-        }
-
-        // Request body - sadece tanımlı değerleri gönder
-        const requestBody: Record<string, string> = {
-          caseType,
-          startDate: kalem.vadeTarihi,
-        };
-        
-        // instrumentType sadece kambiyo için gerekli
-        if (instrumentType) {
-          requestBody.instrumentType = instrumentType;
-        }
-
-        console.log('[Zamanaşımı] Kontrol başlatılıyor:', requestBody);
-
-        const response = await api.post<{
-          status: LimitationStatus;
-          shouldShowModal: boolean;
-          modalType: 'YELLOW' | 'RED' | null;
-        }>('/limitation-engine/check', requestBody);
-
-        console.log('[Zamanaşımı] API yanıtı:', response.data);
-
-        // response.data doğrudan LimitationCheckResult tipinde
-        if (response.data?.status) {
-          setLimitationStatus(response.data.status);
-          const key = [requestBody.caseType, requestBody.instrumentType ?? "", requestBody.startDate].join("|");
-          const warns = response.data.status.level !== "GREEN";
-          setLimitationInput({ caseType, startDate: kalem.vadeTarihi, ...(instrumentType ? { instrumentType } : {}) });
-          setKalem(prev => {
-            if (warns ? prev.limitationWarning?.key === key : !prev.limitationWarning) return prev;
-            return { ...prev, limitationWarning: warns ? { id: newLimitationWarningId(), key } : undefined };
-          });
-          console.log('[Zamanaşımı] Status ayarlandı:', response.data.status.level);
-        } else {
-          console.warn('[Zamanaşımı] Status bulunamadı:', response.data);
-          setLimitationStatus(null);
-        }
+        const response = await api.post<{ status?: LimitationStatus }>('/limitation-engine/check', input);
+        if (!current) return;
+        const status = response.data?.status;
+        if (!status) throw new Error('Zamanaşımı denetiminin yanıtında sonuç yok');
+        setLimitationStatus(status);
+        setLimitationInput(input);
+        const warns = status.level !== "GREEN";
+        setKalem(prev => {
+          const kept = warns ? prev.limitationWarning?.key === key : !prev.limitationWarning;
+          if (kept && prev.limitationCheckedKey === key) return prev;
+          return { ...prev, limitationCheckedKey: key, limitationWarning: warns ? (kept ? prev.limitationWarning : { id: newLimitationWarningId(), key }) : undefined };
+        });
       } catch (error) {
+        if (!current) return;
         console.error('[Zamanaşımı] Kontrol hatası:', error);
         setLimitationStatus(null);
+        setLimitationFailed(true);
       } finally {
-        setCheckingLimitation(false);
+        if (current) setCheckingLimitation(false);
       }
     };
 
     // 300ms debounce
     const timer = setTimeout(checkLimitation, 300);
-    return () => clearTimeout(timer);
-  }, [kalem.vadeTarihi, kalem.kalemTuru]);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- yalnız tarih / tür değişince ya da yeniden denenince denetlenir
+  }, [kalem.vadeTarihi, kalem.kalemTuru, limitationAttempt]);
 
   // Kalem türü değiştiğinde
   const handleKalemTuruChange = (yeniTur: string) => {
@@ -1629,6 +1598,16 @@ export function ProfessionalClaimItemForm({
               />
             </div>
           </div>
+
+          {limitationFailed && (
+            <div role="alert" className="mt-1.5 p-2 rounded text-[9px] bg-amber-50 border border-amber-200 text-amber-900">
+              <p className="font-medium">Zamanaşımı denetlenemedi</p>
+              <p className="mt-0.5">Sürenin dolup dolmadığı bilinmiyor. Kalemi böyle eklerseniz &quot;denetlenemedi&quot; olarak işaretli kalır.</p>
+              <button type="button" onClick={() => setLimitationAttempt(n => n + 1)} className="mt-1 rounded border border-current px-2 py-0.5">
+                Zamanaşımını yeniden denetle
+              </button>
+            </div>
+          )}
 
           {/* Zamanaşımı Uyarısı - grid dışında */}
           {limitationStatus && limitationStatus.level !== 'GREEN' && (

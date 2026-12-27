@@ -149,6 +149,7 @@ const seedReadyDraft = ({ caseCurrency, itemCurrency = caseCurrency, instruments
                 bakiyeTutar: 10000,
                 currency: itemCurrency,
                 vadeTarihi: '2026-02-01',
+                limitationCheckedKey: 'ILAMSIZ||2026-02-01', // zamanaşımı denetlenmiş
                 takipOncesiFaiz: 'YOK',
                 takipSonrasiFaiz: 'YOK',
                 faizsizGerekce: 'test',

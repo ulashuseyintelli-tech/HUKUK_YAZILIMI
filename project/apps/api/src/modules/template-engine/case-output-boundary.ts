@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
-import { DOCUMENT_KIND_UNCLEAR_CODE, DOCUMENT_KIND_UNCLEAR_MESSAGE, PROCEEDING_PATH_REQUIRED_CODE, RENT_MISSING_CODE, unselectedPathReason } from './case-document-requirements';
-import { hasRentMark, isKambiyoKind, resolveProceedingSelection } from './template-case-classification';
+import { DOCUMENT_KIND_UNCLEAR_CODE, DOCUMENT_KIND_UNCLEAR_MESSAGE, hasIlamRecord, PROCEEDING_PATH_REQUIRED_CODE, RENT_MISSING_CODE, unselectedPathReason } from './case-document-requirements';
+import { hasRentMark, isKambiyoKind, ProceedingSelectionWarning, resolveProceedingSelection } from './template-case-classification';
 
 /**
  * Ortak belge kapısının dışında kalan dosya çıktıları (UYAP dışa aktarımı, UYAP XML, eski belge uçları). Bu üreticiler
@@ -25,15 +25,8 @@ interface CaseReader {
   readonly caseLease: { count(args: unknown): Promise<number> };
 }
 
-/// <remarks>
-/// Çağrıldığı yerler:
-///  - UyapExportService.validateCaseForExport() (tekil, toplu ve doğrulama uçları)
-///  - UyapXmlService.getCaseDataForExchange() (UYAP XML önizleme / indirme / gönderim hazırlığı)
-///  - DocumentService.generatePaymentOrder() / generateUyapXml(), DocumentTemplateService.generateDocument() (takip belgeleri)
-/// </remarks>
-export async function findCaseOutputBlock(reader: unknown, caseId: string, tenantId?: string): Promise<CaseOutputBlock | null> {
-  if (!tenantId) return null; // çağıranlar kiracısız isteği zaten reddeder; kiracısız okuma yapılmaz
-  const prisma = reader as CaseReader;
+/** Dosyanın sınıflandırma alanları ve takip yolu seçimi; dosya bu büroda yoksa null. */
+async function loadSelection(prisma: CaseReader, caseId: string, tenantId: string) {
   const row = (await prisma.case.findFirst({
     where: { id: caseId, tenantId },
     select: {
@@ -42,7 +35,7 @@ export async function findCaseOutputBlock(reader: unknown, caseId: string, tenan
       claimItems: { select: { metadata: true, status: true, isVirtual: true, sourceDocumentType: true } },
     },
   })) as (Record<string, any> & { takipTuru?: { code?: string | null } | null }) | null;
-  if (!row) return null; // bulunamadı yanıtını çağıran verir
+  if (!row) return null;
 
   const formType =
     row.formType ?? (row.subType ? ((await prisma.formType?.findUnique?.({ where: { code: String(row.subType) } })) ?? null) : null);
@@ -52,6 +45,45 @@ export async function findCaseOutputBlock(reader: unknown, caseId: string, tenan
     const instruments = await prisma.caseInstrument.findMany({ where: { caseId }, select: { instrumentType: true } });
     selection = resolveProceedingSelection(source, instruments.map((i) => String(i.instrumentType ?? '')));
   }
+  return { row, source, selection };
+}
+
+const judgmentsOf = (prisma: CaseReader, caseId: string, tenantId: string) =>
+  prisma.caseJudgment.findMany({ where: { caseId, tenantId }, select: { id: true }, take: 1 });
+
+export const ILAMSIZ_WITH_ILAM_RECORD: ProceedingSelectionWarning = 'ILAMSIZ_SECILDI_ILAM_KAYDI_VAR';
+
+/**
+ * Takip yolu açıkça ilamsız seçilmiş ama dosyada ilam kaydı varsa kullanıcıya söylenecek metin (yoksa null). Yalnız uyarıdır:
+ * belge ve seçim değişmez.
+ */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - PathWarningInterceptor (takip talebi / ödeme emri ve UYAP XML uçları), UyapExportService.validateCaseForExport()
+/// </remarks>
+export async function findIlamRecordWarning(reader: unknown, caseId: string, tenantId?: string): Promise<string | null> {
+  if (!tenantId) return null;
+  const prisma = reader as CaseReader;
+  const loaded = await loadSelection(prisma, caseId, tenantId);
+  if (!loaded || !loaded.selection.explicit || loaded.selection.kind !== 'ILAMSIZ' || loaded.row.subCategory === 'NAFAKA') return null;
+  const judgments = await judgmentsOf(prisma, caseId, tenantId);
+  return hasIlamRecord({ judgments, claimItems: loaded.row.claimItems })
+    ? 'Dosyada ilam kaydı var ama takip yolu ilamsız seçilmiş; belge ilamsız takip olarak hazırlanır ve ilam bölümü yazılmaz. Takip türünü kontrol edin.'
+    : null;
+}
+
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - UyapExportService.validateCaseForExport() (tekil, toplu ve doğrulama uçları)
+///  - UyapXmlService.getCaseDataForExchange() (UYAP XML önizleme / indirme / gönderim hazırlığı)
+///  - DocumentService.generatePaymentOrder() / generateUyapXml(), DocumentTemplateService.generateDocument() (takip belgeleri)
+/// </remarks>
+export async function findCaseOutputBlock(reader: unknown, caseId: string, tenantId?: string): Promise<CaseOutputBlock | null> {
+  if (!tenantId) return null; // çağıranlar kiracısız isteği zaten reddeder; kiracısız okuma yapılmaz
+  const prisma = reader as CaseReader;
+  const loaded = await loadSelection(prisma, caseId, tenantId);
+  if (!loaded) return null; // bulunamadı yanıtını çağıran verir
+  const { row, source, selection } = loaded;
   const { kind } = selection;
   if (kind === 'KAMBIYO_BELGE_TURU_BELIRSIZ') return { code: DOCUMENT_KIND_UNCLEAR_CODE, message: DOCUMENT_KIND_UNCLEAR_MESSAGE };
   if (kind === 'ILAMLI' || kind === 'NAFAKA' || row.subCategory === 'NAFAKA') {
@@ -62,7 +94,7 @@ export async function findCaseOutputBlock(reader: unknown, caseId: string, tenan
   }
   if (selection.explicit) return null;
   const [judgments, leaseCount] = await Promise.all([
-    prisma.caseJudgment.findMany({ where: { caseId, tenantId }, select: { id: true }, take: 1 }),
+    judgmentsOf(prisma, caseId, tenantId),
     prisma.caseLease.count({ where: { caseId, tenantId } }),
   ]);
   const reason = unselectedPathReason(selection, { judgments, claimItems: row.claimItems, leaseCount });

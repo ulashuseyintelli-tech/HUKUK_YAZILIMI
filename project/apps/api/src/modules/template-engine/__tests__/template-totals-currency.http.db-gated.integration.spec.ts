@@ -309,19 +309,29 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
   /** Dilekçeler günün tarihini basar; parmak izinden çıkarılır. */
   const withoutToday = (text: string): string => text.split(new Date().toLocaleDateString('tr-TR')).join('BUGUN');
 
+  /**
+   * Düzenek dosyası ilamsız seçili ve ilam kayıtlıdır: takip talebi / ödeme emri yanıtı yalnız takip yolu uyarısını taşır
+   * (R06d 21/a). Uyarı sınanıp ayrılır; belgenin kendisi eski parmak iziyle AYNEN karşılaştırılır.
+   */
+  const withoutPathWarning = <T extends object>(kind: string, body: T): Omit<T, 'pathWarnings'> => {
+    const { pathWarnings, ...document } = body as T & { pathWarnings?: string[] };
+    expect({ kind, pathWarnings }).toEqual({ kind, pathWarnings: kind === 'icra-emri' ? undefined : [expect.stringContaining('ilam kaydı var')] });
+    return document as Omit<T, 'pathWarnings'>;
+  };
+
   /** Dosya kaydından üretilen HER belgenin parmak izi (belge çıktısının değişmediğinin ölçüm birimi). */
   async function fingerprintsOf(caseId: string, withPetitions: boolean): Promise<Fingerprints> {
     const fp: Fingerprints = {};
     for (const kind of DOCUMENT_KINDS) {
       const text = await get(`/template-engine/${kind}/case/${caseId}`);
       expect(text.status).toBe(200);
-      fp[`metin:${kind}`] = sha256(JSON.stringify(text.body));
+      fp[`metin:${kind}`] = sha256(JSON.stringify(withoutPathWarning(kind, text.body)));
       const xml = await getText(`/template-engine/case/${caseId}/xml?type=${kind}`);
       expect(xml.status).toBe(200);
       fp[`xml:${kind}`] = sha256(normalizeXml(String(xml.body)));
       const udf = await get(`/template-engine/case/${caseId}/udf?type=${kind}`);
       expect(udf.status).toBe(200);
-      fp[`udf:${kind}`] = sha256(normalizeUdf(udf.body));
+      fp[`udf:${kind}`] = sha256(normalizeUdf(withoutPathWarning(kind, udf.body)));
       const word = await getBinary(`/template-engine/case/${caseId}/word?type=${kind}`);
       expect(word.status).toBe(200);
       fp[`word:${kind}`] = sha256(docxEntries(word.body as Buffer));
@@ -461,7 +471,7 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
       ]);
       for (const kind of DOCUMENT_KINDS) {
         const res = await get(`/template-engine/${kind}/case/${caseId}`);
-        expect(Object.keys(res.body)).toEqual(['title', 'content', 'format', 'templateCode', 'selection']);
+        expect(Object.keys(withoutPathWarning(kind, res.body))).toEqual(['title', 'content', 'format', 'templateCode', 'selection']);
       }
       for (const kind of PETITION_KINDS) {
         const res = await get(`/template-engine/${kind}/case/${caseId}`);

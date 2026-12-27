@@ -274,9 +274,14 @@ const ADDRESS_WARNING_TEXTS: Record<string, string> = {
   SELECTION_SOURCE_UNKNOWN: "Kimin seçtiği kayıtlı olmayan bir adres tebligata elverişsiz ya da borçluya ait sayılmıyor; belgede bu adres kullanıldı.",
 };
 
-function alertAddressWarning(response: Response): void {
+/** Sunucunun `X-Takip-Yolu-Uyari` başlığındaki kodlardan kullanıcıya söylenen; öteki kodlar söylenmez. */
+const PATH_WARNING_CODE = "ILAMSIZ_SECILDI_ILAM_KAYDI_VAR";
+const PATH_WARNING_TEXT = "Dosyada ilam kaydı var ama takip yolu ilamsız seçilmiş; belge ilamsız takip olarak hazırlandı ve ilam bölümü yazılmadı. Takip türünü kontrol edin.";
+
+function alertOutputWarnings(response: Response): void {
   const codes = response.headers?.get?.("X-Adres-Uyari")?.split(",") ?? [];
   if (codes.length) window.alert(["Belgedeki borçlu adresini kontrol edin:", ...codes.map((code) => ADDRESS_WARNING_TEXTS[code] ?? code)].join("\n"));
+  if (response.headers?.get?.("X-Takip-Yolu-Uyari")?.split(",").includes(PATH_WARNING_CODE)) window.alert(PATH_WARNING_TEXT);
 }
 
 class ApiClient {
@@ -1341,7 +1346,7 @@ class ApiClient {
         throw buildApiHttpError(await readErrorBody(response), response.status, "İndirme hatası");
       }
       const blob = await response.blob();
-      alertAddressWarning(response);
+      alertOutputWarnings(response);
       return { data: blob as unknown as T };
     }
     const data = await this.request<T>(endpoint, { signal: options?.signal });
@@ -1834,7 +1839,7 @@ class ApiClient {
       },
     });
     if (!response.ok) throw buildApiHttpError(await readErrorBody(response), response.status, fallbackMessage);
-    alertAddressWarning(response);
+    alertOutputWarnings(response);
     return response.blob();
   }
 
@@ -1880,7 +1885,7 @@ class ApiClient {
       },
     });
     if (!response.ok) throw new Error("UDF indirme hatası");
-    alertAddressWarning(response);
+    alertOutputWarnings(response);
     return response.blob();
   }
 

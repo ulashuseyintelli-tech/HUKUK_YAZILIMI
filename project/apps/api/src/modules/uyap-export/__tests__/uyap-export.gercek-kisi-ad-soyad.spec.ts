@@ -23,7 +23,7 @@ const debtor = (over: Record<string, unknown> = {}) => ({
 });
 
 function serviceWith(caseRow: any) {
-  const prisma = { case: { findFirst: jest.fn(async () => caseRow), findMany: jest.fn(async () => [caseRow]) } };
+  const prisma = { case: { findFirst: jest.fn(async () => caseRow), findMany: jest.fn(async () => [caseRow]) }, caseJudgment: { findMany: jest.fn(async () => []) } };
   const mapper = { mapCasesToETakipDosyasi: jest.fn(async () => ({ takipTalepleri: [] })) };
   const xml = { buildXml: jest.fn(() => '<xml/>') };
   const service = new UyapExportService(prisma as any, xml as any, mapper as any, {} as any, undefined, {

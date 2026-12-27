@@ -41,7 +41,8 @@ export type ProceedingSelectionWarning =
   | 'KAMBIYO_SENEDI_VAR_TAKIP_YOLU_SECILMEDI'
   | 'TAKIP_YOLU_ICIN_OZEL_SABLON_YOK'
   | 'KAMBIYO_BELGE_TURU_BELIRSIZ'
-  | 'KAMBIYO_BELGE_TURU_KARISIK';
+  | 'KAMBIYO_BELGE_TURU_KARISIK'
+  | 'ILAMSIZ_SECILDI_ILAM_KAYDI_VAR';
 
 export interface ProceedingSelection {
   readonly kind: ProceedingKind;
@@ -353,6 +354,10 @@ export function isTemplateEligibleClaimItem(item: { status?: string | null; isVi
   if (item.isVirtual === true) return false;
   return true;
 }
+
+/** Kalem kaydı olan ama hepsi elenen dosyada UYAP çıktısı kalemsiz ya da eski tutarla üretilmez. */
+export const NO_ACTIVE_CLAIM_CODE = 'UYAP_ETKIN_ALACAK_YOK';
+export const NO_ACTIVE_CLAIM_MESSAGE = 'Dosyada etkin alacak kalemi yok (kalemlerin hepsi iptal edilmiş, feragat edilmiş ya da sanal); UYAP dosyası oluşturulmadı.';
 
 const CLAIM_ITEM_TYPE_LABELS: Readonly<Record<string, string>> = Object.freeze({
   PRINCIPAL: 'Asıl Alacak',

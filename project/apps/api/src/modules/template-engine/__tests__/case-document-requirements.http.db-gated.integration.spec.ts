@@ -472,6 +472,63 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
       await expectProduced(casePaths(await seedCase({}, { items: [{}, { ...TAM_ILAM, status: 'CANCELLED' }] }), IKI_BELGE));
     });
 
+    describe('ilamsız yol açıkça seçilmiş ama ilam kaydı var (yalnız uyarı)', () => {
+      const KOD = 'ILAMSIZ_SECILDI_ILAM_KAYDI_VAR';
+      const UYARI = /ilam kaydı var.*ilamsız/;
+      const ILAMSIZ = { proceedingType: 'GENERAL_EXECUTION' };
+      const uyapUclari = (caseId: string) => outsidePaths(caseId).filter(([ad]) => ad.startsWith('UYAP XML'));
+      const uyariKodu = async (path: Path) => {
+        const res = await call(path);
+        return { yol: path[0], uretildi: res.status < 300, kod: String(res.headers['x-takip-yolu-uyari'] ?? '').split(',').includes(KOD) };
+      };
+
+      it.each<[string, Parameters<typeof seedCase>[1]]>([
+        ['kalemdeki ilam bilgisi', { items: [{ ...FAIZSIZ, ilam: ILAM }] }],
+        ['belge türü karar olan kalem', { items: [{ extra: { ...FAIZSIZ.extra, sourceDocumentType: 'KARAR' } }] }],
+        ['karar kaydı', { items: [FAIZSIZ], judgments: [TAM_KARAR] }],
+      ])('%s: takip belgesi veren her yol üretir ve uyarır; dosya ve seçim değişmez', async (_ad, options) => {
+        const caseId = await seedCase(ILAMSIZ, options);
+        const once = await prisma.case.findUniqueOrThrow({ where: { id: caseId } });
+        const yollar = [...casePaths(caseId, IKI_BELGE), ...uyapUclari(caseId)];
+        const sonuc = [];
+        for (const path of yollar) sonuc.push(await uyariKodu(path));
+        expect(sonuc).toEqual(yollar.map(([yol]) => ({ yol, uretildi: true, kod: true })));
+
+        const metin = (await get(`/template-engine/takip-talebi/case/${caseId}`)).body;
+        expect(metin.pathWarnings).toEqual([expect.stringMatching(UYARI)]);
+        expect(metin.content).not.toMatch(/ilam kaydı var/);
+        expect((await get(`/uyap/xml/case/${caseId}`)).body.pathWarnings).toEqual([expect.stringMatching(UYARI)]);
+        const dogrulama = (await get(`/uyap-export/validate/${caseId}`)).body;
+        expect(dogrulama).toMatchObject({ isValid: true, warnings: expect.arrayContaining([expect.stringMatching(UYARI)]) });
+        expect((await post('/uyap-export/batch', { caseIds: [caseId] })).body).toMatchObject({ success: true, warnings: expect.arrayContaining([expect.stringMatching(UYARI)]) });
+        expect(await prisma.case.findUniqueOrThrow({ where: { id: caseId } })).toEqual(once);
+      });
+
+      it('ilam kaydı yoksa, iptal edilmişse ya da yol ilamlıysa uyarı çıkmaz; icra emrinde de çıkmaz', async () => {
+        const ilamsiz = await seedCase(ILAMSIZ, { items: [FAIZSIZ] });
+        const iptal = await seedCase(ILAMSIZ, { items: [FAIZSIZ, { ...TAM_ILAM, status: 'CANCELLED' }] });
+        const ilamli = await seedCase({ proceedingType: 'JUDGMENT_ENFORCEMENT' }, { items: [TAM_ILAM] });
+        const yollar = [
+          ...casePaths(ilamsiz, IKI_BELGE), ...uyapUclari(ilamsiz), ...casePaths(iptal, IKI_BELGE), ...uyapUclari(iptal), ...casePaths(ilamli, IKI_BELGE),
+          ...casePaths(await seedCase(ILAMSIZ, { items: [TAM_ILAM] }), ['icra-emri']),
+        ];
+        const sonuc = [];
+        for (const path of yollar) sonuc.push((await uyariKodu(path)).kod);
+        expect(sonuc).toEqual(yollar.map(() => false));
+        expect((await get(`/template-engine/takip-talebi/case/${ilamsiz}`)).body).not.toHaveProperty('pathWarnings');
+        expect(String((await get(`/uyap-export/validate/${iptal}`)).body.warnings)).not.toMatch(UYARI);
+      });
+
+      it('başka büronun dosyası için uyarı üretilmez', async () => {
+        const caseId = await seedCase(ILAMSIZ, { items: [TAM_ILAM] });
+        const other = await prisma.tenant.create({ data: { id: `${tenantId}-b`, name: 'CI BELGE B', slug: `${tenantId}-b` } });
+        const user = await prisma.user.create({ data: { tenantId: other.id, email: `belge-b-${suffix}@example.test`, name: 'Sentetik', surname: 'B', role: 'ADMIN' } });
+        const res = await request(app.getHttpServer()).get(`/template-engine/takip-talebi/case/${caseId}`).set('x-test-user-id', user.id);
+        expect({ hata: res.status >= 400, uyari: res.headers['x-takip-yolu-uyari'] }).toEqual({ hata: true, uyari: undefined });
+        await prisma.tenant.delete({ where: { id: other.id } });
+      });
+    });
+
     it('türü belirsiz ya da karışık kambiyo dosyası kapı dışındaki uçlardan da çıkmaz; türü belli dosya çıkar', async () => {
       const cek = { instrumentType: 'CEK', serialNo: 'S-1', amount: 1000, currency: 'TRY', issueDate: new Date('2026-01-02') };
       const kambiyo = { proceedingType: 'CAMBIO' };

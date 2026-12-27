@@ -38,7 +38,7 @@ function prismaFor(client: Record<string, unknown>) {
   const none = { findFirst: jest.fn(async () => null) };
   const prisma = {
     case: { findFirst: jest.fn(async () => row) }, claimItem: { findMany: jest.fn(async () => []) },
-    caseInstrument: none, caseLease: none, caseJudgment: none, caseCollateral: none,
+    caseInstrument: none, caseLease: none, caseJudgment: { ...none, findMany: async () => [] }, caseCollateral: none,
     user: { findFirst: jest.fn(async () => ({ id: ACTOR, role: 'USER', isActive: true })) },
     client: { findFirst: jest.fn(async () => ({ id: 'client-1' })) }, auditLog: { create: jest.fn(async () => ({})) },
     $transaction: jest.fn(async (work: any) => work(prisma)),

@@ -56,7 +56,7 @@ export function DocumentGenerator({
   const [documentStatus, setDocumentStatus] = useState<{
     canGenerate: boolean;
     missingFields: string[];
-    addressWarnings?: string[];
+    outputWarnings?: string[];
   }>({ canGenerate: true, missingFields: [] });
 
   // Şablonları ve belge durumunu yükle
@@ -80,8 +80,8 @@ export function DocumentGenerator({
         });
         setError(errorData.message || 'Belge oluşturulamıyor');
       } else {
-        const { addressWarnings } = await response.json().catch(() => ({}));
-        setDocumentStatus({ canGenerate: true, missingFields: [], addressWarnings });
+        const { addressWarnings = [], pathWarnings = [] } = await response.json().catch(() => ({}));
+        setDocumentStatus({ canGenerate: true, missingFields: [], outputWarnings: [...pathWarnings, ...addressWarnings] });
         setError(null);
       }
     } catch (err: any) {
@@ -403,7 +403,7 @@ export function DocumentGenerator({
         </div>
       )}
 
-      <AddressWarningList warnings={documentStatus.addressWarnings} />
+      <AddressWarningList warnings={documentStatus.outputWarnings} />
 
       {error && !documentStatus.missingFields.includes(error) && (
         <div className="bg-red-50 text-red-700 p-3 rounded-lg mb-4 text-sm flex items-center gap-2">

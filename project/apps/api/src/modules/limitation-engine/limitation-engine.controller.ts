@@ -1,5 +1,6 @@
 import { Controller, Get, Post, Body, Param, Query, UseGuards, Request } from '@nestjs/common';
-import { ArrayMaxSize, IsArray, IsDateString, IsString, IsOptional, IsIn, Matches, MaxLength } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsDateString, IsString, IsOptional, IsIn, Matches, MaxLength, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
 import { LimitationEngineService, LimitationCheckResult, EnforcementRecommendation } from './limitation-engine.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
@@ -126,6 +127,14 @@ export class LinkLimitationWarningsDto {
   @ArrayMaxSize(50)
   @Matches(WARNING_ID, { each: true, message: WARNING_ID_MESSAGE })
   warningIds: string[];
+
+  /** Ekranda denetlenemeyen kalemler (denetim hata verdi ya da yanıtı beklenmedi). */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => CreateLimitationWarningDto)
+  unchecked?: CreateLimitationWarningDto[];
 }
 
 // ============================================
@@ -239,11 +248,11 @@ export class LimitationEngineController {
     return this.warnings.record(req.user, warningId, dto.event, dto.caseId);
   }
 
-  /** R06 / S30 — açılan dosyaya taslak uyarılarını bağla; "gördüm" yoksa takip görevi açılır. */
+  /** R06 / S30 — açılan dosyaya taslak uyarılarını ve denetlenemeyen kalemleri bağla; "gördüm" yoksa takip görevi açılır. */
   @Post('cases/:caseId/warnings')
   @CaseViewScoped()
   async linkWarnings(@Request() req: any, @Param('caseId') caseId: string, @Body() dto: LinkLimitationWarningsDto) {
-    return this.warnings.linkToCase(req.user, caseId, dto.warningIds);
+    return this.warnings.linkToCase(req.user, caseId, dto.warningIds, dto.unchecked);
   }
 
   @Get('cases/:caseId/warnings')
