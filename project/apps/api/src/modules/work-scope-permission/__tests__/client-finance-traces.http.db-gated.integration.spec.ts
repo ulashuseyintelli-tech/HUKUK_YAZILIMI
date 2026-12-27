@@ -149,4 +149,26 @@ dbDescribe('Soru 17 — müvekkil mali kaydının varlığını açan izler (ger
     await w.allow(w.partner, w.b);
     for (const [, path, body] of targets) expect([path(':id'), (await go(w.partner, path(MISSING), body)).status]).toEqual([path(':id'), 404]);
   });
+
+  it('denetim listesi: ekstre üretiminin kapattığı atlama izi mali satırdır; statü reddi müvekkil mali kaydı hakkında bilgi vermez', async () => {
+    const task = (await db.task.create({ data: { tenantId: w.tenantId, clientId: w.b, title: 'Sentetik iz' } as never })).id;
+    await db.auditLog.createMany({ data: [
+      { tenantId: w.tenantId, action: 'MONTHLY_STATEMENT_SKIP_RESOLVED', entityType: 'Task', entityId: task, actorType: 'SYSTEM', metadata: { statementId: id('clientStatement:KB'), periodKey: '2026-11', deliveryProven: false } },
+      { tenantId: w.tenantId, action: 'CASE_STATUS_CHANGE_REFUSED', entityType: 'CASE', entityId: w.kb, description: 'Statü değişikliği reddedildi: dosya mali kapanış onayı bekliyor', metadata: { refusedStatus: 'HITAM' } },
+      { tenantId: w.tenantId, action: 'UPDATE', entityType: 'Task', entityId: task, description: 'Sentetik görev değişikliği' },
+    ] });
+    const read = async () => (await w.get(w.admin, '/audit/logs?limit=200')).body as { logs: Array<{ action: string; entityId: string }>; total: number };
+    const actions = (page: { logs: Array<{ action: string }> }) => page.logs.map((row) => row.action);
+    await w.allow(w.admin, w.a);
+    const partial = await read();
+    expect(JSON.stringify(partial)).not.toContain(id('clientStatement:KB'));
+    expect(actions(partial)).not.toContain('MONTHLY_STATEMENT_SKIP_RESOLVED');
+    expect((await w.get(w.admin, '/audit/logs?action=MONTHLY_STATEMENT_SKIP_RESOLVED')).body.total).toBe(0);
+    expect(partial.logs.filter((row) => row.entityId === task)).toHaveLength(1); // olağan görev satırı kalır
+    const refused = partial.logs.find((row) => row.action === 'CASE_STATUS_CHANGE_REFUSED');
+    expect(refused).toBeDefined();
+    expect(w.leak('', JSON.stringify(refused))).toBeNull();
+    await w.allow(w.admin, w.b);
+    expect(actions(await read())).toContain('MONTHLY_STATEMENT_SKIP_RESOLVED');
+  });
 });

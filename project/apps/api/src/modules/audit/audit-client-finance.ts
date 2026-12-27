@@ -7,6 +7,8 @@ export const CLIENT_FINANCE_AUDIT_ENTITIES = [
   'AccountingJournalEntry', 'BalanceLedgerOwner', 'CaseDocument', 'CASE_FEE_AGREEMENT', 'ClientFinancialDisclosureVersion', 'ClientOffset', 'ClientPayout',
   'ClientPayoutManualReversal', 'ClientStatement', 'ClientStatementNativeSet',
 ] as const;
+/** Mali olmayan türe (görev) yazılan ama müvekkil ekstresinin üretildiğini, ekstre kimliğiyle söyleyen işlemler. */
+export const CLIENT_FINANCE_AUDIT_ACTIONS = ['MONTHLY_STATEMENT_SKIP_RESOLVED'] as const;
 const APPROVAL_ENTITIES = ['OFFICE_APPROVAL', 'OFFICE_APPROVAL_SHADOW'];
 const NON_FINANCE_TARGETS = Object.keys(APPROVAL_CLIENT_FINANCE).filter((type) => !APPROVAL_CLIENT_FINANCE[type]);
 
@@ -19,7 +21,7 @@ export async function auditFinanceWhere(tx: Prisma.TransactionClient, tenantId: 
   if (!(await isClientFinanceHidden(tx, tenantId, userId, { office: true }))) return null;
   return {
     OR: [
-      { entityType: { notIn: [...CLIENT_FINANCE_AUDIT_ENTITIES, ...APPROVAL_ENTITIES] } },
+      { entityType: { notIn: [...CLIENT_FINANCE_AUDIT_ENTITIES, ...APPROVAL_ENTITIES] }, action: { notIn: [...CLIENT_FINANCE_AUDIT_ACTIONS] } },
       { entityType: { in: APPROVAL_ENTITIES }, OR: NON_FINANCE_TARGETS.map((type) => ({ metadata: { path: ['targetType'], equals: type } })) },
     ],
   };
