@@ -267,6 +267,58 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
     });
   });
 
+  describe('ters kaydı olan eski defter ödemesi (M-3)', () => {
+    const LATER = '2026-10-11';
+    const complete = (id: string) => http.post(w.u.resp, `/cases/${w.c.c1}/collections/${id}/allocation/complete`, { caseDebtorId });
+    /** 100,00'lık eski ödeme ve onu geri alan kayıt; kalemin tahsil edilen tutarı geri alınmıştır. `rows`: geri alınan tutarın kalem satırı var mı. */
+    const reversed = async (claimItemId: string, date: string, status: 'CONFIRMED' | 'CANCELLED', rows: boolean) => {
+      const at = new Date(`${date}T00:00:00.000Z`);
+      const entry = (entryType: 'PAYMENT' | 'REVERSAL', amount: number, extra: Record<string, unknown>) => db.ledgerEntry.create({ data: {
+        tenantId: w.tA, caseId: w.c.c1, entryType, amount, currency: 'TRY', entryDate: at, effectiveDate: at, ...extra,
+      } as never });
+      const allocations = (amount: number) => ({ allocations: { create: [{ claimItemId, amount, allocationOrder: 1 }] } });
+      const paid = await entry('PAYMENT', 100, { status: 'CONFIRMED', ...allocations(100) });
+      return entry('REVERSAL', -100, { status, reversesLedgerEntryId: paid.id, ...(rows ? allocations(-100) : {}) });
+    };
+    const seed = async (extra: Record<string, unknown> = {}) => {
+      await item('PRINCIPAL', 10_000, accruing(START));
+      return item('INTEREST', 300, { sortOrder: 1, ...extra });
+    };
+
+    it('daha geç tarihli olsa da geriye tarihli ödemeyi bekletmez', async () => {
+      await reversed(await seed(), LATER, 'CONFIRMED', true);
+      expect(await state(await collected())).toMatchObject({ hold: null, ledger: [[['INTEREST', 300], ['PRINCIPAL', 700]]] });
+    });
+
+    it('ters kaydı iptal edilmişse ödeme geçerlidir: geriye tarihli ödeme bekletilir', async () => {
+      await reversed(await seed({ collectedAmount: 100 }), LATER, 'CANCELLED', false);
+      expect((await state(await collected())).hold?.basis).toBe('LATER_PAYMENT_ALLOCATED');
+    });
+
+    it.each([['daha geç tarihli', LATER], ['aynı günkü', PAID]])('%s ters kaydın kalem satırı yoksa 500 yerine bekletilir; önizleme de söyler, tamamlama nedeni yazar', async (_name, date) => {
+      const interest = await seed();
+      const reversal = await reversed(interest, date, 'CONFIRMED', false);
+      const preview = await http.post(w.u.resp, `/cases/${w.c.c1}/payment-preview`, { amount: 1000, paymentDate: PAID, currency: 'TRY', caseDebtorId });
+      expect(preview.body.acceptance.warnings).toContain('ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED');
+      const id = await collected();
+      const before = await state(id);
+      expect(before).toEqual(held('REVERSAL_ALLOCATION_MISSING'));
+      const refused = await complete(id);
+      expect([refused.status, refused.body.code]).toEqual([409, 'ACCRUED_INTEREST_NOT_COVERED']);
+      expect(refused.body.message).toMatch(/geri alınmış eski bir ödemenin hangi alacak kalemlerinden geri alındığı kayıtlı değil/);
+      expect(await state(id)).toEqual(before);
+      // Eksik satır tamamlanınca bekletme olağan yoldan kalkar.
+      await db.ledgerAllocation.create({ data: { ledgerEntryId: reversal.id, claimItemId: interest, amount: -100, allocationOrder: 1 } });
+      expect((await complete(id)).status).toBe(201);
+      expect((await state(id)).ledger).toEqual([[['INTEREST', 300], ['PRINCIPAL', 700]]]);
+    });
+
+    it('faizsiz dosyada da aynı: kalem satırı olmayan ters kayıt 500 doğurmaz, bekletilir', async () => {
+      await reversed(await item('PRINCIPAL', 10_000, INTEREST_FREE), PAID, 'CONFIRMED', false);
+      expect(await state(await collected())).toEqual(held('REVERSAL_ALLOCATION_MISSING'));
+    });
+  });
+
   it('önceki ödeme masrafa düşmüşse motorun anaparası defterden küçüktür: faiz ölçülemez, bekletilir', async () => {
     await item('PRINCIPAL', 10_000, accruing(START));
     await item('INTEREST', 5000, { sortOrder: 1 });
