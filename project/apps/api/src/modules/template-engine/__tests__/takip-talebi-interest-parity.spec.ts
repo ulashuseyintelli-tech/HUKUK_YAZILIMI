@@ -1,4 +1,4 @@
-import { compareInterestClaims, interestDifferenceMessage, type UyapInterestLine } from '../takip-talebi-interest-parity';
+import { compareInterestClaims, interestDifferenceMessage, type TakipTalebiInterestClaim, type UyapInterestLine } from '../takip-talebi-interest-parity';
 
 /** S19 — takip talebi ile UYAP dosyasının faiz karşılaştırması (SAF). Değerler sentetiktir. */
 const TALEP = { demanded: true, type: 'YASAL', rate: 24, startDate: '2026-02-01', currency: 'TRY', principal: 1000 };
@@ -53,21 +53,51 @@ describe('compareInterestClaims', () => {
   });
 });
 
-describe('Karma dosya (soru 53-A): faizsiz kalem fark değildir, faizli tutarlar aynı olmalıdır (soru 23-A)', () => {
-  const claim = { demanded: true, type: 'YASAL', rate: 24, startDate: '2026-02-01', currency: 'TRY', principal: 1500, sideTotal: 777.43, interestAmounts: { principal: 1000, side: 777.43 } };
-  const line = (principal: boolean, amount: number, faizli: boolean, extra: object = {}) => ({
-    principal, amount, currency: 'TRY', interestType: faizli ? 'YASAL' : null, interestRate: faizli ? 24 : null, interestStartDate: faizli ? '2026-02-01' : null, ...extra,
+describe('Karma dosya (soru 53-A): kalem kalem ve para birimiyle karşılaştırılır (soru 23-A)', () => {
+  const item = (ref: string, principal: boolean, amount: number, interest: boolean, currency = 'TRY') => ({ ref, label: principal ? 'Asıl Alacak' : 'Masraf', principal, amount, currency, interest });
+  const line = (ref: string | undefined, principal: boolean, amount: number, faizli: boolean, extra: object = {}): UyapInterestLine => ({
+    ref, principal, amount, currency: 'TRY', interestType: faizli ? 'YASAL' : null, interestRate: faizli ? 24 : null, interestStartDate: faizli ? '2026-02-01' : null, ...extra,
   });
-  const same = [line(true, 1000, true), line(true, 500, false), line(false, 777.43, true)];
-  const fields = (lines: Parameters<typeof compareInterestClaims>[1]) => compareInterestClaims(claim, lines).map((d) => d.alan);
+  const base = { demanded: true, itemized: true, type: 'YASAL', rate: 24, startDate: '2026-02-01', currency: 'TRY' };
+  const claim = { ...base, principal: 1500, sideTotal: 777.43, items: [item('a', true, 1000, true), item('b', true, 500, false), item('c', false, 777.43, true)] };
+  const same = [line('a', true, 1000, true), line('b', true, 500, false), line('c', false, 777.43, true)];
+  const fields = (lines: UyapInterestLine[], of: TakipTalebiInterestClaim = claim) => compareInterestClaims(of, lines).map((d) => d.alan);
 
-  it('aynı kalemler faizliyse fark yok', () => expect(fields(same)).toEqual([]));
+  it('aynı kalemler faizliyse fark yok; satır sırası önemsizdir', () => {
+    expect(fields(same)).toEqual([]);
+    expect(fields([...same].reverse())).toEqual([]);
+  });
   it('faizsiz asıl alacağa UYAP faiz yazarsa ya da faizli kalemi düşürürse fark', () => {
-    expect(fields([same[0], line(true, 500, true), same[2]])).toEqual(['faiz bilgisi']);
-    expect(fields([line(true, 1000, false), same[1], same[2]])).toEqual(['faiz bilgisi']);
-    expect(fields([same[0], same[1], line(false, 777.43, false)])).toEqual(['yan kalem faizi']);
+    expect(fields([same[0], line('b', true, 500, true), same[2]])).toEqual(['faiz bilgisi']);
+    expect(fields([line('a', true, 1000, false), same[1], same[2]])).toEqual(['faiz bilgisi']);
+    expect(fields([same[0], same[1], line('c', false, 777.43, false)])).toEqual(['yan kalem faizi']);
+  });
+  it('eşit tutarlı iki kalemden yanlış olanına faiz yazılırsa toplamlar aynı olsa da farktır', () => {
+    const equal = { ...base, principal: 200, sideTotal: 0, items: [item('a', true, 100, true), item('b', true, 100, false)] };
+    expect(fields([line('a', true, 100, true), line('b', true, 100, false)], equal)).toEqual([]);
+    const swapped = compareInterestClaims(equal, [line('a', true, 100, false), line('b', true, 100, true)]);
+    expect(swapped.map((d) => [d.alan, d.takipTalebi, d.uyap])).toEqual([
+      ['faiz bilgisi', 'Asıl Alacak 100,00 TRY: faiz isteniyor', 'faiz yazılmıyor'], ['faiz bilgisi', 'Asıl Alacak 100,00 TRY: faiz istenmiyor', 'faiz yazılıyor'],
+    ]);
+    // Bağı olmayan satırda hangisi olduğu bilinemez: tahmin edilmez, durur
+    expect(fields([line(undefined, true, 100, false), line(undefined, true, 100, true)], equal)).toEqual(['kalem eşleşmesi']);
+    // Tutarı ayırt eden bağsız satır eşlenir; fazlası ve eksiği söylenir
+    expect(fields([line(undefined, true, 1000, true), line(undefined, true, 500, false), line(undefined, false, 777.43, true)])).toEqual([]);
+    expect(fields([same[0], line('b', true, 250, false), line('d', true, 250, false), same[2]])).toEqual(['kalem tutarı', 'fazla kalem']);
+    expect(fields([line('a', true, 1500, true), same[2]])).toEqual(['kalem tutarı', 'eksik kalem']);
+  });
+  it('toplamı koruyan tutar kayması fark olur', () => {
+    expect(fields([line('a', true, 900, true), line('b', true, 600, false), same[2]])).toEqual(['kalem tutarı', 'kalem tutarı']);
+  });
+  it('yan alacak aynı tutarla başka para biriminde yazılırsa farktır; karma olmayan dosyada da', () => {
+    expect(fields([same[0], same[1], line('c', false, 777.43, true, { currency: 'USD' })])).toEqual(['yan alacak para birimi']);
+    const plain = { ...claim, itemized: false, principal: 1000, items: [item('a', true, 1000, true), item('c', false, 777.43, false)] };
+    expect(fields([same[0], line('c', false, 777.43, false)], plain)).toEqual([]);
+    expect(fields([same[0], line('c', false, 777.43, false, { currency: 'USD' })], plain)).toEqual(['yan alacak para birimi']);
+    const usd = { ...plain, items: [plain.items[0], item('c', false, 777.43, false, 'USD')] };
+    expect(fields([same[0], line('c', false, 777.43, false, { currency: 'USD' })], usd)).toEqual([]);
   });
   it('yan kalemin türü, oranı ve başlangıç günü de karşılaştırılır', () => {
-    expect(fields([same[0], same[1], line(false, 777.43, true, { interestType: 'AVANS', interestRate: 1, interestStartDate: '2026-01-10' })])).toEqual(['faiz türü', 'faiz oranı', 'faiz başlangıç günü']);
+    expect(fields([same[0], same[1], line('c', false, 777.43, true, { interestType: 'AVANS', interestRate: 1, interestStartDate: '2026-01-10' })])).toEqual(['faiz türü', 'faiz oranı', 'faiz başlangıç günü']);
   });
 });

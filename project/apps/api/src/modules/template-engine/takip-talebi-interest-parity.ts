@@ -1,13 +1,26 @@
 import type { Due } from '@prisma/client';
 import { EXPECTED_LEGACY_MIRROR } from '../uyap/numeric-interest-projection.adapter';
-import type { SplitInterestAmounts } from './split-interest-sentence';
-import { isPrincipalClaimType } from './template-case-classification';
+import { dueSyncSourceDueId } from '../case/due-canonical-overlay';
+import { itemDemandsInterest } from './interest-rate-gate';
+import { splitInterestDemand } from './split-interest-sentence';
+import { getClaimItemTypeLabel, isPrincipalClaimType, isTemplateEligibleClaimItem } from './template-case-classification';
 
 /**
  * Takip talebi ile UYAP'a verilecek dosyanın faiz isteğini alan alan karşılaştırır (S19). SAF: hiçbir kaynağa üstünlük
  * vermez, eksik değeri tahmin etmez, düzeltme yapmaz; yalnız farkları listeler. Fark varsa takip talebi de UYAP dosyası da
  * durur (owner kararı 27.12.2026, soru 23-A; bkz. TakipUyapDisputeService).
  */
+
+/** Takip talebine giren bir alacak kalemi. */
+export interface TakipTalebiClaimLine {
+  /** Kalemin doğduğu dosya satırı, yoksa kalemin kendisi; UYAP satırındaki `ref` ile aynıysa iki satır aynı alacaktır. */
+  readonly ref: string;
+  readonly label: string;
+  readonly principal: boolean;
+  readonly amount: number;
+  readonly currency: string;
+  readonly interest: boolean;
+}
 
 /** Takip talebinin istediği faiz: dosya düzeyinde tek tür, asıl alacağa, takip tarihinden itibaren. */
 export interface TakipTalebiInterestClaim {
@@ -19,8 +32,10 @@ export interface TakipTalebiInterestClaim {
   readonly outsideItems?: boolean;
   /** Faizli ve faizsiz kalem birlikte: takip talebi ayrı cümle onayını beklediğinden UYAP dosyası da bekler (soru 53-A). */
   readonly awaitsSplitSentence?: boolean;
-  /** Yalnız karma dosyada: faiz istenen tutarlar. Faizsiz kalem fark sayılmaz; faizli satırların toplamı bunlarla aynı olmalıdır. */
-  readonly interestAmounts?: SplitInterestAmounts;
+  /** Faizli ve faizsiz kalem birlikte: kalemler toplamla değil tek tek karşılaştırılır; faizsiz kalem fark sayılmaz. */
+  readonly itemized?: boolean;
+  /** Takip talebine giren kalemler, kendi para birimiyle. */
+  readonly items?: readonly TakipTalebiClaimLine[];
   readonly type: string;
   readonly rate: number | null;
   /** Takip tarihi (YYYY-AA-GG); kayıtlı değilse null. */
@@ -35,6 +50,7 @@ export interface TakipTalebiInterestClaim {
 
 /** UYAP çıktısına giren bir alacak satırı. */
 export interface UyapInterestLine {
+  readonly ref?: string;
   readonly principal: boolean;
   readonly amount: number;
   readonly currency: string | null;
@@ -65,6 +81,69 @@ const rateLabel = (rate: number | null) => (rate === null ? NOT_RECORDED : `yıl
 const amountLabel = (amount: number, currency: string) =>
   `${amount.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
 const sameNumber = (a: number, b: number) => Math.abs(a - b) < 0.005;
+const currenciesOf = (rows: ReadonlyArray<{ readonly currency: string | null }>, fallback: string) =>
+  [...new Set(rows.map((row) => row.currency ?? NOT_RECORDED))].sort().join(', ') || fallback;
+/** Dosya satırından doğan kalem o satırın, elle eklenen kalem kendi kimliğini taşır. */
+const itemRef = (item: { readonly id?: string; readonly metadata?: unknown }) => dueSyncSourceDueId(item.metadata) ?? item.id;
+
+/**
+ * Takip talebine giren kalemler ve karma dosya mı (owner kararı 27.12.2026, soru 23-A ve 53-A). Kaynak kuralı belgeyle aynıdır:
+ * kalem kaydı varsa etkin kalemler, hiç yoksa dosya satırları.
+ */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - TemplateEngineService.getCaseData() (takip talebinin fark kapısı), getTakipTalebiInterestClaim() (UYAP yolları)
+/// </remarks>
+export function takipTalebiItems(record: { readonly claimItems?: readonly any[] | null; readonly dues?: readonly any[] | null }): { items: TakipTalebiClaimLine[]; itemized: boolean } {
+  const rows = record.claimItems?.length ? record.claimItems.filter((item) => isTemplateEligibleClaimItem(item)) : (record.dues ?? []);
+  const items = rows.map((row) => ({ ...row, type: row.type || row.itemType || 'PRINCIPAL', amount: Number(row.demandedAmount ?? row.amount) || 0 }));
+  return {
+    itemized: splitInterestDemand(items) !== null,
+    items: items.map((item) => ({
+      ref: itemRef(item) ?? '', label: getClaimItemTypeLabel(item.type), principal: isPrincipalClaimType(item.type), amount: item.amount, currency: item.currency || 'TRY',
+      interest: itemDemandsInterest(item),
+    })),
+  };
+}
+
+/** Karma dosya: aynı alacağın iki belgedeki tutarı, para birimi ve faiz isteği. Toplamlar aynı kalırken yanlış kaleme yazılan faiz de bulunur. */
+function compareItems(
+  items: readonly TakipTalebiClaimLine[],
+  lines: readonly UyapInterestLine[],
+  hasInterest: (line: UyapInterestLine) => boolean,
+  add: (alan: string, takipTalebi: string, uyap: string) => void,
+): void {
+  const name = (item: TakipTalebiClaimLine) => `${item.label} ${amountLabel(item.amount, item.currency)}`;
+  const interestField = (row: { principal: boolean }) => (row.principal ? 'faiz bilgisi' : 'yan kalem faizi');
+  const rest = [...lines];
+  const take = (match: (line: UyapInterestLine) => boolean) => {
+    const index = rest.findIndex(match);
+    return index < 0 ? undefined : rest.splice(index, 1)[0];
+  };
+  const pairs = items.map((item) => [item, take((line) => Boolean(line.ref) && line.ref === item.ref)] as const);
+  const unlinked = pairs.filter(([, line]) => !line).map(([item]) => item);
+  // Bağı yazılı olmayan satır türü ve tutarıyla eşlenir. Aynı tutarlı kalemlerden biri faizli, biri faizsizse hangisi olduğu bilinemez: tahmin edilmez, durur.
+  const same = (a: { principal: boolean; amount: number }, b: { principal: boolean; amount: number }) => a.principal === b.principal && sameNumber(a.amount, b.amount);
+  const uncertain = unlinked.find((item) => rest.some((line) => same(item, line)) && unlinked.some((other) => same(item, other) && other.interest !== item.interest));
+  if (uncertain) {
+    add('kalem eşleşmesi', name(uncertain), 'aynı tutarlı faizli ve faizsiz satırların hangi kaleme ait olduğu kayıtlı değil');
+    return;
+  }
+  for (const [item, linked] of pairs) {
+    const line = linked ?? take((other) => same(item, other));
+    if (!line) {
+      if (item.interest) add(interestField(item), `${name(item)}: faiz isteniyor`, 'kalem yazılmıyor');
+      else add('eksik kalem', name(item), 'yazılmıyor');
+      continue;
+    }
+    if (!sameNumber(line.amount, item.amount)) add('kalem tutarı', name(item), amountLabel(line.amount, line.currency ?? NOT_RECORDED));
+    if (!item.principal && line.currency !== item.currency) add('yan alacak para birimi', name(item), line.currency ?? NOT_RECORDED);
+    if (hasInterest(line) !== item.interest) {
+      add(interestField(item), `${name(item)}: ${item.interest ? 'faiz isteniyor' : 'faiz istenmiyor'}`, hasInterest(line) ? 'faiz yazılıyor' : 'faiz yazılmıyor');
+    }
+  }
+  for (const line of rest) add(hasInterest(line) ? interestField(line) : 'fazla kalem', 'yazılmıyor', amountLabel(line.amount, line.currency ?? NOT_RECORDED));
+}
 
 /// <remarks>
 /// Çağrıldığı yerler:
@@ -83,9 +162,9 @@ export function compareInterestClaims(
   };
   const hasInterest = (line: UyapInterestLine) => Boolean(line.interestType || line.interestStartDate || line.interestRate !== null);
   const principalLines = lines.filter((line) => line.principal);
-  const split = claim.demanded ? claim.interestAmounts : undefined;
+  const itemized = claim.demanded && claim.itemized === true;
 
-  for (const line of split ? lines.filter(hasInterest) : principalLines) {
+  for (const line of itemized ? lines.filter(hasInterest) : principalLines) {
     if (!claim.demanded) {
       if (hasInterest(line)) add('faiz bilgisi', 'faiz istenmiyor', `${typeLabel(line.interestType)} faiz yazılıyor`);
       continue;
@@ -113,19 +192,20 @@ export function compareInterestClaims(
   } else {
     const total = principalLines.reduce((sum, line) => sum + line.amount, 0);
     if (!sameNumber(total, claim.principal)) add('faiz uygulanan tutar', amountLabel(claim.principal, claim.currency), amountLabel(total, claim.currency));
-    // Yan kalem takip talebinde yazılıp UYAP dosyasında eksikse (ya da tersi) toplam da farklıdır
+    // Yan kalem takip talebinde yazılıp UYAP dosyasında eksikse (ya da tersi) toplam da farklıdır; kur çevrilmez, etiketi farklıysa ayrıca söylenir
     const side = lines.filter((line) => !line.principal);
+    const claimCurrencies = currenciesOf((claim.items ?? []).filter((item) => !item.principal), claim.currency);
+    const lineCurrencies = currenciesOf(side, claim.currency);
     const sideTotal = side.reduce((sum, line) => sum + line.amount, 0);
-    if (claim.sideTotal !== undefined && side.every((line) => line.currency === claim.currency) && !sameNumber(sideTotal, claim.sideTotal)) {
+    if (claim.items && side.length > 0 && claim.items.some((item) => !item.principal) && claimCurrencies !== lineCurrencies) {
+      if (!itemized) add('yan alacak para birimi', claimCurrencies, lineCurrencies);
+    } else if (claim.sideTotal !== undefined && side.every((line) => line.currency === claim.currency) && !sameNumber(sideTotal, claim.sideTotal)) {
       add('yan alacak tutarı', amountLabel(claim.sideTotal, claim.currency), amountLabel(sideTotal, claim.currency));
     }
   }
 
-  if (split) {
-    const interestTotal = (principal: boolean) => lines.filter((line) => line.principal === principal && hasInterest(line)).reduce((sum, line) => sum + line.amount, 0);
-    const amount = (value: number) => (sameNumber(value, 0) ? 'faiz istenmiyor' : amountLabel(value, claim.currency));
-    if (!sameNumber(interestTotal(true), split.principal)) add('faiz bilgisi', amount(split.principal), amount(interestTotal(true)));
-    if (!sameNumber(interestTotal(false), split.side)) add('yan kalem faizi', amount(split.side), amount(interestTotal(false)));
+  if (itemized) {
+    compareItems(claim.items ?? [], lines, hasInterest, add);
     return differences;
   }
   const sideLine = lines.find((line) => !line.principal && hasInterest(line));
@@ -142,8 +222,9 @@ export function interestDifferenceMessage(differences: readonly InterestDifferen
 }
 
 /** Dışa aktarıma giren satırlar (kanonik kalem değeri bindirilmiş Due görünümü). */
-export function dueLines(dues: ReadonlyArray<Pick<Due, 'type' | 'amount' | 'currency' | 'interestType' | 'interestRate' | 'interestStartDate'>>): UyapInterestLine[] {
+export function dueLines(dues: ReadonlyArray<Pick<Due, 'id' | 'type' | 'amount' | 'currency' | 'interestType' | 'interestRate' | 'interestStartDate'>>): UyapInterestLine[] {
   return dues.map((due) => ({
+    ref: due.id,
     principal: isPrincipalClaimType(due.type),
     amount: Number(due.amount),
     currency: due.currency,
@@ -161,6 +242,7 @@ export function claimItemLines(caseRecord: { claimItems?: any[] | null; principa
       ? [{ itemType: 'PRINCIPAL', amount: caseRecord.principalAmount, currency: caseRecord.currency }]
       : [];
   return items.map((item) => ({
+    ref: itemRef(item),
     principal: isPrincipalClaimType(item.itemType ?? 'PRINCIPAL'),
     amount: Number(item.amount) || 0,
     currency: item.currency ?? null,

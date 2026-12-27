@@ -54,21 +54,6 @@ export function splitInterestDemand(items: ReadonlyArray<InterestDemandItem & { 
   return mixed ? { withInterest: part(demanding), withoutInterest: part(others) } : null;
 }
 
-/** Karma dosyada takip talebinin faiz isteyeceği tutarın dağılımı; UYAP satırlarıyla karşılaştırılır (soru 23-A + 53-A). */
-export interface SplitInterestAmounts {
-  readonly principal: number;
-  readonly side: number;
-}
-
-/// <remarks>
-/// Çağrıldığı yerler:
-/// - TemplateEngineService.getCaseData()
-/// </remarks>
-export function splitInterestAmounts(items: ReadonlyArray<InterestDemandItem & { readonly amount: number }>): SplitInterestAmounts {
-  const demanding = items.filter(itemDemandsInterest);
-  return { principal: part(demanding.filter((item) => isPrincipalClaimType(item.type))).amount, side: part(demanding.filter((item) => !isPrincipalClaimType(item.type))).amount };
-}
-
 /** Takip talebinin tek cümlesini faizli ve faizsiz kısım ayrı görünecek biçimde yazar; cümlenin geri kalanı (saklı haklar, TBK 100) aynen kalır. */
 export function withSplitInterestSentence(text: string, split: SplitInterestDemand, money: (amount: number) => string): string {
   return text.replace(
