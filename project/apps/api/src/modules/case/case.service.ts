@@ -3904,20 +3904,20 @@ export class CaseService {
     ]);
 
     const blockers: string[] = [];
-    if (collectionCount > 0) blockers.push(`${collectionCount} tahsilat (Collection)`);
-    if (offsetCount > 0) blockers.push(`${offsetCount} mahsup (ClientOffset)`);
-    if (payoutCount > 0) blockers.push(`${payoutCount} müvekkil ödemesi (ClientPayout)`);
-    if (manualReversalCount > 0) blockers.push(`${manualReversalCount} manuel reversal kaydı (ClientPayoutManualReversal)`);
-    if (ledgerEntryCount > 0) blockers.push(`${ledgerEntryCount} defter kaydı (LedgerEntry)`);
-    if (claimItemCount > 0) blockers.push(`${claimItemCount} alacak kalemi (ClaimItem)`);
-    if (dueCount > 0) blockers.push(`${dueCount} vade kaydı (Due)`);
-    if (tebligatCount > 0) blockers.push(`${tebligatCount} tebligat (Tebligat)`);
-    if (expenseRequestCount > 0) blockers.push(`${expenseRequestCount} masraf talebi (ExpenseRequest)`);
-    if (unownedExpenseCount > 0) blockers.push(`${unownedExpenseCount} sahibi bekleyen gider (UnownedExpense)`);
-    if (taskCount > 0) blockers.push(`${taskCount} görev (Task)`);
-    if (decisionLogCount > 0) blockers.push(`${decisionLogCount} karar kaydı (DecisionLog)`);
-    if (timelineEntryCount > 0) blockers.push(`${timelineEntryCount} olay kaydı (IcrabotTimelineEntry)`);
-    if (documentCount > 0) blockers.push(`${documentCount} belge (CaseDocument)`);
+    if (collectionCount > 0) blockers.push(`${collectionCount} tahsilat`);
+    if (offsetCount > 0) blockers.push(`${offsetCount} mahsup`);
+    if (payoutCount > 0) blockers.push(`${payoutCount} müvekkile ödeme`);
+    if (manualReversalCount > 0) blockers.push(`${manualReversalCount} elle yapılmış ters kayıt`);
+    if (ledgerEntryCount > 0) blockers.push(`${ledgerEntryCount} defter kaydı`);
+    if (claimItemCount > 0) blockers.push(`${claimItemCount} alacak kalemi`);
+    if (dueCount > 0) blockers.push(`${dueCount} vade kaydı`);
+    if (tebligatCount > 0) blockers.push(`${tebligatCount} tebligat`);
+    if (expenseRequestCount > 0) blockers.push(`${expenseRequestCount} masraf talebi`);
+    if (unownedExpenseCount > 0) blockers.push(`${unownedExpenseCount} sahibi bekleyen gider`);
+    if (taskCount > 0) blockers.push(`${taskCount} görev`);
+    if (decisionLogCount > 0) blockers.push(`${decisionLogCount} karar kaydı`);
+    if (timelineEntryCount > 0) blockers.push(`${timelineEntryCount} olay kaydı`);
+    if (documentCount > 0) blockers.push(`${documentCount} belge`);
     if (hasMovement && !collectionCount && !offsetCount && !payoutCount && !manualReversalCount && !ledgerEntryCount && !unownedExpenseCount) {
       blockers.push('mali hareket (avans, ödeme, yevmiye ya da banka eşleşmesi)');
     }
@@ -3925,7 +3925,7 @@ export class CaseService {
     if (blockers.length > 0) {
       throw new ConflictException({
         code: 'CASE_DELETE_FINANCIAL_ACTIVITY',
-        message: `Dosya silinemez: hukuki/finansal geçmişi var (${blockers.join(', ')}). İz taşıyan dosyalar kalıcı silinemez; dosyayı kapatın ya da arşivleyin; hatalı mali kaydı geçersiz işaretleyin ya da ters kayıtla düzeltin.`,
+        message: `Dosya silinemez: hukuki ya da mali geçmişi var (${blockers.join(', ')}). İz taşıyan dosyalar kalıcı silinemez; dosyayı kapatın ya da arşivleyin; hatalı mali kaydı geçersiz işaretleyin ya da ters kayıtla düzeltin.`,
       });
     }
   }
@@ -3970,7 +3970,7 @@ export class CaseService {
         throw new ConflictException({
           code: 'CASE_DELETE_RESTRICTED_RELATION',
           message:
-            'Dosya silinemez: dosyaya bağlı korumalı kayıtlar var (ör. müvekkil ekstresi/onay talebi/intake kaydı). İz taşıyan dosyalar kalıcı silinemez; kapatma veya arşivleme kullanın.',
+            'Dosya silinemez: dosyaya bağlı korumalı kayıtlar var (ör. müvekkil ekstresi, onay talebi ya da bilgi formu). İz taşıyan dosyalar kalıcı silinemez; kapatma veya arşivleme kullanın.',
         });
       }
       throw error;

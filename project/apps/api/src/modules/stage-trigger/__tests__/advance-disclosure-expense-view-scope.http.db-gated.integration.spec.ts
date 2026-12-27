@@ -239,8 +239,8 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
     const remove = (actor: string) => send('delete', actor, `/cases/${w.caseId}`);
     const open = await remove(actors.adminNone);
     expect([open.status, open.body.code]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY']);
-    expect(open.body.message).toContain('1 masraf talebi (ExpenseRequest)');
-    expect(open.body.message).toContain('1 tahsilat (Collection), ');
+    expect(open.body.message).toMatch(/[(,] ?1 masraf talebi[,)]/);
+    expect(open.body.message).toMatch(/[(,] ?1 tahsilat[,)]/);
     expenseFlag.on();
     expect((await remove(actors.adminGranted)).body).toEqual(open.body);
     const hidden = await remove(actors.adminNone);
@@ -277,17 +277,17 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
       expect([before[0].status, before[0].code]).toEqual([403, 'PERMANENT_DELETE_FINANCE_SCOPE_DENIED']);
       expect(before[0].message).not.toMatch(/masraf talebi|tahsilat|\d/);
       expect(before[1]).toEqual(before[0]);
-      expect([before[2].status, before[2].message.includes('1 masraf talebi (ExpenseRequest)')]).toEqual([409, true]);
+      expect([before[2].status, /[(,] ?1 masraf talebi[,)]/.test(before[2].message)]).toEqual([409, true]);
 
       for (const caseId of [w.caseId, bare.id]) await record(caseId);
       expect([await remove(none), await remove(partial)]).toEqual(before.slice(0, 2));
       const seen = await remove(full);
       expect([seen.status, seen.code]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY']);
-      expect(seen.message).toContain('1 sahibi bekleyen gider (UnownedExpense)');
+      expect(seen.message).toMatch(/[(,] ?1 sahibi bekleyen gider[,)]/);
 
       // Dosyada başka iz yokken de ret aynıdır; tür, adet ve tutar yazılmaz.
       expect(await remove(none, bare.id)).toEqual(before[0]);
-      expect((await remove(full, bare.id)).message).toContain('(1 sahibi bekleyen gider (UnownedExpense))');
+      expect((await remove(full, bare.id)).message).toContain('(1 sahibi bekleyen gider)');
       expect(await db.case.count({ where: { id: { in: [w.caseId, bare.id] } } })).toBe(2);
     } finally {
       // Kayıt silinemez; sentetik büro yalnız test bağlantısında, tetikleyici kapatılarak boşaltılır.
