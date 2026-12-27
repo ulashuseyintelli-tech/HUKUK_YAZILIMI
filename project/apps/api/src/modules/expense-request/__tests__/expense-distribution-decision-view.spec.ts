@@ -153,7 +153,7 @@ describe('attachDistributionDecisionView', () => {
     const logFindMany = jest.fn(async () => opts.logs ?? []);
     return { db: { user: { findMany: userFindMany }, expenseAuditLog: { findMany: logFindMany } } as never, userFindMany, logFindMany };
   }
-  const OPTIONS = { systemRequesterId: 'system', approverCountAvailable: true, actorUserId: 'b' };
+  const OPTIONS = { systemRequesterId: 'system', approverCountAvailable: true, actorUserId: 'b', financeApprovers: new Set(['talep', 'b', 'c']) };
   /** Karar bilgisi bulunmayan satır (yalnız verilen alanlar dolu). */
   const view = (over: Record<string, unknown> = {}) => ({ independentApproverCount: null, canDecide: false, decidedByName: null, decidedAt: null, rejectionNote: null, rejectionNoteRecorded: false, ...over });
 

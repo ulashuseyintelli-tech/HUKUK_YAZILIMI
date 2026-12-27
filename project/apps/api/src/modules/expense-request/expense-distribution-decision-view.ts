@@ -206,8 +206,8 @@ export async function attachDistributionDecisionView<T extends DecisionRow>(
   options: {
     systemRequesterId: string;
     approverCountAvailable: boolean;
-    /** Kural 6. null / verilmemiş = sınır yok (yalnız test); boş = ikinci mali yetkili yok. */
-    financeApprovers?: ReadonlySet<string> | null;
+    /** Kural 6: mali kararı verebilecek kişiler. Boş küme = ikinci mali yetkili yok; kimse karar veremez. */
+    financeApprovers: ReadonlySet<string>;
     actorUserId?: string;
     visibleTo?: (approverId: string, requestIds: readonly string[]) => Promise<ReadonlySet<string>>;
   },
@@ -238,8 +238,8 @@ export async function attachDistributionDecisionView<T extends DecisionRow>(
     );
     const finance = options.financeApprovers;
     const requesterOf = (row: T) => (row.createdById === options.systemRequesterId ? null : row.createdById);
-    const canSee = (row: T) => (visible || finance
-      ? (id: string) => (!visible || visible.get(id)?.has(row.id) === true) && (!finance || finance.has(id)) : undefined);
+    const canSee = (row: T) =>
+      (id: string) => (!visible || visible.get(id)?.has(row.id) === true) && finance.has(id);
     countFor = (row) => count(requesterOf(row), canSee(row));
     canDecideFor = (row) => allowed(requesterOf(row), canSee(row));
     if (othersRejected.length && approvers.some(({ id }) => id === options.actorUserId)) {
@@ -281,7 +281,7 @@ export async function attachDistributionDecisionView<T extends DecisionRow>(
       distributionDecision: {
         independentApproverCount: count,
         ...(isAwaiting && countFor && count === null ? { requesterIdentityUnproven: true as const } : {}),
-        ...(isAwaiting && options.financeApprovers?.size === 0 ? { secondFinanceApproverMissing: true as const } : {}),
+        ...(isAwaiting && options.financeApprovers.size === 0 ? { secondFinanceApproverMissing: true as const } : {}),
         canDecide: isAwaiting && canDecideFor ? canDecideFor(row) : false,
         decidedByName: isDecided && row.approvedById ? deciderNames.get(row.approvedById) ?? null : null,
         decidedAt: isDecided && row.approvedAt ? row.approvedAt.toISOString() : null,
