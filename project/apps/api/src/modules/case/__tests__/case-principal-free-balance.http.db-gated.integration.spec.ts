@@ -176,8 +176,9 @@ describeWithDisposableDb('Anaparasız dosya — kanonik görünüm + hesap özet
       .query({ date: AS_OF })
       .set('x-test-user-id', f.admin);
     expect(summary.status).toBe(200);
-    // Eski alanlar aynen var (değer değişmedi; ekran döküm varken bunları nihai borç diye göstermez)
-    expect(typeof summary.body.toplamBorc).toBe('number');
+    // Faizi belirlenemeyen dosyada toplam yazılmaz; nedeni yazılır
+    expect(summary.body.toplamBorc).toBeNull();
+    expect(summary.body.hesaplanamamaNedeni).toEqual(expect.any(String));
     expect(summary.body.anaparasizKalemDokumu).toMatchObject({
       durum: 'NIHAI_TOPLAM_HESAPLANAMADI',
       otorite: 'ACIKLAYICI_DOKUM',

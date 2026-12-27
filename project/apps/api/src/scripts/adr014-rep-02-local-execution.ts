@@ -380,13 +380,13 @@ class PrismaAdr014Rep02ReadTransaction implements Adr014Rep02ReadTransaction {
       computeCaseBalance: async () => balance,
     }) as unknown as CaseBalanceService;
     const caseService = buildCaseService(this.transaction, cachedCanonical);
-    const legacy = await caseService.getCalculationSummary(
+    const legacy = await caseService.getLegacyCalculationSummary(
       reference.tenantId,
       reference.caseId,
       context.asOfDate,
     );
     const comparison = new BalanceDisplayShadowDiffService(
-      Object.freeze({ getCalculationSummary: async () => legacy }) as unknown as CaseService,
+      Object.freeze({ getLegacyCalculationSummary: async () => legacy }) as unknown as CaseService,
       cachedCanonical,
     );
     const report = await comparison.compare(

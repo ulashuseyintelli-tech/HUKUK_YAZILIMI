@@ -833,7 +833,7 @@ export class BalanceDisplayShadowDiffService {
     this.emitOperationalEvent((logger) => logger.recordComparisonStarted());
     const startedAt = Date.now();
     const [legacyOutcome, balanceOutcome] = await Promise.all([
-      capture(() => this.caseService.getCalculationSummary(tenantId, caseId, asOfDate) as Promise<LegacyCalculationSummary>),
+      capture(() => this.caseService.getLegacyCalculationSummary(tenantId, caseId, asOfDate) as Promise<LegacyCalculationSummary>),
       capture(() => this.caseBalance.computeCaseBalance(tenantId, caseId, asOfDate)),
     ]);
     this.recordMetric((metrics) => metrics.recordCalculationDuration(

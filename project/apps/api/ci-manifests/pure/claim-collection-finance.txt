@@ -377,6 +377,8 @@ src/modules/case/__tests__/case-classification-consistency.spec.ts
 #   GOSTERILEMEZ; bilinen tutarlar kendi para birimiyle GECERLI. Dovizli alacakta harc / vekalet ucreti kurali owner karari.
 src/modules/case/__tests__/case-calculation-summary-currency.spec.ts
 src/modules/case/__tests__/case-calculation-summary.principal-legacy.spec.ts
+# Hesap özetinin faiz, toplam ve kalan borç alanları motor hesabından; motor durduysa boş ve nedenli
+src/modules/case/__tests__/case-calculation-summary.engine-fields.spec.ts
 # Masraf paketi onerisi — matraha bagli (oranli) kalemin onerisi hesaplanabilir mi? Saf karar (hesap ve cevirme YOK): yuzde
 #   kurali parasal matraha (dosya anaparasi) uygulaniyorsa ve matrah TL degilse kalem HESAPLANAMAZ; tutar, kur ya da toplam
 #   uretilmez, neden ve gereken bilgi bildirilir. Sabit, adet bazli, adet tabanli oran ve taninmayan kural turu matrahtan

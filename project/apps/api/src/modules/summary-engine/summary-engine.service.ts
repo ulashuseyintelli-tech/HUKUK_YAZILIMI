@@ -16,6 +16,9 @@ import { AncillaryType } from '../interest-engine/types/domain.types';
 // G4a: sınıflandırma TEK OTORİTE (ikinci kopya yok). mapItemTypeToAncillary + masraf/fer'i kuralı buradan.
 import { mapItemTypeToAncillary as classifierMapAncillary, isCostItemType } from '../interest-engine/classification/claim-item-classifier';
 import { ClaimItemService } from '../claim-item/claim-item.service';
+import { turkeyToday } from '../../common/turkey-calendar';
+import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
+import { debtUnavailableReason, readCaseDebt } from '../report/report-interest';
 import { PayerLiabilityScopeError, scopeItemsToPayer } from '../claim-item/payer-liability-scope';
 import { buildCapacityViewItems, fromKurus, toKurus } from '../claim-liability/claim-liability.domain';
 import {
@@ -117,25 +120,26 @@ interface ComputedField {
   format?: string;
 }
 
-// Hesaplama sonucu
+/** Hesaplama sonucu. null tutar: hesap motoru hesabı durdurdu (0 değildir); neden `unavailableReason`da. */
 export interface SummaryResult {
   caseId: string;
   asOfDate: Date;
   currency: string;
   sections: SectionResult[];
   totals: {
-    takipTutari: number;
+    takipTutari: number | null;
     icraMasraflari: number;
     vekaletUcreti: number;
-    takipSonrasiFaiz: number;
-    toplamBorc: number;
+    takipSonrasiFaiz: number | null;
+    toplamBorc: number | null;
     toplamTahsilat: number;
-    sonBorc: number;
+    sonBorc: number | null;
   };
+  unavailableReason?: string;
   alternativeScenarios: Array<{
     rate: number;
     label: string;
-    amount: number;
+    amount: number | null;
   }>;
   items: ClaimItemSummary[];
 }
@@ -147,13 +151,13 @@ export interface SectionResult {
   isSubtotal?: boolean;
   isTotal?: boolean;
   lines: LineResult[];
-  sectionTotal: number;
+  sectionTotal: number | null;
 }
 
 export interface LineResult {
   key: string;
   label: string;
-  amount: number;
+  amount: number | null;
   originalAmount?: number;
   collectedAmount?: number;
   remainingAmount?: number;
@@ -233,6 +237,8 @@ export class SummaryEngineService implements OnModuleInit {
     private readonly prisma: PrismaService,
     @Optional() private readonly tbk100Allocator?: TBK100AllocatorService,
     @Optional() private readonly claimItemService?: ClaimItemService,
+    // Dosyanın faizi ve kalan borcu; yoksa özet tutar yerine neden yazar.
+    @Optional() private readonly caseBalance?: CaseBalanceService,
   ) {}
 
   async onModuleInit() {
@@ -311,9 +317,41 @@ export class SummaryEngineService implements OnModuleInit {
   }
 
   /**
-   * Dosya için hesap özeti hesapla
+   * Dosya için hesap özeti hesapla. Faiz, toplam ve kalan borç satırları borç raporuyla aynı hesaptan (hesap motoru)
+   * gelir; motor durduysa bu satırlar null, nedeni `unavailableReason`dur.
+   *
+   * <remarks>Çağrıldığı yerler: SummaryEngineController.getCaseSummary() → GET /summary-engine/case/:caseId</remarks>
    */
   async calculateSummary(tenantId: string, caseId: string, asOfDate?: Date): Promise<SummaryResult> {
+    const day = asOfDate?.toISOString().slice(0, 10) ?? turkeyToday();
+    const record = await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { currency: true } });
+    const { interest } = await readCaseDebt(this.caseBalance, tenantId, caseId, record?.currency || 'TRY', day);
+    const unavailableReason = debtUnavailableReason(interest);
+    const summary = await this.buildSummary(tenantId, caseId, asOfDate, {
+      pre_interest_line: interest.available ? Math.round((interest.total - interest.sinceFiling) * 100) / 100 : null,
+      post_filing_interest_line: interest.available ? interest.sinceFiling : null,
+      total_gross_debt_line: interest.available ? interest.totals?.totalClaim ?? null : null,
+      final_balance_line: interest.available ? interest.totals?.remainingDebt ?? null : null,
+    });
+    return { ...summary, ...(unavailableReason ? { unavailableReason } : {}) };
+  }
+
+  /**
+   * Yalnız kayıtlı kalem tutarlarından kurulan eski özet (işleyen faiz yok). Kullanıcıya gösterilmez.
+   *
+   * <remarks>Çağrıldığı yerler: BalanceShadowCompareService.compare() → eski özet ile motorun karşılaştırması</remarks>
+   */
+  async calculateStoredSummary(tenantId: string, caseId: string, asOfDate?: Date): Promise<SummaryResult> {
+    return this.buildSummary(tenantId, caseId, asOfDate, {});
+  }
+
+  /** `fromEngine`: değeri kalem formülünden değil hesap motorundan gelen satırlar. */
+  private async buildSummary(
+    tenantId: string,
+    caseId: string,
+    asOfDate: Date | undefined,
+    fromEngine: Readonly<Record<string, number | null>>,
+  ): Promise<SummaryResult> {
     const effectiveDate = asOfDate || new Date();
 
     // Dosya ve alacak kalemlerini getir
@@ -358,7 +396,7 @@ export class SummaryEngineService implements OnModuleInit {
     });
 
     // Satırları hesapla
-    const lineResults: Record<string, number> = {};
+    const lineResults: Record<string, number | null> = {};
     const sections: SectionResult[] = [];
 
     if (this.rules?.summary_sections) {
@@ -374,7 +412,7 @@ export class SummaryEngineService implements OnModuleInit {
         };
 
         for (const line of section.lines) {
-          const amount = this.calculateLineAmount(line.amount, itemSummaries, lineResults);
+          const amount = line.key in fromEngine ? fromEngine[line.key] : this.calculateLineAmount(line.amount, itemSummaries, lineResults);
           lineResults[line.key] = amount;
 
           const lineResult: LineResult = {
@@ -400,7 +438,7 @@ export class SummaryEngineService implements OnModuleInit {
 
           sectionResult.lines.push(lineResult);
           if (!lineResult.hidden) {
-            sectionResult.sectionTotal += amount;
+            sectionResult.sectionTotal = sectionResult.sectionTotal === null || amount === null ? null : sectionResult.sectionTotal + amount;
           }
         }
 
@@ -409,20 +447,21 @@ export class SummaryEngineService implements OnModuleInit {
     }
 
     // Toplamları hesapla
-    const takipTutari = lineResults['takip_tutari_line'] || 0;
+    const takipTutari = lineResults['takip_tutari_line'] === null ? null : lineResults['takip_tutari_line'] || 0;
     const icraMasraflari = lineResults['icra_masraflari_total'] || 0;
     const vekaletUcreti = lineResults['attorney_fee_line'] || 0;
-    const takipSonrasiFaiz = lineResults['post_filing_interest_line'] || 0;
-    const toplamBorc = lineResults['total_gross_debt_line'] || (takipTutari + icraMasraflari + vekaletUcreti + takipSonrasiFaiz);
+    const engineOr = (key: string, stored: () => number): number | null => (key in fromEngine ? fromEngine[key] : lineResults[key] || stored());
+    const takipSonrasiFaiz = engineOr('post_filing_interest_line', () => 0);
+    const toplamBorc = engineOr('total_gross_debt_line', () => (takipTutari ?? 0) + icraMasraflari + vekaletUcreti + (takipSonrasiFaiz ?? 0));
     const toplamTahsilat = lineResults['total_collected_line'] || itemSummaries.reduce((sum, i) => sum + i.collectedAmount, 0);
-    const sonBorc = lineResults['final_balance_line'] || Math.max(0, toplamBorc - toplamTahsilat);
+    const sonBorc = engineOr('final_balance_line', () => Math.max(0, (toplamBorc ?? 0) - toplamTahsilat));
 
     // Alternatif senaryolar
     const alternativeScenarios = this.rules?.alternative_collection_fee_scenarios?.enabled
       ? this.rules.alternative_collection_fee_scenarios.rates.map(r => ({
           rate: r.rate,
           label: r.label,
-          amount: sonBorc + (sonBorc * r.rate),
+          amount: sonBorc === null ? null : sonBorc + (sonBorc * r.rate),
         }))
       : [];
 
@@ -451,8 +490,8 @@ export class SummaryEngineService implements OnModuleInit {
   private calculateLineAmount(
     formula: AmountFormula,
     items: ClaimItemSummary[],
-    previousResults: Record<string, number>,
-  ): number {
+    previousResults: Record<string, number | null>,
+  ): number | null {
     const field = formula.field || 'demandedAmount';
 
     // Bucket toplamı
@@ -464,6 +503,7 @@ export class SummaryEngineService implements OnModuleInit {
 
     // Önceki satırların toplamı
     if (formula.sum_of_keys) {
+      if (formula.sum_of_keys.some((key) => previousResults[key] === null)) return null;
       return formula.sum_of_keys.reduce((sum, key) => sum + (previousResults[key] || 0), 0);
     }
 

@@ -860,6 +860,8 @@ src/modules/summary-engine/__tests__/allocation-evidence-qualification.spec.ts
 src/modules/summary-engine/__tests__/allocation-representative-replay-adapter.spec.ts
 src/modules/summary-engine/__tests__/classification-pr-ao-3.spec.ts
 src/modules/summary-engine/__tests__/summary-engine-demanded-amount-approval.spec.ts
+# Özet motorunun faiz, toplam ve kalan borç satırları motor hesabından
+src/modules/summary-engine/__tests__/summary-engine-engine-totals.spec.ts
 src/modules/summary-engine/__tests__/summary-engine-secondary-payment-path.spec.ts
 src/modules/summary-engine/__tests__/summary-engine.allocation-divergence.spec.ts
 src/modules/summary-engine/__tests__/tax-parent-category.spec.ts
