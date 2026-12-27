@@ -245,4 +245,23 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     const { '89/1': bir, '89/2': iki, '89/3': uc } = { ...legacy(caseId, thirdParty), ...second(caseId, thirdParty) };
     expect(await codes({ bir, iki, uc })).toEqual({ bir: 'UCUNCU_KISI_ADI_EKSIK', iki: 'UCUNCU_KISI_ADI_EKSIK', uc: 'UCUNCU_KISI_ADI_EKSIK' });
   });
+
+  describe('takip yolu uyarısı', () => {
+    const KOD_UYARI = 'ILAMSIZ_SECILDI_ILAM_KAYDI_VAR';
+
+    it('ilamsız seçilmiş ilam kayıtlı dosyada eksik uçlar da uyarır; ilamsız dosyada uyarı yok', async () => {
+      const code = await template('ODEME_EMRI_SENTETIK', 'ODEME_EMRI', 'Tutar: {{principal}} TL');
+      const uyarilar = async (caseId: string) => ({
+        emir: (await get(`/documents/case/${caseId}/payment-order`)).headers['x-takip-yolu-uyari'],
+        xml: (await get(`/documents/case/${caseId}/uyap-xml`)).headers['x-takip-yolu-uyari'],
+        indir: (await get(`/uyap-export/download/${caseId}`).expect(200)).headers['x-takip-yolu-uyari'],
+        toplu: (await post('/uyap-export/batch/download', { caseIds: [caseId] }).expect(201)).headers['x-takip-yolu-uyari'],
+        sablon: (await get(`/documents/case/${caseId}/generate/${code}`).expect(200)).body.pathWarnings?.length,
+      });
+      const ilamli = await seedCase({}, [FAIZSIZ]);
+      await prisma.caseJudgment.create({ data: { tenantId, caseId: ilamli, courtName: 'Sentetik Mahkeme', caseNo: '2026/1', decisionNo: '2026/2', decisionDate: new Date('2026-01-01') } as never });
+      expect(await uyarilar(ilamli)).toEqual({ emir: KOD_UYARI, xml: KOD_UYARI, indir: KOD_UYARI, toplu: KOD_UYARI, sablon: 1 });
+      expect(await uyarilar(await seedCase({}, [FAIZSIZ]))).toEqual({ emir: undefined, xml: undefined, indir: undefined, toplu: undefined, sablon: undefined });
+    });
+  });
 });

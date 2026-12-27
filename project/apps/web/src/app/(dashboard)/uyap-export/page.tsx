@@ -70,7 +70,12 @@ export default function UyapExportPage() {
     setResult(null);
 
     try {
-      const blob = await api.downloadBatchXml(Array.from(selectedIds));
+      // JSON uç kullanılır: hangi dosyada hangi uyarının olduğunu yalnız o taşır
+      const exported = await api.exportBatchToUyap(Array.from(selectedIds));
+      if (!exported.success || !exported.xml || exported.errors?.length) {
+        throw new Error(`UYAP dosyası oluşturulamadı, hiçbir dosya indirilmedi: ${exported.errors?.join(" · ") || "bilinmeyen hata"}`);
+      }
+      const blob = new Blob([exported.xml], { type: "application/xml" });
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -84,7 +89,8 @@ export default function UyapExportPage() {
         success: true, 
         fileName: a.download, 
         fileSize: blob.size, 
-        caseCount: selectedIds.size 
+        caseCount: selectedIds.size,
+        warnings: exported.warnings,
       });
     } catch (err: any) {
       setError(err.message || "Export hatası");
@@ -128,6 +134,20 @@ export default function UyapExportPage() {
             <div className="text-sm text-green-600">
               {result.caseCount} dosya, {(result.fileSize / 1024).toFixed(1)} KB
             </div>
+          </div>
+        </div>
+      )}
+
+      {result?.success && !!result.warnings?.length && (
+        <div role="alert" className="mb-4 p-4 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-3">
+          <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
+          <div className="text-amber-800">
+            <div className="font-medium">İndirilen dosyalar için uyarılar</div>
+            <ul className="text-sm list-disc pl-5">
+              {result.warnings.map((warning, index) => (
+                <li key={index}>{warning}</li>
+              ))}
+            </ul>
           </div>
         </div>
       )}

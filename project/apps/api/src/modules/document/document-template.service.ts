@@ -1,4 +1,4 @@
-import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary';
+import { assertCaseOutputAllowed, findIlamRecordWarning } from '../template-engine/case-output-boundary';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { DUE_OVERLAY_CLAIM_ITEM_SELECT } from '../case/due-canonical-overlay';
@@ -331,6 +331,15 @@ export class DocumentTemplateService {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     }).format(amount);
+  }
+
+  /** Takip belgesi şablonunda takip yolu uyarısı (öteki şablonda null). */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - DocumentController.generateFromTemplate()
+  /// </remarks>
+  async findPathWarning(caseId: string, tenantId: string, template: { code: string; category: unknown }): Promise<string | null> {
+    return isCaseProceedingTemplate(template) ? findIlamRecordWarning(this.prisma, caseId, tenantId) : null;
   }
 
   // Belge üret
