@@ -205,7 +205,8 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       const yan = { itemType: 'ATTORNEY_FEE', ...BELIRSIZ };
       const xml = (caseId: string) => ({ xml: () => get(`/documents/case/${caseId}/uyap-xml`) });
       expect(await codes(xml(await seedCase({}, [{ ...yan, interestType: 'YASAL' }])))).toEqual({ xml: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI' });
-      expect(await codes(xml(await seedCase({}, [yan])))).toEqual({ xml: 200 });
+      expect(await codes(xml(await seedCase({}, [yan])))).toEqual({ xml: 'FAIZ_DURUMU_BELIRSIZ' }); // 69-A b
+      expect(await codes(xml(await seedCase({}, [{ ...yan, ...FAIZSIZ }])))).toEqual({ xml: 200 });
     });
   });
 
@@ -252,7 +253,42 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     expect(await codes({ bir, iki, uc })).toEqual({ bir: 'UCUNCU_KISI_ADI_EKSIK', iki: 'UCUNCU_KISI_ADI_EKSIK', uc: 'UCUNCU_KISI_ADI_EKSIK' });
   });
 
+  describe('89/2 ve 89/3: önceki ihbarname tarihi (69-A c)', () => {
+    const ad = { name: 'Sentetik Banka', type: 'BANKA' };
+    it.each<[string, object, unknown, unknown]>([
+      ['iki tarih de yok', {}, 'IHBARNAME_TARIHI_EKSIK', 'IHBARNAME_TARIHI_EKSIK'],
+      ['yalnız ilk tarih var', { firstIhbarnameDate: '01.02.2026' }, 200, 'IHBARNAME_TARIHI_EKSIK'],
+      ['boş metin', { firstIhbarnameDate: ' ', secondIhbarnameDate: '' }, 'IHBARNAME_TARIHI_EKSIK', 'IHBARNAME_TARIHI_EKSIK'],
+      ['tarih olmayan metin', { firstIhbarnameDate: 'undefined', secondIhbarnameDate: '01.03.2026' }, 'IHBARNAME_TARIHI_EKSIK', 'IHBARNAME_TARIHI_EKSIK'],
+      ['takvimde olmayan gün', { firstIhbarnameDate: '31.02.2026', secondIhbarnameDate: '01.03.2026' }, 'IHBARNAME_TARIHI_EKSIK', 'IHBARNAME_TARIHI_EKSIK'],
+      ['ikinci ihbarname birinciden önce', { firstIhbarnameDate: '01.03.2026', secondIhbarnameDate: '01.02.2026' }, 200, 'IHBARNAME_TARIHI_EKSIK'],
+      ['iki tarih de girilmiş (nokta ve ISO)', { firstIhbarnameDate: '01.02.2026', secondIhbarnameDate: '2026-03-01' }, 200, 200],
+    ])('%s', async (_ad, tarihler, iki, uc) => {
+      const caseId = await seedCase({}, [FAIZSIZ]);
+      const govde = { ...ad, ...tarihler };
+      expect(await codes({ ...second(caseId, govde), '89/3': legacy(caseId, govde)['89/3'] })).toEqual({ '89/2': iki, '89/3': uc });
+    });
+
+    it('ileti hangi tarihin eksik olduğunu söyler', async () => {
+      const caseId = await seedCase({}, [FAIZSIZ]);
+      const { message } = json(await post(`/documents/case/${caseId}/ihbarname-89-3`, { ...ad, firstIhbarnameDate: '01.02.2026' }).responseType('blob'));
+      expect(message).toContain('89/2');
+      expect(message).not.toContain('89/1');
+    });
+  });
+
   describe('belgeye girecek alacak yok', () => {
+    it('hiç alacak girilmemiş ya da hepsi iptal: tutar basan hiçbir eski uç 0,00 TL belge vermez (69-A a)', async () => {
+      const code = await template('TAKIP_TALEBI_BOS', 'TAKIP_TALEBI', 'Tutar: {{principal}} TL');
+      const haciz = await template('HACIZ_BOS', 'HACIZ_MUZEKKERESI', 'Tutar: {{total}} TL');
+      const calls = (caseId: string) => ({ ...legacy(caseId), sablon: () => get(`/documents/case/${caseId}/generate/${code}`), 'haciz şablonu': () => get(`/documents/case/${caseId}/generate/${haciz}`), xml: () => get(`/documents/case/${caseId}/uyap-xml`) });
+      const bos = await seedCase({}, []);
+      expect(await codes(calls(bos))).toEqual(each(calls(bos), 'ALACAK_KALEMI_YOK'));
+      const iptal = await seedCase({}, [{ ...FAIZSIZ, status: 'CANCELLED', itemType: 'PRINCIPAL' }]);
+      expect(await codes(calls(iptal))).toEqual(each(calls(iptal), 'UYAP_ETKIN_ALACAK_YOK'));
+      expect(await codes(second(bos))).toEqual({ '89/2': 200 });
+    });
+
     it('ödeme emri ve takip şablonu UYAP ile aynı nedenle durur; önizleme verisi okunur', async () => {
       const code = await template('TAKIP_TALEBI_SENTETIK', 'TAKIP_TALEBI', 'Tutar: {{principal}} TL');
       const caseId = await seedCase({ principalAmount: 77777 }, [{ ...FAIZSIZ, status: 'CANCELLED', itemType: 'PRINCIPAL' }]);

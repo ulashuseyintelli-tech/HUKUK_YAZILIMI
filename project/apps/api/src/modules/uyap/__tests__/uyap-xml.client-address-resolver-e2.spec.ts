@@ -18,6 +18,7 @@ function build(clientOver: Record<string, unknown>) {
     lawyers: [],
     debtors: [{ debtor: { id: 'd1', type: 'INDIVIDUAL', name: 'Borçlu', tckn: '22222222220', debtorAddresses: [] } }],
     claims: [], dues: [],
+    claimItems: [{ id: 'ci-1', itemType: 'EXPENSE', amount: 777.43, demandedAmount: 777.43, currency: 'TRY', status: 'ACTIVE', interestAccrualStatus: 'NO_INTEREST' }], // 69-A: alacaksız dosyadan çıktı yok
   };
   const prisma: any = { case: { findFirst: jest.fn().mockResolvedValue(caseRecord) } };
   // S19 karşılaştırması bu testin konusu değil: dosyada alacak yok, iki tarafta da istenen faiz yok.

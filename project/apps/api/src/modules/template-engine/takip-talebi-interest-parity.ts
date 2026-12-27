@@ -8,6 +8,8 @@
 export interface TakipTalebiInterestClaim {
   /** Takip talebi faiz istiyor mu; false iken tür ve oran anlamsızdır. */
   readonly demanded: boolean;
+  /** Faiz istenip istenmediği yazılmamış yan alacakların tür adları; doluysa karşılaştırma yapılmaz, çıktı durur. */
+  readonly undecided?: readonly string[];
   readonly type: string;
   readonly rate: number | null;
   /** Takip tarihi (YYYY-AA-GG); kayıtlı değilse null. */

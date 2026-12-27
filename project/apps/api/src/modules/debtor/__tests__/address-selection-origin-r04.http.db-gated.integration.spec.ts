@@ -108,6 +108,9 @@ describeDb("FINAL R04 §3 — adres kökeni, seçim kaynağı, silme geçmişi (
     await db.$connect();
     app = await buildScopeApp(() => db, [AuditModule, DebtorModule, AddressDiscoveryModule, CaseModule, TemplateEngineModule, UyapModule]);
     w = await createScopeWorld(db, "adressecim");
+    // 69-A: alacaksız dosyadan belge ve UYAP çıktısı çıkmaz; faiz istenmeyen tek kalem
+    await db.due.create({ data: { caseId: w.c.c4, type: "EXPENSE", amount: 777.43, currency: "TRY", dueDate: new Date("2026-02-01"), accruesInterest: false } });
+    await db.claimItem.create({ data: { tenantId: w.tA, caseId: w.c.c4, itemType: "EXPENSE", description: "Sentetik masraf", originalAmount: 777.43, demandedAmount: 777.43, amount: 777.43, currency: "TRY", status: "ACTIVE", interestAccrualStatus: "NO_INTEREST" } as never });
     flag.off();
   });
   afterAll(async () => {
@@ -270,6 +273,7 @@ describeDb("FINAL R04 §3 — adres kökeni, seçim kaynağı, silme geçmişi (
       }
       const clean = await post("/cases", {
         fileNumber: `R04-TEMIZ-${w.suffix}`, type: "GENERAL_EXECUTION", creditors: [{ type: "INDIVIDUAL", name: "Sentetik Alacaklı" }], lawyers: [{ name: `Sentetik${++sequence}`, surname: "Vekil", barNumber: `R04-${sequence}-${w.suffix}` }], caseDebtors: [{ debtorId: (await debtor()).id, role: "ASIL_BORCLU" }],
+        dues: [{ type: "EXPENSE", description: "Sentetik masraf", amount: 777.43, dueDate: "2026-01-15", interestAccrualStatus: "NO_INTEREST", noInterestReason: "Sentetik gerekçe" }],
       });
       expect([clean.status, clean.body.message]).toEqual([201, undefined]);
       for (const url of urls(clean.body.id)) {

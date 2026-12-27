@@ -229,7 +229,7 @@ export class DocumentTemplateService {
       caseData,
       await this.prisma.claimItem.findMany({ where: { caseId, tenantId }, select: { ...DUE_OVERLAY_CLAIM_ITEM_SELECT, ...DOCUMENT_CLAIM_ITEM_EXTRA_SELECT } }),
     );
-    if (output.isProceeding) assertActiveClaim(resolved);
+    if (output.isProceeding || output.printsAmounts) assertActiveClaim(resolved);
     if (output.printsAmounts) assertSingleCurrency(resolved);
     const { principal, interest, expenses, total } = resolved.amounts;
     const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(

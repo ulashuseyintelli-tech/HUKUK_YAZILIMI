@@ -12,6 +12,8 @@ import {
   isTemplateEligibleClaimItem,
   NO_ACTIVE_CLAIM_CODE,
   NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE,
+  NO_CLAIM_CODE,
+  NO_CLAIM_DOCUMENT_MESSAGE,
   normalizeClientTemplateData,
   orderLawyersForSignature,
   resolveProceedingSelection,
@@ -38,8 +40,10 @@ import { hasPendingInterestDeclaration } from './case-output-boundary';
 import {
   interestRateUnverifiedError,
   interestDeclarationPendingError,
+  interestUndecidedError,
   isInterestDemanded,
   printsInterestDemand,
+  undecidedInterestLabels,
   withoutInterestDemand,
   type DocumentFormat,
   type InterestDemandItem,
@@ -194,6 +198,8 @@ export interface TemplateData {
   draftIdentityNotice?: string;
   /** `demanded: false`: faiz istenmiyor; belgede faiz isteği, türü ve oranı yer almaz. */
   interestInfo: { type: 'YASAL' | 'TICARI' | 'CUSTOM'; rate?: number; description: string; variableRate: boolean; demanded?: boolean };
+  /** Faiz istenip istenmediği yazılmamış yan alacakların tür adları (soru 69-A); takip talebi ve UYAP çıktısı durur. */
+  undecidedInterest?: string[];
   caseType: string;
   subCategory: string;
   executionPath: string;
@@ -564,7 +570,9 @@ export class TemplateEngineService {
       interestAccrualStatus: item.interestAccrualStatus,
       interestType: item.interestType,
       interestTypeCode: item.interestTypeCode,
+      accruesInterest: item.accruesInterest,
     }));
+    const undecidedInterest = undecidedInterestLabels(demandItems);
     let interestDemanded = isInterestDemanded(demandItems);
 
     // Eğer alacak kalemi yoksa, principalAmount'tan oluştur
@@ -667,11 +675,16 @@ export class TemplateEngineService {
     if (documentType && hasClaimItemRecords && eligibleClaimItems.length === 0) {
       throw new BadRequestException({ code: NO_ACTIVE_CLAIM_CODE, message: NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE });
     }
+    // Soru 69-A: alacağı girilmemiş dosyadan 0,00 tutarlı belge çıkmaz
+    if (documentType && !(totals.total > 0)) {
+      throw new BadRequestException({ code: NO_CLAIM_CODE, message: NO_CLAIM_DOCUMENT_MESSAGE });
+    }
     // Soru 6-A: kimlik erişim izinden ÖNCE
     if (!interestDemanded && (await hasPendingInterestDeclaration(this.prisma, tenantId, eligibleClaimItems.map((item: any) => item.id)))) {
       if (document && printsInterestDemand(document.type, document.format)) throw interestDeclarationPendingError();
       interestDemanded = !document; // UYAP karşılaştırması da beyan sonuçlanana kadar faizsiz sayılmaz
     }
+    if (document && undecidedInterest.length > 0 && printsInterestDemand(document.type, document.format)) throw interestUndecidedError(undecidedInterest); // soru 69-A
     const interestInfo = interestDemanded ? await this.determineInterestInfo(caseRecord) : NO_INTEREST_DEMAND;
     if (document && interestDemanded && interestInfo.rate === undefined && printsInterestDemand(document.type, document.format)) {
       throw interestRateUnverifiedError();
@@ -769,6 +782,7 @@ export class TemplateEngineService {
       claimItems, 
       totals,
       interestInfo,
+      ...(undecidedInterest.length > 0 ? { undecidedInterest } : {}),
       caseType: caseRecord.type || 'ILAMSIZ', 
       subCategory: caseRecord.subCategory || 'GENEL', 
       executionPath: caseRecord.executionPath || 'HACIZ',
@@ -805,6 +819,7 @@ export class TemplateEngineService {
     const recorded = await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { startDate: true } });
     return {
       demanded: data.interestInfo.demanded !== false,
+      undecided: data.undecidedInterest ?? [],
       type: data.interestInfo.type,
       rate: data.interestInfo.rate ?? null,
       startDate: interestDay(recorded?.startDate),

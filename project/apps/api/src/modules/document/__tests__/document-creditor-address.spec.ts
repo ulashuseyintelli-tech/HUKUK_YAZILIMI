@@ -37,7 +37,7 @@ describe('CLIENT-DOCUMENT-ADDRESS-OUTPUT-DEFECT-R01 — alacaklı adresi hukuki 
     formType: null,
     collections: [],
     executionOffice: null,
-    dues: [],
+    dues: [{ id: 'due-1', type: 'EXPENSE', amount: 777.43, currency: 'TRY', accruesInterest: false }], // 69-A: alacaksız dosyadan belge çıkmaz
     notes: null,
   });
 

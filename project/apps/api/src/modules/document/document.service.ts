@@ -1,5 +1,5 @@
 import { assertCaseOutputAllowed, hasPendingInterestDeclaration } from '../template-engine/case-output-boundary';
-import { interestDeclarationPendingError, interestRateUnverifiedError, isInterestDemanded } from '../template-engine/interest-rate-gate';
+import { interestDeclarationPendingError, interestRateUnverifiedError, interestUndecidedError, isInterestDemanded, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
 import { isPrincipalClaimType, isTemplateEligibleClaimItem } from '../template-engine/template-case-classification';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { Currency } from "@prisma/client";
@@ -13,8 +13,38 @@ import { effectiveClientIdentityNo } from "../client/client-effective-identity";
 import { protectCaseDocumentClients, xmlCommentText, type CaseDocumentIdentityAccess } from "../client/client-document-identity";
 import { AuditService } from "../audit/audit.service";
 
-/** TAKIP: ödeme emri / UYAP XML (alacaksız üretilmez). MUZEKKERE: haciz, satış, 89/1, 89/3 ve alacak haczi belgeleri. */
-type DocumentOutput = 'TAKIP' | 'MUZEKKERE';
+/** Tutar basan belge: ödeme emri / UYAP XML, haciz, satış, 89/1, 89/3 ve alacak haczi. Alacaksız üretilmez (soru 69-A). */
+type DocumentOutput = 'TUTAR_BASAR';
+
+/** 'GG.AA.YYYY' ya da 'YYYY-AA-GG' yazılmış, takvimde var olan gün; değilse null. */
+function noticeDay(value: unknown): string | null {
+  const text = typeof value === 'string' ? value.trim() : '';
+  const iso = /^\d{1,2}\.\d{1,2}\.\d{4}$/.test(text) ? text.split('.').reverse().map((part) => part.padStart(2, '0')).join('-') : text;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+  const day = new Date(`${iso}T00:00:00Z`);
+  return !Number.isNaN(day.getTime()) && day.toISOString().startsWith(iso) ? iso : null;
+}
+
+/**
+ * Önceki ihbarnamenin tarihi girilmeden 89/2 ve 89/3 üretilmez; tarih yeri boş ya da "undefined" basılmaz (owner kararı
+ * 27.12.2026, soru 69-A).
+ */
+/// <remarks>
+/// Çağrıldığı yerler:
+/// - DocumentService.generateIhbarname89_2() / 89_3()
+/// </remarks>
+function assertPreviousNoticeDates(first: unknown, second?: { value: unknown }): void {
+  const firstDay = noticeDay(first);
+  const secondDay = second ? noticeDay(second.value) : null;
+  const missing = [...(firstDay ? [] : ['89/1']), ...(second && !secondDay ? ['89/2'] : [])];
+  const message =
+    missing.length > 0
+      ? `Önceki ihbarnamenin tarihi (${missing.join(', ')}) girilmediği için belge üretilmedi. İhbarnamenin gönderildiği tarihi kaydedip yeniden deneyin.`
+      : firstDay && secondDay && secondDay < firstDay
+        ? 'İkinci ihbarnamenin tarihi birinciden önce göründüğü için belge üretilmedi. İhbarname tarihlerini düzeltip yeniden deneyin.'
+        : null;
+  if (message) throw new BadRequestException({ code: 'IHBARNAME_TARIHI_EKSIK', message, eksikler: missing });
+}
 
 /** Üçüncü kişinin adı olmadan ihbarname üretilmez ("Sayın: undefined" basılmasın). */
 /// <remarks>
@@ -118,7 +148,7 @@ export class DocumentService {
       caseData,
       await this.prisma.claimItem.findMany({ where: { caseId, tenantId }, select: { ...DUE_OVERLAY_CLAIM_ITEM_SELECT, ...DOCUMENT_CLAIM_ITEM_EXTRA_SELECT } }),
     );
-    if (output) await this.assertOutputAmounts(tenantId, caseData, resolved, output);
+    if (output) await this.assertOutputAmounts(tenantId, caseData, resolved);
     const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(
       this.prisma, this.auditService, tenantId, caseId, caseData.client ? [caseData.client] : [],
       (client) => [effectiveClientIdentityNo(client)], identityAccess,
@@ -186,9 +216,8 @@ export class DocumentService {
     tenantId: string,
     caseData: { interestRate?: unknown; startDate?: Date | null },
     resolved: ResolvedDocumentAmounts,
-    output: DocumentOutput,
   ): Promise<void> {
-    if (output === 'TAKIP') assertActiveClaim(resolved);
+    assertActiveClaim(resolved);
     assertSingleCurrency(resolved);
     // Eskiden dosyadaki doğrulanmamış oranla faiz hesaplanan dosya: faiz isteniyorsa belge faizsiz de çıkmaz, durur (soru 6-A)
     const calculatesInterest =
@@ -205,7 +234,7 @@ export class DocumentService {
   /// </remarks>
   async generatePaymentOrder(caseId: string, tenantId?: string, actorUserId?: string): Promise<Buffer> {
     await assertCaseOutputAllowed(this.prisma, caseId, tenantId);
-    const data = await this.prepareDocumentData(caseId, tenantId, { actorUserId, document: 'ODEME_EMRI', format: 'PDF' }, 'TAKIP');
+    const data = await this.prepareDocumentData(caseId, tenantId, { actorUserId, document: 'ODEME_EMRI', format: 'PDF' }, 'TUTAR_BASAR');
     const docDefinition = this.templateService.getPaymentOrderTemplate(data);
     return this.generatePdf(docDefinition);
   }
@@ -221,7 +250,7 @@ export class DocumentService {
     targetDetails: any,
     tenantId?: string,
   ): Promise<Buffer> {
-    const data = await this.prepareDocumentData(caseId, tenantId, undefined, 'MUZEKKERE');
+    const data = await this.prepareDocumentData(caseId, tenantId, undefined, 'TUTAR_BASAR');
     const docDefinition = this.templateService.getSeizureNoticeTemplate(
       data,
       targetType,
@@ -236,7 +265,7 @@ export class DocumentService {
   /// - DocumentController.getSaleRequest() → POST /documents/case/:caseId/sale-request (satış talebi PDF)
   /// </remarks>
   async generateSaleRequest(caseId: string, assetDetails: any, tenantId?: string): Promise<Buffer> {
-    const data = await this.prepareDocumentData(caseId, tenantId, undefined, 'MUZEKKERE');
+    const data = await this.prepareDocumentData(caseId, tenantId, undefined, 'TUTAR_BASAR');
     const docDefinition = this.templateService.getSaleRequestTemplate(data, assetDetails);
     return this.generatePdf(docDefinition);
   }
@@ -257,7 +286,7 @@ export class DocumentService {
   async generateUyapXml(caseId: string, tenantId?: string, actorUserId?: string): Promise<string> {
     await assertCaseOutputAllowed(this.prisma, caseId, tenantId);
     await this.assertNoInterestDemanded(caseId, tenantId);
-    const data = await this.prepareDocumentData(caseId, tenantId, { actorUserId, document: 'UYAP_XML', format: 'XML' }, 'TAKIP');
+    const data = await this.prepareDocumentData(caseId, tenantId, { actorUserId, document: 'UYAP_XML', format: 'XML' }, 'TUTAR_BASAR');
 
     const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <IcraTakip>
@@ -297,11 +326,12 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
     if (!tenantId) return; // kiracısız isteği prepareDocumentData reddeder
     const row = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
-      select: { principalAmount: true, claimItems: { select: { id: true, itemType: true, status: true, isVirtual: true, interestAccrualStatus: true, interestType: true, interestTypeCode: true } }, dues: { select: { type: true } } },
+      select: { principalAmount: true, claimItems: { select: { id: true, itemType: true, status: true, isVirtual: true, interestAccrualStatus: true, interestType: true, interestTypeCode: true } }, dues: { select: { type: true, interestType: true, interestTypeCode: true, accruesInterest: true } } },
     });
     if (!row) return; // bulunamadı yanıtını prepareDocumentData verir
     const items = (row.claimItems ?? []).filter(isTemplateEligibleClaimItem);
     const types = [...items.map((item) => item.itemType), ...(row.dues ?? []).map((due) => due.type)];
+    const undecided = undecidedInterestLabels(row.claimItems?.length ? items.map((item) => ({ ...item, type: item.itemType })) : (row.dues ?? []));
     // Yalnız yan alacak içeren dosyada kalemin kendi faiz isteği aranır; asıl alacakta kural değişmedi
     const demanded = isInterestDemanded(items.map((item) => ({ ...item, type: item.itemType })));
     if (types.some(isPrincipalClaimType) || (types.length === 0 && Number(row.principalAmount) > 0) || demanded) {
@@ -311,6 +341,7 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
       });
     }
     if (await hasPendingInterestDeclaration(this.prisma, tenantId, items.map((item) => item.id))) throw interestDeclarationPendingError();
+    if (undecided.length > 0) throw interestUndecidedError(undecided); // soru 69-A
   }
 
   // 89/1 Haciz İhbarnamesi PDF oluştur
@@ -329,7 +360,7 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
     tenantId?: string,
   ): Promise<Buffer> {
     assertThirdPartyName(thirdPartyDetails);
-    const data = await this.prepareDocumentData(caseId, tenantId, undefined, 'MUZEKKERE');
+    const data = await this.prepareDocumentData(caseId, tenantId, undefined, 'TUTAR_BASAR');
     const docDefinition = this.templateService.getIhbarname89_1Template(data, thirdPartyDetails);
     return this.generatePdf(docDefinition);
   }
@@ -351,6 +382,7 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
     tenantId?: string,
   ): Promise<Buffer> {
     assertThirdPartyName(thirdPartyDetails);
+    assertPreviousNoticeDates(thirdPartyDetails.firstIhbarnameDate);
     // 89/2 tutar basmaz: tutar kapısı (faiz oranı, para birimi) uygulanmaz
     const data = await this.prepareDocumentData(caseId, tenantId);
     const docDefinition = this.templateService.getIhbarname89_2Template(data, thirdPartyDetails);
@@ -375,7 +407,8 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
     tenantId?: string,
   ): Promise<Buffer> {
     assertThirdPartyName(thirdPartyDetails);
-    const data = await this.prepareDocumentData(caseId, tenantId, undefined, 'MUZEKKERE');
+    assertPreviousNoticeDates(thirdPartyDetails.firstIhbarnameDate, { value: thirdPartyDetails.secondIhbarnameDate });
+    const data = await this.prepareDocumentData(caseId, tenantId, undefined, 'TUTAR_BASAR');
     const docDefinition = this.templateService.getIhbarname89_3Template(data, thirdPartyDetails);
     return this.generatePdf(docDefinition);
   }
@@ -397,7 +430,7 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
     tenantId?: string,
   ): Promise<Buffer> {
     const claimCurrency = externalClaimCurrency(externalCaseDetails?.claimCurrency);
-    const data = await this.prepareDocumentData(caseId, tenantId, undefined, 'MUZEKKERE');
+    const data = await this.prepareDocumentData(caseId, tenantId, undefined, 'TUTAR_BASAR');
     const docDefinition = this.templateService.getAlacakHacziTalebiTemplate(data, { ...externalCaseDetails, claimCurrency });
     return this.generatePdf(docDefinition);
   }

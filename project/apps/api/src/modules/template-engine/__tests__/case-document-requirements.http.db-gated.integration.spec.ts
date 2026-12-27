@@ -150,6 +150,14 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
           ...(item.extra ?? {}),
         } as never,
       });
+      // Ekrandan açılan dosya gibi: her kalemin alacak satırı da vardır (69-A: satırsız dosyadan UYAP çıktısı çıkmaz)
+      const faizsiz = item.extra?.interestAccrualStatus === 'NO_INTEREST';
+      await prisma.due.create({
+        data: {
+          caseId, type: (item.extra?.itemType as string) ?? 'PRINCIPAL', amount: 1000, currency: 'TRY', description: 'Sentetik alacak', dueDate: new Date('2026-02-01'),
+          interestType: faizsiz ? null : 'YASAL', interestStartDate: faizsiz ? null : new Date('2026-02-01'), accruesInterest: !faizsiz,
+        } as never,
+      });
     }
     for (const j of options.judgments ?? []) await prisma.caseJudgment.create({ data: { tenantId, caseId, ...j } as never });
     for (const i of options.instruments ?? []) await prisma.caseInstrument.create({ data: { tenantId, caseId, ...i } as never });

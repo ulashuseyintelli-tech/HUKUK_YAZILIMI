@@ -2,9 +2,9 @@ import { BadRequestException, Injectable, Logger, NotFoundException, Optional } 
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
 import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary';
-import { interestRateUnverifiedError } from '../template-engine/interest-rate-gate';
+import { interestRateUnverifiedError, interestUndecidedError, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
 import { compareInterestClaims, interestDay, interestDifferenceMessage, lacksUyapRate, interestRateOf } from '../template-engine/takip-talebi-interest-parity';
-import { isPrincipalClaimType, isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE } from '../template-engine/template-case-classification';
+import { isPrincipalClaimType, isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
 import { resolveClientAddress } from '../client/client-address-resolver';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
@@ -804,6 +804,10 @@ export class UyapXmlService {
     if (caseRecord.claimItems?.length && claimItems.length === 0) {
       throw new BadRequestException({ code: NO_ACTIVE_CLAIM_CODE, message: NO_ACTIVE_CLAIM_MESSAGE });
     }
+    const demanded = claimItems.length ? claimItems.map((item) => item.demandedAmount ?? item.amount) : [caseRecord.principalAmount];
+    if (!demanded.some((amount) => Number(amount) > 0)) throw new BadRequestException({ code: NO_CLAIM_CODE, message: NO_CLAIM_UYAP_MESSAGE }); // soru 69-A
+    const undecided = undecidedInterestLabels(claimItems.map((item) => ({ ...item, type: item.itemType })));
+    if (undecided.length > 0) throw interestUndecidedError(undecided); // soru 69-A: kalem eşlemesinin teknik iletisinden önce
     caseRecord.claimItems = claimItems;
     const alacakKalemleri = this.buildAlacakKalemleri(caseRecord);
     await this.assertInterestMatchesTakipTalebi(caseRecord, tenantId);
@@ -1121,6 +1125,7 @@ export class UyapXmlService {
         ? [{ itemType: 'PRINCIPAL', amount: caseRecord.principalAmount, currency: caseRecord.currency }]
         : [];
     const claim = await this.templateEngine.getTakipTalebiInterestClaim(caseRecord.id, tenantId);
+    if (claim.undecided?.length) throw interestUndecidedError(claim.undecided); // soru 69-A
     if (claim.demanded && claim.rate === null) throw interestRateUnverifiedError(); // soru 6-A
     const differences = compareInterestClaims(
       claim,

@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import type { CaseDocumentType } from './case-document-requirements';
-import { isPrincipalClaimType } from './template-case-classification';
+import { getClaimItemTypeLabel, isInterestClaimType, isPrincipalClaimType } from './template-case-classification';
 
 /**
  * Faiz oranı basan takip belgesi, oran doğrulanana kadar üretilmez; faiz istenmeyen dosyanın belgesi faiz cümlesi olmadan çıkar
@@ -31,6 +31,8 @@ export interface InterestDemandItem {
   readonly interestAccrualStatus?: string | null;
   readonly interestType?: string | null;
   readonly interestTypeCode?: string | null;
+  /** Yalnız eski alacak satırı (Due): false = faiz işlemez kaydı. */
+  readonly accruesInterest?: boolean | null;
 }
 
 /**
@@ -44,6 +46,25 @@ function itemDemandsInterest(item: InterestDemandItem): boolean {
 
 export function isInterestDemanded(items: readonly InterestDemandItem[]): boolean {
   return items.some(itemDemandsInterest);
+}
+
+/** Faiz istenip istenmediği hiç yazılmamış yan alacak varken belge sessizce faizsiz çıkmaz (owner kararı 27.12.2026, soru 69-A). */
+export const INTEREST_UNDECIDED_CODE = 'FAIZ_DURUMU_BELIRSIZ';
+
+/** Faiz durumu "belirlenmedi", faiz türü de seçilmemiş yan alacakların tür adları. İşlemiş faiz kalemine ayrıca faiz sorulmaz. */
+export function undecidedInterestLabels(items: readonly InterestDemandItem[]): string[] {
+  const undecided = items.filter(
+    (item) => !itemDemandsInterest(item) && item.interestAccrualStatus !== 'NO_INTEREST' && item.accruesInterest !== false && !isInterestClaimType(item.type),
+  );
+  return [...new Set(undecided.map((item) => getClaimItemTypeLabel(item.type)))];
+}
+
+export function interestUndecidedMessage(labels: readonly string[]): string {
+  return `Dosyadaki şu alacak kaleminde faiz istenip istenmediği yazılmamış: ${labels.join(', ')}. Belge faizsiz çıkacağı için üretilmedi. Alacak kaleminde "faiz işler" ya da "faiz işlemez" seçip yeniden deneyin.`;
+}
+
+export function interestUndecidedError(labels: readonly string[]): BadRequestException {
+  return new BadRequestException({ code: INTEREST_UNDECIDED_CODE, message: interestUndecidedMessage(labels), kalemler: [...labels] });
 }
 
 /**
