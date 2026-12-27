@@ -24,7 +24,7 @@
  * - actions.<action_type>.last_status, last_action_id, last_result
  * - actions.last.success_at / fail_at timestamps
  */
-import { HttpException, Injectable, Logger, Inject, forwardRef, OnApplicationBootstrap, OnModuleDestroy, Optional } from '@nestjs/common';
+import { ConflictException, HttpException, Injectable, Logger, Inject, forwardRef, OnApplicationBootstrap, OnModuleDestroy, Optional } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditService } from '../../audit/audit.service';
 import {
@@ -33,6 +33,8 @@ import {
   FinancialCloseStatusRefusal,
   lockCaseStatus,
 } from '../../case-status/pending-financial-close';
+import { assertLegacyCloseAllowed, CASE_CLOSE_INTEREST_UNSETTLED, CASE_CLOSE_INTEREST_UNSETTLED_MESSAGE } from '../../case-status/case-close-interest-gate';
+import { CaseBalanceService } from '../../interest-engine/orchestration/case-balance.service';
 import { OutboxService, OutboxFailureMarkResult } from './outbox.service';
 import { isCaseVisibleInScope, OutboxScope, outboxRowInScope, outboxScopeWhere } from './outbox-scope';
 import { TimelineService } from './timeline.service';
@@ -136,6 +138,7 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
     private readonly timeline: TimelineService,
     private readonly factStore: FactStoreService,
     @Optional() private readonly audit?: AuditService,
+    @Optional() private readonly caseBalance?: CaseBalanceService,
   ) {
     this.registerDefaultHandlers();
   }
@@ -861,8 +864,10 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
       try {
         await auditPendingFinancialCloseRefusal(this.audit, { tenantId, caseId, refusedStatus: status }, () =>
           this.prisma.$transaction(async (tx) => {
-            await lockCaseStatus(tx, tenantId, caseId);
+            const locked = await lockCaseStatus(tx, tenantId, caseId);
             await assertNoPendingFinancialClose(tx, tenantId, caseId);
+            // Soru 19-A: otomatik eylem de işlemiş faizi yazılmamış dosyayı kapatamaz; ret kalıcıdır.
+            await assertLegacyCloseAllowed(tx, this.caseBalance, { tenantId, caseId, status, currentCaseStatus: locked.caseStatus });
             await tx.case.update({
               where: { id: caseId },
               data: {
@@ -885,6 +890,10 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
       } catch (error) {
         if (error instanceof FinancialCloseStatusRefusal) {
           throw new NonRetryableOutboxError({ reasonCode: error.code, message: error.refusal, cause: error });
+        }
+        const code = error instanceof ConflictException ? (error.getResponse() as { code?: string }).code : undefined;
+        if (code === CASE_CLOSE_INTEREST_UNSETTLED) {
+          throw new NonRetryableOutboxError({ reasonCode: code, message: CASE_CLOSE_INTEREST_UNSETTLED_MESSAGE, cause: error });
         }
         throw error;
       }

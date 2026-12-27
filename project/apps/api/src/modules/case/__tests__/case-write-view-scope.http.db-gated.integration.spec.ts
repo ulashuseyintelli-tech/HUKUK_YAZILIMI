@@ -256,7 +256,7 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
     const rename = (fileNumber: string, extra: object = {}) => send("put", w.u.link, `/cases/${own.caseId}`, { fileNumber, ...extra });
     flag.on();
     const before = await fingerprint();
-    for (const extra of [{}, { status: "CLOSED" }]) { // ikinci gövde dosya kilidi altındaki yazma yolundan geçer
+    for (const extra of [{}, { status: "SUSPENDED" }]) { // ikinci gövde dosya kilidi altındaki yazma yolundan geçer
       const res = await rename(hidden.fileNumber, extra);
       expect([res.status, res.body]).toEqual([409, { statusCode: 409, message: `Bu dosya numarası (${hidden.fileNumber}) zaten kullanılıyor`, error: "Conflict" }]);
     }

@@ -364,8 +364,8 @@ describe('OWN-29-C OfficeApprovalDomainSyncService financial case close', () => 
       svc.syncAfterDecision(db as any, financialCloseReq({ savedIntent: {
         version: FINANCIAL_CASE_CLOSE_INTENT_VERSION,
         caseId: 'case-1',
-        status: 'AZIL',
-        reason: 'vekalet sona erdi',
+        status: 'ISLEMDE',
+        reason: 'kapanış değil',
       } }) as any),
     ).rejects.toBeInstanceOf(ConflictException);
     expect(db.officeApprovalRequest.updateMany).not.toHaveBeenCalled();

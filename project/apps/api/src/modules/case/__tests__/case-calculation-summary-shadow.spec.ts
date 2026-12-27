@@ -1,7 +1,7 @@
 import { CaseService } from '../case.service';
 import { buildCaseBalanceFeeProjection } from '../../interest-engine/orchestration/case-balance-fee-projection';
 
-const stub = {} as any;
+const stub = { allocationVerified: async () => true } as any; // soru 19-A: tahsilat ayrımı doğrulanmış dosya
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
@@ -255,6 +255,7 @@ describe('CaseService.getCalculationSummary canonicalShadow', () => {
     expect(Object.keys(legacyResponse).sort()).toEqual([
       'caseId',
       'hesapTarihi',
+      'tahsilatAyrimiDogrulandi',
       'takipTarihi',
       'kalemTuru',
       // K3-L KP-2 (owner kararı 2026-10-01): eklemeli — dosya faiz türü ve kaynağı

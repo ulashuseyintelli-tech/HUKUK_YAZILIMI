@@ -210,6 +210,9 @@ export function HesapOzetiPanel({
   const anaparaliFaizMetniDegeri = anaparaliDokum ? anaparaliFaizMetni(anaparaliDokum) : null;
   const nihaiToplamYok = Boolean(anaparasizDokum || anaparaliDokum);
   const toplamMetni = (ad: string, deger: number): string => (nihaiToplamYok ? 'hesaplanamadı' : tutar(ad, deger));
+  // Soru 19-A: tahsilatın anapara / faiz ayrımı doğrulanamadı → kalan borç rakamı yok (kanonik pilot rakamı da gösterilmez).
+  const ayrimYok = hesap.tahsilatAyrimiDogrulandi === false;
+  const kalanBorcMetni = ayrimYok || displayHesap.kalanBorc === null ? 'doğrulanamadı' : toplamMetni('kalanBorc', displayHesap.kalanBorc);
   // Takip sonrası faiz (sunucu kararı): anaparasız dosyada kalemlerin faiz durumu kanonik olarak belirsiz → eski özetin
   // yer tutucu 0'ı gösterilmez; dökümün faiz durumu aynı metinle yazılır (döküm ile eski bölüm aynı dosyada çelişmez).
   // Değer yoksa (null / sonlu değil) de sıfıra çevrilmez. Döküm yokken hesaplanmış gerçek sıfır 0,00 olarak kalır.
@@ -432,12 +435,12 @@ export function HesapOzetiPanel({
           && (displayHesap.tahsilatGosterimi.toplamTahsilat > 0 || displayHesap.tahsilatGosterimi.hesapTarihindenSonra > 0) && (
           <TahsilatGosterimiPanel
             gosterim={displayHesap.tahsilatGosterimi}
-            kalanBorc={displayHesap.kalanBorc}
-            kalanBorcMetni={toplamMetni('kalanBorc', displayHesap.kalanBorc)}
+            kalanBorc={displayHesap.kalanBorc ?? 0}
+            kalanBorcMetni={kalanBorcMetni}
             partial={guardedPrimaryPartial}
           >
             {/* TBK m.100 Mahsup Detayları (legacy diagnostic; mevcut davranış korunur) */}
-            {displayHesap.mahsupDetaylari && displayHesap.mahsupDetaylari.length > 0 && (
+            {displayHesap.kalanAnapara !== null && displayHesap.mahsupDetaylari && displayHesap.mahsupDetaylari.length > 0 && (
               <MahsupDetayPanel
                 mahsupDetaylari={displayHesap.mahsupDetaylari}
                 asilAlacak={displayHesap.asilAlacak}
@@ -477,7 +480,7 @@ export function HesapOzetiPanel({
             )}
             
             {/* TBK m.100 Mahsup Detayları */}
-            {displayHesap.mahsupDetaylari && displayHesap.mahsupDetaylari.length > 0 && (
+            {displayHesap.kalanAnapara !== null && displayHesap.mahsupDetaylari && displayHesap.mahsupDetaylari.length > 0 && (
               <MahsupDetayPanel 
                 mahsupDetaylari={displayHesap.mahsupDetaylari}
                 asilAlacak={displayHesap.asilAlacak}
@@ -494,11 +497,18 @@ export function HesapOzetiPanel({
                   </span>
                 )}
               </span>
-              <span data-testid="hesap-deger-kalanBorc" className={toplamSinifi('kalanBorc', 'font-bold text-orange-700')}>{toplamMetni('kalanBorc', displayHesap.kalanBorc)}</span>
+              <span data-testid="hesap-deger-kalanBorc" className={ayrimYok ? 'font-medium text-gray-500' : toplamSinifi('kalanBorc', 'font-bold text-orange-700')}>{kalanBorcMetni}</span>
             </div>
           </div>
         )}
         
+        {ayrimYok && (
+          <p role="note" data-testid="hesap-ayrim-dogrulanamadi" className="mt-1 text-[10px] text-amber-800">
+            Tahsilatın ne kadarının faize, ne kadarının anaparaya düştüğü doğrulanamadı; kalan borç bu yüzden gösterilmiyor. İşlemiş faiz
+            eksikse alacak kalemini avukat ekler.
+          </p>
+        )}
+
         {/* K3-L: mahsubu bekleyen tahsilat — borçtan düşülmedi; sunucu değeri, istemci hesabı YOK.
             K3-L KP-7: kanonik tahsilat gösterimi varken bekletme orada (hesap tarihi kapsamlı) gösterilir; iki kapsam yan yana konmaz. */}
         {!displayHesap.tahsilatGosterimi && Number(hesap?.mahsubuBekleyenTahsilat ?? 0) > 0 && (

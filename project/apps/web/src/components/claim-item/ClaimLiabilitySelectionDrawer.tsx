@@ -160,6 +160,8 @@ export function ClaimLiabilitySelectionDrawer({
   const fmt = (amount: number, currency: string) =>
     `${amount.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
   const fmtOrDash = (amount: number | null, currency: string) => (amount === null ? "—" : fmt(amount, currency));
+  // Soru 19-A: tahsilat ayrımı doğrulanamayan dosyada önizleme de tahsil edilen / kalan rakamını kesin göstermez.
+  const fmtSplit = (amount: number | null, currency: string) => (state.mahsupDogrulanamadi ? "doğrulanamadı" : fmtOrDash(amount, currency));
 
   const buildSelections = (): ClaimLiabilitySelectionInputDTO[] | null => {
     if (!mode) return null;
@@ -443,6 +445,7 @@ export function ClaimLiabilitySelectionDrawer({
         {preview && (
           <div data-testid="claim-liability-preview" className="space-y-3 rounded border border-blue-200 bg-blue-50 p-3 text-xs">
             <p className="font-semibold text-blue-900">Önizleme — kayıt oluşturmaz</p>
+            {state.mahsupDogrulanamadi && <p role="note" className="text-amber-800">{state.mahsupNotu}</p>}
             {preview.kalemler.map((kalem) => (
               <div key={kalem.claimItemId} className="space-y-1 rounded bg-white p-2">
                 <p className="font-medium">
@@ -451,8 +454,8 @@ export function ClaimLiabilitySelectionDrawer({
                   {kalem.sonrakiTur ? CLAIM_LIABILITY_KIND_LABELS[kalem.sonrakiTur] : "—"}
                 </p>
                 <p className="text-gray-600">
-                  Tutar {fmt(kalem.tutar, kalem.paraBirimi)} · tahsil edilen {fmt(kalem.tahsilEdilen, kalem.paraBirimi)} · ortak
-                  kalan {fmt(kalem.ortakKalan, kalem.paraBirimi)}
+                  Tutar {fmt(kalem.tutar, kalem.paraBirimi)} · tahsil edilen {fmtSplit(kalem.tahsilEdilen, kalem.paraBirimi)} · ortak
+                  kalan {fmtSplit(kalem.ortakKalan, kalem.paraBirimi)}
                 </p>
                 {kalem.girdiHatalari.map((hata, index) => (
                   <p key={`${hata.kod}-${index}`} data-testid="claim-liability-input-error" className="text-red-700">
@@ -463,7 +466,7 @@ export function ClaimLiabilitySelectionDrawer({
                   <p key={`${engel.kod}-${index}`} data-testid="claim-liability-blocker" className="text-red-700">
                     İşlem durdu: {BLOCKER_LABELS[engel.kod] ?? engel.kod}
                     {engel.borcluAdi ? ` (${engel.borcluAdi})` : ""}
-                    {engel.tutar !== null ? ` — ${fmt(engel.tutar, kalem.paraBirimi)}` : ""}
+                    {engel.tutar !== null && !state.mahsupDogrulanamadi ? ` — ${fmt(engel.tutar, kalem.paraBirimi)}` : ""}
                     {engel.sinir !== null ? ` / sınır ${fmt(engel.sinir, kalem.paraBirimi)}` : ""}.
                   </p>
                 ))}
@@ -489,9 +492,9 @@ export function ClaimLiabilitySelectionDrawer({
                       {kalem.borclular.map((row) => (
                         <tr key={row.caseDebtorId} data-testid="claim-liability-preview-row">
                           <td className="py-0.5 pr-2">{row.ad}</td>
-                          <td className="py-0.5 pr-2 text-right">{fmt(row.borcluHesabinaMahsup, kalem.paraBirimi)}</td>
-                          <td className="py-0.5 pr-2 text-right">{fmtOrDash(row.oncekiKalanSorumluluk, kalem.paraBirimi)}</td>
-                          <td className="py-0.5 text-right">{fmtOrDash(row.sonrakiKalanSorumluluk, kalem.paraBirimi)}</td>
+                          <td className="py-0.5 pr-2 text-right">{fmtSplit(row.borcluHesabinaMahsup, kalem.paraBirimi)}</td>
+                          <td className="py-0.5 pr-2 text-right">{fmtSplit(row.oncekiKalanSorumluluk, kalem.paraBirimi)}</td>
+                          <td className="py-0.5 text-right">{fmtSplit(row.sonrakiKalanSorumluluk, kalem.paraBirimi)}</td>
                         </tr>
                       ))}
                     </tbody>

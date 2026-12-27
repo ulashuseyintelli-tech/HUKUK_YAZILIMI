@@ -22,7 +22,7 @@ const mkStatusService = () => ({
   assertNoPendingFinancialClose: jest.fn().mockResolvedValue(undefined),
 });
 const mkFinancialBypass = () => ({
-  isFinancialCloseStatus: jest.fn().mockReturnValue(false),
+  closeNeedsApproval: jest.fn().mockResolvedValue(false),
   requestApproval: jest.fn(),
 });
 
@@ -317,7 +317,7 @@ describe("P3-2C — CaseStatusController ↔ guarded-edge gate entegrasyonu", ()
 });
 
 describe("OWN-29-C — financial case close approval routing", () => {
-  const mk = (financial: { isFinancialCloseStatus: jest.Mock; requestApproval: jest.Mock }) => {
+  const mk = (financial: { closeNeedsApproval: jest.Mock; requestApproval: jest.Mock }) => {
     const service = mkStatusService();
     const observe = { observe: jest.fn().mockResolvedValue(undefined) };
     const gate = mkGateProceed();
@@ -341,7 +341,7 @@ describe("OWN-29-C — financial case close approval routing", () => {
       approval: { requestId: "req-1", status: "PENDING_APPROVAL" },
     };
     const financial = {
-      isFinancialCloseStatus: jest.fn().mockReturnValue(true),
+      closeNeedsApproval: jest.fn().mockResolvedValue(true),
       requestApproval: jest.fn().mockResolvedValue(envelope),
     };
     const { controller, service, gate, shadow } = mk(financial);
@@ -361,9 +361,9 @@ describe("OWN-29-C — financial case close approval routing", () => {
     expect(res).toBe(envelope);
   });
 
-  it("AZIL financial-close değildir → mevcut generic CHANGE_STATUS akışı korunur", async () => {
+  it("işlemiş faizi yazılmış dosyada AZIL onay istemez → mevcut generic CHANGE_STATUS akışı korunur", async () => {
     const financial = {
-      isFinancialCloseStatus: jest.fn().mockReturnValue(false),
+      closeNeedsApproval: jest.fn().mockResolvedValue(false),
       requestApproval: jest.fn(),
     };
     const { controller, service, gate, shadow } = mk(financial);

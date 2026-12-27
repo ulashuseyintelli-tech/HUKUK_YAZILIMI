@@ -125,6 +125,7 @@ import { financeVisibleCaseIds, isClientFinanceHidden } from "../work-scope-perm
 import { caseExpenseTotalsHidden } from "../client-settlement/expense-visibility";
 import { CASE_RECEIPT_WHERE } from "../case-balance/case-receipt";
 import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockCaseStatus } from "../case-status/pending-financial-close";
+import { assertLegacyCloseAllowed } from "../case-status/case-close-interest-gate";
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
 import { loadExpenseTargetStatus, EXPENSE_TARGET_MISSING, EXPENSE_TARGET_REQUIRED } from '../expense-request/expense-target';
 import type { ExpenseSendApprovalOutcome } from '../client-notification/expense-send-approval.service';
@@ -150,7 +151,7 @@ import {
 } from "../collection/collection-allocation-hold";
 import type { ReceiptAuthorizationBasis } from "../collection/receipt-object-scope-authorization.service";
 import { loadCaseLiabilityContext } from "../claim-liability/claim-liability.reader";
-import { buildClaimLiabilityState } from "../claim-liability/claim-liability.read-model";
+import { buildClaimLiabilityState, withholdUnverifiedClaimLiability } from "../claim-liability/claim-liability.read-model";
 import { isClaimLiabilitySelectionEnabled } from "../claim-liability/claim-liability.flag";
 import { CaseOpeningClaimRequestsService, type OpeningClaimRequestsOutcome } from "./case-opening-claim-requests.service";
 import { rebindOpeningClaimPlan, type OpeningClaimPlan } from "./opening-claim-requests";
@@ -3814,8 +3815,10 @@ export class CaseService {
     const updated = await (statusChanges
       ? auditPendingFinancialCloseRefusal(this.auditService, { tenantId, caseId: id, actorUserId: userId, refusedStatus: data.status }, () =>
           this.prisma.$transaction(async (tx) => {
-            await lockCaseStatus(tx, tenantId, id);
+            const locked = await lockCaseStatus(tx, tenantId, id);
             await assertNoPendingFinancialClose(tx, tenantId, id);
+            // Soru 19-A: işlemiş faizi yazılmamış dosya bu eski alandan onaysız kapatılmaz.
+            await assertLegacyCloseAllowed(tx, this.canonicalCaseBalance, { tenantId, caseId: id, status: data.status, currentCaseStatus: locked.caseStatus });
             return write(tx);
           }),
         )
@@ -6532,8 +6535,13 @@ export class CaseService {
           caseCurrency: legacyCurrency,
         });
 
+    // Soru 19-A: tahsilatın anapara / faiz ayrımı doğrulanamıyorsa kalan borç rakamı verilmez.
+    const tahsilatAyrimiDogrulandi = await this.collectionService.allocationVerified(tenantId, caseId);
+
     return {
       ...legacySummary,
+      tahsilatAyrimiDogrulandi,
+      ...(tahsilatAyrimiDogrulandi ? {} : { kalanBorc: null, kalanAnapara: null }),
       canonicalShadow,
       canonicalCompatibility,
       ...(anaparasizKalemDokumu ? { anaparasizKalemDokumu } : {}),
@@ -6626,7 +6634,7 @@ export class CaseService {
       items: caseData.claimItems as unknown as DebtorLedgerItemRow[],
       always: true,
     });
-    return buildClaimLiabilityState({
+    const state = buildClaimLiabilityState({
       items: caseData.claimItems.map((item: any) => ({
         id: item.id,
         itemType: String(item.itemType),
@@ -6645,6 +6653,8 @@ export class CaseService {
       // Bayrak yalnız YENİ seçim oluşturmayı açar; bu okuma ve mevcut seçimler bayraktan bağımsızdır.
       selectionWriteEnabled: isClaimLiabilitySelectionEnabled(),
     });
+    // Soru 19-A: borçlu bakiyesiyle aynı denetim; ayrım doğrulanamıyorsa tahsil edilen ve kalan gösterilmez.
+    return (await this.collectionService.allocationVerified(tenantId, caseId)) ? state : withholdUnverifiedClaimLiability(state);
   }
 
   /**
