@@ -8,8 +8,7 @@ import { extractAllPageCandidates, PageAiExtractor, parseAiJson } from "./page-c
 import { groupPageCandidatesIntoInstruments, pickPrimaryInstrument } from "./debt-instrument-grouping";
 import { applyEndorsementPass, EndorsementExtractor } from "./endorsement-extractor";
 import type { SharpConstructor } from "sharp";
-import * as AdmZip from "adm-zip";
-import { zipEntryReader } from "./zip-entry.util";
+import { openZip } from "./zip-entry.util";
 import * as mammoth from "mammoth";
 import {
   BAR_NUMBER_PATTERN,
@@ -1069,9 +1068,7 @@ JSON formatında yanıt ver:
     try {
       this.logger.log("UDF dosyası açılıyor...");
       
-      const zip = new AdmZip(buffer);
-      const zipEntries = zip.getEntries();
-      const readZipEntry = zipEntryReader();
+      const zipEntries = openZip(buffer);
       
       this.logger.log(`UDF içinde ${zipEntries.length} dosya bulundu`);
       
@@ -1079,11 +1076,11 @@ JSON formatında yanıt ver:
       const metadata: Record<string, string> = {};
       
       for (const entry of zipEntries) {
-        this.logger.debug(`UDF dosya: ${entry.entryName}`);
+        this.logger.debug(`UDF dosya: ${entry.name}`);
         
-        if (entry.entryName === "content.xml") {
+        if (entry.name === "content.xml") {
           // Ana içerik - CDATA içindeki metin
-          const contentXml = readZipEntry(entry).toString("utf-8");
+          const contentXml = entry.read().toString("utf-8");
           
           // CDATA içeriğini çıkar
           const cdataMatch = contentXml.match(/<!\[CDATA\[([\s\S]*?)\]\]>/);
@@ -1097,9 +1094,9 @@ JSON formatında yanıt ver:
               contentText = contentMatch[1];
             }
           }
-        } else if (entry.entryName === "documentproperties.xml") {
+        } else if (entry.name === "documentproperties.xml") {
           // Meta veriler
-          const propsXml = readZipEntry(entry).toString("utf-8");
+          const propsXml = entry.read().toString("utf-8");
           
           // entry key="xxx" değerlerini çıkar
           const entryRegex = /<entry key="([^"]+)">([^<]*)<\/entry>/g;
@@ -1312,9 +1309,7 @@ JSON formatında yanıt ver:
     try {
       this.logger.log("Word (DOCX) dosyası açılıyor...");
       
-      const zip = new AdmZip(buffer);
-      const zipEntries = zip.getEntries();
-      const readZipEntry = zipEntryReader();
+      const zipEntries = openZip(buffer);
       
       this.logger.log(`DOCX içinde ${zipEntries.length} dosya bulundu`);
       
@@ -1322,8 +1317,8 @@ JSON formatında yanıt ver:
       
       for (const entry of zipEntries) {
         // Ana içerik word/document.xml içinde
-        if (entry.entryName === "word/document.xml") {
-          const documentXml = readZipEntry(entry).toString("utf-8");
+        if (entry.name === "word/document.xml") {
+          const documentXml = entry.read().toString("utf-8");
           
           // <w:t> tag'leri içindeki metinleri çıkar
           const textMatches = documentXml.match(/<w:t[^>]*>([^<]*)<\/w:t>/g);
@@ -1343,8 +1338,8 @@ JSON formatında yanıt ver:
       if (!contentText) {
         // Alternatif: tüm XML içeriğinden metin çıkar
         for (const entry of zipEntries) {
-          if (entry.entryName.endsWith(".xml") && entry.entryName.includes("word")) {
-            const xml = readZipEntry(entry).toString("utf-8");
+          if (entry.name.endsWith(".xml") && entry.name.includes("word")) {
+            const xml = entry.read().toString("utf-8");
             // Tüm tag'leri kaldır
             const text = xml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
             if (text.length > contentText.length) {

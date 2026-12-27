@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { api } from './api';
 
 const count = z.number().int().nonnegative();

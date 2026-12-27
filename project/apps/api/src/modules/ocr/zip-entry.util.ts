@@ -1,4 +1,4 @@
-import type { IZipEntry } from 'adm-zip';
+import * as AdmZip from 'adm-zip';
 import { inflateRawSync } from 'zlib';
 
 const DEFLATED = 8;
@@ -6,24 +6,48 @@ const DEFLATED = 8;
 /** Bir arşivden okunan dosyaların açılmış boyutlarının TOPLAM sınırı. */
 export const ZIP_CONTENT_LIMIT_BYTES = 200 * 1024 * 1024;
 
+export interface ZipFile {
+  readonly name: string;
+  read(): Buffer;
+}
+
 /**
- * Tek arşiv için okuyucu. adm-zip 0.5 BEYAN edilen boyut kadar belleği okumadan ayırır, sıfır beyanı da açma tavanını
- * kaldırır (GHSA-xcpc-8h2w-3j85, GHSA-7q85-xj36-vmfc, GHSA-rcw4-f5rp-g42v). Bu yüzden içerik önce beyana güvenmeden
- * ve sınırlı açılıp ölçülür; beyan ölçüme eşitse dosyayı (ve CRC denetimini) yine adm-zip okur.
- * Çağıran: OcrService (extractTextFromUdf, extractTextFromDocx).
+ * adm-zip 0.6.1 aynı adı iki kez taşıyan arşivi bütünüyle reddeder. Gelen belgelerde böyle arşiv okunmaya devam etsin
+ * diye yinelenen ad kütüphaneye konumuyla birlikte gösterilir. Reddin koruduğu durum (ada göre arama ile diske
+ * çıkarmanın farklı dosyayı seçmesi) burada yoktur: dosyalar yalnız sırayla ve bellekte okunur.
  */
-export function zipEntryReader(): (entry: IZipEntry) => Buffer {
-  let remaining = ZIP_CONTENT_LIMIT_BYTES;
-  return (entry) => {
-    const actual = measure(entry, remaining);
-    if (actual > remaining) throw new Error('Arşivin içeriği çok büyük');
-    if (actual !== entry.header.size) throw new Error('Arşivdeki dosyanın bildirilen boyutu içeriğiyle uyuşmuyor');
-    remaining -= actual;
-    return entry.getData();
+function repeatedNameDecoder() {
+  const firstOffset = new Map<string, number>();
+  return {
+    encode: (name: string) => Buffer.from(name, 'utf8'),
+    decode: (raw: Uint8Array) => {
+      const name = Buffer.from(raw).toString('utf8');
+      if (!firstOffset.has(name)) firstOffset.set(name, raw.byteOffset);
+      return firstOffset.get(name) === raw.byteOffset ? name : `${name} (${raw.byteOffset})`;
+    },
   };
 }
 
-function measure(entry: IZipEntry, limit: number): number {
+/**
+ * Arşivdeki dosyalar, arşivdeki sırayla. İçerik, beyan edilen boyuta güvenmeden ve arşivin toplamı için sınırlı açılıp
+ * ölçülür; beyan ölçüme eşitse dosyayı (ve CRC denetimini) adm-zip okur.
+ * Çağıran: OcrService (extractTextFromUdf, extractTextFromDocx).
+ */
+export function openZip(buffer: Buffer): ZipFile[] {
+  let remaining = ZIP_CONTENT_LIMIT_BYTES;
+  return new AdmZip(buffer, { decoder: repeatedNameDecoder() }).getEntries().map((entry) => ({
+    name: entry.rawEntryName.toString('utf8'),
+    read: () => {
+      const actual = measure(entry, remaining);
+      if (actual > remaining) throw new Error('Arşivin içeriği çok büyük');
+      if (actual !== entry.header.size) throw new Error('Arşivdeki dosyanın bildirilen boyutu içeriğiyle uyuşmuyor');
+      remaining -= actual;
+      return entry.getData();
+    },
+  }));
+}
+
+function measure(entry: AdmZip.IZipEntry, limit: number): number {
   const packed = entry.getCompressedData();
   if (entry.header.method !== DEFLATED || packed.length === 0) return packed.length;
   try {

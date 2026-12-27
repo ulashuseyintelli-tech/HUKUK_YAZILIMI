@@ -17,7 +17,7 @@
  */
 
 import { Injectable, Logger } from '@nestjs/common';
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import * as yaml from 'js-yaml';
 import {
   Playbook,

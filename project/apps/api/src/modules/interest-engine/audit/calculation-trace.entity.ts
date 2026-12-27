@@ -5,7 +5,7 @@
  * Detailed trace for debugging and audit
  */
 
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { SegmentSchema, AllocationStepSchema } from '../types/domain.types';
 
 // ═══════════════════════════════════════════════════════════════════════════

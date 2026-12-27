@@ -5,7 +5,7 @@
  * Audit trail for all calculations
  */
 
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { CalculationMode } from '../types/common.types';
 
 // ═══════════════════════════════════════════════════════════════════════════
