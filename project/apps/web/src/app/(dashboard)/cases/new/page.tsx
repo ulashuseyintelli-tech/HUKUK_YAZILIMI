@@ -2063,7 +2063,7 @@ export default function NewCasePage() {
       const openingClaimMessage = describeOpeningClaimRequestsOutcome(response?.openingClaimRequests);
       if (openingClaimMessage) alert(openingClaimMessage);
       // R06 / S30: kalemlerin zamanaşımı uyarıları ve denetlenmemiş kalemler açılan dosyaya bağlanır; "gördüm" yoksa takip görevi açılır
-      const limitationMessage = await linkLimitationWarnings(response.id, [...claimDraftItems.map((item) => item.raw), Number(claimFormBuffer?.bakiyeTutar) > 0 ? claimFormBuffer : null]);
+      const limitationMessage = await linkLimitationWarnings(response.id, effClaimItems.map((item) => item.raw)); // formda düzenlenip kaydedilmemiş kopya dosyaya girmez
       if (limitationMessage) alert(limitationMessage);
       if (selectedForm) recordUsage(selectedForm.code);
       // Başarılı kayıt sonrası taslağı temizle
