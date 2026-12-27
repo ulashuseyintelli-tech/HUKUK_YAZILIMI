@@ -13,8 +13,7 @@
  *
  * Hukuki okuma avukat teyidi yerine geçmez (tam 5,00 puan farkın "beş puan veya daha çok" sayılması dahil).
  *
- * <remarks>Çağrıldığı yerler: RateSyncService.syncAvansRate(); derive-3095-rates.spec.ts (kayıtlı satırların kaynakla denetimi).
- * Yükleme betiği bağlı DEĞİL.</remarks>
+ * <remarks>Çağrıldığı yerler: RateSyncService (TCMB eşitlemesi); verified-rate-catalog.ts → oran yükleme betiği.</remarks>
  */
 import { InterestTypeCode } from '../types/domain.types';
 import { LEGAL_RATE_REESKONT_FACTOR } from './legal-3095-rate-table';
@@ -24,6 +23,8 @@ export interface TcmbRateChange {
   from: string;
   reeskont: number;
   avans: number;
+  /** Tebliğin Resmî Gazete günü (ISO) ve sayısı. */
+  gazette?: readonly [date: string, number: string];
 }
 
 export interface TcmbRateHistory {
@@ -43,7 +44,8 @@ export interface DerivedRateRow {
   basisDate: string;
 }
 
-const LEGAL_RULE_START = '2026-07-31';
+/** 7589 s.K. yayımı: kanuni faiz bu günden itibaren reeskont oranına bağlıdır. */
+export const LEGAL_RULE_START = '2026-07-31';
 const HALF_YEAR_THRESHOLD_POINTS = 5;
 
 export function derive3095RateRows(

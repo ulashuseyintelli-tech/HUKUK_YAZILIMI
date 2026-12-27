@@ -18,8 +18,9 @@ describe('derive3095RateRows — 3095 md. 1 ve md. 2/2 dönem kuralı', () => {
   const avans = derive3095RateRows(AVANS, TCMB_REESKONT_AVANS_HISTORY);
   const legal = derive3095RateRows(LEGAL, TCMB_REESKONT_AVANS_HISTORY);
 
-  it('resmî tarihçeden avans dönemleri (2006–2026)', () => {
+  it('resmî tarihçeden avans dönemleri (2005–2026)', () => {
     expect(avans.map((r) => [r.validFrom, r.annualRate, r.basisDate])).toEqual([
+      ['2005-01-01', 0.42, '2004-12-31'], ['2005-07-01', 0.3, '2005-06-30'],
       ['2006-01-01', 0.25, '2005-12-31'], ['2007-01-01', 0.29, '2006-12-31'], ['2008-01-01', 0.27, '2007-12-31'],
       ['2009-01-01', 0.27, '2008-12-31'], ['2009-07-01', 0.19, '2009-06-30'], ['2010-01-01', 0.16, '2009-12-31'],
       ['2011-01-01', 0.15, '2010-12-31'], ['2012-01-01', 0.1775, '2011-12-31'], ['2013-01-01', 0.1375, '2012-12-31'],
