@@ -48,7 +48,7 @@ function setup(rates: RateEntry[]) {
     undefined,
     provider,
   );
-  return new InterestEngineController(engine, audit, {} as never, new InterestEngineMetricsService(), {} as never);
+  return new InterestEngineController(engine, new InterestEngineMetricsService(), {} as never, {} as never);
 }
 
 const body = (over: Partial<PreviewRequestDto> = {}): PreviewRequestDto => ({

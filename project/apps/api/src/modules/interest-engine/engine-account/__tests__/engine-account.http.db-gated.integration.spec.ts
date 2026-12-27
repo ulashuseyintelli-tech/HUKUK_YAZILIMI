@@ -100,6 +100,8 @@ describeWithDisposableDb('Hesap Özeti motor dökümü — HTTP + PostgreSQL', (
       [31, 36.5, 1000, 31, 'Sentetik karar 1'],
       [29, 73, 1000, 58, 'Sentetik karar 2'],
     ]);
+    // Oran değişikliği boşluk değildir: önceki oranın son günü ile yeni oranın ilk günü ardışık
+    expect(first.paraBirimleri[0].uyarilar).toEqual([]);
     const second = await summary(caseId, '2026-03-12');
     expect(second.hesapGunu).toBe('2026-03-12');
     expect(second.paraBirimleri[0].toplamFaiz).toBe(109);

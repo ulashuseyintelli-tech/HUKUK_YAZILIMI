@@ -10,6 +10,7 @@
  * </remarks>
  */
 import type { CaseBalanceResult } from '../orchestration/case-balance.service';
+import { InterestEngineErrorCode } from '../errors/interest-engine-errors';
 import { INTEREST_TYPE_NAMES } from '../rates/interest-rate-unavailable';
 
 export interface EngineAccountPeriod {
@@ -99,6 +100,13 @@ const ITEM_REASONS: Readonly<Record<string, string>> = {
   INTEREST_POLICY_HOLD: 'faiz ayarı onay bekliyor',
   RATE_COVERAGE_MISSING: 'faiz döneminin bir bölümü için oran kayıtlı değil',
   RATE_CURRENCY_UNSUPPORTED: 'seçilen faiz türü bu para birimine uygulanmaz',
+  INTEREST_TYPE_CHOICE_REQUIRED: 'faiz türü seçilmemiş; avukatın seçmesi gerekiyor',
+  INTEREST_END_BEFORE_START: 'faiz bitiş günü başlangıç gününden sonra değil',
+  FINALITY_RECORD_MISSING: 'faiz kesinleşmeden başlatılmış ama kesinleşme tarihi ilam kaydında yok',
+  RECORDED_INTEREST_FILING_DATE_MISSING: 'takip öncesi faiz kayıtlı ama takip günü kayıtlı değil',
+  RECORDED_INTEREST_PERIOD_AFTER_FILING: 'kayıtlı takip öncesi faizin dönemi takip gününden sonraya taşıyor',
+  RECORDED_INTEREST_PERIODS_OVERLAP: 'kayıtlı takip öncesi faizlerin dönemleri çakışıyor',
+  PAYMENT_BEFORE_FILING_WITH_RECORDED_INTEREST: 'takipten önce ödeme ve kayıtlı takip öncesi faiz birlikte var; ödemenin bu faizden düşülüp düşülmediği bilinmiyor',
 };
 
 const SKIP_REASONS: Readonly<Record<string, string>> = {
@@ -181,7 +189,9 @@ export function buildEngineAccount({ balance, rateRows = new Map(), itemLabels =
         : round2(kalanAnapara + kalanFaiz + (inEngine ? engineCostsRemaining : masrafVeFeri));
     const toplamBorc = masrafVeFeri == null ? null : round2(row.grossPrincipal + result.totalInterest + masrafVeFeri);
 
-    const uyarilar = (result.policyWarnings ?? []).filter((w) => w.severity !== 'INFO').map((w) => readable(w.message, itemLabels));
+    // Oransız gün varsa motor hiç sonuç vermez (RATE_COVERAGE_MISSING). Sonuç varken gelen boşluk uyarısı, oranın son gününü
+    // aralık dışı sayan eski denetimden gelir ve her oran değişikliğinde yanlış alarm verir; gösterilmez.
+    const uyarilar = (result.policyWarnings ?? []).filter((w) => w.severity !== 'INFO' && w.code !== InterestEngineErrorCode.E_RATE_GAP).map((w) => readable(w.message, itemLabels));
     if (masrafVeFeri == null) uyarilar.push('Masraf ve yan alacak kalemlerinden birinin tutarı ya da para birimi eksik; toplam yazılmadı.');
     if (toplamBorc != null && kalanBorc != null && Math.abs(cents(toplamBorc - applied) - cents(kalanBorc)) > 1) {
       uyarilar.push('Toplam borç, tahsilat ve kalan borç birbirini tutmuyor; hesabı belgeye taşımadan önce kontrol edin.');

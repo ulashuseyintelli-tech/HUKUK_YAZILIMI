@@ -1,6 +1,5 @@
+import { INTEREST_TYPE_CATALOG } from '../../supported-types/interest-type-catalog';
 import { Prisma } from '@prisma/client';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { RateProviderService } from '../rate-provider.service';
 import { InterestRateUnavailableError } from '../interest-rate-unavailable';
 import { InterestTypeCode } from '../../types/domain.types';
@@ -68,9 +67,10 @@ describe('RateProviderService zorunlu oran (belge / ön izleme / masraf)', () =>
     const usd = await service.requireRateOnDate(on('2026-08-01', { currency: 'USD' })).then(() => '', (e) => e.message);
     expect(usd).toContain('"Akdi Faiz (Sözleşme)" seçip oranı yazın');
     expect(usd).toContain('Döviz mevduat faizi alacak formundan henüz seçilemiyor');
-    const form = readFileSync(resolve(__dirname, '../../../../../../web/src/components/claim-item/ProfessionalClaimItemForm.tsx'), 'utf8');
-    expect(form).toContain('label: "Akdi Faiz (Sözleşme)"');
-    expect(form).not.toMatch(/Mevduat Faizi (USD|EUR)/);
+    // Formun seçenekleri sunucudaki tek listeden gelir (K-19)
+    const selectable = INTEREST_TYPE_CATALOG.filter((type) => type.destekleniyor && type.paraBirimleri.includes('USD'));
+    expect(selectable.map((type) => type.ad)).toContain('Akdi Faiz (Sözleşme)');
+    expect(selectable.some((type) => type.formKodu.startsWith('MEVDUAT'))).toBe(false);
   });
 
   it('önbellek kullanılmaz: sonradan yüklenen oran hemen görülür', async () => {
