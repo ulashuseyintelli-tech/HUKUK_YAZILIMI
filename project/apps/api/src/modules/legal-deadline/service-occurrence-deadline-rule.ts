@@ -37,6 +37,8 @@ export interface OccurrenceLegalServiceDateResult {
 /** Usulsüz tebliğ (TK 32) olgusunun kaynak kodları; şemada rejim kodu yoktur. Beyan günü olmayan olgudan süre hesaplanmaz. */
 export const TK_32_DECLARED = "TK_32_BEYAN";
 export const TK_32_UNDECLARED = "TK_32_BEYAN_YOK";
+/** KEP adresine ulaşma olgusu; tebliğ günü doğrulanmış bir kurala bağlı olmadığı için rejimi yazılmaz, süre hesaplanmaz. */
+export const KEP_ARRIVED = "KEP_ADRESINE_ULASTI";
 
 export interface OccurrenceDeadlineFacts {
   sourceCode?: string;

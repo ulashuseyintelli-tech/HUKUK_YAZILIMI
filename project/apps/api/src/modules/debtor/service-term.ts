@@ -59,6 +59,9 @@ function missingDay(row: Notice): string {
   if (noticeRecordOf(row.metadata).irregular) return "Usulsüz tebliğde muhatabın beyan ettiği öğrenme günü kayıtlı değil.";
   if (row.tk21Type === "TK_20") return "TK 20'nin nasıl ve hangi gün tamamlandığı evrakta kayıtlı değil.";
   if (row.tk21Type) return "İhbarnamenin kapıya yapıştırıldığı gün evrakta kayıtlı değil.";
+  if (row.channel === "KEP" && row.deliveredAt) {
+    return `Evrak KEP adresine ${showDay(calendarDay(row.deliveredAt))} günü ulaştı. KEP iletisinde tebliğ gününün nasıl belirleneceği programda kayıtlı değil; tebliğ gününü ve son günü görevli avukat belirlesin.`;
+  }
   return row.channel === "ILANEN" ? "Son ilan günü evrakta kayıtlı değil." : "Tebliğ günü evrakta kayıtlı değil.";
 }
 
@@ -126,7 +129,7 @@ export async function noticeTerm(db: TermDb, periods: Periods, tenantId: string,
   if (closedWithoutDay(row)) return review(CLOSED_WITHOUT_DAY, row.id);
   if (!isServed(row)) return null;
   const legal = legalServiceDayOf(row);
-  if (!legal) return review(missingDay(row), row.id);
+  if (!legal) return review((row.channel === "KEP" && dayOrderProblem(row)) || missingDay(row), row.id);
   const withheld = await withheldTermOf(db, tenantId, row);
   if (withheld) return review(withheld.reason, row.id, withheld.serviceDay && iso(withheld.serviceDay));
   const serviceDay = iso(legal);

@@ -5,7 +5,7 @@ import {
 } from "@prisma/client";
 import { calendarDay } from "../legal-deadline/execution-period";
 import { type NoticeRecord, noticeRecordOf, withNoticeRecord } from "../legal-deadline/notice-record";
-import { TK_32_DECLARED, TK_32_UNDECLARED } from "../legal-deadline/service-occurrence-deadline-rule";
+import { KEP_ARRIVED, TK_32_DECLARED, TK_32_UNDECLARED } from "../legal-deadline/service-occurrence-deadline-rule";
 import { legalServiceDayOf, type Notice } from "../debtor/service-term";
 import { type CorrectServiceDateDto, Tk20CompletionMode } from "./dto/tebligat.dto";
 
@@ -115,7 +115,7 @@ export const occurrenceTypeOf = (channel: string): Exclude<ServiceOccurrenceType
 
 /**
  * Tebliğ edilmiş evrakın olgu kaydı alanları; hukuki rejim evrakta yazılı olandır, yeniden yorumlanmaz. Elektronik ve ilanen tebliğde olgunun
- * günü ulaşma / ilan günüdür; tebliğ gününü ondan süre kuralı hesaplar (TK 7/a: izleyen beşinci gün, TK 31: yedi gün).
+ * günü ulaşma / ilan günüdür; tebliğ gününü ondan süre kuralı hesaplar (UETS, TK 7/a: izleyen beşinci gün; TK 31: yedi gün). KEP olgusundan gün hesaplanmaz.
  */
 export function serviceFactsOf(row: Tebligat): {
   sourceCode: string;
@@ -128,9 +128,10 @@ export function serviceFactsOf(row: Tebligat): {
   const { irregular, tk20 } = noticeRecordOf(row.metadata);
   const regular = legalServiceDayOf({ ...row, metadata: withNoticeRecord(null, { tk20 }) as Prisma.JsonObject });
   if (irregular) {
-    const day = irregular.declaredDay ? new Date(irregular.declaredDay) : regular;
+    const day = irregular.declaredDay ? new Date(irregular.declaredDay) : regular ?? (row.channel === "KEP" && row.deliveredAt ? calendarDay(row.deliveredAt) : null);
     return day && { sourceCode: irregular.declaredDay ? TK_32_DECLARED : TK_32_UNDECLARED, occurredOn: day };
   }
+  if (row.channel === "KEP") return row.deliveredAt && { sourceCode: KEP_ARRIVED, occurredOn: calendarDay(row.deliveredAt) }; // hukuki rejimi yazılmaz
   if (isElectronic(row.channel)) {
     return row.deliveredAt && { sourceCode: "ELEKTRONIK_ADRESE_ULASTI", occurredOn: calendarDay(row.deliveredAt), serviceDateRole: "DIRECT_DELIVERY", serviceRegimeCode: "ELECTRONIC" };
   }

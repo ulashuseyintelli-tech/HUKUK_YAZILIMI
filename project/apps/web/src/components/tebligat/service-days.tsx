@@ -296,7 +296,11 @@ function CorrectServiceDateDialog({ notice, title, onClose, onSaved }: { notice:
       ) : (
         <>
           {field("deliveredDate", "Elektronik adrese ulaştığı gün", true)}
+          {notice.channel === "KEP" ? (
+            <p className="text-xs text-gray-600">KEP iletisinde tebliğ gününü program hesaplamaz: ulaştığı günü yazın, tebliğ gününü ve son günü siz belirleyin. Gönderim ya da posta günü bu günün yerine geçmez.</p>
+          ) : (
           <p className="text-xs text-gray-600">Tebliğ, bu günü izleyen beşinci günün sonunda yapılmış sayılır (TK 7/a). Hukuki tebliğ gününü program hesaplar; siz ulaştığı günü yazın. Gönderim ya da posta günü bu günün yerine geçmez.</p>
+          )}
         </>
       )}
       <label className={LABEL}>

@@ -155,7 +155,7 @@ describeDb("R06f — tebliğ tarihi iki kayıtta farklı (gerçek HTTP + tek kul
   it.each<[string, Fields[], Fields, string, number]>([
     ["TK 21/1 kapıya yapıştırma günü", [{ status: "MUHTARLIGA_BIRAKILDI", tk21Type: "TK_21_1", muhtarlikDate: day("2026-12-14"), ilanDate: day("2026-12-15") }], onCard("2026-12-14", "MUHTAR"), "evrakta 15.12.2026", 0],
     ["ilanda yayımdan yedi gün sonrası", [{ channel: "ILANEN", status: "TEBLIG_EDILMIS_SAYILDI", ilanDate: day("2026-12-01") }], onCard("2026-12-05", "ANNOUNCEMENT"), "evrakta 08.12.2026", 0],
-    ["saat dilimi: UTC'de aynı, Türkiye'de ertesi gün", [delivered("2026-12-14T21:30:00.000Z", { channel: "KEP", pttResult: null })], onCard("2026-12-19"), "evrakta 20.12.2026", 0],
+    ["saat dilimi: UTC'de aynı, Türkiye'de ertesi gün", [delivered("2026-12-14T21:30:00.000Z", { channel: "UETS", pttResult: null })], onCard("2026-12-19"), "evrakta 20.12.2026", 0],
     ["eski kural: kartta +15 günlü eski tebliğ sayılma günü", [{ status: "TEBLIG_EDILMIS_SAYILDI", tk21Type: "TK_21_2", ilanDate: day("2026-11-01"), tebligSayilmaDate: day("2026-11-16") }], onCard("2026-11-16", "MUHTAR"), "evrakta 01.11.2026", 0],
     ["elektronik tebligat: kartta ulaşma günü", [delivered("2026-12-10", { channel: "UETS", pttResult: null })], onCard("2026-12-10"), "evrakta 15.12.2026", 0],
     ["birden çok evrakta en son çıkarılan gösterilir ve yalnız onun satırında uyarı durur", [delivered("2026-12-15"), delivered("2026-12-18")], onCard("2026-12-14"), "evrakta 18.12.2026", 1],

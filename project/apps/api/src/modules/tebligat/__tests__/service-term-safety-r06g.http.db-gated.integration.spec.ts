@@ -307,6 +307,20 @@ describeDb("R06g — çelişkili ya da dayanağı belirsiz evrakta kesin son gü
     }
   });
 
+  it("KEP: ulaşma günü kaydedilir, beş gün eklenmez; tebliğ günü ve süre avukat incelemesindedir", async () => {
+    const t = await world(true);
+    const id = await t.send({ channel: "KEP" });
+    const res = await t.correct(id, { deliveredDate: "2026-09-07", evidence, reason });
+    expect([res.status, res.body.serviceTerm]).toEqual([201, expect.objectContaining({ status: "REVIEW", serviceDay: null, lastDay: null })]);
+    const row = await t.row(id);
+    expect([row.status, isoDay(row.deliveredAt), row.tebligSayilmaDate]).toEqual(["TESLIM_EDILDI", "2026-09-07", null]);
+    expect(await t.stored()).toMatchObject({ serviceStatus: "DELIVERED", deliveredAt: null });
+    expect(await t.occurrences(id)).toEqual([expect.objectContaining({ occurrenceType: "ELECTRONIC_DELIVERY_RESULT", serviceRegimeCode: null, serviceDateRole: null, occurredOn: utcDay("2026-09-07") })]);
+    await expectReview(t, id, /KEP adresine 07\.09\.2026/);
+    // Muhatabın öğrenme beyanı varsa yol TK 32'dir; o gün KEP'e bağlı değildir.
+    expect((await t.correct(id, { irregular: true, declaredDate: "2026-09-10", reason })).body.serviceTerm).toMatchObject({ status: "OK", serviceDay: "2026-09-10" });
+  });
+
   describe("ilanen tebliğ (TK 31, Yönetmelik m.52)", () => {
     it("son ilan günü esas alınır ve adıyla sorulur", async () => {
       const t = await world();

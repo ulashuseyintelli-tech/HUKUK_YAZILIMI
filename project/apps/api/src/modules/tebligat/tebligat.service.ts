@@ -1004,8 +1004,9 @@ export class TebligatService {
     if (!served) Object.assign(data, { status: stored.channel === "ILANEN" ? "TEBLIG_EDILMIS_SAYILDI" : "TESLIM_EDILDI", returnedAt: null });
     const draft = { ...stored, ...data, metadata: withNoticeRecord(stored.metadata, record) as Prisma.JsonObject };
     const newDay = legalServiceDayOf(draft);
-    if (!served && !newDay) throw new BadRequestException(stored.channel === "ILANEN" ? "Son ilan gününü yazın." : "Evrakın elektronik adrese ulaştığı günü yazın.");
-    if (served && !newDay && !record.irregular) throw new BadRequestException("Bu günlerle tebliğ günü belirlenemiyor. Mazbatadaki günleri eksiksiz yazın.");
+    const kepArrived = stored.channel === "KEP" && !!draft.deliveredAt; // ulaşma günü yazılır, tebliğ günü avukat incelemesindedir
+    if (!served && !newDay && !kepArrived) throw new BadRequestException(stored.channel === "ILANEN" ? "Son ilan gününü yazın." : "Evrakın elektronik adrese ulaştığı günü yazın.");
+    if (served && !newDay && !record.irregular && !kepArrived) throw new BadRequestException("Bu günlerle tebliğ günü belirlenemiyor. Mazbatadaki günleri eksiksiz yazın.");
     // Rejimli evrakta ve elektronik tebligatta hukuki gün ayrıca durur; beyan günü mazbatadaki günün üstüne yazılmaz.
     if (!record.irregular && (stored.tk21Type || entersOwnDay(stored.channel))) draft.tebligSayilmaDate = data.tebligSayilmaDate = newDay;
     const [from, to] = [recordedDays(stored), recordedDays(draft)];
@@ -1068,7 +1069,7 @@ export class TebligatService {
     }
     return {
       tebligat, serviceTerm: term, cardFollowed: card.followed,
-      message: `${served ? "Tebliğ tarihi düzeltildi; eski gün geçmişte." : "Tebliğ günü kaydedildi."} ${term.text}${card.note ? ` ${card.note}` : ""}`,
+      message: `${served ? "Tebliğ tarihi düzeltildi; eski gün geçmişte." : newDay ? "Tebliğ günü kaydedildi." : "Sonuç kaydedildi."} ${term.text}${card.note ? ` ${card.note}` : ""}`,
     };
   }
 
@@ -1217,9 +1218,10 @@ export class TebligatService {
     let term: ServiceTerm | null = null;
     if (tebligatStatus === TebligatStatus.TESLIM_EDILDI) {
       updateData.deliveredAt = deliveredAt;
-      // Kart ve süre hukuki tebliğ gününü izler: ulaşma gününü (Türkiye takvimi) izleyen beşinci gün (TK 7/a). Ulaşma anı evrakta ayrı kalır.
-      actionDate = legalServiceDayOf({ ...tebligat, deliveredAt })!;
-      updateData.tebligSayilmaDate = actionDate;
+      // Kart ve süre hukuki tebliğ gününü izler: ulaşma gününü (Türkiye takvimi) izleyen beşinci gün (UETS, TK 7/a); KEP'te gün belirlenmez. Ulaşma anı evrakta ayrı kalır.
+      const legal = legalServiceDayOf({ ...tebligat, deliveredAt });
+      actionDate = legal ?? undefined;
+      updateData.tebligSayilmaDate = legal;
       term = await noticeTerm(this.prisma, this.legalPeriods, tenantId, { ...tebligat, ...updateData });
       updateData.notes = `${tebligat.channel} teslim edildi. No: ${tebligat.barcodeNo}`;
     } else if (tebligatStatus === TebligatStatus.IPTAL) {

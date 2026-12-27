@@ -231,7 +231,7 @@ export class LegalDeadlineService {
    * değişmemiş gibi çağırmaya devam eder.
    *
    * Rejimler birbirine karıştırılmaz ve hiçbir gün ötekinden türetilmez (owner kararı 27.12.2026, soru 57): TK 21/1 ve 21/2'de kapıya
-   * yapıştırma günü, TK 20'de evrakta kayıtlı tamamlanma biçimi ve günü, elektronik tebligatta adrese ulaşma günü (TK 7/a), usulsüz tebliğde
+   * yapıştırma günü, TK 20'de evrakta kayıtlı tamamlanma biçimi ve günü, elektronik tebligatta (UETS) adrese ulaşma günü (TK 7/a), usulsüz tebliğde
    * muhatabın beyan ettiği gün (TK 32). Gerekli gün kayıtlı değilse null döner; muhtara bırakma ya da posta sonucu günü onun yerine geçmez.
    */
   static determineLegalServiceDate(tebligat: NoticeFields): LegalServiceDateResult | null {
@@ -303,8 +303,12 @@ export class LegalDeadlineService {
       };
     }
 
-    // E-tebligat/UETS/KEP (TK m.7/a + Elektronik Tebligat Yönetmeliği m.9/6) → ELECTRONIC.
-    if (tebligat.channel === TebligatChannel.UETS || tebligat.channel === TebligatChannel.KEP) {
+    // KEP: TK 7/a elektronik tebligat adresini düzenler, KEP iletisini anmaz; beş günlük kuralın KEP'e uygulanacağı resmî metinden
+    // doğrulanamadı. Kesin gün üretilmez, görevli avukat inceler (R06g T9).
+    if (tebligat.channel === TebligatChannel.KEP) return null;
+
+    // UETS (TK m.7/a) → ELECTRONIC.
+    if (tebligat.channel === TebligatChannel.UETS) {
       if (!tebligat.deliveredAt) return null;
       return {
         serviceRegimeCode: ServiceOccurrenceRegimeCode.ELECTRONIC,

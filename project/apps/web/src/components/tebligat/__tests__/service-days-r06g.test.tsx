@@ -260,6 +260,12 @@ describe.each(PANELS)("tebliğ tarihini düzelt — %s (soru 71)", (_label, open
     await waitFor(() => expect(save).toHaveBeenCalledWith("t1", { deliveredDate: "2026-12-07", evidence: "Teslim kaydı 1", reason: "Teslim kaydı incelendi" }));
   });
 
+  it("KEP'te beşinci gün kuralı söylenmez; tebliğ gününü avukatın belirleyeceği yazar (T9)", async () => {
+    await start(row({ channel: "KEP" }), /Elektronik Sonucu Gir/);
+    expect(screen.queryByText(/beşinci gün/)).toBeNull();
+    expect(screen.getByText(/KEP iletisinde tebliğ gününü program hesaplamaz/)).toBeInTheDocument();
+  });
+
   it("elektronik tebligat ulaşmadıysa sonuç günü yazılır, ulaşma günü gönderilmez; sonradan yeniden sonuç girilebilir (soru 26/A)", async () => {
     const save = await start(row({ channel: "KEP" }), /Elektronik Sonucu Gir/);
     type(/^Elektronik adrese ulaştığı gün/, "2026-12-07");

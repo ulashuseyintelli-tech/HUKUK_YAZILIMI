@@ -51,7 +51,8 @@ describeDb("R06g — elektronik tebligat sonucu ve kayıtlı süre (soru 26/A, 5
   const active = <T extends { status: string }>(rows: T[]) => rows.filter((row) => row.status === "ACTIVE");
   const audits = (id: string) => db.auditLog.findMany({ where: { tenantId: w.tA, entityId: id }, orderBy: { createdAt: "asc" } });
 
-  it.each(["UETS", "KEP"])("%s: ulaşma günü belge ve gerekçeyle yazılır; evrak, kart, olgu ve kayıtlı süre aynı tebliğ gününü taşır", async (channel) => {
+  // KEP satırı ayrıldı (T9): TK 7/a KEP iletisini anmaz; KEP'in kesin gün taşımadığını service-term-safety-r06g.*.spec.ts sınar.
+  it.each(["UETS"])("%s: ulaşma günü belge ve gerekçeyle yazılır; evrak, kart, olgu ve kayıtlı süre aynı tebliğ gününü taşır", async (channel) => {
     const t = await world();
     const id = await t.send({ channel, sentAt: utcDay("2026-08-20") });
     const res = await t.correct(id, { deliveredDate: "2026-09-01", evidence, reason });
