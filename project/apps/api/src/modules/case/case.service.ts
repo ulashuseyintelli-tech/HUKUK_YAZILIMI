@@ -107,6 +107,8 @@ import {
   buildCaseCalculationSummaryCompatibilityAdapter,
   buildUnavailableCaseCalculationSummaryCompatibilityAdapter,
 } from "./case-calculation-summary.compatibility";
+import { unavailableEngineAccount } from "../interest-engine/engine-account/engine-account";
+import { loadEngineAccount } from "../interest-engine/engine-account/load-engine-account";
 import { buildAnaparasizKalemDokumu } from "./case-calculation-summary.principal-free";
 import { ANAPARALI_DOKUM_KALEM_SELECT, buildAnaparaliKalemDokumu } from "./case-calculation-summary.principal-legacy";
 import { buildCalculationSummaryCurrencyStatus } from "./case-calculation-summary-currency";
@@ -6515,8 +6517,14 @@ export class CaseService {
           caseCurrency: legacyCurrency,
         });
 
+    // K-07: ekranın okuduğu faiz, tahsilat ve borç toplamı faiz motorundan gelir; motor durursa tutar yerine neden yazılır.
+    const motorHesabi = canonicalResolution.status === "OK"
+      ? await loadEngineAccount(this.prisma, { tenantId, caseId, balance: canonicalResolution.balance })
+      : unavailableEngineAccount(hesapTarihi);
+
     return {
       ...legacySummary,
+      motorHesabi,
       canonicalShadow,
       canonicalCompatibility,
       ...(anaparasizKalemDokumu ? { anaparasizKalemDokumu } : {}),

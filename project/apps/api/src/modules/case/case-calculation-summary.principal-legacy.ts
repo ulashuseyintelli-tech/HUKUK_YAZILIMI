@@ -94,7 +94,8 @@ function faizDurumu(status: string | null | undefined): AnaparasizKalemFaizDurum
   return 'BELIRLENEMEDI';
 }
 
-function etiket(kayit: AnaparaliKalemKaydi): string {
+/** Kalemin ekranda ve dökümde görünen adı: tür adı ve varsa kayıtlı açıklaması. */
+export function etiket(kayit: Pick<AnaparaliKalemKaydi, "itemType" | "attorneyFeeBasis" | "description">): string {
   const kaynak = vekaletUcretiKaynagi(kayit.itemType, kayit.attorneyFeeBasis);
   const temel = kaynak ? VEKALET_KAYNAK_ETIKET[kaynak] : TUR_ETIKET[kayit.itemType] ?? 'Diğer kalem';
   const kayitli = typeof kayit.description === 'string' ? kayit.description.trim() : '';

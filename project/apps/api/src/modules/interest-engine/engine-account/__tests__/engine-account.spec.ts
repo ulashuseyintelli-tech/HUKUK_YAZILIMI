@@ -1,0 +1,117 @@
+/**
+ * K-07: ekranın okuduğu hesap dökümü. Gerçek motor + CaseBalanceService; prisma ve oran sağlayıcı sahte, oranlar sentetik.
+ */
+import { InterestEngineService } from '../../interest-engine.service';
+import { PolicyGateV2Service } from '../../policy-gate/policy-gate-v2.service';
+import { SegmentBuilderService } from '../../segments/segment-builder.service';
+import { AllocationEngineService } from '../../allocation/allocation-engine.service';
+import { TBK100AllocatorService } from '../../allocation/tbk100-allocator.service';
+import { ClaimPriorityService } from '../../allocation/claim-priority.service';
+import { VersionPinningService } from '../../version/version-pinning.service';
+import { CaseBalanceService } from '../../orchestration/case-balance.service';
+import { InterestTypeCode } from '../../types/domain.types';
+import { loadEngineAccount } from '../load-engine-account';
+
+const engine = () =>
+  new InterestEngineService(
+    new PolicyGateV2Service(),
+    new SegmentBuilderService(),
+    new AllocationEngineService(new TBK100AllocatorService(), new ClaimPriorityService()),
+    {} as never,
+    { record: () => undefined, clearAll: () => undefined } as never,
+    new VersionPinningService(),
+  );
+
+const d = (s: string) => new Date(`${s}T00:00:00.000Z`);
+const item = (p: Record<string, unknown>) => ({
+  itemType: 'PRINCIPAL', currency: 'TRY', status: 'ACTIVE', metadata: null, interestType: null, interestTypeCode: null,
+  interestRate: null, interestStartDate: null, interestAccrualStatus: 'ACCRUES', interestStartDateProvenance: null,
+  description: null, attorneyFeeBasis: null,
+  ...p,
+  demandedAmount: p.amount,
+});
+const yasal = (p: Record<string, unknown>) => item({ interestType: 'YASAL', interestStartDate: d('2026-01-01'), ...p });
+const RATES = [
+  { id: 'r1', interestType: InterestTypeCode.LEGAL_3095, validFrom: '2025-12-01', validTo: '2026-01-31', annualRate: 0.365, sourceId: 'x', sourceName: 'TEST', publishedAt: '2025-01-01T00:00:00.000Z', currency: 'TRY' },
+  { id: 'r2', interestType: InterestTypeCode.LEGAL_3095, validFrom: '2026-02-01', validTo: null, annualRate: 0.73, sourceId: 'x', sourceName: 'TEST', publishedAt: '2025-01-01T00:00:00.000Z', currency: 'TRY' },
+];
+const RATE_ROWS = [
+  { id: 'r1', source: 'MANUAL', sourceRef: 'Sentetik karar 1' },
+  { id: 'r2', source: 'MANUAL', sourceRef: null },
+];
+
+async function account(items: unknown[], options: { rates?: unknown[]; asOf?: string; caseDate?: string; payments?: Array<[string, number]> } = {}) {
+  const prisma = {
+    case: { findFirst: async () => ({ interestType: null, interestStartDate: null, caseDate: options.caseDate ? d(options.caseDate) : null, metadata: null }) },
+    claimItem: { findMany: async () => items },
+    ledgerEntry: {
+      findMany: async () => (options.payments ?? []).map(([day, amount], i) => ({
+        id: `p${i}`, tenantId: 't1', caseId: 'c1', entryType: 'PAYMENT', status: 'CONFIRMED', amount, currency: 'TRY',
+        entryDate: d(day), effectiveDate: d(day), sourceType: 'COLLECTION', reversesLedgerEntryId: null,
+      })),
+    },
+    collection: { findMany: async () => [] },
+    collectionOverpayment: { findMany: async () => [] },
+    icrabotTimelineEntry: { findMany: async () => [] },
+    rateSchedule: { findMany: jest.fn(async () => RATE_ROWS) },
+  };
+  const service = new CaseBalanceService(prisma as never, { getRatesForPeriod: async () => options.rates ?? RATES } as never, engine());
+  const balance = await service.computeCaseBalance('t1', 'c1', options.asOf ?? '2026-03-02');
+  return { account: await loadEngineAccount(prisma as never, { tenantId: 't1', caseId: 'c1', balance }), prisma };
+}
+
+describe('dosya hesabının dökümü', () => {
+  it('dönem dönem gün, oran, matrah, tutar ve oran satırının kendi kaynağını verir', async () => {
+    const { account: result, prisma } = await account([yasal({ id: 'A', amount: 1000, description: 'Fatura 1' })]);
+    expect(result.durum).toBe('HESAPLANDI');
+    const [row] = result.paraBirimleri;
+    expect(row.donemler).toEqual([
+      expect.objectContaining({ alacak: 'Asıl Alacak — Fatura 1', baslangic: '2026-01-01', bitis: '2026-02-01', gun: 31, oranYuzde: 36.5, matrah: 1000, tutar: 31, kaynak: 'Sentetik karar 1' }),
+      expect.objectContaining({ baslangic: '2026-02-01', bitis: '2026-03-02', gun: 29, oranYuzde: 73, matrah: 1000, tutar: 58, kaynak: 'MANUAL' }),
+    ]);
+    expect(row).toMatchObject({ asilAlacak: 1000, toplamFaiz: 89, masrafVeFeri: 0, toplamBorc: 1089, borcaSayilanTahsilat: 0, kalanBorc: 1089 });
+    expect(result.kuralSurumu).toBeTruthy();
+    // rate_schedule.tenantId büro kimliğidir; kiracı kimliğiyle doğrudan aranırsa kaynak hiç bulunmaz
+    expect(prisma.rateSchedule.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: ['r1', 'r2'] }, tenant: { tenantId: 't1' } } }));
+  });
+
+  it('kayıtlı masraf toplam borca bir kez girer; tahsilat faiz ve asıl alacaktan düşülür', async () => {
+    const { account: result } = await account(
+      [yasal({ id: 'A', amount: 1000 }), item({ id: 'M', itemType: 'EXPENSE', amount: 200, interestAccrualStatus: null })],
+      { payments: [['2026-02-01', 131]] },
+    );
+    const [row] = result.paraBirimleri;
+    expect(row.masrafVeFeri).toBe(200);
+    expect(row.borcaSayilanTahsilat).toBe(131);
+    expect(Math.round((row.toplamBorc! - row.borcaSayilanTahsilat! - row.kalanBorc!) * 100)).toBe(0);
+    expect(row.toplamBorc).toBe(Math.round((1200 + row.toplamFaiz!) * 100) / 100);
+  });
+
+  it('oran eksikse faiz, toplam ve kalan boş kalır; gerekçe alacağın adını ve eksik günleri söyler', async () => {
+    const { account: result } = await account([yasal({ id: 'cmkalem1', amount: 1000, description: 'Kira' })], { rates: [RATES[1]] });
+    expect(result.durum).toBe('HESAPLANMADI');
+    const [row] = result.paraBirimleri;
+    expect(row).toMatchObject({ asilAlacak: 1000, toplamFaiz: null, takipOncesiFaiz: null, takipSonrasiFaiz: null, toplamBorc: null, kalanBorc: null, donemler: [] });
+    const text = row.gerekceler.join(' ');
+    expect(text).toContain('Asıl Alacak — Kira');
+    expect(text).toContain('2026-01-01');
+    expect(text).not.toMatch(/cmkalem1|LEGAL_3095|RATE_COVERAGE/);
+  });
+
+  it('faiz türü seçilmemişse gerekçe bunu söyler, sıfır yazmaz', async () => {
+    const { account: result } = await account([item({ id: 'A', amount: 500 })]);
+    expect(result.paraBirimleri[0].toplamFaiz).toBeNull();
+    expect(result.paraBirimleri[0].gerekceler.join(' ')).toContain('faiz türü seçilmemiş');
+  });
+
+  it('faiz başlangıcı hesap gününden sonraysa ileri gün seçilmesini ister', async () => {
+    const { account: result } = await account([yasal({ id: 'A', amount: 500, interestStartDate: d('2026-05-01') })]);
+    expect(result.paraBirimleri[0].gerekceler).toEqual(['Faiz, 02.03.2026 gününden sonra başlıyor; daha ileri bir hesap günü seçin.']);
+    expect(result.paraBirimleri[0].kalanBorc).toBeNull();
+  });
+
+  it('alacak yoksa boş dosya gerekçesi döner', async () => {
+    const { account: result } = await account([]);
+    expect(result).toMatchObject({ durum: 'HESAPLANMADI', paraBirimleri: [], gerekceler: ['Dosyada hesaplanacak alacak kalemi yok.'] });
+  });
+});

@@ -1,0 +1,261 @@
+/**
+ * Dosya hesabının okunur dökümü: motor bakiyesi (`CaseBalanceResult`) → para birimi bazında toplamlar, dönemler ve hesabın
+ * yapılamama nedenleri (K-07, K-08, K-44). SAF; hesap yapmaz, yalnız motorun sonucunu düzenler.
+ *
+ * Kural: motor sonuç vermediyse tutar `null`dur ve `gerekceler` doludur; bilinmeyen tutar sıfır yazılmaz.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - loadEngineAccount() → CaseService.getCalculationSummary() (`motorHesabi`), CalculationRecordService
+ * </remarks>
+ */
+import type { CaseBalanceResult } from '../orchestration/case-balance.service';
+import { INTEREST_TYPE_NAMES } from '../rates/interest-rate-unavailable';
+
+export interface EngineAccountPeriod {
+  /** Dönemin alacağı (birden çok alacak varsa ayırt etmek için). */
+  alacakId: string;
+  alacak: string | null;
+  asama: 'TAKIP_ONCESI' | 'TAKIP_SONRASI' | null;
+  baslangic: string;
+  /** Bu gün faize dahil değildir. */
+  bitis: string;
+  gun: number;
+  /** Yıllık yüzde. */
+  oranYuzde: number;
+  matrah: number;
+  tutar: number;
+  oranSatiriId: string;
+  kaynak: string | null;
+}
+
+export interface EngineAccountCurrency {
+  paraBirimi: string;
+  durum: 'HESAPLANDI' | 'HESAPLANMADI';
+  gerekceler: string[];
+  /** Ödemelerden önceki asıl alacak. */
+  asilAlacak: number;
+  takipOncesiFaiz: number | null;
+  takipSonrasiFaiz: number | null;
+  toplamFaiz: number | null;
+  /** Kayıtlı masraf, harç, vekâlet ücreti ve öteki yan alacak kalemleri. */
+  masrafVeFeri: number | null;
+  /** Ödemelerden önceki toplam. */
+  toplamBorc: number | null;
+  /** Hesap gününe kadar borca sayılan tahsilat. */
+  borcaSayilanTahsilat: number | null;
+  kalanAnapara: number | null;
+  kalanFaiz: number | null;
+  kalanBorc: number | null;
+  donemler: EngineAccountPeriod[];
+  uyarilar: string[];
+}
+
+export interface EngineAccount {
+  durum: 'HESAPLANDI' | 'KISMEN' | 'HESAPLANMADI';
+  hesapGunu: string;
+  /** Dosyanın bütününe ait neden (para birimine bağlı değil). */
+  gerekceler: string[];
+  /** Hesaplanmayan bütün anapara için "faiz istenmiyor" beyanı kayıtlı: faiz bilinmiyor değil, istenmemiş. */
+  faizIstenmiyor: boolean;
+  paraBirimleri: EngineAccountCurrency[];
+  motorSurumu: string | null;
+  kuralSurumu: string | null;
+  oranTablosuSurumu: string | null;
+}
+
+export interface RateRowInfo {
+  source: string;
+  sourceRef: string | null;
+}
+
+export interface EngineAccountInput {
+  balance: CaseBalanceResult;
+  /** `rate_schedule` satırları; motorun yazdığı kaynak adı yerine satırın kendi kaynağı gösterilir. */
+  rateRows?: ReadonlyMap<string, RateRowInfo>;
+  itemLabels?: ReadonlyMap<string, string>;
+}
+
+const cents = (n: number): number => Math.round((n + Number.EPSILON) * 100);
+const round2 = (n: number): number => cents(n) / 100;
+const sum = (values: Iterable<number | undefined>): number => {
+  let total = 0;
+  for (const value of values) total += cents(value ?? 0);
+  return total / 100;
+};
+const trDay = (iso: string): string => iso.slice(0, 10).split('-').reverse().join('.');
+
+/** Alacak kaleminin faizinin neden hesaplanamadığı (assembler neden kodu → kullanıcı cümlesi). */
+const ITEM_REASONS: Readonly<Record<string, string>> = {
+  NO_INTEREST_DECLARED: 'faiz istenmiyor olarak kayıtlı; motor bu kalemi hesaplamadı',
+  MISSING_INTEREST_CONFIG: 'faiz türü seçilmemiş',
+  AMBIGUOUS_INTEREST_CONFIG: 'faiz türü kayıtları birbiriyle çelişiyor',
+  MISSING_START_DATE: 'faiz başlangıç günü yok',
+  MISSING_START_DATE_SOURCE_VALUE: 'faiz takip tarihinden başlayacak ama takip tarihi kayıtlı değil',
+  FIXED_RATE_REQUIRED: 'sabit oranlı faiz seçilmiş ama oran yazılmamış',
+  UNSUPPORTED_INTEREST_TYPE: 'seçilen faiz türü hesaplanmıyor',
+  NO_INTEREST_AUTHORITY_CONFLICT: 'hem "faiz istenmiyor" hem faiz türü kayıtlı',
+  NO_INTEREST_AUDIT_INCOMPLETE: '"faiz istenmiyor" kaydının gerekçesi ya da onayı eksik',
+  INTEREST_POLICY_HOLD: 'faiz ayarı onay bekliyor',
+  RATE_COVERAGE_MISSING: 'faiz döneminin bir bölümü için oran kayıtlı değil',
+  RATE_CURRENCY_UNSUPPORTED: 'seçilen faiz türü bu para birimine uygulanmaz',
+};
+
+const SKIP_REASONS: Readonly<Record<string, string>> = {
+  NO_BUCKETS: 'Faiz işleyecek asıl alacak kalemi yok.',
+  INVALID_CURRENCY: 'Alacağın para birimi yazılmamış ya da desteklenmiyor.',
+  ENGINE_ERROR: 'Faiz motoru hesabı tamamlayamadı.',
+  INTEREST_UNRESOLVED: 'Asıl alacağın faizi hesaplanamadı.',
+  NON_ACCRUING_NOT_SIMULATED: 'Faiz istenmeyen asıl alacak var; motor bu alacağın bakiyesini hesaplamıyor.',
+  NO_PRINCIPAL_BASIS: 'Dosyada asıl alacak kalemi yok; yalnız masraf ve yan alacak kalemleri var.',
+};
+
+const FATAL_REASONS: Readonly<Record<string, string>> = {
+  CASE_NOT_FOUND: 'Dosya bulunamadı.',
+  REVERSAL_INTEGRITY_INVALID: 'Tahsilat iptal kayıtları birbiriyle tutmuyor; önce tahsilat kayıtlarını düzeltin.',
+  CURRENCY_MISSING: 'Para birimi yazılmamış alacak ya da tahsilat kaydı var.',
+  CURRENCY_UNSUPPORTED: 'Para birimi desteklenmeyen alacak ya da tahsilat kaydı var.',
+};
+
+/** Tanı metnindeki kayıt kimlikleri ve tür kodları kullanıcı adlarıyla değiştirilir. */
+function readable(message: string, labels: ReadonlyMap<string, string>): string {
+  let text = message;
+  for (const [id, label] of labels) if (text.includes(id)) text = text.split(id).join(`"${label}"`);
+  for (const [code, name] of Object.entries(INTEREST_TYPE_NAMES)) if (text.includes(code)) text = text.split(code).join(name);
+  return text;
+}
+
+export function buildEngineAccount({ balance, rateRows = new Map(), itemLabels = new Map() }: EngineAccountInput): EngineAccount {
+  const versions = balance.currencyResults.find((row) => row.result)?.result ?? null;
+  const unsimulated = balance.unsimulatedPrincipals ?? [];
+
+  const paraBirimleri = balance.currencyResults.map((row): EngineAccountCurrency => {
+    const { currency, result } = row;
+    if (!result) {
+      const items = unsimulated.filter((item) => item.currency === currency);
+      const messages = balance.diagnostics.perCurrency.filter((d) => d.currency === currency).map((d) => readable(d.message, itemLabels));
+      const gerekceler = [
+        row.interestStartsAfterAsOf
+          ? row.interestStartsAfterAsOf === 'ALL'
+            ? `Faiz, ${trDay(balance.asOfDate)} gününden sonra başlıyor; daha ileri bir hesap günü seçin.`
+            : `Alacaklardan bir kısmının faizi ${trDay(balance.asOfDate)} gününden sonra başlıyor; daha ileri bir hesap günü seçin.`
+          : SKIP_REASONS[row.skippedReason ?? ''] ?? 'Hesap yapılamadı.',
+        ...items.map((item) => `${itemLabels.get(item.claimItemId) ?? 'Alacak kalemi'}: ${ITEM_REASONS[item.reasonCode] ?? 'faiz ayarı çözülemedi'}.`),
+        ...(row.interestStartsAfterAsOf || row.skippedReason === 'NO_PRINCIPAL_BASIS' ? [] : messages),
+      ];
+      return {
+        paraBirimi: currency,
+        durum: 'HESAPLANMADI',
+        gerekceler: [...new Set(gerekceler)],
+        asilAlacak: round2(row.grossPrincipal + (row.unsimulatedPrincipal ?? 0)),
+        takipOncesiFaiz: null,
+        takipSonrasiFaiz: null,
+        toplamFaiz: null,
+        masrafVeFeri: projectedCosts(balance, currency),
+        toplamBorc: null,
+        borcaSayilanTahsilat: null,
+        kalanAnapara: null,
+        kalanFaiz: null,
+        kalanBorc: null,
+        donemler: [],
+        uyarilar: [],
+      };
+    }
+
+    const states = (result.finalDebtStates ?? []).filter((state) => state.currency === currency);
+    const steps = result.allocations ?? [];
+    const applied = sum(steps.flatMap((step) => step.allocations.map((a) => a.amountAllocated)));
+    const engineCostsRemaining = sum(states.flatMap((state) => [...Object.values(state.costs ?? {}), ...Object.values(state.ancillaries ?? {})]));
+    const engineCostsPaid = sum(
+      steps.flatMap((step) => step.allocations.filter((a) => a.category !== 'INTEREST' && a.category !== 'PRINCIPAL').map((a) => a.amountAllocated)),
+    );
+    // Motor masraf ve yan alacakları hesaba kendisi kattıysa kayıtlı tutar ikinci kez eklenmez
+    const inEngine = engineCostsRemaining + engineCostsPaid > 0;
+    const projected = projectedCosts(balance, currency);
+    const masrafVeFeri = inEngine ? round2(engineCostsRemaining + engineCostsPaid) : projected;
+    const kalanAnapara = states.length > 0 ? sum(states.map((s) => s.principal)) : null;
+    const kalanFaiz = states.length > 0 ? sum(states.map((s) => s.accruedInterest)) : null;
+    const kalanBorc =
+      kalanAnapara == null || kalanFaiz == null || masrafVeFeri == null
+        ? null
+        : round2(kalanAnapara + kalanFaiz + (inEngine ? engineCostsRemaining : masrafVeFeri));
+    const toplamBorc = masrafVeFeri == null ? null : round2(row.grossPrincipal + result.totalInterest + masrafVeFeri);
+
+    const uyarilar = (result.policyWarnings ?? []).filter((w) => w.severity !== 'INFO').map((w) => readable(w.message, itemLabels));
+    if (masrafVeFeri == null) uyarilar.push('Masraf ve yan alacak kalemlerinden birinin tutarı ya da para birimi eksik; toplam yazılmadı.');
+    if (toplamBorc != null && kalanBorc != null && Math.abs(cents(toplamBorc - applied) - cents(kalanBorc)) > 1) {
+      uyarilar.push('Toplam borç, tahsilat ve kalan borç birbirini tutmuyor; hesabı belgeye taşımadan önce kontrol edin.');
+    }
+    if (!inEngine && applied > 0 && (projected ?? 0) > 0) {
+      uyarilar.push('Tahsilat yalnız faiz ve asıl alacağa sayıldı; masraf ve yan alacaklar tahsilattan düşülmedi.');
+    }
+    return {
+      paraBirimi: currency,
+      durum: 'HESAPLANDI',
+      gerekceler: [],
+      asilAlacak: round2(row.grossPrincipal),
+      takipOncesiFaiz: result.preEnforcementInterest ?? null,
+      takipSonrasiFaiz: result.postEnforcementInterest ?? null,
+      toplamFaiz: round2(result.totalInterest),
+      masrafVeFeri,
+      toplamBorc,
+      borcaSayilanTahsilat: applied,
+      kalanAnapara,
+      kalanFaiz,
+      kalanBorc,
+      donemler: result.segments.map((segment) => {
+        const rate = rateRows.get(segment.rateId);
+        return {
+          alacakId: segment.claimBucketId,
+          alacak: itemLabels.get(segment.claimBucketId) ?? null,
+          asama: segment.phase === 'PRE_ENFORCEMENT' ? 'TAKIP_ONCESI' : segment.phase === 'POST_ENFORCEMENT' ? 'TAKIP_SONRASI' : null,
+          baslangic: segment.periodStart,
+          bitis: segment.periodEnd,
+          gun: segment.days,
+          oranYuzde: Math.round(segment.rate * 1_000_000) / 10_000,
+          matrah: segment.principal,
+          tutar: segment.segmentInterest,
+          oranSatiriId: segment.rateId,
+          kaynak: segment.rateId === 'FIXED' ? 'Alacak kaleminde yazılı oran' : rate ? rate.sourceRef || rate.source : segment.rateSource || null,
+        };
+      }),
+      uyarilar: [...new Set(uyarilar)],
+    };
+  });
+
+  const computed = paraBirimleri.filter((row) => row.durum === 'HESAPLANDI').length;
+  const gerekceler = balance.diagnostics.fatal.map((d) => FATAL_REASONS[d.code]).filter((text): text is string => Boolean(text));
+  if (paraBirimleri.length === 0 && gerekceler.length === 0) gerekceler.push('Dosyada hesaplanacak alacak kalemi yok.');
+  return {
+    durum: computed === 0 ? 'HESAPLANMADI' : computed === paraBirimleri.length ? 'HESAPLANDI' : 'KISMEN',
+    hesapGunu: balance.asOfDate,
+    gerekceler: [...new Set(gerekceler)],
+    faizIstenmiyor:
+      computed === 0 && unsimulated.length > 0 && unsimulated.every((item) => item.kind === 'NON_ACCRUING') &&
+      paraBirimleri.every((row) => unsimulated.some((item) => item.currency === row.paraBirimi)),
+    paraBirimleri,
+    motorSurumu: versions?.engineVersion ?? null,
+    kuralSurumu: versions?.ruleVersion ?? null,
+    oranTablosuSurumu: versions?.rateTableVersion ?? null,
+  };
+}
+
+/** Para birimindeki kayıtlı masraf / yan alacak toplamı; kalem yoksa 0, tutarı ya da para birimi belirsiz kalem varsa null. */
+function projectedCosts(balance: CaseBalanceResult, currency: string): number | null {
+  const { groups } = balance.feeProjection;
+  if (groups.some((group) => group.currency === 'UNKNOWN' && group.lines.length > 0)) return null;
+  const lines = groups.filter((group) => group.currency === currency).flatMap((group) => group.lines);
+  return lines.some((line) => line.amount == null) ? null : sum(lines.map((line) => line.amount ?? 0));
+}
+
+/** Hesap servisi yanıt vermediğinde: tutar yok, neden var. */
+export const unavailableEngineAccount = (hesapGunu: string): EngineAccount => ({
+  durum: 'HESAPLANMADI',
+  hesapGunu,
+  gerekceler: ['Faiz motoru yanıt vermedi. Yeniden hesaplayın; sürerse sistem yöneticinize başvurun.'],
+  faizIstenmiyor: false,
+  paraBirimleri: [],
+  motorSurumu: null,
+  kuralSurumu: null,
+  oranTablosuSurumu: null,
+});

@@ -23,8 +23,36 @@ export interface InterestPeriodRow {
 const gunYaz = (iso: string) => iso.slice(0, 10).split("-").reverse().join(".");
 const oranYaz = (oran: number) => `%${oran.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
 
-export function InterestPeriodTable({ baslik, donemler, tutarYaz }: { baslik: string; donemler: InterestPeriodRow[]; tutarYaz: (tutar: number) => string }) {
+interface Props {
+  baslik: string;
+  donemler: InterestPeriodRow[];
+  tutarYaz: (tutar: number) => string;
+  /** Dar sütun: tablo yerine her dönem alt alta yazılır (yana kaydırma gerekmez). */
+  dar?: boolean;
+}
+
+export function InterestPeriodTable({ baslik, donemler, tutarYaz, dar = false }: Props) {
   if (donemler.length === 0) return null;
+  if (dar) {
+    return (
+      <div className="text-[11px] text-gray-700">
+        <p className="pb-1 font-medium">{baslik} ({donemler.length} dönem)</p>
+        <ul aria-label={`${baslik} faiz dönemleri`}>
+          {donemler.map((d, i) => (
+            <li key={`${d.baslangic}-${i}`} className="border-b py-1 last:border-0">
+              {d.alacak && <p className="font-medium">{d.alacak}</p>}
+              <p className="flex justify-between gap-2">
+                <span>{gunYaz(d.baslangic)} - {gunYaz(d.bitis)}</span>
+                <span className="whitespace-nowrap font-medium">{tutarYaz(d.tutar)}</span>
+              </p>
+              <p>{d.gun} gün, yıllık {oranYaz(d.oranYuzde)}, matrah {tutarYaz(d.matrah)}</p>
+              <p className="break-words text-gray-600">Oranın kaynağı: {d.kaynak ?? "kayıtlı değil"}</p>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
   const alacakli = donemler.some((d) => d.alacak);
   return (
     <div className="overflow-x-auto">
