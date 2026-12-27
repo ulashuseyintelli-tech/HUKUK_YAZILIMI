@@ -72,6 +72,7 @@ export function balanceService(dossier: Dossier): CaseBalanceService {
     collection: many([]),
     collectionOverpayment: many([]),
     icrabotTimelineEntry: many([]),
+    caseJudgment: many([]),
     ...Object.fromEntries(Object.entries(dossier.tables ?? {}).map(([name, rows]) => [name, many(rows)])),
   };
   const provider = new RateProviderService();

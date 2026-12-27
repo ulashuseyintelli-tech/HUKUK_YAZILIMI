@@ -15,6 +15,8 @@
  * - Döviz alacağında sözleşme türü sözleşme satırı, diğer türler banka yazısı satırı ister; yoksa oran yoktur.
  * - 3095 m.2/3: sözleşmede temerrüt oranı yazılı değilken kayıtlı akdi oran seçilen türün oranından yüksekse akdi oran
  *   uygulanır ve segmente uyarı yazılır.
+ * - 3095 m.4/a: döviz alacağında banka yazısı oranı ile sözleşmenin temerrüt (yazılı değilse akdi) oranından yüksek olanı
+ *   uygulanır ve segmente uyarı yazılır.
  *
  * Faiz dönemi [başlangıç, bitiş): başlangıç = ibraz tarihi ?? kova başlangıcı; bitiş = hesap günü ya da kayıtlı faiz bitişi.
  *
@@ -106,9 +108,22 @@ function dayRateOf(bucket: ClaimBucket, ownTypeRates: ReadonlyArray<RateEntry>, 
       warnings: [],
     };
   }
-  if (!base || agreed('TEMERRUT').length > 0) return base;
-  const contractRow = rateRowOn(day, agreed('AKDI'));
+  if (!base) return base;
+  const foreign = bucket.currency !== 'TRY';
+  const defaultAgreed = agreed('TEMERRUT').length > 0;
+  // TL'de yazılı temerrüt oranı seçilen türün yerine kendiliğinden geçmez; rate-warnings uyarır
+  if (defaultAgreed && !foreign) return base;
+  const contractRow = rateRowOn(day, agreed(defaultAgreed ? 'TEMERRUT' : 'AKDI'));
   if (!contractRow || contractRow.annualRate <= base.annualRate) return base;
+  if (foreign) {
+    return {
+      ...fromSchedule(contractRow, 'TEMERRUT'),
+      warnings: [
+        `Sözleşmedeki ${defaultAgreed ? 'temerrüt' : 'akdi'} faiz oranı (${percentText(contractRow.annualRate)}) banka yazısındaki orandan ` +
+          `(${percentText(base.annualRate)}) yüksek; 3095 sayılı Kanun m.4/a uyarınca sözleşme oranı uygulandı.`,
+      ],
+    };
+  }
   return {
     ...fromSchedule(contractRow, 'TEMERRUT'),
     warnings: [

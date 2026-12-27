@@ -35,7 +35,9 @@ const NO_INTEREST_DEFAULT_ITEM_TYPES: ReadonlySet<string> = new Set([
 /**
  * itemType'a göre mekanik varsayım (yalnız `provided` undefined ise çağrılır — açık değeri ASLA ezmez).
  */
-export function defaultInterestAccrualStatusForItemType(itemType: string): 'UNKNOWN' | 'NO_INTEREST' {
+export function defaultInterestAccrualStatusForItemType(itemType: string, attorneyFeeBasis?: string | null): 'UNKNOWN' | 'NO_INTEREST' {
+  // İlamda hükmedilen vekâlet ücretine faiz istenebilir: yargılama gideri gibi seçilmeden faizsiz sayılmaz
+  if (itemType === 'ATTORNEY_FEE' && attorneyFeeBasis === 'JUDGMENT_AWARDED') return 'UNKNOWN';
   return NO_INTEREST_DEFAULT_ITEM_TYPES.has(itemType) ? 'NO_INTEREST' : 'UNKNOWN';
 }
 

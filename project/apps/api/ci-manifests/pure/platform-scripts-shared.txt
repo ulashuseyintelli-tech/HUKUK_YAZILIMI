@@ -809,6 +809,7 @@ src/modules/interest-engine/orchestration/__tests__/canonical-summary-rows.spec.
 src/modules/interest-engine/orchestration/__tests__/r06f-interest-type-choice.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06f-fee-buckets.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06f-fx-claim.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-legal-warnings.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06f-negotiable-instrument.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06f-recorded-interest.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06f-rate-schedule.spec.ts

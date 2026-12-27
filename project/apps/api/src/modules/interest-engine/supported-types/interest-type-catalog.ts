@@ -62,6 +62,8 @@ export const INTEREST_TYPE_CATALOG: readonly InterestTypeCatalogItem[] = [
     paraBirimleri: TRY_ONLY,
     oranKullanicidan: false,
     destekleniyor: true,
+    uyari:
+      'Kanuni oran 31.07.2026 gününde değişti ve hesap bu günden sonra yeni oranı kullanır. Alacak bu günden önce ödeme planına bağlandıysa eski oranın sürüp sürmeyeceği açık değildir (3095 s.K. geçici m.1); avukat değerlendirmelidir.',
   },
   {
     kod: InterestTypeCode.COMMERCIAL_AVANS_3095_2_2,

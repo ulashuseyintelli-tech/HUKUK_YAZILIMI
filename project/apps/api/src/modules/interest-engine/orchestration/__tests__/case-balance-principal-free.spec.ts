@@ -60,6 +60,7 @@ function setup(opts: { claimItems?: unknown[]; collections?: unknown[]; rates?: 
     collection: { findMany: jest.fn().mockResolvedValue(opts.collections ?? []) },
     collectionOverpayment: { findMany: jest.fn().mockResolvedValue([]) },
     icrabotTimelineEntry: { findMany: jest.fn().mockResolvedValue([]) },
+    caseJudgment: { findMany: jest.fn().mockResolvedValue([{ finalizationDate: new Date('2020-01-01T00:00:00Z') }]) },
     due: { findMany: jest.fn().mockResolvedValue([]) },
     claimFormationSnapshot: { findMany: jest.fn().mockResolvedValue([]) },
   };
@@ -332,7 +333,7 @@ describe('Anaparasız dosya — servis + görünüm + eski özet uyumluluğu', (
     expect(r1.diagnostics.perCurrency.map((d) => d.code).sort()).toEqual(['ANCILLARY_INTEREST_NOT_COMPUTED', 'NO_PRINCIPAL_BASIS']);
     expect(display(r1).status).toBe('UNAVAILABLE');
 
-    const none = setup({ claimItems: [yargilama({ interestAccrualStatus: 'NO_INTEREST', interestType: null, interestTypeCode: null, interestStartDate: null })] });
+    const none = setup({ claimItems: [yargilama({ interestAccrualStatus: 'NO_INTEREST', noInterestConfirmedById: 'u1', interestType: null, interestTypeCode: null, interestStartDate: null })] });
     const r2 = await none.service.computeCaseBalance('t1', 'case1', AS_OF);
     expect(r2.diagnostics.perCurrency.map((d) => d.code)).toEqual(['NO_PRINCIPAL_BASIS']);
     const v2 = display(r2);

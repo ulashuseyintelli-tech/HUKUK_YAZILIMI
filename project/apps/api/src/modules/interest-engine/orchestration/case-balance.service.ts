@@ -54,6 +54,7 @@ import { buildFeeBuckets, feeDayOf, type ComponentWarning, feeLabel } from './fe
 import type { FxClaimForm } from '../../case/fx-claim/fx-claim';
 import { decideFxClaims, fxStopCarry, preFilingFxInterestBucket, toTry, toTryBucket, type FxConversionPlan } from './fx-claim-conversion';
 import { checkInstrumentClaims } from './negotiable-instrument-rules';
+import { judgmentItemWarnings, needsFinality } from './judgment-item-warnings';
 import { splitRecordedInterest } from './recorded-interest';
 import { applyPaymentConversions, type ConvertedPaymentSource } from './payment-conversion';
 import { comparisonNeeds, rateWarnings } from '../calc-prep/rate-warnings';
@@ -703,9 +704,10 @@ export class CaseBalanceService {
     const warnings: ComponentWarning[] = [...conversion.warnings, ...fx.warnings, ...instruments.warnings];
 
     // Kesinleşmeye bağlı başlangıç, kesinleşmiş ilam kaydı ister
-    const finalizationDays = itemInputs.some((input) => input.interestStartDateProvenance === 'JUDGMENT_FINALIZATION_DATE')
+    const finalizationDays = itemInputs.some(needsFinality)
       ? await this.readFinalizationDays(tenantId, caseId, readContext)
       : [];
+    warnings.push(...judgmentItemWarnings(itemInputs, finalizationDays));
     const principalCarry: PrincipalCarryItem[] = [...asm.principalCarry];
     const finalPrincipals = asm.buckets.filter((bucket) => {
       const stop = fx.stops.get(bucket.id) ?? instruments.stops.get(bucket.id);

@@ -382,9 +382,9 @@ describe('CaseBalanceService (G4c-1)', () => {
 
       await service.computeCaseBalance('t1', 'case1', '2025-06-01');
 
-      // Tek okuma: borcun doğduğu günün kanuni oranı (TBK m.88 / m.120 uyarısı); motora verilen oranlara girmez
+      // Tek okuma: borcun doğduğu günden hesap gününe kanuni oran (TBK m.88 / m.120 ve kanuni oranın altı uyarıları); motora verilen oranlara girmez
       expect(rateProvider.getRatesForPeriod.mock.calls).toEqual([[{
-        interestType: InterestTypeCode.LEGAL_3095, startDate: '2025-01-01', endDate: '2025-01-01', currency: 'TRY', tenantId: 't1',
+        interestType: InterestTypeCode.LEGAL_3095, startDate: '2025-01-01', endDate: '2025-06-01', currency: 'TRY', tenantId: 't1',
       }]]);
       expect(computeBalanceSpy.mock.calls[0][1].map((rate) => rate.interestType)).not.toContain(InterestTypeCode.LEGAL_3095);
       expect(computeBalanceSpy.mock.calls[0][0].claimBuckets[0]).toMatchObject({

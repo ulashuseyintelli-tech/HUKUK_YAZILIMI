@@ -4,6 +4,8 @@
  * - TBK m.88 (akdi faiz, kanuni oranın bir buçuk katı) ve m.120 (temerrüt, iki katı): karşılaştırma borcun doğduğu gündeki
  *   kanuni orandır. Dosyada işin ticari olup olmadığı kayıtlı değildir; metin bunu açıkça söyler.
  * - TTK m.1530 oranı o gün geçerli avans oranının altındaysa ve alacağın niteliği doğrulanmalıysa.
+ * - Yazılı temerrüt oranı varken başka tür seçilmişse; temerrüt oranı yazılı değilken akdi oran o günkü kanuni oranın
+ *   altındaysa; döviz alacağında TL faiz türünün adı seçilmişse.
  * - Banka yazısı oranı faiz başlangıcından işleyen bir yıllık dönemin ortasında değişiyorsa (3095 m.4/a).
  *
  * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance() → motor çağrısından önce.</remarks>
@@ -12,13 +14,15 @@ import { rateToPercent, requiresFixedRate } from '@shared/types';
 import type { RateEntry } from '../rates/rate-entry.entity';
 import { InterestTypeCode, type ClaimBucket } from '../types/domain.types';
 import { midYearRateChange } from './claim-rate-records';
+import { rateAppliesToCurrency } from '../rates/rate-provider.service';
 import { rateRowOn } from '../rates/rate-selection';
 import { accrualPeriodOf, buildRateLine } from './rate-coverage';
 
 export interface RateWarning {
   claimItemId: string;
   currency: string;
-  code: 'CONTRACT_RATE_ABOVE_LIMIT' | 'CONTRACT_RATE_LIMIT_NOT_CHECKED' | 'TTK_1530_BELOW_AVANS' | 'TTK_1530_NATURE_UNCONFIRMED' | 'BANK_RATE_CHANGED_MID_YEAR';
+  code: 'CONTRACT_RATE_ABOVE_LIMIT' | 'CONTRACT_RATE_LIMIT_NOT_CHECKED' | 'TTK_1530_BELOW_AVANS' | 'TTK_1530_NATURE_UNCONFIRMED' | 'BANK_RATE_CHANGED_MID_YEAR'
+    | 'CONTRACT_DEFAULT_RATE_NOT_APPLIED' | 'CONTRACT_RATE_BELOW_LEGAL' | 'FX_TYPE_NAME_MISMATCH';
   message: string;
 }
 
@@ -31,19 +35,27 @@ export interface ComparisonNeed {
 
 const percent = (rate: number): string => `%${Number(rateToPercent(rate).toFixed(4)).toString().replace('.', ',')}`;
 const trDate = (iso: string): string => iso.split('-').reverse().join('.');
-const contractRates = (bucket: ClaimBucket): Array<{ kind: 'AKDI' | 'TEMERRUT'; annualRate: number }> => {
+/** Formda yazılan tek oranın akdi faiz mi temerrüt faizi mi olduğu kayıtlı değildir (`TEK`). */
+const contractRates = (bucket: ClaimBucket): Array<{ kind: 'AKDI' | 'TEMERRUT' | 'TEK'; annualRate: number }> => {
   const rows = (bucket.rateSchedule ?? []).flatMap((row) => (row.kind === 'DOVIZ_BANKA' ? [] : [{ kind: row.kind, annualRate: row.annualRate }]));
   if (rows.length > 0) return rows;
-  return requiresFixedRate(bucket.interestType) && bucket.fixedRate !== undefined ? [{ kind: 'AKDI', annualRate: bucket.fixedRate }] : [];
+  return requiresFixedRate(bucket.interestType) && bucket.fixedRate !== undefined ? [{ kind: 'TEK', annualRate: bucket.fixedRate }] : [];
 };
+const LIMIT_NOTE =
+  'İş ticari değilse sınır uygulanır; kredi kartı borcunda bu sınırlar yerine 5464 sayılı Kanun m.26 geçerlidir. Oran kendiliğinden düşürülmedi, avukat incelemesi gerekir.';
 const checked = (bucket: ClaimBucket): boolean => !bucket.nonAccruing && bucket.currency === 'TRY';
+
+/** Sözleşme türünde temerrüt oranı ayrıca yazılı değilse akdi oran kanuni oranla karşılaştırılır. */
+const belowLegalChecked = (bucket: ClaimBucket): boolean => requiresFixedRate(bucket.interestType) && contractRates(bucket).every((row) => row.kind !== 'TEMERRUT');
 
 export function comparisonNeeds(buckets: readonly ClaimBucket[], bornOn: (id: string) => string | null, asOfDate: string): ComparisonNeed[] {
   return buckets.filter(checked).flatMap((bucket): ComparisonNeed[] => {
     const needs: ComparisonNeed[] = [];
     if (contractRates(bucket).length > 0) {
       const day = bornOn(bucket.id) ?? bucket.startDate;
-      needs.push({ interestType: InterestTypeCode.LEGAL_3095, startDate: day, endDate: day });
+      const { start } = accrualPeriodOf(bucket, asOfDate);
+      const whole = belowLegalChecked(bucket);
+      needs.push({ interestType: InterestTypeCode.LEGAL_3095, startDate: whole && start < day ? start : day, endDate: whole && asOfDate > day ? asOfDate : day });
     }
     if (bucket.interestType === InterestTypeCode.TTK_1530) {
       needs.push({ interestType: InterestTypeCode.COMMERCIAL_AVANS_3095_2_2, startDate: accrualPeriodOf(bucket, asOfDate).start, endDate: asOfDate });
@@ -72,12 +84,28 @@ export function rateWarnings(
         add('BANK_RATE_CHANGED_MID_YEAR', `Banka yazısındaki oran ${trDate(changed)} gününde, faiz başlangıcından işleyen bir yıllık dönemin ortasında değişiyor; oranın dönem başında belirlenip dönem boyunca sabit kalması gerekip gerekmediğini doğrulayın.`);
       }
     }
+    if (bucket.currency !== 'TRY' && !requiresFixedRate(bucket.interestType) && !rateAppliesToCurrency(bucket.interestType, bucket.currency)) {
+      add('FX_TYPE_NAME_MISMATCH', `Alacak ${bucket.currency} cinsinden ama Türk Lirası faiz türü seçilmiş. Hesap banka yazısındaki oranla yapıldı (3095 sayılı Kanun m.4/a); faiz türünü düzeltin.`);
+    }
     if (!checked(bucket)) continue;
 
     const agreed = contractRates(bucket);
+    const legalRates = comparison.filter((rate) => rate.interestType === InterestTypeCode.LEGAL_3095);
+    const defaults = agreed.filter((row) => row.kind === 'TEMERRUT').map((row) => row.annualRate);
+    if (defaults.length > 0 && !requiresFixedRate(bucket.interestType)) {
+      add('CONTRACT_DEFAULT_RATE_NOT_APPLIED', `Sözleşmede temerrüt faizi oranı yazılı (${percent(Math.max(...defaults))}) ama başka bir faiz türü seçilmiş; hesap seçilen türün oranıyla yapıldı. Sözleşme oranı isteniyorsa faiz türünü sözleşme faizi olarak değiştirin.`);
+    }
+    if (belowLegalChecked(bucket) && agreed.length > 0) {
+      const cuts = [...new Set([...pieces.map((piece) => piece.from), ...legalRates.map((row) => row.validFrom).filter((from) => from > start && from < end)])].sort();
+      const compare = cuts.map((day) => ({ day, own: pieces.find((piece) => piece.from <= day && day < piece.toExclusive), legal: rateRowOn(day, legalRates) }));
+      const lower = compare.find(({ own, legal }) => own && legal && own.annualRate < legal.annualRate);
+      if (lower?.own && lower.legal) {
+        add('CONTRACT_RATE_BELOW_LEGAL', `Yazılı sözleşme oranı (${percent(lower.own.annualRate)}) ${trDate(lower.day)} gününde kanuni faiz oranının (${percent(lower.legal.annualRate)}) altında ve ayrı bir temerrüt oranı yazılı değil. Bu oran temerrüt için kararlaştırılmadıysa kanuni faiz istenebilir; oran değiştirilmedi.`);
+      }
+    }
     if (agreed.length > 0) {
       const day = bornOn(bucket.id) ?? bucket.startDate;
-      const legal = rateRowOn(day, comparison.filter((rate) => rate.interestType === InterestTypeCode.LEGAL_3095));
+      const legal = rateRowOn(day, legalRates);
       if (!legal) {
         add('CONTRACT_RATE_LIMIT_NOT_CHECKED', `Sözleşme oranının üst sınırı denetlenemedi: ${trDate(day)} günü için kanuni oran kayıtlı değil.`);
       } else {
@@ -88,7 +116,16 @@ export function rateWarnings(
           add(
             'CONTRACT_RATE_ABOVE_LIMIT',
             `Sözleşmedeki ${kind === 'AKDI' ? 'akdi' : 'temerrüt'} faiz oranı (${percent(highest)}), ${trDate(day)} günündeki kanuni oranın (${percent(legal.annualRate)}) ` +
-              `Türk Borçlar Kanunu ${article} sınırını (${percent(limit)}) aşıyor. İş ticari değilse sınır uygulanır; oran kendiliğinden düşürülmedi, avukat incelemesi gerekir.`,
+              `Türk Borçlar Kanunu ${article} sınırını (${percent(limit)}) aşıyor. ${LIMIT_NOTE}`,
+          );
+        }
+        const single = agreed.find((row) => row.kind === 'TEK')?.annualRate ?? 0;
+        if (single > legal.annualRate * 1.5 + 1e-9) {
+          const second = single > legal.annualRate * 2 + 1e-9 ? 'sınırı da' : 'sınırı';
+          add(
+            'CONTRACT_RATE_ABOVE_LIMIT',
+            `Yazılı sözleşme oranı (${percent(single)}), ${trDate(day)} günündeki kanuni orana (${percent(legal.annualRate)}) göre Türk Borçlar Kanunu m.88 sınırını (${percent(legal.annualRate * 1.5)}) aşıyor. ` +
+              `Oran temerrüt faizi olarak kararlaştırıldıysa m.120 ${second} (${percent(legal.annualRate * 2)}) ${second === 'sınırı' ? 'aşılmıyor' : 'aşılıyor'}. ${LIMIT_NOTE}`,
           );
         }
       }

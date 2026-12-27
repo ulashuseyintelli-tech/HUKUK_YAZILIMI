@@ -103,7 +103,7 @@ export class ClaimItemService {
       actorUserId,
     );
     const interestAccrualStatus =
-      (normalizedPatch.interestAccrualStatus as string | undefined) ?? defaultInterestAccrualStatusForItemType(dto.itemType);
+      (normalizedPatch.interestAccrualStatus as string | undefined) ?? defaultInterestAccrualStatusForItemType(dto.itemType, dto.attorneyFeeBasis);
     const noInterestExplicitlyRequested = dto.interestAccrualStatus === ('NO_INTEREST' as any);
     validateInterestAccrualState(
       {
