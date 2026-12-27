@@ -7,7 +7,7 @@ import { rateIdsOf, type EngineAccount } from '../engine-account/engine-account'
 import { loadEngineAccount } from '../engine-account/load-engine-account';
 import { CaseBalanceService } from '../orchestration/case-balance.service';
 import { readPolicyHoldClaimItemIds } from '../orchestration/claim-formation-policy-hold.reader';
-import { isInstrumentCommission } from '../orchestration/negotiable-instrument-rules';
+import { isInstrumentCommission, isUnclearCommission } from '../orchestration/negotiable-instrument-rules';
 import { RATE_ROW_SELECT } from '../rates/rate-schedule-reader';
 import { diffEngineAccounts, type EngineAccountAmountDiff } from './engine-account-diff';
 
@@ -182,6 +182,7 @@ export class CalculationRecordService {
       metadata: engineMetadata(itemMetadata),
       faizsizlikGerekcesiYazili: noInterestReason ? true : null,
       kambiyoKomisyonu: isInstrumentCommission({ itemType: item.itemType, description }) ? true : null,
+      kambiyoKomisyonuBelirsiz: isUnclearCommission({ itemType: item.itemType, description }) ? true : null,
     }));
     const odemeler = await db.ledgerEntry.findMany({
       where: { caseId, tenantId, entryType: { in: ['PAYMENT', 'REVERSAL'] }, status: 'CONFIRMED' },
