@@ -82,5 +82,5 @@ describe('R06f — kayıt iletisi dosya sayfası yeniden yüklenince de durur', 
     await waitFor(() => expect(notice()).not.toBeNull());
     await save(debtor());
     await waitFor(() => expect(notice()).toBeNull());
-  });
+  }, 20000); // sayfa birkaç kez baştan kurulur; yavaş makinede 5 saniyeyi aşar
 });
