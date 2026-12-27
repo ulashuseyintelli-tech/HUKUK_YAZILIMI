@@ -511,6 +511,36 @@ dbDescribe('F07 R03 PR-2 — gecikme görevi uygunluğu, tek açık görev ve ok
     });
   });
 
+  describe('dosyaya bağlı görev açma izni (owner kararı 27.12.2026, soru 5)', () => {
+    const revoke = () => db.permissionGrant.deleteMany({ where: { tenantId: w.tenantId, subjectUserId: w.adminId, permissionKey: 'office.case_tasks.create' } });
+
+    it('izni olmayan yönetici işaretleyemez: 403; görev, talep durumu ve denetim yazılmaz', async () => {
+      await makeEligible();
+      await revoke();
+      const before = await footprint();
+      const res = await mark();
+      expect([res.status, res.body.code]).toEqual([403, 'CASE_TASK_CREATE_NOT_ALLOWED']);
+      expect(await footprint()).toEqual(before);
+      expect(await db.task.count({ where: { tenantId: w.tenantId } })).toBe(0);
+    });
+
+    it('açık gecikme görevi varken izin aranmaz: yeni görev açılmaz, aynı görev döner', async () => {
+      await makeEligible();
+      const first = await mark();
+      expect(first.status).toBe(201);
+      await revoke();
+      const again = await mark();
+      expect([again.status, again.body.id]).toEqual([201, first.body.id]);
+      expect(await db.task.count({ where: { tenantId: w.tenantId } })).toBe(1);
+    });
+
+    it('gönderimden sonra sistemin açtığı takip görevi gönderenin iznine bağlı değildir', async () => {
+      await revoke();
+      expect((await realSend()).success).toBe(true);
+      expect(await db.task.count({ where: { tenantId: w.tenantId, caseId: w.caseId, dedupeKey: `EXPENSE_SENT_FOLLOWUP:${w.expenseRequestId}` } })).toBe(1);
+    });
+  });
+
   describe('§3.12 — gecikme işaretlemede okuma kapsamı (mevcut bayrak; roller değişmez)', () => {
     let linkedId: string;
     let outsiderId: string;
