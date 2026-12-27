@@ -121,6 +121,16 @@ describeDb('19-A — işlemiş faizi yazılmamış dosya onaysız kapatılmaz', 
     expect((await current()).status).toBe(status);
   });
 
+  it('arşive kaldırma da onayı atlatmaz; onaylı kapanıştan sonra ve faizi yazılmış dosyada arşivlenir', async () => {
+    const archive = () => request(app.getHttpServer()).patch(`/cases/${w.c.c1}`).set('x-test-user-id', w.u.resp).send({ isArchived: true });
+    const archived = async () => (await db.case.findUniqueOrThrow({ where: { id: w.c.c1 } })).isArchived;
+    await item('PRINCIPAL', 10_000, accruing('2026-09-01'));
+    const refused = await archive();
+    expect([refused.status, refused.body.code, await archived()]).toEqual([409, CODE, false]);
+    await db.case.update({ where: { id: w.c.c1 }, data: { caseStatus: 'SULH' } }); // onaylı yoldan kapanmış dosya
+    expect([(await archive()).status, await archived()]).toEqual([200, true]);
+  });
+
   it('icrabot kapanış eylemi de reddedilir; ret kalıcıdır ve dosya değişmez', async () => {
     await item('PRINCIPAL', 10_000, accruing('2026-09-01'));
     const handler = (app.get(ActionHandlerService, { strict: false }) as any).handlers.get('update_case_status');

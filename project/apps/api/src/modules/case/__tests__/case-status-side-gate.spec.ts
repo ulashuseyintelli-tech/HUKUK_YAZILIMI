@@ -27,6 +27,8 @@ function setup(currentStatus = 'DERDEST') {
     client: { findFirst: jest.fn(async () => ({ id: 'cli-1' })) },
     court: { findFirst: jest.fn(async () => ({ id: 'crt-1' })) },
     executionOffice: { findFirst: jest.fn(async () => ({ id: 'off-1' })) },
+    // soru 19-A: alacak kalemi ve bekletme yok → işlemiş faiz sorusu doğmaz
+    collectionAllocationHold: { findMany: jest.fn(async () => []) }, claimItem: { count: jest.fn(async () => 0) },
     case: { update: caseUpdate },
   });
   return { service, caseUpdate };

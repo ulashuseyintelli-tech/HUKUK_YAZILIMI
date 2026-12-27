@@ -4103,6 +4103,11 @@ export class CaseService {
       Object.assign(data, await this.executionOfficeUyapFields(tenantId, data.executionOfficeId));
     }
 
+    // Soru 19-A: arşive kaldırma da dosyayı kapalı sayar; işlemiş faizi yazılmamış dosya önce onaylı kapanıştan geçer.
+    if (data.isArchived === true && !(existing as any).isArchived) {
+      await assertLegacyCloseAllowed(this.prisma, this.canonicalCaseBalance, { tenantId, caseId: id, status: "ARCHIVED", currentCaseStatus: String((existing as any).caseStatus) });
+    }
+
     if (data.showToClient !== undefined) return this.patchClientVisibility(tenantId, id, data, actor?.userId);
 
     const updated = await writeCaseInOrder(this.prisma, [id], this.prisma.case.update({
@@ -6536,7 +6541,7 @@ export class CaseService {
         });
 
     // Soru 19-A: tahsilatın anapara / faiz ayrımı doğrulanamıyorsa kalan borç rakamı verilmez.
-    const tahsilatAyrimiDogrulandi = await this.collectionService.allocationVerified(tenantId, caseId);
+    const tahsilatAyrimiDogrulandi = await this.collectionService.allocationVerified(tenantId, caseId).catch(() => false);
 
     return {
       ...legacySummary,

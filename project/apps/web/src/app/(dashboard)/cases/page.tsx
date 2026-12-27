@@ -1587,12 +1587,21 @@ export default function CasesPage() {
     if (selectedCases.length === 0) return;
     try {
       setProcessingIds(selectedCases);
+      // Sunucu bir dosyayı reddedebilir (ör. işlemiş faizi yazılmamış dosya, soru 19-A): ötekiler yine arşivlenir, ret nedeniyle yazılır.
+      const failures: string[] = [];
+      const refusedIds: string[] = [];
       for (const caseId of selectedCases) {
-        await api.patch(`/cases/${caseId}`, { isArchived: true });
+        try {
+          await api.patch(`/cases/${caseId}`, { isArchived: true });
+        } catch (error: any) {
+          refusedIds.push(caseId);
+          failures.push(`${cases.find(c => c.id === caseId)?.fileNumber ?? caseId}: ${error.message || 'Arşivleme başarısız'}`);
+        }
       }
       fetchCases();
-      setSelectedCases([]);
+      setSelectedCases(refusedIds);
       setShowBulkActionConfirm(null);
+      if (failures.length > 0) alert(`Arşivlenemeyen dosyalar:\n${failures.join('\n')}`);
     } catch (error: any) {
       alert(error.message || 'Toplu arşivleme başarısız');
     } finally {
