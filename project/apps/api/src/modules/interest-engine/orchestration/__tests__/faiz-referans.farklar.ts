@@ -66,7 +66,7 @@ export const BAGLANAMAYAN: Record<string, Pick<BilinenFark, 'motor' | 'neden'>> 
   'TTK_1530-04': { motor: 'TRY 48000.00+0.00+8823.45=56823.45', neden: 'TTK 1530 ödeme süresi / fatura alınma günü alanı yok; başlangıcın erken olduğu görülemiyor (nitelik uyarısı var).' },
   'TTK_1530-05': { motor: 'TRY 48000.00+0.00+6442.52=54442.52', neden: 'TTK 1530 koşullarının onayı için alan yok (nitelik uyarısı var).' },
   'DOVIZ-15': { motor: 'DUR INTEREST_UNRESOLVED,UNSUPPORTED_INTEREST_TYPE', neden: 'Sterlin için devlet bankası mevduat faizi türü yok (yalnız USD ve EUR).' },
-  'ILAM_FERI-02': { motor: 'TRY 365000.00+73000.00+32277.00=470277.00', neden: 'İlamda yazılı faiz türü için kalemde alan yok; ilam vekâlet ücretine avans istemi denetlenemiyor.' },
+  'ILAM_FERI-02': { motor: 'TRY 365000.00+73000.00+32277.00=470277.00', neden: 'İlamda yazılı faiz türü kaleme bağlı bir alan değil (ilam kaydında dosya düzeyinde duruyor ve motor okumuyor); vekâlet ücretine avans istemi denetlenemiyor.' },
   'ODEME-14': { motor: 'TRY 0.00+0.00+0.00=0.00 (fazla 7756.00)', neden: 'Ödeme kaydında teminat niteliği yok; teminat ödeme diye yazılırsa borçtan düşer.' },
 };
 
