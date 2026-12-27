@@ -148,6 +148,17 @@ const COLUMNS: Record<string, string[]> = {
 /** Tablo → okunan sütunlar; `true` = tablo düzeyinde hak. */
 export const F03_DB_READ_RIGHTS: Readonly<Record<string, true | readonly string[]>> = { ...Object.fromEntries(WHOLE.map((table) => [table, true as const])), ...COLUMNS };
 
+/**
+ * Doğrulanmış oran tablosunun istediği EK okuma hakkı (R06 faiz). Politika 07'de YOKTUR: `F03_DB_READ_RIGHTS`'a ve özetine
+ * girmez; politika eki owner kararı bekler. Verilmeden bu sürüm kısıtlı kurulumda değişken oranlı hesabı 403 ile durdurur. Yalnız
+ * SELECT; yazma hakkı yoktur.
+ */
+export const F03_RATE_READ_ADDITION: Readonly<Record<string, readonly string[]>> = {
+  rate_schedule: ['gazetteDate', 'gazetteNumber', 'sourceUrl', 'status', 'verificationMethod', 'verifiedAt'],
+  // `id` ekranda gösterilmez; Prisma birincil anahtarı kendiliğinden okur.
+  rate_schedule_history: ['action', 'annualRate', 'createdAt', 'id', 'interestType', 'reason', 'tenantId', 'validFrom', 'validTo'],
+};
+
 /** Okunan tablolarda politikanın bilerek ya da henüz vermediği model sütunları. Bu tabloları `select`siz okuyan yol 403 alır. */
 export const F03_CLOSED_READ_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   AccountingJournalEntry: [
@@ -187,4 +198,6 @@ export const F03_CLOSED_READ_COLUMNS: Readonly<Record<string, readonly string[]>
     'updatedAt', 'website',
   ],
   UserInvite: ['invitedById', 'tokenHash', 'updatedAt'],
+  // R06 faiz sütunları; ilk altısı politika eki bekler (`F03_RATE_READ_ADDITION`).
+  rate_schedule: ['gazetteDate', 'gazetteNumber', 'sourceUrl', 'status', 'supersededById', 'verificationMethod', 'verifiedAt'],
 };
