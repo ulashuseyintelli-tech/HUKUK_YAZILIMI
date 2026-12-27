@@ -220,7 +220,7 @@ export function runGoldenScenarioUnit(
     const paymentsAfterAsOf = pay.payments.filter((payment) => payment.date > asOfDate).map(toOut).sort(byDateThenId);
     const allBuckets = calculationBuckets(def);
     // Servisle aynı: çevrilemeyen döviz ödemesi olan dosyada asıl alacak bakiyesi durur
-    const { unconverted } = applyPaymentConversions({
+    const { stopCode } = applyPaymentConversions({
       payments: paymentsInScope,
       records: [],
       principalCurrencies: allBuckets.map((bucket) => bucket.currency),
@@ -228,7 +228,7 @@ export function runGoldenScenarioUnit(
     });
     const uncovered = findUncoveredRateBuckets(allBuckets, ratesFor(allBuckets, opts.annualRate ?? 0.24, asOfDate), asOfDate);
     const uncoveredCurrencies = new Set(uncovered.map((bucket) => bucket.currency));
-    const stopped = allBuckets.filter((bucket) => unconverted || uncoveredCurrencies.has(bucket.currency));
+    const stopped = allBuckets.filter((bucket) => stopCode || uncoveredCurrencies.has(bucket.currency));
     const carried = new Map<string, number>();
     for (const bucket of stopped) carried.set(bucket.currency, (carried.get(bucket.currency) ?? 0) + bucket.amount);
     const grouped = groupByCurrency(allBuckets.filter((bucket) => !stopped.includes(bucket)), paymentsInScope);
@@ -315,7 +315,7 @@ export function runGoldenScenarioUnit(
         ? {
             unsimulatedPrincipals: stopped.map((bucket) => ({
               claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency,
-              kind: 'UNRESOLVED' as const, reasonCode: unconverted ? 'PAYMENT_CONVERSION_REQUIRED' as const : 'RATE_COVERAGE_MISSING' as const, accruedInterest: null,
+              kind: 'UNRESOLVED' as const, reasonCode: stopCode ?? 'RATE_COVERAGE_MISSING' as const, accruedInterest: null,
             })),
           }
         : {}),

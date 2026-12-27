@@ -29,6 +29,53 @@ describe('K-22: takip öncesi faiz bir kez sayılır', () => {
   it.each(['CANCELLED', 'WAIVED'])('%s kaydın tutarı eklenmez, dönemi motordan da geri alınmaz', async (status) => {
     const raw = await balance({ caseRow, items: [p(), recorded('i1', 250, { status })] }, '2025-02-11');
     expect(row(raw).result).toMatchObject({ totalInterest: 100, totalDue: 10100 });
+    const warning = row(raw).result!.policyWarnings.find((w) => w.code === 'RECORDED_INTEREST_NOT_CLAIMED')!;
+    expect(warning.message).toContain('02.01.2025');
+    expect(warning.message).toContain(status === 'WAIVED' ? 'feragat' : 'iptal');
+  });
+
+  it('takip gününden önce işleyen alacak yoksa iptal edilmiş kayıt uyarı üretmez', async () => {
+    const raw = await balance({ caseRow, items: [principal('p1', 10000, FILING), recorded('i1', 250, { status: 'CANCELLED' })] }, '2025-02-11');
+    expect(codes(raw)).toEqual([]);
+  });
+
+  it('birden çok asıl alacakta kaydın hangisine ait olduğu yazılı değilse uyarı verilir', async () => {
+    const two = (start: string) => [p(), principal('p2', 20000, start), recorded('i1', 300)];
+    const raw = await balance({ caseRow, items: two('2025-01-02') }, '2025-02-11');
+    expect(row(raw).result).toMatchObject({ totalInterest: 600 });
+    expect(row(raw).result!.policyWarnings).toContainEqual(expect.objectContaining({ code: 'RECORDED_INTEREST_CLAIM_UNKNOWN', message: expect.stringContaining('2 asıl alacağın') }));
+    // İkinci alacağın faizi zaten takip gününden başlıyorsa kayıt yalnız birinciye ait olabilir
+    expect(codes(await balance({ caseRow, items: two(FILING) }, '2025-02-11'))).toEqual([]);
+  });
+
+  it.each([
+    ['RECORDED_INTEREST_CLAIM_UNKNOWN', recorded('i1', 300)],
+    ['RECORDED_INTEREST_NOT_CLAIMED', recorded('i1', 300, { status: 'CANCELLED' })],
+  ])('%s hesabı durdurmaz: başka nedenle duran bakiyede durma nedeni olarak gösterilmez', async (code, record) => {
+    const usd = principal('u1', 1000, FILING, { currency: 'USD' });
+    const raw = await balance({ caseRow, items: [p(), principal('p2', 20000, '2025-01-02'), record, usd] }, '2025-02-11');
+    expect(codes(raw)).toContain(code);
+    const blocker = buildCaseBalanceSnapshotReadiness(raw).blockers.find((item) => item.code === 'INTEREST_BASE')!;
+    expect(blocker.sourceCodes).toContain('INTEREST_UNRESOLVED');
+    expect(blocker.sourceCodes).not.toContain(code);
+  });
+
+  it('kaydın dönemi alacağın başlangıcından geç başlıyorsa ya da kayıtlar arasında boşluk varsa uyarı verilir', async () => {
+    const run = async (...periods: Array<[string, string]>) => {
+      const items = [p(), ...periods.map(([start, end], i) => recorded(`i${i}`, 100, { interestStartDate: day(start), interestEndDate: day(end) }))];
+      return (await balance({ caseRow, items }, '2025-02-11')).diagnostics.perCurrency.filter((d) => d.code === 'RECORDED_INTEREST_GAP').map((d) => d.message);
+    };
+    expect(await run(['2025-01-22', FILING])).toEqual([expect.stringMatching(/02\.01\.2025.*22\.01\.2025/)]);
+    expect(await run(['2025-01-02', '2025-01-10'], ['2025-01-20', FILING])).toEqual([expect.stringMatching(/10\.01\.2025.*20\.01\.2025/)]);
+    expect(await run(['2025-01-02', '2025-01-10'], ['2025-01-10', FILING])).toEqual([]);
+  });
+
+  it('hesap günü takipten önceyse, o güne kadar bitmeyen kayıtlı faiz hesaba konmaz: hesap durur', async () => {
+    const raw = await balance({ caseRow, items: [p(), recorded('i1', 250)] }, '2025-01-12');
+    expect(row(raw)).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
+    expect(codes(raw)).toContain('RECORDED_INTEREST_AFTER_AS_OF');
+    const closed = recorded('i1', 50, { interestStartDate: day('2025-01-02'), interestEndDate: day('2025-01-07') });
+    expect(row(await balance({ caseRow, items: [p(), closed] }, '2025-01-12')).result!.totalDue).toBe(10050);
   });
 
   it('ödeme kayıtlı faizi de anaparadan önce kapatır; kayıtlı faize faiz işlemez', async () => {
@@ -102,6 +149,14 @@ describe('K-25: kesinleşmeye bağlı başlangıç', () => {
     const fee = feri('v1', 'ATTORNEY_FEE', 2000, { interestAccrualStatus: 'ACCRUES', interestTypeCode: 'LEGAL_3095', interestStartDate: day(FILING), ...finality, metadata: { ilam: { kesinlesmeTarihi: '2025-01-15' } } });
     const alone = await balance({ caseRow, items: [fee], tables: { caseJudgment: [] } }, '2025-02-11');
     expect(alone.principalFreeBasis![0].items[0].interest).toMatchObject({ status: 'COMPUTED', totalInterest: 20 });
+  });
+  it('kalemdeki kesinleşme anı Türkiye gününe çevrilir; geçersiz gün kesinleşme kaydı sayılmaz', async () => {
+    const run = (kesinlesmeTarihi: string) => balance({ caseRow, items: [p({ ...finality, metadata: { ilam: { kesinlesmeTarihi } } })], tables: judgment('2024-12-01') }, '2025-02-11');
+    expect(row(await run('2025-01-01T20:59:00.000Z')).result!.totalInterest).toBe(400);
+    // TSİ 03.01.2025 01:00 → başlangıçtan (02.01) sonra
+    for (const value of ['2025-01-02T22:00:00.000Z', '2024-13-45', '2024-02-30T10:00:00.000Z', '01.12.2024']) {
+      expect(row(await run(value))).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
+    }
   });
   it('fer\'ide kesinleşme kaydı yoksa yalnız fer\'i faizsiz kalır, uyarı verilir', async () => {
     const fee = feri('v1', 'ATTORNEY_FEE', 2000, { interestAccrualStatus: 'ACCRUES', interestTypeCode: 'LEGAL_3095', interestStartDate: day(FILING), ...finality });

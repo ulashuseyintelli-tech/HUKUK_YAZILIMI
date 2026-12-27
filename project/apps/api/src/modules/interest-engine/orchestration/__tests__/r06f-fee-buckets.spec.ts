@@ -41,6 +41,36 @@ describe('K-05: masraf ve fer\'i mahsuba girer', () => {
     expect(result.allocations!.map((s) => s.allocations[0].category)).toEqual(['INTEREST']);
   });
 
+  describe('masraf günü yazılmamışsa kayıt günü yerine geçmez', () => {
+    const undated = (extra: Record<string, unknown> = {}) => feri('m1', 'EXPENSE', 500, { createdAt: day('2025-01-12'), description: 'Tebligat', ...extra });
+    const run = (item: Record<string, unknown>, paidOn: string, asOf = '2026-01-11') =>
+      balance({ items: [principal('p1', 10000, '2025-01-01'), item], payments: [payment('o1', paidOn, 500)] }, asOf);
+
+    it('kayıttan önce ödeme varsa hesap durur ve gün istenir', async () => {
+      const raw = await run(undated(), '2025-01-11');
+      expect(raw.currencyResults).toEqual([expect.objectContaining({ result: null, skippedReason: 'INTEREST_UNRESOLVED', grossPrincipal: 10000, unsimulatedPrincipal: 0 })]);
+      expect(raw.unsimulatedPrincipals).toMatchObject([{ claimItemId: 'm1', amount: 500, reasonCode: 'FEE_DAY_MISSING' }]);
+      expect(raw.diagnostics.fatal.map((d) => d.code)).toContain('INTEREST_UNRESOLVED');
+      expect(raw.diagnostics.perCurrency).toContainEqual(expect.objectContaining({ code: 'FEE_DAY_MISSING', message: expect.stringContaining('Tebligat') }));
+    });
+
+    it('günü yazılınca ödeme masrafa gider: 10.000 + 375 gün × 10 = 13.750', async () => {
+      expect(only(await run(undated({ issueDate: day('2025-01-10') }), '2025-01-11')).totalDue).toBe(13750);
+      expect(only(await run(undated({ dueDate: day('2025-01-10') }), '2025-01-11')).totalDue).toBe(13750);
+    });
+
+    it('ödeme kayıt gününde ya da sonraysa masraf o gün zaten vardır; hesap sürer', async () => {
+      const result = only(await run(undated(), '2025-01-12', '2025-01-21'));
+      expect(result.allocations!.map((s) => s.allocations[0].category)).toEqual(['TEBLIGAT_MASRAFI']);
+    });
+
+    it('kendi faizi ödemeden önce başlayan fer\'i o gün vardır; ödeme yoksa gün aranmaz', async () => {
+      const item = undated({ ...accrues, interestStartDate: day('2025-01-05') });
+      expect(only(await run(item, '2025-01-11', '2025-01-21')).allocations![0].allocations[0].category).toBe('TEBLIGAT_MASRAFI');
+      expect(only(await balance({ items: [principal('p1', 10000, '2025-01-01'), undated()] }, '2025-01-21')).totalDue).toBe(10700);
+    });
+  });
+
   it('dövizli alacakta TL masraf ayrı satırdır; para birimleri toplanmaz', async () => {
     const raw = await balance({ items: [principal('p1', 1000, '2025-01-01', { currency: 'EUR', interestTypeCode: 'CONTRACTUAL', interestRate: 10,
       interestRateSchedule: [{ kind: 'AKDI', currency: 'EUR', validFrom: '2025-01-01', validTo: null, annualRatePercent: 10, sourceReference: 'Sentetik sözleşme m.4' }] }), cost('m1', 300, '2025-01-01')] }, '2025-01-21');

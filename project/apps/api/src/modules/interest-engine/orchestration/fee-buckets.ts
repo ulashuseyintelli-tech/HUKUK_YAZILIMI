@@ -6,12 +6,14 @@
  * aynı kural). Belirlenmemişse kalem yine bakiyededir ama faiz işlemez ve "faiz dayanağı belirlenmedi" uyarısı taşır; bu,
  * hukuken faizsiz olduğu anlamına GELMEZ.
  *
+ * Günü yazılmamış kalemden önce ödeme varsa ödemenin o kaleme sayılıp sayılmayacağı bilinmez: o para biriminin bakiyesi durur.
+ *
  * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance() → asıl alacağı olan dosya.</remarks>
  */
-import type { ClaimItemInput, ClaimItemProjectionSource } from '../assembler/claim-bucket-assembler';
+import type { ClaimItemInput, ClaimItemProjectionSource, PrincipalCarryItem } from '../assembler/claim-bucket-assembler';
 import { classifyCurrency } from '../calc-prep/currency-grouper';
 import { INTEREST_DAY_RULE } from '../calc-prep/day-rule';
-import { InterestTypeCode, type ClaimBucket } from '../types/domain.types';
+import { InterestTypeCode, type ClaimBucket, type Payment } from '../types/domain.types';
 import { finalizationDaysOf, resolvePrincipalFreeInterestBucket } from './principal-free-interest';
 
 /** Bakiyeyle birlikte dönen, kaleme ait uyarı (sade Türkçe). */
@@ -34,22 +36,49 @@ const REASONS: Record<string, string> = {
   FIXED_RATE_REQUIRED: 'sözleşme oranı yazılmamış',
 };
 
+/**
+ * Kalemin borca girdiği gün. Yazılı değilse kayıt günü onun yerine geçmez; yalnız kalemin en geç hangi gün var olduğunu
+ * gösterir (kayıt günü ya da daha erken başlayan kendi faizi).
+ */
+export function feeDayOf(input: ClaimItemInput): { bornOn?: string; knownBy?: string } {
+  const bornOn = input.issueDate ?? input.dueDate;
+  if (bornOn) return { bornOn };
+  const accruesFrom = input.interestAccrualStatus === 'ACCRUES' ? input.interestStartDate : null;
+  const [knownBy] = [input.recordedOn, accruesFrom].filter((day): day is string => day != null).sort();
+  return knownBy ? { knownBy } : {};
+}
+
+/**
+ * Günü yazılmamış kalem, bilinen ilk gününden önceki ödemeyle karşılaşınca verilen ileti.
+ *
+ * <remarks>Çağrıldığı yerler: buildFeeBuckets(); applyPaymentConversions().</remarks>
+ */
+export const feeDayMissingMessage = (label: string, paymentDay: string): string =>
+  `${label}: kalemin günü yazılmamış, ${paymentDay.split('-').reverse().join('.')} günlü ödeme ise kalem sisteme girilmeden önce alınmış. ` +
+  'Ödemenin bu kaleme mi, faize ve anaparaya mı sayılacağı bilinmiyor; kalemin gününü yazın, bakiye o zamana kadar hesaplanmaz.';
+
 const isInterestBearing = (item: ClaimItemInput): boolean => item.interestAccrualStatus !== 'NO_INTEREST';
 
 export function buildFeeBuckets(
   items: readonly ClaimItemProjectionSource[],
   inputById: ReadonlyMap<string, ClaimItemInput>,
-  ctx: { filingDay: string | null; asOfDate: string; finalizationDays: readonly string[] },
-): { buckets: ClaimBucket[]; warnings: ComponentWarning[] } {
+  ctx: { filingDay: string | null; asOfDate: string; finalizationDays: readonly string[]; payments: readonly Payment[] },
+): { buckets: ClaimBucket[]; warnings: ComponentWarning[]; undated: PrincipalCarryItem[] } {
   const buckets: ClaimBucket[] = [];
   const warnings: ComponentWarning[] = [];
+  const undated: PrincipalCarryItem[] = [];
   for (const source of items) {
     const input = inputById.get(source.sourceItemId);
     const { currency, blockedReason } = classifyCurrency(source.currency);
     // Tutarı ya da para birimi geçersiz kalem ücret projeksiyonunda kendi engeliyle görünür
     if (!input || source.sourceStatus !== 'AVAILABLE' || blockedReason) continue;
     const label = input.description?.trim() || source.itemType;
-    const bornOn = input.issueDate ?? input.dueDate ?? input.recordedOn ?? undefined;
+    const { bornOn, knownBy } = feeDayOf(input);
+    const earlier = knownBy && ctx.payments.find((payment) => payment.currency === currency && payment.date < knownBy);
+    if (earlier) {
+      undated.push({ claimItemId: input.id, amount: source.amount, currency, kind: 'UNRESOLVED', reasonCode: 'FEE_DAY_MISSING' });
+      warnings.push({ claimItemId: input.id, currency, code: 'FEE_DAY_MISSING', message: feeDayMissingMessage(label, earlier.date) });
+    }
     const base = {
       id: source.sourceItemId,
       amount: source.amount,
@@ -83,7 +112,7 @@ export function buildFeeBuckets(
     const pending = reasonCode === 'START_DATE_AFTER_AS_OF';
     buckets.push({
       ...base,
-      startDate: startDate ?? bornOn ?? ctx.filingDay ?? ctx.asOfDate,
+      startDate: startDate ?? bornOn ?? knownBy ?? ctx.filingDay ?? ctx.asOfDate,
       interestType: pending ? (interestTypeCode as InterestTypeCode) : InterestTypeCode.LEGAL_3095,
       nonAccruing: pending ? 'STARTS_AFTER_AS_OF' : isInterestBearing(input) ? 'NO_INTEREST_BASIS' : 'NO_INTEREST_DECLARED',
     });
@@ -96,5 +125,5 @@ export function buildFeeBuckets(
       });
     }
   }
-  return { buckets, warnings };
+  return { buckets, warnings, undated };
 }

@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { resolveTestDatabaseUrl } from '../../../../../test/test-db-env';
 import { RateProviderService } from '../../rates/rate-provider.service';
 import { CaseBalanceService } from '../case-balance.service';
-import { day, engine, rate } from './r06f-balance.fixture';
+import { day, engine, feri, payment, principal, rate } from './r06f-balance.fixture';
 import { R06F_SCENARIOS, type R06fScenario } from './r06f-scenarios.fixture';
 import { expectScenario } from './r06f-scenarios.assert';
 
@@ -71,6 +71,34 @@ describeWithDisposableDb('R06f on durum — PostgreSQL', () => {
     expectScenario(await service.computeCaseBalance(tenantId, caseId, s.asOf), s);
     // Hesap yazmaz
     expect(await prisma.claimItem.findMany({ where: { caseId }, orderBy: { id: 'asc' } })).toEqual(before);
+  });
+
+  it('inceleme bulguları: günü yazılmamış masraf, hangi alacağa ait olduğu yazılmamış kayıtlı faiz, masraflı dosyada kur', async () => {
+    const run = async (s: Pick<R06fScenario, 'items' | 'payments' | 'caseDate' | 'asOf'>) => {
+      const { tenantId, caseId } = await store({ name: '', periods: [], expected: { totalInterest: 0, totalDue: 0 }, ...s });
+      return new CaseBalanceService(prisma as never, new RateProviderService(prisma as never), engine()).computeCaseBalance(tenantId, caseId, s.asOf);
+    };
+    const asil = (id: string, amount: number, from: string) => principal(id, amount, from, { interestStartDateProvenance: 'DOCUMENT_DUE_DATE' });
+    const codes = (raw: Awaited<ReturnType<typeof run>>) => raw.diagnostics.perCurrency.map((d) => d.code);
+    const cost = (extra: Record<string, unknown>) => feri('m1', 'EXPENSE', 300, extra);
+
+    // M-1: kayıt günü (12.01) ödemeden (11.01) sonra, masraf günü yok
+    const undated = await run({ items: [asil('p1', 1000, '2025-01-01'), cost({ createdAt: day('2025-01-12') })], payments: [payment('o1', '2025-01-11', 300)], asOf: '2025-01-21' });
+    expect(undated.currencyResults).toEqual([expect.objectContaining({ result: null, skippedReason: 'INTEREST_UNRESOLVED' })]);
+    expect(codes(undated)).toContain('FEE_DAY_MISSING');
+
+    // M-2 / M-4
+    const recorded = (extra = {}) => feri('i1', 'INTEREST', 300, { interestAccrualStatus: 'UNKNOWN', ...extra });
+    const two = await run({ caseDate: '2025-02-01', items: [asil('p1', 10000, '2025-01-02'), asil('p2', 20000, '2025-01-02'), recorded()], asOf: '2025-02-11' });
+    expect(two.currencyResults[0].result!.totalInterest).toBe(600);
+    expect(codes(two)).toContain('RECORDED_INTEREST_CLAIM_UNKNOWN');
+    const cancelled = await run({ caseDate: '2025-02-01', items: [asil('p1', 10000, '2025-01-02'), recorded({ status: 'CANCELLED' })], asOf: '2025-02-11' });
+    expect(codes(cancelled)).toContain('RECORDED_INTEREST_NOT_CLAIMED');
+
+    // M-3: 10.300 TL = 300 TL masraf + 250 USD
+    const usd = R06F_SCENARIOS[R06F_SCENARIOS.length - 1];
+    const split = await run({ items: [...usd.items, cost({ issueDate: day('2025-01-01') })], payments: [payment('o1', '2025-01-11', 10_300)], asOf: '2025-01-21' });
+    expect(split.currencyResults.map((r) => [r.currency, r.result!.totalDue]).sort()).toEqual([['TRY', 0], ['USD', 751.75]]);
   });
 
   it('veritabanı kısıtı: çizelge ve çevrim kaydı boş dizi ya da dizi olmayan değer olamaz', async () => {

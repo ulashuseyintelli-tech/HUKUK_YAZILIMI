@@ -557,6 +557,8 @@ describeIf('W0.3 Diagnostic Dual Mode — DB-gated', () => {
         demandedAmount: 12.34,
         amount: 12.34,
         currency: 'TRY',
+        // Günü yazılmamış ücret, kayıttan önceki ödemeyle bakiyeyi durdurur; bu test ücret projeksiyonunu sınar
+        issueDate: new Date(`${def.domainInput.asOfDate}T00:00:00.000Z`),
       },
     });
 

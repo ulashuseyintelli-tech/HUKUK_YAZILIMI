@@ -2,7 +2,8 @@
  * R06 faiz MOTOR — alacağa bağlı, kaynağı yazılı oran çizelgesi; döviz oranı (K-21, karar 11); TBK / TTK uyarıları (K-26).
  * Elle hesap: 1.000 anapara, %36,5 → günde 1,00; %18,25 → günde 0,50. Dosyalar sentetiktir.
  */
-import { balance, payment, principal, rate } from './r06f-balance.fixture';
+import { convertPayment } from '../../calc-prep/claim-rate-records';
+import { balance, day, feri, payment, principal, rate } from './r06f-balance.fixture';
 
 const SOURCE = 'Sentetik sözleşme m.4';
 const row = (kind: string, validFrom: string, validTo: string | null, annualRatePercent: number, currency = 'TRY') =>
@@ -44,6 +45,16 @@ describe('sözleşme oran çizelgesi: akdi ve temerrüt ayrı', () => {
     expect(without.currencyResults[0].result!.totalInterest).toBe(5);
   });
 
+  it('çizelge yazılıysa tek oran alanı aranmaz (asıl alacak ve fer\'i)', async () => {
+    const rows = [row('TEMERRUT', '2025-01-01', null, 36.5)];
+    const fee = feri('v1', 'ATTORNEY_FEE', 1000, { interestAccrualStatus: 'ACCRUES', interestTypeCode: 'CONTRACTUAL', interestRate: null,
+      interestStartDate: day('2025-01-01'), interestStartDateProvenance: 'JUDGMENT_DATE', interestRateSchedule: rows });
+    const raw = await balance({ items: [contract(rows, { interestRate: null }), fee] }, '2025-01-11');
+    expect(raw.currencyResults[0].result).toMatchObject({ totalInterest: 20, totalDue: 2020 });
+    const none = await balance({ items: [contract([], { interestRate: null, interestRateSchedule: null })] }, '2025-01-11');
+    expect(none.diagnostics.assembler.map((d) => d.code)).toContain('FIXED_RATE_REQUIRED');
+  });
+
   it('bozuk çizelge sessizce atlanmaz', async () => {
     await expect(balance({ items: [contract([{ ...row('AKDI', '2025-01-01', null, 10), sourceReference: '' }])] }, '2025-01-11')).rejects.toThrow('Yazılı kaynak');
     await expect(balance({ items: [contract([row('AKDI', '2025-01-01', null, 10), row('AKDI', '2025-02-01', null, 12)])] }, '2025-01-11')).rejects.toThrow('çakışıyor');
@@ -59,6 +70,15 @@ describe('oran boşluğu kapanmış borcu durdurmaz', () => {
     const raw = await run(1010);
     expect(raw.currencyResults[0].result).toMatchObject({ totalInterest: 10, totalDue: 0 });
     expect(segments(raw)).toEqual([['2025-01-01', '2025-01-11', 10, 0.365, 10, undefined, expect.any(String)]]);
+  });
+
+  it('faizi yarım kuruşun altında kalan ama ödenmemiş fer\'i kapanmış sayılmaz: hesap durur', async () => {
+    const raw = await balance({
+      items: [principal('p1', 1000, '2025-01-10'), feri('v1', 'ATTORNEY_FEE', 10, { interestAccrualStatus: 'ACCRUES', interestTypeCode: 'LEGAL_3095',
+        interestStartDate: day('2025-01-10'), interestStartDateProvenance: 'JUDGMENT_DATE', issueDate: day('2025-01-12') })],
+      payments: [payment('o1', '2025-01-10', 1000)], rates: [rate('l', '2024-01-01', '2025-01-10', 9)],
+    }, '2025-03-01');
+    expect(raw.currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
   });
 
   it('bir kuruş kalmışsa hesap durur', async () => {
@@ -113,6 +133,55 @@ describe('döviz: TL oranı ve kaynaksız oran uygulanmaz', () => {
       id: 't1', amount: 250, currency: 'USD', convertedFrom: { amount: 10_000, currency: 'TRY', rate: 40, rateDate: '2025-01-11', source: 'Sentetik kur bülteni' },
     })]);
     expect(codes(raw)).toContain('PAYMENT_CONVERTED');
+  });
+
+  describe('kur yazılı ödeme önce kendi para birimindeki masrafı kapatır', () => {
+    const conversion = { paymentId: 't1', paymentCurrency: 'TRY', rateDate: '2025-01-11', rate: 40, sourceReference: 'Sentetik kur bülteni' };
+    const claim = (extra = {}) => usd({ interestTypeCode: 'MEVDUAT_USD_KAMU', interestRateSchedule: bank, paymentConversions: [conversion], ...extra });
+    const cost = (extra: Record<string, unknown> = { issueDate: day('2025-01-01') }) => feri('m1', 'EXPENSE', 300, extra);
+    const of = (raw: Awaited<ReturnType<typeof balance>>, currency: string) => raw.currencyResults.find((r) => r.currency === currency)!;
+
+    it('ödeme masrafa yetiyorsa çevrilmez', async () => {
+      const raw = await balance({ items: [claim(), cost()], payments: [payment('t1', '2025-01-11', 300)] }, '2025-01-21');
+      expect(of(raw, 'TRY').result!.totalDue).toBe(0);
+      expect(of(raw, 'USD').result).toMatchObject({ totalInterest: 2, totalDue: 1002 });
+      expect(raw.paymentsInScope).toEqual([{ id: 't1', date: '2025-01-11', amount: 300, currency: 'TRY' }]);
+    });
+
+    it('yalnız artan çevrilir: 10.300 TL → 300 TL masraf + 10.000 / 40 = 250 USD', async () => {
+      const raw = await balance({ items: [claim(), cost()], payments: [payment('t1', '2025-01-11', 10_300)] }, '2025-01-21');
+      expect(of(raw, 'TRY').result!.totalDue).toBe(0);
+      expect(of(raw, 'USD').result).toMatchObject({ totalInterest: 1.75, totalDue: 751.75 });
+      expect(raw.paymentsInScope).toHaveLength(2);
+      expect(raw.paymentsInScope).toEqual(expect.arrayContaining([
+        { id: 't1', date: '2025-01-11', amount: 300, currency: 'TRY' },
+        expect.objectContaining({ id: 't1', amount: 250, currency: 'USD', convertedFrom: expect.objectContaining({ amount: 10_000, currency: 'TRY', rate: 40 }) }),
+      ]));
+      expect(of(raw, 'USD').result!.policyWarnings.find((w) => w.code === 'PAYMENT_CONVERTED')!.message).toContain('300 TRY');
+    });
+
+    it('masraf bir kez kapanır; ikinci ödeme bütünüyle çevrilir', async () => {
+      const second = { ...conversion, paymentId: 't2', rateDate: '2025-01-12' };
+      const raw = await balance({ items: [claim({ paymentConversions: [second, conversion] }), cost()], payments: [payment('t2', '2025-01-12', 4000), payment('t1', '2025-01-11', 300)] }, '2025-01-21');
+      expect(raw.paymentsInScope!.map((x) => [x.id, x.currency, x.amount])).toEqual([['t1', 'TRY', 300], ['t2', 'USD', 100]]);
+    });
+
+    it('ödemeden sonra doğan masraf pay almaz; günü bilinmeyen masraf varsa iki para biriminde de durur', async () => {
+      const later = await balance({ items: [claim(), cost({ issueDate: day('2025-01-15') })], payments: [payment('t1', '2025-01-11', 10_000)] }, '2025-01-21');
+      expect(of(later, 'TRY').result!.totalDue).toBe(300);
+      expect(of(later, 'USD').result!.totalDue).toBe(751.75);
+      const unknown = await balance({ items: [claim(), cost({ createdAt: day('2025-01-15') })], payments: [payment('t1', '2025-01-11', 10_000)] }, '2025-01-21');
+      expect(unknown.currencyResults.map((r) => r.result)).toEqual([null, null]);
+      expect(unknown.diagnostics.perCurrency.filter((d) => d.code === 'FEE_DAY_MISSING').map((d) => d.currency).sort()).toEqual(['TRY', 'USD']);
+    });
+  });
+
+  it('kur çevrimi yarım kuruşta yukarı yuvarlar: 14,44 × 41,375 = 597,455 → 597,46', () => {
+    const run = (amount: number, currency: 'TRY' | 'USD', exchange: number) =>
+      convertPayment({ id: 'o', date: '2025-01-11', amount, currency } as never, { paymentId: 'o', paymentCurrency: currency, rateDate: '2025-01-11', rate: exchange, sourceReference: 'Sentetik' }, currency === 'TRY' ? 'USD' : 'TRY')!.payment.amount;
+    expect(run(14.44, 'USD', 41.375)).toBe(597.46);
+    expect(run(10_000, 'TRY', 40)).toBe(250);
+    expect(run(0.25, 'TRY', 50)).toBe(0.01);
   });
 
   it('ödemeden sonraki kur günü kullanılmaz', async () => {

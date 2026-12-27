@@ -49,7 +49,7 @@ import {
 import { ClaimBucket, AncillaryType, InterestTypeCode, type Payment } from '../types/domain.types';
 import { caseInterestTypeChoiceRequired } from './case-principal-interest';
 import { filingDayOf, toClaimItemInput, toISO, toNum } from './claim-item-input';
-import { buildFeeBuckets, type ComponentWarning } from './fee-buckets';
+import { buildFeeBuckets, feeDayOf, type ComponentWarning } from './fee-buckets';
 import { splitRecordedInterest } from './recorded-interest';
 import { applyPaymentConversions, type ConvertedPaymentSource } from './payment-conversion';
 import { comparisonNeeds, rateWarnings } from '../calc-prep/rate-warnings';
@@ -597,13 +597,19 @@ export class CaseBalanceService {
     // keserken sonraki ödemeyi yine anaparadan düşüyordu (bakiye hiçbir tarihteki gerçek duruma karşılık gelmiyordu).
     // Filtre, ters kayıt netleşmesinden (mapPayments; ADR-014 MUST-6) SONRAKİ net ödeme listesine uygulanır; kayıt
     // değişmez, çıkarılan ödemeler ayrı bilgi olarak raporlanır.
+    const inputById = new Map(itemInputs.map((input) => [input.id, input] as [string, ClaimItemInput]));
     const conversion = applyPaymentConversions({
       payments: pay.payments.filter((payment) => payment.date <= asOfDate),
       records: itemInputs
         .filter((item) => item.status !== 'CANCELLED' && item.status !== 'WAIVED')
         .flatMap((item) => (item.paymentConversions ?? []).map((row) => ({ row, claimItemId: item.id, currency: item.currency }))),
       principalCurrencies: [...asm.buckets, ...asm.principalCarry].map((row) => row.currency),
-      components: asm.projectionItems,
+      components: asm.projectionItems.flatMap((source) => {
+        const input = inputById.get(source.sourceItemId);
+        return input && source.sourceStatus === 'AVAILABLE'
+          ? [{ label: input.description?.trim() || source.itemType, currency: source.currency, amount: source.amount, ...feeDayOf(input) }]
+          : [];
+      }),
     });
     const paymentsInScope = conversion.payments;
     // K3-L KP-7: motora giren net ödeme kümesi açıkça taşınır ("Toplam tahsilat"ın ödeme kısmı; yüz değer)
@@ -614,7 +620,7 @@ export class CaseBalanceService {
         amount: payment.amount,
         currency: payment.currency,
         ...(payment.source != null ? { source: payment.source } : {}),
-        ...(conversion.converted.has(payment.id) ? { convertedFrom: conversion.converted.get(payment.id) } : {}),
+        ...(conversion.converted.has(payment.id) && conversion.converted.get(payment.id)?.currency !== payment.currency ? { convertedFrom: conversion.converted.get(payment.id) } : {}),
       }))
       .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
     const paymentsAfterAsOf: CaseBalancePaymentAfterAsOf[] = pay.payments
@@ -629,7 +635,6 @@ export class CaseBalanceService {
       .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
 
     const filingDay = filingDayOf(caseRow.caseDate);
-    const inputById = new Map(itemInputs.map((input) => [input.id, input] as [string, ClaimItemInput]));
     const warnings: ComponentWarning[] = [...conversion.warnings];
 
     // Kesinleşmeye bağlı başlangıç, kesinleşmiş ilam kaydı ister
@@ -651,13 +656,13 @@ export class CaseBalanceService {
     });
 
     // Kayıtlı takip öncesi faiz ayrı kalemdir; motor o dönemi yeniden hesaplamaz
-    const split = splitRecordedInterest({ items: itemInputs, principals: finalPrincipals, payments: paymentsInScope, filingDay });
+    const split = splitRecordedInterest({ items: itemInputs, principals: finalPrincipals, payments: paymentsInScope, filingDay, asOfDate });
     principalCarry.push(...split.carry);
     warnings.push(...split.warnings);
     // Çevrilemeyen ödeme hangi alacağa ne kadar sayılacağı bilinmeden yok sayılmaz: dosyanın bakiyesi durur
-    if (conversion.unconverted) {
+    if (conversion.stopCode) {
       for (const bucket of split.principals) {
-        principalCarry.push({ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, kind: 'UNRESOLVED', reasonCode: 'PAYMENT_CONVERSION_REQUIRED' });
+        principalCarry.push({ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, kind: 'UNRESOLVED', reasonCode: conversion.stopCode });
       }
       split.principals.length = 0;
     }
@@ -665,9 +670,12 @@ export class CaseBalanceService {
     // Masraf ve fer'iler asıl alacağın yanında kendi kovalarıyla mahsuba girer. Asıl alacağı hiç olmayan dosya aşağıdaki
     // ayrı döküm yolunda kalır (NO_PRINCIPAL_BASIS / ödemeliyse NO_BUCKETS).
     const componentBuckets: ClaimBucket[] = [...split.recorded];
+    // Günü yazılmamış masraf / fer'i ile ondan önceki ödeme: o para biriminde mahsup sırası kurulamaz
+    const undatedFees: PrincipalCarryItem[] = [];
     if (asm.buckets.length > 0 || asm.principalCarry.length > 0) {
-      const fees = buildFeeBuckets(asm.projectionItems, inputById, { filingDay, asOfDate, finalizationDays });
+      const fees = buildFeeBuckets(asm.projectionItems, inputById, { filingDay, asOfDate, finalizationDays, payments: paymentsInScope });
       componentBuckets.push(...fees.buckets);
+      undatedFees.push(...fees.undated);
       warnings.push(...fees.warnings);
     }
 
@@ -759,6 +767,11 @@ export class CaseBalanceService {
       // değildir. Currency kanıtı korunur; case-level fatal blocker aşağıda tekil taşınır.
       if (group.buckets.length === 0) {
         currencyResults.push({ currency: group.currency, result: null, skippedReason: 'NO_BUCKETS', grossPrincipal: 0 });
+        continue;
+      }
+
+      if (undatedFees.some((fee) => fee.currency === group.currency)) {
+        currencyResults.push({ currency: group.currency, result: null, skippedReason: 'INTEREST_UNRESOLVED', grossPrincipal, unsimulatedPrincipal: 0 });
         continue;
       }
 
@@ -920,6 +933,7 @@ export class CaseBalanceService {
     // K3-L TK-2: oran kapsaması eksik kovalar da faizi çözülemeyen anapara olarak taşınır (tek liste, kararlı sıra)
     const unsimulated = [
       ...principalCarry,
+      ...undatedFees,
       ...rateUncovered.map((bucket) => ({
         claimItemId: bucket.claimItemId,
         amount: bucket.amount,
@@ -1135,7 +1149,7 @@ export class CaseBalanceService {
   }
 
   /**
-   * Oransız dönem, alacağın aslı ve faizi o güne kadar tamamen ödenmişse bakiyeyi etkilemez: kovanın faizi ilk oransız günde
+   * Oransız dönem, alacağın aslı, masrafı / fer'isi ve faizi o güne kadar tamamen ödenmişse bakiyeyi etkilemez: kovanın faizi ilk oransız günde
    * bitirilir. Ödenmemiş en küçük tutar varsa kova değişmez ve hesap oran eksikliğiyle durur.
    */
   private endPaidBeforeRateGap(
@@ -1157,7 +1171,8 @@ export class CaseBalanceService {
       { caseId, claimBuckets: before, payments: paid, asOfDate: gapDay, mode: CalculationMode.PREVIEW, options: DEFAULT_OPTIONS },
       rates, now, DEFAULT_INTERPRETATION_PROFILE_ID,
     ).finalDebtStates ?? [];
-    const closed = (id: string) => states.some((state) => state.claimId === id && state.principal === 0 && state.accruedInterest === 0);
+    const closed = (id: string) => states.some((state) => state.claimId === id
+      && [state.principal, state.accruedInterest, ...Object.values(state.costs), ...Object.values(state.ancillaries)].every((left) => !left));
     return buckets.map((bucket) => (firstGap.has(bucket.id) && closed(bucket.id) ? { ...bucket, endDate: gapDay } : bucket));
   }
 
