@@ -9,7 +9,7 @@ import { UyapDocumentService } from './uyap-document.service';
 import { ExportResultDto } from './dto/uyap-export.dto';
 import { DueCanonicalViewUnsafeError, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
 import { findCaseOutputBlock, findIlamRecordWarning } from '../template-engine/case-output-boundary';
-import { INTEREST_RATE_UNVERIFIED_MESSAGE, interestUndecidedMessage } from '../template-engine/interest-rate-gate';
+import { INTEREST_OUTSIDE_MESSAGE, INTEREST_RATE_UNVERIFIED_MESSAGE, interestUndecidedMessage } from '../template-engine/interest-rate-gate';
 import { MIXED_INTEREST_PENDING_MESSAGE } from '../template-engine/split-interest-sentence';
 import { compareInterestClaims, interestDay, interestDifferenceMessage, interestRateOf, type InterestDifference } from '../template-engine/takip-talebi-interest-parity';
 import { isPrincipalClaimType, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
@@ -301,6 +301,7 @@ export class UyapExportService {
       }));
       const undecided = claim.undecided ?? []; // soru 69-A
       const rateUnverified = undecided.length === 0 && claim.demanded && claim.rate === null; // soru 6-A: oran yokken fark listesi anlamsızdır
+      if (claim.outsideItems) errors.push(INTEREST_OUTSIDE_MESSAGE);
       if (undecided.length > 0) errors.push(interestUndecidedMessage(undecided));
       farklar = rateUnverified || undecided.length > 0 ? [] : compareInterestClaims(claim, lines, UYAP_MAPPED_INTEREST_TYPES);
       if (rateUnverified) errors.push(INTEREST_RATE_UNVERIFIED_MESSAGE);

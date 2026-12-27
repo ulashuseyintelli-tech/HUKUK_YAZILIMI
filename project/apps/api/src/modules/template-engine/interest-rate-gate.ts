@@ -67,6 +67,22 @@ export function interestUndecidedError(labels: readonly string[]): BadRequestExc
   return new BadRequestException({ code: INTEREST_UNDECIDED_CODE, message: interestUndecidedMessage(labels), kalemler: [...labels] });
 }
 
+/** Kalem kaydı üretmeyen alacak satırının (nafaka taksiti) faizi: belge kalem kayıtlarından kurulduğunda satır belgeye girmez. */
+export const INTEREST_OUTSIDE_CODE = 'FAIZLI_SATIR_BELGEYE_GIRMIYOR';
+export const INTEREST_OUTSIDE_MESSAGE =
+  'Dosyada faiz bilgisi yazılı bir nafaka satırı var; bu satır alacak kalemi olmadığından belgeye girmez ve faiz isteği düşerdi. Belge üretilmedi. Nafaka alacağını faiz durumuyla birlikte alacak kalemi olarak ekleyip satırdaki faiz bilgisini kaldırın.';
+
+export function interestOutsideError(): BadRequestException {
+  return new BadRequestException({ code: INTEREST_OUTSIDE_CODE, message: INTEREST_OUTSIDE_MESSAGE });
+}
+
+/** Faiz talebi hiçbir yolda sessizce düşmez (owner talimatı 27.12.2026): satırda tür, oran ya da başlangıç günü varsa faiz istenmiştir. */
+export function hasInterestOnlyInDues(
+  dues: readonly { type: string; interestType?: unknown; interestTypeCode?: unknown; interestRate?: unknown; interestStartDate?: unknown }[],
+): boolean {
+  return dues.some((due) => due.type === 'NAFAKA' && Boolean(due.interestType || due.interestTypeCode || due.interestRate != null || due.interestStartDate));
+}
+
 /**
  * Belge faiz isteği (cümle ya da faiz bölümü) taşır mı? Ödeme / icra emrinin metin biçimleri taşımaz. Faiz isteyen belge, oran
  * yazmasa da oran doğrulanana kadar durur: senet / çek metni ile öteki biçimler aynı davranır (owner kararı 27.12.2026, soru 54-A).

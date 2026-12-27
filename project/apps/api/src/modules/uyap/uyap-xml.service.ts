@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, Logger, NotFoundException, Optional } 
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
 import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary';
-import { interestRateUnverifiedError, interestUndecidedError, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
+import { interestRateUnverifiedError, interestOutsideError, interestUndecidedError, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
 import { mixedInterestPendingError } from '../template-engine/split-interest-sentence';
 import { compareInterestClaims, interestDay, interestDifferenceMessage, lacksUyapRate, interestRateOf } from '../template-engine/takip-talebi-interest-parity';
 import { isPrincipalClaimType, isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
@@ -1126,6 +1126,7 @@ export class UyapXmlService {
         ? [{ itemType: 'PRINCIPAL', amount: caseRecord.principalAmount, currency: caseRecord.currency }]
         : [];
     const claim = await this.templateEngine.getTakipTalebiInterestClaim(caseRecord.id, tenantId);
+    if (claim.outsideItems) throw interestOutsideError();
     if (claim.undecided?.length) throw interestUndecidedError(claim.undecided); // soru 69-A
     if (claim.demanded && claim.rate === null) throw interestRateUnverifiedError(); // soru 6-A
     const differences = compareInterestClaims(
@@ -1178,6 +1179,7 @@ export class UyapXmlService {
   ): BadRequestException {
     return new BadRequestException({
       error: 'UYAP_NUMERIC_INTEREST_PROJECTION_FAILED',
+      message: 'Bir alacak kaleminin faiz bilgisi (tür, oran, başlangıç günü ya da dayanağı) UYAP biçimine eksiksiz yazılamıyor. Faiz isteği düşeceği için dosya oluşturulmadı; alacak kaleminin faiz bilgisini tamamlayın.',
       claimItemId: result.claimItemId,
       canonicalCode: result.canonicalCode,
       legacyInterestType: result.legacyInterestType,

@@ -41,6 +41,8 @@ import { hasPendingInterestDeclaration } from './case-output-boundary';
 import {
   interestRateUnverifiedError,
   interestDeclarationPendingError,
+  hasInterestOnlyInDues,
+  interestOutsideError,
   interestUndecidedError,
   isInterestDemanded,
   printsInterestDemand,
@@ -202,6 +204,8 @@ export interface TemplateData {
   interestInfo: { type: 'YASAL' | 'TICARI' | 'CUSTOM'; rate?: number; description: string; variableRate: boolean; demanded?: boolean };
   /** Faiz istenip istenmediği yazılmamış yan alacakların tür adları (soru 69-A); takip talebi ve UYAP çıktısı durur. */
   undecidedInterest?: string[];
+  /** Faizi yazılı nafaka satırı kalem kaydı olmadığından belgeye girmiyor; takip talebi ve UYAP çıktısı durur. */
+  interestOutsideItems?: boolean;
   /** Yalnız karma dosyada: faizli ve faizsiz kısmın ayrı hesabı (soru 53-A). */
   interestSplit?: SplitInterestDemand;
   caseType: string;
@@ -577,6 +581,7 @@ export class TemplateEngineService {
       accruesInterest: item.accruesInterest,
     }));
     const undecidedInterest = undecidedInterestLabels(demandItems);
+    const interestOutsideItems = hasClaimItemRecords && hasInterestOnlyInDues(caseRecord.dues ?? []);
     const interestSplit = splitInterestDemand(demandItems.map((item, index) => ({ ...item, amount: claimItems[index].amount })));
     let interestDemanded = isInterestDemanded(demandItems);
 
@@ -689,6 +694,7 @@ export class TemplateEngineService {
       if (document && printsInterestDemand(document.type, document.format)) throw interestDeclarationPendingError();
       interestDemanded = !document; // UYAP karşılaştırması da beyan sonuçlanana kadar faizsiz sayılmaz
     }
+    if (document && interestOutsideItems && printsInterestDemand(document.type, document.format)) throw interestOutsideError();
     if (document && undecidedInterest.length > 0 && printsInterestDemand(document.type, document.format)) throw interestUndecidedError(undecidedInterest); // soru 69-A
     const interestInfo = interestDemanded ? await this.determineInterestInfo(caseRecord) : NO_INTEREST_DEMAND;
     if (document && interestDemanded && interestInfo.rate === undefined && printsInterestDemand(document.type, document.format)) {
@@ -793,6 +799,7 @@ export class TemplateEngineService {
       interestInfo,
       ...(undecidedInterest.length > 0 ? { undecidedInterest } : {}),
       ...(interestSplit ? { interestSplit } : {}),
+      ...(interestOutsideItems ? { interestOutsideItems } : {}),
       caseType: caseRecord.type || 'ILAMSIZ', 
       subCategory: caseRecord.subCategory || 'GENEL', 
       executionPath: caseRecord.executionPath || 'HACIZ',
@@ -830,6 +837,7 @@ export class TemplateEngineService {
     return {
       demanded: data.interestInfo.demanded !== false,
       undecided: data.undecidedInterest ?? [],
+      ...(data.interestOutsideItems ? { outsideItems: true } : {}),
       awaitsSplitSentence: Boolean(data.interestSplit) && !splitInterestSentenceApproved(),
       type: data.interestInfo.type,
       rate: data.interestInfo.rate ?? null,

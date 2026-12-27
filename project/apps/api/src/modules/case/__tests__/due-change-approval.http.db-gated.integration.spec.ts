@@ -45,7 +45,7 @@ const AS_OF = '2026-01-10';
  * kullanmaz. Due'nun türü / tutarı değişmeden UYAP `tur` ve tutarı değişmez.
  */
 const uyapKalemi = (due: unknown): { tur: string; tutar: number } =>
-  (new UyapCaseMapperService(undefined as never) as any).mapDuesToAlacakKalemleri([due])[0];
+  (new UyapCaseMapperService(undefined as never) as any).mapDuesToAlacakKalemleri([{ interestStartDate: new Date(AS_OF), ...Object.fromEntries(Object.entries(due as object).filter(([, v]) => v !== null)) }])[0]; // faiz günü eksik satır yazılmaz (27.12.2026)
 
 class DbUserIdentityGuard implements CanActivate {
   constructor(private readonly db: () => PrismaClient) {}
