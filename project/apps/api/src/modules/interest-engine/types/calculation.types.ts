@@ -266,6 +266,7 @@ export function generateInputHash(request: CalculationRequest, interpretationPro
         ancillaries: normMap(c.ancillaries),
         // Yokken undefined → JSON'dan düşer; bu alanları taşımayan eski girdinin özeti değişmez
         ibrazTarihi: c.ibrazTarihi,
+        priorityDate: c.priorityDate,
         endDate: c.endDate,
         nonAccruing: c.nonAccruing,
         component: c.component,

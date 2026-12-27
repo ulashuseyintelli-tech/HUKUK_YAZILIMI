@@ -5,16 +5,20 @@
  *   gününden başlatır. Aynı dönem iki kez sayılmaz.
  * - Kayıt iptal ya da feragat edilmişse tutar eklenmez ama takip öncesi dönem motordan geri de alınmaz (belgelerdeki
  *   `hasRecordedInterestBeforeFiling` ile aynı kural); hesaplanmayan dönem uyarıyla söylenir.
- * - Kayıt hangi asıl alacağa ait olduğunu taşımaz. Takipten önce işleyen birden çok alacak varsa ya da kayıtların dönemi
- *   alacağın başlangıcından takip gününe kadar boşluk bırakıyorsa hesap sürer, uyarı verilir.
- * - Sınır kayıttan anlaşılamıyorsa (takip günü yok, dönem takipten sonraya taşıyor, dönemler çakışıyor, takipten önce ödeme
- *   var, hesap günü takipten önce ve kayıt o güne kadar bitmiyor) hesap durur; tahmin yapılmaz.
+ * - Kayıt hangi asıl alacağa ait olduğunu taşımaz. Kayıtların ait olabileceği birden çok alacak varsa ya da kayıtların
+ *   dönemi alacağın başlangıcından takip gününe kadar boşluk bırakıyorsa hesap sürer, uyarı verilir.
+ * - Sınır kayıttan anlaşılamıyorsa (takip günü yok, dönem takipten sonraya taşıyor, dönemler çakışıyor ya da birden çok
+ *   kaydın birinde dönem yok, yazılı başlangıç kayıtlı dönemin içinde, takipten önce ödeme var, hesap günü takipten önce ve
+ *   kayıt o güne kadar bitmiyor) hesap durur; tahmin yapılmaz.
+ * - İşlemiş faize ayrıca faiz istenmişse istem yok sayılmaz, hesap durur (TBK m.121).
+ * - Başlangıcı takip gününe alınan alacağın mahsup sırası asıl başlangıcına göre kalır (`priorityDate`).
  * - Kayıt yoksa asıl alacağın yazılı başlangıcı geçerlidir. Takipten önceki başlangıcın dayanağı seçilmemişse hesap sürer,
  *   avukat incelemesi için uyarı verilir.
  *
  * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance().</remarks>
  */
 import type { ClaimItemInput, PrincipalCarryItem } from '../assembler/claim-bucket-assembler';
+import { classifyClaimItemType } from '../classification/claim-item-classifier';
 import { classifyCurrency } from '../calc-prep/currency-grouper';
 import { INTEREST_DAY_RULE } from '../calc-prep/day-rule';
 import { InterestTypeCode, type ClaimBucket, type Payment } from '../types/domain.types';
@@ -29,6 +33,10 @@ const STOPS = {
   RECORDED_INTEREST_FILING_DATE_MISSING: 'Kayıtlı takip öncesi faiz var ama takip günü kayıtlı değil; faizin hangi günden devam edeceği bilinmiyor.',
   RECORDED_INTEREST_PERIOD_AFTER_FILING: 'Takip öncesi faiz kaydının dönemi takip gününden sonraya taşıyor; aynı dönem iki kez sayılabilir. Kaydın dönemini düzeltin.',
   RECORDED_INTEREST_PERIODS_OVERLAP: 'Takip öncesi faiz kayıtlarının dönemleri çakışıyor; aynı dönem iki kez istenmiş olabilir. Kayıtları düzeltin.',
+  RECORDED_INTEREST_PERIOD_UNKNOWN: 'Birden çok takip öncesi faiz kaydı var ve en az birinin dönemi yazılmamış; aynı dönem iki kez istenmiş olabilir. Kayıtların başlangıç ve bitiş günlerini yazın.',
+  RECORDED_INTEREST_START_INSIDE_PERIOD: 'Alacağın yazılı faiz başlangıcı, takip öncesi faiz kaydının döneminin içinde; aynı dönemin faizi iki kez istenmiş olabilir. Başlangıcı ya da kaydın dönemini düzeltin.',
+  RECORDED_INTEREST_BEARS_INTEREST: 'İşlemiş faiz kaydına ayrıca faiz istenmiş. Temerrüt faizine faiz işletilmez; işlemiş akdi faize de ancak avukatın dayanak seçimiyle işletilir (TBK m.121) ve bu seçim için kayıt alanı yok. Kaydın faiz durumunu kaldırın.',
+  RECORDED_INTEREST_CURRENCY_WITHOUT_PRINCIPAL: 'Takip öncesi faiz kaydının para biriminde asıl alacak yok; kayıt hesaba katılmadı. Kaydın para birimini düzeltin ya da asıl alacağı ekleyin.',
   RECORDED_INTEREST_AFTER_AS_OF: 'Hesap günü takip gününden önce; kayıtlı takip öncesi faizin ne kadarının o güne ait olduğu bilinmiyor. Takip gününü ya da sonrasını seçin.',
   PAYMENT_BEFORE_FILING_WITH_RECORDED_INTEREST: 'Takipten önce ödeme ve kayıtlı takip öncesi faiz birlikte var; ödemenin kayıtlı faizden düşülüp düşülmediği bilinmiyor.',
 } as const;
@@ -38,6 +46,8 @@ export interface RecordedInterestSplit {
   principals: ClaimBucket[];
   recorded: ClaimBucket[];
   carry: PrincipalCarryItem[];
+  /** Para biriminde asıl alacak bulunmayan kayıtlar: o para biriminin bakiyesi durur. */
+  orphans: PrincipalCarryItem[];
   warnings: ComponentWarning[];
 }
 
@@ -49,11 +59,26 @@ export function splitRecordedInterest(input: {
   asOfDate: string;
 }): RecordedInterestSplit {
   const { filingDay, asOfDate } = input;
-  const out: RecordedInterestSplit = { principals: [], recorded: [], carry: [], warnings: [] };
+  const out: RecordedInterestSplit = { principals: [], recorded: [], carry: [], orphans: [], warnings: [] };
   const inputById = new Map(input.items.map((item) => [item.id, item] as [string, ClaimItemInput]));
   const allRecords = input.items.filter(
     (item) => (item.itemType === 'INTEREST' || item.itemType === 'PRE_INTEREST') && !item.isVirtual && amountOf(item) > 0,
   );
+
+  // Faizi çözülemediği için kovası kurulamayan alacak da para biriminde asıl alacak olduğunu gösterir
+  const principalCurrencies = new Set([
+    ...input.principals.map((bucket) => bucket.currency as string),
+    ...input.items
+      .filter((item) => !NOT_CLAIMED.has(item.status) && classifyClaimItemType(item.itemType).category === 'PRINCIPAL')
+      .map((item) => classifyCurrency(item.currency).currency),
+  ]);
+  for (const item of allRecords) {
+    const { currency } = classifyCurrency(item.currency);
+    if (NOT_CLAIMED.has(item.status) || principalCurrencies.has(currency)) continue;
+    const code = 'RECORDED_INTEREST_CURRENCY_WITHOUT_PRINCIPAL';
+    out.orphans.push({ claimItemId: item.id, amount: amountOf(item), currency, kind: 'UNRESOLVED', reasonCode: code });
+    out.warnings.push({ claimItemId: item.id, currency, code, message: STOPS[code] });
+  }
 
   for (const currency of new Set(input.principals.map((bucket) => bucket.currency))) {
     const principals = input.principals.filter((bucket) => bucket.currency === currency);
@@ -74,7 +99,16 @@ export function splitRecordedInterest(input: {
       continue;
     }
 
-    const stop = stopCodeOf(claimed, principals.length, currency, input.payments, filingDay, asOfDate);
+    const early = principals.filter((bucket) => !bucket.nonAccruing && !!filingDay && startOf(bucket) < filingDay);
+    // Kaydın ait olabileceği alacaklar: takipten önce faizi başlayanlar; hiçbiri başlamıyorsa faiz işleyenler
+    const bearing = principals.filter((bucket) => !bucket.nonAccruing);
+    const owners = early.length > 0 ? early : bearing.length > 0 ? bearing : principals;
+    // Türünü faiz kaydından alan alacak varsa kayıttaki faiz ayarı ona aittir; işlemiş faize faiz istemi sayılmaz
+    const ownTypes = principals.every((bucket) => inputById.get(bucket.id)?.interestTypeCode || inputById.get(bucket.id)?.interestType);
+    const asked = ownTypes && claimed.some((item) => item.interestAccrualStatus === 'ACCRUES' && !!(item.interestTypeCode || item.interestType));
+    const stop = asked
+      ? 'RECORDED_INTEREST_BEARS_INTEREST'
+      : stopCodeOf(claimed, owners.map((bucket) => startOf(bucket)), currency, input.payments, filingDay, asOfDate);
     if (stop) {
       for (const bucket of principals) {
         out.carry.push({ claimItemId: bucket.id, amount: bucket.amount, currency, kind: 'UNRESOLVED', reasonCode: stop });
@@ -85,7 +119,7 @@ export function splitRecordedInterest(input: {
 
     const from = filingDay as string;
     const moved = principals.filter((bucket) => !bucket.nonAccruing && startOf(bucket) < from);
-    out.principals.push(...principals.map((bucket) => (moved.includes(bucket) ? { ...bucket, startDate: from, ibrazTarihi: undefined } : bucket)));
+    out.principals.push(...principals.map((bucket) => (moved.includes(bucket) ? { ...bucket, startDate: from, ibrazTarihi: undefined, priorityDate: bucket.priorityDate ?? startOf(bucket) } : bucket)));
     const warn = (claimItemId: string, code: string, message: string) => out.warnings.push({ claimItemId, currency, code, message });
     if (moved.length > 0) {
       const first = moved.map(startOf).sort()[0];
@@ -104,6 +138,10 @@ export function splitRecordedInterest(input: {
             `Kayıtlı takip öncesi faiz ${trDate(gap.from)} ile ${gap.to === from ? 'takip günü ' : ''}${trDate(gap.to)} arasını kapsamıyor; bu dönem için faiz hesaplanmadı.`);
         }
       }
+    }
+    if (owners.length > 1 && periodProblemOf(claimed, from)) {
+      warn(claimed[0].id, 'RECORDED_INTEREST_OVERLAP_POSSIBLE',
+        'Takip öncesi faiz kayıtlarının dönemleri çakışıyor ya da birinin dönemi yazılmamış; kayıtların hangi alacağa ait olduğu da yazılı değil. Aynı alacağın aynı dönemi iki kez istenmiş olabilir; avukat incelemesi gerekir.');
     }
     for (const item of claimed) {
       const period = item.interestStartDate && item.interestStartDate < from ? ` (${trDate(item.interestStartDate)} – ${trDate(item.interestEndDate ?? from)})` : '';
@@ -137,28 +175,43 @@ function gapsOf(claimed: readonly ClaimItemInput[], first: string, filingDay: st
   return gaps;
 }
 
+/** Birden çok kaydın dönemleri çakışıyor mu ya da birinin dönemi eksik mi? Tek kayıtta sorun yoktur. */
+function periodProblemOf(
+  claimed: readonly ClaimItemInput[],
+  filingDay: string,
+): 'RECORDED_INTEREST_PERIOD_UNKNOWN' | 'RECORDED_INTEREST_PERIODS_OVERLAP' | null {
+  if (claimed.length < 2) return null;
+  const periods = claimed
+    .filter((item) => item.interestStartDate)
+    .map((item) => ({ start: item.interestStartDate as string, end: item.interestEndDate ?? filingDay }))
+    .sort((a, b) => a.start.localeCompare(b.start));
+  if (periods.some((period, i) => i > 0 && period.start < periods[i - 1].end)) return 'RECORDED_INTEREST_PERIODS_OVERLAP';
+  return periods.length < claimed.length ? 'RECORDED_INTEREST_PERIOD_UNKNOWN' : null;
+}
+
 function stopCodeOf(
   claimed: readonly ClaimItemInput[],
-  principalCount: number,
+  ownerStarts: readonly string[],
   currency: string,
   payments: readonly Payment[],
   filingDay: string | null,
   asOfDate: string,
 ): keyof typeof STOPS | null {
   if (!filingDay) return 'RECORDED_INTEREST_FILING_DATE_MISSING';
-  if (claimed.some((item) => (item.interestStartDate ?? '') > filingDay || (item.interestEndDate ?? '') > filingDay)) {
+  if (claimed.some((item) => (item.interestStartDate ?? '') >= filingDay || (item.interestEndDate ?? '') > filingDay)) {
     return 'RECORDED_INTEREST_PERIOD_AFTER_FILING';
   }
   if (asOfDate < filingDay && claimed.some((item) => !item.interestEndDate || item.interestEndDate > asOfDate)) {
     return 'RECORDED_INTEREST_AFTER_AS_OF';
   }
-  // Birden çok asıl alacakta hangi kaydın hangi alacağa ait olduğu yazılı değildir; aynı dönem iki ayrı alacağın olabilir
-  if (principalCount === 1) {
-    const periods = claimed
-      .filter((item) => item.interestStartDate && item.interestStartDate < filingDay)
-      .map((item) => ({ start: item.interestStartDate as string, end: item.interestEndDate ?? filingDay }))
-      .sort((a, b) => a.start.localeCompare(b.start));
-    if (periods.some((period, i) => i > 0 && period.start < periods[i - 1].end)) return 'RECORDED_INTEREST_PERIODS_OVERLAP';
+  // Kayıtların ait olabileceği birden çok alacak varsa aynı dönem iki ayrı alacağın olabilir: durmaz, uyarı verilir
+  if (ownerStarts.length <= 1) {
+    const problem = periodProblemOf(claimed, filingDay);
+    if (problem) return problem;
+    const [start] = ownerStarts;
+    if (start && start < filingDay && claimed.some((item) => !!item.interestStartDate && item.interestStartDate < start && start < (item.interestEndDate ?? filingDay))) {
+      return 'RECORDED_INTEREST_START_INSIDE_PERIOD';
+    }
   }
   if (claimed.length > 0 && payments.some((payment) => payment.currency === currency && payment.date < filingDay)) {
     return 'PAYMENT_BEFORE_FILING_WITH_RECORDED_INTEREST';

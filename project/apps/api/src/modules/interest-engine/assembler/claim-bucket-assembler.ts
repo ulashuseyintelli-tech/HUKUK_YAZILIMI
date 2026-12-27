@@ -167,6 +167,12 @@ export type PrincipalStopCode =
   | 'RECORDED_INTEREST_FILING_DATE_MISSING'
   | 'RECORDED_INTEREST_PERIOD_AFTER_FILING'
   | 'RECORDED_INTEREST_PERIODS_OVERLAP'
+  /** Birden çok kaydın en az birinde dönem yok. */
+  | 'RECORDED_INTEREST_PERIOD_UNKNOWN'
+  | 'RECORDED_INTEREST_START_INSIDE_PERIOD'
+  /** İşlemiş faize ayrıca faiz istenmiş (TBK m.121). */
+  | 'RECORDED_INTEREST_BEARS_INTEREST'
+  | 'RECORDED_INTEREST_CURRENCY_WITHOUT_PRINCIPAL'
   | 'PAYMENT_BEFORE_FILING_WITH_RECORDED_INTEREST'
   /** Hesap günü takipten önce ve kayıtlı takip öncesi faiz o güne kadar bitmiyor. */
   | 'RECORDED_INTEREST_AFTER_AS_OF'

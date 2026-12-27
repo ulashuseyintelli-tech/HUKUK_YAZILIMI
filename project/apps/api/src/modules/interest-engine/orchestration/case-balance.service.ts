@@ -690,6 +690,8 @@ export class CaseBalanceService {
     const split = splitRecordedInterest({ items: itemInputs, principals: finalPrincipals, payments: paymentsInScope, filingDay, asOfDate });
     principalCarry.push(...split.carry);
     warnings.push(...split.warnings);
+    // Yalnız masraf / fer'i taşıyan dosyada kalem dökümü korunur, kayıt uyarıyla görünür
+    const orphanedInterest = asm.buckets.length > 0 || asm.principalCarry.length > 0 || asm.projectionItems.length === 0 ? split.orphans : [];
     // Çevrilemeyen ödeme hangi alacağa ne kadar sayılacağı bilinmeden yok sayılmaz: dosyanın bakiyesi durur
     if (conversion.stopCode) {
       for (const bucket of split.principals) {
@@ -702,7 +704,7 @@ export class CaseBalanceService {
     // ayrı döküm yolunda kalır (NO_PRINCIPAL_BASIS / ödemeliyse NO_BUCKETS).
     const componentBuckets: ClaimBucket[] = [...split.recorded];
     // Bakiyeyi durduran masraf / fer'i: günü yazılmamış ve ondan önce ödeme var (mahsup sırası kurulamaz) ya da faiz türü hesaplanmıyor
-    const stoppedFees: PrincipalCarryItem[] = [];
+    const stoppedFees: PrincipalCarryItem[] = [...orphanedInterest];
     if (asm.buckets.length > 0 || asm.principalCarry.length > 0) {
       const fees = buildFeeBuckets(asm.projectionItems, inputById, { filingDay, asOfDate, finalizationDays, payments: paymentsInScope });
       componentBuckets.push(...fees.buckets);
@@ -895,6 +897,11 @@ export class CaseBalanceService {
       });
     }
 
+    for (const currency of new Set(orphanedInterest.map((item) => item.currency))) {
+      if (currencyResults.some((row) => row.currency === currency)) continue;
+      currencyResults.push({ currency, result: null, skippedReason: 'INTEREST_UNRESOLVED', grossPrincipal: 0, unsimulatedPrincipal: 0 });
+    }
+
     // Anaparasız dosya (yalnız masraf / fer'i; örn. ilam vekâlet ücreti + yargılama gideri): principal kovası, taşınan
     // anapara ve kapsamdaki ödeme YOK, kaynak tutarı geçerli masraf / fer'i kalemi VAR. Eskiden currencyResults boş
     // kalıyor; ücret projeksiyonu boş kümeyi "para birimi uyuşmazlığı" sayıyor, görünüm para birimini UNKNOWN ve durumu
@@ -909,7 +916,7 @@ export class CaseBalanceService {
     const attorneyFeeBasisById = new Map<string, string | null>(
       claimItems.map((ci) => [ci.id, (ci.attorneyFeeBasis as string | null) ?? null] as [string, string | null]),
     );
-    const principalFreeBasis = grouped.groups.length === 0 && carryByCurrency.size === 0
+    const principalFreeBasis = grouped.groups.length === 0 && carryByCurrency.size === 0 && orphanedInterest.length === 0
       ? buildPrincipalFreeBasis(asm.projectionItems, interestStatusById, descriptionById, attorneyFeeBasisById)
       : [];
     // D1 (owner GO-COMPLETE 13.11.2026): faizi AÇIKÇA belirlenmiş kalemin faizi mevcut motorla, kalem başına ve ödemesiz

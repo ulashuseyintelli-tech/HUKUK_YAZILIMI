@@ -50,6 +50,9 @@ export interface ClaimWithInterest {
 // CLAIM PRIORITY SERVICE
 // ═══════════════════════════════════════════════════════════════════════════
 
+/** Eski borç önce kuralının baktığı gün. */
+const dueOf = (claim: ClaimBucket): string => claim.priorityDate || claim.ibrazTarihi || claim.startDate;
+
 @Injectable()
 export class ClaimPriorityService {
   /**
@@ -90,8 +93,8 @@ export class ClaimPriorityService {
       const rankCompare = interestFreeRank(a) - interestFreeRank(b);
       if (rankCompare !== 0) return rankCompare;
 
-      const dateA = a.claim.ibrazTarihi || a.claim.startDate;
-      const dateB = b.claim.ibrazTarihi || b.claim.startDate;
+      const dateA = dueOf(a.claim);
+      const dateB = dueOf(b.claim);
       
       // Primary: startDate ascending
       const dateCompare = dateA.localeCompare(dateB);
@@ -115,8 +118,8 @@ export class ClaimPriorityService {
       if (Math.abs(rateCompare) > 0.0001) return rateCompare;
       
       // Secondary: startDate ascending (older first for same rate)
-      const dateA = a.claim.ibrazTarihi || a.claim.startDate;
-      const dateB = b.claim.ibrazTarihi || b.claim.startDate;
+      const dateA = dueOf(a.claim);
+      const dateB = dueOf(b.claim);
       const dateCompare = dateA.localeCompare(dateB);
       if (dateCompare !== 0) return dateCompare;
 
@@ -137,8 +140,8 @@ export class ClaimPriorityService {
       if (priorityCompare !== 0) return priorityCompare;
       
       // Secondary: startDate ascending
-      const dateA = a.claim.ibrazTarihi || a.claim.startDate;
-      const dateB = b.claim.ibrazTarihi || b.claim.startDate;
+      const dateA = dueOf(a.claim);
+      const dateB = dueOf(b.claim);
       const dateCompare = dateA.localeCompare(dateB);
       if (dateCompare !== 0) return dateCompare;
 

@@ -1,6 +1,7 @@
 /** K-22 / K-23 / K-25: takip öncesi kayıtlı faiz, faiz başlangıcı ve kesinleşme şartı. 10.000 TL → günde 10 TL. */
 import { buildCaseBalanceSnapshotReadiness } from '../case-balance-snapshot-readiness';
-import { balance, day, feri, payment, principal, rate } from './r06f-balance.fixture';
+import { buildEngineAccount } from '../../engine-account/engine-account';
+import { balance, day, feri, interestFree, payment, principal, rate } from './r06f-balance.fixture';
 
 const FILING = '2025-02-01';
 const caseRow = { caseDate: day(FILING) };
@@ -103,6 +104,63 @@ describe('K-22: takip öncesi faiz bir kez sayılır', () => {
     expect(codes(raw)).toContain(code);
     expect(raw.claimedInterestItems).toHaveLength(records.length);
   });
+});
+
+describe('H-02: aynı dönem iki kayıtla iki kez istenemez', () => {
+  const period = (id: string, start: string | null, end: string | null) =>
+    recorded(id, 100, { interestStartDate: start ? day(start) : null, interestEndDate: end ? day(end) : null });
+  const overlapping = [period('i1', '2025-01-02', '2025-01-20'), period('i2', '2025-01-15', FILING)];
+
+  it.each<[string, Array<Record<string, unknown>>, string]>([
+    ['iki alacaktan yalnız biri takipten önce başlıyor', [p(), principal('p2', 20000, FILING), ...overlapping], 'RECORDED_INTEREST_PERIODS_OVERLAP'],
+    ['ikinci alacak faizsiz', [p(), interestFree('p2', 20000), ...overlapping], 'RECORDED_INTEREST_PERIODS_OVERLAP'],
+    ['iki kaydın da dönemi yok', [p(), period('i1', null, null), period('i2', null, null)], 'RECORDED_INTEREST_PERIOD_UNKNOWN'],
+    ['kayıtlardan birinin dönemi yok', [p(), period('i1', '2025-01-02', FILING), period('i2', null, null)], 'RECORDED_INTEREST_PERIOD_UNKNOWN'],
+    ['kayıt takip gününden başlıyor, sonu yok', [p(), period('i1', FILING, null)], 'RECORDED_INTEREST_PERIOD_AFTER_FILING'],
+  ])('%s → hesap durur', async (_ad, items, code) => {
+    const raw = await balance({ caseRow, items }, '2025-02-11');
+    expect(row(raw)).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
+    expect(codes(raw)).toContain(code);
+  });
+
+  it('kayıtların ait olabileceği birden çok alacak varsa çakışma hesabı durdurmaz, uyarı verilir', async () => {
+    const raw = await balance({ caseRow, items: [p(), principal('p2', 20000, '2025-01-02'), ...overlapping] }, '2025-02-11');
+    expect(row(raw).result).toMatchObject({ totalInterest: 500 });
+    expect(codes(raw)).toEqual(['RECORDED_INTEREST_CLAIM_UNKNOWN', 'RECORDED_INTEREST_OVERLAP_POSSIBLE']);
+    const separate = [period('i1', '2025-01-02', '2025-01-20'), period('i2', '2025-01-20', FILING)];
+    expect(codes(await balance({ caseRow, items: [p(), principal('p2', 20000, '2025-01-02'), ...separate] }, '2025-02-11'))).toEqual(['RECORDED_INTEREST_CLAIM_UNKNOWN']);
+  });
+
+  it('yazılı faiz başlangıcı kayıtlı dönemin içindeyse hesap durur (TAKIP_ONCESI-02)', async () => {
+    const raw = await balance({ caseRow, items: [principal('p1', 10000, '2025-01-12'), period('i1', '2025-01-02', FILING)] }, '2025-02-11');
+    expect(row(raw).result).toBeNull();
+    expect(codes(raw)).toContain('RECORDED_INTEREST_START_INSIDE_PERIOD');
+  });
+
+  it('işlemiş faiz kaydında "faiz işler" seçiliyse istem yok sayılmaz, hesap durur (FAIZE_FAIZ-02, FAIZE_FAIZ-03)', async () => {
+    const items = [principal('p1', 10000, FILING), recorded('i1', 100, { itemType: 'PRE_INTEREST', interestAccrualStatus: 'ACCRUES', interestTypeCode: 'LEGAL_3095', interestStartDate: day(FILING) })];
+    const raw = await balance({ caseRow, items }, '2025-02-11');
+    expect(row(raw).result).toBeNull();
+    expect(raw.diagnostics.perCurrency).toContainEqual(expect.objectContaining({ code: 'RECORDED_INTEREST_BEARS_INTEREST', message: expect.stringContaining('m.121') }));
+  });
+});
+
+it('MT-2: para biriminde asıl alacak olmayan kayıtlı faiz görünür kalır; o para biriminin hesabı durur', async () => {
+  const raw = await balance({ caseRow, items: [principal('p1', 10000, FILING), recorded('i1', 500, { currency: 'USD' })] }, '2025-02-11');
+  expect(raw.currencyResults.map((r) => [r.currency, r.result?.totalInterest ?? null, r.skippedReason ?? null])).toEqual([['TRY', 100, null], ['USD', null, 'INTEREST_UNRESOLVED']]);
+  expect(raw.claimedInterestItems).toEqual([expect.objectContaining({ claimItemId: 'i1', amount: 500, currency: 'USD' })]);
+  const account = buildEngineAccount({ balance: raw });
+  expect(account.durum).toBe('KISMEN');
+  expect(account.paraBirimleri[1]).toMatchObject({ paraBirimi: 'USD', durum: 'HESAPLANMADI', asilAlacak: 0, kayitliFaizHaric: 500, gerekceler: expect.arrayContaining([expect.stringContaining('para biriminde asıl alacak yok')]) });
+  const only = buildEngineAccount({ balance: await balance({ caseRow, items: [recorded('i1', 500)] }, '2025-02-11') });
+  expect(only.paraBirimleri).toEqual([expect.objectContaining({ paraBirimi: 'TRY', kayitliFaizHaric: 500 })]);
+});
+
+it('MT-3: kayıtlı faiz mahsup sırasını değiştirmez; eski alacak önce kapanır', async () => {
+  const items = [principal('eski', 1000, '2024-06-01'), principal('yeni', 50000, '2025-01-02'), recorded('i1', 300)];
+  const raw = await balance({ caseRow, items, payments: [payment('o1', '2025-02-11', 11000)] }, '2025-02-21');
+  // 11.02: 300 kayıtlı + 10 gün × 51 TL = 810 faiz; kalan 10.190 TL önce 1.000 TL'lik eski alacağa
+  expect(row(raw).result!.finalDebtStates!.map((s) => [s.claimId, s.principal]).sort()).toEqual([['eski', 0], ['i1', 0], ['yeni', 40810]]);
 });
 
 describe('K-23: takip öncesi başlangıcın dayanağı', () => {

@@ -76,6 +76,8 @@ export const ClaimBucketSchema = z.object({
   dayCountBasis: z.union([z.literal(365), z.literal(360)]).default(365),
   priority: z.number().int().optional(),
   ibrazTarihi: z.string().regex(isoDateRegex).optional(),
+  /** Mahsup sırasında "eski borç" günü; faiz başlangıcı takip ya da kur gününe alınmışsa alacağın asıl başlangıcı. */
+  priorityDate: z.string().regex(isoDateRegex).optional(),
   vadeTarihi: z.string().regex(isoDateRegex).optional(),
   fixedRate: z.number().min(0).max(1).optional(),
   metadata: z.record(z.unknown()).optional(),
