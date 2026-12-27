@@ -280,36 +280,95 @@ describeDb("FINAL-R03 — vekâlet yaşam döngüsü (gerçek HTTP + PostgreSQL)
       expect((await received()).map((row) => [row.entityId, row.userId])).toEqual([[id, w.u.link]]);
 
       const rows = (await list(id)).body;
-      expect(rows).toEqual([{ id: res.body.recordId, receivedAt: expect.any(String), ...NOTICE, fileName: "azil.pdf" }]);
+      expect(rows).toEqual([{ id: res.body.recordId, receivedAt: expect.any(String), ...NOTICE, sender: null, fileName: "azil.pdf", duplicateCandidateOf: [], decision: null, canDecide: true }]);
       const file = await agent().get(`/poa/${id}/dismissal-documents/${rows[0].id}/download`).set("x-test-user-id", w.u.link).buffer(true).parse((r, cb) => {
         const parts: Buffer[] = []; r.on("data", (part: Buffer) => parts.push(part)); r.on("end", () => cb(null, Buffer.concat(parts)));
       });
       expect([file.status, (file.body as Buffer).equals(PDF)]).toEqual([200, true]);
     });
 
-    it("aynı dosya ya da aynı noter + tarih + yevmiye ikinci kez kaydedilmez; eşzamanlı iki istekte de tek kayıt olur", async () => {
-      const [a, b] = await Promise.all([receive(id, { fields: NOTICE }), receive(id, { fields: NOTICE })]);
-      expect([a.status, b.status]).toEqual([201, 201]);
-      expect([a.body.status, b.body.status].sort()).toEqual(["ALREADY_RECEIVED", "RECEIVED"]);
-      expect(a.body.recordId).toBe(b.body.recordId);
-      const rescanned = await receive(id, { body: Buffer.from("%PDF-1.4 baska tarama"), fields: { ...NOTICE, notaryName: "SENTETİK 1 NOTERLİĞİ", journalNo: " 2026 / 77 " } });
-      expect(rescanned.body).toMatchObject({ status: "ALREADY_RECEIVED", recordId: a.body.recordId });
-      expect([(await received()).length, (await tasks()).length]).toEqual([1, 1]);
+    const decide = (recordId: string, body: object, actor = w.u.link) =>
+      agent().post(`/poa/${id}/dismissal-documents/${recordId}/decision`).set("x-test-user-id", actor).send(body);
+    const decisions = () => db.auditLog.findMany({ where: { tenantId: w.tA, action: "POA_DISMISSAL_DECIDED" }, orderBy: { createdAt: "asc" } });
+
+    it("31-A — aynı vekâletname + tarih + gönderen yalnız mükerrer ADAYIDIR: belge kaydedilir, dosyası durur, kendi inceleme görevi açılır", async () => {
+      const first = await receive(id, { fields: { noticeDate: NOTICE.noticeDate, sender: "Sentetik Gönderen" } });
+      const body = Buffer.from("%PDF-1.4 ikinci tarama");
+      const again = await receive(id, { body, fields: { noticeDate: NOTICE.noticeDate, sender: " SENTETİK  gönderen " } });
+      expect([first.body.status, first.body.duplicateCandidateOf]).toEqual(["RECEIVED", []]);
+      expect([again.status, again.body.status, again.body.duplicateCandidateOf]).toEqual([201, "RECEIVED", [first.body.recordId]]);
+      expect(again.body.message).toContain("avukat");
+      expect([(await received()).length, (await tasks()).length]).toEqual([2, 2]);
+      expect((await tasks()).find((task) => task.id === again.body.taskId)?.description).toContain("mükerrer olabilir");
+      const rows = (await list(id)).body;
+      expect(rows.map((row: any) => [row.id, row.duplicateCandidateOf, row.decision, row.canDecide])).toEqual([
+        [first.body.recordId, [], null, true], [again.body.recordId, [first.body.recordId], null, true],
+      ]);
+      const file = await agent().get(`/poa/${id}/dismissal-documents/${again.body.recordId}/download`).set("x-test-user-id", w.u.link).buffer(true).parse((r, cb) => {
+        const parts: Buffer[] = []; r.on("data", (part: Buffer) => parts.push(part)); r.on("end", () => cb(null, Buffer.concat(parts)));
+      });
+      expect((file.body as Buffer).equals(body)).toBe(true);
     });
 
-    it("noter, tarih ve yevmiye yazılmadan aynı dosya: ardışık ve eşzamanlı yüklemede tek kayıt ve tek görev", async () => {
-      const first = await receive(id);
-      const again = await receive(id);
-      expect([first.status, first.body.status, again.status, again.body.status]).toEqual([201, "RECEIVED", 201, "ALREADY_RECEIVED"]);
-      expect(again.body.recordId).toBe(first.body.recordId);
-      expect([(await received()).length, (await tasks()).length]).toEqual([1, 1]);
+    it("31-A — gönderen, tarih ya da vekâletname farklıysa aday değildir; gönderen yazılmamışsa eşitlik kurulmaz", async () => {
+      const send = (n: number, fields: Record<string, string>) => receive(id, { body: Buffer.from(`%PDF-1.4 ${n}`), fields });
+      await send(1, { noticeDate: "2026-05-04", sender: "Gönderen A" });
+      for (const [n, fields] of [[2, { noticeDate: "2026-05-04", sender: "Gönderen B" }], [3, { noticeDate: "2026-05-05", sender: "Gönderen A" }], [4, { noticeDate: "2026-05-04" }]] as const) {
+        expect((await send(n, fields)).body).toMatchObject({ status: "RECEIVED", duplicateCandidateOf: [] });
+      }
+      const other = (await create(w.u.link, { dateIssued: "2026-03-09T00:00:00.000Z" })).body.id;
+      expect((await receive(other, { body: Buffer.from("%PDF-1.4 1"), fields: { noticeDate: "2026-05-04", sender: "Gönderen A" } })).body.duplicateCandidateOf).toEqual([]);
+    });
 
-      const body = Buffer.from("%PDF-1.4 bilgisiz ikinci belge");
-      const both = await Promise.all([receive(id, { body }), receive(id, { body })]);
-      expect(both.map((res) => res.status)).toEqual([201, 201]);
-      expect(both.map((res) => res.body.status).sort()).toEqual(["ALREADY_RECEIVED", "RECEIVED"]);
-      expect(both[0].body.recordId).toBe(both[1].body.recordId);
-      expect([(await received()).length, (await tasks()).length]).toEqual([2, 2]);
+    it("31-A — aynı dosya ya da aynı noter + tarih + yevmiye de kendiliğinden atlanmaz; eşzamanlı iki istekte ikisi de kayıtlı kalır, biri adaydır", async () => {
+      const both = await Promise.all([receive(id, { fields: NOTICE }), receive(id, { fields: NOTICE })]);
+      expect(both.map((res) => [res.status, res.body.status])).toEqual([[201, "RECEIVED"], [201, "RECEIVED"]]);
+      expect(both.map((res) => res.body.duplicateCandidateOf.length).sort()).toEqual([0, 1]);
+      const rescanned = await receive(id, { body: Buffer.from("%PDF-1.4 baska tarama"), fields: { ...NOTICE, notaryName: "SENTETİK 1 NOTERLİĞİ", journalNo: " 2026 / 77 " } });
+      expect(rescanned.body.duplicateCandidateOf).toHaveLength(2);
+      const plain = await receive(id);
+      expect(plain.body.duplicateCandidateOf).toHaveLength(2); // yalnız dosyanın kendisi aynı
+      expect([(await received()).length, (await tasks()).length]).toEqual([4, 4]);
+      const files = (await received()).map((row) => (row.metadata as { storedFile: string }).storedFile);
+      expect(new Set(files).size).toBe(4);
+    });
+
+    it("31-A — avukat gerekçeyle 'mükerrer' ya da 'ayrı kayıt' der; belge, görev ve vekâlet değişmez, karar değişirse iki kayıt da kalır", async () => {
+      const first = (await receive(id, { fields: NOTICE })).body.recordId;
+      const second = (await receive(id, { fields: NOTICE })).body.recordId;
+      const before = { poa: await db.clientPowerOfAttorney.findUnique({ where: { id } }), tasks: await tasks(), received: await received() };
+      const duplicate = { decision: "DUPLICATE", duplicateOfId: first, reason: "Aynı ihtarnamenin ikinci taraması" };
+      expect((await decide(second, duplicate)).status).toBe(201);
+      expect((await list(id)).body[1].decision).toMatchObject({ decision: "DUPLICATE", duplicateOfId: first, reason: duplicate.reason });
+      // zincir ve döngü kurulmaz: mükerrer sayılan kayda dayanılmaz, dayanılan kayıt mükerrer yapılmaz
+      expect((await decide(first, { decision: "DUPLICATE", duplicateOfId: second, reason: "Ters yön denemesi" })).status).toBe(409);
+      expect((await decide(second, { decision: "SEPARATE", reason: "İki ayrı bildirim olduğu anlaşıldı" })).status).toBe(201);
+      const rows = (await list(id)).body;
+      expect(rows).toHaveLength(2);
+      expect(rows[1].decision).toMatchObject({ decision: "SEPARATE", duplicateOfId: null });
+      expect((await decisions()).map((row) => [row.entityId, row.userId, (row.metadata as any).decision])).toEqual([[id, w.u.link, "DUPLICATE"], [id, w.u.link, "SEPARATE"]]);
+      expect({ poa: await db.clientPowerOfAttorney.findUnique({ where: { id } }), tasks: await tasks(), received: await received() }).toEqual(before);
+    });
+
+    it("31-A — gerekçesiz, geçersiz ya da avukat olmayanın kararı yazılmaz; kapsam dışı 404", async () => {
+      const first = (await receive(id, { fields: NOTICE })).body.recordId;
+      const second = (await receive(id, { fields: NOTICE })).body.recordId;
+      const ok = { decision: "SEPARATE", reason: "Yeterli uzunlukta gerekçe" };
+      for (const body of [{ ...ok, reason: "   " }, { ...ok, reason: "kısa" }, { ...ok, decision: "IGNORE" }, { ...ok, decision: "DUPLICATE" }, { ...ok, decision: "DUPLICATE", duplicateOfId: second }, { ...ok, decision: "DUPLICATE", duplicateOfId: "yok" }]) {
+        expect([body, (await decide(second, body)).status]).toEqual([body, 400]);
+      }
+      // Avukat kartı olmayan yönetici belge alabilir ama karar veremez (kapsamı dosya personeli bağından gelir).
+      const adminStaff = await db.staffMember.create({ data: { tenantId: w.tA, userId: w.u.admin, firstName: "Yön", lastName: "P3", staffType: "DIGER" } });
+      await db.caseStaff.create({ data: { caseId: w.c.c4, staffMemberId: adminStaff.id, roleOnCase: "KONTROL", canView: true } });
+      const refused = await decide(second, ok, w.u.admin);
+      expect([refused.status, refused.body.code]).toEqual([403, "POA_DISMISSAL_LAWYER_REQUIRED"]);
+      expect((await list(id, w.u.admin)).body.map((row: any) => row.canDecide)).toEqual([false, false]);
+      expect((await decide(second, ok, w.u.deny)).status).toBe(403);
+      expect((await decide(second, ok, w.u.viewer)).status).toBe(403);
+      expect((await decide(second, ok, w.v.allow)).status).toBe(404);
+      expect((await decide("yok", ok)).status).toBe(404);
+      expect(first).not.toBe(second);
+      expect(await decisions()).toEqual([]);
     });
 
     it("numarasız farklı belge mükerrer sayılmaz: incelemeye alınır, görev önceki belgeyi haber verir", async () => {
