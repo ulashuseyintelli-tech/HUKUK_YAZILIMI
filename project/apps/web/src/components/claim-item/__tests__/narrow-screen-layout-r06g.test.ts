@@ -14,6 +14,10 @@ describe('Alacak Kalemleri formu telefonda kesilmez', () => {
     expect(form).toMatch(/SAĞ PANEL - Hesap Özeti \*\/\}\s*<div className="w-72 max-lg:w-full /);
   });
 
+  it('alçak ekranda (yatay telefon) form alanı sıfır yüksekliğe inmez: sihirbazın en az yüksekliği vardır', () => {
+    expect(source('app/(dashboard)/cases/new/page.tsx')).toMatch(/<div className="flex min-h-\[540px\] flex-col" style=\{\{ height: 'calc\(100vh - 120px\)' \}\}>/);
+  });
+
   it('dört sütunlu alanlar dar ekranda iki sütundur; sabit genişlikli panel yoktur', () => {
     const grids = [...form.matchAll(/className="(grid [^"]*grid-cols-4[^"]*gap-1\.5[^"]*)"/g)].map((match) => match[1]);
     expect(grids).toHaveLength(3);

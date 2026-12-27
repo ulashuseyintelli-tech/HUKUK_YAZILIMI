@@ -437,7 +437,7 @@ describe('Sihirbaz — açılış kalem beyanları', () => {
     expect(scroll.contains(add)).toBe(false);
     expect(scroll.className.split(/\s+/)).toEqual(expect.arrayContaining(['flex-1', 'min-h-0', 'overflow-y-auto', 'overflow-x-hidden']));
     // Son adımda düğme satırı sıkıştırılır ve sağ alttaki yüzen düğmenin altında kalmaması için içeri alınır.
-    expect(screen.getByTestId('wizard-footer').className).toContain('sm:pr-24');
+    expect(screen.getByTestId('wizard-footer').className).toMatch(/(^| )pr-24( |$)/); // telefonda da: kayan düğme "Geri"nin üstüne gelmesin
     // Önizleme kartı kaydırma alanının içindedir (formdan sonra).
     expect(scroll.contains(await screen.findByTestId('opening-preview-card'))).toBe(true);
     expect((await screen.findByTestId('opening-preview-draft-panel-note')).textContent).toContain('taslak bir ön hesaptır');
