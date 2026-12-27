@@ -126,7 +126,7 @@ import {
 } from "@/lib/case-wizard-reopen";
 import { usePreSubmitValidation } from "@/hooks/useValidation";
 import { ValidationError } from "@/lib/api";
-import { linkLimitationWarnings } from "@/components/limitation/limitation-warnings";
+import { linkLimitationWarnings, uncheckedLimitationInput } from "@/components/limitation/limitation-warnings";
 import { useLimitationCheck, LimitationCheckResult } from "@/hooks/useLimitationCheck";
 import { LimitationWarningModal, LimitationBanner } from "@/components/limitation/LimitationWarningModal";
 import { isCalendarDay, turkeyToday } from "@/lib/turkey-calendar";
@@ -2062,7 +2062,7 @@ export default function NewCasePage() {
       // Açılış kalem beyanlarının sonucu: açılan onay talepleri ve (varsa) açılamayanların nedeni
       const openingClaimMessage = describeOpeningClaimRequestsOutcome(response?.openingClaimRequests);
       if (openingClaimMessage) alert(openingClaimMessage);
-      // R06 / S30: kalemlerin zamanaşımı uyarıları açılan dosyaya bağlanır; "gördüm" yoksa takip görevi açılır
+      // R06 / S30: kalemlerin zamanaşımı uyarıları ve denetlenmemiş kalemler açılan dosyaya bağlanır; "gördüm" yoksa takip görevi açılır
       const limitationMessage = await linkLimitationWarnings(response.id, [...claimDraftItems.map((item) => item.raw), Number(claimFormBuffer?.bakiyeTutar) > 0 ? claimFormBuffer : null]);
       if (limitationMessage) alert(limitationMessage);
       if (selectedForm) recordUsage(selectedForm.code);
@@ -3006,6 +3006,7 @@ export default function NewCasePage() {
                         <span className="font-medium">{claimDescriptionOrUndefined(ci.raw?.__legacyDue?.description) || claimItemKalemLabel(ci.raw?.kalemTuru)}</span>
                         {ci.raw?.bakiyeTutar ? ` — ${Number(ci.raw.bakiyeTutar).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ${ci.raw?.currency || 'TRY'}` : ''}
                         {ci.raw?.vadeTarihi ? ` · ${ci.raw.vadeTarihi}` : ''}
+                        {uncheckedLimitationInput(ci.raw) ? <span className="ml-2 rounded bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-800" data-testid="claim-item-limitation-unchecked">Zamanaşımı denetlenemedi</span> : null}
                         {ci.raw?.ocrDraftId ? <span className="ml-2 text-[11px] text-emerald-700" data-testid="claim-item-ocr-source">Kaynak: evrak tarama (incelendi)</span> : null}
                         {/* Evrak kaydına yönlenen kalemde (çek / senet) açılış beyanı GÖNDERİLMEZ: önceki türde girilmiş beyan "onaya gidecek" diye gösterilmez. */}
                         {(() => {

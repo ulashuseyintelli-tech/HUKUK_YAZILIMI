@@ -10,7 +10,7 @@ import { api } from "@/lib/api";
 import { CaseLimitationWarnings } from "@/components/case/CaseLimitationWarnings";
 import { ProfessionalClaimItemForm } from "@/components/claim-item/ProfessionalClaimItemForm";
 import { LimitationWarningTrail } from "../LimitationWarningTrail";
-import { LIMITATION_LINK_FAILED, limitationWarningIdsOf, linkLimitationWarnings } from "../limitation-warnings";
+import { LIMITATION_LINK_FAILED, limitationWarningIdsOf, linkLimitationWarnings, uncheckedLimitationInput } from "../limitation-warnings";
 
 const get = vi.mocked(api.get);
 const post = vi.mocked(api.post);
@@ -75,9 +75,70 @@ describe("yeni dosya formu", () => {
     await waitFor(() => expect(onItemsChange.mock.calls.at(-1)?.[0][0].limitationWarning).toBeUndefined(), { timeout: 4000 });
     expect(post.mock.calls.filter(([url]) => url === "/limitation-engine/warnings")).toHaveLength(1);
   }, 20_000);
+
+  describe("denetim sonuç vermezse", () => {
+    const item = { id: "k1", kalemTuru: "CEK", toplamTutar: 100, bakiyeTutar: 100, currency: "TRY", vadeTarihi: "2010-01-15", takipOncesiFaiz: "YOK", takipSonrasiFaiz: "YOK", faizOrani: null, faizsizGerekce: "", hesaplanmisFaiz: false, aciklama: "" };
+    const form = (onItemsChange = vi.fn()) => ({
+      onItemsChange, ...render(<ProfessionalClaimItemForm caseType="KAMBIYO" currency="TRY" takipTuruCode="KAMBIYO_CEK" takipTarihi="2026-10-01" hesapTarihi="2026-10-01" borcluSayisi={1} caseDebtors={[]} initialItems={[item]} onItemsChange={onItemsChange} />),
+    });
+    const answer = (check: () => Promise<unknown>) => post.mockImplementation(async (url: string) => (url === "/limitation-engine/check" ? check() : { data: { recorded: true, canMarkSeen: true, seen: false } }) as never);
+    const last = (spy: ReturnType<typeof vi.fn>) => spy.mock.calls.at(-1)?.[0][0];
+
+    it.each([["hata verirse", () => Promise.reject(new Error("x"))], ["yanıtta sonuç yoksa", () => Promise.resolve({ data: {} })]])("%s ekranda söylenir, kalem denetlenmemiş kalır; yeniden denenince kalkar", async (_ad, bad) => {
+      answer(bad);
+      const { onItemsChange } = form();
+      expect(await screen.findByText(/Zamanaşımı denetlenemedi/, undefined, { timeout: 4000 })).toBeTruthy();
+      await waitFor(() => expect(uncheckedLimitationInput(last(onItemsChange))).toEqual({ caseType: "KAMBIYO", instrumentType: "CEK", startDate: "2010-01-15" }), { timeout: 4000 });
+
+      answer(async () => ({ data: { status: { level: "GREEN", daysLeft: 900, message: "", legalBasis: "" } } }));
+      fireEvent.click(screen.getByRole("button", { name: "Zamanaşımını yeniden denetle" }));
+      await waitFor(() => expect(screen.queryByText(/Zamanaşımı denetlenemedi/)).toBeNull(), { timeout: 4000 });
+      await waitFor(() => expect(uncheckedLimitationInput(last(onItemsChange))).toBeNull(), { timeout: 4000 });
+    }, 20_000);
+
+    it("yanıt gelmeden verilen kalem denetlenmemiş sayılır; eski tarihin geç gelen yanıtı yeni tarihe yazılmaz", async () => {
+      const waiting: Array<(value: unknown) => void> = [];
+      answer(() => new Promise((resolve) => { waiting.push(resolve); }));
+      const { onItemsChange, container } = form();
+      await waitFor(() => expect(onItemsChange).toHaveBeenCalled(), { timeout: 4000 });
+      expect(uncheckedLimitationInput(last(onItemsChange))).toMatchObject({ startDate: "2010-01-15" });
+
+      fireEvent.change(container.querySelector('input[type="date"][value="2010-01-15"]')!, { target: { value: "2012-02-20" } });
+      await waitFor(() => expect(waiting).toHaveLength(2), { timeout: 4000 });
+      await act(async () => { waiting[0]({ data: { status: { level: "GREEN", daysLeft: 900, message: "", legalBasis: "" } } }); });
+      await waitFor(() => expect(uncheckedLimitationInput(last(onItemsChange))).toMatchObject({ startDate: "2012-02-20" }), { timeout: 4000 });
+    }, 20_000);
+  });
 });
 
 describe("dosyaya bağlama", () => {
+  const CHECK = { caseType: "GENEL", startDate: "2010-01-15" };
+  const LINK_URL = "/limitation-engine/cases/d1/warnings";
+  const unchecked = { kalemTuru: "ASIL_ALACAK", vadeTarihi: "2010-01-15" };
+
+  it("denetlenmemiş kalem de gönderilir ve kullanıcıya söylenir; denetlenen ve tarihi olmayan kalem gönderilmez", async () => {
+    post.mockResolvedValue({ data: { linked: 1, tasks: 1, missing: [] } });
+    const message = await linkLimitationWarnings("d1", [unchecked, { ...unchecked, limitationCheckedKey: "GENEL||2010-01-15" }, { kalemTuru: "ASIL_ALACAK" }, null]);
+    expect(post.mock.calls).toEqual([[LINK_URL, { warningIds: [], unchecked: [{ warningId: expect.any(String), ...CHECK }] }]]);
+    expect(message).toMatch(/1 alacak kaleminin zamanaşımı denetlenemedi/);
+  });
+
+  it("tarihi sonradan değişen kalemin eski uyarısı bağlanmaz; kalem denetlenmemiş gider", async () => {
+    post.mockResolvedValue({ data: { linked: 1, tasks: 1, missing: [] } });
+    await linkLimitationWarnings("d1", [{ ...unchecked, limitationWarning: { id: ID, key: "GENEL||2009-01-01" } }]);
+    expect(post.mock.calls[0][1]).toEqual({ warningIds: [], unchecked: [{ warningId: expect.any(String), ...CHECK }] });
+  });
+
+  it("sunucunun bulamadığı uyarının kalemi denetlenmemiş olarak yeniden yazılır; yazılamazsa takip görevinin açılmadığı söylenir", async () => {
+    const items = [{ ...unchecked, limitationWarning: { id: ID, key: "GENEL||2010-01-15" } }];
+    post.mockResolvedValueOnce({ data: { linked: 0, tasks: 0, missing: [ID] } }).mockResolvedValueOnce({ data: { linked: 1, tasks: 1, missing: [] } });
+    expect(await linkLimitationWarnings("d1", items)).toMatch(/denetlenemedi/);
+    expect(post.mock.calls[1]).toEqual([LINK_URL, { warningIds: [], unchecked: [{ warningId: expect.not.stringMatching(ID), ...CHECK }] }]);
+
+    post.mockResolvedValueOnce({ data: { linked: 0, tasks: 0, missing: [ID] } }).mockRejectedValueOnce(new Error("x"));
+    expect(await linkLimitationWarnings("d1", items)).toBe(LIMITATION_LINK_FAILED);
+  });
+
   it("yalnız kalemlerin taşıdığı uyarılar bir kez bağlanır; uyarı yoksa istek atılmaz", async () => {
     const items = [{ limitationWarning: { id: ID, key: "a" } }, { limitationWarning: { id: ID, key: "a" } }, {}, null];
     expect(limitationWarningIdsOf(items)).toEqual([ID]);
