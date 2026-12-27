@@ -1,7 +1,7 @@
 import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
-import { OfficeApprovalExecutionStatus, OfficeApprovalStatus, PrismaClient } from '@prisma/client';
+import { Currency, OfficeApprovalExecutionStatus, OfficeApprovalStatus, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
@@ -95,7 +95,7 @@ describeWithDisposableDb('ClaimItem masraf günü ve faiz durumu — HTTP + onay
     await appointFinanceManager(prisma, tenantId, requesterUser.id);
     await appointSecondFinanceApprover(prisma, tenantId, approverUser.id);
     const legalCase = await prisma.case.create({
-      data: { tenantId, fileNumber: `CI-RS-${label}-${suffix}`, type: 'GENERAL_EXECUTION', currency: String(itemSeed.currency ?? 'USD'), clientId: client.id },
+      data: { tenantId, fileNumber: `CI-RS-${label}-${suffix}`, type: 'GENERAL_EXECUTION', currency: String(itemSeed.currency ?? 'USD') as Currency, clientId: client.id },
     });
     await prisma.caseLawyer.create({
       data: { caseId: legalCase.id, lawyerId: requesterLawyer.id, casePermissions: { canEditFinance: true } },
