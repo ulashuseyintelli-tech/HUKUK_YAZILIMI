@@ -19,6 +19,7 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CaseModule } from '../../case/case.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * Masraf okuma uçlarında büronun varsayılan banka hesabı (IBAN) — GERÇEK HTTP + disposable PostgreSQL.
@@ -145,6 +146,10 @@ describeWithDisposableDb('Masraf okuma uçları — büro IBAN’ı yanıtta yok
     ] as const) {
       await prisma.lawyer.create({ data: { tenantId: office.a.tenantId, userId, name: lawyerRank, surname: 'EVI', lawyerRank } });
     }
+
+    // Soru 17 (B): A'nın aktörleri kendi müvekkilini, B'nin yöneticisi iki müvekkili de görür; ret yalnız büro sınırındandır.
+    for (const actor of Object.values(actorsOfA)) await grantClientFinance(prisma, office.a.tenantId, actor, office.a.clientId, office.b.clientId);
+    await grantClientFinance(prisma, office.b.tenantId, adminOfB, office.a.clientId, office.b.clientId);
 
     // Müvekkilli dosya → ürünün kendi açılış masraf talebi
     for (const [entry, actor] of [

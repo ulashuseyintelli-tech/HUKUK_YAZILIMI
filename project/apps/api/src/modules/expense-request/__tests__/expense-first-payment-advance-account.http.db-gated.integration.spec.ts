@@ -15,6 +15,7 @@ import { ExpenseRequestModule } from "../expense-request.module";
 import { cleanupOffices, createActor, createCase, createClient, createOffice, officeFootprint } from "./expense-office-world.fixture";
 import { correctExpensePayment } from "./expense-correction.fixture";
 import { ExpenseRequestService } from "../expense-request.service";
+import { grantClientFinance } from "../../../../test/finance-access";
 
 /**
  * FINAL R03 — K-EK-02 (= F07 K9): avans hesabı olmayan dosyada İLK masraf ödemesi hesabı AYNI işlemde açar.
@@ -71,6 +72,7 @@ describeDb("FINAL R03 K-EK-02 — ilk ödemede avans hesabı aynı işlemde aç�
     const actor = await createActor(db, tenantId, { rank: "PARTNER" });
     [actorId, lawyerId] = [actor.userId, actor.lawyerId!];
     clientId = await newClient();
+    await grantClientFinance(db, tenantId, actorId, clientId);
   });
   afterEach(() => cleanupOffices(db, [tenantId, otherTenantId]));
   afterAll(async () => {

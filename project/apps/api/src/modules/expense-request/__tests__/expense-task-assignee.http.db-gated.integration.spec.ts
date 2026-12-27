@@ -25,7 +25,7 @@ import { ExpenseRequestController } from '../expense-request.controller';
 import { ExpenseRequestModule } from '../expense-request.module';
 import { ExpenseRequestService } from '../expense-request.service';
 import { ExpenseViewService } from '../expense-view.service';
-import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, RemainingWorld } from './expense-remaining-world.fixture';
+import { cleanupRemainingWorld, createRemainingWorld, grantWorldFinance, createWorldUser, D, RemainingWorld } from './expense-remaining-world.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('FINAL R03 F07 K7 follow-up task assignee requires disposable TEST_DATABASE_URL');
@@ -137,6 +137,7 @@ dbDescribe('FINAL R03 F07 K7 — masraf takip görevinin sorumlusu (HTTP + Postg
   beforeEach(async () => {
     for (const name of FLAGS) delete process.env[name];
     w = await createRemainingWorld(db);
+    await grantWorldFinance(db, w, w.adminId);
     await allowCaseTaskCreate(db, w.tenantId, w.adminId); // soru 5: burada izin değil, sınanan öteki kural ölçülür
     await db.office.create({ data: { tenantId: w.tenantId, name: 'Synthetic Office',
       bankAccounts: { create: { bankName: 'Synthetic Bank', iban: 'TR000000000000000000000000', accountName: 'Synthetic Office', isDefault: true } } } });

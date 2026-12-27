@@ -24,6 +24,7 @@ import { CasePolicyEngine } from '../../policy-engine/case-policy-engine.service
 import { ActionCode } from '../../policy-engine/types/action-code.enum';
 import { formatTrAmount } from '../../client-statement/client-statement-pdf.document';
 import { StageTriggerModule } from '../../stage-trigger/stage-trigger.module';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * Masraf kapısı durum uçları ve paket hesabı — büro (tenant) sınırı. GERÇEK HTTP + disposable PostgreSQL.
@@ -189,6 +190,8 @@ describeWithDisposableDb('Masraf kapısı ve paket hesabı — büro (tenant) s�
       });
       entry.clientId = client.id;
     }
+    // Soru 17 (B): iki yönetici de iki müvekkili görür; ret ve eksik satır yalnız büro sınırından doğar.
+    for (const entry of Object.values(office)) await grantClientFinance(prisma, entry.tenantId, entry.adminId, office.a.clientId, office.b.clientId);
 
     const packageItems = { create: PACKAGE_ITEMS.map((item) => ({ ...item, isRequired: true })) };
     await prisma.costPackage.create({
@@ -203,7 +206,9 @@ describeWithDisposableDb('Masraf kapısı ve paket hesabı — büro (tenant) s�
     caseOfB = await openCase(office.b, 'b-muvekkilli', { ...withClient(office.b), dues: [principal(B_PRINCIPAL)] });
     caseOfA = await openCase(office.a, 'a-muvekkilli', { ...withClient(office.a), dues: [principal(10_000)] });
     unblockedCaseOfB = await openCase(office.b, 'b-talepsiz', { dues: [principal(5_000)] });
+    // Müvekkili hiç yazılı olmayan dosyanın masraf kapısı herkese kapalıdır (soru 17-B); alacaklısız iki dosyanın müvekkili dosya kaydında yazılır.
     mixedStampCaseOfB = await openCase(office.b, 'b-karma-damga', { dues: [principal(5_000)] });
+    await prisma.case.updateMany({ where: { id: { in: [unblockedCaseOfB, mixedStampCaseOfB] } }, data: { clientId: office.b.clientId } });
     await waitForOpeningRequest(office.b.tenantId, caseOfB);
     await waitForOpeningRequest(office.a.tenantId, caseOfA);
 

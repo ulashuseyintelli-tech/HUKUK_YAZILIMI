@@ -21,7 +21,7 @@ import { ExpenseRequestController } from '../expense-request.controller';
 import { ExpenseRequestService } from '../expense-request.service';
 import { ExpenseViewService } from '../expense-view.service';
 import {
-  cleanupRemainingWorld, createRemainingWorld, createWorldPartner, D, offsetDto, remainingFootprint, RemainingWorld, seedApprovedReimbursement, seedHeldReimbursement,
+  cleanupRemainingWorld, createRemainingWorld, appointWorldFinanceAuthority, grantWorldFinance, createWorldPartner, D, offsetDto, remainingFootprint, RemainingWorld, seedApprovedReimbursement, seedHeldReimbursement,
 } from './expense-remaining-world.fixture';
 import { correctExpensePayment } from './expense-correction.fixture';
 
@@ -123,6 +123,7 @@ dbDescribe('FINAL R03 B02-EK-1 — kalan ile dağıtıma ayrılan her yerde ayn�
   beforeEach(async () => {
     delete process.env[FLAG];
     w = await createRemainingWorld(db);
+    await grantWorldFinance(db, w, w.adminId); await appointWorldFinanceAuthority(db, w);
     // Ödeme ters kaydı dosyaya bağlı avukat ister (K16 nesne kapsamı).
     const lawyer = await db.lawyer.findFirstOrThrow({ where: { tenantId: w.tenantId, userId: w.adminId } });
     await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId: lawyer.id } });
@@ -184,7 +185,9 @@ dbDescribe('FINAL R03 B02-EK-1 — kalan ile dağıtıma ayrılan her yerde ayn�
     it('onay talebi geri çevrilen dağıtımın payı ayrılan olmaktan çıkar; dağıtım yeniden önerilebilir hâle döner', async () => {
       const { dispositionId, approvalRequestId } = await recommend(300);
       expect((await screens())[0]).toEqual({ remaining: '1000.00', reserved: '300.00', blocked: false });
-      await approvals.reject(approvalRequestId, await createWorldPartner(db, w, 'reviewer'), 'Sentetik ret gerekçesi');
+      const reviewerId = await createWorldPartner(db, w, 'reviewer');
+      await grantWorldFinance(db, w, reviewerId);
+      await approvals.reject(approvalRequestId, reviewerId, 'Sentetik ret gerekçesi');
       expect((await db.collectionDisposition.findUniqueOrThrow({ where: { id: dispositionId } })).status).toBe('HELD_PENDING_DISTRIBUTION');
       expect((await screens())[0]).toEqual({ remaining: '1000.00', reserved: '0.00', blocked: false });
     });

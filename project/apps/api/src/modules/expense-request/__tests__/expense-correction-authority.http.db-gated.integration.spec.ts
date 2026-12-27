@@ -16,6 +16,7 @@ import {
   cleanupOffices, createActor, createCase, createClient, createOffice, ELIGIBLE_ACTORS, INELIGIBLE_ACTORS, OfficeActor, officeFootprint,
 } from "./expense-office-world.fixture";
 import { syntheticTckn } from "../../office-approval/__tests__/synthetic-tckn.fixture";
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from "../../../../test/finance-access";
 
 /**
  * FINAL R03 — F07 K12 (b): masraf talebinin iptali ile ödemesinin ters kaydı yalnız büro ortağına / yöneticisine açıktır.
@@ -38,6 +39,7 @@ describeDb("FINAL R03 F07 K12 — iptal ve ters kayıt ortak / yönetici yetkisi
   let app: INestApplication;
   let tenantId = "";
   let caseId = "";
+  let clientId = "";
   /** Ödenmemiş, açık görevi olan talep (iptal hedefi). */
   let unpaidId = "";
   /** 600,00 TRY ödemesi kayıtlı talep (ters kayıt hedefi). */
@@ -52,8 +54,12 @@ describeDb("FINAL R03 F07 K12 — iptal ve ters kayıt ortak / yönetici yetkisi
     const alone = await reverse(actorId);
     expect([alone.status, alone.body.code]).toEqual([409, "EXPENSE_PAYMENT_CORRECTION_APPROVAL_REQUIRED"]);
     const { userId: approverId } = await createActor(db, tenantId, { rank: "PARTNER" });
+    await grantClientFinance(db, tenantId, approverId, clientId);
     await db.lawyer.updateMany({ where: { userId: actorId }, data: { tckn: syntheticTckn(1) } });
     await db.lawyer.updateMany({ where: { userId: approverId }, data: { tckn: syntheticTckn(2) } });
+    // Soru 51 (B): onayı yalnız mali yetki sahibi ya da ikinci mali yetkili verir.
+    await appointFinanceManager(db, tenantId, actorId);
+    await appointSecondFinanceApprover(db, tenantId, approverId);
     const { id: documentId } = await db.caseDocument.create({ data: { caseId, documentType: "OTHER", title: "Sentetik dekont" } });
     const asked = await post(actorId, `/expense-requests/${paidId}/payments/${paymentId}/reverse`, { reason: REVERSAL_REASON, documentId });
     expect([asked.status, asked.body.status]).toEqual([201, "PENDING_APPROVAL"]);
@@ -64,8 +70,12 @@ describeDb("FINAL R03 F07 K12 — iptal ve ters kayıt ortak / yönetici yetkisi
   const reversalOptions = (actorId: string) =>
     request(app.getHttpServer()).get(`/expense-requests/${paidId}/payments/reversal-options`).set("x-test-user-id", actorId);
   const footprint = () => officeFootprint(db, tenantId);
-  /** Kartı dosyaya bağlı aktör: ret yalnız yetkiden doğar, dosya ilişkisinin yokluğundan değil. */
-  const linkedActor = (actor: OfficeActor) => createActor(db, tenantId, actor, caseId);
+  /** Kartı dosyaya bağlı, mali izinli aktör: ret yalnız yetkiden doğar, dosya ilişkisinin ya da mali iznin yokluğundan değil. */
+  const linkedActor = async (actor: OfficeActor) => {
+    const created = await createActor(db, tenantId, actor, caseId);
+    await grantClientFinance(db, tenantId, created.userId, clientId);
+    return created;
+  };
 
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
@@ -76,7 +86,8 @@ describeDb("FINAL R03 F07 K12 — iptal ve ters kayıt ortak / yönetici yetkisi
     flag.off();
     tenantId = await createOffice(db, "f07k12");
     const { userId: partnerId } = await createActor(db, tenantId, { rank: "PARTNER" });
-    const clientId = await createClient(db, tenantId);
+    clientId = await createClient(db, tenantId);
+    await grantClientFinance(db, tenantId, partnerId, clientId);
     caseId = await createCase(db, tenantId, [[clientId, "ALACAKLI"]]);
     const taskId = (await db.task.create({ data: { tenantId, caseId, title: "Sentetik masraf takibi", createdById: partnerId } })).id;
     const base = { tenantId, caseId, clientId, createdById: partnerId, totalAmount: 1000, currency: "TRY", status: "SENT" } as const;
@@ -145,6 +156,7 @@ describeDb("FINAL R03 F07 K12 — iptal ve ters kayıt ortak / yönetici yetkisi
     flag.on();
     const { userId: linkedId } = await linkedActor(INELIGIBLE_ACTORS.avukat);
     const { userId: outsiderId } = await createActor(db, tenantId, INELIGIBLE_ACTORS.avukat);
+    await grantClientFinance(db, tenantId, outsiderId, clientId); // 404 dosya kapsamındandır
     const before = await footprint();
     expectSameRefusal([await cancel(linkedId), await reverse(linkedId)]);
     for (const res of [await cancel(outsiderId), await reverse(outsiderId)]) {

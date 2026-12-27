@@ -20,7 +20,7 @@ import { ExpenseNotificationService } from '../expense-notification.service';
 import { ExpenseRequestController } from '../expense-request.controller';
 import { ExpenseRequestService } from '../expense-request.service';
 import { ExpenseViewService } from '../expense-view.service';
-import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, offsetDto, RemainingWorld } from './expense-remaining-world.fixture';
+import { cleanupRemainingWorld, createRemainingWorld, grantWorldFinance, createWorldUser, D, offsetDto, RemainingWorld } from './expense-remaining-world.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('F07 R03 PR-2 overdue task requires disposable TEST_DATABASE_URL');
@@ -147,6 +147,7 @@ dbDescribe('F07 R03 PR-2 — gecikme görevi uygunluğu, tek açık görev ve ok
   beforeEach(async () => {
     delete process.env[FLAG];
     w = await createRemainingWorld(db);
+    await grantWorldFinance(db, w, w.adminId);
     await allowCaseTaskCreate(db, w.tenantId, w.adminId); // soru 5: burada izin değil, sınanan öteki kural ölçülür
     dispatch.mockClear();
   });
@@ -548,6 +549,7 @@ dbDescribe('F07 R03 PR-2 — gecikme görevi uygunluğu, tek açık görev ve ok
       await makeEligible();
       linkedId = await createWorldUser(db, w, 'linked');
       outsiderId = await createWorldUser(db, w, 'outsider');
+      await grantWorldFinance(db, w, linkedId, outsiderId); // ret ya da kabul yalnız dosya kapsamından doğar
       await allowCaseTaskCreate(db, w.tenantId, linkedId, outsiderId); // soru 5: burada izin değil, sınanan öteki kural ölçülür
       const lawyer = await db.lawyer.create({ data: { tenantId: w.tenantId, userId: linkedId, name: 'Synthetic', surname: 'Linked', isActive: true } });
       await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId: lawyer.id } });
@@ -588,6 +590,7 @@ dbDescribe('F07 R03 PR-2 — gecikme görevi uygunluğu, tek açık görev ve ok
     it('bayrak AÇIK: VIEWER rolü yazamaz (mevcut rol kuralı değişmez)', async () => {
       process.env[FLAG] = 'true';
       const viewerId = await createWorldUser(db, w, 'viewer', 'VIEWER');
+      await grantWorldFinance(db, w, viewerId);
       const before = await footprint();
       expect((await mark(viewerId)).status).toBe(403);
       expect(await footprint()).toEqual(before);

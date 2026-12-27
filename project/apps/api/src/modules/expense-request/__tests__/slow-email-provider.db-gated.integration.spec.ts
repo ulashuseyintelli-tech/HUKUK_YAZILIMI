@@ -66,7 +66,7 @@ dbDescribe('K-EK-21 — yavaş e-posta sağlayıcısı (PostgreSQL + yerel sahte
     ['karşılama gecikiyor (ileti verilmedi)', { delays: { greeting: PROVIDER_DELAY_MS } }, 0, 'CLIENT_INFO_REQUEST_EMAIL_FAILED'],
     ['ileti alındı, yanıt gecikiyor (sonuç belirsiz)', { delays: { message: PROVIDER_DELAY_MS } }, 1, 'CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE'],
   ])('bilgi talebi gönderilirken aynı dosyada masraf talebi oluşturulur — %s', async (_name, script, receivedCount, reasonCode) => {
-    const office = await world.createOffice();
+    const office = await world.allowFinance(await world.createOffice());
     const debtorId = (await db.debtor.create({ data: { tenantId: office.tenantId, name: 'Sentetik Borçlu', type: 'INDIVIDUAL' } })).id;
     await db.caseDebtor.create({ data: { caseId: office.caseId, debtorId } });
     world.smtp.script(script);
@@ -95,7 +95,7 @@ dbDescribe('K-EK-21 — yavaş e-posta sağlayıcısı (PostgreSQL + yerel sahte
   });
 
   it('masraf e-postası: kullanıcı "tekrar deneyin" görür; sunucu düzelince aynı onayla TEK e-posta gider', async () => {
-    const office = await world.createOffice({ bankAccounts: [DEFAULT_ACCOUNT] });
+    const office = await world.allowFinance(await world.createOffice({ bankAccounts: [DEFAULT_ACCOUNT] }));
     const id = await world.createExpense(office);
     await world.requestAndApprove(office, id);
 
@@ -120,7 +120,7 @@ dbDescribe('K-EK-21 — yavaş e-posta sağlayıcısı (PostgreSQL + yerel sahte
   });
 
   it('masraf e-postası: ileti alınıp yanıt gelmezse sonuç belirsizdir; yeniden tıklamak ikinci e-posta GÖNDERMEZ', async () => {
-    const office = await world.createOffice({ bankAccounts: [DEFAULT_ACCOUNT] });
+    const office = await world.allowFinance(await world.createOffice({ bankAccounts: [DEFAULT_ACCOUNT] }));
     const id = await world.createExpense(office);
     await world.requestAndApprove(office, id);
 

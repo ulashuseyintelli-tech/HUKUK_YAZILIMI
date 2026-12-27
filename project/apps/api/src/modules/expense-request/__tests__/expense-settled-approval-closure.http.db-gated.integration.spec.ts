@@ -13,7 +13,7 @@ import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { ClientSettlementModule } from '../../client-settlement/client-settlement.module';
 import { ExpenseRequestModule } from '../expense-request.module';
 import {
-  cleanupRemainingWorld, createRemainingWorld, offsetDto, RemainingWorld, seedApprovedReimbursement,
+  cleanupRemainingWorld, createRemainingWorld, appointWorldFinanceAuthority, grantWorldFinance, offsetDto, RemainingWorld, seedApprovedReimbursement,
 } from './expense-remaining-world.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
@@ -62,7 +62,7 @@ describeDb('F07 K11 — mahsup / iade ile kapanan talebin açık gönderim onayl
     await app?.close();
     await db?.$disconnect();
   });
-  beforeEach(async () => { w = await createRemainingWorld(db); });
+  beforeEach(async () => { w = await createRemainingWorld(db); await grantWorldFinance(db, w, w.adminId); await appointWorldFinanceAuthority(db, w); });
   afterEach(async () => { await cleanupRemainingWorld(db, w); });
 
   it('mahsup: kısmi mahsup onayları açık bırakır; kalanı bitiren mahsup ilk gönderim ve hatırlatma onayını denetimli kapatır', async () => {

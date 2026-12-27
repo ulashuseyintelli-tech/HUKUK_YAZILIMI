@@ -19,7 +19,7 @@ import { ExpenseNotificationService } from '../expense-notification.service';
 import { ExpenseRequestController } from '../expense-request.controller';
 import { ExpenseRequestService } from '../expense-request.service';
 import { ExpenseViewService } from '../expense-view.service';
-import { cleanupRemainingWorld, createRemainingWorld, D, offsetDto, remainingFootprint, RemainingWorld } from './expense-remaining-world.fixture';
+import { cleanupRemainingWorld, createRemainingWorld, grantWorldFinance, D, offsetDto, remainingFootprint, RemainingWorld } from './expense-remaining-world.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('F07 R03 PR-4 follow-up task link / closure requires disposable TEST_DATABASE_URL');
@@ -180,6 +180,7 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
     contentVersion = 1;
     paymentDispatch.mockClear();
     w = await createRemainingWorld(db);
+    await grantWorldFinance(db, w, w.adminId);
     await allowCaseTaskCreate(db, w.tenantId, w.adminId); // soru 5: burada izin değil, sınanan öteki kural ölçülür
     // F07 K1: masraf e-postası yalnız büronun kendi varsayılan hesabıyla gider.
     await db.office.create({ data: { tenantId: w.tenantId, name: 'Synthetic Office',

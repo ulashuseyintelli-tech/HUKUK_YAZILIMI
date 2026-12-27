@@ -20,6 +20,7 @@ import { AutomationModule } from '../../automation/automation.module';
 import { CaseModule } from '../../case/case.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * Elle ve paket masraf talebi — İSTEK ANAHTARI (F06 R03 PR-1). GERÇEK HTTP + disposable PostgreSQL, sentetik veri.
@@ -96,6 +97,8 @@ describeWithDisposableDb('Elle ve paket masraf talebi istek anahtarı — tekrar
     otherAdminId = (await prisma.user.create({ data: { tenantId: otherTenantId, email: `admin-ueik-b-${suffix}@example.test`, name: 'adminb', surname: 'UEIK', role: 'ADMIN' } })).id;
     clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'UEIK müvekkil', displayName: 'UEIK müvekkil' } })).id;
     secondClientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'UEIK ikinci', displayName: 'UEIK ikinci' } })).id;
+    // Soru 17 (B): aktörler iki müvekkili de görür; ret yalnız rol, büro ya da anahtar kuralındandır
+    for (const [office, actor] of [[tenantId, adminId], [tenantId, viewerId], [otherTenantId, otherAdminId]]) await grantClientFinance(prisma, office, actor, clientId, secondClientId);
 
     caseId = await openCase('tek');
     twoCreditorCaseId = await openCase('cift');

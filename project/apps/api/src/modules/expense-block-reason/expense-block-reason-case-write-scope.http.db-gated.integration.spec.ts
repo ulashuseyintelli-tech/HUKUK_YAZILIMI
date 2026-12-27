@@ -11,6 +11,7 @@ import { buildScopeApp, CASE_NOT_FOUND, CaseKey, createScopeWorld, expectHiddenR
 import { resolveTestDatabaseUrl } from "../../../test/test-db-env";
 import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from "../expense-request/expense-view-scope";
 import { ExpenseBlockReasonModule } from "./expense-block-reason.module";
+import { grantClientFinance } from "../../../test/finance-access";
 
 /**
  * K-EK-09 (owner 23.12.2026): masraf blok gerekçesi (savunma defteri) YAZIM uçları dosya kapsamı ister. Oluşturmada dosya yoldan,
@@ -46,6 +47,9 @@ describeDb("K-EK-09 — masraf blok gerekçesi yazım uçları dosya görünüm 
     app = await buildScopeApp(() => db, [ExpenseBlockReasonModule]);
     w = await createScopeWorld(db, "blok");
     const clientId = (await db.client.create({ data: { tenantId: w.tA, type: "INDIVIDUAL", firstName: "Sentetik", lastName: "Müvekkil" } })).id;
+    // Soru 17 (B): müvekkili yazılı olmayan dosya herkese kapalıdır; dünyanın dosyalarına müvekkil yazılır ve dünyanın aktörleri onu görür. Ret yalnız kapsamdandır.
+    await db.case.updateMany({ where: { tenantId: w.tA }, data: { clientId } });
+    for (const actor of Object.values(w.u)) await grantClientFinance(db, w.tA, actor, clientId);
     for (const k of ["c1", "c4", "c6"] as CaseKey[]) request[k] = (await db.expenseRequest.create({ data: { tenantId: w.tA, caseId: w.c[k], clientId, totalAmount: 10, createdById: w.u.nobody } })).id;
   });
 

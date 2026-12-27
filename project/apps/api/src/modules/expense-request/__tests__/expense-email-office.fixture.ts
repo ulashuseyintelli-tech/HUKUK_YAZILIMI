@@ -14,6 +14,7 @@ import { ExpenseSendClosureController } from '../../client-notification/expense-
 import { ExpenseSendClosureService } from '../../client-notification/expense-send-closure.service';
 import { NotificationDispatcherService } from '../../client-notification/notification-dispatcher.service';
 import { MessageTemplateService } from '../../message-template/message-template.service';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 import { startScriptedSmtpServer } from '../../notification/__tests__/scripted-smtp-server.fixture';
 import { OfficeApprovalController } from '../../office-approval/office-approval.controller';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
@@ -153,6 +154,17 @@ export async function startExpenseEmailWorld(db: PrismaClient) {
       return { tenantId, officeId, clientId, caseId, requesterId, approverId, outsiderId };
     },
 
+    /**
+     * Mali izinler (owner kararı 27.12.2026, soru 17-B / 51-B); test açıkça çağırır. Yalnız iki kişi bu büronun müvekkilini görür: gönderimi isteyen
+     * mali yetki sahibi, bağımsız onaycı ikinci mali yetkilidir. Dosya dışındaki avukata izin YAZILMAZ.
+     */
+    async allowFinance<T extends ExpenseEmailOffice>(office: T): Promise<T> {
+      for (const userId of [office.requesterId, office.approverId]) await grantClientFinance(db, office.tenantId, userId, office.clientId);
+      await appointFinanceManager(db, office.tenantId, office.requesterId);
+      await appointSecondFinanceApprover(db, office.tenantId, office.approverId);
+      return office;
+    },
+
     async createExpense(office: ExpenseEmailOffice, over: Record<string, unknown> = {}): Promise<string> {
       return (await db.expenseRequest.create({
         data: {
@@ -209,6 +221,7 @@ export async function startExpenseEmailWorld(db: PrismaClient) {
       await smtp.close();
       await db.taskHistoryEvent.deleteMany({ where: { tenantId: { in: tenants } } });
       await db.auditLog.deleteMany({ where: { tenantId: { in: tenants } } });
+      await db.permissionGrant.deleteMany({ where: { tenantId: { in: tenants } } });
       await db.clientIntakeLink.deleteMany({ where: { tenantId: { in: tenants } } });
       await db.tenant.deleteMany({ where: { id: { in: tenants } } });
     },

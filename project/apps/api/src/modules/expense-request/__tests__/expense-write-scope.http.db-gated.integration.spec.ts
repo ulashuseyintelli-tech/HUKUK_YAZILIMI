@@ -16,6 +16,7 @@ import { ExpenseRequestModule } from "../expense-request.module";
 import { proveTestIdentities } from "../../office-approval/__tests__/synthetic-tckn.fixture";
 import { correctExpensePayment } from "./expense-correction.fixture";
 import { ExpenseRequestService } from "../expense-request.service";
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from "../../../../test/finance-access";
 
 /**
  * FINAL R03 — K-EK-01 (= F06R03-S9-168) ve K-EK-08: masrafın BÜTÜN yazma uçları, okuma uçlarıyla aynı masraf görünüm kapsamını
@@ -149,6 +150,10 @@ describeDb("FINAL R03 K-EK-01 / K-EK-08 — masraf yazma uçlarında görünüm 
         await db.caseBalance.create({ data: { tenantId, caseId, balance: 0, currency: "TRY" } });
       }
     }
+    // Soru 17 (B): her aktör kendi bürosunun müvekkilini görür; ölçülen ret yalnız masraf / dosya kapsamındandır. Soru 51 (B): onayı partnerIn verir.
+    for (const actor of [...Object.values(w.u), expAll, partnerIn, partnerOut]) await grantClientFinance(db, w.tA, actor, client[w.tA]);
+    await appointFinanceManager(db, w.tA, partnerIn);
+    await appointSecondFinanceApprover(db, w.tA, partnerOut);
     outside = await createRequest(w.tA, w.c.c6, w.u.resp, { paid: true });
     foreign = await createRequest(w.tB, w.c.b1, w.v.allow, { paid: true });
   });
@@ -305,6 +310,7 @@ describeDb("FINAL R03 K-EK-01 / K-EK-08 — masraf yazma uçlarında görünüm 
         (await db.user.create({ data: { tenantId: w.tA, email: `expw-${name}-${w.suffix}@example.test`, name, surname: "P3", role: "USER" } })).id;
       former = await mkUser("former");
       bothAll = await mkUser("bothall");
+      for (const actor of [former, bothAll]) await grantClientFinance(db, w.tA, actor, client[w.tA]);
       const lawyerId = (await db.lawyer.create({ data: { tenantId: w.tA, userId: former, name: "Av", surname: "Ayrilan", isActive: true } })).id;
       const link = await db.caseLawyer.create({ data: { caseId: w.c.c6, lawyerId } });
       await db.caseLawyer.delete({ where: { id: link.id } });

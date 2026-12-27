@@ -21,7 +21,7 @@ import { ExpenseRequestController } from '../expense-request.controller';
 import { ExpenseRequestService } from '../expense-request.service';
 import { ExpenseViewService } from '../expense-view.service';
 import {
-  cleanupRemainingWorld, createRemainingWorld, createWorldPartner, createWorldUser, D, offsetDto, RemainingWorld, remainingFootprint,
+  cleanupRemainingWorld, createRemainingWorld, grantWorldFinance, createWorldPartner, createWorldUser, D, offsetDto, RemainingWorld, remainingFootprint,
   seedApprovedReimbursement, seedHeldReimbursement, seedPostedReimbursement,
 } from './expense-remaining-world.fixture';
 import { correctExpensePayment } from './expense-correction.fixture';
@@ -115,6 +115,7 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal güvenliği: tek kalan, etkin mahsup
   beforeEach(async () => {
     delete process.env[FLAG];
     w = await createRemainingWorld(db);
+    await grantWorldFinance(db, w, w.adminId);
     active = service();
     offsets = new ClientOffsetService(db, new AuditService(db), new ClientSettlementReadService(db));
     dispatch.mockClear();
@@ -335,7 +336,11 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal güvenliği: tek kalan, etkin mahsup
       const statusOf = async (dispositionId: string) => (await db.collectionDisposition.findUniqueOrThrow({ where: { id: dispositionId } })).status;
 
       it.each([
-        ['reddedilince', async (d: ReturnType<typeof distribution>, approvalId: string) => d.approvals.reject(approvalId, await createWorldPartner(db, w, 'approver'), 'Sentetik ret')],
+        ['reddedilince', async (d: ReturnType<typeof distribution>, approvalId: string) => {
+          const approverId = await createWorldPartner(db, w, 'approver');
+          await grantWorldFinance(db, w, approverId);
+          return d.approvals.reject(approvalId, approverId, 'Sentetik ret');
+        }],
         ['geri çekilince', (d: ReturnType<typeof distribution>, approvalId: string) => d.approvals.cancel(approvalId, w.adminId)],
       ] as const)('önerilmiş dağıtım → 409 EXPENSE_CANCEL_OPEN_DISTRIBUTION ve iz kalmaz; dağıtım %s aynı iptal geçer', async (_label, resolve) => {
         const task = await db.task.create({ data: { tenantId: w.tenantId, caseId: w.caseId, title: 'Sentetik masraf görevi', status: 'PENDING' } as never });
@@ -416,6 +421,7 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal güvenliği: tek kalan, etkin mahsup
       // Dosya bağı olan hesap (CaseLawyer) ve aynı büroda ilişkisiz hesap; talebi yönetici oluşturdu.
       linkedId = await createWorldUser(db, w, 'linked');
       outsiderId = await createWorldUser(db, w, 'outsider');
+      await grantWorldFinance(db, w, linkedId, outsiderId); // ret ya da kabul yalnız dosya kapsamından doğar
       const lawyer = await db.lawyer.create({ data: { tenantId: w.tenantId, userId: linkedId, name: 'Synthetic', surname: 'Linked', isActive: true } });
       await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId: lawyer.id } });
     });
@@ -429,6 +435,7 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal güvenliği: tek kalan, etkin mahsup
         await cleanupRemainingWorld(db, world);
         w = await createRemainingWorld(db);
         const linked = await createWorldUser(db, w, 'linked');
+        await grantWorldFinance(db, w, w.adminId, linked);
         expect((await run(linked)).status).toBe(ok);
       });
 
@@ -457,6 +464,7 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal güvenliği: tek kalan, etkin mahsup
     it('bayrak AÇIK: VIEWER rolü kapsamda olsa da yazamaz (mevcut rol kuralı değişmez)', async () => {
       process.env[FLAG] = 'true';
       const viewerId = await createWorldUser(db, w, 'viewer', 'VIEWER');
+      await grantWorldFinance(db, w, viewerId);
       const before = await footprint();
       for (const [, run] of ROUTES) expect((await run(viewerId)).status).toBe(403);
       expect(await footprint()).toEqual(before);

@@ -24,6 +24,7 @@ import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.m
 import { OPENING_EXPENSE_EMAIL_WAIT_MS } from '../opening-expense-email-outcome';
 import { ExpenseSendApprovalService } from '../../client-notification/expense-send-approval.service';
 import { approvedExpenseSendFixture } from './approved-expense-send.fixture';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * Açılış masraf talebi — istenen masraf e-postası GÖNDERİLEMEDİĞİNDE sonuç. GERÇEK HTTP + disposable PostgreSQL + süreç
@@ -278,6 +279,7 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
     const client = await prisma.client.create({
       data: { tenantId, type: 'COMPANY', companyName: 'OEML müvekkil', displayName: 'OEML müvekkil', ...(setup.clientEmail ? { email: setup.clientEmail } : {}) },
     });
+    await grantClientFinance(prisma, tenantId, admin.id, client.id); // Soru 17 (B): yönetici rolü izin yerine geçmez
     return { tenantId, adminId: admin.id, clientId: client.id, label };
   };
   type Office = Awaited<ReturnType<typeof setupOffice>>;

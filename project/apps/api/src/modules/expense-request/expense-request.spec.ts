@@ -1,3 +1,4 @@
+import { fakeFinanceGrants } from '../../../test/finance-access';
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException } from '@nestjs/common';
 import { ExpenseRequestService, PaymentInput } from './expense-request.service';
@@ -114,6 +115,8 @@ const mockPrismaService: any = {
   client: {
     findFirst: jest.fn(),
   },
+  // Soru 17 (B): user-1 yalnız client-1'in mali bilgisini görür.
+  permissionGrant: fakeFinanceGrants({ tenantId: 'tenant-1', views: { 'user-1': ['client-1'] } }),
   caseClient: { findMany: jest.fn() },
   // F07 R03 PR-4: tam ödeme, talebe anahtarla bağlı açık takip görevlerini koşullu kapatır (bağlı görev yoksa 0 satır).
   taskHistoryEvent: { create: jest.fn() },

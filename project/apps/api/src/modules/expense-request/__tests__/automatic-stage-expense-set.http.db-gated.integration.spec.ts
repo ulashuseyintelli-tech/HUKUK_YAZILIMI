@@ -25,6 +25,7 @@ import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { automationExpenseSetMetadata, stageTransitionIdempotencyKey } from '../automatic-stage-expense-set';
 import { ExpenseRequestService } from '../expense-request.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * Otomatik aşama masraf seti — aşama geçişine bağlı istek anahtarı ve Finans bölümü görünürlüğü (F06 R03 PR-2).
@@ -111,6 +112,8 @@ describeWithDisposableDb('Otomatik aşama masraf seti — geçişe bağlı anaht
     const client = (label: string) => prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: label, displayName: label } });
     clientA = (await client('Sentetik alacaklı A')).id;
     clientB = (await client('Sentetik alacaklı B')).id;
+    await grantClientFinance(prisma, tenantId, adminId, clientA, clientB);
+    await grantClientFinance(prisma, tenantId, viewerId, clientA, clientB); // VIEWER reddi yalnız roldendir
   });
 
   afterAll(async () => {
@@ -286,6 +289,11 @@ describeWithDisposableDb('Otomatik aşama masraf seti — geçişe bağlı anaht
       const caseId = await openCase('alacaklisiz', []);
       const { transitionId } = await advance(caseId, 'SEIZURE');
 
+      // Soru 17 (B): müvekkili hiç yazılı olmayan dosyanın masraf bilgisi herkese kapalıdır.
+      const closed = [await status(caseId), await complete(caseId, 'SEIZURE', { automationTransitionId: transitionId })];
+      expect(closed.map((res) => [res.status, res.body.code])).toEqual([[403, 'CLIENT_FINANCE_SCOPE_DENIED'], [403, 'CLIENT_FINANCE_SCOPE_DENIED']]);
+      // Müvekkil yalnız dosya kaydında yazılıysa kişi neden kaydını okur; alacaklı ilişkisi yine eksiktir.
+      await prisma.case.update({ where: { id: caseId }, data: { clientId: clientA } });
       const read = await status(caseId);
       expect(read.body.target).toEqual({ available: false, selectionRequired: false, candidates: [] });
       expect(read.body.gaps).toEqual([

@@ -18,7 +18,7 @@ import { isExpensePastDue } from '../expense-overdue-eligibility';
 import { ExpenseRequestController } from '../expense-request.controller';
 import { ExpenseRequestService } from '../expense-request.service';
 import { ExpenseViewService } from '../expense-view.service';
-import { cleanupRemainingWorld, createRemainingWorld, RemainingWorld } from './expense-remaining-world.fixture';
+import { cleanupRemainingWorld, createRemainingWorld, grantWorldFinance, RemainingWorld } from './expense-remaining-world.fixture';
 import { correctExpensePayment } from './expense-correction.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
@@ -92,6 +92,7 @@ dbDescribe('F07 R03 PR-3 — ters kayıt sonrası vade göstergesi, yeniden aç�
   beforeEach(async () => {
     delete process.env[FLAG];
     w = await createRemainingWorld(db);
+    await grantWorldFinance(db, w, w.adminId);
     await allowCaseTaskCreate(db, w.tenantId, w.adminId); // soru 5: burada izin değil, sınanan öteki kural ölçülür
     // Ters kayıt yetkisi dosyaya bağlı avukat ister (K16 nesne kapsamı).
     const lawyer = await db.lawyer.findFirstOrThrow({ where: { tenantId: w.tenantId, userId: w.adminId } });

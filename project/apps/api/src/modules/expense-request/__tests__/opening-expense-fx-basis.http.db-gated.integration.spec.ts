@@ -21,6 +21,8 @@ import { CaseModule } from '../../case/case.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { ExpenseRequestService } from '../expense-request.service';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
+import { ensureDueApprover } from '../../../../test/due-create-approval-fixture';
 
 /**
  * Otomatik açılış masraf talebi — dövizli dosyada peşin harç matrahı. GERÇEK HTTP + disposable PostgreSQL.
@@ -118,6 +120,11 @@ describeWithDisposableDb('Açılış masraf talebi — dövizli dosyada peşin h
       data: { tenantId, type: 'COMPANY', companyName: 'OEFX müvekkil', displayName: 'OEFX müvekkil' },
     });
     clientId = client.id;
+    // Soru 17 (B): dosyayı açan müvekkili görür. Soru 51 (B): karma dosya fikstürünün alacak kalemini ikinci kişi onaylar.
+    const approverId = await ensureDueApprover(prisma, tenantId, adminId);
+    for (const actor of [adminId, approverId]) await grantClientFinance(prisma, tenantId, actor, clientId);
+    await appointFinanceManager(prisma, tenantId, adminId);
+    await appointSecondFinanceApprover(prisma, tenantId, approverId);
   });
 
   afterAll(async () => {
@@ -350,6 +357,7 @@ describeWithDisposableDb('Açılış masraf talebi — dövizli dosyada peşin h
 
   it('3b: çok alacaklı dosya açılır; masraf açık seçimden önce oluşturulmaz veya gönderilmez', async () => {
     const second = await prisma.client.create({ data: { tenantId, type: 'COMPANY', displayName: '3b ikinci alacaklı' } });
+    await grantClientFinance(prisma, tenantId, adminId, second.id);
     const opened = await openCase('3b-cok-alacakli', { currency: 'TRY', sendExpenseEmail: true, dues: [principal(10_000)], creditors: [
       { id: clientId, type: 'COMPANY', name: 'Birinci' }, { id: second.id, type: 'COMPANY', name: 'İkinci' },
     ] });
@@ -368,6 +376,10 @@ describeWithDisposableDb('Açılış masraf talebi — dövizli dosyada peşin h
     await waitForLaterControlCase('fx-muvekkilsiz');
     expect(await expenseFootprint(opened.id)).toEqual({ requests: [], journalEntries: 0 });
     expect(opened.openingExpenseRequest).toMatchObject({ status: 'NOT_CREATED', reasonCode: 'EXPENSE_TARGET_MISSING', expenseEmailSent: false });
+    // Soru 17 (B): müvekkili hiç yazılı olmayan dosyanın masraf durumu herkese kapalıdır; yalnız dosya kaydında müvekkil varsa okunur, hedef yine yoktur.
+    const closed = await get(`/expense-requests/case/${opened.id}/opening-status`);
+    expect([closed.status, closed.body.code]).toEqual([403, 'CLIENT_FINANCE_SCOPE_DENIED']);
+    await prisma.case.update({ where: { id: opened.id }, data: { clientId } });
     const status = await get(`/expense-requests/case/${opened.id}/opening-status`);
     expect(status.body).toMatchObject({ clientAssigned: false, openingRequestExists: false, activeExpenseRequestCount: 0 });
   });
