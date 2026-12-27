@@ -30,7 +30,7 @@ const person = { ...names, type: 'PERSON', tckn: TCKN, vkn: null, identityNo: TC
 
 function prismaFor(client: Record<string, unknown>) {
   const row = {
-    id: 'case-1', tenantId: 't1', proceedingType: 'GENERAL_EXECUTION', fileNumber: '2026/1', uyapBirimKodu: 'SENTETIK-001', principalAmount: 0, interestRate: 0,
+    id: 'case-1', tenantId: 't1', type: 'GENERAL_EXECUTION', subType: null, caseInstruments: [], proceedingType: 'GENERAL_EXECUTION', fileNumber: '2026/1', uyapBirimKodu: 'SENTETIK-001', principalAmount: 0, interestRate: 0,
     createdAt: new Date('2026-01-01'), startDate: new Date('2026-01-01'), client, caseClients: [{ client }],
     debtors: [{ debtor: { id: 'd1', type: 'COMPANY', name: 'Sentetik Borçlu', companyName: 'Sentetik Borçlu', identityNo: null, addresses: null, debtorAddresses: [] } }],
     lawyers: [], formType: null, executionOffice: null, collections: [], claims: [],
