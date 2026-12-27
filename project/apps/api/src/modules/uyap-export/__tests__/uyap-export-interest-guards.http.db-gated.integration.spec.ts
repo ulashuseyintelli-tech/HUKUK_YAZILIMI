@@ -90,7 +90,7 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
   const TAKIP_TARIHI = new Date('2026-02-01');
   /** Takip talebinin yasal faizde yazdığı tarife oranı (ürün değeri; testte seçilmedi). */
   const TARIFE_ORANI = 24;
-  type Kalem = { type?: string; amount?: number; currency?: string; interestType?: string | null; interestRate?: number | null; interestStartDate?: Date | null };
+  type Kalem = { type?: string; amount?: number; currency?: string; interestType?: string | null; interestRate?: number | null; interestStartDate?: Date | null; description?: string; status?: string; isVirtual?: boolean; dueIndex?: number };
 
   /** `dues`: UYAP dışa aktarımının okuduğu satırlar; `items`: takip talebinin ve UYAP XML'in okuduğu kalemler. */
   async function seedCase(data: Record<string, unknown>, dues: Kalem[], items: Kalem[] = [{}]): Promise<string> {
@@ -102,17 +102,19 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
     });
     await prisma.caseClient.create({ data: { caseId, clientId } });
     await prisma.caseDebtor.create({ data: { caseId, debtorId } });
+    const dueIds: string[] = [];
     for (const due of dues) {
-      await prisma.due.create({
+      const { id } = await prisma.due.create({
         data: { caseId, type: 'PRINCIPAL', amount: 1000, currency: 'TRY', description: 'Sentetik alacak', dueDate: TAKIP_TARIHI, interestType: 'YASAL', interestRate: TARIFE_ORANI, interestStartDate: TAKIP_TARIHI, ...due } as never,
       });
+      dueIds.push(id);
     }
-    for (const { type, amount = 1000, currency = 'TRY', ...interest } of items) {
+    for (const { type, amount = 1000, currency = 'TRY', description = 'Sentetik alacak', status = 'ACTIVE', isVirtual = false, dueIndex, ...interest } of items) {
       const faiz = { interestType: 'YASAL', interestRate: null, interestStartDate: TAKIP_TARIHI, ...interest };
       await prisma.claimItem.create({
         data: {
           tenantId, caseId, itemType: type ?? 'PRINCIPAL', originalAmount: amount, demandedAmount: amount, amount, currency,
-          description: 'Sentetik alacak', status: 'ACTIVE', interestAccrualStatus: faiz.interestType ? 'ACCRUES' : 'NO_INTEREST',
+          description, status, isVirtual, ...(dueIndex === undefined ? {} : { metadata: { dueSync: { sourceDueId: dueIds[dueIndex] } } }), interestAccrualStatus: faiz.interestType ? 'ACCRUES' : 'NO_INTEREST',
           ...(faiz.interestType ? faiz : {}),
         } as never,
       });
@@ -230,6 +232,67 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
         expect({ status: res.status, code: res.body.code, alan: String(res.body.message).includes(alan) }).toEqual({ status: 400, code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI', alan: true });
       }
       expect(await prisma.auditLog.count({ where: { tenantId, entityId: caseId } })).toBe(0);
+    });
+  });
+
+  describe('iptal / feragat edilmiş ve sanal kalem UYAP çıktısına girmez', () => {
+    const FAIZSIZ = { interestType: null, interestRate: null, interestStartDate: null };
+    const asil = (extra: Kalem = {}): Kalem => ({ ...FAIZSIZ, description: 'ETKIN-ASIL', ...extra });
+    const elenen = (extra: Kalem = {}): Kalem => ({ ...FAIZSIZ, type: 'EXPENSE', amount: 250, description: 'ELENEN-KALEM', status: 'CANCELLED', ...extra });
+    const xmlYollari = (caseId: string) => [paths(caseId).xml, paths(caseId).xmlIndir];
+    const govde = async (path: string) => {
+      const res = await get(path).responseType('blob');
+      return { status: res.status, text: (res.body as Buffer).toString('utf8') };
+    };
+
+    it.each<[string, Kalem]>([
+      ['iptal edilmiş masraf', elenen()],
+      ['feragat edilmiş masraf', elenen({ status: 'WAIVED' })],
+      ['sanal masraf', elenen({ status: 'ACTIVE', isVirtual: true })],
+      ['iptal edilmiş asıl alacak: tutar farkı sayılmaz', elenen({ type: 'PRINCIPAL', amount: 400 })],
+      ['iptal edilmiş faizli kalem: faiz isteği sayılmaz', elenen({ interestType: 'AVANS', interestStartDate: TAKIP_TARIHI })],
+    ])('UYAP XML — %s: yalnız etkin kalem yazılır', async (_ad, kalem) => {
+      const caseId = await seedCase({}, [], [asil(), kalem]);
+      for (const path of xmlYollari(caseId)) {
+        const { status, text } = await govde(path);
+        expect({ status, asil: text.includes('ETKIN-ASIL'), elenen: text.includes('ELENEN-KALEM'), kalem: (text.match(/<alacakKalemi[\s>]/g) ?? []).length }).toEqual({ status: 200, asil: true, elenen: false, kalem: 1 });
+      }
+    });
+
+    it('UYAP XML — tahsil edilmiş kalem talebin parçası olarak kalır', async () => {
+      const caseId = await seedCase({}, [], [asil(), elenen({ status: 'COLLECTED' })]);
+      expect((await govde(paths(caseId).xmlIndir)).text).toContain('ELENEN-KALEM');
+    });
+
+    it('UYAP XML — bütün kalemler iptalse dosyadaki eski tutara düşülmez, çıktı verilmez', async () => {
+      const caseId = await seedCase({ principalAmount: 1234 }, [], [asil({ status: 'CANCELLED' }), elenen()]);
+      for (const path of xmlYollari(caseId)) {
+        const { status, text } = await govde(path);
+        expect({ status, kod: text.includes('UYAP_ETKIN_ALACAK_YOK'), tutar: text.includes('1234') }).toEqual({ status: 400, kod: true, tutar: false });
+      }
+      expect(await prisma.auditLog.count({ where: { tenantId, entityId: caseId } })).toBe(0);
+    });
+
+    it('dışa aktarım — tekil, toplu ve doğrulama: iptal edilmiş kalemin satırı yazılmaz', async () => {
+      const due = (d: Kalem) => ({ ...FAIZSIZ, ...d });
+      const caseId = await seedCase({}, [due({}), due({ type: 'EXPENSE', amount: 250.55 })], [asil({ dueIndex: 0 }), elenen({ amount: 250.55, dueIndex: 1 })]);
+      expect((await get(`/uyap-export/validate/${caseId}`)).body).toMatchObject({ isValid: true, farklar: [] });
+      expect(await expectExported(caseId)).not.toMatch(/250[.,]55/);
+      const toplu = (await post('/uyap-export/batch', { caseIds: [caseId] })).body;
+      expect({ success: toplu.success, iptal: /250[.,]55/.test(toplu.xml) }).toEqual({ success: true, iptal: false });
+    });
+
+    it('dışa aktarım — bütün kalemler iptalse kalemsiz dosya üretilmez', async () => {
+      const caseId = await seedCase({ principalAmount: 1234 }, [{ ...FAIZSIZ }], [asil({ status: 'CANCELLED', dueIndex: 0 })]);
+      await expectExportStopped(caseId, ['etkin alacak kalemi yok']);
+    });
+
+    it('takip talebi UDF ve XML biçimleri iptal edilmiş kalemi yazmaz', async () => {
+      const caseId = await seedCase({}, [], [asil(), elenen()]);
+      for (const path of [`/template-engine/case/${caseId}/udf/download?type=takip-talebi`, `/template-engine/case/${caseId}/xml?type=takip-talebi`]) {
+        const { status, text } = await govde(path);
+        expect({ status, asil: text.includes('ETKIN-ASIL'), elenen: text.includes('ELENEN-KALEM') }).toEqual({ status: 200, asil: true, elenen: false });
+      }
     });
   });
 });

@@ -11,7 +11,7 @@ import { DueCanonicalViewUnsafeError, overlayDuesWithCanonicalItems } from '../c
 import { findCaseOutputBlock } from '../template-engine/case-output-boundary';
 import { INTEREST_RATE_UNVERIFIED_MESSAGE } from '../template-engine/interest-rate-gate';
 import { compareInterestClaims, interestDay, interestDifferenceMessage, interestRateOf, type InterestDifference } from '../template-engine/takip-talebi-interest-parity';
-import { isPrincipalClaimType } from '../template-engine/template-case-classification';
+import { isPrincipalClaimType, NO_ACTIVE_CLAIM_MESSAGE } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
 
 /** Gerçek kişinin ad VE soyadı ayrı alanlarda (boşluk dışı) kayıtlı mı. Tam ad (`name`) yerine GEÇMEZ. */
@@ -283,6 +283,7 @@ export class UyapExportService {
     }
 
     const exportedDues = this.exportedDues(caseData, caseId);
+    if (caseData.dues?.length && exportedDues?.length === 0) errors.push(NO_ACTIVE_CLAIM_MESSAGE);
     if (exportedDues?.some((due) => due.interestType === 'TEMERRUT')) errors.push(DEFAULT_INTEREST_BLOCK_MESSAGE);
 
     // S19: fark varsa kesin çıktı durur. Dosya başka nedenle zaten durmuşsa karşılaştırma yapılmaz.

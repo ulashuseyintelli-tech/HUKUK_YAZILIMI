@@ -4,7 +4,7 @@ import { addressRows } from '@/common/f03-read-fields';
 import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary';
 import { interestRateUnverifiedError } from '../template-engine/interest-rate-gate';
 import { compareInterestClaims, interestDay, interestDifferenceMessage, lacksUyapRate, interestRateOf } from '../template-engine/takip-talebi-interest-parity';
-import { isPrincipalClaimType } from '../template-engine/template-case-classification';
+import { isPrincipalClaimType, isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
 import { resolveClientAddress } from '../client/client-address-resolver';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
@@ -799,6 +799,12 @@ export class UyapXmlService {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
     }
     await assertCaseOutputAllowed(this.prisma, caseId, tenantId); // YR-1: kimlik erişim izinden ÖNCE
+    // İptal / feragat edilmiş ve sanal kalem takip talebine girmez; bu çıktıya da girmez, dosyadaki eski tutara da düşülmez
+    const claimItems = (caseRecord.claimItems ?? []).filter(isTemplateEligibleClaimItem);
+    if (caseRecord.claimItems?.length && claimItems.length === 0) {
+      throw new BadRequestException({ code: NO_ACTIVE_CLAIM_CODE, message: NO_ACTIVE_CLAIM_MESSAGE });
+    }
+    caseRecord.claimItems = claimItems;
     const alacakKalemleri = this.buildAlacakKalemleri(caseRecord);
     await this.assertInterestMatchesTakipTalebi(caseRecord, tenantId);
 
