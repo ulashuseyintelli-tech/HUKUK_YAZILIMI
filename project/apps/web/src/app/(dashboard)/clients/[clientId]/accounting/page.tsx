@@ -161,7 +161,8 @@ export default function ClientAccountingPage() {
         <PageHeader />
         <Card className="p-8 mt-4 flex flex-col items-center gap-2 text-gray-500">
           <FolderOpen className="w-8 h-8" />
-          <span className="text-sm">Bu müvekkilin alacaklı olduğu (muhasebeye konu) dosya bulunmuyor.</span>
+          {/* Sunucu, dosyası olmayan müvekkil ile kişinin göremediği dosyada aynı boş listeyi verir; metin ikisinde de aynı ve doğrudur. */}
+          <span className="text-center text-sm">Bu müvekkilin muhasebesi için görebildiğiniz dosya yok. Dosyası varsa görmek için o dosyada görevli olmanız gerekir.</span>
         </Card>
       </div>
     );

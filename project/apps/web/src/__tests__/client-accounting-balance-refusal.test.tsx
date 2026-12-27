@@ -95,6 +95,14 @@ describe('Y-76 — avans bakiyesi kartında ret nedeni', () => {
     expect(await screen.findByText('ödeme penceresi')).toBeInTheDocument();
   });
 
+  it('sunucu dosya döndürmezse "dosya bulunmuyor" denmez: görünmeyen dosya olabileceği ve görevli olmak gerektiği yazar', async () => {
+    // Sunucu gerçekten dosyası olmayan ile görülemeyen dosyada aynı boş listeyi verir; ekran da ikisini ayırmaz.
+    vi.spyOn(clientAccountingApi, 'getCases').mockResolvedValue([]);
+    show();
+    expect(await screen.findByText('Bu müvekkilin muhasebesi için görebildiğiniz dosya yok. Dosyası varsa görmek için o dosyada görevli olmanız gerekir.')).toBeInTheDocument();
+    expect(screen.queryByText(/bulunmuyor/)).toBeNull();
+  });
+
   it('yanıt gelmezse kartın kendi metni kalır', async () => {
     fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
     show();
