@@ -79,6 +79,7 @@ describe("DebtorService finalizationRequestEligibleDate", () => {
         findFirst: jest.fn().mockResolvedValue(caseDebtors[0] ?? null),
       },
       debtorAddress: { findMany: jest.fn().mockResolvedValue([]) },
+      debtor: { findUnique: jest.fn().mockResolvedValue({ type: "INDIVIDUAL" }) }, // tereke evrakında süre verilmez; tür okunur
       addressResearch: { findUnique: jest.fn().mockResolvedValue(null) },
       tebligat: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn(async ({ where }: any) => (tebligat && !where.status ? [tebligat] : [])) },
       collection: { findMany: jest.fn().mockResolvedValue([]) },

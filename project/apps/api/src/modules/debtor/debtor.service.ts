@@ -78,6 +78,8 @@ import {
 } from "./debtor-cross-case-notification.service";
 // MPB-028(a) PR-4: LEGAL_TIME_CUTOVER flag altında kanonik finalizationDate kaynağı.
 import { LegalPeriodCalculationService } from "@/modules/legal-deadline/legal-period-calculation.service";
+import { ServiceOccurrenceDeadlineCalculationService } from "@/modules/legal-deadline/service-occurrence-deadline-calculation.service";
+import { refreshingDebtorTerms } from "@/modules/tebligat/service-term-refresh";
 import { caseRecoveryHidden, RECOVERY_HIDDEN } from "../work-scope-permission/case-recovery-scope";
 
 // ==================== PR-D5-a: DEPRECATED addressType/isMernis → KANONİK type/source ====================
@@ -474,7 +476,8 @@ export class DebtorService {
     // F02 P3 tarama S4: borçlu kimlikli okumalarda gömülü dosya ayrıntılarının görünürlüğü (bayrak açıkken zorunlu; yoksa 403).
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
     // R03D-06: adres formunun (`type` / `source` gövdesi) yazma kuralı AddressService'tedir.
-    @Optional() private readonly addressService?: AddressService
+    @Optional() private readonly addressService?: AddressService,
+    @Optional() private readonly deadlines?: ServiceOccurrenceDeadlineCalculationService
   ) {}
 
   /** FINAL R04 8-A — aktöre görünen dosya ve borçlu süzgeci; bayrak kapalı → undefined (ek sorgu yok). */
@@ -1026,8 +1029,10 @@ export class DebtorService {
         include: { debtorAddresses: true, estateHeirs: true },
       });
     };
-    const result = identityChanging || estateHeirs !== undefined
-      ? await this.prisma.$transaction(write, DEBTOR_IDENTITY_TX_OPTIONS)
+    // Tür değişince (ölüm hâlinde tereke gibi) tebliğ edilmiş evrakların kayıtlı süresi ve görevi aynı işlemde izler (soru 71).
+    const services = { periods: this.legalPeriodCalculationService, deadlines: this.deadlines };
+    const result = identityChanging || estateHeirs !== undefined || !sameType
+      ? await this.prisma.$transaction((tx) => (sameType ? write(tx) : refreshingDebtorTerms(tx, services, tenantId, id, () => write(tx))), DEBTOR_IDENTITY_TX_OPTIONS)
       : await write(this.prisma);
 
     // Task D1A: DEBTOR_UPDATE audit (aktör YALNIZ auth context'ten; body/dto'dan türetilmez).

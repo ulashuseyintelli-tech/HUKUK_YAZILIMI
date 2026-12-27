@@ -104,6 +104,11 @@ export async function withheldTermOf(db: TermDb, tenantId: string, row: Notice):
   if (serviceDay && stored && iso(calendarDay(stored)) !== iso(serviceDay)) {
     return { reason: `Evrakta iki ayrı tebliğ günü duruyor: ${showDay(serviceDay)} ve ${showDay(calendarDay(stored))}.`, serviceDay: null };
   }
+  const closed = !limited && row.tk21Type === "TK_21_2" && !noticeRecordOf(row.metadata).irregular ? await tk212Closed(db, tenantId, row) : null;
+  if (closed) {
+    const why = closed === "COMPANY" ? "borçlu özel hukuk tüzel kişisi; TK 21/2 uygulanmaz" : "adres için TK 21/2 uygulanamaz kararı kayıtlı";
+    return { reason: `Evrak TK 21/2'ye göre tebliğ edilmiş yazılı, ancak ${why}.`, serviceDay: null };
+  }
   // Ölüm hâlinde takip geri kalır ve süreler uzayabilir (İİK m.53 ve m.56, TMK m.606); ölüm günü evrakta yoktur, son gün tahmin edilmez.
   if (!limited && TO_DEBTOR_TYPES.includes(row.tebligatType) && (await separateReviewOf(db, tenantId, row))?.type === "ESTATE") {
     return {
@@ -182,13 +187,6 @@ export async function serviceTermsOf(
       terms.set(card.id, review("Evrak yalnız muhatap mirasçıya tebliğ edildi; öteki mirasçılara tebliğ edilmiş sayılmaz. Mirasçıların sürelerini görevli avukat ayrı ayrı izlesin.", oneHeir.id));
       continue;
     }
-    for (const row of limited ? [] : own.filter((notice) => notice.tk21Type === "TK_21_2" && !noticeRecordOf(notice.metadata).irregular)) {
-      const closed = await tk212Closed(db, tenantId, row);
-      if (!closed) continue;
-      const why = closed === "COMPANY" ? "borçlu özel hukuk tüzel kişisi; TK 21/2 uygulanmaz" : "adres için TK 21/2 uygulanamaz kararı kayıtlı";
-      terms.set(card.id, review(`Evrak TK 21/2'ye göre tebliğ edilmiş yazılı, ancak ${why}.`, row.id));
-    }
-    if (terms.has(card.id)) continue;
     const found = await Promise.all(own.map(async (row) => (await noticeTerm(db, periods, tenantId, row))!));
     const days = [...new Set(found.map((term) => term.serviceDay))];
     const undated = found.find((term) => !term.serviceDay);

@@ -215,4 +215,43 @@ describeDb("R06g — çelişkili ya da dayanağı belirsiz evrakta kesin son gü
       expect(await t.deadline(id)).toBeNull();
     });
   });
+
+  it("TK 21/2 kararı 'uygulanamaz' olunca kayıtlı süre geri çekilir ve görev açılır; karar dönünce süre yeniden yazılır", async () => {
+    const t = await world(true);
+    const id = await t.send(t.toMernis);
+    const other = await t.send({ createdAt: utcDay("2026-01-01"), status: "IPTAL" });
+    await t.result(id, LEFT);
+    await t.consume();
+    expect(isoDay((await t.deadline(id))?.dueDate)).toBe("2026-09-15");
+    const decide = async (tk21_2Eligibility: string) => {
+      const address = await db.debtorAddress.findFirstOrThrow({ where: { debtorId: t.debtorId, type: "MERNIS" } });
+      const res = await http().put(`/addresses/${address.id}/eligibility`).set("x-test-user-id", w.u.link).send({ expectedUpdatedAt: address.updatedAt.toISOString(), basis: "Sentetik karar", tk21_2Eligibility });
+      expect(res.status).toBe(200);
+    };
+    await decide("NOT_APPLICABLE");
+    expect(await t.deadline(id)).toBeNull();
+    const [task, ...rest] = await t.tasks();
+    expect([rest, task.status, task.priority, task.dedupeKey]).toEqual([[], "PENDING", "URGENT", `TK21_2_REVIEW:${id}`]);
+    expect(task.description).toContain("TK 21/2 uygulanamaz kararı kayıtlı");
+    await t.consume(); // geciken olay geri çekilen süreyi canlandırmaz
+    expect(await t.deadline(id)).toBeNull();
+    await decide("APPLICABLE");
+    expect(isoDay((await t.deadline(id))?.dueDate)).toBe("2026-09-15");
+    expect((await t.tasks()).map((row) => row.status)).toEqual(["COMPLETED"]);
+    expect(await t.deadlines(other)).toEqual([]);
+  });
+
+  it("borçlu türü terekeye çevrilince kayıtlı süre geri çekilir ve görev açılır; yanlış çevrim geri alınınca süre döner", async () => {
+    const t = await world(true);
+    const id = await t.send();
+    await t.result(id, LEFT);
+    await t.consume();
+    const change = async (body: object) => expect((await http().put(`/debtors/${t.debtorId}`).set("x-test-user-id", w.u.link).send({ confirmSimilarNameUpdate: true, ...body })).status).toBe(200);
+    await change({ type: "ESTATE", deceasedName: `Sentetik Muris ${id}`, deathDate: "2026-09-10", estateHeirs: [{ name: "Sentetik Mirasçı", address: "Sentetik Sk. 1" }] });
+    expect(await t.deadline(id)).toBeNull();
+    expect((await t.tasks()).map((task) => [task.status, task.priority])).toEqual([["PENDING", "URGENT"]]);
+    await change({ type: "INDIVIDUAL", firstName: "Sentetik", lastName: `Borçlu ${id}` });
+    expect(isoDay((await t.deadline(id))?.dueDate)).toBe("2026-09-15");
+    expect((await t.tasks()).map((task) => task.status)).toEqual(["COMPLETED"]);
+  });
 });
