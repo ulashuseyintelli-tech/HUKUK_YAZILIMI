@@ -11,6 +11,8 @@ interface Props {
   currency?: string | null;
   /** Dosya kaydının döviz talep alanları; boş alan "belirlenmedi" gösterilir. */
   record: Partial<Record<keyof FxClaimValue, unknown>>;
+  /** Dosyanın döviz cinsinden asıl alacağı; Türk Lirası karşılığı kurla karşılaştırılır. */
+  principal?: number | null;
   onSaved: () => void;
 }
 
@@ -26,7 +28,7 @@ const toValue = (record: Props["record"]): FxClaimValue => ({
 const sayi = (deger: string, enCok: number) => Number(deger).toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: enCok });
 
 /** Dövizli dosyanın talep biçimi ve kur bilgisi: gösterir, düzenler. Türk Lirası dosyada görünmez. */
-export function FxClaimCard({ caseId, currency, record, onSaved }: Props) {
+export function FxClaimCard({ caseId, currency, record, principal, onSaved }: Props) {
   const { katalog } = useInterestTypeCatalog();
   const [taslak, setTaslak] = useState<FxClaimValue | null>(null);
   const [hata, setHata] = useState<string | null>(null);
@@ -37,7 +39,7 @@ export function FxClaimCard({ caseId, currency, record, onSaved }: Props) {
 
   const kaydet = async () => {
     if (!taslak) return;
-    const eksik = fxClaimGap(taslak);
+    const eksik = fxClaimGap(taslak, principal);
     if (eksik) return setHata(eksik);
     setKaydediliyor(true);
     setHata(null);
@@ -67,7 +69,7 @@ export function FxClaimCard({ caseId, currency, record, onSaved }: Props) {
       </div>
       {taslak ? (
         <>
-          <FxClaimFields value={taslak} currency={currency} onChange={(patch) => setTaslak((onceki) => onceki && { ...onceki, ...patch })} />
+          <FxClaimFields value={taslak} currency={currency} principal={principal} onChange={(patch) => setTaslak((onceki) => onceki && { ...onceki, ...patch })} />
           {hata && <p role="alert" className="mt-2 text-red-700">{hata}</p>}
           <div className="mt-2 flex gap-2">
             <button type="button" onClick={kaydet} disabled={kaydediliyor} className="rounded bg-blue-600 px-3 py-1.5 text-white disabled:opacity-50">{kaydediliyor ? "Kaydediliyor" : "Kaydet"}</button>

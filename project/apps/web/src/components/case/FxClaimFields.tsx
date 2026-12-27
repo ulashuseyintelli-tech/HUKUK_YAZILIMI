@@ -2,16 +2,17 @@
 
 import { useId } from "react";
 import { useInterestTypeCatalog } from "@/lib/interest-type-catalog";
-import { FX_RATE_TYPE_LABELS, type FxClaimValue } from "@/lib/fx-claim";
+import { FX_RATE_TYPE_LABELS, fxEquivalentNote, type FxClaimValue } from "@/lib/fx-claim";
 
 const ALAN = "w-full rounded border px-2 py-1.5 text-xs outline-none focus:border-primary";
 
 /** Döviz talep biçimi, kur günü, kur ve Türk Lirası karşılığı. Hiçbir alan kendiliğinden dolmaz. */
-export function FxClaimFields({ value, currency, onChange }: { value: FxClaimValue; currency: string; onChange: (patch: Partial<FxClaimValue>) => void }) {
+export function FxClaimFields({ value, currency, principal, onChange }: { value: FxClaimValue; currency: string; principal?: number | null; onChange: (patch: Partial<FxClaimValue>) => void }) {
   const id = useId();
   const { katalog, hata, yenile } = useInterestTypeCatalog();
   const secenekler = katalog?.dovizTalepBicimleri ?? [];
   const secili = secenekler.find((s) => s.kod === value.fxClaimForm);
+  const karsilikUyarisi = fxEquivalentNote(value, principal);
   const alan = (ad: keyof FxClaimValue, etiket: string, input: React.InputHTMLAttributes<HTMLInputElement>) => (
     <div>
       <label htmlFor={`${id}-${ad}`} className="block text-xs font-medium mb-0.5">{etiket}</label>
@@ -47,6 +48,7 @@ export function FxClaimFields({ value, currency, onChange }: { value: FxClaimVal
         )}
         {secili && <p className="text-gray-600">{secili.aciklama}</p>}
         {secili?.uyari && <p data-testid="doviz-talep-uyarisi" className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-amber-900">{secili.uyari}</p>}
+        {karsilikUyarisi && <p data-testid="doviz-karsilik-uyarisi" className={karsilikUyarisi.low ? "text-red-700" : "text-amber-800"}>{karsilikUyarisi.text}</p>}
         {!value.fxTlEquivalent && katalog?.dovizTlKarsiligiUyarisi && <p className="text-amber-800">{katalog.dovizTlKarsiligiUyarisi}</p>}
       </div>
     </div>

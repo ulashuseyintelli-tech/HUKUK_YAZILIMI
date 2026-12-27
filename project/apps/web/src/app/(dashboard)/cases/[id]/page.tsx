@@ -49,6 +49,7 @@ import {
 } from "lucide-react";
 import { api, DebtorListItemDTO, DebtorsSummaryDTO, CollectionDispositionDTO, PostCollectionDispositionLineDTO, GenerateDistributionRecommendationDTO } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
+import { recordedPrincipal } from "@/lib/fx-claim";
 import { caseStaffEditFields, buildCaseStaffPatch, type CaseStaffEditFields } from "@/lib/case-staff-edit";
 import { buildCaseLawyerPatch, caseAssignmentSaveErrorMessage, caseTeamMembershipErrorMessage, type CaseLawyerEditState } from "@/lib/case-lawyer-edit";
 import {
@@ -1159,7 +1160,7 @@ export default function CaseDetailPage() {
       setEditingCaseDate(false);
     } catch (error) {
       console.error("Takip tarihi güncellenemedi:", error);
-      alert("Takip tarihi güncellenirken bir hata oluştu");
+      alert(toActionErrorMessage(error, "Takip tarihi güncellenemedi."));
     } finally {
       setSavingCaseDate(false);
     }
@@ -3090,7 +3091,7 @@ export default function CaseDetailPage() {
 
         {/* Döviz talep biçimi ve kur bilgisi (yalnız dövizli dosyada) */}
         <div className="px-3 pt-3 empty:hidden">
-          <FxClaimCard key={caseData.id} caseId={caseData.id} currency={caseData.currency} record={caseData} onSaved={fetchCase} />
+          <FxClaimCard key={caseData.id} caseId={caseData.id} currency={caseData.currency} record={caseData} principal={recordedPrincipal(caseData)} onSaved={fetchCase} />
         </div>
 
         {/* Müvekkil Bilgi Formu Linki (Faz 4.7 PR-B) — link üret/listele/iptal */}

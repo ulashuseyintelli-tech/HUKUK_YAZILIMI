@@ -570,6 +570,8 @@ export default function NewCasePage() {
       return instruments;
     }
   }, [instruments, claimDraftItems]);
+  // Listeye alınmış asıl alacak (evraklar dahil); döviz karşılığı bununla karşılaştırılır
+  const draftPrincipal = [...dues.filter((due) => due.type === "PRINCIPAL"), ...caseOpenInstruments].reduce((sum, row) => sum + Number(row.amount || 0), 0);
   const cekFormationAvailable = isCheckPenaltyFormationAvailable({ instrumentsToCreate: caseOpenInstruments });
   const caseOpenCekPreviewRequest = useMemo(
     () => (cekFormationAvailable ? buildCaseOpenCekPreviewRequest(caseOpenInstruments, submitCaseDebtors) : null),
@@ -1808,7 +1810,7 @@ export default function NewCasePage() {
       return;
     }
 
-    const fxClaimError = caseData.currency !== "TRY" ? fxClaimGap(caseData) : null;
+    const fxClaimError = caseData.currency !== "TRY" ? fxClaimGap(caseData, draftPrincipal) : null;
     if (fxClaimError) {
       setError(fxClaimError);
       setCurrentStep(1);
@@ -2456,7 +2458,7 @@ export default function NewCasePage() {
                 {["TRY", "USD", "EUR", "GBP", "CHF"].map(code => <option key={code} value={code}>{code === "TRY" ? "TRY (Türk Lirası)" : code}</option>)}
               </select>
               {caseData.currency !== "TRY" && (
-                <FxClaimFields value={caseData} currency={caseData.currency} onChange={(patch) => setCaseData(prev => ({ ...prev, ...patch }))} />
+                <FxClaimFields value={caseData} currency={caseData.currency} principal={draftPrincipal} onChange={(patch) => setCaseData(prev => ({ ...prev, ...patch }))} />
               )}
             </div>
             <div className="p-2 bg-gray-50 rounded-lg">
