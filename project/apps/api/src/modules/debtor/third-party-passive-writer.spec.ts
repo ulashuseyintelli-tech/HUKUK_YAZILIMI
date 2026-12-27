@@ -19,7 +19,11 @@ describe("ThirdPartyService — Gate-2 passive writer hardening", () => {
   const CD = "cd1"; // caseDebtorId
 
   function makePrisma() {
-    return {
+    const prisma = {
+      // Kalıcı silme işlem içinde, satır kilidi altında karar verir (mali inceleme M-2).
+      $transaction: jest.fn(async (work: any) => work(prisma)),
+      $queryRaw: jest.fn(async () => [{ receivedAmount: 0, attachmentStatus: "HACIZ_KONDU" }]),
+      collection: { count: jest.fn().mockResolvedValue(0) },
       thirdParty: {
         findFirst: jest.fn(),
         create: jest.fn().mockResolvedValue({ id: "tp1" }),
@@ -39,6 +43,7 @@ describe("ThirdPartyService — Gate-2 passive writer hardening", () => {
       },
       caseDebtor: { findFirst: jest.fn() },
     } as any;
+    return prisma;
   }
 
   // ACTIVE: guard resolve; PASSIVE: guard BadRequestException (gerçek guard davranışı).
@@ -56,7 +61,7 @@ describe("ThirdPartyService — Gate-2 passive writer hardening", () => {
     // collectionService yalnız addExternalCaseCollection'da kullanılır. Bu suite'in
     // addExternalCaseCollection senaryosu syncToMainCase=false ile erken fail-closed
     // olur (transition service'e hiç ulaşmaz) — {} as any stub yeterlidir.
-    return new ThirdPartyService(prisma, { create: jest.fn() } as any, guard, {} as any, {} as any);
+    return new ThirdPartyService(prisma, { create: jest.fn() } as any, guard, { logDeletedInTransaction: jest.fn() } as any, {} as any);
   }
 
   const tp = { id: "tp1", tenantId: TENANT, caseDebtorId: CD };
@@ -122,7 +127,7 @@ describe("ThirdPartyService — Gate-2 passive writer hardening", () => {
   // ───────────────────────── ExternalCase writes ─────────────────────────
   describe.each([
     ["updateExternalCase", (s: ThirdPartyService) => s.updateExternalCase(TENANT, "ec1", { notes: "x" }), "update"],
-    ["deleteExternalCase", (s: ThirdPartyService) => s.deleteExternalCase(TENANT, "ec1"), "delete"],
+    ["deleteExternalCase", (s: ThirdPartyService) => s.deleteExternalCase(TENANT, "ec1", "u1"), "delete"],
   ])("%s (ExternalCase)", (_name, call, mutateFn) => {
     it("NEGATIF: PASSIVE → reddedilir + mutation çağrılmaz + guard doğru caseDebtorId ile çağrılır", async () => {
       const prisma = makePrisma();

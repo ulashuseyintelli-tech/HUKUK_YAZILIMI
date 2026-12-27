@@ -21,7 +21,7 @@ const KNOWN: Readonly<Record<string, string>> = {
   'modules/case/case.service.ts#case': 'delete(): izin + iz + hareket denetimi, dosya kilidi altında yeniden',
   'modules/case/case.service.ts#due': 'deleteDue / onaylanan silme: assertCaseRecordRemovable',
   'modules/case/backfill/due-to-claimitem-backfill.core.ts#claimItem': 'aktarımı geri alma: hareketli dosyada kalem silinmez',
-  'modules/debtor/third-party.service.ts#externalCase': 'deleteExternalCase: tahsil edilen tutarı olan haricî dosya silinmez; uç müvekkil mali izni ister',
+  'modules/debtor/third-party.service.ts#externalCase': 'deleteExternalCase: tahsilatı (iptal edilmiş dahil) olan haricî dosya silinmez; satır kilidi ve denetim izi; uç müvekkil mali izni ister',
   'modules/debtor/debtor.service.ts#debtor': 'dosya bağı olan borçlu silinmez; mali hareket ancak dosyada olur',
   'modules/precautionary-order/precautionary-order.service.ts#precautionaryCost': 'assertCaseRecordRemovable',
   'modules/precautionary-order/precautionary-order.service.ts#precautionaryOrder': 'assertCaseRecordRemovable',

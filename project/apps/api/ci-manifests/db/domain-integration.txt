@@ -192,6 +192,8 @@ src/modules/debtor/__tests__/third-party-external-case-status-integrity-schema.d
 #   Collection() cagrisi sonrasi receivedAmount TAM OLARAK canonical Collection
 #   toplamina esit (eski read-aggregate-write deseninin lost-update acigi kapatildi).
 src/modules/debtor/__tests__/external-case-status-integration.db-gated.integration.spec.ts
+#   Mali inceleme M-2 (R06g): tahsilatı olan (iptal edilmiş dahil) haricî dosya kalıcı silinmez; kilit, yarış ve silme izi.
+src/modules/debtor/__tests__/external-case-permanent-delete.http.db-gated.integration.spec.ts
 #
 #   CLIENT-P2-U03-TRACK-B-I02 disclosure writer service (gercek PostgreSQL)
 #     Tenant/case-client/source-scope fail-closed enforcement, atomik aggregate+version+line

@@ -88,6 +88,7 @@ import {
   executeCollectionCancelInTransaction,
 } from "./collection-cancel-executor";
 import { resolveCanonicalCollectionReceiptCommand } from "./collection-receipt-command";
+import { holdExternalCaseForReceiptInTx } from "../debtor/external-case-receipts";
 import {
   assertCollectionSemanticReplay,
   buildCollectionSemanticCommandEvidence,
@@ -1258,6 +1259,7 @@ export class CollectionService {
         /* COL-LOCK-001: canonical allocation lock */
         SELECT pg_advisory_xact_lock(hashtextextended(${dto.caseId}, 0))
       `;
+      if (requestContext.producer === 'EXTERNAL_CASE_RECEIPT') await holdExternalCaseForReceiptInTx(tx, tenantId, String(dto.sourceId));
 
       const activeAllocationItems = await tx.claimItem.findMany({
         where: { tenantId, caseId: dto.caseId, status: 'ACTIVE' },

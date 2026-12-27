@@ -7,6 +7,7 @@ import { ExternalCaseStatusAuthorityService } from "./external-case-status-autho
 import { CloseExternalCaseDto, TransitionExternalCaseStatusDto } from "./dto/third-party.dto";
 
 export const EXTERNAL_CASE_STATUS_TRANSITION_AUDIT_ACTION = "EXTERNAL_CASE_STATUS_TRANSITIONED" as const;
+export const EXTERNAL_CASE_DELETED_AUDIT_ACTION = "EXTERNAL_CASE_DELETED" as const;
 
 interface ManualTransitionRule {
   readonly from: ExternalCaseStatus;
@@ -312,6 +313,22 @@ export class ExternalCaseStatusTransitionService {
       // bkz. REVIZYON 2 yorumu. Bu yalnız bu tek transaction'ı etkiler.
       { maxWait: 15_000, timeout: 20_000 },
     );
+  }
+
+  /** Kalıcı silmenin izi; silmeyle AYNI işlemde yazılır. Caller: ThirdPartyService.deleteExternalCase. */
+  async logDeletedInTransaction(
+    tx: Prisma.TransactionClient,
+    input: { tenantId: string; externalCaseId: string; actorUserId: string; caseDebtorId: string; attachmentStatus: string },
+  ): Promise<void> {
+    await this.auditService.logInTransaction(tx, {
+      tenantId: input.tenantId,
+      action: EXTERNAL_CASE_DELETED_AUDIT_ACTION,
+      entityType: "EXTERNAL_CASE",
+      entityId: input.externalCaseId,
+      userId: input.actorUserId,
+      description: "Mali hareketi olmayan dış dosya kalıcı silindi.",
+      metadata: { caseDebtorId: input.caseDebtorId, attachmentStatus: input.attachmentStatus },
+    });
   }
 
   private async loadForTenant(tenantId: string, externalCaseId: string): Promise<LoadedExternalCase> {

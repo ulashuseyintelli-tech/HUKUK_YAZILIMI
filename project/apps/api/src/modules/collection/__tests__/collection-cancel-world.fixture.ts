@@ -67,6 +67,27 @@ export class CollectionCancelWorld extends ClientFinanceWorld {
     return { dispositionId: held.id, collectionId: held.collectionId };
   }
 
+  /** Dosyanın borçlusuna bağlı haricî dosya (alacak haczi); durumu elle `HACIZ_KONDU` yapılmış. */
+  async external(file: CancelFile, claimAmount = 777.43): Promise<string> {
+    return (await this.db.externalCase.create({
+      data: {
+        tenantId: this.tenantId, caseDebtorId: file.caseDebtorId, externalOffice: 'Sentetik Dış İcra', externalCaseNo: `2026/${randomUUID().slice(0, 6)}`,
+        counterpartyName: 'Sentetik karşı taraf', claimAmount: D(claimAmount), claimCurrency: 'TRY', attachmentStatus: 'HACIZ_KONDU', statusSource: 'MANUAL',
+      },
+    })).id;
+  }
+
+  /** Haricî dosyaya tahsilat: gerçek uç. */
+  receive(externalId: string, amount: number, date: string, key = randomUUID()) {
+    return this.post(this.admin, `/external-cases/${externalId}/collection`, { idempotencyKey: key, amount, date });
+  }
+
+  async received(externalId: string, amount: number, date: string, key?: string): Promise<string> {
+    const res = await this.receive(externalId, amount, date, key);
+    expect([res.status, res.body.message]).toEqual([201, undefined]);
+    return (await this.db.collection.findFirstOrThrow({ where: { sourceId: { startsWith: `${externalId}:` } }, orderBy: { createdAt: 'desc' } })).id;
+  }
+
   /** İptal talebi (admin); onay kaydının kimliğini döner. */
   async requestCancel(collectionId: string): Promise<string> {
     return (await this.ok(this.admin, `/collections/${collectionId}/cancel`, { cancelReason: 'Sentetik iptal gerekçesi' })).approvalRequestId;
