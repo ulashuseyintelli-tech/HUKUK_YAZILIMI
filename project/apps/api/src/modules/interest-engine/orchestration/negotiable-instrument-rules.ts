@@ -43,8 +43,9 @@ const amountOf = (item: ClaimItemInput): number => item.demandedAmount ?? item.a
 const totalOf = (items: readonly ClaimItemInput[]): bigint => items.reduce((sum, item) => sum + toCents(amountOf(item)), 0n);
 type NamedItem = Pick<ClaimItemInput, 'itemType' | 'description'>;
 const COMMISSION = /kom[iıİI]syon/i;
-const TRANSFER = /havale|\beft\b|\bpos\b|kart/i;
-const INSTRUMENT_NAME = /çek|senet|bono|pol[iıİI]çe|kamb[iıİI]yo/i;
+// "Kartal" yer adıdır, kart komisyonu değildir
+const TRANSFER = /havale|\beft\b|\bpos\b|kart(?!al)/i;
+const INSTRUMENT_NAME = /[çc]ek|senet|bono|pol[iıİI]çe|kamb[iıİI]yo/i;
 /** Banka, havale ve benzeri işlem komisyonu kambiyo komisyonu değildir. */
 export const isInstrumentCommission = ({ itemType, description }: NamedItem): boolean =>
   itemType === 'EXPENSE' && COMMISSION.test(description ?? '') && !/banka/i.test(description ?? '') && !TRANSFER.test(description ?? '');
@@ -124,7 +125,9 @@ export function checkInstrumentClaims(items: readonly ClaimItemInput[], buckets:
     for (const id of new Set(penalties.map((item) => (instrumentOf(item) ? item.instrumentId : null)))) {
       const rows = penalties.filter((item) => (instrumentOf(item) ? item.instrumentId : null) === id);
       const base = id ? checks.filter((item) => item.instrumentId === id) : checks;
-      limit(rows, base, 100n, 'CHECK_PENALTY_LIMIT', 'Çek tazminatı', penaltyRule);
+      // Çeki yazılmamış tazminat, çeklere bağlı tazminatlarla birlikte bütün çeklerin sınırına sığmalıdır
+      const measured = id ? rows : [...rows, ...penalties.filter((item) => instrumentOf(item) && checks.some((check) => check.instrumentId === item.instrumentId))];
+      limit(measured, base, 100n, 'CHECK_PENALTY_LIMIT', 'Çek tazminatı', penaltyRule);
       if (base.length === 0) {
         notChecked(rows, 'CHECK_PENALTY_NOT_CHECKED', 'tazminatın yüzde on sınırı denetlenemedi; bu para biriminde aynı çeke bağlı asıl alacak yok. Asıl alacağı ve tazminatı aynı çek kaydına bağlayın.');
       }

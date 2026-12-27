@@ -41,6 +41,7 @@ describe('komisyon ve çek tazminatı sınırı', () => {
     ['tazminat yüzde on', feri('t', 'CHECK_PENALTY', 1000, linked), null],
     ['tazminat yüzde onu aşıyor', feri('t', 'CHECK_PENALTY', 1000.01, linked), 'CHECK_PENALTY_LIMIT'],
     ['kaydı yazılmamış tazminat bütün çeklerle ölçülür', feri('t', 'CHECK_PENALTY', 1000.01), 'CHECK_PENALTY_LIMIT'],
+    ['adındaki "Kartal" yer adıdır, kart komisyonu sayılmaz', feri('k', 'EXPENSE', 100, { description: 'Komisyon (Kartal Şubesi)' }), 'INSTRUMENT_COMMISSION_LIMIT'],
   ])('%s', async (_ad, item, code) => {
     const raw = await run(cek(), [alacak, item]);
     if (!code) {
@@ -63,6 +64,14 @@ describe('komisyon ve çek tazminatı sınırı', () => {
     const two = [feri('k1x', 'EXPENSE', 20, { description: 'Komisyon' }), feri('k2x', 'EXPENSE', 20, { description: 'Komisyon' })];
     expect(codes(await run(senet(), [alacak, ...two]))).toContain('INSTRUMENT_COMMISSION_LIMIT');
   });
+
+  it('çeke bağlı tazminatla çeki yazılmamış tazminat birlikte yüzde onu aşamaz', async () => {
+    const penalties = (free: number) => [alacak, feri('t', 'CHECK_PENALTY', 600, linked), feri('t2', 'CHECK_PENALTY', free)];
+    expect((await run(cek(), penalties(400))).currencyResults[0].result).not.toBeNull();
+    const over = await run(cek(), penalties(400.01));
+    expect(over.currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
+    expect(codes(over)).toEqual(['CHECK_PENALTY_LIMIT']);
+  });
 });
 
 describe('sınırı denetlenemeyen komisyon ve tazminat sessiz geçmez (SD-2, SD-3)', () => {
@@ -74,6 +83,9 @@ describe('sınırı denetlenemeyen komisyon ve tazminat sessiz geçmez (SD-2, SD
   it.each<[string, Array<Record<string, unknown>>, string | null]>([
     ['adı boş masraf sınırı aşıyor', [alacak, expense(100, null)], UNCLEAR],
     ['adında banka geçen çek komisyonu', [alacak, expense(100, 'Çek komisyonu (Sentetik Bankası)')], UNCLEAR],
+    ['aksansız yazılmış çek komisyonu', [alacak, expense(100, 'cek komisyonu (banka havalesi)')], UNCLEAR],
+    ['adında "Kartal" ve banka geçen komisyon', [alacak, expense(100, 'Banka komisyonu - Kartal')], UNCLEAR],
+    ['kredi kartı komisyonu', [alacak, expense(100, 'Kredi kartı komisyonu')], null],
     ['adı yalnız "Banka komisyonu"', [alacak, expense(100, 'BANKA KOMİSYONU')], UNCLEAR],
     ['adı boş masraf komisyonla birlikte sınırı aşıyor', [alacak, expense(20, null), feri('k2', 'EXPENSE', 20, { description: 'Komisyon' })], UNCLEAR],
     ['adı boş masraf sınırı aşmıyor', [alacak, expense(30, ' ')], null],
