@@ -596,7 +596,7 @@ export class TemplateEngineService {
     }));
     const undecidedInterest = undecidedInterestLabels(demandItems);
     const interestOutsideItems = hasClaimItemRecords && hasInterestOnlyInDues(caseRecord.dues ?? []);
-    const unwrittenClaim = findUnwrittenClaim(caseRecord.dues ?? [], caseRecord.claimItems ?? []);
+    const unwrittenClaim = findUnwrittenClaim(caseRecord.dues ?? [], caseRecord.claimItems ?? [], caseRecord.principalAmount);
     const demandAmounts = demandItems.map((item, index) => ({ ...item, amount: claimItems[index].amount }));
     const interestSplit = splitInterestDemand(demandAmounts);
     let interestDemanded = isInterestDemanded(demandItems);

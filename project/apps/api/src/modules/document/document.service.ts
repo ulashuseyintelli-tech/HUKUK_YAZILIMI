@@ -7,6 +7,7 @@ import { PrismaService } from "../../prisma/prisma.service";
 import { DUE_OVERLAY_CLAIM_ITEM_SELECT } from "../case/due-canonical-overlay";
 import { assertActiveClaim, assertSingleCurrency, DOCUMENT_CLAIM_ITEM_EXTRA_SELECT, resolveDocumentAmounts, type ResolvedDocumentAmounts } from "./document-amounts";
 import { TemplateService, DocumentData } from "./template.service";
+import { unwrittenClaimMessage } from "../template-engine/unwritten-dues";
 import { TDocumentDefinitions } from "pdfmake/interfaces";
 import { resolveClientAddress } from "../client/client-address-resolver";
 import { effectiveClientIdentityNo } from "../client/client-effective-identity";
@@ -200,6 +201,7 @@ export class DocumentService {
           }
         : undefined,
       amounts: resolved.amounts,
+      ...(resolved.unwrittenClaim ? { amountsWarning: unwrittenClaimMessage(resolved.unwrittenClaim) } : {}),
       dates: {
         created: caseData.createdAt,
         dueDate: caseData.startDate || undefined,

@@ -36,7 +36,7 @@ export interface DocumentAmounts {
 
 /**
  * Eski belge uçlarının tutarları. Kaynak takip talebiyle aynıdır: kalem kaydı varsa yalnız etkin kalemler (hepsi elenmiş olsa bile
- * eski Due'ya ya da dosyadaki tutara DÜŞÜLMEZ); kalem kaydı hiç yoksa Due satırları ve dosyadaki tutar. Faiz HESAPLANMAZ.
+ * eski Due'ya ya da dosyadaki tutara DÜŞÜLMEZ); kalem kaydı hiç yoksa Due satırları, o da yoksa dosyadaki tutar. Faiz HESAPLANMAZ.
  */
 /// <remarks>
 /// Çağrıldığı yerler:
@@ -52,10 +52,10 @@ export function resolveDocumentAmounts(source: AmountSource, claimItems: readonl
     ? eligible.map((item) => ({ type: item.itemType, amount: Number(item.demandedAmount ?? item.amount), currency: item.currency }))
     : dues.map((due) => ({ type: due.type, amount: Number(due.amount), currency: due.currency }));
 
-  // Bütün satırlar takip belgesiyle aynı toplama girer; asıl alacak satırı hiç olmayan eski dosyada dosyadaki tutar kullanılır
+  // Takip belgesiyle aynı toplam: dosyadaki tutar yalnız hiç satır ve kalem yokken kullanılır, satırların üstüne eklenmez
   const totals = computeTemplateTotals(rows, currency);
   const { interest, fees: expenses } = totals;
-  const principal = totals.principal || (hasClaimItemRecords ? 0 : Number(source.principalAmount || 0));
+  const principal = rows.length === 0 && !hasClaimItemRecords ? Number(source.principalAmount || 0) : totals.principal;
   const demandItems: InterestDemandItem[] = hasClaimItemRecords
     ? eligible.map((item) => ({ ...item, type: item.itemType }))
     : dues.length > 0 ? (dues as unknown as InterestDemandItem[]) : [{ type: 'PRINCIPAL' }];
@@ -69,7 +69,7 @@ export function resolveDocumentAmounts(source: AmountSource, claimItems: readonl
     /** Takip belgesine girecek alacak yok: kalem kaydı var ama hepsi elenmiş (UYAP kuralıyla aynı). */
     noActiveClaim: hasClaimItemRecords && eligible.length === 0,
     /** Kayıtlı olduğu hâlde tutara girmeyen alacak. */
-    unwrittenClaim: findUnwrittenClaim(source.dues ?? [], claimItems),
+    unwrittenClaim: findUnwrittenClaim(source.dues ?? [], claimItems, source.principalAmount),
   };
 }
 
@@ -82,7 +82,7 @@ export function assertSingleCurrency({ rows, amounts }: ResolvedDocumentAmounts)
   throw new BadRequestException({ code: TEMPLATE_TOTALS_CURRENCY_REJECTION_CODE, message: formatTemplateTotalsCurrencyRejection(status), paraBirimiDurumu: status });
 }
 
-/** Etkin alacağı olmayan, hiç alacak girilmemiş (owner kararı 27.12.2026, soru 69-A) ya da bir alacak satırı tutara girmeyen dosyadan belge çıkmaz. */
+/** Etkin alacağı olmayan, hiç alacak girilmemiş (owner kararı 27.12.2026, soru 69-A) ya da kayıtlı bir alacağı tutara girmeyen dosyadan belge çıkmaz. */
 export function assertActiveClaim({ noActiveClaim, amounts, unwrittenClaim }: ResolvedDocumentAmounts): void {
   if (noActiveClaim) throw new BadRequestException({ code: NO_ACTIVE_CLAIM_CODE, message: NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE });
   if (!(amounts.total > 0)) throw new BadRequestException({ code: NO_CLAIM_CODE, message: NO_CLAIM_DOCUMENT_MESSAGE });
