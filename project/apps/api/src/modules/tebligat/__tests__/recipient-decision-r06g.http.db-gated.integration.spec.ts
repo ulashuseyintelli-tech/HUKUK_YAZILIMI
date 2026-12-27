@@ -7,6 +7,7 @@ jest.mock("pdf-poppler", () => ({
 
 import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
+import * as request from "supertest";
 import { buildScopeApp, createScopeWorld, scopeFlag, scopeHttp, ScopeWorld } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AuditModule } from "../../audit/audit.module";
@@ -300,6 +301,18 @@ describeDb("FINAL R06g soru 26/A — muhatap kararı ve incelemenin kapatılmas�
       expect(await ok(correct(t.old, "2026-07-13"))).toMatchObject({ cardFollowed: true });
       expect((await ok(enter(t.old, moved))).message).toContain("Önceki teslim sonucu ve tarihi geri alındı.");
       expect(await t.state()).toEqual(["RETURNED", null]);
+    });
+
+    it("elle yazılmış eski kart, yalnız bir mirasçıya tebliğ yapıldı diye kilitlenmez; terekenin kendi evrakı varken kilitlidir", async () => {
+      for (const [own, status] of [[false, 200], [true, 409]] as const) {
+        const t = await mixed();
+        await db.caseDebtor.update({ where: { id: t.caseDebtorId }, data: { serviceStatus: "DELIVERED", deliveredAt: new Date("2026-07-01") } });
+        await ok(enter(t.heir, delivered("2026-07-22")));
+        if (own) await ok(enter(t.old, delivered("2026-07-10")));
+        const res = await request(app.getHttpServer()).put(`/debtors/case/${t.caseId}/${t.caseDebtorId}/service`).set("x-test-user-id", w.u.link).send({ status: "RETURNED", returnedAt: "2026-07-02", returnReason: "MOVED", directEntry: true });
+        expect([own, res.status, res.body.code]).toEqual([own, status, own ? "SERVICE_DATE_FROM_NOTICE" : undefined]);
+        expect((await t.state())[0]).toBe(own ? "DELIVERED" : "RETURNED");
+      }
     });
   });
 

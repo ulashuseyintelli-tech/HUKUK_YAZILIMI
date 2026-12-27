@@ -68,6 +68,7 @@ import { DELIVERY_STATUSES, TEBLIGAT_SYNC_NOTE, isSourceKnown, loadServiceStatus
 import { AWAITING_TK21_2_REVIEW, describeTk212Review, type Tk212Review } from "./tk212-review";
 import { serviceDateConflicts, type ServiceDateConflict } from "./service-date-conflict";
 import { isServed, serviceTermsOf, type ServiceTerm } from "./service-term";
+import { isOneHeirNotice } from "../tebligat/recipient-decision";
 import { debtorLinkOf, TO_DEBTOR_TYPES } from "./tebligat-debtor-link";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort — bkz. Safe çağrı deseni).
@@ -2825,8 +2826,9 @@ export class DebtorService {
     return this.SERVICE_TRANSITIONS[from] || [];
   }
 
+  /** Kart, terekenin tamamına ait bir tebliği mi izliyor; tek mirasçının evrakı karta yazmaz, kartı da kilitlemez (soru 26/A). */
   private async hasServedNotice(client: Pick<Prisma.TransactionClient, "tebligat">, tenantId: string, caseDebtorId: string): Promise<boolean> {
-    return (await client.tebligat.findMany({ where: { tenantId, caseDebtorId } })).some(isServed);
+    return (await client.tebligat.findMany({ where: { tenantId, caseDebtorId } })).some((row) => isServed(row) && !isOneHeirNotice(row));
   }
 
   /**
