@@ -100,6 +100,28 @@ describeAdvanceDb('R06b — sahip ataması belge ve ikinci kişi ister', () => {
       expect((await preview(credit, t.b)).body.othersNote).toContain('öteki müvekkillerin');
     });
 
+    it('tek müvekkilli dosyada avans dosya bakiyesidir: belirleme tutarı değiştirmez, olmayan açık ne önizlemede ne talepte ne denetim kaydında yazar', async () => {
+      await t.legacy(1000);
+      const debt = await t.legacy(-300);
+      const impact = [{ clientId: t.a, advanceBefore: '700.00', advanceAfter: '700.00', openAmount: '0.00' }];
+      const shown = await preview(debt, t.a);
+      expect([shown.status, shown.body.clients]).toEqual([200, [{ ...impact[0], name: expect.any(String) }]]);
+      const requested = await t.requestOwner(debt, t.a);
+      for (const text of [shown.body.note, requested.body.message]) expect(text).not.toMatch(/Açık tutar|yazılamaz/);
+      expect((await requests())[0].savedIntent).toMatchObject({ impact });
+      expect((await t.approve(requested.body.officeApprovalRequestId)).status).toBe(201);
+      expect((await t.db.auditLog.findFirstOrThrow({ where: { tenantId: t.w.tenantId, action: 'BALANCE_LEDGER_OWNER_ASSIGNED' } })).metadata).toMatchObject({ impact });
+      await t.expectSpent('debit', t.a, 700);
+    });
+
+    it('tek müvekkilli dosyanın gerçek açığı yazılır', async () => {
+      await t.legacy(100);
+      const debt = await t.legacy(-300);
+      const { body } = await preview(debt, t.a);
+      expect(body.clients).toEqual([expect.objectContaining({ advanceBefore: '-200.00', advanceAfter: '-200.00', openAmount: '200.00' })]);
+      expect(body.note).toContain('Açık tutar: 200,00 TL');
+    });
+
     it('öteki müvekkilin avansı değişmiyorsa not yazılmaz', async () => {
       await t.opening(300, 1000);
       const credit = await t.legacy(500);

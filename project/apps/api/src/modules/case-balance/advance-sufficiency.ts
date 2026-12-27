@@ -170,8 +170,11 @@ export interface OwnerChangeImpact {
  */
 export function ownerChangeImpact(ownership: CaseOwnership, ledgerId: string, fromClientId: string | null, toClientId: string, account: AdvanceAccount): OwnerChangeImpact[] {
   return [...(fromClientId ? [fromClientId] : []), toClientId].map((clientId) => {
-    const before = ownership.clientAdvance(clientId, account).spendable;
-    const after = ownership.clientAdvance(clientId, account, { ledgerId, clientId: toClientId }).spendable;
+    // Başka müvekkil izi yoksa gider sınırı (`advanceLimits`) dosya bakiyesidir; satırın sahibi onu değiştirmez.
+    const advance = (reassigned?: { ledgerId: string; clientId: string }) =>
+      (ownership.hasOtherClient(clientId) ? ownership.clientAdvance(clientId, account, reassigned).spendable : new Prisma.Decimal(account.balance));
+    const before = advance();
+    const after = advance({ ledgerId, clientId: toClientId });
     return {
       clientId, advanceBefore: before?.toFixed(2) ?? null, advanceAfter: after?.toFixed(2) ?? null,
       openAmount: after && Prisma.Decimal.max(after.negated(), 0).toFixed(2),
