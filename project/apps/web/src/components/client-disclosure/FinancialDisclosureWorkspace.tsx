@@ -9,6 +9,7 @@ import {
   type OfficeDisclosureDetail,
   type OfficeDisclosureSummary,
 } from '@/lib/api/client-financial-disclosure';
+import { ClientFinanceScopeNote } from '@/components/scope/ClientFinanceScopeNote';
 import type { DisclosureCommandOutcome } from './disclosure-command-outcome';
 import { DisclosureCorrectionPanel } from './DisclosureCorrectionPanel';
 import { DISCLOSURE_ACCEPTED_CLIENT_INACTIVE_TEXT, DISCLOSURE_CLIENT_INACTIVE_TEXT } from './disclosure-client-inactive';
@@ -101,6 +102,7 @@ function DisclosureList({
       <h2 className="flex items-center gap-2 text-base font-semibold">
         <FileText className="h-4 w-4" aria-hidden /> Finansal bildirimler
       </h2>
+      <ClientFinanceScopeNote className="mt-1" />
       <div className="mt-3 overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
@@ -221,6 +223,7 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
   ) : listed.length === 0 ? (
     <Card className="p-4">
       <h2 className="font-semibold">Finansal bildirimler</h2>
+      <ClientFinanceScopeNote className="mt-1" />
       <p className="mt-2 text-sm text-gray-500">Bu müvekkil için finansal bildirim bulunmuyor.</p>
     </Card>
   ) : null;

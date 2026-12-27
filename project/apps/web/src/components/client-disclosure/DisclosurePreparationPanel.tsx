@@ -8,6 +8,7 @@ import {
   clientFinancialDisclosureApi,
   type OfficeDisclosurePreparationSource,
 } from '@/lib/api/client-financial-disclosure';
+import { ClientFinanceScopeNote } from '@/components/scope/ClientFinanceScopeNote';
 import { DisclosureSectionClosed, SECTION_CLOSED, readUnlessSectionClosed } from './DisclosureSectionClosed';
 import { DisclosureStatusBadge, isDisclosureDeliveryUnverified } from './DisclosureStatusBadge';
 
@@ -117,6 +118,7 @@ export function DisclosurePreparationPanel({ clientId }: { clientId: string }) {
       <p className="mt-1 text-sm text-gray-500">
         Yalnız kesinleştirilmiş (POSTED) ve bu müvekkile bağlı kaynaklar gösterilir.
       </p>
+      <ClientFinanceScopeNote className="mt-1" />
 
       {sources.data.items.length === 0 ? (
         <p className="mt-3 text-sm text-gray-500">Hazırlamaya uygun POSTED kaynak bulunmuyor.</p>

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { CASE_TASK_DECK_TYPE } from "@/lib/case-task-deck";
 import { CASE_TASK_CREATE_DENIED } from "@/lib/case-task-create-permission";
+import { ClientFinanceScopeNote } from "@/components/scope/ClientFinanceScopeNote";
 import { ViewScopeBadge } from "@/components/scope/ViewScopeBadge";
 import { collectionFinanceTotalCurrencies, splitCollectionFinanceTotals } from "@/lib/collection-allocation-hold";
 import { resolveFinanceSourceView, type FinanceSourceStatus } from "@/lib/operation-deck-finance-sources";
@@ -1464,6 +1465,7 @@ export function OperationDeck({
                   <p className="text-xs font-semibold text-slate-600 uppercase tracking-wide mb-2">Masraf Talepleri</p>
                   {/* F02-B görünürlük: masraf listesine UYGULANAN kapsam (GET /office/view-scope); başlığın KARDEŞİ — bölüm DOM yapısı değişmez */}
                   <ViewScopeBadge area="expenses" className="mb-2" />
+                  <ClientFinanceScopeNote className="mb-2" />
                   {expenseRequestItems.length > 0 && (
                   <div className="space-y-2 max-h-[360px] overflow-y-auto">
                     {expenseRequestItems.map(item => {
