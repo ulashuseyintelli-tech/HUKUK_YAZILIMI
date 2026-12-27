@@ -21,9 +21,9 @@ export const caseRecoveryHidden = (db: Db | undefined, tenantId: string, userId:
 export const DEMANDED_CLAIM_STATUSES = ['ACTIVE', 'COLLECTED'] as const;
 export const isDemandedClaim = (status: unknown): boolean => (DEMANDED_CLAIM_STATUSES as readonly unknown[]).includes(status);
 
-/** Alacak kalemi: tahsil edilen tutar, mahsupla birlikte değişen güncelleme anı ve "tahsil edildi" ayrımı kapanır; iptal ve feragat görünür. */
+/** Alacak kalemi: tahsil edilen tutar, ödemenin gününü ve tutarını taşıyan ödeme kuru, mahsupla birlikte değişen güncelleme anı ve "tahsil edildi" ayrımı kapanır; iptal ve feragat görünür. */
 export const hideClaimRecovery = <T extends object>(item: T) => ({
-  ...item, collectedAmount: null, updatedAt: null, ...(isDemandedClaim((item as { status?: unknown }).status) ? { status: null } : {}), ...RECOVERY_HIDDEN,
+  ...item, collectedAmount: null, paymentConversions: null, updatedAt: null, ...(isDemandedClaim((item as { status?: unknown }).status) ? { status: null } : {}), ...RECOVERY_HIDDEN,
 });
 
 /** Dosya ayrıntısı: takipte istenen tutar kalır; tahsilat, mahsup ve tahsilat oranından hesaplanan risk kapanır. */
