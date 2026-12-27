@@ -175,9 +175,10 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     expect(await sonuc([...talepYollari(id), ...uyapYollari(id)])).toEqual(hepsi([...talepYollari(id), ...uyapYollari(id)], 'ÜRETİLDİ'));
   }
   const kayitlar = (id: string) => prisma.auditLog.findMany({ where: { tenantId, entityId: id, action: { startsWith: 'TAKIP_UYAP_FARKI_' } }, orderBy: { createdAt: 'asc' } });
-  /** Owner örneği: masraf takip talebinde faizsiz, UYAP satırında faizli (350 yerine sentetik tutar). */
-  const masrafFarki = () => seedCase([{}, { ortak: { type: 'EXPENSE', amount: 61.17 }, due: KANUNI, bagli: false }]);
-  const masrafiDuzelt = (id: string) => prisma.due.updateMany({ where: { caseId: id, type: 'EXPENSE' }, data: FAIZSIZ });
+  /** Masrafın tutarı takip talebinin kaynağında ve eski dosya kaydında farklı; hangisinin doğru olduğu bilinemez (sentetik tutarlar). */
+  const masrafFarki = () => seedCase([{}, { ortak: { type: 'EXPENSE', amount: 61.17 }, due: { amount: 70.02 }, bagli: false }]);
+  const masrafiDuzelt = (id: string) => prisma.due.updateMany({ where: { caseId: id, type: 'EXPENSE' }, data: { amount: 61.17 } });
+  const uyapMetni = async (id: string) => ((await send(uyapYollari(id)[0])).body as Buffer).toString('utf8');
 
   it('fark yoksa iki belge de her yoldan çıkar, kayıt oluşmaz', async () => {
     const id = await seedCase([{}, { ortak: { type: 'EXPENSE', amount: 61.17 } }]);
@@ -186,11 +187,11 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     expect(await kayitlar(id)).toHaveLength(0);
   });
 
-  it('masraf bir belgede faizsiz, ötekinde faizli: ikisi de bütün yollarda durur, fark söylenir ve bir kez kaydedilir', async () => {
+  it('masraf iki belgede farklı tutarda: ikisi de bütün yollarda durur, fark söylenir ve bir kez kaydedilir', async () => {
     const id = await masrafFarki();
     await ikisiDeDurur(id, FARK);
     const ret = json(await send(talepYollari(id)[0]));
-    expect(ret.farklar.map((f: { alan: string }) => f.alan)).toEqual(['yan kalem faizi']);
+    expect(ret.farklar.map((f: { alan: string }) => f.alan)).toEqual(['yan alacak tutarı']);
     expect(ret.message).toContain('ikisi de oluşturulmadı');
     expect((await kayitlar(id)).map((k) => k.action)).toEqual(['TAKIP_UYAP_FARKI_TESPIT']);
     expect(await prisma.documentArtifact.count({ where: { caseId: id } })).toBe(0);
@@ -200,14 +201,25 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
 
   it.each<[string, Parameters<typeof seedCase>[0], Record<string, unknown>, string]>([
     ['tutar', [{ due: { amount: 700.01 }, bagli: false }], {}, 'faiz uygulanan tutar'],
-    ['UYAP satırlarında olmayan yan kalem', [{}, { ortak: { type: 'EXPENSE', amount: 61.17 }, due: null }], {}, 'yan alacak tutarı'],
-    ['faiz istenmeyen dosyada faizli UYAP satırı', [{ due: KANUNI, bagli: false }], {}, 'faiz bilgisi'],
     ['faiz başlangıç günü', [{ ortak: { ...KANUNI, interestStartDate: new Date('2026-01-10') } }], {}, 'faiz başlangıç günü'],
-    ['yalnız UYAP XML yolundaki fark (kalemde faizli masraf)', [{ ortak: KANUNI }, { ortak: { type: 'EXPENSE', amount: 61.17 }, kalem: KANUNI, bagli: false }], {}, 'yan kalem faizi'],
   ])('%s farkı takip talebini de durdurur', async (_ad, rows, data, alan) => {
     const id = await seedCase(rows, data);
     await ikisiDeDurur(id, FARK);
     expect(json(await send(talepYollari(id)[0])).farklar.map((f: { alan: string }) => f.alan)).toContain(alan);
+  });
+
+  // UYAP dosyası eski kayıt yerine takip talebinin kaynağını (alacak kalemini) yazar; iki belge aynı kaldığından fark doğmaz.
+  it.each<[string, Parameters<typeof seedCase>[0]]>([
+    ['eski kayıtta masraf faizli, kalemde faizsiz', [{}, { ortak: { type: 'EXPENSE', amount: 61.17 }, due: KANUNI, bagli: false }]],
+    ['eski kayıtta asıl alacak faizli, kalemde faizsiz', [{ due: KANUNI, bagli: false }]],
+    ['yan kalemin eski kaydı yok', [{}, { ortak: { type: 'EXPENSE', amount: 61.17 }, due: null }]],
+  ])('%s: UYAP dosyası kalemi yazar, fark yoktur', async (_ad, rows) => {
+    const id = await seedCase(rows);
+    await ikisiDeCikar(id);
+    const xml = await uyapMetni(id);
+    expect(xml).not.toMatch(/faizTuru|faizTipi|faizOran/i);
+    if (rows.length > 1) expect(xml).toContain('61,17 TRY');
+    expect(await kayitlar(id)).toHaveLength(0);
   });
 
   it('karar tek başına farklı belgeyi açmaz; karar + düzeltme açar', async () => {
@@ -248,7 +260,7 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
   });
 
   it('faizli ve faizsiz kalemi birlikte olan dosyada iki kapı da durur: fark kaydedilir, giderilince ayrı cümle onayı (soru 53-A) beklenir', async () => {
-    const id = await seedCase([{ ortak: KANUNI }, { ortak: { type: 'EXPENSE', amount: 61.17 }, due: KANUNI, bagli: false }]);
+    const id = await seedCase([{ ortak: KANUNI }, { ortak: { type: 'EXPENSE', amount: 61.17 }, due: { amount: 70.02 }, bagli: false }]);
     await ikisiDeDurur(id, FARK);
     expect((await kayitlar(id)).map((k) => k.action)).toEqual(['TAKIP_UYAP_FARKI_TESPIT']);
     await kararVer(id, { karar: 'TAKIP_TALEBI_DOGRU', gerekce: GEREKCE, imza: (await durum(id)).imza });
@@ -265,7 +277,7 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     await kararVer(id, { karar: 'TAKIP_TALEBI_DOGRU', gerekce: GEREKCE, imza: (await durum(id)).imza });
     await masrafiDuzelt(id);
     await ikisiDeCikar(id);
-    await prisma.due.updateMany({ where: { caseId: id, type: 'EXPENSE' }, data: KANUNI as never });
+    await prisma.due.updateMany({ where: { caseId: id, type: 'EXPENSE' }, data: { amount: 70.02 } });
     await ikisiDeDurur(id, FARK);
     await masrafiDuzelt(id);
     await ikisiDeDurur(id, BEKLIYOR);
@@ -274,7 +286,7 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
   it('karardan sonra başka bir fark çıkarsa yeni karar gerekir', async () => {
     const id = await masrafFarki();
     await kararVer(id, { karar: 'TAKIP_TALEBI_DOGRU', gerekce: GEREKCE, imza: (await durum(id)).imza });
-    await prisma.due.updateMany({ where: { caseId: id, type: 'EXPENSE' }, data: { ...FAIZSIZ, amount: 50.05 } });
+    await prisma.due.updateMany({ where: { caseId: id, type: 'EXPENSE' }, data: { amount: 50.05 } });
     await ikisiDeDurur(id, FARK);
     await prisma.due.updateMany({ where: { caseId: id, type: 'EXPENSE' }, data: { amount: 61.17 } });
     await ikisiDeDurur(id, BEKLIYOR);
@@ -322,7 +334,7 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
 
   it('takip tarihi düzenlenirse UYAP XML takip talebiyle aynı tarihi yazar', async () => {
     const id = await seedCase([{}]);
-    await prisma.case.update({ where: { id }, data: { startDate: new Date('2026-03-05') } });
+    expect((await request(app.getHttpServer()).put(`/cases/${id}`).set('x-test-user-id', users.yonetici).send({ startDate: '2026-03-05' })).status).toBe(200);
     expect(((await send(uyapYollari(id)[3])).body as Buffer).toString('utf8')).toContain('takipTarihi="2026-03-05"');
   });
 

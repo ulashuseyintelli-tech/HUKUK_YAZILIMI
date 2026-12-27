@@ -172,7 +172,7 @@ export class DocumentService {
       printed ? interestCutoffOf(printed) : "TAKIP_GUNU",
     );
     // Üretilmeyecek belge kimlik erişim izi de bırakmasın diye alacaklı numarasından ÖNCE durulur
-    if (printed && amounts.stop) throw amounts.stop.error;
+    if (printed && printed !== "IHBARNAME_89_2" && amounts.stop) throw amounts.stop.error; // 89/2 tutar basmaz
 
     const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(
       this.prisma, this.auditService, tenantId, caseId, caseData.client ? [caseData.client] : [],

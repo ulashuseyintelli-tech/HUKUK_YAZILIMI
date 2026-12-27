@@ -23,6 +23,7 @@ import {
   type ProceedingSelection,
   type TemplateTotals,
 } from './template-case-classification';
+import { itemDemandsInterest } from './interest-rate-gate';
 import { claimedInterestStart, resolveTemplateInterest, type TemplateInterestInfo } from './template-interest-info';
 
 export interface FilingClaimItem {
@@ -246,15 +247,25 @@ export async function filingInterestItems(
   if (caseRecord.claimItems?.length > 0) {
     const holds = await readPolicyHoldClaimItemIds(prisma, tenantId, caseRecord.id);
     items = caseRecord.claimItems.filter((item: any) => isTemplateEligibleClaimItem(item)).map((item: any) => toClaimItemInput(item, holds));
-    if (!items.some((item) => classifyClaimItemType(item.itemType).category === 'PRINCIPAL')) {
+    const principals = items.filter((item) => classifyClaimItemType(item.itemType).category === 'PRINCIPAL');
+    if (principals.length === 0) {
       // Asıl alacak kalemi olmayan dosyada (ör. yalnız vekâlet ücreti) faiz, faiz dışı kalemlere istenir
       items = items.filter((item) => classifyClaimItemType(item.itemType).category !== 'INTEREST').map((item) => ({ ...item, itemType: 'PRINCIPAL' }));
+    } else if (principals.every((item) => item.interestAccrualStatus === 'NO_INTEREST')) {
+      // Asıl alacak faizsiz: faizi yazılı yan kalemin (ör. cezai şart) faizi düşmez, türü ve oranı o kalemden okunur
+      const demands = (item: ClaimItemInput) => classifyClaimItemType(item.itemType).category !== 'INTEREST' && itemDemandsInterest({ ...item, type: item.itemType });
+      items = items.map((item) => (demands(item) ? { ...item, itemType: 'PRINCIPAL' } : item));
     }
   } else if (caseRecord.dues?.length > 0) {
     // Eski dosya (kalem kaydı yok): Due satırında yazılı tür / sözleşme oranı; yoksa dosya düzeyi tür
+    const bucketOf = (due: any) => templateTotalsBucket(due.type || 'PRINCIPAL');
+    const written = (due: any) => Boolean(due.interestType || due.interestTypeCode);
+    // Asıl alacak yoksa ya da faizsizse, üzerinde faiz türü yazılı yan satırın (ör. cezai şart) faizi düşmez
+    const sideInterest = !caseRecord.dues.some((due: any) => bucketOf(due) === 'principal' && (due.accruesInterest !== false || written(due)));
     items = caseRecord.dues.flatMap((due: any) => {
-      const bucket = templateTotalsBucket(due.type || 'PRINCIPAL');
-      return bucket === 'fees' ? [] : [dueToClaimItemInput(due, bucket === 'principal' ? 'PRINCIPAL' : 'INTEREST')];
+      const bucket = bucketOf(due);
+      if (bucket === 'fees' && !(sideInterest && written(due))) return [];
+      return [dueToClaimItemInput(due, bucket === 'interest' ? 'INTEREST' : 'PRINCIPAL')];
     });
   } else {
     items = [{ id: caseRecord.id, itemType: 'PRINCIPAL', amount: totals.principal, currency: totals.currency, status: 'ACTIVE' }];

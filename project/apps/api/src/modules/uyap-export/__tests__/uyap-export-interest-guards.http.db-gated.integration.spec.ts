@@ -134,7 +134,7 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
   async function expectExportStopped(caseId: string, fragments: string[]) {
     const has = (value: unknown) => fragments.filter((f) => !JSON.stringify(value ?? '').includes(f));
     const indir = await get(paths(caseId).indir);
-    expect({ durum: indir.status, eksik: has(indir.body.message) }).toEqual({ durum: 400, eksik: [] });
+    expect({ durum: indir.status, eksik: has(indir.body.message), ileti: has(indir.body.message).length ? indir.body.message : '' }).toEqual({ durum: 400, eksik: [], ileti: '' });
     const tekil = await post('/uyap-export/single', { caseId });
     expect({ success: tekil.body.success, xml: tekil.body.xml, eksik: has(tekil.body.errors) }).toEqual({ success: false, xml: undefined, eksik: [] });
     const dogrula = await get(`/uyap-export/validate/${caseId}`);
@@ -167,8 +167,8 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
     });
 
     it('başlangıç günü olmayan ya da yan kalemdeki temerrüt faizi de durdurur', async () => {
-      await expectExportStopped(await seedCase({}, [{ interestType: 'TEMERRUT', interestStartDate: null }]), ['Temerrüt faizi']);
-      await expectExportStopped(await seedCase({}, [{}, { type: 'EXPENSE', amount: 50, interestType: 'TEMERRUT' }]), ['Temerrüt faizi']);
+      await expectExportStopped(await seedCase({}, [{ interestType: 'TEMERRUT', interestStartDate: null }], [{ interestType: 'TEMERRUT', interestStartDate: null }]), ['Temerrüt faizi']);
+      await expectExportStopped(await seedCase({}, [{}, { type: 'EXPENSE', amount: 50, interestType: 'TEMERRUT' }], [{}, { type: 'EXPENSE', amount: 50, interestType: 'TEMERRUT' }]), ['Temerrüt faizi']);
     });
   });
 
@@ -211,32 +211,45 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
       }
     });
 
-    it.each<[string, Record<string, unknown>, Kalem[], string[]]>([
-      ['faiz türü', {}, [{ interestType: 'AVANS' }], ['faiz türü']],
-      ['faiz oranı', {}, [{ interestRate: 1 }], ['faiz oranı']],
-      ['başlangıç günü', {}, [{ interestStartDate: new Date('2026-01-10') }], ['faiz başlangıç günü']],
-      ['tutar', {}, [{ amount: 900 }], ['faiz uygulanan tutar']],
-      ['başlangıç günü kayıtlı değil: tahmin edilmez', {}, [{ interestStartDate: null }], ['faiz başlangıç günü']],
-      ['faiz bilgisi yok', {}, [{ interestType: null, interestRate: null, interestStartDate: null }], ['faiz bilgisi']],
-      ['yan kalemde faiz', {}, [{}, { type: 'EXPENSE', amount: 50 }], ['yan alacak tutarı', 'yan kalem faizi']], // masraf takip talebinde hiç yok (soru 23-A)
-      ['UYAP kodu doğrulanmamış tür', { interestType: 'SABIT' }, [{ interestType: 'SABIT' }], ['faiz türü kodu', 'faiz türü']], // ikincisi UYAP XML yolundaki yasal kalemden (soru 23-A)
-    ])('%s farkı: bütün uçlar durur, alan söylenir', async (_ad, data, dues, alanlar) => {
-      const caseId = await seedCase(data, dues);
-      await expectExportStopped(caseId, alanlar);
+    // Toplamı tutmayan eski satır alan alan karşılaştırılmadan durur; hangi satırın eksik olduğu tahmin edilmez
+    it.each<[string, Kalem[], string[], string[]]>([
+      ['faiz oranı', [{ interestRate: 1 }], ['faiz oranı'], ['faiz oranı']],
+      ['tutar', [{ amount: 900 }], ['toplamı uyuşmuyor'], []],
+      ['yan kalemde faiz', [{}, { type: 'EXPENSE', amount: 50 }], ['toplamı uyuşmuyor'], []], // masraf takip talebinde hiç yok (soru 23-A)
+    ])('%s farkı: bütün uçlar durur, nedeni söylenir', async (_ad, dues, ileti, alanlar) => {
+      const caseId = await seedCase({}, dues);
+      await expectExportStopped(caseId, ileti);
       const farklar = (await get(`/uyap-export/validate/${caseId}`)).body.farklar as Array<{ alan: string }>;
       expect(farklar.map((f) => f.alan)).toEqual(alanlar);
     });
 
-    it('aynı anda birden çok alan farklıysa hepsi listelenir', async () => {
+    it.each<[string, Kalem]>([
+      ['faiz türü', { interestType: 'AVANS' }],
+      ['başlangıç günü', { interestStartDate: new Date('2026-01-10') }],
+      ['başlangıç günü kayıtlı değil', { interestStartDate: null }],
+      ['faiz bilgisi yok', { interestType: null, interestRate: null, interestStartDate: null }],
+    ])('eski alacak satırında %s farklıysa UYAP dosyası da takip talebi gibi kalemi yazar; eski satırın faizi çıkmaz', async (_ad, due) => {
+      const content = await expectExported(await seedCase({}, [due], [{ interestRate: TARIFE_ORANI }]));
+      expect(content.match(/tarihinden itibaren/g)).toHaveLength(1);
+      expect(content).toContain('2026-02-01 tarihinden itibaren Adi Kanuni Faiz');
+    });
+
+    it('UYAP kodu doğrulanmamış tür (sabit oranlı): bütün uçlar durur (soru 22-A)', async () => {
+      const sabit = { interestType: 'SABIT', interestRate: 40 };
+      await expectExportStopped(await seedCase({ interestType: 'SABIT' }, [sabit], [sabit]), ['UYAP kodu doğrulanmadığı']);
+    });
+
+    it('tutar da faiz de farklıysa eşleme tahmin edilmez: toplam uyuşmazlığı söylenir, bütün uçlar durur', async () => {
       const caseId = await seedCase({}, [{ interestType: 'AVANS', interestStartDate: new Date('2026-01-10'), amount: 900 }]);
-      await expectExportStopped(caseId, ['faiz türü', 'faiz başlangıç günü', 'faiz uygulanan tutar']);
+      await expectExportStopped(caseId, ['toplamı uyuşmuyor']);
     });
 
     it.each<[string, Record<string, unknown>, Kalem[], string]>([
       ['başlangıç günü', {}, [{ interestStartDate: new Date('2026-01-10') }], 'faiz başlangıç günü'],
       // Karma dosyada talep de masrafa faiz yazar (soru 53-A): kalemlerden kurulan XML'de yan kalem aynıdır; fark dışa aktarım satırlarından söylenir
       ['yan kalemde faiz', {}, [{}, { type: 'EXPENSE', amount: 50 }], 'yan kalem faizi'],
-      ['dosya türü avans, kalem yasal', { interestType: 'AVANS' }, [{}], 'faiz türü'],
+      // Kalemde tür yazılıysa iki belge de kalemi esas alır; geriye yalnız oranın yazılmamış olması kalır
+      ['dosya türü avans, kalem yasal', { interestType: 'AVANS' }, [{}], 'faiz oranı'],
     ])('UYAP XML yolu — %s farkı: önizleme ve indirme durur', async (_ad, data, items, alan) => {
       const caseId = await seedCase(data, [{}], items);
       for (const path of [paths(caseId).xml, paths(caseId).xmlIndir]) {

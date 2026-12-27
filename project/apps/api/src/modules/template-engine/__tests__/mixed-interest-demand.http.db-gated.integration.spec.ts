@@ -230,7 +230,7 @@ describeWithDisposableDb('Karma dosyada faizli ve faizsiz kalem (HTTP + disposab
         const text = flat(await contentOf(path));
         for (const parca of [
           '150.000,00 TL tutarındaki alacağın icra gideri ve vek.ücr. ile tahsili; yalnız 100.000,00 TL tutarındaki kısmına (Asıl Alacak)',
-          'takip tarihinden itibaren (YILLIK %31,50 (YASAL) değişen oranlarda) faiz işletilmesi talebidir.',
+          'takip tarihinden itibaren (100.000,00 TL için YILLIK %31,50 (YASAL) değişen oranlarda) faiz işletilmesi talebidir.',
           'Kalan 50.000,00 TL (Asıl Alacak) için faiz istenmemektedir.',
           'TBK. 100.mad.',
         ]) expect({ yol: path[0], parca, var: text.includes(flat(parca)) }).toEqual({ yol: path[0], parca, var: true });
@@ -240,8 +240,8 @@ describeWithDisposableDb('Karma dosyada faizli ve faizsiz kalem (HTTP + disposab
     });
 
     it('senet dosyasında başlangıç "vade tarihi" kalır', async () => {
-      const caseId = await seedCase(KARMA, { type: 'BOND', proceedingType: 'CAMBIO', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } }); // ticari faizde kod kapısı durdurur (soru 22-A)
-      expect(flat(await contentOf(textPaths(caseId)[0]))).toContain(flat('(Asıl Alacak) vade tarihinden itibaren değişen oranlarda ticari faiz işletilmesi talebidir. Kalan 50.000,00 TL (Asıl Alacak) için faiz istenmemektedir.'));
+      const caseId = await seedCase(KARMA.map((item) => ({ ...item, dueDate: new Date('2026-02-01') })), { type: 'BOND', proceedingType: 'CAMBIO', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } }); // seçilen kanuni faizdir; belge türden "ticari" çıkarmaz
+      expect(flat(await contentOf(textPaths(caseId)[0]))).toContain(flat('(Asıl Alacak) vade tarihinden itibaren (100.000,00 TL için YILLIK %31,50 (YASAL) değişen oranlarda) faiz işletilmesi talebidir. Kalan 50.000,00 TL (Asıl Alacak) için faiz istenmemektedir.'));
     });
   });
 });

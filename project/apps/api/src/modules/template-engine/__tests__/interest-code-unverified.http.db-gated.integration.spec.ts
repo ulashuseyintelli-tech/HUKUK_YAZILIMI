@@ -28,6 +28,8 @@ import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/senteti
 const TEST_DB_URL = resolveTestDatabaseUrl();
 const describeDb = TEST_DB_URL ? describe : describe.skip;
 const KOD = 'FAIZ_KODU_DOGRULANMADI';
+/** Hesap motorunun tanımadığı ya da avukatın seçmediği tür: oran aranamaz, belge bu nedenle durur. */
+const TUR_YOK = 'INTEREST_RATE_UNAVAILABLE';
 type Path = [name: string, method: 'GET' | 'POST', path: string];
 
 describeDb('22-A — ticari / temerrüt faizi kodu doğrulanmadan çıktı yok (HTTP + DB)', () => {
@@ -44,7 +46,7 @@ describeDb('22-A — ticari / temerrüt faizi kodu doğrulanmadan çıktı yok (
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI FAIZKOD', slug: tenantId } });
-    await sentetikOranSatirlari(prisma, tenantId); // belge, takip gününün doğrulanmış oranı olmadan üretilmez (soru 6-A)
+    await sentetikOranSatirlari(prisma, tenantId, { LEGAL_3095: 24, COMMERCIAL_AVANS_3095_2_2: 40, TTK_1530: 41 }); // belge, takip gününün doğrulanmış oranı olmadan üretilmez (soru 6-A)
     adminId = (await prisma.user.create({ data: { tenantId, email: `faizkod-${suffix}@example.test`, name: 'Sentetik', surname: 'Yönetici', role: 'ADMIN' } })).id;
     clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890' } as never })).id;
     debtorId = (await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik Borçlu Ltd.' } as never })).id;
@@ -130,17 +132,16 @@ describeDb('22-A — ticari / temerrüt faizi kodu doğrulanmadan çıktı yok (
   const hepsi = (paths: Path[], value: unknown) => Object.fromEntries(paths.map(([name]) => [name, value]));
 
   const FAIZLI = (interestType: string, interestTypeCode?: string): Kalem => ({ interestType, interestTypeCode });
-  it.each<[string, Record<string, unknown>, Kalem[], string | undefined, string]>([
+  it.each<[string, Record<string, unknown>, Kalem[], string | undefined, string, string?]>([
     ['açıkça seçilmiş ticari faiz', { interestType: 'TICARI' }, [FAIZLI('TICARI', 'COMMERCIAL_AVANS_3095_2_2')], undefined, 'ticari faiz'],
-    ['açıkça seçilmiş temerrüt faizi', { interestType: 'TEMERRUT' }, [FAIZLI('TEMERRUT')], undefined, 'temerrüt faizi'],
-    ['çek dosyasında kendiliğinden ticari sayılan faiz', { type: 'CHECK', metadata: {} }, [FAIZLI('YASAL')], 'CEK', 'ticari faiz'],
+    ['açıkça seçilmiş temerrüt faizi', { interestType: 'TEMERRUT' }, [FAIZLI('TEMERRUT')], undefined, 'temerrüt faizi', TUR_YOK],
     ['yalnız yan alacakta ticari faiz', {}, [{}, { itemType: 'OTHER', amount: 61.17, interestType: 'TICARI' }], undefined, 'ticari faiz'],
     ['kalemde yalnız ayrıntılı kod (TTK m. 1530)', {}, [{ interestTypeCode: 'TTK_1530' }], undefined, 'temerrüt faizi'],
-    ['kambiyo senedi: oran yazmayan metin dahil', { type: 'BOND', proceedingType: 'CAMBIO', metadata: {} }, [FAIZLI('YASAL')], 'SENET', 'ticari faiz'],
-  ])('%s: takip talebi de UYAP dosyası da hiçbir yoldan çıkmaz', async (_ad, data, items, instrument, ad) => {
+    ['kambiyo senedi: oran yazmayan metin dahil', { type: 'BOND', proceedingType: 'CAMBIO' }, [FAIZLI('TICARI')], 'SENET', 'ticari faiz'],
+  ])('%s: takip talebi de UYAP dosyası da hiçbir yoldan çıkmaz', async (_ad, data, items, instrument, ad, kod = KOD) => {
     const id = await seedCase(data, items, instrument);
-    expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), KOD));
-    expect(json(await send(talepYollari(id)[0])).message).toContain(`${ad} isteniyor`);
+    expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), kod));
+    if (kod === KOD) expect(json(await send(talepYollari(id)[0])).message).toContain(`${ad} isteniyor`);
 
     const uyap: Path[] = [['indir', 'GET', `/uyap-export/download/${id}`], ['XML', 'GET', `/uyap/xml/case/${id}`], ['XML indir', 'GET', `/uyap/xml/case/${id}/download`], ['eski XML', 'GET', `/documents/case/${id}/uyap-xml`]];
     for (const path of uyap) expect({ yol: path[0], durum: (await send(path)).status }).toEqual({ yol: path[0], durum: 400 });
@@ -150,9 +151,17 @@ describeDb('22-A — ticari / temerrüt faizi kodu doğrulanmadan çıktı yok (
     }
     expect((await send(['', 'POST', '/uyap-export/batch/download'], { caseIds: [id] })).status).toBe(400);
 
-    // Faiz isteği yazmayan ödeme emri metni etkilenmez; kimlik erişim izi oluşmaz
-    expect(await sonuc(emirYollari(id))).toEqual(hepsi(emirYollari(id), 'ÜRETİLDİ'));
+    // Kod kapısı faiz isteği yazmayan ödeme emri metnini durdurmaz; oranı aranamayan tür durdurur. Kimlik erişim izi oluşmaz
+    expect(await sonuc(emirYollari(id))).toEqual(hepsi(emirYollari(id), kod === KOD ? 'ÜRETİLDİ' : kod));
     expect(await prisma.documentArtifact.count({ where: { caseId: id } })).toBe(0);
+  });
+
+  // Tür tahmin edilmez: çek / senet dosyasında kimsenin seçmediği tür ne ticari ne kanuni sayılır
+  it.each([['CHECK', 'CEK'], ['BOND', 'SENET']])('%s dosyasında faiz türünü kimse seçmemişse hiçbir belge çıkmaz', async (type, instrument) => {
+    const id = await seedCase({ type, proceedingType: 'CAMBIO', metadata: {} }, [{}], instrument);
+    await prisma.claimItem.updateMany({ where: { caseId: id }, data: { interestAccrualStatus: 'ACCRUES' } });
+    expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), TUR_YOK));
+    for (const path of [`/uyap-export/download/${id}`, `/uyap/xml/case/${id}`]) expect((await send(['', 'GET', path])).status).toBe(400);
   });
 
   it('kanuni faizli ve faiz istenmeyen dosya bu kapıya takılmaz', async () => {
@@ -175,7 +184,7 @@ describeDb('22-A — ticari / temerrüt faizi kodu doğrulanmadan çıktı yok (
     });
     for (const yol of yollar) {
       const res = await send(yol, taslak({ type }));
-      expect({ yol: yol[0], durum: res.status, kod: res.status === 400 ? json(res).code : null }).toEqual({ yol: yol[0], durum: 400, kod: KOD });
+      expect({ yol: yol[0], durum: res.status, kod: res.status === 400 ? json(res).code : null }).toEqual({ yol: yol[0], durum: 400, kod: type === 'TEMERRUT' ? TUR_YOK : KOD });
       expect((await send(yol, taslak({ type: 'YASAL' }))).status).toBe(201);
       expect((await send(yol, taslak({ type, demanded: false }))).status).toBe(201);
     }

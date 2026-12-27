@@ -51,7 +51,7 @@ class DbUserIdentityGuard implements CanActivate {
 
 
 type Path = [name: string, method: 'GET' | 'POST', path: string];
-const KOD = 'FAIZ_ORANI_DOGRULANMADI';
+const KOD = 'INTEREST_RATE_UNAVAILABLE';
 
 describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', () => {
   jest.setTimeout(300_000);
@@ -120,7 +120,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
 
   const FAIZLI = { interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestRate: 24, interestStartDate: new Date('2026-02-01') };
   const BELIRSIZ = { interestAccrualStatus: 'UNKNOWN' };
-  const FAIZSIZ = { interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Sentetik gerekçe' };
+  const FAIZSIZ = { interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Sentetik gerekçe', noInterestConfirmedById: 'sentetik-onaylayan', noInterestConfirmedAt: new Date('2026-01-31') };
 
   async function seedCase(data: Record<string, unknown>, items: Array<Record<string, unknown>>, extra: { instrument?: string } = {}): Promise<string> {
     const { id: caseId } = await prisma.case.create({
@@ -177,6 +177,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
   const amounts = async (caseId: string) => (await get(`/documents/case/${caseId}/preview-data`).expect(200)).body.amounts;
   const template = async (code: string, category: string, templateContent: string) =>
     (await prisma.documentTemplate.create({ data: { code: `${code}_${suffix}`, name: 'Sentetik', title: 'Sentetik', category, templateContent } as never })).code;
+  const ISLEMIS = { itemType: 'INTEREST', demandedAmount: 50, amount: 50, originalAmount: 50, ...FAIZSIZ };
   const ORANLI = { interestRate: 24, startDate: new Date('2025-02-01') };
 
   describe('soru 6-A: doğrulanmamış oran', () => {
@@ -184,18 +185,23 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       ['faizli asıl alacak', {}, [FAIZLI]],
       ['faiz durumu belirlenmemiş asıl alacak', {}, [BELIRSIZ]],
       ['kalem kaydı olmayan eski dosya', { principalAmount: 1000 }, []],
-    ])('%s: bütün uçlar aynı nedenle durur; önizleme verisi faizsiz döner', async (_ad, data, items) => {
+      ['dosyada oran yazılı değil', { interestRate: null }, [FAIZLI]],
+    ])('%s: bütün uçlar aynı nedenle durur; önizleme verisinde faiz ve toplam boştur', async (_ad, data, items) => {
       const caseId = await seedCase({ ...ORANLI, ...data }, items);
       expect(await codes(legacy(caseId))).toEqual(each(legacy(caseId), KOD));
       expect(await codes(second(caseId))).toEqual({ '89/2': 200 });
       expect(await prisma.auditLog.count({ where: { tenantId, entityId: caseId } })).toBe(0);
-      expect(await amounts(caseId)).toMatchObject({ principal: 1000, interest: 0, total: 1000 });
+      expect(await amounts(caseId)).toMatchObject({ principal: 1000, interest: null, total: null }); // hesaplanamadı, 0 değildir
+    });
+
+    it('kayıtlı işlemiş faiz, işleyecek faizin oranı eksikken belgeyi açmaz', async () => {
+      const caseId = await seedCase(ORANLI, [FAIZLI, ISLEMIS]);
+      expect(await codes(legacy(caseId))).toEqual(each(legacy(caseId), KOD));
     });
 
     it.each<[string, Record<string, unknown>, Array<Record<string, unknown>>]>([
-      ['oran yok', { startDate: new Date('2025-02-01') }, [FAIZLI]],
       ['faiz istenmiyor', ORANLI, [FAIZSIZ]],
-      ['işlemiş faiz tutarı kalemle girilmiş', ORANLI, [FAIZLI, { itemType: 'INTEREST', demandedAmount: 50, amount: 50, originalAmount: 50, ...FAIZSIZ }]],
+      ['işlemiş faiz tutarı kalemle girilmiş', ORANLI, [FAIZSIZ, ISLEMIS]],
     ])('%s: bugünkü gibi çıkar, faiz eklenmez', async (ad, data, items) => {
       const caseId = await seedCase(data, items);
       expect(await codes(legacy(caseId))).toEqual(each(legacy(caseId), 200));
@@ -216,7 +222,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     const USD = { currency: 'USD', ...FAIZSIZ };
 
     it('dolar dosyada hiçbir uç TL işareti basmaz; dış dosyanın tutarı kendi para birimiyle yazılır', async () => {
-      const caseId = await seedCase({ currency: 'USD' }, [{ ...USD, itemType: 'PRINCIPAL' }]);
+      const caseId = await seedCase({ currency: 'USD', fxClaimForm: 'FIILI_ODEME_KURU' }, [{ ...USD, itemType: 'PRINCIPAL' }]);
       const out = await run(legacy(caseId));
       for (const [ad, r] of Object.entries(out)) expect({ ad, status: r.status, tl: /₺|TRY/.test(r.text), dolar: r.text.includes('$1.000,00') }).toEqual({ ad, status: 200, tl: false, dolar: true });
       expect(out['alacak haczi'].text).toContain('€500,00');
@@ -238,13 +244,13 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       expect(await amounts(await seedCase(eski, [{ ...FAIZSIZ, itemType: 'PRINCIPAL' }]))).toMatchObject({ principal: 1000, total: 1000 });
       expect(await amounts(await seedCase(eski, [{ ...FAIZSIZ, itemType: 'EXPENSE' }]))).toMatchObject({ principal: 0, expenses: 1000, total: 1000 });
       expect(await amounts(await seedCase(eski, [{ ...FAIZSIZ, itemType: 'PRINCIPAL', status: 'CANCELLED' }]))).toMatchObject({ principal: 0, total: 0 });
-      expect(await amounts(await seedCase(eski, []))).toMatchObject({ principal: 77777, total: 77777 });
+      expect(await amounts(await seedCase(eski, []))).toMatchObject({ principal: 77777, total: null }); // faizi istenen eski dosyada oran yok
     });
 
     it('belge şablonundaki sabit TL dolar dosyada dosyanın para birimiyle yazılır', async () => {
       const code = await template('SENTETIK_HACIZ', 'HACIZ_MUZEKKERESI', 'Borç: {{principal}} TL, toplam {{total}} TL');
       const content = async (caseId: string) => (await get(`/documents/case/${caseId}/generate/${code}`).expect(200)).body.content;
-      expect(await content(await seedCase({ currency: 'USD' }, [{ ...USD, itemType: 'PRINCIPAL' }]))).toBe('Borç: 1.000,00 USD, toplam 1.000,00 USD');
+      expect(await content(await seedCase({ currency: 'USD', fxClaimForm: 'FIILI_ODEME_KURU' }, [{ ...USD, itemType: 'PRINCIPAL' }]))).toBe('Borç: 1.000,00 USD, toplam 1.000,00 USD');
       expect(await content(await seedCase({}, [FAIZSIZ]))).toBe('Borç: 1.000,00 TL, toplam 1.000,00 TL');
     });
   });
@@ -326,7 +332,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       expect(await codes({ sablon: () => uret(caseId, code) })).toEqual({ sablon: KAPALI });
     });
 
-    it('faiz istenen dosyada sabit metin de, faizi hiç yazmayan takip talebi de çıkmaz; ödeme emri şablonu çıkar', async () => {
+    it('faiz istenen dosyada sabit metin de, faizi hiç yazmayan takip talebi de çıkmaz; ödeme emri şablonu oran bekler', async () => {
       const kurulum = await template('TAKIP_TALEBI_KURULUM2', 'TAKIP_TALEBI', kurulumMetni());
       const sessiz = await template('TAKIP_TALEBI_SESSIZ', 'TAKIP_TALEBI', 'Tutar: {{principal}} TL');
       const digerTur = await template('SENTETIK_DILEKCE', 'DIGER', 'Alacağın 01.02.2026 tarihinden itibaren işleyecek yasal faizi ile birlikte tahsili');
@@ -335,7 +341,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       for (const [data, items, talep] of [[{}, [FAIZLI], KAPALI], [{}, [BELIRSIZ], 'TAKIP_UYAP_FARKI'], [{ principalAmount: 1000 }, [], KAPALI]] as Array<[object, object[], string]>) {
         const caseId = await seedCase({ ...data }, items as Array<Record<string, unknown>>);
         const calls = { kurulum: () => uret(caseId, kurulum), sessiz: () => uret(caseId, sessiz), digerTur: () => uret(caseId, digerTur), emir: () => uret(caseId, emir) };
-        expect(await codes(calls)).toEqual({ kurulum: talep, sessiz: talep, digerTur: KAPALI, emir: 200 });
+        expect(await codes(calls)).toEqual({ kurulum: talep, sessiz: talep, digerTur: KAPALI, emir: KOD });
       }
     });
 

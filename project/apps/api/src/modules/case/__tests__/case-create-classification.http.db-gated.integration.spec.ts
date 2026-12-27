@@ -169,8 +169,8 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
     request(app.getHttpServer()).post('/cases').set('x-test-user-id', userId).send(payload);
   /** Takip talebinin istediği faiz senet kalemine de yazılır (onaylı kalem düzeltmesinin sonucu); yazılmazsa iki belge de durur (soru 23-A). */
   const faiziKalemeYaz = async (caseId: string) => {
-    await prisma.case.update({ where: { id: caseId }, data: { startDate: new Date('2026-02-01') } });
-    await prisma.claimItem.updateMany({ where: { caseId }, data: { interestType: 'YASAL', interestStartDate: new Date('2026-02-01') } });
+    await prisma.case.update({ where: { id: caseId }, data: { startDate: new Date('2026-02-01'), caseDate: new Date('2026-02-01') } });
+    await prisma.claimItem.updateMany({ where: { caseId }, data: { interestType: 'YASAL', interestRate: 24, interestStartDate: new Date('2026-02-01') } });
   };
   const getDoc = (userId: string, path: string) => request(app.getHttpServer()).get(path).set('x-test-user-id', userId);
 
@@ -251,7 +251,7 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
     await faiziKalemeYaz(row.id);
     const before = await tenantRowCounts(f.tenantId);
     const talep = await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`);
-    expect(talep.status).toBe(200);
+    expect({ status: talep.status, code: talep.body.code, message: talep.body.message }).toEqual({ status: 200 });
     expect(talep.body.templateCode).toBe('ORNEK_1_KAMBIYO_CEK');
     expect(talep.body.selection).toEqual({ kind: 'KAMBIYO_CEK', basis: 'TAKIP_TURU', explicit: true, warnings: [] });
 
@@ -280,7 +280,7 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
 
     await faiziKalemeYaz(row.id);
     const talep = await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`);
-    expect(talep.status).toBe(200);
+    expect({ status: talep.status, code: talep.body.code, message: talep.body.message }).toEqual({ status: 200 });
     expect(talep.body.templateCode).toBe('ORNEK_1_ILAMSIZ');
     expect(talep.body.selection).toEqual({ kind: 'ILAMSIZ', basis: 'TAKIP_TURU', explicit: true, warnings: [] });
     const odemeEmri = await getDoc(f.userId, `/template-engine/odeme-emri/case/${row.id}`);

@@ -146,13 +146,10 @@ describe('exportedClaims', () => {
     });
   });
 
-  it('sabit oranlı ticari faiz çıktıya "Diğer" diye yazılır; tür ve oranın elle girilmesi istenir', () => {
+  it('sabit oranlı ticari faiz için "elle girin" uyarısı çıkmaz: dosyayı kod kapısı durdurur (soru 22-A)', () => {
     const claims = (extra: object) => missingInterestWarnings(exportedClaims({ id: 'c', caseDate: new Date('2026-07-01'), dues: [], claimItems: [item('x', 1, { interestStartDate: new Date('2026-07-01'), ...extra })] } as never));
-    const [text, ...rest] = claims({ interestType: 'SABIT', interestTypeCode: 'COMMERCIAL_FIXED', interestRate: 40 });
-    expect(rest).toEqual([]);
-    expect(text).toMatch(/"x": sabit oranlı ticari faiz .*"Diğer".*UYAP'ta elle girin/);
-    expect(text).not.toContain('kayıtlı değil');
-    expect(claims({ interestType: 'SABIT' })).toEqual([text]);
+    expect(claims({ interestType: 'SABIT', interestTypeCode: 'COMMERCIAL_FIXED', interestRate: 40 })).toEqual([]);
+    expect(claims({ interestType: 'SABIT' })).toEqual([]);
     expect(claims({ interestType: 'TICARI' })).toEqual([]);
   });
 

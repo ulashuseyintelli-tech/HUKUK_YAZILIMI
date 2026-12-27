@@ -53,7 +53,7 @@ class DbUserIdentityGuard implements CanActivate {
 
 
 type Path = [name: string, method: 'GET' | 'POST', path: string];
-const KOD = 'FAIZ_ORANI_DOGRULANMADI';
+const KOD = 'INTEREST_RATE_UNAVAILABLE';
 /** Belgede faiz isteği ya da oran kalıntısı. */
 const FAIZ_IZI = /faizi ile|YILLIK|değişen oranlarda|%\s?24|24,00|<InterestInfo>|Faiz Bilgileri|"interestInfo"/;
 
@@ -98,6 +98,7 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
 
     tenantId = `test-ci-oran-${suffix}`;
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI ORAN', slug: tenantId } });
+    await prisma.office.create({ data: { tenantId, name: 'Sentetik büro' } }); // oran satırı yok
     adminId = (
       await prisma.user.create({ data: { tenantId, email: `oran-${suffix}@example.test`, name: 'Sentetik', surname: 'Yönetici', role: 'ADMIN' } })
     ).id;
@@ -135,21 +136,22 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
     await prisma.caseClient.create({ data: { caseId, clientId } });
     await prisma.caseDebtor.create({ data: { caseId, debtorId } });
     for (const item of items) {
-      await prisma.claimItem.create({
+      const { id: claimItemId } = await prisma.claimItem.create({
         data: {
           tenantId, caseId, itemType: 'PRINCIPAL', originalAmount: 1000, demandedAmount: 1000, amount: 1000, currency: 'TRY',
           description: 'Sentetik asıl alacak', status: 'ACTIVE', ...item,
         } as never,
       });
-      // Masraf dışa aktarımın okuduğu satırda da bulunur; yoksa UYAP dosyası masrafı yazmaz ve fark doğar (soru 23-A)
+      // Asıl alacak ve masrafın eski dosya satırı da vardır ve kaleme bağlıdır (olağan dosya)
       if (!item.itemType || item.itemType === 'EXPENSE') {
         const faizli = !item.itemType && item.interestAccrualStatus === 'ACCRUES';
-        await prisma.due.create({
+        const { id: sourceDueId } = await prisma.due.create({
           data: {
             caseId, type: item.itemType ?? 'PRINCIPAL', amount: 1000, currency: 'TRY', description: 'Sentetik asıl alacak', dueDate: new Date('2026-02-01'),
             interestType: faizli ? 'YASAL' : null, interestRate: faizli ? 24 : null, interestStartDate: faizli ? new Date('2026-02-01') : null,
           } as never,
         });
+        await prisma.claimItem.update({ where: { id: claimItemId }, data: { metadata: { dueSync: { sourceDueId } } } });
       }
     }
     if (extra.instrument) await prisma.caseInstrument.create({ data: { tenantId, caseId, instrumentType: extra.instrument, serialNo: 'SNT-1', issueDate: new Date('2026-01-05'), amount: 1000, currency: 'TRY' } as never });
@@ -202,15 +204,15 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       const caseId = await seedCase({}, [FAIZLI]);
       expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), KOD));
       const { message } = json(await call(ratePaths(caseId)[0]));
-      expect(message).toContain('faiz oranı henüz doğrulanmadığı için belge üretilmedi');
-      expect(message).not.toMatch(/\d/);
+      expect(message).toContain('oranı büronun oran tablosunda doğrulanmış olarak yok');
+      expect(message).not.toMatch(/%|24/);
       expect(await prisma.documentArtifact.count({ where: { tenantId, caseId } })).toBe(0);
       expect(await prisma.auditLog.count({ where: { tenantId, entityId: caseId } })).toBe(0);
     });
 
-    it('oran basmayan ödeme emri çıkmaya devam eder', async () => {
+    it('oran basmayan ödeme emri de aynı nedenle bekler', async () => {
       const caseId = await seedCase({}, [FAIZLI]);
-      for (const path of orderPaths(caseId)) expect(await contentOf(path)).not.toMatch(FAIZ_IZI);
+      expect(await outcomes(orderPaths(caseId))).toEqual(all(orderPaths(caseId), KOD));
     });
 
     it.each<[string, Record<string, unknown>, Array<Record<string, unknown>>]>([
@@ -234,16 +236,16 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
     it.each([['SENET', 'BOND'], ['CEK', 'CHECK']])('kambiyo (%s): oran yazmayan metin ve ondan kurulan eski PDF dahil bütün biçimler aynı nedenle durur (54-A)', async (instrument, type) => {
       const caseId = await seedCase({ type, proceedingType: 'CAMBIO' }, [FAIZLI], { instrument });
       expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), KOD));
-      expect(await outcomes(orderPaths(caseId))).toEqual(all(orderPaths(caseId), 'ÜRETİLDİ'));
+      expect(await outcomes(orderPaths(caseId))).toEqual(all(orderPaths(caseId), KOD));
     });
 
     it.each<[string, Array<Record<string, unknown>>]>([
       ['iki asıl alacak', [FAIZSIZ, FAIZLI]],
       ['belirlenmemiş asıl alacak ve faizsiz çek tazminatı', [BELIRSIZ, { itemType: 'CHECK_PENALTY', ...FAIZSIZ }]],
-    ])('karma kambiyo (%s): metin ve eski PDF dahil bütün yollar durur, ödeme emri çıkar', async (_ad, items) => {
+    ])('karma kambiyo (%s): metin ve eski PDF dahil ödeme emri dahil bütün yollar durur', async (_ad, items) => {
       const caseId = await seedCase({ type: 'BOND', proceedingType: 'CAMBIO' }, items, { instrument: 'SENET' });
       expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), KOD));
-      expect(await outcomes(orderPaths(caseId))).toEqual(all(orderPaths(caseId), 'ÜRETİLDİ'));
+      expect(await outcomes(orderPaths(caseId))).toEqual(all(orderPaths(caseId), KOD));
     });
 
     it('zorunlu bilgi eksikse önce o söylenir (tek kapı, sıra korunur)', async () => {
@@ -257,7 +259,7 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
     let lawyerUserId: string;
     let lawyerId: string;
     beforeAll(async () => {
-      const office = await prisma.office.create({ data: { tenantId, name: 'Sentetik büro' } });
+      const office = await prisma.office.findFirstOrThrow({ where: { tenantId } });
       lawyerUserId = (await prisma.user.create({ data: { tenantId, email: `oran-av-${suffix}@example.test`, name: 'Sentetik', surname: 'Avukat', role: 'USER' } })).id;
       lawyerId = (await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId: lawyerUserId, name: 'Sentetik', surname: 'Avukat', lawyerRank: 'AUTHORIZED', tckn: syntheticTckn(1) } })).id;
     });
@@ -306,11 +308,10 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       expect(await prisma.documentArtifact.count({ where: { tenantId, caseId } })).toBe(0);
     });
 
-    it.each<[string, Array<Record<string, unknown>>, boolean]>([
-      ['hiç alacak girilmemiş', [], false],
-      ['kalemlerin hepsi iptal, ayrıca alacak satırı yok', [{ ...FAIZSIZ, status: 'CANCELLED', itemType: 'PRINCIPAL' }], false],
-      ['yalnız alacak satırı olmayan etkin kalem', [{ ...FAIZSIZ, itemType: 'PRINCIPAL' }], true],
-    ])('%s: UYAP dışa aktarımı alacaksız dosya vermez', async (_ad, items, etkinKalem) => {
+    it.each<[string, Array<Record<string, unknown>>]>([
+      ['hiç alacak girilmemiş', []],
+      ['kalemlerin hepsi iptal, ayrıca alacak satırı yok', [{ ...FAIZSIZ, status: 'CANCELLED', itemType: 'PRINCIPAL' }]],
+    ])('%s: UYAP dışa aktarımı alacaksız dosya vermez', async (_ad, items) => {
       const caseId = await seedCase({}, items);
       const saglam = await seedCase({}, [FAIZSIZ]);
       expect((await get(`/uyap-export/download/${caseId}`)).status).toBe(400);
@@ -320,7 +321,12 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
         expect(JSON.stringify(errors)).toMatch(/alacak/);
       }
       expect((await post('/uyap-export/batch/download', { caseIds: [saglam, caseId] })).status).toBe(400);
-      if (!etkinKalem) for (const path of ['', '/download']) expect((await get(`/uyap/xml/case/${caseId}${path}`)).status).toBe(400);
+      for (const path of ['', '/download']) expect((await get(`/uyap/xml/case/${caseId}${path}`)).status).toBe(400);
+    });
+
+    it('eski alacak satırı olmayan etkin kalem dışa aktarımda eksik kalmaz', async () => {
+      const caseId = await seedCase({}, [{ ...FAIZSIZ, itemType: 'PRINCIPAL' }]); // açık tür: `seedCase` eski satır yazmaz
+      expect(await contentOf(['indir', 'GET', `/uyap-export/download/${caseId}`])).toContain('1.000,00 TRY');
     });
 
     it('kalemlerin hepsi iptal / feragat: takip talebi ve ödeme emri UYAP ile aynı nedenle durur', async () => {
@@ -352,8 +358,9 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       expect(await outcomes(ratePaths(karma))).toEqual(all(ratePaths(karma), BELIRLENMEDI));
       const caseId = await seedCase({}, [FAIZSIZ, { itemType: 'PENALTY', ...BELIRSIZ }]);
       await prisma.claimItem.updateMany({ where: { caseId, itemType: 'PENALTY' }, data: { interestAccrualStatus: 'NO_INTEREST' } });
-      // Yan alacak UYAP satırında yokken iki belge farklıdır (soru 23-A)
-      expect(await outcomes([ratePaths(caseId)[0]])).toEqual({ metin: 'TAKIP_UYAP_FARKI' });
+      // Eski dosya satırı olmayan yan alacağı UYAP dosyası da kalemden yazar; iki belge aynıdır
+      expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), 'ÜRETİLDİ'));
+      expect(await contentOf(['indir', 'GET', `/uyap-export/download/${caseId}`])).toMatch(/1\.000,00 TRY.*1\.000,00 TRY/);
       const olagan = await seedCase({}, [FAIZSIZ, { itemType: 'PENALTY', ...FAIZSIZ }]);
       await prisma.due.create({ data: { caseId: olagan, type: 'TAZMINAT', amount: 1000, currency: 'TRY', description: 'Sentetik', dueDate: new Date('2026-02-01'), accruesInterest: false } as never });
       expect(await outcomes(ratePaths(olagan))).toEqual(all(ratePaths(olagan), 'ÜRETİLDİ'));
@@ -398,10 +405,10 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       const saglam = await seedCase({}, [FAIZSIZ]);
       for (const path of uyap(caseId)) {
         const res = await call(path);
-        expect({ yol: path[0], durum: res.status, neden: res.status === 400 && JSON.stringify(json(res)).includes('faiz oranı henüz doğrulanmadığı') }).toEqual({ yol: path[0], durum: 400, neden: true });
+        expect({ yol: path[0], durum: res.status, neden: res.status === 400 && JSON.stringify(json(res)).includes('oranı büronun oran tablosunda doğrulanmış olarak yok') }).toEqual({ yol: path[0], durum: 400, neden: true });
       }
       const tekil = (await post('/uyap-export/single', { caseId })).body;
-      expect({ success: tekil.success, xml: tekil.xml, neden: JSON.stringify(tekil.errors).includes('faiz oranı henüz doğrulanmadığı') }).toEqual({ success: false, xml: undefined, neden: true });
+      expect({ success: tekil.success, xml: tekil.xml, neden: JSON.stringify(tekil.errors).includes('oranı büronun oran tablosunda doğrulanmış olarak yok') }).toEqual({ success: false, xml: undefined, neden: true });
       const toplu = (await post('/uyap-export/batch', { caseIds: [saglam, caseId] })).body;
       expect({ success: toplu.success, xml: toplu.xml }).toEqual({ success: false, xml: undefined });
       expect((await post('/uyap-export/batch/download', { caseIds: [saglam, caseId] })).status).toBe(400);
