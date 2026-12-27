@@ -213,6 +213,7 @@ function readable(message: string, labels: ReadonlyMap<string, string>): string 
 export function buildEngineAccount({ balance, rateRows = new Map(), itemLabels = new Map(), accrualStatuses = new Map() }: EngineAccountInput): EngineAccount {
   const versions = balance.currencyResults.find((row) => row.result)?.result ?? null;
   const unsimulated = balance.unsimulatedPrincipals ?? [];
+  const unconfirmedType = new Set((balance.diagnostics.assembler ?? []).filter((d) => d.code === 'CASE_INTEREST_TYPE_UNCONFIRMED').map((d) => d.claimItemId));
 
   const paraBirimleri = balance.currencyResults.map((row): EngineAccountCurrency => {
     const { currency, result } = row;
@@ -238,6 +239,8 @@ export function buildEngineAccount({ balance, rateRows = new Map(), itemLabels =
             : `Alacaklardan bir kısmının faizi ${trDay(balance.asOfDate)} gününden sonra başlıyor; daha ileri bir hesap günü seçin.`
           : SKIP_REASONS[row.skippedReason ?? ''] ?? 'Hesap yapılamadı.',
         ...items.map((item) => `${itemLabels.get(item.claimItemId) ?? 'Alacak kalemi'}: ${ITEM_REASONS[item.reasonCode] ?? 'faiz ayarı çözülemedi'}.`),
+        // Faiz türü yazılmamış kalemde bağlanan dosya türü (yasal) seçilmiş bir tür değildir
+        ...items.filter((item) => unconfirmedType.has(item.claimItemId)).map((item) => `${itemLabels.get(item.claimItemId) ?? 'Alacak kalemi'}: faiz türü yazılmamış; dosyanın varsayılan yasal faizi kesin seçim sayılmaz.`),
         ...(row.interestStartsAfterAsOf || row.skippedReason === 'NO_PRINCIPAL_BASIS' ? [] : messages),
       ];
       return {

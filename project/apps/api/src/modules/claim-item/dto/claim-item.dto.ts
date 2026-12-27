@@ -14,6 +14,7 @@ import { InterestTypeCode } from '@prisma/client';
 import type { ClaimSummaryCurrencyStatus, ClaimSummaryTotals } from '../claim-summary-currency';
 import { AttorneyFeeBasis } from '../attorney-fee-basis';
 import { CLAIM_RATE_KINDS, type ClaimRateKind } from '../../interest-engine/calc-prep/claim-rate-records';
+import { IsKurusAmount } from '../claim-amount.validator';
 import { IsClaimDescription } from '../claim-description.validator';
 
 export { AttorneyFeeBasis };
@@ -101,6 +102,7 @@ export class CreateClaimItemDto {
   @IsEnum(ClaimItemType)
   itemType: ClaimItemType;
 
+  @IsKurusAmount()
   @IsNumber()
   amount: number;
 
@@ -230,6 +232,7 @@ export class UpdateClaimItemDto {
   itemType?: ClaimItemType;
 
   @IsOptional()
+  @IsKurusAmount()
   @IsNumber()
   amount?: number;
 

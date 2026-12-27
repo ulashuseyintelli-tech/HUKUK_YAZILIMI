@@ -51,6 +51,13 @@ describe('komisyon ve çek tazminatı sınırı', () => {
     expect(codes(raw)).toContain(code);
   });
 
+  it('sınır kuruşa yuvarlanır: 101,70 TL çekte 0,31 TL komisyon ve 10,17 TL tazminat sınırı aşmaz, bir kuruş fazlası aşar', async () => {
+    const small = principal('a', 101.7, '2025-01-10', linked);
+    const fees = (commission: number, penalty: number) => [small, feri('k', 'EXPENSE', commission, { description: 'Komisyon alacağı' }), feri('t', 'CHECK_PENALTY', penalty, linked)];
+    expect((await run(cek(), fees(0.31, 10.17))).currencyResults[0].result).not.toBeNull();
+    expect(codes(await run(cek(), fees(0.32, 10.18)))).toEqual(expect.arrayContaining(['INSTRUMENT_COMMISSION_LIMIT', 'CHECK_PENALTY_LIMIT']));
+  });
+
   it('çek kaydına bağlı alacağı olmayan dosyada sınır denetlenmez; komisyon toplamı ölçülür', async () => {
     expect((await balance({ items: [principal('a', 10000, '2025-01-10'), feri('k', 'EXPENSE', 90, { description: 'Komisyon' })] }, '2025-01-20')).currencyResults[0].result).not.toBeNull();
     const two = [feri('k1x', 'EXPENSE', 20, { description: 'Komisyon' }), feri('k2x', 'EXPENSE', 20, { description: 'Komisyon' })];

@@ -101,8 +101,8 @@ describeWithDisposableDb('faiz referansı — HTTP + PostgreSQL', () => {
     return { caseId: row.id, onek: `${run}-` };
   }
 
-  it('kayıt denetiminin reddettiği on üç senaryo dışında hepsi tabloya yazılır', () => {
-    expect(YAZILABILEN).toHaveLength(178);
+  it('kayıt denetiminin reddettiği on dört senaryo dışında hepsi tabloya yazılır', () => {
+    expect(YAZILABILEN).toHaveLength(177);
   });
 
   it.each(YAZILABILEN.map((x) => [x.s.id, x] as const))('%s', async (id, { s, kayit }) => {

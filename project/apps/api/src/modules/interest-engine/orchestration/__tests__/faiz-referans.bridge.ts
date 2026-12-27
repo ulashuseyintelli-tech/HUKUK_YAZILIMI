@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { Prisma } from '@prisma/client';
 import { normalizeInterestWriteIntent } from '../../../claim-item/interest-write-admission';
 import { defaultInterestAccrualStatusForItemType } from '../../../claim-item/interest-accrual-policy';
+import { assertKurusAmount } from '../../../claim-item/claim-amount.validator';
 import { assertFxClaimFields, type FxClaimFields } from '../../../case/fx-claim/fx-claim';
 import { parseClaimRateSchedule } from '../../calc-prep/claim-rate-records';
 import { InterestTypeCode } from '../../types/domain.types';
@@ -162,12 +163,13 @@ export function urunKaydi(s: ReferansSenaryo): UrunKaydi {
     if (faizsiz) {
       Object.assign(x, { interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Faiz istenmiyor (sentetik)', noInterestConfirmedById: 'u1', noInterestConfirmedAt: day('2020-01-01') });
     } else if (!f) {
-      x.interestAccrualStatus = defaultInterestAccrualStatusForItemType(itemType);
+      x.interestAccrualStatus = defaultInterestAccrualStatusForItemType(itemType, x.attorneyFeeBasis);
     } else {
       Object.assign(x, faizAlanlari(k, f, g.takip_tarihi));
       if (!TUR[f.tur] && f.tur !== 'DOVIZ_4A' && f.tur !== 'TEMERRUT') out.kayitReddi = reddi(() => normalizeInterestWriteIntent({ interestTypeCode: f.tur }));
       if (x.interestRateSchedule) out.kayitReddi ??= reddi(() => parseClaimRateSchedule(x.interestRateSchedule, k.para_birimi));
     }
+    out.kayitReddi ??= reddi(() => assertKurusAmount(Number(k.tutar)));
     if (k.kesinlesme?.tarih) out.judgments.push({ finalizationDate: day(k.kesinlesme.tarih) });
     if (k.para_birimi !== 'TRY' && conversions.length > 0) x.paymentConversions = conversions;
     out.items.push(principal(k.id, sutun(k.tutar), null, x));
@@ -248,7 +250,8 @@ const DURMA_NEDENI: Record<string, (gun: string) => RegExp> = {
   TL_ORANI_DOVIZE_UYGULANAMAZ: () => /RATE_CURRENCY_UNSUPPORTED.*TL oranı dövize uygulanmaz/,
   TUR_PARA_BIRIMI_UYUMSUZ: () => /döviz oranı TL alacağa uygulanmaz/,
   TUR_DESTEKLENMIYOR: () => /Bilinmeyen interestTypeCode/,
-  TUR_BELIRSIZ: () => /UNSUPPORTED_INTEREST_TYPE/,
+  TUR_BELIRSIZ: () => /UNSUPPORTED_INTEREST_TYPE|CASE_INTEREST_TYPE_UNCONFIRMED/,
+  GECERSIZ_GIRDI: () => /en çok iki ondalık/,
   ORAN_EKSIK: () => /FIXED_RATE_REQUIRED/,
   BASLANGIC_BELIRSIZ: () => /MISSING_START_DATE|CHECK_PRESENTMENT_MISSING/,
   CEK_BASLANGIC_IBRAZDAN_ONCE: () => /CHECK_START_BEFORE_PRESENTMENT/,

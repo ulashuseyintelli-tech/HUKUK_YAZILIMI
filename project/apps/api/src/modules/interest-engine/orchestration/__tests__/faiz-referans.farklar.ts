@@ -34,10 +34,8 @@ export const UYUSMAYAN: Record<string, BilinenFark> = {
   'COKLU_ANAPARA-06': yuv('TRY 42367.13+0.00+2447.46=44814.59'),
   'GECMIS_TAKIP-02': yuv('TRY 18000.00+0.00+15295.18=33295.18', 'Yuvarlama: motor her oran dönemini ayrı yuvarlar; ödemeli dosyada referansın dönem toplamı alanı yoktur.'),
 
-  'KURUS-06': kusur('TRY 1234.57+0.00+73.06=1307.63', 'Kuruştan küçük basamaklı tutar reddedilmiyor; sütun 1.234,57 TL olarak yuvarlıyor ve hesap yürüyor.'),
 
   'AKDI-06': { motor: 'TRY 100000.00+0.00+26219.18=126219.18', taraf: 'KURAL', neden: 'Akdi ve temerrüt dönemleri çakışınca motor durmuyor, temerrüt satırını üstün tutuyor; aynı gün iki kez sayılmıyor ama çakışma söylenmiyor.' },
-  'FAIZSIZ-04': kusur('DUR INTEREST_UNRESOLVED,CASE_INTEREST_TYPE_UNCONFIRMED,MISSING_START_DATE', 'Motor da duruyor ama tür belirsizliğinden değil, başlangıç günü yokluğundan; tür yazılmamışken dosya türü (yasal) bağlanıyor ve yalnız tanı yazılıyor.'),
   'ILAM_FERI-05': kusur('DUR NO_PRINCIPAL_BASIS', 'Yalnız fer’i alacağı olan dosyada nihai bakiye üretilmiyor; kalemin faizi (911,34 TL) ayrıca ve referansla aynı veriliyor.'),
   'ILAM_FERI-07': kusur('DUR NO_PRINCIPAL_BASIS', 'Yalnız fer’i alacağı olan dosyada nihai bakiye üretilmiyor; kalem faizleri toplamı 2.841,77 TL (referans 2.841,76; fark takip günü yuvarlaması).'),
   'ODEME-13': { motor: 'TRY 36500.00+0.00+3624.00=40124.00', taraf: 'KURAL', neden: 'Sıfır tutarlı ödeme kaydında motor durmuyor, kaydı tanıyla yok sayıyor; tahsilat ekranı 0,01 TL altını zaten kabul etmiyor. Bakiye doğru.' },
@@ -57,4 +55,4 @@ export const BAGLANAMAYAN: Record<string, Pick<BilinenFark, 'motor' | 'neden'>> 
   'ODEME-14': { motor: 'TRY 0.00+0.00+0.00=0.00 (fazla 7756.00)', neden: 'Ödeme kaydında teminat niteliği yok; teminat ödeme diye yazılırsa borçtan düşer.' },
 };
 
-export const SAYILAR = { KURUSU_KURUSUNA: 104, YALNIZ_YUVARLAMA: 10, DURMA_ESLESEN: 45, UYUSMAYAN: 24, BAGLANAMAYAN: 8 } as const;
+export const SAYILAR = { KURUSU_KURUSUNA: 104, YALNIZ_YUVARLAMA: 10, DURMA_ESLESEN: 47, UYUSMAYAN: 22, BAGLANAMAYAN: 8 } as const;

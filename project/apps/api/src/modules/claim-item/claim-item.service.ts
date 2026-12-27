@@ -17,6 +17,7 @@ import {
   InterestCalculationResult,
 } from './dto/claim-item.dto';
 import { ClaimEngineService } from '../claim-engine/claim-engine.service';
+import { assertKurusAmount } from './claim-amount.validator';
 import { defaultInterestAccrualStatusForItemType, validateInterestAccrualState } from './interest-accrual-policy';
 import { assertAttorneyFeeBasisMatchesItemType, effectiveField } from './attorney-fee-basis';
 import {
@@ -151,6 +152,7 @@ export class ClaimItemService {
   }
 
   async createFromUser(tenantId: string, actorUserId: string, dto: CreateClaimItemDto): Promise<ClaimItemMutationResult> {
+    assertKurusAmount(dto.amount);
     assertInvoiceClaimItemCreateAllowed(dto);
     assertAttorneyFeeBasisMatchesItemType(dto.itemType, dto.attorneyFeeBasis);
 

@@ -74,12 +74,14 @@ export function checkInstrumentClaims(items: readonly ClaimItemInput[], buckets:
   const limit = (rows: readonly ClaimItemInput[], base: readonly ClaimItemInput[], perThousand: bigint, code: 'INSTRUMENT_COMMISSION_LIMIT' | 'CHECK_PENALTY_LIMIT', name: string, rule: string): void => {
     if (rows.length === 0 || base.length === 0) return;
     const [total, basis] = [totalOf(rows), totalOf(base)];
-    if (total * 1000n <= basis * perThousand) return;
+    // Sınır her senette kuruşa yuvarlanır: tutar kuruştan küçük basamakla kaydedilemez
+    const most = base.reduce((sum, item) => sum + (toCents(amountOf(item)) * perThousand + 500n) / 1000n, 0n);
+    if (total <= most) return;
     const currency = currencyOf(rows[0]);
     overLimit.push({ claimItemId: rows[0].id, amount: amountOf(rows[0]), currency, kind: 'UNRESOLVED', reasonCode: code });
     warnings.push({
       claimItemId: rows[0].id, currency, code,
-      message: `${name} ${trAmount(fromCents(total))} ${currency} yazılmış; ${rule} (${trAmount(fromCents(basis))} ${currency} üzerinden en çok ${trAmount(fromCents((basis * perThousand) / 1000n))}). Tutarı düzeltin.`,
+      message: `${name} ${trAmount(fromCents(total))} ${currency} yazılmış; ${rule} (${trAmount(fromCents(basis))} ${currency} üzerinden en çok ${trAmount(fromCents(most))}). Tutarı düzeltin.`,
     });
   };
   for (const currency of new Set(principals.map(currencyOf))) {

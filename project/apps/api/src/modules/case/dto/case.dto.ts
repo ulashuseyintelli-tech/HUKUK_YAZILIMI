@@ -21,6 +21,7 @@ import { DebtorType, DocumentSourceType, InterestAccrualStatus, InterestTypeCode
 import { AttorneyFeeBasis } from "../../claim-item/attorney-fee-basis";
 import { FX_CLAIM_FORMS, FX_RATE_TYPES, type FxClaimForm, type FxRateType } from "../fx-claim/fx-claim";
 import { IsClaimDescription } from "../../claim-item/claim-description.validator";
+import { IsKurusAmount } from "../../claim-item/claim-amount.validator";
 
 export enum CaseType {
   GENERAL_EXECUTION = "GENERAL_EXECUTION",
@@ -306,6 +307,7 @@ export class DueDto {
   @IsOptional()
   description?: string;
 
+  @IsKurusAmount()
   @IsNumber()
   amount: number;
 
@@ -428,6 +430,7 @@ export class UpdateDueDto {
   @IsOptional()
   description?: string;
 
+  @IsKurusAmount()
   @IsNumber()
   @IsOptional()
   amount?: number;
@@ -538,6 +541,7 @@ export class CaseInstrumentInputDto {
   @IsEnum(OcrInstrumentInputType)
   type: OcrInstrumentInputType;
 
+  @IsKurusAmount()
   @IsNumber()
   amount: number; // ZORUNLU — CaseInstrument.amount şema-zorunlu
 

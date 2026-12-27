@@ -589,7 +589,8 @@ const ASIL_ALACAK_ETIKETLERI: Record<string, string> = {
  */
 const taslakAlacagi = (kalem: AlacakKalemi, hesapOzeti: HesapOzetiSatir[]) => {
   const currency = kalem.currency || "TRY";
-  const tutar = (key: string) => hesapOzeti.find((h) => h.key === key)?.tutar || 0;
+  // Sunucu kuruştan küçük basamağı reddeder; oranla bulunan satır (ör. komisyon) kuruşa yuvarlanır
+  const tutar = (key: string) => Math.round((hesapOzeti.find((h) => h.key === key)?.tutar || 0) * 100) / 100;
   const asilAlacak = tutar("asil_alacak") || kalem.bakiyeTutar || 0;
   const asilMi = isPrincipalClaimKalemTuru(kalem.kalemTuru);
   const satirlar = [
