@@ -57,6 +57,7 @@ src/modules/claim-item/__tests__/claim-item-formation-legal-basis-eligibility.sp
 src/modules/claim-item/__tests__/legal-basis-projection-binding.contract.spec.ts
 src/modules/claim-item/__tests__/nafaka-legal-basis-release.static.spec.ts
 src/modules/collection/__tests__/collection-ledger-forward.spec.ts
+src/modules/collection/__tests__/cover-engine-remaining.spec.ts
 src/modules/collection/__tests__/collection-confirmed-at-writer.spec.ts
 src/modules/collection/__tests__/collection-idempotency.spec.ts
 src/modules/collection/__tests__/collection-semantic-command.spec.ts

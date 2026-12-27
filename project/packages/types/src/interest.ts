@@ -143,20 +143,29 @@ export function requiresFixedRate(type: InterestTypeCode | string): boolean {
 // ═══════════════════════════════════════════════════════════════════════════
 
 /**
- * Yüzde → ondalık oran. SAF matematik; sessiz yuvarlama YOK.
- *   18 → 0.18 · 48 → 0.48 · 999.99 → 9.9999
- * API/persistence girişi yüzdedir; motor (ClaimBucket.fixedRate / segment rate) 0-1 ister.
+ * Ondalık virgülü kaydırır. `percent / 100` kayan noktada 13,7 → 0,13699999999999998 verir ve tam yarım kuruşu eksiltir;
+ * sayının yazılı hâli üzerinden kaydırma vermez. Yazılı hâli üstel olan (1e-7) ya da sayı olmayan değer bölmeyle çevrilir.
  */
-export function percentToRate(percent: number): number {
-  return percent / 100;
+function shiftDecimal(value: number, places: 2 | -2): number {
+  const shifted = Number(`${value}e${places}`);
+  return Number.isFinite(shifted) ? shifted : value * 10 ** places;
 }
 
 /**
- * Ondalık oran → yüzde. percentToRate'in tam tersi. SAF matematik; sessiz yuvarlama YOK.
- *   0.18 → 18 · 0.48 → 48 · 9.9999 → 999.99
+ * Yüzde → ondalık oran. Ondalık çevrim; sessiz yuvarlama YOK.
+ *   18 → 0.18 · 13.7 → 0.137 · 999.99 → 9.9999
+ * API/persistence girişi yüzdedir; motor (ClaimBucket.fixedRate / segment rate) 0-1 ister.
+ */
+export function percentToRate(percent: number): number {
+  return shiftDecimal(percent, -2);
+}
+
+/**
+ * Ondalık oran → yüzde. percentToRate'in tam tersi; sessiz yuvarlama YOK.
+ *   0.18 → 18 · 0.137 → 13.7 · 9.9999 → 999.99
  */
 export function rateToPercent(rate: number): number {
-  return rate * 100;
+  return shiftDecimal(rate, 2);
 }
 
 /**

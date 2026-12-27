@@ -227,7 +227,7 @@ export function motorSonucu(raw: CaseBalanceResult): MotorSonucu {
     if (d.anapara + d.yan + d.faiz !== d.genel) throw new Error(`${currency}: bölümler toplamı vermiyor`);
     dokum[currency] = d;
   }
-  return { durdu: false, dokum, uyarilar: [...new Set(perCurrency.map((d) => d.code))] };
+  return { durdu: false, dokum, uyarilar: [...new Set([...perCurrency, ...raw.diagnostics.assembler, ...raw.currencyResults.flatMap((r) => r.result?.policyWarnings ?? [])].map((d) => d.code as string))] };
 }
 
 export function referansDokumu(s: ReferansSenaryo): Record<string, Dokum> {

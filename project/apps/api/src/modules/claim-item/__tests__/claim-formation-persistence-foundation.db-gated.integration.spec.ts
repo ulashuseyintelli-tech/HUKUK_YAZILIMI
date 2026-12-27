@@ -586,15 +586,17 @@ describeWithDisposableDb('RCV-CLAIM-FORM-P02-S08-I02A — disposable PostgreSQL 
         },
       });
       const freeItem = await createClaimItem(tenantA, legalCase.id);
+      const tk10Rates = [
+        {
+          id: 'tk10-legal', interestType: InterestTypeCode.LEGAL_3095, annualRate: 0.24, validFrom: '2020-01-01',
+          validTo: null, sourceId: 'tk10', sourceName: 'TEST', publishedAt: '2020-01-01T00:00:00.000Z', currency: 'TRY',
+        },
+      ];
       const balanceService = new CaseBalanceService(
         prisma as never,
         {
-          getRatesForPeriod: async () => [
-            {
-              id: 'tk10-legal', interestType: InterestTypeCode.LEGAL_3095, annualRate: 0.24, validFrom: '2020-01-01',
-              validTo: null, sourceId: 'tk10', sourceName: 'TEST', publishedAt: '2020-01-01T00:00:00.000Z', currency: 'TRY',
-            },
-          ],
+          getRatesForPeriod: async () => tk10Rates,
+          getRatesForPeriodInTransaction: async () => tk10Rates,
         } as never,
         new InterestEngineService(
           new PolicyGateV2Service(),

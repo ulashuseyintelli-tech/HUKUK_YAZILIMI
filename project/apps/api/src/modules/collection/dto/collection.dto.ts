@@ -200,32 +200,32 @@ export class CancelCollectionDto {
   cancelReason: string;
 }
 
-// Kapak Hesabı (Dosya Borç Özeti)
+// Kapak Hesabı (Dosya Borç Özeti): tutarlar hesap motorundan, borç raporuyla aynı yerden okunur
 export interface CoverCalculation {
   // Ana Alacak
   principalAmount: number;
   principalCurrency: string;
   
   // Faiz
-  interestAmount: number;
+  interestAmount: number | null;
   interestStartDate?: string;
   interestEndDate?: string;
   interestType?: string;
   
   // Masraflar
-  expenseAmount: number;
+  expenseAmount: number | null;
   
   // Harçlar
-  feeAmount: number;
+  feeAmount: number | null;
   
   // Vekalet Ücreti
-  attorneyFeeAmount: number;
+  attorneyFeeAmount: number | null;
   
   // Diğer
-  otherAmount: number;
+  otherAmount: number | null;
   
   // Toplam Alacak
-  totalClaim: number;
+  totalClaim: number | null;
   
   // Tahsilatlar
   totalCollected: number;
@@ -245,6 +245,11 @@ export interface CoverCalculation {
   
   // Kalan Borç
   remainingDebt: number | null;
+
+  /** Hesaplanamadıysa neden; faiz, masraf, toplam ve kalan tutarları null gelir. */
+  unavailableReason?: string;
+  /** Dosyanın öteki para birimlerindeki borçları (borç raporuyla aynı). */
+  otherCurrencies: Array<{ currency: string; totalClaim: number | null; remainingDebt: number | null; reason?: string }>;
   
   // Hesaplama Tarihi
   calculationDate: string;

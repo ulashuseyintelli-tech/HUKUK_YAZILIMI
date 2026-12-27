@@ -64,3 +64,40 @@ describe('komisyon ve çek tazminatı sınırı', () => {
     expect(codes(await run(senet(), [alacak, ...two]))).toContain('INSTRUMENT_COMMISSION_LIMIT');
   });
 });
+
+describe('sınırı denetlenemeyen komisyon ve tazminat sessiz geçmez (SD-2, SD-3)', () => {
+  const alacak = principal('a', 10000, '2025-01-10', linked);
+  const UNCLEAR = 'INSTRUMENT_COMMISSION_NOT_CHECKED';
+  const PENALTY = 'CHECK_PENALTY_NOT_CHECKED';
+  const expense = (amount: number, description: string | null) => feri('k', 'EXPENSE', amount, { description });
+
+  it.each<[string, Array<Record<string, unknown>>, string | null]>([
+    ['adı boş masraf sınırı aşıyor', [alacak, expense(100, null)], UNCLEAR],
+    ['adında banka geçen çek komisyonu', [alacak, expense(100, 'Çek komisyonu (Sentetik Bankası)')], UNCLEAR],
+    ['adı yalnız "Banka komisyonu"', [alacak, expense(100, 'BANKA KOMİSYONU')], UNCLEAR],
+    ['adı boş masraf komisyonla birlikte sınırı aşıyor', [alacak, expense(20, null), feri('k2', 'EXPENSE', 20, { description: 'Komisyon' })], UNCLEAR],
+    ['adı boş masraf sınırı aşmıyor', [alacak, expense(30, ' ')], null],
+    ['havale komisyonu', [alacak, expense(100, 'Banka havale komisyonu')], null],
+    ['adı komisyon olmayan masraf', [alacak, expense(100, 'Posta gideri')], null],
+    ['asıl alacak çeke bağlı değil, çek komisyonu yazılmış', [principal('a', 10000, '2025-01-10'), expense(100, 'Çek komisyonu')], UNCLEAR],
+    ['çeksiz dosyada komisyon', [principal('a', 10000, '2025-01-10'), expense(100, 'Komisyon')], null],
+    ['çeksiz dosyada adı boş masraf', [principal('a', 10000, '2025-01-10'), expense(100, null)], null],
+    ['asıl alacak çeke bağlı değil, tazminat bağlı', [principal('a', 10000, '2025-01-10'), feri('t', 'CHECK_PENALTY', 2000, linked)], PENALTY],
+    ['tazminat asıl alacağı olmayan başka çeke bağlı', [alacak, feri('t', 'CHECK_PENALTY', 2000, { instrumentId: 'k2' })], PENALTY],
+    ['tazminat senede bağlı', [principal('a', 10000, '2025-01-10', { instrumentId: 'k3' }), feri('t', 'CHECK_PENALTY', 500, { instrumentId: 'k3' })], PENALTY],
+  ])('%s', async (_ad, items, code) => {
+    const raw = await balance({ items, tables: { caseInstrument: [cek(), cek({ id: 'k2' }), senet({ id: 'k3' })] } }, '2025-01-20');
+    expect(raw.currencyResults[0].result).not.toBeNull();
+    const warned = buildEngineAccount({ balance: raw }).paraBirimleri[0].uyarilar.filter((text) => text.includes('sınırı denetlenemedi'));
+    expect(warned).toHaveLength(code ? 1 : 0);
+    expect(codes(raw).filter((item) => item === UNCLEAR || item === PENALTY)).toEqual(code ? [code] : []);
+  });
+
+  it('başka para birimindeki tazminat da söylenir; sınırı aşan komisyon ayrıca denetlenemedi diye yazılmaz', async () => {
+    const usd = feri('t', 'CHECK_PENALTY', 500, { currency: 'USD', ...linked });
+    expect((await run(cek(), [alacak, usd])).diagnostics.perCurrency).toContainEqual(expect.objectContaining({ code: PENALTY, currency: 'USD' }));
+    const over = await run(cek(), [alacak, expense(100, null), feri('k2', 'EXPENSE', 31, { description: 'Komisyon' })]);
+    expect(codes(over)).toContain('INSTRUMENT_COMMISSION_LIMIT');
+    expect(codes(over)).not.toContain(UNCLEAR);
+  });
+});
