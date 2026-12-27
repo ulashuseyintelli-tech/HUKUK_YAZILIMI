@@ -6,7 +6,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CaseViewScoped } from '../case/case-view-scope.guard';
 import { PrismaService } from '../../prisma/prisma.service';
-import { CLIENT_FINANCE_SCOPE_DENIED, financeVisibleCaseIds } from '../work-scope-permission/client-finance-scope';
+import { CLIENT_FINANCE_SCOPE_DENIED, financeVisibleCaseIds, isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
 import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 
@@ -66,10 +66,14 @@ export class AiController {
     const visible = await requireCaseViewScope(this.caseViewScope)?.visibleCaseIds(tenantId, req.user.id, Array.isArray(body?.caseIds) ? body.caseIds : []);
     // Soru 61 (A): öneri tahsilat oranına dayanır; izinsiz dosyada öneri değil izin nedeni döner.
     const finance = await financeVisibleCaseIds(this.prisma, tenantId, req.user.id, Array.isArray(body?.caseIds) ? body.caseIds : []);
+    // Olmayan dosya, izinsiz dosyayla aynı satırı alır; büronun bütün müvekkillerine izinli kişiye "izniniz yok" denmez (uç kapısıyla aynı kural).
+    const denied = (Array.isArray(body?.caseIds) ? body.caseIds : []).filter((id) => !finance.has(id));
+    const existing = denied.length && this.prisma && !(await isClientFinanceHidden(this.prisma, tenantId, req.user.id, { office: true }))
+      ? new Set((await this.prisma.case.findMany({ where: { tenantId, id: { in: denied } }, select: { id: true } })).map((row) => row.id)) : null;
     const results = await Promise.all(
       body.caseIds.map(async (caseId) => {
         try {
-          if (visible && !visible.has(caseId)) throw new Error('Case not found');
+          if ((visible && !visible.has(caseId)) || (existing && !finance.has(caseId) && !existing.has(caseId))) throw new Error('Case not found');
           if (!finance.has(caseId)) throw new Error(CLIENT_FINANCE_SCOPE_DENIED.message);
           const suggestions = await this.aiService.getSuggestions(tenantId, caseId);
           return { caseId, suggestions, error: null };
