@@ -34,7 +34,7 @@ export function buildMonthlyStatementRenewalTask(input: { tenantId: string; clie
     description:
       `Müvekkil: ${input.clientName}\n` +
       `Dönem: ${input.periodKey}\n` +
-      'Neden: hazır ekstre eski kuralla üretilmiş ve birden çok müvekkilli bir dosyanın toplam faizini gösteriyor.\n\n' +
+      'Neden: hazır ekstre eski kuralla üretilmiş ve birden çok müvekkilli bir dosyanın toplam faizini ya da doğrulanmamış oranla hesaplanmış faiz tutarını gösteriyor.\n\n' +
       'Bu ekstre GÖNDERİLMEDİ ve değiştirilmedi. ' +
       NEXT_STEP[input.renewalBlock ?? 'DELIVERY_BOUND'] +
       'Aynı müvekkil ve dönem için yeniden koşu bu görevi tekrarlamaz.',

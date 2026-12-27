@@ -42,7 +42,7 @@ describe("belge ekranı", () => {
       fireEvent.click(button);
       await waitFor(() => expect(button.disabled).toBe(false));
     }
-    expect(fetch).toHaveBeenCalledTimes(4); // durum denetimi + PDF + Word + UDF
+    expect(fetch).toHaveBeenCalledTimes(5); // durum denetimi + kayıtlı eski belgeler (soru 56-A) + PDF + Word + UDF
     await waitFor(() => expect(screen.getAllByText((text) => text.includes(message)).length).toBeGreaterThan(0));
     expect(createObjectURL).not.toHaveBeenCalled();
   });

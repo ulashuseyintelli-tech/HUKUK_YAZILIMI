@@ -10,6 +10,7 @@ import {
   getDebtorRoleLabelFromEnum,
   isKambiyoKind,
   isTemplateEligibleClaimItem,
+  isInterestClaimType,
   NO_ACTIVE_CLAIM_CODE,
   NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE,
   NO_CLAIM_CODE,
@@ -50,7 +51,7 @@ import {
 } from './interest-rate-gate';
 import { mixedInterestPendingError, splitInterestDemand, splitInterestSentenceApproved, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
 import { interestDay, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
-import { verifiedInterestRate } from './verified-interest-rate';
+import { interestAmountsVerified, verifiedInterestRate } from './verified-interest-rate';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -3845,16 +3846,33 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
   async listDocumentArtifacts(caseId: string, tenantId: string): Promise<any[]> {
     // CLIENT-SEC-H1 (S4): tenant-scoped list. caseId TEK BAŞINA sorgulanmaz.
     // F02 P3 (owner 08.11.2026): bağlı dosya da aktör kiracısında olmalı (bayraktan bağımsız) — uyuşmaz satır listelenmez.
-    return (this.prisma as any).documentArtifact.findMany({
+    const artifacts = await (this.prisma as any).documentArtifact.findMany({
       where: { caseId, ...artifactTenantMatch(tenantId) },
       orderBy: { createdAt: 'desc' },
     });
+    if (artifacts.length === 0) return artifacts;
+    const interestUnverified = await this.mayCarryUnverifiedInterest(caseId, tenantId);
+    return artifacts.map((artifact: any) => ({ ...artifact, interestUnverified }));
+  }
+
+  /**
+   * Soru 56-A: diskteki eski belgenin içeriği okunmaz. Dosyanın (iptal edilmişler dahil) bütün kalemleri "faiz işlemez" kayıtlı
+   * değilse belge doğrulanmamış oran ya da faiz tutarı taşıyabilir sayılır ve uyarıyla iner.
+   */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - listDocumentArtifacts(), downloadArtifact()
+  /// </remarks>
+  private async mayCarryUnverifiedInterest(caseId: string, tenantId: string): Promise<boolean> {
+    if (interestAmountsVerified()) return false;
+    const items = await this.prisma.claimItem.findMany({ where: { caseId, tenantId }, select: { itemType: true, interestAccrualStatus: true } });
+    return items.length === 0 || items.some((item) => isInterestClaimType(item.itemType) || item.interestAccrualStatus !== 'NO_INTEREST');
   }
 
   /**
    * Artifact'ı indir
    */
-  async downloadArtifact(artifactId: string, tenantId: string): Promise<{ buffer: Buffer; fileName: string; mimeType: string } | null> {
+  async downloadArtifact(artifactId: string, tenantId: string): Promise<{ buffer: Buffer; fileName: string; mimeType: string; interestUnverified: boolean } | null> {
     // CLIENT-SEC-H1 (S4): tenant-scoped ownership. artifactId TEK BAŞINA sorgulanmaz; başka tenant'ın
     // artifact'ı findFirst'te eşleşmez → null → 404 (metadata/varlık ifşası yok).
     // F02 P3 (owner kararı 08.11.2026): aktör ↔ artefakt ↔ BAĞLI DOSYA kiracı eşleşmesi bayraktan BAĞIMSIZ zorunlu; eksik ya da
@@ -3867,6 +3885,7 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
     if (!artifact || artifact.status !== 'READY' || !artifact.filePath) {
       return null;
     }
+    const interestUnverified = await this.mayCarryUnverifiedInterest(artifact.caseId, tenantId);
     
     try {
       const fs = await import('fs/promises');
@@ -3884,6 +3903,7 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
         buffer,
         fileName: artifact.fileName || `document.${artifact.format.toLowerCase()}`,
         mimeType: mimeTypes[artifact.format] || 'application/octet-stream',
+        interestUnverified,
       };
     } catch (err) {
       this.logger.error(`[DocumentGeneration] Failed to read artifact file: ${artifact.filePath}`, err);

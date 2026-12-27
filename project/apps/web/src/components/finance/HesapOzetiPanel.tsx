@@ -24,6 +24,7 @@ import {
   AlertCircle,
   RefreshCw,
 } from "lucide-react";
+import { UnverifiedInterestNotice } from '@/components/interest/UnverifiedInterestNotice';
 import { useCaseCalculation, formatTL, formatDate, CaseCalculationResult, CheckPenaltySummary, FaizSegment, MahsupDetay, ParaBirimiAlani, TahsilatGosterimi, TalepEdilenIslemisFaiz, AnaparasizKalemDokumu, AnaparaliKalemDokumu, AnaparasizKalemFaizDurumu } from "@/hooks/useCaseCalculation";
 import { useBalanceShadowDiff } from "@/hooks/useBalanceShadowDiff";
 import { turkeyToday } from "@/lib/turkey-calendar";
@@ -229,6 +230,10 @@ export function HesapOzetiPanel({
       : takipSonrasiFaizBelirsiz
       ? 'belirlenemedi'
       : tutar('takipSonrasiFaiz', displayHesap.takipSonrasiFaiz);
+  // Soru 56-A: ekranda faiz TUTARI varsa doğrulanmamış oranla hesaplandığı söylenir
+  const faizTutariVar = anaparasizDokum
+    ? dokumFaizTutari('oncesi') != null || dokumFaizTutari('sonrasi') != null
+    : anaparaliFaizMetniDegeri == null && (Number(displayHesap.takipOncesiFaiz) > 0 || Number(takipSonrasiFaizDegeri) > 0);
   // Tutar yerine "gösterilemez" yazılan toplam satırı vurgulu tutar biçimiyle (büyük, renkli) basılmaz
   const toplamSinifi = (ad: string, vurgulu: string): string =>
     nihaiToplamYok || (paraBirimiKisitli && alan(ad)?.durum !== 'GECERLI') ? 'font-medium text-gray-500' : vurgulu;
@@ -389,6 +394,7 @@ export function HesapOzetiPanel({
           <span data-testid="hesap-deger-vekaletUcreti" className="font-semibold">{tutar('vekaletUcreti', displayHesap.vekaletUcreti)}</span>
         </div>
         
+        {faizTutariVar && <UnverifiedInterestNotice className="my-1 text-[10px]" />}
         {/* Takip Sonrası Faiz */}
         <div className="flex justify-between py-1 border-t border-gray-200">
           <span className="font-medium text-gray-700">Takip Sonrası Faiz =</span>

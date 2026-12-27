@@ -8,7 +8,8 @@ import { assertClientObjectScope, clientCaseObjectScope } from '../client/client
 import { ACTIVE_TENANT_WHERE } from '../tenant/tenant-lifecycle';
 import { ClientStatementService } from './client-statement.service';
 import { COLLECTION_SPLIT_EXPORT_REFUSAL } from './client-statement-collection-split';
-import { sharedInterestCheck, type StatementRenewalBlock } from './client-statement-shared-interest';
+import { interestAmountsVerified } from '../template-engine/verified-interest-rate';
+import { carriesUnverifiedInterest, sharedInterestCheck, type StatementRenewalBlock } from './client-statement-shared-interest';
 import { ClientStatementPdfService } from './client-statement-pdf.service';
 import { buildClientStatementRender } from './client-statement-render.mapper';
 import { resolveClientSafeFileReferences } from './client-statement-file-reference';
@@ -64,8 +65,8 @@ export class ClientStatementNativeService {
       const existing = await tx.clientStatementNativeSet.findFirst({ where: { tenantId, clientId, periodStart: start, periodEnd: end, status: 'ACTIVE' }, include: includeDocuments });
       if (existing) {
         this.assertComplete(existing);
-        // K1-B: hiç denenmemiş (kaydı yok ya da yalnız bekletilmiş), ortak dosyanın toplam faizini taşıyan set gönderilmeden önce güncel kuralla yenilenir.
-        const renew = await sharedInterestCheck(tx, tenantId).set(existing) &&
+        // K1-B: hiç denenmemiş (kaydı yok ya da yalnız bekletilmiş), ortak dosyanın toplam faizini ya da doğrulanmamış faiz tutarını (soru 56-A) taşıyan set gönderilmeden önce güncel kuralla yenilenir.
+        const renew = (carriesUnverifiedInterest(existing.documents) || await sharedInterestCheck(tx, tenantId).set(existing)) &&
           !await tx.clientStatementNativeDelivery.count({ where: { tenantId, clientId, periodKey: period.periodKey, ...ATTEMPTED } });
         if (!renew) return { ...existing, generated: false };
         renewing = true;
@@ -205,7 +206,7 @@ export class ClientStatementNativeService {
     const drafts = projection.documents;
     if (drafts.some(d => d.lines.some(l => !l.caseId))) throw new ConflictException('E2_SOURCE_PARENT_NOT_PROVEN');
     const sourceCaseIds = projection.sourceCaseIds;
-    const interestCaseIds = [...new Set(drafts.flatMap(d => d.lines.flatMap(l => l.lineType === ClientStatementLineType.INFORMATIONAL_ACCRUED_INTEREST && l.caseId ? [l.caseId] : [])))].sort();
+    const interestCaseIds = !interestAmountsVerified() ? [] : [...new Set(drafts.flatMap(d => d.lines.flatMap(l => l.lineType === ClientStatementLineType.INFORMATIONAL_ACCRUED_INTEREST && l.caseId ? [l.caseId] : [])))].sort();
     const linkCount = await tx.caseClient.findMany({ where: { clientId, client: { tenantId }, case: { tenantId }, caseId: { in: sourceCaseIds } }, select: { caseId: true } });
     if (new Set(linkCount.map(l => l.caseId)).size !== sourceCaseIds.length) throw new ConflictException('E2_SOURCE_PARENT_NOT_PROVEN');
     const client = await tx.client.findFirstOrThrow({ where: { tenantId, id: clientId }, select: { displayName: true, name: true, firstName: true, lastName: true } });

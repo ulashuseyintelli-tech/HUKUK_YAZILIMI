@@ -1,3 +1,5 @@
+import { INTEREST_WARNING_HEADER, UNVERIFIED_INTEREST_WARNING } from '../template-engine/verified-interest-rate';
+import { carriesUnverifiedInterest } from './client-statement-shared-interest';
 import { Body, Controller, Get, NotFoundException, Optional, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { IsDateString, IsString, MaxLength, MinLength } from 'class-validator';
@@ -81,6 +83,7 @@ export class ClientStatementNativeController {
     const artifact = await this.native.download(req.user.tenantId, id, currency, this.actor(req));
     res.type('application/pdf').setHeader('Content-Disposition', `attachment; filename="ekstre-${artifact.currency}.pdf"`);
     res.setHeader('X-Content-SHA256', artifact.sha256);
+    if (carriesUnverifiedInterest([artifact])) res.setHeader(INTEREST_WARNING_HEADER, UNVERIFIED_INTEREST_WARNING); // soru 56-A: eski belge uyarıyla iner
     res.setHeader('Cache-Control', 'private, no-store');
     res.send(artifact.content);
   }

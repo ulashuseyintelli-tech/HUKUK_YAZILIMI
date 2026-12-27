@@ -1,3 +1,4 @@
+import { interestAmountsVerified } from '../template-engine/verified-interest-rate';
 import { Prisma } from '@prisma/client';
 import { genericExportCaseScope, genericExportClientNames } from '../export-import/generic-export-access';
 import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
@@ -699,6 +700,7 @@ export class ReportService {
         principalAmount,
         currency: caseData.currency || 'TRY',
         interestAmount: Math.round(interestAmount * 100) / 100,
+        interestVerified: interestAmount === 0 || interestAmountsVerified(),
         interestRate: interestRate || undefined,
         interestType: caseData.interestType || undefined,
         interestStartDate: caseData.interestStartDate?.toISOString(),
@@ -801,6 +803,7 @@ export class ReportService {
         endDate: interestEndDate.toISOString(),
         days: totalDays,
         calculatedAmount: Math.round(totalInterest * 100) / 100,
+        interestVerified: totalInterest === 0 || interestAmountsVerified(),
       },
       dailyBreakdown,
       summary: {

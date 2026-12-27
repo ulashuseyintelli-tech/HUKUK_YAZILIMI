@@ -14,6 +14,7 @@ const REASONS: Record<AffectedStatement['reasons'][number], string> = {
   OTHER_CLIENT_MOVEMENTS: 'Eski kuralla üretildi; dosyadaki başka müvekkilin hareketini içeriyor olabilir.',
   CASE_TOTAL_INTEREST: 'Birden çok müvekkilli dosyanın toplam faizini gösteriyor.',
   OWNER_CHANGED_LATER: 'Kapsadığı bir hareketin müvekkili ekstreden sonra belirlendi ya da düzeltildi.',
+  UNVERIFIED_INTEREST: 'Doğrulanmamış oranla hesaplanmış faiz tutarını gösteriyor; belge uyarıyla iner, gönderilmez. Yenilenen ekstrede tutar yazılmaz.',
   COLLECTION_SPLIT_UNVERIFIED: 'Bir tahsilatın anapara ve faiz ayrımı doğrulanamadı ya da tahsilat sonradan geri alındı; belge indirilemez ve gönderilemez.',
 };
 const KINDS: Record<AffectedStatement['kind'], string> = { CASE: 'Dosya ekstresi', CLIENT: 'Genel ekstre', CURRENCY_SET: 'Para birimi başına ekstre' };

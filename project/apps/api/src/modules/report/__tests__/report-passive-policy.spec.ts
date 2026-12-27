@@ -95,6 +95,25 @@ describe("PR-RE2 report passive policy", () => {
     expect(result.balance.remainingDebt).toBe(60);
   });
 
+  it("soru 56-A: doğrulanmamış oranla hesaplanan faiz tutarı işaretlenir; faizsiz dosyada işaret yoktur", async () => {
+    const report = (interestRate: number) => new ReportService({
+      case: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: "case-1", fileNumber: "2026/1", caseStatus: "DERDEST", caseDate: new Date("2026-01-01"), createdAt: new Date("2026-01-01"),
+          interestStartDate: new Date("2026-01-01"), principalAmount: 1000, interestRate, currency: "TRY", debtors: [],
+        }),
+      },
+      collection: { findMany: jest.fn().mockResolvedValue([]) },
+    } as any, collectionService as any, validationGate as any);
+    const flags = async (interestRate: number) => {
+      const debt = await report(interestRate).getCaseDebtReport("tenant-1", "case-1", "2026-06-01");
+      const interest = await report(interestRate).getInterestReport("tenant-1", "case-1", undefined, "2026-06-01");
+      return [debt.claimDetails.interestAmount > 0, debt.claimDetails.interestVerified, interest.interestDetails.interestVerified];
+    };
+    expect(await flags(10)).toEqual([true, false, false]);
+    expect(await flags(0)).toEqual([false, true, true]);
+  });
+
   it("collection history PASSIVE kaydi saklar ve lifecycle metadata ekler", async () => {
     const prisma: any = {
       collection: {
