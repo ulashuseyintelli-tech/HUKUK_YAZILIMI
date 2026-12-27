@@ -109,6 +109,16 @@ dbDescribe('Soru 17 / 48 — müvekkil mali görme izni (gerçek AppModule + HTT
     expect(await ledger()).toBe(before + 1);
   });
 
+  it('kayıttan çözülen uç: kısmi izinli kişi olmayan kayıtla B kaydını ayırt edemez; bütün müvekkillere izinliye olmayan kayıtta "izniniz yok" denmez', async () => {
+    await w.allow(w.admin, w.a);
+    const offset = (id: string) => w.get(w.admin, `/client-offsets/${id}/detail`);
+    const [other, missing] = [await offset(w.secretIds.get('offset:KB')!), await offset('olmayan-kayit')];
+    expect([missing.status, missing.body]).toEqual([other.status, other.body]);
+    expect(missing.status).toBe(403);
+    await w.allow(w.admin, w.b);
+    expect([(await offset('olmayan-kayit')).status, (await offset(w.secretIds.get('offset:KB')!)).status]).toEqual([404, 200]);
+  });
+
   it('dosya silme reddi izinsiz müvekkilin dekont sayısını söylemez; izinli kişiye adet yazılır', async () => {
     const id = (await db.case.create({ data: { tenantId: w.tenantId, fileNumber: `KD-${w.suffix}`, type: 'GENERAL_EXECUTION', clientId: w.a, createdById: w.admin.userId } as never })).id;
     await db.caseClient.createMany({ data: [{ caseId: id, clientId: w.a, role: 'ALACAKLI' }, { caseId: id, clientId: w.b, role: 'ORTAK_ALACAKLI' }] });

@@ -419,14 +419,14 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
       throw new ForbiddenException('MONTHLY_DELIVERY_AUTHORITY_REQUIRED');
     }
     if (!this.isEnabled()) return { enabled: false, target: null };
+    const statement = await this.statements.findOne(tenantId, statementId);
+    await assertClientObjectScope(this.prisma, tenantId, actorUserId, statement.clientId).catch(error => {
+      // Kapsam dışı ekstre, var olmayan ekstreyle aynı yanıtı alır; teslim kaydı ancak bundan sonra sorulur.
+      throw error instanceof NotFoundException ? new NotFoundException('Ekstre bulunamadı') : error;
+    });
     const rows = await this.prisma.clientStatementDeliveryLedger.findMany({ where: { tenantId, statementId }, take: 2 });
     if (rows.length !== 1) throw new NotFoundException('Tekil aylık teslim bulunamadı');
     const row = rows[0];
-    await assertClientObjectScope(this.prisma, tenantId, actorUserId, row.clientId).catch(error => {
-      // Kapsam dışı ekstre, var olmayan ekstreyle aynı yanıtı alır.
-      throw error instanceof NotFoundException ? new NotFoundException('Tekil aylık teslim bulunamadı') : error;
-    });
-    const statement = await this.statements.findOne(tenantId, statementId);
     const period = identifyMonthlyStatementPeriod(statement.periodStart, statement.periodEnd);
     const client = await this.prisma.client.findFirst({ where: { tenantId, id: row.clientId, isActive: true }, include: { contacts: true } });
     if (!client || statement.caseId || !period || period.periodKey !== row.periodKey ||
