@@ -214,6 +214,7 @@ src/modules/case/__tests__/case-open-default-permissions.http.db-gated.integrati
 #   COLLECTION_CURRENCY_MISMATCH); artik dosya para birimindeki tahsilat kaydedilir. Guncel main servis koduyla
 #   11 testin 8'i DUSER (RED kanitlandi). Gecmis kayitlar DUZELTILMEDI.
 src/modules/case/__tests__/case-create-due-currency.http.db-gated.integration.spec.ts
+src/modules/case/fx-claim/__tests__/fx-claim.http.db-gated.integration.spec.ts
 
 # Dosya acilisi — istenen masraf e-postasi GONDERILEMEDIGINDE sonuc, GERCEK HTTP + disposable PostgreSQL + surec ici
 #   sahte SMTP alicisi (yalniz 127.0.0.1; ileti hicbir yere iletilmez). Olculen kusur (main 6681b1d5, gercek tarayici):

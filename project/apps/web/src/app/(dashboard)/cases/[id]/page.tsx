@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { isAllocationHeldCollection } from "@/lib/collection-allocation-hold";
 import { deriveFinanceSourceStatus, financeSourceContextKey } from "@/lib/operation-deck-finance-sources";
+import { FxClaimCard } from "@/components/case/FxClaimCard";
 import { recordCurrencySuffix, sharedRecordCurrency } from "@/lib/record-currency-display";
 import { statusApprovalPendingMessage } from "@/lib/guarded-edge";
 import { useGuardedAction } from "@/components/guarded-edge/use-guarded-action";
@@ -131,6 +132,13 @@ interface CaseDetail {
   caseDate: string;
   principalAmount?: number;
   currency?: string;
+  // Döviz talebi (K-20); boş alan "belirlenmedi" gösterilir
+  fxClaimForm?: string | null;
+  exchangeDate?: string | null;
+  fxRateType?: string | null;
+  fxRate?: string | number | null;
+  fxRateSource?: string | null;
+  fxTlEquivalent?: string | number | null;
   uyapBirimKodu?: string;
   createdAt: string;
   workflowStage?: string;
@@ -3078,6 +3086,11 @@ export default function CaseDetailPage() {
               </div>
             </div>
           </div>
+        </div>
+
+        {/* Döviz talep biçimi ve kur bilgisi (yalnız dövizli dosyada) */}
+        <div className="px-3 pt-3 empty:hidden">
+          <FxClaimCard key={caseData.id} caseId={caseData.id} currency={caseData.currency} record={caseData} onSaved={fetchCase} />
         </div>
 
         {/* Müvekkil Bilgi Formu Linki (Faz 4.7 PR-B) — link üret/listele/iptal */}

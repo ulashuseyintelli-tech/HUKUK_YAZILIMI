@@ -6,7 +6,7 @@
  * GET /interest-engine/trace/:id
  */
 
-import { INTEREST_TYPE_CATALOG, UNSUPPORTED_INTEREST_CLAIMS, type InterestTypeCatalogItem, type UnsupportedInterestClaim } from './supported-types/interest-type-catalog';
+import { INTEREST_TYPE_CATALOG, UNSUPPORTED_INTEREST_CLAIMS } from './supported-types/interest-type-catalog';
 import {
   Controller,
   Post,
@@ -35,6 +35,7 @@ import { InterestTypeCode } from './types/domain.types';
 import { roleRefusal } from '../../common/f03-role-refusal';
 import { turkeyToday } from '../../common/turkey-calendar';
 import { CaseViewScoped } from '../case/case-view-scope.guard';
+import { FX_CLAIM_FORM_OPTIONS, FX_TL_EQUIVALENT_WARNING } from '../case/fx-claim/fx-claim';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -160,8 +161,13 @@ export class InterestEngineController {
    */
   @Get('types')
   @UseGuards(JwtAuthGuard)
-  getTypes(): { turler: readonly InterestTypeCatalogItem[]; hesaplanmayanlar: readonly UnsupportedInterestClaim[] } {
-    return { turler: INTEREST_TYPE_CATALOG, hesaplanmayanlar: UNSUPPORTED_INTEREST_CLAIMS };
+  getTypes() {
+    return {
+      turler: INTEREST_TYPE_CATALOG,
+      hesaplanmayanlar: UNSUPPORTED_INTEREST_CLAIMS,
+      dovizTalepBicimleri: FX_CLAIM_FORM_OPTIONS,
+      dovizTlKarsiligiUyarisi: FX_TL_EQUIVALENT_WARNING,
+    };
   }
 
   /**

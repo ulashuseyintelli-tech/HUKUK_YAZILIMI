@@ -520,7 +520,7 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
     });
 
     it('döviz takibinin kayıtlı ödeme talebi (fiili ödeme günü kuru) faiz cümlesinden ayrı cümle olarak metinde ve Word\'de basılır', async () => {
-      const caseId = await openCase('2026/ODEME-TALEBI', { currency: 'USD', subCategory: 'DOVIZ', dues: [contractual(10_000)] });
+      const caseId = await openCase('2026/ODEME-TALEBI', { currency: 'USD', subCategory: 'DOVIZ', fxClaimForm: 'FIILI_ODEME_KURU', fxRateType: 'EFEKTIF_SATIS', dues: [contractual(10_000)] });
       const expected = `(${NEW_CLAUSE.USD}) faizi ile tahsili talebidir. Fiili ödeme tarihindeki T.C. Merkez Bankası ABD Doları efektif satış kuru üzerinden Türk Lirası karşılığının tahsili talebidir. (Fazlaya`;
 
       expect(await contentOf(caseId, 'takip-talebi')).toContain(expected);

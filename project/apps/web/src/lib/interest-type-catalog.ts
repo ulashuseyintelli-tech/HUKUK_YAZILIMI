@@ -28,9 +28,20 @@ export interface UnsupportedInterestClaim {
   neden: string;
 }
 
+/** Dövizli alacakta talep biçimi seçeneği (sunucudaki `case/fx-claim/fx-claim.ts`). */
+export interface FxClaimFormOption {
+  kod: string;
+  ad: string;
+  aciklama: string;
+  dovizFaiziSurer: boolean;
+  uyari?: string;
+}
+
 export interface InterestTypeCatalog {
   turler: InterestTypeCatalogItem[];
   hesaplanmayanlar: UnsupportedInterestClaim[];
+  dovizTalepBicimleri?: FxClaimFormOption[];
+  dovizTlKarsiligiUyarisi?: string;
 }
 
 export interface InterestTypeOption {

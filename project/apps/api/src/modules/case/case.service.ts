@@ -107,6 +107,7 @@ import {
   buildCaseCalculationSummaryCompatibilityAdapter,
   buildUnavailableCaseCalculationSummaryCompatibilityAdapter,
 } from "./case-calculation-summary.compatibility";
+import { assertFxClaimFields, FX_CLAIM_KEYS, fxClaimSentence, legacyFxClaimSentence, legacyRateTypeFor, type FxClaimFields } from "./fx-claim/fx-claim";
 import { unavailableEngineAccount } from "../interest-engine/engine-account/engine-account";
 import { loadEngineAccount } from "../interest-engine/engine-account/load-engine-account";
 import { buildAnaparasizKalemDokumu } from "./case-calculation-summary.principal-free";
@@ -1392,7 +1393,7 @@ export class CaseService {
    * - Nafaka seçildiğinde aylık tutar önerilir
    */
   private validateSubCategoryRules(dto: CreateCaseDto) {
-    const { subCategory, currency, exchangeDate, nafakaStartDate, monthlyNafakaAmount } = dto;
+    const { subCategory, currency, nafakaStartDate, monthlyNafakaAmount } = dto;
 
     // Kural 1: Nafaka + Döviz aynı anda olamaz
     if (subCategory === CaseSubCategory.NAFAKA && currency && currency !== Currency.TRY) {
@@ -1408,11 +1409,8 @@ export class CaseService {
       );
     }
 
-    // Kural 3: Döviz alacağı için kur tarihi zorunlu (uyarı seviyesinde)
-    if (subCategory === CaseSubCategory.DOVIZ && !exchangeDate) {
-      // Uyarı: Kur tarihi belirtilmedi, fiili ödeme tarihi kullanılacak
-      // Bu bir hata değil, sadece bilgi
-    }
+    // Kural 3: döviz talep biçimi ve kur bilgisi kendi içinde tutarlı olmalı; seçilmemişse "belirlenmedi" kalır
+    assertFxClaimFields({ ...dto, caseDate: dto.startDate });
 
     // Kural 4: Nafaka için başlangıç tarihi ve aylık tutar önerilir
     if (subCategory === CaseSubCategory.NAFAKA) {
@@ -1431,32 +1429,17 @@ export class CaseService {
   /**
    * Alt kategoriye göre faiz açıklaması otomatik oluştur
    */
-  private generateInterestDescription(subCategory: CaseSubCategory, currency?: Currency): string {
-    switch (subCategory) {
+  private generateInterestDescription(fields: FxClaimFields): string {
+    if (fields.fxClaimForm) return fxClaimSentence(fields);
+    switch (fields.subCategory) {
       case CaseSubCategory.NAFAKA:
         return "devam eden aylarla birlikte tahsili talebidir.";
       case CaseSubCategory.DOVIZ:
-        // Currency parametresini kullanarak daha spesifik açıklama
-        const currencyName = currency ? this.getCurrencyName(currency) : 'döviz';
-        return `fiili ödeme tarihindeki T.C. Merkez Bankası ${currencyName} efektif satış kuru üzerinden Türk Lirası karşılığının tahsili talebidir.`;
+        return fxClaimSentence(fields);
       case CaseSubCategory.GENEL:
       default:
         return DEFAULT_CASE_INTEREST_DESCRIPTION;
     }
-  }
-
-  /**
-   * Currency enum'ını Türkçe isme çevir
-   */
-  private getCurrencyName(currency: Currency): string {
-    const names: Record<Currency, string> = {
-      [Currency.TRY]: 'TL',
-      [Currency.USD]: 'ABD Doları',
-      [Currency.EUR]: 'Euro',
-      [Currency.GBP]: 'İngiliz Sterlini',
-      [Currency.CHF]: 'İsviçre Frangı',
-    };
-    return names[currency] || currency;
   }
 
   /**
@@ -3063,14 +3046,15 @@ export class CaseService {
               }),
             },
             interestStartDate: dto.interestStartDate ? new Date(dto.interestStartDate) : undefined,
-            interestDescription: dto.interestDescription || this.generateInterestDescription(
-              (dto.subCategory as CaseSubCategory) || CaseSubCategory.GENEL,
-              dto.currency as Currency
-            ),
-            // Döviz Bilgileri (Prisma generate sonrası aktif olacak)
+            interestDescription: dto.interestDescription || this.generateInterestDescription(dto),
+            // Döviz talebi: yalnız istekte gelen değer yazılır; varsayılan talep biçimi ya da kur günü yoktur (K-20)
             ...(dto.exchangeDate && { exchangeDate: new Date(dto.exchangeDate) }),
-            ...(dto.exchangeRateType && { exchangeRateType: dto.exchangeRateType }),
-            ...(!dto.exchangeRateType && dto.subCategory === "DOVIZ" && { exchangeRateType: "ODEME_TARIHI" }),
+            exchangeRateType: dto.fxClaimForm ? legacyRateTypeFor(dto.fxClaimForm) : dto.exchangeRateType,
+            fxClaimForm: dto.fxClaimForm,
+            fxRateType: dto.fxRateType,
+            fxRate: dto.fxRate,
+            fxRateSource: dto.fxRateSource?.trim() || undefined,
+            fxTlEquivalent: dto.fxTlEquivalent,
             // Nafaka Bilgileri
             ...(dto.nafakaStartDate && { nafakaStartDate: new Date(dto.nafakaStartDate) }),
             ...(dto.monthlyNafakaAmount && { monthlyNafakaAmount: dto.monthlyNafakaAmount }),
@@ -3725,6 +3709,19 @@ export class CaseService {
         data[key] = undefined;
       }
     });
+
+    // Döviz talebi: sonuç (kayıt + istek) birlikte denetlenir. Sistemin yazdığı talep cümlesi yeni seçime göre yenilenir;
+    // elle yazılmış cümleye dokunulmaz.
+    if (FX_CLAIM_KEYS.some((key) => data[key] !== undefined)) {
+      if (data.exchangeDate) data.exchangeDate = new Date(data.exchangeDate);
+      const next = { ...(existing as any), ...Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined)) };
+      assertFxClaimFields(next);
+      if (data.fxClaimForm !== undefined) data.exchangeRateType = legacyRateTypeFor(data.fxClaimForm);
+      const written = (existing as any).interestDescription;
+      if (written === this.generateInterestDescription(existing as any) || ((existing as any).subCategory === "DOVIZ" && written === legacyFxClaimSentence(existing.currency))) {
+        data.interestDescription = this.generateInterestDescription(next);
+      }
+    }
 
     // P3-2B-3: STATÜ YAN-KAPISI KAPALI. Statü değişimi YALNIZCA kanonik POST /case-status/:caseId/change'ten
     // yapılır (history/decisionLog/observe orada yazılır). Farklı statü → 400; aynı statü (FE'nin "değişmeyen
