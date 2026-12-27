@@ -42,8 +42,8 @@ export interface AccruedInterestCoverage {
 export type CaseBalanceReader = Pick<CaseBalanceService, 'computeCaseBalance'>;
 type Db = Prisma.TransactionClient;
 
-/** Geçerli defter ödemesi; ters kaydı yazılmış ödeme (motor da saymaz) faizi karşılamış sayılmaz. */
-export const LIVE_LEDGER_PAYMENT = { entryType: 'PAYMENT', status: 'CONFIRMED', reversedByLedgerEntry: { is: null } } as const satisfies Prisma.LedgerEntryWhereInput;
+/** Geçerli defter ödemesi; geçerli ters kaydı olan ödeme (motor da saymaz) faizi karşılamış sayılmaz. */
+export const LIVE_LEDGER_PAYMENT = { entryType: 'PAYMENT', status: 'CONFIRMED', reversedByLedgerEntry: { isNot: { status: 'CONFIRMED' } } } as const satisfies Prisma.LedgerEntryWhereInput;
 
 const unresolved = (reason: AccruedInterestUnresolvedReason): AccruedInterest => ({ resolved: false, reason });
 

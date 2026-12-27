@@ -257,13 +257,13 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
       expect((await state(await collected())).hold?.basis).toBe('ACCRUED_EXCEEDS_CLAIMED');
     });
 
-    it('ters kaydı yapılmış eski ödeme faizi karşılamış sayılmaz', async () => {
+    it.each([['geçerli', 'CONFIRMED', 'ACCRUED_EXCEEDS_CLAIMED'], ['iptal edilmiş', 'CANCELLED', undefined]] as const)('%s ters kayıt: eski ödeme motorla aynı biçimde sayılır', async (_name, status, basis) => {
       await item('PRINCIPAL', 10_000, accruing(START));
       const paid = await legacy(await item('INTEREST', 300, { sortOrder: 1, collectedAmount: 300 }), 300);
       await db.ledgerEntry.create({ data: {
-        tenantId: w.tA, caseId: w.c.c1, entryType: 'REVERSAL', status: 'CONFIRMED', amount: -300, currency: 'TRY', entryDate: paid.entryDate, effectiveDate: paid.entryDate, reversesLedgerEntryId: paid.id,
+        tenantId: w.tA, caseId: w.c.c1, entryType: 'REVERSAL', status, amount: -300, currency: 'TRY', entryDate: paid.entryDate, effectiveDate: paid.entryDate, reversesLedgerEntryId: paid.id,
       } });
-      expect((await state(await collected())).hold?.basis).toBe('ACCRUED_EXCEEDS_CLAIMED');
+      expect((await state(await collected())).hold?.basis).toBe(basis);
     });
   });
 
