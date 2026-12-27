@@ -30,6 +30,8 @@ export interface TakipTalebiInterestClaim {
   readonly undecided?: readonly string[];
   /** Faizi yazılı nafaka satırı takip talebine girmiyor; UYAP dosyası da durur. */
   readonly outsideItems?: boolean;
+  /** Alacak kalemi olmadığından takip talebine girmeyen dosya satırları; UYAP dosyası da durur. */
+  readonly unwrittenDues?: readonly string[];
   /** Faizli ve faizsiz kalem birlikte: takip talebi ayrı cümle onayını beklediğinden UYAP dosyası da bekler (soru 53-A). */
   readonly awaitsSplitSentence?: boolean;
   /** Faizli ve faizsiz kalem birlikte: kalemler toplamla değil tek tek karşılaştırılır; faizsiz kalem fark sayılmaz. */

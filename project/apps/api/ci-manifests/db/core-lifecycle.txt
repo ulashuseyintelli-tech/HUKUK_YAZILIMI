@@ -353,6 +353,7 @@ src/modules/template-engine/__tests__/draft-takip-talebi-client-identity-y60.htt
 #   baska buro 404. Duzeltmesiz kodda 15 testin 7si DUSER.
 src/modules/template-engine/__tests__/check-complaint-without-check-y1.http.db-gated.integration.spec.ts
 # R06b YR-1 / YR-1b / S18-e: zorunlu bilgisi eksik belge hicbir yoldan uretilmez (GERCEK HTTP + disposable PostgreSQL)
+src/modules/template-engine/__tests__/case-document-claim-consistency.http.db-gated.integration.spec.ts
 src/modules/template-engine/__tests__/case-document-requirements.http.db-gated.integration.spec.ts
 src/modules/template-engine/__tests__/interest-code-unverified.http.db-gated.integration.spec.ts
 src/modules/template-engine/__tests__/interest-rate-unverified.http.db-gated.integration.spec.ts

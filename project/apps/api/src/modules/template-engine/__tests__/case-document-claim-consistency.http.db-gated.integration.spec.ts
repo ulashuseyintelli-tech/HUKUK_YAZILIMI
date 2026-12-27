@@ -1,0 +1,200 @@
+jest.mock('pdf-poppler', () => ({
+  convert: async () => {
+    throw new Error('pdf-poppler is stubbed in unit tests');
+  },
+}));
+// Oran kapısı (soru 6-A) faiz isteyen belgeyi bugün zaten durdurur; ardındaki kurallar oran doğrulanmış sayılarak ölçülür.
+jest.mock('../verified-interest-rate', () => ({ ...jest.requireActual('../verified-interest-rate'), verifiedInterestRate: async () => (globalThis as { testOrani?: number }).testOrani ?? null }));
+
+import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { AuthGuard } from '@nestjs/passport';
+import { Test } from '@nestjs/testing';
+import { PrismaClient } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import * as request from 'supertest';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { StorageModule } from '../../../common/storage/storage.module';
+import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { CaseModule } from '../../case/case.module';
+import { DocumentModule } from '../../document/document.module';
+import { ErrorLogModule } from '../../error-log/error-log.module';
+import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
+import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { PdfModule } from '../../pdf/pdf.module';
+import { UyapExportModule } from '../../uyap-export/uyap-export.module';
+import { UyapModule } from '../../uyap/uyap.module';
+import { TemplateEngineModule } from '../template-engine.module';
+
+/** Kayıtlı alacak ile belge aynı şeyi söyler: satır sessizce düşmez, tazminat iki kez istenmez, metin kayıtla çelişmez. */
+const TEST_DB_URL = resolveTestDatabaseUrl();
+const describeDb = TEST_DB_URL ? describe : describe.skip;
+type Satir = Record<string, unknown>;
+const GUN = new Date('2026-02-01');
+const VADE = new Date('2026-01-15');
+const KANUNI = { interestType: 'YASAL', interestRate: 24, interestStartDate: GUN };
+const DISARIDA = 'ALACAK_SATIRI_BELGEYE_GIRMIYOR';
+const ILAMLI = { proceedingType: 'JUDGMENT_ENFORCEMENT' };
+const NAFAKA_DOSYASI = { ...ILAMLI, subCategory: 'NAFAKA' };
+
+describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
+  jest.setTimeout(300_000);
+  let prisma: PrismaClient;
+  let app: INestApplication;
+  let clientId: string;
+  let debtorId: string;
+  let userId: string;
+  let sequence = 0;
+  const suffix = randomUUID().slice(0, 8);
+  const tenantId = `test-ci-tutar-${suffix}`;
+
+  beforeAll(async () => {
+    prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
+    await prisma.tenant.create({ data: { id: tenantId, name: 'CI TUTAR', slug: tenantId } });
+    userId = (await prisma.user.create({ data: { tenantId, email: `tutar-${suffix}@example.test`, name: 'Sentetik', surname: 'Avukat', role: 'ADMIN' } })).id;
+    const office = await prisma.office.create({ data: { tenantId, name: 'Sentetik büro' } });
+    await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId, isActive: true, name: 'Sentetik', surname: 'Avukat', tckn: syntheticTckn(1) } });
+    clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890' } as never })).id;
+    debtorId = (await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik Borçlu Ltd.' } as never })).id;
+    const identity: CanActivate = {
+      async canActivate(context: ExecutionContext) {
+        const req = context.switchToHttp().getRequest();
+        req.user = await prisma.user.findUnique({ where: { id: String(req.headers['x-test-user-id'] ?? '') }, include: { tenant: true } });
+        if (!req.user) throw new UnauthorizedException();
+        return true;
+      },
+    };
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), StorageModule, ErrorLogModule, MetricsRegistryModule,
+        CaseModule, TemplateEngineModule, PdfModule, UyapExportModule, UyapModule, DocumentModule,
+      ],
+    }).overrideGuard(JwtAuthGuard).useValue(identity).overrideGuard(AuthGuard('jwt')).useValue(identity).compile();
+    app = moduleRef.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+    await app.init();
+  });
+
+  afterEach(() => {
+    delete (globalThis as { testOrani?: number }).testOrani;
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    await prisma.auditLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
+    await prisma.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
+    await prisma.$disconnect();
+  });
+
+  async function dosya(data: Satir = {}): Promise<string> {
+    const { id: caseId } = await prisma.case.create({
+      data: {
+        tenantId, fileNumber: `TUT-${suffix}-${++sequence}`, type: 'GENERAL_EXECUTION', proceedingType: 'GENERAL_EXECUTION', currency: 'TRY', clientId,
+        startDate: GUN, caseDate: GUN, ...data,
+      } as never,
+    });
+    await prisma.caseClient.create({ data: { caseId, clientId } });
+    await prisma.caseDebtor.create({ data: { caseId, debtorId } });
+    if (data.proceedingType === ILAMLI.proceedingType) {
+      await prisma.caseJudgment.create({
+        data: { tenantId, caseId, courtName: 'Sentetik Mahkeme', caseNo: '2025/1', decisionNo: '2025/2', decisionDate: new Date('2025-12-01'), judgmentSummary: 'Sentetik hüküm' } as never,
+      });
+    }
+    return caseId;
+  }
+  const satir = async (caseId: string, data: Satir) =>
+    (await prisma.due.create({ data: { caseId, type: 'PRINCIPAL', amount: 777.43, currency: 'TRY', description: 'Sentetik satır', dueDate: GUN, ...data } as never })).id;
+  const kalem = async (caseId: string, { amount = 777.43, dueId, ...data }: Satir & { dueId?: string } = {}) =>
+    (await prisma.claimItem.create({
+      data: {
+        tenantId, caseId, itemType: 'PRINCIPAL', originalAmount: amount, demandedAmount: amount, amount, currency: 'TRY', description: 'Sentetik kalem', status: 'ACTIVE',
+        interestAccrualStatus: data.interestType ? 'ACCRUES' : 'NO_INTEREST', ...(dueId ? { metadata: { dueSync: { sourceDueId: dueId } } } : {}), ...data,
+      } as never,
+    })).id;
+  const senet = (caseId: string, instrumentType: string) =>
+    prisma.caseInstrument.create({ data: { tenantId, caseId, instrumentType, serialNo: 'S-1', issueDate: GUN, maturityDate: VADE, amount: 777.43, currency: 'TRY' } as never });
+
+  const iste = (path: string, body?: object) => {
+    const http = request(app.getHttpServer());
+    return (body ? http.post(path).send(body) : http.get(path)).set('x-test-user-id', userId).responseType('blob');
+  };
+  const govde = (res: { body: unknown }) => (res.body as Buffer).toString('utf8');
+  /** Belge çıktıysa metni, durduysa kodu. */
+  const sonuc = async (path: string, body?: object): Promise<string> => {
+    const res = await iste(path, body);
+    if (res.status >= 300) {
+      const hata = JSON.parse(govde(res) || '{}'); // PDF ucunun ret yanıtı da JSON gövdelidir
+      return String(hata.code ?? hata.message ?? res.status);
+    }
+    return String(res.headers['content-type']).includes('json') ? String(JSON.parse(govde(res)).content ?? 'ÜRETİLDİ') : 'ÜRETİLDİ';
+  };
+  const ileti = async (path: string) => String(JSON.parse(govde(await iste(path))).message);
+  const metin = (caseId: string, tur = 'takip-talebi') => sonuc(`/template-engine/${tur}/case/${caseId}`);
+  const BELGELER = ['takip-talebi', 'odeme-emri', 'icra-emri'];
+  const belgeYollari = (id: string): Array<[string, object?]> => [
+    ...BELGELER.flatMap((tur): Array<[string, object?]> => [
+      [`/template-engine/${tur}/case/${id}`],
+      ...['pdf', 'word', 'udf', 'xml'].map((b): [string] => [`/template-engine/case/${id}/${b}?type=${tur}`]),
+      ...['docx', 'pdf', 'xml'].map((b): [string, object] => [`/template-engine/cases/${id}/documents/${b}?type=${tur}`, {}]),
+    ]),
+    [`/pdf/takip-talebi/${id}`],
+  ];
+
+  describe('kaleme bağlı olmayan alacak satırı söylenmeden düşmez', () => {
+    const hepsiDurur = async (id: string) => {
+      for (const [path, body] of belgeYollari(id)) expect({ path, sonuc: await sonuc(path, body) }).toEqual({ path, sonuc: DISARIDA });
+    };
+
+    it('nafaka satırları alacak kalemi değilken yanında masraf kalemi olan dosyanın hiçbir belgesi çıkmaz; ileti nedenini söyler', async () => {
+      const id = await dosya(NAFAKA_DOSYASI);
+      for (const amount of [5001, 5002, 5003]) await satir(id, { type: 'NAFAKA', amount });
+      await kalem(id, { itemType: 'EXPENSE', amount: 61.17 });
+      await hepsiDurur(id);
+      const mesaj = await ileti(`/template-engine/icra-emri/case/${id}`);
+      expect(mesaj).toContain('Nafaka (3 satır)');
+      expect(mesaj).toContain('eksik');
+    });
+
+    it('nafaka satır satır aynı tutarla kalem yapılınca belge hepsiyle çıkar; biri eksik kalırsa yine durur', async () => {
+      const id = await dosya(NAFAKA_DOSYASI);
+      for (const amount of [5001, 5002]) await satir(id, { type: 'NAFAKA', amount });
+      await kalem(id, { amount: 5001 });
+      expect(await metin(id, 'icra-emri')).toBe(DISARIDA);
+      await kalem(id, { amount: 5002 });
+      for (const tur of BELGELER) expect(await metin(id, tur)).toContain('10.003,00');
+    });
+
+    it('ilamlı dosyada kaleme bağlanmamış masraf satırı da belgeyi durdurur', async () => {
+      const id = await dosya(ILAMLI);
+      await kalem(id, { dueId: await satir(id, {}) });
+      await satir(id, { type: 'EXPENSE', amount: 999.99 });
+      await hepsiDurur(id);
+      expect(await ileti(`/template-engine/takip-talebi/case/${id}`)).toContain('Masraf (1 satır)');
+    });
+
+    it('onayla iptal edilen kalemin satırı ve kalemi hiç olmayan eski dosya belgeyi durdurmaz; yalnız sanal kaleme bağlı satır durdurur', async () => {
+      const iptal = await dosya(ILAMLI);
+      await kalem(iptal, { dueId: await satir(iptal, {}) });
+      await kalem(iptal, { itemType: 'EXPENSE', amount: 61.17, status: 'CANCELLED', dueId: await satir(iptal, { type: 'EXPENSE', amount: 61.17 }) });
+      expect(await metin(iptal, 'icra-emri')).toContain('777,43');
+      const eski = await dosya(NAFAKA_DOSYASI);
+      for (const amount of [5001, 5002]) await satir(eski, { type: 'NAFAKA', amount });
+      expect(await metin(eski, 'icra-emri')).toContain('10.003,00');
+      const sanal = await dosya(ILAMLI);
+      await kalem(sanal);
+      await kalem(sanal, { itemType: 'EXPENSE', amount: 61.17, isVirtual: true, dueId: await satir(sanal, { type: 'EXPENSE', amount: 61.17 }) });
+      expect(await metin(sanal, 'icra-emri')).toBe(DISARIDA);
+    });
+
+    it('ilamsız dosyada fark önce kaydedilir; UYAP dosyası da durur ve ikinci nedeni söyler', async () => {
+      const id = await dosya();
+      await kalem(id, { itemType: 'EXPENSE', amount: 61.17 });
+      await satir(id, { type: 'NAFAKA', amount: 5001 });
+      const dogrulama = JSON.parse(govde(await iste(`/uyap-export/validate/${id}`)));
+      expect(dogrulama.isValid).toBe(false);
+      expect(String(dogrulama.errors)).toContain('Nafaka (1 satır)');
+      for (const path of [`/uyap/xml/case/${id}`, `/uyap/xml/case/${id}/download`]) expect(await sonuc(path)).toBe('TAKIP_UYAP_FARKI');
+      for (const path of [`/template-engine/odeme-emri/case/${id}`, `/documents/case/${id}/payment-order`]) expect(await sonuc(path)).toBe(DISARIDA);
+    });
+  });
+});

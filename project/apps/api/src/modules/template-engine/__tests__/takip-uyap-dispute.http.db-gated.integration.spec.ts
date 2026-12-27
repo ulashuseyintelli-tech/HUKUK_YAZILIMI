@@ -313,7 +313,7 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
   });
 
   it('UYAP çıktısı zaten verilemeyen dosyada (çek / senet kaydı) dışa aktarım satırları takip talebini kilitlemez', async () => {
-    const id = await seedCase([{ due: { amount: 700.01 }, bagli: false }], { type: 'BOND', proceedingType: 'CAMBIO' });
+    const id = await seedCase([{ due: KANUNI, bagli: false }], { type: 'BOND', proceedingType: 'CAMBIO' });
     await prisma.caseInstrument.create({ data: { tenantId, caseId: id, instrumentType: 'SENET', serialNo: 'SNT-1', issueDate: GUN, amount: 777.43, currency: 'TRY' } as never });
     expect((await send(talepYollari(id)[0])).status).toBe(200);
     expect((await send(uyapYollari(id)[0])).status).toBe(400);
