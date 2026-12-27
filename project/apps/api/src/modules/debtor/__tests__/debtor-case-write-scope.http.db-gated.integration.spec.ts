@@ -10,6 +10,7 @@ import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import * as request from "supertest";
 import { buildScopeApp, CaseKey, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp, ScopeWorld } from "../../../../test/p3-scope-world";
+import { bindScopeWorldClients } from "../../../../test/scope-world-finance";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { GuidedOpenObserveService } from "../../permission-diagnostics/guided-open-observe.service";
 import { AddressService } from "../address.service";
@@ -152,6 +153,8 @@ describeDb("K-EK-09 — borçlu yazım uçları dosya görünüm kapsamı (gerç
     await db.$connect();
     app = await buildScopeApp(() => db, [DebtorModule]);
     w = await createScopeWorld(db, "borcluyazim");
+    // Dış dosya kaydı tahsil edilen tutarı taşır (soru 61-A); ölçülen kişiler görme iznini taşır, 404 yalnız kapsamdan gelir.
+    await bindScopeWorldClients(db, w, [w.u.resp, w.u.creator, w.u.link, w.u.staff, w.u.deny, w.u.allow, w.u.nobody, w.u.noView, w.u.admin, w.v.allow]);
     // `link` büro onay yetkilidir: borçluyu pasifleştirme / silme yetkisi VAR, C6 ile ilişkisi YOK → kapsam ölçümü işlem yetkisine gizlenmez.
     await db.lawyer.update({ where: { id: w.lawyer.link }, data: { canApproveOfficeActions: true } });
     const service = <T>(type: new (...args: never[]) => T) => app.get(type as never, { strict: false }) as T & object;

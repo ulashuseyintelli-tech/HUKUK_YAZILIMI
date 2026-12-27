@@ -12,6 +12,7 @@ import { Test } from "@nestjs/testing";
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import * as request from "supertest";
+import { grantClientFinance } from "../../../../test/finance-access";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { StorageModule } from "../../../common/storage/storage.module";
 import { JwtAuthGuard } from "../../auth/guards/jwt-auth.guard";
@@ -144,6 +145,7 @@ describeDb("F02 P3-D3b-2 — kendi kimliğiyle okunan dosya nesneleri dosya gör
       (await db.caseCollateral.create({ data: { tenantId, caseId, collateralType: "IPOTEK", description: mark("TEM", tag), collateralAmount: 1000 } })).id;
     const agreement = async (tenantId: string, caseClientId: string, tag: string) =>
       (await db.caseFeeAgreement.create({ data: { tenantId, caseClientId, feeType: "FLAT_AMOUNT", flatAmount: 5000, status: "ACTIVE", note: mark("UCRET", tag) } as never })).id;
+    const clientIds: Record<string, string[]> = { [tA]: [], [tB]: [] };
     const objects = async (tag: string, tenantId: string, caseId: string) => {
       ids.col[tag] = await collateral(tenantId, caseId, tag);
       ids.ins[tag] = (
@@ -160,11 +162,15 @@ describeDb("F02 P3-D3b-2 — kendi kimliğiyle okunan dosya nesneleri dosya gör
         })
       ).id;
       const client = await db.client.create({ data: { tenantId, type: "INDIVIDUAL", firstName: "Mvk", lastName: tag } as never });
+      clientIds[tenantId].push(client.id);
       ids.cc[tag] = (await db.caseClient.create({ data: { caseId, clientId: client.id } as never })).id;
       ids.fa[tag] = await agreement(tenantId, ids.cc[tag], tag);
     };
     for (const k of ["c1", "c3", "c4", "c5", "c6", "c7"]) await objects(k, tA, c[k]);
     await objects("b1", tB, c.b1);
+    // Bu testin konusu dosya kapsamıdır: ölçülen kişiler kendi bürosunun müvekkillerinin mali iznini taşır (soru 17-B / 61-A), 404 yalnız kapsamdan gelir.
+    for (const userId of [u.admin, u.resp, u.creator, u.link, u.staff, u.noView, u.passiveCard, u.allow, u.deny, u.nobody, u.viewer]) await grantClientFinance(db, tA, userId, ...clientIds[tA]);
+    await grantClientFinance(db, tB, v.allow, ...clientIds[tB]);
     // Kayıt–dosya uyuşmazlıkları (FK yok): büro B satırı büro A dosyasında / bağında; büro A satırı var olmayan dosyada / bağda.
     ids.col.crossB = await collateral(tB, c.c4, "crossB");
     ids.fa.crossB = await agreement(tB, ids.cc.c4, "crossB");

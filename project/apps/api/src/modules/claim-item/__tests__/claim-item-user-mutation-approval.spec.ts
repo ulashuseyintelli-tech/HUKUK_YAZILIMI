@@ -1,3 +1,4 @@
+import { withCaseFinance } from '../../../common/__tests__/case-order-prisma.mock';
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { OfficeApprovalStatus } from '@prisma/client';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
@@ -72,6 +73,8 @@ function makeSvc(opts: {
     },
   };
   Object.assign(tx, { case: prisma.case, officeApprovalRequest: prisma.officeApprovalRequest });
+  // Kalem tahsil edilen tutarı taşır (soru 61-A): testlerin iki aktörü müvekkilin mali iznini taşır; başka kimse taşımaz.
+  for (const db of [prisma, tx]) withCaseFinance(db, { tenantId: 't1', viewers: ['requester-u', 'u1'] });
   const audit = {
     logInTransaction: jest.fn((auditTx, input) => auditTx.auditLog.create({ data: input })),
   };
@@ -282,6 +285,15 @@ describe('OWN-29-D ClaimItemService user mutation gate', () => {
     expect(prisma.claimItem.update).not.toHaveBeenCalled();
     expect(tx.auditLog.create).not.toHaveBeenCalled();
     expect(domainEventIngest.appendInTransaction).not.toHaveBeenCalled();
+  });
+
+  it('soru 61-A: müvekkilin mali izni olmayan kişi kalemi değiştiremez; yazım ve onay talebi oluşmaz', async () => {
+    const { svc, tx, officeApproval } = makeSvc();
+    for (const attempt of [() => svc.updateFromUser('t1', 'izinsiz-u', 'ci-1', { description: 'new' }), () => svc.updateFromUser('t1', 'izinsiz-u', 'ci-1', { amount: 1200 } as any)]) { // silme ucunun kapısı dekoratördedir
+      await expect(attempt()).rejects.toMatchObject({ response: { code: 'CLIENT_FINANCE_SCOPE_DENIED' } });
+    }
+    expect(tx.claimItem.update).not.toHaveBeenCalled();
+    expect(officeApproval.createPendingRequest).not.toHaveBeenCalled();
   });
 
   it('metadata edit capability sahibi aktorce transaction icinde uygulanir ve immutable audit yazar', async () => {

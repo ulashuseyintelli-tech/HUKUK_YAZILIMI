@@ -4,6 +4,8 @@ import { Test } from '@nestjs/testing';
 import { OfficeApprovalExecutionStatus, OfficeApprovalStatus, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { AccountingJournalWriterService } from '../../accounting-journal/accounting-journal.writer';
 import { AuditService } from '../../audit/audit.service';
@@ -116,8 +118,12 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — seçim, onay ve ge�
     await prisma.lawyer.create({
       data: { tenantId, officeId: office.id, userId: approverUser.id, name: 'Onay', surname: 'Veren', lawyerRank: 'PARTNER', tckn: '20000000046' },
     });
+    // Kalemin mali bilgisi: talep eden görür, onaylayan mali yetki sahibidir (soru 17-B, 51-B, 61-A).
+    const clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: `Sentetik müvekkil ${suffix}` } })).id;
+    await grantClientFinance(prisma, tenantId, requesterUser.id, clientId);
+    await appointFinanceApprovers(prisma, tenantId, approverUser.id, clientId);
     const legalCase = await prisma.case.create({
-      data: { tenantId, fileNumber: `LIAB-SEL-${label}-${suffix}`, type: 'GENERAL_EXECUTION', caseStatus: 'DERDEST', status: 'ACTIVE', currency: 'TRY' } as never,
+      data: { tenantId, fileNumber: `LIAB-SEL-${label}-${suffix}`, type: 'GENERAL_EXECUTION', clientId, caseStatus: 'DERDEST', status: 'ACTIVE', currency: 'TRY' } as never,
     });
     await prisma.caseLawyer.create({ data: { caseId: legalCase.id, lawyerId: requesterLawyer.id, casePermissions: { canEditFinance: true } } });
     const debtors: Array<{ caseDebtorId: string; debtorId: string }> = [];

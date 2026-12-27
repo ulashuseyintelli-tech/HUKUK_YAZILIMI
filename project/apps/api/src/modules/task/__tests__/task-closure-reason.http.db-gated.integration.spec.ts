@@ -12,7 +12,7 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { AuthService } from '../../auth/auth.service';
 import { JwtStrategy } from '../../auth/strategies/jwt.strategy';
 import { CASE_VIEW_SCOPE_FLAG } from '../../case/case-view-scope';
-import { cleanupRemainingWorld, createRemainingWorld, RemainingWorld } from '../../expense-request/__tests__/expense-remaining-world.fixture';
+import { cleanupRemainingWorld, createRemainingWorld, grantWorldFinance, RemainingWorld } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from '../../expense-request/expense-view-scope';
 import { closeExpenseTasksInTx, expenseEmailNotSentTaskKey, expenseSentFollowupTaskKey, syncExpenseTasksWithRemaining } from '../../expense-request/expense-task-link';
 import { systemCompletion } from '../task-history';
@@ -89,6 +89,8 @@ dbDescribe('FINAL R03 F07 EK-10 — görev kapanış nedeni (HTTP + PostgreSQL)'
     })).id;
     linked = await user('linked');
     unlinked = await user('unlinked');
+    // Masraf kapsamı ölçülür: üç kişi de müvekkilin mali iznini taşır (soru 17-B).
+    await grantWorldFinance(db, w, w.adminId, linked, unlinked);
     const lawyer = await db.lawyer.create({ data: { tenantId: w.tenantId, name: 'Synthetic', surname: 'Linked', userId: linked } });
     await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId: lawyer.id } });
   });

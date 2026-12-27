@@ -11,6 +11,8 @@ import { randomUUID } from "node:crypto";
 import * as request from "supertest";
 import { CASE_NOT_FOUND, ScopeWorld, buildScopeApp, createScopeWorld, expectHiddenResponse, scopeFlag } from "../../../../test/p3-scope-world";
 import { INTEREST_FREE } from "../../../../test/interest-claim-seeds";
+import { bindScopeWorldClients } from "../../../../test/scope-world-finance";
+import { grantClientFinance } from "../../../../test/finance-access";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AutomationModule } from "../../automation/automation.module";
 import { CalendarModule } from "../../calendar/calendar.module";
@@ -67,6 +69,7 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
   let db: PrismaClient;
   let app: INestApplication;
   let w: ScopeWorld;
+  let clients = { A: "", B: "" };
   let adminLink = "";
   let adminLawyer = "";
   const spare = {} as Record<string, { lawyer: string; staff: string; joinLawyer: string; joinStaff: string; debtor: string; user: string }>;
@@ -88,7 +91,7 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
     const s = spare[tenantId];
     const fileNumber = `EK09-${n}-${w.suffix}`;
     const note = `EK09-NOT-${n}-${w.suffix}`;
-    const caseId = (await db.case.create({ data: { tenantId, fileNumber, type: "GENERAL_EXECUTION" } })).id;
+    const caseId = (await db.case.create({ data: { tenantId, fileNumber, type: "GENERAL_EXECUTION", clientId: tenantId === w.tA ? clients.A : clients.B } })).id;
     if (tenantId === w.tA && options.members !== false) {
       for (const lawyerId of [w.lawyer.link, w.lawyer.viewer, adminLawyer]) {
         const responsible = lawyerId === adminLawyer;
@@ -122,6 +125,10 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
     w = await createScopeWorld(db, "ek09w");
     adminLink = (await db.user.create({ data: { tenantId: w.tA, email: `ek09w-admin-link-${w.suffix}@example.test`, name: "admin-link", surname: "P3", role: "ADMIN" } })).id;
     adminLawyer = (await db.lawyer.create({ data: { tenantId: w.tA, userId: adminLink, name: "Av", surname: "Yonetici", isActive: true } })).id;
+    // Bu testin konusu dosya kapsamı ve işlem yetkisidir: ölçülen kişiler müvekkilin mali iznini taşır (soru 17-B, 61-A, 68-B). VIEWER taşımaz.
+    const { admin, resp, link, noView, allow, nobody } = w.u;
+    clients = await bindScopeWorldClients(db, w, [admin, resp, link, noView, allow, nobody, w.v.allow]);
+    await grantClientFinance(db, w.tA, adminLink, clients.A);
     for (const tenantId of [w.tA, w.tB]) {
       await db.office.create({ data: { tenantId, name: `EK09-BURO-${tenantId}` } as never });
       const lawyer = async (surname: string) => (await db.lawyer.create({ data: { tenantId, name: "Av", surname, isActive: true } })).id;

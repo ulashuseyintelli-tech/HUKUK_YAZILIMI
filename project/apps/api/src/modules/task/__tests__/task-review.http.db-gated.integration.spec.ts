@@ -10,6 +10,7 @@ import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import * as request from "supertest";
 import { buildScopeApp, scopeFlag } from "../../../../test/p3-scope-world";
+import { grantClientFinance, revokeClientFinance } from "../../../../test/finance-access";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { CASE_VIEW_SCOPE_FLAG } from "../../case/case-view-scope";
 import { TaskModule } from "../task.module";
@@ -367,12 +368,29 @@ describeDb("F03-C — görev içi bağımsız ilk kontrol (gerçek HTTP + tek ku
       expect(decision.body).toMatchObject({ ...body, reviewRequired: true, scopeRestricted: false });
     });
 
+    /** Görev yalnız bu okuma sırasında müvekkilli dosyaya bağlıdır ve oluşturan o müvekkilin mali iznini taşır (soru 17-B); izinsizken masraf söylenmez. */
+    const withFinanceView = async <R>(taskId: string, read: () => Promise<R>): Promise<R> => {
+      const { id: clientId } = await db.client.create({ data: { tenantId: tA, displayName: `F03C İzin Müvekkili ${suffix}`, type: "COMPANY" } });
+      const file = await db.case.create({ data: { tenantId: tA, clientId, fileNumber: `F03C-IZIN-${randomUUID()}`, type: "GENERAL_EXECUTION" } });
+      await db.task.update({ where: { id: taskId }, data: { caseId: file.id } });
+      await grantClientFinance(db, tA, u.creator, clientId);
+      try {
+        return await read();
+      } finally {
+        await revokeClientFinance(db, tA, u.creator);
+        await db.task.update({ where: { id: taskId }, data: { caseId: null } });
+        await db.case.delete({ where: { id: file.id } });
+        await db.client.delete({ where: { id: clientId } });
+      }
+    };
+
     it.each(["EXPENSE_OVERDUE:", "EXPENSE_SENT_FOLLOWUP:"])("F07 %s anahtarı geçmiş öncesi üretilip adı değişmiş görevde de korunur", async prefix => {
       const { id } = await db.task.create({ data: {
         tenantId: tA, title: title("yeni"), description: "Sentetik açıklama", createdById: u.creator,
         dedupeKey: prefix + suffix + (prefix === "EXPENSE_OVERDUE:" ? ":1" : ""),
       } });
-      const card = await get(u.creator, "/tasks/" + id);
+      expect((await get(u.creator, "/tasks/" + id)).body).toMatchObject({ scopeRestricted: true, title: "Kapsamı sınırlı görev", description: null });
+      const card = await withFinanceView(id, () => get(u.creator, "/tasks/" + id));
       expect(card.body).toMatchObject({ scopeRestricted: true, title: "Masraf takibi", description: null, reviewApplicable: false });
       const res = await post(u.creator, "/tasks/" + id + "/review-requirement", { required: true });
       expect([res.status, res.body.code]).toEqual([409, "TASK_REVIEW_NOT_APPLICABLE"]);
@@ -400,7 +418,8 @@ describeDb("F03-C — görev içi bağımsız ilk kontrol (gerçek HTTP + tek ku
       const card = await get(u.creator, `/tasks/${id}`);
       expect(card.body.reviewApplicable).toBe(false);
       if (producer.startsWith("EXPENSE_")) {
-        expect(card.body).toMatchObject({ scopeRestricted: true, title: "Masraf takibi", description: null });
+        expect(card.body).toMatchObject({ scopeRestricted: true, title: "Kapsamı sınırlı görev", description: null });
+        expect((await withFinanceView(id, () => get(u.creator, `/tasks/${id}`))).body).toMatchObject({ scopeRestricted: true, title: "Masraf takibi", description: null });
       }
       const history = await get(u.creator, `/tasks/${id}/history`);
       expect(history.body.data).toMatchObject([{ actorType, eventType: "CREATED" }]);

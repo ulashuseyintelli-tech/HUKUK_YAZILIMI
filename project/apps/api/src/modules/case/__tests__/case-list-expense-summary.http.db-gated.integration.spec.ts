@@ -11,6 +11,7 @@ import { AuthGuard } from "@nestjs/passport";
 import { Test } from "@nestjs/testing";
 import { randomUUID } from "node:crypto";
 import * as request from "supertest";
+import { grantClientFinance } from "../../../../test/finance-access";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { StorageModule } from "../../../common/storage/storage.module";
 import { PrismaService } from "../../../prisma/prisma.service";
@@ -110,7 +111,7 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
   };
   const addRequest = async (key: string, totalAmount: number, data: Record<string, unknown> = {}) =>
     (await db.expenseRequest.create({
-      data: { tenantId: T, caseId: caseIds[key], clientId, createdById: adminId, totalAmount, status: "SENT", expenseApprovalStatus: "APPROVED", ...data } as never,
+      data: { tenantId: T, caseId: caseIds[key], clientId: (await db.case.findUniqueOrThrow({ where: { id: caseIds[key] } })).clientId, createdById: adminId, totalAmount, status: "SENT", expenseApprovalStatus: "APPROVED", ...data } as never,
     })).id;
   const pay = async (expenseRequestId: string, amount: number) => {
     const res = await http("post", `/expense-requests/${expenseRequestId}/payment`, adminId, {
@@ -152,6 +153,7 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
     // Ters kayıt yetkisi dosyaya bağlı, ortak rütbeli avukat ister.
     adminLawyerId = (await db.lawyer.create({ data: { tenantId: T, name: "Sentetik", surname: "Ortak", lawyerRank: "PARTNER", userId: adminId } })).id;
     clientId = (await db.client.create({ data: { tenantId: T, type: "INDIVIDUAL", name: `B02-EK-5 müvekkil ${suffix}` } })).id;
+    await grantClientFinance(db, T, adminId, clientId); // masraf tutarları müvekkilin mali iznini ister (soru 17-B)
   });
 
   afterAll(async () => {
@@ -245,7 +247,7 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
       expect(await listed("yalniz-iptal")).toEqual({ cases: expected, ofClient: expected });
     });
 
-    it("okuma mali kayıt yazmaz ve dosya sayısından bağımsız TEK masraf sorgusu yapar", async () => {
+    it("okuma mali kayıt yazmaz; masraf sorgusu sayısı dosya sayısından bağımsızdır (bir toplam + soru 17-B gizli talep için iki sayım)", async () => {
       const footprint = async () => ({
         requests: await db.expenseRequest.findMany({ where: { tenantId: T }, orderBy: { id: "asc" } }),
         payments: await db.expensePayment.findMany({ where: { expenseRequest: { tenantId: T } }, orderBy: { id: "asc" } }),
@@ -257,7 +259,7 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
       try {
         const res = await http("get", "/cases?limit=100", adminId);
         expect(res.body.data.length).toBeGreaterThan(3);
-        expect(groupBy).toHaveBeenCalledTimes(1);
+        expect(groupBy).toHaveBeenCalledTimes(3);
         expect(aggregate).not.toHaveBeenCalled();
       } finally {
         groupBy.mockRestore();
@@ -285,11 +287,13 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
     beforeAll(async () => {
       ownerId = (await db.client.create({ data: { tenantId: T, type: "INDIVIDUAL", name: `Y-4 müvekkil ${suffix}` } })).id;
       for (const key of ["y4-bagli", "y4-kapsam-disi", "y4-kendi", "y4-onayladigi", "y4-talepsiz", "y4-gorunen-iptal"]) await mkCase(key, "TRY", ownerId);
+      // Ölçülen kural masraf görünüm kapsamıdır; üç aktör de müvekkilin mali iznini taşır (soru 17-B).
 
       // Bütün aktörler dosyaları büro geneli izinle görür; yalnız "y4-bagli" dosyasına avukat olarak bağlıdır.
       for (const key of ["scoped", "denied", "allowed"] as const) {
         const { id } = await db.user.create({ data: { tenantId: T, role: "USER", email: `y4-${key}-${suffix}@example.test`, name: "Sentetik", surname: key } });
         actors[key] = id;
+        await grantClientFinance(db, T, id, ownerId);
         const card = await db.lawyer.create({ data: { tenantId: T, name: "Sentetik", surname: `Y4 ${key}`, userId: id } });
         await db.caseLawyer.create({ data: { caseId: caseIds["y4-bagli"], lawyerId: card.id } });
         await db.permissionGrant.create({ data: { tenantId: T, subjectUserId: id, permissionKey: CASE_VIEW_ALL_KEY, effect: "ALLOW", scope: "GLOBAL" } });
@@ -378,8 +382,10 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
       const groupBy = jest.spyOn(db.expenseRequest, "groupBy");
       try {
         expect(await read(actors.scoped)).toEqual(full);
-        expect(grants).not.toHaveBeenCalled(); // bayrak kapalı → ek sorgu yok
-        expect(groupBy).toHaveBeenCalledTimes(2); // liste başına bir
+        // Bayrak kapalıyken yalnız müvekkil mali izni okunur (soru 17-B: her zaman açık); masraf ve dosya kapsamı izni sorulmaz.
+        expect(grants).toHaveBeenCalled();
+        expect(JSON.stringify(grants.mock.calls)).not.toMatch(new RegExp(`${EXPENSE_VIEW_ALL_KEY}|${CASE_VIEW_ALL_KEY}`));
+        expect(groupBy).toHaveBeenCalledTimes(6); // liste başına bir toplam + iki sayım
       } finally {
         grants.mockRestore();
         groupBy.mockRestore();
@@ -499,6 +505,7 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
 
     it("kapsam dışı talebin gecikmesi sızmaz: görünmeyen talep ne satır ne işaret üretir", async () => {
       const { id: outsider } = await db.user.create({ data: { tenantId: T, role: "USER", email: `ek2-${suffix}@example.test`, name: "Sentetik", surname: "Kapsam dışı" } });
+      await grantClientFinance(db, T, outsider, clientId);
       await mkCase("ek2-gizli");
       await addRequest("ek2-gizli", 100, { dueDate: due(-3) });
       await mkCase("ek2-yarisi-gizli");

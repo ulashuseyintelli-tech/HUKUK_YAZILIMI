@@ -13,6 +13,8 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { INTEREST_FREE } from '../../../../test/interest-claim-seeds';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { addLegacyMixedDueFixture } from '../../../../test/legacy-mixed-due-fixture';
 import { StorageModule } from '../../../common/storage/storage.module';
@@ -68,6 +70,7 @@ describeWithDisposableDb('Hesap özeti para birimi bağlamı (HTTP + disposable 
   let app: INestApplication;
   let tenantId: string;
   let adminId: string;
+  let clientId: string;
   /** Dosya üyesi avukat: tahsilat kaydı yetkisi dosya üyeliğine bağlıdır (ADMIN rolü tek başına yetmez). */
   let memberLawyer: { userId: string; lawyerId: string };
   const suffix = randomUUID().slice(0, 8);
@@ -106,6 +109,10 @@ describeWithDisposableDb('Hesap özeti para birimi bağlamı (HTTP + disposable 
       data: { tenantId, officeId: office.id, userId: lawyerUser.id, name: 'avukat', surname: 'HOCUR', lawyerRank: 'PARTNER' },
     });
     memberLawyer = { userId: lawyerUser.id, lawyerId: lawyer.id };
+    // Açılan her dosya bu müvekkilindir. Dosyayı açan görme iznini taşır; ortak rütbeli avukat mali yetki sahibi olarak onaylar (soru 17-B, 51-B).
+    clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik müvekkil' } })).id;
+    await grantClientFinance(prisma, tenantId, adminId, clientId);
+    await appointFinanceApprovers(prisma, tenantId, memberLawyer.userId, clientId);
   });
 
   beforeEach(() => {
@@ -137,6 +144,7 @@ describeWithDisposableDb('Hesap özeti para birimi bağlamı (HTTP + disposable 
         type: 'GENERAL_EXECUTION',
         interestType: 'YASAL',
         startDate: '2026-02-01',
+        creditors: [{ id: clientId, type: 'COMPANY', name: 'Sentetik müvekkil' }],
         ...body,
       },
       userId,

@@ -6,6 +6,7 @@
  * için heuristic çalışmaz.
  */
 
+import { withCaseFinance } from '../../../common/__tests__/case-order-prisma.mock';
 import { financialMovementCounts } from './no-financial-movement.mock';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ClaimItemType } from '@prisma/client';
@@ -236,6 +237,8 @@ function makeTx(overrides: Record<string, any> = {}) {
     },
     ...overrides,
   };
+  // Tutarı düzenlemek tahsilat bilgisini açar (soru 61-A): yalnız talep sahibi izinlidir.
+  withCaseFinance(tx, { tenantId: 'tenant-1', viewers: ['requester-1'] });
   return tx;
 }
 

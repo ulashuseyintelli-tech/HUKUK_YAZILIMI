@@ -12,6 +12,7 @@ import { PrismaClient } from '@prisma/client';
 import * as AdmZip from 'adm-zip';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -260,6 +261,7 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       const office = await prisma.office.create({ data: { tenantId, name: 'Sentetik büro' } });
       lawyerUserId = (await prisma.user.create({ data: { tenantId, email: `oran-av-${suffix}@example.test`, name: 'Sentetik', surname: 'Avukat', role: 'USER' } })).id;
       lawyerId = (await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId: lawyerUserId, name: 'Sentetik', surname: 'Avukat', lawyerRank: 'AUTHORIZED', tckn: syntheticTckn(1) } })).id;
+      await grantClientFinance(prisma, tenantId, lawyerUserId, clientId); // beyan alacak kalemini değiştirir (soru 61-A)
     });
     // Beyan gerçek yoldan verilir: kalem değişikliği ikinci kişinin onayını bekler, kalem kaydı değişmez.
     const FAIZ_ISLER = { interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestStartDate: '2026-02-01', interestStartDateProvenance: 'JUDGMENT_FINALIZATION_DATE' };

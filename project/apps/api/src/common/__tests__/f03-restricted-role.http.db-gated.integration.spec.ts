@@ -24,6 +24,7 @@ import * as ExcelJS from 'exceljs';
 import * as request from 'supertest';
 import { proveTestIdentities } from '../../modules/office-approval/__tests__/synthetic-tckn.fixture';
 import { allowCaseTaskCreate } from '../../../test/case-task-permission';
+import { grantClientFinance } from '../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
 import { F03_PREVIEW_ROUTES, F03_WRITE_ROUTES } from '../f03-write-matrix';
 import { f03DraftDocument, f03PreviewCalls } from './f03-preview-calls';
@@ -116,6 +117,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     admin = await person(officeId, 'yonetici', 'ADMIN', 'PARTNER');
     lawyer = await person(officeId, 'avukat', 'USER', 'LAWYER');
     await allowCaseTaskCreate(db, tenantId, admin.userId);
+    await grantClientFinance(db, tenantId, admin.userId, clientId); // bu dosyada ölçülen, kısıtlı profil ve rol reddidir (soru 17-B, 61-A)
     await proveTestIdentities(db, tenantId, [admin.userId, lawyer.userId]); // kontrol kararı iki kanıtlı kişi ister (R06 / S34)
   });
 
@@ -619,6 +621,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
         // Ortak dosya (R06b S41): sahip tablosu okunmadan toplam yerine neden döner.
         const other = await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Ortak' } });
         const link = await db.caseClient.create({ data: { caseId, clientId: other.id, role: 'ORTAK_ALACAKLI' } });
+        await grantClientFinance(db, tenantId, admin.userId, other.id);
         try {
           const shared = await call('GET', `/cases/${caseId}/balance?clientId=${other.id}`);
           expect({ status: shared.status, body: shared.body, refusals: (await sent()).refusals }).toEqual({
@@ -706,7 +709,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       '/icrabot/v28/rules/packs',
     ])('%s rol reddini boş sonuç gibi göstermez: 403', async (path) => {
       // Yeni dosya: önizleme testi okuma haklarını genişletirken önbelleğe alınan dosya olguları reddi örtmesin.
-      const own = await db.case.create({ data: { tenantId, fileNumber: `F03-RET-${randomUUID()}`, type: 'GENERAL_EXECUTION', caseStatus: 'DERDEST' } });
+      const own = await db.case.create({ data: { tenantId, fileNumber: `F03-RET-${randomUUID()}`, clientId, type: 'GENERAL_EXECUTION', caseStatus: 'DERDEST' } });
       await sent();
       const response = await call('GET', path.replace(':caseId', own.id));
       expect({ status: response.status, body: response.body }).toEqual({ status: 403, body: ROLE_REFUSED });

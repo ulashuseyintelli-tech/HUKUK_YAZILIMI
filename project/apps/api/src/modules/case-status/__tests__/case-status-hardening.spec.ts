@@ -10,6 +10,7 @@ import { GuidedOpenObserveService } from "../../permission-diagnostics/guided-op
 import { GuidedEdgeGateService } from "../../permission-diagnostics/guided-edge/guided-edge-gate.service";
 import { OfficeApprovalShadowService } from "../../office-approval/office-approval-shadow.service";
 import { ActionCode } from "../../policy-engine/types/action-code.enum";
+import { withCaseFinance } from "../../../common/__tests__/case-order-prisma.mock";
 import { FinancialCaseCloseApprovalService } from "../financial-case-close-approval.service";
 
 // P3-2C: gate mock — VARSAYILAN OFF davranışı (her zaman PROCEED → mevcut hardening testleri AYNEN geçer).
@@ -49,6 +50,8 @@ const mkPrisma = (caseRow: unknown, historyRows: unknown[] = []) => {
     caseStatusHistory: { findMany: jest.fn().mockResolvedValue(historyRows) },
     $transaction: jest.fn(async (cb: (t: ReturnType<typeof mkTx>) => unknown) => cb(tx)),
   };
+  // Statü değişikliği mali izin istemez; kimseye izin verilmez, yanıtta yalnız risk puanı kapanır (soru 61-A).
+  withCaseFinance(prisma, { tenantId: "t1" });
   return { tx, prisma: prisma as unknown as ConstructorParameters<typeof CaseStatusService>[0] };
 };
 

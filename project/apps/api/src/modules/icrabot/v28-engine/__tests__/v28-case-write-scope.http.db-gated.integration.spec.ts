@@ -440,11 +440,18 @@ describeDb("K-EK-09 — v28 yazma uçları ve dosya kimliksiz okumalar (gerçek 
         const direct = await http.post(w.u.link, "/icrabot/v28/outbox/execute-direct", { actionType: "update_case_status", payload: { status: "CLOSED" }, caseId });
         expect([direct.status, direct.body.code, (await footprint(caseId)).status]).toEqual([409, "CASE_STATUS_LOCKED_BY_PENDING_FINANCIAL_CLOSE", "ACTIVE"]);
 
-        // Talep sonuçlanınca yeni eylem bugünkü gibi çalışır.
+        // Talep sonuçlandıktan sonra da otomatik eylem dosyayı onaysız kapatamaz; ret dosyanın mali durumunu söylemez (soru 19-A / 61-A).
         await db.officeApprovalRequest.update({ where: { id: pendingClose.id }, data: { status: "REJECTED", decidedAt: new Date() } });
-        const allowed = await http.post(w.u.link, "/icrabot/v28/outbox/dispatch-batch", { actionIds: [await close()] });
+        const second = await close();
+        const review = await http.post(w.u.link, "/icrabot/v28/outbox/dispatch-batch", { actionIds: [second] });
+        expect(review.body.results[0]).toMatchObject({ success: false, deadLettered: true });
+        expect([(await footprint(caseId)).status, await lifecycle(), await actionStatus(second)]).toEqual(["ACTIVE", before, "dead"]);
+        expect(JSON.stringify((await db.icrabotOutboxAction.findUniqueOrThrow({ where: { id: second } })).lastError)).toContain("CASE_CLOSE_FINANCE_SCOPE_REVIEW");
+        // Kapanış dışındaki durum değişikliği bugünkü gibi çalışır.
+        const suspend = await mkAction(w.tA, caseId, { actionType: "update_case_status", payload: { status: "SUSPENDED" } });
+        const allowed = await http.post(w.u.link, "/icrabot/v28/outbox/dispatch-batch", { actionIds: [suspend] });
         expect(allowed.body.results[0]).toMatchObject({ success: true });
-        expect([(await footprint(caseId)).status, await lifecycle()]).toEqual(["CLOSED", before + 1]);
+        expect([(await footprint(caseId)).status, await lifecycle()]).toEqual(["SUSPENDED", before + 1]);
       } finally {
         await db.officeApprovalRequest.delete({ where: { id: pendingClose.id } });
         await db.case.update({ where: { id: caseId }, data: { status: "ACTIVE" } });

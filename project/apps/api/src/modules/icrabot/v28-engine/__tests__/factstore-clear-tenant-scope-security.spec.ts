@@ -289,7 +289,7 @@ describe('V28-FACTSTORE-SECURITY-P0-I01 — guard wiring ve HTTP davranisi', () 
       const response = await (request(app.getHttpServer()) as any)[verb](path).send({});
 
       expect(response.status).toBe(200);
-      expect(factStore.clearCase).toHaveBeenCalledWith('case-1', {}, T1);
+      expect(factStore.clearCase).toHaveBeenCalledWith('case-1', {}, { ...T1, actorUserId: 'user-1' }); // soru 61-A: kapsam isteği yapan kişiyi taşır
     });
 
     it('SENARYO 10: body\'deki sahte tenantId kapsami DEGISTIREMEZ', async () => {
@@ -303,7 +303,7 @@ describe('V28-FACTSTORE-SECURITY-P0-I01 — guard wiring ve HTTP davranisi', () 
       expect(factStore.clearCase).toHaveBeenCalledWith(
         'case-1',
         { tenantId: 't2' },
-        T1,
+        { ...T1, actorUserId: 'user-1' },
       );
     });
 

@@ -9,7 +9,7 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { CaseService } from '../case.service';
 import { kambiyoSubFormsConflictingWith } from '../case-classification-consistency';
-import { withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
+import { withCaseFinance, withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
 
 const TAKIP = { 'tt-cek': 'KAMBIYO_CEK', 'tt-senet': 'KAMBIYO_SENET', 'tt-ilamsiz': 'ILAMSIZ_GENEL' } as Record<string, string>;
 
@@ -21,11 +21,12 @@ function setup(existing: Record<string, unknown> = {}) {
   const caseFindFirst = jest.fn(async () => ({ id: 'case-1', fileNumber: 'F-1', subType: 'FORM_10_CEK' }));
   (service as any).findOne = jest.fn(async () => ({ id: 'case-1', tenantId: 'tenant-1', fileNumber: 'F-1', ...existing }));
   (service as any).auditService = { log: jest.fn(async () => undefined) };
-  (service as any).prisma = withCaseOrderTransaction({
+  // Sınıflandırma mali izin istemez: kimseye izin verilmez.
+  (service as any).prisma = withCaseFinance(withCaseOrderTransaction({
     court: { findFirst: jest.fn(async () => ({ id: 'crt-1' })) },
     lookupTakipTuru: { findFirst: jest.fn(async ({ where }: any) => (TAKIP[where.id] ? { code: TAKIP[where.id] } : null)) },
     case: { update: caseUpdate, updateMany: caseUpdateMany, findFirst: caseFindFirst },
-  });
+  }), { tenantId: 'tenant-1' });
   return { service, caseUpdate, caseUpdateMany, caseFindFirst };
 }
 

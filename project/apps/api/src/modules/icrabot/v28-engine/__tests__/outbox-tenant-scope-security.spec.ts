@@ -318,7 +318,9 @@ describe('DEBTOR-OUTBOX-SECURITY-P0-I01 — tenant scope invariants', () => {
         body: { tenantId: 't2' },
         query: { tenantId: 't2' },
       } as any);
-      expect(scope).toEqual({ kind: 'tenant', tenantId: 't1' });
+      // kimliği olmayan kullanıcı: aktör boş kalır, mali bilgi kapalıdır (soru 61-A)
+      expect(scope).toEqual({ kind: 'tenant', tenantId: 't1', actorUserId: '' });
+      expect(tenantScopeFromRequestUser({ tenantId: 't1', id: 'u1', actorUserId: 'sahte' } as any)).toEqual({ kind: 'tenant', tenantId: 't1', actorUserId: 'u1' });
     });
 
     it('SENARYO 7: request user\'dan platform kapsami URETILEMEZ', () => {

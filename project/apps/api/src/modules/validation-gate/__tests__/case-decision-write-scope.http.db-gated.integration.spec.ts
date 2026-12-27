@@ -9,6 +9,7 @@ import { INestApplication, Type } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
 import { buildScopeApp, CASE_NOT_FOUND, CaseKey, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp, ScopeWorld } from "../../../../test/p3-scope-world";
+import { bindScopeWorldClients } from "../../../../test/scope-world-finance";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AuditWriterService } from "../../interest-engine/audit/audit-writer.service";
 import { InterestEngineModule } from "../../interest-engine/interest-engine.module";
@@ -122,6 +123,8 @@ describeDb("K-EK-09 — doğrulama, aşama, politika, süre, faiz ve zamanaşım
     await db.$connect();
     app = await buildScopeApp(() => db, [ValidationGateModule, StageTriggerModule, PolicyEngineModule, InterestEngineModule, LimitationEngineModule, LegalTimeShadowModule]);
     w = await createScopeWorld(db, "karar");
+    // Hesap kaydı listesi ödemeleri taşır (soru 61-A): yalnız dosyayı gören altı kişi görme iznini taşır; kayıt yazmak izin istemez.
+    await bindScopeWorldClients(db, w, [w.u.resp, w.u.creator, w.u.link, w.u.staff, w.u.deny, w.u.allow]);
     shadow.on();
   });
 

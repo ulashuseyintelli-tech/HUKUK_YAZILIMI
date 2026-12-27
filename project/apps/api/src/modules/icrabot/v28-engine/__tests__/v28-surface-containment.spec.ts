@@ -307,7 +307,7 @@ describe('V28 production containment runtime HTTP behavior', () => {
       'TEST',
       {},
       'case-1',
-      { kind: 'tenant', tenantId: expect.any(String) },
+      { kind: 'tenant', tenantId: expect.any(String), actorUserId: 'user-1' }, // soru 61-A: kapsam isteği yapan kişiyi taşır
     );
   });
 

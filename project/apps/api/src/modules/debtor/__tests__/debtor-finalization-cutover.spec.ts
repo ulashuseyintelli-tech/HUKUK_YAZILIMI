@@ -1,4 +1,5 @@
 import { DebtorService } from "../debtor.service";
+import { withCaseFinance } from "../../../common/__tests__/case-order-prisma.mock";
 
 /**
  * Kesinleştirme talebi uygunluğu (MPB-028(a) PR-4; owner kararı 27.12.2026, soru 27 ve 71).
@@ -84,6 +85,7 @@ describe("DebtorService finalizationRequestEligibleDate", () => {
       collection: { findMany: jest.fn().mockResolvedValue([]) },
     };
 
+    withCaseFinance(prisma, { tenantId }); // Kesinleşme uygunluğu mali izin istemez: kimseye izin verilmez.
     const legalPeriodCalculationService = withLegalPeriodService
       ? { computeCanonicalLegalPeriod: jest.fn().mockResolvedValue(canonicalResult), termFor: jest.fn().mockResolvedValue(period) }
       : undefined;
