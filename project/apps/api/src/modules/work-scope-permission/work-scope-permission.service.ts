@@ -11,12 +11,14 @@ import { CASE_VIEW_ALL_KEY, isCaseViewScopeEnabled } from '../case/case-view-sco
 import { isApprovalIdentityProofRequired } from '../../common/approval-identity';
 import * as f03 from '../../common/f03-boundary';
 import { readOnlyRefusal } from '../../common/f03-read.guard';
+import { CLIENT_FINANCE_KEY_PREFIX, clientIdOfFinanceKey } from './client-finance-scope';
 import {
   CASE_TASK_CREATE_KEY,
   WORK_SCOPE_EFFECTS,
   WORK_SCOPE_KEYS,
   WORK_SCOPE_PERSON_TYPES,
   isWorkScopeKey,
+  type ManagedPermissionKey,
   type WorkScopeEffect,
   type WorkScopeKey,
   type WorkScopePersonType,
@@ -35,6 +37,8 @@ export interface WorkScopePermissionState {
   /** Kişi kartına bağlı giriş hesabı var mı (yoksa grant verilemez: önce davet). */
   linked: boolean;
   permissions: Array<{ key: WorkScopeKey; effect: WorkScopeResolution; validUntil: string | null }>;
+  /** Owner kararı 27.12.2026, soru 17: mali bilgisi bu kişiye açılmış ya da açıkça kapatılmış müvekkiller. Listede olmayan kapalıdır. */
+  clientFinance: Array<{ clientId: string; clientName: string; effect: WorkScopeEffect; validUntil: string | null }>;
 }
 
 type Db = Prisma.TransactionClient | PrismaService;
@@ -119,24 +123,38 @@ export class WorkScopePermissionService {
     await this.assertAdmin(this.prisma, tenantId, actorUserId);
     const subjectUserId = await this.linkedUserId(this.prisma, tenantId, person);
     if (!subjectUserId) {
-      return { ...person, linked: false, permissions: WORK_SCOPE_KEYS.map((key) => ({ key, effect: 'NONE' as const, validUntil: null })) };
+      return { ...person, linked: false, permissions: WORK_SCOPE_KEYS.map((key) => ({ key, effect: 'NONE' as const, validUntil: null })), clientFinance: [] };
     }
     const now = new Date();
     const rows = await this.prisma.permissionGrant.findMany({
       where: {
-        tenantId, subjectUserId, permissionKey: { in: [...WORK_SCOPE_KEYS] }, scope: PermissionGrantScope.GLOBAL,
-        validFrom: { lte: now }, OR: [{ validUntil: null }, { validUntil: { gt: now } }],
+        tenantId, subjectUserId, scope: PermissionGrantScope.GLOBAL, validFrom: { lte: now },
+        AND: [
+          { OR: [{ permissionKey: { in: [...WORK_SCOPE_KEYS] } }, { permissionKey: { startsWith: CLIENT_FINANCE_KEY_PREFIX } }] },
+          { OR: [{ validUntil: null }, { validUntil: { gt: now } }] },
+        ],
       },
       select: { permissionKey: true, effect: true, validUntil: true },
     });
-    const permissions = WORK_SCOPE_KEYS.map((key) => {
+    const stateOf = <K extends string>(key: K) => {
       const mine = rows.filter((r) => r.permissionKey === key);
       const deny = mine.find((r) => r.effect === PermissionGrantEffect.DENY);
       const allow = mine.find((r) => r.effect === PermissionGrantEffect.ALLOW);
       const winner = deny ?? allow ?? null;
       return { key, effect: (winner ? winner.effect : 'NONE') as WorkScopeResolution, validUntil: winner?.validUntil?.toISOString() ?? null };
+    };
+    const permissions = WORK_SCOPE_KEYS.map(stateOf);
+    const financeKeys = new Map(rows.flatMap((r) => { const id = clientIdOfFinanceKey(r.permissionKey); return id ? [[id, r.permissionKey] as const] : []; }));
+    const clients = financeKeys.size ? await this.prisma.client.findMany({
+      where: { tenantId, id: { in: [...financeKeys.keys()] } }, orderBy: [{ displayName: 'asc' }, { id: 'asc' }],
+      select: { id: true, displayName: true, companyName: true, firstName: true, lastName: true, name: true },
+    }) : [];
+    const clientFinance = clients.map((client) => {
+      const { effect, validUntil } = stateOf(financeKeys.get(client.id)!);
+      const clientName = client.displayName || client.companyName || [client.firstName, client.lastName].filter(Boolean).join(' ') || client.name || 'Adsız müvekkil';
+      return { clientId: client.id, clientName, effect: effect as WorkScopeEffect, validUntil };
     });
-    return { ...person, linked: true, permissions };
+    return { ...person, linked: true, permissions, clientFinance };
   }
 
   /**
@@ -154,6 +172,8 @@ export class WorkScopePermissionService {
     if (validUntil && validUntil <= new Date()) throw new BadRequestException('İzin bitişi mevcut zamandan sonra olmalıdır');
     return this.prisma.$transaction(async (tx) => {
       const subjectUserId = await this.lockAndResolve(tx, tenantId, actorUserId, person, true);
+      const clientId = clientIdOfFinanceKey(key);
+      if (clientId && !(await tx.client.findFirst({ where: { id: clientId, tenantId }, select: { id: true } }))) throw new NotFoundException('Müvekkil bulunamadı');
       const now = new Date();
       const expired = await tx.permissionGrant.updateMany({
         where: { tenantId, subjectUserId, permissionKey: key, scope: PermissionGrantScope.GLOBAL, OR: [{ validUntil: null }, { validUntil: { gt: now } }] },
@@ -307,8 +327,9 @@ export class WorkScopePermissionService {
     return { personType: personType as WorkScopePersonType, personId };
   }
 
-  /** Callers: grant / revoke. Kısıtlı profilde yalnız görev açma izni yazılır (soru 5); büro geneli görünüm izinleri orada kapalı kalır. */
-  private key(value: unknown): WorkScopeKey {
+  /** Callers: grant / revoke. Kısıtlı profilde yalnız görev açma (soru 5) ve müvekkil mali bilgisi (soru 17) izinleri yazılır; büro geneli görünüm izinleri orada kapalı kalır. */
+  private key(value: unknown): ManagedPermissionKey {
+    if (clientIdOfFinanceKey(value)) return value as ManagedPermissionKey;
     if (!isWorkScopeKey(value)) throw new BadRequestException(`key şunlardan biri olmalıdır: ${WORK_SCOPE_KEYS.join(', ')}`);
     if (f03.limited && value !== CASE_TASK_CREATE_KEY) throw readOnlyRefusal();
     return value;

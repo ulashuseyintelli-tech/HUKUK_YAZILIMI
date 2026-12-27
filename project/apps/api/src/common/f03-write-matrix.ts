@@ -130,7 +130,8 @@ export const F03_WRITE_ROUTES: Readonly<Record<string, F03WriteRoute>> = {
   'PATCH /office-contact/office': { writes: OFFICE, basis: COVERED },
   'PATCH /office-contact/staff/:id': { writes: STAFF, basis: COVERED },
 
-  // Owner kararı 27.12.2026, soru 5-B: yalnız dosyaya bağlı görev açma izni (öteki izin anahtarlarını servis F03_READ_ONLY ile reddeder).
+  // Owner kararı 27.12.2026, soru 5-B ve 17-B: yalnız dosyaya bağlı görev açma ve müvekkil mali bilgisini görme izinleri (büro geneli
+  // görünüm izinlerini servis F03_READ_ONLY ile reddeder).
   'POST /office/view-all-permissions': { writes: ['PermissionGrant:INSERT', 'PermissionGrant:UPDATE', AUDIT], basis: PENDING },
   'POST /office/view-all-permissions/revoke': { writes: ['PermissionGrant:UPDATE', AUDIT], basis: PENDING },
 

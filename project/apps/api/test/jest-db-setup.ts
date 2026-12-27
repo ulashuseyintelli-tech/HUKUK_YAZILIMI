@@ -6,3 +6,6 @@
 import { applyTestDatabaseEnv } from './test-db-env';
 
 applyTestDatabaseEnv(process.env);
+// Müvekkil bazında mali görme izni (owner kararı 27.12.2026, soru 17) varsayılan AÇIKTIR ve yalnız testte kapatılabilir. Kuraldan önce
+// yazılmış testler kendi konularını izin kurmadan ölçer; kuralı ölçen testler anahtarı kendileri siler.
+process.env.OFFICE_CLIENT_FINANCE_SCOPE ??= 'off';
