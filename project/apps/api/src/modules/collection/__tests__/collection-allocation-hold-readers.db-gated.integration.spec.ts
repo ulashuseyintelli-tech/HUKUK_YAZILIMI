@@ -73,6 +73,7 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
       undefined,
       new AuditService(prisma as any),
       new ReceiptObjectScopeAuthorizationService(prisma as any, { isSecretConfigured: () => false } as any),
+      canonicalBalance(), // kapak hesabı ve kapanış kontrolü kalan borcu motordan okur
     );
   const caseService = () => Object.assign(Object.create(CaseService.prototype), { prisma }) as CaseService;
   // Rapor kalan borcu hesap motorundan okur: 10.000 asıl + 1.000 çek tazminatı − mahsup edilen; bekletilen tahsilat düşmez
@@ -323,7 +324,7 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
 
     // Rapor / kapak hesabı / kapanış / finans özeti / dosya listesi: bekletilen 1.500 borçtan DÜŞMEDİ
     expect(held.report).toEqual({ totalCollected: 500, collectionCount: 1, allocationHeldAmount: 1500, allocationHeldCount: 1, remainingDebt: 10500 });
-    expect(held.cover).toEqual({ totalCollected: 500, allocationHeldAmount: 1500, remainingDebt: 9500 });
+    expect(held.cover).toEqual({ totalCollected: 500, allocationHeldAmount: 1500, remainingDebt: 10500 });
     expect(held.completion).toEqual({ canClose: false, allocationHeldAmount: 1500 });
     expect(held.finance).toEqual({ totalCollections: 500, mahsubuBekleyenTahsilat: 1500, channelTotal: 500 });
     expect(held.listTotalCollected).toBe(500);
@@ -384,7 +385,7 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
     const done = await readAll(f);
 
     expect(done.report).toEqual({ totalCollected: 2000, collectionCount: 2, allocationHeldAmount: 0, allocationHeldCount: 0, remainingDebt: 9000 });
-    expect(done.cover).toEqual({ totalCollected: 2000, allocationHeldAmount: 0, remainingDebt: 8000 });
+    expect(done.cover).toEqual({ totalCollected: 2000, allocationHeldAmount: 0, remainingDebt: 9000 });
     expect(done.completion).toEqual({ canClose: false, allocationHeldAmount: 0 });
     expect(done.finance).toEqual({ totalCollections: 2000, mahsubuBekleyenTahsilat: 0, channelTotal: 2000 });
     expect(done.listTotalCollected).toBe(2000);
@@ -519,7 +520,7 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
     await cancel(f, heldId);
     const heldCancelled = await readAll(f);
     expect(heldCancelled.report).toEqual({ totalCollected: 500, collectionCount: 1, allocationHeldAmount: 0, allocationHeldCount: 0, remainingDebt: 10500 });
-    expect(heldCancelled.cover).toEqual({ totalCollected: 500, allocationHeldAmount: 0, remainingDebt: 9500 });
+    expect(heldCancelled.cover).toEqual({ totalCollected: 500, allocationHeldAmount: 0, remainingDebt: 10500 });
     expect(heldCancelled.finance).toEqual({ totalCollections: 500, mahsubuBekleyenTahsilat: 0, channelTotal: 500 });
     expect(heldCancelled.listTotalCollected).toBe(500);
     expect(heldCancelled.cari).toMatchObject({ debtorCollection: 500, allocationHeld: 0, pendingDistributionExcludingHeld: 500 });
