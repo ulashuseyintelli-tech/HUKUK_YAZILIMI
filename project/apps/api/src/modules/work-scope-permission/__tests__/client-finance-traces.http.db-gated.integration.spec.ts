@@ -110,4 +110,43 @@ dbDescribe('Soru 17 — müvekkil mali kaydının varlığını açan izler (ger
       expect((await create(w.a)).status).toBe(201);
     });
   });
+
+  it('Y4 — kayıttan çözülen uçlar: B kaydı ile olmayan kayıt aynı yanıtı alır; bütün müvekkillere izinli kişiye 404', async () => {
+    const [setA, setB] = [await nativeSet(w.a), await nativeSet(w.b)];
+    const period = { periodStart: '2026-11-01', periodEnd: '2026-11-30' };
+    const targets: Array<[string, (value: string) => string, object | null]> = [
+      ...['statement:KB', 'clientStatement:KB'].flatMap((key): Array<[string, (value: string) => string, object | null]> => [
+        [id(key), (value) => `/client-statements/${value}`, null],
+        [id(key), (value) => `/client-statements/${value}/supersede`, period],
+        [id(key), (value) => `/client-statements/${value}/void`, { note: 'Sentetik' }],
+        [id(key), (value) => `/client-statements/${value}/monthly-delivery/retry`, {}],
+        [id(key), (value) => `/client-statements/${value}/monthly-delivery/reopen`, {}],
+      ]),
+      [setB, (value) => `/client-statement-sets/${value}`, null],
+      [setB, (value) => `/client-statement-sets/${value}/pdf/TRY`, null],
+      [setB, (value) => `/client-statement-sets/${value}/supersede`, {}],
+      [setB, (value) => `/client-statement-sets/${value}/void`, { note: 'Sentetik' }],
+      [setB, (value) => `/client-statement-sets/${value}/monthly-delivery/retry`, {}],
+      [setB, (value) => `/client-statement-sets/${value}/monthly-delivery/reopen`, {}],
+      [id('block:KB'), (value) => `/expense-block-reasons/${value}/resolve`, {}],
+      [id('block:KB'), (value) => `/expense-block-reasons/${value}/cancel`, {}],
+      [id('journal-CLIENT_PAYOUT_RECORDED:KB'), (value) => `/accounting-journal/entries/${value}/reverse`, { reason: 'Sentetik ters kayıt gerekçesi' }],
+    ];
+    const go = (who: Person, path: string, body: object | null) => (body ? w.post(who, path, body) : w.get(who, path));
+    const differs: string[] = [];
+    for (const who of [w.partner, w.admin]) {
+      await w.allow(who, w.a);
+      for (const [record, path, body] of targets) {
+        const [other, missing] = [await go(who, path(record), body), await go(who, path(MISSING), body)];
+        const same = JSON.stringify([other.status, other.body]) === JSON.stringify([missing.status, missing.body]);
+        if (!same || other.status !== 403) differs.push(`${path(':id')} → B ${other.status} ${other.body.code}, yok ${missing.status} ${missing.body.code}`);
+      }
+      expect((await go(who, `/client-statements/${id('statement:KA')}`, null)).status).toBe(200);
+      // Sentetik setin belgesi yoktur: izinli kişi bütünlük reddini alır, izin reddini değil.
+      expect((await go(who, `/client-statement-sets/${setA}`, null)).status).toBe(409);
+    }
+    expect(differs).toEqual([]);
+    await w.allow(w.partner, w.b);
+    for (const [, path, body] of targets) expect([path(':id'), (await go(w.partner, path(MISSING), body)).status]).toEqual([path(':id'), 404]);
+  });
 });

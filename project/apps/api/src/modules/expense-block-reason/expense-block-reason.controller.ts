@@ -7,6 +7,7 @@ import { ExpenseBlockReasonService } from './expense-block-reason.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { assertCaseExpensesVisible, expenseCaseLinkWhere, expenseFlagScopeWhere, isExpenseReadScoped } from '../expense-request/expense-view-scope';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
+import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 import { CaseViewScoped, CaseViewScopedByObject } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import {
@@ -78,6 +79,7 @@ export class ExpenseBlockReasonController {
    * Gerekçeyi çöz (OPEN → RESOLVED)
    * POST /expense-block-reasons/:id/resolve
    */
+  @ClientFinanceScoped('expenseBlockReason', 'id')
   @CaseViewScopedByObject('expenseBlockReason', 'id') // K-EK-09: dosya kayıttan çözülür (kapsam dışı / yok aynı 404)
   @Post(':id/resolve')
   async resolve(
@@ -93,6 +95,7 @@ export class ExpenseBlockReasonController {
    * Gerekçeyi iptal et (OPEN → CANCELLED) — silinmez
    * POST /expense-block-reasons/:id/cancel
    */
+  @ClientFinanceScoped('expenseBlockReason', 'id')
   @CaseViewScopedByObject('expenseBlockReason', 'id') // K-EK-09: dosya kayıttan çözülür (kapsam dışı / yok aynı 404)
   @Post(':id/cancel')
   async cancel(

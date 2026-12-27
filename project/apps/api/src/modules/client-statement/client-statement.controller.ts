@@ -98,6 +98,7 @@ export class ClientStatementController {
 
   /** Existing monthly execution authority, further bounded to a persisted delivery and canonical Client relation. */
   @Post(':id/monthly-delivery/retry')
+  @ClientFinanceScoped('clientStatement', 'id')
   async retryMonthlyDelivery(@Req() req: AuthRequest, @Param('id') id: string) {
     await this.assertCanRunManualDelivery(req.user.id, req.user.tenantId, req.user.role);
     await this.assertStatementWritable(req, id);
@@ -109,6 +110,7 @@ export class ClientStatementController {
    * Yetki ve müvekkil kapsamı "güvenli tekrar" ile AYNI. Gövde okunmaz: alıcı daima müvekkilin kayıtlı adresidir.
    */
   @Post(':id/monthly-delivery/reopen')
+  @ClientFinanceScoped('clientStatement', 'id')
   async reopenMonthlyDelivery(@Req() req: AuthRequest, @Param('id') id: string) {
     await this.assertCanRunManualDelivery(req.user.id, req.user.tenantId, req.user.role);
     await this.assertStatementWritable(req, id);
@@ -162,6 +164,7 @@ export class ClientStatementController {
 
   /** Supersede (eskisi SUPERSEDED + yeni ACTIVE) — POST /client-statements/:id/supersede */
   @Post(':id/supersede')
+  @ClientFinanceScoped('clientStatement', 'id')
   async supersede(
     @Req() req: AuthRequest,
     @Param('id') id: string,
@@ -173,6 +176,7 @@ export class ClientStatementController {
 
   /** Void (ACTIVE → VOID) — POST /client-statements/:id/void */
   @Post(':id/void')
+  @ClientFinanceScoped('clientStatement', 'id')
   async void(
     @Req() req: AuthRequest,
     @Param('id') id: string,
@@ -244,6 +248,7 @@ export class ClientStatementController {
 
   /** Detay + satırlar — GET /client-statements/:id */
   @Get(':id')
+  @ClientFinanceScoped('clientStatement', 'id')
   async findOne(@Req() req: AuthRequest, @Param('id') id: string) {
     const record = await this.service.findOne(req.user.tenantId, id);
     await this.assertStatementVisible(req, record);

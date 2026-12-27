@@ -1,6 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
 import type { PrismaService } from '../../prisma/prisma.service';
-import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
+import { assertClientFinanceVisible, type FinanceSubject } from '../work-scope-permission/client-finance-scope';
 import type { CaseViewScopeService } from '../case/case-view-scope.service';
 import type { AccountingJournalCutoverReadinessReport } from './accounting-journal-cutover-readiness.types';
 
@@ -58,14 +58,19 @@ export async function hiddenJournalReferences(
   };
 }
 
+/** Soru 17: yevmiye satırlarının mali ilgilileri. Callers: assertJournalFinanceVisible; ClientFinanceScopeGuard ('accountingJournalEntry'). */
+export function journalFinanceSubject(lines: ReadonlyArray<JournalCaseReference>): FinanceSubject {
+  return {
+    clientIds: distinct(lines.map((line) => line.clientId)),
+    cases: { OR: [{ id: { in: distinct(lines.map((line) => line.caseId)) } }, { caseClients: { some: { id: { in: distinct(lines.map((line) => line.caseClientId)) } } } }] },
+  };
+}
+
 /** Soru 17: elle yevmiye ya da ters kayıt, satırlarının dosya ve müvekkillerinin mali iznini ister; dayanağı olmayan büro kaydına uygulanmaz. */
 export async function assertJournalFinanceVisible(
   prisma: PrismaService, tenantId: string, actorUserId: string, lines: ReadonlyArray<JournalCaseReference>,
 ): Promise<void> {
-  await assertClientFinanceVisible(prisma, tenantId, actorUserId, {
-    clientIds: distinct(lines.map((line) => line.clientId)),
-    cases: { OR: [{ id: { in: distinct(lines.map((line) => line.caseId)) } }, { caseClients: { some: { id: { in: distinct(lines.map((line) => line.caseClientId)) } } } }] },
-  });
+  await assertClientFinanceVisible(prisma, tenantId, actorUserId, journalFinanceSubject(lines));
 }
 
 export function isHiddenJournalReference(hidden: HiddenJournalReferences, line: JournalCaseReference): boolean {

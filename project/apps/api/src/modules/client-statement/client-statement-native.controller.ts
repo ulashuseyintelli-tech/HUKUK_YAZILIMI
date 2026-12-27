@@ -7,6 +7,7 @@ import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
 import { assertStatementExpensesVisible } from '../client-settlement/expense-visibility';
 import { isExpenseReadScoped } from '../expense-request/expense-view-scope';
+import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 import { ClientStatementNativeService } from './client-statement-native.service';
 import { ClientStatementNativeMonthlyService } from './client-statement-native-monthly.service';
 
@@ -65,6 +66,7 @@ export class ClientStatementNativeController {
 
   /** Caller: bounded HTTP detail consumers -> GET /client-statement-sets/:id. */
   @Get(':id')
+  @ClientFinanceScoped('clientStatementNativeSet', 'id')
   async get(@Req() req: NativeRequest, @Param('id') id: string) {
     const set = await this.native.get(req.user.tenantId, id, this.actor(req));
     await this.assertExpensesVisible(req, set.clientId);
@@ -73,6 +75,7 @@ export class ClientStatementNativeController {
 
   /** Caller: nativeStatementApi.pdf -> GET /client-statement-sets/:id/pdf/:currency. */
   @Get(':id/pdf/:currency')
+  @ClientFinanceScoped('clientStatementNativeSet', 'id')
   async download(@Req() req: NativeRequest, @Param('id') id: string, @Param('currency') currency: string, @Res() res: Response) {
     await this.assertSetExpensesVisible(req, id);
     const artifact = await this.native.download(req.user.tenantId, id, currency, this.actor(req));
@@ -84,6 +87,7 @@ export class ClientStatementNativeController {
 
   /** Caller: nativeStatementApi.supersede -> POST /client-statement-sets/:id/supersede. */
   @Post(':id/supersede')
+  @ClientFinanceScoped('clientStatementNativeSet', 'id')
   async supersede(@Req() req: NativeRequest, @Param('id') id: string) {
     await this.assertSetExpensesVisible(req, id);
     return this.native.supersede(req.user.tenantId, id, this.actor(req));
@@ -91,6 +95,7 @@ export class ClientStatementNativeController {
 
   /** Caller: nativeStatementApi.void -> POST /client-statement-sets/:id/void. */
   @Post(':id/void')
+  @ClientFinanceScoped('clientStatementNativeSet', 'id')
   async void(@Req() req: NativeRequest, @Param('id') id: string, @Body() dto: NativeStatementVoidDto) {
     await this.assertSetExpensesVisible(req, id);
     return this.native.void(req.user.tenantId, id, this.actor(req), dto.note);
@@ -98,6 +103,7 @@ export class ClientStatementNativeController {
 
   /** Caller: nativeStatementApi.retry -> POST /client-statement-sets/:id/monthly-delivery/retry. */
   @Post(':id/monthly-delivery/retry')
+  @ClientFinanceScoped('clientStatementNativeSet', 'id')
   async retry(@Req() req: NativeRequest, @Param('id') id: string) {
     await this.assertSetExpensesVisible(req, id);
     return this.monthly.retry(req.user.tenantId, id, this.actor(req));
@@ -105,6 +111,7 @@ export class ClientStatementNativeController {
 
   /** F07 K14 — Caller: nativeStatementApi.reopen -> POST /client-statement-sets/:id/monthly-delivery/reopen. */
   @Post(':id/monthly-delivery/reopen')
+  @ClientFinanceScoped('clientStatementNativeSet', 'id')
   async reopen(@Req() req: NativeRequest, @Param('id') id: string) {
     await this.assertSetExpensesVisible(req, id);
     return this.monthly.reopen(req.user.tenantId, id, this.actor(req));
