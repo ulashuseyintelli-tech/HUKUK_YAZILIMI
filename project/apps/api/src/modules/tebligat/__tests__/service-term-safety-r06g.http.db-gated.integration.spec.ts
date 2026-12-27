@@ -63,7 +63,7 @@ describeDb("R06g — çelişkili ya da dayanağı belirsiz evrakta kesin son gü
   };
 
   describe("günlerin sırası bozuksa sonuç kaydedilir, son gün verilmez", () => {
-    it.each<[string, object, object, RegExp]>([
+    it.each<[string, Record<string, unknown>, object, RegExp]>([
       ["yapıştırma yılı yanlış", { sentAt: utcDay("2026-09-01") }, { ...LEFT, ilanDate: "2025-09-08" }, /gönderim günü 01\.09\.2026.*yapıştırma günü 08\.09\.2025/],
       ["muhtara bırakma gönderimden önce", { sentAt: utcDay("2026-09-08") }, { ...LEFT, muhtarlikDate: "2026-09-01" }, /muhtara bırakılma günü 01\.09\.2026/],
       ["gönderim günü yok, yapıştırma muhtara bırakmadan önce", {}, { ...LEFT, ilanDate: "2025-09-08" }, /muhtara bırakılma günü 08\.09\.2026.*yapıştırma günü 08\.09\.2025/],
