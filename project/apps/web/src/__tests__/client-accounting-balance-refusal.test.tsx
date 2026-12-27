@@ -12,6 +12,7 @@ vi.mock('next/navigation', () => ({ useParams: () => ({ clientId: 'c1' }), useSe
 vi.mock('@/components/client-accounting/PayoutCreateModal', () => ({ PayoutCreateModal: () => null }));
 vi.mock('@/components/client-accounting/PendingPayoutRequests', () => ({ PendingPayoutRequests: () => null }));
 vi.mock('@/components/client-accounting/AdvanceMovementsSection', () => ({ AdvanceMovementsSection: () => null })); // kendi ret metni kendi testinde
+vi.mock('@/components/client-accounting/CaseReceiptsSection', () => ({ CaseReceiptsSection: () => null })); // kendi testinde
 vi.mock('@/components/client-accounting/StatementSection', () => ({ StatementSection: () => null }));
 vi.mock('@/components/client-accounting/ClientCariView', () => ({ ClientCariView: () => null }));
 vi.mock('@/components/client-accounting/AccountingTable', () => ({ AccountingTable: () => null }));

@@ -93,7 +93,7 @@ export function ExpensePaymentReversalAction({ expenseId, caseId, onReversed }: 
         </select></label>
         {correction && <div className="my-1 rounded border border-amber-300 bg-amber-50 p-2">
           <p role="note">{correction.note}</p>
-          {documents.length === 0 ? <p>Bu dosyada dayanak gösterilebilecek kayıtlı evrak yok; evrak olmadan düzeltme onaya gönderilemez.</p>
+          {documents.length === 0 ? <p>Bu dosyada dayanak gösterilebilecek kayıtlı evrak yok; evrak olmadan düzeltme onaya gönderilemez. Dekontu, müvekkilin muhasebe sayfasındaki Dekontlar bölümünden yükleyebilirsiniz.</p>
             : <label>Dayanak evrak<select aria-label="Dayanak evrak" disabled={busy || outcome?.ok} value={documentId}
               onChange={event => { setDocumentId(event.target.value); setConfirmed(false); }}>
               <option value="">Seçiniz</option>{documents.map(row => <option key={row.id} value={row.id}>{row.title}</option>)}

@@ -3,7 +3,7 @@
  * latin1 sayar ve "ş" yerine "ÅŸ" üretir. Baytlar geçerli UTF-8 ise geri çevrilir; latin1'e sığmayan (zaten doğru çözülmüş)
  * ad ile UTF-8 olmayan gerçek latin1 ad aynen kalır. Yalnız kaydedilen / gösterilen ad içindir: uzantı ve yol denetimleri ham
  * adla çalışır (ASCII baytlar her iki okumada da aynıdır).
- * Çağıranlar: PortalController.uploadDocument, OcrController.classifyFile.
+ * Çağıranlar: PortalController.uploadDocument, OcrController.classifyFile, CaseReceiptService.upload.
  */
 export function readableUploadedFileName(originalName: string): string {
   const bytes = Buffer.from(originalName, 'latin1');

@@ -33,6 +33,7 @@ import { sharedAdvanceText } from '@/components/client-accounting/AdvanceAmount'
 import { PayoutCreateModal } from '@/components/client-accounting/PayoutCreateModal';
 import { PendingPayoutRequests } from '@/components/client-accounting/PendingPayoutRequests';
 import { AdvanceMovementsSection } from '@/components/client-accounting/AdvanceMovementsSection';
+import { CaseReceiptsSection } from '@/components/client-accounting/CaseReceiptsSection';
 import { StatementSection } from '@/components/client-accounting/StatementSection';
 import { ClientCariView } from '@/components/client-accounting/ClientCariView';
 import { AccountingTable } from '@/components/client-accounting/AccountingTable';
@@ -381,6 +382,9 @@ export default function ClientAccountingPage() {
 
       {/* Masraf avansı hareketleri — elle yazım ve hareketin müvekkili (FINAL R04 K2-A) */}
       {caseId && <AdvanceMovementsSection key={`${caseId}:${clientId}`} caseId={caseId} clientId={clientId} caseCurrency={currency} account={balanceQ.data} accountFailed={balanceQ.isError} />}
+
+      {/* Dosyaya dekont yükleme (owner kararı 27.12.2026, soru 8-A): düzeltmelerin dayanağı; para kaydı oluşturmaz. */}
+      {caseId && <CaseReceiptsSection key={`dekont:${caseId}:${clientId}`} caseId={caseId} clientId={clientId} />}
 
       {/* Müvekkil Ekstresi — Faz 7-E: liste + Oluştur/Yenile (immutable snapshot, period-scoped) */}
       {caseId && (

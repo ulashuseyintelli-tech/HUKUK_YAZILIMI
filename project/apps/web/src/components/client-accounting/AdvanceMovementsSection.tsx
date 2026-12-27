@@ -285,19 +285,21 @@ function OwnerForm({ caseId, row, data, onCancel, onDone }: {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const current = row.history[0];
-  const documents = data.documents ?? [];
+  // Dekont yalnız yeni ya da bugünkü müvekkilinse dayanaktır (sunucu kuralı); müvekkil değişince uymayan seçim düşer.
+  const documents = (data.documents ?? []).filter((d) => !d.clientId || d.clientId === clientId || d.clientId === current?.clientId);
+  const chosen = documents.some((d) => d.id === documentRef) ? documentRef : '';
   // R06b A2: etki gösterilmeden talep gönderilemez.
   const preview = useQuery({ queryKey: ['case-advance-owner-preview', caseId, row.id, clientId], queryFn: () => caseBalanceOwnerApi.previewAssign(caseId, row.id, clientId), enabled: !!clientId, retry: false, staleTime: 0, gcTime: 0 });
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!clientId || !reason.trim() || !documentRef) return setError('Müvekkil, gerekçe ve dayanak evrak zorunludur.');
+    if (!clientId || !reason.trim() || !chosen) return setError('Müvekkil, gerekçe ve dayanak evrak zorunludur.');
     if (!preview.data) return setError('Avans etkisi görülmeden talep gönderilemez.');
     if (row.unattributedOffset && !offsetReviewed) return setError('Eski mahsubun dağıtım kaydını ayrıca inceleyip işaretleyin.');
     setBusy(true);
     setError('');
     try {
-      const { message } = await caseBalanceOwnerApi.assign(caseId, row.id, { clientId, reason: reason.trim(), documentRef, ...(current ? { supersedesId: current.id } : {}), ...(row.unattributedOffset ? { offsetReviewed } : {}) });
+      const { message } = await caseBalanceOwnerApi.assign(caseId, row.id, { clientId, reason: reason.trim(), documentRef: chosen, ...(current ? { supersedesId: current.id } : {}), ...(row.unattributedOffset ? { offsetReviewed } : {}) });
       onDone(message);
     } catch (e) {
       setError(actionRefusalText(e, 'Talep gönderilemedi.'));
@@ -314,11 +316,11 @@ function OwnerForm({ caseId, row, data, onCancel, onDone }: {
       </div>
       <div>
         <label htmlFor={`owner-document-${row.id}`} className="block text-xs font-medium text-gray-600 mb-1">Dayanak evrak</label>
-        <select id={`owner-document-${row.id}`} className={field} value={documentRef} onChange={(e) => setDocumentRef(e.target.value)}>
+        <select id={`owner-document-${row.id}`} className={field} value={chosen} onChange={(e) => setDocumentRef(e.target.value)}>
           <option value="">Evrak seçin</option>
           {documents.map((d) => <option key={d.id} value={d.id}>{d.title}</option>)}
         </select>
-        {documents.length === 0 && <p className="mt-1 text-xs text-amber-800">Bu dosyada dayanak gösterilebilecek kayıtlı evrak yok; evrak olmadan talep gönderilemez.</p>}
+        {documents.length === 0 && <p className="mt-1 text-xs text-amber-800">Bu dosyada dayanak gösterilebilecek kayıtlı evrak yok; evrak olmadan talep gönderilemez. Dekontu bu sayfadaki Dekontlar bölümünden yükleyebilirsiniz.</p>}
       </div>
       {clientId && (
         <div className="text-xs sm:col-span-3" aria-label="Avans etkisi" role="group">

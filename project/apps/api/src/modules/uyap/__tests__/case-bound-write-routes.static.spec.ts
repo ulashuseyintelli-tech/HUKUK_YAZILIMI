@@ -235,6 +235,7 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["POST /cases/:caseId/claim-liability/preview", "KAPILI", ""],
     ["POST /cases/:caseId/claim-liability/request", "KAPILI", ""],
   ],
+  "case-balance/case-receipt.controller.ts": [["POST /cases/:caseId/receipts", "KAPILI", ""]],
   "case-balance/case-balance.controller.ts": [
     ["POST /cases/:caseId/balance/credit", "KAPILI", ""],
     ["POST /cases/:caseId/balance/debit", "KAPILI", ""],

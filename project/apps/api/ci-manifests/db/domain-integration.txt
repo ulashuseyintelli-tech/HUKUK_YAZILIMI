@@ -604,6 +604,11 @@ src/modules/case-balance/__tests__/balance-ledger-owner-approval.http.db-gated.i
 # Karar 20 (es zamanlilik, geri alma, iptal): gider x gider / geri alma / sahip duzeltme / buro karsilamasi / avans ve geri alma x iptal; cift basina 30 tur,
 #   20'sinde iki istegin PostgreSQL kilidinde bekledigi olculur, olu kilit 0. GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 20 testin 12'si duser.
 src/modules/case-balance/__tests__/client-advance-concurrency.http.db-gated.integration.spec.ts
+# Owner karari 27.12.2026 soru 8-A: dosyaya dekont yukleme -> sahip belirleme talebi -> ikinci kisi onayi -> ekstre; muvekkil ayrimi, yetki,
+#   dosya denetimi, denetim izi, degistirilemezlik. GERCEK HTTP + disposable PostgreSQL + gecici veri koku. Ozelliksiz kodla hepsi duser.
+src/modules/case-balance/__tests__/case-receipt.http.db-gated.integration.spec.ts
+# Kisitli kurulumda ayni bolum: yazim kapali kalir (403), liste nedenini soyler. GERCEK AppModule + yalniz belgeli haklari olan PostgreSQL rolu.
+src/modules/case-balance/__tests__/case-receipt-f03-restricted-role.http.db-gated.integration.spec.ts
 # Karar 20 mali tutarlilik: her retten sonra defter, sahip kaydi, bakiye, yevmiye, bildirim ve butun muvekkil ekstreleri / carileri ayni; her
 #   kabulden sonra ekstreler dosya bakiyesiyle uyusur, eski satirlarin ozeti degismez. GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 43 testin 43u duser.
 src/modules/case-balance/__tests__/client-advance-statement.http.db-gated.integration.spec.ts

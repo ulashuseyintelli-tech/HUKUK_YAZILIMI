@@ -16,10 +16,11 @@ import { existsSync, lstatSync, mkdirSync, realpathSync } from "fs";
 import * as path from "path";
 
 /** Yazilabilir mantiksal kova. Kapali kume — serbest yol YOKTUR. */
-export type StorageBucket = "POA_UPLOADS" | "PORTAL_DOCUMENTS" | "TARIFFS";
+export type StorageBucket = "CASE_DOCUMENTS" | "POA_UPLOADS" | "PORTAL_DOCUMENTS" | "TARIFFS";
 
 /** Kova -> data root altindaki gorece yol + tenant kapsami. */
 const BUCKETS: Record<StorageBucket, { segments: string[]; tenantScoped: boolean }> = {
+  CASE_DOCUMENTS: { segments: ["case-documents"], tenantScoped: true },
   POA_UPLOADS: { segments: ["uploads", "poa"], tenantScoped: true },
   PORTAL_DOCUMENTS: { segments: ["portal-documents"], tenantScoped: true },
   TARIFFS: { segments: ["tariffs"], tenantScoped: false },
@@ -30,6 +31,7 @@ const BUCKETS: Record<StorageBucket, { segments: string[]; tenantScoped: boolean
  * degisken verilmemisse kullanilir.
  */
 const LEGACY_DEV_BUCKET_PATHS: Record<StorageBucket, string[]> = {
+  CASE_DOCUMENTS: ["data", "case-documents"],
   POA_UPLOADS: ["data", "uploads", "poa"],
   PORTAL_DOCUMENTS: ["data", "portal-documents"],
   TARIFFS: ["src", "config", "tariffs"],
