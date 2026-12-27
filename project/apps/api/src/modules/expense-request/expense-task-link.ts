@@ -3,7 +3,7 @@ import {
   diffTaskHistory, newTaskHistoryCorrelationId, systemCompletion, systemTaskHistoryRow, TASK_HISTORY_ACTOR, TASK_HISTORY_EVENT,
 } from '../task/task-history';
 import type { Prisma } from '@prisma/client';
-import { limitationWarningIdOf } from '../task/limitation-task';
+import { limitationWarningIdOf } from '../task/limitation-task-key';
 import { TASK_REVIEW_STATUS } from '../task/task-review';
 import { lockExpenseRequest } from './expense-request-lock';
 import { EXPENSE_PAST_DUE_MARK_STATUSES } from './expense-status-view';

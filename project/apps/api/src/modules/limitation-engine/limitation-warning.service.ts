@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import type { LimitationRiskLog, Prisma } from '@prisma/client';
 import { limited } from '../../common/f03-boundary';
 import { PrismaService } from '../../prisma/prisma.service';
-import { LIMITATION_WARNING_TASK_SOURCE, limitationTaskKey } from '../task/limitation-task';
+import { LIMITATION_WARNING_TASK_SOURCE, limitationTaskKey } from '../task/limitation-task-key';
 import { withSystemCreation } from '../task/task-history';
 import { LimitationEngineService } from './limitation-engine.service';
 
