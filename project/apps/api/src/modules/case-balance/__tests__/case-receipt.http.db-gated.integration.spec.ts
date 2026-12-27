@@ -150,6 +150,22 @@ describeAdvanceDb('Dosyaya dekont yükleme (8-A)', () => {
     expect((await list()).body.receipts.map((row: Row) => row.id).sort()).toEqual([forA, forB].sort());
   });
 
+  it('mali yazım yetkilisi de müvekkil belirtince yalnız onun adını ve kimliğini alır; başka dekont olduğu yalnız canSeeAll ile bildirilir', async () => {
+    await t.addB();
+    const forA = await uploaded({ clientId: t.a });
+    const forB = await uploaded({ clientId: t.b }, { file: pdf('b') });
+    const all = (await list()).body;
+    expect(all.clients.map((client: Row) => client.id).sort()).toEqual([t.a, t.b].sort());
+    const nameOf = (id: string) => all.clients.find((client: Row) => client.id === id).name as string;
+    for (const [clientId, own, otherId, otherReceipt] of [[t.a, forA, t.b, forB], [t.b, forB, t.a, forA]]) {
+      const { body } = await list(t.w.adminId, clientId);
+      expect(body.clients).toEqual([{ id: clientId, name: nameOf(clientId), detached: false }]);
+      expect(body.receipts.map((row: Row) => row.id)).toEqual([own]);
+      for (const secret of [otherId, nameOf(otherId), otherReceipt]) expect(JSON.stringify(body)).not.toContain(secret);
+      expect([body.canSeeAll, body.selectionRequired, body.canUpload]).toEqual([true, true, true]);
+    }
+  });
+
   it('müvekkil dosyadan ayrılınca onun dekontu, dosyanın kalan tek müvekkilinin görünümüne girmez', async () => {
     await t.addB();
     const forB = await uploaded({ clientId: t.b });
