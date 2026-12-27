@@ -34,7 +34,6 @@ export const UYUSMAYAN: Record<string, BilinenFark> = {
   'COKLU_ANAPARA-06': yuv('TRY 42367.13+0.00+2447.46=44814.59'),
   'GECMIS_TAKIP-02': yuv('TRY 18000.00+0.00+15295.18=33295.18', 'Yuvarlama: motor her oran dönemini ayrı yuvarlar; ödemeli dosyada referansın dönem toplamı alanı yoktur.'),
 
-  'KURUS-01': kusur('TRY 36.50+0.00+0.04=36.54', 'Tam yarım kuruş aşağı yuvarlanıyor: 36,50 × %9 × 5 / 365 = 0,045 TL; kayan noktalı çarpım 0,04499… verdiği için 0,04 çıkıyor. Yarım yukarı kuralında 0,05 olmalı.'),
   'KURUS-06': kusur('TRY 1234.57+0.00+73.06=1307.63', 'Kuruştan küçük basamaklı tutar reddedilmiyor; sütun 1.234,57 TL olarak yuvarlıyor ve hesap yürüyor.'),
 
   'AKDI-06': { motor: 'TRY 100000.00+0.00+26219.18=126219.18', taraf: 'KURAL', neden: 'Akdi ve temerrüt dönemleri çakışınca motor durmuyor, temerrüt satırını üstün tutuyor; aynı gün iki kez sayılmıyor ama çakışma söylenmiyor.' },
@@ -70,4 +69,4 @@ export const BAGLANAMAYAN: Record<string, Pick<BilinenFark, 'motor' | 'neden'>> 
   'ODEME-14': { motor: 'TRY 0.00+0.00+0.00=0.00 (fazla 7756.00)', neden: 'Ödeme kaydında teminat niteliği yok; teminat ödeme diye yazılırsa borçtan düşer.' },
 };
 
-export const SAYILAR = { KURUSU_KURUSUNA: 101, YALNIZ_YUVARLAMA: 10, DURMA_ESLESEN: 35, UYUSMAYAN: 37, BAGLANAMAYAN: 8 } as const;
+export const SAYILAR = { KURUSU_KURUSUNA: 102, YALNIZ_YUVARLAMA: 10, DURMA_ESLESEN: 35, UYUSMAYAN: 36, BAGLANAMAYAN: 8 } as const;
