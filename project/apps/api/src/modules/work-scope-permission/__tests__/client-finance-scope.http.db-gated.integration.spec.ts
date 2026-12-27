@@ -1,0 +1,152 @@
+/**
+ * Owner kararı 27.12.2026, soru 17 (B) ve 48 (B) — müvekkil bazında mali görme izni, uygulamanın BÜTÜN okuma uçlarında.
+ * Düzenek ve ölçü: `client-finance-world.fixture.ts`. Tarama rota listesini çalışan uygulamadan okur; elle liste tutulmaz.
+ */
+jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('PDF bu testin kapsamı dışında'); } }));
+
+import { PrismaClient } from '@prisma/client';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { A_WORD, ClientFinanceWorld, FINANCE_KEY, Person } from './client-finance-world.fixture';
+
+const url = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !url) throw new Error('Müvekkil mali izin testi CI ortamında tek kullanımlık TEST_DATABASE_URL ister.');
+const dbDescribe = url ? describe : describe.skip;
+const SWITCH = 'OFFICE_CLIENT_FINANCE_SCOPE';
+const lines = (found: Map<string, Set<string>>) => [...found].map(([route, what]) => `${route} → ${[...what].join(', ')}`);
+
+dbDescribe('Soru 17 / 48 — müvekkil mali görme izni (gerçek AppModule + HTTP + PostgreSQL)', () => {
+  jest.setTimeout(900_000);
+  const db = new PrismaClient({ datasources: { db: { url } } });
+  const w = new ClientFinanceWorld(db, url!, false);
+  const saved = process.env[SWITCH];
+
+  beforeAll(() => w.start());
+  afterAll(async () => { process.env[SWITCH] = saved; await w.stop(); await db.$disconnect(); });
+  beforeEach(async () => { delete process.env[SWITCH]; await w.revokeAll(); });
+
+  it('ölçü duyarlıdır: kural kapalıyken (yalnız test) aynı tarama sızıntıları bulur', async () => {
+    process.env[SWITCH] = 'off';
+    const { leaks, requests } = await w.sweep(w.admin);
+    console.info(`Kural kapalı: ${requests} istek, ${leaks.size} rota B'nin mali verisini gösterdi\n${lines(leaks).join('\n')}`);
+    expect(leaks.size).toBeGreaterThan(30);
+  });
+
+  it('izni olmayan yönetici hiçbir okuma ucunda mali veri görmez', async () => {
+    const { leaks, binary, failed, requests } = await w.sweep(w.admin, /Masraf takibi/);
+    console.info(`İzinsiz yönetici: ${requests} istek; ikili yanıt: ${[...binary].join(', ')}; 5xx: ${JSON.stringify([...failed], null, 1)}`);
+    expect(lines(leaks)).toEqual([]);
+    // Boş liste "kayıt yok" gibi okunurdu: kayıt olsun olmasın aynı ret döner.
+    for (const path of [`/expense-requests/by-case/${w.kb}`, `/expense-requests/client/${w.b}/requests`]) {
+      const refused = await w.get(w.admin, path);
+      expect([refused.status, refused.body.code]).toEqual([403, 'CLIENT_FINANCE_SCOPE_DENIED']);
+    }
+    const collections = await w.get(w.admin, `/cases/${w.kab}/collections`);
+    expect(collections.status).toBe(200);
+    expect(collections.body.every((row: { accountingDispositionHidden?: boolean }) => row.accountingDispositionHidden === true)).toBe(true);
+  });
+
+  it('yalnız A izinli ortak: B, dosya toplamı ve fark hiçbir uçta yok; A görünür', async () => {
+    await w.allow(w.partner, w.a);
+    const { leaks } = await w.sweep(w.partner);
+    expect(lines(leaks)).toEqual([]);
+    const own = await w.get(w.partner, `/expense-requests/by-case/${w.ka}`);
+    expect([own.status, own.text.includes('7100'), own.text.includes(A_WORD)]).toEqual([200, true, true]);
+    expect((await w.get(w.partner, `/cases/${w.ka}/balance`)).body.balance).toBe('3300');
+    const shared = await w.get(w.partner, `/cases/${w.kab}/balance`);
+    expect([shared.body.balance ?? null, JSON.stringify(shared.body).includes('görme izniniz')]).toEqual([null, true]);
+  });
+
+  const grant = (who: Person, card: Person, clientId: string, effect: 'ALLOW' | 'DENY' = 'ALLOW', extra: object = {}) =>
+    w.post(who, '/office/view-all-permissions', { personType: 'lawyer', personId: card.lawyerId, key: FINANCE_KEY(clientId), effect, ...extra });
+  const revoke = (card: Person, clientId: string) =>
+    w.post(w.admin, '/office/view-all-permissions/revoke', { personType: 'lawyer', personId: card.lawyerId, key: FINANCE_KEY(clientId), reason: 'Sentetik geri alma' });
+  const sees = async (who: Person, caseId: string) => (await w.get(who, `/expense-requests/case/${caseId}/summary`)).status === 200;
+
+  it('izni yalnız yönetici verir ve geri alır; müvekkil müvekkil işler, açık ret üstündür, süre dolunca kapanır, denetim izi kalır', async () => {
+    expect(await sees(w.partner, w.ka)).toBe(false);
+    const own = await grant(w.partner, w.partner, w.a);
+    expect([own.status, own.body.code]).toEqual([403, 'WORK_SCOPE_ADMIN_REQUIRED']);
+    const audits = () => db.auditLog.count({ where: { tenantId: w.tenantId, userId: w.admin.userId, entityType: 'PERMISSION_GRANT' } });
+    const before = await audits();
+    expect((await grant(w.admin, w.partner, w.a, 'ALLOW', { reason: 'Sentetik neden' })).status).toBe(201);
+    expect([await sees(w.partner, w.ka), await sees(w.partner, w.kb), await sees(w.partner, w.kab), await sees(w.admin, w.ka)]).toEqual([true, false, false, false]);
+    const state = await w.get(w.admin, `/office/view-all-permissions?personType=lawyer&personId=${w.partner.lawyerId}`);
+    expect(state.body.clientFinance).toEqual([{ clientId: w.a, clientName: 'Sentetik Birinci', effect: 'ALLOW', validUntil: null }]);
+    expect((await grant(w.admin, w.partner, w.b)).status).toBe(201);
+    expect([await sees(w.partner, w.kb), await sees(w.partner, w.kab)]).toEqual([true, true]);
+    expect((await grant(w.admin, w.partner, w.b, 'DENY')).status).toBe(201);
+    expect([await sees(w.partner, w.kb), await sees(w.partner, w.kab)]).toEqual([false, false]);
+    expect((await revoke(w.partner, w.a)).body.revoked).toBe(1);
+    expect(await sees(w.partner, w.ka)).toBe(false);
+    expect(await audits()).toBe(before + 4);
+    await w.revokeAll();
+    await w.allow(w.partner, w.a);
+    await db.permissionGrant.updateMany({ where: { tenantId: w.tenantId }, data: { validUntil: new Date(Date.now() - 1000) } });
+    expect(await sees(w.partner, w.ka)).toBe(false);
+  });
+
+  it('başka büronun ya da olmayan müvekkil için izin yazılmaz', async () => {
+    for (const id of ['olmayan-muvekkil', w.ka]) {
+      const refused = await grant(w.admin, w.partner, id);
+      expect([refused.status, refused.body.message]).toEqual([404, 'Müvekkil bulunamadı']);
+    }
+    expect(await db.permissionGrant.count({ where: { tenantId: w.tenantId } })).toBe(0);
+  });
+
+  it('mali yazım izinsiz müvekkile işlemez; ret iletisi tutar ve müvekkil adı taşımaz', async () => {
+    await w.allow(w.partner, w.a);
+    const ledger = () => db.balanceLedger.count({ where: { tenantId: w.tenantId } });
+    const before = await ledger();
+    const credit = (caseId: string) => w.post(w.partner, `/cases/${caseId}/balance/credit`, { amount: 50, currency: 'TRY', source: 'manual', description: 'Sentetik avans' }).set('Idempotency-Key', `avans-${caseId}`);
+    for (const caseId of [w.kb, w.kab]) {
+      const refused = await credit(caseId);
+      expect([refused.status, refused.body.code]).toEqual([403, 'CLIENT_FINANCE_SCOPE_DENIED']);
+      expect([w.leak('', refused.text), refused.text.includes('Ikinci')]).toEqual([null, false]);
+    }
+    expect(await ledger()).toBe(before);
+    expect((await credit(w.ka)).status).toBe(201);
+    expect(await ledger()).toBe(before + 1);
+  });
+
+  it('onay: izni olan onaycı yoksa talep bekler ve nedeni söylenir; izinsiz kişi görmez, karar veremez; izin verilince karara açılır', async () => {
+    const approval = (tag: string) => w.ids.get(`approval:${tag}`)!;
+    // Talebi açan kendi talebini görür: neden ve çözüm yazılı, tutar yok.
+    const mine = await w.get(w.second, `/office-approvals/${approval('KB')}`);
+    expect([mine.status, mine.body.data.blockedReason, /1500[.,]37/.test(mine.text)]).toEqual([200, 'NO_APPROVER_WITH_CLIENT_FINANCE_ACCESS', false]);
+    expect(mine.text).toContain('görme izniniz');
+    await w.allow(w.partner, w.a);
+    const decide = (tag: string) => w.post(w.partner, `/office-approvals/${approval(tag)}/approve`, {});
+    expect((await w.get(w.partner, `/office-approvals/${approval('KB')}`)).status).toBe(404);
+    expect([(await decide('KB')).status, (await decide('KAB-B')).status]).toEqual([404, 404]);
+    expect((await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: approval('KB') } })).status).toBe('PENDING_APPROVAL');
+    const inbox = await w.get(w.partner, '/office-approvals/inbox');
+    expect([inbox.text.includes(approval('KA')), inbox.text.includes(approval('KB'))]).toEqual([true, false]);
+    await w.allow(w.partner, w.b);
+    const open = await w.get(w.partner, `/office-approvals/${approval('KB')}`);
+    expect([open.status, /1500[.,]37/.test(open.text), open.body.data.blockedReason ?? null]).toEqual([200, true, null]);
+    expect((await decide('KB')).status).toBe(201);
+  });
+
+  it('48-B: hiç masraf talebi yok, yalnız elle avans var: mali izin yetmez, masraf görme izni de aranır; onay da veremez', async () => {
+    process.env.OFFICE_EXPENSE_VIEW_SCOPE_ENABLED = 'true';
+    try {
+      const { caseId, approvalId } = await w.advanceOnlyCase();
+      await w.allow(w.partner, w.a);
+      const balance = async () => { const { body } = await w.get(w.partner, `/cases/${caseId}/balance`); return body.balance ?? null; };
+      const decide = () => w.post(w.partner, `/office-approvals/${approvalId}/approve`, {});
+      expect(await balance()).toBeNull();
+      expect((await w.get(w.partner, `/cases/${caseId}/balance/ledger`)).text).not.toContain('812');
+      const refused = await decide();
+      expect([refused.status, refused.text.includes('812')]).toEqual([403, false]);
+      expect((await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: approvalId } })).status).toBe('PENDING_APPROVAL');
+      await db.permissionGrant.create({ data: { tenantId: w.tenantId, subjectUserId: w.partner.userId, permissionKey: 'office.expenses.view_all', scope: 'GLOBAL', effect: 'ALLOW', grantedByUserId: w.admin.userId } });
+      expect(await balance()).toBe('812');
+      // Tersi: masraf görme izni var, müvekkil mali izni yok.
+      await db.permissionGrant.deleteMany({ where: { tenantId: w.tenantId, permissionKey: FINANCE_KEY(w.a) } });
+      expect(await balance()).toBeNull();
+      expect((await decide()).status).toBe(404);
+    } finally {
+      delete process.env.OFFICE_EXPENSE_VIEW_SCOPE_ENABLED;
+    }
+  });
+});
