@@ -239,4 +239,10 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       expect(await content(await seedCase({}, [FAIZSIZ]))).toBe('Borç: 1.000,00 TL, toplam 1.000,00 TL');
     });
   });
+
+  it.each([[{}], [{ name: '' }], [{ name: '   ' }], [{ name: 5 }]])('89 ihbarnamesi üçüncü kişinin adı olmadan üretilmez: %j', async (thirdParty) => {
+    const caseId = await seedCase({}, [FAIZSIZ]);
+    const { '89/1': bir, '89/2': iki, '89/3': uc } = { ...legacy(caseId, thirdParty), ...second(caseId, thirdParty) };
+    expect(await codes({ bir, iki, uc })).toEqual({ bir: 'UCUNCU_KISI_ADI_EKSIK', iki: 'UCUNCU_KISI_ADI_EKSIK', uc: 'UCUNCU_KISI_ADI_EKSIK' });
+  });
 });

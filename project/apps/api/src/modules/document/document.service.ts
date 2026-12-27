@@ -15,6 +15,17 @@ import { AuditService } from "../audit/audit.service";
 /** TAKIP: ödeme emri / UYAP XML (alacaksız üretilmez). MUZEKKERE: haciz, satış, 89/1, 89/3 ve alacak haczi belgeleri. */
 type DocumentOutput = 'TAKIP' | 'MUZEKKERE';
 
+/** Üçüncü kişinin adı olmadan ihbarname üretilmez ("Sayın: undefined" basılmasın). */
+/// <remarks>
+/// Çağrıldığı yerler:
+/// - DocumentService.generateIhbarname89_1() / 89_2() / 89_3()
+/// </remarks>
+function assertThirdPartyName(details: { name?: unknown } | undefined): void {
+  if (typeof details?.name !== 'string' || !details.name.trim()) {
+    throw new BadRequestException({ code: 'UCUNCU_KISI_ADI_EKSIK', message: 'Üçüncü kişinin adı ya da unvanı yazılmadığı için ihbarname üretilmedi.' });
+  }
+}
+
 @Injectable()
 export class DocumentService {
   private readonly logger = new Logger(DocumentService.name);
@@ -302,6 +313,7 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
     },
     tenantId?: string,
   ): Promise<Buffer> {
+    assertThirdPartyName(thirdPartyDetails);
     const data = await this.prepareDocumentData(caseId, tenantId, undefined, 'MUZEKKERE');
     const docDefinition = this.templateService.getIhbarname89_1Template(data, thirdPartyDetails);
     return this.generatePdf(docDefinition);
@@ -323,6 +335,7 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
     },
     tenantId?: string,
   ): Promise<Buffer> {
+    assertThirdPartyName(thirdPartyDetails);
     // 89/2 tutar basmaz: tutar kapısı (faiz oranı, para birimi) uygulanmaz
     const data = await this.prepareDocumentData(caseId, tenantId);
     const docDefinition = this.templateService.getIhbarname89_2Template(data, thirdPartyDetails);
@@ -346,6 +359,7 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
     },
     tenantId?: string,
   ): Promise<Buffer> {
+    assertThirdPartyName(thirdPartyDetails);
     const data = await this.prepareDocumentData(caseId, tenantId, undefined, 'MUZEKKERE');
     const docDefinition = this.templateService.getIhbarname89_3Template(data, thirdPartyDetails);
     return this.generatePdf(docDefinition);
