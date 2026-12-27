@@ -174,9 +174,10 @@ export default function ClientAccountingPage() {
     // B-2.2: Genel Cari (scope=client) = fixed-viewport dashboard (>=xl: overflow-hidden, panel iç scroll).
     // Case-scope DOKUNULMADI: klasik sayfa scroll'u korunur (overflow-auto). Yükseklik dashboard
     // layout'tan gelir (main = flex-1 overflow-auto); burada 100dvh calc YOK.
+    // pb-24 (dosya görünümü): en alttaki içerik, kayan "Hızlı İşlemler" düğmesinin üstüne kadar kaydırılabilir.
     <div
       className={`h-full min-h-0 flex flex-col p-4 gap-4 ${
-        scope === 'client' ? 'overflow-auto xl:overflow-hidden' : 'overflow-auto'
+        scope === 'client' ? 'overflow-auto xl:overflow-hidden' : 'overflow-auto pb-24'
       }`}
     >
       <PageHeader />

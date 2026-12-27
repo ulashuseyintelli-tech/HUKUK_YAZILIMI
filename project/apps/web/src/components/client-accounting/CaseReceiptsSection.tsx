@@ -138,7 +138,8 @@ function UploadForm({ caseId, data, narrowed, onCancel, onDone }: { caseId: stri
         Dekont para kaydı oluşturmaz; avans hareketinin müvekkilini belirlerken ya da düzeltirken dayanak olarak seçilir. Yüklenen dekont değiştirilemez ve silinemez; dosyayı ve müvekkili yüklemeden önce denetleyin.
       </p>
       {error && <p role="alert" className="text-sm text-red-600 sm:col-span-3">{error}</p>}
-      <div className="flex justify-end gap-2 sm:col-span-3">
+      {/* Sola yaslı: sağ alttaki kayan düğme gönder düğmesinin üstüne gelmesin. */}
+      <div className="flex flex-col items-start gap-2 sm:flex-row sm:col-span-3">
         <Button type="button" variant="ghost" onClick={onCancel} disabled={busy}>Vazgeç</Button>
         <Button type="submit" disabled={busy}>{busy ? <Spinner className="w-4 h-4" /> : 'Yükle'}</Button>
       </div>
