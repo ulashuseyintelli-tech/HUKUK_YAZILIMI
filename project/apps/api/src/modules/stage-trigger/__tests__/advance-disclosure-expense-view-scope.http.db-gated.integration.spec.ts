@@ -269,18 +269,17 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
       db.case.create({ data: { tenantId: w.tenantId, fileNumber: `${key}-${w.suffix}`, type, clientId } as never });
     const second = await db.client.create({ data: { tenantId: w.tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Ikinci' } });
     const [bare, other] = [await emptyCase('BOS', null), await emptyCase('OTEKI', second.id)];
-    const HIDDEN = 'müvekkil mali kaydı (görme yetkiniz olmadığı için bulunup bulunmadığı, türü ve adedi gösterilmiyor)';
-    const PARTIAL = 'müvekkil mali kaydı (tamamını görme yetkiniz olmadığı için başka kayıt bulunup bulunmadığı gösterilmiyor)';
     try {
       delete process.env.OFFICE_CLIENT_FINANCE_SCOPE;
       const { adminNone: none, adminGranted: partial } = actors;
       const full = (await mk('admin-full', 'ADMIN', [CASE_VIEW_ALL_KEY, EXPENSE_VIEW_ALL_KEY])).userId;
       for (const [user, client] of [[partial, w.clientId], [full, w.clientId], [full, second.id]]) await grant(user, client);
       const before = [await remove(none), await remove(partial), await remove(full)];
-      expect(before[0].message).toContain(HIDDEN);
-      expect(before[1].message).toContain(PARTIAL);
-      expect(before[1].message).toContain('1 masraf talebi (ExpenseRequest)');
-      expect(before[2].message).not.toContain('görme yetkiniz');
+      // Soru 68 (B): izni eksik kişiye her durumda aynı 403; hangi iznin eksik olduğu ve dosyada ne bulunduğu yazılmaz.
+      expect([before[0].status, before[0].code]).toEqual([403, 'PERMANENT_DELETE_FINANCE_SCOPE_DENIED']);
+      expect(before[0].message).not.toMatch(/masraf talebi|tahsilat|\d/);
+      expect(before[1]).toEqual(before[0]);
+      expect([before[2].status, before[2].message.includes('1 masraf talebi (ExpenseRequest)')]).toEqual([409, true]);
 
       for (const caseId of [w.caseId, bare.id]) await record(caseId);
       expect([await remove(none), await remove(partial)]).toEqual(before.slice(0, 2));
@@ -288,11 +287,8 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
       expect([seen.status, seen.code]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY']);
       expect(seen.message).toContain('1 sahibi bekleyen gider (UnownedExpense)');
 
-      // Dosyada başka iz yokken de ret, öteki gizli mali kayıtlarla aynı genel cümledir; tür, adet ve tutar yazılmaz.
-      expect(await remove(none, bare.id)).toEqual({
-        status: 409, code: 'CASE_DELETE_FINANCIAL_ACTIVITY',
-        message: `Dosya silinemez: hukuki/finansal geçmişi var (${HIDDEN}). İz taşıyan dosyalar kalıcı silinemez; kapatma veya arşivleme kullanın.`,
-      });
+      // Dosyada başka iz yokken de ret aynıdır; tür, adet ve tutar yazılmaz.
+      expect(await remove(none, bare.id)).toEqual(before[0]);
       process.env.OFFICE_CLIENT_FINANCE_SCOPE = 'off';
       expect((await remove(none, bare.id)).message).toContain('(1 sahibi bekleyen gider (UnownedExpense))');
       expect(await db.case.count({ where: { id: { in: [w.caseId, bare.id] } } })).toBe(2);
@@ -365,7 +361,8 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
       expenseFlag.on(); // casuslar gerçekten ölçüyor: kapsam çözümü + iki sayım
       const on: number[][] = [];
       for (const run of runs) on.push(await measure(run));
-      expect(on).toEqual([[2, 1], [2, 1], [2, 1], [2, 1], [2, 1]]); // gizli talepte silme sayım yapmadan durur
+      // Silme, talep var mı diye bakmadan durur: hiç sayım yapılmaz (izin ortak kalıcı silme kapısında çözülür, bu casustan geçmez).
+      expect(on).toEqual([[2, 1], [2, 1], [2, 1], [2, 1], [0, 0]]);
     } finally {
       count.mockRestore();
       resolve.mockRestore();

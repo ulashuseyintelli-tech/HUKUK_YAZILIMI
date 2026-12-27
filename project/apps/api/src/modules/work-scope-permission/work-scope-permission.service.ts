@@ -68,6 +68,26 @@ export interface WorkScopePermissionState {
 
 type Db = Prisma.TransactionClient | PrismaService;
 
+/**
+ * Saf okuma: aktörün verilen anahtar için etkin izni. DENY > ALLOW > NONE; yalnız GLOBAL kapsam ve geçerlilik penceresi
+ * içindeki satırlar. Rol, rütbe, ReportingLine HESABA GİRMEZ (yalnız açık grant).
+ *
+ * @remarks Çağrıldığı yerler: WorkScopePermissionService.resolve() (liste kapsamları), assertPermanentDeleteAllowedFor (kalıcı silme).
+ */
+export async function resolveWorkScope(db: Db, tenantId: string, subjectUserId: string, key: WorkScopeKey, now = new Date()): Promise<WorkScopeResolution> {
+  if (!tenantId || !subjectUserId) return 'NONE';
+  const rows = await db.permissionGrant.findMany({
+    where: {
+      tenantId, subjectUserId, permissionKey: key, scope: PermissionGrantScope.GLOBAL,
+      validFrom: { lte: now }, OR: [{ validUntil: null }, { validUntil: { gt: now } }],
+    },
+    select: { effect: true, validUntil: true },
+  });
+  if (rows.some((r) => r.effect === PermissionGrantEffect.DENY)) return 'DENY';
+  if (rows.some((r) => r.effect === PermissionGrantEffect.ALLOW)) return 'ALLOW';
+  return 'NONE';
+}
+
 const PERMISSION_CLIENT_SELECT = {
   id: true, displayName: true, companyName: true, firstName: true, lastName: true, name: true, type: true, tckn: true, vkn: true, identityNo: true,
 } satisfies Prisma.ClientSelect;
@@ -112,22 +132,9 @@ export interface WorkScopeViewState {
 export class WorkScopePermissionService {
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService) {}
 
-  /**
-   * Saf okuma: aktörün verilen anahtar için etkin izni. DENY > ALLOW > NONE; yalnız GLOBAL kapsam ve geçerlilik penceresi
-   * içindeki satırlar. Rol, rütbe, ReportingLine HESABA GİRMEZ (yalnız açık grant).
-   */
+  /** Bkz. `resolveWorkScope`. */
   async resolve(db: Db, tenantId: string, subjectUserId: string, key: WorkScopeKey, now = new Date()): Promise<WorkScopeResolution> {
-    if (!tenantId || !subjectUserId) return 'NONE';
-    const rows = await db.permissionGrant.findMany({
-      where: {
-        tenantId, subjectUserId, permissionKey: key, scope: PermissionGrantScope.GLOBAL,
-        validFrom: { lte: now }, OR: [{ validUntil: null }, { validUntil: { gt: now } }],
-      },
-      select: { effect: true, validUntil: true },
-    });
-    if (rows.some((r) => r.effect === PermissionGrantEffect.DENY)) return 'DENY';
-    if (rows.some((r) => r.effect === PermissionGrantEffect.ALLOW)) return 'ALLOW';
-    return 'NONE';
+    return resolveWorkScope(db, tenantId, subjectUserId, key, now);
   }
 
   /**

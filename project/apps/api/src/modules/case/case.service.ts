@@ -123,8 +123,7 @@ import { isCaseViewScopeEnabled } from "./case-view-scope";
 import { CaseViewScopeService, embeddedExpenseScope, requireCaseViewScope } from "./case-view-scope.service";
 import { caseRecoveryHidden, hideCaseRecovery, RECOVERY_HIDDEN, RECOVERY_LIFECYCLE_ACTIONS } from "../work-scope-permission/case-recovery-scope";
 import { financeVisibleCaseIds, isClientFinanceHidden } from "../work-scope-permission/client-finance-scope";
-import { assertCaseRecordRemovable, assertPermanentDeleteAllowedFor, caseHasFinancialMovement, PERMANENT_DELETE_SCOPE_DENIED } from "./case-permanent-delete";
-import { caseExpenseTotalsHidden } from "../client-settlement/expense-visibility";
+import { assertCaseRecordRemovable, assertPermanentDeleteAllowedFor, caseHasFinancialMovement } from "./case-permanent-delete";
 import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockCaseStatus } from "../case-status/pending-financial-close";
 import { assertLegacyCloseAllowed } from "../case-status/case-close-interest-gate";
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
@@ -3876,11 +3875,8 @@ export class CaseService {
    */
   private async assertNoCaseFootprint(db: Prisma.TransactionClient, tenantId: string, caseId: string, actorUserId: string): Promise<void> {
     // Soru 68 (B): izin HER ŞEYDEN önce; eksikse ret hareketten bağımsız ve aynıdır (kayıt sayılmaz).
-    const draft = await assertPermanentDeleteAllowedFor(db, tenantId, actorUserId, caseId);
-    // Masraf görünüm kapsamı dar olan kişiye adet ve tür yazılmaz; aynı ret verilir (Y-78).
-    if (!draft && await caseExpenseTotalsHidden(db, this.caseViewScopeService, tenantId, actorUserId, caseId)) {
-      throw new ForbiddenException(PERMANENT_DELETE_SCOPE_DENIED);
-    }
+    // Masraf görünüm kapsamı (Y-78) da aynı kapıdadır: adet ve tür yalnız hepsini görebilene yazılır.
+    await assertPermanentDeleteAllowedFor(db, tenantId, actorUserId, caseId);
     const [
       collectionCount, offsetCount, payoutCount, manualReversalCount,
       ledgerEntryCount, claimItemCount, dueCount, tebligatCount, expenseRequestCount,
