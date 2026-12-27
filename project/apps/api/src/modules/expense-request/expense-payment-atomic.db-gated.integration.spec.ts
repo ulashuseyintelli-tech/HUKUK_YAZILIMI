@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
+import { allowCaseTaskCreate } from '../../../test/case-task-permission';
 import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AccountingJournalWriterService } from '../accounting-journal';
@@ -16,6 +17,8 @@ import { ExpenseRequestController } from './expense-request.controller';
 import { ExpenseGateService } from './expense-gate.service';
 import { ExpenseViewService } from './expense-view.service';
 import { ExpenseCalculatorService } from './expense-calculator.service';
+import { AuditService } from '../audit/audit.service';
+import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 import { ExpenseNotificationService } from './expense-notification.service';
 import { CpeRequiredGuard } from '../policy-engine/decorators/cpe-required.guard';
 import { CasePolicyEngine } from '../policy-engine/case-policy-engine.service';
@@ -62,7 +65,7 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
     const module = await Test.createTestingModule({ controllers: [ExpenseRequestController], providers: [
       CpeRequiredGuard, { provide: CasePolicyEngine, useValue: cpe }, { provide: PrismaService, useValue: a },
       { provide: ExpenseRequestService, useValue: commands },
-      { provide: ExpenseNotificationService, useValue: new ExpenseNotificationService(a, {} as never, {} as never, {} as never) },
+      { provide: ExpenseNotificationService, useValue: new ExpenseNotificationService(a, {} as never, {} as never, {} as never, undefined, new WorkScopePermissionService(a, new AuditService(a))) },
       ...[ExpenseGateService, ExpenseViewService, ExpenseCalculatorService].map(provide => ({ provide, useValue: {} })),
     ] }).overrideGuard(AuthGuard('jwt')).useValue(new Identity()).compile();
     app = module.createNestApplication(); await app.init(); await app.listen(0, '127.0.0.1');
@@ -71,6 +74,7 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
     tenantId = `payment-test-${randomUUID()}`;
     await a.tenant.create({ data: { id: tenantId, slug: tenantId, name: 'Synthetic payment' } });
     userId = (await a.user.create({ data: { tenantId, email: `${tenantId}@example.test`, name: 'Synthetic', surname: 'Actor', role: 'ADMIN' } })).id;
+    await allowCaseTaskCreate(a, tenantId, userId); // soru 5: burada izin değil, sınanan öteki kural ölçülür
     // F07 K12 / K5: iptal ve avukatın karşıladığı talep ortak / yönetici yetkisi ister.
     await a.lawyer.create({ data: { tenantId, userId, name: 'Synthetic', surname: 'Partner', lawyerRank: 'PARTNER' } });
     clientId = (await a.client.create({ data: { tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Client' } })).id;
@@ -91,6 +95,7 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
     await a.caseBalance.deleteMany({ where: { tenantId } });
     await a.taskHistoryEvent.deleteMany({ where: { tenantId } });
     await a.task.deleteMany({ where: { tenantId } });
+    await a.permissionGrant.deleteMany({ where: { tenantId } });
     await a.case.deleteMany({ where: { tenantId } });
     await a.client.deleteMany({ where: { tenantId } });
     await a.lawyer.deleteMany({ where: { tenantId } });
@@ -287,7 +292,7 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
   });
 
   it('manual overdue task records the caller and the payment closes it as a system action', async () => {
-    const notifications = new ExpenseNotificationService(a, {} as never, {} as never, {} as never);
+    const notifications = new ExpenseNotificationService(a, {} as never, {} as never, {} as never, undefined, new WorkScopePermissionService(a, new AuditService(a)));
     await sentAndOverdue();
     const task = await notifications.createOverdueTask(tenantId, requestId, userId);
     const events = () => a.taskHistoryEvent.findMany({ where: { tenantId, taskId: task.id }, orderBy: { createdAt: 'asc' } });

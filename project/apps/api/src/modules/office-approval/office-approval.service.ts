@@ -55,7 +55,7 @@ import {
   type DecisionBasis,
 } from './approval-delegation-policy';
 import { isDirectOfficeApprover, readApprovalAvailability, type Availability } from './office-approval-availability';
-import { readApprovalCaseAccess } from './office-approval-case-scope';
+import { type ApprovalCaseAccess, isClientFinanceApproval, readApprovalCaseAccess } from './office-approval-case-scope';
 import { ledgerEffectHiddenFrom, ledgerEffectHiddenRefusal } from './ledger-correction-visibility';
 import { assertGenericDecisionAllowed } from './office-approval-domain-ownership';
 import { approvalRefusal, approvalRequestNotFound, withTargetRefusalCode } from './office-approval-refusal';
@@ -400,12 +400,11 @@ export class OfficeApprovalService {
       if (opts.status) where.status = opts.status;
     }
     const rows = await this.prisma.officeApprovalRequest.findMany({ where, orderBy: { createdAt: 'desc' } });
-    const scope = opts.view === 'inbox' ? requireCaseViewScope(this.caseScope) : undefined;
-    if (!scope || !rows.length) return rows;
-    // Y-8: kutuda yalnız dosyası görülebilen talepler; `mine` talep sahibinin kendi kayıtlarıdır, süzülmez.
-    const access = await readApprovalCaseAccess(this.prisma, tenantId, rows, scope);
+    // Y-8, soru 17: kutuda yalnız dosyası ve mali verisi görülebilen talepler; `mine` talep sahibinin kendi kayıtlarıdır, süzülmez.
+    const access = opts.view === 'inbox' && rows.length ? await this.readAccess(tenantId, rows) : undefined;
+    if (!access) return rows;
     const visible: OfficeApprovalRequest[] = [];
-    for (const row of rows) if (await access.isCaseVisible(opts.callerUserId, row.id)) visible.push(row);
+    for (const row of rows) if (await access.isVisible(opts.callerUserId, row.id)) visible.push(row);
     return visible;
   }
 
@@ -423,10 +422,9 @@ export class OfficeApprovalService {
       orderBy: { createdAt: 'desc' },
     });
     const availability = await this.approvalAvailability(requests, actorId);
-    const scope = requireCaseViewScope(this.caseScope);
-    const access = scope && await readApprovalCaseAccess(this.prisma, tenantId, requests, scope);
+    const access = await this.readAccess(tenantId, requests);
     const inScope = new Set<string>();
-    for (const row of requests) if (!access || await access.isCaseVisible(actorId, row.id)) inScope.add(row.id);
+    for (const row of requests) if (!access || await access.isVisible(actorId, row.id)) inScope.add(row.id);
     const rows = requests.filter(row => inScope.has(row.id) && (row.actionCode === ActionCode.CLIENT_PAYOUT_POST
       ? includePayout : availability.get(row.id)?.viaDelegation === true));
     return { rows, availability };
@@ -534,7 +532,7 @@ export class OfficeApprovalService {
   }
 
   /**
-   * Y-8 — aktör talebin dosyasını görmüyorsa `approvalRequestNotFound`. Dosya kapsamı bayrağı kapalıyken sorgu yapmaz.
+   * Y-8 — aktör talebin dosyasını görmüyorsa `approvalRequestNotFound`. Soru 17: mali talepte müvekkil mali izni eksikse de aynı yanıt.
    * Transaction içinde o transaction'ın istemcisiyle çağrılır.
    *
    * /// <remarks>
@@ -543,10 +541,19 @@ export class OfficeApprovalService {
    * /// </remarks>
    */
   async assertCaseVisible(req: OfficeApprovalRequest, actorUserId: string, db: Prisma.TransactionClient = this.prisma): Promise<void> {
+    const access = await this.readAccess(req.tenantId, [req], db);
+    if (access && !(await access.isVisible(actorUserId, req.id))) throw approvalRequestNotFound();
+  }
+
+  /** Dosya kapsamı (kendi bayrağıyla) ve müvekkil bazında mali izin. İkisi de uygulanmıyorsa undefined (sorgu yok). */
+  private async readAccess(tenantId: string, requests: OfficeApprovalRequest[], db: Prisma.TransactionClient = this.prisma): Promise<ApprovalCaseAccess | undefined> {
     const scope = requireCaseViewScope(this.caseScope);
-    if (!scope) return;
-    const access = await readApprovalCaseAccess(db, req.tenantId, [req], scope);
-    if (!(await access.isCaseVisible(actorUserId, req.id))) throw approvalRequestNotFound();
+    return scope || requests.some(isClientFinanceApproval) ? readApprovalCaseAccess(db, tenantId, requests, scope) : undefined;
+  }
+
+  /** OfficeApprovalController.presentDetail: soru 17 — mali talebin tutarları bu kişiye (talep eden dahil) kapalı mı. */
+  async clientFinanceHidden(req: OfficeApprovalRequest, actorUserId: string): Promise<boolean> {
+    return isClientFinanceApproval(req) && (await readApprovalCaseAccess(this.prisma, req.tenantId, [req], undefined)).isFinanceHidden(actorUserId, req.id);
   }
 
   /** OfficeApprovalController.presentDetail: avans düzeltmesinin tutarları bu kişiye kapalı mı (R06b). */

@@ -423,3 +423,41 @@ describe('WSMR-A4-AC-05 — tasks#loadLookups okuma hatası', () => {
     expect(mocked.put).not.toHaveBeenCalled();
   });
 });
+
+describe('dosyaya bağlı görev açma izni (owner kararı 27.12.2026, soru 5)', () => {
+  const REASON = /Dosyaya bağlı görev açma izniniz yok/;
+  const row = { id: 'task-1', title: 'Bağlı görev', status: 'PENDING', priority: 'MEDIUM', tenantId: 't1', caseId: 'case-2026/1', case: { id: 'case-2026/1', fileNumber: '2026/1' }, createdById: 'u1' };
+  const prime = (allowed: boolean) => mocked.get.mockImplementation(async (url: string) => {
+    if (url === '/office/view-scope') return { data: { caseTaskCreate: { resolution: allowed ? 'ALLOW' : 'NONE', allowed } } };
+    if (url.startsWith('/cases')) return { data: { data: [caseItem('2026/1'), caseItem('2026/2')] } };
+    if (url.startsWith('/tasks')) return { data: { data: [row], meta: { total: 1, page: 1, limit: 50, totalPages: 1, summary: { pending: 1, inProgress: 0, operationalOpen: 0 } } } };
+    return { data: { data: [] } };
+  });
+  const options = () => within(lookupSelects().caseSel).getAllByRole('option').map((option) => option.textContent);
+
+  it('izni olmayana yeni görevde dosya sunulmaz, nedeni yazılır; dosyasız görev açılabilir', async () => {
+    prime(false);
+    renderPage();
+    await screen.findByRole('button', { name: /^Yeni Görev$/ });
+    await openModal();
+    expect(await screen.findByText(REASON)).toBeTruthy();
+    expect(options()).toEqual(['Seçiniz']);
+  });
+
+  it('izni olmayan mevcut görevin dosya bağını koruyabilir ya da kaldırabilir, başka dosya seçemez', async () => {
+    prime(false);
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Bağlı görev görevini düzenle' }));
+    await screen.findByText(REASON);
+    expect(options()).toEqual(['Seçiniz', '2026/1']);
+  });
+
+  it('izinli kişiye bütün dosyaları sunulur; neden yazılmaz', async () => {
+    prime(true);
+    renderPage();
+    await screen.findByRole('button', { name: /^Yeni Görev$/ });
+    await openModal();
+    await waitFor(() => expect(options()).toEqual(['Seçiniz', '2026/1', '2026/2']));
+    expect(screen.queryByText(REASON)).toBeNull();
+  });
+});

@@ -53,6 +53,7 @@ import { APPROVAL_IDENTITY_UNPROVEN, findUnresolvedApprovalParties, isSameApprov
 import { ReviewTaskShape, TaskAssignmentService, rethrowMissingCase } from "./task-assignment.service";
 import { AuditService } from "@/modules/audit/audit.service";
 import { WorkScopePermissionService } from "@/modules/work-scope-permission/work-scope-permission.service";
+import { assertCaseTaskCreateAllowed } from "@/modules/work-scope-permission/case-task-create";
 import { TASK_VIEW_ALL_KEY, TASK_WRITE_HIDDEN_MESSAGE, isTaskViewScopeEnabled, taskViewWhereFor, taskWriteWhere } from "./task-view-scope";
 import { isCaseViewScopeEnabled, CASE_VIEW_ALL_KEY, caseViewWhereFor } from "../case/case-view-scope";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
@@ -251,6 +252,13 @@ export class TaskService {
    */
   private async assertCaseBindable(tenantId: string, actorUserId: string, caseId: string | null | undefined): Promise<void> {
     if (caseId === undefined || caseId === null) return;
+    await this.assertCaseVisible(tenantId, actorUserId, caseId);
+    // Owner kararı 27.12.2026, soru 5: görünürlükten SONRA (görülmeyen dosya kendi yanıtını alır); işlem içinde yeniden aranır.
+    await assertCaseTaskCreateAllowed(this.workScope, this.prisma, tenantId, actorUserId);
+  }
+
+  /** Çağıran: assertCaseBindable. */
+  private async assertCaseVisible(tenantId: string, actorUserId: string, caseId: string): Promise<void> {
     await this.assertCaseTenant(tenantId, caseId);
     if (limited) return this.assertLimitedCaseAccess(this.prisma, tenantId, actorUserId, caseId);
     if (!isCaseViewScopeEnabled()) return;
@@ -275,6 +283,13 @@ export class TaskService {
   /** Cagrildigi yerler: create/update -> F03-B2, yalnız yeni bağ, kişi ve dosya kilitleri alındıktan sonra. */
   private async recheckCaseBinding(tx: Prisma.TransactionClient, tenantId: string, userId: string, caseId?: string | null) {
     if (!caseId) return;
+    await this.recheckCaseVisible(tx, tenantId, userId, caseId);
+    // Kişi satırı bu işlemde kilitlidir; izin verme / geri alma aynı satırı kilitler → geri alınan izinle görev yazılamaz.
+    await assertCaseTaskCreateAllowed(this.workScope, tx, tenantId, userId);
+  }
+
+  /** Çağıran: recheckCaseBinding. */
+  private async recheckCaseVisible(tx: Prisma.TransactionClient, tenantId: string, userId: string, caseId: string) {
     if (limited) return this.assertLimitedCaseAccess(tx, tenantId, userId, caseId);
     if (!isCaseViewScopeEnabled()) return;
     if (!this.caseViewScope) {

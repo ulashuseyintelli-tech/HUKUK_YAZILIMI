@@ -18,6 +18,8 @@ import { assertClientStillActive, CLIENT_INACTIVE, CLIENT_INACTIVE_REASON, isCli
 import { ExpenseSendApprovalService, type ExpenseSendContext } from './expense-send-approval.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { isClientObjectInScope } from '../client/client-object-scope';
+import { CLIENT_FINANCE_HIDDEN_NOTICE, financeClientIds } from '../work-scope-permission/client-finance-scope';
+import { isNotificationTextVisible, notificationFinanceWhere } from '../work-scope-permission/notification-finance-scope';
 import { CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS, CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES, hasOtherPeriodDelivery, type StatementDeliveryGuard } from '../client-statement/client-statement-delivery-ledger.contract';
 
 const BULK_CLIENT_STATE_UNREADABLE_MESSAGE =
@@ -319,6 +321,9 @@ export class ClientNotificationService {
       const filter = looseCaseIdWhere(await caseVisibility(candidates.map((row) => row.caseId)));
       if (filter) recentWhere = { tenantId, AND: [filter] };
     }
+    // Soru 17 (B): mali bildirim ve ekstre teslimi yalnız izinli müvekkilde listelenir; sayaçlar müvekkil ve tutar taşımaz.
+    const financeIds = await financeClientIds(this.prisma, tenantId, actorUserId);
+    if (financeIds) recentWhere = { AND: [recentWhere, notificationFinanceWhere(financeIds)] };
     const now = new Date();
     const since24h = new Date(now.getTime() - 24 * 60 * 60 * 1000);
     const since7d = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
@@ -362,6 +367,7 @@ export class ClientNotificationService {
           status: true,
           subject: true,
           errorMessage: true,
+          clientId: true,
           client: {
             select: { displayName: true, firstName: true, lastName: true, companyName: true },
           },
@@ -369,7 +375,7 @@ export class ClientNotificationService {
       }),
       // "Neden gitmedi?" — son 7 günün başarısızları (hata mesajına göre gruplanır)
       this.prisma.clientNotification.findMany({
-        where: { tenantId, status: "FAILED", createdAt: { gte: since7d } },
+        where: { tenantId, status: "FAILED", createdAt: { gte: since7d }, ...(financeIds ? { AND: [notificationFinanceWhere(financeIds)] } : {}) },
         orderBy: { createdAt: "desc" },
         take: 200,
         select: { errorMessage: true, channel: true, createdAt: true },
@@ -482,9 +488,10 @@ export class ClientNotificationService {
       channel: r.channel,
       type: r.type,
       status: r.status,
-      subject: r.subject,
+      ...(isNotificationTextVisible(financeIds, r)
+        ? { subject: r.subject, errorMessage: r.errorMessage }
+        : { subject: CLIENT_FINANCE_HIDDEN_NOTICE, errorMessage: null }),
       recipientName: displayNameOf((r as any).client),
-      errorMessage: r.errorMessage,
     }));
 
     const poaRecentDeliveries = (poaRecentRows as PoaRecentDeliveryOverviewRow[]).map((r) => ({
@@ -566,7 +573,7 @@ export class ClientNotificationService {
       const select = { statementId: true, clientId: true, periodKey: true, dedupeKey: true, status: true, attempts: true, nextRetryAt: true, reservedAt: true, updatedAt: true,
         sentAt: true, recipientEmail: true, statement: { select: { tenantId: true, clientId: true, periodStart: true, periodEnd: true, status: true, caseId: true } },
         client: { select: { isActive: true, email: true, contacts: true, displayName: true, firstName: true, lastName: true, companyName: true } } } satisfies Prisma.ClientStatementDeliveryLedgerSelect;
-      const recent = await this.prisma.clientStatementDeliveryLedger.findMany({ where: { tenantId }, orderBy: { updatedAt: 'desc' }, take: 20, select });
+      const recent = await this.prisma.clientStatementDeliveryLedger.findMany({ where: { tenantId, ...(financeIds ? { clientId: { in: financeIds } } : {}) }, orderBy: { updatedAt: 'desc' }, take: 20, select });
       // F07 K14: yeni gönderilenler listeyi doldurunca, elle yeniden açılabilecek başarısız teslim ekrandan düşmez.
       const rows = [...recent, ...await this.prisma.clientStatementDeliveryLedger.findMany({ where: { tenantId, status: 'FAILED', statement: { status: 'ACTIVE' },
         statementId: { notIn: recent.map(row => row.statementId) } }, orderBy: { updatedAt: 'desc' }, take: 50, select })];

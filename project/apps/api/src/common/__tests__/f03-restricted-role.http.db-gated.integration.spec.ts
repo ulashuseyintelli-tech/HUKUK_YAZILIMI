@@ -23,6 +23,7 @@ import * as bcrypt from 'bcrypt';
 import * as ExcelJS from 'exceljs';
 import * as request from 'supertest';
 import { proveTestIdentities } from '../../modules/office-approval/__tests__/synthetic-tckn.fixture';
+import { allowCaseTaskCreate } from '../../../test/case-task-permission';
 import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
 import { F03_PREVIEW_ROUTES, F03_WRITE_ROUTES } from '../f03-write-matrix';
 import { f03DraftDocument, f03PreviewCalls } from './f03-preview-calls';
@@ -112,6 +113,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     staffId = (await db.staffMember.create({ data: { tenantId, officeId, firstName: 'Sentetik', lastName: 'Personel', staffType: 'SEKRETER' } })).id;
     admin = await person(officeId, 'yonetici', 'ADMIN', 'PARTNER');
     lawyer = await person(officeId, 'avukat', 'USER', 'LAWYER');
+    await allowCaseTaskCreate(db, tenantId, admin.userId);
     await proveTestIdentities(db, tenantId, [admin.userId, lawyer.userId]); // kontrol kararı iki kanıtlı kişi ister (R06 / S34)
   });
 
@@ -124,6 +126,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       await db.taskHistoryEvent.deleteMany(own);
       await db.auditLog.deleteMany(own);
       await db.task.deleteMany(own);
+      await db.permissionGrant.deleteMany(own);
       await db.calendarEvent.deleteMany(own);
       await db.reportingLine.deleteMany(own);
       await db.errorLog.deleteMany(own);
@@ -203,6 +206,16 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     'PUT /office/poa-expiry-settings': () => ({ path: '/office/poa-expiry-settings', body: { poaExpiryThresholdDays: 20 }, status: 200 }),
     'PATCH /office-contact/office': () => ({ path: '/office-contact/office', body: { phone: '3120000000' }, status: 200 }),
     'PATCH /office-contact/staff/:id': () => ({ path: `/office-contact/staff/${staffId}`, body: { phone: '3120000001' }, status: 200 }),
+
+    // Politikada bekleyen ek hak yalnız bu iki satır için kurulur ve hemen geri alınır; öteki satırlar politikanın kendi haklarıyla ölçülür.
+    ...Object.fromEntries([['', { effect: 'ALLOW' }], ['/revoke', {}]].map(([suffixPath, extra]) => [`POST /office/view-all-permissions${suffixPath}`, async () => {
+      await db.permissionGrant.create({ data: { tenantId, subjectUserId: lawyer.userId, permissionKey: 'office.case_tasks.create', effect: 'ALLOW', scope: 'GLOBAL' } });
+      await f03.grantPending();
+      return {
+        path: `/office/view-all-permissions${suffixPath}`, status: 201, after: f03.revokePending,
+        body: { personType: 'lawyer', personId: lawyer.lawyerId, key: 'office.case_tasks.create', ...(extra as object) },
+      };
+    }])),
 
     'POST /reporting-lines/assign': () => ({ path: '/reporting-lines/assign', body: { actorUserId: lawyer.userId, managerUserId: admin.userId }, status: 201 }),
     'POST /reporting-lines/end': async () => {

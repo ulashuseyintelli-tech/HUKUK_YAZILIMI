@@ -15,6 +15,7 @@ import { AuthService } from '../../auth/auth.service';
 import { JwtStrategy } from '../../auth/strategies/jwt.strategy';
 import { WorkScopePermissionService } from '../../work-scope-permission/work-scope-permission.service';
 import { StaffModule } from '../staff.module';
+import { clientFinanceKey } from '../../work-scope-permission/client-finance-scope';
 
 /**
  * O-5b (owner 05.11.2026, A politikası) — yeniden etkinleştirilmiş personelin KAPALI giriş hesabını açma.
@@ -297,9 +298,10 @@ describeWithDisposableDb('O-5b kapalı giriş hesabını açma — yetki, tek tr
     expect(await snapshot(t)).toEqual(before);
   });
 
-  it('F04: eski kapalı hesabın inceleme dışı ALLOW kaydı açılışta biter, DENY korunur', async () => {
+  // Müvekkil mali izni (owner kararı 27.12.2026, soru 17) inceleme ekranında listelenmez: hesap eski izinle geri dönemez.
+  it.each(['client.intake.review', clientFinanceKey('sentetik-muvekkil')])('F04: eski kapalı hesabın inceleme dışı ALLOW kaydı açılışta biter, DENY korunur (%s)', async (permissionKey) => {
     const t = await hedef();
-    const grant = { tenantId, subjectUserId: t.userId, reason: 'F04', permissionKey: 'client.intake.review',
+    const grant = { tenantId, subjectUserId: t.userId, reason: 'F04', permissionKey,
       validFrom: new Date(Date.now() + DAY), scope: 'GLOBAL' as const };
     const allow = await prisma.permissionGrant.create({ data: { ...grant, effect: 'ALLOW' } });
     const deny = await prisma.permissionGrant.create({ data: { ...grant, effect: 'DENY' } });

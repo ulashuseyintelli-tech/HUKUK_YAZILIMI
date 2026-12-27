@@ -6,6 +6,7 @@ import { CaseViewScopedByObject } from '../case/case-view-scope.guard';
 import { CpeRequired } from '../policy-engine/decorators/cpe-required.decorator';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
 import { CaseFeeAgreementService } from './case-fee-agreement.service';
+import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 import {
   CreateCaseFeeAgreementInput,
   UpdateCaseFeeAgreementInput,
@@ -37,6 +38,7 @@ export class CaseFeeAgreementController {
    * ///  - (FE) CaseFeeAgreement editör kartı → GET /case-fee-agreements/case-client/:caseClientId/active (ayrı PR; henüz YOK)
    * /// </remarks>
    */
+  @ClientFinanceScoped('caseClient', 'caseClientId')
   @CaseViewScopedByObject("caseClient", "caseClientId") // F02 P3-D3b-2: dosya nesnenin satırından çözülür (bayrak açıkken; kapsam dışı / yok = aynı 404)
   @Get('case-client/:caseClientId/active')
   async active(@Request() req: AuthRequest, @Param('caseClientId') caseClientId: string) {
@@ -51,6 +53,7 @@ export class CaseFeeAgreementController {
    * ///  - (FE) CaseFeeAgreement geçmiş listesi → GET /case-fee-agreements/case-client/:caseClientId (ayrı PR; henüz YOK)
    * /// </remarks>
    */
+  @ClientFinanceScoped('caseClient', 'caseClientId')
   @CaseViewScopedByObject("caseClient", "caseClientId") // F02 P3-D3b-2: dosya nesnenin satırından çözülür (bayrak açıkken; kapsam dışı / yok = aynı 404)
   @Get('case-client/:caseClientId')
   async listForCaseClient(@Request() req: AuthRequest, @Param('caseClientId') caseClientId: string) {
@@ -65,6 +68,7 @@ export class CaseFeeAgreementController {
    * ///  - (FE) geçmiş satır detayı → GET /case-fee-agreements/:agreementId (ayrı PR; henüz YOK)
    * /// </remarks>
    */
+  @ClientFinanceScoped('caseFeeAgreement', 'agreementId')
   @CaseViewScopedByObject("caseFeeAgreement", "agreementId") // F02 P3-D3b-2: dosya nesnenin satırından çözülür (bayrak açıkken; kapsam dışı / yok = aynı 404)
   @Get(':agreementId')
   async getById(@Request() req: AuthRequest, @Param('agreementId') agreementId: string) {
@@ -82,6 +86,7 @@ export class CaseFeeAgreementController {
    */
   @Post()
   @CpeRequired(ActionCode.MANAGE_FEE_AGREEMENT)
+  @ClientFinanceScoped('caseClient', 'caseClientId', 'body')
   async create(@Request() req: AuthRequest, @Body() input: CreateCaseFeeAgreementInput) {
     return this.service.create(req.user.tenantId, input, { userId: req.user.id });
   }
@@ -97,6 +102,7 @@ export class CaseFeeAgreementController {
    */
   @Post(':agreementId')
   @CpeRequired(ActionCode.MANAGE_FEE_AGREEMENT)
+  @ClientFinanceScoped('caseFeeAgreement', 'agreementId')
   async update(
     @Request() req: AuthRequest,
     @Param('agreementId') agreementId: string,
@@ -115,6 +121,7 @@ export class CaseFeeAgreementController {
    */
   @Post(':agreementId/terminate')
   @CpeRequired(ActionCode.MANAGE_FEE_AGREEMENT)
+  @ClientFinanceScoped('caseFeeAgreement', 'agreementId')
   async terminate(@Request() req: AuthRequest, @Param('agreementId') agreementId: string) {
     return this.service.terminate(req.user.tenantId, agreementId, { userId: req.user.id });
   }

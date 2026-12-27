@@ -38,10 +38,10 @@ describe('M3b/Y3 exact server projections', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Yenile' })); await screen.findByRole('alert');
     expect(screen.queryByText('0,00 TRY')).toBeNull(); view.unmount();
   });
-  it('masraf görme izni yoksa tutar yerine neden gösterir; önceki tutar ekranda kalmaz ve arıza gibi sunulmaz', async () => {
+  it.each(['EXPENSE_VIEW_SCOPE_CASE_BALANCE', 'CLIENT_FINANCE_SCOPE_DENIED'])('%s: masraf görme izni yoksa tutar yerine neden gösterir; önceki tutar ekranda kalmaz ve arıza gibi sunulmaz', async (code) => {
     render(<CaseFinanceCard kind="actual" context={context} />); await screen.findByText('350,00 TRY');
     const message = 'Bu dosyadaki tüm masrafları görme yetkiniz olmadığı için masraf avansı bakiyesi ve hareketleri gösterilemiyor.';
-    vi.mocked(api.getActualExpenseSummary).mockRejectedValue(Object.assign(new Error('403'), { status: 403, body: { code: 'EXPENSE_VIEW_SCOPE_CASE_BALANCE', message } }));
+    vi.mocked(api.getActualExpenseSummary).mockRejectedValue(Object.assign(new Error('403'), { status: 403, body: { code, message } }));
     fireEvent.click(screen.getByRole('button', { name: 'Yenile' }));
     expect((await screen.findByText(message)).getAttribute('role')).toBe('status');
     expect(screen.queryByText(/TRY/)).toBeNull(); expect(screen.queryByRole('alert')).toBeNull();

@@ -8,7 +8,7 @@ import { ActionCode } from '../policy-engine/types/action-code.enum';
 import { isPayoutApprover } from './client-payout-approval.policy';
 import { ledgerEffectHiddenFrom } from './ledger-correction-visibility';
 import type { ApprovalBlockedReason } from './office-approval-blocked-reason';
-import { readApprovalCaseAccess } from './office-approval-case-scope';
+import { isClientFinanceApproval, readApprovalCaseAccess } from './office-approval-case-scope';
 import { isDomainOwnedApprovalActionCode } from './office-approval-domain-ownership';
 import { isOfficeWriteDeniedForRole } from './office-write-role.policy';
 
@@ -44,7 +44,7 @@ export function isDirectOfficeApprover(user: Candidate | null, tenantId: string)
 /**
  * Yalnız bekleyen talepler için bilgi amaçlı projeksiyon. Kişi anahtarları dışarı çıkmaz.
  * Yetki kararı transaction içinde kendi politikasıyla doğrulanır. FD kararları kendi ekranında kalır.
- * Y-8: aktör ne talep eden ne de dosyayı görebilen biriyse satır kapalı döner (sayılamadı, karar / geri çekme yok); sayım ve neden sızmaz.
+ * Y-8, soru 17: aktör ne talep eden ne de dosyayı (mali talepte müvekkil mali bilgisini de) görebilen biriyse satır kapalı döner (sayılamadı, karar / geri çekme yok); sayım ve neden sızmaz.
  */
 export async function readApprovalAvailability(
   db: Prisma.TransactionClient, requests: Pending[], actorId: string, scope?: CaseViewScopeService,
@@ -64,10 +64,11 @@ export async function readApprovalAvailability(
   const grants = requests.some(isDelegable) ? await currentDelegations(db, tenantId) : [];
   const byRequest = await applicableDelegations(db, requests, grants, scope, people);
   const scoped = isCaseViewScopeEnabled();
-  const access = scoped && scope ? await readApprovalCaseAccess(db, tenantId, requests, scope) : undefined;
+  const access = scoped ? (scope && await readApprovalCaseAccess(db, tenantId, requests, scope))
+    : requests.some(isClientFinanceApproval) ? await readApprovalCaseAccess(db, tenantId, requests, undefined) : undefined;
   for (const req of requests) {
     const hidden = !!access && !(await access.isCaseVisible(actorId, req.id));
-    if (hidden && req.requesterUserId !== actorId) {
+    if ((hidden || (!!access && await access.isFinanceHidden(actorId, req.id))) && req.requesterUserId !== actorId) {
       output.set(req.id, { independentApproverCount: null, canDecide: false, canCancel: false });
       continue;
     }
@@ -76,6 +77,7 @@ export async function readApprovalAvailability(
     const generic = !isDomainOwnedApprovalActionCode(req.actionCode);
     const eligible = new Set<number>();
     let withoutCaseAccess = false; // yeterli ama talebin dosyasını göremeyen onaycı var
+    let withoutFinanceAccess = false; // dosyayı görüyor, müvekkil mali izni eksik (soru 17)
     let withoutExpenseAccess = false; // dosyayı görüyor, avans düzeltmesinin tutarlarını göremiyor (R06b)
     let canDecide = false;
     let viaDelegation = false;
@@ -100,6 +102,10 @@ export async function readApprovalAvailability(
           withoutCaseAccess = true;
           continue;
         }
+        if (access && await access.isFinanceHidden(user.id, req.id)) {
+          withoutFinanceAccess = true;
+          continue;
+        }
         if (await ledgerEffectHiddenFrom(db, scope, req, user.id)) {
           withoutExpenseAccess = true;
           continue;
@@ -109,9 +115,10 @@ export async function readApprovalAvailability(
         if (generic && user.id === actorId) canDecide = true;
       }
     }
-    const noAccess = !!access && !caseMissing && eligible.size === 0 && withoutCaseAccess;
+    const noAccess = !!access && !caseMissing && eligible.size === 0 && (withoutCaseAccess || withoutFinanceAccess);
     const blockedReason = uncountable
       ?? (eligible.size === 0 && withoutExpenseAccess ? 'NO_APPROVER_WITH_EXPENSE_ACCESS' as const : undefined)
+      ?? (eligible.size === 0 && withoutFinanceAccess ? 'NO_APPROVER_WITH_CLIENT_FINANCE_ACCESS' as const : undefined)
       ?? (noAccess ? 'NO_APPROVER_WITH_CASE_ACCESS' as const : undefined)
       ?? (eligible.size === 0 ? 'NO_INDEPENDENT_APPROVER' as const : undefined);
     output.set(req.id, {

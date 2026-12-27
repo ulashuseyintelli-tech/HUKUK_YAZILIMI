@@ -56,6 +56,17 @@ describe('Y-76 — avans bakiyesi kartında ret nedeni', () => {
     expect(await screen.findByText(formatMoneyString('300', 'TRY'))).toBeInTheDocument();
   });
 
+  it('soru 17: müvekkil mali izni yoksa bütün kartlar ve ödeme listesi nedeni yazar; tutar ve "kayıtlı ödeme yok" görünmez', async () => {
+    const message = 'Bu kayıttaki müvekkil mali bilgilerinin tamamını görme izniniz yok.';
+    const denied = Object.assign(new Error('403'), { status: 403, body: { code: 'CLIENT_FINANCE_SCOPE_DENIED', message } });
+    for (const read of ['getOutstanding', 'getExpenseSummary', 'listPayouts'] as const) vi.spyOn(clientAccountingApi, read).mockRejectedValue(denied);
+    fetchMock.mockImplementation(async () => json(403, denied.body));
+    show();
+    await vi.waitFor(() => expect(screen.getAllByText(message)).toHaveLength(5));
+    expect(screen.queryByText(/kayıtlı ödeme yok/)).toBeNull();
+    expect(screen.queryByText('Yüklenemedi.')).toBeNull();
+  });
+
   it('yanıt gelmezse kartın kendi metni kalır', async () => {
     fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
     show();

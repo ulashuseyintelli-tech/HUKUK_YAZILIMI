@@ -16,7 +16,6 @@ import * as bcrypt from 'bcrypt';
 import * as request from 'supertest';
 import { f03TestRole } from '../../../common/__tests__/f03-test-role';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
-import { EXPENSE_VIEW_SCOPE_FLAG } from '../expense-view-scope';
 import { closeExpenseTasksInTx, expenseSentFollowupTaskKey } from '../expense-task-link';
 
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
@@ -138,6 +137,7 @@ describeDb('FINAL R03 Y-38 — kısıtlı rolle masraf görünümü', () => {
    * `sourceId`) bu role kapalıdır. Mahsup yoksa panel açıktır; masrafı gizli mahsup varsa kapının kendi 403'ü döner (rol reddi değil).
    */
   it('GET /accounting-journal/financial-statements: masraf görünüm bayrağı açıkken de rol reddi almaz', async () => {
+    const { EXPENSE_VIEW_SCOPE_FLAG } = await import('../expense-view-scope'); // yukarıda içe aktarılsa kısıtlı profil ortamdan önce okunurdu
     const before = process.env[EXPENSE_VIEW_SCOPE_FLAG];
     const path = `/accounting-journal/financial-statements?statementType=CLIENT_CASE_STATEMENT&dateBasis=postedAt&from=2026-01-01&to=2026-12-31&currency=TRY&caseId=${caseId}&clientId=${clientId}`;
     const caseClientId = (await db.caseClient.findFirstOrThrow({ where: { caseId, clientId } })).id;

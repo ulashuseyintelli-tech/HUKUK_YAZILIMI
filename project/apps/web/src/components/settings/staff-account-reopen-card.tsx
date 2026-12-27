@@ -52,7 +52,7 @@ export function StaffAccountReopenCard({
       <div className="text-sm font-semibold text-amber-900">Giriş hesabı kapalı</div>
       <p className="text-[11px] text-amber-800 mt-0.5">
         Personel kartı etkin ama bağlı giriş hesabı kapalı; personel giriş yapamaz. Hesabı açmadan önce rolü, oturum etkisini ve
-        büro geneli görünüm izinlerini gözden geçirin.
+        büro geneli görünüm ve görev açma izinlerini gözden geçirin.
       </p>
       {formDirty && <p className="mt-1 text-[11px] text-amber-700">Önce formu kaydedin.</p>}
       <button

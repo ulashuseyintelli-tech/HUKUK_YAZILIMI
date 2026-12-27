@@ -5,6 +5,7 @@ import { Request } from 'express';
 import { ClientApprovalStatus } from '@prisma/client';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { ClientApprovalService } from './client-approval.service';
+import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 import {
   CreateClientApprovalRequestDto,
   DecisionClientApprovalDto,
@@ -28,6 +29,7 @@ export class ClientApprovalController {
 
   /** Onay talebi oluştur (DRAFT) — POST /client-approvals/case/:caseId */
   @Post('case/:caseId')
+  @ClientFinanceScoped('client', 'clientId', 'body')
   async create(
     @Req() req: AuthRequest,
     @Param('caseId') caseId: string,
@@ -38,6 +40,7 @@ export class ClientApprovalController {
 
   /** Gönderildi işaretle (DRAFT → SENT) — POST /client-approvals/:id/send */
   @Post(':id/send')
+  @ClientFinanceScoped('clientApproval', 'id')
   async send(
     @Req() req: AuthRequest,
     @Param('id') id: string,
@@ -48,6 +51,7 @@ export class ClientApprovalController {
 
   /** Müvekkil kararı (SENT → APPROVED/REJECTED) — POST /client-approvals/:id/decision */
   @Post(':id/decision')
+  @ClientFinanceScoped('clientApproval', 'id')
   async decision(
     @Req() req: AuthRequest,
     @Param('id') id: string,
@@ -58,6 +62,7 @@ export class ClientApprovalController {
 
   /** İptal (DRAFT|SENT → CANCELLED) — POST /client-approvals/:id/cancel */
   @Post(':id/cancel')
+  @ClientFinanceScoped('clientApproval', 'id')
   async cancel(
     @Req() req: AuthRequest,
     @Param('id') id: string,
@@ -68,6 +73,7 @@ export class ClientApprovalController {
 
   /** Süresi doldu — manuel (SENT → EXPIRED) — POST /client-approvals/:id/expire */
   @Post(':id/expire')
+  @ClientFinanceScoped('clientApproval', 'id')
   async expire(
     @Req() req: AuthRequest,
     @Param('id') id: string,
@@ -78,6 +84,7 @@ export class ClientApprovalController {
 
   /** Dosya bazlı liste — GET /client-approvals/case/:caseId?status= */
   @Get('case/:caseId')
+  @ClientFinanceScoped('case', 'caseId')
   async listByCase(
     @Req() req: AuthRequest,
     @Param('caseId') caseId: string,
@@ -88,6 +95,7 @@ export class ClientApprovalController {
 
   /** Detay + event geçmişi — GET /client-approvals/:id */
   @Get(':id')
+  @ClientFinanceScoped('clientApproval', 'id')
   async findOne(@Req() req: AuthRequest, @Param('id') id: string) {
     return this.service.findOne(req.user.tenantId, id, req.user.id);
   }

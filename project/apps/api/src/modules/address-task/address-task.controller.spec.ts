@@ -3,6 +3,7 @@ import { ForbiddenException } from '@nestjs/common';
 import { AddressTaskType } from '@prisma/client';
 import { AddressTaskController } from './address-task.controller';
 import { AddressTaskService } from './address-task.service';
+import { CaseTaskCreateGuard } from '../work-scope-permission/case-task-create';
 
 /**
  * ASSIGN-1 — Controller tenant izolasyon davranışı.
@@ -39,7 +40,7 @@ describe('AddressTaskController (ASSIGN-1 tenant isolation)', () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [AddressTaskController],
       providers: [{ provide: AddressTaskService, useValue: mockService }],
-    }).compile();
+    }).overrideGuard(CaseTaskCreateGuard).useValue({ canActivate: () => true }).compile();
 
     controller = module.get<AddressTaskController>(AddressTaskController);
     jest.clearAllMocks();

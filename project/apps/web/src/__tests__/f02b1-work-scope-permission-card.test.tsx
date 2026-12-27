@@ -105,6 +105,20 @@ describe('F02-B-1 — WorkScopePermissionCard', () => {
     expect(mocked.setWorkScopePermission).not.toHaveBeenCalled();
   });
 
+  it('soru 5: "Dosyaya bağlı görev açma" ayrı satırdır; varsayılanı "İzin yok"; kendi anahtarıyla verilir ve geri alınır', async () => {
+    render(<WorkScopePermissionCard personType="staff" personId="s1" formDirty={false} />);
+    const create = (await screen.findByRole('combobox', { name: 'Dosyaya bağlı görev açma izni' })) as HTMLSelectElement;
+    await waitFor(() => expect(create.disabled).toBe(false));
+    expect(create.selectedOptions[0].textContent).toBe('İzin yok');
+    fireEvent.change(create, { target: { value: 'ALLOW' } });
+    await waitFor(() => expect(mocked.setWorkScopePermission).toHaveBeenCalledWith({ personType: 'staff', personId: 's1', key: 'office.case_tasks.create', effect: 'ALLOW' }));
+    expect((await screen.findByRole('status')).textContent).toBe('Dosyaya bağlı görev açma: Görev açabilir');
+    await waitFor(() => expect(create.disabled).toBe(false));
+    fireEvent.change(create, { target: { value: 'DENY' } });
+    await waitFor(() => expect(mocked.setWorkScopePermission).toHaveBeenLastCalledWith({ personType: 'staff', personId: 's1', key: 'office.case_tasks.create', effect: 'DENY' }));
+    expect(screen.getByText(/dosya görünümünü genişletmez/)).toBeTruthy();
+  });
+
   it('USER: hiçbir şey render edilmez ve API çağrılmaz', async () => {
     role = 'USER';
     const { container } = render(<WorkScopePermissionCard personType="lawyer" personId="l1" formDirty={false} />);

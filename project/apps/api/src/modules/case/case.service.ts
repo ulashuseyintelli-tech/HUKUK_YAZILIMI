@@ -121,6 +121,7 @@ import { isTaskViewScopeEnabled, TASK_VIEW_ALL_KEY, taskViewWhereFor } from "../
 import { WorkScopePermissionService } from "../work-scope-permission/work-scope-permission.service";
 import { isCaseViewScopeEnabled } from "./case-view-scope";
 import { CaseViewScopeService, embeddedExpenseScope, requireCaseViewScope } from "./case-view-scope.service";
+import { financeVisibleCaseIds, isClientFinanceHidden } from "../work-scope-permission/client-finance-scope";
 import { caseExpenseTotalsHidden } from "../client-settlement/expense-visibility";
 import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockCaseStatus } from "../case-status/pending-financial-close";
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
@@ -1797,7 +1798,8 @@ export class CaseService {
     // FINAL R01 D05-4: vekâlet durumu bütün alacaklı müvekkillerden, liste için tek sorguyla okunur.
     const hasValidPoa = await loadCasePoaCoverage(this.prisma, tenantId, cases, now);
     // B02-EK-5: masraf ölçüsü müvekkilin dosyalarıyla ortaktır (iptal hariç; tahsil edilen = kayıtlı ödemeler).
-    const expenseSummaryOf = await loadCaseExpenseSummaries(this.prisma, tenantId, cases, expenseScope);
+    const expenseSummaryOf = await loadCaseExpenseSummaries(this.prisma, tenantId, cases, expenseScope,
+      await financeVisibleCaseIds(this.prisma, tenantId, actorUserId, cases.map((c) => c.id)));
     const casesWithExtras = await Promise.all(
       cases.map(async (c) => {
         // Son işlem tarihi
@@ -3871,23 +3873,20 @@ export class CaseService {
       db.caseDocument.count({ where: { caseId } }),
     ]);
 
+    // Y-78 + soru 17 (B): ret aynı; dosyanın bütün masraflarını ve müvekkil mali bilgilerini göremeyen kişiye adet yazılmaz.
+    const financeHidden = (offsetCount > 0 || payoutCount > 0 || manualReversalCount > 0 || expenseRequestCount > 0)
+      && await caseExpenseTotalsHidden(this.prisma, this.caseViewScopeService, tenantId, actorUserId, caseId);
     const blockers: string[] = [];
     if (collectionCount > 0) blockers.push(`${collectionCount} tahsilat (Collection)`);
-    if (offsetCount > 0) blockers.push(`${offsetCount} mahsup (ClientOffset)`);
-    if (payoutCount > 0) blockers.push(`${payoutCount} müvekkil ödemesi (ClientPayout)`);
-    if (manualReversalCount > 0) blockers.push(`${manualReversalCount} manuel reversal kaydı (ClientPayoutManualReversal)`);
+    if (!financeHidden && offsetCount > 0) blockers.push(`${offsetCount} mahsup (ClientOffset)`);
+    if (!financeHidden && payoutCount > 0) blockers.push(`${payoutCount} müvekkil ödemesi (ClientPayout)`);
+    if (!financeHidden && manualReversalCount > 0) blockers.push(`${manualReversalCount} manuel reversal kaydı (ClientPayoutManualReversal)`);
     if (ledgerEntryCount > 0) blockers.push(`${ledgerEntryCount} defter kaydı (LedgerEntry)`);
     if (claimItemCount > 0) blockers.push(`${claimItemCount} alacak kalemi (ClaimItem)`);
     if (dueCount > 0) blockers.push(`${dueCount} vade kaydı (Due)`);
     if (tebligatCount > 0) blockers.push(`${tebligatCount} tebligat (Tebligat)`);
-    if (expenseRequestCount > 0) {
-      // Y-78: ret aynı; bütün masrafları göremeyen kişiye adet yazılmaz.
-      blockers.push(
-        (await caseExpenseTotalsHidden(this.prisma, this.caseViewScopeService, tenantId, actorUserId, caseId))
-          ? 'masraf talebi (ExpenseRequest; adedi masraf görme yetkiniz olmadığı için gösterilmiyor)'
-          : `${expenseRequestCount} masraf talebi (ExpenseRequest)`,
-      );
-    }
+    if (!financeHidden && expenseRequestCount > 0) blockers.push(`${expenseRequestCount} masraf talebi (ExpenseRequest)`);
+    if (financeHidden) blockers.push('müvekkil mali kaydı (türü ve adedi, görme yetkiniz olmadığı için gösterilmiyor)');
     if (taskCount > 0) blockers.push(`${taskCount} görev (Task)`);
     if (decisionLogCount > 0) blockers.push(`${decisionLogCount} karar kaydı (DecisionLog)`);
     if (timelineEntryCount > 0) blockers.push(`${timelineEntryCount} olay kaydı (IcrabotTimelineEntry)`);
@@ -5852,7 +5851,7 @@ export class CaseService {
   /// Çağrıldığı yerler:
   /// - CaseController.getCaseCollections() → GET /cases/:id/collections (dosya detayından tahsilat listesi ve muhasebe/disposition görünürlüğü)
   /// </remarks>
-  async getCaseCollections(tenantId: string, caseId: string) {
+  async getCaseCollections(tenantId: string, caseId: string, actorUserId?: string) {
     const caseExists = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
     });
@@ -5869,6 +5868,8 @@ export class CaseService {
     });
 
     if (collections.length === 0) return collections;
+    // Soru 17 (B): tahsilatın kendisi borçlunun ödemesidir; müvekkile dağıtım durumu ise müvekkil mali verisidir.
+    const financeHidden = await isClientFinanceHidden(this.prisma, tenantId, actorUserId, { cases: { id: caseId } });
 
     const caseDebtorIds = Array.from(
       new Set(collections.map((collection) => collection.caseDebtorId).filter(Boolean) as string[]),
@@ -5897,7 +5898,7 @@ export class CaseService {
         });
     const caseDebtorById = new Map(caseDebtors.map((caseDebtor) => [caseDebtor.id, caseDebtor]));
 
-    const dispositions = await this.prisma.collectionDisposition.findMany({
+    const dispositions = financeHidden ? [] : await this.prisma.collectionDisposition.findMany({
       where: {
         tenantId,
         caseId,
@@ -5934,9 +5935,12 @@ export class CaseService {
             },
           }
         : undefined;
-      const base = debtorFinancialBinding
-        ? { ...collection, debtorFinancialBinding }
-        : collection;
+      const base = {
+        ...collection,
+        ...(debtorFinancialBinding ? { debtorFinancialBinding } : {}),
+        // Dağıtılmamış gibi görünmesin: dosyanın her tahsilatında aynı yazılır, dağıtımın varlığını söylemez.
+        ...(financeHidden ? { accountingDispositionHidden: true } : {}),
+      };
 
       if (!disposition) return base;
 

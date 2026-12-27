@@ -218,6 +218,7 @@ export default function ClientAccountingPage() {
           title="Müvekkile Borç (Net)"
           loading={outstandingQ.isLoading}
           error={outstandingQ.isError}
+          errorText={readRefusalText(outstandingQ.error, 'Yüklenemedi.')}
           fetching={outstandingQ.isFetching}
           value={outstandingQ.data ? formatMoneyString(outstandingQ.data.outstanding, currency) : null}
           note={
@@ -240,6 +241,7 @@ export default function ClientAccountingPage() {
           title="Müvekkilden Talep Edilen Masraf"
           loading={expenseQ.isLoading}
           error={expenseQ.isError}
+          errorText={readRefusalText(expenseQ.error, 'Yüklenemedi.')}
           fetching={expenseQ.isFetching}
           value={expenseQ.data ? formatMoneyString(String(expenseQ.data.totalRequested), EXPENSE_CURRENCY) : null}
           sub={expenseQ.data
@@ -258,6 +260,7 @@ export default function ClientAccountingPage() {
           title="Müvekkilden Tahsil Edilen Masraf"
           loading={expenseQ.isLoading}
           error={expenseQ.isError}
+          errorText={readRefusalText(expenseQ.error, 'Yüklenemedi.')}
           fetching={expenseQ.isFetching}
           value={expenseQ.data ? formatMoneyString(String(expenseQ.data.totalPaid), EXPENSE_CURRENCY) : null}
           note="Müvekkilin ödediği masraf/avans tutarı."
@@ -321,7 +324,7 @@ export default function ClientAccountingPage() {
         {payoutsQ.isError ? (
           <div className="flex items-center gap-2 text-red-600 text-sm py-4">
             <AlertCircle className="w-4 h-4" />
-            <span>Ödemeler yüklenemedi.</span>
+            <span>{readRefusalText(payoutsQ.error, 'Ödemeler yüklenemedi.')}</span>
           </div>
         ) : !payoutsQ.data || payoutsQ.data.items.length === 0 ? (
           <div className="text-sm text-gray-500 py-6 text-center">

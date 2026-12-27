@@ -42,6 +42,8 @@ import { activePoaWindow } from './client-poa-validity';
 import { effectiveClientIdentityNo } from './client-effective-identity';
 import { withClientCaseCounts } from './client-case-membership';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { financeClientIds, withFinanceCases } from '../work-scope-permission/client-finance-scope';
+import { notificationFinanceWhere } from '../work-scope-permission/notification-finance-scope';
 import { clientUpdateBusinessPayload, requireClientUpdateVersion, clientVersionConflict } from './client-update-version';
 import { assertNoMaskedClientWrite } from './client-masked-write-guard';
 import { disableClientPortalAccessInTx } from './client-portal-access-state';
@@ -923,6 +925,8 @@ export class ClientService {
     if (!client) throw new NotFoundException('Client not found');
 
     const deliveryStaleBefore = new Date(Date.now() - CLIENT_INTAKE_DELIVERY_STALE_MS);
+    // Soru 17 (B): mali bildirimin varlığı da yalnız izinli müvekkilde görünür.
+    const financeIds = await financeClientIds(this.prisma, tenantId, actorUserId);
     const [poas, latestSubmission, latestLink, latestNotification, latestTemplateNotification, latestDocumentRequest, latestDeliveryIssue, openTasks] = await Promise.all([
       this.prisma.clientPowerOfAttorney.findMany({
         where: { clientId: id, isActive: true },
@@ -949,7 +953,7 @@ export class ClientService {
         select: { id: true, status: true, expiresAt: true, caseId: true, useCount: true, maxUses: true },
       }),
       this.prisma.clientNotification.findFirst({
-        where: { tenantId, clientId: id },
+        where: { tenantId, clientId: id, ...(financeIds ? { AND: [notificationFinanceWhere(financeIds)] } : {}) },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         select: {
           id: true,
@@ -1470,7 +1474,8 @@ export class ClientService {
     tenantId: string, clientId: string, actorUserId: string | undefined, take: number, cursor: ClientTimelineCursor | null,
   ): Promise<DisclosureTimelineEvent[]> {
     if (f03.limited) return [];
-    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId ?? '');
+    const caseFilter = await withFinanceCases(this.prisma, tenantId, actorUserId,
+      await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId ?? ''));
     const read = async (field: 'createdAt' | 'publishedAt' | 'reversedAt' | 'cancelledAt', status: DisclosureTimelineEvent['status']) => {
       const rows = await this.prisma.clientFinancialDisclosureVersion.findMany({
         where: {

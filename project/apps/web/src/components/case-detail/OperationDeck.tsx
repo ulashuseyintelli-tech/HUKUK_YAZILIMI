@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { CASE_TASK_DECK_TYPE } from "@/lib/case-task-deck";
+import { CASE_TASK_CREATE_DENIED } from "@/lib/case-task-create-permission";
 import { ViewScopeBadge } from "@/components/scope/ViewScopeBadge";
 import { collectionFinanceTotalCurrencies, splitCollectionFinanceTotals } from "@/lib/collection-allocation-hold";
 import { resolveFinanceSourceView, type FinanceSourceStatus } from "@/lib/operation-deck-finance-sources";
@@ -312,6 +313,8 @@ interface OperationDeckProps {
   onAddClientRequest?: (type: ClientRequest['type']) => void;
   onCompleteRequest?: (requestId: string) => void;
   caseTasksUnavailable?: boolean;
+  /** Sunucu "dosyaya bağlı görev açma iznin yok" dedi: düğmelerin yerine nedeni yazılır. */
+  caseTaskCreateDenied?: boolean;
   onAddTask?: () => void;
   onOpenChat?: () => void;
   onTaskAction?: (taskId: string, action: "complete" | "cancel") => void;
@@ -526,6 +529,7 @@ export function OperationDeck({
   onAddClientRequest,
   onCompleteRequest,
   caseTasksUnavailable,
+  caseTaskCreateDenied,
   onAddTask,
   onOpenChat,
   onTaskAction,
@@ -1288,6 +1292,8 @@ export function OperationDeck({
                   <p className="text-sm">Bekleyen iş yok</p>
                 </div>
               )}
+
+              {caseTaskCreateDenied && <p role="note" className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-xs text-amber-800">{CASE_TASK_CREATE_DENIED}</p>}
 
               {/* Görev Ekle */}
               {onAddTask && (

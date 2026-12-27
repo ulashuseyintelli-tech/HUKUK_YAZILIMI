@@ -70,7 +70,7 @@ export function CaseFinanceCard({ kind, context, refreshKey = 0 }: {
       } catch (error) {
         // Görme izni yoksa neden arıza olarak değil bilgi olarak gösterilir; tutar hiçbir durumda gösterilmez.
         const { code, message } = toActionError(error, 'Mali kaynak okunamadı.');
-        if (!cancelled) setView({ key, error: !code?.startsWith('EXPENSE_VIEW_SCOPE'), message });
+        if (!cancelled) setView({ key, error: code !== 'CLIENT_FINANCE_SCOPE_DENIED' && !code?.startsWith('EXPENSE_VIEW_SCOPE'), message });
       }
     };
     void run();

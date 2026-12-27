@@ -7,7 +7,7 @@ type WriteRequest = {
   method?: string;
   user?: { id?: unknown; tenantId?: unknown };
   params?: Record<string, string | undefined>;
-  body?: { caseId?: unknown } | null;
+  body?: { caseId?: unknown; clientId?: unknown } | null;
 };
 const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 
@@ -48,7 +48,7 @@ export class ExpenseWriteScopeGuard implements CanActivate {
     if (requestId !== undefined) {
       await this.expenses.assertRequestInWriteScope(tenantId, requestId, actorUserId);
     } else {
-      await this.expenses.assertCaseInWriteScope(tenantId, request.params?.caseId ?? request.body?.caseId, actorUserId);
+      await this.expenses.assertCaseInWriteScope(tenantId, request.params?.caseId ?? request.body?.caseId, actorUserId, request.body?.clientId);
     }
     return true;
   }

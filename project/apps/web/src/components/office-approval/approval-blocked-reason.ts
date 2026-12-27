@@ -40,6 +40,11 @@ export const APPROVAL_BLOCKED_TEXT = {
     reason: 'Onay yetkisi olan avukat var, ancak hiçbiri dosyanın bütün masraflarını göremiyor; karar için onaycının düzeltmenin tutarlarını görmesi gerekir.',
     solution: 'Onaycıyı dosyaya ekleyin (dosya ekranında "Dosya Ekibi") ya da ADMIN hesabıyla Büro Ayarları ekranında (Avukatlar) onaycının kartında "Büro Geneli Görünüm İzinleri" bölümünden "Masraflar" için büro geneli izni verin. Talep bekler; izin verilince karara açılır.',
   },
+  NO_APPROVER_WITH_CLIENT_FINANCE_ACCESS: {
+    title: 'Müvekkil mali bilgisini görebilen onaycı yok',
+    reason: 'Onay yetkisi olan avukat var, ancak hiçbirinin bu talepteki müvekkil mali bilgilerinin tamamını görme izni yok; karar için bu izin gerekir.',
+    solution: 'ADMIN hesabıyla Büro Ayarları ekranında (Avukatlar) onaycının kartında "Müvekkil Mali Bilgileri" bölümünden ilgili müvekkil için izin verin. Talep bekler; izin verilince karara açılır.',
+  },
   APPROVAL_CASE_NOT_FOUND: {
     title: 'Talep karara kapalı',
     reason: 'Talebin bağlı olduğu dosya ya da kayıt bulunamıyor; bu talep hiçbir izinle karara açılmaz.',

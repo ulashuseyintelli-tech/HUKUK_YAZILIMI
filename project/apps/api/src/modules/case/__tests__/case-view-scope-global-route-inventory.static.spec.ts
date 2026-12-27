@@ -1,7 +1,8 @@
-import { readFileSync, readdirSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import * as ts from "typescript";
 import { CASE_RELATED_CONTROLLERS, RouteClass, RouteEntry, UNREGISTERED_ICRABOT_CONTROLLERS, UNRELATED_CONTROLLERS } from "./case-view-scope-route-inventory.data";
+import { controllerFiles, MODULES_DIR, parseController, type ParsedRoute, parsed, serviceMethodBody, SRC_DIR, walk } from "./controller-route-parser";
 
 /**
  * F02 P3 (owner kararları 09.11.2026) — dosya görünüm kapsamı BÜTÜN-CONTROLLER rota envanteri (fail-closed, kaynak taraması).
@@ -21,8 +22,6 @@ import { CASE_RELATED_CONTROLLERS, RouteClass, RouteEntry, UNREGISTERED_ICRABOT_
  *  6. Yazım uçları (K-EK-09, owner 23.12.2026: yazma her zaman dosya kapsamı + işlem yetkisi ister) aynı sınıfları alır; ayrı "yazım" sınıfı
  *     yoktur. DOSYA_DISI denen yazım ucu dosya kimliği okumaz; yolunda dosya kimliği taşıyan yazım ucu ya kapılıdır ya da başka kapısını adıyla yazar.
  */
-const MODULES_DIR = resolve(__dirname, "../..");
-const SRC_DIR = resolve(MODULES_DIR, "..");
 
 /** Karar satırı başına kapısı henüz olmayan okuma sayısı (bu dilimden sonra). Envanter kapanışında boş nesne olur. */
 const EXPECTED_OPEN: Record<string, number> = {};
@@ -31,101 +30,13 @@ const EXPECTED_OPEN: Record<string, number> = {};
 const INNER_MARKERS = ["caseService.findAll", "findOneVisible", "assertCaseVisible", "isArtifactVisible", "findOneForActor", "caseRowFilter", "recordCaseVisible", "assertAllClientCasesVisible", "this.caseFilter(", "visibleCaseIds", "isCaseVisible", "caseVisibility("];
 /** `servis-dosyası::yöntem` biçimindeki notta, yöntemin gövdesinde bulunması gereken kapsam çağrılarından en az biri. */
 // `debtorViewScope` (DebtorService) ve `getDebtorsForExport` (ExportImportService) kendi içinde caseRowFilter kullanan ortak süzgeçlerdir (FINAL R04 8-A); davranışları HTTP testiyle ölçülür.
-const SERVICE_SCOPE_CALLS = /requireCaseViewScope\(|caseRowFilter\(|visibleCaseIds\(|assertCaseVisible\(|isCaseVisible\(|viewScopeWhere\(|maskHiddenCases\(|debtorViewScope\(|getDebtorsForExport\(/;
+const SERVICE_SCOPE_CALLS = /requireCaseViewScope\(|caseRowFilter\(|visibleCaseIds\(|assertCaseVisible\(|isCaseVisible\(|viewScopeWhere\(|this\.readAccess\(|maskHiddenCases\(|debtorViewScope\(|getDebtorsForExport\(/;
 const SERVICE_NOTE = /^([\w./-]+\.ts)::(\w+)$/;
 
-/** Servis dosyasındaki bir yöntemin gövdesi (aynı girintideki bir sonraki üye bildirimine kadar); bulunamazsa boş dize. */
-function serviceMethodBody(file: string, method: string): string {
-  const lines = readFileSync(join(MODULES_DIR, file), "utf8").split(/\r?\n/);
-  const start = lines.findIndex((l) => new RegExp(`^  (?:public |private |protected )?(?:async )?${method}\\s*(?:<[^>]*>)?\\(`).test(l));
-  if (start < 0) return "";
-  let end = lines.length;
-  for (let i = start + 1; i < lines.length; i++) {
-    if (/^  \}\s*$/.test(lines[i])) {
-      end = i + 1;
-      break;
-    }
-  }
-  return lines.slice(start, end).join("\n");
-}
 const GATE_DECORATOR = /CaseViewScoped\(|ClientTotalViewScoped\(|CaseViewScopedBy\(|CaseViewScopedByObject\(|CaseViewScopeGuard|CaseObjectViewScopeGuard|DebtorCaseViewScoped\(/;
 const CASE_KEYED_PATH = /:caseId\b|:caseDebtorId\b|\/cases?(\/|$)/;
 const CLASSES: RouteClass[] = ["KAPILI", "KAPILI_ICERDE", "BASKA_KAPI", "ISTISNA", "DOSYA_DISI", "ACIK"];
 
-type ParsedRoute = { key: string; verb: string; path: string; decorators: string; segment: string };
-
-function walk(dir: string, out: string[] = []): string[] {
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    if (statSync(full).isDirectory()) {
-      if (name === "__tests__" || name === "node_modules") continue;
-      walk(full, out);
-    } else if (name.endsWith(".ts") && !name.endsWith(".spec.ts") && !name.endsWith(".d.ts")) out.push(full);
-  }
-  return out;
-}
-
-function literal(arg: string): string {
-  const s = arg.trim();
-  const quoted = /^['"`](.*?)['"`]$/.exec(s);
-  if (quoted) return quoted[1];
-  const path = /path\s*:\s*['"`](.*?)['"`]/.exec(s);
-  if (path) return path[1];
-  return s === "" ? "" : `<${s.replace(/\s+/g, " ").slice(0, 60)}>`;
-}
-
-const joinPath = (...parts: string[]) => "/" + parts.map((p) => p.replace(/^\/+|\/+$/g, "")).filter(Boolean).join("/");
-
-/** Rota dekoratörlerini kaynaktan çıkarır: fiil + tam yol + rota dekoratör bloğu + handler gövdesi (bir sonraki rotaya kadar). */
-function parseController(source: string): ParsedRoute[] {
-  const lines = source.split(/\r?\n/);
-  const controllers: Array<{ line: number; prefix: string }> = [];
-  const marks: Array<{ line: number; verb: string; sub: string }> = [];
-  lines.forEach((ln, i) => {
-    if (/^\s*@Controller\(/.test(ln)) {
-      const m = /@Controller\(\s*([\s\S]*?)\s*\)/.exec(lines.slice(i, i + 6).join("\n"));
-      controllers.push({ line: i, prefix: literal(m ? m[1] : "") });
-    }
-    let m = /^\s*@(Get|Post|Put|Patch|Delete|All|Sse)\(\s*(.*?)\s*\)\s*$/.exec(ln);
-    if (!m && /^\s*@(Get|Post|Put|Patch|Delete|All|Sse)\(/.test(ln)) {
-      m = /^@(Get|Post|Put|Patch|Delete|All|Sse)\(\s*(.*?)\s*\)/.exec(lines.slice(i, i + 4).map((l) => l.trim()).join(" "));
-    }
-    if (m) marks.push({ line: i, verb: m[1].toUpperCase(), sub: literal(m[2]) });
-  });
-  const blockStart = (i: number) => {
-    let s = i;
-    while (s > 0) {
-      const prev = lines[s - 1].trim();
-      if (prev === "}" || prev.endsWith("{") || prev.endsWith(";")) break;
-      s--;
-    }
-    return s;
-  };
-  return marks.map((mark, idx) => {
-    const start = blockStart(mark.line);
-    // Aynı dosyadaki sonraki controller sınıfı, önceki sınıfın son rotasının gövdesi sayılmaz.
-    const nextClass = controllers.find((c) => c.line > mark.line);
-    const end = Math.min(idx + 1 < marks.length ? blockStart(marks[idx + 1].line) : lines.length, nextClass ? nextClass.line : lines.length);
-    let signatureEnd = mark.line + 1;
-    for (let q = mark.line + 1; q < Math.min(mark.line + 40, lines.length); q++) {
-      signatureEnd = q;
-      if (lines[q].trimEnd().endsWith("{")) break;
-    }
-    const owner = [...controllers].reverse().find((c) => c.line <= mark.line) ?? controllers[0];
-    const path = joinPath(owner?.prefix ?? "", mark.sub);
-    return {
-      key: `${mark.verb} ${path}`,
-      verb: mark.verb,
-      path,
-      decorators: lines.slice(start, signatureEnd + 1).filter((l) => l.trim().startsWith("@")).join("\n"),
-      segment: lines.slice(start, end).join("\n"),
-    };
-  });
-}
-
-const toKey = (file: string) => relative(MODULES_DIR, file).replace(/\\/g, "/");
-const controllerFiles = walk(SRC_DIR).filter((file) => /^\s*@Controller\(/m.test(readFileSync(file, "utf8")));
-const parsed: Record<string, ParsedRoute[]> = Object.fromEntries(controllerFiles.map((file) => [toKey(file), parseController(readFileSync(file, "utf8"))]));
 const routesOf = (file: string) => parsed[file] ?? [];
 /** Dosya kimliği: yol değişkeni, handler metnindeki alan ya da gövde tipinin (iç içe tipler dâhil) alanı. Açıklama satırları sayılmaz. */
 const CASE_ID_PARAM = /:(caseId|caseDebtorId)\b/;

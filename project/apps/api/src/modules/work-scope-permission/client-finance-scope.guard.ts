@@ -1,0 +1,67 @@
+import { applyDecorators, CanActivate, ExecutionContext, ForbiddenException, Injectable, Optional, SetMetadata, UseGuards } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import type { Prisma } from '@prisma/client';
+import { PrismaService } from '../../prisma/prisma.service';
+import { assertClientFinanceVisible, CLIENT_FINANCE_SCOPE_DENIED, type FinanceSubject, isClientFinanceScopeEnabled } from './client-finance-scope';
+
+type Db = Prisma.TransactionClient;
+type Resolver = (db: Db, tenantId: string, id: string) => Promise<FinanceSubject | null>;
+const ofCase = (row: { caseId: string } | null): FinanceSubject | null => row && { cases: { id: row.caseId } };
+const ofParty = async (db: Db, tenantId: string, caseClientId: string | undefined): Promise<FinanceSubject | null> => {
+  const party = caseClientId ? await db.caseClient.findFirst({ where: { id: caseClientId, case: { tenantId } }, select: { clientId: true } }) : null;
+  return party && { clientIds: [party.clientId] };
+};
+
+/**
+ * Uçtaki kimlikten mali ilgililer. Dağıtım, ödeme ve mali bildirim kayıtları dosyanın tahsilat toplamını taşır: müvekkili tek olsa da
+ * dosyanın BÜTÜN müvekkilleri aranır. Ücret sözleşmesi yalnız kendi müvekkilinindir.
+ */
+export const CLIENT_FINANCE_SUBJECTS = {
+  client: async (_db, _tenantId, id) => ({ clientIds: [id] }),
+  case: async (_db, _tenantId, id) => ({ cases: { id } }),
+  caseClient: ofParty,
+  caseFeeAgreement: async (db, tenantId, id) =>
+    ofParty(db, tenantId, (await db.caseFeeAgreement.findFirst({ where: { id, tenantId }, select: { caseClientId: true } }))?.caseClientId),
+  clientOffset: async (db, tenantId, id) => {
+    const row = await db.clientOffset.findFirst({ where: { id, tenantId }, select: { clientId: true } });
+    return row && { clientIds: [row.clientId] };
+  },
+  collectionDisposition: async (db, tenantId, id) => ofCase(await db.collectionDisposition.findFirst({ where: { id, tenantId }, select: { caseId: true } })),
+  clientPayoutManualReversal: async (db, tenantId, id) => ofCase(await db.clientPayoutManualReversal.findFirst({ where: { id, tenantId }, select: { caseId: true } })),
+  clientApproval: async (db, tenantId, id) => ofCase(await db.clientApprovalRequest.findFirst({ where: { id, tenantId }, select: { caseId: true } })),
+  disclosureVersion: async (db, tenantId, id) =>
+    ofCase((await db.clientFinancialDisclosureVersion.findFirst({ where: { id, tenantId }, select: { disclosure: { select: { caseId: true } } } }))?.disclosure ?? null),
+} satisfies Record<string, Resolver>;
+export type ClientFinanceSubjectKind = keyof typeof CLIENT_FINANCE_SUBJECTS;
+
+export const CLIENT_FINANCE_SCOPE_META = 'r06c:clientFinanceScope';
+type Meta = { kind: ClientFinanceSubjectKind; param: string; from: 'params' | 'query' | 'body' };
+
+/**
+ * Soru 17 (B) — kendi süzgeci olmayan mali uçların kapısı. Kural `client-finance-scope.ts`'tedir. Dosya kapsamı dekoratörünün ÜSTÜNE
+ * yazılır: önce kapsam (kapsam dışı dosya kendi 404'ünü alır), sonra mali izin. Kayıttan çözülen türde bulunamayan kayıt ile izinsiz
+ * kayıt AYNI 403'ü alır; dosya ve müvekkil kimliği kişinin zaten gördüğü kayıtlardır.
+ */
+@Injectable()
+export class ClientFinanceScopeGuard implements CanActivate {
+  constructor(@Optional() private readonly prisma?: PrismaService, @Optional() private readonly reflector?: Reflector) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    if (!isClientFinanceScopeEnabled()) return true;
+    const meta = this.reflector?.get<Meta>(CLIENT_FINANCE_SCOPE_META, context.getHandler());
+    const req = context.switchToHttp().getRequest();
+    const id = meta && req[meta.from]?.[meta.param];
+    const tenantId = req.user?.tenantId;
+    const subject = this.prisma && meta && tenantId && typeof id === 'string' && id
+      ? await (CLIENT_FINANCE_SUBJECTS[meta.kind] as Resolver)(this.prisma, tenantId, id) : null;
+    if (!subject) throw new ForbiddenException(CLIENT_FINANCE_SCOPE_DENIED);
+    await assertClientFinanceVisible(this.prisma, tenantId, req.user?.id, subject);
+    return true;
+  }
+}
+
+/** Ör. `@ClientFinanceScoped('case', 'caseId')`, `@ClientFinanceScoped('collectionDisposition', 'id')`. */
+export function ClientFinanceScoped(kind: ClientFinanceSubjectKind, param: string, from: Meta['from'] = 'params') {
+  const meta: Meta = { kind, param, from };
+  return applyDecorators(SetMetadata(CLIENT_FINANCE_SCOPE_META, meta), UseGuards(ClientFinanceScopeGuard));
+}

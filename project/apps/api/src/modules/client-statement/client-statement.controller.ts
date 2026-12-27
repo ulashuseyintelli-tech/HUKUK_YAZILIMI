@@ -18,8 +18,9 @@ import {
 import { CaseViewScoped, ClientTotalViewScoped } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { assertStatementExpensesVisible } from '../client-settlement/expense-visibility';
-import { isExpenseViewScopeEnabled } from '../expense-request/expense-view-scope';
+import { isExpenseReadScoped } from '../expense-request/expense-view-scope';
 import { PrismaService } from '../../prisma/prisma.service';
+import { assertClientFinanceVisible, financeClientIds } from '../work-scope-permission/client-finance-scope';
 
 interface AuthRequest extends Request {
   user: { id: string; tenantId: string; role: string };
@@ -71,7 +72,7 @@ export class ClientStatementController {
 
   /** Kendi kimliğiyle yazılan ekstre: iki bayrak da kapalıyken ek sorgu yok; var olmayan ekstreyi servis aynı 404 ile karşılar. */
   private async assertStatementWritable(req: AuthRequest, id: string): Promise<void> {
-    if (requireCaseViewScope(this.caseViewScope) || isExpenseViewScopeEnabled()) await this.assertStatementVisible(req, await this.service.findOne(req.user.tenantId, id));
+    if (requireCaseViewScope(this.caseViewScope) || isExpenseReadScoped()) await this.assertStatementVisible(req, await this.service.findOne(req.user.tenantId, id));
   }
 
   /**
@@ -86,7 +87,12 @@ export class ClientStatementController {
     await this.assertCanRunManualDelivery(req.user.id, req.user.tenantId, req.user.role);
     // KAPSAM aktörün tenant'ından TÜRETİLİR — istekten DEĞİL. Boş scope (tüm tenant) ASLA geçmez.
     const result = await this.monthlyDelivery.runMonthlyDelivery(new Date(), { tenantId: req.user.tenantId });
-    return { record: 'CLIENT_STATEMENT_MONTHLY_DELIVERY_MANUAL_RUN', tenantId: req.user.tenantId, result };
+    // Soru 17 (B): koşu büronun işidir ve izinle daralmaz; müvekkil satırları yalnız izinli müvekkilde kişiye döner.
+    const ids = await financeClientIds(this.prisma, req.user.tenantId, req.user.id);
+    return {
+      record: 'CLIENT_STATEMENT_MONTHLY_DELIVERY_MANUAL_RUN', tenantId: req.user.tenantId,
+      result: ids ? { ...result, targets: result.targets.filter((target) => ids.includes(target.clientId)) } : result,
+    };
   }
 
   /** Existing monthly execution authority, further bounded to a persisted delivery and canonical Client relation. */
@@ -211,6 +217,8 @@ export class ClientStatementController {
   @Get('review/affected')
   async listAffected(@Req() req: AuthRequest, @Query('clientId') clientId?: string) {
     if (!this.review) throw new Error('ClientStatementReviewService yapılandırılmamış');
+    // Soru 17 (B): müvekkile daraltan istek, gizli ekstrenin varlığını `incomplete` ile açmaz.
+    if (clientId) await assertClientFinanceVisible(this.prisma, req.user.tenantId, req.user.id, { clientIds: [clientId] });
     const found = await this.review.list(req.user.tenantId, req.user.id, clientId);
     const items: typeof found = [];
     for (const item of found) {

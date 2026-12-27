@@ -399,6 +399,9 @@ src/common/__tests__/w3-f03-scheduler-timezone-runtime.db-gated.integration.spec
 src/common/__tests__/f03-restricted-role.http.db-gated.integration.spec.ts
 #   Karar 5: kisitli rolde dosyaya bagli gorev acma / durum degistirme ile dosya degisikliginin sirasi, iki yonde.
 src/modules/task/__tests__/task-case-order-f03-restricted-role.http.db-gated.integration.spec.ts
+#   Soru 5: kisitli rolde gorev acma izninin verilmesi; ek veritabani hakki yoksa kapali kalir, yalniz bu anahtar yazilir.
+src/modules/work-scope-permission/__tests__/case-task-permission-f03-restricted-role.http.db-gated.integration.spec.ts
+src/modules/work-scope-permission/__tests__/client-finance-scope-f03-restricted-role.http.db-gated.integration.spec.ts
 #   Y-38: kisitli rolle masraf gorunumu 200; okunamayan gonderim / geri alma bilgisi acik alanla.
 src/modules/expense-request/__tests__/expense-view-f03-restricted-role.http.db-gated.integration.spec.ts
 #   K-EK-13: scripts/f03-guard-v1.sql gercek PostgreSQL'de; kurulan islev F03 paketindekiyle ayni, eksikse acilis reddi.
@@ -626,6 +629,7 @@ src/modules/uyap/__tests__/uyap-submit-runtime-authz.http.db-gated.integration.s
 src/modules/uyap/__tests__/uyap-case-scope.http.db-gated.integration.spec.ts
 src/modules/portal/__tests__/portal-document-transitions.db-gated.integration.spec.ts
 src/modules/client-notification/__tests__/notification-history-permission.http.db-gated.integration.spec.ts
+src/modules/work-scope-permission/__tests__/client-finance-scope.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/work-scope-permission.http.db-gated.integration.spec.ts
 src/modules/client-notification/__tests__/notification-history-access.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-internal-read.http.db-gated.integration.spec.ts
