@@ -1,4 +1,4 @@
-import { IsString, IsEnum, IsOptional, IsArray, ValidateNested, IsNumber, IsBoolean } from 'class-validator';
+import { IsString, IsEnum, IsOptional, IsArray, ValidateNested, IsNumber, IsBoolean, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export enum UyapQueryType {
@@ -109,6 +109,16 @@ export class UpdateUyapQueryResponseDto {
   @ValidateNested({ each: true })
   @Type(() => AddressFromQueryDto)
   addresses?: AddressFromQueryDto[];
+
+  /** Yanıtta yazan kaynak sistem ve sorgu tarihi (YYYY-AA-GG); yalnız nüfus adres yanıtında kullanılır (soru 24-B) */
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  registrySource?: string;
+
+  @IsOptional()
+  @IsString()
+  registryQueriedAt?: string;
 }
 
 export class ProcessQueryAddressesDto {

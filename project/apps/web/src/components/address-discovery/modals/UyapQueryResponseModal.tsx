@@ -4,14 +4,15 @@ import { useRef, useState } from 'react';
 import { Button, Spinner } from '@hukuk/ui';
 import { 
   Database, 
-  Plus, 
-  Trash2, 
   CheckCircle2, 
   XCircle,
   AlertTriangle,
   X
 } from 'lucide-react';
-import { api, UyapQueryDTO, AddressFromQueryDTO, AddressNoticeDTO } from '@/lib/api';
+import { api, UyapQueryDTO, AddressFromQueryDTO, AddressNoticeDTO, RegistryDecisionDTO } from '@/lib/api';
+import { EMPTY_REGISTRY_EVIDENCE, RegistryEvidenceFields, enteredEvidence } from './RegistryEvidenceFields';
+import { ResponseAddressFields } from './ResponseAddressFields';
+import { ResponseOutcome } from './ResponseOutcome';
 
 interface UyapQueryResponseModalProps {
   open: boolean;
@@ -31,10 +32,13 @@ export function UyapQueryResponseModal({
   const [status, setStatus] = useState<ResponseStatus>('COMPLETED');
   const [errorMessage, setErrorMessage] = useState('');
   const [addresses, setAddresses] = useState<AddressFromQueryDTO[]>([]);
+  const [evidence, setEvidence] = useState(EMPTY_REGISTRY_EVIDENCE);
   const [submitting, setSubmitting] = useState(false);
   const sendingRef = useRef(false); // çift tıklama ikinci istek göndermez
   // Sonuç kaydedildi ama bazı adresler doğrulanmadı: nedenleri kullanıcı kapatana kadar görünür.
   const [notices, setNotices] = useState<AddressNoticeDTO[]>([]);
+  const [decision, setDecision] = useState<RegistryDecisionDTO>(); // soru 24-B: karar yazıldı ya da neden yazılmadı
+  const recordedWithNotes = notices.length > 0 || !!decision;
 
   const finish = () => {
     onSuccess?.();
@@ -42,25 +46,8 @@ export function UyapQueryResponseModal({
   };
   const close = () => {
     if (submitting) return; // kayıt sürerken kapanırsa doğrulanmama nedeni görülmez
-    if (notices.length > 0) finish();
+    if (recordedWithNotes) finish();
     else onClose();
-  };
-
-  const addAddress = () => {
-    setAddresses([
-      ...addresses,
-      { fullAddress: '', city: '', district: '' },
-    ]);
-  };
-
-  const removeAddress = (index: number) => {
-    setAddresses(addresses.filter((_, i) => i !== index));
-  };
-
-  const updateAddress = (index: number, field: keyof AddressFromQueryDTO, value: string) => {
-    const updated = [...addresses];
-    updated[index] = { ...updated[index], [field]: value };
-    setAddresses(updated);
   };
 
   const handleSubmit = async () => {
@@ -69,17 +56,22 @@ export function UyapQueryResponseModal({
     try {
       setSubmitting(true);
       const validAddresses = addresses.filter(a => a.fullAddress.trim());
+      const sentEvidence = enteredEvidence(evidence);
       
       // Sunucu sonucu ve adresleri tek işlemde kaydeder; adresler ikinci kez gönderilmez (R03D-09)
       const recorded = await api.recordUyapQueryResponse(query.id, {
         status,
         errorMessage: status === 'FAILED' ? errorMessage : undefined,
         addresses: status === 'COMPLETED' ? validAddresses : undefined,
+        ...(status === 'COMPLETED' && query.registryEvidence ? sentEvidence : {}),
       });
       
       // Liste yenilemesi pencereyi kaldırabildiği için bildirim varken kapanışa bırakılır.
-      if (recorded.addressNotices?.length) setNotices(recorded.addressNotices);
-      else finish();
+      const shown = recorded.registryDecision?.applied || Object.keys(sentEvidence).length ? recorded.registryDecision : undefined;
+      if (recorded.addressNotices?.length || shown) {
+        setNotices(recorded.addressNotices ?? []);
+        setDecision(shown);
+      } else finish();
     } catch (error: any) {
       alert(error.message || 'Sonuç kaydedilemedi');
     } finally {
@@ -106,21 +98,8 @@ export function UyapQueryResponseModal({
             </button>
           </div>
 
-          {notices.length > 0 ? (
-            <>
-              <div role="status" className="p-4 overflow-y-auto max-h-[60vh] space-y-3 text-sm">
-                <p className="font-medium">Sorgu sonucu kaydedildi. Aşağıdaki adresler doğrulanmış sayılmadı:</p>
-                {notices.map((notice, index) => (
-                  <div key={index} className="p-3 border border-amber-200 bg-amber-50 rounded-lg text-amber-900">
-                    <p className="font-medium break-words">{notice.address}</p>
-                    <p>{notice.message}</p>
-                  </div>
-                ))}
-              </div>
-              <div className="flex justify-end p-4 border-t bg-gray-50">
-                <Button onClick={finish}>Tamam</Button>
-              </div>
-            </>
+          {recordedWithNotes ? (
+            <ResponseOutcome notices={notices} decision={decision} onDone={finish} />
           ) : (
           <>
           <div className="p-4 overflow-y-auto max-h-[60vh] space-y-4">
@@ -187,64 +166,8 @@ export function UyapQueryResponseModal({
                 {query.addressNotice && (
                   <p className="p-3 text-sm rounded-lg border border-amber-200 bg-amber-50 text-amber-900">{query.addressNotice}</p>
                 )}
-                <div className="flex items-center justify-between">
-                  <label className="text-sm font-medium">Bulunan Adresler</label>
-                  <Button type="button" variant="outline" size="sm" onClick={addAddress}>
-                    <Plus className="w-4 h-4 mr-1" />
-                    Adres Ekle
-                  </Button>
-                </div>
-
-                {addresses.length === 0 ? (
-                  <p className="text-sm text-gray-500 text-center py-4 bg-gray-50 rounded-lg">
-                    Henüz adres eklenmedi. "Adres Ekle" butonuna tıklayın.
-                  </p>
-                ) : (
-                  <div className="space-y-3">
-                    {addresses.map((addr, index) => (
-                      <div key={index} className="p-3 border rounded-lg space-y-3">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-medium px-2 py-1 bg-gray-100 rounded">
-                            Adres {index + 1}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => removeAddress(index)}
-                            className="p-1 hover:bg-red-50 rounded text-red-500"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                        
-                        <div className="space-y-2">
-                          <textarea
-                            value={addr.fullAddress}
-                            onChange={(e) => updateAddress(index, 'fullAddress', e.target.value)}
-                            placeholder="Tam adres..."
-                            rows={2}
-                            className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 resize-none"
-                          />
-                          <div className="grid grid-cols-2 gap-2">
-                            <input
-                              type="text"
-                              value={addr.city || ''}
-                              onChange={(e) => updateAddress(index, 'city', e.target.value)}
-                              placeholder="İl"
-                              className="px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                            />
-                            <input
-                              type="text"
-                              value={addr.district || ''}
-                              onChange={(e) => updateAddress(index, 'district', e.target.value)}
-                              placeholder="İlçe"
-                              className="px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                {query.registryEvidence && <RegistryEvidenceFields notice={query.registryEvidence} value={evidence} onChange={setEvidence} />}
+                <ResponseAddressFields addresses={addresses} onChange={setAddresses} />
               </div>
             )}
           </div>
