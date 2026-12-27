@@ -8,10 +8,12 @@
  *   --only=LEGAL_3095[,TTK_1530,...]   yalnız verilen türler
  *   --tenant-slug=<kiracı>             yalnız o kiracının bürosu (bulunamazsa çıkış 1)
  *   --gozlem-dosyasi=<yol.json>        resmî sayfadan elle doğrulanmış yeni gözlemi ekler (biçim: rates/manual-rate-observation.ts)
+ *   --gerekce="..." --yapan="..."      yazmanın nedeni ve yazan kişi; --yaz ve --duzelt için zorunlu, oran geçmişine yazılır
  *   --yaz                              yalnız EKSİK dönemleri ekler; eski satırla örtüşen döneme dokunmaz, bildirir
- *   --duzelt --gerekce="..."           yanlış / doğrulanmamış eski satırla örtüşen dönemleri YENİ satırla yazar, eski satırı
+ *   --duzelt                           yanlış / doğrulanmamış eski satırla örtüşen dönemleri YENİ satırla yazar, eski satırı
  *                                      "yerine geçildi" diye işaretler (oranı ve dönemi aynen kalır); hepsi geçmişe yazılır
- * --yaz ve --duzelt için --tenant-slug ya da --butun-burolar açıkça verilmelidir. Bilinmeyen seçenek → çıkış 1, yazma yok.
+ * --yaz ve --duzelt için --tenant-slug ya da --butun-burolar açıkça verilmelidir. Etkin olmayan (askıdaki, kapanan) büroya
+ * yazılmaz, atlandığı bildirilir. Bilinmeyen seçenek → çıkış 1, yazma yok.
  *
  * Oran değeri bu dosyada YOKTUR; tek kaynak src/modules/interest-engine/rates/verified-rate-catalog.ts.
  *
@@ -46,6 +48,7 @@ export interface RateToolOptions {
   write: boolean;
   correct: boolean;
   reason?: string;
+  actor?: string;
   observationFile?: string;
 }
 
@@ -63,10 +66,11 @@ export function parseArgs(argv: readonly string[]): RateToolOptions {
       const unknown = requested.filter((type) => !(RATE_TYPES as readonly string[]).includes(type));
       if (requested.length === 0 || unknown.length > 0) throw new Error(`Bilinmeyen oran türü: ${unknown.join(', ') || '(boş)'}. Geçerli: ${RATE_TYPES.join(', ')}`);
       options.only = RATE_TYPES.filter((type) => requested.includes(type));
-    } else if (['--tenant-slug', '--gerekce', '--gozlem-dosyasi'].includes(name)) {
+    } else if (['--tenant-slug', '--gerekce', '--yapan', '--gozlem-dosyasi'].includes(name)) {
       if (!value) throw new Error(`${name} boş olamaz`);
       if (name === '--tenant-slug') options.tenantSlug = value;
       else if (name === '--gerekce') options.reason = value;
+      else if (name === '--yapan') options.actor = value;
       else options.observationFile = value;
     } else throw new Error(`Bilinmeyen seçenek: ${arg}`);
   }
@@ -74,7 +78,8 @@ export function parseArgs(argv: readonly string[]): RateToolOptions {
   if ((options.write || options.correct) && !options.tenantSlug && !options.allOffices) {
     throw new Error('Yazma için büro açıkça seçilmelidir: --tenant-slug=<kiracı> ya da --butun-burolar');
   }
-  if (options.correct && !options.reason) throw new Error('--duzelt için --gerekce="..." gerekir');
+  if ((options.write || options.correct) && !options.reason) throw new Error('Yazma için --gerekce="..." gerekir');
+  if ((options.write || options.correct) && !options.actor) throw new Error('Yazma için --yapan="ad soyad" gerekir');
   return options;
 }
 
@@ -101,7 +106,7 @@ export async function runRateTool(prisma: PrismaClient, options: RateToolOptions
     : REPOSITORY_OBSERVATIONS;
   const offices = await prisma.office.findMany({
     where: options.tenantSlug ? { tenant: { slug: options.tenantSlug } } : undefined,
-    select: { id: true, name: true },
+    select: { id: true, name: true, tenant: { select: { lifecycle: true } } },
     orderBy: { id: 'asc' },
   });
   if (offices.length === 0) throw new Error(options.tenantSlug ? `Kiracı bulunamadı ya da bürosu yok: ${options.tenantSlug}` : 'Büro kaydı yok');
@@ -109,9 +114,12 @@ export async function runRateTool(prisma: PrismaClient, options: RateToolOptions
   log(`TCMB tarihçesi ${trDay(observations.history.observedThrough)} gününe kadar görülmüş; dayanak günü görülmemiş dönem listede yoktur. Yeni yılın avans ve kanuni faiz satırı, tarihçe 10 Ocak'a kadar görülmeden listeye girmez.`);
 
   const service = new RateScheduleService(prisma as never);
+  const actor = `${ACTOR}: ${options.actor}`;
   const total = { added: 0, superseded: 0 };
   for (const office of offices) {
     log(`\n${office.name} (${office.id})`);
+    const writable = office.tenant.lifecycle === 'ACTIVE';
+    if (!writable && (options.write || options.correct)) log('  büro etkin değil; yazılmadı');
     for (const interestType of options.only) {
       const stored = (await prisma.rateSchedule.findMany({
         where: { tenantId: office.id, interestType }, orderBy: { validFrom: 'asc' }, select: RATE_ROW_SELECT,
@@ -119,13 +127,13 @@ export async function runRateTool(prisma: PrismaClient, options: RateToolOptions
       const diff = diffRateTable(stored, verifiedRateCatalog(interestType, observations));
       log(`  ${interestType}`);
       report(diff, log);
-      if (options.write) {
-        for (const rate of diff.additions) await service.addRate(rate, office.id, { actor: ACTOR, reason: options.reason });
+      if (options.write && writable) {
+        for (const rate of diff.additions) await service.addRate(rate, office.id, { actor, reason: options.reason });
         total.added += diff.additions.length;
       }
-      if (options.correct && diff.corrections.length > 0) {
+      if (options.correct && writable && diff.corrections.length > 0) {
         const ids = supersededBy(diff);
-        await service.replaceRates(diff.corrections, ids, office.id, { actor: ACTOR, reason: options.reason! });
+        await service.replaceRates(diff.corrections, ids, office.id, { actor, reason: options.reason! });
         total.added += diff.corrections.length;
         total.superseded += ids.length;
       }

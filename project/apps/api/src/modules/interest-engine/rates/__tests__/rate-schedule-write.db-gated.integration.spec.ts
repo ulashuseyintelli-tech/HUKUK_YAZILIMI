@@ -44,7 +44,9 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
   const history = (id = officeId) => db.rateScheduleHistory.findMany({ where: { tenantId: id }, orderBy: { createdAt: 'asc' } });
   const tool = async (...argv: string[]) => {
     const lines: string[] = [];
-    const total = await runRateTool(db, parseArgs(argv), (line) => lines.push(line));
+    const writes = argv.some((arg) => arg === '--yaz' || arg === '--duzelt');
+    const extra = writes ? [...(argv.some((arg) => arg.startsWith('--gerekce')) ? [] : ['--gerekce=Sentetik yükleme']), '--yapan=Sentetik Kişi'] : [];
+    const total = await runRateTool(db, parseArgs([...argv, ...extra]), (line) => lines.push(line));
     return { ...total, text: lines.join('\n') };
   };
   const rateOn = (date: string, interestType = LEGAL) =>
@@ -113,6 +115,7 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
     const [entry] = await history();
     await expect(db.rateScheduleHistory.update({ where: { id: entry.id }, data: { reason: 'x' } })).rejects.toThrow();
     await expect(db.rateScheduleHistory.delete({ where: { id: entry.id } })).rejects.toThrow();
+    await expect(db.$executeRawUnsafe('TRUNCATE "rate_schedule_history"')).rejects.toThrow(/cannot be truncated/);
     expect(await history()).toEqual([entry]);
   });
 
@@ -194,6 +197,9 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
       [['--yaz'], 'büro açıkça seçilmelidir'],
       [['--yaz', '--tenant-slug=a', '--butun-burolar'], 'birlikte verilemez'],
       [['--duzelt', '--tenant-slug=a'], '--gerekce'],
+      [['--yaz', '--tenant-slug=a', '--yapan=x'], '--gerekce'],
+      [['--yaz', '--tenant-slug=a', '--gerekce=x'], '--yapan'],
+      [['--duzelt', '--tenant-slug=a', '--gerekce=x'], '--yapan'],
       [['--onyl=LEGAL_3095'], 'Bilinmeyen seçenek'],
       [['--only=YOK'], 'Bilinmeyen oran türü'],
     ])('%j reddedilir', (argv, message) => {
@@ -202,6 +208,18 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
 
     it('ayırıcı ve seçeneksiz çağrı yazma açmaz', () => {
       expect(parseArgs(['--'])).toMatchObject({ write: false, correct: false, allOffices: false });
+    });
+
+    it('yazan kişi ve gerekçe geçmişe yazılır; askıdaki büroya yazılmaz, atlandığı söylenir', async () => {
+      await tool('--yaz', `--tenant-slug=${tenantId}`, '--only=LEGAL_3095');
+      const [entry] = await history();
+      expect(entry).toMatchObject({ reason: 'Sentetik yükleme', actor: 'seed-interest-rates: Sentetik Kişi' });
+      await newOffice();
+      await db.tenant.update({ where: { id: tenantId }, data: { lifecycle: 'SUSPENDED' } });
+      const report = await tool('--yaz', `--tenant-slug=${tenantId}`, '--only=LEGAL_3095');
+      expect(report.added).toBe(0);
+      expect(report.text).toContain('büro etkin değil; yazılmadı');
+      expect(await rows()).toEqual([]);
     });
 
     it('olmayan kiracı hatadır', async () => {

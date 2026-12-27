@@ -265,11 +265,13 @@ export class RateSyncService {
   /** Gün → yüzde. Değeri boş gün "görülmemiş" sayılır. */
   private async fetchSeries(series: string, apiKey: string): Promise<Map<string, number>> {
     const [year, month, day] = turkeyToday().split('-');
+    // Anahtar adres satırındadır; yönlendirme izlenmez ki başka adrese taşınmasın
     const url = `${this.EVDS_BASE_URL}?series=${series}&startDate=${SERIES_START.split('-').reverse().join('-')}&endDate=${day}-${month}-${year}&type=json&key=${apiKey}`;
-    const response = await fetchWithTimeout(url, { headers: { Accept: 'application/json' } }, 15_000);
-    if (!response.ok) throw new TcmbSourceError(`TCMB veri servisi hata döndürdü (${response.status}). ${MANUAL_ENTRY}`);
-    const body = await response.json().catch(() => null);
-    if (response.redirected || !Array.isArray(body?.items)) {
+    const response = await fetchWithTimeout(url, { headers: { Accept: 'application/json' }, redirect: 'manual' }, 15_000);
+    const redirected = response.redirected || (response.status >= 300 && response.status < 400);
+    if (!response.ok && !redirected) throw new TcmbSourceError(`TCMB veri servisi hata döndürdü (${response.status}). ${MANUAL_ENTRY}`);
+    const body = redirected ? null : await response.json().catch(() => null);
+    if ( !Array.isArray(body?.items)) {
       throw new TcmbSourceError(`TCMB veri servisi veri yerine başka bir sayfa döndürdü; servis adresi değişmiş olabilir. ${MANUAL_ENTRY}`);
     }
     // Alan adının noktalı mı alt çizgili mi geldiği gerçek yanıtla ölçülmedi: ikisi de okunur
