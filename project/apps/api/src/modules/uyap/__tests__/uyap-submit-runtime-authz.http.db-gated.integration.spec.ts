@@ -6,6 +6,8 @@ jest.mock('pdf-poppler', () => ({
   },
 }));
 
+import { UyapXmlService } from '../uyap-xml.service';
+import { KAPI, KAPI_ILETISI } from './uyap-ic-veri';
 import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AuthGuard } from '@nestjs/passport';
@@ -164,6 +166,15 @@ describeWithDisposableDb('UYAP gönderim uçları — çalışma zamanı yetkisi
     }
     expect(await prisma.tenant.count({ where: { id: { in: [tenantId, otherTenantId] } } })).toBe(0); // temizlik kanıtı
     await prisma.$disconnect();
+  });
+
+  /**
+   * Uç bugün dosya kapısında durur; yetki zinciri, üretim açıkmış gibi iç doğrulama verisiyle ölçülür. Ön denetimin aradığı iki
+   * öznitelik iç veride yazılmadığından burada sentetik eklenir (içerik ölçülmüyor). Kapının kendisi en altta ölçülür.
+   */
+  beforeEach(() => {
+    const service = app.get(UyapXmlService, { strict: false });
+    jest.spyOn(service, 'generateFromCase').mockImplementation(async (...args) => (await service.buildInternalCheckXml(...args)).xml.replace('<dosya ', '<dosya takipTuru="1" mahiyetKodu="1007" '));
   });
 
   const as = (userId: string) => ({
@@ -615,6 +626,16 @@ describeWithDisposableDb('UYAP gönderim uçları — çalışma zamanı yetkisi
       expect({ status: res.status, code: res.body?.code, cpeCode: res.body?.cpeCode }).toEqual({ status: 400, code: 'CPE_GATE_BLOCKED', cpeCode: 'INVALID_TRANSITION' });
       expect(rows.map((r) => ({ action: r.actionCode, allowed: r.allowed, code: r.code }))).toEqual([{ action: 'UYAP_SEND', allowed: false, code: 'INVALID_TRANSITION' }]);
       expect(await requestLogs(caseId)).toBe(0);
+    });
+
+    it('üretim kapalıyken: hiçbir aktörün gönderimi başlamaz; neden söylenir, karar / istek kaydı YOK', async () => {
+      jest.restoreAllMocks();
+      const caseId = await openCase('xml-kapi', { withDebtor: true });
+      for (const actor of [lawyerUserId, staffId, adminId]) {
+        const res = await as(actor).post(`/uyap/xml/submit/${caseId}`);
+        expect({ status: res.status, code: res.body?.code, message: res.body?.message }).toEqual({ status: 400, code: KAPI, message: KAPI_ILETISI });
+      }
+      expect({ rows: await cpeRows(caseId), logs: await requestLogs(caseId) }).toEqual({ rows: [], logs: 0 });
     });
 
     it('personel, INITIAL → 400 POWER_OF_ATTORNEY_MISSING (bugün kapısızdı); tek UYAP_SEND kararı', async () => {

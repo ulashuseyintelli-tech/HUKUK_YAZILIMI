@@ -4,6 +4,7 @@ jest.mock('pdf-poppler', () => ({
   },
 }));
 // Oran kapısı (soru 6-A) bugün faiz isteyen belgeyi zaten durdurur; fark kuralı oran doğrulanmış sayılarak ölçülür.
+import { aktarimMetni, KAPI } from '../../uyap/__tests__/uyap-ic-veri';
 import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AuthGuard } from '@nestjs/passport';
@@ -165,20 +166,22 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
   /** İki belgenin de bütün yolları; UYAP dışa aktarımı nedenini kodsuz listeler. */
   async function ikisiDeDurur(id: string, kod: string) {
     expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), kod));
-    for (const [yol, neden] of Object.entries(await sonuc(uyapYollari(id)))) expect({ yol, uretildi: neden === 'ÜRETİLDİ' }).toEqual({ yol, uretildi: false });
+    for (const [yol, neden] of Object.entries(await sonuc(uyapYollari(id)))) expect({ yol, uretildi: neden === 'ÜRETİLDİ', yalnizGenelKapi: neden === KAPI }).toEqual({ yol, uretildi: false, yalnizGenelKapi: false });
     const tekil = json(await send(['', 'POST', '/uyap-export/single', { caseId: id }]));
     expect({ success: tekil.success, xml: tekil.xml }).toEqual({ success: false, xml: undefined });
     const toplu = json(await send(['', 'POST', '/uyap-export/batch', { caseIds: [id] }]));
     expect({ success: toplu.success, xml: toplu.xml }).toEqual({ success: false, xml: undefined });
   }
+  /** Fark engeli yok: takip talebi her biçimde çıkar; UYAP uçlarında yalnız genel kapı kalır. */
   async function ikisiDeCikar(id: string) {
-    expect(await sonuc([...talepYollari(id), ...uyapYollari(id)])).toEqual(hepsi([...talepYollari(id), ...uyapYollari(id)], 'ÜRETİLDİ'));
+    expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), 'ÜRETİLDİ'));
+    expect(await sonuc(uyapYollari(id))).toEqual(hepsi(uyapYollari(id), KAPI));
   }
   const kayitlar = (id: string) => prisma.auditLog.findMany({ where: { tenantId, entityId: id, action: { startsWith: 'TAKIP_UYAP_FARKI_' } }, orderBy: { createdAt: 'asc' } });
   /** Masrafın tutarı takip talebinin kaynağında ve eski dosya kaydında farklı; hangisinin doğru olduğu bilinemez (sentetik tutarlar). */
   const masrafFarki = () => seedCase([{}, { ortak: { type: 'EXPENSE', amount: 61.17 }, due: { amount: 70.02 }, bagli: false }]);
   const masrafiDuzelt = (id: string) => prisma.due.updateMany({ where: { caseId: id, type: 'EXPENSE' }, data: { amount: 61.17 } });
-  const uyapMetni = async (id: string) => ((await send(uyapYollari(id)[0])).body as Buffer).toString('utf8');
+  const uyapMetni = (id: string) => aktarimMetni(app, id, tenantId, users.yonetici);
 
   it('fark yoksa iki belge de her yoldan çıkar, kayıt oluşmaz', async () => {
     const id = await seedCase([{}, { ortak: { type: 'EXPENSE', amount: 61.17 } }]);
@@ -199,9 +202,22 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     expect((await send(['', 'GET', `/template-engine/odeme-emri/case/${id}`])).status).toBe(200);
   });
 
+  // Takip talebi artık kalemin kendi başlangıç gününü yazar (K-23): UYAP ile gün farkı doğmaz, dayanağı seçilmemiş gün ikisini de durdurur
+  it('takipten önceki faiz başlangıcı: dayanaksızsa ikisi de durur, dayanağı seçilince iki belge de aynı günü yazar', async () => {
+    const id = await seedCase([{ ortak: { ...KANUNI, interestStartDate: new Date('2026-01-10') } }]);
+    const talep = talepYollari(id).filter(([ad]) => ad !== 'kayıtlı şablon'); // kayıtlı şablon faiz istenen dosyada basılmaz (55-A)
+    expect(await sonuc(talep)).toEqual(hepsi(talep, 'FAIZ_BASLANGICI_DAYANAKSIZ'));
+    for (const neden of Object.values(await sonuc(uyapYollari(id)))) expect(['ÜRETİLDİ', KAPI]).not.toContain(neden);
+    expect(json(await send(talepYollari(id)[0])).message).toContain('10.01.2026');
+    await prisma.claimItem.updateMany({ where: { caseId: id }, data: { interestStartDateProvenance: 'MANUAL_LAWYER_CONFIRMED' } });
+    expect(await sonuc(talep)).toEqual(hepsi(talep, 'ÜRETİLDİ'));
+    expect(json(await send(talepYollari(id)[0])).content).toContain('10.01.2026 tarihinden itibaren asıl alacağa');
+    expect(await uyapMetni(id)).toContain('2026-01-10');
+    expect(await durum(id)).toMatchObject({ durum: 'FARK_YOK', farklar: [] });
+  });
+
   it.each<[string, Parameters<typeof seedCase>[0], Record<string, unknown>, string]>([
     ['tutar', [{ due: { amount: 700.01 }, bagli: false }], {}, 'faiz uygulanan tutar'],
-    ['faiz başlangıç günü', [{ ortak: { ...KANUNI, interestStartDate: new Date('2026-01-10') } }], {}, 'faiz başlangıç günü'],
   ])('%s farkı takip talebini de durdurur', async (_ad, rows, data, alan) => {
     const id = await seedCase(rows, data);
     await ikisiDeDurur(id, FARK);
@@ -217,7 +233,7 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     const id = await seedCase(rows);
     await ikisiDeCikar(id);
     const xml = await uyapMetni(id);
-    expect(xml).not.toMatch(/faizTuru|faizTipi|faizOran/i);
+    expect(xml).not.toMatch(/faiz|itibaren/i);
     if (rows.length > 1) expect(xml).toContain('61,17 TRY');
     expect(await kayitlar(id)).toHaveLength(0);
   });
@@ -252,7 +268,7 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     // Soru 53-A'dan önce talep masraf faizini yazamadığından bu dosya farklı sayılıyordu; belge bugün de çıkmaz
     const talep = talepYollari(id).filter(([ad]) => ad !== 'kayıtlı şablon');
     expect(await sonuc(talep)).toEqual(hepsi(talep, KARMA));
-    for (const neden of Object.values(await sonuc([...talepYollari(id).slice(-1), ...uyapYollari(id)]))) expect(neden).not.toBe('ÜRETİLDİ');
+    for (const neden of Object.values(await sonuc([...talepYollari(id).slice(-1), ...uyapYollari(id)]))) expect(['ÜRETİLDİ', KAPI]).not.toContain(neden);
     expect(await durum(id)).toMatchObject({ durum: 'FARK_YOK', farklar: [] });
     expect(await kayitlar(id)).toHaveLength(0);
     await prisma.claimItem.updateMany({ where: { caseId: id, itemType: 'EXPENSE' }, data: { ...FAIZSIZ, interestAccrualStatus: 'NO_INTEREST' } });
@@ -332,10 +348,12 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     expect((await send(uyapYollari(id)[0])).status).toBe(400);
   });
 
-  it('takip tarihi düzenlenirse UYAP XML takip talebiyle aynı tarihi yazar', async () => {
+  it('takip tarihi düzenlenirse takip talebi yeni günü yazar, UYAP denetimi fark görmez', async () => {
     const id = await seedCase([{}]);
     expect((await request(app.getHttpServer()).put(`/cases/${id}`).set('x-test-user-id', users.yonetici).send({ startDate: '2026-03-05' })).status).toBe(200);
-    expect(((await send(uyapYollari(id)[3])).body as Buffer).toString('utf8')).toContain('takipTarihi="2026-03-05"');
+    const { status, body } = await request(app.getHttpServer()).get(`/template-engine/takip-talebi/case/${id}`).set('x-test-user-id', users.yonetici);
+    expect({ status, yeniGun: String(body.content).includes('05.03.2026') }).toEqual({ status: 200, yeniGun: true });
+    expect(await sonuc(uyapYollari(id))).toEqual(hepsi(uyapYollari(id), KAPI)); // gün değişimi iki belge arasında fark yaratmaz
   });
 
   it('ekran, oran / kod engelini ve karşılaştırılamayan dosyayı da söyler', async () => {

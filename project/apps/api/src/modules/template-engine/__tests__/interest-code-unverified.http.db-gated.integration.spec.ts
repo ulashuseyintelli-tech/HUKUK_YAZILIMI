@@ -4,6 +4,7 @@ jest.mock('pdf-poppler', () => ({
   },
 }));
 // Oran kapısı (soru 6-A) bugün faiz isteyen belgeyi zaten durdurur; burada oran doğrulanmış sayılıp yalnız KOD kapısı ölçülür.
+import { KAPI } from '../../uyap/__tests__/uyap-ic-veri';
 import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AuthGuard } from '@nestjs/passport';
@@ -89,12 +90,13 @@ describeDb('22-A — ticari / temerrüt faizi kodu doğrulanmadan çıktı yok (
     await prisma.caseClient.create({ data: { caseId, clientId } });
     await prisma.caseDebtor.create({ data: { caseId, debtorId } });
     for (const { itemType = 'PRINCIPAL', amount = 777.43, interestType = null, interestTypeCode = null } of items) {
-      const faiz = interestType ? { interestType, interestTypeCode, interestRate: 24, interestStartDate: GUN } : {};
+      const faiz = interestType || interestTypeCode ? { interestType, interestTypeCode, interestRate: interestType ? 24 : null, interestStartDate: GUN } : {};
+      const faizsiz = { interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Sentetik gerekçe', noInterestConfirmedById: 'sentetik-onay', noInterestConfirmedAt: GUN };
       const due = await prisma.due.create({ data: { caseId, type: itemType, amount, currency: 'TRY', description: 'Sentetik kalem', dueDate: GUN, ...faiz } as never });
       await prisma.claimItem.create({
         data: {
           tenantId, caseId, itemType, originalAmount: amount, demandedAmount: amount, amount, currency: 'TRY', description: 'Sentetik kalem', status: 'ACTIVE',
-          metadata: { dueSync: { sourceDueId: due.id } }, interestAccrualStatus: interestType || interestTypeCode ? 'ACCRUES' : 'NO_INTEREST', interestTypeCode, ...faiz,
+          metadata: { dueSync: { sourceDueId: due.id } }, ...(interestType || interestTypeCode ? { interestAccrualStatus: 'ACCRUES' } : faizsiz), interestTypeCode, ...faiz,
         } as never,
       });
     }
@@ -168,7 +170,8 @@ describeDb('22-A — ticari / temerrüt faizi kodu doğrulanmadan çıktı yok (
     for (const items of [[FAIZLI('YASAL')], [{}], [{}, { itemType: 'EXPENSE', amount: 61.17 }]]) {
       const id = await seedCase({ interestType: 'TICARI', ...(items[0].interestType ? { interestType: 'YASAL' } : {}) }, items);
       expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), 'ÜRETİLDİ'));
-      expect((await send(['', 'GET', `/uyap-export/download/${id}`])).status).toBe(200);
+      const uyap = await send(['', 'GET', `/uyap-export/download/${id}`]);
+      expect({ durum: uyap.status, kod: json(uyap).code }).toEqual({ durum: 400, kod: KAPI }); // yalnız genel kapı kaldı
     }
   });
 

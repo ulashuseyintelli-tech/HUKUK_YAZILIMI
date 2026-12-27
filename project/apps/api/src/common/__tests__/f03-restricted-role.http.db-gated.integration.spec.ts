@@ -263,7 +263,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     })])),
 
     'POST /error-logs/log': () => ({ path: '/error-logs/log', body: { message: 'Sentetik istemci hatası', level: 'ERROR' }, status: 201 }),
-    'POST /uyap-export/batch/download': () => ({ path: '/uyap-export/batch/download', body: { caseIds: [caseId] }, status: 201 }),
+    'POST /uyap-export/batch/download': () => ({ path: '/uyap-export/batch/download', body: { caseIds: [caseId] }, status: 400 }),
   };
 
   it('f03_guard kurulu değilken uygulama açılmaz; nedenini ve yapılacağı yazar, sır yazmaz', () => {
@@ -754,12 +754,12 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
         expect(denied).toEqual({
           '/debtors': 200, '/debtors/:debtorId': 200, '/debtors/:debtorId/addresses': [403], '/debtors/case/:caseId': 200, '/debtors/case/:caseId/:linkId': 200,
           '/cases/:caseId/debtors': 200, '/cases/:caseId': 200, '/tebligat/case/:caseId': 200, '/tebligat/case-debtor/:linkId': 200,
-          '/template-engine/takip-talebi/case/:caseId': 200, '/uyap/xml/case/:caseId': 200,
+          '/template-engine/takip-talebi/case/:caseId': 200, '/uyap/xml/case/:caseId': [400], // UYAP dosyası verilmez
         });
         // Karar kayıtlı ama okunamıyor: ne "belirlenmedi" ne de elverişli gibi görünür; kullanılan adres uyarı taşır.
         expect(bodies['/debtors/:debtorId'].debtorAddresses.find((row: any) => row.id === address.id)).toMatchObject({ street: 'Sentetik Sokak 1', serviceEligibility: 'UNAVAILABLE', tk21_2Eligibility: 'UNAVAILABLE' });
         expect(bodies['/debtors/case/:caseId/:linkId'].selectedAddressWarning).toContain('okunamıyor');
-        expect(bodies['/uyap/xml/case/:caseId'].addressWarnings.join()).toContain('okunamıyor');
+        expect(bodies['/template-engine/takip-talebi/case/:caseId'].addressWarnings.join()).toContain('okunamıyor');
         for (const path of [`/addresses/${address.id}/changes`]) {
           const response = await call('GET', path);
           expect({ path, status: response.status, body: response.body }).toEqual({ path, status: 403, body: ROLE_REFUSED });

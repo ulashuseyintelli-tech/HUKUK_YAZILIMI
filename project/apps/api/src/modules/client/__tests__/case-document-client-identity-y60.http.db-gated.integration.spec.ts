@@ -5,6 +5,8 @@ jest.mock('pdf-poppler', () => ({
   },
 }));
 
+import { UyapCaseMapperService } from '../../uyap-export/uyap-case-mapper.service';
+import { eTakipXml, KAPI } from '../../uyap/__tests__/uyap-ic-veri';
 import { INestApplication } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import * as AdmZip from 'adm-zip';
@@ -74,18 +76,22 @@ const ROUTES: Route[] = [
   get('/related-lawsuits/generate/karsiliksiz-cek/:cek/word', 'word'),
   get('/pdf/takip-talebi/:id', 'pdf'),
   get('/documents/case/:id/payment-order'),
-  get('/documents/case/:id/uyap-xml'),
   get('/documents/case/:id/preview-data'),
   get('/documents/case/:id/generate/:code'),
+  post('/template-engine/cases/:id/documents/docx', () => ({}), 'word', false),
+  post('/template-engine/cases/:id/documents/pdf', () => ({}), 'pdf', false),
+  post('/template-engine/cases/:id/documents/xml', () => ({}), 'text', false),
+];
+
+/** UYAP dosyası verilmez: yanıt numara taşımaz, erişim izi de oluşmaz. */
+const UYAP_ROUTES: Route[] = [
+  get('/documents/case/:id/uyap-xml'),
   get('/uyap/xml/case/:id'),
   get('/uyap/xml/case/:id/download'),
   get('/uyap-export/download/:id'),
   post('/uyap-export/single', (ids) => ({ caseId: ids.plain })),
   post('/uyap-export/batch', (ids) => ({ caseIds: [ids.plain] })),
   post('/uyap-export/batch/download', (ids) => ({ caseIds: [ids.plain] })),
-  post('/template-engine/cases/:id/documents/docx', () => ({}), 'word', false),
-  post('/template-engine/cases/:id/documents/pdf', () => ({}), 'pdf', false),
-  post('/template-engine/cases/:id/documents/xml', () => ({}), 'text', false),
 ];
 
 describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek HTTP + PostgreSQL)', () => {
@@ -233,6 +239,14 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
     }
   });
 
+  it.each(UYAP_ROUTES.map((route) => [route.name, route] as const))('%s: görevliye de görevsize de dosya verilmez; yanıtta numara, izde kayıt yoktur', async (_name, route) => {
+    for (const user of ['assigned', ...DENIED]) {
+      const body = (await call(user, route)).content.toString('utf8');
+      expect({ user, code: JSON.parse(body).code, xml: JSON.parse(body).xml, leaked: NUMBERS.test(body) }).toEqual({ user, code: KAPI, xml: undefined, leaked: false });
+    }
+    expect(await accesses()).toEqual([]);
+  });
+
   // R06b S24: `assigned` bu iki dosyada görevli değildir, aynı müvekkillerin öteki dosyalarında görevlidir.
   it('müvekkilin yalnız başka dosyasında görevli kişi hiçbir belgede tam numara almaz; ret izlenir', async () => {
     const target = { ...ids, plain: await newCase('baska-duz', 'GENERAL_EXECUTION'), check: await newCase('baska-cek', 'CHECK') };
@@ -281,16 +295,18 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
       }
     });
 
-    it('numarayı gerçekten basan belgede maske ve not sürer: UYAP XML MERSİS, büro belgesi birleşik kimlik', async () => {
+    it('numarayı gerçekten basan belgede maske ve not sürer: UYAP iç verisi MERSİS, büro belgesi birleşik kimlik', async () => {
       const mersisOnly = await newClient({ type: 'COMPANY', displayName: 'Sentetik Vakıf', companyName: 'Sentetik Vakıf', mersisNo: MERSIS });
       const unifiedOnly = await newClient({ type: 'INDIVIDUAL', name: 'Yabancı Kişi', displayName: 'Yabancı Kişi', identityNo: PASSPORT });
       const [byMersis, byUnified] = [await casesFor([mersisOnly]), await casesFor([unifiedOnly])];
-      expect(seen(await document('unassigned', named('GET /uyap/xml/case/:id'), byMersis), new RegExp(MERSIS))).toEqual({ notice: true, masked: true, leaked: false });
-      const text = await document('unassigned', named('GET /documents/case/:id/uyap-xml'), byUnified);
+      // UYAP iç doğrulama verisi MERSİS'i basar (maskeli), birleşik kimliği basmaz; dışa aktarım verisi MERSİS'i basmaz
+      const plain = (text: string, number: RegExp) => ({ masked: text.includes('****'), leaked: number.test(text) });
+      expect(plain(await eTakipXml(app, byMersis.plain, tenantId, users.unassigned), new RegExp(MERSIS))).toEqual({ masked: true, leaked: false });
+      expect(plain(await eTakipXml(app, byUnified.plain, tenantId, users.unassigned), new RegExp(PASSPORT))).toEqual({ masked: false, leaked: false });
+      const exported = JSON.stringify(await app.get(UyapCaseMapperService, { strict: false }).mapCaseToTakipTalebi(byMersis.plain, tenantId, users.unassigned));
+      expect(plain(exported, new RegExp(MERSIS))).toEqual({ masked: false, leaked: false });
+      const text = await document('unassigned', named('GET /documents/case/:id/payment-order'), byUnified);
       expect([seen(text, new RegExp(PASSPORT)), text.includes(MASKED_PASSPORT)]).toEqual([{ notice: true, masked: true, leaked: false }, true]);
-      // Ters eşleşme: UYAP XML birleşik kimliği, UYAP dışa aktarımı MERSİS'i basmaz.
-      expect(seen(await document('unassigned', named('GET /uyap/xml/case/:id'), byUnified), new RegExp(PASSPORT))).toEqual({ notice: false, masked: false, leaked: false });
-      expect(seen(await document('unassigned', named('GET /uyap-export/download/:id'), byMersis), new RegExp(MERSIS))).toEqual({ notice: false, masked: false, leaked: false });
     });
 
     it('yalnız ilk alacaklıyı basan belge ikinci alacaklının numarası için not taşımaz; hepsini basan XML / UDF taşır', async () => {

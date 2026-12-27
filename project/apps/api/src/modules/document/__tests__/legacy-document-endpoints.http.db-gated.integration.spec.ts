@@ -214,7 +214,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       const xml = (caseId: string) => ({ xml: () => get(`/documents/case/${caseId}/uyap-xml`) });
       expect(await codes(xml(await seedCase({}, [{ ...yan, interestType: 'YASAL' }])))).toEqual({ xml: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI' });
       expect(await codes(xml(await seedCase({}, [yan])))).toEqual({ xml: 'FAIZ_DURUMU_BELIRSIZ' }); // 69-A b
-      expect(await codes(xml(await seedCase({}, [{ ...yan, ...FAIZSIZ }])))).toEqual({ xml: 200 });
+      expect(await codes(xml(await seedCase({}, [{ ...yan, ...FAIZSIZ }])))).toEqual({ xml: 'UYAP_DOSYASI_VERILMIYOR' });
     });
   });
 
@@ -361,8 +361,8 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       const uyarilar = async (caseId: string) => ({
         emir: (await get(`/documents/case/${caseId}/payment-order`)).headers['x-takip-yolu-uyari'],
         xml: (await get(`/documents/case/${caseId}/uyap-xml`)).headers['x-takip-yolu-uyari'],
-        indir: (await get(`/uyap-export/download/${caseId}`).expect(200)).headers['x-takip-yolu-uyari'],
-        toplu: (await post('/uyap-export/batch/download', { caseIds: [caseId] }).expect(201)).headers['x-takip-yolu-uyari'],
+        indir: (await get(`/uyap-export/download/${caseId}`).expect(400)).headers['x-takip-yolu-uyari'],
+        toplu: (await post('/uyap-export/batch/download', { caseIds: [caseId] }).expect(400)).headers['x-takip-yolu-uyari'],
         sablon: (await get(`/documents/case/${caseId}/generate/${code}`).expect(200)).body.pathWarnings?.length,
       });
       const ilamli = await seedCase({}, [FAIZSIZ]);

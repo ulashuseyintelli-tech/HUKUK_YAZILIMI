@@ -4,6 +4,7 @@ jest.mock('pdf-poppler', () => ({
   },
 }));
 
+import { KAPI, KAPI_ILETISI } from '../../uyap/__tests__/uyap-ic-veri';
 import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AuthGuard } from '@nestjs/passport';
@@ -208,7 +209,12 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
   async function expectProduced(paths: Path[]) {
     const results = [];
     for (const path of paths) {
-      const { status } = await call(path);
+      const res = await call(path);
+      const { status } = res;
+      if (/UYAP/.test(path[0])) { // UYAP dosyası hiçbir dosyada verilmez; "üretilir" burada dosyanın kendi engeli olmadığı anlamına gelir
+        results.push({ yol: path[0], uretildi: status === 400 && json(res).code === KAPI });
+        continue;
+      }
       results.push({ yol: path[0], uretildi: path[0] === 'eski PDF ucu' ? status !== 400 : status === (path[1] === 'POST' ? 201 : 200) });
     }
     expect(results).toEqual(paths.map(([yol]) => ({ yol, uretildi: true })));
@@ -245,7 +251,7 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
         fileNumber: `EKRAN-${suffix}`, type: 'GENERAL_EXECUTION', subType: 'ILAMLI', interestType: 'YASAL', startDate: '2026-02-01',
         creditors: [{ id: clientId, type: 'COMPANY', name: 'Sentetik Alacaklı A.Ş.' }], caseDebtors: [{ debtorId, role: 'ASIL_BORCLU' }],
         dues: [{
-          type: 'PRINCIPAL', description: 'İlam asıl alacağı', amount: 1000, dueDate: '2026-01-20', sourceDocumentType: 'ILAM',
+          type: 'PRINCIPAL', description: 'İlam asıl alacağı', amount: 1000, dueDate: '2026-01-20', interestStartDate: '2026-02-01', sourceDocumentType: 'ILAM',
           ilamMahkeme: ILAM.mahkemeAdi, ilamEsasNo: ILAM.esasNo, ilamKararNo: ILAM.kararNo, issueDate: ILAM_TARIHI,
         }],
       });
@@ -503,11 +509,11 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
     it('ilamsız dosya: aynı uçlar çalışmaya devam eder; ilamlı dosyada takip belgesi olmayan şablon da çalışır', async () => {
       const caseId = await seedCase({ proceedingType: 'GENERAL_EXECUTION' }, { items: [FAIZSIZ] });
       await expectProduced(outsidePaths(caseId));
-      expect((await post('/uyap-export/single', { caseId })).body.success).toBe(true);
+      expect((await post('/uyap-export/single', { caseId })).body).toMatchObject({ success: false, code: KAPI, errors: [KAPI_ILETISI] });
       // Asıl alacağa faiz isteniyorsa faiz türü / oranı / günü yazmayan eski XML de çıkmaz
       const eskiXml = await call(['eski UYAP XML', 'GET', `/documents/case/${await seedCase({ proceedingType: 'GENERAL_EXECUTION' })}/uyap-xml`]);
       expect({ status: eskiXml.status, code: json(eskiXml).code }).toEqual({ status: 400, code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI' });
-      expect((await post('/uyap-export/batch', { caseIds: [caseId] })).body).toMatchObject({ success: true, caseCount: 1 });
+      expect((await post('/uyap-export/batch', { caseIds: [caseId] })).body).toMatchObject({ success: false, caseCount: 0, code: KAPI, errors: [KAPI_ILETISI] });
       const ilamli = await seedCase({ proceedingType: 'JUDGMENT_ENFORCEMENT' }, { items: [TAM_ILAM] });
       await expectProduced([['dilekçe şablonu', 'GET', `/documents/case/${ilamli}/generate/${templateCodes[2]}`]]);
     });
@@ -569,7 +575,7 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
       const uyapUclari = (caseId: string) => outsidePaths(caseId).filter(([ad]) => ad.startsWith('UYAP XML'));
       const uyariKodu = async (path: Path) => {
         const res = await call(path);
-        return { yol: path[0], uretildi: res.status < 300, kod: String(res.headers['x-takip-yolu-uyari'] ?? '').split(',').includes(KOD) };
+        return { yol: path[0], uretildi: res.status < 300 || (path[0].startsWith('UYAP') && json(res).code === KAPI), kod: String(res.headers['x-takip-yolu-uyari'] ?? '').split(',').includes(KOD) };
       };
 
       it.each<[string, Parameters<typeof seedCase>[1]]>([
@@ -587,10 +593,9 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
         const metin = (await get(`/template-engine/takip-talebi/case/${caseId}`)).body;
         expect(metin.pathWarnings).toEqual([expect.stringMatching(UYARI)]);
         expect(metin.content).not.toMatch(/ilam kaydı var/);
-        expect((await get(`/uyap/xml/case/${caseId}`)).body.pathWarnings).toEqual([expect.stringMatching(UYARI)]);
         const dogrulama = (await get(`/uyap-export/validate/${caseId}`)).body;
-        expect(dogrulama).toMatchObject({ isValid: true, warnings: expect.arrayContaining([expect.stringMatching(UYARI)]) });
-        expect((await post('/uyap-export/batch', { caseIds: [caseId] })).body).toMatchObject({ success: true, warnings: expect.arrayContaining([expect.stringMatching(UYARI)]) });
+        expect(dogrulama).toMatchObject({ isValid: false, errors: [KAPI_ILETISI], warnings: expect.arrayContaining([expect.stringMatching(UYARI)]) });
+        expect((await post('/uyap-export/batch', { caseIds: [caseId] })).body).toMatchObject({ success: false, errors: [KAPI_ILETISI], warnings: expect.arrayContaining([expect.stringMatching(UYARI)]) });
         expect(await prisma.case.findUniqueOrThrow({ where: { id: caseId } })).toEqual(once);
       });
 

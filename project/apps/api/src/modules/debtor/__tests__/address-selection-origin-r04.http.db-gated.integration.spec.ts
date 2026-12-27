@@ -85,7 +85,7 @@ describeDb("FINAL R04 §3 — adres kökeni, seçim kaynağı, silme geçmişi (
     const detail = (await get(`/debtors/case/${w.c.c4}/${d.link}`)).body;
     return {
       document: caseData.debtors.find((x: any) => x.name === d.name).address,
-      uyap: exchange.taraflar.find((t: any) => (t.kisi?.ad ?? t.kurum?.unvan) === d.name)?.adres?.tamAdres,
+      uyap: exchange.taraflar.find((t: any) => (t.kisi?.ad ?? t.kurum?.unvan) === d.name)?.adres?.adres,
       gate: gate.warnings.filter((x: any) => x.path === `debtor.${d.id}` && /SELECTION|NO_ADDRESS/.test(x.id)).map((x: any) => x.id),
       detail: detail.address?.split(",")[0],
       warning: detail.selectedAddressWarning,
@@ -264,12 +264,14 @@ describeDb("FINAL R04 §3 — adres kökeni, seçim kaynağı, silme geçmişi (
     it("belge ve UYAP uçlarının yanıtı uyarıyı taşır: JSON'da metin, indirmede yalnız kod; uyarısız dosyanın yanıtı değişmez", async () => {
       const { d, chosen } = await refusedLater();
       await post(`/case-debtors/${d.link}/active-address`, { addressId: chosen });
+      // UYAP dosyası verilmez; adres uyarısı ret yanıtında da kodla söylenir
+      const statusOf = (url: string) => (url.startsWith("/uyap/") ? 400 : 200);
       const urls = (caseId: string) => [`/template-engine/takip-talebi/case/${caseId}`, `/uyap/xml/case/${caseId}`, `/uyap/xml/case/${caseId}/download`];
       for (const url of urls(w.c.c4)) {
         const res = await get(url);
-        expect([url, res.status, res.headers["x-adres-uyari"]]).toEqual([url, 200, expect.stringContaining("SELECTION_NOT_USABLE")]);
+        expect([url, res.status, res.headers["x-adres-uyari"]]).toEqual([url, statusOf(url), expect.stringContaining("SELECTION_NOT_USABLE")]);
         expect(res.headers["x-adres-uyari"]).toMatch(/^[A-Z_,]+$/);
-        if (!url.endsWith("download")) expect(res.body.addressWarnings).toContainEqual(`${d.name}: ${(await outputs(d)).warning}`);
+        if (res.status === 200) expect(res.body.addressWarnings).toContainEqual(`${d.name}: ${(await outputs(d)).warning}`);
       }
       const clean = await post("/cases", {
         fileNumber: `R04-TEMIZ-${w.suffix}`, type: "GENERAL_EXECUTION", creditors: [{ type: "INDIVIDUAL", name: "Sentetik Alacaklı" }], lawyers: [{ name: `Sentetik${++sequence}`, surname: "Vekil", barNumber: `R04-${sequence}-${w.suffix}` }], caseDebtors: [{ debtorId: (await debtor()).id, role: "ASIL_BORCLU" }],
@@ -278,7 +280,7 @@ describeDb("FINAL R04 §3 — adres kökeni, seçim kaynağı, silme geçmişi (
       expect([clean.status, clean.body.message]).toEqual([201, undefined]);
       for (const url of urls(clean.body.id)) {
         const res = await get(url);
-        expect([url, res.status, res.headers["x-adres-uyari"], res.body.addressWarnings]).toEqual([url, 200, undefined, undefined]);
+        expect([url, res.status, res.headers["x-adres-uyari"], res.body.addressWarnings]).toEqual([url, statusOf(url), undefined, undefined]);
       }
     });
 

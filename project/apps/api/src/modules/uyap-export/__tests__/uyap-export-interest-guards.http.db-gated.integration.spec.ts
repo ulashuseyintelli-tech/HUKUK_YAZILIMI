@@ -4,6 +4,7 @@ jest.mock('pdf-poppler', () => ({
   },
 }));
 
+import { aktarimMetni, eTakipXml, KAPI, KAPI_ILETISI } from '../../uyap/__tests__/uyap-ic-veri';
 import { CanActivate, ExecutionContext, INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AuthGuard } from '@nestjs/passport';
@@ -146,11 +147,25 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
     expect(await belgeIzi(caseId)).toBe(0);
   }
 
+  /** Dosyanın kendi engeli yoktur: her uç yalnız genel kapıda durur. Yazılacak satırlar iç veriden okunur. */
   async function expectExported(caseId: string) {
-    const res = await get(paths(caseId).indir).responseType('blob');
-    const content = (res.body as Buffer).toString('utf8');
-    expect({ status: res.status, content: res.status === 200 ? '' : content }).toEqual({ status: 200, content: '' });
-    return content;
+    await expectOnlyGate(caseId);
+    const indir = await get(paths(caseId).indir);
+    expect({ durum: indir.status, kod: indir.body.code }).toEqual({ durum: 400, kod: KAPI });
+    return aktarimMetni(app, caseId, tenantId, adminId);
+  }
+
+  async function expectOnlyGate(caseId: string) {
+    expect((await get(`/uyap-export/validate/${caseId}`)).body).toMatchObject({ isValid: false, code: KAPI, errors: [KAPI_ILETISI], farklar: [] });
+  }
+
+  /** UYAP XML yolunun iki ucu da genel kapıda durur; içerik iç doğrulama verisinden okunur. */
+  async function eTakip(caseId: string) {
+    for (const path of [paths(caseId).xml, paths(caseId).xmlIndir]) {
+      const res = await get(path);
+      expect({ durum: res.status, kod: res.body.code }).toEqual({ durum: 400, kod: KAPI });
+    }
+    return eTakipXml(app, caseId, tenantId, adminId);
   }
 
   describe('temerrüt faizi (kod doğrulanana kadar)', () => {
@@ -178,7 +193,6 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
     it('tür, oran, başlangıç günü, para birimi ve tutar aynıysa dışa aktarım çıktı verir', async () => {
       const caseId = await seedCase({}, [{}]);
       await expectExported(caseId);
-      expect((await get(`/uyap-export/validate/${caseId}`)).body).toMatchObject({ isValid: true, farklar: [] });
     });
 
     it('yanında faizsiz kalem varsa takip talebi ayrı cümle onayını beklediğinden dışa aktarım da bekler (53-A)', async () => {
@@ -189,15 +203,12 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
     it('faiz istenmeyen dosyada UYAP XML yolu da çıktı verir', async () => {
       const caseId = await seedCase({}, [YAN], [YAN]);
       await expectExported(caseId);
-      for (const path of [paths(caseId).xml, paths(caseId).xmlIndir]) expect((await get(path)).status).toBe(200);
+      expect(await eTakip(caseId)).not.toMatch(/faiz/i);
     });
 
     it('soru 6-A: asıl alacağı faizsiz işaretli dosyada iki belge de faiz istemez; UYAP XML çıkar', async () => {
       const caseId = await seedCase({}, [{ interestType: null, interestRate: null, interestStartDate: null }], [{ interestType: null }]);
-      for (const path of [paths(caseId).xml, paths(caseId).xmlIndir]) {
-        const res = await get(path).responseType('blob');
-        expect({ status: res.status, faiz: /faiz/i.test((res.body as Buffer).toString('utf8')) }).toEqual({ status: 200, faiz: false });
-      }
+      expect(await eTakip(caseId)).not.toMatch(/faiz/i);
     });
 
     it('takip talebi oran yazarken UYAP satırında oran yoksa hiçbir uç çıktı vermez; iki değer ve avukat kararı gereği söylenir', async () => {
@@ -245,7 +256,8 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
     });
 
     it.each<[string, Record<string, unknown>, Kalem[], string]>([
-      ['başlangıç günü', {}, [{ interestStartDate: new Date('2026-01-10') }], 'faiz başlangıç günü'],
+      // İki belge de kalemin kendi gününü yazar; geriye bu biçimin oran yazamaması kalır
+      ['başlangıç günü eski satırdan farklı', {}, [{ interestStartDate: new Date('2026-01-10') }], 'faiz oranı'],
       // Karma dosyada talep de masrafa faiz yazar (soru 53-A): kalemlerden kurulan XML'de yan kalem aynıdır; fark dışa aktarım satırlarından söylenir
       ['yan kalemde faiz', {}, [{}, { type: 'EXPENSE', amount: 50 }], 'yan kalem faizi'],
       // Kalemde tür yazılıysa iki belge de kalemi esas alır; geriye yalnız oranın yazılmamış olması kalır
@@ -324,15 +336,13 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
       ['iptal edilmiş faizli kalem: faiz isteği sayılmaz', elenen({ interestType: 'AVANS', interestStartDate: TAKIP_TARIHI })],
     ])('UYAP XML — %s: yalnız etkin kalem yazılır', async (_ad, kalem) => {
       const caseId = await seedCase({}, [], [asil(), kalem]);
-      for (const path of xmlYollari(caseId)) {
-        const { status, text } = await govde(path);
-        expect({ status, asil: text.includes('ETKIN-ASIL'), elenen: text.includes('ELENEN-KALEM'), kalem: (text.match(/<alacakKalemi[\s>]/g) ?? []).length }).toEqual({ status: 200, asil: true, elenen: false, kalem: 1 });
-      }
+      const text = await eTakip(caseId);
+      expect({ asil: text.includes('ETKIN-ASIL'), elenen: text.includes('ELENEN-KALEM'), kalem: (text.match(/<alacakKalemi[\s>]/g) ?? []).length }).toEqual({ asil: true, elenen: false, kalem: 1 });
     });
 
     it('UYAP XML — tahsil edilmiş kalem talebin parçası olarak kalır', async () => {
       const caseId = await seedCase({}, [], [asil(), elenen({ status: 'COLLECTED' })]);
-      expect((await govde(paths(caseId).xmlIndir)).text).toContain('ELENEN-KALEM');
+      expect(await eTakip(caseId)).toContain('ELENEN-KALEM');
     });
 
     it('UYAP XML — bütün kalemler iptalse dosyadaki eski tutara düşülmez, çıktı verilmez', async () => {
@@ -347,10 +357,9 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
     it('dışa aktarım — tekil, toplu ve doğrulama: iptal edilmiş kalemin satırı yazılmaz', async () => {
       const due = (d: Kalem) => ({ ...FAIZSIZ, ...d });
       const caseId = await seedCase({}, [due({}), due({ type: 'EXPENSE', amount: 250.55 })], [asil({ dueIndex: 0 }), elenen({ amount: 250.55, dueIndex: 1 })]);
-      expect((await get(`/uyap-export/validate/${caseId}`)).body).toMatchObject({ isValid: true, farklar: [] });
       expect(await expectExported(caseId)).not.toMatch(/250[.,]55/);
       const toplu = (await post('/uyap-export/batch', { caseIds: [caseId] })).body;
-      expect({ success: toplu.success, iptal: /250[.,]55/.test(toplu.xml) }).toEqual({ success: true, iptal: false });
+      expect({ success: toplu.success, xml: toplu.xml, errors: toplu.errors }).toEqual({ success: false, xml: undefined, errors: [KAPI_ILETISI] });
     });
 
     it('dışa aktarım — bütün kalemler iptalse kalemsiz dosya üretilmez', async () => {

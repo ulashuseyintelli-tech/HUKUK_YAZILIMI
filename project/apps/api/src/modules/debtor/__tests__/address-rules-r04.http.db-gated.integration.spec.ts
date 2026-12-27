@@ -463,9 +463,9 @@ describeDb("FINAL R04 §3 — adres kuralları (gerçek HTTP + tek kullanımlık
       const name = (await db.debtor.findUniqueOrThrow({ where: { id: d.id } })).name;
       const document = (await service(TemplateEngineService).getCaseData(w.c.c4, w.tA)).debtors.find((x: any) => x.name === name);
       const party = await db.caseDebtor.findUniqueOrThrow({ where: { id: d.link }, include: { debtor: { include: { debtorAddresses: true } }, selectedAddress: true } });
-      const uyap = service(UyapXmlService).debtorToTaraf(party.debtor, party, "1");
+      const uyap = service(UyapXmlService).debtorToTaraf(party.debtor, party, null);
       const warned = (await service(ValidationGateService).checkPreHacizIntelligence(w.tA, w.c.c4)).warnings.some((x: any) => x.id === "INTEL_NO_ADDRESS" && x.path === `debtor.${d.id}`);
-      return [document.address, uyap.adres?.tamAdres, warned];
+      return [document.address, uyap.adres?.adres, warned];
     };
     const foreign = { verifiedSource: "Borçluya ait sayılmayan yanıt: aile üyelerinin adresi (UYAP 13 - sentetik)" };
 

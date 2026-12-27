@@ -4,6 +4,7 @@ jest.mock('pdf-poppler', () => ({
   },
 }));
 
+import { aktarimMetni, eTakipXml, KAPI, KAPI_ILETISI } from '../../uyap/__tests__/uyap-ic-veri';
 import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AuthGuard } from '@nestjs/passport';
@@ -328,7 +329,7 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
 
     it('eski alacak satırı olmayan etkin kalem dışa aktarımda eksik kalmaz', async () => {
       const caseId = await seedCase({}, [{ ...FAIZSIZ, itemType: 'PRINCIPAL' }]); // açık tür: `seedCase` eski satır yazmaz
-      expect(await contentOf(['indir', 'GET', `/uyap-export/download/${caseId}`])).toContain('1.000,00 TRY');
+      expect(await aktarimMetni(app, caseId, tenantId, adminId)).toContain('1.000,00 TRY');
     });
 
     it('kalemlerin hepsi iptal / feragat: takip talebi ve ödeme emri UYAP ile aynı nedenle durur', async () => {
@@ -362,7 +363,7 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       await prisma.claimItem.updateMany({ where: { caseId, itemType: 'PENALTY' }, data: { interestAccrualStatus: 'NO_INTEREST' } });
       // Eski dosya satırı olmayan yan alacağı UYAP dosyası da kalemden yazar; iki belge aynıdır
       expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), 'ÜRETİLDİ'));
-      expect(await contentOf(['indir', 'GET', `/uyap-export/download/${caseId}`])).toMatch(/1\.000,00 TRY.*1\.000,00 TRY/);
+      expect(await aktarimMetni(app, caseId, tenantId, adminId)).toMatch(/1\.000,00 TRY[\s\S]*1\.000,00 TRY/);
       const olagan = await seedCase({}, [FAIZSIZ, { itemType: 'PENALTY', ...FAIZSIZ }]);
       await prisma.due.create({ data: { caseId: olagan, type: 'TAZMINAT', amount: 1000, currency: 'TRY', description: 'Sentetik', dueDate: new Date('2026-02-01'), accruesInterest: false } as never });
       expect(await outcomes(ratePaths(olagan))).toEqual(all(ratePaths(olagan), 'ÜRETİLDİ'));
@@ -417,10 +418,11 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       expect(await prisma.auditLog.count({ where: { tenantId, entityId: caseId } })).toBe(0);
     });
 
-    it('faiz istenmeyen dosya: çıktı verir ve faiz yazmaz', async () => {
+    it('faiz istenmeyen dosya: kendi engeli yoktur, UYAP verisi faiz taşımaz; dosya yine verilmez', async () => {
       const caseId = await seedCase({}, [FAIZSIZ]);
-      for (const path of uyap(caseId)) expect(await contentOf(path)).not.toMatch(/faizOrani|faizTuru|<faiz|Faiz/);
-      expect((await post('/uyap-export/batch', { caseIds: [caseId] })).body).toMatchObject({ success: true, caseCount: 1 });
+      expect(await outcomes(uyap(caseId))).toEqual(all(uyap(caseId), KAPI));
+      for (const icerik of [await aktarimMetni(app, caseId, tenantId, adminId), await eTakipXml(app, caseId, tenantId, adminId)]) expect(icerik).not.toMatch(/faizOrani|faizTuru|<faiz|Faiz/);
+      expect((await post('/uyap-export/batch', { caseIds: [caseId] })).body).toMatchObject({ success: false, caseCount: 0, code: KAPI, errors: [KAPI_ILETISI] });
     });
   });
 

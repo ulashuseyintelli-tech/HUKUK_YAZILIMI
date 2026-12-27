@@ -177,13 +177,16 @@ describeDb('FINAL R03 Y-38 — kısıtlı rolle masraf görünümü', () => {
    * R04 Y-60 — dosyadan üretilen belge erişim izini bu rolle yazabilir (AuditLog ekleme hakkı belgelidir); numara görevliye tam.
    * Şablon motorunun dosya belgeleri bu profilde ayrı nedenle kapalıdır: `EstateHeir` okuma hakkı yoktur.
    */
-  it('GET /documents/case/:caseId/uyap-xml: görevliye tam numara, erişim izi yazılır; rol reddi yok', async () => {
+  it('GET /documents/case/:caseId/payment-order: görevliye tam numara, erişim izi yazılır; rol reddi yok. UYAP dosyası verilmez, iz yazmaz', async () => {
     const debtor = await db.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu', firstName: 'Sentetik', lastName: 'Borçlu' } });
     await db.caseDebtor.create({ data: { caseId, debtorId: debtor.id, role: 'ASIL_BORCLU' } });
     await db.client.update({ where: { id: clientId }, data: { tckn: '10000000146' } });
     await db.case.update({ where: { id: caseId }, data: { clientId } });
     await seedClaimItem(db, { tenantId, caseId }, 'EXPENSE', 777.43, INTEREST_FREE); // alacaksız dosyadan UYAP dosyası çıkmaz (69-A)
-    const response = await get(`/documents/case/${caseId}/uyap-xml`);
+    const uyap = await get(`/documents/case/${caseId}/uyap-xml`);
+    expect({ status: uyap.status, code: uyap.body.code, number: JSON.stringify(uyap.body).includes('10000000146') }).toEqual({ status: 400, code: 'UYAP_DOSYASI_VERILMIYOR', number: false });
+    expect(await db.auditLog.count({ where: { tenantId, action: 'CASE_DOCUMENT_CLIENT_IDENTITY_ACCESS' } })).toBe(0);
+    const response = await get(`/documents/case/${caseId}/payment-order`);
     expect({ status: response.status, code: response.body.code, full: (response.text || String(response.body)).includes('10000000146') }).toEqual({ status: 200, code: undefined, full: true });
     expect(await db.auditLog.count({ where: { tenantId, action: 'CASE_DOCUMENT_CLIENT_IDENTITY_ACCESS', decisionResult: 'ALLOW' } })).toBe(1);
   });

@@ -4,6 +4,7 @@ jest.mock('pdf-poppler', () => ({
   },
 }));
 
+import { KAPI_ILETISI } from '../../uyap/__tests__/uyap-ic-veri';
 import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AuthGuard } from '@nestjs/passport';
@@ -122,7 +123,7 @@ describeWithDisposableDb('Karma dosyada faizli ve faizsiz kalem (HTTP + disposab
     Buffer.isBuffer(res.body) ? JSON.parse((res.body as Buffer).toString('utf8')) : (res.body as Record<string, any>);
 
   const FAIZLI = { interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestStartDate: new Date('2026-02-01') };
-  const FAIZSIZ = { interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Sentetik gerekçe' };
+  const FAIZSIZ = { interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Sentetik gerekçe', noInterestConfirmedById: 'sentetik-onay', noInterestConfirmedAt: new Date('2026-02-01') };
 
   async function seedCase(items: Array<Record<string, unknown> & { amount: number }>, data: Record<string, unknown> = {}): Promise<string> {
     const { id: caseId } = await prisma.case.create({
@@ -208,7 +209,7 @@ describeWithDisposableDb('Karma dosyada faizli ve faizsiz kalem (HTTP + disposab
       const res = await get(path);
       expect({ path, durum: res.status, faiz: /faiz/i.test(JSON.stringify(res.body)) }).toEqual({ path, durum: 400, faiz: true });
     }
-    expect((await get(`/uyap-export/validate/${caseId}`)).body.errors).toEqual([expect.stringContaining('faiz istenen ve istenmeyen alacak kalemleri birlikte var')]);
+    expect((await get(`/uyap-export/validate/${caseId}`)).body.errors).toEqual([expect.stringContaining('faiz istenen ve istenmeyen alacak kalemleri birlikte var'), KAPI_ILETISI]);
   });
 
   it('bütün kalemler faizliyse ya da yanında yalnız işlemiş faiz varsa cümle değişmez ve belge çıkar', async () => {

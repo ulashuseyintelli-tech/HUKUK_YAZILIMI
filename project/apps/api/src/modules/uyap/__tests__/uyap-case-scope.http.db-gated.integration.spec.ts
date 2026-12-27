@@ -5,6 +5,7 @@ jest.mock("pdf-poppler", () => ({
   },
 }));
 
+import { KAPI } from './uyap-ic-veri';
 import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
@@ -167,9 +168,9 @@ describeDb("K-EK-09 — UYAP uçları dosya görünüm kapsamı (gerçek HTTP + 
   describe("bayrak KAPALI (varsayılan) — bugünkü davranış (karakterizasyon)", () => {
     beforeAll(() => flag.off());
 
-    it("ilişkisiz kişi C6'nın XML'ini, durumunu ve vekâlet özetini okur (kapı yok)", async () => {
+    it("ilişkisiz kişi C6'nın XML ucuna, durumuna ve vekâlet özetine ulaşır (kapsam kapısı yok)", async () => {
       const xml = await http.get(w.u.nobody, `/uyap/xml/case/${w.c.c6}`);
-      expect([xml.status, String(xml.body.xml).includes(partyName("c6"))]).toEqual([200, true]);
+      expect([xml.status, xml.body.code]).toEqual([400, KAPI]); // kapsam 404'ü değil; UYAP dosyası kimseye verilmez
       expect((await http.get(w.u.nobody, `/uyap/case/${w.c.c6}/status`)).body.data.localStatus).not.toBe("UNKNOWN");
       expect((await http.get(w.u.nobody, `/uyap/poa/validate/case/${w.c.c6}`)).status).toBe(200);
       expect((await http.get(w.u.nobody, `/uyap/poa/validate?clientId=${client.c6}&lawyerId=${w.lawyer.link}`)).body.isValid).toBe(true);
@@ -214,11 +215,11 @@ describeDb("K-EK-09 — UYAP uçları dosya görünüm kapsamı (gerçek HTTP + 
       expect(await db.uyapRequestLog.count({ where: { caseId: "test-case" } })).toBe(0);
     });
 
-    it("okuma: görünen dosyanın XML'i, indirmesi ve durumu bugünkü içerikle gelir", async () => {
+    it("okuma: görünen dosyada kapsam geçer; XML ve indirme UYAP dosyası verilmediğini söyler, durum gelir", async () => {
       const xml = await http.get(w.u.link, `/uyap/xml/case/${w.c.c4}`);
-      expect([xml.status, String(xml.body.xml).includes(partyName("c4"))]).toEqual([200, true]);
+      expect([xml.status, xml.body.code]).toEqual([400, KAPI]);
       const file = await http.get(w.u.link, `/uyap/xml/case/${w.c.c4}/download`);
-      expect([file.status, String(file.headers["content-disposition"]).startsWith("attachment")]).toEqual([200, true]);
+      expect([file.status, file.body.code, file.headers["content-disposition"]]).toEqual([400, KAPI, undefined]);
       expect((await http.get(w.u.link, `/uyap/case/${w.c.c4}/status`)).body.data.localStatus).not.toBe("UNKNOWN");
     });
 
@@ -245,7 +246,7 @@ describeDb("K-EK-09 — UYAP uçları dosya görünüm kapsamı (gerçek HTTP + 
         for (const id of [w.c.c4, w.c.c6, w.missing]) {
           const res = await call.run(w.u.viewer, id);
           if (call.viewerWrite) expect([call.name, res.status, res.body.code]).toEqual([call.name, 403, "VIEWER_WRITE_DENIED"]);
-          else if (id === w.c.c4) expect([call.name, res.status < 300]).toEqual([call.name, true]);
+          else if (id === w.c.c4) expect([call.name, call.name.startsWith("GET xml/") ? res.body.code === KAPI : res.status < 300]).toEqual([call.name, true]);
           else expectHiddenResponse(res, CASE_NOT_FOUND, [w.c.c6]);
         }
       }
