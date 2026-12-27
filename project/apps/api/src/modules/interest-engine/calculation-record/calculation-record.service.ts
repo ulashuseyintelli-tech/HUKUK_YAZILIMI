@@ -42,6 +42,17 @@ type Snapshot = { input: Record<string, unknown>; rateRows: Array<Record<string,
 const RATE_ROW_SELECT = {
   id: true, interestType: true, validFrom: true, validTo: true, annualRate: true, source: true, sourceRef: true, versionHash: true,
 } satisfies Prisma.RateScheduleSelect;
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** Aynı girdi mi? Kayıtta bulunmayan ve bugün boş olan alan (sonradan eklenen sütun) fark değildir; dolu ise farktır. */
+function sameInput(stored: unknown, current: unknown): boolean {
+  if (Array.isArray(stored) && Array.isArray(current)) return stored.length === current.length && stored.every((row, index) => sameInput(row, current[index]));
+  if (!isObject(stored) || !isObject(current)) return isDeepStrictEqual(stored, current);
+  return [...new Set([...Object.keys(stored), ...Object.keys(current)])].every((key) =>
+    key in stored ? sameInput(stored[key], current[key]) : current[key] === null,
+  );
+}
+
 const plain = <T>(value: unknown): T => JSON.parse(JSON.stringify(value)) as T;
 
 /**
@@ -123,7 +134,7 @@ export class CalculationRecordService {
       eskiDurum: before.durum,
       yeniDurum: now.account.durum,
       tutarFarklari,
-      degisenGirdiler: Object.keys(now.input).filter((key) => !isDeepStrictEqual(input[key], now.input[key])),
+      degisenGirdiler: Object.keys(now.input).filter((key) => !sameInput(input[key], now.input[key])),
       oranSatirlariDegisti: !isDeepStrictEqual(stored.rateRows, now.rateRows),
       surumler: surumler.filter((row) => row.eski !== row.yeni),
       yeniGerekceler: [...now.account.gerekceler, ...now.account.paraBirimleri.flatMap((row) => row.gerekceler)],

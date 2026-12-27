@@ -7,7 +7,7 @@ import type { EngineAccount, EngineAccountCurrency } from '../engine-account/eng
 
 const AMOUNTS = [
   'asilAlacak', 'takipOncesiFaiz', 'takipSonrasiFaiz', 'toplamFaiz', 'masrafVeFeri', 'toplamBorc', 'borcaSayilanTahsilat',
-  'kalanAnapara', 'kalanFaiz', 'kalanBorc',
+  'kalanAnapara', 'kalanFaiz', 'kalanBorc', 'borcuAsanTahsilat', 'sonrakiTahsilat', 'kayitliFaizDahil', 'kayitliFaizHaric',
 ] as const satisfies ReadonlyArray<keyof EngineAccountCurrency>;
 
 export interface EngineAccountAmountDiff {
@@ -27,7 +27,9 @@ export function diffEngineAccounts(before: EngineAccount, after: EngineAccount):
   const currencies = [...new Set([...before.paraBirimleri, ...after.paraBirimleri].map((row) => row.paraBirimi))].sort();
   return currencies.flatMap((paraBirimi) =>
     AMOUNTS.flatMap((alan) => {
-      const eski = of(before, paraBirimi)?.[alan] ?? null;
+      const stored = of(before, paraBirimi);
+      if (stored && !(alan in stored)) return []; // kayıt bu alan eklenmeden önce yazılmış; karşılaştırılacak eski değer yok
+      const eski = stored?.[alan] ?? null;
       const yeni = of(after, paraBirimi)?.[alan] ?? null;
       const same = eski === null || yeni === null ? eski === yeni : cents(eski) === cents(yeni);
       return same ? [] : [{ paraBirimi, alan, eski, yeni, fark: eski === null || yeni === null ? null : (cents(yeni) - cents(eski)) / 100 }];

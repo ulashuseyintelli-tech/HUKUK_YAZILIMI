@@ -114,6 +114,8 @@ describeWithDisposableDb('Hesap kaydı — HTTP + PostgreSQL', () => {
     const { caseId } = await openCase();
     const saved = await save(caseId);
     await expect(prisma.interestCalculationRecord.update({ where: { id: saved.id }, data: { status: 'KISMEN' } })).rejects.toThrow(/immutable/);
+    // E-11: satır tetikleyicisi toplu boşaltmada çalışmaz; tablo ayrıca korunur
+    await expect(prisma.$executeRawUnsafe('TRUNCATE "InterestCalculationRecord"')).rejects.toThrow(/cannot be truncated/);
     await expect(prisma.interestCalculationRecord.delete({ where: { id: saved.id } })).rejects.toThrow(/cannot be deleted/);
     const { id: _id, createdAt: _at, ...copy } = saved;
     await expect(prisma.interestCalculationRecord.create({ data: { ...copy, tenantId: `${tenantId}-b` } as never })).rejects.toThrow(/tenant must match/);
@@ -142,6 +144,50 @@ describeWithDisposableDb('Hesap kaydı — HTTP + PostgreSQL', () => {
     expect(changed).toMatchObject({ sonucDegisti: true, degisenGirdiler: ['alacaklar'], oranSatirlariDegisti: true, hesapGunu: '2026-03-02' });
     expect(changed.tutarFarklari).toContainEqual({ paraBirimi: 'TRY', alan: 'toplamFaiz', eski: 89, yeni: 58, fark: -31 });
     expect(await prisma.interestCalculationRecord.findMany({ where: { caseId } })).toEqual([saved]);
+  });
+
+  // E-10: tabloya sonradan eklenen boş sütun eski kayıtta "girdi değişti" görünmez; dolu ise görünür
+  it('kayıtta olmayan alan bugün boşsa fark sayılmaz, doluysa sayılır', async () => {
+    const { caseId } = await openCase();
+    const { id: _id, createdAt: _at, ...saved } = await save(caseId);
+    const without = async (field: string) => {
+      const input = JSON.parse(JSON.stringify(saved.input));
+      delete input.alacaklar[0][field];
+      const older = await prisma.interestCalculationRecord.create({ data: { ...saved, input } as never });
+      return (await get(`/interest-engine/records/${older.id}/diff`)).body.degisenGirdiler;
+    };
+    expect(await without('interestRate')).toEqual([]);
+    expect(await without('interestTypeCode')).toEqual(['alacaklar']);
+  });
+
+  it('hesaba girmeyen tutarlar kayıtta da yazar; bu alanları taşımayan eski kayıt fark göstermez (E-1, E-3, E-5)', async () => {
+    const { caseId } = await openCase();
+    const base = { tenantId, caseId, currency: 'TRY', description: 'Sentetik' };
+    await prisma.claimItem.createMany({
+      data: [
+        { ...base, itemType: 'PRE_INTEREST', amount: 250, originalAmount: 250, demandedAmount: 250 },
+        { ...base, itemType: 'EXPENSE', amount: 100, originalAmount: 100, demandedAmount: 100, interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestTypeCode: 'LEGAL_3095', interestStartDate: day('2026-01-01') },
+      ] as never,
+    });
+    const pay = (date: string, amount: number) => prisma.ledgerEntry.create({ data: { tenantId, caseId, entryType: 'PAYMENT', amount, currency: 'TRY', entryDate: day(date) } as never });
+    await pay('2026-02-10', 5000);
+    await pay('2026-04-10', 500);
+    const { id: _id, createdAt: _at, ...saved } = await save(caseId);
+    const [row] = (saved.result as any).paraBirimleri;
+    expect(row).toMatchObject({ sonrakiTahsilat: 500, kayitliFaizHaric: 250, kayitliFaizDahil: 0 });
+    expect(row.borcuAsanTahsilat).toBeCloseTo(5000 - row.borcaSayilanTahsilat, 2);
+    expect(row.borcuAsanTahsilat).toBeGreaterThan(0);
+    expect(row.uyarilar.join(' ')).toContain('Kayıtlı takip öncesi faiz (250,00 TL) bu hesaba girmedi');
+    expect(row.uyarilar.join(' ')).toContain('bu kalemin faizi hesaba katılmadı');
+
+    const result = JSON.parse(JSON.stringify(saved.result));
+    for (const field of ['borcuAsanTahsilat', 'sonrakiTahsilat', 'kayitliFaizDahil', 'kayitliFaizHaric']) delete result.paraBirimleri[0][field];
+    const older = await prisma.interestCalculationRecord.create({ data: { ...saved, result } as never });
+    expect((await get(`/interest-engine/records/${older.id}/diff`)).body).toMatchObject({ sonucDegisti: false, tutarFarklari: [] });
+    await pay('2026-05-10', 40);
+    const report = (await get(`/interest-engine/records?caseId=${caseId}`)).body;
+    const newest = report.find((entry: any) => entry.id !== older.id);
+    expect((await get(`/interest-engine/records/${newest.id}/diff`)).body.tutarFarklari).toEqual([{ paraBirimi: 'TRY', alan: 'sonrakiTahsilat', eski: 500, yeni: 540, fark: 40 }]);
   });
 
   it('hesap yapılamıyorsa kayıt gerekçeyi saklar, sıfır yazmaz; belge transaction geri alınırsa kayıt da kalmaz', async () => {
