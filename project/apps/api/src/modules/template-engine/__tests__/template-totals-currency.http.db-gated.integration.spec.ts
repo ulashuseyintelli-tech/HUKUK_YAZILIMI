@@ -139,6 +139,8 @@ type Fingerprints = Record<string, string>;
 // "YASAL" diye basılmaz) ve iki `dataHash` (oran satırı ve tarihi önbellek anahtarına girer). Metin / XML / UDF / Word
 // değerleri DEĞİŞMEDİ; faiz bölümü `previousInterest` ile eski yazıma çevrilerek karşılaştırılır.
 // Birleştirme (28.12.2026): anahtar hem takip seçiminin dayanağını hem oran satırını taşır; YALNIZ iki `dataHash` yenilendi, belgeler aynıdır.
+// R06 BELGE (28.12.2026, H-05): döviz belgesine kur, Türk Lirası karşılığı ve talep biçimi girdi. Yenilenen: USD PDF değerleri (akış geri
+// çevrilemez) ve iki `dataHash`; metin / XML / UDF / Word değerleri DEĞİŞMEDİ, eklenen satırlar `previousInterest` ile çıkarılıp karşılaştırılır.
 const GOLDEN: Record<string, Fingerprints> = {
   TRY: {
     'metin:takip-talebi': 'b625ec6b94555844dba26bf0ab28282723f4d395d0bf5ce0549ac61938133d80',
@@ -168,31 +170,31 @@ const GOLDEN: Record<string, Fingerprints> = {
     'xml:takip-talebi': 'e5d3bca85539adb304bf6a7ff3edf7c7b0bed708325b0491fe234da329a09686',
     'udf:takip-talebi': 'c827a12a4b4bce1240033962e6dd98f96e524ef26c3bfbf1026ae5561c52946e',
     'word:takip-talebi': 'bebd5d1c082b2ba6013e638f20b6a96f4e8be539dcb43f7b05e5f199d7caee10',
-    'pdf:takip-talebi': '4dc5b60f1f8edba54f49a00bfd9a40fae983e24f82e7f80b41d515d53d221423',
+    'pdf:takip-talebi': '0d6db02e5aed7158b6d5e4bd7a96335d4ddad444ecceb2926b33828f826401fd',
     'metin:odeme-emri': '5bd78fbd3e763a0057c83fb3f3e7b00175aad49f6909b6c0f9c31df9559b00da',
     'xml:odeme-emri': 'a3cf7b647d76b911ae2c8579b1207203028ac94fe826df5b85f6b1f46e0a56ed',
     'udf:odeme-emri': 'dd6f8fa32da9c0f4c8a06711c5a37abb160e2edb612f41e66bf5fd3141a5f898',
     'word:odeme-emri': '5a753daf621589dca102e5cf2bf077c6fa5cc87ea302be2c8b738347020fba4e',
-    'pdf:odeme-emri': '1f414f446830a2c663f1180d63b7bf36998d28f279200d6ba665200f10cb5327',
+    'pdf:odeme-emri': '2b5422a222df420e96e431b390248105e23b5b24c301474299d57c072de31aae',
     'metin:icra-emri': '1077934667ae8d708676b9043089a1b477f35fdad9084ded43bd3262797c528d',
     'xml:icra-emri': 'ccfd694d6faef4e60034db9835f208ceb94eba7cb12a66f3f166dfd244ffd58b',
     'udf:icra-emri': 'd8bcedca60d5aefa77d51f0e21e3fded18060b8cd3621c3151abd2c8557a9ef3',
     'word:icra-emri': 'f80749c73b1c9a6a56b255057b65c4fdf5822186727956fb3be1fe0dd0d70af8',
-    'pdf:icra-emri': '89df6bd3045d0be5aa7f16dde795a0d4c06d6309a351413eb65c9aeed1a17e89',
+    'pdf:icra-emri': 'dd51889362b40496aaa3ba695fb631c5942abd243e32efc796d18fb0674e0151',
   },
   MERKEZI_TRY: {
     'xml': '668b810b9e8b1e53bb5d2ca42fd8bfc25ecbd3bfcbca987811e8767ae7e65570',
     'docx': '1fa43ca7a910b83daa2a7c39295edb07f52d4f7e8f47d382900a60fe8b5595cb',
     'pdf': '39019ef3ebcf956df299982008f643c328689beefc79a1d9527cb03e43ac82f1',
     // ÖLÇÜM GEREKİR (ortak birleştirme): iki tarafın değişikliği birlikte yeni değer verir; aşağıdaki HEAD tarafının değeridir
-    'dataHash': '7b0bcdabc329a006',
+    'dataHash': 'f11d7ad2070c1ee2',
   },
   MERKEZI_USD: {
     'xml': '3589ba273c4483db8565759cc16171e608354027f69fdad1050a1d421af10974',
     'docx': 'bebd5d1c082b2ba6013e638f20b6a96f4e8be539dcb43f7b05e5f199d7caee10',
-    'pdf': '4dc5b60f1f8edba54f49a00bfd9a40fae983e24f82e7f80b41d515d53d221423',
+    'pdf': '0d6db02e5aed7158b6d5e4bd7a96335d4ddad444ecceb2926b33828f826401fd',
     // ÖLÇÜM GEREKİR (ortak birleştirme): iki tarafın değişikliği birlikte yeni değer verir; aşağıdaki HEAD tarafının değeridir
-    'dataHash': 'b865e590c3e73c09',
+    'dataHash': 'cc93f8c639931ba5',
   },
 };
 
@@ -297,12 +299,13 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
         res.on('end', () => done(null, Buffer.concat(chunks).toString('utf8')));
       });
 
-  const principal = (amount: number) => ({ type: 'PRINCIPAL', description: 'Asıl alacak', amount, dueDate: '2026-01-15' });
+  const principal = (amount: number) => ({ type: 'PRINCIPAL', description: 'Asıl alacak', amount, dueDate: '2026-01-15', interestStartDate: '2026-02-01' }); // başlangıcı yazılmamış kalemde hesap motoru da belge de durur
   /** Döviz alacağa TL oranı uygulanmaz (kaynakta döviz satırı yok); sözleşme oranı kalemde yazılıdır. */
   const contractual = (amount: number) => ({ ...principal(amount), interestTypeCode: 'CONTRACTUAL', interestRate: 9 });
   const principalOf = (currency: string, amount: number) => (currency === 'TRY' ? principal(amount) : contractual(amount));
   const expense = (amount: number) => ({ type: 'EXPENSE', description: 'Masraf', amount, dueDate: '2026-01-15', interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Sentetik gerekçe' }); // 69-A: faiz durumu yazılı olmalı
 
+  const FX_CLAIM = { fxClaimForm: 'AYNEN_ODEME', fxRateType: 'EFEKTIF_SATIS', fxRate: 40, exchangeDate: new Date('2026-02-01T00:00:00.000Z'), fxRateSource: 'Sentetik kur listesi' };
   /** Dosya numarası büro içinde tekildir; belgeye girdiği için sabittir (büro her koşuda yenidir). */
   const openCase = async (fileNumber: string, body: Record<string, unknown>): Promise<string> => {
     const res = await post('/cases', {
@@ -317,6 +320,19 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
       ...body,
     });
     expect({ fileNumber, status: res.status, message: res.body?.message }).toEqual({ fileNumber, status: 201, message: undefined });
+    // Dövizli belge kur bilgisi olmadan üretilmez (H-05); kur ve karşılık sentetiktir
+    const dues = (body.dues ?? []) as Array<{ amount: number }>;
+    if (body.currency === 'USD') {
+      await prisma.case.update({
+        where: { id: res.body.id },
+        data: { ...FX_CLAIM, fxClaimForm: (body.fxClaimForm as string) ?? FX_CLAIM.fxClaimForm, fxTlEquivalent: dues.reduce((sum, due) => sum + due.amount, 0) * FX_CLAIM.fxRate },
+      });
+      // Döviz alacağının oranı yazılı kaynağıyla kayıtlıdır; kaynaksız oranda hesap motoru da belge de durur
+      await prisma.claimItem.updateMany({
+        where: { caseId: res.body.id, itemType: 'PRINCIPAL' },
+        data: { interestRateSchedule: [{ kind: 'AKDI', currency: 'USD', validFrom: '2026-01-01', validTo: null, annualRatePercent: 9, sourceReference: 'Sentetik sözleşme m.1' }] },
+      });
+    }
     // İlam kaydı olan dosyada takip yolu seçili olmalıdır; seçim çıktıyı değiştirmez (ilamsız dosya da böyle basılırdı)
     await prisma.case.update({ where: { id: res.body.id }, data: { proceedingType: 'GENERAL_EXECUTION' } });
     // İcra emri ilam bilgisi olmadan üretilmez (YR-1); burada sınanan toplam ve biçim olduğundan ilam tamdır
@@ -357,17 +373,43 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
     const description = String(interestDescription);
     const rate = code === 'TRY' ? 24 : 9;
     expect(description).toBe('değişen oranlarda yasal faizi ile birlikte tahsili talebidir.'); // sistemin hazır cümlesi: yeni belgede basılmaz
+    // H-05: döviz belgesine eklenen üç satır ve ödeme cümlesi çıkarılır; geri kalan her bayt eski değerle karşılaştırılır
+    const FX_LINES = /\nTürk Lirası karşılığı: 410\.000,00 TL\nKur: 1 USD = 40,0000 TL \(01\.02\.2026 günlü efektif satış kuru; kaynak: Sentetik kur listesi\)\nTalep biçimi: [^\n]+/g;
+    const FX_STATEMENT = ' Alacağın aynen ABD Doları olarak ödenmesi talebidir.';
+    const once = (text: string, pattern: RegExp | string): string => {
+      if (code === 'TRY') return text;
+      if (text.split(pattern).length !== 2) throw new Error(`Döviz bilgisi bir kez bulunmalı: ${pattern}`);
+      return text.replace(pattern, '');
+    };
+    const FX_PARAGRAPHS = /(?:<w:p>(?:(?!<\/w:p>).)*<w:t[^>]*>(?:Türk Lirası karşılığı: 410\.000,00 TL|Kur: 1 USD = 40,0000 TL [^<]+|Talep biçimi: [^<]+)<\/w:t>(?:(?!<\/w:p>).)*<\/w:p>){3}/;
+    /** Eski takip talebi Word'ünde karşılığın yeri noktayla boştu; üç satır o satıra geri çevrilir. */
+    const dottedLine = (text: string): string => {
+      if (code === 'TRY') return text;
+      if (text.split(FX_PARAGRAPHS).length !== 2) throw new Error('Word döviz satırları bir kez bulunmalı');
+      return text.replace(FX_PARAGRAPHS, (three) => `${three.split('</w:p>')[0].replace(/Türk Lirası karşılığı: 410\.000,00 TL/, '(Takip tarihindeki TL karşılığı: .............. TL)')}</w:p>`);
+    };
     const sentence = (text: string, previous: string): string => {
       const present = `(${NEW_CLAUSE[code]}) faizi ile tahsili talebidir.`;
       if (text.split(present).length !== 2) throw new Error(`Faiz cümlesi bir kez bulunmalı: ${present}`);
       return text.replace(present, () => `(${previous}) faizi ile tahsili talebidir.`);
     };
+    const wordBody = (kind: string, text: string, yearly: number): string =>
+      kind === 'takip-talebi' ? sentence(once(text, FX_STATEMENT), `YILLIK %${yearly},00 (YASAL) değişen oranlarda`) : text;
+    const withoutFxClaim = ({ fxClaim, ...data }: Record<string, any>) => {
+      expect(fxClaim?.tlEquivalent).toBe(code === 'TRY' ? undefined : 410_000);
+      // Düzeneğe sonradan yazılan başlangıç günü kalem satırına da girer; eski değerde yoktu
+      return { ...data, claimItems: data.claimItems.map(({ interestStartDate, ...item }: Record<string, any>) => (expect([undefined, '2026-02-01']).toContain(interestStartDate), item.interestType === 'CONTRACTUAL' ? { ...item, interestType: 'YASAL' } : item)) };
+    };
     return {
-      text: (kind: string, body: { content: string }) => (kind === 'takip-talebi' ? { ...body, content: sentence(body.content, description) } : body),
+      text: (kind: string, body: { content: string }) => {
+        const content = once(body.content, FX_LINES);
+        return { ...body, content: kind === 'takip-talebi' ? sentence(once(content, FX_STATEMENT), description) : content };
+      },
       word: (kind: string) => (text: string) =>
-        kind === 'takip-talebi' && text.includes('faizi ile tahsili') ? sentence(text, `YILLIK %${rate},00 (YASAL) değişen oranlarda`) : text,
+        text.startsWith('<') && text.includes('<w:document') ? wordBody(kind, kind === 'takip-talebi' ? dottedLine(text) : once(text, FX_PARAGRAPHS), rate) : text,
       xml: (xml: string) =>
-        xml.replace(
+        // K-36: sözleşme faizli kaleme eskiden "YASAL" yazılırdı
+        once(xml, /\n    <FxClaim>[\s\S]*?<TlEquivalent>410000\.00<\/TlEquivalent>\s*<\/FxClaim>/).replace('<InterestType>CONTRACTUAL</InterestType>', '<InterestType>YASAL</InterestType>').replace(
           /<InterestInfo>[\s\S]*?<\/InterestInfo>/,
           () => `<InterestInfo>\n    <Type>YASAL</Type>\n    <Rate>${rate}</Rate>\n    <Description>${description}</Description>\n    <VariableRate>true</VariableRate>\n  </InterestInfo>`,
         ),
@@ -376,7 +418,7 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
         content: {
           ...udf.content,
           sections: udf.content.sections.map((section: any) =>
-            section.type === 'INTEREST' ? { ...section, data: { interestInfo: { type: 'YASAL', rate, description, variableRate: true } } } : section,
+            section.type === 'CLAIMS' ? { ...section, data: withoutFxClaim(section.data) } : section.type === 'INTEREST' ? { ...section, data: { interestInfo: { type: 'YASAL', rate, description, variableRate: true } } } : section,
           ),
         },
       }),
@@ -404,7 +446,7 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
       expect(pdf.status).toBe(200);
       fp[`pdf:${kind}`] = sha256(pdfContentStreams(pdf.body as Buffer));
       if (kind === 'takip-talebi') {
-        expect(extractPdfText(pdf.body as Buffer).text).toContain(`(${NEW_CLAUSE[withPetitions ? 'TRY' : 'USD']})faiziiletahsilitalebidir.(Fazlaya`.replace(/\s/g, ''));
+        expect(extractPdfText(pdf.body as Buffer).text).toContain(`(${NEW_CLAUSE[withPetitions ? 'TRY' : 'USD']})faiziiletahsilitalebidir.${withPetitions ? '' : 'Alacağın aynen ABD Doları olarak ödenmesi talebidir.'}(Fazlaya`.replace(/\s/g, ''));
       }
     }
     for (const kind of withPetitions ? PETITION_KINDS : []) {

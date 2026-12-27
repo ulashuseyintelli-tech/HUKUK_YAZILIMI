@@ -46,6 +46,8 @@ export interface TakipTalebiInterestClaim {
   readonly sideTotal?: number;
   /** UYAP kodu doğrulanmamış istenen faizlerin adı (soru 22-A); doluysa iki çıktı da durur. */
   readonly unverifiedCodes?: readonly string[];
+  /** Takip talebi başka bir nedenle üretilemiyor (hesap motoru duruyor, döviz bilgisi eksik ...); UYAP çıktısı da aynı nedenle durur. */
+  readonly belgeEngeli?: { readonly code: string; readonly message: string };
 }
 
 /** UYAP çıktısına giren bir alacak satırı. */

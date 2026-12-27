@@ -12,6 +12,7 @@ import { tryMapInterestTypeString } from '../interest-engine/mapping/interest-ty
 import { unresolvedInterestError } from '../interest-engine/orchestration/case-principal-interest';
 import { InterestRateUnavailableError } from '../interest-engine/rates/interest-rate-unavailable';
 import type { RateProviderService } from '../interest-engine/rates/rate-provider.service';
+import type { FilingDayRate } from './filing-output-gates';
 import { InterestTypeCode } from '../interest-engine/types/domain.types';
 import { percentToRate, rateToPercent, requiresFixedRate } from '@shared/types';
 
@@ -46,6 +47,8 @@ export interface TemplateInterestInfo {
   /** Faizin istendiği başlangıç; yoksa takip günü. DATES: `startDates`. */
   startsFrom?: 'VADE' | 'DATES';
   startDates?: Array<{ amount: number; currency: string; date: string }>;
+  /** Dövizli alacak takipte Türk Lirasına çevrildi: faiz TL karşılığına istenir. */
+  onTlEquivalent?: true;
 }
 
 const DOCUMENT_TYPE_LABELS: Readonly<Record<InterestTypeCode, string>> = {
@@ -96,7 +99,8 @@ export const INTEREST_NOT_RESOLVED: TemplateInterestInfo = { type: '', descripti
  */
 export async function resolveTemplateInterest(
   items: readonly PrincipalInterestResolution[],
-  context: { tenantId: string; date: string; statement?: string | null },
+  /** `rateOf`: hesap motorunun o gün kaleme uyguladığı oran; yoksa oran tablosu okunur. */
+  context: { tenantId: string; date: string; statement?: string | null; rateOf?: (item: PrincipalInterestResolution) => FilingDayRate | undefined },
   rates: Pick<RateProviderService, 'requireRateOnDate'>,
 ): Promise<TemplateInterestInfo> {
   const { tenantId, date } = context;
@@ -115,7 +119,10 @@ export async function resolveTemplateInterest(
     if (item.kind === 'FIXED') {
       next = { amount: item.amount, currency: item.currency, interestTypeCode, rate: percentOf(item.fixedRate!), variableRate: false };
     } else {
-      const row = await rates.requireRateOnDate({ tenantId, interestType: interestTypeCode, currency: item.currency, date });
+      const used = context.rateOf?.(item);
+      const row = used
+        ? { annualRate: used.rate, id: used.rateId, sourceName: used.rateSource }
+        : await rates.requireRateOnDate({ tenantId, interestType: interestTypeCode, currency: item.currency, date });
       source = row.sourceName;
       next = { amount: item.amount, currency: item.currency, interestTypeCode, rate: percentOf(row.annualRate), variableRate: true, rateId: row.id };
     }
@@ -161,6 +168,7 @@ const ownInterestStart = (item: { startDate?: string | null; dueDate?: string | 
 /**
  * Talep cümlesinin faiz başlangıcı. Takip öncesi faiz isteniyorsa (`beforeFiling`, kambiyo senet) kalemin faiz başlangıcı
  * vadesiyse "vade", değilse kayıtlı günü; istenmiyorsa takip günü, faizi takipten SONRA başlayan kalemde kendi günü yazılır.
+ * `ownStart`: işlemiş faiz ayrıca kayıtlı değilse takipten ÖNCE başlayan faiz de kalemin kendi gününden istenir (K-23).
  * Cümle ile hesap motorunun belgeye giren tutarı aynı günden başlar.
  *
  * <remarks>Çağrıldığı yerler: filingInterestOf() → dosya kaydından; TemplateEngineService.resolveDraftInterest() → taslak.</remarks>
@@ -169,10 +177,11 @@ export function claimedInterestStart(
   items: ReadonlyArray<PrincipalInterestResolution & { dueDate?: string }>,
   filingDate: string,
   beforeFiling: boolean,
+  ownStart = false,
 ): Pick<TemplateInterestInfo, 'startsFrom' | 'startDates'> {
   const accruing = items
     .filter((item) => item.kind !== 'NO_INTEREST')
-    .map((item) => (beforeFiling ? item : { ...item, dueDate: undefined, startDate: item.startDate && item.startDate > filingDate ? item.startDate : filingDate }));
+    .map((item) => (beforeFiling ? item : { ...item, dueDate: undefined, startDate: item.startDate && (ownStart || item.startDate > filingDate) ? item.startDate : filingDate }));
   if (accruing.length === 0) return {};
   if (accruing.every((item) => !item.startDate || item.startDate === item.dueDate)) return { startsFrom: 'VADE' };
   if (accruing.every((item) => item.startDate === filingDate)) return {};
@@ -194,7 +203,7 @@ function startOf({ startsFrom, startDates = [] }: TemplateInterestInfo): string 
 export function interestClause(info: TemplateInterestInfo): string {
   if (info.accrual === 'NO_INTEREST' || info.accrual === 'NO_PRINCIPAL') return '';
   if (info.accrual === 'NOT_RESOLVED' || !info.description) throw new InterestRateUnavailableError('INTEREST_UNRESOLVED');
-  return ` ve ${startOf(info)} tarihinden itibaren asıl alacağa işleyecek (${info.description}) faizi`;
+  return ` ve ${startOf(info)} tarihinden itibaren ${info.onTlEquivalent ? 'asıl alacağın Türk Lirası karşılığına' : 'asıl alacağa'} işleyecek (${info.description}) faizi`;
 }
 
 /** Dövizli dosyanın kayıtlı ödeme talebi; ayrı cümle olarak. */

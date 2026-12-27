@@ -3,15 +3,19 @@
  * kayıtlar) ve UYAP XML aynı tutarları buradan okur; ikinci bir toplama kuralı yazılmaz.
  */
 import { BadRequestException } from '@nestjs/common';
-import { DEFAULT_CASE_INTEREST_DESCRIPTION } from '../../common/case-interest-type-source';
+import { isExplicitCaseInterestType } from '../../common/case-interest-type-source';
 import type { PrismaService } from '../../prisma/prisma.service';
 import { recordedInterestStart, type ClaimItemInput, type PrincipalInterestResolution } from '../interest-engine/assembler/claim-bucket-assembler';
 import { classifyClaimItemType } from '../interest-engine/classification/claim-item-classifier';
-import { casePrincipalInterest, dueToClaimItemInput } from '../interest-engine/orchestration/case-principal-interest';
+import { tryMapInterestTypeString } from '../interest-engine/mapping/interest-type-bridge';
+import { caseInterestTypeChoiceRequired, casePrincipalInterest, dueToClaimItemInput } from '../interest-engine/orchestration/case-principal-interest';
 import { readPolicyHoldClaimItemIds } from '../interest-engine/orchestration/claim-formation-policy-hold.reader';
 import { filingDayOf, toClaimItemInput, toISO } from '../interest-engine/orchestration/claim-item-input';
+import { toTry } from '../interest-engine/orchestration/fx-claim-conversion';
 import { InterestRateUnavailableError, stopWithoutRate } from '../interest-engine/rates/interest-rate-unavailable';
 import type { RateProviderService } from '../interest-engine/rates/rate-provider.service';
+import { InterestTypeCode } from '../interest-engine/types/domain.types';
+import { EXPECTED_LEGACY_MIRROR } from '../uyap/numeric-interest-projection.adapter';
 import {
   computeTemplateTotals,
   getClaimItemTypeLabel,
@@ -23,6 +27,8 @@ import {
   type ProceedingSelection,
   type TemplateTotals,
 } from './template-case-classification';
+import type { FilingEngine } from './filing-output-gates';
+import { fxStatementOf, isConvertingForm, isForeignCurrency } from './fx-claim-output';
 import { itemDemandsInterest } from './interest-rate-gate';
 import { claimedInterestStart, resolveTemplateInterest, type TemplateInterestInfo } from './template-interest-info';
 
@@ -44,6 +50,10 @@ export interface FilingClaims {
   totals: TemplateTotals;
 }
 
+/** Kalemde yazılı faiz türünün adı; yazılmamışsa boş (tür uydurulmaz, K-36). */
+const recordedTypeName = (item: { interestType?: string | null; interestTypeCode?: string | null }): string | undefined =>
+  item.interestType || (item.interestTypeCode ? EXPECTED_LEGACY_MIRROR[item.interestTypeCode as InterestTypeCode] ?? item.interestTypeCode : undefined);
+
 /**
  * Takip talebine giren kalemler ve toplamları. `caseRecord`: `claimItems` ve `dues` ile yüklenmiş dosya.
  *
@@ -64,6 +74,8 @@ export function filingClaimsOf(caseRecord: any): FilingClaims {
   const hasClaimItemRecords = (caseRecord.claimItems?.length ?? 0) > 0;
   const eligibleClaimItems = (caseRecord.claimItems || []).filter((item: any) => isTemplateEligibleClaimItem(item));
   const rawClaimItems = hasClaimItemRecords ? eligibleClaimItems : (caseRecord.dues?.length > 0 ? caseRecord.dues : []);
+  // Kaleme yazılmamış tür yalnız dosyada açıkça seçilmişse dosyanınkidir; hesap motorunun kuralıyla aynı
+  const chosen = isExplicitCaseInterestType(caseRecord.metadata) && !caseInterestTypeChoiceRequired(caseRecord) ? caseRecord.interestType || undefined : undefined;
   const claimItems: FilingClaimItem[] = rawClaimItems.map((item: any) => ({
     // G1: kaynak ClaimItem ise alan `itemType`, Due ise `type`. İkisini de tanı,
     // yoksa tüm kalemler PRINCIPAL'a yığılır (faiz/masraf 0 → yanlış belge).
@@ -75,7 +87,7 @@ export function filingClaimsOf(caseRecord: any): FilingClaims {
     amount: Number(item.demandedAmount ?? item.amount) || 0,
     currency: item.currency || 'TRY',
     dueDate: item.dueDate?.toISOString().split('T')[0],
-    interestType: item.interestType || 'YASAL',
+    interestType: recordedTypeName(item) ?? chosen,
     interestAmount: item.interestAmount ? Number(item.interestAmount) : undefined,
     interestStartDate: item.interestStartDate?.toISOString().split('T')[0],
   }));
@@ -88,7 +100,7 @@ export function filingClaimsOf(caseRecord: any): FilingClaims {
       amount: Number(caseRecord.principalAmount),
       currency: caseRecord.currency || 'TRY',
       dueDate: filingDate || undefined,
-      interestType: caseRecord.interestType || 'YASAL',
+      interestType: caseRecord.interestType || undefined,
     });
   }
 
@@ -171,7 +183,7 @@ export const DOCUMENT_KIND_UNKNOWN =
  * takip tarihiyse takip günü. Yalnız takip öncesi faiz AYRICA kayıtlıysa (iptal / feragat dahil) takipten önceki gün takip
  * gününe çekilir: kayıtlı dönem ikinci kez istenmez, feragat edilen faiz geri gelmez. Takipten sonra başlayan faiz hiçbir
  * durumda öne alınmaz. Belge türü (çek / senet) sonucu değiştirmez.
- * AÇIK OWNER KARARI: kaydı olmayan takip öncesi faizde takip talebinin cümlesi (kambiyo senet dışında) "takip tarihinden" der.
+ * Takip talebinin cümlesi de aynı günü yazar; dayanağı seçilmemiş takip öncesi gün belgeyi durdurur (assertEarlyStartConfirmed).
  * `caseRecord`: `claimItems` ile (varsa `dues`) yüklenmiş dosya.
  *
  * <remarks>
@@ -276,7 +288,7 @@ export async function filingInterestItems(
 /**
  * Dosya belgesinin faizi: kalemler hesap motoruyla aynı eşlemeden, oran takip günü için `rate_schedule`'dan. Oran yoksa
  * `InterestRateUnavailableError` (çağıran belgeyi üretmez); varsayılan oran yoktur. `kind`: talep cümlesinin başlangıcı için;
- * cümle basmayan çağıran vermez.
+ * cümle basmayan çağıran vermez. `engine`: hesap motorunun takip günü sonucu; verilirse oran motorun kullandığı satırdan yazılır.
  *
  * <remarks>Çağrıldığı yerler: filingClaimsOf() ile aynı; ayrıca requireFilingInterest() → UYAP çıktıları.</remarks>
  */
@@ -287,17 +299,34 @@ export async function filingInterestOf(
   caseRecord: any,
   { filingDate, totals }: Pick<FilingClaims, 'filingDate' | 'totals'>,
   kind?: ProceedingKind,
+  engine?: FilingEngine | null,
 ): Promise<TemplateInterestInfo> {
-  const requested = caseRecord.interestDescription;
-  const statement = (totals.currency || 'TRY') === 'TRY' || requested === DEFAULT_CASE_INTEREST_DESCRIPTION ? null : requested;
+  const statement = fxStatementOf(caseRecord, totals.currency);
   if (!filingDate) throw new InterestRateUnavailableError('INVALID_DATE');
-  const items = await filingInterestItems(prisma, tenantId, caseRecord, totals);
-  const info = await resolveTemplateInterest(items, { tenantId, date: filingDate, statement }, rates);
+  const requested = await filingInterestItems(prisma, tenantId, caseRecord, totals);
+  const inTry = isForeignCurrency(totals.currency) && isConvertingForm(caseRecord.fxClaimForm) && Number(caseRecord.fxRate) > 0;
+  const items = inTry ? requested.map((item) => toTryResolution(item, caseRecord)) : requested;
+  const resolved = await resolveTemplateInterest(items, { tenantId, date: filingDate, statement, rateOf: (item) => engine?.rates.get(item.claimItemId) }, rates);
+  const info: TemplateInterestInfo = inTry && resolved.accrual === 'ACCRUES' ? { ...resolved, onTlEquivalent: true } : resolved;
   const records = filingRecordsOf(caseRecord);
   if (!kind || info.accrual !== 'ACCRUES') return info;
   const dueDates = new Map(records.map((item) => [item.id, toISO(item.dueDate) ?? undefined]));
   const own = items.map((item) => ({ ...item, dueDate: dueDates.get(item.claimItemId) }));
-  return { ...info, ...claimedInterestStart(own, filingDate, claimsInterestBeforeFiling(kind, records)) };
+  return { ...info, ...claimedInterestStart(own, filingDate, claimsInterestBeforeFiling(kind, records), !hasRecordedInterestBeforeFiling(records)) };
+}
+
+const TL_TYPES: ReadonlySet<InterestTypeCode> = new Set([InterestTypeCode.LEGAL_3095, InterestTypeCode.COMMERCIAL_AVANS_3095_2_2, InterestTypeCode.TTK_1530]);
+
+/**
+ * Takip ya da vade günündeki kurla Türk Lirasına çevrilen kalemin faizi; hesap motorunun kuralıyla aynı (`decideFxClaims`): kalemin
+ * kendi TL türü, yoksa dosyada açıkça seçilmiş tür. İkisi de yoksa tür tahmin edilmez.
+ */
+function toTryResolution(item: PrincipalInterestResolution, caseRecord: any): PrincipalInterestResolution {
+  if (item.kind === 'NO_INTEREST' || !isForeignCurrency(item.currency)) return item;
+  const mapped = caseInterestTypeChoiceRequired(caseRecord) || !isExplicitCaseInterestType(caseRecord.metadata) ? null : tryMapInterestTypeString(String(caseRecord.interestType ?? ''));
+  const own = [item.interestTypeCode, mapped?.ok ? mapped.code : undefined].find((code) => code && TL_TYPES.has(code));
+  const row = { claimItemId: item.claimItemId, amount: toTry(item.amount, Number(caseRecord.fxRate)), currency: 'TRY', startDate: item.startDate };
+  return own ? { ...row, kind: 'VARIABLE', interestTypeCode: own } : { ...row, kind: 'UNRESOLVED', reasonCode: 'MISSING_INTEREST_CONFIG' };
 }
 
 /**

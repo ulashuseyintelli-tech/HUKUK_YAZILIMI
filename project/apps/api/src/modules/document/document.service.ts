@@ -1,24 +1,27 @@
 import { assertCaseOutputAllowed, hasPendingInterestDeclaration } from '../template-engine/case-output-boundary';
 import { interestDeclarationPendingError, interestUndecidedError, isInterestDemanded, itemDemandsInterest, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
-import { isPrincipalClaimType, isTemplateEligibleClaimItem } from '../template-engine/template-case-classification';
+import { isPrincipalClaimType, isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { Currency } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
 import { assertActiveClaim, resolveDocumentAmounts } from "./document-amounts";
-import { readCaseDocumentAmounts, type InterestCutoff } from "./case-document-amounts";
+import { keepAmountsCalculation, readCaseDocumentAmounts, type InterestCutoff } from "./case-document-amounts";
 import { TemplateService, DocumentData } from "./template.service";
 import { TDocumentDefinitions } from "pdfmake/interfaces";
 import { resolveClientAddress } from "../client/client-address-resolver";
 import { effectiveClientIdentityNo } from "../client/client-effective-identity";
-import { protectCaseDocumentClients, xmlCommentText, type CaseDocumentIdentityAccess } from "../client/client-document-identity";
+import { uyapFileNotAvailableError } from "../uyap/uyap-file-gate";
+import { protectCaseDocumentClients, type CaseDocumentIdentityAccess } from "../client/client-document-identity";
 import { AuditService } from "../audit/audit.service";
+import { fxClaimLines } from "../template-engine/fx-claim-output";
+import { CalculationRecordService } from "../interest-engine/calculation-record/calculation-record.service";
 import { TemplateEngineService } from "../template-engine/template-engine.service";
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
 import { RateProviderService } from "../interest-engine/rates/rate-provider.service";
 
 /** Faizi hesaplanamayan dosyada `interest` ve `total` null döner, neden yazılır (0 değildir). */
 export type PreparedDocumentData = Omit<DocumentData, "amounts"> & {
-  amounts: { currency: string; principal: number; interest: number | null; expenses: number; total: number | null; interestUntil: string; interestUnavailableReason?: string };
+  amounts: { currency: string; principal: number; interest: number | null; expenses: number; total: number | null; interestUntil: string; interestUnavailableReason?: string; fxLines?: string[] };
 };
 
 /** Belge türleri. `interestCutoff`: faiz ve toplamın hesaplandığı gün (bkz. InterestCutoff). */
@@ -106,6 +109,7 @@ export class DocumentService {
     @Optional() private readonly rateProvider?: RateProviderService,
     // Soru 23-A: takip talebi / UYAP farkı kapısı; servis yoksa UYAP XML verilmez (fail-closed)
     @Optional() private readonly templateEngine?: TemplateEngineService,
+    @Optional() private readonly calculationRecords?: CalculationRecordService,
   ) {
     // pdfmake için basit bir yaklaşım kullanacağız
   }
@@ -173,6 +177,9 @@ export class DocumentService {
     );
     // Üretilmeyecek belge kimlik erişim izi de bırakmasın diye alacaklı numarasından ÖNCE durulur
     if (printed && printed !== "IHBARNAME_89_2" && amounts.stop) throw amounts.stop.error; // 89/2 tutar basmaz
+    if (printed && printed !== "IHBARNAME_89_2") {
+      await keepAmountsCalculation({ prisma: this.prisma, records: this.calculationRecords }, { tenantId, caseId, amac: printed === "PAYMENT_ORDER" ? "ODEME_EMRI" : printed, actorUserId: identityAccess?.actorUserId ?? undefined }, amounts);
+    }
 
     const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(
       this.prisma, this.auditService, tenantId, caseId, caseData.client ? [caseData.client] : [],
@@ -223,12 +230,13 @@ export class DocumentService {
           }
         : undefined,
       amounts: {
-        currency: amounts.claims.totals.currency,
+        currency: amounts.currency,
         principal: amounts.principal,
         interest: amounts.interest,
         expenses: amounts.expenses,
         total: amounts.total,
         interestUntil: amounts.interestUntil,
+        ...(amounts.fx ? { fxLines: fxClaimLines(amounts.fx, amounts.currency) } : {}),
         ...(amounts.stop ? { interestUnavailableReason: amounts.stop.reason } : {}),
       },
       dates: {
@@ -321,41 +329,15 @@ export class DocumentService {
     return Buffer.from(content, "utf-8");
   }
 
-  // UYAP XML formatı oluştur
+  /** Eski UYAP XML ucu: dosyanın kendi engelini, engel yoksa genel nedeni söyler; dosya vermez (bkz. uyap/uyap-file-gate.ts). */
   /// <remarks>
   /// Çağrıldığı yerler:
-  /// - DocumentController.getUyapXml() → GET /documents/case/:caseId/uyap-xml (UYAP XML belge üretimi)
+  /// - DocumentController.getUyapXml() → GET /documents/case/:caseId/uyap-xml (her zaman nedenle durur)
   /// </remarks>
-  async generateUyapXml(caseId: string, tenantId?: string, actorUserId?: string): Promise<string> {
+  async generateUyapXml(caseId: string, tenantId?: string, _actorUserId?: string): Promise<string> {
     await assertCaseOutputAllowed(this.prisma, caseId, tenantId);
     await this.assertNoInterestDemanded(caseId, tenantId);
-    const data = await this.printableDocumentData("UYAP_XML", caseId, tenantId, { actorUserId, document: 'UYAP_XML', format: 'XML' });
-
-    const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<IcraTakip>
-${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""}  <DosyaNo>${data.fileNumber}</DosyaNo>
-  <TakipTuru>${data.formType || "GENEL"}</TakipTuru>
-  <Alacakli>
-    <AdSoyad>${data.creditor.name}</AdSoyad>
-    <TCKimlikNo>${data.creditor.identityNo || ""}</TCKimlikNo>
-    <Adres>${data.creditor.address || ""}</Adres>
-  </Alacakli>
-  <Borclu>
-    <AdSoyad>${data.debtor.name}</AdSoyad>
-    <TCKimlikNo>${data.debtor.identityNo || ""}</TCKimlikNo>
-    <Adres>${data.debtor.address || ""}</Adres>
-  </Borclu>
-  <AlacakBilgileri>
-    <ParaBirimi>${data.amounts.currency}</ParaBirimi>
-    <AsilAlacak>${data.amounts.principal}</AsilAlacak>
-    <Faiz>${data.amounts.interest}</Faiz>
-    <Masraf>${data.amounts.expenses}</Masraf>
-    <Toplam>${data.amounts.total}</Toplam>
-  </AlacakBilgileri>
-  <Tarih>${data.dates.created.toISOString()}</Tarih>
-</IcraTakip>`;
-
-    return xml;
+    throw uyapFileNotAvailableError();
   }
 
   /**
@@ -367,14 +349,16 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
   /// - DocumentService.generateUyapXml()
   /// </remarks>
   private async assertNoInterestDemanded(caseId: string, tenantId?: string): Promise<void> {
-    if (!tenantId) return; // kiracısız isteği prepareDocumentData reddeder
+    if (!tenantId) throw new BadRequestException("tenantId is required for case document access");
     const row = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
       select: { principalAmount: true, claimItems: { select: { id: true, itemType: true, status: true, isVirtual: true, interestAccrualStatus: true, interestType: true, interestTypeCode: true } }, dues: { select: { type: true, interestType: true, interestTypeCode: true, accruesInterest: true } } },
     });
-    if (!row) return; // bulunamadı yanıtını prepareDocumentData verir
+    if (!row) throw new NotFoundException("Dosya bulunamadı");
     const items = (row.claimItems ?? []).filter(isTemplateEligibleClaimItem);
+    if (row.claimItems?.length && items.length === 0) throw new BadRequestException({ code: NO_ACTIVE_CLAIM_CODE, message: NO_ACTIVE_CLAIM_MESSAGE });
     const types = [...items.map((item) => item.itemType), ...(row.dues ?? []).map((due) => due.type)];
+    if (types.length === 0 && !(Number(row.principalAmount) > 0)) throw new BadRequestException({ code: NO_CLAIM_CODE, message: NO_CLAIM_UYAP_MESSAGE }); // soru 69-A
     const undecided = undecidedInterestLabels(row.claimItems?.length ? items.map((item) => ({ ...item, type: item.itemType })) : (row.dues ?? []));
     // Yalnız yan alacak içeren dosyada kalemin kendi faiz isteği aranır; asıl alacakta kural değişmedi
     const demanded = isInterestDemanded(items.map((item) => ({ ...item, type: item.itemType })));

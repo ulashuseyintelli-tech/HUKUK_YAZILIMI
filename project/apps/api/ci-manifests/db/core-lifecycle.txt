@@ -351,6 +351,9 @@ src/modules/template-engine/__tests__/template-totals-currency.http.db-gated.int
 # Faiz orani tek kaynak (owner 25.12.2026): ayni dosyada Word, PDF, XML, UDF, metin, taslak, on izleme ve computeCaseBalance ayni
 #   rate_schedule satirini kullanir; oran yoksa 28 dosya + 9 taslak yolu ayni hatayla durur, iz kalmaz. Duzeltmesiz kodda 17/17 DUSER.
 src/modules/template-engine/__tests__/faiz-orani-tek-kaynak.http.db-gated.integration.spec.ts
+# R06 belge: takip belgeleri ve muzekkereler hesap motorunun oranini, baslangic gununu ve kalan borcunu yazar; motor durursa belge de durur; dayanilan
+#   hesap saklanir; dovizli belge kur, karsilik ve talep bicimi olmadan uretilmez. Duzeltmesiz kodda 21/23 DUSER.
+src/modules/template-engine/__tests__/belge-motor-esitligi.http.db-gated.integration.spec.ts
 src/modules/interest-engine/__tests__/rate-sync-avans-rows.db-gated.integration.spec.ts
 # R06 faiz: tek yazma yolu (dogrulama, cakisma, tek islem, degismez gecmis) + yukleme betigi varsayilan yazmaz; salt okunur oran listesi ve ayri izinler.
 src/modules/interest-engine/rates/__tests__/rate-schedule-write.db-gated.integration.spec.ts

@@ -36,6 +36,8 @@ export interface DocumentData {
     total: number;
     /** Dosya para birimi; tutarlar bu para birimiyle basılır. */
     currency: string;
+    /** Dövizli talepte Türk Lirası karşılığı, kur ve talep biçimi satırları. */
+    fxLines?: string[];
   };
   dates: {
     created: Date;
@@ -109,6 +111,7 @@ export class TemplateService {
             ],
           },
         },
+        ...(data.amounts.fxLines ?? []).map((text) => ({ text })),
         { text: "\n\n" },
 
         // Uyarı metni

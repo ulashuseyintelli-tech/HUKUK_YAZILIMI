@@ -9,12 +9,6 @@ import {
   NO_CLAIM_CODE,
   NO_CLAIM_DOCUMENT_MESSAGE,
 } from '../template-engine/template-case-classification';
-import {
-  buildTemplateTotalsCurrencyStatus,
-  formatTemplateTotalsCurrencyRejection,
-  TEMPLATE_TOTALS_CURRENCY_REJECTION_CODE,
-} from '../template-engine/template-totals-currency';
-
 type DueRow = DueOverlayRow & { readonly type: string; readonly amount: unknown; readonly currency?: string | null };
 type ClaimItemRow = DueOverlayClaimItem & { readonly itemType: string; readonly isVirtual?: boolean | null; readonly interestAccrualStatus?: string | null };
 
@@ -82,18 +76,8 @@ export function resolveDocumentAmounts(source: AmountSource, claimItems: readonl
 
 export type ResolvedDocumentAmounts = ReturnType<typeof resolveDocumentAmounts>;
 
-/** Karma ya da dosya para birimiyle uyuşmayan kalemler tek toplamda basılmaz (takip talebiyle aynı kural ve neden). */
-export function assertSingleCurrency({ rows, amounts }: ResolvedDocumentAmounts): void {
-  const status = buildTemplateTotalsCurrencyStatus(rows, { paraBirimi: amounts.currency, kaynak: 'DOSYA_PARA_BIRIMI' });
-  if (status.toplamGosterilebilir) return;
-  throw new BadRequestException({ code: TEMPLATE_TOTALS_CURRENCY_REJECTION_CODE, message: formatTemplateTotalsCurrencyRejection(status), paraBirimiDurumu: status });
-}
-
 /** Etkin alacağı olmayan ya da hiç alacak girilmemiş dosyadan 0,00 tutarlı belge çıkmaz (owner kararı 27.12.2026, soru 69-A). */
 export function assertActiveClaim({ noActiveClaim, amounts }: ResolvedDocumentAmounts): void {
   if (noActiveClaim) throw new BadRequestException({ code: NO_ACTIVE_CLAIM_CODE, message: NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE });
   if (!(amounts.total > 0)) throw new BadRequestException({ code: NO_CLAIM_CODE, message: NO_CLAIM_DOCUMENT_MESSAGE });
 }
-
-/** Kalemden belge tutarı ve faiz isteği için okunan ek alanlar (`DUE_OVERLAY_CLAIM_ITEM_SELECT` üstüne). */
-export const DOCUMENT_CLAIM_ITEM_EXTRA_SELECT = { itemType: true, isVirtual: true, interestAccrualStatus: true } as const;

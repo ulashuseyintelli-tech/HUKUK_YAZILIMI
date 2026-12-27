@@ -302,6 +302,8 @@ describe('TemplateEngineService — resmî çıktı ret kapısı HER üretim yol
       debtors: [{ id: 'cd-1', role: 'ASIL_BORCLU', selectedAddress: null, debtor: { type: 'INDIVIDUAL', name: 'Borçlu', displayName: 'Borçlu', debtorAddresses: [] } }],
       dues: [],
       claimItems: MIXED_ITEMS,
+      // Dövizli belge kur bilgisi olmadan üretilmez (H-05); sentetik kur 40
+      fxClaimForm: 'AYNEN_ODEME', fxRateType: 'EFEKTIF_SATIS', fxRate: 40, exchangeDate: new Date('2026-01-01T00:00:00.000Z'), fxRateSource: 'Sentetik kur listesi', fxTlEquivalent: 410_000,
       ...caseOverrides,
     };
     const artifact = { findFirst: jest.fn(async () => null), create: jest.fn(async ({ data }: any) => ({ id: 'art-1', ...data })) };
@@ -447,7 +449,7 @@ describe('TemplateEngineService — resmî çıktı ret kapısı HER üretim yol
 
       expect(withoutTime(await service.generateXmlFromCase('case-1', 'takip-talebi', 't1'))).toBe(withoutTime(service.generateTakipTalebiXml(data)));
       const udf = await service.generateUdfFromCase('case-1', 'takip-talebi', 't1');
-      expect(udf.content.sections.find((section) => section.type === 'CLAIMS')?.data).toEqual({ claimItems: data.claimItems, totals: data.totals });
+      expect(udf.content.sections.find((section) => section.type === 'CLAIMS')?.data).toEqual({ claimItems: data.claimItems, totals: data.totals, fxClaim: expect.objectContaining({ rate: 40, tlEquivalent: 410_000 }) });
       expect((await service.generatePdfFromCase('case-1', 'takip-talebi', 't1')).toString()).toBe('pdf');
       expect((await service.generateWordFromCase('case-1', 'takip-talebi', 't1')).toString()).toBe('docx');
       expect((word.mock.calls[0] as any[])[0]).toEqual(data);

@@ -10,10 +10,13 @@ import { overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
 import type { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { INTEREST_RATE_UNAVAILABLE_CODE, InterestRateUnavailableError } from '../interest-engine/rates/interest-rate-unavailable';
 import type { RateProviderService } from '../interest-engine/rates/rate-provider.service';
-import { readCaseInterest, readPrincipalFreeInterest } from '../report/report-interest';
+import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
+import { addDays } from '../interest-engine/segments/day-count-calculator';
+import type { CalculationRecordService, RecordCalculationInput } from '../interest-engine/calculation-record/calculation-record.service';
+import { debtUnavailableReason, readPrincipalFreeInterest, reportInterestOf, UNVERIFIED_SPLIT_REASON, type ReportInterest } from '../report/report-interest';
+import { keepDocumentCalculation } from '../template-engine/document-calculation-record';
 import {
   DOCUMENT_KIND_UNKNOWN,
-  claimsInterestBeforeFiling,
   filingClaimsOf,
   filingInterestItems,
   filingInterestOf,
@@ -22,18 +25,23 @@ import {
   readFilingSelection,
   type FilingClaims,
 } from '../template-engine/filing-claims';
+import { assertEarlyStartConfirmed, assertFilingOutput, readFilingEngine } from '../template-engine/filing-output-gates';
+import { isConvertingForm, isForeignCurrency, type FxClaimOutput } from '../template-engine/fx-claim-output';
 import type { TemplateInterestInfo } from '../template-engine/template-interest-info';
 import { buildTemplateTotalsCurrencyStatus, templateTotalsCurrencyRejection } from '../template-engine/template-totals-currency';
 
 /**
  * Faizin kesim günü.
  * - TAKIP_GUNU: ödeme emri ve takip XML'i. İİK 60/1 gereği takip talebindeki tutarı taşır; basıldığı günle değişmez.
- * - BELGE_GUNU: haciz müzekkeresi, satış talebi, 89 ihbarnameleri. Takipten sonra işleyen faiz belge gününe kadar eklenir.
+ * - BELGE_GUNU: haciz müzekkeresi, satış talebi, 89 ihbarnameleri. Hesap motorunun belge günündeki kalan borcu: takipten sonra işleyen
+ *   faiz eklenir, tahsilat düşülür.
  */
 export type InterestCutoff = 'TAKIP_GUNU' | 'BELGE_GUNU';
 
 export interface CaseDocumentAmounts {
   claims: FilingClaims;
+  /** Tutarların para birimi; Türk Lirasına çevrilen talepte belge günü borcu TRY'dir. */
+  currency: string;
   principal: number;
   expenses: number;
   /** null: hesaplanamadı (0 değildir). */
@@ -43,6 +51,10 @@ export interface CaseDocumentAmounts {
   interestUntil: string;
   /** Takip gününün faiz türü ve oranı; yalnız TAKIP_GUNU belgesinde okunur. */
   interestInfo?: TemplateInterestInfo;
+  /** Dövizli talepte basılacak kur bilgisi; yalnız TAKIP_GUNU belgesinde. */
+  fx?: FxClaimOutput;
+  /** Saklanacak hesap: günü ve (belge günü belgesinde) motorun kalan borcu; motor bakiye çıkarmadıysa null. */
+  calculation?: { hesapGunu: string; currency?: string; remainingDebt?: number | null };
   /** Tutar basan belge bu hatayla durur. */
   stop?: { error: HttpException; reason: string };
 }
@@ -71,7 +83,7 @@ export async function readCaseDocumentAmounts(
   const claims = filingClaimsOf(caseRecord);
   const { principal, interest: recordedInterest, fees: expenses, currency } = claims.totals;
   const today = turkeyToday();
-  const base = { claims, principal, expenses, interestUntil: cutoff === 'TAKIP_GUNU' ? claims.filingDate || today : today };
+  const base = { claims, currency, principal, expenses, interestUntil: cutoff === 'TAKIP_GUNU' ? claims.filingDate || today : today };
   const known = (interest: number, interestInfo?: TemplateInterestInfo): CaseDocumentAmounts => ({
     ...base, interest: round2(interest), total: round2(principal + interest + expenses), ...(interestInfo ? { interestInfo } : {}),
   });
@@ -85,36 +97,102 @@ export async function readCaseDocumentAmounts(
       // Oran yoksa takip talebi de üretilmez; ödeme emri tek başına çıkmaz. Asıl alacağı olmayan dosyada (ör. ilam vekâlet
       // ücreti) faiz öteki kalemlere istenir; aynı denetim geçerlidir.
       if (!deps.rates) throw new InterestRateUnavailableError('SOURCE_UNREADABLE');
-      return known(recordedInterest, await filingInterestOf(deps.prisma, deps.rates, tenantId, caseRecord, claims));
+      const engine = await readFilingEngine(deps.caseBalance, tenantId, caseRecord, claims);
+      const interestInfo = await filingInterestOf(deps.prisma, deps.rates, tenantId, caseRecord, claims, undefined, engine);
+      const amounts = known(recordedInterest, interestInfo);
+      try {
+        const fx = assertFilingOutput({ caseRecord, claims, interestInfo, demanded: interestInfo.accrual !== 'NO_INTEREST', printsInterest: false, engine });
+        return { ...amounts, ...(fx ? { fx } : {}), ...(claims.filingDate ? { calculation: { hesapGunu: addDays(claims.filingDate, 1) } } : {}) };
+      } catch (error) {
+        // Takip günündeki tutarlar bilinir; önizleme onları ve nedeni gösterir, belge durur
+        if (error instanceof BadRequestException) return { ...amounts, stop: stopOf(error) };
+        throw error;
+      }
     }
-    let accrued: Awaited<ReturnType<typeof readCaseInterest | typeof readPrincipalFreeInterest>>;
-    if (principal > 0) {
-      accrued = await readCaseInterest(deps.caseBalance, tenantId, caseRecord.id, currency, today);
-    } else {
-      const requested = (await filingInterestItems(deps.prisma, tenantId, caseRecord, claims.totals)).filter((item) => item.kind !== 'NO_INTEREST');
-      if (requested.length === 0) return known(recordedInterest); // faiz istenmiyor: oran da motor da aranmaz
-      accrued = await readPrincipalFreeInterest(deps.caseBalance, tenantId, caseRecord.id, currency, today, requested.map((item) => item.claimItemId));
-    }
-    if (!accrued.available) return unknown(interestUnavailable(accrued.reason));
-    // Takip öncesi faiz yalnız takip talebinde istendiği kadardır: kayıtlı tutar; kayıt yoksa ve talep faizi vadeden
-    // istiyorsa (kambiyo senet) motorun hesabı. İstenmemiş, iptal ya da feragat edilmiş kısım motordan geri alınmaz.
-    let beforeFiling = accrued.total - accrued.sinceFiling;
-    const records = filingRecordsOf(caseRecord);
-    if (round2(beforeFiling) > 0 && !hasRecordedInterestBeforeFiling(records)) {
-      const { kind } = (await readFilingSelection(deps.prisma, caseRecord)).selection;
-      if (kind === 'KAMBIYO_BELGE_TURU_BELIRSIZ') return unknown(interestUnavailable(DOCUMENT_KIND_UNKNOWN));
-      if (!claimsInterestBeforeFiling(kind, records)) beforeFiling = 0;
-    } else {
-      beforeFiling = 0;
-    }
-    // Kayıtlı takip sonrası faiz kalemi (POST_INTEREST) motorun işlettiği faizin kendisidir, ikinci kez yazılmaz.
-    const postRecorded = claims.claimItems.reduce((sum, item) => sum + (item.type === 'POST_INTEREST' ? item.amount : 0), 0);
-    return known(recordedInterest - postRecorded + beforeFiling + accrued.sinceFiling);
+    return await readOnDocumentDay();
   } catch (error) {
     if (error instanceof InterestRateUnavailableError) return unknown(error.toHttp('Belge üretilmedi'));
+    if (error instanceof BadRequestException) return unknown(error);
     if (roleRefusal(error)) return unknown(interestUnavailable('Faiz hesaplanamadı: faiz oranı tablosu bu kullanım kipinde kapalı.'));
     throw error;
   }
+
+  /** Belge gününün kalan borcu: bütün tutarlar tek motor hesabından gelir, belge kendisi toplama ya da çıkarma kurmaz. */
+  async function readOnDocumentDay(): Promise<CaseDocumentAmounts> {
+    const requested = principal > 0 ? [] : (await filingInterestItems(deps.prisma, tenantId, caseRecord, claims.totals)).filter((item) => item.kind !== 'NO_INTEREST');
+    const { caseBalance } = deps;
+    if (!caseBalance) {
+      if (principal > 0 || requested.length > 0) return unknown(interestUnavailable('Faiz hesabı şu anda yapılamıyor.'));
+      return known(recordedInterest); // faiz istenmiyor: oran da motor da aranmaz
+    }
+    const balance = await caseBalance.computeCaseBalance(tenantId, caseRecord.id, today);
+    if ((balance.allocationHolds ?? []).length > 0) {
+      return unknown(interestUnavailable('Kalan borç yazılamadı: dosyada mahsubu bekleyen tahsilat var. Tahsilatın mahsubu tamamlanınca belge üretilebilir.'));
+    }
+    const unresolved = (balance.unsimulatedPrincipals ?? []).some((item) => item.currency === currency && item.kind === 'UNRESOLVED');
+    // Takip ya da vade kuruyla Türk Lirasına çevrilen talebin borcu Türk Lirasıdır
+    const printed = !unresolved && isForeignCurrency(currency) && isConvertingForm(caseRecord.fxClaimForm) && principal > 0 ? 'TRY' : currency;
+    const paid = (balance.paymentsInScope ?? []).length > 0;
+    let interest: ReportInterest | Awaited<ReturnType<typeof readPrincipalFreeInterest>>;
+    if (principal > 0) interest = reportInterestOf(balance, printed);
+    else if (requested.length === 0) interest = { available: true, total: 0, sinceFiling: 0 };
+    else {
+      const sameBalance = { computeCaseBalance: async () => balance } as unknown as CaseBalanceService;
+      interest = await readPrincipalFreeInterest(sameBalance, tenantId, caseRecord.id, currency, today, requested.map((item) => item.claimItemId));
+      // Takibe kadarki dönemin faizi kalem olarak kayıtlıysa (ya da feragat / iptal edildiyse) aynı dönem ikinci kez yazılmaz
+      if (interest.available && hasRecordedInterestBeforeFiling(filingRecordsOf(caseRecord))) interest = { ...interest, total: interest.sinceFiling };
+    }
+    if (!interest.available) return unknown(interestUnavailable(interest.reason));
+    await assertStartIsClaimed(interest.total - interest.sinceFiling);
+
+    const calculation = { hesapGunu: today, currency: printed };
+    const engine = 'totals' in interest ? interest.totals : undefined;
+    if (!engine) {
+      // Faiz istenmiyor ya da henüz başlamadı: motor bakiye çıkarmaz; ödeme yoksa borç talebin kendisidir
+      if (paid || printed !== currency) return unknown(interestUnavailable('Kalan borç yazılamadı: dosyada tahsilat var; hesap motoru bu dosyanın kalan borcunu hesaplamıyor.'));
+      // Kayıtlı takip sonrası faiz kalemi (POST_INTEREST) motorun işlettiği faizin kendisidir, ikinci kez yazılmaz
+      const postRecorded = claims.claimItems.reduce((sum, item) => sum + (item.type === 'POST_INTEREST' ? item.amount : 0), 0);
+      return { ...known(recordedInterest - postRecorded + interest.total), calculation: { ...calculation, remainingDebt: null } };
+    }
+    const { remainingDebt, remainingPrincipal, remainingInterest, totalClaim } = engine;
+    if (remainingDebt === null || remainingPrincipal === null || remainingInterest === null || totalClaim === null) {
+      return unknown(interestUnavailable(debtUnavailableReason(interest as ReportInterest) ?? UNVERIFIED_SPLIT_REASON));
+    }
+    // Belgeye giren kalemlerden biri motorun hesabında yoksa kalan borç eksik yazılırdı
+    if (printed === currency && Math.abs(round2(totalClaim - interest.total) - round2(principal + expenses)) > 0.01) {
+      return unknown(interestUnavailable('Kalan borç yazılamadı: dosyanın alacak kalemleri ile hesap motorunun toplamı uyuşmuyor. Alacak kalemlerini kontrol edin.'));
+    }
+    if (paid && !(await caseAllocationVerified(deps.prisma, caseBalance, { tenantId, caseId: caseRecord.id }))) {
+      return unknown(interestUnavailable(UNVERIFIED_SPLIT_REASON));
+    }
+    return {
+      ...base, currency: printed, principal: remainingPrincipal, interest: remainingInterest, expenses: round2(remainingDebt - remainingPrincipal - remainingInterest),
+      total: remainingDebt, calculation: { ...calculation, remainingDebt },
+    };
+  }
+
+  /** Takip öncesi işleyen faiz takip talebinde de aynı günden isteniyor olmalı; dayanaksız gün tahmin edilmez. */
+  async function assertStartIsClaimed(beforeFiling: number): Promise<void> {
+    if (round2(beforeFiling) <= 0 || hasRecordedInterestBeforeFiling(filingRecordsOf(caseRecord))) return;
+    const { kind } = (await readFilingSelection(deps.prisma, caseRecord)).selection;
+    if (kind === 'KAMBIYO_BELGE_TURU_BELIRSIZ') throw interestUnavailable(DOCUMENT_KIND_UNKNOWN);
+    assertEarlyStartConfirmed(caseRecord, claims.filingDate, kind);
+  }
+}
+
+/**
+ * Belgenin dayandığı hesabı saklar; belge günündeki kalan borç saklanan hesapla aynı değilse belge üretilmez.
+ *
+ * <remarks>Çağrıldığı yerler: DocumentService.prepareDocumentData(), DocumentTemplateService.prepareVariablesFromCase().</remarks>
+ */
+export async function keepAmountsCalculation(
+  deps: { prisma: PrismaService; records?: CalculationRecordService },
+  input: Omit<RecordCalculationInput, 'hesapGunu'>,
+  { calculation, claims }: CaseDocumentAmounts,
+): Promise<string | undefined> {
+  if (!calculation || !(claims.claimItems.length > 0)) return undefined;
+  return keepDocumentCalculation(deps.prisma, deps.records, { ...input, hesapGunu: calculation.hesapGunu }, (account) =>
+    calculation.remainingDebt === undefined || (account.paraBirimleri.find((row) => row.paraBirimi === calculation.currency)?.kalanBorc ?? null) === calculation.remainingDebt);
 }
 
 const interestUnavailable = (reason: string): BadRequestException =>
