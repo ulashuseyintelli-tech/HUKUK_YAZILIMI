@@ -18,6 +18,9 @@ const mkReq = (over: Record<string, unknown> = {}) => ({
   idempotencyKey: 'idem-secret', createdAt: new Date(), decidedAt: null, executedAt: null, expiresAt: null, ...over,
 });
 
+/** Soru 17-B: talebin müvekkillerinin mali bilgisini görebilen kişiler; başkasına talep gizlidir. */
+const FINANCE_VIEWERS = ['u1', 'appr', 'req-user'];
+
 const mk = (over: Record<string, unknown> = {}) => {
   const service: any = {
     approvalAvailability: jest.fn().mockResolvedValue(new Map([
@@ -27,6 +30,8 @@ const mk = (over: Record<string, unknown> = {}) => {
     isPayoutApproverEligible: jest.fn().mockResolvedValue(false),
     hasDelegatedInbox: jest.fn().mockResolvedValue(false),
     payoutExecutionState: jest.fn().mockResolvedValue({ validUntil: null, approvalExpired: true, canFinalize: false, canRequestRenewal: false, recordedPayoutId: null }),
+    clientFinanceHidden: jest.fn(async (_tenantId: string, rows: Array<{ id: string }>, userId: string) =>
+      new Set(FINANCE_VIEWERS.includes(userId) ? [] : rows.map((row) => row.id))),
     listForTenant: jest.fn().mockResolvedValue([mkReq()]),
     getByIdForTenant: jest.fn().mockResolvedValue(mkReq()),
     approve: jest.fn().mockResolvedValue(mkReq({ status: 'APPROVED', approverUserId: 'appr' })),

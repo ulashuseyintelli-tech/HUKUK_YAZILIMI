@@ -7,6 +7,7 @@ import {
 import { hiddenLedgerIntent, ledgerEffectHiddenFrom } from '../ledger-correction-visibility';
 import { toDetailDtoForViewer } from '../office-approval-detail.presenter';
 import { OfficeApprovalDomainSyncService } from '../office-approval-domain-sync.service';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 
 /** R06b — A1, A2, S9-23 ve S13'ün ortak onay altyapısı. Değerler SENTETİK. */
 const intent = { version: 'V1', caseId: 'case-1', amount: '600.00', openAmount: '150.00', documentId: 'evrak-1', display: { documentTitle: 'Sentetik dekont' } };
@@ -15,6 +16,8 @@ const request = (over: Record<string, unknown> = {}) => ({
   requesterUserId: 'talep-eden', approverUserId: 'onaylayan', status: OfficeApprovalStatus.APPROVED,
   executionStatus: OfficeApprovalExecutionStatus.NOT_RUN, savedIntent: intent, payloadHash: stableJsonHash(intent), ...over,
 }) as any;
+/** Tek dosya, tek müvekkil (`client-1`): mali süzgeç yalnız bu müvekkilin izni varsa eşleşir. */
+const caseCount = async ({ where }: any) => (JSON.stringify(where).includes('caseClients') && !JSON.stringify(where).includes('client-1') ? 0 : 1);
 const makeTx = (...counts: number[]) => {
   const updateMany = jest.fn();
   counts.forEach((count) => updateMany.mockResolvedValueOnce({ count }));
@@ -99,8 +102,13 @@ describe('avans etkisinin görünürlüğü (Y-76)', () => {
     expect(hiddenLedgerIntent(null)).toMatchObject({ caseId: null, amountsHidden: true });
   });
 
-  it('bayrak kapalıyken ve başka işlemde sorgu yok; bayrak açık, kapsam ya da dosya çözülemiyorsa gizlidir', async () => {
-    const db = { expenseRequest: { count: jest.fn() } } as any;
+  it('mali izni olan kişide bayrak kapalıyken ve başka işlemde masraf sorgusu yok; bayrak açık, kapsam ya da dosya çözülemiyorsa gizlidir', async () => {
+    const db = {
+      expenseRequest: { count: jest.fn() }, case: { count: jest.fn(caseCount) },
+      permissionGrant: fakeFinanceGrants({ tenantId: 'tenant-1', views: { u: ['client-1'] } }),
+    } as any;
+    // Owner kararı 27.12.2026, soru 17-B: müvekkil mali izni olmayan kişiye masraf bayrağı kapalıyken de gizlidir.
+    expect(await ledgerEffectHiddenFrom(db, undefined, request(), 'izinsiz')).toBe(true);
     expect(await ledgerEffectHiddenFrom(db, undefined, request(), 'u')).toBe(false);
     process.env[FLAG] = 'true';
     expect(await ledgerEffectHiddenFrom(db, undefined, request({ actionCode: 'CHANGE_STATUS' }), 'u')).toBe(false);

@@ -61,6 +61,8 @@ const build = (opts: {
   };
   const officeApproval: any = {
     isF01ActorAuthorized: jest.fn().mockResolvedValue(opts.f01 === undefined ? true : opts.f01),
+    // Soru 17-B: mali hedefte aktörün talebi görmesi tür reddinden önce aranır; bu dosyadaki aktör görür.
+    assertCaseVisible: jest.fn().mockResolvedValue(undefined),
     markExecutionSucceeded: jest.fn().mockResolvedValue({ executionStatus: 'SUCCEEDED' }),
   };
   const executor: any = { execute: jest.fn().mockResolvedValue({ id: REQ_ID, executionStatus: 'SUCCEEDED' }) };
@@ -125,8 +127,9 @@ describe('A-07 — kapsam ve tenant siniri', () => {
   });
 
   it('kapsam disi targetType -> 4xx', async () => {
-    const { svc } = build({ approval: approvalRow({ targetType: 'Client' }) });
+    const { svc, officeApproval } = build({ approval: approvalRow({ targetType: 'Client' }) });
     await expect(svc.execute(REQ_ID, TENANT, ACTOR, 'ADMIN')).rejects.toThrow(BadRequestException);
+    expect(officeApproval.assertCaseVisible).toHaveBeenCalledWith(expect.objectContaining({ id: REQ_ID }), ACTOR);
   });
 });
 
