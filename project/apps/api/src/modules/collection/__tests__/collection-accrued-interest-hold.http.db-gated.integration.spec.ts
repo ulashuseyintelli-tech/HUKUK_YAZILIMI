@@ -317,6 +317,17 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
       await reversed(await item('PRINCIPAL', 10_000, INTEREST_FREE), PAID, 'CONFIRMED', false);
       expect(await state(await collected())).toEqual(held('REVERSAL_ALLOCATION_MISSING'));
     });
+
+    it('ödeme eksik satırlı kaleme düşmüyorsa bekletilmez; düştüğü tutarda bekletilir. Önizleme ikisinde de kayıtla aynı', async () => {
+      await item('EXPENSE', 1500, { ...INTEREST_FREE, sortOrder: 0 });
+      await reversed(await item('PRINCIPAL', 10_000, { ...INTEREST_FREE, sortOrder: 1 }), PAID, 'CONFIRMED', false);
+      const warnings = async () => (await http.post(w.u.resp, `/cases/${w.c.c1}/payment-preview`, { amount: 1000, paymentDate: PAID, currency: 'TRY', caseDebtorId })).body.acceptance.warnings;
+      expect(await warnings()).not.toContain('ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED');
+      expect(await state(await collected())).toMatchObject({ hold: null, ledger: [[['EXPENSE', 1000]]] });
+      // Masrafta 500 kaldı: aynı tutarın kalanı eksik satırlı anaparaya düşer.
+      expect(await warnings()).toContain('ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED');
+      expect(await state(await collected())).toMatchObject({ hold: { basis: 'REVERSAL_ALLOCATION_MISSING', amount: 1000 }, ledger: [] });
+    });
   });
 
   it('önceki ödeme masrafa düşmüşse motorun anaparası defterden küçüktür: faiz ölçülemez, bekletilir', async () => {

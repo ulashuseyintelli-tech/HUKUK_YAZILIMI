@@ -17,7 +17,7 @@ import type { CaseBalanceResult, CaseBalanceService } from './case-balance.servi
  *   farklıysa işlemiş faiz de güvenilir değildir.
  * - Talep edilen faizin yalnız KALANI yeni ödemeyi karşılar; başka ödemenin tükettiği faiz ikinci kez sayılmaz.
  * - Faiz işleyen dosyada daha geç tarihli bir ödeme mahsup edilmişse geriye tarihli ödeme onun ayrımını da değiştirirdi: bekletilir.
- * - Geri alınmış eski ödemenin kalem satırları eksikse defter kalemin tahsil edilen tutarıyla uyuşmaz; mahsup yazılamaz: bekletilir (M-3).
+ * - Geri alınmış eski ödemenin kalem satırları eksikse defter kalemin tahsil edilen tutarıyla uyuşmaz; o kaleme düşen mahsup yazılamaz: bekletilir (M-3).
  */
 export type AccruedInterestUnresolvedReason =
   | 'BALANCE_SERVICE_UNAVAILABLE'
@@ -153,15 +153,18 @@ async function hasLaterAllocatedPayment(db: Db, scope: AccruedInterestScope): Pr
 }
 
 /**
- * Geri alınmış bir ödemenin düştüğü açık kalemde defter satırları tahsil edilen tutarla uyuşmuyor mu? Ters kaydın kalem satırı yoksa
- * böyledir; yeni mahsup yazım sonrası denetimde (`reconcileLedgerAllocationWithCollectedAmountInTx`) düşerdi. Caller: assessAccruedInterestCoverage().
+ * Ödemenin düşeceği kalemlerden (`plannedItemIds`) geri alınmış ödeme taşıyan birinde defter satırları tahsil edilen tutarla uyuşmuyor
+ * mu? Ters kaydın kalem satırı yoksa böyledir; mahsup yazım sonrası denetimde (`reconcileLedgerAllocationWithCollectedAmountInTx`)
+ * düşerdi. Ödemenin düşmediği kalem mahsubu engellemez.
+ * Callers: SummaryEngineService.allocatePaymentToLedgerInTx(), paymentHitsUnsettledReversal().
  */
-async function hasUnsettledReversal(db: Db, { tenantId, caseId }: AccruedInterestScope): Promise<boolean> {
+export async function hasUnsettledReversal(db: Db, { tenantId, caseId }: Pick<AccruedInterestScope, 'tenantId' | 'caseId'>, plannedItemIds: string[]): Promise<boolean> {
   const reversed = await db.ledgerEntry.findMany({
     where: { tenantId, caseId, entryType: 'PAYMENT', status: 'CONFIRMED', reversedByLedgerEntry: { is: { status: 'CONFIRMED' } } },
     select: { allocations: { select: { claimItemId: true } } },
   });
-  const claimItemIds = [...new Set(reversed.flatMap((entry) => entry.allocations.map((row) => row.claimItemId)))];
+  const planned = new Set(plannedItemIds);
+  const claimItemIds = [...new Set(reversed.flatMap((entry) => entry.allocations.map((row) => row.claimItemId)))].filter((id) => planned.has(id));
   if (claimItemIds.length === 0) return false;
   const items = await db.claimItem.findMany({
     where: { id: { in: claimItemIds }, tenantId, caseId, status: ClaimItemStatus.ACTIVE },
@@ -213,7 +216,6 @@ export async function assessAccruedInterestCoverage(balances: CaseBalanceReader 
       if (interest.accruedCents - paidCents > remainingCents) reason = 'ACCRUED_EXCEEDS_CLAIMED';
     }
   }
-  if (reason === null && (await hasUnsettledReversal(db, scope))) reason = 'REVERSAL_ALLOCATION_MISSING';
   return {
     covered: reason === null, reason, asOfDate: scope.day,
     accruedInterest: fromCents(interest.accruedCents), claimedInterest: fromCents(interest.claimedCents),

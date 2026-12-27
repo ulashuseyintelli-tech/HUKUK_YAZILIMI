@@ -14,7 +14,7 @@ import {
 } from '../interest-engine/allocation/tbk100-allocator.service';
 import { AncillaryType } from '../interest-engine/types/domain.types';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
-import { assessAccruedInterestCoverage, type AccruedInterestCoverage } from '../interest-engine/orchestration/accrued-interest-coverage';
+import { assessAccruedInterestCoverage, hasUnsettledReversal, type AccruedInterestCoverage } from '../interest-engine/orchestration/accrued-interest-coverage';
 import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
 import { turkeyCalendarDate } from '../../common/turkey-calendar';
 // G4a: sınıflandırma TEK OTORİTE (ikinci kopya yok). mapItemTypeToAncillary + masraf/fer'i kuralı buradan.
@@ -597,6 +597,26 @@ export class SummaryEngineService implements OnModuleInit {
   }
 
   /**
+   * M-3: bu ödeme, eski ters kaydının kalem satırı eksik bir kaleme düşer mi? Kayıt yolundaki planın aynısıyla sorulur. Yalnız okur.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - CasePaymentPreviewService.preview() → ödeme önizlemesi
+   * </remarks>
+   */
+  async paymentHitsUnsettledReversal(
+    db: Prisma.TransactionClient,
+    tenantId: string,
+    caseId: string,
+    amount: number,
+    options: { onBehalfDebtorId?: string | null; onBehalfCaseDebtorId?: string | null } = {},
+  ): Promise<boolean> {
+    if (!this.rules?.ledger_allocation?.enabled) return false;
+    const plan = await this.computeAllocationPlan(db, tenantId, caseId, amount, options);
+    return !plan.noItems && hasUnsettledReversal(db, { tenantId, caseId }, plan.allocations.map((allocation) => allocation.claimItemId));
+  }
+
+  /**
    * YR-4: dosyada kayıtlı mahsubun anapara / faiz ayrımı ölçülen faizle uyuşuyor mu? Uyuşmuyorsa ya da ölçülemiyorsa bu ayrımdan
    * türeyen tutarlar kesin gösterilmez. Yalnız okur.
    *
@@ -693,19 +713,18 @@ export class SummaryEngineService implements OnModuleInit {
     // YR-4: işlemiş faiz karşılanmadan yapılan mahsup faizi anaparaya ya da fazla ödemeye yazar. Defter kapalı ya da kalem
     // yokken de önce bu sorulur: çağıran, durdurulan ödemede gölge dağıtımı da yazmaz.
     const accruedInterest = await this.assessAccruedInterestCoverage(tx, tenantId, caseId, options.entryDate ?? new Date(), options.collectionId);
-    if (!accruedInterest.covered) {
-      return {
-        allocated: false,
-        reason: 'ACCRUED_INTEREST_NOT_COVERED',
-        ledgerEntry: null,
-        allocations: [],
-        diagnostics: [],
-        excludedOutstanding: 0,
-        unsafeForOverpayment: false,
-        authorityEvidence: { allocatorMode: 'NONE', runtimePersisted: null, ledgerCollectedAmount: null },
-        accruedInterest,
-      };
-    }
+    const heldFor = (coverage: AccruedInterestCoverage) => ({
+      allocated: false,
+      reason: 'ACCRUED_INTEREST_NOT_COVERED' as const,
+      ledgerEntry: null,
+      allocations: [],
+      diagnostics: [],
+      excludedOutstanding: 0,
+      unsafeForOverpayment: false,
+      authorityEvidence: { allocatorMode: 'NONE' as const, runtimePersisted: null, ledgerCollectedAmount: null },
+      accruedInterest: coverage,
+    });
+    if (!accruedInterest.covered) return heldFor(accruedInterest);
     if (!this.rules?.ledger_allocation?.enabled) {
       return {
         allocated: false,
@@ -744,6 +763,10 @@ export class SummaryEngineService implements OnModuleInit {
       };
     }
     const { caseRecord, liabilityScope, allocations, diagnostics, excludedOutstanding, allocatorMode } = plan;
+    // M-3: ödemenin düşeceği kalemde eski ters kaydın satırı eksikse yazım sonrası denetim 500 verirdi; tahsilat bekletilir.
+    if (await hasUnsettledReversal(tx, { tenantId, caseId }, allocations.map((allocation) => allocation.claimItemId))) {
+      return heldFor({ ...accruedInterest, covered: false, reason: 'REVERSAL_ALLOCATION_MISSING' });
+    }
 
     // Seçimlik sorumluluk — yazımdan ÖNCE: paylı / tutarla sınırlı dosyada borçlunun kapasitesini aşan tutar ya borçlu
     // atıflı fazla ödeme olarak ayrılabilmeli ya da ödeme HİÇ mahsup edilmemelidir. Ayrılamıyorsa (haciz / icra dairesi

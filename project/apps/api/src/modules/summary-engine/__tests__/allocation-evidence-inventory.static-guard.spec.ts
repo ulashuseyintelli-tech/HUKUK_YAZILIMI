@@ -181,6 +181,7 @@ describe('WS04-P02 allocation evidence inventory guards', () => {
         }),
       },
       ledgerEntry: {
+        findMany: async () => [],
         create: jest.fn().mockImplementation(({ data }) => Promise.resolve({
           id: 'ledger-1',
           currency: 'TRY',

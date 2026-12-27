@@ -33,6 +33,7 @@ function mockTx(
   return {
     case: { findFirst: jest.fn(async () => ({ id: 'c1', currency: 'TRY', claimItems: mutableClaimItems })) },
     ledgerEntry: {
+      findMany: async () => [],
       create: jest.fn(async ({ data }: any) => {
         const rows = (data.allocations?.create ?? []).map(
           (row: any) => options.persistedAllocationTransform?.(row) ?? row,
