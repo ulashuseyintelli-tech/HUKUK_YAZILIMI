@@ -164,7 +164,7 @@ describe("dosya sayfası", () => {
     post.mockResolvedValue({ data: {} });
     render(<CaseLimitationWarnings caseId="d1" />);
     // B5: kapalı bölüm yanıtsız uyarıyı saklamaz; okuma "gösterildi" kaydı değildir.
-    expect(await screen.findByText("1 uyarı yanıt bekliyor")).toBeTruthy();
+    expect(await screen.findByText("1 uyarı aksiyon ya da karar bekliyor")).toBeTruthy();
     expect(post).not.toHaveBeenCalled();
     await open();
     expect(screen.getByText(/Gördüm: yanıt bekliyor/)).toBeTruthy();
@@ -176,13 +176,50 @@ describe("dosya sayfası", () => {
     expect(screen.getByText(/Sentetik Avukat/)).toBeTruthy();
     expect(screen.queryByText(/yanıt bekliyor/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Gördüm" })).toBeNull();
+    expect(screen.getByText("1 uyarı aksiyon ya da karar bekliyor")).toBeTruthy(); // soru 30: "gördüm" bekleyeni düşürmez
   });
 
-  it("kapalıyken: yanıtsız uyarı yoksa sayı yazılmaz; okunamazsa sessiz kalınmaz", async () => {
-    get.mockResolvedValueOnce({ data: { available: true, canMarkSeen: true, warnings: [{ ...row, seenBy: [{ name: "Sentetik Avukat", at: row.createdAt }] }] } });
+  it("soru 30: avukat alınan aksiyonu ya da gerekçeli kararını yazar; boş gerekçe gönderilmez; kayıt bekleyeni düşürür", async () => {
+    const list = (rows: object[], canResolve = true) => get.mockResolvedValue({ data: { available: true, canMarkSeen: true, canResolve, warnings: rows } });
+    list([row]);
+    post.mockResolvedValue({ data: {} });
+    render(<CaseLimitationWarnings caseId="d1" />);
+    await open();
+    const save = screen.getByRole("button", { name: "Kaydet" });
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Kayıt türü"), { target: { value: "DECISION" } });
+    fireEvent.change(screen.getByLabelText("Kararın gerekçesi"), { target: { value: "  Sentetik gerekçe " } });
+    list([{ ...row, resolutions: [{ kind: "DECISION", note: "Sentetik gerekçe", name: "Sentetik Avukat", at: row.createdAt }] }]);
+    await act(async () => { fireEvent.click(save); });
+    expect(post.mock.calls.at(-1)).toEqual([`/limitation-engine/cases/d1/warnings/${ID}/resolution`, { kind: "DECISION", note: "Sentetik gerekçe" }]);
+    expect(screen.getByText(/Avukat kararı: Sentetik gerekçe \(Sentetik Avukat/)).toBeTruthy();
+    expect(screen.queryByText(/karar bekliyor/)).toBeNull();
+    cleanup();
+
+    list([row], false);
+    render(<CaseLimitationWarnings caseId="d1" />);
+    await open();
+    expect(screen.queryByRole("button", { name: "Kaydet" })).toBeNull();
+    expect(screen.getByText(/yalnız avukat kaydedebilir/)).toBeTruthy();
+  });
+
+  it("soru 30: kayıt yazılamazsa neden yazılır ve metin silinmez", async () => {
+    get.mockResolvedValue({ data: { available: true, canMarkSeen: true, canResolve: true, warnings: [row] } });
+    post.mockResolvedValue({ data: {} });
+    render(<CaseLimitationWarnings caseId="d1" />);
+    await open();
+    fireEvent.change(screen.getByLabelText("Alınan aksiyon"), { target: { value: "Sentetik aksiyon" } });
+    post.mockResolvedValueOnce({ data: {} }).mockRejectedValueOnce(buildApiHttpError({ message: "Sentetik ret nedeni" }, 403));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Kaydet" })); });
+    expect(screen.getByRole("alert")).toHaveTextContent("Sentetik ret nedeni");
+    expect(screen.getByLabelText("Alınan aksiyon")).toHaveValue("Sentetik aksiyon");
+  });
+
+  it("kapalıyken: kaydı girilmemiş uyarı yoksa sayı yazılmaz; okunamazsa sessiz kalınmaz", async () => {
+    get.mockResolvedValueOnce({ data: { available: true, canMarkSeen: true, warnings: [{ ...row, resolutions: [{ kind: "ACTION", note: "x", name: "Sentetik Avukat", at: row.createdAt }] }] } });
     render(<CaseLimitationWarnings caseId="d1" />);
     await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
-    expect(screen.queryByText(/yanıt bekliyor/)).toBeNull();
+    expect(screen.queryByText(/bekliyor/)).toBeNull();
     cleanup();
     get.mockRejectedValueOnce(new Error("x"));
     render(<CaseLimitationWarnings caseId="d1" />);
@@ -199,7 +236,7 @@ describe("dosya sayfası", () => {
     view.rerender(<CaseLimitationWarnings caseId="d2" />);
     await act(async () => { late({ data: { available: true, canMarkSeen: true, warnings: [row] } }); });
     expect(get).toHaveBeenCalledTimes(2);
-    expect(screen.queryByText(/yanıt bekliyor/)).toBeNull();
+    expect(screen.queryByText(/bekliyor/)).toBeNull();
   });
 
   it("kapalı kullanım, boş liste ve okuma hatası birbirinden ayrılır", async () => {

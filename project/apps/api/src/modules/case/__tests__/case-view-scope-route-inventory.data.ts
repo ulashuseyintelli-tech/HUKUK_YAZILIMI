@@ -773,6 +773,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /limitation-engine/warnings", "DOSYA_DISI", "kullanıcının taslak uyarısı; dosya kimliği almaz"],
     ["POST /limitation-engine/warnings/:warningId/events", "KAPILI", ""],
     ["POST /limitation-engine/cases/:caseId/warnings", "KAPILI", ""],
+    ["POST /limitation-engine/cases/:caseId/warnings/:warningId/resolution", "KAPILI", ""],
     ["GET /limitation-engine/cases/:caseId/warnings", "KAPILI", ""],
     ["GET /limitation-engine/warning-levels", "DOSYA_DISI", "kural / sabit"],
     ["GET /limitation-engine/modal-texts", "DOSYA_DISI", "kural / sabit"],

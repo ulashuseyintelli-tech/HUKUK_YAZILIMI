@@ -54,13 +54,13 @@ export function LimitationWarningTrail({ warningId, caseType, startDate, instrum
   return (
     <div className="mt-1">
       {state?.recorded && (state.seen ? (
-        <p>Avukat uyarıyı gördü. Bu kayıt riskin kabulü değildir.</p>
+        <p>Avukat uyarıyı gördü. Bu kayıt riskin kabulü değildir; dosya açılınca takip görevi yine oluşur.</p>
       ) : state.canMarkSeen ? (
         <button type="button" onClick={markSeen} disabled={saving} className="rounded border border-current px-2 py-0.5 disabled:opacity-50">
           {saving ? "Kaydediliyor..." : "Gördüm"}
         </button>
       ) : (
-        <p>&quot;Gördüm&quot; işlemini yalnız avukat yapabilir. Yanıt yoksa dosya açılınca takip görevi oluşur.</p>
+        <p>&quot;Gördüm&quot; işlemini yalnız avukat yapabilir. Dosya açılınca takip görevi oluşur.</p>
       ))}
       {error && <p role="alert">{error}</p>}
     </div>

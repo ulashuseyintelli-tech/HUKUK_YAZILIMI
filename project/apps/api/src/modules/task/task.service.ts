@@ -23,6 +23,7 @@ import { PrismaService } from "@/prisma/prisma.service";
 import { limited } from "../../common/f03-boundary";
 import { businessCalendarNotice, businessHolidayQuery, type BusinessHolidayRow } from "../greeting/business-calendar";
 import { fullBusinessDaysBetween } from "../greeting/turkey-business-days";
+import { assertLimitationTaskClosable, overdueLimitationTasks } from "./limitation-task";
 import { CancelTaskDto, CreateTaskDto, ListTaskCancellationsQueryDto, ListTaskHistoryQueryDto, ReviewTaskDto, SetTaskReviewRequirementDto, TASK_LIST_DEFAULT_LIMIT, UpdateTaskDto } from "./dto/task.dto";
 import {
   TASK_HISTORY_ACTOR,
@@ -414,25 +415,31 @@ export class TaskService {
    * zamanlayıcının ya da genel görev yükseltme ayarının açık olması gerekmez. Zamanlayıcının bu bekleyiş için yazdığı olay
    * varsa uyarı takvim sonradan değişse de durur. Kendi ayarı `TASK_REVIEW_OVERDUE_ALERT_ENABLED`; yalnız "false" kapatır.
    * Takvim eksikse ya da okunamıyorsa uyarı yine çıkar; eksik yıl ve yarım gün yanıtta bildirilir.
+   * `limitation`: üç iş gündür kaydı girilmemiş zamanaşımı görevleri (soru 30); kontrol uyarısının ayarından bağımsızdır.
    * Arife yarım iş günüdür (owner kararı 27.12.2026, soru 32); kalan yarım yukarı yuvarlanır, uyarı erken çıkar.
    */
   async reviewAlerts(tenantId: string, actorUserId: string, now: Date = new Date()) {
-    if (!isReviewOverdueAlertEnabled()) return { data: [], meta: { enabled: false, calendarMissingYears: [], calendarUnreadable: false, halfDay: false } };
+    let holidays: BusinessHolidayRow[] | null = null;
+    let calendarUnreadable = false;
+    const loadHolidays = async () => {
+      if (holidays) return holidays;
+      try {
+        holidays = await this.prisma.specialDay.findMany(businessHolidayQuery(tenantId));
+      } catch {
+        calendarUnreadable = true; // hafta sonu ve tarihi sabit resmî tatillerle hesaplanır
+        holidays = [];
+      }
+      return holidays;
+    };
+    const limitation = await this.limitationAlerts(tenantId, actorUserId, loadHolidays, now);
+    if (!isReviewOverdueAlertEnabled()) return { data: [], limitation, meta: { enabled: false, calendarMissingYears: [], calendarUnreadable, halfDay: false } };
     const eventType = TASK_REVIEW_EVENT.OVERDUE_ALERT;
     const rows = await this.prisma.task.findMany({
       where: { tenantId, status: "IN_PROGRESS", reviewStatus: TASK_REVIEW_STATUS.AWAITING, reviewSubmittedAt: { not: null }, OR: [{ caseId: null }, { case: { tenantId } }] },
       include: { historyEvents: { where: { tenantId, eventType }, select: { toValue: true } } },
       orderBy: [{ reviewSubmittedAt: "asc" }, { id: "asc" }],
     });
-    let holidays: BusinessHolidayRow[] = [];
-    let calendarUnreadable = false;
-    if (rows.length > 0) {
-      try {
-        holidays = await this.prisma.specialDay.findMany(businessHolidayQuery(tenantId));
-      } catch {
-        calendarUnreadable = true; // hafta sonu ve tarihi sabit resmî tatillerle hesaplanır
-      }
-    }
+    const calendar = rows.length > 0 ? await loadHolidays() : [];
     const mine: Task[] = [];
     const decisionNotices = new Map<string, string>();
     const missingYears = new Set<number>();
@@ -440,21 +447,30 @@ export class TaskService {
     for (const { historyEvents, ...task } of rows) {
       const submittedAt = task.reviewSubmittedAt!;
       const recorded = historyEvents.some(event => event.toValue === submittedAt.toISOString());
-      if (!recorded && fullBusinessDaysBetween(submittedAt, now, holidays) < REVIEW_OVERDUE_BUSINESS_DAYS) continue;
+      if (!recorded && fullBusinessDaysBetween(submittedAt, now, calendar) < REVIEW_OVERDUE_BUSINESS_DAYS) continue;
       if (!(await this.assignment.eligibleReviewerIds(this.prisma, tenantId, task, task.reviewSubmittedByUserId, actorUserId)).length) continue;
       mine.push(task);
       const unproven = await this.unprovenReviewParties(this.prisma, tenantId, task.reviewSubmittedByUserId, actorUserId);
       const decisionNotice = taskReviewIdentityNotice(unproven.includes("REQUESTER"), unproven.includes("APPROVER") ? "SELF_UNPROVEN" : null);
       if (decisionNotice) decisionNotices.set(task.id, decisionNotice);
-      const notice = businessCalendarNotice(submittedAt, now, holidays);
+      const notice = businessCalendarNotice(submittedAt, now, calendar);
       notice.missingYears.forEach(year => missingYears.add(year));
       halfDay ||= notice.halfDay;
     }
     const cards = await projectTaskCards(this.prisma, tenantId, actorUserId, mine, this.caseViewScope);
     return {
       data: cards.map(card => ({ id: card.id, title: card.title, reviewSubmittedAt: card.reviewSubmittedAt, decisionNotice: decisionNotices.get(card.id) })),
+      limitation,
       meta: { enabled: true, calendarMissingYears: [...missingYears].sort(), calendarUnreadable, halfDay },
     };
+  }
+
+  /** Kaydı girilmemiş zamanaşımı görevleri: kural `overdueLimitationTasks`. Pasif hesap ve salt okuma rolü yönetici sayılmaz. */
+  private async limitationAlerts(tenantId: string, actorUserId: string, holidays: () => Promise<BusinessHolidayRow[]>, now: Date) {
+    const isAdmin = !!(await this.prisma.user.findFirst({ where: { id: actorUserId, tenantId, isActive: true, role: "ADMIN" }, select: { id: true } }));
+    const caseScope = isAdmin ? await requireCaseViewScope(this.caseViewScope)?.scopeWhere(tenantId, actorUserId) ?? null : null;
+    return overdueLimitationTasks(this.prisma, tenantId, { id: actorUserId, isAdmin }, caseScope,
+      async from => fullBusinessDaysBetween(from, now, await holidays()));
   }
 
   // Çağıran: TaskController.create → POST /tasks.
@@ -616,6 +632,7 @@ export class TaskService {
       let submittedForReview = false;
       if (dto.status === "COMPLETED") {
         if (existing.status !== "COMPLETED") {
+          await assertLimitationTaskClosable(tx, tenantId, existing);
           if (existing.reviewRequired) {
             // F03-C (K3-a, K8): "kontrol gerekli" görev tamamlanınca TAMAMLANMIŞ SAYILMAZ; kontrolde bekler (durum IN_PROGRESS
             // kalır, kapanış atfı yazılmaz). İşi yapan = tamamlayan hesap. Ondan başka kontrol edebilecek kişi yoksa tamamlama
@@ -695,6 +712,7 @@ export class TaskService {
         throw new ForbiddenException("Görevi yalnız oluşturan yazma yetkili kullanıcı veya ADMIN iptal edebilir.");
       }
       if (task.status === "CANCELLED") throw new ConflictException({ code: "TASK_ALREADY_CANCELLED", message: "Görev zaten iptal edilmiş." });
+      await assertLimitationTaskClosable(tx, tenantId, task);
       const event = await tx.taskCancellationEvent.create({ data: {
         tenantId, taskId: id, actorUserId: actor.id, actorRole: actor.role,
         authoritySource: actor.role === "ADMIN" ? "ADMIN" : "CREATOR",
@@ -835,6 +853,7 @@ export class TaskService {
         throw new ConflictException({ code: TASK_REVIEW_ERROR.NOT_AWAITING, message: "Bu görev için bekleyen bir kontrol yok." });
       }
       this.assignment.assertUnchanged(before, task);
+      if (decision === TASK_REVIEW_DECISION.APPROVE) await assertLimitationTaskClosable(tx, tenantId, task);
       if (await isSameApprovalIdentity(tx, actor.id, doerUserId, tenantId)) {
         throw new ForbiddenException({ code: TASK_REVIEW_ERROR.SAME_PERSON, message: "İşi yapan kişi kendi işini kontrol edemez (aynı kişinin başka hesabı da sayılır)." });
       }

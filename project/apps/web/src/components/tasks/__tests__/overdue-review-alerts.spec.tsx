@@ -56,6 +56,17 @@ it('R06 / S34: kişi kartı eksik olduğu için karar verilemeyen görevde neden
   expect(screen.getByRole('link', { name: 'İkinci' }).closest('li')).not.toHaveTextContent('Sentetik kart nedeni');
 });
 
+it('soru 30: kaydı girilmemiş zamanaşımı görevi kontrol uyarısından ayrı kutuda, atanana ve yöneticiye gösterilir', async () => {
+  const row = { id: 'z1', title: 'Zamanaşımı uyarısını inceleyin', createdAt: '2026-11-16T11:00:00.000Z', mine: true };
+  get.mockResolvedValue({ data: { data: [], limitation: [row, { ...row, id: 'z2', title: 'İkinci', mine: false }] } });
+  render(<DashboardLayout>içerik</DashboardLayout>);
+  const box = await screen.findByTestId('overdue-limitation-alerts');
+  expect(box).toHaveTextContent('En az üç iş gündür aksiyon ya da avukat kararı kaydı girilmemiş 2 zamanaşımı görevi var');
+  expect(screen.getByRole('link', { name: row.title }).closest('li')).toHaveTextContent('açıldı: 16.11.2026');
+  expect(screen.getByRole('link', { name: 'İkinci' }).closest('li')).toHaveTextContent('yönetici olarak');
+  expect(screen.queryByTestId('overdue-review-alerts')).toBeNull();
+});
+
 it('uyarı yoksa ya da okunamadıysa kutu çıkmaz, sayfa açık kalır', async () => {
   respond([]);
   const view = render(<DashboardLayout>içerik</DashboardLayout>);
