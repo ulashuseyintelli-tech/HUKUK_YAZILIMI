@@ -237,6 +237,18 @@ export interface ExpensePaymentReversalOption {
   correction?: { note: string };
 }
 /** Avans düzeltmesinin dayanağı olarak seçilebilen dosya evrakı. */
+/** Müvekkili kalmamış dosyanın sahibi bekleyen giderleri (soru 14-A). */
+export interface UnownedExpenses {
+  /** Dosyada bugün bağlı müvekkil yok. */
+  clientless: boolean;
+  /** Bu kişi yeni gider talebi açabilir. */
+  canRecord: boolean;
+  /** Onay bekleyen talep sayısı. */
+  pending: number;
+  documents?: AdvanceEvidence[];
+  rows: { id: string; amount: string; currency: string; expenseDate: string; description: string; reason: string; documentRef: string; createdAt: string }[];
+}
+
 export interface AdvanceEvidence {
   id: string;
   title: string;
@@ -2963,6 +2975,18 @@ class ApiClient {
   // ============================================
   // Case Balance API (Masraf Bakiyesi)
   // ============================================
+
+  /** İzni eksik kişiye kayıt olsa da olmasa da aynı 403 döner. */
+  async getUnownedExpenses(caseId: string): Promise<UnownedExpenses> {
+    return this.request<UnownedExpenses>(`/cases/${encodeURIComponent(caseId)}/unowned-expenses`);
+  }
+
+  /** Kayıt talebi; ikinci kişi onaylayınca yazılır. */
+  async requestUnownedExpense(caseId: string, input: { amount: string; currency: string; expenseDate: string; description: string; reason: string; documentRef: string }) {
+    return this.request<{ status: 'PENDING_APPROVAL'; officeApprovalRequestId: string; message: string }>(`/cases/${encodeURIComponent(caseId)}/unowned-expenses`, {
+      method: 'POST', body: JSON.stringify(input),
+    });
+  }
 
   async getCaseBalance(caseId: string) {
     return this.request<{

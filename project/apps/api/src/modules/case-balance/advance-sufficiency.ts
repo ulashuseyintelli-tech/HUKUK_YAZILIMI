@@ -35,6 +35,9 @@ export async function lockCaseAdvance(tx: Prisma.TransactionClient, tenantId: st
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`advance-currency|${tenantId}|${caseId}`}, 0))`;
 }
 
+/** Tek müvekkilli dosyada sınır dosya bakiyesidir; tahsilatı iptal edilmiş mahsubun serbest kısmı kullanılamaz (soru 12-A). */
+const soleAvailable = (ownership: CaseOwnership | null, account: AdvanceAccount) => new Prisma.Decimal(account.balance).minus(ownership?.voidedFreeTotal ?? 0);
+
 /**
  * Yeni gider için kullanılabilir tutar (eksi olabilir). `own` yalnız ortak dosyada doludur. null: müvekkilin toplamı üretilemiyor
  * (eski bir satırın para birimi hesaptan farklı).
@@ -44,7 +47,7 @@ export async function lockCaseAdvance(tx: Prisma.TransactionClient, tenantId: st
 export function advanceLimits(
   ownership: CaseOwnership | null, clientId: string | null, account: AdvanceAccount,
 ): { available: Prisma.Decimal; own: OwnAdvance | null } | null {
-  if (!clientId || !ownership?.hasOtherClient(clientId)) return { available: new Prisma.Decimal(account.balance), own: null };
+  if (!clientId || !ownership?.hasOtherClient(clientId)) return { available: soleAvailable(ownership, account), own: null };
   const own = ownership.clientAdvance(clientId, account);
   if (!own.spendable) return null;
   return { available: own.spendable, own: { ...own, spendable: own.spendable } };
@@ -175,7 +178,7 @@ export function ownerChangeImpact(ownership: CaseOwnership, ledgerId: string, fr
   return [...(fromClientId ? [fromClientId] : []), toClientId].map((clientId) => {
     // Başka müvekkil izi yoksa gider sınırı (`advanceLimits`) dosya bakiyesidir; satırın sahibi onu değiştirmez.
     const advance = (reassigned?: { ledgerId: string; clientId: string }) =>
-      (ownership.hasOtherClient(clientId) ? ownership.clientAdvance(clientId, account, reassigned).spendable : new Prisma.Decimal(account.balance));
+      (ownership.hasOtherClient(clientId) ? ownership.clientAdvance(clientId, account, reassigned).spendable : soleAvailable(ownership, account));
     const before = advance();
     const after = advance({ ledgerId, clientId: toClientId });
     return {
@@ -185,7 +188,32 @@ export function ownerChangeImpact(ownership: CaseOwnership, ledgerId: string, fr
   });
 }
 
+/**
+ * `clientId` müvekkiline işaretli tutarla yeni satır eklenirse avansı (kayıt yazmaz). `after`: satırla birlikte değişecek hesap bakiyesi;
+ * verilmezse bakiye aynı kalır. Caller: AdvanceCorrectionService (önizleme, talep, onay).
+ */
+export function addedMovementImpact(ownership: CaseOwnership, clientId: string, added: Prisma.Decimal, account: AdvanceAccount, after: AdvanceAccount = account): OwnerChangeImpact {
+  const shared = ownership.hasOtherClient(clientId);
+  const before = shared ? ownership.clientAdvance(clientId, account).spendable : soleAvailable(ownership, account);
+  const next = shared ? ownership.clientAdvance(clientId, after, { added, clientId }).spendable : soleAvailable(ownership, after);
+  return {
+    clientId, advanceBefore: before?.toFixed(2) ?? null, advanceAfter: next?.toFixed(2) ?? null,
+    openAmount: next && Prisma.Decimal.max(next.negated(), 0).toFixed(2),
+  };
+}
+
 const OTHERS_AFFECTED_NOTE = 'Bu belirleme öteki müvekkillerin kullanılabilir avansını da değiştirir.';
+
+/** `ownerChangeOthersNote` ile aynı kural: yalnız değiştiği söylenir. Caller: AdvanceCorrectionService. */
+export function addedMovementOthersNote(ownership: CaseOwnership, clientId: string, added: Prisma.Decimal, account: AdvanceAccount, after: AdvanceAccount = account): string | undefined {
+  const changes = [...ownership.linkedClientIds].some((other) => {
+    if (other === clientId) return false;
+    const before = ownership.clientAdvance(other, account).spendable;
+    const next = ownership.clientAdvance(other, after, { added, clientId }).spendable;
+    return !!before && !!next && !before.eq(next);
+  });
+  return changes ? OTHERS_AFFECTED_NOTE : undefined;
+}
 
 /**
  * Belirsiz satırın eksiği her müvekkilden düşülür (K-1); sahibi belirlenince etkide adı geçmeyen müvekkillerin avansı da değişebilir.

@@ -55,6 +55,10 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
     "GET /cases/:caseId/balance/ownership": "ICERDE",
     "POST /cases/:caseId/balance/ledger/:ledgerId/owner": "ICERDE",
     "GET /cases/:caseId/balance/ledger/:ledgerId/owner/preview": "ICERDE",
+    "GET /cases/:caseId/balance/difference/preview": "ICERDE",
+    "POST /cases/:caseId/balance/difference": "ICERDE",
+    "GET /cases/:caseId/balance/ledger/:ledgerId/offset-split/preview": "ICERDE",
+    "POST /cases/:caseId/balance/ledger/:ledgerId/offset-split": "ICERDE",
     "GET /cases/:caseId/balance/expense-actual-summary": "ICERDE",
     "POST /cases/:caseId/balance/credit": "DEKORATOR",
     "POST /cases/:caseId/balance/debit": "DEKORATOR",
@@ -67,6 +71,10 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
   },
   "case/case-payment-preview.controller.ts": {
     "POST /cases/:caseId/payment-preview": "DEKORATOR",
+  },
+  "case-balance/unowned-expense.controller.ts": {
+    "GET /cases/:caseId/unowned-expenses": "case-balance/unowned-expense.service.ts::list",
+    "POST /cases/:caseId/unowned-expenses": "case-balance/unowned-expense.service.ts::prepare",
   },
   "case/case.controller.ts": {
     "GET /cases": "case/case.service.ts::findAll",

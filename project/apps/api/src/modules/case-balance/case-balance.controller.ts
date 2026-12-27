@@ -2,6 +2,8 @@ import { BadRequestException, ConflictException, Controller, Get, Post, Body, Pa
 import { F03ReadGuard } from '../../common/f03-read.guard';
 import { BalanceLedgerOwnerService } from './balance-ledger-owner.service';
 import { AssignBalanceLedgerOwnerDto } from './balance-ledger-owner.dto';
+import { AdvanceCorrectionService } from './advance-correction.service';
+import { RecordBalanceDifferenceDto, SplitAdvanceOffsetDto } from './advance-correction.dto';
 import { AdvanceLedgerCurrencyException } from './advance-sufficiency';
 import { CaseBalanceService, CreditBalanceDto, DebitBalanceDto, InsufficientAdvanceException, PostExpenseActualDto } from './case-balance.service';
 import { AuthGuard } from '@nestjs/passport';
@@ -35,7 +37,13 @@ export class CaseBalanceController {
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
     @Optional() private readonly prisma?: PrismaService,
     @Optional() private readonly ledgerOwners?: BalanceLedgerOwnerService,
+    @Optional() private readonly corrections?: AdvanceCorrectionService,
   ) {}
+
+  private requireCorrections(): AdvanceCorrectionService {
+    if (!this.corrections) throw new Error('AdvanceCorrectionService yapılandırılmamış');
+    return this.corrections;
+  }
 
   private requireLedgerOwners(): BalanceLedgerOwnerService {
     if (!this.ledgerOwners) throw new Error('BalanceLedgerOwnerService yapılandırılmamış');
@@ -150,6 +158,50 @@ export class CaseBalanceController {
   async previewOwner(@Param('caseId') caseId: string, @Param('ledgerId') ledgerId: string, @Query('clientId') clientId: string, @Req() req: AuthRequest) {
     await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
     return this.requireLedgerOwners().preview(req.user.tenantId, caseId, ledgerId, clientId, req.user.id);
+  }
+
+  /**
+   * Soru 12 (A) — mahsubun serbest kısmı müvekkilin avansını ne yapar (salt okunur; talepten önce gösterilir)
+   * GET /cases/:caseId/balance/ledger/:ledgerId/offset-split/preview?freeAmount=
+   */
+  @CaseViewScoped()
+  @Get('ledger/:ledgerId/offset-split/preview')
+  async previewOffsetSplit(@Param('caseId') caseId: string, @Param('ledgerId') ledgerId: string, @Query('freeAmount') freeAmount: string, @Req() req: AuthRequest) {
+    await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
+    return this.requireCorrections().previewOffsetSplit(req.user.tenantId, caseId, ledgerId, freeAmount, req.user.id);
+  }
+
+  /**
+   * Soru 12 (A) — mahsubu "borç kapattı" / "serbest avans" diye ayırma TALEBİ; ikinci kişi onaylayınca yazılır
+   * POST /cases/:caseId/balance/ledger/:ledgerId/offset-split
+   */
+  @CaseViewScoped()
+  @Post('ledger/:ledgerId/offset-split')
+  async requestOffsetSplit(@Param('caseId') caseId: string, @Param('ledgerId') ledgerId: string, @Body() dto: SplitAdvanceOffsetDto, @Req() req: AuthRequest) {
+    await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
+    return this.requireCorrections().requestOffsetSplit(req.user.tenantId, caseId, ledgerId, dto, req.user.id);
+  }
+
+  /**
+   * Soru 64 (A) — açıklanamayan bakiye farkı bir müvekkile yazılırsa avansı ne olur (salt okunur; talepten önce gösterilir)
+   * GET /cases/:caseId/balance/difference/preview?clientId=&amount=
+   */
+  @CaseViewScoped()
+  @Get('difference/preview')
+  async previewDifference(@Param('caseId') caseId: string, @Query('clientId') clientId: string, @Query('amount') amount: string, @Req() req: AuthRequest) {
+    await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
+    return this.requireCorrections().previewDifference(req.user.tenantId, caseId, clientId, amount, req.user.id);
+  }
+
+  /**
+   * Soru 64 (A) — farkın belgeli düzeltme TALEBİ; ikinci kişi onaylayınca yeni satır yazılır, eski satır ve bakiye değişmez
+   * POST /cases/:caseId/balance/difference
+   */
+  @CaseViewScoped()
+  @Post('difference')
+  async requestDifference(@Param('caseId') caseId: string, @Body() dto: RecordBalanceDifferenceDto, @Req() req: AuthRequest) {
+    await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
+    return this.requireCorrections().requestDifference(req.user.tenantId, caseId, dto, req.user.id);
   }
 
   /** Yalnız EXPENSE_ACTUAL satırlarını toplar; öteki okuma uçlarıyla aynı masraf kapsamı aranır (tutar ve adet yerine neden döner). */

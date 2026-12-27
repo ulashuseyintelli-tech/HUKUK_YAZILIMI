@@ -281,8 +281,8 @@ describeWithDisposableDb('Masraf/avans bakiyesi — VIEWER yazma sınırı ve ok
         if (method === undefined || method === RequestMethod.GET) continue;
         writeRoutes.push({ method, path: Reflect.getMetadata(PATH_METADATA, handler) as string });
       }
-      // Dört POST var (kredi, düşüm, gerçekleşen masraf, FINAL R04 K2-A belgeli müvekkil ataması); tahsis / PUT / PATCH / DELETE ucu YOK.
-      expect(writeRoutes.map((r) => `${RequestMethod[r.method]} ${r.path}`).sort()).toEqual(['POST credit', 'POST debit', 'POST expense-actual', 'POST ledger/:ledgerId/owner']);
+      // Altı POST var (kredi, düşüm, gerçekleşen masraf, FINAL R04 K2-A belgeli müvekkil ataması, soru 64-A bakiye farkı ve soru 12-A mahsup ayrımı talebi); tahsis / PUT / PATCH / DELETE ucu YOK.
+      expect(writeRoutes.map((r) => `${RequestMethod[r.method]} ${r.path}`).sort()).toEqual(['POST credit', 'POST debit', 'POST difference', 'POST expense-actual', 'POST ledger/:ledgerId/offset-split', 'POST ledger/:ledgerId/owner']);
       const caseId = await newCase('v-enum');
       for (const route of writeRoutes) {
         const res = await request(app.getHttpServer())

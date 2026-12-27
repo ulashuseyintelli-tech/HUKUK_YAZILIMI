@@ -107,14 +107,14 @@ export interface LedgerOwner {
 /** Ortak dosyada bir müvekkilin yeni gider için kullanabileceği avans (karar 20). Ekstre bakiyesi değildir. */
 export interface ClientAdvance {
   /**
-   * Müvekkilin satırlarının işaretli toplamı − dağıtımın avans mahsubu − sahibi belirsiz net eksik. Başka müvekkile ait olduğu bilinen
+   * Müvekkilin satırlarının işaretli toplamı − dağıtımın avans mahsubu + mahsubun belgeyle ayrılmış serbest kısmı − sahibi belirsiz net eksik. Başka müvekkile ait olduğu bilinen
    * açık ve dosya toplamı bu tutara girmez (owner kararı 27.12.2026, soru 11-B).
    * null: sayılan satırlardan birinin para birimi avans hesabından farklı; farklı para birimleri toplanmaz.
    */
   readonly spendable: Prisma.Decimal | null;
   /** Müvekkilin kendi satırları (mahsup hariç) eksi mi? Eksi `spendable` yalnız belirsiz satırlardan da doğabilir. */
   readonly ownNegative: boolean;
-  /** Müvekkilin, toplama girmeyen dağıtım mahsubu var mı (karar 68 yanıtsız)? */
+  /** Müvekkilin henüz ayrılmamış (incelemedeki), toplama girmeyen dağıtım mahsubu var mı (soru 12-A)? */
   readonly hasDispositionOffset: boolean;
   /** Sahibi belgeyle belirlenebilen / kaynağı doğrulanamadığı için belirlenemeyen satır var mı? */
   readonly hasAssignable: boolean;
@@ -133,6 +133,11 @@ export interface AdvanceAccount {
   readonly currency: string;
 }
 
+export interface OffsetSplit {
+  readonly closedAmount: Prisma.Decimal;
+  readonly freeAmount: Prisma.Decimal;
+}
+
 export interface CaseOwnership {
   /** Dosyaya bugün bağlı müvekkiller: `Case.clientId` ∪ `CaseClient` (rol ayrımı yok; K5-A). */
   readonly linkedClientIds: ReadonlySet<string>;
@@ -143,8 +148,14 @@ export interface CaseOwnership {
   readonly hasBrokenSource: boolean;
   /** Alacaklısı yazılmamış eski avans mahsupları: sahibi kayıttan türemez, ayrı incelenir (R06b S13). */
   readonly unattributedOffsetIds: ReadonlySet<string>;
-  /** Dağıtımın avans mahsubu satırları: harcanabilir sayılmaz, "incelemede" gösterilir (S7). */
+  /** Dağıtımın avans mahsubu satırları: ayrılmadıkça harcanabilir sayılmaz, "incelemede" gösterilir (S7). */
   readonly dispositionOffsetIds: ReadonlySet<string>;
+  /** Belgeyle ayrılmış mahsuplar (soru 12-A): borç kapatan ve serbest kısım. */
+  readonly offsetSplits: ReadonlyMap<string, OffsetSplit>;
+  /** Tahsilatı iptal edilmiş dağıtımın mahsupları: ayrılamaz; daha önce ayrılmışsa serbest kısmı kullanılamaz. */
+  readonly voidedOffsetIds: ReadonlySet<string>;
+  /** İptal edilmiş dağıtımdan gelip hesap bakiyesinde duran serbest tutar; tek müvekkilli dosyanın sınırından düşülür. */
+  readonly voidedFreeTotal: Prisma.Decimal;
   /** S10 — kaynağı doğrulanamayan ve bu müvekkilin bakiyesini etkileyen satırların nedenleri (sıralı). Yalnız dosya ekstresi okur; `state` değişmez. */
   unverifiedSources(clientId: string): LedgerSourceIssue[];
   /**
@@ -159,11 +170,20 @@ export interface CaseOwnership {
   /** Bu müvekkilin bakiyesinde sahibi belirlenemeyen kaynaklar (sıralı). */
   undeterminedSources(clientId: string): ClientStatementCurrencySource[];
   /**
-   * Müvekkilin harcanabilir avansı; yalnız çağrılınca hesaplanır. `reassigned`: satırın sahibi değişseydi tutar ne olurdu (kayıt yazmaz).
-   * Callers: advanceLimits() → avans yeterliliği ve sahip listesi; ownerChangeImpact() → sahip düzeltmesinin etkisi.
+   * Müvekkilin harcanabilir avansı; yalnız çağrılınca hesaplanır. `change`: satırın sahibi değişseydi ya da müvekkile yeni bir satır
+   * eklenseydi tutar ne olurdu (kayıt yazmaz).
+   * Callers: advanceLimits() → avans yeterliliği ve sahip listesi; ownerChangeImpact(), addedMovementImpact() → düzeltmelerin etkisi.
    */
-  clientAdvance(clientId: string, account: AdvanceAccount, reassigned?: { ledgerId: string; clientId: string }): ClientAdvance;
+  clientAdvance(clientId: string, account: AdvanceAccount, change?: AdvanceChange): ClientAdvance;
+  /**
+   * Hesap bakiyesi − kayıtlı hareketlerin toplamı (mahsubun yalnız ayrılmış serbest kısmı bakiyededir). Eksi fark her müvekkilin sınırından düşülür; artı
+   * fark kimsenin avansına girmez. null: bir satırın para birimi hesaptan farklı, toplam kurulamaz. Caller: AdvanceCorrectionService.
+   */
+  balanceDifference(account: AdvanceAccount): Prisma.Decimal | null;
 }
+
+/** Varsayım: var olan satırın sahibi değişir ya da müvekkile işaretli tutarla yeni satır eklenir. */
+export type AdvanceChange = { readonly ledgerId: string; readonly clientId: string } | { readonly added: Prisma.Decimal; readonly clientId: string };
 
 const SOURCE_KINDS = { expense_payment: 'EXPENSE_PAYMENT', expense_request: 'EXPENSE_REQUEST', disposition_line: 'DISPOSITION_LINE' } as const;
 const SYSTEM_SOURCE = /^(expense_payment|expense_request|disposition_line)(?::([^:]*)|$)/;
@@ -175,7 +195,8 @@ export const isSystemRecordSource = (source: string | null | undefined): boolean
 const namesSystemRecord = (row: LedgerOwnershipRow) => !row.postingKey?.startsWith('advance-') && isSystemRecordSource(row.source);
 
 /**
- * Dağıtımın avans mahsubu: `CaseBalance.balance` tutarını artırmaz ve harcanabilir sayılmaz (karar 68 yanıtsız). Sahip durumundan
+ * Dağıtımın avans mahsubu: kesinleşirken `CaseBalance.balance` tutarını artırmaz ve harcanabilir sayılmaz; yalnız belgeyle ayrılan serbest
+ * kısmı bakiyeye ve avansa girer (`AdvanceOffsetSplit`, soru 12-A). Sahip durumundan
  * değil kaynağından tanınır: alacaklısı yazılmamış mahsup belgeyle atanınca `RECORDED` olur. Yalnız artı CREDIT satır dışlanır.
  */
 const isDispositionOffset = (row: LedgerOwnershipRow, amount: Prisma.Decimal) =>
@@ -308,6 +329,7 @@ export async function loadCaseOwnership(
         select: {
           id: true, type: true, source: true, sourceId: true, postingKey: true, amount: true, currency: true,
           owners: { orderBy: { version: 'desc' }, take: 1, select: { clientId: true } },
+          offsetSplit: { select: { closedAmount: true, freeAmount: true } },
         },
       })
     : [];
@@ -338,7 +360,7 @@ export async function loadCaseOwnership(
   const lineIds = idsOf('DISPOSITION_LINE');
   const offsetLines = lineIds.length === 0 ? [] : await db.collectionDispositionLine.findMany({
     where: { id: { in: lineIds }, disposition: { tenantId, caseId } },
-    select: { id: true, amount: true, caseClientId: true, disposition: { select: { ...dispositionSelect.select, currency: true } } },
+    select: { id: true, amount: true, caseClientId: true, disposition: { select: { ...dispositionSelect.select, currency: true, manualReversalRequiredAt: true } } },
   });
   const clientByPayment = new Map(payments.map((payment) => [payment.id, payment.expenseRequest.clientId]));
   const clientByRequest = new Map(requests.map((request) => [request.id, request.clientId]));
@@ -381,6 +403,10 @@ export async function loadCaseOwnership(
   });
 
   let offsetIds: Set<string> | undefined;
+  const offsetSplits = new Map(rows.flatMap((row) => (row.offsetSplit ? [[row.id, row.offsetSplit] as const] : [])));
+  const voidedOffsetIds = new Set(refs.flatMap(({ row, ref }) => (ref?.kind === 'DISPOSITION_LINE' && lineById.get(ref.id)?.disposition.manualReversalRequiredAt ? [row.id] : [])));
+  /** Mahsubun hesap bakiyesine eklenmiş serbest kısmı. */
+  const freeOf = (row: { id: string }) => offsetSplits.get(row.id)?.freeAmount ?? new Prisma.Decimal(0);
   // S10: satırın gösterdiği tek kayıt. Eski biçim ödeme kredisi talep numarası taşıyabilir; talebin tek ödemesi varsa o ödemedir.
   const paymentById = new Map(payments.map((payment) => [payment.id, payment]));
   const requestById = new Map(requests.map((request) => [request.id, request]));
@@ -436,6 +462,9 @@ export async function loadCaseOwnership(
     ledger,
     hasBrokenSource,
     unattributedOffsetIds,
+    offsetSplits,
+    voidedOffsetIds,
+    voidedFreeTotal: rows.reduce((sum, row) => (voidedOffsetIds.has(row.id) ? sum.plus(freeOf(row)) : sum), new Prisma.Decimal(0)),
     /** Yalnız gösterim okur; ekstrenin sahiplik çözümü tutara bakmaz. İlk okunuşta bir kez ayıklanır (satır başına sorulur). */
     get dispositionOffsetIds() {
       return offsetIds ??= new Set(rows.filter((row) => isDispositionOffset(row, new Prisma.Decimal(row.amount))).map((row) => row.id));
@@ -460,19 +489,26 @@ export async function loadCaseOwnership(
       if (ledger.some((row) => !row.clientId)) sources.add('BalanceLedger');
       return [...sources].sort();
     },
-    clientAdvance: (clientId, account, reassigned) => {
+    clientAdvance: (clientId, account, change) => {
+      const reassigned = change && 'ledgerId' in change ? change : undefined;
+      const added = change && 'added' in change ? change : undefined;
       const zero = new Prisma.Decimal(0);
-      let own = zero, unassigned = zero, recorded = zero;
+      let own = added?.clientId === clientId ? added.added : zero, unassigned = zero, recorded = added?.added ?? zero;
       let sameCurrency = true, hasDispositionOffset = false, hasAssignable = false, hasUnverifiable = false;
       rows.forEach((row, index) => {
         const now = ledger[index]; // `ledger` satırlarla aynı sıradadır
         const owner = reassigned?.ledgerId === row.id ? { ...now, clientId: reassigned.clientId } : now;
         const amount = new Prisma.Decimal(row.amount);
         const offset = isDispositionOffset(row, amount);
-        if (!offset) recorded = recorded.plus(amount); // hesap bakiyesi de satırları yazıldıkları tutarla toplar
+        const free = offset ? freeOf(row) : zero;
+        recorded = recorded.plus(offset ? free : amount); // hesap bakiyesi de satırları yazıldıkları, mahsubu serbest tutarıyla toplar
         if (owner.clientId && owner.clientId !== clientId) return;
         if (offset) {
-          if (owner.clientId) hasDispositionOffset = true;
+          const usable = offsetSplits.has(row.id) && !voidedOffsetIds.has(row.id);
+          if (owner.clientId) {
+            if (usable) own = own.plus(free);
+            else hasDispositionOffset = true;
+          }
           return;
         }
         if (row.currency !== account.currency) sameCurrency = false;
@@ -492,6 +528,15 @@ export async function loadCaseOwnership(
         ownNegative: own.lt(0),
         hasDispositionOffset, hasAssignable, hasUnverifiable, reducedByUnassigned: shortfall.lt(0), hasUnexplainedDeficit: shortfall.lt(0) && unexplained.lt(0), unassignedShortfall: shortfall.neg(),
       };
+    },
+    balanceDifference: (account) => {
+      let rest = new Prisma.Decimal(account.balance);
+      for (const row of rows) {
+        const offset = isDispositionOffset(row, new Prisma.Decimal(row.amount));
+        if (!offset && row.currency !== account.currency) return null;
+        rest = rest.minus(offset ? freeOf(row) : row.amount);
+      }
+      return rest;
     },
   };
 }

@@ -150,6 +150,10 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /cases/:caseId/receipts/:receiptId/content", "KAPILI", ""],
     ["POST /cases/:caseId/receipts", "KAPILI", ""],
   ],
+  "case-balance/unowned-expense.controller.ts": [
+    ["GET /cases/:caseId/unowned-expenses", "KAPILI", ""],
+    ["POST /cases/:caseId/unowned-expenses", "KAPILI", ""],
+  ],
   "case-balance/case-balance.controller.ts": [
     ["GET /cases/:caseId/balance", "KAPILI", ""],
     ["GET /cases/:caseId/balance/ledger", "KAPILI", ""],
@@ -157,6 +161,10 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /cases/:caseId/balance/ownership", "KAPILI", ""],
   ["GET /cases/:caseId/balance/ledger/:ledgerId/owner/preview", "KAPILI", ""],
     ["POST /cases/:caseId/balance/ledger/:ledgerId/owner", "KAPILI", ""],
+    ["GET /cases/:caseId/balance/difference/preview", "KAPILI", ""],
+    ["POST /cases/:caseId/balance/difference", "KAPILI", ""],
+    ["GET /cases/:caseId/balance/ledger/:ledgerId/offset-split/preview", "KAPILI", ""],
+    ["POST /cases/:caseId/balance/ledger/:ledgerId/offset-split", "KAPILI", ""],
     ["POST /cases/:caseId/balance/credit", "KAPILI", ""],
     ["POST /cases/:caseId/balance/debit", "KAPILI", ""],
     ["POST /cases/:caseId/balance/expense-actual", "KAPILI", ""],

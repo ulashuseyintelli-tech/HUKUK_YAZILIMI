@@ -41,7 +41,7 @@ beforeEach(() => {
   othersNote = undefined;
   sessionStorage.clear();
   request = vi.spyOn(apiClient, 'request').mockImplementation(async (path: string, options?: RequestInit) => {
-    if (path.includes('/owner/preview')) { if (previewFails) throw previewFails; return { ...PREVIEW, ...(othersNote ? { othersNote } : {}) } as never; }
+    if (path.includes('/preview')) { if (previewFails) throw previewFails; return { ...PREVIEW, ...(othersNote ? { othersNote } : {}) } as never; }
     if (options?.method !== 'POST') { if (listFails) throw listFails; return data as never; }
     if (hold) return (await hold) as never;
     if (fail) throw fail;
@@ -600,12 +600,83 @@ describe('Masraf avansı hareketleri', () => {
     expect(screen.queryByText(/incelemede/)).not.toBeInTheDocument();
   });
 
+  it('soru 64 (A): eksik fark yazılır; etki görülüp müvekkil, neden ve evrak seçilmeden talep gitmez; talep tutarı metin olarak gönderilir', async () => {
+    data = { ...OWNERSHIP, balanceDifference: '-300.00' };
+    show();
+    expect(await screen.findByText(/toplamından .*300,00.* düşük; farkın nedeni kayıtlı değil/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Farkı belgeyle düzelt' }));
+    const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
+    submit();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Müvekkil, gerekçe ve dayanak evrak zorunludur');
+    set('Farkın müvekkili', 'a');
+    await effect();
+    set(/Düzeltilecek tutar/, '120,50');
+    set('Farkın nedeni', 'Sentetik neden');
+    set('Dayanak evrak', 'SENT-9');
+    expect(posts()).toEqual([]);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Onaya gönder' })).not.toBeDisabled());
+    submit();
+    expect(await screen.findByRole('status')).toHaveTextContent(/Onay talebi oluşturuldu.*Onaylanana kadar hiçbir kayıt değişmez/);
+    expect(posts()).toEqual([expect.objectContaining({ path: '/cases/case-1/balance/difference', body: { clientId: 'a', amount: '120.50', reason: 'Sentetik neden', documentRef: 'SENT-9' } })]);
+    expect(request.mock.calls.map(([path]) => path)).toContain('/cases/case-1/balance/difference/preview?clientId=a&amount=120.50');
+  });
+
+  it('soru 64 (A): fazla fark hiçbir müvekkile yazdırılmaz; fark yoksa hiçbir şey yazmaz', async () => {
+    data = { ...OWNERSHIP, balanceDifference: '250.00' };
+    show();
+    expect(await screen.findByText(/250,00.* yüksek; kaynağı bilinmeyen tutar hiçbir müvekkilin avansına yazılmaz/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Farkı belgeyle düzelt' })).toBeNull();
+    cleanup();
+    data = OWNERSHIP;
+    show();
+    await screen.findByRole('button', { name: 'Hareket Ekle' });
+    expect(screen.queryByText(/kayıtlı hareketlerin toplamından/)).toBeNull();
+  });
+
   it('S7: avans mahsubu satırda ve müvekkil bazında "incelemede" yazılır', async () => {
     const [first, ...rest] = OWNERSHIP.clients;
     data = { ...OWNERSHIP, clients: [{ ...first, offsetInReview: '300.00' }, ...rest], rows: OWNERSHIP.rows.map((row, index) => (index === 0 ? { ...row, offsetInReview: true } : row)) };
     show();
     expect(await screen.findByText(/avans mahsubu incelemede:/)).toHaveTextContent(new RegExp(`${first.name}.*300,00.*kullanılabilir avansa eklenmez`));
     expect(screen.getAllByText('Avans mahsubu (incelemede)')).toHaveLength(1);
+  });
+
+  it('soru 12 (A): mahsup "borç kapattı" / "serbest avans" diye ayrılır; toplam, ad beyanı ve gerekirse ikinci evrak istenir', async () => {
+    const target = OWNERSHIP.rows.find((r) => r.clientId === 'a')!;
+    data = { ...OWNERSHIP, rows: [{ ...target, amount: '500.00', assignable: false, offsetInReview: true, splittable: true }] };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Mahsubu ayır' }));
+    const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
+    set(/^Borç kapattı/, '300');
+    set(/^Serbest avans/, '199,99');
+    submit();
+    expect(await screen.findByRole('alert')).toHaveTextContent(/toplamı mahsup tutarına .*500,00.* eşit olmalıdır/);
+    set(/^Serbest avans/, '200');
+    await effect();
+    set('Gerekçe', 'Sentetik ayrım');
+    set('Dayanak evrak', 'SENT-9');
+    submit();
+    expect(await screen.findByRole('alert')).toHaveTextContent('adının yazıp yazmadığını seçin');
+    fireEvent.click(screen.getByLabelText('Yazmıyor'));
+    submit();
+    expect(await screen.findByRole('alert')).toHaveTextContent('farklı bir ikinci evrak seçin');
+    set('İkinci (destekleyici) evrak', 'SENT-10');
+    expect(posts()).toEqual([]);
+    submit();
+    expect(await screen.findByRole('status')).toHaveTextContent('Onaylanana kadar kullanılabilir avans değişmez');
+    expect(posts()).toEqual([expect.objectContaining({ path: `/cases/case-1/balance/ledger/${target.id}/offset-split`, body: {
+      closedAmount: '300.00', freeAmount: '200.00', reason: 'Sentetik ayrım', documentRef: 'SENT-9', clientNamedInDocument: false, supportingDocumentRef: 'SENT-10',
+    } })]);
+  });
+
+  it('soru 12 (A): ayrılmış mahsup iki tutarıyla yazar; ayıramayan kişiye düğme sunulmaz', async () => {
+    const target = OWNERSHIP.rows.find((r) => r.clientId === 'a')!;
+    const offsetSplit = { closedAmount: '300.00', freeAmount: '200.00', reason: 'Sentetik ayrım', documentRef: 'Dekont', supportingDocumentRef: null, createdAt: target.createdAt, voided: true };
+    data = { ...OWNERSHIP, rows: [{ ...target, offsetSplit }] };
+    show();
+    expect(await screen.findByText('Avans mahsubu (ayrıldı)')).toBeInTheDocument();
+    expect(screen.getByText(/Borç kapattı .*300,00.* Serbest avans .*200,00/)).toHaveTextContent('serbest kısım kullanılamaz');
+    expect(screen.queryByRole('button', { name: 'Mahsubu ayır' })).toBeNull();
   });
 
   it('S9 (22): kaynağı doğrulanamayan satırda atama düğmesi yoktur, nedeni yazılır', async () => {

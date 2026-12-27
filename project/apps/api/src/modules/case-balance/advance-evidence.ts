@@ -61,3 +61,29 @@ export async function requireAdvanceEvidence(db: Prisma.TransactionClient, scope
   }
   return found;
 }
+
+export interface NamedEvidenceChoice {
+  readonly documentRef: unknown;
+  /** Kişinin beyanı: belgede müvekkilin adı yazıyor mu? */
+  readonly clientNamedInDocument?: boolean;
+  readonly supportingDocumentRef?: unknown;
+}
+
+/**
+ * Soru 12 (A): belgede müvekkilin adı yoksa belge tek başına yetmez; farklı bir ikinci evrak ister. Beyan verilmemişse kapalıdır.
+ * Callers: AdvanceCorrectionService (mahsup ayrımı), BalanceLedgerOwnerService (ayrılmış müvekkilin hareketi); talep ve onay.
+ */
+export async function requireNamedEvidence(db: Prisma.TransactionClient, scope: AdvanceEvidenceScope, choice: NamedEvidenceChoice): Promise<{ document: AdvanceEvidence; supporting: AdvanceEvidence | null }> {
+  const document = await requireAdvanceEvidence(db, scope, choice.documentRef);
+  if (typeof choice.clientNamedInDocument !== 'boolean') {
+    throw new BadRequestException({ code: 'ADVANCE_DOCUMENT_NAME_REVIEW_REQUIRED', message: 'Dayanak evrakta müvekkilin adının yazıp yazmadığını belirtin. Talep açılmadı.' });
+  }
+  if (choice.clientNamedInDocument) return { document, supporting: null };
+  if (!choice.supportingDocumentRef || choice.supportingDocumentRef === document.id) {
+    throw new BadRequestException({
+      code: 'ADVANCE_SUPPORTING_EVIDENCE_REQUIRED',
+      message: 'Belgede müvekkilin adı yazmıyorsa tek başına yetmez; ödemenin bu müvekkile ait olduğunu gösteren farklı bir ikinci evrak seçin. Talep açılmadı.',
+    });
+  }
+  return { document, supporting: await requireAdvanceEvidence(db, scope, choice.supportingDocumentRef) };
+}

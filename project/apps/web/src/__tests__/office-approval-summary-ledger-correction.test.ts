@@ -49,10 +49,58 @@ describe('avans hareketinin müvekkili (S13)', () => {
   });
 });
 
+describe('açıklanamayan bakiye farkı (soru 64-A)', () => {
+  const difference = {
+    version: 'ADVANCE_BALANCE_DIFFERENCE_V1', caseId: 'd', clientId: 'a', detached: false, amount: '300.00', currency: 'TRY', differenceBefore: '-500.00', differenceAfter: '-200.00',
+    impact: [{ clientId: 'a', advanceBefore: '1700.00', advanceAfter: '1700.00', openAmount: '0.00' }], reason: 'Sentetik neden', documentId: 'e', display: { clientName: 'Sentetik Müvekkil', documentTitle: 'Sentetik dekont' },
+  };
+  it('tutarı, kalan farkı, müvekkili ve nedeni düz metinle gösterir; eksik niyet özetlenmez', () => {
+    const result = getApprovalSummary('ADVANCE_BALANCE_DIFFERENCE', difference);
+    expect(Object.fromEntries(result.fields.map((field) => [field.label, field.value]))).toMatchObject({
+      Müvekkil: 'Sentetik Müvekkil', 'Müvekkile yazılacak eksik': '300,00 TRY', 'Dosyadaki fark': '-500,00 TRY → -200,00 TRY', 'Farkın nedeni': 'Sentetik neden', 'Dayanak evrak': 'Sentetik dekont',
+    });
+    expect(result.impactNotes?.join(' ')).toContain('eski hareketler ve dosyanın avans bakiyesi değişmez');
+    expect([actionLabel('ADVANCE_BALANCE_DIFFERENCE'), targetTypeLabel('CASE_BALANCE')]).toEqual(['Avans bakiyesi farkının düzeltilmesi', 'Dosyanın masraf avansı hesabı']);
+    for (const change of [{ version: 'V9' }, { display: {} }, { amount: undefined }, { impact: null }]) expect(getApprovalSummary('ADVANCE_BALANCE_DIFFERENCE', { ...difference, ...change }).kind).toBe('unsafe');
+  });
+});
+
+describe('avans mahsubunun ayrılması (soru 12-A)', () => {
+  const split = {
+    version: 'ADVANCE_OFFSET_SPLIT_V1', caseId: 'd', clientId: 'a', detached: false, amount: '500.00', closedAmount: '300.00', freeAmount: '200.00', currency: 'TRY', movementDate: '2026-10-10T10:00:00.000Z',
+    impact: [{ clientId: 'a', advanceBefore: '300.00', advanceAfter: '500.00', openAmount: '0.00' }], reason: 'Sentetik gerekçe', documentId: 'e', clientNamedInDocument: false,
+    display: { clientName: 'Sentetik Müvekkil', documentTitle: 'Sentetik dekont', supportingDocumentTitle: 'Sentetik yazışma' },
+  };
+  const values = (change = {}) => Object.fromEntries(getApprovalSummary('ADVANCE_OFFSET_SPLIT', { ...split, ...change }).fields.map((field) => [field.label, field.value]));
+  it('iki kısmı, etkiyi, ad beyanını ve ikinci evrakı gösterir', () => {
+    expect(values()).toMatchObject({
+      'Borç kapattı': '300,00 TRY', 'Serbest avans': '200,00 TRY', 'Sentetik Müvekkil avansı': '300,00 TRY → 500,00 TRY',
+      'Evrakta müvekkilin adı': 'Yazmıyor (talep edenin beyanı)', 'İkinci evrak': 'Sentetik yazışma',
+    });
+    expect(actionLabel('ADVANCE_OFFSET_SPLIT')).toBe('Avans mahsubunun ayrılması');
+  });
+  it('eksik niyet ya da ad yokken ikinci evrakı olmayan niyet özetlenmez', () => {
+    for (const change of [{ version: 'V9' }, { freeAmount: undefined }, { clientNamedInDocument: undefined }, { display: { ...split.display, supportingDocumentTitle: null } }]) {
+      expect(getApprovalSummary('ADVANCE_OFFSET_SPLIT', { ...split, ...change }).kind).toBe('unsafe');
+    }
+  });
+});
+
+describe('sahibi bekleyen gider (soru 14-A)', () => {
+  it('gideri, tarihi, belgeyi ve nedeni gösterir; borç yazılmadığını söyler; eksik niyet özetlenmez', () => {
+    const expense = { version: 'UNOWNED_EXPENSE_V1', caseId: 'd', amount: '400.00', currency: 'TRY', expenseDate: '2026-02-20', description: 'Posta makbuzu', reason: 'Sonradan bulundu', documentId: 'e', display: { documentTitle: 'Sentetik makbuz' } };
+    const result = getApprovalSummary('UNOWNED_EXPENSE_RECORD', expense);
+    expect(Object.fromEntries(result.fields.map((field) => [field.label, field.value]))).toMatchObject({ Gider: 'Posta makbuzu', Tutar: '400,00 TRY', 'Belgedeki tarih': '20.02.2026', 'Dayanak evrak': 'Sentetik makbuz' });
+    expect(result.impactNotes?.join(' ')).toContain('hiçbir müvekkile borç');
+    expect([actionLabel('UNOWNED_EXPENSE_RECORD'), targetTypeLabel('UNOWNED_EXPENSE_CASE')]).toEqual(['Sahibi bekleyen gider kaydı', 'Müvekkili kalmamış dosya']);
+    for (const change of [{ version: 'V9' }, { display: {} }, { expenseDate: undefined }]) expect(getApprovalSummary('UNOWNED_EXPENSE_RECORD', { ...expense, ...change }).kind).toBe('unsafe');
+  });
+});
+
 describe('tutarları gizlenen düzeltme (Y-76)', () => {
   it('iki işlemde de sunucunun nedeni özet olarak yazar; ham veriye düşmez', () => {
     const hidden = { version: 'V1', caseId: 'd', amountsHidden: true, notice: 'Sentetik neden.' };
-    for (const code of ['EXPENSE_PAYMENT_CORRECTION', 'BALANCE_LEDGER_OWNER_ASSIGNMENT']) {
+    for (const code of ['EXPENSE_PAYMENT_CORRECTION', 'BALANCE_LEDGER_OWNER_ASSIGNMENT', 'ADVANCE_BALANCE_DIFFERENCE', 'ADVANCE_OFFSET_SPLIT', 'UNOWNED_EXPENSE_RECORD']) {
       expect(getApprovalSummary(code, hidden)).toMatchObject({ kind: 'summary', fields: [{ label: 'Tutarlar', value: 'Sentetik neden.' }] });
     }
   });
