@@ -71,6 +71,7 @@ export function buildFeeBuckets(
         interestEndDate: input.interestEndDate ?? null,
         interestStartDateProvenance: input.interestStartDateProvenance ?? null,
         interestPolicyHold: input.interestPolicyHold,
+        rateSchedule: input.rateSchedule,
       },
       { enforcementProceedingDate: ctx.filingDay, asOfDate: ctx.asOfDate, finalizationDays: ctx.finalizationDays },
     );

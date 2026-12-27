@@ -42,7 +42,8 @@ describe('K-05: masraf ve fer\'i mahsuba girer', () => {
   });
 
   it('dövizli alacakta TL masraf ayrı satırdır; para birimleri toplanmaz', async () => {
-    const raw = await balance({ items: [principal('p1', 1000, '2025-01-01', { currency: 'EUR', interestTypeCode: 'CONTRACTUAL', interestRate: 10 }), cost('m1', 300, '2025-01-01')] }, '2025-01-21');
+    const raw = await balance({ items: [principal('p1', 1000, '2025-01-01', { currency: 'EUR', interestTypeCode: 'CONTRACTUAL', interestRate: 10,
+      interestRateSchedule: [{ kind: 'AKDI', currency: 'EUR', validFrom: '2025-01-01', validTo: null, annualRatePercent: 10, sourceReference: 'Sentetik sözleşme m.4' }] }), cost('m1', 300, '2025-01-01')] }, '2025-01-21');
     const view = toCaseBalanceDisplay({ tenantId: 't1', caseId: 'c1', balance: raw });
     expect(raw.currencyResults.map((r) => [r.currency, r.grossPrincipal])).toEqual([['EUR', 1000], ['TRY', 0]]);
     expect(view.totals.outstandingAmount).toBeNull();

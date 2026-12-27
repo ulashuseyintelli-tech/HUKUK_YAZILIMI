@@ -31,6 +31,9 @@ import {
 } from '../mapping/interest-type-bridge';
 import { classifyClaimItemType } from '../classification/claim-item-classifier';
 import { requiresFixedRate, percentToRate } from '@shared/types';
+import type { PaymentConversionRow } from '../calc-prep/claim-rate-records';
+import { buildRateLine } from '../calc-prep/rate-coverage';
+import { addDays } from '../segments/day-count-calculator';
 import { INTEREST_DAY_RULE } from '../calc-prep/day-rule';
 
 /** Assembler girdisi — plain shape (prisma değil; Decimal'ler number'a çevrilmiş, tarihler ISO). */
@@ -58,6 +61,10 @@ export interface ClaimItemInput {
   recordedOn?: string | null;
   /** Yalnız özette gösterilen kalem; kayıtlı faiz sayılmaz. */
   isVirtual?: boolean;
+  /** Kaleme bağlı, kaynağı yazılı oran çizelgesi (kesir). */
+  rateSchedule?: ClaimBucket['rateSchedule'];
+  /** Farklı para birimindeki ödemelerin bu alacağa çevrim kayıtları. */
+  paymentConversions?: PaymentConversionRow[];
   /** Kalemin adı; yalnız uyarı metninde kullanılır. */
   description?: string | null;
   /**
@@ -160,7 +167,9 @@ export type PrincipalStopCode =
   | 'RECORDED_INTEREST_PERIODS_OVERLAP'
   | 'PAYMENT_BEFORE_FILING_WITH_RECORDED_INTEREST'
   /** Faiz kesinleşmeden başlatılmış ama başlangıçtan önce ya da o gün kesinleşmiş ilam kaydı yok. */
-  | 'FINALITY_RECORD_MISSING';
+  | 'FINALITY_RECORD_MISSING'
+  /** Alacaktan farklı para biriminde ödeme var; ödeme günü kuru ve kaynağı kayıtlı değil. */
+  | 'PAYMENT_CONVERSION_REQUIRED';
 
 export interface ClaimBucketAssemblyResult {
   buckets: ClaimBucket[];
@@ -513,7 +522,12 @@ export function resolvePrincipalInterest(
     const interestTypeCode = resolved.interestTypeCode;
     const startDate = startDateOf(item, resolved, caseInterest) ?? undefined;
     if (!requiresFixedRate(interestTypeCode)) return { ...row, kind: 'VARIABLE', interestTypeCode, startDate };
-    const fixedRate = fixedRateOf(resolved);
+    // Çizelge varsa belgeye takip günündeki sözleşme oranı yazılır
+    const agreed = (item.rateSchedule ?? []).filter((r) => r.kind !== 'DOVIZ_BANKA');
+    const filingDay = caseInterest?.enforcementProceedingDate ?? startDate;
+    const fixedRate = agreed.length > 0
+      ? (filingDay && buildRateLine({ ...row, id: item.id, currency: 'TRY', startDate: filingDay, interestType: interestTypeCode, dayCountBasis: 365, rateSchedule: agreed }, [], filingDay, addDays(filingDay, 1)).pieces[0]?.annualRate) || null
+      : fixedRateOf(resolved);
     return fixedRate == null
       ? { ...row, kind: 'UNRESOLVED', interestTypeCode, reasonCode: 'FIXED_RATE_REQUIRED' }
       : { ...row, kind: 'FIXED', interestTypeCode, fixedRate, startDate };
@@ -620,6 +634,7 @@ function buildPrincipalBucket(
     interestType: code,
     dayCountBasis: INTEREST_DAY_RULE.dayCountBasis,
     ...(item.interestEndDate ? { endDate: item.interestEndDate } : {}),
+    ...(item.rateSchedule?.length ? { rateSchedule: item.rateSchedule } : {}),
   };
 
   // E-G2b WIRING: requiresFixedRate ise interestRate(%) → fixedRate(0-1)

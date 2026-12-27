@@ -50,6 +50,8 @@ import { caseInterestTypeChoiceRequired } from './case-principal-interest';
 import { filingDayOf, toClaimItemInput, toISO, toNum } from './claim-item-input';
 import { buildFeeBuckets, type ComponentWarning } from './fee-buckets';
 import { splitRecordedInterest } from './recorded-interest';
+import { applyPaymentConversions, type ConvertedPaymentSource } from './payment-conversion';
+import { comparisonNeeds, rateWarnings } from '../calc-prep/rate-warnings';
 import { toEntityRate } from '../rates/to-entity-rate';
 import { RateEntry, RateSourceType } from '../rates/rate-entry.entity';
 import {
@@ -71,8 +73,10 @@ import {
 import { fromCents, toCents } from '../allocation/minor-unit';
 
 /** Oran satırı bulunamayan dönemin nedeni: tür bu para birimine ait değil / o dönem için satır yok. */
-const uncoveredReason = (bucket: { interestType: InterestTypeCode; currency: string }) =>
-  rateAppliesToCurrency(bucket.interestType, bucket.currency) ? 'RATE_COVERAGE_MISSING' : 'RATE_CURRENCY_UNSUPPORTED';
+const uncoveredReason = (bucket: { interestType: InterestTypeCode; currency: string; foreignSourceMissing?: true }) =>
+  bucket.foreignSourceMissing
+    ? 'FOREIGN_RATE_SOURCE_MISSING'
+    : rateAppliesToCurrency(bucket.interestType, bucket.currency) ? 'RATE_COVERAGE_MISSING' : 'RATE_CURRENCY_UNSUPPORTED';
 
 /** Q2: compute-on-demand default options. gapPolicy=WARN_ONLY_FOR_PREVIEW → PREVIEW'de gap bloklamaz. */
 const DEFAULT_OPTIONS: CalculationOptions = {
@@ -195,7 +199,10 @@ export interface CaseBalancePaymentAfterAsOf {
  * K3-L KP-7: hesap tarihine kadar (tarihi ≤ asOf), ters kayıt netleşmesinden (ADR-014 MUST-6) sonraki ödeme — motora
  * giren ödeme kümesinin kendisi. "Toplam tahsilat"ın ödeme kısmıdır; yüz değer.
  */
-export type CaseBalancePaymentInScope = CaseBalancePaymentAfterAsOf;
+export type CaseBalancePaymentInScope = CaseBalancePaymentAfterAsOf & {
+  /** Ödeme alacağın para birimine çevrildiyse asıl tutarı ve kullanılan kur. */
+  convertedFrom?: ConvertedPaymentSource;
+};
 
 /**
  * K3-L KP-3: talep edilmiş işlemiş faiz kalemi, hesaba DAHİL EDİLMEDİ: takip sonrası faiz kaydı (POST_INTEREST; motorun
@@ -588,7 +595,15 @@ export class CaseBalanceService {
     // keserken sonraki ödemeyi yine anaparadan düşüyordu (bakiye hiçbir tarihteki gerçek duruma karşılık gelmiyordu).
     // Filtre, ters kayıt netleşmesinden (mapPayments; ADR-014 MUST-6) SONRAKİ net ödeme listesine uygulanır; kayıt
     // değişmez, çıkarılan ödemeler ayrı bilgi olarak raporlanır.
-    const paymentsInScope = pay.payments.filter((payment) => payment.date <= asOfDate);
+    const conversion = applyPaymentConversions({
+      payments: pay.payments.filter((payment) => payment.date <= asOfDate),
+      records: itemInputs
+        .filter((item) => item.status !== 'CANCELLED' && item.status !== 'WAIVED')
+        .flatMap((item) => (item.paymentConversions ?? []).map((row) => ({ row, claimItemId: item.id, currency: item.currency }))),
+      principalCurrencies: [...asm.buckets, ...asm.principalCarry].map((row) => row.currency),
+      components: asm.projectionItems,
+    });
+    const paymentsInScope = conversion.payments;
     // K3-L KP-7: motora giren net ödeme kümesi açıkça taşınır ("Toplam tahsilat"ın ödeme kısmı; yüz değer)
     const paymentsInScopeOut: CaseBalancePaymentInScope[] = paymentsInScope
       .map((payment) => ({
@@ -597,6 +612,7 @@ export class CaseBalanceService {
         amount: payment.amount,
         currency: payment.currency,
         ...(payment.source != null ? { source: payment.source } : {}),
+        ...(conversion.converted.has(payment.id) ? { convertedFrom: conversion.converted.get(payment.id) } : {}),
       }))
       .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
     const paymentsAfterAsOf: CaseBalancePaymentAfterAsOf[] = pay.payments
@@ -612,7 +628,7 @@ export class CaseBalanceService {
 
     const filingDay = filingDayOf(caseRow.caseDate);
     const inputById = new Map(itemInputs.map((input) => [input.id, input] as [string, ClaimItemInput]));
-    const warnings: ComponentWarning[] = [];
+    const warnings: ComponentWarning[] = [...conversion.warnings];
 
     // Kesinleşmeye bağlı başlangıç, kesinleşmiş ilam kaydı ister
     const finalizationDays = itemInputs.some((input) => input.interestStartDateProvenance === 'JUDGMENT_FINALIZATION_DATE')
@@ -635,6 +651,13 @@ export class CaseBalanceService {
     const split = splitRecordedInterest({ items: itemInputs, principals: finalPrincipals, payments: paymentsInScope, filingDay });
     principalCarry.push(...split.carry);
     warnings.push(...split.warnings);
+    // Çevrilemeyen ödeme hangi alacağa ne kadar sayılacağı bilinmeden yok sayılmaz: dosyanın bakiyesi durur
+    if (conversion.unconverted) {
+      for (const bucket of split.principals) {
+        principalCarry.push({ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, kind: 'UNRESOLVED', reasonCode: 'PAYMENT_CONVERSION_REQUIRED' });
+      }
+      split.principals.length = 0;
+    }
 
     // Masraf ve fer'iler asıl alacağın yanında kendi kovalarıyla mahsuba girer. Asıl alacağı hiç olmayan dosya aşağıdaki
     // ayrı döküm yolunda kalır (NO_PRINCIPAL_BASIS / ödemeliyse NO_BUCKETS).
@@ -751,7 +774,9 @@ export class CaseBalanceService {
               currency: group.currency,
               code,
               message:
-                code === 'RATE_CURRENCY_UNSUPPORTED'
+                code === 'FOREIGN_RATE_SOURCE_MISSING'
+                  ? `Kalem ${bucket.claimItemId}: ${bucket.currency} alacağın faiz oranı ve yazılı kaynağı kayıtlı değil; TL oranı dövize uygulanmaz. Sözleşme oranını ya da banka yazısındaki oranı kaynağıyla alacak kaleminin oran çizelgesine yazın.`
+                  : code === 'RATE_CURRENCY_UNSUPPORTED'
                   ? `Kalem ${bucket.claimItemId}: ${new InterestRateUnavailableError('UNSUPPORTED_CURRENCY', bucket).message}`
                   : `Oran verisi eksik: kalem ${bucket.claimItemId} (${bucket.interestType}) için ` +
                     bucket.gaps.map((gap) => (gap.from === gap.to ? gap.from : `${gap.from}–${gap.to}`)).join(', ') +
@@ -767,6 +792,12 @@ export class CaseBalanceService {
           });
           continue;
         }
+        const bornOn = (id: string): string | null => inputById.get(id)?.issueDate ?? null;
+        const comparison: RateEntry[] = [];
+        for (const need of comparisonNeeds(group.buckets, bornOn, asOfDate)) {
+          comparison.push(...(await this.fetchRates({ ...need, currency: 'TRY', tenantId }, readContext)));
+        }
+        warnings.push(...rateWarnings(group.buckets, rates, comparison, bornOn, asOfDate));
         const request: CalculationRequest = {
           caseId,
           claimBuckets: group.buckets,
@@ -841,6 +872,7 @@ export class CaseBalanceService {
               interestEndDate: input?.interestEndDate ?? null,
               interestStartDateProvenance: input?.interestStartDateProvenance ?? null,
               interestPolicyHold: input?.interestPolicyHold ?? false,
+              rateSchedule: input?.rateSchedule,
             },
             asOfDate,
             filingDay,
@@ -1056,7 +1088,7 @@ export class CaseBalanceService {
     const { bucket } = resolved;
     const rates = await this.gatherRates(tenantId, [bucket], asOfDate, readContext);
     if (findUncoveredRateBuckets([bucket], rates, asOfDate).length > 0) {
-      return failedPrincipalFreeInterest(item, bucket, uncoveredReason(bucket) === 'RATE_CURRENCY_UNSUPPORTED' ? 'CURRENCY_UNSUPPORTED' : 'RATE_COVERAGE_MISSING');
+      return failedPrincipalFreeInterest(item, bucket, uncoveredReason(bucket) !== 'RATE_COVERAGE_MISSING' ? 'CURRENCY_UNSUPPORTED' : 'RATE_COVERAGE_MISSING');
     }
     try {
       const result = this.engine.computeBalance(
@@ -1084,6 +1116,17 @@ export class CaseBalanceService {
    * Değişken bucket'lar için RateProvider'dan fetch + fixed-rate bucket'lar için SENTETİK CONTRACT
    * RateEntry (Q3: policy-gate coverage; segment-builder yine bucket.fixedRate kullanır).
    */
+  /**
+   * RateProvider RateEntry (sourceId/sourceName/publishedAt) → motor RateEntry (source/versionHash/createdAt). Hesapta yalnız
+   * tür, geçerlilik ve oran kullanılır.
+   */
+  private async fetchRates(options: Parameters<RateProviderService['getRatesForPeriod']>[0], readContext?: Prisma.TransactionClient): Promise<RateEntry[]> {
+    const rates = readContext
+      ? await this.rateProvider.getRatesForPeriodInTransaction(options, readContext)
+      : await this.rateProvider.getRatesForPeriod(options);
+    return rates.map(toEntityRate);
+  }
+
   private async gatherRates(
     tenantId: string,
     buckets: ClaimBucket[],
@@ -1100,13 +1143,7 @@ export class CaseBalanceService {
         currency: r.currency,
         tenantId,
       };
-      const rates = readContext
-        ? await this.rateProvider.getRatesForPeriodInTransaction(options, readContext)
-        : await this.rateProvider.getRatesForPeriod(options);
-      // RateProvider RateEntry (sourceId/sourceName/publishedAt) → engine entity RateEntry
-      // (source/versionHash/createdAt). Engine yalnız interestType/validFrom/validTo/annualRate'i
-      // hesapta kullanır; gerisi metadata (G4c-1 audit'siz). İlk köprü burada.
-      fetched.push(...rates.map(toEntityRate));
+      fetched.push(...(await this.fetchRates(options, readContext)));
     }
 
     const synthetic: RateEntry[] = buckets

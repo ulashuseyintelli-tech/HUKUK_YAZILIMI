@@ -1,6 +1,7 @@
 import type { ClaimItem } from '@prisma/client';
 import { turkeyCalendarDate } from '../../../common/turkey-calendar';
 import type { ClaimItemInput } from '../assembler/claim-bucket-assembler';
+import { parseClaimRateSchedule, parsePaymentConversions, toBucketRateSchedule } from '../calc-prep/claim-rate-records';
 import { mapPersistedInterestTypeCode } from '../mapping/interest-type-bridge';
 
 /** Decimal|number|string|null → number|null. */
@@ -53,6 +54,8 @@ export function toClaimItemInput(ci: ClaimItem, policyHoldClaimItemIds: Readonly
     dueDate: toISO(ci.dueDate),
     issueDate: toISO(ci.issueDate),
     recordedOn: toISO(ci.createdAt),
+    ...(ci.interestRateSchedule == null ? {} : { rateSchedule: toBucketRateSchedule(parseClaimRateSchedule(ci.interestRateSchedule, ci.currency)) }),
+    ...(ci.paymentConversions == null ? {} : { paymentConversions: parsePaymentConversions(ci.paymentConversions, ci.currency) }),
     isVirtual: ci.isVirtual ?? false,
     description: ci.description ?? null,
     interestAccrualStatus: ci.interestAccrualStatus ?? null,

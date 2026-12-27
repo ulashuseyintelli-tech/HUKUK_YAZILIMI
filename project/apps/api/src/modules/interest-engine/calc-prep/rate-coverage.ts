@@ -13,6 +13,7 @@
  * - Sözleşme türünde (CONTRACTUAL / COMMERCIAL_FIXED) günün oranı temerrüt satırı, yoksa akdi satırdır; ikisi de yoksa oran
  *   yoktur (kalemin tek sabit oranına düşülmez).
  * - Banka yazısı satırı varsa seçilen türün oranı yalnız o satırlardan gelir.
+ * - Döviz alacağında sözleşme türü sözleşme satırı, diğer türler banka yazısı satırı ister; yoksa oran yoktur.
  * - 3095 m.2/3: sözleşmede temerrüt oranı yazılı değilken kayıtlı akdi oran seçilen türün oranından yüksekse akdi oran
  *   uygulanır ve segmente uyarı yazılır.
  *
@@ -45,6 +46,8 @@ export interface UncoveredRateBucket {
   currency: string;
   interestType: InterestTypeCode;
   gaps: RateCoverageGap[];
+  /** Döviz alacağının kaynağı yazılı oran çizelgesi yok. */
+  foreignSourceMissing?: true;
 }
 
 /** Oran çizgisinin aynı oranla süren parçası: [from, toExclusive). */
@@ -91,6 +94,8 @@ const percentText = (rate: number): string => `%${Number(rateToPercent(rate).toF
 
 function dayRateOf(bucket: ClaimBucket, ownTypeRates: ReadonlyArray<RateEntry>, day: string): DayRate | null {
   const schedule = bucket.rateSchedule ?? [];
+  // Dövize TL oranı uygulanmaz; kaynağı yazılı çizelge yoksa oran da yoktur
+  if (foreignRateSourceMissing(bucket)) return null;
   const agreed = (kind: 'AKDI' | 'TEMERRUT') => schedule.filter((row) => row.kind === kind);
   const fromSchedule = (row: (typeof schedule)[number], rateKind?: 'AKDI' | 'TEMERRUT'): DayRate => ({
     annualRate: row.annualRate,
@@ -136,6 +141,13 @@ function dayRateOf(bucket: ClaimBucket, ownTypeRates: ReadonlyArray<RateEntry>, 
         'yüksek ve sözleşmede ayrı temerrüt faizi yazılı değil; 3095 sayılı Kanun m.2/3 uyarınca akdi oran uygulandı.',
     ],
   };
+}
+
+/** Döviz alacağında faiz yalnız alacağa bağlı, kaynağı yazılı çizelgeden hesaplanır (sözleşme ya da banka yazısı). */
+export function foreignRateSourceMissing(bucket: Pick<ClaimBucket, 'currency' | 'rateSchedule' | 'interestType' | 'fixedRate'>): boolean {
+  if (bucket.currency === 'TRY') return false;
+  const contract = bucket.fixedRate !== undefined || requiresFixedRate(bucket.interestType);
+  return !(bucket.rateSchedule ?? []).some((row) => (row.kind === 'DOVIZ_BANKA') !== contract);
 }
 
 /** Kovanın faiz dönemi: [start, end). Hesap günü ve kayıtlı bitişten erken olan bitirir. */
@@ -220,7 +232,7 @@ export function findUncoveredRateBuckets(
     const { gaps } = buildRateLine(bucket, rates, start, end);
     return gaps.length === 0
       ? []
-      : [{ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, interestType: bucket.interestType, gaps }];
+      : [{ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, interestType: bucket.interestType, gaps, ...(foreignRateSourceMissing(bucket) ? { foreignSourceMissing: true as const } : {}) }];
   });
 }
 

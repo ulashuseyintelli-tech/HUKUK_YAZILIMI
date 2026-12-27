@@ -209,23 +209,30 @@ describe('döviz alacağında TL oranı uygulanmaz (gerçek oran sağlayıcı; b
   const usd = (p: Record<string, unknown>) =>
     principal({ id: 'A', amount: 36_500, currency: 'USD', interestStartDate: d('2026-08-15'), interestStartDateProvenance: 'MANUAL_LAWYER_CONFIRMED', ...p });
 
-  it('yasal faizli USD alacağı: faiz ve toplam yok, neden "TL oranı dövize uygulanmaz"', async () => {
+  it('yasal faizli USD alacağı: faiz ve toplam yok, neden "TL oranı dövize uygulanmaz; yazılı kaynak ister"', async () => {
     const { balance, display } = await run([usd({ interestTypeCode: 'LEGAL_3095' })], [], '2026-09-14', stored());
     expect(balance.currencyResults).toEqual([
       { currency: 'USD', result: null, skippedReason: 'INTEREST_UNRESOLVED', grossPrincipal: 0, unsimulatedPrincipal: 36_500 },
     ]);
     expect(balance.diagnostics.perCurrency).toEqual([
-      { currency: 'USD', code: 'RATE_CURRENCY_UNSUPPORTED', message: expect.stringContaining('TL oranı dövize uygulanmaz') },
+      { currency: 'USD', code: 'FOREIGN_RATE_SOURCE_MISSING', message: expect.stringContaining('TL oranı dövize uygulanmaz') },
     ]);
-    expect(balance.unsimulatedPrincipals).toMatchObject([{ claimItemId: 'A', reasonCode: 'RATE_CURRENCY_UNSUPPORTED', accruedInterest: null }]);
+    expect(balance.unsimulatedPrincipals).toMatchObject([{ claimItemId: 'A', reasonCode: 'FOREIGN_RATE_SOURCE_MISSING', accruedInterest: null }]);
     expect(display.status).toBe('UNAVAILABLE');
     expect(display.totals.totalDebtAmount).toBeNull();
   });
 
-  it('USD mevduat faizi ve sözleşme oranı dövizde hesaplanmaya devam eder', async () => {
-    const deposit = await run([usd({ interestTypeCode: 'MEVDUAT_USD_BANKALARCA' })], [], '2026-09-14', stored());
+  it('USD mevduat faizi banka yazısıyla, sözleşme oranı sözleşme kaynağıyla hesaplanır; kaynak yoksa durur', async () => {
+    const row = (kind: string, validTo: string | null, annualRatePercent: number) =>
+      ({ interestRateSchedule: [{ kind, currency: 'USD', validFrom: '2026-08-15', validTo, annualRatePercent, sourceReference: 'Sentetik kaynak' }] });
+    for (const code of [{ interestTypeCode: 'MEVDUAT_USD_BANKALARCA' }, { interestTypeCode: 'CONTRACTUAL', interestRate: 10 }]) {
+      const { balance } = await run([usd(code)], [], '2026-09-14', stored());
+      expect(balance.currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
+      expect(balance.diagnostics.perCurrency.map((item) => item.code)).toEqual(['FOREIGN_RATE_SOURCE_MISSING']);
+    }
+    const deposit = await run([usd({ interestTypeCode: 'MEVDUAT_USD_BANKALARCA', ...row('DOVIZ_BANKA', '2027-08-14', 5) })], [], '2026-09-14', stored());
     expect(deposit.balance.currencyResults[0].result!.totalInterest).toBeCloseTo(150, 2); // 36.500 × %5 × 30/365
-    const contract = await run([usd({ interestTypeCode: 'CONTRACTUAL', interestRate: 10 })], [], '2026-09-14', stored());
+    const contract = await run([usd({ interestTypeCode: 'CONTRACTUAL', interestRate: 10, ...row('AKDI', null, 10) })], [], '2026-09-14', stored());
     expect(contract.balance.currencyResults[0].result!.totalInterest).toBeCloseTo(300, 2);
   });
 

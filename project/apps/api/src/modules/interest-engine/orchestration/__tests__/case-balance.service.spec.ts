@@ -314,13 +314,13 @@ describe('CaseBalanceService (G4c-1)', () => {
     expect(computeBalanceSpy).not.toHaveBeenCalled();
   });
 
-  it('fixed-rate: SABIT bucket → sentetik rate, RateProvider ÇAĞRILMAZ, result null DEĞİL', async () => {
+  it('fixed-rate: SABIT bucket → sentetik rate, RateProvider yalnız üst sınır için kanuni oranı okur, result null DEĞİL', async () => {
     const { service, rateProvider } = setup({
       claimItems: [principal({ interestType: 'SABIT', interestRate: 48 })],
       collections: [collection()],
     });
     const res = await service.computeCaseBalance('t1', 'case1', '2025-06-01');
-    expect(rateProvider.getRatesForPeriod).not.toHaveBeenCalled(); // fixed → requirement yok
+    expect(rateProvider.getRatesForPeriod.mock.calls.map(([options]) => options.interestType)).toEqual([InterestTypeCode.LEGAL_3095]);
     expect(res.currencyResults[0].result).not.toBeNull();
   });
 
@@ -358,7 +358,7 @@ describe('CaseBalanceService (G4c-1)', () => {
     it.each([
       InterestTypeCode.COMMERCIAL_FIXED,
       InterestTypeCode.CONTRACTUAL,
-    ])('%s persisted yüzdeyi decimal fixedRate yapar ve RateProvider çağırmaz', async (code) => {
+    ])('%s persisted yüzdeyi decimal fixedRate yapar; oran sözleşmedendir, RateProvider yalnız üst sınır karşılaştırması için okunur', async (code) => {
       const { service, rateProvider, computeBalanceSpy } = setup({
         caseRow: { interestType: 'YASAL', interestStartDate: new Date('2024-01-01') },
         claimItems: [principal({ interestTypeCode: code, interestType: null, interestRate: 18.5 })],
@@ -366,7 +366,11 @@ describe('CaseBalanceService (G4c-1)', () => {
 
       await service.computeCaseBalance('t1', 'case1', '2025-06-01');
 
-      expect(rateProvider.getRatesForPeriod).not.toHaveBeenCalled();
+      // Tek okuma: borcun doğduğu günün kanuni oranı (TBK m.88 / m.120 uyarısı); motora verilen oranlara girmez
+      expect(rateProvider.getRatesForPeriod.mock.calls).toEqual([[{
+        interestType: InterestTypeCode.LEGAL_3095, startDate: '2025-01-01', endDate: '2025-01-01', currency: 'TRY', tenantId: 't1',
+      }]]);
+      expect(computeBalanceSpy.mock.calls[0][1].map((rate) => rate.interestType)).not.toContain(InterestTypeCode.LEGAL_3095);
       expect(computeBalanceSpy.mock.calls[0][0].claimBuckets[0]).toMatchObject({
         interestType: code,
         fixedRate: 0.185,
@@ -408,7 +412,7 @@ describe('CaseBalanceService (G4c-1)', () => {
     );
   });
 
-  it('çok-currency: USD payment-only → NO_BUCKETS fail-closed blocker + CURRENCY_MISMATCH', async () => {
+  it('çok-currency: kuru kayıtlı olmayan USD ödeme → NO_BUCKETS + CURRENCY_MISMATCH ve TL bakiye de durur (K-21)', async () => {
     const { service } = setup({
       claimItems: [principal()],
       collections: [collection(), collection({ id: 'c2', currency: 'USD', amount: 100 })],
@@ -418,8 +422,10 @@ describe('CaseBalanceService (G4c-1)', () => {
     const usd = res.currencyResults.find((r) => r.currency === 'USD')!;
     expect(usd.result).toBeNull();
     expect(usd.skippedReason).toBe('NO_BUCKETS');
-    expect(res.diagnostics.fatal).toEqual([{ code: 'NO_BUCKETS', caseId: 'case1' }]);
+    expect(res.diagnostics.fatal).toEqual([{ code: 'NO_BUCKETS', caseId: 'case1' }, { code: 'INTEREST_UNRESOLVED', caseId: 'case1' }]);
     expect(res.diagnostics.currency).toEqual([{ code: 'CURRENCY_MISMATCH', currency: 'USD', detail: '1 payment(s), 0 bucket' }]);
+    expect(res.currencyResults.find((r) => r.currency === 'TRY')).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
+    expect(res.unsimulatedPrincipals).toMatchObject([{ reasonCode: 'PAYMENT_CONVERSION_REQUIRED', accruedInterest: null }]);
   });
 
   it('ADR-014 PR-6: TRY ve USD grupları bağımsız hesaplanır; PRE+POST her currency için cent-exact mutabıktır', async () => {
@@ -438,6 +444,7 @@ describe('CaseBalanceService (G4c-1)', () => {
           currency: 'USD',
           interestType: 'SABIT',
           interestRate: 9,
+          interestRateSchedule: [{ kind: 'AKDI', currency: 'USD', validFrom: '2025-01-01', validTo: null, annualRatePercent: 9, sourceReference: 'Sentetik sözleşme m.4' }],
         }),
       ],
       collections: [
@@ -466,7 +473,7 @@ describe('CaseBalanceService (G4c-1)', () => {
       );
       expect(phaseTotalCents).toBe(Math.round(row.result!.totalInterest * 100));
     }
-    expect(rateProvider.getRatesForPeriod).not.toHaveBeenCalled();
+    expect(rateProvider.getRatesForPeriod.mock.calls.map(([options]) => [options.interestType, options.currency])).toEqual([[InterestTypeCode.LEGAL_3095, 'TRY']]);
   });
 
   it('ADR-014 PR-6: eksik claim currency hesaplanmaz ve CURRENCY_MISSING fail-closed taşınır', async () => {
@@ -629,7 +636,10 @@ describe('CaseBalanceService (G4c-1)', () => {
 
     it('çok para birimi: yalnız etkilenen para birimi durur; diğeri normal hesaplanır', async () => {
       const { service, computeBalanceSpy } = setup({
-        claimItems: [principal({ id: 'p-usd', currency: 'USD' }), noInterest({ noInterestReason: null })],
+        claimItems: [
+          principal({ id: 'p-usd', currency: 'USD', interestRateSchedule: [{ kind: 'DOVIZ_BANKA', currency: 'USD', validFrom: '2025-01-01', validTo: '2025-12-31', annualRatePercent: 4, sourceReference: 'Sentetik banka yazısı' }] }),
+          noInterest({ noInterestReason: null }),
+        ],
         rates: legalRate(),
       });
       const res = await service.computeCaseBalance('t1', 'case1', '2025-06-01');

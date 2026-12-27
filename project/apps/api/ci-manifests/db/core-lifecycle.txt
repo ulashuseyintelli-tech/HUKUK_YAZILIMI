@@ -42,6 +42,7 @@ src/modules/debtor/__tests__/debtor-finalization-cutover.db-gated.integration.sp
 src/modules/icrabot/domain-event-ingest/__tests__/domain-event-ingest.integration.spec.ts
 src/modules/icrabot/v28-engine/__tests__/uyap-event-ingest.boundary.integration.spec.ts
 src/modules/interest-engine/__tests__/golden-fixture-matrix.db-gated.integration.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-scenarios.db-gated.integration.spec.ts
 src/modules/interest-engine/__tests__/scenario-diagnostic.db-gated.integration.spec.ts
 src/modules/lawyer/__tests__/office-update-boundary.db-gated.integration.spec.ts
 # O-5: personel yeniden etkinlestirme — yazimsiz create reddi, F01 403, secilen izinler,
@@ -561,6 +562,7 @@ src/modules/case/__tests__/case-opening-claim-requests.http.db-gated.integration
 src/modules/case/__tests__/case-lawyer-candidates.http.db-gated.integration.spec.ts
 # Vekalet ucreti hukuki kaynagi (owner K1 13.11.2026): PUT /claim-items yuksek etkili -> K4 onay, yalniz ATTORNEY_FEE (400 + DB CHECK), kiraci siniri; tarihsel aktarimda acik deger tasinir, bos deger NULL, dokum ILAM / BILINMIYOR - gercek HTTP + disposable PostgreSQL.
 src/modules/claim-item/__tests__/claim-item-attorney-fee-basis.http.db-gated.integration.spec.ts
+src/modules/claim-item/__tests__/claim-item-rate-schedule.http.db-gated.integration.spec.ts
 src/modules/case/__tests__/case-historical-import-attorney-fee-basis.http.db-gated.integration.spec.ts
 # Anaparasiz dosya (owner 13.11.2026 GO-COMPLETE): yalniz ilam vekalet ucreti + yargilama gideri - kanonik gorunum kalem tutarlari, faiz / anapara null, nihai toplam yok; hesap ozetinde aciklayici dokum; anaparali dosya degismez - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-principal-free-balance.http.db-gated.integration.spec.ts

@@ -1,0 +1,188 @@
+import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { Test } from '@nestjs/testing';
+import { OfficeApprovalExecutionStatus, OfficeApprovalStatus, PrismaClient } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import * as request from 'supertest';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { OfficeApprovalService } from '../../office-approval/office-approval.service';
+import { ClaimItemModule } from '../claim-item.module';
+
+/**
+ * R06 faiz MOTOR — alacağa bağlı oran çizelgesi ve ödeme çevrimi: GERÇEK HTTP (PUT /claim-items/:id) + yazma kapısı + iki kişi
+ * onayı + PostgreSQL. Onaysız yazılmaz; geçersiz ya da başka dosyaya ait kayıt talep bile oluşturmaz. Tutarlar sentetiktir.
+ */
+const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !TEST_DB_URL) {
+  throw new Error('CLAIM-ITEM-RATE-SCHEDULE DB gate blocked: CI requires an approved TEST_DATABASE_URL.');
+}
+const describeWithDisposableDb = TEST_DB_URL ? describe : describe.skip;
+
+const PRODUCTION_VALIDATION_OPTIONS = { whitelist: true, forbidNonWhitelisted: true, transform: true } as const;
+
+/** JwtStrategy → validateUser sözleşmesi: req.user DB'den okunan tam User satırı; pasif kullanıcı reddedilir. */
+class DbUserIdentityGuard implements CanActivate {
+  constructor(private readonly db: () => PrismaClient) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const req = context.switchToHttp().getRequest();
+    const user = await this.db().user.findUnique({ where: { id: String(req.headers['x-test-user-id']) }, include: { tenant: true } });
+    if (!user || !user.isActive) throw new UnauthorizedException();
+    req.user = user;
+    return true;
+  }
+}
+
+describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP + onay (PostgreSQL)', () => {
+  jest.setTimeout(60_000);
+
+  let prisma: PrismaClient;
+  let app: INestApplication;
+  let approvals: OfficeApprovalService;
+  const tenantIds = new Set<string>();
+
+  beforeAll(async () => {
+    prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
+    await prisma.$connect();
+    const moduleRef = await Test.createTestingModule({
+      imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), ClaimItemModule],
+    })
+      .overrideGuard(JwtAuthGuard)
+      .useValue(new DbUserIdentityGuard(() => prisma))
+      .compile();
+    app = moduleRef.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe(PRODUCTION_VALIDATION_OPTIONS));
+    await app.init();
+    approvals = app.get(OfficeApprovalService);
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    for (const tenantId of tenantIds) {
+      await prisma.auditLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
+      await prisma.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
+    }
+    await prisma.$disconnect();
+  });
+
+  type Fixture = Awaited<ReturnType<typeof fixture>>;
+
+  async function fixture(label: string, itemSeed: Record<string, unknown> = {}) {
+    const suffix = randomUUID().slice(0, 8);
+    const tenantId = `test-ci-rs-${label}-${suffix}`;
+    tenantIds.add(tenantId);
+    await prisma.tenant.create({ data: { id: tenantId, name: `CI RS ${label}`, slug: tenantId } });
+    const office = await prisma.office.create({ data: { tenantId, name: `CI RS office ${label}` } });
+    const requesterUser = await prisma.user.create({
+      data: { tenantId, email: `rs-req-${suffix}@example.test`, name: 'Req', surname: 'Lawyer', role: 'USER' },
+    });
+    const requesterLawyer = await prisma.lawyer.create({
+      data: { tenantId, officeId: office.id, userId: requesterUser.id, name: 'Req', surname: 'Lawyer', lawyerRank: 'LAWYER', tckn: '10000000146' },
+    });
+    const approverUser = await prisma.user.create({
+      data: { tenantId, email: `rs-appr-${suffix}@example.test`, name: 'Appr', surname: 'Partner', role: 'ADMIN' },
+    });
+    await prisma.lawyer.create({
+      data: { tenantId, officeId: office.id, userId: approverUser.id, name: 'Appr', surname: 'Partner', lawyerRank: 'PARTNER', tckn: '20000000046' },
+    });
+    const legalCase = await prisma.case.create({
+      data: { tenantId, fileNumber: `CI-RS-${label}-${suffix}`, type: 'GENERAL_EXECUTION', currency: 'USD' },
+    });
+    await prisma.caseLawyer.create({
+      data: { caseId: legalCase.id, lawyerId: requesterLawyer.id, casePermissions: { canEditFinance: true } },
+    });
+    const item = await prisma.claimItem.create({
+      data: {
+        tenantId,
+        caseId: legalCase.id,
+        itemType: 'PRINCIPAL',
+        originalAmount: 1000,
+        demandedAmount: 1000,
+        amount: 1000,
+        currency: 'USD',
+        description: 'Sentetik döviz alacağı',
+        interestAccrualStatus: 'UNKNOWN',
+        liableDebtorIds: [],
+        ...itemSeed,
+      },
+    });
+    return { tenantId, caseId: legalCase.id, claimItemId: item.id, requesterUserId: requesterUser.id, approverUserId: approverUser.id };
+  }
+
+  const put = (f: Fixture, body: Record<string, unknown>, userId = f.requesterUserId, id = f.claimItemId) =>
+    request(app.getHttpServer()).put(`/claim-items/${id}`).set('x-test-user-id', userId).send(body);
+  const row = (id: string) => prisma.claimItem.findUniqueOrThrow({ where: { id } });
+  const requests = (tenantId: string) => prisma.officeApprovalRequest.count({ where: { tenantId } });
+
+  const bankRow = { kind: 'DOVIZ_BANKA', validFrom: '2025-01-01', validTo: '2025-12-31', annualRatePercent: 3.65, sourceReference: 'Sentetik banka yazısı 1' };
+
+  async function approve(f: Fixture, body: Record<string, unknown>) {
+    const res = await put(f, body);
+    expect([res.status, res.body.message]).toEqual([200, undefined]);
+    expect(res.body.data).toEqual(expect.objectContaining({ applied: false, approvalRequired: true }));
+    const stored = await prisma.officeApprovalRequest.findUniqueOrThrow({ where: { id: res.body.data.approvalRequestId } });
+    const pending = await row(f.claimItemId);
+    await approvals.approve(stored.id, f.approverUserId);
+    const executed = await prisma.officeApprovalRequest.findUniqueOrThrow({ where: { id: stored.id } });
+    expect([executed.status, executed.executionStatus]).toEqual([OfficeApprovalStatus.APPROVED, OfficeApprovalExecutionStatus.SUCCEEDED]);
+    return { intent: stored.savedIntent as any, pending, after: await row(f.claimItemId) };
+  }
+
+  it('çizelge onaydan önce yazılmaz, onayla kanonik biçimde yazılır; boş liste onayla kaldırır; önceki değer talepte kalır', async () => {
+    const f = await fixture('cizelge');
+    const written = await approve(f, { interestRateSchedule: [bankRow] });
+    const stored = [{ ...bankRow, currency: 'USD' }];
+    expect(written.pending.interestRateSchedule).toBeNull();
+    expect(written.intent.proposedPatch).toEqual({ interestRateSchedule: stored });
+    expect(written.after.interestRateSchedule).toEqual(stored);
+    expect(Number(written.after.amount)).toBe(1000);
+
+    const removed = await approve(f, { interestRateSchedule: [] });
+    expect(removed.intent.currentSnapshot.interestRateSchedule).toEqual(stored);
+    expect(removed.after.interestRateSchedule).toBeNull();
+  });
+
+  it.each([
+    ['kaynaksız', { interestRateSchedule: [{ ...bankRow, sourceReference: ' ' }] }, 'Yazılı kaynak'],
+    ['bitişi yazılmamış banka yazısı', { interestRateSchedule: [{ ...bankRow, validTo: null }] }, 'bitiş günü'],
+    ['çakışan dönem', { interestRateSchedule: [bankRow, { ...bankRow, validFrom: '2025-06-01' }] }, 'çakışıyor'],
+    ['bilinmeyen tür', { interestRateSchedule: [{ ...bankRow, kind: 'TCMB' }] }, 'kind'],
+    ['dosyada olmayan ödeme', { paymentConversions: [{ paymentId: 'yok', paymentCurrency: 'TRY', rateDate: '2025-01-11', rate: 40, sourceReference: 'Sentetik bülten' }] }, 'bulunamadı'],
+  ])('ret: %s → 400, talep oluşmaz', async (_name, body, text) => {
+    const f = await fixture('ret');
+    const res = await put(f, body);
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body)).toContain(text);
+    expect(await requests(f.tenantId)).toBe(0);
+  });
+
+  it('ödeme çevrimi: aynı dosyanın ödemesi için onayla yazılır; başka dosyanın ödemesi ve sonraki kur günü reddedilir', async () => {
+    const f = await fixture('kur');
+    const other = await fixture('kur-b');
+    const pay = (owner: Fixture) => prisma.ledgerEntry.create({
+      data: { tenantId: owner.tenantId, caseId: owner.caseId, entryType: 'PAYMENT', status: 'CONFIRMED', amount: 10_000, currency: 'TRY', entryDate: new Date('2025-01-11T09:00:00Z') },
+    });
+    const [own, foreign] = [await pay(f), await pay(other)];
+    const conversion = (paymentId: string, rateDate = '2025-01-11') => ({ paymentConversions: [{ paymentId, paymentCurrency: 'TRY', rateDate, rate: 40, sourceReference: 'Sentetik kur bülteni' }] });
+    expect((await put(f, conversion(foreign.id))).status).toBe(400);
+    expect((await put(f, conversion(own.id, '2025-01-12'))).status).toBe(400);
+    expect(await requests(f.tenantId)).toBe(0);
+    const { after } = await approve(f, conversion(own.id));
+    expect(after.paymentConversions).toEqual([{ ...conversion(own.id).paymentConversions[0], paymentDate: '2025-01-11', paymentAmount: 10_000 }]);
+  });
+
+  it('çizelge yazılıyken para birimi değiştirilemez', async () => {
+    const f = await fixture('para', { interestRateSchedule: [{ ...bankRow, currency: 'USD' }] });
+    const res = await put(f, { currency: 'TRY' });
+    expect(res.status).toBe(400);
+    expect(await requests(f.tenantId)).toBe(0);
+  });
+
+  it('kiracı sınırı: başka kiracının kullanıcısı çizelge yazamaz', async () => {
+    const f = await fixture('own');
+    const other = await fixture('other');
+    expect([403, 404]).toContain((await put(f, { interestRateSchedule: [bankRow] }, other.requesterUserId)).status);
+    expect(await requests(f.tenantId)).toBe(0);
+  });
+});

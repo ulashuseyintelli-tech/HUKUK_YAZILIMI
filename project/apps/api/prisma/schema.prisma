@@ -6460,6 +6460,11 @@ model ClaimItem {
   interestAccrualStatus       InterestAccrualStatus        @default(UNKNOWN)
   interestStartDateProvenance InterestStartDateProvenance?
 
+  // Kaynağı yazılı oran çizelgesi (akdi, sözleşmesel temerrüt, döviz için banka yazısı) ve farklı para birimindeki ödemenin
+  // kur kaydı. Biçim ve kural: interest-engine/calc-prep/claim-rate-records.ts. Yazım yalnız onaylı kalem değişikliğiyle.
+  interestRateSchedule Json?
+  paymentConversions   Json?
+
   // Vekâlet ücretinin hukuki kaynağı (owner K1, 13.11.2026). YALNIZ itemType=ATTORNEY_FEE kalemde dolu olabilir
   // (DB CHECK kısıtı). NULL = bilinmiyor: açıklama / etiket / belge türünden ÇIKARIM yapılmaz, eski kayıtlar
   // toplu dönüştürülmez; değer yalnız açık girdiyle (yüksek etkili alan → onay kapısı) yazılır.

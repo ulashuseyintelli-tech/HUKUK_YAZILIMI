@@ -57,6 +57,7 @@ export interface PrincipalFreeInterestItem {
   interestEndDate: string | null;
   interestStartDateProvenance: string | null;
   interestPolicyHold?: boolean;
+  rateSchedule?: ClaimBucket['rateSchedule'];
 }
 
 /**
@@ -141,6 +142,7 @@ export function resolvePrincipalFreeInterestBucket(
     interestType: code,
     dayCountBasis: INTEREST_DAY_RULE.dayCountBasis,
     ...(item.interestEndDate ? { endDate: item.interestEndDate } : {}),
+    ...(item.rateSchedule?.length ? { rateSchedule: item.rateSchedule } : {}),
   };
   if (requiresFixedRate(code)) {
     if (typeof item.interestRate === 'number' && Number.isFinite(item.interestRate) && item.interestRate > 0) {
