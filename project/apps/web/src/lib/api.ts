@@ -136,7 +136,7 @@ export interface WorkScopePermissionState {
   linked: boolean;
   permissions: Array<{ key: WorkScopeKey; effect: WorkScopeResolution; validUntil: string | null }>;
   /** Mali bilgisi açılmış ya da açıkça kapatılmış müvekkiller; listede olmayan müvekkil kapalıdır. */
-  clientFinance: Array<{ clientId: string; clientName: string; effect: "ALLOW" | "DENY"; validUntil: string | null }>;
+  clientFinance: Array<{ clientId: string; clientName: string; identityMasked?: string | null; effect: "ALLOW" | "DENY"; validUntil: string | null }>;
 }
 
 // F02 K-A1 B-1 (owner kararı 31.10.2026): kartsız hesabı kişi kartına bağlama (ADMIN; yeni kimlik mimarisi yok; e-posta yok).

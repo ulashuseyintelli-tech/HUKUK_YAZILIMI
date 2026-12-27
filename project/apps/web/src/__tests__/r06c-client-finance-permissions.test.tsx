@@ -161,4 +161,22 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
     await screen.findByRole('alert');
     expect(screen.queryByTestId('client-finance-permissions')).toBeNull();
   });
+
+  it('E4 — aynı adlı müvekkiller seçimde de verilmiş izinlerde de maskeli kimlik no ile, o yoksa kayıt koduyla ayrılır', async () => {
+    mocked.getWorkScopePermissions.mockResolvedValue(state([
+      { clientId: 'kayit-0004', clientName: 'Aynı Ad', identityMasked: '400****46', effect: 'ALLOW', validUntil: null },
+      { clientId: 'kayit-0003', clientName: 'Aynı Ad', identityMasked: null, effect: 'DENY', validUntil: null },
+    ]));
+    mocked.getClients.mockResolvedValue({ data: [
+      { id: 'kayit-0001', displayName: 'Aynı Ad', identityNo: '100****46' }, { id: 'kayit-0002', displayName: 'Aynı Ad', identityNo: '100****46' },
+      { id: 'kayit-0005', displayName: 'Tek Ad', identityNo: '500****46' }, { id: 'kayit-0006', displayName: 'Kimliksiz Tek' },
+    ] });
+    show();
+    const box = within(await section());
+    fireEvent.click(box.getByRole('button', { name: 'Ara' }));
+    await box.findByLabelText('Kimliksiz Tek');
+    for (const label of ['Aynı Ad (kimlik no 100****46, kayıt …t-0001)', 'Aynı Ad (kimlik no 100****46, kayıt …t-0002)', 'Tek Ad (kimlik no 500****46)']) expect(box.getByLabelText(label)).toBeInTheDocument();
+    expect(box.getByRole('button', { name: 'Aynı Ad (kimlik no 400****46) iznini geri al' })).toBeInTheDocument();
+    expect(box.getByRole('button', { name: 'Aynı Ad (kayıt …t-0003) iznini geri al' })).toBeInTheDocument();
+  });
 });

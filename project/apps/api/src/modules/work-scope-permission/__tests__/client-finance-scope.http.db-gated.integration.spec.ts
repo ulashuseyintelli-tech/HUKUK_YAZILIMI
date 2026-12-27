@@ -71,8 +71,12 @@ dbDescribe('Soru 17 / 48 — müvekkil mali görme izni (gerçek AppModule + HTT
     const before = await audits();
     expect((await grant(w.admin, w.partner, w.a, 'ALLOW', { reason: 'Sentetik neden' })).status).toBe(201);
     expect([await sees(w.partner, w.ka), await sees(w.partner, w.kb), await sees(w.partner, w.kab), await sees(w.admin, w.ka)]).toEqual([true, false, false, false]);
+    // R06d E4: aynı adlı müvekkiller karışmasın; tam numara dönmez.
+    await db.client.update({ where: { id: w.a }, data: { tckn: '10000000146' } });
     const state = await w.get(w.admin, `/office/view-all-permissions?personType=lawyer&personId=${w.partner.lawyerId}`);
-    expect(state.body.clientFinance).toEqual([{ clientId: w.a, clientName: 'Sentetik Birinci', effect: 'ALLOW', validUntil: null }]);
+    expect(state.body.clientFinance).toEqual([{ clientId: w.a, clientName: 'Sentetik Birinci', identityMasked: '100****46', effect: 'ALLOW', validUntil: null }]);
+    expect(state.text).not.toContain('10000000146');
+    await db.client.update({ where: { id: w.a }, data: { tckn: null } });
     expect((await grant(w.admin, w.partner, w.b)).status).toBe(201);
     expect([await sees(w.partner, w.kb), await sees(w.partner, w.kab)]).toEqual([true, true]);
     expect((await grant(w.admin, w.partner, w.b, 'DENY')).status).toBe(201);

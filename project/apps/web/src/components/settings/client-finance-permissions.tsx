@@ -11,11 +11,26 @@ import { api, type ClientFinanceKey, type WorkScopePermissionState } from "@/lib
 import { toActionErrorMessage } from "@/lib/action-error";
 
 type Row = WorkScopePermissionState["clientFinance"][number];
-type Found = { id: string; label: string };
+type Found = { clientId: string; clientName: string; identityMasked?: string | null };
 
 const EFFECT_LABEL: Record<Row["effect"], string> = { ALLOW: "Mali bilgileri görür", DENY: "Açık ret (görmez)" };
 const financeKey = (clientId: string): ClientFinanceKey => `office.client_finance.view:${clientId}`;
 const nameOf = (client: { displayName?: string | null; name?: string | null }) => client.displayName || client.name || "Adsız müvekkil";
+/** Aynı adlı müvekkiller karışmasın: adın yanına maskeli kimlik no; o da ayırmıyorsa kayıt kodunun sonu. Sunucu maskeli gönderir. */
+function clientLabels(clients: Found[]): (clientId: string) => string {
+  const byId = new Map(clients.map((client) => [client.clientId, client]));
+  const alike = (client: Found, other: Found) =>
+    client.clientId !== other.clientId && client.clientName === other.clientName && (!client.identityMasked || client.identityMasked === other.identityMasked);
+  return (clientId) => {
+    const client = byId.get(clientId);
+    if (!client) return "Adsız müvekkil";
+    const extra = [
+      client.identityMasked ? `kimlik no ${client.identityMasked}` : "",
+      [...byId.values()].some((other) => alike(client, other)) ? `kayıt …${clientId.slice(-6)}` : "",
+    ].filter(Boolean).join(", ");
+    return extra ? `${client.clientName} (${extra})` : client.clientName;
+  };
+}
 /** Seçilen gün dahil: bitiş, o günün sonudur (yerel saat). */
 const endOfDay = (day: string) => new Date(`${day}T23:59:59.999`).toISOString();
 const INPUT = "text-xs border rounded px-2 py-1 bg-white disabled:opacity-50";
@@ -57,34 +72,35 @@ export function ClientFinancePermissions({
   };
 
   const rowOf = (clientId: string) => rows.find((row) => row.clientId === clientId);
+  const labelOf = clientLabels([...rows, ...(found ?? [])]);
   /** Kaydı olan müvekkil toplu seçime girmez: açık ret ya da süreli izin fark edilmeden değişmesin; tek tek işaretlenebilir. */
-  const selectable = (found ?? []).filter((client) => !rowOf(client.id));
-  const allPicked = selectable.length > 0 && selectable.every((client) => picked.includes(client.id));
+  const selectable = (found ?? []).filter((client) => !rowOf(client.clientId));
+  const allPicked = selectable.length > 0 && selectable.every((client) => picked.includes(client.clientId));
 
   const find = () => run(async () => {
     setPicked([]);
     setFound(null);
     const response = await api.getClients(search.trim());
     if (!Array.isArray(response?.data)) throw new Error("Müvekkil listesi okunamadı.");
-    setFound(response.data.map((client: { id: string; displayName?: string; name?: string }) => ({ id: client.id, label: nameOf(client) })));
+    setFound(response.data.map((client: { id: string; displayName?: string; name?: string; identityNo?: string | null }) => ({ clientId: client.id, clientName: nameOf(client), identityMasked: client.identityNo })));
   }, "Müvekkil aranamadı.");
 
   const save = () => run(async () => {
-    const chosen = (found ?? []).filter((client) => picked.includes(client.id));
+    const chosen = (found ?? []).filter((client) => picked.includes(client.clientId));
     const options = { ...(until ? { validUntil: endOfDay(until) } : {}), ...(reason.trim() ? { reason: reason.trim() } : {}) };
     let done = 0;
     try {
       for (const client of chosen) {
         if (chosen.length > 1) setProgress(`Kaydediliyor: ${done + 1} / ${chosen.length}`);
-        await api.setWorkScopePermission({ personType, personId, key: financeKey(client.id), effect, ...options });
+        await api.setWorkScopePermission({ personType, personId, key: financeKey(client.clientId), effect, ...options });
         done += 1;
       }
     } catch (e: unknown) {
       if (chosen.length === 1) throw e;
       // İlk redde durulur; kaydedilenler geçerlidir, kalanlar işaretli kalır.
-      setPicked(chosen.slice(done).map((client) => client.id));
+      setPicked(chosen.slice(done).map((client) => client.clientId));
       if (done > 0) await onChanged();
-      setError(`${chosen.length} müvekkilden ${done} tanesinin izni kaydedildi. "${chosen[done].label}" kaydedilemedi: ${toActionErrorMessage(e, "İzin kaydedilemedi.")} Kalanlar işaretli duruyor.`);
+      setError(`${chosen.length} müvekkilden ${done} tanesinin izni kaydedildi. "${labelOf(chosen[done].clientId)}" kaydedilemedi: ${toActionErrorMessage(e, "İzin kaydedilemedi.")} Kalanlar işaretli duruyor.`);
       return;
     } finally {
       setProgress(null);
@@ -118,11 +134,11 @@ export function ClientFinancePermissions({
           {rows.map((row) => (
             <li key={row.clientId} className="flex items-center justify-between gap-2 px-2 py-1 text-xs">
               <span>
-                {row.clientName}
+                {labelOf(row.clientId)}
                 <span className={`ml-2 text-[10px] ${row.effect === "DENY" ? "text-red-700" : "text-green-700"}`}>{EFFECT_LABEL[row.effect]}</span>
                 {row.validUntil && <span className="ml-2 text-[10px] text-muted-foreground">Bitiş: {new Date(row.validUntil).toLocaleDateString("tr-TR")}</span>}
               </span>
-              <button type="button" className="text-[11px] underline disabled:opacity-50" disabled={off} onClick={() => void revoke(row)} aria-label={`${row.clientName} iznini geri al`}>
+              <button type="button" className="text-[11px] underline disabled:opacity-50" disabled={off} onClick={() => void revoke(row)} aria-label={`${labelOf(row.clientId)} iznini geri al`}>
                 Geri al
               </button>
             </li>
@@ -145,7 +161,7 @@ export function ClientFinancePermissions({
             <label className="flex items-center gap-2 border-b pb-1 font-medium">
               <input
                 type="checkbox" checked={allPicked} disabled={selectable.length === 0}
-                onChange={() => setPicked(allPicked ? [] : selectable.map((client) => client.id))}
+                onChange={() => setPicked(allPicked ? [] : selectable.map((client) => client.clientId))}
               />
               Görünen müvekkilleri seç ({selectable.length})
             </label>
@@ -154,14 +170,15 @@ export function ClientFinancePermissions({
             </p>
             <div className="max-h-48 overflow-y-auto">
               {found.map((client) => {
-                const row = rowOf(client.id);
+                const row = rowOf(client.clientId);
+                const label = labelOf(client.clientId);
                 return (
-                  <label key={client.id} className="flex items-center gap-2 py-0.5">
+                  <label key={client.clientId} className="flex items-center gap-2 py-0.5">
                     <input
-                      type="checkbox" checked={picked.includes(client.id)}
-                      onChange={(e) => setPicked(e.target.checked ? [...picked, client.id] : picked.filter((id) => id !== client.id))}
+                      type="checkbox" checked={picked.includes(client.clientId)}
+                      onChange={(e) => setPicked(e.target.checked ? [...picked, client.clientId] : picked.filter((id) => id !== client.clientId))}
                     />
-                    {row ? `${client.label} (şu an: ${EFFECT_LABEL[row.effect]})` : client.label}
+                    {row ? `${label} (şu an: ${EFFECT_LABEL[row.effect]})` : label}
                   </label>
                 );
               })}
