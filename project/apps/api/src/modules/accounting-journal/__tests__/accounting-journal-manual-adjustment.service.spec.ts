@@ -1,9 +1,17 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 import { AccountingJournalManualAdjustmentService } from '../accounting-journal-manual-adjustment.service';
 
 const PARTNER = { id: 'user-1', lawyer: { lawyerRank: 'PARTNER' }, staffMember: null };
 const MANAGER = { id: 'user-1', lawyer: null, staffMember: { staffType: 'MANAGER' } };
 const PLAIN_LAWYER = { id: 'user-1', lawyer: { lawyerRank: 'LAWYER' }, staffMember: null };
+
+/** Taklit büro: tek müvekkil client-1, dosyaların tek müvekkili de odur. Mali izin süzgeci, izinli müvekkiller arasında onu arar. */
+const financeDb = {
+  permissionGrant: fakeFinanceGrants({ tenantId: 'tenant-1', views: { 'user-1': ['client-1'] } }),
+  case: { count: jest.fn(async ({ where }: { where: object }) => (JSON.stringify(where).includes('"every"') && !JSON.stringify(where).includes('"client-1"') ? 0 : 1)) },
+  client: { count: jest.fn(async ({ where }: { where: { id: { notIn: string[] } } }) => (where.id.notIn.includes('client-1') ? 0 : 1)) },
+};
 
 /**
  * Default: every requested id is "found" (tenant-owned), so tests that don't care about the
@@ -22,7 +30,8 @@ function buildDb(opts: any = {}) {
   const tx: any = { __tx: true };
   const prisma: any = {
     user: { findFirst: jest.fn().mockResolvedValue('user' in opts ? opts.user : PARTNER) },
-    case: { findMany: echoFound(opts.ownedCaseIds) },
+    permissionGrant: financeDb.permissionGrant,
+    case: { findMany: echoFound(opts.ownedCaseIds), count: financeDb.case.count },
     client: { findMany: echoFound(opts.ownedClientIds) },
     caseClient: { findMany: echoFound(opts.ownedCaseClientIds) },
     $transaction: jest.fn().mockImplementation(async (cb: any) => cb(tx)),

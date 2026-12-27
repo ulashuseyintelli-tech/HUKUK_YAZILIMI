@@ -9,6 +9,7 @@ import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { A_CASE_KEYS, buildScopeApp, CASE_NOT_FOUND, CaseKey, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp, ScopeWorld } from "../../../../test/p3-scope-world";
+import { grantClientFinance } from "../../../../test/finance-access";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AuditModule } from "../../audit/audit.module";
 import { CASE_VIEW_ALL_KEY } from "../../case/case-view-scope";
@@ -46,8 +47,8 @@ describeDb("K-EK-09 — yevmiye uçları dosya görünüm kapsamı (gerçek HTTP
   const http = scopeHttp(() => app);
   /** Ortak (PARTNER) + büro geneli görünüm; `adminAll` / `adminResp`: ADMIN rolü + büro geneli / yalnız c1. */
   const x = { chief: "", adminAll: "", adminResp: "", chiefB: "" };
-  /** one → yalnız c1 · both → c1 + c6 · hidden → yalnız c6 · free → dosyasız · foreign → büro B. */
-  const client = { one: "", both: "", hidden: "", free: "", foreign: "" };
+  /** one → yalnız c1 · both → c1 + c6 · hidden → yalnız c6 · free → dosyasız · rest → c3, c4, c5 · foreign → büro B. */
+  const client = { one: "", both: "", hidden: "", free: "", rest: "", foreign: "" };
   const link = { one: "", bothC1: "", bothC6: "", hidden: "", foreign: "" };
   const legal = {} as Record<"c1" | "c6", string>;
 
@@ -79,7 +80,7 @@ describeDb("K-EK-09 — yevmiye uçları dosya görünüm kapsamı (gerçek HTTP
 
     const mkClient = async (tenantId: string, key: string) =>
       (await db.client.create({ data: { tenantId, type: "PERSON", name: `MUVEKKIL-${key}-${w.suffix}` } as never })).id;
-    for (const key of ["one", "both", "hidden", "free"] as const) client[key] = await mkClient(w.tA, key);
+    for (const key of ["one", "both", "hidden", "free", "rest"] as const) client[key] = await mkClient(w.tA, key);
     client.foreign = await mkClient(w.tB, "foreign");
     const mkLink = async (k: CaseKey, clientId: string) => (await db.caseClient.create({ data: { caseId: w.c[k], clientId, role: "ALACAKLI" } })).id;
     link.one = await mkLink("c1", client.one);
@@ -87,6 +88,12 @@ describeDb("K-EK-09 — yevmiye uçları dosya görünüm kapsamı (gerçek HTTP
     link.bothC6 = await mkLink("c6", client.both);
     link.hidden = await mkLink("c6", client.hidden);
     link.foreign = await mkLink("b1", client.foreign);
+    // Müvekkili yazılı olmayan dosyanın mali kaydı herkese kapalıdır (soru 17-B): kalan dosyaların da müvekkili vardır.
+    for (const k of ["c3", "c4", "c5"] as const) await mkLink(k, client.rest);
+    // Konu dosya kapsamı ve işlem yetkisidir: yalnız bu iki kapıyı sınayan kişiler büro müvekkillerinin mali iznini taşır (soru 17-B).
+    const { foreign: _foreign, ...own } = client;
+    for (const userId of [x.chief, x.adminAll, x.adminResp, w.u.admin, w.u.resp, w.u.link, w.u.deny, w.u.allow]) await grantClientFinance(db, w.tA, userId, ...Object.values(own));
+    await grantClientFinance(db, w.tB, x.chiefB, client.foreign);
 
     // Geçiş hazırlığı imza listesine giren hukuki defter satırları (kaynağı MANUEL): biri c1'de, biri c6'da.
     for (const k of ["c1", "c6"] as const) {

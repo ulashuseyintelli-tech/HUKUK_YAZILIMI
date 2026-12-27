@@ -15,6 +15,7 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 
 import { describeDb } from '../../../../test/describe-db';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditService } from '../../audit/audit.service';
 import { ClientOffsetService } from '../../client-settlement/client-offset.service';
@@ -114,14 +115,17 @@ describeDb('Muhasebe Defteri: yazıcı → okuyucu sınırı (gerçek PostgreSQL
     await prisma.lawyer.create({
       data: { tenantId: tenant.id, name: 'Defter', surname: 'Ortak', lawyerRank: 'PARTNER', userId: user.id, tckn: '10000000146' },
     });
-    // R06 / S34: ödeme talebini açan, onaylayandan ayrı kanıtlı kişidir.
+    // R06 / S34: ödeme talebini açan, onaylayandan ayrı kanıtlı kişidir; talebi ortak ya da yönetici avukat açar (soru 51-B).
     const requester = await prisma.user.create({
       data: { tenantId: tenant.id, email: `defter-talep-${sfx}@example.test`, name: 'Defter', surname: 'Talep', passwordHash: 'x'.repeat(20) },
       select: { id: true },
     });
     await prisma.lawyer.create({
-      data: { tenantId: tenant.id, name: 'Defter', surname: 'Talep', userId: requester.id, tckn: '98765432150' },
+      data: { tenantId: tenant.id, name: 'Defter', surname: 'Talep', lawyerRank: 'PARTNER', userId: requester.id, tckn: '98765432150' },
     });
+    // Soru 51-B: mali onay ve yürütme, mali yetki sahibi (onaylayan) ile ayrı kanıtlı ikinci mali yetkilinin (talep eden) belli olmasını ister.
+    await appointFinanceManager(prisma, tenant.id, user.id);
+    await appointSecondFinanceApprover(prisma, tenant.id, requester.id);
 
     const kase = await prisma.case.create({
       data: { tenantId: tenant.id, fileNumber: `DEFTER-${sfx}`, type: 'GENERAL_EXECUTION' },
@@ -140,6 +144,9 @@ describeDb('Muhasebe Defteri: yazıcı → okuyucu sınırı (gerçek PostgreSQL
       });
       creditors.push({ clientId: client.id, caseClientId: caseClient.id, payable });
     }
+
+    // Mahsup masrafa yazar: aktör müvekkillerin mali iznini taşır (soru 17-B).
+    await grantClientFinance(prisma, tenant.id, user.id, ...creditors.map((creditor) => creditor.clientId));
 
     const total = payables.reduce((sum, amount) => sum.plus(D(amount)), D(0));
     const collection = await prisma.collection.create({
