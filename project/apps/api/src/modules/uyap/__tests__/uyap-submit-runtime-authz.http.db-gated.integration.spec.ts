@@ -664,18 +664,17 @@ describeWithDisposableDb('UYAP gönderim uçları — çalışma zamanı yetkisi
       expect(await cpeRows(caseId)).toEqual([]);
     });
 
-    it('geçerli işlem kodu → 200 ve eski yanıt biçimi { success, data } (Y-46: önceden kod taşıyan her gövde 400 alıyordu)', async () => {
-      const caseId = await openCase('k3-actioncode');
-      const res = await as(staffId).post(`/policy-engine/cases/${caseId}/can-perform-action`, { actionCode: 'UYAP_SEND' });
-      expect(res.status).toBe(200);
-      expect(Object.keys(res.body).sort()).toEqual(['data', 'success']);
-      expect(res.body.success).toBe(true);
-      expect(typeof res.body.data?.allowed).toBe('boolean');
+    it.each([['geçerli', 'UYAP_SEND'], ['bilinmeyen', 'YOK_BOYLE']])('%s işlem kodu taşıyan gövde 400; karar satırı YAZILMAZ — owner kararı 27.12.2026, soru 4 (E2 onaylanmadı)', async (ad, actionCode) => {
+      const caseId = await openCase(`k3-actioncode-${ad}`);
+      const res = await as(staffId).post(`/policy-engine/cases/${caseId}/can-perform-action`, { actionCode });
+      expect(res.status).toBe(400);
+      expect(JSON.stringify(res.body)).toContain('property actionCode should not exist');
+      expect(await cpeRows(caseId)).toEqual([]);
     });
 
-    it.each([['kodsuz', {}], ['bilinmeyen kodlu', { actionCode: 'YOK_BOYLE' }]])('%s gövde → 400; karar satırı YAZILMAZ (Y-46)', async (ad, body) => {
-      const caseId = await openCase(`k3-${ad.split(' ')[0]}`);
-      const res = await as(staffId).post(`/policy-engine/cases/${caseId}/can-perform-action`, body);
+    it('kodsuz gövde → 400; karar satırı YAZILMAZ (Y-46, E1: sıkılaşma korunur)', async () => {
+      const caseId = await openCase('k3-kodsuz');
+      const res = await as(staffId).post(`/policy-engine/cases/${caseId}/can-perform-action`, {});
       expect(res.status).toBe(400);
       expect(JSON.stringify(res.body)).toContain('İşlem kodu (actionCode) geçersiz.');
       expect(await cpeRows(caseId)).toEqual([]);

@@ -55,13 +55,12 @@ import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-sc
 // Y-46: alanlar doğrulama işareti taşır; işaretsiz alan üretimdeki doğrulama kipinde (whitelist) 400 ile reddedilirdi.
 const ACTION_CODE_MESSAGE = 'İşlem kodu (actionCode) geçersiz.';
 
+/**
+ * Owner kararı 27.12.2026, soru 4 (E2 onaylanmadı): alan doğrulama işareti TAŞIMAZ; üretimdeki doğrulama kipi işlem kodu ya da bağlam
+ * taşıyan gövdeyi 400 ile reddeder. Kodsuz gövdeyi işleyici reddeder (E1). Uç bugün hiçbir gövdeyle karar üretmez; çağıran ekran yoktur.
+ */
 class CanPerformActionDto {
-  @IsEnum(ActionCode, { message: ACTION_CODE_MESSAGE })
   actionCode: ActionCode;
-
-  /** Kabul edilmez; işleyici CPE_CLIENT_CONTEXT_REJECTED ile reddeder. */
-  @Allow()
-  context?: unknown;
 }
 
 export const CPE_CLIENT_CONTEXT_REJECTED = 'CPE_CLIENT_CONTEXT_REJECTED';
@@ -188,6 +187,8 @@ export class PolicyEngineController {
     @CurrentUser('id') authenticatedUserId?: string,
   ) {
     rejectClientContext(dto);
+    // Y-46 (E1): kodsuz ya da bilinmeyen kodlu istek karar satırı yazmadan 400 alır.
+    if (!Object.values(ActionCode).includes(dto?.actionCode)) throw new BadRequestException(ACTION_CODE_MESSAGE);
     await this.assertCaseInTenant(tenantId, caseId);
     this.logger.log(`canPerformAction: ${dto?.actionCode} for case ${caseId}`);
 

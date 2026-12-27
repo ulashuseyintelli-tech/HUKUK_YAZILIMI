@@ -254,8 +254,9 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
     const can = await send('post', actors.none, `/policy-engine/cases/${w.caseId}/can-perform-action`, { actionCode: 'UYAP_SEND' });
     const next = await send('get', actors.none, `/policy-engine/cases/${w.caseId}/next-actions`);
     const history = await send('get', actors.none, `/policy-engine/cases/${w.caseId}/decision-history`);
+    // Owner kararı 27.12.2026, soru 4 (E2 onaylanmadı): "işlem yapılabilir mi" ucu işlem kodunu 400 ile reddeder.
+    expect([can, next, history].map((res) => res.status)).toEqual([400, 200, 200]);
     for (const res of [can, next, history]) {
-      expect(res.status).toBe(200);
       expect(JSON.stringify(res.body)).not.toMatch(/\d+ adet|Toplam|\d TL|[Bb]akiye|totalAmount|paidTotal|newBalance/);
     }
   });
