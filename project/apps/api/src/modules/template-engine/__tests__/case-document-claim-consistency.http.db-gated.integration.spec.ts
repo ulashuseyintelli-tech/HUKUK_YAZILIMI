@@ -249,4 +249,12 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
       expect(talep).not.toContain('ticari faizi');
     });
   });
+  it('hiç kalemi olmayan eski dosyada eski belge uçları da bütün satırları toplar', async () => {
+    const id = await dosya();
+    await satir(id, { accruesInterest: false });
+    await satir(id, { type: 'KIRA', amount: 300, accruesInterest: false });
+    await satir(id, { type: 'VEKALET_UCRETI', amount: 200, accruesInterest: false });
+    expect(await metin(id, 'odeme-emri')).toContain('1.277,43');
+    expect(JSON.parse(govde(await iste(`/documents/case/${id}/preview-data`))).amounts).toMatchObject({ principal: 1077.43, interest: 0, expenses: 200, total: 1277.43 });
+  });
 });

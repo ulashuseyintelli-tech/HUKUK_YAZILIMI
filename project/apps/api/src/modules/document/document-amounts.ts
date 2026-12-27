@@ -34,8 +34,6 @@ export interface DocumentAmounts {
   readonly currency: string;
 }
 
-const LEGACY_EXPENSE_TYPES = new Set(['EXPENSE', 'OTHER', 'YARGILAMA_GIDERI']);
-
 /**
  * Eski belge uçlarının tutarları. Kaynak takip talebiyle aynıdır: kalem kaydı varsa yalnız etkin kalemler (hepsi elenmiş olsa bile
  * eski Due'ya ya da dosyadaki tutara DÜŞÜLMEZ); kalem kaydı hiç yoksa Due satırları ve dosyadaki tutar. Faiz HESAPLANMAZ.
@@ -54,18 +52,10 @@ export function resolveDocumentAmounts(source: AmountSource, claimItems: readonl
     ? eligible.map((item) => ({ type: item.itemType, amount: Number(item.demandedAmount ?? item.amount), currency: item.currency }))
     : dues.map((due) => ({ type: due.type, amount: Number(due.amount), currency: due.currency }));
 
-  let principal: number;
-  let interest: number;
-  let expenses: number;
-  if (hasClaimItemRecords) {
-    ({ principal, interest, fees: expenses } = computeTemplateTotals(rows, currency));
-  } else {
-    // Kalem kaydı olmayan eski dosya: tür sınıfları değişmedi
-    const sum = (counts: (type: string) => boolean) => rows.filter((row) => counts(row.type)).reduce((total, row) => total + row.amount, 0);
-    principal = sum((type) => type === 'PRINCIPAL') || Number(source.principalAmount || 0);
-    interest = sum((type) => type === 'INTEREST');
-    expenses = sum((type) => LEGACY_EXPENSE_TYPES.has(type));
-  }
+  // Bütün satırlar takip belgesiyle aynı toplama girer; asıl alacak satırı hiç olmayan eski dosyada dosyadaki tutar kullanılır
+  const totals = computeTemplateTotals(rows, currency);
+  const { interest, fees: expenses } = totals;
+  const principal = totals.principal || (hasClaimItemRecords ? 0 : Number(source.principalAmount || 0));
   const demandItems: InterestDemandItem[] = hasClaimItemRecords
     ? eligible.map((item) => ({ ...item, type: item.itemType }))
     : dues.length > 0 ? (dues as unknown as InterestDemandItem[]) : [{ type: 'PRINCIPAL' }];
