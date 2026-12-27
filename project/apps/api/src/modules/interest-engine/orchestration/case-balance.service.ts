@@ -20,8 +20,7 @@
  */
 
 import { Injectable } from '@nestjs/common';
-import { ClaimItemStatus } from '@prisma/client';
-import type { Prisma } from '@prisma/client';
+import { ClaimItemStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { RateProviderService, rateAppliesToCurrency } from '../rates/rate-provider.service';
 import { InterestRateUnavailableError } from '../rates/interest-rate-unavailable';
@@ -480,6 +479,13 @@ export class CaseBalanceService {
     readContext?: Prisma.TransactionClient,
   ): Promise<CaseBalanceResult> {
     const asOfDate = requireCalendarDay(requestedDay);
+    // Alacak, tahsilat ve oranlar tek okuma anından gelir; arada değişen kayıt eski ve yeni haliyle karışmaz.
+    // Çağıranın kendi işlemi varsa onun okuma anı geçerlidir.
+    if (!readContext && this.prisma.$transaction) {
+      return this.prisma.$transaction((tx) => this.computeCaseBalance(tenantId, caseId, asOfDate, tx), {
+        isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 15_000, timeout: 30_000,
+      });
+    }
     const empty: CaseBalanceResult = {
       asOfDate,
       source: 'NONE',
