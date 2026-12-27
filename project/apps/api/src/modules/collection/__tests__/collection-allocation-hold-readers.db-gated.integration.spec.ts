@@ -160,6 +160,8 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
                 interestStartDateProvenance: 'DOCUMENT_DUE_DATE' as const,
               }
             : { interestAccrualStatus: 'NO_INTEREST' as const }),
+          // Günü yazılmamış fer'i, kayıttan önceki ödemeyle bakiyeyi durdurur; bu test bekletmeyi sınar
+          ...(itemType === 'CHECK_PENALTY' ? { issueDate: new Date('2026-01-01T00:00:00.000Z') } : {}),
           isAllDebtorsLiable: restrictedTo === null,
           liableDebtorIds: restrictedTo ?? [],
           sortOrder,

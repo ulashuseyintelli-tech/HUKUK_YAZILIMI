@@ -206,7 +206,7 @@ export class RateProviderService {
     }
     const options = { interestType: query.interestType, startDate, endDate, tenantId: query.tenantId };
     if (!this.usePrisma || !this.prisma) {
-      return this.filterInMemoryRates({ interestType: query.interestType, startDate, endDate: addIsoDays(endDate, 1) });
+      return this.filterInMemoryRates({ interestType: query.interestType, startDate, endDate });
     }
     try {
       const rows = await this.fetchRatesFromPrisma(options);
@@ -267,13 +267,14 @@ export class RateProviderService {
    * Filter in-memory rates
    */
   private filterInMemoryRates(options: RateQueryOptions): RateEntry[] {
+    // Veritabanı okumasıyla aynı: bitiş günü DAHİL (rate-schedule-reader readRatesForPeriod).
     // Süresi dolmuş yeni satırın ardından eski satır geçerli sayılmasın diye bitiş süzgeci seçim kuralından sonra uygulanır
     const candidates = this.rates
       .filter((rate) => rate.interestType === options.interestType
         && (!options.currency || rate.currency === options.currency)
-        && rate.validFrom < options.endDate)
+        && rate.validFrom <= options.endDate)
       .sort((a, b) => a.validFrom.localeCompare(b.validFrom));
-    const governing = new Set(ratePeriods(options.startDate, options.endDate, candidates).map((period) => period.row));
+    const governing = new Set(ratePeriods(options.startDate, addIsoDays(options.endDate, 1), candidates).map((period) => period.row));
     return candidates.filter((rate) => governing.has(rate));
   }
 

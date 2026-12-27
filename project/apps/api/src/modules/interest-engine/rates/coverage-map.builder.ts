@@ -12,7 +12,6 @@
  */
 
 import { RateEntry } from './rate-entry.entity';
-import { ClaimBucket } from '../types/domain.types';
 import { ratePeriods, rateRowOn } from './rate-selection';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -138,31 +137,6 @@ export class CoverageMapBuilder {
       gaps,
       overlaps,
       hasInferredRates: false, // Will be set by caller if inferred rates used
-    };
-  }
-
-  /**
-   * Hesabın kapsama haritası: her değişken oranlı kova KENDİ dönemi ve KENDİ türünün satırlarıyla ölçülür; başka türün oranı
-   * boşluğu örtmez, sonraki kovaların dönemi atlanmaz. Bütün kovalar sabit oranlıysa verilen satırlarla tek dönem ölçülür.
-   *
-   * <remarks>Çağrıldığı yerler: InterestEngineService.computeBalance() → politika kapısı.</remarks>
-   */
-  static buildForBuckets(buckets: readonly ClaimBucket[], rates: RateEntry[], asOfDate: string): CoverageMap {
-    const variable = buckets.filter((bucket) => bucket.fixedRate === undefined);
-    if (variable.length === 0) return this.build(rates, buckets[0].startDate, asOfDate);
-    const maps = variable.map((bucket) =>
-      this.build(rates.filter((rate) => rate.interestType === bucket.interestType), bucket.ibrazTarihi || bucket.startDate, asOfDate));
-    const unique = <T>(items: T[]) => [...new Map(items.map((item) => [JSON.stringify(item), item])).values()];
-    const totalDays = maps.reduce((sum, map) => sum + map.totalDays, 0);
-    const coveredDays = maps.reduce((sum, map) => sum + map.coveredDays, 0);
-    return {
-      // Eksik gün varken 100 gösterilmez
-      coveragePercent: totalDays > 0 ? (coveredDays === totalDays ? 100 : Math.min(99, Math.round((coveredDays / totalDays) * 100))) : 0,
-      totalDays,
-      coveredDays,
-      gaps: unique(maps.flatMap((map) => map.gaps)),
-      overlaps: unique(maps.flatMap((map) => map.overlaps)),
-      hasInferredRates: false,
     };
   }
 

@@ -15,7 +15,7 @@
  *  YASAL    → LEGAL_3095
  *  TICARI   → COMMERCIAL_AVANS_3095_2_2
  *  AVANS    → COMMERCIAL_AVANS_3095_2_2
- *  TEMERRUT → TTK_1530
+ *  TEMERRUT → THROW (UNSUPPORTED)        ("temerrüt" bir oran türü değildir: 1530, avans ya da kanuni avukat seçimidir)
  *  SABIT    → COMMERCIAL_FIXED          (sabit ORANI temsil eder; sabit TUTAR değil — E4 ayrı)
  *  YOKSUN   → THROW (UNSUPPORTED)        (yoksun kalınan kâr/faiz ≠ faiz; sessizce bağlama YOK)
  *  OZEL     → CONTRACTUAL                (YALNIZ string yüzeyi; Prisma InterestType enum'da OZEL yok)
@@ -135,7 +135,7 @@ export function mapLegacyClaimItemCompatibilityType(s: string): InterestTypeCode
 
 /**
  * STRICT yol: Prisma InterestType enum'unu kanonik InterestTypeCode'a çevirir.
- * Eşlenmeyen (YOKSUN) → throw. Exhaustive switch (silent default yok).
+ * Eşlenmeyen (YOKSUN, TEMERRUT) → throw. Exhaustive switch (silent default yok).
  *
  * <remarks>Çağrıldığı yerler: tryMapInterestType() (yumuşak sarıcı) + ileride D-E assembler.</remarks>
  */
@@ -148,7 +148,8 @@ export function mapInterestType(t: PrismaInterestType): InterestTypeCode {
     case PrismaInterestType.AVANS:
       return InterestTypeCode.COMMERCIAL_AVANS_3095_2_2;
     case PrismaInterestType.TEMERRUT:
-      return InterestTypeCode.TTK_1530;
+      // Temerrüt faizi ≠ TTK 1530: hangi oranın istendiği kayıttan anlaşılmaz → avukat seçene kadar hesap durur.
+      throw new UnsupportedInterestTypeError(PrismaInterestType.TEMERRUT, 'UNSUPPORTED');
     case PrismaInterestType.SABIT:
       return InterestTypeCode.COMMERCIAL_FIXED;
     case PrismaInterestType.YOKSUN:

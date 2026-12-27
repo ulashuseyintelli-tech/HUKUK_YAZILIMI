@@ -1,6 +1,7 @@
 import type { ClaimItem } from '@prisma/client';
 import { turkeyCalendarDate } from '../../../common/turkey-calendar';
 import type { ClaimItemInput } from '../assembler/claim-bucket-assembler';
+import { parseClaimRateSchedule, parsePaymentConversions, toBucketRateSchedule } from '../calc-prep/claim-rate-records';
 import { mapPersistedInterestTypeCode } from '../mapping/interest-type-bridge';
 
 /** Decimal|number|string|null → number|null. */
@@ -9,10 +10,12 @@ export function toNum(v: unknown): number | null {
   return Number(typeof v === 'object' && v !== null ? (v as { toString(): string }).toString() : v);
 }
 
-/** Date|null → ISO gün (YYYY-MM-DD) | null. */
+/**
+ * Kayıtlı tarih → Türkiye takvimindeki günü (YYYY-MM-DD) | null. Gün olarak yazılan tarih (UTC gece yarısı) aynı gün kalır;
+ * saatli yazılan (TSİ 00:00–02:59) bir önceki güne düşmez.
+ */
 export function toISO(d: Date | null | undefined): string | null {
-  if (!d) return null;
-  return (d instanceof Date ? d : new Date(d)).toISOString().slice(0, 10);
+  return d ? turkeyCalendarDate(d instanceof Date ? d : new Date(d)) : null;
 }
 
 /**
@@ -47,6 +50,14 @@ export function toClaimItemInput(ci: ClaimItem, policyHoldClaimItemIds: Readonly
     interestTypeCode: ci.interestTypeCode == null ? null : mapPersistedInterestTypeCode(ci.interestTypeCode),
     interestRate: toNum(ci.interestRate),
     interestStartDate: toISO(ci.interestStartDate),
+    interestEndDate: toISO(ci.interestEndDate),
+    dueDate: toISO(ci.dueDate),
+    issueDate: toISO(ci.issueDate),
+    recordedOn: toISO(ci.createdAt),
+    ...(ci.interestRateSchedule == null ? {} : { rateSchedule: toBucketRateSchedule(parseClaimRateSchedule(ci.interestRateSchedule, ci.currency)) }),
+    ...(ci.paymentConversions == null ? {} : { paymentConversions: parsePaymentConversions(ci.paymentConversions, ci.currency) }),
+    isVirtual: ci.isVirtual ?? false,
+    description: ci.description ?? null,
     interestAccrualStatus: ci.interestAccrualStatus ?? null,
     interestStartDateProvenance: ci.interestStartDateProvenance ?? null,
     // K3-L TK-9: faizsizlik beyanı denetim alanları (PR-A0 A2) — satır zaten okunuyor, ek sorgu yok

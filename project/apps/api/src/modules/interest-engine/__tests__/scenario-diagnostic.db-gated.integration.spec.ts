@@ -413,6 +413,11 @@ describeIf('W0.3 Diagnostic Dual Mode — DB-gated', () => {
       where: { tenantId: refs.tenantId, caseId: refs.caseId },
       data: { interestType: 'SABIT', interestRate: 12 },
     });
+    // Döviz alacağında oran, alacağa bağlı ve kaynağı yazılı çizelgeden gelir.
+    await prisma.claimItem.updateMany({
+      where: { tenantId: refs.tenantId, caseId: refs.caseId, currency: 'USD' },
+      data: { interestRateSchedule: [{ kind: 'AKDI', currency: 'USD', validFrom: '2026-06-01', validTo: null, annualRatePercent: 12, sourceReference: 'Sentetik sözleşme m.4' }] },
+    });
 
     const service = new CaseBalanceService(
       prisma as never,
@@ -468,6 +473,8 @@ describeIf('W0.3 Diagnostic Dual Mode — DB-gated', () => {
     });
     expect(paymentMismatchDisplay.readiness.blockers.map((blocker) => blocker.code)).toEqual([
       'NO_BUCKETS',
+      // Kuru kayıtlı olmayan EUR ödeme hangi alacağa sayılacağı bilinmeden yok sayılmaz: TRY ve USD bakiyeleri de durur
+      'INTEREST_BASE',
       'CURRENCY_INTEGRITY',
     ]);
     expect(paymentMismatchDisplay.diagnostics).toEqual(expect.arrayContaining([
@@ -552,6 +559,8 @@ describeIf('W0.3 Diagnostic Dual Mode — DB-gated', () => {
         demandedAmount: 12.34,
         amount: 12.34,
         currency: 'TRY',
+        // Günü yazılmamış ücret, kayıttan önceki ödemeyle bakiyeyi durdurur; bu test ücret projeksiyonunu sınar
+        issueDate: new Date(`${def.domainInput.asOfDate}T00:00:00.000Z`),
       },
     });
 
@@ -577,19 +586,13 @@ describeIf('W0.3 Diagnostic Dual Mode — DB-gated', () => {
     expect(availableDisplay.provenance.feeProjectionAuthorityPromoted).toBe(false);
 
     await prisma.claimItem.update({ where: { id: feeId }, data: { currency: 'USD' } });
-    const mismatch = await service.computeCaseBalance(refs.tenantId, refs.caseId, def.domainInput.asOfDate);
-    expect(mismatch.feeProjection).toMatchObject({
-      status: 'UNAVAILABLE',
-      totalProjectedAmount: null,
-    });
-    expect(mismatch.feeProjection.groups[0].lines[0]).toMatchObject({
-      currency: 'USD',
-      amount: null,
-      status: 'UNAVAILABLE',
-    });
-    expect(mismatch.feeProjection.diagnostics.map((diagnostic) => diagnostic.code)).toContain(
-      'FEE_PROJECTION_CURRENCY_MISMATCH',
-    );
+    const separate = await service.computeCaseBalance(refs.tenantId, refs.caseId, def.domainInput.asOfDate);
+    // Asıl alacaktan farklı para birimindeki ücret kendi satırında hesaba girer; para birimleri toplanmaz
+    expect(separate.currencyResults.map((row) => [row.currency, row.result?.totalDue ?? null])).toEqual([
+      ['TRY', before.currencyResults[0].result!.totalDue],
+      ['USD', 12.34],
+    ]);
+    expect(separate.feeProjection).toMatchObject({ status: 'AVAILABLE', currency: 'USD', totalProjectedAmount: 12.34 });
 
     const crossTenant = await service.computeCaseBalance(
       refs.secondaryTenantId!,
@@ -621,7 +624,7 @@ describeIf('W0.3 Diagnostic Dual Mode — DB-gated', () => {
     expect(noRate.unsimulatedPrincipals).toEqual([
       expect.objectContaining({ amount: 10_000, kind: 'UNRESOLVED', reasonCode: 'RATE_COVERAGE_MISSING', accruedInterest: null }),
     ]);
-    expect(noRate.diagnostics.perCurrency.map((d) => d.code)).toEqual(['RATE_COVERAGE_MISSING']);
+    expect(noRate.diagnostics.perCurrency.map((d) => d.code)).toEqual(['RATE_COVERAGE_MISSING', 'PRE_FILING_START_UNCONFIRMED']);
     const noRateDisplay = toCaseBalanceDisplay({ tenantId: refs.tenantId, caseId: refs.caseId, balance: noRate });
     expect(noRateDisplay.status).toBe('UNAVAILABLE');
     expect(noRateDisplay.currencies[0]).toMatchObject({ interest: null, claimRemaining: null });

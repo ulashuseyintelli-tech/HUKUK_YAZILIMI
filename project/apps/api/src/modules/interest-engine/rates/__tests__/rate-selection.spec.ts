@@ -1,6 +1,6 @@
 import { CoverageMapBuilder } from '../coverage-map.builder';
 import { RateEntry, RateSourceType } from '../rate-entry.entity';
-import { findRateCoverageGaps } from '../../calc-prep/rate-coverage';
+import { buildCoverageMap, findRateCoverageGaps } from '../../calc-prep/rate-coverage';
 import { findRateForDate } from '../../segments/timeline-generator';
 import { SegmentBuilderService } from '../../segments/segment-builder.service';
 import { ClaimBucket, InterestTypeCode } from '../../types/domain.types';
@@ -50,14 +50,14 @@ describe('CoverageMapBuilder', () => {
 
   it('her kova kendi türü ve dönemiyle ölçülür: başka türün satırı boşluğu örtmez, ikinci kova atlanmaz', () => {
     const rates = [rate('avans', '2020-01-01', '2026-12-31', 0.4, A), rate('yasal', '2026-07-31', '2026-12-31')];
-    const map = CoverageMapBuilder.buildForBuckets(
+    const map = buildCoverageMap(
       [bucket({ id: '1', interestType: A, startDate: '2026-01-01' }), bucket({ id: '2', startDate: '2026-07-01' })], rates, '2026-08-10');
     expect(map.gaps).toEqual([{ from: '2026-07-01', to: '2026-07-31', days: 30 }]);
     expect(map.coveragePercent).toBeLessThan(100);
   });
 
   it('yıllar içinde tek günlük eksik %100 gösterilmez', () => {
-    const map = CoverageMapBuilder.buildForBuckets([bucket({ startDate: '2020-01-01' })], [rate('a', '2020-01-02', '2026-12-31')], '2026-12-31');
+    const map = buildCoverageMap([bucket({ startDate: '2020-01-01' })], [rate('a', '2020-01-02', '2026-12-31')], '2026-12-31');
     expect(map.gaps).toHaveLength(1);
     expect(map.coveragePercent).toBe(99);
   });

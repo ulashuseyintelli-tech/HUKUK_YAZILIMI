@@ -284,6 +284,23 @@ describe('OWN-29-D ClaimItemService user mutation gate', () => {
     expect(domainEventIngest.appendInTransaction).not.toHaveBeenCalled();
   });
 
+  const quickAdds = [
+    ['add-expense', (c: ClaimItemController, issueDate: string) => c.addExpense('t1', 'requester-u', 'case-1', { amount: 10, description: 'Masraf', issueDate })],
+    ['add-fee', (c: ClaimItemController, issueDate: string) => c.addFee('t1', 'requester-u', 'case-1', { amount: 20, description: 'Harc', issueDate })],
+    ['add-attorney-fee', (c: ClaimItemController, issueDate: string) => c.addAttorneyFee('t1', 'requester-u', 'case-1', { amount: 30, issueDate })],
+  ] as const;
+
+  it.each(quickAdds)('%s kalemin gununu yazim komutuna tasir; gecersiz gun kapidan once reddedilir', async (_name, invoke) => {
+    const { svc, writerRouter } = makeSvc();
+    const controller = new ClaimItemController(svc);
+
+    await expect(invoke(controller, '2025-01-10')).rejects.toMatchObject({ response: { code: 'FORMATION_CONTEXT_REQUIRED' } });
+    expect(new Date((writerRouter.evaluateHuman.mock.calls[0][0] as any).payload.issueDate).toISOString()).toBe('2025-01-10T00:00:00.000Z');
+
+    await expect(invoke(controller, '2025-02-30')).rejects.toMatchObject({ status: 400, message: 'Kalemin günü geçerli bir gün değil.' });
+    expect(writerRouter.evaluateHuman).toHaveBeenCalledTimes(1);
+  });
+
   it('metadata edit capability sahibi aktorce transaction icinde uygulanir ve immutable audit yazar', async () => {
     const { svc, tx, domainEventIngest } = makeSvc();
 

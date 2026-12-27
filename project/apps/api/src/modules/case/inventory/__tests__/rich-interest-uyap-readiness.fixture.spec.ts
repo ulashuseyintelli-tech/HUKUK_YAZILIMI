@@ -136,7 +136,8 @@ describe('PR-A4-2 calculation authority evidence', () => {
         expect(result.buckets[0].fixedRate).toBeUndefined();
       }
     } else {
-      expect(result.buckets).toHaveLength(0);
+      // Faizsiz asıl alacak matrahta kalır ama hiç faiz işletmez (K-03); faiz işleten kova yoktur.
+      expect(result.buckets.filter((bucket) => !bucket.nonAccruing)).toHaveLength(0);
     }
     for (const forbidden of entry.forbiddenOutcomes) {
       expect(JSON.stringify(result)).not.toContain(`\"interestType\":\"${forbidden}\"`);

@@ -57,6 +57,13 @@ const RECOGNIZED_FATAL_CODES = new Set([
 /** K3-L D2-b1: simüle edilmeyen anapara — mevcut INTEREST_BASE sınıfına bağlanır (yeni sınıf açılmaz). */
 const PRINCIPAL_NOT_SIMULATED_CODES = new Set(['INTEREST_UNRESOLVED', 'NON_ACCRUING_NOT_SIMULATED']);
 
+/** Hesabı durdurmayan uyarılar: aynı listede dönerler ama durma nedeni sayılmazlar. */
+const ADVISORY_CODES = new Set<string>([
+  'PRE_FILING_START_UNCONFIRMED', 'RECORDED_INTEREST_GAP', 'RECORDED_INTEREST_CLAIM_UNKNOWN', 'RECORDED_INTEREST_NOT_CLAIMED',
+  'PAYMENT_CONVERTED', 'FEE_INTEREST_BASIS_MISSING',
+  'CONTRACT_RATE_ABOVE_LIMIT', 'CONTRACT_RATE_LIMIT_NOT_CHECKED', 'TTK_1530_BELOW_AVANS', 'TTK_1530_NATURE_UNCONFIRMED', 'BANK_RATE_CHANGED_MID_YEAR',
+]);
+
 const uniqueSorted = (values: string[]): string[] => [...new Set(values)].sort();
 
 /** Canonical order: reversal → NO_BUCKETS → TBK100 → interest-base → currency/FX. */
@@ -116,7 +123,7 @@ export function buildCaseBalanceSnapshotReadiness(balance: CaseBalanceResult): C
     ...skippedReasons.filter((code) =>
       code === 'ENGINE_ERROR' || code === 'NO_PRINCIPAL_BASIS' || PRINCIPAL_NOT_SIMULATED_CODES.has(code)),
     ...fatalCodes.filter((code) => PRINCIPAL_NOT_SIMULATED_CODES.has(code)),
-    ...perCurrencyCodes,
+    ...perCurrencyCodes.filter((code) => !ADVISORY_CODES.has(code)),
     ...(balance.unsimulatedPrincipals ?? []).map((principal) => principal.reasonCode),
   ]);
   if (skippedReasons.includes('ENGINE_ERROR') || principalNotSimulated || principalFree) {

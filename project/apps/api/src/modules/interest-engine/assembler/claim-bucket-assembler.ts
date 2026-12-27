@@ -4,7 +4,8 @@
  * Kilitli kararlar (ledger, ulas 2026-06-14):
  *  - Q1: her PRINCIPAL ClaimItem = AYRI ClaimBucket (tek-agregat yok).
  *  - Q3: bucket.amount = demandedAmount ?? amount; collectedAmount DÜŞÜLMEZ (tahsilat = G4b Payment).
- *  - Q4: costs/ancillaries AYRI projeksiyon olarak toplanır; bucket'lara DAĞITILMAZ.
+ *  - Q4: costs/ancillaries AYRI projeksiyon olarak toplanır; asıl alacak kovalarına DAĞITILMAZ. Kendi kovalarını
+ *    orkestrasyon bu projeksiyondan kurar (orchestration/fee-buckets.ts).
  *  - Q6: INTEREST/PRE_INTEREST/POST_INTEREST DIŞLANIR (motor faizi yeniden hesaplar; sabit-tutar=E-G3).
  *  - Q2: faiz konfig çözüm zinciri (principal → [1.5: item-tarih+case-tür mixed-source, ALC-P0-3B3
  *        owner-locked 2026-07-04] → tek-belirsiz-değil case INTEREST config → Case-level →
@@ -30,6 +31,10 @@ import {
 } from '../mapping/interest-type-bridge';
 import { classifyClaimItemType } from '../classification/claim-item-classifier';
 import { requiresFixedRate, percentToRate } from '@shared/types';
+import type { PaymentConversionRow } from '../calc-prep/claim-rate-records';
+import { buildRateLine, hasContractSchedule } from '../calc-prep/rate-coverage';
+import { addDays } from '../segments/day-count-calculator';
+import { INTEREST_DAY_RULE } from '../calc-prep/day-rule';
 
 /** Assembler girdisi — plain shape (prisma değil; Decimal'ler number'a çevrilmiş, tarihler ISO). */
 export interface ClaimItemInput {
@@ -47,6 +52,21 @@ export interface ClaimItemInput {
   interestRate?: number | null;
   /** ISO date (YYYY-MM-DD). */
   interestStartDate?: string | null;
+  /** Faizin bittiği gün (HARİÇ); boşsa hesap gününe kadar işler. */
+  interestEndDate?: string | null;
+  /** Faiz istenmeyen asıl alacağın mahsup sırası ve masraf / fer'inin borca girdiği gün; faiz başlangıcı YERİNE GEÇMEZ. */
+  dueDate?: string | null;
+  issueDate?: string | null;
+  /** Kaydın oluşturulduğu gün; masraf / fer'ide tarih yazılmamışsa borca girdiği gün sayılır. */
+  recordedOn?: string | null;
+  /** Yalnız özette gösterilen kalem; kayıtlı faiz sayılmaz. */
+  isVirtual?: boolean;
+  /** Kaleme bağlı, kaynağı yazılı oran çizelgesi (kesir). */
+  rateSchedule?: ClaimBucket['rateSchedule'];
+  /** Farklı para birimindeki ödemelerin bu alacağa çevrim kayıtları. */
+  paymentConversions?: PaymentConversionRow[];
+  /** Kalemin adı; yalnız uyarı metninde kullanılır. */
+  description?: string | null;
   /**
    * TBK100 Interest Accrual Contract v1: ACCRUES/NO_INTEREST/UNKNOWN (Prisma InterestAccrualStatus,
    * string yüzeyi). undefined/null → eski kayıt/backfill-öncesi; UNKNOWN gibi ele alınır (davranış
@@ -88,6 +108,8 @@ export interface CaseInterestFallback {
    * kaynağı açık değilse uyarı üretilir (hesap sürer; tür geçersiz sayılmaz).
    */
   interestTypeSource?: 'REQUEST_EXPLICIT' | 'SYSTEM_DEFAULT' | null;
+  /** Ticari görünen dosyada tür açıkça seçilmemiş (`caseInterestTypeChoiceRequired`): dosya türü kaleme bağlanmaz. */
+  typeChoiceRequired?: boolean;
 }
 
 export type AssemblerDiagnosticCode =
@@ -102,10 +124,6 @@ export type AssemblerDiagnosticCode =
   | 'TAX_WITHOUT_PARENT'
   | 'TAX_TIER_DEFERRED'
   | 'ZERO_OR_NEGATIVE_AMOUNT'
-  /** TBK100 Interest Accrual Contract v1: COST/ANCILLARY/TAX kalemi ACCRUES işaretli ama motor bu
-   *  kategori için henüz faiz hesaplayamıyor — kalem yine sabit-tutar projeksiyonuna eklenir (davranış
-   *  DEĞİŞMEZ), yalnız bu eksiklik sessiz kalmasın diye diagnostic üretilir. */
-  | 'ACCRUAL_ENGINE_UNSUPPORTED'
   /** TBK100 Interest Accrual Contract v1: provenance=ENFORCEMENT_PROCEEDING_DATE ama Case.caseDate de
    *  yok — kaynak değeri hiç mevcut değil (genel MISSING_START_DATE'ten ayrı: burada AÇIK bir kaynak
    *  seçilmiş, yalnız o kaynağın kendisi boş). */
@@ -114,6 +132,10 @@ export type AssemblerDiagnosticCode =
   | 'NO_INTEREST_AUDIT_INCOMPLETE'
   /** K3-L TK-10: politika bekletmeli oluşum kalemi, kendi faiz otoritesi yok (23.7.8) → çözülemeyen. */
   | 'INTEREST_POLICY_HOLD'
+  /** Kayıtlı faiz bitişi başlangıçtan sonra değil; dönem yok → çözülemeyen (sıfır sayılmaz). */
+  | 'INTEREST_END_BEFORE_START'
+  /** Çek / senet / fatura görünen dosyada faiz türü açıkça seçilmemiş; kanuni ya da avans tahmin edilmez → çözülemeyen. */
+  | 'INTEREST_TYPE_CHOICE_REQUIRED'
   /**
    * K3-L KP-2: kalem faiz türünü dosya düzeyinden (YASAL) aldı ama dosya türü açıkça seçilmemiş ya da kaynağı
    * doğrulanamıyor. UYARI — engel değil (hesap sürer; tür geçersiz sayılmaz, değiştirilmez).
@@ -127,16 +149,31 @@ export interface AssemblerDiagnostic {
 }
 
 /**
- * K3-L D2-b1: kovası üretilemeyen PRINCIPAL kalem. `NON_ACCRUING` = açık faizsizlik beyanı (NO_INTEREST, çelişkisiz);
- * `UNRESOLVED` = faiz ayarı çözülemedi (terminal tanı kodu). Faiz türü alanı TAŞINMAZ; tutar = demandedAmount ?? amount.
+ * K3-L D2-b1: faiz ayarı çözülemediği için kovası üretilemeyen PRINCIPAL kalem (terminal tanı kodu). Faiz türü alanı
+ * TAŞINMAZ; tutar = demandedAmount ?? amount. Denetimi tam faizsizlik beyanı burada değildir: faiz işletmeyen kovadır.
  */
 export interface PrincipalCarryItem {
   claimItemId: string;
   amount: number;
   currency: string;
-  kind: 'NON_ACCRUING' | 'UNRESOLVED';
-  reasonCode: 'NO_INTEREST_DECLARED' | AssemblerDiagnosticCode;
+  kind: 'UNRESOLVED';
+  reasonCode: AssemblerDiagnosticCode | PrincipalStopCode;
 }
+
+/** Kovası kurulduktan SONRA, dosyanın öteki kayıtlarına bakılınca faizi belirsiz kalan asıl alacağın nedeni. */
+export type PrincipalStopCode =
+  | 'RECORDED_INTEREST_FILING_DATE_MISSING'
+  | 'RECORDED_INTEREST_PERIOD_AFTER_FILING'
+  | 'RECORDED_INTEREST_PERIODS_OVERLAP'
+  | 'PAYMENT_BEFORE_FILING_WITH_RECORDED_INTEREST'
+  /** Hesap günü takipten önce ve kayıtlı takip öncesi faiz o güne kadar bitmiyor. */
+  | 'RECORDED_INTEREST_AFTER_AS_OF'
+  /** Masraf / fer'inin günü yazılmamış ve kalem sisteme girilmeden önce ödeme var. */
+  | 'FEE_DAY_MISSING'
+  /** Faiz kesinleşmeden başlatılmış ama başlangıçtan önce ya da o gün kesinleşmiş ilam kaydı yok. */
+  | 'FINALITY_RECORD_MISSING'
+  /** Alacaktan farklı para biriminde ödeme var; ödeme günü kuru ve kaynağı kayıtlı değil. */
+  | 'PAYMENT_CONVERSION_REQUIRED';
 
 export interface ClaimBucketAssemblyResult {
   buckets: ClaimBucket[];
@@ -177,6 +214,9 @@ interface ResolvedInterestConfig {
   interestStartDate?: string | null;
 }
 
+/** Faiz istenmeyen kalemin hiçbir tarihi yoksa sıralama değeri; faiz hesabına girmez. */
+const NO_KNOWN_DATE = '9999-12-31';
+
 const ASSEMBLE_EXCLUDED_STATUSES: ReadonlySet<string> = new Set(['CANCELLED', 'WAIVED']);
 
 /** Principal kovasını ENGELLEYEN (terminal) tanı kodları; INTEREST_TYPE_MIRROR_DRIFT gibi uyarılar hariç. */
@@ -190,6 +230,8 @@ const TERMINAL_PRINCIPAL_CODES: ReadonlySet<AssemblerDiagnosticCode> = new Set<A
   'NO_INTEREST_AUTHORITY_CONFLICT',
   'NO_INTEREST_AUDIT_INCOMPLETE',
   'INTEREST_POLICY_HOLD',
+  'INTEREST_END_BEFORE_START',
+  'INTEREST_TYPE_CHOICE_REQUIRED',
 ]);
 
 /** K3-L D2-b1: kovası üretilmeyen principal → taşınan kayıt (bu kalem için basılan tanılardan). */
@@ -203,9 +245,6 @@ function principalCarryFor(
   const invalidDeclaration =
     terminal.find((d) => d.code === 'NO_INTEREST_AUTHORITY_CONFLICT') ??
     terminal.find((d) => d.code === 'NO_INTEREST_AUDIT_INCOMPLETE');
-  if (item.interestAccrualStatus === 'NO_INTEREST' && !invalidDeclaration) {
-    return { claimItemId: item.id, amount: base, currency: item.currency, kind: 'NON_ACCRUING', reasonCode: 'NO_INTEREST_DECLARED' };
-  }
   return {
     claimItemId: item.id,
     amount: base,
@@ -356,7 +395,6 @@ export function assembleClaimBuckets(
     }
 
     if (cls.category === 'COST' && cls.ancillaryType) {
-      warnIfAccrualEngineUnsupported(item, diagnostics);
       addAncillaryBucketAmount(costs, cls.ancillaryType, base);
       projectionItems.push({
         sourceItemId: item.id,
@@ -370,7 +408,6 @@ export function assembleClaimBuckets(
       continue;
     }
     if (cls.category === 'ANCILLARY' && cls.ancillaryType) {
-      warnIfAccrualEngineUnsupported(item, diagnostics);
       addAncillaryBucketAmount(ancillaries, cls.ancillaryType, base);
       projectionItems.push({
         sourceItemId: item.id,
@@ -385,7 +422,6 @@ export function assembleClaimBuckets(
     }
 
     if (cls.category === 'TAX') {
-      warnIfAccrualEngineUnsupported(item, diagnostics);
       const taxProjection = handleTax(item, base, costs, ancillaries, diagnostics, addAncillaryBucketAmount);
       if (taxProjection) {
         projectionItems.push({
@@ -490,18 +526,16 @@ export function resolvePrincipalInterest(
     const interestTypeCode = resolved.interestTypeCode;
     const startDate = startDateOf(item, resolved, caseInterest) ?? undefined;
     if (!requiresFixedRate(interestTypeCode)) return { ...row, kind: 'VARIABLE', interestTypeCode, startDate };
-    const fixedRate = fixedRateOf(resolved);
+    // Çizelge varsa belgeye takip günündeki sözleşme oranı yazılır
+    const agreed = (item.rateSchedule ?? []).filter((r) => r.kind !== 'DOVIZ_BANKA');
+    const filingDay = caseInterest?.enforcementProceedingDate ?? startDate;
+    const fixedRate = agreed.length > 0
+      ? (filingDay && buildRateLine({ ...row, id: item.id, currency: 'TRY', startDate: filingDay, interestType: interestTypeCode, dayCountBasis: 365, rateSchedule: agreed }, [], filingDay, addDays(filingDay, 1)).pieces[0]?.annualRate) || null
+      : fixedRateOf(resolved);
     return fixedRate == null
       ? { ...row, kind: 'UNRESOLVED', interestTypeCode, reasonCode: 'FIXED_RATE_REQUIRED' }
       : { ...row, kind: 'FIXED', interestTypeCode, fixedRate, startDate };
   });
-}
-
-/** TBK100 Interest Accrual Contract v1: COST/ANCILLARY/TAX + ACCRUES → motor desteği yok, sessiz kalma. */
-function warnIfAccrualEngineUnsupported(item: ClaimItemInput, diagnostics: AssemblerDiagnostic[]): void {
-  if (item.interestAccrualStatus === 'ACCRUES') {
-    diagnostics.push({ code: 'ACCRUAL_ENGINE_UNSUPPORTED', claimItemId: item.id, detail: item.itemType });
-  }
 }
 
 function handleTax(
@@ -539,13 +573,26 @@ function buildPrincipalBucket(
   diagnostics: AssemblerDiagnostic[],
 ): ClaimBucket | null {
   // PR-A3 precedence: explicit NO_INTEREST bütün type fallback'lerinden önce gelir.
-  if (suppressExplicitNoInterest(item, diagnostics)) {
+  if (item.interestAccrualStatus === 'NO_INTEREST') {
+    const before = diagnostics.length;
+    suppressExplicitNoInterest(item, diagnostics);
     // K3-L TK-9: denetimi eksik beyan bilinen sıfır sayılmaz (PR-A0 A2) — çözülemeyen olarak taşınır
     const missing = missingNoInterestAudit(item);
     if (missing.length > 0) {
       diagnostics.push({ code: 'NO_INTEREST_AUDIT_INCOMPLETE', claimItemId: item.id, detail: `missing=${missing.join(',')}` });
     }
-    return null;
+    if (diagnostics.length > before) return null;
+    // Geçerli beyan: tutar bakiyeye ve mahsuba girer, faiz işlemez. `interestType` alan zorunlu olduğu için yazılır;
+    // `nonAccruing` kovada oran aranmaz ve tür gösterilmez.
+    return {
+      id: item.id,
+      amount: base,
+      currency: item.currency as ClaimBucket['currency'],
+      startDate: item.dueDate ?? item.issueDate ?? ctx.caseInterest?.enforcementProceedingDate ?? NO_KNOWN_DATE,
+      interestType: InterestTypeCode.LEGAL_3095,
+      dayCountBasis: INTEREST_DAY_RULE.dayCountBasis,
+      nonAccruing: 'NO_INTEREST_DECLARED',
+    };
   }
 
   // K3-L TK-10: politika bekletmeli oluşum kalemi kendi faiz otoritesi olmadan dosya/kademe yedeklerinden faiz ALMAZ
@@ -574,6 +621,14 @@ function buildPrincipalBucket(
     );
     return null;
   }
+  if (item.interestEndDate && item.interestEndDate <= resolvedStartDate) {
+    diagnostics.push({
+      code: 'INTEREST_END_BEFORE_START',
+      claimItemId: item.id,
+      detail: `start=${resolvedStartDate};end=${item.interestEndDate}`,
+    });
+    return null;
+  }
 
   const bucket: ClaimBucket = {
     id: item.id,
@@ -581,7 +636,9 @@ function buildPrincipalBucket(
     currency: item.currency as ClaimBucket['currency'],
     startDate: resolvedStartDate,
     interestType: code,
-    dayCountBasis: 365,
+    dayCountBasis: INTEREST_DAY_RULE.dayCountBasis,
+    ...(item.interestEndDate ? { endDate: item.interestEndDate } : {}),
+    ...(item.rateSchedule?.length ? { rateSchedule: item.rateSchedule } : {}),
   };
 
   // E-G2b WIRING: requiresFixedRate ise interestRate(%) → fixedRate(0-1)
@@ -589,8 +646,8 @@ function buildPrincipalBucket(
     const fixedRate = fixedRateOf(resolved);
     if (fixedRate != null) {
       bucket.fixedRate = fixedRate;
-    } else {
-      // Eksik, sıfır, negatif veya sonlu olmayan persisted yüzde fail-closed olur.
+    } else if (!hasContractSchedule(item.rateSchedule)) {
+      // Çizelge yoksa eksik, sıfır, negatif veya sonlu olmayan persisted yüzde fail-closed olur.
       diagnostics.push({ code: 'FIXED_RATE_REQUIRED', claimItemId: item.id, detail: code });
       return null;
     }
@@ -625,9 +682,8 @@ function resolveInterestConfig(
   // kaynağıdır. Kademe 3'ün case-tarihini SESSİZCE item-tarihinin üzerine yazmasını önlemek için
   // ayrı, adlandırılmış bir kademe olarak eklendi (mevcut atomik-kaynak modeli bozulmadı).
   if (item.interestStartDate != null && ctx.caseInterest?.interestType) {
-    const caseCode = resolveCaseCompatibilityType(ctx.caseInterest.interestType, item.id, diagnostics);
+    const caseCode = resolveCaseCompatibilityType(ctx.caseInterest, item, diagnostics);
     if (!caseCode) return null;
-    noteUnconfirmedCaseInterestType(item, ctx.caseInterest, diagnostics);
     return {
       interestTypeCode: caseCode,
       interestRate: item.interestRate ?? null,
@@ -651,9 +707,8 @@ function resolveInterestConfig(
 
   // 3) Case-level fallback (yalnız tür + başlangıç; rate YOK)
   if (ctx.caseInterest?.interestType) {
-    const caseCode = resolveCaseCompatibilityType(ctx.caseInterest.interestType, item.id, diagnostics);
+    const caseCode = resolveCaseCompatibilityType(ctx.caseInterest, item, diagnostics);
     if (!caseCode) return null;
-    noteUnconfirmedCaseInterestType(item, ctx.caseInterest, diagnostics);
     return {
       interestTypeCode: caseCode,
       interestRate: null,
@@ -734,15 +789,22 @@ function resolveOwnInterestConfig(
 }
 
 function resolveCaseCompatibilityType(
-  legacyType: string,
-  claimItemId: string,
+  caseInterest: CaseInterestFallback,
+  item: ClaimItemInput,
   diagnostics: AssemblerDiagnostic[],
 ): InterestTypeCode | null {
+  const legacyType = caseInterest.interestType ?? '';
+  if (caseInterest.typeChoiceRequired) {
+    diagnostics.push({ code: 'INTEREST_TYPE_CHOICE_REQUIRED', claimItemId: item.id, detail: `caseInterestType=${legacyType}` });
+    return null;
+  }
   try {
-    return mapInterestTypeString(legacyType);
+    const code = mapInterestTypeString(legacyType);
+    noteUnconfirmedCaseInterestType(item, caseInterest, diagnostics);
+    return code;
   } catch (error) {
     if (error instanceof UnsupportedInterestTypeError) {
-      diagnostics.push({ code: 'UNSUPPORTED_INTEREST_TYPE', claimItemId, detail: legacyType });
+      diagnostics.push({ code: 'UNSUPPORTED_INTEREST_TYPE', claimItemId: item.id, detail: legacyType });
       return null;
     }
     throw error;

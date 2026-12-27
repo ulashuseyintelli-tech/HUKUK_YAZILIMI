@@ -5,6 +5,7 @@ import {
   IsEnum,
   IsBoolean,
   IsDateString,
+  IsIn,
   IsArray,
   ValidateNested,
 } from 'class-validator';
@@ -12,6 +13,7 @@ import { Type } from 'class-transformer';
 import { InterestTypeCode } from '@prisma/client';
 import type { ClaimSummaryCurrencyStatus, ClaimSummaryTotals } from '../claim-summary-currency';
 import { AttorneyFeeBasis } from '../attorney-fee-basis';
+import { CLAIM_RATE_KINDS, type ClaimRateKind } from '../../interest-engine/calc-prep/claim-rate-records';
 import { IsClaimDescription } from '../claim-description.validator';
 
 export { AttorneyFeeBasis };
@@ -182,6 +184,45 @@ export class CreateClaimItemDto {
   sortOrder?: number;
 }
 
+// Oran çizelgesi satırı (kurallar: interest-engine/calc-prep/claim-rate-records.ts)
+export class ClaimRateRowDto {
+  @IsIn(CLAIM_RATE_KINDS)
+  kind: ClaimRateKind;
+
+  @IsDateString()
+  validFrom: string;
+
+  @IsOptional()
+  @IsDateString()
+  validTo?: string | null;
+
+  /** Yıllık yüzde: 24 = %24 */
+  @IsNumber()
+  annualRatePercent: number;
+
+  @IsString()
+  sourceReference: string;
+}
+
+// Farklı para birimindeki ödemenin ödeme günü kuru
+export class PaymentConversionDto {
+  @IsString()
+  paymentId: string;
+
+  @IsString()
+  paymentCurrency: string;
+
+  @IsDateString()
+  rateDate: string;
+
+  /** Yabancı paranın bir biriminin TL karşılığı. */
+  @IsNumber()
+  rate: number;
+
+  @IsString()
+  sourceReference: string;
+}
+
 // Alacak Kalemi Güncelleme DTO
 export class UpdateClaimItemDto {
   @IsOptional()
@@ -233,6 +274,20 @@ export class UpdateClaimItemDto {
   @IsOptional()
   @IsEnum(AttorneyFeeBasis)
   attorneyFeeBasis?: AttorneyFeeBasis | null;
+
+  // Kaynağı yazılı oran çizelgesi; gönderilen liste kayıtlı çizelgenin yerine geçer, boş liste kaldırır. Onaya gider.
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ClaimRateRowDto)
+  interestRateSchedule?: ClaimRateRowDto[];
+
+  // Alacaktan farklı para birimindeki ödemenin ödeme günü kuru; aynı kurallar.
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => PaymentConversionDto)
+  paymentConversions?: PaymentConversionDto[];
 
   @IsOptional()
   @IsString()

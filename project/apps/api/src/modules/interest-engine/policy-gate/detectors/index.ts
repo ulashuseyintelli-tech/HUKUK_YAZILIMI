@@ -209,7 +209,7 @@ export function detectExcessiveRate(
       code: InterestEngineErrorCode.E_EXCESSIVE_RATE,
       severity: 'WARNING',
       message: `Sözleşmesel faiz (%${(contractRate * 100).toFixed(2)}) yasal faizin ${ratio.toFixed(1)} katı`,
-      suggestion: 'Yargıtay içtihatlarına göre aşırı yüksek faiz indirilebilir',
+      suggestion: 'TBK m.88 ve m.120 sınırlarını ve ticari iş istisnasını kontrol edin; oran kendiliğinden düşürülmez',
       evidence: { contractRate, legalRate, ratio },
     },
   };

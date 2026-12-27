@@ -86,8 +86,9 @@ describe('interest-type-bridge (E-G1)', () => {
       );
     });
 
-    it('TEMERRUT → TTK_1530', () => {
-      expect(mapInterestType(PrismaInterestType.TEMERRUT)).toBe(InterestTypeCode.TTK_1530);
+    it('TEMERRUT → throw: temerrüt bir oran türü değildir, TTK 1530 varsayılmaz (K-10)', () => {
+      expect(() => mapInterestType(PrismaInterestType.TEMERRUT)).toThrow(UnsupportedInterestTypeError);
+      expect(tryMapInterestType(PrismaInterestType.TEMERRUT).ok).toBe(false);
     });
 
     it('SABIT → COMMERCIAL_FIXED (sabit ORAN; sabit tutar değil)', () => {
@@ -118,7 +119,7 @@ describe('interest-type-bridge (E-G1)', () => {
       // Her değer ya map'lenir ya da bilinçli throw eder — silent default yoktur.
       for (const v of values) {
         const r = tryMapInterestType(v);
-        if (v === 'YOKSUN') {
+        if (v === 'YOKSUN' || v === 'TEMERRUT') {
           expect(r.ok).toBe(false);
         } else {
           expect(r.ok).toBe(true);

@@ -601,7 +601,8 @@ describe('ExpenseRequestService - Property Tests', () => {
       it.each([['GENERAL_EXECUTION', 'LEGAL_3095'], ['CHECK', 'COMMERCIAL_AVANS_3095_2_2'], ['BOND', 'COMMERCIAL_AVANS_3095_2_2']])(
         '%s dosyasında %s oranı kiracının tablosundan istenir; peşin harç o faizle hesaplanır',
         async (type, interestType) => {
-          mockPrismaService.case.findFirst.mockResolvedValue(overdue(type));
+          // Kambiyo dosyasında tür açıkça seçilmiştir; seçilmemişse aşağıdaki sınamadaki gibi durulur (K-09)
+          mockPrismaService.case.findFirst.mockResolvedValue({ ...overdue(type), ...(type === 'GENERAL_EXECUTION' ? {} : { interestType: 'TICARI' }) });
           mockPrismaService.claimItem = { findMany: jest.fn().mockResolvedValue([]) };
           mockPrismaService.expenseRequest.findFirst.mockResolvedValue(null);
           mockPrismaService.expenseRequest.create.mockResolvedValue({ ...mockExpenseRequest, id: 'faiz-1' });
@@ -618,6 +619,18 @@ describe('ExpenseRequestService - Property Tests', () => {
           expect(Number(pesin.suggestedAmount)).toBeCloseTo((base + 2822) * 0.005, 2);
         },
       );
+
+      it.each(['CHECK', 'BOND'])('%s dosyasında faiz türü seçilmemişse oran tahmin edilmez; hiçbir kayıt yazılmaz', async (type) => {
+        mockPrismaService.case.findFirst.mockResolvedValue(overdue(type));
+        mockPrismaService.claimItem = { findMany: jest.fn().mockResolvedValue([]) };
+        mockPrismaService.expenseRequest.findFirst.mockResolvedValue(null);
+
+        const error = await service.createOpeningExpenseSet('case-1', 'tenant-1', 'user-1').catch((caught) => caught);
+
+        expect(error.getStatus()).toBe(409);
+        expect(error.getResponse()).toMatchObject({ code: 'INTEREST_RATE_UNAVAILABLE', reason: 'INTEREST_UNRESOLVED' });
+        expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
+      });
 
       describe('kalemin faiz ayarı takip belgesiyle aynı çözülür', () => {
         const period = { startDate: '2026-07-01T00:00:00.000Z', endDate: '2026-08-10T00:00:00.000Z' };

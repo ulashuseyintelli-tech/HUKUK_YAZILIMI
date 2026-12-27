@@ -1,5 +1,5 @@
 /**
- * Büronun oran tablosu (`rate_schedule`): okuma yöntemleri + TEK yazma yolu.
+ * Büronun oran tablosunun (`rate_schedule`) TEK yazma yolu. Hesap okumaları RateProviderService'tedir.
  *
  * Yazma kuralı: satır yalnız doğrulanmış ve kapalı dönemle eklenir, var olan doğrulanmış dönemle çakışamaz ve her yazma aynı
  * işlemde `rate_schedule_history`ye geçer. Kayıtlı satırın oranı ve dönemi hiçbir yolda değişmez; yanlış satır yalnız
@@ -10,11 +10,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import { InterestTypeCode, RateSourceType, RateEntry, RateQueryResult } from './types';
-import { readRatesForPeriod, readUsableRates, type StoredRateRow } from './rates/rate-schedule-reader';
-import { addIsoDays, RATE_STATUS, uncoveredPeriods } from './rates/rate-selection';
+import { InterestTypeCode, RateSourceType } from './types';
+import { readUsableRates } from './rates/rate-schedule-reader';
+import { RATE_STATUS } from './rates/rate-selection';
 import { generateRateEntryHash } from './rates/rate-version-hash';
-import { turkeyToday } from '../../common/turkey-calendar';
 
 export interface VerifiedRateInput {
   interestType: InterestTypeCode;
@@ -80,33 +79,6 @@ export class RateScheduleService {
   private readonly logger = new Logger(RateScheduleService.name);
 
   constructor(private readonly prisma: PrismaService) {}
-
-  async getRatesForPeriod(interestType: InterestTypeCode, startDate: string, endDate: string, tenantId: string): Promise<RateQueryResult> {
-    const rates = await readRatesForPeriod(this.prisma, tenantId, interestType, startDate, endDate);
-    const gaps = uncoveredPeriods(startDate, addIsoDays(endDate, 1), rates);
-    return { rates: rates.map(toRateEntry), hasGaps: gaps.length > 0, gaps };
-  }
-
-  /** Bugün (Türkiye takvimi) geçerli oran. Çağıran: PolicyGateService → sözleşme faizi uyarısı. */
-  async getCurrentRate(interestType: InterestTypeCode, tenantId: string): Promise<RateEntry | null> {
-    return this.getRateAtDate(interestType, turkeyToday(), tenantId);
-  }
-
-  async getRateAtDate(interestType: InterestTypeCode, date: string, tenantId: string): Promise<RateEntry | null> {
-    const [rate] = await readRatesForPeriod(this.prisma, tenantId, interestType, date, date);
-    return rate ? toRateEntry(rate) : null;
-  }
-
-  /** Dönemin (iki uç dahil) her günü oranla kapsanıyor mu? Çağıran: PolicyGateService. */
-  async checkRateCoverage(
-    interestType: InterestTypeCode,
-    startDate: string,
-    endDate: string,
-    tenantId: string,
-  ): Promise<{ covered: boolean; gaps: { from: string; to: string }[]; rateCount: number }> {
-    const { rates, gaps = [] } = await this.getRatesForPeriod(interestType, startDate, endDate, tenantId);
-    return { covered: gaps.length === 0, gaps, rateCount: rates.length };
-  }
 
   /**
    * Doğrulanmış yeni satır. Var olan doğrulanmış dönemle tek gün bile çakışırsa reddedilir; eski satır kapatılmaz.
@@ -205,16 +177,3 @@ export interface StoredRateRef {
   validFrom: string;
   validTo: string;
 }
-
-const toRateEntry = (r: StoredRateRow): RateEntry => ({
-  id: r.id,
-  interestType: r.interestType as InterestTypeCode,
-  validFrom: r.validFrom,
-  validTo: r.validTo,
-  annualRate: r.annualRate,
-  source: r.source as RateSourceType,
-  sourceReference: r.sourceRef ?? undefined,
-  versionHash: r.versionHash,
-  createdAt: r.createdAt,
-  createdBy: r.createdBy ?? undefined,
-});

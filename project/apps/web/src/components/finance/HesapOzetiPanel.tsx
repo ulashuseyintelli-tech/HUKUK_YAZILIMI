@@ -790,7 +790,7 @@ export function TahsilatGosterimiPanel({
       {children}
       {gosterim.masrafFeriUyarisi && (
         <div data-testid="tahsilat-masraf-feri-uyarisi" className="py-0.5 text-[10px] text-amber-700">
-          Dosyada masraf/fer&apos;i var; bu hesap henüz masraf ve fer&apos;iyi mahsuba almadığı için borca uygulanmayan tutarın bir kısmı masraf/fer&apos;iye ait olabilir.
+          Ödenmemiş masraf/fer&apos;i var; ödeme gününde henüz doğmamış masrafa mahsup yapılmaz. Borca uygulanmayan tutar için masraf tarihlerini denetleyin.
         </div>
       )}
       {gosterim.hesapTarihindenSonra > 0 && (

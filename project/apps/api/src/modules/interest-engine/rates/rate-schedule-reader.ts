@@ -63,7 +63,7 @@ export async function readUsableRates(db: RateReader, officeId: string, interest
  * [startDate, endDate] döneminin (iki uç dahil) en az bir gününde geçerli olan satırlar. Süresi dolmuş yeni satırın ardından
  * eski satır geçerli sayılmaz; bu yüzden bitişe göre süzme veritabanında değil, seçim kuralından SONRA yapılır.
  *
- * <remarks>Çağrıldığı yerler: RateProviderService.fetchRatesFromPrisma(), RateScheduleService (okuma yöntemleri).</remarks>
+ * <remarks>Çağrıldığı yerler: RateProviderService.fetchRatesFromPrisma().</remarks>
  */
 export async function readRatesForPeriod(
   db: RateReader, officeId: string, interestType: string, startDate: string, endDate: string,

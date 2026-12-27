@@ -11,8 +11,9 @@
 
 import { RateEntry } from '../rates/rate-entry.entity';
 import { SameDayPaymentRule } from '../types/common.types';
-import { addIsoDays, rateRowOn } from '../rates/rate-selection';
-import { adjustEndDateForPayment } from './day-count-calculator';
+import { INTEREST_DAY_RULE } from '../calc-prep/day-rule';
+import { rateRowOn } from '../rates/rate-selection';
+import { addDays, adjustEndDateForPayment } from './day-count-calculator';
 
 export interface TimelineOptions {
   enforcementDate?: string;
@@ -52,17 +53,16 @@ export function generateTimeline(
     if (rate.validFrom > startDate && rate.validFrom <= endDate) {
       dates.add(rate.validFrom);
     }
-    // Süresi biten satır, ardından yeni satır başlamıyorsa dilimi orada keser; oran bitişinden sonraya uzatılmaz.
-    const dayAfter = rate.validTo ? addIsoDays(rate.validTo, 1) : null;
-    if (dayAfter && dayAfter > startDate && dayAfter < endDate
-      && !rates.some((next) => next.validFrom > rate.validFrom && next.validFrom <= dayAfter)) {
-      dates.add(dayAfter);
+    // Kapanışı yazılı satır son gününün ertesinde biter; kalan günler bu orana sayılmaz
+    if (rate.validTo) {
+      const next = addDays(rate.validTo, 1);
+      if (next > startDate && next < endDate) dates.add(next);
     }
   }
 
   // 4. Add payment dates if provided
   if (options.paymentDates) {
-    const rule = options.sameDayPaymentRule || SameDayPaymentRule.END_OF_DAY;
+    const rule = options.sameDayPaymentRule || INTEREST_DAY_RULE.sameDayPaymentRule;
     
     for (const paymentDate of options.paymentDates) {
       if (paymentDate > startDate && paymentDate < endDate) {

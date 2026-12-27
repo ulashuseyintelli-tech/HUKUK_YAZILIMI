@@ -9,9 +9,9 @@
  * <remarks>
  * Çağrıldığı yerler:
  * - rate-schedule-reader.ts → rate_schedule okuyan bütün yollar
- * - segments/timeline-generator findRateForDate() → faiz dilimleri
- * - calc-prep/rate-coverage findRateCoverageGaps() → hesap öncesi kapsama kapısı
- * - CoverageMapBuilder.build() → politika kapısının kapsama haritası
+ * - calc-prep/rate-coverage buildRateLine() → faiz dilimleri, hesap öncesi kapsama kapısı, politika kapısının haritası
+ * - calc-prep/rate-warnings → oran karşılaştırma uyarıları
+ * - CoverageMapBuilder.build() → tek dönemlik kapsama haritası
  * </remarks>
  */
 
@@ -21,7 +21,7 @@ export interface RatePeriod {
   /** ISO gün, dahil. */
   validFrom: string;
   /** ISO gün, dahil. null yalnız kayıt dışı (bellekteki) girdide kabul edilir. */
-  validTo: string | null;
+  validTo?: string | null;
 }
 
 /** [from, to] aralığında kapsanmayan dönem; iki uç da dahil. */
