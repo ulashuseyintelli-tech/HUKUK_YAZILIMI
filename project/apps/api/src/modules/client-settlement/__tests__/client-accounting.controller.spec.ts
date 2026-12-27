@@ -32,6 +32,7 @@ describe('ClientAccountingController', () => {
     // Mali izin (soru 17-B): özeti isteyen kişi yalnız bu müvekkile izinlidir.
     const prisma = {
       permissionGrant: fakeFinanceGrants({ tenantId: 'tenant-1', views: { 'user-1': ['client-1'] } }),
+      $queryRaw: jest.fn().mockResolvedValue([]), // bağı silinmiş pay yok
       // Taklit büro: dosyaların tek müvekkili client-1. Mali izin süzgeci, izinli müvekkiller arasında onu arar.
       case: { count: jest.fn(async ({ where }: { where: object }) => (JSON.stringify(where).includes('"every"') && !JSON.stringify(where).includes('"client-1"') ? 0 : 1)) },
     };

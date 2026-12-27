@@ -10,6 +10,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { buildScopeApp, CASE_NOT_FOUND, expectHiddenResponse, scopeFlag } from '../../../../test/p3-scope-world';
+import { revokeClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseBalanceModule } from '../../case-balance/case-balance.module';
 import { CASE_VIEW_ALL_KEY } from '../../case/case-view-scope';
@@ -272,6 +273,7 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
     const [bare, other] = [await emptyCase('BOS', null), await emptyCase('OTEKI', second.id)];
     try {
       const { adminNone: none, adminGranted: partial } = actors;
+      for (const user of [none, partial]) await revokeClientFinance(db, w.tenantId, user); // ortak kurulumun izni bu ölçümde yok
       const full = (await mk('admin-full', 'ADMIN', [CASE_VIEW_ALL_KEY, EXPENSE_VIEW_ALL_KEY])).userId;
       for (const [user, client] of [[partial, w.clientId], [full, w.clientId], [full, second.id]]) await grant(user, client);
       const before = [await remove(none), await remove(partial), await remove(full)];

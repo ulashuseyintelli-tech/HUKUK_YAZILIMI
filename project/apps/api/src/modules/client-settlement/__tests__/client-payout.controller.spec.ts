@@ -20,6 +20,7 @@ function buildController() {
   // Mali izin (soru 17-B): çağıran yalnız cl-A'ya izinlidir; case1 onun, case-gizli başka müvekkilin dosyasıdır.
   const prisma = {
     permissionGrant: fakeFinanceGrants({ tenantId: 't1', views: { u1: ['cl-A'] } }),
+    $queryRaw: jest.fn().mockResolvedValue([]), // bağı silinmiş pay yok
     // Taklit büro: dosyaların tek müvekkili cl-A. Mali izin süzgeci, izinli müvekkiller arasında onu arar.
     case: {
       count: jest.fn(async ({ where }: { where: object }) => (JSON.stringify(where).includes('"every"') && !JSON.stringify(where).includes('"cl-A"') ? 0 : 1)),

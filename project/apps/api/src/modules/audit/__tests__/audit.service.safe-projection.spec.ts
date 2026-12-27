@@ -8,6 +8,7 @@ import { AuditController } from '../audit.controller';
  */
 const financeDb = (tenantId: string, userId: string) => ({
   permissionGrant: fakeFinanceGrants({ tenantId, views: { [userId]: ['client-1'] } }),
+  $queryRaw: jest.fn().mockResolvedValue([]), // bağı silinmiş pay yok
   client: { count: jest.fn(async ({ where }: { where: { id: { notIn: string[] } } }) => (where.id.notIn.includes('client-1') ? 0 : 1)) },
 });
 

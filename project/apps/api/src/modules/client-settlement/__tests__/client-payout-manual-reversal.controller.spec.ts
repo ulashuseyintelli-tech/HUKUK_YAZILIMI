@@ -11,7 +11,7 @@ describe('ClientPayoutManualReversalController', () => {
       list: jest.fn().mockResolvedValue({ items: [], page: 1, limit: 50, total: 0 }),
       detail: jest.fn().mockResolvedValue({ id: 'mr-1', status: 'OPEN' }),
     } as any;
-    const prisma = { permissionGrant: fakeFinanceGrants({ tenantId: 'tenant-from-jwt', views: { 'actor-from-jwt': ['client-1'] } }) } as any;
+    const prisma = { $queryRaw: jest.fn().mockResolvedValue([]), permissionGrant: fakeFinanceGrants({ tenantId: 'tenant-from-jwt', views: { 'actor-from-jwt': ['client-1'] } }) } as any;
     return { service, readService, controller: new ClientPayoutManualReversalController(service, readService, undefined, prisma) };
   }
 

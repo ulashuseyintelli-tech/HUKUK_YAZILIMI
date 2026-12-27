@@ -130,7 +130,7 @@ describe('yazma kapsamı — bayrak kapalıyken yalnız mali izin aranır, servi
   const countCases = jest.fn(async () => 1);
   const grants = fakeFinanceGrants({ tenantId: 'tenant-1', views: { 'user-1': ['muvekkil-1'] } });
   const service = new ExpenseRequestService(
-    { expenseRequest: { findFirst: findRequest }, case: { findFirst: findCase, count: countCases }, permissionGrant: grants } as never,
+    { expenseRequest: { findFirst: findRequest }, case: { findFirst: findCase, count: countCases }, permissionGrant: grants, $queryRaw: jest.fn(async () => []) } as never,
     {} as never, {} as never, {} as never, {} as never, {} as never,
   );
   const saved = [EXPENSE_VIEW_SCOPE_FLAG, CASE_VIEW_SCOPE_FLAG].map((name) => [name, process.env[name]] as const);
