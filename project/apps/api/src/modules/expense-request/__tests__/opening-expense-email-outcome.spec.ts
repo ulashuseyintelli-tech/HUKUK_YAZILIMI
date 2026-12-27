@@ -32,6 +32,7 @@ describe('açılış masraf e-postası sonucu — saf karar', () => {
     ['account-holder-missing', 'PAYMENT_ACCOUNT_HOLDER_MISSING'],
     ['items-missing', 'REQUEST_ITEMS_INVALID'],
     ['non-positive-amount', 'REQUEST_ITEMS_INVALID'],
+    ['package-request', 'PACKAGE_REQUEST_SEND_DISABLED'],
   ])('kapalı kapı kaydı %s → %s', (outcome, reasonCode) => {
     expect(openingExpenseEmailReasonOfAuditDetails({ via: 'dispatcher', outcome })).toBe(reasonCode);
   });

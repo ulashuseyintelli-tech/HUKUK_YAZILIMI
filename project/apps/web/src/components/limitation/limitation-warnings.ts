@@ -78,26 +78,50 @@ export function limitationWarningIdsOf(items: readonly unknown[]): string[] {
 export const LIMITATION_LINK_FAILED =
   "Dosya oluşturuldu; ancak zamanaşımı uyarısı dosyaya kaydedilemedi ve takip görevi açılmadı. Uyarıyı ayrıca takip edin.";
 
+const WARNING_NOT_FOUND = "Zamanaşımı uyarısı bulunamadı";
+
+/** Sunucu listede kullanıcının olmayan bir uyarı buldu: hiçbir kayıt yazılmadı, yeniden istemek çift kayıt doğurmaz. */
+const refusedByForeignWarning = (error: unknown): boolean => {
+  const { status, message } = (error ?? {}) as { status?: number; message?: string };
+  return status === 404 && message === WARNING_NOT_FOUND;
+};
+
 /**
  * Dosya oluştuktan sonra çağrılır; hata dosyanın açılmasını geri almaz, kullanıcıya söylenecek metni döndürür. Denetlenmemiş
- * kalem ve sunucunun bulamadığı uyarının kalemi "denetlenemedi" olarak dosyaya yazılır, takip görevi açılır.
+ * kalem "denetlenemedi" olarak dosyaya yazılır, takip görevi açılır.
+ *
+ * Sunucu, listede kullanıcının olmayan tek uyarı varsa hiçbirini bağlamaz (owner kararı 27.12.2026, soru 4, satır 87). Hangisinin
+ * yabancı olduğu söylenmediği için bütün uyarılar yeni kimlikle yeniden hesaplatılır ve bir kez daha bağlanır; böylece öteki kalemlerin
+ * takip görevi de açılır. Başka hatada kendiliğinden yeniden denenmez.
  */
 export async function linkLimitationWarnings(caseId: string, items: readonly unknown[]): Promise<string | null> {
   const warningIds = limitationWarningIdsOf(items);
-  const send = async (ids: string[], inputs: LimitationCheckInput[]) => {
-    const unchecked = inputs.map((input) => ({ warningId: newLimitationWarningId(), ...input }));
-    return (await api.post<{ missing?: string[] }>(`/limitation-engine/cases/${caseId}/warnings`, { warningIds: ids, ...(unchecked.length ? { unchecked } : {}) })).data?.missing ?? [];
-  };
   const unchecked = items.map(uncheckedLimitationInput).filter((input): input is LimitationCheckInput => !!input);
   if (warningIds.length === 0 && unchecked.length === 0) return null;
+  const send = (ids: string[], inputs: LimitationCheckInput[]) => api.post(`/limitation-engine/cases/${caseId}/warnings`, {
+    warningIds: ids, ...(inputs.length ? { unchecked: inputs.map((input) => ({ warningId: newLimitationWarningId(), ...input })) } : {}),
+  });
+  const notes: string[] = [];
   try {
-    const missing = await send(warningIds, unchecked);
-    const lost = items.filter((item) => missing.includes((item as LimitationItem | null)?.limitationWarning?.id ?? ""))
-      .map(limitationCheckInputOf).filter((input): input is LimitationCheckInput => !!input);
-    if (missing.length && (lost.length === 0 || (await send([], lost)).length)) return LIMITATION_LINK_FAILED;
-    const count = unchecked.length + lost.length;
-    return count ? `Dosya oluşturuldu. ${count} alacak kaleminin zamanaşımı denetlenemedi; bu kalemler dosyaya "denetlenemedi" olarak yazıldı ve takip görevi açıldı.` : null;
+    try {
+      await send(warningIds, unchecked);
+    } catch (error) {
+      if (warningIds.length === 0 || !refusedByForeignWarning(error)) return LIMITATION_LINK_FAILED;
+      const renewed: string[] = [];
+      for (const id of warningIds) {
+        const input = limitationCheckInputOf(items.find((item) => (item as LimitationItem | null)?.limitationWarning?.id === id));
+        if (!input) return LIMITATION_LINK_FAILED;
+        const warningId = newLimitationWarningId();
+        const recorded = await createLimitationWarning(warningId, input).then((state) => state.recorded, () => false);
+        if (recorded) renewed.push(warningId);
+        else unchecked.push(input);
+      }
+      await send(renewed, unchecked);
+      if (renewed.length) notes.push('Zamanaşımı uyarıları dosyaya yeniden kaydedildi ve takip görevi açıldı; daha önce verdiğiniz "gördüm" yanıtını dosya sayfasında yeniden verin.');
+    }
   } catch {
     return LIMITATION_LINK_FAILED;
   }
+  if (unchecked.length) notes.push(`${unchecked.length} alacak kaleminin zamanaşımı denetlenemedi; bu kalemler dosyaya "denetlenemedi" olarak yazıldı ve takip görevi açıldı.`);
+  return notes.length ? `Dosya oluşturuldu. ${notes.join(" ")}` : null;
 }

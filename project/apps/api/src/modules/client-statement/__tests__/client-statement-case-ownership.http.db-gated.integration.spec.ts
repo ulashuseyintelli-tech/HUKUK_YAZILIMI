@@ -14,7 +14,7 @@ import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseBalanceModule } from '../../case-balance/case-balance.module';
 import { ClientSettlementModule } from '../../client-settlement/client-settlement.module';
 import { chargeInterestFromCollection,
-  cleanupRemainingWorld, createRemainingWorld, createWorldUser, offsetDto, RemainingWorld, seedApprovedReimbursement, numberTrace,
+  cleanupRemainingWorld, createRemainingWorld, createWorldUser, offsetDto, RemainingWorld, seedApprovedReimbursement,
 } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
 import { ClientStatementModule } from '../client-statement.module';
@@ -49,7 +49,7 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
   let db: PrismaClient;
   let app: INestApplication;
   let w: RemainingWorld;
-  /** Ortak alacaklı B: müvekkil, dosya bağı ve 777,00 tutarında kendi masraf talebi. */
+  /** Ortak alacaklı B: müvekkil, dosya bağı ve 777,43 tutarında kendi masraf talebi (kimlik ya da saatte rastlanmayacak tutar). */
   let b: { clientId: string; caseClientId: string; requestId: string };
   const http = scopeHttp(() => app);
 
@@ -84,9 +84,9 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     const caseClientId = (await db.caseClient.create({ data: { caseId: w.caseId, clientId, role: 'ORTAK_ALACAKLI' } })).id;
     const requestId = (await db.expenseRequest.create({
       data: {
-        tenantId: w.tenantId, caseId: w.caseId, clientId, createdById: w.adminId, totalAmount: new Prisma.Decimal(777), paidTotal: new Prisma.Decimal(0),
+        tenantId: w.tenantId, caseId: w.caseId, clientId, createdById: w.adminId, totalAmount: new Prisma.Decimal(777.43), paidTotal: new Prisma.Decimal(0),
         currency, status: 'SENT', expenseApprovalStatus: 'APPROVED', createdAt: at('2026-10-04T09:00:00Z'),
-        requestItems: { create: [{ itemCode: 'SENTETIK_KALEM', label: B_ITEM, suggestedAmount: 777, finalAmount: 777, sortOrder: 0 }] },
+        requestItems: { create: [{ itemCode: 'SENTETIK_KALEM', label: B_ITEM, suggestedAmount: 777.43, finalAmount: 777.43, sortOrder: 0 }] },
       } as never,
     })).id;
     b = { clientId, caseClientId, requestId };
@@ -124,14 +124,13 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
   };
   const balances = (s: Statement) => [Number(s.openingBalance), Number(s.closingBalance)];
   const rows = (s: Statement) => s.lines.map((l) => [l.lineDate.slice(0, 10), l.refType, l.lineType, Number(l.debit), Number(l.credit)]);
-  /** A'nın çıktısında B'ye ait hiçbir iz yok: kalem adı, talep tutarı, ad, kimlikler. */
+  /**
+   * A'nın çıktısında B'ye ait hiçbir iz yok: kalem adı, talep tutarı, ad, kimlikler. Yanıtın BÜTÜN metninde (saatler dahil) aranır
+   * (owner kararı 27.12.2026, soru 4, satır 88): rastlantı aramayı daraltarak değil, ayırt edici tutarla önlenir.
+   */
   const expectNoTraceOfB = (body: unknown, extra: string[] = []) => {
-    // Üretim saati iz değildir: saniyesi rastlantıyla aranan tutara eşit olabilir ("22:54:45.508Z").
-    const text = JSON.stringify(body).replace(/"createdAt":"[^"]*"/g, '');
-    for (const trace of [B_ITEM, '777', B_NAME, b.clientId, b.caseClientId, b.requestId, ...extra]) {
-      if (/^[\d.]+$/.test(trace)) expect(text).not.toMatch(numberTrace(trace));
-      else expect(text).not.toContain(trace);
-    }
+    const text = JSON.stringify(body);
+    for (const trace of [B_ITEM, '777.43', '777,43', B_NAME, b.clientId, b.caseClientId, b.requestId, ...extra]) expect(text).not.toContain(trace);
   };
   const footprint = async () => [
     await db.clientStatement.count({ where: { tenantId: w.tenantId } }),
@@ -198,7 +197,7 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
       ['2026-10-10', 'BalanceLedger', 'ADVANCE_CREDIT', 0, 200],
     ]);
     expect(JSON.stringify(other)).not.toContain(w.expenseRequestId);
-    expect(JSON.stringify(other)).toMatch(numberTrace('777')); // olumlu kontrol: arama B'nin gerçek tutarını kendi ekstresinde bulur
+    expect(JSON.stringify(other)).toMatch(/777[.,]43/); // olumlu kontrol: arama B'nin gerçek tutarını kendi ekstresinde bulur
   });
 
   it('ters yön: A’nın ödemesi yalnız A’nın ekstresini etkiler', async () => {
@@ -604,16 +603,16 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     const own = (balanceLedgerId: string, clientId: string) => db.balanceLedgerOwner.create({ data: { tenantId: w.tenantId, balanceLedgerId, clientId, basis: 'SOLE_CLIENT', createdById: w.adminId } });
     const paymentId = await pay(b.requestId, 200, '2026-10-10T10:00:00.000Z');
     const real = await db.balanceLedger.findFirstOrThrow({ where: { tenantId: w.tenantId, source: `expense_payment:${paymentId}` } });
-    const broken = await ledgerRow('CREDIT', 45, 'expense_payment', paymentId); // ödemesi 200, satır 45
+    const broken = await ledgerRow('CREDIT', 45.37, 'expense_payment', paymentId); // ödemesi 200, satır 45,37
     await own(broken, b.clientId);
-    await expectStopped(b.clientId, OCT, ['45', '200']);
+    await expectStopped(b.clientId, OCT, ['45.37', '45,37', '200']);
     const a = await statement(w.clientId);
     expect(balances(a)).toEqual([0, 5000]);
-    expectNoTraceOfB(a, [paymentId, '45']);
+    expectNoTraceOfB(a, [paymentId, '45.37', '45,37']);
     await db.clientStatement.updateMany({ where: { tenantId: w.tenantId }, data: { status: 'VOID' } });
 
     await own(real.id, w.clientId); // ödeme B'nin, satıra yazılı müvekkil A
-    for (const clientId of [w.clientId, b.clientId]) await expectStopped(clientId, OCT, ['45', '200']);
+    for (const clientId of [w.clientId, b.clientId]) await expectStopped(clientId, OCT, ['45.37', '45,37', '200']);
   });
 
   it('K7 — aynı satırlar çok müvekkilli dosyada da durdurur; sahip kaydı bunu aşmaz', async () => {

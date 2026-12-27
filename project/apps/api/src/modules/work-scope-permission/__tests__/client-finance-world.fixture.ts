@@ -272,12 +272,12 @@ export class ClientFinanceWorld {
     const { db, tenantId } = this;
     const caseId = (await db.case.create({ data: { tenantId, fileNumber: `KM-${this.suffix}`, type: 'GENERAL_EXECUTION', clientId: this.a } as never })).id;
     await db.caseClient.create({ data: { caseId, clientId: this.a, role: 'ALACAKLI' } });
-    const balance = await db.caseBalance.create({ data: { tenantId, caseId, balance: D(812) } });
-    const ledger = await db.balanceLedger.create({ data: { tenantId, caseBalanceId: balance.id, type: 'CREDIT', amount: D(812), source: 'manual', description: 'Elle avans', createdById: this.admin.userId } });
+    const balance = await db.caseBalance.create({ data: { tenantId, caseId, balance: D(812.43) } });
+    const ledger = await db.balanceLedger.create({ data: { tenantId, caseBalanceId: balance.id, type: 'CREDIT', amount: D(812.43), source: 'manual', description: 'Elle avans', createdById: this.admin.userId } });
     const approvalId = (await db.officeApprovalRequest.create({
       data: {
         tenantId, actionCode: BALANCE_LEDGER_OWNER_ACTION_CODE, targetType: BALANCE_LEDGER_OWNER_TARGET_TYPE, targetRef: ledger.id, requesterUserId: this.second.userId,
-        savedIntent: { version: 1, caseId, amount: '812' }, payloadHash: `h-km-${this.suffix}`, reason: 'Sentetik düzeltme',
+        savedIntent: { version: 1, caseId, amount: '812.43' }, payloadHash: `h-km-${this.suffix}`, reason: 'Sentetik düzeltme',
       },
     })).id;
     return { caseId, approvalId };

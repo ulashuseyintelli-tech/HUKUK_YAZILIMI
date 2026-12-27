@@ -253,9 +253,9 @@ export function ExpenseRequestModal({
   // gösterilmez ve bu paketten talep oluşturulmaz (eksik tutar 0 sayılmaz, kalem sessizce atlanmaz).
   const packageIncomplete = mode === "package" && incompleteSuggestion !== null;
 
-  // E-posta gönderimi iki kipte de talep oluştuktan sonra gerçek gönderim ucuyla yapılır (paket talebi de kalem satırı yazar;
-  // FINAL R03 F06R03-S9-169).
-  const willSend = !paidByLawyer && sendAfterCreate;
+  // E-posta gönderimi yalnız ELLE kipte yapılır. Owner kararı 27.12.2026, soru 4 (satır 31): hazır paketle açılan talebin müvekkile
+  // e-postayla gönderilmesi onaylanmadı; kutu paket kipinde kapalı ve nedeni yazılıdır. Sunucu da aynı talebi göndermez.
+  const willSend = mode === "manual" && !paidByLawyer && sendAfterCreate;
 
   // İSTEK ANAHTARI (F06 R03 PR-1): oluşturma isteği kullanıcı işlemi başına TEK anahtar taşır. Anahtar form açılışında
   // üretilir; yanıt kaybında / yeniden denemede AYNI anahtar gider (sunucu tek talep döndürür). Form içeriği değişince ya da
@@ -736,11 +736,15 @@ export function ExpenseRequestModal({
                 <input
                   type="checkbox"
                   checked={willSend}
+                  disabled={mode === "package"}
                   onChange={(e) => setSendAfterCreate(e.target.checked)}
                   className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
                 />
                 <span className="text-sm text-gray-700">
                   Oluşturduktan sonra e-posta gönderim onayı iste
+                  {mode === "package" && (
+                    <span className="text-gray-500 text-xs block">Paket kipinde e-posta gönderimi bu pencerede henüz yapılamıyor; talep oluşturulur, e-posta gönderilmez.</span>
+                  )}
                 </span>
               </label>
             )}
