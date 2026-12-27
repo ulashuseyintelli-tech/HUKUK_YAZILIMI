@@ -18,6 +18,10 @@ describe('dosya listesinin son satırı', () => {
   });
 });
 
+it('sayfanın kendisi kayarken de klavyeyle gelinen denetim kayan düğmenin üstünde durur', () => {
+  expect(source('layout.tsx')).toMatch(/<main className="[^"]*overflow-auto scroll-pb-24 /);
+});
+
 describe('müvekkil listelerinin sonu', () => {
   it('Müvekkiller (Ayarlar): liste telefonda ve alçak pencerede ezilmez, son satır ve toplam sayı kayan düğmenin altında kalmaz', () => {
     const page = source('settings/clients/page.tsx');
