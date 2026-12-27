@@ -102,7 +102,7 @@ describe('K3-L KP-7 / TK-5: Toplam tahsilat — Borca uygulanan — Dağıtım b
       unappliedPaymentAmount: 200,
       notAppliedAmount: 200,
       afterAsOfExcludedAmount: 0,
-      appliedScope: 'PRINCIPAL_AND_INTEREST_ONLY',
+      appliedScope: 'COSTS_INTEREST_AND_PRINCIPAL',
     });
     // TK-5: borca uygulanan (önceden yüz değer 1.200) · KP-7: Toplam tahsilat = dosyaya giren
     expect(display.totals).toMatchObject({ totalPaidAmount: 1000, allocatedPaidAmount: 1000, grossReceivedAmount: 1200 });
@@ -211,13 +211,24 @@ describe('K3-L KP-7 / TK-5: Toplam tahsilat — Borca uygulanan — Dağıtım b
     expect(display.receiptsUnavailableReason).toBe('MULTI_CURRENCY');
   });
 
-  it('masraf/fer\'i varken borca uygulanmayan ödeme → UNAPPLIED_MAY_BELONG_TO_COSTS uyarısı (TK-6 sınırı görünür)', async () => {
+  it('masraf mahsuba girer: 1.000 anapara + 100 masraf, 1.100 ödeme → tamamı borca uygulanır (K-05)', async () => {
     const { display } = await run({
-      items: [sabit('P1', 1000, '2026-01-01'), item('E1', 'EXPENSE', 100)],
+      items: [sabit('P1', 1000, '2026-01-01'), item('E1', 'EXPENSE', 100, { issueDate: new Date('2026-01-01T00:00:00.000Z') })],
+      collections: [col('c1', 1100, '2026-01-01')],
+      asOf: '2026-01-31',
+    });
+    expect(display.receipts).toMatchObject({ appliedToDebtAmount: 1100, unappliedPaymentAmount: 0 });
+    expect(display.totals.outstandingAmount).toBe(0);
+  });
+
+  it('ödeme gününde doğmamış masraf ödenmiş sayılmaz → uygulanmayan 100 kalır ve uyarı verilir', async () => {
+    const { display } = await run({
+      items: [sabit('P1', 1000, '2026-01-01'), item('E1', 'EXPENSE', 100, { issueDate: new Date('2026-01-20T00:00:00.000Z') })],
       collections: [col('c1', 1100, '2026-01-01')],
       asOf: '2026-01-31',
     });
     expect(display.receipts).toMatchObject({ appliedToDebtAmount: 1000, unappliedPaymentAmount: 100 });
+    expect(display.totals.outstandingAmount).toBe(100);
     expect(display.diagnostics).toContainEqual(expect.objectContaining({
       code: 'UNAPPLIED_MAY_BELONG_TO_COSTS', severity: 'WARNING',
     }));

@@ -326,11 +326,10 @@ describe('Anaparasız dosya — servis + görünüm + eski özet uyumluluğu', (
     expect(res.feeProjection.groups[0].diagnosticCodes).toEqual(['FEE_PROJECTION_SOURCE_AMOUNT_INVALID']);
   });
 
-  it('T12: fer\'i ACCRUES → hesaplanmadı kodu + mevcut motor uyarısı; açık NO_INTEREST → faiz kodu yok ama nihai engel sürer', async () => {
+  it('T12: fer\'i ACCRUES → hesaplanmadı kodu; açık NO_INTEREST → faiz kodu yok ama nihai engel sürer', async () => {
     const accrues = setup({ claimItems: [vekalet({ interestAccrualStatus: 'ACCRUES' })] });
     const r1 = await accrues.service.computeCaseBalance('t1', 'case1', AS_OF);
     expect(r1.diagnostics.perCurrency.map((d) => d.code).sort()).toEqual(['ANCILLARY_INTEREST_NOT_COMPUTED', 'NO_PRINCIPAL_BASIS']);
-    expect(r1.diagnostics.assembler.map((d) => d.code)).toContain('ACCRUAL_ENGINE_UNSUPPORTED');
     expect(display(r1).status).toBe('UNAVAILABLE');
 
     const none = setup({ claimItems: [yargilama({ interestAccrualStatus: 'NO_INTEREST', interestType: null, interestTypeCode: null, interestStartDate: null })] });
@@ -519,12 +518,14 @@ describe('D1 — anaparasız dosyada faizi açıkça belirlenmiş kalemler (aç�
     expect(buildAnaparasizKalemDokumu(display(res))).toBeUndefined();
   });
 
-  it('T19: anaparalı dosyada belirlenmiş fer\'i → mevcut davranış (desteklenmiyor tanısı); motor yalnız anapara kovasıyla', async () => {
+  it('T19: anaparalı dosyada belirlenmiş fer\'i kendi kovası, türü ve başlangıcıyla aynı hesaba girer (K-24)', async () => {
     const { service, computeBalanceSpy } = setup({ claimItems: [principal(), vekalet(belirli)], rates: legalRate() });
     const res = await service.computeCaseBalance('t1', 'case1', AS_OF);
     expect(computeBalanceSpy).toHaveBeenCalledTimes(1);
-    expect(computeBalanceSpy.mock.calls[0][0].claimBuckets.map((b) => b.id)).toEqual(['ci-p']);
-    expect(res.diagnostics.assembler.map((d) => d.code)).toContain('ACCRUAL_ENGINE_UNSUPPORTED');
+    expect(computeBalanceSpy.mock.calls[0][0].claimBuckets.map((b) => [b.id, b.component, b.nonAccruing])).toEqual([
+      ['ci-p', undefined, undefined],
+      ['ci-vu', 'ANCILLARY', undefined],
+    ]);
     expect(res.principalFreeBasis).toBeUndefined();
   });
 });

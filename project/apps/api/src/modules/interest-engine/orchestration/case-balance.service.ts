@@ -47,6 +47,7 @@ import {
 import { ClaimBucket, AncillaryType, InterestTypeCode } from '../types/domain.types';
 import { caseInterestTypeChoiceRequired } from './case-principal-interest';
 import { filingDayOf, toClaimItemInput, toISO, toNum } from './claim-item-input';
+import { buildFeeBuckets, type ComponentWarning } from './fee-buckets';
 import { toEntityRate } from '../rates/to-entity-rate';
 import { RateEntry, RateSourceType } from '../rates/rate-entry.entity';
 import {
@@ -107,8 +108,7 @@ export interface CaseBalanceCurrencyResult {
    * ALC-AUTH-3B (2026-07-04): bu currency grubundaki PRINCIPAL bucket'ların GROSS
    * (allocation-öncesi, ödemeden bağımsız) toplam tutarı — `assembleClaimBuckets()`'ın
    * ürettiği `ClaimBucket.amount` (Q3: demandedAmount ?? amount) değerlerinin toplamı.
-   * ClaimItem verisine dayalıdır: masraf/vekalet ClaimItem'ı olmayan case'lerde bu alan
-   * yalnız PRINCIPAL bucket'ları kapsar (COST/ANCILLARY zaten `projections`'ta ayrı taşınır).
+   * Yalnız asıl alacak kovalarını kapsar; masraf / fer'i `projections`'ta, kayıtlı faiz kendi satırında taşınır.
    * `finalDebtStates.principal` (KALAN/net anapara) ile KARIŞTIRILMAMALI.
    */
   grossPrincipal: number;
@@ -240,7 +240,7 @@ export interface CaseBalanceResult {
   asOfDate: string;
   source: PaymentSource;
   currencyResults: CaseBalanceCurrencyResult[];
-  /** G4a costs/ancillaries projeksiyonu (bilgi amaçlı; dağıtım G4c-3). */
+  /** G4a costs/ancillaries projeksiyonu: ödemeden ÖNCEKİ kayıtlı tutarlar. Kalanlar sonuç satırının finalDebtStates'indedir. */
   projections: {
     costs: Partial<Record<AncillaryType, number>>;
     ancillaries: Partial<Record<AncillaryType, number>>;
@@ -383,6 +383,10 @@ function normalizeBlockedReasons(value: unknown): CaseBalanceBlockedOverpaymentR
     })
     .filter((item): item is CaseBalanceBlockedOverpaymentReason => item != null);
 }
+
+/** Kovaların asıl alacak bölümü (masraf, fer'i ve kayıtlı faiz hariç). */
+const principalSum = (buckets: readonly ClaimBucket[]): number =>
+  buckets.reduce((sum, bucket) => sum + ((bucket.component ?? 'PRINCIPAL') === 'PRINCIPAL' ? bucket.amount : 0), 0);
 
 /** Faizi hesap gününden sonra başlayacak kovaların satır bilgisi: hepsi böyleyse başlayacak faizin türüyle (karışıksa KARMA). */
 function pendingInterestOf(buckets: readonly ClaimBucket[]): Pick<CaseBalanceCurrencyResult, 'interestStartsAfterAsOf' | 'pendingInterestType'> {
@@ -592,8 +596,19 @@ export class CaseBalanceService {
       }))
       .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
 
+    // Masraf ve fer'iler asıl alacağın yanında kendi kovalarıyla mahsuba girer. Asıl alacağı hiç olmayan dosya aşağıdaki
+    // ayrı döküm yolunda kalır (NO_PRINCIPAL_BASIS / ödemeliyse NO_BUCKETS).
+    const inputById = new Map(itemInputs.map((input) => [input.id, input] as [string, ClaimItemInput]));
+    const warnings: ComponentWarning[] = [];
+    const componentBuckets: ClaimBucket[] = [];
+    if (asm.buckets.length > 0 || asm.principalCarry.length > 0) {
+      const fees = buildFeeBuckets(asm.projectionItems, inputById, { filingDay: filingDayOf(caseRow.caseDate), asOfDate });
+      componentBuckets.push(...fees.buckets);
+      warnings.push(...fees.warnings);
+    }
+
     // 5. Currency gruplama (G4b-1). Faizi hesap gününden sonra başlayan alacak bakiyede kalır, faizi henüz işlemez.
-    const buckets = asm.buckets.map((bucket): ClaimBucket =>
+    const buckets = [...asm.buckets, ...componentBuckets].map((bucket): ClaimBucket =>
       !bucket.nonAccruing && (bucket.ibrazTarihi || bucket.startDate) > asOfDate ? { ...bucket, nonAccruing: 'STARTS_AFTER_AS_OF' } : bucket);
     const grouped = groupByCurrency(buckets, paymentsInScope);
 
@@ -648,7 +663,7 @@ export class CaseBalanceService {
     for (const group of grouped.groups) {
       // ALC-AUTH-3B: gross (allocation-öncesi) PRINCIPAL toplamı — computeBalance sonucundan bağımsız,
       // bucket'lar zaten mevcutsa her zaman hesaplanabilir.
-      const grossPrincipal = group.buckets.reduce((sum, b) => sum + b.amount, 0);
+      const grossPrincipal = principalSum(group.buckets);
 
       // ADR-014 PR-6: eksik veya domain-dışı currency hiçbir hesaplama hattına girmez.
       // Raw currency kanıtı grup + diagnostic üzerinde korunur; normalizasyon/conversion yapılmaz.
@@ -709,10 +724,8 @@ export class CaseBalanceService {
             currency: group.currency,
             result: null,
             skippedReason: 'INTEREST_UNRESOLVED',
-            grossPrincipal: group.buckets
-              .filter((bucket) => !uncoveredIds.has(bucket.id))
-              .reduce((sum, bucket) => sum + bucket.amount, 0),
-            unsimulatedPrincipal: uncovered.reduce((sum, bucket) => sum + bucket.amount, 0),
+            grossPrincipal: principalSum(group.buckets.filter((bucket) => !uncoveredIds.has(bucket.id))),
+            unsimulatedPrincipal: principalSum(group.buckets.filter((bucket) => uncoveredIds.has(bucket.id))),
           });
           continue;
         }
@@ -726,6 +739,9 @@ export class CaseBalanceService {
           options: DEFAULT_OPTIONS,
         };
         const result = this.engine.computeBalance(request, rates, now, DEFAULT_INTERPRETATION_PROFILE_ID);
+        for (const warning of warnings.filter((item) => item.currency === group.currency)) {
+          result.policyWarnings.push({ code: warning.code, severity: 'WARNING', message: warning.message, evidence: { claimItemId: warning.claimItemId } });
+        }
         currencyResults.push({ currency: group.currency, result, grossPrincipal, ...pendingInterestOf(group.buckets) });
       } catch (e) {
         if (e instanceof InterestEngineError) {
@@ -770,7 +786,6 @@ export class CaseBalanceService {
     // D1 (owner GO-COMPLETE 13.11.2026): faizi AÇIKÇA belirlenmiş kalemin faizi mevcut motorla, kalem başına ve ödemesiz
     // hesaplanır (yalnız açıklayıcı; anapara / nihai bakiye / otorite DEĞİŞMEZ). Ödemeli dosya bu dala zaten girmez.
     if (principalFreeBasis.length > 0) {
-      const inputById = new Map(itemInputs.map((input) => [input.id, input] as [string, ClaimItemInput]));
       for (const basis of principalFreeBasis) {
         for (const item of basis.items) {
           const input = inputById.get(item.claimItemId);
@@ -821,6 +836,8 @@ export class CaseBalanceService {
         });
       }
     }
+
+    perCurrency.push(...warnings.map(({ currency, code, message }) => ({ currency, code, message })));
 
     // K3-L TK-2: oran kapsaması eksik kovalar da faizi çözülemeyen anapara olarak taşınır (tek liste, kararlı sıra)
     const unsimulated = [

@@ -294,7 +294,7 @@ describe("Hesap Özeti — kanonik pilot (varsayılan kapalı) dövizli dosyada"
           unappliedPaymentAmount: 0,
           notAppliedAmount: 0,
           afterAsOfExcludedAmount: 0,
-          appliedScope: "PRINCIPAL_AND_INTEREST_ONLY",
+          appliedScope: "COSTS_INTEREST_AND_PRINCIPAL",
         },
         raw: {},
       },

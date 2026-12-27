@@ -100,7 +100,7 @@ import { InterestEngineService } from "../interest-engine/interest-engine.servic
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
 import type { CaseBalanceResult } from "../interest-engine/orchestration/case-balance.service";
 import { initialAddressSelection, withCaseDebtorAddressFields } from "../debtor/address-verification-basis";
-import { toCaseBalanceDisplay } from "../interest-engine/orchestration/case-balance-display";
+import { claimRemainingOf, toCaseBalanceDisplay } from "../interest-engine/orchestration/case-balance-display";
 import { claimedInterestAmount } from "../interest-engine/assembler/claim-bucket-assembler";
 import { INTEREST_CLAIM_ITEM_TYPES } from "../interest-engine/classification/claim-item-classifier";
 import {
@@ -6739,7 +6739,8 @@ export class CaseService {
       const canonicalProjectionCostsTotal = sumCanonicalProjectionTotal(balance.projections.costs);
       const canonicalProjectionAncillariesTotal = sumCanonicalProjectionTotal(balance.projections.ancillaries);
       const legacyCurrencyResult = balance.currencyResults.find((entry) => entry.currency === legacy.legacyCurrency);
-      const canonicalTotalDue = legacyCurrencyResult?.result?.totalDue ?? null;
+      // Masraf ve fer'i aşağıda projeksiyondan ayrıca eklenir; motor toplamından düşülür (iki kez sayılmaz)
+      const canonicalTotalDue = legacyCurrencyResult?.result ? claimRemainingOf(legacyCurrencyResult.result) : null;
       const rawDelta = canonicalTotalDue != null ? round2(canonicalTotalDue - legacy.legacySonBorc) : null;
       const canonicalClaimOnlyTotal = canonicalTotalDue;
       const canonicalProjectedWithCosts =
@@ -6792,7 +6793,7 @@ export class CaseService {
         rawDelta,
         engineSource: balance.source,
         currencyResults: balance.currencyResults.map((entry) => {
-          const totalDue = entry.result?.totalDue ?? null;
+          const totalDue = entry.result ? claimRemainingOf(entry.result) : null;
           const canCompareCurrency = entry.currency === legacy.legacyCurrency;
           const delta = canCompareCurrency && totalDue != null ? round2(totalDue - legacy.legacySonBorc) : null;
           const deltaPercent =

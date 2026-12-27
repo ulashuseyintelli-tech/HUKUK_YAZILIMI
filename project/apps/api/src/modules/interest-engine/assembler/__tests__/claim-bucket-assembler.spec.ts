@@ -709,11 +709,11 @@ describe('claim-bucket-assembler (G4a)', () => {
       expect(res.diagnostics).toHaveLength(0);
     });
 
-    it('COST kalemi ACCRUES işaretli ama motor desteği yok → ACCRUAL_ENGINE_UNSUPPORTED, kalem yine costs projeksiyonuna eklenir (davranış değişmez)', () => {
+    it('COST kalemi ACCRUES işaretli → costs projeksiyonuna eklenir; "motor desteklemiyor" tanısı artık yok (kendi kovasını orkestrasyon kurar, K-24)', () => {
       const res = assembleClaimBuckets([
         item({ id: 'e1', itemType: 'EXPENSE', amount: 500, interestAccrualStatus: 'ACCRUES' }),
       ]);
-      expect(res.diagnostics).toEqual([{ code: 'ACCRUAL_ENGINE_UNSUPPORTED', claimItemId: 'e1', detail: 'EXPENSE' }]);
+      expect(res.diagnostics).toEqual([]);
       expect(res.costs[AncillaryType.TEBLIGAT_MASRAFI]).toBe(500);
     });
 

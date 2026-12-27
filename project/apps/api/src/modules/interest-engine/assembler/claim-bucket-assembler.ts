@@ -4,7 +4,8 @@
  * Kilitli kararlar (ledger, ulas 2026-06-14):
  *  - Q1: her PRINCIPAL ClaimItem = AYRI ClaimBucket (tek-agregat yok).
  *  - Q3: bucket.amount = demandedAmount ?? amount; collectedAmount DÜŞÜLMEZ (tahsilat = G4b Payment).
- *  - Q4: costs/ancillaries AYRI projeksiyon olarak toplanır; bucket'lara DAĞITILMAZ.
+ *  - Q4: costs/ancillaries AYRI projeksiyon olarak toplanır; asıl alacak kovalarına DAĞITILMAZ. Kendi kovalarını
+ *    orkestrasyon bu projeksiyondan kurar (orchestration/fee-buckets.ts).
  *  - Q6: INTEREST/PRE_INTEREST/POST_INTEREST DIŞLANIR (motor faizi yeniden hesaplar; sabit-tutar=E-G3).
  *  - Q2: faiz konfig çözüm zinciri (principal → [1.5: item-tarih+case-tür mixed-source, ALC-P0-3B3
  *        owner-locked 2026-07-04] → tek-belirsiz-değil case INTEREST config → Case-level →
@@ -50,9 +51,13 @@ export interface ClaimItemInput {
   interestStartDate?: string | null;
   /** Faizin bittiği gün (HARİÇ); boşsa hesap gününe kadar işler. */
   interestEndDate?: string | null;
-  /** Yalnız faiz istenmeyen asıl alacağın mahsup sırası için; faiz başlangıcı YERİNE GEÇMEZ. */
+  /** Faiz istenmeyen asıl alacağın mahsup sırası ve masraf / fer'inin borca girdiği gün; faiz başlangıcı YERİNE GEÇMEZ. */
   dueDate?: string | null;
   issueDate?: string | null;
+  /** Kaydın oluşturulduğu gün; masraf / fer'ide tarih yazılmamışsa borca girdiği gün sayılır. */
+  recordedOn?: string | null;
+  /** Kalemin adı; yalnız uyarı metninde kullanılır. */
+  description?: string | null;
   /**
    * TBK100 Interest Accrual Contract v1: ACCRUES/NO_INTEREST/UNKNOWN (Prisma InterestAccrualStatus,
    * string yüzeyi). undefined/null → eski kayıt/backfill-öncesi; UNKNOWN gibi ele alınır (davranış
@@ -110,10 +115,6 @@ export type AssemblerDiagnosticCode =
   | 'TAX_WITHOUT_PARENT'
   | 'TAX_TIER_DEFERRED'
   | 'ZERO_OR_NEGATIVE_AMOUNT'
-  /** TBK100 Interest Accrual Contract v1: COST/ANCILLARY/TAX kalemi ACCRUES işaretli ama motor bu
-   *  kategori için henüz faiz hesaplayamıyor — kalem yine sabit-tutar projeksiyonuna eklenir (davranış
-   *  DEĞİŞMEZ), yalnız bu eksiklik sessiz kalmasın diye diagnostic üretilir. */
-  | 'ACCRUAL_ENGINE_UNSUPPORTED'
   /** TBK100 Interest Accrual Contract v1: provenance=ENFORCEMENT_PROCEEDING_DATE ama Case.caseDate de
    *  yok — kaynak değeri hiç mevcut değil (genel MISSING_START_DATE'ten ayrı: burada AÇIK bir kaynak
    *  seçilmiş, yalnız o kaynağın kendisi boş). */
@@ -370,7 +371,6 @@ export function assembleClaimBuckets(
     }
 
     if (cls.category === 'COST' && cls.ancillaryType) {
-      warnIfAccrualEngineUnsupported(item, diagnostics);
       addAncillaryBucketAmount(costs, cls.ancillaryType, base);
       projectionItems.push({
         sourceItemId: item.id,
@@ -384,7 +384,6 @@ export function assembleClaimBuckets(
       continue;
     }
     if (cls.category === 'ANCILLARY' && cls.ancillaryType) {
-      warnIfAccrualEngineUnsupported(item, diagnostics);
       addAncillaryBucketAmount(ancillaries, cls.ancillaryType, base);
       projectionItems.push({
         sourceItemId: item.id,
@@ -399,7 +398,6 @@ export function assembleClaimBuckets(
     }
 
     if (cls.category === 'TAX') {
-      warnIfAccrualEngineUnsupported(item, diagnostics);
       const taxProjection = handleTax(item, base, costs, ancillaries, diagnostics, addAncillaryBucketAmount);
       if (taxProjection) {
         projectionItems.push({
@@ -509,13 +507,6 @@ export function resolvePrincipalInterest(
       ? { ...row, kind: 'UNRESOLVED', interestTypeCode, reasonCode: 'FIXED_RATE_REQUIRED' }
       : { ...row, kind: 'FIXED', interestTypeCode, fixedRate, startDate };
   });
-}
-
-/** TBK100 Interest Accrual Contract v1: COST/ANCILLARY/TAX + ACCRUES → motor desteği yok, sessiz kalma. */
-function warnIfAccrualEngineUnsupported(item: ClaimItemInput, diagnostics: AssemblerDiagnostic[]): void {
-  if (item.interestAccrualStatus === 'ACCRUES') {
-    diagnostics.push({ code: 'ACCRUAL_ENGINE_UNSUPPORTED', claimItemId: item.id, detail: item.itemType });
-  }
 }
 
 function handleTax(
