@@ -30,6 +30,7 @@ import {
 } from '../mapping/interest-type-bridge';
 import { classifyClaimItemType } from '../classification/claim-item-classifier';
 import { requiresFixedRate, percentToRate } from '@shared/types';
+import { INTEREST_DAY_RULE } from '../calc-prep/day-rule';
 
 /** Assembler girdisi — plain shape (prisma değil; Decimal'ler number'a çevrilmiş, tarihler ISO). */
 export interface ClaimItemInput {
@@ -581,7 +582,7 @@ function buildPrincipalBucket(
     currency: item.currency as ClaimBucket['currency'],
     startDate: resolvedStartDate,
     interestType: code,
-    dayCountBasis: 365,
+    dayCountBasis: INTEREST_DAY_RULE.dayCountBasis,
   };
 
   // E-G2b WIRING: requiresFixedRate ise interestRate(%) → fixedRate(0-1)

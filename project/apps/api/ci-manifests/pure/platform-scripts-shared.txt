@@ -791,6 +791,7 @@ src/modules/interest-engine/assembler/__tests__/claim-bucket-assembler.spec.ts
 src/modules/interest-engine/calc-prep/__tests__/currency-grouper.spec.ts
 src/modules/interest-engine/calc-prep/__tests__/rate-requirements.spec.ts
 src/modules/interest-engine/calc-prep/__tests__/rate-coverage.spec.ts
+src/modules/interest-engine/calc-prep/__tests__/rate-line.spec.ts
 src/modules/interest-engine/classification/__tests__/claim-item-classifier.spec.ts
 # Yargilama Gideri turu (owner 12.11.2026 GO-COMPLETE P02): kayit / motor (TEBLIGAT_MASRAFI degil) / TBK 100 / faiz varsayilani UNKNOWN / ozet / belge + eski turler AYNEN.
 src/modules/interest-engine/classification/__tests__/yargilama-gideri-type.spec.ts

@@ -1,4 +1,5 @@
 import { requiresFixedRate, percentToRate } from '@shared/types';
+import { INTEREST_DAY_RULE } from '../calc-prep/day-rule';
 import { classifyCurrency } from '../calc-prep/currency-grouper';
 import type { ClaimBucket, InterestTypeCode } from '../types/domain.types';
 
@@ -120,7 +121,7 @@ export function resolvePrincipalFreeInterestBucket(
     currency: classified.currency as ClaimBucket['currency'],
     startDate,
     interestType: code,
-    dayCountBasis: 365,
+    dayCountBasis: INTEREST_DAY_RULE.dayCountBasis,
   };
   if (requiresFixedRate(code)) {
     if (typeof item.interestRate === 'number' && Number.isFinite(item.interestRate) && item.interestRate > 0) {

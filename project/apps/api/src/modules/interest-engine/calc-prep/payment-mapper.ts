@@ -15,6 +15,7 @@
  * <remarks>Çağrıldığı yerler: (G4b-1'de canlı çağıran YOK; ileride G4c orkestrasyon).</remarks>
  */
 
+import { turkeyCalendarDate } from '../../../common/turkey-calendar';
 import { Payment } from '../types/domain.types';
 
 /** Decimal (prisma) | string | number kabul; SAF kalmak için @prisma/client import edilmez. */
@@ -74,10 +75,9 @@ function toNumber(v: DecimalLike): number {
   return typeof v === 'object' && v !== null ? Number(v.toString()) : Number(v);
 }
 
-/** Date|string → ISO gün (YYYY-MM-DD; PaymentSchema beklentisi). */
+/** Date|string → Türkiye takvimindeki gün (YYYY-MM-DD); UTC gününe düşmez. */
 function toISODate(d: DateLike): string {
-  const date = d instanceof Date ? d : new Date(d);
-  return date.toISOString().slice(0, 10);
+  return turkeyCalendarDate(d instanceof Date ? d : new Date(d));
 }
 
 interface RawPayment {

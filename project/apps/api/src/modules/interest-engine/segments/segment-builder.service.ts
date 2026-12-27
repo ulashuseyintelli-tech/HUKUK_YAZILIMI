@@ -7,26 +7,13 @@
 
 import { Injectable } from '@nestjs/common';
 import { ClaimBucket, Segment } from '../types/domain.types';
-import { 
-  DayCountBasis, 
-  RoundingMode, 
-  RoundingScope,
-  SameDayPaymentRule,
-} from '../types/common.types';
+import { DayCountBasis, RoundingMode, RoundingScope, SameDayPaymentRule } from '../types/common.types';
 import { RateEntry } from '../rates/rate-entry.entity';
-import { 
-  generateTimeline, 
-  getTimelineSegments, 
-  findRateForDate,
-  TimelineOptions,
-} from './timeline-generator';
-import { 
-  calculateDays, 
-  determinePhase,
-  getDayCountRuleString,
-} from './day-count-calculator';
-import { 
-  calculateSegmentInterest, 
+import { accrualPeriodOf, buildRateLine } from '../calc-prep/rate-coverage';
+import { InterestEngineError, InterestEngineErrorCode } from '../errors/interest-engine-errors';
+import { addDays, adjustEndDateForPayment, calculateDays, determinePhase, getDayCountRuleString } from './day-count-calculator';
+import {
+  calculateSegmentInterest,
   roundMoney,
   calculateTotalInterest,
   reconcileEnforcementPhaseInterest,
@@ -66,8 +53,9 @@ export interface SegmentBuildResult {
 @Injectable()
 export class SegmentBuilderService {
   /**
-   * Build segments for a claim bucket
-   * 
+   * Kovanın faiz dönemleri. Dönem sınırları: oran değişimi (aynı oran sürüyorsa bölünmez), takip günü ve verilen ödeme
+   * günleri. Dönemin bir günü bile oransızsa segment ÜRETİLMEZ, hata verilir (eksik gün sessizce atlanmaz).
+   *
    * @param claimBucket - Alacak kalemi
    * @param asOfDate - Hesap tarihi
    * @param rates - Dönem için oranlar
@@ -79,97 +67,54 @@ export class SegmentBuilderService {
     rates: RateEntry[],
     options: SegmentBuildOptions,
   ): SegmentBuildResult {
-    const startDate = claimBucket.ibrazTarihi || claimBucket.startDate;
-    const endDate = asOfDate;
+    const { start: startDate, end: endDate } = accrualPeriodOf(claimBucket, asOfDate);
     const basis = claimBucket.dayCountBasis || options.dayCountBasis;
-
-    // Handle fixed rate (COMMERCIAL_FIXED, CONTRACTUAL)
-    if (claimBucket.fixedRate !== undefined) {
-      return this.buildFixedRateSegment(
-        claimBucket,
-        startDate,
-        endDate,
-        basis,
-        options,
+    const { pieces, gaps } = buildRateLine(claimBucket, rates, startDate, endDate);
+    if (gaps.length > 0) {
+      throw new InterestEngineError(
+        InterestEngineErrorCode.E_RATE_GAP,
+        `Faiz oranı eksik: ${gaps.map((gap) => (gap.from === gap.to ? gap.from : `${gap.from}–${gap.to}`)).join(', ')} döneminde oran yok; faiz hesaplanmadı.`,
+        { gaps: gaps.map((gap) => ({ from: gap.from, to: addDays(gap.to, 1), days: calculateDays(gap.from, gap.to) + 1 })) },
       );
     }
 
-    // K3-L TK-1: değişken oranlı kova YALNIZ kendi faiz türündeki oranı kullanır. Oran listesi aynı dosyadaki başka
-    // türlerin oranlarını (ör. sabit oranlı kalemin sentetik CONTRACT oranı) da taşır; türe göre süzülmezse başka
-    // kalemin oranı bu kalemin dönemine uygulanır ve segment sınırı olarak da araya girer.
-    const ownTypeRates = rates.filter((rate) => rate.interestType === claimBucket.interestType);
-
-    // Generate timeline
-    const timelineOptions: TimelineOptions = {
-      enforcementDate: options.enforcementDate,
-      paymentDates: options.paymentDates,
-      sameDayPaymentRule: options.sameDayPaymentRule,
-    };
-
-    const timeline = generateTimeline(startDate, endDate, ownTypeRates, timelineOptions);
-    const segmentPairs = getTimelineSegments(timeline);
-
-    // Build segments
+    const cuts = [
+      ...(options.enforcementDate ? [options.enforcementDate] : []),
+      ...(options.paymentDates ?? []).map((date) => adjustEndDateForPayment(date, options.sameDayPaymentRule)),
+    ];
     const segments: Segment[] = [];
-    const segmentInterests: number[] = [];
-
-    for (const [periodStart, periodEnd] of segmentPairs) {
-      const rate = findRateForDate(periodStart, ownTypeRates);
-      if (!rate) continue;
-
-      const days = calculateDays(periodStart, periodEnd);
-      if (days <= 0) continue;
-
-      const interest = calculateSegmentInterest(
-        claimBucket.amount,
-        rate.annualRate,
-        days,
-        basis,
-      );
-
-      const roundedInterest = options.roundingScope === RoundingScope.PER_SEGMENT
-        ? roundMoney(interest, options.roundingMode)
-        : interest;
-
-      segmentInterests.push(interest);
-
-      segments.push({
-        claimBucketId: claimBucket.id,
-        periodStart,
-        periodEnd,
-        days,
-        rate: rate.annualRate,
-        rateId: rate.id,
-        rateSource: `${rate.source} ${rate.sourceReference || ''}`.trim(),
-        principal: claimBucket.amount,
-        segmentInterest: roundedInterest,
-        phase: determinePhase(periodStart, periodEnd, options.enforcementDate),
-        dayCountRule: getDayCountRuleString(basis),
-      });
+    const rawInterests: number[] = [];
+    for (const piece of pieces) {
+      const bounds = [...new Set([piece.from, ...cuts.filter((cut) => cut > piece.from && cut < piece.toExclusive), piece.toExclusive])].sort();
+      for (let i = 0; i < bounds.length - 1; i++) {
+        const [periodStart, periodEnd] = [bounds[i], bounds[i + 1]];
+        const days = calculateDays(periodStart, periodEnd);
+        const interest = calculateSegmentInterest(claimBucket.amount, piece.annualRate, days, basis);
+        rawInterests.push(interest);
+        segments.push({
+          claimBucketId: claimBucket.id,
+          periodStart,
+          periodEnd,
+          days,
+          rate: piece.annualRate,
+          rateId: piece.rateId,
+          rateSource: piece.rateSource,
+          principal: claimBucket.amount,
+          segmentInterest: options.roundingScope === RoundingScope.PER_SEGMENT ? roundMoney(interest, options.roundingMode) : interest,
+          phase: determinePhase(periodStart, periodEnd, options.enforcementDate),
+          dayCountRule: getDayCountRuleString(basis),
+          ...(piece.rateKind ? { rateKind: piece.rateKind } : {}),
+          ...(claimBucket.component && claimBucket.component !== 'PRINCIPAL' ? { component: claimBucket.component } : {}),
+          ...(piece.warnings.length > 0 ? { warnings: piece.warnings } : {}),
+        });
+      }
     }
 
-    // Calculate totals
-    const { total, roundingDifference } = calculateTotalInterest(
-      segmentInterests,
-      options.roundingMode,
-      options.roundingScope,
-    );
-
-    const rawPreEnforcementInterest = segments
-      .filter(s => s.phase === 'PRE_ENFORCEMENT')
-      .reduce((sum, s) => sum + s.segmentInterest, 0);
-
-    const rawPostEnforcementInterest = segments
-      .filter(s => s.phase === 'POST_ENFORCEMENT')
-      .reduce((sum, s) => sum + s.segmentInterest, 0);
-
+    const { total, roundingDifference } = calculateTotalInterest(rawInterests, options.roundingMode, options.roundingScope);
+    const phaseTotal = (phase: Segment['phase']) =>
+      segments.filter((segment) => segment.phase === phase).reduce((sum, segment) => sum + segment.segmentInterest, 0);
     const { preEnforcementInterest, postEnforcementInterest } = options.enforcementDate
-      ? reconcileEnforcementPhaseInterest(
-          total,
-          rawPreEnforcementInterest,
-          rawPostEnforcementInterest,
-          options.roundingMode,
-        )
+      ? reconcileEnforcementPhaseInterest(total, phaseTotal('PRE_ENFORCEMENT'), phaseTotal('POST_ENFORCEMENT'), options.roundingMode)
       : { preEnforcementInterest: 0, postEnforcementInterest: 0 };
 
     return {
@@ -178,93 +123,7 @@ export class SegmentBuilderService {
       preEnforcementInterest,
       postEnforcementInterest,
       roundingDifference,
-      timeline,
-    };
-  }
-
-  /**
-   * Build single segment for fixed rate
-   */
-  private buildFixedRateSegment(
-    claimBucket: ClaimBucket,
-    startDate: string,
-    endDate: string,
-    basis: DayCountBasis,
-    options: SegmentBuildOptions,
-  ): SegmentBuildResult {
-    const timeline = generateTimeline(startDate, endDate, [], {
-      enforcementDate: options.enforcementDate,
-    });
-    const segmentPairs = getTimelineSegments(timeline);
-
-    if (calculateDays(startDate, endDate) <= 0) {
-      return {
-        segments: [],
-        totalInterest: 0,
-        preEnforcementInterest: 0,
-        postEnforcementInterest: 0,
-        roundingDifference: 0,
-        timeline,
-      };
-    }
-
-    const segments: Segment[] = [];
-    const rawSegmentInterests: number[] = [];
-    for (const [periodStart, periodEnd] of segmentPairs) {
-      const days = calculateDays(periodStart, periodEnd);
-      if (days <= 0) continue;
-
-      const rawInterest = calculateSegmentInterest(
-        claimBucket.amount,
-        claimBucket.fixedRate!,
-        days,
-        basis,
-      );
-      rawSegmentInterests.push(rawInterest);
-      segments.push({
-        claimBucketId: claimBucket.id,
-        periodStart,
-        periodEnd,
-        days,
-        rate: claimBucket.fixedRate!,
-        rateId: 'FIXED',
-        rateSource: 'Sabit Oran',
-        principal: claimBucket.amount,
-        segmentInterest: options.roundingScope === RoundingScope.PER_SEGMENT
-          ? roundMoney(rawInterest, options.roundingMode)
-          : rawInterest,
-        phase: determinePhase(periodStart, periodEnd, options.enforcementDate),
-        dayCountRule: getDayCountRuleString(basis),
-      });
-    }
-
-    const { total, roundingDifference } = calculateTotalInterest(
-      rawSegmentInterests,
-      options.roundingMode,
-      options.roundingScope,
-    );
-    const rawPreEnforcementInterest = segments
-      .filter((segment) => segment.phase === 'PRE_ENFORCEMENT')
-      .reduce((sum, segment) => sum + segment.segmentInterest, 0);
-    const rawPostEnforcementInterest = segments
-      .filter((segment) => segment.phase === 'POST_ENFORCEMENT')
-      .reduce((sum, segment) => sum + segment.segmentInterest, 0);
-    const { preEnforcementInterest, postEnforcementInterest } = options.enforcementDate
-      ? reconcileEnforcementPhaseInterest(
-          total,
-          rawPreEnforcementInterest,
-          rawPostEnforcementInterest,
-          options.roundingMode,
-        )
-      : { preEnforcementInterest: 0, postEnforcementInterest: 0 };
-
-    return {
-      segments,
-      totalInterest: total,
-      preEnforcementInterest,
-      postEnforcementInterest,
-      roundingDifference,
-      timeline,
+      timeline: [...new Set([startDate, ...segments.flatMap((segment) => [segment.periodStart, segment.periodEnd]), endDate])].sort(),
     };
   }
 }

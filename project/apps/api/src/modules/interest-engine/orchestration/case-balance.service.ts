@@ -56,7 +56,8 @@ import {
   ClaimPriorityRule,
   DEFAULT_INTERPRETATION_PROFILE_ID,
 } from '../types/calculation.types';
-import { CalculationMode, RoundingMode, RoundingScope, SameDayPaymentRule } from '../types/common.types';
+import { INTEREST_DAY_RULE } from '../calc-prep/day-rule';
+import { CalculationMode, RoundingMode, RoundingScope } from '../types/common.types';
 import { InterestEngineError } from '../errors/interest-engine-errors';
 import { readCaseInterestTypeSource } from '../../../common/case-interest-type-source';
 import {
@@ -71,8 +72,7 @@ const uncoveredReason = (bucket: { interestType: InterestTypeCode; currency: str
 
 /** Q2: compute-on-demand default options. gapPolicy=WARN_ONLY_FOR_PREVIEW → PREVIEW'de gap bloklamaz. */
 const DEFAULT_OPTIONS: CalculationOptions = {
-  dayCountBasis: 365,
-  sameDayPaymentRule: SameDayPaymentRule.START_OF_DAY,
+  ...INTEREST_DAY_RULE,
   roundingMode: RoundingMode.HALF_UP,
   roundingScope: RoundingScope.PER_SEGMENT,
   gapPolicy: GapPolicy.WARN_ONLY_FOR_PREVIEW,

@@ -11,7 +11,9 @@
 
 import { RateEntry } from '../rates/rate-entry.entity';
 import { SameDayPaymentRule } from '../types/common.types';
-import { adjustEndDateForPayment } from './day-count-calculator';
+import { INTEREST_DAY_RULE } from '../calc-prep/day-rule';
+import { rowOnDay } from '../calc-prep/rate-coverage';
+import { addDays, adjustEndDateForPayment } from './day-count-calculator';
 
 export interface TimelineOptions {
   enforcementDate?: string;
@@ -51,11 +53,16 @@ export function generateTimeline(
     if (rate.validFrom > startDate && rate.validFrom <= endDate) {
       dates.add(rate.validFrom);
     }
+    // Kapanışı yazılı satır son gününün ertesinde biter; kalan günler bu orana sayılmaz
+    if (rate.validTo) {
+      const next = addDays(rate.validTo, 1);
+      if (next > startDate && next < endDate) dates.add(next);
+    }
   }
 
   // 4. Add payment dates if provided
   if (options.paymentDates) {
-    const rule = options.sameDayPaymentRule || SameDayPaymentRule.END_OF_DAY;
+    const rule = options.sameDayPaymentRule || INTEREST_DAY_RULE.sameDayPaymentRule;
     
     for (const paymentDate of options.paymentDates) {
       if (paymentDate > startDate && paymentDate < endDate) {
@@ -89,29 +96,10 @@ export function getTimelineSegments(timeline: string[]): Array<[string, string]>
 }
 
 /**
- * Find rate applicable at a specific date
- * 
- * Rate is valid when: validFrom <= date AND (validTo is null OR validTo >= date)
- * Returns the most recent rate that starts on or before the date
+ * O gün geçerli oran satırı; kapsayan satır yoksa null (son ya da en eski satıra düşülmez). Kural: calc-prep/rate-coverage.ts.
  */
 export function findRateForDate(date: string, rates: RateEntry[]): RateEntry | null {
-  // Sort by validFrom descending (most recent first)
-  const sortedRates = [...rates].sort((a, b) =>
-    b.validFrom.localeCompare(a.validFrom)
-  );
-
-  // Find first rate where date >= validFrom
-  for (const rate of sortedRates) {
-    if (date >= rate.validFrom) {
-      // Check if rate is still valid (validTo is null or >= date)
-      if (!rate.validTo || rate.validTo >= date) {
-        return rate;
-      }
-    }
-  }
-
-  // Fallback: return oldest rate if no exact match
-  return rates.length > 0 ? rates[rates.length - 1] : null;
+  return rowOnDay(date, rates);
 }
 
 /**

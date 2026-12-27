@@ -264,6 +264,14 @@ export function generateInputHash(request: CalculationRequest, interpretationPro
         fixedRate: c.fixedRate,
         costs: normMap(c.costs),
         ancillaries: normMap(c.ancillaries),
+        // Yokken undefined → JSON'dan düşer; bu alanları taşımayan eski girdinin özeti değişmez
+        ibrazTarihi: c.ibrazTarihi,
+        endDate: c.endDate,
+        nonAccruing: c.nonAccruing,
+        component: c.component,
+        componentCode: c.componentCode,
+        bornOn: c.bornOn,
+        rateSchedule: c.rateSchedule && [...c.rateSchedule].sort((a, b) => a.id.localeCompare(b.id)),
       })),
     payments: request.payments
       ? [...request.payments]

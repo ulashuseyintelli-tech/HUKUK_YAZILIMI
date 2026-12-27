@@ -9,10 +9,12 @@ export function toNum(v: unknown): number | null {
   return Number(typeof v === 'object' && v !== null ? (v as { toString(): string }).toString() : v);
 }
 
-/** Date|null → ISO gün (YYYY-MM-DD) | null. */
+/**
+ * Kayıtlı tarih → Türkiye takvimindeki günü (YYYY-MM-DD) | null. Gün olarak yazılan tarih (UTC gece yarısı) aynı gün kalır;
+ * saatli yazılan (TSİ 00:00–02:59) bir önceki güne düşmez.
+ */
 export function toISO(d: Date | null | undefined): string | null {
-  if (!d) return null;
-  return (d instanceof Date ? d : new Date(d)).toISOString().slice(0, 10);
+  return d ? turkeyCalendarDate(d instanceof Date ? d : new Date(d)) : null;
 }
 
 /**
