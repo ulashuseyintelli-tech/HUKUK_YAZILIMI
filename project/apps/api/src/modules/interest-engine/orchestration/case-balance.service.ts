@@ -27,7 +27,8 @@ import { RateProviderService, rateAppliesToCurrency } from '../rates/rate-provid
 import { InterestRateUnavailableError } from '../rates/interest-rate-unavailable';
 import { InterestEngineService } from '../interest-engine.service';
 import { assembleClaimBuckets } from '../assembler/claim-bucket-assembler';
-import type { AssemblerDiagnostic, ClaimItemInput } from '../assembler/claim-bucket-assembler';
+import type { AssemblerDiagnostic, ClaimBucketAssemblyResult, ClaimItemInput } from '../assembler/claim-bucket-assembler';
+import { unsupportedInterestReason } from '../supported-types/interest-type-catalog';
 import { findActiveCollectionAllocationHolds } from '../../collection/collection-allocation-hold';
 import { readPolicyHoldClaimItemIds } from './claim-formation-policy-hold.reader';
 import { hasFatalPaymentMapDiagnostic, mapPayments, PaymentSource } from '../calc-prep/payment-mapper';
@@ -68,6 +69,27 @@ import { fromCents, toCents } from '../allocation/minor-unit';
 /** Oran satırı bulunamayan dönemin nedeni: tür bu para birimine ait değil / o dönem için satır yok. */
 const uncoveredReason = (bucket: { interestType: InterestTypeCode; currency: string }) =>
   rateAppliesToCurrency(bucket.interestType, bucket.currency) ? 'RATE_COVERAGE_MISSING' : 'RATE_CURRENCY_UNSUPPORTED';
+
+/**
+ * Faiz türü listesinde "hesaplanmıyor" denen türdeki anapara (K-19): oran tablosunda satır bulunsa da hesaplanmaz, faizi
+ * çözülemeyen anapara olarak taşınır. Ön izleme ile dosya hesabı böylece aynı türü aynı nedenle durdurur.
+ */
+function carryUnsupportedTypes(asm: ClaimBucketAssemblyResult): ClaimBucketAssemblyResult {
+  const unsupported = asm.buckets.filter((bucket) => unsupportedInterestReason(bucket.interestType));
+  if (unsupported.length === 0) return asm;
+  return {
+    ...asm,
+    buckets: asm.buckets.filter((bucket) => !unsupported.includes(bucket)),
+    principalCarry: [
+      ...asm.principalCarry,
+      ...unsupported.map(({ id, amount, currency }) => ({ claimItemId: id, amount, currency, kind: 'UNRESOLVED' as const, reasonCode: 'UNSUPPORTED_INTEREST_TYPE' as const })),
+    ],
+    diagnostics: [
+      ...asm.diagnostics,
+      ...unsupported.map(({ id, interestType }) => ({ code: 'UNSUPPORTED_INTEREST_TYPE' as const, claimItemId: id, detail: interestType })),
+    ],
+  };
+}
 
 /** Q2: compute-on-demand default options. gapPolicy=WARN_ONLY_FOR_PREVIEW → PREVIEW'de gap bloklamaz. */
 const DEFAULT_OPTIONS: CalculationOptions = {
@@ -490,13 +512,14 @@ export class CaseBalanceService {
 
     // 3. Assemble (G4a)
     const itemInputs = claimItems.map((ci) => toClaimItemInput(ci, policyHoldClaimItemIds));
-    const asm = assembleClaimBuckets(itemInputs, {
+    const assembled = assembleClaimBuckets(itemInputs, {
       interestType: caseRow.interestType ?? null,
       interestStartDate: toISO(caseRow.interestStartDate),
       enforcementProceedingDate: filingDayOf(caseRow.caseDate),
       // K3-L KP-2
       interestTypeSource: readCaseInterestTypeSource((caseRow as { metadata?: unknown }).metadata),
     });
+    const asm = carryUnsupportedTypes(assembled);
 
     // 4. Payments (G4b-1)
     const pay = mapPayments(
@@ -633,7 +656,10 @@ export class CaseBalanceService {
     // 6. Her currency grubu için computeBalance
     const now = new Date().toISOString();
     const currencyResults: CaseBalanceCurrencyResult[] = [];
-    const perCurrency: CaseBalancePerCurrencyDiagnostic[] = [];
+    const perCurrency: CaseBalancePerCurrencyDiagnostic[] = assembled.buckets.flatMap((bucket) => {
+      const reason = unsupportedInterestReason(bucket.interestType);
+      return reason ? [{ currency: classifyCurrency(bucket.currency).currency, code: 'UNSUPPORTED_INTEREST_TYPE', message: `Kalem ${bucket.id}: ${reason}` }] : [];
+    });
     // K3-L TK-2: faiz dönemi kendi türündeki oranlarla kapsanmayan kovalar (faiz bilinmiyor; sıfır sayılmaz)
     const rateUncovered: UncoveredRateBucket[] = [];
 
@@ -988,6 +1014,7 @@ export class CaseBalanceService {
     const resolved = resolvePrincipalFreeInterestBucket(item, { enforcementProceedingDate: enforcementDate, asOfDate });
     if ('result' in resolved) return resolved.result;
     const { bucket } = resolved;
+    if (unsupportedInterestReason(bucket.interestType)) return failedPrincipalFreeInterest(item, bucket, 'UNSUPPORTED_INTEREST_TYPE');
     const rates = await this.gatherRates(tenantId, [bucket], asOfDate, readContext);
     if (findUncoveredRateBuckets([bucket], rates, asOfDate).length > 0) {
       return failedPrincipalFreeInterest(item, bucket, uncoveredReason(bucket) === 'RATE_CURRENCY_UNSUPPORTED' ? 'CURRENCY_UNSUPPORTED' : 'RATE_COVERAGE_MISSING');

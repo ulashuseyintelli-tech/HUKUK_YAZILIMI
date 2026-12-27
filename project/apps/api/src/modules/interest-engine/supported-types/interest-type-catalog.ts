@@ -10,6 +10,7 @@
  * Çağrıldığı yerler:
  * - InterestEngineController.getTypes() → GET /interest-engine/types
  * - InterestEngineService.previewCalculation() → form ön izlemesi
+ * - CaseBalanceService.computeCaseBalance() → dosya hesabı (Hesap Özeti, bakiye, belge ve rapor faizi)
  * </remarks>
  */
 import { InterestTypeCode } from '../types/domain.types';

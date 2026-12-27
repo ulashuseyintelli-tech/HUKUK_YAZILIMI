@@ -10,6 +10,7 @@ import { ClaimPriorityService } from '../../allocation/claim-priority.service';
 import { VersionPinningService } from '../../version/version-pinning.service';
 import { CaseBalanceService } from '../../orchestration/case-balance.service';
 import { InterestTypeCode } from '../../types/domain.types';
+import { unsupportedInterestReason } from '../../supported-types/interest-type-catalog';
 import { loadEngineAccount } from '../load-engine-account';
 
 const engine = () =>
@@ -147,6 +148,20 @@ describe('dosya hesabının dökümü', () => {
     expect(text).toContain('Asıl Alacak — Kira');
     expect(text).toContain('2026-01-01');
     expect(text).not.toMatch(/cmkalem1|LEGAL_3095|RATE_COVERAGE/);
+  });
+
+  // E-2: ön izlemede reddedilen tür dosya hesabında da hesaplanmaz; oran satırı bulunsa bile
+  it('desteklenmeyen faiz türünde hesap durur ve listedeki neden yazılır; öteki kalem de kesin toplam üretmez', async () => {
+    const mevduat = InterestTypeCode.MEVDUAT_TL_BANKALARCA;
+    const { account: result, balance } = await account(
+      [yasal({ id: 'A', amount: 1000 }), yasal({ id: 'cmkalem2', amount: 500, interestType: 'OZEL', interestTypeCode: mevduat })],
+      { rates: [...RATES, { ...RATES[1], id: 'r3', interestType: mevduat, validFrom: '2025-01-01' }] },
+    );
+    const [row] = result.paraBirimleri;
+    expect(row).toMatchObject({ durum: 'HESAPLANMADI', asilAlacak: 1500, toplamFaiz: null, toplamBorc: null, donemler: [] });
+    expect(row.gerekceler.join(' ')).toContain(unsupportedInterestReason(mevduat));
+    expect(row.gerekceler.join(' ')).not.toContain(mevduat);
+    expect(balance.unsimulatedPrincipals).toEqual([expect.objectContaining({ claimItemId: 'cmkalem2', kind: 'UNRESOLVED', reasonCode: 'UNSUPPORTED_INTEREST_TYPE' })]);
   });
 
   it('faiz türü seçilmemişse gerekçe bunu söyler, sıfır yazmaz', async () => {

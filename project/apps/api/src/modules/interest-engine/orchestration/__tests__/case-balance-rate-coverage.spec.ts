@@ -222,11 +222,21 @@ describe('döviz alacağında TL oranı uygulanmaz (gerçek oran sağlayıcı; b
     expect(display.totals.totalDebtAmount).toBeNull();
   });
 
-  it('USD mevduat faizi ve sözleşme oranı dövizde hesaplanmaya devam eder', async () => {
+  it('USD mevduat faizi tablodaki oranla hesaplanmaz (desteklenmeyen tür); sözleşme oranı dövizde hesaplanır', async () => {
     const deposit = await run([usd({ interestTypeCode: 'MEVDUAT_USD_BANKALARCA' })], [], '2026-09-14', stored());
-    expect(deposit.balance.currencyResults[0].result!.totalInterest).toBeCloseTo(150, 2); // 36.500 × %5 × 30/365
+    expect(deposit.balance.currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED', unsimulatedPrincipal: 36_500 });
+    expect(deposit.balance.diagnostics.perCurrency).toEqual([
+      { currency: 'USD', code: 'UNSUPPORTED_INTEREST_TYPE', message: expect.stringContaining('Banka yazısındaki oran alacağa bağlanmadan hesap yapılmaz') },
+    ]);
+    expect(deposit.display.totals.totalDebtAmount).toBeNull();
     const contract = await run([usd({ interestTypeCode: 'CONTRACTUAL', interestRate: 10 })], [], '2026-09-14', stored());
     expect(contract.balance.currencyResults[0].result!.totalInterest).toBeCloseTo(300, 2);
+  });
+
+  it('anaparasız dosyada desteklenmeyen türdeki yan alacağın faizi de hesaplanmaz', async () => {
+    const fee = usd({ itemType: 'ATTORNEY_FEE', interestTypeCode: 'MEVDUAT_USD_BANKALARCA' });
+    const { balance } = await run([fee], [], '2026-09-14', stored());
+    expect(balance.principalFreeBasis![0].items[0].interest).toMatchObject({ status: 'NOT_COMPUTED', reasonCode: 'UNSUPPORTED_INTEREST_TYPE', totalInterest: null });
   });
 
   it('anaparasız dosyada döviz fer\'i kaleminin faizi de TL oranıyla hesaplanmaz', async () => {
