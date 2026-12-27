@@ -259,6 +259,10 @@ describeDb('F07 K14 — kapanan aylık ekstre teslimini yetkili yeniden açar (g
     });
     it.each(['unrelated', 'foreign'])('%s ortak için kapsam dışı ekstre ile var olmayan ekstre aynı yanıtı alır', async kind => {
       const f = await seed(), who = await actor(kind, f);
+      if (kind !== 'foreign') { // soru 17-B: büronun öteki müvekkillerinde de mali izinli; 404'ün nedeni yalnız dosya bağıdır
+        const others = await db.client.findMany({ where: { tenantId: tenant.tenantId, id: { not: f.clientId } }, select: { id: true } });
+        await grantClientFinance(db, tenant.tenantId, who.id, ...others.map((row) => row.id));
+      }
       const hidden = await reopen(f, who.id), missing = await send('reopen', 'yok-boyle-kayit', who.id, {});
       expect([hidden.status, hidden.body]).toEqual([404, missing.body]);
     });
