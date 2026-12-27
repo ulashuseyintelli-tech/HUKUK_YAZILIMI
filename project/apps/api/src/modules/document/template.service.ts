@@ -37,6 +37,8 @@ export interface DocumentData {
     /** Dosya para birimi; tutarlar bu para birimiyle basılır. */
     currency: string;
   };
+  /** Önizlemede: bu tutarlarla belge üretilmez, nedeni (kayıtlı bir alacak tutara girmiyor). */
+  amountsWarning?: string;
   dates: {
     created: Date;
     dueDate?: Date;

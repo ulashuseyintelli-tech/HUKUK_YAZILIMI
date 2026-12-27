@@ -37,6 +37,7 @@ const GUN = new Date('2026-02-01');
 const VADE = new Date('2026-01-15');
 const KANUNI = { interestType: 'YASAL', interestRate: 24, interestStartDate: GUN };
 const DISARIDA = 'ALACAK_SATIRI_BELGEYE_GIRMIYOR';
+const KART_DISARIDA = 'KART_ASIL_ALACAK_BELGEYE_GIRMIYOR';
 const ILAMLI = { proceedingType: 'JUDGMENT_ENFORCEMENT' };
 const NAFAKA_DOSYASI = { ...ILAMLI, subCategory: 'NAFAKA' };
 
@@ -161,9 +162,9 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
     it('nafaka satır satır aynı tutarla kalem yapılınca belge hepsiyle çıkar; biri eksik kalırsa yine durur', async () => {
       const id = await dosya(NAFAKA_DOSYASI);
       for (const amount of [5001, 5002]) await satir(id, { type: 'NAFAKA', amount });
-      await kalem(id, { amount: 5001 });
+      await kalem(id, { amount: 5001, dueDate: GUN });
       expect(await metin(id, 'icra-emri')).toBe(DISARIDA);
-      await kalem(id, { amount: 5002 });
+      await kalem(id, { amount: 5002, dueDate: GUN });
       for (const tur of BELGELER) expect(await metin(id, tur)).toContain('10.003,00');
     });
 
@@ -198,6 +199,104 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
       expect(String(dogrulama.errors)).toContain('Nafaka (1 satır)');
       for (const path of [`/uyap/xml/case/${id}`, `/uyap/xml/case/${id}/download`]) expect(await sonuc(path)).toBe('TAKIP_UYAP_FARKI');
       for (const path of [`/template-engine/odeme-emri/case/${id}`, `/documents/case/${id}/payment-order`]) expect(await sonuc(path)).toBe(DISARIDA);
+    });
+  });
+  describe('bağı olmayan satır, yalnız kesin eşleşen kalemle yazılmış sayılır', () => {
+    it('rastlantıyla aynı tutarda ayrı bir asıl alacak kalemi nafaka satırını yazılmış göstermez; ileti ikinci kez eklenmemesini söyler', async () => {
+      for (const dueDate of [new Date('2025-11-15'), null]) {
+        const id = await dosya(NAFAKA_DOSYASI);
+        await satir(id, { type: 'NAFAKA', amount: 5001 });
+        await kalem(id, { amount: 5001, dueDate });
+        for (const tur of BELGELER) expect({ dueDate, tur, sonuc: await metin(id, tur) }).toEqual({ dueDate, tur, sonuc: DISARIDA });
+        const mesaj = await ileti(`/template-engine/icra-emri/case/${id}`);
+        expect(mesaj).toContain('Nafaka (1 satır)');
+        expect(mesaj).toContain('vade');
+        expect(mesaj).toContain('ikinci kez eklemeyin');
+        await prisma.claimItem.updateMany({ where: { caseId: id }, data: { dueDate: GUN } });
+        expect(await metin(id, 'icra-emri')).toContain('5.001,00');
+      }
+    });
+
+    it('aynı tutarlı aylık satırlar kendi vadeleriyle eşleşir; vadesi tutmayan ay belgeyi durdurur', async () => {
+      const id = await dosya(NAFAKA_DOSYASI);
+      const mart = new Date('2026-03-01');
+      for (const dueDate of [GUN, mart]) await satir(id, { type: 'NAFAKA', amount: 5001, dueDate });
+      await kalem(id, { amount: 5001, dueDate: GUN });
+      const ikinci = await kalem(id, { amount: 5001, dueDate: GUN });
+      expect(await metin(id, 'icra-emri')).toBe(DISARIDA);
+      await prisma.claimItem.update({ where: { id: ikinci }, data: { dueDate: mart } });
+      expect(await metin(id, 'icra-emri')).toContain('10.002,00');
+    });
+  });
+  describe('dosya kartındaki asıl alacak hiçbir satırda ve kalemde yoksa belge onu söylemeden dışarıda bırakmaz', () => {
+    const MASRAF = { type: 'EXPENSE', amount: 61.17, accruesInterest: false };
+    const onizleme = async (id: string) => JSON.parse(govde(await iste(`/documents/case/${id}/preview-data`)));
+
+    it('kalemi olmayan eski dosyada hiçbir belge çıkmaz, kart tutarı da belgeye yazılmaz; ileti nedenini söyler', async () => {
+      const id = await dosya({ ...ILAMLI, principalAmount: 5000 });
+      await satir(id, MASRAF);
+      for (const [path, body] of belgeYollari(id)) expect({ path, sonuc: await sonuc(path, body) }).toEqual({ path, sonuc: KART_DISARIDA });
+      const mesaj = await ileti(`/template-engine/odeme-emri/case/${id}`);
+      expect(mesaj).toContain('Dosya kartında');
+      expect(mesaj).not.toContain('5.000');
+      const { amounts, amountsWarning } = await onizleme(id);
+      expect(amounts).toMatchObject({ principal: 0, expenses: 61.17, total: 61.17 });
+      expect(amountsWarning).toBe(mesaj);
+
+      await satir(id, { amount: 5000, accruesInterest: false });
+      expect(await metin(id, 'odeme-emri')).toContain('5.061,17');
+      expect(await onizleme(id)).toMatchObject({ amounts: { total: 5061.17 } });
+      expect(await onizleme(id)).not.toHaveProperty('amountsWarning');
+    });
+
+    it('ilamsız dosyada eski belge uçları, dilekçeler ve UYAP dosyası da durur', async () => {
+      const id = await dosya({ principalAmount: 5000 });
+      await satir(id, MASRAF);
+      const yollar: Array<[string, object?]> = [
+        [`/template-engine/odeme-emri/case/${id}`], [`/template-engine/itirazin-iptali/case/${id}`], [`/template-engine/tasarrufun-iptali/case/${id}`],
+        [`/documents/case/${id}/payment-order`], [`/documents/case/${id}/sale-request`, { assetDetails: {} }],
+        [`/documents/case/${id}/seizure-notice`, { targetType: 'BANK', targetDetails: {} }],
+      ];
+      for (const [path, body] of yollar) expect({ path, sonuc: await sonuc(path, body) }).toEqual({ path, sonuc: KART_DISARIDA });
+      const dogrulama = JSON.parse(govde(await iste(`/uyap-export/validate/${id}`)));
+      expect(dogrulama.isValid).toBe(false);
+      expect(String(dogrulama.errors)).toContain('Dosya kartında');
+      for (const path of [`/uyap/xml/case/${id}`, `/uyap-export/download/${id}`]) expect((await iste(path)).status).toBe(400);
+    });
+
+    it('sonradan masraf kalemi eklenmesi de durumu gizlemez; onayla iptal edilen asıl alacak kayıtlı karardır, belgeyi durdurmaz', async () => {
+      const id = await dosya({ ...ILAMLI, principalAmount: 5000 });
+      await kalem(id, { itemType: 'EXPENSE', amount: 61.17, dueId: await satir(id, MASRAF) });
+      expect(await metin(id, 'icra-emri')).toBe(KART_DISARIDA);
+      await kalem(id, { amount: 5000, status: 'CANCELLED' });
+      expect(await metin(id, 'icra-emri')).toContain('61,17');
+    });
+
+    it('eski önizleme ile yeni belge her dosya biçiminde aynı tutarı verir ya da belge durur', async () => {
+      const A = { accruesInterest: false };
+      const bicimler: Array<[string, Satir, Satir[], Satir[], string]> = [
+        ['yalnız kart', { principalAmount: 5000 }, [], [], '5.000,00'],
+        ['kart + masraf', { principalAmount: 5000 }, [MASRAF], [], KART_DISARIDA],
+        ['kart + sıfır tutarlı asıl alacak + masraf', { principalAmount: 5000 }, [{ ...A, amount: 0 }, MASRAF], [], KART_DISARIDA],
+        ['kart + farklı asıl alacak satırı', { principalAmount: 5000 }, [A], [], '777,43'],
+        ['kart + kira', { principalAmount: 5000 }, [{ ...A, type: 'KIRA' }, MASRAF], [], '838,60'],
+        ['kart + kalem', { principalAmount: 5000 }, [], [{}], '777,43'],
+        ['kart + yalnız masraf kalemi', { principalAmount: 5000 }, [], [{ itemType: 'EXPENSE' }], KART_DISARIDA],
+        ['kart + yalnız sanal asıl alacak', { principalAmount: 5000 }, [], [{ isVirtual: true }, { itemType: 'EXPENSE' }], KART_DISARIDA],
+        ['kartsız faiz ve yan alacak', {}, [{ ...A, type: 'INTEREST', amount: 30 }, { ...A, type: 'TAZMINAT', amount: 40 }, MASRAF], [], '131,17'],
+      ];
+      for (const [ad, data, satirlar, kalemler, beklenen] of bicimler) {
+        const id = await dosya({ ...ILAMLI, ...data });
+        for (const s of satirlar) await satir(id, s);
+        for (const k of kalemler) await kalem(id, k);
+        const belge = await metin(id, 'odeme-emri');
+        const { amounts, amountsWarning } = await onizleme(id);
+        if (beklenen === KART_DISARIDA) expect({ ad, belge, uyari: Boolean(amountsWarning) }).toEqual({ ad, belge: beklenen, uyari: true });
+        else {
+          expect({ ad, belge }).toEqual({ ad, belge: expect.stringContaining(beklenen) });
+          expect({ ad, toplam: amounts.total.toLocaleString('tr-TR', { minimumFractionDigits: 2 }), uyari: amountsWarning }).toEqual({ ad, toplam: beklenen, uyari: undefined });
+        }
+      }
     });
   });
   describe('satırdaki "faiz işlemez" kaydı', () => {
@@ -281,6 +380,31 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
       expect(hata.message).toContain('ikinci bir kalem eklemeyin');
     });
   });
+  describe('dosyasız çek taslağında tazminat, dosyalı yolla aynı kurala bağlıdır', () => {
+    const METIN_UCLARI = ['', '/preview', '/download'];
+    const taslak = (subCategory: string, ...ekler: object[]) => ({
+      fileNumber: '', filingDate: '2026-02-01', executionOffice: { name: '', city: '' }, creditors: [{ type: 'COMPANY', name: 'Sentetik Taslak A.Ş.' }], lawyers: [],
+      debtors: [{ type: 'COMPANY', role: 'BORCLU', name: 'Sentetik Borçlu Ltd.', address: '' }],
+      claimItems: [{ type: 'PRINCIPAL', description: 'Asıl Alacak', amount: 777.43, currency: 'TRY' }, ...ekler],
+      totals: { principal: 777.43, interest: 0, fees: 77.74, total: 855.17, currency: 'TRY' },
+      interestInfo: { type: 'TICARI', description: '', variableRate: true, demanded: false }, caseType: 'KAMBIYO', subCategory, executionPath: 'HACIZ',
+    });
+
+    it('kalemi yoksa metin durur; PDF çıkar', async () => {
+      for (const uc of METIN_UCLARI) expect({ uc, sonuc: await sonuc(`/template-engine/takip-talebi${uc}`, taslak('CEK')) }).toEqual({ uc, sonuc: 'CEK_TAZMINATI_KALEMI_YOK' });
+      expect(await sonuc('/template-engine/takip-talebi/pdf', taslak('CEK'))).toBe('ÜRETİLDİ');
+    });
+
+    it.each(['CHECK_PENALTY', 'COMPENSATION', 'CEK_TAZMINATI'])('kalemi varsa (%s) metin çıkar ve tazminatı ikinci kez istemez', async (type) => {
+      const talep = await sonuc('/template-engine/takip-talebi', taslak('CEK', { type, description: 'Çek Tazminatı', amount: 77.74, currency: 'TRY' }));
+      expect(talep).toContain('855,17');
+      expect(talep).not.toContain('%10 çek tazminatı');
+    });
+
+    it('senet taslağı etkilenmez', async () => {
+      expect(await sonuc('/template-engine/takip-talebi', taslak('SENET'))).toContain('855,17');
+    });
+  });
   describe('kambiyo metni kayıtlı faizle çelişirse durur', () => {
     it.each([['CEK', 'CHECK'], ['SENET', 'BOND']])('%s: kanuni faiz kayıtlıyken "ticari faizi" yazan metin çıkmaz; kaydı yazan PDF çıkar', async (tur, type) => {
       (globalThis as { testOrani?: number }).testOrani = 24;
@@ -329,7 +453,7 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
     const id = await dosya();
     await kalem(id, { dueId: await satir(id, {}) });
     await satir(id, { ...KANUNI, type: 'EXPENSE', amount: 61.17 });
-    await kalem(id, { itemType: 'EXPENSE', amount: 61.17 });
+    await kalem(id, { itemType: 'EXPENSE', amount: 61.17, dueDate: GUN });
     const kayitlar = async () => (await prisma.auditLog.findMany({ where: { tenantId, entityId: id, action: { startsWith: 'TAKIP_UYAP_FARKI_' } }, orderBy: { createdAt: 'asc' } })).map((k) => k.action.replace('TAKIP_UYAP_FARKI_', ''));
     expect(await metin(id)).toBe('TAKIP_UYAP_FARKI');
     const { imza } = JSON.parse(govde(await iste(`/template-engine/cases/${id}/uyap-farki`)));

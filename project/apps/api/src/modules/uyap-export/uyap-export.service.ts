@@ -15,7 +15,7 @@ import { MIXED_INTEREST_PENDING_MESSAGE } from '../template-engine/split-interes
 import { compareInterestClaims, dueLines, interestDifferenceMessage, type InterestDifference } from '../template-engine/takip-talebi-interest-parity';
 import { NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
-import { unwrittenDuesMessage } from '../template-engine/unwritten-dues';
+import { unwrittenClaimMessage } from '../template-engine/unwritten-dues';
 
 const INSTRUMENT_DATA_MESSAGE =
   'Bu dosyada çek / senet kaydı var; bu dışa aktarım çek / senet bilgilerini yazamadığı için UYAP dosyası oluşturulmadı. Takip talebini dosya sayfasından alın.';
@@ -328,7 +328,7 @@ export class UyapExportService {
       if (farklar.length > 0) errors.push(interestDifferenceMessage(farklar));
       else if (dispute?.engel) errors.push(dispute.engel.message);
       else if (claim.awaitsSplitSentence && errors.length === 0) errors.push(MIXED_INTEREST_PENDING_MESSAGE); // soru 53-A
-      if (claim.unwrittenDues?.length) errors.push(unwrittenDuesMessage(claim.unwrittenDues));
+      if (claim.unwrittenClaim) errors.push(unwrittenClaimMessage(claim.unwrittenClaim));
     }
 
     // İndirme bu verilerde zaten durur; doğrulama da "geçerli" demez

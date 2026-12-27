@@ -139,7 +139,7 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       await prisma.claimItem.create({
         data: {
           tenantId, caseId, itemType: 'PRINCIPAL', originalAmount: 1000, demandedAmount: 1000, amount: 1000, currency: 'TRY',
-          description: 'Sentetik asıl alacak', status: 'ACTIVE', ...item,
+          description: 'Sentetik asıl alacak', dueDate: new Date('2026-02-01'), status: 'ACTIVE', ...item,
         } as never,
       });
       // Masraf dışa aktarımın okuduğu satırda da bulunur; yoksa UYAP dosyası masrafı yazmaz ve fark doğar (soru 23-A)

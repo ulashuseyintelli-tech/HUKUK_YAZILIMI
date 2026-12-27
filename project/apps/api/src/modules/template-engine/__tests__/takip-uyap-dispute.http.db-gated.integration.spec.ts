@@ -120,7 +120,7 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
         const { type, amount, ...faiz } = { ...base, ...kalem };
         await prisma.claimItem.create({
           data: {
-            tenantId, caseId, itemType: type, originalAmount: amount, demandedAmount: amount, amount, currency: 'TRY', description: 'Sentetik kalem', status: 'ACTIVE',
+            tenantId, caseId, itemType: type, originalAmount: amount, demandedAmount: amount, amount, currency: 'TRY', description: 'Sentetik kalem', dueDate: GUN, status: 'ACTIVE',
             interestAccrualStatus: faiz.interestType ? 'ACCRUES' : 'NO_INTEREST', ...faiz, ...(dueRow && bagli ? { metadata: { dueSync: { sourceDueId: dueRow.id } } } : {}),
           } as never,
         });

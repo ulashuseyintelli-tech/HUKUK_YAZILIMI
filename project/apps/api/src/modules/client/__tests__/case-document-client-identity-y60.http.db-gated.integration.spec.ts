@@ -132,7 +132,7 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
       const debtor = await prisma.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu', firstName: 'Sentetik', lastName: 'Borçlu' } as never });
       await prisma.caseDebtor.create({ data: { caseId, debtorId: debtor.id, role: 'ASIL_BORCLU' } as never });
       await prisma.claimItem.create({
-        data: { tenantId, caseId, itemType: 'EXPENSE', originalAmount: 100, demandedAmount: 100, amount: 100, currency: 'TRY', interestAccrualStatus: 'NO_INTEREST' } as never,
+        data: { tenantId, caseId, itemType: 'EXPENSE', originalAmount: 100, demandedAmount: 100, amount: 100, currency: 'TRY', dueDate: new Date('2026-01-05'), interestAccrualStatus: 'NO_INTEREST' } as never,
       });
       // S19: faiz karşılaştırması bu testin konusu değil; dosyada faiz istenmeyen tek masraf kalemi var.
       await prisma.due.create({

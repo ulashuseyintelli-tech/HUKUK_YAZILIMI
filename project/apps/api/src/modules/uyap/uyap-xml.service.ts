@@ -3,7 +3,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
 import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary';
 import { assertInterestCodesVerified } from '../template-engine/interest-code-gate';
-import { assertAllDuesWritten } from '../template-engine/unwritten-dues';
+import { assertClaimFullyWritten } from '../template-engine/unwritten-dues';
 import { interestRateUnverifiedError, interestOutsideError, interestUndecidedError, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
 import { mixedInterestPendingError } from '../template-engine/split-interest-sentence';
 import { claimItemLines, compareInterestClaims, interestDay, interestDifferenceMessage, lacksUyapRate } from '../template-engine/takip-talebi-interest-parity';
@@ -1138,7 +1138,7 @@ export class UyapXmlService {
     }
     if (engel) throw new BadRequestException({ code: engel.code, message: engel.message, farklar });
     if (claim.awaitsSplitSentence) throw mixedInterestPendingError(); // soru 53-A
-    assertAllDuesWritten(claim.unwrittenDues);
+    assertClaimFullyWritten(claim.unwrittenClaim);
   }
 
   private projectClaimItemInterest(claimItem: any): UyapFaiz | undefined {
