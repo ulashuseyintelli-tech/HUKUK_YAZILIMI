@@ -229,10 +229,10 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), KOD));
     });
 
-    it('kambiyo: oran basan biçimler durur; oran yazmayan metin biçimi ve ondan kurulan eski PDF çıkar', async () => {
-      const caseId = await seedCase({ type: 'BOND', proceedingType: 'CAMBIO' }, [FAIZLI], { instrument: 'SENET' });
-      expect(await outcomes(ratePaths(caseId))).toEqual({ ...all(ratePaths(caseId), KOD), metin: 'ÜRETİLDİ', 'eski PDF ucu': 'ÜRETİLDİ' });
-      for (const path of [ratePaths(caseId)[0], ratePaths(caseId)[5]]) expect(await contentOf(path)).not.toMatch(/YILLIK|%\s?24|24,00/);
+    it.each([['SENET', 'BOND'], ['CEK', 'CHECK']])('kambiyo (%s): oran yazmayan metin ve ondan kurulan eski PDF dahil bütün biçimler aynı nedenle durur (54-A)', async (instrument, type) => {
+      const caseId = await seedCase({ type, proceedingType: 'CAMBIO' }, [FAIZLI], { instrument });
+      expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), KOD));
+      expect(await outcomes(orderPaths(caseId))).toEqual(all(orderPaths(caseId), 'ÜRETİLDİ'));
     });
 
     it.each<[string, Array<Record<string, unknown>>]>([

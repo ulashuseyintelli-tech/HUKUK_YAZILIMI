@@ -37,11 +37,9 @@ import {
 import { hasPendingInterestDeclaration } from './case-output-boundary';
 import {
   interestRateUnverifiedError,
-  hasMixedInterestDemand,
   interestDeclarationPendingError,
   isInterestDemanded,
   printsInterestDemand,
-  printsInterestRate,
   withoutInterestDemand,
   type DocumentFormat,
   type InterestDemandItem,
@@ -675,11 +673,7 @@ export class TemplateEngineService {
       interestDemanded = !document; // UYAP karşılaştırması da beyan sonuçlanana kadar faizsiz sayılmaz
     }
     const interestInfo = interestDemanded ? await this.determineInterestInfo(caseRecord) : NO_INTEREST_DEMAND;
-    // Karma kambiyo: oran basmayan metin (ve ondan kurulan eski PDF) bütün tutara faiz isterdi; öteki biçimlerle birlikte durur
-    if (
-      document && interestDemanded && interestInfo.rate === undefined && printsInterestDemand(document.type, document.format) &&
-      (printsInterestRate(selection.kind, document.type, document.format) || hasMixedInterestDemand(demandItems))
-    ) {
+    if (document && interestDemanded && interestInfo.rate === undefined && printsInterestDemand(document.type, document.format)) {
       throw interestRateUnverifiedError();
     }
     
@@ -968,8 +962,8 @@ export class TemplateEngineService {
   }
 
   /**
-   * Dosyasız taslağın faiz bilgisi: ekranın gönderdiği oran ve açıklama kullanılmaz, sunucu kendi oranını yazar. Faiz istenen ve oran
-   * basan taslak, doğrulanmış oran yokken üretilmez (soru 6-A).
+   * Dosyasız taslağın faiz bilgisi: ekranın gönderdiği oran ve açıklama kullanılmaz, sunucu kendi oranını yazar. Faiz istenen
+   * taslak, doğrulanmış oran yokken hiçbir biçimde üretilmez (soru 6-A ve 54-A).
    */
   /// <remarks>
   /// Çağrıldığı yerler:
@@ -979,7 +973,7 @@ export class TemplateEngineService {
     const sent = data.interestInfo;
     if (sent.demanded === false) return { ...data, interestInfo: NO_INTEREST_DEMAND };
     const interestInfo = await this.buildInterestInfo(sent.type, sent.type, data.totals.currency, data.filingDate || null);
-    if (interestInfo.rate === undefined && printsInterestRate(this.resolveSelection(data).kind, 'takip-talebi', format)) throw interestRateUnverifiedError();
+    if (interestInfo.rate === undefined && printsInterestDemand('takip-talebi', format)) throw interestRateUnverifiedError();
     return { ...data, interestInfo };
   }
   

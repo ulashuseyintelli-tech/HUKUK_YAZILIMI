@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import type { CaseDocumentType } from './case-document-requirements';
-import { isKambiyoKind, isPrincipalClaimType, type ProceedingKind } from './template-case-classification';
+import { isPrincipalClaimType } from './template-case-classification';
 
 /**
  * Faiz oranı basan takip belgesi, oran doğrulanana kadar üretilmez; faiz istenmeyen dosyanın belgesi faiz cümlesi olmadan çıkar
@@ -47,21 +47,11 @@ export function isInterestDemanded(items: readonly InterestDemandItem[]): boolea
 }
 
 /**
- * Faiz istenen kalem ile "faiz işlemez" kayıtlı kalem birlikte mi? Kambiyo metni oran basmaz ama toplam tutar için faiz ister;
- * karma dosyada bu cümle yanlıştır ve belge üretilmez.
+ * Belge faiz isteği (cümle ya da faiz bölümü) taşır mı? Ödeme / icra emrinin metin biçimleri taşımaz. Faiz isteyen belge, oran
+ * yazmasa da oran doğrulanana kadar durur: senet / çek metni ile öteki biçimler aynı davranır (owner kararı 27.12.2026, soru 54-A).
  */
-export function hasMixedInterestDemand(items: readonly InterestDemandItem[]): boolean {
-  return isInterestDemanded(items) && items.some((item) => item.interestAccrualStatus === 'NO_INTEREST');
-}
-
-/** Belge faiz isteği (cümle ya da faiz bölümü) taşır mı? Ödeme / icra emrinin metin biçimleri taşımaz. */
 export function printsInterestDemand(documentType: CaseDocumentType, format: DocumentFormat): boolean {
   return documentType === 'takip-talebi' || format === 'XML' || format === 'UDF';
-}
-
-/** Belge bu biçimde faiz oranı basar mı? XML / UDF her belge türünde basar; ödeme / icra emri metni ve kambiyo talebinin metin biçimi basmaz. */
-export function printsInterestRate(kind: ProceedingKind, documentType: CaseDocumentType, format: DocumentFormat): boolean {
-  return printsInterestDemand(documentType, format) && !(format === 'TEXT' && isKambiyoKind(kind));
 }
 
 /** Faiz istenmeyen dosyada takip talebi cümlesinden yalnız faiz isteği çıkar; kalan metin aynen kalır. */
