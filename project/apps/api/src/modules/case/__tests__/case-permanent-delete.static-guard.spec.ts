@@ -5,6 +5,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { CLIENT_FINANCE_SCOPE_DENIED } from '../../work-scope-permission/client-finance-scope';
+import { CASE_EXPENSE_TOTALS_HIDDEN_NOTICE } from '../../client-settlement/expense-visibility';
 import { PERMANENT_DELETE_SCOPE_DENIED } from '../case-permanent-delete';
 
 const SRC = join(__dirname, '..', '..', '..');
@@ -60,6 +61,8 @@ describe('soru 68 — kalıcı silme yolları', () => {
       expect(message).toMatch(/büronun mali yetki sahibi kişi kartından müvekkil bazında verir/);
       expect(message).not.toMatch(/büro yöneticisi/);
     }
+    // Gizlenen dosya toplamı iki ayrı izne bağlıdır: masraf görüntülemeyi yönetici, müvekkil mali bilgisini mali yetki sahibi verir.
+    expect(CASE_EXPENSE_TOTALS_HIDDEN_NOTICE).toMatch(/büronun mali yetki sahibinden müvekkil mali bilgisi izni isteyin/);
   });
 
   it('dosyayı ve mali kaydı silen her yol bilinir', () => {

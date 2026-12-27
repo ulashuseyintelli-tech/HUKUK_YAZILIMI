@@ -35,7 +35,7 @@ if (process.env.CI && !url) throw new Error('Advance disclosure expense view sco
 const describeDb = url ? describe : describe.skip;
 
 const NOTICE =
-  'Bu dosyadaki tüm masrafları görme yetkiniz olmadığı için masraf avansı bakiyesi, talep adedi ve toplamı gösterilmiyor. Gerekiyorsa büro yöneticinizden masraf görüntüleme ve müvekkil mali bilgisi izni isteyin.';
+  'Bu dosyadaki tüm masrafları görme yetkiniz olmadığı için masraf avansı bakiyesi, talep adedi ve toplamı gösterilmiyor. Gerekiyorsa büro yöneticinizden masraf görüntüleme izni, büronun mali yetki sahibinden müvekkil mali bilgisi izni isteyin.';
 const PACKAGE_TOTAL = 700;
 
 describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek HTTP + tek kullanımlık PostgreSQL)', () => {

@@ -106,7 +106,7 @@ export async function assertCaseBalanceExpensesVisible(
 
 /** Y-78: bakiye, talep adedi ve toplamın yerine yazılan neden (tutar ve adet içermez). */
 export const CASE_EXPENSE_TOTALS_HIDDEN_NOTICE =
-  'Bu dosyadaki tüm masrafları görme yetkiniz olmadığı için masraf avansı bakiyesi, talep adedi ve toplamı gösterilmiyor. Gerekiyorsa büro yöneticinizden masraf görüntüleme ve müvekkil mali bilgisi izni isteyin.';
+  'Bu dosyadaki tüm masrafları görme yetkiniz olmadığı için masraf avansı bakiyesi, talep adedi ve toplamı gösterilmiyor. Gerekiyorsa büro yöneticinizden masraf görüntüleme izni, büronun mali yetki sahibinden müvekkil mali bilgisi izni isteyin.';
 
 /**
  * Y-78 — yazım yanıtı, hazırlık kararı ve ret iletisi için `assertCaseBalanceExpensesVisible` ile AYNI kural; fırlatmaz: iş kararı ve
