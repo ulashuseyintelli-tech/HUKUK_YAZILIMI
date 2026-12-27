@@ -526,7 +526,7 @@ export function TebligatPanel({ caseId, caseDebtorId, debtorName, readOnly = fal
 
               {t.metadata?.recipientDecision && isElectronicChannel(t.channel) && t.status === "GONDERILDI" && (
                 <p role="status" className="p-2 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-700 mb-3">
-                  Elektronik tebligat: posta sonucu girilmez. Tebliğ gününü görevli avukat TK 7/a&apos;ya göre belirlesin; süreyi ayrıca izleyin.
+                  Elektronik tebligat: posta sonucu girilmez. Elektronik adrese ulaştığı günü &quot;Tebliğ Gününü Gir&quot; ile yazın; tebliğ günü TK 7/a&apos;ya göre bu günden hesaplanır.
                 </p>
               )}
 

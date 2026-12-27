@@ -176,6 +176,44 @@ describeDb("FINAL R06g soru 26/A — muhatap kararı ve incelemenin kapatılmas�
     });
   });
 
+  describe("tebliğ günü kurallarıyla birlikte (soru 27, 57, 71)", () => {
+    const detail = async (t: { caseId: string; caseDebtorId: string }) => (await http.get(w.u.link, `/debtors/case/${t.caseId}/${t.caseDebtorId}`)).body;
+
+    it("tek mirasçının evrakında tebliğ tarihi düzeltilir ya da girilir; borçlu kartı ve tereke süresi yazılmaz", async () => {
+      const t = await world("ESTATE");
+      const before = await t.card();
+      const { id } = (await t.create({ recipientHeirId: t.heirs[0].id, recipientReason: REASON })).body;
+      await http.post(w.u.link, `/tebligat/${id}/send`, {});
+      await http.post(w.u.link, `/tebligat/${id}/ptt-result`, { pttResult: "TESLIM_EDILDI", pttResultDate: "2026-07-22" });
+      const corrected = await http.post(w.u.link, `/tebligat/${id}/service-date`, { deliveredDate: "2026-07-21", reason: "Sentetik düzeltme" });
+      expect([corrected.status, corrected.body.cardFollowed]).toEqual([201, false]);
+      expect(corrected.body.message).toContain("yalnız bu mirasçı");
+      const electronic = (await t.create({ recipientHeirId: t.heirs[1].id, recipientReason: REASON, channel: "UETS" })).body;
+      expect(electronic).toMatchObject({ status: "HAZIRLANDI", channel: "UETS" });
+      await http.post(w.u.link, `/tebligat/${electronic.id}/send`, {});
+      const entered = await http.post(w.u.link, `/tebligat/${electronic.id}/service-date`, { deliveredDate: "2026-07-16" });
+      expect([entered.status, entered.body.cardFollowed]).toEqual([201, false]);
+      expect((await t.listed(id)).serviceTerm).toMatchObject({ serviceDay: "2026-07-21" });
+      const { serviceStatus, deliveredAt } = await t.card();
+      expect([serviceStatus, deliveredAt]).toEqual([before.serviceStatus, null]);
+      const { serviceTerm } = await detail(t);
+      expect(serviceTerm).toMatchObject({ status: "REVIEW", serviceDay: null, lastDay: null });
+      expect(serviceTerm.text).toContain("yalnız muhatap mirasçı");
+    });
+
+    it("muhatap kararıyla kapanan incelemede tebliğ gününün yazılmadığı uyarısı evrakta ve kartta kalır", async () => {
+      const t = await world("ESTATE");
+      const id = await t.waiting();
+      await t.close(id, { recipientHeirId: t.heirs[0].id, reason: REASON });
+      for (const term of [(await t.listed(id)).serviceTerm, (await detail(t)).serviceTerm]) {
+        expect(term).toMatchObject({ status: "REVIEW", serviceDay: null, lastDay: null });
+        expect(term.text).toContain("Hesaplanamadı, mazbatayı hemen inceleyin.");
+        expect(term.text).toContain("tebliğ günü yazılı değil");
+        expect(term.text).not.toContain("inceleme bekliyor");
+      }
+    });
+  });
+
   describe("bekleyen incelemenin kapatılması", () => {
     it("tereke: muhatap ve gerekçe yazılınca inceleme ve görev kapanır; rejim, tarih ve kart değişmez", async () => {
       const t = await world("ESTATE");

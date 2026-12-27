@@ -96,6 +96,18 @@ describeDb("R06g — evrakta tebliğ tarihi düzeltmesi (soru 71)", () => {
     expect(await audits(id)).toEqual([]);
   });
 
+  it("tüzel kişiye eskiden yazılmış TK 21/2 sonucunun tarihi düzeltilmez, süresi gösterilmez; kayıt değişmez (soru 25)", async () => {
+    const t = await world({ card: { serviceStatus: "MUHTAR", deliveredAt: utcDay("2026-09-08") } });
+    await db.debtor.update({ where: { id: t.debtorId }, data: { type: "COMPANY" } });
+    const days = { ilanDate: utcDay("2026-09-08"), muhtarlikDate: utcDay("2026-09-08"), tebligSayilmaDate: utcDay("2026-09-08") };
+    const id = await t.send({ ...t.toMernis, status: "MUHTARLIGA_BIRAKILDI", pttResult: "MUHTARLIGA_BIRAKILDI", tk21Type: "TK_21_2", ...days });
+    const before = [await t.row(id), await t.stored()];
+    const res = await t.correct(id, { ilanDate: "2026-09-07", reason });
+    expect([res.status, res.body.message]).toEqual([409, expect.stringContaining("tüzel kişisine TK 21/2 uygulanmaz")]);
+    expect([await t.row(id), await t.stored()]).toEqual(before);
+    expect((await t.card()).serviceTerm).toMatchObject({ status: "REVIEW", serviceDay: null, lastDay: null });
+  });
+
   it("TK 21/1: yapıştırma günü düzeltilince süre yenilenir; muhtar ve posta sonucu günü olduğu gibi kalır", async () => {
     const t = await world();
     const id = await t.send();

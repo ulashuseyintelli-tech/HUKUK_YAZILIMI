@@ -5,7 +5,8 @@ import { LegalDeadlineService } from "../legal-deadline/legal-deadline.service";
 import type { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
 import { noticeRecordOf } from "../legal-deadline/notice-record";
 import { DELIVERY_STATUSES } from "./service-status-history";
-import { tk212DecisionOf } from "./tk212-review";
+import { storedDecision } from "../tebligat/recipient-decision";
+import { tk212Closed } from "./tk212-review";
 import { debtorLinkOf, TO_DEBTOR_TYPES } from "./tebligat-debtor-link";
 
 /** Süresi hesaplanamayan tebliğde her yerde aynı ifade (owner kararı 27.12.2026, soru 27); tahmini son gün gösterilmez. */
@@ -59,8 +60,17 @@ function missingDay(row: Notice): string {
   return row.channel === "ILANEN" ? "İlan günü evrakta kayıtlı değil." : "Tebliğ günü evrakta kayıtlı değil.";
 }
 
-/** Tebliğ yapılmış sayılan evrakın süresi; tebliğ yapılmamışsa null. */
+/** İnceleme muhatap kararıyla kapandı (soru 26/A), ancak evraka tebliğ günü yazılmadı: süre hâlâ belirsizdir. */
+const closedWithoutDay = (row: Pick<Notice, "status" | "tk21Type" | "metadata">) =>
+  row.status === "MUHTARLIGA_BIRAKILDI" && !row.tk21Type && !!storedDecision(row.metadata, "recipientReview");
+const CLOSED_WITHOUT_DAY = "Muhatap kararı kaydedildi, ancak evrakta tebliğ günü yazılı değil; süreyi görevli avukat belirlesin.";
+
+/** Tereke evrakı tek mirasçıya çıkarıldı: tebliği borçlu kartına, yani öteki mirasçılara geçmez (soru 26/A). */
+export const isOneHeirNotice = (row: Pick<Notice, "metadata">) => storedDecision(row.metadata, "recipientDecision")?.kind === "ESTATE";
+
+/** Tebliğ yapılmış sayılan evrakın süresi; tebliğ yapılmamışsa null. Muhatap kararıyla kapanan incelemede gün belirsiz olduğu söylenir. */
 export async function noticeTerm(periods: Periods, tenantId: string, row: Notice): Promise<ServiceTerm | null> {
+  if (closedWithoutDay(row)) return review(CLOSED_WITHOUT_DAY, row.id);
   if (!isServed(row)) return null;
   const legal = legalServiceDayOf(row);
   if (!legal) return review(missingDay(row), row.id);
@@ -121,12 +131,19 @@ export async function serviceTermsOf(
     }
     const awaiting = own.find((row) => !isServed(row));
     if (awaiting) {
-      terms.set(card.id, review("Muhtara bırakılan evrak avukat incelemesi bekliyor.", awaiting.id));
+      terms.set(card.id, review(closedWithoutDay(awaiting) ? CLOSED_WITHOUT_DAY : "Muhtara bırakılan evrak avukat incelemesi bekliyor.", awaiting.id));
+      continue;
+    }
+    const oneHeir = own.find(isOneHeirNotice);
+    if (oneHeir) {
+      terms.set(card.id, review("Evrak yalnız muhatap mirasçıya tebliğ edildi; öteki mirasçılara tebliğ edilmiş sayılmaz. Mirasçıların sürelerini görevli avukat ayrı ayrı izlesin.", oneHeir.id));
       continue;
     }
     for (const row of limited ? [] : own.filter((notice) => notice.tk21Type === "TK_21_2" && !noticeRecordOf(notice.metadata).irregular)) {
-      if ((await tk212DecisionOf(db, tenantId, row)) !== "NOT_APPLICABLE") continue;
-      terms.set(card.id, review("Evrak TK 21/2'ye göre tebliğ edilmiş yazılı, ancak adres için TK 21/2 uygulanamaz kararı kayıtlı.", row.id));
+      const closed = await tk212Closed(db, tenantId, row);
+      if (!closed) continue;
+      const why = closed === "COMPANY" ? "borçlu özel hukuk tüzel kişisi; TK 21/2 uygulanmaz" : "adres için TK 21/2 uygulanamaz kararı kayıtlı";
+      terms.set(card.id, review(`Evrak TK 21/2'ye göre tebliğ edilmiş yazılı, ancak ${why}.`, row.id));
     }
     if (terms.has(card.id)) continue;
     const found = await Promise.all(own.map(async (row) => (await noticeTerm(periods, tenantId, row))!));

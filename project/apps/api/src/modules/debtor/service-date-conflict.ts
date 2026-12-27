@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { turkeyCalendarDate } from "@/common/turkey-calendar";
 import { DELIVERY_STATUSES } from "./service-status-history";
-import { isServed, legalServiceDayOf, type Notice } from "./service-term";
+import { isOneHeirNotice, isServed, legalServiceDayOf, type Notice } from "./service-term";
 import { isThirdPartyNotice } from "./tebligat-debtor-link";
 
 /**
@@ -28,7 +28,7 @@ const describe = (cardDay: string, tebligatDay: string): string =>
 /**
  * Verilen dosya borçlularından tarihi çelişenler. Kart günü borçlunun tebliğ edilmiş evrakından HERHANGİ biriyle uyuşuyorsa uyarı yoktur
  * (birden çok evrakta kart yalnız birinin gününü taşır); hiçbiriyle uyuşmuyorsa en son çıkarılan evrakın günü yazılır. Muhatabı üçüncü kişi
- * olan 89 ihbarnamesi çelişki sayılmaz. Borçlusu kayıtlı olmayan eski tebligat karşılaştırılmaz.
+ * olan 89 ihbarnamesi ve tek mirasçıya çıkan tereke evrakı (soru 26/A) çelişki sayılmaz. Borçlusu kayıtlı olmayan eski tebligat karşılaştırılmaz.
  * Çağrıldığı yerler: DebtorService (dosya borçluları listesi, borçlu ayrıntısı ve durum kaydının yanıtı), TebligatService (tebligat listeleri).
  */
 export async function serviceDateConflicts(
@@ -45,7 +45,7 @@ export async function serviceDateConflicts(
       return legal ? [{ row, day: legal.toISOString().slice(0, 10) }] : [];
     });
     if (served.some(({ day }) => day === cardDay)) continue;
-    const latest = served.find(({ row }) => !isThirdPartyNotice(row.tebligatType));
+    const latest = served.find(({ row }) => !isThirdPartyNotice(row.tebligatType) && !isOneHeirNotice(row));
     if (latest) conflicts.set(card.id, { cardDay, tebligatDay: latest.day, tebligatId: latest.row.id, text: describe(cardDay, latest.day) });
   }
   return conflicts;

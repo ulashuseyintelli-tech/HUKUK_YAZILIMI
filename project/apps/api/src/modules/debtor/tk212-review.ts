@@ -77,9 +77,11 @@ export async function tk212DecisionOf(
   return either((await history({ debtorId: link.debtorId })).filter(sameText).slice(0, 1)) ?? elsewhere(addresses.filter((row) => row.type === "MERNIS"));
 }
 
-/** Yazılmış TK 21/2 sonucu hüküm ifade etmiyor: adres için "uygulanamaz" kararı var ya da borçlu özel hukuk tüzel kişisi (soru 25/B). */
-export const tk212Closed = async (db: Db, tenantId: string, tebligat: Parameters<typeof tk212DecisionOf>[2]): Promise<boolean> =>
-  (await tk212DecisionOf(db, tenantId, tebligat)) === "NOT_APPLICABLE" || (await isCompanyTebligat(db, tenantId, tebligat));
+/** Yazılmış TK 21/2 sonucuna dayanılamamasının nedeni; yoksa null: adres için "uygulanamaz" kararı var ya da borçlu özel hukuk tüzel kişisi (soru 25/B). */
+export const tk212Closed = async (db: Db, tenantId: string, tebligat: Parameters<typeof tk212DecisionOf>[2]): Promise<"COMPANY" | "NOT_APPLICABLE" | null> => {
+  if (await isCompanyTebligat(db, tenantId, tebligat)) return "COMPANY";
+  return (await tk212DecisionOf(db, tenantId, tebligat)) === "NOT_APPLICABLE" ? "NOT_APPLICABLE" : null;
+};
 
 /** Bu metin için verilmiş, bugün geçerli olmayan son karar; yalnız gösterilir, hiçbir hesaba girmez (R06b S22). */
 export interface PreviousDecision {
