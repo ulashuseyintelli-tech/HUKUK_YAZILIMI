@@ -21,7 +21,7 @@ export const DEBTOR_RECORD_NOT_FOUND: Readonly<Record<DebtorScopedRecord, string
  * Aktörün görebildiği ve yazabildiği borçlu ana kaydı (kural aşağıda; FINAL R04 8-A ile okuma da aynı kuraldadır).
  * `visibleCase` = CaseViewScopeService.caseRowFilter sonucu; yok = kapsam bayrağı kapalı → büronun bütün borçluları, ek sorgu yok.
  *
- * R06b S25 — talimat tercihi (26.12.2026), kesin onay ayrıca alınacak: dosyasız borçluyu yalnız kaydı açan kullanıcı ile yetkili yönetici
+ * Owner kararı 27.12.2026, soru 34 (A; önceki kayıt R06b S25): dosyasız borçluyu yalnız kaydı açan kullanıcı ile yetkili yönetici
  * (ADMIN hesap rolü VE büroda ortak / yönetici konumu) görür. Kaydı açan, DEBTOR_CREATE denetim izinden okunur; izi olmayan eski ya da
  * aktarılmış kayıt yalnız yetkili yöneticiye açıktır. Büro geneli dosya görme izni dosyasız borçluyu AÇMAZ.
  */

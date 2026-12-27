@@ -21,7 +21,7 @@ import { DebtorModule } from "../debtor.module";
 
 /**
  * FINAL R04 8-A (owner kararı 24.12.2026) — borçlu listesi, sayaçları, araması, kartı ve dışa aktarması dosya görünümü kapsamına uyar.
- * Borçlu, dosyalarından en az biri aktöre görünüyorsa görünür. R06b S25 — talimat tercihi (26.12.2026), kesin onay ayrıca alınacak:
+ * Borçlu, dosyalarından en az biri aktöre görünüyorsa görünür. Owner kararı 27.12.2026, soru 34 (A):
  * dosyasız borçluyu yalnız kaydı açan ile yetkili yönetici (ADMIN rolü VE ortak / yönetici konumu) görür. Yalnız görünmeyen dosyalara bağlı borçlu = var olmayan borçlu. Bayrak kapalıyken davranış değişmez; büro geneli görme izni
  * olan (`allow`) süzülmez.
  * Gerçek HTTP + tek kullanımlık PostgreSQL. Veri sentetiktir.
@@ -55,7 +55,7 @@ describeDb("FINAL R04 8-A — borçlu listesi / kartı / dışa aktarması dosya
   const id = {} as Record<Key, string>;
   let clientId = "";
   let foreign = "";
-  const managers = {} as Record<"manager" | "partner" | "disabled", string>;
+  const managers = {} as Record<"manager" | "partner" | "disabled" | "managerRank" | "lawyerRank", string>;
   const mark = (k: string) => `BRC-${k}-${w.suffix}`;
   const names = (res: request.Response) => (res.body.data as Array<{ name: string }>).map((x) => x.name).filter((n) => n.startsWith("BRC-")).sort();
   const put = (actor: string, path: string, body: object) => request(app.getHttpServer()).put(path).set("x-test-user-id", actor).send(body);
@@ -81,13 +81,15 @@ describeDb("FINAL R04 8-A — borçlu listesi / kartı / dışa aktarması dosya
     await mk("orphan", 5, []);
     // Dosyasız borçluyu `link` açtı; `resp` yalnız düzenledi.
     await db.auditLog.createMany({ data: [["DEBTOR_CREATE", w.u.link], ["DEBTOR_UPDATE", w.u.resp]].map(([action, userId]) => ({ tenantId: w.tA, action, userId, entityType: "DEBTOR", entityId: d.orphan })) });
-    const mkManager = async (key: keyof typeof managers, role: "ADMIN" | "USER", isActive = true) => {
+    const mkManager = async (key: keyof typeof managers, role: "ADMIN" | "USER", isActive = true, lawyerRank = "PARTNER") => {
       managers[key] = (await db.user.create({ data: { tenantId: w.tA, email: `dlist-${key}-${w.suffix}@example.test`, name: key, surname: "P3", role } })).id;
-      await db.lawyer.create({ data: { tenantId: w.tA, userId: managers[key], name: "Av", surname: key, lawyerRank: "PARTNER", isActive } as never });
+      await db.lawyer.create({ data: { tenantId: w.tA, userId: managers[key], name: "Av", surname: key, lawyerRank, isActive } as never });
     };
     await mkManager("manager", "ADMIN");
     await mkManager("partner", "USER");
     await mkManager("disabled", "ADMIN", false);
+    await mkManager("managerRank", "ADMIN", true, "MANAGER");
+    await mkManager("lawyerRank", "ADMIN", true, "LAWYER");
     foreign = (await db.debtor.create({ data: { tenantId: w.tB, type: "COMPANY", name: `BRC-b1-${w.suffix}` } as never })).id;
     clientId = (await db.client.create({ data: { tenantId: w.tA, type: "INDIVIDUAL", name: "Sentetik Müvekkil", displayName: "Sentetik Müvekkil" } as never })).id;
     await db.caseClient.create({ data: { caseId: w.c.c4, clientId, role: "ALACAKLI" } as never });
@@ -118,6 +120,8 @@ describeDb("FINAL R04 8-A — borçlu listesi / kartı / dışa aktarması dosya
     ["ADMIN rolü, konum yok", () => w.u.admin, []],
     ["yetkili yönetici (ADMIN + ortak)", () => managers.manager, ["orphan"]],
     ["ortak, ADMIN rolü yok", () => managers.partner, []],
+    ["yetkili yönetici (ADMIN + yönetici konumu)", () => managers.managerRank, ["orphan"]],
+    ["ADMIN + avukat konumu", () => managers.lawyerRank, []],
     ["ADMIN + pasif ortak kartı", () => managers.disabled, []],
     ["büro geneli dosya görme izni", () => w.u.allow, ["c1", "c4", "c6", "shared"]],
   ];
