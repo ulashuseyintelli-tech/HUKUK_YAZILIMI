@@ -2,9 +2,8 @@
  * K3-L TK-2: SAF oran kapsama denetimi — değişken oranlı kovanın faiz dönemi kendi türündeki oranlarla GÜN GÜN
  * kapsanıyor mu?
  *
- * Kural oran aramasıyla (segments/timeline-generator `findRateForDate`) aynıdır: d günü için kapsayan oran
- * `validFrom ≤ d` ve (`validTo` yok ya da `validTo ≥ d`) olan AYNI türdeki orandır — `validTo` dahildir
- * (rate_schedule yazım kuralı: önceki oran yeni oranın başlangıcından bir gün önce kapanır).
+ * Kural oran aramasıyla (segments/timeline-generator `findRateForDate`) aynıdır ve tek yerdedir: rates/rate-selection.
+ * `validTo` dahildir; süresi dolan satırın ardından daha eski, daha uzun süreli satıra düşülmez.
  *
  * Faiz dönemi [başlangıç, hesap tarihi): başlangıç = ibraz tarihi ?? kova başlangıcı (segment kurucuyla aynı).
  * Kapsanmayan gün varsa o kovanın faizi BİLİNMİYOR demektir; komşu/gelecek oran ya da sıfır faiz VARSAYILMAZ,
@@ -18,6 +17,7 @@
 import { requiresFixedRate } from '@shared/types';
 import { ClaimBucket, InterestTypeCode } from '../types/domain.types';
 import { RateEntry } from '../rates/rate-entry.entity';
+import { uncoveredPeriods } from '../rates/rate-selection';
 
 /** Kapsanmayan dönem; iki uç da DAHİL (ISO YYYY-MM-DD). */
 export interface RateCoverageGap {
@@ -33,12 +33,6 @@ export interface UncoveredRateBucket {
   gaps: RateCoverageGap[];
 }
 
-function addDays(isoDate: string, days: number): string {
-  const d = new Date(`${isoDate}T00:00:00.000Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-}
-
 /** [from, toExclusive) aralığında kendi türündeki oranlarla kapsanmayan dönemler (uçlar dahil biçimde). */
 export function findRateCoverageGaps(
   interestType: InterestTypeCode,
@@ -46,31 +40,7 @@ export function findRateCoverageGaps(
   toExclusive: string,
   rates: ReadonlyArray<RateEntry>,
 ): RateCoverageGap[] {
-  if (from >= toExclusive) return [];
-  // Her oran [validFrom, validTo+1) yarı açık aralığıdır; validTo yoksa açık uçlu.
-  const intervals = rates
-    .filter((rate) => rate.interestType === interestType)
-    .map((rate) => ({ start: rate.validFrom, end: rate.validTo ? addDays(rate.validTo, 1) : null }))
-    .filter((interval) => interval.end == null || interval.end > interval.start)
-    .sort((a, b) => a.start.localeCompare(b.start));
-
-  const gaps: RateCoverageGap[] = [];
-  let cursor = from;
-  for (const interval of intervals) {
-    if (cursor >= toExclusive) break;
-    if (interval.end != null && interval.end <= cursor) continue;
-    if (interval.start > cursor) {
-      const gapEnd = interval.start < toExclusive ? interval.start : toExclusive;
-      gaps.push({ from: cursor, to: addDays(gapEnd, -1) });
-    }
-    if (interval.end == null) {
-      cursor = toExclusive;
-      break;
-    }
-    if (interval.end > cursor) cursor = interval.end;
-  }
-  if (cursor < toExclusive) gaps.push({ from: cursor, to: addDays(toExclusive, -1) });
-  return gaps;
+  return uncoveredPeriods(from, toExclusive, rates.filter((rate) => rate.interestType === interestType));
 }
 
 /**

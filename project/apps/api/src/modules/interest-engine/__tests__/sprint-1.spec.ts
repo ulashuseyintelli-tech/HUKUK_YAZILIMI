@@ -92,9 +92,10 @@ describe('Sprint-1: RateProvider + CoverageMap + PolicyGate', () => {
 
       expect(coverage.coveragePercent).toBeLessThan(100);
       expect(coverage.gaps).toHaveLength(1);
-      expect(coverage.gaps[0].from).toBe('2025-01-10');
+      // Bitiş günü dahildir: 10 Ocak kapsanır, boşluk 11 Ocak'ta başlar
+      expect(coverage.gaps[0].from).toBe('2025-01-11');
       expect(coverage.gaps[0].to).toBe('2025-01-20');
-      expect(coverage.gaps[0].days).toBe(10);
+      expect(coverage.gaps[0].days).toBe(9);
     });
 
     it('should detect overlap in rates', () => {

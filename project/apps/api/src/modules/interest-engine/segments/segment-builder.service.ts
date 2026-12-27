@@ -14,6 +14,7 @@ import {
   SameDayPaymentRule,
 } from '../types/common.types';
 import { RateEntry } from '../rates/rate-entry.entity';
+import { InterestRateUnavailableError } from '../rates/interest-rate-unavailable';
 import { 
   generateTimeline, 
   getTimelineSegments, 
@@ -114,11 +115,14 @@ export class SegmentBuilderService {
     const segmentInterests: number[] = [];
 
     for (const [periodStart, periodEnd] of segmentPairs) {
-      const rate = findRateForDate(periodStart, ownTypeRates);
-      if (!rate) continue;
-
       const days = calculateDays(periodStart, periodEnd);
       if (days <= 0) continue;
+
+      const rate = findRateForDate(periodStart, ownTypeRates);
+      // Oranı olmayan gün sıfır faizle geçilmez: çağıran kapsamayı önceden denetler, denetlemediyse hesap burada durur.
+      if (!rate) {
+        throw new InterestRateUnavailableError('RATE_NOT_FOUND', { interestType: claimBucket.interestType, date: periodStart });
+      }
 
       const interest = calculateSegmentInterest(
         claimBucket.amount,
