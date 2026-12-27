@@ -63,7 +63,7 @@ import {
 import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit, foreignSelectionOf, justifyForeignAddress } from "./foreign-address-selection";
 import { addressFullText, deleteDebtorAddress, editDebtorAddress, recordAddressHistory } from "./address-edit";
 import { AddressLegalStatus, typeDerivedFields } from "./address-legal-rules";
-import { DELIVERY_STATUSES, TEBLIGAT_SYNC_NOTE, TK212_WITHDRAWAL_NOTE, isSourceKnown, loadServiceStatusHistory, lockHistoryAddress, lockServiceStatus, serviceStateFrom, type ServiceState } from "./service-status-history";
+import { DELIVERY_STATUSES, TEBLIGAT_SYNC_NOTE, isSourceKnown, loadServiceStatusHistory, lockHistoryAddress, lockServiceStatus, serviceStateFrom, type ServiceState, withdrawalNote } from "./service-status-history";
 import { AWAITING_TK21_2_REVIEW, describeTk212Review, separateReviewOf, type Tk212Review } from "./tk212-review";
 import { debtorLinkOf, TO_DEBTOR_TYPES } from "./tebligat-debtor-link";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
@@ -1631,18 +1631,18 @@ export class DebtorService {
   }
 
   /**
-   * 21/2 yazılmış tebligata yeni sonuç girilince (FINAL R04 ADR-3) o tebligatın borçluya yazdığı muhtar durumu ve tebliğ tarihi geri alınır.
+   * Muhtar rejimi (21/1, 21/2, TK 20) yazılmış tebligata yeni sonuç girilince (FINAL R04 ADR-3) o tebligatın borçluya yazdığı muhtar durumu ve tebliğ tarihi geri alınır.
    * Borçlu, geçerli kalan son kaydın durumuna döner; sonucu incelemeye düşmüş tebligatların satırları sayılmaz. Geçmiş silinmez, geri alma da
    * satır olarak yazılır. Borçlunun durumu geçmişten doğrulanamıyorsa dokunulmaz. Çağıranın transaction'ı içinde çalışır.
    * <remarks>
    * Çağrıldığı yerler:
-   * - TebligatService.recordPttResult() → "uygulanamaz" kararıyla çelişen sonuç ve 21/2 yazılmış tebligata girilen başka sonuç
+   * - TebligatService.recordPttResult() → "uygulanamaz" kararıyla çelişen sonuç ve rejimi yazılmış tebligata girilen başka sonuç
    * </remarks>
    * @returns geri alma oldu mu; borçluda tebliğ tarihi kaldıysa durumun özeti ve tarihi, durumun ve tarihin dayandığı kaydın bilinip bilinmediği
    */
   async withdrawTk212StatusInTx(
     tx: Prisma.TransactionClient,
-    params: { tenantId: string; caseDebtorId: string; tebligatId: string; userId: string },
+    params: { tenantId: string; caseDebtorId: string; tebligatId: string; userId: string; regime?: string },
   ): Promise<{ withdrawn: boolean; remaining?: string; remainingDate?: string; statusSourceKnown?: boolean; dateSourceKnown?: boolean }> {
     const { tenantId, caseDebtorId, tebligatId } = params;
     await lockServiceStatus(tx, caseDebtorId); // geçmiş, eşzamanlı yazımlar bitince okunur
@@ -1665,7 +1665,7 @@ export class DebtorService {
           caseDebtorId, fromStatus: before.status, toStatus: after.status, channel: own.channel, addressType: own.addressType, addressText: own.addressText,
           // başka kayda dayanan tebliğ bu adresin başarısı sayılmasın; adres bu arada silinmiş olabilir
           addressId: !after.deliveredAt && own.addressId && (await lockHistoryAddress(tx, own.addressId)) ? own.addressId : null,
-          actionDate: new Date(), createdBy: params.userId, note: TK212_WITHDRAWAL_NOTE,
+          actionDate: new Date(), createdBy: params.userId, note: withdrawalNote(params.regime),
         },
       });
     }

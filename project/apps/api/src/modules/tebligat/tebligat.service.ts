@@ -45,6 +45,8 @@ import {
   TebligatSummary,
 } from "./dto/tebligat.dto";
 
+const REGIME_LABEL: Record<Tk21Type, string> = { TK_20: "TK 20", TK_21_1: "TK 21/1", TK_21_2: "TK 21/2" };
+
 // PR-D5-b-1: TebligatStatus → CaseDebtor ServiceStatus eşleme (O-b). Tebligat=entegrasyon/evrak,
 // CaseDebtor.serviceStatus=KANONİK canlı durum. Tek yönlü (Tebligat → CaseDebtor).
 export const TEBLIGAT_TO_SERVICE_STATUS: Record<string, string> = {
@@ -547,8 +549,8 @@ export class TebligatService {
       (!!separate ||
         !tebligSayilmaDate ||
         (tk21Type === Tk21Type.TK_21_2 && (await tk212DecisionOf(this.prisma, tenantId, tebligat)) !== "APPLICABLE"));
-    // Önceki girişin yazdığı 21/2 rejimi ve tarihi, sonuç incelemeye düşünce ya da başka bir sonuç girilince kalmaz.
-    const dropsTk212From = (previous: Tk21Type | null | undefined) => reviewRequired || (previous === Tk21Type.TK_21_2 && tk21Type !== Tk21Type.TK_21_2);
+    // Önceki girişin yazdığı rejim (21/1, 21/2, TK 20) ve tebliğ günü, sonuç incelemeye düşünce ya da başka bir sonuç girilince kalmaz.
+    const dropsRegimeFrom = (previous: Tk21Type | null | undefined) => reviewRequired || (!!previous && previous !== tk21Type);
 
     updateData.status = status;
     updateData.nextAction = reviewRequired ? null : nextAction;
@@ -625,7 +627,8 @@ export class TebligatService {
 
     const review = reviewRequired ? await describeTk212Review(this.prisma, this.legalPeriods, tenantId, { ...tebligat, ...updateData }) : undefined;
     let withdrawal: Awaited<ReturnType<DebtorService["withdrawTk212StatusInTx"]>> = { withdrawn: false };
-    let dropsTk212 = false;
+    let dropsRegime = false;
+    let previousRegime: string | undefined;
     let hadResult = false; // sonuç girilmemiş tebligat borçluya hiçbir şey yazmamıştır
 
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -637,11 +640,12 @@ export class TebligatService {
       if (current?.caseDebtorId && current.caseDebtorId !== caseDebtorId) {
         throw new ConflictException("Tebligat bu sırada başka bir borçluya bağlandı. Listeyi yenileyip sonucu yeniden girin.");
       }
-      dropsTk212 = dropsTk212From(current?.tk21Type);
+      dropsRegime = dropsRegimeFrom(current?.tk21Type);
+      previousRegime = current?.tk21Type ? REGIME_LABEL[current.tk21Type] : undefined;
       hadResult = !!current?.hadResult;
-      const upd = await (tx as any).tebligat.update({ where: { id }, data: { ...(dropsTk212 && { tk21Type: null, tebligSayilmaDate: null }), ...updateData } });
-      if (dropsTk212 && tebligat.caseDebtorId) {
-        withdrawal = await this.debtorService.withdrawTk212StatusInTx(tx, { tenantId, caseDebtorId: tebligat.caseDebtorId, tebligatId: id, userId: actorUserId });
+      const upd = await (tx as any).tebligat.update({ where: { id }, data: { ...(dropsRegime && { tk21Type: null, tebligSayilmaDate: null }), ...updateData } });
+      if (dropsRegime && tebligat.caseDebtorId) {
+        withdrawal = await this.debtorService.withdrawTk212StatusInTx(tx, { tenantId, caseDebtorId: tebligat.caseDebtorId, tebligatId: id, userId: actorUserId, regime: previousRegime });
       }
       if (shouldSync) {
         syncResult = await this.debtorService.syncServiceStatusInTx(tx, {
@@ -755,7 +759,7 @@ export class TebligatService {
           : separate
           ? `Sonuç kaydedildi. ${separate.of[0].toLocaleUpperCase("tr")}${separate.of.slice(1)} tebligatı ayrı inceleme gerektirir; sonraki adımı görevli avukat belirlesin.`
           : this.getNextActionMessage(nextAction, tk21Type)) +
-        (dropsTk212 ? ` ${dateUnknown ? "Tebligattaki önceki" : "Önceki"} TK 21/2 sonucu ve tarihi geri alındı.` : "") +
+        (dropsRegime ? ` ${dateUnknown ? "Tebligattaki önceki" : "Önceki"} ${previousRegime} sonucu ve tarihi geri alındı.` : "") +
         (dateUnknown ? ` Dikkat: borçludaki tebliğ tarihinin (${keptDate}) hangi kayda dayandığı doğrulanamadı; bu tarih geri alınmadı, kontrol edin.` : "") +
         (keptDate && !dateUnknown ? ` Borçluda bu tebligata bağlı olmayan tebliğ tarihi duruyor: ${keptDate}.` : ""),
     };
