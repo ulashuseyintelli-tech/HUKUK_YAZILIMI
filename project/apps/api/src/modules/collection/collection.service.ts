@@ -2292,6 +2292,15 @@ export class CollectionService {
       ? interestPeriods(interest.segments, "0000-01-01", asOfDate).map((period) => period.startDate).sort()[0]
       : undefined;
 
+    // Faiz bilinse de toplam yazılamayabilir (tutarı ya da para birimi eksik kalem); neden boş bırakılmaz
+    const unavailableReason = !interest.available
+      ? interest.reason
+      : (totals?.remainingDebt ?? null) === null
+        ? "Alacak kalemlerinden birinin tutarı ya da para birimi eksik; toplam hesap yapılamadı."
+        : undefined;
+    // YR-4: hesabın kendi nedeni yoksa kalanı saklayan ayrım denetimi neden olarak yazılır
+    const reason = unavailableReason ?? (allocationVerified ? undefined : UNVERIFIED_SPLIT_REASON);
+
     // G3b: mahsup kırılımı kanonik kaynaktan (ledger-varsa-ledger / yoksa-CollectionAllocation).
     const bd = await this.getCollectedBreakdown(tenantId, caseId);
     const collectionDetails = !allocationVerified ? null : {
@@ -2323,7 +2332,7 @@ export class CollectionService {
       collectionDetails,
       // YR-4: ayrımı doğrulanamayan mahsuptan kalan borç kesin değer olarak dönmez (borç raporuyla aynı)
       remainingDebt: allocationVerified ? (totals?.remainingDebt ?? null) : null,
-      ...(interest.available ? {} : { unavailableReason: interest.reason }),
+      ...(reason ? { unavailableReason: reason } : {}),
       otherCurrencies: allocationVerified ? others : others.map((row) => ({ ...row, remainingDebt: null, reason: row.reason ?? UNVERIFIED_SPLIT_REASON })),
       calculationDate: calcDate.toISOString(),
     };
