@@ -22,6 +22,7 @@ import { ClientStatementNotificationDeliveryAdapter } from '../client-statement-
 import { ClientStatementPrismaDeliveryLedgerAdapter } from '../client-statement-prisma-delivery-ledger.adapter';
 import { ClientStatementMonthlyDeliveryService, CLIENT_STATEMENT_DELIVERY_PORT, CLIENT_STATEMENT_DELIVERY_LEDGER_PORT } from '../client-statement-monthly-delivery.service';
 import { buildMonthlyStatementDedupeKey, resolvePreviousMonthPeriod } from '../client-statement-monthly-period';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * F07 K14 — "Gönderilemeyen aylık ekstreyi yetkili yeniden açabilsin mi" → (b) Yetkili yeniden açar.
@@ -126,6 +127,7 @@ describeDb('F07 K14 — kapanan aylık ekstre teslimini yetkili yeniden açar (g
   async function seed(ledger: Ledger | null = {}, notification: Notification = 'FAILED') {
     const n = ++seq, email = `k14-client-${n}@example.test`;
     const clientId = await createClient(db, tenant.tenantId, `k14-${suffix}-${n}`, email);
+    await grantClientFinance(db, tenant.tenantId, tenant.userId, clientId); // soru 17-B: ekstreyi yöneten kişi bu müvekkilde mali izinlidir
     const caseId = await createCase(db, { tenantId: tenant.tenantId, clientId, userId: tenant.userId, fileNumber: `K14-${suffix}-${n}`, currency: 'TRY' });
     await linkClient(db, caseId, clientId, tenant.userId);
     await db.caseLawyer.create({ data: { caseId, lawyerId } });
@@ -235,6 +237,8 @@ describeDb('F07 K14 — kapanan aylık ekstre teslimini yetkili yeniden açar (g
     async function actor(kind: string, f: Fixture): Promise<{ id: string; status: number[] }> {
       const t = kind === 'foreign' ? foreign : tenant;
       const user = await db.user.create({ data: { tenantId: t.tenantId, role: kind === 'viewer' ? 'VIEWER' : 'ADMIN', email: `k14-${suffix}-${++seq}@example.test`, name: 'CI', surname: kind } });
+      // Soru 17-B: bürodaki aktör bu müvekkilde mali izinlidir; ölçülen ret rütbeden, karttan ya da dosya bağından gelir.
+      if (kind !== 'foreign') await grantClientFinance(db, tenant.tenantId, user.id, f.clientId);
       if (kind !== 'admin-only') {
         const lawyer = await db.lawyer.create({ data: { tenantId: t.tenantId, userId: user.id, name: 'CI', surname: kind,
           lawyerRank: ['ordinary-lawyer', 'authorized-lawyer'].includes(kind) ? 'LAWYER' : 'PARTNER',
@@ -591,6 +595,7 @@ describeDb('F07 K14 — kapanan aylık ekstre teslimini yetkili yeniden açar (g
       const f = await seed();
       const user = await db.user.create({ data: { tenantId: tenant.tenantId, role: 'ADMIN', email: `k14-${suffix}-${++seq}@example.test`, name: 'CI', surname: 'Bağsız' } });
       await db.lawyer.create({ data: { tenantId: tenant.tenantId, userId: user.id, name: 'CI', surname: 'Bağsız', lawyerRank: 'PARTNER' } });
+      await grantClientFinance(db, tenant.tenantId, user.id, f.clientId);
       expect(await viewRow(f, user.id)).toMatchObject({ state: 'EXHAUSTED', canRecover: false, canReopen: false, clientName: null });
     });
     it('gönderilememiş eski teslim, yeni gönderilenler listeyi doldursa da ekranda kalır', async () => {

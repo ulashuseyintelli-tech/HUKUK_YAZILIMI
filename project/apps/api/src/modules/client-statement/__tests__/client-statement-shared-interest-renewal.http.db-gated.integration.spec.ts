@@ -29,6 +29,7 @@ import { buildMonthlyStatementDedupeKey, resolvePreviousMonthPeriod } from '../c
 import { nativeMonthlyDedupeKey, nativeMonthlyLockKey } from '../client-statement-native.contract';
 import * as interestRate from '../../template-engine/verified-interest-rate';
 import * as sharedInterest from '../client-statement-shared-interest';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * FINAL R04 K1-B / K3-A (2. tur) — ortak dosyanın toplam faizini taşıyan ekstre: etkilenen ekstre listesi dosyayı numarayla değil
@@ -147,6 +148,7 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
   /** Bugün tek müvekkilli, dönem içinde (`postedAt` verilirse o tarihte) 5.000 TL alacağı ve 321,45 TL tahakkuk faizi olan dosya. */
   const seed = async (postedAt = inPeriod) => {
     const clientId = await createClient(db, tenant.tenantId, `r04-${suffix}-${++seq}`, `r04-${suffix}-${seq}@example.test`);
+    await grantClientFinance(db, tenant.tenantId, tenant.userId, clientId); // soru 17-B: ekstreyi yöneten kişi bu müvekkilde mali izinlidir
     const caseId = await newCase(clientId, 321.45);
     const caseClientId = (await db.caseClient.findFirstOrThrow({ where: { caseId, clientId } })).id;
     await addPostedPayable(db, { tenantId: tenant.tenantId, clientId, caseId, caseClientId, userId: tenant.userId, amount: 5000, currency: 'TRY', postedAt, key: `r04-${suffix}-${seq}` } as never);
@@ -154,6 +156,7 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
   };
   const share = async (caseId: string) => {
     const other = await createClient(db, tenant.tenantId, `r04-ortak-${suffix}-${++seq}`);
+    await grantClientFinance(db, tenant.tenantId, tenant.userId, other);
     await linkClient(db, caseId, other, tenant.userId, 'ORTAK_ALACAKLI');
   };
   const makeSet = async (clientId: string): Promise<string> => {
@@ -494,6 +497,7 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
     /** Müvekkilin dönemde hareketi ve devri yok: seti yalnız sonradan ortak olan dosyanın toplam faizi açmıştır. */
     const interestOnlySet = async () => {
       const clientId = await createClient(db, tenant.tenantId, `r04-${suffix}-${++seq}`, `r04-${suffix}-${seq}@example.test`);
+      await grantClientFinance(db, tenant.tenantId, tenant.userId, clientId); // soru 17-B: ekstreyi yöneten kişi bu müvekkilde mali izinlidir
       const caseId = await newCase(clientId, 321.45);
       const id = await makeSet(clientId);
       await share(caseId);
@@ -557,6 +561,7 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
 
     it('hareketi, devri ve faizi olmayan dönemde yeni set isteği nedeni yazar; geçersiz kılınacak bir set varmış gibi konuşmaz', async () => {
       const clientId = await createClient(db, tenant.tenantId, `r04-${suffix}-${++seq}`);
+      await grantClientFinance(db, tenant.tenantId, tenant.userId, clientId); // soru 17-B: ekstreyi yöneten kişi bu müvekkilde mali izinlidir
       const caseId = await newCase(clientId, 0);
       await share(caseId);
       const res = await post(`/client-statement-sets/client/${clientId}`, body);
@@ -638,6 +643,7 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
 
       it('yenilenemeyen bekletilmiş sette görevin gösterdiği çıkış (geçersiz kılma) çalışır', async () => {
         const clientId = await createClient(db, tenant.tenantId, `r04-${suffix}-${++seq}`, `r04-${suffix}-${seq}@example.test`);
+        await grantClientFinance(db, tenant.tenantId, tenant.userId, clientId); // soru 17-B: ekstreyi yöneten kişi bu müvekkilde mali izinlidir
         const caseId = await newCase(clientId, 321.45);
         const id = await makeSet(clientId);
         await hold(clientId);
