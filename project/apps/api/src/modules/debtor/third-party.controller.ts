@@ -48,7 +48,7 @@ export class ThirdPartyController {
     private externalCaseStatusTransition: ExternalCaseStatusTransitionService,
     // F02 P3 tarama S4: kiracı geneli gecikmiş ihbarname listesinde satır süzgeci (bayrak açıkken zorunlu; yoksa 403)
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
-    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (kural açıkken eksikse kapalı).
+    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (eksikse kapalı).
     @Optional() private readonly prisma?: PrismaService,
   ) {}
 

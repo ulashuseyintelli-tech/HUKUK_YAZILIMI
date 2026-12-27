@@ -11,25 +11,22 @@ import { ClientFinanceWorld, FINANCE_KEY } from './client-finance-world.fixture'
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('F03 müvekkil mali izin testi CI ortamında tek kullanımlık TEST_DATABASE_URL ister.');
 const dbDescribe = url ? describe : describe.skip;
-const SWITCH = 'OFFICE_CLIENT_FINANCE_SCOPE';
 const lines = (found: Map<string, Set<string>>) => [...found].map(([route, what]) => `${route} → ${[...what].join(', ')}`);
 
 dbDescribe('F03 kısıtlı profil — müvekkil mali görme izni', () => {
   jest.setTimeout(900_000);
   const db = new PrismaClient({ datasources: { db: { url } } });
   const w = new ClientFinanceWorld(db, url!, true);
-  const saved = process.env[SWITCH];
 
   beforeAll(() => w.start());
-  afterAll(async () => { process.env[SWITCH] = saved; await w.stop(); await db.$disconnect(); });
-  beforeEach(() => { delete process.env[SWITCH]; });
+  afterAll(async () => { await w.stop(); await db.$disconnect(); });
 
-  it('kural kapalıyken (yalnız test) tarama sızıntı bulur; açıkken izinsiz yönetici hiçbir uçta mali veri görmez', async () => {
-    process.env[SWITCH] = 'off';
+  it('iki müvekkile de izinli kişide tarama B nin mali verisini bulur; izinsiz yönetici hiçbir uçta mali veri görmez', async () => {
+    for (const client of [w.a, w.b]) await w.allow(w.admin, client);
     const open = await w.sweep(w.admin);
-    console.info(`Kısıtlı profil, kural kapalı: ${open.requests} istek, ${open.leaks.size} rota\n${lines(open.leaks).join('\n')}`);
+    console.info(`Kısıtlı profil, tam izinli: ${open.requests} istek, ${open.leaks.size} rota\n${lines(open.leaks).join('\n')}`);
     expect(open.leaks.size).toBeGreaterThan(5);
-    delete process.env[SWITCH];
+    await w.revokeAll();
     expect(lines((await w.sweep(w.admin, /Masraf takibi/)).leaks)).toEqual([]);
   });
 

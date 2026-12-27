@@ -10,7 +10,7 @@ jest.mock('nodemailer', () => ({ createTransport: jest.fn(() => ({ sendMail, clo
 
 import { defaultMessageTemplateRows } from '../../message-template/message-template-defaults';
 import { OfficeService } from '../../office/office.service';
-import { clientFinanceKey, CLIENT_FINANCE_TEST_SWITCH } from '../../work-scope-permission/client-finance-scope';
+import { clientFinanceKey } from '../../work-scope-permission/client-finance-scope';
 import { numberTrace } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { describeAdvanceDb, Row, useAdvanceLimitWorld } from './client-advance-limit.fixture';
 
@@ -22,12 +22,11 @@ import { describeAdvanceDb, Row, useAdvanceLimitWorld } from './client-advance-l
 describeAdvanceDb('Soru 15 (A) — ortak dosyada mali iletinin tek tek gönderilmesi', () => {
   jest.setTimeout(300_000);
   const t = useAdvanceLimitWorld();
-  const saved = { scope: process.env[CLIENT_FINANCE_TEST_SWITCH], outbound: process.env.OUTBOUND_MESSAGING_DISABLED };
+  const savedOutbound = process.env.OUTBOUND_MESSAGING_DISABLED;
   const OFFICE = 'Sentetik Kayıtlı Büro';
   let smtp: jest.SpyInstance;
 
   beforeEach(async () => {
-    delete process.env[CLIENT_FINANCE_TEST_SWITCH];
     delete process.env.OUTBOUND_MESSAGING_DISABLED;
     sendMail.mockReset();
     sendMail.mockResolvedValue({ messageId: 'sentetik' });
@@ -47,10 +46,8 @@ describeAdvanceDb('Soru 15 (A) — ortak dosyada mali iletinin tek tek gönderil
   });
   afterEach(() => smtp.mockRestore());
   afterAll(() => {
-    for (const [key, value] of [[CLIENT_FINANCE_TEST_SWITCH, saved.scope], ['OUTBOUND_MESSAGING_DISABLED', saved.outbound]] as const) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
+    if (savedOutbound === undefined) delete process.env.OUTBOUND_MESSAGING_DISABLED;
+    else process.env.OUTBOUND_MESSAGING_DISABLED = savedOutbound;
   });
 
   async function grant(userId: string, ...clientIds: string[]) {

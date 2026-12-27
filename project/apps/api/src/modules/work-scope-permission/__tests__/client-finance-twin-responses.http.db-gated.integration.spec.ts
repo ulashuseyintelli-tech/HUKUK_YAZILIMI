@@ -14,7 +14,6 @@ import { Person } from './client-finance-world.fixture';
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('İkiz yanıt testi CI ortamında tek kullanımlık TEST_DATABASE_URL ister.');
 const dbDescribe = url ? describe : describe.skip;
-const SWITCH = 'OFFICE_CLIENT_FINANCE_SCOPE';
 type Twin = RecoveryCase & { taskId: string; tag: string };
 type Verb = 'post' | 'put' | 'patch' | 'delete';
 /** Dosyaya değil büronun / sistemin bütününe işleyen ya da dış servise giden uçlar: ikiz ölçüsü bir şey söylemez. */
@@ -24,7 +23,6 @@ dbDescribe('Soru 17 / 61 — mali kaydı olan ve olmayan ikiz dosyanın yanıtla
   jest.setTimeout(1_800_000);
   const db = new PrismaClient({ datasources: { db: { url } } });
   const w = new CaseRecoveryWorld(db, url!, false);
-  const saved = process.env[SWITCH];
 
   const twin = async (tag: string): Promise<Twin> => {
     const made = await w.rich(tag, [w.a, w.b], 'NO_INTEREST');
@@ -49,13 +47,12 @@ dbDescribe('Soru 17 / 61 — mali kaydı olan ve olmayan ikiz dosyanın yanıtla
     } });
   };
   beforeAll(async () => {
-    delete process.env[SWITCH];
     await w.start();
     // Yönetici: hiçbir izin yok. Ortak: yalnız A. İkinci: ikisi de.
     await w.allow(w.partner, w.a);
     for (const client of [w.a, w.b]) await w.allow(w.second, client);
   });
-  afterAll(async () => { if (saved === undefined) delete process.env[SWITCH]; else process.env[SWITCH] = saved; await w.stop(); await db.$disconnect(); });
+  afterAll(async () => { await w.stop(); await db.$disconnect(); });
 
   it('okuma: hiçbir uç masraf, avans, dağıtım, ekstre ve sahibi bekleyen giderin varlığını ele vermez', async () => {
     const target = await twin('OK');

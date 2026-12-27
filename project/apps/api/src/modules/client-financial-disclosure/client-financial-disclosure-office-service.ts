@@ -162,8 +162,8 @@ type PeopleBlock = 'SAME_PERSON' | 'IDENTITY_UNPROVEN' | 'FINANCE_AUTHORITY';
 
 type ResolvedOfficeScope = {
   readonly approverEligible: boolean;
-  /** Soru 51 (B): mali onayı verebilecek hesaplar; null = sınır yok (yalnız test), boş = ikinci mali yetkili yok. */
-  readonly financeApprovers: ReadonlySet<string> | null;
+  /** Soru 51 (B): mali onayı verebilecek hesaplar; boş = ikinci mali yetkili yok. */
+  readonly financeApprovers: ReadonlySet<string>;
   /** PR-1.2 — X1 create aksiyonunun GÖRÜNÜRLÜK bayrağı (nihai yetki komut yolunda). */
   readonly prepareEligible: boolean;
   readonly caseClientIds: readonly string[];
@@ -343,7 +343,7 @@ export class ClientFinancialDisclosureOfficeService {
     const sendClosure = await this.sendClosure(version, resolved, closedSends.get(version.id));
     const summary = this.summary(version, request, resolved, scope.actorUserId, evidence, reissuable.has(version.id), closedSends.has(version.id), peopleBlock !== undefined);
     const approvalStage = version.status === 'OFFICE_APPROVAL_PENDING' || version.status === 'CONTENT_APPROVAL_PENDING';
-    const financeBlock = resolved.financeApprovers?.size === 0 && (approvalStage || peopleBlock === 'FINANCE_AUTHORITY') ? 'SECOND_APPROVER_MISSING' as const
+    const financeBlock = resolved.financeApprovers.size === 0 && (approvalStage || peopleBlock === 'FINANCE_AUTHORITY') ? 'SECOND_APPROVER_MISSING' as const
       : peopleBlock === 'FINANCE_AUTHORITY' ? 'APPROVAL_SUPERSEDED' as const : undefined;
     const detail: OfficeDisclosureDetail = {
       ...summary,
@@ -874,7 +874,7 @@ export class ClientFinancialDisclosureOfficeService {
         const parties = { requesterUserId, officeApproverUserId: officeApprovedById, contentApproverUserId: contentApprovedById };
         block = await findDisclosureApprovalSamePerson(this.prisma, tenantId, parties) ? 'SAME_PERSON'
           : (await findUnprovenDisclosureParties(this.prisma, tenantId, disclosureParties(parties))).length ? 'IDENTITY_UNPROVEN'
-          : finance && !(finance.has(officeApprovedById) && finance.has(contentApprovedById)) ? 'FINANCE_AUTHORITY' : null;
+          : !(finance.has(officeApprovedById) && finance.has(contentApprovedById)) ? 'FINANCE_AUTHORITY' : null;
         checked.set(key, block);
       }
       if (block) result.set(version.id, block);
@@ -902,7 +902,7 @@ export class ClientFinancialDisclosureOfficeService {
     const write = isDisclosureWriteEnabled();
     const publish = write && isDisclosurePublicationEnabled();
     const eligible = resolved.approverEligible;
-    const financeApprover = eligible && (!resolved.financeApprovers || resolved.financeApprovers.has(actorUserId));
+    const financeApprover = eligible && resolved.financeApprovers.has(actorUserId);
     const clientActive = !this.clientInactive(version);
     return {
       canRequestOfficeApproval: write && status === 'DRAFT',

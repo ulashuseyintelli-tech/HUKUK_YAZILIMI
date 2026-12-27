@@ -18,7 +18,7 @@ export class AiController {
     private readonly aiService: AiService,
     private readonly aiDocumentService: AiDocumentService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
-    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (kural açıkken eksikse kapalı).
+    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (eksikse kapalı).
     @Optional() private readonly prisma?: PrismaService,
   ) {}
 
@@ -70,7 +70,7 @@ export class AiController {
       body.caseIds.map(async (caseId) => {
         try {
           if (visible && !visible.has(caseId)) throw new Error('Case not found');
-          if (finance && !finance.has(caseId)) throw new Error(CLIENT_FINANCE_SCOPE_DENIED.message);
+          if (!finance.has(caseId)) throw new Error(CLIENT_FINANCE_SCOPE_DENIED.message);
           const suggestions = await this.aiService.getSuggestions(tenantId, caseId);
           return { caseId, suggestions, error: null };
         } catch (error: any) {

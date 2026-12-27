@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { AccountingJournalWriterService } from '../../accounting-journal';
 import { describeAdvanceDb, Row, useAdvanceLimitWorld } from '../../case-balance/__tests__/client-advance-limit.fixture';
 import { createWorldPartner, D, numberTrace, seedHeldReimbursement, seedPostedDisposition } from '../../expense-request/__tests__/expense-remaining-world.fixture';
-import { clientFinanceKey, CLIENT_FINANCE_TEST_SWITCH } from '../../work-scope-permission/client-finance-scope';
+import { clientFinanceKey } from '../../work-scope-permission/client-finance-scope';
 
 /**
  * Owner kararı 27.12.2026 — "Bir müvekkilin parası diğer müvekkil için kullanılamayacak." Ortak dosyada avans, masraf, tahsilat payı,
@@ -28,13 +28,11 @@ describeAdvanceDb('Ortak dosyada iki müvekkilin parası kesin ayrıdır (bütü
     await t.db.clientPayout.deleteMany({ where });
   });
   const t = useAdvanceLimitWorld();
-  const saved = process.env[CLIENT_FINANCE_TEST_SWITCH];
   /** A: ödenecek 5.000 (dünyanın payı), masrafı 1.000, avansı 1.888,54. B: ödenecek 777,43, masrafı 666,31, avansı 555,27. */
   const B_PAYABLE = 777.43;
   let requestB: string;
 
   beforeEach(async () => {
-    delete process.env[CLIENT_FINANCE_TEST_SWITCH];
     await t.addB();
     const approver = await t.secondPartner();
     for (const clientId of [t.a, t.b]) for (const user of [t.w.adminId, approver]) await t.grantView(user, clientFinanceKey(clientId));
@@ -48,10 +46,6 @@ describeAdvanceDb('Ortak dosyada iki müvekkilin parası kesin ayrıdır (bütü
     })).id;
     await t.credit(t.a, 1888.54);
     await t.credit(t.b, 555.27);
-  });
-  afterAll(() => {
-    if (saved === undefined) delete process.env[CLIENT_FINANCE_TEST_SWITCH];
-    else process.env[CLIENT_FINANCE_TEST_SWITCH] = saved;
   });
 
   const link = (clientId: string) => (clientId === t.a ? t.w.caseClientId : t.linkB);

@@ -1,6 +1,6 @@
 /**
  * Dekont (soru 8-A), ortak dosya avansı (11-B) ve müvekkil bazında mali görme izni (17-B) BİRLİKTE (owner kararları 27.12.2026): gerçek
- * modüller, gerçek HTTP, gerçek PostgreSQL. Dünya kural kapalıyken kurulur, ölçüm kural açıkken yapılır. Bütün veri sentetiktir.
+ * modüller, gerçek HTTP, gerçek PostgreSQL. Dünya bütün izinlerle kurulur, ölçüm `ruleOn` ile daraltılmış izinle yapılır. Bütün veri sentetiktir.
  */
 jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('PDF bu testin kapsamı dışında'); } }));
 
@@ -8,11 +8,10 @@ import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as request from 'supertest';
+import { grantClientFinance, revokeClientFinance } from '../../../../test/finance-access';
 import { describeAdvanceDb, useAdvanceLimitWorld, type Row } from './client-advance-limit.fixture';
 
-const SWITCH = 'OFFICE_CLIENT_FINANCE_SCOPE';
 const savedRoot = process.env.HUKUK_DATA_ROOT;
-const savedSwitch = process.env[SWITCH];
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'hy-dekont-izin-')));
 process.env.HUKUK_DATA_ROOT = root;
 const pdf = (text: string) => Buffer.from(`%PDF-1.4\nsentetik ${text}\n%%EOF`);
@@ -21,9 +20,7 @@ const DENIED = 'CLIENT_FINANCE_SCOPE_DENIED';
 describeAdvanceDb('Dekont ve ortak avans, müvekkil mali izniyle birlikte (8-A, 11-B, 17-B)', () => {
   jest.setTimeout(120_000);
   const t = useAdvanceLimitWorld();
-  beforeEach(() => { process.env[SWITCH] = 'off'; });
   afterAll(() => {
-    if (savedSwitch === undefined) delete process.env[SWITCH]; else process.env[SWITCH] = savedSwitch;
     if (savedRoot === undefined) delete process.env.HUKUK_DATA_ROOT; else process.env.HUKUK_DATA_ROOT = savedRoot;
     rmSync(root, { recursive: true, force: true });
   });
@@ -35,16 +32,18 @@ describeAdvanceDb('Dekont ve ortak avans, müvekkil mali izniyle birlikte (8-A, 
     return req.attach('file', pdf(title), { filename: 'dekont.pdf', contentType: 'application/pdf' });
   };
   const uploaded = async (clientId: string, title: string): Promise<string> => {
+    await allow(clientId);
     const res = await upload(clientId, title);
     expect([res.status, res.body.status]).toEqual([201, 'UPLOADED']);
     return res.body.receiptId;
   };
   const list = (clientId?: string) => t.http.get(t.w.adminId, `${base()}${clientId ? `?clientId=${clientId}` : ''}`);
   const content = (id: string) => t.http.get(t.w.adminId, `${base()}/${id}/content`);
-  /** Kural bundan sonra açıktır; kişi yalnız verilen müvekkillere izinlidir. */
+  const allow = (...clientIds: string[]) => grantClientFinance(t.db, t.w.tenantId, t.w.adminId, ...clientIds);
+  /** Kişi bundan sonra yalnız verilen müvekkillere izinlidir. */
   const ruleOn = async (...clientIds: string[]) => {
-    delete process.env[SWITCH];
-    for (const clientId of clientIds) await t.grantView(t.w.adminId, `office.client_finance.view:${clientId}`);
+    await revokeClientFinance(t.db, t.w.tenantId, t.w.adminId);
+    if (clientIds.length) await allow(...clientIds);
   };
   const files = () => { const dir = join(root, 'case-documents', t.w.tenantId); return existsSync(dir) ? readdirSync(dir).length : 0; };
 
@@ -216,8 +215,10 @@ describeAdvanceDb('Dekont ve ortak avans, müvekkil mali izniyle birlikte (8-A, 
   });
 
   it('ödeme düzeltmesi: yalnız A izinli kişiye dosya bakiyesinin durumu (B nin avansından doğan bilgi) yazılmaz; talep ve onay aynen işler', async () => {
+    await allow(t.a);
     const payment = await t.payA(400);
     await t.addB();
+    await allow(t.b);
     await t.credit(t.b, 1000); // dosya bakiyesi eksiye düşmez; A'nınki düşer
     expect((await t.write('debit', t.a, 300)).status).toBe(201);
     const options = () => t.http.get(t.w.adminId, `/expense-requests/${t.w.expenseRequestId}/payments/reversal-options`);
@@ -226,10 +227,10 @@ describeAdvanceDb('Dekont ve ortak avans, müvekkil mali izniyle birlikte (8-A, 
     // İki durum (dosya bakiyesi eksiye düşüyor / düşmüyor) izinsiz kişide ayırt edilemez.
     await ruleOn(t.a);
     const covered = await correction();
-    process.env[SWITCH] = 'off';
+    await allow(t.b);
     expect((await t.write('debit', t.b, 900)).status).toBe(201);
     expect(await correction()).toMatchObject({ fileNegative: true, note: expect.stringContaining('Dosyanın avans bakiyesi de eksiye düşer') });
-    delete process.env[SWITCH];
+    await ruleOn(t.a);
     expect(await correction()).toEqual(covered);
     expect(covered).not.toHaveProperty('fileNegative');
     const direct = await t.reversePayment(payment);

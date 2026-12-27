@@ -18,7 +18,6 @@ import {
 import { CaseViewScoped, ClientTotalViewScoped } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { assertStatementExpensesVisible } from '../client-settlement/expense-visibility';
-import { isExpenseReadScoped } from '../expense-request/expense-view-scope';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 import { assertClientFinanceVisible, financeClientIds, isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
@@ -75,9 +74,9 @@ export class ClientStatementController {
     await this.assertExpensesVisible(req, record.caseId ? { caseId: record.caseId } : { clientId: record.clientId });
   }
 
-  /** Kendi kimliğiyle yazılan ekstre: iki bayrak da kapalıyken ek sorgu yok; var olmayan ekstreyi servis aynı 404 ile karşılar. */
+  /** Kendi kimliğiyle yazılan ekstre: görünürlük yazmadan önce aranır; var olmayan ekstreyi servis aynı 404 ile karşılar. */
   private async assertStatementWritable(req: AuthRequest, id: string): Promise<void> {
-    if (requireCaseViewScope(this.caseViewScope) || isExpenseReadScoped()) await this.assertStatementVisible(req, await this.service.findOne(req.user.tenantId, id));
+    await this.assertStatementVisible(req, await this.service.findOne(req.user.tenantId, id));
   }
 
   /**
@@ -94,9 +93,9 @@ export class ClientStatementController {
     const result = await this.monthlyDelivery.runMonthlyDelivery(new Date(), { tenantId: req.user.tenantId });
     // Soru 17 (B): koşu büronun işidir ve izinle daralmaz; müvekkil satırları yalnız izinli müvekkilde kişiye döner.
     const ids = await financeClientIds(this.prisma, req.user.tenantId, req.user.id);
-    const targets = ids ? result.targets.filter((target) => ids.includes(target.clientId)) : result.targets;
+    const targets = result.targets.filter((target) => ids.includes(target.clientId));
     // Sayaçlar da dönen satırlardandır: büro toplamı, gizli müvekkilin gönderimini fark olarak verirdi.
-    const partial = ids && {
+    const partial = {
       ...tallyMonthlyTargets(targets), scanned: new Set(targets.map((target) => target.clientId)).size, targets,
       ...(targets.length !== result.targets.length || await isClientFinanceHidden(this.prisma, req.user.tenantId, req.user.id, { office: true }) ? { incomplete: true } : {}),
     };

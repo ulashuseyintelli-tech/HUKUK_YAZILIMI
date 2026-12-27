@@ -13,7 +13,6 @@ import { ClientFinanceWorld, Person } from './client-finance-world.fixture';
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Müvekkil mali iz testi CI ortamında tek kullanımlık TEST_DATABASE_URL ister.');
 const dbDescribe = url ? describe : describe.skip;
-const SWITCH = 'OFFICE_CLIENT_FINANCE_SCOPE';
 const MONTHLY = 'CLIENT_STATEMENT_MONTHLY_DELIVERY';
 const MISSING = 'cmolmayankayit00000000000';
 const DENIED = [403, 'CLIENT_FINANCE_SCOPE_DENIED'];
@@ -22,17 +21,17 @@ dbDescribe('Soru 17 — müvekkil mali kaydının varlığını açan izler (ger
   jest.setTimeout(600_000);
   const db = new PrismaClient({ datasources: { db: { url } } });
   const w = new ClientFinanceWorld(db, url!, false);
-  const saved = { [SWITCH]: process.env[SWITCH], [MONTHLY]: process.env[MONTHLY] };
+  const savedMonthly = process.env[MONTHLY];
   const id = (key: string) => w.ids.get(key)!;
   const kind = (res: request.Response) => [res.status, res.body.code];
 
   beforeAll(() => w.start());
   afterAll(async () => {
-    for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    if (savedMonthly === undefined) delete process.env[MONTHLY]; else process.env[MONTHLY] = savedMonthly;
     await w.stop();
     await db.$disconnect();
   });
-  beforeEach(async () => { delete process.env[SWITCH]; await w.revokeAll(); });
+  beforeEach(() => w.revokeAll());
 
   const nativeSet = async (clientId: string) => (await db.clientStatementNativeSet.create({ data: {
     tenantId: w.tenantId, clientId, periodStart: new Date('2026-10-31T21:00:00Z'), periodEnd: new Date('2026-11-30T20:59:59.999Z'), sourceCutAt: new Date(),

@@ -23,7 +23,6 @@ import { payoutLockKey } from './payout-lock';
 import { APPROVAL_IDENTITY_UNPROVEN, approvalIdentityUnprovenMessage, findUnresolvedApprovalParties, isSameApprovalIdentity } from '../../common/approval-identity';
 import { parseSettlementAmount } from './settlement-amount';
 import { assertFinanceExecutionInTx, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
-import { isClientFinanceScopeEnabled } from '../work-scope-permission/client-finance-scope';
 
 export interface CreatePayoutResult {
   created: boolean;
@@ -165,11 +164,10 @@ export class ClientPayoutService {
 
   /**
    * Owner kararı 27.12.2026, soru 51 (B): müvekkilin mali bilgisini görme izni ödeme talebi açma hakkı DEĞİLDİR; talep, ödeme kaydının
-   * aradığı konumu (ortak ya da yönetici avukat) ister. Mali izin kuralı kapalı kurulumda bugünkü davranış sürer.
+   * aradığı konumu (ortak ya da yönetici avukat) ister.
    * Callers: requestPayout, DispositionController.outstanding (ekran düğmesi).
    */
   async canRequestPayout(userId: string): Promise<boolean> {
-    if (!isClientFinanceScopeEnabled()) return true;
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { lawyer: { select: { lawyerRank: true, isActive: true } }, staffMember: { select: { staffType: true } } },

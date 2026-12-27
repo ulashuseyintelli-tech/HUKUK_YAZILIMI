@@ -12,23 +12,21 @@ import { A_WORD, ClientFinanceWorld, FINANCE_KEY, Person } from './client-financ
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Müvekkil mali izin testi CI ortamında tek kullanımlık TEST_DATABASE_URL ister.');
 const dbDescribe = url ? describe : describe.skip;
-const SWITCH = 'OFFICE_CLIENT_FINANCE_SCOPE';
 const lines = (found: Map<string, Set<string>>) => [...found].map(([route, what]) => `${route} → ${[...what].join(', ')}`);
 
 dbDescribe('Soru 17 / 48 — müvekkil mali görme izni (gerçek AppModule + HTTP + PostgreSQL)', () => {
   jest.setTimeout(900_000);
   const db = new PrismaClient({ datasources: { db: { url } } });
   const w = new ClientFinanceWorld(db, url!, false);
-  const saved = process.env[SWITCH];
 
   beforeAll(() => w.start());
-  afterAll(async () => { process.env[SWITCH] = saved; await w.stop(); await db.$disconnect(); });
-  beforeEach(async () => { delete process.env[SWITCH]; await w.revokeAll(); });
+  afterAll(async () => { await w.stop(); await db.$disconnect(); });
+  beforeEach(() => w.revokeAll());
 
-  it('ölçü duyarlıdır: kural kapalıyken (yalnız test) aynı tarama sızıntıları bulur', async () => {
-    process.env[SWITCH] = 'off';
+  it('ölçü duyarlıdır: iki müvekkile de izinli kişide aynı tarama B nin mali verisini bulur', async () => {
+    for (const client of [w.a, w.b]) await w.allow(w.admin, client);
     const { leaks, requests } = await w.sweep(w.admin);
-    console.info(`Kural kapalı: ${requests} istek, ${leaks.size} rota B'nin mali verisini gösterdi\n${lines(leaks).join('\n')}`);
+    console.info(`Tam izinli: ${requests} istek, ${leaks.size} rota B'nin mali verisini gösterdi\n${lines(leaks).join('\n')}`);
     expect(leaks.size).toBeGreaterThan(30);
   });
 

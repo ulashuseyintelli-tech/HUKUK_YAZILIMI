@@ -13,7 +13,7 @@ import { sharedCaseAdvanceRefusal } from '../client-settlement/shared-case-advan
 import { loadCaseOwnership, type CaseOwnership } from '../client-statement/client-statement-case-ownership';
 import { EXPENSE_VIEW_ALL_KEY, expenseCaseLinkWhere } from '../expense-request/expense-view-scope';
 import { POA_UPLOAD_ALLOWED_MIME_TYPES, POA_UPLOAD_MAX_BYTES } from '../poa/poa.service';
-import { assertClientFinanceVisible, CLIENT_FINANCE_SCOPE_DENIED, financeClientIds, isClientFinanceHidden, isClientFinanceScopeEnabled } from '../work-scope-permission/client-finance-scope';
+import { assertClientFinanceVisible, CLIENT_FINANCE_SCOPE_DENIED, financeClientIds, isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 import { advanceClientName, clientSelectionRequired, correctableClient, isAdvanceActor, requireLinkedClient } from './balance-ledger-owner';
 import { CASE_RECEIPT_WHERE, caseReceiptMetadata, type CaseReceiptData, isReceiptReferenced, lockCaseReceipts, readCaseReceipt } from './case-receipt';
@@ -95,7 +95,7 @@ export class CaseReceiptService {
     }
     if (clientId) await assertClientFinanceVisible(db, tenantId, userId, { clientIds: [clientId] });
     const financeIds = await financeClientIds(db, tenantId, userId);
-    const sees = (id: string) => !financeIds || financeIds.includes(id);
+    const sees = (id: string) => financeIds.includes(id);
     if (ownership.namedClientIds.size > 0 && ![...ownership.namedClientIds].some(sees)) throw new ForbiddenException(CLIENT_FINANCE_SCOPE_DENIED);
     const financeActor = await isAdvanceActor(db, tenantId, userId);
     const seesInvalid = financeActor && !(await isClientFinanceHidden(db, tenantId, userId, { cases: { id: caseId } }));
@@ -133,7 +133,7 @@ export class CaseReceiptService {
       canUpload: ownership.linkedClientIds.size > 0,
       /** Yanlış dekontu geçersiz işaretleyebilir (yalnız mali yazım yetkilisi). */
       canInvalidate: financeActor,
-      ...(ownership.linkedClientIds.size > 0 ? (only || !isClientFinanceScopeEnabled() ? {} : { notice: FINANCE_NOTICE }) : { notice: 'Bu dosyaya bağlı müvekkil bulunmuyor; dekontun kime ait olduğu belirlenemediği için yüklenemez.' }),
+      ...(ownership.linkedClientIds.size > 0 ? (only ? {} : { notice: FINANCE_NOTICE }) : { notice: 'Bu dosyaya bağlı müvekkil bulunmuyor; dekontun kime ait olduğu belirlenemediği için yüklenemez.' }),
       selectionRequired,
       /** Bütün müvekkillerin dekontları istenebilir (yalnız mali yazım yetkilisi). */
       canSeeAll: financeActor && (selectable.length > 1 || all.some((row) => !ownership.linkedClientIds.has(row.receipt.clientId))),

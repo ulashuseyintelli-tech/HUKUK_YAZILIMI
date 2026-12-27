@@ -12,18 +12,15 @@ import { CaseRecoveryWorld, NOISE, RECOVERY_WORD } from './case-recovery-world.f
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('F03 tahsilat görme izni testi CI ortamında tek kullanımlık TEST_DATABASE_URL ister.');
 const dbDescribe = url ? describe : describe.skip;
-const SWITCH = 'OFFICE_CLIENT_FINANCE_SCOPE';
 
 dbDescribe('F03 kısıtlı profil — tahsilat müvekkil mali iznine bağlıdır', () => {
   jest.setTimeout(900_000);
   const db = new PrismaClient({ datasources: { db: { url } } });
   const w = new CaseRecoveryWorld(db, url!, true);
-  const saved = process.env[SWITCH];
   let changed: string[] = [];
   let seenByPermitted = 0;
 
   beforeAll(async () => {
-    delete process.env[SWITCH];
     await w.start();
     for (const client of [w.a, w.b]) await w.allow(w.second, client);
     const urls = w.caseUrls(w.shared, w.b);
@@ -34,7 +31,7 @@ dbDescribe('F03 kısıtlı profil — tahsilat müvekkil mali iznine bağlıdır
     changed = urls.filter(({ route, url: path }) => !NOISE.test(route) && before.get(path) !== after.get(path)).map(({ url: path }) => path);
     seenByPermitted = [...(await w.snapshot(w.second, urls)).values()].filter((body) => body.includes(RECOVERY_WORD) || body.includes('71777.43')).length;
   });
-  afterAll(async () => { process.env[SWITCH] = saved; await w.stop(); await db.$disconnect(); });
+  afterAll(async () => { await w.stop(); await db.$disconnect(); });
 
   it('ölçü duyarlıdır: izinli kişi tahsilatı kısıtlı rolle de okur', async () => {
     const res = await w.get(w.second, `/cases/${w.shared.id}/collections`);

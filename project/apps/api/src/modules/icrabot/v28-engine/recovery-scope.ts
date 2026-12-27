@@ -17,7 +17,6 @@ export async function outboxActorWhere(prisma: PrismaService, scope: OutboxScope
   if (scope.kind !== 'tenant' || scope.actorUserId === undefined) return where;
   const rows = await prisma.icrabotOutboxAction.groupBy({ by: ['caseId'], where: { tenantId: scope.tenantId, actionType: { in: RECOVERY_ACTION_TYPES } } });
   const visible = await financeVisibleCaseIds(prisma, scope.tenantId, scope.actorUserId, rows.map((row) => row.caseId));
-  if (!visible) return where;
   return { ...where, AND: [...((where.AND as object[] | undefined) ?? []), { OR: [{ actionType: { notIn: RECOVERY_ACTION_TYPES } }, { caseId: { in: [...visible] } }] }] };
 }
 
@@ -25,7 +24,7 @@ export async function outboxActorWhere(prisma: PrismaService, scope: OutboxScope
 export async function isRecoveryActionHidden(prisma: PrismaService, scope: OutboxScope, action: { caseId: string; actionType: string }): Promise<boolean> {
   if (scope.kind !== 'tenant' || scope.actorUserId === undefined || !RECOVERY_ACTION_TYPES.includes(action.actionType)) return false;
   const visible = await financeVisibleCaseIds(prisma, scope.tenantId, scope.actorUserId, [action.caseId]);
-  return !!visible && !visible.has(action.caseId);
+  return !visible.has(action.caseId);
 }
 
 /**
@@ -35,14 +34,14 @@ export async function isRecoveryActionHidden(prisma: PrismaService, scope: Outbo
 export async function hiddenFactKey(prisma: PrismaService, scope: OutboxScope, caseIds: readonly string[]): Promise<(caseId: string, key: string) => boolean> {
   if (scope.kind !== 'tenant' || scope.actorUserId === undefined) return () => false;
   const visible = await financeVisibleCaseIds(prisma, scope.tenantId, scope.actorUserId, caseIds);
-  return (caseId, key) => !!visible && !visible.has(caseId) && RECOVERY_FACT_PREFIXES.some((prefix) => key.startsWith(prefix));
+  return (caseId, key) => !visible.has(caseId) && RECOVERY_FACT_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
 
 /** Çizelge süzgeci: olayın kendisi, kuyruk sonucu (başlıkta tür) ve geri bildirim kaydı (gövdede tür). */
 export async function timelineRecoveryWhere(prisma: PrismaService, scope: OutboxScope, caseId: string): Promise<Record<string, unknown>> {
   if (scope.kind !== 'tenant' || scope.actorUserId === undefined) return {};
   const visible = await financeVisibleCaseIds(prisma, scope.tenantId, scope.actorUserId, [caseId]);
-  if (!visible || visible.has(caseId)) return {};
+  if (visible.has(caseId)) return {};
   const hidden = await prisma.icrabotTimelineEntry.findMany({
     where: {
       caseId,

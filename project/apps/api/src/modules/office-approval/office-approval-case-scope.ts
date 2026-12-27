@@ -2,7 +2,7 @@ import type { OfficeApprovalRequest, Prisma } from '@prisma/client';
 import { limited } from '../../common/f03-boundary';
 import type { CaseViewScopeService } from '../case/case-view-scope.service';
 import { CLAIM_ITEM_LIABILITY_SELECTION_INTENT_VERSION } from '../claim-item/claim-item-approval.constants';
-import { isClientFinanceHidden, isClientFinanceScopeEnabled } from '../work-scope-permission/client-finance-scope';
+import { isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
 import { UNOWNED_EXPENSE_TARGET_TYPE } from './ledger-correction-approval';
 
 /**
@@ -72,8 +72,8 @@ export const APPROVAL_CLIENT_FINANCE: Readonly<Record<keyof typeof APPROVAL_CASE
 const carriesRecovery = (intent: unknown): boolean =>
   (intent as { version?: unknown } | null | undefined)?.version === CLAIM_ITEM_LIABILITY_SELECTION_INTENT_VERSION;
 export const isClientFinanceApproval = (req: Pick<OfficeApprovalRequest, 'targetType'> & { savedIntent?: unknown }): boolean =>
-  isClientFinanceScopeEnabled() && (Object.prototype.hasOwnProperty.call(APPROVAL_CLIENT_FINANCE, req.targetType)
-    ? APPROVAL_CLIENT_FINANCE[req.targetType] || (req.targetType === 'CLAIM_ITEM_CASE' && carriesRecovery(req.savedIntent)) : true);
+  Object.prototype.hasOwnProperty.call(APPROVAL_CLIENT_FINANCE, req.targetType)
+    ? APPROVAL_CLIENT_FINANCE[req.targetType] || (req.targetType === 'CLAIM_ITEM_CASE' && carriesRecovery(req.savedIntent)) : true;
 
 /** Dosyaya bağlı OLMAYAN hedef türleri: kapsam aranmaz. Bugün böyle bir üretici yoktur; eklenirse buraya bilerek yazılır. */
 export const CASELESS_APPROVAL_TARGET_TYPES: ReadonlySet<string> = new Set<string>();

@@ -111,10 +111,7 @@ describeAdvanceDb('soru 14 (A) — sahibi bekleyen gider', () => {
     expect((await t.approve(id)).status).toBe(201);
   });
 
-  describe('müvekkil mali izni (soru 17-B) açıkken', () => {
-    const saved = process.env.OFFICE_CLIENT_FINANCE_SCOPE;
-    beforeEach(() => { delete process.env.OFFICE_CLIENT_FINANCE_SCOPE; });
-    afterEach(() => { if (saved === undefined) delete process.env.OFFICE_CLIENT_FINANCE_SCOPE; else process.env.OFFICE_CLIENT_FINANCE_SCOPE = saved; });
+  describe('müvekkil mali izni (soru 17-B)', () => {
     const grant = (userId: string, clientId: string) => t.grantView(userId, `office.client_finance.view:${clientId}`);
 
     it('izni eksik kişi kaydın varlığını ayırt edemez: aynı yanıt; onaylayamaz, talebi göremez; bütün izinlerle görür ve onaylar', async () => {

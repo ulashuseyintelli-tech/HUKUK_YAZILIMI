@@ -1,6 +1,6 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { assertClientFinanceVisible, financeClientIds, isClientFinanceScopeEnabled } from '../work-scope-permission/client-finance-scope';
+import { assertClientFinanceVisible, financeClientIds } from '../work-scope-permission/client-finance-scope';
 
 /**
  * F02-B dilim 2 (owner kararı 29–30.10.2026, geçiş G3 "önce masraf"): masraf talebi LİSTE ve İSTATİSTİK görünüm kapsamı.
@@ -59,9 +59,6 @@ export interface ExpenseViewScopeResolver {
 }
 export const EXPENSE_VIEW_SCOPE_UNRESOLVED = { code: 'EXPENSE_VIEW_SCOPE_UNRESOLVED', message: 'Masraf görünüm kapsamı çözümlenemedi' } as const;
 
-/** Masraf okuması süzülüyor mu: masraf görünüm bayrağı açık ya da müvekkil bazında mali izin (soru 17) uygulanıyor. */
-export const isExpenseReadScoped = (): boolean => isExpenseViewScopeEnabled() || isClientFinanceScopeEnabled();
-
 /** Yalnız masraf görünüm bayrağının süzgeci. null = bayrak kapalı ya da büro geneli izin. Bayrak açık + aktör / çözücü yok → 403. */
 export async function expenseFlagScopeWhere(
   db: Prisma.TransactionClient | undefined, resolver: ExpenseViewScopeResolver | undefined, tenantId: string, actorUserId: string | null | undefined,
@@ -73,7 +70,7 @@ export async function expenseFlagScopeWhere(
 
 /**
  * Aktörün görebildiği masraf talepleri; bütün masraf okuma ve yazma yolları bu TEK süzgeci kullanır. İki kural birlikte aranır: masraf
- * görünüm kapsamı (kendi bayrağıyla) ve talebin müvekkilinin mali bilgisini görme izni (soru 17). null = ikisi de süzmüyor.
+ * görünüm kapsamı (kendi bayrağıyla) ve talebin müvekkilinin mali bilgisini görme izni (soru 17); ikincisi her zaman süzer.
  * Callers: ExpenseRequestService.viewScopeWhere, CaseViewScopeService.expenseScopeWhere, actorExpenseScopeWhere (mahsup, iade),
  * ExpenseRequestService.reversalParentForActor (kendi işlemiyle).
  */
@@ -82,7 +79,6 @@ export async function resolveExpenseViewWhere(
 ): Promise<Prisma.ExpenseRequestWhereInput | null> {
   const view = await expenseFlagScopeWhere(db, resolver, tenantId, actorUserId);
   const clientIds = await financeClientIds(db, tenantId, actorUserId);
-  if (!clientIds) return view;
   const finance: Prisma.ExpenseRequestWhereInput = { clientId: { in: clientIds } };
   return view ? { AND: [view, finance] } : finance;
 }

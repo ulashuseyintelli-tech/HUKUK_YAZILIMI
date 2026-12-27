@@ -18,7 +18,7 @@ export class ReportController {
     private readonly service: ReportService,
     private readonly warnOnlyAudit: WarnOnlyAuditService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
-    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (kural açıkken eksikse kapalı).
+    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (eksikse kapalı).
     @Optional() private readonly prisma?: PrismaService,
   ) {}
 

@@ -37,7 +37,7 @@ export class CollectionController {
     private collectionService: CollectionService,
     private receiptAuthorization: ReceiptObjectScopeAuthorizationService,
     @Optional() private caseViewScope?: CaseViewScopeService,
-    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (kural açıkken eksikse kapalı).
+    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (eksikse kapalı).
     @Optional() private readonly prisma?: PrismaService,
   ) {}
 

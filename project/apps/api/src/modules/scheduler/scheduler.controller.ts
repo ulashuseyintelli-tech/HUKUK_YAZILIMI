@@ -24,7 +24,7 @@ function actorFromRequest(req: { user?: { id?: string; tenantId?: string; role?:
 export class SchedulerController {
   constructor(
     private schedulerService: SchedulerService,
-    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (kural açıkken eksikse kapalı).
+    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (eksikse kapalı).
     @Optional() private readonly prisma?: PrismaService,
   ) {}
 

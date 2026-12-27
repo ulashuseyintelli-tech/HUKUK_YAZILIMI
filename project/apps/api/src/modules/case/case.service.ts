@@ -1809,7 +1809,7 @@ export class CaseService {
     const expenseSummaryOf = await loadCaseExpenseSummaries(this.prisma, tenantId, cases, expenseScope, financeVisible);
     const casesWithExtras = await Promise.all(
       cases.map(async (c) => {
-        const recoveryHidden = !!financeVisible && !financeVisible.has(c.id);
+        const recoveryHidden = !financeVisible.has(c.id);
         // Son işlem tarihi (izinsiz dosyada son işlem tahsilatsa ondan önceki işlem)
         const lastEvent = recoveryHidden && RECOVERY_LIFECYCLE_ACTIONS.includes(c.lifecycleEvents?.[0]?.action)
           ? await this.prisma.caseLifecycle.findFirst({

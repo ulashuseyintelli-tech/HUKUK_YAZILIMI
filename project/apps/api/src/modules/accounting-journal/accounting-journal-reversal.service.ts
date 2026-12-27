@@ -11,7 +11,7 @@ import { AuditService } from '../audit/audit.service';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { isOfficeAdminCapacity, capacityFromUser } from '../policy-engine/effective-permission-mapping';
 import { PrismaService } from '../../prisma/prisma.service';
-import { assertClientFinanceVisible, isClientFinanceScopeEnabled } from '../work-scope-permission/client-finance-scope';
+import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
 import { assertJournalFinanceVisible, hiddenJournalReferences, isHiddenJournalReference } from './accounting-journal-case-scope';
 import { buildAccountingJournal } from './accounting-journal.builder';
 import { createCanonicalSourceHash } from './accounting-journal-source-hash';
@@ -154,7 +154,6 @@ export class AccountingJournalReversalService {
     actorUserId: string,
     originalJournalEntryId: string,
   ): Promise<void> {
-    if (!scope && !isClientFinanceScopeEnabled()) return;
     const original = await this.prisma.accountingJournalEntry.findFirst({
       where: { id: originalJournalEntryId, tenantId },
       select: { caseId: true, lines: { select: { caseId: true, clientId: true, caseClientId: true } } },

@@ -128,12 +128,10 @@ describeDb('A3 — UYAP hazırlığında masrafı ödeyecek müvekkil (gerçek H
     const b = await addB();
     await credit(100, w.clientId);
     await credit(123, b);
-    const saved = process.env.OFFICE_CLIENT_FINANCE_SCOPE;
-    const asRestricted = async () => { delete process.env.OFFICE_CLIENT_FINANCE_SCOPE; try { return await prepare(); } finally { process.env.OFFICE_CLIENT_FINANCE_SCOPE = saved; } };
     await db.permissionGrant.create({ data: { tenantId: w.tenantId, subjectUserId: actor, permissionKey: `office.client_finance.view:${w.clientId}`, scope: 'GLOBAL', effect: 'ALLOW' } });
-    const short = await asRestricted();
+    const short = await prepare();
     await credit(5000, b);
-    expect(await asRestricted()).toEqual(short);
+    expect(await prepare()).toEqual(short);
     expect(short).toEqual({ action: 'BLOCKED', blockReason: SHARED, suggestion: { title: 'Masrafı ödeyecek müvekkil belirsiz', description: SHARED } });
   });
 

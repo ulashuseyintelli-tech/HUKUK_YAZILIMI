@@ -9,13 +9,12 @@ import { limited } from '../../common/f03-boundary';
  * - Yalnız açık izin geçer: izin yoksa, süresi dolduysa ya da açık ret varsa kapalıdır. Rol (yönetici dahil), rütbe, dosya bağı,
  *   büro geneli masraf görünümü ve talebi kendisinin açmış olması izin yerine GEÇMEZ; hepsi ayrıca aranır.
  * - Dosya toplamı, dosyayla ilgisi olan bütün müvekkillerin iznini ister: biri eksikse toplam ve ondan bulunabilecek fark gösterilmez.
- * - Kapatma anahtarı yoktur. Yalnız otomatik testte (`NODE_ENV=test`) kapatılabilir; canlıda ayar dosyası kuralı gevşetemez.
+ * - Kapatma anahtarı YOKTUR; otomatik testte de kural açıktır (owner kararı 27.12.2026, 6. başlık). Sabitleyen test: `client-finance-rule-always-on.spec.ts`.
  * - Müvekkil portalı ve zamanlanmış işler bu dosyayı çağırmaz: portal kişisi büro kullanıcısı değildir, sistem işinin görüntüleyeni yoktur.
  */
 export const CLIENT_FINANCE_KEY_PREFIX = 'office.client_finance.view:';
 /** `ClientFinanceScoped` dekoratörünün uca yazdığı işaret; kapsam kapısı da okur. */
 export const CLIENT_FINANCE_SCOPE_META = 'r06c:clientFinanceScope';
-export const CLIENT_FINANCE_TEST_SWITCH = 'OFFICE_CLIENT_FINANCE_SCOPE';
 
 type Db = Prisma.TransactionClient;
 
@@ -28,15 +27,10 @@ export function clientIdOfFinanceKey(key: unknown): string | null {
   return /^[\w-]{1,64}$/.test(clientId) ? clientId : null;
 }
 
-export function isClientFinanceScopeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return !(env.NODE_ENV === 'test' && env[CLIENT_FINANCE_TEST_SWITCH] === 'off');
-}
-
-/** Kişinin mali bilgisini görebildiği müvekkiller. null = kural kapalı (yalnız test). Aktör ya da veritabanı yoksa boş liste (kapalı). */
+/** Kişinin mali bilgisini görebildiği müvekkiller. Aktör ya da veritabanı yoksa boş liste (kapalı). */
 export async function financeClientIds(
   db: Db | undefined, tenantId: string, userId: string | null | undefined, now = new Date(),
-): Promise<string[] | null> {
-  if (!isClientFinanceScopeEnabled()) return null;
+): Promise<string[]> {
   if (!db || !tenantId || !userId) return [];
   const rows = await db.permissionGrant.findMany({
     where: {
@@ -79,7 +73,6 @@ export async function isClientFinanceHidden(
   db: Db | undefined, tenantId: string, userId: string | null | undefined, subject: FinanceSubject,
 ): Promise<boolean> {
   const ids = await financeClientIds(db, tenantId, userId);
-  if (!ids) return false;
   if (!db) return true;
   if (subject.clientIds?.some((clientId) => !clientId || !ids.includes(clientId))) return true;
   if (subject.cases) {
@@ -107,7 +100,7 @@ export async function isClientFinanceHidden(
  * <remarks>Çağrıldığı yerler: closeFinanceHidden (dosya kapanışı), assertPermanentDeleteAllowedFor (kalıcı silme).</remarks>
  */
 export async function isOfficeFinanceHidden(db: Db | undefined, tenantId: string, userId: string | null | undefined): Promise<boolean> {
-  return (await financeClientIds(db, tenantId, userId))?.length === 0 || isClientFinanceHidden(db, tenantId, userId, { office: true });
+  return (await financeClientIds(db, tenantId, userId)).length === 0 || isClientFinanceHidden(db, tenantId, userId, { office: true });
 }
 
 const ASK = 'Bu izni büronun mali yetki sahibi kişi kartından müvekkil bazında verir.';
@@ -125,26 +118,23 @@ export async function assertClientFinanceVisible(
   if (await isClientFinanceHidden(db, tenantId, userId, subject)) throw new ForbiddenException(CLIENT_FINANCE_SCOPE_DENIED);
 }
 
-/** Liste süzgeci: yalnız mali bilgisi görülebilen dosyalar. null = kural kapalı (yalnız test). */
-export async function financeCaseFilter(db: Db | undefined, tenantId: string, userId: string | null | undefined): Promise<Prisma.CaseWhereInput | null> {
-  const ids = await financeClientIds(db, tenantId, userId);
-  return ids && { tenantId, AND: [financeCaseWhere(ids)] };
+/** Liste süzgeci: yalnız mali bilgisi görülebilen dosyalar. */
+export async function financeCaseFilter(db: Db | undefined, tenantId: string, userId: string | null | undefined): Promise<Prisma.CaseWhereInput> {
+  return { tenantId, AND: [financeCaseWhere(await financeClientIds(db, tenantId, userId))] };
 }
 
-/** Var olan bir dosya süzgecini mali izinle daraltır; ikisi de yoksa undefined (süzme yok). */
+/** Var olan bir dosya süzgecini mali izinle daraltır. */
 export async function withFinanceCases(
   db: Db | undefined, tenantId: string, userId: string | null | undefined, caseFilter: Prisma.CaseWhereInput | undefined,
-): Promise<Prisma.CaseWhereInput | undefined> {
-  const finance = await financeCaseFilter(db, tenantId, userId);
-  return finance ? { AND: [caseFilter ?? {}, finance] } : caseFilter;
+): Promise<Prisma.CaseWhereInput> {
+  return { AND: [caseFilter ?? {}, await financeCaseFilter(db, tenantId, userId)] };
 }
 
-/** Verilen dosyalardan mali bilgisi görülebilenler. null = kural kapalı (yalnız test). */
+/** Verilen dosyalardan mali bilgisi görülebilenler. */
 export async function financeVisibleCaseIds(
   db: Db | undefined, tenantId: string, userId: string | null | undefined, caseIds: readonly string[],
-): Promise<Set<string> | null> {
+): Promise<Set<string>> {
   const finance = await financeCaseFilter(db, tenantId, userId);
-  if (!finance) return null;
   if (!db || !caseIds.length) return new Set();
   const rows = await db.case.findMany({ where: { id: { in: [...new Set(caseIds)] }, AND: [finance] }, select: { id: true } });
   return new Set(rows.map((row) => row.id));

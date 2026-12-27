@@ -8,7 +8,7 @@ import { CreateClientPayoutDto } from './dto/create-client-payout.dto';
 import { CaseViewScopedBy } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
-import { assertClientFinanceVisible, financeVisibleCaseIds, isClientFinanceScopeEnabled } from '../work-scope-permission/client-finance-scope';
+import { assertClientFinanceVisible, financeVisibleCaseIds } from '../work-scope-permission/client-finance-scope';
 import { PrismaService } from '../../prisma/prisma.service';
 
 /** actor compile-time shape — req.user.id auth context (body'den ASLA). */
@@ -54,11 +54,9 @@ export class ClientPayoutController {
     // Soru 17: ödeme satırı ve toplamı yalnız bütün müvekkillerinin mali bilgisi görülebilen dosyalardan gelir.
     const visible = async (caseIds: readonly string[]) => {
       const inView = await viewScope?.visibleCaseIds(req.user.tenantId, req.user.id, caseIds);
-      return (await financeVisibleCaseIds(this.prisma, req.user.tenantId, req.user.id, inView ? [...inView] : caseIds)) ?? inView ?? null;
+      return financeVisibleCaseIds(this.prisma, req.user.tenantId, req.user.id, inView ? [...inView] : caseIds);
     };
-    const data = viewScope || isClientFinanceScopeEnabled()
-      ? await this.readService.listPayouts(req.user.tenantId, filters, visible)
-      : await this.readService.listPayouts(req.user.tenantId, filters); // bayrak kapalı: bugünkü çağrı aynen
+    const data = await this.readService.listPayouts(req.user.tenantId, filters, visible);
     return { data };
   }
 

@@ -152,13 +152,10 @@ describeDb('Pasif müvekkilin ilk aylık ekstresi (gerçek HTTP / atılabilir ve
   const NOTHING = { statements: [], sets: [], ledgers: [], nativeDeliveries: [], notifications: [], tasks: 0, audits: 0 };
 
   it('soru 17-B: büroda hiç kimsenin mali görme izni yokken de aylık koşu durmaz; ekstre üretilir ve müvekkiline gider', async () => {
-    const f = await seed(), other = process.env.OFFICE_CLIENT_FINANCE_SCOPE;
-    delete process.env.OFFICE_CLIENT_FINANCE_SCOPE;
-    try {
-      await db.permissionGrant.deleteMany({ where: { tenantId: tenant.tenantId } });
-      expect(await run(f)).toMatchObject([{ outcome: 'DELIVERED' }]);
-      expect(mailsTo(f)).toBe(1);
-    } finally { process.env.OFFICE_CLIENT_FINANCE_SCOPE = other; }
+    const f = await seed();
+    await db.permissionGrant.deleteMany({ where: { tenantId: tenant.tenantId } });
+    expect(await run(f)).toMatchObject([{ outcome: 'DELIVERED' }]);
+    expect(mailsTo(f)).toBe(1);
   });
 
   describe('ilk aylık koşu: baştan pasif ile aktif karşı örnek', () => {

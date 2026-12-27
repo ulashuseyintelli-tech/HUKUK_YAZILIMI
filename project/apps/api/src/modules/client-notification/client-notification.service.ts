@@ -327,7 +327,7 @@ export class ClientNotificationService {
     }
     // Soru 17 (B) ve 61 (A): mali bildirim ve ekstre teslimi yalnız izinli müvekkilde listelenir ve sayılır; sayı farkı gizli kaydı ele verirdi.
     const financeIds = await financeClientIds(this.prisma, tenantId, actorUserId);
-    if (financeIds) recentWhere = { AND: [recentWhere, notificationFinanceWhere(financeIds)] };
+    recentWhere = { AND: [recentWhere, notificationFinanceWhere(financeIds)] };
     const now = new Date();
     const since24h = new Date(now.getTime() - 24 * 60 * 60 * 1000);
     const since7d = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
@@ -345,7 +345,7 @@ export class ClientNotificationService {
       // Son 24 saat: gerçek müvekkil/tebrik gönderimleri, status bazında
       this.prisma.clientNotification.groupBy({
         by: ["status"],
-        where: { tenantId, createdAt: { gte: since24h }, ...(financeIds ? { AND: [notificationFinanceWhere(financeIds)] } : {}) },
+        where: { tenantId, createdAt: { gte: since24h }, AND: [notificationFinanceWhere(financeIds)] },
         _count: { _all: true },
       }),
       // Son 24 saat: eskalasyon bildirim sonuçları (ClientNotification'dan AYRI kaynak)
@@ -379,7 +379,7 @@ export class ClientNotificationService {
       }),
       // "Neden gitmedi?" — son 7 günün başarısızları (hata mesajına göre gruplanır)
       this.prisma.clientNotification.findMany({
-        where: { tenantId, status: "FAILED", createdAt: { gte: since7d }, ...(financeIds ? { AND: [notificationFinanceWhere(financeIds)] } : {}) },
+        where: { tenantId, status: "FAILED", createdAt: { gte: since7d }, AND: [notificationFinanceWhere(financeIds)] },
         orderBy: { createdAt: "desc" },
         take: 200,
         select: { errorMessage: true, channel: true, createdAt: true },
@@ -578,7 +578,7 @@ export class ClientNotificationService {
         sentAt: true, recipientEmail: true, statement: { select: { tenantId: true, clientId: true, periodStart: true, periodEnd: true, status: true, caseId: true } },
         client: { select: { isActive: true, email: true, contacts: true, displayName: true, firstName: true, lastName: true, companyName: true } } } satisfies Prisma.ClientStatementDeliveryLedgerSelect;
       // Soru 17 (B): iki sorgu da aynı büro ve müvekkil süzgecinden geçer.
-      const visible = { tenantId, ...(financeIds ? { clientId: { in: financeIds } } : {}) };
+      const visible = { tenantId, clientId: { in: financeIds } };
       const recent = await this.prisma.clientStatementDeliveryLedger.findMany({ where: visible, orderBy: { updatedAt: 'desc' }, take: 20, select });
       // F07 K14: yeni gönderilenler listeyi doldurunca, elle yeniden açılabilecek başarısız teslim ekrandan düşmez.
       const rows = [...recent, ...await this.prisma.clientStatementDeliveryLedger.findMany({ where: { ...visible, status: 'FAILED', statement: { status: 'ACTIVE' },

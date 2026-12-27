@@ -11,8 +11,6 @@ import { ClientFinanceWorld } from '../../work-scope-permission/__tests__/client
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Kısıtlı cari avans testi CI ortamında tek kullanımlık TEST_DATABASE_URL ister.');
 const dbDescribe = url ? describe : describe.skip;
-// Kuralın kendi dosyasından alınmaz: kısıtlı profil içe aktarma anında okunur, ortam ise `start` içinde kurulur.
-const SWITCH = 'OFFICE_CLIENT_FINANCE_SCOPE';
 type Row = Record<string, any>;
 
 dbDescribe('Kısıtlı kurulum — sahibi okunamayan avans', () => {
@@ -56,16 +54,13 @@ dbDescribe('Kısıtlı kurulum — sahibi okunamayan avans', () => {
   let own: string;
   let empty: string;
 
-  const saved = process.env[SWITCH];
-
   beforeAll(async () => {
-    delete process.env[SWITCH]; // mali görme izni kuralı açık
     await w.start();
     a = (await db.client.create({ data: { tenantId: w.tenantId, type: 'INDIVIDUAL', firstName: 'Sentetik', lastName: 'Kalan', displayName: 'Sentetik Kalan' } })).id;
     [detached, own, empty] = [await file('KD', w.b), await file('KO', a), await file('KS')];
     await w.allow(w.partner, a);
   });
-  afterAll(async () => { process.env[SWITCH] = saved; await w.stop(); await db.$disconnect(); });
+  afterAll(async () => { await w.stop(); await db.$disconnect(); });
 
   it('düzenek: rol sahip tablosunu okuyamaz', async () => {
     const restricted = (w as unknown as { restricted: PrismaClient }).restricted;

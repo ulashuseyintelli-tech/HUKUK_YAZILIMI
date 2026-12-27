@@ -130,7 +130,7 @@ export class HeldClientMessageService {
   private async heldRows(db: Db, { tenantId, userId }: HeldMessageActor, caseId: string) {
     const ids = await financeClientIds(db, tenantId, userId);
     const rows = await db.clientNotification.findMany({
-      where: { tenantId, caseId, channel: 'EMAIL', type: 'MASRAF_GERCEKLESEN', ...(ids ? { clientId: { in: ids } } : {}) },
+      where: { tenantId, caseId, channel: 'EMAIL', type: 'MASRAF_GERCEKLESEN', clientId: { in: ids } },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: { id: true, clientId: true, status: true, type: true, dedupeKey: true, metadata: true, createdAt: true },
     });

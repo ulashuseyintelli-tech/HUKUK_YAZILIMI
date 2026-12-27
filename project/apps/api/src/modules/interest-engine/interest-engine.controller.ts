@@ -124,7 +124,7 @@ export class InterestEngineController {
     private readonly metrics: InterestEngineMetricsService,
     private readonly caseBalance: CaseBalanceService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
-    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (kural açıkken eksikse kapalı).
+    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (eksikse kapalı).
     @Optional() private readonly prisma?: PrismaService,
   ) {}
 

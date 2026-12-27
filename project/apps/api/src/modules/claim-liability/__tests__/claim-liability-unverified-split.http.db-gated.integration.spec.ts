@@ -31,20 +31,18 @@ describeDb('19-A / 61-A — doğrulanmamış tahsilat ayrımı hiçbir yanıtta 
   let w: ScopeWorld;
   let itemId = '';
   let debtorIds: string[] = [];
-  const previous = { scope: process.env.OFFICE_CLIENT_FINANCE_SCOPE, flag: process.env.CLAIM_LIABILITY_SELECTION_ENABLED };
+  const previousFlag = process.env.CLAIM_LIABILITY_SELECTION_ENABLED;
   const restore = (key: string, value: string | undefined) => { if (value === undefined) delete process.env[key]; else process.env[key] = value; };
   const http = scopeHttp(() => app);
 
   beforeAll(async () => {
-    delete process.env.OFFICE_CLIENT_FINANCE_SCOPE;
     process.env.CLAIM_LIABILITY_SELECTION_ENABLED = 'true';
     db = new PrismaClient({ datasources: { db: { url } } });
     await db.$connect();
     app = await buildScopeApp(() => db, [CaseModule, CollectionModule, ClaimLiabilityModule]);
   });
   afterAll(async () => {
-    restore('OFFICE_CLIENT_FINANCE_SCOPE', previous.scope);
-    restore('CLAIM_LIABILITY_SELECTION_ENABLED', previous.flag);
+    restore('CLAIM_LIABILITY_SELECTION_ENABLED', previousFlag);
     await app?.close();
     await db.$disconnect();
   });

@@ -251,7 +251,6 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
 
   // Sahibi bekleyen gider büronun BÜTÜN müvekkillerine mali izin ister (soru 14-A): izni eksik kişinin yanıtı kayıttan sonra da aynıdır.
   it('dosya silme reddi: sahibi bekleyen gider sayılır, varlığı yalnız bütün müvekkillere mali izni olana yazılır', async () => {
-    const saved = process.env.OFFICE_CLIENT_FINANCE_SCOPE;
     const remove = async (actor: string, caseId = w.caseId) => {
       const { status, body } = await send('delete', actor, `/cases/${caseId}`);
       return { status, code: body.code, message: body.message };
@@ -270,7 +269,6 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
     const second = await db.client.create({ data: { tenantId: w.tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Ikinci' } });
     const [bare, other] = [await emptyCase('BOS', null), await emptyCase('OTEKI', second.id)];
     try {
-      delete process.env.OFFICE_CLIENT_FINANCE_SCOPE;
       const { adminNone: none, adminGranted: partial } = actors;
       const full = (await mk('admin-full', 'ADMIN', [CASE_VIEW_ALL_KEY, EXPENSE_VIEW_ALL_KEY])).userId;
       for (const [user, client] of [[partial, w.clientId], [full, w.clientId], [full, second.id]]) await grant(user, client);
@@ -289,12 +287,9 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
 
       // Dosyada başka iz yokken de ret aynıdır; tür, adet ve tutar yazılmaz.
       expect(await remove(none, bare.id)).toEqual(before[0]);
-      process.env.OFFICE_CLIENT_FINANCE_SCOPE = 'off';
-      expect((await remove(none, bare.id)).message).toContain('(1 sahibi bekleyen gider (UnownedExpense))');
+      expect((await remove(full, bare.id)).message).toContain('(1 sahibi bekleyen gider (UnownedExpense))');
       expect(await db.case.count({ where: { id: { in: [w.caseId, bare.id] } } })).toBe(2);
     } finally {
-      if (saved === undefined) delete process.env.OFFICE_CLIENT_FINANCE_SCOPE;
-      else process.env.OFFICE_CLIENT_FINANCE_SCOPE = saved;
       // Kayıt silinemez; sentetik büro yalnız test bağlantısında, tetikleyici kapatılarak boşaltılır.
       await db.$transaction(async (tx) => {
         await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = 'replica'`);

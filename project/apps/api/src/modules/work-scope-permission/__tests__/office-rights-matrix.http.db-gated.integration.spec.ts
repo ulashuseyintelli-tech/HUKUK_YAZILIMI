@@ -21,7 +21,7 @@ dbDescribe('Soru 51 (B) — altı hak, 6x6 matris (gerçek AppModule + HTTP + Po
   jest.setTimeout(600_000);
   const db = new PrismaClient({ datasources: { db: { url } } });
   const w = new ClientFinanceWorld(db, url!, false);
-  const saved = { finance: process.env.OFFICE_CLIENT_FINANCE_SCOPE, cases: process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED };
+  const savedCases = process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED;
   let x: Person;
   let target: Person;
 
@@ -29,13 +29,10 @@ dbDescribe('Soru 51 (B) — altı hak, 6x6 matris (gerçek AppModule + HTTP + Po
     await w.start();
     x = await w.person('matris', 'USER', 'LAWYER', '40000000082');
     target = await w.person('hedef', 'USER', 'LAWYER', '50000000050');
-    delete process.env.OFFICE_CLIENT_FINANCE_SCOPE;
     process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED = 'true';
   });
   afterAll(async () => {
-    for (const [key, value] of [['OFFICE_CLIENT_FINANCE_SCOPE', saved.finance], ['OFFICE_CASE_VIEW_SCOPE_ENABLED', saved.cases]] as const) {
-      if (value === undefined) delete process.env[key]; else process.env[key] = value;
-    }
+    if (savedCases === undefined) delete process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED; else process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED = savedCases;
     await w.stop();
     await db.$disconnect();
   });

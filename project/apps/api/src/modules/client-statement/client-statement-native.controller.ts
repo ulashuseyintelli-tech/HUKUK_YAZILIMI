@@ -8,7 +8,6 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
 import { assertStatementExpensesVisible } from '../client-settlement/expense-visibility';
-import { isExpenseReadScoped } from '../expense-request/expense-view-scope';
 import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 import { ClientStatementNativeService } from './client-statement-native.service';
 import { ClientStatementNativeMonthlyService } from './client-statement-native-monthly.service';
@@ -33,14 +32,13 @@ export class ClientStatementNativeController {
     @Optional() private readonly prisma?: PrismaService,
   ) {}
 
-  /** Y-73: set masraf tutarı taşır. Bayrak kapalıyken ek sorgu yok; müvekkil / set kapsamından SONRA sorulur. */
+  /** Y-73: set masraf tutarı taşır. Müvekkil / set kapsamından SONRA sorulur. */
   private assertExpensesVisible(req: NativeRequest, clientId: string): Promise<void> {
     return assertStatementExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, { clientId });
   }
 
   /** Kimliğiyle yazılan set. Bulunamayan / kapsam dışı set burada karara bağlanmaz: servis kendi 404'ünü verir ve hiçbir şey yazmaz. */
   private async assertSetExpensesVisible(req: NativeRequest, id: string): Promise<void> {
-    if (!isExpenseReadScoped()) return;
     const set = await this.native.get(req.user.tenantId, id, this.actor(req)).catch(error => {
       if (error instanceof NotFoundException) return null;
       throw error;
@@ -51,10 +49,8 @@ export class ClientStatementNativeController {
   /** Caller: nativeStatementApi.create -> POST /client-statement-sets/client/:clientId. */
   @Post('client/:clientId')
   async create(@Req() req: NativeRequest, @Param('clientId') clientId: string, @Body() dto: NativeStatementPeriodDto) {
-    if (isExpenseReadScoped()) {
-      await this.native.assertClientVisible(req.user.tenantId, clientId, this.actor(req));
-      await this.assertExpensesVisible(req, clientId);
-    }
+    await this.native.assertClientVisible(req.user.tenantId, clientId, this.actor(req));
+    await this.assertExpensesVisible(req, clientId);
     return this.native.create(req.user.tenantId, clientId, this.actor(req), dto);
   }
 

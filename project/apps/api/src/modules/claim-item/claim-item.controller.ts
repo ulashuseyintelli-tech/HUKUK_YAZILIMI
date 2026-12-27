@@ -33,7 +33,7 @@ import { ClientFinanceScoped } from '../work-scope-permission/client-finance-sco
 export class ClaimItemController {
   constructor(
     private readonly service: ClaimItemService,
-    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (kural açıkken eksikse kapalı).
+    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (eksikse kapalı).
     @Optional() private readonly prisma?: PrismaService,
   ) {}
 

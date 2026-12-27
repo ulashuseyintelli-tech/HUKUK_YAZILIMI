@@ -15,14 +15,12 @@ import { Person } from './client-finance-world.fixture';
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Tahsilat görme izni testi CI ortamında tek kullanımlık TEST_DATABASE_URL ister.');
 const dbDescribe = url ? describe : describe.skip;
-const SWITCH = 'OFFICE_CLIENT_FINANCE_SCOPE';
 const DENIED = [403, 'CLIENT_FINANCE_SCOPE_DENIED'];
 
 dbDescribe('Soru 61 — borçludan tahsilat müvekkil mali iznine bağlıdır (gerçek AppModule + HTTP + PostgreSQL)', () => {
   jest.setTimeout(900_000);
   const db = new PrismaClient({ datasources: { db: { url } } });
   const w = new CaseRecoveryWorld(db, url!, false);
-  const saved = process.env[SWITCH];
   /** Tahsilattan önce / sonra farklı yanıt veren adresler. */
   const changed: Record<string, string[]> = {};
   const outside: Record<string, string[]> = {};
@@ -30,7 +28,6 @@ dbDescribe('Soru 61 — borçludan tahsilat müvekkil mali iznine bağlıdır (g
   let handled = 0;
 
   beforeAll(async () => {
-    delete process.env[SWITCH];
     await w.start();
     // Yönetici: hiçbir izin yok. Ortak: yalnız A. İkinci: ikisi de.
     await w.allow(w.partner, w.a);
@@ -60,7 +57,7 @@ dbDescribe('Soru 61 — borçludan tahsilat müvekkil mali iznine bağlıdır (g
       outside[name] = diff.filter(({ url: path }) => own(path)).map(({ url: path }) => `${path} ${after.get(path)}`);
     }
   });
-  afterAll(async () => { process.env[SWITCH] = saved; await w.stop(); await db.$disconnect(); });
+  afterAll(async () => { await w.stop(); await db.$disconnect(); });
 
   const both = async () => { await w.revokeAll(); await w.allow(w.partner, w.a); for (const client of [w.a, w.b]) await w.allow(w.second, client); };
   const call = (who: Person, verb: 'post' | 'put' | 'patch' | 'delete', path: string, body?: object) =>

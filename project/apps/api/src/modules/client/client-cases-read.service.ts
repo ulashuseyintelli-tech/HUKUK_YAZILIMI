@@ -166,7 +166,7 @@ export class ClientCasesReadService {
         where: {
           caseId: { in: caseIds }, case: { tenantId }, action: { in: LAST_ACTION_LIFECYCLE_ACTIONS },
           // Soru 61 (A): izinsiz dosyada son işlem günü tahsilat gününü söylemez.
-          ...(financeVisible ? { OR: [{ action: { notIn: RECOVERY_LIFECYCLE_ACTIONS } }, { caseId: { in: [...financeVisible] } }] } : {}),
+          OR: [{ action: { notIn: RECOVERY_LIFECYCLE_ACTIONS } }, { caseId: { in: [...financeVisible] } }],
         },
         _max: { createdAt: true },
       }),
@@ -199,7 +199,7 @@ export class ClientCasesReadService {
         // Toplam alacak: alacak kalemi varsa talep tutarları toplamı, yoksa asıl alacak (dosya listesiyle aynı).
         totalClaim: claim && claim._count._all > 0 ? Number(claim._sum.demandedAmount ?? 0) : Number(principalAmount ?? 0),
         totalCollected: collectedBy.get(row.id) ?? 0,
-        ...(!financeVisible || financeVisible.has(row.id) ? {} : { totalCollected: null, ...RECOVERY_HIDDEN }),
+        ...(financeVisible.has(row.id) ? {} : { totalCollected: null, ...RECOVERY_HIDDEN }),
         ...expenseSummaryOf(row),
         clientRole,
         hasMultipleCreditors: clientRole === 'ORTAK_ALACAKLI' || caseCreditorClientIds(row).length > 1,

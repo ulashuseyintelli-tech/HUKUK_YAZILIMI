@@ -14,20 +14,17 @@ import { ClientFinanceWorld, Person } from './client-finance-world.fixture';
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('İkinci mali yetkili testi CI ortamında tek kullanımlık TEST_DATABASE_URL ister.');
 const dbDescribe = url ? describe : describe.skip;
-const SWITCH = 'OFFICE_CLIENT_FINANCE_SCOPE';
 
 dbDescribe('Soru 51 (B) — ikinci mali yetkili (gerçek AppModule + HTTP + PostgreSQL)', () => {
   jest.setTimeout(600_000);
   const db = new PrismaClient({ datasources: { db: { url } } });
   const w = new ClientFinanceWorld(db, url!, false);
-  const saved = process.env[SWITCH];
   /** Hem ADMIN hem ortak olan, mali hakkı olmayan ikinci yönetici. */
   let other: Person;
 
   beforeAll(async () => { await w.start(); other = await w.person('digeryonetici', 'ADMIN', 'PARTNER', '40000000082'); });
-  afterAll(async () => { process.env[SWITCH] = saved; await w.stop(); await db.$disconnect(); });
+  afterAll(async () => { await w.stop(); await db.$disconnect(); });
   beforeEach(async () => {
-    delete process.env[SWITCH];
     await w.revokeAll();
     for (const person of [w.admin, w.partner, w.second, other]) for (const client of [w.a, w.b]) await w.allow(person, client);
     await db.officeApprovalRequest.updateMany({ where: { tenantId: w.tenantId }, data: { status: 'PENDING_APPROVAL', approverUserId: null, decidedAt: null } });

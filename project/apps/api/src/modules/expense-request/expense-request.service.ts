@@ -13,7 +13,7 @@ import { OfficeService } from '@/modules/office/office.service';
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
 import { sumOpenReimbursementReservations } from '../client-settlement/reimbursement-reservation';
 import { WorkScopePermissionService } from '@/modules/work-scope-permission/work-scope-permission.service';
-import { assertCaseExpensesVisible, expenseCaseLinkWhere, expenseFlagScopeWhere, isExpenseReadScoped, resolveExpenseViewWhere } from './expense-view-scope';
+import { assertCaseExpensesVisible, expenseCaseLinkWhere, expenseFlagScopeWhere, resolveExpenseViewWhere } from './expense-view-scope';
 import { assertClientFinanceVisible, isClientFinanceHidden, type FinanceSubject } from '../work-scope-permission/client-finance-scope';
 import { isCaseViewScopeEnabled } from '../case/case-view-scope';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
@@ -464,10 +464,8 @@ export class ExpenseRequestService {
       systemRequesterId: SYSTEM_EXPENSE_REQUESTER,
       approverCountAvailable: !!this.officeApproval,
       actorUserId,
-      // K-EK-01: karar ucu kapsam dışı onaycıya 404 verir → sayım da aynı süzgeci uygular (kapsam kapalıyken ek sorgu yok).
-      visibleTo: isExpenseReadScoped() || isCaseViewScopeEnabled()
-        ? (approverId: string, ids: readonly string[]) => this.requestIdsVisibleTo(tenantId, approverId, ids)
-        : undefined,
+      // K-EK-01: karar ucu kapsam dışı onaycıya 404 verir → sayım da aynı süzgeci uygular.
+      visibleTo: (approverId: string, ids: readonly string[]) => this.requestIdsVisibleTo(tenantId, approverId, ids),
     };
   }
 

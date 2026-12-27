@@ -36,17 +36,13 @@ describeDb('19-A — işlemiş faizi yazılmamış dosya onaysız kapatılmaz', 
   let partner = '';
   const http = scopeHttp(() => app);
   const put = (body: object) => request(app.getHttpServer()).put(`/cases/${w.c.c1}`).set('x-test-user-id', w.u.resp).send(body);
-  const previousScope = process.env.OFFICE_CLIENT_FINANCE_SCOPE;
 
   beforeAll(async () => {
-    delete process.env.OFFICE_CLIENT_FINANCE_SCOPE; // mali izin kuralı açık
     db = new PrismaClient({ datasources: { db: { url } } });
     await db.$connect();
     app = await buildScopeApp(() => db, [CaseModule, CollectionModule, CaseStatusModule, OfficeApprovalExecutorModule, V28EngineModule]);
   });
   afterAll(async () => {
-    if (previousScope === undefined) delete process.env.OFFICE_CLIENT_FINANCE_SCOPE;
-    else process.env.OFFICE_CLIENT_FINANCE_SCOPE = previousScope;
     await app?.close();
     await db.$disconnect();
   });

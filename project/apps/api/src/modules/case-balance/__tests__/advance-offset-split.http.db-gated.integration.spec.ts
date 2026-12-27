@@ -180,11 +180,7 @@ describeAdvanceDb('soru 12 (A) — avans mahsubunun ayrılması', () => {
     expect(await splits()).toEqual([]);
   });
 
-  describe('müvekkil mali izni (soru 17-B) açıkken', () => {
-    const saved = process.env.OFFICE_CLIENT_FINANCE_SCOPE;
-    beforeEach(() => { delete process.env.OFFICE_CLIENT_FINANCE_SCOPE; });
-    afterEach(() => { if (saved === undefined) delete process.env.OFFICE_CLIENT_FINANCE_SCOPE; else process.env.OFFICE_CLIENT_FINANCE_SCOPE = saved; });
-
+  describe('müvekkil mali izni (soru 17-B)', () => {
     it('bir müvekkilin izni eksik olan ayıramaz, önizleyemez, onaylayamaz; tutar yanıtta geçmez', async () => {
       const grant = (userId: string, clientId: string) => t.grantView(userId, `office.client_finance.view:${clientId}`);
       await t.addB();

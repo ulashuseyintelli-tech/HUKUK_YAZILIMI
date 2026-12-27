@@ -3,7 +3,7 @@ import { Reflector } from '@nestjs/core';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { journalFinanceSubject } from '../accounting-journal/accounting-journal-case-scope';
-import { assertClientFinanceVisible, CLIENT_FINANCE_SCOPE_DENIED, CLIENT_FINANCE_SCOPE_META, type FinanceSubject, isClientFinanceScopeEnabled } from './client-finance-scope';
+import { assertClientFinanceVisible, CLIENT_FINANCE_SCOPE_DENIED, CLIENT_FINANCE_SCOPE_META, type FinanceSubject } from './client-finance-scope';
 
 type Db = Prisma.TransactionClient;
 type Resolver = (db: Db, tenantId: string, id: string) => Promise<FinanceSubject | null>;
@@ -69,7 +69,6 @@ export class ClientFinanceScopeGuard implements CanActivate {
   constructor(@Optional() private readonly prisma?: PrismaService, @Optional() private readonly reflector?: Reflector) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    if (!isClientFinanceScopeEnabled()) return true;
     const meta = this.reflector?.get<Meta>(CLIENT_FINANCE_SCOPE_META, context.getHandler());
     const req = context.switchToHttp().getRequest();
     const id = meta && req[meta.from]?.[meta.param];

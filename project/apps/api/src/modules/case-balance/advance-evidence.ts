@@ -38,9 +38,9 @@ export async function listAdvanceEvidence(db: Prisma.TransactionClient, { tenant
     .map(({ metadata, ...row }) => ({ row, receipt: readCaseReceipt(metadata) }))
     .filter(({ receipt }) => !receipt?.invalid); // soru 63-A: geçersiz işaretli dekont yeni işlemde yoktur
   // Soru 17 (B): mali izni olmayan müvekkilin dekontu, işlemin müvekkili olsa da yokmuş gibidir.
-  const financeIds = evidence.some(({ receipt }) => receipt) ? await financeClientIds(db, tenantId, userId) : null;
+  const financeIds = evidence.some(({ receipt }) => receipt) ? await financeClientIds(db, tenantId, userId) : [];
   const documents = evidence
-    .filter(({ receipt }) => !receipt || ((!clientIds || clientIds.includes(receipt.clientId)) && (!financeIds || financeIds.includes(receipt.clientId))))
+    .filter(({ receipt }) => !receipt || ((!clientIds || clientIds.includes(receipt.clientId)) && financeIds.includes(receipt.clientId)))
     .map(({ row, receipt }) => (receipt ? { ...row, clientId: receipt.clientId } : row));
   const uploads = await db.portalDocument.findMany({ where: { ...only, caseId, tenantId, status: 'APPROVED' }, select: { ...select, clientId: true }, orderBy });
   const visible = new Set((uploads.length === 0 ? [] : await db.client.findMany({

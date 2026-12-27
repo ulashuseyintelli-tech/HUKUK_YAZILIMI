@@ -5,7 +5,6 @@ import { isCaseViewScopeEnabled } from "../case/case-view-scope";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
 import { debtorScopeWhere } from "../debtor/debtor-case-view-scope.guard";
 import { expenseTaskClosureReasons } from "../expense-request/expense-task-link";
-import { isExpenseReadScoped } from "../expense-request/expense-view-scope";
 import { financeVisibleCaseIds } from "../work-scope-permission/client-finance-scope";
 import { TASK_HISTORY_ACTOR, TASK_HISTORY_EVENT } from "./task-history";
 import { isReviewApplicable } from "./task-review";
@@ -81,7 +80,6 @@ export async function taskProducerIds(db: Db, tenantId: string, rows: Task[]) {
 
 /** Masraf listesinin aktöre uygulanan süzgeci (EK-10). Kapsam çözülemezse hiçbir talep görünür sayılmaz; görev yanıtı yine döner. */
 async function expenseRequestScope(tenantId: string, actorId: string | undefined, caseViewScope: CaseViewScopeService | undefined) {
-  if (!isExpenseReadScoped()) return null;
   const hidden: Prisma.ExpenseRequestWhereInput = { id: { in: [] } };
   if (!caseViewScope) return hidden;
   try {
@@ -167,7 +165,7 @@ export async function projectTaskCards(
       reviewSubmittedByUserId: person(row.reviewSubmittedByUserId),
       ...(scopeRestricted ? {
         // Soru 17 (B): mali izni olmayan kişi görevi görür, masraf için açıldığını görmez.
-        title: expense && (!financeCases || (row.caseId && financeCases.has(row.caseId))) ? "Masraf takibi" : "Kapsamı sınırlı görev",
+        title: expense && row.caseId && financeCases.has(row.caseId) ? "Masraf takibi" : "Kapsamı sınırlı görev",
         description: null, reviewNote: null, missingFields: null,
       } : {}),
     };

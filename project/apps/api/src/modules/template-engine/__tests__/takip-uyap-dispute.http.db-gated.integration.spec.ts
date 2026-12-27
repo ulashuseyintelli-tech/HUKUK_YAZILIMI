@@ -50,7 +50,6 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
   const oncekiGorunum = process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED;
 
   beforeAll(async () => {
-    delete process.env.OFFICE_CLIENT_FINANCE_SCOPE;
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     for (const id of [tenantId, yabanciTenant]) await prisma.tenant.create({ data: { id, name: 'CI FARK', slug: id } });
     const user = async (ad: string, role: string, tenant = tenantId) =>

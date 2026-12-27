@@ -953,7 +953,7 @@ export class ClientService {
         select: { id: true, status: true, expiresAt: true, caseId: true, useCount: true, maxUses: true },
       }),
       this.prisma.clientNotification.findFirst({
-        where: { tenantId, clientId: id, ...(financeIds ? { AND: [notificationFinanceWhere(financeIds)] } : {}) },
+        where: { tenantId, clientId: id, AND: [notificationFinanceWhere(financeIds)] },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         select: {
           id: true,

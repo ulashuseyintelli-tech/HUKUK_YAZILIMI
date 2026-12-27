@@ -14,19 +14,17 @@ import { ClientFinanceWorld, FINANCE_KEY, Person } from './client-finance-world.
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Mali yetki testi CI ortamında tek kullanımlık TEST_DATABASE_URL ister.');
 const dbDescribe = url ? describe : describe.skip;
-const SWITCH = 'OFFICE_CLIENT_FINANCE_SCOPE';
 
 dbDescribe('Soru 51 (B) — mali yetki sahibi (gerçek AppModule + HTTP + PostgreSQL)', () => {
   jest.setTimeout(600_000);
   const db = new PrismaClient({ datasources: { db: { url } } });
   const w = new ClientFinanceWorld(db, url!, false);
-  const saved = process.env[SWITCH];
   /** Mali yetki sahibi olmayan ikinci yönetici: hem ADMIN hesabı hem ortak. */
   let other: Person;
 
   beforeAll(async () => { await w.start(); other = await w.person('digeryonetici', 'ADMIN', 'PARTNER', '40000000082'); });
-  afterAll(async () => { process.env[SWITCH] = saved; await w.stop(); await db.$disconnect(); });
-  beforeEach(async () => { delete process.env[SWITCH]; await w.revokeAll(); });
+  afterAll(async () => { await w.stop(); await db.$disconnect(); });
+  beforeEach(() => w.revokeAll());
 
   const PATH = '/office/view-all-permissions';
   const body = (card: Person, key: unknown, extra: object = {}) => ({ personType: 'lawyer', personId: card.lawyerId, key, ...extra });

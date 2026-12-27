@@ -12,7 +12,6 @@ import { ClientFinanceWorld } from './client-finance-world.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Soru 58-62 testi CI ortamında tek kullanımlık TEST_DATABASE_URL ister.');
-const SWITCH = 'OFFICE_CLIENT_FINANCE_SCOPE';
 const TASK_KEY = 'office.case_tasks.create';
 const lines = (found: Map<string, Set<string>>) => [...found].map(([route, what]) => `${route} → ${[...what].join(', ')}`);
 
@@ -20,11 +19,10 @@ const lines = (found: Map<string, Set<string>>) => [...found].map(([route, what]
   jest.setTimeout(900_000);
   const db = new PrismaClient({ datasources: { db: { url } } });
   const w = new ClientFinanceWorld(db, url!, false);
-  const saved = process.env[SWITCH];
 
   beforeAll(() => w.start());
-  afterAll(async () => { if (saved === undefined) delete process.env[SWITCH]; else process.env[SWITCH] = saved; await w.stop(); await db.$disconnect(); });
-  beforeEach(async () => { delete process.env[SWITCH]; await w.revokeAll(); });
+  afterAll(async () => { await w.stop(); await db.$disconnect(); });
+  beforeEach(() => w.revokeAll());
 
   /** Süzgeçsiz bütün okuma uçları: büro düzeyi yanıtlar. Zaman damgası ve hata günlüğü ölçüye girmez. */
   const office = async () => {

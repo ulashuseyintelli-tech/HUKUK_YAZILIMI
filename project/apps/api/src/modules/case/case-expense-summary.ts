@@ -54,7 +54,7 @@ export async function loadCaseExpenseSummaries(
   tenantId: string,
   rows: readonly CaseExpenseSummaryRow[],
   scope: Prisma.ExpenseRequestWhereInput | null,
-  financeVisible: ReadonlySet<string> | null,
+  financeVisible: ReadonlySet<string>,
 ): Promise<(row: CaseExpenseSummaryRow) => CaseExpenseSummary> {
   const byCase = new Map<string, CurrencyLines>();
   if (rows.length > 0) {
@@ -76,7 +76,7 @@ export async function loadCaseExpenseSummaries(
   }
   const unreadable = scope ? await casesWithHiddenRequests(db, tenantId, rows.map((row) => row.id).filter((id) => !byCase.has(id)), scope) : null;
   return (row) => {
-    if (unreadable?.has(row.id) || (financeVisible && !financeVisible.has(row.id))) return { totalExpense: null, expenseCollected: null, expenseTotals: null };
+    if (unreadable?.has(row.id) || !financeVisible.has(row.id)) return { totalExpense: null, expenseCollected: null, expenseTotals: null };
     const lines: CurrencyLines = byCase.get(row.id) ?? new Map();
     const expenseTotals = [...lines]
       .map(([currency, line]) => ({ currency, total: line.total.toNumber(), collected: line.collected.toNumber() }))

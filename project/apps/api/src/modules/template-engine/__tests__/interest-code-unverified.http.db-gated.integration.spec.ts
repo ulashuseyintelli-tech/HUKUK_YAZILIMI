@@ -43,7 +43,6 @@ describeDb('22-A — ticari / temerrüt faizi kodu doğrulanmadan çıktı yok (
   const tenantId = `test-ci-faizkod-${suffix}`;
 
   beforeAll(async () => {
-    delete process.env.OFFICE_CLIENT_FINANCE_SCOPE;
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI FAIZKOD', slug: tenantId } });
     adminId = (await prisma.user.create({ data: { tenantId, email: `faizkod-${suffix}@example.test`, name: 'Sentetik', surname: 'Yönetici', role: 'ADMIN' } })).id;

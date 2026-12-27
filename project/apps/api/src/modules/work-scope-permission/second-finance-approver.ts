@@ -1,7 +1,6 @@
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { PermissionGrantEffect, PermissionGrantScope, Prisma } from '@prisma/client';
 import { findUnresolvedApprovalParties, isSameApprovalIdentity } from '../../common/approval-identity';
-import { isClientFinanceScopeEnabled } from './client-finance-scope';
 
 /**
  * Owner kararı 27.12.2026, soru 51 (B) — iki mali hak ve bunlara bağlı kurallar. Kuralın TEK yeri burasıdır.
@@ -66,7 +65,7 @@ export async function readFinanceAuthority(db: Db, tenantId: string, now = new D
 export async function lockFinanceAuthorityInTx(tx: Db, tenantId: string, mode: 'CHANGE' | 'USE'): Promise<void> {
   const key = financeAuthorityLockKey(tenantId);
   if (mode === 'CHANGE') await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
-  else if (isClientFinanceScopeEnabled()) await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(hashtextextended(${key}, 0))`;
+  else await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(hashtextextended(${key}, 0))`;
 }
 
 export const FINANCE_MANAGER_REQUIRED = {
@@ -121,9 +120,8 @@ export const FINANCE_APPROVAL_SUPERSEDED = {
   message: 'İşlem yürütülmedi: kayıtlı onayı veren kişi şu anda mali yetki sahibi ya da ikinci mali yetkili değil. Yeni onay gerekir.',
 } as const;
 
-/** Onayı verebilecek hesaplar; kural kapalıysa (yalnız test) null = sınır yok. Boş küme = ikinci mali yetkili yok, kimse veremez. */
-export async function financeApprovers(db: Db, tenantId: string): Promise<ReadonlySet<string> | null> {
-  if (!isClientFinanceScopeEnabled()) return null;
+/** Onayı verebilecek hesaplar. Boş küme = ikinci mali yetkili yok, kimse veremez. */
+export async function financeApprovers(db: Db, tenantId: string): Promise<ReadonlySet<string>> {
   const { managerUserId, secondApproverUserId } = await readFinanceAuthority(db, tenantId);
   return new Set(managerUserId && secondApproverUserId ? [managerUserId, secondApproverUserId] : []);
 }
@@ -135,7 +133,6 @@ export async function financeApprovers(db: Db, tenantId: string): Promise<Readon
  */
 export async function assertFinanceDecisionInTx(tx: Db, tenantId: string, approverUserId: string): Promise<void> {
   const allowed = await financeApprovers(tx, tenantId);
-  if (!allowed) return;
   if (allowed.size === 0) throw new ConflictException(SECOND_FINANCE_APPROVER_MISSING);
   if (!allowed.has(approverUserId)) throw new ForbiddenException(FINANCE_APPROVER_NOT_AUTHORIZED);
 }
@@ -147,7 +144,6 @@ export async function assertFinanceDecisionInTx(tx: Db, tenantId: string, approv
  */
 export async function assertFinanceExecutionInTx(tx: Db, tenantId: string, recordedApprovers: ReadonlyArray<string | null | undefined>): Promise<void> {
   const allowed = await financeApprovers(tx, tenantId);
-  if (!allowed) return;
   if (allowed.size === 0) throw new ConflictException(SECOND_FINANCE_APPROVER_MISSING);
   if (!recordedApprovers.length || recordedApprovers.some((id) => !id || !allowed.has(id))) throw new ConflictException(FINANCE_APPROVAL_SUPERSEDED);
 }

@@ -1,7 +1,7 @@
 import { ForbiddenException, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
-import { EXPENSE_VIEW_SCOPE_UNRESOLVED, expenseFlagScopeWhere, isExpenseReadScoped, resolveExpenseViewWhere } from "../expense-request/expense-view-scope";
+import { EXPENSE_VIEW_SCOPE_UNRESOLVED, expenseFlagScopeWhere, resolveExpenseViewWhere } from "../expense-request/expense-view-scope";
 import { assertClientFinanceVisible } from "../work-scope-permission/client-finance-scope";
 import { WorkScopePermissionService } from "../work-scope-permission/work-scope-permission.service";
 import { CASE_VIEW_ALL_KEY, caseViewWhereFor, isCaseViewScopeEnabled } from "./case-view-scope";
@@ -318,7 +318,7 @@ export function requireCaseViewScope(service: CaseViewScopeService | undefined):
 }
 
 /**
- * Y-4 — `requireCaseViewScope`'un masraf karşılığı: masraf bayrağı kapalı → null (ek sorgu yok); bayrak açık + kapsam servisi
+ * Y-4 — `requireCaseViewScope`'un masraf karşılığı: müvekkil mali izni her zaman aranır; kapsam servisi
  * enjekte edilmemiş → 403. Dosya satırı döndüren iki okuma (GET /cases, GET /clients/:clientId/cases) aynı süzgeci bununla alır.
  */
 export async function embeddedExpenseScope(
@@ -327,7 +327,6 @@ export async function embeddedExpenseScope(
   actorUserId: string | null | undefined,
   db?: Db,
 ): Promise<Prisma.ExpenseRequestWhereInput | null> {
-  if (!isExpenseReadScoped()) return null;
   if (!service) throw new ForbiddenException(EXPENSE_VIEW_SCOPE_UNRESOLVED);
   return service.expenseScopeWhere(tenantId, actorUserId, db);
 }

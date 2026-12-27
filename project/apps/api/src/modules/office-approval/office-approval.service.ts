@@ -482,7 +482,7 @@ export class OfficeApprovalService {
   private async hasIndependentProvenApprover({ requesterUserId, approverUserId, tenantId }: OfficeApprovalRequest): Promise<boolean> {
     if (!approverUserId || await isSameApprovalIdentity(this.prisma, requesterUserId, approverUserId, tenantId)) return false;
     const financeOnly = await financeApprovers(this.prisma, tenantId);
-    if (financeOnly && !financeOnly.has(approverUserId)) return false;
+    if (!financeOnly.has(approverUserId)) return false;
     const parties = [{ party: 'REQUESTER' as const, userId: requesterUserId }, { party: 'APPROVER' as const, userId: approverUserId }];
     return (await findUnresolvedApprovalParties(this.prisma, tenantId, parties)).length === 0;
   }

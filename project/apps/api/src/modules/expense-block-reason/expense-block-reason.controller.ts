@@ -5,7 +5,7 @@ import { Request } from 'express';
 import { ExpenseBlockStatus, Prisma } from '@prisma/client';
 import { ExpenseBlockReasonService } from './expense-block-reason.service';
 import { PrismaService } from '../../prisma/prisma.service';
-import { assertCaseExpensesVisible, expenseCaseLinkWhere, expenseFlagScopeWhere, isExpenseReadScoped } from '../expense-request/expense-view-scope';
+import { assertCaseExpensesVisible, expenseCaseLinkWhere, expenseFlagScopeWhere } from '../expense-request/expense-view-scope';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 import { CaseViewScoped, CaseViewScopedByObject } from '../case/case-view-scope.guard';
@@ -63,10 +63,9 @@ export class ExpenseBlockReasonController {
 
   /**
    * K-EK-09: çözme / iptal de okuma ucunun masraf kapısını (S2) arar; masraflarını göremediği dosyanın gerekçesi olmayan kayıtla
-   * aynı 404'ü alır. Bayrak kapalı → ek sorgu yok. Çağıranlar: resolve, cancel.
+   * aynı 404'ü alır. Çağıranlar: resolve, cancel.
    */
   private async assertReasonExpensesVisible(tenantId: string, userId: string, id: string): Promise<void> {
-    if (!isExpenseReadScoped()) return;
     const reason = await this.prisma?.expenseBlockReason.findFirst({ where: { id, tenantId }, select: { caseId: true } });
     try {
       await assertCaseExpensesVisible(this.prisma as never, this.workScope as never, tenantId, reason?.caseId, userId);

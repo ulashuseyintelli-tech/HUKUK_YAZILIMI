@@ -1,6 +1,6 @@
 /**
  * Owner kararı 27.12.2026, soru 68 (B) ve "Mali hareket bulunan dosyalarda kalıcı silme olmayacak": gerçek AppModule + HTTP + PostgreSQL.
- * Mali izin kuralı AÇIKTIR (`OFFICE_CLIENT_FINANCE_SCOPE` silinir). Düzenek: `client-finance-world.fixture.ts`; kayıtlar sentetiktir.
+ * Düzenek: `client-finance-world.fixture.ts`; kayıtlar sentetiktir.
  */
 jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('PDF bu testin kapsamı dışında'); } }));
 
@@ -12,23 +12,20 @@ import { ClientFinanceWorld, Person } from '../../work-scope-permission/__tests_
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Kalıcı silme testi CI ortamında tek kullanımlık TEST_DATABASE_URL ister.');
 const dbDescribe = url ? describe : describe.skip;
-const SWITCH = 'OFFICE_CLIENT_FINANCE_SCOPE';
 const DENIED = 'PERMANENT_DELETE_FINANCE_SCOPE_DENIED';
 
 dbDescribe('soru 68 — mali hareketi olan dosyada kalıcı silme yok; silme bütün müvekkillerin mali iznini ister', () => {
   jest.setTimeout(600_000);
   const db = new PrismaClient({ datasources: { db: { url } } });
   const w = new ClientFinanceWorld(db, url!, false);
-  const saved = process.env[SWITCH];
   let seq = 0;
 
   beforeAll(() => w.start());
   afterAll(async () => {
-    if (saved === undefined) delete process.env[SWITCH]; else process.env[SWITCH] = saved;
     await w.stop();
     await db.$disconnect();
   });
-  beforeEach(async () => { delete process.env[SWITCH]; await w.revokeAll(); });
+  beforeEach(() => w.revokeAll());
 
   const del = (who: Person, path: string) => request(w.server).delete(`/api${path}`).set('Authorization', `Bearer ${who.token}`);
   const newCase = async (clients: string[]) => {

@@ -44,10 +44,10 @@ export const hideExternalCaseRecovery = <T extends object>(row: T) => ({
  */
 export async function recoveryReportScope(
   db: Db | undefined, tenantId: string, userId: string | null | undefined, caseFilter: Prisma.CaseWhereInput | undefined,
-): Promise<{ filter: Prisma.CaseWhereInput | undefined; hidden: boolean }> {
+): Promise<{ filter: Prisma.CaseWhereInput; hidden: boolean }> {
   const filter = await withFinanceCases(db, tenantId, userId, caseFilter);
   const hidden = await isClientFinanceHidden(db, tenantId, userId, { cases: caseFilter ?? {} });
-  if (hidden && !(db && filter && (await db.case.findFirst({ where: { AND: [{ tenantId }, filter] }, select: { id: true } })))) {
+  if (hidden && !(db && (await db.case.findFirst({ where: { AND: [{ tenantId }, filter] }, select: { id: true } })))) {
     throw new ForbiddenException(CLIENT_FINANCE_SCOPE_DENIED);
   }
   return { filter, hidden };

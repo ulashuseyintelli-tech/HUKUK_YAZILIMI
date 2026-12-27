@@ -53,7 +53,7 @@ export class BankController {
     @Optional()
     private receiptAuthorization?: ReceiptObjectScopeAuthorizationService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
-    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (kural açıkken eksikse kapalı).
+    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (eksikse kapalı).
     @Optional() private readonly prisma?: PrismaService,
   ) {}
 
@@ -172,10 +172,9 @@ export class BankController {
     const matched = list.map((row) => row.matchedCaseId);
     // Soru 61 (A): eşleşme o dosyanın tahsilatıdır; mali izin yoksa satır aynı kuralla dosyasız ve kişisiz döner.
     const finance = await financeVisibleCaseIds(this.prisma, tenantId, actorUserId, matched.filter((id): id is string => !!id));
-    if (!viewScope && !finance) return rows;
     const visible = viewScope ? await viewScope.visibleCaseIds(tenantId, actorUserId, matched) : null;
     return list.map(({ rawData: _rawData, ...row }) =>
-      row.matchedCaseId && ((visible && !visible.has(row.matchedCaseId)) || (finance && !finance.has(row.matchedCaseId)))
+      row.matchedCaseId && ((visible && !visible.has(row.matchedCaseId)) || !finance.has(row.matchedCaseId))
         ? Object.fromEntries(Object.entries(row).map(([field, value]) => [field, HIDDEN_CASE_MOVEMENT_FIELDS.has(field) ? null : value]))
         : row,
     );

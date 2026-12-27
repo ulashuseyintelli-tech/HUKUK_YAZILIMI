@@ -35,19 +35,15 @@ describeDb('41-A — tahsilatsız "tahsil edildi" yasaktır', () => {
   let w: ScopeWorld;
   let partner = '';
   let id = '';
-  const previousScope = process.env.OFFICE_CLIENT_FINANCE_SCOPE;
   const http = scopeHttp(() => app);
   const put = (body: object) => request(app.getHttpServer()).put(`/claim-items/${id}`).set('x-test-user-id', w.u.resp).send(body);
 
   beforeAll(async () => {
-    delete process.env.OFFICE_CLIENT_FINANCE_SCOPE; // mali izin kuralı açık
     db = new PrismaClient({ datasources: { db: { url } } });
     await db.$connect();
     app = await buildScopeApp(() => db, [CaseModule, CollectionModule, ClaimItemModule, OfficeApprovalExecutorModule]);
   });
   afterAll(async () => {
-    if (previousScope === undefined) delete process.env.OFFICE_CLIENT_FINANCE_SCOPE;
-    else process.env.OFFICE_CLIENT_FINANCE_SCOPE = previousScope;
     await app?.close();
     await db.$disconnect();
   });

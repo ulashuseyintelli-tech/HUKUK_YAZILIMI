@@ -1,27 +1,18 @@
 import { ForbiddenException } from '@nestjs/common';
 import { expireUnreviewedStaffAllowsInTx } from '../../person-availability/revoke-person-access';
 import {
-  assertClientFinanceVisible, CLIENT_FINANCE_SCOPE_DENIED, CLIENT_FINANCE_TEST_SWITCH, clientFinanceKey, clientIdOfFinanceKey, financeClientIds,
-  isClientFinanceHidden, isClientFinanceScopeEnabled,
+  assertClientFinanceVisible, CLIENT_FINANCE_SCOPE_DENIED, clientFinanceKey, clientIdOfFinanceKey, financeClientIds,
+  isClientFinanceHidden,
 } from '../client-finance-scope';
 import { FREE_TEXT_NOTIFICATION_TYPES, isFinanceNotification, isNotificationTextVisible, NON_FINANCE_NOTIFICATION_TYPES } from '../notification-finance-scope';
 import { WORK_SCOPE_KEYS } from '../work-scope-permission.constants';
 
 /** Owner kararı 27.12.2026, soru 17 (B) — ortak kuralın kendisi; uçlardaki etkisi `client-finance-scope.http.db-gated...` testindedir. */
 describe('müvekkil mali görme izni — ortak kural', () => {
-  const saved = process.env[CLIENT_FINANCE_TEST_SWITCH];
-  beforeEach(() => { delete process.env[CLIENT_FINANCE_TEST_SWITCH]; });
-  afterAll(() => { process.env[CLIENT_FINANCE_TEST_SWITCH] = saved; });
   const grants = (...rows: Array<[string, 'ALLOW' | 'DENY']>) => {
     const findMany = jest.fn().mockResolvedValue(rows.map(([permissionKey, effect]) => ({ permissionKey, effect })));
     return { db: { permissionGrant: { findMany } } as never, findMany };
   };
-
-  it('kapatma anahtarı yalnız otomatik testte geçerlidir', () => {
-    for (const NODE_ENV of ['production', 'development', undefined]) expect(isClientFinanceScopeEnabled({ NODE_ENV, [CLIENT_FINANCE_TEST_SWITCH]: 'off' } as never)).toBe(true);
-    expect(isClientFinanceScopeEnabled({ NODE_ENV: 'test' } as never)).toBe(true);
-    expect(isClientFinanceScopeEnabled({ NODE_ENV: 'test', [CLIENT_FINANCE_TEST_SWITCH]: 'off' } as never)).toBe(false);
-  });
 
   it('anahtar yalnız düzgün müvekkil kimliğiyle çözülür', () => {
     expect(clientIdOfFinanceKey(clientFinanceKey('c1'))).toBe('c1');
