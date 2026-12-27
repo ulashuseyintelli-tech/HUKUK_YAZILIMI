@@ -50,12 +50,14 @@ interface PostedDispositionLineJournalEvidence {
 /** Dağıtımın bütün satırlarının kesinleşme fişi var mı? Yoksa ters fiş yazılamaz (eski kayıt; kuyruk görünür hata verir). */
 export async function hasPostedDispositionLineJournals(tx: Prisma.TransactionClient, disp: DispositionReversalTarget): Promise<boolean> {
   const lines = await tx.collectionDispositionLine.findMany({ where: { dispositionId: disp.id }, select: { id: true } });
-  const posted = await tx.accountingJournalEntry.count({
+  const posted = await tx.accountingJournalEntry.findMany({
     where: {
       tenantId: disp.tenantId, caseId: disp.caseId, sourceType: 'COLLECTION_DISPOSITION_LINE', sourceAction: 'posted', sourceId: { in: lines.map(({ id }) => id) },
     },
+    select: { sourceId: true },
   });
-  return lines.length > 0 && posted >= lines.length;
+  const withJournal = new Set(posted.map(({ sourceId }) => sourceId));
+  return lines.length > 0 && lines.every(({ id }) => withJournal.has(id));
 }
 
 /** Dağıtım satırlarının kesinleşme fişlerini tersler; tersi olan atlanır, fişi eksik dağıtım COLLECTION_DISPOSITION_LINE_POSTED_JOURNAL_MISSING ile durur. */
