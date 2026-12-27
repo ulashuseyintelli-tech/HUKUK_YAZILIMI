@@ -430,7 +430,7 @@ describe('üretim kaydı ve istemci önizlemesi', () => {
     };
     const audit = { log: jest.fn(async () => undefined) };
     const { service } = buildService(
-      { type: 'CHECK', claimItems: [{ itemType: 'PRINCIPAL', demandedAmount: 100, amount: 100, status: 'ACTIVE', isVirtual: false }] },
+      { type: 'CHECK', interestType: 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' }, claimItems: [{ itemType: 'PRINCIPAL', demandedAmount: 100, amount: 100, status: 'ACTIVE', isVirtual: false }] },
       { artifact, audit, instruments: [CEK_INSTRUMENT] },
     );
     const result = await service.generateDocumentFromCase('case-1', 'XML', 'takip-talebi', 'v1', 't1', 'user-1');

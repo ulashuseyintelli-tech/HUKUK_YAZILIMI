@@ -1,0 +1,200 @@
+import { BadRequestException, ConflictException, ForbiddenException, Injectable } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
+import { PrismaService } from '../../prisma/prisma.service';
+import { AuditService } from '../audit/audit.service';
+import { DueCanonicalViewUnsafeError, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
+import { exportNeedsInstrumentData, UYAP_MAPPED_INTEREST_TYPES } from '../uyap-export/uyap-case-mapper.service';
+import { findCaseOutputBlock } from './case-output-boundary';
+import {
+  claimItemLines, compareInterestClaims, dueLines, interestDifferenceMessage, UYAP_VALUE_NOT_RECORDED, type InterestDifference, type TakipTalebiInterestClaim,
+} from './takip-talebi-interest-parity';
+import { isTemplateEligibleClaimItem } from './template-case-classification';
+
+/**
+ * Takip talebi ile UYAP dosyası farklıysa ikisi de durur; belge ancak fark giderilmiş VE avukat gerekçeli karar yazmışsa açılır.
+ * Karar tek başına farklı belgeyi açmaz (owner kararı 27.12.2026, soru 23-A).
+ *
+ * Tespit, karar ve kapanış denetim kaydına yalnız eklenir; satır değişmez, tutar ya da faiz düzeltilmez. Aynı dosyada durum
+ * değişikliği danışma kilidiyle sıraya girer.
+ */
+export const DISPUTE_DIFFERENCE_CODE = 'TAKIP_UYAP_FARKI';
+export const DISPUTE_DECISION_PENDING_CODE = 'TAKIP_UYAP_KARAR_BEKLIYOR';
+export const DISPUTE_ACTION_PREFIX = 'TAKIP_UYAP_FARKI_';
+const DETECTED = `${DISPUTE_ACTION_PREFIX}TESPIT`;
+const DECIDED = `${DISPUTE_ACTION_PREFIX}KARAR`;
+const RESOLVED = `${DISPUTE_ACTION_PREFIX}GIDERILDI`;
+export const DISPUTE_REASON_MIN = 10;
+
+const DECISION_PENDING_MESSAGE =
+  'Bu dosyada takip talebi ile UYAP dosyası farklıydı. Fark giderilmiş ama avukat kararı yazılmamış; karar yazılana kadar ikisi de oluşturulmaz. ' +
+  'Avukat, dosya sayfasındaki "Takip talebi ve UYAP farkı" bölümünde gerekçesini yazmalıdır.';
+
+export const DISPUTE_CHOICES = ['TAKIP_TALEBI_DOGRU', 'UYAP_DOGRU', 'IKISI_DE_DUZELTILECEK'] as const;
+export type DisputeChoice = (typeof DISPUTE_CHOICES)[number];
+
+export interface DisputeDecision {
+  readonly karar: DisputeChoice;
+  readonly gerekce: string;
+  readonly kararVeren: string | null;
+  readonly tarih: string;
+}
+interface OpenDispute {
+  readonly farklar: InterestDifference[];
+  readonly karar: DisputeDecision | null;
+}
+export type DisputeState = 'FARK_YOK' | 'FARK_VAR' | 'KARAR_BEKLIYOR';
+type Db = Prisma.TransactionClient | PrismaService;
+
+const keyOf = (d: InterestDifference) => JSON.stringify([d.alan, d.takipTalebi, d.uyap]);
+/** Görülen farkın imzası: karar, ekrandaki farkla kayıttaki fark aynıysa yazılır. */
+export const disputeSignature = (farklar: readonly InterestDifference[]): string => farklar.map(keyOf).sort().join('|');
+const covers = (known: readonly InterestDifference[], current: readonly InterestDifference[]) => {
+  const keys = new Set(known.map(keyOf));
+  return current.every((d) => keys.has(keyOf(d)));
+};
+
+@Injectable()
+export class TakipUyapDisputeService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditService,
+  ) {}
+
+  /**
+   * Dosyanın UYAP yollarına (dışa aktarım ve UYAP XML) yazılacak satırların takip talebinden farkları. O yol bu dosyada zaten
+   * çıktı veremiyorsa (ilam, kira, kambiyo senedi verisi, onaylı kalemle uyuşmayan kayıt) karşılaştırılacak belge yoktur.
+   */
+  async differences(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim): Promise<InterestDifference[]> {
+    const row = await this.prisma.case.findFirst({
+      where: { id: caseId, tenantId },
+      select: { type: true, subType: true, currency: true, principalAmount: true, interestType: true, interestRate: true, claimItems: true, dues: true, caseInstruments: { select: { id: true } } },
+    });
+    if (!row || (await findCaseOutputBlock(this.prisma, caseId, tenantId))) return [];
+
+    const found: InterestDifference[] = [];
+    if (row.dues.length > 0 && !exportNeedsInstrumentData(row)) {
+      try {
+        const { dues } = overlayDuesWithCanonicalItems(row.dues, row.claimItems, { caseId });
+        if (dues.length > 0) found.push(...compareInterestClaims(claim, dueLines(dues), UYAP_MAPPED_INTEREST_TYPES));
+      } catch (error) {
+        if (!(error instanceof DueCanonicalViewUnsafeError)) throw error;
+      }
+    }
+    const items = row.claimItems.filter(isTemplateEligibleClaimItem);
+    const legacyWithoutInterest = row.claimItems.length === 0 && !row.interestType && !row.interestRate;
+    if (items.length > 0 || legacyWithoutInterest) {
+      // UYAP XML biçimi kanuni faiz oranını hiç yazamaz; bu, kayıt düzeltilerek giderilecek bir fark değildir (o yol kendisi durur)
+      found.push(...compareInterestClaims(claim, claimItemLines({ ...row, claimItems: items })).filter((d) => !(d.alan === 'faiz oranı' && d.uyap === UYAP_VALUE_NOT_RECORDED)));
+    }
+    // Oran doğrulanmadan (soru 6-A) oran farkı anlamsızdır; faiz isteyen belge zaten durur
+    const relevant = claim.demanded && claim.rate === null ? found.filter((d) => d.alan !== 'faiz oranı') : found;
+    return relevant.filter((d, index) => relevant.findIndex((other) => keyOf(other) === keyOf(d)) === index);
+  }
+
+  /** Belge üretiminden hemen önceki kapı: farkı kaydeder, giderilmiş ve karara bağlanmış farkı kapatır. */
+  async settle(caseId: string, tenantId: string, farklar: readonly InterestDifference[]): Promise<DisputeState> {
+    if (farklar.length === 0 && !(await this.openDispute(this.prisma, caseId, tenantId))) return 'FARK_YOK';
+    return this.prisma.$transaction(async (tx) => {
+      await this.lock(tx, caseId, tenantId);
+      const open = await this.openDispute(tx, caseId, tenantId);
+      if (farklar.length > 0) {
+        if (!open || !covers(open.farklar, farklar)) await this.append(tx, caseId, tenantId, DETECTED, { farklar });
+        return 'FARK_VAR' as const;
+      }
+      if (!open) return 'FARK_YOK' as const;
+      if (!open.karar) return 'KARAR_BEKLIYOR' as const;
+      await this.append(tx, caseId, tenantId, RESOLVED, {});
+      return 'FARK_YOK' as const;
+    });
+  }
+
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  ///  - TemplateEngineService.getCaseData() (takip talebinin her biçimi; faiz isteği yazan XML / UDF)
+  ///  - TemplateEngineService.assertTakipUyapSettled() → UyapXmlService, DocumentService.generateUyapXml(), DocumentTemplateService.generateDocument()
+  /// </remarks>
+  async assertSettled(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim): Promise<void> {
+    const farklar = await this.differences(caseId, tenantId, claim);
+    const message = disputeMessage(await this.settle(caseId, tenantId, farklar), farklar);
+    if (message) throw new BadRequestException({ code: message.code, message: message.message, farklar });
+  }
+
+  /** Ekran görünümü; hiçbir kayıt yazmaz. */
+  async view(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim, userId?: string) {
+    const farklar = await this.differences(caseId, tenantId, claim);
+    const open = await this.openDispute(this.prisma, caseId, tenantId);
+    const decided = open?.karar && covers(open.farklar, farklar) ? open.karar : null;
+    const shown = farklar.length > 0 ? farklar : (open?.farklar ?? []);
+    const durum: DisputeState = farklar.length > 0 ? 'FARK_VAR' : open && !decided ? 'KARAR_BEKLIYOR' : 'FARK_YOK';
+    return {
+      durum, farklar: shown, imza: disputeSignature(shown), karar: decided,
+      kararVerebilir: shown.length > 0 && (await this.isActiveLawyer(this.prisma, tenantId, userId)),
+    };
+  }
+
+  async decide(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim, userId: string, input: { karar?: unknown; gerekce?: unknown; imza?: unknown }) {
+    if (!(await this.isActiveLawyer(this.prisma, tenantId, userId))) {
+      throw new ForbiddenException({ code: 'TAKIP_UYAP_AVUKAT_GEREKLI', message: 'Takip talebi ile UYAP dosyası arasındaki farka yalnız avukat karar verebilir.' });
+    }
+    if (!DISPUTE_CHOICES.includes(input.karar as DisputeChoice)) throw new BadRequestException('Hangisinin doğru olduğunu seçin.');
+    const gerekce = typeof input.gerekce === 'string' ? input.gerekce.trim() : '';
+    if (gerekce.length < DISPUTE_REASON_MIN || gerekce.length > 1000) throw new BadRequestException(`Gerekçe en az ${DISPUTE_REASON_MIN}, en çok 1000 karakter olmalıdır.`);
+
+    const farklar = await this.differences(caseId, tenantId, claim);
+    await this.prisma.$transaction(async (tx) => {
+      await this.lock(tx, caseId, tenantId);
+      const open = await this.openDispute(tx, caseId, tenantId);
+      const current = farklar.length > 0 ? farklar : (open?.farklar ?? []);
+      if (current.length === 0) throw new ConflictException('Bu dosyada karar bekleyen fark yok.');
+      if (disputeSignature(current) !== input.imza) throw new ConflictException({ code: 'TAKIP_UYAP_FARK_DEGISTI', message: 'Farklar siz bakarken değişti. Listeyi yenileyip yeniden karar verin.' });
+      const user = await tx.user.findFirst({ where: { id: userId, tenantId }, select: { name: true, surname: true } });
+      await this.append(tx, caseId, tenantId, DECIDED, { farklar: current, karar: input.karar, gerekce }, userId, [user?.name, user?.surname].filter(Boolean).join(' ') || undefined);
+    });
+  }
+
+  private async lock(tx: Prisma.TransactionClient, caseId: string, tenantId: string): Promise<void> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`takip-uyap-farki:${tenantId}:${caseId}`}, 0))`;
+  }
+
+  private async isActiveLawyer(db: Db, tenantId: string, userId?: string): Promise<boolean> {
+    return Boolean(userId) && Boolean(await db.lawyer.findFirst({ where: { tenantId, userId, isActive: true }, select: { id: true } }));
+  }
+
+  private events(db: Db, caseId: string, tenantId: string) {
+    return db.auditLog.findMany({
+      where: { tenantId, entityType: 'Case', entityId: caseId, action: { in: [DETECTED, DECIDED, RESOLVED] } },
+      select: { action: true, metadata: true, userName: true, createdAt: true },
+    });
+  }
+
+  private async openDispute(db: Db, caseId: string, tenantId: string): Promise<OpenDispute | null> {
+    let open: OpenDispute | null = null;
+    // Sıra kilit altında verilen numaradır: aynı milisaniyede yazılan kayıtlar karışmaz
+    const rows = (await this.events(db, caseId, tenantId))
+      .map((row) => ({ ...row, meta: (row.metadata ?? {}) as { sira?: number; farklar?: InterestDifference[]; karar?: DisputeChoice; gerekce?: string } }))
+      .sort((a, b) => (a.meta.sira ?? 0) - (b.meta.sira ?? 0));
+    for (const { action, meta, userName, createdAt } of rows) {
+      if (action === RESOLVED) open = null;
+      else if (action === DETECTED) open = { farklar: meta.farklar ?? [], karar: null };
+      else {
+        open = {
+          farklar: meta.farklar ?? [],
+          karar: { karar: meta.karar!, gerekce: meta.gerekce ?? '', kararVeren: userName, tarih: createdAt.toISOString() },
+        };
+      }
+    }
+    return open;
+  }
+
+  private async append(tx: Prisma.TransactionClient, caseId: string, tenantId: string, action: string, metadata: object, userId?: string, userName?: string): Promise<void> {
+    const sira = (await this.events(tx, caseId, tenantId)).length + 1;
+    await this.audit.logInTransaction(tx, { tenantId, action, entityType: 'Case', entityId: caseId, userId, userName, metadata: { sira, ...metadata } });
+  }
+}
+
+/** Duran çıktının kodu ve iletisi; fark yoksa null. */
+export function disputeMessage(state: DisputeState, farklar: readonly InterestDifference[]): { code: string; message: string } | null {
+  if (state === 'FARK_VAR') return { code: DISPUTE_DIFFERENCE_CODE, message: interestDifferenceMessage(farklar) };
+  if (state === 'KARAR_BEKLIYOR') return { code: DISPUTE_DECISION_PENDING_CODE, message: DECISION_PENDING_MESSAGE };
+  return null;
+}

@@ -23,7 +23,26 @@ const CURRENCIES = [
   { value: "EUR", label: "EUR" },
 ];
 
+/**
+ * Takibin dayandığı belge türü ve zorunlu alanları (owner kararı 27.12.2026, soru 21). Sunucudaki `BASIS_DOCUMENTS` ile aynıdır;
+ * eksik alanla kayıt yapılabilir ama belge üretilmez, bu yüzden form neyin eksik olduğunu önceden yazar.
+ */
+type BasisInput = "courtName" | "caseNo" | "decisionNo" | "decisionDate" | "yevmiyeNo" | "taraflar" | "serh";
+const BASIS_KINDS: { value: string; label: string; fields: [BasisInput, string][] }[] = [
+  { value: "MAHKEME_ILAMI", label: "Mahkeme ilamı", fields: [["courtName", "Mahkeme Adi"], ["caseNo", "Esas No"], ["decisionNo", "Karar No"], ["decisionDate", "Karar Tarihi"]] },
+  { value: "NOTER_SENEDI", label: "Noter senedi", fields: [["courtName", "Noterlik"], ["yevmiyeNo", "Yevmiye no"], ["decisionDate", "Senet tarihi"]] },
+  { value: "MAHKEME_SULH_KABUL", label: "Mahkeme içi sulh / kabul tutanağı", fields: [["courtName", "Mahkeme adı"], ["caseNo", "Esas no"], ["decisionDate", "Tutanak tarihi"]] },
+  { value: "ICRA_KEFALETI", label: "İcra kefaleti", fields: [["courtName", "İcra dairesi"], ["caseNo", "İcra dosya no"], ["decisionDate", "Kefalet tarihi"]] },
+  { value: "AVUKAT_UZLASMASI", label: "Avukat uzlaşma tutanağı", fields: [["taraflar", "Taraflar"], ["decisionDate", "Uzlaşma tarihi"]] },
+  { value: "ARABULUCULUK", label: "Arabuluculuk anlaşması", fields: [["serh", "Şerh bilgisi"], ["decisionDate", "Anlaşma tarihi"]] },
+];
+const basisOf = (value?: string) => BASIS_KINDS.find((kind) => kind.value === (value || "MAHKEME_ILAMI"));
+
 const emptyForm = {
+  belgeTuru: "MAHKEME_ILAMI",
+  yevmiyeNo: "",
+  taraflar: "",
+  serh: "",
   courtName: "",
   courtCity: "",
   courtType: "",
@@ -62,7 +81,12 @@ export function JudgmentForm({ caseId, onTotalChange }: JudgmentFormProps) {
       const data = await api.getJudgmentByCase(caseId);
       if (data) {
         setJudgment(data);
+        const belge = data.metadata?.belge;
         setForm({
+          belgeTuru: belge?.tur || "MAHKEME_ILAMI",
+          yevmiyeNo: belge?.yevmiyeNo || "",
+          taraflar: belge?.taraflar || "",
+          serh: belge?.serh || "",
           courtName: data.courtName,
           courtCity: data.courtCity || "",
           courtType: data.courtType || "",
@@ -102,12 +126,17 @@ export function JudgmentForm({ caseId, onTotalChange }: JudgmentFormProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.courtName || !form.decisionDate) return;
+    const needsAuthority = basisOf(form.belgeTuru)?.fields.some(([field]) => field === "courtName") ?? true;
+    if ((needsAuthority && !form.courtName) || !form.decisionDate) return;
 
     setSaving(true);
     try {
       const data = {
         caseId,
+        // Mahkeme ilamında yeni alan gönderilmez; tür değiştirildiyse eski türün kaydı düzelsin diye gönderilir
+        ...(form.belgeTuru !== "MAHKEME_ILAMI" || judgment?.metadata?.belge
+          ? { belgeTuru: form.belgeTuru, yevmiyeNo: form.yevmiyeNo, taraflar: form.taraflar, serh: form.serh }
+          : {}),
         courtName: form.courtName,
         courtCity: form.courtCity || undefined,
         courtType: form.courtType || undefined,
@@ -184,6 +213,11 @@ export function JudgmentForm({ caseId, onTotalChange }: JudgmentFormProps) {
     );
   }
 
+  const savedBasis = basisOf(judgment?.metadata?.belge?.tur);
+  const savedValue = (field: BasisInput) =>
+    field === "yevmiyeNo" || field === "taraflar" || field === "serh" ? judgment?.metadata?.belge?.[field] : judgment?.[field];
+  const missing = savedBasis ? savedBasis.fields.filter(([field]) => !savedValue(field)).map(([, label]) => label) : ["Belge türü"];
+
   // Goruntuleme modu
   if (judgment && !editing) {
     return (
@@ -191,7 +225,7 @@ export function JudgmentForm({ caseId, onTotalChange }: JudgmentFormProps) {
         <div className="flex items-center justify-between">
           <h4 className="font-medium flex items-center gap-2">
             <Scale className="h-4 w-4" />
-            Mahkeme Ilami
+            {savedBasis?.value === "MAHKEME_ILAMI" ? "Mahkeme Ilami" : savedBasis?.label ?? "Tanınmayan belge türü"}
           </h4>
           <div className="flex gap-1">
             <button onClick={() => setEditing(true)} className="p-1.5 hover:bg-gray-100 rounded" title="Duzenle">
@@ -203,6 +237,20 @@ export function JudgmentForm({ caseId, onTotalChange }: JudgmentFormProps) {
           </div>
         </div>
 
+        {missing.length > 0 && (
+          <p role="status" className="text-sm text-amber-800">Eksik bilgi: {missing.join(", ")}. Tamamlanana kadar takip talebi ve icra emri üretilmez.</p>
+        )}
+
+        {savedBasis && savedBasis.value !== "MAHKEME_ILAMI" ? (
+          <dl className="grid grid-cols-2 md:grid-cols-3 gap-4 text-sm">
+            {savedBasis.fields.map(([field, label]) => (
+              <div key={field}>
+                <dt className="text-gray-500">{label}:</dt>
+                <dd className="font-medium">{(field === "decisionDate" ? new Date(judgment.decisionDate).toLocaleDateString("tr-TR") : savedValue(field)) || "yazılmamış"}</dd>
+              </div>
+            ))}
+          </dl>
+        ) : (
         <div className="grid grid-cols-2 md:grid-cols-3 gap-4 text-sm">
           <div className="col-span-2">
             <span className="text-gray-500">Mahkeme:</span>
@@ -243,6 +291,7 @@ export function JudgmentForm({ caseId, onTotalChange }: JudgmentFormProps) {
             </>
           )}
         </div>
+        )}
 
         {judgment.judgmentAmount && (
           <div className="border-t pt-3 flex justify-between items-center">
@@ -262,11 +311,36 @@ export function JudgmentForm({ caseId, onTotalChange }: JudgmentFormProps) {
       <div className="flex items-center justify-between mb-2">
         <h4 className="font-medium flex items-center gap-2">
           <Scale className="h-4 w-4" />
-          {judgment ? "Ilam Duzenle" : "Ilam Ekle"}
+          {judgment ? "Dayanak belgeyi düzenle" : "Dayanak belge ekle"}
         </h4>
       </div>
 
+      <label className="block text-xs font-medium text-gray-600">Takibin dayandığı belge
+        <select value={form.belgeTuru} onChange={(e) => setForm({ ...form, belgeTuru: e.target.value })} className="mt-1 block w-full px-2 py-1.5 text-sm border rounded">
+          {BASIS_KINDS.map((kind) => <option key={kind.value} value={kind.value}>{kind.label}</option>)}
+          {!basisOf(form.belgeTuru) && <option value={form.belgeTuru}>Tanınmayan tür</option>}
+        </select>
+      </label>
+
+      {basisOf(form.belgeTuru)?.value !== "MAHKEME_ILAMI" && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {basisOf(form.belgeTuru)?.fields.map(([field, label]) => (
+            <label key={field} className="block text-xs font-medium text-gray-600">{label} *
+              <input
+                type={field === "decisionDate" ? "date" : "text"}
+                value={form[field]}
+                maxLength={field === "decisionDate" ? undefined : 500}
+                onChange={(e) => setForm({ ...form, [field]: e.target.value })}
+                className="mt-1 block w-full px-2 py-1.5 text-sm border rounded"
+                required
+              />
+            </label>
+          ))}
+        </div>
+      )}
+
       {/* Mahkeme Bilgileri */}
+      {basisOf(form.belgeTuru)?.value === "MAHKEME_ILAMI" && (<>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <div className="col-span-2">
           <label className="block text-xs font-medium text-gray-600 mb-1">Mahkeme Adi *</label>
@@ -341,6 +415,8 @@ export function JudgmentForm({ caseId, onTotalChange }: JudgmentFormProps) {
           />
         </div>
       </div>
+
+      </>)}
 
       {/* Tutar Bilgileri */}
       <div className="border-t pt-3">

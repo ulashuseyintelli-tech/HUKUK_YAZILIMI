@@ -7,6 +7,7 @@ import { resolveClientAddress } from '../client/client-address-resolver';
 import { effectiveClientIdentityNo } from '../client/client-effective-identity';
 import { protectCaseDocumentClients, type CaseDocumentIdentityAccess } from '../client/client-document-identity';
 import { AuditService } from '../audit/audit.service';
+import { TemplateEngineService } from '../template-engine/template-engine.service';
 
 export interface TemplateVariables {
   // Dosya Bilgileri
@@ -72,11 +73,14 @@ export function isCaseProceedingTemplate({ code, category }: { code: string; cat
   return ['TAKIP_TALEBI', 'ODEME_EMRI'].includes(String(category)) || /TAKIP_TALEBI|ODEME_EMRI|ICRA_EMRI/.test(code);
 }
 
+const isTakipTalebiTemplate = ({ code, category }: { code: string; category: unknown }): boolean => String(category) === 'TAKIP_TALEBI' || /TAKIP_TALEBI/.test(code);
+
 @Injectable()
 export class DocumentTemplateService {
   constructor(
     private prisma: PrismaService,
     @Optional() private readonly auditService: AuditService = new AuditService(prisma),
+    @Optional() private readonly templateEngine?: TemplateEngineService,
   ) {}
 
   // Tüm şablonları listele
@@ -354,6 +358,11 @@ export class DocumentTemplateService {
     const isProceeding = isCaseProceedingTemplate({ code: templateCode, category: template.category });
     if (isProceeding) {
       await assertCaseOutputAllowed(this.prisma, caseId, tenantId);
+      // Soru 22-A / 23-A: kayıtlı takip talebi şablonu da takip talebidir; ödeme / icra emri faiz isteği yazmaz
+      if (tenantId && isTakipTalebiTemplate({ code: templateCode, category: template.category })) {
+        if (!this.templateEngine) throw new BadRequestException('UYAP dosyasıyla karşılaştırma yapılamadı; takip talebi oluşturulmadı.');
+        await this.templateEngine.assertTakipUyapSettled(caseId, tenantId);
+      }
     }
     const printsIdentity = template.templateContent.includes('creditor.identityNo');
     const variables = await this.prepareVariablesFromCase(

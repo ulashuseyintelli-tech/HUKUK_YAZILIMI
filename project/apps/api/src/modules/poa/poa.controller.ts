@@ -17,7 +17,7 @@ import { UploadFileInterceptor } from "../../common/upload-file.interceptor";
 import { Response } from "express";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
-import { PoaService, CreatePoaDto, UpdatePoaDto, POA_UPLOAD_MAX_BYTES, validatePoaUploadFile, type PoaDismissalInput } from "./poa.service";
+import { PoaService, CreatePoaDto, UpdatePoaDto, POA_UPLOAD_MAX_BYTES, validatePoaUploadFile, type PoaDismissalDecisionInput, type PoaDismissalInput } from "./poa.service";
 import type { ClientWorkspaceCommandActor } from "../client/client-workspace-command-authority";
 import * as fs from "fs";
 import * as path from "path";
@@ -165,7 +165,13 @@ export class PoaController {
 
   @Get(":id/dismissal-documents")
   async listDismissals(@Param("id") id: string, @Request() req: any) {
-    return this.poaService.listDismissals(id, req.user.tenantId, req.user.id);
+    return this.poaService.listDismissals(id, req.user.tenantId, this.actorOf(req));
+  }
+
+  /** Owner kararı 27.12.2026, soru 31 — avukat: ayrı kayıt ya da mükerrer (gerekçeli) */
+  @Post(":id/dismissal-documents/:recordId/decision")
+  async decideDismissal(@Param("id") id: string, @Param("recordId") recordId: string, @Body() body: PoaDismissalDecisionInput, @Request() req: any) {
+    return this.poaService.decideDismissal(id, recordId, body, req.user.tenantId, this.actorOf(req));
   }
 
   @Get(":id/dismissal-documents/:recordId/download")

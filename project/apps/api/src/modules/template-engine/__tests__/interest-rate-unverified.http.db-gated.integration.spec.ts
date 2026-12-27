@@ -140,11 +140,12 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
           description: 'Sentetik asıl alacak', status: 'ACTIVE', ...item,
         } as never,
       });
-      if (!item.itemType) {
-        const faizli = item.interestAccrualStatus === 'ACCRUES';
+      // Masraf dışa aktarımın okuduğu satırda da bulunur; yoksa UYAP dosyası masrafı yazmaz ve fark doğar (soru 23-A)
+      if (!item.itemType || item.itemType === 'EXPENSE') {
+        const faizli = !item.itemType && item.interestAccrualStatus === 'ACCRUES';
         await prisma.due.create({
           data: {
-            caseId, type: 'PRINCIPAL', amount: 1000, currency: 'TRY', description: 'Sentetik asıl alacak', dueDate: new Date('2026-02-01'),
+            caseId, type: item.itemType ?? 'PRINCIPAL', amount: 1000, currency: 'TRY', description: 'Sentetik asıl alacak', dueDate: new Date('2026-02-01'),
             interestType: faizli ? 'YASAL' : null, interestRate: faizli ? 24 : null, interestStartDate: faizli ? new Date('2026-02-01') : null,
           } as never,
         });
@@ -230,7 +231,7 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
     });
 
     it('kambiyo: oran basan biçimler durur; oran yazmayan metin biçimi ve ondan kurulan eski PDF çıkar', async () => {
-      const caseId = await seedCase({ type: 'BOND', proceedingType: 'CAMBIO' }, [FAIZLI], { instrument: 'SENET' });
+      const caseId = await seedCase({ type: 'BOND', proceedingType: 'CAMBIO', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } }, [FAIZLI], { instrument: 'SENET' });
       expect(await outcomes(ratePaths(caseId))).toEqual({ ...all(ratePaths(caseId), KOD), metin: 'ÜRETİLDİ', 'eski PDF ucu': 'ÜRETİLDİ' });
       for (const path of [ratePaths(caseId)[0], ratePaths(caseId)[5]]) expect(await contentOf(path)).not.toMatch(/YILLIK|%\s?24|24,00/);
     });

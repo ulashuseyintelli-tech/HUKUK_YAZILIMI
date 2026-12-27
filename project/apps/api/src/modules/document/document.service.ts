@@ -12,6 +12,7 @@ import { resolveClientAddress } from "../client/client-address-resolver";
 import { effectiveClientIdentityNo } from "../client/client-effective-identity";
 import { protectCaseDocumentClients, xmlCommentText, type CaseDocumentIdentityAccess } from "../client/client-document-identity";
 import { AuditService } from "../audit/audit.service";
+import { TemplateEngineService } from "../template-engine/template-engine.service";
 
 /** TAKIP: ödeme emri / UYAP XML (alacaksız üretilmez). MUZEKKERE: haciz, satış, 89/1, 89/3 ve alacak haczi belgeleri. */
 type DocumentOutput = 'TAKIP' | 'MUZEKKERE';
@@ -49,6 +50,7 @@ export class DocumentService {
     private prisma: PrismaService,
     private templateService: TemplateService,
     @Optional() private readonly auditService: AuditService = new AuditService(prisma),
+    @Optional() private readonly templateEngine?: TemplateEngineService,
   ) {
     // pdfmake için basit bir yaklaşım kullanacağız
   }
@@ -311,6 +313,9 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
       });
     }
     if (await hasPendingInterestDeclaration(this.prisma, tenantId, items.map((item) => item.id))) throw interestDeclarationPendingError();
+    // Soru 23-A: takip talebiyle fark varken eski UYAP XML de çıkmaz
+    if (!this.templateEngine) throw new BadRequestException('Takip talebi ile karşılaştırma yapılamadı; UYAP dosyası oluşturulmadı.');
+    await this.templateEngine.assertTakipUyapSettled(caseId, tenantId);
   }
 
   // 89/1 Haciz İhbarnamesi PDF oluştur

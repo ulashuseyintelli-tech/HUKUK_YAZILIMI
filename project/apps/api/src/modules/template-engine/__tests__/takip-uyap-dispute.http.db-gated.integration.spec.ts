@@ -1,0 +1,318 @@
+jest.mock('pdf-poppler', () => ({
+  convert: async () => {
+    throw new Error('pdf-poppler is stubbed in unit tests');
+  },
+}));
+// Oran kapısı (soru 6-A) bugün faiz isteyen belgeyi zaten durdurur; fark kuralı oran doğrulanmış sayılarak ölçülür.
+jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+
+import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { AuthGuard } from '@nestjs/passport';
+import { Test } from '@nestjs/testing';
+import { PrismaClient } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import * as request from 'supertest';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { StorageModule } from '../../../common/storage/storage.module';
+import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { CaseModule } from '../../case/case.module';
+import { DocumentModule } from '../../document/document.module';
+import { ErrorLogModule } from '../../error-log/error-log.module';
+import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
+import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { PdfModule } from '../../pdf/pdf.module';
+import { UyapExportModule } from '../../uyap-export/uyap-export.module';
+import { UyapModule } from '../../uyap/uyap.module';
+import { TemplateEngineModule } from '../template-engine.module';
+
+/** Owner kararı 27.12.2026, soru 23-A: takip talebi ile UYAP farklıysa ikisi de durur; fark giderilmeden karar belgeyi açmaz. */
+const TEST_DB_URL = resolveTestDatabaseUrl();
+const describeDb = TEST_DB_URL ? describe : describe.skip;
+type Path = [name: string, method: 'GET' | 'POST', path: string, body?: object];
+const FARK = 'TAKIP_UYAP_FARKI';
+const BEKLIYOR = 'TAKIP_UYAP_KARAR_BEKLIYOR';
+const GEREKCE = 'Sentetik gerekçe: masraf faizsiz istenecektir.';
+
+describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
+  jest.setTimeout(300_000);
+  let prisma: PrismaClient;
+  let app: INestApplication;
+  let clientId: string;
+  let debtorId: string;
+  let templateCode: string;
+  const users = { yonetici: '', avukat: '', pasifAvukat: '', izleyici: '', yabanci: '' };
+  let sequence = 0;
+  const suffix = randomUUID().slice(0, 8);
+  const tenantId = `test-ci-fark-${suffix}`;
+  const yabanciTenant = `test-ci-farkb-${suffix}`;
+  const oncekiGorunum = process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED;
+
+  beforeAll(async () => {
+    delete process.env.OFFICE_CLIENT_FINANCE_SCOPE;
+    prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
+    for (const id of [tenantId, yabanciTenant]) await prisma.tenant.create({ data: { id, name: 'CI FARK', slug: id } });
+    const user = async (ad: string, role: string, tenant = tenantId) =>
+      (await prisma.user.create({ data: { tenantId: tenant, email: `fark-${ad}-${suffix}@example.test`, name: 'Sentetik', surname: ad, role: role as never } })).id;
+    users.yonetici = await user('Yonetici', 'ADMIN');
+    users.avukat = await user('Avukat', 'ADMIN');
+    users.pasifAvukat = await user('Pasif', 'ADMIN');
+    users.izleyici = await user('Izleyici', 'VIEWER');
+    users.yabanci = await user('Yabanci', 'ADMIN', yabanciTenant);
+    const office = await prisma.office.create({ data: { tenantId, name: 'Sentetik büro' } });
+    for (const [sira, [userId, isActive]] of ([[users.avukat, true], [users.pasifAvukat, false], [users.izleyici, true]] as const).entries()) {
+      await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId, isActive, name: 'Sentetik', surname: `Avukat ${sira}`, tckn: syntheticTckn(sira + 1) } });
+    }
+    clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890' } as never })).id;
+    debtorId = (await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik Borçlu Ltd.' } as never })).id;
+    templateCode = `TAKIP_TALEBI_FARK_${suffix}`;
+    await prisma.documentTemplate.create({ data: { code: templateCode, name: 'Sentetik', title: 'Sentetik', category: 'TAKIP_TALEBI', templateContent: 'TAKİP TALEBİ {{fileNumber}}' } as never });
+
+    const identity: CanActivate = {
+      async canActivate(context: ExecutionContext) {
+        const req = context.switchToHttp().getRequest();
+        req.user = await prisma.user.findUnique({ where: { id: String(req.headers['x-test-user-id'] ?? '') }, include: { tenant: true } });
+        if (!req.user) throw new UnauthorizedException();
+        return true;
+      },
+    };
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), StorageModule, ErrorLogModule, MetricsRegistryModule,
+        CaseModule, TemplateEngineModule, PdfModule, UyapExportModule, UyapModule, DocumentModule,
+      ],
+    }).overrideGuard(JwtAuthGuard).useValue(identity).overrideGuard(AuthGuard('jwt')).useValue(identity).compile();
+    app = moduleRef.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+    await app.init();
+  });
+
+  afterAll(async () => {
+    if (oncekiGorunum === undefined) delete process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED;
+    else process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED = oncekiGorunum;
+    await app?.close();
+    await prisma.documentTemplate.deleteMany({ where: { code: templateCode } }).catch(() => undefined);
+    for (const id of [tenantId, yabanciTenant]) {
+      await prisma.auditLog.deleteMany({ where: { tenantId: id } }).catch(() => undefined);
+      await prisma.tenant.deleteMany({ where: { id } }).catch(() => undefined);
+    }
+    await prisma.$disconnect();
+  });
+
+  const GUN = new Date('2026-02-01');
+  const FAIZSIZ = { interestType: null, interestRate: null, interestStartDate: null };
+  const KANUNI = { interestType: 'YASAL', interestRate: 24, interestStartDate: GUN };
+  type Kalem = Record<string, any>;
+  /** `bagli`: kalem ile Due aynı kayda bağlıdır (olağan dosya); `due` / `kalem` yalnız o tarafta farklı değer yazar. */
+  async function seedCase(rows: Array<{ ortak?: Kalem; due?: Kalem | null; kalem?: Kalem | null; bagli?: boolean }>, data: Record<string, unknown> = {}): Promise<string> {
+    const { id: caseId } = await prisma.case.create({
+      data: {
+        tenantId, fileNumber: `FRK-${suffix}-${++sequence}`, type: 'GENERAL_EXECUTION', proceedingType: 'GENERAL_EXECUTION', currency: 'TRY', clientId,
+        startDate: GUN, caseDate: GUN, interestType: 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' }, ...data,
+      } as never,
+    });
+    await prisma.caseClient.create({ data: { caseId, clientId } });
+    await prisma.caseDebtor.create({ data: { caseId, debtorId } });
+    for (const { ortak = {}, due = {}, kalem = {}, bagli = true } of rows) {
+      const base = { type: 'PRINCIPAL', amount: 777.43, ...FAIZSIZ, ...ortak };
+      const dueRow = due && (await prisma.due.create({ data: { caseId, currency: 'TRY', description: 'Sentetik kalem', dueDate: GUN, ...base, ...due } as never }));
+      if (kalem) {
+        const { type, amount, ...faiz } = { ...base, ...kalem };
+        await prisma.claimItem.create({
+          data: {
+            tenantId, caseId, itemType: type, originalAmount: amount, demandedAmount: amount, amount, currency: 'TRY', description: 'Sentetik kalem', status: 'ACTIVE',
+            interestAccrualStatus: faiz.interestType ? 'ACCRUES' : 'NO_INTEREST', ...faiz, ...(dueRow && bagli ? { metadata: { dueSync: { sourceDueId: dueRow.id } } } : {}),
+          } as never,
+        });
+      }
+    }
+    return caseId;
+  }
+
+  const send = ([, method, path, body = {}]: Path, userId = users.yonetici) =>
+    (method === 'GET' ? request(app.getHttpServer()).get(path) : request(app.getHttpServer()).post(path).send(body)).set('x-test-user-id', userId).responseType('blob');
+  const json = (res: { body: unknown }) => JSON.parse((res.body as Buffer).toString('utf8') || '{}') as Record<string, any>;
+  const durum = async (id: string, userId = users.avukat) => json(await send(['', 'GET', `/template-engine/cases/${id}/uyap-farki`], userId));
+  const kararVer = (id: string, body: object, userId = users.avukat) => send(['', 'POST', `/template-engine/cases/${id}/uyap-farki/karar`, body], userId);
+
+  const talepYollari = (id: string): Path[] => [
+    ['metin', 'GET', `/template-engine/takip-talebi/case/${id}`],
+    ['PDF', 'GET', `/template-engine/case/${id}/pdf?type=takip-talebi`],
+    ['Word', 'GET', `/template-engine/case/${id}/word?type=takip-talebi`],
+    ['UDF', 'GET', `/template-engine/case/${id}/udf?type=takip-talebi`],
+    ['UDF indir', 'GET', `/template-engine/case/${id}/udf/download?type=takip-talebi`],
+    ['XML', 'GET', `/template-engine/case/${id}/xml?type=takip-talebi`],
+    ['merkezi DOCX', 'POST', `/template-engine/cases/${id}/documents/docx?type=takip-talebi`],
+    ['merkezi PDF', 'POST', `/template-engine/cases/${id}/documents/pdf?type=takip-talebi`],
+    ['merkezi XML', 'POST', `/template-engine/cases/${id}/documents/xml?type=takip-talebi`],
+    ['eski PDF ucu', 'GET', `/pdf/takip-talebi/${id}`],
+    ['kayıtlı şablon', 'GET', `/documents/case/${id}/generate/${templateCode}`],
+  ];
+  const uyapYollari = (id: string): Path[] => [
+    ['UYAP indir', 'GET', `/uyap-export/download/${id}`], ['UYAP toplu indir', 'POST', '/uyap-export/batch/download', { caseIds: [id] }],
+    ['UYAP XML', 'GET', `/uyap/xml/case/${id}`], ['UYAP XML indir', 'GET', `/uyap/xml/case/${id}/download`],
+  ];
+  async function sonuc(paths: Path[]) {
+    const out: Record<string, unknown> = {};
+    for (const path of paths) {
+      const res = await send(path);
+      out[path[0]] = res.status === 400 ? (json(res).code ?? 'NEDENLİ_RET') : res.status < 300 ? 'ÜRETİLDİ' : res.status;
+    }
+    return out;
+  }
+  const hepsi = (paths: Path[], value: unknown) => Object.fromEntries(paths.map(([name]) => [name, value]));
+  /** İki belgenin de bütün yolları; UYAP dışa aktarımı nedenini kodsuz listeler. */
+  async function ikisiDeDurur(id: string, kod: string) {
+    expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), kod));
+    for (const [yol, neden] of Object.entries(await sonuc(uyapYollari(id)))) expect({ yol, uretildi: neden === 'ÜRETİLDİ' }).toEqual({ yol, uretildi: false });
+    const tekil = json(await send(['', 'POST', '/uyap-export/single', { caseId: id }]));
+    expect({ success: tekil.success, xml: tekil.xml }).toEqual({ success: false, xml: undefined });
+    const toplu = json(await send(['', 'POST', '/uyap-export/batch', { caseIds: [id] }]));
+    expect({ success: toplu.success, xml: toplu.xml }).toEqual({ success: false, xml: undefined });
+  }
+  async function ikisiDeCikar(id: string) {
+    expect(await sonuc([...talepYollari(id), ...uyapYollari(id)])).toEqual(hepsi([...talepYollari(id), ...uyapYollari(id)], 'ÜRETİLDİ'));
+  }
+  const kayitlar = (id: string) => prisma.auditLog.findMany({ where: { tenantId, entityId: id, action: { startsWith: 'TAKIP_UYAP_FARKI_' } }, orderBy: { createdAt: 'asc' } });
+  /** Owner örneği: masraf takip talebinde faizsiz, UYAP satırında faizli (350 yerine sentetik tutar). */
+  const masrafFarki = () => seedCase([{}, { ortak: { type: 'EXPENSE', amount: 61.17 }, due: KANUNI, bagli: false }]);
+  const masrafiDuzelt = (id: string) => prisma.due.updateMany({ where: { caseId: id, type: 'EXPENSE' }, data: FAIZSIZ });
+
+  it('fark yoksa iki belge de her yoldan çıkar, kayıt oluşmaz', async () => {
+    const id = await seedCase([{}, { ortak: { type: 'EXPENSE', amount: 61.17 } }]);
+    await ikisiDeCikar(id);
+    expect(await durum(id)).toMatchObject({ durum: 'FARK_YOK', farklar: [], kararVerebilir: false, engeller: [] });
+    expect(await kayitlar(id)).toHaveLength(0);
+  });
+
+  it('masraf bir belgede faizsiz, ötekinde faizli: ikisi de bütün yollarda durur, fark söylenir ve bir kez kaydedilir', async () => {
+    const id = await masrafFarki();
+    await ikisiDeDurur(id, FARK);
+    const ret = json(await send(talepYollari(id)[0]));
+    expect(ret.farklar.map((f: { alan: string }) => f.alan)).toEqual(['yan kalem faizi']);
+    expect(ret.message).toContain('ikisi de oluşturulmadı');
+    expect((await kayitlar(id)).map((k) => k.action)).toEqual(['TAKIP_UYAP_FARKI_TESPIT']);
+    expect(await prisma.documentArtifact.count({ where: { caseId: id } })).toBe(0);
+    // Faiz isteği yazmayan ödeme emri metni etkilenmez
+    expect((await send(['', 'GET', `/template-engine/odeme-emri/case/${id}`])).status).toBe(200);
+  });
+
+  it.each<[string, Parameters<typeof seedCase>[0], Record<string, unknown>, string]>([
+    ['tutar', [{ due: { amount: 700.01 }, bagli: false }], {}, 'faiz uygulanan tutar'],
+    ['UYAP satırlarında olmayan yan kalem', [{}, { ortak: { type: 'EXPENSE', amount: 61.17 }, due: null }], {}, 'yan alacak tutarı'],
+    ['faiz istenmeyen dosyada faizli UYAP satırı', [{ due: KANUNI, bagli: false }], {}, 'faiz bilgisi'],
+    ['faiz başlangıç günü', [{ ortak: { ...KANUNI, interestStartDate: new Date('2026-01-10') } }], {}, 'faiz başlangıç günü'],
+    ['yalnız UYAP XML yolundaki fark (kalemde faizli masraf)', [{ ortak: KANUNI }, { ortak: { type: 'EXPENSE', amount: 61.17 }, kalem: KANUNI, bagli: false }], {}, 'yan kalem faizi'],
+  ])('%s farkı takip talebini de durdurur', async (_ad, rows, data, alan) => {
+    const id = await seedCase(rows, data);
+    await ikisiDeDurur(id, FARK);
+    expect(json(await send(talepYollari(id)[0])).farklar.map((f: { alan: string }) => f.alan)).toContain(alan);
+  });
+
+  it('karar tek başına farklı belgeyi açmaz; karar + düzeltme açar', async () => {
+    const id = await masrafFarki();
+    const gorunum = await durum(id);
+    expect(gorunum).toMatchObject({ durum: 'FARK_VAR', kararVerebilir: true, karar: null });
+    expect((await kararVer(id, { karar: 'TAKIP_TALEBI_DOGRU', gerekce: GEREKCE, imza: gorunum.imza })).status).toBe(201);
+    expect(await durum(id)).toMatchObject({ durum: 'FARK_VAR', karar: { karar: 'TAKIP_TALEBI_DOGRU', gerekce: GEREKCE, kararVeren: 'Sentetik Avukat' } });
+    await ikisiDeDurur(id, FARK);
+
+    await masrafiDuzelt(id);
+    await ikisiDeCikar(id);
+    expect((await kayitlar(id)).map((k) => k.action)).toEqual(['TAKIP_UYAP_FARKI_KARAR', 'TAKIP_UYAP_FARKI_GIDERILDI']);
+  });
+
+  it('düzeltme tek başına da açmaz: gerekçeli karar yazılana kadar ikisi de durur', async () => {
+    const id = await masrafFarki();
+    await sonuc([talepYollari(id)[0]]);
+    await masrafiDuzelt(id);
+    await ikisiDeDurur(id, BEKLIYOR);
+    const gorunum = await durum(id);
+    expect(gorunum).toMatchObject({ durum: 'KARAR_BEKLIYOR', kararVerebilir: true });
+    expect(gorunum.farklar).toHaveLength(1);
+    expect((await kararVer(id, { karar: 'UYAP_DOGRU', gerekce: GEREKCE, imza: gorunum.imza })).status).toBe(201);
+    await ikisiDeCikar(id);
+  });
+
+  it('bağlı dosyada yalnız alacak kalemi düzeltilir: masraf "faiz işlemez" yapılınca karar varsa iki belge de açılır', async () => {
+    const id = await seedCase([{}, { ortak: { type: 'EXPENSE', amount: 61.17, ...KANUNI } }]);
+    await ikisiDeDurur(id, FARK);
+    await kararVer(id, { karar: 'TAKIP_TALEBI_DOGRU', gerekce: GEREKCE, imza: (await durum(id)).imza });
+    await prisma.claimItem.updateMany({ where: { caseId: id, itemType: 'EXPENSE' }, data: { ...FAIZSIZ, interestAccrualStatus: 'NO_INTEREST' } });
+    await ikisiDeCikar(id);
+  });
+
+  it('kapanan fark yeniden çıkarsa eski karar geçmez', async () => {
+    const id = await masrafFarki();
+    await kararVer(id, { karar: 'TAKIP_TALEBI_DOGRU', gerekce: GEREKCE, imza: (await durum(id)).imza });
+    await masrafiDuzelt(id);
+    await ikisiDeCikar(id);
+    await prisma.due.updateMany({ where: { caseId: id, type: 'EXPENSE' }, data: KANUNI as never });
+    await ikisiDeDurur(id, FARK);
+    await masrafiDuzelt(id);
+    await ikisiDeDurur(id, BEKLIYOR);
+  });
+
+  it('karardan sonra başka bir fark çıkarsa yeni karar gerekir', async () => {
+    const id = await masrafFarki();
+    await kararVer(id, { karar: 'TAKIP_TALEBI_DOGRU', gerekce: GEREKCE, imza: (await durum(id)).imza });
+    await prisma.due.updateMany({ where: { caseId: id, type: 'EXPENSE' }, data: { ...FAIZSIZ, amount: 50.05 } });
+    await ikisiDeDurur(id, FARK);
+    await prisma.due.updateMany({ where: { caseId: id, type: 'EXPENSE' }, data: { amount: 61.17 } });
+    await ikisiDeDurur(id, BEKLIYOR);
+  });
+
+  it('kararı yalnız etkin avukat verir; gerekçesiz, eski farkla ya da farksız dosyada karar yazılmaz', async () => {
+    const id = await masrafFarki();
+    const { imza } = await durum(id);
+    const govde = { karar: 'TAKIP_TALEBI_DOGRU', gerekce: GEREKCE, imza };
+    expect(await durum(id, users.yonetici)).toMatchObject({ kararVerebilir: false });
+    for (const kisi of [users.yonetici, users.pasifAvukat, users.izleyici]) expect((await kararVer(id, govde, kisi)).status).toBe(403);
+    expect((await kararVer(id, { ...govde, gerekce: '   kısa   ' })).status).toBe(400);
+    expect((await kararVer(id, { ...govde, karar: 'ACILSIN' })).status).toBe(400);
+    expect((await kararVer(id, { ...govde, imza: 'eski' })).status).toBe(409);
+    expect((await kararVer(await seedCase([{}]), { ...govde, imza: '' })).status).toBe(409);
+    expect((await kayitlar(id)).filter((k) => k.action.endsWith('KARAR'))).toHaveLength(0);
+  });
+
+  it('başka büronun ve dosyayı göremeyen kullanıcının uçları 404', async () => {
+    const id = await masrafFarki();
+    expect((await send(['', 'GET', `/template-engine/cases/${id}/uyap-farki`], users.yabanci)).status).toBe(404);
+    process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED = 'true';
+    const kapsamDisi = (await prisma.user.create({ data: { tenantId, email: `fark-kapsamdisi-${suffix}@example.test`, name: 'Sentetik', surname: 'Kapsam', role: 'USER' } })).id;
+    try {
+      expect((await send(['', 'GET', `/template-engine/cases/${id}/uyap-farki`], kapsamDisi)).status).toBe(404);
+      expect((await kararVer(id, { karar: 'UYAP_DOGRU', gerekce: GEREKCE, imza: 'x' }, kapsamDisi)).status).toBe(404);
+    } finally {
+      if (oncekiGorunum === undefined) delete process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED;
+      else process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED = oncekiGorunum;
+    }
+  });
+
+  it('aynı anda gelen belge istekleri tek tespit kaydı yazar', async () => {
+    const id = await masrafFarki();
+    await Promise.all(Array.from({ length: 6 }, (_, i) => send(talepYollari(id)[i % 3])));
+    expect(await kayitlar(id)).toHaveLength(1);
+  });
+
+  it('UYAP çıktısı zaten verilemeyen dosyada (çek / senet kaydı) dışa aktarım satırları takip talebini kilitlemez', async () => {
+    const id = await seedCase([{ due: { amount: 700.01 }, bagli: false }], { type: 'BOND', proceedingType: 'CAMBIO' });
+    await prisma.caseInstrument.create({ data: { tenantId, caseId: id, instrumentType: 'SENET', serialNo: 'SNT-1', issueDate: GUN, amount: 777.43, currency: 'TRY' } as never });
+    expect((await send(talepYollari(id)[0])).status).toBe(200);
+    expect((await send(uyapYollari(id)[0])).status).toBe(400);
+  });
+
+  it('takip tarihi düzenlenirse UYAP XML takip talebiyle aynı tarihi yazar', async () => {
+    const id = await seedCase([{}]);
+    await prisma.case.update({ where: { id }, data: { startDate: new Date('2026-03-05') } });
+    expect(((await send(uyapYollari(id)[3])).body as Buffer).toString('utf8')).toContain('takipTarihi="2026-03-05"');
+  });
+
+  it('ekran, oran / kod engelini ve karşılaştırılamayan dosyayı da söyler', async () => {
+    const ticari = await seedCase([{ ortak: { ...KANUNI, interestType: 'TICARI' } }], { interestType: 'TICARI' });
+    expect((await durum(ticari)).engeller).toEqual([expect.stringContaining('ticari faiz isteniyor')]);
+    const borclusuz = await seedCase([{}]);
+    await prisma.caseDebtor.deleteMany({ where: { caseId: borclusuz } });
+    expect(await durum(borclusuz)).toMatchObject({ durum: 'KARSILASTIRILAMADI', kararVerebilir: false });
+  });
+});

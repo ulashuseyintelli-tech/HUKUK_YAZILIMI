@@ -15,6 +15,7 @@ import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { CaseJudgmentModule } from '../../case-judgment/case-judgment.module';
 import { CaseModule } from '../../case/case.module';
 import { DocumentModule } from '../../document/document.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
@@ -89,6 +90,7 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
         UyapExportModule,
         UyapModule,
         DocumentModule,
+        CaseJudgmentModule,
       ],
     })
       .overrideGuard(JwtAuthGuard)
@@ -150,6 +152,10 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
           ...(item.extra ?? {}),
         } as never,
       });
+    }
+    // Masraf kalemi dışa aktarımın okuduğu satırda da vardır; yoksa UYAP dosyası masrafı yazmaz ve fark doğar (soru 23-A)
+    for (const item of options.items ?? []) {
+      if (item.extra?.itemType === 'EXPENSE') await prisma.due.create({ data: { caseId, type: 'EXPENSE', amount: 1000, currency: 'TRY', description: 'Sentetik masraf', dueDate: new Date('2026-02-01') } as never });
     }
     for (const j of options.judgments ?? []) await prisma.caseJudgment.create({ data: { tenantId, caseId, ...j } as never });
     for (const i of options.instruments ?? []) await prisma.caseInstrument.create({ data: { tenantId, caseId, ...i } as never });
@@ -305,6 +311,84 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
     });
   });
 
+  describe('Owner kararı 27.12.2026, soru 21 — belge türüne göre zorunlu alanlar', () => {
+    const ILAMLI = { proceedingType: 'JUDGMENT_ENFORCEMENT' };
+    const GUN = '2026-01-20';
+    const TURLER: Array<[tur: string, tam: Record<string, unknown>, eksik: string[], basilan: string[], yok: string]> = [
+      ['NOTER_SENEDI', { courtName: 'Sentetik 5. Noterliği', yevmiyeNo: '77743' }, ['noterlik', 'yevmiye no'], ['Sentetik 5. Noterliği', 'Yevmiye No: 77743', 'Senet Tarihi: 20.01.2026'], 'Noter senedi'],
+      ['MAHKEME_SULH_KABUL', { courtName: 'Sentetik 4. Asliye Ticaret Mahkemesi', caseNo: '2025/404' }, ['mahkeme adı', 'esas no'], ['Sentetik 4. Asliye Ticaret Mahkemesi', 'Esas No: 2025/404', 'Tutanak Tarihi: 20.01.2026'], 'Mahkeme içi sulh / kabul tutanağı'],
+      ['ICRA_KEFALETI', { courtName: 'Sentetik 9. İcra Dairesi', caseNo: '2025/909' }, ['icra dairesi', 'icra dosya no'], ['Sentetik 9. İcra Dairesi', 'Dosya No: 2025/909', 'Kefalet Tarihi: 20.01.2026'], 'İcra kefaleti'],
+      ['AVUKAT_UZLASMASI', { taraflar: 'Sentetik Alacaklı A.Ş. ile Sentetik Borçlu Ltd.' }, ['taraflar'], ['Taraflar: Sentetik Alacaklı A.Ş. ile Sentetik Borçlu Ltd.', 'Uzlaşma Tarihi: 20.01.2026'], 'Avukat uzlaşma tutanağı'],
+      ['ARABULUCULUK', { serh: 'Sentetik Sulh Hukuk Mahkemesi 2026/55 D.İş' }, ['şerh bilgisi'], ['Şerh: Sentetik Sulh Hukuk Mahkemesi 2026/55 D.İş', 'Anlaşma Tarihi: 20.01.2026'], 'Arabuluculuk anlaşması'],
+    ];
+    const kaydet = (caseId: string, belgeTuru: string, alanlar: Record<string, unknown>) => post('/case-judgments', { caseId, belgeTuru, decisionDate: GUN, ...alanlar });
+
+    it.each(TURLER)('%s: bilgi tamsa bütün yollar üretir ve kendi alanlarını basar; esas / karar satırı boş basılmaz', async (tur, tam, _eksik, basilan, ad) => {
+      const caseId = await seedCase(ILAMLI);
+      expect((await kaydet(caseId, tur, tam)).status).toBe(201);
+      await expectProduced(casePaths(caseId));
+      const outputs: Record<string, string> = {
+        talep: String((await get(`/template-engine/takip-talebi/case/${caseId}`)).body.content),
+        icra: String((await get(`/template-engine/icra-emri/case/${caseId}`)).body.content),
+        word: docxText(await call(['w', 'GET', `/template-engine/case/${caseId}/word?type=takip-talebi`])),
+        pdf: extractPdfText((await call(['p', 'GET', `/template-engine/case/${caseId}/pdf?type=takip-talebi`])).body as Buffer).text,
+        xml: raw(await call(['x', 'GET', `/template-engine/case/${caseId}/xml?type=takip-talebi`])),
+        udf: raw(await call(['u', 'GET', `/template-engine/case/${caseId}/udf?type=takip-talebi`])),
+      };
+      const flat = (text: string) => text.replace(/\s+/g, '');
+      // PDF 'fl' harflerini tek glifle yazar, metin çıkarıcı onu çözemez: satır o noktadan bölünerek aranır
+      const has = (content: string, line: string) => flat(line).split('fl').every((part) => flat(content).includes(part));
+      for (const [cikti, content] of Object.entries(outputs)) {
+        expect({ cikti, eksik: [ad, ...basilan].filter((line) => !has(content, line)) }).toEqual({ cikti, eksik: [] });
+      }
+      for (const text of [outputs.talep, outputs.icra]) {
+        expect(text).not.toMatch(/ E\., |Karar Tarihi|\{\{court|ilam alacağı|İlam sureti|DAYANAK ILAM|ilam alacaginin/);
+      }
+    });
+
+    it.each(TURLER)('%s: zorunlu alan eksikse her yol durur, eksik alan adı söylenir, belge kaydı oluşmaz', async (tur, _tam, eksik) => {
+      const caseId = await seedCase(ILAMLI, { judgments: [{ courtName: '', decisionDate: new Date(GUN), metadata: { belge: { tur } } }] });
+      await expectRejected(casePaths(caseId), 'ILAM_BILGISI_EKSIK', eksik);
+      expect(json(await call(casePaths(caseId)[0])).eksikAlanlar).toEqual(eksik);
+      expect(await prisma.documentArtifact.count({ where: { tenantId, caseId } })).toBe(0);
+    });
+
+    it('türler farklıysa çelişki sayılır; tanınmayan tür kapalıdır; nafaka belgesi yalnız mahkeme ilamıyla çıkar', async () => {
+      const noter = { courtName: 'Sentetik 5. Noterliği', decisionDate: new Date(GUN), metadata: { belge: { tur: 'NOTER_SENEDI', yevmiyeNo: '77743' } } };
+      const farkli = await seedCase(ILAMLI, { items: [TAM_ILAM], judgments: [noter] });
+      await expectRejected(casePaths(farkli), 'ILAM_BILGISI_CELISKILI', ['belge türü']);
+      const yevmiye = await seedCase(ILAMLI, { judgments: [noter, { ...noter, metadata: { belge: { tur: 'NOTER_SENEDI', yevmiyeNo: '77744' } } }] });
+      await expectRejected(casePaths(yevmiye, ['takip-talebi']), 'ILAM_BILGISI_CELISKILI', ['yevmiye no']);
+      const bilinmeyen = await seedCase(ILAMLI, { judgments: [{ ...TAM_KARAR, metadata: { belge: { tur: 'BASKA' } } }] });
+      await expectRejected(casePaths(bilinmeyen, ['takip-talebi']), 'ILAM_BILGISI_EKSIK', ['belge türü']);
+      const nafaka = await seedCase({ subCategory: 'NAFAKA' }, { judgments: [noter] });
+      await expectRejected(casePaths(nafaka), 'NAFAKA_ILAM_GEREKLI', ['mahkeme ilamı']);
+    });
+
+    it('nafaka icra emri ilam bilgisini boş noktalı satırla değil kayıttaki değerle basar', async () => {
+      const caseId = await seedCase({ subCategory: 'NAFAKA' }, { judgments: [TAM_KARAR] });
+      const text = String((await get(`/template-engine/icra-emri/case/${caseId}`)).body.content);
+      expect(text).toContain(`DAYANAK ILAM    : ${ILAM.mahkemeAdi}`);
+      expect(text).toContain('2025/101 E., 2026/202 K.');
+      expect(text).not.toContain('....../....... E.');
+    });
+
+    it('kayıt ucu: tür ve alanları saklar, günceller, bilinmeyen türü ve uzun değeri reddeder; öteki kayıt bilgisi silinmez', async () => {
+      const caseId = await seedCase(ILAMLI);
+      expect((await kaydet(caseId, 'BASKA', {})).status).toBe(400);
+      expect((await kaydet(caseId, 'NOTER_SENEDI', { yevmiyeNo: 'x'.repeat(501) })).status).toBe(400);
+      expect((await kaydet(caseId, 'NOTER_SENEDI', { yevmiyeNo: '1' })).status).toBe(400); // noterlik yok
+      const { id } = (await kaydet(caseId, 'NOTER_SENEDI', { courtName: 'Sentetik 5. Noterliği', yevmiyeNo: '1' })).body;
+      await prisma.caseJudgment.update({ where: { id }, data: { metadata: { belge: { tur: 'NOTER_SENEDI', yevmiyeNo: '1' }, baska: 'durur' } } });
+      const put = (body: object) => request(app.getHttpServer()).put(`/case-judgments/${id}`).set('x-test-user-id', adminId).send(body);
+      expect((await put({ yevmiyeNo: '2' })).status).toBe(200);
+      expect((await put({ belgeTuru: 'BASKA' })).status).toBe(400);
+      expect((await prisma.caseJudgment.findUnique({ where: { id } }))?.metadata).toEqual({ belge: { tur: 'NOTER_SENEDI', yevmiyeNo: '2' }, baska: 'durur' });
+      expect((await put({ notes: 'yalnız not' })).status).toBe(200);
+      expect((await prisma.caseJudgment.findUnique({ where: { id } }))?.metadata).toMatchObject({ belge: { yevmiyeNo: '2' } });
+    });
+  });
+
   describe('YR-1b kira bilgisi', () => {
     // Kira türü, sözleşme şekli ve yıllık kira bedelinin kayıt alanı yok; eskiden uydurma değer basılıyordu
     it.each([
@@ -341,8 +425,9 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
     });
 
     it('türü belli kambiyo dosyası üretilmeye devam eder', async () => {
-      await expectProduced(casePaths(await seedCase({ proceedingType: 'CAMBIO' }, { instruments: [CEK] }), ['takip-talebi', 'odeme-emri']));
-      await expectProduced(casePaths(await seedCase({ proceedingType: 'CAMBIO', type: 'BOND' }), ['takip-talebi', 'odeme-emri']));
+      const KANUNI = { metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } }; // kanuni faiz açıkça seçilmiş (soru 22-A: ticari faizde belge çıkmaz)
+      await expectProduced(casePaths(await seedCase({ proceedingType: 'CAMBIO', ...KANUNI }, { instruments: [CEK] }), ['takip-talebi', 'odeme-emri']));
+      await expectProduced(casePaths(await seedCase({ proceedingType: 'CAMBIO', type: 'BOND', ...KANUNI }), ['takip-talebi', 'odeme-emri']));
     });
   });
 

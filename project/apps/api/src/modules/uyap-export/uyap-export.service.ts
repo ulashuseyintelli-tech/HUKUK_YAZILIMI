@@ -9,9 +9,10 @@ import { UyapDocumentService } from './uyap-document.service';
 import { ExportResultDto } from './dto/uyap-export.dto';
 import { DueCanonicalViewUnsafeError, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
 import { findCaseOutputBlock, findIlamRecordWarning } from '../template-engine/case-output-boundary';
+import { interestCodeUnverifiedMessage } from '../template-engine/interest-code-gate';
 import { INTEREST_RATE_UNVERIFIED_MESSAGE } from '../template-engine/interest-rate-gate';
-import { compareInterestClaims, interestDay, interestDifferenceMessage, interestRateOf, type InterestDifference } from '../template-engine/takip-talebi-interest-parity';
-import { isPrincipalClaimType, NO_ACTIVE_CLAIM_MESSAGE } from '../template-engine/template-case-classification';
+import { compareInterestClaims, dueLines, interestDifferenceMessage, type InterestDifference } from '../template-engine/takip-talebi-interest-parity';
+import { NO_ACTIVE_CLAIM_MESSAGE } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
 
 /** Gerçek kişinin ad VE soyadı ayrı alanlarda (boşluk dışı) kayıtlı mı. Tam ad (`name`) yerine GEÇMEZ. */
@@ -292,18 +293,17 @@ export class UyapExportService {
     if (errors.length === 0 && !this.templateEngine) errors.push('Takip talebi ile faiz karşılaştırması yapılamadı; UYAP dosyası oluşturulmadı.');
     if (errors.length === 0 && exportedDues && this.templateEngine) {
       const claim = await this.templateEngine.getTakipTalebiInterestClaim(caseId, tenantId);
-      const lines = exportedDues.map((due) => ({
-        principal: isPrincipalClaimType(due.type),
-        amount: Number(due.amount),
-        currency: due.currency,
-        interestType: due.interestType,
-        interestRate: interestRateOf(due.interestRate),
-        interestStartDate: interestDay(due.interestStartDate),
-      }));
       const rateUnverified = claim.demanded && claim.rate === null; // soru 6-A: oran yokken fark listesi anlamsızdır
-      farklar = rateUnverified ? [] : compareInterestClaims(claim, lines, UYAP_MAPPED_INTEREST_TYPES);
+      const unverifiedCodes = claim.unverifiedCodes ?? []; // soru 22-A: kod doğrulanmadan iki çıktı da durur
+      const comparable = !rateUnverified && unverifiedCodes.length === 0;
+      // Soru 23-A: bu dosyanın öteki UYAP yolundaki fark da kaydedilir; takip talebiyle birlikte hepsi durur
+      const dispute = comparable ? await this.templateEngine.settleTakipUyap(caseId, tenantId, claim) : null;
+      const own = comparable ? compareInterestClaims(claim, dueLines(exportedDues), UYAP_MAPPED_INTEREST_TYPES) : [];
+      farklar = [...own, ...(dispute?.farklar ?? []).filter((d) => !own.some((o) => o.alan === d.alan && o.takipTalebi === d.takipTalebi && o.uyap === d.uyap))];
       if (rateUnverified) errors.push(INTEREST_RATE_UNVERIFIED_MESSAGE);
+      else if (unverifiedCodes.length > 0) errors.push(interestCodeUnverifiedMessage(unverifiedCodes));
       if (farklar.length > 0) errors.push(interestDifferenceMessage(farklar));
+      else if (dispute?.engel) errors.push(dispute.engel.message);
     }
 
     // UYAP birim kodu kontrolü

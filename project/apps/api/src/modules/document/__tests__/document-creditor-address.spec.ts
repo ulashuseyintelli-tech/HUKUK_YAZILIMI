@@ -18,6 +18,8 @@ import { TemplateService } from '../template.service';
  * KAPSAM SINIRI: yalnız legacy flat `Client.address` kolonu. ClientAddress (çok-adres)
  * retarget'ı ARC-07'nin ayrı dilimidir — burada NE yapılır NE varsayılır.
  */
+const farksiz: any = { assertTakipUyapSettled: async () => undefined }; // fark kapısı kendi HTTP testinde ölçülür
+
 describe('CLIENT-DOCUMENT-ADDRESS-OUTPUT-DEFECT-R01 — alacaklı adresi hukuki çıktıya ulaşır', () => {
   const CREDITOR_ADDRESS = 'Atatürk Cad. No:5 Kadıköy/İstanbul';
 
@@ -43,7 +45,7 @@ describe('CLIENT-DOCUMENT-ADDRESS-OUTPUT-DEFECT-R01 — alacaklı adresi hukuki 
 
   const build = (clientAddress: unknown) => {
     const prisma: any = { case: { findFirst: jest.fn().mockResolvedValue(makeCase(clientAddress)) }, claimItem: { findMany: jest.fn().mockResolvedValue([]) } };
-    return new DocumentService(prisma, new TemplateService());
+    return new DocumentService(prisma, new TemplateService(), undefined, farksiz);
   };
 
   it('[1] dolu string adres hazırlanan belge verisinde YER ALIR', async () => {
@@ -121,7 +123,7 @@ describe('CLIENT-DOCUMENT-ADDRESS-OUTPUT-DEFECT-R01 — alacaklı adresi hukuki 
     // isCurrent=true, isPrimary desc/createdAt asc sıralı). Test GEVŞETİLMEDİ — sınır
     // İLERLETİLDİ: artık HANGİ sözleşmeyle okunduğu pinlenir.
     const prisma: any = { case: { findFirst: jest.fn().mockResolvedValue(makeCase(CREDITOR_ADDRESS)) }, claimItem: { findMany: jest.fn().mockResolvedValue([]) } };
-    const svc = new DocumentService(prisma, new TemplateService());
+    const svc = new DocumentService(prisma, new TemplateService(), undefined, farksiz);
     await svc.prepareDocumentData('case-1', 'tenant-A');
 
     const include = prisma.case.findFirst.mock.calls[0][0].include;
@@ -165,7 +167,7 @@ describe('CLIENT-DOCUMENT-ADDRESS-OUTPUT-DEFECT-R01 — alacaklı adresi hukuki 
         }),
       },
     };
-    const svc = new DocumentService(prisma, new TemplateService());
+    const svc = new DocumentService(prisma, new TemplateService(), undefined, farksiz);
     const data = await svc.prepareDocumentData('case-1', 'tenant-A');
     expect(data.creditor.address).toBe('Yapısal Cadde, Kadıköy/İstanbul');
     expect(data.creditor.address).not.toContain('Legacy Cadde');
@@ -173,7 +175,7 @@ describe('CLIENT-DOCUMENT-ADDRESS-OUTPUT-DEFECT-R01 — alacaklı adresi hukuki 
 
   it('[9] tenant fail-closed korunur — adres onarımı guard\'ı zayıflatmadı', async () => {
     const prisma: any = { case: { findFirst: jest.fn() } };
-    const svc = new DocumentService(prisma, new TemplateService());
+    const svc = new DocumentService(prisma, new TemplateService(), undefined, farksiz);
     await expect(svc.prepareDocumentData('case-1', undefined as any)).rejects.toThrow();
     expect(prisma.case.findFirst).not.toHaveBeenCalled();
   });

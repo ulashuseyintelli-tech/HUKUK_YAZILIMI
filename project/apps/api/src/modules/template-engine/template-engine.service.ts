@@ -46,7 +46,9 @@ import {
   type DocumentFormat,
   type InterestDemandItem,
 } from './interest-rate-gate';
-import { interestDay, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
+import { disputeMessage, TakipUyapDisputeService } from './takip-uyap-dispute.service';
+import { assertInterestCodesVerified, unverifiedInterestCodes } from './interest-code-gate';
+import { interestDay, type InterestDifference, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
 import { verifiedInterestRate } from './verified-interest-rate';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
@@ -209,6 +211,8 @@ export interface TemplateData {
     decisionNumber: string;       // Karar numarası
     decisionDate: string;         // Karar tarihi
     summary?: string;             // İlam özeti
+    /** Mahkeme ilamı dışındaki dayanak belge (soru 21): yukarıdaki alanlar yerine bu satırlar basılır. */
+    basis?: { kind: string; label: string; lines: string[] };
   };
   // Kira bilgileri
   leaseInfo?: { 
@@ -346,6 +350,8 @@ export class TemplateEngineService {
     private prisma: PrismaService,
     // K3-L Faz 2: üretilen belge denetimi (mevcut AuditService; testlerde mock prisma ile sessizce başarısız olur)
     @Optional() private readonly auditService: AuditService = new AuditService(prisma),
+    // Soru 23-A: takip talebi / UYAP farkı kapısı. @Optional DEĞİL: çalışan uygulamada bu servis yoksa modül açılmaz.
+    private readonly dispute?: TakipUyapDisputeService,
   ) {
     this.loadTemplates();
   }
@@ -682,6 +688,17 @@ export class TemplateEngineService {
     ) {
       throw interestRateUnverifiedError();
     }
+    // Soru 22-A: ticari / temerrüt faizinin UYAP kodu doğrulanana kadar faiz isteği taşıyan belge de çıkmaz
+    if (document && printsInterestDemand(document.type, document.format)) {
+      assertInterestCodesVerified(unverifiedInterestCodes(interestDemanded, interestInfo.type, demandItems));
+      // Soru 23-A: UYAP dosyasıyla fark varsa takip talebi de çıkmaz. Karma para birimli belgeyi toplam kapısı kendi nedeniyle durdurur.
+      if (buildTemplateTotalsCurrencyStatus(claimItems, { paraBirimi: totals.currency, kaynak: 'DOSYA_PARA_BIRIMI' }).toplamGosterilebilir) {
+        await this.dispute?.assertSettled(caseId, tenantId, {
+          demanded: interestDemanded, type: interestInfo.type, rate: interestInfo.rate ?? null, startDate: interestDay(caseRecord.startDate),
+          currency: totals.currency, principal: totals.principal, sideTotal: totals.total - totals.principal,
+        });
+      }
+    }
     
     // Rehin/İpotek bilgilerini çek
     let collateralInfo: TemplateData['collateralInfo'] = undefined;
@@ -808,15 +825,43 @@ export class TemplateEngineService {
   async getTakipTalebiInterestClaim(caseId: string, tenantId: string): Promise<TakipTalebiInterestClaim> {
     const data = await this.getCaseData(caseId, tenantId);
     // Belge kayıtsız takip tarihi yerine bugünü basar; karşılaştırmada tahmin edilmez.
-    const recorded = await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { startDate: true } });
+    const recorded = await this.prisma.case.findFirst({
+      where: { id: caseId, tenantId },
+      select: { startDate: true, claimItems: { select: { itemType: true, status: true, isVirtual: true, interestAccrualStatus: true, interestType: true, interestTypeCode: true } } },
+    });
+    const demanded = data.interestInfo.demanded !== false;
+    const items = (recorded?.claimItems ?? []).filter(isTemplateEligibleClaimItem).map((item) => ({ ...item, type: item.itemType }));
     return {
-      demanded: data.interestInfo.demanded !== false,
+      demanded,
+      unverifiedCodes: unverifiedInterestCodes(demanded, data.interestInfo.type, items),
       type: data.interestInfo.type,
       rate: data.interestInfo.rate ?? null,
       startDate: interestDay(recorded?.startDate),
       currency: data.totals.currency,
       principal: data.totals.principal,
+      sideTotal: data.totals.total - data.totals.principal,
     };
+  }
+
+  /** UYAP yollarının fark kapısı (soru 23-A): fark kaydedilir; takip talebi de aynı kayıtla durur. */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  ///  - UyapExportService.validateCaseForExport(), UyapXmlService.assertInterestMatchesTakipTalebi()
+  /// </remarks>
+  async settleTakipUyap(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim): Promise<{ farklar: InterestDifference[]; engel: { code: string; message: string } | null }> {
+    const farklar = (await this.dispute?.differences(caseId, tenantId, claim)) ?? [];
+    return { farklar, engel: this.dispute ? disputeMessage(await this.dispute.settle(caseId, tenantId, farklar), farklar) : null };
+  }
+
+  /** Takip talebini bu servisten almayan yollar (eski belge uçları) için kod (22-A) ve fark (23-A) kapısı. */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  ///  - DocumentService.generateUyapXml(), DocumentTemplateService.generateDocument() (takip talebi şablonu)
+  /// </remarks>
+  async assertTakipUyapSettled(caseId: string, tenantId: string): Promise<void> {
+    const claim = await this.getTakipTalebiInterestClaim(caseId, tenantId);
+    assertInterestCodesVerified(claim.unverifiedCodes ?? []);
+    await this.dispute?.assertSettled(caseId, tenantId, claim);
   }
 
   /** Metin belgede not başa yazılır (PDF / Word / XML / UDF kendi yerinde gösterir). */
@@ -980,6 +1025,7 @@ export class TemplateEngineService {
     if (sent.demanded === false) return { ...data, interestInfo: NO_INTEREST_DEMAND };
     const interestInfo = await this.buildInterestInfo(sent.type, sent.type, data.totals.currency, data.filingDate || null);
     if (interestInfo.rate === undefined && printsInterestRate(this.resolveSelection(data).kind, 'takip-talebi', format)) throw interestRateUnverifiedError();
+    assertInterestCodesVerified(unverifiedInterestCodes(true, sent.type, [])); // soru 22-A: oran yazmayan metin dahil
     return { ...data, interestInfo };
   }
   
@@ -1037,6 +1083,15 @@ export class TemplateEngineService {
       content = content.replace(/\{\{debtor\.name\}\}/g, data.debtors[0].name);
       content = content.replace(/\{\{debtor\.identityNo\}\}/g, data.debtors[0].identityNo || '');
       content = content.replace(/\{\{debtor\.address\}\}/g, data.debtors[0].address || '');
+    }
+    if (data.courtInfo?.basis) {
+      const { label, lines } = data.courtInfo.basis;
+      content = content
+        .replace(/\{\{court\.name\}\}\n( *)\{\{court\.caseNumber\}\} E\., \{\{court\.decisionNumber\}\} K\.\n *Karar Tarihi: \{\{court\.decisionDate\}\}/g, (_match, indent: string) => lines.join(`\n${indent}`))
+        .replace('DAYANAK ILAM    :', 'DAYANAK BELGE   :')
+        .replace('EK: İlam sureti', () => `EK: ${label} sureti`)
+        .replace('tutarındaki ilam alacağının', 'tutarındaki alacağın')
+        .replace('Yukarda yazili ilam alacaginin', 'Yukarda yazili alacagin');
     }
     if (data.courtInfo) {
       content = content.replace(/\{\{court\.name\}\}/g, data.courtInfo.name);
@@ -1892,8 +1947,9 @@ BORCLU          :
      Adres: {{address}}
 {{/each}}
 
-DAYANAK ILAM    : ........................ Aile Mahkemesi'nin
-                  ....../....... E., ....../....... K. sayili nafaka ilami
+DAYANAK ILAM    : {{court.name}}
+                  {{court.caseNumber}} E., {{court.decisionNumber}} K. sayili nafaka ilami
+                  Karar Tarihi: {{court.decisionDate}}
 
 NAFAKA ALACAGI  :
 {{#each claimItems}}
@@ -2340,7 +2396,15 @@ Borclu: ............................    Yediemin: ..............................
     }
 
     // İlam bilgisi varsa ekle
-    if (data.courtInfo) {
+    if (data.courtInfo?.basis) {
+      xml += `
+  
+  <BasisDocument>
+    <DocumentType>${escapeXml(data.courtInfo.basis.label)}</DocumentType>
+${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(line)}</Detail>`).join('\n')}
+    <Summary>${escapeXml(data.courtInfo.summary)}</Summary>
+  </BasisDocument>`;
+    } else if (data.courtInfo) {
       xml += `
   
   <CourtInfo>
@@ -2437,7 +2501,9 @@ Borclu: ............................    Yediemin: ..............................
     const interestDesc = this.claimSentence(data);
     
     // Madde 6 - İlam bilgisi
-    const courtText = data.courtInfo 
+    const courtText = data.courtInfo?.basis
+      ? `${data.courtInfo.basis.lines.join('\n')}${data.courtInfo.summary ? `\nÖzet: ${data.courtInfo.summary}` : ''}`
+      : data.courtInfo 
       ? `${data.courtInfo.name}\nEsas No: ${data.courtInfo.caseNumber}\nKarar No: ${data.courtInfo.decisionNumber}\nKarar Tarihi: ${this.formatDate(data.courtInfo.decisionDate)}${data.courtInfo.summary ? `\nÖzet: ${data.courtInfo.summary}` : ''}`
       : '';
     
@@ -2818,7 +2884,9 @@ Borclu: ............................    Yediemin: ..............................
     const interestDesc = this.claimSentence(data);
     
     // Madde 6 - İlam bilgisi
-    const courtText = data.courtInfo 
+    const courtText = data.courtInfo?.basis
+      ? data.courtInfo.basis.lines.join('\n')
+      : data.courtInfo 
       ? `${data.courtInfo.name}\nEsas No: ${data.courtInfo.caseNumber}\nKarar No: ${data.courtInfo.decisionNumber}\nKarar Tarihi: ${this.formatDate(data.courtInfo.decisionDate)}`
       : '';
     
@@ -3097,7 +3165,7 @@ Borclu: ............................    Yediemin: ..............................
           }] : []),
           ...(data.courtInfo ? [{
             type: 'COURT_INFO',
-            title: 'Mahkeme Bilgileri',
+            title: data.courtInfo.basis ? 'Dayanak Belge Bilgileri' : 'Mahkeme Bilgileri',
             data: {
               courtInfo: data.courtInfo
             }

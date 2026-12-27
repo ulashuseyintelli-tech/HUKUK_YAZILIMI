@@ -861,6 +861,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /poa/:id/lawyers", "BASKA_KAPI", "K16 müvekkil nesne kapsamı (CaseLawyer ∪ CaseStaff canView; bayraksız, her zaman açık)"],
     ["POST /poa/:id/upload", "BASKA_KAPI", "K16 müvekkil nesne kapsamı (CaseLawyer ∪ CaseStaff canView; bayraksız, her zaman açık)"],
     ["POST /poa/:id/dismissal-documents", "BASKA_KAPI", "K16 müvekkil nesne kapsamı (CaseLawyer ∪ CaseStaff canView; bayraksız, her zaman açık)"],
+    ["POST /poa/:id/dismissal-documents/:recordId/decision", "BASKA_KAPI", "K16 müvekkil nesne kapsamı (CaseLawyer ∪ CaseStaff canView; bayraksız, her zaman açık)"],
     ["GET /poa/:id/dismissal-documents", "BASKA_KAPI", "K16 müvekkil nesne kapsamı (CaseLawyer ∪ CaseStaff canView; bayraksız, her zaman açık)"],
     ["GET /poa/:id/dismissal-documents/:recordId/download", "BASKA_KAPI", "K16 müvekkil nesne kapsamı (CaseLawyer ∪ CaseStaff canView; bayraksız, her zaman açık)"],
     ["GET /poa/:id/download", "BASKA_KAPI", "K16 müvekkil nesne kapsamı (CaseLawyer ∪ CaseStaff canView; bayraksız, her zaman açık)"],
@@ -1045,6 +1046,10 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /tebligat/uets-status/:uetsNo", "DOSYA_DISI", "dış sistem sorgusu (DB okumaz)"],
     ["GET /tebligat/electronic-channel/:tcVkn", "DOSYA_DISI", "dış sistem sorgusu (DB okumaz)"],
     ["PUT /tebligat/:id", "KAPILI", ""],
+  ],
+  "template-engine/takip-uyap-dispute.controller.ts": [
+    ["GET /template-engine/cases/:caseId/uyap-farki", "KAPILI", ""],
+    ["POST /template-engine/cases/:caseId/uyap-farki/karar", "KAPILI", ""],
   ],
   "template-engine/template-engine.controller.ts": [
     ["POST /template-engine/takip-talebi", "DOSYA_DISI", "gövdeden üretim / şablon listesi"],
