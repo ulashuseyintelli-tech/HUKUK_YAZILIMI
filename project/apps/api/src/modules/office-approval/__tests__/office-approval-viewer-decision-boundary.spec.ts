@@ -36,6 +36,7 @@ import {
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
 import { syntheticTckn } from './synthetic-tckn.fixture';
 import { syntheticPeople } from './synthetic-tckn.fixture';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 
 const TENANT = 't1';
 const REQUESTER = 'u-req';
@@ -276,7 +277,10 @@ function fdHarness(opts: { version: Row; request: Row; actor: UserRow }) {
       findFirst: jest.fn(async () => ({ ...opts.request })),
       updateMany: jest.fn(async () => ({ count: 1 })),
     },
+    // Soru 51-B: kararı veren kişi mali yetki sahibidir; ikinci mali yetkili ayrı bir kişidir.
+    permissionGrant: fakeFinanceGrants({ tenantId: TENANT, manager: opts.actor.id, second: 'second-approver' }),
     user: {
+      findFirst: jest.fn(async ({ where }: { where: { id: string } }) => ({ id: where.id })),
       findUnique: jest.fn(async (args: { where: { id: string } }) => ({
         ...(await people(args)),
         id: opts.actor.id,

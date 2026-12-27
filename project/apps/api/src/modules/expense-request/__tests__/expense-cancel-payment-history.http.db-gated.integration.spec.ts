@@ -13,9 +13,10 @@ import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { ClientSettlementModule } from '../../client-settlement/client-settlement.module';
 import { ClientStatementModule } from '../../client-statement/client-statement.module';
 import { ExpenseRequestModule } from '../expense-request.module';
-import { cleanupRemainingWorld, createRemainingWorld, D, RemainingWorld } from './expense-remaining-world.fixture';
+import { cleanupRemainingWorld, createRemainingWorld, grantWorldFinance, D, RemainingWorld } from './expense-remaining-world.fixture';
 import { correctExpensePayment } from './expense-correction.fixture';
 import { ExpenseRequestService } from '../expense-request.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * Karar 19 (07.11.2026 kararı, OFFICE-EXPENSE-CANCEL-3C-SA01): ödeme görmüş masraf talebi, ödemesinin tamamı geri alınmış olsa da
@@ -52,6 +53,7 @@ describeDb('Karar 19 — ödeme görmüş masraf talebi iptal edilemez (gerçek 
   });
   beforeEach(async () => {
     w = await createRemainingWorld(db);
+    await grantWorldFinance(db, w, w.adminId);
     const lawyer = await db.lawyer.findFirstOrThrow({ where: { tenantId: w.tenantId, userId: w.adminId } });
     await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId: lawyer.id } });
     await db.collectionDisposition.updateMany({ where: { tenantId: w.tenantId }, data: { postedAt: at('2026-10-02T09:00:00Z') } });
@@ -164,6 +166,7 @@ describeDb('Karar 19 — ödeme görmüş masraf talebi iptal edilemez (gerçek 
 
   it('aynı dosyada iki müvekkil: birinin ödeme geçmişi ötekinin talebini etkilemez; iptal öteki müvekkilin ekstresini değiştirmez', async () => {
     const otherClient = (await db.client.create({ data: { tenantId: w.tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Second' } })).id;
+    await grantClientFinance(db, w.tenantId, w.adminId, otherClient);
     await db.caseClient.create({ data: { caseId: w.caseId, clientId: otherClient, role: 'ALACAKLI' } });
     const addRequest = async () => (await db.expenseRequest.create({ data: {
       tenantId: w.tenantId, caseId: w.caseId, clientId: otherClient, createdById: w.adminId, totalAmount: D(500), paidTotal: D(0),

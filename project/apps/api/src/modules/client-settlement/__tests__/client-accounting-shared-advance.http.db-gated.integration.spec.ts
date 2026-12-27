@@ -14,7 +14,7 @@ import { describeAdvanceDb, Row, useAdvanceLimitWorld } from '../../case-balance
  */
 describeAdvanceDb('S41 — ortak dosyada müvekkil carisinin avansı', () => {
   jest.setTimeout(300_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('approval');
 
   const get = async (clientId: string, path: string): Promise<Row> => {
     const res = await t.http.get(t.w.adminId, `/clients/${clientId}/accounting/${path}`);

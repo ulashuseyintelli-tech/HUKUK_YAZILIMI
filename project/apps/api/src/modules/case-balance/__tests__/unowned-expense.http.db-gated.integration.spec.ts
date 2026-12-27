@@ -15,7 +15,7 @@ import { describeAdvanceDb, Row, useAdvanceLimitWorld } from './client-advance-l
  */
 describeAdvanceDb('soru 14 (A) — sahibi bekleyen gider', () => {
   jest.setTimeout(300_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('approval');
   const path = () => `/cases/${t.w.caseId}/unowned-expenses`;
   const table = () => t.db.$queryRaw<Row[]>`SELECT * FROM "UnownedExpense" WHERE "tenantId" = ${t.w.tenantId}`;
   const requests = () => t.db.officeApprovalRequest.findMany({ where: { tenantId: t.w.tenantId, actionCode: 'UNOWNED_EXPENSE_RECORD' } });
@@ -120,7 +120,7 @@ describeAdvanceDb('soru 14 (A) — sahibi bekleyen gider', () => {
       const other = await t.db.case.create({ data: { tenantId: t.w.tenantId, fileNumber: `BASKA-${t.w.tenantId}`, type: (await t.db.case.findUniqueOrThrow({ where: { id: t.w.caseId } })).type, clientId: t.b } as never });
       await detach();
       const partial = await t.secondPartner();
-      await grant(partial, t.a);
+      await t.revokeFinance(partial, t.b);
       const empty = await t.http.get(partial, path());
       expect([empty.status, empty.body.code]).toEqual([403, 'CLIENT_FINANCE_SCOPE_DENIED']);
       expect((await ask({}, partial)).body).toEqual(empty.body);

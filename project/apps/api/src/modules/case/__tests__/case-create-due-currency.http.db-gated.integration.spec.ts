@@ -12,6 +12,8 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { ensureCaseFinanceWriter } from '../../../../test/case-finance-writer-fixture';
 import { createApprovedDue } from '../../../../test/due-create-approval-fixture';
@@ -70,6 +72,7 @@ describeWithDisposableDb('Dosya açılışında alacak kalemi para birimi (HTTP 
   let app: INestApplication;
   let tenantId: string;
   let adminId: string;
+  let clientId: string;
   /** Dosya üyesi avukat: tahsilat kaydı yetkisi dosya üyeliğine bağlıdır (ADMIN rolü tek başına yetmez). */
   let memberLawyer: { userId: string; lawyerId: string };
   const suffix = randomUUID().slice(0, 8);
@@ -108,6 +111,10 @@ describeWithDisposableDb('Dosya açılışında alacak kalemi para birimi (HTTP 
       data: { tenantId, officeId: office.id, userId: lawyerUser.id, name: 'avukat', surname: 'DUECUR', lawyerRank: 'PARTNER' },
     });
     memberLawyer = { userId: lawyerUser.id, lawyerId: lawyer.id };
+    // Açılan her dosya bu müvekkilindir. Dosyayı açan görme iznini taşır; ortak rütbeli avukat mali yetki sahibi olarak onaylar (soru 17-B, 51-B).
+    clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik müvekkil' } })).id;
+    await grantClientFinance(prisma, tenantId, adminId, clientId);
+    await appointFinanceApprovers(prisma, tenantId, memberLawyer.userId, clientId);
   });
 
   beforeEach(() => {
@@ -138,6 +145,7 @@ describeWithDisposableDb('Dosya açılışında alacak kalemi para birimi (HTTP 
         type: 'GENERAL_EXECUTION',
         interestType: 'YASAL',
         startDate: '2026-02-01',
+        creditors: [{ id: clientId, type: 'COMPANY', name: 'Sentetik müvekkil' }],
         ...body,
       },
       userId,

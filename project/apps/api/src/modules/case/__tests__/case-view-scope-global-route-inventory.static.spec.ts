@@ -30,7 +30,7 @@ const EXPECTED_OPEN: Record<string, number> = {};
 const INNER_MARKERS = ["caseService.findAll", "findOneVisible", "assertCaseVisible", "isArtifactVisible", "findOneForActor", "caseRowFilter", "recordCaseVisible", "assertAllClientCasesVisible", "this.caseFilter(", "visibleCaseIds", "isCaseVisible", "caseVisibility("];
 /** `servis-dosyası::yöntem` biçimindeki notta, yöntemin gövdesinde bulunması gereken kapsam çağrılarından en az biri. */
 // `debtorViewScope` (DebtorService) ve `getDebtorsForExport` (ExportImportService) kendi içinde caseRowFilter kullanan ortak süzgeçlerdir (FINAL R04 8-A); davranışları HTTP testiyle ölçülür.
-const SERVICE_SCOPE_CALLS = /requireCaseViewScope\(|caseRowFilter\(|visibleCaseIds\(|assertCaseVisible\(|isCaseVisible\(|viewScopeWhere\(|this\.readAccess\(|maskHiddenCases\(|debtorViewScope\(|getDebtorsForExport\(/;
+const SERVICE_SCOPE_CALLS = /requireCaseViewScope\(|caseRowFilter\(|visibleCaseIds\(|assertCaseVisible\(|isCaseVisible\(|viewScopeWhere\(|this\.readAccess\(|maskHiddenCases\(|debtorViewScope\(|getDebtorsForExport\(|assertStatementVisible\(/;
 const SERVICE_NOTE = /^([\w./-]+\.ts)::(\w+)$/;
 
 const GATE_DECORATOR = /CaseViewScoped\(|ClientTotalViewScoped\(|CaseViewScopedBy\(|CaseViewScopedByObject\(|CaseViewScopeGuard|CaseObjectViewScopeGuard|DebtorCaseViewScoped\(/;
@@ -296,6 +296,9 @@ describe("F02 P3 — bütün-controller dosya görünüm kapsamı rota envanteri
     expect(SERVICE_SCOPE_CALLS.test(serviceMethodBody("debtor/debtor.service.ts", "findOneForActor"))).toBe(true);
     expect(SERVICE_SCOPE_CALLS.test(serviceMethodBody("debtor/communication.service.ts", "getCommunicationHistory"))).toBe(true);
     expect(SERVICE_SCOPE_CALLS.test(serviceMethodBody("debtor/debtor.service.ts", "findOne"))).toBe(false);
+    // Ekstre yazımı kapsamı okumayla ortak yöntemden alır; o yöntem dosya kapsamını gerçekten sorar.
+    expect(serviceMethodBody("client-statement/client-statement.controller.ts", "assertStatementVisible")).toMatch(/isCaseVisible\([^)]*record\.caseId\)/);
+    expect(serviceMethodBody("client-statement/client-statement.controller.ts", "assertStatementVisible")).toMatch(/assertAllClientCasesVisible\([^)]*record\.clientId\)/);
     expect(serviceMethodBody("debtor/debtor.service.ts", "yokBoyleBirYontem")).toBe("");
   });
 });

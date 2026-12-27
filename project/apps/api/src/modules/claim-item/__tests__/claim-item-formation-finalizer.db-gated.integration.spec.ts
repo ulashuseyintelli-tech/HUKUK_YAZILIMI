@@ -6,6 +6,7 @@ import {
 } from '@prisma/client';
 import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { withFinanceRule } from '../../work-scope-permission/__tests__/finance-rule.fixture';
+import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { AuditService } from '../../audit/audit.service';
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest';
@@ -90,10 +91,14 @@ describeWithDisposableDb('RCV-CLAIM-FORM-P02-S08-I03 transactional finalizer', (
         },
       })
     ).id;
+    // Onaylayan büronun mali yetki sahibidir; ikinci mali yetkili ayrı kişidir (soru 51-B).
+    const clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: `Sentetik müvekkil ${suffix}` } })).id;
+    await appointFinanceApprovers(prisma, tenantId, approverUserId, clientId);
     caseId = (
       await prisma.case.create({
         data: {
           tenantId,
+          clientId,
           fileNumber: `I03-${suffix}`,
           type: 'GENERAL_EXECUTION',
         },
@@ -932,6 +937,7 @@ describeWithDisposableDb('RCV-CLAIM-FORM-P02-S08-I03 transactional finalizer', (
     const { intent, source } = await approvedIntent('soru-51');
     await withFinanceRule(prisma, tenantId, requesterUserId, async (rule) => {
       const run = () => finalizer(source).finalize({ tenantId, formationIntentId: intent.id });
+      await rule.dropSecond();
       await expect(run()).rejects.toMatchObject({ response: { code: 'SECOND_FINANCE_APPROVER_MISSING' } });
       expect(await prisma.claimItem.count({ where: { id: executionRefs(intent).claimItemId } })).toBe(0);
       await rule.appointSecond(approverUserId);

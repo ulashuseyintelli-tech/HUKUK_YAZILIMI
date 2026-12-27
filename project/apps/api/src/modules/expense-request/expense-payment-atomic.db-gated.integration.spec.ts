@@ -23,6 +23,7 @@ import { ExpenseNotificationService } from './expense-notification.service';
 import { CpeRequiredGuard } from '../policy-engine/decorators/cpe-required.guard';
 import { CasePolicyEngine } from '../policy-engine/case-policy-engine.service';
 import { approvedExpenseSendFixture } from './__tests__/approved-expense-send.fixture';
+import { grantClientFinance } from '../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Expense payment acceptance requires disposable TEST_DATABASE_URL');
@@ -78,6 +79,7 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
     // F07 K12 / K5: iptal ve avukatın karşıladığı talep ortak / yönetici yetkisi ister.
     await a.lawyer.create({ data: { tenantId, userId, name: 'Synthetic', surname: 'Partner', lawyerRank: 'PARTNER' } });
     clientId = (await a.client.create({ data: { tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Client' } })).id;
+    for (const actor of [userId, 'other-actor']) await grantClientFinance(a, tenantId, actor, clientId); // Soru 17 (B): başka aktör reddi anahtar çakışmasındandır
     caseId = (await a.case.create({ data: { tenantId, type: 'GENERAL_EXECUTION', fileNumber: tenantId, clientId, currency: 'TRY' } })).id;
     await a.caseBalance.create({ data: { tenantId, caseId, balance: 0, currency: 'TRY' } });
     requestId = (await a.expenseRequest.create({ data: { tenantId, caseId, clientId, createdById: userId, totalAmount: 100, currency: 'TRY' } })).id;
@@ -288,7 +290,8 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
       data: { title: 'Synthetic edited title', description: 'Synthetic financial information', caseId: null },
     });
     const [card] = await projectTaskCards(a, tenantId, userId, [detached]);
-    expect(card).toMatchObject({ title: 'Masraf takibi', description: null, reviewApplicable: false, scopeRestricted: true });
+    // Soru 17 (B): dosya bağı silinmiş görevde mali izin aranamaz; görevin masraf için açıldığı da yazılmaz.
+    expect(card).toMatchObject({ title: 'Kapsamı sınırlı görev', description: null, reviewApplicable: false, scopeRestricted: true });
   });
 
   it('manual overdue task records the caller and the payment closes it as a system action', async () => {

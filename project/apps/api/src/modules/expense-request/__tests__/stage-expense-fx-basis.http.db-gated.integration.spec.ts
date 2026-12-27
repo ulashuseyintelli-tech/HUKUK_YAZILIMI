@@ -25,6 +25,8 @@ import { CaseModule } from '../../case/case.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { ExpenseRequestService } from '../expense-request.service';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
+import { ensureDueApprover } from '../../../../test/due-create-approval-fixture';
 
 /**
  * Aşama masraf seti — dövizli dosyada oranlı kalem matrahı, /stage/OPENING yan kapısı ve eşzamanlı açılış isteği.
@@ -146,6 +148,11 @@ describeWithDisposableDb('Aşama masraf seti — dövizli dosyada oranlı kalem 
       data: { tenantId, type: 'COMPANY', companyName: 'SEFX müvekkil', displayName: 'SEFX müvekkil' },
     });
     clientId = client.id;
+    // Soru 17 (B): dosyayı açan müvekkili görür. Soru 51 (B): karma dosya fikstürünün alacak kalemini ikinci kişi onaylar.
+    const approverId = await ensureDueApprover(prisma, tenantId, adminId);
+    for (const actor of [adminId, approverId]) await grantClientFinance(prisma, tenantId, actor, clientId);
+    await appointFinanceManager(prisma, tenantId, adminId);
+    await appointSecondFinanceApprover(prisma, tenantId, approverId);
   });
 
   afterAll(async () => {
@@ -450,6 +457,7 @@ describeWithDisposableDb('Aşama masraf seti — dövizli dosyada oranlı kalem 
       // F07 K12: iptal ortak / yönetici yetkisi ister; bu dünyanın yöneticisinin (ADMIN) avukat kartı yoktur.
       const partner = await prisma.user.create({ data: { tenantId, email: `partner-${suffix}@example.test`, name: 'ortak', surname: 'SEFX', role: 'USER' } });
       await prisma.lawyer.create({ data: { tenantId, userId: partner.id, name: 'ortak', surname: 'SEFX', lawyerRank: 'PARTNER' } });
+      await grantClientFinance(prisma, tenantId, partner.id, clientId);
       const cancelled = await http().post(`/expense-requests/${created.requests[0].id}/cancel`).set('x-test-user-id', partner.id)
         .send({ reason: 'test: açılış seti yeniden oluşturulacak' });
       expect({ status: cancelled.status, newStatus: cancelled.body?.status }).toEqual({ status: 201, newStatus: 'CANCELLED' });

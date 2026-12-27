@@ -15,7 +15,7 @@ import { CaseBalanceModule } from '../../case-balance/case-balance.module';
 import { CaseBalanceService } from '../../case-balance/case-balance.service';
 import { ClientSettlementModule } from '../../client-settlement/client-settlement.module';
 import {
-  cleanupRemainingWorld, createRemainingWorld, createWorldPartner, createWorldUser, RemainingWorld, seedApprovedReimbursement,
+  appointWorldFinanceAuthority, cleanupRemainingWorld, createRemainingWorld, createWorldPartner, createWorldUser, RemainingWorld, seedApprovedReimbursement,
 } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
 import { CaseBalanceService as InterestCaseBalanceService } from '../../interest-engine/orchestration/case-balance.service';
@@ -24,6 +24,7 @@ import { ClientStatementModule } from '../client-statement.module';
 import { buildClientStatementPdfDocument } from '../client-statement-pdf.document';
 import { buildClientStatementRender } from '../client-statement-render.mapper';
 import { ClientStatementService } from '../client-statement.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * FINAL R04 — K2-A (yazımda müvekkil zorunlu + belgeli sahip ataması), K1-B (ortak dosyada toplam faiz yok), K3-A (etkilenen eski
@@ -64,6 +65,8 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
   beforeEach(async () => {
     w = await createRemainingWorld(db);
     partnerId = documentId = undefined;
+    viewers = [];
+    await see(w.adminId);
     const lawyer = await db.lawyer.findFirstOrThrow({ where: { tenantId: w.tenantId, userId: w.adminId } });
     await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId: lawyer.id } });
     await db.collectionDisposition.updateMany({ where: { tenantId: w.tenantId }, data: { postedAt: new Date('2026-10-02T09:00:00Z') } });
@@ -80,8 +83,16 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
 
   const mkClient = async (lastName: string, tenantId = w.tenantId) =>
     (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName } })).id;
+  /** Soru 17-B: yalnız adı verilen kişiler dosyanın müvekkillerinde (sonradan eklenen B dahil) mali izinlidir. */
+  let viewers: string[] = [];
+  const see = async (userId: string) => {
+    await grantClientFinance(db, w.tenantId, userId, w.clientId, ...(await db.caseClient.count({ where: { caseId: w.caseId, clientId: clientB ?? '' } }) ? [clientB] : []));
+    viewers.push(userId);
+    return userId;
+  };
   const addB = async (role = 'ORTAK_ALACAKLI') => {
     clientB = await mkClient('Ortakalacakli');
+    for (const userId of viewers) await grantClientFinance(db, w.tenantId, userId, clientB);
     linkB = (await db.caseClient.create({ data: { caseId: w.caseId, clientId: clientB, role } })).id;
   };
   const write = (path: 'credit' | 'debit' | 'expense-actual', body: Row, key: string | null = randomUUID(), actor = w.adminId) => {
@@ -105,7 +116,8 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
   };
   let partnerId: Promise<string> | undefined;
   let documentId: Promise<string> | undefined;
-  const partner = () => (partnerId ??= createWorldPartner(db, w, 'ortak'));
+  /** Soru 51-B: sahip atamasını onaylayan iki kişi — yönetici mali yetki sahibi, bu ortak ikinci mali yetkili. */
+  const partner = () => (partnerId ??= createWorldPartner(db, w, 'ortak').then((id) => appointWorldFinanceAuthority(db, w, id)).then(see));
   const newEvidence = async (title: string) => (await db.caseDocument.create({ data: { caseId: w.caseId, documentType: 'OTHER', title } })).id;
   const evidence = () => (documentId ??= newEvidence('SENT-EVRAK-1'));
   const requestOwner = async (ledgerId: string, body: Row = {}, actor = w.adminId, caseId = w.caseId) =>
@@ -183,15 +195,19 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
       expect(await closing(clientB)).toBe(0);
     });
 
-    it('dosyaya bağlı müvekkil yoksa bugünkü davranış: satır yazılır, sahip uydurulmaz', async () => {
+    it('dosyaya bağlı müvekkil yoksa avans yazılamaz (soru 17-B: müvekkili bilinmeyen dosya herkese kapalıdır); satır ve sahip kaydı oluşmaz', async () => {
       await db.expenseRequest.deleteMany({ where: { tenantId: w.tenantId } });
       await db.collectionDisposition.deleteMany({ where: { tenantId: w.tenantId } });
       await db.caseClient.deleteMany({ where: { caseId: w.caseId } });
       await db.case.update({ where: { id: w.caseId }, data: { clientId: null } });
-      const res = await write('credit', {});
-      expect(res.status).toBe(201);
-      expect(await owners(res.body.ledgerId)).toEqual([]);
-      expect((await write('credit', { clientId: w.clientId })).body.code).toBe('ADVANCE_CLIENT_INVALID');
+      const before = await money();
+      for (const body of [{}, { clientId: w.clientId }]) {
+        const res = await write('credit', body);
+        expect([res.status, res.body.code]).toEqual([403, 'CLIENT_FINANCE_SCOPE_DENIED']);
+        expect(res.body.message).toContain('önce müvekkil eklenmelidir');
+      }
+      expect(await money()).toEqual(before);
+      expect(await db.$queryRawUnsafe('SELECT "id" FROM "BalanceLedgerOwner" WHERE "tenantId" = $1', w.tenantId)).toEqual([]);
     });
 
     it('K5-A: alacaklı olmayan rolle bağlı müvekkil de sayılır; dosyadan ayrılmış müvekkilin izi de seçim ister', async () => {
@@ -278,7 +294,7 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
       const ledgerId = await legacyRow();
       await addB();
       for (const role of ['ADMIN', 'USER', 'VIEWER'] as const) {
-        expect((await assign(ledgerId, {}, await createWorldUser(db, w, `kisi-${role}`, role))).status).toBe(403);
+        expect((await assign(ledgerId, {}, await see(await createWorldUser(db, w, `kisi-${role}`, role)))).status).toBe(403);
       }
       expect(await owners(ledgerId)).toEqual([]);
       expect((await assign(ledgerId, {}, await partner())).status).toBe(201);
@@ -367,7 +383,7 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
       expect([partnerView.status, partnerView.body.canWrite, partnerView.body.canPostActualExpense]).toEqual([200, true, false]);
       expect((await write('expense-actual', { clientId: clientB }, null, await partner())).status).toBe(403);
       // Sahip atayamayan kişi ortak dosyanın bütün hareketlerini alamaz; seçtiği müvekkilinkileri okur (S41 / K-8).
-      const readerId = await createWorldUser(db, w, 'okur');
+      const readerId = await see(await createWorldUser(db, w, 'okur'));
       const reader = await http.get(readerId, `/cases/${w.caseId}/balance/ownership`);
       expect([reader.status, reader.body.code, reader.body.rows]).toEqual([403, 'ADVANCE_SHARED_CASE', undefined]);
       const own = await http.get(readerId, `/cases/${w.caseId}/balance/ownership?clientId=${w.clientId}`);
@@ -473,13 +489,13 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
     it('yetki ve kapsam: mali yetkisiz 403, başka büro göremez, görünmeyen dosya listeye girmez ve eksik olduğu söylenir', async () => {
       await oldStatement(w.caseId, w.clientId);
       await addB();
-      const member = await createWorldUser(db, w, 'uye');
+      const member = await see(await createWorldUser(db, w, 'uye'));
       const refused = await http.get(member, path);
       expect([refused.status, refused.body.code]).toEqual([403, 'STATEMENT_REVIEW_FORBIDDEN']);
       expect(refused.body.message).toMatch(/ekstre.*liste/i);
       expect(refused.body.message).not.toMatch(/avans|yazım/i);
       // Ekran bağlantıyı bu cevaba göre gösterir; liste yetkisiyle aynı kuraldır, veri taşımaz.
-      for (const [actor, allowed] of [[w.adminId, true], [member, false], [await createWorldUser(db, w, 'izleyici', 'VIEWER'), false]] as const) {
+      for (const [actor, allowed] of [[w.adminId, true], [member, false], [await see(await createWorldUser(db, w, 'izleyici', 'VIEWER')), false]] as const) {
         const access = await http.get(actor, '/client-statements/review/access');
         expect([access.status, access.body]).toEqual([200, { allowed }]);
       }
@@ -658,6 +674,7 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
 
     it('eskiden alacaklısız kesinleşmiş mahsup satırı belgeli atanabilir', async () => {
       const id = await seedApprovedReimbursement(db, w, 100, 250);
+      await partner(); // soru 51-B: ikinci mali yetkili yokken dağıtım kesinleşmez
       expect((await http.post(w.adminId, `/collection-dispositions/${id}/post`, {})).status).toBe(201);
       await addB();
       await db.collectionDisposition.update({ where: { id }, data: { beneficiaryScope: 'CASE_CREDITOR_CLUSTER', caseClientId: null, postedAt: OCT_10 } });

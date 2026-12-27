@@ -66,6 +66,7 @@ import {
 } from '../../client-financial-disclosure/client-financial-disclosure-approval.contract';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
 import { syntheticTckn } from './synthetic-tckn.fixture';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 
 const TENANT = 'tenant-A';
 const REQUESTER = 'u-req';
@@ -103,6 +104,17 @@ const ACTORS: Record<string, ActorRow> = {
 /** Her aktör AYRI ve kanıtlı bir kişidir (B03-b: kişisi kanıtsız tarafın talebi karara kapalıdır). */
 const tcknOf = (actor: ActorRow) => syntheticTckn(Object.values(ACTORS).indexOf(actor));
 
+const CLIENT = 'client-1';
+/**
+ * Soru 17-B: bütün aktörlerin dosyanın tek müvekkilinde mali görme izni vardır; ölçülen ret VIEWER sınırından, rütbeden ya da öz-onaydan gelir.
+ * Soru 51-B: mali onayı yalnız iki kişi verebilir; vaka ikinci mali yetkiliyi adıyla belirler.
+ */
+const financeGrants = (second: string) => fakeFinanceGrants({
+  tenantId: TENANT, views: Object.fromEntries(Object.values(ACTORS).map((actor) => [actor.id, [CLIENT]])), manager: ACTORS.manager.id, second: ACTORS[second].id,
+});
+/** Tek dosya, tek müvekkil: mali süzgeç yalnız bu müvekkilin izni varsa eşleşir. */
+const financeMatches = (filter: unknown) => !JSON.stringify(filter ?? '').includes('caseClients') || JSON.stringify(filter).includes(CLIENT);
+
 /** TEST-ONLY JWT yerine geçen guard: `x-test-actor` başlığı → `request.user`. */
 @Injectable()
 class TestActorGuard implements CanActivate {
@@ -127,7 +139,7 @@ const matches = (row: Row, where: Row): boolean =>
   });
 
 const pendingRequest = (id: string, actionCode: string, over: Row = {}): Row => {
-  const savedIntent = { kind: actionCode, ref: id };
+  const savedIntent = { kind: actionCode, ref: id, caseId: 'case-1' };
   return {
     id,
     tenantId: TENANT,
@@ -234,6 +246,7 @@ const DISPOSITION = {
 const fakePrisma: any = {
   user: {
     findMany: jest.fn().mockResolvedValue([]),
+    findFirst: jest.fn(async ({ where }: { where: { id: string } }) => (Object.values(ACTORS).some((a) => a.id === where.id) ? { id: where.id } : null)),
     findUnique: jest.fn(async ({ where }: { where: { id: string } }) => {
       const actor = Object.values(ACTORS).find((a) => a.id === where.id);
       if (!actor) return null;
@@ -251,6 +264,8 @@ const fakePrisma: any = {
   // B1: F01 hedef ofisi verilmezse tenant'ın tek ofisi (Office.tenantId @unique) okunur.
   office: { findUnique: jest.fn(async () => ({ id: 'office-A' })) },
   approvalDelegation: { findMany: jest.fn().mockResolvedValue([]) },
+  permissionGrant: financeGrants('partner'),
+  case: { count: jest.fn(async ({ where }: { where: Row }) => (financeMatches(where) ? 1 : 0)) },
   officeApprovalRequest: {
     findUnique: jest.fn(async ({ where }: { where: { id: string } }) =>
       db.requests.has(where.id) ? { ...db.requests.get(where.id) } : null,
@@ -272,13 +287,16 @@ const fakePrisma: any = {
   },
   collectionDisposition: {
     findFirst: jest.fn(async () => ({ ...DISPOSITION })),
+    findMany: jest.fn(async () => [{ ...DISPOSITION }]),
     updateMany: jest.fn(async () => ({ count: 1 })),
   },
   clientFinancialDisclosureVersion: {
-    findFirst: jest.fn(async ({ where }: { where: Row }) => {
-      const row = [...db.versions.values()].find((v) => matches(v, where));
+    findFirst: jest.fn(async ({ where: { disclosure, ...where } }: { where: Row }) => {
+      const row = financeMatches(disclosure) ? [...db.versions.values()].find((v) => matches(v, where)) : undefined;
       return row ? { ...row } : null;
     }),
+    findMany: jest.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
+      [...db.versions.values()].filter((v) => where.id.in.includes(v.id)).map((v) => ({ id: v.id, disclosure: { caseId: 'case-1' } }))),
     updateMany: jest.fn(async ({ where, data }: { where: Row; data: Row }) => {
       const hit = [...db.versions.values()].filter((v) => matches(v, where));
       hit.forEach((v) => Object.assign(v, data));
@@ -326,8 +344,8 @@ function seed(sealed: { notificationContent: string; notificationContentHash: st
   db.versions.clear();
   for (const r of [
     pendingRequest('oar-generic', 'CHANGE_STATUS'),
-    pendingRequest('oar-payout', 'CLIENT_PAYOUT_POST', { targetType: 'ClientPayoutRequest', targetRef: 'payout-1' }),
-    pendingRequest('oar-disp', 'COLLECTION_DISPOSITION_POST', { targetType: 'CollectionDisposition', targetRef: 'disp-1' }),
+    pendingRequest('oar-payout', 'CLIENT_PAYOUT_POST', { targetType: 'CLIENT_PAYOUT_REQUEST', targetRef: 'payout-1' }),
+    pendingRequest('oar-disp', 'COLLECTION_DISPOSITION_POST', { targetType: 'COLLECTION_DISPOSITION', targetRef: 'disp-1' }),
     fdRequest('oar-fd-generic', 'fdv-generic'),
     fdRequest(FD_REQ_OFFICE, VERSION_OFFICE),
     fdRequest(FD_REQ_DONE, VERSION_CONTENT, {
@@ -338,6 +356,7 @@ function seed(sealed: { notificationContent: string; notificationContentHash: st
   ]) {
     db.requests.set(r.id, r);
   }
+  db.versions.set('fdv-generic', fdVersion('fdv-generic', { officeApprovalRequestId: 'oar-fd-generic' })); // talebin dosyası sürümünden bulunur
   db.versions.set(VERSION_OFFICE, fdVersion(VERSION_OFFICE, { officeApprovalRequestId: FD_REQ_OFFICE }));
   db.versions.set(
     VERSION_CONTENT,
@@ -447,6 +466,7 @@ describe('VIEWER ONAY KARARI SINIRI — gerçek HTTP giriş yolları', () => {
   beforeEach(() => {
     seed(sealed);
     jest.clearAllMocks();
+    fakePrisma.permissionGrant = financeGrants('partner');
   });
 
   const post = (path: string, actor: string, body: object) =>
@@ -740,6 +760,7 @@ describe('VIEWER ONAY KARARI SINIRI — gerçek HTTP giriş yolları', () => {
     );
 
     it('delegate (USER; talep sahibinden ve ofis onaylayıcısından farklı) → 201 CONTENT_APPROVED (değişmedi)', async () => {
+      fakePrisma.permissionGrant = financeGrants('delegate');
       const res = await post(path, 'delegate', {});
       expect(res.status).toBe(201);
       expect(res.body).toMatchObject({ status: 'CONTENT_APPROVED', replayed: false });
@@ -778,6 +799,7 @@ describe('CLIENT_PAYOUT_POST: değiştirerek onay kapalı — gerçek alan eşle
   beforeEach(async () => {
     seed(await produceSealedContent());
     jest.clearAllMocks();
+    fakePrisma.permissionGrant = financeGrants('partner');
     // Gerçek veritabanındaki gibi: transaction içinde fırlayan hata kayıt değişikliklerini GERİ ALIR.
     fakePrisma.$transaction = jest.fn(async (fn: (tx: unknown) => unknown) => {
       const snapshot = new Map([...db.requests].map(([id, row]) => [id, { ...row }]));

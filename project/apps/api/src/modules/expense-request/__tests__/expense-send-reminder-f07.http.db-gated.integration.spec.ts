@@ -24,6 +24,7 @@ import { ExpenseGateService } from '../expense-gate.service';
 import { ExpenseViewService } from '../expense-view.service';
 import { ExpenseCalculatorService } from '../expense-calculator.service';
 import { ClientSettlementReadService } from '../../client-settlement/client-settlement-read.service';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('F07 R03 PR-3 send / reminder result requires disposable TEST_DATABASE_URL');
@@ -131,6 +132,11 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
     await account('ADMIN', 'ADMIN');
     await account('FOREIGN', 'USER', '40000000082', 'PARTNER', otherTenantId);
     clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', displayName: 'Synthetic client', email: 'recipient@example.test' } })).id;
+    // Soru 17 (B): hesaplar müvekkili görür; ret yalnız dosya bağı, rol ya da büro kuralındandır. Soru 51 (B): onayı APPROVER verir.
+    for (const key of ['REQUESTER', 'APPROVER', 'UNRELATED', 'ADMIN']) await grantClientFinance(db, tenantId, ids[key], clientId);
+    await grantClientFinance(db, otherTenantId, ids.FOREIGN, clientId);
+    await appointFinanceManager(db, tenantId, ids.APPROVER);
+    await appointSecondFinanceApprover(db, tenantId, ids.REQUESTER);
     caseId = (await db.case.create({ data: { tenantId, fileNumber: `f07p3-${suffix}`, type: 'GENERAL_EXECUTION', clientId } })).id;
     await db.caseClient.create({ data: { caseId, clientId } });
     for (const key of ['REQUESTER', 'APPROVER']) {

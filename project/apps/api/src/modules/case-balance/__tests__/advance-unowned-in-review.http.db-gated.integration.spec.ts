@@ -13,7 +13,7 @@ import { describeAdvanceDb, useAdvanceLimitWorld } from './client-advance-limit.
  */
 describeAdvanceDb('Eski 20 — sahibi belirsiz açığın gösterimi', () => {
   jest.setTimeout(300_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('approval');
   const list = async () => {
     const res = await t.http.get(t.w.adminId, `/cases/${t.w.caseId}/balance/ownership`);
     expect(res.status).toBe(200);

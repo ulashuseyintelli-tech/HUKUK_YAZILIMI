@@ -12,7 +12,7 @@ import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { AccountingJournalWriterService } from '../../accounting-journal';
 import { CaseBalanceService } from '../../case-balance/case-balance.service';
 import {
-  cleanupRemainingWorld, createRemainingWorld, D, offsetDto, RemainingWorld, remainingFootprint,
+  cleanupRemainingWorld, createRemainingWorld, D, grantWorldFinance, offsetDto, RemainingWorld, remainingFootprint,
 } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestService } from '../../expense-request/expense-request.service';
 import { ClientSettlementModule } from '../client-settlement.module';
@@ -45,6 +45,7 @@ describeDb('Mahsubun masraf ayağı kuralları (gerçek HTTP + tek kullanımlık
   });
   beforeEach(async () => {
     w = await createRemainingWorld(db);
+    await grantWorldFinance(db, w, w.adminId); // soru 17-B: mahsubu yapan kişi müvekkilin mali iznini taşır
   });
   afterEach(async () => {
     await cleanupRemainingWorld(db, w);
@@ -173,13 +174,13 @@ describeDb('Mahsubun masraf ayağı kuralları (gerçek HTTP + tek kullanımlık
       expect((await trace()).offsets.sort()).toEqual(['APPLY:400.00', 'REVERSAL:400.00']);
     });
 
-    it('büro ayrımı: başka büronun yöneticisi bu talebin onay durumunu öğrenemez (bugünkü 400 yanıtı, onay kodu yok) ve satır yazılmaz', async () => {
+    it('büro ayrımı: başka büronun yöneticisi bu talebin onay durumunu öğrenemez (mali izin reddi, onay kodu yok) ve satır yazılmaz', async () => {
       await setRequest({ expenseApprovalStatus: 'PENDING_APPROVAL' });
       await db.lawyer.create({ data: { tenantId: w.foreignTenantId, name: 'Synthetic', surname: 'Foreign', lawyerRank: 'PARTNER', userId: w.foreignAdminId } });
       const before = await trace();
       try {
         for (const res of [await preview(400, w.foreignAdminId), await apply(400, 'yabanci', w.foreignAdminId)]) {
-          expect(res.status).toBe(400);
+          expect([res.status, res.body.code]).toEqual([403, 'CLIENT_FINANCE_SCOPE_DENIED']); // soru 17-B: müvekkil onun izinlerinde yoktur
           expect(JSON.stringify(res.body)).not.toContain('OFFSET_EXPENSE');
         }
         expect(await trace()).toEqual(before);

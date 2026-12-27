@@ -7,6 +7,7 @@ import { OfficeApprovalExecutionStatus, OfficeApprovalStatus, PrismaClient } fro
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { approvedDueIdOf } from '../../../../test/due-create-approval-fixture';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
@@ -147,8 +148,13 @@ describeWithDisposableDb('Due ekleme iki kişi onayına tabidir — HTTP + gerç
     tenantIds.add(otherTenant.id);
     const yabanci = await prisma.user.create({ data: { tenantId: otherTenant.id, email: `dc-yabanci-${suffix}@example.test`, name: 'Sentetik', surname: 'Yabanci', role: 'ADMIN' } });
 
+    // Müvekkilin mali iznini büronun ölçülen kişileri taşır (soru 17-B). İki onaycı mali yetki sahibi ve ikinci mali yetkilidir (soru 51-B).
+    const clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: `Sentetik müvekkil ${suffix}` } })).id;
+    for (const { userId } of [yetkili, onayci, ikinciOnayci, izinsiz, atanmamis, izleyici]) await grantClientFinance(prisma, tenantId, userId, clientId);
+    await appointFinanceManager(prisma, tenantId, onayci.userId);
+    await appointSecondFinanceApprover(prisma, tenantId, ikinciOnayci.userId);
     const legalCase = await prisma.case.create({
-      data: { tenantId, fileNumber: `DC-${label}-${suffix}`, type: 'GENERAL_EXECUTION', currency: 'TRY', caseDate: new Date('2025-06-01T00:00:00.000Z') } as never,
+      data: { tenantId, fileNumber: `DC-${label}-${suffix}`, clientId, type: 'GENERAL_EXECUTION', currency: 'TRY', caseDate: new Date('2025-06-01T00:00:00.000Z') } as never,
     });
     await prisma.caseLawyer.create({ data: { caseId: legalCase.id, lawyerId: onayci.lawyerId, role: 'RESPONSIBLE', isResponsible: true } });
     await prisma.caseLawyer.create({ data: { caseId: legalCase.id, lawyerId: yetkili.lawyerId, role: 'ASSIGNED', casePermissions: { canEditFinance: true } } });

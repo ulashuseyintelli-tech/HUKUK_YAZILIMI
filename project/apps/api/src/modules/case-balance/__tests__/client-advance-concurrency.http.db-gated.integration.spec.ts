@@ -35,7 +35,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', () => {
   jest.setTimeout(600_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('approval');
 
   const reply = async (send: Send): Promise<Reply> => {
     const { status, body } = await send();

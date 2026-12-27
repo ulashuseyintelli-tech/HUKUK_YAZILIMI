@@ -28,6 +28,7 @@ import { ClientStatementPrismaDeliveryLedgerAdapter } from '../client-statement-
 import { ClientStatementNotificationDeliveryAdapter } from '../client-statement-notification-delivery.adapter';
 import { ClientStatementPdfService } from '../client-statement-pdf.service';
 import { resolvePreviousMonthPeriod } from '../client-statement-monthly-period';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * YR-4b (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak) — ekstrede tahsilatın anapara / faiz ayrımı ana faiz motoruyla doğrulanır;
@@ -129,7 +130,11 @@ describeDb('YR-4b — ekstrede tahsilatın anapara / faiz ayrımı doğrulanır'
     await db.caseLawyer.create({ data: { caseId, lawyerId } });
     return { caseId, caseClientId };
   };
-  const newClient = () => createClient(db, tenant.tenantId, `yr4b-${suffix}-${++seq}`, `yr4b-${suffix}-${seq}@example.test`);
+  const newClient = async () => {
+    const clientId = await createClient(db, tenant.tenantId, `yr4b-${suffix}-${++seq}`, `yr4b-${suffix}-${seq}@example.test`);
+    await grantClientFinance(db, tenant.tenantId, tenant.userId, clientId); // soru 17-B: ekstreyi yöneten kişi bu müvekkilde mali izinlidir
+    return clientId;
+  };
   const claim = (caseId: string, type: string, amount: number, extra: Record<string, unknown> = {}) => seedClaimItem(db, { tenantId: tenant.tenantId, caseId }, type, amount, extra);
   const allocate = async (collectionId: string, split: Split) => {
     const { caseId, date, amount } = await db.collection.findUniqueOrThrow({ where: { id: collectionId } });

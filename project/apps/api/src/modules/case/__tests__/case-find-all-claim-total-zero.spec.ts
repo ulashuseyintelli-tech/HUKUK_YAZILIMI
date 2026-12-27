@@ -1,4 +1,6 @@
 import { CaseService } from '../case.service';
+import { CaseViewScopeService } from '../case-view-scope.service';
+import { withCaseFinance } from '../../../common/__tests__/case-order-prisma.mock';
 
 const stub = {} as any;
 
@@ -16,6 +18,14 @@ function caseRecord() {
   };
 }
 
+/** Liste servisi; tahsilat toplamı müvekkil mali izni ister (soru 61-A), izinli tek kişi `viewer`'dır. */
+const listService = (prisma: any): CaseService => {
+  withCaseFinance(prisma, { tenantId: 't1', viewers: ['viewer'] });
+  const service: any = new CaseService(prisma, stub, stub, stub, stub, stub, stub, stub, stub, stub);
+  service.caseViewScopeService = new CaseViewScopeService(prisma);
+  return service;
+};
+
 describe('CaseService.findAll ClaimItem total authority', () => {
   it('keeps demanded total zero when ClaimItems exist', async () => {
     const prisma: any = {
@@ -29,7 +39,7 @@ describe('CaseService.findAll ClaimItem total authority', () => {
         aggregate: jest.fn().mockResolvedValue({ _sum: { demandedAmount: 0 }, _count: 1 }),
       },
     };
-    const service = new CaseService(prisma, stub, stub, stub, stub, stub, stub, stub, stub, stub);
+    const service = listService(prisma);
 
     const result = await service.findAll('t1');
 
@@ -53,7 +63,7 @@ describe('CaseService.findAll ClaimItem total authority', () => {
         aggregate: jest.fn().mockResolvedValue({ _sum: { demandedAmount: null }, _count: 0 }),
       },
     };
-    const service = new CaseService(prisma, stub, stub, stub, stub, stub, stub, stub, stub, stub);
+    const service = listService(prisma);
 
     const result = await service.findAll('t1');
 
@@ -72,11 +82,12 @@ describe('CaseService.findAll ClaimItem total authority', () => {
         aggregate: jest.fn().mockResolvedValue({ _sum: { demandedAmount: 1000 }, _count: 1 }),
       },
     };
-    const service = new CaseService(prisma, stub, stub, stub, stub, stub, stub, stub, stub, stub);
+    const service = listService(prisma);
 
-    const result = await service.findAll('t1');
+    const result = await service.findAll('t1', {}, 'viewer');
 
     expect(result.data[0].totalCollected).toBe(500);
+    expect((await service.findAll('t1', {}, 'izinsiz')).data[0].totalCollected).toBeNull(); // soru 61-A
     expect(prisma.collection.aggregate).toHaveBeenCalledWith({
       where: {
         caseId: 'case-1',

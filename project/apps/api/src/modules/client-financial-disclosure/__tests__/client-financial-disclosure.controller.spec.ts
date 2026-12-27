@@ -16,10 +16,16 @@ import {
   CloseClientFinancialDisclosureSendDto,
   RequestDisclosureContentApprovalDto,
 } from '../dto/client-financial-disclosure.dto';
+import { financeCaseWhere } from '../../work-scope-permission/client-finance-scope';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 
 const TENANT_ID = 'tenant-1';
 const ACTOR_ID = 'user-1';
 const VERSION_ID = 'version-1';
+
+/** Owner kararı 27.12.2026, soru 17-B: her okuma ve yazım, dosya görünüm süzgecine EK olarak aktörün mali izinli müvekkillerini taşır. */
+const financeFilter = (caseFilter: object = {}) => ({ AND: [caseFilter, { tenantId: TENANT_ID, AND: [financeCaseWhere(['client-1'])] }] });
+const caseFilter = financeFilter();
 
 function buildController(caseViewScope?: { caseRowFilter: jest.Mock }) {
   const writer = { createCorrectionVersion: jest.fn().mockResolvedValue({
@@ -65,6 +71,7 @@ function buildController(caseViewScope?: { caseRowFilter: jest.Mock }) {
       office as any,
       caseViewScope as any,
       writer as any,
+      { permissionGrant: fakeFinanceGrants({ tenantId: TENANT_ID, views: { [ACTOR_ID]: ['client-1'] } }) } as any,
     ),
     approval,
     publication,
@@ -104,7 +111,7 @@ describe('CODEX-CLIENT-X2-B05 — Financial Disclosure HTTP adapter', () => {
     const { controller, writer } = buildController();
     const result = await controller.createCorrection(TENANT_ID, ACTOR_ID, 'client-1', VERSION_ID, { correctionReason: 'Düzeltme' });
     expect(writer.createCorrectionVersion).toHaveBeenCalledWith({ tenantId: TENANT_ID, actorUserId: ACTOR_ID,
-      clientId: 'client-1', disclosureVersionId: VERSION_ID, correctionReason: 'Düzeltme', caseFilter: undefined });
+      clientId: 'client-1', disclosureVersionId: VERSION_ID, correctionReason: 'Düzeltme', caseFilter });
     expect(result).toEqual({ disclosureId: 'root-1', disclosureVersionId: 'version-2', version: 2, status: 'DRAFT', replayed: false });
   });
 
@@ -138,6 +145,7 @@ describe('CODEX-CLIENT-X2-B05 — Financial Disclosure HTTP adapter', () => {
       tenantId: TENANT_ID,
       actorUserId: ACTOR_ID,
       clientId: 'client-1',
+      caseFilter,
     };
     expect(office.getList).toHaveBeenCalledWith({ ...scope, caseId: 'case-1' });
     expect(office.getPreparationSources).toHaveBeenCalledWith({ ...scope, caseId: 'case-1' });
@@ -154,7 +162,7 @@ describe('CODEX-CLIENT-X2-B05 — Financial Disclosure HTTP adapter', () => {
     const { controller, office } = buildController();
     await controller.getOfficeRecipientSelection(TENANT_ID, ACTOR_ID, 'client-scope', VERSION_ID);
     expect(office.getRecipientSelection).toHaveBeenCalledWith(
-      { tenantId: TENANT_ID, actorUserId: ACTOR_ID, clientId: 'client-scope' }, VERSION_ID,
+      { tenantId: TENANT_ID, actorUserId: ACTOR_ID, clientId: 'client-scope', caseFilter }, VERSION_ID,
     );
     expect(Reflect.getMetadata(PATH_METADATA, controller.getOfficeRecipientSelection))
       .toBe('office/clients/:clientId/versions/:disclosureVersionId/recipients');
@@ -177,12 +185,14 @@ describe('CODEX-CLIENT-X2-B05 — Financial Disclosure HTTP adapter', () => {
       tenantId: TENANT_ID,
       disclosureVersionId: VERSION_ID,
       requesterUserId: ACTOR_ID,
+      caseFilter,
     });
     expect(approval.completeOfficeApproval).toHaveBeenCalledWith({
       tenantId: TENANT_ID,
       disclosureVersionId: VERSION_ID,
       approvalRequestId: 'approval-1',
       approverUserId: ACTOR_ID,
+      caseFilter,
     });
     expect(approval.requestContentApproval).toHaveBeenCalledWith({
       tenantId: TENANT_ID,
@@ -190,11 +200,13 @@ describe('CODEX-CLIENT-X2-B05 — Financial Disclosure HTTP adapter', () => {
       requesterUserId: ACTOR_ID,
       approvedRecipientEmail: 'client@example.test',
       approvedRecipientPortalUserId: 'portal-1',
+      caseFilter,
     });
     expect(approval.completeContentApproval).toHaveBeenCalledWith({
       tenantId: TENANT_ID,
       disclosureVersionId: VERSION_ID,
       contentApproverUserId: ACTOR_ID,
+      caseFilter,
     });
   });
 
@@ -216,6 +228,7 @@ describe('CODEX-CLIENT-X2-B05 — Financial Disclosure HTTP adapter', () => {
       tenantId: TENANT_ID,
       disclosureVersionId: VERSION_ID,
       actorUserId: ACTOR_ID,
+      caseFilter,
     };
     expect(publication.beginSend).toHaveBeenCalledWith(scope);
     expect(publication.dispatchAndPublish).toHaveBeenCalledWith(scope);
@@ -233,6 +246,7 @@ describe('CODEX-CLIENT-X2-B05 — Financial Disclosure HTTP adapter', () => {
       tenantId: TENANT_ID,
       disclosureVersionId: VERSION_ID,
       actorUserId: ACTOR_ID,
+      caseFilter,
     };
     expect(publication.retrySend).toHaveBeenCalledWith(scope);
     expect(publication.dispatchAndPublish).toHaveBeenCalledWith(scope);
@@ -256,6 +270,7 @@ describe('CODEX-CLIENT-X2-B05 — Financial Disclosure HTTP adapter', () => {
       disclosureVersionId: VERSION_ID,
       actorUserId: ACTOR_ID,
       correctionReason: 'Corrected statement',
+      caseFilter,
     });
     expect(publication.supersedePublishedVersion).toHaveBeenCalledWith({
       tenantId: TENANT_ID,
@@ -263,6 +278,7 @@ describe('CODEX-CLIENT-X2-B05 — Financial Disclosure HTTP adapter', () => {
       supersedingVersionId: 'version-2',
       actorUserId: ACTOR_ID,
       correctionReason: 'Replacement statement',
+      caseFilter,
     });
   });
 
@@ -325,7 +341,7 @@ describe('CODEX-CLIENT-X2-B05 — Financial Disclosure HTTP adapter', () => {
     const { controller, publication } = buildController();
     const result = await controller.cancel(TENANT_ID, ACTOR_ID, VERSION_ID, { reason: 'Vazgeçildi', expectedStatus: 'OFFICE_APPROVED' });
     expect(publication.cancelUnsentVersion).toHaveBeenCalledWith({
-      tenantId: TENANT_ID, disclosureVersionId: VERSION_ID, actorUserId: ACTOR_ID, reason: 'Vazgeçildi', expectedStatus: 'OFFICE_APPROVED',
+      tenantId: TENANT_ID, disclosureVersionId: VERSION_ID, actorUserId: ACTOR_ID, reason: 'Vazgeçildi', expectedStatus: 'OFFICE_APPROVED', caseFilter,
     });
     expect(result).toEqual({ status: 'CANCELLED' });
   });
@@ -363,7 +379,7 @@ describe('CODEX-CLIENT-X2-B05 — Financial Disclosure HTTP adapter', () => {
     process.env[CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG] = 'false';
     const result = await controller.closeSend(TENANT_ID, ACTOR_ID, VERSION_ID, { reason: 'Yanıt alınamadı', expectedStatus: 'SEND_FAILED' });
     expect(publication.closeClaimedSend).toHaveBeenCalledWith({
-      tenantId: TENANT_ID, disclosureVersionId: VERSION_ID, actorUserId: ACTOR_ID, reason: 'Yanıt alınamadı', expectedStatus: 'SEND_FAILED',
+      tenantId: TENANT_ID, disclosureVersionId: VERSION_ID, actorUserId: ACTOR_ID, reason: 'Yanıt alınamadı', expectedStatus: 'SEND_FAILED', caseFilter,
     });
     expect(result).toEqual({ status: 'CANCELLED', mayHaveReachedClient: true });
     for (const send of [publication.beginSend, publication.retrySend, publication.dispatchAndPublish]) expect(send).not.toHaveBeenCalled();
@@ -391,7 +407,7 @@ describe('CODEX-CLIENT-X2-B05 — Financial Disclosure HTTP adapter', () => {
     const { controller, writer } = buildController();
     const result = await controller.createReissue(TENANT_ID, ACTOR_ID, 'client-1', VERSION_ID);
     expect(writer.createReissueVersion).toHaveBeenCalledWith({
-      tenantId: TENANT_ID, actorUserId: ACTOR_ID, clientId: 'client-1', disclosureVersionId: VERSION_ID, caseFilter: undefined,
+      tenantId: TENANT_ID, actorUserId: ACTOR_ID, clientId: 'client-1', disclosureVersionId: VERSION_ID, caseFilter,
     });
     expect(result).toEqual({ disclosureId: 'root-1', disclosureVersionId: 'version-3', version: 3, status: 'DRAFT', replayed: false });
 
@@ -433,7 +449,7 @@ describe('CODEX-CLIENT-X2-B05 — Financial Disclosure HTTP adapter', () => {
       expect(scope.caseRowFilter).toHaveBeenCalledWith(TENANT_ID, ACTOR_ID);
       for (const target of targets(built)) {
         expect(target).toHaveBeenCalledTimes(1);
-        expect(target).toHaveBeenCalledWith(expect.objectContaining({ tenantId: TENANT_ID, caseFilter: FILTER }));
+        expect(target).toHaveBeenCalledWith(expect.objectContaining({ tenantId: TENANT_ID, caseFilter: financeFilter(FILTER) }));
       }
     });
 
@@ -443,11 +459,11 @@ describe('CODEX-CLIENT-X2-B05 — Financial Disclosure HTTP adapter', () => {
       for (const target of targets(built)) expect(target).not.toHaveBeenCalled();
     });
 
-    it.each(WRITES)('%s: kapsam bayrağı kapalıyken süzgeç taşınmaz (bugünkü davranış)', async (_name, run, targets) => {
+    it.each(WRITES)('%s: kapsam bayrağı kapalıyken yalnız müvekkil mali izin süzgeci taşınır (soru 17-B)', async (_name, run, targets) => {
       process.env[CASE_VIEW_SCOPE_FLAG] = 'false';
       const built = buildController();
       await run(built.controller);
-      for (const target of targets(built)) expect(target.mock.calls[0][0].caseFilter).toBeUndefined();
+      for (const target of targets(built)) expect(target.mock.calls[0][0].caseFilter).toEqual(caseFilter);
     });
   });
 

@@ -7,7 +7,7 @@
  * Semantik DEĞİŞMEDİ: allowedFlags aynı, caseStatus yan-kapısı aynı şekilde 400.
  */
 import { CaseService } from '../case.service';
-import { withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
+import { withCaseFinance, withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
 
 function setup(existing: Record<string, any> = {}) {
   const stub = {} as any;
@@ -24,11 +24,12 @@ function setup(existing: Record<string, any> = {}) {
   }));
   (service as any).validateCaseFkOwnership = jest.fn(async () => undefined);
   (service as any).auditService = { log: auditLog, logInTransaction: jest.fn(async () => undefined) };
-  (service as any).prisma = withCaseOrderTransaction({
+  // Arşivleme bütün müvekkillerin mali iznini ister (soru 61-A): yalnız u-1 izinlidir.
+  (service as any).prisma = withCaseFinance(withCaseOrderTransaction({
     // soru 19-A: alacak kalemi ve bekletme yok → işlemiş faiz sorusu doğmaz
     collectionAllocationHold: { findMany: jest.fn(async () => []) }, claimItem: { count: jest.fn(async () => 0) },
     case: { update: caseUpdate },
-  });
+  }), { tenantId: 'tenant-1', viewers: ['u-1'] });
 
   return { service, caseUpdate, auditLog };
 }
@@ -93,8 +94,18 @@ describe('CS2 CaseService.patchFlags() — actor + audit', () => {
   it('actor verilmezse (geriye-uyumlu iç çağrı) audit yine yazılır, userId undefined', async () => {
     const { service, auditLog } = setup();
 
-    await service.patchFlags('tenant-1', 'case-1', { isArchived: true } as any);
+    await service.patchFlags('tenant-1', 'case-1', { notes: 'yeni not' } as any);
 
     expect((auditLog.mock.calls[0][0] as any).userId).toBeUndefined();
+  });
+
+  it.each([['actor yok', undefined], ['mali izni olmayan kişi', { userId: 'u-2' }]] as const)('soru 61-A: %s onaysız dosyayı arşivleyemez; yazma ve audit yok', async (_label, actor) => {
+    const { service, caseUpdate, auditLog } = setup();
+
+    await expect(service.patchFlags('tenant-1', 'case-1', { isArchived: true } as any, actor)).rejects.toMatchObject({
+      response: { code: 'CASE_CLOSE_FINANCE_SCOPE_REVIEW' },
+    });
+    expect(caseUpdate).not.toHaveBeenCalled();
+    expect(auditLog).not.toHaveBeenCalled();
   });
 });

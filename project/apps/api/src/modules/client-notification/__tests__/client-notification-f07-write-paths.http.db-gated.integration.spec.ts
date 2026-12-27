@@ -19,6 +19,7 @@ import { ClientNotificationController } from '../client-notification.controller'
 import { ClientNotificationService } from '../client-notification.service';
 import { NotificationDispatchController } from '../notification-dispatch.controller';
 import { NotificationDispatcherService } from '../notification-dispatcher.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * F07 R03 PR-7 — şablonun ikinci yazım yolu + ekstre şablonunun genel yeniden gönderimi.
@@ -97,6 +98,8 @@ dbDescribe('F07 PR-7 — şablon ikinci yazım yolu ve ekstre resend kapısı (H
     caseId = (await db.case.create({ data: { tenantId, fileNumber: `f07p7-${suffix}`, type: 'GENERAL_EXECUTION', clientId } })).id;
     await db.caseClient.create({ data: { caseId, clientId } });
     await db.caseLawyer.create({ data: { caseId, lawyerId: lawyer.id } });
+    // Soru 17-B: şablonla yeniden gönderim müvekkilin mali iznini ister; kapsam dışı müvekkile izin verilmez.
+    await grantClientFinance(db, tenantId, actorId, clientId);
 
     const prisma = db as unknown as PrismaService;
     const audit = new AuditService(prisma);

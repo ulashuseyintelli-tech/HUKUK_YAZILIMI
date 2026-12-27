@@ -17,6 +17,7 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSED_AUDIT_ACTION,
 } from "../../client-financial-disclosure/client-financial-disclosure-publication.contract";
 import { ClientModule } from "../client.module";
+import { grantClientFinance } from "../../../../test/finance-access";
 
 /**
  * FINAL-R03 F09 K18 (A) — mali bildirim olayları müvekkil kartının Etkinlik sekmesinde yalnız DURUM olarak görünür.
@@ -73,6 +74,8 @@ describeDb("FINAL-R03 F09 K18 — Etkinlik sekmesinde mali bildirim olayları (g
     const client = async () => (await db.client.create({ data: { tenantId: w.tA, type: "INDIVIDUAL", name: `GIZLI-${w.suffix}`, displayName: `GIZLI-${w.suffix}` } })).id;
     clientId = await client();
     otherClientId = await client();
+    // Soru 17-B: okuyan kişinin dosyaların bütün müvekkillerinde mali izni vardır; ilişkisiz ve salt okuma kişisi ayrı nedenle reddedilir.
+    for (const userId of [w.u.link, w.u.nobody, w.u.viewer]) await grantClientFinance(db, w.tA, userId, clientId, otherClientId);
     for (const k of ["c4", "c6"] as const) link[k] = (await db.caseClient.create({ data: { caseId: w.c[k], clientId } })).id;
     const otherLink = (await db.caseClient.create({ data: { caseId: w.c.c4, clientId: otherClientId } })).id;
 

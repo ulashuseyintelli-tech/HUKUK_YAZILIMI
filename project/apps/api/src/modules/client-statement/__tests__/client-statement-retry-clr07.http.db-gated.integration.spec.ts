@@ -33,6 +33,7 @@ import { ClientStatementNotificationDeliveryAdapter } from '../client-statement-
 import { ClientStatementPrismaDeliveryLedgerAdapter } from '../client-statement-prisma-delivery-ledger.adapter';
 import { ClientStatementMonthlyDeliveryService, CLIENT_STATEMENT_DELIVERY_PORT, CLIENT_STATEMENT_DELIVERY_LEDGER_PORT } from '../client-statement-monthly-delivery.service';
 import { buildMonthlyStatementDedupeKey, resolvePreviousMonthPeriod } from '../client-statement-monthly-period';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 // Only the external SMTP transport is substituted. HTTP, DB, both ledgers, actual
 // action/relationship policies, template rendering and the PDF renderer are real.
@@ -158,6 +159,7 @@ if (limited) {
 
   async function seed(options: { notification?: 'NONE' | 'FAILED' | 'PENDING' | 'SENT'; attempts?: number; status?: 'FAILED' | 'PENDING' | 'SENT'; old?: boolean } = {}) {
     const clientId = await createClient(db, tenant.tenantId, `retry-${suffix}-${++seq}`, `client-${seq}@example.test`);
+    await grantClientFinance(db, tenant.tenantId, tenant.userId, clientId); // soru 17-B: ekstreyi yöneten kişi bu müvekkilde mali izinlidir
     const caseId = await createCase(db, { tenantId: tenant.tenantId, clientId, userId: tenant.userId, fileNumber: `CLR07-${suffix}-${seq}`, currency: 'TRY' });
     await linkClient(db, caseId, clientId, tenant.userId); await db.caseLawyer.create({ data: { caseId, lawyerId } });
     const period = resolvePreviousMonthPeriod(options.old ? new Date('2026-04-15T12:00:00Z') : new Date());
@@ -423,6 +425,7 @@ if (limited) {
     if (kind === 'admin-only' || kind === 'unrelated' || kind === 'foreign') {
       const t = kind === 'foreign' ? foreign : tenant;
       actorId = (await db.user.create({ data: { tenantId: t.tenantId, role: 'ADMIN', email: `actor-${suffix}-${++seq}@example.test`, name: 'CI', surname: 'Actor' } })).id;
+      if (kind !== 'foreign') await grantClientFinance(db, tenant.tenantId, actorId, f.clientId); // ret yetkiden / dosya bağından gelir
       if (kind !== 'admin-only') await db.lawyer.create({ data: { tenantId: t.tenantId, userId: actorId, name: 'CI', surname: 'Other', lawyerRank: 'PARTNER' } }); else expected = 403;
     }
     // B03-c: kartı pasif avukat onaycı sayılmaz; yetki reddi (403) kayda bakılmadan önce verilir.

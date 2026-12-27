@@ -25,7 +25,7 @@ import { ExpenseNotificationService } from "../../expense-request/expense-notifi
 import { ExpenseRequestController } from "../../expense-request/expense-request.controller";
 import { ExpenseRequestService } from "../../expense-request/expense-request.service";
 import { ExpenseViewService } from "../../expense-request/expense-view.service";
-import { cleanupRemainingWorld, createRemainingWorld, D, RemainingWorld } from "../../expense-request/__tests__/expense-remaining-world.fixture";
+import { cleanupRemainingWorld, createRemainingWorld, D, grantWorldFinance, RemainingWorld } from "../../expense-request/__tests__/expense-remaining-world.fixture";
 import { CpeRequiredGuard } from "../../policy-engine";
 import { WorkScopePermissionService } from "../../work-scope-permission/work-scope-permission.service";
 import { TaskModule } from "../task.module";
@@ -157,6 +157,7 @@ dbDescribe("FINAL-R01 B11 — masraf talebine bağlı görevin dosya bağı koru
   });
   beforeEach(async () => {
     w = await createRemainingWorld(db);
+    await grantWorldFinance(db, w, w.adminId); // masraf gönderimi, ödemesi ve bağlı görev müvekkilin mali iznini ister (soru 17-B)
     await allowCaseTaskCreate(db, w.tenantId, w.adminId); // soru 5: burada izin değil, sınanan öteki kural ölçülür
     // F07 K1: masraf e-postası yalnız büronun kendi varsayılan hesabıyla gider.
     await db.office.create({ data: { tenantId: w.tenantId, name: "Synthetic Office",

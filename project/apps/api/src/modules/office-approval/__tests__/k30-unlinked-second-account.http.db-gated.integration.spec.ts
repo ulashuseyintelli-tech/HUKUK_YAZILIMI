@@ -18,6 +18,7 @@ import { TaskModule } from '../../task/task.module';
 import { OfficeApprovalModule } from '../office-approval.module';
 import { OfficeApprovalService } from '../office-approval.service';
 import { syntheticTckn } from './synthetic-tckn.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * K-30 / R06 S34, B2 — AYNI KİŞİNİN KARTSIZ İKİNCİ HESABI hiçbir çift onaylı yolda kendi işini onaylayamaz.
@@ -47,6 +48,7 @@ describeDb('K-30 — aynı kişinin kartsız ikinci hesabı (gerçek HTTP + Post
   afterAll(async () => {
     await app?.close();
     const where = { tenantId: { in: tenants } };
+    await db.permissionGrant.deleteMany({ where });
     await db.officeApprovalRequest.deleteMany({ where });
     await db.taskHistoryEvent.deleteMany({ where });
     await db.task.deleteMany({ where });
@@ -87,6 +89,10 @@ describeDb('K-30 — aynı kişinin kartsız ikinci hesabı (gerçek HTTP + Post
     const owner = await partner(1);
     const other = await partner(2);
     const second = await account('USER');
+    // Soru 17-B: üç hesap da bu müvekkilde mali izinlidir; ret kişi kanıtından gelir. Soru 51-B: iki ayrı kanıtlı kişi mali yetkilidir.
+    for (const userId of [owner, other, second]) await grantClientFinance(db, tenantId, userId, clientId);
+    await appointFinanceManager(db, tenantId, owner);
+    await appointSecondFinanceApprover(db, tenantId, other);
     return {
       tenantId, caseId, clientId, owner, other, second,
       link: () => db.staffMember.create({
@@ -174,7 +180,11 @@ describeDb('K-30 — aynı kişinin kartsız ikinci hesabı (gerçek HTTP + Post
       await db.lawyer.update({ where: { userId: other }, data: { tckn: null } });
       const { id } = await db.expenseRequest.create({ data: { tenantId, caseId, clientId, createdById: owner, totalAmount: 500 } });
       const expense = await http.post(other, `/expense-requests/${id}/approve`);
-      expect([expense.status, expense.body.code, expense.body.unproven]).toEqual([403, 'APPROVAL_IDENTITY_UNPROVEN', ['APPROVER']]);
+      // Soru 51-B: kimliği kanıtsız hesap ikinci mali yetkili sayılmaz; mali onay kimlikten önce burada durur. Ret kararı yine kimlikte durur.
+      expect([expense.status, expense.body.code]).toEqual([409, 'SECOND_FINANCE_APPROVER_MISSING']);
+      const refused = await http.post(other, `/expense-requests/${id}/reject`, { note: 'Sentetik' });
+      expect([refused.status, refused.body.code, refused.body.unproven]).toEqual([403, 'APPROVAL_IDENTITY_UNPROVEN', ['APPROVER']]);
+      expect(await db.expenseRequest.findUniqueOrThrow({ where: { id } })).toMatchObject({ expenseApprovalStatus: 'PENDING_APPROVAL', approvedById: null });
       const task = await http.post(owner, '/tasks', { title: 'Sentetik görev', reviewRequired: true, assigneeId: owner });
       await request(app.getHttpServer()).put(`/tasks/${task.body.id}`).set('x-test-user-id', owner).send({ status: 'COMPLETED' }).expect(200);
       const review = await http.post(other, `/tasks/${task.body.id}/review`, { decision: 'APPROVE' });

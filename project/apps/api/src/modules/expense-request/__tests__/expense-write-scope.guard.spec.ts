@@ -8,6 +8,7 @@ import { CASE_VIEW_SCOPE_FLAG } from '../../case/case-view-scope';
 import { ExpenseRequestService } from '../expense-request.service';
 import { EXPENSE_VIEW_SCOPE_FLAG } from '../expense-view-scope';
 import { ExpenseWriteScopeGuard } from '../expense-write-scope.guard';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 
 /**
  * FINAL R03 K-EK-01 / K-EK-08 — hedef kapısının bağı ve kendi davranışı (saf; veritabanı yok).
@@ -123,11 +124,13 @@ describe('ExpenseWriteScopeGuard — davranış', () => {
   });
 });
 
-describe('yazma kapsamı — bayrak kapalıyken ek sorgu yok, servis eksikken kapalı-hata', () => {
+describe('yazma kapsamı — bayrak kapalıyken yalnız mali izin aranır, servis eksikken kapalı-hata', () => {
   const findRequest = jest.fn();
   const findCase = jest.fn();
+  const countCases = jest.fn(async () => 1);
+  const grants = fakeFinanceGrants({ tenantId: 'tenant-1', views: { 'user-1': ['muvekkil-1'] } });
   const service = new ExpenseRequestService(
-    { expenseRequest: { findFirst: findRequest }, case: { findFirst: findCase } } as never,
+    { expenseRequest: { findFirst: findRequest }, case: { findFirst: findCase, count: countCases }, permissionGrant: grants } as never,
     {} as never, {} as never, {} as never, {} as never, {} as never,
   );
   const saved = [EXPENSE_VIEW_SCOPE_FLAG, CASE_VIEW_SCOPE_FLAG].map((name) => [name, process.env[name]] as const);
@@ -137,12 +140,16 @@ describe('yazma kapsamı — bayrak kapalıyken ek sorgu yok, servis eksikken ka
   });
   afterAll(() => saved.forEach(([name, value]) => { if (value === undefined) delete process.env[name]; else process.env[name] = value; }));
 
-  it('iki bayrak kapalı: servis içi kapı ve dosya kapısı sorgu yapmaz; talep kapısı yalnız varlığı (kapsam süzgeci olmadan) arar', async () => {
+  it('iki bayrak kapalı: talep yalnız aktörün mali izinli müvekkilleriyle süzülür, dosya kapsamı aranmaz (owner kararı 27.12.2026, soru 17-B)', async () => {
     await service.assertRequestWritable('tenant-1', 'exp-1', 'user-1');
     await service.assertCaseInWriteScope('tenant-1', 'case-1', 'user-1');
-    expect([findRequest, findCase].map((mock) => mock.mock.calls.length)).toEqual([0, 0]);
+    expect([findRequest, findCase].map((mock) => mock.mock.calls.length)).toEqual([1, 0]);
     await service.assertRequestInWriteScope('tenant-1', 'exp-1', 'user-1');
-    expect(findRequest.mock.calls).toEqual([[{ where: { id: 'exp-1', tenantId: 'tenant-1' }, select: { id: true } }]]);
+    const scoped = (clientIds: string[]) => [{ where: { id: 'exp-1', tenantId: 'tenant-1', AND: [{ AND: [{ clientId: { in: clientIds } }] }] }, select: { id: true } }];
+    expect(findRequest.mock.calls).toEqual([scoped(['muvekkil-1']), scoped(['muvekkil-1'])]);
+    // İzni olmayan aktörde süzgeç boştur: hiçbir talep eşleşmez.
+    await service.assertRequestInWriteScope('tenant-1', 'exp-1', 'izinsiz');
+    expect(findRequest.mock.calls[2]).toEqual(scoped([]));
   });
 
   it('dosya bayrağı açık, dosya kapsamı servisi yok: bütün yazma kapıları 403; süzgeçsiz sorgu yapılmaz', async () => {

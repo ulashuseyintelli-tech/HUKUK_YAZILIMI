@@ -8,6 +8,7 @@ import { f03TestRole } from '../../../common/__tests__/f03-test-role';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
 import { syntheticTckn } from './synthetic-tckn.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover } from '../../../../test/finance-access';
 
 /**
  * FINAL R03 / O2 (sonradan eklenen) — kısıtlı profilde onay okumaları. Rolün `ApprovalDelegation` tablosunda okuma hakkı yoktur;
@@ -59,6 +60,9 @@ describeDb('O2 — kısıtlı profilde GET /office-approvals/inbox, /mine, /:id'
     };
     talep = await person('talep', 'LAWYER', 1);
     ortak = await person('ortak', 'PARTNER', 2);
+    // Soru 51-B: onaycı sayılmayan ayrı kişi mali yetki sahibi, ortak ikinci mali yetkilidir.
+    await appointFinanceManager(db, tenantId, await person('mali', 'LAWYER', 3));
+    await appointSecondFinanceApprover(db, tenantId, ortak);
     const caseId = (await db.case.create({ data: { tenantId, fileNumber: `O2F03-${f03.suffix}`, type: 'GENERAL_EXECUTION' } })).id;
     const savedIntent = { status: 'DERDEST' };
     requestId = (await db.officeApprovalRequest.create({
@@ -76,6 +80,7 @@ describeDb('O2 — kısıtlı profilde GET /office-approvals/inbox, /mine, /:id'
       }
       const own = { where: { tenantId } };
       delete process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED;
+      await db.permissionGrant.deleteMany(own);
       await db.officeApprovalRequest.deleteMany(own);
       await db.caseLawyer.deleteMany({ where: { case: { tenantId } } });
       await db.case.deleteMany(own);
@@ -133,6 +138,20 @@ describeDb('O2 — kısıtlı profilde GET /office-approvals/inbox, /mine, /:id'
       expect(disclosure).toMatchObject({ independentApproverCount: null, canDecide: false, canCancel: false });
       expect(disclosure).not.toHaveProperty('blockedReason');
     } finally {
+      delete process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED;
+    }
+  });
+
+  it('ikinci mali yetkili yokken bildirimin nedeni odur; okunamayan kayıt "dosya bulunamadı" diye yazılmaz (soru 51-B)', async () => {
+    process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED = 'true';
+    await appointSecondFinanceApprover(db, tenantId, null);
+    try {
+      const own = (await http.get(talep, '/office-approvals/mine')).body.data as Array<{ actionCode: string }>;
+      expect(own.find((row) => row.actionCode === 'CLIENT_FINANCIAL_DISCLOSURE_APPROVE')).toMatchObject({
+        independentApproverCount: null, canDecide: false, canCancel: false, blockedReason: 'NO_SECOND_FINANCE_APPROVER',
+      });
+    } finally {
+      await appointSecondFinanceApprover(db, tenantId, ortak);
       delete process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED;
     }
   });

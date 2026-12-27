@@ -22,6 +22,7 @@ import {
 } from '../client-financial-disclosure-activation';
 import { ClientFinancialDisclosurePublicationService } from '../client-financial-disclosure-publication.service';
 import { ClientFinancialDisclosureModule } from '../client-financial-disclosure.module';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * F09 K10 — mali bildirimin yazım uçları (onay, yayın, geri alma, iptal, hazırlama) DOSYA GÖRÜNÜM KAPSAMINA bağlıdır.
@@ -148,6 +149,12 @@ describeDb('F09 K10 — mali bildirim yazımları dosya görünüm kapsamında (
   const viewAll = (userId: string) =>
     prisma.permissionGrant.create({ data: { tenantId: tA, subjectUserId: userId, permissionKey: CASE_VIEW_ALL_KEY, effect: 'ALLOW', scope: 'GLOBAL' } });
 
+  /** Owner kararı 27.12.2026, soru 51-B: mali onayı yalnız mali yetki sahibi ile ikinci mali yetkili verir; vaka, onaylayacak iki kişiyi adıyla belirler. */
+  const appointApprovers = async (manager: string, second: string) => {
+    await appointFinanceManager(prisma, tA, manager);
+    await appointSecondFinanceApprover(prisma, tA, second);
+  };
+
   beforeAll(async () => {
     process.env[CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG] = 'true';
     process.env[CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG] = 'true';
@@ -174,6 +181,8 @@ describeDb('F09 K10 — mali bildirim yazımları dosya görünüm kapsamında (
     for (const id of [hz, mn, p1, p2, yt, vw]) await assign(id, 'ana');
     for (const id of [hz, mn]) await assign(id, 'tek');
     await assign(hz, 'yok');
+    // Konu dosya kapsamıdır: dosyayı göremeyenler dahil büronun herkesi müvekkil iznini taşır (owner kararı 27.12.2026, soru 17-B).
+    for (const id of [hz, mn, p1, p2, yt, vw, dp, dm, dl]) await grantClientFinance(prisma, tA, id, clA);
 
     client = new PrismaClient();
     const email = new EmailProviderService({ get: (k: string) => (k === 'EMAIL_PROVIDER' ? 'smtp' : undefined) } as unknown as ConfigService);
@@ -240,8 +249,9 @@ describeDb('F09 K10 — mali bildirim yazımları dosya görünüm kapsamında (
     await prisma.$disconnect();
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     process.env[CASE_VIEW_SCOPE_FLAG] = 'true';
+    await appointApprovers(mn, p1); // ofis onayını mn, içerik onayını p1 verir
   });
 
   // ── Ölçüt 1 + 2: on yazım ucu ─────────────────────────────────────────────────────────────────────────────
@@ -386,6 +396,7 @@ describeDb('F09 K10 — mali bildirim yazımları dosya görünüm kapsamında (
   });
 
   it('büro geneli dosya görünümü verilmiş onaycı dosyada görevli olmadan işlem yapar; izin kalkınca 404 alır', async () => {
+    await appointApprovers(mn, dp);
     const id = await advance('genel', 'OFFICE_APPROVAL_PENDING');
     await post(id, 'complete-office-approval', dp).expect(404);
     const grant = await viewAll(dp);
@@ -520,6 +531,7 @@ describeDb('F09 K10 — mali bildirim yazımları dosya görünüm kapsamında (
   // ── Bayrak kapalı: bugünkü davranış ───────────────────────────────────────────────────────────────────────
   it('dosya kapsamı bayrağı kapalıyken davranış ve sayım değişmez: görevli olmayan onaycı işlem yapar, sayıma girer; başka büro yine 404 alır', async () => {
     process.env[CASE_VIEW_SCOPE_FLAG] = 'false';
+    await appointApprovers(dm, dp);
     await seedSource('bayrak', 'yok');
     const id = (await command.createFromDisposition(tA, dispId('bayrak'), { userId: dp })).disclosureVersionId;
     await post(id, 'request-office-approval', hz).expect(201).expect((r) => {

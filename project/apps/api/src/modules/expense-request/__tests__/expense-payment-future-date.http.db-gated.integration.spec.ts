@@ -13,6 +13,7 @@ import { buildScopeApp, scopeFlag } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { ExpenseRequestModule } from "../expense-request.module";
 import { cleanupOffices, createActor, createCase, createClient, createOffice, officeFootprint } from "./expense-office-world.fixture";
+import { grantClientFinance } from "../../../../test/finance-access";
 
 /**
  * R06b S8 — ileri tarihli ödeme gerçekleşmiş kaydedilmez (iki ödeme ucu aynı komut); planlanan tutar bakiyeyi değiştirmez.
@@ -53,6 +54,7 @@ describeDb("R06b S8 — ileri tarihli masraf ödemesi reddi (gerçek HTTP + tek 
     const actor = await createActor(db, tenantId, { rank: "PARTNER" });
     actorId = actor.userId;
     const clientId = await createClient(db, tenantId);
+    await grantClientFinance(db, tenantId, actorId, clientId);
     caseId = await createCase(db, tenantId, [[clientId, "ALACAKLI"]]);
     await db.caseLawyer.create({ data: { caseId, lawyerId: actor.lawyerId! } });
     requestId = (await db.expenseRequest.create({

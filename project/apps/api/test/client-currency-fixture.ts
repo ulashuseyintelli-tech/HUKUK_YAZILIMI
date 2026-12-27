@@ -270,6 +270,7 @@ export async function cleanupTenant(prisma: Db, tenantId: string): Promise<void>
   await swallow(prisma.collectionDispositionLine.deleteMany({ where: { disposition: { tenantId } } }));
   await swallow(prisma.collectionDisposition.deleteMany({ where: { tenantId } }));
   await swallow(prisma.collection.deleteMany({ where: { tenantId } }));
+  await swallow(prisma.permissionGrant.deleteMany({ where: { tenantId } }));
   await swallow(prisma.caseClient.deleteMany({ where: { case: { tenantId } } }));
   await swallow(prisma.case.deleteMany({ where: { tenantId } }));
   await swallow(prisma.user.deleteMany({ where: { tenantId } }));

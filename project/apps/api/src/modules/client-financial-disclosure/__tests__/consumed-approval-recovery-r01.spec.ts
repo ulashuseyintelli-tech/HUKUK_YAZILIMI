@@ -12,6 +12,7 @@ import {
 } from '../client-financial-disclosure-approval.contract';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
 import { syntheticPeople } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 
 /**
  * PR-1.3 — TÜKETİLMİŞ ONAY KARARI RECONCILIATION.
@@ -92,7 +93,10 @@ function buildService(opts: {
         .mockResolvedValue(opts.request === null ? null : baseRequest(opts.request ?? {})),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
+    // Soru 51-B: kaydedilmiş kararı veren kişi büronun mali yetki sahibidir; ikinci mali yetkili ayrı bir kişidir.
+    permissionGrant: fakeFinanceGrants({ tenantId: T, manager: APPROVER, second: 'second-approver' }),
     user: {
+      findFirst: jest.fn(async ({ where }: { where: { id: string } }) => ({ id: where.id })),
       findUnique: jest.fn(async (args: { where: { id: string } }) =>
         opts.approverCandidate === null
           ? null

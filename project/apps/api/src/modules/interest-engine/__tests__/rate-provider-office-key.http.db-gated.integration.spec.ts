@@ -9,6 +9,7 @@ import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { buildScopeApp, scopeHttp } from "../../../../test/p3-scope-world";
+import { grantClientFinance } from "../../../../test/finance-access";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from "../../../../test/sentetik-oran-satirlari";
 import { CaseModule } from "../../case/case.module";
@@ -60,9 +61,10 @@ describeDb("Oran deposu kimlik sınırı — Office.id ≠ Tenant.id (gerçek HT
       })
     ).id;
 
+  const clientOf: Record<string, string> = {};
   const mkCase = async (tenantId: string, key: string, interestStartDate: string) => {
     const created = await db.case.create({
-      data: { tenantId, fileNumber: `RK-${key}-${suffix}`, type: "GENERAL_EXECUTION", currency: "TRY", caseDate: new Date("2026-09-01T00:00:00.000Z") } as never,
+      data: { tenantId, fileNumber: `RK-${key}-${suffix}`, type: "GENERAL_EXECUTION", clientId: clientOf[tenantId], currency: "TRY", caseDate: new Date("2026-09-01T00:00:00.000Z") } as never,
     });
     await db.claimItem.create({
       data: {
@@ -102,6 +104,9 @@ describeDb("Oran deposu kimlik sınırı — Office.id ≠ Tenant.id (gerçek HT
       await db.tenant.create({ data: { id: t[k], name: t[k], slug: t[k] } });
       office[k] = (await db.office.create({ data: { tenantId: t[k], name: `RK ofis ${k}` } })).id; // kimlik: varsayılan cuid
       admin[k] = (await db.user.create({ data: { tenantId: t[k], email: `rk-${k}-${suffix}@example.test`, name: "RK", surname: k, role: "ADMIN" } })).id;
+      // Bakiye müvekkilin mali iznini ister (soru 61-A): her yönetici yalnız kendi bürosunun müvekkiline izinlidir.
+      clientOf[t[k]] = (await db.client.create({ data: { tenantId: t[k], type: "COMPANY", name: `Sentetik müvekkil ${k}` } })).id;
+      await grantClientFinance(db, t[k], admin[k], clientOf[t[k]]);
     }
     // Büro A: iki dönem (kapsam 2024-06-01'de başlar). Büro B: her dönemi kapsayan tek açık oran (sızarsa A'nın eksik dönemi "kapsanır").
     rateIds.a.push(await mkRate(office.a, 0.24, "2024-06-01", "2026-07-30"));

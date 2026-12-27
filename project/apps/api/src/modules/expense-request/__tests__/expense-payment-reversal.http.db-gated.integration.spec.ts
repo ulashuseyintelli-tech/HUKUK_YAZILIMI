@@ -18,6 +18,7 @@ import { ExpenseViewService } from '../expense-view.service';
 import { ExpenseCalculatorService } from '../expense-calculator.service';
 import { ExpenseNotificationService } from '../expense-notification.service';
 import { correctExpensePayment, prepareApprovedCorrection } from './expense-correction.fixture';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('3c full reversal requires disposable TEST_DATABASE_URL');
@@ -88,6 +89,7 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     actorId = (await db.user.create({ data: { tenantId, email: `${tenantId}@example.test`, name: 'Synthetic', surname: 'Actor', role: 'USER' } })).id;
     lawyerId = (await db.lawyer.create({ data: { tenantId, userId: actorId, name: 'Synthetic', surname: 'Partner', lawyerRank: 'PARTNER' } })).id;
     clientId = (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Client' } })).id;
+    await grantClientFinance(db, tenantId, actorId, clientId); // Soru 17 (B): ters kaydı isteyen kişi müvekkilin mali bilgisini görür
     caseId = (await db.case.create({ data: { tenantId, type: 'GENERAL_EXECUTION', fileNumber: tenantId, clientId, currency: 'TRY' } })).id;
     await db.caseClient.create({ data: { caseId, clientId, role: 'ALACAKLI' } });
     await db.caseLawyer.create({ data: { caseId, lawyerId } });
@@ -100,6 +102,7 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
   });
   afterEach(async () => {
     jest.restoreAllMocks();
+    await db.permissionGrant.deleteMany({ where: { tenantId: { in: [tenantId, foreignTenant] } } });
     await db.expensePaymentReversal.deleteMany({ where: { tenantId } });
     await db.accountingJournalLine.deleteMany({ where: { tenantId } });
     await db.accountingJournalEntry.deleteMany({ where: { tenantId } });
@@ -197,6 +200,7 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     if (kind === 'inactive-account') await db.user.update({ where: { id: actorId }, data: { isActive: false } });
     if (kind === 'staff') { await db.lawyer.delete({ where: { id: lawyerId } }); await db.staffMember.create({ data: { tenantId, userId: actorId, firstName: 'Synthetic', lastName: 'Staff', staffType: 'OFIS_KATIBI' } }); }
     const actor = kind === 'foreign' ? (await db.user.create({ data: { tenantId: foreignTenant, email: `${foreignTenant}@example.test`, name: 'Foreign', surname: 'Actor' } })).id : kind === 'missing' ? '' : actorId;
+    if (kind === 'foreign') await grantClientFinance(db, foreignTenant, actor, clientId);
     // K-EK-08: başka büronun kullanıcısı için talep var olmayan kayıttır → rol denetiminden önce 404.
     await unchangedReject(['missing', 'inactive-account'].includes(kind) ? 401 : kind === 'foreign' ? 404 : 403, { reason }, actor);
   });
@@ -217,6 +221,7 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
   it('an otherwise capable foreign-tenant PARTNER cannot read or reverse this real parent', async () => {
     const user = await db.user.create({ data: { tenantId: foreignTenant, email: `${foreignTenant}-partner@example.test`, name: 'Foreign', surname: 'Partner' } });
     await db.lawyer.create({ data: { tenantId: foreignTenant, userId: user.id, name: 'Foreign', surname: 'Partner', lawyerRank: 'PARTNER' } });
+    await grantClientFinance(db, foreignTenant, user.id, clientId); // ret yalnız büro sınırından doğar
     await unchangedReject(404, { reason }, user.id); expect((await options(user.id)).status).toBe(404);
   });
   it('actorless and foreign-tenant direct service entries cannot bypass the gate', async () => {

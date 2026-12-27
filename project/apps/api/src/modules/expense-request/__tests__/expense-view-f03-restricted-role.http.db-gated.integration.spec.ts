@@ -18,6 +18,7 @@ import { f03TestRole } from '../../../common/__tests__/f03-test-role';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { INTEREST_FREE, seedClaimItem } from '../../../../test/interest-claim-seeds';
 import { closeExpenseTasksInTx, expenseSentFollowupTaskKey } from '../expense-task-link';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error('Y-38 kısıtlı rol testi CI ortamında onaylı bir TEST_DATABASE_URL ister.');
@@ -71,6 +72,7 @@ describeDb('FINAL R03 Y-38 — kısıtlı rolle masraf görünümü', () => {
     clientId = (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Müvekkil', displayName: 'Sentetik Müvekkil' } })).id;
     await db.caseClient.create({ data: { caseId, clientId } });
     const user = await db.user.create({ data: { tenantId, email, name: 'Sentetik', surname: 'Yönetici', role: 'ADMIN', passwordHash: await bcrypt.hash(password, 4) } });
+    await grantClientFinance(db, tenantId, user.id, clientId); // Soru 17 (B): yönetici rolü izin yerine geçmez
     const lawyer = await db.lawyer.create({ data: { tenantId, officeId, userId: user.id, name: 'Sentetik', surname: 'Yönetici', lawyerRank: 'PARTNER', email } });
     await db.caseLawyer.create({ data: { caseId, lawyerId: lawyer.id } });
 

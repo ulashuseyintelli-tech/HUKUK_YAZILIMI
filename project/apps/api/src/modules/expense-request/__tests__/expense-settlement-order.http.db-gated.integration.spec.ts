@@ -24,7 +24,7 @@ import { ExpenseRequestService } from '../expense-request.service';
 import { syncExpenseTasksWithRemaining } from '../expense-task-link';
 import { ExpenseViewService } from '../expense-view.service';
 import {
-  cleanupRemainingWorld, createRemainingWorld, D, offsetDto, remainingFootprint, RemainingWorld, seedApprovedReimbursement, seedPostedReimbursement,
+  cleanupRemainingWorld, createRemainingWorld, appointWorldFinanceAuthority, grantWorldFinance, D, offsetDto, remainingFootprint, RemainingWorld, seedApprovedReimbursement, seedPostedReimbursement,
 } from './expense-remaining-world.fixture';
 import { correctExpensePayment } from './expense-correction.fixture';
 
@@ -177,6 +177,7 @@ dbDescribe('FINAL R03 K-EK-05 — ödeme, mahsup ve iadenin her sırası aynı b
     delete process.env[FLAG];
     dispatch.mockClear();
     w = await createRemainingWorld(db);
+    await grantWorldFinance(db, w, w.adminId); await appointWorldFinanceAuthority(db, w);
     // Ödeme ters kaydı dosyaya bağlı avukat ister (K16 nesne kapsamı).
     const lawyer = await db.lawyer.findFirstOrThrow({ where: { tenantId: w.tenantId, userId: w.adminId } });
     await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId: lawyer.id } });

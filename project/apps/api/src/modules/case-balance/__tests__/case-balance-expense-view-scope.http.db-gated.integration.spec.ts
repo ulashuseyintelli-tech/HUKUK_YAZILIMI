@@ -10,7 +10,7 @@ import { PrismaClient } from '@prisma/client';
 import { buildScopeApp, CASE_NOT_FOUND, expectHiddenResponse, scopeFlag, scopeHttp } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CASE_VIEW_ALL_KEY } from '../../case/case-view-scope';
-import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, RemainingWorld } from '../../expense-request/__tests__/expense-remaining-world.fixture';
+import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, grantWorldFinance, RemainingWorld } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
 import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from '../../expense-request/expense-view-scope';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -78,6 +78,8 @@ describeDb('Y-76 — dosyanın avans bakiyesinde masraf görünüm kapsamı (ger
     const linked = await mk('linked', []);
     actors.linked = linked.userId;
     await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId: linked.lawyerId } });
+    // Soru 17-B: müvekkilin mali izni hepsinde vardır; ölçülen fark masraf görünüm kapsamıdır.
+    await grantWorldFinance(db, w, w.adminId, ...Object.values(actors));
     const paid = await http.post(w.adminId, `/expense-requests/${w.expenseRequestId}/payment`, {
       amount: 333, paymentDate: '2026-02-01T10:00:00.000Z', method: 'BANK_TRANSFER', idempotencyKey: `y76-${w.suffix}`,
     });

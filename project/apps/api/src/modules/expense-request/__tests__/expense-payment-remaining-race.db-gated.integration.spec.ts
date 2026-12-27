@@ -12,7 +12,7 @@ import { OfficeApprovalService } from '../../office-approval/office-approval.ser
 import { ExpenseRequestService } from '../expense-request.service';
 import { ExpenseViewService } from '../expense-view.service';
 import {
-  cleanupRemainingWorld, createRemainingWorld, offsetDto, RemainingWorld, remainingFootprint, seedApprovedReimbursement, seedHeldReimbursement,
+  cleanupRemainingWorld, createRemainingWorld, appointWorldFinanceAuthority, grantWorldFinance, offsetDto, RemainingWorld, remainingFootprint, seedApprovedReimbursement, seedHeldReimbursement,
 } from './expense-remaining-world.fixture';
 import { prepareApprovedCorrection } from './expense-correction.fixture';
 
@@ -144,6 +144,7 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal ↔ mahsup / iade yarışı: ortak k
   });
   beforeEach(async () => {
     w = await createRemainingWorld(observer);
+    await grantWorldFinance(observer, w, w.adminId); await appointWorldFinanceAuthority(observer, w);
     const audit = new AuditService(b);
     postingRead = new ClientSettlementReadService(b);
     offsets = new ClientOffsetService(b, audit, new ClientSettlementReadService(b));
@@ -600,6 +601,7 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal ↔ mahsup / iade yarışı: ortak k
     it.each(['iptal', 'ödeme'] as const)('dövizli talep (USD) — önce %s: mahsup USD kilidinde bekler ve talebe yazılmaz', async (first) => {
       await cleanupRemainingWorld(observer, w);
       w = await createRemainingWorld(observer, { currency: 'USD' });
+      await grantWorldFinance(observer, w, w.adminId); await appointWorldFinanceAuthority(observer, w);
       const acting = expenseService(a);
       const state = holdAfter(acting, 'findLockedRequest');
       const [done, applied] = await race(
@@ -618,6 +620,7 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal ↔ mahsup / iade yarışı: ortak k
     it('dövizli talep (USD) — rakipsiz mahsup USD olarak yazılır (satır, yevmiye, denetim kaydı); TRY mahsup isteği reddedilir', async () => {
       await cleanupRemainingWorld(observer, w);
       w = await createRemainingWorld(observer, { currency: 'USD' });
+      await grantWorldFinance(observer, w, w.adminId); await appointWorldFinanceAuthority(observer, w);
       // Para birimi karışmaz: USD talebe TRY mahsup isteği reddedilir, satır oluşmaz.
       const cross = await settle(offsets.createOffset(w.tenantId, w.adminId, { ...offsetDto(w, 1, 'b01-usd-cross'), currency: 'TRY' } as never));
       expect([status(cross), String((cross as { error?: Error }).error?.message ?? ''), (await footprint()).offsets])
@@ -711,7 +714,7 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal ↔ mahsup / iade yarışı: ortak k
 
   it('ödeme + mahsup + iade aynı anda (toplamı kalana eşit): karşılıklı kilitlenme ve zaman aşımı yok, üçü de geçer, kalan tam sıfır', async () => {
     for (let round = 0; round < 3; round += 1) {
-      if (round > 0) { await cleanupRemainingWorld(observer, w); w = await createRemainingWorld(observer); }
+      if (round > 0) { await cleanupRemainingWorld(observer, w); w = await createRemainingWorld(observer); await grantWorldFinance(observer, w, w.adminId); await appointWorldFinanceAuthority(observer, w); }
       const dispositionId = await seedApprovedReimbursement(observer, w, 300);
       const results = await Promise.all([pay(expenseService(a), 400), offset(300, `race-three-${round}`), post(dispositionId)]);
       expect(results.map(lockFailure)).toEqual([null, null, null]);
@@ -727,7 +730,7 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal ↔ mahsup / iade yarışı: ortak k
   // (kilit hatasıyla değil), kabul edilenlerin toplamı kalanı aşmaz ve reddedilen komut iz bırakmaz.
   it('ödeme + mahsup + iade aynı anda (toplamı kalanı AŞAR): tam olarak biri kendi iş kuralıyla reddedilir, kalan sıfırın altına inmez', async () => {
     for (let round = 0; round < 4; round += 1) {
-      if (round > 0) { await cleanupRemainingWorld(observer, w); w = await createRemainingWorld(observer); }
+      if (round > 0) { await cleanupRemainingWorld(observer, w); w = await createRemainingWorld(observer); await grantWorldFinance(observer, w, w.adminId); await appointWorldFinanceAuthority(observer, w); }
       const dispositionId = await seedApprovedReimbursement(observer, w, 400);
       const results = await Promise.all([pay(expenseService(a), 500), offset(400, `b01-over-three-${round}`), post(dispositionId)]);
       expect(results.map(lockFailure)).toEqual([null, null, null]);

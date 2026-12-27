@@ -15,6 +15,7 @@ import { ClientNotificationHistoryAccessService } from '../client-notification-h
 import { ClientNotificationModule } from '../client-notification.module';
 import { NotificationHistoryPermissionService, NOTIFICATION_HISTORY_AUDIT_PERMISSION as KEY } from '../notification-history-permission.service';
 import { AuditService } from '../../audit/audit.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('History HTTP acceptance requires disposable TEST_DATABASE_URL');
@@ -54,6 +55,7 @@ dbDescribe('K17 notification history — real HTTP, authorization, projection an
     const makeCase = async (cid: string, t = tenant) => (await db.case.create({ data: { tenantId: t, clientId: cid, type: 'GENERAL_EXECUTION', fileNumber: randomUUID() } })).id;
     caseId = await makeCase(client); otherCase = await makeCase(client); foreignCase = await makeCase(foreignClient, foreign);
     admin = (await actor('none', 'ADMIN')).userId;
+    await grantClientFinance(db, tenant, admin, otherClient); // `client` izni `actor` içinde verilir
     await notification('expense', caseId, 'MASRAF_ISTEK'); await notification('general', caseId);
     await notification('other-case', otherCase); await notification('no-case', null);
     await notification('wrong-client', caseId, 'MASRAF_ISTEK', otherClient);
@@ -69,10 +71,12 @@ dbDescribe('K17 notification history — real HTTP, authorization, projection an
   });
   afterAll(async () => { await app?.close(); await db?.$disconnect(); });
 
+  /** Soru 17-B: büronun kişisine yalnız `client` müvekkilinin mali izni verilir; ölçülen ret geçmiş okuma yetkisinden gelir, mali izinden değil. */
   async function actor(kind: 'lawyer' | 'staff' | 'none', role: 'ADMIN' | 'USER' | 'VIEWER' = 'USER', rank: any = 'LAWYER', t = tenant) {
     const user = await db.user.create({ data: { tenantId: t, role, email: `${randomUUID()}@example.test`, name: 'Synthetic', surname: 'Actor' } });
     const lawyer = kind === 'lawyer' ? await db.lawyer.create({ data: { tenantId: t, userId: user.id, name: 'Synthetic', surname: 'Lawyer', lawyerRank: rank } }) : null;
     const staff = kind === 'staff' ? await db.staffMember.create({ data: { tenantId: t, userId: user.id, firstName: 'Synthetic', lastName: 'Staff', staffType: 'MUHASEBE', canSeeFinance: true } }) : null;
+    if (t === tenant) await grantClientFinance(db, tenant, user.id, client);
     return { userId: user.id, lawyerId: lawyer?.id, staffId: staff?.id };
   }
   async function notification(id: string, cid: string | null, type = 'GENEL_BILGILENDIRME', clientId = client) {

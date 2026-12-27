@@ -6,6 +6,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
@@ -116,8 +118,12 @@ describeWithDisposableDb('ClaimItem user interest accrual update — HTTP + gate
       data: { tenantId, officeId: office.id, userId: approverUser.id, name: 'Appr', surname: 'Partner', lawyerRank: 'PARTNER', tckn: '20000000046' },
     });
 
+    // Kalemin mali bilgisi: talep eden görür, onaylayan mali yetki sahibidir (soru 17-B, 51-B, 61-A).
+    const clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: `Sentetik müvekkil ${suffix}` } })).id;
+    await grantClientFinance(prisma, tenantId, requesterUser.id, clientId);
+    await appointFinanceApprovers(prisma, tenantId, approverUser.id, clientId);
     const legalCase = await prisma.case.create({
-      data: { tenantId, fileNumber: `CI-NIC-${label}-${suffix}`, type: 'GENERAL_EXECUTION' },
+      data: { tenantId, fileNumber: `CI-NIC-${label}-${suffix}`, type: 'GENERAL_EXECUTION', clientId },
     });
     await prisma.caseLawyer.create({
       data: { caseId: legalCase.id, lawyerId: requesterLawyer.id, casePermissions: { canEditFinance: true } },

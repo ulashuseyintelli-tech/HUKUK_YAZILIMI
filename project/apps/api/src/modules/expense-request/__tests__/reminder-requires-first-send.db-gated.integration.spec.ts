@@ -38,8 +38,8 @@ dbDescribe('F07 EK-8 — hiç gönderilmemiş talepte hatırlatma reddi (Postgre
     await db.$connect();
     world = await startExpenseEmailWorld(db);
     dispatch = jest.spyOn(world.dispatcher, 'dispatch');
-    office = await world.createOffice({ bankAccounts: [DEFAULT_ACCOUNT] });
-    otherOffice = await world.createOffice({ bankAccounts: [DEFAULT_ACCOUNT] });
+    office = await world.allowFinance(await world.createOffice({ bankAccounts: [DEFAULT_ACCOUNT] }));
+    otherOffice = await world.allowFinance(await world.createOffice({ bankAccounts: [DEFAULT_ACCOUNT] }));
   });
   beforeEach(() => {
     world.smtp.script({});

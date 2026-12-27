@@ -1,5 +1,6 @@
 import { clientOffsetLockKey } from '../../client-settlement/expense-remaining-lock';
 import { ExpenseRequestService } from '../expense-request.service';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 
 /**
  * F07 R03 PR-1 — ödeme, iptal ve (FINAL R03 K-EK-05) ödeme ters kaydının kilit sırası (saf; veritabanı yok).
@@ -19,6 +20,8 @@ describe('F07 R03 PR-1 — ödeme, iptal ve ödeme ters kaydı ortak kalan kilid
   function build(rows: { probe: Record<string, unknown> | null; locked: Record<string, unknown> | null }) {
     const calls: Array<{ kind: string; sql?: string; values?: unknown[] }> = [];
     let rowLocked = false;
+    // Soru 17 (B): aktörün izni var; yalnız kilit sırası ölçülür. Kilitten önceki yazma kapısı işlem dışındadır, sıraya girmez.
+    const grants = fakeFinanceGrants({ tenantId: TENANT, views: { 'actor-synthetic': ['client-synthetic', 'client-other'] } });
     const tx = {
       $executeRaw: jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
         calls.push({ kind: 'advisory', sql: sql(strings), values }); return 1;
@@ -34,12 +37,13 @@ describe('F07 R03 PR-1 — ödeme, iptal ve ödeme ters kaydı ortak kalan kilid
           return rowLocked ? rows.locked : rows.probe;
         }),
       },
+      permissionGrant: grants,
       user: { findFirst: jest.fn(async () => null) },
       balanceLedger: { findUnique: jest.fn(async () => null) },
       expensePayment: { findFirst: jest.fn(async () => ({ id: 'payment-synthetic', expenseRequestId: REQUEST, expenseRequest: rows.probe })) },
       expensePaymentReversal: { findFirst: jest.fn(async () => null) },
     };
-    const prisma = { $transaction: jest.fn(async (fn: (inner: typeof tx) => unknown) => fn(tx)) };
+    const prisma = { permissionGrant: grants, expenseRequest: { findFirst: jest.fn(async () => rows.probe) }, $transaction: jest.fn(async (fn: (inner: typeof tx) => unknown) => fn(tx)) };
     const service = new ExpenseRequestService(prisma as never, {} as never, {} as never, {} as never, {} as never, {} as never,
       {} as never, {} as never);
     return { service, calls, tx };

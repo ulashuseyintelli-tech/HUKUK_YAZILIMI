@@ -9,7 +9,7 @@
  */
 import { BadRequestException } from '@nestjs/common';
 import { CaseService } from '../case.service';
-import { withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
+import { withCaseFinance, withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
 
 function setup(currentStatus = 'DERDEST') {
   const stub = {} as any;
@@ -23,14 +23,15 @@ function setup(currentStatus = 'DERDEST') {
     caseStatus: currentStatus,
   }));
   (service as any).auditService = { log: jest.fn(async () => undefined) };
-  (service as any).prisma = withCaseOrderTransaction({
+  // Arşivleme mali izin ister (soru 61-A): izinli tek kişi user-1.
+  (service as any).prisma = withCaseFinance(withCaseOrderTransaction({
     client: { findFirst: jest.fn(async () => ({ id: 'cli-1' })) },
     court: { findFirst: jest.fn(async () => ({ id: 'crt-1' })) },
     executionOffice: { findFirst: jest.fn(async () => ({ id: 'off-1' })) },
     // soru 19-A: alacak kalemi ve bekletme yok → işlemiş faiz sorusu doğmaz
     collectionAllocationHold: { findMany: jest.fn(async () => []) }, claimItem: { count: jest.fn(async () => 0) },
     case: { update: caseUpdate },
-  });
+  }), { tenantId: 'tenant-1', viewers: ['user-1'] });
   return { service, caseUpdate };
 }
 
@@ -71,7 +72,7 @@ describe('P3-2B-3 — PATCH patchFlags() statü yan-kapısı', () => {
 
   it('diğer flag (isArchived) → caseStatus reddi tetiklenmez, update çalışır; caseStatus yazılmaz', async () => {
     const { service, caseUpdate } = setup('DERDEST');
-    await service.patchFlags('tenant-1', 'case-1', { isArchived: true } as any);
+    await service.patchFlags('tenant-1', 'case-1', { isArchived: true } as any, { userId: 'user-1' });
     expect(caseUpdate).toHaveBeenCalledTimes(1);
     const data = caseUpdate.mock.calls[0][0].data;
     expect(data.isArchived).toBe(true);

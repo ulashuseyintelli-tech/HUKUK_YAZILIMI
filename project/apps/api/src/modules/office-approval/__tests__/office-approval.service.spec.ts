@@ -4,6 +4,7 @@ import { BadRequestException, ForbiddenException, ConflictException, NotFoundExc
 import { Prisma } from '@prisma/client';
 import { OfficeApprovalService } from '../office-approval.service';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 
 /**
  * P4-1 — OfficeApprovalService substrate testleri.
@@ -40,6 +41,9 @@ const mkReq = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+/** Tek dosya, tek müvekkil (`client-1`): mali süzgeç yalnız bu müvekkilin izni varsa eşleşir. */
+const caseCount = async ({ where }: any) => (JSON.stringify(where).includes('caseClients') && !JSON.stringify(where).includes('client-1') ? 0 : 1);
+
 const make = (opts: {
   reqSeq?: any[]; // officeApprovalRequest.findUnique sıralı dönüşleri
   updateCount?: number;
@@ -65,7 +69,14 @@ const make = (opts: {
       updateMany: jest.fn().mockResolvedValue({ count: opts.updateCount ?? 1 }),
     },
     approvalDelegation: { findMany: jest.fn().mockResolvedValue([]) },
-    user: { findUnique: userFindUnique, findMany: jest.fn().mockResolvedValue([]) },
+    // Soru 51-B: mali onayı yalnız iki kişi verebilir; burada karar veren ve talep eden bu iki kişidir. Rütbe ve öz-onay kuralları ayrıca aranır.
+    // Soru 17-B: ikisinin de dosyanın tek müvekkilinde mali görme izni vardır.
+    permissionGrant: fakeFinanceGrants({ tenantId: TENANT, views: { [APPROVER]: ['client-1'], [REQUESTER]: ['client-1'] }, manager: APPROVER, second: REQUESTER }),
+    case: { count: jest.fn(caseCount) },
+    ...Object.fromEntries(['collectionDisposition', 'collection', 'claimItem'].map((table) =>
+      [table, { findMany: jest.fn(async ({ where }: any) => where.id.in.map((id: string) => ({ id, caseId: 'case-1' }))) }])),
+    $executeRaw: jest.fn(async () => 1),
+    user: { findUnique: userFindUnique, findFirst: jest.fn(async ({ where }: any) => ({ id: where.id })), findMany: jest.fn().mockResolvedValue([]) },
   };
   (prisma as any).$transaction = jest.fn().mockImplementation(async (cb: any) => cb(prisma));
   // K4-1: karar tx'i aktörün Lawyer → User satırlarını FOR SHARE kilitler (sahte: satır döndürmez).
@@ -350,7 +361,7 @@ describe('DBIND-P1 OfficeApprovalService - disposition domain sync transaction',
 
 describe('PAYOUT-APPROVAL-2 OfficeApprovalService — actionCode dispatcher (CLIENT_PAYOUT_POST)', () => {
   const payoutReq = (over: Record<string, unknown> = {}) =>
-    mkReq({ actionCode: 'CLIENT_PAYOUT_POST', targetType: 'CLIENT_PAYOUT_REQUEST', targetRef: 'idem-1', ...over });
+    mkReq({ actionCode: 'CLIENT_PAYOUT_POST', targetType: 'CLIENT_PAYOUT_REQUEST', targetRef: 'idem-1', savedIntent: { caseId: 'case-1' }, payloadHash: stableJsonHash({ caseId: 'case-1' }), ...over });
 
   it('MANAGER, CLIENT_PAYOUT_POST talebini onaylayabilir (izole PayoutApprovalPolicy — isApproverEligible DEĞİL)', async () => {
     const { svc, prisma } = make({
@@ -639,6 +650,7 @@ describe('P4-1A OfficeApprovalService — idempotency P2002 race', () => {
       officeApprovalRequest: { findUnique, create: jest.fn().mockRejectedValue(p2002), updateMany: jest.fn() },
       $queryRaw: jest.fn(async (sql: TemplateStringsArray) => sql[0].includes('clock_timestamp()') ? [{ at: new Date() }] : []),
       approvalDelegation: { findMany: jest.fn().mockResolvedValue([]) },
+      permissionGrant: fakeFinanceGrants({ tenantId: TENANT }),
       user: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     };
     const audit = { log: jest.fn().mockResolvedValue(undefined) };
@@ -654,6 +666,7 @@ describe('P4-1A OfficeApprovalService — idempotency P2002 race', () => {
       officeApprovalRequest: { findUnique: jest.fn(), create: jest.fn().mockRejectedValue(p2002), updateMany: jest.fn() },
       $queryRaw: jest.fn(async (sql: TemplateStringsArray) => sql[0].includes('clock_timestamp()') ? [{ at: new Date() }] : []),
       approvalDelegation: { findMany: jest.fn().mockResolvedValue([]) },
+      permissionGrant: fakeFinanceGrants({ tenantId: TENANT }),
       user: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     };
     const svc = new OfficeApprovalService(prisma as never, { log: jest.fn() } as never);
@@ -793,7 +806,7 @@ describe('OFFICE SLICE-02 — Self-Approval Person-Identity Enforcement (OFF/OD-
   });
 
   it('11. R06 / S34: CLIENT_PAYOUT_POST talebini aynı kişinin ikinci hesabı da onaylayamaz', async () => {
-    const payoutReq = (over: Record<string, unknown> = {}) => mkReq({ actionCode: 'CLIENT_PAYOUT_POST', targetType: 'CLIENT_PAYOUT_REQUEST', targetRef: 'idem-1', ...over });
+    const payoutReq = (over: Record<string, unknown> = {}) => mkReq({ actionCode: 'CLIENT_PAYOUT_POST', targetType: 'CLIENT_PAYOUT_REQUEST', targetRef: 'idem-1', savedIntent: { caseId: 'case-1' }, payloadHash: stableJsonHash({ caseId: 'case-1' }), ...over });
     const { svc, prisma } = make({
       reqSeq: [payoutReq(), payoutReq({ status: 'APPROVED', approverUserId: APPROVER2 })],
       usersById: {

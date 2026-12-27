@@ -40,6 +40,7 @@ import { ClientStatementPdfService } from '../client-statement-pdf.service';
 import { buildMonthlyStatementDedupeKey, resolvePreviousMonthPeriod } from '../client-statement-monthly-period';
 import { buildMonthlyStatementSkipTask } from '../client-statement-monthly-skip-trace';
 import { nativeMonthlyDedupeKey } from '../client-statement-native.contract';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 // Only SMTP is substituted. Real HTTP/DTO guards, source queries, canonical engine,
 // PDF renderer, template, both paired ledgers and transaction/audit rollback run against disposable PostgreSQL.
@@ -124,6 +125,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
     artifacts: await db.clientStatementNativeArtifact.count({ where: { tenantId: tenant.tenantId } }), audit: await db.auditLog.count({ where: { tenantId: tenant.tenantId, entityType: 'ClientStatementNativeSet' } }), notifications: await db.clientNotification.count({ where: { tenantId: tenant.tenantId } }) });
   async function seed(options: { linked?: boolean; amounts?: boolean } = {}) {
     const clientId = await createClient(db, tenant.tenantId, `e2-${suffix}-${++seq}`, `client-${seq}@example.test`);
+    await grantClientFinance(db, tenant.tenantId, tenant.userId, clientId); // soru 17-B: ekstreyi yöneten kişi bu müvekkilde mali izinlidir
     const caseId = await createCase(db, { tenantId: tenant.tenantId, clientId, userId: tenant.userId, fileNumber: `E2-${suffix}-${seq}`, currency: 'TRY' });
     const caseClientId = await linkClient(db, caseId, clientId, tenant.userId);
     if (options.linked !== false) await db.caseLawyer.create({ data: { caseId, lawyerId } });
@@ -190,6 +192,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
 
   it('VIEWER and wrong tenant cannot generate or read the set', async () => {
     const f = await seed(); const viewer = await db.user.create({ data: { tenantId: tenant.tenantId, email: `viewer-${suffix}@example.test`, name: 'CI', surname: 'Viewer', role: 'VIEWER' } });
+    await grantClientFinance(db, tenant.tenantId, viewer.id, f.clientId);
     const old = await counts(); expect((await create(f, viewer.id)).status).toBe(403); expect((await create(f, foreign.userId)).status).toBe(404); expect(await counts()).toEqual(old);
     const made = await create(f); expect(made.status).toBe(201);
     expect((await get(`/client-statement-sets/${made.body.id}`, foreign.userId)).status).toBe(404);
@@ -381,6 +384,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
     expect(await affected()).toEqual([]);
 
     const other = await createClient(db, tenant.tenantId, `e2-ortak-${suffix}-${seq}`, `ortak-${seq}@example.test`);
+    await grantClientFinance(db, tenant.tenantId, tenant.userId, other);
     await linkClient(db, f.caseId, other, tenant.userId);
     expect(await affected()).toEqual([[old.id, 'CURRENCY_SET', ['CASE_TOTAL_INTEREST']]]);
     const renewed = await post(`/client-statement-sets/${old.id}/supersede`);
@@ -511,6 +515,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
 
   it('trusted monthly generation rejects a cross-tenant CaseClient edge before projecting any currency', async () => {
     const f = await seed(); const foreignClient = await createClient(db, foreign.tenantId, `foreign-${suffix}-${++seq}`);
+    await grantClientFinance(db, foreign.tenantId, foreign.userId, foreignClient); // öteki büronun kişisi kendi müvekkilinde izinlidir
     const foreignCase = await createCase(db, { tenantId: foreign.tenantId, clientId: foreignClient, userId: foreign.userId, fileNumber: `E2-foreign-${suffix}-${seq}`, currency: 'USD' });
     await linkClient(db, foreignCase, f.clientId, tenant.userId);
     const old = await counts();
@@ -629,14 +634,11 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
       const f = await failed(3), viewer = await db.user.create({ data: { tenantId: tenant.tenantId, email: `k14-viewer-${suffix}@example.test`, name: 'CI', surname: 'Viewer', role: 'VIEWER' } });
       const lawyer = await db.user.create({ data: { tenantId: tenant.tenantId, email: `k14-lawyer-${suffix}@example.test`, name: 'CI', surname: 'Avukat', role: 'ADMIN' } });
       await db.caseLawyer.create({ data: { caseId: f.caseId, lawyerId: (await db.lawyer.create({ data: { tenantId: tenant.tenantId, userId: lawyer.id, name: 'CI', surname: 'Avukat', lawyerRank: 'LAWYER' } })).id } });
-      const unrelated = await db.user.create({ data: { tenantId: tenant.tenantId, email: `k14-partner-${suffix}@example.test`, name: 'CI', surname: 'Bağsız', role: 'ADMIN' } });
-      await db.lawyer.create({ data: { tenantId: tenant.tenantId, userId: unrelated.id, name: 'CI', surname: 'Bağsız', lawyerRank: 'PARTNER' } });
+      for (const user of [viewer, lawyer]) await grantClientFinance(db, tenant.tenantId, user.id, f.clientId); // ret rolden / rütbeden gelir
       const old = await state(f.clientId); mail.mockClear();
       expect((await recover('reopen', f.setId, viewer.id)).status).toBe(403); expect((await recover('reopen', f.setId, lawyer.id)).status).toBe(403);
-      for (const userId of [unrelated.id, foreign.userId]) {
-        const hidden = await recover('reopen', f.setId, userId), missing = await recover('reopen', 'yok-boyle-set', userId);
-        expect([hidden.status, hidden.body]).toEqual([404, missing.body]);
-      }
+      const hidden = await recover('reopen', f.setId, foreign.userId), missing = await recover('reopen', 'yok-boyle-set', foreign.userId);
+      expect([hidden.status, hidden.body]).toEqual([404, missing.body]);
       process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'false'; expect((await recover('reopen', f.setId)).body).toEqual({ enabled: false, target: null });
       process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'true'; await changeEmail(f.clientId, null);
       expect((await recover('reopen', f.setId)).body.target.outcome).toBe('SKIPPED_NO_RECIPIENT'); expect(await state(f.clientId)).toEqual(old);
@@ -647,6 +649,22 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
       expect((await recover('reopen', waiting.setId)).body.target).toMatchObject({ outcome: 'SKIPPED_LEDGER_CLAIM_LOST', reason: 'delivery-not-closed' });
       expect((await recover('reopen', uncertain.setId)).body.target.outcome).toBe('RECONCILIATION_REQUIRED');
       expect([await state(waiting.clientId), await state(uncertain.clientId)]).toEqual(before); expect(mail).not.toHaveBeenCalled();
+    });
+
+    it('dosyaya bağlı olmayan ortak kapsam dışı set ile var olmayan sette aynı 404 yanıtını alır; satır yazılmaz', async () => {
+      const f = await failed(3), old = await state(f.clientId);
+      const unrelated = await db.user.create({ data: { tenantId: tenant.tenantId, email: `k14-partner-${suffix}@example.test`, name: 'CI', surname: 'Bağsız', role: 'ADMIN' } });
+      await db.lawyer.create({ data: { tenantId: tenant.tenantId, userId: unrelated.id, name: 'CI', surname: 'Bağsız', lawyerRank: 'PARTNER' } });
+      await grantClientFinance(db, tenant.tenantId, unrelated.id, f.clientId); // soru 17-B: müvekkilde mali izinli, dosyaya bağlı değil
+      const partial = await recover('reopen', f.setId, unrelated.id), partialMissing = await recover('reopen', 'yok-boyle-set', unrelated.id);
+      expect(partial.status).toBe(404);
+      const others = await db.client.findMany({ where: { tenantId: tenant.tenantId, id: { not: f.clientId } }, select: { id: true } });
+      await grantClientFinance(db, tenant.tenantId, unrelated.id, ...others.map((row) => row.id)); // büronun bütün müvekkilleri
+      const hidden = await recover('reopen', f.setId, unrelated.id), missing = await recover('reopen', 'yok-boyle-set', unrelated.id);
+      expect([hidden.status, hidden.body]).toEqual([404, missing.body]);
+      expect(await state(f.clientId)).toEqual(old);
+      // Yalnız bu müvekkilde izinli kişi de iki yanıtı ayıramamalıdır (varlık sızıntısı yok).
+      expect([partial.status, partial.body]).toEqual([partialMissing.status, partialMissing.body]);
     });
 
     it('yeniden açma denetimi yazılamazsa teslim kapalı kalır ve gönderim başlamaz', async () => {

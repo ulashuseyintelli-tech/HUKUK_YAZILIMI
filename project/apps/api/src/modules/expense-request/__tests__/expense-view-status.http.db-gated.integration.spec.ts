@@ -19,7 +19,7 @@ import { ExpenseRequestController } from '../expense-request.controller';
 import { ExpenseRequestService } from '../expense-request.service';
 import { ExpenseViewService } from '../expense-view.service';
 import {
-  cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, offsetDto, RemainingWorld, seedPostedReimbursement,
+  cleanupRemainingWorld, createRemainingWorld, grantWorldFinance, createWorldUser, D, offsetDto, RemainingWorld, seedPostedReimbursement,
 } from './expense-remaining-world.fixture';
 import { correctExpensePayment } from './expense-correction.fixture';
 
@@ -122,6 +122,7 @@ dbDescribe('F07 R03 PR-5 — masraf görünümü: kalan, para birimi, vade, son 
   beforeEach(async () => {
     delete process.env[FLAG];
     w = await createRemainingWorld(db);
+    await grantWorldFinance(db, w, w.adminId);
     offsets = new ClientOffsetService(db, new AuditService(db), new ClientSettlementReadService(db));
   });
   afterEach(async () => {
@@ -241,6 +242,7 @@ dbDescribe('F07 R03 PR-5 — masraf görünümü: kalan, para birimi, vade, son 
 
       it('başka büronun mahsubu ve iadesi bu büronun listelerindeki kalanı değiştirmez', async () => {
         const foreign = await createRemainingWorld(db);
+        await grantWorldFinance(db, foreign, foreign.adminId);
         extraTenantRows.push(() => cleanupRemainingWorld(db, foreign));
         await new ClientOffsetService(db, new AuditService(db), new ClientSettlementReadService(db))
           .createOffset(foreign.tenantId, foreign.adminId, offsetDto(foreign, 700, 'b02-foreign') as never);
@@ -414,6 +416,7 @@ dbDescribe('F07 R03 PR-5 — masraf görünümü: kalan, para birimi, vade, son 
 
     it('görünüm bayrağı açık: kapsam dışı kullanıcı 404 alır; dosyaya bağlı kullanıcı yeni alanlarla okur; bayrak kapalıyken herkes okur', async () => {
       const outsider = await createWorldUser(db, w, 'outsider');
+      await grantWorldFinance(db, w, outsider);
       expect((await get(`/${w.expenseRequestId}/three-view`, outsider)).status).toBe(200);
       process.env[FLAG] = 'true';
       const hidden = await get(`/${w.expenseRequestId}/three-view`, outsider);
@@ -471,6 +474,7 @@ dbDescribe('F07 R03 PR-5 — masraf görünümü: kalan, para birimi, vade, son 
     it('görünüm bayrağı açık: kapsam dışı kullanıcı satır almaz; talebi oluşturan kendi talebinin durumunu görür', async () => {
       const outsider = await createWorldUser(db, w, 'outsider');
       const creator = await createWorldUser(db, w, 'creator');
+      await grantWorldFinance(db, w, outsider, creator);
       const caseA = await addCase('A');
       await addRequest({ status: 'OVERDUE' }, caseA);
       await addRequest({ status: 'PENDING', createdById: creator }, caseA);

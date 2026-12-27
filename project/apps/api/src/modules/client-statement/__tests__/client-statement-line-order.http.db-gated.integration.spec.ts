@@ -15,7 +15,7 @@ import { describeAdvanceDb, Row, useAdvanceLimitWorld } from '../../case-balance
  */
 describeAdvanceDb('Ekstre satırları aynı andaki kayıtlarda da yazıldığı sırada okunur', () => {
   jest.setTimeout(300_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('admin');
 
   const essence = (body: Row) => body.lines.map((line: Row) => [line.refId, line.lineType, line.debit, line.credit, line.runningBalance]);
   /** Satırları tersten günceller: diskteki sıra tersine döner, içerik değişmez. */

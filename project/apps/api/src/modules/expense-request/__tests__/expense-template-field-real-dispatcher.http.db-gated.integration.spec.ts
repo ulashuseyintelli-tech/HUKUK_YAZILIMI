@@ -23,6 +23,7 @@ import { ExpenseNotificationService } from '../expense-notification.service';
 import { ExpenseGateService } from '../expense-gate.service';
 import { ExpenseViewService } from '../expense-view.service';
 import { ExpenseCalculatorService } from '../expense-calculator.service';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('F07 R03 PR-9 template field evidence requires disposable TEST_DATABASE_URL');
@@ -118,6 +119,10 @@ dbDescribe('F07 R03 PR-9 — çözülemeyen şablon alanı: gerçek dağıtıcı
     await account('REQUESTER', '10000000146', 'LAWYER');
     await account('APPROVER', '20000000046', 'PARTNER');
     clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', displayName: CLIENT_NAME, email: RECIPIENT } })).id;
+    // Soru 17 (B): isteyen ve onaylayan müvekkili görür. Soru 51 (B): onayı APPROVER verir.
+    for (const key of ['REQUESTER', 'APPROVER']) await grantClientFinance(db, tenantId, ids[key], clientId);
+    await appointFinanceManager(db, tenantId, ids.APPROVER);
+    await appointSecondFinanceApprover(db, tenantId, ids.REQUESTER);
     caseId = (await db.case.create({ data: { tenantId, fileNumber: `f07p9-${suffix}`, type: 'GENERAL_EXECUTION', clientId } })).id;
     await db.caseClient.create({ data: { caseId, clientId } });
     for (const key of ['REQUESTER', 'APPROVER']) {

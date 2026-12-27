@@ -27,6 +27,7 @@ import { ClientStatementMonthlyDeliveryService } from '../client-statement-month
 import { ClientStatementPdfService } from '../client-statement-pdf.service';
 import { resolvePreviousMonthPeriod } from '../client-statement-monthly-period';
 import { buildMonthlyStatementSkipDedupeKey } from '../client-statement-monthly-skip-trace';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * F07 R03 PR-8 — GERÇEK HTTP + atılabilir PostgreSQL kabulü. Bütün veri sentetiktir; gerçek e-posta / SMS / banka yoktur
@@ -123,6 +124,7 @@ describeWithDisposableDb('F07 PR-8: iptal talep dosya ekstresinde + e-postasız 
 
   async function setup(label: string, tenant: TenantFixture = t1, email?: string) {
     const clientId = await createClient(prisma, tenant.tenantId, `${label}-${next()}`, email);
+    await grantClientFinance(prisma, tenant.tenantId, tenant.userId, clientId); // soru 17-B: ekstreyi yöneten kişi bu müvekkilde mali izinlidir
     const caseId = await createCase(prisma, { tenantId: tenant.tenantId, clientId, userId: tenant.userId, fileNumber: `CI-F07-${label}-${next()}`, currency: 'TRY' });
     const caseClientId = await linkClient(prisma, caseId, clientId, tenant.userId);
     return { tenant, clientId, caseId, caseClientId };

@@ -8,6 +8,8 @@ import { OfficeApprovalExecutionStatus, OfficeApprovalStatus, PrismaClient } fro
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { createApprovedDue } from '../../../../test/due-create-approval-fixture';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
@@ -133,6 +135,9 @@ describeWithDisposableDb('Kalem değişikliği onayında dosya–kalem para biri
     const yetkili = await mkLawyer('Yetkili', 'USER', 'AUTHORIZED');
     const onayci = await mkLawyer('Onayci', 'ADMIN', 'PARTNER');
     const client = await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik müvekkil', displayName: 'Sentetik müvekkil' } as never });
+    // Talep eden görür; onaylayan büronun mali yetki sahibidir (soru 17-B, 51-B).
+    await grantClientFinance(prisma, tenantId, yetkili.userId, client.id);
+    await appointFinanceApprovers(prisma, tenantId, onayci.userId, client.id);
     const debtor = await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik borçlu' } as never });
     const legalCase = await prisma.case.create({
       data: {

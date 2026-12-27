@@ -11,6 +11,7 @@ import { ViewerWriteDenyGuard } from '../../auth/guards/viewer-write-deny.guard'
 import type { ExpenseSendContext } from '../../client-notification/expense-send-approval.service';
 import { ExpenseSendClosureController } from '../../client-notification/expense-send-closure.controller';
 import { startExpenseEmailWorld, type ExpenseEmailOffice, type ExpenseEmailWorld } from './expense-email-office.fixture';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('EXPENSE_SEND_CLOSURE_TEST_DATABASE_REQUIRED');
@@ -80,6 +81,7 @@ dbDescribe('F07 K2 — sonucu belirsiz masraf gönderiminin gerekçeli kapatılm
       const card = await db.lawyer.create({ data: { ...base, name: 'K2', surname: 'Sentetik', lawyerRank: over.lawyerRank ?? 'LAWYER' } });
       if (over.onCase !== false) await db.caseLawyer.create({ data: { caseId: office.caseId, lawyerId: card.id } });
     }
+    await grantClientFinance(db, office.tenantId, user.id, office.clientId); // Soru 17 (B): ret yalnız kapatma yetkisi ya da dosya bağındandır
     return user.id;
   };
 
@@ -89,8 +91,8 @@ dbDescribe('F07 K2 — sonucu belirsiz masraf gönderiminin gerekçeli kapatılm
     db = new PrismaClient({ datasources: { db: { url } } });
     await db.$connect();
     world = await startExpenseEmailWorld(db);
-    office = await world.createOffice({ bankAccounts: [ACCOUNT] });
-    otherOffice = await world.createOffice({ bankAccounts: [ACCOUNT] });
+    office = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT] }));
+    otherOffice = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT] }));
   });
   beforeEach(() => {
     world.smtp.script({});
@@ -232,7 +234,7 @@ dbDescribe('F07 K2 — sonucu belirsiz masraf gönderiminin gerekçeli kapatılm
     const useAccount = (digit: number, of: ExpenseEmailOffice) =>
       db.officeBankAccount.updateMany({ where: { officeId: of.officeId, isDefault: true }, data: { iban: `TR${'0'.repeat(23)}${digit}` } });
     let own: ExpenseEmailOffice;
-    beforeEach(async () => { own = await world.createOffice({ bankAccounts: [ACCOUNT] }); });
+    beforeEach(async () => { own = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT] })); });
 
     it.each([
       ['banka hesabı', () => useAccount(5, own)],

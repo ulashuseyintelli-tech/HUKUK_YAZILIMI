@@ -22,6 +22,7 @@ import {
 import { CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS } from '../client-financial-disclosure-publication.contract';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * F09 R03 PR-2 — E-POSTA METNİ VE GÖNDERİM DÜRÜSTLÜĞÜ (tercih 6). GERÇEK HTTP + GERÇEK Nest bileşimi + GERÇEK PostgreSQL 16.
@@ -220,6 +221,10 @@ describeDb('F09 R03 PR-2 — e-posta metni ve gönderim dürüstlüğü (HTTP + 
       ('lw-${uP2}','${tA}','${uP2}','L','B','PARTNER'::"LawyerRank",false,now()),
       ('lw-${uForeign}','${tB}','${uForeign}','L','C','PARTNER'::"LawyerRank",false,now())`);
     await proveTestIdentities(prisma, tA, [uReq, uP1, uP2]);
+    // Owner kararı 27.12.2026: mali bilgi gören herkese müvekkil izni (soru 17-B), onaylayan iki kişiye mali yetki (soru 51-B) açıkça verilir.
+    for (const id of [uReq, uP1, uP2]) await grantClientFinance(prisma, tA, id, clA);
+    await appointFinanceManager(prisma, tA, uP1);
+    await appointSecondFinanceApprover(prisma, tA, uP2);
   });
 
   afterAll(async () => {
@@ -237,6 +242,7 @@ describeDb('F09 R03 PR-2 — e-posta metni ve gönderim dürüstlüğü (HTTP + 
     await sql(`DELETE FROM "ClientContact" WHERE "clientId" = '${clA}'`);
     await sql(`DELETE FROM "Lawyer" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "StaffMember" WHERE "tenantId" IN ('${tA}','${tB}')`);
+    await sql(`DELETE FROM "PermissionGrant" WHERE "tenantId" = '${tA}'`);
     await sql(`DELETE FROM "User" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "CaseClient" WHERE id = '${ccA}'`);
     await sql(`DELETE FROM "Case" WHERE "tenantId" = '${tA}'`);

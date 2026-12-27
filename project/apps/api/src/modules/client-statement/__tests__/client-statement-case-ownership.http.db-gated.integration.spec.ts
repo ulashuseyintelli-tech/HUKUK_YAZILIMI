@@ -14,7 +14,7 @@ import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseBalanceModule } from '../../case-balance/case-balance.module';
 import { ClientSettlementModule } from '../../client-settlement/client-settlement.module';
 import { chargeInterestFromCollection,
-  cleanupRemainingWorld, createRemainingWorld, createWorldUser, offsetDto, RemainingWorld, seedApprovedReimbursement,
+  appointWorldFinanceAuthority, cleanupRemainingWorld, createRemainingWorld, createWorldUser, offsetDto, RemainingWorld, seedApprovedReimbursement,
 } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
 import { ClientStatementModule } from '../client-statement.module';
@@ -23,6 +23,7 @@ import { ClientStatementPdfService } from '../client-statement-pdf.service';
 import { buildClientStatementRender } from '../client-statement-render.mapper';
 import { correctExpensePayment } from '../../expense-request/__tests__/expense-correction.fixture';
 import { ExpenseRequestService } from '../../expense-request/expense-request.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * Y-77 / karar 18-A — ortak alacaklılı dosyada müvekkile özel dosya ekstresi (gerçek HTTP + tek kullanımlık PostgreSQL).
@@ -66,6 +67,7 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
   });
   beforeEach(async () => {
     w = await createRemainingWorld(db);
+    await grantClientFinance(db, w.tenantId, w.adminId, w.clientId); // soru 17-B: ekstreyi üreten yönetici mali izinlidir
     const lawyer = await db.lawyer.findFirstOrThrow({ where: { tenantId: w.tenantId, userId: w.adminId } });
     await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId: lawyer.id } });
     await db.collectionDisposition.updateMany({ where: { tenantId: w.tenantId }, data: { postedAt: at('2026-10-02T09:00:00Z') } }); // A: 5.000 TRY
@@ -79,8 +81,12 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     await cleanupRemainingWorld(db, w);
   });
 
-  const mkClient = async (lastName: string) =>
-    (await db.client.create({ data: { tenantId: w.tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName } })).id;
+  /** Yönetici her sentetik müvekkilde mali izinlidir (soru 17-B): ölçülen ret dosya–müvekkil ilişkisinden gelir. */
+  const mkClient = async (lastName: string) => {
+    const { id } = await db.client.create({ data: { tenantId: w.tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName } });
+    await grantClientFinance(db, w.tenantId, w.adminId, id);
+    return id;
+  };
   const addB = async (currency = 'TRY') => {
     const clientId = await mkClient(B_NAME);
     const caseClientId = (await db.caseClient.create({ data: { caseId: w.caseId, clientId, role: 'ORTAK_ALACAKLI' } })).id;
@@ -264,6 +270,7 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
 
   it('avans sahibi belli (dağıtımın avans mahsubu): gerçek kesinleştirmeyle yazılan kredi yalnız dağıtımın alacaklısına bağlanır', async () => {
     await addB();
+    await appointWorldFinanceAuthority(db, w); // soru 51-B: dağıtımı onaylayan yönetici mali yetki sahibidir, ikinci mali yetkili atanmıştır
     const dispositionId = await seedApprovedReimbursement(db, w, 100, 250);
     const posted = await http.post(w.adminId, `/collection-dispositions/${dispositionId}/post`, {});
     expect(posted.status).toBe(201);
@@ -403,16 +410,25 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
   /** FINAL R04 K2-A öncesinden kalan, müvekkili kaydedilmemiş elle avans (bugün çok müvekkilli dosyada böyle yazılamaz). */
   const legacyAdvance = (amount: number, date: string) => ledgerRow('CREDIT', amount, 'manual', null, date);
 
-  it('C2 — dosyayla bağı olmayan müvekkile sahipsiz avans yazılmaz: bağ yoksa 409, bağ kurulunca eskisi gibi', async () => {
+  it('C2 — dosyayla bağı olmayan müvekkile sahipsiz avans yazılmaz: müvekkilsiz dosya herkese kapalıdır (soru 17-B, 403), bağ kurulunca eskisi gibi', async () => {
     await db.expenseRequest.deleteMany({ where: { tenantId: w.tenantId } });
     await db.collectionDisposition.deleteMany({ where: { tenantId: w.tenantId } });
     await db.caseClient.deleteMany({ where: { caseId: w.caseId } });
     await db.case.update({ where: { id: w.caseId }, data: { clientId: null } });
     const stranger = await mkClient('Ilgisiz');
-    await expectNoRelation(stranger, [], { ...OCT, periodEnd: '2026-10-05T00:00:00.000Z' }); // hareket yok
-    await manualAdvance(150, '2026-10-10T10:00:00Z');
-    await expectStopped(stranger, OCT, ['150']);
-    await expectStopped(w.clientId, NOV, ['150']); // açılış
+    /** Müvekkili bilinmeyen dosyada mali uç, müvekkillerin hepsine izinli kişiye de kapalıdır; kayıt oluşmaz, tutar dönmez. */
+    const expectClosed = async (call: () => PromiseLike<request.Response>) => {
+      const before = [await footprint(), await db.balanceLedger.count({ where: { tenantId: w.tenantId } })];
+      const res = await call();
+      expect([res.status, res.body.code]).toEqual([403, 'CLIENT_FINANCE_SCOPE_DENIED']);
+      for (const secret of ['Synthetic', w.clientId, '150']) expect(JSON.stringify(res.body)).not.toContain(secret);
+      expect([await footprint(), await db.balanceLedger.count({ where: { tenantId: w.tenantId } })]).toEqual(before);
+    };
+    await expectClosed(() => create(stranger, { ...OCT, periodEnd: '2026-10-05T00:00:00.000Z' })); // hareket yok
+    await expectClosed(() => http.post(w.adminId, `/cases/${w.caseId}/balance/credit`, { amount: 150, currency: 'TRY', source: 'manual' }));
+    await legacyAdvance(150, '2026-10-10T10:00:00Z'); // eski kayıt: kural öncesinde müvekkilsiz dosyaya yazılmış avans
+    await expectClosed(() => create(stranger));
+    await expectClosed(() => create(w.clientId, NOV)); // açılış
     // Olumlu bağın iki biçimi de yeterlidir: Case.clientId ya da CaseClient.
     await db.case.update({ where: { id: w.caseId }, data: { clientId: w.clientId } });
     expect(balances(await statement(w.clientId))).toEqual([0, 150]);
@@ -433,6 +449,7 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
   });
 
   it('C3 — dosyadan ayrılmış müvekkilin tek izi avans mahsubu satırıysa 409; A’nın kendi mahsubu durdurmaz', async () => {
+    await appointWorldFinanceAuthority(db, w); // soru 51-B: dağıtımı onaylayan yönetici mali yetki sahibidir, ikinci mali yetkili atanmıştır
     const own = await seedApprovedReimbursement(db, w, 100, 250);
     expect((await http.post(w.adminId, `/collection-dispositions/${own}/post`, {})).status).toBe(201);
     await db.collectionDisposition.update({ where: { id: own }, data: { postedAt: at('2026-10-15T10:00:00Z') } });
@@ -694,6 +711,7 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
   });
 
   it('eski tek müvekkilli veri 409 almaz: alacaklısı yazılmamış çok alacaklı mahsubun kredisi müvekkil adlandırmaz', async () => {
+    await appointWorldFinanceAuthority(db, w); // soru 51-B: dağıtımı onaylayan yönetici mali yetki sahibidir, ikinci mali yetkili atanmıştır
     const id = await seedApprovedReimbursement(db, w, 100, 250);
     expect((await http.post(w.adminId, `/collection-dispositions/${id}/post`, {})).status).toBe(201);
     await db.collectionDisposition.update({ where: { id }, data: { postedAt: at('2026-10-15T10:00:00Z'), beneficiaryScope: 'CASE_CREDITOR_CLUSTER', caseClientId: null } });

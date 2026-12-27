@@ -4,6 +4,7 @@ import { AuthGuard } from '@nestjs/passport';
 import { Test } from '@nestjs/testing';
 import * as http from 'supertest';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseBalanceController } from '../case-balance.controller';
 import { CaseBalanceService } from '../case-balance.service';
@@ -73,6 +74,7 @@ dbDescribe('M3b/Y3 scoped reads and stage-independent payment (real HTTP/disposa
     clientId = (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Client' } })).id;
     caseId = (await db.case.create({ data: { tenantId, type: 'GENERAL_EXECUTION', fileNumber: tenantId, currency: 'TRY', caseStatus: 'DERDEST' } })).id;
     await db.caseClient.create({ data: { caseId, clientId, role: 'ALACAKLI' } });
+    await grantClientFinance(db, tenantId, actorId, clientId); // soru 17-B
     await db.caseLawyer.create({ data: { caseId, lawyerId: lawyer.id } });
     await db.caseBalance.create({ data: { tenantId, caseId, balance: 0, currency: 'TRY' } });
     requestId = (await db.expenseRequest.create({ data: { tenantId, caseId, clientId, createdById: actorId, totalAmount: 2000, currency: 'TRY' } })).id;
@@ -83,7 +85,7 @@ dbDescribe('M3b/Y3 scoped reads and stage-independent payment (real HTTP/disposa
     await db.accountingJournalLine.deleteMany({ where: { tenantId } }); await db.accountingJournalEntry.deleteMany({ where: { tenantId } });
     await db.balanceLedger.deleteMany({ where: { tenantId } }); await db.expenseRequest.deleteMany({ where: { tenantId } });
     await db.caseBalance.deleteMany({ where: { tenantId } }); await db.case.deleteMany({ where: { tenantId } });
-    await db.client.deleteMany({ where: { tenantId } }); await db.lawyer.deleteMany({ where: { tenantId } });
+    await db.permissionGrant.deleteMany({ where: { tenantId } }); await db.client.deleteMany({ where: { tenantId } }); await db.lawyer.deleteMany({ where: { tenantId } });
     await db.user.deleteMany({ where: { tenantId: { in: [tenantId, `${tenantId}-foreign`] } } });
     await db.tenant.deleteMany({ where: { id: { in: [tenantId, `${tenantId}-foreign`] } } });
   });
@@ -126,6 +128,7 @@ dbDescribe('M3b/Y3 scoped reads and stage-independent payment (real HTTP/disposa
   });
   it('same-tenant unrelated actor and wrong parent are hidden by the existing case read scope', async () => {
     const other = await db.user.create({ data: { tenantId, email: `${tenantId}-other@example.test`, name: 'Other', surname: 'Actor', role: 'ADMIN' } });
+    await grantClientFinance(db, tenantId, other.id, clientId); // ret dosya kapsamından gelir
     expect((await get(other.id)).status).toBe(404); expect((await get(actorId, 'missing-case')).status).toBe(404);
   });
   it('cross-tenant lookup is rejected without creating a balance', async () => {

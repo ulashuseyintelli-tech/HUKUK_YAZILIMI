@@ -14,6 +14,9 @@ import * as AdmZip from 'adm-zip';
 import { createHash, randomUUID } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
 import * as request from 'supertest';
+import { ensureDueApprover } from '../../../../test/due-create-approval-fixture';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { addLegacyMixedDueFixture } from '../../../../test/legacy-mixed-due-fixture';
 import { StorageModule } from '../../../common/storage/storage.module';
@@ -250,6 +253,9 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
         data: { tenantId, type: 'INDIVIDUAL', displayName: 'Ayşe Alacaklı', firstName: 'Ayşe', lastName: 'Alacaklı', address: 'Bahariye Cad. No:1', district: 'Kadıköy', city: 'İstanbul' } as never,
       })
     ).id;
+    // Karma kayıt kalemini gerçek onaydan geçirir: dosyayı açan görür, onaylayan ayrı kişi mali yetki sahibidir (soru 17-B, 51-B).
+    await grantClientFinance(prisma, tenantId, adminId, clientId);
+    await appointFinanceApprovers(prisma, tenantId, await ensureDueApprover(prisma, tenantId, adminId), clientId);
     lawyerId = (
       await prisma.lawyer.create({
         data: { tenantId, name: 'Ada', surname: 'Vekil', barNumber: '12345', barCity: 'İstanbul', address: 'Moda Cad. No:2 Kadıköy / İstanbul', phone: '02160000000' } as never,

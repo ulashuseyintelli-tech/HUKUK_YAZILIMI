@@ -9,6 +9,7 @@ import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
 import { buildScopeApp, CASE_NOT_FOUND, CaseKey, createScopeWorld, expectHiddenResponse, scopeFlag, ScopeWorld } from "../../../../test/p3-scope-world";
+import { bindScopeWorldClients } from "../../../../test/scope-world-finance";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { PrecautionaryOrderModule } from "../precautionary-order.module";
 
@@ -70,6 +71,8 @@ describeDb("K-EK-09 — ihtiyati haciz kararı ve masrafı yazım uçları dosya
     await db.$connect();
     app = await buildScopeApp(() => db, [PrecautionaryOrderModule]);
     w = await createScopeWorld(db, "ihtiyati");
+    // Kalıcı silme büronun bütün müvekkillerinin mali iznini ister (soru 68-B): kararı ve masrafı silen kişi izinlidir, ötekiler izinsizdir.
+    await bindScopeWorldClients(db, w, [w.u.nobody]);
   });
 
   afterAll(async () => {
@@ -90,6 +93,8 @@ describeDb("K-EK-09 — ihtiyati haciz kararı ve masrafı yazım uçları dosya
     expect([created.status, created.body.caseId]).toEqual([201, w.c.c6]);
     const id = created.body.id as string;
     expect((await run(w.u.nobody, ORDER_OPS[0], id)).body.notes).toBe("değişti");
+    const refused = await run(w.u.link, ORDER_OPS[5], id); // mali izni olmayan kişi silemez
+    expect([refused.status, refused.body.code]).toEqual([403, "PERMANENT_DELETE_FINANCE_SCOPE_DENIED"]);
     const cost = await send(w.u.nobody, "post", `${ORDERS}/${id}/costs`, { costType: "POSTA", amount: 4, isClaimedInEnforcement: false });
     expect(cost.status).toBe(201);
     expect((await run(w.u.nobody, COST_OPS[0], cost.body.id)).status).toBe(200);

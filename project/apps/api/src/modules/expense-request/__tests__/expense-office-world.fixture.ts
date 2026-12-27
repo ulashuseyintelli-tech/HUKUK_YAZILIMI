@@ -98,6 +98,7 @@ export async function officeFootprint(db: PrismaClient, tenantId: string) {
 
 export async function cleanupOffices(db: PrismaClient, tenantIds: readonly string[]): Promise<void> {
   const where = { tenantId: { in: [...tenantIds] } };
+  await db.permissionGrant.deleteMany({ where });
   await db.expensePaymentReversal.deleteMany({ where });
   await db.accountingJournalLine.deleteMany({ where });
   await db.accountingJournalEntry.deleteMany({ where });

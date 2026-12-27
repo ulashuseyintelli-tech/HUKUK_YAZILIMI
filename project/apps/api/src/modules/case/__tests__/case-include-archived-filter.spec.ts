@@ -7,13 +7,17 @@
  * Fix: includeArchived yoksa/false ise isArchived=false dosyalar hariç tutulur; true ise hepsi gösterilir.
  */
 import { CaseService } from '../case.service';
+import { CaseViewScopeService } from '../case-view-scope.service';
+import { withCaseFinance } from '../../../common/__tests__/case-order-prisma.mock';
 
 function setup() {
   const stub = {} as any;
   const service = new CaseService(stub, stub, stub, stub, stub, stub, stub, stub, stub, stub);
   const findMany = jest.fn().mockResolvedValue([]);
   const count = jest.fn().mockResolvedValue(0);
-  (service as any).prisma = { case: { findMany, count } };
+  // Liste süzgeci mali izin istemez: kimseye izin verilmez.
+  const prisma = withCaseFinance({ case: { findMany, count } }, { tenantId: 'tenant-1' });
+  Object.assign(service as any, { prisma, caseViewScopeService: new CaseViewScopeService(prisma as any) });
   return { service, findMany };
 }
 

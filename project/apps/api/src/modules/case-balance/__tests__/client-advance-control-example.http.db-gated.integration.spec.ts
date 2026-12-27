@@ -16,7 +16,7 @@ import { CLIENT_REFUSED, describeAdvanceDb, Row, SPEND_PATHS, useAdvanceLimitWor
  */
 describeAdvanceDb('Kontrol örneği — A 1.000 / B 200', () => {
   jest.setTimeout(300_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('approval');
   const key = () => `ornek-${randomUUID()}`;
 
   /** Üç bağımsız okuma: sahipli defter toplamları, dosya bakiyesi ve müvekkil ekranındaki tutarlar. */

@@ -14,6 +14,7 @@ import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseModule } from '../../case/case.module';
 import { CollectionModule } from '../../collection/collection.module';
 import { ReportModule } from '../report.module';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * YR-4 (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak) — kayıtlı mahsubun anapara / faiz ayrımı ölçülen faizle uyuşmuyorsa
@@ -45,6 +46,9 @@ describeDb('YR-4 — doğrulanamayan mahsuptan kesin çıktı üretilmez', () =>
     w = await createScopeWorld(db, 'yr4r');
     const client = await db.client.create({ data: { tenantId: w.tA, displayName: 'Sentetik Alacaklı', type: 'COMPANY' } as never });
     await db.case.update({ where: { id: w.c.c1 }, data: { clientId: client.id, currency: 'TRY', caseStatus: 'DERDEST', principalAmount: 10_000 } });
+    // Soru 17-B, 61-A: tahsilatı giren ve raporu okuyan sorumlu avukat dosyanın müvekkilinde mali izinlidir.
+    await db.caseClient.create({ data: { caseId: w.c.c1, clientId: client.id, role: 'ALACAKLI' } });
+    await grantClientFinance(db, w.tA, w.u.resp, client.id);
     await db.caseLawyer.create({ data: { caseId: w.c.c1, lawyerId: w.lawyer.resp } });
     const debtor = await db.debtor.create({ data: { tenantId: w.tA, type: 'INDIVIDUAL', name: 'Sentetik Borçlu' } as never });
     caseDebtorId = (await db.caseDebtor.create({ data: { caseId: w.c.c1, debtorId: debtor.id, role: 'ASIL_BORCLU' } })).id;

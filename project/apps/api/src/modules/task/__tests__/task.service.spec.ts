@@ -9,10 +9,12 @@
  * yalnız ileriye-dönük write-time enforcement (create + update).
  */
 
+import { withCaseFinance } from "../../../common/__tests__/case-order-prisma.mock";
 import { createHash } from "node:crypto";
 import { BadRequestException } from "@nestjs/common";
 import { TaskService } from "../task.service";
 import { syntheticPeople } from "../../office-approval/__tests__/synthetic-tckn.fixture";
+import { fakeFinanceGrants } from "../../../../test/finance-access";
 
 /**
  * F03-A1: update() durum geçişi kararını satır kilidi altında verir (işlem + `FOR UPDATE`).
@@ -34,6 +36,7 @@ function withTx<T extends Record<string, any>>(prisma: T, actor: { role: string 
     }),
     case: { ...db.case, findMany: jest.fn().mockResolvedValue([]) },
     task: db.task,
+    permissionGrant: fakeFinanceGrants({ tenantId: "t1" }), // görev kuralları mali izin istemez: kimseye izin yok
     expenseRequest: { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) },
     taskHistoryEvent: { createMany: jest.fn().mockResolvedValue({ count: 0 }), groupBy: jest.fn().mockResolvedValue([]), findMany: jest.fn().mockResolvedValue([]) },
     user: {
@@ -847,6 +850,10 @@ describe("TaskService — F03-C görev içi bağımsız ilk kontrol", () => {
     // masraf talebine bagli gorev sistem turevidir (odeme tamamlaninca AUTO_SYSTEM kapanir) -> kontrole girmez
     const expenseLinked = world(baseTask({ reviewRequired: false }), { admins: ["admin"] });
     expenseLinked.prisma.$tx.expenseRequest.count.mockResolvedValue(1);
+    // Masraf bağı mali bilgidir (soru 17-B): izinsiz kişiye kaydın türü söylenmez, izinli oluşturan kişiye söylenir.
+    withCaseFinance(expenseLinked.prisma.$tx, { tenantId: "t1" });
+    await expect(expenseLinked.svc.setReviewRequirement("t1", "tk", "creator", { required: true } as any)).rejects.toMatchObject({ response: { code: "TASK_REVIEW_NOT_APPLICABLE", message: "Bu görev başka bir kayda bağlı olduğu için kontrole tabi tutulamaz." } });
+    withCaseFinance(expenseLinked.prisma.$tx, { tenantId: "t1", viewers: ["creator"] });
     await expect(expenseLinked.svc.setReviewRequirement("t1", "tk", "creator", { required: true } as any)).rejects.toMatchObject(code("TASK_REVIEW_NOT_APPLICABLE"));
     expect(expenseLinked.prisma.$tx.expenseRequest.count).toHaveBeenCalledWith({ where: { tenantId: "t1", taskId: "tk" } });
     expect(expenseLinked.prisma.task.update).not.toHaveBeenCalled();

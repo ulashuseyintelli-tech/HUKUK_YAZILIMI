@@ -17,7 +17,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describeAdvanceDb('M-1 — avans okuması araya giren ödemeyi yarım görmez', () => {
   jest.setTimeout(600_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('approval');
   afterEach(() => jest.restoreAllMocks());
 
   const waiting = async () => Number((await t.db.$queryRaw<{ n: bigint }[]>`

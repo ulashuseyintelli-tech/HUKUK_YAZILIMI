@@ -8,6 +8,7 @@ import {
 import { parseClientFinancialDisclosureRenderOutput } from '../client-financial-disclosure-renderer.contract';
 import { ClientFinancialDisclosureWriterService } from '../client-financial-disclosure-writer.service';
 import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover } from '../../../../test/finance-access';
 
 /**
  * CLIENT-P2-U03-TRACK-B-I03 — gerçek PostgreSQL approval + concurrency suite.
@@ -141,6 +142,12 @@ describeDb('CLIENT-P2-U03-TRACK-B-I03 — disclosure approval (gerçek PostgreSQ
     }
   };
 
+  /** Owner kararı 27.12.2026, soru 51-B: mali onayı yalnız mali yetki sahibi ile ikinci mali yetkili verir; vaka, onaylayacak iki kişiyi adıyla belirler. */
+  const appointApprovers = async (manager: string, second: string) => {
+    await appointFinanceManager(prisma, tA, manager);
+    await appointSecondFinanceApprover(prisma, tA, second);
+  };
+
   beforeAll(async () => {
     await sql(`INSERT INTO "Tenant"("id","name","slug","createdAt","updatedAt") VALUES
       ('${tA}','TA-${S}','i03-ta-${S}',now(),now()), ('${tB}','TB-${S}','i03-tb-${S}',now(),now())`);
@@ -165,6 +172,7 @@ describeDb('CLIENT-P2-U03-TRACK-B-I03 — disclosure approval (gerçek PostgreSQ
       ${lawyer(uPlainLawyer, tA, 'LAWYER', false)}, ${lawyer(uInactive, tA, 'PARTNER', false)},
       ${lawyer(uOtherTenant, tB, 'PARTNER', false)}`);
     await proveTestIdentities(prisma, tA, [uRequester, uPartner, uPartner2, uManager, uAuthorized, uPlainLawyer, uNoLawyer, uInactive]);
+
   });
 
   afterAll(async () => {
@@ -178,6 +186,7 @@ describeDb('CLIENT-P2-U03-TRACK-B-I03 — disclosure approval (gerçek PostgreSQ
     await sql(`DELETE FROM "Collection" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "Lawyer" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "StaffMember" WHERE "tenantId" IN ('${tA}','${tB}')`);
+    await sql(`DELETE FROM "PermissionGrant" WHERE "tenantId" = '${tA}'`);
     await sql(`DELETE FROM "User" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "CaseClient" WHERE id = '${ccA}'`);
     await sql(`DELETE FROM "Case" WHERE "tenantId" IN ('${tA}','${tB}')`);
@@ -185,6 +194,8 @@ describeDb('CLIENT-P2-U03-TRACK-B-I03 — disclosure approval (gerçek PostgreSQ
     await sql(`DELETE FROM "Tenant" WHERE id IN ('${tA}','${tB}')`);
     await prisma.$disconnect();
   });
+
+  beforeEach(() => appointApprovers(uPartner, uPartner2));
 
   // ── [1][2][3] yeterli aktörler ────────────────────────────────────────────────
   it('[1] PARTNER office approval verebilir; canonical alanlar dolar', async () => {
@@ -213,6 +224,7 @@ describeDb('CLIENT-P2-U03-TRACK-B-I03 — disclosure approval (gerçek PostgreSQ
   });
 
   it('[2] MANAGER office approval verebilir', async () => {
+    await appointApprovers(uPartner, uManager);
     const { versionId, approvalRequestId } = await pending(`p2-${S}`);
     await svc.completeOfficeApproval({
       tenantId: tA, disclosureVersionId: versionId, approvalRequestId, approverUserId: uManager,
@@ -221,6 +233,7 @@ describeDb('CLIENT-P2-U03-TRACK-B-I03 — disclosure approval (gerçek PostgreSQ
   });
 
   it('[3] canApproveOfficeActions=true avukat office approval verebilir', async () => {
+    await appointApprovers(uPartner, uAuthorized);
     const { versionId, approvalRequestId } = await pending(`p3-${S}`);
     await svc.completeOfficeApproval({
       tenantId: tA, disclosureVersionId: versionId, approvalRequestId, approverUserId: uAuthorized,
@@ -419,6 +432,7 @@ describeDb('CLIENT-P2-U03-TRACK-B-I03 — disclosure approval (gerçek PostgreSQ
 
   // ── [17][18] gerçek eşzamanlılık (ayrı PrismaClient bağlantıları) ─────────────
   it('[17] eşzamanlı iki office approver TEK canonical sonuç üretir', async () => {
+    await appointApprovers(uPartner, uManager);
     const { versionId, approvalRequestId } = await pending(`c17-${S}`);
     const c1 = new PrismaClient();
     const c2 = new PrismaClient();
@@ -442,15 +456,19 @@ describeDb('CLIENT-P2-U03-TRACK-B-I03 — disclosure approval (gerçek PostgreSQ
     }
   });
 
-  it('[18] eşzamanlı iki content approver TEK canonical sonuç üretir', async () => {
-    const { versionId } = await contentPending(`c18-${S}`, uAuthorized);
+  // Owner kararı 27.12.2026, soru 51-B: mali onay verebilen yalnız iki kişi vardır ve biri ofis onayını vermiştir; ofis onaycısından ayrı iki
+  // içerik onaycısı artık olamaz. Yarış, tek uygun kişinin iki ayrı bağlantıdan gelen eşzamanlı onayıyla ölçülür.
+  it('[18] aynı content approver’ın eşzamanlı iki onayı TEK canonical sonuç üretir; mali yetkili olmayan üçüncü ortak onaylayamaz', async () => {
+    const { versionId } = await contentPending(`c18-${S}`, uPartner);
+    await expect(svc.completeContentApproval({ tenantId: tA, disclosureVersionId: versionId, contentApproverUserId: uManager }))
+      .rejects.toMatchObject({ response: { code: 'FINANCE_APPROVER_NOT_AUTHORIZED' } });
     const c1 = new PrismaClient();
     const c2 = new PrismaClient();
     try {
       const s1 = new ClientFinancialDisclosureApprovalService(c1);
       const s2 = new ClientFinancialDisclosureApprovalService(c2);
       const settled = await Promise.allSettled([
-        s1.completeContentApproval({ tenantId: tA, disclosureVersionId: versionId, contentApproverUserId: uPartner }),
+        s1.completeContentApproval({ tenantId: tA, disclosureVersionId: versionId, contentApproverUserId: uPartner2 }),
         s2.completeContentApproval({ tenantId: tA, disclosureVersionId: versionId, contentApproverUserId: uPartner2 }),
       ]);
       const ok = settled.filter(
@@ -459,7 +477,7 @@ describeDb('CLIENT-P2-U03-TRACK-B-I03 — disclosure approval (gerçek PostgreSQ
       expect(ok).toHaveLength(1);
       const v = await readVersion(versionId);
       expect(v.status).toBe('CONTENT_APPROVED');
-      expect([uPartner, uPartner2]).toContain(v.contentApprovedById);
+      expect(v.contentApprovedById).toBe(uPartner2);
       expect(v.contentApprovedById).not.toBe(v.officeApprovedById);
     } finally {
       await c1.$disconnect();
@@ -562,6 +580,7 @@ describeDb('CLIENT-P2-U03-TRACK-B-I03 — disclosure approval (gerçek PostgreSQ
   });
 
   it('[22] onay zinciri I02 snapshot/version invariant’larını BOZMAZ', async () => {
+    await appointApprovers(uPartner, uManager);
     const versionId = await mkVersion(`p22-${S}`);
     const before = await readVersion(versionId);
     const verifyBefore = await writer.verifyPersistedSnapshot({ tenantId: tA, versionId });

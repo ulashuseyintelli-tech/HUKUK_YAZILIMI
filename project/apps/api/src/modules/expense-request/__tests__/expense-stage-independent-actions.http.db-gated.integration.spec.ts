@@ -23,6 +23,7 @@ import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { StageTriggerModule } from '../../stage-trigger/stage-trigger.module';
 import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * Masraf onaylama / reddetme — DOSYA AŞAMASINDAN BAĞIMSIZ. GERÇEK HTTP + disposable PostgreSQL.
@@ -122,6 +123,10 @@ describeWithDisposableDb('Masraf approve / reject aşamadan bağımsız — koru
     await prisma.lawyer.create({ data: { tenantId, userId: partnerId, name: 'Ortak', surname: 'ESIA', lawyerRank: 'PARTNER' } });
     await proveTestIdentities(prisma, tenantId, [adminId, partnerId]);
     clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'ESIA müvekkil', displayName: 'ESIA müvekkil' } })).id;
+    // Soru 17 (B): her aktör bu müvekkili görür; ret yalnız dosya, büro ya da rol kuralındandır. Soru 51 (B): onayı partner verir (ikinci kişi: admin).
+    for (const [office, actor] of [[tenantId, adminId], [tenantId, partnerId], [tenantId, viewerId], [otherTenantId, otherAdminId]]) await grantClientFinance(prisma, office, actor, clientId);
+    await appointFinanceManager(prisma, tenantId, partnerId);
+    await appointSecondFinanceApprover(prisma, tenantId, adminId);
   });
 
   afterAll(async () => {

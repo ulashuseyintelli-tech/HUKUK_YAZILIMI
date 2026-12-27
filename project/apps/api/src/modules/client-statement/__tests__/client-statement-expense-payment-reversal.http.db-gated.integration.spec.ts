@@ -17,6 +17,7 @@ import { ClientStatementModule } from '../client-statement.module';
 import { ClientStatementService } from '../client-statement.service';
 import { correctExpensePayment } from '../../expense-request/__tests__/expense-correction.fixture';
 import { ExpenseRequestService } from '../../expense-request/expense-request.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * Y-55 — kesinleşmiş ödeme ters kaydı müvekkil ekstresinde ve cari hareketlerde.
@@ -57,6 +58,7 @@ describeDb('Y-55 — ödeme ters kaydı ekstre ve caride (gerçek HTTP + tek kul
   });
   beforeEach(async () => {
     w = await createRemainingWorld(db);
+    await grantClientFinance(db, w.tenantId, w.adminId, w.clientId); // soru 17-B: ekstreyi üreten yönetici mali izinlidir
     await linkAdmin(w.caseId);
     await db.collectionDisposition.updateMany({ where: { tenantId: w.tenantId }, data: { postedAt: at('2026-10-02T09:00:00Z') } }); // 5.000 TRY müvekkile borç
     await db.expenseRequest.update({ where: { id: w.expenseRequestId }, data: { createdAt: at('2026-10-03T09:00:00Z') } });

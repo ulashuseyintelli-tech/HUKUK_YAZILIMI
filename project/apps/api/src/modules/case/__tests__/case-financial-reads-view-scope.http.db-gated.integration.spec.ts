@@ -9,6 +9,7 @@ import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
 import { A_CASE_KEYS, ACaseKey, CASE_NOT_FOUND, CaseKey, ScopeWorld, buildScopeApp, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp } from "../../../../test/p3-scope-world";
+import { bindScopeWorldClients } from "../../../../test/scope-world-finance";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AccountingJournalTrialBalanceModule } from "../../accounting-journal/accounting-journal-trial-balance.module";
 import { BalanceDisplayShadowDiffModule } from "../../balance-display-shadow-diff/balance-display-shadow-diff.module";
@@ -72,9 +73,10 @@ describeDb("F02 P3 tarama S1 — dosya düzeyi mali okumalar (gerçek HTTP + tek
       SummaryEngineModule,
     ]);
     w = await createScopeWorld(db, "fin");
-    for (const tenantId of [w.tA, w.tB]) {
-      client[tenantId] = (await db.client.create({ data: { tenantId, type: "COMPANY", name: `MUVEKKIL-${w.suffix}` } as never })).id;
-    }
+    // Bu testin konusu dosya kapsamıdır: ölçülen kişilerin hepsi müvekkilin mali iznini taşır (soru 17-B / 61-A), 404 yalnız kapsamdan gelir.
+    const { admin, resp, creator, link, staff, noView, allow, deny, nobody } = w.u;
+    const clients = await bindScopeWorldClients(db, w, [admin, resp, creator, link, staff, noView, allow, deny, nobody, w.v.allow, w.v.nobody]);
+    Object.assign(client, { [w.tA]: clients.A, [w.tB]: clients.B });
     const writer = app.get(CalculationRecordService);
     for (const k of ALL) {
       const tenantId = tenantOf(k);

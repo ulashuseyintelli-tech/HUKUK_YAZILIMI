@@ -194,7 +194,7 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
   /** Onayı verilmiş, gönderilmeye hazır ilk e-posta ya da hatırlatma; sahte sunucunun sayaçları sıfırlanır. */
   async function ready(mail: Mail, beforeReminder: () => Promise<unknown> = async () => undefined,
     { template, expense = {} }: { template?: string; expense?: Record<string, unknown> } = {}): Promise<void> {
-    office = await world.createOffice({ bankAccounts: [ACCOUNT], ...(template ? { reminderTemplateBody: template } : {}) });
+    office = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT], ...(template ? { reminderTemplateBody: template } : {}) }));
     settledTenants.push(office.tenantId);
     id = await world.createExpense(office, { expenseApprovalStatus: 'APPROVED', ...expense });
     await world.requestAndApprove(office, id);

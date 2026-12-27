@@ -13,6 +13,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
@@ -134,6 +135,8 @@ describeWithDisposableDb('UYAP hazırlığı — büro / kullanıcı bağlamı v
     noPoaLawyerUserId = (await prisma.user.create({ data: { tenantId, email: `av2-${suffix}@example.test`, name: 'av2', surname: 'UPC', role: 'USER' } })).id;
     await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId: noPoaLawyerUserId, name: 'av2', surname: 'UPC', lawyerRank: 'LAWYER' } });
     clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'UPC müvekkil', displayName: 'UPC müvekkil' } })).id;
+    // Soru 17-B: masraf kapısını ve avansı okuyan / yazan üç kişi; vekaleti olmayan avukata izin verilmez.
+    for (const userId of [adminId, advanceUserId, lawyerUserId]) await grantClientFinance(prisma, tenantId, userId, clientId);
     // Yalnız avukat 1'in yürürlükte, GENEL kapsamlı vekaleti var
     const poa = await prisma.clientPowerOfAttorney.create({ data: { tenantId, clientId, dateIssued: new Date('2026-01-10'), status: 'ACTIVE', isActive: true, isLimited: false, scopeType: 'GENEL' } });
     await prisma.poaLawyer.create({ data: { tenantId, poaId: poa.id, lawyerId, isPrimary: true } });

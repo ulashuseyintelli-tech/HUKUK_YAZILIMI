@@ -25,6 +25,7 @@ import { executeCollectionCancelInTransaction } from '../../collection/collectio
 import { clientOffsetLockKey } from '../expense-remaining-lock';
 import { payoutLockKey } from '../payout-lock';
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest/domain-event-ingest.service';
+import { appointFinanceManager, appointSecondFinanceApprover } from '../../../../test/finance-access';
 import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { withFinanceRule } from '../../work-scope-permission/__tests__/finance-rule.fixture';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
@@ -279,7 +280,7 @@ describeWithDatabase('F04: posting / cancellation / reversal race on real Postgr
   }
 
   /** Gercek sema uzerinde POSTED-oncesi (DISTRIBUTION_APPROVED) bir dagitim kurar. */
-  async function seedScenario(opts: { withPayableLine?: boolean } = {}): Promise<Scenario> {
+  async function seedScenario(opts: { withPayableLine?: boolean; withoutSecondApprover?: boolean } = {}): Promise<Scenario> {
     const sfx = randomUUID().slice(0, 8);
     const tenant = await prisma.tenant.create({
       data: { name: `F04 ${sfx}`, slug: `f04-${sfx}` },
@@ -307,6 +308,13 @@ describeWithDatabase('F04: posting / cancellation / reversal race on real Postgr
         userId: user.id,
       },
     });
+    // Owner kararı 27.12.2026, soru 51-B: kayıtlı onayı veren mali yetki sahibidir ve ondan ayrı, kanıtlı ikinci mali yetkili bellidir.
+    if (!opts.withoutSecondApprover) {
+      const second = await prisma.user.create({ data: { tenantId: tenant.id, email: `f04-ikinci-${sfx}@example.test`, name: 'F04', surname: 'Ikinci' }, select: { id: true } });
+      await proveTestIdentities(prisma, tenant.id, [user.id, second.id]);
+      await appointFinanceManager(prisma, tenant.id, user.id);
+      await appointSecondFinanceApprover(prisma, tenant.id, second.id);
+    }
 
     const client = await prisma.client.create({
       data: { tenantId: tenant.id, type: 'PERSON', name: `F04 Client ${sfx}` },
@@ -1020,7 +1028,7 @@ describeWithDatabase('F04: posting / cancellation / reversal race on real Postgr
   });
 
   it('soru 51 (B): onaylı dağıtım, ikinci mali yetkili yokken ya da onayı veren artık yetkili değilken kesinleşmez', async () => {
-    const s = await seedScenario();
+    const s = await seedScenario({ withoutSecondApprover: true });
     const other = async (name: string) => (await prisma.user.create({ data: { tenantId: s.tenantId, email: `${name}-${randomUUID()}@example.test`, name, surname: 'F04' } })).id;
     const [owner, second] = [await other('Sahip'), await other('Ikinci')];
     await proveTestIdentities(prisma, s.tenantId, [s.userId, owner, second]);

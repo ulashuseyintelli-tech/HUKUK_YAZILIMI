@@ -9,6 +9,8 @@ import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
 import { buildScopeApp, CASE_NOT_FOUND, CaseKey, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp, ScopeWorld } from "../../../../test/p3-scope-world";
+import { bindScopeWorldClients } from "../../../../test/scope-world-finance";
+import { grantClientFinance, revokeClientFinance } from "../../../../test/finance-access";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { CaseCollateralModule } from "../../case-collateral/case-collateral.module";
 import { CaseJudgmentModule } from "../../case-judgment/case-judgment.module";
@@ -44,6 +46,7 @@ describeDb("K-EK-09 — dosya kayıtları (teminat, çek / senet, ilam, kira) ya
   let db: PrismaClient;
   let app: INestApplication;
   let w: ScopeWorld;
+  let clientA: string;
   const flag = scopeFlag();
   const http = scopeHttp(() => app);
   const put = (actor: string, path: string, body: object) => request(app.getHttpServer()).put(path).set("x-test-user-id", actor).send(body);
@@ -60,6 +63,9 @@ describeDb("K-EK-09 — dosya kayıtları (teminat, çek / senet, ilam, kira) ya
     await db.$connect();
     app = await buildScopeApp(() => db, [CaseCollateralModule, CaseInstrumentModule, CaseJudgmentModule, CaseLeaseModule]);
     w = await createScopeWorld(db, "kayityaz");
+    // Kalıcı silme büronun bütün müvekkillerinin mali iznini ister (soru 68-B); bu testin konusu dosya kapsamıdır.
+    const { admin, resp, creator, link, staff, noView, allow, deny, nobody } = w.u;
+    clientA = (await bindScopeWorldClients(db, w, [admin, resp, creator, link, staff, noView, allow, deny, nobody, w.v.allow])).A;
   });
 
   afterAll(async () => {
@@ -113,6 +119,20 @@ describeDb("K-EK-09 — dosya kayıtları (teminat, çek / senet, ilam, kira) ya
         expect([k, (await del(actor, `${path}/${created.body.id}`)).status]).toEqual([k, 200]);
         expect(await table(r).findUnique({ where: { id: created.body.id } })).toBeNull();
       }
+    });
+
+    it.each(EACH)("%s: soru 68-B: mali izni olmayan kişi dosyayı görse de kaydı kalıcı silemez; görmediği kayıt var olmayanla aynı yanıtı alır", async (path, r) => {
+      const [own, hidden] = [await seed(r, "c4"), await seed(r, "c6")];
+      const before = await rows(r);
+      await revokeClientFinance(db, w.tA, w.u.link);
+      try {
+        const seen = await del(w.u.link, `${path}/${own}`);
+        expect([seen.status, seen.body.code]).toEqual([403, "PERMANENT_DELETE_FINANCE_SCOPE_DENIED"]);
+        for (const id of [hidden, w.missing]) expectHiddenResponse(await del(w.u.link, `${path}/${id}`), nf(r), [w.c.c6]);
+      } finally {
+        await grantClientFinance(db, w.tA, w.u.link, clientA);
+      }
+      expect(await rows(r)).toEqual(before);
     });
 
     it.each(EACH)("%s: gövdedeki dosya kimliği yetki üretmez; görünmeyen kaydı açmaz, görünen kaydı başka dosyaya taşımaz", async (path, r) => {

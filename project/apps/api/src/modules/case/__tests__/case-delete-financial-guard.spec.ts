@@ -14,7 +14,7 @@
 import { ConflictException } from '@nestjs/common';
 import { CaseService } from '../case.service';
 import { financialMovementCounts } from './no-financial-movement.mock';
-import { withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
+import { withCaseFinance, withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
 
 type Counts = {
   collection?: number; offset?: number; payout?: number; manualReversal?: number;
@@ -55,16 +55,18 @@ function setup(counts: Counts = {}, opts: { deleteError?: any } = {}) {
   const auditLogInTx = jest.fn(async () => undefined);
   // İşlem içinde, dosya kilidi altında yinelenen denetim aynı sayaçları okur.
   const footprint = { ...movement, ...Object.fromEntries(Object.entries(counters).map(([model, count]) => [model, { count }])) };
-  const txMock = withCaseOrderTransaction({ ...footprint, case: { delete: caseDelete },
+  // Soru 68-B: kalıcı silme büronun bütün müvekkillerine mali izin ister; izinli tek kişi user-1.
+  const finance = { tenantId: 'tenant-1', viewers: ['user-1'] };
+  const txMock = withCaseFinance(withCaseOrderTransaction({ ...footprint, case: { delete: caseDelete },
     clientSpecialCategoryGrantScope: { findMany: jest.fn().mockResolvedValue([]) },
     caseLawyer: { findMany: jest.fn().mockResolvedValue([]) },
     caseStaff: { findMany: jest.fn().mockResolvedValue([]) },
-  });
+  }), finance);
   const transaction = jest.fn(async (cb: any) => cb(txMock));
 
   (service as any).findOne = jest.fn(async () => ({ id: 'case-1', tenantId: 'tenant-1', fileNumber: 'F-1' }));
   (service as any).auditService = { log: jest.fn(async () => undefined), logInTransaction: auditLogInTx };
-  (service as any).prisma = {
+  (service as any).prisma = withCaseFinance({
     ...movement,
     collection: { count: counters.collection },
     clientOffset: { count: counters.clientOffset },
@@ -82,7 +84,7 @@ function setup(counts: Counts = {}, opts: { deleteError?: any } = {}) {
     unownedExpense: { count: counters.unownedExpense },
     interestCalculationRecord: { count: counters.interestCalculationRecord },
     $transaction: transaction,
-  };
+  }, finance);
 
   return { service, counters, caseDelete, auditLogInTx, transaction, txMock };
 }
@@ -99,6 +101,13 @@ describe('CBND-4 (H7) + CS2 CaseService.delete() — footprint guard', () => {
     const [txArg, input] = auditLogInTx.mock.calls[0] as any[];
     expect(txArg).toBe(txMock); // CS2: audit GERÇEKTEN aynı tx client'ına bağlı
     expect(input).toMatchObject({ action: 'DELETE', entityType: 'CASE', entityId: 'case-1', userId: 'user-1' });
+  });
+
+  it.each([['kayıt yokken', {}], ['tahsilat varken', { collection: 1 }]] as [string, Counts][])('soru 68-B: mali izni olmayan kişi %s aynı 403\'ü alır, sayım ve silme yok', async (_label, counts) => {
+    const { service, counters, transaction } = setup(counts);
+    await expect(service.delete('tenant-1', 'case-1', 'user-2')).rejects.toMatchObject({ status: 403, response: { code: 'PERMANENT_DELETE_FINANCE_SCOPE_DENIED' } });
+    expect(counters.collection).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
   });
 
   // CBND-4 orijinal 4 finansal sayaç — davranış AYNEN korunur.

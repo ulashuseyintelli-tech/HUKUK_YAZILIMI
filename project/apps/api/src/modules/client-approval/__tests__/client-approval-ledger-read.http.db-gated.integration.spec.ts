@@ -10,6 +10,7 @@ import { ClientApprovalController } from '../client-approval.controller';
 import { ClientApprovalService } from '../client-approval.service';
 import { NotificationDispatcherService } from '../../client-notification/notification-dispatcher.service';
 import { OfficeService } from '../../office/office.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('6a approval-ledger read acceptance requires disposable TEST_DATABASE_URL; SKIP is not acceptance');
@@ -20,7 +21,7 @@ dbDescribe('6a staff-attributed approval ledger — real Nest HTTP and disposabl
   let app: INestApplication; let db: PrismaService; let service: ClientApprovalService;
   let tenant: string; let foreignTenant: string; let client: string; let caseId: string; let otherCase: string;
   let lawyer: string; let staff: string; let outsider: string; let viewer: string;
-  let approvalId: string; let otherApproval: string; let foreignApproval: string;
+  let approvalId: string; let otherApproval: string; let foreignApproval: string; let foreignClient: string;
   const dispatcher = { dispatch: jest.fn<any, any[]>(() => { throw new Error('Read must not dispatch'); }) };
   const office = { getOfficeIdentity: jest.fn<any, any[]>(() => { throw new Error('Read must not prepare a notification'); }) };
 
@@ -61,6 +62,8 @@ dbDescribe('6a staff-attributed approval ledger — real Nest HTTP and disposabl
     await db.caseClient.createMany({ data: [{ caseId, clientId: client }, { caseId: otherCase, clientId: client }] });
     lawyer = await actor('LAWYER', 'USER', true); staff = await actor('STAFF', 'USER', true);
     outsider = await actor('LAWYER', 'ADMIN', false); viewer = await actor('LAWYER', 'VIEWER', true);
+    // Soru 17-B: dört kişinin de müvekkil mali izni vardır; ölçülen ret dosya ilişkisinden, profilden ya da salt okuma rolünden gelir.
+    for (const who of [lawyer, staff, outsider, viewer]) await grantClientFinance(db, tenant, who, client);
     approvalId = (await db.clientApprovalRequest.create({ data: {
       tenantId: tenant, caseId, clientId: client, subjectType: 'OPERATION', subjectId: 'unverified-soft-reference',
       title: 'Recorded internal decision', channel: 'PORTAL', status: 'APPROVED', requestedById: 'historical-staff-reference',
@@ -72,6 +75,7 @@ dbDescribe('6a staff-attributed approval ledger — real Nest HTTP and disposabl
     } })).id;
     otherApproval = (await db.clientApprovalRequest.create({ data: { tenantId: tenant, caseId: otherCase, clientId: client, subjectType: 'OTHER', requestedById: outsider } })).id;
     const fc = await db.client.create({ data: { tenantId: foreignTenant, type: 'PERSON', name: 'Foreign secret Client' } });
+    foreignClient = fc.id;
     const fcase = await db.case.create({ data: { tenantId: foreignTenant, type: 'GENERAL_EXECUTION', fileNumber: randomUUID() } });
     await db.caseClient.create({ data: { caseId: fcase.id, clientId: fc.id } });
     foreignApproval = (await db.clientApprovalRequest.create({ data: { tenantId: foreignTenant, caseId: fcase.id, clientId: fc.id, subjectType: 'OTHER', requestedById: 'foreign-account' } })).id;
@@ -85,6 +89,12 @@ dbDescribe('6a staff-attributed approval ledger — real Nest HTTP and disposabl
     }
   });
   afterAll(async () => { await app?.close(); await db?.$disconnect(); });
+  /** Başka büronun kişisi kendi bürosunun bütün müvekkillerine mali izinlidir (soru 17-B): ret büro sınırından gelir. */
+  async function foreignActor() {
+    const who = await actor('NONE', 'ADMIN', false, foreignTenant);
+    await grantClientFinance(db, foreignTenant, who, foreignClient);
+    return who;
+  }
   async function snapshot() {
     const where = { tenantId: { in: [tenant, foreignTenant] } };
     return {
@@ -112,11 +122,11 @@ dbDescribe('6a staff-attributed approval ledger — real Nest HTTP and disposabl
   });
   it.each(['UNLINKED_ADMIN_PARTNER', 'NO_PROFILE', 'INACTIVE_PROFILE', 'INACTIVE_ACCOUNT', 'VIEWER', 'FOREIGN', 'CANNOT_VIEW', 'LEGACY_ONLY'] as const)('%s cannot read list or detail', async kind => {
     let who = outsider; let expected = 404;
-    if (kind === 'NO_PROFILE') who = await actor('NONE', 'ADMIN', false);
+    if (kind === 'NO_PROFILE') { who = await actor('NONE', 'ADMIN', false); await grantClientFinance(db, tenant, who, client); }
     if (kind === 'INACTIVE_PROFILE') { who = lawyer; await db.lawyer.updateMany({ where: { userId: who }, data: { isActive: false } }); }
     if (kind === 'INACTIVE_ACCOUNT') { who = lawyer; expected = 401; await db.user.update({ where: { id: who }, data: { isActive: false } }); }
     if (kind === 'VIEWER') { who = viewer; expected = 403; }
-    if (kind === 'FOREIGN') who = await actor('NONE', 'ADMIN', false, foreignTenant);
+    if (kind === 'FOREIGN') who = await foreignActor();
     if (kind === 'CANNOT_VIEW') { who = staff; await db.caseStaff.updateMany({ where: { caseId }, data: { canView: false } }); }
     if (kind === 'LEGACY_ONLY') { who = lawyer; await db.caseClient.deleteMany({ where: { caseId } }); }
     await read(`/client-approvals/case/${caseId}`, who, expected);
@@ -252,7 +262,7 @@ dbDescribe('6a staff-attributed approval ledger — real Nest HTTP and disposabl
 
     it.each(['VIEWER', 'UNLINKED_ADMIN', 'FOREIGN'] as const)('%s cannot mutate a pending request or produce events', async kind => {
       const row = await pending(); const before = await snapshot();
-      const who = kind === 'VIEWER' ? viewer : kind === 'FOREIGN' ? await actor('NONE', 'ADMIN', false, foreignTenant) : outsider;
+      const who = kind === 'VIEWER' ? viewer : kind === 'FOREIGN' ? await foreignActor() : outsider;
       await request(app.getHttpServer()).post(`/client-approvals/${row.id}/decision`)
         .set('x-test-actor', who).send({ decision: 'APPROVE' }).expect(kind === 'VIEWER' ? 403 : 404);
       expect(await snapshot()).toEqual(before);

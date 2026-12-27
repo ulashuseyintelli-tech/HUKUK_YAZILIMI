@@ -69,7 +69,7 @@ dbDescribe('F07 K10 — masraf hatırlatması: büro şablonu, ayrı onay, tekra
     db = new PrismaClient({ datasources: { db: { url } } });
     await db.$connect();
     world = await startExpenseEmailWorld(db);
-    office = await world.createOffice({ bankAccounts: [ACCOUNT] });
+    office = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT] }));
   });
   beforeEach(() => {
     world.smtp.script({});
@@ -87,7 +87,7 @@ dbDescribe('F07 K10 — masraf hatırlatması: büro şablonu, ayrı onay, tekra
       ['TRY', 'TL'],
       ['USD', 'USD'],
     ])('%s talep: iletide kalem, tutar ve para birimi yazmaz (soru 15-A); takip görevi %s yazar', async (currency, label) => {
-      const own = await world.createOffice({ bankAccounts: [ACCOUNT], templateBody: '{{items}}\nGenel Toplam: {{totalAmount}} TL\nBirim: {{currency}}\n{{dueDate}}\nIBAN: {{officeIban}}' });
+      const own = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT], templateBody: '{{items}}\nGenel Toplam: {{totalAmount}} TL\nBirim: {{currency}}\n{{dueDate}}\nIBAN: {{officeIban}}' }));
       await db.messageTemplate.updateMany({ where: { tenantId: own.tenantId, code: 'EXPENSE_REQUEST' }, data: { subject: 'Masraf ({{totalAmount}} TL)' } });
       const id = await world.createExpense(own, { currency });
       await world.requestAndApprove(own, id);
@@ -107,10 +107,10 @@ dbDescribe('F07 K10 — masraf hatırlatması: büro şablonu, ayrı onay, tekra
 
   describe('metin büronun şablonundan gelir', () => {
     it('numara ve tutar taşımayan büro metni aynen gider; büronun varsayılan hesabı yazar', async () => {
-      const own = await world.createOffice({
+      const own = await world.allowFinance(await world.createOffice({
         bankAccounts: [ACCOUNT],
         reminderTemplateBody: 'Büromuzun kendi metni\nHesap: {{accountHolder}} {{officeIban}}',
-      });
+      }));
       await db.messageTemplate.updateMany({ where: { tenantId: own.tenantId, code: 'EXPENSE_REMINDER' }, data: { subject: 'Büro hatırlatması' } });
       const id = await sentExpense(own);
       await setPaid(id, 400);
@@ -154,7 +154,7 @@ dbDescribe('F07 K10 — masraf hatırlatması: büro şablonu, ayrı onay, tekra
       ['hiç yok', null, false],
       ['kapalı', undefined, true],
     ] as const)('hatırlatma şablonu %s: ayrı kodla durur; onay açılmaz, e-posta çıkmaz, sayaç artmaz, neden denetlenir', async (_title, reminderTemplateBody, deactivate) => {
-      const bare = await world.createOffice({ bankAccounts: [ACCOUNT], reminderTemplateBody });
+      const bare = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT], reminderTemplateBody }));
       if (deactivate) await db.messageTemplate.updateMany({ where: { tenantId: bare.tenantId, code: 'EXPENSE_REMINDER' }, data: { isActive: false } });
       const id = await sentExpense(bare);
       const approvalsBefore = await world.approvals(id);
@@ -172,7 +172,7 @@ dbDescribe('F07 K10 — masraf hatırlatması: büro şablonu, ayrı onay, tekra
     });
 
     it('şablonda karşılığı olmayan alan: eksik şablondan ayrı kodla durur; alan adı denetime yazılır, onay açılmaz', async () => {
-      const broken = await world.createOffice({ bankAccounts: [ACCOUNT], reminderTemplateBody: 'Kalan {{remainingAmount}} {{bilinmeyenAlan}}' });
+      const broken = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT], reminderTemplateBody: 'Kalan {{remainingAmount}} {{bilinmeyenAlan}}' }));
       const id = await sentExpense(broken);
       const approvalsBefore = await world.approvals(id);
       const refused = await world.remind(broken, id);
@@ -183,7 +183,7 @@ dbDescribe('F07 K10 — masraf hatırlatması: büro şablonu, ayrı onay, tekra
     });
 
     it('dosyaya bağlı olmayan kullanıcı eksik şablonu öğrenemez: 404, denetim ve onay izi yok', async () => {
-      const bare = await world.createOffice({ bankAccounts: [ACCOUNT], reminderTemplateBody: null });
+      const bare = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT], reminderTemplateBody: null }));
       const id = await sentExpense(bare);
       const before = [await world.audits(id), await world.approvals(id)];
       expect((await world.remind(bare, id, bare.outsiderId)).status).toBe(404);
