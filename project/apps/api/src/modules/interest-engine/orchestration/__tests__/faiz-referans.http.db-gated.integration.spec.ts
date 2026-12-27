@@ -80,13 +80,17 @@ describeWithDisposableDb('faiz referansı — HTTP + PostgreSQL', () => {
   /** Kayıtları tablolara yazar; dosya kimliğini ve kayıt kimliklerinin önekini döndürür. */
   async function yaz(kayit: UrunKaydi): Promise<{ caseId: string; onek: string }> {
     const run = randomUUID().slice(0, 8);
-    const { interestType: _tur, metadata: _meta, ...dosya } = kayit.caseRow;
-    const row = await prisma.case.create({ data: { tenantId, fileNumber: `FR-${run}`, type: 'GENERAL_EXECUTION', ...dosya } as unknown as Prisma.CaseUncheckedCreateInput });
+    const { metadata, ...dosya } = kayit.caseRow;
+    const row = await prisma.case.create({ data: { tenantId, fileNumber: `FR-${run}`, type: 'GENERAL_EXECUTION', ...dosya, ...(metadata ? { metadata } : {}) } as unknown as Prisma.CaseUncheckedCreateInput });
+    for (const { id, ...instrument } of kayit.instruments) {
+      await prisma.caseInstrument.create({ data: { ...instrument, id: `${run}-${id}`, tenantId, caseId: row.id, serialNo: `FR-${run}-${id}` } as unknown as Prisma.CaseInstrumentUncheckedCreateInput });
+    }
     for (const item of kayit.items) {
       const { id, tenantId: _t, caseId: _c, demandedAmount: _d, isVirtual: _v, metadata: _m, noInterestConfirmedById, paymentConversions, ...data } = item;
       await prisma.claimItem.create({
         data: {
           ...data, id: `${run}-${id}`, tenantId, caseId: row.id, originalAmount: data.amount, demandedAmount: data.amount, liableDebtorIds: [],
+          ...(data.instrumentId ? { instrumentId: `${run}-${data.instrumentId}` } : {}),
           ...(noInterestConfirmedById ? { noInterestConfirmedById: userId } : {}),
           ...(paymentConversions ? { paymentConversions: paymentConversions.map((c: Record<string, unknown>) => ({ ...c, paymentId: `${run}-${c.paymentId}` })) } : {}),
         } as unknown as Prisma.ClaimItemUncheckedCreateInput,

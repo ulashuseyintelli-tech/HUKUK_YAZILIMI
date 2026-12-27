@@ -6,6 +6,8 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { rateIdsOf, type EngineAccount } from '../engine-account/engine-account';
 import { loadEngineAccount } from '../engine-account/load-engine-account';
 import { CaseBalanceService } from '../orchestration/case-balance.service';
+import { readPolicyHoldClaimItemIds } from '../orchestration/claim-formation-policy-hold.reader';
+import { isInstrumentCommission } from '../orchestration/negotiable-instrument-rules';
 import { RATE_ROW_SELECT } from '../rates/rate-schedule-reader';
 import { diffEngineAccounts, type EngineAccountAmountDiff } from './engine-account-diff';
 
@@ -31,7 +33,7 @@ export interface CalculationDiffReport {
   eskiDurum: EngineAccount['durum'];
   yeniDurum: EngineAccount['durum'];
   tutarFarklari: EngineAccountAmountDiff[];
-  /** Kayıttan sonra değişen girdi bölümleri (`dosya`, `alacaklar`, `odemeler`, `tahsilatlar`, `bekletilenTahsilatlar`, `kesinlesmeler`). */
+  /** Kayıttan sonra değişen girdi bölümleri (`dosya`, `alacaklar`, `odemeler`, `tahsilatlar`, `bekletilenTahsilatlar`, `kesinlesmeler`, `cekSenetKayitlari`, `politikaBekletmeleri`). */
   degisenGirdiler: string[];
   oranSatirlariDegisti: boolean;
   surumler: Array<{ ad: 'motor' | 'kural' | 'oranTablosu'; eski: string | null; yeni: string | null }>;
@@ -50,6 +52,19 @@ function sameInput(stored: unknown, current: unknown): boolean {
   return [...new Set([...Object.keys(stored), ...Object.keys(current)])].every((key) =>
     key in stored ? sameInput(stored[key], current[key]) : current[key] === null,
   );
+}
+
+/** Kalemin ek bilgisinden yalnız hesabın okuduğu alanlar; serbest metin değiştirilemeyen kayda girmez. */
+function engineMetadata(metadata: unknown): Record<string, unknown> | null {
+  if (!isObject(metadata)) return null;
+  const { taxParentCategory } = metadata;
+  const finality = isObject(metadata.ilam) ? metadata.ilam.kesinlesmeTarihi : null;
+  const finalityDay = typeof finality === 'string' ? /^\d{4}-\d{2}-\d{2}(T[\d:.]+(Z|[+-]\d{2}:\d{2})?)?/.exec(finality)?.[0] : undefined;
+  const kept = {
+    ...(['COST', 'ANCILLARY', 'PRINCIPAL', 'INTEREST'].includes(taxParentCategory as string) ? { taxParentCategory } : {}),
+    ...(finality == null || finality === '' ? {} : { ilam: { kesinlesmeTarihi: finalityDay ?? 'GECERSIZ_GUN' } }),
+  };
+  return Object.keys(kept).length > 0 ? kept : null;
 }
 
 const plain = <T>(value: unknown): T => JSON.parse(JSON.stringify(value)) as T;
@@ -158,10 +173,16 @@ export class CalculationRecordService {
     const dosya = { ...caseFields, faizTuruKaynagi: readCaseInterestTypeSource(metadata) };
     const balance = await this.caseBalance.computeCaseBalance(tenantId, caseId, hesapGunu, db);
     const account = await loadEngineAccount(db, { tenantId, caseId, balance });
-    // Alacağın bütün alanları saklanır (yeni faiz alanı eklenince kayıt eksik kalmasın); serbest metin ve kayıt zamanları dışarıda.
+    // Alacağın bütün alanları saklanır (yeni faiz alanı eklenince kayıt eksik kalmasın); kullanıcının serbest metinleri (açıklama,
+    // referans, faizsizlik gerekçesi, ek bilgi) ve kayıt zamanları dışarıda. Hesabı etkileyen yönleri ayrı işaretle durur.
     // İptal edilmiş takip öncesi faiz kaydı da girdidir: o dönemin yeniden hesaplanmamasını belirler.
     const items = await db.claimItem.findMany({ where: { caseId, tenantId, OR: [{ status: { not: ClaimItemStatus.CANCELLED } }, { itemType: { in: ['INTEREST', 'PRE_INTEREST'] } }] }, orderBy: { id: 'asc' } });
-    const alacaklar = items.map(({ description: _d, createdAt: _c, updatedAt: _u, ...item }) => item);
+    const alacaklar = items.map(({ description, referenceNo: _r, noInterestReason, metadata: itemMetadata, createdAt: _c, updatedAt: _u, ...item }) => ({
+      ...item,
+      metadata: engineMetadata(itemMetadata),
+      faizsizlikGerekcesiYazili: noInterestReason ? true : null,
+      kambiyoKomisyonu: isInstrumentCommission({ itemType: item.itemType, description }) ? true : null,
+    }));
     const odemeler = await db.ledgerEntry.findMany({
       where: { caseId, tenantId, entryType: { in: ['PAYMENT', 'REVERSAL'] }, status: 'CONFIRMED' },
       select: { id: true, entryType: true, amount: true, currency: true, entryDate: true, effectiveDate: true, sourceType: true, reversesLedgerEntryId: true },
@@ -177,6 +198,12 @@ export class CalculationRecordService {
       select: { id: true, finalizationDate: true },
       orderBy: { id: 'asc' },
     });
+    const cekSenetKayitlari = await db.caseInstrument.findMany({
+      where: { caseId, tenantId, id: { in: items.flatMap((item) => (item.instrumentId ? [item.instrumentId] : [])) } },
+      select: { id: true, instrumentType: true, maturityDate: true, presentmentDate: true },
+      orderBy: { id: 'asc' },
+    });
+    const politikaBekletmeleri = [...(await readPolicyHoldClaimItemIds(db, tenantId, caseId))].sort();
     const bekletilenTahsilatlar = (balance.allocationHolds ?? []).map(({ collectionId, amount, currency }) => ({ collectionId, amount, currency }));
     const usedRateIds = balance.currencyResults.flatMap((row) => row.result?.segments.flatMap(rateIdsOf) ?? []);
     const periods = account.paraBirimleri.flatMap((row) => row.donemler);
@@ -190,6 +217,6 @@ export class CalculationRecordService {
     if (periods.some((row) => row.oranSatirlari.some(({ id }) => Math.abs((rateOf.get(id) ?? NaN) - row.oranYuzde) > 1e-6))) {
       throw new ConflictException('Oran tablosu hesap sırasında değişti; hesabı yeniden isteyin.');
     }
-    return { input: plain({ dosya, alacaklar, odemeler, tahsilatlar, bekletilenTahsilatlar, kesinlesmeler }), rateRows: plain(rateRows), account };
+    return { input: plain({ dosya, alacaklar, odemeler, tahsilatlar, bekletilenTahsilatlar, kesinlesmeler, cekSenetKayitlari, politikaBekletmeleri }), rateRows: plain(rateRows), account };
   }
 }

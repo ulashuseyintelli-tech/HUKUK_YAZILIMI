@@ -9,7 +9,7 @@
  * Komisyonun kendi kalem türü yoktur; masraf kaleminin adından tanınır. Çek / senet kaydına bağlı asıl alacağı olmayan dosya
  * denetlenmez.
  *
- * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance().</remarks>
+ * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance(); isInstrumentCommission() → CalculationRecordService.</remarks>
  */
 import type { ClaimItemInput, PrincipalCarryItem } from '../assembler/claim-bucket-assembler';
 import { classifyCurrency } from '../calc-prep/currency-grouper';
@@ -40,7 +40,7 @@ const trAmount = (value: number): string => value.toLocaleString('tr-TR', { mini
 const amountOf = (item: ClaimItemInput): number => item.demandedAmount ?? item.amount;
 const totalOf = (items: readonly ClaimItemInput[]): bigint => items.reduce((sum, item) => sum + toCents(amountOf(item)), 0n);
 /** Banka, havale ve benzeri işlem komisyonu kambiyo komisyonu değildir. */
-const isInstrumentCommission = (item: ClaimItemInput): boolean =>
+export const isInstrumentCommission = (item: Pick<ClaimItemInput, 'itemType' | 'description'>): boolean =>
   item.itemType === 'EXPENSE' && /kom[iıİI]syon/i.test(item.description ?? '') && !/banka|havale|\beft\b|\bpos\b|kart/i.test(item.description ?? '');
 
 export function checkInstrumentClaims(items: readonly ClaimItemInput[], buckets: readonly ClaimBucket[], instruments: readonly InstrumentRecord[]): InstrumentFindings {

@@ -17,6 +17,7 @@ import { StorageModule } from '../../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
 import { CaseModule } from '../../../case/case.module';
 import { ErrorLogModule } from '../../../error-log/error-log.module';
+import * as holdReader from '../../orchestration/claim-formation-policy-hold.reader';
 import { CalculationRecordService } from '../calculation-record.service';
 import { MetricsRegistryModule } from '../../../metrics-registry/metrics-registry.module';
 
@@ -206,6 +207,49 @@ describeWithDisposableDb('Hesap kaydı — HTTP + PostgreSQL', () => {
     expect(input).toMatchObject({ kesinlesmeler: [], bekletilenTahsilatlar: [], dosya: { type: 'GENERAL_EXECUTION' } });
     // İptal edilmiş kayıt o dönemi motora geri vermez: yalnız takip sonrası 28 + 1 gün, akdi oranla
     expect((saved.result as any).paraBirimleri[0].donemler).toEqual([expect.objectContaining({ baslangic: '2026-02-01', oranYuzde: 73 })]);
+  });
+
+  it('hesabı etkileyen çek kaydı girdide durur; değişince fark "çek / senet kayıtları" altında görünür', async () => {
+    const { caseId, itemId } = await openCase();
+    const instrument = await prisma.caseInstrument.create({
+      data: { tenantId, caseId, instrumentType: 'CEK', serialNo: `S-${randomUUID().slice(0, 8)}`, amount: 1000, currency: 'TRY', issueDate: day('2025-12-01'), presentmentDate: day('2026-01-01') } as never,
+    });
+    await prisma.claimItem.update({ where: { id: itemId }, data: { instrumentId: instrument.id } });
+    const saved = await save(caseId);
+    expect(saved.status).toBe('HESAPLANDI');
+    await prisma.caseInstrument.update({ where: { id: instrument.id }, data: { presentmentDate: day('2026-01-05') } });
+    expect((await get(`/interest-engine/records/${saved.id}/diff`)).body).toMatchObject({ yeniDurum: 'HESAPLANMADI', degisenGirdiler: ['cekSenetKayitlari'] });
+  });
+
+  it('politika bekletmesi girdide durur (MT-4)', async () => {
+    const { caseId, itemId } = await openCase();
+    const saved = await save(caseId);
+    expect(saved.input).toMatchObject({ politikaBekletmeleri: [] });
+    const holds = jest.spyOn(holdReader, 'readPolicyHoldClaimItemIds').mockResolvedValue(new Set([itemId]));
+    try {
+      expect((await get(`/interest-engine/records/${saved.id}/diff`)).body.degisenGirdiler).toEqual(['politikaBekletmeleri']);
+    } finally {
+      holds.mockRestore();
+    }
+  });
+
+  it('serbest metin değiştirilemeyen kayda yazılmaz (G-1)', async () => {
+    const { caseId, itemId } = await openCase();
+    await prisma.claimItem.update({
+      where: { id: itemId },
+      data: { referenceNo: 'SERBEST-REF', metadata: { not: 'SERBEST-META', ilam: { mahkeme: 'SERBEST-MAHKEME', kesinlesmeTarihi: '2025-12-01' } } },
+    });
+    await prisma.claimItem.create({
+      data: {
+        tenantId, caseId, itemType: 'EXPENSE', description: 'SERBEST-ACIKLAMA komisyon', amount: 5, originalAmount: 5, demandedAmount: 5, currency: 'TRY', interestAccrualStatus: 'NO_INTEREST',
+        noInterestReason: 'SERBEST-GEREKCE', noInterestConfirmedById: userId, noInterestConfirmedAt: day('2026-01-01'),
+      } as never,
+    });
+    const { input } = await save(caseId);
+    expect(JSON.stringify(input)).not.toContain('SERBEST');
+    const rows = (input as any).alacaklar;
+    expect(rows.find((row: any) => row.id === itemId)).toMatchObject({ metadata: { ilam: { kesinlesmeTarihi: '2025-12-01' } } });
+    expect(rows.find((row: any) => row.itemType === 'EXPENSE')).toMatchObject({ faizsizlikGerekcesiYazili: true, kambiyoKomisyonu: true });
   });
 
   it('hesap yapılamıyorsa kayıt gerekçeyi saklar, sıfır yazmaz; belge transaction geri alınırsa kayıt da kalmaz', async () => {
