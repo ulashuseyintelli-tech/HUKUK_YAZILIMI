@@ -21,7 +21,7 @@ export const PERMANENT_DELETE_SCOPE_DENIED = {
   // Hareketin varlığı, türü ve hangi iznin eksik olduğu yazılmaz; cümle bu reddi alan herkes için doğrudur.
   message:
     'Kalıcı silme için büronun bütün müvekkillerinin mali bilgilerini ve dosyanın bütün masraflarını görme izni gerekir; bu koşul sağlanmıyor. ' +
-    'Bu ileti dosyada mali kayıt bulunduğu anlamına gelmez. İzni büro yöneticisi kişi kartından müvekkil bazında verir. ' +
+    'Bu ileti dosyada mali kayıt bulunduğu anlamına gelmez. Müvekkil mali iznini büronun mali yetki sahibi kişi kartından müvekkil bazında verir. ' +
     'Silmeden de ilerleyebilirsiniz: dosyayı kapatın ya da arşivleyin, hatalı kaydı düzeltin.',
 } as const;
 

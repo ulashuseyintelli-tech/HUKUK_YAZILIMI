@@ -4,6 +4,8 @@
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
+import { CLIENT_FINANCE_SCOPE_DENIED } from '../../work-scope-permission/client-finance-scope';
+import { PERMANENT_DELETE_SCOPE_DENIED } from '../case-permanent-delete';
 
 const SRC = join(__dirname, '..', '..', '..');
 const MODELS = [
@@ -52,6 +54,13 @@ describe('soru 68 — kalıcı silme yolları', () => {
       if (MODELS.includes(model)) found.add(`${file}#${model}`);
     }
   }
+
+  it('soru 51 (B): ret iletisi mali iznin sahibini doğru gösterir (yönetici değil, mali yetki sahibi)', () => {
+    for (const { message } of [PERMANENT_DELETE_SCOPE_DENIED, CLIENT_FINANCE_SCOPE_DENIED]) {
+      expect(message).toMatch(/büronun mali yetki sahibi kişi kartından müvekkil bazında verir/);
+      expect(message).not.toMatch(/büro yöneticisi/);
+    }
+  });
 
   it('dosyayı ve mali kaydı silen her yol bilinir', () => {
     expect([...found].filter((key) => !KNOWN[key] && !KNOWN[key.split('#')[0]])).toEqual([]);
