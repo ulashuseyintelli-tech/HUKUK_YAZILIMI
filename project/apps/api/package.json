@@ -42,7 +42,6 @@
     "@nestjs/schedule": "^6.1.0",
     "@prisma/client": "^5.8.0",
     "@types/jsonwebtoken": "^9.0.10",
-    "@types/nodemailer": "^7.0.4",
     "@types/pdfmake": "^0.2.12",
     "adm-zip": "~0.6.1",
     "bcrypt": "^6.0.0",
