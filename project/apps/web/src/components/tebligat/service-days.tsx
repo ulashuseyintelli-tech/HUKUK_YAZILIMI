@@ -111,17 +111,17 @@ export const EMPTY_POSTAL_DAYS: PostalDays = { muhtarlikDate: "", ilanDate: "", 
 
 /** TK 20 ancak bu sonuçlarla birlikte olur; başka sonuca geçilince işaret sayılmaz. */
 const allowsTk20 = (pttResult: string) => ["MUHTARLIGA_BIRAKILDI", "IMTINA", "AYNI_KONUTTA_TESLIM", "ISYERINDE_TESLIM"].includes(pttResult);
-/** Bilinen adreste imtina da TK 21/1'dir. */
-const isLeftWithMuhtar = (pttResult: string, addressType: string) => pttResult === "MUHTARLIGA_BIRAKILDI" || (pttResult === "IMTINA" && addressType === "BILINEN");
+/** Almaktan imtina, adresin türüne bakılmaksızın TK 21/1'dir. */
+const isLeftWithMuhtar = (pttResult: string) => pttResult === "MUHTARLIGA_BIRAKILDI" || pttResult === "IMTINA";
 
 /** Muhtara bırakılan evrakta ve TK 20'de posta sonucu günü boş bırakılabilir; öteki sonuçlarda gün zorunludur. */
-export const needsResultDay = (pttResult: string, addressType: string, days: PostalDays) =>
-  !isLeftWithMuhtar(pttResult, addressType) && !(days.tk20 && allowsTk20(pttResult));
+export const needsResultDay = (pttResult: string, days: PostalDays) =>
+  !isLeftWithMuhtar(pttResult) && !(days.tk20 && allowsTk20(pttResult));
 
-export function postalDaysBody(pttResult: string, addressType: string, days: PostalDays) {
+export function postalDaysBody(pttResult: string, days: PostalDays) {
   const empty = { muhtarlikDate: undefined, ilanDate: undefined, noticeSameDay: undefined, tk20CompletionMode: undefined, tk20CompletionDate: undefined, substituteRecipientBasis: undefined };
   if (days.tk20 && allowsTk20(pttResult)) return { ...empty, tk21Type: "TK_20" as const, muhtarlikDate: days.muhtarlikDate || undefined, ...tk20Body(days.completion) };
-  if (!isLeftWithMuhtar(pttResult, addressType)) return empty;
+  if (!isLeftWithMuhtar(pttResult)) return empty;
   return { ...empty, muhtarlikDate: days.muhtarlikDate || undefined, ...(days.noticeSameDay ? { noticeSameDay: true } : { ilanDate: days.ilanDate || undefined }) };
 }
 
@@ -131,15 +131,14 @@ export const keptNoticeDay = (notice: Pick<NoticeRow, "status" | "tk21Type" | "i
   return notice.status === "MUHTARLIGA_BIRAKILDI" && (!notice.tk21Type || notice.tk21Type === regime) ? notice.ilanDate : null;
 };
 
-export function PostalDayFields({ pttResult, addressType, storedNoticeDay, value, onChange }: {
+export function PostalDayFields({ pttResult, storedNoticeDay, value, onChange }: {
   pttResult: string;
-  addressType: string;
   /** Önceki girişte yazılmış yapıştırma günü; boş bırakılırsa o kalır. */
   storedNoticeDay?: string | null;
   value: PostalDays;
   onChange: (value: PostalDays) => void;
 }) {
-  const muhtar = isLeftWithMuhtar(pttResult, addressType);
+  const muhtar = isLeftWithMuhtar(pttResult);
   if (!muhtar && !allowsTk20(pttResult)) return null;
   const noticeDay = value.noticeSameDay ? value.muhtarlikDate : value.ilanDate;
   return (

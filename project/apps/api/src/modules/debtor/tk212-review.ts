@@ -133,7 +133,7 @@ export interface Tk212Review {
 }
 
 type ReviewedTebligat = Pick<Tebligat, "caseId" | "tebligatType" | "addressText"> &
-  Partial<Pick<Tebligat, "caseDebtorId" | "addressId" | "addressType" | "ilanDate">>;
+  Partial<Pick<Tebligat, "caseDebtorId" | "addressId" | "addressType" | "ilanDate" | "pttResult">>;
 
 /**
  * İnceleme bekleyen muhtar sonucunun açıklaması (R06b S21 K7). Süresi bilinmediği için olası bir son gün de verilmez (owner kararı
@@ -148,7 +148,7 @@ async function reviewReason(db: Db, tenantId: string, tebligat: ReviewedTebligat
   if (limited) return ["TK 21/2 incelemesi bekliyor.", ""]; // kısıtlı profil adres kararını okuyamaz
   const separate = await separateReviewOf(db, tenantId, tebligat);
   if (separate && !separate.mixed) return [`${separate.of[0].toLocaleUpperCase("tr")}${separate.of.slice(1)} tebligatı ayrı inceleme gerektirir.`, "Sonucu görevli avukat incelesin."];
-  if (tebligat.addressType === "BILINEN" && !tebligat.ilanDate) {
+  if ((tebligat.addressType === "BILINEN" || tebligat.pttResult === "IMTINA") && !tebligat.ilanDate) {
     return ["İhbarnamenin kapıya yapıştırıldığı gün girilmemiş.", "Mazbatadaki yapıştırma gününü yazıp posta sonucunu yeniden girin."]; // TK 21/1 (soru 57)
   }
   if (!tebligat.caseDebtorId && isThirdPartyNotice(tebligat.tebligatType)) {

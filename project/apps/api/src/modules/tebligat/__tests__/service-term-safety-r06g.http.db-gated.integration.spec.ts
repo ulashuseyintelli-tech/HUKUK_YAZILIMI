@@ -163,4 +163,30 @@ describeDb("R06g — çelişkili ya da dayanağı belirsiz evrakta kesin son gü
       expect(isoDay((await t.row(id)).ilanDate)).toBe("2026-09-08");
     });
   });
+
+  describe("MERNİS adresinde almaktan imtina (TK 21/1; Yönetmelik m.31/1-b, m.32)", () => {
+    it("iade değildir: yapıştırma günü tebliğ günüdür, TK 21/2 kararına bakılmaz", async () => {
+      const t = await world();
+      await db.debtorAddress.updateMany({ where: { debtorId: t.debtorId }, data: { tk21_2Eligibility: null } });
+      const id = await t.send(t.toMernis);
+      const { status, body } = await t.result(id, { ...LEFT, pttResult: "IMTINA" });
+      expect([status, body.serviceTerm]).toEqual([201, expect.objectContaining({ status: "OK", serviceDay: "2026-09-08", lastDay: "2026-09-15" })]);
+      expect(await t.row(id)).toMatchObject({ status: "MUHTARLIGA_BIRAKILDI", tk21Type: "TK_21_1", returnedAt: null });
+      expect(await t.stored()).toMatchObject({ serviceStatus: "MUHTAR", deliveredAt: utcDay("2026-09-08") });
+      expect((await t.occurrences(id)).at(-1)).toMatchObject({ serviceRegimeCode: "TK_21_1", serviceDateRole: "MUHTAR_DELIVERY" });
+      await t.consume();
+      expect(isoDay((await t.deadline(id))?.dueDate)).toBe("2026-09-15");
+    });
+
+    it("yapıştırma günü boşsa süre başlamaz; açıklama eksik günü söyler, TK 21/2 kararını istemez", async () => {
+      const t = await world();
+      const id = await t.send(t.toMernis);
+      const { body } = await t.result(id, { ...LEFT, pttResult: "IMTINA", ilanDate: undefined });
+      expect(body).toMatchObject({ reviewRequired: true, message: expect.stringContaining("yapıştırıldığı gün girilmemiş") });
+      expect(body.message).not.toContain("21/2");
+      expect((await t.listed(id)).tk21_2Review.text).not.toContain("21/2");
+      expect(await t.row(id)).toMatchObject({ status: "MUHTARLIGA_BIRAKILDI", tk21Type: null, tebligSayilmaDate: null });
+      expect((await t.stored()).serviceStatus).toBe("NOT_STARTED");
+    });
+  });
 });

@@ -960,7 +960,7 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
         pttResultDate: formData.pttResultDate || undefined,
         pttResultNote: formData.pttResultNote,
         barcodeNo: formData.barcodeNo,
-        ...postalDaysBody(formData.pttResult, tebligat.addressType, days),
+        ...postalDaysBody(formData.pttResult, days),
       });
 
       // Sonraki adım mesajını göster
@@ -976,7 +976,7 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
     }
   };
 
-  const dateRequired = needsResultDay(formData.pttResult, tebligat.addressType, days);
+  const dateRequired = needsResultDay(formData.pttResult, days);
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
@@ -1061,7 +1061,7 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
             />
           </div>
 
-          <PostalDayFields pttResult={formData.pttResult} addressType={tebligat.addressType} storedNoticeDay={keptNoticeDay(tebligat, formData.pttResult, tebligat.addressType)} value={days} onChange={setDays} />
+          <PostalDayFields pttResult={formData.pttResult} storedNoticeDay={keptNoticeDay(tebligat, formData.pttResult, tebligat.addressType)} value={days} onChange={setDays} />
 
           {/* Açıklama */}
           <div>

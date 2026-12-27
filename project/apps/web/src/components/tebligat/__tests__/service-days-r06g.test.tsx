@@ -84,6 +84,15 @@ describe.each(PANELS)("posta sonucu formu — %s (soru 57)", (_label, open) => {
     for (const tk21Type of ["TK_20", "TK_21_2"]) expect(keptNoticeDay({ status: "MUHTARLIGA_BIRAKILDI", tk21Type, ilanDate: "2026-09-08" }, "IMTINA", "BILINEN")).toBeNull();
   });
 
+  it("MERNİS adresinde imtina da muhtar ve yapıştırma gününü sorar; posta sonucu günü zorunlu değildir (T3, TK 21/1)", async () => {
+    const save = await start("IMTINA", { addressType: "MERNIS" });
+    expect(screen.getByText(/Kapıya yapıştırma günü boş: süre başlamaz/)).toBeInTheDocument();
+    type(MUHTAR, "2026-09-08");
+    type(NOTICE, "2026-09-08");
+    submit();
+    expect(await body(save)).toMatchObject({ pttResult: "IMTINA", muhtarlikDate: "2026-09-08", ilanDate: "2026-09-08", pttResultDate: undefined });
+  });
+
   it("aynı gün yalnız kullanıcının işaretiyle doldurulur", async () => {
     const save = await start("IMTINA");
     type(MUHTAR, "2026-09-07");

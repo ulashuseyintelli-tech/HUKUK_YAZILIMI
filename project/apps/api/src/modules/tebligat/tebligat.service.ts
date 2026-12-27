@@ -762,7 +762,7 @@ export class TebligatService {
     // bırakmaz (owner brief §7). serviceDateRole belirsiz/desteklenmeyen bir pttResult için
     // uydurma üretilmez — deriveServiceDateRole fail-closed throw eder (owner brief §7/STOP-03).
     const addressTypeAtOccurrence = tebligat.addressType as any;
-    const serviceDateRole = reviewRequired ? null : this.deriveServiceDateRole(dto.pttResult, addressTypeAtOccurrence, dto.tk21Type);
+    const serviceDateRole = reviewRequired ? null : this.deriveServiceDateRole(dto.pttResult, dto.tk21Type);
 
     // Olgu, tebliği doğuran olayın gününü taşır: TK 20'de tamamlanma, TK 21'de yapıştırma, teslim ve iadede posta sonucu günü.
     const serviceOccurrenceOccurredOn: Date = reviewRequired ? observedDay ?? calendarDay(new Date()) : serviceOccurredOnOverride ?? actionDate ?? calendarDay(new Date());
@@ -1438,18 +1438,16 @@ export class TebligatService {
       return day ? new Date(day) : undefined;
     };
 
-    // İmtina durumu (21/1)
+    // Almaktan imtina, adresin türüne bakılmaksızın TK 21/1'dir: evrak muhtara bırakılır, ihbarname kapıya yapıştırılır, yapıştırma günü
+    // tebliğ günüdür (Tebligat Kanunu m.21/1, Yönetmelik m.31/1-b ve m.32/1).
     if (pttResult === TebligatPttResult.IMTINA) {
-      // Bilinen adreste imtina = 21/1 (aynı gün tebliğ)
-      if (tebligat.addressType === TebligatAddressType.BILINEN) {
-        return {
-          status: TebligatStatus.MUHTARLIGA_BIRAKILDI,
-          nextAction: TebligatNextAction.TEBLIG_TAMAMLANDI,
-          tk21Type: Tk21Type.TK_21_1,
-          tebligSayilmaDate: servedOn(Tk21Type.TK_21_1),
-          serviceRegimeCode: ServiceOccurrenceRegimeCode.TK_21_1,
-        };
-      }
+      return {
+        status: TebligatStatus.MUHTARLIGA_BIRAKILDI,
+        nextAction: TebligatNextAction.TEBLIG_TAMAMLANDI,
+        tk21Type: Tk21Type.TK_21_1,
+        tebligSayilmaDate: servedOn(Tk21Type.TK_21_1),
+        serviceRegimeCode: ServiceOccurrenceRegimeCode.TK_21_1,
+      };
     }
 
     // Muhtarlığa bırakıldı
@@ -1519,7 +1517,7 @@ export class TebligatService {
   }
 
   /**
-   * DEBTOR-OF01-HISTORY-P04-A1: pttResult + addressType (+ operatörün açıkça seçtiği TK m.20
+   * DEBTOR-OF01-HISTORY-P04-A1: pttResult (+ operatörün açıkça seçtiği TK m.20
    * override'ı) konfigürasyonundan deterministik serviceDateRole türetir. determinePttResultAction'ın
    * KENDİ dallanma mantığıyla (input sinyalleri üzerinden, tk21Type ÇIKTISI üzerinden DEĞİL)
    * birebir hizalıdır — yeni bir hukuki sınıflandırma İCAT ETMEZ, yalnız "hangi teslim/tevdi
@@ -1532,7 +1530,6 @@ export class TebligatService {
    */
   private deriveServiceDateRole(
     pttResult: TebligatPttResult,
-    addressType: TebligatAddressType,
     explicitTk21Type?: Tk21Type,
   ): ServiceOccurrenceServiceDateRole | null {
     if (explicitTk21Type === Tk21Type.TK_20) {
@@ -1553,11 +1550,8 @@ export class TebligatService {
         return ServiceOccurrenceServiceDateRole.MUHTAR_DELIVERY;
 
       case TebligatPttResult.IMTINA:
-        // Yalnız bilinen adreste imtina TK 21/1 (muhtar tevdi) sayılır — MERNİS'te imtina
-        // determinePttResultAction'da hiçbir özel dala girmez, generic İADE_GELDI'ye düşer.
-        return addressType === TebligatAddressType.BILINEN
-          ? ServiceOccurrenceServiceDateRole.MUHTAR_DELIVERY
-          : null;
+        // İmtina her adreste TK 21/1'dir (determinePttResultAction ile aynı).
+        return ServiceOccurrenceServiceDateRole.MUHTAR_DELIVERY;
 
       // Başarısız/yönlendirme sonuçları (İADE_GELDI ailesi) — hiçbir teslim/tevdi mekanizması
       // GERÇEKLEŞMEDİ; addressTypeAtOccurrence yine de dolar (context fact, sonuçtan bağımsız
