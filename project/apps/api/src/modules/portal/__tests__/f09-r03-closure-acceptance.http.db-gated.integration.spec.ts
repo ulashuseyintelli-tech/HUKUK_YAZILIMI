@@ -42,6 +42,7 @@ import { PORTAL_PASSWORD_MIN_LENGTH } from '../dto/portal-password.dto';
 import { PortalAuthGuard } from '../portal-auth.guard';
 import { PortalController } from '../portal.controller';
 import { PORTAL_MESSAGE_RECIPIENT_CLOSED, PortalService } from '../portal.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * F09 R03 PR-10 — KAPANIŞ KABUL SENARYOSU (paket §8). Tek dosya, gerçek HTTP + gerçek Nest bileşimi + gerçek,
@@ -193,6 +194,7 @@ dbDescribe('F09 R03 PR-10 — kapanış kabul senaryosu (gerçek HTTP, portal JW
     uViewer = await person('VIEWER', 'PARTNER', true); // dosyaya bağlı olsa da salt okuyucu
     uOutsider = await person('ADMIN', null, false); // aynı kiracı, dosyaya bağlı değil
     uForeign = await person('USER', 'PARTNER', false, foreign);
+    await grantClientFinance(db, tenant, uP1, clientId); // Mali izin açıkça verilir (owner kararı 27.12.2026, soru 51-B; R06g Y1/Y2).
     await proveTestIdentities(db, tenant, [uPrep, uReq, uSel, uM, uP1, uP2, uViewer, uOutsider]); // R06 / S34: onay iki kanıtlı kişi ister
   });
 

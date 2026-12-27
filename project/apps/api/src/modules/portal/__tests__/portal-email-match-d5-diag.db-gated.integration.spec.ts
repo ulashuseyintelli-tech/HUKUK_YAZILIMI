@@ -33,6 +33,7 @@ import { AuditService } from "../../audit/audit.service";
 import { OfficeApprovalService } from "../../office-approval/office-approval.service";
 import { EmailProviderService } from "../../notification/email-provider.service";
 import { PortalService } from "../portal.service";
+import { grantClientFinance } from "../../../../test/finance-access";
 
 describeDb("D5-DIAG-R01 — portal e-posta biçim farkı eşleşmesi (integration)", () => {
   let module: TestingModule;
@@ -112,6 +113,7 @@ describeDb("D5-DIAG-R01 — portal e-posta biçim farkı eşleşmesi (integratio
       await prisma.auditLog.deleteMany({ where: { tenantId: tid } });
       await prisma.clientPortalUser.deleteMany({ where: { client: { tenantId: tid } } });
       await prisma.client.deleteMany({ where: { tenantId: tid } });
+      await prisma.permissionGrant.deleteMany({ where: { tenantId: tid } });
       await prisma.user.deleteMany({ where: { tenantId: tid } });
       await prisma.tenant.deleteMany({ where: { id: tid } });
     }
@@ -127,6 +129,7 @@ describeDb("D5-DIAG-R01 — portal e-posta biçim farkı eşleşmesi (integratio
     createdTenantIds.push(tenant.id);
     await createActor(tenant.id);
     const client = await prisma.client.create({ data: { tenantId: tenant.id, type: "PERSON", displayName: `${label} Müvekkil` } });
+    await grantClientFinance(prisma, tenant.id, actorOf(tenant.id).userId, client.id); // Mali izin açıkça verilir (owner kararı 27.12.2026, soru 51-B; R06g Y1/Y2).
     return { tenant, client };
   }
   async function seedPortalUser(label: string, email: string, isActive = true) {

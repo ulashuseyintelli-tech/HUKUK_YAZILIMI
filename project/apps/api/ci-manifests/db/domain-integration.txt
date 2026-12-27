@@ -653,6 +653,7 @@ src/modules/work-scope-permission/__tests__/finance-authority.http.db-gated.inte
 src/modules/work-scope-permission/__tests__/office-rights-matrix.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/second-finance-approver.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/finance-permission-recheck-under-lock.http.db-gated.integration.spec.ts
+src/modules/work-scope-permission/__tests__/portal-access-statement-address-finance.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/shared-case-authority-lifecycle.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/client-finance-owner-58-62.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/work-scope-permission.http.db-gated.integration.spec.ts

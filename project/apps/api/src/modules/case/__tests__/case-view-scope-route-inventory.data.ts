@@ -897,7 +897,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /portal/poas", "ISTISNA", "owner T3 (09.11.2026): portal bu teslimin dışında, açık sınır"],
     ["POST /portal/change-password", "BASKA_KAPI", "portal oturumu: yalnız oturum sahibi müvekkilin kendi kaydı (PortalAuthGuard; clientId oturumdan)"],
     ["POST /portal/logout", "BASKA_KAPI", "portal oturumu: yalnız oturum sahibi müvekkilin kendi kaydı (PortalAuthGuard; clientId oturumdan)"],
-    ["POST /portal/admin/create-user", "BASKA_KAPI", "F09 K11 / Y-18 portal büro kuralı (portal-office-scope.ts): portal yetkisi + K16 dosya görevi; dosyasız müvekkilde yalnız portal yetkisi"],
+    ["POST /portal/admin/create-user", "BASKA_KAPI", "F09 K11 / Y-18 portal büro kuralı (portal-office-scope.ts): portal yetkisi + müvekkil mali izni (soru 17-B) + K16 dosya görevi; dosyasız müvekkilde portal yetkisi + mali izin"],
     ["POST /portal/admin/disable-user", "BASKA_KAPI", "F09 K11 / Y-18 portal büro kuralı (portal-office-scope.ts): portal yetkisi + K16 dosya görevi; dosyasız müvekkilde yalnız portal yetkisi"],
     ["GET /portal/notifications", "ISTISNA", "owner T3 (09.11.2026): portal bu teslimin dışında, açık sınır"],
     ["GET /portal/notifications/unread-count", "ISTISNA", "owner T3 (09.11.2026): portal bu teslimin dışında, açık sınır"],

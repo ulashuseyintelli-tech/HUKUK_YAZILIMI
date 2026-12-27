@@ -26,6 +26,7 @@ import { ClientService } from '../client.service';
 import { ClientIntakeLinkService } from '../../client-intake-link/client-intake-link.service';
 import { PoaService } from '../../poa/poa.service';
 import * as portalState from '../client-portal-access-state';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('4a HTTP acceptance requires disposable TEST_DATABASE_URL; SKIP is not acceptance');
@@ -87,6 +88,7 @@ dbDescribe('4a Client deactivation / portal revocation — real HTTP, JWT and Po
     partner = await actor('USER', 'PARTNER', true); ordinary = await actor('ADMIN', 'LAWYER', true);
     viewer = await actor('VIEWER', 'PARTNER', true); outsider = await actor('ADMIN', 'PARTNER', false);
     foreignActor = await actor('ADMIN', 'PARTNER', false, foreign);
+    await grantClientFinance(db, tenant, partner, clientId); // Mali izin açıkça verilir (owner kararı 27.12.2026, soru 51-B; R06g Y1/Y2).
     const su = await db.user.create({ data: { tenantId: tenant, role: 'USER', email: `${randomUUID()}@example.test`, name: 'Synthetic', surname: 'Staff' } }); staff = su.id;
     const s = await db.staffMember.create({ data: { tenantId: tenant, userId: staff, firstName: 'Synthetic', lastName: 'Staff', staffType: 'SEKRETER' } });
     await db.caseStaff.create({ data: { caseId, staffMemberId: s.id, roleOnCase: 'SEKRETER', canView: true } });
