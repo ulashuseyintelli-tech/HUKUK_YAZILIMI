@@ -7,6 +7,8 @@ import { NOTIFICATION_HISTORY_AUDIT_PERMISSION } from "./notification-history-pe
 import { CaseViewScopeService } from "../case/case-view-scope.service";
 import { CASE_EXPENSE_TOTALS_HIDDEN_NOTICE, caseExpenseTotalsHidden } from "../client-settlement/expense-visibility";
 import { assertClientObjectScope } from "../client/client-object-scope";
+import { financeClientIds } from "../work-scope-permission/client-finance-scope";
+import { notificationFinanceSql } from "../work-scope-permission/notification-finance-scope";
 
 type HistoryTarget = { kind: "client" | "case"; id: string };
 type HistoryQuery = { limit?: unknown; cursor?: unknown };
@@ -135,14 +137,17 @@ export class ClientNotificationHistoryAccessService {
       : Prisma.sql`FALSE`;
     const objectFilter = target.kind === "client"
       ? Prisma.sql`n."clientId" = ${target.id}` : Prisma.sql`n."caseId" = ${target.id}`;
+    // Soru 17 (B): müvekkil mali izni, sayfalama ve imleçten önce. Yönetici ve büro geneli bildirim izni dahil herkeste aranır.
+    const finance = notificationFinanceSql(await financeClientIds(tx, tenantId, userId));
     // ClientNotification.caseId has no FK. Validate its tenant AND client association
     // before pagination. Select only keys here; restricted readers never fetch content.
     return tx.$queryRaw<HistoryKey[]>(Prisma.sql`
-      SELECT n."id", n."createdAt", (${full}) AS "full"
+      SELECT n."id", n."createdAt", ((${full}) AND ${finance.text}) AS "full"
       FROM "ClientNotification" n
       JOIN "Client" client ON client."id" = n."clientId" AND client."tenantId" = ${tenantId}
       WHERE n."tenantId" = ${tenantId} AND ${objectFilter}
         AND ((${full}) OR (${statusOnly}))
+        AND ${finance.row}
         AND ((n."caseId" IS NULL AND ${global}) OR EXISTS (
           SELECT 1 FROM "Case" c WHERE c."id" = n."caseId" AND c."tenantId" = ${tenantId}
             AND (c."clientId" = n."clientId" OR EXISTS (SELECT 1 FROM "CaseClient" cc

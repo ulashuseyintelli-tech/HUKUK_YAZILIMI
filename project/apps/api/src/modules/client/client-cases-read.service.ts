@@ -4,6 +4,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { caseCreditorClientIds } from '../case/case-creditor-clients';
 import { loadCaseExpenseSummaries, type CaseExpenseSummary } from '../case/case-expense-summary';
 import { CaseViewScopeService, embeddedExpenseScope, requireCaseViewScope } from '../case/case-view-scope.service';
+import { financeVisibleCaseIds } from '../work-scope-permission/client-finance-scope';
 import { IIK78_STATUTORY_INACTIVITY_DAYS } from '../case/iik78-inactivity';
 import { EXCLUDE_ALLOCATION_HELD_COLLECTIONS } from '../collection/collection-allocation-hold';
 import { assertClientObjectScope, clientCaseObjectScope } from './client-object-scope';
@@ -143,13 +144,14 @@ export class ClientCasesReadService {
 
     // Finansal özet ve son işlem: `CaseService.findAll` ile aynı tanımlar, sayfa için toplu (groupBy) okunur.
     const caseIds = rows.map((row) => row.id);
+    const financeVisible = await financeVisibleCaseIds(this.prisma, tenantId, actorUserId, caseIds);
     const [collections, expenseSummaryOf, claims, lastActions] = await Promise.all([
       this.prisma.collection.groupBy({
         by: ['caseId'],
         where: { tenantId, caseId: { in: caseIds }, status: 'CONFIRMED', ...EXCLUDE_ALLOCATION_HELD_COLLECTIONS },
         _sum: { amount: true },
       }),
-      loadCaseExpenseSummaries(this.prisma, tenantId, rows, expenseScope),
+      loadCaseExpenseSummaries(this.prisma, tenantId, rows, expenseScope, financeVisible),
       this.prisma.claimItem.groupBy({
         by: ['caseId'],
         where: { tenantId, caseId: { in: caseIds } },

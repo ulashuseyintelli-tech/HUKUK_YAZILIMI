@@ -11,7 +11,8 @@ import { AuditService } from '../audit/audit.service';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { isOfficeAdminCapacity, capacityFromUser } from '../policy-engine/effective-permission-mapping';
 import { PrismaService } from '../../prisma/prisma.service';
-import { hiddenJournalReferences, isHiddenJournalReference } from './accounting-journal-case-scope';
+import { isClientFinanceScopeEnabled } from '../work-scope-permission/client-finance-scope';
+import { assertJournalFinanceVisible, hiddenJournalReferences, isHiddenJournalReference } from './accounting-journal-case-scope';
 import { buildAccountingJournal } from './accounting-journal.builder';
 import { createCanonicalSourceHash } from './accounting-journal-source-hash';
 import type {
@@ -104,7 +105,7 @@ export class AccountingJournalReversalService {
     const normalized = normalizeInput(tenantId, actorUserId, originalJournalEntryId, input);
     await this.assertOfficeAdmin(normalized.tenantId, normalized.actorUserId);
     const scope = requireCaseViewScope(this.caseViewScope);
-    if (scope) await this.assertOriginalVisible(scope, normalized.tenantId, normalized.actorUserId, normalized.originalJournalEntryId);
+    await this.assertOriginalVisible(scope, normalized.tenantId, normalized.actorUserId, normalized.originalJournalEntryId);
 
     return this.prisma.$transaction(async (tx) => {
       const txResult = await reverseAccountingJournalEntryInTransaction(
@@ -147,11 +148,12 @@ export class AccountingJournalReversalService {
    * çevrilemeyeceği (409) de söylenmez. Var olmayan kaydın yanıtını aşağıdaki transaction okuması verir.
    */
   private async assertOriginalVisible(
-    scope: CaseViewScopeService,
+    scope: CaseViewScopeService | undefined,
     tenantId: string,
     actorUserId: string,
     originalJournalEntryId: string,
   ): Promise<void> {
+    if (!scope && !isClientFinanceScopeEnabled()) return;
     const original = await this.prisma.accountingJournalEntry.findFirst({
       where: { id: originalJournalEntryId, tenantId },
       select: { caseId: true, lines: { select: { caseId: true, clientId: true, caseClientId: true } } },
@@ -160,6 +162,7 @@ export class AccountingJournalReversalService {
     const references = [{ caseId: original.caseId, clientId: null, caseClientId: null }, ...original.lines];
     const hidden = await hiddenJournalReferences(this.prisma, scope, tenantId, actorUserId, references);
     if (hidden && references.some((reference) => isHiddenJournalReference(hidden, reference))) throw originalNotFound();
+    await assertJournalFinanceVisible(this.prisma, tenantId, actorUserId, references);
   }
 
   private async assertOfficeAdmin(tenantId: string, actorUserId: string): Promise<void> {

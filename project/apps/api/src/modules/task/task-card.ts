@@ -5,7 +5,8 @@ import { isCaseViewScopeEnabled } from "../case/case-view-scope";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
 import { debtorScopeWhere } from "../debtor/debtor-case-view-scope.guard";
 import { expenseTaskClosureReasons } from "../expense-request/expense-task-link";
-import { isExpenseViewScopeEnabled } from "../expense-request/expense-view-scope";
+import { isExpenseReadScoped } from "../expense-request/expense-view-scope";
+import { financeVisibleCaseIds } from "../work-scope-permission/client-finance-scope";
 import { TASK_HISTORY_ACTOR, TASK_HISTORY_EVENT } from "./task-history";
 import { isReviewApplicable } from "./task-review";
 
@@ -80,7 +81,7 @@ export async function taskProducerIds(db: Db, tenantId: string, rows: Task[]) {
 
 /** Masraf listesinin aktöre uygulanan süzgeci (EK-10). Kapsam çözülemezse hiçbir talep görünür sayılmaz; görev yanıtı yine döner. */
 async function expenseRequestScope(tenantId: string, actorId: string | undefined, caseViewScope: CaseViewScopeService | undefined) {
-  if (!isExpenseViewScopeEnabled()) return null;
+  if (!isExpenseReadScoped()) return null;
   const hidden: Prisma.ExpenseRequestWhereInput = { id: { in: [] } };
   if (!caseViewScope) return hidden;
   try {
@@ -112,7 +113,7 @@ export async function projectTaskCards(
     row.reviewSubmittedByUserId, row.reviewedByUserId];
   const people = unique(rows.flatMap(userIds));
   const visibleDebtor = debtorIds.length ? await visibleDebtorWhere(db, tenantId, actorId, requireCaseViewScope(caseViewScope)) : {};
-  const [cases, clients, debtors, users, expenses, sources, closures] = await Promise.all([
+  const [cases, clients, debtors, users, expenses, sources, closures, financeCases] = await Promise.all([
     caseIds.length ? visibleTaskCases(db, tenantId, actorId, caseIds, requireCaseViewScope(caseViewScope)) : [],
     visibleClients(db, tenantId, actorId, unique(rows.map(row => row.clientId))),
     debtorIds.length ? db.debtor.findMany({
@@ -125,6 +126,7 @@ export async function projectTaskCards(
     db.expenseRequest.findMany({ where: { tenantId, taskId: { in: taskIds } }, select: { taskId: true } }),
     taskProducerIds(db, tenantId, rows),
     expenseTaskClosureReasons(db, tenantId, rows, () => expenseRequestScope(tenantId, actorId, caseViewScope)),
+    financeVisibleCaseIds(db, tenantId, actorId, caseIds),
   ]);
   const byCase = new Map(cases.map(c => [c.id, c]));
   const expenseIds = new Set(expenses.map(expense => expense.taskId));
@@ -164,7 +166,8 @@ export async function projectTaskCards(
       completedByUserId: person(row.completedByUserId), reviewedByUserId: person(row.reviewedByUserId),
       reviewSubmittedByUserId: person(row.reviewSubmittedByUserId),
       ...(scopeRestricted ? {
-        title: expense ? "Masraf takibi" : "Kapsamı sınırlı görev",
+        // Soru 17 (B): mali izni olmayan kişi görevi görür, masraf için açıldığını görmez.
+        title: expense && (!financeCases || (row.caseId && financeCases.has(row.caseId))) ? "Masraf takibi" : "Kapsamı sınırlı görev",
         description: null, reviewNote: null, missingFields: null,
       } : {}),
     };

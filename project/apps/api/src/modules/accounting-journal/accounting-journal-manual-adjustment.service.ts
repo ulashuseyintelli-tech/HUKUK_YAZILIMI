@@ -10,7 +10,7 @@ import { AuditService } from '../audit/audit.service';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { isOfficeAdminCapacity, capacityFromUser } from '../policy-engine/effective-permission-mapping';
 import { PrismaService } from '../../prisma/prisma.service';
-import { type HiddenJournalReferences, hiddenJournalReferences } from './accounting-journal-case-scope';
+import { assertJournalFinanceVisible, type HiddenJournalReferences, hiddenJournalReferences } from './accounting-journal-case-scope';
 import { buildAccountingJournal } from './accounting-journal.builder';
 import { createCanonicalSourceHash } from './accounting-journal-source-hash';
 import type {
@@ -91,6 +91,7 @@ export class AccountingJournalManualAdjustmentService {
     const scope = requireCaseViewScope(this.caseViewScope);
     const hidden = await hiddenJournalReferences(this.prisma, scope, normalized.tenantId, normalized.actorUserId, normalized.lines);
     await this.assertLineReferencesInTenant(normalized.tenantId, normalized.lines, hidden);
+    await assertJournalFinanceVisible(this.prisma, normalized.tenantId, normalized.actorUserId, normalized.lines);
 
     return this.prisma.$transaction(async (tx) => {
       const source = buildManualAdjustmentSource(normalized);

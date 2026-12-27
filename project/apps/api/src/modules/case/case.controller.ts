@@ -740,9 +740,10 @@ export class CaseController {
   @Get(":id/collections")
   async getCaseCollections(
     @CurrentUser("tenantId") tenantId: string,
-    @Param("id") id: string
+    @Param("id") id: string,
+    @CurrentUser("id") actorUserId?: string
   ) {
-    return this.caseService.getCaseCollections(tenantId, id);
+    return this.caseService.getCaseCollections(tenantId, id, actorUserId);
   }
 
   /**

@@ -1,3 +1,5 @@
+import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
+import { isFinanceNotification } from '../work-scope-permission/notification-finance-scope';
 import { assertCaseStatusNotificationComplete } from './case-status-notification';
 import { TEMPLATE_FIELDS_NOT_ALLOWED, fieldFreeTemplate } from '../message-template/message-template-defaults';
 import { assertClientObjectScope } from '../client/client-object-scope';
@@ -231,6 +233,10 @@ export class NotificationDispatcherService {
       throw new ForbiddenException({ code: 'STATEMENT_SEND_DOMAIN_REQUIRED' });
     }
     await assertClientObjectScope(this.prisma, tenantId, userId, input.clientId, input.caseId ?? undefined);
+    // Soru 17 (B): yanıt (gönderilmiş / bekliyor) mali bildirimin varlığını açar.
+    if (isFinanceNotification(input.type, input.templateCode)) {
+      await assertClientFinanceVisible(this.prisma, tenantId, userId, { clientIds: [input.clientId] });
+    }
     assertCaseStatusNotificationComplete(input.templateCode, input.caseId, input.tokens as Record<string, unknown>);
     // Etiketleri nötr ama kategorisi ekstre olan özel kodlu şablon da aynı kapıdadır. Kapsam
     // denetiminden SONRA okunur (kapsam dışı aktöre şablon bilgisi sızmaz). Şablon yoksa ret

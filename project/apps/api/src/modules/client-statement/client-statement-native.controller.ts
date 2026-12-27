@@ -6,7 +6,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
 import { assertStatementExpensesVisible } from '../client-settlement/expense-visibility';
-import { isExpenseViewScopeEnabled } from '../expense-request/expense-view-scope';
+import { isExpenseReadScoped } from '../expense-request/expense-view-scope';
 import { ClientStatementNativeService } from './client-statement-native.service';
 import { ClientStatementNativeMonthlyService } from './client-statement-native-monthly.service';
 
@@ -37,7 +37,7 @@ export class ClientStatementNativeController {
 
   /** Kimliğiyle yazılan set. Bulunamayan / kapsam dışı set burada karara bağlanmaz: servis kendi 404'ünü verir ve hiçbir şey yazmaz. */
   private async assertSetExpensesVisible(req: NativeRequest, id: string): Promise<void> {
-    if (!isExpenseViewScopeEnabled()) return;
+    if (!isExpenseReadScoped()) return;
     const set = await this.native.get(req.user.tenantId, id, this.actor(req)).catch(error => {
       if (error instanceof NotFoundException) return null;
       throw error;
@@ -48,7 +48,7 @@ export class ClientStatementNativeController {
   /** Caller: nativeStatementApi.create -> POST /client-statement-sets/client/:clientId. */
   @Post('client/:clientId')
   async create(@Req() req: NativeRequest, @Param('clientId') clientId: string, @Body() dto: NativeStatementPeriodDto) {
-    if (isExpenseViewScopeEnabled()) {
+    if (isExpenseReadScoped()) {
       await this.native.assertClientVisible(req.user.tenantId, clientId, this.actor(req));
       await this.assertExpensesVisible(req, clientId);
     }
