@@ -39,6 +39,8 @@ const FIELDS: { key: string; label: string; kind: Kind }[] = [
   { key: "paymentConversions", label: "Ödeme kuru", kind: "conversions" },
   { key: "noInterestReason", label: "Faiz işlememe gerekçesi", kind: "text" },
   { key: "noInterestConfirmedById", label: "Faizsizliği teyit eden", kind: "confirmer" },
+  { key: "issueDate", label: "Kalemin günü", kind: "date" },
+  { key: "issueDateSource", label: "Günün dayanağı", kind: "text" },
   { key: "dueDate", label: "Vade tarihi", kind: "date" },
   { key: "description", label: "Açıklama", kind: "text" },
   { key: "referenceNo", label: "Referans no", kind: "text" },

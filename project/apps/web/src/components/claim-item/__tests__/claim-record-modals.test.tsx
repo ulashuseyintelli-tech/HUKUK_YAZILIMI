@@ -1,0 +1,195 @@
+/**
+ * Oran çizelgesi, ödeme kuru ve kalemin günü girişleri; teyitsiz faizsiz vekâlet ücretinde seçim. Kaynak, tarih ve dayanak
+ * zorunludur; hiçbir değişiklik doğrudan yazılmaz, onaya gider. Tutarlar SENTETİK.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { ClaimItemPanel } from "../ClaimItemPanel";
+import { api } from "@/lib/api";
+import { apiClient } from "@/lib/api/client";
+import { faizTuruKatalogu } from "@/test-utils/faiz-turu-katalogu";
+
+vi.mock("@/lib/api", () => ({
+  api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), getCaseCollections: vi.fn(), getCaseClaimLiability: vi.fn() },
+}));
+
+const m = api as unknown as Record<"get" | "put" | "getCaseCollections" | "getCaseClaimLiability", ReturnType<typeof vi.fn>>;
+
+const ITEMS = [
+  { id: "usd", itemType: "PRINCIPAL", amount: 1000, currency: "USD", description: "Sentetik dolar alacağı", interestAccrualStatus: "UNKNOWN" },
+  { id: "tl", itemType: "PRINCIPAL", amount: 777.43, currency: "TRY", description: "Sentetik lira alacağı", interestAccrualStatus: "UNKNOWN" },
+  { id: "masraf", itemType: "EXPENSE", amount: 777.43, currency: "TRY", description: "Sentetik masraf", interestAccrualStatus: "NO_INTEREST", noInterestConfirmedById: null },
+  { id: "vu", itemType: "ATTORNEY_FEE", amount: 777.43, currency: "TRY", description: "Sentetik vekâlet ücreti", interestAccrualStatus: "NO_INTEREST", noInterestConfirmedById: null, attorneyFeeBasis: null },
+  { id: "teyitli", itemType: "ATTORNEY_FEE", amount: 10, currency: "TRY", description: "Sentetik teyitli ücret", interestAccrualStatus: "NO_INTEREST", noInterestConfirmedById: "u1" },
+].map((i) => ({ status: "ACTIVE", isCalculated: false, ...i }));
+
+const odeme = (id: string, currency: string, ek = {}) => ({ id, currency, amount: 40000, date: "2026-03-04T00:00:00.000Z", status: "CONFIRMED", ...ek });
+
+async function ac(itemId: string, dugme: string) {
+  render(<ClaimItemPanel caseId="case-1" readOnly metadataEdit />);
+  const satir = (await screen.findByText(ITEMS.find((i) => i.id === itemId)!.description)).closest("div.p-4") as HTMLElement;
+  fireEvent.click(within(satir).getByRole("button", { name: dugme }));
+  return screen.findByRole("dialog");
+}
+const yaz = (etiket: string | RegExp, value: string) => fireEvent.change(screen.getByLabelText(etiket), { target: { value } });
+const gonder = () => fireEvent.click(screen.getByRole("button", { name: "Onaya gönder" }));
+const hata = async (metin: string | RegExp) => {
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(metin));
+  expect(m.put).not.toHaveBeenCalled();
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  m.put.mockResolvedValue({ data: { data: { applied: false, approvalRequired: true } } });
+  m.getCaseClaimLiability.mockRejectedValue(new Error("yok"));
+  m.get.mockImplementation((url: string) => Promise.resolve({ data: { data: url.endsWith("/summary") ? null : ITEMS } }));
+  vi.spyOn(apiClient, "get").mockResolvedValue({ data: faizTuruKatalogu } as never);
+  vi.spyOn(window, "alert").mockImplementation(() => undefined);
+});
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+describe("oran çizelgesi", () => {
+  it("dövizli alacakta banka yazısı oranı: dönem, oran ve kaynak zorunlu; onaya gider", async () => {
+    await ac("usd", "Oran çizelgesi");
+    gonder();
+    await hata("En az bir dönem ekleyin.");
+    fireEvent.click(screen.getByRole("button", { name: "Dönem ekle" }));
+    gonder();
+    await hata("1. satır: oran türünü seçin.");
+    yaz("Oran türü", "DOVIZ_BANKA");
+    yaz("Başlangıç günü", "2026-01-01");
+    gonder();
+    await hata("bitiş gününü yazın");
+    yaz("Bitiş günü (dahil)", "2026-06-30");
+    yaz("Yıllık oran (%)", "3,65");
+    gonder();
+    await hata("kaynağı yazın");
+    yaz(/^Kaynak/, "  Sentetik banka yazısı 1 ");
+    gonder();
+    await waitFor(() => expect(m.put).toHaveBeenCalledWith("/claim-items/usd", {
+      interestRateSchedule: [{ kind: "DOVIZ_BANKA", validFrom: "2026-01-01", validTo: "2026-06-30", annualRatePercent: 3.65, sourceReference: "Sentetik banka yazısı 1" }],
+    }));
+    expect(await screen.findByTestId("approval-notice")).toHaveTextContent("İkinci kişi onaylayana kadar hesap değişmez");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("TL alacakta banka yazısı sunulmaz; sunucunun ret nedeni yazılır ve girilenler durur", async () => {
+    m.put.mockRejectedValue({ response: { status: 400, data: { message: "Sentetik ret nedeni" } } });
+    await ac("tl", "Oran çizelgesi");
+    fireEvent.click(screen.getByRole("button", { name: "Dönem ekle" }));
+    expect([...(screen.getByLabelText("Oran türü") as HTMLSelectElement).options].map((o) => o.value)).toEqual(["", "AKDI", "TEMERRUT"]);
+    yaz("Oran türü", "AKDI");
+    yaz("Başlangıç günü", "2026-01-01");
+    yaz("Yıllık oran (%)", "40");
+    yaz(/^Kaynak/, "Sentetik sözleşme m.4");
+    gonder();
+    await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
+    expect(screen.getByLabelText("Yıllık oran (%)")).toHaveValue("40");
+    expect(screen.getByRole("button", { name: "Onaya gönder" })).toBeEnabled();
+  });
+});
+
+describe("ödeme kuru", () => {
+  it("yalnız kur gerektiren, iptal edilmemiş ödemeler; kur günü boş gelir, ödeme gününü aşamaz, kaynak zorunlu", async () => {
+    m.getCaseCollections.mockResolvedValue([
+      odeme("p1", "TRY"), odeme("p2", "USD"), odeme("p3", "TRY", { status: "CANCELLED", cancelledAt: "2026-03-05" }), odeme("p4", "EUR"),
+    ]);
+    await ac("usd", "Ödeme kuru");
+    const satirlar = await screen.findAllByTestId(/^odeme-kuru-/);
+    expect(satirlar).toHaveLength(1);
+    expect(satirlar[0]).toHaveTextContent("04.03.2026 günlü 40.000,00 TRY ödeme");
+    expect(screen.getByLabelText("Kur günü")).toHaveValue("");
+    yaz("1 USD kaç TL", "40,25");
+    gonder();
+    await hata("kur gününü yazın");
+    yaz("Kur günü", "2026-03-05");
+    gonder();
+    await hata("kur günü ödeme gününden sonra olamaz");
+    yaz("Kur günü", "2026-03-03");
+    expect(screen.getByText(/O gün kur yayımlanmadığını doğrulayın/)).toBeInTheDocument();
+    gonder();
+    await hata("kurun kaynağını yazın");
+    yaz(/^Kaynak/, "Sentetik bülten 2026/1");
+    gonder();
+    await waitFor(() => expect(m.put).toHaveBeenCalledWith("/claim-items/usd", {
+      paymentConversions: [{ paymentId: "p1", paymentCurrency: "TRY", rateDate: "2026-03-03", rate: 40.25, sourceReference: "Sentetik bülten 2026/1" }],
+    }));
+  });
+
+  it("mali izin yoksa ödeme listesi yerine nedeni yazılır; kur gönderilmez", async () => {
+    m.getCaseCollections.mockRejectedValue({ response: { status: 403, data: { code: "CLIENT_FINANCE_SCOPE_DENIED", message: "x" } } });
+    await ac("usd", "Ödeme kuru");
+    expect((await screen.findAllByText(/mali/i)).length).toBeGreaterThan(0);
+    gonder();
+    await waitFor(() => expect(screen.getAllByRole("alert").length).toBeGreaterThan(0));
+    expect(m.put).not.toHaveBeenCalled();
+  });
+});
+
+describe("kalemin günü", () => {
+  it("gün ve dayanak birlikte zorunlu, gelecekte olamaz; onaya gider", async () => {
+    await ac("masraf", "Kalemin günü");
+    gonder();
+    await hata("Kalemin gününü yazın.");
+    yaz("Gün", "2999-01-01");
+    gonder();
+    await hata("bugünden sonra olamaz");
+    yaz("Gün", "2026-02-03");
+    gonder();
+    await hata("Günün dayanağını yazın");
+    yaz(/^Dayanak/, "Sentetik makbuz 7");
+    gonder();
+    await waitFor(() => expect(m.put).toHaveBeenCalledWith("/claim-items/masraf", { issueDate: "2026-02-03", issueDateSource: "Sentetik makbuz 7" }));
+  });
+});
+
+describe("vekâlet ücretinde faiz seçimi (H-04)", () => {
+  const durum = () => screen.getByTestId("claim-item-interest-accrual-status-select") as HTMLSelectElement;
+  const kaydet = () => fireEvent.click(screen.getByRole("button", { name: "Onaya Gönder" }));
+
+  it("ilamda hükmedilen seçilince faiz seçimi yapılmadan gönderilmez; 'faiz işler' türü ve dayanağıyla gider", async () => {
+    await ac("vu", "Düzenle");
+    expect(durum()).toBeEnabled();
+    fireEvent.change(screen.getByTestId("claim-item-attorney-fee-basis-select"), { target: { value: "JUDGMENT_AWARDED" } });
+    kaydet();
+    await hata("İlamda hükmedilen vekâlet ücretinde faiz seçimi yapın");
+    fireEvent.change(durum(), { target: { value: "ACCRUES" } });
+    kaydet();
+    await hata("faiz türü seçilmelidir");
+    await screen.findByRole("option", { name: /Yasal/ });
+    yaz("Faiz Türü", "YASAL");
+    yaz("Faiz Başlangıcının Dayanağı", "JUDGMENT_DATE");
+    yaz("Faiz Başlangıç", "2026-01-15");
+    kaydet();
+    await waitFor(() => expect(m.put).toHaveBeenCalledWith("/claim-items/vu", expect.objectContaining({
+      attorneyFeeBasis: "JUDGMENT_AWARDED", interestAccrualStatus: "ACCRUES", interestTypeCode: "LEGAL_3095",
+      interestStartDateProvenance: "JUDGMENT_DATE", interestStartDate: "2026-01-15",
+    })));
+  });
+
+  it("gerekçeli 'faiz işlemez' de seçilebilir; teyitli kayıt kilitli kalır", async () => {
+    await ac("vu", "Düzenle");
+    fireEvent.change(durum(), { target: { value: "NO_INTEREST" } });
+    kaydet();
+    await hata("gerekçesi zorunludur");
+    yaz("Faiz işlememe gerekçesi", "Sentetik gerekçe");
+    kaydet();
+    await waitFor(() => expect(m.put).toHaveBeenCalledWith("/claim-items/vu", expect.objectContaining({ interestAccrualStatus: "NO_INTEREST", noInterestReason: "Sentetik gerekçe" })));
+    cleanup();
+    await ac("teyitli", "Düzenle");
+    expect(durum()).toBeDisabled();
+  });
+
+  it("akdi faizde oran yazılmadan gönderilmez", async () => {
+    await ac("tl", "Düzenle");
+    fireEvent.change(durum(), { target: { value: "ACCRUES" } });
+    await screen.findByRole("option", { name: /Akdi/ });
+    yaz("Faiz Türü", "AKDI");
+    yaz("Faiz Başlangıcının Dayanağı", "ENFORCEMENT_PROCEEDING_DATE");
+    kaydet();
+    await hata("yıllık oran yazılmalıdır");
+    yaz("Faiz Oranı (%)", "36");
+    kaydet();
+    await waitFor(() => expect(m.put).toHaveBeenCalledWith("/claim-items/tl", expect.objectContaining({ interestTypeCode: "CONTRACTUAL", interestRate: 36 })));
+  });
+});

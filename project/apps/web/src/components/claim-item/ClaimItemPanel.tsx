@@ -8,7 +8,17 @@ import { isDefiniteRefusal, toActionErrorMessage } from '@/lib/action-error';
 import { isClientFinanceDenied, RECOVERY_HIDDEN_REASON } from '@/lib/recovery-scope';
 import { runMutation, runRefreshOnly } from '@/lib/mutation-outcome';
 import { useKeyedSubmitLock } from '@/lib/use-submit-lock';
-import { getInterestReadDisplayLabel } from "@/lib/interest-type-resolver";
+import {
+  type ApiInterestTypeCode,
+  getInterestReadDisplayLabel,
+  type InterestTypeCode,
+  isUserRateInterestType,
+  mapApiToUiInterestType,
+  mapUiToApiInterestType,
+} from "@/lib/interest-type-resolver";
+import { interestTypeOptions, useInterestTypeCatalog } from "@/lib/interest-type-catalog";
+import { trDay } from "@/lib/claim-rate-records";
+import { FeeDayModal, issueDateSourceOf, PaymentConversionModal, RateScheduleModal, type ClaimRecordItem } from "./ClaimRecordModals";
 import type { AnaparasizKalemDokumu } from "@/hooks/useCaseCalculation";
 import {
   ATTORNEY_FEE_BASIS_LABELS,
@@ -37,7 +47,7 @@ import {
 /** Durumu gizli gelen kalem de takiptedir; iptal ve feragat edilen kalemin durumu gizlenmez. */
 const isOpenClaim = (item: { status: string | null }) => item.status === "ACTIVE" || item.status === null;
 
-interface ClaimItem {
+interface ClaimItem extends ClaimRecordItem {
   id: string;
   itemType: string;
   amount: number;
@@ -60,7 +70,23 @@ interface ClaimItem {
   /** Tahsilat bilgisi gizliyse null: takipte duran kalem (soru 61-A). */
   status: string | null;
   isCalculated: boolean;
+  /** Faizsizliği teyit eden; null = teyit yok, durum tür varsayımıyla yazılmış. */
+  noInterestConfirmedById?: string | null;
 }
+
+/** Günü hesapta kullanılan kalemler: asıl alacak ve kayıtlı faiz dışındakiler (sunucu kuralı: `normalizeFeeDay`). */
+const hasFeeDay = (itemType: string) => !["PRINCIPAL", "INTEREST", "PRE_INTEREST", "POST_INTEREST"].includes(itemType);
+
+/** Teyitsiz "faiz işlemez": kimse seçmedi, tür varsayımı yazdı. Seçim yapılabilir; teyitli kayıt kilitlidir. */
+const UNCONFIRMED_NO_INTEREST = "NO_INTEREST_UNCONFIRMED";
+const formStatusOf = (item: ClaimItem) =>
+  item.interestAccrualStatus === "NO_INTEREST" && item.noInterestConfirmedById === null
+    ? UNCONFIRMED_NO_INTEREST
+    : item.interestAccrualStatus ?? "UNKNOWN";
+
+const LEGACY_FORM_TYPE: Record<string, InterestTypeCode> = { YASAL: "YASAL", TICARI: "TICARI_DEGISEN", SABIT: "TICARI_SABIT" };
+const formInterestTypeOf = (item: ClaimItem): InterestTypeCode | "" =>
+  item.interestTypeCode ? mapApiToUiInterestType(item.interestTypeCode as ApiInterestTypeCode) : LEGACY_FORM_TYPE[item.interestType ?? ""] ?? "";
 
 // Vekâlet ücreti kaynağı etiketleri ortak etiket modülünde; mevcut içe aktarmalar için buradan yeniden dışa aktarılır.
 export { ATTORNEY_FEE_BASIS_LABELS, attorneyFeeBasisLabel, type AttorneyFeeBasis } from "./claim-item-labels";
@@ -173,6 +199,8 @@ const itemTypeLabels: Record<string, { label: string; icon: any; color: string }
   YARGILAMA_GIDERI: { label: L.YARGILAMA_GIDERI, icon: Scale, color: "text-orange-700 bg-orange-50" },
 };
 
+const KAYIT_DUGMESI = "px-2 py-1 text-xs text-blue-600 hover:bg-blue-50 rounded-lg";
+
 interface Props {
   caseId: string;
   /** PR-5a: salt görüntüleme — tüm mutation aksiyonları (ekle/sil/yeniden-hesapla) gizlenir. */
@@ -214,6 +242,7 @@ export function ClaimItemPanel({
   };
   const [addType, setAddType] = useState<string>("");
   const [editItem, setEditItem] = useState<ClaimItem | null>(null); // PR-5c: metadata-edit modal hedefi
+  const [recordTarget, setRecordTarget] = useState<{ item: ClaimItem; tur: "ORAN" | "KUR" | "GUN" } | null>(null);
   // Seçimlik borçlu sorumluluğu: kalem başına durum (sunucu hesabı). Okunamazsa etiket ve yazma girişi yoktur; nedeni yazılır (Y-22).
   const [liability, setLiability] = useState<ClaimLiabilityStateDTO | null>(null);
   const [liabilityUnreadable, setLiabilityUnreadable] = useState<string | null>(null);
@@ -619,6 +648,13 @@ export function ClaimItemPanel({
                           Vade: {new Date(item.dueDate).toLocaleDateString("tr-TR")}
                         </span>
                       )}
+                      {hasFeeDay(item.itemType) && item.issueDate && (
+                        <span className="text-xs text-gray-500">
+                          Günü: {trDay(item.issueDate)}{issueDateSourceOf(item) && ` (${issueDateSourceOf(item)})`}
+                        </span>
+                      )}
+                      {item.interestRateSchedule?.length ? <span className="text-xs text-gray-500">Oran çizelgesi: {item.interestRateSchedule.length} dönem</span> : null}
+                      {item.paymentConversions?.length ? <span className="text-xs text-gray-500">Ödeme kuru: {item.paymentConversions.length} ödeme</span> : null}
                       {interestLabel && (
                         <span className="text-xs text-green-600">
                           {item.interestRate != null ? `%${item.interestRate} ` : ''}{interestLabel}
@@ -652,7 +688,7 @@ export function ClaimItemPanel({
                     </div>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center justify-end gap-2">
                   <span className="text-lg font-bold">
                     {formatCurrency(item.amount, item.currency)}
                   </span>
@@ -665,6 +701,20 @@ export function ClaimItemPanel({
                       title="Borçlu sorumluluğunu seç (onaya gider)"
                     >
                       Sorumluluk
+                    </button>
+                  )}
+                  {metadataEdit && (hasFeeDay(item.itemType) ? (
+                    <button type="button" onClick={() => setRecordTarget({ item, tur: "GUN" })} className={KAYIT_DUGMESI} title="Kalemin gününü ve dayanağını yaz (onaya gider)">
+                      Kalemin günü
+                    </button>
+                  ) : item.itemType === "PRINCIPAL" && (
+                    <button type="button" onClick={() => setRecordTarget({ item, tur: "KUR" })} className={KAYIT_DUGMESI} title="Başka para birimindeki ödemenin kurunu yaz (onaya gider)">
+                      Ödeme kuru
+                    </button>
+                  ))}
+                  {metadataEdit && (item.itemType === "PRINCIPAL" || item.interestAccrualStatus === "ACCRUES") && (
+                    <button type="button" onClick={() => setRecordTarget({ item, tur: "ORAN" })} className={KAYIT_DUGMESI} title="Dönemlere göre faiz oranını yaz (onaya gider)">
+                      Oran çizelgesi
                     </button>
                   )}
                   {metadataEdit && (
@@ -848,6 +898,18 @@ export function ClaimItemPanel({
           }}
         />
       )}
+
+      {metadataEdit && recordTarget && (() => {
+        const ortak = {
+          item: recordTarget.item,
+          kalemAdi: recordTarget.item.description || (itemTypeLabels[recordTarget.item.itemType] ?? itemTypeLabels.OTHER).label,
+          onClose: () => setRecordTarget(null),
+          onRequested: (mesaj: string) => { setRecordTarget(null); setApprovalNotice(mesaj); },
+        };
+        if (recordTarget.tur === "ORAN") return <RateScheduleModal {...ortak} />;
+        if (recordTarget.tur === "KUR") return <PaymentConversionModal {...ortak} caseId={caseId} />;
+        return <FeeDayModal {...ortak} />;
+      })()}
 
       {/* PR-5c: Metadata-only düzenleme modalı — amount/itemType kilitli, payload yalnız metadata. */}
       {metadataEdit && editItem && (
@@ -1036,7 +1098,7 @@ export interface InterestEditInput {
   provenance: string;
   initialStartDate: string;
   startDate: string;
-  /** Kalemde kayıtlı faiz türü var mı (interestType ya da interestTypeCode)? Bu pencerede faiz türü seçilmez. */
+  /** Faiz türü kayıtlı ya da bu pencerede seçilmiş mi? */
   hasInterestType: boolean;
   noInterestReason?: string;
 }
@@ -1061,7 +1123,7 @@ export function validateInterestEdit(input: InterestEditInput): string | null {
   }
   if (input.status === "ACCRUES" && (statusChanged || provenanceChanged || startChanged)) {
     if (!input.hasInterestType) {
-      return "Kalemde faiz türü kayıtlı değil; 'Faiz işler' bu pencereden seçilemez.";
+      return "'Faiz işler' için faiz türü seçilmelidir.";
     }
     if (!input.provenance) return "'Faiz işler' için faiz başlangıcının dayanağı seçilmelidir.";
     if (input.provenance !== PROVENANCE_WITHOUT_START_DATE && !input.startDate) {
@@ -1095,19 +1157,23 @@ function EditMetadataModal({
     interestRate: item.interestRate != null ? String(item.interestRate) : "",
     sortOrder: item.sortOrder != null ? String(item.sortOrder) : "",
     attorneyFeeBasis: item.attorneyFeeBasis ?? "",
-    interestAccrualStatus: item.interestAccrualStatus ?? "UNKNOWN",
+    interestAccrualStatus: formStatusOf(item),
+    interestType: formInterestTypeOf(item),
     interestStartDateProvenance: item.interestStartDateProvenance ?? "",
     noInterestReason: "",
   });
   const isAttorneyFee = item.itemType === "ATTORNEY_FEE";
   const initialAttorneyFeeBasis = item.attorneyFeeBasis ?? "";
-  const initialStatus = item.interestAccrualStatus ?? "UNKNOWN";
+  const initialStatus = formStatusOf(item);
+  const unconfirmedNoInterest = initialStatus === UNCONFIRMED_NO_INTEREST;
+  const { katalog, hata: katalogHatasi, yenile: kataloguYenile } = useInterestTypeCatalog();
+  const typeChanged = form.interestAccrualStatus === "ACCRUES" && form.interestType !== formInterestTypeOf(item);
   const initialProvenance = item.interestStartDateProvenance ?? "";
   const statusChanged = form.interestAccrualStatus !== initialStatus;
   const provenanceChanged = form.interestStartDateProvenance !== initialProvenance;
   const requestNoInterest = statusChanged && form.interestAccrualStatus === "NO_INTEREST";
-  const statusLocked = initialStatus === "NO_INTEREST" || !(EDITABLE_INTEREST_STATUSES as string[]).includes(initialStatus);
-  const interestDetailLocked = initialStatus === "NO_INTEREST" || requestNoInterest;
+  const statusLocked = !unconfirmedNoInterest && (initialStatus === "NO_INTEREST" || !(EDITABLE_INTEREST_STATUSES as string[]).includes(initialStatus));
+  const interestDetailLocked = initialStatus === "NO_INTEREST" || requestNoInterest || (unconfirmedNoInterest && form.interestAccrualStatus !== "ACCRUES");
 
   const typeInfo = itemTypeLabels[item.itemType] || itemTypeLabels.OTHER;
   const lockNote = "Tutar ve kalem tipi, bakiye cutover tamamlanana kadar düzenlenemez.";
@@ -1129,6 +1195,7 @@ function EditMetadataModal({
     form.interestRate !== initialHighImpact.interestRate ||
     attorneyFeeBasisChanged ||
     statusChanged ||
+    typeChanged ||
     provenanceChanged;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -1140,11 +1207,20 @@ function EditMetadataModal({
       provenance: form.interestStartDateProvenance,
       initialStartDate: initialHighImpact.interestStartDate,
       startDate: form.interestStartDate,
-      hasInterestType: Boolean(item.interestType || item.interestTypeCode),
+      hasInterestType: Boolean(form.interestType),
       noInterestReason: form.noInterestReason,
     });
     if (validationError) {
       setError(validationError);
+      return;
+    }
+    if (typeChanged && isUserRateInterestType(form.interestType) && !(Number(form.interestRate) > 0)) {
+      setError("Bu faiz türünde yıllık oran yazılmalıdır.");
+      return;
+    }
+    // H-04: ilamda hükmedilen vekâlet ücreti kimse seçmeden faizsiz kalmaz
+    if (attorneyFeeBasisChanged && form.attorneyFeeBasis === "JUDGMENT_AWARDED" && unconfirmedNoInterest && !statusChanged) {
+      setError("İlamda hükmedilen vekâlet ücretinde faiz seçimi yapın: 'Faiz işler' ya da gerekçesiyle 'Faiz işlemez'.");
       return;
     }
     if (requestNoInterest && form.dueDate !== initialHighImpact.dueDate) {
@@ -1187,6 +1263,10 @@ function EditMetadataModal({
       }
       // Durum yalnız açık seçimde gönderilir. "Faiz işlemez" geçişi faiz alanlarını yukarıda açıkça boşaltır.
       if (statusChanged) payload.interestAccrualStatus = form.interestAccrualStatus;
+      if (typeChanged) {
+        payload.interestTypeCode = mapUiToApiInterestType(form.interestType as InterestTypeCode);
+        if (!isUserRateInterestType(form.interestType)) delete payload.interestRate;
+      }
       if (provenanceChanged && form.interestAccrualStatus === "ACCRUES" && form.interestStartDateProvenance) {
         payload.interestStartDateProvenance = form.interestStartDateProvenance;
       }
@@ -1348,6 +1428,7 @@ function EditMetadataModal({
               onChange={(e) => setForm((p) => ({ ...p, interestAccrualStatus: e.target.value }))}
               className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-primary disabled:bg-gray-100"
             >
+              {unconfirmedNoInterest && <option value={UNCONFIRMED_NO_INTEREST}>Faiz işlemez (seçilmedi)</option>}
               {(statusLocked ? [initialStatus as InterestAccrualStatusCode] : EDITABLE_INTEREST_STATUSES).map((code) => (
                 <option key={code} value={code}>
                   {INTEREST_ACCRUAL_STATUS_LABELS[code] ?? "Tanımsız durum"}
@@ -1357,6 +1438,8 @@ function EditMetadataModal({
             <p className="text-[11px] text-muted-foreground mt-1">
               {statusLocked
                 ? "Faiz işlemeyen kalemin durumu bu pencereden değiştirilmez."
+                : unconfirmedNoInterest
+                ? "Bu durumu kimse seçmedi; kalemin türü nedeniyle kendiliğinden yazıldı. Belgeye göre seçebilirsiniz; değişiklik onaya gönderilir."
                 : "Belgeye göre seçin. \"Belirlenmedi\" kayıt siz değiştirmedikçe aynen kalır; değişiklik onaya gönderilir."}
             </p>
           </div>
@@ -1375,6 +1458,27 @@ function EditMetadataModal({
               <p className="text-[11px] text-muted-foreground mt-1">
                 Onaylandığında faiz alanları boşaltılır. Vade korunur.
               </p>
+            </div>
+          )}
+          {form.interestAccrualStatus === "ACCRUES" && (
+            <div>
+              <label htmlFor="claim-item-interest-type" className="block text-sm font-medium mb-1">Faiz Türü</label>
+              <select
+                id="claim-item-interest-type"
+                value={form.interestType}
+                onChange={(e) => setForm((p) => ({ ...p, interestType: e.target.value as InterestTypeCode | "" }))}
+                className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-primary"
+              >
+                <option value="">Seçin…</option>
+                {interestTypeOptions(katalog, item.currency, form.interestType).map((o) => (
+                  <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>
+                ))}
+              </select>
+              {katalogHatasi && (
+                <p className="text-[11px] text-amber-700 mt-1">
+                  {katalogHatasi} <button type="button" onClick={kataloguYenile} className="underline">Yeniden dene</button>
+                </p>
+              )}
             </div>
           )}
           {form.interestAccrualStatus === "ACCRUES" && (
@@ -1431,8 +1535,9 @@ function EditMetadataModal({
             </div>
           </div>
           <div>
-            <label className="block text-sm font-medium mb-1">Faiz Oranı (%)</label>
+            <label htmlFor="claim-item-interest-rate" className="block text-sm font-medium mb-1">Faiz Oranı (%)</label>
             <input
+              id="claim-item-interest-rate"
               type="number"
               step="0.01"
               value={form.interestRate}

@@ -2,7 +2,7 @@
  * Alacak Kalemleri paneli — faiz durumu ve faiz başlangıcının dayanağı (P02 ekran eksikleri, 18.11.2026).
  *
  * Kural: alanlar yüksek etkilidir; YALNIZ kullanıcı değiştirirse yüke girer ve onaya gider. "Belirlenmedi" kayıt kendiliğinden
- * değişmez. "Faiz işler" için dayanak ve (takip tarihi dayanağı dışında) başlangıç tarihi zorunludur; faiz türü kalemde kayıtlı
+ * değişmez. "Faiz işler" için dayanak ve (takip tarihi dayanağı dışında) başlangıç tarihi zorunludur; faiz türü seçilmiş
  * olmalıdır. "Faiz işlemez" için gerekçe zorunludur; kayıtlı başlangıç / dayanak açıkça boşaltılır. Tutarlar SENTETİK.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -138,13 +138,13 @@ describe("ClaimItemPanel — faiz durumu ve başlangıç dayanağı", () => {
     expect(validateInterestEdit({ ...base, status: "NO_INTEREST", provenance: "" })).toBe("Faiz işlememe gerekçesi zorunludur.");
   });
 
-  it("faiz türü kayıtlı olmayan kalemde 'Faiz işler' gönderilmez (bu pencerede tür seçilmez)", async () => {
+  it("faiz türü kayıtlı olmayan kalemde 'Faiz işler' tür seçilmeden gönderilmez", async () => {
     await duzenle("tursuz");
     durumSec("ACCRUES");
     fireEvent.change(screen.getByTestId("claim-item-interest-start-provenance-select"), { target: { value: "JUDGMENT_DATE" } });
     fireEvent.change(screen.getByTestId("claim-item-interest-start-date"), { target: { value: "2026-01-01" } });
     fireEvent.click(screen.getByRole("button", { name: "Onaya Gönder" }));
-    expect(await screen.findByText("Kalemde faiz türü kayıtlı değil; 'Faiz işler' bu pencereden seçilemez.")).toBeInTheDocument();
+    expect(await screen.findByText("'Faiz işler' için faiz türü seçilmelidir.")).toBeInTheDocument();
     expect(apiPut).not.toHaveBeenCalled();
   });
 

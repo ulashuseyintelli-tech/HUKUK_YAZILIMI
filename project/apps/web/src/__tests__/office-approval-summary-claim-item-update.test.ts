@@ -115,6 +115,12 @@ describe("kalem alanı değişikliği özeti", () => {
     expect(values(result).Kalem).toBe("Asıl Alacak");
   });
 
+  it("kalemin günü ve dayanağı onaylayana önce → sonra yazılır", () => {
+    const v = values(projectClaimItemUpdate(intent({ issueDate: "2026-02-03", issueDateSource: "Sentetik makbuz 7" }), {}));
+    expect(v["Kalemin günü"]).toBe("Boş → 03.02.2026");
+    expect(v["Günün dayanağı"]).toBe("Boş → Sentetik makbuz 7");
+  });
+
   it("değişen alan yoksa uyarı tonuyla yazılır", () => {
     const result = projectClaimItemUpdate(intent({ interestTypeCode: "LEGAL_3095" }), {});
     expect(result.kind).toBe("summary");
