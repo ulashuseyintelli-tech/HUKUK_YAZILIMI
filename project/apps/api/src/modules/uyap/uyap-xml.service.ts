@@ -1131,7 +1131,9 @@ export class UyapXmlService {
     if (differences.length > 0) {
       // Bu biçim kanuni faizde oran taşımaz (bkz. projectClaimItemInterest): oranı kayda yazmak burada yolu açmaz, kullanıcı boşuna denemesin
       const rateNote = lacksUyapRate(differences) ? ' Bu çıktı biçimi kanuni faiz oranını yazamadığından alacak kaydına oran girmek bu çıktıyı açmaz.' : '';
-      throw new BadRequestException({ code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI', message: interestDifferenceMessage(differences) + rateNote, farklar: differences });
+      // Dışa aktarım satırlarındaki fark da söylenir; kullanıcı yalnız bu biçimin farkını düzeltip yeniden durmasın
+      const all = [...differences, ...farklar.filter((d) => !differences.some((o) => o.alan === d.alan && o.takipTalebi === d.takipTalebi && o.uyap === d.uyap))];
+      throw new BadRequestException({ code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI', message: interestDifferenceMessage(all) + rateNote, farklar: all });
     }
     if (engel) throw new BadRequestException({ code: engel.code, message: engel.message, farklar });
     if (claim.awaitsSplitSentence) throw mixedInterestPendingError(); // soru 53-A

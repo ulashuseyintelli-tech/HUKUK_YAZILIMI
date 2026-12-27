@@ -9,6 +9,7 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CASE_VIEW_SCOPE_FLAG } from '../../case/case-view-scope';
 import { ClaimItemModule } from '../../claim-item/claim-item.module';
 import { ClaimLiabilityModule } from '../../claim-liability/claim-liability.module';
+import { ErrorLogModule } from '../../error-log/error-log.module';
 import { OfficeApprovalService } from '../office-approval.service';
 import { syntheticTckn } from './synthetic-tckn.fixture';
 
@@ -53,7 +54,7 @@ describeWithDisposableDb('Onay Kutusu görünüm bağlamı — adlar ve güncel 
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await prisma.$connect();
     const moduleRef = await Test.createTestingModule({
-      imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), ClaimItemModule, ClaimLiabilityModule],
+      imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), ErrorLogModule, ClaimItemModule, ClaimLiabilityModule],
     })
       .overrideGuard(JwtAuthGuard)
       .useValue(new DbUserIdentityGuard(() => prisma))

@@ -163,7 +163,7 @@ describeAdvanceDb('Dekont ve ortak avans, müvekkil mali izniyle birlikte (8-A, 
       expect((await t.http.post(approver, `/office-approvals/${pending}/reject`, { note: 'Sentetik ret' })).status).toBe(201);
       expect((await mark(rejected)).body.status).toBe('INVALIDATED');
       const other = (await t.requestOwner(second, t.a, { documentRef: approved })).body.officeApprovalRequestId;
-      expect((await t.approve(other, approver)).status).toBe(201);
+      await t.approveOnceAppointed(other, approver); // soru 51-B: ikinci mali yetkili atanana kadar onay kapalı
       expect((await mark(approved)).body.code).toBe('RECEIPT_IN_USE');
       expect((await saved(approved)).metadata).not.toHaveProperty('invalid');
     });

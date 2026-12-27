@@ -238,9 +238,12 @@ dbDescribe('Soru 61 — borçludan tahsilat müvekkil mali iznine bağlıdır (g
 
   it('dosya silme reddi tahsilat, defter ve olay sayısını söylemez', async () => {
     const hidden = await call(w.admin, 'delete', `/cases/${w.shared.id}`);
-    expect([hidden.status, /tahsilat \(Collection\)|LedgerEntry|IcrabotTimelineEntry/.test(hidden.body.message), hidden.body.message.includes('müvekkil mali kaydı')]).toEqual([409, false, true]);
+    // Soru 68-B: izinsize yalnız izin reddi verilir; mali hareketin varlığı da söylenmez
+    expect([hidden.status, hidden.body.code]).toEqual([403, 'PERMANENT_DELETE_FINANCE_SCOPE_DENIED']);
+    expect(JSON.stringify(hidden.body)).not.toMatch(/tahsilat|hareket|avans|LedgerEntry|IcrabotTimelineEntry|\d+ /i);
+    // Mali izni tam ama silme yetkisi olmayan kişi de reddin içinde hareket adı görmez; yetkili kişinin 409 yanıtı case-permanent-delete testindedir
     const seen = await call(w.second, 'delete', `/cases/${w.shared.id}`);
-    if (seen.status === 409) expect(seen.body.message).toContain('tahsilat (Collection)');
+    expect([seen.status, /tahsilat|hareket|LedgerEntry/i.test(JSON.stringify(seen.body))]).toEqual([403, false]);
   });
 
   it('tahsilat iptal talebi: izinsiz onaycı kutuda görmez ve karar veremez; izinli onaycı karar verir', async () => {

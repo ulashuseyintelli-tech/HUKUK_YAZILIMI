@@ -38,6 +38,7 @@ describeAdvanceDb('Ortak dosyada iki müvekkilin parası kesin ayrıdır (bütü
     await t.addB();
     const approver = await t.secondPartner();
     for (const clientId of [t.a, t.b]) for (const user of [t.w.adminId, approver]) await t.grantView(user, clientFinanceKey(clientId));
+    await t.appointFinanceApprovers(); // soru 51-B: mali onay, büronun atadığı ikinci mali yetkiliyle verilir
     await seedPostedDisposition(t.db, { ...t.w, caseClientId: t.linkB }, [{ type: 'CLIENT_PAYABLE', amount: B_PAYABLE }]);
     requestB = (await t.db.expenseRequest.create({
       data: {

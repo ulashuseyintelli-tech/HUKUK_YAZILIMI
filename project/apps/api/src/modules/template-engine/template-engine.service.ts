@@ -53,7 +53,7 @@ import {
 } from './interest-rate-gate';
 import { disputeMessage, TakipUyapDisputeService } from './takip-uyap-dispute.service';
 import { assertInterestCodesVerified, unverifiedInterestCodes } from './interest-code-gate';
-import { mixedInterestPendingError, splitInterestDemand, splitInterestSentenceApproved, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
+import { mixedInterestPendingError, splitInterestAmounts, splitInterestDemand, splitInterestSentenceApproved, withSplitInterestSentence, type SplitInterestAmounts, type SplitInterestDemand } from './split-interest-sentence';
 import { interestDay, type InterestDifference, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
 import { interestAmountsVerified, verifiedInterestRate } from './verified-interest-rate';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
@@ -210,6 +210,8 @@ export interface TemplateData {
   interestOutsideItems?: boolean;
   /** Yalnız karma dosyada: faizli ve faizsiz kısmın ayrı hesabı (soru 53-A). */
   interestSplit?: SplitInterestDemand;
+  /** Yalnız karma dosyada: UYAP satırlarıyla karşılaştırılacak faizli tutarlar (soru 23-A). */
+  interestAmounts?: SplitInterestAmounts;
   caseType: string;
   subCategory: string;
   executionPath: string;
@@ -588,7 +590,9 @@ export class TemplateEngineService {
     }));
     const undecidedInterest = undecidedInterestLabels(demandItems);
     const interestOutsideItems = hasClaimItemRecords && hasInterestOnlyInDues(caseRecord.dues ?? []);
-    const interestSplit = splitInterestDemand(demandItems.map((item, index) => ({ ...item, amount: claimItems[index].amount })));
+    const demandAmounts = demandItems.map((item, index) => ({ ...item, amount: claimItems[index].amount }));
+    const interestSplit = splitInterestDemand(demandAmounts);
+    const interestAmounts = interestSplit ? { interestAmounts: splitInterestAmounts(demandAmounts) } : {};
     let interestDemanded = isInterestDemanded(demandItems);
 
     // Eğer alacak kalemi yoksa, principalAmount'tan oluştur
@@ -713,7 +717,7 @@ export class TemplateEngineService {
       if (buildTemplateTotalsCurrencyStatus(claimItems, { paraBirimi: totals.currency, kaynak: 'DOSYA_PARA_BIRIMI' }).toplamGosterilebilir) {
         await this.dispute?.assertSettled(caseId, tenantId, {
           demanded: interestDemanded, type: interestInfo.type, rate: interestInfo.rate ?? null, startDate: interestDay(caseRecord.startDate),
-          currency: totals.currency, principal: totals.principal, sideTotal: totals.total - totals.principal,
+          currency: totals.currency, principal: totals.principal, sideTotal: totals.total - totals.principal, ...interestAmounts,
         });
       }
       // Soru 53-A: faizli ve faizsiz kalem ayrı cümle ister; metni onaylanana kadar belge bekler. XML / UDF tek faiz bölümü taşır.
@@ -814,7 +818,7 @@ export class TemplateEngineService {
       totals,
       interestInfo,
       ...(undecidedInterest.length > 0 ? { undecidedInterest } : {}),
-      ...(interestSplit ? { interestSplit } : {}),
+      ...(interestSplit ? { interestSplit, ...interestAmounts } : {}),
       ...(interestOutsideItems ? { interestOutsideItems } : {}),
       caseType: caseRecord.type || 'ILAMSIZ', 
       subCategory: caseRecord.subCategory || 'GENEL', 
@@ -867,6 +871,7 @@ export class TemplateEngineService {
       currency: data.totals.currency,
       principal: data.totals.principal,
       sideTotal: data.totals.total - data.totals.principal,
+      ...(data.interestAmounts ? { interestAmounts: data.interestAmounts } : {}),
     };
   }
 
@@ -887,6 +892,8 @@ export class TemplateEngineService {
   /// </remarks>
   async assertTakipUyapSettled(caseId: string, tenantId: string): Promise<void> {
     const claim = await this.getTakipTalebiInterestClaim(caseId, tenantId);
+    if (claim.outsideItems) throw interestOutsideError();
+    if (claim.undecided?.length) throw interestUndecidedError(claim.undecided); // soru 69-A: eksik bilgi, farktan önce kalem adıyla söylenir
     assertInterestCodesVerified(claim.unverifiedCodes ?? []);
     await this.dispute?.assertSettled(caseId, tenantId, claim);
   }

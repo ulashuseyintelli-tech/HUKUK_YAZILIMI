@@ -352,7 +352,11 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       expect(await outcomes(ratePaths(karma))).toEqual(all(ratePaths(karma), BELIRLENMEDI));
       const caseId = await seedCase({}, [FAIZSIZ, { itemType: 'PENALTY', ...BELIRSIZ }]);
       await prisma.claimItem.updateMany({ where: { caseId, itemType: 'PENALTY' }, data: { interestAccrualStatus: 'NO_INTEREST' } });
-      expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), 'ÜRETİLDİ'));
+      // Yan alacak UYAP satırında yokken iki belge farklıdır (soru 23-A)
+      expect(await outcomes([ratePaths(caseId)[0]])).toEqual({ metin: 'TAKIP_UYAP_FARKI' });
+      const olagan = await seedCase({}, [FAIZSIZ, { itemType: 'PENALTY', ...FAIZSIZ }]);
+      await prisma.due.create({ data: { caseId: olagan, type: 'TAZMINAT', amount: 1000, currency: 'TRY', description: 'Sentetik', dueDate: new Date('2026-02-01'), accruesInterest: false } as never });
+      expect(await outcomes(ratePaths(olagan))).toEqual(all(ratePaths(olagan), 'ÜRETİLDİ'));
     });
 
     it('kalem kaydı olmayan eski dosyada yan satır da aynı kurala uyar; işlemiş faiz satırı sorulmaz', async () => {

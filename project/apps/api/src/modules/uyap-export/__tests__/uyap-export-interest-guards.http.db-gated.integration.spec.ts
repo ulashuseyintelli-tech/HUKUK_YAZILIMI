@@ -234,6 +234,7 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
 
     it.each<[string, Record<string, unknown>, Kalem[], string]>([
       ['başlangıç günü', {}, [{ interestStartDate: new Date('2026-01-10') }], 'faiz başlangıç günü'],
+      // Karma dosyada talep de masrafa faiz yazar (soru 53-A): kalemlerden kurulan XML'de yan kalem aynıdır; fark dışa aktarım satırlarından söylenir
       ['yan kalemde faiz', {}, [{}, { type: 'EXPENSE', amount: 50 }], 'yan kalem faizi'],
       ['dosya türü avans, kalem yasal', { interestType: 'AVANS' }, [{}], 'faiz türü'],
     ])('UYAP XML yolu — %s farkı: önizleme ve indirme durur', async (_ad, data, items, alan) => {
@@ -280,14 +281,15 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
       expect(sonuc).toEqual(Object.fromEntries(uclar(caseId).map(([ad]) => [ad, 'uygun'])));
     });
 
-    it('kalem kaydı olmayan faizli nafaka satırı: neden ve yapılacak iş söylenir; faizsiz satır belgeyi durdurmaz', async () => {
+    it('kalem kaydı olmayan faizli nafaka satırı: neden ve yapılacak iş söylenir; faizsiz satır fark olarak durdurur (23-A)', async () => {
       const faizli = await seedCase({}, [{ type: 'NAFAKA', amount: 400 }], [{ ...FAIZSIZ }]);
       for (const path of [`/template-engine/takip-talebi/case/${faizli}`, paths(faizli).xml]) {
         const res = await get(path);
         expect([res.status, res.body.code]).toEqual([400, 'FAIZLI_SATIR_BELGEYE_GIRMIYOR']);
       }
       const faizsiz = await seedCase({}, [{ type: 'NAFAKA', amount: 400, ...FAIZSIZ }], [{ ...FAIZSIZ }]);
-      expect((await get(`/template-engine/takip-talebi/case/${faizsiz}`)).status).toBe(200);
+      const res = await get(`/template-engine/takip-talebi/case/${faizsiz}`);
+      expect([res.status, res.body.code]).toEqual([400, 'TAKIP_UYAP_FARKI']); // satır yalnız UYAP dosyasına girer
     });
   });
 
