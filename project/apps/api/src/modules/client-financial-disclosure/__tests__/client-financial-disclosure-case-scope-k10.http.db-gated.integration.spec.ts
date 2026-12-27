@@ -22,7 +22,7 @@ import {
 } from '../client-financial-disclosure-activation';
 import { ClientFinancialDisclosurePublicationService } from '../client-financial-disclosure-publication.service';
 import { ClientFinancialDisclosureModule } from '../client-financial-disclosure.module';
-import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
+import { revokeClientFinance, appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * F09 K10 — mali bildirimin yazım uçları (onay, yayın, geri alma, iptal, hazırlama) DOSYA GÖRÜNÜM KAPSAMINA bağlıdır.
@@ -445,11 +445,15 @@ describeDb('F09 K10 — mali bildirim yazımları dosya görünüm kapsamında (
   };
 
   // ── Ölçüt 3: bağımsız onaycı sayımı ───────────────────────────────────────────────────────────────────────
-  it('sayım yalnız dosyayı görebilen onaycıları sayar ve göremeyenleri ayrı bildirir (ofis onayı ve içerik onayı talebi)', async () => {
+  it('sayım yalnız dosyayı görebilen mali yetkilileri sayar ve göremeyenleri ayrı bildirir (ofis onayı ve içerik onayı talebi)', async () => {
     await seedSource('sayim');
     const id = (await command.createFromDisposition(tA, dispId('sayim'), { userId: hz })).disclosureVersionId;
-    const counts = { independentApproverCount: 3, approversWithoutCaseAccess: 2 }; // mn, p1, p2 görür; dp, dm göremez
-    await post(id, 'request-office-approval', hz).expect(201).expect((r) => expect(r.body).toMatchObject({ replayed: false, ...counts }));
+    // Soru 51-B: mn sahip, p1 ikinci mali yetkili. p2, dp ve dm rütbece yeterlidir ama mali onay veremez: ne sayıma ne nedene girer.
+    const counts = { independentApproverCount: 2 };
+    await post(id, 'request-office-approval', hz).expect(201).expect((r) => {
+      expect(r.body).toMatchObject({ replayed: false, ...counts });
+      expect(r.body).not.toHaveProperty('approversWithoutCaseAccess');
+    });
     await post(id, 'request-office-approval', hz).expect(201).expect((r) => expect(r.body).toMatchObject({ replayed: true, ...counts }));
     expect(await approvalBoxCount(id, hz)).toBe(counts.independentApproverCount); // Y-8: onay kutusu = bildirim ekranı
     expect(await approvalBoxCount(id, p1)).toBe(counts.independentApproverCount);
@@ -458,19 +462,39 @@ describeDb('F09 K10 — mali bildirim yazımları dosya görünüm kapsamında (
     await post(id, 'request-content-approval', hz, { approvedRecipientEmail: recipient('sayim') }).expect(201)
       .expect((r) => expect(r.body).toMatchObject({ status: 'CONTENT_APPROVAL_PENDING', ...counts }));
 
-    // Büro geneli görünüm verilen onaycı görev almadan da sayılır.
+    const again = (expected: object) => post(id, 'request-content-approval', hz, { approvedRecipientEmail: recipient('sayim') }).expect(201)
+      .expect((r) => expect(r.body).toMatchObject({ replayed: true, ...expected }));
+    // İkinci mali yetkili dosyayı görmüyorsa sayılmaz, nedeni ayrıca bildirilir; müvekkil mali izni olmayan da sayılmaz (soru 17-B).
+    await appointApprovers(mn, dp);
+    await again({ independentApproverCount: 1, approversWithoutCaseAccess: 1 });
+    await revokeClientFinance(prisma, tA, mn, clA);
+    try { await again({ independentApproverCount: 0, approversWithoutCaseAccess: 1 }); } finally { await grantClientFinance(prisma, tA, mn, clA); }
+    // İkinci mali yetkili belirlenmemişse kimse onaylayamaz.
+    await appointSecondFinanceApprover(prisma, tA, null);
+    await again({ independentApproverCount: 0, blockedReason: 'NO_SECOND_FINANCE_APPROVER' });
+    // Dosyayı görenlerin mali izni eksikse neden budur.
+    await appointApprovers(mn, p1);
+    for (const who of [mn, p1]) await revokeClientFinance(prisma, tA, who, clA);
+    try { await again({ independentApproverCount: 0, blockedReason: 'NO_APPROVER_WITH_CLIENT_FINANCE_ACCESS' }); }
+    finally { for (const who of [mn, p1]) await grantClientFinance(prisma, tA, who, clA); }
+    await appointApprovers(mn, dp);
+
+    // Büro geneli görünüm verilen mali yetkili görev almadan da sayılır.
     const grant = await viewAll(dp);
     try {
       await post(id, 'request-content-approval', hz, { approvedRecipientEmail: recipient('sayim') }).expect(201)
-        .expect((r) => expect(r.body).toMatchObject({ replayed: true, independentApproverCount: 4, approversWithoutCaseAccess: 1 }));
+        .expect((r) => {
+          expect(r.body).toMatchObject({ replayed: true, independentApproverCount: 2 });
+          expect(r.body).not.toHaveProperty('approversWithoutCaseAccess');
+        });
     } finally {
       await prisma.permissionGrant.delete({ where: { id: grant.id } });
     }
   });
 
   it.each([
-    { dosya: 'tek' as const, independentApproverCount: 1, approversWithoutCaseAccess: 4 },
-    { dosya: 'yok' as const, independentApproverCount: 0, approversWithoutCaseAccess: 5 },
+    { dosya: 'tek' as const, independentApproverCount: 1, approversWithoutCaseAccess: 1 },
+    { dosya: 'yok' as const, independentApproverCount: 0, approversWithoutCaseAccess: 2 },
   ])('eşik altı ($independentApproverCount onaycı): sonuç ve nedeni açıkça döner, talep yine oluşur', async ({ dosya, ...counts }) => {
     const key = `esik-${dosya}`;
     await seedSource(key, dosya);
@@ -535,7 +559,7 @@ describeDb('F09 K10 — mali bildirim yazımları dosya görünüm kapsamında (
     await seedSource('bayrak', 'yok');
     const id = (await command.createFromDisposition(tA, dispId('bayrak'), { userId: dp })).disclosureVersionId;
     await post(id, 'request-office-approval', hz).expect(201).expect((r) => {
-      expect(r.body.independentApproverCount).toBe(5); // mn, p1, p2, dp, dm
+      expect(r.body.independentApproverCount).toBe(2); // dm, dp (mali yetkililer; soru 51-B)
       expect(r.body).not.toHaveProperty('approversWithoutCaseAccess');
     });
     const missing = answer(await post(`yok-${S}`, 'complete-office-approval', yb));
@@ -580,7 +604,7 @@ describeDb('F09 K10 — mali bildirim yazımları dosya görünüm kapsamında (
         return JSON.stringify(res.body).match(/"canCompleteOfficeApproval":(true|false)/)?.[1];
       };
       const approvers = [mn, p1, p2, dp, dm];
-      await post(id, 'request-office-approval', hz).expect(201).expect((r) => expect(r.body.independentApproverCount).toBe(5));
+      await post(id, 'request-office-approval', hz).expect(201).expect((r) => expect(r.body.independentApproverCount).toBe(2)); // mn, p1 (soru 51-B)
       expect(await canComplete()).toBe('true');
       for (const userId of approvers) await setCard(userId, false);
       try {

@@ -45,7 +45,8 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ENTITY,
   CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS,
 } from './client-financial-disclosure-publication.contract';
-import { assertFinanceDecisionInTx, assertFinanceExecutionInTx, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
+import { isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
+import { assertFinanceDecisionInTx, assertFinanceExecutionInTx, financeApprovers, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
 
 /** Onaya kapalı terminal yaşam döngüsü durumları (§41.4). */
 const TERMINAL_STATUSES: readonly ClientFinancialDisclosureStatus[] = [
@@ -990,24 +991,33 @@ export class ClientFinancialDisclosureApprovalService {
    *
    * F09 K10: onaylayacak kişinin dosyayı da görmesi gerektiğinden yalnız bu dosyayı görebilenler sayılır; yeterli olup
    * dosyayı göremeyenler `approversWithoutCaseAccess` ile (yalnız varsa) ayrıca bildirilir.
+   *
+   * Owner kararı 27.12.2026, soru 51 (B) ve 17 (B): onayı yalnız mali yetki sahibi ile ikinci mali yetkili verebilir ve dosyanın mali
+   * iznini taşımalıdır. Onay kutusu (`readApprovalAvailability`) aynı kuralla sayar; ikinci yetkili yoksa sayı 0'dır.
    */
   private async countIndependentApprovers(
     tx: Prisma.TransactionClient,
     version: LoadedVersion,
     requesterUserId: string,
-  ): Promise<Pick<DisclosureApprovalTransitionResult, 'independentApproverCount' | 'approversWithoutCaseAccess'>> {
+  ): Promise<Pick<DisclosureApprovalTransitionResult, 'independentApproverCount' | 'approversWithoutCaseAccess' | 'blockedReason'>> {
     const people = await readApprovalPeople(tx, version.tenantId, new Set([requesterUserId]));
-    const candidates = people.independent(requesterUserId).filter(user =>
+    const finance = await financeApprovers(tx, version.tenantId);
+    if (!finance.size) return { independentApproverCount: 0, blockedReason: 'NO_SECOND_FINANCE_APPROVER' };
+    const candidates = people.independent(requesterUserId).filter(user => finance.has(user.id) &&
       !isDisclosureDecisionRoleDenied(user.role) && isDisclosureApproverEligible(user, version.tenantId));
     const visible = new Set<number>();
+    const withoutCaseAccess = new Set<number>();
+    let withoutFinanceAccess = false;
     // Sorgular SIRALIDIR: interaktif transaction istemcisi eşzamanlı sorgu çalıştırmaz.
     for (const user of candidates) {
-      if (await this.canSeeCase(tx, version, user.id)) visible.add(user.person);
+      if (!(await this.canSeeCase(tx, version, user.id))) withoutCaseAccess.add(user.person);
+      else if (await isClientFinanceHidden(tx, version.tenantId, user.id, { cases: { id: version.disclosure.caseId } })) withoutFinanceAccess = true;
+      else visible.add(user.person);
     }
-    const withoutCaseAccess = new Set(candidates.map(user => user.person)).size - visible.size;
     return {
       independentApproverCount: visible.size,
-      ...(withoutCaseAccess > 0 ? { approversWithoutCaseAccess: withoutCaseAccess } : {}),
+      ...(withoutCaseAccess.size > 0 ? { approversWithoutCaseAccess: withoutCaseAccess.size } : {}),
+      ...(!visible.size && !withoutCaseAccess.size && withoutFinanceAccess ? { blockedReason: 'NO_APPROVER_WITH_CLIENT_FINANCE_ACCESS' } : {}),
     };
   }
 

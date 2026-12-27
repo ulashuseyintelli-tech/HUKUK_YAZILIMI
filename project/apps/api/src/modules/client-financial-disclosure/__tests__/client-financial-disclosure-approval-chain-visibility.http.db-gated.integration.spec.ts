@@ -623,22 +623,22 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
       sql(`UPDATE "Lawyer" SET "isActive" = ${active ? 'true' : 'false'} WHERE "userId" = '${userId}'`);
     await withHttp(async (ctx) => {
       try {
-        // Kiracıda talep edenden bağımsız üç onaycı (MANAGER + iki PARTNER); VIEWER ve onaycı olmayan avukat sayılmaz.
+        // Soru 51-B: yalnız mali yetki sahibi (uM) ve ikinci mali yetkili (uP2) sayılır; rütbece yeterli öteki ortak (uP1), VIEWER ve onaycı olmayan avukat sayılmaz.
         const full = await advance(ctx, 'e1a', 'DRAFT');
-        await post(ctx.http, full, 'request-office-approval', uReq).expect(201).expect((r) => expect(r.body.independentApproverCount).toBe(3));
+        await post(ctx.http, full, 'request-office-approval', uReq).expect(201).expect((r) => expect(r.body.independentApproverCount).toBe(2));
         await post(ctx.http, full, 'complete-office-approval', uM, {}).expect(201);
         const content = await post(ctx.http, full, 'request-content-approval', uSel, { approvedRecipientEmail: recipient('e1a') }).expect(201);
-        expect(content.body).toMatchObject({ status: 'CONTENT_APPROVAL_PENDING', replayed: false, independentApproverCount: 3 });
+        expect(content.body).toMatchObject({ status: 'CONTENT_APPROVAL_PENDING', replayed: false, independentApproverCount: 2 });
         await post(ctx.http, full, 'request-content-approval', uSel, { approvedRecipientEmail: recipient('e1a') }).expect(201)
-          .expect((r) => expect(r.body).toMatchObject({ replayed: true, independentApproverCount: 3 }));
+          .expect((r) => expect(r.body).toMatchObject({ replayed: true, independentApproverCount: 2 }));
 
-        // Eşiğin tam karşılandığı durum: iki bağımsız onaycı.
-        await setLawyerActive(uP2, false);
+        // Mali yetkili olmayan ortağın kartı pasifken de sayı aynıdır.
+        await setLawyerActive(uP1, false);
         const two = await advance(ctx, 'e1b', 'DRAFT');
         await post(ctx.http, two, 'request-office-approval', uReq).expect(201).expect((r) => expect(r.body.independentApproverCount).toBe(2));
 
         // Eşiğin altı: tek bağımsız onaycı. Talep yine oluşur (bilgi), ama içerik onayı ikinci bir kişi olmadan TAMAMLANAMAZ.
-        await setLawyerActive(uP1, false);
+        await setLawyerActive(uP2, false);
         const one = await advance(ctx, 'e1c', 'DRAFT');
         await post(ctx.http, one, 'request-office-approval', uReq).expect(201).expect((r) => expect(r.body.independentApproverCount).toBe(1));
         await post(ctx.http, one, 'complete-office-approval', uM, {}).expect(201);
