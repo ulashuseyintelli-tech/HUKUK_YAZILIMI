@@ -2585,8 +2585,8 @@ export default function CasesPage() {
         </div>
       )}
 
-      {/* Tablo. pb-24: son satır, kayan "Hızlı İşlemler" düğmesinin üstüne kadar kaydırılabilir. */}
-      <div className="overflow-auto border rounded-lg pb-24 lg:flex-1">
+      {/* Tablo. pb-24: son satır, kayan "Hızlı İşlemler" düğmesinin üstüne kadar kaydırılabilir; klavyeyle gelince de orada durur. */}
+      <div className="overflow-auto border rounded-lg pb-24 scroll-pb-24 lg:flex-1">
         <table className="w-full text-sm">
           <thead className="bg-muted sticky top-0 z-10 shadow-sm">
             <tr className="border-b">
