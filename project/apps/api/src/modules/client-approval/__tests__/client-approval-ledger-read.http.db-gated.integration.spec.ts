@@ -137,6 +137,27 @@ dbDescribe('6a staff-attributed approval ledger — real Nest HTTP and disposabl
     await read(`/client-approvals/case/${otherCase}`, lawyer, 404);
     await read(`/client-approvals/${foreignApproval}?tenantId=${tenant}`, lawyer, 404);
   });
+  it('yalnız bu müvekkilde mali izinli, dosyaya bağlı olmayan kişi var olan onayı olmayandan ayıramaz (soru 17-B)', async () => {
+    const second = (await db.client.create({ data: { tenantId: tenant, type: 'PERSON', name: 'Synthetic second Client' } })).id;
+    const secondCase = (await db.case.create({ data: { tenantId: tenant, type: 'GENERAL_EXECUTION', clientId: second, fileNumber: randomUUID() } })).id;
+    await db.caseClient.create({ data: { caseId: secondCase, clientId: second } });
+    const before = await snapshot();
+    const answers = async (id: string) => {
+      const http = request(app.getHttpServer()), list = [await http.get(`/client-approvals/${id}`).set('x-test-actor', outsider)];
+      for (const [action, body] of [['send', {}], ['decision', { decision: 'APPROVE' }], ['cancel', {}], ['expire', {}]] as const) {
+        list.push(await http.post(`/client-approvals/${id}/${action}`).set('x-test-actor', outsider).send(body));
+      }
+      return list.map(res => [res.status, res.body]);
+    };
+    const partial = await answers(approvalId);
+    expect(partial).toEqual(await answers('yok-boyle-onay'));
+    expect(partial.map(([status, body]) => [status, body.code])).toEqual(partial.map(() => [403, 'CLIENT_FINANCE_SCOPE_DENIED']));
+    await grantClientFinance(db, tenant, outsider, second); // büronun bütün müvekkilleri
+    const hidden = await answers(approvalId);
+    expect(hidden).toEqual(await answers('yok-boyle-onay'));
+    expect(hidden.map(([status]) => status)).toEqual(hidden.map(() => 404));
+    expect(await snapshot()).toEqual(before);
+  });
   it('returns a successful empty list only for a legitimately related case with no ledger rows', async () => {
     await db.clientApprovalRequest.delete({ where: { id: approvalId } });
     expect(await read(`/client-approvals/case/${caseId}`)).toEqual([]);

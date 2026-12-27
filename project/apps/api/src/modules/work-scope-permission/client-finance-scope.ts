@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { PermissionGrantEffect, PermissionGrantScope, Prisma } from '@prisma/client';
 import { limited } from '../../common/f03-boundary';
 
@@ -116,6 +116,18 @@ export async function assertClientFinanceVisible(
   db: Db | undefined, tenantId: string, userId: string | null | undefined, subject: FinanceSubject,
 ): Promise<void> {
   if (await isClientFinanceHidden(db, tenantId, userId, subject)) throw new ForbiddenException(CLIENT_FINANCE_SCOPE_DENIED);
+}
+
+/**
+ * Dosya / müvekkil kapsamı dışındaki mali kaydın yanıtı: var olmayan kayıtla AYNI. Uç kapısı (`ClientFinanceScopeGuard`) bulunamayan
+ * kayıtta büronun bütün müvekkillerine izinli olmayana 403 verir; burada da o kişi aynı 403'ü, ötekiler "bulunamadı" yanıtını alır.
+ * Caller: kapsamı serviste sorulan, kendi kimliğiyle açılan mali kayıtlar (belge seti, ekstre teslimi, müvekkil onayı).
+ */
+export async function refuseOutOfScopeFinanceRecord(
+  db: Db | undefined, tenantId: string, userId: string | null | undefined, notFoundMessage: string,
+): Promise<never> {
+  await assertClientFinanceVisible(db, tenantId, userId, { office: true });
+  throw new NotFoundException(notFoundMessage);
 }
 
 /** Liste süzgeci: yalnız mali bilgisi görülebilen dosyalar. */
