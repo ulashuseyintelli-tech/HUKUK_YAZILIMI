@@ -93,6 +93,10 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
     "GET /expense-requests/:id/send-closure": "client-notification/expense-send-closure.service.ts::assertInScope",
     "POST /expense-requests/:id/close-send": "client-notification/expense-send-closure.service.ts::assertInScope",
   },
+  "client-notification/held-client-message.controller.ts": {
+    "GET /cases/:caseId/held-client-messages": "client-notification/held-client-message.service.ts::heldRows",
+    "POST /cases/:caseId/held-client-messages/:id/send": "client-notification/held-client-message.service.ts::heldRows",
+  },
   "client-notification/notification-dispatch.controller.ts": {
     "POST /client-notifications/resend": "client-notification/notification-dispatcher.service.ts::resendForActor",
   },

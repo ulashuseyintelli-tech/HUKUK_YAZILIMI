@@ -584,7 +584,7 @@ describe('Masraf avansı hareketleri', () => {
       cleanup();
       return text;
     };
-    expect(await write({ outcome: 'PREPARED_NOT_SENT' })).toBe('Hareket kaydedildi. Müvekkile bildirim hazırlandı; dosyada birden çok müvekkil olduğu için gönderilmedi.');
+    expect(await write({ outcome: 'PREPARED_NOT_SENT' })).toBe('Hareket kaydedildi. Müvekkile bildirim hazırlandı; dosyada birden çok müvekkil olduğu için gönderilmedi. Sorumlu avukat, o müvekkilin muhasebe sayfasındaki Bekleyen Müvekkil İletileri bölümünden önizleyip gönderebilir.');
     expect(await write({ outcome: 'NOT_PREPARED', reason: 'CLIENT_INACTIVE' })).toBe('Hareket kaydedildi. Müvekkil pasif olduğu için bildirim hazırlanmadı.');
     expect(await write({ outcome: 'NOT_PREPARED', reason: 'RECIPIENT_MISSING' })).toBe('Hareket kaydedildi. Müvekkilin e-posta adresi olmadığı için bildirim hazırlanmadı.');
   });

@@ -15,6 +15,8 @@ import { ClientNotificationHistoryAccessService } from "./client-notification-hi
 import { ExpenseSendApprovalService } from './expense-send-approval.service';
 import { ExpenseSendClosureController } from './expense-send-closure.controller';
 import { ExpenseSendClosureService } from './expense-send-closure.service';
+import { HeldClientMessageController } from './held-client-message.controller';
+import { HeldClientMessageService } from './held-client-message.service';
 import { CaseViewScopeModule } from "../case/case-view-scope.module";
 
 @Module({
@@ -26,7 +28,7 @@ import { CaseViewScopeModule } from "../case/case-view-scope.module";
     AuditModule,
     OfficeApprovalModule,
   ],
-  controllers: [ClientNotificationController, NotificationDispatchController, NotificationHistoryPermissionController, ExpenseSendClosureController],
+  controllers: [ClientNotificationController, NotificationDispatchController, NotificationHistoryPermissionController, ExpenseSendClosureController, HeldClientMessageController],
   providers: [
     ClientNotificationService,
     NotificationDispatcherService,
@@ -35,6 +37,7 @@ import { CaseViewScopeModule } from "../case/case-view-scope.module";
     ClientNotificationHistoryAccessService,
     ExpenseSendApprovalService,
     ExpenseSendClosureService,
+    HeldClientMessageService,
   ],
   exports: [ClientNotificationService, NotificationDispatcherService, ExpenseSendApprovalService, ClientNotificationHistoryAccessService],
 })

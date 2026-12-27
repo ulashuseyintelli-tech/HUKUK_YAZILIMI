@@ -330,7 +330,7 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
     if (change === 'item') await db.expenseRequestItem.updateMany({ where: { expenseRequestId: id }, data: { description: 'Changed description' } });
     if (change === 'due') await db.expenseRequest.update({ where: { id }, data: { dueDate: new Date('2027-01-01') } });
     if (change === 'recipient') await db.client.update({ where: { id: clientId }, data: { email: `changed-${id}@example.test` } });
-    if (change === 'template') await db.messageTemplate.updateMany({ where: { tenantId, code: 'EXPENSE_REQUEST' }, data: { subject: `Changed ${id}` } });
+    if (change === 'template') await db.messageTemplate.updateMany({ where: { tenantId, code: 'EXPENSE_REQUEST' }, data: { subject: `Changed ${id}`, body: 'Masraf avansı gerekiyor. {{dueDate}} {{officeIban}}' } });
     const next = await requestApproval(id); expect(next).not.toBe(old); expect(attempts).toBe(before);
   });
   it('inactive profile, revoked approver and wrong parent are refused without send', async () => {
@@ -491,7 +491,7 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
       const id = await makeExpense(), before = attempts;
       const result = await module.get(NotificationDispatcherService).dispatch(tenantId, ids.REQUESTER, {
         clientId, caseId, templateCode: 'EXPENSE_REQUEST', type: 'MASRAF_ISTEK', refType: 'ExpenseRequest', refId: id,
-        tokens: { items: 'Tebligat gideri: 100,00 TL', totalAmount: '100,00', dueDate: 'Belirtilmedi', officeIban: 'TR000000000000000000000001' },
+        tokens: { items: 'Tebligat gideri: 100,00 TL', totalAmount: '100,00', dueDate: 'Belirtilmedi', officeIban: 'TR000000000000000000000001', accountHolder: 'Synthetic Office', officeName: 'Synthetic Office' },
       });
       expect(result.approval?.approvalRequired).toBe(true); expect(attempts).toBe(before);
     } finally { await module.close(); }

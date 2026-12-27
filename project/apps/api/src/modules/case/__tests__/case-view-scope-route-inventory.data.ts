@@ -362,6 +362,10 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /expense-requests/:id/send-closure", "BASKA_KAPI", "müvekkil / dosya nesne kapsamı (assertClientObjectScope; bayraksız, her zaman açık): dosyaya bağlı olmayan kullanıcı var olmayan taleple aynı 404'ü alır"],
     ["POST /expense-requests/:id/close-send", "BASKA_KAPI", "müvekkil / dosya nesne kapsamı (assertClientObjectScope; bayraksız, her zaman açık) + kapatma yetkisi"],
   ],
+  "client-notification/held-client-message.controller.ts": [
+    ["GET /cases/:caseId/held-client-messages", "BASKA_KAPI", "müvekkil / dosya nesne kapsamı (clientCaseObjectScope; bayraksız, her zaman açık) + müvekkil bazında mali izin; gizlenen ileti sayılmaz"],
+    ["POST /cases/:caseId/held-client-messages/:id/send", "BASKA_KAPI", "müvekkil / dosya nesne kapsamı (clientCaseObjectScope; bayraksız, her zaman açık) + mali izin + sorumlu avukat + ileti gönderme yetkisi"],
+  ],
   "client-notification/notification-dispatch.controller.ts": [
     ["POST /client-notifications/process-queued", "DOSYA_DISI", "büro ileti kuyruğunun işletimi (AdminGuard); dosya kimliği almaz"],
     ["POST /client-notifications/resend", "BASKA_KAPI", "CLIENT işlem yetkisi + K16 müvekkil nesne kapsamı; dosya verilirse aktörün o dosyadaki görevi (assertClientObjectScope caseId)"],

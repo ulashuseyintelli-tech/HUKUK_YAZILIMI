@@ -23,7 +23,7 @@ const field = 'w-full border rounded px-3 py-2 text-sm';
 
 /** Masrafın müvekkile bildirimi: gönderilmediyse neden (S12). */
 function notificationText(notification: ExpenseActualNotification | undefined) {
-  if (notification?.outcome === 'PREPARED_NOT_SENT') return ' Müvekkile bildirim hazırlandı; dosyada birden çok müvekkil olduğu için gönderilmedi.';
+  if (notification?.outcome === 'PREPARED_NOT_SENT') return ' Müvekkile bildirim hazırlandı; dosyada birden çok müvekkil olduğu için gönderilmedi. Sorumlu avukat, o müvekkilin muhasebe sayfasındaki Bekleyen Müvekkil İletileri bölümünden önizleyip gönderebilir.';
   if (notification?.outcome !== 'NOT_PREPARED') return '';
   return notification.reason === 'CLIENT_INACTIVE' ? ' Müvekkil pasif olduğu için bildirim hazırlanmadı.' : ' Müvekkilin e-posta adresi olmadığı için bildirim hazırlanmadı.';
 }
@@ -68,6 +68,7 @@ export function AdvanceMovementsSection({ caseId, clientId, caseCurrency, accoun
   const refresh = () => {
     void cache.invalidateQueries({ queryKey: ['case-advance-ownership', caseId] });
     void cache.invalidateQueries({ queryKey: ['client-accounting-balance', caseId] });
+    void cache.invalidateQueries({ queryKey: ['held-client-messages', caseId] });
   };
   const refusal = advanceRefusal(scope);
   const done = (text: string) => { setNotice(text); refresh(); };
@@ -262,7 +263,7 @@ function MovementForm({ caseId, fixedCurrency, caseCurrency, data, scope, busy, 
       {kind === 'expense-actual' && (
         <p className="text-xs text-amber-800 sm:col-span-2">
           {data.selectionRequired
-            ? 'Seçilen müvekkile “gerçekleşen masraf” bildirimi hazırlanır; dosyada birden çok müvekkil olduğu için kendiliğinden gönderilmez.'
+            ? 'Seçilen müvekkile “gerçekleşen masraf” bildirimi hazırlanır; dosyada birden çok müvekkil olduğu için kendiliğinden gönderilmez, sorumlu avukat onaylayarak gönderir. İletide tutar ve dosya numarası yazmaz.'
             : 'Bu kayıt müvekkile “gerçekleşen masraf” bildirim e-postası gönderebilir.'}
         </p>
       )}

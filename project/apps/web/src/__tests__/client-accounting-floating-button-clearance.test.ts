@@ -10,12 +10,13 @@ const source = (path: string) => readFileSync(resolve(__dirname, '..', path), 'u
 
 describe('muhasebe sayfası ve kayan düğme', () => {
   it.each([
-    ['components/client-accounting/AdvanceMovementsSection.tsx', 2],
-    ['components/client-accounting/CaseReceiptsSection.tsx', 1],
-  ])('%s: form düğmeleri sola yaslıdır, dar ekranda alt alta durur', (path, forms) => {
+    ['components/client-accounting/AdvanceMovementsSection.tsx', 2, 2],
+    ['components/client-accounting/CaseReceiptsSection.tsx', 2, 2], // yükleme + geçersiz işaretleme (soru 63-A)
+    ['components/client-accounting/HeldClientMessagesSection.tsx', 0, 1], // önizleme (soru 15-A); form değildir
+  ])('%s: form düğmeleri sola yaslıdır, dar ekranda alt alta durur', (path, forms, rows) => {
     const code = source(path);
-    expect(code.match(/<form /g)).toHaveLength(forms);
-    expect(code.match(/className="flex flex-col items-start gap-2 sm:flex-row sm:col-span-\d"/g)).toHaveLength(forms);
+    expect(code.match(/<form /g) ?? []).toHaveLength(forms);
+    expect(code.match(/className="flex flex-col items-start gap-2 sm:flex-row(?: sm:col-span-\d)?"/g)).toHaveLength(rows);
     expect(code).not.toMatch(/justify-end/);
   });
 

@@ -534,7 +534,8 @@ dbDescribe('F07 K2 — sonucu belirsiz masraf gönderiminin gerekçeli kapatılm
     await world.requestAndApprove(office, id);
     await world.send(office, id);
     await uncertain(id, 'remind');
-    await db.expenseRequest.update({ where: { id }, data: { paidTotal: 400, status: 'PARTIAL' } });
+    // Metin değişir (soru 15-A: kalan tutar iletide yazmaz, son ödeme günü yazar).
+    await db.expenseRequest.update({ where: { id }, data: { dueDate: new Date('2031-03-04T09:00:00.000Z') } });
     const refused = await world.remind(office, id);
     expect(refused.body.code).toBe('EXPENSE_REMINDER_PREVIOUS_UNCERTAIN');
     expect(refused.body.message).toMatch(/büro ortağı ya da yöneticisi.*kapat/i);

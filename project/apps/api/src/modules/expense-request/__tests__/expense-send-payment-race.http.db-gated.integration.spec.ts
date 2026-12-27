@@ -10,7 +10,7 @@
  * Bütün kayıtlar sentetiktir.
  */
 import { Logger } from '@nestjs/common';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import type { PrismaService } from '../../../prisma/prisma.service';
 import { AuditService } from '../../audit/audit.service';
@@ -373,7 +373,13 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
         : text.replace(/=\r\n/g, '').replace(/(?:=[0-9A-F]{2})+/g, (hex) => Buffer.from(hex.replace(/=/g, ''), 'hex').toString('utf8'));
     });
 
-    /** Ret anlaşılırdır, sunucuya bağlanılmaz; yeni onayla giden TEK ileti yalnız güncel tutarı yazar. */
+    /** Soru 15 (A): iletide tutar yazmaz; güncel kalan onay kaydındadır. */
+    const REMINDER_TEXT = 'daha önce talep edilen masraf avansının henüz karşılanmadığını hatırlatmak isteriz.';
+    const approvedRemaining = async () => ((await db.officeApprovalRequest.findFirstOrThrow({
+      where: { targetRef: id, executionStatus: 'SUCCEEDED', savedIntent: { path: ['reminderRemaining'], not: Prisma.AnyNull } }, orderBy: { createdAt: 'desc' },
+    })).savedIntent as Record<string, unknown>).reminderRemaining;
+
+    /** Ret anlaşılırdır, sunucuya bağlanılmaz; TEK ileti yalnız güncel kalana verilen yeni onayla gider. */
     async function expectRefusedThenCurrent(refused: Reply, connections: number, oldAmount: string, newAmount: string): Promise<void> {
       expect([refused.status, refused.body.code]).toEqual([409, 'EXPENSE_REMINDER_REMAINING_CHANGED']);
       expect(refused.body.message).toMatch(/^Hatırlatma gönderilmedi\. Talebin kalan tutarı bu arada değişti;.*yeni iç onay istenir\.$/);
@@ -384,8 +390,9 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
       expect(asked.body).toMatchObject({ approvalRequired: true, approvalStatus: 'PENDING_APPROVAL' });
       await world.approve(office, asked.body.approvalRequestId);
       expect((await click('remind')).body).toMatchObject({ success: true, newlySent: true });
-      expect(mailTexts()).toEqual([expect.stringContaining(`Toplam Tutar: ${newAmount} TL`)]);
-      expect(mailTexts()[0]).not.toContain(oldAmount);
+      expect(mailTexts()).toEqual([expect.stringContaining(REMINDER_TEXT)]);
+      for (const amount of [oldAmount, newAmount]) expect(mailTexts()[0]).not.toContain(amount);
+      expect(await approvedRemaining()).toBe(newAmount.replace('.', '').replace(',', '.'));
       await expectNoSecondMail('remind');
     }
 
@@ -497,18 +504,19 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
     });
 
     it.each([
-      ['TRY, tek satırda iki alan', 'Toplam: {{totalAmount}} TL, kalan: {{remainingAmount}} TL', 'TRY', 'Toplam: 1.000,00 TL, kalan: 1.000,00 TL'],
-      ['EUR, tek satırda iki alan', 'Toplam: {{totalAmount}} TL, kalan: {{remainingAmount}} TL', 'EUR', 'Toplam: 1.000,00 EUR, kalan: 1.000,00 EUR'],
-      ['USD, simge önde', 'Kalan ₺{{totalAmount}} (₺{{remainingAmount}})', 'USD', 'Kalan 1.000,00 USD (1.000,00 USD)'],
-      ['EUR, para birimi alanı önde', 'Kalan {{currency}} {{remainingAmount}}', 'EUR', 'Kalan EUR 1.000,00'],
-      ['TRY, virgül bitişik', 'Kalan,{{remainingAmount}} TL', 'TRY', 'Kalan,1.000,00 TL'],
-      ['EUR, virgül bitişik', 'Kalan,{{remainingAmount}} TL', 'EUR', 'Kalan,1.000,00 EUR'],
-      ['TRY, nokta bitişik', 'Kalan...{{remainingAmount}} TL', 'TRY', 'Kalan...1.000,00 TL'],
-      ['TRY, tutar alanı yok', 'Masraf ödemeniz bekleniyor.', 'TRY', 'Masraf ödemeniz bekleniyor.'],
-    ])('kalan değişmediyse şablonun yazımı engel olmaz (%s): onaya düşer ve TEK ileti çıkar', async (_name, template, currency, expected) => {
+      ['TRY, tek satırda iki alan', 'Toplam: {{totalAmount}} TL, kalan: {{remainingAmount}} TL', 'TRY'],
+      ['EUR, tek satırda iki alan', 'Toplam: {{totalAmount}} TL, kalan: {{remainingAmount}} TL', 'EUR'],
+      ['USD, simge önde', 'Kalan ₺{{totalAmount}} (₺{{remainingAmount}})', 'USD'],
+      ['EUR, para birimi alanı önde', 'Kalan {{currency}} {{remainingAmount}}', 'EUR'],
+      ['TRY, virgül bitişik', 'Kalan,{{remainingAmount}} TL', 'TRY'],
+      ['EUR, virgül bitişik', 'Kalan,{{remainingAmount}} TL', 'EUR'],
+      ['TRY, nokta bitişik', 'Kalan...{{remainingAmount}} TL', 'TRY'],
+      ['TRY, tutar alanı yok', 'Masraf ödemeniz bekleniyor.', 'TRY'],
+    ])('kalan değişmediyse şablonun yazımı engel olmaz (%s): onaya düşer ve TEK ileti çıkar', async (_name, template, currency) => {
       await ready('remind', NOTHING, { template, expense: { currency } });
       expect((await click('remind')).body).toMatchObject({ success: true, newlySent: true });
-      expect(mailTexts()).toEqual([expect.stringContaining(expected)]);
+      expect(mailTexts()).toEqual([expect.stringContaining(REMINDER_TEXT)]);
+      expect(mailTexts()[0]).not.toContain('1.000,00');
       await expectNoSecondMail('remind');
       expect(world.smtp.received).toHaveLength(1);
     });
@@ -520,7 +528,7 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
       const intents = (await db.officeApprovalRequest.findMany({ where: { targetRef: id }, select: { savedIntent: true } }))
         .map((row) => (row.savedIntent as Record<string, unknown>).reminderRemaining).filter((value) => value !== undefined);
       expect(intents).toEqual(['1000.00']);
-      expect(mailTexts()).toEqual([expect.stringContaining('Toplam Tutar: 1.000,00 TL')]);
+      expect(mailTexts()).toEqual([expect.stringContaining(REMINDER_TEXT)]);
 
       const approvals = (await world.approvals(id)).length;
       const content = { clientId: office.clientId, caseId: office.caseId, subject: 'Sentetik', body: 'Sentetik' };
@@ -529,13 +537,14 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
       expect(await world.approvals(id)).toHaveLength(approvals);
     });
 
-    it('ilk gönderim istenen TOPLAMI yazar: araya kısmi ödeme girse de onaylanan toplam değişmediği için gider ve doğru kalır', async () => {
+    it('ilk gönderim: araya kısmi ödeme girse de onaylanan toplam değişmediği için gider; iletide tutar yazmaz', async () => {
       await ready('send');
       const { point: prepared, mailing } = await clickUntil('send', holdBeforeTransport);
       expect((await pay()).status).toBe(201);
       prepared.release();
       expect((await mailing).body).toMatchObject({ success: true, newlySent: true });
-      expect(mailTexts()).toEqual([expect.stringContaining('1.000,00')]);
+      expect(mailTexts()).toEqual([expect.stringContaining('masraf avansı gerekmektedir.')]);
+      expect(mailTexts()[0]).not.toContain('1.000,00');
       expect((await db.expenseRequest.findUniqueOrThrow({ where: { id } })).totalAmount.toFixed(2)).toBe('1000.00');
       await expectPaidOnce(400, 'PARTIAL');
     });
@@ -567,7 +576,7 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
       expect((await world.remind(office, id)).body.approvalRequestId).toBe(asked.body.approvalRequestId);
       await world.approve(office, asked.body.approvalRequestId);
       expect((await click('remind')).body).toMatchObject({ success: true, newlySent: true });
-      expect(mailTexts()).toEqual([expect.stringContaining('Toplam Tutar: 1.000,00 TL')]);
+      expect(mailTexts()).toEqual([expect.stringContaining(REMINDER_TEXT)]);
     });
 
     it('bekleyen onaydan sonra kalan değişti, metin tutar yazmıyor: eski kalana ait kayıt onaylanmadan yenilenir', async () => {

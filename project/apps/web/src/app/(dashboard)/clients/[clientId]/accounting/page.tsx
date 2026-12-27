@@ -34,6 +34,7 @@ import { PayoutCreateModal } from '@/components/client-accounting/PayoutCreateMo
 import { PendingPayoutRequests } from '@/components/client-accounting/PendingPayoutRequests';
 import { AdvanceMovementsSection } from '@/components/client-accounting/AdvanceMovementsSection';
 import { CaseReceiptsSection } from '@/components/client-accounting/CaseReceiptsSection';
+import { HeldClientMessagesSection } from '@/components/client-accounting/HeldClientMessagesSection';
 import { StatementSection } from '@/components/client-accounting/StatementSection';
 import { ClientCariView } from '@/components/client-accounting/ClientCariView';
 import { AccountingTable } from '@/components/client-accounting/AccountingTable';
@@ -393,6 +394,9 @@ export default function ClientAccountingPage() {
 
       {/* Masraf avansı hareketleri — elle yazım ve hareketin müvekkili (FINAL R04 K2-A) */}
       {caseId && <AdvanceMovementsSection key={`${caseId}:${clientId}`} caseId={caseId} clientId={clientId} caseCurrency={currency} account={balanceQ.data} accountFailed={balanceQ.isError} />}
+
+      {/* Ortak dosyada bekletilen mali iletiler (owner kararı 27.12.2026, soru 15-A): önizleme + açık onay, tek tek. */}
+      {caseId && <HeldClientMessagesSection key={`ileti:${caseId}:${clientId}`} caseId={caseId} clientId={clientId} />}
 
       {/* Dosyaya dekont yükleme (owner kararı 27.12.2026, soru 8-A): düzeltmelerin dayanağı; para kaydı oluşturmaz. */}
       {caseId && <CaseReceiptsSection key={`dekont:${caseId}:${clientId}`} caseId={caseId} clientId={clientId} />}

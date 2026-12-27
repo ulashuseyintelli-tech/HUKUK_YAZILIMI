@@ -81,7 +81,7 @@ dbDescribe('FINAL R03 F06R03-S9-169 — paket talebinin kalem satırları ve e-p
     expect(lines.length).toBeGreaterThan(0);
   });
 
-  it('paket talebi değiştirilmemiş e-posta kapısından geçer: iç onaydan sonra kalem dökümü ve toplamıyla TEK e-posta gider', async () => {
+  it('paket talebi değiştirilmemiş e-posta kapısından geçer: iç onaydan sonra TEK e-posta gider; kalem ve tutar yazmaz (soru 15-A)', async () => {
     const { id } = (await fromPackage()).body;
     await world.requestAndApprove(office, id);
     expect((await world.send(office, id)).body).toMatchObject({ success: true, newlySent: true });
@@ -89,9 +89,8 @@ dbDescribe('FINAL R03 F06R03-S9-169 — paket talebinin kalem satırları ve e-p
     expect(world.smtp.accepted).toHaveLength(1);
     expect((await read(id)).status).toBe('SENT');
     const [notification] = await db.clientNotification.findMany({ where: { dedupeKey: { contains: `:ExpenseRequest:${id}:` } } });
-    expect(notification.body).toContain('Başvurma harcı: 615,40');
-    expect(notification.body).toContain('Diğer masraf: 40,00 TL — Sentetik noter gideri');
-    expect(notification.body).toContain('660,60');
+    expect(notification.body).toContain('masraf avansı gerekmektedir. Tutar ve ayrıntılar için büromuzla iletişime geçebilirsiniz.');
+    expect(notification.body).not.toMatch(/Başvurma|615,40|40,00|noter|660,60/);
   });
 
   it('e-posta kapısı gevşemez: 0 tutarlı kalemi olan paket talebi ve kalem satırı bulunmayan eski talep gönderilmez; eski talep doldurulmaz', async () => {
