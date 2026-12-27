@@ -12,6 +12,7 @@ describe('faiz motoru — bağımsız referans', () => {
     const fark = UYUSMAYAN[id] ?? BAGLANAMAYAN[id];
     if (fark) {
       expect({ sinif: siniflandir(s, motor), motor: motorMetni(motor) }).toEqual({ sinif: 'UYUSMAYAN', motor: fark.motor });
+      if (fark.uyari) expect(motor.durdu ? [] : motor.uyarilar).toContain(fark.uyari);
       return;
     }
     // Uyuşmazlıkta iki taraf da iletide görünsün
