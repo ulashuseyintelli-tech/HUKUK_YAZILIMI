@@ -7,7 +7,7 @@ import { AuditService } from '../audit/audit.service';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { assertCaseBalanceExpensesVisible } from '../client-settlement/expense-visibility';
 import { sharedCaseAdvanceRefusal } from '../client-settlement/shared-case-advance';
-import { ledgerAssignRefusal, loadCaseOwnership, lockCaseOwnership } from '../client-statement/client-statement-case-ownership';
+import { ledgerAssignRefusal, lockCaseOwnership } from '../client-statement/client-statement-case-ownership';
 import {
   assertLedgerCorrectionCurrent, BALANCE_LEDGER_OWNER_ACTION_CODE, BALANCE_LEDGER_OWNER_TARGET_TYPE, ledgerCorrectionKey,
   ledgerCorrectionUnavailable, requireRequesterAuthority, type LedgerCorrectionIntent,
@@ -18,6 +18,7 @@ import { OfficeApprovalService } from '../office-approval/office-approval.servic
 import { listAdvanceEvidence, requireAdvanceEvidence } from './advance-evidence';
 import { advanceLimits, advanceNotes, lockCaseAdvance, ownerChangeImpact, ownerChangeNote, ownerChangeOthersNote, type OwnerChangeImpact } from './advance-sufficiency';
 import { advanceClientName, assertAdvanceActor, clientSelectionRequired, correctableClient, isAdvanceActor, requireDetachedPeriod, requireLinkedClient } from './balance-ledger-owner';
+import { readCaseAdvance } from './case-advance-reader';
 import type { AssignBalanceLedgerOwnerDto } from './balance-ledger-owner.dto';
 
 const changed = () =>
@@ -284,9 +285,9 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
     return new Map(clients.map((client) => [client.id, advanceClientName(client)]));
   }
 
+  /** Talep ve onay (işlem içi) hesap satırını kilitler; liste ve önizleme tek görüntü okur (M-1). */
   private async load(db: Prisma.TransactionClient, tenantId: string, caseId: string) {
-    const balance = await db.caseBalance.findFirst({ where: { tenantId, caseId }, select: { id: true, balance: true, currency: true } });
-    const ownership = await loadCaseOwnership(db, { tenantId, caseId, caseBalanceId: balance?.id ?? null });
+    const { account: balance, ownership } = await readCaseAdvance(db, { tenantId, caseId, lock: db !== this.prisma });
     if (!ownership) throw new NotFoundException('Dava bulunamadı');
     return { balance, ownership };
   }

@@ -3,7 +3,8 @@ import { Prisma } from '@prisma/client';
 import { limited } from '../../common/f03-boundary';
 import { advanceLimits, advanceNotes } from '../case-balance/advance-sufficiency';
 import { clientSelectionRequired, requireLinkedClient } from '../case-balance/balance-ledger-owner';
-import { loadCaseOwnership, type CaseOwnership } from '../client-statement/client-statement-case-ownership';
+import { readCaseAdvance } from '../case-balance/case-advance-reader';
+import type { CaseOwnership } from '../client-statement/client-statement-case-ownership';
 
 /** Ortak dosyada müvekkilin avansı (S41). Öteki müvekkilin ya da dosya toplamının tutarı bu alanlarda yer almaz. */
 export interface SharedCaseAdvance {
@@ -38,20 +39,20 @@ const LIMITED = 'Dosyada birden çok müvekkil var; müvekkilin avansı bu kurul
  * <remarks>
  * Çağrıldığı yerler (ClientSettlementReadService):
  * - getClientAccountingSummary() → dosya satırı ve avans toplamı
- * - getClientAccountingMovements() → hangi avans hareketlerinin listeleneceği (`account` verilmez)
+ * - getClientAccountingMovements() → hangi avans hareketlerinin listeleneceği
  * </remarks>
  */
 export async function readSharedCaseAdvance(
   db: Prisma.TransactionClient,
-  scope: { tenantId: string; caseId: string; clientId: string; caseBalanceId: string; account?: { balance: Prisma.Decimal; currency: string } },
+  scope: { tenantId: string; caseId: string; clientId: string },
 ): Promise<{ advance: SharedCaseAdvance; ledgerIds: string[] } | null> {
-  const { tenantId, caseId, clientId, caseBalanceId, account } = scope;
+  const { tenantId, caseId, clientId } = scope;
   if (limited) {
     const { named, ownerUnreadable } = await limitedClients(db, tenantId, caseId);
     if ([...named].some((id) => id !== clientId)) return { advance: LIMITED_ADVANCE, ledgerIds: [] };
     return ownerUnreadable ? { advance: UNREADABLE_ADVANCE, ledgerIds: [] } : null;
   }
-  const ownership = await loadCaseOwnership(db, { tenantId, caseId, caseBalanceId });
+  const { account, ownership } = await readCaseAdvance(db, { tenantId, caseId });
   return ownership && advanceFrom(ownership, clientId, account);
 }
 
@@ -72,7 +73,7 @@ async function limitedClients(db: Prisma.TransactionClient, tenantId: string, ca
   return { linkedClientIds, ownerUnreadable, named: new Set([...linkedClientIds, ...(file?.expenseRequests ?? []).map((r) => r.clientId)]) };
 }
 
-function advanceFrom(ownership: CaseOwnership, clientId: string, account?: { balance: Prisma.Decimal; currency: string }) {
+function advanceFrom(ownership: CaseOwnership, clientId: string, account: { balance: Prisma.Decimal; currency: string } | null) {
   if (!ownership.hasOtherClient(clientId)) return null;
   const ledgerIds = ownership.ledger.filter((row) => row.clientId === clientId).map((row) => row.id);
   const limits = account ? advanceLimits(ownership, clientId, account) : null;
@@ -103,8 +104,7 @@ export async function readCaseAdvanceView(
     const shared = linkedClientIds.size > 0 && named.size > 1;
     return shared ? { shared, ...(clientId ? { advance: LIMITED_ADVANCE } : {}) } : { shared, ownerUnreadable, ...(ownerUnreadable && clientId ? { advance: UNREADABLE_ADVANCE } : {}) };
   }
-  const account = await db.caseBalance.findFirst({ where: { tenantId, caseId }, select: { id: true, balance: true, currency: true } });
-  const ownership = await loadCaseOwnership(db, { tenantId, caseId, caseBalanceId: account?.id ?? null });
+  const { account, ownership } = await readCaseAdvance(db, { tenantId, caseId });
   if (clientId !== undefined) requireLinkedClient(ownership, clientId);
   const shared = !!ownership && clientSelectionRequired(ownership);
   const own = shared && account && clientId ? advanceFrom(ownership, clientId, account) : null;

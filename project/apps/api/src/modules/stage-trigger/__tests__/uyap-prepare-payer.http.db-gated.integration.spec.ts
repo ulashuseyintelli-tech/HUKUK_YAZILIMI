@@ -14,6 +14,7 @@ import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseBalanceModule } from '../../case-balance/case-balance.module';
 import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, RemainingWorld } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
+import * as ownershipModule from '../../client-statement/client-statement-case-ownership';
 import { CasePolicyEngine } from '../../policy-engine/case-policy-engine.service';
 import { PolicyEngineModule } from '../../policy-engine/policy-engine.module';
 import { UyapModule } from '../../uyap/uyap.module';
@@ -143,6 +144,23 @@ describeDb('A3 — UYAP hazırlığında masrafı ödeyecek müvekkil (gerçek H
     const debt = await db.balanceLedger.create({ data: { tenantId: w.tenantId, caseBalanceId: id, type: 'DEBIT', amount: -400, currency: 'TRY', source: 'manual' } });
     await db.balanceLedgerOwner.create({ data: { tenantId: w.tenantId, balanceLedgerId: debt.id, clientId: w.clientId, basis: 'SELECTED', createdById: actor } });
     expect(await prepare()).toMatchObject({ action: 'BLOCKED', blockReason: SHARED });
+  });
+
+  it('M-1: bakiye ile sahiplik arasında yazılan avans yarım görülmez; yeten avansa "yetersiz" denmez', async () => {
+    const b = await addB();
+    await credit(700, b);
+    const original = ownershipModule.loadCaseOwnership;
+    let between = 0;
+    const spy = jest.spyOn(ownershipModule, 'loadCaseOwnership').mockImplementation(async (tx, scope) => {
+      if (between++ === 0) await credit(1, w.clientId); // avans yazımının kendi okuması yeniden araya girmez
+      return original(tx, scope);
+    });
+    try {
+      expect(await prepare()).toMatchObject({ action: 'BLOCKED', blockReason: SHARED });
+      expect(between).toBeGreaterThan(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('dosyadan ayrılmış müvekkilin izi kalan dosya da ortak sayılır', async () => {

@@ -327,6 +327,9 @@ src/modules/client-statement/__tests__/client-statement-shared-interest-renewal.
 #     sahibi belirsiz hareket 409 ile durdurur (kayit yazilmaz); para birimi kapisi ayni aidiyetle; tek muvekkilli dosya degismez.
 #     Duzeltmesiz kodla 20 testin 17'si DUSER (RED kanitlandi).
 src/modules/client-statement/__tests__/client-statement-case-ownership.http.db-gated.integration.spec.ts
+# R06f: ayni ana yazilan ekstre satirlari (mahsubun iki bacagi) her okumada ve yeniden uretimde ayni siradadir. GERCEK HTTP + disposable
+#   PostgreSQL. Duzeltmesiz kodla 5 testin 3-5'i duser (sorgu planina gore degisir).
+src/modules/client-statement/__tests__/client-statement-line-order.http.db-gated.integration.spec.ts
 # YR-4b: tahsilatın anapara / faiz ayrımı doğrulanamayan ekstre üretilmez, indirilmez, gönderilmez
 src/modules/client-statement/__tests__/client-statement-collection-split.http.db-gated.integration.spec.ts
 #
@@ -576,6 +579,7 @@ src/modules/client-settlement/__tests__/client-accounting-shared-advance.http.db
 src/modules/case-balance/__tests__/expense-actual-notification.http.db-gated.integration.spec.ts
 # R06b A3: UYAP hazirligi odeyen muvekkil belirsizse (ortak dosya, muvekkilsiz dosya) ya da avans TL degilse hazir demez, nedenini yazar; gonderim yapmaz.
 #   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 6 testin 6'si duser.
+#   R06f M-1: bakiye ile sahiplik tek goruntuden okunur, arada yazilan avans yanlis "yetersiz" dogurmaz.
 src/modules/stage-trigger/__tests__/uyap-prepare-payer.http.db-gated.integration.spec.ts
 
 # ── MUHASEBE DEFTERI: ACILIS DEVRI (owner karari 2026-10-02 "O1 + O2") ──
@@ -609,6 +613,9 @@ src/modules/case-balance/__tests__/balance-ledger-owner-approval.http.db-gated.i
 # Karar 20 (es zamanlilik, geri alma, iptal): gider x gider / geri alma / sahip duzeltme / buro karsilamasi / avans ve geri alma x iptal; cift basina 30 tur,
 #   20'sinde iki istegin PostgreSQL kilidinde bekledigi olculur, olu kilit 0. GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 20 testin 12'si duser.
 src/modules/case-balance/__tests__/client-advance-concurrency.http.db-gated.integration.spec.ts
+# R06f M-1: bakiye ile hareket sahipligi ayni anda okunur; araya giren odeme avansi yanlis gostermez (bakiye ekrani, hareket listesi, sahip
+#   duzeltme onizleme / talep / onay, muvekkil carisi), yuk altinda olu kilit 0. GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 7 testin 6'si duser.
+src/modules/case-balance/__tests__/case-advance-read-race.http.db-gated.integration.spec.ts
 # Owner karari 27.12.2026 soru 8-A: dosyaya dekont yukleme -> sahip belirleme talebi -> ikinci kisi onayi -> ekstre; muvekkil ayrimi, yetki,
 #   dosya denetimi, denetim izi, degistirilemezlik. GERCEK HTTP + disposable PostgreSQL + gecici veri koku. Ozelliksiz kodla hepsi duser.
 src/modules/case-balance/__tests__/case-receipt.http.db-gated.integration.spec.ts

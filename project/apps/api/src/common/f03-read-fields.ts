@@ -80,7 +80,10 @@ export const unmatched = {
   ...bankTransaction, bankAccount: { select: { bankName: true } },
 } as const satisfies Prisma.BankTransactionSelect;
 
+/** Aynı yazımda üretilen satırlar tarih ve anı paylaşır; kimlik yazım sırasını izler ve ara bakiye satırlarla uyumlu kalır. */
+export const statementLineOrder = [{ lineDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] satisfies Prisma.ClientStatementLineOrderByWithRelationInput[];
+
 export const statementDetail = {
   ...clientStatement,
-  lines: { select: clientStatementLine, orderBy: [{ lineDate: 'asc' }, { createdAt: 'asc' }] },
+  lines: { select: clientStatementLine, orderBy: statementLineOrder },
 } satisfies Prisma.ClientStatementSelect;

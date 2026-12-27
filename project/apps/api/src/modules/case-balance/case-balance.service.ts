@@ -7,6 +7,7 @@ import { ClientNotificationService } from '@/modules/client-notification/client-
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
 import { assertAdvanceCovers, lockCaseAdvance } from './advance-sufficiency';
 import { assertAdvanceActor, clientSelectionRequired, recordWriteOwner, replayOwnerMatches, resolveWriteOwner, spendOwnerFrom } from './balance-ledger-owner';
+import { readCaseAdvance } from './case-advance-reader';
 import { claimsUnverifiedRecord, isSystemRecordSource, loadCaseOwnership } from '@/modules/client-statement/client-statement-case-ownership';
 import {
   AccountingJournalWriterService,
@@ -271,14 +272,13 @@ export class CaseBalanceService {
   private async assertSpendable(
     tx: Prisma.TransactionClient, tenantId: string, caseId: string, balance: { id: string; balance: Prisma.Decimal; currency: string }, dto: { amount: number; clientId?: string },
   ) {
-    const load = () => loadCaseOwnership(tx, { tenantId, caseId, caseBalanceId: balance.id });
     let account: { balance: Prisma.Decimal; currency: string } = balance;
-    let ownership = await load();
+    let ownership = await loadCaseOwnership(tx, { tenantId, caseId, caseBalanceId: balance.id });
     let owner = spendOwnerFrom(ownership, dto.clientId);
     if (owner.clientId && ownership?.hasOtherClient(owner.clientId)) {
-      await tx.$executeRaw`SELECT "id" FROM "CaseBalance" WHERE "id" = ${balance.id} AND "tenantId" = ${tenantId} FOR NO KEY UPDATE`;
-      account = await tx.caseBalance.findUniqueOrThrow({ where: { id: balance.id } });
-      ownership = await load();
+      const current = await readCaseAdvance(tx, { tenantId, caseId, lock: true });
+      account = current.account ?? balance;
+      ownership = current.ownership;
       owner = spendOwnerFrom(ownership, dto.clientId);
     }
     return { ownership, owner, floor: assertAdvanceCovers(ownership, owner.clientId, account, dto.amount) };
@@ -293,7 +293,6 @@ export class CaseBalanceService {
   /// <remarks>
   /// Çağrıldığı yerler:
   /// - CaseBalanceController.getBalance() → GET /cases/:caseId/balance (web: Müvekkil Muhasebesi avans kartı, BalanceWidget)
-  /// - StageTriggerService.handleUyapPrepare() → UYAP hazırlığında avans yeterlilik karşılaştırması (yokluk = kullanılabilir avans yok)
   /// </remarks>
   async getBalance(tenantId: string, caseId: string) {
     const balance = await this.findExistingBalance(tenantId, caseId, this.prisma, limited);

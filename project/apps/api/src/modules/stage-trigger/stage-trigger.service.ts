@@ -2,11 +2,10 @@ import { Injectable, NotFoundException, BadRequestException, Logger, Inject, Opt
 import { Prisma } from '@prisma/client';
 import { advanceLimits, sharedAdvanceCeiling } from '../case-balance/advance-sufficiency';
 import { clientSelectionRequired } from '../case-balance/balance-ledger-owner';
-import { loadCaseOwnership } from '../client-statement/client-statement-case-ownership';
+import { readCaseAdvance } from '../case-balance/case-advance-reader';
 import { formatTrAmount } from '../client-statement/client-statement-pdf.document';
 import { PrismaService } from '@/prisma/prisma.service';
 import { CostPackageService } from '@/modules/cost-package/cost-package.service';
-import { CaseBalanceService } from '@/modules/case-balance/case-balance.service';
 import { ExpenseGateService } from '@/modules/expense-request/expense-gate.service';
 import type { OpeningExpenseNotDetermined, OpeningExpenseRequirement } from '@/modules/expense-request/opening-expense-requirement';
 import { CasePolicyEngine } from '@/modules/policy-engine/case-policy-engine.service';
@@ -101,7 +100,6 @@ export class StageTriggerService {
   constructor(
     private prisma: PrismaService,
     private costPackageService: CostPackageService,
-    private caseBalanceService: CaseBalanceService,
     private expenseGateService: ExpenseGateService,
     @Optional() @Inject(CasePolicyEngine) private casePolicyEngine?: CasePolicyEngine,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
@@ -365,10 +363,10 @@ export class StageTriggerService {
       };
     }
 
-    const balance = await this.caseBalanceService.getBalance(tenantId, caseId);
+    // Bakiye ile sahiplik tek görüntüden (M-1): arada yazılan avans ya da ödeme yanlış "yetersiz" / "yeterli" kararı doğurmaz.
+    const { account, ownership } = await readCaseAdvance(this.prisma, { tenantId, caseId });
     // A3 (talimat tercihi 26.12.2026): "hazır" yalnız masrafı ödeyecek TEK müvekkil belli ise denir. Birden çok ödeyenin payını veren
     // kayıt yoktur; dosya toplamının ya da bir müvekkilin avansının yetmesi ötekinin payını karşılamaz.
-    const ownership = await loadCaseOwnership(this.prisma, { tenantId, caseId, caseBalanceId: balance.exists ? balance.id : null });
     const [payer] = ownership?.linkedClientIds ?? [];
     const shared = !!ownership && clientSelectionRequired(ownership);
     const payerNotice = shared ? SHARED_CASE_PAYER_NOTICE : payer === undefined ? NO_CLIENT_PAYER_NOTICE : null;
@@ -399,17 +397,16 @@ export class StageTriggerService {
 
     // Avans kaydı yoksa (okuma artık satır oluşturmaz) kullanılabilir avans yoktur → karşılaştırma ve mesaj bugünkü sıfır bakiyeyle aynı.
     const required = new Prisma.Decimal(computed.totalSuggested);
-    if (balance.exists && balance.currency !== 'TRY' && required.gt(0)) {
-      return this.notReady('Avansın para birimi farklı', `Masraf avansı hesabı ${balance.currency}; TL masrafla karşılaştırılamadığı için avans yeterli sayılmadı.`);
+    if (account && account.currency !== 'TRY' && required.gt(0)) {
+      return this.notReady('Avansın para birimi farklı', `Masraf avansı hesabı ${account.currency}; TL masrafla karşılaştırılamadığı için avans yeterli sayılmadı.`);
     }
     // Gider yazımıyla aynı hesap (soru 11-B). Ortak dosyada toplam yalnız "hiçbiri mi yetmiyor" sorusunu yanıtlar; hesaplanamıyorsa
     // "yetmiyor" da denmez, ödeyen belirsiz kalır.
-    const account = balance.exists ? { balance: balance.balance, currency: balance.currency } : null;
     const ceiling = account && shared ? sharedAdvanceCeiling(ownership, account) ?? required : null;
     const limits = account && !payerNotice ? advanceLimits(ownership, payer, account) : null;
-    const availableAdvance = ceiling ?? limits?.available ?? new Prisma.Decimal(balance.exists ? balance.balance : 0);
+    const availableAdvance = ceiling ?? limits?.available ?? new Prisma.Decimal(account?.balance ?? 0);
     // MESAJ yokluğu "0 TL" diye (gerçek sıfır bakiye gibi) YAZMAZ — owner kararı 5: yokluk sahte sıfır kaydı gibi üretilmez.
-    const availableAdvanceText = balance.exists ? `${formatTrAmount(availableAdvance)} TL` : 'avans kaydı yok';
+    const availableAdvanceText = account ? `${formatTrAmount(availableAdvance)} TL` : 'avans kaydı yok';
 
     const hidden = await totalsHidden();
     // Ortak dosyada "yetmiyor" da öteki müvekkillerin avansını anlatır: tamamını göremeyen kişi her tutarda aynı nedeni alır (soru 11-B, 17-B).

@@ -30,6 +30,7 @@ function build(claimItems: any[]) {
   const tx: any = {
     case: { findFirst: async () => ({ id: 'c1', currency: 'TRY', claimItems }) },
     ledgerEntry: {
+      findMany: async () => [],
       create: async ({ data }: any) => {
         const allocs = data.allocations?.create ?? [];
         created.push(...allocs);
