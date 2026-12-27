@@ -75,6 +75,14 @@ describe("R06f — tebliğ tarihi iki kayıtta farklı", () => {
   it("borçlu satırında görünür", () => {
     render(<DebtorRow debtor={debtor({ serviceDateConflict: CONFLICT }) as never} />);
     expect(screen.getByRole("status")).toHaveTextContent(TEXT);
+    // Dar ad sütununda kelime kelime kırılmaz: satırın bütün enini kaplayan ayrı bir alt satırdır.
+    const row = screen.getByRole("button");
+    expect(screen.getByRole("status").parentElement).toBe(row);
+    expect(screen.getByRole("status")).toHaveClass("basis-full");
+    expect(row).toHaveClass("flex-wrap");
+    cleanup();
+    render(<DebtorRow debtor={debtor() as never} />);
+    expect(screen.getByRole("button")).not.toHaveClass("flex-wrap"); // uyarısız satırın düzeni değişmez
   });
 
   it("dosyanın Tebligat bölümünde görünür; borçlu kartı kaydedilince açık bölüm yeniden okunur", async () => {

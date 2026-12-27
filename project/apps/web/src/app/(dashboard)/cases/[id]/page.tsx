@@ -902,6 +902,8 @@ export default function CaseDetailPage() {
   
   // Borçlu Drawer State
   const [debtorDrawerOpen, setDebtorDrawerOpen] = useState(false);
+  // Kayıttan sonra fetchCase sayfayı yükleme ekranına alır ve çekmece yeniden kurulur; kayıt iletisi bu yüzden burada durur.
+  const [savedDateConflict, setSavedDateConflict] = useState<string | null>(null);
   /** Borçlu kartında kayıt yapılınca açık Tebligat bölümü yeniden okunur. */
   const [tebligatRefreshKey, setTebligatRefreshKey] = useState(0);
   const [selectedDebtor, setSelectedDebtor] = useState<{
@@ -5040,6 +5042,7 @@ export default function CaseDetailPage() {
           onClose={() => {
             setDebtorDrawerOpen(false);
             setSelectedDebtor(null);
+            setSavedDateConflict(null);
           }}
           caseId={caseData.id}
           caseDebtorId={selectedDebtor.caseDebtorId}
@@ -5050,6 +5053,8 @@ export default function CaseDetailPage() {
             fetchCase();
             setTebligatRefreshKey((key) => key + 1);
           }}
+          savedDateConflict={savedDateConflict}
+          onSavedDateConflict={setSavedDateConflict}
         />
       )}
 

@@ -48,6 +48,9 @@ interface DebtorDetailDrawerProps {
   clientId?: string;
   clientEmail?: string;
   onUpdate?: () => void;
+  /** Kayıt iletisindeki tarih çelişkisi: `onUpdate` çekmeceyi yeniden kuran sayfa iletiyi burada saklar; verilmezse çekmece kendi tutar. */
+  savedDateConflict?: string | null;
+  onSavedDateConflict?: (text: string | null) => void;
 }
 
 export function DebtorDetailDrawer({
@@ -58,6 +61,8 @@ export function DebtorDetailDrawer({
   clientId,
   clientEmail,
   onUpdate,
+  savedDateConflict: keptDateConflict,
+  onSavedDateConflict,
 }: DebtorDetailDrawerProps) {
   const [debtor, setDebtor] = useState<DebtorDetailDTO | null>(null);
   const [history, setHistory] = useState<ServiceHistoryItem[]>([]);
@@ -69,7 +74,9 @@ export function DebtorDetailDrawer({
   const [editDebtorData, setEditDebtorData] = useState<Debtor | null>(null);
   const [isUpdating, setIsUpdating] = useState(false);
   /** Kaydedilen tebliğ tarihi tebligat kaydındakinden farklıysa sunucunun uyarısı. */
-  const [savedDateConflict, setSavedDateConflict] = useState<string | null>(null);
+  const [ownDateConflict, setOwnDateConflict] = useState<string | null>(null);
+  const savedDateConflict = onSavedDateConflict ? keptDateConflict : ownDateConflict;
+  const setSavedDateConflict = onSavedDateConflict ?? setOwnDateConflict;
   const [quickNote, setQuickNote] = useState("");
   const [isEditingNote, setIsEditingNote] = useState(false);
   const [savingNote, setSavingNote] = useState(false); // ACT-09: kaydetme-durumu göstergesi (UI cilası)
@@ -180,7 +187,7 @@ export function DebtorDetailDrawer({
       // YENİ denemeyi ENGELLEMEMELİ; jenerasyon token'ı ESKİ denemenin GEÇ gelen
       // yanıtını zaten atlar (A4-AB-8/12'de yakalanan aynı tasarım deseni).
       debtorFetchInFlightRef.current = false;
-      setSavedDateConflict(null);
+      setOwnDateConflict(null);
       fetchDebtor();
     }
   }, [isOpen, caseDebtorId, fetchDebtor]);
@@ -303,6 +310,7 @@ export function DebtorDetailDrawer({
     setIsUpdating(true);
     try {
       await api.startNewServiceAttempt(caseId, caseDebtorId);
+      setSavedDateConflict(null); // önceki kaydın iletisi yeni denemede geçerli değil
       await fetchDebtor();
       setHistory([]);
       setHistoryLoadError(null); // taze reset — önceki bir hatanın etiketi burada anlamsız kalır
