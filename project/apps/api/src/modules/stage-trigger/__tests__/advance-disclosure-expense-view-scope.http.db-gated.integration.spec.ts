@@ -15,7 +15,7 @@ import { CaseBalanceModule } from '../../case-balance/case-balance.module';
 import { CASE_VIEW_ALL_KEY } from '../../case/case-view-scope';
 import { CaseViewScopeService } from '../../case/case-view-scope.service';
 import { CaseModule } from '../../case/case.module';
-import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, RemainingWorld } from '../../expense-request/__tests__/expense-remaining-world.fixture';
+import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, grantWorldFinance, RemainingWorld } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
 import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from '../../expense-request/expense-view-scope';
 import { PolicyEngineModule } from '../../policy-engine/policy-engine.module';
@@ -110,6 +110,8 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
       adminNone: (await mk('admin-none', 'ADMIN', [CASE_VIEW_ALL_KEY])).userId,
       adminGranted: (await mk('admin-granted', 'ADMIN', [CASE_VIEW_ALL_KEY, EXPENSE_VIEW_ALL_KEY])).userId,
     });
+    // Soru 17-B: müvekkilin mali izni hepsinde vardır; ölçülen fark masraf görünüm kapsamıdır.
+    await grantWorldFinance(db, w, w.adminId, ...Object.values(actors));
     const poa = await db.clientPowerOfAttorney.create({
       data: { tenantId: w.tenantId, clientId: w.clientId, dateIssued: new Date('2026-01-10'), status: 'ACTIVE', isActive: true, isLimited: false, scopeType: 'GENEL' },
     });

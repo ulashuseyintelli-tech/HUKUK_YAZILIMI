@@ -1,5 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { CaseViewScopeService } from '../../case/case-view-scope.service';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { AccountingJournalWriterService } from '../../accounting-journal/accounting-journal.writer';
 import { AiService } from '../../ai/ai.service';
@@ -74,7 +76,7 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
       new AuditService(prisma as any),
       new ReceiptObjectScopeAuthorizationService(prisma as any, { isSecretConfigured: () => false } as any),
     );
-  const caseService = () => Object.assign(Object.create(CaseService.prototype), { prisma, collectionService: collections() }) as CaseService;
+  const caseService = () => Object.assign(Object.create(CaseService.prototype), { prisma, collectionService: collections(), caseViewScopeService: new CaseViewScopeService(prisma as any) }) as CaseService;
   const reports = () => new ReportService(prisma as any, collections(), {} as any);
   const clientCari = () => new ClientSettlementReadService(prisma as any);
   const recommendations = () =>
@@ -171,6 +173,7 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
     const lawyer = await prisma.lawyer.create({ data: { tenantId, userId: user.id, name: 'Mahsup', surname: 'Aktörü' } });
     await prisma.caseLawyer.create({ data: { caseId: legalCase.id, lawyerId: lawyer.id } });
 
+    await grantClientFinance(prisma, tenantId, user.id, client.id); // soru 17-B: dosya listesini okuyan kişi
     return { tenantId, caseId: legalCase.id, clientId: client.id, caseClientId: caseClient.id, kesideciCd, cirantaCd, userId: user.id };
   }
   type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -239,7 +242,7 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
     const cover = await collections().calculateCover(f.tenantId, f.caseId);
     const completion = await collections().checkCaseCompletion(f.tenantId, f.caseId);
     const finance = await caseService().getCaseFinanceSummary(f.tenantId, f.caseId);
-    const list = await caseService().findAll(f.tenantId);
+    const list = await caseService().findAll(f.tenantId, undefined, f.userId);
     const listed = (await caseService().getCaseCollections(f.tenantId, f.caseId)) as any[];
     const debtorBalances = await caseService().getDebtorLedgerBalances(f.tenantId, f.caseId);
     const cari = await clientCari().getClientAccountingSummary(f.tenantId, f.clientId, 'TRY');

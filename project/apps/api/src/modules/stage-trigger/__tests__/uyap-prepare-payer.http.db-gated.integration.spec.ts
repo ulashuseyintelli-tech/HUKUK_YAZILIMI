@@ -10,6 +10,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { buildScopeApp, scopeFlag } from '../../../../test/p3-scope-world';
+import { grantClientFinance, revokeClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseBalanceModule } from '../../case-balance/case-balance.module';
 import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, RemainingWorld } from '../../expense-request/__tests__/expense-remaining-world.fixture';
@@ -65,6 +66,7 @@ describeDb('A3 — UYAP hazırlığında masrafı ödeyecek müvekkil (gerçek H
     const { id } = await db.client.create({ data: { tenantId: w.tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Ortakalacakli' } });
     await db.caseClient.create({ data: { caseId: w.caseId, clientId: id, role: 'ORTAK_ALACAKLI' } });
     await addPoa(id);
+    await grantClientFinance(db, w.tenantId, actor, id); // soru 17-B: ortak dosyada iki müvekkilin de izni aranır
     return id;
   };
 
@@ -84,6 +86,7 @@ describeDb('A3 — UYAP hazırlığında masrafı ödeyecek müvekkil (gerçek H
     actor = await createWorldUser(db, w, 'ortak');
     lawyerId = (await db.lawyer.create({ data: { tenantId: w.tenantId, userId: actor, name: 'Synthetic', surname: 'Ortak', lawyerRank: 'PARTNER' } })).id;
     await addPoa(w.clientId);
+    await grantClientFinance(db, w.tenantId, actor, w.clientId);
     await db.costPackage.create({
       data: { tenantId: w.tenantId, code: 'UYAP_PRE', name: 'Sentetik paket', isSystem: true, items: { create: [{ itemCode: 'SABIT', label: 'Sabit', defaultAmount: 700, sortOrder: 1 }] } },
     });
@@ -128,9 +131,11 @@ describeDb('A3 — UYAP hazırlığında masrafı ödeyecek müvekkil (gerçek H
     const b = await addB();
     await credit(100, w.clientId);
     await credit(123, b);
-    await db.permissionGrant.create({ data: { tenantId: w.tenantId, subjectUserId: actor, permissionKey: `office.client_finance.view:${w.clientId}`, scope: 'GLOBAL', effect: 'ALLOW' } });
+    await revokeClientFinance(db, w.tenantId, actor, b); // yalnız kendi müvekkilinin izni kalır
     const short = await prepare();
+    await grantClientFinance(db, w.tenantId, actor, b); // yalnız avans girişi için
     await credit(5000, b);
+    await revokeClientFinance(db, w.tenantId, actor, b);
     expect(await prepare()).toEqual(short);
     expect(short).toEqual({ action: 'BLOCKED', blockReason: SHARED, suggestion: { title: 'Masrafı ödeyecek müvekkil belirsiz', description: SHARED } });
   });
