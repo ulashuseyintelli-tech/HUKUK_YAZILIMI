@@ -67,6 +67,7 @@ describe('kapanış kontrolü motorun kalanına bakar', () => {
   it.each<[string, Dossier, boolean]>([
     ['hesaplanamayan faiz', { items: [principal('a', 10_000, '2025-01-01', { interestTypeCode: 'MEVDUAT_TL_KAMU' })] }, true],
     ['hesap motoru yok', { items: [asil] }, false],
+    ['para birimi yazılmamış masraf', { items: [asil, feri('m', 'EXPENSE', 700, { currency: '' })] }, true],
   ])('kalan borç bilinmiyorsa kapatılmaz ve nedeni yazılır: %s', async (_ad, dossier, engine) => {
     const result = await check(dossier, [collected('x', 99_999, '2025-01-11')], engine);
     expect(result).toMatchObject({ canClose: false, remainingDebt: null });
