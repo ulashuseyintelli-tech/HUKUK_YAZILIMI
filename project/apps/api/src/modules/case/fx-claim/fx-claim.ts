@@ -10,6 +10,7 @@
  * </remarks>
  */
 import { BadRequestException } from '@nestjs/common';
+import { toTurkeyCalendarDay, turkeyCalendarDate } from '../../../common/turkey-calendar';
 import { DEFAULT_CASE_INTEREST_DESCRIPTION } from '../../../common/case-interest-type-source';
 
 export const FX_CLAIM_FORMS = ['FIILI_ODEME_KURU', 'TAKIP_TARIHI_KURU', 'VADE_KURU', 'AYNEN_ODEME', 'TL_KARSILIGI'] as const;
@@ -86,6 +87,8 @@ export interface FxClaimFields {
   fxRate?: unknown;
   fxRateSource?: string | null;
   fxTlEquivalent?: unknown;
+  /** Dosyanın döviz cinsinden asıl alacağı; bilinmiyorsa Türk Lirası karşılığı kurla karşılaştırılmaz. */
+  principal?: number | null;
 }
 
 export const FX_CLAIM_KEYS = ['exchangeDate', 'fxClaimForm', 'fxRateType', 'fxRate', 'fxRateSource', 'fxTlEquivalent'] as const;
@@ -93,28 +96,63 @@ export const FX_CLAIM_KEYS = ['exchangeDate', 'fxClaimForm', 'fxRateType', 'fxRa
 const dayOf = (value: Date | string | null | undefined): string | null =>
   value ? (value instanceof Date ? value.toISOString() : value).slice(0, 10) : null;
 const present = (value: unknown): boolean => value !== undefined && value !== null && value !== '';
+const trAmount = (value: number): string => value.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const reject = (message: string): never => {
   throw new BadRequestException({ code: 'FX_CLAIM_INVALID', message });
 };
 
+/** Sütunun sakladığı hane sayısı ve üst sınırı: `fxRate` DECIMAL(18,6), `fxTlEquivalent` DECIMAL(18,2). */
+const STORED_AMOUNTS = [
+  { key: 'fxRate', label: 'Kur', digits: 6, limit: 1e12 },
+  { key: 'fxTlEquivalent', label: 'Türk Lirası karşılığı', digits: 2, limit: 1e16 },
+] as const;
+
+/**
+ * Kur günü takip tarihiyle aynı mı (yalnız takip tarihi kuru seçiliyken)? Takip tarihi tek başına değişirken de çağrılır.
+ * Takip günü Türkiye takviminden okunur; hesap motoruyla aynı gündür.
+ */
+export function assertFxRateDayMatchesFiling(fields: FxClaimFields): void {
+  const rateDay = dayOf(fields.exchangeDate);
+  if (fields.fxClaimForm !== 'TAKIP_TARIHI_KURU' || !rateDay || !fields.caseDate) return;
+  if (rateDay !== turkeyCalendarDate(new Date(fields.caseDate))) {
+    reject(
+      'Takip tarihindeki kur seçildi; kur günü takip tarihiyle aynı olmalıdır. Kayıtlı dosyada takip tarihini değiştirecekseniz ' +
+        'önce kur gününü, kuru ve Türk Lirası karşılığını boşaltın, sonra takip tarihini değiştirip yeni günün kurunu yazın.',
+    );
+  }
+}
+
 /** Döviz talep alanlarının birbiriyle ve dosyayla tutarlılığı. Eksik seçim hata değildir (belirlenmedi). */
 export function assertFxClaimFields(fields: FxClaimFields): void {
+  // Saatli değer başka güne kayar, takvimde olmayan gün sonraki aya taşar; ikisi de yazılmaz
+  if (typeof fields.exchangeDate === 'string' && fields.exchangeDate && toTurkeyCalendarDay(fields.exchangeDate) !== fields.exchangeDate) {
+    reject('Kur günü takvimde var olan bir gün olmalıdır; saat yazılmaz.');
+  }
   const given = [fields.fxClaimForm, fields.fxRateType, fields.fxRate, fields.fxRateSource, fields.fxTlEquivalent].some(present);
   if (!given) return;
   if ((fields.currency || 'TRY') === 'TRY') reject('Dosyanın para birimi Türk Lirası; döviz talep biçimi ve kur bilgisi yazılamaz.');
   if (present(fields.fxClaimForm) && !FX_CLAIM_FORMS.includes(fields.fxClaimForm as FxClaimForm)) reject('Döviz talep biçimi geçersiz.');
   if (present(fields.fxRateType) && !FX_RATE_TYPES.includes(fields.fxRateType as FxRateType)) reject('Kur türü geçersiz.');
-  for (const [value, label] of [[fields.fxRate, 'Kur'], [fields.fxTlEquivalent, 'Türk Lirası karşılığı']] as const) {
-    if (present(value) && !(Number(value) > 0)) reject(`${label} sıfırdan büyük olmalıdır.`);
+  for (const { key, label, digits, limit } of STORED_AMOUNTS) {
+    if (!present(fields[key])) continue;
+    const value = Number(fields[key]);
+    if (!(value > 0)) reject(`${label} sıfırdan büyük olmalıdır.`);
+    const stored = Number(value.toFixed(digits));
+    if (stored === 0) reject(`${label} en az ${(10 ** -digits).toFixed(digits).replace('.', ',')} olabilir.`);
+    if (stored >= limit) reject(`${label} çok büyük; değeri kontrol edin.`);
   }
   if (present(fields.fxRate) && !(fields.fxRateSource ?? '').trim()) reject('Kurun kaynağını yazın (örneğin yayımlayan kurum ve yayım günü).');
   const rateDay = dayOf(fields.exchangeDate);
   if ((present(fields.fxRate) || present(fields.fxTlEquivalent)) && !rateDay) reject('Kurun hangi güne ait olduğunu seçin; kur günü kendiliğinden belirlenmez.');
   if (fields.fxClaimForm === 'VADE_KURU' && !rateDay) reject('Vade günündeki kur seçildi; kur günü olarak vade gününü yazın.');
   if (fields.fxClaimForm === 'TL_KARSILIGI' && !present(fields.fxTlEquivalent)) reject('Türk Lirası karşılığını yazın.');
-  const filingDay = dayOf(fields.caseDate);
-  if (fields.fxClaimForm === 'TAKIP_TARIHI_KURU' && rateDay && filingDay && rateDay !== filingDay) {
-    reject('Takip tarihindeki kur seçildi; kur günü takip tarihiyle aynı olmalıdır.');
+  assertFxRateDayMatchesFiling(fields);
+  // Karşılık faiz ve yan alacağı da içerebilir; bu yüzden yalnız asıl alacağın karşılığından düşük olan reddedilir
+  if (present(fields.fxRate) && present(fields.fxTlEquivalent) && fields.principal) {
+    const expected = Math.round(fields.principal * Number(fields.fxRate) * 100);
+    if (Math.round(Number(fields.fxTlEquivalent) * 100) < expected - 1) {
+      reject(`Türk Lirası karşılığı, asıl alacağın yazdığınız kurla bulunan tutarından (${trAmount(expected / 100)} TL) düşük. Kuru ya da karşılığı düzeltin.`);
+    }
   }
 }
 

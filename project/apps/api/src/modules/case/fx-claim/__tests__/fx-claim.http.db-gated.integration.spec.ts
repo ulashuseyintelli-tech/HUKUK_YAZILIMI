@@ -128,10 +128,44 @@ describeWithDisposableDb('Döviz talep biçimi (HTTP + PostgreSQL)', () => {
     ['gecersiz', { fxClaimForm: 'ODEME_TARIHI' }],
     ['vade', { fxClaimForm: 'VADE_KURU' }],
     ['gun', { fxTlEquivalent: 5 }],
+    ['olmayan-gun', { exchangeDate: '2026-02-30' }],
+    ['saatli-gun', { exchangeDate: '2026-02-01T23:00:00-05:00' }],
+    ['kucuk-kur', { exchangeDate: '2026-02-01', fxRate: 0.0000001, fxRateSource: 'x' }],
+    ['buyuk-kur', { exchangeDate: '2026-02-01', fxRate: 1e15, fxRateSource: 'x' }],
+    ['kucuk-tl', { exchangeDate: '2026-02-01', fxClaimForm: 'TL_KARSILIGI', fxTlEquivalent: 0.001 }],
+    ['dusuk-karsilik', { exchangeDate: '2026-02-01', fxClaimForm: 'TL_KARSILIGI', fxRate: 41.25, fxRateSource: 'x', fxTlEquivalent: 5 }],
   ])('tutarsız istek reddedilir ve dosya oluşmaz: %s', async (label, body) => {
     const before = await prisma.case.count({ where: { tenantId } });
     expect((await openCase(label, body)).status).toBe(400);
     expect(await prisma.case.count({ where: { tenantId } })).toBe(before);
+  });
+
+  it('takip tarihi kurunda takip tarihi tek başına değişemez; ret iletisindeki sıra ya da birlikte değişim çalışır (E-6)', async () => {
+    const kur = { exchangeDate: '2026-02-01', fxRate: 41.25, fxRateSource: 'Sentetik', fxTlEquivalent: 41250 };
+    const id = (await openCase('takip', { fxClaimForm: 'TAKIP_TARIHI_KURU', ...kur })).body.id as string;
+    const put = (body: object) => call('put', `/cases/${id}`, body);
+    const refused = await put({ caseDate: '2026-02-10' });
+    expect(refused.status).toBe(400);
+    expect(refused.body.message).toContain('önce kur gününü');
+    expect((await stored(id)).caseDate!.toISOString()).toContain('2026-02-01');
+    // Aynı gün ya da ilgisiz alan engellenmez
+    expect((await put({ caseDate: '2026-02-01', notes: 'x' })).status).toBe(200);
+
+    expect((await put({ exchangeDate: null, fxRate: null, fxRateSource: null, fxTlEquivalent: null })).status).toBe(200);
+    expect((await put({ caseDate: '2026-02-10' })).status).toBe(200);
+    expect((await put({ ...kur, exchangeDate: '2026-02-10' })).status).toBe(200);
+    expect((await put({ caseDate: '2026-02-12', exchangeDate: '2026-02-12' })).status).toBe(200);
+    expect(await stored(id)).toMatchObject({ caseDate: new Date('2026-02-12T00:00:00Z'), exchangeDate: new Date('2026-02-12T00:00:00Z') });
+  });
+
+  it('düzenlemede kur günü, tutar sınırı ve karşılık da denetlenir (E-7, E-8, E-9)', async () => {
+    const id = (await openCase('duzen', {})).body.id as string;
+    const kur = { exchangeDate: '2026-02-01', fxRate: 41.25, fxRateSource: 'Sentetik' };
+    for (const body of [{ exchangeDate: '2026-02-30' }, { ...kur, fxRate: 1e15 }, { ...kur, fxTlEquivalent: 5 }]) {
+      expect((await call('put', `/cases/${id}`, body)).status).toBe(400);
+    }
+    expect((await call('put', `/cases/${id}`, { ...kur, fxTlEquivalent: 41250 })).status).toBe(200);
+    expect((await stored(id)).exchangeDate).toEqual(new Date('2026-02-01T00:00:00Z'));
   });
 
   it('eski dosyada seçim sonradan yapılır: eski kur cümlesi yenilenir, elle yazılan cümle korunur', async () => {

@@ -107,7 +107,7 @@ import {
   buildCaseCalculationSummaryCompatibilityAdapter,
   buildUnavailableCaseCalculationSummaryCompatibilityAdapter,
 } from "./case-calculation-summary.compatibility";
-import { assertFxClaimFields, FX_CLAIM_KEYS, fxClaimSentence, legacyFxClaimSentence, legacyRateTypeFor, type FxClaimFields } from "./fx-claim/fx-claim";
+import { assertFxClaimFields, assertFxRateDayMatchesFiling, FX_CLAIM_KEYS, fxClaimSentence, legacyFxClaimSentence, legacyRateTypeFor, type FxClaimFields } from "./fx-claim/fx-claim";
 import { unavailableEngineAccount } from "../interest-engine/engine-account/engine-account";
 import { loadEngineAccount } from "../interest-engine/engine-account/load-engine-account";
 import { buildAnaparasizKalemDokumu } from "./case-calculation-summary.principal-free";
@@ -1410,7 +1410,12 @@ export class CaseService {
     }
 
     // Kural 3: döviz talep biçimi ve kur bilgisi kendi içinde tutarlı olmalı; seçilmemişse "belirlenmedi" kalır
-    assertFxClaimFields({ ...dto, caseDate: dto.startDate });
+    const amounts = [...(dto.dues ?? []).filter((due) => due.type === DueType.PRINCIPAL), ...(dto.instruments ?? [])].map((row) => Number(row.amount));
+    assertFxClaimFields({
+      ...dto,
+      caseDate: dto.startDate ? new Date(dto.startDate) : new Date(),
+      principal: amounts.length > 0 ? amounts.reduce((sum, amount) => sum + amount, 0) : dto.principalAmount,
+    });
 
     // Kural 4: Nafaka için başlangıç tarihi ve aylık tutar önerilir
     if (subCategory === CaseSubCategory.NAFAKA) {
@@ -3675,6 +3680,16 @@ export class CaseService {
     }
   }
 
+  /** Dosyanın kendi para birimindeki kayıtlı asıl alacağı; alacak kalemi yoksa dosyadaki eski tutar. */
+  private recordedPrincipalOf(record: Awaited<ReturnType<CaseService["findOne"]>>): number | null {
+    const items = record.claimItems.filter(
+      (item) => item.itemType === "PRINCIPAL" && item.currency === record.currency && item.status !== "CANCELLED" && item.status !== "WAIVED",
+    );
+    return items.length > 0
+      ? items.reduce((sum, item) => sum + Number(item.demandedAmount ?? item.amount), 0)
+      : record.principalAmount == null ? null : Number(record.principalAmount);
+  }
+
   async update(tenantId: string, id: string, dto: UpdateCaseDto, userId: string) {
     const existing = await this.findOne(tenantId, id);
 
@@ -3712,10 +3727,11 @@ export class CaseService {
 
     // Döviz talebi: sonuç (kayıt + istek) birlikte denetlenir. Sistemin yazdığı talep cümlesi yeni seçime göre yenilenir;
     // elle yazılmış cümleye dokunulmaz.
+    const next = { ...(existing as any), ...Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined)) };
+    if (data.caseDate && filingDayOf(data.caseDate) !== filingDayOf(existing.caseDate)) assertFxRateDayMatchesFiling(next);
     if (FX_CLAIM_KEYS.some((key) => data[key] !== undefined)) {
+      assertFxClaimFields({ ...next, principal: this.recordedPrincipalOf(existing) });
       if (data.exchangeDate) data.exchangeDate = new Date(data.exchangeDate);
-      const next = { ...(existing as any), ...Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined)) };
-      assertFxClaimFields(next);
       if (data.fxClaimForm !== undefined) data.exchangeRateType = legacyRateTypeFor(data.fxClaimForm);
       const written = (existing as any).interestDescription;
       if (written === this.generateInterestDescription(existing as any) || ((existing as any).subCategory === "DOVIZ" && written === legacyFxClaimSentence(existing.currency))) {
