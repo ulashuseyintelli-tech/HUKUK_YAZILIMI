@@ -1,0 +1,80 @@
+/**
+ * Faiz türü seçenekleri: liste sunucudan gelir (`GET /interest-engine/types`), ekranda ikinci bir liste tutulmaz (K-19, K-27).
+ *
+ * Çağrıldığı yerler: ProfessionalClaimItemForm, DueModal, InterestCalculator, InterestTypeNotes.
+ */
+import { useCallback, useEffect, useState } from "react";
+import { apiClient } from "@/lib/api/client";
+import type { ApiInterestTypeCode, InterestTypeCode } from "@/lib/interest-type-resolver";
+import { INTEREST_TYPE_LABELS } from "@/lib/interest-type-resolver";
+
+export interface InterestTypeCatalogItem {
+  kod: ApiInterestTypeCode;
+  formKodu: InterestTypeCode;
+  ad: string;
+  aciklama: string;
+  dayanak: string;
+  paraBirimleri: string[];
+  oranKullanicidan: boolean;
+  destekleniyor: boolean;
+  neden?: string;
+  uyari?: string;
+}
+
+export interface UnsupportedInterestClaim {
+  kod: string;
+  ad: string;
+  dayanak: string;
+  neden: string;
+}
+
+export interface InterestTypeCatalog {
+  turler: InterestTypeCatalogItem[];
+  hesaplanmayanlar: UnsupportedInterestClaim[];
+}
+
+export interface InterestTypeOption {
+  value: string;
+  label: string;
+  disabled?: boolean;
+}
+
+export const CATALOG_UNAVAILABLE_MESSAGE = "Faiz türü listesi alınamadı. Yeniden deneyin; liste gelmeden yeni faiz türü seçilemez.";
+
+/** Yanıt beklenen liste değilse hata verir; ekran boş liste göstermez. */
+async function fetchInterestTypeCatalog(): Promise<InterestTypeCatalog> {
+  const { data } = await apiClient.get("/interest-engine/types");
+  if (!Array.isArray(data?.turler) || !Array.isArray(data?.hesaplanmayanlar)) throw new Error("Faiz türü listesi okunamadı");
+  return data;
+}
+
+export function useInterestTypeCatalog(): { katalog: InterestTypeCatalog | null; hata: string | null; yenile: () => void } {
+  const [katalog, setKatalog] = useState<InterestTypeCatalog | null>(null);
+  const [hata, setHata] = useState<string | null>(null);
+  const [deneme, setDeneme] = useState(0);
+  useEffect(() => {
+    let gecerli = true;
+    fetchInterestTypeCatalog()
+      .then((liste) => { if (gecerli) { setKatalog(liste); setHata(null); } })
+      .catch(() => { if (gecerli) setHata(CATALOG_UNAVAILABLE_MESSAGE); });
+    return () => { gecerli = false; };
+  }, [deneme]);
+  return { katalog, hata, yenile: useCallback(() => setDeneme((n) => n + 1), []) };
+}
+
+/**
+ * Seçim alanının seçenekleri: alacağın para birimine uygulanabilen, hesaplanan türler. Kayıtta duran ama bugün seçilemeyen
+ * tür (`secili`) listede kalır ki alan başka bir türü gösterip kayıt sessizce değişmesin; yeniden seçilemez.
+ */
+export function interestTypeOptions(katalog: InterestTypeCatalog | null, currency: string, secili?: string | null): InterestTypeOption[] {
+  const secenekler: InterestTypeOption[] = (katalog?.turler ?? [])
+    .filter((tur) => tur.destekleniyor && tur.paraBirimleri.includes(currency || "TRY"))
+    .map((tur) => ({ value: tur.formKodu, label: tur.ad }));
+  if (secili && secili !== "YOK" && !secenekler.some((s) => s.value === secili)) {
+    const tur = katalog?.turler.find((t) => t.formKodu === secili);
+    const ad = tur?.ad ?? INTEREST_TYPE_LABELS[secili as InterestTypeCode] ?? secili;
+    const ek = !katalog ? "" : tur?.destekleniyor ? ` (${currency} alacağına uygulanmaz)` : " (hesaplanmıyor)";
+    secenekler.unshift({ value: secili, label: `${ad}${ek}`, disabled: Boolean(katalog) });
+  }
+  return secenekler;
+}

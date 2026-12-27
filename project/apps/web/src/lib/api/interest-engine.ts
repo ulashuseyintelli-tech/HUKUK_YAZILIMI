@@ -96,7 +96,7 @@ export interface InterestPreviewResponse {
     warnings?: Array<{ code: string; severity: 'info' | 'warn'; message: string }>;
   };
   error?: {
-    code: 'RATE_NOT_FOUND' | 'SERVICE_UNAVAILABLE' | 'INVALID_INPUT' | 'INVALID_DATE_RANGE' | 'FIXED_RATE_REQUIRED';
+    code: 'RATE_NOT_FOUND' | 'SERVICE_UNAVAILABLE' | 'INVALID_INPUT' | 'INVALID_DATE_RANGE' | 'FIXED_RATE_REQUIRED' | 'UNSUPPORTED_INTEREST_TYPE';
     message: string;
   };
   cached: boolean;

@@ -8,6 +8,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { ProfessionalClaimItemForm } from "../ProfessionalClaimItemForm";
 import { apiClient } from "@/lib/api/client";
 import { api } from "@/lib/api";
+import { faizTuruKatalogu } from "@/test-utils/faiz-turu-katalogu";
 
 vi.mock("@/lib/api/client", () => ({ apiClient: { get: vi.fn(), post: vi.fn() } }));
 vi.mock("@/lib/api", () => ({
@@ -28,6 +29,7 @@ let faizYaniti: (body: any) => unknown;
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.getToken).mockReturnValue("jeton");
+  vi.mocked(apiClient.get).mockResolvedValue({ data: faizTuruKatalogu } as any);
   faizYaniti = (body) => ({ success: true, cached: false, data: { estimatedInterest: 500, currentRate: 31, days: 61, interestType: body.interestType } });
   vi.mocked(apiClient.post).mockImplementation((async (url: string, body: any) => url === "/fee-engine/preview"
     ? { data: { success: true, cached: false, data: { estimatedFees: 1431.1, estimatedAttorneyFee: 11000, tariffYear: 2026, breakdown: { basvurmaHarci: 738.5, vekaletHarci: 105, pesinHarc: 120, dosyaGideri: 50, tebligatGideri: 252, vekaletPulu: 165.6 } } } }
@@ -62,6 +64,46 @@ const satir = (container: HTMLElement, basi: string) =>
     .find(([etiket]) => etiket?.startsWith(basi))?.[1];
 
 const faizIstekleri = () => vi.mocked(apiClient.post).mock.calls.filter(([url]) => url === "/interest-engine/preview").map(([, body]) => body as any);
+
+describe("faiz türü seçenekleri ve dönem dökümü", () => {
+  const secenekler = () => Array.from((screen.getAllByRole("combobox") as HTMLSelectElement[]).find((s) => Array.from(s.options).some((o) => o.value === "AKDI"))!.options);
+
+  it("K-27: seçenekler sunucudaki listeden gelir; TTK 1530 seçilebilir, TL mevduat seçilemez ve nedeni yazılıdır", async () => {
+    await goster({ takipOncesiFaiz: "YASAL", takipSonrasiFaiz: "YASAL" });
+    await waitFor(() => expect(secenekler().map((o) => o.value)).toEqual(["YOK", "YASAL", "TICARI_DEGISEN", "TICARI_SABIT", "TTK_1530", "AKDI"]));
+    expect(screen.getByText(/Aidatta aylık %5 gecikme tazminatı/)).toBeTruthy();
+    expect(screen.getAllByText(/fesih gününde sabitlenir/).length).toBeGreaterThan(0);
+  });
+
+  it("dövizli kalemde TL oranlı türler sunulmaz; duran seçim başka türe dönmez ve uyarı yazılır", async () => {
+    await goster({ takipOncesiFaiz: "YASAL", takipSonrasiFaiz: "YASAL", currency: "USD" });
+    await waitFor(() => expect(secenekler().filter((o) => !o.disabled).map((o) => o.value)).toEqual(["YOK", "TICARI_SABIT", "AKDI"]));
+    expect(secenekler().find((o) => o.value === "YASAL")?.disabled).toBe(true);
+    expect(screen.getByTestId("faiz-turu-uyarisi").textContent).toContain("USD alacağına uygulanmaz");
+  });
+
+  it("K-19: TTK 1530 seçilince kapsam uyarısı görünür", async () => {
+    await goster({ takipOncesiFaiz: "TTK_1530", takipSonrasiFaiz: "TTK_1530" });
+    expect((await screen.findByTestId("faiz-turu-uyarisi")).textContent).toContain("yalnız mal tedarikine");
+    expect(faizIstekleri()[0].interestType).toBe("TTK_1530");
+  });
+
+  it("liste alınamazsa boş liste gibi davranmaz: neden ve yeniden deneme görünür", async () => {
+    vi.mocked(apiClient.get).mockRejectedValueOnce(new Error("ağ"));
+    await goster({ takipOncesiFaiz: "YASAL", takipSonrasiFaiz: "YASAL" });
+    fireEvent.click(await screen.findByRole("button", { name: "Yeniden dene" }));
+    await waitFor(() => expect(secenekler().length).toBe(6));
+  });
+
+  it("K-44: dönemler gün, oran, matrah, tutar ve kaynakla listelenir", async () => {
+    faizYaniti = (body) => ({ success: true, cached: false, data: { estimatedInterest: 500, currentRate: 31, days: 61, interestType: body.interestType,
+      segments: [{ startDate: body.startDate, endDate: body.endDate, days: 61, annualRatePct: 31, principal: 10000, interest: 500, rateId: "r1", rateSource: "RG 33326" }] } });
+    await goster({ takipOncesiFaiz: "YASAL", takipSonrasiFaiz: "YASAL" });
+    fireEvent.click(await screen.findByRole("button", { name: /Faiz dökümü/ }));
+    const satirlar = screen.getAllByRole("row").map((r) => r.textContent);
+    expect(satirlar).toContain("01.08.2026 - 01.10.202661%31,0010.000,00 ₺500,00 ₺RG 33326");
+  });
+});
 
 describe("taslak belgenin faiz bilgisi", () => {
   it.each([

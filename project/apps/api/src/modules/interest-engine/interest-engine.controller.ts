@@ -6,6 +6,7 @@
  * GET /interest-engine/trace/:id
  */
 
+import { INTEREST_TYPE_CATALOG, UNSUPPORTED_INTEREST_CLAIMS, type InterestTypeCatalogItem, type UnsupportedInterestClaim } from './supported-types/interest-type-catalog';
 import {
   Controller,
   Post,
@@ -68,7 +69,7 @@ export interface PreviewResponseDto {
     ruleVersion?: string;
   };
   error?: {
-    code: 'RATE_NOT_FOUND' | 'SERVICE_UNAVAILABLE' | 'INVALID_INPUT' | 'INVALID_DATE_RANGE' | 'FIXED_RATE_REQUIRED';
+    code: 'RATE_NOT_FOUND' | 'SERVICE_UNAVAILABLE' | 'INVALID_INPUT' | 'INVALID_DATE_RANGE' | 'FIXED_RATE_REQUIRED' | 'UNSUPPORTED_INTEREST_TYPE';
     message: string;
   };
   cached: boolean;
@@ -151,6 +152,16 @@ export class InterestEngineController {
     const date = asOfDate ?? turkeyToday();
     const balance = await this.caseBalance.computeCaseBalance(tenantId, caseId, date);
     return toCaseBalanceDisplay({ tenantId, caseId, balance });
+  }
+
+  /**
+   * GET /interest-engine/types — formların faiz türü seçenekleri ve hesaplanmayan türlerin nedenleri (K-19, K-27).
+   * Sabit liste; kiracı verisi içermez.
+   */
+  @Get('types')
+  @UseGuards(JwtAuthGuard)
+  getTypes(): { turler: readonly InterestTypeCatalogItem[]; hesaplanmayanlar: readonly UnsupportedInterestClaim[] } {
+    return { turler: INTEREST_TYPE_CATALOG, hesaplanmayanlar: UNSUPPORTED_INTEREST_CLAIMS };
   }
 
   /**

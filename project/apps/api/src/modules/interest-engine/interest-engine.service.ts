@@ -14,6 +14,7 @@
  * 8. Write audit record
  */
 
+import { unsupportedInterestReason } from './supported-types/interest-type-catalog';
 import { Injectable, Optional } from '@nestjs/common';
 import {
   CalculationRequest,
@@ -779,6 +780,10 @@ export class InterestEngineService {
         },
       };
     }
+
+    // Desteklenmeyen tür hesaplanmaz; neden, form seçenekleriyle aynı listeden gelir (K-19)
+    const unsupported = unsupportedInterestReason(interestType);
+    if (unsupported) return { success: false, error: { code: 'UNSUPPORTED_INTEREST_TYPE', message: unsupported } };
 
     if (!requiresFixedRate(interestType) && !(Object.values(InterestTypeCode) as string[]).includes(interestType)) {
       return { success: false, error: { code: 'RATE_NOT_FOUND', message: `Faiz türü tanınmıyor: ${interestType}` } };

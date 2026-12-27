@@ -771,6 +771,7 @@ src/modules/interest-engine/__tests__/interest-engine.pr4-interest-base.spec.ts
 src/modules/interest-engine/__tests__/interest-engine.pr5-enforcement-date.spec.ts
 src/modules/interest-engine/__tests__/interest-engine.property.spec.ts
 src/modules/interest-engine/__tests__/interest-preview-periods.spec.ts
+src/modules/interest-engine/supported-types/__tests__/interest-type-catalog.spec.ts
 src/modules/interest-engine/__tests__/kvkk-audit.spec.ts
 src/modules/interest-engine/__tests__/mese-comparison.spec.ts
 src/modules/interest-engine/__tests__/operational.spec.ts

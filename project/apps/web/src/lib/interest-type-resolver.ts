@@ -26,7 +26,12 @@ export type InterestTypeCode =
   | 'TICARI_SABIT'
   | 'AKDI'
   | 'BANKA_TL'
-  | 'KAMU_BANKA_TL';
+  | 'KAMU_BANKA_TL'
+  | 'TTK_1530'
+  | 'MEVDUAT_USD_BANKALARCA'
+  | 'MEVDUAT_EUR_BANKALARCA'
+  | 'MEVDUAT_USD_KAMU'
+  | 'MEVDUAT_EUR_KAMU';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // API INTEREST TYPE (Backend InterestTypeCode enum değerleri)
@@ -58,6 +63,11 @@ const UI_TO_API_MAP: Record<InterestTypeCode, ApiInterestTypeCode | null> = {
   'AKDI': 'CONTRACTUAL',
   'BANKA_TL': 'MEVDUAT_TL_BANKALARCA',
   'KAMU_BANKA_TL': 'MEVDUAT_TL_KAMU',
+  'TTK_1530': 'TTK_1530',
+  'MEVDUAT_USD_BANKALARCA': 'MEVDUAT_USD_BANKALARCA',
+  'MEVDUAT_EUR_BANKALARCA': 'MEVDUAT_EUR_BANKALARCA',
+  'MEVDUAT_USD_KAMU': 'MEVDUAT_USD_KAMU',
+  'MEVDUAT_EUR_KAMU': 'MEVDUAT_EUR_KAMU',
 };
 
 /**
@@ -141,14 +151,14 @@ const API_TO_UI_MAP: Record<ApiInterestTypeCode, InterestTypeCode> = {
   'LEGAL_3095': 'YASAL',
   'COMMERCIAL_AVANS_3095_2_2': 'TICARI_DEGISEN',
   'COMMERCIAL_FIXED': 'TICARI_SABIT',
-  'TTK_1530': 'TICARI_DEGISEN', // TTK 1530 de ticari değişen olarak göster
+  'TTK_1530': 'TTK_1530',
   'CONTRACTUAL': 'AKDI',
   'MEVDUAT_TL_BANKALARCA': 'BANKA_TL',
-  'MEVDUAT_USD_BANKALARCA': 'BANKA_TL',
-  'MEVDUAT_EUR_BANKALARCA': 'BANKA_TL',
+  'MEVDUAT_USD_BANKALARCA': 'MEVDUAT_USD_BANKALARCA',
+  'MEVDUAT_EUR_BANKALARCA': 'MEVDUAT_EUR_BANKALARCA',
   'MEVDUAT_TL_KAMU': 'KAMU_BANKA_TL',
-  'MEVDUAT_USD_KAMU': 'KAMU_BANKA_TL',
-  'MEVDUAT_EUR_KAMU': 'KAMU_BANKA_TL',
+  'MEVDUAT_USD_KAMU': 'MEVDUAT_USD_KAMU',
+  'MEVDUAT_EUR_KAMU': 'MEVDUAT_EUR_KAMU',
 };
 
 export function isApiInterestTypeCode(value: string): value is ApiInterestTypeCode {
@@ -434,6 +444,11 @@ export const INTEREST_TYPE_LABELS: Record<InterestTypeCode, string> = {
   AKDI: 'Akdi Faiz (Sözleşme)',
   BANKA_TL: 'Mevduat Faizi TL',
   KAMU_BANKA_TL: 'Kamu Bankası Mevduat',
+  TTK_1530: 'TTK 1530 Geç Ödeme Faizi',
+  MEVDUAT_USD_BANKALARCA: 'Mevduat Faizi USD (Bankalar)',
+  MEVDUAT_EUR_BANKALARCA: 'Mevduat Faizi EUR (Bankalar)',
+  MEVDUAT_USD_KAMU: 'Mevduat Faizi USD (Devlet Bankaları)',
+  MEVDUAT_EUR_KAMU: 'Mevduat Faizi EUR (Devlet Bankaları)',
 };
 
 const API_INTEREST_TYPE_LABELS: Record<ApiInterestTypeCode, string> = {

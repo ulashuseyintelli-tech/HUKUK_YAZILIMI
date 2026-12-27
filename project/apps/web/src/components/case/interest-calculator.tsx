@@ -10,6 +10,7 @@
  * @see interest-engine/interest-engine.service.ts
  */
 
+import { useInterestTypeCatalog } from '@/lib/interest-type-catalog';
 import { useState } from 'react';
 import { Calculator, Calendar, TrendingUp, Download, RefreshCw, AlertCircle } from 'lucide-react';
 import { interestEngineApi, InterestTypeCode } from '@/lib/api/interest-engine';
@@ -44,6 +45,7 @@ export function InterestCalculator({ initialPrincipal = 0, initialDate }: Intere
   const [startDate, setStartDate] = useState(initialDate || '');
   const [endDate, setEndDate] = useState(new Date().toISOString().split('T')[0]);
   const [interestType, setInterestType] = useState(InterestTypeCode.LEGAL_3095);
+  const { katalog } = useInterestTypeCatalog();
   const [customRate, setCustomRate] = useState<number | null>(null);
   const [shown, setShown] = useState<ShownResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -180,8 +182,9 @@ export function InterestCalculator({ initialPrincipal = 0, initialDate }: Intere
               onChange={(e) => setInterestType(e.target.value as InterestTypeCode)}
               className="w-full border rounded-lg px-3 py-2"
             >
-              <option value="LEGAL_3095">Yasal Faiz (3095)</option>
-              <option value="COMMERCIAL_AVANS_3095_2_2">Ticari Faiz (Avans)</option>
+              {(katalog?.turler ?? []).filter((t) => t.destekleniyor && !t.oranKullanicidan).map((t) => (
+                <option key={t.kod} value={t.kod}>{t.ad}</option>
+              ))}
             </select>
           </div>
         </div>
