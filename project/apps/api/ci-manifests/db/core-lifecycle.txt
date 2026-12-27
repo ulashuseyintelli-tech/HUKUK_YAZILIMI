@@ -599,6 +599,7 @@ src/modules/case/__tests__/case-opening-claim-requests.http.db-gated.integration
 src/modules/case/__tests__/case-lawyer-candidates.http.db-gated.integration.spec.ts
 # Vekalet ucreti hukuki kaynagi (owner K1 13.11.2026): PUT /claim-items yuksek etkili -> K4 onay, yalniz ATTORNEY_FEE (400 + DB CHECK), kiraci siniri; tarihsel aktarimda acik deger tasinir, bos deger NULL, dokum ILAM / BILINMIYOR - gercek HTTP + disposable PostgreSQL.
 src/modules/claim-item/__tests__/claim-item-attorney-fee-basis.http.db-gated.integration.spec.ts
+src/modules/claim-item/__tests__/claim-item-fee-day.http.db-gated.integration.spec.ts
 src/modules/claim-item/__tests__/claim-item-rate-schedule.http.db-gated.integration.spec.ts
 src/modules/case/__tests__/case-historical-import-attorney-fee-basis.http.db-gated.integration.spec.ts
 # Anaparasiz dosya (owner 13.11.2026 GO-COMPLETE): yalniz ilam vekalet ucreti + yargilama gideri - kanonik gorunum kalem tutarlari, faiz / anapara null, nihai toplam yok; hesap ozetinde aciklayici dokum; anaparali dosya degismez - gercek HTTP + disposable PostgreSQL.

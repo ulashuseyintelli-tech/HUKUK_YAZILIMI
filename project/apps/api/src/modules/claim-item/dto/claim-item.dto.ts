@@ -292,6 +292,15 @@ export class UpdateClaimItemDto {
   @Type(() => PaymentConversionDto)
   paymentConversions?: PaymentConversionDto[];
 
+  // Masraf / yan alacağın borca girdiği gün ve dayanağı; ikisi birlikte gönderilir (kural: claim-item-fee-day.ts).
+  @IsOptional()
+  @IsDateString({ strict: true })
+  issueDate?: string;
+
+  @IsOptional()
+  @IsString()
+  issueDateSource?: string;
+
   @IsOptional()
   @IsString()
   noInterestReason?: string;

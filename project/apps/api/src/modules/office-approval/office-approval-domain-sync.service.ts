@@ -8,6 +8,7 @@ import {
 } from '@prisma/client';
 import { buildCanonicalWriteEnvelopeV1 } from '../../common/canonical-write-envelope';
 import { assertStoredCaseClaimCurrency } from '../claim-item/case-claim-currency-policy';
+import { issueDateSourceOf } from '../claim-item/claim-item-fee-day';
 import { AccountingJournalWriterService } from '../accounting-journal';
 import { DomainEventIngestService } from '../icrabot/domain-event-ingest';
 import {
@@ -981,7 +982,7 @@ export class OfficeApprovalDomainSyncService {
     }
     const data = intent.operation === 'DELETE'
       ? { status: 'CANCELLED' }
-      : this.buildClaimItemUpdateData(normalizedPatch as Record<string, unknown>);
+      : this.buildClaimItemUpdateData(normalizedPatch as Record<string, unknown>, current.metadata);
     const lifecycle = assertClaimItemLifecycleMutation(current.status, data);
     // Soru 41-A: tahsilat talep ile onay arasında iptal edilmiş olabilir; kilit altında yeniden bakılır.
     await assertCollectedStatusIsBacked(tx, current as ClaimItemLifecycleRecord, data as Record<string, unknown>);
@@ -1211,7 +1212,7 @@ export class OfficeApprovalDomainSyncService {
   }
 
   /** applyClaimItemUpdateOrDelete: runs the approved ClaimItem update in the decision transaction. */
-  private buildClaimItemUpdateData(patch: Record<string, unknown>): Record<string, unknown> {
+  private buildClaimItemUpdateData(patch: Record<string, unknown>, currentMetadata: unknown): Record<string, unknown> {
     const data: Record<string, unknown> = {};
     if (patch.itemType) data.itemType = patch.itemType;
     if (patch.amount !== undefined) Object.assign(data, claimItemNormalUpdateAmounts(patch.amount));
@@ -1235,6 +1236,10 @@ export class OfficeApprovalDomainSyncService {
     if (Object.prototype.hasOwnProperty.call(patch, 'attorneyFeeBasis')) data.attorneyFeeBasis = patch.attorneyFeeBasis ?? null;
     for (const field of ['interestRateSchedule', 'paymentConversions'] as const) {
       if (Object.prototype.hasOwnProperty.call(patch, field)) data[field] = patch[field] ?? Prisma.DbNull;
+    }
+    if (patch.issueDate && patch.issueDateSource) {
+      data.issueDate = new Date(String(patch.issueDate));
+      data.metadata = { ...((currentMetadata as object | null) ?? {}), issueDateSource: patch.issueDateSource };
     }
     if (patch.interestAccrualStatus === 'NO_INTEREST') {
       data.noInterestReason = patch.noInterestReason;
@@ -1279,6 +1284,8 @@ export class OfficeApprovalDomainSyncService {
       attorneyFeeBasis: item.attorneyFeeBasis ?? null,
       interestRateSchedule: item.interestRateSchedule ?? null,
       paymentConversions: item.paymentConversions ?? null,
+      issueDate: this.dateScalar(item.issueDate),
+      issueDateSource: issueDateSourceOf(item.metadata),
       noInterestReason: item.noInterestReason ?? null,
       noInterestConfirmedById: item.noInterestConfirmedById ?? null,
       noInterestConfirmedAt: this.dateScalar(item.noInterestConfirmedAt),

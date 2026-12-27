@@ -67,8 +67,9 @@ export function validateInterestAccrualState(
   const { interestAccrualStatus, interestType, interestStartDate, interestStartDateProvenance } = state;
 
   if (interestAccrualStatus === 'ACCRUES') {
-    if (!interestType) {
-      throw new BadRequestException('interestAccrualStatus=ACCRUES için interestType zorunludur.');
+    // Akdi, TTK 1530 ve mevduat türlerinin eski (üç değerli) karşılığı yoktur; tür kodu yeterlidir.
+    if (!interestType && !state.interestTypeCode) {
+      throw new BadRequestException('interestAccrualStatus=ACCRUES için faiz türü zorunludur.');
     }
     if (!interestStartDateProvenance) {
       throw new BadRequestException('interestAccrualStatus=ACCRUES için interestStartDateProvenance zorunludur.');

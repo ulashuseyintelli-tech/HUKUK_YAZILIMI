@@ -178,6 +178,21 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
     expect(after.paymentConversions).toEqual([{ ...conversion(own.id).paymentConversions[0], paymentDate: '2025-01-11', paymentAmount: 10_000 }]);
   });
 
+  it('ekrandan seçilen tahsilat, motorun tanıdığı defter kimliğiyle yazılır; aynı ödeme iki kimlikle iki kez yazılamaz', async () => {
+    const f = await fixture('kur-tahsilat');
+    const day = new Date('2025-01-11T09:00:00Z');
+    const collection = await prisma.collection.create({
+      data: { tenantId: f.tenantId, caseId: f.caseId, amount: 777.43, currency: 'TRY', type: 'CASH', channel: 'NAKIT', date: day, status: 'CONFIRMED', idempotencyKey: `test:${randomUUID()}` } as never,
+    });
+    const entry = await prisma.ledgerEntry.create({
+      data: { tenantId: f.tenantId, caseId: f.caseId, entryType: 'PAYMENT', status: 'CONFIRMED', amount: 777.43, currency: 'TRY', entryDate: day, collectionId: collection.id },
+    });
+    const line = (paymentId: string) => ({ paymentId, paymentCurrency: 'TRY', rateDate: '2025-01-11', rate: 40, sourceReference: 'Sentetik kur bülteni' });
+    expect((await put(f, { paymentConversions: [line(collection.id), line(entry.id)] })).status).toBe(400);
+    const { after } = await approve(f, { paymentConversions: [line(collection.id)] });
+    expect(after.paymentConversions).toEqual([expect.objectContaining({ paymentId: entry.id, paymentAmount: 777.43 })]);
+  });
+
   it('çizelge yazılıyken para birimi değiştirilemez', async () => {
     const f = await fixture('para', { interestRateSchedule: [{ ...bankRow, currency: 'USD' }] });
     const res = await put(f, { currency: 'TRY' });

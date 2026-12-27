@@ -40,6 +40,7 @@ import {
 import { interestWriteData, normalizeInterestWriteIntent } from './interest-write-admission';
 import { ClaimRateRecordError, parseClaimRateSchedule, parsePaymentConversions } from '../interest-engine/calc-prep/claim-rate-records';
 import { turkeyCalendarDate } from '../../common/turkey-calendar';
+import { issueDateSourceOf, normalizeFeeDay } from './claim-item-fee-day';
 import { type ClaimItemWriteGateResult } from './claim-item-write-gate.service';
 import { ClaimItemWriterRouterService } from './claim-item-writer-router.service';
 import { buildCanonicalWriteEnvelopeV1 } from '../../common/canonical-write-envelope';
@@ -320,6 +321,7 @@ export class ClaimItemService {
     assertInvoiceClaimItemTypeTransitionAllowed(existing, dto.itemType);
     this.assertUpdateInvariants(existing, dto);
     await this.normalizeRateRecords(tenantId, existing, patch, database);
+    normalizeFeeDay(patch, patch.itemType ?? existing.itemType, turkeyCalendarDate(new Date()));
     await this.assertNoActiveLiabilitySelectionForLegacyPatch(tenantId, id, patch, database);
     const currentSnapshot = this.snapshotClaimItem(existing);
     const proposedPatch = this.omitServerDerivedInterestFields(
@@ -1346,9 +1348,12 @@ export class ClaimItemService {
             throw new ClaimRateRecordError(`Çevrilecek ${row.paymentCurrency} ödeme bu dosyada bulunamadı.`);
           }
           if (row.rateDate > payment.date) throw new ClaimRateRecordError('Kur günü ödeme gününden sonra olamaz.');
+          row.paymentId = payment.id;
           row.paymentDate = payment.date;
           row.paymentAmount = payment.amount;
         }
+        // Aynı ödeme bir satırda tahsilat, öbüründe defter kimliğiyle seçilmiş olabilir
+        if (new Set(rows.map((row) => row.paymentId)).size !== rows.length) throw new ClaimRateRecordError('Aynı ödeme için birden çok kur yazılmış.');
         patch.paymentConversions = rows.length > 0 ? rows : null;
       }
     } catch (error) {
@@ -1357,11 +1362,18 @@ export class ClaimItemService {
     }
   }
 
-  private async findCasePayment(db: any, tenantId: string, caseId: string, id: string): Promise<{ currency: string; date: string; amount: number } | null> {
-    const ledger = await db.ledgerEntry.findFirst({ where: { id, tenantId, caseId }, select: { currency: true, amount: true, entryDate: true, effectiveDate: true } });
+  /** Hesap motoru defter kaydı olan ödemeyi defter kimliğiyle tanır; ekrandan gelen tahsilat kimliği ona çevrilir. */
+  private async findCasePayment(db: any, tenantId: string, caseId: string, id: string): Promise<{ id: string; currency: string; date: string; amount: number } | null> {
+    const entries = await db.ledgerEntry.findMany({
+      where: { tenantId, caseId, OR: [{ id }, { collectionId: id, entryType: 'PAYMENT', status: 'CONFIRMED' }] },
+      select: { id: true, currency: true, amount: true, entryDate: true, effectiveDate: true },
+      take: 2,
+    });
+    if (entries.length > 1) throw new ClaimRateRecordError('Bu tahsilatın birden çok defter kaydı var; önce tahsilat kayıtlarını düzeltin.');
+    const ledger = entries[0];
     const row = ledger ?? (await db.collection.findFirst({ where: { id, tenantId, caseId, cancelledAt: null }, select: { currency: true, amount: true, date: true } }));
     if (!row) return null;
-    return { currency: row.currency, amount: Number(row.amount), date: turkeyCalendarDate(ledger ? (row.effectiveDate ?? row.entryDate) : row.date) };
+    return { id: ledger?.id ?? id, currency: row.currency, amount: Number(row.amount), date: turkeyCalendarDate(ledger ? (row.effectiveDate ?? row.entryDate) : row.date) };
   }
 
   private assertUpdateInvariants(existing: any, dto: Partial<UpdateClaimItemDto>): void {
@@ -1467,6 +1479,8 @@ export class ClaimItemService {
       attorneyFeeBasis: item.attorneyFeeBasis ?? null,
       interestRateSchedule: item.interestRateSchedule ?? null,
       paymentConversions: item.paymentConversions ?? null,
+      issueDate: this.toSnapshotDate(item.issueDate),
+      issueDateSource: issueDateSourceOf(item.metadata),
       noInterestReason: item.noInterestReason ?? null,
       noInterestConfirmedById: item.noInterestConfirmedById ?? null,
       noInterestConfirmedAt: this.toSnapshotDate(item.noInterestConfirmedAt),
