@@ -766,6 +766,7 @@ src/modules/debtor/__tests__/debtor-update-duplicate-guard.spec.ts
 src/modules/debtor/debtor.service.risk-very-high-mapping.spec.ts
 src/modules/document/__tests__/document-passive-policy.spec.ts
 src/modules/greeting/__tests__/greeting-schedule.spec.ts
+src/modules/greeting/__tests__/business-calendar-boundary.static.spec.ts
 src/modules/greeting/__tests__/business-calendar.spec.ts
 src/modules/greeting/__tests__/default-special-days.spec.ts
 src/modules/greeting/__tests__/turkey-business-days.spec.ts

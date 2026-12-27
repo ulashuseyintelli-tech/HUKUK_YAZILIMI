@@ -35,7 +35,7 @@ it('R06 / S28: takvim eksikse uyarı yine görünür ve eksik yıl yazılır; ya
   const box = await screen.findByTestId('overdue-review-alerts');
   expect(box).toHaveTextContent('Sentetik kontrol');
   expect(box).toHaveTextContent('Tatil takvimi eksik: 2026, 2027');
-  expect(box).toHaveTextContent('yarım gün');
+  expect(box).toHaveTextContent('arife ya da 28 Ekim var; yarım iş günü sayıldı');
   meta({ calendarMissingYears: [2026], calendarUnreadable: true });
   nav.path = '/tasks';
   view.rerender(<DashboardLayout>içerik</DashboardLayout>);

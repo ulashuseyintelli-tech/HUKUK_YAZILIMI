@@ -414,6 +414,7 @@ export class TaskService {
    * zamanlayıcının ya da genel görev yükseltme ayarının açık olması gerekmez. Zamanlayıcının bu bekleyiş için yazdığı olay
    * varsa uyarı takvim sonradan değişse de durur. Kendi ayarı `TASK_REVIEW_OVERDUE_ALERT_ENABLED`; yalnız "false" kapatır.
    * Takvim eksikse ya da okunamıyorsa uyarı yine çıkar; eksik yıl ve yarım gün yanıtta bildirilir.
+   * Arife yarım iş günüdür (owner kararı 27.12.2026, soru 32); kalan yarım yukarı yuvarlanır, uyarı erken çıkar.
    */
   async reviewAlerts(tenantId: string, actorUserId: string, now: Date = new Date()) {
     if (!isReviewOverdueAlertEnabled()) return { data: [], meta: { enabled: false, calendarMissingYears: [], calendarUnreadable: false, halfDay: false } };

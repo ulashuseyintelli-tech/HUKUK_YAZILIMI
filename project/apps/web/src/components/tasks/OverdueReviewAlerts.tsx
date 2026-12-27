@@ -16,7 +16,7 @@ function calendarNotes(meta: AlertMeta): string[] {
   else if (meta.calendarMissingYears?.length) {
     notes.push(`Tatil takvimi eksik: ${meta.calendarMissingYears.join(", ")} yılının dinî bayram günleri tam girilmemiş. Uyarı bayram yüzünden erken çıkmış olabilir.`);
   }
-  if (meta.halfDay) notes.push("Aralıkta yarım gün var; süre yarım gün iş günü sayılarak hesaplandı.");
+  if (meta.halfDay) notes.push("Aralıkta arife ya da 28 Ekim var; yarım iş günü sayıldı. Kalan yarım gün bir güne tamamlanır, bu yüzden uyarı erken çıkabilir.");
   return notes;
 }
 
