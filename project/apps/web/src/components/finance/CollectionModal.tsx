@@ -303,6 +303,8 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
 
     const confirmMessage = isPostedCollection
       ? "Bu tahsilat muhasebe/posting etkisi içeriyor; iptal sonrası manuel muhasebe takibi gerekebilir. Devam edilsin mi?"
+      : collection?.accountingDispositionHidden
+      ? "Müvekkil mali bilgisini görme izniniz olmadığı için bu tahsilatın dağıtım durumu gösterilmiyor; iptal sonrası manuel muhasebe takibi gerekebilir. Devam edilsin mi?"
       : "Bu tahsilatı iptal etmek istediğinize emin misiniz?";
 
     if (!confirm(confirmMessage)) return;
@@ -370,6 +372,9 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
             <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
               Bu tahsilat muhasebe/posting etkisi içeriyor; iptal sonrası manuel muhasebe takibi gerekebilir.
             </div>
+          )}
+          {collection?.accountingDispositionHidden && !isCancelledCollection && (
+            <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">Müvekkil mali bilgisini görme izniniz olmadığı için bu tahsilatın dağıtım durumu gösterilmiyor; iptal sonrası manuel muhasebe takibi gerekebilir.</div>
           )}
           <div>
             <label className="block text-xs font-medium text-gray-700 mb-1">Tür *</label>

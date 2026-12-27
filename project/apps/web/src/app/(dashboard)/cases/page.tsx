@@ -58,6 +58,8 @@ interface CaseItem {
   lastCollectionDate?: string;
   // Masraf talebi alanları
   expenseRequestStatus?: string;
+  /** `null`: dosyanın masrafı var ya da olabilir, ama kişinin görme izni yok. */
+  expenseTotals?: unknown[] | null;
   latestExpenseRequest?: {
     id: string;
     status: string;
@@ -2128,6 +2130,13 @@ export default function CasesPage() {
       {expenseBuckets.failed && (
         <p data-testid="expense-buckets-fallback-notice" className="mb-3 text-xs text-amber-700">
           Masraf talepleri okunamadı; masraf süzgeçleri ve sayaçları dosyanın yalnız son talebine göre hesaplandı, vadeye bakılmadı.
+        </p>
+      )}
+
+      {/* Soru 17: gizli masraf "masraf talebi yok" gibi okunmasın. */}
+      {cases.some((c) => c.expenseTotals === null) && (
+        <p data-testid="expense-hidden-notice" className="mb-3 text-xs text-amber-700">
+          Bazı dosyaların masraf bilgisi, görme izniniz olmadığı için gösterilmiyor; bu dosyalar masraf süzgeçlerine ve sayaçlarına eksik yansır.
         </p>
       )}
 

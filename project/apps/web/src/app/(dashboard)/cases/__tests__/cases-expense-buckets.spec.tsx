@@ -96,6 +96,16 @@ describe('masraf sayaçları dosyanın bütün taleplerinden hesaplanır', () =>
   });
 });
 
+describe('Soru 17 — görme izni olmayan dosyanın masrafı "yok" gibi okunmaz', () => {
+  it.each([[null, true], [[], false]])('expenseTotals %j → uyarı %s', async (expenseTotals, shown) => {
+    applyDefaults(() => Promise.resolve({ data: BUCKETS }));
+    mocked.getCases.mockResolvedValue({ data: [{ ...aCase('A'), expenseTotals }], meta: { total: 1, totalPages: 1 } });
+    render(<CasesPage />);
+    await screen.findByText('SENT-A/1');
+    expect(screen.queryByTestId('expense-hidden-notice') !== null).toBe(shown);
+  });
+});
+
 describe('masraf çipi listeyi aynı kuralla süzer', () => {
   it('"Masraf Süresi Geçti": A ve B kalır; çip kaldırılınca liste geri gelir', async () => {
     applyDefaults(() => Promise.resolve({ data: BUCKETS }));

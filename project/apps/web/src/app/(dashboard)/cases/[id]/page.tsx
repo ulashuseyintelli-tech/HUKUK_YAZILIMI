@@ -1524,6 +1524,8 @@ export default function CaseDetailPage() {
 
     const confirmMessage = isPostedCollection(collection)
       ? "Bu tahsilat muhasebe/posting etkisi içeriyor; iptal sonrası manuel muhasebe takibi gerekebilir. Devam edilsin mi?"
+      : collection?.accountingDispositionHidden
+      ? "Müvekkil mali bilgisini görme izniniz olmadığı için bu tahsilatın dağıtım durumu gösterilmiyor; iptal sonrası manuel muhasebe takibi gerekebilir. Devam edilsin mi?"
       : "Bu tahsilatı iptal etmek istediğinize emin misiniz?";
 
     if (!confirm(confirmMessage)) return;

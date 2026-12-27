@@ -126,6 +126,8 @@ export interface ClientOperatingSnapshot {
 export type WorkScopeViewAllKey = "office.tasks.view_all" | "office.expenses.view_all" | "office.cases.view_all";
 /** Kişi kartından yönetilen bütün izinler: üç görünüm izni + dosyaya bağlı görev açma (owner kararı 27.12.2026, soru 5). */
 export type WorkScopeKey = WorkScopeViewAllKey | "office.case_tasks.create";
+/** Müvekkil bazında mali görme izni (owner kararı 27.12.2026, soru 17); anahtar müvekkil kimliğini taşır. */
+export type ClientFinanceKey = `office.client_finance.view:${string}`;
 export type WorkScopeResolution = "ALLOW" | "DENY" | "NONE";
 export interface WorkScopePermissionState {
   personType: "lawyer" | "staff";
@@ -133,6 +135,8 @@ export interface WorkScopePermissionState {
   /** Kişi kartına bağlı giriş hesabı var mı (yoksa izin verilemez: önce davet). */
   linked: boolean;
   permissions: Array<{ key: WorkScopeKey; effect: WorkScopeResolution; validUntil: string | null }>;
+  /** Mali bilgisi açılmış ya da açıkça kapatılmış müvekkiller; listede olmayan müvekkil kapalıdır. */
+  clientFinance: Array<{ clientId: string; clientName: string; effect: "ALLOW" | "DENY"; validUntil: string | null }>;
 }
 
 // F02 K-A1 B-1 (owner kararı 31.10.2026): kartsız hesabı kişi kartına bağlama (ADMIN; yeni kimlik mimarisi yok; e-posta yok).
@@ -529,15 +533,15 @@ class ApiClient {
     );
   }
 
-  async setWorkScopePermission(data: { personType: "lawyer" | "staff"; personId: string; key: WorkScopeKey; effect: "ALLOW" | "DENY"; validUntil?: string; reason?: string }) {
-    return this.request<{ key: WorkScopeKey; effect: "ALLOW" | "DENY"; validUntil: string | null; supersededCount: number }>(
+  async setWorkScopePermission(data: { personType: "lawyer" | "staff"; personId: string; key: WorkScopeKey | ClientFinanceKey; effect: "ALLOW" | "DENY"; validUntil?: string; reason?: string }) {
+    return this.request<{ key: WorkScopeKey | ClientFinanceKey; effect: "ALLOW" | "DENY"; validUntil: string | null; supersededCount: number }>(
       "/office/view-all-permissions",
       { method: "POST", body: JSON.stringify(data) }
     );
   }
 
-  async revokeWorkScopePermission(data: { personType: "lawyer" | "staff"; personId: string; key: WorkScopeKey; reason?: string }) {
-    return this.request<{ key: WorkScopeKey; revoked: number }>(
+  async revokeWorkScopePermission(data: { personType: "lawyer" | "staff"; personId: string; key: WorkScopeKey | ClientFinanceKey; reason?: string }) {
+    return this.request<{ key: WorkScopeKey | ClientFinanceKey; revoked: number }>(
       "/office/view-all-permissions/revoke",
       { method: "POST", body: JSON.stringify(data) }
     );

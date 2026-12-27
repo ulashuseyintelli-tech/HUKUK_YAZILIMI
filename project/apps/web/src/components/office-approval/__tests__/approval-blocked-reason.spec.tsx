@@ -109,6 +109,15 @@ describe('tek ve iki kişilik büro — masraf e-postası ve mali kapanış (K-E
     expect(solution).toContain('"Masraflar"');
   });
 
+  it('Soru 17 — müvekkil mali bilgisini gören onaycı yoksa neden ve çözüm yazar; çözümdeki bölüm gerçek ekran adıdır', () => {
+    const { title, reason, solution } = APPROVAL_BLOCKED_TEXT.NO_APPROVER_WITH_CLIENT_FINANCE_ACCESS;
+    render(<ApproverAvailability request={blocked('NO_APPROVER_WITH_CLIENT_FINANCE_ACCESS', { independentApproverCount: 0, canCancel: true })} />);
+    for (const text of [title, reason, solution]) expect(screen.getByText(text)).toBeInTheDocument();
+    const section = readFileSync(resolvePath(__dirname, '../../settings/client-finance-permissions.tsx'), 'utf8');
+    expect(section).toContain('>Müvekkil Mali Bilgileri</div>');
+    expect(solution).toContain('"Müvekkil Mali Bilgileri"');
+  });
+
   it('Y-8 — talebin dosyası bulunamıyorsa: talep sahibi geri çekmesi gerektiğini görür; onaycı ekleme ya da izin önerilmez', () => {
     const { reason, solution } = APPROVAL_BLOCKED_TEXT.APPROVAL_CASE_NOT_FOUND;
     render(<ApproverAvailability request={blocked('APPROVAL_CASE_NOT_FOUND', { canCancel: true })} />);

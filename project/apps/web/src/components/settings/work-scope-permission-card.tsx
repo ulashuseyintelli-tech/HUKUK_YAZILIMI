@@ -10,11 +10,13 @@
 // F02 P3-D1 (owner 07.11.2026): AYRI üçüncü anahtar office.cases.view_all (dosya listesi + detayı). Varsayılan dosya görünümü =
 // Dosya Sorumlusu olduğu ∪ oluşturduğu ∪ görevli olduğu (CaseLawyer / CaseStaff görüntüleme) dosyalar; DENY varsayılanı kaldırmaz.
 // Owner kararı 27.12.2026, soru 5: ayrı bölümde office.case_tasks.create (dosyaya bağlı görev AÇMA). Görünüm izni değildir;
-// varsayılanı "izin yok"tur ve yönetici dahil herkes için kişi kişi verilir. Kısıtlı kurulumda sunucu yalnız bu anahtarı yazar.
+// varsayılanı "izin yok"tur ve yönetici dahil herkes için kişi kişi verilir. Kısıtlı kurulumda sunucu büro geneli görünüm izinlerini yazmaz.
+// Soru 17: müvekkil bazında mali görme izni ayrı bölümdedir (client-finance-permissions.tsx).
 
 import { useCallback, useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
+import { ClientFinancePermissions } from "./client-finance-permissions";
 import { api, type WorkScopePermissionState, type WorkScopeResolution, type WorkScopeKey } from "@/lib/api";
 
 const KEYS: Array<{ key: WorkScopeKey; label: string; hint: string }> = [
@@ -154,6 +156,9 @@ export function WorkScopePermissionCard({
           );
         })}
       </div>
+      {state && (
+        <ClientFinancePermissions personType={personType} personId={personId} rows={state.clientFinance ?? []} disabled={loading || !!disabledReason} onChanged={load} />
+      )}
     </div>
   );
 }

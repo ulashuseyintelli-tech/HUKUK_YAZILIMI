@@ -68,7 +68,8 @@ export interface OfficeApprovalDisplayContext {
 /** DETAIL — backend toDetailDtoForViewer ile birebir. savedIntent bazı durumlarda sunucu tarafında maskelenmiş olabilir. */
 export interface OfficeApprovalDetail extends OfficeApprovalSummary {
   savedIntent: unknown;
-  payloadHash: string;
+  /** Mali içerik kişiye kapalıysa null (özet, bilinen alanlarla tutarı deneyerek buldururdu). */
+  payloadHash: string | null;
   replacementSavedIntent: unknown | null;
   replacementPayloadHash: string | null;
   decisionNote: string | null;
