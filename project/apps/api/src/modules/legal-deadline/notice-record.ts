@@ -4,6 +4,7 @@ import type { Prisma, ServiceCompletionMode } from "@prisma/client";
  * `Tebligat.metadata.service`: tebliğin kendi sütunu olmayan bilgileri (owner kararı 27.12.2026, soru 57 ve 71). Başka anahtarlara dokunulmaz.
  * - `tk20`: TK 20'nin nasıl ve hangi gün tamamlandığı,
  * - `irregular`: usulsüz tebliğ (TK 32); muhatabın beyan ettiği öğrenme günü, beyan yoksa null,
+ * - `electronicResults`: görevli avukatın yazdığı elektronik tebligat sonuçları (soru 26/A); günü, dayanak belgesi, gerekçesi. Üstüne yazılmaz,
  * - `corrections`: tarih düzeltmelerinin eski ve yeni değerleri, gerekçesi, yapanı ve zamanı.
  */
 export interface NoticeCorrection {
@@ -13,9 +14,18 @@ export interface NoticeCorrection {
   from: Record<string, string | null>;
   to: Record<string, string | null>;
 }
+export interface ElectronicResult {
+  at: string;
+  by: string;
+  outcome: "DELIVERED" | "NOT_DELIVERED";
+  day: string;
+  evidence: string;
+  reason: string;
+}
 export interface NoticeRecord {
   tk20?: { mode: Extract<ServiceCompletionMode, "NOTICE_POSTED" | "DELIVERED_TO_AUTHORIZED_PERSON">; day: string; basis?: string | null };
   irregular?: { declaredDay: string | null };
+  electronicResults?: ElectronicResult[];
   corrections?: NoticeCorrection[];
 }
 

@@ -164,13 +164,15 @@ describeDb("R06g — evrakta tebliğ tarihi düzeltmesi (soru 71)", () => {
 
   it("elektronik tebligat: ulaşma günü evrakta girilir, sonra düzeltilir; tebliğ günü beşinci günün sonudur", async () => {
     const t = await world();
+    await t.assignLawyer();
+    const evidence = "UETS teslim kaydı SENTETIK-1"; // elektronik sonuç belge ve gerekçeyle yazılır (soru 26/A)
     const id = await t.send({ channel: "UETS" });
-    const first = await t.correct(id, { deliveredDate: "2026-09-01" });
+    const first = await t.correct(id, { deliveredDate: "2026-09-01", evidence, reason });
     expect([first.status, first.body.serviceTerm]).toEqual([201, expect.objectContaining({ serviceDay: "2026-09-06", firstDay: "2026-09-07", lastDay: "2026-09-14", holidayNote: expect.stringContaining("resmî tatile")  })]);
     expect(await t.row(id)).toMatchObject({ status: "TESLIM_EDILDI", deliveredAt: utcDay("2026-09-01") });
     expect(await t.stored()).toMatchObject({ serviceStatus: "DELIVERED", deliveredAt: utcDay("2026-09-06") });
-    expect((await t.correct(id, { deliveredDate: "2026-09-02" })).status).toBe(400);
-    expect((await t.correct(id, { deliveredDate: "2026-09-02", reason })).body.serviceTerm).toMatchObject({ serviceDay: "2026-09-07" });
+    expect((await t.correct(id, { deliveredDate: "2026-09-02", evidence })).status).toBe(400);
+    expect((await t.correct(id, { deliveredDate: "2026-09-02", evidence, reason })).body.serviceTerm).toMatchObject({ serviceDay: "2026-09-07" });
     expect(isoDay((await t.stored()).deliveredAt)).toBe("2026-09-07");
   });
 

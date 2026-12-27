@@ -107,9 +107,9 @@ describe.each(PANELS)("posta sonucu formu — %s (soru 57)", (_label, open) => {
     expect(save.mock.calls[0][1]).not.toHaveProperty("tk21Type");
   });
 
-  it.each(["UETS", "KEP", "ILANEN"])("%s tebligatta posta sonucu sorulmaz, tebliğ günü girilir", async (channel) => {
+  it.each(["UETS", "KEP", "ILANEN"])("%s tebligatta posta sonucu sorulmaz, sonucu ya da günü evrakta girilir", async (channel) => {
     open(row({ channel }));
-    expect(await screen.findByRole("button", { name: /Tebliğ Gününü Gir/ })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: channel === "ILANEN" ? /Tebliğ Gününü Gir/ : /Elektronik Sonucu Gir/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /PTT Sonucu Gir/ })).toBeNull();
   });
 });
@@ -202,13 +202,59 @@ describe.each(PANELS)("tebliğ tarihini düzelt — %s (soru 71)", (_label, open
     await waitFor(() => expect(save).toHaveBeenCalledWith("t1", { irregular: true, declaredDate: "2026-12-18", reason: "Usulsüzlük şikâyeti" }));
   });
 
-  it("elektronik tebligatta ulaşma günü girilir, gerekçe istenmez ve beşinci gün kuralı yazar", async () => {
-    const save = await start(row({ channel: "UETS" }), /Tebliğ Gününü Gir/);
-    expect(screen.queryByLabelText(/^Gerekçe/)).toBeNull();
+  it("elektronik tebligatta ulaşma günü belge ve gerekçeyle girilir; gün önerilmez, beşinci gün kuralı ve kimin yazabileceği görünür (soru 26/A)", async () => {
+    const save = await start(row({ channel: "UETS", sentAt: day("2026-12-01") }), /Elektronik Sonucu Gir/);
+    expect(screen.getByLabelText(/^Elektronik adrese ulaştığı gün/)).toHaveValue("");
+    for (const label of [/^Elektronik adrese ulaştığı gün/, /^Dayanak belge/, /^Gerekçe/]) expect(screen.getByLabelText(label)).toBeRequired();
     expect(screen.getByText(/izleyen beşinci günün sonunda/)).toBeInTheDocument();
+    expect(screen.getByText(/yalnız dosyada görevli avukat/)).toBeInTheDocument();
     type(/^Elektronik adrese ulaştığı gün/, "2026-12-07");
+    type(/^Dayanak belge/, " Teslim kaydı 1 ");
+    type(/^Gerekçe/, "Teslim kaydı incelendi");
     submit();
-    await waitFor(() => expect(save).toHaveBeenCalledWith("t1", { deliveredDate: "2026-12-07" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith("t1", { deliveredDate: "2026-12-07", evidence: "Teslim kaydı 1", reason: "Teslim kaydı incelendi" }));
+  });
+
+  it("elektronik tebligat ulaşmadıysa sonuç günü yazılır, ulaşma günü gönderilmez; sonradan yeniden sonuç girilebilir (soru 26/A)", async () => {
+    const save = await start(row({ channel: "KEP" }), /Elektronik Sonucu Gir/);
+    type(/^Elektronik adrese ulaştığı gün/, "2026-12-07");
+    fireEvent.click(screen.getByLabelText(/^Ulaşmadı/));
+    expect(screen.queryByLabelText(/^Elektronik adrese ulaştığı gün/)).toBeNull();
+    expect(screen.getByText(/Tebliğ yapılmış sayılmaz/)).toBeInTheDocument();
+    type(/^Sonuç günü/, "2026-12-08");
+    type(/^Dayanak belge/, "Teslim kaydı 1");
+    type(/^Gerekçe/, "Adres kapalı");
+    submit();
+    await waitFor(() => expect(save).toHaveBeenCalledWith("t1", { notDeliveredDate: "2026-12-08", evidence: "Teslim kaydı 1", reason: "Adres kapalı" }));
+    cleanup();
+    await start(row({ channel: "KEP", status: "IADE_GELDI" }), /Elektronik Sonucu Gir/);
+  });
+
+  it("ulaşma günü düzeltilirken de belge istenir; ilanen tebligatın ilk girişinde istenmez", async () => {
+    const save = await start(row({ channel: "UETS", status: "TESLIM_EDILDI", deliveredAt: day("2026-12-07") }));
+    expect(screen.queryByLabelText(/^Ulaşmadı/)).toBeNull();
+    type(/^Elektronik adrese ulaştığı gün/, "2026-12-08");
+    type(/^Dayanak belge/, "Teslim kaydı 2");
+    type(/^Gerekçe/, "Kayıt yanlış okunmuş");
+    submit();
+    await waitFor(() => expect(save).toHaveBeenCalledWith("t1", { deliveredDate: "2026-12-08", evidence: "Teslim kaydı 2", reason: "Kayıt yanlış okunmuş" }));
+    cleanup();
+    const publish = await start(row({ channel: "ILANEN" }), /Tebliğ Gününü Gir/);
+    expect(screen.queryByLabelText(/^Dayanak belge|^Gerekçe/)).toBeNull();
+    type(/^İlan günü/, "2026-12-07");
+    submit();
+    await waitFor(() => expect(publish).toHaveBeenCalledWith("t1", { ilanDate: "2026-12-07" }));
+  });
+
+  it("yazılmış elektronik sonuçlar günü, belgesi ve gerekçesiyle evrakta görünür", async () => {
+    const result = (over: object) => ({ at: "2026-12-10T10:00:00.000Z", by: "u1", evidence: "Teslim kaydı 1", reason: "İncelendi", ...over });
+    open(row({
+      channel: "UETS", status: "IADE_GELDI",
+      metadata: { service: { electronicResults: [result({ outcome: "NOT_DELIVERED", day: "2026-12-08" })] } },
+    }));
+    const section = await screen.findByLabelText("Evrakın günleri");
+    expect(within(section).getByText(/Elektronik adrese ulaşmadı \(08\.12\.2026\)\. Belge: Teslim kaydı 1\. İncelendi/)).toBeInTheDocument();
+    expect(within(section).getByText(/Tebliğ yapılmış sayılmaz/)).toBeInTheDocument();
   });
 
   it("salt okunur dosyada ve tebliğ kaydı olmayan evrakta düğme yoktur", async () => {

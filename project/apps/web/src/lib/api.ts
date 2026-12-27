@@ -2217,7 +2217,7 @@ class ApiClient {
 
   /** Tebliğ gününü evrakın üzerinde düzeltir; elektronik ve ilanen tebligatta ilk günü yazar. Verilmeyen gün değişmez. */
   async correctServiceDate(id: string, data: CorrectServiceDateInput) {
-    return this.request<{ serviceTerm: ServiceTermDTO; cardFollowed: boolean; message: string }>(`/tebligat/${id}/service-date`, {
+    return this.request<{ serviceTerm: ServiceTermDTO | null; cardFollowed: boolean; message: string }>(`/tebligat/${id}/service-date`, {
       method: "POST",
       body: JSON.stringify(data),
     });
@@ -4425,6 +4425,8 @@ export type SubstituteRecipientBasis = 'ARTICLE_13' | 'ARTICLE_14' | 'ARTICLE_16
 /** Yalnız değişen günler gönderilir; tebliğ edilmiş evrakta gerekçe zorunludur. */
 export interface CorrectServiceDateInput {
   reason?: string;
+  evidence?: string;
+  notDeliveredDate?: string;
   deliveredDate?: string;
   muhtarlikDate?: string;
   ilanDate?: string;
@@ -4435,6 +4437,15 @@ export interface CorrectServiceDateInput {
   substituteRecipientBasis?: SubstituteRecipientBasis;
   irregular?: boolean;
   declaredDate?: string;
+}
+
+/** Görevli avukatın yazdığı elektronik tebligat sonucu (owner kararı 27.12.2026, soru 26/A). */
+export interface ElectronicResultDTO {
+  at: string;
+  outcome: "DELIVERED" | "NOT_DELIVERED";
+  day: string;
+  evidence: string;
+  reason: string;
 }
 
 /** Borçlu kartındaki tebliğ günü tebligat kaydındakinden farklı: metni sunucu yazar, ekran karşılaştırma yapmaz. */
@@ -4472,7 +4483,7 @@ export interface Tebligat {
   tebligSayilmaDate?: string;
   serviceTerm?: ServiceTermDTO;
   serviceDateCorrections?: ServiceDateCorrectionDTO[];
-  metadata?: { service?: { tk20?: { mode: Tk20CompletionMode; day: string; basis?: string | null }; irregular?: { declaredDay: string | null } } } | null;
+  metadata?: { service?: { tk20?: { mode: Tk20CompletionMode; day: string; basis?: string | null }; irregular?: { declaredDay: string | null }; electronicResults?: ElectronicResultDTO[] } } | null;
   nextAction?: TebligatNextAction;
   /** Posta sonucu kayıtlı "TK 21/2 uygulanamaz" kararıyla çelişiyor: sonuç incelenip yeniden girilir */
   tk21_2ReviewRequired?: boolean;

@@ -193,8 +193,9 @@ describeDb("FINAL R06g soru 26/A — muhatap kararı ve incelemenin kapatılmas�
       const electronic = (await t.create({ recipientHeirId: t.heirs[1].id, recipientReason: REASON, channel: "UETS" })).body;
       expect(electronic).toMatchObject({ status: "HAZIRLANDI", channel: "UETS" });
       await http.post(w.u.link, `/tebligat/${electronic.id}/send`, {});
-      const entered = await http.post(w.u.link, `/tebligat/${electronic.id}/service-date`, { deliveredDate: "2026-07-16" });
+      const entered = await http.post(w.u.link, `/tebligat/${electronic.id}/service-date`, { deliveredDate: "2026-07-16", evidence: "UETS teslim kaydı SENTETIK-1", reason: REASON });
       expect([entered.status, entered.body.cardFollowed]).toEqual([201, false]);
+      expect(await db.legalDeadlineSnapshot.count({ where: { sourceTebligatId: electronic.id, status: "ACTIVE" } })).toBe(1); // bu mirasçının kendi süresi
       expect((await t.listed(id)).serviceTerm).toMatchObject({ serviceDay: "2026-07-21" });
       const { serviceStatus, deliveredAt } = await t.card();
       expect([serviceStatus, deliveredAt]).toEqual([before.serviceStatus, null]);

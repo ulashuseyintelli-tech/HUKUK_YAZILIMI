@@ -254,11 +254,22 @@ export class RecordPttResultDto {
  * Yalnız evrakın kendi rejiminin günleri verilir, verilmeyen gün değişmez.
  */
 export class CorrectServiceDateDto {
-  /** Tebliğ edilmiş evrakta zorunlu; ilk girişte istenmez. */
+  /** Tebliğ edilmiş evrakta ve elektronik tebligatın her sonucunda zorunlu; ilanen tebligatın ilk girişinde istenmez. */
   @IsOptional()
   @IsString()
   @MaxLength(400)
   reason?: string;
+
+  /** Sonucun dayandığı belge (teslim kaydı, delil no); elektronik tebligatta gün yazılırken zorunlu (soru 26/A). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  evidence?: string;
+
+  /** Yalnız elektronik tebligat: evrak elektronik adrese ulaşmadı; sonuç kaydındaki gün. Tebliğ günü doğurmaz. */
+  @IsOptional()
+  @IsDateString()
+  notDeliveredDate?: string;
 
   /** Teslim günü; elektronik tebligatta elektronik adrese ulaştığı gün. */
   @IsOptional()

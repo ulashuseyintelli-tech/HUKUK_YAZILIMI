@@ -528,6 +528,8 @@ src/modules/tebligat/__tests__/tebligat-case-view-scope.http.db-gated.integratio
 src/modules/tebligat/__tests__/tebligat-case-write-scope.http.db-gated.integration.spec.ts
 # FINAL R04 ADR-3: kayitli "TK 21/2 uygulanamaz" karari varken rejim ve tarih yazilmaz, sonuc incelemeye duser - disposable PostgreSQL.
 src/modules/tebligat/__tests__/tk21-2-decision-r04.db-gated.integration.spec.ts
+# FINAL R06g soru 26/A, 57, 71: elektronik tebligat sonucu, elektronik ve ilanen teblig icin olgu ve kayitli sure - gercek HTTP + disposable PostgreSQL.
+src/modules/tebligat/__tests__/electronic-service-r06g.http.db-gated.integration.spec.ts
 # FINAL R06b S21 K7: muhtara birakilan sonucta olasi sure, sorumlu avukat gorevi ve sure tuketicisi - gercek HTTP + disposable PostgreSQL.
 src/modules/tebligat/__tests__/service-date-conflict-r06f.http.db-gated.integration.spec.ts
 src/modules/tebligat/__tests__/service-date-correction-r06g.http.db-gated.integration.spec.ts

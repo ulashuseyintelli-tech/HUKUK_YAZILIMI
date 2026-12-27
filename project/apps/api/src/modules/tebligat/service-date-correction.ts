@@ -1,6 +1,7 @@
 import { BadRequestException } from "@nestjs/common";
 import {
-  Prisma, type ServiceCompletionMode, type ServiceOccurrenceRegimeCode, type ServiceOccurrenceServiceDateRole, type SubstituteRecipientBasis, type Tebligat,
+  Prisma, type ServiceCompletionMode, type ServiceOccurrenceRegimeCode, type ServiceOccurrenceServiceDateRole, type ServiceOccurrenceType, type SubstituteRecipientBasis,
+  type Tebligat,
 } from "@prisma/client";
 import { calendarDay } from "../legal-deadline/execution-period";
 import { type NoticeRecord, noticeRecordOf, withNoticeRecord } from "../legal-deadline/notice-record";
@@ -105,8 +106,15 @@ export function correctedNotice(row: Tebligat, dto: CorrectServiceDateDto): { da
   return { data, record: { ...regular, tk20: { mode, day, basis } } };
 }
 
-/** Postayla çıkan, tebliğ edilmiş evrakın olgu kaydı alanları; hukuki rejim evrakta yazılı olandır, yeniden yorumlanmaz. */
-export function postalFactsOf(row: Tebligat): {
+/** Olgunun türü kanaldan gelir; borçlu geçmişi yalnız posta sonuçlarını kart satırlarıyla eşler. */
+export const occurrenceTypeOf = (channel: string): Exclude<ServiceOccurrenceType, "LEGACY_BASELINE"> =>
+  isElectronic(channel) ? "ELECTRONIC_DELIVERY_RESULT" : channel === "ILANEN" ? "MANUAL_ATTESTATION" : "POSTAL_DELIVERY_RESULT";
+
+/**
+ * Tebliğ edilmiş evrakın olgu kaydı alanları; hukuki rejim evrakta yazılı olandır, yeniden yorumlanmaz. Elektronik ve ilanen tebliğde olgunun
+ * günü ulaşma / ilan günüdür; tebliğ gününü ondan süre kuralı hesaplar (TK 7/a: izleyen beşinci gün, TK 31: yedi gün).
+ */
+export function serviceFactsOf(row: Tebligat): {
   sourceCode: string;
   occurredOn: Date;
   serviceDateRole?: ServiceOccurrenceServiceDateRole;
@@ -119,6 +127,12 @@ export function postalFactsOf(row: Tebligat): {
   if (irregular) {
     const day = irregular.declaredDay ? new Date(irregular.declaredDay) : regular;
     return day && { sourceCode: irregular.declaredDay ? TK_32_DECLARED : TK_32_UNDECLARED, occurredOn: day };
+  }
+  if (isElectronic(row.channel)) {
+    return row.deliveredAt && { sourceCode: "ELEKTRONIK_ADRESE_ULASTI", occurredOn: calendarDay(row.deliveredAt), serviceDateRole: "DIRECT_DELIVERY", serviceRegimeCode: "ELECTRONIC" };
+  }
+  if (row.channel === "ILANEN") {
+    return row.ilanDate && { sourceCode: "ILAN_YAPILDI", occurredOn: calendarDay(row.ilanDate), serviceDateRole: "PUBLICATION", serviceRegimeCode: "PUBLICATION" };
   }
   if (row.tk21Type === "TK_20") {
     return tk20
