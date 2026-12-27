@@ -3833,7 +3833,7 @@ export class CaseService {
             const locked = await lockCaseStatus(tx, tenantId, id);
             await assertNoPendingFinancialClose(tx, tenantId, id);
             // Soru 19-A: işlemiş faizi yazılmamış dosya bu eski alandan onaysız kapatılmaz.
-            await assertLegacyCloseAllowed(tx, this.canonicalCaseBalance, { tenantId, caseId: id, status: data.status, currentCaseStatus: locked.caseStatus });
+            await assertLegacyCloseAllowed(tx, this.canonicalCaseBalance, { tenantId, caseId: id, actorUserId: userId, status: data.status, currentCaseStatus: locked.caseStatus });
             return write(tx);
           }),
         )
@@ -4131,7 +4131,7 @@ export class CaseService {
 
     // Soru 19-A: arşive kaldırma da dosyayı kapalı sayar; işlemiş faizi yazılmamış dosya önce onaylı kapanıştan geçer.
     if (data.isArchived === true && !(existing as any).isArchived) {
-      await assertLegacyCloseAllowed(this.prisma, this.canonicalCaseBalance, { tenantId, caseId: id, status: "ARCHIVED", currentCaseStatus: String((existing as any).caseStatus) });
+      await assertLegacyCloseAllowed(this.prisma, this.canonicalCaseBalance, { tenantId, caseId: id, actorUserId: actor?.userId, status: "ARCHIVED", currentCaseStatus: String((existing as any).caseStatus) });
     }
 
     if (data.showToClient !== undefined) return this.withoutRiskScore(tenantId, actor?.userId, await this.patchClientVisibility(tenantId, id, data, actor?.userId));

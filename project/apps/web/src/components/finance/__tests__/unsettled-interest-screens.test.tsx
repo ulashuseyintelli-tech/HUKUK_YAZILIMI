@@ -63,4 +63,9 @@ describe("19-A: işlemiş faizi yazılmamış dosyanın ekranları", () => {
     const text = statusApprovalPendingMessage({ actionCode: "FINANCIAL_CASE_CLOSE", reasonCode: "CASE_CLOSE_INTEREST_UNSETTLED", message: "Dosyada işlemiş faiz yazılmamış." });
     expect(text).toBe("Statü değişmedi: değişiklik avukat onayına gönderildi. Dosyada işlemiş faiz yazılmamış.");
   });
+
+  it("mali izni eksik kişinin kapatma isteği: ekran sunucunun yansız nedenini yazar", () => {
+    const text = statusApprovalPendingMessage({ actionCode: "FINANCIAL_CASE_CLOSE", reasonCode: "CASE_CLOSE_FINANCE_SCOPE_REVIEW", message: "Kapanış avukat onayı ister." });
+    expect(text).toBe("Statü değişmedi: değişiklik avukat onayına gönderildi. Kapanış avukat onayı ister.");
+  });
 });

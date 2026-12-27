@@ -100,6 +100,16 @@ export async function isClientFinanceHidden(
   })) > 0;
 }
 
+/**
+ * Büronun BÜTÜN müvekkillerinin mali izni eksik mi? Sahibi yazılmamış mali kaydın (soru 14-A) varlığını yalnız bu izni tam olan görür.
+ * Hiçbir müvekkile izni olmayan kişi, büroda henüz müvekkilli dosya yokken de göremez sayılır (kapalı kural).
+ *
+ * <remarks>Çağrıldığı yerler: closeFinanceHidden (dosya kapanışı), assertPermanentDeleteAllowedFor (kalıcı silme).</remarks>
+ */
+export async function isOfficeFinanceHidden(db: Db | undefined, tenantId: string, userId: string | null | undefined): Promise<boolean> {
+  return (await financeClientIds(db, tenantId, userId))?.length === 0 || isClientFinanceHidden(db, tenantId, userId, { office: true });
+}
+
 const ASK = 'Bu izni büronun mali yetki sahibi kişi kartından müvekkil bazında verir.';
 /** Hangi müvekkilin eksik olduğu, kaç müvekkil olduğu ve tutar yazılmaz. */
 export const CLIENT_FINANCE_HIDDEN_NOTICE = `Mali bilgilerin tamamını görme izniniz olmadığı için gösterilmiyor. ${ASK}`;

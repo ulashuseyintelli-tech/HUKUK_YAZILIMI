@@ -33,7 +33,7 @@ import {
   FinancialCloseStatusRefusal,
   lockCaseStatus,
 } from '../../case-status/pending-financial-close';
-import { assertLegacyCloseAllowed, CASE_CLOSE_INTEREST_UNSETTLED, CASE_CLOSE_INTEREST_UNSETTLED_MESSAGE } from '../../case-status/case-close-interest-gate';
+import { assertLegacyCloseAllowed, CLOSE_REVIEW_MESSAGES, closeReviewReasonOf } from '../../case-status/case-close-interest-gate';
 import { CaseBalanceService } from '../../interest-engine/orchestration/case-balance.service';
 import { OutboxService, OutboxFailureMarkResult } from './outbox.service';
 import { isCaseVisibleInScope, OutboxScope, outboxRowInScope } from './outbox-scope';
@@ -868,8 +868,9 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
           this.prisma.$transaction(async (tx) => {
             const locked = await lockCaseStatus(tx, tenantId, caseId);
             await assertNoPendingFinancialClose(tx, tenantId, caseId);
-            // Soru 19-A: otomatik eylem de işlemiş faizi yazılmamış dosyayı kapatamaz; ret kalıcıdır.
-            await assertLegacyCloseAllowed(tx, this.caseBalance, { tenantId, caseId, status, currentCaseStatus: locked.caseStatus });
+            // Soru 19-A / 61-A: otomatik eylem dosyayı onaysız kapatamaz. Eylemin sonucu dosyayı gören herkese açık olduğundan mali durum
+            // okunmaz (aktör yok = göremez); ret her dosyada aynıdır ve kalıcıdır.
+            await assertLegacyCloseAllowed(tx, this.caseBalance, { tenantId, caseId, actorUserId: null, status, currentCaseStatus: locked.caseStatus });
             await tx.case.update({
               where: { id: caseId },
               data: {
@@ -893,9 +894,9 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
         if (error instanceof FinancialCloseStatusRefusal) {
           throw new NonRetryableOutboxError({ reasonCode: error.code, message: error.refusal, cause: error });
         }
-        const code = error instanceof ConflictException ? (error.getResponse() as { code?: string }).code : undefined;
-        if (code === CASE_CLOSE_INTEREST_UNSETTLED) {
-          throw new NonRetryableOutboxError({ reasonCode: code, message: CASE_CLOSE_INTEREST_UNSETTLED_MESSAGE, cause: error });
+        const code = closeReviewReasonOf(error instanceof ConflictException ? (error.getResponse() as { code?: string }).code : undefined);
+        if (code) {
+          throw new NonRetryableOutboxError({ reasonCode: code, message: CLOSE_REVIEW_MESSAGES[code], cause: error });
         }
         throw error;
       }

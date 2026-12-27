@@ -134,14 +134,97 @@ describeDb('19-A — işlemiş faizi yazılmamış dosya onaysız kapatılmaz', 
     expect([(await archive()).status, await archived()]).toEqual([200, true]);
   });
 
-  it('icrabot kapanış eylemi de reddedilir; ret kalıcıdır ve dosya değişmez', async () => {
+  // Eylemin sonucu dosyayı gören herkese açıktır (soru 61-A): faiz yazılmış olsa da olmasa da ret aynıdır.
+  it('icrabot kapanış eylemi faiz durumundan bağımsız aynı reddi alır; onaylı kapanıştan sonra uygulanır', async () => {
     await item('PRINCIPAL', 10_000, accruing('2026-09-01'));
     const handler = (app.get(ActionHandlerService, { strict: false }) as any).handlers.get('update_case_status');
-    await expect(handler({ status: 'CLOSED' }, w.c.c1)).rejects.toMatchObject({ name: 'NonRetryableOutboxError', reasonCode: CODE });
-    expect((await current()).status).toBe('ACTIVE');
+    const refused = () => expect(handler({ status: 'CLOSED' }, w.c.c1)).rejects.toMatchObject({ name: 'NonRetryableOutboxError', reasonCode: 'CASE_CLOSE_FINANCE_SCOPE_REVIEW' });
+    await refused();
     await item('INTEREST', 9_000, { sortOrder: 1 });
+    await refused();
+    expect((await current()).status).toBe('ACTIVE');
+    await db.case.update({ where: { id: w.c.c1 }, data: { caseStatus: 'SULH' } });
     await handler({ status: 'CLOSED' }, w.c.c1);
     expect((await current()).status).toBe('CLOSED');
+  });
+
+  // Soru 61-A × 19-A: mali izni eksik kişinin yanıtı ve onay talebinin oluşması dosyanın mali durumuna göre değişmez.
+  describe('mali izni eksik kişi: yanıt tahsilat ve faiz durumundan bağımsızdır', () => {
+    const REVIEW = 'CASE_CLOSE_FINANCE_SCOPE_REVIEW';
+    const as = (method: 'put' | 'patch', body: object) => request(app.getHttpServer())[method](`/cases/${w.c.c1}`).set('x-test-user-id', w.u.link).send(body);
+    const ACTS = {
+      'arşive kaldırma': () => as('patch', { isArchived: true }),
+      'eski durum alanı CLOSED': () => as('put', { status: 'CLOSED' }),
+      'eski durum alanı ARCHIVED': () => as('put', { status: 'ARCHIVED' }),
+      SULH: () => http.post(w.u.link, `/case-status/${w.c.c1}/change`, { status: 'SULH' }),
+      FERAGAT: () => http.post(w.u.link, `/case-status/${w.c.c1}/change`, { status: 'FERAGAT' }),
+      AZIL: () => http.post(w.u.link, `/case-status/${w.c.c1}/change`, { status: 'AZIL' }),
+    };
+    const STATES: Record<string, () => Promise<unknown>> = {
+      'hiç kalem yok': async () => undefined,
+      'faizi karşılanmış': async () => { await item('PRINCIPAL', 10_000, accruing('2026-09-01')); await item('INTEREST', 9_000, { sortOrder: 1 }); },
+      'faizi yazılmamış': () => item('PRINCIPAL', 10_000, accruing('2026-09-01')),
+      'faizi karşılanmış, bekleyen tahsilat var': async () => {
+        await item('PRINCIPAL', 10_000, accruing('2026-09-01'));
+        await collect();
+        await item('INTEREST', 9_000, { sortOrder: 1 });
+      },
+    };
+    const wipe = async () => {
+      const where = { tenantId: w.tA };
+      await db.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = 'replica'`);
+        for (const table of ['OfficeApprovalRequest', 'LedgerEntry', 'Collection', 'ClaimItem']) await tx.$executeRawUnsafe(`DELETE FROM "${table}" WHERE "tenantId" = $1`, where.tenantId);
+      });
+    };
+
+    it.each(Object.entries(ACTS))('%s', async (_ad, act) => {
+      const seen: unknown[] = [];
+      for (const seed of Object.values(STATES)) {
+        await wipe();
+        await seed();
+        const res = await act();
+        const requests = await db.officeApprovalRequest.findMany({ where: { tenantId: w.tA }, select: { id: true, actionCode: true, reason: true, status: true } });
+        const text = JSON.stringify(res.body);
+        expect(text).not.toMatch(/777|işlemiş faiz|bekleyen tahsilat/i);
+        seen.push({
+          status: res.status,
+          body: requests.reduce((all, { id }) => all.split(id).join('TALEP'), text),
+          requests: requests.map(({ id: _id, ...row }) => row),
+          row: await db.case.findUniqueOrThrow({ where: { id: w.c.c1 }, select: { status: true, caseStatus: true, isArchived: true } }),
+        });
+      }
+      expect(seen[0]).toMatchObject({ body: expect.stringContaining(REVIEW), row: { status: 'ACTIVE', caseStatus: 'DERDEST', isArchived: false } });
+      for (const other of seen.slice(1)) expect(other).toEqual(seen[0]);
+    });
+
+    it('iki müvekkilden yalnız birine izin yetmez; kapanış ikinci mali yetkilinin onayıyla uygulanır ve onaylı dosya arşivlenir', async () => {
+      const other = await db.client.create({ data: { tenantId: w.tA, displayName: 'Sentetik İkinci', type: 'COMPANY' } as never });
+      await db.caseClient.create({ data: { caseId: w.c.c1, clientId: other.id, role: 'ALACAKLI' } as never });
+      const res = await change('SULH'); // yalnız birinci müvekkile izinli kişi
+      expect([res.status, res.body.outcome, res.body.reasonCode]).toEqual([201, 'APPROVAL_REQUIRED', REVIEW]);
+      await grantClientFinanceView(db, w.tA, other.id, [partner]);
+      expect((await http.post(partner, `/office-approvals/${res.body.approval.requestId}/approve`, {})).status).toBe(201);
+      expect((await current()).caseStatus).toBe('SULH');
+      expect((await as('patch', { isArchived: true })).status).toBe(200);
+    });
+
+    it('müvekkili yazılmamış dosyayı büronun bütün müvekkillerine izinli kişi eskisi gibi kapatır; izinsiz kişi onaya gider', async () => {
+      await db.case.update({ where: { id: w.c.c1 }, data: { clientId: null } });
+      const hidden = await ACTS.SULH();
+      expect(hidden.body.reasonCode).toBe(REVIEW);
+      await wipe();
+      const { clientId } = await db.client.findFirstOrThrow({ where: { tenantId: w.tA }, select: { id: true } }).then(({ id }) => ({ clientId: id }));
+      await db.case.updateMany({ where: { tenantId: w.tA, id: { not: w.c.c1 } }, data: { clientId } });
+      expect((await change('SULH')).body.success).toBe(true);
+    });
+
+    it('statü değişikliğinin yanıtı izinsiz kişiye risk puanı vermez', async () => {
+      await db.case.update({ where: { id: w.c.c1 }, data: { riskScore: 77 } });
+      const hidden = await http.post(w.u.link, `/case-status/${w.c.c1}/change`, { status: 'ISLEMDE' });
+      expect(hidden.body.data).toMatchObject({ caseStatus: 'ISLEMDE', riskScore: null, recoveryHidden: true });
+      expect((await change('DERDEST')).body.data.riskScore).toBe(77);
+    });
   });
 
   describe('ortak kalan ve hesap özeti aynı denetime bağlıdır', () => {

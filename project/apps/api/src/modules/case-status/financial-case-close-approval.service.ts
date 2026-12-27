@@ -23,7 +23,7 @@ import {
   INTEREST_GATED_CLOSE_STATUSES,
   type FinancialCaseCloseSavedIntent,
 } from './financial-case-close.constants';
-import { CASE_CLOSE_INTEREST_UNSETTLED, CASE_CLOSE_INTEREST_UNSETTLED_MESSAGE, hasUnsettledInterest } from './case-close-interest-gate';
+import { CASE_CLOSE_FINANCE_SCOPE_REVIEW, CASE_CLOSE_INTEREST_UNSETTLED, CLOSE_REVIEW_MESSAGES, closeFinanceHidden, closeReviewReason, closeReviewReasonOf } from './case-close-interest-gate';
 
 interface RequestFinancialCaseCloseApprovalInput {
   actorUserId: string;
@@ -48,10 +48,13 @@ export class FinancialCaseCloseApprovalService {
     return FINANCIAL_CASE_CLOSE_STATUSES.has(status);
   }
 
-  /** Soru 19-A: işlemiş faizi yazılmamış dosyada Sulh, Feragat ve Azil de avukat onayına gider. Çağıran: CaseStatusController.changeStatus(). */
-  async closeNeedsApproval(tenantId: string, caseId: string, status: LegalCaseStatus): Promise<boolean> {
+  /**
+   * Soru 19-A: işlemiş faizi yazılmamış dosyada Sulh, Feragat ve Azil de avukat onayına gider. Soru 61-A: mali izni eksik kişinin isteği
+   * dosyanın durumu okunmadan her zaman onaya gider. Çağıran: CaseStatusController.changeStatus().
+   */
+  async closeNeedsApproval(tenantId: string, caseId: string, status: LegalCaseStatus, actorUserId: string): Promise<boolean> {
     if (this.isFinancialCloseStatus(status)) return true;
-    return INTEREST_GATED_CLOSE_STATUSES.has(status) && hasUnsettledInterest(this.prisma, this.caseBalance, tenantId, caseId);
+    return INTEREST_GATED_CLOSE_STATUSES.has(status) && (await closeReviewReason(this.prisma, this.caseBalance, { tenantId, caseId, actorUserId })) !== null;
   }
 
   async requestApproval(input: RequestFinancialCaseCloseApprovalInput) {
@@ -70,6 +73,9 @@ export class FinancialCaseCloseApprovalService {
       reason: input.reason ?? null,
     };
     const idempotencyKey = `financial-case-close:${input.caseId}`;
+    const reviewReason = !INTEREST_GATED_CLOSE_STATUSES.has(input.status)
+      ? null
+      : (await closeFinanceHidden(this.prisma, input)) ? CASE_CLOSE_FINANCE_SCOPE_REVIEW : CASE_CLOSE_INTEREST_UNSETTLED;
     // K-EK-04: talep, statü değişikliğiyle aynı dosya kilidinde sıralanır; biri ötekini görmeden yazamaz.
     const request = await this.prisma.$transaction(async (tx) => {
       await lockCaseStatus(tx, input.tenantId, input.caseId);
@@ -81,9 +87,7 @@ export class FinancialCaseCloseApprovalService {
           targetRef: input.caseId,
           requesterUserId: input.actorUserId,
           savedIntent,
-          reason: INTEREST_GATED_CLOSE_STATUSES.has(input.status)
-            ? CASE_CLOSE_INTEREST_UNSETTLED_MESSAGE
-            : 'Finansal dosya kapanışı yetkili onayı gerektirir.',
+          reason: reviewReason ? CLOSE_REVIEW_MESSAGES[reviewReason] : 'Finansal dosya kapanışı yetkili onayı gerektirir.',
           idempotencyKey,
         },
         tx,
@@ -103,20 +107,20 @@ export class FinancialCaseCloseApprovalService {
       return this.buildEnvelope(request, input.caseId, 'FINANCIAL_CASE_CLOSE_PENDING_EXISTS');
     }
 
-    const interestGated = INTEREST_GATED_CLOSE_STATUSES.has(input.status);
-    return this.buildEnvelope(request, input.caseId, interestGated ? CASE_CLOSE_INTEREST_UNSETTLED : 'FINANCIAL_CASE_CLOSE_REQUIRES_APPROVAL');
+    return this.buildEnvelope(request, input.caseId, reviewReason ?? 'FINANCIAL_CASE_CLOSE_REQUIRES_APPROVAL');
   }
 
   /** K-EK-03: talep şu an karara kapalıysa (ör. tek kişilik büro) ileti nedeni ve çözümü yazar; ekran bunu `blockedReason` ile ayırır. */
   private buildEnvelope(request: OfficeApprovalRequest, caseId: string, reasonCode: string) {
     const blockedReason = approvalBlockedReasonOf(request);
+    const reviewReason = closeReviewReasonOf(reasonCode);
     return buildGuardedEdgeOutcome({
       outcome: GuidedOpenDecision.APPROVAL_REQUIRED,
       actionCode: ActionCode.FINANCIAL_CASE_CLOSE,
       target: { resourceType: FINANCIAL_CASE_CLOSE_TARGET_TYPE, caseId },
       reasonCode,
       message: [
-        reasonCode === CASE_CLOSE_INTEREST_UNSETTLED ? CASE_CLOSE_INTEREST_UNSETTLED_MESSAGE : null,
+        reviewReason ? CLOSE_REVIEW_MESSAGES[reviewReason] : null,
         approvalBlockedMessage(request),
       ].filter(Boolean).join(' ') || 'Finansal dosya kapanışı için yetkili onayı gerekiyor.',
       approval: { requestId: request.id, status: 'PENDING_APPROVAL', ...(blockedReason ? { blockedReason } : {}) },
