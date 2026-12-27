@@ -153,6 +153,6 @@ describe('RateSyncService — oranlar dönem kuralıyla yazılır', () => {
       { office: { findMany: async () => [{ id: 'buro-1' }], findUnique: async () => ({ tenantId: 'kiraci-1' }) } } as any, { addRate } as any, { report } as any);
     await service.syncMonthlyMevduatRates();
     expect(addRate).not.toHaveBeenCalled();
-    expect(warning()).toContain('mevduat faizi oranları otomatik yüklenmiyor');
+    expect(warning()).toMatch(/mevduat faizi.*desteklenmiyor/);
   });
 });

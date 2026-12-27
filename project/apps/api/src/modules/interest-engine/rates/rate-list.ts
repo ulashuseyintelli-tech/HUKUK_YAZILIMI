@@ -5,13 +5,14 @@
  * <remarks>Çağrıldığı yer: RateListController.</remarks>
  */
 import { InterestTypeCode } from '../types/domain.types';
-import { INTEREST_TYPE_NAMES } from './interest-rate-unavailable';
+import { INTEREST_TYPE_NAMES, isUnsupportedDepositRate, missingRateAdvice } from './interest-rate-unavailable';
 import type { StoredRateRow } from './rate-schedule-reader';
 import { addIsoDays, isUsableRateRow, RATE_STATUS, rateRowOn, uncoveredPeriods } from './rate-selection';
-import { RATE_VERIFICATION_METHOD, trDay } from './verified-rate-catalog';
+import { newYearRateNote } from './derive-3095-rates';
+import { RATE_VERIFICATION_METHOD, trDay, verifiedRateCatalog, type VerifiedRateType } from './verified-rate-catalog';
 
 /** Büronun tablosunda hiç satır olmasa da gösterilen türler: eksikliği görünür olmalı. */
-const ALWAYS_LISTED: readonly string[] = [InterestTypeCode.LEGAL_3095, InterestTypeCode.COMMERCIAL_AVANS_3095_2_2, InterestTypeCode.TTK_1530];
+const ALWAYS_LISTED: readonly VerifiedRateType[] = [InterestTypeCode.LEGAL_3095, InterestTypeCode.COMMERCIAL_AVANS_3095_2_2, InterestTypeCode.TTK_1530];
 /** Son satırın bitişine bu kadar gün kala yeni dönem hatırlatılır. */
 const NEXT_PERIOD_NOTICE_DAYS = 45;
 
@@ -58,13 +59,15 @@ export interface RateListType {
   interestType: string;
   name: string;
   rows: RateListRow[];
+  /** Hesapta kullanılan ilk satırın başlangıcı; öncesini içeren faiz hesaplanmaz. Kullanılan satır yoksa null. */
+  startsOn: string | null;
   /** Eksik dönem, süresi dolan oran ve hesaba girmeyen satır uyarıları. */
   warnings: string[];
   history: RateHistoryRow[];
 }
 
 export function buildRateList(stored: readonly StoredRateRow[], history: ReadonlyArray<RateHistoryRow & { interestType: string }>, today: string): RateListType[] {
-  const types = [...new Set([...ALWAYS_LISTED, ...stored.map((row) => row.interestType)])];
+  const types = [...new Set<string>([...ALWAYS_LISTED, ...stored.map((row) => row.interestType)])];
   return types.map((interestType) => {
     const rows = stored.filter((row) => row.interestType === interestType);
     const usable = rows.filter(isUsableRateRow);
@@ -86,23 +89,33 @@ export function buildRateList(stored: readonly StoredRateRow[], history: Readonl
         verifiedAt: row.verifiedAt,
         verificationMethod: row.verificationMethod ? METHOD_NAMES[row.verificationMethod] ?? 'Diğer' : null,
       })),
-      warnings: warningsOf(rows, usable, current, today),
+      startsOn: usable.reduce<string | null>((first, row) => (first && first <= row.validFrom ? first : row.validFrom), null),
+      warnings: warningsOf(interestType, rows, usable, current, today),
       history: history.filter((entry) => entry.interestType === interestType).map(({ interestType: _type, ...entry }) => entry),
     };
   });
 }
 
-function warningsOf(rows: StoredRateRow[], usable: StoredRateRow[], current: StoredRateRow | null, today: string): string[] {
+/** Son satır 31 Aralık'ta bitiyorsa yeni yılın satırı neden hemen yazılamaz (yalnız TCMB oranından türetilen türler). */
+const newYearNote = (interestType: string, lastDay: string): string =>
+  interestType !== InterestTypeCode.TTK_1530 && lastDay.endsWith('-12-31') ? ` ${newYearRateNote(Number(lastDay.slice(0, 4)) + 1)}` : '';
+
+function warningsOf(interestType: string, rows: StoredRateRow[], usable: StoredRateRow[], current: StoredRateRow | null, today: string): string[] {
   const warnings: string[] = [];
   const started = usable.filter((row) => row.validFrom <= today);
-  if (!current) {
+  if (!current && isUnsupportedDepositRate(interestType)) {
+    warnings.push(missingRateAdvice(interestType));
+  } else if (!current) {
     const last = started[started.length - 1];
-    warnings.push(`Bugün geçerli, doğrulanmış oran yok${last ? `; son oran ${trDay(last.validTo!)} gününde bitti` : ''}. Bu türde faiz hesaplanmaz, faize dayanan belge üretilmez.`);
+    warnings.push(`Bugün geçerli, doğrulanmış oran yok${last ? `; son oran ${trDay(last.validTo!)} gününde bitti` : ''}. Bu türde faiz hesaplanmaz, faize dayanan belge üretilmez.${last ? newYearNote(interestType, last.validTo!) : ''}`);
   } else if (current.validTo! <= addIsoDays(today, NEXT_PERIOD_NOTICE_DAYS) && !rateRowOn(addIsoDays(current.validTo!, 1), usable)) {
-    warnings.push(`Oran ${trDay(current.validTo!)} gününde bitiyor. Yeni dönemin resmî oranı görülüp eklenmezse ertesi günden sonrası için faiz hesaplanmaz.`);
+    warnings.push(`Oran ${trDay(current.validTo!)} gününde bitiyor. Yeni dönemin resmî oranı görülüp eklenmezse ertesi günden sonrası için faiz hesaplanmaz.${newYearNote(interestType, current.validTo!)}`);
   }
   if (started.length > 0) {
-    for (const gap of uncoveredPeriods(started[0].validFrom, addIsoDays(today, 1), usable)) {
+    // Oranı doğrulanmış ama bu büroya hiç yazılmamış eski dönem de eksiktir
+    const official = ALWAYS_LISTED.find((type) => type === interestType);
+    const first = [started[0].validFrom, ...(official ? [verifiedRateCatalog(official)[0].validFrom] : [])].sort()[0];
+    for (const gap of uncoveredPeriods(first, addIsoDays(today, 1), usable)) {
       if (gap.to === today) continue; // yukarıda söylendi
       warnings.push(`Eksik dönem: ${trDay(gap.from)} – ${trDay(gap.to)}. Bu günleri içeren faiz hesabı yapılmaz.`);
     }

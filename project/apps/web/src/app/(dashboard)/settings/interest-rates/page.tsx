@@ -87,6 +87,10 @@ function RateTypeSection({ type }: { type: RateListType }) {
         </ul>
       )}
 
+      {type.startsOn && (
+        <p className="mx-4 mt-3 text-sm text-gray-600">{day(type.startsOn)} gününden öncesi için oran yok; o günleri içeren faiz hesaplanmaz.</p>
+      )}
+
       {type.rows.length === 0 ? (
         <p className="p-4 text-sm text-gray-500">Kayıtlı oran yok.</p>
       ) : (

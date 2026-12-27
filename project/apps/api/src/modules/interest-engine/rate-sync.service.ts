@@ -103,8 +103,8 @@ export class RateSyncService {
   }
 
   /**
-   * Mevduat faizi: otomatik kaynak YOKTUR. Eskiden serinin son değeri bitiş tarihi olmadan yazılıyordu; bitişi ve doğrulaması
-   * olmayan satır hesaba girmediği için artık yazılmaz, eksiklik yöneticiye ayda bir bildirilir.
+   * Mevduat faizi: ne otomatik kaynak ne elle giriş yolu vardır; tür desteklenmez. Eskiden serinin son değeri bitiş tarihi
+   * olmadan yazılıyordu; bitişi ve doğrulaması olmayan satır hesaba girmediği için artık yazılmaz, durum yöneticiye ayda bir bildirilir.
    */
   @Cron('0 10 2 * *', { name: 'RateSyncService.syncMonthlyMevduatRates', timeZone: SCHEDULER_TIMEZONE })
   async syncMonthlyMevduatRates(): Promise<void> {
@@ -116,7 +116,7 @@ export class RateSyncService {
         });
         for (const tenant of tenants) {
           await this.warn(tenant.id, 'rateSync.syncMonthlyMevduatRates',
-            'Bankalarca uygulanan en yüksek mevduat faizi oranları otomatik yüklenmiyor. Mevduat faizi seçilen alacakta oran satırı yoksa faiz hesaplanmaz.');
+            'Bankalarca uygulanan en yüksek mevduat faizi türleri şu anda desteklenmiyor: oran kaynağı ve giriş yolu yok. Bu türlerin seçildiği alacakta faiz hesaplanmaz, faize dayanan belge üretilmez.');
         }
       } catch (error) {
         this.logger.error(`Mevduat denetimi hatası: ${error instanceof Error ? error.message : error}`);

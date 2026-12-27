@@ -32,6 +32,8 @@ export interface RateListType {
   interestType: string;
   name: string;
   rows: RateListRow[];
+  /** Hesapta kullanılan ilk satırın başlangıcı; yoksa null. */
+  startsOn: string | null;
   warnings: string[];
   history: RateHistoryRow[];
 }

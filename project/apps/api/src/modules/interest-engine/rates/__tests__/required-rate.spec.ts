@@ -79,6 +79,14 @@ describe('RateProviderService zorunlu oran (belge / ön izleme / masraf)', () =>
     expect(form).not.toMatch(/Mevduat Faizi (USD|EUR)/);
   });
 
+  it.each(Object.values(InterestTypeCode).filter((type) => type.startsWith('MEVDUAT_')))('%s: oran girecek yol olmadığından yöneticiye yönlendirilmez, desteklenmediği söylenir', async (interestType) => {
+    const currency = /USD|EUR/.exec(interestType)?.[0] ?? 'TRY';
+    const error = await provider([]).service.requireRateOnDate({ ...on('2026-08-01'), interestType, currency }).catch((e) => e);
+    expect(error.reason).toBe('RATE_NOT_FOUND');
+    expect(error.message).toMatch(/şu anda desteklenmiyor/);
+    expect(error.message).not.toMatch(/yöneticinize|tabloya eklen/);
+  });
+
   it('önbellek kullanılmaz: sonradan yüklenen oran hemen görülür', async () => {
     const late: ReturnType<typeof row>[] = [];
     const { service } = provider(late);

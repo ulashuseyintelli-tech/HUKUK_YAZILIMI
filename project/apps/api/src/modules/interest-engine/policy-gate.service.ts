@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { missingRateAdvice } from './rates/interest-rate-unavailable';
 import { RateScheduleService } from './rate-schedule.service';
 import {
   InterestCalculationRequest,
@@ -151,7 +152,7 @@ export class PolicyGateService {
           code: InterestEngineErrorCodes.RATE_GAP,
           severity: 'ERROR',
           message: `Oran serisi eksik: ${gap.from} - ${gap.to}`,
-          suggestion: `Eksik dönemin oranı resmî kaynaktan doğrulanıp oran tablosuna eklenmelidir; sistem yöneticinize başvurun`,
+          suggestion: missingRateAdvice(interestType),
           field: 'interestType',
         });
       }
