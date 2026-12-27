@@ -66,4 +66,48 @@ dbDescribe('Soru 17 — müvekkil mali kaydının varlığını açan izler (ger
       }
     }
   });
+
+  describe('Y3 — dosya geneli masraf setleri', () => {
+    const openingOf = (caseId: string, clientId: string) => ({ tenantId: w.tenantId, caseId, clientId, createdById: w.admin.userId, totalAmount: 10, status: 'PENDING' as const, stageCode: 'OPENING', packageCode: 'OPENING' });
+    const clean = () => db.expenseRequest.deleteMany({ where: { tenantId: w.tenantId, stageCode: { not: null } } });
+    beforeEach(async () => { await clean(); await w.allow(w.partner, w.a); });
+    afterAll(clean);
+
+    it.each(['opening', 'stage/OPENING'])('%s: ortak dosyada B açılış talebi varken ve yokken aynı ret; yalnız A dosyası ve tam izin çalışır', async (path) => {
+      const open = (caseId: string) => w.post(w.partner, `/expense-requests/case/${caseId}/${path}`, { clientId: w.a });
+      const none = await open(w.kab);
+      expect(kind(none)).toEqual(DENIED);
+      await db.expenseRequest.create({ data: openingOf(w.kab, w.b) });
+      const taken = await open(w.kab);
+      expect([taken.status, taken.body]).toEqual([none.status, none.body]);
+      expect((await open(w.ka)).status).toBe(201);
+      await w.allow(w.partner, w.b);
+      expect((await open(w.kab)).status).toBe(400);
+      await clean();
+      expect((await open(w.kab)).status).toBe(201);
+    });
+
+    it('aşama geçişinin seti: B adına oluşturulmuş set ile oluşmamış set ayırt edilemez', async () => {
+      const transition = async (caseId: string) => (await db.caseLifecycle.create({ data: { caseId, stage: 'ENFORCEMENT', action: 'Sentetik geçiş', metadata: automationExpenseSetMetadata('RE_NOTIFICATION') as never } })).id;
+      const create = (caseId: string, automationTransitionId: string, clientId: string) =>
+        w.post(w.partner, `/expense-requests/case/${caseId}/stage/RE_NOTIFICATION`, { automationTransitionId, clientId });
+      const [taken, free, own] = [await transition(w.kab), await transition(w.kab), await transition(w.ka)];
+      await w.allow(w.partner, w.b);
+      expect((await create(w.kab, taken, w.b)).status).toBe(201);
+      await w.revokeAll();
+      await w.allow(w.partner, w.a);
+      const [first, second] = [await create(w.kab, taken, w.a), await create(w.kab, free, w.a)];
+      expect(kind(second)).toEqual(DENIED);
+      expect([first.status, first.body]).toEqual([second.status, second.body]);
+      expect((await create(w.ka, own, w.a)).status).toBe(201);
+    });
+
+    it('geçişe bağlı olmayan aşama seti dosya başına tek değildir: B seti varken de yokken de A için oluşur', async () => {
+      const create = (clientId: string, who: Person = w.partner) => w.post(who, `/expense-requests/case/${w.kab}/stage/RE_NOTIFICATION`, { clientId });
+      expect((await create(w.a)).status).toBe(201);
+      await w.allow(w.admin, w.b);
+      expect((await create(w.b, w.admin)).status).toBe(201);
+      expect((await create(w.a)).status).toBe(201);
+    });
+  });
 });
