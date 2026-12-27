@@ -4,7 +4,7 @@
  */
 jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('PDF bu testin kapsamı dışında'); } }));
 
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { ClientFinanceWorld } from '../../work-scope-permission/__tests__/client-finance-world.fixture';
 
@@ -70,6 +70,20 @@ dbDescribe('Kısıtlı kurulum — sahibi okunamayan avans', () => {
   it('düzenek: rol sahip tablosunu okuyamaz', async () => {
     const restricted = (w as unknown as { restricted: PrismaClient }).restricted;
     await expect(restricted.balanceLedgerOwner.findFirst()).rejects.toThrow(/42501|permission denied/);
+  });
+
+  it('M-1: rol hesap satırını kilitleyemez ama tek görüntüden okuyabilir; ortak yardımcının sahiplik okumasına hakkı yoktur', async () => {
+    const restricted = (w as unknown as { restricted: PrismaClient }).restricted;
+    const { readCaseAdvance } = await import('../../case-balance/case-advance-reader');
+    const scope = { tenantId: w.tenantId, caseId: detached };
+    await expect(restricted.$transaction((tx) => readCaseAdvance(tx, { ...scope, lock: true }))).rejects.toThrow(/42501|permission denied/);
+    const account = await restricted.$transaction(
+      (tx) => tx.caseBalance.findFirst({ where: scope, select: { id: true, balance: true, currency: true } }),
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
+    expect(account?.balance.toString()).toBe('5000.37');
+    // Bu yüzden kısıtlı profilin ekranları yardımcıya gelmez (aşağıdaki testler): tutar yerine neden, UYAP hazırlığında 403 döner.
+    await expect(readCaseAdvance(restricted, scope)).rejects.toThrow(/42501|permission denied|denied access/);
   });
 
   it('cari: ayrılmış müvekkilin avansı ne satırda, ne toplamda, ne hareketlerde görünür; neden dosyada kaç müvekkil olduğunu söylemez', async () => {

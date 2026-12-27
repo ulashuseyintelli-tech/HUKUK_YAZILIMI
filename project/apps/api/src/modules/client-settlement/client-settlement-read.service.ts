@@ -501,7 +501,7 @@ export class ClientSettlementReadService {
       if (advanceAccountExists) anyAdvanceAccount = true;
       // S41: ortak dosyada dosya toplamı öteki müvekkilin avansını ele verirdi; müvekkilin kendi kayıtlı avansı yazılır.
       const advanceShared = bal
-        ? (await readSharedCaseAdvance(db, { tenantId, caseId, clientId, caseBalanceId: bal.id, account: { balance: bal.balance, currency } }))?.advance
+        ? (await readSharedCaseAdvance(db, { tenantId, caseId, clientId }))?.advance
         : undefined;
       const advance = advanceShared ? new Prisma.Decimal(advanceShared.registered ?? 0) : bal?.balance ?? ZERO;
       bByCase.set(caseId, { debtorCollection, pendingDist, allocationHeld, advance, advanceShared, advanceAccountExists, needsReview });
@@ -1100,7 +1100,7 @@ export class ClientSettlementReadService {
       const accounts = await this.prisma.caseBalance.findMany({ where: { tenantId, caseId: { in: distinctCaseIds } }, select: { id: true, caseId: true } });
       const ownRows = new Map<string, ReadonlySet<string>>();
       for (const account of accounts) {
-        const shared = await readSharedCaseAdvance(this.prisma, { tenantId, caseId: account.caseId, clientId, caseBalanceId: account.id });
+        const shared = await readSharedCaseAdvance(this.prisma, { tenantId, caseId: account.caseId, clientId });
         if (shared) ownRows.set(account.caseId, new Set(shared.ledgerIds));
       }
       const ledger = await this.prisma.balanceLedger.findMany({
