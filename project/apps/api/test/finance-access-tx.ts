@@ -19,3 +19,6 @@ export function withFakeFinance(tx: any, access: FakeFinanceAccess, cases: reado
   tx.case = { ...tx.case, count: jest.fn(count) };
   tx.$queryRaw ??= jest.fn().mockResolvedValue([]); // sahibi okunamayan pay yok
 }
+
+/** Taklit işlemde sırayla alınan danışma kilitlerinin anahtarları; para yazımında ilki `finance-authority:<büro>` olmalıdır. */
+export const lockKeys = (tx: any): unknown[] => tx.$executeRaw.mock.calls.map(([, key]: unknown[]) => key);

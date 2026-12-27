@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { AccountingJournalWriterService } from '../../accounting-journal/accounting-journal.writer';
 import { AuditService } from '../../audit/audit.service';
 import { CaseDebtorLifecycleGuardService } from '../../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
@@ -75,6 +76,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — tahsilat ve mahsup 
     const tenantId = `test-liab-col-${label}-${suffix}`;
     await prisma.tenant.create({ data: { id: tenantId, name: `LIAB ${label}`, slug: tenantId } });
     const client = await prisma.client.create({ data: { tenantId, displayName: 'Alacaklı', type: 'COMPANY' } as never });
+    await grantClientFinance(prisma, tenantId, `actor-${tenantId}`, client.id);
     const legalCase = await prisma.case.create({
       data: { tenantId, clientId: client.id, fileNumber: `LIAB-${suffix}`, type: 'GENERAL_EXECUTION', caseStatus: 'DERDEST', status: 'ACTIVE', currency: 'TRY' } as never,
     });
@@ -169,6 +171,8 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — tahsilat ve mahsup 
   async function actor(f: Fixture) {
     const suffix = randomUUID().slice(0, 8);
     const user = await prisma.user.create({ data: { tenantId: f.tenantId, email: `liab-${suffix}@example.test`, name: 'Mahsup', surname: 'Aktörü' } });
+    const { clientId } = await prisma.case.findUniqueOrThrow({ where: { id: f.caseId }, select: { clientId: true } });
+    await grantClientFinance(prisma, f.tenantId, user.id, clientId!);
     const lawyer = await prisma.lawyer.create({ data: { tenantId: f.tenantId, userId: user.id, name: 'Mahsup', surname: 'Aktörü' } });
     await prisma.caseLawyer.create({ data: { caseId: f.caseId, lawyerId: lawyer.id } });
     return user.id;

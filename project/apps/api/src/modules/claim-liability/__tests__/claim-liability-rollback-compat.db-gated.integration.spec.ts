@@ -2,6 +2,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { AccountingJournalWriterService } from '../../accounting-journal/accounting-journal.writer';
 import { AuditService } from '../../audit/audit.service';
 import { CaseDebtorLifecycleGuardService } from '../../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
@@ -69,6 +70,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — eski kod uyumluluğ
   async function buildCase(tenantId: string, label: string, items: Array<{ key: string; itemType: string; amount: number }>) {
     const suffix = randomUUID().slice(0, 8);
     const client = await prisma.client.create({ data: { tenantId, displayName: `Alacaklı ${label}`, type: 'COMPANY' } as never });
+    await grantClientFinance(prisma, tenantId, `actor-${tenantId}`, client.id);
     const legalCase = await prisma.case.create({
       data: { tenantId, clientId: client.id, fileNumber: `LIAB-RB-${label}-${suffix}`, type: 'GENERAL_EXECUTION', caseStatus: 'DERDEST', status: 'ACTIVE', currency: 'TRY' } as never,
     });

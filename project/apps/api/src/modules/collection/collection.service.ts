@@ -10,6 +10,8 @@ import {
 import { PrismaService } from "../../prisma/prisma.service";
 import { resolveCollectionReportScope } from './collection-report-currency';
 import { allocationHoldReason } from "../claim-item/payer-liability-scope";
+import { assertClientFinanceOfRecordInTx } from "../work-scope-permission/client-finance-scope.guard";
+import { assertClientFinanceVisibleInTx } from "../work-scope-permission/second-finance-approver";
 import { toKurus as toLiabilityKurus } from "../claim-liability/claim-liability.domain";
 import {
   resolveCaseLiabilityAllocationScope,
@@ -816,6 +818,7 @@ export class CollectionService {
       if (!this.receiptAuthorization) {
         throw new ConflictException({ code: 'RECEIPT_AUTHORIZATION_BOUNDARY_UNAVAILABLE' });
       }
+      await assertClientFinanceVisibleInTx(tx, tenantId, actorUserId, { cases: { id: input.caseId } }); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür (hesap satırlarından önce)
       await lockExecutionActorRows(tx, actorUserId);
       await this.receiptAuthorization.assertStillAuthorizedInTx(tx, {
         tenantId,
@@ -1207,6 +1210,8 @@ export class CollectionService {
 
     try {
       const createInTransaction = async (tx: Prisma.TransactionClient) => {
+      // Soru 17 (B) / 61 (A): insanın yazdığı tahsilatta izin ilk kilittir; sistem üreticisinin mali izni yoktur, aranmaz.
+      if (actor.type === 'HUMAN') await assertClientFinanceVisibleInTx(tx, tenantId, actor.userId, { cases: { id: dto.caseId } });
       // ── P0-1: advisory xact lock (tenant+key) → aynı-key eşzamanlı create'ler ──
       //  SERIALIZE olur; farklı-key (meşru ikinci ödeme) contend ETMEZ. Lock altında
       //  re-check + payload-conflict guard: race'te ikinci istek P2002 yerine replay döner.
@@ -1820,6 +1825,7 @@ export class CollectionService {
   ) {
     const trace = createCollectionMutationTrace(options.correlationId);
     return this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceOfRecordInTx(tx, tenantId, actorUserId, 'collection', id); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür
       const collection = await (tx.collection as any).findFirst({
         where: { id, tenantId, ...(options.expectedCaseId ? { caseId: options.expectedCaseId } : {}) },
         include: {
@@ -1887,33 +1893,39 @@ export class CollectionService {
     if (!cancelReason) {
       throw new BadRequestException('Tahsilat iptal gerekçesi zorunludur');
     }
-    const collection = await (this.prisma.collection as any).findFirst({
-      where: { id, tenantId, ...(expectedCaseId ? { caseId: expectedCaseId } : {}) },
-      select: { id: true, caseId: true, status: true },
-    });
-    if (!collection) {
-      throw new NotFoundException("Tahsilat bulunamadı");
-    }
-    if (collection.status === CollectionStatus.CANCELLED) {
-      throw new BadRequestException("Tahsilat zaten iptal edilmiş");
-    }
-    if (collection.status !== CollectionStatus.CONFIRMED) {
-      throw new BadRequestException("Tahsilat iptal onayı yalnız confirmed/posted tahsilatlar için kullanılabilir");
-    }
-    const approval = await this.officeApproval.createPendingRequest({
-      tenantId,
-      actionCode: COLLECTION_VOID_ACTION_CODE,
-      targetType: COLLECTION_VOID_TARGET_TYPE,
-      targetRef: id,
-      requesterUserId: actorUserId,
-      savedIntent: buildCollectionVoidIntent({
-        caseId: collection.caseId,
-        collectionId: id,
-        cancelReason,
-        correlationId: createCollectionMutationTrace(requestContext.correlationId).correlationId,
-      }),
-      reason: "Confirmed/posted tahsilat iptali K4 four-eyes onayı gerektirir.",
-      idempotencyKey: `collection-void:${id}`,
+    const officeApproval = this.officeApproval;
+    const approval = await this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceOfRecordInTx(tx, tenantId, actorUserId, 'collection', id); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür
+      // Aynı tahsilatın eşzamanlı iptal talepleri sıralanır: ikincisi bekleyen talebi bulur (işlem içinde tekillik ihlali kurtarılamaz).
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`collection-void-request:${tenantId}:${id}`}, 0))`;
+      const collection = await (tx.collection as any).findFirst({
+        where: { id, tenantId, ...(expectedCaseId ? { caseId: expectedCaseId } : {}) },
+        select: { id: true, caseId: true, status: true },
+      });
+      if (!collection) {
+        throw new NotFoundException("Tahsilat bulunamadı");
+      }
+      if (collection.status === CollectionStatus.CANCELLED) {
+        throw new BadRequestException("Tahsilat zaten iptal edilmiş");
+      }
+      if (collection.status !== CollectionStatus.CONFIRMED) {
+        throw new BadRequestException("Tahsilat iptal onayı yalnız confirmed/posted tahsilatlar için kullanılabilir");
+      }
+      return officeApproval.createPendingRequestInTransaction({
+        tenantId,
+        actionCode: COLLECTION_VOID_ACTION_CODE,
+        targetType: COLLECTION_VOID_TARGET_TYPE,
+        targetRef: id,
+        requesterUserId: actorUserId,
+        savedIntent: buildCollectionVoidIntent({
+          caseId: collection.caseId,
+          collectionId: id,
+          cancelReason,
+          correlationId: createCollectionMutationTrace(requestContext.correlationId).correlationId,
+        }),
+        reason: "Confirmed/posted tahsilat iptali K4 four-eyes onayı gerektirir.",
+        idempotencyKey: `collection-void:${id}`,
+      }, tx);
     });
     return {
       requested: true,

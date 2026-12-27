@@ -4,6 +4,7 @@ import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { journalFinanceSubject } from '../accounting-journal/accounting-journal-case-scope';
 import { assertClientFinanceVisible, CLIENT_FINANCE_SCOPE_DENIED, CLIENT_FINANCE_SCOPE_META, type FinanceSubject } from './client-finance-scope';
+import { lockFinanceAuthorityInTx } from './second-finance-approver';
 
 type Db = Prisma.TransactionClient;
 type Resolver = (db: Db, tenantId: string, id: string) => Promise<FinanceSubject | null>;
@@ -54,6 +55,21 @@ export const CLIENT_FINANCE_SUBJECTS = {
     ofCase((await db.clientFinancialDisclosureVersion.findFirst({ where: { id, tenantId }, select: { disclosure: { select: { caseId: true } } } }))?.disclosure ?? null),
 } satisfies Record<string, Resolver>;
 export type ClientFinanceSubjectKind = keyof typeof CLIENT_FINANCE_SUBJECTS;
+
+/**
+ * Kaydından çözülen mali ilgililerin iznini, para yazan işlemin başında ve izin değişikliği kilidi altında yeniden okur. Kural
+ * `assertClientFinanceVisibleInTx`'tir; ilgililer giriş kapısının AYNI çözümüdür. Bulunamayan kayıtta uç kendi 404'ünü verir.
+ *
+ * <remarks>
+ * Çağrıldığı yerler: CollectionService.update / requestCancel, CaseFeeAgreementService.create / update / terminate,
+ * ClientPayoutManualReversalService.close, AccountingJournalReversalService.reverseEntry.
+ * </remarks>
+ */
+export async function assertClientFinanceOfRecordInTx(tx: Db, tenantId: string, userId: string | null | undefined, kind: ClientFinanceSubjectKind, id: string): Promise<void> {
+  await lockFinanceAuthorityInTx(tx, tenantId, 'USE');
+  const subject = await (CLIENT_FINANCE_SUBJECTS[kind] as Resolver)(tx, tenantId, id);
+  if (subject) await assertClientFinanceVisible(tx, tenantId, userId, subject);
+}
 
 type Meta = { kind: ClientFinanceSubjectKind; param: string; from: 'params' | 'query' | 'body' };
 

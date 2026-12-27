@@ -2,6 +2,7 @@ import { ConflictException } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { AuditService } from '../../audit/audit.service';
 import { CaseDebtorLifecycleGuardService } from '../../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest';
@@ -66,6 +67,7 @@ describeWithDisposableDb(
           currency: 'TRY',
         },
       });
+      await grantClientFinance(prisma, tenantId, `actor-${suffix}`, client.id);
       return {
         tenantId,
         caseId: caseRow.id,
@@ -150,6 +152,7 @@ describeWithDisposableDb(
       });
       await prisma.collection.deleteMany({ where: { tenantId } });
       await prisma.case.deleteMany({ where: { tenantId } });
+      await prisma.permissionGrant.deleteMany({ where: { tenantId } });
       await prisma.client.deleteMany({ where: { tenantId } });
       await prisma.tenant.deleteMany({ where: { id: tenantId } });
       tenantIds.delete(tenantId);

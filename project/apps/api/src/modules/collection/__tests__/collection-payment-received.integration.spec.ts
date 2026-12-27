@@ -20,6 +20,7 @@ import { CaseDebtorLifecycleStatus, Prisma, PrismaClient } from '@prisma/client'
 import { BadRequestException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { CollectionService } from '../collection.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest';
 import { CreateCollectionDto, CollectionSource, CollectionType } from '../dto/collection.dto';
 import { CaseDebtorLifecycleGuardService } from '../../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
@@ -147,6 +148,7 @@ describeIf('CollectionService — PAYMENT_RECEIVED Integration', () => {
     await prisma.caseDebtor.deleteMany({ where: { case: { tenantId } } });
     await prisma.case.deleteMany({ where: { tenantId } });
     await prisma.debtor.deleteMany({ where: { tenantId } });
+    await prisma.permissionGrant.deleteMany({ where: { tenantId } });
     await prisma.client.deleteMany({ where: { tenantId } });
     await prisma.tenant.deleteMany({ where: { id: tenantId } });
 
@@ -170,6 +172,7 @@ describeIf('CollectionService — PAYMENT_RECEIVED Integration', () => {
       },
     });
     testClientId = client.id;
+    for (const userId of ['test-user-1', 'test-user-2']) await grantClientFinance(prisma, testTenantId, userId, client.id);
 
     const debtor = await prisma.debtor.create({
       data: {

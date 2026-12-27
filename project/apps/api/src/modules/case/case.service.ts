@@ -123,6 +123,7 @@ import { isCaseViewScopeEnabled } from "./case-view-scope";
 import { CaseViewScopeService, embeddedExpenseScope, requireCaseViewScope } from "./case-view-scope.service";
 import { caseRecoveryHidden, hideCaseRecovery, isDemandedClaim, RECOVERY_HIDDEN, RECOVERY_LIFECYCLE_ACTIONS } from "../work-scope-permission/case-recovery-scope";
 import { assertClientFinanceVisible, financeVisibleCaseIds, isClientFinanceHidden } from "../work-scope-permission/client-finance-scope";
+import { assertClientFinanceVisibleInTx } from "../work-scope-permission/second-finance-approver";
 import { assertCaseRecordRemovable, assertPermanentDeleteAllowedFor, CASE_DELETE_RESTRICTED_RELATION, caseHasFinancialMovement } from "./case-permanent-delete";
 import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockCaseStatus } from "../case-status/pending-financial-close";
 import { assertLegacyCloseAllowed } from "../case-status/case-close-interest-gate";
@@ -6089,6 +6090,7 @@ export class CaseService {
   ) {
     const trace = createCollectionMutationTrace(correlationId);
     return this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceVisibleInTx(tx, tenantId, actorUserId, { cases: { id: caseId } }); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür
       const collection = await tx.collection.findFirst({
         where: { id: collectionId, caseId, tenantId },
       });

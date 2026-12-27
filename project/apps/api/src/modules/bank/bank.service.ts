@@ -21,6 +21,7 @@ import {
 } from '../collection/collection-semantic-command';
 import { AuditService } from '../audit/audit.service';
 import { clientAccountFilter } from './bank-account-scope';
+import { assertClientFinanceVisibleInTx } from '../work-scope-permission/second-finance-approver';
 import {
   CollectionChannel,
   CollectionSource,
@@ -560,6 +561,7 @@ export class BankService {
 
     try {
       return await this.prisma.$transaction(async (tx) => {
+        await assertClientFinanceVisibleInTx(tx, tenantId, userId, { cases: { id: caseId } }); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür (kabul kilidinden önce)
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${
           `bank:collection-admission:${tenantId}:${transactionId}`
         }))`;

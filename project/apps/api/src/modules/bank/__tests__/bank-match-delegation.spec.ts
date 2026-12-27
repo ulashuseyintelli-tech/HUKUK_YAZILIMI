@@ -4,6 +4,8 @@ import {
   BankService,
 } from '../bank.service';
 
+import { withFakeFinance } from '../../../../test/finance-access-tx';
+
 /**
  * G3d + tenant guard - BankService banka hareketi/hesap erişimi.
  *
@@ -99,6 +101,7 @@ function buildService(
     collectionOverpayment: { create: financialWrites.collectionOverpayment },
     claimItem: { update: financialWrites.claimItem },
   };
+  withFakeFinance(prisma, { tenantId: 't1', views: { u1: ['cl1'] } }, [{ id: 'c1', tenantId: 't1', clientId: 'cl1' }]);
   prisma.$transaction = jest.fn(async (callback: (tx: any) => unknown) => callback(prisma));
   const coll = {
     create: jest.fn(createImpl),

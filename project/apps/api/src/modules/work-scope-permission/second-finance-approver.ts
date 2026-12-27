@@ -76,7 +76,10 @@ export async function lockFinanceAuthorityInTx(tx: Db, tenantId: string, mode: '
  *
  * <remarks>
  * Çağrıldığı yerler: ClientPayoutService.runPayoutCreationTransaction, ClientOffsetService.createOffset / reverseOffset,
- * CaseBalanceService.credit (doğrudan giriş) / debit / postExpenseActual.
+ * CaseBalanceService.credit (doğrudan giriş) / debit / postExpenseActual, CollectionService.create (insan aktör) / completeHeldAllocation,
+ * CaseService.updateCollection, BankService.matchTransaction, DispositionPostingService.recommend / post, ExpenseRequestService (yeni talep,
+ * paket, açılış ve aşama seti), ClientPayoutService.requestPayout, AdvanceCorrectionService talepleri, BalanceLedgerOwnerService.assign,
+ * UnownedExpenseService, AccountingJournalManualAdjustmentService. Kaydından çözülen ilgililer: `assertClientFinanceOfRecordInTx`.
  * </remarks>
  */
 export async function assertClientFinanceVisibleInTx(tx: Db, tenantId: string, userId: string | null | undefined, subject: FinanceSubject): Promise<void> {
@@ -85,8 +88,8 @@ export async function assertClientFinanceVisibleInTx(tx: Db, tenantId: string, u
 }
 
 /**
- * `assertClientFinanceVisibleInTx` ile aynı kilit ve okuma; yanıtı çağıran verir. Çağrıldığı yerler: ExpenseRequestService.recordPayment / cancel
- * (olmayan taleple aynı 404), PortalService.createPortalUser, ClientService.update (ekstrenin gideceği adres).
+ * `assertClientFinanceVisibleInTx` ile aynı kilit ve okuma; yanıtı çağıran verir. Çağrıldığı yerler: ExpenseRequestService.recordPayment / cancel /
+ * reversePaymentForActor (olmayan taleple aynı 404), PortalService.createPortalUser, ClientService.update (ekstrenin gideceği adres).
  */
 export async function clientFinanceHiddenInTx(tx: Db, tenantId: string, userId: string | null | undefined, subject: FinanceSubject): Promise<boolean> {
   await lockFinanceAuthorityInTx(tx, tenantId, 'USE');
