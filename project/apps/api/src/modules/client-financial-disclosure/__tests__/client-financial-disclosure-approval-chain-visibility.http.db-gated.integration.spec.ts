@@ -20,6 +20,7 @@ import {
 } from '../client-financial-disclosure-activation';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * F09 R03 PR-4 — ONAY ZİNCİRİ GÖRÜNÜRLÜĞÜ (tercih 7 ve 8). GERÇEK HTTP + GERÇEK Nest bileşimi + GERÇEK PostgreSQL 16.
@@ -192,6 +193,12 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
   });
   const requestIdOf = async (id: string) => (await versionRow(id)).officeApprovalRequestId as string;
 
+  /** Owner kararı 27.12.2026, soru 51-B: mali onayı yalnız mali yetki sahibi ile ikinci mali yetkili verir; vaka, onaylayacak iki kişiyi adıyla belirler. */
+  const appointApprovers = async (manager: string, second: string) => {
+    await appointFinanceManager(prisma, tA, manager);
+    await appointSecondFinanceApprover(prisma, tA, second);
+  };
+
   beforeAll(async () => {
     process.env[CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG] = 'true';
     await sql(`INSERT INTO "Tenant"("id","name","slug","createdAt","updatedAt") VALUES ('${tA}','AC-${S}','${tA}',now(),now()), ('${tB}','ACB-${S}','${tB}',now(),now())`);
@@ -209,6 +216,8 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
     await sql(`INSERT INTO "Lawyer"("id","tenantId","userId","name","surname","lawyerRank","canApproveOfficeActions","tckn","updatedAt") VALUES
       ${l(uPrep, tA, 'LAWYER', iPrep)}, ${l(uReq, tA, 'LAWYER', iReq)}, ${l(uM, tA, 'MANAGER', iM)}, ${l(uP1, tA, 'PARTNER', iP1)},
       ${l(uP2, tA, 'PARTNER', iP2)}, ${l(uL, tA, 'LAWYER', iL)}, ${l(uViewer, tA, 'PARTNER', null)}, ${l(uForeign, tB, 'PARTNER', null)}`);
+    // Owner kararı 27.12.2026, soru 17-B: mali bildirimi gören ve işleyen herkes müvekkil iznini açıkça taşır.
+    for (const id of [uPrep, uReq, uSel, uM, uP1, uP2, uL, uViewer]) await grantClientFinance(prisma, tA, id, clA);
   });
 
   afterAll(async () => {
@@ -225,6 +234,7 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
     await sql(`DELETE FROM "Collection" WHERE "tenantId" = '${tA}'`);
     await sql(`DELETE FROM "ClientContact" WHERE "clientId" = '${clA}'`);
     await sql(`DELETE FROM "Lawyer" WHERE "tenantId" IN ('${tA}','${tB}')`);
+    await sql(`DELETE FROM "PermissionGrant" WHERE "tenantId" = '${tA}'`);
     await sql(`DELETE FROM "User" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "CaseClient" WHERE id = '${ccA}'`);
     await sql(`DELETE FROM "Case" WHERE "tenantId" = '${tA}'`);
@@ -233,8 +243,9 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
     await prisma.$disconnect();
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     providerCalls.length = 0;
+    await appointApprovers(uM, uP2);
   });
 
   // ── MANAGER onaycı ofis onayını FD ucundan tamamlar (ölçüm c) ─────────────────────────────────────────────
@@ -313,6 +324,7 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
   });
 
   it('M4 ofis onayı talebi olmayan taslakta kimliksiz tamamlama 409; eşzamanlı iki onaycıdan yalnız biri geçer ve tek denetim kaydı oluşur', async () => {
+    await appointApprovers(uM, uP1); // bu vakada kararı uM ile uP1 verir
     await withHttp(async (ctx) => {
       const draft = await advance(ctx, 'm4a', 'DRAFT');
       const beforeDraft = await persisted(draft);
@@ -336,6 +348,7 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
   });
 
   it('M5 kararı genel kutuda verilmiş talebin sürüme taşınması (kurtarma) da karar veren kişiyle denetim kaydı yazar; başkası taşıyamaz', async () => {
+    await appointApprovers(uM, uP1); // bu vakada kararı uM ile uP1 verir
     await withHttp(async (ctx) => {
       const id = await advance(ctx, 'm5', 'OFFICE_APPROVAL_PENDING');
       const requestId = await requestIdOf(id);
@@ -646,6 +659,7 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
   });
 
   it('E2 ofis onayını isteyenin kişi kimliği kanıtsızsa içerik onayı talebi sayım VERMEZ (yanlış "onaycı yok" alarmı yok; yinelemede de); içerik onayı da verilmez, kart tamamlanınca sürer', async () => {
+    await appointApprovers(uM, uP1); // bu vakada kararı uM ile uP1 verir
     const lawyerId = `lw-${uReq}`;
     const original = (await prisma.lawyer.findUniqueOrThrow({ where: { id: lawyerId }, select: { tckn: true } })).tckn;
     expect(original).toBeTruthy();

@@ -28,6 +28,7 @@ import { scopeFlag } from '../../../../test/p3-scope-world';
 import { APPROVAL_IDENTITY_PROOF_FLAG } from '../../../common/approval-identity';
 import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * F09 K1 (B) + K2 (A) — GÖNDERİMİ GEREKÇEYLE KAPATMA. GERÇEK HTTP + GERÇEK Nest bileşimi + GERÇEK PostgreSQL 16.
@@ -278,6 +279,10 @@ describeDb('F09 K1 / K2 — gönderimi gerekçeyle kapatma (HTTP + gerçek PG)',
     await sql(`INSERT INTO "Lawyer"("id","tenantId","userId","name","surname","lawyerRank","canApproveOfficeActions","updatedAt") VALUES
       ${l(uP1, tA, 'PARTNER')}, ${l(uP2, tA, 'PARTNER')}, ${l(uL, tA, 'LAWYER')}, ${l(uViewer, tA, 'PARTNER')}, ${l(uForeign, tB, 'PARTNER')}`);
     await proveTestIdentities(prisma, tA, [uReq, uP1, uP2, uL, uViewer]);
+    // Owner kararı 27.12.2026: mali bilgi gören herkese müvekkil izni (soru 17-B), onaylayan iki kişiye mali yetki (soru 51-B) açıkça verilir.
+    for (const id of [uReq, uP1, uP2, uL, uViewer]) await grantClientFinance(prisma, tA, id, clA);
+    await appointFinanceManager(prisma, tA, uP1);
+    await appointSecondFinanceApprover(prisma, tA, uP2);
   });
 
   afterAll(async () => {
@@ -296,6 +301,7 @@ describeDb('F09 K1 / K2 — gönderimi gerekçeyle kapatma (HTTP + gerçek PG)',
     await sql(`DELETE FROM "ClientPortalUser" WHERE id = '${puA}'`);
     await sql(`DELETE FROM "Lawyer" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "StaffMember" WHERE "tenantId" IN ('${tA}','${tB}')`);
+    await sql(`DELETE FROM "PermissionGrant" WHERE "tenantId" = '${tA}'`);
     await sql(`DELETE FROM "User" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "CaseClient" WHERE id = '${ccA}'`);
     await sql(`DELETE FROM "Case" WHERE "tenantId" = '${tA}'`);

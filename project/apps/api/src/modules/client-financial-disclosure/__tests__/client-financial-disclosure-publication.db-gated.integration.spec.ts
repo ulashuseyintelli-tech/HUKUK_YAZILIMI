@@ -15,6 +15,7 @@ import {
 } from '../client-financial-disclosure-renderer.contract';
 import { ClientFinancialDisclosureWriterService } from '../client-financial-disclosure-writer.service';
 import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover } from '../../../../test/finance-access';
 
 /**
  * CLIENT-P2-U03-TRACK-B-I04 — gerçek PostgreSQL send/publication/reversal suite.
@@ -170,6 +171,9 @@ describeDb('CLIENT-P2-U03-TRACK-B-I04 — disclosure publication (gerçek Postgr
       ${lw(uP1, tA, 'PARTNER', false)}, ${lw(uP2, tA, 'PARTNER', false)},
       ${lw(uPlain, tA, 'LAWYER', false)}, ${lw(uOther, tB, 'PARTNER', false)}, ${lw(uActor, tA, 'PARTNER', false)}`);
     await proveTestIdentities(prisma, tA, [uReq, uP1, uP2, uPlain, uActor]);
+    // Owner kararı 27.12.2026, soru 51-B: mali onayı yalnız mali yetki sahibi ile ikinci mali yetkili verir.
+    await appointFinanceManager(prisma, tA, uP1);
+    await appointSecondFinanceApprover(prisma, tA, uP2);
   });
 
   afterAll(async () => {
@@ -185,6 +189,7 @@ describeDb('CLIENT-P2-U03-TRACK-B-I04 — disclosure publication (gerçek Postgr
     await sql(`DELETE FROM "Collection" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "Lawyer" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "StaffMember" WHERE "tenantId" IN ('${tA}','${tB}')`);
+    await sql(`DELETE FROM "PermissionGrant" WHERE "tenantId" = '${tA}'`);
     await sql(`DELETE FROM "User" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "CaseClient" WHERE id = '${ccA}'`);
     await sql(`DELETE FROM "Case" WHERE "tenantId" IN ('${tA}','${tB}')`);
@@ -789,6 +794,7 @@ describeDb('CLIENT-P2-U03-TRACK-B-I04 — disclosure publication (gerçek Postgr
     const input = { tenantId: tA, disclosureVersionId: versionId, actorUserId: uP1 };
     const outcome = (work: Promise<unknown>) => work.then(() => 'TAMAM', (e) => e.response?.code ?? e.code ?? e.message);
     await withFinanceRule(prisma, tA, uP1, async (rule) => {
+      await rule.dropSecond(); // takımın atadığı ikinci yetkili bu vakanın başında yoktur
       const created = await writer.createDisclosureVersion({
         tenantId: tA, caseId: caseA, caseClientId: ccA, collectionDispositionId: await seedSource(`s51b-${S}`), sendIdempotencyKey: `i04-send-s51b-${S}`,
       });
