@@ -64,14 +64,20 @@ export async function startExpenseEmailWorld(db: PrismaClient) {
   /** Genel ortam ayarları (`ConfigService`); büroya ait değildir. */
   const config: Record<string, string | undefined> = {};
   const tenants: string[] = [];
-  const route = { smtpPort: smtp.port };
+  /** `whileReadingSettings`: büronun SMTP ayarı okunurken bir kez çalışır (ilk denetimlerden sonra, onayın yürütmeye alınmasından önce). */
+  const route: { smtpPort: number; whileReadingSettings?: () => Promise<unknown> } = { smtpPort: smtp.port };
 
   const prisma = db as unknown as PrismaService;
   const audit = new AuditService(prisma);
   const approval = new OfficeApprovalService(prisma, audit);
   const gate = new ExpenseSendApprovalService(prisma, approval, audit);
   const officeStub = {
-    getFullSmtpSettings: async () => ({ smtpHost: '127.0.0.1', smtpPort: route.smtpPort, smtpUser: 'sentetik', smtpPass: 'sentetik', smtpSecure: false }),
+    getFullSmtpSettings: async () => {
+      const work = route.whileReadingSettings;
+      route.whileReadingSettings = undefined;
+      await work?.();
+      return { smtpHost: '127.0.0.1', smtpPort: route.smtpPort, smtpUser: 'sentetik', smtpPass: 'sentetik', smtpSecure: false };
+    },
   };
   const transport = new ClientNotificationService(prisma, officeStub as never, gate);
   const dispatcher = new NotificationDispatcherService(prisma, transport, new MessageTemplateService(prisma), gate);

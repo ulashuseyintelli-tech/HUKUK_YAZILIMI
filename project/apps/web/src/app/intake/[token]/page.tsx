@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useParams } from "next/navigation";
 import { getIntakeForm, submitIntake, IntakeFormSchema } from "@/lib/intake-api";
 
 // Kategori → görünen etiket (statik; backend enum'ları). PII içermez.
@@ -26,7 +27,8 @@ function Shell({ children }: { children: React.ReactNode }) {
   );
 }
 
-export default function IntakeFormPage({ params }: { params: { token: string } }) {
+export default function IntakeFormPage() {
+  const params = useParams<{ token: string }>();
   const [schema, setSchema] = useState<IntakeFormSchema | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [hp, setHp] = useState("");

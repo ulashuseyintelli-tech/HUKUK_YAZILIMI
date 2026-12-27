@@ -4,6 +4,7 @@ import IntakeSubmissionDetailPage from "@/app/(dashboard)/client-intake/[id]/pag
 import { api } from "@/lib/api";
 import { bulkReviewIntakeFieldsExpecting, getIntakeReviewCapability, reviewIntakeFieldExpecting } from "@/lib/intake-api";
 
+vi.mock("next/navigation", () => ({ useParams: () => ({ id: "s1" }) }));
 vi.mock("next/link", () => ({
   default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a>,
 }));
@@ -81,7 +82,7 @@ describe("IntakeSubmissionDetailPage (REVIEW-ONLY)", () => {
   it("IN_REVIEW: alanları + Onayla/Reddet gösterir; Onayla → reviewIntakeField", async () => {
     getIntakeSubmission.mockResolvedValue(detail());
     reviewIntakeField.mockResolvedValue(detail({ fields: [field({ reviewStatus: "APPROVED" })] }));
-    render(<IntakeSubmissionDetailPage params={{ id: "s1" }} />);
+    render(<IntakeSubmissionDetailPage />);
     await waitFor(() => expect(screen.getByText("Müteahhit")).toBeTruthy());
 
     fireEvent.click(screen.getByRole("button", { name: "Onayla" }));
@@ -91,7 +92,7 @@ describe("IntakeSubmissionDetailPage (REVIEW-ONLY)", () => {
   it("CLIENT_SUBMITTED: 'İncelemeyi üstlen' var; claim çağrılır", async () => {
     getIntakeSubmission.mockResolvedValue(detail({ status: "CLIENT_SUBMITTED" }));
     claimIntakeSubmission.mockResolvedValue(detail({ status: "IN_REVIEW" }));
-    render(<IntakeSubmissionDetailPage params={{ id: "s1" }} />);
+    render(<IntakeSubmissionDetailPage />);
     await waitFor(() => screen.getByText("Müteahhit"));
 
     // claim öncesi alan review butonu YOK
@@ -103,7 +104,7 @@ describe("IntakeSubmissionDetailPage (REVIEW-ONLY)", () => {
   it("toplu onay: alan seç → bulkReviewIntakeFields", async () => {
     getIntakeSubmission.mockResolvedValue(detail());
     bulkReviewIntakeFields.mockResolvedValue(detail({ fields: [field({ reviewStatus: "APPROVED" })] }));
-    render(<IntakeSubmissionDetailPage params={{ id: "s1" }} />);
+    render(<IntakeSubmissionDetailPage />);
     await waitFor(() => screen.getByText("Müteahhit"));
 
     fireEvent.click(screen.getByRole("checkbox"));
@@ -115,7 +116,7 @@ describe("IntakeSubmissionDetailPage (REVIEW-ONLY)", () => {
   it("gönderimi reddet → gerekçe girilir → rejectIntakeSubmission(id, gerekçe)", async () => {
     getIntakeSubmission.mockResolvedValue(detail());
     rejectIntakeSubmission.mockResolvedValue(detail({ status: "REJECTED" }));
-    render(<IntakeSubmissionDetailPage params={{ id: "s1" }} />);
+    render(<IntakeSubmissionDetailPage />);
     await waitFor(() => screen.getByText("Müteahhit"));
     await waitFor(() => expect((screen.getByRole("button", { name: /Gönderimi reddet/ }) as HTMLButtonElement).disabled).toBe(false));
 
@@ -134,7 +135,7 @@ describe("IntakeSubmissionDetailPage (REVIEW-ONLY)", () => {
 
   it("ret gerekçesi: vazgeçilince istek gitmez ve gerekçe silinir", async () => {
     getIntakeSubmission.mockResolvedValue(detail());
-    render(<IntakeSubmissionDetailPage params={{ id: "s1" }} />);
+    render(<IntakeSubmissionDetailPage />);
     await waitFor(() => screen.getByText("Müteahhit"));
     await waitFor(() => expect((screen.getByRole("button", { name: /Gönderimi reddet/ }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: /Gönderimi reddet/ }));
@@ -148,7 +149,7 @@ describe("IntakeSubmissionDetailPage (REVIEW-ONLY)", () => {
 
   it("MİMARİ SINIR: promote/aktarım kontrolü EKRANDA YOK", async () => {
     getIntakeSubmission.mockResolvedValue(detail());
-    render(<IntakeSubmissionDetailPage params={{ id: "s1" }} />);
+    render(<IntakeSubmissionDetailPage />);
     await waitFor(() => screen.getByText("Müteahhit"));
 
     expect(screen.queryByRole("button", { name: /promote|aktar|kanon/i })).toBeNull();
@@ -166,7 +167,7 @@ describe("F08 R03 PR-5 — ekran inceleme yetkisini önceden gösterir (§3.12)"
   ])("IN_REVIEW + %s: karar / ret düğmeleri ve seçim kutusu KAPALI, açıklama görünür", async (_label, arrange, text) => {
     arrange();
     getIntakeSubmission.mockResolvedValue(detail());
-    render(<IntakeSubmissionDetailPage params={{ id: "s1" }} />);
+    render(<IntakeSubmissionDetailPage />);
     expect((await screen.findByTestId("review-capability-notice")).textContent).toMatch(text);
 
     for (const name of ["Onayla", "Reddet", /Seçili alanları onayla/, /Seçili alanları reddet/, /Gönderimi reddet/]) {
@@ -182,7 +183,7 @@ describe("F08 R03 PR-5 — ekran inceleme yetkisini önceden gösterir (§3.12)"
   it("CLIENT_SUBMITTED + izin yok: 'İncelemeyi üstlen' KAPALI ve istek gitmez", async () => {
     reviewCapability.mockResolvedValue({ canReview: false });
     getIntakeSubmission.mockResolvedValue(detail({ status: "CLIENT_SUBMITTED" }));
-    render(<IntakeSubmissionDetailPage params={{ id: "s1" }} />);
+    render(<IntakeSubmissionDetailPage />);
     await screen.findByTestId("review-capability-notice");
     const claim = screen.getByRole("button", { name: /İncelemeyi üstlen/ }) as HTMLButtonElement;
     expect(claim.disabled).toBe(true);
@@ -194,7 +195,7 @@ describe("F08 R03 PR-5 — ekran inceleme yetkisini önceden gösterir (§3.12)"
     let resolve!: (value: { canReview: boolean }) => void;
     reviewCapability.mockReturnValue(new Promise((r) => { resolve = r; }));
     getIntakeSubmission.mockResolvedValue(detail());
-    render(<IntakeSubmissionDetailPage params={{ id: "s1" }} />);
+    render(<IntakeSubmissionDetailPage />);
     await waitFor(() => screen.getByText("Müteahhit"));
     expect((screen.getByRole("button", { name: "Onayla" }) as HTMLButtonElement).disabled).toBe(true);
     resolve({ canReview: true });
@@ -205,7 +206,7 @@ describe("F08 R03 PR-5 — ekran inceleme yetkisini önceden gösterir (§3.12)"
   it("karar verilecek bir şey yoksa (reddedilmiş gönderim) izin uyarısı gösterilmez", async () => {
     reviewCapability.mockResolvedValue({ canReview: false });
     getIntakeSubmission.mockResolvedValue(detail({ status: "REJECTED", fields: [field({ reviewStatus: "REJECTED" })] }));
-    render(<IntakeSubmissionDetailPage params={{ id: "s1" }} />);
+    render(<IntakeSubmissionDetailPage />);
     await waitFor(() => screen.getByText("Müteahhit"));
     await waitFor(() => expect(reviewCapability).toHaveBeenCalled());
     expect(screen.queryByTestId("review-capability-notice")).toBeNull();
@@ -218,7 +219,7 @@ describe("F08 R03 PR-5 — ekran inceleme yetkisini önceden gösterir (§3.12)"
       fields: [field({ id: "f1", reviewStatus: "APPROVED", promotedRefId: "ref-1" }), field({ id: "f2", value: "Kalan alan" })],
     }));
     reviewIntakeField.mockResolvedValue(detail({ status: "PARTIALLY_PROMOTED" }));
-    render(<IntakeSubmissionDetailPage params={{ id: "s1" }} />);
+    render(<IntakeSubmissionDetailPage />);
     await waitFor(() => screen.getByText("Kalan alan"));
     await waitFor(() => expect((screen.getByRole("button", { name: "Reddet" }) as HTMLButtonElement).disabled).toBe(false));
     expect(screen.getAllByRole("button", { name: "Onayla" })).toHaveLength(1);
@@ -236,7 +237,7 @@ describe("F08 R03 PR-5 — ekran inceleme yetkisini önceden gösterir (§3.12)"
       ...detail({ fields: two() }),
       bulkResult: { applied: 1, rejectedFields: [{ fieldId: "f2", reason: "STATUS_CONFLICT" }] },
     });
-    render(<IntakeSubmissionDetailPage params={{ id: "s1" }} />);
+    render(<IntakeSubmissionDetailPage />);
     await waitFor(() => screen.getByText("İkinci alan"));
     await waitFor(() => expect((screen.getAllByRole("checkbox")[0] as HTMLInputElement).disabled).toBe(false));
     for (const box of screen.getAllByRole("checkbox")) fireEvent.click(box);
@@ -248,7 +249,7 @@ describe("F08 R03 PR-5 — ekran inceleme yetkisini önceden gösterir (§3.12)"
   it("toplu karar: hiçbir alana uygulanamadıysa (409) sunucunun açıklaması gösterilir, sayım bildirimi çıkmaz ve güncel durum yeniden okunur", async () => {
     getIntakeSubmission.mockResolvedValue(detail());
     bulkReviewIntakeFields.mockRejectedValue(Object.assign(new Error("Seçili alanların durumu değişmiş."), { status: 409 }));
-    render(<IntakeSubmissionDetailPage params={{ id: "s1" }} />);
+    render(<IntakeSubmissionDetailPage />);
     await waitFor(() => screen.getByText("Müteahhit"));
     await waitFor(() => expect((screen.getByRole("checkbox") as HTMLInputElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("checkbox"));
@@ -262,7 +263,7 @@ describe("F08 R03 PR-5 — ekran inceleme yetkisini önceden gösterir (§3.12)"
     const mixed = () => [field({ id: "f1" }), field({ id: "f2", value: "Onaylı alan", reviewStatus: "APPROVED" })];
     getIntakeSubmission.mockResolvedValue(detail({ fields: mixed() }));
     bulkReviewIntakeFields.mockResolvedValue(detail({ fields: mixed() }));
-    render(<IntakeSubmissionDetailPage params={{ id: "s1" }} />);
+    render(<IntakeSubmissionDetailPage />);
     await waitFor(() => screen.getByText("Onaylı alan"));
     await waitFor(() => expect((screen.getAllByRole("checkbox")[0] as HTMLInputElement).disabled).toBe(false));
     for (const box of screen.getAllByRole("checkbox")) fireEvent.click(box);
@@ -273,7 +274,7 @@ describe("F08 R03 PR-5 — ekran inceleme yetkisini önceden gösterir (§3.12)"
   it("yazma ucu 403 dönerse yetki yeniden okunur: düğmeler kapanır ve izin açıklaması çıkar", async () => {
     getIntakeSubmission.mockResolvedValue(detail());
     reviewIntakeField.mockRejectedValue(Object.assign(new Error("Bu işlem için inceleme izniniz yok."), { status: 403 }));
-    render(<IntakeSubmissionDetailPage params={{ id: "s1" }} />);
+    render(<IntakeSubmissionDetailPage />);
     await waitFor(() => screen.getByText("Müteahhit"));
     await waitFor(() => expect((screen.getByRole("button", { name: "Onayla" }) as HTMLButtonElement).disabled).toBe(false));
     reviewCapability.mockResolvedValue({ canReview: false }); // izin oturum içinde geri alındı
@@ -289,7 +290,7 @@ describe("F08 R03 PR-5 — ekran inceleme yetkisini önceden gösterir (§3.12)"
     getIntakeSubmission.mockResolvedValueOnce(detail());
     getIntakeSubmission.mockResolvedValue(detail({ fields: [field({ reviewStatus: "APPROVED" })] }));
     reviewIntakeField.mockRejectedValue(Object.assign(new Error("Alanın durumu değişmiş."), { status: 409 }));
-    render(<IntakeSubmissionDetailPage params={{ id: "s1" }} />);
+    render(<IntakeSubmissionDetailPage />);
     await waitFor(() => screen.getByText("Müteahhit"));
     await waitFor(() => expect((screen.getByRole("button", { name: "Reddet" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "Reddet" }));
@@ -300,7 +301,7 @@ describe("F08 R03 PR-5 — ekran inceleme yetkisini önceden gösterir (§3.12)"
 
   it("ret gerekçesi alanı zorunlu olarak işaretlidir ve açıklamasına bağlıdır", async () => {
     getIntakeSubmission.mockResolvedValue(detail());
-    render(<IntakeSubmissionDetailPage params={{ id: "s1" }} />);
+    render(<IntakeSubmissionDetailPage />);
     await waitFor(() => screen.getByText("Müteahhit"));
     await waitFor(() => expect((screen.getByRole("button", { name: /Gönderimi reddet/ }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: /Gönderimi reddet/ }));
@@ -312,7 +313,7 @@ describe("F08 R03 PR-5 — ekran inceleme yetkisini önceden gösterir (§3.12)"
   it("toplu karar: hepsi uygulandıysa uyarı yoktur", async () => {
     getIntakeSubmission.mockResolvedValue(detail());
     bulkReviewIntakeFields.mockResolvedValue({ ...detail(), bulkResult: { applied: 1, rejectedFields: [] } });
-    render(<IntakeSubmissionDetailPage params={{ id: "s1" }} />);
+    render(<IntakeSubmissionDetailPage />);
     await waitFor(() => screen.getByText("Müteahhit"));
     await waitFor(() => expect((screen.getByRole("checkbox") as HTMLInputElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("checkbox"));

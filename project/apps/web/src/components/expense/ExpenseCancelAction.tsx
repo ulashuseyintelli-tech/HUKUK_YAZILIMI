@@ -7,14 +7,15 @@ import { toActionError } from '@/lib/action-error';
 /**
  * OperationDeck expense row; server rechecks history and authority before cancellation.
  * FINAL R03 F07 K12: iptal yetkisi (ortak / yönetici) sunucuda aranır; oturumda avukat unvanı bulunmadığı için ekran koşulu yazar.
- * FINAL R03 F07 K3: ödemeleri tümüyle ters çevrilmiş talep de iptal edilir. Satır, geçmişteki ödemenin ters çevrilip çevrilmediğini
- * taşımaz (yalnız ödenen toplamı); koşul ekranda yazılır, kararı sunucu verir. Geçmişi bilinmeyen talepte işlem sunulmaz.
+ * Karar 19 (07.11.2026 kararı): ödeme görmüş talep, ödemesinin tamamı geri alınmış olsa da iptal edilmez. Kural sunucudadır
+ * (`expenseCancelPaymentBlock`); açık talepte düğme yerine sunucunun verdiği neden yazılır. Geçmişi bilinmeyen talepte işlem sunulmaz.
  */
-export function ExpenseCancelAction({ expenseId, status, paidAmount, hasPaymentHistory, onCancelled }: {
+export function ExpenseCancelAction({ expenseId, status, paidAmount, hasPaymentHistory, cancelBlock, onCancelled }: {
   expenseId: string;
   status?: string;
   paidAmount?: number;
   hasPaymentHistory?: boolean;
+  cancelBlock?: { code: string; message: string } | null;
   onCancelled?: () => void | Promise<void>;
 }) {
   const [reason, setReason] = useState('');
@@ -29,7 +30,10 @@ export function ExpenseCancelAction({ expenseId, status, paidAmount, hasPaymentH
     return () => { current.current = null; };
   }, [expenseId]);
   const activeResult = result?.id === expenseId ? result : null;
-  if (!status || !['PENDING', 'SENT', 'REMINDED', 'OVERDUE'].includes(status) || paidAmount !== 0 || hasPaymentHistory === undefined) return null;
+  if (cancelBlock && status && ['PENDING', 'SENT', 'REMINDED', 'OVERDUE', 'PARTIAL'].includes(status)) {
+    return <p className="mt-2 border-t pt-2 text-xs text-gray-500">{cancelBlock.message}</p>;
+  }
+  if (!status || !['PENDING', 'SENT', 'REMINDED', 'OVERDUE'].includes(status) || paidAmount !== 0 || hasPaymentHistory !== false) return null;
 
   const cancel = async () => {
     if (inFlight.current || activeResult?.ok || !reason.trim()) return;
@@ -59,7 +63,6 @@ export function ExpenseCancelAction({ expenseId, status, paidAmount, hasPaymentH
         onChange={event => setReason(event.target.value)} className="mt-1 block w-full rounded border p-2" />
     </label>
     <p className="mt-1 text-gray-500">Talebi yalnız büro ortağı ya da yöneticisi iptal edebilir.</p>
-    {hasPaymentHistory && <p className="mt-1 text-gray-500">Talebin ödeme geçmişi var; iptal ancak ödemelerin tamamı ters çevrilmişse yapılır.</p>}
     <button type="button" onClick={cancel} disabled={busy || activeResult?.ok || !reason.trim()}
       className="mt-1 rounded border px-2 py-1 disabled:opacity-50">
       {busy ? 'İptal ediliyor…' : 'Talebi Gerekçeyle İptal Et'}

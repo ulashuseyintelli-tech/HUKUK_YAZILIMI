@@ -15,6 +15,7 @@
     ".github/workflows/ci.yml",
     "project/scripts/governance-coordination.cjs",
     "project/scripts/governance-coordination.test.cjs",
+    "project/scripts/governance-atomic-publication.cjs",
     "project/scripts/gh-guard-readonly.ps1",
     "project/scripts/gh-guard-readonly.test.cjs",
     "project/scripts/pr-status-taxonomy.cjs",

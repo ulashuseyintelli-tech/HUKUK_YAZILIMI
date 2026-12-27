@@ -38,4 +38,4 @@ class RecorderTestViewSet(viewsets.ViewSet):
             ctx.close()
 
         SelectorHealthLog.objects.create(recipe_id="RECORDER_TEST", selector_key=selector, ok=ok, error=err, screenshot_path=sp)
-        return Response({"ok": ok, "error": err, "screenshot_path": sp})
+        return Response({"ok": ok, "error": None if ok else "click_failed", "screenshot_path": sp})

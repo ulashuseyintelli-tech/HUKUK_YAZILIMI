@@ -59,6 +59,7 @@ const IMMUTABLE_FORBIDDEN = [
   // coordinationControlPlane
   '.github/workflows/ci.yml',
   'project/scripts/governance-coordination.cjs',
+  'project/scripts/governance-atomic-publication.cjs',
   'project/scripts/governance-coordination.test.cjs',
   'project/scripts/gh-guard-readonly.ps1',
   'project/scripts/gh-guard-readonly.test.cjs',

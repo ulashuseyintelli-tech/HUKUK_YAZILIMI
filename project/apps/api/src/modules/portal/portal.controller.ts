@@ -15,7 +15,7 @@ import {
   NotFoundException,
   StreamableFile,
 } from "@nestjs/common";
-import { FileInterceptor } from "@nestjs/platform-express";
+import { UploadFileInterceptor } from "../../common/upload-file.interceptor";
 import { Response } from "express";
 import { diskStorage } from "multer";
 import { extname, resolve, sep } from "path";
@@ -26,6 +26,7 @@ import {
   runtimeStoragePaths,
 } from "../../common/storage/runtime-storage-paths";
 import { F03ReadGuard } from "../../common/f03-read.guard";
+import { readableUploadedFileName } from "../../common/uploaded-file-name";
 import { PortalService } from "./portal.service";
 import { ClientFinancialDisclosurePortalService } from "./client-financial-disclosure-portal.service";
 import { PortalAuthGuard } from "./portal-auth.guard";
@@ -318,7 +319,7 @@ export class PortalController {
   @Post("documents/upload")
   @UseGuards(PortalAuthGuard)
   @UseInterceptors(
-    FileInterceptor("file", {
+    UploadFileInterceptor("file", {
       storage: portalDocStorage,
       limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
       fileFilter: (req, file, cb) => {
@@ -341,15 +342,16 @@ export class PortalController {
       throw new BadRequestException("Dosya yüklenmedi");
     }
 
+    const fileName = readableUploadedFileName(file.originalname);
     try {
       return await this.portalService.uploadDocument({
         clientId: req.portalUser.clientId,
         tenantId: req.portalUser.tenantId,
         caseId: body.caseId,
         type: body.type || "DIGER",
-        title: body.title || file.originalname,
+        title: body.title || fileName,
         description: body.description,
-        fileName: file.originalname,
+        fileName,
         filePath: file.path,
         fileSize: file.size,
         mimeType: file.mimetype,

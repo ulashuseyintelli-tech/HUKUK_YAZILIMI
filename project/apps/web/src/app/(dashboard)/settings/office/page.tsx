@@ -777,7 +777,10 @@ function OfficeSettingsInner() {
       const confirmed = Array.isArray(results) && results.length === 1 &&
         results[0]?.channel === "EMAIL" && results[0]?.sent === true && results[0]?.success === true &&
         (results[0]?.status === undefined || results[0]?.status === "SENT");
-      alert(confirmed ? "Tebrik gönderildi." : "Tebrik gönderimi doğrulanamadı. Bildirim durumunu kontrol edin; otomatik yeniden gönderim yapılmadı.");
+      // Sunucu "gönderilmedi" nedenini yazdıysa (ör. müvekkil pasifleşti) sonuç belirsiz değildir.
+      const refusal = Array.isArray(results) && results.length === 1 && results[0]?.status === "FAILED" && results[0]?.sent === false
+        ? results[0]?.error : undefined;
+      alert(confirmed ? "Tebrik gönderildi." : refusal || "Tebrik gönderimi doğrulanamadı. Bildirim durumunu kontrol edin; otomatik yeniden gönderim yapılmadı.");
     } catch (e: any) {
       alert(e.message || "Tebrik gönderilemedi.");
     } finally {

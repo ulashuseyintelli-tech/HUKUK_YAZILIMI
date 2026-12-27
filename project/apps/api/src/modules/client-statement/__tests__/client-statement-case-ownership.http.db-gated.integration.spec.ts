@@ -447,6 +447,109 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     await expectStopped(w.clientId, OCT, ['400']);
   });
 
+  /** K7: kaynağı silinmiş / çelişen satır. Sahip kaydı (`recorded`), kaynağı doğrulanamayan satırı ekstreye sokmaz. */
+  const brokenRows = (): [label: string, type: 'CREDIT' | 'DEBIT', source: string, sourceId: string | null, recorded?: boolean][] => [
+    ['iki bağı çelişen kredi', 'CREDIT', `expense_payment:${w.expenseRequestId}`, 'celisen'],
+    ['ikisi de bulunamayan çelişen kredi', 'CREDIT', 'expense_payment:yok-1', 'yok-2'],
+    ['çelişen avans mahsubu', 'CREDIT', 'disposition_line:yok-1', 'yok-2'],
+    ['silinmiş talebin tanınmayan biçimli ters kaydı', 'DEBIT', 'expense_request:yok:reversal', 'yok'],
+    ['talebi doğrulanan ama bağı çelişen ters kayıt', 'DEBIT', `expense_request:${w.expenseRequestId}:reversal`, 'celisen'],
+    ['silinmiş talebi gösteren borç', 'DEBIT', 'expense_request:yok', null],
+    ['kimliği yalnız sourceId taşıyan, kaydı bulunamayan satır', 'CREDIT', 'expense_payment', 'yok'],
+    ['önekli kimliği bulunamayan satır', 'CREDIT', 'expense_payment', 'expense_payment:yok'],
+    ['önekli kimliği çelişen satır', 'CREDIT', `expense_payment:${w.expenseRequestId}`, 'expense_payment:yok'],
+    ['doğrudan uçtan sahibi kaydedilerek yazılmış borç', 'DEBIT', 'expense_request:yok', 'baska', true],
+  ];
+  const seedBroken = async ([, type, source, sourceId, recorded]: ReturnType<typeof brokenRows>[number]) => {
+    const id = await ledgerRow(type, 150, source, sourceId);
+    if (recorded) await db.balanceLedgerOwner.create({ data: { tenantId: w.tenantId, balanceLedgerId: id, clientId: w.clientId, basis: 'SOLE_CLIENT', createdById: w.adminId } });
+    return id;
+  };
+
+  it('K7 — kaynağı silinmiş / çelişen satırda ekstre tek müvekkilli dosyada da durur (dönem içi ve açılış); satırdan önceki dönem sürer', async () => {
+    for (const row of brokenRows()) {
+      const id = await seedBroken(row);
+      const got = [];
+      for (const period of [OCT, NOV]) { const res = await create(w.clientId, period); got.push([res.status, res.body.code]); }
+      expect([row[0], got]).toEqual([row[0], [[409, OWNER_CODE], [409, OWNER_CODE]]]);
+      await expectStopped(w.clientId, OCT, ['150', 'celisen', 'yok-']);
+      expect((await create(w.clientId)).body.message).toMatch(/kaydı silinmiş ya da kaynağı çelişen/);
+      await db.balanceLedger.delete({ where: { id } });
+    }
+    await seedBroken(brokenRows()[0]);
+    expect(balances(await statement(w.clientId, { ...OCT, periodEnd: '2026-10-09T00:00:00.000Z' }))).toEqual([0, 5000]);
+  });
+
+  it('K7 — kaynağı bulunan ve çelişmeyen satır, kimliği sourceId içinde önekiyle yazılmış olsa da tek müvekkilli dosyada durdurmaz', async () => {
+    const id = w.expenseRequestId;
+    for (const [type, source, sourceId, closing] of [
+      ['CREDIT', 'expense_payment', `expense_payment:${id}`, 5150],
+      ['DEBIT', 'expense_payment', `expense_payment:${id}:reversal`, 4850],
+      ['CREDIT', `expense_payment:${id}`, `expense_payment:${id}`, 5150],
+      ['DEBIT', `expense_request:${id}:reversal`, `expense_request:${id}`, 4850],
+    ] as const) {
+      const row = await ledgerRow(type, 150, source, sourceId);
+      expect([source, sourceId, balances(await statement(w.clientId))]).toEqual([source, sourceId, [0, closing]]);
+      await db.clientStatement.updateMany({ where: { tenantId: w.tenantId }, data: { status: 'VOID' } });
+      await db.balanceLedger.delete({ where: { id: row } });
+    }
+  });
+
+  it('K7 — aynı satırlar çok müvekkilli dosyada da durdurur; sahip kaydı bunu aşmaz', async () => {
+    await addB();
+    for (const row of brokenRows()) {
+      const id = await seedBroken(row);
+      for (const clientId of [w.clientId, b.clientId]) {
+        const res = await create(clientId);
+        expect([row[0], res.status, res.body.code]).toEqual([row[0], 409, OWNER_CODE]);
+      }
+      await db.balanceLedger.delete({ where: { id } });
+    }
+    expect(balances(await statement(w.clientId))).toEqual([0, 5000]);
+  });
+
+  it('K7 — etkin ekstre çelişen satırla yenilenmez, eski belge etkin kalır; satır elle avans yazımını ve genel / para birimi ekstresini etkilemez', async () => {
+    const old = await statement(w.clientId);
+    const general = async () => {
+      const res = await http.post(w.adminId, `/client-statements/client/${w.clientId}`, OCT);
+      expect(res.status).toBe(201);
+      await db.clientStatement.update({ where: { id: res.body.id }, data: { status: 'VOID' } });
+      return balances(res.body);
+    };
+    const before = await general();
+    await seedBroken(brokenRows()[0]);
+    const renewed = await http.post(w.adminId, `/client-statements/${old.id}/supersede`, OCT);
+    expect([renewed.status, renewed.body.code]).toEqual([409, OWNER_CODE]);
+    expect((await db.clientStatement.findUniqueOrThrow({ where: { id: old.id } })).status).toBe('ACTIVE');
+    expect(await general()).toEqual(before); // genel ekstre avans defterini okumaz
+    await manualAdvance(20, '2026-10-12T10:00:00Z'); // müvekkil seçimi istenmez: çelişki ikinci müvekkil izi değildir
+    const set = await http.post(w.adminId, `/client-statement-sets/client/${w.clientId}`, { periodStart: '2026-09-30T21:00:00.000Z', periodEnd: '2026-10-31T20:59:59.999Z' });
+    expect(set.status).toBe(201);
+    expect(set.body.documents.map((d: { render: { currency: string; closingBalance: string } }) => [d.render.currency, Number(d.render.closingBalance)])).toEqual([['TRY', before[1]]]);
+  });
+
+  it('K7 — doğrudan avans uçları sistemin ürettiği kaynağı kabul etmez; hiçbir satır yazılmaz, elle kaynak sürer', async () => {
+    await manualAdvance(150, '2026-10-10T10:00:00Z');
+    const count = () => db.balanceLedger.count({ where: { tenantId: w.tenantId } });
+    const before = await count();
+    const direct = (route: string, source: string, sourceId?: string, key = randomUUID() as string | null) => {
+      const req = request(app.getHttpServer()).post(`/cases/${w.caseId}/balance/${route}`).set('x-test-user-id', w.adminId);
+      return (key ? req.set('Idempotency-Key', key) : req).send({ amount: 5, currency: 'TRY', source, sourceId });
+    };
+    for (const [route, key] of [['credit', 'k'], ['debit', 'k'], ['debit', null]] as const) {
+      for (const [source, sourceId] of [
+        ['expense_request:yok', 'baska'], [`expense_request:${w.expenseRequestId}`, w.expenseRequestId], ['expense_request'], ['manual', 'expense_request:yok'],
+        ['expense_payment:yok', 'yok'], ['disposition_line:yok', 'yok'], ['expense_actual:k1', 'k1'],
+        [' expense_request:yok'], ['EXPENSE_REQUEST:yok'], ['manual', ' Expense_Payment:yok'], ['manual', 'expense_actual'],
+      ]) {
+        const res = await direct(route, source, sourceId, key && randomUUID());
+        expect([route, source, res.status, res.body.code]).toEqual([route, source, 400, 'ADVANCE_DIRECT_SOURCE_FORBIDDEN']);
+      }
+    }
+    expect(await count()).toBe(before);
+    expect((await direct('debit', 'operation:haciz', undefined, null)).status).toBe(201);
+  });
+
   it('eski tek müvekkilli veri 409 almaz: alacaklısı yazılmamış çok alacaklı mahsubun kredisi müvekkil adlandırmaz', async () => {
     const id = await seedApprovedReimbursement(db, w, 100, 250);
     expect((await http.post(w.adminId, `/collection-dispositions/${id}/post`, {})).status).toBe(201);

@@ -5,8 +5,8 @@
  * uzak cihazdaki tarayıcı API'yi kendi makinesinde arıyordu. Bu dosya sözleşmeyi kilitler:
  *  - `NEXT_PUBLIC_API_URL` açıkça verilmişse O kullanılır (mevcut sözleşme korunur),
  *  - verilmemiş + tarayıcı + YEREL OLMAYAN host → AYNI ORIGIN (boş taban, `/api/...`),
- *  - verilmemiş + `localhost`/`127.0.0.1` → `http://localhost:8080` (personel erişimi değişmez),
- *  - sunucu tarafında (window yok) → `http://localhost:8080`.
+ *  - verilmemiş + ÜRETİM derlemesi → her yerde AYNI ORIGIN (owner kararı R8-3),
+ *  - verilmemiş + geliştirme + `localhost`/`127.0.0.1` ya da sunucu tarafı → `http://localhost:8080`.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
@@ -75,6 +75,23 @@ describe('resolveApiBaseUrl', () => {
     const { resolveApiBaseUrl } = await load();
     expect(resolveApiBaseUrl()).toBe('http://localhost:8080');
   });
+
+  it.each(['localhost', '127.0.0.1', '[::1]', 'form.ornek.tld', null])('R8-3: üretimde env yoksa AYNI ORIGIN (host: %s)', async (host) => {
+    vi.stubEnv('NODE_ENV', 'production');
+    setHostname(host);
+    const { resolveApiBaseUrl } = await load();
+    expect(resolveApiBaseUrl()).toBe('');
+    vi.unstubAllEnvs();
+  });
+
+  it('üretimde env AÇIKÇA verilmişse yine o kullanılır', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    process.env.NEXT_PUBLIC_API_URL = 'https://api.ornek.tld';
+    setHostname('localhost');
+    const { resolveApiBaseUrl } = await load();
+    expect(resolveApiBaseUrl()).toBe('https://api.ornek.tld');
+    vi.unstubAllEnvs();
+  });
 });
 
 describe('buildApiUrl — dış host ve personel erişimi', () => {
@@ -94,7 +111,7 @@ describe('buildApiUrl — dış host ve personel erişimi', () => {
     expect(buildApiUrl('/portal/cases')).toBe('/api/portal/cases');
   });
 
-  it('localhost: mutlak yol üretir (personel davranışı değişmez)', async () => {
+  it('geliştirmede localhost: mutlak yol üretir', async () => {
     setHostname('localhost');
     vi.resetModules();
     const { buildApiUrl } = await import('../lib/api-transport');

@@ -180,6 +180,18 @@ dbDescribe('F09 R03 PR-9 — büro belge görüntüleme ve karar denetim kaydı 
     for (const value of [root, bucket, STORED_NAME, ORIGINAL_NAME, TITLE, clientId, tenantId, 'portal-documents']) expect(text).not.toContain(value);
   };
 
+  it('Türkçe harfli dosya adı: kayıtta, müvekkil listesinde ve büro inceleme listesinde okunur; eski kayıt değişmez', async () => {
+    const fileName = 'Şubat ödeme çizelgesi – İğdır.pdf';
+    const uploaded = await http(app.getHttpServer()).post('/portal/documents/upload').set('x-test-principal', 'portal')
+      .attach('file', bytes, { filename: fileName, contentType: 'application/pdf' }).expect(201);
+    expect(uploaded.body).toMatchObject({ fileName, title: fileName });
+    expect(await a.portalDocument.findUniqueOrThrow({ where: { id: uploaded.body.id } })).toMatchObject({ fileName, title: fileName, fileSize: bytes.length });
+    const mine = await http(app.getHttpServer()).get('/portal/documents').set('x-test-principal', 'portal').expect(200);
+    expect(mine.body).toContainEqual(expect.objectContaining({ id: uploaded.body.id, fileName }));
+    const pending = await http(app.getHttpServer()).get('/portal/admin/documents/pending').set('x-test-principal', 'staff').set('x-test-actor-id', lawyerUserId).expect(200);
+    expect(pending.body).toContainEqual(expect.objectContaining({ id: documentId, fileName: ORIGINAL_NAME }));
+  });
+
   describe('görüntüleme — kiracı + nesne kapsamı', () => {
     it('dosyanın avukatı belgeyi alır: baytlar birebir, sabit tür, nosniff, attachment; hiçbir kayıt değişmez', async () => {
       const before = await snapshot();

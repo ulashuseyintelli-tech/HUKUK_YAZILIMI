@@ -22,6 +22,9 @@ defaults:
 jobs:
   architectural-guardrails:
     name: Architectural Guardrails
+    permissions:
+      contents: read
+      pull-requests: read
     runs-on: ubuntu-latest
     # This existing required check must fail, including when a dependency is skipped/cancelled.
     needs: [test-suite, windows-poppler]
@@ -39,6 +42,7 @@ jobs:
           persist-credentials: false
       - name: Governance writer coordination V1 guard
         env:
+          GH_TOKEN: ${{ github.token }}
           GOV_COORD_EVENT_NAME: ${{ github.event_name }}
           GOV_COORD_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           GOV_COORD_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -89,10 +93,10 @@ jobs:
       packages: read
     name: Test Suite
     runs-on: ubuntu-latest
-    # GH-03: job seviyesinde timeout yoktu → GitHub default'u 360 dk. Ilk sinir 20 dk idi;
-    # 2026-10-03/04 olcumu: basarili en uzun 19:30, uc kosu 20:16'da sinirda kesildi.
-    # 30 dk kacak job'i yine sinirlar, normal kosuyu kesmez; kapsam / isci sayisi degismedi.
-    timeout-minutes: 30
+    # CI-1: owner karariyla Test Suite siniri 30 dk'dan 60 dk'ya yukseltildi.
+    # Onceki 45 dk karari 60 dk ile guncellendi; bu bir performans iyilestirmesi degildir.
+    # Test kapsami, guvenlik kontrolleri, isci sayisi ve diger sure sinirlari degismedi.
+    timeout-minutes: 60
     env:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/hukuk_test
     services:

@@ -11,9 +11,9 @@ import { fetchWithTimeout } from "../../common/fetch-with-timeout.util";
 import { maskEmail, maskPhone } from "../../common/pii-mask.util";
 import * as nodemailer from "nodemailer";
 import { isOutboundMessagingDisabled, missingEmailProviderSettings, OUTBOUND_DISABLED_REASON, OUTBOUND_MESSAGING_DISABLED } from '../notification/outbound-messaging-switch';
-import { EMAIL_TEMPORARILY_UNAVAILABLE, SMTP_TEMPORARILY_UNAVAILABLE_REASON, SmtpDelivery } from '../notification/smtp-delivery';
+import { EMAIL_TEMPORARILY_UNAVAILABLE, SMTP_TEMPORARILY_UNAVAILABLE_REASON, SmtpDelivery, withBoundedAddresses } from '../notification/smtp-delivery';
 import { clientEmailRecipient } from './client-email-recipient';
-import { CLIENT_INACTIVE, CLIENT_INACTIVE_REASON } from './inactive-client';
+import { assertClientStillActive, CLIENT_INACTIVE, CLIENT_INACTIVE_REASON, isClientInactiveError, NEVER_REACHED_CARRIER_REASONS, PRE_SEND_CHECK_INCOMPLETE_REASON } from './inactive-client';
 import { ExpenseSendApprovalService, type ExpenseSendContext } from './expense-send-approval.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { isClientObjectInScope } from '../client/client-object-scope';
@@ -776,6 +776,28 @@ export class ClientNotificationService {
     } as nodemailer.TransportOptions);
   }
 
+  /**
+   * Taşıyıcıdan hemen önceki son denetim: müvekkil hâlâ etkin mi, ekstre tesliminde rezervasyon hâlâ geçerli mi.
+   * Taşıyıcı çağrılmadığı için sonuç belirsiz değildir: yalnız hâlâ bekleyen satır nedeniyle kapatılır, başka bir sonuç ezilmez.
+   * Çağıranlar: sendEmail, sendSms.
+   */
+  private async assertBeforeCarrier(tenantId: string, clientId: string, notificationId: string, assertStatementDelivery?: StatementDeliveryGuard) {
+    let reason = PRE_SEND_CHECK_INCOMPLETE_REASON;
+    try {
+      await assertClientStillActive(this.prisma, tenantId, clientId);
+      if (assertStatementDelivery) {
+        reason = 'statement-delivery-pre-send-denied';
+        await this.prisma.$transaction(tx => assertStatementDelivery(tx, notificationId));
+      }
+    } catch (error) {
+      await this.prisma.clientNotification.updateMany({
+        where: { id: notificationId, tenantId, status: 'PENDING', sentAt: null },
+        data: { status: 'FAILED', errorMessage: isClientInactiveError(error) ? CLIENT_INACTIVE_REASON : reason },
+      }).catch(() => undefined);
+      throw error;
+    }
+  }
+
   /** Provider hatasını response, persistence veya log yüzeyine vermeden önce temizler. */
   private sanitizeProviderError(message?: string): string {
     const raw = (message || "Gönderim başarısız").toString();
@@ -871,7 +893,7 @@ export class ClientNotificationService {
         await this.expenseApproval!.begin(tenantId, userId, expenseContext, dto, recipientEmail);
       } catch (error) {
         // No provider call has started: this exact claim can safely be failed, never left uncertain.
-        await markClaimFailed('expense-approval-pre-send-denied');
+        await markClaimFailed(isClientInactiveError(error) ? CLIENT_INACTIVE_REASON : 'expense-approval-pre-send-denied');
         throw error;
       }
     }
@@ -916,22 +938,19 @@ export class ClientNotificationService {
         });
 
     // Recheck after asynchronous preparation. SMTP runs outside the transaction.
-    const assertStatementDelivery = dto.assertStatementDelivery;
-    if (assertStatementDelivery) {
-      await this.prisma.$transaction(tx => assertStatementDelivery(tx, notification.id));
-    }
+    await this.assertBeforeCarrier(tenantId, dto.clientId, notification.id, dto.assertStatementDelivery);
 
     // Provider gönderimi
     const fromName = smtpSettings.smtpFromName || "Hukuk Bürosu";
     const fromEmail = smtpSettings.smtpFromEmail || smtpSettings.smtpUser;
     try {
-      await transporter.sendMail({
+      await transporter.sendMail(withBoundedAddresses({
         from: `"${fromName}" <${fromEmail}>`,
         to: recipientEmail,
         subject: dto.subject,
         ...(attachments ? { attachments } : {}),
         html: safeHtmlBody,
-      });
+      }));
     } catch (error: any) {
       // OWNER SAFETY: provider çağrısı BAŞLADIKTAN sonra outcome sınıflandırması (K-EK-21).
       // FAILED yalnız iletinin KESİN gönderilmediği kanıtlıysa: kalıcı ret ya da ileti verilmeden önceki geçici hata
@@ -992,6 +1011,8 @@ export class ClientNotificationService {
    * bırakılır; provider ağ çağrısı bu tx'in DIŞINDA yapılır. İki concurrent çağrıdan yalnız biri
    * ACQUIRED alır; diğeri EXISTING_PENDING görür (Inv-1: SENT/PENDING/FAILED üçü de EXISTING —
    * normal dispatch FAILED'ı da retry etmez, retry yalnız resend yolundan force ile).
+   * `retryNeverSent` (yalnız tebrik): taşıyıcıya hiç verilmeden reddedilmiş FAILED satır aynı kilit altında yeniden alınır.
+   * Taşıyıcıya ulaşmış ya da ulaşmış olabilecek satır (SENT, PENDING, başka nedenli FAILED) hiçbir zaman yeniden alınmaz.
    * Callers: NotificationDispatcherService.dispatch (default EMAIL), GreetingService.sendGreeting (EMAIL/SMS).
    */
   async claimNotificationSlot(
@@ -999,6 +1020,7 @@ export class ClientNotificationService {
     userId: string,
     dto: SendEmailDto,
     channel: 'EMAIL' | 'SMS' = 'EMAIL',
+    retryNeverSent = false,
   ): Promise<NotificationClaimResult> {
     if (!dto.dedupeKey) {
       throw new BadRequestException("claimNotificationSlot: dedupeKey zorunlu");
@@ -1023,6 +1045,13 @@ export class ClientNotificationService {
         }
         if (existing.status === "SENT") return { kind: "EXISTING_SENT", notificationId: existing.id };
         if (existing.status === "PENDING") return { kind: "EXISTING_PENDING", notificationId: existing.id };
+        if (retryNeverSent) {
+          const reclaimed = await tx.clientNotification.updateMany({
+            where: { id: existing.id, tenantId, status: 'FAILED', sentAt: null, deliveredAt: null, errorMessage: { in: [...NEVER_REACHED_CARRIER_REASONS] } },
+            data: { status: 'PENDING', errorMessage: null, subject: dto.persistedSubject ?? dto.subject, body: safePersistedBody },
+          });
+          if (reclaimed.count === 1) return { kind: 'ACQUIRED', notificationId: existing.id };
+        }
         // FAILED (veya diğer terminal): normal dispatch RETRY ETMEZ (Inv-1).
         return { kind: "EXISTING_FAILED", notificationId: existing.id };
       }
@@ -1271,6 +1300,8 @@ export class ClientNotificationService {
         sentById: userId,
       },
     });
+
+    await this.assertBeforeCarrier(tenantId, dto.clientId, notification.id);
 
     try {
       let result;
@@ -1696,12 +1727,12 @@ export class ClientNotificationService {
       const delivery = new SmtpDelivery();
       let accepted = false;
       try {
-        await this.openSmtp(smtpSettings, delivery).sendMail({
+        await this.openSmtp(smtpSettings, delivery).sendMail(withBoundedAddresses({
           from: smtpSettings.smtpFromEmail || smtpSettings.smtpUser,
           to: recipient.email!,
           subject: subject,
           text: `Sayın ${recipient.name},\n\n${message}`,
-        });
+        }));
         accepted = true;
 
         // Bildirim kaydı oluştur

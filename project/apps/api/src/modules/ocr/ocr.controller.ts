@@ -8,7 +8,8 @@ import {
   UseInterceptors,
   BadRequestException,
 } from "@nestjs/common";
-import { FileInterceptor } from "@nestjs/platform-express";
+import { UploadFileInterceptor } from "../../common/upload-file.interceptor";
+import { readableUploadedFileName } from "../../common/uploaded-file-name";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { OcrService, ClassificationResult } from "./ocr.service";
@@ -32,7 +33,7 @@ interface ClassifyResponse {
   extractionMethod?: string;
 }
 
-// PR-4: OCR yükleme dosya limiti — TEK KAYNAK (4 FileInterceptor + supported-formats).
+// PR-4: OCR yükleme dosya limiti — TEK KAYNAK (4 UploadFileInterceptor + supported-formats).
 const MAX_OCR_UPLOAD_BYTES = 50 * 1024 * 1024; // 50MB
 const MAX_OCR_UPLOAD_LABEL = `${MAX_OCR_UPLOAD_BYTES / (1024 * 1024)}MB`; // "50MB"
 
@@ -88,7 +89,7 @@ export class OcrController {
    */
   @Post("classify-file")
   @UseInterceptors(
-    FileInterceptor("file", {
+    UploadFileInterceptor("file", {
       limits: { fileSize: MAX_OCR_UPLOAD_BYTES }, // 50MB (PR-4)
       fileFilter: (req, file, cb) => {
         const allowedMimes = [
@@ -142,7 +143,8 @@ export class OcrController {
 
     if (!text || text.trim().length === 0) {
       // Metin çıkarılamadıysa, dosya adından ipucu almaya çalış
-      const filenameHints = this.extractHintsFromFilename(file.originalname);
+      const fileName = readableUploadedFileName(file.originalname);
+      const filenameHints = this.extractHintsFromFilename(fileName);
       if (filenameHints) {
         const result = useAI 
           ? await this.ocrService.classifyDocumentWithAI(filenameHints)
@@ -157,7 +159,7 @@ export class OcrController {
             ...result,
             confidence: adjustedConfidence,
             explanation:
-              `📁 Dosya içeriği okunamadı (taranmış PDF veya özel format olabilir). Dosya adı "${file.originalname}" üzerinden tahmin yapıldı. ` +
+              `📁 Dosya içeriği okunamadı (taranmış PDF veya özel format olabilir). Dosya adı "${fileName}" üzerinden tahmin yapıldı. ` +
               result.explanation,
           },
           extractedText: "",
@@ -273,7 +275,7 @@ export class OcrController {
    */
   @Post("scan-debt-document")
   @UseInterceptors(
-    FileInterceptor("file", {
+    UploadFileInterceptor("file", {
       limits: { fileSize: MAX_OCR_UPLOAD_BYTES }, // 50MB (PR-4)
       fileFilter: (req, file, cb) => {
         const allowedMimes = [
@@ -330,7 +332,7 @@ export class OcrController {
    */
   @Post("scan-external-case")
   @UseInterceptors(
-    FileInterceptor("file", {
+    UploadFileInterceptor("file", {
       limits: { fileSize: MAX_OCR_UPLOAD_BYTES }, // 50MB (PR-4)
       fileFilter: (req, file, cb) => {
         const allowedMimes = [
@@ -386,7 +388,7 @@ export class OcrController {
    */
   @Post("scan-poa")
   @UseInterceptors(
-    FileInterceptor("file", {
+    UploadFileInterceptor("file", {
       limits: { fileSize: MAX_OCR_UPLOAD_BYTES }, // 50MB (PR-4)
       fileFilter: (req, file, cb) => {
         const allowedMimes = [

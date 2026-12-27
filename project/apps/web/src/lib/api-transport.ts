@@ -24,8 +24,8 @@ import { announceTaskWrite, isTaskWrite } from './task-write-event';
 
 /**
  * Taban URL — iki istemcide de AYNI kaynak. Deger CAGRI ANINDA cozulur: `NEXT_PUBLIC_API_URL`
- * verilmisse o, verilmemis ve tarayici yerel OLMAYAN bir host'taysa AYNI ORIGIN (bos dize),
- * aksi halde `http://localhost:8080`. Bkz. `api-base-url.ts`.
+ * verilmisse o, verilmemisse uretimde AYNI ORIGIN (bos dize), gelistirmede yerel varsayilan.
+ * Bkz. `api-base-url.ts`.
  */
 export const API_BASE_URL = resolveApiBaseUrl();
 

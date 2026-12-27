@@ -188,6 +188,25 @@ describeDb("K-EK-09 — ekstre yazım uçları dosya görünüm kapsamı (gerçe
         expect((await http.post(w.u.allow, `/client-statements/client/${clean}`, period())).status).toBe(201);
       });
 
+      it("K6-A: kayıtlı dosya ekstresinde de dosyanın bütün masrafları aranır; öteki müvekkilin gizli masrafı okuma, yenileme ve geçersiz kılmayı kapatır", async () => {
+        await db.permissionGrant.deleteMany({ where: { tenantId: w.tA, subjectUserId: w.u.allow, permissionKey: EXPENSE_VIEW_ALL_KEY } });
+        const clean = (await db.client.create({ data: { tenantId: w.tA, type: "COMPANY", displayName: `KAYITLI-${w.suffix}` } as never })).id; // kendi masrafı yok
+        const id = (await statement("c6", clean)).id;
+        const before = await footprint();
+        for (const call of [() => http.get(w.u.allow, `/client-statements/${id}`), () => supersede(w.u.allow, id), () => voidIt(w.u.allow, id)]) {
+          const res = await call();
+          expect([res.status, res.body]).toEqual([403, DENIED]);
+        }
+        expect(await footprint()).toEqual(before);
+        expenseFlag.off(); // bayrak kapalı: aynı kişi aynı belgeyi okur ve değiştirir
+        try {
+          expect((await http.get(w.u.allow, `/client-statements/${id}`)).status).toBe(200);
+          expect((await voidIt(w.u.allow, id)).status).toBe(201);
+        } finally {
+          expenseFlag.on();
+        }
+      });
+
       it("dosya kapsamı önce konuşur: görünmeyen dosya ve olmayan ekstre bugünkü 404'ü alır; dosyaya bağlı kişi çalışmayı sürdürür", async () => {
         expectHiddenResponse(await http.get(w.u.nobody, `/client-statements/${(await statement("c6")).id}`), STATEMENT_NOT_FOUND, ["123.45"]);
         expectHiddenResponse(await http.get(w.u.link, `/client-statements/${w.missing}`), STATEMENT_NOT_FOUND, [w.suffix]);
