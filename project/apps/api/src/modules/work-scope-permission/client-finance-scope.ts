@@ -13,6 +13,8 @@ import { limited } from '../../common/f03-boundary';
  * - Müvekkil portalı ve zamanlanmış işler bu dosyayı çağırmaz: portal kişisi büro kullanıcısı değildir, sistem işinin görüntüleyeni yoktur.
  */
 export const CLIENT_FINANCE_KEY_PREFIX = 'office.client_finance.view:';
+/** `ClientFinanceScoped` dekoratörünün uca yazdığı işaret; kapsam kapısı da okur. */
+export const CLIENT_FINANCE_SCOPE_META = 'r06c:clientFinanceScope';
 export const CLIENT_FINANCE_TEST_SWITCH = 'OFFICE_CLIENT_FINANCE_SCOPE';
 
 type Db = Prisma.TransactionClient;
@@ -92,7 +94,8 @@ export async function isClientFinanceHidden(
   return (await db.client.count({
     where: {
       tenantId, id: { notIn: ids },
-      ...(ownerUnreadable ? {} : { OR: [{ cases: { some: {} } }, { caseClients: { some: {} } }, { expenseRequests: { some: {} } }, ...(limited ? [] : [{ balanceLedgerOwners: { some: {} } }])] }),
+      ...(ownerUnreadable ? {} : { OR: [{ cases: { some: {} } }, { caseClients: { some: {} } }, { expenseRequests: { some: {} } }, { clientStatements: { some: {} } },
+        ...(limited ? [] : [{ balanceLedgerOwners: { some: {} } }, { nativeStatementSets: { some: {} } }])] }),
     },
   })) > 0;
 }

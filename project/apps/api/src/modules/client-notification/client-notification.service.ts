@@ -573,9 +573,11 @@ export class ClientNotificationService {
       const select = { statementId: true, clientId: true, periodKey: true, dedupeKey: true, status: true, attempts: true, nextRetryAt: true, reservedAt: true, updatedAt: true,
         sentAt: true, recipientEmail: true, statement: { select: { tenantId: true, clientId: true, periodStart: true, periodEnd: true, status: true, caseId: true } },
         client: { select: { isActive: true, email: true, contacts: true, displayName: true, firstName: true, lastName: true, companyName: true } } } satisfies Prisma.ClientStatementDeliveryLedgerSelect;
-      const recent = await this.prisma.clientStatementDeliveryLedger.findMany({ where: { tenantId, ...(financeIds ? { clientId: { in: financeIds } } : {}) }, orderBy: { updatedAt: 'desc' }, take: 20, select });
+      // Soru 17 (B): iki sorgu da aynı büro ve müvekkil süzgecinden geçer.
+      const visible = { tenantId, ...(financeIds ? { clientId: { in: financeIds } } : {}) };
+      const recent = await this.prisma.clientStatementDeliveryLedger.findMany({ where: visible, orderBy: { updatedAt: 'desc' }, take: 20, select });
       // F07 K14: yeni gönderilenler listeyi doldurunca, elle yeniden açılabilecek başarısız teslim ekrandan düşmez.
-      const rows = [...recent, ...await this.prisma.clientStatementDeliveryLedger.findMany({ where: { tenantId, status: 'FAILED', statement: { status: 'ACTIVE' },
+      const rows = [...recent, ...await this.prisma.clientStatementDeliveryLedger.findMany({ where: { ...visible, status: 'FAILED', statement: { status: 'ACTIVE' },
         statementId: { notIn: recent.map(row => row.statementId) } }, orderBy: { updatedAt: 'desc' }, take: 50, select })];
       const eligible = !!actorUserId && !!this.officeApproval && await this.officeApproval.isApproverEligible(actorUserId, tenantId);
       for (const row of rows) {

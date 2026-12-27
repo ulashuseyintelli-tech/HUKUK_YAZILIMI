@@ -91,6 +91,16 @@ describe('ExpenseWriteScopeGuard — davranış', () => {
     expect(service.assertRequestInWriteScope).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['açılış seti', { caseId: 'case-1' }, {}, undefined],
+    ['stage/OPENING', { caseId: 'case-1', stageCode: 'OPENING' }, {}, undefined],
+    ['aşama geçişinin seti', { caseId: 'case-1', stageCode: 'SEIZURE' }, { automationTransitionId: 'gecis-1' }, undefined],
+    ['geçişsiz aşama seti', { caseId: 'case-1', stageCode: 'SEIZURE' }, { automationTransitionId: null }, 'muvekkil-1'],
+  ])('%s: dosya ya da geçiş başına tek olan sette seçilen müvekkil kapıyı daraltmaz', async (_label, params, body, expected) => {
+    await run({ method: 'POST', user, params, body: { clientId: 'muvekkil-1', ...body } });
+    expect(service.assertCaseInWriteScope.mock.calls).toEqual([['tenant-1', 'case-1', 'user-1', expected]]);
+  });
+
   it('görünmeyen hedefin 404 yanıtı değiştirilmeden iletilir', async () => {
     const request = new NotFoundException('Masraf talebi bulunamadı');
     const caseFile = new NotFoundException('Takip bulunamadı');

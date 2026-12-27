@@ -117,7 +117,7 @@ describe('Yenilenmesi gerekebilecek ekstreler', () => {
   it('eksik liste ve okuma hatası "sorun yok" diye sunulmaz', async () => {
     list = { items: [], incomplete: true };
     const view = show();
-    expect(await screen.findByRole('note')).toHaveTextContent('liste eksik');
+    expect(await screen.findByRole('note')).toHaveTextContent('liste eksik olabilir');
     expect(screen.queryByText('Yenilenmesi gereken ekstre bulunmadı.')).toBeNull();
     view.unmount();
     request.mockRejectedValue(Object.assign(new Error('Forbidden'), { status: 403, body: { message: 'Forbidden' } }));

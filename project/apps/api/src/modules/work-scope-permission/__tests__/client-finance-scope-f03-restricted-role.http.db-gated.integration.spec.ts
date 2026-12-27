@@ -45,4 +45,21 @@ dbDescribe('F03 kısıtlı profil — müvekkil mali görme izni', () => {
     const refused = await w.post(w.partner, '/office/view-all-permissions', { ...body, effect: 'ALLOW' });
     expect([refused.status, refused.body.code]).toEqual([403, 'WORK_SCOPE_ADMIN_REQUIRED']);
   });
+
+  it('Y2 / Y4 — kısıtlı kurulumda da B kaydının varlığı okunmaz: dosya ekstre listesi ve ekstre kimliği aynı reddi verir', async () => {
+    await w.revokeAll();
+    await w.allow(w.partner, w.a);
+    const read = async (path: string) => { const res = await w.get(w.partner, path); return [res.status, res.body.code]; };
+    const denied = [403, 'CLIENT_FINANCE_SCOPE_DENIED'];
+    for (const status of ['', '?status=VOID', '?status=SUPERSEDED']) for (const caseId of [w.kb, w.kab]) {
+      expect(await read(`/client-statements/case/${caseId}${status}`)).toEqual(denied);
+    }
+    for (const id of [w.ids.get('statement:KB')!, w.ids.get('clientStatement:KB')!, 'olmayan-kayit']) expect(await read(`/client-statements/${id}`)).toEqual(denied);
+    expect((await read(`/client-statements/${w.ids.get('statement:KA')}`))[0]).toBe(200);
+    // Yazım kapalıdır: kayıt olsun olmasın aynı ret, müvekkil izninden önce.
+    const write = async (path: string, body: object) => { const res = await w.post(w.partner, path, body); return [res.status, res.body.code]; };
+    for (const id of [w.ids.get('statement:KB')!, 'olmayan-kayit']) expect(await write(`/client-statements/${id}/void`, { note: 'Sentetik' })).toEqual([403, 'F03_READ_ONLY']);
+    // Para birimi başına set tablosu bu rolde okunmaz; yanıt yine kayda bağlı değildir.
+    expect(await read('/client-statement-sets/olmayan-kayit')).toEqual(await read(`/client-statement-sets/${w.ids.get('clientStatement:KB')}`));
+  });
 });

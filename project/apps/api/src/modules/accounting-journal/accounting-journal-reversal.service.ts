@@ -11,7 +11,7 @@ import { AuditService } from '../audit/audit.service';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { isOfficeAdminCapacity, capacityFromUser } from '../policy-engine/effective-permission-mapping';
 import { PrismaService } from '../../prisma/prisma.service';
-import { isClientFinanceScopeEnabled } from '../work-scope-permission/client-finance-scope';
+import { assertClientFinanceVisible, isClientFinanceScopeEnabled } from '../work-scope-permission/client-finance-scope';
 import { assertJournalFinanceVisible, hiddenJournalReferences, isHiddenJournalReference } from './accounting-journal-case-scope';
 import { buildAccountingJournal } from './accounting-journal.builder';
 import { createCanonicalSourceHash } from './accounting-journal-source-hash';
@@ -161,7 +161,11 @@ export class AccountingJournalReversalService {
     if (!original) return;
     const references = [{ caseId: original.caseId, clientId: null, caseClientId: null }, ...original.lines];
     const hidden = await hiddenJournalReferences(this.prisma, scope, tenantId, actorUserId, references);
-    if (hidden && references.some((reference) => isHiddenJournalReference(hidden, reference))) throw originalNotFound();
+    if (hidden && references.some((reference) => isHiddenJournalReference(hidden, reference))) {
+      // Soru 17 (B): uç kapısı olmayan kayda izni eksik kişide 403 verir; kapsam dışı kayıt da aynı yanıtı alır.
+      await assertClientFinanceVisible(this.prisma, tenantId, actorUserId, { office: true });
+      throw originalNotFound();
+    }
     await assertJournalFinanceVisible(this.prisma, tenantId, actorUserId, references);
   }
 

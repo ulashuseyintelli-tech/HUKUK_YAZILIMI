@@ -2,7 +2,8 @@ import { applyDecorators, CanActivate, ExecutionContext, ForbiddenException, Inj
 import { Reflector } from '@nestjs/core';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import { assertClientFinanceVisible, CLIENT_FINANCE_SCOPE_DENIED, type FinanceSubject, isClientFinanceScopeEnabled } from './client-finance-scope';
+import { journalFinanceSubject } from '../accounting-journal/accounting-journal-case-scope';
+import { assertClientFinanceVisible, CLIENT_FINANCE_SCOPE_DENIED, CLIENT_FINANCE_SCOPE_META, type FinanceSubject, isClientFinanceScopeEnabled } from './client-finance-scope';
 
 type Db = Prisma.TransactionClient;
 type Resolver = (db: Db, tenantId: string, id: string) => Promise<FinanceSubject | null>;
@@ -14,7 +15,7 @@ const ofParty = async (db: Db, tenantId: string, caseClientId: string | undefine
 
 /**
  * Uçtaki kimlikten mali ilgililer. Dağıtım, ödeme ve mali bildirim kayıtları dosyanın tahsilat toplamını taşır: müvekkili tek olsa da
- * dosyanın BÜTÜN müvekkilleri aranır. Ücret sözleşmesi yalnız kendi müvekkilinindir.
+ * dosyanın BÜTÜN müvekkilleri aranır. Ücret sözleşmesi, müvekkil düzeyi (genel) ekstre ve para birimi başına set yalnız kendi müvekkilinindir.
  */
 export const CLIENT_FINANCE_SUBJECTS = {
   client: async (_db, _tenantId, id) => ({ clientIds: [id] }),
@@ -29,12 +30,26 @@ export const CLIENT_FINANCE_SUBJECTS = {
   collectionDisposition: async (db, tenantId, id) => ofCase(await db.collectionDisposition.findFirst({ where: { id, tenantId }, select: { caseId: true } })),
   clientPayoutManualReversal: async (db, tenantId, id) => ofCase(await db.clientPayoutManualReversal.findFirst({ where: { id, tenantId }, select: { caseId: true } })),
   clientApproval: async (db, tenantId, id) => ofCase(await db.clientApprovalRequest.findFirst({ where: { id, tenantId }, select: { caseId: true } })),
+  clientStatement: async (db, tenantId, id) => {
+    const row = await db.clientStatement.findFirst({ where: { id, tenantId }, select: { caseId: true, clientId: true } });
+    return row && (row.caseId ? { cases: { id: row.caseId } } : { clientIds: [row.clientId] });
+  },
+  clientStatementNativeSet: async (db, tenantId, id) => {
+    const row = await db.clientStatementNativeSet.findFirst({ where: { id, tenantId }, select: { clientId: true } });
+    return row && { clientIds: [row.clientId] };
+  },
+  expenseBlockReason: async (db, tenantId, id) => ofCase(await db.expenseBlockReason.findFirst({ where: { id, tenantId }, select: { caseId: true } })),
+  accountingJournalEntry: async (db, tenantId, id) => {
+    const row = await db.accountingJournalEntry.findFirst({
+      where: { id, tenantId }, select: { caseId: true, lines: { select: { caseId: true, clientId: true, caseClientId: true } } },
+    });
+    return row && journalFinanceSubject([{ caseId: row.caseId, clientId: null, caseClientId: null }, ...row.lines]);
+  },
   disclosureVersion: async (db, tenantId, id) =>
     ofCase((await db.clientFinancialDisclosureVersion.findFirst({ where: { id, tenantId }, select: { disclosure: { select: { caseId: true } } } }))?.disclosure ?? null),
 } satisfies Record<string, Resolver>;
 export type ClientFinanceSubjectKind = keyof typeof CLIENT_FINANCE_SUBJECTS;
 
-export const CLIENT_FINANCE_SCOPE_META = 'r06c:clientFinanceScope';
 type Meta = { kind: ClientFinanceSubjectKind; param: string; from: 'params' | 'query' | 'body' };
 
 /**
@@ -42,6 +57,7 @@ type Meta = { kind: ClientFinanceSubjectKind; param: string; from: 'params' | 'q
  * yazılır: önce kapsam (kapsam dışı dosya kendi 404'ünü alır), sonra mali izin. Kayıttan çözülen türde bulunamayan kayıt ile izinsiz
  * kayıt AYNI 403'ü alır; dosya ve müvekkil kimliği kişinin zaten gördüğü kayıtlardır. Büronun bütün müvekkillerine izinli kişiden
  * gizlenecek kayıt yoktur: bulunamayan kayıtta ona "izniniz yok" denmez, uç kendi 404'ünü verir (kapsam dışı kayıtla aynı yanıt).
+ * Kendi kimliğiyle açılan kayıtta kapsam kapısı (`CaseObjectViewScopeGuard`) aynı ayrımı 404'ten önce sorar.
  */
 @Injectable()
 export class ClientFinanceScopeGuard implements CanActivate {

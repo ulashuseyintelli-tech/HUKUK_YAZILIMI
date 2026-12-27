@@ -3876,7 +3876,10 @@ export class CaseService {
     ]);
 
     // Y-78 + soru 17 (B): ret aynı; dosyanın bütün masraflarını ve müvekkil mali bilgilerini göremeyen kişiye adet yazılmaz.
-    const financeHidden = (offsetCount > 0 || payoutCount > 0 || manualReversalCount > 0 || expenseRequestCount > 0 || receiptCount > 0)
+    // Göremediği söylenir, bulunduğu söylenmez: satır yalnız izne bağlıdır, gizli kaydın varlığına değil.
+    const hasFootprint = [collectionCount, offsetCount, payoutCount, manualReversalCount, ledgerEntryCount, claimItemCount, dueCount,
+      tebligatCount, expenseRequestCount, taskCount, decisionLogCount, timelineEntryCount, documentCount].some((count) => count > 0);
+    const financeHidden = hasFootprint
       && await caseExpenseTotalsHidden(this.prisma, this.caseViewScopeService, tenantId, actorUserId, caseId);
     const blockers: string[] = [];
     if (collectionCount > 0) blockers.push(`${collectionCount} tahsilat (Collection)`);
@@ -3888,7 +3891,7 @@ export class CaseService {
     if (dueCount > 0) blockers.push(`${dueCount} vade kaydı (Due)`);
     if (tebligatCount > 0) blockers.push(`${tebligatCount} tebligat (Tebligat)`);
     if (!financeHidden && expenseRequestCount > 0) blockers.push(`${expenseRequestCount} masraf talebi (ExpenseRequest)`);
-    if (financeHidden) blockers.push('müvekkil mali kaydı (türü ve adedi, görme yetkiniz olmadığı için gösterilmiyor)');
+    if (financeHidden) blockers.push('müvekkil mali kaydı (görme yetkiniz olmadığı için bulunup bulunmadığı, türü ve adedi gösterilmiyor)');
     if (taskCount > 0) blockers.push(`${taskCount} görev (Task)`);
     if (decisionLogCount > 0) blockers.push(`${decisionLogCount} karar kaydı (DecisionLog)`);
     if (timelineEntryCount > 0) blockers.push(`${timelineEntryCount} olay kaydı (IcrabotTimelineEntry)`);

@@ -144,6 +144,22 @@ export interface MonthlyDeliveryRunResult {
   targets: readonly MonthlyDeliveryTargetResult[];
 }
 
+/** Hedef satırlarının sayaçları. Callers: runMonthlyDelivery; ClientStatementController.runMonthlyDeliveryNow (yalnız kişiye dönen satırlar). */
+export function tallyMonthlyTargets(targets: readonly MonthlyDeliveryTargetResult[]) {
+  const counts = { generated: 0, reused: 0, delivered: 0, planned: 0, skipped: 0, failed: 0, reconciled: 0, reconciliationRequired: 0 };
+  for (const target of targets) {
+    if (target.statementSource === 'GENERATED') counts.generated += 1;
+    if (target.statementSource === 'REUSED') counts.reused += 1;
+    if (target.outcome === 'DELIVERED') counts.delivered += 1;
+    else if (target.outcome === 'PLANNED') counts.planned += 1;
+    else if (target.outcome === 'FAILED') counts.failed += 1;
+    else if (target.outcome === 'RECONCILED') counts.reconciled += 1;
+    else if (target.outcome === 'RECONCILIATION_REQUIRED') counts.reconciliationRequired += 1;
+    else counts.skipped += 1;
+  }
+  return counts;
+}
+
 interface ClientContactRow {
   type: string | null;
   value: string | null;
@@ -270,17 +286,9 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
 
     for (const target of targets) {
       if ([STATEMENT_RENEWAL_REQUIRED, STATEMENT_SPLIT_UNVERIFIED].includes(target.reason ?? '') && target.periodKey) target.skipTrace = await this.recordRenewalTrace(target, target.periodKey);
-      if (target.statementSource === 'GENERATED') result.generated += 1;
-      if (target.statementSource === 'REUSED') result.reused += 1;
-      if (target.outcome === 'DELIVERED') result.delivered += 1;
-      else if (target.outcome === 'PLANNED') result.planned += 1;
-      else if (target.outcome === 'FAILED') result.failed += 1;
-      else if (target.outcome === 'RECONCILED') result.reconciled += 1;
-      else if (target.outcome === 'RECONCILIATION_REQUIRED') result.reconciliationRequired += 1;
-      else result.skipped += 1;
     }
 
-    return { ...result, targets };
+    return { ...result, ...tallyMonthlyTargets(targets), targets };
   }
 
   /**

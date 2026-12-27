@@ -7,7 +7,7 @@ type WriteRequest = {
   method?: string;
   user?: { id?: unknown; tenantId?: unknown };
   params?: Record<string, string | undefined>;
-  body?: { caseId?: unknown; clientId?: unknown } | null;
+  body?: { caseId?: unknown; clientId?: unknown; automationTransitionId?: unknown } | null;
 };
 const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 
@@ -48,8 +48,19 @@ export class ExpenseWriteScopeGuard implements CanActivate {
     if (requestId !== undefined) {
       await this.expenses.assertRequestInWriteScope(tenantId, requestId, actorUserId);
     } else {
-      await this.expenses.assertCaseInWriteScope(tenantId, request.params?.caseId ?? request.body?.caseId, actorUserId, request.body?.clientId);
+      const clientId = this.isOneSetPerCase(request) ? undefined : request.body?.clientId;
+      await this.expenses.assertCaseInWriteScope(tenantId, request.params?.caseId ?? request.body?.caseId, actorUserId, clientId);
     }
     return true;
+  }
+
+  /**
+   * Soru 17 (B): açılış seti dosya başına, aşama geçişinin seti geçiş başına TEKTİR; "zaten var" yanıtı setin kimin adına olduğundan
+   * bağımsızdır. Seçilen müvekkilin izni yetseydi yanıt öteki müvekkilin talebini açardı: dosyanın bütün müvekkilleri aranır.
+   */
+  private isOneSetPerCase({ params, body }: WriteRequest): boolean {
+    if (params?.caseId === undefined) return false;
+    if (params.stageCode === undefined || params.stageCode === 'OPENING') return true;
+    return body?.automationTransitionId !== undefined && body.automationTransitionId !== null;
   }
 }
