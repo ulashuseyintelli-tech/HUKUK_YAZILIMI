@@ -33,11 +33,11 @@ export interface HeldClientMessage {
 export interface HeldClientMessages { canSend: boolean; blockedReason: string | null; messages: HeldClientMessage[] }
 
 const NOT_FOUND = 'Gönderilmeyi bekleyen ileti bulunamadı';
-/** Görevli olunmayan, var olmayan ve başka büronun dosyasında yanıt aynıdır; hangisi olduğu ve bekleyen ileti olup olmadığı yazılmaz. */
+/** Dosya bağı olmayan (görünümü kapatılmış dosya personeli dahil), var olmayan ve başka büronun dosyasında yanıt aynıdır; hangisi olduğu ve bekleyen ileti olup olmadığı yazılmaz. */
 const CASE_NOT_OPEN = {
   code: 'HELD_MESSAGE_CASE_NOT_ASSIGNED',
   message:
-    'Bekleyen müvekkil iletilerini yalnız dosyada görevli avukat ve personel görebilir. Bu dosyada görevli değilsiniz ya da dosya kayıtlı değil. ' +
+    'Bekleyen müvekkil iletilerini yalnız dosyanın avukatı ve dosyayı görme izni olan dosya personeli görebilir. Sizde bu koşul sağlanmıyor ya da dosya kayıtlı değil. ' +
     'Bu uyarı, dosyada bekleyen ileti bulunduğu anlamına gelmez.',
 } as const;
 const NOT_RESPONSIBLE = {

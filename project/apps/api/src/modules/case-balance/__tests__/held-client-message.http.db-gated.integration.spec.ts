@@ -198,13 +198,22 @@ describeAdvanceDb('Soru 15 (A) — ortak dosyada mali iletinin tek tek gönderil
       body: {
         code: 'HELD_MESSAGE_CASE_NOT_ASSIGNED',
         message:
-          'Bekleyen müvekkil iletilerini yalnız dosyada görevli avukat ve personel görebilir. Bu dosyada görevli değilsiniz ya da dosya kayıtlı değil. ' +
+          'Bekleyen müvekkil iletilerini yalnız dosyanın avukatı ve dosyayı görme izni olan dosya personeli görebilir. Sizde bu koşul sağlanmıyor ya da dosya kayıtlı değil. ' +
           'Bu uyarı, dosyada bekleyen ileti bulunduğu anlamına gelmez.',
       },
     });
     expect(await read(outsider, empty.id)).toEqual(refused);
     expect(await read(outsider, 'yok')).toEqual(refused);
     expect(await read(t.w.foreignAdminId, t.w.caseId)).toEqual(refused);
+    // Dosyada görevli ama görünümü kapatılmış personel de aynı yanıtı alır; "görevli değilsiniz" onun için yanlış olurdu.
+    const clerk = await t.db.user.create({ data: { tenantId: t.w.tenantId, email: `kapali-${outsider}@local.test`, name: 'Sentetik', surname: 'Personel', role: 'USER', passwordHash: 'x' } });
+    const { id: officeId } = await t.db.office.findFirstOrThrow({ where: { tenantId: t.w.tenantId } });
+    const { id: staffMemberId } = await t.db.staffMember.create({ data: { tenantId: t.w.tenantId, officeId, userId: clerk.id, firstName: 'Sentetik', lastName: 'Personel', staffType: 'OFIS_KATIBI' } });
+    const link = await t.db.caseStaff.create({ data: { caseId: t.w.caseId, staffMemberId, roleOnCase: 'YAZI_ISLERI', canView: true } });
+    expect((await read(clerk.id, t.w.caseId)).status).toBe(200);
+    await t.db.caseStaff.update({ where: { id: link.id }, data: { canView: false } });
+    expect(await read(clerk.id, t.w.caseId)).toEqual(refused);
+    expect(refused.body.message).not.toMatch(/görevli değilsiniz/);
     const sent = await send(id, { confirmed: true, contentHash }, outsider);
     expect([sent.status, sent.body]).toEqual([404, refused.body]);
     expect([await status(id), sendMail.mock.calls.length]).toEqual(['QUEUED', 0]);
