@@ -8,14 +8,24 @@ import { describe, expect, it } from 'vitest';
  */
 const source = (path: string) => readFileSync(resolve(__dirname, '..', path), 'utf8');
 
+const LEFT = /className="flex flex-col items-start gap-2 sm:flex-row sm:col-span-\d"/;
+
 describe('muhasebe sayfası ve kayan düğme', () => {
+  it('ortak form düğmeleri aynı yerleşimdedir', () => {
+    expect(source('components/client-accounting/advance-form-parts.tsx').split('function FormButtons')[1]).toMatch(LEFT);
+  });
+
   it.each([
     ['components/client-accounting/AdvanceMovementsSection.tsx', 2],
     ['components/client-accounting/CaseReceiptsSection.tsx', 1],
+    ['components/client-accounting/BalanceDifferenceNotice.tsx', 1],
+    ['components/client-accounting/OffsetSplitForm.tsx', 1],
+    ['components/client-accounting/UnownedExpenseSection.tsx', 1],
   ])('%s: form düğmeleri sola yaslıdır, dar ekranda alt alta durur', (path, forms) => {
     const code = source(path);
     expect(code.match(/<form /g)).toHaveLength(forms);
-    expect(code.match(/className="flex flex-col items-start gap-2 sm:flex-row sm:col-span-\d"/g)).toHaveLength(forms);
+    // Düğmeler ya formda bu sınıfla yazılır ya da aynı sınıfı taşıyan ortak `FormButtons` ile gelir.
+    expect(code.match(new RegExp(`${LEFT.source}|<FormButtons `, 'g'))).toHaveLength(forms);
     expect(code).not.toMatch(/justify-end/);
   });
 
