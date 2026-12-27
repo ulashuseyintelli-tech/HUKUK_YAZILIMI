@@ -62,6 +62,15 @@ export default function UyapExportPage() {
     }
   };
 
+  // Uyarılar dosya başına okunur: JSON toplu uç kısıtlı kurulumda kapalıdır (F03 izin matrisi), indirme ucu ise dosyayı söylemez
+  const readWarnings = async (selected: ExportableCase[]) =>
+    (await Promise.all(selected.map(({ id, fileNumber }) =>
+      api.validateCaseForUyapExport(id).then(
+        ({ warnings }) => warnings.map((warning) => `${fileNumber}: ${warning}`),
+        () => [`${fileNumber}: Uyarılar okunamadı; dosyayı kendi sayfasından kontrol edin.`],
+      ),
+    ))).flat();
+
   const handleExport = async () => {
     if (selectedIds.size === 0) return;
     
@@ -70,12 +79,7 @@ export default function UyapExportPage() {
     setResult(null);
 
     try {
-      // JSON uç kullanılır: hangi dosyada hangi uyarının olduğunu yalnız o taşır
-      const exported = await api.exportBatchToUyap(Array.from(selectedIds));
-      if (!exported.success || !exported.xml || exported.errors?.length) {
-        throw new Error(`UYAP dosyası oluşturulamadı, hiçbir dosya indirilmedi: ${exported.errors?.join(" · ") || "bilinmeyen hata"}`);
-      }
-      const blob = new Blob([exported.xml], { type: "application/xml" });
+      const blob = await api.downloadBatchXml(Array.from(selectedIds));
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -85,12 +89,13 @@ export default function UyapExportPage() {
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
       
+      const warnings = await readWarnings(cases.filter((c) => selectedIds.has(c.id)));
       setResult({ 
         success: true, 
         fileName: a.download, 
         fileSize: blob.size, 
         caseCount: selectedIds.size,
-        warnings: exported.warnings,
+        warnings,
       });
     } catch (err: any) {
       setError(err.message || "Export hatası");
