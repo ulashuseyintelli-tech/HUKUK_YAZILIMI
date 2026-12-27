@@ -161,7 +161,9 @@ export function ClaimLiabilitySelectionDrawer({
     `${amount.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
   const fmtOrDash = (amount: number | null, currency: string) => (amount === null ? "—" : fmt(amount, currency));
   // Soru 19-A: tahsilat ayrımı doğrulanamayan dosyada önizleme de tahsil edilen / kalan rakamını kesin göstermez.
-  const fmtSplit = (amount: number | null, currency: string) => (state.mahsupDogrulanamadi ? "doğrulanamadı" : fmtOrDash(amount, currency));
+  // Önizleme anında ayrım doğrulanamaz olmuş olabilir: iki yanıttan biri söylüyorsa tutar yazılmaz (soru 19-A).
+  const splitUnverified = Boolean(state.mahsupDogrulanamadi || preview?.mahsupDogrulanamadi);
+  const fmtSplit = (amount: number | null, currency: string) => (splitUnverified ? "doğrulanamadı" : fmtOrDash(amount, currency));
 
   const buildSelections = (): ClaimLiabilitySelectionInputDTO[] | null => {
     if (!mode) return null;
@@ -445,7 +447,7 @@ export function ClaimLiabilitySelectionDrawer({
         {preview && (
           <div data-testid="claim-liability-preview" className="space-y-3 rounded border border-blue-200 bg-blue-50 p-3 text-xs">
             <p className="font-semibold text-blue-900">Önizleme — kayıt oluşturmaz</p>
-            {state.mahsupDogrulanamadi && <p role="note" className="text-amber-800">{state.mahsupNotu}</p>}
+            {splitUnverified && <p role="note" className="text-amber-800">{state.mahsupNotu ?? preview.mahsupNotu}</p>}
             {preview.kalemler.map((kalem) => (
               <div key={kalem.claimItemId} className="space-y-1 rounded bg-white p-2">
                 <p className="font-medium">
@@ -466,7 +468,7 @@ export function ClaimLiabilitySelectionDrawer({
                   <p key={`${engel.kod}-${index}`} data-testid="claim-liability-blocker" className="text-red-700">
                     İşlem durdu: {BLOCKER_LABELS[engel.kod] ?? engel.kod}
                     {engel.borcluAdi ? ` (${engel.borcluAdi})` : ""}
-                    {engel.tutar !== null && !state.mahsupDogrulanamadi ? ` — ${fmt(engel.tutar, kalem.paraBirimi)}` : ""}
+                    {engel.tutar !== null && !splitUnverified ? ` — ${fmt(engel.tutar, kalem.paraBirimi)}` : ""}
                     {engel.sinir !== null ? ` / sınır ${fmt(engel.sinir, kalem.paraBirimi)}` : ""}.
                   </p>
                 ))}

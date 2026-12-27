@@ -10,7 +10,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { INTEREST_FREE, seedClaimItem } from '../../../../test/interest-claim-seeds';
-import { buildScopeApp, createScopeWorld, scopeHttp, type ScopeWorld } from '../../../../test/p3-scope-world';
+import { buildScopeApp, createScopeWorld, grantClientFinanceView, grantFinanceAuthority, scopeHttp, type ScopeWorld } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseModule } from '../../case/case.module';
 import { CollectionModule } from '../../collection/collection.module';
@@ -61,6 +61,9 @@ describeDb('41-A — tahsilatsız "tahsil edildi" yasaktır', () => {
     partner = (await db.user.create({ data: { tenantId: w.tA, email: `k41-${w.suffix}@example.test`, name: 'partner', surname: 'K41', role: 'USER' } })).id;
     await db.lawyer.create({ data: { tenantId: w.tA, userId: partner, name: 'Av', surname: 'Ortak', isActive: true, lawyerRank: 'PARTNER', tckn: '10000000146' } });
     await db.lawyer.update({ where: { id: w.lawyer.resp }, data: { tckn: '20000000046' } });
+    await grantClientFinanceView(db, w.tA, client.id, [w.u.resp, partner]);
+    // Soru 51-B: mali etkili onayı yalnız büronun atadığı ikinci mali yetkili verir.
+    await grantFinanceAuthority(db, w.tA, w.u.resp, partner);
     id = await seedClaimItem(db, { tenantId: w.tA, caseId: w.c.c1 }, 'PRINCIPAL', 777.43, INTEREST_FREE);
   });
 
@@ -114,6 +117,20 @@ describeDb('41-A — tahsilatsız "tahsil edildi" yasaktır', () => {
     expect([res.status, res.body.code]).toEqual([409, CODE]);
     expect(await status()).toBe('ACTIVE');
     expect((await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: requestId } })).status).toBe('PENDING_APPROVAL');
+  });
+
+  it('soru 61-A: mali izni olmayan kişi tahsilat olsun olmasın aynı reddi alır; yanıt tahsilatın varlığını söylemez', async () => {
+    await db.permissionGrant.deleteMany({ where: { tenantId: w.tA, subjectUserId: w.u.resp, permissionKey: { startsWith: 'office.client_finance.view:' } } });
+    const answer = async () => { const res = await put({ status: 'COLLECTED' }); return [res.status, JSON.stringify(res.body)]; };
+    const empty = await answer();
+    expect(empty[0]).toBe(403);
+    expect(empty[1]).not.toMatch(/COLLECTION|tahsil/i);
+    await db.claimItem.update({ where: { id }, data: { collectedAmount: 777.43 } });
+    await db.collection.create({ data: {
+      tenantId: w.tA, caseId: w.c.c1, amount: 777.43, currency: 'TRY', date: new Date('2026-10-01T00:00:00Z'), type: 'TAHSILAT', channel: 'BANKA', status: 'CONFIRMED', idempotencyKey: `k41-izin-${w.suffix}`,
+    } as never });
+    expect(await answer()).toEqual(empty);
+    expect([await status(), await requests()]).toEqual(['ACTIVE', 0]);
   });
 
   it('sistem yolları: servis aynı kuralla durur, sistem yazıcısı durum alanını hiç kabul etmez', async () => {

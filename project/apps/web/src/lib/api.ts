@@ -6566,8 +6566,9 @@ export interface ClaimLiabilityPreviewDTO {
     aciklama: string | null;
     paraBirimi: string;
     tutar: number;
-    tahsilEdilen: number;
-    ortakKalan: number;
+    /** `mahsupDogrulanamadi` yanıtında null gelir (soru 19-A). */
+    tahsilEdilen: number | null;
+    ortakKalan: number | null;
     oncekiTur: ClaimLiabilityKindDTO;
     oncekiSecimSurumu: number | null;
     sonrakiTur: ClaimLiabilityKindDTO | null;
@@ -6577,7 +6578,7 @@ export interface ClaimLiabilityPreviewDTO {
       caseDebtorId: string;
       debtorId: string;
       ad: string;
-      borcluHesabinaMahsup: number;
+      borcluHesabinaMahsup: number | null;
       oncekiKalanSorumluluk: number | null;
       sonrakiKalanSorumluluk: number | null;
       sonrakiPay: number | null;
@@ -6586,6 +6587,8 @@ export interface ClaimLiabilityPreviewDTO {
     }>;
     degisiklikYok: boolean;
   }>;
+  mahsupDogrulanamadi?: true;
+  mahsupNotu?: string;
   aciklamalar: Record<string, string>;
 }
 

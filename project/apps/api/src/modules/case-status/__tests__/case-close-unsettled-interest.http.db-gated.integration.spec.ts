@@ -10,7 +10,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { accruing, INTEREST_FREE, seedClaimItem } from '../../../../test/interest-claim-seeds';
-import { buildScopeApp, createScopeWorld, scopeHttp, type ScopeWorld } from '../../../../test/p3-scope-world';
+import { buildScopeApp, createScopeWorld, grantClientFinanceView, grantFinanceAuthority, scopeHttp, type ScopeWorld } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseModule } from '../../case/case.module';
 import { CollectionModule } from '../../collection/collection.module';
@@ -60,6 +60,9 @@ describeDb('19-A — işlemiş faizi yazılmamış dosya onaysız kapatılmaz', 
     partner = (await db.user.create({ data: { tenantId: w.tA, email: `k19-${w.suffix}@example.test`, name: 'partner', surname: 'K19', role: 'USER' } })).id;
     await db.lawyer.create({ data: { tenantId: w.tA, userId: partner, name: 'Av', surname: 'Ortak', isActive: true, lawyerRank: 'PARTNER', tckn: '10000000146' } });
     await db.lawyer.update({ where: { id: w.lawyer.resp }, data: { tckn: '20000000046' } });
+    // Soru 61-A + 51-B: mali işlemi görme izni olan kişi yapar; mali kapanışı büronun atadığı ikinci mali yetkili onaylar.
+    await grantClientFinanceView(db, w.tA, client.id, [w.u.resp, partner]);
+    await grantFinanceAuthority(db, w.tA, w.u.resp, partner);
   });
 
   const item = (type: string, amount: number, extra: Record<string, unknown> = {}) => seedClaimItem(db, { tenantId: w.tA, caseId: w.c.c1 }, type, amount, extra);

@@ -93,12 +93,12 @@ dbDescribe('soru 68 — mali hareketi olan dosyada kalıcı silme yok; silme bü
       await db.accountingJournalEntry.create({ data: { tenantId: w.tenantId, caseId, entryType: 'ACCOUNTING_JOURNAL_MANUAL_ADJUSTMENT', sourceType: 'ACCOUNTING_JOURNAL_ENTRY', sourceId: caseId, sourceAction: 'RECORD', idempotencyKey: `sil-${caseId}` } as never });
     }],
     ['ekstre başlığı', async (caseId: string) => {
-      await db.clientStatement.create({ data: { tenantId: w.tenantId, clientId: w.a, caseId, periodStart: new Date(), periodEnd: new Date(), openingBalance: 777.43, closingBalance: 777.43 } as never });
+      await db.clientStatement.create({ data: { tenantId: w.tenantId, clientId: w.a, caseId, periodStart: new Date(), periodEnd: new Date(), openingBalance: 777.43, closingBalance: 777.43, generatedById: w.admin.userId } as never });
     }],
     ['haricî dosyadan alınan para', async (caseId: string) => {
       const debtor = await db.debtor.create({ data: { tenantId: w.tenantId, name: `Sentetik ${caseId}`, type: 'INDIVIDUAL' } as never });
       const link = await db.caseDebtor.create({ data: { caseId, debtorId: debtor.id } as never });
-      await db.externalCase.create({ data: { tenantId: w.tenantId, caseDebtorId: link.id, claimAmount: 900, receivedAmount: 777.43 } as never });
+      await db.externalCase.create({ data: { tenantId: w.tenantId, caseDebtorId: link.id, externalOffice: 'Sentetik Daire', externalCaseNo: `H-${caseId}`, counterpartyName: 'Sentetik', claimAmount: 900, receivedAmount: 777.43 } as never });
     }],
   ] as const)('%s dosyayı silinmez yapar', async (_name, seed) => {
     const caseId = await newCase([w.a]);
@@ -164,6 +164,7 @@ dbDescribe('soru 68 — mali hareketi olan dosyada kalıcı silme yok; silme bü
       expect([one.status, one.body.code]).toEqual([403, DENIED]);
       expect([two.status, two.body]).toEqual([one.status, one.body]);
       for (const who of [w.partner, w.second]) for (const clientId of [w.a, w.b]) await w.allow(who, clientId);
+      await w.appoint(w.admin, w.second); // soru 51-B: mali onay ikinci mali yetkili ister
       expect((await send(moved, second.id)).body.code).toBe('CASE_RECORD_DELETE_FINANCIAL_MOVEMENT');
       const pending = await send(empty, first.id);
       expect([pending.status, pending.body.approvalRequired, pending.body.code, pending.body.message]).toEqual([202, true, undefined, expect.any(String)]);

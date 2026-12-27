@@ -236,7 +236,8 @@ type CalculationSummaryCanonicalShadowMatchStatus =
 
 type CalculationSummaryCanonicalShadowErrorCode =
   | "CASE_BALANCE_SERVICE_UNAVAILABLE"
-  | "CANONICAL_SHADOW_COMPUTE_FAILED";
+  | "CANONICAL_SHADOW_COMPUTE_FAILED"
+  | "COLLECTION_SPLIT_UNVERIFIED";
 
 type CalculationSummaryCanonicalShadowAlignmentStatus =
   | "SCOPE_MISMATCH"
@@ -293,7 +294,7 @@ type CalculationSummaryCanonicalShadowPaymentSourceParityReason =
 type CalculationSummaryCanonicalShadowScopeComparison = {
   legacyField: CalculationSummaryCanonicalShadowLegacyField;
   canonicalScope: CalculationSummaryCanonicalShadowCanonicalScope;
-  legacyValue: number;
+  legacyValue: number | null;
   canonicalValue: number | null;
   delta: number | null;
   deltaPercent: number | null;
@@ -323,7 +324,7 @@ type CalculationSummaryCanonicalShadow = {
   legacyToplamBorc: number;
   legacySonBorc: number;
   legacyToplamTahsilat: number;
-  legacyKalanBorc: number;
+  legacyKalanBorc: number | null;
   legacyTahsilHarci: number;
   legacyIcraMasraflari: number;
   legacyVekaletUcreti: number;
@@ -363,7 +364,7 @@ type CalculationSummaryCanonicalShadow = {
 
 type CalculationSummaryCanonicalBalanceResolution =
   | { status: "OK"; balance: CaseBalanceResult }
-  | { status: "UNAVAILABLE"; errorCode: "CASE_BALANCE_SERVICE_UNAVAILABLE" }
+  | { status: "UNAVAILABLE"; errorCode: "CASE_BALANCE_SERVICE_UNAVAILABLE" | "COLLECTION_SPLIT_UNVERIFIED" }
   | { status: "ERROR"; errorCode: "CANONICAL_SHADOW_COMPUTE_FAILED" };
 
 const CANONICAL_SHADOW_MATCH_EPSILON = 0.01;
@@ -428,7 +429,7 @@ function buildCanonicalShadowScopeComparisonMatrix(
   legacy: {
     legacyToplamBorc: number;
     legacySonBorc: number;
-    legacyKalanBorc: number;
+    legacyKalanBorc: number | null;
   },
   canonical: {
     canonicalClaimOnlyTotal: number | null;
@@ -438,7 +439,7 @@ function buildCanonicalShadowScopeComparisonMatrix(
 ): CalculationSummaryCanonicalShadowScopeComparison[] {
   const legacyFields: Array<{
     legacyField: CalculationSummaryCanonicalShadowLegacyField;
-    legacyValue: number;
+    legacyValue: number | null;
   }> = [
     { legacyField: "toplamBorc", legacyValue: legacy.legacyToplamBorc },
     { legacyField: "sonBorc", legacyValue: legacy.legacySonBorc },
@@ -459,9 +460,9 @@ function buildCanonicalShadowScopeComparisonMatrix(
 
   return legacyFields.flatMap(({ legacyField, legacyValue }) =>
     canonicalScopes.map(({ canonicalScope, canonicalValue }) => {
-      const delta = canonicalValue != null ? round2(canonicalValue - legacyValue) : null;
+      const delta = canonicalValue != null && legacyValue != null ? round2(canonicalValue - legacyValue) : null;
       const deltaPercent =
-        delta != null && legacyValue !== 0 ? round2((delta / legacyValue) * 100) : null;
+        delta != null && legacyValue ? round2((delta / legacyValue) * 100) : null;
 
       return {
         legacyField,
@@ -6510,11 +6511,14 @@ export class CaseService {
       tahsilOranlari,
     };
 
+    // Soru 19-A: tahsilatın anapara / faiz ayrımı doğrulanamıyorsa kalan borç rakamı verilmez; teşhis blokları da rakam taşımaz.
+    const tahsilatAyrimiDogrulandi = await this.collectionService.allocationVerified(tenantId, caseId).catch(() => false);
+
     const legacyShadowInput = {
       legacyToplamBorc: toplamBorc,
       legacySonBorc: sonBorc,
       legacyToplamTahsilat: toplamTahsilat,
-      legacyKalanBorc: kalanBorc,
+      legacyKalanBorc: tahsilatAyrimiDogrulandi ? kalanBorc : null,
       legacyTahsilHarci: pesinHarcHaricTahsilHarci,
       legacyIcraMasraflari: icraMasraflari,
       legacyVekaletUcreti: vekaletUcreti,
@@ -6530,7 +6534,7 @@ export class CaseService {
       caseId,
       calculationDate,
       legacyShadowInput,
-      canonicalResolution,
+      tahsilatAyrimiDogrulandi ? canonicalResolution : { status: "UNAVAILABLE", errorCode: "COLLECTION_SPLIT_UNVERIFIED" },
     );
     const canonicalDisplay = canonicalResolution.status === "OK"
       ? toCaseBalanceDisplay({
@@ -6539,7 +6543,9 @@ export class CaseService {
         balance: canonicalResolution.balance,
       })
       : null;
-    const canonicalCompatibility = canonicalDisplay
+    const canonicalCompatibility = !tahsilatAyrimiDogrulandi
+      ? buildUnavailableCaseCalculationSummaryCompatibilityAdapter({ reason: "COLLECTION_SPLIT_UNVERIFIED" })
+      : canonicalDisplay
       ? buildCaseCalculationSummaryCompatibilityAdapter({
         legacy: legacySummary,
         display: canonicalDisplay,
@@ -6565,9 +6571,6 @@ export class CaseService {
           }),
           caseCurrency: legacyCurrency,
         });
-
-    // Soru 19-A: tahsilatın anapara / faiz ayrımı doğrulanamıyorsa kalan borç rakamı verilmez.
-    const tahsilatAyrimiDogrulandi = await this.collectionService.allocationVerified(tenantId, caseId).catch(() => false);
 
     return {
       ...legacySummary,
@@ -6734,7 +6737,7 @@ export class CaseService {
       legacyToplamBorc: number;
       legacySonBorc: number;
       legacyToplamTahsilat: number;
-      legacyKalanBorc: number;
+      legacyKalanBorc: number | null;
       legacyTahsilHarci: number;
       legacyIcraMasraflari: number;
       legacyVekaletUcreti: number;
@@ -6790,7 +6793,7 @@ export class CaseService {
         scopeComparisonMatrix,
         rawDelta: null,
         matchStatus: "UNAVAILABLE",
-        errorCode: "CASE_BALANCE_SERVICE_UNAVAILABLE",
+        errorCode: canonicalResolution.errorCode,
       };
     }
 

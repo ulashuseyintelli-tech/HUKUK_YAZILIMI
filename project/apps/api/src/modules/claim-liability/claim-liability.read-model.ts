@@ -91,6 +91,10 @@ export const CLAIM_LIABILITY_NOTES = Object.freeze({
   isleyenFaiz: 'İşleyen faiz borçlu bazında gösterilmez.',
 });
 
+export const UNVERIFIED_SPLIT_NOTE =
+  'Bu dosyadaki tahsilatların anapara ve faiz ayrımı doğrulanamadı; tahsil edilen, kalan ve kalan sorumluluk tutarları bu yüzden gösterilmiyor. ' +
+  'Faiz bilgilerini kontrol edin; işlemiş faiz eksikse alacak kalemini avukat ekler.';
+
 /** Tahsilat ayrımı doğrulanmadığında bu ayrımdan türeyen tutarlar boş döner; seçim, pay ve tavan aynen kalır. */
 export type WithheldClaimLiabilityState = Omit<ClaimLiabilityState, 'kalemler'> & {
   readonly mahsupDogrulanamadi: true;
@@ -115,9 +119,7 @@ export function withholdUnverifiedClaimLiability(state: ClaimLiabilityState): Wi
   return {
     ...state,
     mahsupDogrulanamadi: true,
-    mahsupNotu:
-      'Bu dosyadaki tahsilatların anapara ve faiz ayrımı doğrulanamadı; tahsil edilen, kalan ve kalan sorumluluk tutarları bu yüzden gösterilmiyor. ' +
-      'Faiz bilgilerini kontrol edin; işlemiş faiz eksikse alacak kalemini avukat ekler.',
+    mahsupNotu: UNVERIFIED_SPLIT_NOTE,
     dosyaKalani: [],
     kalemler: state.kalemler.map((kalem) => ({
       ...kalem,

@@ -150,7 +150,8 @@ export interface CaseCalculationSummaryCompatibilityAdapter {
   };
   canonical: CanonicalCalculationSummaryCompatibilityEvidence | null;
   diagnostics: CaseCalculationSummaryCompatibilityDiagnostic[];
-  unavailableReason?: 'CASE_BALANCE_SERVICE_UNAVAILABLE' | 'CANONICAL_COMPUTE_FAILED';
+  /** `COLLECTION_SPLIT_UNVERIFIED`: tahsilatın anapara / faiz ayrımı doğrulanamadı; teşhis bloğu da rakam vermez (soru 19-A). */
+  unavailableReason?: 'CASE_BALANCE_SERVICE_UNAVAILABLE' | 'CANONICAL_COMPUTE_FAILED' | 'COLLECTION_SPLIT_UNVERIFIED';
 }
 
 const round2 = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100;
@@ -413,7 +414,7 @@ export function buildCaseCalculationSummaryCompatibilityAdapter(input: {
 }
 
 export function buildUnavailableCaseCalculationSummaryCompatibilityAdapter(input: {
-  reason: 'CASE_BALANCE_SERVICE_UNAVAILABLE' | 'CANONICAL_COMPUTE_FAILED';
+  reason: NonNullable<CaseCalculationSummaryCompatibilityAdapter['unavailableReason']>;
 }): CaseCalculationSummaryCompatibilityAdapter {
   const mappedFields = Object.fromEntries(
     LEGACY_CALCULATION_SUMMARY_NUMERIC_FIELDS.map((field) => [
