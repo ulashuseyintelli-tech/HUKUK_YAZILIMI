@@ -20,6 +20,7 @@
  *
  * F05 toplu okumasından (`readApprovalPeople().independent()`) farkı: orada talep edeni olmayan `'system'` talebi yoktur ve
  * görünüm kapsamı (kural 5) uygulanmaz. Kanıt kuralı ikisinde aynıdır (`provenApprovalPersonKey`).
+ *  6. Owner kararı 27.12.2026, soru 51 (B): yalnız mali yetki sahibi ve ikinci mali yetkili sayılır; ikinci yetkili yoksa sayı 0'dır.
  *
  * KİŞİSEL VERİ: sayım yalnız SAYI üretir; aday hesapların kimliği, adı ya da TCKN'si bu dosyadan dışarı çıkmaz.
  */
@@ -39,6 +40,8 @@ export interface ExpenseDistributionDecisionView {
   independentApproverCount: number | null;
   /** R06 / S34 — karar bekleyen talepte, talep edenin kişi kartı ya da tek geçerli TCKN'si yok; kart tamamlanana dek kimse karar veremez. Yalnız doğruyken bulunur. */
   requesterIdentityUnproven?: true;
+  /** Owner kararı 27.12.2026, soru 51 (B) — karar bekleyen talepte: ikinci mali yetkili belirlenmedi; belirlenene dek kimse onaylayamaz. Yalnız doğruyken bulunur. */
+  secondFinanceApproverMissing?: true;
   /**
    * FINAL R03 D06-3 — yanıtı OKUYAN kullanıcı bu kararı verebilir mi (sayımla aynı kurallar: 1, 2, 3, 5). Yalnız kararı bekleyen ve
    * iptal edilmemiş talepte `true` olabilir; doğrulanamayan her durumda `false`. Ekran düğmeyi yalnız bununla çizer; kararı yine uç
@@ -203,6 +206,8 @@ export async function attachDistributionDecisionView<T extends DecisionRow>(
   options: {
     systemRequesterId: string;
     approverCountAvailable: boolean;
+    /** Kural 6. null / verilmemiş = sınır yok (yalnız test); boş = ikinci mali yetkili yok. */
+    financeApprovers?: ReadonlySet<string> | null;
     actorUserId?: string;
     visibleTo?: (approverId: string, requestIds: readonly string[]) => Promise<ReadonlySet<string>>;
   },
@@ -231,8 +236,10 @@ export async function attachDistributionDecisionView<T extends DecisionRow>(
     const visible = visibleTo && awaitingIds.length > 0 && new Map(
       await Promise.all(approvers.map(async ({ id }) => [id, await visibleTo(id, awaitingIds)] as const)),
     );
+    const finance = options.financeApprovers;
     const requesterOf = (row: T) => (row.createdById === options.systemRequesterId ? null : row.createdById);
-    const canSee = (row: T) => (visible ? (id: string) => visible.get(id)?.has(row.id) === true : undefined);
+    const canSee = (row: T) => (visible || finance
+      ? (id: string) => (!visible || visible.get(id)?.has(row.id) === true) && (!finance || finance.has(id)) : undefined);
     countFor = (row) => count(requesterOf(row), canSee(row));
     canDecideFor = (row) => allowed(requesterOf(row), canSee(row));
     if (othersRejected.length && approvers.some(({ id }) => id === options.actorUserId)) {
@@ -274,6 +281,7 @@ export async function attachDistributionDecisionView<T extends DecisionRow>(
       distributionDecision: {
         independentApproverCount: count,
         ...(isAwaiting && countFor && count === null ? { requesterIdentityUnproven: true as const } : {}),
+        ...(isAwaiting && options.financeApprovers?.size === 0 ? { secondFinanceApproverMissing: true as const } : {}),
         canDecide: isAwaiting && canDecideFor ? canDecideFor(row) : false,
         decidedByName: isDecided && row.approvedById ? deciderNames.get(row.approvedById) ?? null : null,
         decidedAt: isDecided && row.approvedAt ? row.approvedAt.toISOString() : null,

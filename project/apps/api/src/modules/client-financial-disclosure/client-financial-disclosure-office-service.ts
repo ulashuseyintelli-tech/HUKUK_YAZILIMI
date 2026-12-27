@@ -62,6 +62,7 @@ import {
   type OfficeDisclosureTimelineEventType,
   type OfficeDisclosureTimelineSurface,
 } from './client-financial-disclosure-office-contract';
+import { financeApprovers } from '../work-scope-permission/second-finance-approver';
 
 const CLIENT_NAME_SELECT = {
   displayName: true,
@@ -157,8 +158,12 @@ const visibleAmountsKey = (version: VisibleAmounts): string => JSON.stringify([
   version.lines.map((line) => `${line.type}:${canonicalMoney(line.amount)}`).sort(),
 ]);
 
+type PeopleBlock = 'SAME_PERSON' | 'IDENTITY_UNPROVEN' | 'FINANCE_AUTHORITY';
+
 type ResolvedOfficeScope = {
   readonly approverEligible: boolean;
+  /** Soru 51 (B): mali onayı verebilecek hesaplar; null = sınır yok (yalnız test), boş = ikinci mali yetkili yok. */
+  readonly financeApprovers: ReadonlySet<string> | null;
   /** PR-1.2 — X1 create aksiyonunun GÖRÜNÜRLÜK bayrağı (nihai yetki komut yolunda). */
   readonly prepareEligible: boolean;
   readonly caseClientIds: readonly string[];
@@ -337,6 +342,9 @@ export class ClientFinancialDisclosureOfficeService {
     const closedSends = await this.loadClosedSends(scope.tenantId, [version]);
     const sendClosure = await this.sendClosure(version, resolved, closedSends.get(version.id));
     const summary = this.summary(version, request, resolved, scope.actorUserId, evidence, reissuable.has(version.id), closedSends.has(version.id), peopleBlock !== undefined);
+    const approvalStage = version.status === 'OFFICE_APPROVAL_PENDING' || version.status === 'CONTENT_APPROVAL_PENDING';
+    const financeBlock = resolved.financeApprovers?.size === 0 && (approvalStage || peopleBlock === 'FINANCE_AUTHORITY') ? 'SECOND_APPROVER_MISSING' as const
+      : peopleBlock === 'FINANCE_AUTHORITY' ? 'APPROVAL_SUPERSEDED' as const : undefined;
     const detail: OfficeDisclosureDetail = {
       ...summary,
       // Gönderimi bir kez denenmiş sürüm iptal edilmez, kapatılır; ekranda ikisi birlikte sunulmaz.
@@ -359,6 +367,7 @@ export class ClientFinancialDisclosureOfficeService {
       ...(this.clientInactive(version) ? { clientInactive: true as const } : {}),
       ...(peopleBlock === 'SAME_PERSON' ? { samePersonApproval: true as const } : {}),
       ...(peopleBlock === 'IDENTITY_UNPROVEN' ? { approvalIdentityUnproven: true as const } : {}),
+      ...(financeBlock ? { financeAuthorityBlock: financeBlock } : {}),
       sendClosure,
       correctionAmountsUnchanged: await this.correctionAmountsUnchanged(scope.tenantId, version),
     };
@@ -653,6 +662,7 @@ export class ClientFinancialDisclosureOfficeService {
     }
     return {
       approverEligible: isDisclosureApproverEligible(actor, scope.tenantId),
+      financeApprovers: await financeApprovers(this.prisma, scope.tenantId),
       prepareEligible: isPrepareEligibleUser(actor as never, scope.tenantId),
       caseClientIds: caseClients.map((entry) => entry.id),
     };
@@ -848,10 +858,11 @@ export class ClientFinancialDisclosureOfficeService {
     versions: readonly Pick<OfficeSummaryVersion, 'id' | 'status' | 'officeApprovalRequestId' | 'officeApprovedById' | 'contentApprovedById'>[],
     requests: ReadonlyMap<string, ApprovalRequestProjection>,
     evidence: ReadonlyMap<string, DisclosureDeliveryEvidence>,
-  ): Promise<Map<string, 'SAME_PERSON' | 'IDENTITY_UNPROVEN'>> {
+  ): Promise<Map<string, PeopleBlock>> {
+    const finance = await financeApprovers(this.prisma, tenantId);
     const sendable: readonly ClientFinancialDisclosureStatus[] = ['CONTENT_APPROVED', 'SEND_PENDING', 'SEND_FAILED'];
-    const checked = new Map<string, 'SAME_PERSON' | 'IDENTITY_UNPROVEN' | null>();
-    const result = new Map<string, 'SAME_PERSON' | 'IDENTITY_UNPROVEN'>();
+    const checked = new Map<string, PeopleBlock | null>();
+    const result = new Map<string, PeopleBlock>();
     for (const version of versions) {
       const { officeApprovedById, contentApprovedById } = version;
       const delivery = evidence.get(version.id);
@@ -862,7 +873,8 @@ export class ClientFinancialDisclosureOfficeService {
       if (block === undefined) {
         const parties = { requesterUserId, officeApproverUserId: officeApprovedById, contentApproverUserId: contentApprovedById };
         block = await findDisclosureApprovalSamePerson(this.prisma, tenantId, parties) ? 'SAME_PERSON'
-          : (await findUnprovenDisclosureParties(this.prisma, tenantId, disclosureParties(parties))).length ? 'IDENTITY_UNPROVEN' : null;
+          : (await findUnprovenDisclosureParties(this.prisma, tenantId, disclosureParties(parties))).length ? 'IDENTITY_UNPROVEN'
+          : finance && !(finance.has(officeApprovedById) && finance.has(contentApprovedById)) ? 'FINANCE_AUTHORITY' : null;
         checked.set(key, block);
       }
       if (block) result.set(version.id, block);
@@ -890,19 +902,20 @@ export class ClientFinancialDisclosureOfficeService {
     const write = isDisclosureWriteEnabled();
     const publish = write && isDisclosurePublicationEnabled();
     const eligible = resolved.approverEligible;
+    const financeApprover = eligible && (!resolved.financeApprovers || resolved.financeApprovers.has(actorUserId));
     const clientActive = !this.clientInactive(version);
     return {
       canRequestOfficeApproval: write && status === 'DRAFT',
       canCompleteOfficeApproval:
         write &&
-        eligible &&
+        financeApprover &&
         status === 'OFFICE_APPROVAL_PENDING' &&
         request !== undefined &&
         request.requesterUserId !== actorUserId,
       canRequestContentApproval: write && status === 'OFFICE_APPROVED',
       canCompleteContentApproval:
         write &&
-        eligible &&
+        financeApprover &&
         status === 'CONTENT_APPROVAL_PENDING' &&
         request !== undefined &&
         request.requesterUserId !== actorUserId &&
@@ -917,6 +930,7 @@ export class ClientFinancialDisclosureOfficeService {
         request !== undefined &&
         request.status === 'APPROVED' &&
         request.approverUserId !== null &&
+        financeApprover &&
         request.approverUserId === actorUserId,
       canPublish: publish && eligible && clientActive && !peopleBlocked &&
         (status === 'CONTENT_APPROVED' || (status === 'SEND_PENDING' && evidence === 'NONE')),

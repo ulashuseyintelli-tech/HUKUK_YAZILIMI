@@ -22,6 +22,7 @@ import { ClientSettlementReadService } from './client-settlement-read.service';
 import { payoutLockKey } from './payout-lock';
 import { APPROVAL_IDENTITY_UNPROVEN, approvalIdentityUnprovenMessage, findUnresolvedApprovalParties, isSameApprovalIdentity } from '../../common/approval-identity';
 import { parseSettlementAmount } from './settlement-amount';
+import { assertFinanceExecutionInTx, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
 
 export interface CreatePayoutResult {
   created: boolean;
@@ -405,6 +406,7 @@ export class ClientPayoutService {
 
     try {
       return await this.prisma.$transaction(async (tx) => {
+        await lockFinanceAuthorityInTx(tx, tenantId, 'USE');
         const authorizedCapacity = await assertAuthorityInTx(tx);
 
         // Concurrency guard: advisory xact lock (scope tenant+case+caseClientId+currency) → aynı
@@ -439,6 +441,8 @@ export class ClientPayoutService {
               message: 'Bu ödeme talebini talep edenden başka bir yetkili onaylamamış; ödeme yapılamaz. Yeni ödeme talebi açın ve başka bir yetkilinin onayına gönderin.',
             });
           }
+          // Soru 51 (B): kayıtlı onayı veren hâlâ mali yetki sahibi ya da ikinci mali yetkili olmalıdır.
+          await assertFinanceExecutionInTx(tx, tenantId, [approval.approverUserId]);
           // S34 / B2: kişisi kanıtlanamayan taraf ayrı kişi sayılmaz. Kayıtlı ödemenin tekrarı yukarıda yanıtlanmıştır.
           const unproven = await findUnresolvedApprovalParties(tx, tenantId, [
             { party: 'REQUESTER', userId: approval.requesterUserId },

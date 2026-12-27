@@ -577,6 +577,15 @@ describe("PR-5 — karar görünürlüğü (distributionDecision)", () => {
     expect(satirEl("e1").queryAllByRole("button", { name: /onayla|reddet/i })).toEqual([]);
   });
 
+  it("Soru 51 (B) — ikinci mali yetkili yok: neden yazılır, 'onaycı yok' denmez, karar düğmesi çıkmaz", async () => {
+    db = { e1: satir("e1", { distributionDecision: karar({ canDecide: false, independentApproverCount: 0, secondFinanceApproverMissing: true }) }) };
+    render(<Harness ids={["e1"]} />);
+    await bekleyenGorunsun("e1");
+    expect(satirEl("e1").getByRole("note")).toHaveTextContent("İkinci mali yetkili henüz belirlenmedi");
+    expect(onayciYok("e1")).toBeNull();
+    expect(satirEl("e1").queryAllByRole("button", { name: /onayla|reddet/i })).toEqual([]);
+  });
+
   it("kararı bekleyen talepte bağımsız onaycı sayısı SIFIR: 'Uygun bağımsız onaycı yok' ve iade satırının kesinleşemeyeceği aynı yerde yazılır", async () => {
     db = { e1: satir("e1", { distributionDecision: karar({ independentApproverCount: 0 }) }) };
     render(<Harness ids={["e1"]} />);

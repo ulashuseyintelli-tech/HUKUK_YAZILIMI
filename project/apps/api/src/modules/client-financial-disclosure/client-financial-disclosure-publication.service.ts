@@ -46,6 +46,7 @@ import {
 } from './client-financial-disclosure-publication.contract';
 import { verifyPersistedDisclosureSnapshot } from './client-financial-disclosure-writer.service';
 import { evaluateDisclosureSourceState } from './client-financial-disclosure-source';
+import { assertFinanceExecutionInTx, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
 
 /**
  * F09 R03 PR-2 — sağlayıcı kabul etti, ama gönderim sırasında satırın mühür alanları değişti. Kabul kanıtı bu
@@ -815,6 +816,8 @@ export class ClientFinancialDisclosurePublicationService {
     tenantId: string,
     versionId: string,
   ): Promise<void> {
+    // Soru 51 (B): mali yetki kilidi öteki kilitlerden önce alınır.
+    await lockFinanceAuthorityInTx(tx, tenantId, 'USE');
     const located = await tx.clientFinancialDisclosureVersion.findFirst({
       where: { id: versionId, tenantId }, select: { disclosure: { select: { collectionDispositionId: true } } },
     });
@@ -990,6 +993,8 @@ export class ClientFinancialDisclosurePublicationService {
     if ((await findUnprovenDisclosureParties(tx, version.tenantId, disclosureParties(parties))).length > 0) {
       throw new ClientFinancialDisclosurePublicationAuthorizationError('DISCLOSURE_PUBLICATION_IDENTITY_UNPROVEN');
     }
+    // Soru 51 (B): iki onayı da verenler hâlâ mali yetki sahibi / ikinci mali yetkili olmalıdır; yetki geri alındıysa e-posta gitmez.
+    await assertFinanceExecutionInTx(tx, version.tenantId, [version.officeApprovedById, version.contentApprovedById]);
   }
 
   /**

@@ -38,6 +38,8 @@ import {
   DISTRIBUTION_NOTE_UNAVAILABLE,
   DISTRIBUTION_REJECT_EXPLANATION,
   DISTRIBUTION_REQUESTER_UNPROVEN_TEXT,
+  DISTRIBUTION_SECOND_APPROVER_MISSING_TEXT,
+  isSecondFinanceApproverMissing,
   DISTRIBUTION_STATUS_LABEL,
   canOfferDistributionDecision,
   classifyDistributionDecisionFailure,
@@ -323,7 +325,13 @@ export function ExpenseDistributionDecisionRow({
           <span className="font-medium">Ret gerekçesi:</span> <span className="whitespace-pre-wrap break-words">{rejectionNote}</span>
         </p>
       )}
-      {noApprover && (
+      {isSecondFinanceApproverMissing(current) && (
+        <p role="note" className="mt-1 text-amber-700" data-testid={`expense-distribution-second-approver-missing-${expenseId}`}>
+          {DISTRIBUTION_SECOND_APPROVER_MISSING_TEXT}
+        </p>
+      )}
+
+      {noApprover && !isSecondFinanceApproverMissing(current) && (
         <p role="note" className="mt-1 text-amber-700" data-testid={`expense-distribution-no-approver-${expenseId}`}>
           <span className="font-medium">{DISTRIBUTION_NO_APPROVER_TITLE}.</span> {DISTRIBUTION_NO_APPROVER_EXPLANATION}{" "}
           Bu masrafı göremeyen ortak ya da avukat karar veremez ve uygun onaycı sayılmaz. Kişi kartında geçerli TCKN

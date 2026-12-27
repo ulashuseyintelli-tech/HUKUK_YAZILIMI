@@ -43,7 +43,17 @@ export const APPROVAL_BLOCKED_TEXT = {
   NO_APPROVER_WITH_CLIENT_FINANCE_ACCESS: {
     title: 'Müvekkil mali bilgisini görebilen onaycı yok',
     reason: 'Onay yetkisi olan avukat var, ancak hiçbirinin bu talepteki müvekkil mali bilgilerinin tamamını görme izni yok; karar için bu izin gerekir.',
-    solution: 'ADMIN hesabıyla Büro Ayarları ekranında (Avukatlar) onaycının kartında "Müvekkil Mali Bilgileri" bölümünden ilgili müvekkil için izin verin. Talep bekler; izin verilince karara açılır.',
+    solution: 'Mali yetki sahibi, Büro Ayarları ekranında (Avukatlar) onaycının kartında "Müvekkil Mali Bilgileri" bölümünden ilgili müvekkil için izin verin. Talep bekler; izin verilince karara açılır.',
+  },
+  NO_SECOND_FINANCE_APPROVER: {
+    title: 'İkinci mali yetkili henüz belirlenmedi',
+    reason: 'Mali işlemlerde onayı ancak büronun mali yetki sahibi ya da ikinci mali yetkilisi verir; ikinci mali yetkili belirlenmeden bu işlemler onaylanamaz ve yürütülemez.',
+    solution: 'Mali yetki sahibi, Büro Ayarları ekranında (Avukatlar) seçtiği kişinin kartında "İkinci mali yetkili" ayarını açmalı. Talep bekler; kişi belirlenince karara açılır.',
+  },
+  NO_FINANCE_AUTHORIZED_APPROVER: {
+    title: 'Mali onay verebilecek kişi yok',
+    reason: 'Mali onayı yalnız büronun mali yetki sahibi ya da ikinci mali yetkilisi verir; talebi açan kendi talebini onaylayamaz ve ötekinin onay yetkisi yok.',
+    solution: 'Mali yetki sahibinin ve ikinci mali yetkilinin kartında "Ortak Avukat" tipi ya da "Büro yönetim ve onay yetkisi (delege)" ayarı seçili olmalı. Talep bekler; koşul sağlanınca karara açılır.',
   },
   APPROVAL_CASE_NOT_FOUND: {
     title: 'Talep karara kapalı',

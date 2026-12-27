@@ -89,6 +89,7 @@ import {
 } from './automatic-stage-expense-set';
 import { fingerprintDueDate, manualExpenseRequestFingerprint, packageExpenseRequestFingerprint } from './user-expense-idempotency';
 import { clientOffsetLockKey } from '@/modules/client-settlement/expense-remaining-lock';
+import { assertFinanceDecisionInTx, financeApprovers, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
 
 const OPENING_EXPENSE_ALREADY_CREATED = 'Bu takip için açılış masrafları zaten oluşturulmuş';
 
@@ -441,12 +442,13 @@ export class ExpenseRequestService {
       orderBy: { createdAt: 'desc' },
     });
     // Onaycı yeterliliği doğrulanamıyorsa (officeApproval yok) gerçek karar da reddeder: sayım üretilmez (null), 0 yazılmaz.
-    return attachDistributionDecisionView(this.prisma, tenantId, rows, this.distributionViewOptions(tenantId, actorUserId));
+    return attachDistributionDecisionView(this.prisma, tenantId, rows, await this.distributionViewOptions(tenantId, actorUserId));
   }
 
   /** `distributionDecision` alanının ortak seçenekleri. Çağıranlar: findByCaseId, findPendingDistributionDecisions. */
-  private distributionViewOptions(tenantId: string, actorUserId?: string) {
+  private async distributionViewOptions(tenantId: string, actorUserId?: string) {
     return {
+      financeApprovers: await financeApprovers(this.prisma, tenantId),
       systemRequesterId: SYSTEM_EXPENSE_REQUESTER,
       approverCountAvailable: !!this.officeApproval,
       actorUserId,
@@ -485,7 +487,7 @@ export class ExpenseRequestService {
         take: limit,
       }),
     ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
-    const decorated = await attachDistributionDecisionView(this.prisma, tenantId, rows, this.distributionViewOptions(tenantId, actorUserId));
+    const decorated = await attachDistributionDecisionView(this.prisma, tenantId, rows, await this.distributionViewOptions(tenantId, actorUserId));
     const items = decorated.map((row) => ({
       id: row.id,
       caseId: row.caseId,
@@ -498,6 +500,7 @@ export class ExpenseRequestService {
       canDecide: row.distributionDecision.canDecide,
       independentApproverCount: row.distributionDecision.independentApproverCount,
       ...(row.distributionDecision.requesterIdentityUnproven ? { requesterIdentityUnproven: true as const } : {}),
+      ...(row.distributionDecision.secondFinanceApproverMissing ? { secondFinanceApproverMissing: true as const } : {}),
     }));
     return { items, total, page, limit };
   }
@@ -1088,6 +1091,8 @@ export class ExpenseRequestService {
     }
     const verb = decision === 'APPROVED' ? 'onaylanabilir' : 'reddedilebilir';
     return this.prisma.$transaction(async (tx) => {
+      // Soru 51 (B): kilit satır kilitlerinden önce; ret açıktır.
+      if (decision === 'APPROVED') await lockFinanceAuthorityInTx(tx, tenantId, 'USE');
       const existing = await this.findLockedRequest(tx, tenantId, id);
 
       if (!(await officeApproval.isApproverEligibleInTx(tx, userId, tenantId))) {
@@ -1098,6 +1103,7 @@ export class ExpenseRequestService {
       }
       // Soru 17: karar izni kapıda aranır; onaycının satırı kilitliyken yinelenir (izin geri alma aynı satırı kilitler).
       await assertClientFinanceVisible(tx, tenantId, userId, { clientIds: [existing.clientId] });
+      if (decision === 'APPROVED') await assertFinanceDecisionInTx(tx, tenantId, userId);
       if (existing.createdById !== SYSTEM_EXPENSE_REQUESTER && (await isSameApprovalIdentity(tx, userId, existing.createdById, tenantId))) {
         throw new BadRequestException({
           code: 'SELF_APPROVAL_FORBIDDEN',

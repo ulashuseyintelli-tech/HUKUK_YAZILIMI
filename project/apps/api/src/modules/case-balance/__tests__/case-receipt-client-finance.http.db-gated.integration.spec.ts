@@ -152,6 +152,9 @@ describeAdvanceDb('Dekont ve ortak avans, müvekkil mali izniyle birlikte (8-A, 
     const saved = await t.db.officeApprovalRequest.findUniqueOrThrow({ where: { id: requested.body.officeApprovalRequestId } });
     expect(saved.savedIntent).toMatchObject({ fileNegative: true });
     const approver = await t.secondPartner();
+    // Soru 51 (B): onayı yalnız mali yetki sahibi ya da ikinci mali yetkili verir.
+    await t.grantView(t.w.adminId, 'office.client_finance.manage');
+    await t.grantView(approver, 'office.finance.second_approver');
     await t.grantView(approver, `office.client_finance.view:${t.a}`);
     expect((await t.approve(saved.id)).status).toBeGreaterThanOrEqual(400);
     await t.grantView(approver, `office.client_finance.view:${t.b}`);

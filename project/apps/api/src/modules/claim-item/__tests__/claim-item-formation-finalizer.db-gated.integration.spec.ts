@@ -4,6 +4,8 @@ import {
   OfficeApprovalStatus,
   PrismaClient,
 } from '@prisma/client';
+import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { withFinanceRule } from '../../work-scope-permission/__tests__/finance-rule.fixture';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { AuditService } from '../../audit/audit.service';
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest';
@@ -923,5 +925,19 @@ describeWithDisposableDb('RCV-CLAIM-FORM-P02-S08-I03 transactional finalizer', (
     await expect(
       disabled.finalize({ tenantId, formationIntentId: 'intent-disabled' }),
     ).rejects.toMatchObject({ code: 'FINALIZER_DISABLED' });
+  });
+
+  it('soru 51 (B): onaylı alacak kalemi, onayı veren mali yetkili değilken oluşmaz; yetkiliyken oluşur', async () => {
+    await proveTestIdentities(prisma, tenantId, [requesterUserId, approverUserId]);
+    const { intent, source } = await approvedIntent('soru-51');
+    await withFinanceRule(prisma, tenantId, requesterUserId, async (rule) => {
+      const run = () => finalizer(source).finalize({ tenantId, formationIntentId: intent.id });
+      await expect(run()).rejects.toMatchObject({ response: { code: 'SECOND_FINANCE_APPROVER_MISSING' } });
+      expect(await prisma.claimItem.count({ where: { id: executionRefs(intent).claimItemId } })).toBe(0);
+      await rule.appointSecond(approverUserId);
+      expect((await run()).replayed).toBe(false);
+      await rule.dropSecond();
+      expect((await run()).replayed).toBe(true); // tamamlanmış oluşumun tekrar yanıtı değişmez
+    });
   });
 });
