@@ -25,7 +25,7 @@ export const ledgerEffectHiddenRefusal = () =>
   approvalRefusal(403, 'OFFICE_APPROVAL_EFFECT_HIDDEN', `${HIDDEN}; bu talep için karar veremezsiniz. ${ASK}`);
 
 /** Kısıtlı kişiye dönen niyet: izin listesi. Yeni eklenen niyet alanı kendiliğinden gizli kalır. */
-export function hiddenLedgerIntent(savedIntent: unknown): Record<string, unknown> {
+export function hiddenLedgerIntent(savedIntent: unknown, notice = `${HIDDEN}. ${ASK}`): Record<string, unknown> {
   const { version = null, caseId = null } = (savedIntent ?? {}) as { version?: unknown; caseId?: unknown };
-  return { version, caseId, amountsHidden: true, notice: `${HIDDEN}. ${ASK}` };
+  return { version, caseId, amountsHidden: true, notice };
 }

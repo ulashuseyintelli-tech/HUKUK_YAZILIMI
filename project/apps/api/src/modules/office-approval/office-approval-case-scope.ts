@@ -1,6 +1,7 @@
 import type { OfficeApprovalRequest, Prisma } from '@prisma/client';
 import { limited } from '../../common/f03-boundary';
 import type { CaseViewScopeService } from '../case/case-view-scope.service';
+import { isClientFinanceHidden, isClientFinanceScopeEnabled } from '../work-scope-permission/client-finance-scope';
 
 /**
  * FINAL R03 / Y-8 — genel onay motorunda DOSYA KAPSAMI. Yalnız `OFFICE_CASE_VIEW_SCOPE_ENABLED` açıkken çalışır; kapalıyken
@@ -40,6 +41,29 @@ export const APPROVAL_CASE_SOURCES: Readonly<Record<string, CaseSource>> = {
   })).map((row) => ({ id: row.id, caseId: row.disclosure.caseId })),
 };
 
+/**
+ * Soru 17 (B) — hedefi müvekkilin mali verisi (avans, masraf, dağıtım, ödeme, mali bildirim) olan türler: gören, karar veren ve onaycı
+ * sayılan herkes ayrıca müvekkil bazında mali izin ister. Masraf talebinde talebin müvekkili, ötekilerde dosyanın BÜTÜN müvekkilleri
+ * aranır. `false` = müvekkil mali verisi taşımaz (dosya durumu, alacak kalemi, borçludan tahsilat). Her tür burada sınıflanır; yazılmayan
+ * tür mali sayılır (kapalı).
+ */
+export const APPROVAL_CLIENT_FINANCE: Readonly<Record<keyof typeof APPROVAL_CASE_SOURCES, boolean>> = {
+  LegalCase: false,
+  CLAIM_ITEM_CASE: false,
+  CLAIM_ITEM: false,
+  CLAIM_ITEM_FORMATION_INTENT: false,
+  CLAIM_ITEM_FORMATION_BATCH: false,
+  COLLECTION: false,
+  COLLECTION_DISPOSITION: true,
+  CLIENT_PAYOUT_REQUEST: true,
+  EXPENSE_PAYMENT: true,
+  BALANCE_LEDGER: true,
+  ExpenseRequest: true,
+  ClientFinancialDisclosureVersion: true,
+};
+export const isClientFinanceApproval = (req: Pick<OfficeApprovalRequest, 'targetType'>): boolean =>
+  isClientFinanceScopeEnabled() && (Object.prototype.hasOwnProperty.call(APPROVAL_CLIENT_FINANCE, req.targetType) ? APPROVAL_CLIENT_FINANCE[req.targetType] : true);
+
 /** Dosyaya bağlı OLMAYAN hedef türleri: kapsam aranmaz. Bugün böyle bir üretici yoktur; eklenirse buraya bilerek yazılır. */
 export const CASELESS_APPROVAL_TARGET_TYPES: ReadonlySet<string> = new Set<string>();
 
@@ -68,6 +92,10 @@ export async function resolveApprovalCases(
 }
 
 export type ApprovalCaseAccess = {
+  /** Dosyayı görüyor ve (mali talepse) müvekkil mali izni tam: kutu, ayrıntı ve karar bunu arar. */
+  isVisible(userId: string, requestId: string): Promise<boolean>;
+  /** Mali talebin müvekkillerinden birinin mali bilgisi bu kişiye kapalı. Mali olmayan talepte false. */
+  isFinanceHidden(userId: string, requestId: string): Promise<boolean>;
   isCaseVisible(userId: string, requestId: string): Promise<boolean>;
   /** Dosya çözülemedi ya da büroda böyle bir dosya yok: talep, kapsamı ne olursa olsun HERKESE kapalıdır. */
   isCaseMissing(requestId: string): Promise<boolean>;
@@ -75,17 +103,38 @@ export type ApprovalCaseAccess = {
 
 /**
  * Verilen taleplerin dosyalarını KİMİN gördüğü: kutu, ayrıntı, karar, yürütme ve onaycı sayımı bu TEK okumayı kullanır.
- * Yalnız bayrak açıkken çağrılır (`requireCaseViewScope`). Kişi başına en çok bir izin ve bir dosya sorgusu yapılır.
+ * `scope` yok = dosya görünüm bayrağı kapalı; mali izin (soru 17) yine aranır. Kişi başına en çok bir dosya kapsamı sorgusu yapılır.
  */
 export async function readApprovalCaseAccess(
-  db: Db, tenantId: string, requests: readonly ApprovalTarget[], scope: CaseViewScopeService,
+  db: Db, tenantId: string, requests: readonly ApprovalTarget[], scope: CaseViewScopeService | undefined,
 ): Promise<ApprovalCaseAccess> {
   const cases = await resolveApprovalCases(db, tenantId, requests);
   const ids = [...new Set([...cases.values()].filter((id): id is string => id !== null))];
   const seen = new Map<string, Set<string>>();
   let existing: Set<string> | undefined;
-  return {
+  const byId = new Map(requests.map((req) => [req.id, req]));
+  const finance = new Map<string, boolean>();
+  const access: ApprovalCaseAccess = {
+    async isVisible(userId, requestId) {
+      return (await access.isCaseVisible(userId, requestId)) && !(await access.isFinanceHidden(userId, requestId));
+    },
+    async isFinanceHidden(userId, requestId) {
+      const req = byId.get(requestId);
+      if (req && !isClientFinanceApproval(req)) return false;
+      const caseId = cases.get(requestId);
+      if (!req || !caseId) return true;
+      const key = JSON.stringify([userId, req.targetType === 'ExpenseRequest' ? req.targetRef : caseId]);
+      let hidden = finance.get(key);
+      if (hidden === undefined) {
+        hidden = await isClientFinanceHidden(db, tenantId, userId, req.targetType === 'ExpenseRequest'
+          ? { clientIds: [(await db.expenseRequest.findFirst({ where: { id: req.targetRef, tenantId }, select: { clientId: true } }))?.clientId] }
+          : { cases: { id: caseId } });
+        finance.set(key, hidden);
+      }
+      return hidden;
+    },
     async isCaseVisible(userId, requestId) {
+      if (!scope) return true;
       const caseId = cases.get(requestId);
       if (caseId === undefined) return false;
       if (caseId === null) return true;
@@ -106,4 +155,5 @@ export async function readApprovalCaseAccess(
       return !existing.has(caseId);
     },
   };
+  return access;
 }
