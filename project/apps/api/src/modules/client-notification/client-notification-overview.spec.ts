@@ -1,4 +1,5 @@
 ﻿import { ClientNotificationService } from "./client-notification.service";
+import { notificationFinanceWhere } from "../work-scope-permission/notification-finance-scope";
 
 /**
  * Bildirim Kontrol Merkezi overview — birim testi (PR-N2/P2 POA delivery).
@@ -122,8 +123,13 @@ describe("ClientNotificationService.getNotificationOverview", () => {
     expect(prisma.poaExpiryNotificationDelivery.groupBy).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ tenantId }) })
     );
-    for (const call of prisma.clientNotification.findMany.mock.calls) {
-      expect(call[0].where).toEqual(expect.objectContaining({ tenantId }));
+    // Owner kararı 27.12.2026, soru 17-B: aktör verilmediği için hiçbir müvekkilin mali bildirimi sayılmaz ve listelenmez.
+    const financeClosed = notificationFinanceWhere([]);
+    expect(prisma.clientNotification.groupBy.mock.calls[0][0].where.AND).toEqual([financeClosed]);
+    for (const [{ where }] of prisma.clientNotification.findMany.mock.calls) {
+      const parts = [where, ...where.AND];
+      expect(parts).toContainEqual(expect.objectContaining({ tenantId }));
+      expect(parts).toContainEqual(financeClosed);
     }
     for (const call of prisma.poaExpiryNotificationDelivery.findMany.mock.calls) {
       expect(call[0].where).toEqual(expect.objectContaining({ tenantId }));

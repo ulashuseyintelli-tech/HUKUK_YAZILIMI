@@ -25,6 +25,7 @@ import { ClientNotificationService } from '../client-notification.service';
 import { CLIENT_INACTIVE, CLIENT_INACTIVE_REASON, PRE_SEND_CHECK_INCOMPLETE_MESSAGE, PRE_SEND_CHECK_INCOMPLETE_REASON } from '../inactive-client';
 import { NotificationDispatchController } from '../notification-dispatch.controller';
 import { NotificationDispatcherService } from '../notification-dispatcher.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * Owner kararı 3 (24.12.2026) + F09 K20 — etkinlik denetiminden SONRA, büronun SMTP / SMS ayarı okunurken pasifleşen müvekkil:
@@ -121,6 +122,8 @@ dbDescribe('Pasif müvekkil — taşıyıcıdan hemen önceki son denetim (HTTP 
     caseId = (await db.case.create({ data: { tenantId, fileNumber: `R05-K3-${key}`, type: 'GENERAL_EXECUTION', clientId } })).id;
     await db.caseClient.create({ data: { caseId, clientId } });
     await db.caseLawyer.create({ data: { caseId, lawyerId } });
+    // Soru 17-B: şablonla gönderimde kişi, müvekkilin mali izniyle davranır; ölçülen ret pasiflikten gelir.
+    await grantClientFinance(db, tenantId, actorId, clientId);
     whileReadingSettings = null;
     smtp.accepted.length = 0;
     fetchSpy.mockClear();

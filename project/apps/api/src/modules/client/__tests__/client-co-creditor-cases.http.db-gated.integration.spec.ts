@@ -20,6 +20,7 @@ import { WorkScopePermissionService } from '../../work-scope-permission/work-sco
 import { ClientCasesReadService } from '../client-cases-read.service';
 import { ClientController } from '../client.controller';
 import { ClientService } from '../client.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * F06 R03 PR-6 (owner kararı CL-R06) — ortak alacaklı gösterimi: gerçek HTTP + tek kullanımlık PostgreSQL.
@@ -189,6 +190,10 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
     await onCase('f2', L.foreign);
     await db.caseStaff.create({ data: { caseId: k.k3, staffMemberId: S.narrow, roleOnCase: 'KONTROL', canView: true } });
     await db.permissionGrant.create({ data: { tenantId: T, subjectUserId: u.allow, permissionKey: CASE_VIEW_ALL_KEY, effect: 'ALLOW', scope: 'GLOBAL' } });
+
+    // Soru 61 (A): tahsilat toplamını yalnız dosyanın bütün müvekkillerine mali izinli kişi görür. k2: A + B; k3: A.
+    await grantClientFinance(db, T, u.full, client.A, client.B);
+    await grantClientFinance(db, T, u.narrow, client.A);
 
     // Finansal özet (k3; Case.clientId boş): alacak kalemleri, tahsilatlar (bekletmesiz / HELD / HELD olmayan bekletme / iptal), masraf, son işlem.
     for (const demandedAmount of [700, 50]) {
