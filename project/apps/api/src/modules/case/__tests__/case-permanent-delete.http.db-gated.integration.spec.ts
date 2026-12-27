@@ -80,40 +80,69 @@ dbDescribe('soru 68 — mali hareketi olan dosyada kalıcı silme yok; silme bü
     expect([await exists(moved), await db.balanceLedger.count({ where: { caseBalanceId: balanceId } })]).toEqual([true, 1]);
   });
 
-  // Soru 14-A × 61-A × 68-B: ret, gizli kaydın varlığına göre değişmez. Kişinin dosyadaki müvekkile izni var, büronun öteki müvekkiline yok.
-  describe('gizli kayıt yok / var: izni eksik kişinin yanıtı birebir aynıdır', () => {
-    const hiddenRows: Record<string, (caseId: string) => Promise<unknown>> = {
-      'sahibi bekleyen gider': (caseId) => unowned(caseId),
-      'sahibi yazılmamış avans': (caseId) => db.caseBalance.create({ data: { tenantId: w.tenantId, caseId, balance: 777.43 } }),
-    };
-    const traces: Record<string, (caseId: string) => Promise<unknown>> = {
-      'başka izi olmayan dosya': async () => undefined,
-      'alacak satırı olan dosya': (caseId) => db.due.create({ data: { caseId, type: 'PRINCIPAL', amount: 1000, dueDate: new Date(), description: 'Sentetik' } as never }),
-    };
-    it.each(Object.keys(traces).flatMap((trace) => Object.keys(hiddenRows).map((row) => [trace, row] as const)))('dosya silme — %s, %s', async (trace, row) => {
-      const [plain, secret] = [await newCase([w.a]), await newCase([w.a])];
-      for (const id of [plain, secret]) await traces[trace](id);
-      await hiddenRows[row](secret);
+  // Soru 68-B × 14-A: izin ölçüsü DOSYANIN müvekkilleridir. Gizli kayıt silmeyi durdurur; ret onun varlığını, türünü ve adedini söylemez.
+  describe('yalnız dosyanın müvekkiline izinli kişi', () => {
+    it('hareketsiz dosyayı siler; büronun öteki müvekkilinin izni aranmaz', async () => {
+      const caseId = await newCase([w.a]);
       await w.allow(w.admin, w.a);
-      const [one, two] = [await del(w.admin, `/cases/${plain}`), await del(w.admin, `/cases/${secret}`)];
-      expect([two.status, two.body]).toEqual([one.status, one.body]);
-      expect([one.status, one.body.code]).toEqual([403, DENIED]);
-      // İzni olan müvekkil için "bu izinler sizde yok" denmez; gerçek koşul yazılır.
-      expect(one.body.message).toMatch(/büronun bütün müvekkillerinin/);
-      expect(one.body.message).not.toMatch(/dosyadaki bütün müvekkillerin|777|sahibi bekleyen/);
+      expect((await del(w.admin, `/cases/${caseId}`)).status).toBe(200);
+      expect(await exists(caseId)).toBe(false);
     });
 
-    it('müvekkili yazılmamış taslak: izinsiz kişi iki durumda da aynı reddi alır; büro geneli izinli kişi boş taslağı siler, avanslıda nedeni görür', async () => {
-      const [draft, odd] = [await newCase([]), await newCase([])];
-      await hiddenRows['sahibi yazılmamış avans'](odd);
-      const [one, two] = [await del(w.admin, `/cases/${draft}`), await del(w.admin, `/cases/${odd}`)];
-      expect([one.status, one.body.code]).toEqual([403, DENIED]);
+    it('sahibi bekleyen gider: dosya kalır; ret korumalı bağın genel yanıtıdır, mali kayıttan söz etmez', async () => {
+      const secret = await newCase([w.a]);
+      await unowned(secret);
+      await w.allow(w.admin, w.a);
+      const refused = await del(w.admin, `/cases/${secret}`);
+      expect([refused.status, refused.body.code]).toEqual([409, 'CASE_DELETE_RESTRICTED_RELATION']);
+      expect(JSON.stringify(refused.body)).not.toMatch(/777|sahibi|gider|avans|mali|UnownedExpense/i);
+      expect([await exists(secret), await db.unownedExpense.count({ where: { caseId: secret } })]).toEqual([true, 1]);
+    });
+
+    it('başka izi de olan dosyada ret, gizli gider varken ve yokken birebir aynıdır', async () => {
+      const [plain, secret] = [await newCase([w.a]), await newCase([w.a])];
+      for (const caseId of [plain, secret]) await db.due.create({ data: { caseId, type: 'PRINCIPAL', amount: 1000, dueDate: new Date(), description: 'Sentetik' } as never });
+      await unowned(secret);
+      await w.allow(w.admin, w.a);
+      const [one, two] = [await del(w.admin, `/cases/${plain}`), await del(w.admin, `/cases/${secret}`)];
+      expect([one.status, one.body.code]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY']);
       expect([two.status, two.body]).toEqual([one.status, one.body]);
-      await allowOffice(w.admin);
-      const refused = await del(w.admin, `/cases/${odd}`);
+    });
+
+    it('görebildiği hareketin nedenini okur: dosya bakiyesi yazılır', async () => {
+      const caseId = await newCase([w.a]);
+      await advance(caseId, w.a);
+      await unowned(caseId);
+      await w.allow(w.admin, w.a);
+      const refused = await del(w.admin, `/cases/${caseId}`);
       expect([refused.status, refused.body.code]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY']);
+      expect(refused.body.message).toMatch(/mali hareket \(avans/);
+      expect(refused.body.message).not.toMatch(/sahibi bekleyen/);
+    });
+  });
+
+  describe('gizli kayıt yok / var: müvekkilsiz taslak ve masraf kapsamı', () => {
+    it('müvekkili yazılmamış boş taslağı izni olmayan kişi de siler; hareket varsa silinmez ve ret hareketi söylemez', async () => {
+      const [draft, advanced, waiting] = [await newCase([]), await newCase([]), await newCase([])];
+      await db.caseBalance.create({ data: { tenantId: w.tenantId, caseId: advanced, balance: 777.43 } });
+      await unowned(waiting);
       expect((await del(w.admin, `/cases/${draft}`)).status).toBe(200);
-      expect([await exists(draft), await exists(odd)]).toEqual([false, true]);
+      const [one, two] = [await del(w.admin, `/cases/${advanced}`), await del(w.admin, `/cases/${waiting}`)];
+      expect([one.status, one.body.code]).toEqual([409, 'CASE_DELETE_RESTRICTED_RELATION']);
+      expect([two.status, two.body]).toEqual([one.status, one.body]);
+      expect(JSON.stringify(one.body)).not.toMatch(/777|sahibi|gider|avans|mali/i);
+      expect([await exists(draft), await exists(advanced), await exists(waiting)]).toEqual([false, true, true]);
+      await allowOffice(w.admin);
+      const seen = await del(w.admin, `/cases/${advanced}`);
+      expect([seen.status, seen.body.code]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY']);
+    });
+
+    it('tek izi masraf talebi olan müvekkil de dosyanın müvekkilidir: izni yoksa taslak sayılmaz', async () => {
+      const caseId = await newCase([]);
+      await db.expenseRequest.create({ data: { tenantId: w.tenantId, caseId, clientId: w.b, createdById: w.second.userId, totalAmount: 777.43 } as never });
+      await w.allow(w.admin, w.a);
+      const refused = await del(w.admin, `/cases/${caseId}`);
+      expect([refused.status, refused.body.code]).toEqual([403, DENIED]);
     });
 
     it('masraf görünüm bayrağı açıkken dosyaya bağlı olmayan, büro geneli masraf izni olmayan kişi: talep yok / var aynı ret', async () => {
@@ -197,17 +226,19 @@ dbDescribe('soru 68 — mali hareketi olan dosyada kalıcı silme yok; silme bü
       expect((await del(w.partner, `${path}/${first.id}`)).status).toBe(404);
     });
 
-    it.each(Object.keys(RECORDS))('%s: sahibi bekleyen giderin varlığı, yalnız dosyanın müvekkiline izinli kişinin yanıtını değiştirmez', async (path) => {
-      const [plain, secret] = [await newCase([w.a]), await newCase([w.a])];
-      const [first, second] = [await RECORDS[path](plain), await RECORDS[path](secret)];
+    it.each(Object.keys(RECORDS))('%s: yalnız dosyanın müvekkiline izinli kişi siler; görünen hareket ve gizli gider aynı reddi verir', async (path) => {
+      const [plain, moved, secret] = [await newCase([w.a]), await newCase([w.a]), await newCase([w.a])];
+      const [first, second, third] = [await RECORDS[path](plain), await RECORDS[path](moved), await RECORDS[path](secret)];
+      await advance(moved, w.a);
       await unowned(secret);
       await w.allow(w.partner, w.a);
-      const [one, two] = [await del(w.partner, `${path}/${first.id}`), await del(w.partner, `${path}/${second.id}`)];
-      expect([two.status, two.body]).toEqual([one.status, one.body]);
-      expect([one.status, one.body.code]).toEqual([403, DENIED]);
-      await allowOffice(w.partner);
-      expect((await del(w.partner, `${path}/${second.id}`)).body.code).toBe('CASE_RECORD_DELETE_FINANCIAL_MOVEMENT');
       expect((await del(w.partner, `${path}/${first.id}`)).status).toBe(200);
+      const [one, two] = [await del(w.partner, `${path}/${second.id}`), await del(w.partner, `${path}/${third.id}`)];
+      expect([one.status, one.body.code]).toEqual([409, 'CASE_RECORD_DELETE_RESTRICTED']);
+      expect([two.status, two.body]).toEqual([one.status, one.body]);
+      expect(two.body.message).not.toMatch(/777|sahibi|gider/i);
+      await allowOffice(w.partner);
+      expect((await del(w.partner, `${path}/${third.id}`)).body.code).toBe('CASE_RECORD_DELETE_FINANCIAL_MOVEMENT');
     });
 
     it('dosya kalemi (Due): silme isteği de onaylanan silme de aynı kapıdan geçer', async () => {
