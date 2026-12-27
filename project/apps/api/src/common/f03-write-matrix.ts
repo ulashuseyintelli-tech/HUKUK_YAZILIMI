@@ -67,8 +67,24 @@ export const F03_DB_WRITE_RIGHTS: Readonly<Record<string, F03TableRights>> = {
   User: { UPDATE: ['updatedAt'] },
 };
 
+/**
+ * Politikada HENÜZ OLMAYAN, kurulumu ayrı onay bekleyen ek hak (owner kararı 27.12.2026, soru 5-B: görev açma iznini yönetici
+ * kişi kartından verir). Politika listesi bilerek değişmedi: bu hak veritabanında kurulana kadar izin yazan iki uç rol reddi
+ * (403 F03_ROLE_DENIED) alır, satır kalmaz ve kimse dosyaya bağlı görev açamaz. Silme ve satırın sahibini, anahtarını, etkisini
+ * değiştirme hakkı istenmez.
+ */
+export const F03_PENDING_DB_WRITE_RIGHTS: Readonly<Record<string, F03TableRights>> = {
+  PermissionGrant: {
+    INSERT: [
+      'createdAt', 'effect', 'grantedByUserId', 'id', 'permissionKey', 'reason', 'scope', 'subjectUserId', 'tenantId', 'updatedAt',
+      'validFrom', 'validUntil',
+    ],
+    UPDATE: ['updatedAt', 'validUntil'],
+  },
+};
+
 export type F03WriteRoute = Readonly<{
-  /** Uç çalışırken yazılabilen tablolar (`Tablo:İŞLEM`); hepsi `F03_DB_WRITE_RIGHTS` içindedir. Boş = hiç yazmaz. */
+  /** Uç çalışırken yazılabilen tablolar (`Tablo:İŞLEM`); hepsi `F03_DB_WRITE_RIGHTS` ya da `F03_PENDING_DB_WRITE_RIGHTS` içindedir. Boş = hiç yazmaz. */
   writes: readonly string[];
   /** Satırın dayanağı. */
   basis: string;
@@ -77,6 +93,7 @@ export type F03WriteRoute = Readonly<{
 const MEASURED = 'F03 paketlerinde kısıtlı rolle başarılı ölçüldü';
 const COVERED = 'yazdığı her sütun belgeli haklarda; ekranı bu ucu kullanıyor';
 const REFUSES = 'işleyici veritabanına gitmeden kendi nedeniyle 403 verir';
+const PENDING = 'ek hak (`F03_PENDING_DB_WRITE_RIGHTS`) kurulana kadar rol reddeder; hak kurulunca kısıtlı rolle başarılı ölçüldü';
 const READS = 'POST ile okur, hiçbir satır yazmaz; ekranı bu ucu kullanıyor';
 
 const AUDIT = 'AuditLog:INSERT';
@@ -112,6 +129,10 @@ export const F03_WRITE_ROUTES: Readonly<Record<string, F03WriteRoute>> = {
   'PUT /office/poa-expiry-settings': { writes: OFFICE, basis: MEASURED },
   'PATCH /office-contact/office': { writes: OFFICE, basis: COVERED },
   'PATCH /office-contact/staff/:id': { writes: STAFF, basis: COVERED },
+
+  // Owner kararı 27.12.2026, soru 5-B: yalnız dosyaya bağlı görev açma izni (öteki izin anahtarlarını servis F03_READ_ONLY ile reddeder).
+  'POST /office/view-all-permissions': { writes: ['PermissionGrant:INSERT', 'PermissionGrant:UPDATE', AUDIT], basis: PENDING },
+  'POST /office/view-all-permissions/revoke': { writes: ['PermissionGrant:UPDATE', AUDIT], basis: PENDING },
 
   'POST /reporting-lines/assign': { writes: REPORTING, basis: MEASURED },
   'POST /reporting-lines/end': { writes: ['ReportingLine:UPDATE', AUDIT], basis: MEASURED },

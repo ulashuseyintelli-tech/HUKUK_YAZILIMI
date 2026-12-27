@@ -24,7 +24,7 @@ import { F03_CLOSED_READ_COLUMNS, F03_DB_READ_RIGHTS, F03_TEST_REASONED_READS, F
 import { moduleGraph, WriteRoute, writeRoutesOf } from './__tests__/f03-write-routes';
 import * as policy from './f03-boundary';
 import { F03ReadGuard } from './f03-read.guard';
-import { F03_DB_WRITE_RIGHTS, F03_PREVIEW_ROUTES, F03_WRITE_ROUTES } from './f03-write-matrix';
+import { F03_DB_WRITE_RIGHTS, F03_PENDING_DB_WRITE_RIGHTS, F03_PREVIEW_ROUTES, F03_WRITE_ROUTES } from './f03-write-matrix';
 
 const { controllers, interceptors } = moduleGraph(AppModule);
 const writeRoutes = writeRoutesOf(controllers);
@@ -87,11 +87,22 @@ describe('F03 kısıtlı profil — yazma izin matrisi ile rotaların karşıla�
     const undocumented = Object.entries(F03_WRITE_ROUTES).flatMap(([key, { writes }]) => writes
       .filter((write) => {
         const [table, operation] = write.split(':');
-        return !F03_DB_WRITE_RIGHTS[table]?.[operation as 'INSERT' | 'UPDATE'];
+        return !(F03_DB_WRITE_RIGHTS[table] ?? F03_PENDING_DB_WRITE_RIGHTS[table])?.[operation as 'INSERT' | 'UPDATE'];
       })
       .map((write) => `${key} → ${write}`));
     expect(undocumented).toEqual([]);
     expect(Object.keys(F03_WRITE_ROUTES).filter((key) => key.startsWith('DELETE '))).toEqual([]);
+  });
+
+  it('politikada bekleyen ek hak yalnız görev açma izninindir: iki uç, tek tablo; politika listesinde yoktur ve satırın kimliğini değiştirmez', () => {
+    expect(Object.keys(F03_PENDING_DB_WRITE_RIGHTS)).toEqual(['PermissionGrant']);
+    expect(Object.keys(F03_DB_WRITE_RIGHTS)).not.toContain('PermissionGrant');
+    expect(Object.entries(F03_WRITE_ROUTES).filter(([, { writes }]) => writes.some((write) => write.startsWith('PermissionGrant:'))).map(([key]) => key))
+      .toEqual(['POST /office/view-all-permissions', 'POST /office/view-all-permissions/revoke']);
+    const { INSERT, UPDATE } = F03_PENDING_DB_WRITE_RIGHTS.PermissionGrant;
+    expect(UPDATE).toEqual(['updatedAt', 'validUntil']);
+    const columns = Prisma.dmmf.datamodel.models.find((item) => item.name === 'PermissionGrant')!.fields.filter((field) => field.kind !== 'object').map((field) => field.name);
+    expect([...(INSERT as readonly string[])].sort()).toEqual(columns.sort());
   });
 
   it('belgeli haklar şemayla uyumlu: her tablo ve sütun şemada var; mali yetki sütunları listede yok', () => {
