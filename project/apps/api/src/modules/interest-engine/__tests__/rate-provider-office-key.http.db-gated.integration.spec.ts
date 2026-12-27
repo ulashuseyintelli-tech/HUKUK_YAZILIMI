@@ -10,6 +10,7 @@ import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { buildScopeApp, scopeHttp } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from "../../../../test/sentetik-oran-satirlari";
 import { CaseModule } from "../../case/case.module";
 import { InterestEngineModule } from "../interest-engine.module";
 
@@ -46,10 +47,11 @@ describeDb("Oran deposu kimlik sınırı — Office.id ≠ Tenant.id (gerçek HT
     (
       await db.rateSchedule.create({
         data: {
+          ...SENTETIK_DOGRULAMA,
           tenantId: officeId,
           interestType: "LEGAL_3095",
           validFrom: new Date(`${validFrom}T00:00:00.000Z`),
-          validTo: validTo ? new Date(`${validTo}T00:00:00.000Z`) : null,
+          validTo: validTo ? new Date(`${validTo}T00:00:00.000Z`) : SENTETIK_ORAN_SONU,
           annualRate,
           source: "MANUAL",
           sourceRef: "sentetik test orani",

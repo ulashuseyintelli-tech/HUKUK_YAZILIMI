@@ -10,7 +10,9 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { InterestTypeCode } from '../types/domain.types';
-import { generateRateEntryHash, generateRateTableVersion } from './rate-version-hash';
+import { generateRateTableVersion } from './rate-version-hash';
+import { readRatesForPeriod } from './rate-schedule-reader';
+import { addIsoDays, ratePeriods, rateRowOn } from './rate-selection';
 import { InterestRateUnavailableError } from './interest-rate-unavailable';
 import { findRateCoverageGaps } from '../calc-prep/rate-coverage';
 import { toEntityRate } from './to-entity-rate';
@@ -28,8 +30,15 @@ export interface RateEntry {
   validTo: string | null; // ISO date or null for open-ended
   sourceId: string;
   sourceName: string;
-  publishedAt: string;
+  /** Oranın yayımlandığı gün (Resmî Gazete); bilinmiyorsa yok. Kaydın yazıldığı an DEĞİLDİR (`recordedAt`). */
+  publishedAt?: string;
   currency: string;
+  /** Kaynağın izlenebilir kısa adı (karar, Resmî Gazete ya da TCMB dayanak günü). */
+  sourceReference?: string;
+  sourceUrl?: string;
+  /** Resmî kaynaktan doğrulandığı gün. */
+  verifiedAt?: string;
+  recordedAt?: string;
 }
 
 export interface RateQueryOptions {
@@ -58,12 +67,6 @@ const FOREIGN_DEPOSIT_CURRENCY: Partial<Record<InterestTypeCode, string>> = {
 /** Bu türün `rate_schedule` satırları alacağın para birimine uygulanabilir mi? Tek kural: belge, hesap motoru ve ön izleme. */
 export const rateAppliesToCurrency = (interestType: InterestTypeCode, currency: string): boolean =>
   currency === (FOREIGN_DEPOSIT_CURRENCY[interestType] ?? 'TRY');
-
-export interface RateAtDateResult {
-  rate: RateEntry | null;
-  isInferred: boolean;
-  inferredFrom?: string;
-}
 
 export interface RateTableVersion {
   hash: string;
@@ -171,7 +174,7 @@ export class RateProviderService {
    */
   async requireRateOnDate(query: RequiredRateQuery & { date: string }): Promise<RateEntry> {
     const rows = await this.readRequired(query, query.date, query.date);
-    const rate = rows.filter((row) => row.validFrom <= query.date && (row.validTo == null || row.validTo >= query.date)).pop();
+    const rate = rateRowOn(query.date, rows);
     if (!rate || !(rate.annualRate > 0)) {
       throw new InterestRateUnavailableError('RATE_NOT_FOUND', { interestType: query.interestType, date: query.date });
     }
@@ -203,9 +206,7 @@ export class RateProviderService {
     }
     const options = { interestType: query.interestType, startDate, endDate, tenantId: query.tenantId };
     if (!this.usePrisma || !this.prisma) {
-      return this.rates
-        .filter((r) => r.interestType === query.interestType && r.validFrom <= endDate && (r.validTo == null || r.validTo >= startDate))
-        .sort((a, b) => a.validFrom.localeCompare(b.validFrom));
+      return this.filterInMemoryRates({ interestType: query.interestType, startDate, endDate: addIsoDays(endDate, 1) });
     }
     try {
       const rows = await this.fetchRatesFromPrisma(options);
@@ -244,30 +245,20 @@ export class RateProviderService {
       return [];
     }
 
-    const rates = await reader.rateSchedule.findMany({
-      where: {
-        tenantId: office.id,
-        interestType: options.interestType,
-        validFrom: { lte: new Date(options.endDate) },
-        // K3-L TK-2: validTo DAHİLDİR (RateScheduleService.addRate önceki oranı yeni başlangıçtan bir gün önce kapatır);
-        // başlangıç günü biten oran da o günü kapsar → gte (gt başlangıç gününü oransız bırakıyordu).
-        OR: [
-          { validTo: null },
-          { validTo: { gte: new Date(options.startDate) } },
-        ],
-      },
-      orderBy: { validFrom: 'asc' },
-    });
-
-    return rates.map(r => ({
+    const rows = await readRatesForPeriod(reader, office.id, options.interestType, options.startDate, options.endDate);
+    return rows.map((r) => ({
       id: r.id,
       interestType: r.interestType as InterestTypeCode,
-      annualRate: r.annualRate.toNumber(),
-      validFrom: r.validFrom.toISOString().split('T')[0],
-      validTo: r.validTo?.toISOString().split('T')[0] ?? null,
+      annualRate: r.annualRate,
+      validFrom: r.validFrom,
+      validTo: r.validTo,
       sourceId: r.versionHash,
       sourceName: r.source,
-      publishedAt: r.createdAt.toISOString(),
+      sourceReference: r.sourceRef ?? undefined,
+      sourceUrl: r.sourceUrl ?? undefined,
+      publishedAt: r.gazetteDate ?? undefined,
+      verifiedAt: r.verifiedAt ?? undefined,
+      recordedAt: r.createdAt,
       currency: FOREIGN_DEPOSIT_CURRENCY[options.interestType] ?? 'TRY',
     }));
   }
@@ -276,81 +267,14 @@ export class RateProviderService {
    * Filter in-memory rates
    */
   private filterInMemoryRates(options: RateQueryOptions): RateEntry[] {
-    const result = this.rates.filter((rate) => {
-      // Match interest type
-      if (rate.interestType !== options.interestType) return false;
-
-      // Match currency
-      if (options.currency && rate.currency !== options.currency) return false;
-
-      // Check date overlap
-      const rateStart = rate.validFrom;
-      const rateEnd = rate.validTo || '9999-12-31';
-
-      // Rate period must overlap with query period (K3-L TK-2: validTo dahil → başlangıç günü biten oran da kapsar)
-      return rateStart < options.endDate && rateEnd >= options.startDate;
-    });
-
-    // Sort by validFrom
-    result.sort((a, b) => a.validFrom.localeCompare(b.validFrom));
-
-    return result;
-  }
-
-  /**
-   * Get rate at a specific date (sync version for backward compatibility)
-   */
-  getRateAtDate(
-    interestType: InterestTypeCode,
-    date: string,
-    currency: string = 'TRY',
-  ): RateAtDateResult {
-    const cacheKey = `rate:${interestType}:${date}:${currency}`;
-
-    // Check cache
-    const cached = this.getFromCache<RateAtDateResult>(cacheKey);
-    if (cached) {
-      return cached;
-    }
-
-    // Find exact match (in-memory only for sync)
-    const exactMatch = this.rates.find((rate) => {
-      if (rate.interestType !== interestType) return false;
-      if (rate.currency !== currency) return false;
-
-      const rateEnd = rate.validTo || '9999-12-31';
-      return rate.validFrom <= date && rateEnd > date;
-    });
-
-    if (exactMatch) {
-      const result: RateAtDateResult = { rate: exactMatch, isInferred: false };
-      this.setCache(cacheKey, result);
-      return result;
-    }
-
-    // Try to infer from nearest rate
-    const nearestBefore = this.rates
-      .filter(
-        (r) =>
-          r.interestType === interestType &&
-          r.currency === currency &&
-          r.validFrom <= date,
-      )
-      .sort((a, b) => b.validFrom.localeCompare(a.validFrom))[0];
-
-    if (nearestBefore) {
-      const result: RateAtDateResult = {
-        rate: { ...nearestBefore, validTo: null },
-        isInferred: true,
-        inferredFrom: nearestBefore.validFrom,
-      };
-      this.setCache(cacheKey, result);
-      return result;
-    }
-
-    const result: RateAtDateResult = { rate: null, isInferred: false };
-    this.setCache(cacheKey, result);
-    return result;
+    // Süresi dolmuş yeni satırın ardından eski satır geçerli sayılmasın diye bitiş süzgeci seçim kuralından sonra uygulanır
+    const candidates = this.rates
+      .filter((rate) => rate.interestType === options.interestType
+        && (!options.currency || rate.currency === options.currency)
+        && rate.validFrom < options.endDate)
+      .sort((a, b) => a.validFrom.localeCompare(b.validFrom));
+    const governing = new Set(ratePeriods(options.startDate, options.endDate, candidates).map((period) => period.row));
+    return candidates.filter((rate) => governing.has(rate));
   }
 
   /**
@@ -372,7 +296,7 @@ export class RateProviderService {
 
     const hash = generateRateTableVersion(relevantRates as any);
     const latestPublishedAt = relevantRates
-      .map((r) => r.publishedAt)
+      .map((r) => r.publishedAt ?? '')
       .sort()
       .reverse()[0];
 
@@ -397,42 +321,6 @@ export class RateProviderService {
   addRate(rate: RateEntry): void {
     this.rates.push(rate);
     this.clearCache();
-  }
-
-  /**
-   * Add rate to Prisma database
-   */
-  async addRateToPrisma(
-    tenantId: string,
-    rate: Omit<RateEntry, 'id' | 'sourceId' | 'publishedAt'>,
-    sourceRef?: string,
-  ): Promise<string> {
-    if (!this.prisma) {
-      throw new Error('Prisma not available');
-    }
-
-    const versionHash = generateRateEntryHash({ 
-      interestType: rate.interestType, 
-      validFrom: rate.validFrom, 
-      annualRate: rate.annualRate, 
-      source: rate.sourceName 
-    });
-
-    const created = await this.prisma.rateSchedule.create({
-      data: {
-        tenantId,
-        interestType: rate.interestType,
-        validFrom: new Date(rate.validFrom),
-        validTo: rate.validTo ? new Date(rate.validTo) : null,
-        annualRate: rate.annualRate,
-        source: rate.sourceName,
-        sourceRef,
-        versionHash,
-      },
-    });
-
-    this.clearCache();
-    return created.id;
   }
 
   /**

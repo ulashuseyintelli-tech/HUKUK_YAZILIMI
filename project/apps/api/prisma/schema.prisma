@@ -9216,11 +9216,47 @@ model RateSchedule {
   createdAt    DateTime  @default(now())
   createdBy    String?
 
+  // Doğrulama bilgisi. Hesaba yalnız status = DOGRULANDI ve validTo dolu satır girer (rates/rate-selection.ts).
+  // null = bu alanlardan önce yazılmış satır: doğrulanmamış sayılır, hesaba girmez.
+  sourceUrl          String?
+  gazetteDate        DateTime?
+  gazetteNumber      String?
+  verifiedAt         DateTime?
+  verificationMethod String? // RateVerificationMethod
+  status             String? // DOGRULANDI | YERINE_GECILDI
+  supersededById     String? // Yerine geçen satır; eski satırın oranı ve dönemi değişmez
+
   tenant Office @relation(fields: [tenantId], references: [id])
 
+  // Migration ayrıca kısmi tekil dizin kurar: (tenantId, interestType, validFrom) WHERE status = 'DOGRULANDI'
   @@index([tenantId, interestType, validFrom])
   @@index([tenantId, interestType, validTo])
   @@map("rate_schedule")
+}
+
+// Oran satırı değişiklik geçmişi: yalnız EKLENİR (veritabanı tetiği güncelleme ve silmeyi reddeder).
+model RateScheduleHistory {
+  id                 String    @id @default(cuid())
+  tenantId           String // Office.id (rate_schedule ile aynı anahtar)
+  rateId             String
+  interestType       String
+  action             String // EKLENDI | YERINE_GECILDI
+  validFrom          DateTime
+  validTo            DateTime?
+  annualRate         Decimal   @db.Decimal(10, 6)
+  sourceRef          String?
+  sourceUrl          String?
+  verifiedAt         DateTime?
+  verificationMethod String?
+  versionHash        String
+  relatedRateId      String? // EKLENDI: yerine geçtiği satır; YERINE_GECILDI: yeni satır
+  reason             String?
+  actor              String // kullanıcı kimliği ya da işlem adı
+  createdAt          DateTime  @default(now())
+
+  @@index([tenantId, interestType, createdAt])
+  @@index([rateId])
+  @@map("rate_schedule_history")
 }
 
 // Faiz Hesaplama Logu

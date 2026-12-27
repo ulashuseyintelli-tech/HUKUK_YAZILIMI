@@ -1,388 +1,217 @@
 /**
- * @deprecated Use RateProviderService instead.
- * 
- * Bu servis geriye dönük uyumluluk için korunuyor.
- * Yeni kod RateProviderService kullanmalı.
- * 
- * Migration path:
- * - getRatesForPeriod() → RateProviderService.getRatesForPeriod()
- * - getCurrentRate() → RateProviderService.getRateAtDate()
- * - addRate() → RateProviderService.addRateToPrisma()
+ * Büronun oran tablosu (`rate_schedule`): okuma yöntemleri + TEK yazma yolu.
+ *
+ * Yazma kuralı: satır yalnız doğrulanmış ve kapalı dönemle eklenir, var olan doğrulanmış dönemle çakışamaz ve her yazma aynı
+ * işlemde `rate_schedule_history`ye geçer. Kayıtlı satırın oranı ve dönemi hiçbir yolda değişmez; yanlış satır yalnız
+ * `replaceRates` ile, yeni satır eklenip eskisi "yerine geçildi" diye işaretlenerek düzeltilir. HTTP yazma ucu YOKTUR.
+ *
+ * Buradaki `tenantId` büro kimliğidir (`Office.id`); hesap yolları kiracı kimliğiyle RateProviderService'i kullanır.
  */
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import { createHash } from 'crypto';
-import {
-  InterestTypeCode,
-  RateSourceType,
-  RateEntry,
-  RateQueryResult,
-} from './types';
+import { InterestTypeCode, RateSourceType, RateEntry, RateQueryResult } from './types';
+import { readRatesForPeriod, readUsableRates, type StoredRateRow } from './rates/rate-schedule-reader';
+import { addIsoDays, RATE_STATUS, uncoveredPeriods } from './rates/rate-selection';
+import { generateRateEntryHash } from './rates/rate-version-hash';
+import { turkeyToday } from '../../common/turkey-calendar';
 
-/**
- * @deprecated Use RateProviderService instead.
- */
+export interface VerifiedRateInput {
+  interestType: InterestTypeCode;
+  /** ISO gün, dahil. */
+  validFrom: string;
+  /** ISO gün, dahil. */
+  validTo: string;
+  /** Kesir: 0.31 = yıllık %31. */
+  annualRate: number;
+  source: RateSourceType;
+  sourceRef: string;
+  /** Oranın görüldüğü resmî sayfa. */
+  sourceUrl: string;
+  /** ISO gün. */
+  gazetteDate?: string;
+  gazetteNumber?: string;
+  /** ISO gün: resmî kaynaktan doğrulandığı gün. */
+  verifiedAt: string;
+  verificationMethod: string;
+}
+
+export interface RateWriteContext {
+  /** Kullanıcı kimliği ya da işlem adı; geçmişe yazılır. */
+  actor: string;
+  reason?: string;
+}
+
+/** Yazma isteği reddi; hiçbir satır yazılmamıştır. */
+export class RateWriteRefusedError extends Error {
+  constructor(readonly reason: 'RATE_INVALID' | 'RATE_OVERLAP' | 'RATE_CHANGED', message: string) {
+    super(message);
+    this.name = 'RateWriteRefusedError';
+  }
+}
+
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+const isIsoDay = (value: unknown): value is string =>
+  typeof value === 'string' && ISO_DAY.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().startsWith(value);
+const OFFICIAL_HOST = /(^|\.)(tcmb\.gov\.tr|resmigazete\.gov\.tr|mevzuat\.gov\.tr)$/;
+const isOfficialUrl = (value: unknown): boolean => {
+  try {
+    const url = new URL(String(value));
+    return url.protocol === 'https:' && OFFICIAL_HOST.test(url.hostname);
+  } catch {
+    return false;
+  }
+};
+const trDay = (iso: string): string => iso.split('-').reverse().join('.');
+
+function assertVerified(rate: VerifiedRateInput): void {
+  const problem =
+    !isIsoDay(rate.validFrom) || !isIsoDay(rate.validTo) || rate.validTo < rate.validFrom ? 'başlangıç ve bitiş günü belli, kapalı bir dönem gerekir'
+    : !(rate.annualRate > 0 && rate.annualRate < 1) ? 'yıllık oran 0 ile 1 arasında kesir olmalı'
+    : !isIsoDay(rate.verifiedAt) || !rate.verificationMethod?.trim() ? 'doğrulama tarihi ve yöntemi gerekir'
+    : !isOfficialUrl(rate.sourceUrl) || !rate.sourceRef?.trim() ? 'resmî kaynağın adresi ve adı gerekir'
+    : rate.gazetteDate !== undefined && !isIsoDay(rate.gazetteDate) ? 'Resmî Gazete tarihi geçersiz'
+    : null;
+  if (problem) throw new RateWriteRefusedError('RATE_INVALID', `Oran satırı yazılmadı: ${problem}.`);
+}
+
 @Injectable()
 export class RateScheduleService {
   private readonly logger = new Logger(RateScheduleService.name);
 
-  constructor(private readonly prisma: PrismaService) {
-    this.logger.warn(
-      'RateScheduleService is deprecated. Use RateProviderService instead.',
-    );
+  constructor(private readonly prisma: PrismaService) {}
+
+  async getRatesForPeriod(interestType: InterestTypeCode, startDate: string, endDate: string, tenantId: string): Promise<RateQueryResult> {
+    const rates = await readRatesForPeriod(this.prisma, tenantId, interestType, startDate, endDate);
+    const gaps = uncoveredPeriods(startDate, addIsoDays(endDate, 1), rates);
+    return { rates: rates.map(toRateEntry), hasGaps: gaps.length > 0, gaps };
   }
 
-  /**
-   * Get rates for a specific period
-   */
-  async getRatesForPeriod(
-    interestType: InterestTypeCode,
-    startDate: string,
-    endDate: string,
-    tenantId: string,
-  ): Promise<RateQueryResult> {
-    const start = new Date(startDate);
-    const end = new Date(endDate);
-
-    const rates = await this.prisma.rateSchedule.findMany({
-      where: {
-        tenantId,
-        interestType,
-        OR: [
-          // Rate starts before or during period
-          { validFrom: { lte: end } },
-        ],
-        AND: [
-          // Rate ends after start or is still current
-          {
-            OR: [
-              { validTo: null },
-              { validTo: { gte: start } },
-            ],
-          },
-        ],
-      },
-      orderBy: { validFrom: 'asc' },
-    });
-
-    const mappedRates: RateEntry[] = rates.map((r) => ({
-      id: r.id,
-      interestType: r.interestType as InterestTypeCode,
-      validFrom: r.validFrom.toISOString().split('T')[0],
-      validTo: r.validTo?.toISOString().split('T')[0] || null,
-      annualRate: Number(r.annualRate),
-      source: r.source as RateSourceType,
-      sourceReference: r.sourceRef || undefined,
-      versionHash: r.versionHash,
-      createdAt: r.createdAt.toISOString(),
-      createdBy: r.createdBy || undefined,
-    }));
-
-    // Check for gaps
-    const coverage = await this.checkRateCoverage(interestType, startDate, endDate, tenantId);
-
-    return {
-      rates: mappedRates,
-      hasGaps: !coverage.covered,
-      gaps: coverage.gaps,
-    };
+  /** Bugün (Türkiye takvimi) geçerli oran. Çağıran: PolicyGateService → sözleşme faizi uyarısı. */
+  async getCurrentRate(interestType: InterestTypeCode, tenantId: string): Promise<RateEntry | null> {
+    return this.getRateAtDate(interestType, turkeyToday(), tenantId);
   }
 
-  /**
-   * Get current rate for an interest type
-   */
-  async getCurrentRate(
-    interestType: InterestTypeCode,
-    tenantId: string,
-  ): Promise<RateEntry | null> {
-    const now = new Date();
-
-    const rate = await this.prisma.rateSchedule.findFirst({
-      where: {
-        tenantId,
-        interestType,
-        validFrom: { lte: now },
-        OR: [
-          { validTo: null },
-          { validTo: { gte: now } },
-        ],
-      },
-      orderBy: { validFrom: 'desc' },
-    });
-
-    if (!rate) return null;
-
-    return {
-      id: rate.id,
-      interestType: rate.interestType as InterestTypeCode,
-      validFrom: rate.validFrom.toISOString().split('T')[0],
-      validTo: rate.validTo?.toISOString().split('T')[0] || null,
-      annualRate: Number(rate.annualRate),
-      source: rate.source as RateSourceType,
-      sourceReference: rate.sourceRef || undefined,
-      versionHash: rate.versionHash,
-      createdAt: rate.createdAt.toISOString(),
-      createdBy: rate.createdBy || undefined,
-    };
+  async getRateAtDate(interestType: InterestTypeCode, date: string, tenantId: string): Promise<RateEntry | null> {
+    const [rate] = await readRatesForPeriod(this.prisma, tenantId, interestType, date, date);
+    return rate ? toRateEntry(rate) : null;
   }
 
-  /**
-   * Add a new rate entry
-   */
-  async addRate(
-    entry: {
-      interestType: InterestTypeCode;
-      validFrom: string;
-      validTo?: string;
-      annualRate: number;
-      source: RateSourceType;
-      sourceRef?: string;
-    },
-    tenantId: string,
-    userId?: string,
-  ): Promise<RateEntry> {
-    const versionHash = this.generateVersionHash(entry);
-
-    // Close previous rate if exists
-    const previousRate = await this.prisma.rateSchedule.findFirst({
-      where: {
-        tenantId,
-        interestType: entry.interestType,
-        validTo: null,
-        validFrom: { lt: new Date(entry.validFrom) },
-      },
-      orderBy: { validFrom: 'desc' },
-    });
-
-    if (previousRate) {
-      // Set validTo to day before new rate starts
-      const dayBefore = new Date(entry.validFrom);
-      dayBefore.setDate(dayBefore.getDate() - 1);
-
-      await this.prisma.rateSchedule.update({
-        where: { id: previousRate.id },
-        data: { validTo: dayBefore },
-      });
-    }
-
-    const created = await this.prisma.rateSchedule.create({
-      data: {
-        tenantId,
-        interestType: entry.interestType,
-        validFrom: new Date(entry.validFrom),
-        validTo: entry.validTo ? new Date(entry.validTo) : null,
-        annualRate: entry.annualRate,
-        source: entry.source,
-        sourceRef: entry.sourceRef,
-        versionHash,
-        createdBy: userId,
-      },
-    });
-
-    this.logger.log(
-      `Rate added: ${entry.interestType} ${entry.annualRate * 100}% from ${entry.validFrom}`,
-    );
-
-    return {
-      id: created.id,
-      interestType: created.interestType as InterestTypeCode,
-      validFrom: created.validFrom.toISOString().split('T')[0],
-      validTo: created.validTo?.toISOString().split('T')[0] || null,
-      annualRate: Number(created.annualRate),
-      source: created.source as RateSourceType,
-      sourceReference: created.sourceRef || undefined,
-      versionHash: created.versionHash,
-      createdAt: created.createdAt.toISOString(),
-      createdBy: created.createdBy || undefined,
-    };
-  }
-
-  /**
-   * Add rate only if it doesn't exist (idempotent)
-   */
-  async addRateIfNew(
-    entry: {
-      interestType: InterestTypeCode | string;
-      validFrom: string;
-      validTo?: string;
-      annualRate: number;
-      source: RateSourceType;
-      sourceRef?: string;
-    },
-    tenantId: string,
-  ): Promise<boolean> {
-    const existing = await this.prisma.rateSchedule.findFirst({
-      where: {
-        tenantId,
-        interestType: entry.interestType,
-        validFrom: new Date(entry.validFrom),
-      },
-    });
-
-    if (existing) {
-      return false; // Already exists
-    }
-
-    await this.addRate(
-      {
-        interestType: entry.interestType as InterestTypeCode,
-        validFrom: entry.validFrom,
-        validTo: entry.validTo,
-        annualRate: entry.annualRate,
-        source: entry.source,
-        sourceRef: entry.sourceRef,
-      },
-      tenantId,
-    );
-
-    return true;
-  }
-
-  /**
-   * Check if rates cover the entire period
-   */
+  /** Dönemin (iki uç dahil) her günü oranla kapsanıyor mu? Çağıran: PolicyGateService. */
   async checkRateCoverage(
     interestType: InterestTypeCode,
     startDate: string,
     endDate: string,
     tenantId: string,
   ): Promise<{ covered: boolean; gaps: { from: string; to: string }[]; rateCount: number }> {
-    const start = new Date(startDate);
-    const end = new Date(endDate);
+    const { rates, gaps = [] } = await this.getRatesForPeriod(interestType, startDate, endDate, tenantId);
+    return { covered: gaps.length === 0, gaps, rateCount: rates.length };
+  }
 
-    const rates = await this.prisma.rateSchedule.findMany({
-      where: {
-        tenantId,
-        interestType,
-        validFrom: { lte: end },
-        OR: [
-          { validTo: null },
-          { validTo: { gte: start } },
-        ],
-      },
-      orderBy: { validFrom: 'asc' },
-    });
+  /**
+   * Doğrulanmış yeni satır. Var olan doğrulanmış dönemle tek gün bile çakışırsa reddedilir; eski satır kapatılmaz.
+   *
+   * <remarks>Çağrıldığı yerler: RateSyncService (TCMB eşitlemesi); scripts/seed-interest-rates.ts --yaz.</remarks>
+   */
+  async addRate(rate: VerifiedRateInput, tenantId: string, context: RateWriteContext): Promise<StoredRateRef> {
+    const [created] = await this.write([rate], [], tenantId, context);
+    return created;
+  }
 
-    if (rates.length === 0) {
-      return {
-        covered: false,
-        gaps: [{ from: startDate, to: endDate }],
-        rateCount: 0,
-      };
+  /**
+   * Düzeltme: `supersededIds` satırları "yerine geçildi" diye işaretlenir (oran ve dönemleri aynen kalır), yeni satırlar
+   * eklenir; hepsi tek işlemde ve geçmişe yazılarak. Gerekçe zorunludur.
+   *
+   * <remarks>Çağrıldığı yer: scripts/seed-interest-rates.ts --duzelt (elle, büro belirterek).</remarks>
+   */
+  async replaceRates(rates: VerifiedRateInput[], supersededIds: string[], tenantId: string, context: RateWriteContext & { reason: string }): Promise<StoredRateRef[]> {
+    if (!context.reason?.trim()) throw new RateWriteRefusedError('RATE_INVALID', 'Düzeltme yazılmadı: gerekçe gerekir.');
+    return this.write(rates, supersededIds, tenantId, context);
+  }
+
+  private async write(rates: VerifiedRateInput[], supersededIds: string[], tenantId: string, context: RateWriteContext): Promise<StoredRateRef[]> {
+    const interestType = rates[0]?.interestType;
+    if (!interestType || rates.some((rate) => rate.interestType !== interestType)) {
+      throw new RateWriteRefusedError('RATE_INVALID', 'Oran satırı yazılmadı: tek türde en az bir satır gerekir.');
     }
+    if (!context.actor?.trim()) throw new RateWriteRefusedError('RATE_INVALID', 'Oran satırı yazılmadı: işlemi yapan belirtilmeli.');
+    rates.forEach(assertVerified);
 
-    const gaps: { from: string; to: string }[] = [];
-    let currentDate = start;
+    return this.prisma.$transaction(async (tx) => {
+      // Aynı büro ve türe eşzamanlı iki yazma sıralanır; çakışma denetimi ile ekleme arasına başka satır giremez
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`rate-schedule:${tenantId}:${interestType}`}, 0))`;
+      const superseded = supersededIds.length === 0 ? [] : await tx.rateSchedule.findMany({
+        where: { id: { in: supersededIds }, tenantId, interestType, OR: [{ status: null }, { status: RATE_STATUS.VERIFIED }] },
+      });
+      if (superseded.length !== new Set(supersededIds).size) {
+        throw new RateWriteRefusedError('RATE_CHANGED', 'Düzeltme yazılmadı: düzeltilecek satırlar bu arada değişti. Fark raporunu yeniden alın.');
+      }
+      if (superseded.length > 0) {
+        await tx.rateSchedule.updateMany({ where: { id: { in: supersededIds } }, data: { status: RATE_STATUS.SUPERSEDED } });
+      }
 
-    for (const rate of rates) {
-      const rateStart = rate.validFrom;
-      const rateEnd = rate.validTo || end;
+      const taken: Array<{ validFrom: string; validTo: string | null }> = await readUsableRates(tx, tenantId, interestType);
+      const created: Array<StoredRateRef & { hash: string }> = [];
+      for (const rate of rates) {
+        const clash = taken.find((row) => row.validFrom <= rate.validTo && row.validTo! >= rate.validFrom);
+        if (clash) {
+          throw new RateWriteRefusedError('RATE_OVERLAP',
+            `Oran satırı yazılmadı: ${trDay(rate.validFrom)} – ${trDay(rate.validTo)} dönemi kayıtlı ${trDay(clash.validFrom)} – ${trDay(clash.validTo!)} dönemiyle çakışıyor.`);
+        }
+        taken.push(rate);
+        const versionHash = generateRateEntryHash(rate);
+        const row = await tx.rateSchedule.create({
+          data: {
+            tenantId, interestType, validFrom: new Date(rate.validFrom), validTo: new Date(rate.validTo), annualRate: rate.annualRate,
+            source: rate.source, sourceRef: rate.sourceRef, sourceUrl: rate.sourceUrl,
+            gazetteDate: rate.gazetteDate ? new Date(rate.gazetteDate) : null, gazetteNumber: rate.gazetteNumber ?? null,
+            verifiedAt: new Date(rate.verifiedAt), verificationMethod: rate.verificationMethod, status: RATE_STATUS.VERIFIED,
+            versionHash, createdBy: context.actor,
+          },
+          select: { id: true },
+        });
+        created.push({ id: row.id, validFrom: rate.validFrom, validTo: rate.validTo, hash: versionHash });
+      }
 
-      // Check for gap before this rate
-      if (rateStart > currentDate) {
-        gaps.push({
-          from: currentDate.toISOString().split('T')[0],
-          to: new Date(rateStart.getTime() - 86400000).toISOString().split('T')[0],
+      const reason = context.reason?.trim() || null;
+      const history: Prisma.RateScheduleHistoryCreateManyInput[] = [];
+      for (const old of superseded) {
+        const from = old.validFrom.toISOString().slice(0, 10);
+        const successor = created.find((row) => row.validFrom <= from && from <= row.validTo) ?? created.find((row) => row.validFrom > from) ?? null;
+        if (successor) await tx.rateSchedule.update({ where: { id: old.id }, data: { supersededById: successor.id } });
+        history.push({
+          tenantId, interestType, rateId: old.id, action: RATE_STATUS.SUPERSEDED, validFrom: old.validFrom, validTo: old.validTo, annualRate: old.annualRate,
+          sourceRef: old.sourceRef, sourceUrl: old.sourceUrl, verifiedAt: old.verifiedAt, verificationMethod: old.verificationMethod,
+          versionHash: old.versionHash, relatedRateId: successor?.id ?? null, reason, actor: context.actor,
         });
       }
-
-      // Move current date to end of this rate
-      if (rateEnd > currentDate) {
-        currentDate = new Date(rateEnd.getTime() + 86400000);
-      }
-    }
-
-    // Check for gap after last rate
-    if (currentDate <= end) {
-      gaps.push({
-        from: currentDate.toISOString().split('T')[0],
-        to: endDate,
-      });
-    }
-
-    return {
-      covered: gaps.length === 0,
-      gaps,
-      rateCount: rates.length,
-    };
-  }
-
-  /**
-   * Get default interest type based on case characteristics
-   */
-  getDefaultInterestType(
-    caseType: string,
-    isCommercial: boolean,
-    instrumentType?: string,
-  ): InterestTypeCode {
-    // Çek/Senet → Ticari avans faizi
-    if (instrumentType === 'CEK' || instrumentType === 'SENET') {
-      return InterestTypeCode.COMMERCIAL_AVANS_3095_2_2;
-    }
-
-    // Kambiyo takipleri → Ticari avans faizi
-    if (caseType === 'KAMBIYO_SENEDI' || caseType === 'KAMBIYO') {
-      return InterestTypeCode.COMMERCIAL_AVANS_3095_2_2;
-    }
-
-    // Ticari alacak → TTK 1530 veya avans
-    if (isCommercial) {
-      return InterestTypeCode.TTK_1530;
-    }
-
-    // Default: Yasal faiz
-    return InterestTypeCode.LEGAL_3095;
-  }
-
-  /**
-   * Get rate applicable at a specific date
-   */
-  async getRateAtDate(
-    interestType: InterestTypeCode,
-    date: string,
-    tenantId: string,
-  ): Promise<RateEntry | null> {
-    const targetDate = new Date(date);
-
-    const rate = await this.prisma.rateSchedule.findFirst({
-      where: {
-        tenantId,
-        interestType,
-        validFrom: { lte: targetDate },
-        OR: [
-          { validTo: null },
-          { validTo: { gte: targetDate } },
-        ],
-      },
-      orderBy: { validFrom: 'desc' },
+      rates.forEach((rate, i) => history.push({
+        tenantId, interestType, rateId: created[i].id, action: 'EKLENDI', validFrom: new Date(rate.validFrom), validTo: new Date(rate.validTo), annualRate: rate.annualRate,
+        sourceRef: rate.sourceRef, sourceUrl: rate.sourceUrl, verifiedAt: new Date(rate.verifiedAt), verificationMethod: rate.verificationMethod,
+        versionHash: created[i].hash, relatedRateId: null, reason, actor: context.actor,
+      }));
+      await tx.rateScheduleHistory.createMany({ data: history });
+      this.logger.log(`Oran tablosu: ${interestType} için ${created.length} satır eklendi, ${superseded.length} satırın yerine geçildi`);
+      return created.map(({ id, validFrom, validTo }) => ({ id, validFrom, validTo }));
     });
-
-    if (!rate) return null;
-
-    return {
-      id: rate.id,
-      interestType: rate.interestType as InterestTypeCode,
-      validFrom: rate.validFrom.toISOString().split('T')[0],
-      validTo: rate.validTo?.toISOString().split('T')[0] || null,
-      annualRate: Number(rate.annualRate),
-      source: rate.source as RateSourceType,
-      sourceReference: rate.sourceRef || undefined,
-      versionHash: rate.versionHash,
-      createdAt: rate.createdAt.toISOString(),
-      createdBy: rate.createdBy || undefined,
-    };
-  }
-
-  /**
-   * Generate version hash for change detection
-   */
-  private generateVersionHash(entry: {
-    interestType: InterestTypeCode | string;
-    validFrom: string;
-    annualRate: number;
-    source: RateSourceType;
-  }): string {
-    const data = `${entry.interestType}|${entry.validFrom}|${entry.annualRate}|${entry.source}`;
-    return createHash('sha256').update(data).digest('hex').substring(0, 16);
   }
 }
+
+export interface StoredRateRef {
+  id: string;
+  validFrom: string;
+  validTo: string;
+}
+
+const toRateEntry = (r: StoredRateRow): RateEntry => ({
+  id: r.id,
+  interestType: r.interestType as InterestTypeCode,
+  validFrom: r.validFrom,
+  validTo: r.validTo,
+  annualRate: r.annualRate,
+  source: r.source as RateSourceType,
+  sourceReference: r.sourceRef ?? undefined,
+  versionHash: r.versionHash,
+  createdAt: r.createdAt,
+  createdBy: r.createdBy ?? undefined,
+});

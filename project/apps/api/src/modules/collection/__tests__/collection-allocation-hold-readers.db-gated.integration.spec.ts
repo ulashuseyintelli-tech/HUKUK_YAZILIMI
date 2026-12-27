@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
 import { AccountingJournalWriterService } from '../../accounting-journal/accounting-journal.writer';
 import { AiService } from '../../ai/ai.service';
 import { AuditService } from '../../audit/audit.service';
@@ -110,10 +111,11 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
       await prisma.office.create({ data: { id: tenantId, tenantId, name: `K3L D1 ${label}` } as never });
       await prisma.rateSchedule.create({
         data: {
+          ...SENTETIK_DOGRULAMA,
           tenantId,
           interestType: 'LEGAL_3095',
           validFrom: new Date('2020-01-01'),
-          validTo: null,
+          validTo: SENTETIK_ORAN_SONU,
           annualRate: 0.24,
           source: 'MANUAL',
           versionHash: `k3l-d1-${suffix}`,

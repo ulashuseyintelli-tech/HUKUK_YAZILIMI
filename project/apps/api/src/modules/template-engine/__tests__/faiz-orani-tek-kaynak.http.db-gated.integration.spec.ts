@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import * as request from 'supertest';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
 import { turkeyToday } from '../../../common/turkey-calendar';
 import { CaseModule } from '../../case/case.module';
 import { DocumentModule } from '../../document/document.module';
@@ -69,7 +70,8 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
     (
       await db.rateSchedule.create({
         data: {
-          tenantId: office.a, interestType, annualRate, validFrom: day(validFrom), validTo: validTo ? day(validTo) : null,
+          ...SENTETIK_DOGRULAMA,
+          tenantId: office.a, interestType, annualRate, validFrom: day(validFrom), validTo: validTo ? day(validTo) : SENTETIK_ORAN_SONU,
           source: 'TCMB', sourceRef: 'sentetik test orani', versionHash: `foran-${suffix}-${interestType}-${validFrom}`,
         },
       })

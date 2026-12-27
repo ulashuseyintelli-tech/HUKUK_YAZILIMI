@@ -16,7 +16,7 @@ import { HttpException, HttpStatus } from '@nestjs/common';
 import { InterestTypeCode } from '../types/domain.types';
 
 export type InterestRateUnavailableReason =
-  /** O gün için bu türde satır yok. */
+  /** O gün için bu türde doğrulanmış satır yok. */
   | 'RATE_NOT_FOUND'
   /** Kiracının büro kaydı yok (oranlar büroya bağlıdır). */
   | 'OFFICE_NOT_FOUND'
@@ -61,7 +61,7 @@ function explain(reason: InterestRateUnavailableReason, ctx: InterestRateUnavail
   const type = ctx.interestType ? INTEREST_TYPE_NAMES[ctx.interestType] : 'faiz';
   switch (reason) {
     case 'RATE_NOT_FOUND':
-      return `${trDate(ctx.date)} günü için ${type} oranı büronun oran tablosunda yok. Oranın resmî kaynaktan tabloya eklenmesi için sistem yöneticinize başvurun, sonra yeniden deneyin.`;
+      return `${trDate(ctx.date)} günü için ${type} oranı büronun oran tablosunda doğrulanmış olarak yok. Oranın resmî kaynaktan tabloya eklenmesi için sistem yöneticinize başvurun, sonra yeniden deneyin.`;
     case 'OFFICE_NOT_FOUND':
       return 'Faiz oranları büroya bağlıdır; hesabınızın büro kaydı bulunamadı. Büro kaydı için sistem yöneticinize başvurun, sonra yeniden deneyin.';
     case 'SOURCE_UNREADABLE':

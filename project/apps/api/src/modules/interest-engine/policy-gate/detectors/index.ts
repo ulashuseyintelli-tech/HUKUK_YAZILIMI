@@ -39,7 +39,7 @@ export function detectRateGaps(
       code: InterestEngineErrorCode.E_RATE_GAP,
       severity,
       message: `Oran tablosunda ${coverage.gaps.length} boşluk tespit edildi (toplam ${totalGapDays} gün)`,
-      suggestion: 'Manuel oran girişi yapın veya TCMB senkronizasyonu çalıştırın',
+      suggestion: 'Eksik dönemin oranı resmî kaynaktan doğrulanıp oran tablosuna eklenmelidir; sistem yöneticinize başvurun',
       evidence: { gaps: coverage.gaps },
     },
   };

@@ -10,13 +10,14 @@ const day = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
 const row = (id: string, from: string, to: string | null, rate: number) => ({
   id, interestType: LEGAL, validFrom: day(from), validTo: to ? day(to) : null, annualRate: new Prisma.Decimal(rate),
   source: 'TCMB', versionHash: id, createdAt: day('2026-01-01'),
+  status: 'DOGRULANDI' as string | null, verifiedAt: day('2026-01-01'), sourceUrl: 'https://example.test/oran',
 });
 
 /** `findMany` süzgecini uygular; belge yolunun veritabanı koşulu burada da geçerlidir. */
 function provider(rows: ReturnType<typeof row>[], office: { id: string } | null = { id: 'ofis' }) {
   const findMany = jest.fn(async ({ where }: any) =>
     rows
-      .filter((r) => where.tenantId === 'ofis' && r.interestType === where.interestType && r.validFrom <= where.validFrom.lte && (r.validTo == null || r.validTo >= where.OR[1].validTo.gte))
+      .filter((r) => where.tenantId === 'ofis' && r.interestType === where.interestType && r.validFrom <= where.validFrom.lte)
       .sort((a, b) => +a.validFrom - +b.validFrom));
   const prisma = { office: { findUnique: jest.fn(async () => office) }, rateSchedule: { findMany } };
   return { service: new RateProviderService(prisma as never), findMany };
@@ -34,9 +35,14 @@ describe('RateProviderService zorunlu oran (belge / ön izleme / masraf)', () =>
     expect(await service.requireRateOnDate(on('2026-07-31'))).toMatchObject({ id: 'r31', annualRate: 0.31 });
   });
 
-  it('açık uçlu eski satır varken en geç başlayan geçerli (motorla aynı)', async () => {
-    const { service } = provider([row('acik', '2024-06-01', null, 0.24), rows[1]]);
+  it('bitişi ya da doğrulaması olmayan satır hesaba girmez; süresi dolan satırın ardından eski satıra düşülmez', async () => {
+    const { service } = provider([row('acik', '2024-06-01', null, 0.24), { ...row('dogrulanmamis', '2026-01-01', '2026-12-31', 0.24), status: null }, rows[1]]);
     expect((await service.requireRateOnDate(on('2026-08-01'))).id).toBe('r31');
+    expect(await reasonOf(service.requireRateOnDate(on('2026-07-30')))).toBe('RATE_NOT_FOUND');
+    expect(await reasonOf(service.requireRateOnDate(on('2027-01-15')))).toBe('RATE_NOT_FOUND');
+    // Kapalı ama daha uzun süreli eski satır da boşluğu doldurmaz
+    const long = provider([row('uzun', '2024-06-01', '2030-12-31', 0.24), rows[1]]).service;
+    expect(await reasonOf(long.requireRateOnDate(on('2027-01-15')))).toBe('RATE_NOT_FOUND');
   });
 
   it('satır yoksa eski oran sürdürülmez', async () => {

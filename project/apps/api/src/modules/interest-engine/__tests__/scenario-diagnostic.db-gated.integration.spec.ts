@@ -19,6 +19,7 @@
  */
 import { PrismaClient } from '@prisma/client';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
 import {
   runSyntheticScenarioDiagnostic,
   runOrganicReadinessDiagnostic,
@@ -123,10 +124,11 @@ async function seedLegalRateForScenario(
   for (const [index, row] of rows.entries()) {
     await prisma.rateSchedule.create({
       data: {
+        ...SENTETIK_DOGRULAMA,
         tenantId,
         interestType: 'LEGAL_3095',
         validFrom: new Date(row.validFrom),
-        validTo: row.validTo ? new Date(row.validTo) : null,
+        validTo: row.validTo ? new Date(row.validTo) : SENTETIK_ORAN_SONU,
         annualRate: row.annualRate,
         source: 'MANUAL',
         versionHash: `w03-diagnostic-seed-${index}`,
