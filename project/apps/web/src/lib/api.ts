@@ -1107,6 +1107,7 @@ class ApiClient {
    * Cagrildigi yerler:
    * - ClientProfile.loadCases -> GET /clients/:clientId/cases (Dosyalar sekmesi, "Dosya" kartı)
    * - ClientActionsTab dosya durumu bildirimi dosya seçimi (`assigned`: yalnız komutun kabul edeceği dosyalar)
+   * - DraftIdentityCaseSelect taslak takip talebinde kimlik numarası için dosya seçimi (`assigned`)
    */
   async getClientCases(clientId: string, params?: { page?: number; limit?: number; assigned?: boolean }) {
     const query = new URLSearchParams();

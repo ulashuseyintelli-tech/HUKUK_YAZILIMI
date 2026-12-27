@@ -14,6 +14,7 @@ vi.mock("@/lib/api", () => ({
   api: {
     post: vi.fn(),
     previewCekFormation: vi.fn(),
+    getClientCases: vi.fn(async () => ({ cases: [], total: 0, page: 1, limit: 100 })),
     getToken: vi.fn(() => "jeton"),
     downloadTakipTalebiWord: vi.fn(),
     downloadTakipTalebiPdf: vi.fn(),
@@ -129,6 +130,52 @@ describe("Y-60 — müvekkil listesinden maskeli gelen numara belgeye yazılmaz"
     }
     expect(screen.getByTestId("taslak-belge-sunucu-kimlik-notu").textContent).toContain("Sentetik Kurum, Sentetik Kişi");
     expect(screen.queryByTestId("taslak-belge-maskeli-kimlik-notu")).toBeNull();
+  });
+});
+
+/** Owner kararı 27.12.2026, soru 33 (A): tam numara için önce dosya seçilir; listeyi ve asıl kararı sunucu verir. */
+describe("Soru 33 (A) — kimlik numarası için dosya seçimi", () => {
+  const kayitli = [{ clientId: "muvekkil-1", type: "PERSON", name: "Sentetik Kişi", identityNo: "100****46" }];
+  const dosyalar = (...cases: Array<[string, string]>) =>
+    vi.mocked(api.getClientCases).mockResolvedValue({ cases: cases.map(([id, fileNumber]) => ({ id, fileNumber })), total: cases.length, page: 1, limit: 100 } as never);
+
+  it("yalnız görevli olunan dosyalar istenir; kendiliğinden seçilmez, seçilmeden belgeye dosya gitmez", async () => {
+    dosyalar(["dosya-1", "2026/1"], ["dosya-2", "2026/2"]);
+    await ciktilar({ creditors: kayitli, debtors: [] });
+    expect(api.getClientCases).toHaveBeenCalledWith("muvekkil-1", { assigned: true, limit: 100, page: 1 });
+    expect(await screen.findByLabelText("Kimlik numarası için dosya")).toHaveValue("");
+    for (const fn of [api.downloadTakipTalebiWord, api.downloadTakipTalebiPdf, api.downloadTakipTalebiXml]) {
+      expect(vi.mocked(fn).mock.calls[0][0]).not.toHaveProperty("identityCaseId");
+    }
+  });
+
+  it("seçilen dosya üç çıktıda da sunucuya gider", async () => {
+    dosyalar(["dosya-1", "2026/1"], ["dosya-2", "2026/2"]);
+    render(
+      <ProfessionalClaimItemForm caseType="GENEL_ICRA" currency="TRY" takipTuruCode="ILAMSIZ_GENEL" takipTarihi="2026-10-01"
+        hesapTarihi="2026-10-01" borcluSayisi={1} caseDebtors={BOS} initialItems={KALEMLER} creditors={kayitli as never} debtors={[]} />,
+    );
+    fireEvent.change(await screen.findByLabelText("Kimlik numarası için dosya", {}, { timeout: 4000 }), { target: { value: "dosya-2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Word" }));
+    fireEvent.click(screen.getByTestId("taslak-belge-pdf"));
+    fireEvent.click(screen.getByTestId("taslak-belge-xml"));
+    await waitFor(() => expect(api.downloadTakipTalebiXml).toHaveBeenCalledTimes(1));
+    for (const fn of [api.downloadTakipTalebiWord, api.downloadTakipTalebiPdf, api.downloadTakipTalebiXml]) {
+      expect(vi.mocked(fn).mock.calls[0][0]).toHaveProperty("identityCaseId", "dosya-2");
+    }
+  });
+
+  it("görevli dosya yoksa ya da liste okunamazsa seçim yerine sonuç yazar; belge yine indirilebilir", async () => {
+    vi.mocked(api.getClientCases).mockRejectedValue(new Error("404"));
+    await ciktilar({ creditors: kayitli, debtors: [] });
+    expect((await screen.findByTestId("taslak-belge-kimlik-dosyasi-yok")).textContent).toContain("numarası boş kalır");
+    expect(screen.queryByLabelText("Kimlik numarası için dosya")).toBeNull();
+  });
+
+  it("kayıtlı müvekkil yoksa dosya sorulmaz", async () => {
+    await ciktilar({ creditors: [{ type: "PERSON", name: "Yeni Kişi", identityNo: TCKN }], debtors: [] });
+    expect(api.getClientCases).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("taslak-belge-kimlik-dosyasi-yok")).toBeNull();
   });
 });
 

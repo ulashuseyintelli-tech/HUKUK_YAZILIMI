@@ -215,6 +215,12 @@ class SourceDocumentDto {
 
 // Ana DTO
 export class GenerateTakipTalebiDto {
+  /** Soru 33 (A): kayıtlı müvekkilin tam numarası için seçilen dosya. Yalnız bu dosyanın görevlisi görür; seçilmezse numara yazılmaz. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  identityCaseId?: string;
+
   @IsString()
   fileNumber: string;
 
@@ -311,7 +317,7 @@ export class TemplateEngineController {
   /** Taslağın metin biçimi: elle yazılan numara denetlenir, not metnin başına yazılır. */
   private async draftText(dto: GenerateTakipTalebiDto, tenantId: string, userId: string): Promise<GeneratedDocument> {
     assertClientDraftRequirements(dto, 'takip-talebi');
-    const data = await this.draftClientIdentity.checkTypedNumbers(await this.templateEngineService.withDraftInterest(dto as TemplateData, 'TEXT'), { tenantId, userId, format: 'TEXT' });
+    const data = await this.draftClientIdentity.checkTypedNumbers(await this.templateEngineService.withDraftInterest(dto as TemplateData, 'TEXT'), { tenantId, userId, format: 'TEXT', caseId: dto.identityCaseId });
     return this.templateEngineService.withIdentityNotice(this.templateEngineService.generateTakipTalebi(data), data);
   }
 
@@ -462,7 +468,7 @@ export class TemplateEngineController {
     @Res() res: Response,
   ): Promise<void> {
     assertClientDraftRequirements(dto, 'takip-talebi');
-    const data = await this.draftClientIdentity.resolve(await this.templateEngineService.withDraftInterest(dto as TemplateData, 'PDF'), { tenantId, userId, format: 'PDF' });
+    const data = await this.draftClientIdentity.resolve(await this.templateEngineService.withDraftInterest(dto as TemplateData, 'PDF'), { tenantId, userId, format: 'PDF', caseId: dto.identityCaseId });
     const pdfBuffer = await this.templateEngineService.generateTakipTalebiPdf(data);
     
     res.setHeader('Content-Type', 'application/pdf');
@@ -511,7 +517,7 @@ export class TemplateEngineController {
   ): Promise<void> {
     // K3-L Faz 2: istek gövdesi (TCKN/VKN/IBAN/adres) LOGLANMAZ; çıktı sunucu tarafında TASLAK olarak işaretlenir
     assertClientDraftRequirements(dto, 'takip-talebi');
-    const data = await this.draftClientIdentity.resolve(await this.templateEngineService.withDraftInterest(dto as TemplateData, 'DOCX'), { tenantId, userId, format: 'WORD' });
+    const data = await this.draftClientIdentity.resolve(await this.templateEngineService.withDraftInterest(dto as TemplateData, 'DOCX'), { tenantId, userId, format: 'WORD', caseId: dto.identityCaseId });
     const wordBuffer = await this.templateEngineService.generateTakipTalebiWord(data);
     
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
@@ -558,7 +564,7 @@ export class TemplateEngineController {
     @CurrentUser('id') userId: string,
   ): Promise<UdfDocument> {
     assertClientDraftRequirements(dto, 'takip-talebi');
-    const data = await this.draftClientIdentity.checkTypedNumbers(await this.templateEngineService.withDraftInterest(dto as TemplateData, 'UDF'), { tenantId, userId, format: 'UDF' });
+    const data = await this.draftClientIdentity.checkTypedNumbers(await this.templateEngineService.withDraftInterest(dto as TemplateData, 'UDF'), { tenantId, userId, format: 'UDF', caseId: dto.identityCaseId });
     return this.templateEngineService.generateTakipTalebiUdf(data);
   }
 
@@ -621,7 +627,7 @@ export class TemplateEngineController {
     @Res() res: Response,
   ): Promise<void> {
     assertClientDraftRequirements(dto, 'takip-talebi');
-    const data = await this.draftClientIdentity.resolve(await this.templateEngineService.withDraftInterest(dto as TemplateData, 'XML'), { tenantId, userId, format: 'XML' });
+    const data = await this.draftClientIdentity.resolve(await this.templateEngineService.withDraftInterest(dto as TemplateData, 'XML'), { tenantId, userId, format: 'XML', caseId: dto.identityCaseId });
     const xmlContent = this.templateEngineService.generateTakipTalebiXml(data);
     
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
