@@ -239,6 +239,45 @@ const MODAL_BUTTON = 'Sadece Oluştur (Mail Sonra)';
 const clickCreate = async () => fireEvent.click(await screen.findByRole('button', { name: 'Takibi Oluştur' }));
 
 describe('Sihirbaz — açılış kalem beyanları', () => {
+  /** Taslaktaki kalemi değiştirir. */
+  const patchDraft = (index: number, patch: Record<string, unknown>) => {
+    const draft = JSON.parse(window.localStorage.getItem(DRAFT_KEY)!);
+    Object.assign(draft.claimDraftItems[index].raw, patch);
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+  };
+
+  it('H-04: ilamda hükmedilen vekâlet ücretinde faiz seçimi yoksa dosya açılmaz; gerekçeli "Faiz Yok" açılışa engel değildir', async () => {
+    routeApi();
+    mocked.previewCaseOpeningClaims.mockResolvedValue(serverPreview());
+    seedDraft(true);
+    patchDraft(0, { acilisBeyani: { ...BEYAN, faizIsler: false, sorumluluk: undefined } });
+    const { unmount } = render(<NewCasePage />);
+    await clickCreate();
+    expect((await screen.findAllByText(/İlamda hükmedilen vekâlet ücretinde faiz seçimi yapılmamış/)).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: MODAL_BUTTON })).toBeNull();
+    expect(mocked.createCase).not.toHaveBeenCalled();
+    unmount();
+
+    seedDraft(true);
+    patchDraft(0, { acilisBeyani: { ...BEYAN, faizIsler: false, sorumluluk: undefined }, takipOncesiFaiz: 'YOK', takipSonrasiFaiz: 'YOK', faizsizGerekce: 'Sentetik gerekçe' });
+    render(<NewCasePage />);
+    await clickCreate();
+    expect(await screen.findByRole('button', { name: MODAL_BUTTON })).toBeTruthy();
+  });
+
+  it('T-12: ön izlemede yazılan oran dönemleri isteğe girmez; dosya açılınca kaydedilmediği söylenir', async () => {
+    routeApi();
+    seedDraft(false);
+    patchDraft(1, { oranCizelgesi: [{ kind: 'AKDI', validFrom: '2026-01-01', validTo: '', annualRatePercent: '40', sourceReference: 'Sentetik' }] });
+    mocked.previewCaseOpeningClaims.mockResolvedValue(serverPreview());
+    mocked.createCase.mockResolvedValue({ id: 'case-new' });
+    render(<NewCasePage />);
+    await clickCreate();
+    fireEvent.click(await screen.findByRole('button', { name: MODAL_BUTTON }));
+    await vi.waitFor(() => expect(alertSpy).toHaveBeenCalledWith(expect.stringContaining('Yazdığınız oran dönemleri dosyaya kaydedilmedi')));
+    expect(JSON.stringify(mocked.createCase.mock.calls[0][0])).not.toContain('oranCizelgesi');
+  });
+
   it('beyanlı açılış: kaleme yazılacak alanlar due gövdesinde; faiz beyanı + seçim ayrı blokta ve gösterilen önizlemenin özetiyle', async () => {
     routeApi();
     seedDraft(true);

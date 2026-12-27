@@ -117,6 +117,36 @@ describe("faiz türü seçenekleri ve dönem dökümü", () => {
   });
 });
 
+describe("oran dönemden döneme değişiyor (T-12)", () => {
+  const donem = (validFrom: string, validTo: string, annualRatePercent: string) => ({ kind: "AKDI", validFrom, validTo, annualRatePercent, sourceReference: "Sentetik sözleşme m.4" });
+  const AKDI = { takipOncesiFaiz: "AKDI", takipSonrasiFaiz: "AKDI", faizOrani: 42.5 };
+
+  it("her dönem kendi oranıyla hesaplatılır; tek oran kullanılmaz; taslak belge tek oranla üretilmez", async () => {
+    const { container } = await goster({ ...AKDI, oranCizelgesi: [donem("2026-01-01", "2026-08-31", "40"), donem("2026-09-01", "", "50,5")] });
+    expect(faizIstekleri().map((b) => [b.startDate, b.endDate, b.fixedRate])).toEqual([
+      ["2026-08-01", "2026-09-01", 40], ["2026-09-01", "2026-10-01", 50.5], ["2026-10-01", "2026-10-31", 50.5],
+    ]);
+    expect(satir(container, "Takip Öncesi Faiz")).toContain("1.000,00");
+    expect(screen.getByTestId("taslak-belge-pdf")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Word" })).toBeDisabled();
+    expect(screen.getByText(/taslak belge tek oran yazar/)).toBeTruthy();
+  });
+
+  it("oranı olmayan günler yazılır; tek orana düşülmez ve sıfır basılmaz", async () => {
+    await goster({ ...AKDI, oranCizelgesi: [donem("2026-01-01", "2026-08-31", "40"), donem("2026-09-11", "", "50")] });
+    expect(screen.getByTestId("kalem-hesap-faiz-hesaplanamadi").textContent).toContain("01.09.2026 – 10.09.2026 için oran yazılmamış");
+    expect(faizIstekleri().some((b) => b.fixedRate === 42.5)).toBe(false);
+  });
+
+  it("kaynağı yazılmamış dönemde hesap durur, neden yazılır; dönem ekrandan eklenir", async () => {
+    await goster(AKDI);
+    expect(faizIstekleri().every((b) => b.fixedRate === 42.5)).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Dönem ekle" }));
+    await waitFor(() => expect(screen.getByTestId("kalem-hesap-faiz-hesaplanamadi").textContent).toContain("Oran dönemleri: 1. satır: oran türünü seçin."), { timeout: 4000 });
+    expect(screen.getByTestId("oran-donemleri").textContent).toContain("Oran çizelgesi'ni onaya gönderin");
+  });
+});
+
 describe("taslak belgenin faiz bilgisi", () => {
   it.each([
     ["YASAL", null, { type: "LEGAL_3095" }],

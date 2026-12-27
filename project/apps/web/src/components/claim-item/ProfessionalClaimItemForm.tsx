@@ -27,6 +27,8 @@ import {
 } from "lucide-react";
 import { api, TemplateData } from "@/lib/api";
 import { interestTypeOptions, useInterestTypeCatalog } from "@/lib/interest-type-catalog";
+import { parseRateRows, scheduleSegments, trDay, type RateRowForm } from "@/lib/claim-rate-records";
+import { RateScheduleRows } from "./RateScheduleRows";
 import { UnverifiedInterestNotice } from "@/components/interest/UnverifiedInterestNotice";
 import { InterestTypeNotes } from "@/components/interest/InterestTypeNotes";
 import { InterestPeriodTable, type InterestPeriodRow } from "@/components/interest/InterestPeriodTable";
@@ -330,6 +332,8 @@ interface AlacakKalemi {
   takipOncesiFaiz: string;
   takipSonrasiFaiz: string;
   faizOrani: number | null;
+  /** Dönemden döneme değişen sözleşme oranı; yalnız ön izlemede kullanılır, açılış isteğine girmez. */
+  oranCizelgesi?: RateRowForm[];
   faizsizGerekce: string;
   hesaplanmisFaiz: boolean;
   aciklama: string;
@@ -527,6 +531,40 @@ const hesaplaFaizFromBackend = async (
   });
 };
 
+/** Sözleşme oranı dönemden döneme değişen kalem mi? */
+const cizelgeKullanilir = (kalem: AlacakKalemi, faizTuru: string): boolean => isUserRateInterestType(faizTuru) && (kalem.oranCizelgesi?.length ?? 0) > 0;
+
+/**
+ * Kalemin faiz ön izlemesi. Oran dönemleri yazılmışsa her dönem kendi oranıyla sunucuya hesaplatılır; oranı olmayan gün
+ * varsa hesap durur ve o günler yazılır (tek orana ya da komşu döneme düşülmez).
+ */
+const onIzlemeFaizi = async (kalem: AlacakKalemi, faizTuru: string, baslangic: string, bitis: string): Promise<InterestPreviewResponse> => {
+  const tekOran = (bas: string, bit: string, oran: number | null) => hesaplaFaizFromBackend(kalem.bakiyeTutar, faizTuru, bas, bit, oran, kalem.currency);
+  const [bas, bit] = [baslangic?.slice(0, 10), bitis?.slice(0, 10)];
+  if (!cizelgeKullanilir(kalem, faizTuru) || !bas || !bit || bas >= bit) return tekOran(baslangic, bitis, kalem.faizOrani);
+  const hata = (message: string): InterestPreviewResponse => ({ success: false, cached: false, error: { code: "INVALID_INPUT", message } });
+  const satirlar = parseRateRows(kalem.oranCizelgesi!, "TRY");
+  if ("error" in satirlar) return hata(`Oran dönemleri: ${satirlar.error}`);
+  const { pieces, gaps } = scheduleSegments(satirlar.rows, bas, bit);
+  if (gaps.length > 0) {
+    return hata(`Oran dönemlerinde ${gaps.map((g) => (g.from === g.to ? trDay(g.from) : `${trDay(g.from)} – ${trDay(g.to)}`)).join(", ")} için oran yazılmamış; faiz hesaplanmadı. Eksik dönemi ekleyin.`);
+  }
+  const yanitlar = await Promise.all(pieces.map((p) => tekOran(p.from, p.to, p.row.annualRatePercent)));
+  const basarisiz = yanitlar.find((y) => !y.success || !y.data);
+  if (basarisiz) return basarisiz;
+  const veri = yanitlar.map((y) => y.data!);
+  return {
+    success: true,
+    cached: false,
+    data: {
+      ...veri[veri.length - 1],
+      estimatedInterest: Math.round(veri.reduce((t, v) => t + v.estimatedInterest * 100, 0)) / 100,
+      days: veri.reduce((t, v) => t + v.days, 0),
+      segments: veri.flatMap((v) => v.segments ?? []),
+    },
+  };
+};
+
 /** Ön izleme yanıtındaki dönemler; sunucu dönem bildirmediyse döküm gösterilmez. */
 const onIzlemeDonemleri = (result: InterestPreviewResponse): InterestPeriodRow[] =>
   (result.data?.segments ?? []).map((d) => ({
@@ -557,6 +595,7 @@ const faizSecimiUygula = (prev: AlacakKalemi, secim: { oncesi: string } | { sonr
     takipOncesiFaiz,
     takipSonrasiFaiz,
     faizOrani: isUserRateInterestType(takipOncesiFaiz) || isUserRateInterestType(takipSonrasiFaiz) ? prev.faizOrani : null,
+    oranCizelgesi: isUserRateInterestType(takipOncesiFaiz) || isUserRateInterestType(takipSonrasiFaiz) ? prev.oranCizelgesi : undefined,
     faizsizGerekce: takipOncesiFaiz === "YOK" ? prev.faizsizGerekce : "",
   };
 };
@@ -1061,14 +1100,7 @@ export function ProfessionalClaimItemForm({
         ? kalem.cekBilgileri.ibrazTarihi 
         : kalem.vadeTarihi;
       
-      const result = await hesaplaFaizFromBackend(
-        kalem.bakiyeTutar,
-        kalem.takipOncesiFaiz,
-        faizBaslangic,
-        takipTarihi,
-        kalem.faizOrani,
-        kalem.currency
-      );
+      const result = await onIzlemeFaizi(kalem, kalem.takipOncesiFaiz, faizBaslangic, takipTarihi);
       
       if (result.success && result.data) {
         takipOncesiFaiz = result.data.estimatedInterest;
@@ -1150,14 +1182,7 @@ export function ProfessionalClaimItemForm({
     let takipSonrasiUnavailable = false;
     
     if (kalem.takipSonrasiFaiz !== "YOK" && !faizKapsamDisi) {
-      const result = await hesaplaFaizFromBackend(
-        kalem.bakiyeTutar,
-        kalem.takipSonrasiFaiz,
-        takipTarihi,
-        hesapTarihi,
-        kalem.faizOrani,
-        kalem.currency
-      );
+      const result = await onIzlemeFaizi(kalem, kalem.takipSonrasiFaiz, takipTarihi, hesapTarihi);
       
       if (result.success && result.data) {
         takipSonrasiFaiz = result.data.estimatedInterest;
@@ -1248,7 +1273,7 @@ export function ProfessionalClaimItemForm({
     }, 500);
     
     return () => clearTimeout(timer);
-  }, [kalem.bakiyeTutar, kalem.vadeTarihi, kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz, kalem.kalemTuru, hesapTarihi, kalem.cekBilgileri?.cekSeriNo, kalem.cekBilgileri?.bankaVeSube, kalem.cekBilgileri?.ibrazTarihi, kalem.cekBilgileri?.karsiliksiz, kalem.cekBilgileri?.karsiliksizTarihi, faizBaslangicTercih, hesapla]);
+  }, [kalem.bakiyeTutar, kalem.vadeTarihi, kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz, kalem.kalemTuru, hesapTarihi, kalem.cekBilgileri?.cekSeriNo, kalem.cekBilgileri?.bankaVeSube, kalem.cekBilgileri?.ibrazTarihi, kalem.cekBilgileri?.karsiliksiz, kalem.cekBilgileri?.karsiliksizTarihi, kalem.oranCizelgesi, faizBaslangicTercih, hesapla]);
 
   // ZAMANAŞIMI KONTROLÜ - vade tarihi değiştiğinde kontrol et. Sonuç gelene kadar kalem denetlenmemiş sayılır.
   useEffect(() => {
@@ -1353,9 +1378,11 @@ export function ProfessionalClaimItemForm({
   };
   // Taslak Takip Talebi PDF / XML düğmeleri masraf ve SON BORÇ'u satırlardan alır; masraf hesaplanamadıysa eksik kalem 0 sayılıp
   // toplam basılmaz (owner kararı 12: "eksik bilgi sıfır sayılmasın"): düğmeler pasif ve neden görünür.
-  const taslakBelgeEngelli = masrafHesaplanamadi !== null || faizHesaplanamadi !== null;
+  // Taslak belge tek oran taşır; oran dönemden döneme değişiyorsa tek oran yazılmaz
+  const cizelgeliTaslak = cizelgeKullanilir(kalem, kalem.takipSonrasiFaiz || kalem.takipOncesiFaiz);
+  const taslakBelgeEngelli = masrafHesaplanamadi !== null || faizHesaplanamadi !== null || cizelgeliTaslak;
   // Word yalnız takip tutarını kullanır: takip öncesi faiz bilinmiyorsa o da üretilmez
-  const taslakWordEngelli = faizHesaplanamadi?.takipOncesi === true;
+  const taslakWordEngelli = faizHesaplanamadi?.takipOncesi === true || cizelgeliTaslak;
   const sunucununYazacagiTaraflar = (creditors || []).filter(identityWrittenByServer).map((p) => p.name || 'adsız taraf');
   // Soru 33 (A): tam numara için önce dosya seçilir. Seçim yalnız o müvekkillerin dosyalarından biriyse belgeye gider.
   const kimlikMuvekkilleri = [...new Set((creditors || []).filter(identityWrittenByServer).map((p) => p.clientId!))];
@@ -1367,7 +1394,9 @@ export function ProfessionalClaimItemForm({
   const adresiAcilistaGelecekler = (debtors || []).filter((d) => d.addressNotice && !d.address).map((d) => d.name || 'adsız borçlu');
   const adressizBorclular = (debtors || []).filter((d) => !d.address && !d.addressNotice && !d.noUsableAddress).map((d) => d.name || 'adsız borçlu');
   const kullanilamayanAdresliler = (debtors || []).filter((d) => d.noUsableAddress).map((d) => d.name || 'adsız borçlu');
-  const TASLAK_BELGE_ENGEL_MESAJI = faizHesaplanamadi
+  const TASLAK_BELGE_ENGEL_MESAJI = cizelgeliTaslak
+    ? "Oran dönemden döneme değişiyor; taslak belge tek oran yazar. Belgeyi dosya açılıp oran çizelgesi onaylandıktan sonra üretin."
+    : faizHesaplanamadi
     ? `Faiz hesaplanamadığı için taslak belge (${taslakWordEngelli ? "Word / PDF / XML" : "PDF / XML"}) üretilemez.`
     : "Masraf hesaplanamadığı için taslak belge (PDF / XML) üretilemez.";
   const tahsilOranlariGecerli = (!paraBirimiKisitli || satirAlani("tahsil_0")?.durum === "GECERLI") && !masrafHesaplanamadi && !faizHesaplanamadi;
@@ -1779,6 +1808,15 @@ export function ProfessionalClaimItemForm({
               <span className="text-[10px] text-gray-500">Hesaplanmış Faiz</span>
             </label>
           </div>
+          {(isUserRateInterestType(kalem.takipOncesiFaiz) || isUserRateInterestType(kalem.takipSonrasiFaiz)) && (
+            <details className="mt-1.5" open={(kalem.oranCizelgesi?.length ?? 0) > 0 || undefined} data-testid="oran-donemleri">
+              <summary className="cursor-pointer text-[10px] text-blue-700">Oran dönemden döneme değişiyor</summary>
+              <div className="mt-1 space-y-2">
+                <p className="text-[10px] text-gray-600">Bu dönemler yalnız ön izlemede kullanılır. {(kalem.oranCizelgesi?.length ?? 0) > 0 && "Dosya açılınca Alacak Kalemleri (Kanonik) bölümünden Oran çizelgesi'ni onaya gönderin; o zamana kadar dosya hesabı yukarıdaki tek oranla yapılır."}</p>
+                <RateScheduleRows rows={kalem.oranCizelgesi ?? []} currency="TRY" onChange={(oranCizelgesi) => setKalem(prev => ({ ...prev, oranCizelgesi }))} />
+              </div>
+            </details>
+          )}
           <InterestTypeNotes katalog={faizTurleri.katalog} hata={faizTurleri.hata} onYenile={faizTurleri.yenile} secili={[kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz]} currency={kalem.currency} />
           {hasSplitInterestSelection(kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz) && (
             <p role="alert" data-testid="faiz-secimi-farkli" className="mt-1 text-[10px] text-amber-800">{SPLIT_INTEREST_MESSAGE}</p>

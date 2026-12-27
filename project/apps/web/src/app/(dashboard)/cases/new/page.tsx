@@ -21,7 +21,10 @@ import {
   OPENING_DECLARATION_NOT_SENT_LABEL,
   type OpeningClaimPreviewDTO,
   type OpeningDueDeclaration,
+  JUDGMENT_FEE_INTEREST_CHOICE_MESSAGE,
+  judgmentFeeInterestUnchosen,
 } from "@/lib/case-opening-claims";
+import { OPENING_RATE_SCHEDULE_REMINDER } from "@/lib/claim-rate-records";
 import { runMutation } from "@/lib/mutation-outcome";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { readClientCreateResult, CLIENT_EXISTING_RETURNED_MESSAGE } from "@/lib/client-create-result";
@@ -1583,6 +1586,10 @@ export default function NewCasePage() {
       }
       throw classificationError;
     }
+    if (judgmentFeeInterestUnchosen(claimFormBuffer)) {
+      setError(JUDGMENT_FEE_INTEREST_CHOICE_MESSAGE);
+      return;
+    }
     // K3-L: evrak taramasından zaten eklenmiş evrak elle ikinci kez eklenmez (iki anapara kaydı oluşurdu)
     const ocrDuplicate = findOcrDuplicateOfClaimRaw(claimFormBuffer, instruments);
     if (ocrDuplicate) {
@@ -1837,6 +1844,10 @@ export default function NewCasePage() {
       return;
     }
     for (const raw of [...claimDraftItems.map((ci) => ci.raw), ...(pendingRaw ? [pendingRaw] : [])]) {
+      if (judgmentFeeInterestUnchosen(raw)) {
+        setError(JUDGMENT_FEE_INTEREST_CHOICE_MESSAGE);
+        return;
+      }
       const ocrDuplicate = findOcrDuplicateOfClaimRaw(raw, instruments);
       if (ocrDuplicate) {
         setError(ocrDuplicateMessage(ocrDuplicate));
@@ -2065,6 +2076,8 @@ export default function NewCasePage() {
       // R06 / S30: kalemlerin zamanaşımı uyarıları ve denetlenmemiş kalemler açılan dosyaya bağlanır; "gördüm" yoksa takip görevi açılır
       const limitationMessage = await linkLimitationWarnings(response.id, [...claimDraftItems.map((item) => item.raw), editingItemIndex === null && Number(claimFormBuffer?.bakiyeTutar) > 0 ? claimFormBuffer : null]); // düzenlenip kaydedilmemiş kopya dosyaya girmez
       if (limitationMessage) alert(limitationMessage);
+      const formdaCizelge = editingItemIndex === null && Number(claimFormBuffer?.bakiyeTutar) > 0 && claimFormBuffer?.oranCizelgesi?.length > 0;
+      if (formdaCizelge || claimDraftItems.some((item) => item.raw?.oranCizelgesi?.length > 0)) alert(OPENING_RATE_SCHEDULE_REMINDER);
       if (selectedForm) recordUsage(selectedForm.code);
       // Başarılı kayıt sonrası taslağı temizle
       clearCaseWizardDraftState({ tenantId: wizardTenantId, userId: wizardUserId });

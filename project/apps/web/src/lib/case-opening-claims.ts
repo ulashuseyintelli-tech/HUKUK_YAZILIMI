@@ -101,6 +101,18 @@ const ILAM_SOURCED_ANCILLARY_KINDS = new Set(["VEKALET_UCRETI", "YARGILAMA_GIDER
 /** Faiz girişi olmayan kalem türü (işlemiş faiz kaleminin kendisi). */
 const NO_INTEREST_INPUT_KINDS = new Set(["ISLEMIS_FAIZ", "ILAM_ISLEMIS_FAIZ"]);
 
+export const JUDGMENT_FEE_INTEREST_CHOICE_MESSAGE =
+  'İlamda hükmedilen vekâlet ücretinde faiz seçimi yapılmamış. Kalemi açın: açılış beyanında "Faiz işler" ve dayanağını seçin ya da "Uygulanacak Faiz" alanında "Faiz Yok" seçip gerekçesini yazın.';
+
+/** H-04: ilamda hükmedilen vekâlet ücretinde faizin işleyip işlemeyeceğini kullanıcı seçer; seçilmeden kalem açılışa girmez. */
+export function judgmentFeeInterestUnchosen(item: { kalemTuru?: unknown; acilisBeyani?: unknown; takipOncesiFaiz?: unknown; __legacyDue?: unknown } | null | undefined): boolean {
+  if (!item || item.__legacyDue || !isAttorneyFeeKind(item.kalemTuru) || item.takipOncesiFaiz === "YOK") return false;
+  const declaration = normalizeOpeningClaimDeclaration(item.acilisBeyani);
+  const judgment = item.kalemTuru === "ILAM_VEKALET_UCRETI" || declaration.vekaletUcretiKaynagi === "JUDGMENT_AWARDED" ||
+    (declaration.ilamKaynakli && !declaration.vekaletUcretiKaynagi);
+  return judgment && !declaration.faizIsler;
+}
+
 export const isAttorneyFeeKind = (kalemTuru: unknown): boolean => typeof kalemTuru === "string" && ATTORNEY_FEE_KINDS.has(kalemTuru);
 export const canMarkIlamSourced = (kalemTuru: unknown): boolean => typeof kalemTuru === "string" && ILAM_SOURCED_ANCILLARY_KINDS.has(kalemTuru);
 export const hasInterestInput = (kalemTuru: unknown): boolean => typeof kalemTuru === "string" && !NO_INTEREST_INPUT_KINDS.has(kalemTuru);
