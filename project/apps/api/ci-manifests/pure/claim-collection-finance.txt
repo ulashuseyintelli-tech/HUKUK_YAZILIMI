@@ -446,6 +446,10 @@ src/modules/interest-engine/rates/__tests__/legal-3095-rate-table.spec.ts
 src/modules/interest-engine/rates/__tests__/derive-3095-rates.spec.ts
 src/modules/interest-engine/__tests__/rate-sync-avans-period.spec.ts
 src/modules/interest-engine/rates/__tests__/required-rate.spec.ts
+# R06 faiz: tek secim kurali (suresi dolan oranda eski satira dusulmez), dogrulanmis oran katalogu + elle gozlem + fark raporu, oran listesi ve izinleri.
+src/modules/interest-engine/rates/__tests__/rate-selection.spec.ts
+src/modules/interest-engine/rates/__tests__/verified-rate-catalog.spec.ts
+src/modules/interest-engine/rates/__tests__/rate-list.spec.ts
 # Owner karari R8-4: oran yukleme betigi derleme ciktisina ve kurulum / acilis yoluna girmez.
 src/modules/interest-engine/rates/__tests__/rate-seed-not-released.static.spec.ts
 # Secimlik kalem bazli borclu sorumlulugu (karar gunlugu 2026-11-15, DEBTOR-OD07-CLAIM-LIABILITY-SELECTION-SA01): saf alan modulu - pay yuvarlama, atif cozumleme, tur / kapasite, izdusum, reddedilen girdiler, borclu bakiyesi ek alanlari.

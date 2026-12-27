@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { createApprovedDue } from '../../../../test/due-create-approval-fixture';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { ErrorLogModule } from '../../error-log/error-log.module';
@@ -123,10 +124,11 @@ describeWithDisposableDb('Due yazım yolu bağlı kanonik kalemi korur — HTTP 
     officeIds.add(office.id);
     await prisma.rateSchedule.create({
       data: {
+        ...SENTETIK_DOGRULAMA,
         tenantId: office.id,
         interestType: 'LEGAL_3095',
         validFrom: new Date('2024-01-01T00:00:00.000Z'),
-        validTo: null,
+        validTo: SENTETIK_ORAN_SONU,
         annualRate: SENTETIK_ORAN,
         source: 'MANUAL',
         sourceRef: 'sentetik test oranı',

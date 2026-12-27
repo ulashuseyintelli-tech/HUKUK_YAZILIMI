@@ -198,7 +198,8 @@ describe('döviz alacağında TL oranı uygulanmaz (gerçek oran sağlayıcı; b
   /** Kayıtlı satırlar: yasal faiz %31 (TL) ve USD mevduat %5. */
   const stored = () => {
     const row = (interestType: string, rate: number) => ({
-      id: interestType, interestType, annualRate: { toNumber: () => rate }, validFrom: d('2026-01-01'), validTo: null, versionHash: 'h', source: 'TCMB', createdAt: d('2026-01-01'),
+      id: interestType, interestType, annualRate: rate, validFrom: d('2026-01-01'), validTo: d('2026-12-31'), versionHash: 'h', source: 'TCMB', createdAt: d('2026-01-01'),
+      status: 'DOGRULANDI', verifiedAt: d('2026-01-01'), sourceUrl: 'https://example.test/oran',
     });
     const all = [row('LEGAL_3095', 0.31), row('MEVDUAT_USD_BANKALARCA', 0.05)];
     return new RateProviderService({

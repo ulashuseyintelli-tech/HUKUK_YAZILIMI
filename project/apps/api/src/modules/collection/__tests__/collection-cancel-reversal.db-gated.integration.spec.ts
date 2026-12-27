@@ -3,6 +3,7 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
 import { CollectionService } from '../collection.service';
 import {
   CollectionChannel,
@@ -128,9 +129,11 @@ describeWithDisposableDb('ADR-014 PR-1B CollectionService cancellation reversal 
     await prisma.office.create({ data: { id: tenantId, tenantId, name: 'ADR-014 PR-1B Office' } });
     await prisma.rateSchedule.create({
       data: {
+        ...SENTETIK_DOGRULAMA,
         tenantId,
         interestType: 'LEGAL_3095',
         validFrom: new Date('2020-01-01T00:00:00.000Z'),
+        validTo: SENTETIK_ORAN_SONU,
         annualRate: 0.24,
         source: 'MANUAL',
         versionHash: `pr1b-rate-${suffix}`,

@@ -19,10 +19,12 @@ export function toEntityRate(r: ProviderRateEntry): RateEntry {
     validFrom: r.validFrom,
     validTo: r.validTo,
     annualRate: r.annualRate,
-    source: RateSourceType.TCMB, // rate_schedule kaynaklı; RateProvider enum taşımıyor
-    sourceReference: r.sourceName,
-    publishedDate: r.publishedAt ? r.publishedAt.slice(0, 10) : undefined,
-    versionHash: r.id,
-    createdAt: r.publishedAt ?? new Date().toISOString(),
+    // Satırın kendi kaynağı: Resmî Gazete kararı TCMB diye gösterilmez
+    source: Object.values(RateSourceType).find((source) => source === r.sourceName) ?? RateSourceType.MANUAL,
+    sourceReference: r.sourceReference ?? r.sourceName,
+    // Kaydın yazıldığı an yayım tarihi diye gösterilmez; bilinmiyorsa boş kalır
+    publishedDate: r.publishedAt?.slice(0, 10),
+    versionHash: r.sourceId,
+    createdAt: r.recordedAt ?? r.publishedAt ?? new Date().toISOString(),
   };
 }

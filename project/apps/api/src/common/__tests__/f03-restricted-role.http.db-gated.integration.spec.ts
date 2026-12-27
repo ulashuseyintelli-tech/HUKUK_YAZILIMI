@@ -24,7 +24,7 @@ import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
 import { F03_PREVIEW_ROUTES, F03_WRITE_ROUTES } from '../f03-write-matrix';
 import { f03DraftDocument, f03PreviewCalls } from './f03-preview-calls';
 import { sentetikOranSatirlari, sentetikOranSil } from '../../../test/sentetik-oran-satirlari';
-import { F03_DB_READ_RIGHTS } from './f03-read-rights';
+import { F03_DB_READ_RIGHTS, F03_RATE_READ_ADDITION } from './f03-read-rights';
 import { f03TestRole } from './f03-test-role';
 import { moduleGraph, WriteRoute, writeRoutesOf } from './f03-write-routes';
 
@@ -339,7 +339,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
   ])('değişen oranlı %s belgeli okuma hakkıyla çalışır; hak yoksa 403 ile durur, yazma ve belge yok', async (_ad, path, body, status) => {
     await sent();
     expect({ status: (await call('POST', path, body)).status, ...await sent() }).toEqual({ status, writes: [], refusals: [] });
-    const columns = F03_DB_READ_RIGHTS.rate_schedule as readonly string[];
+    const columns = [...F03_DB_READ_RIGHTS.rate_schedule as readonly string[], ...F03_RATE_READ_ADDITION.rate_schedule];
     await db.$executeRawUnsafe(`REVOKE SELECT ON public."rate_schedule" FROM "${role}"`);
     try {
       const response = await call('POST', path, body);
@@ -349,6 +349,40 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     } finally {
       await db.$executeRawUnsafe(`GRANT SELECT (${columns.map((name) => `"${name}"`).join(', ')}) ON public."rate_schedule" TO "${role}"`);
     }
+  });
+
+  it('yalnız politika 07 verilmişse (oran eki yoksa) oranlı ön izleme ve oran listesi sahte oran göstermeden 403 ile durur', async () => {
+    const columns = F03_RATE_READ_ADDITION.rate_schedule.map((name) => `"${name}"`).join(', ');
+    await db.$executeRawUnsafe(`REVOKE SELECT (${columns}) ON public."rate_schedule" FROM "${role}"`);
+    try {
+      for (const response of [
+        await call('POST', '/interest-engine/preview', { principalAmount: 1000, interestType: 'LEGAL_3095', startDate: '2026-01-01', endDate: '2026-02-01' }),
+        await call('GET', '/interest-rates'),
+      ]) expect({ status: response.status, code: response.body.code }).toEqual({ status: 403, code: 'F03_ROLE_DENIED' });
+    } finally {
+      await db.$executeRawUnsafe(`GRANT SELECT (${columns}) ON public."rate_schedule" TO "${role}"`);
+      await sent();
+    }
+  });
+
+  it('oran listesi okuma ekiyle açılır; rol oran satırını ve geçmişini ne ekleyebilir, ne değiştirebilir, ne silebilir', async () => {
+    const office = await db.office.findUniqueOrThrow({ where: { tenantId } });
+    await sent();
+    const response = await call('GET', '/interest-rates');
+    expect({ status: response.status, ...await sent() }).toEqual({ status: 200, writes: [], refusals: [] });
+    expect(response.body.types.flatMap((type: { rows: unknown[] }) => type.rows).length).toBeGreaterThan(0);
+
+    const before = await db.rateSchedule.findMany({ where: { tenantId: office.id }, orderBy: { id: 'asc' } });
+    for (const statement of [
+      `INSERT INTO rate_schedule (id, "tenantId", "interestType", "validFrom", "annualRate", source, "versionHash") VALUES ('f03-oran', '${office.id}', 'LEGAL_3095', '2027-01-01', 0.1, 'TCMB', 'x')`,
+      `UPDATE rate_schedule SET "annualRate" = 0.1`,
+      `UPDATE rate_schedule SET status = 'DOGRULANDI'`,
+      `DELETE FROM rate_schedule`,
+      `INSERT INTO rate_schedule_history (id, "tenantId", "rateId", "interestType", action, "validFrom", "annualRate", "versionHash", actor) VALUES ('f03-gecmis', '${office.id}', 'x', 'LEGAL_3095', 'EKLENDI', '2027-01-01', 0.1, 'x', 'x')`,
+      `DELETE FROM rate_schedule_history`,
+    ]) await expect(restricted.$executeRawUnsafe(statement)).rejects.toThrow(/permission denied for table rate_schedule/);
+    expect(await db.rateSchedule.findMany({ where: { tenantId: office.id }, orderBy: { id: 'asc' } })).toEqual(before);
+    await sent();
   });
 
   it('belgeli önizlemelerin hiçbiri veritabanına yazma göndermez', async () => {

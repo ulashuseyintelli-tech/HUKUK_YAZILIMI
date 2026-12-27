@@ -11,6 +11,7 @@
 
 import { RateEntry } from '../rates/rate-entry.entity';
 import { SameDayPaymentRule } from '../types/common.types';
+import { addIsoDays, rateRowOn } from '../rates/rate-selection';
 import { adjustEndDateForPayment } from './day-count-calculator';
 
 export interface TimelineOptions {
@@ -51,6 +52,12 @@ export function generateTimeline(
     if (rate.validFrom > startDate && rate.validFrom <= endDate) {
       dates.add(rate.validFrom);
     }
+    // Süresi biten satır, ardından yeni satır başlamıyorsa dilimi orada keser; oran bitişinden sonraya uzatılmaz.
+    const dayAfter = rate.validTo ? addIsoDays(rate.validTo, 1) : null;
+    if (dayAfter && dayAfter > startDate && dayAfter < endDate
+      && !rates.some((next) => next.validFrom > rate.validFrom && next.validFrom <= dayAfter)) {
+      dates.add(dayAfter);
+    }
   }
 
   // 4. Add payment dates if provided
@@ -89,29 +96,11 @@ export function getTimelineSegments(timeline: string[]): Array<[string, string]>
 }
 
 /**
- * Find rate applicable at a specific date
- * 
- * Rate is valid when: validFrom <= date AND (validTo is null OR validTo >= date)
- * Returns the most recent rate that starts on or before the date
+ * O günün oranı (tek kural: rates/rate-selection `rateRowOn`). O günü kapsayan satır yoksa null: son satıra ya da süresi
+ * dolmuş satırın altındaki eski satıra düşülmez.
  */
 export function findRateForDate(date: string, rates: RateEntry[]): RateEntry | null {
-  // Sort by validFrom descending (most recent first)
-  const sortedRates = [...rates].sort((a, b) =>
-    b.validFrom.localeCompare(a.validFrom)
-  );
-
-  // Find first rate where date >= validFrom
-  for (const rate of sortedRates) {
-    if (date >= rate.validFrom) {
-      // Check if rate is still valid (validTo is null or >= date)
-      if (!rate.validTo || rate.validTo >= date) {
-        return rate;
-      }
-    }
-  }
-
-  // Fallback: return oldest rate if no exact match
-  return rates.length > 0 ? rates[rates.length - 1] : null;
+  return rateRowOn(date, rates);
 }
 
 /**

@@ -10,6 +10,7 @@ import { InterestAuditLogService } from './audit-log.service';
 import { RateSyncService } from './rate-sync.service';
 import { CekTazminatService } from './cek-tazminat.service';
 import { InterestEngineController } from './interest-engine.controller';
+import { RateListController } from './rates/rate-list.controller';
 
 // New services from refactored architecture
 import { RateProviderService } from './rates/rate-provider.service';
@@ -70,7 +71,7 @@ const AuditServiceProvider = {
 
 @Module({
   imports: [CaseViewScopeModule, PrismaModule, ScheduleModule.forRoot(SCHEDULE_OPTIONS)],
-  controllers: [InterestEngineController],
+  controllers: [InterestEngineController, RateListController],
   providers: [
     // Legacy services (deprecated, kept for backward compatibility)
     InterestEngineService,

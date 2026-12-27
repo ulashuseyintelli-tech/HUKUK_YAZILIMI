@@ -1,6 +1,6 @@
 /**
  * K3-L TK-2 — SAF oran kapsama denetimi (findRateCoverageGaps / findUncoveredRateBuckets) ve oran sağlayıcının
- * validTo-DAHİL sorgusu. Kural oran aramasıyla (findRateForDate) aynı: d için validFrom ≤ d ≤ validTo (ya da açık uç).
+ * validTo-DAHİL sorgusu. Kural oran aramasıyla (findRateForDate) aynı ve tek yerde: rates/rate-selection.
  */
 
 import { findRateCoverageGaps, findUncoveredRateBuckets } from '../rate-coverage';
@@ -92,13 +92,21 @@ describe('RateProviderService — validTo DAHİL sorgu (başlangıç günü bite
     expect(rates.map((r) => r.id)).toEqual(['a', 'b']);
   });
 
-  it('prisma: validTo filtresi gte (başlangıç günü dahil)', async () => {
-    const findMany = jest.fn().mockResolvedValue([]);
+  it('prisma: bitiş süzgeci seçim kuralından SONRA uygulanır; başlangıç günü biten satır döner, daha önce biten ve eski satır dönmez', async () => {
+    const stored = (id: string, from: string, to: string | null, extra: object = {}) => ({
+      id, interestType: L, validFrom: new Date(from), validTo: to ? new Date(to) : null, annualRate: 0.24, source: 'TCMB', versionHash: id,
+      createdAt: new Date('2026-01-01'), status: 'DOGRULANDI', verifiedAt: new Date('2026-01-01'), sourceUrl: 'https://example.test/oran', ...extra,
+    });
+    const findMany = jest.fn().mockResolvedValue([
+      stored('uzun-eski', '2006-01-01', '2030-12-31'), stored('bitmis', '2026-01-01', '2026-01-30'),
+      stored('acik', '2026-01-05', null), stored('dogrulanmamis', '2026-01-06', '2026-12-31', { status: null }),
+      stored('sinir', '2026-01-31', '2026-01-31'), stored('yeni', '2026-02-01', '2026-06-30'),
+    ]);
     const findUnique = jest.fn().mockResolvedValue({ id: 'o1' });
     const provider = new RateProviderService({ rateSchedule: { findMany }, office: { findUnique } } as never);
-    await provider.getRatesForPeriod({ interestType: L, startDate: '2026-01-31', endDate: '2026-04-01', tenantId: 't1' });
-    const where = findMany.mock.calls[0][0].where;
-    expect(where.OR).toEqual([{ validTo: null }, { validTo: { gte: new Date('2026-01-31') } }]);
+    const rows = await provider.getRatesForPeriod({ interestType: L, startDate: '2026-01-31', endDate: '2026-04-01', tenantId: 't1' });
+    expect(rows.map((r) => r.id)).toEqual(['sinir', 'yeni']);
+    expect(findMany.mock.calls[0][0].where).toEqual({ tenantId: 'o1', interestType: L, validFrom: { lte: new Date('2026-04-01') } });
   });
 });
 

@@ -1,9 +1,14 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../../prisma/prisma.service';
-import { RateScheduleService } from './rate-schedule.service';
-import { InterestTypeCode, RateSourceType } from './types';
-import { derive3095RateRows, type DerivedRateRow, type TcmbRateChange } from './rates/derive-3095-rates';
+import { RateScheduleService, RateWriteRefusedError } from './rate-schedule.service';
+import { InterestTypeCode } from './types';
+import { derive3095RateRows, newYearRateNote, type DerivedRateRow, type TcmbRateChange, type TcmbRateHistory } from './rates/derive-3095-rates';
+import { derivedVerifiedRate, RATE_VERIFICATION_METHOD, trDay, type Derived3095Type } from './rates/verified-rate-catalog';
+import { TCMB_REESKONT_AVANS_HISTORY } from './rates/tcmb-reeskont-avans';
+import { diffRateTable } from './rates/rate-table-diff';
+import { RATE_ROW_SELECT, toStoredRateRow, type StoredRateRow } from './rates/rate-schedule-reader';
+import { addIsoDays, isUsableRateRow, RATE_STATUS, rateRowOn } from './rates/rate-selection';
 import { fetchWithTimeout } from '../../common/fetch-with-timeout.util';
 import { SCHEDULER_TIMEZONE } from '../../common/scheduler-timezone';
 import { turkeyToday } from '../../common/turkey-calendar';
@@ -12,7 +17,6 @@ import { runWithOverlapGuard } from '../../common/scheduler-overlap-guard';
 import { IntegrationErrorReporter } from '../error-log/integration-error-reporter';
 import { ACTIVE_TENANT_WHERE } from '../tenant/tenant-lifecycle';
 
-const trDay = (iso: string): string => iso.split('-').reverse().join('.');
 const trPercent = (rate: number): string => `%${(rate * 100).toFixed(2).replace('.', ',')}`;
 
 /** Tam yıl satırı iki yarıya bölünür: ilk yarısı önceden yazılmışsa ikinci yarı, yazılı satıra dokunmadan eklenir. */
@@ -23,32 +27,32 @@ const splitHalfYears = (row: DerivedRateRow): DerivedRateRow[] => {
     : [row];
 };
 
+const RATE_NAMES: Record<Derived3095Type, string> = {
+  [InterestTypeCode.COMMERCIAL_AVANS_3095_2_2]: 'avans faizi',
+  [InterestTypeCode.LEGAL_3095]: 'kanuni faiz',
+};
+
+/** Servisten istenen ilk gün. */
+const SERIES_START = '2020-01-01';
+
+/** Otomatik okuma başarısız: ileti yöneticinin hata kaydında aynen görünür (adres, anahtar ve ham yanıt içermez). */
+class TcmbSourceError extends Error {}
+
+const MANUAL_ENTRY = 'Oranlar otomatik güncellenmiyor; yeni dönemin oranı TCMB sayfasından ve Resmî Gazete\'den doğrulanarak elle girilmelidir.';
+
 /**
- * TCMB Faiz Oranı Senkronizasyon Servisi
- * 
- * TCMB EVDS API veya web scraping ile faiz oranlarını otomatik günceller.
+ * TCMB reeskont ve avans oranlarından 3095 sayılı Kanun'un dönem satırlarını (avans m.2/2 + kanuni faiz m.1) ekler.
+ *
+ * Yalnız TCMB veri servisi gerçekten veri döndürdüğünde yazar. Anahtar yoksa, servis veri yerine web sayfası döndürüyorsa ya da
+ * yanıt kayıtlı resmî tarihçeyle uyuşmuyorsa hiçbir şey yazılmaz ve yöneticiye uyarı düşer. (27.12.2026 ölçümü: bilinen adres
+ * başka bir siteye yönleniyor ve JSON vermiyor; servis bugün çalışır kabul edilmez.) Elle giriş: scripts/seed-interest-rates.ts.
  */
 @Injectable()
 export class RateSyncService {
   private readonly logger = new Logger(RateSyncService.name);
 
-  /** Dönem başından bu kadar gün sonrasına dek gelen satır yeni dönemin satırı sayılır. */
-  private static readonly LATE_ROW_DAYS = 31;
-
-  // TCMB EVDS API endpoints
   private readonly EVDS_BASE_URL = 'https://evds2.tcmb.gov.tr/service/evds';
-
-  // Faiz oranı serileri
-  private readonly RATE_SERIES = {
-    REESKONT: 'TP.PY.REESKONT',
-    AVANS: 'TP.PY.AVANS',
-    MEVDUAT_TL: 'TP.TRY.MT01',
-    MEVDUAT_USD: 'TP.USD.MT01',
-    MEVDUAT_EUR: 'TP.EUR.MT01',
-    KAMU_MEVDUAT_TL: 'TP.TRY.KMT01',
-    KAMU_MEVDUAT_USD: 'TP.USD.KMT01',
-    KAMU_MEVDUAT_EUR: 'TP.EUR.KMT01',
-  };
+  private readonly RATE_SERIES = { REESKONT: 'TP.PY.REESKONT', AVANS: 'TP.PY.AVANS' } as const;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -74,8 +78,17 @@ export class RateSyncService {
           select: { id: true },
         });
 
-        for (const tenant of tenants) {
-          await this.syncRatesForTenant(tenant.id);
+        if (tenants.length > 0) {
+          const source = await this.readTcmbHistory();
+          for (const tenant of tenants) {
+            // Bir büronun hatası ötekilerin satırını engellemez
+            try {
+              await this.syncRatesForTenant(tenant.id, source);
+            } catch (error) {
+              this.logger.error(`TCMB sync hatası (büro ${tenant.id}): ${error instanceof Error ? error.name : 'bilinmeyen hata'}`);
+              reportCronJobFailure(this.errorReporter, 'rateSync.syncTcmbRates', error);
+            }
+          }
         }
 
         this.logger.log('TCMB faiz oranı senkronizasyonu tamamlandı');
@@ -90,25 +103,23 @@ export class RateSyncService {
   }
 
   /**
-   * Aylık mevduat faizi senkronizasyonu
-   * Her ayın 2. günü 10:00'da çalışır
+   * Mevduat faizi: ne otomatik kaynak ne elle giriş yolu vardır; tür desteklenmez. Eskiden serinin son değeri bitiş tarihi
+   * olmadan yazılıyordu; bitişi ve doğrulaması olmayan satır hesaba girmediği için artık yazılmaz, durum yöneticiye ayda bir bildirilir.
    */
   @Cron('0 10 2 * *', { name: 'RateSyncService.syncMonthlyMevduatRates', timeZone: SCHEDULER_TIMEZONE })
   async syncMonthlyMevduatRates(): Promise<void> {
     const result = await runWithOverlapGuard('RateSyncService.syncMonthlyMevduatRates', async () => {
-      this.logger.log('Aylık mevduat faizi senkronizasyonu başlıyor...');
-
       try {
         const tenants = await this.prisma.office.findMany({
           where: { tenant: ACTIVE_TENANT_WHERE }, // C15 PR-4A: yalnız ACTIVE tenant office'leri
           select: { id: true },
         });
-
         for (const tenant of tenants) {
-          await this.syncMevduatRates(tenant.id);
+          await this.warn(tenant.id, 'rateSync.syncMonthlyMevduatRates',
+            'Bankalarca uygulanan en yüksek mevduat faizi türleri şu anda desteklenmiyor: oran kaynağı ve giriş yolu yok. Bu türlerin seçildiği alacakta faiz hesaplanmaz, faize dayanan belge üretilmez.');
         }
       } catch (error) {
-        this.logger.error(`Mevduat sync hatası: ${error instanceof Error ? error.message : error}`);
+        this.logger.error(`Mevduat denetimi hatası: ${error instanceof Error ? error.message : error}`);
         reportCronJobFailure(this.errorReporter, 'rateSync.syncMonthlyMevduatRates', error);
       }
     });
@@ -118,127 +129,83 @@ export class RateSyncService {
   }
 
   /**
-   * Manuel senkronizasyon tetikleyici
+   * Bir büronun (`Office.id`) avans ve kanuni faiz satırları. Dayanak günü (31 Aralık / 30 Haziran) görülmemiş dönem yazılmaz;
+   * o dönemde hesap ve belge durur. Eski (doğrulanmamış ya da farklı oranlı) satırla örtüşen dönem de yazılmaz, bildirilir:
+   * kayıtlı satır burada düzeltilmez. Bulunan sorunların tamamı tek uyarıda toplanır.
+   *
+   * @returns eklenen satır sayısı
    */
-  async syncRatesForTenant(tenantId: string): Promise<number> {
-    let addedCount = 0;
-
-    try {
-      // 1. Avans faizi (ticari temerrüt için)
-      addedCount += await this.syncAvansRate(tenantId);
-
-      // 2. Mevduat faizleri
-      addedCount += await this.syncMevduatRates(tenantId);
-    } catch (error) {
-      this.logger.warn(`Tenant ${tenantId} sync hatası: ${error}`);
-    }
-
-    return addedCount;
-  }
-
-  /**
-   * Avans faizi (3095 md. 2/2) — TCMB değişikliği doğrudan yazılmaz: takvim yılı / 30 Haziran kuralıyla türetilen dönem
-   * satırları KAPALI (validTo dolu) eklenir. Dayanak günü serinin son gözleminden sonraysa satır üretilmez; o dönemde hesap
-   * ve belge durur, durum hata kaydına yazılır. Kaçan dönem, dayanak günü görülünce tamamlanır. Kayıtlı satırın kapsadığı
-   * geçmiş dönemin sonucunu değiştirecek satır eklenmez; kayıtlı satır burada düzeltilmez. Koşu sonunda BUGÜN geçerli olan
-   * satır denetlenir: yoksa, süresi dolmuşsa ya da kuralla doğrulanamıyorsa hata kaydına yazılır.
-   */
-  private async syncAvansRate(tenantId: string): Promise<number> {
-    const apiKey = process.env.TCMB_EVDS_API_KEY;
-
-    if (!apiKey) {
-      this.logger.debug('TCMB_EVDS_API_KEY tanımlı değil, avans sync atlanıyor');
-      return 0;
-    }
-
-    let addedCount = 0;
-    try {
-      const response = await this.fetchEvdsData(this.RATE_SERIES.AVANS, apiKey);
-      const changes: TcmbRateChange[] = (response?.items ?? [])
-        .map((item: Record<string, string>) => ({
-          from: this.parseEvdsDate(item.Tarih),
-          reeskont: Number.NaN,
-          avans: parseFloat(item[this.RATE_SERIES.AVANS]),
-        }))
-        .filter((change: TcmbRateChange) => change.avans > 0)
-        .sort((a: TcmbRateChange, b: TcmbRateChange) => a.from.localeCompare(b.from));
-      const interestType = InterestTypeCode.COMMERCIAL_AVANS_3095_2_2;
-      const today = turkeyToday();
-      const stored = await this.prisma.rateSchedule.findFirst({ where: { tenantId, interestType }, orderBy: { validFrom: 'desc' } });
-      let newest = stored && {
-        validFrom: stored.validFrom.toISOString().slice(0, 10),
-        validTo: stored.validTo?.toISOString().slice(0, 10) ?? null,
-        annualRate: Number(stored.annualRate),
-      };
-      const since = newest?.validFrom ?? `${Number(today.slice(0, 4)) - 1}-12-31`;
-      const derived = derive3095RateRows(interestType, { changes, observedThrough: changes[changes.length - 1]?.from ?? '' });
-      const candidates = derived.flatMap(splitHalfYears).filter((row) => row.validFrom > since);
-      let mismatchReported = false;
-
-      for (const row of candidates) {
-        const covered = newest != null && (newest.validTo == null || newest.validTo >= row.validFrom);
-        if (covered && newest!.annualRate === row.annualRate) continue;
-        if (covered && Date.now() - new Date(row.validFrom).getTime() > RateSyncService.LATE_ROW_DAYS * 86_400_000) {
-          await this.reportAvansProblem(
-            tenantId,
-            `${trDay(row.validFrom)} döneminin avans oranı kayıtlı satırdan farklı; geçmiş hesapları değiştireceği için otomatik eklenmedi. Oran tablosu elle denetlenmeli.`,
-          );
-          mismatchReported = true;
-          continue;
-        }
-        const added = await this.rateSchedule.addRateIfNew(
-          {
-            interestType,
-            validFrom: row.validFrom,
-            validTo: row.validTo,
-            annualRate: row.annualRate,
-            source: RateSourceType.TCMB,
-            sourceRef: `TCMB EVDS ${row.basisDate} (3095 md. 2/2)`,
-          },
-          tenantId,
-        );
-        if (added) addedCount += 1;
-        newest = row;
+  async syncRatesForTenant(tenantId: string, source?: TcmbRateHistory | TcmbSourceError): Promise<number> {
+    const history = source ?? (await this.readTcmbHistory());
+    const problems: string[] = history instanceof TcmbSourceError ? [history.message] : [];
+    let added = 0;
+    for (const interestType of [InterestTypeCode.COMMERCIAL_AVANS_3095_2_2, InterestTypeCode.LEGAL_3095] as const) {
+      try {
+        added += await this.syncDerivedType(tenantId, interestType, history instanceof TcmbSourceError ? null : history, problems);
+      } catch (error) {
+        if (!(error instanceof RateWriteRefusedError)) throw error;
+        problems.push(error.message);
       }
-
-      const problem = mismatchReported ? null : await this.currentAvansProblem(tenantId, today, derived);
-      if (problem) await this.reportAvansProblem(tenantId, problem);
-    } catch (error) {
-      this.logger.warn(`Avans rate sync failed: ${error}`);
     }
-
-    return addedCount;
+    if (problems.length > 0) await this.warn(tenantId, 'rateSync.syncTcmbRates', problems.join(' '));
+    return added;
   }
 
-  /** Bugün hesapta kullanılan avans satırının sorunu (hesap motoruyla aynı seçim: en geç başlayan satır); sorun yoksa null. */
-  private async currentAvansProblem(tenantId: string, today: string, derived: readonly DerivedRateRow[]): Promise<string | null> {
-    const row = await this.prisma.rateSchedule.findFirst({
-      where: { tenantId, interestType: InterestTypeCode.COMMERCIAL_AVANS_3095_2_2, validFrom: { lte: new Date(today) } },
-      orderBy: { validFrom: 'desc' },
-    });
-    const stops = 'TCMB serisinde dönemin dayanak günü henüz görülmedi. Bu dönemde ticari faiz hesabı ve takip belgesi üretilmez.';
-    if (!row) return `Büronun oran tablosunda bugün geçerli avans faizi oranı yok: ${stops}`;
-    const validTo = row.validTo?.toISOString().slice(0, 10);
-    if (validTo != null && validTo < today) return `Avans faizi oranı ${trDay(validTo)} gününden sonrası için kayıtlı değil: ${stops}`;
+  private async syncDerivedType(tenantId: string, interestType: Derived3095Type, history: TcmbRateHistory | null, problems: string[]): Promise<number> {
+    const today = turkeyToday();
+    const name = RATE_NAMES[interestType];
+    const readRows = async () => (await this.prisma.rateSchedule.findMany({
+      where: { tenantId, interestType }, orderBy: { validFrom: 'asc' }, select: RATE_ROW_SELECT,
+    })).map(toStoredRateRow);
+    let stored = await readRows();
+    let added = 0;
 
-    const from = trDay(row.validFrom.toISOString().slice(0, 10));
-    const expected = derived.find((period) => period.validFrom <= today && today <= period.validTo);
-    if (expected && expected.annualRate !== Number(row.annualRate)) {
-      return `${from} gününden beri kayıtlı avans oranı (${trPercent(Number(row.annualRate))}) ${trDay(expected.validFrom)} döneminin oranından farklı: kurala göre ${trPercent(expected.annualRate)} olmalı. Hesaplar kayıtlı oranı kullanıyor; oran tablosu elle denetlenmeli.`;
+    if (history) {
+      const newest = stored.filter(isUsableRateRow).pop();
+      const since = newest?.validFrom ?? `${Number(today.slice(0, 4)) - 1}-12-31`;
+      const candidates = derive3095RateRows(interestType, history)
+        .flatMap(splitHalfYears)
+        .filter((row) => row.validFrom > since || (row.validFrom <= today && today <= row.validTo))
+        .map((row) => derivedVerifiedRate(interestType, row, history, today, RATE_VERIFICATION_METHOD.EVDS));
+      const diff = diffRateTable(stored, candidates);
+      for (const rate of diff.additions) {
+        await this.rateSchedule.addRate(rate, tenantId, { actor: 'RateSyncService' });
+        added += 1;
+      }
+      const wrong = diff.stale.filter(({ row, problem }) => problem === 'ORAN_FARKLI' && isUsableRateRow(row));
+      for (const { row, expected } of wrong) {
+        problems.push(`${trDay(row.validFrom)} gününde başlayan kayıtlı ${name} oranı (${trPercent(row.annualRate)}) kurala göre bulunan orandan farklı: ${expected.map(trPercent).join(' ve ')} olmalı. Hesaplar kayıtlı oranı kullanıyor; oran tablosu elle denetlenmeli.`);
+      }
+      if (added > 0) stored = await readRows();
     }
-    if (!expected && validTo == null) {
-      return `${from} gününden beri kayıtlı, bitiş tarihi olmayan avans oranı (${trPercent(Number(row.annualRate))}) içinde bulunulan dönem için doğrulanamadı: TCMB serisinde dönemin dayanak günü henüz görülmedi. Hesaplar bu oranı kullanmaya devam ediyor; oran tablosu elle denetlenmeli.`;
-    }
-    return null;
+
+    const problem = this.currentProblem(stored, today, name);
+    if (problem) problems.push(problem);
+    return added;
+  }
+
+  /** Bugün için hesabın kullanabileceği satır yoksa nedeni (hesap motoruyla aynı seçim kuralı); varsa null. */
+  private currentProblem(stored: readonly StoredRateRow[], today: string, name: string): string | null {
+    const usable = stored.filter(isUsableRateRow);
+    if (rateRowOn(today, usable)) return null;
+    const last = usable.filter((row) => row.validFrom <= today).pop();
+    const old = stored.filter((row) => row.status !== RATE_STATUS.SUPERSEDED && !isUsableRateRow(row) && row.validFrom <= today && (row.validTo == null || row.validTo >= today)).pop();
+    const year = Number(today.slice(0, 4));
+    const basis = today.slice(5) >= '07-01' ? `30.06.${year} ya da 31.12.${year - 1}` : `31.12.${year - 1}`;
+    return `Bugün geçerli, doğrulanmış ${name} oranı yok${last?.validTo ? `; son satır ${trDay(last.validTo)} gününde bitti` : ''}. `
+      + (old ? `${trDay(old.validFrom)} gününden beri kayıtlı eski satırın (${trPercent(old.annualRate)}) bitiş tarihi ya da resmî kaynak doğrulaması olmadığından kullanılmıyor. ` : '')
+      + `Yeni satır için ${basis} günkü TCMB oranı görülmelidir. `
+      + (today.slice(5) < '07-01' ? `${newYearRateNote(year)} ` : '')
+      + `Bu dönemde ${name} hesabı ve bu faize dayanan belge üretilmez.`;
   }
 
   /** Yöneticinin hata kaydı ekranında görünür; aynı ileti yinelenen koşuda tek kayıtta toplanır. */
-  private async reportAvansProblem(officeId: string, message: string): Promise<void> {
+  private async warn(officeId: string, operation: string, message: string): Promise<void> {
     this.logger.warn(`${message} (büro ${officeId})`);
     const office = await this.prisma.office.findUnique({ where: { id: officeId }, select: { tenantId: true } });
     await this.errorReporter.report({
       source: 'CRON',
-      operation: 'rateSync.syncAvansRate',
+      operation,
       level: 'WARN',
       error: new Error(message),
       tenantId: office?.tenantId,
@@ -247,79 +214,71 @@ export class RateSyncService {
   }
 
   /**
-   * Mevduat faizleri senkronizasyonu
+   * İki serinin ortak tarihçesi ya da neden okunamadığı. Eksik yanıt kullanılmaz: iki seri aynı günleri içermeli ve depodaki
+   * resmî tarihçenin istenen dönemdeki her değişikliğini doğrulamalıdır. Tarihçenin gördüğü günlerde tarihçe esastır; sonrası
+   * yanıttan eklenir. Dayanak günü (31 Aralık / 30 Haziran) yanıtta açıkça yoksa tarihçe ondan önceki günde biter: sonraki bir
+   * günün oranı dayanak gününün oranını kanıtlamaz.
    */
-  private async syncMevduatRates(tenantId: string): Promise<number> {
+  private async readTcmbHistory(): Promise<TcmbRateHistory | TcmbSourceError> {
     const apiKey = process.env.TCMB_EVDS_API_KEY;
-    let addedCount = 0;
-
-    if (!apiKey) {
-      this.logger.debug('TCMB_EVDS_API_KEY tanımlı değil, mevduat sync atlanıyor');
-      return 0;
-    }
-
-    const mevduatTypes = [
-      { series: this.RATE_SERIES.MEVDUAT_TL, type: InterestTypeCode.MEVDUAT_TL_BANKALARCA },
-      { series: this.RATE_SERIES.MEVDUAT_USD, type: InterestTypeCode.MEVDUAT_USD_BANKALARCA },
-      { series: this.RATE_SERIES.MEVDUAT_EUR, type: InterestTypeCode.MEVDUAT_EUR_BANKALARCA },
-      { series: this.RATE_SERIES.KAMU_MEVDUAT_TL, type: InterestTypeCode.MEVDUAT_TL_KAMU },
-      { series: this.RATE_SERIES.KAMU_MEVDUAT_USD, type: InterestTypeCode.MEVDUAT_USD_KAMU },
-      { series: this.RATE_SERIES.KAMU_MEVDUAT_EUR, type: InterestTypeCode.MEVDUAT_EUR_KAMU },
-    ];
-
-    for (const { series, type } of mevduatTypes) {
-      try {
-        const response = await this.fetchEvdsData(series, apiKey);
-
-        if (response?.items?.length > 0) {
-          const latest = response.items[response.items.length - 1];
-          const rateValue = latest[series];
-
-          if (rateValue) {
-            const rate = parseFloat(rateValue) / 100;
-            const date = this.parseEvdsDate(latest.Tarih);
-
-            const added = await this.rateSchedule.addRateIfNew(
-              {
-                interestType: type,
-                validFrom: date,
-                annualRate: rate,
-                source: RateSourceType.TCMB,
-                sourceRef: `TCMB EVDS ${latest.Tarih}`,
-              },
-              tenantId,
-            );
-
-            if (added) addedCount++;
-          }
-        }
-      } catch (error) {
-        this.logger.warn(`${type} sync failed: ${error}`);
+    if (!apiKey) return new TcmbSourceError(`TCMB veri servisi anahtarı tanımlı değil. ${MANUAL_ENTRY}`);
+    try {
+      const [avans, reeskont] = [await this.fetchSeries(this.RATE_SERIES.AVANS, apiKey), await this.fetchSeries(this.RATE_SERIES.REESKONT, apiKey)];
+      const days = [...new Set([...avans.keys(), ...reeskont.keys()])].sort();
+      if (days.length === 0) throw new TcmbSourceError(`TCMB veri servisi reeskont ve avans oranı döndürmedi. ${MANUAL_ENTRY}`);
+      const oneSided = days.find((day) => !avans.has(day) || !reeskont.has(day));
+      if (oneSided) {
+        throw new TcmbSourceError(`TCMB veri servisinin yanıtı eksik: ${trDay(oneSided)} günü reeskont ve avans serilerinin yalnız birinde var. ${MANUAL_ENTRY}`);
       }
-    }
+      const changes: TcmbRateChange[] = days.map((from) => ({ from, reeskont: reeskont.get(from)!, avans: avans.get(from)! }));
+      const known = TCMB_REESKONT_AVANS_HISTORY;
+      for (const change of changes) {
+        if (change.from > known.observedThrough) break;
+        const official = known.changes.filter((row) => row.from <= change.from).pop();
+        if (official && (official.avans !== change.avans || official.reeskont !== change.reeskont)) {
+          throw new TcmbSourceError(`TCMB veri servisinin ${trDay(change.from)} günü için verdiği oran, kayıtlı resmî tarihçeyle uyuşmuyor. ${MANUAL_ENTRY}`);
+        }
+      }
+      const unconfirmed = known.changes.find((row, i) => {
+        const end = known.changes[i + 1] ? addIsoDays(known.changes[i + 1].from, -1) : known.observedThrough;
+        return row.from >= SERIES_START && !days.some((day) => row.from <= day && day <= end);
+      });
+      if (unconfirmed) {
+        throw new TcmbSourceError(`TCMB veri servisinin yanıtı eksik: ${trDay(unconfirmed.from)} günlü bilinen oran değişikliğini içermiyor. ${MANUAL_ENTRY}`);
+      }
 
-    return addedCount;
+      const lastDay = days[days.length - 1];
+      let observedThrough = lastDay > known.observedThrough ? lastDay : known.observedThrough;
+      for (let year = Number(known.observedThrough.slice(0, 4)); year <= Number(lastDay.slice(0, 4)); year += 1) {
+        const unseen = [`${year}-06-30`, `${year}-12-31`].find((day) => day > known.observedThrough && day <= observedThrough && !avans.has(day));
+        if (unseen) {
+          observedThrough = addIsoDays(unseen, -1);
+          break;
+        }
+      }
+      return { changes: [...known.changes, ...changes.filter((change) => change.from > known.observedThrough)], observedThrough };
+    } catch (error) {
+      return error instanceof TcmbSourceError ? error : new TcmbSourceError(`TCMB veri servisine ulaşılamadı. ${MANUAL_ENTRY}`);
+    }
   }
 
-  /**
-   * EVDS API'den veri çek
-   */
-  private async fetchEvdsData(seriesCode: string, apiKey: string): Promise<any> {
-    const today = new Date();
-    const startDate = '01-01-2020';
-    const endDate = `${today.getDate().toString().padStart(2, '0')}-${(today.getMonth() + 1).toString().padStart(2, '0')}-${today.getFullYear()}`;
-
-    const url = `${this.EVDS_BASE_URL}?series=${seriesCode}&startDate=${startDate}&endDate=${endDate}&type=json&key=${apiKey}`;
-
-    const response = await fetchWithTimeout(url, {
-      headers: { Accept: 'application/json' },
-    }, 15_000); // EVDS API — 15s timeout
-
-    if (!response.ok) {
-      throw new Error(`EVDS API error: ${response.status}`);
+  /** Gün → yüzde. Değeri boş gün "görülmemiş" sayılır. */
+  private async fetchSeries(series: string, apiKey: string): Promise<Map<string, number>> {
+    const [year, month, day] = turkeyToday().split('-');
+    const url = `${this.EVDS_BASE_URL}?series=${series}&startDate=${SERIES_START.split('-').reverse().join('-')}&endDate=${day}-${month}-${year}&type=json&key=${apiKey}`;
+    const response = await fetchWithTimeout(url, { headers: { Accept: 'application/json' } }, 15_000);
+    if (!response.ok) throw new TcmbSourceError(`TCMB veri servisi hata döndürdü (${response.status}). ${MANUAL_ENTRY}`);
+    const body = await response.json().catch(() => null);
+    if (response.redirected || !Array.isArray(body?.items)) {
+      throw new TcmbSourceError(`TCMB veri servisi veri yerine başka bir sayfa döndürdü; servis adresi değişmiş olabilir. ${MANUAL_ENTRY}`);
     }
-
-    return response.json();
+    // Alan adının noktalı mı alt çizgili mi geldiği gerçek yanıtla ölçülmedi: ikisi de okunur
+    const values = new Map<string, number>();
+    for (const item of body.items as Array<Record<string, string | null>>) {
+      const value = Number.parseFloat(String(item[series] ?? item[series.replace(/\./g, '_')] ?? ''));
+      if (/^\d{2}-\d{2}-\d{4}$/.test(item.Tarih ?? '') && value > 0) values.set(this.parseEvdsDate(item.Tarih!), value);
+    }
+    return values;
   }
 
   /**

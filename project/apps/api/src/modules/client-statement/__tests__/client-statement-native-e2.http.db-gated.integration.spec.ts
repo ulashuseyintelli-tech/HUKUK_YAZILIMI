@@ -1,7 +1,7 @@
 import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { Test } from '@nestjs/testing';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import * as nodemailer from 'nodemailer';
@@ -390,7 +390,8 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
     const options = { tenantId: tenant.tenantId, interestType: 'LEGAL_3095' as any, startDate: '2026-01-01', endDate: '2026-10-31', currency: 'TRY' };
     expect(await rates.getRatesForPeriod(options)).toEqual([]); // primes the legacy cache
     const context = { office: { findUnique: jest.fn().mockResolvedValue({ id: 'office-test' }) }, rateSchedule: { findMany: jest.fn().mockResolvedValue([
-      { id: 'rate-test', interestType: 'LEGAL_3095', annualRate: { toNumber: () => 0.24 }, validFrom: new Date('2026-01-01'), validTo: null, versionHash: 'test', source: 'test', createdAt: new Date('2026-01-01') },
+      { id: 'rate-test', interestType: 'LEGAL_3095', annualRate: new Prisma.Decimal('0.24'), validFrom: new Date('2026-01-01'), validTo: new Date('2026-12-31'), versionHash: 'test', source: 'test', createdAt: new Date('2026-01-01'),
+        status: 'DOGRULANDI', verifiedAt: new Date('2026-01-01'), sourceUrl: 'https://example.test/oran' },
     ]) } };
     const result = await rates.getRatesForPeriodInTransaction(options, context as any);
     expect(rootDb.office.findUnique).toHaveBeenCalledTimes(1); expect(context.office.findUnique).toHaveBeenCalledTimes(1); expect(context.rateSchedule.findMany).toHaveBeenCalledTimes(1);

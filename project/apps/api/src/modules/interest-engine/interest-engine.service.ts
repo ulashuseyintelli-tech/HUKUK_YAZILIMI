@@ -147,11 +147,7 @@ export class InterestEngineService {
     const effectiveOptions = this.applyStrategyDefaults(request.options, strategyConfig);
 
     // 4. Build coverage map
-    const coverageMap = CoverageMapBuilder.build(
-      rates,
-      request.claimBuckets[0].startDate,
-      request.asOfDate,
-    );
+    const coverageMap = CoverageMapBuilder.buildForBuckets(request.claimBuckets, rates, request.asOfDate);
 
     // 5. Generate rate table version hash
     const rateTableVersion = generateRateTableVersion(rates);
