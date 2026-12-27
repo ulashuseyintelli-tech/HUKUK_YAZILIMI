@@ -11,6 +11,7 @@
  * GUARDRAIL: Materializer PASS, production tahsilat-iptal write-path'inin
  * doğrulandığı anlamına GELMEZ — o ayrı bir DB-gated integration testidir (PR-1B).
  */
+import { rateToPercent } from '@shared/types';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import type { ScenarioDefinition } from '../scenario-support/scenario-definition';
 
@@ -184,12 +185,12 @@ async function materializeInTransaction(
         amount: bucket.amount,
         currency: bucket.currency,
         interestType: toPrismaInterestType(bucket.interestType),
-        interestRate: bucket.fixedRate == null ? undefined : bucket.fixedRate * 100,
+        interestRate: bucket.fixedRate == null ? undefined : rateToPercent(bucket.fixedRate),
         ...(bucket.rateSchedule?.length
           ? {
               interestRateSchedule: bucket.rateSchedule.map((row) => ({
                 kind: row.kind, currency: bucket.currency, validFrom: row.validFrom, validTo: row.validTo ?? null,
-                annualRatePercent: row.annualRate * 100, sourceReference: row.source.replace(/^[^:]+: /, ''),
+                annualRatePercent: rateToPercent(row.annualRate), sourceReference: row.source.replace(/^[^:]+: /, ''),
               })),
             }
           : {}),

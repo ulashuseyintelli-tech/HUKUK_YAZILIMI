@@ -8,6 +8,7 @@
  */
 
 import { InterestEngineError } from '../errors/interest-engine-errors';
+import { percentToRate, rateToPercent } from '@shared/types';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // CURRENCY
@@ -250,14 +251,14 @@ export class PercentRate {
    * Yüzde olarak oluştur (42.5 = %42.5)
    */
   static fromPercent(percent: number): PercentRate {
-    return PercentRate.of(percent / 100);
+    return PercentRate.of(percentToRate(percent));
   }
 
   /**
    * Yüzde olarak değer (42.5)
    */
   toPercent(): number {
-    return this.value * 100;
+    return rateToPercent(this.value);
   }
 
   /**
