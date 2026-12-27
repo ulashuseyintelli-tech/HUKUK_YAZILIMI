@@ -14,7 +14,7 @@ const gecerli = (warnings: string[]) => ({ isValid: true, errors: [], warnings }
 async function indir() {
   render(<UyapExportPage />);
   fireEvent.click(await screen.findByText("SNT-1"));
-  fireEvent.click(screen.getByText("1 Dosya İndir"));
+  fireEvent.click(screen.getByText("1 Dosyayı Denetle"));
 }
 
 beforeEach(() => {
@@ -47,6 +47,13 @@ describe("UYAP toplu indirme ekranı", () => {
     await indir();
     expect(await screen.findByText(/SNT-1: Uyarılar okunamadı/)).toBeInTheDocument();
     expect(window.URL.createObjectURL).toHaveBeenCalledTimes(1);
+  });
+
+  it("UYAP'a yüklenebilir dosya vaat etmez; dosya verilmediğini ve ne yapılacağını söyler", async () => {
+    render(<UyapExportPage />);
+    await screen.findByText("SNT-1");
+    expect(screen.getByRole("note")).toHaveTextContent(/yüklenecek dosya şu an verilmiyor.*elle\s+girebilirsiniz/);
+    expect(document.body.textContent).not.toMatch(/yüklenebilir|Hazır/);
   });
 
   it("bir dosya hatalıysa hiçbir şey indirilmez, neden gösterilir", async () => {

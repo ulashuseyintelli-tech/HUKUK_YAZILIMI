@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { AddressWarningList } from "./AddressWarningList";
+import { UyapFileNotice } from "@/components/uyap-export/UyapFileNotice";
 import JSZip from "jszip";
 
 interface BulkXmlExportProps {
@@ -93,6 +94,7 @@ export function BulkXmlExport({ caseIds, onComplete }: BulkXmlExportProps) {
 
   return (
     <div className="space-y-4">
+      <UyapFileNotice />
       {/* Export Button */}
       <button
         onClick={handleExport}

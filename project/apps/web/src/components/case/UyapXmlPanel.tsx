@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { AddressWarningList } from "./AddressWarningList";
+import { UyapFileNotice } from "@/components/uyap-export/UyapFileNotice";
 
 interface UyapXmlPanelProps {
   caseId: string;
@@ -120,13 +121,15 @@ export function UyapXmlPanel({ caseId, fileNumber, hasUyapCode }: UyapXmlPanelPr
         <span className="text-xs text-amber-600">Yerel legacy XML · resmî UYAP ile doğrulanmamış</span>
       </div>
 
+      <UyapFileNotice />
+
       {/* UYAP Kodu Uyarısı */}
       {!hasUyapCode && (
         <div className="flex items-start gap-2 p-2 bg-amber-50 border border-amber-200 rounded text-xs">
           <AlertTriangle className="h-4 w-4 text-amber-600 flex-shrink-0 mt-0.5" />
           <div>
             <p className="font-medium text-amber-800">UYAP Birim Kodu Eksik</p>
-            <p className="text-amber-700">İcra dairesi UYAP kodu tanımlanmamış. XML oluşturulabilir ancak gönderim yapılamaz.</p>
+            <p className="text-amber-700">İcra dairesinin UYAP kodu tanımlanmamış.</p>
           </div>
         </div>
       )}

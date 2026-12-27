@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { FileCode, Download, AlertCircle, CheckCircle, Loader2, Search, CheckSquare, Square } from "lucide-react";
+import { UyapFileNotice } from "@/components/uyap-export/UyapFileNotice";
 import { api, UyapExportResult, UyapExportableCasesResult } from "@/lib/api";
 
 interface ExportableCase {
@@ -113,7 +114,7 @@ export default function UyapExportPage() {
             UYAP e-Takip Export
           </h1>
           <p className="text-gray-500 mt-1">
-            Dosyaları seçin ve toplu XML olarak indirin
+            Dosyaları seçin ve UYAP için eksiklerini görün
           </p>
         </div>
         
@@ -127,8 +128,12 @@ export default function UyapExportPage() {
           ) : (
             <Download className="w-4 h-4" />
           )}
-          {selectedIds.size > 0 ? `${selectedIds.size} Dosya İndir` : "Dosya Seçin"}
+          {selectedIds.size > 0 ? `${selectedIds.size} Dosyayı Denetle` : "Dosya Seçin"}
         </button>
+      </div>
+
+      <div className="mb-4">
+        <UyapFileNotice />
       </div>
 
       {result?.success && (
@@ -234,7 +239,7 @@ export default function UyapExportPage() {
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-green-700 bg-green-100 rounded-full">
                           <CheckCircle className="w-3 h-3" />
-                          Hazır
+                          Uyarı yok
                         </span>
                       )}
                     </td>
@@ -255,7 +260,6 @@ export default function UyapExportPage() {
       <div className="mt-6 p-4 bg-blue-50 border border-blue-200 rounded-lg">
         <h3 className="font-medium text-blue-800 mb-2">UYAP e-Takip Hakkında</h3>
         <ul className="text-sm text-blue-700 space-y-1">
-          <li>• XML dosyası UYAP Avukat Portal'a yüklenebilir</li>
           <li>• Toplu dosya yüklemesi için "Ortak Vekil" sistemi kullanılır</li>
           <li>• Belge tarama standartları: TIFF, max 500KB, 75-100 DPI</li>
         </ul>
