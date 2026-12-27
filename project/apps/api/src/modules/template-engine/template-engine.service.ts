@@ -54,6 +54,7 @@ import {
 import { disputeMessage, TakipUyapDisputeService } from './takip-uyap-dispute.service';
 import { assertInterestCodesVerified, unverifiedInterestCodes } from './interest-code-gate';
 import { mixedInterestPendingError, splitInterestDemand, splitInterestSentenceApproved, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
+import { assertCheckPenaltyRecorded, hasCheckPenaltyItem, withoutFixedCheckPenalty } from './kambiyo-text-gate';
 import { assertAllDuesWritten, unwrittenDueLabels } from './unwritten-dues';
 import { interestDay, takipTalebiItems, type InterestDifference, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
 import { interestAmountsVerified, verifiedInterestRate } from './verified-interest-rate';
@@ -727,6 +728,8 @@ export class TemplateEngineService {
     }
     // Fark kapısından SONRA: UYAP ile fark önce kaydedilir. Ödeme / icra emri dahil bütün takip belgeleri durur.
     if (documentType) assertAllDuesWritten(unwrittenDues);
+    const printsKambiyoText = document?.type === 'takip-talebi' && document.format === 'TEXT';
+    if (printsKambiyoText && selection.kind === 'KAMBIYO_CEK') assertCheckPenaltyRecorded(claimItems);
     
     // Rehin/İpotek bilgilerini çek
     let collateralInfo: TemplateData['collateralInfo'] = undefined;
@@ -1087,7 +1090,8 @@ export class TemplateEngineService {
   }
 
   private renderTemplate(template: any, data: TemplateData): string {
-    let content = data.interestInfo?.demanded === false ? withoutInterestDemand(template.content) : template.content;
+    let content = hasCheckPenaltyItem(data.claimItems ?? []) ? withoutFixedCheckPenalty(template.content) : template.content;
+    if (data.interestInfo?.demanded === false) content = withoutInterestDemand(content);
     content = this.replaceVariables(content, data);
     content = this.processLoops(content, data);
     return this.splitSentence(content, data);

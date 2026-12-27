@@ -25,6 +25,7 @@ import { PdfModule } from '../../pdf/pdf.module';
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { UyapModule } from '../../uyap/uyap.module';
 import { TemplateEngineModule } from '../template-engine.module';
+import { extractPdfText } from './pdf-text-extract';
 
 /** Kayıtlı alacak ile belge aynı şeyi söyler: satır sessizce düşmez, tazminat iki kez istenmez, metin kayıtla çelişmez. */
 const TEST_DB_URL = resolveTestDatabaseUrl();
@@ -195,6 +196,36 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
       expect(String(dogrulama.errors)).toContain('Nafaka (1 satır)');
       for (const path of [`/uyap/xml/case/${id}`, `/uyap/xml/case/${id}/download`]) expect(await sonuc(path)).toBe('TAKIP_UYAP_FARKI');
       for (const path of [`/template-engine/odeme-emri/case/${id}`, `/documents/case/${id}/payment-order`]) expect(await sonuc(path)).toBe(DISARIDA);
+    });
+  });
+  describe('çek takip talebinde tazminat', () => {
+    const cekDosyasi = async () => {
+      const id = await dosya({ type: 'CHECK', proceedingType: 'CAMBIO' });
+      await kalem(id, { dueId: await satir(id, {}) });
+      await senet(id, 'CEK');
+      return id;
+    };
+    const pdfCumlesi = async (id: string) => extractPdfText((await iste(`/template-engine/case/${id}/pdf?type=takip-talebi`)).body as Buffer).text.replace(/\s+/g, '');
+
+    it('kalemi varsa tutarın içindedir; metin onu ikinci kez istemez ve PDF ile aynı şeyi ister', async () => {
+      const id = await cekDosyasi();
+      await kalem(id, { itemType: 'CHECK_PENALTY', amount: 77.74 });
+      const talep = await metin(id);
+      expect(talep).toContain('855,17');
+      expect(talep).toContain('icra gideri ve vek.ücr. ile tahsili');
+      expect(talep).not.toContain('%10 çek tazminatı');
+      const pdf = await pdfCumlesi(id);
+      expect(pdf).toContain('855,17');
+      expect(pdf).toContain('icragiderivevek.ücr.iletahsili');
+    });
+
+    it('kalemi yoksa tutarı yazılmamış istek metne konmaz, isteğin düştüğü de gizlenmez: metin nedenini söyleyerek durur', async () => {
+      const id = await cekDosyasi();
+      expect(await metin(id)).toBe('CEK_TAZMINATI_KALEMI_YOK');
+      await kalem(id, { itemType: 'CHECK_PENALTY', amount: 77.74, status: 'CANCELLED' });
+      expect(await metin(id)).toBe('CEK_TAZMINATI_KALEMI_YOK');
+      expect(await metin(id, 'odeme-emri')).toContain('777,43');
+      expect(await pdfCumlesi(id)).toContain('777,43');
     });
   });
 });

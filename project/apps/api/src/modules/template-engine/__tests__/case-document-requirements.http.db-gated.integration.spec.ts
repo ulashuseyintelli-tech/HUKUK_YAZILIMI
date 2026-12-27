@@ -431,7 +431,9 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
 
     it('türü belli kambiyo dosyası üretilmeye devam eder', async () => {
       const KANUNI = { metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } }; // kanuni faiz açıkça seçilmiş (soru 22-A: ticari faizde belge çıkmaz)
-      await expectProduced(casePaths(await seedCase({ proceedingType: 'CAMBIO', ...KANUNI }, { instruments: [CEK] }), ['takip-talebi', 'odeme-emri']));
+      const [cekMetni, ...cekBelgeleri] = casePaths(await seedCase({ proceedingType: 'CAMBIO', ...KANUNI }, { instruments: [CEK] }), ['takip-talebi', 'odeme-emri']);
+      await expectProduced(cekBelgeleri);
+      await expectRejected([cekMetni], 'CEK_TAZMINATI_KALEMI_YOK', []); // metin, kaydı olmayan çek tazminatını istiyordu
       await expectProduced(casePaths(await seedCase({ proceedingType: 'CAMBIO', type: 'BOND', ...KANUNI }), ['takip-talebi', 'odeme-emri']));
     });
   });
