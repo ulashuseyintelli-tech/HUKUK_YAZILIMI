@@ -42,6 +42,7 @@ const zeroFootprintCounts = () => ({
   decisionLog: { count: jest.fn().mockResolvedValue(0) },
   icrabotTimelineEntry: { count: jest.fn().mockResolvedValue(0) },
   caseDocument: { count: jest.fn().mockResolvedValue(0) },
+  unownedExpense: { count: jest.fn().mockResolvedValue(0) },
 });
 
 describe('WP-1c-2 — CASE update/delete/batchUpdate audit actor userId', () => {
