@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Currency, Prisma, PrismaClient } from '@prisma/client';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 import { accruing, INTEREST_FREE, seedClaimItem } from '../../../../test/interest-claim-seeds';
 
 /**
@@ -11,6 +12,8 @@ import { accruing, INTEREST_FREE, seedClaimItem } from '../../../../test/interes
  *  - müvekkil + dosya + alacaklı ilişkisi + avans hesabı (dünyanın para biriminde; varsayılan TRY),
  *  - müvekkile ödenecek tutar (kayda geçmiş dağıtımın `CLIENT_PAYABLE` satırı) — gerçek mahsup komutunun kaynağı,
  *  - 1.000,00 tutarında masraf talebi (dünyanın para biriminde; varsayılan TRY; dağıtım için onaylı).
+ * Kimseye mali izin YAZILMAZ (yönetici dahil; owner kararı 27.12.2026, soru 17-B / 51-B): test gereken kişiye `grantWorldFinance`, iki kişi
+ * isteyen işleme `appointWorldFinanceAuthority` ile açıkça izin verir.
  * Mahsup satırları testlerde GERÇEK `ClientOffsetService` ile yazılır; iade uygulaması ya gerçek
  * `DispositionPostingService.post` ile (bkz. `seedApprovedReimbursement`) ya da ölçülen katman ödeme / iptal komutu
  * olduğunda doğrudan satırla (bkz. `seedPostedReimbursement`) kurulur.
@@ -79,6 +82,23 @@ export async function chargeInterestFromCollection(db: PrismaClient, w: Remainin
 /** Aynı büroda ek hesap (rol verilen; kart / ilişki çağıran tarafından kurulur). */
 export async function createWorldUser(db: PrismaClient, w: RemainingWorld, key: string, role: 'ADMIN' | 'USER' | 'VIEWER' = 'USER'): Promise<string> {
   return (await db.user.create({ data: { tenantId: w.tenantId, email: `${key}-${w.suffix}@example.test`, name: 'Synthetic', surname: key, role } })).id;
+}
+
+/** Adı verilen kişilere YALNIZ bu dünyanın müvekkilinin mali bilgisini görme izni. */
+export async function grantWorldFinance(db: PrismaClient, w: RemainingWorld, ...userIds: string[]): Promise<void> {
+  if (!userIds.length) throw new Error('Mali izin testi: kullanıcı verilmedi.');
+  for (const userId of userIds) await grantClientFinance(db, w.tenantId, userId, w.clientId);
+}
+
+/**
+ * İki kişi isteyen mali işlem için hak sahipleri: yönetici mali yetki sahibi, `secondUserId` ikinci mali yetkili olur; verilmezse kartı ve TCKN'si
+ * olan ayrı bir ortak hesap açılır. İkinci yetkilinin kimliğini döner. Görme izni VERMEZ.
+ */
+export async function appointWorldFinanceAuthority(db: PrismaClient, w: RemainingWorld, secondUserId?: string): Promise<string> {
+  const second = secondUserId ?? await createWorldPartner(db, w, 'ikinci-mali');
+  await appointFinanceManager(db, w.tenantId, w.adminId);
+  await appointSecondFinanceApprover(db, w.tenantId, second);
+  return second;
 }
 
 type LineSeed = { type: 'CLIENT_PAYABLE' | 'FIRM_EXPENSE_REIMBURSEMENT' | 'CLIENT_EXPENSE_REIMBURSEMENT'; amount: string | number };
