@@ -230,6 +230,8 @@ export interface AdvanceEvidence {
   id: string;
   title: string;
   createdAt: string;
+  /** Yalnız büronun yüklediği dekontta: ait olduğu müvekkil (soru 8-A). */
+  clientId?: string;
 }
 export interface ExpensePaymentReversalOptions {
   expenseRequestId: string;

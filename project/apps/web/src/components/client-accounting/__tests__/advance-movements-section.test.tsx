@@ -745,7 +745,22 @@ describe('Masraf avansı hareketleri', () => {
     data = { ...OWNERSHIP, documents: [] };
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'Müvekkili belirle' }));
-    expect(screen.getByText(/kayıtlı evrak yok/)).toBeInTheDocument();
+    expect(screen.getByText(/kayıtlı evrak yok/)).toHaveTextContent(/Dekontlar bölümünden/);
+  });
+
+  it('8-A: yüklenmiş dekont yalnız ilgili müvekkil seçiliyken dayanak olarak sunulur; müvekkil değişince seçim düşer', async () => {
+    const dekont = (id: string, clientId: string) => ({ id, title: `Dekont ${id}`, createdAt: '2026-12-27T10:00:00.000Z', clientId });
+    data = { ...OWNERSHIP, documents: [...OWNERSHIP.documents.slice(0, 1), dekont('da', 'a'), dekont('db', 'b')], rows: [OWNERSHIP.rows[0]] };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Müvekkili belirle' }));
+    const options = () => within(screen.getByLabelText('Dayanak evrak')).getAllByRole('option').map((o) => o.textContent);
+    expect(options()).toEqual(['Evrak seçin', 'Evrak b']);
+    set('Hareketin müvekkili', 'a');
+    expect(options()).toEqual(['Evrak seçin', 'Evrak b', 'Dekont da']);
+    set('Dayanak evrak', 'da');
+    set('Hareketin müvekkili', 'b');
+    expect(options()).toEqual(['Evrak seçin', 'Evrak b', 'Dekont db']);
+    expect(screen.getByLabelText('Dayanak evrak')).toHaveValue('');
   });
 
   it('R06b S13: alacaklısı yazılmamış eski mahsup ayrıca incelendiği işaretlenmeden gönderilmez', async () => {
