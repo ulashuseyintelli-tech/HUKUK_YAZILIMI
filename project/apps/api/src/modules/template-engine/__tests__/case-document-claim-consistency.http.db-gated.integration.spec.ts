@@ -280,4 +280,19 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
     expect(await metin(id)).toContain('838,60');
     expect(await kayitlar()).toEqual(['TESPIT', 'KARAR', 'GIDERILDI']);
   });
+  it('UYAP doğrulaması, indirmenin reddedeceği dosyaya "geçerli" demez; indirme aynı kodla durur', async () => {
+    const cek = await dosya({ type: 'BOND', proceedingType: 'CAMBIO' });
+    await kalem(cek, { dueId: await satir(cek, {}) });
+    await senet(cek, 'SENET');
+    const belirsiz = await dosya();
+    const dueId = await satir(belirsiz, {});
+    for (const amount of [777.43, 5]) await kalem(belirsiz, { amount, dueId });
+    for (const [id, neden, kod] of [[cek, 'çek / senet', 'LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE'], [belirsiz, 'birden çok alacak kalemi', 'DUE_CANONICAL_BINDING_AMBIGUOUS']]) {
+      const dogrulama = JSON.parse(govde(await iste(`/uyap-export/validate/${id}`)));
+      expect(dogrulama.isValid).toBe(false);
+      expect(String(dogrulama.errors)).toContain(neden);
+      expect(await sonuc(`/uyap-export/download/${id}`)).toBe(kod);
+      expect(await sonuc('/uyap-export/batch/download', { caseIds: [id] })).toBe(kod);
+    }
+  });
 });
