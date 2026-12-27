@@ -14,7 +14,7 @@ import {
   CASE_EXPENSE_TOTALS_HIDDEN_NOTICE,
   caseExpenseTotalsHidden,
 } from '@/modules/client-settlement/expense-visibility';
-import { readCaseAdvanceView, SHARED_CASE_ADVANCE_NOTICE, sharedCaseAdvanceRefusal } from '@/modules/client-settlement/shared-case-advance';
+import { ADVANCE_OWNER_UNREADABLE_NOTICE, readCaseAdvanceView, SHARED_CASE_ADVANCE_NOTICE, sharedCaseAdvanceRefusal, unreadableAdvanceRefusal } from '@/modules/client-settlement/shared-case-advance';
 import { PrismaService } from '@/prisma/prisma.service';
 import { ClientFinanceScoped } from '@/modules/work-scope-permission/client-finance-scope.guard';
 import { Request } from 'express';
@@ -89,10 +89,10 @@ export class CaseBalanceController {
   ) {
     await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
     const balance = await this.caseBalanceService.getBalance(req.user.tenantId, caseId);
-    const { shared, advance } = await this.advanceView(req.user.tenantId, caseId, clientId);
-    if (!balance.exists || !shared) return balance;
+    const { shared, ownerUnreadable, advance } = await this.advanceView(req.user.tenantId, caseId, clientId);
+    if (!balance.exists || !(shared || ownerUnreadable)) return balance;
     return {
-      ...balance, balance: null, lowThreshold: null, isLow: null, recentLedger: [], balanceNotice: SHARED_CASE_ADVANCE_NOTICE, ...(advance ? { advanceShared: advance } : {}),
+      ...balance, balance: null, lowThreshold: null, isLow: null, recentLedger: [], balanceNotice: shared ? SHARED_CASE_ADVANCE_NOTICE : ADVANCE_OWNER_UNREADABLE_NOTICE, ...(advance ? { advanceShared: advance } : {}),
     };
   }
 
@@ -106,7 +106,9 @@ export class CaseBalanceController {
     @Req() req: AuthRequest,
   ) {
     await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
-    if ((await this.advanceView(req.user.tenantId, caseId)).shared) throw sharedCaseAdvanceRefusal(); // müvekkilin satırları: /ownership?clientId=
+    const { shared, ownerUnreadable } = await this.advanceView(req.user.tenantId, caseId);
+    if (shared) throw sharedCaseAdvanceRefusal(); // müvekkilin satırları: /ownership?clientId=
+    if (ownerUnreadable) throw unreadableAdvanceRefusal();
     return this.caseBalanceService.getLedger(req.user.tenantId, caseId);
   }
 

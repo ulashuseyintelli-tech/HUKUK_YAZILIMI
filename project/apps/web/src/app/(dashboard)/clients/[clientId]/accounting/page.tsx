@@ -287,7 +287,9 @@ export default function ClientAccountingPage() {
           }
           sub={advance?.advanceShared ? sharedAdvanceText(advance.advanceShared, advance.currency) : undefined}
           note={advance?.advanceShared
-            ? 'Dosyada birden çok müvekkil var; bu müvekkilin kayıtlı masraf avansıdır. Dosya toplamı gösterilmez.'
+            ? advance.advanceShared.registered === null
+              ? 'Müvekkilin masraf avansı hesaplanamadı. Dosya toplamı gösterilmez.' // neden sunucudan gelir; ortaklık varsayılmaz
+              : 'Dosyada birden çok müvekkil var; bu müvekkilin kayıtlı masraf avansıdır. Dosya toplamı gösterilmez.'
             : 'Seçili dosyanın masraf avansı bakiyesi. Müvekkile yapılan ödemeler burada yer almaz.'}
         />
 

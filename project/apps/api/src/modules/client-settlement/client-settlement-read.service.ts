@@ -12,7 +12,7 @@ import {
   type ClientAccountingCurrencyStatus,
 } from './client-accounting-currency-scope';
 
-import { readSharedCaseAdvance, type SharedCaseAdvance } from './shared-case-advance';
+import { ADVANCE_OWNER_UNREADABLE_NOTICE, readSharedCaseAdvance, type SharedCaseAdvance } from './shared-case-advance';
 import { assertNativeSummaryMoney, nativeSummaryCurrency, nativeSummaryUnavailable, type ClientAccountingNativeGroup, type ClientAccountingNativeSummary } from './client-accounting-native-summary';
 
 const ZERO = new Prisma.Decimal(0);
@@ -607,10 +607,12 @@ export class ClientSettlementReadService {
       };
     });
 
-    const sharedAdvances = [...bByCase.values()].flatMap((b) => b.advanceShared ?? []);
-    const advanceNote = sharedAdvances.length === 0 ? undefined : [
-      'Ortak dosyalarda yalnız bu müvekkilin kayıtlı avansı toplanır; öteki müvekkillerin avansı yazılmaz.',
+    const reasonedAdvances = [...bByCase.values()].flatMap((b) => b.advanceShared ?? []);
+    const sharedAdvances = reasonedAdvances.filter((advance) => advance.reason !== ADVANCE_OWNER_UNREADABLE_NOTICE);
+    const advanceNote = [
+      ...(sharedAdvances.length ? ['Ortak dosyalarda yalnız bu müvekkilin kayıtlı avansı toplanır; öteki müvekkillerin avansı yazılmaz.'] : []),
       ...(sharedAdvances.some((advance) => advance.registered === null) ? ['Avansı hesaplanamayan ortak dosya toplama girmedi.'] : []),
+      ...(sharedAdvances.length < reasonedAdvances.length ? ['Avansının sahibi bu kurulumda okunamayan dosya toplama girmedi.'] : []),
     ].join(' ');
 
     return {
