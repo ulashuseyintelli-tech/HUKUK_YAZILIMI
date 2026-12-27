@@ -50,7 +50,7 @@ export async function financeClientIds(
 
 /**
  * Bütün mali ilgilileri verilen müvekkillerden olan dosyalar: dosyanın müvekkilleri, masraf talebi olanlar ve avans hareketi olanlar.
- * Müvekkili bilinmeyen dosya eşleşmez (kapalı). Kısıtlı profil hareket sahibini okuyamaz; orada öteki üç iz aranır
+ * Dosya ekstresinin müvekkili de sayılır. Müvekkili bilinmeyen dosya eşleşmez (kapalı). Kısıtlı profil hareket sahibini okuyamaz; orada öteki üç iz aranır
  * ve sahibi okunamayan avansın tutarı ile hareketleri dosyayı görene de verilmez (`shared-case-advance.ts`).
  */
 export function financeCaseWhere(ids: string[]): Prisma.CaseWhereInput {
@@ -60,10 +60,34 @@ export function financeCaseWhere(ids: string[]): Prisma.CaseWhereInput {
       { OR: [known, { clientId: null, caseClients: { some: {} } }] },
       { caseClients: { every: known } },
       { expenseRequests: { every: known } },
+      { clientStatements: { every: known } },
       ...(limited ? [] : [{ OR: [{ caseBalance: { is: null } }, { caseBalance: { is: { ledger: { every: { owners: { every: known } } } } } }] }]),
     ],
   };
 }
+
+/**
+ * Dağıtım, müvekkile ödeme ya da mahsup payı, dosyada artık bulunmayan bir müvekkil bağını gösteren dosyalar. Pay satırları müvekkili değil
+ * yalnız bağın kimliğini taşır; bağ silinmişse payın kime ait olduğu OKUNAMAZ ve tahmin edilmez. Sahibi yazılmamış mali kayıtla aynı ölçü
+ * uygulanır (soru 14-A ve 17-B): bu dosyayı yalnız bütün müvekkillere mali izni olan görür.
+ */
+async function caseIdsWithUnlinkedShare(db: Db, tenantId: string): Promise<string[]> {
+  const rows = await db.$queryRaw<{ caseId: string }[]>`
+    SELECT DISTINCT share."caseId" FROM (
+      SELECT d."caseId", d."caseClientId" FROM "CollectionDisposition" d WHERE d."tenantId" = ${tenantId}
+      UNION ALL
+      SELECT d."caseId", l."caseClientId" FROM "CollectionDisposition" d JOIN "CollectionDispositionLine" l ON l."dispositionId" = d."id" WHERE d."tenantId" = ${tenantId}
+      UNION ALL
+      SELECT p."caseId", p."caseClientId" FROM "ClientPayout" p WHERE p."tenantId" = ${tenantId}
+      UNION ALL
+      SELECT o."payableCaseId", o."payableCaseClientId" FROM "ClientOffset" o WHERE o."tenantId" = ${tenantId}
+    ) share
+    WHERE share."caseClientId" IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM "CaseClient" link WHERE link."id" = share."caseClientId" AND link."caseId" = share."caseId")`;
+  return rows.map((row) => row.caseId);
+}
+
+const lacksAnyClient = async (db: Db, tenantId: string, ids: string[]): Promise<boolean> => (await db.client.count({ where: { tenantId, id: { notIn: ids } } })) > 0;
 
 /** Gösterilecek ya da işlenecek mali verinin ilgilileri. `office` = büronun bütün müvekkilleri (mizan gibi büro toplamları). */
 export type FinanceSubject = { clientIds?: readonly (string | null | undefined)[]; cases?: Prisma.CaseWhereInput; office?: boolean };
@@ -80,10 +104,14 @@ export async function isClientFinanceHidden(
     // Sayım farkı: `NOT` süzgeci müvekkili boş dosyayı düşürürdü.
     const total = await db.case.count({ where: cases });
     if (total && (await db.case.count({ where: { AND: [cases, financeCaseWhere(ids)] } })) !== total) return true;
+    const unlinked = total ? await caseIdsWithUnlinkedShare(db, tenantId) : [];
+    if (unlinked.length && (await db.case.count({ where: { AND: [cases, { id: { in: unlinked } }] } })) && (await lacksAnyClient(db, tenantId, ids))) return true;
   }
   if (!subject.office) return false;
-  // Kısıtlı profil: büroda avans hareketi varsa sahibi, hiçbir dosyada görünmeyen bir müvekkil olabilir → bütün müvekkillerin izni aranır.
-  const ownerUnreadable = limited && !!(await db.balanceLedger.findFirst({ where: { tenantId }, select: { id: true } }));
+  // Kısıtlı profilde avans hareketinin, her profilde bağı silinmiş payın sahibi hiçbir dosyada görünmeyen bir müvekkil olabilir → bütün
+  // müvekkillerin izni aranır.
+  const ownerUnreadable = (limited && !!(await db.balanceLedger.findFirst({ where: { tenantId }, select: { id: true } })))
+    || (await caseIdsWithUnlinkedShare(db, tenantId)).length > 0;
   return (await db.client.count({
     where: {
       tenantId, id: { notIn: ids },
@@ -97,7 +125,7 @@ export async function isClientFinanceHidden(
  * Büronun BÜTÜN müvekkillerinin mali izni eksik mi? Sahibi yazılmamış mali kaydın (soru 14-A) varlığını yalnız bu izni tam olan görür.
  * Hiçbir müvekkile izni olmayan kişi, büroda henüz müvekkilli dosya yokken de göremez sayılır (kapalı kural).
  *
- * <remarks>Çağrıldığı yerler: closeFinanceHidden (dosya kapanışı), assertPermanentDeleteAllowedFor (kalıcı silme).</remarks>
+ * <remarks>Çağrıldığı yerler: closeFinanceHidden (dosya kapanışı), assertPermanentDeleteAllowedFor (reddin nedeni ne kadar yazılır).</remarks>
  */
 export async function isOfficeFinanceHidden(db: Db | undefined, tenantId: string, userId: string | null | undefined): Promise<boolean> {
   return (await financeClientIds(db, tenantId, userId)).length === 0 || isClientFinanceHidden(db, tenantId, userId, { office: true });
@@ -120,7 +148,10 @@ export async function assertClientFinanceVisible(
 
 /** Liste süzgeci: yalnız mali bilgisi görülebilen dosyalar. */
 export async function financeCaseFilter(db: Db | undefined, tenantId: string, userId: string | null | undefined): Promise<Prisma.CaseWhereInput> {
-  return { tenantId, AND: [financeCaseWhere(await financeClientIds(db, tenantId, userId))] };
+  const ids = await financeClientIds(db, tenantId, userId);
+  const unlinked = db && ids.length ? await caseIdsWithUnlinkedShare(db, tenantId) : [];
+  const closed = db && unlinked.length && (await lacksAnyClient(db, tenantId, ids)) ? [{ id: { notIn: unlinked } }] : [];
+  return { tenantId, AND: [financeCaseWhere(ids), ...closed] };
 }
 
 /** Var olan bir dosya süzgecini mali izinle daraltır. */

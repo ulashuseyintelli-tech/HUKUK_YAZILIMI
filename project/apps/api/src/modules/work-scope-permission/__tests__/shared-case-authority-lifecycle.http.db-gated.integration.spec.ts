@@ -34,6 +34,8 @@ dbDescribe('Ortak dosyada para işlemi ve yetki değişikliği — tam kurulum (
   const unseen = async (name: string, who: Person) => (name !== 'masraf ödemesi' ? DENIED
     : outcome(await w.post(who, '/expense-requests/olmayan-talep/payment', c.payment(1))));
   const see = (who: Person, ...clients: string[]) => Promise.all(clients.map((id) => ok(api.give(w.admin, who, FINANCE_KEY(id)))));
+  /** Bağı silinmiş payın sahibi okunamaz: o dosyada yalnız bütün müvekkillere izinli kişi işlem yapar (soru 14-A ölçüsü). */
+  const seeEveryone = async (who: Person) => see(who, ...(await db.client.findMany({ where: { tenantId: w.tenantId }, select: { id: true } })).map((row) => row.id));
   const hide = (who: Person, id: string) => ok(api.take(w.admin, who, FINANCE_KEY(id)));
 
   beforeAll(async () => { await w.start(); doer = await w.person('islemci', 'ADMIN', 'PARTNER', '40000000082'); });
@@ -204,6 +206,10 @@ dbDescribe('Ortak dosyada para işlemi ve yetki değişikliği — tam kurulum (
       const { writes } = await ready();
       await db.caseClient.delete({ where: { id: c.linkB } });
       const before = await c.trace();
+      for (const name of ['ödeme kesinleştirme', 'avans girişi', 'avans çıkışı', 'gerçekleşen gider']) expect([name, ...outcome(await writes[name](doer))]).toEqual([name, ...DENIED]);
+      expect(await c.trace()).toEqual(before);
+      await seeEveryone(doer);
+      await seeEveryone(w.second);
       for (const name of ['ödeme kesinleştirme', 'mahsup', 'avans girişi', 'avans çıkışı', 'gerçekleşen gider']) {
         const res = await writes[name](doer);
         expect([name, res.status]).toEqual([name, 400]);
@@ -233,6 +239,50 @@ dbDescribe('Ortak dosyada para işlemi ve yetki değişikliği — tam kurulum (
       expect(JSON.stringify(before)).not.toMatch(/777[.,]43|666[.,]31|555[.,]27|2443[.,]81/);
       await ok(w.post(doer, `/expense-requests/${c.expenseB}/payment`, c.payment(222.23)));
       expect(await answers()).toEqual(before);
+    });
+  });
+
+  describe('ayrılan müvekkilin yalnız dağıtım payı kaldıysa', () => {
+    const paths = () => [`/collection-dispositions/case/${c.caseId}`, `/collections/case/${c.caseId}`, `/cases/${c.caseId}`, '/reports/collections'];
+    const read = async (path: string) => { const res = await w.get(w.partner, path); return { path, status: res.status, body: JSON.stringify(res.body) }; };
+    /** B'nin masraf ve avans izi hiç olmamış gibi (sahip geçmişi silinemez; kurulum için tetikleyici kapalı). */
+    const onlyShareLeft = async () => {
+      await db.expenseRequest.delete({ where: { id: c.expenseB } });
+      await db.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = 'replica'`);
+        const rows = await tx.balanceLedgerOwner.findMany({ where: { clientId: c.b, balanceLedger: { caseBalance: { caseId: c.caseId } } }, select: { balanceLedgerId: true } });
+        await tx.balanceLedgerOwner.deleteMany({ where: { balanceLedgerId: { in: rows.map((row) => row.balanceLedgerId) } } });
+        await tx.balanceLedger.deleteMany({ where: { id: { in: rows.map((row) => row.balanceLedgerId) } } });
+        await tx.caseBalance.updateMany({ where: { caseId: c.caseId }, data: { balance: 1888.54 } });
+      });
+    };
+
+    it('yalnız A izni olan kişiye B payı bağ dururken de kalkınca da açılmaz; payın sahibi okunamadığından dosyayı bütün müvekkillere izinli kişi görür', async () => {
+      await onlyShareLeft();
+      await see(w.partner, c.a);
+      for (const path of paths()) expect((await read(path)).body).not.toMatch(/777[.,]43|5777[.,]43/);
+      await db.caseClient.delete({ where: { id: c.linkB } });
+      for (const path of paths()) expect((await read(path)).body).not.toMatch(/777[.,]43|5777[.,]43/);
+      expect((await read(`/collection-dispositions/case/${c.caseId}`)).status).toBe(403);
+      await seeEveryone(w.partner);
+      const open = await read(`/collection-dispositions/case/${c.caseId}`);
+      expect(open.status).toBe(200);
+      expect(open.body).toMatch(/777[.,]43/);
+    });
+
+    it('ayrılan müvekkilin dosya ekstresi de iz sayılır: yalnız A izni olan kişi ekstreyi listede ve ayrıntıda görmez', async () => {
+      await onlyShareLeft();
+      const now = new Date();
+      const statement = await db.clientStatement.create({ data: { tenantId: w.tenantId, caseId: c.caseId, clientId: c.b, periodStart: now, periodEnd: now, openingBalance: 0, closingBalance: 777.43, currency: 'TRY', generatedById: w.admin.userId } });
+      await db.collectionDispositionLine.deleteMany({ where: { caseClientId: c.linkB } });
+      await db.collectionDisposition.deleteMany({ where: { tenantId: w.tenantId, caseClientId: c.linkB } });
+      await db.caseClient.delete({ where: { id: c.linkB } });
+      await see(w.partner, c.a);
+      for (const path of [`/client-statements/case/${c.caseId}`, `/client-statements/${statement.id}`]) {
+        const res = await read(path);
+        expect([path, res.status]).toEqual([path, 403]);
+        expect(res.body).not.toMatch(/777[.,]43/);
+      }
     });
   });
 
