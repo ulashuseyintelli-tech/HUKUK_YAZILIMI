@@ -32,6 +32,8 @@ const isoDay = (value: string | Date) => new Date(value).toLocaleDateString("en-
 export const showDay = (value: string) => (/^\d{4}-\d{2}-\d{2}/.test(value) ? isoDay(value).split("-").reverse().join(".") : value);
 const inputDay = (value: string | null | undefined) => (value ? isoDay(value) : "");
 
+export const lastDayLabel = (term: Pick<ServiceTermDTO, "objection">) => (term.objection ? "İtiraz için son gün" : "Son gün");
+
 const isElectronic = (channel: string) => channel === "UETS" || channel === "KEP";
 /** Posta sonucu girilmeyen kanallar: tebliğ günü doğrudan evraka yazılır. */
 export const entersOwnDay = (channel: string) => isElectronic(channel) || channel === "ILANEN";
@@ -200,7 +202,7 @@ export function NoticeDays({ notice, results }: { notice: NoticeRow; results: Re
     ...(irregular ? ([["Beyan edilen öğrenme günü", irregular.declaredDay]] as typeof rows) : []),
     ...(served || muhtar ? ([["Hukuki tebliğ günü", term?.serviceDay, "Belirlenemedi"]] as typeof rows) : []),
     ...(term?.firstDay ? ([["Sürenin ilk günü", term.firstDay]] as typeof rows) : []),
-    ...(term?.lastDay ? ([["Son gün", term.lastDay]] as typeof rows) : []),
+    ...(term?.lastDay ? ([[lastDayLabel(term), term.lastDay]] as typeof rows) : []),
   ];
   return (
     <section aria-label="Evrakın günleri" className="mb-3 space-y-1 rounded-lg bg-gray-50 p-2 text-left text-xs">
@@ -397,7 +399,7 @@ export function ServiceTermBox({ term }: { term: ServiceTermDTO }) {
   return (
     <div className="space-y-1 rounded border border-amber-200 bg-amber-50 p-1.5 text-xs text-gray-700">
       <span className={`inline-block rounded px-2 py-0.5 font-bold text-white ${color}`}>{left < 0 ? "Son gün geçti" : left === 0 ? "Bugün son gün" : `${left} gün kaldı`}</span>
-      <p>İlk hesap günü {showDay(term.firstDay)}, son gün {showDay(term.lastDay)}.</p>
+      <p>İlk hesap günü {showDay(term.firstDay)}, {term.objection ? "itiraz için " : ""}son gün {showDay(term.lastDay)}.</p>
       {term.holidayNote && <p>{term.holidayNote}</p>}
       <p className="text-gray-500">Süre evrakın tebliğ gününden hesaplanır; dolması kesinleşme değildir.</p>
     </div>

@@ -25,6 +25,8 @@ export interface ServiceTerm {
   serviceDay: string | null;
   firstDay: string | null;
   lastDay: string | null;
+  /** Son gün itiraz süresinindir; kuralında itiraz olmayan takipte (ilamlı) kuralın öteki süresidir. */
+  objection: boolean;
   holidayNote: string | null;
   tebligatId: string | null;
   text: string;
@@ -40,7 +42,7 @@ const iso = (day: Date) => day.toISOString().slice(0, 10);
 const show = (day: string) => day.split("-").reverse().join(".");
 
 const review = (reason: string, tebligatId: string | null, serviceDay: string | null = null): ServiceTerm => ({
-  status: "REVIEW", serviceDay, firstDay: null, lastDay: null, holidayNote: null, tebligatId, text: `${NOT_CALCULATED} ${reason} ${NOT_STOPPED}`,
+  status: "REVIEW", serviceDay, firstDay: null, lastDay: null, objection: false, holidayNote: null, tebligatId, text: `${NOT_CALCULATED} ${reason} ${NOT_STOPPED}`,
 });
 
 /** Tebliğ yapılmış sayılan tebligat: iptal, iade, gönderilmemiş, sonuç bekleyen ve incelemedeki (rejimi yazılmamış) kayıt sayılmaz. */
@@ -130,16 +132,17 @@ export async function noticeTerm(db: TermDb, periods: Periods, tenantId: string,
   const serviceDay = iso(legal);
   if (!TO_DEBTOR_TYPES.includes(row.tebligatType)) {
     return {
-      status: "DAY_ONLY", serviceDay, firstDay: null, lastDay: null, holidayNote: null, tebligatId: row.id,
+      status: "DAY_ONLY", serviceDay, firstDay: null, lastDay: null, objection: false, holidayNote: null, tebligatId: row.id,
       text: `Tebliğ günü ${show(serviceDay)}. Bu evrakın süresini program hesaplamaz; avukat belirlesin.`,
     };
   }
   if (limited || !periods) return review("Bu kurulumda süre hesaplanmaz.", row.id, serviceDay);
   const term = await periods.termFor(tenantId, row.caseId, legal);
   if (!term) return review(`Tebliğ günü ${show(serviceDay)}, ancak bu takip türünün süresi programda kayıtlı değil.`, row.id, serviceDay);
-  const days = `Tebliğ günü ${showDay(legal)}, ilk hesap günü ${showDay(term.firstDay)}, son gün ${showDay(term.lastDay)}.`;
+  const objection = term.objectionDays != null;
+  const days = `Tebliğ günü ${showDay(legal)}, ilk hesap günü ${showDay(term.firstDay)}, ${objection ? "itiraz için " : ""}son gün ${showDay(term.lastDay)}.`;
   return {
-    status: "OK", serviceDay, firstDay: iso(term.firstDay), lastDay: iso(term.lastDay), holidayNote: term.holidayNote, tebligatId: row.id,
+    status: "OK", serviceDay, firstDay: iso(term.firstDay), lastDay: iso(term.lastDay), objection, holidayNote: term.holidayNote, tebligatId: row.id,
     text: term.holidayNote ? `${days} ${term.holidayNote}` : days,
   };
 }

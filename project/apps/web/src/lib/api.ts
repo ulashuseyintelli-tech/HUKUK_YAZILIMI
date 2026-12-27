@@ -4407,6 +4407,8 @@ export interface ServiceTermDTO {
   serviceDay: string | null;
   firstDay: string | null;
   lastDay: string | null;
+  /** Son gün itiraz süresinin mi; ilamlı takipte itiraz değildir. */
+  objection?: boolean;
   holidayNote: string | null;
   tebligatId: string | null;
   text: string;

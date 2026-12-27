@@ -52,6 +52,13 @@ describe("borçlu kartı", () => {
     expect(box.queryByText(/Kesinleşti(?!r)|Kesinleşme:/)).toBeNull();
   });
 
+  it("itiraz süresinde son günün itiraz için olduğu yazar (T7)", async () => {
+    expect((await open({ serviceTerm: { ...TERM, objection: true } })).getByText(/İlk hesap günü 15\.12\.2026, itiraz için son gün 21\.12\.2026/)).toBeInTheDocument();
+    cleanup();
+    render(<DebtorRow debtor={debtor({ serviceTerm: { ...TERM, objection: true } }) as never} />);
+    expect(screen.getByTitle(/İtiraz için son gün: 21\.12\.2026/)).toBeInTheDocument();
+  });
+
   it("süre belirlenemiyorsa tahmini gün yerine inceleme uyarısı çıkar", async () => {
     vi.setSystemTime(new Date("2027-02-01T09:00:00.000Z"));
     const box = await open({ serviceTerm: REVIEW });

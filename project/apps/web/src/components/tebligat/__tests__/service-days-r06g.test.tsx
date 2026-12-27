@@ -146,6 +146,13 @@ describe.each(PANELS)("evrakın günleri — %s", (_label, open) => {
     ]).toEqual(["07.09.2026", "08.09.2026", "14.09.2026", "08.09.2026", "09.09.2026", "15.09.2026"]);
   });
 
+  it("itiraz süresinde son gün 'İtiraz için son gün' adıyla görünür (T7)", async () => {
+    open({ ...TK21, serviceTerm: { ...TK21["serviceTerm" as never] as object, objection: true } });
+    const box = await days();
+    expect(box.getByText("İtiraz için son gün").nextElementSibling).toHaveTextContent("15.09.2026");
+    expect(box.queryByText("Son gün")).toBeNull();
+  });
+
   it("süre belirlenemiyorsa inceleme uyarısı çıkar, son gün gösterilmez (soru 27)", async () => {
     open({ ...TK21, ilanDate: null, tebligSayilmaDate: null, serviceTerm: { status: "REVIEW", serviceDay: null, firstDay: null, lastDay: null, holidayNote: null, tebligatId: "t1", text: REVIEW_TEXT } });
     const box = await days();
