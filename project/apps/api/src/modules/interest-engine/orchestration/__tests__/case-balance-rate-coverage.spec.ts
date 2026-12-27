@@ -215,9 +215,9 @@ describe('döviz alacağında TL oranı uygulanmaz (gerçek oran sağlayıcı; b
       { currency: 'USD', result: null, skippedReason: 'INTEREST_UNRESOLVED', grossPrincipal: 0, unsimulatedPrincipal: 36_500 },
     ]);
     expect(balance.diagnostics.perCurrency).toEqual([
-      { currency: 'USD', code: 'FOREIGN_RATE_SOURCE_MISSING', message: expect.stringContaining('TL oranı dövize uygulanmaz') },
+      { currency: 'USD', code: 'RATE_CURRENCY_UNSUPPORTED', message: expect.stringContaining('TL oranı dövize uygulanmaz') },
     ]);
-    expect(balance.unsimulatedPrincipals).toMatchObject([{ claimItemId: 'A', reasonCode: 'FOREIGN_RATE_SOURCE_MISSING', accruedInterest: null }]);
+    expect(balance.unsimulatedPrincipals).toMatchObject([{ claimItemId: 'A', reasonCode: 'RATE_CURRENCY_UNSUPPORTED', accruedInterest: null }]);
     expect(display.status).toBe('UNAVAILABLE');
     expect(display.totals.totalDebtAmount).toBeNull();
   });

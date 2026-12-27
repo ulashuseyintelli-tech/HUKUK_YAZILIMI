@@ -12,7 +12,7 @@ import type { ClaimItemInput, ClaimItemProjectionSource } from '../assembler/cla
 import { classifyCurrency } from '../calc-prep/currency-grouper';
 import { INTEREST_DAY_RULE } from '../calc-prep/day-rule';
 import { InterestTypeCode, type ClaimBucket } from '../types/domain.types';
-import { resolvePrincipalFreeInterestBucket } from './principal-free-interest';
+import { finalizationDaysOf, resolvePrincipalFreeInterestBucket } from './principal-free-interest';
 
 /** Bakiyeyle birlikte dönen, kaleme ait uyarı (sade Türkçe). */
 export interface ComponentWarning {
@@ -73,7 +73,7 @@ export function buildFeeBuckets(
         interestPolicyHold: input.interestPolicyHold,
         rateSchedule: input.rateSchedule,
       },
-      { enforcementProceedingDate: ctx.filingDay, asOfDate: ctx.asOfDate, finalizationDays: ctx.finalizationDays },
+      { enforcementProceedingDate: ctx.filingDay, asOfDate: ctx.asOfDate, finalizationDays: finalizationDaysOf(input.metadata, ctx.finalizationDays) },
     );
     if ('bucket' in resolved) {
       buckets.push({ ...resolved.bucket, ...base });

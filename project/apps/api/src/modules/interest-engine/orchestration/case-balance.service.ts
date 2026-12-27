@@ -41,6 +41,7 @@ import {
   computedPrincipalFreeInterest,
   failedPrincipalFreeInterest,
   finalityRecorded,
+  finalizationDaysOf,
   resolvePrincipalFreeInterestBucket,
   type PrincipalFreeInterestItem,
   type PrincipalFreeInterestResult,
@@ -71,12 +72,13 @@ import {
   type CaseBalanceFeeProjection,
 } from './case-balance-fee-projection';
 import { fromCents, toCents } from '../allocation/minor-unit';
+import { requiresFixedRate } from '@shared/types';
 
-/** Oran satırı bulunamayan dönemin nedeni: tür bu para birimine ait değil / o dönem için satır yok. */
+/** Oran satırı bulunamayan dönemin nedeni: tür bu para birimine ait değil / dövizin yazılı kaynağı yok / o dönem için satır yok. */
 const uncoveredReason = (bucket: { interestType: InterestTypeCode; currency: string; foreignSourceMissing?: true }) =>
-  bucket.foreignSourceMissing
-    ? 'FOREIGN_RATE_SOURCE_MISSING'
-    : rateAppliesToCurrency(bucket.interestType, bucket.currency) ? 'RATE_COVERAGE_MISSING' : 'RATE_CURRENCY_UNSUPPORTED';
+  !requiresFixedRate(bucket.interestType) && !rateAppliesToCurrency(bucket.interestType, bucket.currency)
+    ? 'RATE_CURRENCY_UNSUPPORTED'
+    : bucket.foreignSourceMissing ? 'FOREIGN_RATE_SOURCE_MISSING' : 'RATE_COVERAGE_MISSING';
 
 /** Q2: compute-on-demand default options. gapPolicy=WARN_ONLY_FOR_PREVIEW → PREVIEW'de gap bloklamaz. */
 const DEFAULT_OPTIONS: CalculationOptions = {
@@ -636,7 +638,8 @@ export class CaseBalanceService {
       : [];
     const principalCarry: PrincipalCarryItem[] = [...asm.principalCarry];
     const finalPrincipals = asm.buckets.filter((bucket) => {
-      if (bucket.nonAccruing || finalityRecorded(inputById.get(bucket.id)?.interestStartDateProvenance, bucket.startDate, finalizationDays)) return true;
+      const input = inputById.get(bucket.id);
+      if (bucket.nonAccruing || finalityRecorded(input?.interestStartDateProvenance, bucket.startDate, finalizationDaysOf(input?.metadata, finalizationDays))) return true;
       principalCarry.push({ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, kind: 'UNRESOLVED', reasonCode: 'FINALITY_RECORD_MISSING' });
       warnings.push({
         claimItemId: bucket.id,
@@ -775,7 +778,7 @@ export class CaseBalanceService {
               currency: group.currency,
               code,
               message:
-                code === 'FOREIGN_RATE_SOURCE_MISSING'
+                bucket.foreignSourceMissing
                   ? `Kalem ${bucket.claimItemId}: ${bucket.currency} alacağın faiz oranı ve yazılı kaynağı kayıtlı değil; TL oranı dövize uygulanmaz. Sözleşme oranını ya da banka yazısındaki oranı kaynağıyla alacak kaleminin oran çizelgesine yazın.`
                   : code === 'RATE_CURRENCY_UNSUPPORTED'
                   ? `Kalem ${bucket.claimItemId}: ${new InterestRateUnavailableError('UNSUPPORTED_CURRENCY', bucket).message}`
@@ -812,7 +815,10 @@ export class CaseBalanceService {
         for (const warning of warnings.filter((item) => item.currency === group.currency)) {
           result.policyWarnings.push({ code: warning.code, severity: 'WARNING', message: warning.message, evidence: { claimItemId: warning.claimItemId } });
         }
-        currencyResults.push({ currency: group.currency, result, grossPrincipal, ...pendingInterestOf(group.buckets) });
+        const pending = pendingInterestOf(group.buckets);
+        // Hiçbirinin faizi başlamamışsa motorun bildirdiği tür ilk kaleminkidir; başlayacak faizin türü yazılır (farklıysa KARMA)
+        if (pending.pendingInterestType) result.interestType = pending.pendingInterestType;
+        currencyResults.push({ currency: group.currency, result, grossPrincipal, ...pending });
       } catch (e) {
         if (e instanceof InterestEngineError) {
           perCurrency.push({ currency: group.currency, code: e.code, message: e.message });
@@ -877,7 +883,7 @@ export class CaseBalanceService {
             },
             asOfDate,
             filingDay,
-            finalizationDays,
+            finalizationDaysOf(input?.metadata, finalizationDays),
             now,
             readContext,
           );

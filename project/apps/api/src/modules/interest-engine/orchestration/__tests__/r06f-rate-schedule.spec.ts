@@ -71,14 +71,14 @@ describe('döviz: TL oranı ve kaynaksız oran uygulanmaz', () => {
   const bank = [row('DOVIZ_BANKA', '2025-01-01', '2025-12-31', 3.65, 'USD')];
 
   it.each([
-    ['yasal faiz', { interestTypeCode: 'LEGAL_3095' }],
+    ['yasal faiz', { interestTypeCode: 'LEGAL_3095' }, 'RATE_CURRENCY_UNSUPPORTED'],
     ['kaynaksız sözleşme oranı', { interestTypeCode: 'CONTRACTUAL', interestRate: 10 }],
     ['tablodaki mevduat oranı (3095 m.4/a için kaynak sayılmaz)', { interestTypeCode: 'MEVDUAT_USD_KAMU' }],
     ['sözleşme türünde yalnız banka yazısı', { interestTypeCode: 'CONTRACTUAL', interestRate: 10, interestRateSchedule: bank }],
-  ])('%s: tutar yok, açık neden var', async (_name, extra) => {
+  ])('%s: tutar yok, açık neden var', async (_name, extra, code = 'FOREIGN_RATE_SOURCE_MISSING') => {
     const raw = await balance({ items: [usd(extra)], rates: [legal(36.5), rate('m', '2024-01-01', null, 5, 'MEVDUAT_USD_KAMU', 'USD')] }, '2025-01-11');
     expect(raw.currencyResults).toEqual([expect.objectContaining({ currency: 'USD', result: null, skippedReason: 'INTEREST_UNRESOLVED' })]);
-    expect(raw.diagnostics.perCurrency).toContainEqual(expect.objectContaining({ code: 'FOREIGN_RATE_SOURCE_MISSING', message: expect.stringContaining('yazılı kaynağı kayıtlı değil') }));
+    expect(raw.diagnostics.perCurrency).toContainEqual(expect.objectContaining({ code, message: expect.stringContaining('yazılı kaynağı kayıtlı değil') }));
   });
 
   it('banka yazısındaki oranla hesaplanır; yazının bittiği günden sonrası için durur', async () => {

@@ -1,5 +1,6 @@
 /** K-22 / K-23 / K-25: takip öncesi kayıtlı faiz, faiz başlangıcı ve kesinleşme şartı. 10.000 TL → günde 10 TL. */
-import { balance, day, feri, payment, principal } from './r06f-balance.fixture';
+import { buildCaseBalanceSnapshotReadiness } from '../case-balance-snapshot-readiness';
+import { balance, day, feri, payment, principal, rate } from './r06f-balance.fixture';
 
 const FILING = '2025-02-01';
 const caseRow = { caseDate: day(FILING) };
@@ -70,6 +71,13 @@ describe('K-23: takip öncesi başlangıcın dayanağı', () => {
   });
 });
 
+it('hesabı durdurmayan uyarı, durma nedenleri arasında gösterilmez', async () => {
+  const raw = await balance({ caseRow, items: [p({ interestStartDateProvenance: null })], rates: [rate('l', '2024-01-01', '2025-01-31', 36.5)] }, '2025-02-11');
+  expect(codes(raw)).toContain('PRE_FILING_START_UNCONFIRMED');
+  const blocker = buildCaseBalanceSnapshotReadiness(raw).blockers.find((item) => item.code === 'INTEREST_BASE')!;
+  expect(blocker.sourceCodes).toEqual(['INTEREST_UNRESOLVED', 'RATE_COVERAGE_MISSING']);
+});
+
 describe('K-25: kesinleşmeye bağlı başlangıç', () => {
   const finality = { interestStartDateProvenance: 'JUDGMENT_FINALIZATION_DATE' };
   const judgment = (date: string) => ({ caseJudgment: [{ finalizationDate: day(date) }] });
@@ -84,6 +92,16 @@ describe('K-25: kesinleşmeye bağlı başlangıç', () => {
   it('başlangıç günü kesinleşmişse hesaplanır', async () => {
     const raw = await balance({ caseRow, items: [p(finality)], tables: judgment('2025-01-02') }, '2025-02-11');
     expect(row(raw).result!.totalInterest).toBe(400);
+  });
+  it('kalemin kendi ilam bilgisindeki kesinleşme günü de kayıttır; o gün başlangıçtan sonraysa dosyadaki başka ilam yerine geçmez', async () => {
+    const own = (kesinlesmeTarihi: string) => p({ ...finality, metadata: { ilam: { kesinlesmeTarihi } } });
+    const ok = await balance({ caseRow, items: [own('2025-01-02')], tables: { caseJudgment: [] } }, '2025-02-11');
+    expect(row(ok).result!.totalInterest).toBe(400);
+    const late = await balance({ caseRow, items: [own('2025-01-20')], tables: judgment('2024-12-01') }, '2025-02-11');
+    expect(row(late)).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
+    const fee = feri('v1', 'ATTORNEY_FEE', 2000, { interestAccrualStatus: 'ACCRUES', interestTypeCode: 'LEGAL_3095', interestStartDate: day(FILING), ...finality, metadata: { ilam: { kesinlesmeTarihi: '2025-01-15' } } });
+    const alone = await balance({ caseRow, items: [fee], tables: { caseJudgment: [] } }, '2025-02-11');
+    expect(alone.principalFreeBasis![0].items[0].interest).toMatchObject({ status: 'COMPUTED', totalInterest: 20 });
   });
   it('fer\'ide kesinleşme kaydı yoksa yalnız fer\'i faizsiz kalır, uyarı verilir', async () => {
     const fee = feri('v1', 'ATTORNEY_FEE', 2000, { interestAccrualStatus: 'ACCRUES', interestTypeCode: 'LEGAL_3095', interestStartDate: day(FILING), ...finality });

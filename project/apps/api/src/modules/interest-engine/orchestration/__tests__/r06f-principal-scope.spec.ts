@@ -47,6 +47,11 @@ describe('K-04 faizi hesap gününden sonra başlayan alacak', () => {
     });
   });
 
+  it('faizi başlamamış kalemlerin türü farklıysa sonuç tek tür adı taşımaz', async () => {
+    const run = (code: string) => balance({ items: [principal('p1', 1000, '2025-06-01'), principal('p2', 1000, '2025-06-01', { interestTypeCode: code })] }, '2025-01-11');
+    expect((await run('COMMERCIAL_AVANS_3095_2_2')).currencyResults[0].result!.interestType).toBe('KARMA');
+    expect((await run('LEGAL_3095')).currencyResults[0].result!.interestType).toBe('LEGAL_3095');
+  });
   it('hesap günü başlayan faiz sıfır gündür', async () => {
     const result = await balance({ items: [principal('a', 1_000, '2025-01-11')] }, '2025-01-11');
     expect(result.currencyResults[0].result).toMatchObject({ totalInterest: 0, totalDue: 1_000 });

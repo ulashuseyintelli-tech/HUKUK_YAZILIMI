@@ -74,6 +74,21 @@ export function finalityRecorded(provenance: string | null | undefined, startDat
   return provenance !== 'JUDGMENT_FINALIZATION_DATE' || finalizationDays.some((day) => day <= startDate);
 }
 
+/**
+ * Kalemin kesinleşmesini gösteren günler: kalemin kendi ilam bilgisindeki kesinleşme günü yazılıysa yalnız o, yoksa dosyadaki
+ * kesinleşmiş ilam kayıtları. Yalnız denetim içindir; faiz başlangıcı bu günden türetilmez.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - CaseBalanceService.computeCaseBalance() → asıl alacak ve asıl alacaksız dosyadaki kalemler
+ * - buildFeeBuckets() → masraf / fer'i
+ * </remarks>
+ */
+export function finalizationDaysOf(metadata: Record<string, unknown> | null | undefined, caseDays: readonly string[]): readonly string[] {
+  const own = (metadata?.ilam as { kesinlesmeTarihi?: unknown } | null | undefined)?.kesinlesmeTarihi;
+  return typeof own === 'string' && /^\d{4}-\d{2}-\d{2}/.test(own) ? [own.slice(0, 10)] : caseDays;
+}
+
 const notComputed = (
   reasonCode: PrincipalFreeInterestReason,
   item: PrincipalFreeInterestItem,

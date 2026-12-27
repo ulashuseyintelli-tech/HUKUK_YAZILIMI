@@ -146,6 +146,8 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
 
   /** Kambiyo sihirbazı → Çek → Haciz gövdesi (web doCreateCase şekli; #2847 ölçümündeki seçimler). */
   const kambiyoCekBody = (f: Fixture) => ({
+    // Çek dosyasında seçilmemiş faiz türü tahmin edilmez; belge için tür açıkça seçilir
+    interestType: 'TICARI',
     fileNumber: f.fileNumber,
     type: 'CHECK',
     subType: 'FORM_10',
