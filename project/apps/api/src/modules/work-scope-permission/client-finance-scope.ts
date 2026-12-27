@@ -94,7 +94,8 @@ export async function isClientFinanceHidden(
   return (await db.client.count({
     where: {
       tenantId, id: { notIn: ids },
-      ...(ownerUnreadable ? {} : { OR: [{ cases: { some: {} } }, { caseClients: { some: {} } }, { expenseRequests: { some: {} } }, ...(limited ? [] : [{ balanceLedgerOwners: { some: {} } }])] }),
+      ...(ownerUnreadable ? {} : { OR: [{ cases: { some: {} } }, { caseClients: { some: {} } }, { expenseRequests: { some: {} } }, { clientStatements: { some: {} } },
+        ...(limited ? [] : [{ balanceLedgerOwners: { some: {} } }, { nativeStatementSets: { some: {} } }])] }),
     },
   })) > 0;
 }

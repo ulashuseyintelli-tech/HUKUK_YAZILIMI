@@ -216,6 +216,24 @@ dbDescribe('Soru 17 — müvekkil mali kaydının varlığını açan izler (ger
     }
   });
 
+  it('dosyası olmayan müvekkilin genel ekstresi: izni eksik kişi büro düzeyi yanıtlarda tam izinli sayılmaz', async () => {
+    const third = (await db.client.create({ data: { tenantId: w.tenantId, type: 'INDIVIDUAL', firstName: 'Sentetik', lastName: 'Ucuncu', displayName: 'Sentetik Ucuncu' } })).id;
+    await w.allow(w.admin, w.a);
+    await w.allow(w.admin, w.b);
+    const read = async () => (await w.get(w.admin, '/audit/logs?entityType=ClientStatement&limit=200')).body.total;
+    const before = await read();
+    const statement = (await db.clientStatement.create({ data: { tenantId: w.tenantId, clientId: third, periodStart: new Date('2026-11-01'), periodEnd: new Date('2026-11-30'), openingBalance: 0, closingBalance: 5, generatedById: w.second.userId } })).id;
+    try {
+      await db.auditLog.create({ data: { tenantId: w.tenantId, action: 'CLIENT_STATEMENT_GENERATED', entityType: 'ClientStatement', entityId: statement } });
+      expect(await read()).toBe(before);
+      await w.allow(w.admin, third);
+      expect(await read()).toBe(before + 1);
+    } finally {
+      await db.clientStatement.delete({ where: { id: statement } });
+      await db.client.delete({ where: { id: third } });
+    }
+  });
+
   it('denetim listesi: ekstre üretiminin kapattığı atlama izi mali satırdır; statü reddi müvekkil mali kaydı hakkında bilgi vermez', async () => {
     const task = (await db.task.create({ data: { tenantId: w.tenantId, clientId: w.b, title: 'Sentetik iz' } as never })).id;
     await db.auditLog.createMany({ data: [
