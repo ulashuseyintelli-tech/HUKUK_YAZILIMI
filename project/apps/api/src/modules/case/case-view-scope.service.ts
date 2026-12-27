@@ -2,6 +2,7 @@ import { ForbiddenException, Injectable, NotFoundException, Optional } from "@ne
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
 import { EXPENSE_VIEW_SCOPE_UNRESOLVED, expenseFlagScopeWhere, isExpenseReadScoped, resolveExpenseViewWhere } from "../expense-request/expense-view-scope";
+import { assertClientFinanceVisible } from "../work-scope-permission/client-finance-scope";
 import { WorkScopePermissionService } from "../work-scope-permission/work-scope-permission.service";
 import { CASE_VIEW_ALL_KEY, caseViewWhereFor, isCaseViewScopeEnabled } from "./case-view-scope";
 
@@ -175,6 +176,11 @@ export class CaseViewScopeService {
     const distinct = [...new Set(caseIds as string[])];
     const visible = await this.prisma.case.count({ where: { id: { in: distinct }, tenantId, ...(scope ? { AND: [scope] } : {}) } });
     return visible === distinct.length;
+  }
+
+  /** Soru 17 (B): büronun bütün müvekkillerinin mali izni yoksa 403. Caller: CaseObjectViewScopeGuard (mali uçta bulunamayan kayıt). */
+  assertOfficeFinanceVisible(tenantId: string, actorUserId: string | null | undefined): Promise<void> {
+    return assertClientFinanceVisible(this.prisma, tenantId, actorUserId, { office: true });
   }
 
   private async offsetCaseIds(tenantId: string, id: string): Promise<Array<string | null>> {

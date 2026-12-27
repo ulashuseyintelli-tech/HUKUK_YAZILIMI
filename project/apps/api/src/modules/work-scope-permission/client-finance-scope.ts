@@ -13,6 +13,8 @@ import { limited } from '../../common/f03-boundary';
  * - Müvekkil portalı ve zamanlanmış işler bu dosyayı çağırmaz: portal kişisi büro kullanıcısı değildir, sistem işinin görüntüleyeni yoktur.
  */
 export const CLIENT_FINANCE_KEY_PREFIX = 'office.client_finance.view:';
+/** `ClientFinanceScoped` dekoratörünün uca yazdığı işaret; kapsam kapısı da okur. */
+export const CLIENT_FINANCE_SCOPE_META = 'r06c:clientFinanceScope';
 export const CLIENT_FINANCE_TEST_SWITCH = 'OFFICE_CLIENT_FINANCE_SCOPE';
 
 type Db = Prisma.TransactionClient;

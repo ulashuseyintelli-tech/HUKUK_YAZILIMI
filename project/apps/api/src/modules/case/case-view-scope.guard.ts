@@ -1,5 +1,6 @@
 import { applyDecorators, CanActivate, ExecutionContext, ForbiddenException, Injectable, NotFoundException, Optional, SetMetadata, UseGuards } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
+import { CLIENT_FINANCE_SCOPE_META } from "../work-scope-permission/client-finance-scope";
 import { isCaseViewScopeEnabled } from "./case-view-scope";
 import { CaseScopedObjectKind, CaseViewScopeService } from "./case-view-scope.service";
 
@@ -116,6 +117,8 @@ export class CaseObjectViewScopeGuard implements CanActivate {
     }
     const req = context.switchToHttp().getRequest();
     if (!(await this.scope.isCaseObjectVisible(req.user?.tenantId, req.user?.id, meta.kind, req.params?.[meta.param]))) {
+      // Soru 17 (B): mali uçta 404 yalnız büronun bütün müvekkillerine izinli kişiye verilir; ötekinde olmayan kayıt izinsiz kayıttan ayrılmaz.
+      if (this.reflector?.get(CLIENT_FINANCE_SCOPE_META, context.getHandler())) await this.scope.assertOfficeFinanceVisible(req.user?.tenantId, req.user?.id);
       throw new NotFoundException(CASE_OBJECT_NOT_FOUND[meta.kind]);
     }
     return true;

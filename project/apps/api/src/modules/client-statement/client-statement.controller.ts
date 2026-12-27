@@ -64,7 +64,11 @@ export class ClientStatementController {
   private async assertStatementVisible(req: AuthRequest, record: { caseId: string | null; clientId: string }): Promise<void> {
     const viewScope = requireCaseViewScope(this.caseViewScope);
     if (viewScope && record.caseId) {
-      if (!(await viewScope.isCaseVisible(req.user.tenantId, req.user.id, record.caseId))) throw new NotFoundException('Ekstre bulunamadı');
+      if (!(await viewScope.isCaseVisible(req.user.tenantId, req.user.id, record.caseId))) {
+        // Soru 17 (B): uç kapısı olmayan ekstreye izni eksik kişide 403 verir; kapsam dışı ekstre de aynı yanıtı alır.
+        await viewScope.assertOfficeFinanceVisible(req.user.tenantId, req.user.id);
+        throw new NotFoundException('Ekstre bulunamadı');
+      }
     } else if (viewScope) {
       await viewScope.assertAllClientCasesVisible(req.user.tenantId, req.user.id, record.clientId);
     }

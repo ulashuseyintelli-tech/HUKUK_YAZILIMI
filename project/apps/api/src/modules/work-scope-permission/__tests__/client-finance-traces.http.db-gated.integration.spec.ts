@@ -169,6 +169,53 @@ dbDescribe('Soru 17 — müvekkil mali kaydının varlığını açan izler (ger
     for (const [, path, body] of targets) expect([path(':id'), (await go(w.partner, path(MISSING), body)).status]).toEqual([path(':id'), 404]);
   });
 
+  it('Y4 — dosya görünüm kapsamı açıkken: izinsiz kayıt, kapsam dışı dosyanın kaydı ve olmayan kayıt aynı yanıtı alır', async () => {
+    const common = { tenantId: w.tenantId, periodStart: new Date('2026-11-01'), periodEnd: new Date('2026-11-30'), openingBalance: 0, closingBalance: 5, generatedById: w.second.userId };
+    // Ekibinde kimse olmayan A dosyası: mali izin var, dosya kapsamı yok.
+    const far = (await db.case.create({ data: { tenantId: w.tenantId, fileNumber: `KU-${w.suffix}`, type: 'GENERAL_EXECUTION', clientId: w.a, createdById: w.second.userId } as never })).id;
+    await db.caseClient.create({ data: { caseId: far, clientId: w.a, role: 'ALACAKLI' } });
+    const farStatement = (await db.clientStatement.create({ data: { ...common, caseId: far, clientId: w.a } })).id;
+    const farBlock = (await db.expenseBlockReason.create({ data: { tenantId: w.tenantId, caseId: far, blockedActionCode: 'BANK_QUERY', reasonCode: 'PAYMENT_NOT_RECEIVED', createdById: w.second.userId } })).id;
+    const farJournal = (await db.accountingJournalEntry.create({ data: {
+      tenantId: w.tenantId, caseId: far, entryType: 'CLIENT_PAYOUT_RECORDED', sourceType: 'CLIENT_PAYOUT', sourceId: far, sourceAction: 'RECORD', idempotencyKey: `j-uzak-${w.suffix}`, postedById: w.second.userId,
+      lines: { create: [1, 2].map((lineNo) => ({ tenantId: w.tenantId, lineNo, accountCode: lineNo === 1 ? 'CLIENT_PAYABLE' as const : 'CASH_CLEARING' as const, direction: lineNo === 1 ? 'DEBIT' as const : 'CREDIT' as const, amount: 5, caseId: far, clientId: w.a })) },
+    } })).id;
+    const targets: Array<[string[], (value: string) => string, object | null]> = [
+      [[id('journal-CLIENT_PAYOUT_RECORDED:KB'), farJournal], (value) => `/accounting-journal/entries/${value}/reverse`, { reason: 'Sentetik ters kayıt gerekçesi' }],
+      [[id('statement:KB'), farStatement], (value) => `/client-statements/${value}`, null],
+      [[id('statement:KB'), farStatement], (value) => `/client-statements/${value}/void`, { note: 'Sentetik' }],
+      [[id('block:KB'), farBlock], (value) => `/expense-block-reasons/${value}/resolve`, {}],
+      [[id('block:KB'), farBlock], (value) => `/expense-block-reasons/${value}/cancel`, {}],
+      [[id('offset:KB')], (value) => `/client-offsets/${value}/detail`, null],
+      [[id('manualReversal:KB')], (value) => `/client-payout-manual-reversals/${value}`, null],
+      [[id('disposition:KB')], (value) => `/collection-dispositions/${value}/recommend`, {}],
+      [[id('fee:KB')], (value) => `/case-fee-agreements/${value}`, null],
+    ];
+    const go = async (path: string, body: object | null) => { const res = await (body ? w.post(w.partner, path, body) : w.get(w.partner, path)); return [res.status, res.body]; };
+    process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED = 'true';
+    try {
+      await w.allow(w.partner, w.a);
+      const differs: string[] = [];
+      for (const [records, path, body] of targets) {
+        const missing = await go(path(MISSING), body);
+        for (const record of records) {
+          const seen = await go(path(record), body);
+          if (JSON.stringify(seen) !== JSON.stringify(missing) || seen[0] !== 403) differs.push(`${path(':id')} ${record === records[0] ? 'B' : 'kapsam dışı'} ${JSON.stringify(seen).slice(0, 60)} | yok ${JSON.stringify(missing).slice(0, 60)}`);
+        }
+      }
+      expect(differs).toEqual([]);
+      await w.allow(w.partner, w.b);
+      // Bütün müvekkillere izinli kişide kapsam dışı kayıt ile olmayan kayıt aynı 404'tür.
+      for (const [[, record], path, body] of targets) {
+        const missing = await go(path(MISSING), body);
+        expect([path(':id'), missing[0]]).toEqual([path(':id'), 404]);
+        if (record) expect(await go(path(record), body)).toEqual(missing);
+      }
+    } finally {
+      delete process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED;
+    }
+  });
+
   it('denetim listesi: ekstre üretiminin kapattığı atlama izi mali satırdır; statü reddi müvekkil mali kaydı hakkında bilgi vermez', async () => {
     const task = (await db.task.create({ data: { tenantId: w.tenantId, clientId: w.b, title: 'Sentetik iz' } as never })).id;
     await db.auditLog.createMany({ data: [

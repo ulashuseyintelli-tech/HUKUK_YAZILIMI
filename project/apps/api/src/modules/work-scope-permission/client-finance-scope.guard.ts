@@ -3,7 +3,7 @@ import { Reflector } from '@nestjs/core';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { journalFinanceSubject } from '../accounting-journal/accounting-journal-case-scope';
-import { assertClientFinanceVisible, CLIENT_FINANCE_SCOPE_DENIED, type FinanceSubject, isClientFinanceScopeEnabled } from './client-finance-scope';
+import { assertClientFinanceVisible, CLIENT_FINANCE_SCOPE_DENIED, CLIENT_FINANCE_SCOPE_META, type FinanceSubject, isClientFinanceScopeEnabled } from './client-finance-scope';
 
 type Db = Prisma.TransactionClient;
 type Resolver = (db: Db, tenantId: string, id: string) => Promise<FinanceSubject | null>;
@@ -50,7 +50,6 @@ export const CLIENT_FINANCE_SUBJECTS = {
 } satisfies Record<string, Resolver>;
 export type ClientFinanceSubjectKind = keyof typeof CLIENT_FINANCE_SUBJECTS;
 
-export const CLIENT_FINANCE_SCOPE_META = 'r06c:clientFinanceScope';
 type Meta = { kind: ClientFinanceSubjectKind; param: string; from: 'params' | 'query' | 'body' };
 
 /**
@@ -58,6 +57,7 @@ type Meta = { kind: ClientFinanceSubjectKind; param: string; from: 'params' | 'q
  * yazılır: önce kapsam (kapsam dışı dosya kendi 404'ünü alır), sonra mali izin. Kayıttan çözülen türde bulunamayan kayıt ile izinsiz
  * kayıt AYNI 403'ü alır; dosya ve müvekkil kimliği kişinin zaten gördüğü kayıtlardır. Büronun bütün müvekkillerine izinli kişiden
  * gizlenecek kayıt yoktur: bulunamayan kayıtta ona "izniniz yok" denmez, uç kendi 404'ünü verir (kapsam dışı kayıtla aynı yanıt).
+ * Kendi kimliğiyle açılan kayıtta kapsam kapısı (`CaseObjectViewScopeGuard`) aynı ayrımı 404'ten önce sorar.
  */
 @Injectable()
 export class ClientFinanceScopeGuard implements CanActivate {
