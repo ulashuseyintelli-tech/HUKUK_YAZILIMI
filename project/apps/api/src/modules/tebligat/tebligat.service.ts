@@ -59,6 +59,10 @@ import {
   TebligatSummary,
 } from "./dto/tebligat.dto";
 
+/** Kayıtlı muhtar / yapıştırma günü bu rejimin sonucunda da geçerli mi: önceki sonuç aynı rejimde ya da (TK 20 dışında) incelemede bekliyorsa. */
+const carriesDays = (row: { status: string; tk21Type?: string | null }, regime: Tk21Type | undefined): boolean =>
+  !!regime && row.status === "MUHTARLIGA_BIRAKILDI" && (row.tk21Type ? row.tk21Type === regime : regime !== Tk21Type.TK_20);
+
 const REGIME_LABEL: Record<Tk21Type, string> = { TK_20: "TK 20", TK_21_1: "TK 21/1", TK_21_2: "TK 21/2" };
 
 // PR-D5-b-1: TebligatStatus → CaseDebtor ServiceStatus eşleme (O-b). Tebligat=entegrasyon/evrak,
@@ -677,6 +681,10 @@ export class TebligatService {
       substituteRecipientBasis,
       serviceOccurredOnOverride,
     } = action;
+    // Önceki girişin muhtar ve yapıştırma günü yalnız aynı rejimin sonucunda kalır; başka rejimin günü yeni sonuca geçmez (soru 57).
+    const staleDays = carriesDays(stored, tk21Type) ? {} : { ...(stored.muhtarlikDate && { muhtarlikDate: null }), ...(stored.ilanDate && { ilanDate: null }) };
+    Object.assign(tebligat, staleDays);
+    Object.assign(updateData, staleDays);
 
     // Özel hukuk tüzel kişisinde MERNİS / TK 21/2 yolu önerilmez; satır, yolu avukatın belirleyeceği işler arasında bekler (soru 25/B).
     const company = action.nextAction === TebligatNextAction.MERNIS_TEBLIGAT && (await isCompanyTebligat(this.prisma, tenantId, tebligat));
@@ -1425,7 +1433,10 @@ export class TebligatService {
     // bulgu final raporda ayrıca owner'a bildirilir.
     // TK 21/1 ve 21/2'nin günü ihbarnamenin kapıya yapıştırıldığı gündür (soru 57). Girilmemişse muhtara bırakma günü, posta sonucu günü ya da
     // bugün onun yerine yazılmaz, sonuç incelemeye düşer (recordPttResult). Önceki girişte yazılmış olabilir.
-    const noticeDate = ilanDate ?? tebligat.ilanDate;
+    const servedOn = (regime: Tk21Type) => {
+      const day = ilanDate ?? (carriesDays(tebligat, regime) ? tebligat.ilanDate : null);
+      return day ? new Date(day) : undefined;
+    };
 
     // İmtina durumu (21/1)
     if (pttResult === TebligatPttResult.IMTINA) {
@@ -1435,7 +1446,7 @@ export class TebligatService {
           status: TebligatStatus.MUHTARLIGA_BIRAKILDI,
           nextAction: TebligatNextAction.TEBLIG_TAMAMLANDI,
           tk21Type: Tk21Type.TK_21_1,
-          tebligSayilmaDate: noticeDate ? new Date(noticeDate) : undefined,
+          tebligSayilmaDate: servedOn(Tk21Type.TK_21_1),
           serviceRegimeCode: ServiceOccurrenceRegimeCode.TK_21_1,
         };
       }
@@ -1451,7 +1462,7 @@ export class TebligatService {
           status: TebligatStatus.MUHTARLIGA_BIRAKILDI,
           nextAction: TebligatNextAction.BEKLE,
           tk21Type: Tk21Type.TK_21_2,
-          tebligSayilmaDate: noticeDate ? new Date(noticeDate) : undefined,
+          tebligSayilmaDate: servedOn(Tk21Type.TK_21_2),
           serviceRegimeCode: ServiceOccurrenceRegimeCode.TK_21_2,
         };
       }
@@ -1461,7 +1472,7 @@ export class TebligatService {
         status: TebligatStatus.MUHTARLIGA_BIRAKILDI,
         nextAction: TebligatNextAction.TEBLIG_TAMAMLANDI,
         tk21Type: Tk21Type.TK_21_1,
-        tebligSayilmaDate: noticeDate ? new Date(noticeDate) : undefined,
+        tebligSayilmaDate: servedOn(Tk21Type.TK_21_1),
         serviceRegimeCode: ServiceOccurrenceRegimeCode.TK_21_1,
       };
     }

@@ -125,6 +125,12 @@ export function postalDaysBody(pttResult: string, addressType: string, days: Pos
   return { ...empty, muhtarlikDate: days.muhtarlikDate || undefined, ...(days.noticeSameDay ? { noticeSameDay: true } : { ilanDate: days.ilanDate || undefined }) };
 }
 
+/** Boş bırakılınca kalacak yapıştırma günü: yalnız önceki sonuç aynı rejimdeyse (ya da incelemedeyse). Başka rejimin günü kalmaz, yeniden sorulur. */
+export const keptNoticeDay = (notice: Pick<NoticeRow, "status" | "tk21Type" | "ilanDate">, pttResult: string, addressType: string) => {
+  const regime = pttResult === "MUHTARLIGA_BIRAKILDI" && addressType === "MERNIS" ? "TK_21_2" : "TK_21_1";
+  return notice.status === "MUHTARLIGA_BIRAKILDI" && (!notice.tk21Type || notice.tk21Type === regime) ? notice.ilanDate : null;
+};
+
 export function PostalDayFields({ pttResult, addressType, storedNoticeDay, value, onChange }: {
   pttResult: string;
   addressType: string;

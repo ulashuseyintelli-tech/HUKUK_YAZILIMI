@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { api } from "@/lib/api";
 import { TebligatPanel as CaseTebligatPanel } from "@/components/case/TebligatPanel";
+import { keptNoticeDay } from "../service-days";
 import { TebligatPanel } from "../TebligatPanel";
 
 /**
@@ -71,6 +72,16 @@ describe.each(PANELS)("posta sonucu formu — %s (soru 57)", (_label, open) => {
     submit();
     expect(await body(save)).toMatchObject({ muhtarlikDate: "2026-09-07", ilanDate: "2026-09-08", pttResultDate: "2026-09-14", noticeSameDay: undefined });
     expect(save.mock.calls[0][1]).not.toHaveProperty("tk21Type");
+  });
+
+  it("önceki girişin yapıştırma günü yalnız aynı rejimde kalır; iadeden sonra gün boşsa sürenin başlamayacağı yazar (T2)", async () => {
+    const before = { ilanDate: day("2026-09-08"), pttResult: "TASINMIS" };
+    await start("MUHTARLIGA_BIRAKILDI", { ...before, tk21Type: null });
+    expect(screen.queryByText(/kayıtlı yapıştırma günü/)).toBeNull();
+    expect(screen.getByText(/Kapıya yapıştırma günü boş: süre başlamaz/)).toBeInTheDocument();
+    expect(keptNoticeDay({ status: "MUHTARLIGA_BIRAKILDI", tk21Type: null, ilanDate: "2026-09-08" }, "MUHTARLIGA_BIRAKILDI", "MERNIS")).toBe("2026-09-08");
+    expect(keptNoticeDay({ status: "MUHTARLIGA_BIRAKILDI", tk21Type: "TK_21_1", ilanDate: "2026-09-08" }, "IMTINA", "BILINEN")).toBe("2026-09-08");
+    for (const tk21Type of ["TK_20", "TK_21_2"]) expect(keptNoticeDay({ status: "MUHTARLIGA_BIRAKILDI", tk21Type, ilanDate: "2026-09-08" }, "IMTINA", "BILINEN")).toBeNull();
   });
 
   it("aynı gün yalnız kullanıcının işaretiyle doldurulur", async () => {

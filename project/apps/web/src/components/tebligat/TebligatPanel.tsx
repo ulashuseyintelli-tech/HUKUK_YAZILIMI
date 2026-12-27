@@ -11,7 +11,7 @@ import { toActionErrorMessage } from "@/lib/action-error";
 import { TK21_2_REVIEW_TEXT } from "@/components/debtor/address-source";
 import { asksAddressReason, ForeignAddressReasonFields } from "@/components/debtor/ForeignAddressReason";
 import { CaseDebtorSelect, debtorToSend } from "./CaseDebtorSelect";
-import { CorrectServiceDate, EMPTY_POSTAL_DAYS, entersOwnDay, needsResultDay, NoticeDays, type NoticeRow, PostalDayFields, postalDaysBody } from "./service-days";
+import { CorrectServiceDate, EMPTY_POSTAL_DAYS, entersOwnDay, keptNoticeDay, needsResultDay, NoticeDays, type NoticeRow, PostalDayFields, postalDaysBody } from "./service-days";
 import { isElectronicChannel, RecipientDecisionFields, RecipientReviewModal, useRecipientOptions, type RecipientChoice, type RecipientDecision } from "./RecipientDecision";
 
 // Tebligat Türleri
@@ -1061,7 +1061,7 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
             />
           </div>
 
-          <PostalDayFields pttResult={formData.pttResult} addressType={tebligat.addressType} storedNoticeDay={tebligat.ilanDate} value={days} onChange={setDays} />
+          <PostalDayFields pttResult={formData.pttResult} addressType={tebligat.addressType} storedNoticeDay={keptNoticeDay(tebligat, formData.pttResult, tebligat.addressType)} value={days} onChange={setDays} />
 
           {/* Açıklama */}
           <div>

@@ -135,4 +135,32 @@ describeDb("R06g — çelişkili ya da dayanağı belirsiz evrakta kesin son gü
       await expectReview(t, id, /gönderim günü 20\.09\.2026/);
     });
   });
+
+  describe("önceki girişin yapıştırma günü başka rejimin sonucuna geçmez", () => {
+    const again = { pttResult: "MUHTARLIGA_BIRAKILDI", muhtarlikDate: "2026-09-10", pttResultDate: "2026-09-14", pttResultNote: "Mazbata yeniden okundu" };
+    it.each<[string, object]>([
+      ["iadeden sonra", { pttResult: "TASINMIS", pttResultDate: "2026-09-05", pttResultNote: "Yanlış okundu" }],
+      ["TK 20'den sonra", { pttResult: "MUHTARLIGA_BIRAKILDI", tk21Type: "TK_20", tk20CompletionMode: "NOTICE_POSTED", tk20CompletionDate: "2026-09-02", pttResultNote: "TK 20 imiş" }],
+    ])("%s yeniden sorulur; eski gün evrakta kalmaz, geçmişte kalır", async (_ad, between) => {
+      const t = await world();
+      const id = await t.send();
+      await t.result(id, { ...LEFT, muhtarlikDate: "2026-09-01", ilanDate: "2026-09-01", pttResultDate: "2026-09-02" });
+      expect((await t.result(id, between)).status).toBe(201);
+      const { status, body } = await t.result(id, again);
+      expect([status, body.reviewRequired]).toEqual([201, true]);
+      expect(body.message).toContain("yapıştırıldığı gün girilmemiş");
+      const row = await t.row(id);
+      expect([row.ilanDate, row.tebligSayilmaDate, row.tk21Type]).toEqual([null, null, null]);
+      expect(JSON.stringify((await t.listed(id)).serviceDateCorrections)).toContain('"yapistirma":"2026-09-01"');
+      expect(await t.deadline(id)).toBeNull();
+    });
+
+    it("aynı rejimde boş bırakılan gün kalır", async () => {
+      const t = await world();
+      const id = await t.send();
+      await t.result(id, LEFT);
+      expect((await t.result(id, { ...LEFT, ilanDate: undefined })).status).toBe(201);
+      expect(isoDay((await t.row(id)).ilanDate)).toBe("2026-09-08");
+    });
+  });
 });
