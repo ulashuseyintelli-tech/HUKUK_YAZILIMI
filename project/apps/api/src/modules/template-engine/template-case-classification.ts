@@ -358,6 +358,8 @@ export function isTemplateEligibleClaimItem(item: { status?: string | null; isVi
 /** Kalem kaydı olan ama hepsi elenen dosyada UYAP çıktısı kalemsiz ya da eski tutarla üretilmez. */
 export const NO_ACTIVE_CLAIM_CODE = 'UYAP_ETKIN_ALACAK_YOK';
 export const NO_ACTIVE_CLAIM_MESSAGE = 'Dosyada etkin alacak kalemi yok (kalemlerin hepsi iptal edilmiş, feragat edilmiş ya da sanal); UYAP dosyası oluşturulmadı.';
+/** Aynı neden (aynı kod), takip talebi / ödeme emri / icra emri için. */
+export const NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE = 'Dosyada belgeye girecek etkin alacak kalemi yok (kalemlerin hepsi iptal edilmiş, feragat edilmiş ya da sanal); belge oluşturulmadı.';
 
 const CLAIM_ITEM_TYPE_LABELS: Readonly<Record<string, string>> = Object.freeze({
   PRINCIPAL: 'Asıl Alacak',

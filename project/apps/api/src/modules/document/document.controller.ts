@@ -7,6 +7,7 @@ import {
   Body,
   Res,
   UseGuards,
+  UseInterceptors,
   Header,
   Query,
 } from "@nestjs/common";
@@ -16,6 +17,7 @@ import { DocumentTemplateService, isCaseProceedingTemplate } from "./document-te
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
+import { PathWarningInterceptor } from "../template-engine/path-warning.interceptor";
 import { CaseViewScopeGuard } from "../case/case-view-scope.guard";
 
 @Controller("documents")
@@ -39,6 +41,7 @@ export class DocumentController {
   /// - DocumentController.getPaymentOrder() → GET /documents/case/:caseId/payment-order (ödeme emri PDF üretimi)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get("case/:caseId/payment-order")
   @Header("Content-Type", "application/pdf")
   async getPaymentOrder(
@@ -114,6 +117,7 @@ export class DocumentController {
   /// - DocumentController.getUyapXml() → GET /documents/case/:caseId/uyap-xml (UYAP XML üretimi)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get("case/:caseId/uyap-xml")
   @Header("Content-Type", "application/xml")
   async getUyapXml(
@@ -211,8 +215,10 @@ export class DocumentController {
     );
     const template =
       await this.documentTemplateService.findByCode(templateCode);
+    const pathWarning = await this.documentTemplateService.findPathWarning(caseId, tenantId, template);
 
     return {
+      ...(pathWarning ? { pathWarnings: [pathWarning] } : {}),
       templateCode,
       templateName: template.name,
       title: template.title,
@@ -349,6 +355,7 @@ export class DocumentController {
       externalCaseNo: string;
       counterpartyName: string;
       claimAmount: number;
+      claimCurrency?: string;
     },
     @CurrentUser("tenantId") tenantId: string,
     @Res() res: Response

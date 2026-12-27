@@ -30,6 +30,9 @@ describe('faiz oranı kapısı', () => {
     ['kira alacağı belirlenmemiş', [{ type: 'KIRA_ALACAGI', interestAccrualStatus: 'UNKNOWN' }], true],
     ['masraf faiz işler', [{ type: 'EXPENSE', interestAccrualStatus: 'ACCRUES' }], true],
     ['masraf belirlenmemiş', [{ type: 'EXPENSE', interestAccrualStatus: 'UNKNOWN' }], false],
+    ['yan alacak belirlenmemiş, faiz türü seçili', [{ type: 'ATTORNEY_FEE', interestAccrualStatus: 'UNKNOWN', interestType: 'YASAL' }], true],
+    ['yan alacakta yalnız ayrıntılı tür', [{ type: 'PENALTY', interestAccrualStatus: 'UNKNOWN', interestType: null, interestTypeCode: 'CONTRACTUAL' }], true],
+    ['faiz işlemez kaydı türden üstün', [{ type: 'PENALTY', interestAccrualStatus: 'NO_INTEREST', interestType: 'YASAL' }], false],
   ])('faiz isteği: %s', (_ad, items, beklenen) => expect(isInterestDemanded(items)).toBe(beklenen));
 
   it('oran basan biçimler', () => {

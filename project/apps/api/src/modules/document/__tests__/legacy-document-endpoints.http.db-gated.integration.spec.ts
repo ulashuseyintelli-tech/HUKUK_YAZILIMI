@@ -1,0 +1,283 @@
+jest.mock('pdf-poppler', () => ({
+  convert: async () => {
+    throw new Error('pdf-poppler is stubbed in unit tests');
+  },
+}));
+
+import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { AuthGuard } from '@nestjs/passport';
+import { Test } from '@nestjs/testing';
+import { PrismaClient } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import * as request from 'supertest';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { StorageModule } from '../../../common/storage/storage.module';
+import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { CaseModule } from '../../case/case.module';
+import { DocumentModule } from '../document.module';
+import { ErrorLogModule } from '../../error-log/error-log.module';
+import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
+import { PdfModule } from '../../pdf/pdf.module';
+import { UyapExportModule } from '../../uyap-export/uyap-export.module';
+import { UyapModule } from '../../uyap/uyap.module';
+import { TemplateEngineModule } from '../../template-engine/template-engine.module';
+
+/**
+ * Eski belge uçları (/documents): doğrulanmamış oranla faiz hesaplanmaz (soru 6-A, owner kararı 27.12.2026), tutar kalemden ve
+ * dosyanın para birimiyle basılır, adsız ihbarname ve alacaksız ödeme emri çıkmaz, takip yolu uyarısı döner. GERÇEK HTTP +
+ * disposable PostgreSQL. Bütün değerler sentetiktir.
+ */
+const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !TEST_DB_URL) {
+  throw new Error('LEGACY-DOCUMENT DB gate blocked: CI requires an approved TEST_DATABASE_URL.');
+}
+const describeWithDisposableDb = TEST_DB_URL ? describe : describe.skip;
+const PRODUCTION_VALIDATION_OPTIONS = { whitelist: true, forbidNonWhitelisted: true, transform: true } as const;
+
+class DbUserIdentityGuard implements CanActivate {
+  constructor(private readonly db: () => PrismaClient) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const req = context.switchToHttp().getRequest();
+    const user = await this.db().user.findUnique({ where: { id: String(req.headers['x-test-user-id']) }, include: { tenant: true } });
+    if (!user || !user.isActive) throw new UnauthorizedException();
+    req.user = user;
+    return true;
+  }
+}
+
+
+type Path = [name: string, method: 'GET' | 'POST', path: string];
+const KOD = 'FAIZ_ORANI_DOGRULANMADI';
+
+describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', () => {
+  jest.setTimeout(300_000);
+
+  let prisma: PrismaClient;
+  let app: INestApplication;
+  let tenantId: string;
+  let adminId: string;
+  let clientId: string;
+  let debtorId: string;
+  let sequence = 0;
+  const suffix = randomUUID().slice(0, 8);
+
+  beforeAll(async () => {
+    prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
+    await prisma.$connect();
+    const identity = new DbUserIdentityGuard(() => prisma);
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }),
+        StorageModule,
+        ErrorLogModule,
+        MetricsRegistryModule,
+        CaseModule,
+        TemplateEngineModule,
+        PdfModule,
+        UyapExportModule,
+        UyapModule,
+        DocumentModule,
+      ],
+    })
+      .overrideGuard(JwtAuthGuard)
+      .useValue(identity)
+      .overrideGuard(AuthGuard('jwt'))
+      .useValue(identity)
+      .compile();
+    app = moduleRef.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe(PRODUCTION_VALIDATION_OPTIONS));
+    await app.init();
+
+    tenantId = `test-ci-eskibelge-${suffix}`;
+    await prisma.tenant.create({ data: { id: tenantId, name: 'CI ESKI BELGE', slug: tenantId } });
+    adminId = (
+      await prisma.user.create({ data: { tenantId, email: `eskibelge-${suffix}@example.test`, name: 'Sentetik', surname: 'Yönetici', role: 'ADMIN' } })
+    ).id;
+    clientId = (
+      await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890' } as never })
+    ).id;
+    debtorId = (await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik Borçlu Ltd.' } as never })).id;
+    await prisma.debtorAddress.create({ data: { debtorId, street: 'Sentetik Sokak No:1', city: 'İstanbul', fullText: 'Sentetik Sokak No:1 İstanbul' } });
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    await prisma.documentTemplate.deleteMany({ where: { code: { endsWith: suffix } } }).catch(() => undefined);
+    await prisma.auditLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
+    await prisma.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
+    await prisma.$disconnect();
+  });
+
+  const get = (path: string) => request(app.getHttpServer()).get(path).set('x-test-user-id', adminId);
+  const post = (path: string, body: object = {}) => request(app.getHttpServer()).post(path).set('x-test-user-id', adminId).send(body);
+  const call = ([, method, path]: Path) => (method === 'GET' ? get(path) : post(path)).responseType('blob');
+  const json = (res: { body: unknown }): Record<string, any> =>
+    Buffer.isBuffer(res.body) ? JSON.parse((res.body as Buffer).toString('utf8')) : (res.body as Record<string, any>);
+
+  const FAIZLI = { interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestRate: 24, interestStartDate: new Date('2026-02-01') };
+  const BELIRSIZ = { interestAccrualStatus: 'UNKNOWN' };
+  const FAIZSIZ = { interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Sentetik gerekçe' };
+
+  async function seedCase(data: Record<string, unknown>, items: Array<Record<string, unknown>>, extra: { instrument?: string } = {}): Promise<string> {
+    const { id: caseId } = await prisma.case.create({
+      data: {
+        tenantId, fileNumber: `ESB-${suffix}-${++sequence}`, type: 'GENERAL_EXECUTION', proceedingType: 'GENERAL_EXECUTION', currency: 'TRY', clientId,
+        startDate: new Date('2026-02-01'), caseDate: new Date('2026-02-01'), interestType: 'YASAL', ...data,
+      } as never,
+    });
+    await prisma.caseClient.create({ data: { caseId, clientId } });
+    await prisma.caseDebtor.create({ data: { caseId, debtorId } });
+    for (const item of items) {
+      await prisma.claimItem.create({
+        data: {
+          tenantId, caseId, itemType: 'PRINCIPAL', originalAmount: 1000, demandedAmount: 1000, amount: 1000, currency: 'TRY',
+          description: 'Sentetik asıl alacak', status: 'ACTIVE', ...item,
+        } as never,
+      });
+      if (!item.itemType) {
+        const faizli = item.interestAccrualStatus === 'ACCRUES';
+        await prisma.due.create({
+          data: {
+            caseId, type: 'PRINCIPAL', amount: 1000, currency: 'TRY', description: 'Sentetik asıl alacak', dueDate: new Date('2026-02-01'),
+            interestType: faizli ? 'YASAL' : null, interestRate: faizli ? 24 : null, interestStartDate: faizli ? new Date('2026-02-01') : null,
+          } as never,
+        });
+      }
+    }
+    if (extra.instrument) await prisma.caseInstrument.create({ data: { tenantId, caseId, instrumentType: extra.instrument, serialNo: 'SNT-1', issueDate: new Date('2026-01-05'), amount: 1000, currency: 'TRY' } as never });
+    return caseId;
+  }
+
+  const UCUNCU = { name: 'Sentetik Banka', type: 'BANKA', firstIhbarnameDate: '01.02.2026', secondIhbarnameDate: '01.03.2026' };
+  /** Tutar basan eski uçlar (UYAP XML ayrıca: asıl alacaklı dosyada kendi nedeniyle durur). */
+  const legacy = (caseId: string, thirdParty: object = UCUNCU): Record<string, () => request.Test> => ({
+    'ödeme emri': () => get(`/documents/case/${caseId}/payment-order`),
+    haciz: () => post(`/documents/case/${caseId}/seizure-notice`, { targetType: 'BANKA', targetDetails: { name: 'Sentetik Banka' } }),
+    'satış talebi': () => post(`/documents/case/${caseId}/sale-request`, { assetDetails: { type: 'ARAC', description: 'Sentetik' } }),
+    '89/1': () => post(`/documents/case/${caseId}/ihbarname-89-1`, thirdParty),
+    '89/3': () => post(`/documents/case/${caseId}/ihbarname-89-3`, thirdParty),
+    'alacak haczi': () => post(`/documents/case/${caseId}/alacak-haczi-talebi`, { externalOffice: 'Sentetik İcra', externalCaseNo: '2026/1', counterpartyName: 'Sentetik', claimAmount: 500, claimCurrency: 'EUR' }),
+  });
+  /** 89/2 tutar basmaz; tutara bağlı nedenlerle durmaz. */
+  const second = (caseId: string, thirdParty: object = UCUNCU) => ({ '89/2': () => post(`/documents/case/${caseId}/ihbarname-89-2`, thirdParty) });
+  async function run(calls: Record<string, () => request.Test>) {
+    const out: Record<string, { status: number; code?: string; text: string }> = {};
+    for (const [name, send] of Object.entries(calls)) {
+      const res = await send().responseType('blob');
+      out[name] = { status: res.status < 300 ? 200 : res.status, code: res.status === 400 ? json(res).code : undefined, text: Buffer.isBuffer(res.body) ? res.body.toString('utf8') : JSON.stringify(res.body) };
+    }
+    return out;
+  }
+  const codes = async (calls: Record<string, () => request.Test>) => Object.fromEntries(Object.entries(await run(calls)).map(([name, r]) => [name, r.code ?? r.status]));
+  const each = (calls: object, value: unknown) => Object.fromEntries(Object.keys(calls).map((name) => [name, value]));
+  const amounts = async (caseId: string) => (await get(`/documents/case/${caseId}/preview-data`).expect(200)).body.amounts;
+  const template = async (code: string, category: string, templateContent: string) =>
+    (await prisma.documentTemplate.create({ data: { code: `${code}_${suffix}`, name: 'Sentetik', title: 'Sentetik', category, templateContent } as never })).code;
+  const ORANLI = { interestRate: 24, startDate: new Date('2025-02-01') };
+
+  describe('soru 6-A: doğrulanmamış oran', () => {
+    it.each<[string, Record<string, unknown>, Array<Record<string, unknown>>]>([
+      ['faizli asıl alacak', {}, [FAIZLI]],
+      ['faiz durumu belirlenmemiş asıl alacak', {}, [BELIRSIZ]],
+      ['kalem kaydı olmayan eski dosya', { principalAmount: 1000 }, []],
+    ])('%s: bütün uçlar aynı nedenle durur; önizleme verisi faizsiz döner', async (_ad, data, items) => {
+      const caseId = await seedCase({ ...ORANLI, ...data }, items);
+      expect(await codes(legacy(caseId))).toEqual(each(legacy(caseId), KOD));
+      expect(await codes(second(caseId))).toEqual({ '89/2': 200 });
+      expect(await prisma.auditLog.count({ where: { tenantId, entityId: caseId } })).toBe(0);
+      expect(await amounts(caseId)).toMatchObject({ principal: 1000, interest: 0, total: 1000 });
+    });
+
+    it.each<[string, Record<string, unknown>, Array<Record<string, unknown>>]>([
+      ['oran yok', { startDate: new Date('2025-02-01') }, [FAIZLI]],
+      ['faiz istenmiyor', ORANLI, [FAIZSIZ]],
+      ['işlemiş faiz tutarı kalemle girilmiş', ORANLI, [FAIZLI, { itemType: 'INTEREST', demandedAmount: 50, amount: 50, originalAmount: 50, ...FAIZSIZ }]],
+    ])('%s: bugünkü gibi çıkar, faiz eklenmez', async (ad, data, items) => {
+      const caseId = await seedCase(data, items);
+      expect(await codes(legacy(caseId))).toEqual(each(legacy(caseId), 200));
+      const interest = ad.startsWith('işlemiş') ? 50 : 0;
+      expect(await amounts(caseId)).toMatchObject({ principal: 1000, interest, total: 1000 + interest });
+    });
+
+    it('yalnız yan alacakta faiz türü seçili: eski UYAP XML sessizce faizsiz çıkmaz', async () => {
+      const yan = { itemType: 'ATTORNEY_FEE', ...BELIRSIZ };
+      const xml = (caseId: string) => ({ xml: () => get(`/documents/case/${caseId}/uyap-xml`) });
+      expect(await codes(xml(await seedCase({}, [{ ...yan, interestType: 'YASAL' }])))).toEqual({ xml: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI' });
+      expect(await codes(xml(await seedCase({}, [yan])))).toEqual({ xml: 200 });
+    });
+  });
+
+  describe('para birimi ve tutar kaynağı', () => {
+    const USD = { currency: 'USD', ...FAIZSIZ };
+
+    it('dolar dosyada hiçbir uç TL işareti basmaz; dış dosyanın tutarı kendi para birimiyle yazılır', async () => {
+      const caseId = await seedCase({ currency: 'USD' }, [{ ...USD, itemType: 'PRINCIPAL' }]);
+      const out = await run(legacy(caseId));
+      for (const [ad, r] of Object.entries(out)) expect({ ad, status: r.status, tl: /₺|TRY/.test(r.text), dolar: r.text.includes('$1.000,00') }).toEqual({ ad, status: 200, tl: false, dolar: true });
+      expect(out['alacak haczi'].text).toContain('€500,00');
+    });
+
+    it.each([['XX'], ['TL'], [5]])('dış dosyanın para birimi tanınmıyorsa belge nedeniyle durur: %j', async (claimCurrency) => {
+      const caseId = await seedCase({}, [FAIZSIZ]);
+      const govde = { externalOffice: 'Sentetik İcra', externalCaseNo: '2026/1', counterpartyName: 'Sentetik', claimAmount: 500, claimCurrency };
+      expect(await codes({ haciz: () => post(`/documents/case/${caseId}/alacak-haczi-talebi`, govde) })).toEqual({ haciz: 'DIS_DOSYA_PARA_BIRIMI_GECERSIZ' });
+    });
+
+    it('karma para birimli dosya tek toplamla basılmaz', async () => {
+      const caseId = await seedCase({ currency: 'TRY' }, [{ ...FAIZSIZ, itemType: 'PRINCIPAL' }, { ...USD, itemType: 'EXPENSE' }]);
+      expect(await codes(legacy(caseId))).toEqual(each(legacy(caseId), 'BELGE_TOPLAMI_PARA_BIRIMI_GECERSIZ'));
+    });
+
+    it('kalem kaydı varken dosyadaki eski tutara düşülmez', async () => {
+      const eski = { principalAmount: 77777 };
+      expect(await amounts(await seedCase(eski, [{ ...FAIZSIZ, itemType: 'PRINCIPAL' }]))).toMatchObject({ principal: 1000, total: 1000 });
+      expect(await amounts(await seedCase(eski, [{ ...FAIZSIZ, itemType: 'EXPENSE' }]))).toMatchObject({ principal: 0, expenses: 1000, total: 1000 });
+      expect(await amounts(await seedCase(eski, [{ ...FAIZSIZ, itemType: 'PRINCIPAL', status: 'CANCELLED' }]))).toMatchObject({ principal: 0, total: 0 });
+      expect(await amounts(await seedCase(eski, []))).toMatchObject({ principal: 77777, total: 77777 });
+    });
+
+    it('belge şablonundaki sabit TL dolar dosyada dosyanın para birimiyle yazılır', async () => {
+      const code = await template('SENTETIK_HACIZ', 'HACIZ_MUZEKKERESI', 'Borç: {{principal}} TL, toplam {{total}} TL');
+      const content = async (caseId: string) => (await get(`/documents/case/${caseId}/generate/${code}`).expect(200)).body.content;
+      expect(await content(await seedCase({ currency: 'USD' }, [{ ...USD, itemType: 'PRINCIPAL' }]))).toBe('Borç: 1.000,00 USD, toplam 1.000,00 USD');
+      expect(await content(await seedCase({}, [FAIZSIZ]))).toBe('Borç: 1.000,00 TL, toplam 1.000,00 TL');
+    });
+  });
+
+  it.each([[{}], [{ name: '' }], [{ name: '   ' }], [{ name: 5 }]])('89 ihbarnamesi üçüncü kişinin adı olmadan üretilmez: %j', async (thirdParty) => {
+    const caseId = await seedCase({}, [FAIZSIZ]);
+    const { '89/1': bir, '89/2': iki, '89/3': uc } = { ...legacy(caseId, thirdParty), ...second(caseId, thirdParty) };
+    expect(await codes({ bir, iki, uc })).toEqual({ bir: 'UCUNCU_KISI_ADI_EKSIK', iki: 'UCUNCU_KISI_ADI_EKSIK', uc: 'UCUNCU_KISI_ADI_EKSIK' });
+  });
+
+  describe('belgeye girecek alacak yok', () => {
+    it('ödeme emri ve takip şablonu UYAP ile aynı nedenle durur; önizleme verisi okunur', async () => {
+      const code = await template('TAKIP_TALEBI_SENTETIK', 'TAKIP_TALEBI', 'Tutar: {{principal}} TL');
+      const caseId = await seedCase({ principalAmount: 77777 }, [{ ...FAIZSIZ, status: 'CANCELLED', itemType: 'PRINCIPAL' }]);
+      const calls = { emir: () => get(`/documents/case/${caseId}/payment-order`), sablon: () => get(`/documents/case/${caseId}/generate/${code}`) };
+      expect(await codes(calls)).toEqual(each(calls, 'UYAP_ETKIN_ALACAK_YOK'));
+      expect(await amounts(caseId)).toMatchObject({ total: 0 });
+    });
+  });
+
+  describe('takip yolu uyarısı', () => {
+    const KOD_UYARI = 'ILAMSIZ_SECILDI_ILAM_KAYDI_VAR';
+
+    it('ilamsız seçilmiş ilam kayıtlı dosyada eksik uçlar da uyarır; ilamsız dosyada uyarı yok', async () => {
+      const code = await template('ODEME_EMRI_SENTETIK', 'ODEME_EMRI', 'Tutar: {{principal}} TL');
+      const uyarilar = async (caseId: string) => ({
+        emir: (await get(`/documents/case/${caseId}/payment-order`)).headers['x-takip-yolu-uyari'],
+        xml: (await get(`/documents/case/${caseId}/uyap-xml`)).headers['x-takip-yolu-uyari'],
+        indir: (await get(`/uyap-export/download/${caseId}`).expect(200)).headers['x-takip-yolu-uyari'],
+        toplu: (await post('/uyap-export/batch/download', { caseIds: [caseId] }).expect(201)).headers['x-takip-yolu-uyari'],
+        sablon: (await get(`/documents/case/${caseId}/generate/${code}`).expect(200)).body.pathWarnings?.length,
+      });
+      const ilamli = await seedCase({}, [FAIZSIZ]);
+      await prisma.caseJudgment.create({ data: { tenantId, caseId: ilamli, courtName: 'Sentetik Mahkeme', caseNo: '2026/1', decisionNo: '2026/2', decisionDate: new Date('2026-01-01') } as never });
+      expect(await uyarilar(ilamli)).toEqual({ emir: KOD_UYARI, xml: KOD_UYARI, indir: KOD_UYARI, toplu: KOD_UYARI, sablon: 1 });
+      expect(await uyarilar(await seedCase({}, [FAIZSIZ]))).toEqual({ emir: undefined, xml: undefined, indir: undefined, toplu: undefined, sablon: undefined });
+    });
+  });
+});

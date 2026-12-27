@@ -6,6 +6,7 @@ import {
   Param,
   Query,
   UseGuards,
+  UseInterceptors,
   Res,
   HttpStatus,
 } from '@nestjs/common';
@@ -13,6 +14,8 @@ import { Response } from 'express';
 import { JwtAuthGuard } from '@/modules/auth/guards/jwt-auth.guard';
 import { CurrentUser } from '@/modules/auth/decorators/current-user.decorator';
 import { CaseViewScoped, CaseViewScopedBy } from '../case/case-view-scope.guard';
+import { ILAMSIZ_WITH_ILAM_RECORD, ILAMSIZ_WITH_ILAM_RECORD_MESSAGE } from '../template-engine/case-output-boundary';
+import { PATH_WARNING_HEADER, PathWarningInterceptor } from '../template-engine/path-warning.interceptor';
 import { UyapExportService } from './uyap-export.service';
 import { ExportSingleCaseDto, ExportBatchCasesDto } from './dto/uyap-export.dto';
 
@@ -53,6 +56,7 @@ export class UyapExportController {
    * Tek dosya XML download
    * GET /uyap-export/download/:caseId
    */
+  @UseInterceptors(PathWarningInterceptor)
   @Get('download/:caseId')
   @CaseViewScoped()
   async downloadSingle(
@@ -126,6 +130,9 @@ export class UyapExportController {
         message: `UYAP dosyası oluşturulamadı, hiçbir dosya indirilmedi: ${(result.errors ?? []).join(' · ') || 'bilinmeyen hata'}`,
       });
     }
+
+    // Hangi dosya olduğunu JSON uç (POST /uyap-export/batch) `warnings` ile söyler
+    if (result.warnings?.some((warning) => warning.endsWith(ILAMSIZ_WITH_ILAM_RECORD_MESSAGE))) res.setHeader(PATH_WARNING_HEADER, ILAMSIZ_WITH_ILAM_RECORD);
 
     res.setHeader('Content-Type', 'application/xml');
     res.setHeader('Content-Disposition', `attachment; filename="${result.fileName}"`);

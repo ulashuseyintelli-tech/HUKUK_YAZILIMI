@@ -286,18 +286,19 @@ interface OcrExternalCaseResult {
     }
 
     try {
+      const formatDate = (value?: string) => (value ? new Date(value).toLocaleDateString("tr-TR") : undefined);
       const body: any = {
-        thirdPartyName: tp.name,
-        thirdPartyAddress: tp.address || "",
-        thirdPartyType: tp.type,
-        relationDesc: tp.relationDesc,
+        name: tp.name,
+        address: tp.address || "",
+        type: tp.type,
+        identityNo: tp.identityNo,
       };
 
       if (stage === "89_2" || stage === "89_3") {
-        body.ihbarname89_1_date = tp.ihbarname89_1_date;
+        body.firstIhbarnameDate = formatDate(tp.ihbarname89_1_date);
       }
       if (stage === "89_3") {
-        body.ihbarname89_2_date = tp.ihbarname89_2_date;
+        body.secondIhbarnameDate = formatDate(tp.ihbarname89_2_date);
       }
 
       await downloadPdf(

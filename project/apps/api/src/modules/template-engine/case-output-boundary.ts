@@ -1,4 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
+import type { PrismaClient } from '@prisma/client';
+import { CLAIM_ITEM_TARGET_TYPE, type ClaimItemHighImpactSavedIntent } from '../claim-item/claim-item-approval.constants';
 import { DOCUMENT_KIND_UNCLEAR_CODE, DOCUMENT_KIND_UNCLEAR_MESSAGE, hasIlamRecord, PROCEEDING_PATH_REQUIRED_CODE, RENT_MISSING_CODE, unselectedPathReason } from './case-document-requirements';
 import { hasRentMark, isKambiyoKind, ProceedingSelectionWarning, resolveProceedingSelection } from './template-case-classification';
 
@@ -51,7 +53,29 @@ async function loadSelection(prisma: CaseReader, caseId: string, tenantId: strin
 const judgmentsOf = (prisma: CaseReader, caseId: string, tenantId: string) =>
   prisma.caseJudgment.findMany({ where: { caseId, tenantId }, select: { id: true }, take: 1 });
 
+/**
+ * Dosyanın kalemlerinden biri için faiz isteyecek bir değişiklik onay bekliyor mu ("faiz işler" beyanı ya da seçilen faiz türü)?
+ * Kalem kaydı onaya kadar değişmediğinden değişiklik yalnız onay talebinde görünür.
+ */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - TemplateEngineService.getCaseData(), DocumentService.prepareDocumentData()
+/// </remarks>
+export async function hasPendingInterestDeclaration(prisma: Pick<PrismaClient, 'officeApprovalRequest'>, tenantId: string, claimItemIds: string[]): Promise<boolean> {
+  if (claimItemIds.length === 0) return false;
+  const requests = await prisma.officeApprovalRequest.findMany({
+    where: { tenantId, status: 'PENDING_APPROVAL', targetType: CLAIM_ITEM_TARGET_TYPE, targetRef: { in: claimItemIds } },
+    select: { savedIntent: true },
+  });
+  return requests.some(({ savedIntent }) => {
+    const patch = (savedIntent as unknown as Partial<ClaimItemHighImpactSavedIntent> | null)?.proposedPatch;
+    return patch?.interestAccrualStatus === 'ACCRUES' || (patch?.interestAccrualStatus !== 'NO_INTEREST' && Boolean(patch?.interestType || patch?.interestTypeCode));
+  });
+}
+
 export const ILAMSIZ_WITH_ILAM_RECORD: ProceedingSelectionWarning = 'ILAMSIZ_SECILDI_ILAM_KAYDI_VAR';
+export const ILAMSIZ_WITH_ILAM_RECORD_MESSAGE =
+  'Dosyada ilam kaydı var ama takip yolu ilamsız seçilmiş; belge ilamsız takip olarak hazırlanır ve ilam bölümü yazılmaz. Takip türünü kontrol edin.';
 
 /**
  * Takip yolu açıkça ilamsız seçilmiş ama dosyada ilam kaydı varsa kullanıcıya söylenecek metin (yoksa null). Yalnız uyarıdır:
@@ -59,7 +83,8 @@ export const ILAMSIZ_WITH_ILAM_RECORD: ProceedingSelectionWarning = 'ILAMSIZ_SEC
  */
 /// <remarks>
 /// Çağrıldığı yerler:
-///  - PathWarningInterceptor (takip talebi / ödeme emri ve UYAP XML uçları), UyapExportService.validateCaseForExport()
+///  - PathWarningInterceptor (takip talebi / ödeme emri ve UYAP XML uçları), UyapExportService.validateCaseForExport(),
+///    DocumentTemplateService.findPathWarning()
 /// </remarks>
 export async function findIlamRecordWarning(reader: unknown, caseId: string, tenantId?: string): Promise<string | null> {
   if (!tenantId) return null;
@@ -67,9 +92,7 @@ export async function findIlamRecordWarning(reader: unknown, caseId: string, ten
   const loaded = await loadSelection(prisma, caseId, tenantId);
   if (!loaded || !loaded.selection.explicit || loaded.selection.kind !== 'ILAMSIZ' || loaded.row.subCategory === 'NAFAKA') return null;
   const judgments = await judgmentsOf(prisma, caseId, tenantId);
-  return hasIlamRecord({ judgments, claimItems: loaded.row.claimItems })
-    ? 'Dosyada ilam kaydı var ama takip yolu ilamsız seçilmiş; belge ilamsız takip olarak hazırlanır ve ilam bölümü yazılmaz. Takip türünü kontrol edin.'
-    : null;
+  return hasIlamRecord({ judgments, claimItems: loaded.row.claimItems }) ? ILAMSIZ_WITH_ILAM_RECORD_MESSAGE : null;
 }
 
 /// <remarks>

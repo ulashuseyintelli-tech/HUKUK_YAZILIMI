@@ -1,7 +1,8 @@
-import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary';
+import { assertCaseOutputAllowed, findIlamRecordWarning } from '../template-engine/case-output-boundary';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { DUE_OVERLAY_CLAIM_ITEM_SELECT, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
+import { DUE_OVERLAY_CLAIM_ITEM_SELECT } from '../case/due-canonical-overlay';
+import { assertActiveClaim, assertSingleCurrency, DOCUMENT_CLAIM_ITEM_EXTRA_SELECT, resolveDocumentAmounts } from './document-amounts';
 import { resolveClientAddress } from '../client/client-address-resolver';
 import { effectiveClientIdentityNo } from '../client/client-effective-identity';
 import { protectCaseDocumentClients, type CaseDocumentIdentityAccess } from '../client/client-document-identity';
@@ -184,7 +185,7 @@ export class DocumentTemplateService {
   /// - DocumentTemplateService.generateDocument() → /documents/case/:caseId/generate/:templateCode şablon verisi
   /// </remarks>
   // Y-60 (16-A): `identityAccess` yalnız alacaklı numarasını basan şablonda verilir; verilmezse numara maskeli kalır.
-  async prepareVariablesFromCase(caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess): Promise<TemplateVariables> {
+  async prepareVariablesFromCase(caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess, output: { isProceeding?: boolean; printsAmounts?: boolean } = {}): Promise<TemplateVariables> {
     // CLIENT-SEC-H2B: fail-closed (CLIENT-SEC-H1 S2 / template-engine.service.ts::getCaseData'nın
     // aynı deseni, document.service.ts::prepareDocumentData ile tutarlı). Opsiyonel-tenantId
     // fail-open fallback KALDIRILDI; tüm production çağıranlar zaten zorunlu tenantId geçiriyor.
@@ -223,31 +224,18 @@ export class DocumentTemplateService {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
     }
     const lawyer = caseData.lawyers[0]?.lawyer;
+    // Onaylı değer bağlı kanonik kalemden okunur (owner 19.11.2026)
+    const resolved = resolveDocumentAmounts(
+      caseData,
+      await this.prisma.claimItem.findMany({ where: { caseId, tenantId }, select: { ...DUE_OVERLAY_CLAIM_ITEM_SELECT, ...DOCUMENT_CLAIM_ITEM_EXTRA_SELECT } }),
+    );
+    if (output.isProceeding) assertActiveClaim(resolved);
+    if (output.printsAmounts) assertSingleCurrency(resolved);
+    const { principal, interest, expenses, total } = resolved.amounts;
     const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(
       this.prisma, this.auditService, tenantId, caseId, caseData.client ? [caseData.client] : [],
       (client) => [effectiveClientIdentityNo(client)], identityAccess,
     );
-
-    // Tutarları hesapla — onaylı değer bağlı kanonik kalemden okunur (owner 19.11.2026): Due'daki eski tutar yerine
-    // kalemin onaylı tutarı; bağlı kalemi iptal / feragat edilmiş Due toplanmaz. Tür sınıfları DEĞİŞMEDİ.
-    const dues = overlayDuesWithCanonicalItems(
-      caseData.dues ?? [],
-      await this.prisma.claimItem.findMany({ where: { caseId, tenantId }, select: DUE_OVERLAY_CLAIM_ITEM_SELECT }),
-      { caseId },
-    ).dues;
-    // Asıl alacak Due'ları VAR ama hepsinin kalemi iptal / feragat edilmişse dosyadaki eski tutara DÜŞÜLMEZ (0'dır).
-    const principalDues = dues.filter(d => d.type === 'PRINCIPAL');
-    const allPrincipalDuesClosed = principalDues.length === 0 && (caseData.dues ?? []).some(d => d.type === 'PRINCIPAL');
-    const principal = principalDues.reduce((sum, d) => sum + Number(d.amount), 0)
-      || (allPrincipalDuesClosed ? 0 : Number(caseData.principalAmount || 0));
-
-    const interest = dues
-      .filter(d => d.type === 'INTEREST')
-      .reduce((sum, d) => sum + Number(d.amount), 0) || 0;
-
-    const expenses = dues
-      .filter(d => d.type === 'EXPENSE' || d.type === 'OTHER' || d.type === 'YARGILAMA_GIDERI')
-      .reduce((sum, d) => sum + Number(d.amount), 0) || 0;
 
     return {
       ...(identityNotice ? { identityNotice } : {}),
@@ -292,8 +280,8 @@ export class DocumentTemplateService {
       principal: this.formatCurrency(principal),
       interest: this.formatCurrency(interest),
       expenses: this.formatCurrency(expenses),
-      total: this.formatCurrency(principal + interest + expenses),
-      currency: (caseData as any).currency || 'TRY',
+      total: this.formatCurrency(total),
+      currency: resolved.amounts.currency,
 
       // Faiz bilgileri
       interestStartDate: (caseData as any).interestStartDate 
@@ -346,6 +334,15 @@ export class DocumentTemplateService {
     }).format(amount);
   }
 
+  /** Takip belgesi şablonunda takip yolu uyarısı (öteki şablonda null). */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - DocumentController.generateFromTemplate()
+  /// </remarks>
+  async findPathWarning(caseId: string, tenantId: string, template: { code: string; category: unknown }): Promise<string | null> {
+    return isCaseProceedingTemplate(template) ? findIlamRecordWarning(this.prisma, caseId, tenantId) : null;
+  }
+
   // Belge üret
   /// <remarks>
   /// Çağrıldığı yerler:
@@ -354,14 +351,18 @@ export class DocumentTemplateService {
   async generateDocument(caseId: string, templateCode: string, tenantId?: string, actorUserId?: string): Promise<string> {
     const template = await this.findByCode(templateCode);
     // YR-1: takip talebi / ödeme emri / icra emri şablonları ilam bölümü taşımaz; öteki şablonlar etkilenmez
-    if (isCaseProceedingTemplate({ code: templateCode, category: template.category })) {
+    const isProceeding = isCaseProceedingTemplate({ code: templateCode, category: template.category });
+    if (isProceeding) {
       await assertCaseOutputAllowed(this.prisma, caseId, tenantId);
     }
     const printsIdentity = template.templateContent.includes('creditor.identityNo');
     const variables = await this.prepareVariablesFromCase(
       caseId, tenantId, printsIdentity ? { actorUserId, document: templateCode, format: 'TEXT' } : undefined,
+      { isProceeding, printsAmounts: /\{\{(?:principal|interest|expenses|total)\b/.test(template.templateContent) },
     );
-    const content = this.renderTemplate(template.templateContent, variables);
+    // Şablon metnindeki sabit "TL" yalnız TL dosyada doğrudur
+    const templateContent = variables.currency === 'TRY' ? template.templateContent : template.templateContent.replace(/(\{\{\w+\}\}) TL\b/g, '$1 {{currency}}');
+    const content = this.renderTemplate(templateContent, variables);
     return variables.identityNotice ? `${variables.identityNotice}\n\n${content}` : content;
   }
 }

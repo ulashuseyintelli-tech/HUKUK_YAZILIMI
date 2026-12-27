@@ -62,6 +62,15 @@ export default function UyapExportPage() {
     }
   };
 
+  // Uyarılar dosya başına okunur: JSON toplu uç kısıtlı kurulumda kapalıdır (F03 izin matrisi), indirme ucu ise dosyayı söylemez
+  const readWarnings = async (selected: ExportableCase[]) =>
+    (await Promise.all(selected.map(({ id, fileNumber }) =>
+      api.validateCaseForUyapExport(id).then(
+        ({ warnings }) => warnings.map((warning) => `${fileNumber}: ${warning}`),
+        () => [`${fileNumber}: Uyarılar okunamadı; dosyayı kendi sayfasından kontrol edin.`],
+      ),
+    ))).flat();
+
   const handleExport = async () => {
     if (selectedIds.size === 0) return;
     
@@ -80,11 +89,13 @@ export default function UyapExportPage() {
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
       
+      const warnings = await readWarnings(cases.filter((c) => selectedIds.has(c.id)));
       setResult({ 
         success: true, 
         fileName: a.download, 
         fileSize: blob.size, 
-        caseCount: selectedIds.size 
+        caseCount: selectedIds.size,
+        warnings,
       });
     } catch (err: any) {
       setError(err.message || "Export hatası");
@@ -128,6 +139,20 @@ export default function UyapExportPage() {
             <div className="text-sm text-green-600">
               {result.caseCount} dosya, {(result.fileSize / 1024).toFixed(1)} KB
             </div>
+          </div>
+        </div>
+      )}
+
+      {result?.success && !!result.warnings?.length && (
+        <div role="alert" className="mb-4 p-4 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-3">
+          <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
+          <div className="text-amber-800">
+            <div className="font-medium">İndirilen dosyalar için uyarılar</div>
+            <ul className="text-sm list-disc pl-5">
+              {result.warnings.map((warning, index) => (
+                <li key={index}>{warning}</li>
+              ))}
+            </ul>
           </div>
         </div>
       )}

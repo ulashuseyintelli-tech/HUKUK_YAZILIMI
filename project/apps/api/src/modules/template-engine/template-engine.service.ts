@@ -10,6 +10,8 @@ import {
   getDebtorRoleLabelFromEnum,
   isKambiyoKind,
   isTemplateEligibleClaimItem,
+  NO_ACTIVE_CLAIM_CODE,
+  NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE,
   normalizeClientTemplateData,
   orderLawyersForSignature,
   resolveProceedingSelection,
@@ -32,12 +34,17 @@ import {
   type CaseDocumentType,
   type CourtInfo,
 } from './case-document-requirements';
+import { hasPendingInterestDeclaration } from './case-output-boundary';
 import {
   interestRateUnverifiedError,
+  hasMixedInterestDemand,
+  interestDeclarationPendingError,
   isInterestDemanded,
+  printsInterestDemand,
   printsInterestRate,
   withoutInterestDemand,
   type DocumentFormat,
+  type InterestDemandItem,
 } from './interest-rate-gate';
 import { interestDay, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
 import { verifiedInterestRate } from './verified-interest-rate';
@@ -553,7 +560,14 @@ export class TemplateEngineService {
       interestStartDate: item.interestStartDate?.toISOString().split('T')[0],
     }));
     
-    let interestDemanded = isInterestDemanded(rawClaimItems.map((item: any) => ({ type: item.type || item.itemType || 'PRINCIPAL', interestAccrualStatus: item.interestAccrualStatus })));
+    // Faiz isteği kalemin HAM kaydından okunur; yukarıdaki satırlara varsayılan faiz türü yazılmıştır
+    const demandItems: InterestDemandItem[] = rawClaimItems.map((item: any) => ({
+      type: item.type || item.itemType || 'PRINCIPAL',
+      interestAccrualStatus: item.interestAccrualStatus,
+      interestType: item.interestType,
+      interestTypeCode: item.interestTypeCode,
+    }));
+    let interestDemanded = isInterestDemanded(demandItems);
 
     // Eğer alacak kalemi yoksa, principalAmount'tan oluştur
     if (!hasClaimItemRecords && claimItems.length === 0 && caseRecord.principalAmount) {
@@ -652,9 +666,20 @@ export class TemplateEngineService {
     if (documentType) {
       assertCaseDocumentRequirements({ selection, source: classificationSource, documentType, court, evidence: { judgments, claimItems: caseRecord.claimItems, leaseCount } });
     }
+    if (documentType && hasClaimItemRecords && eligibleClaimItems.length === 0) {
+      throw new BadRequestException({ code: NO_ACTIVE_CLAIM_CODE, message: NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE });
+    }
     // Soru 6-A: kimlik erişim izinden ÖNCE
+    if (!interestDemanded && (await hasPendingInterestDeclaration(this.prisma, tenantId, eligibleClaimItems.map((item: any) => item.id)))) {
+      if (document && printsInterestDemand(document.type, document.format)) throw interestDeclarationPendingError();
+      interestDemanded = !document; // UYAP karşılaştırması da beyan sonuçlanana kadar faizsiz sayılmaz
+    }
     const interestInfo = interestDemanded ? await this.determineInterestInfo(caseRecord) : NO_INTEREST_DEMAND;
-    if (document && interestDemanded && interestInfo.rate === undefined && printsInterestRate(selection.kind, document.type, document.format)) {
+    // Karma kambiyo: oran basmayan metin (ve ondan kurulan eski PDF) bütün tutara faiz isterdi; öteki biçimlerle birlikte durur
+    if (
+      document && interestDemanded && interestInfo.rate === undefined && printsInterestDemand(document.type, document.format) &&
+      (printsInterestRate(selection.kind, document.type, document.format) || hasMixedInterestDemand(demandItems))
+    ) {
       throw interestRateUnverifiedError();
     }
     
