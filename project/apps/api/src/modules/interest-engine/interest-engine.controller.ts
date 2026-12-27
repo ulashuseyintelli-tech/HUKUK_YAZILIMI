@@ -27,7 +27,7 @@ import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/vi
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { CaseBalanceService, CaseBalanceResult } from './orchestration/case-balance.service';
 import { CaseBalanceDisplay, toCaseBalanceDisplay } from './orchestration/case-balance-display';
-import { InterestEngineService } from './interest-engine.service';
+import { InterestEngineService, PreviewSegment, PreviewWarning } from './interest-engine.service';
 import { AuditWriterService } from './audit/audit-writer.service';
 import { TraceExporterService } from './trace/trace-exporter.service';
 import { InterestEngineMetricsService } from './metrics/interest-engine-metrics.service';
@@ -88,7 +88,11 @@ export interface PreviewResponseDto {
     currentRate: number;
     days: number;
     interestType: InterestTypeCode;
-    segments: Array<{ startDate: string; endDate: string; days: number; annualRatePct: number }>;
+    /** Hesabın bütün dönemleri; tutarların toplamı `estimatedInterest`'tir. */
+    segments: PreviewSegment[];
+    warnings: PreviewWarning[];
+    engineVersion?: string;
+    ruleVersion?: string;
   };
   error?: {
     code: 'RATE_NOT_FOUND' | 'SERVICE_UNAVAILABLE' | 'INVALID_INPUT' | 'INVALID_DATE_RANGE' | 'FIXED_RATE_REQUIRED';
@@ -287,11 +291,14 @@ export class InterestEngineController {
       error: { code, message },
       cached: false,
     });
-    if (!dto.principalAmount || dto.principalAmount <= 0) {
-      return failure('INVALID_INPUT', 'principalAmount must be greater than 0');
+    if (!(Number.isFinite(dto.principalAmount) && dto.principalAmount > 0)) {
+      return failure('INVALID_INPUT', 'Hesaplanacak tutarı sıfırdan büyük bir sayı olarak yazın.');
+    }
+    if (dto.fixedRate != null && !(Number.isFinite(dto.fixedRate) && dto.fixedRate >= 0)) {
+      return failure('INVALID_INPUT', 'Yıllık oranı sıfır ya da daha büyük bir yüzde olarak yazın.');
     }
     if (!dto.startDate || !dto.endDate) {
-      return failure('INVALID_INPUT', 'startDate and endDate are required');
+      return failure('INVALID_INPUT', 'Başlangıç ve bitiş tarihini yazın.');
     }
     try {
       const result = await this.interestEngine.previewCalculation({
@@ -313,14 +320,17 @@ export class InterestEngineController {
           currentRate: result.data.currentRate,
           days: result.data.days,
           interestType: dto.interestType,
-          segments: (result.segments ?? []).map(({ startDate, endDate, days, annualRatePct }) => ({ startDate, endDate, days, annualRatePct })),
+          segments: result.segments ?? [],
+          warnings: result.warnings ?? [],
+          engineVersion: result.versions?.engineVersion,
+          ruleVersion: result.versions?.ruleVersion,
         },
         cached: false,
       };
     } catch (error) {
       if (roleRefusal(error)) throw error; // kısıtlı profil: açık 403 (AllExceptionsFilter)
       console.error('[InterestEngine] Preview error:', error);
-      return failure('SERVICE_UNAVAILABLE', 'Interest calculation service is temporarily unavailable');
+      return failure('SERVICE_UNAVAILABLE', 'Faiz şu anda hesaplanamıyor. Biraz sonra yeniden deneyin; sürerse sistem yöneticinize başvurun.');
     }
   }
 
