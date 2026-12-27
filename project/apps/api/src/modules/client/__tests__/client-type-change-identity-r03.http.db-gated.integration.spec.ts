@@ -160,7 +160,7 @@ describeDb("FINAL-R03 K-EK-20 — müvekkil kimliği etkin türe göre okunur (g
     tckn = syntheticTckn(nineDigits("1"));
     vkn = syntheticVkn(nineDigits("2"));
     await db.lawyer.update({ where: { id: w.lawyer.link }, data: { lawyerRank: "PARTNER" } });
-    await db.case.update({ where: { id: w.c.c4 }, data: { type: "CHECK", principalAmount: 1000, currency: "TRY" } });
+    await db.case.update({ where: { id: w.c.c4 }, data: { type: "CHECK", interestType: "TICARI", principalAmount: 1000, currency: "TRY" } }); // çek dosyasında faiz türü açıkça seçilir
     // Resmî çıktı etkin borçlu ister.
     const debtor = await db.debtor.create({ data: { tenantId: w.tA, type: "COMPANY", name: "Sentetik Borçlu" } });
     await db.caseDebtor.create({ data: { caseId: w.c.c4, debtorId: debtor.id, role: "ASIL_BORCLU" } });
