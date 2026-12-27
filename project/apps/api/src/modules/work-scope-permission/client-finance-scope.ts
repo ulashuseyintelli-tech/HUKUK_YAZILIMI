@@ -54,7 +54,8 @@ export async function financeClientIds(
 
 /**
  * Bütün mali ilgilileri verilen müvekkillerden olan dosyalar: dosyanın müvekkilleri, masraf talebi olanlar ve avans hareketi olanlar.
- * Müvekkili bilinmeyen dosya eşleşmez (kapalı). Kısıtlı profil hareket sahibini okuyamaz; orada öteki üç iz aranır.
+ * Müvekkili bilinmeyen dosya eşleşmez (kapalı). Kısıtlı profil hareket sahibini okuyamaz; orada öteki üç iz aranır
+ * ve sahibi okunamayan avansın tutarı ile hareketleri dosyayı görene de verilmez (`shared-case-advance.ts`).
  */
 export function financeCaseWhere(ids: string[]): Prisma.CaseWhereInput {
   const known = { clientId: { in: ids } };
@@ -85,10 +86,13 @@ export async function isClientFinanceHidden(
     const total = await db.case.count({ where: cases });
     if (total && (await db.case.count({ where: { AND: [cases, financeCaseWhere(ids)] } })) !== total) return true;
   }
-  return !!subject.office && (await db.client.count({
+  if (!subject.office) return false;
+  // Kısıtlı profil: büroda avans hareketi varsa sahibi, hiçbir dosyada görünmeyen bir müvekkil olabilir → bütün müvekkillerin izni aranır.
+  const ownerUnreadable = limited && !!(await db.balanceLedger.findFirst({ where: { tenantId }, select: { id: true } }));
+  return (await db.client.count({
     where: {
       tenantId, id: { notIn: ids },
-      OR: [{ cases: { some: {} } }, { caseClients: { some: {} } }, { expenseRequests: { some: {} } }, ...(limited ? [] : [{ balanceLedgerOwners: { some: {} } }])],
+      ...(ownerUnreadable ? {} : { OR: [{ cases: { some: {} } }, { caseClients: { some: {} } }, { expenseRequests: { some: {} } }, ...(limited ? [] : [{ balanceLedgerOwners: { some: {} } }])] }),
     },
   })) > 0;
 }

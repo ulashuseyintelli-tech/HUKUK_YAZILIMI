@@ -42,6 +42,9 @@ export interface AccruedInterestCoverage {
 export type CaseBalanceReader = Pick<CaseBalanceService, 'computeCaseBalance'>;
 type Db = Prisma.TransactionClient;
 
+/** Geçerli defter ödemesi; geçerli ters kaydı olan ödeme (motor da saymaz) faizi karşılamış sayılmaz. */
+export const LIVE_LEDGER_PAYMENT = { entryType: 'PAYMENT', status: 'CONFIRMED', reversedByLedgerEntry: { isNot: { status: 'CONFIRMED' } } } as const satisfies Prisma.LedgerEntryWhereInput;
+
 const unresolved = (reason: AccruedInterestUnresolvedReason): AccruedInterest => ({ resolved: false, reason });
 
 /** Taşınan (motora girmeyen) anapara dışında engel var mı? Hepsi kayıtlı faizsiz anaparada tek başına engel değildir. */
@@ -148,6 +151,9 @@ async function hasLaterAllocatedPayment(db: Db, scope: AccruedInterestScope): Pr
   return [...collections.map((row) => row.date), ...entries.map((row) => row.effectiveDate ?? row.entryDate)].some((date) => turkeyCalendarDate(date) > day);
 }
 
+/** `NOT` / `not` süzgeci tahsilatı boş eski defter ödemesini de düşürür; o yüzden boş bağ ayrıca yazılır. */
+const otherPayments = (collectionId: string): Prisma.LedgerEntryWhereInput => ({ OR: [{ collectionId: null }, { collectionId: { not: collectionId } }] });
+
 /** Ölçülen güne kadarki öteki ödemelerin karşıladığı faiz ve kalemlerde kalan (henüz tahsil edilmemiş) talep edilmiş faiz. */
 async function readInterestRemainder(db: Db, scope: AccruedInterestScope): Promise<{ paidCents: bigint; remainingCents: bigint }> {
   const { tenantId, caseId, excludeCollectionId } = scope;
@@ -161,7 +167,7 @@ async function readInterestRemainder(db: Db, scope: AccruedInterestScope): Promi
   }, 0n);
   // Daha geç tarihli mahsup bu noktaya gelmeden bekletilmiştir; buradaki bütün satırlar ölçülen güne kadardır.
   const allocations = await db.ledgerAllocation.findMany({
-    where: { ledgerEntry: { tenantId, caseId, entryType: 'PAYMENT', status: 'CONFIRMED', ...(excludeCollectionId ? { NOT: { collectionId: excludeCollectionId } } : {}) } },
+    where: { ledgerEntry: { tenantId, caseId, ...LIVE_LEDGER_PAYMENT, ...(excludeCollectionId ? otherPayments(excludeCollectionId) : {}) } },
     select: { amount: true, claimItem: { select: { itemType: true } } },
   });
   const paidCents = allocations.filter((row) => isInterest(row.claimItem.itemType)).reduce((sum, row) => sum + toCents(Number(row.amount)), 0n);

@@ -402,6 +402,8 @@ src/modules/task/__tests__/task-case-order-f03-restricted-role.http.db-gated.int
 #   Soru 5: kisitli rolde gorev acma izninin verilmesi; ek veritabani hakki yoksa kapali kalir, yalniz bu anahtar yazilir.
 src/modules/work-scope-permission/__tests__/case-task-permission-f03-restricted-role.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/client-finance-scope-f03-restricted-role.http.db-gated.integration.spec.ts
+#   MALI-1: sahibi okunamayan avansta cari, bakiye ve denetim listesi tutar yerine neden gosterir.
+src/modules/client-settlement/__tests__/client-accounting-advance-f03-restricted-role.http.db-gated.integration.spec.ts
 #   Y-38: kisitli rolle masraf gorunumu 200; okunamayan gonderim / geri alma bilgisi acik alanla.
 src/modules/expense-request/__tests__/expense-view-f03-restricted-role.http.db-gated.integration.spec.ts
 #   K-EK-13: scripts/f03-guard-v1.sql gercek PostgreSQL'de; kurulan islev F03 paketindekiyle ayni, eksikse acilis reddi.

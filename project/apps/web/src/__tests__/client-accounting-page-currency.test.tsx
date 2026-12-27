@@ -320,6 +320,8 @@ describe('Müvekkil Muhasebesi sayfası — para birimi', () => {
 
     it('hesaplanamayan avansta sayı uydurulmaz, neden yazılır', async () => {
       expect(await open({ registered: null, available: null, reason: 'Hesaplanamadı.' })).toEqual({ value: '—', sub: 'Hesaplanamadı.' });
+      expect(document.body.textContent).toContain('Müvekkilin masraf avansı hesaplanamadı. Dosya toplamı gösterilmez.');
+      expect(document.body.textContent).not.toContain('birden çok müvekkil');
     });
 
     it('müvekkilin avansı okunamazsa tutar yerine hata yazar', async () => {

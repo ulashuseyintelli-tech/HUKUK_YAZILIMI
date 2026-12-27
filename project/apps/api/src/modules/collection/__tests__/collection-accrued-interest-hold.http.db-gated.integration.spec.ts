@@ -185,6 +185,88 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
     expect((await state(await collected({ amount: 100, date: later }))).hold).toBeNull();
   });
 
+  describe('ayrım denetimi mahsubun yazıldığı sırayı izler (MALI-1)', () => {
+    /** Kapak hesabının doğrulama sonucu ve kalanı; borçlu bakiyesi aynı sonucu söylemelidir. */
+    const verified = async () => {
+      const balances = await http.get(w.u.resp, `/cases/${w.c.c1}/debtor-balances`);
+      const cover = await http.get(w.u.resp, `/collections/cover/${w.c.c1}`);
+      expect([balances.status, cover.status, balances.body.mahsupDogrulanamadi ?? false]).toEqual([200, 200, !cover.body.allocationVerified]);
+      expect(cover.body.remainingDebt === null).toBe(!cover.body.allocationVerified);
+      return cover.body.allocationVerified;
+    };
+    const complete = async (id: string) => expect((await http.post(w.u.resp, `/cases/${w.c.c1}/collections/${id}/allocation/complete`, { caseDebtorId })).status).toBe(201);
+    /** Tahsilat kaydına bağlı olmayan eski defter ödemesi. */
+    const legacy = (claimItemId: string, amount: number, at = PAID, extra: Record<string, unknown> = {}) => {
+      const day = new Date(`${at}T00:00:00.000Z`);
+      return db.ledgerEntry.create({ data: {
+        tenantId: w.tA, caseId: w.c.c1, entryType: 'PAYMENT', status: 'CONFIRMED', amount, currency: 'TRY', entryDate: day, effectiveDate: day,
+        allocations: { create: [{ claimItemId, amount, allocationOrder: 1 }] }, ...extra,
+      } });
+    };
+
+    it('aynı gün: önce kaydedilip bekletilen ödeme sonradan tamamlanınca dosya doğrulanmış kalır', async () => {
+      await item('PRINCIPAL', 10_000, accruing(START));
+      const waiting = await collected();
+      await item('INTEREST', 300, { sortOrder: 1 });
+      const direct = await collected();
+      expect(await verified()).toBe(true);
+      await complete(waiting);
+      expect((await state(direct)).ledger).toEqual([[['INTEREST', 300], ['PRINCIPAL', 700]]]);
+      expect((await state(waiting)).ledger).toEqual([[['PRINCIPAL', 1000]]]);
+      expect(await verified()).toBe(true);
+    });
+
+    it('aynı gün: bekletilen iki ödeme kayıt sırasının tersiyle tamamlanır; yanlış ayrım yine yakalanır', async () => {
+      await item('PRINCIPAL', 10_000, accruing(START));
+      const first = await collected();
+      const second = await collected();
+      const interest = await item('INTEREST', 300, { sortOrder: 1 });
+      await complete(second);
+      await complete(first);
+      expect(await verified()).toBe(true);
+      // Faiz payı ilk mahsuptan sonrakine taşınırsa toplam aynı kalsa da ayrım yanlıştır.
+      const principal = (await db.claimItem.findFirstOrThrow({ where: { caseId: w.c.c1, itemType: 'PRINCIPAL' } })).id;
+      await db.ledgerAllocation.updateMany({ where: { claimItemId: interest, ledgerEntry: { collectionId: second } }, data: { claimItemId: principal } });
+      expect(await verified()).toBe(false);
+    });
+
+    it('mahsup anı işlemin açılış anı değildir: kilit bekleyen işlemin kaydı sonra yazılmış görünür', async () => {
+      const interest = await item('INTEREST', 300);
+      const order: string[] = [];
+      await db.$transaction(async (early) => {
+        await early.$queryRaw`SELECT 1`; // işlem açık, kaydı henüz yok
+        order.push((await legacy(interest, 1)).id);
+        await new Promise((done) => setTimeout(done, 20));
+        const day = new Date(`${PAID}T00:00:00.000Z`);
+        order.push((await early.ledgerEntry.create({ data: { tenantId: w.tA, caseId: w.c.c1, entryType: 'PAYMENT', amount: 1, currency: 'TRY', entryDate: day } })).id);
+      });
+      expect((await db.ledgerEntry.findMany({ where: { caseId: w.c.c1 }, orderBy: { createdAt: 'asc' } })).map((row) => row.id)).toEqual(order);
+    });
+
+    it('tahsilata bağlı olmayan eski defter ödemesinin karşıladığı faiz yeni ödemede ikinci kez aranmaz', async () => {
+      await item('PRINCIPAL', 10_000, accruing(START));
+      await legacy(await item('INTEREST', 300, { sortOrder: 1, collectedAmount: 300 }), 300);
+      const id = await collected();
+      expect(await state(id)).toMatchObject({ hold: null, ledger: [[['PRINCIPAL', 1000]]] });
+      expect(await verified()).toBe(true);
+    });
+
+    it('eski defter ödemesi faizin yalnız bir kısmını karşıladıysa kalan faiz yine aranır', async () => {
+      await item('PRINCIPAL', 10_000, accruing(START));
+      await legacy(await item('INTEREST', 200, { sortOrder: 1, collectedAmount: 200 }), 200);
+      expect((await state(await collected())).hold?.basis).toBe('ACCRUED_EXCEEDS_CLAIMED');
+    });
+
+    it.each([['geçerli', 'CONFIRMED', 'ACCRUED_EXCEEDS_CLAIMED'], ['iptal edilmiş', 'CANCELLED', undefined]] as const)('%s ters kayıt: eski ödeme motorla aynı biçimde sayılır', async (_name, status, basis) => {
+      await item('PRINCIPAL', 10_000, accruing(START));
+      const paid = await legacy(await item('INTEREST', 300, { sortOrder: 1, collectedAmount: 300 }), 300);
+      await db.ledgerEntry.create({ data: {
+        tenantId: w.tA, caseId: w.c.c1, entryType: 'REVERSAL', status, amount: -300, currency: 'TRY', entryDate: paid.entryDate, effectiveDate: paid.entryDate, reversesLedgerEntryId: paid.id,
+      } });
+      expect((await state(await collected())).hold?.basis).toBe(basis);
+    });
+  });
+
   it('önceki ödeme masrafa düşmüşse motorun anaparası defterden küçüktür: faiz ölçülemez, bekletilir', async () => {
     await item('PRINCIPAL', 10_000, accruing(START));
     await item('INTEREST', 5000, { sortOrder: 1 });
