@@ -145,6 +145,11 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["PUT /calendar/events/:id", "KAPILI_ICERDE", "caseVisibility("],
     ["DELETE /calendar/events/:id", "KAPILI_ICERDE", "caseVisibility("],
   ],
+  "case-balance/case-receipt.controller.ts": [
+    ["GET /cases/:caseId/receipts", "KAPILI", ""],
+    ["GET /cases/:caseId/receipts/:receiptId/content", "KAPILI", ""],
+    ["POST /cases/:caseId/receipts", "KAPILI", ""],
+  ],
   "case-balance/case-balance.controller.ts": [
     ["GET /cases/:caseId/balance", "KAPILI", ""],
     ["GET /cases/:caseId/balance/ledger", "KAPILI", ""],

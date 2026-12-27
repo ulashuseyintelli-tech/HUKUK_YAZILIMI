@@ -1,12 +1,15 @@
 import { BadRequestException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { clientObjectScope } from '../client/client-object-scope';
+import { readCaseReceipt } from './case-receipt';
 
 /** Avans düzeltmesinin dayanağı olabilecek, bu dosyada kayıtlı evrak. Ekrana yalnız başlığı ve tarihi çıkar; dosya yolu çıkmaz. */
 export interface AdvanceEvidence {
   readonly id: string;
   readonly title: string;
   readonly createdAt: Date;
+  /** Yalnız büronun yüklediği dekontta: dekontun ait olduğu müvekkil. */
+  readonly clientId?: string;
 }
 
 export interface AdvanceEvidenceScope {
@@ -14,6 +17,11 @@ export interface AdvanceEvidenceScope {
   readonly caseId: string;
   /** Evrakı gören / seçen kişi. Onay anında talep edendir. */
   readonly userId: string;
+  /**
+   * İşlemin ilgilendirdiği müvekkiller. Verilirse başka müvekkilin DEKONTU yokmuş gibi davranılır (owner kararı 27.12.2026, soru 8-A).
+   * Müvekkili yazılı olmayan öteki dosya evrakı eskisi gibi seçilir.
+   */
+  readonly clientIds?: readonly string[];
 }
 
 /**
@@ -21,11 +29,14 @@ export interface AdvanceEvidenceScope {
  * müvekkil silebilir, reddedilen belge dayanak değildir. Müvekkil belgesi yalnız kişinin görme kapsamındaki (K16) müvekkilinse listelenir. Sistemin kendi ürettiği çıktı da (`DocumentArtifact`) dayanak sayılmaz.
  * Callers: requireAdvanceEvidence(); BalanceLedgerOwnerService.list; ExpenseRequestService.getPaymentReversalOptions.
  */
-export async function listAdvanceEvidence(db: Prisma.TransactionClient, { tenantId, caseId, userId }: AdvanceEvidenceScope, id?: string): Promise<AdvanceEvidence[]> {
+export async function listAdvanceEvidence(db: Prisma.TransactionClient, { tenantId, caseId, userId, clientIds }: AdvanceEvidenceScope, id?: string): Promise<AdvanceEvidence[]> {
   const select = { id: true, title: true, createdAt: true } as const;
   const orderBy = [{ createdAt: 'desc' as const }, { id: 'asc' as const }];
   const only = id === undefined ? {} : { id };
-  const documents = await db.caseDocument.findMany({ where: { ...only, caseId, isGenerated: false, case: { tenantId } }, select, orderBy });
+  const documents = (await db.caseDocument.findMany({ where: { ...only, caseId, isGenerated: false, case: { tenantId } }, select: { ...select, metadata: true }, orderBy }))
+    .map(({ metadata, ...row }) => ({ row, receipt: readCaseReceipt(metadata) }))
+    .filter(({ receipt }) => !receipt || !clientIds || clientIds.includes(receipt.clientId))
+    .map(({ row, receipt }) => (receipt ? { ...row, clientId: receipt.clientId } : row));
   const uploads = await db.portalDocument.findMany({ where: { ...only, caseId, tenantId, status: 'APPROVED' }, select: { ...select, clientId: true }, orderBy });
   const visible = new Set((uploads.length === 0 ? [] : await db.client.findMany({
     where: { id: { in: uploads.map((row) => row.clientId) }, tenantId, AND: [await clientObjectScope(db, tenantId, userId, caseId)] }, select: { id: true },

@@ -238,7 +238,8 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
     if (current?.clientId === clientId) {
       throw new ConflictException({ code: 'BALANCE_LEDGER_OWNER_UNCHANGED', message: 'Hareket zaten bu müvekkile kayıtlı.' });
     }
-    const document = await requireAdvanceEvidence(tx, { tenantId, caseId, userId }, dto.documentRef);
+    // Yeni ya da önceki sahibin dekontu dayanaktır; ilgisiz müvekkilinki kabul edilmez ve varlığı söylenmez.
+    const document = await requireAdvanceEvidence(tx, { tenantId, caseId, userId, clientIds: [clientId, ...(current ? [current.clientId] : [])] }, dto.documentRef);
     const intent: OwnerIntent = {
       version: 'BALANCE_LEDGER_OWNER_V1', caseId, balanceLedgerId: ledgerId, clientId, previousClientId: current?.clientId ?? null, supersedesId: current?.id ?? null,
       amount: movement.amount.toFixed(2), currency: movement.currency, movementDate: movement.createdAt.toISOString(), unattributedOffset, detached, impact,

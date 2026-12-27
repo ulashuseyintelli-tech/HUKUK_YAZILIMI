@@ -2237,7 +2237,7 @@ export class ExpenseRequestService {
         needsApproval ||= !!shortfall;
       }
       return { expenseRequestId: parent.id, caseId: parent.caseId, payments: options,
-        ...(needsApproval ? { documents: await listAdvanceEvidence(tx, { tenantId, caseId: parent.caseId, userId: actorUserId }) } : {}) };
+        ...(needsApproval ? { documents: await listAdvanceEvidence(tx, { tenantId, caseId: parent.caseId, userId: actorUserId, clientIds: [parent.clientId] }) } : {}) };
     });
   }
 
@@ -2332,7 +2332,7 @@ export class ExpenseRequestService {
   private async paymentCorrectionIntent(tx: Prisma.TransactionClient, tenantId: string,
     { parent, payment }: { parent: Prisma.ExpenseRequestGetPayload<{}>; payment: Prisma.ExpensePaymentGetPayload<{}> },
     shortfall: AdvanceShortfall, input: { reason: string; documentId: string }, userId: string): Promise<LedgerCorrectionIntent> {
-    const document = await requireAdvanceEvidence(tx, { tenantId, caseId: parent.caseId, userId }, input.documentId);
+    const document = await requireAdvanceEvidence(tx, { tenantId, caseId: parent.caseId, userId, clientIds: [parent.clientId] }, input.documentId);
     const client = await tx.client.findFirst({ where: { id: parent.clientId, tenantId }, select: { displayName: true, companyName: true, name: true, firstName: true, lastName: true } });
     return {
       version: 'EXPENSE_PAYMENT_CORRECTION_V1', caseId: parent.caseId, expenseRequestId: parent.id, expensePaymentId: payment.id, clientId: parent.clientId,
