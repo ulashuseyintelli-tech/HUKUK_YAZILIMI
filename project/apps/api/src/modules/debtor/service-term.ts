@@ -113,8 +113,8 @@ export async function serviceTermsOf(
   for (const card of cards) {
     const own = concerned.filter((row) => (row.caseDebtorId ?? soleDebtor) === card.id);
     const cardDay = card.deliveredAt && DELIVERY_STATUSES.includes(card.serviceStatus ?? "") ? iso(calendarDay(card.deliveredAt)) : null;
-    // Kart, borçluya sonradan tebliğ edilen başka bir evrakın (kıymet takdiri, satış ilanı) gününü taşıyor olabilir; bu bir çelişki değildir.
-    const laterNotice = cardDay ? all.find((row) => row.caseDebtorId === card.id && !rows.includes(row) && isServed(row) && iso(legalServiceDayOf(row) ?? new Date(0)) === cardDay) : undefined;
+    // Kart, borçluya sonradan tebliğ edilen başka bir evrakın (kıymet takdiri, satış ilanı) gününü taşıyor olabilir; bu bir çelişki değildir. Tek mirasçının evrakı karta yazmaz.
+    const laterNotice = cardDay ? all.find((row) => row.caseDebtorId === card.id && !rows.includes(row) && isServed(row) && !isOneHeirNotice(row) && iso(legalServiceDayOf(row) ?? new Date(0)) === cardDay) : undefined;
     if (unlinked.length && !soleDebtor) {
       terms.set(card.id, review("Dosyada hangi borçluya çıkarıldığı kayıtlı olmayan tebligat var.", unlinked[0].id));
       continue;

@@ -316,6 +316,40 @@ describeDb("FINAL R06g soru 26/A — muhatap kararı ve incelemenin kapatılmas�
     });
   });
 
+  describe("mirasçının evrakı tarih uyarısını gizlemez (soru 26 ile 57, 71)", () => {
+    const enter = async (id: string, day: string) =>
+      expect((await http.post(w.u.link, `/tebligat/${id}/ptt-result`, { pttResult: "TESLIM_EDILDI", pttResultDate: day })).status).toBe(201);
+    /** Kartı 15.07 yazan eski kayıt; istenirse aynı gün bir mirasçıya kıymet takdiri tebliğ edilmiştir. */
+    const read = async (own: boolean, heirNotice: boolean) => {
+      const t = await world("ESTATE");
+      if (own) {
+        const row = await db.tebligat.create({
+          data: { tenantId: w.tA, caseId: t.caseId, caseDebtorId: t.caseDebtorId, tebligatType: "ODEME_EMRI", addressType: "BILINEN", addressText: "Sentetik Eski Sk. 1", recipientName: "Sentetik", channel: "PTT", status: "GONDERILDI" } as never,
+        });
+        await enter(row.id, "2026-07-10");
+      }
+      if (heirNotice) {
+        const res = await t.create({ tebligatType: "KIYMET_TAKDIRI", recipientHeirId: t.heirs[0].id, recipientReason: REASON });
+        expect(res.status).toBe(201);
+        await enter(res.body.id, "2026-07-15");
+      }
+      await db.caseDebtor.update({ where: { id: t.caseDebtorId }, data: { serviceStatus: "DELIVERED", deliveredAt: new Date("2026-07-15") } });
+      return (await http.get(w.u.link, `/debtors/case/${t.caseId}/${t.caseDebtorId}`)).body;
+    };
+
+    it.each([false, true])("terekenin evrakı 10.07, kart 15.07: iki tarih de yazılır, son gün verilmez (mirasçı evrakı: %s)", async (heirNotice) => {
+      const body = await read(true, heirNotice);
+      expect(body.serviceDateConflict).toMatchObject({ cardDay: "2026-07-15", tebligatDay: "2026-07-10" });
+      expect(body.serviceTerm).toMatchObject({ status: "REVIEW", lastDay: null });
+    });
+
+    it.each([false, true])("terekenin evrakı yokken elle yazılmış gün hiçbir evraka dayanmaz (mirasçı evrakı: %s)", async (heirNotice) => {
+      const { serviceTerm } = await read(false, heirNotice);
+      expect(serviceTerm).toMatchObject({ status: "REVIEW", lastDay: null });
+      expect(serviceTerm.text).toContain("hiçbir evraka dayanmıyor");
+    });
+  });
+
   describe("bekleyen incelemenin kapatılması", () => {
     it("tereke: muhatap ve gerekçe yazılınca inceleme ve görev kapanır; rejim, tarih ve kart değişmez", async () => {
       const t = await world("ESTATE");
