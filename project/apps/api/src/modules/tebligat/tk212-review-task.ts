@@ -3,11 +3,13 @@ import { diffTaskHistory, newTaskHistoryCorrelationId, systemTaskHistoryRow, sys
 import { CASE_ASSIGNMENT_COUNTED_ROLES } from "../lawyer/acting-lawyer-resolver.service";
 
 /**
- * Muhtara bırakılan ve TK 21/2 incelemesi bekleyen tebligatın görevi (R06b S21 K7). Tebligat başına tek görev; `TebligatService.recordPttResult`
+ * Muhtara bırakılan ve inceleme bekleyen tebligatın görevi (R06b S21 K7). Tebligat başına tek görev; `TebligatService.recordPttResult`
  * işleminde, tebligat satırı kilitliyken yazılır. Dosya görevi olduğu için geciktiğinde mevcut dosya görevi hatırlatmaları işler.
  */
 const PRODUCER = "TK21_2_REVIEW";
-const titleOf = (separate: boolean) => `Muhtara bırakılan tebligatı inceleyin (${separate ? "tereke / kamu kurumu" : "TK 21/2"})`;
+const REASONS = { SEPARATE: "tereke / kamu kurumu", TK_21_1_DATE: "TK 21/1 tarihi eksik", TK_21_2: "TK 21/2" } as const;
+type ReviewKind = keyof typeof REASONS;
+const titleOf = (kind: ReviewKind) => `Muhtara bırakılan tebligatı inceleyin (${REASONS[kind]})`;
 const keyOf = (tebligatId: string) => `TK21_2_REVIEW:${tebligatId}`;
 const isOpen = (task: { status: string }) => task.status === "PENDING" || task.status === "IN_PROGRESS";
 
@@ -35,15 +37,15 @@ async function reviewer(tx: Prisma.TransactionClient, tenantId: string, caseId: 
 }
 
 /** Görevi açar; açıksa yalnız açıklaması yenilenir, kapatılmışsa yeniden açılır. */
-export async function openTk212ReviewTask(tx: Prisma.TransactionClient, input: { tenantId: string; caseId: string; tebligatId: string; separate: boolean; description: string }) {
-  const { tenantId, caseId, tebligatId, separate, description } = input;
+export async function openTk212ReviewTask(tx: Prisma.TransactionClient, input: { tenantId: string; caseId: string; tebligatId: string; kind: ReviewKind; description: string }) {
+  const { tenantId, caseId, tebligatId, kind, description } = input;
   const task = await lockTask(tx, tenantId, tebligatId);
   if (task && isOpen(task)) return void (await tx.task.update({ where: { id: task.id, tenantId }, data: { description } }));
   const assigneeId = await reviewer(tx, tenantId, caseId);
   const dueDate = new Date(); // hemen; olası son gün açıklamadadır, vade diye gösterilmez
   if (!task) {
     await tx.task.create({
-      data: withSystemCreation({ tenantId, caseId, title: titleOf(separate), description, status: "PENDING", priority: "URGENT", dedupeKey: keyOf(tebligatId), dueDate, assigneeId }, PRODUCER),
+      data: withSystemCreation({ tenantId, caseId, title: titleOf(kind), description, status: "PENDING", priority: "URGENT", dedupeKey: keyOf(tebligatId), dueDate, assigneeId }, PRODUCER),
     });
     return;
   }

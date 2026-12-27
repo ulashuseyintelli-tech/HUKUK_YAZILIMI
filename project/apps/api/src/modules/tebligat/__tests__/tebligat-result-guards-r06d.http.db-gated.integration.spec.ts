@@ -182,4 +182,73 @@ describeDb("R06d — tebligat sonucu kapıları (gerçek HTTP + tek kullanımlı
       }
     });
   });
+
+  describe("TK 21/1: muhtara bırakılma tarihi yoksa bugünün tarihi yazılmaz (27/a)", () => {
+    it.each([
+      ["muhtara bırakıldı", MUHTAR, "2026-07-22"],
+      ["imtina", { pttResult: "IMTINA" }, "2026-07-22"],
+      ["hiç tarih yok", MUHTAR, undefined],
+    ])("%s: olgu yazılır, rejim / tarih / borçlu durumu yazılmaz, inceleme ve görev açılır, süre hesaplanmaz", async (_label, body, pttResultDate) => {
+      const t = await world();
+      const response = await t.result({ ...body, pttResultDate });
+      expect(response).toMatchObject({ reviewRequired: true, message: expect.stringContaining("tebliğ rejimi ve tarihi yazılmadı") });
+      for (const part of ["Muhtarlığa bırakılma tarihi girilmemiş.", "Posta sonucunu muhtarlığa bırakılma tarihiyle yeniden girin."]) expect(response.message).toContain(part);
+      expect(response.message).not.toContain("TK 21/2");
+      expect(await t.row()).toMatchObject({
+        status: "MUHTARLIGA_BIRAKILDI", pttResult: body.pttResult, pttResultDate: pttResultDate ? new Date(pttResultDate) : null,
+        muhtarlikDate: null, tk21Type: null, tebligSayilmaDate: null, nextAction: null,
+      });
+      expect(await t.occurrence()).toMatchObject({ sourceCode: "MUHTARLIGA_BIRAKILDI", serviceRegimeCode: null, serviceDateRole: null });
+      expect(await t.debtorState()).toEqual(["NOT_STARTED", null]);
+      expect((await t.listed()).tk21_2ReviewRequired).toBe(true);
+      expect(await t.tasks()).toMatchObject([{ status: "PENDING", title: "Muhtara bırakılan tebligatı inceleyin (TK 21/1 tarihi eksik)" }]);
+      expect(await t.consume()).toBe(0);
+    });
+
+    it("öncelik denetimi tarihsiz sonucu 'başarılı' saymaz; tarih girilince sonuç tamamlanır ve görev kapanır", async () => {
+      const t = await world();
+      const priority = async () => (await http.get(w.u.link, `/tebligat/check-priority/${t.caseId}?caseDebtorId=${t.caseDebtorId}`)).body;
+      await t.result({ ...MUHTAR, pttResultDate: "2026-07-22" });
+      expect(await priority()).toMatchObject({ suggestedAction: "BEKLE", canUseMernis: false, mustUseBilinen: false });
+      await t.result({ ...MUHTAR, pttResultDate: "2026-07-22", muhtarlikDate: "2026-07-21" });
+      expect(await t.row()).toMatchObject({ tk21Type: "TK_21_1", tebligSayilmaDate: new Date("2026-07-21"), nextAction: "TEBLIG_TAMAMLANDI" });
+      expect(await t.debtorState()).toEqual(["MUHTAR", "2026-07-22"]);
+      expect(await t.tasks()).toMatchObject([{ status: "COMPLETED" }]);
+      expect(await priority()).toMatchObject({ suggestedAction: "TEBLIG_TAMAMLANDI" });
+      expect(await t.consume()).toBe(1);
+    });
+
+    it("önceki girişte kayıtlı muhtar tarihi yeniden istenmez", async () => {
+      const t = await world();
+      await t.result({ ...MUHTAR, pttResultDate: "2026-07-22", muhtarlikDate: "2026-07-21" });
+      await t.result({ ...MUHTAR, pttResultDate: "2026-07-23" });
+      expect(await t.row()).toMatchObject({ tk21Type: "TK_21_1", tebligSayilmaDate: new Date("2026-07-21") });
+    });
+
+    it.each([
+      ["TK 21/1", {}, { muhtarlikDate: "2026-07-21" }, "TK_21_1"],
+      ["TK 21/2", { addressType: "MERNIS" }, { ilanDate: "2026-07-21" }, "TK_21_2"],
+    ])("%s: sonuç tarihi girilmemişse olgu, borçlu ve süre bugünden değil tebliğ gününden yazılır", async (_label, over, dates, tk21Type) => {
+      const t = await world(over);
+      if (tk21Type === "TK_21_2") await db.tebligat.update({ where: { id: t.id }, data: { addressText: t.text } });
+      await t.result({ ...MUHTAR, ...dates });
+      expect(await t.row()).toMatchObject({ tk21Type, tebligSayilmaDate: new Date("2026-07-21"), pttResultDate: null });
+      expect((await t.occurrence()).occurredOn).toEqual(new Date("2026-07-21"));
+      expect(await t.debtorState()).toEqual(["MUHTAR", "2026-07-21"]);
+    });
+
+    it("iade sonucu muhtara bırakıldı diye düzeltilince iadenin tarihi borçluya tebliğ tarihi olarak geçmez", async () => {
+      const t = await world();
+      await t.result({ pttResult: "TASINMIS", pttResultDate: "2026-07-10" });
+      await t.result({ ...MUHTAR, muhtarlikDate: "2026-07-21" });
+      expect([(await t.row()).pttResultDate, await t.debtorState()]).toEqual([null, ["MUHTAR", "2026-07-21"]]);
+    });
+
+    it("bugünün tarihiyle yazılmış eski kayıt kendiliğinden değişmez ve inceleme istemez", async () => {
+      const t = await world({ status: "MUHTARLIGA_BIRAKILDI", ...MUHTAR, tk21Type: "TK_21_1", tebligSayilmaDate: new Date("2026-07-05"), nextAction: "TEBLIG_TAMAMLANDI" });
+      const before = await t.row();
+      expect((await t.listed()).tk21_2ReviewRequired).toBe(false);
+      expect(await t.row()).toEqual(before);
+    });
+  });
 });

@@ -164,10 +164,10 @@ describe("TebligatService.recordPttResult — ServiceOccurrence/outbox entegrasy
       const [, command] = serviceOccurrenceService.createWithinTransaction.mock.calls[0];
       expect(command.serviceDateRole).toBe("DIRECT_DELIVERY");
     }
-    // MUHTAR_DELIVERY — muhtarlığa bırakıldı (bilinen adres).
+    // MUHTAR_DELIVERY — muhtarlığa bırakıldı (bilinen adres; tarihsiz sonuç incelemeye düşer, soru 27/a).
     {
       const { svc, serviceOccurrenceService } = buildHarness();
-      await svc.recordPttResult("t1", "tb-1", { pttResult: TebligatPttResult.MUHTARLIGA_BIRAKILDI } as any, "user-1");
+      await svc.recordPttResult("t1", "tb-1", { pttResult: TebligatPttResult.MUHTARLIGA_BIRAKILDI, muhtarlikDate: "2026-07-15" } as any, "user-1");
       const [, command] = serviceOccurrenceService.createWithinTransaction.mock.calls[0];
       expect(command.serviceDateRole).toBe("MUHTAR_DELIVERY");
     }

@@ -69,6 +69,7 @@ describe("R06b S21 K7 — dosya sekmesinde posta sonucu formu", () => {
     choose("MUHTARLIGA_BIRAKILDI");
     fireEvent.change(screen.getByLabelText(/İhbar Yapıştırma Tarihi/), { target: { value: "2026-07-20" } });
     choose("TASINMIS");
+    fireEvent.change(screen.getByLabelText(/^Tarih/), { target: { value: "2026-07-21" } }); // bugünle dolu açılmaz, zorunludur (soru 27/a)
     submit();
     await waitFor(() => expect(save).toHaveBeenCalled());
     expect(save.mock.calls[0][1]).toMatchObject({ pttResult: "TASINMIS", muhtarlikDate: undefined, ilanDate: undefined });

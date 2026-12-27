@@ -139,6 +139,9 @@ async function reviewReason(db: Db, tenantId: string, tebligat: ReviewedTebligat
   if (limited) return ["TK 21/2 incelemesi bekliyor.", ""]; // kısıtlı profil adres kararını okuyamaz
   const separate = await separateReviewOf(db, tenantId, tebligat);
   if (separate && !separate.mixed) return [`${separate.of[0].toLocaleUpperCase("tr")}${separate.of.slice(1)} tebligatı ayrı inceleme gerektirir.`, "Sonucu görevli avukat incelesin."];
+  if (tebligat.addressType === "BILINEN" && !tebligat.muhtarlikDate) {
+    return ["Muhtarlığa bırakılma tarihi girilmemiş.", "Posta sonucunu muhtarlığa bırakılma tarihiyle yeniden girin."]; // TK 21/1 (soru 27/a)
+  }
   if (!tebligat.caseDebtorId && isThirdPartyNotice(tebligat.tebligatType)) {
     return ["Evrakın muhatabı dosya borçlusu değil; adresi için TK 21/2 kararı kayıtlı değildir.", "Sonucu görevli avukat incelesin."];
   }
