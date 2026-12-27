@@ -7,16 +7,21 @@ jest.mock('pdf-poppler', () => ({
 
 import { createWorldUser } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from '../../expense-request/expense-view-scope';
+import { AccountingJournalWriterService } from '../../accounting-journal';
+import { AccountingJournalReversalService } from '../../accounting-journal/accounting-journal-reversal.service';
+import { AuditService } from '../../audit/audit.service';
+import { CaseBalanceService } from '../case-balance.service';
 import { describeAdvanceDb, SPEND_PATHS, useAdvanceLimitWorld } from './client-advance-limit.fixture';
 
 /**
- * R06b A1 — hatalı kaydedilmiş gerçek ödemenin belgeli düzeltmesi. Talimat tercihi (26.12.2026), kesin onay ayrıca alınacak.
- * Müvekkilin avansı yetiyorsa bugünkü yol; yetmiyorsa belge + farklı ikinci kişi + açık tutar uyarısı; onay anında bayatlık denetimi.
+ * R06b A1 + owner kararı 27.12.2026 (soru 80) — hatalı kaydedilmiş gerçek ödemenin düzeltmesi. Müvekkilin avansı yetse de yetmese de
+ * belge, gerekçe, işlem izi ve farklı ikinci kişinin onayı aranır; onay anında bayatlık denetimi yapılır. Onaysız yazan giriş yoktur.
  * Gerçek HTTP + tek kullanımlık PostgreSQL; bütün kayıtlar sentetiktir.
  */
 const REFUSED = 'EXPENSE_PAYMENT_REVERSAL_INSUFFICIENT_BALANCE';
+const APPROVAL_REQUIRED = 'EXPENSE_PAYMENT_CORRECTION_APPROVAL_REQUIRED';
 
-describeAdvanceDb('R06b A1 — avansı yetmeyen ödeme düzeltmesi belge ve ikinci kişi ister', () => {
+describeAdvanceDb('R06b A1 / soru 80 — ödeme düzeltmesi her durumda belge ve ikinci kişi ister', () => {
   jest.setTimeout(300_000);
   const t = useAdvanceLimitWorld();
   const reversals = () => t.db.expensePaymentReversal.findMany({ where: { tenantId: t.w.tenantId } });
@@ -31,12 +36,90 @@ describeAdvanceDb('R06b A1 — avansı yetmeyen ödeme düzeltmesi belge ve ikin
     return paymentId;
   }
 
-  it('avans yetiyorsa bugünkü yol: tek kişi, belgesiz, onay talebi açılmaz', async () => {
-    await t.opening(0, 5000);
-    const paymentId = await t.payA(1000);
-    const res = await t.reversePayment(paymentId);
-    expect([res.status, res.body.status]).toEqual([201, 'CREATED']);
-    expect([await t.fileBalance(), (await requests()).length]).toEqual([5000, 0]);
+  describe('soru 80 — avans yetse de tek kişi düzeltemez', () => {
+    beforeEach(() => t.opening(0, 5000));
+
+    it('belgesiz istek (eşzamanlı ikisi de) 409 döner: hiçbir kayıt ve talep yazılmaz; ekran nedenini ve etkisini bildirir', async () => {
+      const paymentId = await t.payA(777.43);
+      const before = await t.snapshot();
+      for (const res of await Promise.all([t.reversePayment(paymentId), t.reversePayment(paymentId)])) {
+        expect([res.status, res.body.code]).toEqual([409, APPROVAL_REQUIRED]);
+        expect(res.body.message).toMatch(/dayanak evrakı seçip düzeltmeyi ikinci kişinin onayına gönderin/);
+      }
+      expect([await t.snapshot(), await reversals(), await requests()]).toEqual([before, [], []]);
+      expect((await options()).payments[0]).toMatchObject({
+        eligible: false, blockedReason: APPROVAL_REQUIRED, correction: { advanceBefore: '777.43', advanceAfter: '0.00', openAmount: '0.00' },
+      });
+    });
+
+    it('gerekçe zorunludur; belge olmadan talep de açılmaz', async () => {
+      const paymentId = await t.payA(777.43);
+      const documentId = await t.evidence();
+      for (const body of [{ documentId }, { documentId, reason: 'kısa' }, { documentId: '', reason: 'Sentetik düzeltme gerekçesi' }]) {
+        const res = await t.http.post(t.w.adminId, `/expense-requests/${t.w.expenseRequestId}/payments/${paymentId}/reverse`, body);
+        expect(res.status).toBe(400);
+      }
+      expect([await reversals(), await requests()]).toEqual([[], []]);
+    });
+
+    it('belge + ikinci kişi: talep yazmaz, talep eden onaylayamaz; onay ters kaydı belge, gerekçe, onaycı ve etkiyle yazar', async () => {
+      const paymentId = await t.payA(777.43);
+      const documentId = await t.evidence();
+      const before = await t.snapshot();
+      const requested = await t.requestCorrection(paymentId, documentId);
+      expect([requested.status, requested.body.status]).toEqual([201, 'PENDING_APPROVAL']);
+      const id = requested.body.officeApprovalRequestId;
+      expect((await t.approve(id, t.w.adminId)).status).toBeGreaterThanOrEqual(400);
+      expect([await t.snapshot(), await reversals()]).toEqual([before, []]);
+      const approver = await t.secondPartner();
+      expect((await t.approve(id)).status).toBe(201);
+      expect(await t.fileBalance()).toBe(5000);
+      const [reversal] = await reversals();
+      expect(reversal).toMatchObject({ status: 'COMPLETED', requestedById: t.w.adminId, reason: 'Sentetik düzeltme gerekçesi' });
+      expect(reversal.metadata).toMatchObject({ correction: { officeApprovalRequestId: id, approvedById: approver, documentId, openAmount: '0.00' } });
+      const audit = await t.db.expenseAuditLog.findFirstOrThrow({ where: { expenseRequestId: t.w.expenseRequestId, action: 'PAYMENT_REVERSED' } });
+      expect(audit.details).toMatchObject({ correction: { officeApprovalRequestId: id, approvedById: approver, documentId } });
+      expect(await t.db.expensePayment.count({ where: { id: paymentId } })).toBe(1);
+    });
+
+    it('aynı ödeme için iki ayrı talep aynı anda onaylanırsa tek ters kayıt yazılır', async () => {
+      const paymentId = await t.payA(777.43);
+      const ids = [await t.pendingCorrection(paymentId), await t.pendingCorrection(paymentId)];
+      expect(ids[0]).not.toBe(ids[1]);
+      const approver = await t.secondPartner();
+      const decisions = await Promise.all(ids.map((id) => t.approve(id, approver)));
+      expect(decisions.map((res) => res.status).sort()).toEqual([201, 409]);
+      expect(decisions.find((res) => res.status === 409)!.body.code).toBe('OFFICE_APPROVAL_REQUEST_STALE');
+      expect([await t.fileBalance(), (await reversals()).length]).toEqual([5000, 1]);
+    });
+
+    it('onay sırasında defter yazımı başarısız olursa hiçbir kayıt kalmaz ve talep beklemeyi sürdürür', async () => {
+      const paymentId = await t.payA(777.43);
+      const id = await t.pendingCorrection(paymentId);
+      const approver = await t.secondPartner();
+      const before = await t.snapshot();
+      const failing = jest.spyOn(t.app.get(CaseBalanceService, { strict: false }), 'reverseExpensePaymentCreditInTransaction')
+        .mockRejectedValue(new Error('Sentetik yazım hatası'));
+      try {
+        expect((await t.approve(id, approver)).status).toBeGreaterThanOrEqual(400);
+      } finally {
+        failing.mockRestore();
+      }
+      expect([await t.snapshot(), await reversals()]).toEqual([before, []]);
+      expect((await requests())[0]).toMatchObject({ status: 'PENDING_APPROVAL', executionStatus: 'NOT_RUN' });
+      expect((await t.approve(id, approver)).status).toBe(201); // hata geçince aynı talep işler
+      expect(await reversals()).toHaveLength(1);
+    });
+
+    it('genel yevmiye ters kaydı ucu masraf ödemesini onaysız düzeltmez; öteki kayıtlar bu denetimden etkilenmez', async () => {
+      const paymentId = await t.payA(777.43);
+      const entry = await t.db.accountingJournalEntry.findFirstOrThrow({ where: { tenantId: t.w.tenantId, sourceType: 'EXPENSE_PAYMENT', sourceId: paymentId } });
+      const before = await t.snapshot();
+      const service = new AccountingJournalReversalService(t.db as never, new AuditService(t.db as never), new AccountingJournalWriterService(t.db as never));
+      await expect(service.reverseEntry(t.w.tenantId, t.w.adminId, entry.id, { reason: 'Sentetik düzeltme gerekçesi' }))
+        .rejects.toMatchObject({ status: 409, response: { code: 'ACCOUNTING_JOURNAL_REVERSAL_EXPENSE_PAYMENT' } });
+      expect(await t.snapshot()).toEqual(before);
+    });
   });
 
   it('dosya yetse de müvekkilin avansı yetmiyorsa belgesiz ret: açık tutarı yazar, öteki müvekkilin tutarını yazmaz, hiçbir kayıt değişmez', async () => {
@@ -172,8 +255,7 @@ describeAdvanceDb('R06b A1 — avansı yetmeyen ödeme düzeltmesi belge ve ikin
     if (change === 'talep edenin yetkisi kalktı') await t.db.lawyer.updateMany({ where: { userId: t.w.adminId }, data: { lawyerRank: 'LAWYER' } });
     if (change === 'talep edenin dosya bağı kalktı') await t.db.caseLawyer.deleteMany({ where: { caseId: t.w.caseId } });
     if (change === 'ödeme başka yoldan düzeltildi') {
-      await t.credit(t.a, 600);
-      expect((await t.reversePayment(paymentId)).body.status).toBe('CREATED');
+      expect((await t.correctPayment(paymentId)).status).toBe(201); // ikinci talep, ayrı belge
     }
     const before = await t.snapshot();
     const res = await t.approve(id);

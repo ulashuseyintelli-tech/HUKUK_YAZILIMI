@@ -114,7 +114,7 @@ describe('dayanak evrak', () => {
   it('yalnız bu büronun bu dosyasındaki evrak kabul edilir; seçim yoksa sorgu da yoktur', async () => {
     const caseDocument = { findMany: jest.fn().mockResolvedValue([]) }, portalDocument = { findMany: jest.fn().mockResolvedValue([]) };
     const client = { findMany: jest.fn().mockResolvedValue([]) }, user = { findFirst: jest.fn().mockResolvedValue({ id: 'u' }) };
-    const db = { caseDocument, portalDocument, client, user } as any, scope = { tenantId: 't', caseId: 'c', userId: 'u' };
+    const db = { $executeRaw: jest.fn(), caseDocument, portalDocument, client, user } as any, scope = { tenantId: 't', caseId: 'c', userId: 'u' };
     for (const id of [undefined, '', 5]) await expect(requireAdvanceEvidence(db, scope, id)).rejects.toMatchObject({ response: { code: 'ADVANCE_EVIDENCE_INVALID' } });
     expect(caseDocument.findMany).not.toHaveBeenCalled();
     await expect(requireAdvanceEvidence(db, scope, 'x')).rejects.toMatchObject({ response: { code: 'ADVANCE_EVIDENCE_INVALID' } });

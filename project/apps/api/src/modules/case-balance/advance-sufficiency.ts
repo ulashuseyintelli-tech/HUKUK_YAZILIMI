@@ -9,7 +9,7 @@ import { displayCurrency, formatTrAmount } from '../client-statement/client-stat
  * toplamı ayrı bir üst sınır değildir; bir müvekkilin açığı yüzünden dosya bakiyesi eksiye inebilir. Başka müvekkil izi olmayan (ya da
  * müvekkili bağlı olmayan) dosyada yalnız dosya bakiyesi aranır. Tek hesap `CaseOwnership.clientAdvance` sonucudur; gider yolları,
  * ödeme düzeltmesi, sahip düzeltmesi, UYAP hazırlığı ve ekranlar onu kullanır. Geçmiş satırlar yalnız okunur. Hatalı ödeme kaydının
- * düzeltilmesi aynı sınıra bakar; yetmiyorsa belge ve ikinci kişi onayı ister (R06b A1).
+ * düzeltilmesi aynı hesaba bakar, ama yetse de belge ve ikinci kişi onayı ister (owner kararı 27.12.2026, soru 80; R06b A1).
  */
 
 /** İletisi tutar taşır; masraf kapsamı eksik kişiye denetleyici tutarsız iletiyle çevirir ve kodu düşürür (Y-78). Yanıt aynı 400'dür. */
@@ -41,7 +41,7 @@ const soleAvailable = (ownership: CaseOwnership | null, account: AdvanceAccount)
 /**
  * Yeni gider için kullanılabilir tutar (eksi olabilir). `own` yalnız ortak dosyada doludur. null: müvekkilin toplamı üretilemiyor
  * (eski bir satırın para birimi hesaptan farklı).
- * Callers: assertAdvanceCovers(), advanceShortfall(), sharedAdvanceCeiling(); BalanceLedgerOwnerService.list → formdaki "kullanılabilir
+ * Callers: assertAdvanceCovers(), advanceImpact(), sharedAdvanceCeiling(); BalanceLedgerOwnerService.list → formdaki "kullanılabilir
  * avans"; shared-case-advance → müvekkil carisi ve dosya bakiyesi ucu; StageTriggerService → UYAP hazırlığı.
  */
 export function advanceLimits(
@@ -120,8 +120,8 @@ export function assertAdvanceCovers(ownership: CaseOwnership | null, clientId: s
   });
 }
 
-/** Avansı yetmeyen düzeltmenin etkisi. Dosya bakiyesinin TUTARI taşınmaz: farkından öteki müvekkilin avansı bulunurdu (K-8). */
-export interface AdvanceShortfall {
+/** Ödeme düzeltmesinin müvekkilin avansına etkisi. Dosya bakiyesinin TUTARI taşınmaz: farkından öteki müvekkilin avansı bulunurdu (K-8). */
+export interface AdvanceImpact {
   /** Müvekkilin düzeltmeden önceki / sonraki avansı (eksi olabilir). null: eski satırın para birimi farklı, hesaplanamıyor. */
   readonly advanceBefore: string | null;
   readonly advanceAfter: string | null;
@@ -129,18 +129,17 @@ export interface AdvanceShortfall {
   readonly openAmount: string | null;
   /**
    * Dosyanın avans bakiyesi de eksiye düşer mi? Bilgidir, sınır değildir (soru 11-B). Öteki müvekkillerin avansından doğar: dosyanın
-   * bütün müvekkillerine mali izni olmayan kişiye verilmez (soru 17-B, `ExpenseRequestService.shownShortfall`).
+   * bütün müvekkillerine mali izni olmayan kişiye verilmez (soru 17-B, `ExpenseRequestService.shownImpact`).
    */
   readonly fileNegative: boolean;
 }
 
 /**
- * Avanstan çıkacak tutar kullanılabilir avansa (`advanceLimits`) sığmıyorsa etkisi; sığıyorsa null.
+ * Avanstan çıkacak tutarın kullanılabilir avansa (`advanceLimits`) etkisi; sığıp sığmadığını `advanceInsufficient` söyler.
  * Callers: ExpenseRequestService.{getPaymentReversalOptions, reversePaymentForActor, applyApprovedPaymentCorrection}.
  */
-export function advanceShortfall(ownership: CaseOwnership | null, clientId: string, account: AdvanceAccount, amount: Prisma.Decimal): AdvanceShortfall | null {
+export function advanceImpact(ownership: CaseOwnership | null, clientId: string, account: AdvanceAccount, amount: Prisma.Decimal): AdvanceImpact {
   const limits = advanceLimits(ownership, clientId, account);
-  if (limits && limits.available.gte(amount)) return null;
   const fileNegative = new Prisma.Decimal(account.balance).lt(amount);
   if (!limits) return { advanceBefore: null, advanceAfter: null, openAmount: null, fileNegative };
   const before = limits.available;
@@ -148,16 +147,19 @@ export function advanceShortfall(ownership: CaseOwnership | null, clientId: stri
   return { advanceBefore: before.toFixed(2), advanceAfter: after.toFixed(2), openAmount: Prisma.Decimal.max(after.negated(), 0).toFixed(2), fileNegative };
 }
 
-/** Açık tutar uyarısı; ret iletisinde ve ekranda aynı cümle. Callers: ExpenseRequestService.{getPaymentReversalOptions, reversePaymentForActor}. */
-export function advanceShortfallNote(shortfall: Omit<AdvanceShortfall, 'fileNegative'> & { fileNegative?: boolean }, currency: string): string {
+/** Düzeltme avansa sığmıyor ya da avans hesaplanamıyor. Caller: ExpenseRequestService → ret kodu. */
+export const advanceInsufficient = (impact: AdvanceImpact): boolean => impact.openAmount === null || new Prisma.Decimal(impact.openAmount).gt(0);
+
+/** Etki ve varsa açık tutar uyarısı; ret iletisinde ve ekranda aynı cümle. Callers: ExpenseRequestService.{getPaymentReversalOptions, reversePaymentForActor}. */
+export function advanceImpactNote(impact: Omit<AdvanceImpact, 'fileNegative'> & { fileNegative?: boolean }, currency: string): string {
   const money = (value: string) => `${formatTrAmount(new Prisma.Decimal(value))} ${displayCurrency(currency)}`;
   return [
-    shortfall.advanceBefore === null
+    impact.advanceBefore === null
       ? 'Eski bir hareketin para birimi farklı olduğu için müvekkilin avansı hesaplanamıyor.'
-      : `Müvekkilin avansı ${money(shortfall.advanceBefore)}; düzeltmeden sonra ${money(shortfall.advanceAfter!)} olur.`,
-    shortfall.openAmount && new Prisma.Decimal(shortfall.openAmount).gt(0)
-      && `Açık tutar: ${money(shortfall.openAmount)}. Açık kapanmadan bu müvekkil için yeni gider yazılamaz.`,
-    shortfall.fileNegative && 'Dosyanın avans bakiyesi de eksiye düşer.',
+      : `Müvekkilin avansı ${money(impact.advanceBefore)}; düzeltmeden sonra ${money(impact.advanceAfter!)} olur.`,
+    impact.openAmount && new Prisma.Decimal(impact.openAmount).gt(0)
+      && `Açık tutar: ${money(impact.openAmount)}. Açık kapanmadan bu müvekkil için yeni gider yazılamaz.`,
+    impact.fileNegative && 'Dosyanın avans bakiyesi de eksiye düşer.',
   ].filter(Boolean).join(' ');
 }
 

@@ -179,8 +179,8 @@ it('avans kilidinin anahtar metni değişmez (eski derlemeyle aynı kilit)', asy
 });
 
 /**
- * `CaseBalanceService.adjust()` ve `ExpenseRequestService.reversePayment()` yeterlilik aramadan bakiyeyi azaltır; üretimde çağıranları
- * yoktur. Bir uca bağlanırlarsa karar 20 sınırı aşılır: önce hangi avansa bakılacağı kararlaştırılmalıdır.
+ * `CaseBalanceService.adjust()` yeterlilik aramadan bakiyeyi azaltır; üretimde çağıranı yoktur. Onaysız ödeme düzeltmesi yapan eski
+ * `reversePayment()` girişi kaldırılmıştır (owner kararı 27.12.2026, soru 80); geri gelmemelidir. Bir uca bağlanırlarsa karar 20 sınırı aşılır: önce hangi avansa bakılacağı kararlaştırılmalıdır.
  */
 it('yeterlilik aramayan iki iç yolun üretimde çağıranı yok', () => {
   const root = join(__dirname, '../../..');

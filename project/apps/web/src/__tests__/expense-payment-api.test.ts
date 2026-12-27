@@ -47,7 +47,7 @@ describe('FINAL-R01 B18 — çağıransız masraf sarmalayıcıları', () => {
     'sendExpenseReminder', 'createExpenseOverdueTask', 'checkExpenseGate', 'canPerformUyapAction',
     // Canlı sarmalayıcılar ve işlem anahtarı yolları — KORUNUR.
     'getExpenseRequest', 'getExpenseRequestsByCase', 'createExpenseRequest', 'createExpenseRequestFromPackage', 'cancelExpenseRequest',
-    'getExpensePaymentReversalOptions', 'reverseExpensePayment', 'createStageExpenses', 'recordExpensePayment', 'getActualExpenseSummary',
+    'getExpensePaymentReversalOptions', 'requestExpensePaymentCorrection', 'createStageExpenses', 'recordExpensePayment', 'getActualExpenseSummary',
     'sendExpenseEmail', 'getExpenseThreeView', 'getExpenseThreeViewForCase', 'getCostPackages', 'getExpenseCatalog',
   ])('korundu: api.%s bir işlevdir', name => {
     expect(typeof client[name]).toBe('function');

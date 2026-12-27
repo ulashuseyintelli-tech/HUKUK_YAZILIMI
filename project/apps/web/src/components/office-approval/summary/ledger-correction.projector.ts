@@ -17,13 +17,15 @@ export const projectExpensePaymentCorrection: ApprovalSummaryProjector = (intent
     || typeof intent.fileNegative !== 'boolean') return { kind: 'unsafe', fields: [] };
   const currency = intent.currency;
   const money = (value: unknown) => (isNonEmptyString(value) ? formatAmountWithCurrency(value, currency) : 'Hesaplanamadı');
+  // Avans yetiyorsa açık doğmaz; hesaplanamayan tutar açık sayılır (uyarı düşürülmez).
+  const tone = isNonEmptyString(intent.openAmount) && Number(intent.openAmount) === 0 ? {} : { tone: 'danger' as const };
   return { kind: 'summary', fields: [
     { label: 'İşlem', value: 'Hatalı masraf ödemesinin tam ters kaydı' },
     { label: 'Müvekkil', value: intent.display.clientName },
     { label: 'Ödeme tutarı', value: money(intent.amount) },
     { label: 'Avans (önce)', value: money(intent.advanceBefore) },
-    { label: 'Avans (sonra)', value: money(intent.advanceAfter), tone: 'danger' },
-    { label: 'Açık tutar', value: money(intent.openAmount), tone: 'danger' },
+    { label: 'Avans (sonra)', value: money(intent.advanceAfter), ...tone },
+    { label: 'Açık tutar', value: money(intent.openAmount), ...tone },
     ...(intent.fileNegative ? [{ label: 'Dosya bakiyesi', value: 'Dosyanın avans bakiyesi de eksiye düşer', tone: 'danger' as const }] : []),
     { label: 'Dayanak evrak', value: intent.display.documentTitle },
     { label: 'Gerekçe', value: intent.reason },

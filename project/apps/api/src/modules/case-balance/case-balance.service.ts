@@ -767,7 +767,7 @@ export class CaseBalanceService {
 
   /// <remarks>
   /// Cagrildigi yerler:
-  /// - ExpenseRequestService.reversePayment() -> tx-ici expense_payment reversal debit; journal suppress korunur.
+  /// - ExpenseRequestService.reversePaymentInTransaction() (onaylanan duzeltme) -> tx-ici expense_payment reversal debit; journal suppress korunur.
   /// </remarks>
   async reverseExpensePaymentCreditInTransaction(
     tx: Prisma.TransactionClient,

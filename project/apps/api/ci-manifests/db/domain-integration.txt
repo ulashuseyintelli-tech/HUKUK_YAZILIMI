@@ -581,6 +581,7 @@ src/modules/client-settlement/__tests__/client-accounting-shared-advance.http.db
 # R06b S12: gerceklesen masraf bildiriminin alicisi masrafin muvekkilidir; ortak dosyada hazirlanir, kendiliginden gonderilmez; pasif / adressiz muvekkilde nedeni doner.
 #   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 5 testin 3'u duser.
 src/modules/case-balance/__tests__/expense-actual-notification.http.db-gated.integration.spec.ts
+src/modules/case-balance/__tests__/held-client-message.http.db-gated.integration.spec.ts
 # R06b A3: UYAP hazirligi odeyen muvekkil belirsizse (ortak dosya, muvekkilsiz dosya) ya da avans TL degilse hazir demez, nedenini yazar; gonderim yapmaz.
 #   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 6 testin 6'si duser.
 #   R06f M-1: bakiye ile sahiplik tek goruntuden okunur, arada yazilan avans yanlis "yetersiz" dogurmaz.
@@ -649,6 +650,7 @@ src/modules/work-scope-permission/__tests__/client-finance-traces.http.db-gated.
 src/modules/work-scope-permission/__tests__/finance-authority.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/office-rights-matrix.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/second-finance-approver.http.db-gated.integration.spec.ts
+src/modules/work-scope-permission/__tests__/client-finance-owner-58-62.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/work-scope-permission.http.db-gated.integration.spec.ts
 src/modules/client-notification/__tests__/notification-history-access.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-internal-read.http.db-gated.integration.spec.ts
@@ -677,6 +679,7 @@ src/modules/client-approval/__tests__/client-approval-ledger-read.http.db-gated.
 # F08 R03 PR-3: onay kaydi + form baglantisi — pasif muvekkil, kopmus iliski, konu bagi (gercek PostgreSQL)
 src/modules/client-approval/__tests__/client-approval-intake-active-f08.db-gated.integration.spec.ts
 src/modules/client-settlement/__tests__/client-payout-approval-window.http.db-gated.integration.spec.ts
+src/modules/client-settlement/__tests__/shared-case-client-separation.http.db-gated.integration.spec.ts
 # F02 P3 taramasi (09.11.2026) — kiraci siniri: GET /address-discovery/uyap-query/debtor/:caseDebtorId/suggestions
 #   UyapQueryService.getSuggestedQueries tenantId'yi kullanmiyordu; gercek HTTP + tek kullanimlik PostgreSQL.
 src/modules/address-discovery/__tests__/uyap-query-suggestions-tenant-boundary.http.db-gated.integration.spec.ts

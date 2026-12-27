@@ -244,10 +244,8 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
     expenseFlag.on();
     expect((await remove(actors.adminGranted)).body).toEqual(open.body);
     const hidden = await remove(actors.adminNone);
-    expect([hidden.status, hidden.body.code]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY']);
-    expect(hidden.body.message).toBe(
-      open.body.message.replace('1 tahsilat (Collection), ', '').replace('1 masraf talebi (ExpenseRequest)', 'müvekkil mali kaydı (görme yetkiniz olmadığı için bulunup bulunmadığı, türü ve adedi gösterilmiyor)'),
-    );
+    expect([hidden.status, hidden.body.code]).toEqual([403, 'PERMANENT_DELETE_FINANCE_SCOPE_DENIED']); // soru 68 (B)
+    expect(hidden.body.message).not.toMatch(/masraf talebi|\d/);
     expect(await db.case.count({ where: { id: w.caseId } })).toBe(1);
   });
 
@@ -302,12 +300,12 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
     try {
       const off: number[][] = [];
       for (const run of runs) off.push(await measure(run));
-      // Silme korumasının kendi sayımı (1) bu işten öncedir.
-      expect(off).toEqual([[0, 0], [0, 0], [0, 0], [0, 0], [1, 0]]);
+      // Silme korumasının kendi sayımları (talep adedi ve ödenmiş talep, soru 68) masraf kapsamı için değildir.
+      expect(off).toEqual([[0, 0], [0, 0], [0, 0], [0, 0], [2, 0]]);
       expenseFlag.on(); // casuslar gerçekten ölçüyor: kapsam çözümü + iki sayım
       const on: number[][] = [];
       for (const run of runs) on.push(await measure(run));
-      expect(on).toEqual([[2, 1], [2, 1], [2, 1], [2, 1], [3, 1]]);
+      expect(on).toEqual([[2, 1], [2, 1], [2, 1], [2, 1], [2, 1]]); // gizli talepte silme sayım yapmadan durur
     } finally {
       count.mockRestore();
       resolve.mockRestore();

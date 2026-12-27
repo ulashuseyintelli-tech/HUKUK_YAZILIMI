@@ -1,4 +1,4 @@
-import { assertFieldFreeUpdate, fieldFreeTemplate, isFieldFreeTemplate, TEMPLATE_FIELDS_NOT_ALLOWED_MESSAGE } from '../message-template/message-template-defaults';
+import { assertFieldFreeUpdate, fieldFreeTemplate, financeSafeTemplate, isFieldFreeTemplate, TEMPLATE_FIELDS_NOT_ALLOWED_MESSAGE } from '../message-template/message-template-defaults';
 import { limited } from '../../common/f03-boundary';
 import { buildMonthlyStatementDedupeKey, identifyMonthlyStatementPeriod } from '../client-statement/client-statement-monthly-period';
 import { assertClientObjectScope } from '../client/client-object-scope';
@@ -1595,7 +1595,7 @@ export class ClientNotificationService {
     });
     return templates.map((template) => {
       try {
-        return fieldFreeTemplate(template.code, template);
+        return financeSafeTemplate(template.code, template.category, fieldFreeTemplate(template.code, template));
       } catch {
         return { ...template, unavailableReason: TEMPLATE_FIELDS_NOT_ALLOWED_MESSAGE };
       }

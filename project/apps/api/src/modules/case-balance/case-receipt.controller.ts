@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Param, Post, Query, Req, Res, StreamableFile, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { Transform } from 'class-transformer';
-import { IsOptional, IsString } from 'class-validator';
+import { IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
 import type { Request, Response } from 'express';
 import { F03ReadGuard } from '../../common/f03-read.guard';
 import { UploadFileInterceptor } from '../../common/upload-file.interceptor';
@@ -24,12 +24,20 @@ export class UploadCaseReceiptDto {
   title?: string;
 }
 
+export class InvalidateCaseReceiptDto {
+  @trimmed
+  @IsString({ message: 'Gerekçe metin olmalıdır.' })
+  @IsNotEmpty({ message: 'Dekontun neden geçersiz olduğunu yazın. Dekont işaretlenmedi.' })
+  @MaxLength(500, { message: 'Gerekçe en çok 500 karakter olabilir.' })
+  reason: string;
+}
+
 type AuthRequest = Request & { user: { id: string; tenantId: string } };
 const scopeOf = (req: AuthRequest, caseId: string) => ({ tenantId: req.user.tenantId, caseId, userId: req.user.id });
 
 /**
  * Dosyanın dekontları (owner kararı 27.12.2026, soru 8-A). Kapılar CaseBalanceController ile aynıdır; mali görme kuralı serviste ayrıca aranır.
- * Bilinçli olarak PUT / PATCH / DELETE yoktur.
+ * Bilinçli olarak PUT / PATCH / DELETE yoktur; yanlış dekont yalnız gerekçeyle geçersiz işaretlenir (soru 63-A).
  */
 @Controller('cases/:caseId/receipts')
 @UseGuards(AuthGuard('jwt'), ViewerWriteDenyGuard, F03ReadGuard)
@@ -49,6 +57,13 @@ export class CaseReceiptController {
   @UseInterceptors(UploadFileInterceptor('file', { limits: { fileSize: CASE_RECEIPT_MAX_BYTES, files: 1 } }))
   upload(@Param('caseId') caseId: string, @UploadedFile() file: Express.Multer.File | undefined, @Body() body: UploadCaseReceiptDto, @Req() req: AuthRequest) {
     return this.receipts.upload(scopeOf(req, caseId), file, body);
+  }
+
+  /** POST /cases/:caseId/receipts/:receiptId/invalidate { reason } */
+  @CaseViewScoped()
+  @Post(':receiptId/invalidate')
+  invalidate(@Param('caseId') caseId: string, @Param('receiptId') receiptId: string, @Body() body: InvalidateCaseReceiptDto, @Req() req: AuthRequest) {
+    return this.receipts.invalidate(scopeOf(req, caseId), receiptId, body.reason);
   }
 
   /** GET /cases/:caseId/receipts/:receiptId/content — her zaman indirme; tür ve ad sabit eşlemeden gelir. */

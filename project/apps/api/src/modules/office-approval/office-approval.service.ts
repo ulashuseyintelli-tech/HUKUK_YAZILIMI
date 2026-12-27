@@ -554,9 +554,17 @@ export class OfficeApprovalService {
     return scope || requests.some(isClientFinanceApproval) ? readApprovalCaseAccess(db, tenantId, requests, scope) : undefined;
   }
 
-  /** OfficeApprovalController.presentDetail: soru 17 — mali talebin tutarları bu kişiye (talep eden dahil) kapalı mı. */
-  async clientFinanceHidden(req: OfficeApprovalRequest, actorUserId: string): Promise<boolean> {
-    return isClientFinanceApproval(req) && (await readApprovalCaseAccess(this.prisma, req.tenantId, [req], undefined)).isFinanceHidden(actorUserId, req.id);
+  /**
+   * Soru 17 / 59 — mali bilgisi bu kişiye (talep eden dahil) kapalı taleplerin kimlikleri.
+   * Callers: OfficeApprovalController.presentDetail, withRequesterNames.
+   */
+  async clientFinanceHidden(tenantId: string, requests: readonly OfficeApprovalRequest[], actorUserId: string): Promise<Set<string>> {
+    const finance = requests.filter(isClientFinanceApproval);
+    const hidden = new Set<string>();
+    if (!finance.length) return hidden;
+    const access = await readApprovalCaseAccess(this.prisma, tenantId, finance, undefined);
+    for (const req of finance) if (await access.isFinanceHidden(actorUserId, req.id)) hidden.add(req.id);
+    return hidden;
   }
 
   /** OfficeApprovalController.presentDetail: avans düzeltmesinin tutarları bu kişiye kapalı mı (R06b). */

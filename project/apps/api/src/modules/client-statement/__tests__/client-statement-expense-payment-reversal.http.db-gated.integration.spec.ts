@@ -15,6 +15,8 @@ import { chargeInterestFromCollection, cleanupRemainingWorld, createRemainingWor
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
 import { ClientStatementModule } from '../client-statement.module';
 import { ClientStatementService } from '../client-statement.service';
+import { correctExpensePayment } from '../../expense-request/__tests__/expense-correction.fixture';
+import { ExpenseRequestService } from '../../expense-request/expense-request.service';
 
 /**
  * Y-55 — kesinleşmiş ödeme ters kaydı müvekkil ekstresinde ve cari hareketlerde.
@@ -72,8 +74,7 @@ describeDb('Y-55 — ödeme ters kaydı ekstre ve caride (gerçek HTTP + tek kul
     return (await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: requestId }, orderBy: { createdAt: 'desc' } })).id;
   };
   const reverse = async (paymentId: string, completedAt: string, requestId = w.expenseRequestId) => {
-    const res = await http.post(w.adminId, `/expense-requests/${requestId}/payments/${paymentId}/reverse`, { reason: 'Sentetik hatalı tahsilat düzeltmesi' });
-    expect(res.status).toBe(201);
+    await correctExpensePayment(db, app.get(ExpenseRequestService), { tenantId: w.tenantId, requestId, paymentId, actorId: w.adminId });
     const row = await db.expensePaymentReversal.findFirstOrThrow({ where: { expensePaymentId: paymentId } });
     expect(row.status).toBe('COMPLETED');
     await db.expensePaymentReversal.update({ where: { id: row.id }, data: { completedAt: at(completedAt) } });

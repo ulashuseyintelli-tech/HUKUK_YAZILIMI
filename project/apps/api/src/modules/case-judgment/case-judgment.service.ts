@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { PrismaService } from '../../prisma/prisma.service';
 import { NafakaType, type Prisma } from '@prisma/client';
 import { BASIS_DOCUMENTS, COURT_JUDGMENT_KIND, isBasisKind, readStoredBasis, type StoredBasis } from '../template-engine/ilam-basis-document';
+import { removeCaseRecord } from '../case/case-permanent-delete';
 
 export interface CreateJudgmentDto {
   caseId: string;
@@ -155,9 +156,9 @@ export class CaseJudgmentService {
     });
   }
 
-  async remove(tenantId: string, id: string) {
-    await this.findOne(tenantId, id);
-    return this.prisma.caseJudgment.delete({ where: { id } });
+  async remove(tenantId: string, id: string, actorUserId?: string) {
+    const { caseId } = await this.findOne(tenantId, id);
+    return removeCaseRecord(this.prisma, 'caseJudgment', { tenantId, id, caseId, actorUserId });
   }
 
   // Toplam ilam tutari hesapla

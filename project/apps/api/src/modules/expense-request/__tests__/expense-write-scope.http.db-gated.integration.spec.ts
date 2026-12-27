@@ -14,6 +14,8 @@ import { ScopeWorld, buildScopeApp, createScopeWorld, expectHiddenResponse, scop
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { ExpenseRequestModule } from "../expense-request.module";
 import { proveTestIdentities } from "../../office-approval/__tests__/synthetic-tckn.fixture";
+import { correctExpensePayment } from "./expense-correction.fixture";
+import { ExpenseRequestService } from "../expense-request.service";
 
 /**
  * FINAL R03 — K-EK-01 (= F06R03-S9-168) ve K-EK-08: masrafın BÜTÜN yazma uçları, okuma uçlarıyla aynı masraf görünüm kapsamını
@@ -249,8 +251,12 @@ describeDb("FINAL R03 K-EK-01 / K-EK-08 — masraf yazma uçlarında görünüm 
       const reversed = await createRequest(w.tA, w.c.c4, w.u.resp);
       const paid = await http.post(partnerIn, `/expense-requests/${reversed.id}/payment`, { amount: 10, paymentDate: "2026-01-05T10:00:00.000Z", method: "BANK_TRANSFER", idempotencyKey: key("rev") });
       expect(paid.status).toBe(201);
-      const reversal = await http.post(partnerIn, `/expense-requests/${reversed.id}/payments/${paid.body.payments[0].id}/reverse`, { reason: "Sentetik ters kayıt" });
-      expect([reversal.status, reversal.body.status]).toEqual([201, "CREATED"]);
+      const paymentId = paid.body.payments[0].id;
+      // Kapsam içindeki ortak da tek başına düzeltemez; belge ve ikinci kişinin onayı gerekir (owner kararı 27.12.2026, soru 80).
+      const alone = await http.post(partnerIn, `/expense-requests/${reversed.id}/payments/${paymentId}/reverse`, { reason: "Sentetik ters kayıt" });
+      expect([alone.status, alone.body.code]).toEqual([409, "EXPENSE_PAYMENT_CORRECTION_APPROVAL_REQUIRED"]);
+      const reversal = await correctExpensePayment(db, app.get(ExpenseRequestService), { tenantId: w.tA, requestId: reversed.id, paymentId, actorId: partnerIn });
+      expect(reversal.status).toBe("COMPLETED");
     });
   });
 

@@ -2,7 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { clientObjectScope } from '../client/client-object-scope';
 import { financeClientIds } from '../work-scope-permission/client-finance-scope';
-import { readCaseReceipt } from './case-receipt';
+import { lockCaseReceipts, readCaseReceipt } from './case-receipt';
 
 /** Avans düzeltmesinin dayanağı olabilecek, bu dosyada kayıtlı evrak. Ekrana yalnız başlığı ve tarihi çıkar; dosya yolu çıkmaz. */
 export interface AdvanceEvidence {
@@ -35,7 +35,8 @@ export async function listAdvanceEvidence(db: Prisma.TransactionClient, { tenant
   const orderBy = [{ createdAt: 'desc' as const }, { id: 'asc' as const }];
   const only = id === undefined ? {} : { id };
   const evidence = (await db.caseDocument.findMany({ where: { ...only, caseId, isGenerated: false, case: { tenantId } }, select: { ...select, metadata: true }, orderBy }))
-    .map(({ metadata, ...row }) => ({ row, receipt: readCaseReceipt(metadata) }));
+    .map(({ metadata, ...row }) => ({ row, receipt: readCaseReceipt(metadata) }))
+    .filter(({ receipt }) => !receipt?.invalid); // soru 63-A: geçersiz işaretli dekont yeni işlemde yoktur
   // Soru 17 (B): mali izni olmayan müvekkilin dekontu, işlemin müvekkili olsa da yokmuş gibidir.
   const financeIds = evidence.some(({ receipt }) => receipt) ? await financeClientIds(db, tenantId, userId) : null;
   const documents = evidence
@@ -53,7 +54,9 @@ export async function listAdvanceEvidence(db: Prisma.TransactionClient, { tenant
  * Callers: BalanceLedgerOwnerService (talep + onay), ExpenseRequestService ödeme düzeltmesi (talep + onay).
  */
 export async function requireAdvanceEvidence(db: Prisma.TransactionClient, scope: AdvanceEvidenceScope, id: unknown): Promise<AdvanceEvidence> {
-  const [found] = typeof id === 'string' && id ? await listAdvanceEvidence(db, scope, id) : [];
+  const chosen = typeof id === 'string' && id ? id : null;
+  if (chosen) await lockCaseReceipts(db, scope.tenantId, scope.caseId); // talep kesinleşene kadar dekont geçersiz işaretlenemez
+  const [found] = chosen ? await listAdvanceEvidence(db, scope, chosen) : [];
   if (!found) {
     throw new BadRequestException({
       code: 'ADVANCE_EVIDENCE_INVALID', message: 'Dayanak evrak bu dosyanın kayıtlı evrakları arasından seçilmelidir. Kayıt yapılmadı.',
