@@ -17,7 +17,7 @@ import { AuditService } from "../audit/audit.service";
 import { COMPANY_NEXT_STEP, COMPANY_TK21_2_CLOSED } from "../debtor/address-legal-rules";
 import { addressVerificationFields } from "../debtor/address-verification-basis";
 import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit, justifyForeignAddress } from "../debtor/foreign-address-selection";
-import { CARD_FOLLOWED, CARD_KEPT, correctionNote, DATE_REMOVED, DATE_UNKNOWN_NOTE, DELIVERY_STATUSES, lockServiceStatus } from "../debtor/service-status-history";
+import { CARD_FOLLOWED, CARD_KEPT, correctionNote, DATE_REMOVED, DATE_UNKNOWN_NOTE, DELIVERY_STATUSES, lockServiceStatus, THIRD_PARTY_NOTE, writesDebtorCard } from "../debtor/service-status-history";
 import { AWAITING_TK21_2_REVIEW, awaitsTk212Review, describeTk212Review, isCompanyTebligat, separateReviewOf, tk212Closed, tk212DecisionOf } from "../debtor/tk212-review";
 import { isServed, legalServiceDayOf, NOT_CALCULATED, NOT_STOPPED, type Notice, noticeTerm, type ServiceTerm } from "../debtor/service-term";
 import { addCalendarDays, calendarDay, showDay } from "../legal-deadline/execution-period";
@@ -103,6 +103,9 @@ const RESULT_ONLY = "Tebliğ sonucu ve günü buradan yazılmaz. Evrakın posta 
 const RESULT_STATUSES: readonly string[] = ["TESLIM_EDILDI", "MUHTARLIGA_BIRAKILDI", "TEBLIG_EDILMIS_SAYILDI", "IADE_GELDI"];
 
 const ONE_HEIR = "Sonuç yalnız bu mirasçı içindir; borçlu kartındaki tebliğ durumu değişmedi."; // soru 26/A
+const THIRD_PARTY = "Evrakın muhatabı üçüncü kişidir; borçlu kartındaki tebliğ durumu değişmedi.";
+/** Sonucu borçlu kartına geçmeyen evrakta (writesDebtorCard) kullanıcıya söylenen neden. */
+const cardKeptReason = (row: Parameters<typeof writesDebtorCard>[0]) => (isOneHeirNotice(row) ? ONE_HEIR : writesDebtorCard(row) ? "" : THIRD_PARTY);
 
 @Injectable()
 export class TebligatService {
@@ -733,7 +736,7 @@ export class TebligatService {
     const serviceStatus = TEBLIGAT_TO_SERVICE_STATUS[status];
     // Bir mirasçıya yapılan tebliğ ötekilere yapılmış sayılmaz: borçlu kartı terekenin tamamı için değişmez (soru 26/A).
     const oneHeir = isOneHeirNotice(stored);
-    const shouldSync = !oneHeir && !reviewRequired && !!tebligat.caseDebtorId && SYNC_SERVICE_STATUSES.has(serviceStatus);
+    const shouldSync = writesDebtorCard(stored) && !reviewRequired && !!tebligat.caseDebtorId && SYNC_SERVICE_STATUSES.has(serviceStatus);
     const returnReason = status === TebligatStatus.IADE_GELDI ? (PTT_RESULT_TO_RETURN_REASON[dto.pttResult] || "OTHER") : null;
     // Karta hukuki tebliğ günü yazılır; posta sonucu günü onun yerine geçmez (soru 57). İadede posta sonucu günüdür.
     const actionDate: Date | undefined = (reviewRequired ? undefined : tebligSayilmaDate) ?? updateData.pttResultDate ?? undefined;
@@ -753,6 +756,8 @@ export class TebligatService {
       : [];
     // Olgu kaydı günsüz yazılamaz: incelemedeki sonuçta elde hiçbir gün yoksa kayıt günü yazılır ve bu söylenir; süre bu olgudan hesaplanmaz.
     const observedDay: Date | undefined = updateData.pttResultDate ?? updateData.ilanDate ?? updateData.muhtarlikDate ?? tebligat.ilanDate ?? tebligat.muhtarlikDate ?? undefined;
+    const cardKept = cardKeptReason(stored);
+    if (!writesDebtorCard(stored) && !oneHeir) declared.unshift(THIRD_PARTY_NOTE);
     if (reviewRequired && !observedDay) declared.push("Mazbata günü girilmedi; yazılan gün kayıt günüdür");
     const boundedSourceNote: string | null = [...declared, dto.pttResultNote].filter(Boolean).join(". ").slice(0, 500) || null;
 
@@ -832,6 +837,8 @@ export class TebligatService {
       if (hadResult && (!term || term.status === "REVIEW")) await this.deadlines?.supersedeInTransaction(tx, tenantId, id);
       if (dropsRegime && !oneHeir && tebligat.caseDebtorId) {
         withdrawal = await this.debtorService.withdrawTk212StatusInTx(tx, { tenantId, caseDebtorId: tebligat.caseDebtorId, tebligatId: id, userId: actorUserId, regime: previousRegime });
+        // 89 ihbarnamesi karta ancak eski kayıtta yazmıştır; yazmadıysa kartta duran bilgi onunla ilgisizdir ve söylenmez.
+        if (!writesDebtorCard(stored) && !withdrawal.withdrawn) withdrawal = { withdrawn: false };
       }
       if (shouldSync) {
         syncResult = await this.debtorService.syncServiceStatusInTx(tx, {
@@ -930,9 +937,9 @@ export class TebligatService {
           : company
           ? `Bilinen adrese tebligat başarısız oldu. ${COMPANY_NEXT_STEP}`
           : this.getNextActionMessage(nextAction, tk21Type)) +
-        (oneHeir ? ` ${ONE_HEIR}` : "") +
+        (caseDebtorId && cardKept ? ` ${cardKept}` : "") +
         (term ? ` ${term.text}` : "") +
-        (dropsRegime ? ` ${dateUnknown || oneHeir ? "Tebligattaki önceki" : "Önceki"} ${previousRegime === "Teslim" ? "teslim" : previousRegime} sonucu ve tarihi geri alındı.` : "") +
+        (dropsRegime ? ` ${dateUnknown || (cardKept && !withdrawal.withdrawn) ? "Tebligattaki önceki" : "Önceki"} ${previousRegime === "Teslim" ? "teslim" : previousRegime} sonucu ve tarihi geri alındı.` : "") +
         (dateUnknown ? ` Dikkat: borçludaki tebliğ tarihinin (${keptDate}) hangi kayda dayandığı doğrulanamadı; bu tarih geri alınmadı, kontrol edin.` : "") +
         (keptDate && !dateUnknown ? ` Borçluda bu tebligata bağlı olmayan tebliğ tarihi duruyor: ${keptDate}.` : ""),
     };
@@ -1025,7 +1032,7 @@ export class TebligatService {
       if (current?.updatedAt.getTime() !== stored.updatedAt.getTime()) throw new ConflictException("Evrak bu sırada değişti. Listeyi yenileyip yeniden deneyin.");
 
       const status = TEBLIGAT_TO_SERVICE_STATUS[draft.status];
-      card = isOneHeirNotice(stored) ? { followed: false, note: ONE_HEIR } : await this.cardFollows(tx, tenantId, caseDebtorId, id, cardDay);
+      card = !writesDebtorCard(stored) ? { followed: false, note: caseDebtorId ? cardKeptReason(stored) : "" } : await this.cardFollows(tx, tenantId, caseDebtorId, id, cardDay);
       if (!changed && !card.followed) throw new BadRequestException("Yazılan günler evraktakiyle aynı; değişiklik yok.");
       const updated = await tx.tebligat.update({
         where: { id },
@@ -1093,7 +1100,7 @@ export class TebligatService {
           metadata: withNoticeRecord(stored.metadata, { ...record, electronicResults: [...(record.electronicResults ?? []), result] }),
         } as Prisma.TebligatUncheckedUpdateInput,
       });
-      if (caseDebtorId && !isOneHeirNotice(stored) && (await lockServiceStatus(tx, caseDebtorId))) {
+      if (caseDebtorId && writesDebtorCard(stored) && (await lockServiceStatus(tx, caseDebtorId))) {
         const card = await tx.caseDebtor.findFirst({ where: { id: caseDebtorId, case: { tenantId } }, select: { serviceStatus: true } });
         if (card && !DELIVERY_STATUSES.includes(card.serviceStatus ?? "")) {
           cardFollowed = true;
@@ -1126,7 +1133,7 @@ export class TebligatService {
     const cardDay = DELIVERY_STATUSES.includes(card.serviceStatus ?? "") ? isoDay(card.deliveredAt) : null;
     if (DELIVERY_STATUSES.includes(card.serviceStatus ?? "") && cardDay === isoDay(newDay)) return { followed: false, note: "" };
     const others = cardDay ? await tx.tebligat.findMany({ where: { tenantId, caseDebtorId, id: { not: tebligatId } } }) : [];
-    if (others.some((row) => isServed(row) && !isOneHeirNotice(row) && isoDay(legalServiceDayOf(row)) === cardDay)) {
+    if (others.some((row) => isServed(row) && writesDebtorCard(row) && isoDay(legalServiceDayOf(row)) === cardDay)) {
       return { followed: false, note: `Borçlu kartındaki tebliğ günü (${showDay(new Date(cardDay!))}) başka bir evraka ait; değişmedi.` };
     }
     return { followed: true, note: newDay ? "Borçlu kartı da bu güne alındı." : "Borçlu kartındaki tebliğ günü kaldırıldı." };
@@ -1226,7 +1233,7 @@ export class TebligatService {
 
     const updated = await this.prisma.$transaction(async (tx) => {
       const upd = await (tx as any).tebligat.update({ where: { id }, data: updateData });
-      if (shouldSync && !isOneHeirNotice(tebligat)) {
+      if (shouldSync && writesDebtorCard(tebligat)) {
         syncResult = await this.debtorService.syncServiceStatusInTx(tx, {
           tenantId,
           caseDebtorId: tebligat.caseDebtorId,

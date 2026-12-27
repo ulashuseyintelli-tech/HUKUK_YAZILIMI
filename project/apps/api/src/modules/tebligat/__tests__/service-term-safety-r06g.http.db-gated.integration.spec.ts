@@ -254,4 +254,42 @@ describeDb("R06g — çelişkili ya da dayanağı belirsiz evrakta kesin son gü
     expect(isoDay((await t.deadline(id))?.dueDate)).toBe("2026-09-15");
     expect((await t.tasks()).map((task) => task.status)).toEqual(["COMPLETED"]);
   });
+
+  describe("89 ihbarnamesinin tebliği borçlunun kartına ve süresine karışmaz", () => {
+    const BANK = { tebligatType: "HACIZ_IHBARNAMESI_89_1", recipientName: "Sentetik Banka" };
+    const DELIVERED = (pttResultDate: string) => ({ pttResult: "TESLIM_EDILDI", pttResultDate });
+
+    it("posta, elektronik ve düzeltme yollarında kart değişmez; borçlunun kendi geçmişi bozulmaz", async () => {
+      const t = await world(true);
+      const order = await t.send();
+      await t.result(order, { pttResult: "TASINMIS", pttResultDate: "2026-07-08" });
+      const before = await t.stored();
+      expect(before.serviceStatus).toBe("RETURNED");
+      const bank = await t.send(BANK);
+      const { status, body } = await t.result(bank, DELIVERED("2026-07-15"));
+      expect([status, body.message]).toEqual([201, expect.stringContaining("borçlu kartındaki tebliğ durumu değişmedi")]);
+      expect((await t.correct(bank, { deliveredDate: "2026-07-16", reason })).status).toBe(201);
+      const [uets, lost] = [await t.send({ ...BANK, channel: "UETS" }), await t.send({ ...BANK, channel: "UETS" })];
+      expect((await t.correct(uets, { deliveredDate: "2026-07-16", evidence, reason })).status).toBe(201);
+      expect((await t.correct(lost, { notDeliveredDate: "2026-07-16", evidence, reason })).status).toBe(201);
+      expect(await t.stored()).toEqual(before);
+      expect(await t.history()).toHaveLength(1);
+      expect(await t.deadlines(bank)).toEqual([]);
+      // Ödeme emri sonradan muhtara bırakılınca kartı kendi günüyle yazar; ihbarnamenin olgusu onun satırını üstlenmez.
+      await t.result(order, { ...LEFT, pttResultNote: "Yeniden okundu" });
+      await t.result(bank, { pttResult: "TASINMIS", pttResultDate: "2026-07-17", pttResultNote: "Yanlış satır" });
+      expect(await t.stored()).toMatchObject({ serviceStatus: "MUHTAR", deliveredAt: utcDay("2026-09-08") });
+    });
+
+    it("kartta duran ihbarname günü ne süreyi başlatır ne de ödeme emriyle çelişkiyi kapatır", async () => {
+      const t = await world(false, { card: { serviceStatus: "DELIVERED", deliveredAt: utcDay("2026-07-15") } });
+      const bank = await t.send({ ...BANK, status: "TESLIM_EDILDI", pttResult: "TESLIM_EDILDI", deliveredAt: utcDay("2026-07-15") });
+      expect((await t.card()).serviceTerm).toMatchObject({ status: "REVIEW", serviceDay: null, text: expect.stringContaining("hiçbir evraka dayanmıyor") });
+      await t.send({ status: "TESLIM_EDILDI", pttResult: "TESLIM_EDILDI", deliveredAt: utcDay("2026-07-10") });
+      const card = await t.card();
+      expect(card.serviceTerm).toMatchObject({ status: "REVIEW", lastDay: null, text: expect.stringContaining("Borçlu kartında 15.07.2026, evrakta 10.07.2026") });
+      expect(card.serviceDateConflict).toMatchObject({ cardDay: "2026-07-15", tebligatDay: "2026-07-10" });
+      expect((await t.listed(bank)).serviceDateConflict).toBeUndefined();
+    });
+  });
 });

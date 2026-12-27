@@ -64,11 +64,10 @@ import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit
 import { turkeyCalendarDate } from "@/common/turkey-calendar";
 import { addressFullText, deleteDebtorAddress, editDebtorAddress, recordAddressHistory } from "./address-edit";
 import { AddressLegalStatus, typeDerivedFields } from "./address-legal-rules";
-import { DELIVERY_STATUSES, TEBLIGAT_SYNC_NOTE, isSourceKnown, loadServiceStatusHistory, lockHistoryAddress, lockServiceStatus, serviceStateFrom, type ServiceState, withdrawalNote } from "./service-status-history";
+import { DELIVERY_STATUSES, TEBLIGAT_SYNC_NOTE, isSourceKnown, loadServiceStatusHistory, lockHistoryAddress, lockServiceStatus, serviceStateFrom, type ServiceState, withdrawalNote, writesDebtorCard } from "./service-status-history";
 import { AWAITING_TK21_2_REVIEW, describeTk212Review, type Tk212Review } from "./tk212-review";
 import { serviceDateConflicts, type ServiceDateConflict } from "./service-date-conflict";
 import { isServed, serviceTermsOf, type ServiceTerm } from "./service-term";
-import { isOneHeirNotice } from "../tebligat/recipient-decision";
 import { debtorLinkOf, TO_DEBTOR_TYPES } from "./tebligat-debtor-link";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort — bkz. Safe çağrı deseni).
@@ -2838,7 +2837,7 @@ export class DebtorService {
 
   /** Kart, terekenin tamamına ait bir tebliği mi izliyor; tek mirasçının evrakı karta yazmaz, kartı da kilitlemez (soru 26/A). */
   private async hasServedNotice(client: Pick<Prisma.TransactionClient, "tebligat">, tenantId: string, caseDebtorId: string): Promise<boolean> {
-    return (await client.tebligat.findMany({ where: { tenantId, caseDebtorId } })).some((row) => isServed(row) && !isOneHeirNotice(row));
+    return (await client.tebligat.findMany({ where: { tenantId, caseDebtorId } })).some((row) => isServed(row) && writesDebtorCard(row));
   }
 
   /**

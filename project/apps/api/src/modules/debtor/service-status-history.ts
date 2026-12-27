@@ -1,5 +1,6 @@
 import type { Prisma, ServiceHistory, ServiceStatus } from "@prisma/client";
 import { isOneHeirNotice } from "../tebligat/recipient-decision";
+import { isThirdPartyNotice } from "./tebligat-debtor-link";
 
 /** Tebligat sonucunun yazdığı ServiceHistory satırının notu. */
 export const TEBLIGAT_SYNC_NOTE = "Tebligat sonucu senkronu (D5-b-1)";
@@ -19,6 +20,11 @@ const isDateRemoved = (note: string | null) => note === DATE_UNKNOWN_NOTE || !!n
 /** Karta dokunmayan tarih düzeltmesinin olgu kaydı; tebliğ geçmişinde satırı yoktur. */
 export const CARD_KEPT = "DATE_CORRECTED_CARD_KEPT";
 export const CARD_FOLLOWED = "DATE_CORRECTED";
+
+/** 89 ihbarnamesinin olgu notu bu önekle başlar: muhatap üçüncü kişidir, sonuç borçlu kartına yazılmadı. */
+export const THIRD_PARTY_NOTE = "Muhatap üçüncü kişi; borçlu kartına yazılmadı";
+/** Evrakın sonucu borçlu kartını değiştirir mi: tek mirasçıya çıkan tereke evrakı (soru 26/A) ve üçüncü kişiye çıkan 89 ihbarnamesi değiştirmez. */
+export const writesDebtorCard = (row: Parameters<typeof isOneHeirNotice>[0] & { tebligatType: string }) => !isOneHeirNotice(row) && !isThirdPartyNotice(row.tebligatType);
 
 /** Borçluya tebliğ tarihi yazan durumlar. */
 export const DELIVERY_STATUSES: readonly string[] = ["DELIVERED", "MUHTAR", "ANNOUNCEMENT"];
@@ -61,7 +67,7 @@ export const isSourceKnown = (row: ServiceStatusRow | undefined): boolean => !!r
  * Satır tebligatı taşımaz. Her posta sonucu aynı işlemde önce satırını, sonra olgu kaydını yazar ve dosya borçlusunun satır kilidini tuttuğu
  * için sonuçlar sıralıdır: olgu kaydının satırı, ondan önce yazılmış son boş satırdır. Olgusu olmayan satır (elle, UETS / KEP, eski) olduğu
  * gibi geçerli sayılır. Tek mirasçıya çıkan evrakın hiçbir sonucu karta satır yazmaz (soru 26/A); olguları eşleştirmeye girmez, yoksa
- * terekenin başka evrakının satırını üstlenirdi.
+ * terekenin başka evrakının satırını üstlenirdi. 89 ihbarnamesi de karta yazmaz; eskiden yazmış olanın satırı eşlenir, yoksa geri alınamazdı.
  */
 export async function loadServiceStatusHistory(db: Db, tenantId: string, caseDebtorIds: string[]): Promise<ServiceStatusRow[]> {
   const rows: ServiceStatusRow[] = (
@@ -73,7 +79,7 @@ export async function loadServiceStatusHistory(db: Db, tenantId: string, caseDeb
   const occurrences = await db.serviceOccurrence.findMany({
     where: { tenantId, caseDebtorId: { in: caseDebtorIds }, occurrenceType: "POSTAL_DELIVERY_RESULT" },
     orderBy: { recordedAt: "desc" },
-    include: { sourceTebligat: { select: { metadata: true } } },
+    include: { sourceTebligat: { select: { metadata: true, tebligatType: true } } },
   });
 
   // Olgu kaydı olmayan elektronik / ilanen tebliğin düzeltilmiş satırı, kendinden önceki satırın yerine geçer (satırlar yeniden eskiye).
@@ -84,8 +90,12 @@ export async function loadServiceStatusHistory(db: Db, tenantId: string, caseDeb
   });
   const unmatched = rows.filter((row) => isSyncNote(row.note) && row.channel === "NORMAL");
   const seen = new Set<string>();
-  for (const { sourceTebligatId, sourceCode, serviceRegimeCode, caseDebtorId, recordedAt, correctionReasonCode, sourceTebligat } of occurrences) {
+  for (const { sourceTebligatId, sourceCode, serviceRegimeCode, caseDebtorId, recordedAt, correctionReasonCode, sourceNote, sourceTebligat } of occurrences) {
     if (isOneHeirNotice(sourceTebligat)) continue;
+    if (isThirdPartyNotice(sourceTebligat.tebligatType) && sourceNote?.startsWith(THIRD_PARTY_NOTE)) { // sonraki sonuç, eski satırı da geçersiz kılar
+      seen.add(sourceTebligatId);
+      continue;
+    }
     if (correctionReasonCode === CARD_KEPT) continue; // karta yazılmadı, satırı yok; önceki satır geçerliliğini korur
     const isLatest = !seen.has(sourceTebligatId);
     seen.add(sourceTebligatId);

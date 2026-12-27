@@ -4,7 +4,7 @@ import { calendarDay, showDay } from "../legal-deadline/execution-period";
 import { LegalDeadlineService } from "../legal-deadline/legal-deadline.service";
 import type { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
 import { noticeRecordOf } from "../legal-deadline/notice-record";
-import { DELIVERY_STATUSES } from "./service-status-history";
+import { DELIVERY_STATUSES, writesDebtorCard } from "./service-status-history";
 import { isOneHeirNotice, storedDecision } from "../tebligat/recipient-decision";
 import { separateReviewOf, tk212Closed } from "./tk212-review";
 import { debtorLinkOf, TO_DEBTOR_TYPES } from "./tebligat-debtor-link";
@@ -164,8 +164,8 @@ export async function serviceTermsOf(
   for (const card of cards) {
     const own = concerned.filter((row) => (row.caseDebtorId ?? soleDebtor) === card.id);
     const cardDay = card.deliveredAt && DELIVERY_STATUSES.includes(card.serviceStatus ?? "") ? iso(calendarDay(card.deliveredAt)) : null;
-    // Kart, borçluya sonradan tebliğ edilen başka bir evrakın (kıymet takdiri, satış ilanı) gününü taşıyor olabilir; bu bir çelişki değildir. Tek mirasçının evrakı karta yazmaz.
-    const laterNotice = cardDay ? all.find((row) => row.caseDebtorId === card.id && !rows.includes(row) && isServed(row) && !isOneHeirNotice(row) && iso(legalServiceDayOf(row) ?? new Date(0)) === cardDay) : undefined;
+    // Kart, borçluya sonradan tebliğ edilen başka bir evrakın (kıymet takdiri, satış ilanı) gününü taşıyor olabilir; bu bir çelişki değildir. Tek mirasçının evrakı ve 89 ihbarnamesi karta yazmaz.
+    const laterNotice = cardDay ? all.find((row) => row.caseDebtorId === card.id && !rows.includes(row) && isServed(row) && writesDebtorCard(row) && iso(legalServiceDayOf(row) ?? new Date(0)) === cardDay) : undefined;
     if (unlinked.length && !soleDebtor) {
       terms.set(card.id, review("Dosyada hangi borçluya çıkarıldığı kayıtlı olmayan tebligat var.", unlinked[0].id));
       continue;
