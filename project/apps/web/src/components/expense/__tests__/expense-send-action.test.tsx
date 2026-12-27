@@ -121,3 +121,15 @@ describe('F07 K2 — sonucu belirsiz gönderim masraf satırından gerekçeyle k
     expect(api.getExpenseSendClosure).toHaveBeenCalledExactlyOnceWith('talep-1');
   });
 });
+
+describe('owner kararı 27.12.2026, soru 4 (satır 31) — hazır paketle açılan talep', () => {
+  it('sunucunun ret nedeni satırda yazılır; başarı ya da onay gösterilmez', async () => {
+    vi.mocked(api.sendExpenseEmail).mockResolvedValue({ success: false, status: 'EMAIL_NOT_SENT', reasonCode: 'PACKAGE_REQUEST_SEND_DISABLED', retryable: false,
+      message: 'Hazır paketle açılan masraf talebi müvekkile e-postayla gönderilemiyor; masraf e-postası gönderilmedi.', requiredInfo: [] } as never);
+    render(<ExpenseSendAction expenseId="paket" status="PENDING" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Gönderim Onayını Kontrol Et ve Gönder' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Hazır paketle açılan masraf talebi müvekkile e-postayla gönderilemiyor');
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByRole('link', { name: /Onay Kutusu/ })).toBeNull();
+  });
+});
