@@ -3877,7 +3877,6 @@ export class CaseService {
     const financeHidden = (offsetCount > 0 || payoutCount > 0 || manualReversalCount > 0 || expenseRequestCount > 0)
       && await caseExpenseTotalsHidden(this.prisma, this.caseViewScopeService, tenantId, actorUserId, caseId);
     const blockers: string[] = [];
-    if (financeHidden) blockers.push('müvekkil mali kaydı (türü ve adedi, görme yetkiniz olmadığı için gösterilmiyor)');
     if (collectionCount > 0) blockers.push(`${collectionCount} tahsilat (Collection)`);
     if (!financeHidden && offsetCount > 0) blockers.push(`${offsetCount} mahsup (ClientOffset)`);
     if (!financeHidden && payoutCount > 0) blockers.push(`${payoutCount} müvekkil ödemesi (ClientPayout)`);
@@ -3887,6 +3886,7 @@ export class CaseService {
     if (dueCount > 0) blockers.push(`${dueCount} vade kaydı (Due)`);
     if (tebligatCount > 0) blockers.push(`${tebligatCount} tebligat (Tebligat)`);
     if (!financeHidden && expenseRequestCount > 0) blockers.push(`${expenseRequestCount} masraf talebi (ExpenseRequest)`);
+    if (financeHidden) blockers.push('müvekkil mali kaydı (türü ve adedi, görme yetkiniz olmadığı için gösterilmiyor)');
     if (taskCount > 0) blockers.push(`${taskCount} görev (Task)`);
     if (decisionLogCount > 0) blockers.push(`${decisionLogCount} karar kaydı (DecisionLog)`);
     if (timelineEntryCount > 0) blockers.push(`${timelineEntryCount} olay kaydı (IcrabotTimelineEntry)`);
