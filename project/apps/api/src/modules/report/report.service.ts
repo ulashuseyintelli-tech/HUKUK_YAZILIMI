@@ -8,7 +8,7 @@ import { collectionReportCurrency, resolveCollectionReportScope } from '../colle
 import { turkeyTodayAsUtcMidnight } from '../../common/turkey-calendar';
 import { roleRefusal } from '../../common/f03-role-refusal';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
-import { averageRate, dailyInterest, interestPeriods, readCaseInterest } from './report-interest';
+import { averageRate, dailyInterest, interestPeriods, readCaseDebt, readCaseInterest, recordedInterestOf, reportDay } from './report-interest';
 import { ValidationGateService } from "../validation-gate/validation-gate.service"; // D4e-8: pre-haciz risk teşhisi
 import { readWorkDistribution } from './work-distribution';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
@@ -617,7 +617,7 @@ export class ReportService {
   /// </remarks>
   async getCaseDebtReport(tenantId: string, caseId: string, calculationDate?: string): Promise<CaseDebtReportResult> {
     // K3-L KP-11: hesap tarihi verilmezse Türkiye takvimine göre bugün (önceden anlık UTC zaman damgası)
-    const calcDate = calculationDate ? new Date(calculationDate) : turkeyTodayAsUtcMidnight();
+    const calcDate = calculationDate ? new Date(reportDay(calculationDate)) : turkeyTodayAsUtcMidnight();
 
     // Dosya bilgilerini al
     const caseData = await this.prisma.case.findFirst({
@@ -643,20 +643,25 @@ export class ReportService {
     });
     // K3-L: mahsubu bekletilen tahsilat borçtan DÜŞÜLMEZ ve "tahsil edilen" sayılmaz; ayrı gösterilir.
     const allocationHold = await readActiveAllocationHoldSummary(this.prisma, tenantId, caseId);
-    const allocatedCollections = collections.filter((c: any) => !allocationHold.collectionIds.has(c.id));
-
-    // Alacak kalemlerini hesapla
-    const principalAmount = Number(caseData.principalAmount || 0);
     const currency = caseData.currency || 'TRY';
     const asOfDate = calcDate.toISOString().slice(0, 10);
-    const interest = await readCaseInterest(this.caseBalance, tenantId, caseId, currency, asOfDate);
+    // Hesap gününden sonraki tahsilat bu günün borcundan düşülmez; başka para birimindeki tahsilat bu toplama eklenmez
+    const countedCollections = collections.filter((c: any) => !allocationHold.collectionIds.has(c.id) && !(c.date && new Date(c.date).toISOString().slice(0, 10) > asOfDate));
+    const collectedIn = (code: string) => countedCollections.filter((c: any) => (c.currency || currency) === code);
+    const totalOf = (rows: any[]): number => Math.round(rows.reduce((sum: number, c: any) => sum + Number(c.amount || 0), 0) * 100) / 100;
+    const allocatedCollections = collectedIn(currency);
+
+    // Faiz, masraf, yan alacak ve kalan borç hesap motorundan okunur; raporda ayrı hesap yoktur
+    const { interest, others } = await readCaseDebt(this.caseBalance, tenantId, caseId, currency, asOfDate);
+    const totals = interest.available ? interest.totals : undefined;
+    const principalAmount = totals?.principal ?? Number(caseData.principalAmount || 0);
     const interestAmount = interest.available ? interest.total : null;
     const periods = interest.available ? interestPeriods(interest.segments, '0000-01-01', asOfDate) : [];
     const interestStart = periods.map((p) => p.startDate).sort()[0];
 
     // Tahsilat toplamları
-    const totalCollected = allocatedCollections.reduce((sum: number, c: any) => sum + Number(c.amount || 0), 0);
-    
+    const totalCollected = totalOf(allocatedCollections);
+
     // Mahsup dağılımı
     // G3b: mahsup dağılımı kanonik kaynaktan (ledger-varsa-ledger / yoksa-CollectionAllocation;
     // per-case tek kaynak, çift-sayım yok). Sıfır kovalar atlanır (eski şekle yakın).
@@ -666,17 +671,9 @@ export class ReportService {
       if (amount !== 0) allocatedByType[type] = amount;
     }
 
-    // Masraf ve harç (varsayılan değerler - gerçek sistemde ayrı tablolardan gelir)
-    const expenseAmount = 0;
-    const feeAmount = 0;
-    const attorneyFeeAmount = 0;
-
-    // Toplam alacak
-    // Faizi hesaplanamayan dosyada toplam ve kalan borç da yazılmaz (eksik toplam kesin sayı gibi görünmez)
-    const totalClaim = interestAmount == null ? null : principalAmount + interestAmount + expenseAmount + feeAmount + attorneyFeeAmount;
-
-    // Kalan borç
-    const remainingDebt = totalClaim == null ? null : Math.max(0, totalClaim - totalCollected);
+    // Faizi hesaplanamayan dosyada masraf, toplam ve kalan borç da yazılmaz (eksik toplam kesin sayı gibi görünmez)
+    const claimed = totals?.claimed;
+    const remaining = totals?.remaining;
 
     return {
       caseInfo: {
@@ -705,14 +702,14 @@ export class ReportService {
         interestType: (interest.available && interest.interestType) || undefined,
         interestStartDate: interestStart ? new Date(interestStart).toISOString() : undefined,
         interestEndDate: calcDate.toISOString(),
-        expenseAmount,
-        feeAmount,
-        attorneyFeeAmount,
-        otherAmount: 0,
-        totalClaim: round2OrNull(totalClaim),
+        expenseAmount: claimed?.expense ?? null,
+        feeAmount: claimed?.fee ?? null,
+        attorneyFeeAmount: claimed?.attorneyFee ?? null,
+        otherAmount: claimed?.other ?? null,
+        totalClaim: totals?.totalClaim ?? null,
       },
       collectionDetails: {
-        totalCollected: Math.round(totalCollected * 100) / 100,
+        totalCollected,
         collectionCount: allocatedCollections.length,
         byType: allocatedByType,
         allocationHeldAmount: allocationHold.amount,
@@ -722,13 +719,15 @@ export class ReportService {
           : undefined,
       },
       balance: {
-        remainingDebt: round2OrNull(remainingDebt),
-        remainingPrincipal: Math.max(0, principalAmount - (allocatedByType['PRINCIPAL'] || 0)),
-        remainingInterest: interestAmount == null ? null : round2OrNull(Math.max(0, interestAmount - (allocatedByType['INTEREST'] || 0))),
-        remainingExpense: Math.max(0, expenseAmount - (allocatedByType['EXPENSE'] || 0)),
-        remainingFee: Math.max(0, feeAmount - (allocatedByType['FEE'] || 0)),
-        remainingAttorneyFee: Math.max(0, attorneyFeeAmount - (allocatedByType['ATTORNEY_FEE'] || 0)),
+        remainingDebt: totals?.remainingDebt ?? null,
+        remainingPrincipal: totals?.remainingPrincipal ?? Math.max(0, principalAmount - (allocatedByType['PRINCIPAL'] || 0)),
+        remainingInterest: totals?.remainingInterest ?? null,
+        remainingExpense: remaining?.expense ?? null,
+        remainingFee: remaining?.fee ?? null,
+        remainingAttorneyFee: remaining?.attorneyFee ?? null,
+        remainingOther: remaining?.other ?? null,
       },
+      otherCurrencies: others.map((row) => ({ ...row, totalCollected: totalOf(collectedIn(row.currency)) })),
       calculationDate: calcDate.toISOString(),
       generatedAt: new Date().toISOString(),
     };
@@ -756,18 +755,19 @@ export class ReportService {
     const principalAmount = Number(caseData.principalAmount || 0);
     const currency = caseData.currency || 'TRY';
     // K3-L KP-11: bitiş (hesap) tarihi verilmezse Türkiye takvimine göre bugün
-    const to = (endDate ? new Date(endDate) : turkeyTodayAsUtcMidnight()).toISOString().slice(0, 10);
+    const to = endDate ? reportDay(endDate) : turkeyTodayAsUtcMidnight().toISOString().slice(0, 10);
     const interest = await readCaseInterest(this.caseBalance, tenantId, caseId, currency, to);
 
     // Dönem: istenen gün, ama faizin motorda işlemeye başladığı günden önce değil
-    const requested = startDate ? new Date(startDate).toISOString().slice(0, 10) : null;
+    const requested = startDate ? reportDay(startDate) : null;
     const accrualStart = interest.available ? interest.segments.map((s) => s.periodStart).sort()[0] : undefined;
     const from = accrualStart
       ? (requested && requested > accrualStart ? requested : accrualStart)
       : requested ?? (caseData.interestStartDate ?? caseData.caseDate ?? new Date(to)).toISOString().slice(0, 10);
 
     const periods = interest.available ? interestPeriods(interest.segments, from, to) : [];
-    const totalInterest = interest.available ? round2OrNull(periods.reduce((sum, p) => sum + p.interest, 0)) : null;
+    const recordedInterest = interest.available ? recordedInterestOf(interest.segments, from, to) : 0;
+    const totalInterest = interest.available ? round2OrNull(recordedInterest + periods.reduce((sum, p) => sum + p.interest, 0)) : null;
     const totalDays = Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000));
     const average = averageRate(periods);
 
@@ -785,6 +785,7 @@ export class ReportService {
         endDate: new Date(to).toISOString(),
         days: totalDays,
         calculatedAmount: totalInterest,
+        recordedInterest: interest.available ? recordedInterest : null,
         unavailableReason: interest.available ? undefined : interest.reason,
       },
       periods: periods.map((p) => ({ ...p, interest: Math.round(p.interest * 100) / 100 })),

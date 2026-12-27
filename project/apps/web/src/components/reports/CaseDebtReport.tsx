@@ -27,10 +27,10 @@ interface CaseDebtReportData {
     interestType?: string;
     interestStartDate?: string;
     interestEndDate: string;
-    expenseAmount: number;
-    feeAmount: number;
-    attorneyFeeAmount: number;
-    otherAmount: number;
+    expenseAmount: number | null;
+    feeAmount: number | null;
+    attorneyFeeAmount: number | null;
+    otherAmount: number | null;
     totalClaim: number | null;
   };
   collectionDetails: {
@@ -46,10 +46,13 @@ interface CaseDebtReportData {
     remainingDebt: number | null;
     remainingPrincipal: number;
     remainingInterest: number | null;
-    remainingExpense: number;
-    remainingFee: number;
-    remainingAttorneyFee: number;
+    remainingExpense: number | null;
+    remainingFee: number | null;
+    remainingAttorneyFee: number | null;
+    remainingOther?: number | null;
   };
+  /** Raporun para birimi dışındaki borçlar; üstteki toplamlara dahil değildir */
+  otherCurrencies?: { currency: string; totalClaim: number | null; remainingDebt: number | null; totalCollected: number; reason?: string }[];
   calculationDate: string;
   generatedAt: string;
 }
@@ -222,6 +225,12 @@ export function CaseDebtReport() {
                   {formatCurrency(report.claimDetails.attorneyFeeAmount, report.claimDetails.currency)}
                 </span>
               </div>
+              {Number(report.claimDetails.otherAmount ?? 0) > 0 && (
+                <div className="flex justify-between py-2 border-b" data-testid="case-debt-other">
+                  <span>Diğer yan alacaklar</span>
+                  <span className="font-medium">{formatCurrency(report.claimDetails.otherAmount, report.claimDetails.currency)}</span>
+                </div>
+              )}
               <div className="flex justify-between py-2 bg-primary/10 rounded px-2">
                 <span className="font-semibold">Toplam Alacak</span>
                 <span className="font-bold text-primary">
@@ -287,9 +296,43 @@ export function CaseDebtReport() {
                   <span>Kalan Masraf</span>
                   <span>{formatCurrency(report.balance.remainingExpense, report.claimDetails.currency)}</span>
                 </div>
+                <div className="flex justify-between">
+                  <span>Kalan Harç</span>
+                  <span>{formatCurrency(report.balance.remainingFee, report.claimDetails.currency)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Kalan Vekalet Ücreti</span>
+                  <span>{formatCurrency(report.balance.remainingAttorneyFee, report.claimDetails.currency)}</span>
+                </div>
+                {Number(report.balance.remainingOther ?? 0) > 0 && (
+                  <div className="flex justify-between" data-testid="case-debt-remaining-other">
+                    <span>Kalan diğer yan alacak</span>
+                    <span>{formatCurrency(report.balance.remainingOther ?? null, report.claimDetails.currency)}</span>
+                  </div>
+                )}
               </div>
             </div>
           </div>
+
+          {/* Başka para birimindeki borçlar */}
+          {(report.otherCurrencies ?? []).map((row) => (
+            <div key={row.currency} className="bg-white rounded-xl border p-6 space-y-2 text-sm" data-testid={`case-debt-currency-${row.currency}`}>
+              <h4 className="font-semibold">{row.currency} borcu (yukarıdaki toplamlara dahil değildir)</h4>
+              {row.reason && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-800">{row.reason}</p>}
+              <div className="flex justify-between">
+                <span>Toplam Alacak</span>
+                <span>{formatCurrency(row.totalClaim, row.currency)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Toplam Tahsilat</span>
+                <span>{formatCurrency(row.totalCollected, row.currency)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Kalan Borç</span>
+                <span>{formatCurrency(row.remainingDebt, row.currency)}</span>
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>

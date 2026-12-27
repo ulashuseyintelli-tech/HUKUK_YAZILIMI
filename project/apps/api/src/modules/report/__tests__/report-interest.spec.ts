@@ -7,8 +7,13 @@ const segment = (periodStart: string, periodEnd: string, days: number, rate: num
 // 36.500 TL: 30 gün × %24 = 720; 61 gün × %31 = 1.891
 const SEGMENTS = [segment('2026-07-01', '2026-07-31', 30, 0.24, 36_500), segment('2026-07-31', '2026-09-30', 61, 0.31, 36_500)];
 const balance = (row: object | null, extra: object = {}) =>
-  ({ currencyResults: row ? [{ currency: 'TRY', grossPrincipal: 0, ...row }] : [], diagnostics: { perCurrency: [] }, ...extra }) as any;
-const computed = balance({ result: { totalInterest: 2_611, interestType: 'LEGAL_3095', segments: SEGMENTS } });
+  ({ currencyResults: row ? [{ currency: 'TRY', grossPrincipal: 0, ...row }] : [], diagnostics: { perCurrency: [], fatal: [] }, feeProjection: { groups: [] }, asOfDate: '2026-09-30', ...extra }) as any;
+const computed = balance({ grossPrincipal: 36_500, result: { totalInterest: 2_611, interestType: 'LEGAL_3095', segments: SEGMENTS, finalDebtStates: [{ claimId: 'k1', currency: 'TRY', principal: 36_500, accruedInterest: 2_611 }] } });
+/** 1.000 TL ödeme önce işlemiş faizden düşer (TBK 100). */
+const paid = balance({ grossPrincipal: 36_500, result: {
+  totalInterest: 2_611, interestType: 'LEGAL_3095', segments: SEGMENTS, finalDebtStates: [{ claimId: 'k1', currency: 'TRY', principal: 36_500, accruedInterest: 1_611 }],
+  allocations: [{ claimBucketId: 'k1', allocations: [{ category: 'INTEREST', amountAllocated: 1_000 }] }],
+} });
 
 const CASE_ROW = {
   id: 'case-1', fileNumber: '2026/1', client: { displayName: 'Sentetik' }, caseStatus: 'DERDEST', caseDate: new Date('2026-07-01'), createdAt: new Date('2026-07-01'),
@@ -65,11 +70,11 @@ describe('rapor faizi — hesap motoru bölümleri', () => {
 
 describe('ReportService — dosya borç raporu ve faiz raporu', () => {
   it('borç raporu: faiz motorun toplamıdır, Case.interestRate kullanılmaz', async () => {
-    const compute = jest.fn(async () => computed);
+    const compute = jest.fn(async () => paid);
     const report = await service(compute, 1_000).getCaseDebtReport('t1', 'case-1', '2026-09-30');
     expect(compute).toHaveBeenCalledWith('t1', 'case-1', '2026-09-30');
     expect(report.claimDetails).toMatchObject({ interestAmount: 2_611, interestRate: 28.69, interestType: 'LEGAL_3095', totalClaim: 39_111, interestStartDate: '2026-07-01T00:00:00.000Z' });
-    expect(report.balance).toMatchObject({ remainingDebt: 38_111, remainingInterest: 2_611 });
+    expect(report.balance).toMatchObject({ remainingDebt: 38_111, remainingInterest: 1_611 });
   });
 
   it('borç raporu: faiz hesaplanamıyorsa toplam ve kalan borç null; anapara ve tahsilat görünür', async () => {

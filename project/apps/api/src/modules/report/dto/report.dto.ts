@@ -133,10 +133,12 @@ export interface CaseDebtReportResult {
     interestType?: string;
     interestStartDate?: string;
     interestEndDate: string;
-    expenseAmount: number;
-    feeAmount: number;
-    attorneyFeeAmount: number;
-    otherAmount: number;
+    /** Masraf ve yan alacaklar hesap motorundan; hesaplanamadıysa null (0 DEĞİL). */
+    expenseAmount: number | null;
+    feeAmount: number | null;
+    attorneyFeeAmount: number | null;
+    /** Çek tazminatı ve öteki yan alacaklar. */
+    otherAmount: number | null;
     totalClaim: number | null;
   };
   collectionDetails: {
@@ -152,10 +154,13 @@ export interface CaseDebtReportResult {
     remainingDebt: number | null;
     remainingPrincipal: number;
     remainingInterest: number | null;
-    remainingExpense: number;
-    remainingFee: number;
-    remainingAttorneyFee: number;
+    remainingExpense: number | null;
+    remainingFee: number | null;
+    remainingAttorneyFee: number | null;
+    remainingOther: number | null;
   };
+  /** Raporun para birimi dışındaki borçlar; yukarıdaki toplamlara dahil DEĞİLDİR. */
+  otherCurrencies: { currency: string; totalClaim: number | null; remainingDebt: number | null; totalCollected: number; reason?: string }[];
   calculationDate: string;
   generatedAt: string;
 }
@@ -178,6 +183,8 @@ export interface InterestReportResult {
     days: number;
     /** Hesaplanamadıysa null (0 DEĞİL); neden `unavailableReason`'dadır. */
     calculatedAmount: number | null;
+    /** `calculatedAmount` içindeki, kayıttan gelen takip öncesi faiz; dönem satırlarında yoktur. */
+    recordedInterest: number | null;
     unavailableReason?: string;
   };
   /** Oranın ya da matrahın değiştiği dönemler (bitiş günü hariç). */

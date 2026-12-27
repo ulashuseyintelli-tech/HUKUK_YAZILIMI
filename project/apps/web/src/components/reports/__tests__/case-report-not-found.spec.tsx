@@ -51,6 +51,29 @@ describe('Tek dosya raporları — faiz hesap motorundan', () => {
     expect(screen.getAllByText('Hesaplanamadı')).toHaveLength(4);
   });
 
+  it('borç raporu: öteki yan alacak ve başka para birimindeki borç görünür; hesaplanamayanın nedeni yazılır', async () => {
+    mocked.get.mockResolvedValueOnce({ data: { data: {
+      ...DEBT,
+      claimDetails: { ...DEBT.claimDetails, interestAmount: 10, interestUnavailableReason: undefined, otherAmount: 50, totalClaim: 160 },
+      balance: { remainingDebt: 160, remainingPrincipal: 100, remainingInterest: 10, remainingExpense: 0, remainingFee: 0, remainingAttorneyFee: 0, remainingOther: 40 },
+      otherCurrencies: [{ currency: 'USD', totalClaim: null, remainingDebt: null, totalCollected: 5, reason: 'Oran yazılmamış.' }],
+    } } });
+    render(<CaseDebtReport />);
+    calculate('d1');
+    expect((await screen.findByTestId('case-debt-other')).textContent).toContain('50,00');
+    expect(screen.getByTestId('case-debt-remaining-other').textContent).toContain('40,00');
+    const usd = screen.getByTestId('case-debt-currency-USD').textContent;
+    expect(usd).toContain('Hesaplanamadı');
+    expect(usd).toContain('Oran yazılmamış.');
+  });
+
+  it('faiz raporu: kayıtlı takip öncesi faiz ayrıca yazılır', async () => {
+    mocked.get.mockResolvedValueOnce({ data: { data: { ...INTEREST, periods: [], interestDetails: { ...INTEREST.interestDetails, calculatedAmount: 301, recordedInterest: 300 } } } });
+    render(<InterestReport />);
+    calculate('d1');
+    expect((await screen.findByTestId('kayitli-faiz')).textContent).toContain('300,00');
+  });
+
   it('faiz raporu: hesaplanamayan faiz ve oran 0 değil "Hesaplanamadı"dır; neden görünür', async () => {
     mocked.get.mockResolvedValueOnce({ data: { data: {
       ...INTEREST, periods: [],

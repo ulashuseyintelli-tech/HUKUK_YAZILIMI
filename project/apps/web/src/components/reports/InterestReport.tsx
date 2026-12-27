@@ -23,6 +23,8 @@ interface InterestReportData {
     /** Hesaplanamadıysa null (0 değil); neden unavailableReason'dadır */
     calculatedAmount: number | null;
     unavailableReason?: string;
+    /** Hesaplanan faizin içindeki, kayıttan gelen takip öncesi faiz */
+    recordedInterest?: number | null;
   };
   /** Oranın ya da matrahın değiştiği dönemler (bitiş günü hariç) */
   periods?: { startDate: string; endDate: string; days: number; rate: number; principal: number; interest: number }[];
@@ -192,6 +194,11 @@ export function InterestReport() {
                 <p className="font-medium text-green-600">
                   {formatCurrency(report.interestDetails.calculatedAmount, report.caseInfo.currency)}
                 </p>
+                {Number(report.interestDetails.recordedInterest ?? 0) > 0 && (
+                  <p className="text-xs text-muted-foreground" data-testid="kayitli-faiz">
+                    {formatCurrency(report.interestDetails.recordedInterest ?? null, report.caseInfo.currency)} tutarındaki kısmı kayıtlı takip öncesi faizdir; dönem tablosunda yer almaz.
+                  </p>
+                )}
               </div>
             </div>
           </div>
