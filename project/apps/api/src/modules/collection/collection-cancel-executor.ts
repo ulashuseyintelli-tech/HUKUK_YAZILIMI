@@ -45,6 +45,12 @@ export interface ExecuteCollectionCancelInput {
   approvalRequestId?: string;
 }
 
+/**
+ * İptalin dağıtım satırına yazdığı neden. Kuyruk işlenene kadar durur; `CollectionReversalService` onu görünce ters fişi ve ödeme
+ * takibini yazar, nedeni ve olay kimliğini kendi kaydıyla tamamlar.
+ */
+export const COLLECTION_CANCELLED_DISPOSITION_REASON = "Tahsilat iptal edildi; dağıtımın ters kayıtları olay kuyruğunda bekliyor.";
+
 const PAYMENT_REVERSED_EVENT_NAMESPACE = "PAYMENT_REVERSED:v1";
 const PAYMENT_RECEIVED_EVENT_NOT_FOUND = "PAYMENT_RECEIVED_EVENT_NOT_FOUND";
 const PAYMENT_RECEIVED_EVENT_NOT_FOUND_MESSAGE =
@@ -158,6 +164,13 @@ export async function executeCollectionCancelInTransaction(
       cancelledAt,
       cancelReason: dto.cancelReason,
     },
+  });
+
+  // Kesinleşmiş dağıtım iptalle AYNI işlemde işaretlenir: avans ayırma, harcama ve ekstre yalnız bu işarete bakar; işaret olay
+  // kuyruğuna bırakılsaydı arada iptal edilmiş tahsilat para sayılırdı. Kesinleştirme tahsilat satırını kilitlediğinden araya giremez.
+  await tx.collectionDisposition.updateMany({
+    where: { tenantId, caseId: collection.caseId, collectionId: collection.id, status: "POSTED", manualReversalRequiredAt: null },
+    data: { manualReversalRequiredAt: cancelledAt, manualReversalReason: COLLECTION_CANCELLED_DISPOSITION_REASON },
   });
 
   const reversalLedgerEntryIds: string[] = [];

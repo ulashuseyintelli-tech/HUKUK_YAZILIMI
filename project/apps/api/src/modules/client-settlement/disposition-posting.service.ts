@@ -795,7 +795,8 @@ export class DispositionPostingService {
    *   post()                    : Collection(row) -> clientOffset(advisory, reimb. satiri varsa)
    *                               -> CollectionDisposition(row, CAS) -> journal
    *                               -> ExpenseRequest(row) -> Task(row)  [yalniz iade kalani bitirdiyse]
-   *   CollectionCancelExecutor  : Collection(row) -> ledger/journal        [clientOffset/disposition ALMAZ]
+   *   CollectionCancelExecutor  : Collection(row) -> CollectionDisposition(row, yalniz POSTED) -> ledger/journal
+   *                               [clientOffset ALMAZ; post() ile AYNI sira]
    *   recommend()               : clientOffset(advisory, iade satiri varsa) -> CollectionDisposition(row)
    *                               -> onay talebi + satirlar             [Collection/ExpenseRequest(row) ALMAZ]
    *   Reversal PRE-POST (CAS)   : CollectionDisposition(row, tek-ifade)    [Collection/clientOffset ALMAZ]
