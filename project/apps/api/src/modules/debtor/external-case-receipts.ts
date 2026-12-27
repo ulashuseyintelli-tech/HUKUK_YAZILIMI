@@ -25,13 +25,15 @@ export const EXTERNAL_CASE_HAS_FINANCIAL_MOVEMENT = {
 
 /**
  * Tahsilat yazan işlem haricî dosyanın satırını tutar: kalıcı silme bu işlem bitene kadar bekler ve tahsilatı görür. Silme önce davrandıysa
- * tahsilat yazılmaz. `FOR KEY SHARE` aynı haricî dosyaya gelen tahsilatları birbirine bekletmez.
+ * tahsilat yazılmaz. `FOR KEY SHARE` aynı haricî dosyaya gelen tahsilatları birbirine bekletmez. Kaynak, tahsilatın yazıldığı dosyanın
+ * haricî dosyası olmalıdır; başka dosyanınki ile hiç olmayan aynı yanıtı alır.
  *
- * <remarks>Çağrıldığı yerler: CollectionService.create (EXTERNAL_CASE_RECEIPT, dosya kilidinden sonra).</remarks>
+ * <remarks>Çağrıldığı yerler: CollectionService.create (kaynağı EXTERNAL_CASE olan her tahsilat, dosya kilidinden sonra).</remarks>
  */
-export async function holdExternalCaseForReceiptInTx(tx: Tx, tenantId: string, sourceId: string): Promise<void> {
+export async function holdExternalCaseForReceiptInTx(tx: Tx, tenantId: string, caseId: string, sourceId: string): Promise<void> {
   const rows = await tx.$queryRaw<{ id: string }[]>`
-    SELECT "id" FROM "ExternalCase" WHERE "id" = ${externalCaseIdOfReceipt(sourceId)} AND "tenantId" = ${tenantId} FOR KEY SHARE`;
+    SELECT e."id" FROM "ExternalCase" e JOIN "CaseDebtor" cd ON cd."id" = e."caseDebtorId"
+    WHERE e."id" = ${externalCaseIdOfReceipt(sourceId)} AND e."tenantId" = ${tenantId} AND cd."caseId" = ${caseId} FOR KEY SHARE OF e`;
   if (rows.length === 0) throw new NotFoundException('Dış dosya bulunamadı');
 }
 
@@ -43,21 +45,24 @@ type Status = { attachmentStatus: ExternalCaseStatus; closureReason: ExternalCas
  * Hiç geçerli tahsilat kalmadıysa tahsilattan önceki durum denetim izinden konur; iz yoksa durum uydurulmaz (`TAHSIL_BASLADI` kalır).
  *
  * Kilit sırası: dosya kilidi → Collection → ExternalCase; tahsilat yazan işlem de aynı sırayı izler. Silinmiş haricî dosyada iş yoktur.
+ * Yalnız tahsilatın KENDİ dosyasının haricî dosyası düzelir ve yalnız o dosyanın tahsilatları sayılır (tahsilat eklenirken de böyledir).
  *
  * <remarks>Çağrıldığı yerler: executeCollectionCancelInTransaction (tahsilat satırı CANCELLED yazıldıktan sonra).</remarks>
  */
 export async function reprojectExternalCaseAfterCancelInTx(
   tx: Tx,
   auditService: Pick<AuditService, 'logInTransaction'> | undefined,
-  input: { tenantId: string; collectionId: string; sourceId: string; cancelledAt: Date; actorUserId: string },
+  input: { tenantId: string; caseId: string; collectionId: string; sourceId: string; cancelledAt: Date; actorUserId: string },
 ): Promise<void> {
-  const { tenantId } = input;
+  const { tenantId, caseId } = input;
   const id = externalCaseIdOfReceipt(input.sourceId);
-  const locked = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "ExternalCase" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR UPDATE`;
+  const locked = await tx.$queryRaw<{ id: string }[]>`
+    SELECT e."id" FROM "ExternalCase" e JOIN "CaseDebtor" cd ON cd."id" = e."caseDebtorId"
+    WHERE e."id" = ${id} AND e."tenantId" = ${tenantId} AND cd."caseId" = ${caseId} FOR UPDATE OF e`;
   if (locked.length === 0) return;
   const current = await tx.externalCase.findUniqueOrThrow({ where: { id } });
   const { _sum, _max } = await tx.collection.aggregate({
-    where: { ...externalCaseReceiptsWhere(tenantId, id), status: 'CONFIRMED' }, _sum: { amount: true }, _max: { date: true },
+    where: { ...externalCaseReceiptsWhere(tenantId, id), caseId, status: 'CONFIRMED' }, _sum: { amount: true }, _max: { date: true },
   });
   const received = _sum.amount ?? new Prisma.Decimal(0);
   const next = await statusAfterCancel(tx, current, received);

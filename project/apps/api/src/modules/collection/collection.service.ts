@@ -1259,7 +1259,7 @@ export class CollectionService {
         /* COL-LOCK-001: canonical allocation lock */
         SELECT pg_advisory_xact_lock(hashtextextended(${dto.caseId}, 0))
       `;
-      if (requestContext.producer === 'EXTERNAL_CASE_RECEIPT') await holdExternalCaseForReceiptInTx(tx, tenantId, String(dto.sourceId));
+      if (dto.sourceType === CollectionSource.EXTERNAL_CASE) await holdExternalCaseForReceiptInTx(tx, tenantId, dto.caseId, String(dto.sourceId));
 
       const activeAllocationItems = await tx.claimItem.findMany({
         where: { tenantId, caseId: dto.caseId, status: 'ACTIVE' },

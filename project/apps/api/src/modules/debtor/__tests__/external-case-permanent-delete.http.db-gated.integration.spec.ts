@@ -77,4 +77,16 @@ if (process.env.CI && !url) throw new Error('External case delete requires dispo
       expect([i, removed, status, left, collections]).toEqual(removed === 200 ? [i, 200, 404, 0, 0] : [i, 400, 201, 1, 1]);
     }
   });
+
+  it('genel tahsilat ucundan haricî dosya kaynağıyla yazılan tahsilat ile silme aynı anda: sahipsiz tahsilat kalmaz', async () => {
+    for (let i = 0; i < 16; i++) {
+      const file = await w.file();
+      const id = await w.external(file);
+      const receipt = w.receiveDirect(file.caseId, id, 777.43).then((res) => res.status);
+      await new Promise((resolve) => setTimeout(resolve, i * 8));
+      const [removed] = await remove(id);
+      const [status, left, collections] = [await receipt, await exists(id), await db.collection.count({ where: { caseId: file.caseId } })];
+      expect([i, removed, status, left, collections]).toEqual(removed === 200 ? [i, 200, 404, 0, 0] : [i, 400, 201, 1, 1]);
+    }
+  });
 });

@@ -176,7 +176,7 @@ export async function executeCollectionCancelInTransaction(
 
   if (collection.sourceType === CollectionSource.EXTERNAL_CASE && collection.sourceId) {
     await reprojectExternalCaseAfterCancelInTx(tx, deps.auditService, {
-      tenantId, collectionId: collection.id, sourceId: collection.sourceId, cancelledAt, actorUserId,
+      tenantId, caseId: collection.caseId, collectionId: collection.id, sourceId: collection.sourceId, cancelledAt, actorUserId,
     });
   }
 

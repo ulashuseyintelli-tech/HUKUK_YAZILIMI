@@ -82,6 +82,11 @@ export class CollectionCancelWorld extends ClientFinanceWorld {
     return this.post(this.admin, `/external-cases/${externalId}/collection`, { idempotencyKey: key, amount, date });
   }
 
+  /** Genel tahsilat ucundan, kaynağı haricî dosya diye yazılan tahsilat. */
+  receiveDirect(caseId: string, sourceId: string, amount: number) {
+    return this.post(this.admin, '/collections', { caseId, idempotencyKey: randomUUID(), amount, type: 'OTHER', channel: 'ICRA_DAIRESI', date: '2026-12-01', sourceType: 'EXTERNAL_CASE', sourceId });
+  }
+
   async received(externalId: string, amount: number, date: string, key?: string): Promise<string> {
     const res = await this.receive(externalId, amount, date, key);
     expect([res.status, res.body.message]).toEqual([201, undefined]);

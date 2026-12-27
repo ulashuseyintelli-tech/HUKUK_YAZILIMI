@@ -104,6 +104,28 @@ if (process.env.CI && !url) throw new Error('External case receipt cancel requir
     }
   });
 
+  it('başka dosyanın tahsilatı bu haricî dosyayı kaynak gösteremez; olmayan kaynakla aynı yanıtı alır', async () => {
+    const [id, foreign] = [await w.external(await w.file()), await w.file()];
+    const answers = [await w.receiveDirect(foreign.caseId, `${id}:x`, 111.11), await w.receiveDirect(foreign.caseId, 'olmayan:x', 111.11)];
+    expect(answers.map((res) => res.status)).toEqual([404, 404]);
+    expect(answers[0].body.message).toBe(answers[1].body.message);
+    expect(await db.collection.count({ where: { caseId: foreign.caseId } })).toBe(0);
+  });
+
+  it('başka dosyada duran eski bir kayıt bu haricî dosyayı kaynak gösterse de toplamına girmez; iptali ona dokunmaz', async () => {
+    const [id, foreign] = [await w.external(await w.file()), await w.file()];
+    const own = await w.received(id, 300, '2026-11-10');
+    const res = await w.post(w.admin, `/cases/${foreign.caseId}/collections`, { idempotencyKey: randomUUID(), amount: 111.11, type: 'TAHSILAT', channel: 'BANKA', date: '2026-12-01' });
+    expect(res.status).toBe(201);
+    const { id: strayId } = await db.collection.findFirstOrThrow({ where: { caseId: foreign.caseId } });
+    await db.collection.update({ where: { id: strayId }, data: { sourceType: 'EXTERNAL_CASE', sourceId: `${id}:x` } });
+    await w.cancel(own);
+    expect(await view(id)).toEqual([0, 'HACIZ_KONDU', null, null]);
+    const before = await db.externalCase.findUniqueOrThrow({ where: { id } });
+    await w.cancel(strayId);
+    expect(await db.externalCase.findUniqueOrThrow({ where: { id } })).toEqual(before);
+  });
+
   it('dosyanın kendi tahsilatının iptali haricî dosyaya dokunmaz', async () => {
     const file = await w.file();
     const id = await w.external(file);
