@@ -128,6 +128,9 @@ export function urunKaydi(s: ReferansSenaryo): UrunKaydi {
     };
     out.kayitReddi = reddi(() => assertFxClaimFields({ ...fx, caseDate: out.caseRow.caseDate, principal: Number(doviz.tutar) }));
     Object.assign(out.caseRow, fx, { exchangeDate: doviz.kur ? day(doviz.kur.gun) : null });
+    // Takipten sonra Türk Lirasına uygulanacak tür dosyada açıkça seçilir
+    const sonra = doviz.takip_sonrasi_faizler?.[0]?.tur;
+    if (sonra) Object.assign(out.caseRow, { interestType: { KANUNI: 'YASAL', AVANS: 'AVANS' }[sonra as string] ?? null, metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } });
   }
 
   const conversions = g.odemeler.flatMap((o, i) =>
@@ -237,7 +240,8 @@ const DURMA_NEDENI: Record<string, (gun: string) => RegExp> = {
   ORAN_EKSIK: () => /FIXED_RATE_REQUIRED/,
   BASLANGIC_BELIRSIZ: () => /MISSING_START_DATE/,
   KUR_GUNU_UYUMSUZ: () => /kur günü takip tarihiyle aynı olmalıdır/,
-  KUR_YOK: () => /Türk Lirası karşılığını yazın/,
+  KUR_YOK: () => /Türk Lirası karşılığını yazın|FX_RATE_MISSING/,
+  KUR_SECIMI_YOK: () => /FX_CLAIM_FORM_MISSING/,
   ODEME_KURU_YOK: (gun) => new RegExp(`PAYMENT_CONVERSION_REQUIRED.*${gun.split('-').reverse().join('.')} günlü.*ödeme günü kuru ve kaynağı kayıtlı değil`),
   KESINLESME_BELIRSIZ: () => /FINALITY_RECORD_MISSING/,
   BASLANGIC_KESINLESMEDEN_ONCE: () => /FINALITY_RECORD_MISSING/,

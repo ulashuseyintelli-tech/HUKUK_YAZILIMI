@@ -38,10 +38,6 @@ export const UYUSMAYAN: Record<string, BilinenFark> = {
 
   'AKDI-06': { motor: 'TRY 100000.00+0.00+26219.18=126219.18', taraf: 'KURAL', neden: 'Akdi ve temerrüt dönemleri çakışınca motor durmuyor, temerrüt satırını üstün tutuyor; aynı gün iki kez sayılmıyor ama çakışma söylenmiyor.' },
   'FAIZSIZ-04': kusur('DUR INTEREST_UNRESOLVED,CASE_INTEREST_TYPE_UNCONFIRMED,MISSING_START_DATE', 'Motor da duruyor ama tür belirsizliğinden değil, başlangıç günü yokluğundan; tür yazılmamışken dosya türü (yasal) bağlanıyor ve yalnız tanı yazılıyor.'),
-  'DOVIZ-05': kusur('USD 36500.00+0.00+1782.00=38282.00', 'Döviz talep biçimi seçilmeden hesap yürüyor; bakiye hesabı talep biçimini okumuyor.'),
-  'DOVIZ-06': kusur('USD 10000.00+0.00+131.51=10131.51', 'Takip tarihindeki kur seçili olduğu hâlde alacak TL’ye çevrilmiyor; takipten sonra da döviz faizi işliyor.'),
-  'DOVIZ-07': kusur('USD 10000.00+0.00+131.51=10131.51', 'Takip tarihindeki kur seçili, kur yazılmamış; hesap durmuyor, döviz üzerinden yürüyor.'),
-  'DOVIZ-09': kusur('DUR INTEREST_UNRESOLVED,RATE_CURRENCY_UNSUPPORTED', 'Vade günündeki kur seçili ve yazılı olduğu hâlde alacak TL’ye çevrilmiyor; TL faizi dövize uygulanamadığı için dosya duruyor.'),
   'KAMBIYO-02': kusur('TRY 85000.00+0.00+10552.81=95552.81', 'Faiz bononun vadesinden önce başlatılmış; bakiye hesabı vade gününü denetlemiyor.'),
   'KAMBIYO-04': kusur('TRY 85000.00+425.00+10089.96=95514.96', 'Kambiyo komisyonunun binde üç sınırı denetlenmiyor.'),
   'KAMBIYO-06': kusur('TRY 200000.00+0.00+14375.34=214375.34', 'Çekte faiz ibraz gününden önce başlatılmış; bakiye hesabı ibraz gününü okumuyor.'),
@@ -66,4 +62,4 @@ export const BAGLANAMAYAN: Record<string, Pick<BilinenFark, 'motor' | 'neden'>> 
   'ODEME-14': { motor: 'TRY 0.00+0.00+0.00=0.00 (fazla 7756.00)', neden: 'Ödeme kaydında teminat niteliği yok; teminat ödeme diye yazılırsa borçtan düşer.' },
 };
 
-export const SAYILAR = { KURUSU_KURUSUNA: 102, YALNIZ_YUVARLAMA: 10, DURMA_ESLESEN: 38, UYUSMAYAN: 33, BAGLANAMAYAN: 8 } as const;
+export const SAYILAR = { KURUSU_KURUSUNA: 104, YALNIZ_YUVARLAMA: 10, DURMA_ESLESEN: 40, UYUSMAYAN: 29, BAGLANAMAYAN: 8 } as const;

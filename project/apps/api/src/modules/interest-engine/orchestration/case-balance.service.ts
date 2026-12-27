@@ -51,6 +51,8 @@ import { ClaimBucket, AncillaryType, InterestTypeCode, type Payment } from '../t
 import { caseInterestTypeChoiceRequired } from './case-principal-interest';
 import { filingDayOf, toClaimItemInput, toISO, toNum } from './claim-item-input';
 import { buildFeeBuckets, feeDayOf, type ComponentWarning, feeLabel } from './fee-buckets';
+import type { FxClaimForm } from '../../case/fx-claim/fx-claim';
+import { decideFxClaims, fxStopCarry, preFilingFxInterestBucket, toTry, toTryBucket, type FxConversionPlan } from './fx-claim-conversion';
 import { splitRecordedInterest } from './recorded-interest';
 import { applyPaymentConversions, type ConvertedPaymentSource } from './payment-conversion';
 import { comparisonNeeds, rateWarnings } from '../calc-prep/rate-warnings';
@@ -492,7 +494,7 @@ export class CaseBalanceService {
     const caseRow = await (readContext ?? this.prisma).case.findFirst({
       where: { id: caseId, tenantId },
       // K3-L KP-2: dosya faiz türünün kaynağı (metadata.interestTypeSource) — dosya düzeyine düşen kalemde uyarı için
-      select: { interestType: true, interestStartDate: true, caseDate: true, metadata: true, type: true, subCategory: true },
+      select: { interestType: true, interestStartDate: true, caseDate: true, metadata: true, type: true, subCategory: true, currency: true, fxClaimForm: true, exchangeDate: true, fxRate: true, fxRateType: true, fxRateSource: true },
     });
     if (!caseRow) {
       empty.diagnostics.fatal.push({ code: 'CASE_NOT_FOUND', caseId });
@@ -629,12 +631,34 @@ export class CaseBalanceService {
     // Filtre, ters kayıt netleşmesinden (mapPayments; ADR-014 MUST-6) SONRAKİ net ödeme listesine uygulanır; kayıt
     // değişmez, çıkarılan ödemeler ayrı bilgi olarak raporlanır.
     const inputById = new Map(itemInputs.map((input) => [input.id, input] as [string, ClaimItemInput]));
+    const now = new Date().toISOString();
+    const filingDay = filingDayOf(caseRow.caseDate);
+    const scoped = pay.payments.filter((payment) => payment.date <= asOfDate);
+    // Döviz alacağın talep biçimi: dövizde kalır, Türk Lirasına çevrilir ya da hesap durur
+    const fx = decideFxClaims({
+      record: {
+        currency: caseRow.currency ?? null,
+        form: (caseRow.fxClaimForm as FxClaimForm | null) ?? null,
+        rateDay: toISO(caseRow.exchangeDate),
+        rate: caseRow.fxRate == null ? null : Number(caseRow.fxRate),
+        rateType: caseRow.fxRateType ?? null,
+        rateSource: caseRow.fxRateSource ?? null,
+      },
+      caseInterest: { interestType: caseRow.interestType, metadata: caseRow.metadata, typeChoiceRequired: caseInterestTypeChoiceRequired(caseRow) },
+      buckets: asm.buckets,
+      items: itemInputs,
+      payments: scoped,
+      filingDay,
+      asOfDate,
+    });
+    const converts = (id: string): boolean => fx.plan?.tlTypes.has(id) ?? false;
     const conversion = applyPaymentConversions({
-      payments: pay.payments.filter((payment) => payment.date <= asOfDate),
+      payments: scoped,
       records: itemInputs
         .filter((item) => item.status !== 'CANCELLED' && item.status !== 'WAIVED')
-        .flatMap((item) => (item.paymentConversions ?? []).map((row) => ({ row, claimItemId: item.id, currency: item.currency }))),
-      principalCurrencies: [...asm.buckets, ...asm.principalCarry].map((row) => row.currency),
+        // Türk Lirasına çevrilen alacağa TL ödeme doğrudan sayılır; alacak dövizdeyken yazılmış ödeme kuru uygulanmaz
+        .flatMap((item) => (item.paymentConversions ?? []).filter((row) => !(converts(item.id) && row.paymentCurrency === 'TRY')).map((row) => ({ row, claimItemId: item.id, currency: item.currency }))),
+      principalCurrencies: [...asm.buckets.map((row) => (converts(row.id) ? 'TRY' : row.currency)), ...asm.principalCarry.map((row) => row.currency)],
       components: asm.projectionItems.flatMap((source) => {
         const input = inputById.get(source.sourceItemId);
         return input && source.sourceStatus === 'AVAILABLE'
@@ -665,8 +689,7 @@ export class CaseBalanceService {
       }))
       .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
 
-    const filingDay = filingDayOf(caseRow.caseDate);
-    const warnings: ComponentWarning[] = [...conversion.warnings];
+    const warnings: ComponentWarning[] = [...conversion.warnings, ...fx.warnings];
 
     // Kesinleşmeye bağlı başlangıç, kesinleşmiş ilam kaydı ister
     const finalizationDays = itemInputs.some((input) => input.interestStartDateProvenance === 'JUDGMENT_FINALIZATION_DATE')
@@ -674,6 +697,11 @@ export class CaseBalanceService {
       : [];
     const principalCarry: PrincipalCarryItem[] = [...asm.principalCarry];
     const finalPrincipals = asm.buckets.filter((bucket) => {
+      const fxStop = fx.stops.get(bucket.id);
+      if (fxStop) {
+        principalCarry.push(fxStopCarry(bucket, fxStop));
+        return false;
+      }
       const input = inputById.get(bucket.id);
       if (bucket.nonAccruing || finalityRecorded(input?.interestStartDateProvenance, bucket.startDate, finalizationDaysOf(input?.metadata, finalizationDays))) return true;
       principalCarry.push({ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, kind: 'UNRESOLVED', reasonCode: 'FINALITY_RECORD_MISSING' });
@@ -690,6 +718,23 @@ export class CaseBalanceService {
     const split = splitRecordedInterest({ items: itemInputs, principals: finalPrincipals, payments: paymentsInScope, filingDay, asOfDate });
     principalCarry.push(...split.carry);
     warnings.push(...split.warnings);
+    // Takip ya da vade kuru: kayıtlı faiz ayrıldıktan sonra asıl alacak ve kayıtlı döviz faizi Türk Lirasına çevrilir
+    const convertedInterest = new Map<string, ClaimBucket>();
+    if (fx.plan) {
+      const { plan } = fx;
+      const own = <T extends { claimItemId: string; currency: string }>(row: T): T => (converts(row.claimItemId) ? { ...row, currency: 'TRY' } : row);
+      warnings.splice(0, warnings.length, ...warnings.map(own));
+      const outcome = await this.convertFxPrincipals(caseId, tenantId, split.principals, plan, now, readContext);
+      split.principals.splice(0, split.principals.length, ...outcome.principals);
+      principalCarry.push(...outcome.carry);
+      warnings.push(...outcome.warnings);
+      split.recorded.splice(0, split.recorded.length, ...split.recorded.map((bucket) => {
+        if (bucket.currency !== plan.currency) return bucket;
+        const target = { ...bucket, amount: toTry(bucket.amount, plan.rate), currency: 'TRY' as const, metadata: { source: `${String(bucket.metadata?.source ?? '')}; ${bucket.amount} ${bucket.currency}, ${plan.rateText}` } };
+        convertedInterest.set(bucket.id, target);
+        return target;
+      }), ...outcome.interest);
+    }
     // Yalnız masraf / fer'i taşıyan dosyada kalem dökümü korunur, kayıt uyarıyla görünür
     const orphanedInterest = asm.buckets.length > 0 || asm.principalCarry.length > 0 || asm.projectionItems.length === 0 ? split.orphans : [];
     // Çevrilemeyen ödeme hangi alacağa ne kadar sayılacağı bilinmeden yok sayılmaz: dosyanın bakiyesi durur
@@ -715,6 +760,15 @@ export class CaseBalanceService {
         if (!reason) continue;
         stoppedFees.push({ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, kind: 'UNRESOLVED', reasonCode: 'UNSUPPORTED_INTEREST_TYPE' });
         warnings.push({ claimItemId: bucket.id, currency: bucket.currency, code: 'UNSUPPORTED_INTEREST_TYPE', message: `Kalem ${bucket.id}: ${reason}` });
+      }
+    }
+
+    // Alacak Türk Lirasına çevrilirken dövizle yazılmış masraf / fer'i dövizde kalmaz, hangi kurla çevrileceği de yazılı değildir
+    if (fx.plan) {
+      for (const bucket of componentBuckets) {
+        if (bucket.currency !== fx.plan.currency || stoppedFees.some((fee) => fee.claimItemId === bucket.id)) continue;
+        stoppedFees.push({ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, kind: 'UNRESOLVED', reasonCode: 'FX_COMPONENT_NOT_CONVERTED' });
+        warnings.push({ claimItemId: bucket.id, currency: bucket.currency, code: 'FX_COMPONENT_NOT_CONVERTED', message: 'Alacak Türk Lirasına çevriliyor ama bu masraf ya da yan alacak dövizle yazılmış; hangi günün kuruyla çevrileceği belli değil. Kalemi Türk Lirası olarak yazın.' });
       }
     }
 
@@ -765,7 +819,6 @@ export class CaseBalanceService {
     )].sort();
 
     // 6. Her currency grubu için computeBalance
-    const now = new Date().toISOString();
     const currencyResults: CaseBalanceCurrencyResult[] = [];
     const perCurrency: CaseBalancePerCurrencyDiagnostic[] = assembled.buckets.flatMap((bucket) => {
       const reason = unsupportedReasonOf(bucket);
@@ -997,7 +1050,10 @@ export class CaseBalanceService {
 
     // Hesaplanan satırlara giren kayıtlı faiz ile dışarıda kalan ayrı raporlanır
     const calculatedIds = new Set(currencyResults.flatMap((row) => row.result?.finalDebtStates ?? []).map((state) => state.claimId));
-    const includedInterest = asm.excluded.interestItems.filter((item) => calculatedIds.has(item.claimItemId));
+    const includedInterest = asm.excluded.interestItems.filter((item) => calculatedIds.has(item.claimItemId)).map((item) => {
+      const converted = convertedInterest.get(item.claimItemId);
+      return converted ? { ...item, amount: converted.amount, currency: converted.currency } : item;
+    });
     const excludedInterest = asm.excluded.interestItems.filter((item) => !calculatedIds.has(item.claimItemId));
 
     return {
@@ -1141,6 +1197,59 @@ export class CaseBalanceService {
    * uygunsa yalnız bellekte kurulan faiz matrahı kovasıyla mevcut motor (ödemesiz, takip tarihi ile öncesi / sonrası ayrımı).
    * Oran kapsamı eksikse motor ÇALIŞTIRILMAZ (komşu oran ya da sıfır yok); motor hatası "hesaplanamadı" olur.
    */
+  /**
+   * Seçilen kurla Türk Lirasına çevrilen asıl alacaklar. Takip kurunda takip gününe kadarki döviz faizi mevcut motorla dövizde
+   * hesaplanır, sonra çevrilir; oranı ya da kaynağı eksikse alacak durur.
+   */
+  private async convertFxPrincipals(
+    caseId: string,
+    tenantId: string,
+    principals: readonly ClaimBucket[],
+    plan: FxConversionPlan,
+    now: string,
+    readContext?: Prisma.TransactionClient,
+  ): Promise<{ principals: ClaimBucket[]; interest: ClaimBucket[]; carry: PrincipalCarryItem[]; warnings: ComponentWarning[] }> {
+    const out = { principals: [] as ClaimBucket[], interest: [] as ClaimBucket[], carry: [] as PrincipalCarryItem[], warnings: [] as ComponentWarning[] };
+    for (const bucket of principals) {
+      if (!plan.tlTypes.has(bucket.id)) {
+        out.principals.push(bucket);
+        continue;
+      }
+      let interest = 0;
+      if (plan.form === 'TAKIP_TARIHI_KURU' && !bucket.nonAccruing && (bucket.ibrazTarihi || bucket.startDate) < plan.rateDay) {
+        const rates = await this.gatherRates(tenantId, [bucket], plan.rateDay, readContext);
+        const [uncovered] = findUncoveredRateBuckets([bucket], rates, plan.rateDay);
+        const reasonCode = uncovered ? uncoveredReason(uncovered) : null;
+        if (reasonCode) {
+          out.carry.push(fxStopCarry(bucket, reasonCode));
+          out.warnings.push({
+            claimItemId: bucket.id, currency: bucket.currency, code: reasonCode,
+            message: `Takip gününe kadar işleyen ${bucket.currency} faiz hesaplanamadı: dönemin tamamı için döviz faiz oranı ve kaynağı kayıtlı değil; TL oranı dövize uygulanmaz. Oranı kaynağıyla alacak kaleminin oran çizelgesine yazın.`,
+          });
+          continue;
+        }
+        const result = this.engine.computeBalance(
+          { caseId, claimBuckets: [bucket], payments: [], asOfDate: plan.rateDay, enforcementDate: plan.rateDay, mode: CalculationMode.PREVIEW, options: DEFAULT_OPTIONS },
+          rates, now, DEFAULT_INTERPRETATION_PROFILE_ID,
+        );
+        interest = result.totalInterest;
+        if (interest > 0) out.interest.push(preFilingFxInterestBucket(bucket, interest, plan));
+      }
+      const converted = toTryBucket(bucket, plan);
+      out.principals.push(converted);
+      out.warnings.push({
+        claimItemId: bucket.id,
+        currency: 'TRY',
+        code: 'FX_CLAIM_CONVERTED',
+        message:
+          `${bucket.amount} ${bucket.currency} asıl alacak ${plan.rateText} ile ${converted.amount} TL sayıldı (kaynak: ${plan.rateSource}).` +
+          (interest > 0 ? ` Takip gününe kadar işleyen ${interest} ${bucket.currency} faiz aynı kurla çevrildi.` : '') +
+          ' Bundan sonra döviz faizi (3095 s.K. m.4/a) işletilmedi; Türk Lirası faizi uygulandı.',
+      });
+    }
+    return out;
+  }
+
   private async computePrincipalFreeInterest(
     caseId: string,
     tenantId: string,

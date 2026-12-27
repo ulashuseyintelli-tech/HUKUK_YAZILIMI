@@ -12,6 +12,7 @@
 import type { PrincipalStopCode } from '../assembler/claim-bucket-assembler';
 import type { CaseBalanceResult } from '../orchestration/case-balance.service';
 import type { Segment } from '../types/domain.types';
+import { PRE_FILING_SUFFIX } from '../orchestration/fx-claim-conversion';
 import { InterestEngineErrorCode } from '../errors/interest-engine-errors';
 import { INTEREST_TYPE_NAMES } from '../rates/interest-rate-unavailable';
 
@@ -166,6 +167,17 @@ const ITEM_REASONS: Readonly<Record<string, string> & Record<PrincipalStopCode, 
   RECORDED_INTEREST_AFTER_AS_OF: 'hesap günü takip gününden önce; kayıtlı takip öncesi faizin o güne ait kısmı bilinmiyor',
   FEE_DAY_MISSING: 'masraf ya da yan alacağın günü yazılmamış ve kalem girilmeden önce alınmış ödeme var',
   PAYMENT_CONVERSION_REQUIRED: 'farklı para biriminde ödeme var; ödeme günü kuru ve kaynağı kayıtlı değil',
+  FX_CLAIM_FORM_MISSING: 'döviz talep biçimi seçilmemiş',
+  FX_TL_EQUIVALENT_NOT_SPLIT: 'yazılan Türk Lirası karşılığının ne kadarının asıl alacak olduğu belli değil',
+  FX_RATE_MISSING: 'alacağı Türk Lirasına çevirecek kur, günü, türü ya da kaynağı yazılmamış',
+  FX_RATE_DAY_MISMATCH: 'kur günü seçilen talep biçimine uymuyor',
+  FX_RATE_CURRENCY_MISMATCH: 'kayıtlı kur başka bir dövize ait',
+  FX_RATE_DAY_AFTER_AS_OF: 'hesap günü kur gününden önce',
+  FX_TL_INTEREST_TYPE_MISSING: 'Türk Lirasına uygulanacak faiz türü seçilmemiş',
+  FX_START_BEFORE_MATURITY: 'vade kuru seçili ama faiz vadeden önce başlatılmış',
+  FX_RECORDED_INTEREST_CONVERSION: 'döviz olarak kayıtlı işlemiş faizin hangi kurla çevrileceği belli değil',
+  FX_COMPONENT_NOT_CONVERTED: 'alacak Türk Lirasına çevrilirken bu kalem dövizle yazılmış',
+  FX_PAYMENT_BEFORE_CONVERSION: 'takip kuru seçili ve takipten önce ödeme var',
   FOREIGN_RATE_SOURCE_MISSING: 'döviz alacağının faiz oranı ve yazılı kaynağı kayıtlı değil',
 };
 
@@ -334,7 +346,7 @@ function periodOf(segment: Segment, rateRows: ReadonlyMap<string, RateRowInfo>, 
   });
   return {
     alacakId: segment.claimBucketId,
-    alacak: labels.get(segment.claimBucketId) ?? null,
+    alacak: labels.get(segment.claimBucketId) ?? labels.get(segment.claimBucketId.replace(PRE_FILING_SUFFIX, '')) ?? null,
     asama: segment.phase === 'PRE_ENFORCEMENT' ? 'TAKIP_ONCESI' : segment.phase === 'POST_ENFORCEMENT' ? 'TAKIP_SONRASI' : null,
     baslangic: segment.periodStart,
     bitis: segment.periodEnd,

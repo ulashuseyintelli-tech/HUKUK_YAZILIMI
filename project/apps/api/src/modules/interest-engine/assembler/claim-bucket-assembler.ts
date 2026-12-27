@@ -159,8 +159,11 @@ export interface PrincipalCarryItem {
   amount: number;
   currency: string;
   kind: 'UNRESOLVED';
-  reasonCode: AssemblerDiagnosticCode | PrincipalStopCode;
+  reasonCode: AssemblerDiagnosticCode | PrincipalStopCode | RateStopCode;
 }
+
+/** Faiz döneminin oranı ya da oranın kaynağı eksik (case-balance.service `uncoveredReason`). */
+export type RateStopCode = 'RATE_COVERAGE_MISSING' | 'RATE_CURRENCY_UNSUPPORTED' | 'FOREIGN_RATE_SOURCE_MISSING';
 
 /** Kovası kurulduktan SONRA, dosyanın öteki kayıtlarına bakılınca faizi belirsiz kalan asıl alacağın nedeni. */
 export type PrincipalStopCode =
@@ -181,7 +184,19 @@ export type PrincipalStopCode =
   /** Faiz kesinleşmeden başlatılmış ama başlangıçtan önce ya da o gün kesinleşmiş ilam kaydı yok. */
   | 'FINALITY_RECORD_MISSING'
   /** Alacaktan farklı para biriminde ödeme var; ödeme günü kuru ve kaynağı kayıtlı değil. */
-  | 'PAYMENT_CONVERSION_REQUIRED';
+  | 'PAYMENT_CONVERSION_REQUIRED'
+  /** Döviz alacağın talep biçimi ya da kuru (orchestration/fx-claim-conversion.ts). */
+  | 'FX_CLAIM_FORM_MISSING'
+  | 'FX_TL_EQUIVALENT_NOT_SPLIT'
+  | 'FX_RATE_MISSING'
+  | 'FX_RATE_DAY_MISMATCH'
+  | 'FX_RATE_CURRENCY_MISMATCH'
+  | 'FX_RATE_DAY_AFTER_AS_OF'
+  | 'FX_TL_INTEREST_TYPE_MISSING'
+  | 'FX_START_BEFORE_MATURITY'
+  | 'FX_RECORDED_INTEREST_CONVERSION'
+  | 'FX_PAYMENT_BEFORE_CONVERSION'
+  | 'FX_COMPONENT_NOT_CONVERTED';
 
 export interface ClaimBucketAssemblyResult {
   buckets: ClaimBucket[];

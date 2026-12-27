@@ -217,6 +217,8 @@ describe('döviz alacağında TL oranı uygulanmaz (gerçek oran sağlayıcı; b
     ]);
     expect(balance.diagnostics.perCurrency).toEqual([
       { currency: 'USD', code: 'RATE_CURRENCY_UNSUPPORTED', message: expect.stringContaining('TL oranı dövize uygulanmaz') },
+      // Kurgu dosyanın para birimi yazılı değil: talep biçimi kaydedilemeyen dosya
+      expect.objectContaining({ currency: 'USD', code: 'FX_CLAIM_FORM_NOT_RECORDABLE' }),
     ]);
     expect(balance.unsimulatedPrincipals).toMatchObject([{ claimItemId: 'A', reasonCode: 'RATE_CURRENCY_UNSUPPORTED', accruedInterest: null }]);
     expect(display.status).toBe('UNAVAILABLE');
@@ -234,7 +236,7 @@ describe('döviz alacağında TL oranı uygulanmaz (gerçek oran sağlayıcı; b
     expect(noLetter.display.totals.totalDebtAmount).toBeNull();
     const noContract = await run([usd({ interestTypeCode: 'CONTRACTUAL', interestRate: 10 })], [], '2026-09-14', stored());
     expect(noContract.balance.currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
-    expect(noContract.balance.diagnostics.perCurrency.map((item) => item.code)).toEqual(['FOREIGN_RATE_SOURCE_MISSING']);
+    expect(noContract.balance.diagnostics.perCurrency.map((item) => item.code)).toEqual(['FOREIGN_RATE_SOURCE_MISSING', 'FX_CLAIM_FORM_NOT_RECORDABLE']);
     const deposit = await run([usd({ interestTypeCode: 'MEVDUAT_USD_BANKALARCA', ...row('DOVIZ_BANKA', '2027-08-14', 5) })], [], '2026-09-14', stored());
     expect(deposit.balance.currencyResults[0].result!.totalInterest).toBeCloseTo(150, 2); // 36.500 × %5 × 30/365
     const contract = await run([usd({ interestTypeCode: 'CONTRACTUAL', interestRate: 10, ...row('AKDI', null, 10) })], [], '2026-09-14', stored());
