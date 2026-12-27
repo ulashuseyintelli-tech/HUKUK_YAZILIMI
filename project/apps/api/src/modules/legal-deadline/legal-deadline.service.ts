@@ -113,7 +113,7 @@ export class LegalDeadlineService {
       throw new NotFoundException("Tebligat bulunamadı");
     }
 
-    const regime = this.determineLegalServiceDate(tebligat);
+    const regime = LegalDeadlineService.determineLegalServiceDate(tebligat);
     if (!regime) {
       throw new BadRequestException(
         "Hukuki tebliğ tarihi hesaplanamadı: eksik veya uyumsuz tebligat kanıtı",
@@ -192,7 +192,7 @@ export class LegalDeadlineService {
     if (!tebligat) {
       return null;
     }
-    return this.determineLegalServiceDate(tebligat);
+    return LegalDeadlineService.determineLegalServiceDate(tebligat);
   }
 
   /**
@@ -234,14 +234,14 @@ export class LegalDeadlineService {
    * olur (eski, her zaman +15 gün ekleyen davranış YANLIŞTI ve kaldırıldı) — çekirdeğin
    * kendi `IncompatibleCompletionModeError`'ı bunu üretir, biz onu `null`'a çeviririz.
    */
-  private determineLegalServiceDate(tebligat: {
+  static determineLegalServiceDate(tebligat: {
     tk21Type: Tk21Type | null;
     channel: TebligatChannel;
     muhtarlikDate: Date | null;
     ilanDate: Date | null;
     deliveredAt: Date | null;
   }): LegalServiceDateResult | null {
-    const facts = this.buildLegalServiceDateFacts(tebligat);
+    const facts = LegalDeadlineService.buildLegalServiceDateFacts(tebligat);
     if (!facts) {
       return null;
     }
@@ -263,8 +263,9 @@ export class LegalDeadlineService {
    * `LegalServiceDateRuleCore`'un ortak `LegalServiceDateFacts` girdisine eşler. Gün
    * hesabının kendisi burada YAPILMAZ — yalnız hangi rejimin geçerli olduğu ve hangi
    * ham tarihin `baseDate` olacağı belirlenir; +15/+7/+5/gecikmesiz kararı çekirdekte.
+   * Durumsuzdur; tebliğ tarihi çelişki uyarısı (debtor/service-date-conflict.ts) aynı eşlemeyi kullanır, ikinci bir kural yazılmaz.
    */
-  private buildLegalServiceDateFacts(tebligat: {
+  static buildLegalServiceDateFacts(tebligat: {
     tk21Type: Tk21Type | null;
     channel: TebligatChannel;
     muhtarlikDate: Date | null;

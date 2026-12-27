@@ -17,6 +17,7 @@ import { addressVerificationFields } from "../debtor/address-verification-basis"
 import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit, justifyForeignAddress } from "../debtor/foreign-address-selection";
 import { DELIVERY_STATUSES } from "../debtor/service-status-history";
 import { AWAITING_TK21_2_REVIEW, awaitsTk212Review, describeTk212Review, separateReviewOf, tk212DecisionOf } from "../debtor/tk212-review";
+import { serviceDateConflicts, type ServiceDateConflict } from "../debtor/service-date-conflict";
 import { CHOOSE_DEBTOR, debtorLinkOf, isThirdPartyNotice, TO_DEBTOR_TYPES } from "../debtor/tebligat-debtor-link";
 import { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
 import { closeTk212ReviewTask, openTk212ReviewTask } from "./tk212-review-task";
@@ -167,6 +168,20 @@ export class TebligatService {
       const required = awaiting || (contradicted && (await tk212DecisionOf(this.prisma, tenantId, tebligat)) === "NOT_APPLICABLE");
       return { ...row, tk21_2ReviewRequired: required, tk21_2Review: required ? await describeTk212Review(this.prisma, this.legalPeriods, tenantId, tebligat) : undefined };
     }));
+  }
+
+  /** Borçlu kartındaki tebliğ günü bu tebligatın gününden farklıysa satıra uyarıyı ekler; kayıtlar değişmez. Yalnız liste okumaları çağırır. */
+  private async withServiceDateConflict<T extends { id: string; caseDebtorId?: string | null }>(
+    tenantId: string, rows: T[],
+  ): Promise<Array<T & { serviceDateConflict?: ServiceDateConflict }>> {
+    const ids = [...new Set(rows.map((row) => row.caseDebtorId).filter((id): id is string => !!id))];
+    if (!ids.length) return rows;
+    const cards = await this.prisma.caseDebtor?.findMany({ where: { id: { in: ids }, case: { tenantId } }, select: { id: true, serviceStatus: true, deliveredAt: true } });
+    const conflicts = await serviceDateConflicts(this.prisma, tenantId, cards ?? []);
+    return rows.map((row) => {
+      const conflict = row.caseDebtorId ? conflicts.get(row.caseDebtorId) : undefined;
+      return conflict?.tebligatId === row.id ? { ...row, serviceDateConflict: conflict } : row;
+    });
   }
 
   // ==================== CRUD İŞLEMLERİ ====================
@@ -412,7 +427,7 @@ export class TebligatService {
       orderBy: { createdAt: "desc" },
     });
 
-    return this.withTk212Review(tenantId, await this.withCaseDebtorLifecycleMetadata(tenantId, tebligatlar));
+    return this.withTk212Review(tenantId, await this.withServiceDateConflict(tenantId, await this.withCaseDebtorLifecycleMetadata(tenantId, tebligatlar)));
   }
 
   /**
@@ -429,7 +444,7 @@ export class TebligatService {
       orderBy: { createdAt: "desc" },
     });
 
-    return this.withTk212Review(tenantId, await this.withCaseDebtorLifecycleMetadata(tenantId, tebligatlar));
+    return this.withTk212Review(tenantId, await this.withServiceDateConflict(tenantId, await this.withCaseDebtorLifecycleMetadata(tenantId, tebligatlar)));
   }
 
   /**

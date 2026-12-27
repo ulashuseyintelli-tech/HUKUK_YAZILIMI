@@ -68,6 +68,8 @@ export function DebtorDetailDrawer({
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editDebtorData, setEditDebtorData] = useState<Debtor | null>(null);
   const [isUpdating, setIsUpdating] = useState(false);
+  /** Kaydedilen tebliğ tarihi tebligat kaydındakinden farklıysa sunucunun uyarısı. */
+  const [savedDateConflict, setSavedDateConflict] = useState<string | null>(null);
   const [quickNote, setQuickNote] = useState("");
   const [isEditingNote, setIsEditingNote] = useState(false);
   const [savingNote, setSavingNote] = useState(false); // ACT-09: kaydetme-durumu göstergesi (UI cilası)
@@ -178,6 +180,7 @@ export function DebtorDetailDrawer({
       // YENİ denemeyi ENGELLEMEMELİ; jenerasyon token'ı ESKİ denemenin GEÇ gelen
       // yanıtını zaten atlar (A4-AB-8/12'de yakalanan aynı tasarım deseni).
       debtorFetchInFlightRef.current = false;
+      setSavedDateConflict(null);
       fetchDebtor();
     }
   }, [isOpen, caseDebtorId, fetchDebtor]);
@@ -283,7 +286,9 @@ export function DebtorDetailDrawer({
     if (debtor?.lifecycleStatus === "PASSIVE") return;
     setIsUpdating(true);
     try {
-      await api.updateServiceStatus(caseId, caseDebtorId, data);
+      setSavedDateConflict(null);
+      const saved = await api.updateServiceStatus(caseId, caseDebtorId, data);
+      setSavedDateConflict(saved?.serviceDateConflict?.text ?? null);
       await fetchDebtor();
       setHistory([]); // Reset history to refetch
       setHistoryLoadError(null); // taze reset — önceki bir hatanın etiketi burada anlamsız kalır
@@ -538,6 +543,9 @@ export function DebtorDetailDrawer({
                   </button>
                 </div>
               )}
+              {savedDateConflict && (
+                <p role="alert" className="mx-2.5 mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">Tebligat bilgileri kaydedildi. {savedDateConflict}</p>
+              )}
               {/* Info Tab Content */}
               {activeTab === 'info' && (
                 <div className="p-2.5 space-y-2">
@@ -700,6 +708,10 @@ export function DebtorDetailDrawer({
                         </div>
                       )}
                   </div>
+                )}
+
+                {debtor.serviceDateConflict && (
+                  <p role="status" className="p-2 text-xs text-red-700 bg-red-50 border border-red-200 rounded">{debtor.serviceDateConflict.text}</p>
                 )}
 
                 {/* Gönderim Tarihi */}
