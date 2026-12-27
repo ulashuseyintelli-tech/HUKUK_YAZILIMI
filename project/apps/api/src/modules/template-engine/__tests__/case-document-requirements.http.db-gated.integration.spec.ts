@@ -676,7 +676,10 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
 
     it('kambiyo taslağında belge türü belirsizse hiçbir biçim üretilmez; tür belliyse üretilir', async () => {
       expect(await statuses(DRAFT_PATHS, draft('KAMBIYO', 'GENEL'))).toEqual(all(DRAFT_PATHS, 'BELGE_TURU_BELIRSIZ'));
-      expect(await statuses(DRAFT_PATHS, draft('KAMBIYO', 'SENET'))).toEqual(all(DRAFT_PATHS, 201));
+      // Metin biçimi sabit "ticari faizi" yazar; taslakta kanuni faiz seçili olduğundan yalnız o biçimler durur
+      const metin = DRAFT_PATHS.filter((path) => ['', '/preview', '/download'].some((uc) => path === `takip-talebi${uc}`));
+      expect(metin).toHaveLength(3);
+      expect(await statuses(DRAFT_PATHS, draft('KAMBIYO', 'SENET'))).toEqual({ ...all(DRAFT_PATHS, 201), ...all(metin, 'KAMBIYO_FAIZ_METNI_CELISIYOR') });
     });
 
     it('ilamsız taslak üretilir; icra emri taslağı ilam bilgisi taşıyamadığından üretilmez', async () => {
