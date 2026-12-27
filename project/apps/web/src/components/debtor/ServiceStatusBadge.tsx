@@ -1,7 +1,7 @@
 "use client";
 
 import type { ServiceStatus, ServiceTermDTO } from "@/lib/api";
-import { showDay } from "../tebligat/service-days";
+import { lastDayLabel, showDay } from "../tebligat/service-days";
 import {
   AlertTriangle,
   FileText,
@@ -77,7 +77,7 @@ export function ServiceStatusBadge({
 
   const iconSize = size === "sm" ? "w-3 h-3" : "w-3.5 h-3.5";
 
-  let tooltip = serviceTerm?.lastDay ? `${label}\nSon gün: ${showDay(serviceTerm.lastDay)}` : label;
+  let tooltip = serviceTerm?.lastDay ? `${label}\n${lastDayLabel(serviceTerm)}: ${showDay(serviceTerm.lastDay)}` : label;
   if (
     status === "DELIVERED" &&
     finalizationEligibilitySource === "CANONICAL" &&

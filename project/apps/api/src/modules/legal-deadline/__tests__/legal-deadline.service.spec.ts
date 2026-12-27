@@ -125,7 +125,15 @@ describe("LegalDeadlineService — hukuki rejim hesaplaması", () => {
     expect(created.deadlineReasonCode).toBe("ILANEN_M31");
   });
 
-  it.each(["UETS", "KEP"])("%s (e-tebligat m.7/a): legalServiceDate = deliveredAt + 5 gün", async (channel) => {
+  it("KEP: beş günlük kuralın uygulanacağı doğrulanmadı; ulaşma gününden hukuki gün üretilmez (T9)", async () => {
+    const { prisma, tx } = buildPrisma(buildTebligat({ channel: "KEP", deliveredAt: new Date("2026-01-10T00:00:00Z") }));
+    await expect(
+      new LegalDeadlineService(prisma).calculateDeadline({ tenantId: "tenant-a", tebligatId: "teb-1", objectionPeriodDays: 7 }),
+    ).rejects.toThrow(BadRequestException);
+    expect(tx.legalDeadlineSnapshot.create).not.toHaveBeenCalled();
+  });
+
+  it.each(["UETS"])("%s (e-tebligat m.7/a): legalServiceDate = deliveredAt + 5 gün", async (channel) => {
     const tebligat = buildTebligat({ channel, deliveredAt: new Date("2026-01-10T00:00:00Z") });
     const { prisma, tx } = buildPrisma(tebligat);
     const svc = new LegalDeadlineService(prisma);

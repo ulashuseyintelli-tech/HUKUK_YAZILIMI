@@ -64,11 +64,10 @@ import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit
 import { turkeyCalendarDate } from "@/common/turkey-calendar";
 import { addressFullText, deleteDebtorAddress, editDebtorAddress, recordAddressHistory } from "./address-edit";
 import { AddressLegalStatus, typeDerivedFields } from "./address-legal-rules";
-import { DELIVERY_STATUSES, TEBLIGAT_SYNC_NOTE, isSourceKnown, loadServiceStatusHistory, lockHistoryAddress, lockServiceStatus, serviceStateFrom, type ServiceState, withdrawalNote } from "./service-status-history";
+import { DELIVERY_STATUSES, TEBLIGAT_SYNC_NOTE, isSourceKnown, loadServiceStatusHistory, lockHistoryAddress, lockServiceStatus, serviceStateFrom, type ServiceState, withdrawalNote, writesDebtorCard } from "./service-status-history";
 import { AWAITING_TK21_2_REVIEW, describeTk212Review, type Tk212Review } from "./tk212-review";
 import { serviceDateConflicts, type ServiceDateConflict } from "./service-date-conflict";
 import { isServed, serviceTermsOf, type ServiceTerm } from "./service-term";
-import { isOneHeirNotice } from "../tebligat/recipient-decision";
 import { debtorLinkOf, TO_DEBTOR_TYPES } from "./tebligat-debtor-link";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort — bkz. Safe çağrı deseni).
@@ -78,6 +77,8 @@ import {
 } from "./debtor-cross-case-notification.service";
 // MPB-028(a) PR-4: LEGAL_TIME_CUTOVER flag altında kanonik finalizationDate kaynağı.
 import { LegalPeriodCalculationService } from "@/modules/legal-deadline/legal-period-calculation.service";
+import { ServiceOccurrenceDeadlineCalculationService } from "@/modules/legal-deadline/service-occurrence-deadline-calculation.service";
+import { refreshingDebtorTerms } from "@/modules/tebligat/service-term-refresh";
 import { caseRecoveryHidden, RECOVERY_HIDDEN } from "../work-scope-permission/case-recovery-scope";
 
 // ==================== PR-D5-a: DEPRECATED addressType/isMernis → KANONİK type/source ====================
@@ -474,7 +475,8 @@ export class DebtorService {
     // F02 P3 tarama S4: borçlu kimlikli okumalarda gömülü dosya ayrıntılarının görünürlüğü (bayrak açıkken zorunlu; yoksa 403).
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
     // R03D-06: adres formunun (`type` / `source` gövdesi) yazma kuralı AddressService'tedir.
-    @Optional() private readonly addressService?: AddressService
+    @Optional() private readonly addressService?: AddressService,
+    @Optional() private readonly deadlines?: ServiceOccurrenceDeadlineCalculationService
   ) {}
 
   /** FINAL R04 8-A — aktöre görünen dosya ve borçlu süzgeci; bayrak kapalı → undefined (ek sorgu yok). */
@@ -1026,8 +1028,10 @@ export class DebtorService {
         include: { debtorAddresses: true, estateHeirs: true },
       });
     };
-    const result = identityChanging || estateHeirs !== undefined
-      ? await this.prisma.$transaction(write, DEBTOR_IDENTITY_TX_OPTIONS)
+    // Tür değişince (ölüm hâlinde tereke gibi) tebliğ edilmiş evrakların kayıtlı süresi ve görevi aynı işlemde izler (soru 71).
+    const services = { periods: this.legalPeriodCalculationService, deadlines: this.deadlines };
+    const result = identityChanging || estateHeirs !== undefined || !sameType
+      ? await this.prisma.$transaction((tx) => (sameType ? write(tx) : refreshingDebtorTerms(tx, services, tenantId, id, () => write(tx))), DEBTOR_IDENTITY_TX_OPTIONS)
       : await write(this.prisma);
 
     // Task D1A: DEBTOR_UPDATE audit (aktör YALNIZ auth context'ten; body/dto'dan türetilmez).
@@ -2833,7 +2837,7 @@ export class DebtorService {
 
   /** Kart, terekenin tamamına ait bir tebliği mi izliyor; tek mirasçının evrakı karta yazmaz, kartı da kilitlemez (soru 26/A). */
   private async hasServedNotice(client: Pick<Prisma.TransactionClient, "tebligat">, tenantId: string, caseDebtorId: string): Promise<boolean> {
-    return (await client.tebligat.findMany({ where: { tenantId, caseDebtorId } })).some((row) => isServed(row) && !isOneHeirNotice(row));
+    return (await client.tebligat.findMany({ where: { tenantId, caseDebtorId } })).some((row) => isServed(row) && writesDebtorCard(row));
   }
 
   /**

@@ -185,16 +185,17 @@ describeDb("FINAL R06g soru 26/A — muhatap kararı ve incelemenin kapatılmas�
       const t = await world("ESTATE");
       const before = await t.card();
       const { id } = (await t.create({ recipientHeirId: t.heirs[0].id, recipientReason: REASON })).body;
-      await http.post(w.u.link, `/tebligat/${id}/send`, {});
+      await http.post(w.u.link, `/tebligat/${id}/send`, {}); // gönderim günü bugün yazılır; gerçek gün düzeltmede girilir
       await http.post(w.u.link, `/tebligat/${id}/ptt-result`, { pttResult: "TESLIM_EDILDI", pttResultDate: "2026-07-22" });
-      const corrected = await http.post(w.u.link, `/tebligat/${id}/service-date`, { deliveredDate: "2026-07-21", reason: "Sentetik düzeltme" });
+      const corrected = await http.post(w.u.link, `/tebligat/${id}/service-date`, { sentDate: "2026-07-14", deliveredDate: "2026-07-21", reason: "Sentetik düzeltme" });
       expect([corrected.status, corrected.body.cardFollowed]).toEqual([201, false]);
       expect(corrected.body.message).toContain("yalnız bu mirasçı");
       const electronic = (await t.create({ recipientHeirId: t.heirs[1].id, recipientReason: REASON, channel: "UETS" })).body;
       expect(electronic).toMatchObject({ status: "HAZIRLANDI", channel: "UETS" });
       await http.post(w.u.link, `/tebligat/${electronic.id}/send`, {});
-      const entered = await http.post(w.u.link, `/tebligat/${electronic.id}/service-date`, { deliveredDate: "2026-07-16" });
+      const entered = await http.post(w.u.link, `/tebligat/${electronic.id}/service-date`, { sentDate: "2026-07-14", deliveredDate: "2026-07-16", evidence: "UETS teslim kaydı SENTETIK-1", reason: REASON });
       expect([entered.status, entered.body.cardFollowed]).toEqual([201, false]);
+      expect(await db.legalDeadlineSnapshot.count({ where: { sourceTebligatId: electronic.id, status: "ACTIVE" } })).toBe(0); // ölüm günü ve ret süresi bilinmeden son gün yazılmaz (İİK m.53)
       expect((await t.listed(id)).serviceTerm).toMatchObject({ serviceDay: "2026-07-21" });
       const { serviceStatus, deliveredAt } = await t.card();
       expect([serviceStatus, deliveredAt]).toEqual([before.serviceStatus, null]);

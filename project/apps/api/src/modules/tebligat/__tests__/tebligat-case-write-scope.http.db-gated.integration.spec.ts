@@ -113,7 +113,7 @@ describeDb("K-EK-09 — tebligat yazım uçları dosya görünüm kapsamı (ger�
     { name: "PUT :id", call: (a, id) => put(a, `/tebligat/${id}`, { notes: "degisti" }) },
     { name: "POST :id/send", call: (a, id) => http.post(a, `/tebligat/${id}/send`, { barcodeNo: "SENTETIK-1" }) },
     { name: "POST :id/ptt-result", call: (a, id) => http.post(a, `/tebligat/${id}/ptt-result`, { pttResult: "TESLIM_EDILDI", pttResultDate: "2026-12-01" }) },
-    { name: "POST :id/service-date", seed: { channel: "UETS" }, call: (a, id) => http.post(a, `/tebligat/${id}/service-date`, { deliveredDate: "2026-12-01" }) },
+    { name: "POST :id/service-date", seed: { channel: "ILANEN" }, call: (a, id) => http.post(a, `/tebligat/${id}/service-date`, { ilanDate: "2026-12-01" }) }, // elektronikte ayrıca görevli avukat aranır
     { name: "POST :id/electronic-result", seed: { channel: "UETS", barcodeNo: "SENTETIK-2" }, call: (a, id) => http.post(a, `/tebligat/${id}/electronic-result`) },
     {
       name: "POST :id/create-mernis",

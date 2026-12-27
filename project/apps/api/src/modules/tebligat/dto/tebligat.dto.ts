@@ -4,6 +4,9 @@ import {
   IsEnum,
   IsDateString,
   IsBoolean,
+  IsInt,
+  Max,
+  Min,
   MaxLength,
 } from "class-validator";
 
@@ -221,7 +224,7 @@ export class RecordPttResultDto {
   @IsDateString()
   muhtarlikDate?: string;
 
-  /** TK 21/1, 21/2 ve 20'de ihbarnamenin kapıya yapıştırıldığı gün; ilanen tebliğde ilan günü. */
+  /** TK 21/1, 21/2 ve 20'de ihbarnamenin kapıya yapıştırıldığı gün; ilanen tebliğde son ilan günü. */
   @IsOptional()
   @IsDateString()
   ilanDate?: string;
@@ -254,11 +257,27 @@ export class RecordPttResultDto {
  * Yalnız evrakın kendi rejiminin günleri verilir, verilmeyen gün değişmez.
  */
 export class CorrectServiceDateDto {
-  /** Tebliğ edilmiş evrakta zorunlu; ilk girişte istenmez. */
+  /** Tebliğ edilmiş evrakta ve elektronik tebligatın her sonucunda zorunlu; ilanen tebligatın ilk girişinde istenmez. */
   @IsOptional()
   @IsString()
   @MaxLength(400)
   reason?: string;
+
+  /** Sonucun dayandığı belge (teslim kaydı, delil no); elektronik tebligatta gün yazılırken zorunlu (soru 26/A). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  evidence?: string;
+
+  /** Yalnız elektronik tebligat: evrak elektronik adrese ulaşmadı; sonuç kaydındaki gün. Tebliğ günü doğurmaz. */
+  @IsOptional()
+  @IsDateString()
+  notDeliveredDate?: string;
+
+  /** Evrakın çıkarıldığı gün; yanlış yazılmışsa tebliğ günüyle çelişir ve süre hesaplanmaz. */
+  @IsOptional()
+  @IsDateString()
+  sentDate?: string;
 
   /** Teslim günü; elektronik tebligatta elektronik adrese ulaştığı gün. */
   @IsOptional()
@@ -269,10 +288,17 @@ export class CorrectServiceDateDto {
   @IsDateString()
   muhtarlikDate?: string;
 
-  /** Kapıya yapıştırma günü; ilanen tebligatta ilan günü. */
+  /** Kapıya yapıştırma günü; ilanen tebligatta son ilan günü (birden çok ilanda sonuncusu). */
   @IsOptional()
   @IsDateString()
   ilanDate?: string;
+
+  /** İlanen tebligatta merciin belirlediği süre (TK 31): yedi gün olağandır, en çok on beş gün. Uzun sürede `evidence` karardır. */
+  @IsOptional()
+  @IsInt({ message: "İlan süresi tam gün olmalıdır." })
+  @Min(7, { message: "İlan süresi yedi günden az olamaz (TK 31)." })
+  @Max(15, { message: "İlan süresi on beş günü geçemez (TK 31)." })
+  publicationDays?: number;
 
   @IsOptional()
   @IsBoolean()
