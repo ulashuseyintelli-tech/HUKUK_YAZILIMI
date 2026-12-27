@@ -2,6 +2,7 @@ import { assertCaseOutputAllowed, hasPendingInterestDeclaration } from '../templ
 import { interestDeclarationPendingError, interestRateUnverifiedError, isInterestDemanded } from '../template-engine/interest-rate-gate';
 import { isPrincipalClaimType, isTemplateEligibleClaimItem } from '../template-engine/template-case-classification';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
+import { Currency } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
 import { DUE_OVERLAY_CLAIM_ITEM_SELECT } from "../case/due-canonical-overlay";
 import { assertActiveClaim, assertSingleCurrency, DOCUMENT_CLAIM_ITEM_EXTRA_SELECT, resolveDocumentAmounts, type ResolvedDocumentAmounts } from "./document-amounts";
@@ -24,6 +25,19 @@ function assertThirdPartyName(details: { name?: unknown } | undefined): void {
   if (typeof details?.name !== 'string' || !details.name.trim()) {
     throw new BadRequestException({ code: 'UCUNCU_KISI_ADI_EKSIK', message: 'Üçüncü kişinin adı ya da unvanı yazılmadığı için ihbarname üretilmedi.' });
   }
+}
+
+/** Dış dosyanın para birimi serbest metin saklanır; tanınmayan kod tahmin edilmez. Verilmezse TL. */
+/// <remarks>
+/// Çağrıldığı yerler:
+/// - DocumentService.generateAlacakHacziTalebi()
+/// </remarks>
+function externalClaimCurrency(value: unknown): Currency {
+  const code = String(value ?? '').trim().toUpperCase() || Currency.TRY;
+  if (!Object.prototype.hasOwnProperty.call(Currency, code)) {
+    throw new BadRequestException({ code: 'DIS_DOSYA_PARA_BIRIMI_GECERSIZ', message: 'Dış dosyadaki alacağın para birimi tanınmadığı için belge üretilmedi.' });
+  }
+  return code as Currency;
 }
 
 @Injectable()
@@ -382,8 +396,9 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
     },
     tenantId?: string,
   ): Promise<Buffer> {
+    const claimCurrency = externalClaimCurrency(externalCaseDetails?.claimCurrency);
     const data = await this.prepareDocumentData(caseId, tenantId, undefined, 'MUZEKKERE');
-    const docDefinition = this.templateService.getAlacakHacziTalebiTemplate(data, externalCaseDetails);
+    const docDefinition = this.templateService.getAlacakHacziTalebiTemplate(data, { ...externalCaseDetails, claimCurrency });
     return this.generatePdf(docDefinition);
   }
 

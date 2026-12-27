@@ -219,6 +219,12 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       expect(out['alacak haczi'].text).toContain('€500,00');
     });
 
+    it.each([['XX'], ['TL'], [5]])('dış dosyanın para birimi tanınmıyorsa belge nedeniyle durur: %j', async (claimCurrency) => {
+      const caseId = await seedCase({}, [FAIZSIZ]);
+      const govde = { externalOffice: 'Sentetik İcra', externalCaseNo: '2026/1', counterpartyName: 'Sentetik', claimAmount: 500, claimCurrency };
+      expect(await codes({ haciz: () => post(`/documents/case/${caseId}/alacak-haczi-talebi`, govde) })).toEqual({ haciz: 'DIS_DOSYA_PARA_BIRIMI_GECERSIZ' });
+    });
+
     it('karma para birimli dosya tek toplamla basılmaz', async () => {
       const caseId = await seedCase({ currency: 'TRY' }, [{ ...FAIZSIZ, itemType: 'PRINCIPAL' }, { ...USD, itemType: 'EXPENSE' }]);
       expect(await codes(legacy(caseId))).toEqual(each(legacy(caseId), 'BELGE_TOPLAMI_PARA_BIRIMI_GECERSIZ'));
