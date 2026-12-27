@@ -714,7 +714,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       const usd = await mkCase('a', '2026-08-15', [{
         code: 'CONTRACTUAL', rate: 9,
         schedule: [{ kind: 'AKDI', currency: 'USD', validFrom: '2026-08-15', validTo: null, annualRatePercent: 9, sourceReference: 'Sentetik sözleşme m.1' }],
-      }], { currency: 'USD', principalAmount: 36_500 });
+      }], { currency: 'USD', fxClaimForm: 'FIILI_ODEME_KURU', principalAmount: 36_500 });
       const order = documentText(await binary(`/documents/case/${usd}/payment-order`));
       expect(order).toContain(`$${tl(36_500)}`);
       expect(order).not.toContain('₺');
@@ -1193,7 +1193,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
     });
 
     it('oranı tanımlı olmayan döviz', async () => {
-      const caseId = await mkCase('a', '2026-08-15', [legal()], { currency: 'USD' });
+      const caseId = await mkCase('a', '2026-08-15', [legal()], { currency: 'USD', fxClaimForm: 'FIILI_ODEME_KURU' });
       await expectEveryPathStops(caseId, 'a', 'UNSUPPORTED_CURRENCY', 'USD');
 
       // Hesap motoru ve raporlar da aynı nedenle durur: TL oranıyla 930 USD faiz üretilmez
