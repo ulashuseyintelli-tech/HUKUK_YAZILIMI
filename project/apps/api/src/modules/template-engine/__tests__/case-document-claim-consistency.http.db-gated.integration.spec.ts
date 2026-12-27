@@ -272,6 +272,7 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
       expect(await metin(id, 'odeme-emri')).toContain('777,43');
       expect(await pdfCumlesi(id)).toContain('777,43');
     });
+
   });
   describe('kambiyo metni kayıtlı faizle çelişirse durur', () => {
     it.each([['CEK', 'CHECK'], ['SENET', 'BOND']])('%s: kanuni faiz kayıtlıyken "ticari faizi" yazan metin çıkmaz; kaydı yazan PDF çıkar', async (tur, type) => {
@@ -282,6 +283,21 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
       expect(await metin(id)).toBe('KAMBIYO_FAIZ_METNI_CELISIYOR');
       const pdf = await iste(`/template-engine/case/${id}/pdf?type=takip-talebi`);
       expect(pdf.status).toBe(200);
+      expect(extractPdfText(pdf.body as Buffer).text.replace(/\s+/g, '')).toContain('YILLIK%24,00(YASAL)');
+    });
+
+    it.each(['CEK', 'SENET'])('dosyasız taslak (%s): kanuni faiz seçiliyken "ticari faizi" yazan metin çıkmaz; faizi yazan PDF çıkar', async (subCategory) => {
+      (globalThis as { testOrani?: number }).testOrani = 24;
+      const taslak = {
+        fileNumber: '', filingDate: '2026-02-01', executionOffice: { name: '', city: '' }, creditors: [{ type: 'COMPANY', name: 'Sentetik Taslak A.Ş.' }], lawyers: [],
+        debtors: [{ type: 'COMPANY', role: 'BORCLU', name: 'Sentetik Borçlu Ltd.', address: '' }],
+        claimItems: [{ type: 'PRINCIPAL', description: 'Asıl Alacak', amount: 100, currency: 'TRY' }],
+        totals: { principal: 100, interest: 0, fees: 0, total: 100, currency: 'TRY' },
+        interestInfo: { type: 'YASAL', rate: 24, description: '', variableRate: true }, caseType: 'KAMBIYO', subCategory, executionPath: 'HACIZ',
+      };
+      for (const uc of ['', '/download']) expect(await sonuc(`/template-engine/takip-talebi${uc}`, taslak)).toBe('KAMBIYO_FAIZ_METNI_CELISIYOR');
+      const pdf = await iste('/template-engine/takip-talebi/pdf', taslak);
+      expect(pdf.status).toBeLessThan(300);
       expect(extractPdfText(pdf.body as Buffer).text.replace(/\s+/g, '')).toContain('YILLIK%24,00(YASAL)');
     });
 

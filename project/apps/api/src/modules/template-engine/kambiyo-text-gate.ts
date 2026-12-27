@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { EXPECTED_LEGACY_MIRROR } from '../uyap/numeric-interest-projection.adapter';
 
 /** Çek / senet takip talebinin METİN biçimi şablondaki sabit cümleyi basar; cümle kayıtlı alacakla çelişiyorsa metin üretilmez. SAF. */
 
@@ -29,12 +30,14 @@ export function kambiyoInterestTextConflicts(input: {
   readonly filingDay: string | null;
   readonly maturityDays: ReadonlyArray<string | null | undefined>;
   /** Faiz isteyen kalemler. */
-  readonly items: ReadonlyArray<{ readonly interestType?: string | null; readonly startDay: string | null }>;
+  readonly items: ReadonlyArray<{ readonly interestType?: string | null; readonly interestTypeCode?: string | null; readonly startDay: string | null }>;
 }): boolean {
+  // Tür yalnız ayrıntılı kodla yazılmış olabilir; UYAP karşılaştırması da aynı eşlemeyi okur
+  const types = input.items.map((item) => item.interestType || EXPECTED_LEGACY_MIRROR[item.interestTypeCode as keyof typeof EXPECTED_LEGACY_MIRROR] || item.interestTypeCode);
   const written = input.kind === 'KAMBIYO_CEK' ? [input.filingDay] : input.maturityDays;
   const recorded = input.items.length > 0 ? input.items.map((item) => item.startDay ?? input.filingDay) : [input.filingDay];
   return (
-    input.type !== 'TICARI' || input.items.some((item) => Boolean(item.interestType) && item.interestType !== 'TICARI') ||
+    input.type !== 'TICARI' || types.some((type) => Boolean(type) && type !== 'TICARI') ||
     written.length === 0 || written.some((day) => !day || recorded.some((other) => other !== day))
   );
 }
@@ -44,5 +47,9 @@ export function kambiyoInterestTextConflicts(input: {
 ///  - TemplateEngineService.getCaseData() (dosyadan üretilen çek / senet takip talebinin metin biçimi, faiz isteniyorsa)
 /// </remarks>
 export function assertKambiyoInterestText(input: Parameters<typeof kambiyoInterestTextConflicts>[0]): void {
-  if (kambiyoInterestTextConflicts(input)) throw new BadRequestException({ code: KAMBIYO_INTEREST_CONFLICT_CODE, message: KAMBIYO_INTEREST_CONFLICT_MESSAGE });
+  if (kambiyoInterestTextConflicts(input)) throw kambiyoInterestConflictError();
+}
+
+export function kambiyoInterestConflictError(): BadRequestException {
+  return new BadRequestException({ code: KAMBIYO_INTEREST_CONFLICT_CODE, message: KAMBIYO_INTEREST_CONFLICT_MESSAGE });
 }

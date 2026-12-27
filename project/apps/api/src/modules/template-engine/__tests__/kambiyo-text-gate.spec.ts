@@ -10,12 +10,15 @@ describe('çek / senet takip talebinin sabit cümlesi', () => {
   it('kayıt cümleyle aynı türü ve başlangıcı söylüyorsa çelişki yoktur', () => {
     expect(kambiyoInterestTextConflicts(senet)).toBe(false);
     expect(kambiyoInterestTextConflicts(cek)).toBe(false);
+    expect(kambiyoInterestTextConflicts({ ...cek, items: [{ interestType: null, interestTypeCode: 'COMMERCIAL_AVANS_3095_2_2', startDay: null }] })).toBe(false);
     expect(kambiyoInterestTextConflicts({ ...cek, items: [] })).toBe(false);
   });
 
   it.each([
     ['dosyanın faiz türü ticari değil', { ...senet, type: 'YASAL' }],
     ['kalemin faiz türü ticari değil', { ...cek, items: [{ interestType: 'AVANS', startDay: null }] }],
+    ['kalemin faizi yalnız ayrıntılı kodla yazılı ve ticari değil', { ...cek, items: [{ interestType: null, interestTypeCode: 'LEGAL_3095', startDay: null }] }],
+    ['ayrıntılı kod geç ödeme faizi', { ...cek, items: [{ interestType: null, interestTypeCode: 'TTK_1530', startDay: null }] }],
     ['senette kayıtlı başlangıç vade değil', { ...senet, items: [{ interestType: 'TICARI', startDay: TAKIP }] }],
     ['senette başlangıç yazılmamış (öteki biçimler takip tarihini yazar)', { ...senet, items: [{ interestType: 'TICARI', startDay: null }] }],
     ['senedin vadesi yok', { ...senet, maturityDays: [null] }],

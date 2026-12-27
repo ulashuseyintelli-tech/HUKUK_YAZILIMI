@@ -56,7 +56,7 @@ import {
 import { disputeMessage, TakipUyapDisputeService } from './takip-uyap-dispute.service';
 import { assertInterestCodesVerified, unverifiedInterestCodes } from './interest-code-gate';
 import { mixedInterestPendingError, splitInterestDemand, splitInterestSentenceApproved, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
-import { assertCheckPenaltyRecorded, assertKambiyoInterestText, hasCheckPenaltyItem, withoutFixedCheckPenalty } from './kambiyo-text-gate';
+import { assertCheckPenaltyRecorded, assertKambiyoInterestText, hasCheckPenaltyItem, kambiyoInterestConflictError, withoutFixedCheckPenalty } from './kambiyo-text-gate';
 import { assertAllDuesWritten, unwrittenDueLabels } from './unwritten-dues';
 import { interestDay, takipTalebiItems, type InterestDifference, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
 import { interestAmountsVerified, verifiedInterestRate } from './verified-interest-rate';
@@ -736,7 +736,7 @@ export class TemplateEngineService {
     if (printsKambiyoText && interestDemanded && (selection.kind === 'KAMBIYO_CEK' || selection.kind === 'KAMBIYO_SENET')) {
       assertKambiyoInterestText({
         kind: selection.kind, type: interestInfo.type, filingDay: interestDay(caseRecord.startDate), maturityDays: instrumentInfos.map((i) => i.dueDate),
-        items: rawClaimItems.filter((_item: any, index: number) => itemDemandsInterest(demandItems[index])).map((item: any) => ({ interestType: item.interestType, startDay: interestDay(item.interestStartDate) })),
+        items: rawClaimItems.filter((_item: any, index: number) => itemDemandsInterest(demandItems[index])).map((item: any) => ({ interestType: item.interestType, interestTypeCode: item.interestTypeCode, startDay: interestDay(item.interestStartDate) })),
       });
     }
     if (printsKambiyoText && selection.kind === 'KAMBIYO_CEK') assertCheckPenaltyRecorded(claimItems);
@@ -1088,6 +1088,8 @@ export class TemplateEngineService {
     const interestInfo = await this.buildInterestInfo(sent.type, sent.type, data.totals.currency, data.filingDate || null);
     if (interestInfo.rate === undefined && printsInterestDemand('takip-talebi', format)) throw interestRateUnverifiedError();
     assertInterestCodesVerified(unverifiedInterestCodes(true, sent.type, [])); // soru 22-A
+    // Çek / senet metni sabit "ticari faizi" yazar; taslakta başka tür seçiliyse metin çıkmaz
+    if (format === 'TEXT' && sent.type !== 'TICARI' && isKambiyoKind(this.resolveSelection(data).kind)) throw kambiyoInterestConflictError();
     return { ...data, interestInfo };
   }
   
