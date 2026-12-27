@@ -1266,6 +1266,11 @@ export class DebtorService {
     // deseniyle birebir — audit yazılamazsa silme de rollback olur; geri-dönüşsüz eylem için
     // atomiklik şart).
     return this.prisma.$transaction(async (tx) => {
+      // Denetimden sonra açılan dosya bağı silmeyle birlikte (basamaklı) kaybolmasın: borçlu satırı kilitlenir, bağ yeniden aranır.
+      await tx.$queryRaw`SELECT "id" FROM "Debtor" WHERE "tenantId" = ${tenantId} AND "id" = ${id} FOR UPDATE`;
+      if (await tx.caseDebtor.count({ where: { debtorId: id } })) {
+        throw new ConflictException('Borçlu bu sırada bir dosyaya bağlandı; silinmedi. Sayfayı yenileyin.');
+      }
       const deleted = await tx.debtor.delete({ where: { id } });
       await this.audit.logInTransaction(tx, {
         tenantId,

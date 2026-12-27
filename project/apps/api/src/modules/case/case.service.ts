@@ -122,8 +122,8 @@ import { WorkScopePermissionService } from "../work-scope-permission/work-scope-
 import { isCaseViewScopeEnabled } from "./case-view-scope";
 import { CaseViewScopeService, embeddedExpenseScope, requireCaseViewScope } from "./case-view-scope.service";
 import { financeVisibleCaseIds, isClientFinanceHidden } from "../work-scope-permission/client-finance-scope";
+import { assertCaseRecordRemovable, assertPermanentDeleteAllowedFor, caseHasFinancialMovement, PERMANENT_DELETE_SCOPE_DENIED } from "./case-permanent-delete";
 import { caseExpenseTotalsHidden } from "../client-settlement/expense-visibility";
-import { CASE_RECEIPT_WHERE } from "../case-balance/case-receipt";
 import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockCaseStatus } from "../case-status/pending-financial-close";
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
 import { loadExpenseTargetStatus, EXPENSE_TARGET_MISSING, EXPENSE_TARGET_REQUIRED } from '../expense-request/expense-target';
@@ -678,6 +678,9 @@ function buildDosyaFaizTuru(interestType: unknown, metadata: unknown): {
       : null,
   };
 }
+
+/** Mali hareketi olan dosyada kalem silmenin yerine geçen yol (soru 68). */
+const DUE_DELETE_INSTEAD = "Kalem yanlışsa düzeltin; istenmeyecekse alacak kalemini iptal edin.";
 
 @Injectable()
 export class CaseService {
@@ -3852,10 +3855,16 @@ export class CaseService {
    * Mevcut 4 finansal sayaç (CBND-4) AYNEN korunur; hata kodu geriye-uyumluluk için değişmedi.
    */
   private async assertNoCaseFootprint(db: Prisma.TransactionClient, tenantId: string, caseId: string, actorUserId: string): Promise<void> {
+    // Soru 68 (B): izin HER ŞEYDEN önce; eksikse ret hareketten bağımsız ve aynıdır (kayıt sayılmaz).
+    const draft = await assertPermanentDeleteAllowedFor(db, tenantId, actorUserId, caseId);
+    // Masraf görünüm kapsamı dar olan kişiye adet ve tür yazılmaz; aynı ret verilir (Y-78).
+    if (!draft && await caseExpenseTotalsHidden(db, this.caseViewScopeService, tenantId, actorUserId, caseId)) {
+      throw new ForbiddenException(PERMANENT_DELETE_SCOPE_DENIED);
+    }
     const [
       collectionCount, offsetCount, payoutCount, manualReversalCount,
       ledgerEntryCount, claimItemCount, dueCount, tebligatCount, expenseRequestCount,
-      taskCount, decisionLogCount, timelineEntryCount, documentCount, receiptCount,
+      taskCount, decisionLogCount, timelineEntryCount, documentCount, hasMovement,
     ] = await Promise.all([
       db.collection.count({ where: { tenantId, caseId } }),
       db.clientOffset.count({ where: { tenantId, OR: [{ payableCaseId: caseId }, { expenseCaseId: caseId }] } }),
@@ -3872,36 +3881,32 @@ export class CaseService {
       db.decisionLog.count({ where: { caseId } }),
       db.icrabotTimelineEntry.count({ where: { caseId } }),
       db.caseDocument.count({ where: { caseId } }),
-      db.caseDocument.count({ where: { caseId, ...CASE_RECEIPT_WHERE } }), // dekont müvekkilin mali belgesidir (soru 8-A, 17-B)
+      // Yukarıdaki sayaçlarda olmayan hareketler: avans defteri, yevmiye, eşleşmiş banka hareketi, ekstre satırı, haciz masrafı ödemesi.
+      caseHasFinancialMovement(db, tenantId, caseId),
     ]);
 
-    // Y-78 + soru 17 (B): ret aynı; dosyanın bütün masraflarını ve müvekkil mali bilgilerini göremeyen kişiye adet yazılmaz.
-    // Göremediği söylenir, bulunduğu söylenmez: satır yalnız izne bağlıdır, gizli kaydın varlığına değil.
-    const hasFootprint = [collectionCount, offsetCount, payoutCount, manualReversalCount, ledgerEntryCount, claimItemCount, dueCount,
-      tebligatCount, expenseRequestCount, taskCount, decisionLogCount, timelineEntryCount, documentCount].some((count) => count > 0);
-    const financeHidden = hasFootprint
-      && await caseExpenseTotalsHidden(this.prisma, this.caseViewScopeService, tenantId, actorUserId, caseId);
     const blockers: string[] = [];
     if (collectionCount > 0) blockers.push(`${collectionCount} tahsilat (Collection)`);
-    if (!financeHidden && offsetCount > 0) blockers.push(`${offsetCount} mahsup (ClientOffset)`);
-    if (!financeHidden && payoutCount > 0) blockers.push(`${payoutCount} müvekkil ödemesi (ClientPayout)`);
-    if (!financeHidden && manualReversalCount > 0) blockers.push(`${manualReversalCount} manuel reversal kaydı (ClientPayoutManualReversal)`);
+    if (offsetCount > 0) blockers.push(`${offsetCount} mahsup (ClientOffset)`);
+    if (payoutCount > 0) blockers.push(`${payoutCount} müvekkil ödemesi (ClientPayout)`);
+    if (manualReversalCount > 0) blockers.push(`${manualReversalCount} manuel reversal kaydı (ClientPayoutManualReversal)`);
     if (ledgerEntryCount > 0) blockers.push(`${ledgerEntryCount} defter kaydı (LedgerEntry)`);
     if (claimItemCount > 0) blockers.push(`${claimItemCount} alacak kalemi (ClaimItem)`);
     if (dueCount > 0) blockers.push(`${dueCount} vade kaydı (Due)`);
     if (tebligatCount > 0) blockers.push(`${tebligatCount} tebligat (Tebligat)`);
-    if (!financeHidden && expenseRequestCount > 0) blockers.push(`${expenseRequestCount} masraf talebi (ExpenseRequest)`);
-    if (financeHidden) blockers.push('müvekkil mali kaydı (görme yetkiniz olmadığı için bulunup bulunmadığı, türü ve adedi gösterilmiyor)');
+    if (expenseRequestCount > 0) blockers.push(`${expenseRequestCount} masraf talebi (ExpenseRequest)`);
     if (taskCount > 0) blockers.push(`${taskCount} görev (Task)`);
     if (decisionLogCount > 0) blockers.push(`${decisionLogCount} karar kaydı (DecisionLog)`);
     if (timelineEntryCount > 0) blockers.push(`${timelineEntryCount} olay kaydı (IcrabotTimelineEntry)`);
-    const shownDocuments = documentCount - (financeHidden ? receiptCount : 0);
-    if (shownDocuments > 0) blockers.push(`${shownDocuments} belge (CaseDocument)`);
+    if (documentCount > 0) blockers.push(`${documentCount} belge (CaseDocument)`);
+    if (hasMovement && !collectionCount && !offsetCount && !payoutCount && !manualReversalCount && !ledgerEntryCount) {
+      blockers.push('mali hareket (avans, ödeme, yevmiye ya da banka eşleşmesi)');
+    }
 
     if (blockers.length > 0) {
       throw new ConflictException({
         code: 'CASE_DELETE_FINANCIAL_ACTIVITY',
-        message: `Dosya silinemez: hukuki/finansal geçmişi var (${blockers.join(', ')}). İz taşıyan dosyalar kalıcı silinemez; kapatma veya arşivleme kullanın.`,
+        message: `Dosya silinemez: hukuki/finansal geçmişi var (${blockers.join(', ')}). İz taşıyan dosyalar kalıcı silinemez; dosyayı kapatın ya da arşivleyin; hatalı mali kaydı geçersiz işaretleyin ya da ters kayıtla düzeltin.`,
       });
     }
   }
@@ -5681,6 +5686,7 @@ export class CaseService {
   private async applyApprovedDueDeleteInTx(tx: Prisma.TransactionClient, req: ApprovedDueChangeRequest): Promise<void> {
     const intent = readCaseDueDeleteIntent(req);
     await this.lockApprovedDueChangeCaseInTx(tx, req.tenantId, intent.caseId);
+    await assertCaseRecordRemovable(tx, { tenantId: req.tenantId, actorUserId: req.approverUserId, caseId: intent.caseId, instead: DUE_DELETE_INSTEAD });
     await tx.$queryRaw`SELECT "id" FROM "Due" WHERE "id" = ${intent.dueId} AND "caseId" = ${intent.caseId} FOR UPDATE`;
     const due = await tx.due.findFirst({ where: { id: intent.dueId, caseId: intent.caseId } });
     if (!due || caseDueStateDigest(due) !== intent.stateDigest) throw new DueChangeStaleException(intent.dueId);
@@ -5801,6 +5807,7 @@ export class CaseService {
         where: { id: dueId, caseId },
       });
       if (!due) throw new NotFoundException("Alacak kalemi bulunamadı");
+      await assertCaseRecordRemovable(tx, { tenantId, actorUserId, caseId, instead: DUE_DELETE_INSTEAD });
 
       const claimItem = await this.findLockedDueSyncClaimItem(tx, tenantId, caseId, dueId);
       if (!claimItem && mapDueTypeToClaimItemType(due.type as DueType) !== null) {

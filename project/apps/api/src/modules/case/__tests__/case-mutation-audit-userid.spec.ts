@@ -9,6 +9,7 @@
  * kodda audit `userId` taşımaz → assertion RED, fix sonrası GREEN.
  */
 
+import { financialMovementCounts } from './no-financial-movement.mock';
 import { CaseService } from '../case.service';
 import { withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
 
@@ -29,6 +30,7 @@ const makeSvc = () => {
 
 // CS2: assertNoCaseFootprint 13 sayaç sorgular — hepsi 0 dönen mock seti (footprint-yok senaryosu).
 const zeroFootprintCounts = () => ({
+  ...financialMovementCounts(),
   collection: { count: jest.fn().mockResolvedValue(0) },
   clientOffset: { count: jest.fn().mockResolvedValue(0) },
   clientPayout: { count: jest.fn().mockResolvedValue(0) },

@@ -180,7 +180,8 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
     { name: "DELETE /cases/:id/staff/:caseStaffId", verb: "delete", path: (t) => `/cases/${t.caseId}/staff/${t.caseStaffId}`, ok: 200, adminOnly: true, nested: true },
     { name: "POST /cases/:id/dues", verb: "post", path: (t) => `/cases/${t.caseId}/dues`, body: () => ({ type: "EXPENSE", amount: 5, dueDate: "2026-02-01" }), ...finance, ok: 202 },
     { name: "PATCH /cases/:id/dues/:dueId", verb: "patch", path: (t) => `/cases/${t.caseId}/dues/${t.dueId}`, body: () => ({ description: "EK09" }), ...finance, ok: 200, nested: true },
-    { name: "DELETE /cases/:id/dues/:dueId", verb: "delete", path: (t) => `/cases/${t.caseId}/dues/${t.dueId}`, ...finance, ok: 202, nested: true },
+    // Dosyada tahsilat var: kalem kalıcı silinmez (owner kararı 27.12.2026, soru 68). Hareketsiz dosyadaki silme talebi: case-permanent-delete.
+    { name: "DELETE /cases/:id/dues/:dueId", verb: "delete", path: (t) => `/cases/${t.caseId}/dues/${t.dueId}`, ...finance, ok: 409, nested: true },
     { name: "POST /cases/:id/collections", verb: "post", path: (t) => `/cases/${t.caseId}/collections`, body: receipt, ...finance },
     { name: "PATCH /cases/:id/collections/:collectionId", verb: "patch", path: (t) => `/cases/${t.caseId}/collections/${t.collectionId}`, body: () => ({ notes: "EK09" }), ok: 200, nested: true },
     { name: "POST /cases/:id/collections/:collectionId/cancel", verb: "post", path: (t) => `/cases/${t.caseId}/collections/${t.confirmedId}/cancel`, body: () => ({ reason: "EK09" }), ok: 201, nested: true },

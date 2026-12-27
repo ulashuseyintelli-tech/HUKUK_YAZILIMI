@@ -268,12 +268,12 @@ dbDescribe('Soru 17 — müvekkil mali kaydının varlığını açan izler (ger
     const remove = async (caseId: string) => { const res = await request(w.server).delete(`/api/cases/${caseId}`).set('Authorization', `Bearer ${w.admin.token}`); return [res.status, res.body.message]; };
     await w.allow(w.admin, w.a);
     const [without, withRecord] = [await remove(plain.caseId), await remove(paid.caseId)];
-    expect(without[0]).toBe(409);
+    expect(without[0]).toBe(403); // soru 68 (B): silme önce bütün müvekkillerin mali iznini ister
     expect(withRecord).toEqual(without);
-    expect(without[1]).toContain('1 belge');
+    expect(without[1]).not.toMatch(/belge|ödemesi/);
     await w.allow(w.admin, w.b);
     expect((await remove(paid.caseId))[1]).toContain('1 müvekkil ödemesi');
-    expect((await remove(plain.caseId))[1]).not.toContain('müvekkil mali kaydı');
+    expect((await remove(plain.caseId))[1]).toContain('1 belge');
   });
 
   it('elle aylık koşu: sayaçlar yalnız izinli müvekkilin satırlarını sayar; daraltıldığı açıkça yazılır', async () => {

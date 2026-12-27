@@ -170,7 +170,7 @@ dbDescribe('Soru 17 / 48 — müvekkil mali görme izni (gerçek AppModule + HTT
     await w.allow(w.admin, w.a);
     const remove = () => request(w.server).delete(`/api/cases/${id}`).set('Authorization', `Bearer ${w.admin.token}`);
     const hidden = await remove();
-    expect([hidden.status, hidden.body.message.includes('1 belge'), hidden.body.message.includes('müvekkil mali kaydı')]).toEqual([409, true, true]);
+    expect([hidden.status, hidden.body.code, hidden.body.message.includes('belge')]).toEqual([403, 'PERMANENT_DELETE_FINANCE_SCOPE_DENIED', false]); // soru 68 (B)
     await w.allow(w.admin, w.b);
     expect((await remove()).body.message).toContain('3 belge');
   });

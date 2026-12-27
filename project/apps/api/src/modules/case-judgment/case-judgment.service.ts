@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { removeCaseRecord } from '../case/case-permanent-delete';
 import { NafakaType } from '@prisma/client';
 
 export interface CreateJudgmentDto {
@@ -118,9 +119,9 @@ export class CaseJudgmentService {
     });
   }
 
-  async remove(tenantId: string, id: string) {
-    await this.findOne(tenantId, id);
-    return this.prisma.caseJudgment.delete({ where: { id } });
+  async remove(tenantId: string, id: string, actorUserId?: string) {
+    const { caseId } = await this.findOne(tenantId, id);
+    return removeCaseRecord(this.prisma, 'caseJudgment', { tenantId, id, caseId, actorUserId });
   }
 
   // Toplam ilam tutari hesapla

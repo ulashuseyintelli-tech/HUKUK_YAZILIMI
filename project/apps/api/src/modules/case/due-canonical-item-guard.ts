@@ -438,7 +438,7 @@ export class DueBoundClaimItemClosedException extends ConflictException {
       message:
         `Bu dosya kalemine bağlı alacak kalemi ${label} durumda; kapalı kalemin bilgisi bu pencereden de alacak kalemi ` +
         `ekranından da değiştirilemez.` +
-        (claimItemStatus === 'CANCELLED' ? ' Kalem iptal edildiği için bu dosya kalemi silinebilir.' : '') +
+        (claimItemStatus === 'CANCELLED' ? ' Kalem iptal edildi; dosyada mali hareket yoksa bu dosya kalemi silinebilir.' : '') +
         ` ${NOTHING_CHANGED}`,
       claimItemId,
       claimItemStatus,

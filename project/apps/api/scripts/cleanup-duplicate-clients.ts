@@ -3,6 +3,15 @@ import { PrismaClient } from '@prisma/client';
 const prisma = new PrismaClient();
 const TENANT_ID = 'cmj4m2jek0000mvu2om5rcjv2';
 
+/** Owner kararı 27.12.2026: mali izi olan müvekkil kalıcı silinmez (silme, masraf talebini basamaklı götürürdü). */
+async function hasFinancialTrace(clientId: string): Promise<boolean> {
+  const counts = await Promise.all([
+    prisma.expenseRequest.count({ where: { clientId } }), prisma.clientOffset.count({ where: { clientId } }), prisma.clientStatement.count({ where: { clientId } }),
+    prisma.balanceLedgerOwner.count({ where: { clientId } }), prisma.accountingJournalLine.count({ where: { clientId } }),
+  ]);
+  return counts.some((count) => count > 0);
+}
+
 async function cleanup() {
   console.log('Duplicate müvekkilleri temizleme başlıyor...\n');
   
@@ -56,7 +65,7 @@ async function cleanup() {
         console.log(`  ✗ Silinecek: ${client.id} | ${client.displayName || client.firstName + ' ' + client.lastName}`);
         
         // İlişkili kayıtları kontrol et
-        if (client.powerOfAttorneys.length > 0 || client.caseClients.length > 0 || client.cases.length > 0) {
+        if (client.powerOfAttorneys.length > 0 || client.caseClients.length > 0 || client.cases.length > 0 || (await hasFinancialTrace(client.id))) {
           console.log(`    ⚠️ İlişkili kayıtlar var, atlanıyor!`);
           continue;
         }

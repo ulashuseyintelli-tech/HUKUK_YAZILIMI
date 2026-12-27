@@ -57,7 +57,7 @@ export class CaseCollateralController {
   @CaseViewScopedByObject("caseCollateral", "id") // K-EK-09: yazım dosya kapsamı ister (dosya kaydın satırından)
   @Delete(':id')
   async remove(@Request() req: any, @Param('id') id: string) {
-    return this.service.remove(req.user.tenantId, id);
+    return this.service.remove(req.user.tenantId, id, req.user.id);
   }
 
   /**
