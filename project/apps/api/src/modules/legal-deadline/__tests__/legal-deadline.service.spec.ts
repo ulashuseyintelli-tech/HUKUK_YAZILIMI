@@ -65,8 +65,8 @@ describe("LegalDeadlineService — hukuki rejim hesaplaması", () => {
     expect(created.calculationRule).toBe("IMMEDIATE_SERVICE_NO_DELAY");
   });
 
-  it("TK 21/1 (bilinen adreste imtina): legalServiceDate = muhtarlikDate, gecikmesiz", async () => {
-    const tebligat = buildTebligat({ tk21Type: "TK_21_1", muhtarlikDate: new Date("2026-01-10T00:00:00Z") });
+  it("TK 21/1 (bilinen adreste imtina): legalServiceDate = kapıya yapıştırma günü, gecikmesiz; muhtara bırakma günü değil (R06g soru 57)", async () => {
+    const tebligat = buildTebligat({ tk21Type: "TK_21_1", muhtarlikDate: new Date("2026-01-09T00:00:00Z"), ilanDate: new Date("2026-01-10T00:00:00Z") });
     const { prisma, tx } = buildPrisma(tebligat);
     const svc = new LegalDeadlineService(prisma);
 

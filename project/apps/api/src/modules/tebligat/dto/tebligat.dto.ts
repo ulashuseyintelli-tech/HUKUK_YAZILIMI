@@ -183,13 +183,20 @@ export class RecordPttResultDto {
   @IsEnum(Tk21Type)
   tk21Type?: Tk21Type;
 
+  /** Evrakın muhtara / kolluğa bırakıldığı gün; tebliğ günü değildir (soru 57). */
   @IsOptional()
   @IsDateString()
   muhtarlikDate?: string;
 
+  /** TK 21/1, 21/2 ve 20'de ihbarnamenin kapıya yapıştırıldığı gün; ilanen tebliğde ilan günü. */
   @IsOptional()
   @IsDateString()
   ilanDate?: string;
+
+  /** Kullanıcının açık işareti: ihbarname, evrakın muhtara bırakıldığı gün kapıya yapıştırıldı (soru 57). */
+  @IsOptional()
+  @IsBoolean()
+  noticeSameDay?: boolean;
 
   // DEBTOR-OF01-HISTORY-P04-A1-R2 STOP-03 çözümü: tk21Type=TK_20 olduğunda ZORUNLU, aksi
   // halde GÖNDERİLEMEZ (bkz. TebligatService.determinePttResultAction fail-closed kontrolü —

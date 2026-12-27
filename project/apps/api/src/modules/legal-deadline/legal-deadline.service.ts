@@ -1,12 +1,17 @@
 import { Injectable, Logger, NotFoundException, BadRequestException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
-import { Tk21Type, TebligatChannel, LegalDeadlineType, ServiceOccurrenceRegimeCode } from "@prisma/client";
+import { Tebligat, Tk21Type, TebligatChannel, LegalDeadlineType, ServiceOccurrenceRegimeCode } from "@prisma/client";
 import {
   resolveLegalServiceDate,
   IncompatibleCompletionModeError,
   UnsupportedServiceRegimeCodeError,
   LegalServiceDateFacts,
 } from "./legal-service-date-rule-core";
+import { addCalendarDays, calendarDay } from "./execution-period";
+import { noticeRecordOf } from "./notice-record";
+
+/** Hukuki tebliğ gününün okunduğu evrak alanları. */
+type NoticeFields = Pick<Tebligat, "tk21Type" | "channel" | "ilanDate" | "deliveredAt"> & Partial<Pick<Tebligat, "metadata">>;
 
 /**
  * MPB-028(a) PR-2 — kanonik hukuki süre hesabı foundation'ı.
@@ -120,7 +125,7 @@ export class LegalDeadlineService {
       );
     }
 
-    const dueDate = addDays(regime.legalServiceDate, input.objectionPeriodDays);
+    const dueDate = addCalendarDays(regime.legalServiceDate, input.objectionPeriodDays);
 
     return this.prisma.$transaction(async (tx) => {
       const existingActive = await tx.legalDeadlineSnapshot.findFirst({
@@ -225,22 +230,17 @@ export class LegalDeadlineService {
    * korunur — `calculateDeadline`/`resolveLegalServiceDateForTebligat` bu metodu hiç
    * değişmemiş gibi çağırmaya devam eder.
    *
-   * TK m.20 için ÖNEMLİ DAVRANIŞ DEĞİŞİKLİĞİ (owner brief P04-B-R2-I02): Tebligat
-   * modelinde `serviceCompletionMode`'u (NOTICE_POSTED vs DELIVERED_TO_AUTHORIZED_PERSON)
-   * karşılayan HİÇBİR güvenilir kolon yok — yalnız ServiceOccurrence'da var. Bağlı
-   * ServiceOccurrence kayıtları arasından seçim yapmak veya `ilanDate ?? muhtarlikDate`
-   * varlığından completion mode'u ÖRTÜLÜ ÇIKARSAMAK owner tarafından açıkça yasaklandı
-   * (ikisi de "tahmin" sayılır). Bu yüzden legacy TK m.20 yolu ARTIK HER ZAMAN fail-closed
-   * olur (eski, her zaman +15 gün ekleyen davranış YANLIŞTI ve kaldırıldı) — çekirdeğin
-   * kendi `IncompatibleCompletionModeError`'ı bunu üretir, biz onu `null`'a çeviririz.
+   * Rejimler birbirine karıştırılmaz ve hiçbir gün ötekinden türetilmez (owner kararı 27.12.2026, soru 57): TK 21/1 ve 21/2'de kapıya
+   * yapıştırma günü, TK 20'de evrakta kayıtlı tamamlanma biçimi ve günü, elektronik tebligatta adrese ulaşma günü (TK 7/a), usulsüz tebliğde
+   * muhatabın beyan ettiği gün (TK 32). Gerekli gün kayıtlı değilse null döner; muhtara bırakma ya da posta sonucu günü onun yerine geçmez.
    */
-  static determineLegalServiceDate(tebligat: {
-    tk21Type: Tk21Type | null;
-    channel: TebligatChannel;
-    muhtarlikDate: Date | null;
-    ilanDate: Date | null;
-    deliveredAt: Date | null;
-  }): LegalServiceDateResult | null {
+  static determineLegalServiceDate(tebligat: NoticeFields): LegalServiceDateResult | null {
+    const { irregular } = noticeRecordOf(tebligat.metadata);
+    if (irregular) {
+      return irregular.declaredDay
+        ? { legalServiceDate: new Date(irregular.declaredDay), calculationRule: "TK_32_DECLARED_DAY", deadlineReasonCode: "TK_32" }
+        : null;
+    }
     const facts = LegalDeadlineService.buildLegalServiceDateFacts(tebligat);
     if (!facts) {
       return null;
@@ -263,26 +263,16 @@ export class LegalDeadlineService {
    * `LegalServiceDateRuleCore`'un ortak `LegalServiceDateFacts` girdisine eşler. Gün
    * hesabının kendisi burada YAPILMAZ — yalnız hangi rejimin geçerli olduğu ve hangi
    * ham tarihin `baseDate` olacağı belirlenir; +15/+7/+5/gecikmesiz kararı çekirdekte.
-   * Durumsuzdur; tebliğ tarihi çelişki uyarısı (debtor/service-date-conflict.ts) aynı eşlemeyi kullanır, ikinci bir kural yazılmaz.
    */
-  static buildLegalServiceDateFacts(tebligat: {
-    tk21Type: Tk21Type | null;
-    channel: TebligatChannel;
-    muhtarlikDate: Date | null;
-    ilanDate: Date | null;
-    deliveredAt: Date | null;
-  }): LegalServiceDateFacts | null {
-    // TK m.20 — muvakkaten başka yere gitme. `ilanDate ?? muhtarlikDate` burada YALNIZ
-    // "en az bir olay tarihi var mı" kontrolüdür (tarih kaynağı eksikse fail-closed) —
-    // hangi tarihin dolu olduğu completion mode'u İMA ETMEZ; serviceCompletionMode Tebligat
-    // modelinde yok, bu yüzden her zaman null geçilir ve çekirdek kendi fail-closed'ını üretir.
+  private static buildLegalServiceDateFacts(tebligat: NoticeFields): LegalServiceDateFacts | null {
+    // TK m.20 — geçici ayrılma: nasıl tamamlandığı evrakta kayıtlı değilse (eski kayıt) gün belirlenmez.
     if (tebligat.tk21Type === Tk21Type.TK_20) {
-      const baseDate = tebligat.ilanDate ?? tebligat.muhtarlikDate;
-      if (!baseDate) return null;
+      const { tk20 } = noticeRecordOf(tebligat.metadata);
+      if (!tk20) return null;
       return {
         serviceRegimeCode: ServiceOccurrenceRegimeCode.TK_20_TEMPORARY_ABSENCE,
-        serviceCompletionMode: null,
-        baseDate,
+        serviceCompletionMode: tk20.mode,
+        baseDate: new Date(tk20.day),
       };
     }
 
@@ -295,12 +285,12 @@ export class LegalDeadlineService {
       };
     }
 
-    // TK 21/1 — bilinen adreste imtina (gecikmesiz).
+    // TK 21/1 — bilinen adres: kapıya yapıştırma günü (gecikmesiz). Muhtara bırakma günü tebliğ günü değildir.
     if (tebligat.tk21Type === Tk21Type.TK_21_1) {
-      if (!tebligat.muhtarlikDate) return null;
+      if (!tebligat.ilanDate) return null;
       return {
         serviceRegimeCode: ServiceOccurrenceRegimeCode.TK_21_1,
-        baseDate: tebligat.muhtarlikDate,
+        baseDate: tebligat.ilanDate,
       };
     }
 
@@ -318,7 +308,7 @@ export class LegalDeadlineService {
       if (!tebligat.deliveredAt) return null;
       return {
         serviceRegimeCode: ServiceOccurrenceRegimeCode.ELECTRONIC,
-        baseDate: tebligat.deliveredAt,
+        baseDate: calendarDay(tebligat.deliveredAt), // saatli an Türkiye gününe iner
       };
     }
 
@@ -326,16 +316,10 @@ export class LegalDeadlineService {
     if (tebligat.deliveredAt) {
       return {
         serviceRegimeCode: ServiceOccurrenceRegimeCode.IMMEDIATE_SERVICE,
-        baseDate: tebligat.deliveredAt,
+        baseDate: calendarDay(tebligat.deliveredAt),
       };
     }
 
     return null;
   }
-}
-
-function addDays(date: Date, days: number): Date {
-  const result = new Date(date);
-  result.setDate(result.getDate() + days);
-  return result;
 }

@@ -1,9 +1,9 @@
 import type { DebtorType, Prisma, Tebligat } from "@prisma/client";
 import { limited } from "@/common/f03-boundary";
 import { foldField } from "@/common/address-hash.util";
-import type { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
 import { addressFullText } from "./address-edit";
-import { debtorLinkOf, isThirdPartyNotice, TO_DEBTOR_TYPES } from "./tebligat-debtor-link";
+import { NOT_CALCULATED, NOT_STOPPED } from "./service-term";
+import { debtorLinkOf, isThirdPartyNotice } from "./tebligat-debtor-link";
 
 /** Muhtara bırakıldı, ancak tebliğ rejimi ve tarihi yazılmadı: insan incelemesi bekler (TebligatService.recordPttResult). */
 export const AWAITING_TK21_2_REVIEW = {
@@ -105,42 +105,28 @@ export async function separateReviewOf(
   return found ? { ...SEPARATE_REVIEW[found]!, mixed: types.some((type) => type !== found) } : null;
 }
 
-const showDate = (date: Date) => date.toLocaleDateString("tr-TR", { day: "2-digit", month: "short", year: "numeric" });
-
 export interface Tk212Review {
-  /** Tebliğ TK 21/2'ye göre yapılmış sayılırsa sürenin olası son günü; hesaplanamıyorsa null. Kesin süre değildir. */
-  possibleLastDay: string | null;
   text: string;
 }
 
 type ReviewedTebligat = Pick<Tebligat, "caseId" | "tebligatType" | "addressText"> &
-  Partial<Pick<Tebligat, "caseDebtorId" | "addressId" | "addressType" | "ilanDate" | "muhtarlikDate" | "pttResultDate">>;
+  Partial<Pick<Tebligat, "caseDebtorId" | "addressId" | "addressType" | "ilanDate">>;
 
 /**
- * İnceleme bekleyen muhtar sonucunun olası son günü ve açıklaması (R06b S21 K7). Okuma anında hesaplanır, hiçbir yere kesin süre olarak
- * yazılmaz. Gün sayısı mevcut takip türü kuralından gelir ve yalnız muhatabı borçlu olan evrakta kullanılır.
- * İhbar tarihi yoksa kayıtlı en erken tarihten sayılır ve bu söylenir.
+ * İnceleme bekleyen muhtar sonucunun açıklaması (R06b S21 K7). Süresi bilinmediği için olası bir son gün de verilmez (owner kararı
+ * 27.12.2026, soru 27): "hesaplanamadı", nedeni ve ne yapılacağı söylenir.
  */
-export async function describeTk212Review(
-  db: Db, periods: Pick<LegalPeriodCalculationService, "possibleLastDay"> | undefined, tenantId: string, tebligat: ReviewedTebligat,
-): Promise<Tk212Review> {
-  const known = [tebligat.muhtarlikDate, tebligat.pttResultDate].filter((date): date is Date => !!date).sort((a, b) => a.getTime() - b.getTime());
-  const from = tebligat.ilanDate ?? known[0];
-  const lastDay =
-    from && periods && !limited && TO_DEBTOR_TYPES.includes(tebligat.tebligatType) ? await periods.possibleLastDay(tenantId, tebligat.caseId, from) : null;
-  const deadline = lastDay
-    ? `Olası son gün: ${showDate(lastDay)}${tebligat.ilanDate ? "" : ` (${tebligat.addressType === "BILINEN" ? "" : "ihbar tarihi eksik; "}kayıtlı en erken tarihten hesaplandı)`}.`
-    : "Olası süre hesaplanamadı; hemen inceleyin.";
+export async function describeTk212Review(db: Db, tenantId: string, tebligat: ReviewedTebligat): Promise<Tk212Review> {
   const [reason, next] = await reviewReason(db, tenantId, tebligat);
-  return { possibleLastDay: lastDay?.toISOString() ?? null, text: `${deadline} ${reason} İnceleme beklemek süreyi durdurmaz.${next && ` ${next}`}` };
+  return { text: `${NOT_CALCULATED} ${reason} ${NOT_STOPPED}${next && ` ${next}`}` };
 }
 
 async function reviewReason(db: Db, tenantId: string, tebligat: ReviewedTebligat): Promise<[string, string]> {
   if (limited) return ["TK 21/2 incelemesi bekliyor.", ""]; // kısıtlı profil adres kararını okuyamaz
   const separate = await separateReviewOf(db, tenantId, tebligat);
   if (separate && !separate.mixed) return [`${separate.of[0].toLocaleUpperCase("tr")}${separate.of.slice(1)} tebligatı ayrı inceleme gerektirir.`, "Sonucu görevli avukat incelesin."];
-  if (tebligat.addressType === "BILINEN" && !tebligat.muhtarlikDate) {
-    return ["Muhtarlığa bırakılma tarihi girilmemiş.", "Posta sonucunu muhtarlığa bırakılma tarihiyle yeniden girin."]; // TK 21/1 (soru 27/a)
+  if (tebligat.addressType === "BILINEN" && !tebligat.ilanDate) {
+    return ["İhbarnamenin kapıya yapıştırıldığı gün girilmemiş.", "Mazbatadaki yapıştırma gününü yazıp posta sonucunu yeniden girin."]; // TK 21/1 (soru 57)
   }
   if (!tebligat.caseDebtorId && isThirdPartyNotice(tebligat.tebligatType)) {
     return ["Evrakın muhatabı dosya borçlusu değil; adresi için TK 21/2 kararı kayıtlı değildir.", "Sonucu görevli avukat incelesin."];
@@ -155,7 +141,7 @@ async function reviewReason(db: Db, tenantId: string, tebligat: ReviewedTebligat
     case "APPLICABLE":
       return tebligat.ilanDate
         ? ["TK 21/2 uygulanabilir kararı kayıtlı.", "Posta sonucunu yeniden girin."]
-        : ["TK 21/2 uygulanabilir kararı kayıtlı, ancak ihbar tarihi girilmemiş.", "Posta sonucunu ihbar tarihiyle yeniden girin."];
+        : ["TK 21/2 uygulanabilir kararı kayıtlı, ancak ihbarnamenin kapıya yapıştırıldığı gün girilmemiş.", "Mazbatadaki yapıştırma gününü yazıp posta sonucunu yeniden girin."];
   }
   const previous = await previousDecisionOf(db, tenantId, link.debtorId, tebligat.addressText);
   return [

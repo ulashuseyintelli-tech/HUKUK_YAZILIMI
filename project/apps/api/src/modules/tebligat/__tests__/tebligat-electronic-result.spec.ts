@@ -79,7 +79,7 @@ describe("TebligatService.recordPttResult passive guard scope", () => {
     await svc.recordPttResult(
       "t1",
       "tb-ptt-1",
-      { pttResult: TebligatPttResult.TESLIM_EDILDI } as any,
+      { pttResult: TebligatPttResult.TESLIM_EDILDI, pttResultDate: "2026-07-20" } as any,
       "user-1"
     );
 
@@ -100,6 +100,7 @@ describe("TebligatService.recordElectronicResult", () => {
       },
       $transaction: jest.fn().mockImplementation(async (cb: any) => cb(prisma)),
       $queryRaw: jest.fn().mockResolvedValue([{ tk21Type: null }]), // tebligat satır kilidi
+      task: { findFirst: jest.fn().mockResolvedValue({ id: "gorev", status: "PENDING" }), update: jest.fn() }, // süre hesaplanamadı görevi
     };
     const debtorService: any = {
       syncServiceStatusInTx: jest.fn().mockResolvedValue({ debtorId: "d1", addressId: "a1", newStatus: "DELIVERED", channel: "UETS", returnReason: null }),

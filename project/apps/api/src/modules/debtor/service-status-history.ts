@@ -2,10 +2,17 @@ import type { Prisma, ServiceHistory, ServiceStatus } from "@prisma/client";
 
 /** Tebligat sonucunun yazdığı ServiceHistory satırının notu. */
 export const TEBLIGAT_SYNC_NOTE = "Tebligat sonucu senkronu (D5-b-1)";
-const WITHDRAWAL_TEXT = " kaydı geri alındı: muhtar sonucunun yazdığı tebliğ durumu artık geçerli değil";
-/** Aynı tebligata sonradan girilen sonucun, önceki muhtar kaydını (TK 21/1, 21/2, TK 20) geri aldığını yazan satırın notu. */
-export const withdrawalNote = (regime = "TK 21/2") => `${regime}${WITHDRAWAL_TEXT}`;
-const isWithdrawalNote = (note: string | null) => !!note?.startsWith("TK ") && note.endsWith(WITHDRAWAL_TEXT);
+const WITHDRAWN = " kaydı geri alındı: ";
+const NO_LONGER = " sonucunun yazdığı tebliğ durumu artık geçerli değil";
+/** Aynı tebligata sonradan girilen sonucun, önceki muhtar (TK 21/1, 21/2, TK 20) ya da teslim kaydını geri aldığını yazan satırın notu. */
+export const withdrawalNote = (regime = "TK 21/2") => `${regime}${WITHDRAWN}${regime.startsWith("TK ") ? "muhtar" : "teslim"}${NO_LONGER}`;
+const isWithdrawalNote = (note: string | null) => !!note?.includes(WITHDRAWN) && note.endsWith(NO_LONGER);
+const isSyncNote = (note: string | null) => !!note?.startsWith(TEBLIGAT_SYNC_NOTE);
+/** Tarih düzeltmesinin yazdığı satırın notu (soru 71). */
+export const correctionNote = (text: string) => `${TEBLIGAT_SYNC_NOTE} - ${text}`;
+/** Karta dokunmayan tarih düzeltmesinin olgu kaydı; tebliğ geçmişinde satırı yoktur. */
+export const CARD_KEPT = "DATE_CORRECTED_CARD_KEPT";
+export const CARD_FOLLOWED = "DATE_CORRECTED";
 
 /** Borçluya tebliğ tarihi yazan durumlar. */
 export const DELIVERY_STATUSES: readonly string[] = ["DELIVERED", "MUHTAR", "ANNOUNCEMENT"];
@@ -39,7 +46,7 @@ export type ServiceStatusRow = ServiceHistory & { tebligatId?: string; inForce: 
 export type ServiceState = { status: ServiceStatus; deliveredAt: Date | null; statusRow?: ServiceStatusRow; dateRow?: ServiceStatusRow };
 
 /** Satırın hangi kayda ait olduğu belli mi: elle yazılmıştır ya da tebligatı bulunmuştur. Olgu kaydı olmayan tebligat satırı belirsizdir. */
-export const isSourceKnown = (row: ServiceStatusRow | undefined): boolean => !!row && (row.note !== TEBLIGAT_SYNC_NOTE || !!row.tebligatId);
+export const isSourceKnown = (row: ServiceStatusRow | undefined): boolean => !!row && (!isSyncNote(row.note) || !!row.tebligatId);
 
 /**
  * Dosya borçlularının tebliğ geçmişi, eskiden yeniye. Bir tebligatın yalnız son sonucu geçerlidir: sonradan yeniden girilen ya da TK 21/2
@@ -61,9 +68,10 @@ export async function loadServiceStatusHistory(db: Db, tenantId: string, caseDeb
     orderBy: { recordedAt: "desc" },
   });
 
-  const unmatched = rows.filter((row) => row.note === TEBLIGAT_SYNC_NOTE && row.channel === "NORMAL");
+  const unmatched = rows.filter((row) => isSyncNote(row.note) && row.channel === "NORMAL");
   const seen = new Set<string>();
-  for (const { sourceTebligatId, sourceCode, serviceRegimeCode, caseDebtorId, recordedAt } of occurrences) {
+  for (const { sourceTebligatId, sourceCode, serviceRegimeCode, caseDebtorId, recordedAt, correctionReasonCode } of occurrences) {
+    if (correctionReasonCode === CARD_KEPT) continue; // karta yazılmadı, satırı yok; önceki satır geçerliliğini korur
     const isLatest = !seen.has(sourceTebligatId);
     seen.add(sourceTebligatId);
     if (sourceCode === "MUHTARLIGA_BIRAKILDI" && !serviceRegimeCode) continue; // incelemeye düştü, durum yazmadı
@@ -85,7 +93,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const deliveryDateOf = ({ toStatus, note, actionDate, createdAt }: ServiceStatusRow): Date | undefined => {
   if (!DELIVERY_STATUSES.includes(toStatus)) return undefined;
   const entryMoment = actionDate.getTime() % DAY_MS !== 0 && Math.abs(createdAt.getTime() - actionDate.getTime()) < 60_000;
-  return note !== TEBLIGAT_SYNC_NOTE && entryMoment ? undefined : actionDate;
+  return !isSyncNote(note) && entryMoment ? undefined : actionDate;
 };
 
 /** Tek dosya borçlusunun verilen satırlara göre durumu. Satırı yazılmamış durum değişikliği sonraki satırın `fromStatus` alanından okunur. */
@@ -106,7 +114,7 @@ export function serviceStateFrom(rows: ServiceStatusRow[], applies: (row: Servic
 
 /** Adres denemelerinden geçerli olanlar; geri alma satırı deneme değildir. Geçmiş yalnız tebligat sonucunun yazdığı satır varsa okunur. */
 export async function attemptsInForce<T extends Pick<ServiceHistory, "id" | "caseDebtorId" | "note">>(db: Db, tenantId: string, rows: T[]): Promise<T[]> {
-  const caseDebtorIds = new Set(rows.filter((row) => row.note === TEBLIGAT_SYNC_NOTE || isWithdrawalNote(row.note)).map((row) => row.caseDebtorId));
+  const caseDebtorIds = new Set(rows.filter((row) => isSyncNote(row.note) || isWithdrawalNote(row.note)).map((row) => row.caseDebtorId));
   if (!caseDebtorIds.size) return rows;
   const history = await loadServiceStatusHistory(db, tenantId, [...caseDebtorIds]);
   const outdated = new Set(history.filter((row) => !row.inForce).map((row) => row.id));

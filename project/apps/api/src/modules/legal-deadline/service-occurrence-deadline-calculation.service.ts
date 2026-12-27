@@ -81,100 +81,117 @@ export class ServiceOccurrenceDeadlineCalculationService {
       throw new OccurrenceTenantMismatchError();
     }
 
-    const lockKey = serviceOccurrenceDeadlineCalculationLockKey(
-      command.tenantId,
-      preRead.sourceTebligatId,
+    return this.withRetryableTransaction((tx) => this.calculateInTransaction(tx, command, preRead.sourceTebligatId));
+  }
+
+  /** Tebligatın geçerli süresini geçersiz kılar: sonuç geri alındı ya da yeni gün süre başlatmıyor. Çağıranın işlemi içinde çalışır. */
+  async supersedeInTransaction(tx: Prisma.TransactionClient, tenantId: string, sourceTebligatId: string): Promise<void> {
+    await this.lock(tx, tenantId, sourceTebligatId);
+    await tx.legalDeadlineSnapshot.updateMany({ where: { tenantId, sourceTebligatId, status: "ACTIVE" }, data: { status: "SUPERSEDED" } });
+  }
+
+  private async lock(tx: Prisma.TransactionClient, tenantId: string, sourceTebligatId: string): Promise<void> {
+    const lockKey = serviceOccurrenceDeadlineCalculationLockKey(tenantId, sourceTebligatId);
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+  }
+
+  /** `calculateForOccurrence` ile aynı hesap, çağıranın işlemi içinde: tarih düzeltmesi evrakı ve süresini birlikte yazar (soru 71). */
+  async calculateInTransaction(tx: Prisma.TransactionClient, command: CalculateForOccurrenceCommand, sourceTebligatId: string): Promise<LegalDeadlineSnapshot> {
+    this.assertValidObjectionPeriodDays(command.objectionPeriodDays);
+    await this.lock(tx, command.tenantId, sourceTebligatId);
+
+    // Authoritative re-read UNDER the lock (owner brief §10 step 3-4).
+    const occurrence = await (tx as any).serviceOccurrence.findFirst({
+      where: { id: command.serviceOccurrenceId },
+    });
+    if (!occurrence) {
+      throw new OccurrenceNotFoundError();
+    }
+    if (occurrence.tenantId !== command.tenantId) {
+      throw new OccurrenceTenantMismatchError();
+    }
+    if (occurrence.status === "SUPERSEDED") {
+      throw new OccurrenceSupersededError();
+    }
+    // Olay kuyruğu sonradan girilen sonucun arkasında kalmış olabilir: eski sonuç, geri alınmış süreyi yeniden canlandırmaz.
+    const newer = await (tx as any).serviceOccurrence.findFirst({
+      where: { tenantId: command.tenantId, sourceTebligatId: occurrence.sourceTebligatId, recordedAt: { gt: occurrence.recordedAt } },
+      select: { id: true },
+    });
+    if (newer) throw new OccurrenceSupersededError();
+
+    const regime = determineOccurrenceLegalServiceDate({
+      sourceCode: occurrence.sourceCode,
+      serviceRegimeCode: occurrence.serviceRegimeCode,
+      serviceCompletionMode: occurrence.serviceCompletionMode,
+      substituteRecipientBasis: occurrence.substituteRecipientBasis,
+      addressTypeAtOccurrence: occurrence.addressTypeAtOccurrence,
+      occurredOn: occurrence.occurredOn,
+    });
+    const dueDate = executionPeriod(calendarDay(regime.legalServiceDate), command.objectionPeriodDays).lastDay;
+
+    // Existing ACTIVE snapshot check — Tebligat-scoped (owner brief §8/§12; same scope
+    // LegalDeadlineService.calculateDeadline already uses for its own existingActive lookup).
+    const existingActive = await tx.legalDeadlineSnapshot.findFirst({
+      where: {
+        tenantId: command.tenantId,
+        sourceTebligatId: occurrence.sourceTebligatId,
+        status: "ACTIVE",
+      },
+    });
+
+    if (existingActive) {
+      const sameOccurrenceAndVersion =
+        existingActive.sourceServiceOccurrenceId === command.serviceOccurrenceId &&
+        existingActive.calculationVersion === CALCULATION_VERSION;
+
+      if (sameOccurrenceAndVersion) {
+        const sameOutput =
+          existingActive.legalServiceDate.getTime() === regime.legalServiceDate.getTime() &&
+          existingActive.dueDate.getTime() === dueDate.getTime() &&
+          existingActive.deadlineReasonCode === regime.deadlineReasonCode;
+
+        if (sameOutput) {
+          // Idempotent no-op — aynı occurrence + aynı version + aynı çıktı.
+          return existingActive;
+        }
+        // Aynı occurrence + aynı version, FARKLI çıktı — deterministik bir fonksiyon için bu
+        // asla olmamalı; sessizce üzerine yazmak yerine fail-closed.
+        throw new SnapshotIdempotencyConflictError();
+      }
+      // else: farklı occurrence VEYA farklı version → meşru yeni hesaplama, supersede + create.
+    }
+
+    if (existingActive) {
+      await tx.legalDeadlineSnapshot.update({
+        where: { id: existingActive.id },
+        data: { status: "SUPERSEDED" },
+      });
+    }
+
+    const created = await tx.legalDeadlineSnapshot.create({
+      data: {
+        tenantId: command.tenantId,
+        caseId: occurrence.caseId,
+        caseDebtorId: occurrence.caseDebtorId,
+        sourceTebligatId: occurrence.sourceTebligatId,
+        sourceServiceOccurrenceId: occurrence.id,
+        deadlineType: LegalDeadlineType.OBJECTION_PERIOD,
+        legalServiceDate: regime.legalServiceDate,
+        dueDate,
+        calculationRule: regime.calculationRule,
+        calculationVersion: CALCULATION_VERSION,
+        deadlineReasonCode: regime.deadlineReasonCode,
+        supersedesSnapshotId: existingActive?.id ?? null,
+        status: "ACTIVE",
+      },
+    });
+
+    this.logger.log(
+      `Occurrence-driven LegalDeadlineSnapshot oluşturuldu: occurrence=${occurrence.id}, reasonCode=${regime.deadlineReasonCode}`,
     );
 
-    return this.withRetryableTransaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
-
-      // Authoritative re-read UNDER the lock (owner brief §10 step 3-4).
-      const occurrence = await (tx as any).serviceOccurrence.findFirst({
-        where: { id: command.serviceOccurrenceId },
-      });
-      if (!occurrence) {
-        throw new OccurrenceNotFoundError();
-      }
-      if (occurrence.tenantId !== command.tenantId) {
-        throw new OccurrenceTenantMismatchError();
-      }
-      if (occurrence.status === "SUPERSEDED") {
-        throw new OccurrenceSupersededError();
-      }
-
-      const regime = determineOccurrenceLegalServiceDate({
-        serviceRegimeCode: occurrence.serviceRegimeCode,
-        serviceCompletionMode: occurrence.serviceCompletionMode,
-        substituteRecipientBasis: occurrence.substituteRecipientBasis,
-        addressTypeAtOccurrence: occurrence.addressTypeAtOccurrence,
-        occurredOn: occurrence.occurredOn,
-      });
-      const dueDate = executionPeriod(calendarDay(regime.legalServiceDate), command.objectionPeriodDays).lastDay;
-
-      // Existing ACTIVE snapshot check — Tebligat-scoped (owner brief §8/§12; same scope
-      // LegalDeadlineService.calculateDeadline already uses for its own existingActive lookup).
-      const existingActive = await tx.legalDeadlineSnapshot.findFirst({
-        where: {
-          tenantId: command.tenantId,
-          sourceTebligatId: occurrence.sourceTebligatId,
-          status: "ACTIVE",
-        },
-      });
-
-      if (existingActive) {
-        const sameOccurrenceAndVersion =
-          existingActive.sourceServiceOccurrenceId === command.serviceOccurrenceId &&
-          existingActive.calculationVersion === CALCULATION_VERSION;
-
-        if (sameOccurrenceAndVersion) {
-          const sameOutput =
-            existingActive.legalServiceDate.getTime() === regime.legalServiceDate.getTime() &&
-            existingActive.dueDate.getTime() === dueDate.getTime() &&
-            existingActive.deadlineReasonCode === regime.deadlineReasonCode;
-
-          if (sameOutput) {
-            // Idempotent no-op — aynı occurrence + aynı version + aynı çıktı.
-            return existingActive;
-          }
-          // Aynı occurrence + aynı version, FARKLI çıktı — deterministik bir fonksiyon için bu
-          // asla olmamalı; sessizce üzerine yazmak yerine fail-closed.
-          throw new SnapshotIdempotencyConflictError();
-        }
-        // else: farklı occurrence VEYA farklı version → meşru yeni hesaplama, supersede + create.
-      }
-
-      if (existingActive) {
-        await tx.legalDeadlineSnapshot.update({
-          where: { id: existingActive.id },
-          data: { status: "SUPERSEDED" },
-        });
-      }
-
-      const created = await tx.legalDeadlineSnapshot.create({
-        data: {
-          tenantId: command.tenantId,
-          caseId: occurrence.caseId,
-          caseDebtorId: occurrence.caseDebtorId,
-          sourceTebligatId: occurrence.sourceTebligatId,
-          sourceServiceOccurrenceId: occurrence.id,
-          deadlineType: LegalDeadlineType.OBJECTION_PERIOD,
-          legalServiceDate: regime.legalServiceDate,
-          dueDate,
-          calculationRule: regime.calculationRule,
-          calculationVersion: CALCULATION_VERSION,
-          deadlineReasonCode: regime.deadlineReasonCode,
-          supersedesSnapshotId: existingActive?.id ?? null,
-          status: "ACTIVE",
-        },
-      });
-
-      this.logger.log(
-        `Occurrence-driven LegalDeadlineSnapshot oluşturuldu: occurrence=${occurrence.id}, reasonCode=${regime.deadlineReasonCode}`,
-      );
-
-      return created;
-    });
+    return created;
   }
 
   private assertValidObjectionPeriodDays(objectionPeriodDays: number): void {

@@ -17,6 +17,10 @@ import { addressVerificationFields } from "../debtor/address-verification-basis"
 import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit, justifyForeignAddress } from "../debtor/foreign-address-selection";
 import { DELIVERY_STATUSES } from "../debtor/service-status-history";
 import { AWAITING_TK21_2_REVIEW, awaitsTk212Review, describeTk212Review, separateReviewOf, tk212DecisionOf } from "../debtor/tk212-review";
+import { isServed, legalServiceDayOf, NOT_CALCULATED, NOT_STOPPED, type Notice, noticeTerm, type ServiceTerm } from "../debtor/service-term";
+import { addCalendarDays, calendarDay, showDay } from "../legal-deadline/execution-period";
+import { type NoticeRecord, noticeRecordOf, withNoticeRecord } from "../legal-deadline/notice-record";
+import { ServiceOccurrenceDeadlineCalculationService } from "../legal-deadline/service-occurrence-deadline-calculation.service";
 import { serviceDateConflicts, type ServiceDateConflict } from "../debtor/service-date-conflict";
 import { CHOOSE_DEBTOR, debtorLinkOf, isThirdPartyNotice, TO_DEBTOR_TYPES } from "../debtor/tebligat-debtor-link";
 import { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
@@ -82,16 +86,35 @@ export const ELECTRONIC_DELIVERY_TO_TEBLIGAT_STATUS: Record<string, TebligatStat
 };
 
 const RESULT_ENTERED = "Posta sonucu girilmiş tebligatın durumu ve teslim tarihi buradan değiştirilemez. Düzeltmek için posta sonucunu yeniden girin.";
+const RESULT_ONLY = "Tebliğ sonucu ve günü buradan yazılmaz. Evrakın posta sonucunu, elektronik ya da ilanen tebliğde tebliğ gününü girin.";
+const RESULT_STATUSES: readonly string[] = ["TESLIM_EDILDI", "MUHTARLIGA_BIRAKILDI", "TEBLIG_EDILMIS_SAYILDI", "IADE_GELDI"];
+const OWN_DAY_CHANNELS: readonly string[] = ["UETS", "KEP", "ILANEN"];
+
+const isoDay = (day: Date | null | undefined) => (day ? calendarDay(day).toISOString().slice(0, 10) : null);
+
+/** Girilen gün (Türkiye takvimi); boşsa undefined. İleri bir gün kabul edilmez. */
+function enteredDay(label: string, value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  const instant = new Date(value);
+  if (Number.isNaN(instant.getTime())) throw new BadRequestException(`${label} geçerli bir tarih değil.`);
+  const day = calendarDay(instant);
+  if (day > calendarDay(new Date())) throw new BadRequestException(`${label} ileri bir gün olamaz; mazbatadaki günü yazın.`);
+  return isoDay(day)!;
+}
+
+/** Evrakın düzeltme geçmişine yazılan günleri. */
+const recordedDays = (row: Notice & Pick<Tebligat, "pttResult" | "pttResultDate" | "muhtarlikDate">): Record<string, string | null> => ({
+  sonuc: row.pttResult,
+  teblig: isoDay(legalServiceDayOf(row)),
+  muhtar: isoDay(row.muhtarlikDate),
+  yapistirma: isoDay(row.ilanDate),
+  teslim: isoDay(row.deliveredAt),
+  postaSonucu: isoDay(row.pttResultDate),
+});
 
 @Injectable()
 export class TebligatService {
   private readonly logger = new Logger(TebligatService.name);
-
-  // TK m.20 (muvakkaten başka yere gitme) için kapıya yapıştırma + bekleme süresi (gün).
-  // MPB-028(a) PR-2 blocker resolution: yalnız operatörün açıkça tk21Type=TK_20 seçtiği
-  // dalda kullanılır (determinePttResultAction) — TK 21/1 ve 21/2 gecikmesizdir, bu sabiti
-  // KULLANMAZ.
-  private readonly TK_20_DAYS = 15;
 
   constructor(
     private prisma: PrismaService,
@@ -101,7 +124,8 @@ export class TebligatService {
     private serviceOccurrenceService: ServiceOccurrenceService, // DEBTOR-OF01-HISTORY-P03
     private domainEventIngestService: DomainEventIngestService, // DEBTOR-OF01-HISTORY-P03
     @Optional() private readonly audit?: AuditService, // yoksa borçluya ait sayılmayan adrese tebligat yazılamaz (R06b S21 K6)
-    @Optional() private readonly legalPeriods?: LegalPeriodCalculationService, // yoksa olası süre "hesaplanamadı" diye söylenir (R06b S21 K7)
+    @Optional() private readonly legalPeriods?: LegalPeriodCalculationService, // yoksa süre "hesaplanamadı" diye söylenir (R06b S21 K7)
+    @Optional() private readonly deadlines?: ServiceOccurrenceDeadlineCalculationService, // kayıtlı süreyi sonuçla aynı işlemde geçersiz kılar / yeniler (soru 71)
   ) {}
 
   /// <remarks>
@@ -158,7 +182,8 @@ export class TebligatService {
   /**
    * Liste satırına `tk21_2ReviewRequired` ekler: posta sonucu "TK 21/2 uygulanamaz" kararıyla çelişiyor, ekran sonucu yeniden girdirir.
    * İki hâl: rejim karar yüzünden hiç yazılmadı, ya da rejim yazıldıktan sonra bu karar verildi. İkincisi kararı okur; kısıtlı profil
-   * kararı okuyamaz ve posta sonucu da yazamaz, orada yalnız birincisi işaretlenir. İşaretli satır olası son günü ve nedeni de taşır.
+   * kararı okuyamaz ve posta sonucu da yazamaz, orada yalnız birincisi işaretlenir. İşaretli satır inceleme nedenini, öteki satır tebliğ
+   * gününü ve süresini (`serviceTerm`) taşır; günü düzeltilmiş evrakta eski ve yeni değerler `serviceDateCorrections` içindedir.
    */
   private async withTk212Review<T extends object>(tenantId: string, rows: T[]) {
     return Promise.all(rows.map(async (row) => {
@@ -166,7 +191,13 @@ export class TebligatService {
       const awaiting = awaitsTk212Review(tebligat);
       const contradicted = !limited && tebligat.status === "MUHTARLIGA_BIRAKILDI" && tebligat.tk21Type === "TK_21_2";
       const required = awaiting || (contradicted && (await tk212DecisionOf(this.prisma, tenantId, tebligat)) === "NOT_APPLICABLE");
-      return { ...row, tk21_2ReviewRequired: required, tk21_2Review: required ? await describeTk212Review(this.prisma, this.legalPeriods, tenantId, tebligat) : undefined };
+      return {
+        ...row,
+        tk21_2ReviewRequired: required,
+        tk21_2Review: required ? await describeTk212Review(this.prisma, tenantId, tebligat) : undefined,
+        serviceTerm: required ? undefined : (await noticeTerm(this.legalPeriods, tenantId, tebligat)) ?? undefined,
+        serviceDateCorrections: noticeRecordOf(tebligat.metadata).corrections,
+      };
     }));
   }
 
@@ -477,13 +508,13 @@ export class TebligatService {
     const hasResult = !!(tebligat.pttResult || tebligat.deliveredAt || tebligat.tk21Type);
     const changesResult = (!!dto.status && dto.status !== tebligat.status) || (!!deliveredAt && deliveredAt.getTime() !== tebligat.deliveredAt?.getTime());
     if (hasResult && changesResult) throw new ConflictException(RESULT_ENTERED);
+    if (deliveredAt || (dto.status !== tebligat.status && RESULT_STATUSES.includes(dto.status ?? ""))) throw new ConflictException(RESULT_ONLY);
 
     return this.updateIfStill(
       { id, ...(changesResult && { pttResult: null, deliveredAt: null, tk21Type: null }) },
       {
         status: changesResult ? dto.status : undefined,
         sentAt: dto.sentAt ? new Date(dto.sentAt) : undefined,
-        deliveredAt: changesResult ? deliveredAt : undefined,
         notes: dto.notes,
         barcodeNo: dto.barcodeNo,
       },
@@ -527,8 +558,12 @@ export class TebligatService {
   /**
    * PTT sonucunu kaydet ve sonraki adımı belirle
    */
-  async recordPttResult(tenantId: string, id: string, dto: RecordPttResultDto, actorUserId: string) {
+  async recordPttResult(tenantId: string, id: string, input: RecordPttResultDto, actorUserId: string) {
     const stored = await this.findById(tenantId, id);
+    if (OWN_DAY_CHANNELS.includes(stored.channel)) {
+      throw new BadRequestException("Elektronik ya da ilanen tebligata posta sonucu girilmez; tebliğ gününü evraktaki tebliğ günü alanından yazın.");
+    }
+    const dto = this.withEnteredDays(input);
     // Eski ekranın açtığı bağsız tebligat, borçlusu belliyse ya da seçildiyse bu sonuçla birlikte borçluya bağlanır (R06b S21 K7).
     const caseDebtorId = await this.debtorOf(tenantId, stored, dto.caseDebtorId);
     const tebligat = { ...stored, caseDebtorId };
@@ -536,7 +571,8 @@ export class TebligatService {
     const updateData: any = {
       ...(caseDebtorId && !stored.caseDebtorId && { caseDebtorId }),
       pttResult: dto.pttResult,
-      pttResultDate: dto.pttResultDate ? new Date(dto.pttResultDate) : new Date(),
+      // Girilmemiş tarih bugünün tarihiyle doldurulmaz: aynı sonucun kayıtlı tarihi kalır, yoksa boştur (Sırada maddesi, soru 57).
+      pttResultDate: dto.pttResultDate ? new Date(dto.pttResultDate) : tebligat.pttResult === dto.pttResult ? tebligat.pttResultDate ?? null : null,
       pttResultNote: dto.pttResultNote,
       barcodeNo: dto.barcodeNo || tebligat.barcodeNo,
     };
@@ -555,7 +591,7 @@ export class TebligatService {
 
     // TK 21/2 rejimi ve tebliğ sayılma tarihi yalnız "uygulanabilir" kararı ve girilmiş ihbar tarihi varken kesin yazılır; yoksa yalnız olgu
     // kaydedilir, sonuç insan incelemesine düşer (R06b S21 K7). İhbar tarihi önceki girişte yazılmış olabilir.
-    // TK 21/1 de muhtara bırakılma tarihi olmadan yazılmaz (owner kararı 27.12.2026, soru 27/a).
+    // TK 21/1 ve 21/2 kapıya yapıştırma günü olmadan yazılmaz; muhtara bırakma ya da posta sonucu günü onun yerine geçmez (soru 57).
     // Tereke / kamu kurumu borçlusunda karar bulunsa da rejim (TK 21/1 ve TK 20 dahil) yazılmaz ve sonraki adım önerilmez (R06b S21 K8).
     const suggestsPath = !!tk21Type || nextAction === TebligatNextAction.MERNIS_TEBLIGAT || nextAction === TebligatNextAction.ILANEN_TEBLIGAT;
     const separate = suggestsPath ? await separateReviewOf(this.prisma, tenantId, tebligat) : null;
@@ -569,13 +605,7 @@ export class TebligatService {
 
     updateData.status = status;
     updateData.nextAction = reviewRequired ? null : nextAction;
-    // Olası süre bu tarihten sayılabilir: girilmemiş posta tarihi bugünün tarihiyle doldurulmaz, önce kaydedilmiş tarih korunur (R06b S21 K7).
-    // Kesin TK 21 sonucunda da öyle, ancak başka sonucun tarihi devralınmaz; tarih yoksa olgu ve borçlu tarihi tebliğ gününden yazılır (soru 27/a).
-    // TK 20'nin tebliğ günü +15'li olduğu için kullanılmaz.
-    const isArticle21 = tk21Type === Tk21Type.TK_21_1 || tk21Type === Tk21Type.TK_21_2;
-    const keepsResultDate = !dto.pttResultDate && (reviewRequired || isArticle21);
-    const keptResultDate: Date | null = keepsResultDate && (reviewRequired || tebligat.pttResult === dto.pttResult) ? tebligat.pttResultDate ?? null : null;
-    if (keepsResultDate) updateData.pttResultDate = keptResultDate;
+    if (reviewRequired && !dto.pttResultDate) updateData.pttResultDate = tebligat.pttResultDate ?? null; // önce girilmiş posta tarihi kaybolmaz
 
     if (tk21Type && !reviewRequired) {
       updateData.tk21Type = tk21Type;
@@ -593,22 +623,17 @@ export class TebligatService {
       updateData.tebligSayilmaDate = tebligSayilmaDate;
     }
 
-    // Teslim edildiyse
-    if (status === TebligatStatus.TESLIM_EDILDI) {
-      updateData.deliveredAt = dto.pttResultDate ? new Date(dto.pttResultDate) : new Date();
-    }
-
-    // İade geldiyse
-    if (status === TebligatStatus.IADE_GELDI) {
-      updateData.returnedAt = dto.pttResultDate ? new Date(dto.pttResultDate) : new Date();
-    }
+    // Yeni sonuç önceki teslim ya da iade tarihini taşımaz.
+    updateData.deliveredAt = status === TebligatStatus.TESLIM_EDILDI ? updateData.pttResultDate : null;
+    updateData.returnedAt = status === TebligatStatus.IADE_GELDI ? updateData.pttResultDate : null;
 
     // PR-D5-b-1: Tebligat sonucu + CaseDebtor senkronu AYNI TRANSACTION (atomik; sync başarısızsa
     // Tebligat de yazılmaz → divergence yok, kullanıcı retry eder). caseDebtorId yoksa NO-OP.
     const serviceStatus = TEBLIGAT_TO_SERVICE_STATUS[status];
     const shouldSync = !reviewRequired && !!tebligat.caseDebtorId && SYNC_SERVICE_STATUSES.has(serviceStatus);
     const returnReason = status === TebligatStatus.IADE_GELDI ? (PTT_RESULT_TO_RETURN_REASON[dto.pttResult] || "OTHER") : null;
-    const actionDate = dto.pttResultDate ? new Date(dto.pttResultDate) : keptResultDate ?? (isArticle21 ? tebligSayilmaDate : undefined) ?? new Date();
+    // Karta hukuki tebliğ günü yazılır; posta sonucu günü onun yerine geçmez (soru 57). İadede posta sonucu günüdür.
+    const actionDate: Date | undefined = (reviewRequired ? undefined : tebligSayilmaDate) ?? updateData.pttResultDate ?? undefined;
 
     let syncResult: { debtorId: string; addressId: string | null; newStatus: string; channel: string | null; returnReason: string | null } | null = null;
 
@@ -623,6 +648,9 @@ export class TebligatService {
           tk21Type === Tk21Type.TK_20 && `Beyan edilen TK m.20 bilgisi: ${[dto.tk20CompletionMode, dto.tk20CompletionDate?.slice(0, 10), dto.substituteRecipientBasis].filter(Boolean).join(", ")}`,
         ]
       : [];
+    // Olgu kaydı günsüz yazılamaz: incelemedeki sonuçta elde hiçbir gün yoksa kayıt günü yazılır ve bu söylenir; süre bu olgudan hesaplanmaz.
+    const observedDay: Date | undefined = updateData.pttResultDate ?? updateData.ilanDate ?? updateData.muhtarlikDate ?? tebligat.ilanDate ?? tebligat.muhtarlikDate ?? undefined;
+    if (reviewRequired && !observedDay) declared.push("Mazbata günü girilmedi; yazılan gün kayıt günüdür");
     const boundedSourceNote: string | null = [...declared, dto.pttResultNote].filter(Boolean).join(". ").slice(0, 500) || null;
 
     // DEBTOR-OF01-HISTORY-P04-A1: deadline-hesabı için gerekli immutable context/raw fact'ler.
@@ -633,14 +661,17 @@ export class TebligatService {
     const addressTypeAtOccurrence = tebligat.addressType as any;
     const serviceDateRole = reviewRequired ? null : this.deriveServiceDateRole(dto.pttResult, addressTypeAtOccurrence, dto.tk21Type);
 
-    // DEBTOR-OF01-HISTORY-P04-A1-R2 (owner "STOP-03 RESOLUTION": "tk20CompletionDate
-    // occurrence.occurredOn'a taşınmalı"): yalnız ServiceOccurrence.occurredOn için geçerlidir —
-    // actionDate'in DİĞER kullanımları (CaseDebtor senkronu, DomainEvent occurredAt/payload)
-    // BİLİNÇLİ OLARAK dokunulmadan actionDate/pttResultDate kullanmaya devam eder (owner brief:
-    // "NARROW ... WRITE-PATH ONLY" — yalnız ServiceOccurrence yazım yolu kapsamı).
-    const serviceOccurrenceOccurredOn = serviceOccurredOnOverride ?? actionDate;
+    // Olgu, tebliği doğuran olayın gününü taşır: TK 20'de tamamlanma, TK 21'de yapıştırma, teslim ve iadede posta sonucu günü.
+    const serviceOccurrenceOccurredOn: Date = reviewRequired ? observedDay ?? calendarDay(new Date()) : serviceOccurredOnOverride ?? actionDate ?? calendarDay(new Date());
 
-    const review = reviewRequired ? await describeTk212Review(this.prisma, this.legalPeriods, tenantId, { ...tebligat, ...updateData }) : undefined;
+    const review = reviewRequired ? await describeTk212Review(this.prisma, tenantId, { ...tebligat, ...updateData }) : undefined;
+    const tk20Record: NoticeRecord["tk20"] =
+      tk21Type === Tk21Type.TK_20 && !reviewRequired
+        ? { mode: dto.tk20CompletionMode!, day: dto.tk20CompletionDate!, basis: dto.substituteRecipientBasis ?? null }
+        : undefined;
+    const term = await noticeTerm(this.legalPeriods, tenantId, {
+      ...tebligat, ...updateData, tk21Type: reviewRequired ? null : tk21Type ?? null, metadata: withNoticeRecord(null, { tk20: tk20Record }) as Prisma.JsonObject,
+    });
     let withdrawal: Awaited<ReturnType<DebtorService["withdrawTk212StatusInTx"]>> = { withdrawn: false };
     let dropsRegime = false;
     let previousRegime: string | undefined;
@@ -648,17 +679,48 @@ export class TebligatService {
 
     const updated = await this.prisma.$transaction(async (tx) => {
       // Aynı tebligata eşzamanlı girilen iki sonuç sıraya girer: önceki rejim, ötekinin yazımı bittikten sonra okunur.
-      const [current] = await tx.$queryRaw<{ caseDebtorId: string | null; tk21Type: Tk21Type | null; hadResult: boolean; awaited: boolean }[]>`
-        SELECT "caseDebtorId", "tk21Type"::text AS "tk21Type", ("pttResult" IS NOT NULL OR "deliveredAt" IS NOT NULL OR "tk21Type" IS NOT NULL) AS "hadResult",
-          ("status" = 'MUHTARLIGA_BIRAKILDI' AND "tk21Type" IS NULL) AS "awaited"
+      type Stored = Notice & Pick<Tebligat, "pttResult" | "pttResultDate" | "muhtarlikDate"> & { hadResult: boolean };
+      const [current] = await tx.$queryRaw<Stored[]>`
+        SELECT "id", "caseId", "caseDebtorId", "tebligatType"::text AS "tebligatType", "channel"::text AS "channel", "status"::text AS "status",
+          "tk21Type"::text AS "tk21Type", "addressId", "addressText", "deliveredAt", "ilanDate", "tebligSayilmaDate", "metadata", "createdAt",
+          "pttResult"::text AS "pttResult", "pttResultDate", "muhtarlikDate",
+          ("pttResult" IS NOT NULL OR "deliveredAt" IS NOT NULL OR "tk21Type" IS NOT NULL) AS "hadResult"
         FROM "Tebligat" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR NO KEY UPDATE`;
       if (current?.caseDebtorId && current.caseDebtorId !== caseDebtorId) {
         throw new ConflictException("Tebligat bu sırada başka bir borçluya bağlandı. Listeyi yenileyip sonucu yeniden girin.");
       }
-      dropsRegime = dropsRegimeFrom(current?.tk21Type);
-      previousRegime = current?.tk21Type ? REGIME_LABEL[current.tk21Type] : undefined;
+      const record = noticeRecordOf(current?.metadata);
+      if (record.irregular) throw new ConflictException('Evrak usulsüz tebliğ olarak işaretli. Yeni sonuç girmeden önce "Tebliğ tarihini düzelt" ile bu işareti kaldırın.');
+      const servedDay = current && isServed(current) ? legalServiceDayOf(current) : null;
+      // Aynı sonuçta gün yalnız düzeltmeyle değişir; başka sonuç günü değiştiriyor ya da kaldırıyorsa gerekçe ister (soru 71).
+      if (servedDay && (term?.serviceDay ?? null) !== isoDay(servedDay)) {
+        if (term?.serviceDay && current!.pttResult === dto.pttResult && (current!.tk21Type ?? null) === (tk21Type ?? null)) {
+          throw new ConflictException(`Evrakta tebliğ günü ${showDay(servedDay)} kayıtlı. Günü değiştirmek için "Tebliğ tarihini düzelt" düğmesini kullanın; gerekçe istenir ve eski gün geçmişte kalır.`);
+        }
+        if (!dto.pttResultNote?.trim()) {
+          throw new BadRequestException(`Bu sonuç evrakta kayıtlı tebliğ gününü (${showDay(servedDay)}) değiştiriyor. Gerekçeyi açıklama alanına yazın; eski gün geçmişte kalır.`);
+        }
+      }
+      // Türsüz "teslim edildi" de rejim gibi geri alınır; borçludaki tebliğ günü sessizce kalmaz (Sırada maddesi).
+      const dropsDelivery = current?.status === "TESLIM_EDILDI" && !current.tk21Type && status !== TebligatStatus.TESLIM_EDILDI;
+      dropsRegime = dropsRegimeFrom(current?.tk21Type as Tk21Type | null | undefined) || dropsDelivery;
+      previousRegime = current?.tk21Type ? REGIME_LABEL[current.tk21Type as Tk21Type] : dropsDelivery ? "Teslim" : undefined;
       hadResult = !!current?.hadResult;
-      const upd = await (tx as any).tebligat.update({ where: { id }, data: { ...(dropsRegime && { tk21Type: null, tebligSayilmaDate: null }), ...updateData } });
+      const next = { ...current, ...updateData, tk21Type: reviewRequired ? null : tk21Type ?? null, metadata: withNoticeRecord(null, { tk20: tk20Record }) };
+      const [from, to] = [current && recordedDays(current), recordedDays(next)];
+      const corrected = hadResult && JSON.stringify(from) !== JSON.stringify(to);
+      const nextRecord: NoticeRecord = {
+        ...(tk20Record && { tk20: tk20Record }),
+        ...((record.corrections || corrected) && {
+          corrections: [
+            ...(record.corrections ?? []),
+            ...(corrected ? [{ at: new Date().toISOString(), by: actorUserId, reason: ["Posta sonucu yeniden girildi", dto.pttResultNote].filter(Boolean).join(": "), from: from!, to }] : []),
+          ],
+        }),
+      };
+      const metadata = Object.keys(nextRecord).length || Object.keys(record).length ? { metadata: withNoticeRecord(current?.metadata, nextRecord) } : {};
+      const upd = await (tx as any).tebligat.update({ where: { id }, data: { ...(dropsRegime && { tk21Type: null, tebligSayilmaDate: null }), ...updateData, ...metadata } });
+      if (hadResult && (!term || term.status === "REVIEW")) await this.deadlines?.supersedeInTransaction(tx, tenantId, id);
       if (dropsRegime && tebligat.caseDebtorId) {
         withdrawal = await this.debtorService.withdrawTk212StatusInTx(tx, { tenantId, caseDebtorId: tebligat.caseDebtorId, tebligatId: id, userId: actorUserId, regime: previousRegime });
       }
@@ -710,7 +772,7 @@ export class TebligatService {
           aggregateType: "Case",
           aggregateId: tebligat.caseId,
           eventType: "SERVICE_OCCURRENCE_RECORDED",
-          occurredAt: actionDate.toISOString(),
+          occurredAt: serviceOccurrenceOccurredOn.toISOString(),
           occurredAtConfidence: "USER_DECLARED",
           actor: { type: "HUMAN", userId: actorUserId },
           tenantId,
@@ -719,14 +781,15 @@ export class TebligatService {
           serviceOccurrenceId: occurrenceResult.occurrence.id,
           sourceTebligatId: tebligat.id,
           occurrenceType: "POSTAL_DELIVERY_RESULT",
-          occurredOn: actionDate.toISOString(),
+          occurredOn: serviceOccurrenceOccurredOn.toISOString(),
           recordedAt: occurrenceResult.occurrence.recordedAt.toISOString(),
         },
       };
       await this.domainEventIngestService.appendInTransaction(tx, event);
 
       if (review) await openTk212ReviewTask(tx, { tenantId, caseId: tebligat.caseId, tebligatId: id, kind: separate ? "SEPARATE" : tk21Type === Tk21Type.TK_21_1 && !tebligSayilmaDate ? "TK_21_1_DATE" : "TK_21_2", description: [review.text, ...declared].filter(Boolean).join(" ") });
-      else if (current?.awaited) await closeTk212ReviewTask(tx, tenantId, id);
+      else if (term?.status === "REVIEW") await openTk212ReviewTask(tx, { tenantId, caseId: tebligat.caseId, tebligatId: id, kind: "TERM", description: term.text });
+      else if (hadResult) await closeTk212ReviewTask(tx, tenantId, id);
 
       return upd;
     });
@@ -745,7 +808,6 @@ export class TebligatService {
         tebligat: updated,
         synced: false,
         reviewRequired: true,
-        possibleLastDay: review.possibleLastDay,
         message:
           (separate && !separate.mixed
             ? `Muhtara bırakıldı sonucu kaydedildi, ancak ${separate.of} tebligatı ayrı inceleme gerektirir: ${regime} rejimi ve tarihi yazılmadı`
@@ -768,13 +830,15 @@ export class TebligatService {
     return {
       tebligat: updated,
       nextAction,
+      serviceTerm: term ?? undefined,
       message:
         (separate?.mixed
           ? "Sonuç kaydedildi. Tebligatın hangi borçluya çıkarıldığı kayıtlı değil; sonraki tebligatı oluştururken borçluyu seçin."
           : separate
           ? `Sonuç kaydedildi. ${separate.of[0].toLocaleUpperCase("tr")}${separate.of.slice(1)} tebligatı ayrı inceleme gerektirir; sonraki adımı görevli avukat belirlesin.`
           : this.getNextActionMessage(nextAction, tk21Type)) +
-        (dropsRegime ? ` ${dateUnknown ? "Tebligattaki önceki" : "Önceki"} ${previousRegime} sonucu ve tarihi geri alındı.` : "") +
+        (term ? ` ${term.text}` : "") +
+        (dropsRegime ? ` ${dateUnknown ? "Tebligattaki önceki" : "Önceki"} ${previousRegime === "Teslim" ? "teslim" : previousRegime} sonucu ve tarihi geri alındı.` : "") +
         (dateUnknown ? ` Dikkat: borçludaki tebliğ tarihinin (${keptDate}) hangi kayda dayandığı doğrulanamadı; bu tarih geri alınmadı, kontrol edin.` : "") +
         (keptDate && !dateUnknown ? ` Borçluda bu tebligata bağlı olmayan tebliğ tarihi duruyor: ${keptDate}.` : ""),
     };
@@ -812,10 +876,24 @@ export class TebligatService {
       return { tebligat, synced: false, message: "Elektronik tebligat henüz sonuçlanmadı" };
     }
 
-    const actionDate = delivery.deliveredAt ? new Date(delivery.deliveredAt) : new Date();
+    const alreadyDelivered = tebligat.status === TebligatStatus.TESLIM_EDILDI && !!tebligat.deliveredAt;
+    if (alreadyDelivered) return { tebligat, synced: false, message: "Elektronik tebligatın teslim günü zaten kayıtlı; değiştirilmedi." };
+    const deliveredAt = delivery.deliveredAt ? new Date(delivery.deliveredAt) : null;
+    if (tebligatStatus === TebligatStatus.TESLIM_EDILDI && !(deliveredAt && deliveredAt <= new Date())) {
+      // Teslim günü bildirilmedi ya da geçersiz: bugünün tarihi yazılmaz, sonuç kaydedilmez, inceleme görevi açılır (Sırada maddesi).
+      const text = `${NOT_CALCULATED} Elektronik tebligat teslim edilmiş görünüyor, ancak elektronik adrese ulaştığı gün bildirilmedi. Teslim kaydındaki günü evrakta yazın. ${NOT_STOPPED}`;
+      await this.prisma.$transaction((tx) => openTk212ReviewTask(tx, { tenantId, caseId: tebligat.caseId, tebligatId: id, kind: "TERM", description: text }));
+      return { tebligat, synced: false, reviewRequired: true, message: text };
+    }
     const updateData: any = { status: tebligatStatus };
+    let actionDate: Date | undefined;
+    let term: ServiceTerm | null = null;
     if (tebligatStatus === TebligatStatus.TESLIM_EDILDI) {
-      updateData.deliveredAt = actionDate;
+      updateData.deliveredAt = deliveredAt;
+      // Kart ve süre hukuki tebliğ gününü izler: ulaşma gününü (Türkiye takvimi) izleyen beşinci gün (TK 7/a). Ulaşma anı evrakta ayrı kalır.
+      actionDate = legalServiceDayOf({ ...tebligat, deliveredAt })!;
+      updateData.tebligSayilmaDate = actionDate;
+      term = await noticeTerm(this.legalPeriods, tenantId, { ...tebligat, ...updateData });
       updateData.notes = `${tebligat.channel} teslim edildi. No: ${tebligat.barcodeNo}`;
     } else if (tebligatStatus === TebligatStatus.IPTAL) {
       updateData.notes = `${tebligat.channel} hata: ${delivery.errorMessage || "bilinmeyen"}`;
@@ -840,6 +918,8 @@ export class TebligatService {
           actionDate,
         });
       }
+      if (term?.status === "REVIEW") await openTk212ReviewTask(tx, { tenantId, caseId: tebligat.caseId, tebligatId: id, kind: "TERM", description: term.text });
+      else if (term) await closeTk212ReviewTask(tx, tenantId, id);
       return upd;
     });
 
@@ -850,7 +930,35 @@ export class TebligatService {
       await this.debtorService.runServiceResultIntelligence(tenantId, sr.debtorId, sr.addressId, sr.newStatus, sr.channel, sr.returnReason);
     }
 
-    return { tebligat: updated, synced: !!syncResult };
+    return { tebligat: updated, synced: !!syncResult, ...(term && { serviceTerm: term, message: term.text }) };
+  }
+
+  /**
+   * Girilen günler Türkiye takvimine göre tek tek okunur; hiçbiri ötekinden doldurulmaz (soru 57). Tek istisna kullanıcının açık "aynı gün"
+   * işaretidir. Teslim ve iade sonucu günsüz kaydedilmez.
+   */
+  private withEnteredDays(input: RecordPttResultDto): RecordPttResultDto {
+    const dto: RecordPttResultDto = {
+      ...input,
+      pttResultDate: enteredDay("Posta sonucu günü", input.pttResultDate),
+      muhtarlikDate: enteredDay("Muhtara bırakılma günü", input.muhtarlikDate),
+      ilanDate: enteredDay("Kapıya yapıştırma günü", input.ilanDate),
+      tk20CompletionDate: enteredDay("TK 20 tamamlanma günü", input.tk20CompletionDate),
+    };
+    if (dto.noticeSameDay) dto.ilanDate = this.sameNoticeDay(dto.muhtarlikDate, dto.ilanDate);
+    if (dto.tk21Type === Tk21Type.TK_20) {
+      if (dto.tk20CompletionMode === Tk20CompletionMode.NOTICE_POSTED) dto.ilanDate ??= dto.tk20CompletionDate;
+      return dto;
+    }
+    const left = dto.pttResult === TebligatPttResult.MUHTARLIGA_BIRAKILDI || dto.pttResult === TebligatPttResult.IMTINA;
+    if (!left && !dto.pttResultDate) throw new BadRequestException("Posta sonucunun günü girilmedi. Mazbatadaki günü yazın; tarihsiz sonuca bugünün tarihi yazılmaz.");
+    return dto;
+  }
+
+  private sameNoticeDay(muhtarlikDate: string | undefined, ilanDate: string | undefined): string {
+    if (!muhtarlikDate) throw new BadRequestException('"Aynı gün" işareti için evrakın muhtara bırakıldığı günü yazın.');
+    if (ilanDate && ilanDate !== muhtarlikDate) throw new BadRequestException('"Aynı gün" işaretli, ancak kapıya yapıştırma günü olarak başka bir gün yazılmış. Birini düzeltin.');
+    return muhtarlikDate;
   }
 
   /**
@@ -891,16 +999,13 @@ export class TebligatService {
      * DEBTOR-OF01-HISTORY-P04-A1-R2 (owner "STOP-03 RESOLUTION": "tk20CompletionDate
      * occurrence.occurredOn'a taşınmalı"): yalnız TK_20 dalı için dolar ve recordPttResult'ta
      * ServiceOccurrence.occurredOn'un actionDate (pttResultDate) yerine BU değeri kullanmasını
-     * sağlar. tebligSayilmaDate (LEGACY, hâlâ ilanDate??muhtarlikDate kullanır, hâlâ koşulsuz
-     * +15 gün) BİLİNÇLİ OLARAK bu görevde DOKUNULMAZ — o P04-B-R2'nin (ortak hesap çekirdeği)
-     * kapsamıdır; bu iki tarih kaynağının GEÇİCİ olarak ayrışması beklenen bir sonuçtur.
+     * sağlar; hukuki tebliğ günü (tebligSayilmaDate) bu günden ve tamamlanma biçiminden aynı çekirdekle hesaplanır.
      */
     serviceOccurredOnOverride?: Date;
   } {
     const {
       pttResult,
       tk21Type,
-      muhtarlikDate,
       ilanDate,
       tk20CompletionMode,
       tk20CompletionDate,
@@ -930,16 +1035,8 @@ export class TebligatService {
     // MPB-028(a) PR-2 blocker resolution (Decision B): TK m.20 yalnız operatörün AÇIKÇA
     // seçtiği bir hukuki rejimdir; PTT sonucundan (pttResult) hiçbir zaman otomatik
     // çıkarılmaz. Operatör tk21Type=TK_20 gönderdiğinde bu override PTT-bazlı çıkarımın
-    // ÖNÜNE geçer (pttResult ne olursa olsun); gerekli kanıt tarihi (ilanDate veya
-    // muhtarlikDate) yoksa fail-closed — sessizce varsayılan tarih (new Date()) ÜRETİLMEZ.
+    // ÖNÜNE geçer (pttResult ne olursa olsun); eksik bilgide varsayılan tarih ÜRETİLMEZ.
     if (tk21Type === Tk21Type.TK_20) {
-      const evidenceDateRaw = ilanDate ?? muhtarlikDate;
-      if (!evidenceDateRaw) {
-        throw new BadRequestException(
-          "TK m.20 (muvakkaten başka yere gitme) seçimi için ilanDate veya muhtarlikDate zorunludur"
-        );
-      }
-
       // DEBTOR-OF01-HISTORY-P04-A1-R2 STOP-03 çözümü (owner "STOP-03 RESOLUTION"): m.20'nin
       // hangi alt-sonuçla tamamlandığı hiçbir mevcut PTT sinyalinden türetilemez — operatörün
       // AÇIKÇA seçtiği tk20CompletionMode ZORUNLUDUR. pttResultNote/muhtarlikDate/ilanDate'ten
@@ -963,11 +1060,14 @@ export class TebligatService {
         );
       }
 
-      // tebligSayilmaDate: LEGACY alan, BİLİNÇLİ OLARAK dokunulmadı (bkz. serviceOccurredOnOverride
-      // yorumu) — hâlâ ilanDate??muhtarlikDate kullanır, hâlâ koşulsuz +15 gün ekler. Bu davranış
-      // P04-B-R2'nin (ortak hesap çekirdeği) kapsamındadır, bu görevde DEĞİŞTİRİLMEZ.
-      const tebligSayilmaDate = new Date(evidenceDateRaw);
-      tebligSayilmaDate.setDate(tebligSayilmaDate.getDate() + this.TK_20_DAYS);
+      // Kapıya yapıştırılan ihbarda tamamlanma günü yapıştırma günüdür; başka gün yazılmışsa hangisinin doğru olduğu seçilmez.
+      if (tk20CompletionMode === Tk20CompletionMode.NOTICE_POSTED && ilanDate && ilanDate !== tk20CompletionDate) {
+        throw new BadRequestException("TK 20'de ihbarnamenin kapıya yapıştırıldığı gün iki yerde farklı yazılmış. Mazbatadaki günü yazın.");
+      }
+      const tebligSayilmaDate = legalServiceDayOf({
+        tk21Type: Tk21Type.TK_20, channel: tebligat.channel, ilanDate: null, deliveredAt: null,
+        metadata: withNoticeRecord(null, { tk20: { mode: tk20CompletionMode, day: tk20CompletionDate } }) as Prisma.JsonObject,
+      })!;
 
       return {
         status: TebligatStatus.MUHTARLIGA_BIRAKILDI,
@@ -1016,8 +1116,9 @@ export class TebligatService {
     // constraint serviceCompletionMode=NULL'ı bu iki rejim için kabul eder, bkz. migration
     // occ_p04a1r2_completion_mode_consistent_with_regime_check) — yalnız bu alanı doldurmaz;
     // bulgu final raporda ayrıca owner'a bildirilir.
-    // TK 21/1'in günü muhtara bırakılma tarihidir; girilmemişse bugünün tarihi yazılmaz, sonuç incelemeye düşer (soru 27/a).
-    const leftDate = muhtarlikDate ?? tebligat.muhtarlikDate;
+    // TK 21/1 ve 21/2'nin günü ihbarnamenin kapıya yapıştırıldığı gündür (soru 57). Girilmemişse muhtara bırakma günü, posta sonucu günü ya da
+    // bugün onun yerine yazılmaz, sonuç incelemeye düşer (recordPttResult). Önceki girişte yazılmış olabilir.
+    const noticeDate = ilanDate ?? tebligat.ilanDate;
 
     // İmtina durumu (21/1)
     if (pttResult === TebligatPttResult.IMTINA) {
@@ -1027,7 +1128,7 @@ export class TebligatService {
           status: TebligatStatus.MUHTARLIGA_BIRAKILDI,
           nextAction: TebligatNextAction.TEBLIG_TAMAMLANDI,
           tk21Type: Tk21Type.TK_21_1,
-          tebligSayilmaDate: leftDate ? new Date(leftDate) : undefined,
+          tebligSayilmaDate: noticeDate ? new Date(noticeDate) : undefined,
           serviceRegimeCode: ServiceOccurrenceRegimeCode.TK_21_1,
         };
       }
@@ -1039,9 +1140,6 @@ export class TebligatService {
       // TK m.21/2 kapıya yapıştırma tarihi doğrudan tebliğ tarihidir, +15 gün TK m.20'ye
       // ait bir kuraldır ve buraya YANLIŞLIKLA uygulanıyordu; bkz. legal-time-authority-rebase.md §1.2)
       if (tebligat.addressType === TebligatAddressType.MERNIS) {
-        // İhbar tarihi yoksa tarih de yoktur; bugünün tarihi yazılmaz, sonuç incelemeye düşer (recordPttResult).
-        const noticeDate = ilanDate ?? tebligat.ilanDate;
-
         return {
           status: TebligatStatus.MUHTARLIGA_BIRAKILDI,
           nextAction: TebligatNextAction.BEKLE,
@@ -1056,7 +1154,7 @@ export class TebligatService {
         status: TebligatStatus.MUHTARLIGA_BIRAKILDI,
         nextAction: TebligatNextAction.TEBLIG_TAMAMLANDI,
         tk21Type: Tk21Type.TK_21_1,
-        tebligSayilmaDate: leftDate ? new Date(leftDate) : undefined,
+        tebligSayilmaDate: noticeDate ? new Date(noticeDate) : undefined,
         serviceRegimeCode: ServiceOccurrenceRegimeCode.TK_21_1,
       };
     }
@@ -1182,9 +1280,8 @@ export class TebligatService {
       case TebligatNextAction.YENI_ADRES_ARA:
         return "Yeni adres araştırması yapılmalıdır.";
       case TebligatNextAction.BEKLE:
-        // 15 gün yalnız TK m.20 hesabındadır (TK_20_DAYS); TK 21/2 için söylenmez (R06b S21 K4).
         return tk21Type === Tk21Type.TK_20
-          ? `TK m.20 süresi bekleniyor (ihbar + ${this.TK_20_DAYS} gün).`
+          ? "TK 20 sonucu kaydedildi."
           : "TK 21/2 sonucu kaydedildi. Tebliğ tarihini ve süreyi avukat kontrol etsin.";
       default:
         return "";

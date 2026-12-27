@@ -16,8 +16,8 @@ import { ServiceOccurrenceRecordedConsumerService } from "../service-occurrence/
 import { TebligatModule } from "../tebligat.module";
 
 /**
- * R06f — borçlu kartındaki tebliğ tarihi ile tebligat kaydındaki farklı günse iki tarih birlikte uyarılır; hiçbir kayıt ve hesap değişmez.
- * Hangi günün esas alınacağı hukuki karardır, burada verilmez. Hangi ekranın hangi kaydı okuduğu da ölçülür.
+ * R06f, R06g soru 71 — borçlu kartındaki tebliğ tarihi evrakın hukuki tebliğ gününden farklıysa iki tarih birlikte uyarılır, süre
+ * gösterilmez; hiçbir kayıt değişmez. Kaynak evraktır; hangi günün doğru olduğu burada seçilmez.
  * Gerçek HTTP + tek kullanımlık PostgreSQL; bütün veri sentetiktir. Olgu kayıtları silinemediği için dünya temizlenmez, adları tekildir.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
@@ -85,7 +85,7 @@ describeDb("R06f — tebliğ tarihi iki kayıtta farklı (gerçek HTTP + tek kul
   const delivered = (date: string | null, over: Fields = {}) => ({ status: "TESLIM_EDILDI", pttResult: "TESLIM_EDILDI", deliveredAt: date && new Date(date), pttResultDate: date && new Date(date), ...over });
   const onCard = (date: string | null, serviceStatus = "DELIVERED") => ({ serviceStatus, deliveredAt: date && new Date(date) });
 
-  it("ölçüm: kart düzeltilince ekrandaki kesinleşme günü karttan, kayıtlı yasal süre tebligattan gelmeye devam eder; iki tarih de uyarılır", async () => {
+  it("eski kayıtta kart ile evrak farklıysa iki tarih uyarılır, süre ve kesinleştirme günü gösterilmez; karttan elle düzeltme evraka yönlendirilir", async () => {
     const t = await world([{}]);
     const [id] = t.ids;
     const result = await http.post(w.u.link, `/tebligat/${id}/ptt-result`, { pttResult: "TESLIM_EDILDI", pttResultDate: "2026-12-15" });
@@ -98,12 +98,15 @@ describeDb("R06f — tebliğ tarihi iki kayıtta farklı (gerçek HTTP + tek kul
     expect(stored.legalServiceDate).toEqual(day("2026-12-15"));
     expect((await t.card()).serviceDateConflict).toBeUndefined();
 
-    const saved = await put(`${t.cardPath}/service`, { status: "DELIVERED", deliveredAt: "2026-12-14", directEntry: true });
-    expect(saved.status).toBe(200);
-    const text = "Tebliğ tarihi iki kayıtta farklı: borçlu kartında 14.12.2026, tebligat kaydında 15.12.2026. Yasal süre tebligat kaydından, borçlu kartındaki kesinleşme geri sayımı ise kart tarihinden hesaplanır. Evrakı inceleyip doğru günü belirleyin; bu uyarı hiçbir kaydı ve hesabı değiştirmez.";
+    const refused = await put(`${t.cardPath}/service`, { status: "DELIVERED", deliveredAt: "2026-12-14", directEntry: true });
+    expect([refused.status, refused.body.message]).toEqual([409, expect.stringContaining("kart evrakı izler")]);
+    expect((await t.card()).serviceTerm).toMatchObject({ status: "OK", serviceDay: "2026-12-15", firstDay: "2026-12-16", lastDay: "2026-12-22" });
+    await db.caseDebtor.update({ where: { id: t.caseDebtorId }, data: { deliveredAt: day("2026-12-14") } }); // karttan elle düzeltilmiş eski kayıt
+    const saved = { body: await t.card() };
+    const text = 'Tebliğ tarihi iki kayıtta farklı: borçlu kartında 14.12.2026, evrakta 15.12.2026. Süre bu yüzden gösterilmiyor. Mazbatayı hemen inceleyin; doğru günü evraktaki "Tebliğ tarihini düzelt" ile kaydedin, kart evrakı izler.';
     expect(saved.body.serviceDateConflict).toEqual({ cardDay: "2026-12-14", tebligatDay: "2026-12-15", tebligatId: id, text });
-    expect(saved.body.finalizationDate).toBe("2026-12-21T00:00:00.000Z"); // kart günü + 7: bugünkü hesap değişmedi
-    expect(saved.body.finalizationRequestEligibleDate).toBe("2026-12-21T00:00:00.000Z");
+    expect([saved.body.finalizationDate, saved.body.finalizationRequestEligibleDate, saved.body.finalizationEligibilitySource]).toEqual([undefined, undefined, "UNRESOLVED"]);
+    expect(saved.body.serviceTerm).toMatchObject({ status: "REVIEW", firstDay: null, lastDay: null, text: expect.stringContaining("Hesaplanamadı, mazbatayı hemen inceleyin.") });
     expect((await t.card()).serviceDateConflict.text).toBe(text);
     expect((await t.debtorRow()).serviceDateConflict.text).toBe(text);
     expect((await t.listed()).map((row) => row.serviceDateConflict?.text)).toEqual([text]);
@@ -115,14 +118,13 @@ describeDb("R06f — tebliğ tarihi iki kayıtta farklı (gerçek HTTP + tek kul
     expect(await db.tebligat.findUniqueOrThrow({ where: { id } })).toEqual(notice);
     expect(await db.legalDeadlineSnapshot.count({ where: { caseId: t.caseId } })).toBe(1);
 
-    // Kanonik hesap açılırsa talep günü de tebligattan gelir; metin buna göre değişir.
+    // Kart ile bayrak hesabı değiştirmez: ikisi de evraktan okur.
     process.env.LEGAL_TIME_CUTOVER = "true";
-    const cutover = await t.card();
-    expect(cutover.finalizationEligibilitySource).not.toBe("LEGACY");
-    expect(cutover.serviceDateConflict.text).toMatch(/Yasal süre tebligat kaydından hesaplanır; borçlu kartındaki tarih süreyi değiştirmez\./);
+    expect(await t.card()).toEqual(saved.body);
     delete process.env.LEGAL_TIME_CUTOVER;
 
-    expect((await put(`${t.cardPath}/service`, { status: "DELIVERED", deliveredAt: "2026-12-15", directEntry: true })).body.serviceDateConflict).toBeUndefined();
+    await db.caseDebtor.update({ where: { id: t.caseDebtorId }, data: { deliveredAt: day("2026-12-15") } });
+    expect((await t.card()).serviceDateConflict).toBeUndefined();
     expect((await t.listed())[0].serviceDateConflict).toBeUndefined();
   });
 
@@ -136,11 +138,9 @@ describeDb("R06f — tebliğ tarihi iki kayıtta farklı (gerçek HTTP + tek kul
       ["tebligat iade gelmiş", [delivered("2026-12-15", { status: "IADE_GELDI" })], onCard("2026-12-14")],
       ["sonuç inceleme bekliyor", [{ status: "MUHTARLIGA_BIRAKILDI", pttResult: "MUHTARLIGA_BIRAKILDI", muhtarlikDate: day("2026-12-15") }], onCard("2026-12-14")],
       ["aynı takvim günü, farklı saat", [delivered("2026-12-15T14:30:00.000Z")], onCard("2026-12-15")],
-      ["Türkiye'de aynı gün, UTC'de önceki gün", [delivered("2026-12-14T21:30:00.000Z", { channel: "UETS", pttResult: null })], onCard("2026-12-15")],
-      ["eski kural: kartta tebligatın +15 günlü eski tebliğ sayılma günü", [{ status: "TEBLIG_EDILMIS_SAYILDI", tk21Type: "TK_21_2", ilanDate: day("2026-11-01"), tebligSayilmaDate: day("2026-11-16") }], onCard("2026-11-16", "MUHTAR")],
+      ["Türkiye'de aynı gün, UTC'de önceki gün", [delivered("2026-12-14T21:30:00.000Z")], onCard("2026-12-15")],
       ["TK 20: tebliğ günü tebligat satırından belirlenemiyor", [{ status: "MUHTARLIGA_BIRAKILDI", tk21Type: "TK_20", ilanDate: day("2026-12-01"), tebligSayilmaDate: day("2026-12-16") }], onCard("2026-12-01", "MUHTAR")],
       ["TK 21/1: kartta posta sonuç günü, tebligatta muhtara bırakılma günü", [{ status: "MUHTARLIGA_BIRAKILDI", tk21Type: "TK_21_1", muhtarlikDate: day("2026-12-14"), pttResultDate: day("2026-12-15") }], onCard("2026-12-15", "MUHTAR")],
-      ["elektronik tebligat: kartta teslim günü", [delivered("2026-12-10", { channel: "UETS", pttResult: null })], onCard("2026-12-10")],
       ["elektronik tebligat: kartta teslimden beş gün sonrası", [delivered("2026-12-10", { channel: "UETS", pttResult: null })], onCard("2026-12-15")],
       ["iki evraktan biriyle aynı gün", [delivered("2026-12-15"), delivered("2026-12-18", { tebligatType: "SATIS_ILANI" })], onCard("2026-12-15")],
       ["yalnız üçüncü kişiye çıkan ihbarname farklı", [delivered("2026-12-18", { tebligatType: "HACIZ_IHBARNAMESI_89_1" })], onCard("2026-12-15")],
@@ -153,10 +153,12 @@ describeDb("R06f — tebliğ tarihi iki kayıtta farklı (gerçek HTTP + tek kul
   });
 
   it.each<[string, Fields[], Fields, string, number]>([
-    ["TK 21/1 muhtara bırakılma günü", [{ status: "MUHTARLIGA_BIRAKILDI", tk21Type: "TK_21_1", muhtarlikDate: day("2026-12-15") }], onCard("2026-12-14", "MUHTAR"), "tebligat kaydında 15.12.2026", 0],
-    ["ilanda yayım günü", [{ channel: "ILANEN", status: "TEBLIG_EDILMIS_SAYILDI", ilanDate: day("2026-12-01") }], onCard("2026-12-05", "ANNOUNCEMENT"), "tebligat kaydında 01.12.2026", 0],
-    ["saat dilimi: UTC'de aynı, Türkiye'de ertesi gün", [delivered("2026-12-14T21:30:00.000Z", { channel: "KEP", pttResult: null })], onCard("2026-12-14"), "tebligat kaydında 15.12.2026", 0],
-    ["birden çok evrakta en son çıkarılan gösterilir ve yalnız onun satırında uyarı durur", [delivered("2026-12-15"), delivered("2026-12-18")], onCard("2026-12-14"), "tebligat kaydında 18.12.2026", 1],
+    ["TK 21/1 kapıya yapıştırma günü", [{ status: "MUHTARLIGA_BIRAKILDI", tk21Type: "TK_21_1", muhtarlikDate: day("2026-12-14"), ilanDate: day("2026-12-15") }], onCard("2026-12-14", "MUHTAR"), "evrakta 15.12.2026", 0],
+    ["ilanda yayımdan yedi gün sonrası", [{ channel: "ILANEN", status: "TEBLIG_EDILMIS_SAYILDI", ilanDate: day("2026-12-01") }], onCard("2026-12-05", "ANNOUNCEMENT"), "evrakta 08.12.2026", 0],
+    ["saat dilimi: UTC'de aynı, Türkiye'de ertesi gün", [delivered("2026-12-14T21:30:00.000Z", { channel: "KEP", pttResult: null })], onCard("2026-12-19"), "evrakta 20.12.2026", 0],
+    ["eski kural: kartta +15 günlü eski tebliğ sayılma günü", [{ status: "TEBLIG_EDILMIS_SAYILDI", tk21Type: "TK_21_2", ilanDate: day("2026-11-01"), tebligSayilmaDate: day("2026-11-16") }], onCard("2026-11-16", "MUHTAR"), "evrakta 01.11.2026", 0],
+    ["elektronik tebligat: kartta ulaşma günü", [delivered("2026-12-10", { channel: "UETS", pttResult: null })], onCard("2026-12-10"), "evrakta 15.12.2026", 0],
+    ["birden çok evrakta en son çıkarılan gösterilir ve yalnız onun satırında uyarı durur", [delivered("2026-12-15"), delivered("2026-12-18")], onCard("2026-12-14"), "evrakta 18.12.2026", 1],
   ])("gerçek fark uyarılır: %s", async (_ad, tebligatlar, card, part, index) => {
     const t = await world(tebligatlar, card);
     expect((await t.card()).serviceDateConflict.text).toContain(part);

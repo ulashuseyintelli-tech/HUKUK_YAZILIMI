@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, Logger } from "@nestjs/common";
 import { NextActionType, ProceedingType } from "@prisma/client";
 import { LegalDeadlineService } from "./legal-deadline.service";
 import { ProceedingClassificationService } from "./proceeding-classification.service";
-import { calendarDay, executionPeriod } from "./execution-period";
+import { calendarDay, executionPeriod, type ExecutionPeriod } from "./execution-period";
 import { resolveLegalPeriodRule } from "./legal-period-rule-matrix";
 
 /**
@@ -124,15 +124,16 @@ export class LegalPeriodCalculationService {
   }
 
   /**
-   * Tebliğ `serviceDate` günü yapılmış SAYILIRSA sürenin son günü (R06b S21 K7): yalnız "olası" diye gösterilir, hiçbir yere yazılmaz.
-   * Gün sayısı aynı kuraldan gelir: itiraz süresi, kuralda itiraz yoksa kuralın süresi. Kural yoksa ya da süreyi mahkeme / icra müdürü
-   * belirliyorsa null.
+   * Hukuki tebliğ gününe göre sürenin ilk günü, son günü ve tatil notu; borçlu kartı, uyarı, görev ve kayıtlı süre buradan okur (owner
+   * kararı 27.12.2026, soru 27 ve 71). Gün sayısı takip türü kuralından gelir: itiraz süresi, kuralda itiraz yoksa kuralın süresi. Kural
+   * yoksa ya da süreyi mahkeme / icra müdürü belirliyorsa null; tahmin üretilmez.
    */
-  async possibleLastDay(tenantId: string, caseId: string, serviceDate: Date): Promise<Date | null> {
+  async termFor(tenantId: string, caseId: string, serviceDay: Date): Promise<(ExecutionPeriod & { objectionDays: number | null }) | null> {
     const classification = await this.proceedingClassificationService.resolveProceedingClassification(tenantId, caseId);
     const rule = classification && resolveLegalPeriodRule(classification.proceedingType, classification.subTypeCode);
     if (!rule || rule.requiresCallerSuppliedPerformanceDays) return null;
-    return executionPeriod(calendarDay(serviceDate), rule.objectionDays ?? maxOf(rule.paymentDays, rule.vacateDays, rule.performanceDays, rule.complaintDays)).lastDay;
+    const days = rule.objectionDays ?? maxOf(rule.paymentDays, rule.vacateDays, rule.performanceDays, rule.complaintDays);
+    return { ...executionPeriod(calendarDay(serviceDay), days), objectionDays: rule.objectionDays };
   }
 
   /**

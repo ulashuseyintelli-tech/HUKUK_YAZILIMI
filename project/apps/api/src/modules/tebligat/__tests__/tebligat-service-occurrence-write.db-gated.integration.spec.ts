@@ -154,7 +154,7 @@ describeWithDisposableDb("TebligatService.recordPttResult — ServiceOccurrence/
     // ServiceOccurrenceValidationError fırlatır (actor.userId VE systemCode ikisi de yok) — gerçek
     // bir uygulama-katmanı reddi, yapay DB hatası enjeksiyonu değil.
     await expect(
-      svc.recordPttResult(fx.tenantId, fx.tebligatId, { pttResult: TebligatPttResult.TESLIM_EDILDI } as any, ""),
+      svc.recordPttResult(fx.tenantId, fx.tebligatId, { pttResult: TebligatPttResult.TESLIM_EDILDI, pttResultDate: "2026-07-20" } as any, ""),
     ).rejects.toThrow();
 
     const tebligatAfter = await prisma.tebligat.findUniqueOrThrow({ where: { id: fx.tebligatId } });
@@ -179,7 +179,7 @@ describeWithDisposableDb("TebligatService.recordPttResult — ServiceOccurrence/
     const { svc } = buildService({ domainEventIngestService: failingDomainEventIngest });
 
     await expect(
-      svc.recordPttResult(fx.tenantId, fx.tebligatId, { pttResult: TebligatPttResult.TESLIM_EDILDI } as any, "actor-1"),
+      svc.recordPttResult(fx.tenantId, fx.tebligatId, { pttResult: TebligatPttResult.TESLIM_EDILDI, pttResultDate: "2026-07-20" } as any, "actor-1"),
     ).rejects.toThrow("forced outbox failure");
 
     const tebligatAfter = await prisma.tebligat.findUniqueOrThrow({ where: { id: fx.tebligatId } });
@@ -201,7 +201,7 @@ describeWithDisposableDb("TebligatService.recordPttResult — ServiceOccurrence/
     const { svc } = buildService();
 
     await expect(
-      svc.recordPttResult(fxB.tenantId, fxA.tebligatId, { pttResult: TebligatPttResult.TESLIM_EDILDI } as any, "actor-1"),
+      svc.recordPttResult(fxB.tenantId, fxA.tebligatId, { pttResult: TebligatPttResult.TESLIM_EDILDI, pttResultDate: "2026-07-20" } as any, "actor-1"),
     ).rejects.toThrow();
 
     const occurrences = await prisma.serviceOccurrence.findMany({ where: { sourceTebligatId: fxA.tebligatId } });
@@ -215,7 +215,7 @@ describeWithDisposableDb("TebligatService.recordPttResult — ServiceOccurrence/
     const fx = await buildFixture("scope-match");
     const { svc } = buildService();
 
-    await svc.recordPttResult(fx.tenantId, fx.tebligatId, { pttResult: TebligatPttResult.TESLIM_EDILDI } as any, "actor-1");
+    await svc.recordPttResult(fx.tenantId, fx.tebligatId, { pttResult: TebligatPttResult.TESLIM_EDILDI, pttResultDate: "2026-07-20" } as any, "actor-1");
 
     const occurrence = await prisma.serviceOccurrence.findFirstOrThrow({ where: { sourceTebligatId: fx.tebligatId } });
     expect(occurrence.tenantId).toBe(fx.tenantId);
@@ -232,7 +232,7 @@ describeWithDisposableDb("TebligatService.recordPttResult — ServiceOccurrence/
     await svc.recordPttResult(
       fx.tenantId,
       fx.tebligatId,
-      { pttResult: TebligatPttResult.TESLIM_EDILDI, pttResultNote: "Test Borçlu — gizli not, adres X" } as any,
+      { pttResult: TebligatPttResult.TESLIM_EDILDI, pttResultDate: "2026-07-20", pttResultNote: "Test Borçlu — gizli not, adres X" } as any,
       "actor-1",
     );
 

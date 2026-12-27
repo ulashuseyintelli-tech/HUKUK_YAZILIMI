@@ -1,3 +1,4 @@
+import { isServed, legalServiceDayOf } from '../debtor/service-term';
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { 
@@ -99,7 +100,7 @@ export class RecipeService {
       lastSyncAt: caseData.updatedAt,
       nextActions: [], // Aşağıda doldurulacak
       evidence: {
-        tebligTarihi: lastTebligat?.deliveredAt || undefined,
+        tebligTarihi: (lastTebligat && isServed(lastTebligat) && legalServiceDayOf(lastTebligat)) || undefined, // hukuki tebliğ günü evraktan (soru 71)
       },
       tebligatStatus: lastTebligat ? {
         type: lastTebligat.channel === 'E_TEBLIGAT' ? 'E_TEBLIGAT' : 'PTT',

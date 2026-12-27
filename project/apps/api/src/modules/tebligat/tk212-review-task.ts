@@ -3,13 +3,13 @@ import { diffTaskHistory, newTaskHistoryCorrelationId, systemTaskHistoryRow, sys
 import { CASE_ASSIGNMENT_COUNTED_ROLES } from "../lawyer/acting-lawyer-resolver.service";
 
 /**
- * Muhtara bırakılan ve inceleme bekleyen tebligatın görevi (R06b S21 K7). Tebligat başına tek görev; `TebligatService.recordPttResult`
+ * Muhtara bırakılan ve inceleme bekleyen ya da süresi hesaplanamayan (TERM; soru 27) tebligatın görevi (R06b S21 K7). Tebligat başına tek görev; `TebligatService.recordPttResult`
  * işleminde, tebligat satırı kilitliyken yazılır. Dosya görevi olduğu için geciktiğinde mevcut dosya görevi hatırlatmaları işler.
  */
 const PRODUCER = "TK21_2_REVIEW";
-const REASONS = { SEPARATE: "tereke / kamu kurumu", TK_21_1_DATE: "TK 21/1 tarihi eksik", TK_21_2: "TK 21/2" } as const;
+const REASONS = { SEPARATE: "tereke / kamu kurumu", TK_21_1_DATE: "yapıştırma günü eksik", TK_21_2: "TK 21/2", TERM: null } as const;
 type ReviewKind = keyof typeof REASONS;
-const titleOf = (kind: ReviewKind) => `Muhtara bırakılan tebligatı inceleyin (${REASONS[kind]})`;
+const titleOf = (kind: ReviewKind) => (REASONS[kind] ? `Muhtara bırakılan tebligatı inceleyin (${REASONS[kind]})` : "Tebliğ süresi hesaplanamadı, mazbatayı inceleyin");
 const keyOf = (tebligatId: string) => `TK21_2_REVIEW:${tebligatId}`;
 const isOpen = (task: { status: string }) => task.status === "PENDING" || task.status === "IN_PROGRESS";
 
@@ -42,7 +42,7 @@ export async function openTk212ReviewTask(tx: Prisma.TransactionClient, input: {
   const task = await lockTask(tx, tenantId, tebligatId);
   if (task && isOpen(task)) return void (await tx.task.update({ where: { id: task.id, tenantId }, data: { description } }));
   const assigneeId = await reviewer(tx, tenantId, caseId);
-  const dueDate = new Date(); // hemen; olası son gün açıklamadadır, vade diye gösterilmez
+  const dueDate = new Date(); // aynı gün; tahmini bir son gün vade diye yazılmaz (soru 27)
   if (!task) {
     await tx.task.create({
       data: withSystemCreation({ tenantId, caseId, title: titleOf(kind), description, status: "PENDING", priority: "URGENT", dedupeKey: keyOf(tebligatId), dueDate, assigneeId }, PRODUCER),

@@ -75,7 +75,7 @@ describeDb("FINAL R06b S21 — ekrandan açılan tebligatın borçlusu ve incele
       (await db.tebligat.create({
         data: { tenantId: w.tA, caseId: file.id, tebligatType: "ODEME_EMRI", addressType: "MERNIS", addressText: own.text, recipientName: "Sentetik Borçlu", channel: "PTT", status: "GONDERILDI", ...extra } as never,
       })).id;
-    const result = (id: string, body: object = {}) => http.post(w.u.link, `/tebligat/${id}/ptt-result`, { pttResult: "MUHTARLIGA_BIRAKILDI", ...DATES, ...body });
+    const result = (id: string, body: object = {}) => http.post(w.u.link, `/tebligat/${id}/ptt-result`, { pttResult: "MUHTARLIGA_BIRAKILDI", pttResultNote: "Sentetik gerekçe", ...DATES, ...body });
     const row = (id: string) => db.tebligat.findUniqueOrThrow({ where: { id } });
     const shown = async () => Object.fromEntries((await http.get(w.u.link, `/debtors/case/${file.id}`)).body.items.map((item: any) => [item.caseDebtorId, item]));
     const manual = (body: object) =>
@@ -159,9 +159,9 @@ describeDb("FINAL R06b S21 — ekrandan açılan tebligatın borçlusu ve incele
 
   describe("borçlu listesinde görünürlük (K7)", () => {
     const AWAITING = { status: "MUHTARLIGA_BIRAKILDI", pttResult: "MUHTARLIGA_BIRAKILDI", pttResultDate: new Date("2026-07-22"), ilanDate: new Date("2026-07-20") };
-    const review = { possibleLastDay: "2026-07-27T00:00:00.000Z" };
+    const review = { text: expect.stringContaining("Hesaplanamadı, mazbatayı hemen inceleyin.") };
 
-    it("borçlusu yazılmamış eski incelemenin olası süresi borçluda görünür, 'başlatılmadı' denmez", async () => {
+    it("borçlusu yazılmamış eski incelemenin süre uyarısı borçluda görünür, 'başlatılmadı' denmez", async () => {
       const t = await world({ tk21_2Eligibility: null });
       await t.old(AWAITING);
       const item = (await t.shown())[t.caseDebtorId];
@@ -178,7 +178,7 @@ describeDb("FINAL R06b S21 — ekrandan açılan tebligatın borçlusu ve incele
       await t.old(AWAITING);
       const items = await t.shown();
       for (const id of [t.caseDebtorId, other.caseDebtorId]) {
-        expect([items[id].tk21_2Review.possibleLastDay, codes(items[id])]).toEqual([review.possibleLastDay, ["TK21_2_REVIEW"]]);
+        expect([items[id].tk21_2Review, codes(items[id])]).toEqual([review, ["TK21_2_REVIEW"]]);
       }
     });
   });
@@ -244,7 +244,7 @@ describeDb("FINAL R06b S21 — ekrandan açılan tebligatın borçlusu ve incele
     it("olağan borçluda bilinen adres sonucu eskisi gibi yazılır; önce yazılmış sonuç tür değişince yeniden girilirse geri alınır", async () => {
       const t = await world();
       const id = await t.old({ addressType: "BILINEN" });
-      await t.result(id, { ilanDate: undefined, muhtarlikDate: "2026-07-20" }); // tarihsiz sonuç artık incelemeye düşer (soru 27/a)
+      await t.result(id); // yapıştırma günü olmayan sonuç incelemeye düşer (soru 27/a, 57)
       expect([(await t.row(id)).tk21Type, (await t.shown())[t.caseDebtorId].serviceStatus]).toEqual(["TK_21_1", "MUHTAR"]);
       await db.debtor.update({ where: { id: t.debtorId }, data: { type: "ESTATE" } });
       await t.result(id, { ilanDate: undefined });
@@ -266,29 +266,23 @@ describeDb("FINAL R06b S21 — ekrandan açılan tebligatın borçlusu ve incele
       expect(await db.serviceHistory.count({ where: { caseDebtorId: t.caseDebtorId } })).toBe(0);
     };
 
-    it("kararsız MERNİS adresinde muhtar yazılmaz; olası son gün ve posta sonucu yolu söylenir; karar verilince yazılır", async () => {
-      const t = await world({ tk21_2Eligibility: null });
-      const res = await t.manual({ addressId: t.addressId });
-      expect(res.status).toBe(400);
-      for (const text of ["Olası son gün: 27 Tem 2026", "İnceleme beklemek süreyi durdurmaz.", "Tebligat kartından girin"]) expect(res.body.message).toContain(text);
-      const blind = await t.manual({});
-      expect([blind.status, blind.body.message]).toEqual([400, expect.stringContaining("adresi seçin")]);
+    it("kartta muhtar durumu hiçbir adreste, hiçbir kararla yazılmaz; evraktaki sonuca yönlendirilir (R06g soru 71)", async () => {
+      const t = await world();
+      for (const decision of ["APPLICABLE", null] as const) {
+        await db.debtorAddress.update({ where: { id: t.addressId }, data: { tk21_2Eligibility: decision } });
+        for (const body of [{ addressId: t.addressId }, {}]) {
+          const res = await t.manual(body);
+          expect([res.status, res.body.message]).toEqual([409, expect.stringContaining("Tebligat kartında evrakın üzerinden girin")]);
+        }
+      }
       await untouched(t);
-      await db.debtorAddress.update({ where: { id: t.addressId }, data: { tk21_2Eligibility: "APPLICABLE" } });
-      expect((await t.manual({ addressId: t.addressId })).status).toBe(200);
-      await db.debtorAddress.update({ where: { id: t.addressId }, data: { tk21_2Eligibility: null } });
-      expect((await t.manual({ addressId: t.addressId, notes: "Sentetik not" })).status).toBe(200); // aynı tarih: yeni kesin yazım değil
-      expect((await t.manual({ addressId: t.addressId, deliveredAt: "2026-07-24" })).status).toBe(400);
     });
 
-    it("bilinen adreste yazılır; tereke borçlusunda hiçbir adreste yazılmaz", async () => {
+    it("tereke borçlusunda da yazılmaz", async () => {
       const t = await world({ type: "DECLARED", source: "CLIENT", tk21_2Eligibility: null });
       await db.debtor.update({ where: { id: t.debtorId }, data: { type: "ESTATE" } });
-      const res = await t.manual({ addressId: t.addressId });
-      expect([res.status, res.body.message]).toEqual([400, expect.stringContaining("Tereke borçlusunun tebligatı ayrı inceleme gerektirir.")]);
+      expect((await t.manual({ addressId: t.addressId })).status).toBe(409);
       await untouched(t);
-      await db.debtor.update({ where: { id: t.debtorId }, data: { type: "INDIVIDUAL" } });
-      expect((await t.manual({ addressId: t.addressId })).status).toBe(200);
     });
   });
 
@@ -302,13 +296,13 @@ describeDb("FINAL R06b S21 — ekrandan açılan tebligatın borçlusu ve incele
     expect([body.reviewRequired, body.message]).toEqual([true, expect.stringContaining("TK 21/2 kararı yok.")]);
   });
 
-  it("incelemedeki sonuç tarihsiz yeniden girilince kayıtlı posta tarihi ve olası son gün korunur (K7)", async () => {
+  it("incelemedeki sonuç tarihsiz yeniden girilince kayıtlı posta tarihi korunur, gün tahmin edilmez (K7)", async () => {
     const t = await world({ tk21_2Eligibility: null });
     const id = await t.old({ caseDebtorId: t.caseDebtorId });
     const first = (await t.result(id, { ilanDate: undefined })).body;
     const again = (await t.result(id, { ilanDate: undefined, pttResultDate: undefined })).body;
     expect((await t.row(id)).pttResultDate?.toISOString().slice(0, 10)).toBe("2026-07-22");
-    expect(again.possibleLastDay).toBe(first.possibleLastDay);
+    expect([first.message, again.message]).toEqual(Array(2).fill(expect.stringContaining("Hesaplanamadı, mazbatayı hemen inceleyin.")));
     const occurrences = await db.serviceOccurrence.findMany({ where: { sourceTebligatId: id } });
     expect(new Set(occurrences.map((row) => row.occurredOn.toISOString().slice(0, 10)))).toEqual(new Set(["2026-07-22"]));
   });
