@@ -173,7 +173,8 @@ describe('PR-A4-2 production exporter AST parity (observation only)', () => {
     }
     const unknown = classifyRichInterestUyapReadiness({ ...inventoryRow(PERSISTED_FIXTURES[0]),
       richCode: null, legacyType: null, dueLegacyType: 'PRA42_UNKNOWN', dueInterestStartDate: '2025-01-15' });
-    expect(extracted.fallback).toBe('FAIZT00003');
+    // Üretim bu türü artık kodlamadan durur; tanı aracı onu risk olarak işaretlemeyi sürdürür (daha ihtiyatlı).
+    expect(extracted.fallback).toBeNull();
     expect(unknown.faiztExporter).toMatchObject({ outputCode: 'FAIZT00003', silentFallback: true });
     const omitted = classifyRichInterestUyapReadiness({ ...inventoryRow(PERSISTED_FIXTURES[0]),
       richCode: null, legacyType: null, dueLegacyType: 'YASAL', dueInterestStartDate: null });

@@ -7,7 +7,7 @@ const CASE_ROW = { id: 'c1', fileNumber: '2026/1', client: { displayName: 'Sente
 type Row = Record<string, unknown>;
 const collected = (id: string, amount: number, date: string, currency = 'TRY') => ({ id, amount, currency, date: day(date) });
 
-function setup(dossier: Dossier, collections: Row[] = [], engine = true) {
+function setup(dossier: Dossier, collections: Row[] = [], engine = true, verified = true) {
   const prisma = {
     case: { findFirst: async () => CASE_ROW },
     collection: { findMany: async () => collections },
@@ -18,6 +18,8 @@ function setup(dossier: Dossier, collections: Row[] = [], engine = true) {
   };
   const balance = engine ? balanceService(dossier) : undefined;
   const cover = new CollectionService(prisma as never, {} as never, {} as never, undefined, {} as never, undefined, {} as never, undefined, balance);
+  // Mahsup ayrımının doğrulanması (YR-4) kendi testlerinde ölçülür; burada doğrulanmış sayılır.
+  jest.spyOn(cover, 'allocationVerified').mockResolvedValue(verified);
   jest.spyOn(cover, 'getCollectedBreakdown').mockResolvedValue({ PRINCIPAL: 0, INTEREST: 0, EXPENSE: 0, FEE: 0, ATTORNEY_FEE: 0, PENALTY: 0, OTHER: 0 } as never);
   return { cover, report: new ReportService(prisma as never, cover, {} as never, undefined, balance) };
 }

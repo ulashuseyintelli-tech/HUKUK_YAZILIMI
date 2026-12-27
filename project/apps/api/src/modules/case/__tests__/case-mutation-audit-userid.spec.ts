@@ -64,7 +64,7 @@ describe('WP-1c-2 — CASE update/delete/batchUpdate audit actor userId', () => 
     const { service, auditLog } = makeSvc();
     const before = { id: 'case-1', fileNumber: 'F1', currency: 'USD', fxClaimForm: null, fxRate: 40, fxRateSource: 'Sentetik kur', exchangeDate: null, claimItems: [] };
     (service as any).findOne = jest.fn(async () => before);
-    (service as any).prisma = withCaseOrderTransaction({ case: { update: jest.fn(async () => ({ fileNumber: 'F1' })) } });
+    (service as any).prisma = withCaseFinance(withCaseOrderTransaction({ case: { update: jest.fn(async () => ({ fileNumber: 'F1' })) } }), { tenantId: 't1', viewers: [ACTOR] });
 
     await (service as any).update('t1', 'case-1', { fxRate: null, fxRateSource: null }, ACTOR);
 

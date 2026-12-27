@@ -3,7 +3,7 @@ import * as ts from 'typescript';
 
 export interface ExtractedExporterMapping {
   entries: Record<string, string>;
-  fallback: string;
+  fallback: string | null;
 }
 
 export interface ExtractedNumericProjectionActivation {
@@ -75,10 +75,11 @@ export function extractFaiztMapping(sourcePath: string): ExtractedExporterMappin
   const method = findMethod(source, 'mapInterestTypeToCode');
   const entries = parseLiteralMap(findObjectLiteral(method, 'codeMap'));
   const expression = returnExpression(method);
-  if (!ts.isBinaryExpression(expression) || expression.operatorToken.kind !== ts.SyntaxKind.BarBarToken) {
-    throw new Error('FAIZT fallback must remain an explicit || expression.');
+  // Kodu bilinmeyen tür üretimde durur (S19-d, soru 22-A): dönüş yalnız eşlemenin kendisidir, yedek kod yazılmaz.
+  if (!ts.isElementAccessExpression(expression) || expression.getText(source) !== 'codeMap[interestType]') {
+    throw new Error('FAIZT mapping must return the mapped code without a fallback.');
   }
-  return { entries, fallback: literalString(expression.right) };
+  return { entries, fallback: null };
 }
 
 function countIdentifierCalls(root: ts.Node, name: string): number {

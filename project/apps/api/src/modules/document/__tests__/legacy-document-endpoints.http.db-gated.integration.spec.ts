@@ -247,10 +247,11 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       expect(await amounts(await seedCase(eski, []))).toMatchObject({ principal: 77777, total: null }); // faizi istenen eski dosyada oran yok
     });
 
-    it('belge şablonundaki sabit TL dolar dosyada dosyanın para birimiyle yazılır', async () => {
+    it('alacak tutarını sabit TL ile yazan şablon dolar dosyada belge üretmez; TL dosyada yazılır', async () => {
       const code = await template('SENTETIK_HACIZ', 'HACIZ_MUZEKKERESI', 'Borç: {{principal}} TL, toplam {{total}} TL');
       const content = async (caseId: string) => (await get(`/documents/case/${caseId}/generate/${code}`).expect(200)).body.content;
-      expect(await content(await seedCase({ currency: 'USD', fxClaimForm: 'FIILI_ODEME_KURU' }, [{ ...USD, itemType: 'PRINCIPAL' }]))).toBe('Borç: 1.000,00 USD, toplam 1.000,00 USD');
+      const usd = await seedCase({ currency: 'USD', fxClaimForm: 'FIILI_ODEME_KURU' }, [{ ...USD, itemType: 'PRINCIPAL' }]);
+      expect(await codes({ usd: () => get(`/documents/case/${usd}/generate/${code}`) })).toEqual({ usd: 'DOCUMENT_TEMPLATE_NOT_SUITABLE' });
       expect(await content(await seedCase({}, [FAIZSIZ]))).toBe('Borç: 1.000,00 TL, toplam 1.000,00 TL');
     });
   });

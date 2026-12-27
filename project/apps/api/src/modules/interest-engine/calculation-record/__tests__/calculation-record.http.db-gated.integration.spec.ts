@@ -12,6 +12,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../../test/sentetik-oran-satirlari';
+import { grantClientFinance } from '../../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../../test/test-db-env';
 import { StorageModule } from '../../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
@@ -49,6 +50,7 @@ describeWithDisposableDb('Hesap kaydı — HTTP + PostgreSQL', () => {
   const tenantId = `test-ci-calcrec-${suffix}`;
   let officeId: string;
   let userId: string;
+  let clientId: string;
   let otherUserId: string;
   let service: CalculationRecordService;
 
@@ -64,6 +66,9 @@ describeWithDisposableDb('Hesap kaydı — HTTP + PostgreSQL', () => {
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI CALCREC', slug: tenantId } });
     officeId = (await prisma.office.create({ data: { tenantId, name: 'CI CALCREC Büro' } })).id;
     userId = (await prisma.user.create({ data: { tenantId, role: 'ADMIN', email: `calcrec-${suffix}@example.test`, name: 'Sentetik', surname: 'Admin' } })).id;
+    // Soru 17-B: mali bilgi okuyan kişinin müvekkil izni açıkça verilir.
+    clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik müvekkil' } as never })).id;
+    await grantClientFinance(prisma, tenantId, userId, clientId);
     await prisma.tenant.create({ data: { id: `${tenantId}-b`, name: 'CI CALCREC B', slug: `${tenantId}-b` } });
     otherUserId = (await prisma.user.create({ data: { tenantId: `${tenantId}-b`, role: 'ADMIN', email: `calcrec-b-${suffix}@example.test`, name: 'Sentetik', surname: 'Admin' } })).id;
     await prisma.rateSchedule.createMany({
@@ -83,7 +88,7 @@ describeWithDisposableDb('Hesap kaydı — HTTP + PostgreSQL', () => {
 
   async function openCase(startDate: string | null = '2026-01-01') {
     const legalCase = await prisma.case.create({
-      data: { tenantId, fileNumber: `HK-${randomUUID().slice(0, 8)}`, type: 'GENERAL_EXECUTION', caseDate: day('2026-02-01'), principalAmount: 1000 },
+      data: { tenantId, fileNumber: `HK-${randomUUID().slice(0, 8)}`, type: 'GENERAL_EXECUTION', caseDate: day('2026-02-01'), principalAmount: 1000, clientId },
     });
     const item = await prisma.claimItem.create({
       data: {

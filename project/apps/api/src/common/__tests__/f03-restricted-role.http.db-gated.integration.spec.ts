@@ -340,7 +340,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
   // Owner 25.12.2026: oran merkezî tablodan okunur. Politika 07 `rate_schedule` okumasını verir (`F03_DB_READ_RIGHTS`); hak
   // kurulumda eksikse ekran varsayılan oran basmak yerine durur.
   it.each([
-    ['taslak belge', '/template-engine/takip-talebi/pdf', f03DraftDocument, 201],
+    ['taslak belge', '/template-engine/takip-talebi/pdf', { ...f03DraftDocument, interestInfo: { type: 'YASAL', variableRate: true } }, 201],
     ['faiz ön izlemesi', '/interest-engine/preview', { principalAmount: 1000, interestType: 'LEGAL_3095', startDate: '2026-01-01', endDate: '2026-02-01' }, 200],
   ])('değişen oranlı %s belgeli okuma hakkıyla çalışır; hak yoksa 403 ile durur, yazma ve belge yok', async (_ad, path, body, status) => {
     await sent();
@@ -419,13 +419,20 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     }
   });
 
-  it('soru 6-A: faiz isteyen takip talebi taslağı kısıtlı profilde de üretilmez; yazma ve rol reddi yok', async () => {
+  it('soru 6-A: doğrulanmış oran yokken faiz isteyen takip talebi taslağı kısıtlı profilde de üretilmez; yazma ve rol reddi yok', async () => {
+    const rates = await db.rateSchedule.findMany({ where: { tenant: { tenantId } }, select: { id: true, status: true } });
+    expect(rates.length).toBeGreaterThan(0);
+    await db.rateSchedule.updateMany({ where: { id: { in: rates.map(({ id }) => id) } }, data: { status: null } }); // doğrulanmamış satır hesaba girmez
+    try {
     const body = { ...f03DraftDocument, interestInfo: { type: 'YASAL', rate: 24, description: 'Yasal faiz', variableRate: true } };
     for (const path of ['', '/preview', '/download', '/pdf', '/word', '/udf', '/xml']) {
       await sent();
       const response = await call('POST', `/template-engine/takip-talebi${path}`, body);
       expect({ path, status: response.status, code: response.body.code, ...await sent() })
-        .toEqual({ path, status: 400, code: 'FAIZ_ORANI_DOGRULANMADI', writes: [], refusals: [] });
+        .toEqual({ path, status: 400, code: 'INTEREST_RATE_UNAVAILABLE', writes: [], refusals: [] });
+    }
+    } finally {
+      for (const { id, status } of rates) await db.rateSchedule.update({ where: { id }, data: { status } });
     }
   });
 

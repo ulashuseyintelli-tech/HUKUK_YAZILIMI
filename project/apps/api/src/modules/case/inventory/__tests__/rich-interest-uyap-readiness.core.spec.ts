@@ -298,7 +298,8 @@ describe('PR-A4-0 read-only paginated adapter', () => {
     // sözleşme hem eski deseni yasaklar hem de tipli hata kodunu zorunlu kılar.
     expect(numericExporter).not.toContain('UYAP_FAIZ_KODLARI');
     expect(numericExporter).toContain("error: 'UYAP_NUMERIC_INTEREST_PROJECTION_FAILED'");
-    expect(faiztExporter).toContain("return codeMap[interestType] || 'FAIZT00003'");
+    expect(faiztExporter).not.toContain("|| 'FAIZT00003'"); // soru 22-A / S19-d: bilinmeyen tür "Diğer" yazılmaz, çıktı durur
+    expect(faiztExporter).toContain('if (!UYAP_MAPPED_INTEREST_TYPES.has(interestType)) throw');
   });
 
   it('diagnostic core mutation veya UYAP submit çağrısı içermez', () => {

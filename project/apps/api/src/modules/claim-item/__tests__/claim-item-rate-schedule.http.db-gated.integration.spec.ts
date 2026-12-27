@@ -5,6 +5,7 @@ import { OfficeApprovalExecutionStatus, OfficeApprovalStatus, PrismaClient } fro
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
 import { ClaimItemModule } from '../claim-item.module';
@@ -86,8 +87,13 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
     await prisma.lawyer.create({
       data: { tenantId, officeId: office.id, userId: approverUser.id, name: 'Appr', surname: 'Partner', lawyerRank: 'PARTNER', tckn: '20000000046' },
     });
+    // Soru 17-B ve 51-B: mali yazım müvekkil izni, onay mali yetki sahibini ve ikinci mali yetkiliyi ister; ikisi de açıkça verilir.
+    const client = await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: `Sentetik müvekkil ${suffix}` } as never });
+    for (const id of [requesterUser.id, approverUser.id]) await grantClientFinance(prisma, tenantId, id, client.id);
+    await appointFinanceManager(prisma, tenantId, requesterUser.id);
+    await appointSecondFinanceApprover(prisma, tenantId, approverUser.id);
     const legalCase = await prisma.case.create({
-      data: { tenantId, fileNumber: `CI-RS-${label}-${suffix}`, type: 'GENERAL_EXECUTION', currency: 'USD' },
+      data: { tenantId, fileNumber: `CI-RS-${label}-${suffix}`, type: 'GENERAL_EXECUTION', currency: 'USD', clientId: client.id },
     });
     await prisma.caseLawyer.create({
       data: { caseId: legalCase.id, lawyerId: requesterLawyer.id, casePermissions: { canEditFinance: true } },
