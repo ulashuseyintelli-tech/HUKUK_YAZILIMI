@@ -4310,6 +4310,8 @@ export interface CaseJudgment {
   nafakaStartDate?: string;
   notes?: string;
   createdAt: string;
+  /** Mahkeme ilamı dışındaki dayanak belgenin türü ve kendi alanları; sunucu `metadata.belge` içinde saklar. */
+  metadata?: { belge?: { tur?: string; yevmiyeNo?: string; taraflar?: string; serh?: string } } | null;
 }
 
 // ============================================

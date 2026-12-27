@@ -209,6 +209,8 @@ export interface TemplateData {
     decisionNumber: string;       // Karar numarası
     decisionDate: string;         // Karar tarihi
     summary?: string;             // İlam özeti
+    /** Mahkeme ilamı dışındaki dayanak belge (soru 21): yukarıdaki alanlar yerine bu satırlar basılır. */
+    basis?: { kind: string; label: string; lines: string[] };
   };
   // Kira bilgileri
   leaseInfo?: { 
@@ -1037,6 +1039,15 @@ export class TemplateEngineService {
       content = content.replace(/\{\{debtor\.name\}\}/g, data.debtors[0].name);
       content = content.replace(/\{\{debtor\.identityNo\}\}/g, data.debtors[0].identityNo || '');
       content = content.replace(/\{\{debtor\.address\}\}/g, data.debtors[0].address || '');
+    }
+    if (data.courtInfo?.basis) {
+      const { label, lines } = data.courtInfo.basis;
+      content = content
+        .replace(/\{\{court\.name\}\}\n( *)\{\{court\.caseNumber\}\} E\., \{\{court\.decisionNumber\}\} K\.\n *Karar Tarihi: \{\{court\.decisionDate\}\}/g, (_match, indent: string) => lines.join(`\n${indent}`))
+        .replace('DAYANAK ILAM    :', 'DAYANAK BELGE   :')
+        .replace('EK: İlam sureti', () => `EK: ${label} sureti`)
+        .replace('tutarındaki ilam alacağının', 'tutarındaki alacağın')
+        .replace('Yukarda yazili ilam alacaginin', 'Yukarda yazili alacagin');
     }
     if (data.courtInfo) {
       content = content.replace(/\{\{court\.name\}\}/g, data.courtInfo.name);
@@ -1892,8 +1903,9 @@ BORCLU          :
      Adres: {{address}}
 {{/each}}
 
-DAYANAK ILAM    : ........................ Aile Mahkemesi'nin
-                  ....../....... E., ....../....... K. sayili nafaka ilami
+DAYANAK ILAM    : {{court.name}}
+                  {{court.caseNumber}} E., {{court.decisionNumber}} K. sayili nafaka ilami
+                  Karar Tarihi: {{court.decisionDate}}
 
 NAFAKA ALACAGI  :
 {{#each claimItems}}
@@ -2340,7 +2352,15 @@ Borclu: ............................    Yediemin: ..............................
     }
 
     // İlam bilgisi varsa ekle
-    if (data.courtInfo) {
+    if (data.courtInfo?.basis) {
+      xml += `
+  
+  <BasisDocument>
+    <DocumentType>${escapeXml(data.courtInfo.basis.label)}</DocumentType>
+${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(line)}</Detail>`).join('\n')}
+    <Summary>${escapeXml(data.courtInfo.summary)}</Summary>
+  </BasisDocument>`;
+    } else if (data.courtInfo) {
       xml += `
   
   <CourtInfo>
@@ -2437,7 +2457,9 @@ Borclu: ............................    Yediemin: ..............................
     const interestDesc = this.claimSentence(data);
     
     // Madde 6 - İlam bilgisi
-    const courtText = data.courtInfo 
+    const courtText = data.courtInfo?.basis
+      ? `${data.courtInfo.basis.lines.join('\n')}${data.courtInfo.summary ? `\nÖzet: ${data.courtInfo.summary}` : ''}`
+      : data.courtInfo 
       ? `${data.courtInfo.name}\nEsas No: ${data.courtInfo.caseNumber}\nKarar No: ${data.courtInfo.decisionNumber}\nKarar Tarihi: ${this.formatDate(data.courtInfo.decisionDate)}${data.courtInfo.summary ? `\nÖzet: ${data.courtInfo.summary}` : ''}`
       : '';
     
@@ -2818,7 +2840,9 @@ Borclu: ............................    Yediemin: ..............................
     const interestDesc = this.claimSentence(data);
     
     // Madde 6 - İlam bilgisi
-    const courtText = data.courtInfo 
+    const courtText = data.courtInfo?.basis
+      ? data.courtInfo.basis.lines.join('\n')
+      : data.courtInfo 
       ? `${data.courtInfo.name}\nEsas No: ${data.courtInfo.caseNumber}\nKarar No: ${data.courtInfo.decisionNumber}\nKarar Tarihi: ${this.formatDate(data.courtInfo.decisionDate)}`
       : '';
     
@@ -3097,7 +3121,7 @@ Borclu: ............................    Yediemin: ..............................
           }] : []),
           ...(data.courtInfo ? [{
             type: 'COURT_INFO',
-            title: 'Mahkeme Bilgileri',
+            title: data.courtInfo.basis ? 'Dayanak Belge Bilgileri' : 'Mahkeme Bilgileri',
             data: {
               courtInfo: data.courtInfo
             }
