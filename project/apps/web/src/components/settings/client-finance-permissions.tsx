@@ -6,7 +6,7 @@
 // istek, ayrı izin satırı ve ayrı denetim kaydı oluşur. "Bütün / gelecekteki müvekkiller" izni YOKTUR.
 // Kullanıldığı yer: work-scope-permission-card.tsx.
 
-import { useState } from "react";
+import { useState, type KeyboardEvent } from "react";
 import { api, type ClientFinanceKey, type WorkScopePermissionState } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
 
@@ -98,8 +98,13 @@ export function ClientFinancePermissions({
     await onChanged();
   }, "İzin geri alınamadı.");
 
+  /** Bölüm kişi kartının formu içindedir: girdideki Enter kartı kaydedip kapatır, işaretlenen izinler kaybolurdu. */
+  const keepFormOpen = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.key === "Enter" && e.target instanceof HTMLInputElement) e.preventDefault();
+  };
+
   return (
-    <section className="mt-3 border-t pt-2" aria-label="Müvekkil Mali Bilgileri" data-testid="client-finance-permissions">
+    <section className="mt-3 border-t pt-2" aria-label="Müvekkil Mali Bilgileri" data-testid="client-finance-permissions" onKeyDown={keepFormOpen}>
       <div className="text-xs font-medium">Müvekkil Mali Bilgileri</div>
       <p className="text-[10px] text-muted-foreground">
         Avans, masraf, dağıtım, ödeme, ücret ve ekstreyi görme ve bunlara onay verme izni; her müvekkil için ayrı verilir. Listede olmayan
@@ -128,7 +133,7 @@ export function ClientFinancePermissions({
         <input
           className={INPUT} aria-label="Müvekkil ara" placeholder="Müvekkil adı (boş: tümü)" value={search} disabled={off}
           onChange={(e) => setSearch(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void find(); } }}
+          onKeyDown={(e) => { if (e.key === "Enter") void find(); }}
         />
         <button type="button" className={INPUT} disabled={off} onClick={() => void find()}>Ara</button>
         {found?.length === 0 && <span className="text-[11px] text-muted-foreground">Müvekkil bulunamadı.</span>}

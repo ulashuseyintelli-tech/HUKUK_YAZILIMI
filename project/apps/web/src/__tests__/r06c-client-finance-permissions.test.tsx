@@ -120,4 +120,20 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
     show();
     expect(screen.queryByTestId('client-finance-permissions')).toBeNull();
   });
+
+  it("E3 — bölümdeki hiçbir girdide Enter kişi kartının formunu göndermez; arama kutusunda arar, düğmede düğmeyi çalıştırır", async () => {
+    show();
+    const box = within(await section());
+    await waitFor(() => expect(box.getByLabelText('Müvekkil ara')).toBeEnabled());
+    // fireEvent, varsayılan davranış durdurulduysa false döner.
+    expect(fireEvent.keyDown(box.getByLabelText('Müvekkil ara'), { key: 'Enter' })).toBe(false);
+    const check = await box.findByLabelText('Örnek Müvekkil A');
+    expect(mocked.getClients).toHaveBeenCalledTimes(1);
+    fireEvent.click(check);
+    for (const input of [check, box.getByLabelText('Neden'), box.getByLabelText(/Bitiş/), box.getByLabelText(/Görünen müvekkilleri seç/)]) {
+      expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false);
+      expect(fireEvent.keyDown(input, { key: 'Tab' })).toBe(true);
+    }
+    expect(fireEvent.keyDown(box.getByRole('button', { name: 'İzni kaydet' }), { key: 'Enter' })).toBe(true);
+  });
 });
