@@ -86,6 +86,9 @@ export default function ClientAccountingPage() {
     enabled: !!caseId && !!caseClientId,
   });
 
+  // Ödeme talebi ile bu okuma aynı izin kapısındadır (owner kararı 27.12.2026, soru 17-B): okuma reddedildiyse talep de reddedilir.
+  const payoutDenied = (outstandingQ.error as { status?: unknown } | null)?.status === 403;
+
   // Kart 2/3 — Seçili müvekkilin masraf özeti (ExpenseRequest, clientId filtreli)
   const expenseQ = useQuery({
     queryKey: ['client-accounting-expense', caseId, clientId, EXPENSE_CURRENCY],
@@ -219,6 +222,7 @@ export default function ClientAccountingPage() {
           loading={outstandingQ.isLoading}
           error={outstandingQ.isError}
           errorText={readRefusalText(outstandingQ.error, 'Yüklenemedi.')}
+          errorId="payout-denied-reason"
           fetching={outstandingQ.isFetching}
           value={outstandingQ.data ? formatMoneyString(outstandingQ.data.outstanding, currency) : null}
           note={
@@ -227,7 +231,7 @@ export default function ClientAccountingPage() {
             </>
           }
           action={
-            <Button size="sm" onClick={() => setShowPayoutModal(true)} disabled={!caseId || !caseClientId}>
+            <Button size="sm" onClick={() => setShowPayoutModal(true)} disabled={!caseId || !caseClientId || outstandingQ.isLoading || payoutDenied} aria-describedby={payoutDenied ? 'payout-denied-reason' : undefined}>
               <Plus className="w-4 h-4 mr-1" /> Ödeme Talebi Oluştur
             </Button>
           }
@@ -451,6 +455,7 @@ function SummaryCard({
   loading,
   error,
   errorText = 'Yüklenemedi.',
+  errorId,
   fetching,
   action,
 }: {
@@ -465,6 +470,8 @@ function SummaryCard({
   error?: boolean;
   /** Hata metni; sunucunun yazdığı neden varsa o. */
   errorText?: string;
+  /** Pasif düğmenin nedeni olarak bağlanan hata metninin kimliği. */
+  errorId?: string;
   fetching?: boolean;
   action?: ReactNode;
 }) {
@@ -486,7 +493,7 @@ function SummaryCard({
         {error ? (
           <div className="flex items-center gap-2 text-red-600 text-sm">
             <AlertCircle className="w-4 h-4" />
-            <span>{errorText}</span>
+            <span id={errorId}>{errorText}</span>
           </div>
         ) : loading || value === null ? (
           <Spinner className="w-5 h-5" />
