@@ -71,7 +71,7 @@ export const UYAP_MAPPED_INTEREST_TYPES: ReadonlySet<string> = new Set([
 function mapTakipTuru(type: CaseType, subType: string | null): UyapTakipTuru {
   const typeStr = type as string;
   const subTypeStr = subType || '';
-  
+
   // Kambiyo takipleri
   if (typeStr.includes('KAMBIYO') || subTypeStr.includes('KAMBIYO')) {
     if (subTypeStr.includes('CEK')) return 'KAMBIYO_CEK';
