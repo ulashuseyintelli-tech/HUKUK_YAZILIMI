@@ -11,6 +11,23 @@ import type * as SMTPTransport from 'nodemailer/lib/smtp-transport';
  */
 export const OUTBOUND_DELIVERY_TIMEOUT_MS = 4_000;
 
+/** Bir adres alanının (from, to, cc …) en çok karakter sayısı; olağan alıcı listelerinin çok üstündedir. */
+const MAX_ADDRESS_FIELD_LENGTH = 8_192;
+
+/**
+ * nodemailer 7'nin adres çözümleyicisi uzun ve bozuk adreste sunucuyu saniyelerce meşgul eder (GHSA-v53p-9fqp-m79j).
+ * Aşırı uzun adres çözümleyiciye verilmeden reddedilir; hata kodu `classify` için kesin rettir.
+ * Çağıran: bütün `sendMail` çağrıları.
+ */
+export function withBoundedAddresses<T extends SendMailOptions>(mail: T): T {
+  for (const field of [mail.from, mail.to, mail.cc, mail.bcc, mail.replyTo, mail.sender]) {
+    if (field && (typeof field === 'string' ? field : JSON.stringify(field)).length > MAX_ADDRESS_FIELD_LENGTH) {
+      throw Object.assign(new Error('E-posta adresi çok uzun'), { code: 'EENVELOPE' });
+    }
+  }
+  return mail;
+}
+
 /**
  * Başarısız SMTP gönderiminin kesinliği:
  *  - `TEMPORARY` : ileti KESİN gönderilmedi, neden geçici → kullanıcı yeniden deneyebilir.
@@ -73,6 +90,7 @@ export class SmtpDelivery {
    * sonradan ilerlese bile ileti verilmez, yani "gönderilmedi" sonucu kesindir. Verilmeye başlandıysa dokunulmaz.
    */
   async sendWithin(transporter: Transporter, mail: SendMailOptions): Promise<SentMessageInfo> {
+    const bounded = withBoundedAddresses(mail); // zamanlayıcıdan ÖNCE: ret, bekleyen süre bırakmasın
     transporter.use?.('stream', (compiled, done) => {
       compiled.message.processFunc((source) => this.openGate(source));
       done();
@@ -84,7 +102,7 @@ export class SmtpDelivery {
         reject(Object.assign(new Error('SMTP delivery timed out'), { code: 'ETIMEDOUT' }));
       }, OUTBOUND_DELIVERY_TIMEOUT_MS);
     });
-    const sending = transporter.sendMail(mail);
+    const sending = transporter.sendMail(bounded);
     // Süre dolduktan sonra gelen ret artık beklenmiyor; yakalanmamış ret olarak süreci etkilemesin.
     Promise.resolve(sending).catch(() => undefined);
     try {

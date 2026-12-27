@@ -9,7 +9,7 @@ import {
   UploadedFile,
   BadRequestException,
 } from "@nestjs/common";
-import { FileInterceptor } from "@nestjs/platform-express";
+import { UploadFileInterceptor } from "../../common/upload-file.interceptor";
 // OWN-13 I02-R1: CLIENT mutasyon aktör bağlamı tek fabrikadan üretilir (fail-closed).
 import { buildClientMutationActor } from "../client/client.service";
 import { Response } from "express";
@@ -174,7 +174,7 @@ export class ExportImportController {
 
   // Excel'den müvekkil içe aktar
   @Post("clients/import")
-  @UseInterceptors(FileInterceptor("file"))
+  @UseInterceptors(UploadFileInterceptor("file"))
   // OWN-13 I02-R1: `role` de taşınır — Excel içe aktarımı CLIENT oluşturur, dolayısıyla
   // D01 yetkisine tabidir. Değer YALNIZ auth context'inden gelir.
   async importClients(

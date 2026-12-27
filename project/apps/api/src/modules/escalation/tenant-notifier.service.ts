@@ -2,7 +2,7 @@ import { Injectable, Logger } from "@nestjs/common";
 import { OfficeService } from "../office/office.service";
 import { fetchWithTimeout } from "../../common/fetch-with-timeout.util";
 import { isOutboundMessagingDisabled } from "../notification/outbound-messaging-switch";
-import { SmtpDelivery } from "../notification/smtp-delivery";
+import { SmtpDelivery, withBoundedAddresses } from "../notification/smtp-delivery";
 import { normalizeTrPhone } from "./escalation-logic";
 import * as nodemailer from "nodemailer";
 
@@ -61,7 +61,7 @@ export class TenantNotifier {
         ...delivery.transportOptions,
       } as nodemailer.TransportOptions);
       const from = `"${s.smtpFromName || "Hukuk Bürosu"}" <${s.smtpFromEmail || s.smtpUser}>`;
-      await transporter.sendMail({ from, to, subject, html });
+      await transporter.sendMail(withBoundedAddresses({ from, to, subject, html }));
       return "SENT";
     } catch (e: any) {
       this.logger.error(`Eskalasyon e-posta hatası (${to}): ${e?.message}`);
