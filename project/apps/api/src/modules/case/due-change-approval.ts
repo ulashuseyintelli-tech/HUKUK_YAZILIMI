@@ -218,6 +218,7 @@ export interface CaseDueEffectiveState {
   readonly interestRate: unknown;
   readonly interestStartDate: Date | null;
   readonly interestEndDate: Date | null;
+  readonly accruesInterest?: boolean;
 }
 
 const fixed2 = (value: unknown): string | null =>
@@ -236,6 +237,8 @@ export function caseDueEffectiveSnapshot(due: CaseDueEffectiveState): Record<str
     interestRate: fixed2(due.interestRate),
     interestStartDate: isoDate(due.interestStartDate),
     interestEndDate: isoDate(due.interestEndDate),
+    // Yalnız "faiz işlemez" kaydında yazılır: önceden açılmış taleplerin özeti değişmez
+    ...(due.accruesInterest === false ? { interestAccrualStatus: 'NO_INTEREST' } : {}),
   };
 }
 

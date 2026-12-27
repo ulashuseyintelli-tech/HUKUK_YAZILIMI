@@ -5583,8 +5583,8 @@ export class CaseService {
           dueDate: data.dueDate ? new Date(data.dueDate) : undefined,
           currency: data.currency,
           ...normalizedInterest.persisted,
-          interestStartDate: data.interestStartDate ? new Date(data.interestStartDate) : undefined,
-          interestEndDate: data.interestEndDate ? new Date(data.interestEndDate) : undefined,
+          interestStartDate: normalizedInterest.clearsInterestDates ? null : data.interestStartDate ? new Date(data.interestStartDate) : undefined,
+          interestEndDate: normalizedInterest.clearsInterestDates ? null : data.interestEndDate ? new Date(data.interestEndDate) : undefined,
           sourceDocumentNo: data.sourceDocumentNo,
           hasKdv: data.hasKdv,
           kdvRate: data.kdvRate,
@@ -5746,7 +5746,10 @@ export class CaseService {
       interestTypeCode?: InterestTypeCode | null;
       interestType?: PrismaInterestType | null;
       interestRate?: number | null;
+      accruesInterest?: boolean;
     };
+    /** Nafaka satırı faizsiz kaydedilirken satırdaki faiz günleri de kalkar. */
+    clearsInterestDates?: boolean;
     bridge: Partial<DueForClaimItemSync>;
   } {
     const hasInterestWrite = [
@@ -5786,7 +5789,15 @@ export class CaseService {
       noInterestReason: input.noInterestReason,
     });
 
-    if (normalized.mode === 'OMITTED') return { persisted: {}, bridge: {} };
+    // Nafaka satırının alacak kalemi yoktur: "faiz işlemez" beyanı satırın kendisinde tutulur (faiz istenip istenmediği düşmesin)
+    const ownsInterestStatus = (input.type ?? current?.type) === DueType.NAFAKA;
+    if (normalized.mode === 'OMITTED') {
+      return { persisted: ownsInterestStatus && input.interestAccrualStatus === InterestAccrualStatus.UNKNOWN ? { accruesInterest: true } : {}, bridge: {} };
+    }
+    const declined = normalized.mode === 'NO_INTEREST';
+    if (ownsInterestStatus && declined && (input.interestStartDate || input.interestEndDate)) {
+      throw new BadRequestException('Faiz istenmeyen nafaka satırına faiz tarihi yazılamaz.');
+    }
 
     if (normalized.mode === 'NO_INTEREST' && !actorUserId) {
       throw new BadRequestException('NO_INTEREST aktörü authenticated server context üzerinden zorunludur.');
@@ -5811,7 +5822,9 @@ export class CaseService {
         interestTypeCode: normalizedData.interestTypeCode,
         interestType: normalizedData.interestType as PrismaInterestType | null,
         interestRate: normalizedData.interestRate,
+        ...(ownsInterestStatus ? { accruesInterest: !declined } : {}),
       },
+      clearsInterestDates: ownsInterestStatus && declined,
       bridge,
     };
   }

@@ -13,6 +13,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -20,6 +21,7 @@ import { CaseModule } from '../../case/case.module';
 import { DocumentModule } from '../../document/document.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
+import { OfficeApprovalService } from '../../office-approval/office-approval.service';
 import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { PdfModule } from '../../pdf/pdf.module';
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
@@ -196,6 +198,49 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
       expect(String(dogrulama.errors)).toContain('Nafaka (1 satır)');
       for (const path of [`/uyap/xml/case/${id}`, `/uyap/xml/case/${id}/download`]) expect(await sonuc(path)).toBe('TAKIP_UYAP_FARKI');
       for (const path of [`/template-engine/odeme-emri/case/${id}`, `/documents/case/${id}/payment-order`]) expect(await sonuc(path)).toBe(DISARIDA);
+    });
+  });
+  describe('satırdaki "faiz işlemez" kaydı', () => {
+    it('yalnız nafaka satırı olan dosyada tanınır: takip talebi faiz istemeden çıkar', async () => {
+      const id = await dosya(NAFAKA_DOSYASI);
+      for (const amount of [5001, 5002]) await satir(id, { type: 'NAFAKA', amount, accruesInterest: false });
+      const talep = await metin(id);
+      expect(talep).toContain('10.003,00');
+      expect(talep).not.toMatch(/tarihinden itibaren asıl alacağa işleyecek/);
+    });
+
+    it('ekrandan istenir, ikinci kişinin onayıyla satıra yazılır, satırdaki faiz bilgisi kalkar ve geri alınabilir', async () => {
+      const onaylayan = (await prisma.user.create({ data: { tenantId, email: `tutar-2-${suffix}@example.test`, name: 'Sentetik', surname: 'Ortak', role: 'ADMIN' } })).id;
+      const office = await prisma.office.findFirstOrThrow({ where: { tenantId } });
+      await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId: onaylayan, isActive: true, name: 'Sentetik', surname: 'Ortak', lawyerRank: 'PARTNER', tckn: syntheticTckn(2) } });
+      for (const id of [userId, onaylayan]) await grantClientFinance(prisma, tenantId, id, clientId);
+      await appointFinanceManager(prisma, tenantId, userId);
+      await appointSecondFinanceApprover(prisma, tenantId, onaylayan);
+
+      const id = await dosya(NAFAKA_DOSYASI);
+      const dueId = await satir(id, { type: 'NAFAKA', amount: 5001, ...KANUNI });
+      const { id: lawyerId } = await prisma.lawyer.findFirstOrThrow({ where: { tenantId, userId } });
+      await prisma.caseLawyer.create({ data: { caseId: id, lawyerId, role: 'RESPONSIBLE', isResponsible: true, casePermissions: { canEditFinance: true } } });
+      const degistir = async (body: object) => {
+        const res = await request(app.getHttpServer()).patch(`/cases/${id}/dues/${dueId}`).set('x-test-user-id', userId).send(body);
+        expect(res.body).toMatchObject({ approvalRequired: true, fields: expect.arrayContaining(['interestAccrualStatus']) });
+        await app.get(OfficeApprovalService).approve(res.body.approvalRequestId, onaylayan);
+        return prisma.due.findUniqueOrThrow({ where: { id: dueId } });
+      };
+      expect(await degistir({ interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Sentetik gerekçe', interestTypeCode: null })).toMatchObject({
+        accruesInterest: false, interestType: null, interestTypeCode: null, interestRate: null, interestStartDate: null,
+      });
+      expect(await metin(id)).toContain('5.001,00');
+      expect(await degistir({ interestAccrualStatus: 'UNKNOWN' })).toMatchObject({ accruesInterest: true });
+      expect(await metin(id)).toBe('FAIZ_ORANI_DOGRULANMADI');
+    });
+
+    it('kayıt yoksa ya da satırda faiz bilgisi de yazılıysa faiz istenmiş sayılır ve belge durur', async () => {
+      for (const data of [{}, { accruesInterest: false, interestType: 'YASAL' }, { accruesInterest: false, interestRate: 24 }, { accruesInterest: false, interestStartDate: GUN }]) {
+        const id = await dosya(NAFAKA_DOSYASI);
+        await satir(id, { type: 'NAFAKA', amount: 5001, ...data });
+        expect({ data, sonuc: await metin(id) }).toEqual({ data, sonuc: 'FAIZ_ORANI_DOGRULANMADI' });
+      }
     });
   });
   describe('çek takip talebinde tazminat', () => {

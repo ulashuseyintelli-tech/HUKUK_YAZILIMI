@@ -44,6 +44,7 @@ import {
   hasInterestOnlyInDues,
   interestOutsideError,
   interestUndecidedError,
+  declinesInterest,
   isInterestDemanded,
   itemDemandsInterest,
   printsInterestDemand,
@@ -578,7 +579,7 @@ export class TemplateEngineService {
       amount: Number(item.demandedAmount ?? item.amount) || 0,
       currency: item.currency || 'TRY', 
       dueDate: item.dueDate?.toISOString().split('T')[0],
-      interestType: item.interestAccrualStatus === 'NO_INTEREST' ? undefined : item.interestType || 'YASAL',
+      interestType: declinesInterest({ ...item, type: item.type || item.itemType }) ? undefined : item.interestType || 'YASAL',
       interestAmount: item.interestAmount ? Number(item.interestAmount) : undefined,
       interestStartDate: item.interestStartDate?.toISOString().split('T')[0],
     }));
@@ -590,6 +591,8 @@ export class TemplateEngineService {
       interestType: item.interestType,
       interestTypeCode: item.interestTypeCode,
       accruesInterest: item.accruesInterest,
+      interestRate: item.interestRate,
+      interestStartDate: item.interestStartDate,
     }));
     const undecidedInterest = undecidedInterestLabels(demandItems);
     const interestOutsideItems = hasClaimItemRecords && hasInterestOnlyInDues(caseRecord.dues ?? []);
