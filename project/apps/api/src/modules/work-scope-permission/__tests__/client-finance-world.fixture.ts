@@ -221,7 +221,14 @@ export class ClientFinanceWorld {
     this.ids.set(`task:${tag}`, (await db.task.create({
       data: { tenantId, caseId, clientId, createdById: actor, title: `Masraf takibi - ${word}`, description: `${7100 + cents} TL masraf talebi müvekkile gönderildi`, dedupeKey: `EXPENSE_OVERDUE:${expense}` } as never,
     })).id);
-    void disposition;
+    const disclosure = keep('disclosure', (await db.clientFinancialDisclosure.create({ data: { tenantId, caseId, caseClientId, collectionDispositionId: disposition } })).id);
+    keep('disclosureVersion', (await db.clientFinancialDisclosureVersion.create({
+      data: {
+        tenantId, disclosureId: disclosure, version: 1, status: 'PUBLISHED', publishedAt: new Date(), sourceCollectionId: collection, sourceCollectionAmount: D(9000),
+        sourceCollectionDate: new Date(), dispositionTotalAmount: D(9000), dispositionPostedAt: new Date(), totalCollected: D(9000), clientNetAmount: D(6600 + cents),
+        snapshotHash: `ozet-${tag}`, sourceFingerprint: `iz-${tag}`, sendIdempotencyKey: `d-${tag}-${this.suffix}`, notificationContent: `${word} ${6600 + cents}`, correctionReason: `${word} gerekçe`,
+      },
+    })).id);
   }
 
   private async seed() {
