@@ -80,6 +80,19 @@ describe('Y-76 — avans bakiyesi kartında ret nedeni', () => {
     expect(screen.queryByText('ödeme penceresi')).toBeNull();
   });
 
+  it('soru 51 (B): tutarı görebilen ama ödeme talebi açamayan kişide düğme pasiftir, neden sunucudan gelir ve tutar görünür', async () => {
+    const reason = 'Müvekkile ödeme talebini yalnız ortak ya da yönetici konumundaki avukat açar.';
+    vi.spyOn(clientAccountingApi, 'getOutstanding').mockResolvedValue({ currency: 'TRY', outstanding: '300', payoutRequestDenied: reason } as never);
+    fetchMock.mockImplementation(async () => json(403, body));
+    show();
+    expect(await screen.findByText(formatMoneyString('300', 'TRY'))).toBeInTheDocument();
+    const button = screen.getByRole('button', { name: /Ödeme Talebi Oluştur/ });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription(reason);
+    fireEvent.click(button);
+    expect(screen.queryByText('ödeme penceresi')).toBeNull();
+  });
+
   it.each([
     ['izinli kişide', null],
     ['geçici hatada (izin reddi değil)', Object.assign(new Error('500'), { status: 500, body: { message: 'Internal server error' } })],

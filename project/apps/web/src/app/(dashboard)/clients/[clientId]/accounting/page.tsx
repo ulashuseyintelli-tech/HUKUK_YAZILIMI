@@ -87,7 +87,9 @@ export default function ClientAccountingPage() {
   });
 
   // Ödeme talebi ile bu okuma aynı izin kapısındadır (owner kararı 27.12.2026, soru 17-B): okuma reddedildiyse talep de reddedilir.
-  const payoutDenied = (outstandingQ.error as { status?: unknown } | null)?.status === 403;
+  // Soru 51 (B): tutarı görebilen herkes ödeme talebi açamaz; nedeni sunucu yazar.
+  const payoutRequestDenied = outstandingQ.data?.payoutRequestDenied;
+  const payoutDenied = !!payoutRequestDenied || (outstandingQ.error as { status?: unknown } | null)?.status === 403;
 
   // Kart 2/3 — Seçili müvekkilin masraf özeti (ExpenseRequest, clientId filtreli)
   const expenseQ = useQuery({
@@ -230,6 +232,7 @@ export default function ClientAccountingPage() {
           note={
             <>
               Tahsilatlardan müvekkile ödenecek tutar. Masraf talepleri bu tutara <strong>dâhil değildir</strong>.
+              {payoutRequestDenied && <span id="payout-denied-reason" className="mt-1 block">{payoutRequestDenied}</span>}
             </>
           }
           action={

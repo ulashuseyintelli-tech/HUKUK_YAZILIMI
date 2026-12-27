@@ -385,17 +385,19 @@ describeDb('M-4/J-08 payout actor A, 168 hours and idempotency (HTTP + disposabl
 
   it('soru 51 (B): ikinci mali yetkili yokken talep açılır ama onaylanamaz ve kesinleşmez; yetki geri alınınca onaylı ödeme de yürümez', async () => {
     await withFinanceRule(prisma, fixture.tenantId, fixture.actorUserId, async (rule) => {
-      const id = (await post('/client-payouts/request', fixture.plainUserId, dto()).expect(201)).body.data.approvalRequestId as string;
+      // Tutarı görmek ödeme talebi açma hakkı vermez: ortak ya da yönetici konumu olmayan kişi 403 alır.
+      expect((await post('/client-payouts/request', fixture.plainUserId, dto()).expect(403)).body.code).toBe('CLIENT_PAYOUT_FORBIDDEN');
+      const id = (await post('/client-payouts/request', actors.manager, dto()).expect(201)).body.data.approvalRequestId as string;
       const approve = async (who: string) => { const { status, body } = await post(`/office-approvals/${id}/approve`, who, {}); return [status, body.code]; };
       const finalize = async () => { const { status, body } = await post(`/client-payouts/${id}/finalize`, fixture.actorUserId, dto()); return [status, body.code]; };
       const before = await financialRows();
-      for (const who of [fixture.actorUserId, actors.partner, actors.manager]) expect(await approve(who)).toEqual([409, 'SECOND_FINANCE_APPROVER_MISSING']);
+      for (const who of [fixture.actorUserId, actors.partner]) expect(await approve(who)).toEqual([409, 'SECOND_FINANCE_APPROVER_MISSING']);
       await rule.appointSecond(actors.partner);
-      for (const who of [actors.manager, actors.delegate]) expect(await approve(who)).toEqual([403, 'FINANCE_APPROVER_NOT_AUTHORIZED']);
+      for (const who of [actors.delegate]) expect(await approve(who)).toEqual([403, 'FINANCE_APPROVER_NOT_AUTHORIZED']);
       expect(await approve(actors.partner)).toEqual([201, undefined]);
       await rule.dropSecond();
       expect(await finalize()).toEqual([409, 'SECOND_FINANCE_APPROVER_MISSING']);
-      await rule.appointSecond(actors.manager); // yeni kişi, eski kişinin verdiği onayı yürürlüğe sokmaz
+      await rule.appointSecond(actors.delegate); // yeni kişi, eski kişinin verdiği onayı yürürlüğe sokmaz
       expect(await finalize()).toEqual([409, 'FINANCE_APPROVAL_SUPERSEDED']);
       expect(await financialRows()).toEqual(before);
       await rule.appointSecond(actors.partner);

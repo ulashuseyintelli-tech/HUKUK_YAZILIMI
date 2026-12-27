@@ -642,6 +642,7 @@ src/modules/client-notification/__tests__/notification-history-permission.http.d
 src/modules/work-scope-permission/__tests__/client-finance-scope.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/client-finance-traces.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/finance-authority.http.db-gated.integration.spec.ts
+src/modules/work-scope-permission/__tests__/office-rights-matrix.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/second-finance-approver.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/work-scope-permission.http.db-gated.integration.spec.ts
 src/modules/client-notification/__tests__/notification-history-access.http.db-gated.integration.spec.ts

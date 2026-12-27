@@ -37,6 +37,8 @@ export interface OutstandingResult {
   currency: string;
   /** Decimal string. Σ POSTED CLIENT_PAYABLE (Collection CONFIRMED) − Σ RECORDED ClientPayout. */
   outstanding: string;
+  /** Ödeme talebi açamayan kişide sunucunun yazdığı neden (soru 51-B); alan yoksa talep açılabilir. */
+  payoutRequestDenied?: string;
 }
 
 export interface ClientPayoutListItem {

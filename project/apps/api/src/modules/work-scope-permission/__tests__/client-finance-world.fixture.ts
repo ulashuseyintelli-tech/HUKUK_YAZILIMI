@@ -263,7 +263,7 @@ export class ClientFinanceWorld {
     await this.finance(kb.id, this.b, kb.links[0], 'KB', true);
     await this.finance(kab.id, this.a, kab.links[0], 'KAB-A', false);
     await this.finance(kab.id, this.b, kab.links[1], 'KAB-B', true);
-    this.ids.set('caseClient:KB', kb.links[0]).set('caseClient:KAB-B', kab.links[1]);
+    this.ids.set('caseClient:KA', ka.links[0]).set('caseClient:KB', kb.links[0]).set('caseClient:KAB-B', kab.links[1]);
     this.ids.set('user', this.partner.userId).set('lawyer', this.partner.lawyerId);
   }
 

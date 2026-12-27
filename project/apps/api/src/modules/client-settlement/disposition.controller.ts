@@ -1,9 +1,10 @@
-import { Controller, Get, Post, Param, Query, Body, Request, UseGuards, Header } from '@nestjs/common';
+import { Controller, Get, Post, Param, Query, Body, Request, UseGuards, Header, Optional } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { PrismaService } from '../../prisma/prisma.service';
 import { DispositionPostingService } from './disposition-posting.service';
 import { ClientFinancialDisclosureCommandService } from './client-financial-disclosure-command.service';
+import { ClientPayoutService, PAYOUT_REQUEST_NOT_ALLOWED } from './client-payout.service';
 import { ClientSettlementReadService } from './client-settlement-read.service';
 import { DistributionRecommendationService } from './distribution-recommendation.service';
 import { PostDispositionDto } from './dto/post-disposition.dto';
@@ -29,6 +30,7 @@ export class DispositionController {
     private readonly distribution: DistributionRecommendationService,
     // CLIENT-FD-ACT-R01-I03: yetkili disclosure yazma entrypoint'i (aktivasyon kapisi servis icinde).
     private readonly disclosureCommand: ClientFinancialDisclosureCommandService,
+    @Optional() private readonly payouts?: ClientPayoutService,
   ) {}
 
   /**
@@ -97,6 +99,8 @@ export class DispositionController {
     @Query('currency') currency?: string,
   ) {
     const data = await this.readService.getOutstanding(req.user.tenantId, caseId, caseClientId, currency || 'TRY');
+    // Soru 51 (B): tutarı görmek ödeme talebi açma hakkı vermez; ekran düğmeyi bu nedenle kapatır. Asıl denetim `requestPayout`tadır.
+    if (this.payouts && !(await this.payouts.canRequestPayout(req.user.id))) return { data: { ...data, payoutRequestDenied: PAYOUT_REQUEST_NOT_ALLOWED } };
     return { data };
   }
 
