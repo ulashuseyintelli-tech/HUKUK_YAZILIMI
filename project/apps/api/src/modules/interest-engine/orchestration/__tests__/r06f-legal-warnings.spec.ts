@@ -27,6 +27,37 @@ describe('H-03: sözleşmede yazılı temerrüt oranı', () => {
   });
 });
 
+describe('yazılı akdi oran sessizce atlanmaz (AKDI-05, AKDI-06)', () => {
+  const akdi = (percent: number, validFrom: string, validTo: string | null, kind = 'AKDI') => ({ ...row(kind, percent), validFrom, validTo });
+  const run = (rows: unknown[], extra: Record<string, unknown> = {}) => balance({ items: [principal('p1', 1000, '2025-01-01', { interestRateSchedule: rows, ...extra })] }, AS_OF);
+
+  it('kanuni tür seçiliyse vadeye kadar yazılmış daha düşük akdi oranın uygulanmadığı söylenir; tutar değişmez', async () => {
+    const raw = await run([akdi(15, '2025-01-01', '2025-01-05')]);
+    expect(interest(raw)).toBe(10);
+    const text = textOf(raw, 'CONTRACT_RATE_NOT_APPLIED');
+    expect(text).toContain('%15');
+    expect(text).toContain('01.01.2025');
+    expect(text).toContain('%36,5');
+  });
+
+  it.each<[string, unknown[]]>([
+    ['uygulanan yüksek akdi oran', [akdi(73, '2025-01-01', '2025-01-05')]],
+    ['faiz dönemi dışındaki akdi oran', [akdi(15, '2024-01-01', '2024-12-31')]],
+    ['akdi oran yok', []],
+  ])('gereksiz uyarı yok: %s', async (_ad, rows) => {
+    expect(codes(await run(rows))).not.toContain('CONTRACT_RATE_NOT_APPLIED');
+  });
+
+  it('bitişi yazılı akdi dönem temerrüt dönemiyle çakışıyorsa söylenir; temerrüt oranı uygulanmayı sürdürür', async () => {
+    const contractual = { interestTypeCode: 'CONTRACTUAL', interestRate: 36.5 };
+    const raw = await run([akdi(36.5, '2025-01-01', '2025-01-08'), akdi(73, '2025-01-06', null, 'TEMERRUT')], contractual);
+    expect(interest(raw)).toBe(15);
+    expect(textOf(raw, 'CONTRACT_RATE_PERIODS_OVERLAP')).toContain('06.01.2025–08.01.2025');
+    expect(codes(await run([akdi(36.5, '2025-01-01', '2025-01-05'), akdi(73, '2025-01-06', null, 'TEMERRUT')], contractual))).not.toContain('CONTRACT_RATE_PERIODS_OVERLAP');
+    expect(codes(await run([akdi(36.5, '2025-01-01', null), akdi(73, '2025-01-06', null, 'TEMERRUT')], contractual))).not.toContain('CONTRACT_RATE_PERIODS_OVERLAP');
+  });
+});
+
 describe('H-07 ve H-11: sözleşme oranı uyarıları', () => {
   const contract = (rows: unknown[] | null, interestRate = 10) => principal('p1', 1000, '2025-01-01', { interestTypeCode: 'CONTRACTUAL', interestRate, interestRateSchedule: rows });
   it('temerrüt oranı yazılı değil ve akdi oran o günkü kanuni oranın altındaysa uyarır', async () => {
