@@ -103,7 +103,7 @@ export async function isOfficeFinanceHidden(db: Db | undefined, tenantId: string
   return (await financeClientIds(db, tenantId, userId)).length === 0 || isClientFinanceHidden(db, tenantId, userId, { office: true });
 }
 
-const ASK = 'Bu izni büronun mali yetki sahibi kişi kartından müvekkil bazında verir.';
+export const ASK = 'Bu izni büronun mali yetki sahibi kişi kartından müvekkil bazında verir.';
 /** Hangi müvekkilin eksik olduğu, kaç müvekkil olduğu ve tutar yazılmaz. */
 export const CLIENT_FINANCE_HIDDEN_NOTICE = `Mali bilgilerin tamamını görme izniniz olmadığı için gösterilmiyor. ${ASK}`;
 export const CLIENT_FINANCE_SCOPE_DENIED = {

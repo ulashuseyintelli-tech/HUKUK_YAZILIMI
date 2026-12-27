@@ -13,6 +13,8 @@ import { PayoutApprovalPolicy, payoutApprovalWindow } from '../../office-approva
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
 import { payoutLockKey } from '../payout-lock';
 import { syntheticPeople } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { financeAuthorityLockKey } from '../../work-scope-permission/second-finance-approver';
+import { withFakeFinance } from '../../../../test/finance-access-tx';
 
 const D = (n: number) => new Prisma.Decimal(n);
 const people = syntheticPeople('t1');
@@ -98,6 +100,7 @@ function buildPrisma(opts: {
     // TM3 Faz C C-1 — computeOutstanding artık offset okur (tx içinde); no-op (yokken sonuç birebir aynı).
     clientOffset: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }), findMany: jest.fn().mockResolvedValue([]) },
   };
+  withFakeFinance(tx, { tenantId: 't1', views: { [ACTOR.userId]: ['cl-1'] } }, [{ id: 'case1', tenantId: 't1', clientId: 'cl-1' }]);
   const prisma: any = {
     caseClient: { findFirst: jest.fn().mockResolvedValue(opts.cc === undefined ? { id: 'cc-A' } : opts.cc) },
     clientPayout: { findUnique: jest.fn().mockResolvedValue(opts.existing ?? null) },
@@ -499,15 +502,16 @@ describe('CBND-5 (H2) ClientPayoutService.create — payoutLockKey paylaşılan 
     await svc(prisma).create('t1', DTO({ amount: '400' }), ACTOR);
 
     // tagged-template çağrısının ilk argümanı strings[], ikincisi interpolated key değeri.
-    const call = (tx.$executeRaw as jest.Mock).mock.calls[0];
+    expect((tx.$executeRaw as jest.Mock).mock.calls[0][1]).toBe(financeAuthorityLockKey('t1')); // müvekkil mali izni her şeyden önce (soru 17-B)
+    const call = (tx.$executeRaw as jest.Mock).mock.calls[1];
     expect(call[1]).toBe(payoutLockKey('t1', 'case1', 'cc-A', 'TRY'));
     expect(call[1]).toBe('payout:t1:case1:cc-A:TRY'); // tarihsel format korunuyor
   });
 
-  it('yalnız TEK kilit alınır (payout servisi client-offset kilidini asla almaz)', async () => {
+  it('izin kilidinden başka yalnız TEK kilit alınır (payout servisi client-offset kilidini asla almaz)', async () => {
     const { prisma, tx } = buildPrisma(OUT_1000);
     await svc(prisma).create('t1', DTO({ amount: '400' }), ACTOR);
-    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -876,8 +880,8 @@ describe('B4 + B10 — payout yürütmesi transaction içinde, kilit altında ye
     await expect(svc(prisma).create('t1', DTO({ amount: '400' }), ACTOR)).rejects.toMatchObject({
       response: expect.objectContaining({ code: 'FINANCIAL_EXECUTION_DENIED_VIEWER' }),
     });
-    expect(tx.$queryRaw).toHaveBeenCalledTimes(2); // Lawyer → User FOR SHARE
-    expect(tx.$executeRaw).not.toHaveBeenCalled(); // advisory lock bile alınmadı
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(3); // sahibi okunamayan pay okuması, sonra Lawyer → User FOR SHARE
+    expect((tx.$executeRaw as jest.Mock).mock.calls.map((call) => call[1])).toEqual([financeAuthorityLockKey('t1')]); // yalnız paylaşımlı izin kilidi
     expect(tx.clientPayout.create).not.toHaveBeenCalled();
     expect(tx.accountingJournalEntry.create).not.toHaveBeenCalled();
   });
@@ -885,8 +889,8 @@ describe('B4 + B10 — payout yürütmesi transaction içinde, kilit altında ye
   it('create: yetkili aktörde kilit, advisory lock ve ilk yazmadan ÖNCE alınır', async () => {
     const { prisma, tx } = buildPrisma(OUT_1000);
     await svc(prisma).create('t1', DTO({ amount: '400' }), ACTOR);
-    const lockAt = (tx.$queryRaw as jest.Mock).mock.invocationCallOrder[0];
-    expect(lockAt).toBeLessThan((tx.$executeRaw as jest.Mock).mock.invocationCallOrder[0]);
+    const lockAt = (tx.$queryRaw as jest.Mock).mock.invocationCallOrder[1]; // [0] sahibi okunamayan pay okuması
+    expect(lockAt).toBeLessThan((tx.$executeRaw as jest.Mock).mock.invocationCallOrder[1]); // [0] izin kilidi
     expect(lockAt).toBeLessThan((tx.clientPayout.create as jest.Mock).mock.invocationCallOrder[0]);
   });
 });

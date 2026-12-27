@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { limited } from '../../common/f03-boundary';
+import { assertClientFinanceVisibleInTx } from '../work-scope-permission/second-finance-approver';
 import { PrismaService } from '@/prisma/prisma.service';
 import { clientEmailRecipient } from '../client-notification/client-email-recipient';
 import { ClientNotificationService } from '@/modules/client-notification/client-notification.service';
@@ -394,6 +395,7 @@ export class CaseBalanceService {
     }
     const writeCredit = async (tx: Prisma.TransactionClient) => {
       if (!context) {
+        await assertClientFinanceVisibleInTx(tx, tenantId, userId, { cases: { id: caseId } }); // soru 17 (B): kilit altında yeniden okunur
         await assertAdvanceActor(tx, tenantId, userId);
         const keyLock = `advance-credit-key|${tenantId}|${directPostingKey}`;
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${keyLock}, 0))`;
@@ -475,6 +477,7 @@ export class CaseBalanceService {
     const currency = this.requireAdvanceCurrency(dto.currency);
     // Transaction ile güncelle
     const result = await this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceVisibleInTx(tx, tenantId, userId, { cases: { id: caseId } }); // soru 17 (B): kilit altında yeniden okunur
       await assertAdvanceActor(tx, tenantId, userId);
       if (directPostingKey) {
         // Kilit sırası kredi ile aynı: önce anahtar kilidi, sonra dosya para birimi kilidi.
@@ -624,6 +627,7 @@ export class CaseBalanceService {
 
     const lockKeyText = `expense-actual-post|${tenantId}|${dto.postingKey}`;
     const txResult = await this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceVisibleInTx(tx, tenantId, userId, { cases: { id: caseId } }); // soru 17 (B): kilit altında yeniden okunur
       const balance = await this.resolveCurrencyBalance(tx, tenantId, caseId, currency, false);
       // Aynı (tenant, postingKey) posting'leri serileştir; DB unique constraint son savunma hattıdır.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKeyText}, 0))`;

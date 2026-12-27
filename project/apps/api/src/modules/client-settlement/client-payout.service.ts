@@ -22,7 +22,7 @@ import { ClientSettlementReadService } from './client-settlement-read.service';
 import { payoutLockKey } from './payout-lock';
 import { APPROVAL_IDENTITY_UNPROVEN, approvalIdentityUnprovenMessage, findUnresolvedApprovalParties, isSameApprovalIdentity } from '../../common/approval-identity';
 import { parseSettlementAmount } from './settlement-amount';
-import { assertFinanceExecutionInTx, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
+import { assertClientFinanceVisibleInTx, assertFinanceExecutionInTx, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
 
 export interface CreatePayoutResult {
   created: boolean;
@@ -425,7 +425,8 @@ export class ClientPayoutService {
 
     try {
       return await this.prisma.$transaction(async (tx) => {
-        await lockFinanceAuthorityInTx(tx, tenantId, 'USE');
+        // Soru 17 (B): girişteki izin kapısından sonra geri alınan izin burada görülür.
+        await assertClientFinanceVisibleInTx(tx, tenantId, userId, { cases: { id: dto.caseId } });
         const authorizedCapacity = await assertAuthorityInTx(tx);
 
         // Concurrency guard: advisory xact lock (scope tenant+case+caseClientId+currency) → aynı
