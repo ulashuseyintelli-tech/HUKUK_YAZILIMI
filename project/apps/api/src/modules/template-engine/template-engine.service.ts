@@ -44,7 +44,9 @@ import {
   hasInterestOnlyInDues,
   interestOutsideError,
   interestUndecidedError,
+  declinesInterest,
   isInterestDemanded,
+  itemDemandsInterest,
   printsInterestDemand,
   undecidedInterestLabels,
   withoutInterestDemand,
@@ -54,6 +56,8 @@ import {
 import { disputeMessage, TakipUyapDisputeService } from './takip-uyap-dispute.service';
 import { assertInterestCodesVerified, unverifiedInterestCodes } from './interest-code-gate';
 import { mixedInterestPendingError, splitInterestDemand, splitInterestSentenceApproved, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
+import { assertCheckPenaltyRecorded, assertKambiyoInterestText, hasCheckPenaltyItem, kambiyoInterestConflictError, withoutFixedCheckPenalty } from './kambiyo-text-gate';
+import { assertAllDuesWritten, unwrittenDueLabels } from './unwritten-dues';
 import { interestDay, takipTalebiItems, type InterestDifference, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
 import { interestAmountsVerified, verifiedInterestRate } from './verified-interest-rate';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
@@ -208,6 +212,8 @@ export interface TemplateData {
   undecidedInterest?: string[];
   /** Faizi yazılı nafaka satırı kalem kaydı olmadığından belgeye girmiyor; takip talebi ve UYAP çıktısı durur. */
   interestOutsideItems?: boolean;
+  /** Alacak kalemi olmadığından belgeye girmeyen dosya satırlarının tür adları; doluysa hiçbir belge çıkmaz. */
+  unwrittenDues?: string[];
   /** Yalnız karma dosyada: faizli ve faizsiz kısmın ayrı hesabı (soru 53-A). */
   interestSplit?: SplitInterestDemand;
   caseType: string;
@@ -573,7 +579,7 @@ export class TemplateEngineService {
       amount: Number(item.demandedAmount ?? item.amount) || 0,
       currency: item.currency || 'TRY', 
       dueDate: item.dueDate?.toISOString().split('T')[0],
-      interestType: item.interestAccrualStatus === 'NO_INTEREST' ? undefined : item.interestType || 'YASAL',
+      interestType: declinesInterest({ ...item, type: item.type || item.itemType }) ? undefined : item.interestType || 'YASAL',
       interestAmount: item.interestAmount ? Number(item.interestAmount) : undefined,
       interestStartDate: item.interestStartDate?.toISOString().split('T')[0],
     }));
@@ -585,9 +591,12 @@ export class TemplateEngineService {
       interestType: item.interestType,
       interestTypeCode: item.interestTypeCode,
       accruesInterest: item.accruesInterest,
+      interestRate: item.interestRate,
+      interestStartDate: item.interestStartDate,
     }));
     const undecidedInterest = undecidedInterestLabels(demandItems);
     const interestOutsideItems = hasClaimItemRecords && hasInterestOnlyInDues(caseRecord.dues ?? []);
+    const unwrittenDues = unwrittenDueLabels(caseRecord.dues ?? [], caseRecord.claimItems ?? []);
     const demandAmounts = demandItems.map((item, index) => ({ ...item, amount: claimItems[index].amount }));
     const interestSplit = splitInterestDemand(demandAmounts);
     let interestDemanded = isInterestDemanded(demandItems);
@@ -721,6 +730,16 @@ export class TemplateEngineService {
       // Fark kapısından SONRA: UYAP ile fark, karma dosyada da kaydedilir ve önce o giderilir.
       if (interestSplit && (!splitInterestSentenceApproved() || ['XML', 'UDF'].includes(document.format))) throw mixedInterestPendingError();
     }
+    // Fark kapısından SONRA: UYAP ile fark önce kaydedilir. Ödeme / icra emri dahil bütün takip belgeleri durur.
+    if (documentType) assertAllDuesWritten(unwrittenDues);
+    const printsKambiyoText = document?.type === 'takip-talebi' && document.format === 'TEXT';
+    if (printsKambiyoText && interestDemanded && (selection.kind === 'KAMBIYO_CEK' || selection.kind === 'KAMBIYO_SENET')) {
+      assertKambiyoInterestText({
+        kind: selection.kind, type: interestInfo.type, filingDay: interestDay(caseRecord.startDate), maturityDays: instrumentInfos.map((i) => i.dueDate),
+        items: rawClaimItems.filter((_item: any, index: number) => itemDemandsInterest(demandItems[index])).map((item: any) => ({ interestType: item.interestType, interestTypeCode: item.interestTypeCode, startDay: interestDay(item.interestStartDate) })),
+      });
+    }
+    if (printsKambiyoText && selection.kind === 'KAMBIYO_CEK') assertCheckPenaltyRecorded(claimItems);
     
     // Rehin/İpotek bilgilerini çek
     let collateralInfo: TemplateData['collateralInfo'] = undefined;
@@ -817,6 +836,7 @@ export class TemplateEngineService {
       ...(undecidedInterest.length > 0 ? { undecidedInterest } : {}),
       ...(interestSplit ? { interestSplit } : {}),
       ...(interestOutsideItems ? { interestOutsideItems } : {}),
+      ...(unwrittenDues.length > 0 ? { unwrittenDues } : {}),
       caseType: caseRecord.type || 'ILAMSIZ', 
       subCategory: caseRecord.subCategory || 'GENEL', 
       executionPath: caseRecord.executionPath || 'HACIZ',
@@ -860,6 +880,7 @@ export class TemplateEngineService {
       demanded,
       undecided: data.undecidedInterest ?? [],
       ...(data.interestOutsideItems ? { outsideItems: true } : {}),
+      ...(data.unwrittenDues ? { unwrittenDues: data.unwrittenDues } : {}),
       awaitsSplitSentence: Boolean(data.interestSplit) && !splitInterestSentenceApproved(),
       unverifiedCodes: unverifiedInterestCodes(demanded, data.interestInfo.type, items),
       type: data.interestInfo.type,
@@ -878,8 +899,9 @@ export class TemplateEngineService {
   ///  - UyapExportService.validateCaseForExport(), UyapXmlService.assertInterestMatchesTakipTalebi()
   /// </remarks>
   async settleTakipUyap(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim): Promise<{ farklar: InterestDifference[]; engel: { code: string; message: string } | null }> {
-    const farklar = (await this.dispute?.differences(caseId, tenantId, claim)) ?? [];
-    return { farklar, engel: this.dispute ? disputeMessage(await this.dispute.settle(caseId, tenantId, farklar), farklar) : null };
+    if (!this.dispute) return { farklar: [], engel: null };
+    const { farklar, durum } = await this.dispute.settleCurrent(caseId, tenantId, claim);
+    return { farklar, engel: disputeMessage(durum, farklar) };
   }
 
   /** Takip talebini bu servisten almayan yollar (eski belge uçları) için kod (22-A) ve fark (23-A) kapısı. */
@@ -893,6 +915,7 @@ export class TemplateEngineService {
     if (claim.undecided?.length) throw interestUndecidedError(claim.undecided); // soru 69-A: eksik bilgi, farktan önce kalem adıyla söylenir
     assertInterestCodesVerified(claim.unverifiedCodes ?? []);
     await this.dispute?.assertSettled(caseId, tenantId, claim);
+    assertAllDuesWritten(claim.unwrittenDues);
   }
 
   /** Metin belgede not başa yazılır (PDF / Word / XML / UDF kendi yerinde gösterir). */
@@ -925,6 +948,7 @@ export class TemplateEngineService {
   ): Promise<TemplateData> {
     // Zorunlu bilgi denetimi (ilam) yalnız takip belgelerinde; dava dilekçeleri bu bilgileri basmaz
     const caseData = await this.getCaseData(caseId, tenantId, identityAccess, label === 'PETITION' ? undefined : { type: label, format });
+    if (label === 'PETITION') assertAllDuesWritten(caseData.unwrittenDues); // takip belgesi getCaseData'da durur
     const status = buildTemplateTotalsCurrencyStatus(
       caseData.claimItems,
       label === 'PETITION' ? { paraBirimi: 'TRY', kaynak: 'SABIT_TL' } : { paraBirimi: caseData.totals.currency, kaynak: 'DOSYA_PARA_BIRIMI' },
@@ -1064,6 +1088,8 @@ export class TemplateEngineService {
     const interestInfo = await this.buildInterestInfo(sent.type, sent.type, data.totals.currency, data.filingDate || null);
     if (interestInfo.rate === undefined && printsInterestDemand('takip-talebi', format)) throw interestRateUnverifiedError();
     assertInterestCodesVerified(unverifiedInterestCodes(true, sent.type, [])); // soru 22-A
+    // Çek / senet metni sabit "ticari faizi" yazar; taslakta başka tür seçiliyse metin çıkmaz
+    if (format === 'TEXT' && sent.type !== 'TICARI' && isKambiyoKind(this.resolveSelection(data).kind)) throw kambiyoInterestConflictError();
     return { ...data, interestInfo };
   }
   
@@ -1077,7 +1103,8 @@ export class TemplateEngineService {
   }
 
   private renderTemplate(template: any, data: TemplateData): string {
-    let content = data.interestInfo?.demanded === false ? withoutInterestDemand(template.content) : template.content;
+    let content = hasCheckPenaltyItem(data.claimItems ?? []) ? withoutFixedCheckPenalty(template.content) : template.content;
+    if (data.interestInfo?.demanded === false) content = withoutInterestDemand(content);
     content = this.replaceVariables(content, data);
     content = this.processLoops(content, data);
     return this.splitSentence(content, data);

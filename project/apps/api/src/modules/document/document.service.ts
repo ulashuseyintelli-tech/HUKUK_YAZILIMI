@@ -328,7 +328,7 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
     if (!tenantId) return; // kiracısız isteği prepareDocumentData reddeder
     const row = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
-      select: { principalAmount: true, claimItems: { select: { id: true, itemType: true, status: true, isVirtual: true, interestAccrualStatus: true, interestType: true, interestTypeCode: true } }, dues: { select: { type: true, interestType: true, interestTypeCode: true, accruesInterest: true } } },
+      select: { principalAmount: true, claimItems: { select: { id: true, itemType: true, status: true, isVirtual: true, interestAccrualStatus: true, interestType: true, interestTypeCode: true } }, dues: { select: { type: true, interestType: true, interestTypeCode: true, accruesInterest: true, interestRate: true, interestStartDate: true } } },
     });
     if (!row) return; // bulunamadı yanıtını prepareDocumentData verir
     const items = (row.claimItems ?? []).filter(isTemplateEligibleClaimItem);

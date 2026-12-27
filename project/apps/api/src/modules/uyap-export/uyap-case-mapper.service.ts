@@ -93,6 +93,13 @@ function mapTakipTuru(type: CaseType, subType: string | null): UyapTakipTuru {
 }
 
 /** Kambiyo senedi verisi gerektiren dosya: bu dışa aktarım o veriyi yazamadığından dosyada üretilmez. */
+export function instrumentDataUnavailableError(): BadRequestException {
+  return new BadRequestException({
+    code: 'LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE',
+    message: 'Legacy UYAP export yolu kambiyo enstrüman verisini güvenli biçimde üretemiyor',
+  });
+}
+
 export function exportNeedsInstrumentData(caseData: {
   type: CaseType; subType: string | null; caseInstruments: readonly unknown[]; claimItems: ReadonlyArray<Pick<ClaimItem, 'instrumentId' | 'sourceDocumentType'>>;
 }): boolean {
@@ -154,11 +161,7 @@ export class UyapCaseMapperService {
 
     const takipTuru = mapTakipTuru(caseData.type, caseData.subType);
     if (exportNeedsInstrumentData(caseData)) {
-      throw new BadRequestException({
-        code: 'LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE',
-        message:
-          'Legacy UYAP export yolu kambiyo enstrüman verisini güvenli biçimde üretemiyor',
-      });
+      throw instrumentDataUnavailableError();
     }
 
     // Tarafları oluştur

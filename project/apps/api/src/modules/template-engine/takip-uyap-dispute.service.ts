@@ -65,19 +65,26 @@ export class TakipUyapDisputeService {
    * çıktı veremiyorsa (ilam, kira, kambiyo senedi verisi, onaylı kalemle uyuşmayan kayıt) karşılaştırılacak belge yoktur.
    */
   async differences(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim): Promise<InterestDifference[]> {
+    return (await this.compare(caseId, tenantId, claim)).farklar;
+  }
+
+  /** `eksik`: bir UYAP yolu bu dosyada çıktı veremediği için karşılaştırılamadı; farkın görünmemesi giderildiği anlamına gelmez. */
+  private async compare(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim): Promise<{ farklar: InterestDifference[]; eksik: boolean }> {
     const row = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
       select: { type: true, subType: true, currency: true, principalAmount: true, interestType: true, interestRate: true, claimItems: true, dues: true, caseInstruments: { select: { id: true } } },
     });
-    if (!row || (await findCaseOutputBlock(this.prisma, caseId, tenantId))) return [];
+    if (!row || (await findCaseOutputBlock(this.prisma, caseId, tenantId))) return { farklar: [], eksik: true };
 
     const found: InterestDifference[] = [];
-    if (row.dues.length > 0 && !exportNeedsInstrumentData(row)) {
+    let eksik = row.dues.length > 0 && exportNeedsInstrumentData(row);
+    if (row.dues.length > 0 && !eksik) {
       try {
         const { dues } = overlayDuesWithCanonicalItems(row.dues, row.claimItems, { caseId });
         if (dues.length > 0) found.push(...compareInterestClaims(claim, dueLines(dues), UYAP_MAPPED_INTEREST_TYPES));
       } catch (error) {
         if (!(error instanceof DueCanonicalViewUnsafeError)) throw error;
+        eksik = true;
       }
     }
     const items = row.claimItems.filter(isTemplateEligibleClaimItem);
@@ -88,11 +95,20 @@ export class TakipUyapDisputeService {
     }
     // Oran doğrulanmadan (soru 6-A) oran farkı anlamsızdır; faiz isteyen belge zaten durur
     const relevant = claim.demanded && claim.rate === null ? found.filter((d) => d.alan !== 'faiz oranı') : found;
-    return relevant.filter((d, index) => relevant.findIndex((other) => keyOf(other) === keyOf(d)) === index);
+    return { farklar: relevant.filter((d, index) => relevant.findIndex((other) => keyOf(other) === keyOf(d)) === index), eksik };
   }
 
-  /** Belge üretiminden hemen önceki kapı: farkı kaydeder, giderilmiş ve karara bağlanmış farkı kapatır. */
-  async settle(caseId: string, tenantId: string, farklar: readonly InterestDifference[]): Promise<DisputeState> {
+  /** Belge üretiminden hemen önceki kapı: farkı kaydeder, giderildiği ölçülen ve karara bağlanmış farkı kapatır. */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  ///  - TakipUyapDisputeService.assertSettled(), TemplateEngineService.settleTakipUyap()
+  /// </remarks>
+  async settleCurrent(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim): Promise<{ farklar: InterestDifference[]; durum: DisputeState }> {
+    const { farklar, eksik } = await this.compare(caseId, tenantId, claim);
+    return { farklar, durum: await this.settle(caseId, tenantId, farklar, eksik) };
+  }
+
+  private async settle(caseId: string, tenantId: string, farklar: readonly InterestDifference[], eksik: boolean): Promise<DisputeState> {
     if (farklar.length === 0 && !(await this.openDispute(this.prisma, caseId, tenantId))) return 'FARK_YOK';
     return this.prisma.$transaction(async (tx) => {
       await this.lock(tx, caseId, tenantId);
@@ -103,7 +119,7 @@ export class TakipUyapDisputeService {
       }
       if (!open) return 'FARK_YOK' as const;
       if (!open.karar) return 'KARAR_BEKLIYOR' as const;
-      await this.append(tx, caseId, tenantId, RESOLVED, {});
+      if (!eksik) await this.append(tx, caseId, tenantId, RESOLVED, {});
       return 'FARK_YOK' as const;
     });
   }
@@ -114,8 +130,8 @@ export class TakipUyapDisputeService {
   ///  - TemplateEngineService.assertTakipUyapSettled() → UyapXmlService, DocumentService.generateUyapXml(), DocumentTemplateService.generateDocument()
   /// </remarks>
   async assertSettled(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim): Promise<void> {
-    const farklar = await this.differences(caseId, tenantId, claim);
-    const message = disputeMessage(await this.settle(caseId, tenantId, farklar), farklar);
+    const { farklar, durum } = await this.settleCurrent(caseId, tenantId, claim);
+    const message = disputeMessage(durum, farklar);
     if (message) throw new BadRequestException({ code: message.code, message: message.message, farklar });
   }
 

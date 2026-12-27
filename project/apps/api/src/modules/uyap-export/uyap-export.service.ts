@@ -1,10 +1,10 @@
-import { Injectable, BadRequestException, NotFoundException, Optional } from '@nestjs/common';
+import { Injectable, BadRequestException, HttpException, NotFoundException, Optional } from '@nestjs/common';
 import type { ClaimItem, Due } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { UyapXmlBuilderService } from './uyap-xml-builder.service';
-import { DEFAULT_INTEREST_BLOCK_MESSAGE, UYAP_MAPPED_INTEREST_TYPES, UyapCaseMapperService } from './uyap-case-mapper.service';
+import { DEFAULT_INTEREST_BLOCK_MESSAGE, UYAP_MAPPED_INTEREST_TYPES, UyapCaseMapperService, exportNeedsInstrumentData, instrumentDataUnavailableError } from './uyap-case-mapper.service';
 import { UyapDocumentService } from './uyap-document.service';
 import { ExportResultDto } from './dto/uyap-export.dto';
 import { DueCanonicalViewUnsafeError, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
@@ -15,6 +15,18 @@ import { MIXED_INTEREST_PENDING_MESSAGE } from '../template-engine/split-interes
 import { compareInterestClaims, dueLines, interestDifferenceMessage, type InterestDifference } from '../template-engine/takip-talebi-interest-parity';
 import { NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
+import { unwrittenDuesMessage } from '../template-engine/unwritten-dues';
+
+const INSTRUMENT_DATA_MESSAGE =
+  'Bu dosyada çek / senet kaydı var; bu dışa aktarım çek / senet bilgilerini yazamadığı için UYAP dosyası oluşturulmadı. Takip talebini dosya sayfasından alın.';
+
+export interface CaseExportValidation {
+  isValid: boolean;
+  errors: string[];
+  warnings: string[];
+  /** Takip talebi ile UYAP dosyası arasındaki faiz farkları (alan alan). */
+  farklar: InterestDifference[];
+}
 
 /** Gerçek kişinin ad VE soyadı ayrı alanlarda (boşluk dışı) kayıtlı mı. Tam ad (`name`) yerine GEÇMEZ. */
 function hasSeparateFullName(person: { firstName?: string | null; lastName?: string | null }): boolean {
@@ -75,7 +87,8 @@ export class UyapExportService {
     const errors: string[] = [];
 
     // Validasyonları kontrol et
-    const validationResult = await this.validateCaseForExport(caseId, tenantId);
+    const { result: validationResult, onlyBlock } = await this.inspectCase(caseId, tenantId);
+    if (onlyBlock) throw onlyBlock;
     warnings.push(...validationResult.warnings);
     
     if (validationResult.errors.length > 0) {
@@ -151,12 +164,14 @@ export class UyapExportService {
     const warnings: string[] = [];
     const errors: string[] = [];
     const validCaseIds: string[] = [];
+    const blocks: Array<HttpException | null> = [];
 
     // Her case için validasyon
     for (const caseId of caseIds) {
-      const validationResult = await this.validateCaseForExport(caseId, tenantId);
+      const { result: validationResult, onlyBlock } = await this.inspectCase(caseId, tenantId);
       
       if (validationResult.errors.length > 0) {
+        blocks.push(onlyBlock);
         const caseInfo = cases.find(c => c.id === caseId);
         errors.push(`${caseInfo?.fileNumber}: ${validationResult.errors.join(', ')}`);
       } else {
@@ -166,6 +181,9 @@ export class UyapExportService {
         ));
       }
     }
+
+    // Tek engel yazılamayan veri ise indirme bugünkü koduyla durur
+    if (blocks[0] && blocks.every(Boolean)) throw blocks[0];
 
     // Toplu istekte tek ret bütün çıktıyı durdurur: eksik dosya kümesi "tamam" gibi görünmesin (indirme ucu K-3 ile aynı)
     if (errors.length > 0 || validCaseIds.length === 0) {
@@ -209,16 +227,17 @@ export class UyapExportService {
   /// <remarks>
   /// Çağrıldığı yerler:
   /// - UyapExportController.validateCase() → GET /uyap-export/validate/:caseId (export uygunluk kontrolü)
-  /// - UyapExportService.exportSingleCase() → tek dosya export öncesi validasyon
-  /// - UyapExportService.exportBatchCases() → toplu export öncesi validasyon
   /// </remarks>
-  async validateCaseForExport(caseId: string, tenantId: string): Promise<{
-    isValid: boolean;
-    errors: string[];
-    warnings: string[];
-    /** Takip talebi ile UYAP dosyası arasındaki faiz farkları (alan alan). */
-    farklar: InterestDifference[];
-  }> {
+  async validateCaseForExport(caseId: string, tenantId: string): Promise<CaseExportValidation> {
+    return (await this.inspectCase(caseId, tenantId)).result;
+  }
+
+  /** Doğrulama ile indirme aynı kararı verir. `onlyBlock`: tek engel dışa aktarımın bu veriyi yazamaması ise indirmenin döneceği hata. */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - UyapExportService.validateCaseForExport(), exportSingleCase(), exportBatchCases()
+  /// </remarks>
+  private async inspectCase(caseId: string, tenantId: string): Promise<{ result: CaseExportValidation; onlyBlock: HttpException | null }> {
     const errors: string[] = [];
     const warnings: string[] = [];
     let farklar: InterestDifference[] = [];
@@ -233,12 +252,13 @@ export class UyapExportService {
         },
         dues: true,
         claimItems: true,
+        caseInstruments: { select: { id: true } },
       },
     });
 
     if (!caseData) {
       errors.push('Dosya bulunamadı');
-      return { isValid: false, errors, warnings, farklar };
+      return { result: { isValid: false, errors, warnings, farklar }, onlyBlock: null };
     }
 
     // YR-1: ilam bölümünü yazmayan çıktı ilamlı / nafaka dosyasında üretilmez
@@ -282,7 +302,8 @@ export class UyapExportService {
     }
 
     // Alacak kalemi kontrolü
-    const exportedDues = this.exportedDues(caseData, caseId);
+    const view = this.exportedDues(caseData, caseId);
+    const exportedDues = view instanceof DueCanonicalViewUnsafeError ? null : view;
     if (caseData.dues?.length && exportedDues?.length === 0) errors.push(NO_ACTIVE_CLAIM_MESSAGE);
     // Soru 69-A: alacak satırı olmayan (ya da tutarı sıfır) dosyadan alacaksız UYAP dosyası çıkmaz
     else if (exportedDues && !exportedDues.some((due) => Number(due.amount) > 0)) errors.push(NO_CLAIM_UYAP_MESSAGE);
@@ -307,30 +328,31 @@ export class UyapExportService {
       if (farklar.length > 0) errors.push(interestDifferenceMessage(farklar));
       else if (dispute?.engel) errors.push(dispute.engel.message);
       else if (claim.awaitsSplitSentence && errors.length === 0) errors.push(MIXED_INTEREST_PENDING_MESSAGE); // soru 53-A
+      if (claim.unwrittenDues?.length) errors.push(unwrittenDuesMessage(claim.unwrittenDues));
     }
+
+    // İndirme bu verilerde zaten durur; doğrulama da "geçerli" demez
+    const block = view instanceof DueCanonicalViewUnsafeError ? view : exportNeedsInstrumentData(caseData) ? instrumentDataUnavailableError() : null;
+    const onlyBlock = errors.length === 0 ? block : null;
+    if (block) errors.push(view instanceof DueCanonicalViewUnsafeError ? view.message : INSTRUMENT_DATA_MESSAGE);
 
     // UYAP birim kodu kontrolü
     if (!caseData.uyapBirimKodu) {
       warnings.push('UYAP birim kodu tanımlı değil');
     }
 
-    return {
-      isValid: errors.length === 0,
-      errors,
-      warnings,
-      farklar,
-    };
+    return { result: { isValid: errors.length === 0, errors, warnings, farklar }, onlyBlock };
   }
 
   /**
-   * Dışa aktarıma giren alacak satırları (eşleyici ile aynı onaylı görünüm). Görünüm kurulamıyorsa null: dışa aktarım
-   * eşleyicide aynı hatayla zaten durur.
+   * Dışa aktarıma giren alacak satırları (eşleyici ile aynı onaylı görünüm). Görünüm kurulamıyorsa
+   * nedeni döner: doğrulama ve indirme aynı nedenle durur.
    */
-  private exportedDues(caseData: { dues?: Due[]; claimItems?: ClaimItem[] }, caseId: string): Due[] | null {
+  private exportedDues(caseData: { dues?: Due[]; claimItems?: ClaimItem[] }, caseId: string): Due[] | DueCanonicalViewUnsafeError {
     try {
       return overlayDuesWithCanonicalItems(caseData.dues ?? [], caseData.claimItems ?? [], { caseId }).dues;
     } catch (error) {
-      if (error instanceof DueCanonicalViewUnsafeError) return null;
+      if (error instanceof DueCanonicalViewUnsafeError) return error;
       throw error;
     }
   }
