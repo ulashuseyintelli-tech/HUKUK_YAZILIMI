@@ -10,6 +10,8 @@ import { AuthGuard } from '@nestjs/passport';
 import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { StorageModule } from '../../../common/storage/storage.module';
@@ -295,6 +297,51 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       const calls = { emir: () => get(`/documents/case/${caseId}/payment-order`), sablon: () => get(`/documents/case/${caseId}/generate/${code}`) };
       expect(await codes(calls)).toEqual(each(calls, 'UYAP_ETKIN_ALACAK_YOK'));
       expect(await amounts(caseId)).toMatchObject({ total: 0 });
+    });
+  });
+
+  describe('kayıtlı şablondaki sabit faiz sözü (soru 55-A)', () => {
+    const FAIZ_SOZU = /faiz/i;
+    const KAPALI = 'SABLON_FAIZ_BOLUMU_YAZILAMIYOR';
+    /** Kurulumla gelen genel takip talebi şablonunun gerçek metni. */
+    const kurulumMetni = () => {
+      const kaynak = readFileSync(join(__dirname, '../../../../prisma/seed-document-templates.ts'), 'utf8');
+      return /code: 'TAKIP_TALEBI_GENEL'[\s\S]*?templateContent: `([\s\S]*?)`/.exec(kaynak)![1];
+    };
+    const uret = (caseId: string, code: string) => get(`/documents/case/${caseId}/generate/${code}`);
+
+    it('faiz istenmeyen dosyada faiz satırları ve faiz isteği çıkar, talep cümlesinin gerisi kalır', async () => {
+      const metin = kurulumMetni();
+      expect(metin).toMatch(FAIZ_SOZU);
+      const code = await template('TAKIP_TALEBI_KURULUM', 'TAKIP_TALEBI', metin);
+      const { content } = (await uret(await seedCase({}, [FAIZSIZ]), code).expect(200)).body;
+      expect(content).not.toMatch(FAIZ_SOZU);
+      expect(content).toContain("Yukarıda belirtilen asıl alacak 1.000,00 TL'nin tahsili için icra takibi başlatılmasını, borçluya ödeme emri gönderilmesini talep ederim.");
+      expect(content).toContain('Asıl Alacak: 1.000,00 TL\n\nTALEP:');
+    });
+
+    it('çıkarılamayan faiz isteği kalıyorsa belge verilmez', async () => {
+      const code = await template('TAKIP_TALEBI_BASKA', 'TAKIP_TALEBI', 'Borcun {{principal}} TL olarak, en yüksek banka mevduat faizini de ekleyerek tahsilini isterim.');
+      const caseId = await seedCase({}, [FAIZSIZ]);
+      expect(await codes({ sablon: () => uret(caseId, code) })).toEqual({ sablon: KAPALI });
+    });
+
+    it('faiz istenen dosyada sabit metin de, faizi hiç yazmayan takip talebi de çıkmaz; ödeme emri şablonu çıkar', async () => {
+      const kurulum = await template('TAKIP_TALEBI_KURULUM2', 'TAKIP_TALEBI', kurulumMetni());
+      const sessiz = await template('TAKIP_TALEBI_SESSIZ', 'TAKIP_TALEBI', 'Tutar: {{principal}} TL');
+      const digerTur = await template('SENTETIK_DILEKCE', 'DIGER', 'Alacağın 01.02.2026 tarihinden itibaren işleyecek yasal faizi ile birlikte tahsili');
+      const emir = await template('ODEME_EMRI_SESSIZ', 'ODEME_EMRI', 'Asıl Alacak: {{principal}} TL\nİşlemiş Faiz: {{interest}} TL');
+      for (const [data, items] of [[{}, [FAIZLI]], [{}, [BELIRSIZ]], [{ principalAmount: 1000 }, []]] as Array<[object, object[]]>) {
+        const caseId = await seedCase({ ...data }, items as Array<Record<string, unknown>>);
+        const calls = { kurulum: () => uret(caseId, kurulum), sessiz: () => uret(caseId, sessiz), digerTur: () => uret(caseId, digerTur), emir: () => uret(caseId, emir) };
+        expect(await codes(calls)).toEqual({ kurulum: KAPALI, sessiz: KAPALI, digerTur: KAPALI, emir: 200 });
+      }
+    });
+
+    it('faiz durumu yazılmamış yan alacakta takip talebi şablonu kalem adıyla durur', async () => {
+      const code = await template('TAKIP_TALEBI_YAN', 'TAKIP_TALEBI', 'Tutar: {{principal}} TL');
+      const caseId = await seedCase({}, [FAIZSIZ, { itemType: 'PENALTY', ...BELIRSIZ }]);
+      expect(await codes({ sablon: () => uret(caseId, code) })).toEqual({ sablon: 'FAIZ_DURUMU_BELIRSIZ' });
     });
   });
 
