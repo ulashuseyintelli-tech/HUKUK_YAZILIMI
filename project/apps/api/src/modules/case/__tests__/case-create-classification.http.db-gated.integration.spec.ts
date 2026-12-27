@@ -249,6 +249,17 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
     });
 
     await faiziKalemeYaz(row.id);
+    // Çek metni sabit sözle "ticari faiz" ister; kanuni faiz kayıtlı dosyada metin biçimi durur (kambiyo-text-gate.ts).
+    const conflict = await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`);
+    expect([conflict.status, conflict.body.code]).toEqual([400, 'KAMBIYO_FAIZ_METNI_CELISIYOR']);
+    // Şablon seçimi faiz istenmeyen ve çek tazminatı kalemi kayıtlı aynı dosyada ölçülür.
+    await prisma.claimItem.updateMany({ where: { caseId: row.id }, data: { interestAccrualStatus: 'NO_INTEREST', interestType: null, interestTypeCode: null, interestStartDate: null } });
+    await prisma.claimItem.create({
+      data: {
+        tenantId: f.tenantId, caseId: row.id, itemType: 'CHECK_PENALTY', originalAmount: 1500, demandedAmount: 1500, amount: 1500, currency: 'TRY',
+        description: 'Sentetik çek tazminatı', status: 'ACTIVE', interestAccrualStatus: 'NO_INTEREST',
+      } as never,
+    });
     const before = await tenantRowCounts(f.tenantId);
     const talep = await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`);
     expect(talep.status).toBe(200);
