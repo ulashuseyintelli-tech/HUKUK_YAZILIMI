@@ -327,6 +327,9 @@ src/modules/client-statement/__tests__/client-statement-shared-interest-renewal.
 #     sahibi belirsiz hareket 409 ile durdurur (kayit yazilmaz); para birimi kapisi ayni aidiyetle; tek muvekkilli dosya degismez.
 #     Duzeltmesiz kodla 20 testin 17'si DUSER (RED kanitlandi).
 src/modules/client-statement/__tests__/client-statement-case-ownership.http.db-gated.integration.spec.ts
+# R06f: ayni ana yazilan ekstre satirlari (mahsubun iki bacagi) her okumada ve yeniden uretimde ayni siradadir. GERCEK HTTP + disposable
+#   PostgreSQL. Duzeltmesiz kodla 5 testin 5'i duser.
+src/modules/client-statement/__tests__/client-statement-line-order.http.db-gated.integration.spec.ts
 # YR-4b: tahsilatın anapara / faiz ayrımı doğrulanamayan ekstre üretilmez, indirilmez, gönderilmez
 src/modules/client-statement/__tests__/client-statement-collection-split.http.db-gated.integration.spec.ts
 #

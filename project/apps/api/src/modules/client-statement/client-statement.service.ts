@@ -496,7 +496,7 @@ export class ClientStatementService {
     } satisfies import('@prisma/client').Prisma.ClientStatementFindFirstArgs;
     const record = await (f03.limited
       ? this.prisma.clientStatement.findFirst({ ...args, select: f03.statementDetail })
-      : this.prisma.clientStatement.findFirst({ ...args, include: { lines: { orderBy: [{ lineDate: 'asc' }, { createdAt: 'asc' }] } } }));
+      : this.prisma.clientStatement.findFirst({ ...args, include: { lines: { orderBy: f03.statementLineOrder } } }));
     if (!record) throw new NotFoundException('Ekstre bulunamadı');
     return record;
   }
@@ -703,8 +703,9 @@ export class ClientStatementService {
           currency: true,
           caseId: true,
           postedAt: true,
-          lines: { select: { id: true, type: true, amount: true, caseClientId: true } },
+          lines: { select: { id: true, type: true, amount: true, caseClientId: true }, orderBy: { id: 'asc' } },
         },
+        orderBy: { id: 'asc' },
       });
       const interestShares = await this.loadCollectedInterestShares(tenantId, postedDispositions, native?.reader, currency);
       for (const disposition of postedDispositions) {
@@ -759,6 +760,7 @@ export class ClientStatementService {
       const payouts = await db.clientPayout.findMany({
         where: { tenantId, ...(currency ? { currency } : {}), caseClientId: { in: ccIds }, status: 'RECORDED', paidAt: { gte: periodStart, lte: periodEnd } },
         select: { id: true, amount: true, paidAt: true, caseId: true, caseClientId: true },
+        orderBy: { id: 'asc' },
       });
       for (const p of payouts) {
         items.push({
@@ -786,6 +788,7 @@ export class ClientStatementService {
         id: true, caseId: true, totalAmount: true, currency: true, status: true, createdAt: true,
         requestItems: { select: { label: true, itemCode: true }, orderBy: { sortOrder: 'asc' } },
       },
+      orderBy: { id: 'asc' },
     });
     for (const e of ers) {
       // W4 MODEL-1 (owner D2): talep satırı BİLGİ satırıdır — debit=0/credit=0/effect=0;
@@ -811,6 +814,7 @@ export class ClientStatementService {
     const eps = await db.expensePayment.findMany({
       where: { expenseRequest: { tenantId, clientId, ...(currency ? { currency } : {}) }, paymentDate: { gte: periodStart, lte: periodEnd } },
       select: { id: true, amount: true, paymentDate: true, expenseRequest: { select: { caseId: true } } },
+      orderBy: { id: 'asc' },
     });
     for (const p of eps) {
       items.push({
@@ -834,6 +838,7 @@ export class ClientStatementService {
     const reversals = await db.expensePaymentReversal.findMany({
       where: { ...reversalScope, completedAt: { gte: periodStart, lte: periodEnd } },
       select: { id: true, amount: true, completedAt: true, expensePayment: { select: { paymentDate: true, expenseRequest: { select: { caseId: true } } } } },
+      orderBy: { id: 'asc' },
     });
     for (const r of reversals) {
       if (!r.completedAt) continue;
@@ -859,9 +864,11 @@ export class ClientStatementService {
     //   REVERSAL→ payable bacağı credit (net +X) + expense bacağı debit (net −X)  → net delta 0
     // opening/closing offset'e DUYARSIZ (iki bacak sıfırlanır; dönem öncesi offset de net 0 → opening doğru).
     // Satırlar yalnız GÖRÜNÜRLÜK. Period dahil = ClientOffset.createdAt. Mevcut statement MUTATE EDİLMEZ (yeni snapshot).
+    // Bütün kaynaklar kimlik sırasıyla okunur: aynı andaki kayıtlar yeniden üretilen belgede de aynı sırada gelir.
     const offsets = await db.clientOffset.findMany({
       where: { tenantId, clientId, ...(currency ? { currency } : {}), createdAt: { gte: periodStart, lte: periodEnd } },
       select: { id: true, amount: true, kind: true, payableCaseId: true, payableCaseClientId: true, expenseCaseId: true, createdAt: true },
+      orderBy: { id: 'asc' },
     });
     for (const o of offsets) {
       const isApply = o.kind === 'APPLY';
@@ -991,7 +998,7 @@ export class ClientStatementService {
       ledgerRows = await this.prisma.balanceLedger.findMany({
         where: { tenantId, caseBalanceId: balance.id, createdAt: { gte: periodStart, lte: periodEnd }, ...ledgerOwner },
         select: { id: true, amount: true, type: true, description: true, source: true, createdAt: true },
-        orderBy: { createdAt: 'asc' },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       });
     }
 
@@ -1034,7 +1041,7 @@ export class ClientStatementService {
           id: true, totalAmount: true, currency: true, status: true, createdAt: true,
           requestItems: { select: { label: true, itemCode: true }, orderBy: { sortOrder: 'asc' } },
         },
-        orderBy: { createdAt: 'asc' },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       });
     }
 
@@ -1058,8 +1065,9 @@ export class ClientStatementService {
           currency: true,
           caseId: true,
           postedAt: true,
-          lines: { select: { id: true, type: true, amount: true, caseClientId: true } },
+          lines: { select: { id: true, type: true, amount: true, caseClientId: true }, orderBy: { id: 'asc' } },
         },
+        orderBy: { id: 'asc' },
       });
       const interestShares = await this.loadCollectedInterestShares(tenantId, posted);
       for (const d of posted) {
@@ -1085,6 +1093,7 @@ export class ClientStatementService {
       const payouts = await this.prisma.clientPayout.findMany({
         where: { tenantId, caseId, caseClientId: statementCaseClientId, status: 'RECORDED', paidAt: { gte: periodStart, lte: periodEnd } },
         select: { id: true, amount: true, paidAt: true },
+        orderBy: { id: 'asc' },
       });
       payoutRows = payouts.map((p) => ({ id: p.id, amount: p.amount, paidAt: p.paidAt }));
     }
@@ -1102,6 +1111,7 @@ export class ClientStatementService {
         ],
       },
       select: { id: true, amount: true, kind: true, payableCaseId: true, payableCaseClientId: true, expenseCaseId: true, createdAt: true },
+      orderBy: { id: 'asc' },
     });
     const offsetPayableItems = offsetRows
       .filter((o) => !!statementCaseClientId && o.payableCaseId === caseId && o.payableCaseClientId === statementCaseClientId)
@@ -1327,6 +1337,7 @@ export class ClientStatementService {
         ledgerEntry: { select: { collectionId: true, caseId: true, currency: true } },
         claimItem: { select: { caseId: true, tenantId: true, currency: true, itemType: true } },
       },
+      orderBy: { id: 'asc' },
     });
 
     const result = new Map<string, CollectedInterestShare[]>();
