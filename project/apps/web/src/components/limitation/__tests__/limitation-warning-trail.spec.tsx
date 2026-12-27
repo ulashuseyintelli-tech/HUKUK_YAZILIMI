@@ -117,26 +117,55 @@ describe("dosyaya bağlama", () => {
   const unchecked = { kalemTuru: "ASIL_ALACAK", vadeTarihi: "2010-01-15" };
 
   it("denetlenmemiş kalem de gönderilir ve kullanıcıya söylenir; denetlenen ve tarihi olmayan kalem gönderilmez", async () => {
-    post.mockResolvedValue({ data: { linked: 1, tasks: 1, missing: [] } });
+    post.mockResolvedValue({ data: { linked: 1, tasks: 1 } });
     const message = await linkLimitationWarnings("d1", [unchecked, { ...unchecked, limitationCheckedKey: "GENEL||2010-01-15" }, { kalemTuru: "ASIL_ALACAK" }, null]);
     expect(post.mock.calls).toEqual([[LINK_URL, { warningIds: [], unchecked: [{ warningId: expect.any(String), ...CHECK }] }]]);
     expect(message).toMatch(/1 alacak kaleminin zamanaşımı denetlenemedi/);
   });
 
   it("tarihi sonradan değişen kalemin eski uyarısı bağlanmaz; kalem denetlenmemiş gider", async () => {
-    post.mockResolvedValue({ data: { linked: 1, tasks: 1, missing: [] } });
+    post.mockResolvedValue({ data: { linked: 1, tasks: 1 } });
     await linkLimitationWarnings("d1", [{ ...unchecked, limitationWarning: { id: ID, key: "GENEL||2009-01-01" } }]);
     expect(post.mock.calls[0][1]).toEqual({ warningIds: [], unchecked: [{ warningId: expect.any(String), ...CHECK }] });
   });
 
-  it("sunucunun bulamadığı uyarının kalemi denetlenmemiş olarak yeniden yazılır; yazılamazsa takip görevinin açılmadığı söylenir", async () => {
-    const items = [{ ...unchecked, limitationWarning: { id: ID, key: "GENEL||2010-01-15" } }];
-    post.mockResolvedValueOnce({ data: { linked: 0, tasks: 0, missing: [ID] } }).mockResolvedValueOnce({ data: { linked: 1, tasks: 1, missing: [] } });
-    expect(await linkLimitationWarnings("d1", items)).toMatch(/denetlenemedi/);
-    expect(post.mock.calls[1]).toEqual([LINK_URL, { warningIds: [], unchecked: [{ warningId: expect.not.stringMatching(ID), ...CHECK }] }]);
+  describe("sunucu listeyi yabancı uyarı yüzünden bütünüyle reddederse (owner kararı 27.12.2026, soru 4, satır 87)", () => {
+    const refused = () => buildApiHttpError({ message: "Zamanaşımı uyarısı bulunamadı" }, 404);
+    const own = (id: string, vadeTarihi: string) => ({ ...unchecked, vadeTarihi, limitationWarning: { id, key: `GENEL||${vadeTarihi}` } });
+    const ID2 = "22222222-2222-4222-8222-222222222222";
+    const items = [own(ID, "2010-01-15"), own(ID2, "2011-02-16"), { ...unchecked, vadeTarihi: "2012-03-17" }];
 
-    post.mockResolvedValueOnce({ data: { linked: 0, tasks: 0, missing: [ID] } }).mockRejectedValueOnce(new Error("x"));
-    expect(await linkLimitationWarnings("d1", items)).toBe(LIMITATION_LINK_FAILED);
+    it("hiçbir uyarı sessizce kaybolmaz: her uyarı yeni kimlikle yeniden hesaplatılır ve bir kez daha bağlanır; kullanıcıya söylenir", async () => {
+      post.mockRejectedValueOnce(refused()).mockResolvedValueOnce({ data: { recorded: true } }).mockResolvedValueOnce({ data: { recorded: true } }).mockResolvedValueOnce({ data: { linked: 3, tasks: 3 } });
+      const message = await linkLimitationWarnings("d1", items);
+      expect(post.mock.calls.map(([url]) => url)).toEqual([LINK_URL, "/limitation-engine/warnings", "/limitation-engine/warnings", LINK_URL]);
+      const fresh = [post.mock.calls[1][1], post.mock.calls[2][1]] as Array<{ warningId: string; startDate: string }>;
+      expect(fresh.map((body) => body.startDate)).toEqual(["2010-01-15", "2011-02-16"]);
+      expect(fresh.some((body) => [ID, ID2].includes(body.warningId))).toBe(false);
+      expect(post.mock.calls[3][1]).toEqual({
+        warningIds: fresh.map((body) => body.warningId), unchecked: [{ warningId: expect.any(String), caseType: "GENEL", startDate: "2012-03-17" }],
+      });
+      expect(message).toMatch(/yeniden kaydedildi/);
+      expect(message).toMatch(/1 alacak kaleminin zamanaşımı denetlenemedi/);
+    });
+
+    it("yeniden kaydedilemeyen uyarının kalemi 'denetlenemedi' olarak gider; ikinci bağlama da reddedilirse başarı söylenmez", async () => {
+      post.mockRejectedValueOnce(refused()).mockRejectedValueOnce(new Error("x")).mockResolvedValueOnce({ data: { linked: 1, tasks: 1 } });
+      expect(await linkLimitationWarnings("d1", [items[0]])).toMatch(/1 alacak kaleminin zamanaşımı denetlenemedi/);
+      expect(post.mock.calls.at(-1)).toEqual([LINK_URL, { warningIds: [], unchecked: [{ warningId: expect.not.stringMatching(ID), ...CHECK }] }]);
+
+      post.mockClear();
+      post.mockRejectedValueOnce(refused()).mockResolvedValueOnce({ data: { recorded: true } }).mockRejectedValueOnce(refused());
+      expect(await linkLimitationWarnings("d1", [items[0]])).toBe(LIMITATION_LINK_FAILED);
+      expect(post).toHaveBeenCalledTimes(3);
+    });
+
+    it.each([["dosya bulunamadı", () => buildApiHttpError({ message: "Dosya bulunamadı" }, 404)], ["sunucu hatası", () => buildApiHttpError({}, 500)], ["ağ hatası", () => new Error("x")]])(
+      "%s: kendiliğinden yeniden denenmez, takip görevinin açılmadığı söylenir", async (_ad, failure) => {
+        post.mockRejectedValue(failure());
+        expect(await linkLimitationWarnings("d1", items)).toBe(LIMITATION_LINK_FAILED);
+        expect(post).toHaveBeenCalledTimes(1);
+      });
   });
 
   it("yalnız kalemlerin taşıdığı uyarılar bir kez bağlanır; uyarı yoksa istek atılmaz", async () => {

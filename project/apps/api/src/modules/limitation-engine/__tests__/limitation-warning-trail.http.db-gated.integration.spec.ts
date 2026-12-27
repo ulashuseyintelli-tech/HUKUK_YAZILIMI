@@ -99,8 +99,8 @@ describeDb("R06 / S30 — zamanaşımı uyarısının izi (gerçek HTTP + tek ku
     const id = randomUUID();
     await create(w.u.resp, id);
     await event(w.u.resp, id, "SHOWN");
-    expect((await link(w.u.resp, w.c.c1, id)).body).toEqual({ linked: 1, tasks: 1, missing: [] });
-    expect((await link(w.u.resp, w.c.c1, id)).body).toEqual({ linked: 0, tasks: 0, missing: [] });
+    expect((await link(w.u.resp, w.c.c1, id)).body).toEqual({ linked: 1, tasks: 1 });
+    expect((await link(w.u.resp, w.c.c1, id)).body).toEqual({ linked: 0, tasks: 0 });
     expect(await tasks(w.c.c1)).toEqual([expect.objectContaining({ assigneeId: w.u.resp, status: "PENDING", title: "Zamanaşımı uyarısını inceleyin" })]);
 
     expect((await event(w.u.resp, id, "SEEN")).status).toBe(404); // artık dosyanın uyarısıdır
@@ -114,7 +114,7 @@ describeDb("R06 / S30 — zamanaşımı uyarısının izi (gerçek HTTP + tek ku
     const [seen, unseen] = [randomUUID(), randomUUID()];
     for (const id of [seen, unseen]) { await create(w.u.link, id); await event(w.u.link, id, "SHOWN"); }
     await event(w.u.link, seen, "SEEN");
-    expect((await link(w.u.link, w.c.c4, seen, unseen, seen)).body).toEqual({ linked: 2, tasks: 1, missing: [] });
+    expect((await link(w.u.link, w.c.c4, seen, unseen, seen)).body).toEqual({ linked: 2, tasks: 1 });
     expect((await tasks(w.c.c4)).map((task) => [task.assigneeId, task.dedupeKey])).toEqual([[w.u.link, `LIMITATION_WARNING:${unseen}`]]);
   });
 
@@ -129,29 +129,37 @@ describeDb("R06 / S30 — zamanaşımı uyarısının izi (gerçek HTTP + tek ku
     expect(await tasks(w.c.c1)).toEqual([]);
   });
 
-  it("bulunamayan uyarı ötekileri engellemez; nedeni ayrılmaz (yok, başka kullanıcının, başka büronun, başka dosyanın aynı görünür)", async () => {
+  it("listedeki tek yabancı uyarı bütün bağlamayı geri alır; nedeni ayrılmaz (yok, başka kullanıcının, başka büronun, başka dosyanın aynı 404) — owner kararı 27.12.2026, soru 4 (satır 87 onaylanmadı)", async () => {
     const [mine, colleague, office, elsewhere, absent] = Array.from({ length: 5 }, () => randomUUID());
     for (const id of [mine, elsewhere]) await create(w.u.link, id);
     await create(w.u.resp, colleague);
     expect((await create(w.v.allow, office)).status).toBe(201);
     await db.limitationRiskLog.updateMany({ where: { metadata: { path: ["warningId"], equals: elsewhere } }, data: { caseId: w.c.c1 } });
 
-    const lost = [absent, colleague, office, elsewhere].sort();
-    const res = await link(w.u.link, w.c.c4, ...lost, mine);
-    expect([res.status, res.body]).toEqual([201, { linked: 1, tasks: 1, missing: lost }]);
-    expect(await trail(mine)).toEqual([["CREATED", w.u.link, w.c.c4]]);
-    expect((await tasks(w.c.c4)).map((task) => task.dedupeKey)).toEqual([`LIMITATION_WARNING:${mine}`]);
+    const answers = new Set<string>();
+    for (const foreign of [absent, colleague, office, elsewhere]) {
+      const res = await link(w.u.link, w.c.c4, mine, foreign);
+      expect(res.status).toBe(404);
+      answers.add(JSON.stringify(res.body));
+    }
+    expect(answers.size).toBe(1);
+    expect([...answers][0]).not.toContain("missing");
+    expect((await trail(mine)).map((row) => row[2])).toEqual([null]);
     for (const [id, caseId] of [[colleague, null], [office, null], [elsewhere, w.c.c1]] as const) expect((await trail(id)).map((row) => row[2])).toEqual([caseId]);
     expect(await trail(absent)).toEqual([]);
+    expect(await tasks(w.c.c4)).toEqual([]);
+    expect((await link(w.u.link, w.c.c4, mine)).body).toEqual({ linked: 1, tasks: 1 }); // yabancı kimlik çıkınca bağlanır
   });
 
   it("denetlenemeyen kalem dosyada kalır ve tek takip görevi açılır; başkasının kimliğiyle yazılmaz", async () => {
     const [known, lost, foreign] = [randomUUID(), randomUUID(), randomUUID()];
     await create(w.u.resp, known);
     await create(w.u.link, foreign);
-    const body = { warningIds: [known], unchecked: [unchecked(lost), unchecked(foreign)] };
-    expect((await linkBody(w.u.resp, w.c.c1, body)).body).toEqual({ linked: 2, tasks: 2, missing: [foreign] });
-    expect((await linkBody(w.u.resp, w.c.c1, body)).body).toEqual({ linked: 0, tasks: 0, missing: [foreign] }); // yinelenen istek
+    expect((await linkBody(w.u.resp, w.c.c1, { warningIds: [known], unchecked: [unchecked(lost), unchecked(foreign)] })).status).toBe(404);
+    expect([await rows(lost), await tasks(w.c.c1), (await trail(known)).map((row) => row[2])]).toEqual([[], [], [null]]); // hiçbiri yazılmaz
+    const body = { warningIds: [known], unchecked: [unchecked(lost)] };
+    expect((await linkBody(w.u.resp, w.c.c1, body)).body).toEqual({ linked: 2, tasks: 2 });
+    expect((await linkBody(w.u.resp, w.c.c1, body)).body).toEqual({ linked: 0, tasks: 0 }); // yinelenen istek
     expect(await rows(lost)).toEqual([expect.objectContaining({
       tenantId: w.tA, userId: w.u.resp, caseId: w.c.c1, level: "UNKNOWN", startDateInput: new Date("2010-01-15"), expiryDate: null, daysLeft: null, ackAction: null,
     })]);

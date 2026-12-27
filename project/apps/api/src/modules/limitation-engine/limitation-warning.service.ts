@@ -89,8 +89,8 @@ export class LimitationWarningService {
 
   /**
    * Kullanıcının taslak uyarılarını açılan dosyaya bağlar; "gördüm" kaydı olmayan her uyarı için bir takip görevi açar.
-   * Denetlenemeyen kalem de "denetlenemedi" uyarısı olarak dosyaya yazılır. Bulunamayan kimlik ötekileri engellemez,
-   * `missing` ile döner; nedeni (yok / başkasının / başka dosyanın) söylenmez.
+   * Denetlenemeyen kalem de "denetlenemedi" uyarısı olarak dosyaya yazılır. Listede kullanıcının olmayan tek uyarı varsa hiçbiri
+   * bağlanmaz, bütün işlem geri alınır (owner kararı 27.12.2026, soru 4, satır 87); nedeni (yok / başkasının / başka dosyanın) söylenmez.
    */
   async linkToCase(actor: Actor, caseId: string, warningIds: readonly string[], unchecked: readonly UncheckedItem[] = []) {
     return this.prisma.$transaction(async (tx) => {
@@ -103,17 +103,13 @@ export class LimitationWarningService {
       const responsible = lawyer?.isActive && lawyer.tenantId === actor.tenantId && lawyer.user?.isActive && lawyer.user.tenantId === actor.tenantId ? lawyer.user.id : null;
       let linked = 0;
       let tasks = 0;
-      const missing: string[] = [];
       const uncheckedById = new Map(unchecked.map((item) => [item.warningId, item]));
       for (const warningId of [...new Set([...warningIds, ...uncheckedById.keys()])].sort()) {
         const rows = await this.lockedRows(tx, actor.tenantId, warningId);
         const item = uncheckedById.get(warningId);
         if (item && rows.length === 0) rows.push(await this.createUnchecked(tx, actor, item));
         const origin = rows.find((row) => this.meta(row).event === 'CREATED');
-        if (!origin || origin.userId !== actor.id || (origin.caseId && origin.caseId !== caseId)) {
-          missing.push(warningId);
-          continue;
-        }
+        if (!origin || origin.userId !== actor.id || (origin.caseId && origin.caseId !== caseId)) throw new NotFoundException(NOT_FOUND);
         if (origin.caseId === caseId) continue; // aynı istek yinelendi
         await tx.limitationRiskLog.updateMany({ where: { id: { in: rows.map((row) => row.id) }, tenantId: actor.tenantId, caseId: null }, data: { caseId } });
         linked += 1;
@@ -127,7 +123,7 @@ export class LimitationWarningService {
         });
         tasks += 1;
       }
-      return { linked, tasks, missing };
+      return { linked, tasks };
     });
   }
 
