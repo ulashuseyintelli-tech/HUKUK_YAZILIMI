@@ -148,6 +148,7 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
   const kambiyoCekBody = (f: Fixture) => ({
     fileNumber: f.fileNumber,
     type: 'CHECK',
+    interestType: 'YASAL', // açık seçim: ticari faiz kodu doğrulanana kadar belge çıkmaz (soru 22-A)
     subType: 'FORM_10',
     subCategory: 'GENEL',
     executionPath: 'HACIZ',

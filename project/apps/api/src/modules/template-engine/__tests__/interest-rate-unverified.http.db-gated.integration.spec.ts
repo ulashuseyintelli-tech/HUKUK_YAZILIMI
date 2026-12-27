@@ -230,7 +230,7 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
     });
 
     it('kambiyo: oran basan biçimler durur; oran yazmayan metin biçimi ve ondan kurulan eski PDF çıkar', async () => {
-      const caseId = await seedCase({ type: 'BOND', proceedingType: 'CAMBIO' }, [FAIZLI], { instrument: 'SENET' });
+      const caseId = await seedCase({ type: 'BOND', proceedingType: 'CAMBIO', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } }, [FAIZLI], { instrument: 'SENET' });
       expect(await outcomes(ratePaths(caseId))).toEqual({ ...all(ratePaths(caseId), KOD), metin: 'ÜRETİLDİ', 'eski PDF ucu': 'ÜRETİLDİ' });
       for (const path of [ratePaths(caseId)[0], ratePaths(caseId)[5]]) expect(await contentOf(path)).not.toMatch(/YILLIK|%\s?24|24,00/);
     });

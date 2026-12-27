@@ -46,6 +46,7 @@ import {
   type DocumentFormat,
   type InterestDemandItem,
 } from './interest-rate-gate';
+import { assertInterestCodesVerified, unverifiedInterestCodes } from './interest-code-gate';
 import { interestDay, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
 import { verifiedInterestRate } from './verified-interest-rate';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
@@ -684,6 +685,10 @@ export class TemplateEngineService {
     ) {
       throw interestRateUnverifiedError();
     }
+    // Soru 22-A: ticari / temerrüt faizinin UYAP kodu doğrulanana kadar faiz isteği taşıyan belge de çıkmaz
+    if (document && printsInterestDemand(document.type, document.format)) {
+      assertInterestCodesVerified(unverifiedInterestCodes(interestDemanded, interestInfo.type, demandItems));
+    }
     
     // Rehin/İpotek bilgilerini çek
     let collateralInfo: TemplateData['collateralInfo'] = undefined;
@@ -810,9 +815,15 @@ export class TemplateEngineService {
   async getTakipTalebiInterestClaim(caseId: string, tenantId: string): Promise<TakipTalebiInterestClaim> {
     const data = await this.getCaseData(caseId, tenantId);
     // Belge kayıtsız takip tarihi yerine bugünü basar; karşılaştırmada tahmin edilmez.
-    const recorded = await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { startDate: true } });
+    const recorded = await this.prisma.case.findFirst({
+      where: { id: caseId, tenantId },
+      select: { startDate: true, claimItems: { select: { itemType: true, status: true, isVirtual: true, interestAccrualStatus: true, interestType: true, interestTypeCode: true } } },
+    });
+    const demanded = data.interestInfo.demanded !== false;
+    const items = (recorded?.claimItems ?? []).filter(isTemplateEligibleClaimItem).map((item) => ({ ...item, type: item.itemType }));
     return {
-      demanded: data.interestInfo.demanded !== false,
+      demanded,
+      unverifiedCodes: unverifiedInterestCodes(demanded, data.interestInfo.type, items),
       type: data.interestInfo.type,
       rate: data.interestInfo.rate ?? null,
       startDate: interestDay(recorded?.startDate),
@@ -982,6 +993,7 @@ export class TemplateEngineService {
     if (sent.demanded === false) return { ...data, interestInfo: NO_INTEREST_DEMAND };
     const interestInfo = await this.buildInterestInfo(sent.type, sent.type, data.totals.currency, data.filingDate || null);
     if (interestInfo.rate === undefined && printsInterestRate(this.resolveSelection(data).kind, 'takip-talebi', format)) throw interestRateUnverifiedError();
+    assertInterestCodesVerified(unverifiedInterestCodes(true, sent.type, [])); // soru 22-A: oran yazmayan metin dahil
     return { ...data, interestInfo };
   }
   

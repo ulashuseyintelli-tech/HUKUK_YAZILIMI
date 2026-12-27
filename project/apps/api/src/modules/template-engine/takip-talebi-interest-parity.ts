@@ -14,6 +14,8 @@ export interface TakipTalebiInterestClaim {
   readonly startDate: string | null;
   readonly currency: string;
   readonly principal: number;
+  /** UYAP kodu doğrulanmamış istenen faizlerin adı (soru 22-A); doluysa iki çıktı da durur. */
+  readonly unverifiedCodes?: readonly string[];
 }
 
 /** UYAP çıktısına giren bir alacak satırı. */

@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
+import { interestCodeUnverifiedMessage } from '../template-engine/interest-code-gate';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { protectCaseDocumentClients } from '../client/client-document-identity';
 import { AuditService } from '../audit/audit.service';
@@ -52,16 +53,15 @@ interface ClaimItemWithInstrument {
 /**
  * Case verilerini UYAP XML formatına dönüştürür
  */
-/** Talimat tercihi (26.12.2026), kesin onay ayrıca alınacak. */
-export const DEFAULT_INTEREST_BLOCK_MESSAGE =
-  'Temerrüt faizi seçili alacak var. Temerrüt faizinin UYAP kodu doğrulanmadığından UYAP dosyası oluşturulmaz; takip talebini dosya sayfasındaki belge düğmelerinden alabilirsiniz.';
+/** Owner kararı 27.12.2026, soru 22-A: takip talebi de durur. */
+export const DEFAULT_INTEREST_BLOCK_MESSAGE = `Temerrüt faizi seçili alacak var. ${interestCodeUnverifiedMessage(['temerrüt faizi'])}`;
 
 /**
  * UYAP kodu bilinen faiz türleri. Listede olmayan tür (ör. sabit oranlı ticari faiz) için "diğer" kodu yazılmaz; dışa
- * aktarım durur (S19-d). TEMERRUT bilerek yoktur.
+ * aktarım durur (S19-d). TEMERRUT ve TICARI bilerek yoktur (soru 22-A).
  */
 export const UYAP_MAPPED_INTEREST_TYPES: ReadonlySet<string> = new Set([
-  'YASAL', 'TICARI', 'AVANS', 'BANKA_MEVDUAT', 'KAMU_BANKASI', 'KREDI_KARTI_AKDI', 'KREDI_KARTI_GECIKME', 'REESKONT', 'OZEL',
+  'YASAL', 'AVANS', 'BANKA_MEVDUAT', 'KAMU_BANKASI', 'KREDI_KARTI_AKDI', 'KREDI_KARTI_GECIKME', 'REESKONT', 'OZEL',
 ]);
 
 @Injectable()
@@ -444,9 +444,9 @@ export class UyapCaseMapperService {
   private mapInterestTypeToCode(interestType: string): string {
     // Temerrüt faizinin UYAP kodu doğrulanmadı; yasal faiz kodu yazılmaz (doğrulama ucu daha önce durdurur, bu son savunmadır)
     if (interestType === 'TEMERRUT') throw new BadRequestException(DEFAULT_INTEREST_BLOCK_MESSAGE);
+    if (interestType === 'TICARI') throw new BadRequestException(interestCodeUnverifiedMessage(['ticari faiz'])); // soru 22-A
     const codeMap: Record<string, string> = {
       YASAL: 'FAIZT00002',
-      TICARI: 'FAIZT00017',
       AVANS: 'FAIZT00007',
       BANKA_MEVDUAT: 'FAIZT00011',
       KAMU_BANKASI: 'FAIZT00026',
@@ -464,7 +464,6 @@ export class UyapCaseMapperService {
   private getInterestTypeDescription(interestType: string): string {
     const descMap: Record<string, string> = {
       YASAL: 'Adi Kanuni Faiz',
-      TICARI: 'TTK 1530. Madde Temerrüt Faizi',
       AVANS: 'Reeskont Avans',
       BANKA_MEVDUAT: 'Bankalarca 1 Yıla Kadar Vadeli Mevduatlara Fiilen Uygulanan Azami Faiz (TL)',
       KAMU_BANKASI: 'Kamu Bankalarınca 1 Yıla Kadar Vadeli Mevduatlara Fiilen Uygulanan Azami Faiz (TL)',

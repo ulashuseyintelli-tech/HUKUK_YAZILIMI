@@ -224,7 +224,7 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
     it.each<[string, Record<string, unknown>, Kalem[], string]>([
       ['başlangıç günü', {}, [{ interestStartDate: new Date('2026-01-10') }], 'faiz başlangıç günü'],
       ['yan kalemde faiz', {}, [{}, { type: 'EXPENSE', amount: 50 }], 'yan kalem faizi'],
-      ['dosya türü ticari, kalem yasal', { interestType: 'TICARI' }, [{}], 'faiz türü'],
+      ['dosya türü avans, kalem yasal', { interestType: 'AVANS' }, [{}], 'faiz türü'],
     ])('UYAP XML yolu — %s farkı: önizleme ve indirme durur', async (_ad, data, items, alan) => {
       const caseId = await seedCase(data, [{}], items);
       for (const path of [paths(caseId).xml, paths(caseId).xmlIndir]) {

@@ -9,6 +9,7 @@ import { UyapDocumentService } from './uyap-document.service';
 import { ExportResultDto } from './dto/uyap-export.dto';
 import { DueCanonicalViewUnsafeError, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
 import { findCaseOutputBlock, findIlamRecordWarning } from '../template-engine/case-output-boundary';
+import { interestCodeUnverifiedMessage } from '../template-engine/interest-code-gate';
 import { INTEREST_RATE_UNVERIFIED_MESSAGE } from '../template-engine/interest-rate-gate';
 import { compareInterestClaims, interestDay, interestDifferenceMessage, interestRateOf, type InterestDifference } from '../template-engine/takip-talebi-interest-parity';
 import { isPrincipalClaimType, NO_ACTIVE_CLAIM_MESSAGE } from '../template-engine/template-case-classification';
@@ -301,8 +302,10 @@ export class UyapExportService {
         interestStartDate: interestDay(due.interestStartDate),
       }));
       const rateUnverified = claim.demanded && claim.rate === null; // soru 6-A: oran yokken fark listesi anlamsızdır
-      farklar = rateUnverified ? [] : compareInterestClaims(claim, lines, UYAP_MAPPED_INTEREST_TYPES);
+      const unverifiedCodes = claim.unverifiedCodes ?? []; // soru 22-A: kod doğrulanmadan iki çıktı da durur
+      farklar = rateUnverified || unverifiedCodes.length > 0 ? [] : compareInterestClaims(claim, lines, UYAP_MAPPED_INTEREST_TYPES);
       if (rateUnverified) errors.push(INTEREST_RATE_UNVERIFIED_MESSAGE);
+      else if (unverifiedCodes.length > 0) errors.push(interestCodeUnverifiedMessage(unverifiedCodes));
       if (farklar.length > 0) errors.push(interestDifferenceMessage(farklar));
     }
 
