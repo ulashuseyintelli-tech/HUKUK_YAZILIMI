@@ -13,6 +13,7 @@ import {
 import { TK21_2_REVIEW_TEXT } from "@/components/debtor/address-source";
 import { asksAddressReason, ForeignAddressReasonFields } from "@/components/debtor/ForeignAddressReason";
 import { CaseDebtorSelect, debtorToSend } from "@/components/tebligat/CaseDebtorSelect";
+import { CorrectServiceDate, EMPTY_POSTAL_DAYS, entersOwnDay, needsResultDay, NoticeDays, PostalDayFields, postalDaysBody } from "@/components/tebligat/service-days";
 import { toActionErrorMessage } from "@/lib/action-error";
 
 interface TebligatPanelProps {
@@ -122,9 +123,8 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
     pttResultDate: "",
     pttResultNote: "",
     barcodeNo: "",
-    muhtarlikDate: "",
-    ilanDate: "",
   });
+  const [postalDays, setPostalDays] = useState(EMPTY_POSTAL_DAYS);
 
   useEffect(() => {
     loadData();
@@ -183,8 +183,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
     }
   };
 
-  // Bilinen adreste imtina da TK 21/1'dir. Muhtara bırakılan evrakta tarihsiz sonuç incelemeye düşer; öteki sonuçlarda tarih zorunludur.
-  const toMuhtar = pttForm.pttResult === "MUHTARLIGA_BIRAKILDI" || (pttForm.pttResult === "IMTINA" && selectedTebligat?.addressType === "BILINEN");
+  const dateRequired = !!selectedTebligat && needsResultDay(pttForm.pttResult, selectedTebligat.addressType, postalDays);
 
   const handleRecordPttResult = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -197,8 +196,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
         pttResultDate: pttForm.pttResultDate || undefined,
         pttResultNote: pttForm.pttResultNote,
         barcodeNo: pttForm.barcodeNo || undefined,
-        muhtarlikDate: (toMuhtar && pttForm.muhtarlikDate) || undefined,
-        ilanDate: (toMuhtar && pttForm.ilanDate) || undefined,
+        ...postalDaysBody(pttForm.pttResult, selectedTebligat.addressType, postalDays),
       });
       
       alert(result.message);
@@ -244,13 +242,12 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
 
   const resetPttForm = () => {
     setChosenDebtor("");
+    setPostalDays(EMPTY_POSTAL_DAYS);
     setPttForm({
       pttResult: "",
       pttResultDate: "",
       pttResultNote: "",
       barcodeNo: "",
-      muhtarlikDate: "",
-      ilanDate: "",
     });
   };
 
@@ -336,6 +333,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
                     </span>
                     {teb.tk21_2ReviewRequired && <div role="status" className="text-xs text-amber-700 mt-1">{teb.tk21_2Review?.text ?? TK21_2_REVIEW_TEXT}</div>}
                     {teb.serviceDateConflict && <div role="status" className="text-xs text-red-700 mt-1">{teb.serviceDateConflict.text}</div>}
+                    <NoticeDays notice={teb} results={Object.fromEntries(PTT_RESULTS.map((r) => [r.value, r.label]))} />
                     {teb.nextAction && teb.nextAction !== "TEBLIG_TAMAMLANDI" && (
                       <div className="text-xs text-amber-600 mt-1">
                         {teb.nextAction === "MERNIS_TEBLIGAT" && "→ MERNİS'e git"}
@@ -355,9 +353,10 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
                           <Send className="h-4 w-4" />
                         </button>
                       )}
-                      {!readOnly && (teb.status === "GONDERILDI" || teb.tk21_2ReviewRequired) && (
+                      {!readOnly && <CorrectServiceDate notice={teb} onSaved={() => { void loadData(); onTebligatChange?.(); }} />}
+                      {!readOnly && ((teb.status === "GONDERILDI" && !entersOwnDay(teb.channel)) || teb.tk21_2ReviewRequired) && (
                         <button
-                          onClick={() => { setSelectedTebligat(teb); setShowPttResult(true); setChosenDebtor(""); setPttForm(prev => ({ ...prev, barcodeNo: teb.barcodeNo || "" })); }}
+                          onClick={() => { setSelectedTebligat(teb); setShowPttResult(true); setChosenDebtor(""); setPostalDays(EMPTY_POSTAL_DAYS); setPttForm(prev => ({ ...prev, barcodeNo: teb.barcodeNo || "" })); }}
                           className="p-1 hover:bg-green-50 rounded text-green-600"
                           title="PTT Sonucu Gir"
                         >
@@ -517,7 +516,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
       {/* PTT Sonucu Modal */}
       {showPttResult && selectedTebligat && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-lg p-6 w-full max-w-md">
+          <div className="bg-white rounded-lg p-6 w-full max-w-md max-h-[90vh] overflow-y-auto">
             <h4 className="font-medium mb-4">PTT Sonucu Kaydet</h4>
             <form onSubmit={handleRecordPttResult} className="space-y-4">
               <div>
@@ -535,39 +534,16 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
                 </select>
               </div>
               <label className="block text-xs font-medium text-gray-600">
-                Tarih{toMuhtar ? "" : " *"}
+                Tarih{dateRequired ? " *" : ""}
                 <input
                   type="date"
                   value={pttForm.pttResultDate}
                   onChange={(e) => setPttForm({ ...pttForm, pttResultDate: e.target.value })}
                   className="w-full px-2 py-1.5 text-sm border rounded mt-1"
-                  required={!toMuhtar}
+                  required={dateRequired}
                 />
               </label>
-              {toMuhtar && (
-                <>
-                  <label className="block text-xs font-medium text-gray-600">
-                    Muhtarlığa Bırakılma Tarihi
-                    <input
-                      type="date"
-                      value={pttForm.muhtarlikDate}
-                      onChange={(e) => setPttForm({ ...pttForm, muhtarlikDate: e.target.value })}
-                      className="w-full px-2 py-1.5 text-sm border rounded mt-1"
-                    />
-                  </label>
-                  {selectedTebligat.addressType === "MERNIS" && (
-                    <label className="block text-xs font-medium text-gray-600">
-                      İhbar Yapıştırma Tarihi (21/2)
-                      <input
-                        type="date"
-                        value={pttForm.ilanDate}
-                        onChange={(e) => setPttForm({ ...pttForm, ilanDate: e.target.value })}
-                        className="w-full px-2 py-1.5 text-sm border rounded mt-1"
-                      />
-                    </label>
-                  )}
-                </>
-              )}
+              <PostalDayFields pttResult={pttForm.pttResult} addressType={selectedTebligat.addressType} storedNoticeDay={selectedTebligat.ilanDate} value={postalDays} onChange={setPostalDays} />
               <div>
                 <label className="block text-xs font-medium text-gray-600 mb-1">Barkod No</label>
                 <input
@@ -579,6 +555,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
               </div>
               <div>
                 <label className="block text-xs font-medium text-gray-600 mb-1">Not</label>
+                {selectedTebligat.serviceTerm?.serviceDay && <p className="mb-1 text-xs text-gray-600">Bu sonuç evrakta kayıtlı tebliğ gününü değiştirecekse gerekçeyi buraya yazın.</p>}
                 <textarea
                   value={pttForm.pttResultNote}
                   onChange={(e) => setPttForm({ ...pttForm, pttResultNote: e.target.value })}

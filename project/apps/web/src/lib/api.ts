@@ -2182,11 +2182,24 @@ class ApiClient {
     pttResultDate?: string;
     pttResultNote?: string;
     barcodeNo?: string;
-    tk21Type?: 'TK_21_1' | 'TK_21_2';
+    tk21Type?: 'TK_21_1' | 'TK_21_2' | 'TK_20';
     muhtarlikDate?: string;
     ilanDate?: string;
+    /** Kullanıcının açık işareti: ihbarname muhtara bırakıldığı gün kapıya yapıştırıldı */
+    noticeSameDay?: boolean;
+    tk20CompletionMode?: Tk20CompletionMode;
+    tk20CompletionDate?: string;
+    substituteRecipientBasis?: SubstituteRecipientBasis;
   }) {
     return this.request<{ tebligat: Tebligat; nextAction: TebligatNextAction; message: string }>(`/tebligat/${id}/ptt-result`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+  }
+
+  /** Tebliğ gününü evrakın üzerinde düzeltir; elektronik ve ilanen tebligatta ilk günü yazar. Verilmeyen gün değişmez. */
+  async correctServiceDate(id: string, data: CorrectServiceDateInput) {
+    return this.request<{ serviceTerm: ServiceTermDTO; cardFollowed: boolean; message: string }>(`/tebligat/${id}/service-date`, {
       method: "POST",
       body: JSON.stringify(data),
     });
@@ -4355,10 +4368,48 @@ export type TebligatStatus = 'HAZIRLANDI' | 'GONDERILDI' | 'TESLIM_EDILDI' | 'IA
 export type TebligatPttResult = 'TESLIM_EDILDI' | 'AYNI_KONUTTA_TESLIM' | 'ISYERINDE_TESLIM' | 'ADRESTE_BULUNAMADI' | 'TASINMIS' | 'ADRES_YETERSIZ' | 'BINA_YIKILMIS' | 'ADRES_KAPALI' | 'IMTINA' | 'MUHTARLIGA_BIRAKILDI' | 'VEFAT' | 'TANIMIYOR' | 'DIGER';
 export type TebligatNextAction = 'MERNIS_TEBLIGAT' | 'ILANEN_TEBLIGAT' | 'TEBLIG_TAMAMLANDI' | 'YENI_ADRES_ARA' | 'BEKLE';
 
-/** TK 21/2 incelemesi bekleyen sonucun olası son günü ve açıklaması; kesin süre değildir */
+/** Avukat incelemesi bekleyen posta sonucunun açıklaması; tahmini gün taşımaz */
 export interface Tk212ReviewDTO {
-  possibleLastDay: string | null;
   text: string;
+}
+
+/**
+ * Evrakın tebliğ günü ve sürenin günleri (YYYY-MM-DD); sunucu belirler. OK: üç gün de belli. DAY_ONLY: bu evrakın süresini program hesaplamaz.
+ * REVIEW: belirlenemedi, avukat incelemesi ister.
+ */
+export interface ServiceTermDTO {
+  status: 'OK' | 'DAY_ONLY' | 'REVIEW';
+  serviceDay: string | null;
+  firstDay: string | null;
+  lastDay: string | null;
+  holidayNote: string | null;
+  tebligatId: string | null;
+  text: string;
+}
+
+export interface ServiceDateCorrectionDTO {
+  at: string;
+  reason: string;
+  from: Record<string, string | null>;
+  to: Record<string, string | null>;
+}
+
+export type Tk20CompletionMode = 'NOTICE_POSTED' | 'DELIVERED_TO_AUTHORIZED_PERSON';
+export type SubstituteRecipientBasis = 'ARTICLE_13' | 'ARTICLE_14' | 'ARTICLE_16' | 'ARTICLE_17' | 'ARTICLE_18';
+
+/** Yalnız değişen günler gönderilir; tebliğ edilmiş evrakta gerekçe zorunludur. */
+export interface CorrectServiceDateInput {
+  reason?: string;
+  deliveredDate?: string;
+  muhtarlikDate?: string;
+  ilanDate?: string;
+  noticeSameDay?: boolean;
+  pttResultDate?: string;
+  tk20CompletionMode?: Tk20CompletionMode;
+  tk20CompletionDate?: string;
+  substituteRecipientBasis?: SubstituteRecipientBasis;
+  irregular?: boolean;
+  declaredDate?: string;
 }
 
 /** Borçlu kartındaki tebliğ günü tebligat kaydındakinden farklı: metni sunucu yazar, ekran karşılaştırma yapmaz. */
@@ -4390,10 +4441,13 @@ export interface Tebligat {
   pttResult?: TebligatPttResult;
   pttResultDate?: string;
   pttResultNote?: string;
-  tk21Type?: 'TK_21_1' | 'TK_21_2';
+  tk21Type?: 'TK_21_1' | 'TK_21_2' | 'TK_20';
   muhtarlikDate?: string;
   ilanDate?: string;
   tebligSayilmaDate?: string;
+  serviceTerm?: ServiceTermDTO;
+  serviceDateCorrections?: ServiceDateCorrectionDTO[];
+  metadata?: { service?: { tk20?: { mode: Tk20CompletionMode; day: string; basis?: string | null }; irregular?: { declaredDay: string | null } } } | null;
   nextAction?: TebligatNextAction;
   /** Posta sonucu kayıtlı "TK 21/2 uygulanamaz" kararıyla çelişiyor: sonuç incelenip yeniden girilir */
   tk21_2ReviewRequired?: boolean;
@@ -5471,32 +5525,16 @@ export interface DebtorListItemDTO {
   serviceLabel: string;
   /** Tebliğ tarihi - hukuki süreler için kritik */
   deliveredAt?: string;
-  /** Muhtara bırakıldı, TK 21/2 incelemesi bekliyor: olası son gün ve nedeni */
+  /** Muhtara bırakıldı, avukat incelemesi bekliyor: nedeni */
   tk21_2Review?: Tk212ReviewDTO;
   serviceDateConflict?: ServiceDateConflictDTO;
+  /** Evraktan gelen tebliğ günü ve süre; belirlenemiyorsa inceleme uyarısı */
+  serviceTerm?: ServiceTermDTO;
   /**
-   * ⚠️ LEGACY COMPATIBILITY ALANI — değiştirilmez. GERÇEK bir kesinleşme olgusu DEĞİLDİR;
-   * yalnız tebliğ + sabit 7 gün (eski/kaba bir tahmin), itiraz/durdurucu-etki gibi hiçbir
-   * hukuki fact'i hesaba katmaz. Owner kararı (2026-07-14, "PR-4 final scope"):
-   * `finalizationEligibilitySource` CANONICAL ise (flag açık) bu alan UI'da ASLA "Kesinleşti"
-   * hükmü üretmek için kullanılmamalıdır — yalnız LEGACY (flag kapalı, backward-compat)
-   * durumunda mevcut gösterim için kullanılır.
-   */
-  finalizationDate?: string;
-  /**
-   * MPB-028(a) PR-4: kanonik süre motorundan gelen READ-ONLY PROJECTION tarihi — GERÇEK bir
-   * kesinleşme olgusu değildir, yalnız bir süre hesabıdır. İtiraz/durdurucu-etki fact'i henüz
-   * kanonik olarak modellenmediği için tek başına herhangi bir hukuki hüküm taşımaz.
-   * `finalizationDate` İLE KARIŞTIRILMAMALIDIR.
+   * Takip türünün bekleme süresinin bittiği gün; yalnız CANONICAL iken doludur. Kesinleşme olgusu değildir, ekran "Kesinleşti" yazmaz.
+   * LEGACY: henüz tebliğ yok; UNRESOLVED: belirlenemedi.
    */
   finalizationRequestEligibleDate?: string;
-  /**
-   * `finalizationRequestEligibleDate`'in kaynağı. LEGACY = sabit +7 gün (flag kapalı/servis
-   * yok, varsayılan); CANONICAL = kanonik hukuki süre motoru (flag açık) — UI ASLA
-   * "Kesinleşti" yazmaz, yalnız nötr bir projeksiyon tarihi gösterir; UNRESOLVED = flag açık
-   * ama sınıflandırma/kural/tebligat eksik — bu durumda undefined'dır, tahmini bir tarih ASLA
-   * üretilmez.
-   */
   finalizationEligibilitySource: "LEGACY" | "CANONICAL" | "UNRESOLVED";
   assets: AssetsDTO;
   alertCount: number;
@@ -5941,14 +5979,9 @@ export interface UpdateServiceStatusDTO {
   returnedAt?: string;
   returnReason?: ServiceReturnReason;
   note?: string;
-  directEntry?: boolean; // Skip state machine validation for manual date entry
+  directEntry?: boolean; // İade doğrudan girilir; tebliğ durumu ve günü evraktan gelir, karttan yazılmaz
   // Address tracking
   addressId?: string;
-  // TK 21/2 fields
-  applyTK21_2?: boolean;
-  tk21_2MuhtarDate?: string;
-  tk21_2DoorPostDate?: string;
-  tk21_2NoticeDate?: string;
 }
 
 export interface ServiceHistoryItem {
@@ -5973,7 +6006,7 @@ export const ServiceStatusTransitions: Record<ServiceStatus, ServiceStatus[]> = 
   NOT_STARTED: ["READY", "FAILED"],
   READY: ["SENT", "FAILED"],
   SENT: ["DELIVERED", "RETURNED", "MUHTAR", "FAILED"],
-  DELIVERED: [], // Terminal - kesinleşme otomatik hesaplanır
+  DELIVERED: [], // Son durum; gün evrakta düzeltilir, dosya kendiliğinden kesinleşmez
   RETURNED: ["READY", "FAILED"],
   MUHTAR: ["DELIVERED", "FAILED"],
   ANNOUNCEMENT: ["DELIVERED", "FAILED"],

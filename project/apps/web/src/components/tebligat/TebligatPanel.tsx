@@ -11,6 +11,7 @@ import { toActionErrorMessage } from "@/lib/action-error";
 import { TK21_2_REVIEW_TEXT } from "@/components/debtor/address-source";
 import { asksAddressReason, ForeignAddressReasonFields } from "@/components/debtor/ForeignAddressReason";
 import { CaseDebtorSelect, debtorToSend } from "./CaseDebtorSelect";
+import { CorrectServiceDate, EMPTY_POSTAL_DAYS, entersOwnDay, needsResultDay, NoticeDays, type NoticeRow, PostalDayFields, postalDaysBody } from "./service-days";
 
 // Tebligat Türleri
 const TebligatTypeLabels: Record<string, string> = {
@@ -91,7 +92,7 @@ const NextActionLabels: Record<string, string> = {
   BEKLE: "Süre Bekleniyor",
 };
 
-interface Tebligat {
+interface Tebligat extends NoticeRow {
   id: string;
   caseId: string;
   caseDebtorId?: string | null;
@@ -110,8 +111,6 @@ interface Tebligat {
   pttResult?: string;
   pttResultDate?: string;
   pttResultNote?: string;
-  tk21Type?: string;
-  muhtarlikDate?: string;
   tebligSayilmaDate?: string;
   nextAction?: string;
   tk21_2ReviewRequired?: boolean;
@@ -474,9 +473,9 @@ export function TebligatPanel({ caseId, caseDebtorId, debtorName, readOnly = fal
                     : "bg-gray-50 text-gray-400"
                 }`}>
                   {t.returnedAt ? "İade" : "Tebliğ"}
-                  {(t.deliveredAt || t.tebligSayilmaDate || t.returnedAt) && (
+                  {(t.tebligSayilmaDate || t.deliveredAt || t.returnedAt) && (
                     <span className="ml-1">
-                      {new Date(t.deliveredAt || t.tebligSayilmaDate || t.returnedAt!).toLocaleDateString("tr-TR")}
+                      {new Date(t.tebligSayilmaDate || t.deliveredAt || t.returnedAt!).toLocaleDateString("tr-TR")}
                     </span>
                   )}
                 </div>
@@ -497,6 +496,8 @@ export function TebligatPanel({ caseId, caseDebtorId, debtorName, readOnly = fal
                   )}
                 </div>
               )}
+
+              <NoticeDays notice={t} results={PttResultLabels} />
 
               {/* Sonraki Adım */}
               {t.nextAction && t.nextAction !== "TEBLIG_TAMAMLANDI" && (
@@ -526,7 +527,8 @@ export function TebligatPanel({ caseId, caseDebtorId, debtorName, readOnly = fal
                     <Send className="h-3 w-3" /> Gönder
                   </button>
                 )}
-                {(t.status === "GONDERILDI" || t.tk21_2ReviewRequired) && (
+                <CorrectServiceDate notice={t} onSaved={loadData} />
+                {((t.status === "GONDERILDI" && !entersOwnDay(t.channel)) || t.tk21_2ReviewRequired) && (
                   <button
                     type="button"
                     onClick={() => {
@@ -874,9 +876,8 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
     pttResultDate: "",
     pttResultNote: "",
     barcodeNo: tebligat.barcodeNo || "",
-    muhtarlikDate: "",
-    ilanDate: "",
   });
+  const [days, setDays] = useState(EMPTY_POSTAL_DAYS);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -894,8 +895,7 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
         pttResultDate: formData.pttResultDate || undefined,
         pttResultNote: formData.pttResultNote,
         barcodeNo: formData.barcodeNo,
-        muhtarlikDate: (showMuhtarlikFields && formData.muhtarlikDate) || undefined,
-        ilanDate: (showMuhtarlikFields && formData.ilanDate) || undefined,
+        ...postalDaysBody(formData.pttResult, tebligat.addressType, days),
       });
 
       // Sonraki adım mesajını göster
@@ -911,12 +911,7 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
     }
   };
 
-  // Muhtarlığa bırakıldı seçildiğinde ek alanları göster
-  const showMuhtarlikFields = 
-    formData.pttResult === "MUHTARLIGA_BIRAKILDI" || 
-    formData.pttResult === "IMTINA";
-  // Muhtara bırakılan evrakta tarihsiz sonuç incelemeye düşer; öteki sonuçlarda (MERNİS adresinde imtina dahil) tarih zorunludur.
-  const dateRequired = !(formData.pttResult === "MUHTARLIGA_BIRAKILDI" || (formData.pttResult === "IMTINA" && tebligat.addressType === "BILINEN"));
+  const dateRequired = needsResultDay(formData.pttResult, tebligat.addressType, days);
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
@@ -1001,53 +996,12 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
             />
           </div>
 
-          {/* Muhtarlık Bilgileri */}
-          {showMuhtarlikFields && (
-            <>
-              <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg">
-                <p className="text-sm text-amber-700 font-medium mb-2">
-                  TK 21 Bilgileri
-                </p>
-                
-                {/* Sunucu TK 21/1 - 21/2 seçimini okumaz: sonuç adres türüne ve adres kaydındaki karara bağlıdır */}
-                <p className="text-xs text-amber-700 mb-3">
-                  TK 21/1 ya da 21/2 burada seçilmez; adres türüne ve adres kaydındaki karara bakılır.
-                </p>
-
-                {/* Muhtarlık Tarihi */}
-                <div className="mb-3">
-                  <label htmlFor="ptt-muhtarlik-date" className="block text-sm mb-1">Muhtarlığa Bırakılma Tarihi</label>
-                  <input
-                    id="ptt-muhtarlik-date"
-                    type="date"
-                    value={formData.muhtarlikDate}
-                    onChange={(e) => setFormData({ ...formData, muhtarlikDate: e.target.value })}
-                    className="w-full px-3 py-2 border rounded-lg focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                {/* İhbar Tarihi (21/2 için) */}
-                {tebligat.addressType === "MERNIS" && (
-                  <div>
-                    <label className="block text-sm mb-1">İhbar Yapıştırma Tarihi (21/2)</label>
-                    <input
-                      type="date"
-                      value={formData.ilanDate}
-                      onChange={(e) => setFormData({ ...formData, ilanDate: e.target.value })}
-                      className="w-full px-3 py-2 border rounded-lg focus:outline-none focus:border-amber-500"
-                    />
-                    <p className="text-xs text-amber-600 mt-1">
-                      İhbarın kapıya yapıştırıldığı tarihi yazın. Süre hesabını avukat kontrol etsin.
-                    </p>
-                  </div>
-                )}
-              </div>
-            </>
-          )}
+          <PostalDayFields pttResult={formData.pttResult} addressType={tebligat.addressType} storedNoticeDay={tebligat.ilanDate} value={days} onChange={setDays} />
 
           {/* Açıklama */}
           <div>
             <label className="block text-sm font-medium mb-1">Açıklama</label>
+            {tebligat.serviceTerm?.serviceDay && <p className="mb-1 text-xs text-gray-600">Bu sonuç evrakta kayıtlı tebliğ gününü değiştirecekse gerekçeyi buraya yazın.</p>}
             <textarea
               value={formData.pttResultNote}
               onChange={(e) => setFormData({ ...formData, pttResultNote: e.target.value })}
