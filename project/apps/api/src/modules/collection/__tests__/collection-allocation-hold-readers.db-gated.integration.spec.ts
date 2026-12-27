@@ -88,7 +88,7 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
       { getEligibility: async () => ({ eligibleExpenseRequests: [] }) } as any,
       { getActiveForCaseClient: async () => null } as any,
     );
-  const ai = () => new AiService(prisma as any, { get: () => undefined } as any);
+  const ai = () => new AiService(prisma as any, { get: () => undefined } as any, canonicalBalance());
   const canonicalBalance = () =>
     new CaseBalanceService(
       prisma as never,
@@ -253,7 +253,7 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
     const debtorBalances = await caseService().getDebtorLedgerBalances(f.tenantId, f.caseId);
     const cari = await clientCari().getClientAccountingSummary(f.tenantId, f.clientId, 'TRY');
     const aiCase = await (ai() as any).getCaseWithDetails(f.tenantId, f.caseId);
-    const prompt = (ai() as any).buildSuggestionPrompt(aiCase) as string;
+    const prompt = (ai() as any).buildSuggestionPrompt(aiCase, await (ai() as any).readDebt(f.tenantId, aiCase)) as string;
     const fragmentAgg = await prisma.collection.aggregate({
       where: { caseId: f.caseId, status: 'CONFIRMED', ...EXCLUDE_ALLOCATION_HELD_COLLECTIONS },
       _sum: { amount: true },
@@ -349,7 +349,7 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
     // Yapay zekâ istemi
     expect(held.prompt).toContain('- Tahsil Edilen: 500 TL');
     expect(held.prompt).toContain('- Mahsubu Bekleyen Tahsilat (borçtan düşülmedi): 1500 TL');
-    expect(held.prompt).toContain('- Kalan Borç: 9500 TL');
+    expect(held.prompt).toContain('- Kalan Borç: 10500 TL');
     // Kanonik bakiye: bekletme ayrı raporlanır (borç tutarı etkisi ayrı testte, faiz işleyen fikstürle)
     expect(held.canonical.holds).toEqual([{ collectionId: heldId, amount: 1500 }]);
     // Defterler: bekletilen tahsilat için defter kaydı / mahsup / fazla ödeme YOK
@@ -408,7 +408,7 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
     });
     expect(done.prompt).toContain('- Tahsil Edilen: 2000 TL');
     expect(done.prompt).toContain('- Mahsubu Bekleyen Tahsilat (borçtan düşülmedi): 0 TL');
-    expect(done.prompt).toContain('- Kalan Borç: 8000 TL');
+    expect(done.prompt).toContain('- Kalan Borç: 9000 TL');
     // Defterler: tahsilat başına TEK defter ödemesi; mahsup toplamı = tahsilat toplamı
     expect(done.books).toEqual({
       claimCollected: 2000,

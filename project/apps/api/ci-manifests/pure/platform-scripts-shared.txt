@@ -575,6 +575,7 @@ src/modules/address-task/utils/address-normalizer.spec.ts
 src/modules/ai/ai-document-interest-amount.spec.ts
 src/modules/ai/ai-document-download-content-safety.http.spec.ts
 src/modules/ai/ai.service.collection-status.spec.ts
+src/modules/ai/ai.service.engine-remaining.spec.ts
 src/modules/automation/__tests__/automation.service.spec.ts
 src/modules/automation/__tests__/poa-expiry-delivery.service.spec.ts
 src/modules/automation/__tests__/rfa007-enforcement-guard.spec.ts

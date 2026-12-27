@@ -59,7 +59,7 @@ import { SummaryEngineService } from "../summary-engine/summary-engine.service";
 import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
 import { turkeyTodayAsUtcMidnight } from "../../common/turkey-calendar";
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
-import { interestPeriods, readCaseDebt } from "../report/report-interest";
+import { debtUnavailableReason, interestPeriods, readCaseDebt, UNVERIFIED_SPLIT_REASON } from "../report/report-interest";
 import {
   AllocationBreakdown,
   emptyBreakdown,
@@ -114,7 +114,6 @@ const EXTERNAL_SIGNED_SOURCES = new Set<string>([
 ]);
 
 /** YR-4: ayrım doğrulanamadığında öteki para birimlerinin kalan borcu da verilmez (borç raporuyla aynı ileti). */
-const UNVERIFIED_SPLIT_REASON = "Tahsilatın anapara / faiz ayrımı doğrulanamadı; kalan borç gösterilmiyor.";
 const roundCents = (amount: number): number => Math.round(amount * 100) / 100;
 
 const EXTERNAL_SOURCES = new Set<string>([
@@ -2292,12 +2291,7 @@ export class CollectionService {
       ? interestPeriods(interest.segments, "0000-01-01", asOfDate).map((period) => period.startDate).sort()[0]
       : undefined;
 
-    // Faiz bilinse de toplam yazılamayabilir (tutarı ya da para birimi eksik kalem); neden boş bırakılmaz
-    const unavailableReason = !interest.available
-      ? interest.reason
-      : (totals?.remainingDebt ?? null) === null
-        ? "Alacak kalemlerinden birinin tutarı ya da para birimi eksik; toplam hesap yapılamadı."
-        : undefined;
+    const unavailableReason = debtUnavailableReason(interest);
     // YR-4: hesabın kendi nedeni yoksa kalanı saklayan ayrım denetimi neden olarak yazılır
     const reason = unavailableReason ?? (allocationVerified ? undefined : UNVERIFIED_SPLIT_REASON);
 
