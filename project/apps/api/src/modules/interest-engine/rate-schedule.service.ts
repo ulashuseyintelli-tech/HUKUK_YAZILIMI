@@ -142,6 +142,7 @@ export class RateScheduleService {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`rate-schedule:${tenantId}:${interestType}`}, 0))`;
       const superseded = supersededIds.length === 0 ? [] : await tx.rateSchedule.findMany({
         where: { id: { in: supersededIds }, tenantId, interestType, OR: [{ status: null }, { status: RATE_STATUS.VERIFIED }] },
+        orderBy: { validFrom: 'asc' },
       });
       if (superseded.length !== new Set(supersededIds).size) {
         throw new RateWriteRefusedError('RATE_CHANGED', 'Düzeltme yazılmadı: düzeltilecek satırlar bu arada değişti. Fark raporunu yeniden alın.');
@@ -185,10 +186,12 @@ export class RateScheduleService {
           versionHash: old.versionHash, relatedRateId: successor?.id ?? null, reason, actor: context.actor,
         });
       }
+      const replacedBy = (rate: VerifiedRateInput) => // superseded: yerine geçilen, dönemi örtüşen ilk eski satır
+        superseded.find((old) => old.validFrom <= new Date(rate.validTo) && (!old.validTo || old.validTo >= new Date(rate.validFrom)))?.id ?? null;
       rates.forEach((rate, i) => history.push({
         tenantId, interestType, rateId: created[i].id, action: 'EKLENDI', validFrom: new Date(rate.validFrom), validTo: new Date(rate.validTo), annualRate: rate.annualRate,
         sourceRef: rate.sourceRef, sourceUrl: rate.sourceUrl, verifiedAt: new Date(rate.verifiedAt), verificationMethod: rate.verificationMethod,
-        versionHash: created[i].hash, relatedRateId: null, reason, actor: context.actor,
+        versionHash: created[i].hash, relatedRateId: replacedBy(rate), reason, actor: context.actor,
       }));
       await tx.rateScheduleHistory.createMany({ data: history });
       this.logger.log(`Oran tablosu: ${interestType} için ${created.length} satır eklendi, ${superseded.length} satırın yerine geçildi`);

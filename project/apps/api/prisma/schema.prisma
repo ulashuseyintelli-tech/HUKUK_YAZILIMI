@@ -9249,7 +9249,7 @@ model RateScheduleHistory {
   verifiedAt         DateTime?
   verificationMethod String?
   versionHash        String
-  relatedRateId      String? // EKLENDI: yerine geçtiği satır; YERINE_GECILDI: yeni satır
+  relatedRateId      String? // EKLENDI: düzeltmeyle yerine geçtiği, dönemi örtüşen ilk eski satır (yoksa boş); YERINE_GECILDI: yeni satır
   reason             String?
   actor              String // kullanıcı kimliği ya da işlem adı
   createdAt          DateTime  @default(now())

@@ -66,7 +66,7 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
   it('eklenen satır kaynağı ve doğrulamasıyla saklanır, geçmişe yazılır, hesaba girer', async () => {
     await service.addRate(input(), officeId, ctx);
     expect(await rows()).toMatchObject([{ status: 'DOGRULANDI', sourceUrl: last.sourceUrl, gazetteNumber: last.gazetteNumber, verifiedAt: day('2026-12-27'), createdBy: 'test' }]);
-    expect(await history()).toMatchObject([{ action: 'EKLENDI', actor: 'test', validFrom: day('2026-07-31'), validTo: day('2026-12-31') }]);
+    expect(await history()).toMatchObject([{ action: 'EKLENDI', actor: 'test', relatedRateId: null, validFrom: day('2026-07-31'), validTo: day('2026-12-31') }]);
     expect(await rateOn('2026-12-31')).toBe(0.31);
     expect(await rateOn('2027-01-01')).toBe('RATE_NOT_FOUND');
   });
@@ -150,7 +150,12 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
       const kept = (await rows()).find((r) => r.id === old.id)!;
       expect(kept).toEqual({ ...old, status: 'YERINE_GECILDI', supersededById: expect.any(String) });
       expect(await rateOn('2026-03-01', AVANS)).toBe(0.3975);
-      expect((await history()).map((h) => [h.action, h.reason, Number(h.annualRate)]).sort()).toEqual([
+      // Geçmişte iki yönde de gidilir: eski satır → yeni satır, yeni satır → yerine geçtiği eski satır
+      const entries = await history();
+      const [superseded] = entries.filter((h) => h.action === 'YERINE_GECILDI');
+      expect(superseded).toMatchObject({ rateId: old.id, relatedRateId: kept.supersededById });
+      expect(entries.filter((h) => h.action === 'EKLENDI').map((h) => h.relatedRateId)).toEqual([old.id, old.id]);
+      expect(entries.map((h) => [h.action, h.reason, Number(h.annualRate)]).sort()).toEqual([
         ['EKLENDI', 'Resmî tabloyla karşılaştırma', 0.3975], ['EKLENDI', 'Resmî tabloyla karşılaştırma', 0.4425], ['YERINE_GECILDI', 'Resmî tabloyla karşılaştırma', 0.4225],
       ]);
       expect((await tool(`--tenant-slug=${tenantId}`, '--only=COMMERCIAL_AVANS_3095_2_2')).text).toContain('sorunlu eski satır: 0');
