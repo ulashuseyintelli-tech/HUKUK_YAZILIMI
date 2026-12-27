@@ -22,6 +22,7 @@ import { closeSettledExpenseApprovals } from '../expense-request/expense-settled
 import { ExpenseSendApprovalService } from '../client-notification/expense-send-approval.service';
 import { lockAndAssertExecutionRole } from '../office-approval/office-approval-execution-authority';
 import { actorExpenseScopeWhere } from './expense-visibility';
+import { assertClientFinanceVisibleInTx } from '../work-scope-permission/second-finance-approver';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 import { sumOpenReimbursementReservations } from './reimbursement-reservation';
 
@@ -438,6 +439,8 @@ export class ClientOffsetService {
     // altındaki okuma bayat kalır. Bağlantının / veritabanının varsayılanına bırakılmaz; ödeme ve iptal de aynı düzeyi
     // sabitler (ExpenseRequestService.recordPayment / cancel).
     const created = await this.prisma.$transaction(async (tx) => {
+      // Soru 17 (B): mali izin kilit altında yeniden okunur; hesap satırı kilidinden ÖNCE (izin uçlarıyla aynı sıra).
+      await assertClientFinanceVisibleInTx(tx, tenantId, actorUserId, { clientIds: [dto.clientId] });
       // B4+B10: yetkili kontrol (kilit + VIEWER reddi + office-admin) tx başında, ilk yazmadan ÖNCE.
       await lockAndAssertExecutionRole(tx, actorUserId);
       await this.assertOfficeAdmin(actorUserId, 'CLIENT_OFFSET_APPLY', tx);
@@ -579,6 +582,8 @@ export class ClientOffsetService {
     // kilidi bırakan işlemin commit'ini görmek zorundadır; bayat anlık görüntüyle istek iş kuralı reddi (409) yerine
     // veritabanı tekillik hatasıyla düşerdi.
     const created = await this.prisma.$transaction(async (tx) => {
+      // Soru 17 (B): mali izin kilit altında yeniden okunur; hesap satırı kilidinden ÖNCE (izin uçlarıyla aynı sıra).
+      await assertClientFinanceVisibleInTx(tx, tenantId, actorUserId, { clientIds: [original.clientId] });
       // B4+B10: yetkili kontrol (kilit + VIEWER reddi + office-admin) tx başında, ilk yazmadan ÖNCE.
       await lockAndAssertExecutionRole(tx, actorUserId);
       await this.assertOfficeAdmin(actorUserId, 'CLIENT_OFFSET_REVERSE', tx);

@@ -2,15 +2,17 @@ import { ConflictException, ForbiddenException, NotFoundException } from '@nestj
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { lockCaseOrderForChange } from '../../common/case-task-order';
 import { expenseCaseLinkWhere, expenseFlagScopeWhere, type ExpenseViewScopeResolver } from '../expense-request/expense-view-scope';
-import { isOfficeFinanceHidden } from '../work-scope-permission/client-finance-scope';
+import { isClientFinanceHidden, isOfficeFinanceHidden } from '../work-scope-permission/client-finance-scope';
 import { resolveWorkScope } from '../work-scope-permission/work-scope-permission.service';
 
 /**
  * Owner kararı 27.12.2026, soru 68 (B) ve "Mali hareket bulunan dosyalarda kalıcı silme olmayacak" — kuralın TEK yeri.
  *
- * 1. Önce izin: büronun BÜTÜN müvekkillerinin mali izni aranır (soru 14-A ve 61-A). Eksikse ret, hareket olsun olmasın aynıdır; hareket
- *    sorgusu yapılmaz.
+ * 1. Önce izin: DOSYADAKİ bütün müvekkillerin mali izni aranır (owner'ın seçtiği 68-B metni). Eksikse ret, hareket olsun olmasın aynıdır;
+ *    hareket sorgusu yapılmaz. Müvekkili yazılmamış boş taslakta aranacak müvekkil yoktur, silinebilir.
  * 2. Sonra hareket: bir tane bile varsa dosya da, dosyanın alacak / teminat / ilam / masraf kayıtları da kalıcı silinmez.
+ * 3. Kişinin göremediği hareket (sahibi bekleyen gider, soru 14-A; müvekkilsiz taslaktaki her hareket) silmeyi yine durdurur, ama ret onu
+ *    söylemez: mali olmayan korumalı kayıtların verdiği genel yanıt döner.
  *
  * Kalıcı silen yeni bir yol bu dosyayı çağırmazsa `case-permanent-delete.static-guard.spec.ts` düşer.
  */
@@ -18,19 +20,39 @@ type Tx = Prisma.TransactionClient;
 
 export const PERMANENT_DELETE_SCOPE_DENIED = {
   code: 'PERMANENT_DELETE_FINANCE_SCOPE_DENIED',
-  // Hareketin varlığı, türü ve hangi iznin eksik olduğu yazılmaz; cümle bu reddi alan herkes için doğrudur.
+  // Hareketin varlığı, türü ve hangi iznin eksik olduğu yazılmaz; cümle bu reddi alan herkes için doğrudur. İzni mali yetki sahibi verir (soru 51-B).
   message:
-    'Kalıcı silme için büronun bütün müvekkillerinin mali bilgilerini ve dosyanın bütün masraflarını görme izni gerekir; bu koşul sağlanmıyor. ' +
+    'Kalıcı silme için dosyadaki bütün müvekkillerin mali bilgilerini ve dosyanın bütün masraflarını görme izni gerekir; bu koşul sağlanmıyor. ' +
     'Bu ileti dosyada mali kayıt bulunduğu anlamına gelmez. Müvekkil mali iznini büronun mali yetki sahibi kişi kartından müvekkil bazında verir. ' +
     'Silmeden de ilerleyebilirsiniz: dosyayı kapatın ya da arşivleyin, hatalı kaydı düzeltin.',
 } as const;
 
+/** Göremediği hareketi ya da mali olmayan korumalı bir bağ yüzünden silemeyen kişiye verilen ortak ret; hangisi olduğu yazılmaz. */
+export const CASE_DELETE_RESTRICTED_RELATION = {
+  code: 'CASE_DELETE_RESTRICTED_RELATION',
+  message:
+    'Dosya silinemez: dosyaya bağlı korumalı kayıtlar var (ör. müvekkil ekstresi/onay talebi/intake kaydı). İz taşıyan dosyalar kalıcı silinemez; kapatma veya arşivleme kullanın.',
+} as const;
+
+/**
+ * Silmeye izinli kişinin görebildiği mali kayıtlar: `OFFICE` hepsi; `CASE` dosyanın kayıtları, sahibi bekleyen gider HARİÇ (soru 14-A);
+ * `NONE` müvekkili yazılmamış taslak, mali kaydın hiçbiri.
+ */
+export type PermanentDeleteView = 'OFFICE' | 'CASE' | 'NONE';
+
+/** Müvekkili yazılmamış dosya. Ayrılmış müvekkilden kalan talep / ekstre burada aranmaz: silmeyi yine durdurur, ama adı yazılmadan. */
+async function hasNoClient(db: Tx, tenantId: string, caseId: string): Promise<boolean> {
+  return (await db.case.count({
+    where: { id: caseId, tenantId, clientId: null, caseClients: { none: {} } },
+  })) === 1;
+}
+
 /**
  * Dosyada mali hareket var mı: tahsilat, defter, avans, ödeme, mahsup, dağıtım, müvekkile ödeme, yevmiye, eşleşmiş banka hareketi,
  * ekstre, ödenmiş haciz masrafı, yatırılmış teminat, haricî dosyadan alınan para ya da "sahibi bekleyen gider" (soru 14-A). İptal edilmiş /
- * ters kaydedilmiş hareket de geçmiştir, sayılır.
+ * ters kaydedilmiş hareket de geçmiştir, sayılır. `except: 'UNOWNED'` yalnız reddin METNİNİ seçmek içindir, silme kararında kullanılmaz.
  */
-export async function caseHasFinancialMovement(db: Tx, tenantId: string, caseId: string): Promise<boolean> {
+export async function caseHasFinancialMovement(db: Tx, tenantId: string, caseId: string, except?: 'UNOWNED'): Promise<boolean> {
   const where = { tenantId, caseId };
   const counts = await Promise.all([
     db.collection.count({ where }),
@@ -48,7 +70,7 @@ export async function caseHasFinancialMovement(db: Tx, tenantId: string, caseId:
     db.clientStatementLine.count({ where: { caseId, statement: { tenantId } } }),
     db.clientStatement.count({ where }),
     db.externalCase.count({ where: { tenantId, caseDebtor: { caseId }, receivedAmount: { gt: 0 } } }),
-    db.unownedExpense.count({ where }),
+    except === 'UNOWNED' ? 0 : db.unownedExpense.count({ where }),
     db.precautionaryCost.count({ where: { tenantId, precautionaryOrder: { caseId }, OR: [{ isPaid: true }, { paidAt: { not: null } }, { paidAmount: { gt: 0 } }] } }),
     db.precautionaryOrder.count({ where: { ...where, securityDepositPaidAt: { not: null } } }),
   ]);
@@ -56,18 +78,24 @@ export async function caseHasFinancialMovement(db: Tx, tenantId: string, caseId:
 }
 
 /**
- * Silme izni; HİÇBİR kayda bakmadan verilir, yani ret kayıt varken ve yokken aynıdır. Sahibi yazılmamış kaydın (soru 14-A) varlığını yalnız
- * büronun bütün müvekkillerine mali izni olan görebildiğinden ölçü dosyanın müvekkilleri değil bütün bürodur: dar ölçüde izinli kişinin
- * yanıtı gizli gider yokken "silindi", varken ret olurdu. Masraf görünüm bayrağı açıkken büro geneli masraf izni ya da dosya bağı da aranır.
+ * Silme izni (soru 68-B): dosyadaki bütün müvekkillerin mali izni. İzin reddi hareket sayılmadan verilir, yani hareket varken ve yokken aynıdır.
+ * Masraf görünüm bayrağı açıkken büro geneli masraf izni ya da dosya bağı da aranır. Müvekkili yazılmamış taslakta aranacak izin yoktur.
+ * Dönen değer, izinli kişiye reddin nedeninin ne kadarının yazılabileceğidir.
  *
  * <remarks>Çağrıldığı yerler: CaseService.delete (işlem öncesi ve dosya kilidi altında), assertCaseRecordRemovable.</remarks>
  */
-export async function assertPermanentDeleteAllowedFor(db: Tx, tenantId: string, actorUserId: string | null | undefined, caseId: string): Promise<void> {
-  if (await isOfficeFinanceHidden(db, tenantId, actorUserId)) throw new ForbiddenException(PERMANENT_DELETE_SCOPE_DENIED);
-  if (!(await expenseFlagScopeWhere(db, { resolve: resolveWorkScope as ExpenseViewScopeResolver['resolve'] }, tenantId, actorUserId))) return;
+export async function assertPermanentDeleteAllowedFor(db: Tx, tenantId: string, actorUserId: string | null | undefined, caseId: string): Promise<PermanentDeleteView> {
+  const office = !(await isOfficeFinanceHidden(db, tenantId, actorUserId));
+  if (!office && (await isClientFinanceHidden(db, tenantId, actorUserId, { cases: { id: caseId } }))) {
+    if (await hasNoClient(db, tenantId, caseId)) return 'NONE';
+    throw new ForbiddenException(PERMANENT_DELETE_SCOPE_DENIED);
+  }
+  const view: PermanentDeleteView = office ? 'OFFICE' : 'CASE';
+  if (!(await expenseFlagScopeWhere(db, { resolve: resolveWorkScope as ExpenseViewScopeResolver['resolve'] }, tenantId, actorUserId))) return view;
   if (!(await db.case.count({ where: { id: caseId, AND: [expenseCaseLinkWhere(tenantId, actorUserId!)] } }))) {
     throw new ForbiddenException(PERMANENT_DELETE_SCOPE_DENIED);
   }
+  return view;
 }
 
 /**
@@ -84,8 +112,17 @@ export async function assertCaseRecordRemovable(tx: Tx, input: { tenantId: strin
   await lockCaseOrderForChange(tx, [caseId]);
   await tx.$queryRaw`SELECT "id" FROM "Case" WHERE "tenantId" = ${tenantId} AND "id" = ${caseId} FOR UPDATE`;
   await tx.$queryRaw`SELECT "id" FROM "CaseBalance" WHERE "tenantId" = ${tenantId} AND "caseId" = ${caseId} FOR UPDATE`;
-  await assertPermanentDeleteAllowedFor(tx, tenantId, actorUserId, caseId);
-  if (await caseHasFinancialMovement(tx, tenantId, caseId)) {
+  const view = await assertPermanentDeleteAllowedFor(tx, tenantId, actorUserId, caseId);
+  // Müvekkili yazılmamış dosyada ödenmemiş masraf talebi de durdurur: ayrılmış müvekkilden kalmıştır, kişi göremez.
+  const leftover = view === 'NONE' && (await tx.expenseRequest.count({ where: { tenantId, caseId } })) > 0;
+  if (leftover || (await caseHasFinancialMovement(tx, tenantId, caseId))) {
+    // Bütün kayıtları göremeyen kişiye tek ret: gördüğü hareket de, varlığı gizli "sahibi bekleyen gider" de aynı yanıtı verir.
+    if (view !== 'OFFICE') {
+      throw new ConflictException({
+        code: 'CASE_RECORD_DELETE_RESTRICTED',
+        message: `Bu dosyanın kayıtları kalıcı olarak silinemez: dosyada mali hareket ya da silmeyi engelleyen başka bir korumalı kayıt var. ${instead}`,
+      });
+    }
     throw new ConflictException({
       code: 'CASE_RECORD_DELETE_FINANCIAL_MOVEMENT',
       message: `Bu dosyada mali hareket var; dosyanın kayıtları kalıcı olarak silinemez. ${instead}`,

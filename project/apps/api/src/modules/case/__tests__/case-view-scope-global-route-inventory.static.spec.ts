@@ -30,8 +30,9 @@ const EXPECTED_OPEN: Record<string, number> = {};
 const INNER_MARKERS = ["caseService.findAll", "findOneVisible", "assertCaseVisible", "isArtifactVisible", "findOneForActor", "caseRowFilter", "recordCaseVisible", "assertAllClientCasesVisible", "this.caseFilter(", "visibleCaseIds", "isCaseVisible", "caseVisibility("];
 /** `servis-dosyası::yöntem` biçimindeki notta, yöntemin gövdesinde bulunması gereken kapsam çağrılarından en az biri. */
 // `debtorViewScope` (DebtorService) ve `getDebtorsForExport` (ExportImportService) kendi içinde caseRowFilter kullanan ortak süzgeçlerdir (FINAL R04 8-A); davranışları HTTP testiyle ölçülür.
-const SERVICE_SCOPE_CALLS = /requireCaseViewScope\(|caseRowFilter\(|visibleCaseIds\(|assertCaseVisible\(|isCaseVisible\(|viewScopeWhere\(|this\.readAccess\(|maskHiddenCases\(|debtorViewScope\(|getDebtorsForExport\(|assertStatementVisible\(/;
-const SERVICE_NOTE = /^([\w./-]+\.ts)::(\w+)$/;
+const SERVICE_SCOPE_CALLS = /requireCaseViewScope\(|caseRowFilter\(|visibleCaseIds\(|assertCaseVisible\(|isCaseVisible\(|viewScopeWhere\(|this\.readAccess\(|maskHiddenCases\(|debtorViewScope\(|getDebtorsForExport\(/;
+// `yöntem>iç yöntem`: kapsam çağrısı ilk yöntemin çağırdığı ortak yöntemdedir; zincirin HER halkası ayrı doğrulanır.
+const SERVICE_NOTE = /^([\w./-]+\.ts)::(\w+)(?:>(\w+))?$/;
 
 const GATE_DECORATOR = /CaseViewScoped\(|ClientTotalViewScoped\(|CaseViewScopedBy\(|CaseViewScopedByObject\(|CaseViewScopeGuard|CaseObjectViewScopeGuard|DebtorCaseViewScoped\(/;
 const CASE_KEYED_PATH = /:caseId\b|:caseDebtorId\b|\/cases?(\/|$)/;
@@ -225,7 +226,8 @@ describe("F02 P3 — bütün-controller dosya görünüm kapsamı rota envanteri
           if (service) {
             // Kapı serviste: handler o yöntemi çağırmalı VE yöntemin gövdesinde kapsam çağrısı bulunmalı.
             if (!route.segment.includes(`${service[2]}(`)) problems.push(`${file} ${key}: handler ${service[2]}() çağırmıyor`);
-            if (!SERVICE_SCOPE_CALLS.test(serviceMethodBody(service[1], service[2]))) problems.push(`${file} ${key}: ${note} gövdesinde kapsam çağrısı yok`);
+            if (service[3] && !serviceMethodBody(service[1], service[2]).includes(`await this.${service[3]}(`)) problems.push(`${file} ${key}: ${service[2]}() ${service[3]}() çağırmıyor`);
+            if (!SERVICE_SCOPE_CALLS.test(serviceMethodBody(service[1], service[3] ?? service[2]))) problems.push(`${file} ${key}: ${note} gövdesinde kapsam çağrısı yok`);
           } else if (!route.segment.includes(note)) problems.push(`${file} ${key}: KAPILI_ICERDE ama gövdede "${note}" yok`);
         } else if (decorated) problems.push(`${file} ${key}: kapı taşıyor ama sınıfı ${cls}`);
       }

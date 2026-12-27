@@ -412,6 +412,7 @@ src/modules/task/__tests__/task-case-order-f03-restricted-role.http.db-gated.int
 src/modules/work-scope-permission/__tests__/case-task-permission-f03-restricted-role.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/case-recovery-finance-scope-f03-restricted-role.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/client-finance-scope-f03-restricted-role.http.db-gated.integration.spec.ts
+src/modules/work-scope-permission/__tests__/shared-case-authority-lifecycle-f03-restricted-role.http.db-gated.integration.spec.ts
 #   MALI-1: sahibi okunamayan avansta cari, bakiye ve denetim listesi tutar yerine neden gosterir.
 src/modules/client-settlement/__tests__/client-accounting-advance-f03-restricted-role.http.db-gated.integration.spec.ts
 #   Y-38: kisitli rolle masraf gorunumu 200; okunamayan gonderim / geri alma bilgisi acik alanla.
@@ -659,6 +660,9 @@ src/modules/work-scope-permission/__tests__/client-finance-twin-responses.http.d
 src/modules/work-scope-permission/__tests__/finance-authority.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/office-rights-matrix.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/second-finance-approver.http.db-gated.integration.spec.ts
+src/modules/work-scope-permission/__tests__/finance-permission-recheck-under-lock.http.db-gated.integration.spec.ts
+src/modules/work-scope-permission/__tests__/portal-access-statement-address-finance.http.db-gated.integration.spec.ts
+src/modules/work-scope-permission/__tests__/shared-case-authority-lifecycle.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/client-finance-owner-58-62.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/work-scope-permission.http.db-gated.integration.spec.ts
 src/modules/client-notification/__tests__/notification-history-access.http.db-gated.integration.spec.ts

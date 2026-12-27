@@ -62,7 +62,7 @@ describe('soru 68 — kalıcı silme yolları', () => {
       expect(message).not.toMatch(/büro yöneticisi/);
     }
     // Gizlenen dosya toplamı iki ayrı izne bağlıdır: masraf görüntülemeyi yönetici, müvekkil mali bilgisini mali yetki sahibi verir.
-    expect(CASE_EXPENSE_TOTALS_HIDDEN_NOTICE).toMatch(/büronun mali yetki sahibinden müvekkil mali bilgisi izni isteyin/);
+    expect(CASE_EXPENSE_TOTALS_HIDDEN_NOTICE).toMatch(/müvekkil mali bilgisi iznini büronun mali yetki sahibinden isteyin/);
   });
 
   it('dosyayı ve mali kaydı silen her yol bilinir', () => {

@@ -11,6 +11,7 @@
 import { NotFoundException, UnauthorizedException, BadRequestException } from "@nestjs/common";
 import * as bcrypt from "bcrypt";
 import { PortalService } from "../portal.service";
+import { withFakeFinance } from '../../../../test/finance-access-tx';
 
 function buildTx(over: any = {}): any {
   return {
@@ -39,6 +40,7 @@ function buildService(over: any = {}) {
   const tx = over.tx ?? buildTx(over);
   tx.user = scope.user;
   tx.client.findMany = scope.findMany;
+  withFakeFinance(tx, { tenantId: 'T1', views: { 'u-admin': ['c1'] } }); // soru 17 (B): hesabı açan kişi bu müvekkilin mali iznini taşır
   const prisma: any = {
     clientPortalUser: {
       findFirst: jest.fn().mockResolvedValue(over.findFirstResult ?? null),

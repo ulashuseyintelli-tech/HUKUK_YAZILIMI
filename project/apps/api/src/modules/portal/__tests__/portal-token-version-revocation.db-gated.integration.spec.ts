@@ -19,6 +19,7 @@ import { OfficeApprovalService } from "../../office-approval/office-approval.ser
 import { EmailProviderService } from "../../notification/email-provider.service";
 import { PortalService } from "../portal.service";
 import { PortalAuthGuard } from "../portal-auth.guard";
+import { grantClientFinance } from "../../../../test/finance-access";
 
 const TEST_JWT_SECRET = "client-p2-u02-test-secret";
 const INITIAL_PASSWORD = "EskiSifre123";
@@ -89,6 +90,7 @@ describeDb("CLIENT-P2-U02 — portal tokenVersion revocation (integration)", () 
     });
     // Y-18: dosya kapsamı aktörü veritabanından okur; müvekkil dosyasızdır.
     const actor = { userId: (await prisma.user.create({ data: { tenantId: tenant.id, email: `aktor-${ts}@example.test`, role: "ADMIN", name: "Sentetik", surname: "Aktör" } })).id };
+    await grantClientFinance(prisma, tenant.id, actor.userId, client.id); // Mali izin açıkça verilir (owner kararı 27.12.2026, soru 51-B; R06g Y1/Y2).
     const passwordHash = await bcrypt.hash(INITIAL_PASSWORD, 10);
     const portalUser = await prisma.clientPortalUser.create({
       data: {

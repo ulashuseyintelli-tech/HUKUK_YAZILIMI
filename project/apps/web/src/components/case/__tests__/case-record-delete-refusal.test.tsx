@@ -11,7 +11,8 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 describe('dosya kaydı silme reddi', () => {
   it.each([
     'Bu dosyada mali hareket var; dosyanın kayıtları kalıcı olarak silinemez. Kayıt yanlışsa düzenleyip doğru bilgiyi yazın.',
-    'Kalıcı silme için dosyadaki bütün müvekkillerin mali bilgilerini görme izni gerekir; bu izinlerin tamamı sizde yok.',
+    'Kalıcı silme için dosyadaki bütün müvekkillerin mali bilgilerini ve dosyanın bütün masraflarını görme izni gerekir; bu koşul sağlanmıyor.',
+    'Bu dosyanın kayıtları kalıcı olarak silinemez: dosyada mali hareket ya da silmeyi engelleyen başka bir korumalı kayıt var. Kayıt yanlışsa düzenleyip doğru bilgiyi yazın.',
   ])('neden yazılır, kayıt listede kalır: %s', async (message) => {
     const alert = vi.fn();
     vi.stubGlobal('alert', alert); vi.stubGlobal('confirm', () => true);

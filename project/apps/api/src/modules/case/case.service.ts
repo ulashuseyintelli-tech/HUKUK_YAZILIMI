@@ -123,7 +123,7 @@ import { isCaseViewScopeEnabled } from "./case-view-scope";
 import { CaseViewScopeService, embeddedExpenseScope, requireCaseViewScope } from "./case-view-scope.service";
 import { caseRecoveryHidden, hideCaseRecovery, isDemandedClaim, RECOVERY_HIDDEN, RECOVERY_LIFECYCLE_ACTIONS } from "../work-scope-permission/case-recovery-scope";
 import { assertClientFinanceVisible, financeVisibleCaseIds, isClientFinanceHidden } from "../work-scope-permission/client-finance-scope";
-import { assertCaseRecordRemovable, assertPermanentDeleteAllowedFor, caseHasFinancialMovement } from "./case-permanent-delete";
+import { assertCaseRecordRemovable, assertPermanentDeleteAllowedFor, CASE_DELETE_RESTRICTED_RELATION, caseHasFinancialMovement } from "./case-permanent-delete";
 import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockCaseStatus } from "../case-status/pending-financial-close";
 import { assertLegacyCloseAllowed } from "../case-status/case-close-interest-gate";
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
@@ -3875,8 +3875,8 @@ export class CaseService {
    */
   private async assertNoCaseFootprint(db: Prisma.TransactionClient, tenantId: string, caseId: string, actorUserId: string): Promise<void> {
     // Soru 68 (B): izin HER ŞEYDEN önce; eksikse ret hareketten bağımsız ve aynıdır (kayıt sayılmaz).
-    // Masraf görünüm kapsamı (Y-78) da aynı kapıdadır: adet ve tür yalnız hepsini görebilene yazılır.
-    await assertPermanentDeleteAllowedFor(db, tenantId, actorUserId, caseId);
+    // Masraf görünüm kapsamı (Y-78) da aynı kapıdadır. Dönen `view`, hangi mali kaydın adının ve adedinin yazılabileceğidir.
+    const view = await assertPermanentDeleteAllowedFor(db, tenantId, actorUserId, caseId);
     const [
       collectionCount, offsetCount, payoutCount, manualReversalCount,
       ledgerEntryCount, claimItemCount, dueCount, tebligatCount, expenseRequestCount,
@@ -3904,21 +3904,24 @@ export class CaseService {
     ]);
 
     const blockers: string[] = [];
-    if (collectionCount > 0) blockers.push(`${collectionCount} tahsilat (Collection)`);
-    if (offsetCount > 0) blockers.push(`${offsetCount} mahsup (ClientOffset)`);
-    if (payoutCount > 0) blockers.push(`${payoutCount} müvekkil ödemesi (ClientPayout)`);
-    if (manualReversalCount > 0) blockers.push(`${manualReversalCount} manuel reversal kaydı (ClientPayoutManualReversal)`);
-    if (ledgerEntryCount > 0) blockers.push(`${ledgerEntryCount} defter kaydı (LedgerEntry)`);
-    if (claimItemCount > 0) blockers.push(`${claimItemCount} alacak kalemi (ClaimItem)`);
-    if (dueCount > 0) blockers.push(`${dueCount} vade kaydı (Due)`);
-    if (tebligatCount > 0) blockers.push(`${tebligatCount} tebligat (Tebligat)`);
-    if (expenseRequestCount > 0) blockers.push(`${expenseRequestCount} masraf talebi (ExpenseRequest)`);
-    if (unownedExpenseCount > 0) blockers.push(`${unownedExpenseCount} sahibi bekleyen gider (UnownedExpense)`);
-    if (taskCount > 0) blockers.push(`${taskCount} görev (Task)`);
-    if (decisionLogCount > 0) blockers.push(`${decisionLogCount} karar kaydı (DecisionLog)`);
-    if (timelineEntryCount > 0) blockers.push(`${timelineEntryCount} olay kaydı (IcrabotTimelineEntry)`);
-    if (documentCount > 0) blockers.push(`${documentCount} belge (CaseDocument)`);
-    if (hasMovement && !collectionCount && !offsetCount && !payoutCount && !manualReversalCount && !ledgerEntryCount && !unownedExpenseCount) {
+    const add = (visible: boolean, count: number, label: string) => { if (visible && count > 0) blockers.push(`${count} ${label}`); };
+    const financeSeen = view !== 'NONE';
+    add(financeSeen, collectionCount, 'tahsilat (Collection)');
+    add(financeSeen, offsetCount, 'mahsup (ClientOffset)');
+    add(financeSeen, payoutCount, 'müvekkil ödemesi (ClientPayout)');
+    add(financeSeen, manualReversalCount, 'manuel reversal kaydı (ClientPayoutManualReversal)');
+    add(financeSeen, ledgerEntryCount, 'defter kaydı (LedgerEntry)');
+    add(true, claimItemCount, 'alacak kalemi (ClaimItem)');
+    add(true, dueCount, 'vade kaydı (Due)');
+    add(true, tebligatCount, 'tebligat (Tebligat)');
+    add(financeSeen, expenseRequestCount, 'masraf talebi (ExpenseRequest)');
+    add(view === 'OFFICE', unownedExpenseCount, 'sahibi bekleyen gider (UnownedExpense)'); // soru 14-A
+    add(true, taskCount, 'görev (Task)');
+    add(true, decisionLogCount, 'karar kaydı (DecisionLog)');
+    add(true, timelineEntryCount, 'olay kaydı (IcrabotTimelineEntry)');
+    add(true, documentCount, 'belge (CaseDocument)');
+    if (financeSeen && hasMovement && !collectionCount && !offsetCount && !payoutCount && !manualReversalCount && !ledgerEntryCount
+      && (view === 'OFFICE' ? !unownedExpenseCount : await caseHasFinancialMovement(db, tenantId, caseId, 'UNOWNED'))) {
       blockers.push('mali hareket (avans, ödeme, yevmiye ya da banka eşleşmesi)');
     }
 
@@ -3928,6 +3931,8 @@ export class CaseService {
         message: `Dosya silinemez: hukuki/finansal geçmişi var (${blockers.join(', ')}). İz taşıyan dosyalar kalıcı silinemez; dosyayı kapatın ya da arşivleyin; hatalı mali kaydı geçersiz işaretleyin ya da ters kayıtla düzeltin.`,
       });
     }
+    // Tek engel kişinin göremediği mali kayıtsa ret onu söylemez: mali olmayan korumalı bağın yanıtıyla aynıdır.
+    if (hasMovement || (!financeSeen && expenseRequestCount > 0)) throw new ConflictException(CASE_DELETE_RESTRICTED_RELATION);
   }
 
   async delete(tenantId: string, id: string, userId: string) {
@@ -3967,11 +3972,7 @@ export class CaseService {
       // ClientApprovalRequest, intake modelleri vb.) ham Prisma P2003 olarak patlıyordu —
       // kontrollü 409'a çevrilir (davranış yalnız güvenli yönde daralır, silme zaten olmuyordu).
       if (error?.code === 'P2003') {
-        throw new ConflictException({
-          code: 'CASE_DELETE_RESTRICTED_RELATION',
-          message:
-            'Dosya silinemez: dosyaya bağlı korumalı kayıtlar var (ör. müvekkil ekstresi/onay talebi/intake kaydı). İz taşıyan dosyalar kalıcı silinemez; kapatma veya arşivleme kullanın.',
-        });
+        throw new ConflictException(CASE_DELETE_RESTRICTED_RELATION);
       }
       throw error;
     }

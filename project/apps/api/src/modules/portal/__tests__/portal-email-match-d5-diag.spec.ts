@@ -28,6 +28,7 @@ import { BadRequestException, ConflictException, Logger, UnauthorizedException }
 import * as bcrypt from 'bcrypt';
 import { createHash } from 'crypto';
 import { foldPortalEmail, PORTAL_EMAIL_CANDIDATE_LIMIT, PORTAL_EMAIL_TRIM_CHARS, PortalService } from '../portal.service';
+import { withFakeFinance } from '../../../../test/finance-access-tx';
 
 type FakeUser = {
   id: string;
@@ -116,6 +117,7 @@ function buildService(users: FakeUser[], over: any = {}) {
       updateMany: jest.fn().mockResolvedValue(over.updateManyResult ?? { count: 1 }),
     },
   };
+  withFakeFinance(prisma, { tenantId: 'T1', views: { U1: ['C-NEW'] } }); // soru 17 (B): hesabı açan kişi bu müvekkilin mali iznini taşır
   prisma.$transaction = jest.fn(async (fn: any, _options?: any) => fn(prisma));
   const audit = { log: jest.fn(), logInTransaction: jest.fn() };
   const officeApproval = {
@@ -586,8 +588,8 @@ describe('D5-DIAG-R01 createPortalUser — çakışma kapısı giriş/sıfırlam
     for (const existingForClient of [null, { id: 'PU-OLD', isActive: false }]) {
       const { svc, prisma, officeApproval } = buildService([], { existingForClient });
       await svc.createPortalUser('C-NEW', ' Yeni.Kisi@Example.com', 'Parola12345', 'T1', actor);
-      expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
-      const lock = prisma.$executeRaw.mock.calls[0];
+      expect(prisma.$executeRaw).toHaveBeenCalledTimes(2); // müvekkil mali izni (soru 17-B), sonra adres kilidi
+      const lock = prisma.$executeRaw.mock.calls[1];
       expect(String(lock[0].join('?')).replace(/\s+/g, ' ')).toContain('pg_advisory_xact_lock(hashtextextended(?, 0))');
       expect(lock[1]).toBe('portal-email:yeni.kisi@example.com'); // kilit anahtarı = adresin karşılaştırma biçimi
       expect(prisma.$queryRaw).toHaveBeenCalledTimes(3); // erken ölçüm + Client kilidi + transaction içi ölçüm
@@ -601,8 +603,8 @@ describe('D5-DIAG-R01 createPortalUser — çakışma kapısı giriş/sıfırlam
       const order = (m: jest.Mock, i = 0) => m.mock.invocationCallOrder[i];
       const write = existingForClient ? prisma.clientPortalUser.update : prisma.clientPortalUser.create;
       expect(order(officeApproval.isApproverEligibleInTx)).toBeLessThan(order(prisma.$queryRaw, 1));
-      expect(order(prisma.$queryRaw, 1)).toBeLessThan(order(prisma.$executeRaw));
-      expect(order(prisma.$executeRaw)).toBeLessThan(order(prisma.$queryRaw, 2));
+      expect(order(prisma.$queryRaw, 1)).toBeLessThan(order(prisma.$executeRaw, 1));
+      expect(order(prisma.$executeRaw, 1)).toBeLessThan(order(prisma.$queryRaw, 2));
       expect(order(prisma.$queryRaw, 2)).toBeLessThan(order(write));
       // kilitten sonraki ölçüm önceki isteğin commit'ini görmeli: yalıtım düzeyi sabit
       expect(prisma.$transaction.mock.calls[0][1]).toEqual({ isolationLevel: 'ReadCommitted' });
@@ -618,7 +620,7 @@ describe('D5-DIAG-R01 createPortalUser — çakışma kapısı giriş/sıfırlam
       const e = await svc.createPortalUser('C-NEW', 'yeni.kisi@example.com', 'Parola12345', 'T1', actor).catch((x) => x);
       expect(e).toBeInstanceOf(ConflictException);
       expect(e.message).toBe(CONFLICT);
-      expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.$executeRaw).toHaveBeenCalledTimes(2); // izin ve adres kilidi
       expect(prisma.clientPortalUser.create).not.toHaveBeenCalled();
       expect(prisma.clientPortalUser.update).not.toHaveBeenCalled();
       expect(prisma.client.update).not.toHaveBeenCalled();
@@ -644,7 +646,7 @@ describe('D5-DIAG-R01 createPortalUser — çakışma kapısı giriş/sıfırlam
     prisma.$transaction = jest.fn(async (fn: any, _options?: any) => fn(tx));
     const before = outerQueryRaw.mock.calls.length;
     await svc.createPortalUser('C-NEW', 'yeni@example.com', 'Parola12345', 'T1', actor);
-    expect(tx.$executeRaw).toHaveBeenCalledTimes(1); // kilit transaction bağlantısında
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(2); // izin ve adres kilidi transaction bağlantısında
     expect(prisma.$executeRaw).not.toHaveBeenCalled();
     expect(tx.$queryRaw).toHaveBeenCalledTimes(2); // Client kilidi + yeniden ölçüm transaction bağlantısında
     // dış istemci: işlem öncesi kapı (1) + tx sarmalayıcısının iki iletimi

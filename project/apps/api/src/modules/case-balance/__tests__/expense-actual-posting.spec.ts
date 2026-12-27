@@ -6,6 +6,7 @@
  */
 import { Prisma } from '@prisma/client';
 import { CaseBalanceService } from '../case-balance.service';
+import { withFakeFinance } from '../../../../test/finance-access-tx';
 import { withOwnerReads } from './owner-reads.fixture';
 
 const D = (value: number | string) => new Prisma.Decimal(value);
@@ -73,6 +74,7 @@ function buildHarness(options: {
   Object.assign(tx.caseBalance,{updateMany:jest.fn().mockResolvedValue({count:1}),findUniqueOrThrow:jest.fn().mockResolvedValue({balance:D(960),lowThreshold:D(500)})});
   Object.assign(tx.caseBalance, { findUnique: prisma.caseBalance.findUnique, create: prisma.caseBalance.create });
   withOwnerReads(tx);
+  withFakeFinance(tx, { tenantId: 'tenant-1', views: { 'user-1': ['client-1'], 'user-2': ['client-1'] } }, [{ id: 'case-1', tenantId: 'tenant-1', clientId: 'client-1' }]);
   const service = new CaseBalanceService(prisma as never, journalWriter as never, clientNotification as never, dispatcher as never);
   return { balance, tx, prisma, journalWriter, clientNotification, dispatcher, service };
 }
@@ -209,7 +211,7 @@ describe('C1-B05-B postExpenseActual — typed posting + QUEUED intent', () => {
   it('yetersiz bakiye → debit() ile birebir aynı red (politika icat edilmez)', async () => {
     const { service } = buildHarness({ balance: D(100) });
     // FINAL-R04: tutarlar Türkçe biçimde yazılır ("1750.5 TRY" değil).
-    await expect(service.postExpenseActual('tenant-1', 'case-1', { ...dto, amount: 1750.5 }, 'u')).rejects.toThrow('Yetersiz bakiye. Mevcut: 100,00 TL, Gerekli: 1.750,50 TL');
+    await expect(service.postExpenseActual('tenant-1', 'case-1', { ...dto, amount: 1750.5 }, 'user-1')).rejects.toThrow('Yetersiz bakiye. Mevcut: 100,00 TL, Gerekli: 1.750,50 TL');
   });
 
   // F07 R03 PR-8 (8.2): okuma ile yazım arasında bakiye değişirse (ör. satır kilidiyle çalışan ödeme ters kaydı)

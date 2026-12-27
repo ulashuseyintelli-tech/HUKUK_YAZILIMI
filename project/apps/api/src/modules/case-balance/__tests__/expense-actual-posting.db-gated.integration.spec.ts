@@ -24,6 +24,7 @@ import { ClientNotificationService } from '@/modules/client-notification/client-
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
 import { MessageTemplateService } from '@/modules/message-template/message-template.service';
 import { ClientStatementService } from '@/modules/client-statement/client-statement.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const SINK_SMTP = {
   smtpHost: 'smtp.local.test', smtpPort: 587, smtpSecure: false,
@@ -79,6 +80,8 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
       },
     });
     ambiguousCaseId = ambiguous.id;
+    // Mali izin açıkça verilir (owner kararı 27.12.2026, soru 51-B; R06g H1).
+    for (const who of [actorId, 'user-b05b']) await grantClientFinance(prisma, tenantId, who, clientId, clientB.id);
     await prisma.caseClient.create({ data: { caseId: ambiguousCaseId, clientId } });
     await prisma.caseClient.create({ data: { caseId: ambiguousCaseId, clientId: clientB.id } });
     // Avans bakiyesi (iki dosyaya da yüklü kredi)
@@ -290,6 +293,7 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
     const caseB = await prisma.case.create({
       data: { tenantId: tenantBId, clientId: clientB.id, fileNumber: `T2-${suffix}`, type: 'GENERAL_EXECUTION', caseStatus: 'DERDEST', status: 'ACTIVE', currency: 'TRY', interestType: 'YASAL' },
     });
+    for (const who of [otherActorId, 'user-t2']) await grantClientFinance(prisma, tenantBId, who, clientB.id);
     await service.credit(tenantBId, caseB.id, { currency: 'TRY', amount: 5000, source: 'manual' }, otherActorId, undefined, 'seed-other');
 
     const r1 = await service.postExpenseActual(tenantId, caseId, { currency: 'TRY', amount: 60, postingKey: pk }, 'user-b05b');

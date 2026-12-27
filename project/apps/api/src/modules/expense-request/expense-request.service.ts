@@ -89,7 +89,7 @@ import {
 } from './automatic-stage-expense-set';
 import { fingerprintDueDate, manualExpenseRequestFingerprint, packageExpenseRequestFingerprint } from './user-expense-idempotency';
 import { clientOffsetLockKey } from '@/modules/client-settlement/expense-remaining-lock';
-import { assertFinanceDecisionInTx, financeApprovers, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
+import { assertFinanceDecisionInTx, clientFinanceHiddenInTx, financeApprovers, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
 
 const OPENING_EXPENSE_ALREADY_CREATED = 'Bu takip için açılış masrafları zaten oluşturulmuş';
 
@@ -872,6 +872,16 @@ export class ExpenseRequestService {
   }
 
   /**
+   * Soru 17 (B): talebin müvekkilinin mali izni işlemin başında, izin değişikliği kilidi altında yeniden okunur (`assertRequestWritable`
+   * işlemden önce çalışır). İzni bu arada geri alınan kişi var olmayan taleple AYNI 404'ü alır. Ortak kalan ve talep kilitlerinden ÖNCE çağrılır.
+   * Callers: recordPayment (markAsReceived dahil), cancel.
+   */
+  private async assertFinanceStillVisible(tx: Prisma.TransactionClient, tenantId: string, id: string, actorUserId: string): Promise<void> {
+    const target = await tx.expenseRequest.findFirst({ where: { id, tenantId }, select: { clientId: true } });
+    if (await clientFinanceHiddenInTx(tx, tenantId, actorUserId, { clientIds: [target?.clientId] })) throw new NotFoundException('Masraf talebi bulunamadı');
+  }
+
+  /**
    * F07 R03 PR-1 — "kalan" üzerinde karar veren komutların (ödeme, iptal, ödeme ters kaydı) kilit sırası: ORTAK kalan kilidi → talep satırı.
    * Ortak kilit, mahsup (ClientOffsetService), masraf iadesi (DispositionPostingService) ve iade ters kaydının
    * (CollectionReversalService) aldığı kilidin BİREBİR aynısıdır: aynı `clientOffsetLockKey` yardımcısı ve aynı
@@ -971,6 +981,7 @@ export class ExpenseRequestService {
     // (yazım yok). Bayraklar kapalıyken ek sorgu yoktur; roller değişmez.
     await this.assertRequestWritable(tenantId, id, actorUserId);
     return this.prisma.$transaction(async tx => {
+      await this.assertFinanceStillVisible(tx, tenantId, id, actorUserId);
       const existing = await this.findRemainingLockedRequest(tx, tenantId, id);
       const actor = await this.requireOfficeAdminActor(tx, tenantId, actorUserId, EXPENSE_CORRECTION_FORBIDDEN);
       // §3.3: avukatın karşıladığı talebin oluşturma kredisinin akıbeti (K5) karara bağlanana kadar iptal edilmez.
@@ -2094,6 +2105,7 @@ export class ExpenseRequestService {
       payments: true,
     } as const;
     const result = await this.prisma.$transaction(async (tx) => {
+      await this.assertFinanceStillVisible(tx, tenantId, requestId, userId);
       const keyLock = `expense-payment-key:${tenantId}:${command.idempotencyKey}`;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${keyLock}, 0))`;
       // Sıra: ödeme anahtarı → ortak kalan kilidi (mahsup / iade ile aynı) → talep satırı.
