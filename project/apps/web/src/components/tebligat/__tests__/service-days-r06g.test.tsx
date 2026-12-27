@@ -253,6 +253,7 @@ describe.each(PANELS)("tebliğ tarihini düzelt — %s (soru 71)", (_label, open
     for (const label of [/^Elektronik adrese ulaştığı gün/, /^Dayanak belge/, /^Gerekçe/]) expect(screen.getByLabelText(label)).toBeRequired();
     expect(screen.getByText(/izleyen beşinci günün sonunda/)).toBeInTheDocument();
     expect(screen.getByText(/yalnız dosyada görevli avukat/)).toBeInTheDocument();
+    expect(screen.getByText(/Dosyada görevli avukat yoksa önce dosyaya avukat atayın/)).toBeInTheDocument();
     type(/^Elektronik adrese ulaştığı gün/, "2026-12-07");
     type(/^Dayanak belge/, " Teslim kaydı 1 ");
     type(/^Gerekçe/, "Teslim kaydı incelendi");

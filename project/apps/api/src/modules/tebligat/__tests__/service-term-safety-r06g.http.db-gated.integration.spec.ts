@@ -321,6 +321,17 @@ describeDb("R06g — çelişkili ya da dayanağı belirsiz evrakta kesin son gü
     expect((await t.correct(id, { irregular: true, declaredDate: "2026-09-10", reason })).body.serviceTerm).toMatchObject({ status: "OK", serviceDay: "2026-09-10" });
   });
 
+  it("görevli avukatı olmayan dosyada elektronik sonuç reddi ne yapılacağını söyler; avukat varken yalnız kimin yazacağını", async () => {
+    const t = await world();
+    const id = await t.send({ channel: "UETS" });
+    const body = { deliveredDate: "2026-09-01", evidence, reason };
+    const refused = await t.correct(id, body);
+    expect([refused.status, refused.body.message]).toEqual([403, "Bu kararı yalnız dosyada görevli avukat kaydedebilir. Dosyada görevli avukat yok; önce dosyaya avukat atayın."]);
+    await t.assignLawyer();
+    expect((await t.correct(id, body, w.u.staff)).body.message).toBe("Bu kararı yalnız dosyada görevli avukat kaydedebilir.");
+    expect((await t.correct(id, body)).status).toBe(201);
+  });
+
   describe("ilanen tebliğ (TK 31, Yönetmelik m.52)", () => {
     it("son ilan günü esas alınır ve adıyla sorulur", async () => {
       const t = await world();

@@ -29,6 +29,8 @@ export interface RecipientDecisionInput {
 }
 
 export const ONLY_ASSIGNED_LAWYER = "Bu kararı yalnız dosyada görevli avukat kaydedebilir.";
+/** Dosyada görevli avukat hiç yoksa ret, ne yapılacağını da söyler. */
+export const NO_ASSIGNED_LAWYER = `${ONLY_ASSIGNED_LAWYER} Dosyada görevli avukat yok; önce dosyaya avukat atayın.`;
 const ELECTRONIC_FIRST = "Kamu kurumu borçluda elektronik tebligat esastır (TK 7/a). Başka yol seçiyorsanız elektronik tebligatın neden yapılamadığını yazın.";
 const MAX_LENGTH = 1000;
 const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");

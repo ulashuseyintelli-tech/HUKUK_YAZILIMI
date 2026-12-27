@@ -101,7 +101,7 @@ describeDb("R06g — elektronik tebligat sonucu ve kayıtlı süre (soru 26/A, 5
     for (const body of [{ deliveredDate: "2026-09-01", evidence, reason }, { notDeliveredDate: "2026-09-01", evidence, reason }]) {
       for (const user of [w.u.link, w.u.staff, w.u.admin]) {
         const res = await t.correct(id, body, user);
-        expect([res.status, res.body.message]).toEqual([403, "Bu kararı yalnız dosyada görevli avukat kaydedebilir."]);
+        expect([res.status, res.body.message]).toEqual([403, "Bu kararı yalnız dosyada görevli avukat kaydedebilir. Dosyada görevli avukat yok; önce dosyaya avukat atayın."]);
       }
     }
     expect((await t.row(id)).status).toBe("GONDERILDI");

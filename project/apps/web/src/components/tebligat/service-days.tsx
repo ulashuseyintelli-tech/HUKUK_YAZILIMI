@@ -286,7 +286,7 @@ function CorrectServiceDateDialog({ notice, title, onClose, onSaved }: { notice:
     </>
   ) : electronic ? (
     <>
-      <p className="text-xs text-gray-600">Program sonucu sorgulamaz; teslim kaydındaki günü siz yazarsınız. Bu kaydı yalnız dosyada görevli avukat yapabilir.</p>
+      <p className="text-xs text-gray-600">Program sonucu sorgulamaz; teslim kaydındaki günü siz yazarsınız. Bu kaydı yalnız dosyada görevli avukat yapabilir. Dosyada görevli avukat yoksa önce dosyaya avukat atayın, sonucu sonra o avukat girsin.</p>
       {!served && <Tick label="Ulaşmadı: evrak elektronik adrese teslim edilemedi" checked={notDelivered} onChange={setNotDelivered} />}
       {notDelivered ? (
         <>

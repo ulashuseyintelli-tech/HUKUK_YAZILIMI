@@ -30,9 +30,9 @@ import { refreshServiceTerm } from "./service-term-refresh";
 import { closeTk212ReviewTask, openTk212ReviewTask } from "./tk212-review-task";
 import { correctedNotice, enteredDay, entersOwnDay, isoDay, occurrenceTypeOf, recordedDays, sameNoticeDay, serviceFactsOf } from "./service-date-correction";
 import { foldField } from "@/common/address-hash.util";
-import { isAssignedLawyer } from "../debtor/assigned-lawyer";
+import { hasAssignedLawyer, isAssignedLawyer } from "../debtor/assigned-lawyer";
 import { ActingLawyerResolverService } from "../lawyer/acting-lawyer-resolver.service";
-import { decideRecipient, isElectronic, isOneHeirNotice, ONLY_ASSIGNED_LAWYER, recipientAudit, sameHeir, storedDecision, withDecision, withoutReview, type RecipientDecision } from "./recipient-decision";
+import { decideRecipient, isElectronic, isOneHeirNotice, NO_ASSIGNED_LAWYER, ONLY_ASSIGNED_LAWYER, recipientAudit, sameHeir, storedDecision, withDecision, withoutReview, type RecipientDecision } from "./recipient-decision";
 import { UetsService } from "./uets.service"; // PR-S1: UETS/KEP teslim durumu sorgulama
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
 import { ServiceOccurrenceService } from "./service-occurrence/service-occurrence.service";
@@ -287,7 +287,9 @@ export class TebligatService {
   // ==================== MUHATAP KARARI (owner kararı 27.12.2026, soru 26/A) ====================
 
   private async assertAssignedLawyer(db: Prisma.TransactionClient, tenantId: string, caseId: string, userId: string | undefined): Promise<string> {
-    if (!userId || limited || !(await isAssignedLawyer(db, this.actingLawyer, tenantId, userId, { id: caseId }))) throw new ForbiddenException(ONLY_ASSIGNED_LAWYER);
+    if (!userId || limited || !(await isAssignedLawyer(db, this.actingLawyer, tenantId, userId, { id: caseId }))) {
+      throw new ForbiddenException(limited || (await hasAssignedLawyer(db, tenantId, caseId)) ? ONLY_ASSIGNED_LAWYER : NO_ASSIGNED_LAWYER);
+    }
     return userId;
   }
 
