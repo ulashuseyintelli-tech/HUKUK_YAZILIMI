@@ -427,7 +427,7 @@ export class TebligatService {
       orderBy: { createdAt: "desc" },
     });
 
-    return this.withTk212Review(tenantId, await this.withServiceDateConflict(tenantId, await this.withCaseDebtorLifecycleMetadata(tenantId, tebligatlar)));
+    return this.withTk212Review(tenantId, await this.withCaseDebtorLifecycleMetadata(tenantId, await this.withServiceDateConflict(tenantId, tebligatlar)));
   }
 
   /**
@@ -444,7 +444,7 @@ export class TebligatService {
       orderBy: { createdAt: "desc" },
     });
 
-    return this.withTk212Review(tenantId, await this.withServiceDateConflict(tenantId, await this.withCaseDebtorLifecycleMetadata(tenantId, tebligatlar)));
+    return this.withTk212Review(tenantId, await this.withCaseDebtorLifecycleMetadata(tenantId, await this.withServiceDateConflict(tenantId, tebligatlar)));
   }
 
   /**
