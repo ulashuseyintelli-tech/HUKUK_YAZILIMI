@@ -161,9 +161,9 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
     it('nafaka satır satır aynı tutarla kalem yapılınca belge hepsiyle çıkar; biri eksik kalırsa yine durur', async () => {
       const id = await dosya(NAFAKA_DOSYASI);
       for (const amount of [5001, 5002]) await satir(id, { type: 'NAFAKA', amount });
-      await kalem(id, { amount: 5001 });
+      await kalem(id, { amount: 5001, dueDate: GUN });
       expect(await metin(id, 'icra-emri')).toBe(DISARIDA);
-      await kalem(id, { amount: 5002 });
+      await kalem(id, { amount: 5002, dueDate: GUN });
       for (const tur of BELGELER) expect(await metin(id, tur)).toContain('10.003,00');
     });
 
@@ -198,6 +198,33 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
       expect(String(dogrulama.errors)).toContain('Nafaka (1 satır)');
       for (const path of [`/uyap/xml/case/${id}`, `/uyap/xml/case/${id}/download`]) expect(await sonuc(path)).toBe('TAKIP_UYAP_FARKI');
       for (const path of [`/template-engine/odeme-emri/case/${id}`, `/documents/case/${id}/payment-order`]) expect(await sonuc(path)).toBe(DISARIDA);
+    });
+  });
+  describe('bağı olmayan satır, yalnız kesin eşleşen kalemle yazılmış sayılır', () => {
+    it('rastlantıyla aynı tutarda ayrı bir asıl alacak kalemi nafaka satırını yazılmış göstermez; ileti ikinci kez eklenmemesini söyler', async () => {
+      for (const dueDate of [new Date('2025-11-15'), null]) {
+        const id = await dosya(NAFAKA_DOSYASI);
+        await satir(id, { type: 'NAFAKA', amount: 5001 });
+        await kalem(id, { amount: 5001, dueDate });
+        for (const tur of BELGELER) expect({ dueDate, tur, sonuc: await metin(id, tur) }).toEqual({ dueDate, tur, sonuc: DISARIDA });
+        const mesaj = await ileti(`/template-engine/icra-emri/case/${id}`);
+        expect(mesaj).toContain('Nafaka (1 satır)');
+        expect(mesaj).toContain('vade');
+        expect(mesaj).toContain('ikinci kez eklemeyin');
+        await prisma.claimItem.updateMany({ where: { caseId: id }, data: { dueDate: GUN } });
+        expect(await metin(id, 'icra-emri')).toContain('5.001,00');
+      }
+    });
+
+    it('aynı tutarlı aylık satırlar kendi vadeleriyle eşleşir; vadesi tutmayan ay belgeyi durdurur', async () => {
+      const id = await dosya(NAFAKA_DOSYASI);
+      const mart = new Date('2026-03-01');
+      for (const dueDate of [GUN, mart]) await satir(id, { type: 'NAFAKA', amount: 5001, dueDate });
+      await kalem(id, { amount: 5001, dueDate: GUN });
+      const ikinci = await kalem(id, { amount: 5001, dueDate: GUN });
+      expect(await metin(id, 'icra-emri')).toBe(DISARIDA);
+      await prisma.claimItem.update({ where: { id: ikinci }, data: { dueDate: mart } });
+      expect(await metin(id, 'icra-emri')).toContain('10.002,00');
     });
   });
   describe('satırdaki "faiz işlemez" kaydı', () => {
@@ -329,7 +356,7 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
     const id = await dosya();
     await kalem(id, { dueId: await satir(id, {}) });
     await satir(id, { ...KANUNI, type: 'EXPENSE', amount: 61.17 });
-    await kalem(id, { itemType: 'EXPENSE', amount: 61.17 });
+    await kalem(id, { itemType: 'EXPENSE', amount: 61.17, dueDate: GUN });
     const kayitlar = async () => (await prisma.auditLog.findMany({ where: { tenantId, entityId: id, action: { startsWith: 'TAKIP_UYAP_FARKI_' } }, orderBy: { createdAt: 'asc' } })).map((k) => k.action.replace('TAKIP_UYAP_FARKI_', ''));
     expect(await metin(id)).toBe('TAKIP_UYAP_FARKI');
     const { imza } = JSON.parse(govde(await iste(`/template-engine/cases/${id}/uyap-farki`)));

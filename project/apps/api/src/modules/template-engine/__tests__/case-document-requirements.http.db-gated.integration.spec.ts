@@ -146,7 +146,7 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
       await prisma.claimItem.create({
         data: {
           tenantId, caseId, itemType: 'PRINCIPAL', originalAmount: 1000, demandedAmount: 1000, amount: 1000, currency: 'TRY',
-          description: 'Sentetik asıl alacak', status: item.status ?? 'ACTIVE', interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestStartDate: new Date('2026-02-01'),
+          description: 'Sentetik asıl alacak', dueDate: new Date('2026-02-01'), status: item.status ?? 'ACTIVE', interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestStartDate: new Date('2026-02-01'),
           ...(item.ilam ? { metadata: { ilam: item.ilam } } : {}),
           ...(item.issueDate ? { issueDate: new Date(item.issueDate) } : {}),
           ...(item.extra ?? {}),

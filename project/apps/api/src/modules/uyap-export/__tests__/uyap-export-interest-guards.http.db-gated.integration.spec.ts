@@ -116,7 +116,7 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
       await prisma.claimItem.create({
         data: {
           tenantId, caseId, itemType: type ?? 'PRINCIPAL', originalAmount: amount, demandedAmount: amount, amount, currency,
-          description, status, isVirtual, ...(dueIndex === undefined ? {} : { metadata: { dueSync: { sourceDueId: dueIds[dueIndex] } } }), interestAccrualStatus: faiz.interestType ? 'ACCRUES' : 'NO_INTEREST',
+          description, status, isVirtual, dueDate: TAKIP_TARIHI, ...(dueIndex === undefined ? {} : { metadata: { dueSync: { sourceDueId: dueIds[dueIndex] } } }), interestAccrualStatus: faiz.interestType ? 'ACCRUES' : 'NO_INTEREST',
           ...(faiz.interestType ? faiz : {}),
         } as never,
       });

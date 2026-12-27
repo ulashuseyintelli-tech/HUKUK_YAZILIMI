@@ -9,14 +9,14 @@ import {
   NO_CLAIM_CODE,
   NO_CLAIM_DOCUMENT_MESSAGE,
 } from '../template-engine/template-case-classification';
-import { assertAllDuesWritten, unwrittenDueLabels } from '../template-engine/unwritten-dues';
+import { assertClaimFullyWritten, findUnwrittenClaim } from '../template-engine/unwritten-dues';
 import {
   buildTemplateTotalsCurrencyStatus,
   formatTemplateTotalsCurrencyRejection,
   TEMPLATE_TOTALS_CURRENCY_REJECTION_CODE,
 } from '../template-engine/template-totals-currency';
 
-type DueRow = DueOverlayRow & { readonly type: string; readonly amount: unknown; readonly currency?: string | null };
+type DueRow = DueOverlayRow & { readonly type: string; readonly amount: unknown; readonly currency?: string | null; readonly dueDate?: Date | null };
 type ClaimItemRow = DueOverlayClaimItem & { readonly itemType: string; readonly isVirtual?: boolean | null; readonly interestAccrualStatus?: string | null };
 
 interface AmountSource {
@@ -68,8 +68,8 @@ export function resolveDocumentAmounts(source: AmountSource, claimItems: readonl
     eligibleClaimItemIds: eligible.map((item) => item.id),
     /** Takip belgesine girecek alacak yok: kalem kaydı var ama hepsi elenmiş (UYAP kuralıyla aynı). */
     noActiveClaim: hasClaimItemRecords && eligible.length === 0,
-    /** Kalem kaydı olmadığından tutara girmeyen satırların tür adları. */
-    unwrittenDues: unwrittenDueLabels(source.dues ?? [], claimItems),
+    /** Kayıtlı olduğu hâlde tutara girmeyen alacak. */
+    unwrittenClaim: findUnwrittenClaim(source.dues ?? [], claimItems),
   };
 }
 
@@ -83,10 +83,10 @@ export function assertSingleCurrency({ rows, amounts }: ResolvedDocumentAmounts)
 }
 
 /** Etkin alacağı olmayan, hiç alacak girilmemiş (owner kararı 27.12.2026, soru 69-A) ya da bir alacak satırı tutara girmeyen dosyadan belge çıkmaz. */
-export function assertActiveClaim({ noActiveClaim, amounts, unwrittenDues }: ResolvedDocumentAmounts): void {
+export function assertActiveClaim({ noActiveClaim, amounts, unwrittenClaim }: ResolvedDocumentAmounts): void {
   if (noActiveClaim) throw new BadRequestException({ code: NO_ACTIVE_CLAIM_CODE, message: NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE });
   if (!(amounts.total > 0)) throw new BadRequestException({ code: NO_CLAIM_CODE, message: NO_CLAIM_DOCUMENT_MESSAGE });
-  assertAllDuesWritten(unwrittenDues);
+  assertClaimFullyWritten(unwrittenClaim);
 }
 
 /** Kalemden belge tutarı ve faiz isteği için okunan ek alanlar (`DUE_OVERLAY_CLAIM_ITEM_SELECT` üstüne). */
