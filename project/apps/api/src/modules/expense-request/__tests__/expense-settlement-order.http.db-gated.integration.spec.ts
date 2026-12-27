@@ -265,28 +265,32 @@ dbDescribe('FINAL R03 K-EK-05 — ödeme, mahsup ve iadenin her sırası aynı b
     });
   });
 
-  describe('kısmi ödeme e-postası aynı kuralı yazar', () => {
+  describe('kısmi ödeme iletisi tutar yazmaz; kalan hesabı aynı kuralla yapılır (owner kararı 27.12.2026, soru 15-A)', () => {
     /** Gerçek varsayılan şablon satırı + gerçek doldurucu. */
-    const lastEmailBody = async () => {
+    const lastEmail = async () => {
       await seedDefaultMessageTemplates(db, w.tenantId);
       const templates = new MessageTemplateService(db);
       const template = await templates.findByCode(w.tenantId, 'PARTIAL_PAYMENT_BALANCE');
       const input = dispatch.mock.calls[dispatch.mock.calls.length - 1][2] as { templateCode: string; tokens: Record<string, string> };
       expect(input.templateCode).toBe('PARTIAL_PAYMENT_BALANCE');
-      return templates.renderTemplate({ subject: template.subject, body: template.body }, input.tokens).body;
+      return { amounts: input.tokens, ...templates.renderTemplate({ subject: template.subject, body: template.body }, input.tokens) };
     };
 
-    it('kalanı bitiren ödeme: varsayılan şablon kalanı 0.00 yazar ve mahsup / iade payını söyler', async () => {
+    it('kalanı bitiren ödeme: kalan 0.00 ve mahsup / iade payı hesaplanır, müvekkile giden metinde hiçbiri yoktur', async () => {
       await run('mahsup');
       await run('iade');
       await run('ödeme');
-      expect(await lastEmailBody()).toContain('Ödenen Tutar: 500.00 TL\nKalan Tutar: 0.00 TL (500.00 TL mahsup / iade ile kapandı)\n');
+      const email = await lastEmail();
+      expect(email.amounts).toMatchObject({ paidAmount: '500.00', remainingAmount: '0.00', settlementClause: ' (500.00 TL mahsup / iade ile kapandı)' });
+      expect(`${email.subject}\n${email.body}`).not.toMatch(/\d+[.,]\d{2}|mahsup/);
     });
 
-    it('kalan varken kapanış cümlesi yazılmaz', async () => {
+    it('kalan varken kapanış payı hesaplanmaz; metinde yine tutar yoktur', async () => {
       await run('mahsup');
       await run('ödeme');
-      expect(await lastEmailBody()).toContain('Ödenen Tutar: 500.00 TL\nKalan Tutar: 200.00 TL\n');
+      const email = await lastEmail();
+      expect(email.amounts).toMatchObject({ paidAmount: '500.00', remainingAmount: '200.00', settlementClause: '' });
+      expect(`${email.subject}\n${email.body}`).not.toMatch(/\d+[.,]\d{2}|mahsup/);
     });
   });
 
