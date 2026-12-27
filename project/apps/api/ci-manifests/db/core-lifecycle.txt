@@ -32,6 +32,7 @@ src/modules/claim-item/__tests__/cek-formation-resolvers.db-gated.integration.sp
 src/modules/claim-item/__tests__/cek-auto-generate-formation.http.db-gated.integration.spec.ts
 src/modules/claim-item/__tests__/case-open-check-penalty-formation.db-gated.integration.spec.ts
 src/modules/claim-item/__tests__/claim-item-formation-intent.db-gated.integration.spec.ts
+src/modules/claim-item/__tests__/claim-item-collected-requires-collection.http.db-gated.integration.spec.ts
 src/modules/claim-item/__tests__/claim-item-lifecycle.db-gated.integration.spec.ts
 src/modules/claim-item/__tests__/claim-item-source-integrity.db-gated.integration.spec.ts
 src/modules/claim-item/__tests__/claim-item-user-interest-accrual-gate.db-gated.integration.spec.ts

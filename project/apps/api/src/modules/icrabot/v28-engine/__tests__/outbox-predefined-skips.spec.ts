@@ -1,7 +1,7 @@
 /**
  * S40 — önceden tanımlı, gerekçeli atlama listesi (saf birim).
  *
- * Dayanak: talimat tercihi (26.12.2026), kesin onay ayrıca alınacak.
+ * Dayanak: talimat tercihi (26.12.2026); CASE_OPENED ve INTEREST_POLICY_ASSIGNED için owner kararı 27.12.2026, soru 41-A.
  * Kural: her olay ya tek etki ya önceden tanımlı gerekçeli atlama; listede olmayan tür hata kuyruğunda kalır.
  * İşleyici eksikliği geçerli atlama DEĞİLDİR.
  */
@@ -17,9 +17,11 @@ const ATLANAN = [
   'OVERPAYMENT_BLOCKED',
   'OVERPAYMENT_RECORDED',
   'PAYMENT_ALLOCATION_COMPLETED',
+  'CASE_OPENED',
+  'INTEREST_POLICY_ASSIGNED',
 ] as const;
-/** Etkisinin başka yerde tamamlandığı koddan kanıtlanamayan türler: listede YOK, hata kuyruğunda kalır. */
-const KANITLANAMAYAN = ['CASE_OPENED', 'INTEREST_POLICY_ASSIGNED', 'CLAIM_ITEM_COLLECTED'] as const;
+/** Tahsilatsız eski olay sessizce kapanmasın diye listede YOK, hata kuyruğunda kalır. */
+const KANITLANAMAYAN = ['CLAIM_ITEM_COLLECTED'] as const;
 const ISLEYICILI = ['PAYMENT_RECEIVED', 'PAYMENT_REVERSED', 'SERVICE_OCCURRENCE_RECORDED'] as const;
 
 const platform = { kind: 'platform' } as const;

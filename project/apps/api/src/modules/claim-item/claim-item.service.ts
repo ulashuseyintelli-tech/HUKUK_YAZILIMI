@@ -45,6 +45,7 @@ import { CLAIM_ITEM_HUMAN_WRITE_POLICY_REF } from './claim-item-writer-routes';
 import {
   appendClaimItemContinuity,
   assertClaimItemHardDeleteForbidden,
+  assertCollectedStatusIsBacked,
   assertClaimItemLifecycleMutation,
   lockClaimItemCaseBeforeWrite,
   type ClaimItemLifecycleRecord,
@@ -260,6 +261,7 @@ export class ClaimItemService {
     if (dto.sortOrder !== undefined) updateData.sortOrder = dto.sortOrder;
 
     assertClaimItemLifecycleMutation(existing.status, updateData);
+    await assertCollectedStatusIsBacked(this.prisma, existing, updateData);
 
     return (this.prisma as any).claimItem.update({
       where: { id },
@@ -322,6 +324,8 @@ export class ClaimItemService {
       ...(database ? [database] : []),
     );
     this.assertApprovalRequired(gateResult);
+    // Soru 41-A: karşılıksız "tahsil edildi" isteği onaya da gönderilmez (yetki denetiminden sonra).
+    await assertCollectedStatusIsBacked(database ?? this.prisma, existing, proposedPatch);
     const request = await this.createHighImpactApprovalRequest(
       {
         tenantId,

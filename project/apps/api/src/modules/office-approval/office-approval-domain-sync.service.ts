@@ -63,6 +63,7 @@ import { createCollectionMutationTrace } from '../collection/collection-audit';
 import {
   appendClaimItemContinuity,
   assertClaimItemCreateStatus,
+  assertCollectedStatusIsBacked,
   assertClaimItemLifecycleMutation,
   claimItemLifecycleRecordHash,
   lockClaimItemCaseBeforeWrite,
@@ -982,6 +983,8 @@ export class OfficeApprovalDomainSyncService {
       ? { status: 'CANCELLED' }
       : this.buildClaimItemUpdateData(normalizedPatch as Record<string, unknown>);
     const lifecycle = assertClaimItemLifecycleMutation(current.status, data);
+    // Soru 41-A: tahsilat talep ile onay arasında iptal edilmiş olabilir; kilit altında yeniden bakılır.
+    await assertCollectedStatusIsBacked(tx, current as ClaimItemLifecycleRecord, data as Record<string, unknown>);
     if (intent.operation !== 'DELETE' && !lifecycle.noOp) {
       await assertStoredCaseClaimCurrency(tx, req.tenantId, current.caseId,
         data.currency === undefined ? current.currency : data.currency, true);
