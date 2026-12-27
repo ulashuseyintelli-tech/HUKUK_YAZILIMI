@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { allowCaseTaskCreate } from '../../../test/case-task-permission';
 import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
+import { grantClientFinance } from '../../../test/finance-access';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AccountingJournalWriterService } from '../accounting-journal';
 import { CaseBalanceService } from '../case-balance/case-balance.service';
@@ -78,6 +79,7 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
     // F07 K12 / K5: iptal ve avukatın karşıladığı talep ortak / yönetici yetkisi ister.
     await a.lawyer.create({ data: { tenantId, userId, name: 'Synthetic', surname: 'Partner', lawyerRank: 'PARTNER' } });
     clientId = (await a.client.create({ data: { tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Client' } })).id;
+    await grantClientFinance(a, tenantId, userId, clientId);
     caseId = (await a.case.create({ data: { tenantId, type: 'GENERAL_EXECUTION', fileNumber: tenantId, clientId, currency: 'TRY' } })).id;
     await a.caseBalance.create({ data: { tenantId, caseId, balance: 0, currency: 'TRY' } });
     requestId = (await a.expenseRequest.create({ data: { tenantId, caseId, clientId, createdById: userId, totalAmount: 100, currency: 'TRY' } })).id;

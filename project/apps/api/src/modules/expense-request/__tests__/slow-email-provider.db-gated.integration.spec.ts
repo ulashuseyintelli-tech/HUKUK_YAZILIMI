@@ -9,6 +9,7 @@ import { Logger } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import { PrismaClient } from '@prisma/client';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { grantClientFinance } from '../../../../test/finance-access';
 import type { PrismaService } from '../../../prisma/prisma.service';
 import { ClientInfoRequestService } from '../../address-discovery/client-info-request.service';
 import { AuditService } from '../../audit/audit.service';
@@ -67,6 +68,7 @@ dbDescribe('K-EK-21 — yavaş e-posta sağlayıcısı (PostgreSQL + yerel sahte
     ['ileti alındı, yanıt gecikiyor (sonuç belirsiz)', { delays: { message: PROVIDER_DELAY_MS } }, 1, 'CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE'],
   ])('bilgi talebi gönderilirken aynı dosyada masraf talebi oluşturulur — %s', async (_name, script, receivedCount, reasonCode) => {
     const office = await world.createOffice();
+    await grantClientFinance(db, office.tenantId, office.requesterId, office.clientId);
     const debtorId = (await db.debtor.create({ data: { tenantId: office.tenantId, name: 'Sentetik Borçlu', type: 'INDIVIDUAL' } })).id;
     await db.caseDebtor.create({ data: { caseId: office.caseId, debtorId } });
     world.smtp.script(script);
