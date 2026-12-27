@@ -48,7 +48,7 @@ export interface UnsupportedInterestClaim {
 }
 
 const FX_DEPOSIT_REASON =
-  'TCMB\'nin yayımladığı mevduat listesi tek başına dayanak sayılmaz; oran ilgili devlet bankalarından sorulur ve temerrüt gününden başlayan birer yıllık dönemlere uygulanır. Banka yazısındaki oran alacağa bağlanmadan hesap yapılmaz. Yazılı bir sözleşme ya da ilam oranı varsa "Akdi Faiz (Sözleşme)" seçip oranı yazın.';
+  'TCMB\'nin yayımladığı mevduat listesi tek başına dayanak sayılmaz; oran ilgili devlet bankalarından sorulur ve temerrüt gününden başlayan birer yıllık dönemlere uygulanır. Banka yazısındaki oran alacağa bağlanmadan hesap yapılmaz. Yazılı bir sözleşme ya da ilam oranı varsa "Akdi Faiz (Sözleşme)" seçip oranı, dayanağıyla birlikte alacağa yazın.';
 const TRY_DEPOSIT_REASON =
   'Bu faizin uygulandığı başlıca alacak olan kıdem tazminatında oran fesih gününde sabitlenir ve yılda bir yenilenir. Programdaki dönemsel oran hesabı bunu yapmaz; aylık değişen oranla hesap kabul edilmez. Hesabı ayrıca yapın.';
 
@@ -160,7 +160,7 @@ export const UNSUPPORTED_INTEREST_CLAIMS: readonly UnsupportedInterestClaim[] = 
   { kod: 'TABAN_ORANLI', ad: '"%... oranından aşağı olmamak üzere" değişen faiz', dayanak: 'Talep ya da ilam', neden: 'Hesap her dönem için iki orandan yüksek olanı seçmez. Değişen oranı ya da sabit oranı tek başına seçmek talebi değiştirir.' },
   { kod: 'KAMULASTIRMA', ad: 'Kamulaştırma bedelinde en yüksek faiz', dayanak: 'Anayasa m.46', neden: 'Kamu alacaklarına uygulanan en yüksek faiz oranı oran tablosunda yok.' },
   { kod: 'IDARI_YARGI', ad: 'İdari yargı kararlarında gecikme faizi', dayanak: '2577 s.K. m.28/6', neden: 'Oran kamu alacağının tecil faizine bağlıdır; programda tanımlı değil.' },
-  { kod: 'DEGISKEN_AKDI', ad: 'Sözleşmede değişen oranlı faiz', dayanak: 'Sözleşme', neden: 'Sözleşme faizi tek yıllık oranla hesaplanır; dönem dönem değişen sözleşme oranı girilemez.' },
+  { kod: 'DEGISKEN_AKDI', ad: 'Sözleşmede değişen oranlı faiz', dayanak: 'Sözleşme', neden: 'Alacak formunda sözleşme faizi tek yıllık oranla girilir. Dönem dönem değişen oran, her dönemi ve sözleşme maddesi yazılmış oran çizelgesi alacağa bağlanınca hesaplanır; formda bu çizelgenin girişi henüz yok.' },
   { kod: 'BILESIK', ad: 'Bileşik faiz ve cari hesap faizi', dayanak: 'TTK m.8/2', neden: 'Program faize faiz yürütmez.' },
   { kod: 'AKDI_FAIZE_TEMERRUT', ad: 'İşlemiş akdi faize temerrüt faizi', dayanak: 'TBK m.121/1', neden: 'Takip ya da dava gününden istenebilir; ancak program işlemiş faize kendiliğinden faiz yürütmez.' },
   { kod: 'BEDENSEL_ZARAR', ad: 'Bedensel zarar ve destekten yoksun kalma tazminatında iki dönemli faiz', dayanak: 'TBK m.55', neden: 'Zararın dönemlerine göre ayrı başlangıç günü tanımlanamıyor.' },

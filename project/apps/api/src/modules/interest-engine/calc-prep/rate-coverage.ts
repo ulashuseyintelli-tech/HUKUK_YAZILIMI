@@ -56,6 +56,8 @@ export interface RateLinePiece {
   toExclusive: string;
   annualRate: number;
   rateId: string;
+  /** Aynı oranla birleşen birden çok oran satırı varsa hepsi (ilki `rateId`). */
+  rateIds?: string[];
   rateSource: string;
   rateKind?: 'AKDI' | 'TEMERRUT';
   warnings: string[];
@@ -167,6 +169,8 @@ export function buildRateLine(
     if (previous && previous.toExclusive === start && sameRate(previous, rate)) {
       previous.toExclusive = end;
       previous.rateSource = joinSources(previous.rateSource, rate.rateSource);
+      const rateIds = [...new Set([...(previous.rateIds ?? [previous.rateId]), rate.rateId])];
+      if (rateIds.length > 1) previous.rateIds = rateIds;
     } else {
       pieces.push({ from: start, toExclusive: end, ...rate });
     }

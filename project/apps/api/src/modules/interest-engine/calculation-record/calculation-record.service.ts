@@ -1,10 +1,12 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { ClaimItemStatus, Prisma } from '@prisma/client';
+import { readCaseInterestTypeSource } from '../../../common/case-interest-type-source';
 import { isDeepStrictEqual } from 'node:util';
 import { PrismaService } from '../../../prisma/prisma.service';
-import type { EngineAccount } from '../engine-account/engine-account';
+import { rateIdsOf, type EngineAccount } from '../engine-account/engine-account';
 import { loadEngineAccount } from '../engine-account/load-engine-account';
 import { CaseBalanceService } from '../orchestration/case-balance.service';
+import { RATE_ROW_SELECT } from '../rates/rate-schedule-reader';
 import { diffEngineAccounts, type EngineAccountAmountDiff } from './engine-account-diff';
 
 export interface RecordCalculationInput {
@@ -29,7 +31,7 @@ export interface CalculationDiffReport {
   eskiDurum: EngineAccount['durum'];
   yeniDurum: EngineAccount['durum'];
   tutarFarklari: EngineAccountAmountDiff[];
-  /** Kayıttan sonra değişen girdi bölümleri (`dosya`, `alacaklar`, `odemeler`, `tahsilatlar`). */
+  /** Kayıttan sonra değişen girdi bölümleri (`dosya`, `alacaklar`, `odemeler`, `tahsilatlar`, `bekletilenTahsilatlar`, `kesinlesmeler`). */
   degisenGirdiler: string[];
   oranSatirlariDegisti: boolean;
   surumler: Array<{ ad: 'motor' | 'kural' | 'oranTablosu'; eski: string | null; yeni: string | null }>;
@@ -39,9 +41,6 @@ export interface CalculationDiffReport {
 type Reader = Prisma.TransactionClient;
 type Snapshot = { input: Record<string, unknown>; rateRows: Array<Record<string, unknown>>; account: EngineAccount };
 
-const RATE_ROW_SELECT = {
-  id: true, interestType: true, validFrom: true, validTo: true, annualRate: true, source: true, sourceRef: true, versionHash: true,
-} satisfies Prisma.RateScheduleSelect;
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** Aynı girdi mi? Kayıtta bulunmayan ve bugün boş olan alan (sonradan eklenen sütun) fark değildir; dolu ise farktır. */
@@ -147,18 +146,21 @@ export class CalculationRecordService {
 
   /** Hesabın girdisi, kullanılan oran satırları ve sonucu; hepsi aynı okuma anından. */
   private async snapshot(db: Reader, tenantId: string, caseId: string, hesapGunu: string): Promise<Snapshot> {
-    const dosya = await db.case.findFirst({
+    const caseRow = await db.case.findFirst({
       where: { id: caseId, tenantId },
       select: {
         currency: true, caseDate: true, interestType: true, interestStartDate: true, fxClaimForm: true, exchangeDate: true, fxRateType: true,
-        fxRate: true, fxRateSource: true, fxTlEquivalent: true,
+        fxRate: true, fxRateSource: true, fxTlEquivalent: true, type: true, subCategory: true, metadata: true,
       },
     });
-    if (!dosya) throw new NotFoundException('Takip bulunamadı');
+    if (!caseRow) throw new NotFoundException('Takip bulunamadı');
+    const { metadata, ...caseFields } = caseRow;
+    const dosya = { ...caseFields, faizTuruKaynagi: readCaseInterestTypeSource(metadata) };
     const balance = await this.caseBalance.computeCaseBalance(tenantId, caseId, hesapGunu, db);
     const account = await loadEngineAccount(db, { tenantId, caseId, balance });
     // Alacağın bütün alanları saklanır (yeni faiz alanı eklenince kayıt eksik kalmasın); serbest metin ve kayıt zamanları dışarıda.
-    const items = await db.claimItem.findMany({ where: { caseId, tenantId, status: { not: ClaimItemStatus.CANCELLED } }, orderBy: { id: 'asc' } });
+    // İptal edilmiş takip öncesi faiz kaydı da girdidir: o dönemin yeniden hesaplanmamasını belirler.
+    const items = await db.claimItem.findMany({ where: { caseId, tenantId, OR: [{ status: { not: ClaimItemStatus.CANCELLED } }, { itemType: { in: ['INTEREST', 'PRE_INTEREST'] } }] }, orderBy: { id: 'asc' } });
     const alacaklar = items.map(({ description: _d, createdAt: _c, updatedAt: _u, ...item }) => item);
     const odemeler = await db.ledgerEntry.findMany({
       where: { caseId, tenantId, entryType: { in: ['PAYMENT', 'REVERSAL'] }, status: 'CONFIRMED' },
@@ -170,17 +172,24 @@ export class CalculationRecordService {
       select: { id: true, amount: true, currency: true, date: true, type: true, status: true },
       orderBy: { id: 'asc' },
     });
+    const kesinlesmeler = await db.caseJudgment.findMany({
+      where: { caseId, tenantId, isFinalized: true },
+      select: { id: true, finalizationDate: true },
+      orderBy: { id: 'asc' },
+    });
+    const bekletilenTahsilatlar = (balance.allocationHolds ?? []).map(({ collectionId, amount, currency }) => ({ collectionId, amount, currency }));
+    const usedRateIds = balance.currencyResults.flatMap((row) => row.result?.segments.flatMap(rateIdsOf) ?? []);
     const periods = account.paraBirimleri.flatMap((row) => row.donemler);
     const rateRows = await db.rateSchedule.findMany({
-      where: { id: { in: [...new Set(periods.map((row) => row.oranSatiriId))] }, tenant: { tenantId } },
+      where: { id: { in: [...new Set(usedRateIds)] }, tenant: { tenantId } },
       select: RATE_ROW_SELECT,
       orderBy: { id: 'asc' },
     });
     // Motorun kullandığı oran ile saklanacak satır aynı olmalı; değilse kayıt yanlış kanıt olur.
     const rateOf = new Map(rateRows.map((row) => [row.id, Number(row.annualRate) * 100]));
-    if (periods.some((row) => rateOf.has(row.oranSatiriId) && Math.abs(rateOf.get(row.oranSatiriId)! - row.oranYuzde) > 1e-6)) {
+    if (periods.some((row) => row.oranSatirlari.some(({ id }) => Math.abs((rateOf.get(id) ?? NaN) - row.oranYuzde) > 1e-6))) {
       throw new ConflictException('Oran tablosu hesap sırasında değişti; hesabı yeniden isteyin.');
     }
-    return { input: plain({ dosya, alacaklar, odemeler, tahsilatlar }), rateRows: plain(rateRows), account };
+    return { input: plain({ dosya, alacaklar, odemeler, tahsilatlar, bekletilenTahsilatlar, kesinlesmeler }), rateRows: plain(rateRows), account };
   }
 }

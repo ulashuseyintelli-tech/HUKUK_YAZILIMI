@@ -807,7 +807,7 @@ export class InterestEngineService {
         interest: s.segmentInterest,
         phase: s.phase,
         rateId: s.rateId,
-        rateSource: rateRow.get(s.rateId)?.sourceReference ?? s.rateSource,
+        rateSource: [...new Set((s.rateIds ?? [s.rateId]).map((id) => rateRow.get(id)?.sourceReference ?? s.rateSource))].join('; '),
       })),
       segmentsMeta: { total: segments.length, returned: segments.length, truncated: false },
       // Phase 3.1.1: Coverage info

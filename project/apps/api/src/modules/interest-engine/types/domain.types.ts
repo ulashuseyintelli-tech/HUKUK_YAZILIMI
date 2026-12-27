@@ -122,6 +122,8 @@ export const SegmentSchema = z.object({
   days: z.number().int().nonnegative(),
   rate: z.number().min(0).max(1),
   rateId: z.string().min(1),
+  /** Aynı oranla birleşen birden çok oran satırı varsa hepsi (ilki `rateId`). */
+  rateIds: z.array(z.string().min(1)).optional(),
   rateSource: z.string(),
   principal: z.number().nonnegative(),
   segmentInterest: z.number().nonnegative(),

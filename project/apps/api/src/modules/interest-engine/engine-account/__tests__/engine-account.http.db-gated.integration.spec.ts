@@ -11,6 +11,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../../../test/test-db-env';
 import { StorageModule } from '../../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
@@ -60,8 +61,8 @@ describeWithDisposableDb('Hesap Özeti motor dökümü — HTTP + PostgreSQL', (
     userId = (await prisma.user.create({ data: { tenantId, role: 'ADMIN', email: `engacc-${suffix}@example.test`, name: 'Sentetik', surname: 'Admin' } })).id;
     await prisma.rateSchedule.createMany({
       data: [
-        { tenantId: officeId, interestType: 'LEGAL_3095', validFrom: day('2026-01-01'), validTo: day('2026-01-31'), annualRate: 0.365, source: 'MANUAL', sourceRef: 'Sentetik karar 1', versionHash: `a-${suffix}` },
-        { tenantId: officeId, interestType: 'LEGAL_3095', validFrom: day('2026-02-01'), validTo: null, annualRate: 0.73, source: 'MANUAL', sourceRef: 'Sentetik karar 2', versionHash: `b-${suffix}` },
+        { ...SENTETIK_DOGRULAMA, tenantId: officeId, interestType: 'LEGAL_3095', validFrom: day('2026-01-01'), validTo: day('2026-01-31'), annualRate: 0.365, source: 'MANUAL', sourceRef: 'Sentetik karar 1', versionHash: `a-${suffix}` },
+        { ...SENTETIK_DOGRULAMA, tenantId: officeId, interestType: 'LEGAL_3095', validFrom: day('2026-02-01'), validTo: SENTETIK_ORAN_SONU, annualRate: 0.73, source: 'MANUAL', sourceRef: 'Sentetik karar 2', versionHash: `b-${suffix}` },
       ],
     });
   });
@@ -100,11 +101,21 @@ describeWithDisposableDb('Hesap Özeti motor dökümü — HTTP + PostgreSQL', (
       [31, 36.5, 1000, 31, 'Sentetik karar 1'],
       [29, 73, 1000, 58, 'Sentetik karar 2'],
     ]);
+    expect(first.paraBirimleri[0].donemler[0].oranSatirlari).toEqual([expect.objectContaining({ kaynak: 'Sentetik karar 1', baglanti: SENTETIK_DOGRULAMA.sourceUrl, dogrulamaGunu: '2026-01-01' })]);
     // Oran değişikliği boşluk değildir: önceki oranın son günü ile yeni oranın ilk günü ardışık
-    expect(first.paraBirimleri[0].uyarilar).toEqual([]);
+    // (tek uyarı takip öncesi başlangıcın dayanağı içindir)
+    expect(first.paraBirimleri[0].uyarilar).toEqual([expect.stringContaining('bu başlangıcın dayanağı kayıtlı değil')]);
     const second = await summary(caseId, '2026-03-12');
     expect(second.hesapGunu).toBe('2026-03-12');
     expect(second.paraBirimleri[0].toplamFaiz).toBe(109);
+  });
+
+  it('takvimde olmayan hesap günü 400 alır, ileri kaydırılmaz', async () => {
+    const caseId = await openCase('2026-01-01');
+    for (const path of [`/cases/${caseId}/calculation-summary?date=2026-02-30`, `/interest-engine/case/${caseId}/balance?asOfDate=2026-02-30`]) {
+      const res = await request(app.getHttpServer()).get(path).set('x-test-user-id', userId);
+      expect({ status: res.status, code: res.body.code }).toEqual({ status: 400, code: 'INVALID_DATE' });
+    }
   });
 
   it('faiz başlangıcı yoksa tutar yerine gerekçe döner', async () => {

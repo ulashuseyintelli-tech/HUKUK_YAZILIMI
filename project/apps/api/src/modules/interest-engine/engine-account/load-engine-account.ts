@@ -1,7 +1,7 @@
 import type { PrismaService } from '../../../prisma/prisma.service';
 import { etiket } from '../../case/case-calculation-summary.principal-legacy';
 import type { CaseBalanceResult } from '../orchestration/case-balance.service';
-import { buildEngineAccount, type EngineAccount } from './engine-account';
+import { buildEngineAccount, rateIdsOf, type EngineAccount } from './engine-account';
 
 /** Motor bakiyesinin dökümünü alacak adları ve oran satırlarının kendi kaynağıyla kurar. Salt okuma. */
 export async function loadEngineAccount(
@@ -9,7 +9,7 @@ export async function loadEngineAccount(
   { tenantId, caseId, balance }: { tenantId: string; caseId: string; balance: CaseBalanceResult },
 ): Promise<EngineAccount> {
   const rateIds = [
-    ...new Set(balance.currencyResults.flatMap((row) => row.result?.segments.map((segment) => segment.rateId) ?? [])),
+    ...new Set(balance.currencyResults.flatMap((row) => row.result?.segments.flatMap(rateIdsOf) ?? [])),
   ].filter((id) => id && id !== 'FIXED');
   const items = await prisma.claimItem.findMany({
     where: { caseId, tenantId },
@@ -18,7 +18,7 @@ export async function loadEngineAccount(
   // rate_schedule.tenantId büro (Office) kimliğidir; kiracı sınırı ilişki üzerinden kurulur
   const rates = rateIds.length === 0
     ? []
-    : await prisma.rateSchedule.findMany({ where: { id: { in: rateIds }, tenant: { tenantId } }, select: { id: true, source: true, sourceRef: true } });
+    : await prisma.rateSchedule.findMany({ where: { id: { in: rateIds }, tenant: { tenantId } }, select: { id: true, source: true, sourceRef: true, sourceUrl: true, gazetteDate: true, gazetteNumber: true, verifiedAt: true } });
   return buildEngineAccount({
     balance,
     itemLabels: new Map(items.map((item) => [item.id, etiket(item)])),

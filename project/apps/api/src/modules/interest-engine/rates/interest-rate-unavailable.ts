@@ -79,7 +79,7 @@ function explain(reason: InterestRateUnavailableReason, ctx: InterestRateUnavail
     case 'UNSUPPORTED_CURRENCY':
       return ctx.currency === 'TRY'
         ? `TL alacağına ${type} uygulanmaz. Alacak kaleminde TL alacağına uygun bir faiz türü seçin.`
-        : `${ctx.currency ?? 'Bu'} alacağı için ${type} oranı tanımlı değil; TL oranı dövize uygulanmaz. Sözleşmede ya da ilamda yazılı yıllık oran varsa alacak kaleminde "Akdi Faiz (Sözleşme)" seçip oranı yazın. Döviz mevduat faizi alacak formundan henüz seçilemiyor.`;
+        : `${ctx.currency ?? 'Bu'} alacağı için ${type} oranı tanımlı değil; TL oranı dövize uygulanmaz. Sözleşmede ya da ilamda yazılı yıllık oran varsa alacak kaleminde "Akdi Faiz (Sözleşme)" seçip oranı yazın ve dayanağını (sözleşme maddesi ya da ilam) oran çizelgesine ekleyin. Döviz mevduat faizi alacak formundan henüz seçilemiyor.`;
     case 'UNSUPPORTED_INTEREST_TYPE':
       return `Seçilen faiz türü (${ctx.rawInterestType || 'boş'}) için oran kaynağı tanımlı değil. Alacak kaleminde desteklenen bir faiz türü seçin.`;
     case 'FIXED_RATE_REQUIRED':

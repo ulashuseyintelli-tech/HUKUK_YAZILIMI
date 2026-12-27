@@ -106,6 +106,7 @@ export class SegmentBuilderService {
           days,
           rate: piece.annualRate,
           rateId: piece.rateId,
+          ...(piece.rateIds ? { rateIds: piece.rateIds } : {}),
           rateSource: piece.rateSource,
           principal: claimBucket.amount,
           segmentInterest: options.roundingScope === RoundingScope.PER_SEGMENT ? roundMoney(interest, options.roundingMode) : interest,

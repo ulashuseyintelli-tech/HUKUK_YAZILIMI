@@ -26,7 +26,7 @@ const engine = () =>
 const d = (s: string) => new Date(`${s}T00:00:00.000Z`);
 const item = (p: Record<string, unknown>) => ({
   itemType: 'PRINCIPAL', currency: 'TRY', status: 'ACTIVE', metadata: null, interestType: null, interestTypeCode: null,
-  interestRate: null, interestStartDate: null, interestAccrualStatus: 'ACCRUES', interestStartDateProvenance: null,
+  interestRate: null, interestStartDate: null, interestRateSchedule: null, paymentConversions: null, interestAccrualStatus: 'ACCRUES', interestStartDateProvenance: null,
   description: null, attorneyFeeBasis: null,
   ...p,
   demandedAmount: p.amount,
@@ -37,7 +37,7 @@ const RATES = [
   { id: 'r2', interestType: InterestTypeCode.LEGAL_3095, validFrom: '2026-02-01', validTo: null, annualRate: 0.73, sourceId: 'x', sourceName: 'TEST', publishedAt: '2025-01-01T00:00:00.000Z', currency: 'TRY' },
 ];
 const RATE_ROWS = [
-  { id: 'r1', source: 'MANUAL', sourceRef: 'Sentetik karar 1' },
+  { id: 'r1', source: 'MANUAL', sourceRef: 'Sentetik karar 1', sourceUrl: 'https://example.test/1', gazetteDate: new Date('2025-11-30'), gazetteNumber: '1', verifiedAt: new Date('2025-12-02') },
   { id: 'r2', source: 'MANUAL', sourceRef: null },
 ];
 
@@ -74,6 +74,45 @@ describe('dosya hesabının dökümü', () => {
     expect(result.kuralSurumu).toBeTruthy();
     // rate_schedule.tenantId büro kimliğidir; kiracı kimliğiyle doğrudan aranırsa kaynak hiç bulunmaz
     expect(prisma.rateSchedule.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: ['r1', 'r2'] }, tenant: { tenantId: 't1' } } }));
+  });
+
+  it('oran satırının bağlantısı, Resmî Gazetesi ve doğrulama günü döneme taşınır', async () => {
+    const { account: result } = await account([yasal({ id: 'A', amount: 1000 })]);
+    expect(result.paraBirimleri[0].donemler[0]).toMatchObject({
+      bolum: 'ASIL_ALACAK', oranNiteligi: null, uyarilar: [],
+      oranSatirlari: [{ id: 'r1', kaynak: 'Sentetik karar 1', baglanti: 'https://example.test/1', resmiGazeteGunu: '2025-11-30', resmiGazeteSayisi: '1', dogrulamaGunu: '2025-12-02' }],
+    });
+  });
+
+  it('aynı oranla birleşen iki satırın ikisi de dökümde durur', async () => {
+    const { account: result, prisma } = await account([yasal({ id: 'A', amount: 1000 })], { rates: [RATES[0], { ...RATES[1], annualRate: 0.365 }] });
+    const { donemler } = result.paraBirimleri[0];
+    expect(donemler).toHaveLength(1);
+    expect(donemler[0]).toMatchObject({ gun: 60, tutar: 60, kaynak: 'Sentetik karar 1; MANUAL' });
+    expect(donemler[0].oranSatirlari.map((row) => row.id)).toEqual(['r1', 'r2']);
+    expect(prisma.rateSchedule.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: ['r1', 'r2'] }, tenant: { tenantId: 't1' } } }));
+  });
+
+  it('sözleşme çizelgesinden gelen oranın niteliği ve kaynağı, 3095 m.2/3 uyarısı döneme taşınır', async () => {
+    const schedule = [{ kind: 'AKDI', currency: 'TRY', validFrom: '2026-01-01', validTo: null, annualRatePercent: 73, sourceReference: 'Sentetik sözleşme m.4' }];
+    const own = await account([item({ id: 'A', amount: 1000, interestTypeCode: 'CONTRACTUAL', interestRate: 73, interestStartDate: d('2026-01-01'), interestRateSchedule: schedule })]);
+    expect(own.account.paraBirimleri[0].donemler[0]).toMatchObject({ oranNiteligi: 'AKDI', kaynak: 'Akdi faiz: Sentetik sözleşme m.4', oranSatirlari: [] });
+    const higher = await account([yasal({ id: 'A', amount: 1000, interestRateSchedule: schedule })], { asOf: '2026-02-01' });
+    expect(higher.account.paraBirimleri[0].donemler[0]).toMatchObject({ oranYuzde: 73, oranNiteligi: 'TEMERRUT', uyarilar: [expect.stringContaining('m.2/3')] });
+  });
+
+  it('döviz alacağına çevrilen TL ödeme kuru ve kaynağıyla yazılır', async () => {
+    const usd = item({
+      id: 'A', amount: 1000, currency: 'USD', interestTypeCode: 'MEVDUAT_USD_KAMU', interestStartDate: d('2026-01-01'),
+      interestRateSchedule: [{ kind: 'DOVIZ_BANKA', currency: 'USD', validFrom: '2026-01-01', validTo: '2026-12-31', annualRatePercent: 3.65, sourceReference: 'Sentetik banka yazısı' }],
+      paymentConversions: [{ paymentId: 'p0', paymentCurrency: 'TRY', rateDate: '2026-01-11', rate: 40, sourceReference: 'Sentetik kur bülteni' }],
+    });
+    const { account: result } = await account([usd], { payments: [['2026-01-11', 10_000]], asOf: '2026-01-21' });
+    expect(result.paraBirimleri).toHaveLength(1);
+    expect(result.paraBirimleri[0]).toMatchObject({
+      paraBirimi: 'USD', toplamFaiz: 1.75, borcaSayilanTahsilat: 250, kalanBorc: 751.75,
+      cevrilenOdemeler: [{ odemeId: 'p0', gun: '2026-01-11', tutar: 10_000, paraBirimi: 'TRY', kur: 40, kurGunu: '2026-01-11', kaynak: 'Sentetik kur bülteni', karsilik: 250 }],
+    });
   });
 
   it('kayıtlı masraf toplam borca bir kez girer; tahsilat faiz ve asıl alacaktan düşülür', async () => {

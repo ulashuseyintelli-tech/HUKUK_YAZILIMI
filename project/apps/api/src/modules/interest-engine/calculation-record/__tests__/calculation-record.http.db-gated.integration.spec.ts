@@ -11,6 +11,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../../../test/test-db-env';
 import { StorageModule } from '../../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
@@ -66,8 +67,8 @@ describeWithDisposableDb('Hesap kaydı — HTTP + PostgreSQL', () => {
     otherUserId = (await prisma.user.create({ data: { tenantId: `${tenantId}-b`, role: 'ADMIN', email: `calcrec-b-${suffix}@example.test`, name: 'Sentetik', surname: 'Admin' } })).id;
     await prisma.rateSchedule.createMany({
       data: [
-        { tenantId: officeId, interestType: 'LEGAL_3095', validFrom: day('2026-01-01'), validTo: day('2026-01-31'), annualRate: 0.365, source: 'MANUAL', sourceRef: 'Sentetik karar 1', versionHash: `a-${suffix}` },
-        { tenantId: officeId, interestType: 'LEGAL_3095', validFrom: day('2026-02-01'), validTo: null, annualRate: 0.73, source: 'MANUAL', sourceRef: 'Sentetik karar 2', versionHash: `b-${suffix}` },
+        { ...SENTETIK_DOGRULAMA, tenantId: officeId, interestType: 'LEGAL_3095', validFrom: day('2026-01-01'), validTo: day('2026-01-31'), annualRate: 0.365, source: 'MANUAL', sourceRef: 'Sentetik karar 1', versionHash: `a-${suffix}` },
+        { ...SENTETIK_DOGRULAMA, tenantId: officeId, interestType: 'LEGAL_3095', validFrom: day('2026-02-01'), validTo: SENTETIK_ORAN_SONU, annualRate: 0.73, source: 'MANUAL', sourceRef: 'Sentetik karar 2', versionHash: `b-${suffix}` },
       ],
     });
   });
@@ -103,6 +104,8 @@ describeWithDisposableDb('Hesap kaydı — HTTP + PostgreSQL', () => {
     expect(res.body.calculationDate).toContain('2026-03-02');
     expect([res.body.engineVersion, res.body.ruleVersion, res.body.rateTableVersion].every(Boolean)).toBe(true);
     expect(res.body.input.alacaklar.map((row: any) => [row.id, row.interestTypeCode, Number(row.amount)])).toEqual([[itemId, 'LEGAL_3095', 1000]]);
+    // Oranın doğrulama ve kaynak bilgisi kayıtta durur
+    for (const row of res.body.rateRows) expect(row).toMatchObject({ status: 'DOGRULANDI', sourceUrl: SENTETIK_DOGRULAMA.sourceUrl, verificationMethod: 'SENTETIK_TEST', verifiedAt: expect.stringContaining('2026-01-01') });
     expect(res.body.input.dosya.caseDate).toContain('2026-02-01');
     expect(res.body.rateRows.map((row: any) => row.sourceRef).sort()).toEqual(['Sentetik karar 1', 'Sentetik karar 2']);
     expect(res.body.result.paraBirimleri[0]).toMatchObject({ toplamFaiz: 89, toplamBorc: 1089 });
@@ -160,7 +163,7 @@ describeWithDisposableDb('Hesap kaydı — HTTP + PostgreSQL', () => {
     expect(await without('interestTypeCode')).toEqual(['alacaklar']);
   });
 
-  it('hesaba girmeyen tutarlar kayıtta da yazar; bu alanları taşımayan eski kayıt fark göstermez (E-1, E-3, E-5)', async () => {
+  it('kayıtlı faiz ve aşan / sonraki tahsilat kayıtta da yazar; bu alanları taşımayan eski kayıt fark göstermez (E-1, E-3, E-5)', async () => {
     const { caseId } = await openCase();
     const base = { tenantId, caseId, currency: 'TRY', description: 'Sentetik' };
     await prisma.claimItem.createMany({
@@ -174,11 +177,10 @@ describeWithDisposableDb('Hesap kaydı — HTTP + PostgreSQL', () => {
     await pay('2026-04-10', 500);
     const { id: _id, createdAt: _at, ...saved } = await save(caseId);
     const [row] = (saved.result as any).paraBirimleri;
-    expect(row).toMatchObject({ sonrakiTahsilat: 500, kayitliFaizHaric: 250, kayitliFaizDahil: 0 });
+    expect(row).toMatchObject({ sonrakiTahsilat: 500, kayitliFaizHaric: 0, kayitliFaizDahil: 250, takipOncesiFaiz: 250 });
     expect(row.borcuAsanTahsilat).toBeCloseTo(5000 - row.borcaSayilanTahsilat, 2);
     expect(row.borcuAsanTahsilat).toBeGreaterThan(0);
-    expect(row.uyarilar.join(' ')).toContain('Kayıtlı takip öncesi faiz (250,00 TL) bu hesaba girmedi');
-    expect(row.uyarilar.join(' ')).toContain('bu kalemin faizi hesaba katılmadı');
+    expect(row.uyarilar.join(' ')).toContain('bu kaleme faiz işletilmedi');
 
     const result = JSON.parse(JSON.stringify(saved.result));
     for (const field of ['borcuAsanTahsilat', 'sonrakiTahsilat', 'kayitliFaizDahil', 'kayitliFaizHaric']) delete result.paraBirimleri[0][field];
@@ -188,6 +190,22 @@ describeWithDisposableDb('Hesap kaydı — HTTP + PostgreSQL', () => {
     const report = (await get(`/interest-engine/records?caseId=${caseId}`)).body;
     const newest = report.find((entry: any) => entry.id !== older.id);
     expect((await get(`/interest-engine/records/${newest.id}/diff`)).body.tutarFarklari).toEqual([{ paraBirimi: 'TRY', alan: 'sonrakiTahsilat', eski: 500, yeni: 540, fark: 40 }]);
+  });
+
+  it('motorun okuduğu oran çizelgesi, iptal edilmiş takip öncesi faiz ve kesinleşme günü girdide durur', async () => {
+    const { caseId, itemId } = await openCase();
+    const schedule = [{ kind: 'AKDI', currency: 'TRY', validFrom: '2026-01-01', validTo: null, annualRatePercent: 73, sourceReference: 'Sentetik sözleşme m.4' }];
+    await prisma.claimItem.update({ where: { id: itemId }, data: { interestRateSchedule: schedule } });
+    const cancelled = await prisma.claimItem.create({
+      data: { tenantId, caseId, itemType: 'PRE_INTEREST', status: 'CANCELLED', amount: 5, originalAmount: 5, demandedAmount: 5, currency: 'TRY', description: 'Sentetik' } as never,
+    });
+    const saved = await save(caseId);
+    const input = saved.input as any;
+    expect(input.alacaklar.find((row: any) => row.id === itemId).interestRateSchedule).toEqual(schedule);
+    expect(input.alacaklar.map((row: any) => row.id)).toContain(cancelled.id);
+    expect(input).toMatchObject({ kesinlesmeler: [], bekletilenTahsilatlar: [], dosya: { type: 'GENERAL_EXECUTION' } });
+    // İptal edilmiş kayıt o dönemi motora geri vermez: yalnız takip sonrası 28 + 1 gün, akdi oranla
+    expect((saved.result as any).paraBirimleri[0].donemler).toEqual([expect.objectContaining({ baslangic: '2026-02-01', oranYuzde: 73 })]);
   });
 
   it('hesap yapılamıyorsa kayıt gerekçeyi saklar, sıfır yazmaz; belge transaction geri alınırsa kayıt da kalmaz', async () => {

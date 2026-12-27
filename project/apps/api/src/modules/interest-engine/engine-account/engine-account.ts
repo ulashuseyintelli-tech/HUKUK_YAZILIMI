@@ -11,6 +11,7 @@
  */
 import type { PrincipalStopCode } from '../assembler/claim-bucket-assembler';
 import type { CaseBalanceResult } from '../orchestration/case-balance.service';
+import type { Segment } from '../types/domain.types';
 import { InterestEngineErrorCode } from '../errors/interest-engine-errors';
 import { INTEREST_TYPE_NAMES } from '../rates/interest-rate-unavailable';
 
@@ -28,7 +29,38 @@ export interface EngineAccountPeriod {
   matrah: number;
   tutar: number;
   oranSatiriId: string;
+  /** Oranın kaynağı; birden çok satır aynı oranla birleştiyse hepsi. */
   kaynak: string | null;
+  /** Oran tablosundan gelen satırlar; alacağa yazılı oranda boştur (kaynağı `kaynak`tadır). */
+  oranSatirlari: EngineAccountRateSource[];
+  /** Matrah alacağın hangi bölümü? `KAYITLI_FAIZ`: gün ve oranla hesaplanmamış, kayıttan gelen tutar. */
+  bolum: 'ASIL_ALACAK' | 'MASRAF' | 'FERI' | 'KAYITLI_FAIZ';
+  /** Sözleşme çizelgesinden gelen oranda: akdi mi, temerrüt mü. */
+  oranNiteligi: 'AKDI' | 'TEMERRUT' | null;
+  uyarilar: string[];
+}
+
+export interface EngineAccountRateSource {
+  id: string;
+  kaynak: string;
+  baglanti: string | null;
+  resmiGazeteGunu: string | null;
+  resmiGazeteSayisi: string | null;
+  /** Oranın resmî kaynaktan doğrulandığı gün. */
+  dogrulamaGunu: string | null;
+}
+
+/** Alacağın para birimine çevrilen ödeme bölümü. */
+export interface EngineAccountConvertedPayment {
+  odemeId: string;
+  gun: string;
+  tutar: number;
+  paraBirimi: string;
+  kur: number;
+  kurGunu: string;
+  kaynak: string;
+  /** Alacağın para birimindeki karşılığı. */
+  karsilik: number;
 }
 
 export interface EngineAccountCurrency {
@@ -58,6 +90,7 @@ export interface EngineAccountCurrency {
   kalanFaiz: number | null;
   kalanBorc: number | null;
   donemler: EngineAccountPeriod[];
+  cevrilenOdemeler: EngineAccountConvertedPayment[];
   uyarilar: string[];
 }
 
@@ -77,6 +110,10 @@ export interface EngineAccount {
 export interface RateRowInfo {
   source: string;
   sourceRef: string | null;
+  sourceUrl?: string | null;
+  gazetteDate?: Date | null;
+  gazetteNumber?: string | null;
+  verifiedAt?: Date | null;
 }
 
 export interface EngineAccountInput {
@@ -163,6 +200,12 @@ export function buildEngineAccount({ balance, rateRows = new Map(), itemLabels =
       // Motor kayıtlı faizi hesaba kattığında onu bu ayrı listede bildirir; liste yoksa hiçbiri girmemiştir
       kayitliFaizDahil: amountIn(balance.recordedInterestItems, currency),
       kayitliFaizHaric: amountIn(balance.claimedInterestItems, currency),
+      cevrilenOdemeler: (balance.paymentsInScope ?? []).flatMap((payment): EngineAccountConvertedPayment[] => {
+        const from = payment.currency === currency ? payment.convertedFrom : undefined;
+        return from
+          ? [{ odemeId: payment.id, gun: payment.date, tutar: from.amount, paraBirimi: from.currency, kur: from.rate, kurGunu: from.rateDate, kaynak: from.source, karsilik: payment.amount }]
+          : [];
+      }),
     };
     if (!result) {
       const items = unsimulated.filter((item) => item.currency === currency);
@@ -250,22 +293,7 @@ export function buildEngineAccount({ balance, rateRows = new Map(), itemLabels =
       kalanAnapara,
       kalanFaiz,
       kalanBorc,
-      donemler: result.segments.map((segment) => {
-        const rate = rateRows.get(segment.rateId);
-        return {
-          alacakId: segment.claimBucketId,
-          alacak: itemLabels.get(segment.claimBucketId) ?? null,
-          asama: segment.phase === 'PRE_ENFORCEMENT' ? 'TAKIP_ONCESI' : segment.phase === 'POST_ENFORCEMENT' ? 'TAKIP_SONRASI' : null,
-          baslangic: segment.periodStart,
-          bitis: segment.periodEnd,
-          gun: segment.days,
-          oranYuzde: Math.round(segment.rate * 1_000_000) / 10_000,
-          matrah: segment.principal,
-          tutar: segment.segmentInterest,
-          oranSatiriId: segment.rateId,
-          kaynak: segment.rateId === 'FIXED' ? 'Alacak kaleminde yazılı oran' : rate ? rate.sourceRef || rate.source : segment.rateSource || null,
-        };
-      }),
+      donemler: result.segments.map((segment) => periodOf(segment, rateRows, itemLabels)),
       uyarilar: [...new Set(uyarilar)],
     };
   });
@@ -286,6 +314,44 @@ export function buildEngineAccount({ balance, rateRows = new Map(), itemLabels =
     oranTablosuSurumu: versions?.rateTableVersion ?? null,
   };
 }
+
+const PARTS = { PRINCIPAL: 'ASIL_ALACAK', COST: 'MASRAF', ANCILLARY: 'FERI', RECORDED_INTEREST: 'KAYITLI_FAIZ' } as const;
+const isoDay = (date: Date | null | undefined): string | null => date?.toISOString().slice(0, 10) ?? null;
+
+function periodOf(segment: Segment, rateRows: ReadonlyMap<string, RateRowInfo>, labels: ReadonlyMap<string, string>): EngineAccountPeriod {
+  const oranSatirlari = rateIdsOf(segment).flatMap((id): EngineAccountRateSource[] => {
+    const row = rateRows.get(id);
+    return row
+      ? [{
+          id, kaynak: row.sourceRef || row.source, baglanti: row.sourceUrl ?? null, resmiGazeteGunu: isoDay(row.gazetteDate),
+          resmiGazeteSayisi: row.gazetteNumber ?? null, dogrulamaGunu: isoDay(row.verifiedAt),
+        }]
+      : [];
+  });
+  return {
+    alacakId: segment.claimBucketId,
+    alacak: labels.get(segment.claimBucketId) ?? null,
+    asama: segment.phase === 'PRE_ENFORCEMENT' ? 'TAKIP_ONCESI' : segment.phase === 'POST_ENFORCEMENT' ? 'TAKIP_SONRASI' : null,
+    baslangic: segment.periodStart,
+    bitis: segment.periodEnd,
+    gun: segment.days,
+    oranYuzde: Math.round(segment.rate * 1_000_000) / 10_000,
+    matrah: segment.principal,
+    tutar: segment.segmentInterest,
+    oranSatiriId: segment.rateId,
+    kaynak:
+      segment.rateId === 'FIXED'
+        ? 'Alacak kaleminde yazılı oran'
+        : [...new Set(oranSatirlari.map((row) => row.kaynak))].join('; ') || segment.rateSource || null,
+    oranSatirlari,
+    bolum: PARTS[segment.component ?? 'PRINCIPAL'],
+    oranNiteligi: segment.rateKind ?? null,
+    uyarilar: segment.warnings ?? [],
+  };
+}
+
+/** Dönemin dayandığı bütün oran satırları. */
+export const rateIdsOf = (segment: Pick<Segment, 'rateId' | 'rateIds'>): string[] => segment.rateIds ?? [segment.rateId];
 
 /** Para birimindeki kayıtlı masraf / yan alacak toplamı; kalem yoksa 0, tutarı ya da para birimi belirsiz kalem varsa null. */
 function projectedCosts(balance: CaseBalanceResult, currency: string): number | null {

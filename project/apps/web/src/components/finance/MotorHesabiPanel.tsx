@@ -23,6 +23,8 @@ export interface MotorHesabiParaBirimi {
   kalanFaiz: number | null;
   kalanBorc: number | null;
   donemler: Array<InterestPeriodRow & { alacakId: string; asama: "TAKIP_ONCESI" | "TAKIP_SONRASI" | null }>;
+  /** Alacağın para birimine ödeme günü kuruyla çevrilen ödemeler. */
+  cevrilenOdemeler?: Array<{ odemeId: string; gun: string; tutar: number; paraBirimi: string; kur: number; kurGunu: string; kaynak: string; karsilik: number }>;
   uyarilar: string[];
 }
 
@@ -90,6 +92,11 @@ export function MotorHesabiPanel({ hesap }: { hesap: MotorHesabi }) {
             {satir("masrafVeFeri", "Kayıtlı masraf ve yan alacaklar", pb.masrafVeFeri)}
             {satir("toplamBorc", "Toplam borç", pb.toplamBorc, undefined, "mt-1 rounded border-t-2 border-blue-400 bg-blue-100 px-2 py-1.5 font-bold text-blue-900")}
             {satir("borcaSayilanTahsilat", "Borca sayılan tahsilat", pb.borcaSayilanTahsilat)}
+            {pb.cevrilenOdemeler?.map((o) => (
+              <p key={o.odemeId} className="break-words py-0.5 pl-3 text-[11px] text-gray-600">
+                {formatDate(o.gun)} günlü {tutarYaz(o.paraBirimi)(o.tutar)} ödeme {yaz(o.karsilik)} sayıldı. Kur {o.kur.toLocaleString("tr-TR", { maximumFractionDigits: 6 })} ({formatDate(o.kurGunu)}, {o.kaynak}).
+              </p>
+            ))}
             {(pb.borcuAsanTahsilat ?? 0) > 0 && satir("borcuAsanTahsilat", "Borcu aşan tahsilat (borca sayılmadı)", pb.borcuAsanTahsilat)}
             {pb.sonrakiTahsilat > 0 && satir("sonrakiTahsilat", "Hesap gününden sonraki tahsilat (hesapta yok)", pb.sonrakiTahsilat)}
             {satir("kalanBorc", "Kalan borç", pb.kalanBorc, undefined, "mt-1 rounded border-t-2 border-green-400 bg-green-100 px-2 py-2 text-sm font-bold text-green-900")}

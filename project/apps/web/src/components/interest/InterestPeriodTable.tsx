@@ -18,10 +18,43 @@ export interface InterestPeriodRow {
   kaynak: string | null;
   /** Birden çok alacak varsa dönemin alacağı */
   alacak?: string | null;
+  /** Matrahın bölümü; `KAYITLI_FAIZ` gün ve oranla hesaplanmamış, kayıttan gelen tutardır. */
+  bolum?: "ASIL_ALACAK" | "MASRAF" | "FERI" | "KAYITLI_FAIZ";
+  oranNiteligi?: "AKDI" | "TEMERRUT" | null;
+  /** Oran tablosundan gelen satırlar; alacağa yazılı oranda boştur. */
+  oranSatirlari?: Array<{
+    id: string;
+    kaynak: string;
+    baglanti: string | null;
+    resmiGazeteGunu: string | null;
+    resmiGazeteSayisi: string | null;
+    dogrulamaGunu: string | null;
+  }>;
+  uyarilar?: string[];
 }
 
 const gunYaz = (iso: string) => iso.slice(0, 10).split("-").reverse().join(".");
 const oranYaz = (oran: number) => `%${oran.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
+
+const NITELIK = { AKDI: " (akdi faiz)", TEMERRUT: " (temerrüt faizi)" } as const;
+
+function Kaynak({ donem }: { donem: InterestPeriodRow }) {
+  if (!donem.oranSatirlari?.length) return <p className="break-words text-gray-600">Oranın kaynağı: {donem.kaynak ?? "kayıtlı değil"}</p>;
+  return (
+    <>
+      {donem.oranSatirlari.map((satir) => (
+        <p key={satir.id} className="break-words text-gray-600">
+          Oranın kaynağı: {satir.kaynak}
+          {satir.resmiGazeteGunu && `, Resmî Gazete ${gunYaz(satir.resmiGazeteGunu)}${satir.resmiGazeteSayisi ? ` sayı ${satir.resmiGazeteSayisi}` : ""}`}
+          {satir.dogrulamaGunu && `, doğrulandığı gün ${gunYaz(satir.dogrulamaGunu)}`}
+          {satir.baglanti?.startsWith("https://") && (
+            <> <a href={satir.baglanti} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline">Kaynağı aç</a></>
+          )}
+        </p>
+      ))}
+    </>
+  );
+}
 
 interface Props {
   baslik: string;
@@ -42,11 +75,18 @@ export function InterestPeriodTable({ baslik, donemler, tutarYaz, dar = false }:
             <li key={`${d.baslangic}-${i}`} className="border-b py-1 last:border-0">
               {d.alacak && <p className="font-medium">{d.alacak}</p>}
               <p className="flex justify-between gap-2">
-                <span>{gunYaz(d.baslangic)} - {gunYaz(d.bitis)}</span>
+                <span>{d.bolum === "KAYITLI_FAIZ" ? "Kayıtlı takip öncesi faiz" : `${gunYaz(d.baslangic)} - ${gunYaz(d.bitis)}`}</span>
                 <span className="whitespace-nowrap font-medium">{tutarYaz(d.tutar)}</span>
               </p>
-              <p>{d.gun} gün, yıllık {oranYaz(d.oranYuzde)}, matrah {tutarYaz(d.matrah)}</p>
-              <p className="break-words text-gray-600">Oranın kaynağı: {d.kaynak ?? "kayıtlı değil"}</p>
+              {d.bolum === "KAYITLI_FAIZ" ? (
+                <p className="break-words text-gray-600">{d.kaynak}; bu tutar yeniden hesaplanmadı.</p>
+              ) : (
+                <>
+                  <p>{d.gun} gün, yıllık {oranYaz(d.oranYuzde)}{d.oranNiteligi ? NITELIK[d.oranNiteligi] : ""}, matrah {tutarYaz(d.matrah)}</p>
+                  <Kaynak donem={d} />
+                </>
+              )}
+              {d.uyarilar?.map((uyari) => <p key={uyari} className="break-words text-amber-800">{uyari}</p>)}
             </li>
           ))}
         </ul>

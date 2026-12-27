@@ -65,6 +65,34 @@ describe("Hesap Özeti: motor hesabı", () => {
     expect(screen.getByText("Oranın kaynağı: kayıtlı değil")).toBeInTheDocument();
   });
 
+  it("oranın niteliği, birleşen satırların kaynağı, doğrulama günü, dönem uyarısı ve kayıtlı faiz görünür", async () => {
+    const [ilk, ikinci] = hesaplandi.paraBirimleri[0].donemler;
+    const satir = (id: string, baglanti: string | null) => ({
+      id, kaynak: `Sentetik karar ${id}`, baglanti, resmiGazeteGunu: "2026-01-02", resmiGazeteSayisi: "1", dogrulamaGunu: "2026-01-05",
+    });
+    await ac({
+      ...hesaplandi,
+      paraBirimleri: [{
+        ...hesaplandi.paraBirimleri[0],
+        donemler: [
+          { ...ilk, bolum: "KAYITLI_FAIZ", gun: 0, oranYuzde: 0, matrah: 0, tutar: 250, kaynak: "Kayıtlı takip öncesi işlemiş faiz" },
+          { ...ikinci, bolum: "ASIL_ALACAK", oranNiteligi: "TEMERRUT", oranSatirlari: [satir("A", "https://example.test/a"), satir("B", "javascript:alert(1)")], uyarilar: ["Sentetik dönem uyarısı."] },
+        ],
+        cevrilenOdemeler: [{ odemeId: "o", gun: "2026-02-11", tutar: 10, paraBirimi: "USD", kur: 40, kurGunu: "2026-02-11", kaynak: "Sentetik kur", karsilik: 400 }],
+      }],
+    });
+    const once = screen.getByRole("list", { name: "Takip öncesi faiz dönemleri" });
+    expect(once).toHaveTextContent("Kayıtlı takip öncesi faiz");
+    expect(once).not.toHaveTextContent(/0 gün|%0,00/);
+    const sonra = screen.getByRole("list", { name: "Takip sonrası faiz dönemleri" });
+    expect(sonra).toHaveTextContent("%73,00 (temerrüt faizi)");
+    expect(sonra).toHaveTextContent("Sentetik karar A, Resmî Gazete 02.01.2026 sayı 1, doğrulandığı gün 05.01.2026");
+    expect(sonra).toHaveTextContent("Sentetik karar B");
+    expect(sonra).toHaveTextContent("Sentetik dönem uyarısı.");
+    expect(within(sonra).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["https://example.test/a"]);
+    expect(screen.getByTestId("motor-hesabi")).toHaveTextContent(/günlü 10,00 USD ödeme .*400,00.* sayıldı\. Kur 40 .*Sentetik kur/);
+  });
+
   it("motor durursa sıfır yerine hesaplanamadı ve gerekçe yazar", async () => {
     const panel = await ac(durdu);
     for (const ad of ["takipOncesiFaiz", "takipSonrasiFaiz", "toplamBorc", "kalanBorc"]) {
