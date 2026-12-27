@@ -19,7 +19,7 @@ import { addressVerificationFields } from "../debtor/address-verification-basis"
 import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit, justifyForeignAddress } from "../debtor/foreign-address-selection";
 import { CARD_FOLLOWED, CARD_KEPT, correctionNote, DATE_REMOVED, DATE_UNKNOWN_NOTE, DELIVERY_STATUSES, lockServiceStatus, THIRD_PARTY_NOTE, writesDebtorCard } from "../debtor/service-status-history";
 import { AWAITING_TK21_2_REVIEW, awaitsTk212Review, describeTk212Review, isCompanyTebligat, separateReviewOf, tk212Closed, tk212DecisionOf } from "../debtor/tk212-review";
-import { isServed, legalServiceDayOf, NOT_CALCULATED, NOT_STOPPED, type Notice, noticeTerm, type ServiceTerm } from "../debtor/service-term";
+import { isServed, legalServiceDayOf, NOT_CALCULATED, NOT_STOPPED, type Notice, noticeTerm, type ServiceTerm, withheldTermOf } from "../debtor/service-term";
 import { addCalendarDays, calendarDay, showDay } from "../legal-deadline/execution-period";
 import { type NoticeRecord, noticeRecordOf, withNoticeRecord } from "../legal-deadline/notice-record";
 import { CALCULATION_VERSION, ServiceOccurrenceDeadlineCalculationService } from "../legal-deadline/service-occurrence-deadline-calculation.service";
@@ -782,6 +782,7 @@ export class TebligatService {
     const draft: Tebligat = {
       ...tebligat, ...updateData, tk21Type: reviewRequired ? null : tk21Type ?? null, metadata: withNoticeRecord(null, { tk20: tk20Record }) as Prisma.JsonObject,
     };
+    const withheld = (await withheldTermOf(this.prisma, tenantId, draft))?.reason;
     const term = await noticeTerm(this.prisma, this.legalPeriods, tenantId, draft);
     const nextDay = isServed(draft) ? isoDay(legalServiceDayOf(draft)) : null;
     let withdrawal: Awaited<ReturnType<DebtorService["withdrawTk212StatusInTx"]>> = { withdrawn: false };
@@ -801,6 +802,7 @@ export class TebligatService {
       if (current?.caseDebtorId && current.caseDebtorId !== caseDebtorId) {
         throw new ConflictException("Tebligat bu sırada başka bir borçluya bağlandı. Listeyi yenileyip sonucu yeniden girin.");
       }
+      if (term) await this.assertTermBasisCurrent(tx, tenantId, draft, withheld);
       const record = noticeRecordOf(current?.metadata);
       if (record.irregular) throw new ConflictException('Evrak usulsüz tebliğ olarak işaretli. Yeni sonuç girmeden önce "Tebliğ tarihini düzelt" ile bu işareti kaldırın.');
       const servedDay = current && isServed(current) ? legalServiceDayOf(current) : null;
@@ -972,6 +974,12 @@ export class TebligatService {
     await this.domainEventIngestService.appendInTransaction(tx, event);
   }
 
+  /** Süre işlemden önce hesaplanır; satır kilidi beklenirken borçlunun türü ya da adres kararı değiştiyse eski dayanakla süre yazılmaz (soru 71). */
+  private async assertTermBasisCurrent(tx: Prisma.TransactionClient, tenantId: string, row: Notice, withheld: string | undefined): Promise<void> {
+    if ((await withheldTermOf(tx, tenantId, row))?.reason === withheld) return;
+    throw new ConflictException("Borçlunun türü ya da adres kararı bu sırada değişti. Listeyi yenileyip yeniden deneyin.");
+  }
+
   /**
    * Tebliğ tarihinin evrakta düzeltilmesi (owner kararı 27.12.2026, soru 71). Evrak, düzeltme geçmişi, borçlu kartı, olgu kaydı, kayıtlı süre,
    * inceleme görevi ve denetim kaydı aynı işlemde yazılır. Elektronik ve ilanen tebligatta ilk giriş de buradandır; postada sonuç önce girilir.
@@ -1021,6 +1029,7 @@ export class TebligatService {
         electronicResults: [...(record.electronicResults ?? []), { at, by: actorUserId, outcome: "DELIVERED" as const, day: isoDay(data.deliveredAt)!, evidence, reason }],
       }),
     };
+    const withheld = (await withheldTermOf(this.prisma, tenantId, draft))?.reason;
     const term = (await noticeTerm(this.prisma, this.legalPeriods, tenantId, draft))!;
     const cardDay = term.serviceDay ? newDay : null; // çelişkili gün karta tebliğ günü diye geçmez
     const objectionDays = term.status === "OK" && newDay ? (await this.legalPeriods?.termFor(tenantId, stored.caseId, newDay))?.objectionDays : null;
@@ -1033,6 +1042,7 @@ export class TebligatService {
       await tx.$queryRaw`SELECT "id" FROM "Tebligat" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR NO KEY UPDATE`;
       const current = await tx.tebligat.findFirst({ where: { id, tenantId }, select: { updatedAt: true } });
       if (current?.updatedAt.getTime() !== stored.updatedAt.getTime()) throw new ConflictException("Evrak bu sırada değişti. Listeyi yenileyip yeniden deneyin.");
+      await this.assertTermBasisCurrent(tx, tenantId, draft, withheld);
 
       const status = TEBLIGAT_TO_SERVICE_STATUS[draft.status];
       card = !writesDebtorCard(stored) ? { followed: false, note: caseDebtorId ? cardKeptReason(stored) : "" } : await this.cardFollows(tx, tenantId, caseDebtorId, id, cardDay);

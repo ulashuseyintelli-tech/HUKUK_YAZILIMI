@@ -1,6 +1,7 @@
 import { Prisma, type Tebligat } from "@prisma/client";
 import { limited } from "@/common/f03-boundary";
-import { isServed, noticeTerm, withheldTermOf } from "../debtor/service-term";
+import { DELIVERY_STATUSES, writesDebtorCard } from "../debtor/service-status-history";
+import { isServed, NOT_CALCULATED, noticeTerm, withheldTermOf } from "../debtor/service-term";
 import type { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
 import { TK_32_DECLARED } from "../legal-deadline/service-occurrence-deadline-rule";
 import { CALCULATION_VERSION, type ServiceOccurrenceDeadlineCalculationService } from "../legal-deadline/service-occurrence-deadline-calculation.service";
@@ -11,7 +12,8 @@ export interface TermServices { periods?: LegalPeriodCalculationService; deadlin
 /**
  * Evrakın dayanağı posta sonucu ya da tarih düzeltmesi dışında bir kayıtla değişti (gönderim günü, adresin TK 21/2 kararı, borçlunun türü): kayıtlı süre ve
  * görev aynı işlemde ekrandaki süreyle eşitlenir (owner kararı 27.12.2026, soru 71). İnceleme gerekiyorsa kayıtlı süre geri çekilir ve görev
- * açılır; süre yeniden belli olduysa evrakın geçerli olgusundan yazılır ve görev kapanır. Evrak ile borçlu kartı değişmez.
+ * açılır; süre yeniden belli olduysa evrakın geçerli olgusundan yazılır ve görev kapanır. Evrak ile borçlu kartı değişmez: sonuç karta günsüz
+ * yazılmışsa kart hâlâ incelemededir, görev avukat günü gerekçeyle karta geçirene kadar açık kalır.
  * Çağrıldığı yerler: TebligatService.update (gönderim günü), refreshingDebtorTerms.
  */
 export async function refreshServiceTerm(
@@ -26,7 +28,13 @@ export async function refreshServiceTerm(
     await services.deadlines?.supersedeInTransaction(tx, tenantId, row.id);
     return openTk212ReviewTask(tx, { tenantId, caseId: row.caseId, tebligatId: row.id, kind: "TERM", description: term.text });
   }
-  await closeTk212ReviewTask(tx, tenantId, row.id);
+  const card = row.caseDebtorId && writesDebtorCard(row)
+    ? await tx.caseDebtor.findFirst({ where: { id: row.caseDebtorId, case: { tenantId } }, select: { serviceStatus: true, deliveredAt: true } })
+    : null;
+  if (card && !card.deliveredAt && DELIVERY_STATUSES.includes(card.serviceStatus ?? "")) {
+    const description = `${NOT_CALCULATED} Evrakta tebliğ günü belli, borçlu kartında yazılı değil. Evrakta "Tebliğ tarihini düzelt" düğmesine basıp gerekçeyle kaydedin; kart da güncellenir.`;
+    await openTk212ReviewTask(tx, { tenantId, caseId: row.caseId, tebligatId: row.id, kind: "TERM", description });
+  } else await closeTk212ReviewTask(tx, tenantId, row.id);
   const objectionDays = term.status === "OK" ? (await services.periods?.termFor(tenantId, row.caseId, new Date(term.serviceDay!)))?.objectionDays : null;
   const latest = await tx.serviceOccurrence.findFirst({ where: { tenantId, sourceTebligatId: row.id }, orderBy: { recordedAt: "desc" } });
   if (!objectionDays || latest?.status !== "ACTIVE" || !(latest.serviceRegimeCode || latest.sourceCode === TK_32_DECLARED) || !latest.addressTypeAtOccurrence) return;

@@ -1,4 +1,5 @@
 import { serviceTermsOf } from "../debtor/service-term";
+import { isThirdPartyNotice } from "../debtor/tebligat-debtor-link";
 import { Injectable, Logger, Optional, Inject, forwardRef, NotFoundException, BadRequestException, ConflictException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { lockCaseOrderForChange, writeCaseInOrder } from "@/common/case-task-order";
@@ -728,7 +729,8 @@ export class WorkflowEngine {
       where: { tenantId, caseId },
       orderBy: { createdAt: "desc" },
     });
-    if (!tebligat) {
+    // 89 ihbarnamesinin üçüncü kişiye tebliği borçlunun süresini başlatmaz (R06g T6).
+    if (!tebligat || isThirdPartyNotice(tebligat.tebligatType)) {
       return null;
     }
 

@@ -304,8 +304,9 @@ export class LegalDeadlineService {
       };
     }
 
-    // KEP: TK 7/a elektronik tebligat adresini düzenler, KEP iletisini anmaz; beş günlük kuralın KEP'e uygulanacağı resmî metinden
-    // doğrulanamadı. Kesin gün üretilmez, görevli avukat inceler (R06g T9).
+    // KEP: beş günlük kural (TK 7/a; Elektronik Tebligat Yönetmeliği m.9/6, RG 06.12.2018/30617) elektronik tebligat adresine ulaşmaya bağlıdır;
+    // o adres PTT'nin oluşturup UETS'ye kaydettiği adrestir (m.3/1-d). KEP iletisi iki metinde de anılmaz. Kesin gün üretilmez, görevli avukat
+    // inceler (R06g T9).
     if (tebligat.channel === TebligatChannel.KEP) return null;
 
     // UETS (TK m.7/a) → ELECTRONIC.

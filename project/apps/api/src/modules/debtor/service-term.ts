@@ -35,7 +35,7 @@ export interface ServiceTerm {
 type Periods = Pick<LegalPeriodCalculationService, "termFor"> | undefined;
 export type Notice = Pick<
   Tebligat,
-  "id" | "caseId" | "caseDebtorId" | "tebligatType" | "channel" | "status" | "tk21Type" | "addressId" | "addressText" | "deliveredAt" | "ilanDate" | "tebligSayilmaDate" | "metadata" | "createdAt" | "sentAt" | "muhtarlikDate"
+  "id" | "caseId" | "caseDebtorId" | "tebligatType" | "channel" | "status" | "tk21Type" | "addressId" | "addressText" | "deliveredAt" | "ilanDate" | "tebligSayilmaDate" | "metadata" | "createdAt" | "sentAt" | "muhtarlikDate" | "pttResultDate"
 >;
 
 const iso = (day: Date) => day.toISOString().slice(0, 10);
@@ -72,19 +72,21 @@ const CLOSED_WITHOUT_DAY = "Muhatap kararı kaydedildi, ancak evrakta tebliğ g�
 
 /**
  * Evrakta yazılı günler gerçekleşme sırasına uymuyorsa hangisinin yanlış olduğu seçilmez; iki gün birlikte söylenir. Sıra: gönderim, sonra
- * muhtara bırakma, sonra kapıya yapıştırma (TK 21); öteki yollarda gönderim, sonra teslim / ulaşma / ilan / beyan. Yazılmamış gün aranmaz.
+ * muhtara bırakma, sonra kapıya yapıştırma, en son posta sonucu (TK 21 ve TK 20); öteki yollarda gönderim, sonra teslim / ulaşma / ilan / beyan.
+ * Yazılmamış gün aranmaz.
  */
 function dayOrderProblem(row: Notice): string | null {
   const { irregular, tk20 } = noticeRecordOf(row.metadata);
   const muhtar: DayInOrder = ["muhtara bırakılma günü", row.muhtarlikDate];
+  const outcome: DayInOrder = ["posta sonucu günü", row.pttResultDate];
   const own: DayInOrder[] = irregular
     ? [["beyan edilen öğrenme günü", irregular.declaredDay ? new Date(irregular.declaredDay) : null]]
     : row.tk21Type === "TK_20"
       ? tk20?.mode === "NOTICE_POSTED"
-        ? [muhtar, ["kapıya yapıştırma günü", new Date(tk20.day)]]
-        : [["evrakın verildiği gün", tk20 ? new Date(tk20.day) : null]]
+        ? [muhtar, ["kapıya yapıştırma günü", new Date(tk20.day)], outcome]
+        : [["evrakın verildiği gün", tk20 ? new Date(tk20.day) : null], outcome]
       : row.tk21Type
-        ? [muhtar, ["kapıya yapıştırma günü", row.ilanDate]]
+        ? [muhtar, ["kapıya yapıştırma günü", row.ilanDate], outcome]
         : row.channel === "ILANEN"
           ? [["son ilan günü", row.ilanDate]]
           : [[row.channel === "UETS" || row.channel === "KEP" ? "elektronik adrese ulaştığı gün" : "teslim günü", row.deliveredAt]];
