@@ -234,17 +234,19 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
     expect(await db.uyapRequestLog.count({ where: { caseId: w.caseId } })).toBe(0);
   });
 
+  // Owner kararı 27.12.2026, soru 61 (A): borçludan tahsilatın adedi de aynı izne bağlıdır.
   it('dosya silme reddi: mali kaydın türü ve adedi yalnız bütün masrafları görene yazılır', async () => {
     const remove = (actor: string) => send('delete', actor, `/cases/${w.caseId}`);
     const open = await remove(actors.adminNone);
     expect([open.status, open.body.code]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY']);
     expect(open.body.message).toContain('1 masraf talebi (ExpenseRequest)');
+    expect(open.body.message).toContain('1 tahsilat (Collection), ');
     expenseFlag.on();
     expect((await remove(actors.adminGranted)).body).toEqual(open.body);
     const hidden = await remove(actors.adminNone);
     expect([hidden.status, hidden.body.code]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY']);
     expect(hidden.body.message).toBe(
-      open.body.message.replace('1 masraf talebi (ExpenseRequest)', 'müvekkil mali kaydı (görme yetkiniz olmadığı için bulunup bulunmadığı, türü ve adedi gösterilmiyor)'),
+      open.body.message.replace('1 tahsilat (Collection), ', '').replace('1 masraf talebi (ExpenseRequest)', 'müvekkil mali kaydı (görme yetkiniz olmadığı için bulunup bulunmadığı, türü ve adedi gösterilmiyor)'),
     );
     expect(await db.case.count({ where: { id: w.caseId } })).toBe(1);
   });

@@ -27,6 +27,7 @@ type Entry = readonly [route: string, cls: WriteClass, note: string];
 const K73 = "K7.3 izin yönetimi: personel bağı olmayan güncel ADMIN; hedef kişinin müvekkil kapsamı ayrıca aranır";
 const REVIEW_PERMISSION = "büro düzeyi inceleme izni yönetimi (ADMIN); kişiye izin verir, dosyaya / müvekkile yazmaz";
 const DRAFT = "gövdedeki taslaktan belge üretir; veritabanını okumaz, yazmaz";
+const DRAFT_IDENTITY = "taslaktan belge üretir, yazmaz; tam numara yalnız seçilen dosyanın görevlisine (soru 33-A, draft-client-identity.service.ts)";
 const ADDRESS = "client/client-address.service.ts";
 const APPROVAL = "client-approval/client-approval.service.ts";
 const BANK = "client/client-bank-account.service.ts";
@@ -163,16 +164,16 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["POST /template-engine/cases/:caseId/uyap-farki/karar", "KAPILI", ""],
   ],
   "template-engine/template-engine.controller.ts": [
-    ["POST /template-engine/takip-talebi", "DOSYA_DISI", DRAFT],
+    ["POST /template-engine/takip-talebi", "BASKA_KAPI", DRAFT_IDENTITY],
     ["POST /template-engine/takip-talebi/preview", "DOSYA_DISI", DRAFT],
     ["POST /template-engine/takip-talebi/download", "DOSYA_DISI", DRAFT],
     ["POST /template-engine/odeme-emri", "DOSYA_DISI", DRAFT],
     ["POST /template-engine/icra-emri", "DOSYA_DISI", DRAFT],
     ["POST /template-engine/haciz-tutanagi", "DOSYA_DISI", DRAFT],
-    ["POST /template-engine/takip-talebi/pdf", "DOSYA_DISI", DRAFT],
-    ["POST /template-engine/takip-talebi/word", "DOSYA_DISI", DRAFT],
-    ["POST /template-engine/takip-talebi/udf", "DOSYA_DISI", DRAFT],
-    ["POST /template-engine/takip-talebi/xml", "DOSYA_DISI", DRAFT],
+    ["POST /template-engine/takip-talebi/pdf", "BASKA_KAPI", DRAFT_IDENTITY],
+    ["POST /template-engine/takip-talebi/word", "BASKA_KAPI", DRAFT_IDENTITY],
+    ["POST /template-engine/takip-talebi/udf", "BASKA_KAPI", DRAFT_IDENTITY],
+    ["POST /template-engine/takip-talebi/xml", "BASKA_KAPI", DRAFT_IDENTITY],
     ["POST /template-engine/cases/:caseId/documents/:format", "KAPILI", ""],
   ],
 };

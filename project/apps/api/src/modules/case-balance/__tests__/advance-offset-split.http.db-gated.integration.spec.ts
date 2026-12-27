@@ -189,7 +189,9 @@ describeAdvanceDb('soru 12 (A) — avans mahsubunun ayrılması', () => {
       await t.addB();
       for (const id of [t.a, t.b]) await grant(t.w.adminId, id);
       await t.credit(t.a, 400);
+      await t.appointFinanceApprovers();
       await t.postOffsetForB(777.43);
+      await t.dropSecondFinanceApprover();
       const ledgerId = (await t.db.balanceLedger.findFirstOrThrow({ where: { tenantId: t.w.tenantId, source: { startsWith: 'disposition_line:' } } })).id;
       const partial = await t.secondPartner();
       await grant(partial, t.a);
@@ -201,7 +203,7 @@ describeAdvanceDb('soru 12 (A) — avans mahsubunun ayrılması', () => {
       }
       expect(await splits()).toEqual([]);
       await grant(partial, t.b);
-      expect((await t.approve(id, partial)).status).toBe(201);
+      await t.approveOnceAppointed(id, partial);
     });
   });
 });

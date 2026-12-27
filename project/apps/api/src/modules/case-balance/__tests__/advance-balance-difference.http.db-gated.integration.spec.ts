@@ -217,7 +217,7 @@ describeAdvanceDb('soru 64 (A) — açıklanamayan bakiye farkının düzeltmesi
       for (const res of refused) expect(JSON.stringify(res.body)).not.toMatch(/777|balance_difference/);
       expect(await adjustments()).toHaveLength(0);
       await grant(partial, t.b);
-      expect((await t.approve(id, partial)).status).toBe(201);
+      await t.approveOnceAppointed(id, partial);
       expect(await adjustments()).toHaveLength(1);
     });
   });

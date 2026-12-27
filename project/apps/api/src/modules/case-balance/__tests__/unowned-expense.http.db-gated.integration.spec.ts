@@ -134,7 +134,7 @@ describeAdvanceDb('soru 14 (A) — sahibi bekleyen gider', () => {
       expect(refused.status).toBeGreaterThanOrEqual(403);
       expect(await table()).toEqual([]);
       await grant(partial, t.b);
-      expect((await t.approve(id, partial)).status).toBe(201);
+      await t.approveOnceAppointed(id, partial);
       expect((await t.http.get(partial, path())).body.rows).toHaveLength(1);
       await t.db.permissionGrant.deleteMany({ where: { subjectUserId: partial, permissionKey: `office.client_finance.view:${t.b}` } });
       const recorded = await t.http.get(partial, path());

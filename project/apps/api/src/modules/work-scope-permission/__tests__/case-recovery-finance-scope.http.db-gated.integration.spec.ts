@@ -254,6 +254,10 @@ dbDescribe('Soru 61 — borçludan tahsilat müvekkil mali iznine bağlıdır (g
     }
     await w.allow(w.partner, w.b);
     expect((await w.get(w.partner, '/office-approvals/inbox')).text).toContain(approval.id);
+    // Soru 51 (B): görme izni onay hakkı vermez; ikinci mali yetkili belirlenince karar verilir.
+    const closed = await w.post(w.partner, `/office-approvals/${approval.id}/approve`, {});
+    expect([closed.status, closed.body.code]).toEqual([409, 'SECOND_FINANCE_APPROVER_MISSING']);
+    await w.appoint(w.second, w.partner);
     expect((await w.post(w.partner, `/office-approvals/${approval.id}/approve`, {})).status).toBe(201);
     expect((await db.collection.findUniqueOrThrow({ where: { id: collection } })).status).toBe('CANCELLED');
     await both();

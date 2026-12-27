@@ -201,6 +201,25 @@ export class AdvanceLimitWorld {
     await this.db.permissionGrant.create({ data: { tenantId: this.w.tenantId, subjectUserId: userId, permissionKey, effect: 'ALLOW', scope: 'GLOBAL' } });
   }
 
+  /** Soru 51 (B): yetkili hesap mali yetki sahibi, `secondPartner` ikinci mali yetkili olur. Hak adları kısıtlı profil bayrağını erken okutmamak için yazılıdır. */
+  async appointFinanceApprovers(): Promise<void> {
+    const { tenantId, adminId } = this.w;
+    if (!(await this.db.permissionGrant.count({ where: { tenantId, permissionKey: 'office.client_finance.manage' } }))) await this.grantView(adminId, 'office.client_finance.manage');
+    await this.grantView(await this.secondPartner(), 'office.finance.second_approver');
+  }
+
+  async dropSecondFinanceApprover(): Promise<void> {
+    await this.db.permissionGrant.deleteMany({ where: { tenantId: this.w.tenantId, permissionKey: 'office.finance.second_approver' } });
+  }
+
+  /** İkinci mali yetkili yokken onay kapalıdır; belirlenince aynı onay geçer. */
+  async approveOnceAppointed(approvalId: string, actor: string): Promise<void> {
+    const closed = await this.approve(approvalId, actor);
+    expect([closed.status, closed.body.code]).toEqual([409, 'SECOND_FINANCE_APPROVER_MISSING']);
+    await this.appointFinanceApprovers();
+    expect((await this.approve(approvalId, actor)).status).toBe(201);
+  }
+
   async fileBalance(): Promise<number> {
     return Number((await this.db.caseBalance.findUniqueOrThrow({ where: { caseId: this.w.caseId } })).balance);
   }

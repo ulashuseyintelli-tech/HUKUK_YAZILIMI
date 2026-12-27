@@ -243,7 +243,10 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["POST /cases/:caseId/balance/debit", "KAPILI", ""],
     ["POST /cases/:caseId/balance/expense-actual", "KAPILI", ""],
     ["POST /cases/:caseId/balance/ledger/:ledgerId/owner", "KAPILI", ""],
+    ["POST /cases/:caseId/balance/ledger/:ledgerId/offset-split", "KAPILI", ""],
+    ["POST /cases/:caseId/balance/difference", "KAPILI", ""],
   ],
+  "case-balance/unowned-expense.controller.ts": [["POST /cases/:caseId/unowned-expenses", "KAPILI", ""]],
   "cost-package/cost-package.controller.ts": [
     ["POST /cost-packages/compute", "KAPILI", ""],
     ["POST /cost-packages", "DOSYA_DISI", "büroya özel masraf paketi tanımı; dosya kimliği almaz, dosyaya yazmaz"],

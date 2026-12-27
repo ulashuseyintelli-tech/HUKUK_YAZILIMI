@@ -139,12 +139,14 @@ dbDescribe('Kısıtlı kurulum — sahibi okunamayan avans', () => {
   });
 
   it('yalnız A izni olan kişi hiçbir okuma ucunda B hareketinin tutarını, metnini ya da kimliğini görmez', async () => {
-    const seed = [w.kb, w.kab, w.b];
-    [w.kb, w.kab, w.b] = [detached, detached, a];
+    const seed = [w.kb, w.kab, w.b, w.ka, w.kaa];
+    // Tarife kalemleri (harç, asgari ücret) alacaksız dosyada da kuruşludur. Karşılaştırma dosyası B'nin hiçbir hareketi olmayan `empty`:
+    // izinsiz müvekkilin dosyasında bu uçlar kapalıdır (soru 61, A), oradan karşılaştırma alınamaz.
+    [w.kb, w.kab, w.b, w.ka, w.kaa] = [detached, detached, a, empty, empty];
     try {
       const found = await w.sweep(w.partner);
       expect([...found.leaks].map(([route, what]) => `${route} → ${[...what].join(', ')}`)).toEqual([]);
       expect(found.requests).toBeGreaterThan(300);
-    } finally { [w.kb, w.kab, w.b] = seed; }
+    } finally { [w.kb, w.kab, w.b, w.ka, w.kaa] = seed; }
   });
 });
