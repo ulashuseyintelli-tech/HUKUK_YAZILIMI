@@ -32,7 +32,7 @@ const person = { ...names, type: 'PERSON', tckn: TCKN, vkn: null, identityNo: TC
 
 function prismaFor(client: Record<string, unknown>) {
   const row = {
-    id: 'case-1', tenantId: 't1', proceedingType: 'GENERAL_EXECUTION', fileNumber: '2026/1', uyapBirimKodu: 'SENTETIK-001', principalAmount: 0, interestRate: 0,
+    id: 'case-1', tenantId: 't1', type: 'GENERAL_EXECUTION', subType: null, proceedingType: 'GENERAL_EXECUTION', fileNumber: '2026/1', uyapBirimKodu: 'SENTETIK-001', principalAmount: 0, interestRate: 0,
     createdAt: new Date('2026-01-01'), startDate: new Date('2026-01-01'), client, caseClients: [{ client }],
     debtors: [{ debtor: { id: 'd1', type: 'COMPANY', name: 'Sentetik Borçlu', companyName: 'Sentetik Borçlu', identityNo: null, addresses: null, debtorAddresses: [] } }],
     lawyers: [], formType: null, executionOffice: null, collections: [], claims: [],
@@ -43,7 +43,7 @@ function prismaFor(client: Record<string, unknown>) {
   const none = { findFirst: jest.fn(async () => null) };
   const prisma = {
     case: { findFirst: jest.fn(async () => row) }, claimItem: { findMany: jest.fn(async () => []) },
-    caseInstrument: none, caseLease: none, caseJudgment: { ...none, findMany: async () => [] }, caseCollateral: none,
+    caseInstrument: { ...none, findMany: async () => [] }, caseLease: none, caseJudgment: { ...none, findMany: async () => [] }, caseCollateral: none,
     user: { findFirst: jest.fn(async () => ({ id: ACTOR, role: 'USER', isActive: true })) },
     client: { findFirst: jest.fn(async () => ({ id: 'client-1' })) }, auditLog: { create: jest.fn(async () => ({})) },
     $transaction: jest.fn(async (work: any) => work(prisma)),
@@ -65,8 +65,8 @@ const noInterest = {
   settleTakipUyap: async () => ({ farklar: [], engel: null }),
 } as any;
 const exportWarnings = async (client: any) =>
-  (await new UyapExportService(prismaFor(client), {} as any, {} as any, {} as any, undefined, noInterest, noInterest).validateCaseForExport('case-1', 't1')).warnings.filter(w => w.startsWith('Müvekkil'));
-const legacyXml = (client: any) => new UyapXmlService(prismaFor(client), undefined, noInterest, noInterest).generateFromCase('case-1', 't1', { actorUserId: ACTOR });
+  (await new UyapExportService(prismaFor(client), undefined, noInterest, noInterest).validateCaseForExport('case-1', 't1')).warnings.filter(w => w.startsWith('Müvekkil'));
+const legacyXml = (client: any) => new UyapXmlService(prismaFor(client), undefined, noInterest, noInterest).buildInternalCheckXml('case-1', 't1', { actorUserId: ACTOR }).then(({ xml }) => xml); // uç dosya vermez; iç doğrulama verisi
 const gateAccepts = async (client: any) => {
   const gate = new ValidationGateService(prismaFor(client)) as any;
   const field = { path: 'case.clients[0].identity', rule: 'identity_valid', severity: 'ERROR', message: '' };

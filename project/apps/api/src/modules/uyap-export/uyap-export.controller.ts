@@ -124,6 +124,9 @@ export class UyapExportController {
       true,
     );
 
+    // Hangi dosya olduğunu JSON uç (POST /uyap-export/batch) `warnings` ile söyler
+    if (result.warnings?.some((warning) => warning.endsWith(ILAMSIZ_WITH_ILAM_RECORD_MESSAGE))) res.setHeader(PATH_WARNING_HEADER, ILAMSIZ_WITH_ILAM_RECORD);
+
     // K-3 (owner 22.11.2026): indirme yolunda seçilen dosyalardan biri bile doğrulamadan geçmezse HİÇBİR dosya
     // indirilmez; eski davranış hatalı dosyayı sessizce atlayıp kalanları indiriyordu (hata kullanıcıya ulaşmıyordu).
     if (!result.success || !result.xml || (result.errors?.length ?? 0) > 0) {
@@ -135,9 +138,6 @@ export class UyapExportController {
         message: `UYAP dosyası oluşturulamadı, hiçbir dosya indirilmedi: ${(result.errors ?? []).join(' · ') || 'bilinmeyen hata'}`,
       });
     }
-
-    // Hangi dosya olduğunu JSON uç (POST /uyap-export/batch) `warnings` ile söyler
-    if (result.warnings?.some((warning) => warning.endsWith(ILAMSIZ_WITH_ILAM_RECORD_MESSAGE))) res.setHeader(PATH_WARNING_HEADER, ILAMSIZ_WITH_ILAM_RECORD);
 
     res.setHeader('Content-Type', 'application/xml');
     res.setHeader('Content-Disposition', `attachment; filename="${result.fileName}"`);

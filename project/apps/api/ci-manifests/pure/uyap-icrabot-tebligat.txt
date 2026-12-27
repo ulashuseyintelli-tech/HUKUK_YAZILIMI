@@ -253,6 +253,7 @@ src/modules/uyap/official/__tests__/official-serializer-architecture-guard.spec.
 #   kural sentetik pozitiflerle kor degil kanitli. SINIR: statik testtir, RUNTIME YETKI ACIGINI KAPATMAZ (belge / evrak / dava
 #   gonderim uclari politika motorunu cagirmiyor; bos musteri / avukatta vekalet gecerli doner — ACIK urun isi).
 src/modules/uyap/__tests__/uyap-real-transport-gate.static-guard.spec.ts
+src/modules/uyap/__tests__/uyap-resmi-yapi.spec.ts
 src/modules/uyap/official/__tests__/official-alacakkalemi-structured-emission.spec.ts
 src/modules/uyap/official/__tests__/official-alacakkalemi-structured-emission-boundary.spec.ts
 src/modules/uyap/official/__tests__/official-exchange-builder.spec.ts

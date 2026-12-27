@@ -57,16 +57,8 @@ describe('CLIENT-DOCUMENT-ADDRESS-OUTPUT-DEFECT-R01 — alacaklı adresi hukuki 
     expect(data.creditor.address).toBe(CREDITOR_ADDRESS);
   });
 
-  it('[2] ANA REGRESYON — adres UYAP XML <Adres> elementine YAZILIR (eskiden boştu)', async () => {
-    const svc = build(CREDITOR_ADDRESS);
-    const xml = await svc.generateUyapXml('case-1', 'tenant-A');
-
-    // Alacaklı bloğundaki <Adres> gerçek değeri taşımalı.
-    expect(xml).toContain(`<Adres>${CREDITOR_ADDRESS}</Adres>`);
-    // Defektin imzası: alacaklı adresi BOŞ element olarak çıkmamalı.
-    const alacakliBlock = xml.slice(xml.indexOf('<Alacakli>'), xml.indexOf('</Alacakli>'));
-    expect(alacakliBlock).toContain(CREDITOR_ADDRESS);
-    expect(alacakliBlock).not.toContain('<Adres></Adres>');
+  it("[2] UYAP XML ucu adresi dolu dosyada da dosya vermez, nedenini söyler (karar 27.12.2026); adres basılan belgeler [3]'te", async () => {
+    await expect(build(CREDITOR_ADDRESS).generateUyapXml('case-1', 'tenant-A')).rejects.toMatchObject({ status: 400, response: { code: 'UYAP_DOSYASI_VERILMIYOR' } });
   });
 
   it('[3] adres gerçek ödeme emri PDF payload\'ında YER ALIR (paylaşılan hazırlama yolu)', async () => {
@@ -75,13 +67,13 @@ describe('CLIENT-DOCUMENT-ADDRESS-OUTPUT-DEFECT-R01 — alacaklı adresi hukuki 
     expect(buf.toString('utf-8')).toContain(CREDITOR_ADDRESS);
   });
 
-  it('[4] null adres güvenli — undefined döner, XML boş element yazar, çökme YOK', async () => {
+  it('[4] null adres güvenli — undefined döner, ödeme emri "undefined" basmaz, çökme YOK', async () => {
     const svc = build(null);
     const data = await svc.prepareDocumentData('case-1', 'tenant-A');
     expect(data.creditor.address).toBeUndefined();
 
-    const xml = await svc.generateUyapXml('case-1', 'tenant-A');
-    expect(xml).toContain('<Adres></Adres>'); // sözleşme: yok → boş
+    const emir = (await svc.generatePaymentOrder('case-1', 'tenant-A')).toString('utf-8');
+    expect(emir).not.toContain('undefined'); // sözleşme: yok → boş
   });
 
   it('[5] yalnız boşluktan oluşan adres mevcut sözleşmeye göre YOK sayılır (undefined)', async () => {
@@ -105,9 +97,9 @@ describe('CLIENT-DOCUMENT-ADDRESS-OUTPUT-DEFECT-R01 — alacaklı adresi hukuki 
     // Onarılmış ifade aynı girdide gerçek değeri üretir.
     expect(CREDITOR_ADDRESS.trim() || undefined).toBe(CREDITOR_ADDRESS);
 
-    // Ve uçtan uca: onarılmış servis XML'e adresi yazar; eski ifade yazamazdı.
-    const xml = await build(CREDITOR_ADDRESS).generateUyapXml('case-1', 'tenant-A');
-    expect(xml).toContain(CREDITOR_ADDRESS);
+    // Ve uçtan uca: onarılmış servis ödeme emrine adresi yazar; eski ifade yazamazdı.
+    const emir = (await build(CREDITOR_ADDRESS).generatePaymentOrder('case-1', 'tenant-A')).toString('utf-8');
+    expect(emir).toContain(CREDITOR_ADDRESS);
     expect(legacyExpression(CREDITOR_ADDRESS)).toBeUndefined();
   });
 

@@ -3,7 +3,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { interestCodeUnverifiedMessage } from '../template-engine/interest-code-gate';
 import { interestDay, interestRateOf, type UyapInterestLine } from '../template-engine/takip-talebi-interest-parity';
 import { isPrincipalClaimType } from '../template-engine/template-case-classification';
-import { exportedClaims, type ExportedClaimRow } from './uyap-export-claim-rows';
+import { exportedClaims, WRITABLE_INTEREST_TYPES, type ExportedClaimRow } from './uyap-export-claim-rows';
 import { UYAP_FAIZ_KODLARI, type UyapFaizKodu } from '../../config/uyap-resmi-kod-listesi';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { protectCaseDocumentClients } from '../client/client-document-identity';
@@ -111,6 +111,12 @@ function mapTakipTuru(type: CaseType, subType: string | null): UyapTakipTuru {
   return 'GENEL_HACIZ';
 }
 
+export const instrumentDataUnavailableError = () =>
+  new BadRequestException({
+    code: 'LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE',
+    message: 'Bu ekran çek, senet ya da poliçe bilgisini UYAP dosyasına yazamıyor; kambiyo dosyasında bu yoldan UYAP dosyası oluşturulmaz.',
+  });
+
 /** Kambiyo senedi verisi gerektiren dosya: bu dışa aktarım o veriyi yazamadığından dosyada üretilmez. */
 export function exportNeedsInstrumentData(caseData: {
   type: CaseType; subType: string | null; caseInstruments: readonly unknown[]; claimItems: ReadonlyArray<Pick<ClaimItem, 'instrumentId' | 'sourceDocumentType'>>;
@@ -177,11 +183,7 @@ export class UyapCaseMapperService {
 
     const takipTuru = mapTakipTuru(caseData.type, caseData.subType);
     if (exportNeedsInstrumentData(caseData)) {
-      throw new BadRequestException({
-        code: 'LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE',
-        message:
-          'Legacy UYAP export yolu kambiyo enstrüman verisini güvenli biçimde üretemiyor',
-      });
+      throw instrumentDataUnavailableError();
     }
 
     // Alacak kalemleri — onaylı değer bağlı kanonik kalemden okunur (owner 19.11.2026): kalem ekranından onaylanan
@@ -518,11 +520,11 @@ export class UyapCaseMapperService {
     // Kodu bilinmeyen tür (ör. sabit oranlı ticari) "Diğer" yazılmaz (S19-d)
     if (!UYAP_MAPPED_INTEREST_TYPES.has(interestType)) throw new BadRequestException(interestCodeUnverifiedMessage([interestType === 'SABIT' ? 'sabit oranlı faiz' : 'bu türde faiz']));
     // Yalnız adı açık olan iki türün kodu vardır; mevduat, kredi kartı, reeskont ve özel oran için kod yazılmaz (karar 27.12.2026)
+    if (!WRITABLE_INTEREST_TYPES.has(interestType)) throw new BadRequestException(interestCodeUnverifiedMessage(['bu türde faiz']));
     const codeMap: Record<string, UyapFaizKodu> = {
       YASAL: 'FAIZT00002',
       AVANS: 'FAIZT00007',
     };
-    if (!codeMap[interestType]) throw new BadRequestException(interestCodeUnverifiedMessage(['bu türde faiz']));
     return codeMap[interestType];
   }
 

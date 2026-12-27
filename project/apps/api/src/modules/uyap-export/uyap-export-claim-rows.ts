@@ -200,6 +200,21 @@ export function missingInterestWarnings(rows: readonly ExportedClaimRow[]): stri
   return warnings;
 }
 
+/** Resmî listede karşılığı adıyla açık olan faiz türleri (karar 27.12.2026); kodları UyapCaseMapperService.mapInterestTypeToCode'da. */
+export const WRITABLE_INTEREST_TYPES: ReadonlySet<string> = new Set(['YASAL', 'AVANS']);
+
+/** Bilgisi tam olduğu halde türünün UYAP karşılığı doğrulanmamış faizler; kalem adıyla. */
+/// <remarks>
+/// Çağrıldığı yerler: UyapExportService.validateCaseForExport() (dosyanın başka engeli yokken)
+/// </remarks>
+export function unwritableInterestErrors(rows: readonly ExportedClaimRow[]): string[] {
+  return rows.filter(claimsInterestOn(rows)).flatMap((row) => {
+    if (row.noInterest || !row.interestType || WRITABLE_INTEREST_TYPES.has(row.interestType)) return [];
+    const tur = INTEREST_TYPE_NAMES[interestCodeOf(row) as keyof typeof INTEREST_TYPE_NAMES] ?? 'seçilen faiz türü';
+    return [`Alacak kalemi "${row.description || getClaimItemTypeLabel(row.type)}": ${tur} kayıtlı, ancak bu faiz türünün UYAP dosyasına nasıl yazılacağı doğrulanmadı.`];
+  });
+}
+
 /**
  * Takip talebinin üzerine faiz istediği ama faizi UYAP dosyasına yazılamayan satırlar: faiz isteği uyarıyla düşürülmez,
  * nedeniyle durur (owner talimatı 27.12.2026).

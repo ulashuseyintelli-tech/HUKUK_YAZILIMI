@@ -33,7 +33,7 @@ function serviceWith(caseRow: any) {
   return { service };
 }
 const caseRow = (clients: any[], debtors: any[]) => ({
-  id: 'case-1', fileNumber: '2026/1', proceedingType: 'GENERAL_EXECUTION', caseDate: new Date('2026-07-01'), uyapBirimKodu: 'SENTETIK-001',
+  id: 'case-1', fileNumber: '2026/1', type: 'GENERAL_EXECUTION', subType: null, proceedingType: 'GENERAL_EXECUTION', caseDate: new Date('2026-07-01'), uyapBirimKodu: 'SENTETIK-001',
   caseClients: clients.map((c) => ({ client: c })),
   debtors: debtors.map((d) => ({ debtor: d })),
   dues: [{ id: 'due-1', type: 'PRINCIPAL', amount: 100, currency: 'TRY', interestType: 'YASAL', interestRate: 24, interestStartDate: new Date('2026-01-01') }],

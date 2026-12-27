@@ -2,8 +2,8 @@ import { Injectable, BadRequestException, HttpException, NotFoundException, Opti
 import { PrismaService } from '@/prisma/prisma.service';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
-import { DEFAULT_INTEREST_BLOCK_MESSAGE, exportInterestLines, UYAP_MAPPED_INTEREST_TYPES } from './uyap-case-mapper.service';
-import { exportedClaims, missingInterestErrors, missingInterestWarnings, type ExportedClaimRow } from './uyap-export-claim-rows';
+import { DEFAULT_INTEREST_BLOCK_MESSAGE, exportInterestLines, exportNeedsInstrumentData, instrumentDataUnavailableError, UYAP_MAPPED_INTEREST_TYPES } from './uyap-case-mapper.service';
+import { exportedClaims, missingInterestErrors, missingInterestWarnings, unwritableInterestErrors, type ExportedClaimRow } from './uyap-export-claim-rows';
 import { ExportResultDto, ExportStop } from './dto/uyap-export.dto';
 import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
 import { findCaseOutputBlock, findIlamRecordWarning } from '../template-engine/case-output-boundary';
@@ -149,6 +149,7 @@ export class UyapExportService {
         },
         dues: true,
         claimItems: true,
+        caseInstruments: { select: { id: true } },
       },
     });
 
@@ -244,11 +245,13 @@ export class UyapExportService {
     // Satırın faizi ya da para birimi yazılamıyorsa bu, uyarıyla geçilmez (karşılaştırmadan SONRA: farkın kaydını engellemez)
     if (rows) {
       errors.push(...missingInterestErrors(rows));
+      if (errors.length === 0) errors.push(...unwritableInterestErrors(rows));
       for (const currency of new Set(rows.map((row) => row.currency))) {
         const para = uyapParaKodu(currency);
         if (!para.ok) errors.push(`${para.neden}. Başka para birimi yazılmaz.`);
       }
     }
+    if (exportNeedsInstrumentData({ ...caseData, caseInstruments: caseData.caseInstruments ?? [], claimItems: caseData.claimItems ?? [] })) stopWith(instrumentDataUnavailableError());
     // Özel engel varsa yanıtın kodu onundur; yalnız genel kapı kaldıysa kapınındır
     if (errors.length === 0) stop = { code: UYAP_FILE_NOT_AVAILABLE_CODE };
     errors.push(UYAP_FILE_NOT_AVAILABLE_MESSAGE);

@@ -82,8 +82,7 @@ describe("PR-RE2 UYAP export passive policy", () => {
       status: 400,
       response: {
         code: "LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE",
-        message:
-          "Legacy UYAP export yolu kambiyo enstrüman verisini güvenli biçimde üretemiyor",
+        message: expect.stringContaining("çek, senet ya da poliçe bilgisini UYAP dosyasına yazamıyor"),
       },
     });
   });
@@ -104,8 +103,7 @@ describe("PR-RE2 UYAP export passive policy", () => {
       status: 400,
       response: {
         code: "LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE",
-        message:
-          "Legacy UYAP export yolu kambiyo enstrüman verisini güvenli biçimde üretemiyor",
+        message: expect.stringContaining("çek, senet ya da poliçe bilgisini UYAP dosyasına yazamıyor"),
       },
     });
   });
@@ -126,8 +124,7 @@ describe("PR-RE2 UYAP export passive policy", () => {
       status: 400,
       response: {
         code: "LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE",
-        message:
-          "Legacy UYAP export yolu kambiyo enstrüman verisini güvenli biçimde üretemiyor",
+        message: expect.stringContaining("çek, senet ya da poliçe bilgisini UYAP dosyasına yazamıyor"),
       },
     });
   });
