@@ -5,10 +5,9 @@ import { PrismaModule } from '../../prisma/prisma.module';
 import { InterestEngineService } from './interest-engine.service';
 import { RateScheduleService } from './rate-schedule.service';
 // payment-allocation.service: @deprecated/ölü → DI provider'ından ÇIKARILDI (de-fang). Import yok.
-import { PolicyGateService } from './policy-gate.service';
 import { InterestAuditLogService } from './audit-log.service';
 import { RateSyncService } from './rate-sync.service';
-import { CekTazminatService } from './cek-tazminat.service';
+// cek-tazminat.service: çağıranı yok → DI'dan çıkarıldı; dosya yalnız characterization testi için durur.
 import { InterestEngineController } from './interest-engine.controller';
 
 // New services from refactored architecture
@@ -77,10 +76,8 @@ const AuditServiceProvider = {
     RateScheduleService, // @deprecated - use RateProviderService
     // PaymentAllocationService KALDIRILDI (de-fang): ölü + ESKİ faiz-önce sıra (P-0 ihlali);
     //   kanonik = AllocationEngineService + TBK100AllocatorService. Dosya yalnız characterization için durur.
-    PolicyGateService,
     InterestAuditLogService,
     RateSyncService,
-    CekTazminatService,
     
     // New architecture services
     RateProviderService,
@@ -116,7 +113,6 @@ const AuditServiceProvider = {
   exports: [
     InterestEngineService,
     RateScheduleService, // @deprecated
-    CekTazminatService,
 
     // New exports
     RateProviderService,

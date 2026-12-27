@@ -372,17 +372,3 @@ export function resolveInitialPolicy(
     isDefaultProfile: true,
   };
 }
-
-/**
- * Başlangıç olayı etiketlerini döndürür
- */
-export const START_DATE_EVENT_LABELS: Record<StartDateEvent, string> = {
-  [StartDateEvent.DRAW_DATE]: 'Keşide Tarihi',
-  [StartDateEvent.PRESENTATION_DATE]: 'İbraz Tarihi',
-  [StartDateEvent.DUE_DATE]: 'Vade Tarihi',
-  [StartDateEvent.NOTICE_DATE]: 'İhtar Tarihi',
-  [StartDateEvent.DEFAULT_DATE]: 'Temerrüt Tarihi',
-  [StartDateEvent.FOLLOWUP_DATE]: 'Takip Tarihi',
-  [StartDateEvent.JUDGMENT_DATE]: 'İlam Tarihi',
-  [StartDateEvent.DELIVERY_DATE]: 'Teslim Tarihi',
-};
