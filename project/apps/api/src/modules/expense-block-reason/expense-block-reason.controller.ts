@@ -5,7 +5,7 @@ import { Request } from 'express';
 import { ExpenseBlockStatus, Prisma } from '@prisma/client';
 import { ExpenseBlockReasonService } from './expense-block-reason.service';
 import { PrismaService } from '../../prisma/prisma.service';
-import { EXPENSE_VIEW_ALL_KEY, assertCaseExpensesVisible, expenseCaseLinkWhere, isExpenseViewScopeEnabled } from '../expense-request/expense-view-scope';
+import { assertCaseExpensesVisible, expenseCaseLinkWhere, expenseFlagScopeWhere, isExpenseReadScoped } from '../expense-request/expense-view-scope';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 import { CaseViewScoped, CaseViewScopedByObject } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
@@ -56,8 +56,7 @@ export class ExpenseBlockReasonController {
    */
   private async requestCaseFilter(tenantId: string, userId: string): Promise<Prisma.CaseWhereInput | undefined> {
     const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, userId);
-    if (!isExpenseViewScopeEnabled()) return caseFilter;
-    if ((await this.workScope?.resolve(this.prisma as never, tenantId, userId, EXPENSE_VIEW_ALL_KEY)) === 'ALLOW') return caseFilter;
+    if (!(await expenseFlagScopeWhere(this.prisma, this.workScope as never, tenantId, userId))) return caseFilter;
     return { AND: [caseFilter ?? {}, expenseCaseLinkWhere(tenantId, userId)] };
   }
 
@@ -66,7 +65,7 @@ export class ExpenseBlockReasonController {
    * aynı 404'ü alır. Bayrak kapalı → ek sorgu yok. Çağıranlar: resolve, cancel.
    */
   private async assertReasonExpensesVisible(tenantId: string, userId: string, id: string): Promise<void> {
-    if (!isExpenseViewScopeEnabled()) return;
+    if (!isExpenseReadScoped()) return;
     const reason = await this.prisma?.expenseBlockReason.findFirst({ where: { id, tenantId }, select: { caseId: true } });
     try {
       await assertCaseExpensesVisible(this.prisma as never, this.workScope as never, tenantId, reason?.caseId, userId);

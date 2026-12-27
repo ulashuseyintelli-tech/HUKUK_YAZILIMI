@@ -59,6 +59,7 @@ export class ExpenseRequestController {
   @Get('by-case/:caseId')
   async findByCaseId(@Req() req: AuthRequest, @Param('caseId') caseId: string) {
     // S2: dosyanın talep listesi aktörün masraf kapsamıyla daralır (GET /expense-requests ile aynı kural).
+    await this.service.assertFinanceVisible(req.user.tenantId, req.user.id, { cases: { id: caseId } }); // boş liste "kayıt yok" gibi okunurdu
     return this.service.findByCaseId(req.user.tenantId, caseId, await this.service.readScopeWhere(req.user.tenantId, req.user.id), req.user.id);
   }
 
@@ -487,6 +488,7 @@ export class ExpenseRequestController {
   @Get('client/:clientId/requests')
   async getClientRequests(@Req() req: AuthRequest, @Param('clientId') clientId: string) {
     // S2: müvekkilin talepleri aktörün masraf kapsamıyla daralır
+    await this.service.assertFinanceVisible(req.user.tenantId, req.user.id, { clientIds: [clientId] }); // boş liste "kayıt yok" gibi okunurdu
     return this.viewService.getExpenseClientRequests(req.user.tenantId, clientId, await this.service.readScopeWhere(req.user.tenantId, req.user.id));
   }
 

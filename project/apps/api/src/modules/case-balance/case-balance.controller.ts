@@ -16,6 +16,7 @@ import {
 } from '@/modules/client-settlement/expense-visibility';
 import { readCaseAdvanceView, SHARED_CASE_ADVANCE_NOTICE, sharedCaseAdvanceRefusal } from '@/modules/client-settlement/shared-case-advance';
 import { PrismaService } from '@/prisma/prisma.service';
+import { ClientFinanceScoped } from '@/modules/work-scope-permission/client-finance-scope.guard';
 import { Request } from 'express';
 
 interface AuthRequest extends Request {
@@ -161,6 +162,7 @@ export class CaseBalanceController {
    * Bakiyeye kredi ekle (ödeme geldi)
    * POST /cases/:caseId/balance/credit
    */
+  @ClientFinanceScoped('case', 'caseId') // Soru 17 (B): avans yazımı da dosyanın müvekkil mali iznini ister
   @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post('credit')
   async credit(
@@ -180,6 +182,7 @@ export class CaseBalanceController {
    * Idempotency-Key başlığı İSTEĞE BAĞLIDIR: yoksa eski anahtarsız düşüm aynen sürer; varsa aynı anahtar + aynı içerik
    * tek kayıt üretir, farklı içerik 409 ADVANCE_DEBIT_KEY_CONFLICT, geçersiz biçim 400 ADVANCE_DEBIT_KEY_INVALID döner.
    */
+  @ClientFinanceScoped('case', 'caseId') // Soru 17 (B): avans yazımı da dosyanın müvekkil mali iznini ister
   @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post('debit')
   async debit(
@@ -198,6 +201,7 @@ export class CaseBalanceController {
    * rol yüzeyi = ADMIN). Generic debit'ten farklı olarak typed EXPENSE_ACTUAL sınıflandırması
    * + posting idempotency + QUEUED bildirim intenti üretir.
    */
+  @ClientFinanceScoped('case', 'caseId')
   @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister; AdminGuard'dan SONRA çalışır (yönetici olmayan her dosyada aynı 403)
   @Post('expense-actual')
   @UseGuards(AdminGuard)

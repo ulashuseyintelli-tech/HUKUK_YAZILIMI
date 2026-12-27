@@ -13,7 +13,8 @@ import { OfficeService } from '@/modules/office/office.service';
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
 import { sumOpenReimbursementReservations } from '../client-settlement/reimbursement-reservation';
 import { WorkScopePermissionService } from '@/modules/work-scope-permission/work-scope-permission.service';
-import { EXPENSE_VIEW_ALL_KEY, assertCaseExpensesVisible, expenseCaseLinkWhere, expenseViewWhereFor, isExpenseViewScopeEnabled } from './expense-view-scope';
+import { assertCaseExpensesVisible, expenseCaseLinkWhere, expenseFlagScopeWhere, isExpenseReadScoped, resolveExpenseViewWhere } from './expense-view-scope';
+import { assertClientFinanceVisible, type FinanceSubject } from '../work-scope-permission/client-finance-scope';
 import { isCaseViewScopeEnabled } from '../case/case-view-scope';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
 import { ExpenseCalculatorService, CaseData, EXPENSE_SET_TEMPLATES } from './expense-calculator.service';
@@ -266,19 +267,14 @@ export class ExpenseRequestService {
 
   /**
    * F02-B dilim 2 (owner 29–30.10.2026, G3) — liste görünüm kapsamı.
-   * Bayrak (OFFICE_EXPENSE_VIEW_SCOPE_ENABLED) KAPALI → null = bugünkü davranış (büro geneli).
+   * Müvekkil bazında mali izin (soru 17) her durumda ayrıca süzer. Bayrak (OFFICE_EXPENSE_VIEW_SCOPE_ENABLED) KAPALI → yalnız o süzgeç.
    * AÇIK → `office.expenses.view_all` çözümü: ALLOW (DENY yoksa) → büro geneli; DENY / NONE → varsayılan kapsam
    * (dosya bağı ∪ oluşturan ∪ onaylayan; expenseViewScopeWhere). Aktör kimliği ya da izin servisi yoksa FAIL-CLOSED.
    *
    * @remarks Çağrıldığı yerler: findAll() → GET /expense-requests; readScopeWhere().
    */
   private async viewScopeWhere(tenantId: string, actorUserId?: string): Promise<Prisma.ExpenseRequestWhereInput | null> {
-    if (!isExpenseViewScopeEnabled()) return null;
-    if (!actorUserId || !this.workScope) {
-      throw new ForbiddenException({ code: 'EXPENSE_VIEW_SCOPE_UNRESOLVED', message: 'Masraf görünüm kapsamı çözümlenemedi' });
-    }
-    const resolution = await this.workScope.resolve(this.prisma, tenantId, actorUserId, EXPENSE_VIEW_ALL_KEY);
-    return expenseViewWhereFor(resolution, tenantId, actorUserId);
+    return resolveExpenseViewWhere(this.prisma, this.workScope as never, tenantId, actorUserId);
   }
 
   /**
@@ -368,20 +364,24 @@ export class ExpenseRequestService {
    * var olmayan dosyayla AYNI 404'ü alır. Bayraklar kapalıyken ek sorgu yoktur.
    * Çağıran: ExpenseWriteScopeGuard.
    */
-  async assertCaseInWriteScope(tenantId: string, caseId: unknown, actorUserId: string): Promise<void> {
+  async assertCaseInWriteScope(tenantId: string, caseId: unknown, actorUserId: string, clientId?: unknown): Promise<void> {
     const filters: Prisma.CaseWhereInput[] = [];
-    if (await this.viewScopeWhere(tenantId, actorUserId)) {
+    if (await expenseFlagScopeWhere(this.prisma, this.workScope as never, tenantId, actorUserId)) {
       // Dosyayı AÇAN kişi ekipte olmasa da yeni talep açar: kendi talebini görür, ötekiler ve özet ona açılmaz.
       const opened: Prisma.CaseWhereInput = { tenantId, createdBy: { id: actorUserId, tenantId, isActive: true } };
       filters.push({ OR: [expenseCaseLinkWhere(tenantId, actorUserId), opened] });
     }
     const caseScope = await this.caseWriteScopeWhere(tenantId, actorUserId);
     if (caseScope) filters.push(caseScope);
-    if (!filters.length) return;
-    const target = typeof caseId === 'string' && caseId
-      ? await this.prisma.case.findFirst({ where: { id: caseId, tenantId, AND: filters }, select: { id: true } })
-      : null;
-    if (!target) throw new NotFoundException('Takip bulunamadı');
+    if (filters.length) {
+      const target = typeof caseId === 'string' && caseId
+        ? await this.prisma.case.findFirst({ where: { id: caseId, tenantId, AND: filters }, select: { id: true } })
+        : null;
+      if (!target) throw new NotFoundException('Takip bulunamadı');
+    }
+    // Soru 17: talebin müvekkili seçildiyse onun, seçilmediyse dosyanın bütün müvekkillerinin mali izni aranır (tutar yanıtta döner).
+    await assertClientFinanceVisible(this.prisma, tenantId, actorUserId, typeof clientId === 'string' && clientId
+      ? { clientIds: [clientId] } : { cases: { id: typeof caseId === 'string' ? caseId : '' } });
   }
 
   async findOne(tenantId: string, id: string) {
@@ -416,6 +416,11 @@ export class ExpenseRequestService {
     return request;
   }
 
+  /** Soru 17 (B): bir dosyanın ya da müvekkilin listesi istenirse süzülmüş liste yerine ret döner. Çağıran: ExpenseRequestController. */
+  assertFinanceVisible(tenantId: string, actorUserId: string, subject: FinanceSubject): Promise<void> {
+    return assertClientFinanceVisible(this.prisma, tenantId, actorUserId, subject);
+  }
+
   /**
    * Dosyanın masraf talepleri + her satırda SALT OKUNUR `distributionDecision` (F06 R03 PR-5): kararı verebilecek bağımsız
    * kişi sayısı, okuyanın karar verip veremeyeceği (`actorUserId`), kararı veren, karar zamanı, ret gerekçesi. Mevcut alanlar aynen kalır. Ek alan yalnız `scope` ile zaten
@@ -446,7 +451,7 @@ export class ExpenseRequestService {
       approverCountAvailable: !!this.officeApproval,
       actorUserId,
       // K-EK-01: karar ucu kapsam dışı onaycıya 404 verir → sayım da aynı süzgeci uygular (kapsam kapalıyken ek sorgu yok).
-      visibleTo: isExpenseViewScopeEnabled() || isCaseViewScopeEnabled()
+      visibleTo: isExpenseReadScoped() || isCaseViewScopeEnabled()
         ? (approverId: string, ids: readonly string[]) => this.requestIdsVisibleTo(tenantId, approverId, ids)
         : undefined,
     };
@@ -1091,6 +1096,8 @@ export class ExpenseRequestService {
           message: 'Masraf dağıtım kararı için yetki yok (PARTNER veya yetkilendirilmiş avukat gerekir).',
         });
       }
+      // Soru 17: karar izni kapıda aranır; onaycının satırı kilitliyken yinelenir (izin geri alma aynı satırı kilitler).
+      await assertClientFinanceVisible(tx, tenantId, userId, { clientIds: [existing.clientId] });
       if (existing.createdById !== SYSTEM_EXPENSE_REQUESTER && (await isSameApprovalIdentity(tx, userId, existing.createdById, tenantId))) {
         throw new BadRequestException({
           code: 'SELF_APPROVAL_FORBIDDEN',
@@ -2351,11 +2358,7 @@ export class ExpenseRequestService {
 
   private async reversalParentForActor(tx: Prisma.TransactionClient, tenantId: string, requestId: string, actorUserId: string) {
     await this.requireOfficeAdminActor(tx, tenantId, actorUserId, EXPENSE_CORRECTION_FORBIDDEN);
-    let scope: Prisma.ExpenseRequestWhereInput | null = null;
-    if (isExpenseViewScopeEnabled()) {
-      if (!this.workScope) throw new ForbiddenException({ code: 'EXPENSE_VIEW_SCOPE_UNRESOLVED' });
-      scope = expenseViewWhereFor(await this.workScope.resolve(tx, tenantId, actorUserId, EXPENSE_VIEW_ALL_KEY), tenantId, actorUserId);
-    }
+    const scope = await resolveExpenseViewWhere(tx, this.workScope as never, tenantId, actorUserId);
     const parent = await tx.expenseRequest.findFirst({ where: { id: requestId, tenantId, ...(scope ? { AND: [scope] } : {}) } });
     if (!parent) throw new NotFoundException('Masraf talebi bulunamadı');
     await assertClientObjectScope(tx, tenantId, actorUserId, parent.clientId, parent.caseId);
