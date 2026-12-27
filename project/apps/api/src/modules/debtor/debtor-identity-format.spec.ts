@@ -97,7 +97,7 @@ describe("DebtorService — Gate-4 kimlik format validasyonu", () => {
         id: "d1", tenantId: T, type: "INDIVIDUAL", firstName: "A", lastName: "B", name: "A B",
         tckn: null, vkn: null, detsisNo: null, companyName: null, institutionName: null,
         deceasedName: null, deceasedTckn: null,
-        debtorAddresses: [], estateHeirs: [], caseDebtors: [], assets: [], communications: [],
+        debtorAddresses: [], estateHeirs: [], caseDebtors: [], assets: [],
       };
     }
 

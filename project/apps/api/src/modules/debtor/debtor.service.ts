@@ -698,7 +698,6 @@ export class DebtorService {
           },
         },
         assets: true,
-        communications: { orderBy: { createdAt: "desc" }, take: 10 },
       },
     });
 
@@ -712,16 +711,14 @@ export class DebtorService {
   /**
    * DebtorController.findOne → GET /debtors/:id (F02 P3 tarama S4, owner kararı 09.11.2026).
    * FINAL R04 8-A: kartın kendisi de kapsamdadır (denetleyicideki DebtorCaseViewScoped). Yanıta gömülen DOSYA ayrıntıları (dosya borçlusu
-   * satırları ile dosya no / durum, dosyalı iletişim kayıtları) yalnız aktöre görünen dosyalardan gelir. Dosyasız iletişim kayıtları değişmez.
+   * satırları ile dosya no / durum) yalnız aktöre görünen dosyalardan gelir. İleti metni kartta yoktur; tek okuma yolu
+   * GET /debtors/:debtorId/communications'tır (owner kararı 27.12.2026, soru 35/a).
    * Bayrak kapalı → `findOne` ile aynı sorgu ve gövde (ek sorgu yok). Adresler iki hâlde de doğrulama dayanağı kodunu taşır. Yazım yolları iç `findOne`'ı kullanmayı sürdürür.
    */
   async findOneForActor(tenantId: string, id: string, actorUserId: string | undefined) {
     const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
     if (!caseFilter) return debtorCard(await this.findOne(tenantId, id));
 
-    const visibleCaseIds = (
-      await this.prisma.caseDebtor.findMany({ where: { debtorId: id, case: caseFilter }, select: { caseId: true } })
-    ).map((row) => row.caseId);
     const debtor = await this.prisma.debtor.findFirst({
       where: { id, tenantId },
       include: {
@@ -735,11 +732,6 @@ export class DebtorService {
           },
         },
         assets: true,
-        communications: {
-          where: { OR: [{ caseId: null }, { caseId: { in: visibleCaseIds } }] },
-          orderBy: { createdAt: "desc" },
-          take: 10,
-        },
       },
     });
 

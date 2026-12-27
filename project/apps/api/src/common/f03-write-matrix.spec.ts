@@ -164,7 +164,7 @@ describe('F03 kısıtlı profil — yazma izin matrisi ile rotaların karşıla�
         expect(F03_TEST_ROLE_READS[table] ?? []).toEqual(Object.keys(fields));
         expect(Object.values(fields).filter((reason) => !reason.trim())).toEqual([]);
       }
-      expect(eight.filter((table) => table in F03_TEST_ROLE_READS)).toEqual(['Asset', 'DebtorCommunication', 'EstateHeir']);
+      expect(eight.filter((table) => table in F03_TEST_ROLE_READS)).toEqual(['Asset', 'EstateHeir']);
     });
 
     it.each(['DebtorAddress', 'Tebligat', 'ClientStatement'])('%s modeline eklenen yeni sütunu bu denetim yakalar', (table) => {
