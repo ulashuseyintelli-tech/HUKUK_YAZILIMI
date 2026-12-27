@@ -6,7 +6,7 @@ import type { LegalPeriodCalculationService } from "../legal-deadline/legal-peri
 import { noticeRecordOf } from "../legal-deadline/notice-record";
 import { DELIVERY_STATUSES } from "./service-status-history";
 import { isOneHeirNotice, storedDecision } from "../tebligat/recipient-decision";
-import { tk212Closed } from "./tk212-review";
+import { separateReviewOf, tk212Closed } from "./tk212-review";
 import { debtorLinkOf, TO_DEBTOR_TYPES } from "./tebligat-debtor-link";
 
 /** Süresi hesaplanamayan tebliğde her yerde aynı ifade (owner kararı 27.12.2026, soru 27); tahmini son gün gösterilmez. */
@@ -95,9 +95,22 @@ type DayInOrder = [label: string, day: Date | null | undefined];
 type TermDb = Pick<Prisma.TransactionClient, "caseDebtor" | "debtorAddress" | "debtorAddressHistory" | "debtor">;
 
 /** Günü belli görünse de süresi hesaplanmayacak evrakın nedeni; ekran, kayıtlı süre ve görev aynı nedeni kullanır. Neden yoksa null. */
-export async function withheldTermOf(_db: TermDb, _tenantId: string, row: Notice): Promise<{ reason: string; serviceDay: Date | null } | null> {
+export async function withheldTermOf(db: TermDb, tenantId: string, row: Notice): Promise<{ reason: string; serviceDay: Date | null } | null> {
   const disorder = dayOrderProblem(row);
   if (disorder) return { reason: disorder, serviceDay: null };
+  const serviceDay = legalServiceDayOf(row);
+  // Eski kuralla yazılmış ya da sonradan bozulmuş kayıt: iki günden biri seçilmez.
+  const stored = row.tk21Type && !noticeRecordOf(row.metadata).irregular ? row.tebligSayilmaDate : null;
+  if (serviceDay && stored && iso(calendarDay(stored)) !== iso(serviceDay)) {
+    return { reason: `Evrakta iki ayrı tebliğ günü duruyor: ${showDay(serviceDay)} ve ${showDay(calendarDay(stored))}.`, serviceDay: null };
+  }
+  // Ölüm hâlinde takip geri kalır ve süreler uzayabilir (İİK m.53 ve m.56, TMK m.606); ölüm günü evrakta yoktur, son gün tahmin edilmez.
+  if (!limited && TO_DEBTOR_TYPES.includes(row.tebligatType) && (await separateReviewOf(db, tenantId, row))?.type === "ESTATE") {
+    return {
+      reason: `${serviceDay ? `Tebliğ günü ${showDay(serviceDay)}. ` : ""}Borçlu tereke: ölüm günü ve mirası ret süresi bilinmeden son gün hesaplanmaz (İİK m.53, TMK m.606). Son günü görevli avukat belirlesin.`,
+      serviceDay,
+    };
+  }
   return null;
 }
 
@@ -110,11 +123,6 @@ export async function noticeTerm(db: TermDb, periods: Periods, tenantId: string,
   const withheld = await withheldTermOf(db, tenantId, row);
   if (withheld) return review(withheld.reason, row.id, withheld.serviceDay && iso(withheld.serviceDay));
   const serviceDay = iso(legal);
-  // Eski kuralla yazılmış ya da sonradan bozulmuş kayıt: iki günden biri seçilmez.
-  const stored = row.tk21Type && row.tebligSayilmaDate ? iso(calendarDay(row.tebligSayilmaDate)) : serviceDay;
-  if (stored !== serviceDay && !noticeRecordOf(row.metadata).irregular) {
-    return review(`Evrakta iki ayrı tebliğ günü duruyor: ${show(serviceDay)} ve ${show(stored)}.`, row.id);
-  }
   if (!TO_DEBTOR_TYPES.includes(row.tebligatType)) {
     return {
       status: "DAY_ONLY", serviceDay, firstDay: null, lastDay: null, holidayNote: null, tebligatId: row.id,

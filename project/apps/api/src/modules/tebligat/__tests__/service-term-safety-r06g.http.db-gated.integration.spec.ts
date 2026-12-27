@@ -189,4 +189,30 @@ describeDb("R06g — çelişkili ya da dayanağı belirsiz evrakta kesin son gü
       expect((await t.stored()).serviceStatus).toBe("NOT_STARTED");
     });
   });
+
+  describe("tereke evrakında son gün verilmez (İİK m.53, m.56; TMK m.606)", () => {
+    const estate = async (metadata?: object) => {
+      const t = await world(true);
+      await db.debtor.update({ where: { id: t.debtorId }, data: { type: "ESTATE" } });
+      return { t, id: await t.send(metadata ? { metadata } : {}) };
+    };
+    const oneHeir = { recipientDecision: { kind: "ESTATE", heirId: "h", recipientName: "Sentetik Mirasçı", reason, electronicNotPossibleReason: null, decidedById: "u", decidedAt: "2026-09-01T00:00:00.000Z" } };
+    it.each<[string, object | undefined, string]>([["mirasçıya çıkan evrak", oneHeir, "NOT_STARTED"], ["muhatap kararı olmayan eski evrak", undefined, "DELIVERED"]])("%s: tebliğ günü görünür, son gün, kayıtlı süre yok", async (_ad, metadata, cardStatus) => {
+      const { t, id } = await estate(metadata);
+      const { status, body } = await t.result(id, { pttResult: "TESLIM_EDILDI", pttResultDate: "2026-07-10" });
+      expect([status, body.serviceTerm]).toEqual([201, expect.objectContaining({ status: "REVIEW", serviceDay: "2026-07-10", lastDay: null })]);
+      await t.consume();
+      const { serviceTerm } = await t.listed(id);
+      expect(serviceTerm.text).toContain("Tebliğ günü 10.07.2026");
+      expect(serviceTerm.text).toContain("ölüm günü ve mirası ret süresi");
+      expect(serviceTerm).toMatchObject({ status: "REVIEW", firstDay: null, lastDay: null });
+      expect([await t.deadline(id), (await t.stored()).serviceStatus]).toEqual([null, cardStatus]);
+      const card = (await t.card()).serviceTerm;
+      if (metadata) expect(card).toMatchObject({ status: "REVIEW", serviceDay: null, lastDay: null, text: expect.stringContaining("yalnız muhatap mirasçı") });
+      else expect(card).toMatchObject({ status: "REVIEW", serviceDay: "2026-07-10", lastDay: null });
+      expect((await t.tasks()).map((task) => task.status)).toEqual(["PENDING"]);
+      expect((await t.correct(id, { deliveredDate: "2026-07-13", reason })).body.serviceTerm).toMatchObject({ status: "REVIEW", serviceDay: "2026-07-13", lastDay: null });
+      expect(await t.deadline(id)).toBeNull();
+    });
+  });
 });
