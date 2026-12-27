@@ -1944,6 +1944,7 @@ export class CollectionService {
         return executeCollectionCancelInTransaction(tx, {
           domainEventIngestService: this.domainEventIngestService,
           journalWriter: this.journalWriter,
+          auditService: this.auditService,
         }, {
           tenantId,
           id,

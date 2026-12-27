@@ -10,7 +10,8 @@ import {
   type ValidatedJournalEntryDraft,
   validateJournalDraft,
 } from "../accounting-journal";
-import { CancelCollectionDto, CollectionStatus } from "./dto/collection.dto";
+import { CancelCollectionDto, CollectionSource, CollectionStatus } from "./dto/collection.dto";
+import { reprojectExternalCaseAfterCancelInTx } from "../debtor/external-case-receipts";
 import { AuditService } from "../audit/audit.service";
 import {
   COLLECTION_AUDIT_ACTION,
@@ -172,6 +173,12 @@ export async function executeCollectionCancelInTransaction(
     where: { tenantId, caseId: collection.caseId, collectionId: collection.id, status: "POSTED", manualReversalRequiredAt: null },
     data: { manualReversalRequiredAt: cancelledAt, manualReversalReason: COLLECTION_CANCELLED_DISPOSITION_REASON },
   });
+
+  if (collection.sourceType === CollectionSource.EXTERNAL_CASE && collection.sourceId) {
+    await reprojectExternalCaseAfterCancelInTx(tx, deps.auditService, {
+      tenantId, collectionId: collection.id, sourceId: collection.sourceId, cancelledAt, actorUserId,
+    });
+  }
 
   const reversalLedgerEntryIds: string[] = [];
   let reversalAllocationCount = 0;

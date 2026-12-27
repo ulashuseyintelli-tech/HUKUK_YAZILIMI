@@ -842,7 +842,7 @@ export class ThirdPartyService {
       ...(identity.forwardingOfficeName ? { forwardingOfficeName: String(identity.forwardingOfficeName) } : {}),
     };
 
-    await this.collectionService.create(
+    const receipt = await this.collectionService.create(
       tenantId,
       {
         caseId,
@@ -865,6 +865,10 @@ export class ThirdPartyService {
         actor: { type: "HUMAN", userId: actorUserId },
       },
     );
+    // İptal edilmiş makbuzun tekrar gönderilmesi yeni para değildir: haricî dosyanın tutarı, günü ve durumu değişmez.
+    if (receipt?.status === CollectionStatus.CANCELLED) {
+      return this.prisma.externalCase.findFirst({ where: { id: externalCaseId, tenantId } });
+    }
 
     // DEBTOR-EXTERNAL-CASE-STATUS-INTEGRITY-P1-I15-D2-I02 (OWNER-RATIFIED,
     // concurrency fix): receivedAmount/attachmentStatus artık applySystemDerived

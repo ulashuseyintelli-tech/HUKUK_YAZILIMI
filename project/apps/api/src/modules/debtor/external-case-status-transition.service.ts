@@ -5,8 +5,10 @@ import { AuditService } from "../audit/audit.service";
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
 import { ExternalCaseStatusAuthorityService } from "./external-case-status-authority.service";
 import { CloseExternalCaseDto, TransitionExternalCaseStatusDto } from "./dto/third-party.dto";
+import { EXTERNAL_CASE_STATUS_TRANSITION_AUDIT_ACTION } from "./external-case-receipts";
 
-export const EXTERNAL_CASE_STATUS_TRANSITION_AUDIT_ACTION = "EXTERNAL_CASE_STATUS_TRANSITIONED" as const;
+export { EXTERNAL_CASE_STATUS_TRANSITION_AUDIT_ACTION };
+
 export const EXTERNAL_CASE_DELETED_AUDIT_ACTION = "EXTERNAL_CASE_DELETED" as const;
 
 interface ManualTransitionRule {
@@ -64,6 +66,9 @@ export interface ExternalCaseDerivedProjectionNext {
  *   ile bounded retry — insan CAS'ından farklı olarak, çakışma tespit edilince
  *   409 DÖNMEZ, taze aggregate ile YENİDEN hesaplar (sistem her zaman doğru
  *   toplam değere yakınsamalı, insan onayına gerek yok).
+ *
+ * Tek istisna, tahsilat iptalidir: `reprojectExternalCaseAfterCancelInTx` sistemin türettiği durumu iptalin KENDİ işleminde geri alır
+ * (aynı satır kilidi, aynı denetim kaydı).
  *
  * Yeni tarihçe tablosu YOK — `AuditService.logInTransaction` (C0-a, mevcut) reuse
  * edilir; mutation ile AYNI transaction içinde, hata yutmadan.
