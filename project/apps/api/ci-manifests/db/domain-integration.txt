@@ -347,6 +347,7 @@ src/modules/client-statement/__tests__/client-statement-collection-split.http.db
 src/modules/collection/__tests__/collection-cancel-reversal.db-gated.integration.spec.ts
 #   Mali inceleme M-1 (R06g): iptal edilen tahsilat olay kuyruğu işlenmeden de para sayılmaz (avans ayırma, harcama, ekstre devri, yarış).
 src/modules/collection/__tests__/collection-cancel-immediate-effect.http.db-gated.integration.spec.ts
+src/modules/collection/__tests__/collection-cancel-reversal-entries.http.db-gated.integration.spec.ts
 #
 #   ADR014-REPRESENTATIVE-FIXTURES-R01: ayni is olayi legacy (Case.dues) ve canonical (G1 kopru ClaimItem)
 #     kaynakta; gercek CaseService.create + CollectionService.create/cancel; canonical bagimsiz elle
