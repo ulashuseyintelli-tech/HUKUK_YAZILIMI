@@ -137,12 +137,28 @@ dbDescribe('soru 68 — mali hareketi olan dosyada kalıcı silme yok; silme bü
       expect([seen.status, seen.body.code]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY']);
     });
 
-    it('tek izi masraf talebi olan müvekkil de dosyanın müvekkilidir: izni yoksa taslak sayılmaz', async () => {
-      const caseId = await newCase([]);
-      await db.expenseRequest.create({ data: { tenantId: w.tenantId, caseId, clientId: w.b, createdById: w.second.userId, totalAmount: 777.43 } as never });
+    it.each(['masraf talebi', 'dosya ekstresi'])('müvekkilsiz dosyada ayrılmış müvekkilden kalan %s: dosya ve kaydı silinmez; yanıt, kalıntı yokken alınandan ayırt edilemez', async (trace) => {
+      const leave = async (caseId: string) => (trace === 'masraf talebi'
+        ? db.expenseRequest.create({ data: { tenantId: w.tenantId, caseId, clientId: w.b, createdById: w.second.userId, totalAmount: 777.43 } as never })
+        : db.clientStatement.create({ data: { tenantId: w.tenantId, clientId: w.b, caseId, periodStart: new Date(), periodEnd: new Date(), openingBalance: 777.43, closingBalance: 777.43, generatedById: w.second.userId } as never }));
       await w.allow(w.admin, w.a);
-      const refused = await del(w.admin, `/cases/${caseId}`);
-      expect([refused.status, refused.body.code]).toEqual([403, DENIED]);
+      // Kişinin gördüğü başka engel (görev) varken: kalıntı var / yok aynı yanıt.
+      const [plain, secret, only, waiting] = [await newCase([]), await newCase([]), await newCase([]), await newCase([])];
+      for (const caseId of [plain, secret]) await db.task.create({ data: { tenantId: w.tenantId, caseId, title: 'Sentetik görev', createdById: w.admin.userId } as never });
+      for (const caseId of [secret, only]) await leave(caseId);
+      await unowned(waiting);
+      const [one, two] = [await del(w.admin, `/cases/${plain}`), await del(w.admin, `/cases/${secret}`)];
+      expect([one.status, one.body.code]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY']);
+      expect([two.status, two.body]).toEqual([one.status, one.body]);
+      // Tek engel kalıntıysa: öteki gizli kayıtlarla aynı genel ret.
+      const [three, four] = [await del(w.admin, `/cases/${only}`), await del(w.admin, `/cases/${waiting}`)];
+      expect([three.status, three.body.code]).toEqual([409, 'CASE_DELETE_RESTRICTED_RELATION']);
+      expect([three.status, three.body]).toEqual([four.status, four.body]);
+      // Dosyanın kaydı da silinmez.
+      const record = await db.caseInstrument.create({ data: { tenantId: w.tenantId, caseId: only, instrumentType: 'SENET', serialNo: 'S-1', issueDate: new Date(), amount: 777.43 } });
+      const refused = await del(w.admin, `/case-instruments/${record.id}`);
+      expect([refused.status, refused.body.code]).toEqual([409, 'CASE_RECORD_DELETE_RESTRICTED']);
+      for (const caseId of [plain, secret, only, waiting]) expect(await exists(caseId)).toBe(true);
     });
 
     it('masraf görünüm bayrağı açıkken dosyaya bağlı olmayan, büro geneli masraf izni olmayan kişi: talep yok / var aynı ret', async () => {

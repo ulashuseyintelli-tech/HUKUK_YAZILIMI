@@ -3932,7 +3932,7 @@ export class CaseService {
       });
     }
     // Tek engel kişinin göremediği mali kayıtsa ret onu söylemez: mali olmayan korumalı bağın yanıtıyla aynıdır.
-    if (hasMovement) throw new ConflictException(CASE_DELETE_RESTRICTED_RELATION);
+    if (hasMovement || (!financeSeen && expenseRequestCount > 0)) throw new ConflictException(CASE_DELETE_RESTRICTED_RELATION);
   }
 
   async delete(tenantId: string, id: string, userId: string) {

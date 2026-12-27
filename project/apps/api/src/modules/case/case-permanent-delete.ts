@@ -40,10 +40,10 @@ export const CASE_DELETE_RESTRICTED_RELATION = {
  */
 export type PermanentDeleteView = 'OFFICE' | 'CASE' | 'NONE';
 
-/** Müvekkili hiç yazılmamış taslak: ne dosyada, ne masraf talebinde, ne ekstrede müvekkil vardır. */
+/** Müvekkili yazılmamış dosya. Ayrılmış müvekkilden kalan talep / ekstre burada aranmaz: silmeyi yine durdurur, ama adı yazılmadan. */
 async function hasNoClient(db: Tx, tenantId: string, caseId: string): Promise<boolean> {
   return (await db.case.count({
-    where: { id: caseId, tenantId, clientId: null, caseClients: { none: {} }, expenseRequests: { none: {} }, clientStatements: { none: {} } },
+    where: { id: caseId, tenantId, clientId: null, caseClients: { none: {} } },
   })) === 1;
 }
 
@@ -113,7 +113,9 @@ export async function assertCaseRecordRemovable(tx: Tx, input: { tenantId: strin
   await tx.$queryRaw`SELECT "id" FROM "Case" WHERE "tenantId" = ${tenantId} AND "id" = ${caseId} FOR UPDATE`;
   await tx.$queryRaw`SELECT "id" FROM "CaseBalance" WHERE "tenantId" = ${tenantId} AND "caseId" = ${caseId} FOR UPDATE`;
   const view = await assertPermanentDeleteAllowedFor(tx, tenantId, actorUserId, caseId);
-  if (await caseHasFinancialMovement(tx, tenantId, caseId)) {
+  // Müvekkili yazılmamış dosyada ödenmemiş masraf talebi de durdurur: ayrılmış müvekkilden kalmıştır, kişi göremez.
+  const leftover = view === 'NONE' && (await tx.expenseRequest.count({ where: { tenantId, caseId } })) > 0;
+  if (leftover || (await caseHasFinancialMovement(tx, tenantId, caseId))) {
     // Bütün kayıtları göremeyen kişiye tek ret: gördüğü hareket de, varlığı gizli "sahibi bekleyen gider" de aynı yanıtı verir.
     if (view !== 'OFFICE') {
       throw new ConflictException({
