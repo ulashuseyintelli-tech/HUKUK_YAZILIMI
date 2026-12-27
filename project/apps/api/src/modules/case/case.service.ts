@@ -123,6 +123,7 @@ import { isCaseViewScopeEnabled } from "./case-view-scope";
 import { CaseViewScopeService, embeddedExpenseScope, requireCaseViewScope } from "./case-view-scope.service";
 import { financeVisibleCaseIds, isClientFinanceHidden } from "../work-scope-permission/client-finance-scope";
 import { caseExpenseTotalsHidden } from "../client-settlement/expense-visibility";
+import { CASE_RECEIPT_WHERE } from "../case-balance/case-receipt";
 import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockCaseStatus } from "../case-status/pending-financial-close";
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
 import { loadExpenseTargetStatus, EXPENSE_TARGET_MISSING, EXPENSE_TARGET_REQUIRED } from '../expense-request/expense-target';
@@ -3854,7 +3855,7 @@ export class CaseService {
     const [
       collectionCount, offsetCount, payoutCount, manualReversalCount,
       ledgerEntryCount, claimItemCount, dueCount, tebligatCount, expenseRequestCount,
-      taskCount, decisionLogCount, timelineEntryCount, documentCount,
+      taskCount, decisionLogCount, timelineEntryCount, documentCount, receiptCount,
     ] = await Promise.all([
       db.collection.count({ where: { tenantId, caseId } }),
       db.clientOffset.count({ where: { tenantId, OR: [{ payableCaseId: caseId }, { expenseCaseId: caseId }] } }),
@@ -3871,10 +3872,11 @@ export class CaseService {
       db.decisionLog.count({ where: { caseId } }),
       db.icrabotTimelineEntry.count({ where: { caseId } }),
       db.caseDocument.count({ where: { caseId } }),
+      db.caseDocument.count({ where: { caseId, ...CASE_RECEIPT_WHERE } }), // dekont müvekkilin mali belgesidir (soru 8-A, 17-B)
     ]);
 
     // Y-78 + soru 17 (B): ret aynı; dosyanın bütün masraflarını ve müvekkil mali bilgilerini göremeyen kişiye adet yazılmaz.
-    const financeHidden = (offsetCount > 0 || payoutCount > 0 || manualReversalCount > 0 || expenseRequestCount > 0)
+    const financeHidden = (offsetCount > 0 || payoutCount > 0 || manualReversalCount > 0 || expenseRequestCount > 0 || receiptCount > 0)
       && await caseExpenseTotalsHidden(this.prisma, this.caseViewScopeService, tenantId, actorUserId, caseId);
     const blockers: string[] = [];
     if (collectionCount > 0) blockers.push(`${collectionCount} tahsilat (Collection)`);
@@ -3890,7 +3892,8 @@ export class CaseService {
     if (taskCount > 0) blockers.push(`${taskCount} görev (Task)`);
     if (decisionLogCount > 0) blockers.push(`${decisionLogCount} karar kaydı (DecisionLog)`);
     if (timelineEntryCount > 0) blockers.push(`${timelineEntryCount} olay kaydı (IcrabotTimelineEntry)`);
-    if (documentCount > 0) blockers.push(`${documentCount} belge (CaseDocument)`);
+    const shownDocuments = documentCount - (financeHidden ? receiptCount : 0);
+    if (shownDocuments > 0) blockers.push(`${shownDocuments} belge (CaseDocument)`);
 
     if (blockers.length > 0) {
       throw new ConflictException({

@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { clientObjectScope } from '../client/client-object-scope';
+import { financeClientIds } from '../work-scope-permission/client-finance-scope';
 import { readCaseReceipt } from './case-receipt';
 
 /** Avans düzeltmesinin dayanağı olabilecek, bu dosyada kayıtlı evrak. Ekrana yalnız başlığı ve tarihi çıkar; dosya yolu çıkmaz. */
@@ -33,9 +34,12 @@ export async function listAdvanceEvidence(db: Prisma.TransactionClient, { tenant
   const select = { id: true, title: true, createdAt: true } as const;
   const orderBy = [{ createdAt: 'desc' as const }, { id: 'asc' as const }];
   const only = id === undefined ? {} : { id };
-  const documents = (await db.caseDocument.findMany({ where: { ...only, caseId, isGenerated: false, case: { tenantId } }, select: { ...select, metadata: true }, orderBy }))
-    .map(({ metadata, ...row }) => ({ row, receipt: readCaseReceipt(metadata) }))
-    .filter(({ receipt }) => !receipt || !clientIds || clientIds.includes(receipt.clientId))
+  const evidence = (await db.caseDocument.findMany({ where: { ...only, caseId, isGenerated: false, case: { tenantId } }, select: { ...select, metadata: true }, orderBy }))
+    .map(({ metadata, ...row }) => ({ row, receipt: readCaseReceipt(metadata) }));
+  // Soru 17 (B): mali izni olmayan müvekkilin dekontu, işlemin müvekkili olsa da yokmuş gibidir.
+  const financeIds = evidence.some(({ receipt }) => receipt) ? await financeClientIds(db, tenantId, userId) : null;
+  const documents = evidence
+    .filter(({ receipt }) => !receipt || ((!clientIds || clientIds.includes(receipt.clientId)) && (!financeIds || financeIds.includes(receipt.clientId))))
     .map(({ row, receipt }) => (receipt ? { ...row, clientId: receipt.clientId } : row));
   const uploads = await db.portalDocument.findMany({ where: { ...only, caseId, tenantId, status: 'APPROVED' }, select: { ...select, clientId: true }, orderBy });
   const visible = new Set((uploads.length === 0 ? [] : await db.client.findMany({

@@ -40,7 +40,8 @@ type Meta = { kind: ClientFinanceSubjectKind; param: string; from: 'params' | 'q
 /**
  * Soru 17 (B) — kendi süzgeci olmayan mali uçların kapısı. Kural `client-finance-scope.ts`'tedir. Dosya kapsamı dekoratörünün ÜSTÜNE
  * yazılır: önce kapsam (kapsam dışı dosya kendi 404'ünü alır), sonra mali izin. Kayıttan çözülen türde bulunamayan kayıt ile izinsiz
- * kayıt AYNI 403'ü alır; dosya ve müvekkil kimliği kişinin zaten gördüğü kayıtlardır.
+ * kayıt AYNI 403'ü alır; dosya ve müvekkil kimliği kişinin zaten gördüğü kayıtlardır. Büronun bütün müvekkillerine izinli kişiden
+ * gizlenecek kayıt yoktur: bulunamayan kayıtta ona "izniniz yok" denmez, uç kendi 404'ünü verir (kapsam dışı kayıtla aynı yanıt).
  */
 @Injectable()
 export class ClientFinanceScopeGuard implements CanActivate {
@@ -54,8 +55,8 @@ export class ClientFinanceScopeGuard implements CanActivate {
     const tenantId = req.user?.tenantId;
     const subject = this.prisma && meta && tenantId && typeof id === 'string' && id
       ? await (CLIENT_FINANCE_SUBJECTS[meta.kind] as Resolver)(this.prisma, tenantId, id) : null;
-    if (!subject) throw new ForbiddenException(CLIENT_FINANCE_SCOPE_DENIED);
-    await assertClientFinanceVisible(this.prisma, tenantId, req.user?.id, subject);
+    if (!subject && !(this.prisma && meta && tenantId && typeof id === 'string' && id)) throw new ForbiddenException(CLIENT_FINANCE_SCOPE_DENIED);
+    await assertClientFinanceVisible(this.prisma, tenantId, req.user?.id, subject ?? { office: true });
     return true;
   }
 }

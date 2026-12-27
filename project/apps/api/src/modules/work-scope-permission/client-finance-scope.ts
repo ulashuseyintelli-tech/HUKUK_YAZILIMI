@@ -102,7 +102,8 @@ const ASK = 'Bu izni büro yöneticisi kişi kartından müvekkil bazında verir
 export const CLIENT_FINANCE_HIDDEN_NOTICE = `Mali bilgilerin tamamını görme izniniz olmadığı için gösterilmiyor. ${ASK}`;
 export const CLIENT_FINANCE_SCOPE_DENIED = {
   code: 'CLIENT_FINANCE_SCOPE_DENIED',
-  message: `Bu kayıttaki müvekkil mali bilgilerinin tamamını görme izniniz yok. ${ASK}`,
+  // Müvekkili yazılı olmayan dosya herkese kapalıdır; çözüm izin değil müvekkildir. Cümle herkese aynıdır, dosya hakkında bilgi vermez.
+  message: `Bu kayıttaki müvekkil mali bilgilerinin tamamını görme izniniz yok. ${ASK} Dosyada müvekkil kayıtlı değilse önce müvekkil eklenmelidir.`,
 } as const;
 
 export async function assertClientFinanceVisible(

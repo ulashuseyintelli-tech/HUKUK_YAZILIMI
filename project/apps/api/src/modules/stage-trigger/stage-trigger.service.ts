@@ -412,6 +412,8 @@ export class StageTriggerService {
     const availableAdvanceText = balance.exists ? `${formatTrAmount(availableAdvance)} TL` : 'avans kaydı yok';
 
     const hidden = await totalsHidden();
+    // Ortak dosyada "yetmiyor" da öteki müvekkillerin avansını anlatır: tamamını göremeyen kişi her tutarda aynı nedeni alır (soru 11-B, 17-B).
+    if (hidden && shared && required.gt(0)) return payerUnknown();
 
     // Bakiye yeterliyse hazır
     if (availableAdvance.gte(required)) {

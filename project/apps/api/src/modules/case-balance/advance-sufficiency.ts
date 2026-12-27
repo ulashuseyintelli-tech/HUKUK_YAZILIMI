@@ -124,7 +124,10 @@ export interface AdvanceShortfall {
   readonly advanceAfter: string | null;
   /** Düzeltmeden sonra müvekkilin kapatması gereken eksi. */
   readonly openAmount: string | null;
-  /** Dosyanın avans bakiyesi de eksiye düşer mi? Bilgidir, sınır değildir (soru 11-B). */
+  /**
+   * Dosyanın avans bakiyesi de eksiye düşer mi? Bilgidir, sınır değildir (soru 11-B). Öteki müvekkillerin avansından doğar: dosyanın
+   * bütün müvekkillerine mali izni olmayan kişiye verilmez (soru 17-B, `ExpenseRequestService.shownShortfall`).
+   */
   readonly fileNegative: boolean;
 }
 
@@ -143,7 +146,7 @@ export function advanceShortfall(ownership: CaseOwnership | null, clientId: stri
 }
 
 /** Açık tutar uyarısı; ret iletisinde ve ekranda aynı cümle. Callers: ExpenseRequestService.{getPaymentReversalOptions, reversePaymentForActor}. */
-export function advanceShortfallNote(shortfall: AdvanceShortfall, currency: string): string {
+export function advanceShortfallNote(shortfall: Omit<AdvanceShortfall, 'fileNegative'> & { fileNegative?: boolean }, currency: string): string {
   const money = (value: string) => `${formatTrAmount(new Prisma.Decimal(value))} ${displayCurrency(currency)}`;
   return [
     shortfall.advanceBefore === null

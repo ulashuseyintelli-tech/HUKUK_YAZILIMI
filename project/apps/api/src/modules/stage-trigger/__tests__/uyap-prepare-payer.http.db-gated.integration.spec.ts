@@ -123,6 +123,19 @@ describeDb('A3 — UYAP hazırlığında masrafı ödeyecek müvekkil (gerçek H
     expect(JSON.stringify(body)).not.toMatch(/223|123/);
   });
 
+  it('soru 11-B + 17-B: dosyanın bütün müvekkillerine mali izni olmayan kişi, toplam yetse de yetmese de aynı yanıtı alır', async () => {
+    const b = await addB();
+    await credit(100, w.clientId);
+    await credit(123, b);
+    const saved = process.env.OFFICE_CLIENT_FINANCE_SCOPE;
+    const asRestricted = async () => { delete process.env.OFFICE_CLIENT_FINANCE_SCOPE; try { return await prepare(); } finally { process.env.OFFICE_CLIENT_FINANCE_SCOPE = saved; } };
+    await db.permissionGrant.create({ data: { tenantId: w.tenantId, subjectUserId: actor, permissionKey: `office.client_finance.view:${w.clientId}`, scope: 'GLOBAL', effect: 'ALLOW' } });
+    const short = await asRestricted();
+    await credit(5000, b);
+    expect(await asRestricted()).toEqual(short);
+    expect(short).toEqual({ action: 'BLOCKED', blockReason: SHARED, suggestion: { title: 'Masrafı ödeyecek müvekkil belirsiz', description: SHARED } });
+  });
+
   it('soru 11-B: bir müvekkilin açığı dosya toplamını düşürse de ötekinin avansı yetiyorsa "yetersiz" denmez; ödeyen belirsizdir', async () => {
     const b = await addB();
     await credit(1000, b);

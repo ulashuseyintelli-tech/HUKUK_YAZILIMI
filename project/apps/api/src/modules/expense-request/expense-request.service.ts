@@ -14,7 +14,7 @@ import { ClientSettlementReadService } from '@/modules/client-settlement/client-
 import { sumOpenReimbursementReservations } from '../client-settlement/reimbursement-reservation';
 import { WorkScopePermissionService } from '@/modules/work-scope-permission/work-scope-permission.service';
 import { assertCaseExpensesVisible, expenseCaseLinkWhere, expenseFlagScopeWhere, isExpenseReadScoped, resolveExpenseViewWhere } from './expense-view-scope';
-import { assertClientFinanceVisible, type FinanceSubject } from '../work-scope-permission/client-finance-scope';
+import { assertClientFinanceVisible, isClientFinanceHidden, type FinanceSubject } from '../work-scope-permission/client-finance-scope';
 import { isCaseViewScopeEnabled } from '../case/case-view-scope';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
 import { ExpenseCalculatorService, CaseData, EXPENSE_SET_TEMPLATES } from './expense-calculator.service';
@@ -2240,7 +2240,7 @@ export class ExpenseRequestService {
         options.push({ expensePaymentId: payment.id, originalAmount: payment.amount.toFixed(2), currency: parent.currency,
           paymentDate: payment.paymentDate.toISOString(), completedAt, eligible: !blockedReason && !completedAt, blockedReason,
           // Avansı yetmeyen ödeme doğrudan düzeltilemez; belge ve ikinci kişi onayıyla düzeltilir (R06b A1).
-          ...(shortfall ? { correction: { ...shortfall, note: advanceShortfallNote(shortfall, parent.currency) } } : {}) });
+          ...(shortfall ? { correction: await this.shownShortfall(tx, parent, shortfall, actorUserId) } : {}) });
         needsApproval ||= !!shortfall;
       }
       return { expenseRequestId: parent.id, caseId: parent.caseId, payments: options,
@@ -2264,7 +2264,7 @@ export class ExpenseRequestService {
         if (!completed.reversal) throw new ConflictException({ code: 'EXPENSE_PAYMENT_REVERSAL_SOURCE_INCONSISTENT' });
         return this.publicReversalResult(completed.reversal, 'CREATED');
       }
-      const note = advanceShortfallNote(shortfall, parent.currency);
+      const { note } = await this.shownShortfall(tx, parent, shortfall, actorUserId);
       if (input.documentId === undefined) {
         throw new ConflictException({
           code: 'EXPENSE_PAYMENT_REVERSAL_INSUFFICIENT_BALANCE',
@@ -2334,6 +2334,13 @@ export class ExpenseRequestService {
     account: Prisma.CaseBalanceGetPayload<{}>) {
     const ownership = await loadCaseOwnership(tx, { tenantId: parent.tenantId, caseId: parent.caseId, caseBalanceId: account.id });
     return advanceShortfall(ownership, parent.clientId, account, payment.amount);
+  }
+
+  /** Kişiye gösterilen etki. Dosya bakiyesinin durumu yalnız dosyanın bütün müvekkillerine mali izni olana yazılır; onay kaydı tamdır. */
+  private async shownShortfall(tx: Prisma.TransactionClient, parent: Prisma.ExpenseRequestGetPayload<{}>, shortfall: AdvanceShortfall, actorUserId: string) {
+    const { fileNegative, ...own } = shortfall;
+    const shown = (await isClientFinanceHidden(tx, parent.tenantId, actorUserId, { cases: { id: parent.caseId } })) ? own : { ...own, fileNegative };
+    return { ...shown, note: advanceShortfallNote(shown, parent.currency) };
   }
 
   private async paymentCorrectionIntent(tx: Prisma.TransactionClient, tenantId: string,

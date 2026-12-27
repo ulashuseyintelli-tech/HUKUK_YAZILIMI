@@ -2,7 +2,8 @@
 
 // Owner kararı 27.12.2026, soru 17 (B): kişi kartında "Müvekkil Mali Bilgileri" bölümü. İzin kişi ve müvekkil bazındadır; listede
 // olmayan müvekkilin mali bilgisi yönetici dahil herkese kapalıdır. Yetkiyi, müvekkilin bu büroda olduğunu ve denetim kaydını sunucu
-// sağlar (POST /office/view-all-permissions ve /revoke). Toplu izin YOKTUR.
+// sağlar (POST /office/view-all-permissions ve /revoke). Yönetici birden çok müvekkili kendisi işaretleyebilir; her müvekkil için ayrı
+// istek, ayrı izin satırı ve ayrı denetim kaydı oluşur. "Bütün / gelecekteki müvekkiller" izni YOKTUR.
 // Kullanıldığı yer: work-scope-permission-card.tsx.
 
 import { useState } from "react";
@@ -34,7 +35,8 @@ export function ClientFinancePermissions({
 }) {
   const [search, setSearch] = useState("");
   const [found, setFound] = useState<Found[] | null>(null);
-  const [clientId, setClientId] = useState("");
+  const [picked, setPicked] = useState<string[]>([]);
+  const [progress, setProgress] = useState<string | null>(null);
   const [effect, setEffect] = useState<Row["effect"]>("ALLOW");
   const [until, setUntil] = useState("");
   const [reason, setReason] = useState("");
@@ -54,8 +56,13 @@ export function ClientFinancePermissions({
     }
   };
 
+  const rowOf = (clientId: string) => rows.find((row) => row.clientId === clientId);
+  /** Kaydı olan müvekkil toplu seçime girmez: açık ret ya da süreli izin fark edilmeden değişmesin; tek tek işaretlenebilir. */
+  const selectable = (found ?? []).filter((client) => !rowOf(client.id));
+  const allPicked = selectable.length > 0 && selectable.every((client) => picked.includes(client.id));
+
   const find = () => run(async () => {
-    setClientId("");
+    setPicked([]);
     setFound(null);
     const response = await api.getClients(search.trim());
     if (!Array.isArray(response?.data)) throw new Error("Müvekkil listesi okunamadı.");
@@ -63,11 +70,26 @@ export function ClientFinancePermissions({
   }, "Müvekkil aranamadı.");
 
   const save = () => run(async () => {
-    await api.setWorkScopePermission({
-      personType, personId, key: financeKey(clientId), effect,
-      ...(until ? { validUntil: endOfDay(until) } : {}), ...(reason.trim() ? { reason: reason.trim() } : {}),
-    });
-    setSearch(""); setFound(null); setClientId(""); setEffect("ALLOW"); setUntil(""); setReason("");
+    const chosen = (found ?? []).filter((client) => picked.includes(client.id));
+    const options = { ...(until ? { validUntil: endOfDay(until) } : {}), ...(reason.trim() ? { reason: reason.trim() } : {}) };
+    let done = 0;
+    try {
+      for (const client of chosen) {
+        if (chosen.length > 1) setProgress(`Kaydediliyor: ${done + 1} / ${chosen.length}`);
+        await api.setWorkScopePermission({ personType, personId, key: financeKey(client.id), effect, ...options });
+        done += 1;
+      }
+    } catch (e: unknown) {
+      if (chosen.length === 1) throw e;
+      // İlk redde durulur; kaydedilenler geçerlidir, kalanlar işaretli kalır.
+      setPicked(chosen.slice(done).map((client) => client.id));
+      if (done > 0) await onChanged();
+      setError(`${chosen.length} müvekkilden ${done} tanesinin izni kaydedildi. "${chosen[done].label}" kaydedilemedi: ${toActionErrorMessage(e, "İzin kaydedilemedi.")} Kalanlar işaretli duruyor.`);
+      return;
+    } finally {
+      setProgress(null);
+    }
+    setSearch(""); setFound(null); setPicked([]); setEffect("ALLOW"); setUntil(""); setReason("");
     await onChanged();
   }, "İzin kaydedilemedi.");
 
@@ -104,26 +126,52 @@ export function ClientFinancePermissions({
       )}
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <input
-          className={INPUT} aria-label="Müvekkil ara" placeholder="Müvekkil adı" value={search} disabled={off}
+          className={INPUT} aria-label="Müvekkil ara" placeholder="Müvekkil adı (boş: tümü)" value={search} disabled={off}
           onChange={(e) => setSearch(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); if (search.trim()) void find(); } }}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void find(); } }}
         />
-        <button type="button" className={INPUT} disabled={off || !search.trim()} onClick={() => void find()}>Ara</button>
-        {found?.length === 0 && <span className="text-[11px] text-muted-foreground">Bu adla müvekkil bulunamadı.</span>}
+        <button type="button" className={INPUT} disabled={off} onClick={() => void find()}>Ara</button>
+        {found?.length === 0 && <span className="text-[11px] text-muted-foreground">Müvekkil bulunamadı.</span>}
       </div>
       {!!found?.length && (
         <div className="mt-2 flex flex-wrap items-center gap-2">
-          <select className={INPUT} aria-label="Müvekkil" value={clientId} disabled={off} onChange={(e) => setClientId(e.target.value)}>
-            <option value="">Müvekkil seçin</option>
-            {found.map((client) => <option key={client.id} value={client.id}>{client.label}</option>)}
-          </select>
+          <fieldset className="w-full rounded border bg-white p-2 text-xs" disabled={off}>
+            <legend className="px-1 text-[11px]">Müvekkiller</legend>
+            <label className="flex items-center gap-2 border-b pb-1 font-medium">
+              <input
+                type="checkbox" checked={allPicked} disabled={selectable.length === 0}
+                onChange={() => setPicked(allPicked ? [] : selectable.map((client) => client.id))}
+              />
+              Görünen müvekkilleri seç ({selectable.length})
+            </label>
+            <p className="py-1 text-[10px] text-muted-foreground">
+              Yalnız şu an listelenen ve bu kişide kaydı olmayan müvekkilleri seçer; sonradan eklenen müvekkilleri kapsamaz. Adla aramada en çok 20 sonuç gelir; tümü için arama alanını boş bırakın.
+            </p>
+            <div className="max-h-48 overflow-y-auto">
+              {found.map((client) => {
+                const row = rowOf(client.id);
+                return (
+                  <label key={client.id} className="flex items-center gap-2 py-0.5">
+                    <input
+                      type="checkbox" checked={picked.includes(client.id)}
+                      onChange={(e) => setPicked(e.target.checked ? [...picked, client.id] : picked.filter((id) => id !== client.id))}
+                    />
+                    {row ? `${client.label} (şu an: ${EFFECT_LABEL[row.effect]})` : client.label}
+                  </label>
+                );
+              })}
+            </div>
+          </fieldset>
           <select className={INPUT} aria-label="İzin" value={effect} disabled={off} onChange={(e) => setEffect(e.target.value as Row["effect"])}>
             <option value="ALLOW">{EFFECT_LABEL.ALLOW}</option>
             <option value="DENY">{EFFECT_LABEL.DENY}</option>
           </select>
           <label className="text-[11px]">Bitiş (isteğe bağlı) <input type="date" className={INPUT} value={until} disabled={off} onChange={(e) => setUntil(e.target.value)} /></label>
           <input className={INPUT} aria-label="Neden" placeholder="Neden (isteğe bağlı)" value={reason} disabled={off} onChange={(e) => setReason(e.target.value)} />
-          <button type="button" className={INPUT} disabled={off || !clientId} onClick={() => void save()}>İzni kaydet</button>
+          <button type="button" className={INPUT} disabled={off || picked.length === 0} onClick={() => void save()}>
+            {picked.length > 1 ? `${picked.length} müvekkil için izni kaydet` : "İzni kaydet"}
+          </button>
+          {progress && <span className="text-[11px]" role="status">{progress}</span>}
         </div>
       )}
     </section>

@@ -212,7 +212,12 @@ export class ClientFinanceWorld {
         },
       })).id);
     }
+    // 8-A dekontu: yalnız kaydı kurulur; dosyası diskte yoktur (içerik ucu burada ölçülmez).
+    const receipt = keep('receipt', (await db.caseDocument.create({
+      data: { caseId, documentType: 'OTHER', title: `${word} dekontu`, mimeType: 'application/pdf', metadata: { kind: 'OFFICE_RECEIPT', clientId, uploadedById: actor, fileName: `${word}.pdf`, sha256: tag } },
+    })).id);
     await db.auditLog.createMany({ data: [
+      { tenantId, userId: actor, action: 'CASE_RECEIPT_UPLOADED', entityType: 'CaseDocument', entityId: receipt, description: 'Dosyaya dekont yüklendi', metadata: { caseId, clientId } },
       { tenantId, userId: actor, action: 'CREATE', entityType: 'ClientOffset', entityId: this.ids.get(`offset:${tag}`)!, description: `${word} mahsup (${1100 + cents} TRY)`, metadata: { amount: String(1100 + cents), clientId } },
       { tenantId, userId: actor, action: 'CREATE', entityType: 'ClientPayout', entityId: payout, description: `${word} ödeme (${1200 + cents} TRY)`, metadata: { amount: String(1200 + cents) } },
       { tenantId, userId: actor, action: 'CREATE', entityType: 'OFFICE_APPROVAL', entityId: this.ids.get(`approval:${tag}`)!, description: `${word} onay`, metadata: { targetType: 'ExpenseRequest', targetRef: pending } },
