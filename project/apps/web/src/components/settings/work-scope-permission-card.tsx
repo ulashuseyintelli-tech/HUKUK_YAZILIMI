@@ -77,7 +77,8 @@ export function WorkScopePermissionCard({
     try {
       setState(await api.getWorkScopePermissions(personType, personId));
     } catch (e: unknown) {
-      setState(null);
+      // Aynı kişinin eldeki durumu korunur: bölüm kalkarsa toplu kaydın kısmi sonucu da kaybolur. Başka kişinin izinleri gösterilmez.
+      setState((shown) => (shown?.personType === personType && shown.personId === personId ? shown : null));
       setError((e as { body?: { message?: string }; message?: string })?.body?.message || (e as Error)?.message || "İzinler alınamadı");
     } finally {
       setLoading(false);

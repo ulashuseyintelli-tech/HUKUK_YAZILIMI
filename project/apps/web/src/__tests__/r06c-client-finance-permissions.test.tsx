@@ -136,4 +136,29 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
     }
     expect(fireEvent.keyDown(box.getByRole('button', { name: 'İzni kaydet' }), { key: 'Enter' })).toBe(true);
   });
+
+  it('E5 — toplu kayıt sürerken bağlantı koparsa bölüm ve kısmi sonuç ekranda kalır', async () => {
+    const down = new TypeError('Failed to fetch');
+    mocked.setWorkScopePermission.mockResolvedValueOnce({} as never).mockRejectedValue(down);
+    show();
+    const box = within(await section());
+    await waitFor(() => expect(box.getByRole('button', { name: 'Ara' })).toBeEnabled());
+    fireEvent.click(box.getByRole('button', { name: 'Ara' }));
+    fireEvent.click(await screen.findByLabelText('Görünen müvekkilleri seç (2)'));
+    mocked.getWorkScopePermissions.mockRejectedValue(down);
+    fireEvent.click(screen.getByRole('button', { name: '2 müvekkil için izni kaydet' }));
+    expect(await screen.findByText(/2 müvekkilden 1 tanesinin izni kaydedildi/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Örnek Müvekkil B')).toBeChecked();
+    expect(screen.getAllByRole('alert')).toHaveLength(2); // kartın okuma hatası + bölümün kısmi sonucu
+  });
+
+  it('E5 — kart başka kişiye geçince önceki kişinin izinleri okuma hatasında ekranda kalmaz', async () => {
+    mocked.getWorkScopePermissions.mockResolvedValueOnce(state([{ clientId: 'c1', clientName: 'Örnek Müvekkil A', effect: 'ALLOW', validUntil: null }]));
+    const view = show();
+    await section();
+    mocked.getWorkScopePermissions.mockRejectedValue(new Error('okunamadı'));
+    view.rerender(<WorkScopePermissionCard personType="lawyer" personId="l2" formDirty={false} />);
+    await screen.findByRole('alert');
+    expect(screen.queryByTestId('client-finance-permissions')).toBeNull();
+  });
 });
