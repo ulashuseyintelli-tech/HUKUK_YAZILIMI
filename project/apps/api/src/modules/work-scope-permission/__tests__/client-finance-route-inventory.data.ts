@@ -811,7 +811,7 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
   ],
   "work-scope-permission/work-scope-permission.controller.ts": [
     "izin kaydı; tutar yok",
-    "GET /office/view-all-permissions",
+    "GET /office/view-all-permissions", "GET /office/view-all-permissions/clients",
   ],
   "work-scope-permission/work-scope-view.controller.ts": [
     "izin kaydı; tutar yok",

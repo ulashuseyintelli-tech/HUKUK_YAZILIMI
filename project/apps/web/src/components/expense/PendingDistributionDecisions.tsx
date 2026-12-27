@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
+import { ClientFinanceScopeNote } from "@/components/scope/ClientFinanceScopeNote";
 import { DISTRIBUTION_NO_APPROVER_TITLE, DISTRIBUTION_REQUESTER_UNPROVEN_TEXT, type PendingDistributionItem, type PendingDistributionPage } from "@/lib/expense-distribution-decision";
 import { relativeTime } from "@/lib/relative-time";
 
@@ -53,7 +54,8 @@ export function PendingDistributionDecisions({ refresh = 0 }: { refresh?: number
       <h2 id="pending-distribution-title" className="text-lg font-semibold">
         Masraf dağıtım kararı bekleyenler{data ? ` (${data.total})` : ""}
       </h2>
-      <p className="mb-3 text-sm text-gray-600">Görebildiğiniz dosyalardaki masraflar. Karar masrafın dosyasında verilir.</p>
+      <p className="text-sm text-gray-600">Görebildiğiniz dosyalardaki masraflar. Karar masrafın dosyasında verilir.</p>
+      <ClientFinanceScopeNote className="mb-3" />
       <div className="bg-white rounded-lg border">
         {error ? (
           <div className="p-6 text-center">

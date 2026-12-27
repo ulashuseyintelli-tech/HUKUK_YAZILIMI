@@ -136,7 +136,7 @@ export interface WorkScopePermissionState {
   linked: boolean;
   permissions: Array<{ key: WorkScopeKey; effect: WorkScopeResolution; validUntil: string | null }>;
   /** Mali bilgisi açılmış ya da açıkça kapatılmış müvekkiller; listede olmayan müvekkil kapalıdır. */
-  clientFinance: Array<{ clientId: string; clientName: string; effect: "ALLOW" | "DENY"; validUntil: string | null }>;
+  clientFinance: Array<{ clientId: string; clientName: string; identityMasked?: string | null; effect: "ALLOW" | "DENY"; validUntil: string | null }>;
 }
 
 // F02 K-A1 B-1 (owner kararı 31.10.2026): kartsız hesabı kişi kartına bağlama (ADMIN; yeni kimlik mimarisi yok; e-posta yok).
@@ -537,6 +537,13 @@ class ApiClient {
   async getWorkScopePermissions(personType: "lawyer" | "staff", personId: string) {
     return this.request<WorkScopePermissionState>(
       `/office/view-all-permissions?personType=${personType}&personId=${encodeURIComponent(personId)}`
+    );
+  }
+
+  /** İzin verilecek müvekkili seçme listesi (yalnız yönetici): dosyada görevi olmayan yönetici de büronun bütün müvekkillerini görür. */
+  async getPermissionClients(search: string, page: number) {
+    return this.request<{ items: Array<{ clientId: string; clientName: string; identityMasked: string | null }>; page: number; hasMore: boolean }>(
+      `/office/view-all-permissions/clients?search=${encodeURIComponent(search)}&page=${page}`
     );
   }
 

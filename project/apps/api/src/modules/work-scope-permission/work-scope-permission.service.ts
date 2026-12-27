@@ -10,6 +10,8 @@ import { TASK_VIEW_ALL_KEY, isTaskViewScopeEnabled } from '../task/task-view-sco
 import { CASE_VIEW_ALL_KEY, isCaseViewScopeEnabled } from '../case/case-view-scope';
 import { isApprovalIdentityProofRequired } from '../../common/approval-identity';
 import * as f03 from '../../common/f03-boundary';
+import { maskIdentity } from '../../common/pii-mask.util';
+import { effectiveClientIdentityNo } from '../client/client-effective-identity';
 import { readOnlyRefusal } from '../../common/f03-read.guard';
 import { CLIENT_FINANCE_KEY_PREFIX, clientIdOfFinanceKey } from './client-finance-scope';
 import {
@@ -31,6 +33,21 @@ export interface WorkScopePersonRef {
   personId: string;
 }
 
+/** İzin ekranında müvekkili tanıtan bütün alanlar; başka müvekkil bilgisi eklenmez. */
+export interface PermissionClient {
+  clientId: string;
+  clientName: string;
+  /** Aynı adlı müvekkiller karışmasın diye maskeli kimlik / vergi no. */
+  identityMasked: string | null;
+}
+
+/** İzin ekranının müvekkil listesi; `hasMore`: devamı var (toplam sayı dönmez). */
+export interface PermissionClientPage {
+  items: PermissionClient[];
+  page: number;
+  hasMore: boolean;
+}
+
 export interface WorkScopePermissionState {
   personType: WorkScopePersonType;
   personId: string;
@@ -38,10 +55,26 @@ export interface WorkScopePermissionState {
   linked: boolean;
   permissions: Array<{ key: WorkScopeKey; effect: WorkScopeResolution; validUntil: string | null }>;
   /** Owner kararı 27.12.2026, soru 17: mali bilgisi bu kişiye açılmış ya da açıkça kapatılmış müvekkiller. Listede olmayan kapalıdır. */
-  clientFinance: Array<{ clientId: string; clientName: string; effect: WorkScopeEffect; validUntil: string | null }>;
+  clientFinance: Array<PermissionClient & { effect: WorkScopeEffect; validUntil: string | null }>;
 }
 
 type Db = Prisma.TransactionClient | PrismaService;
+
+const PERMISSION_CLIENT_SELECT = {
+  id: true, displayName: true, companyName: true, firstName: true, lastName: true, name: true, type: true, tckn: true, vkn: true, identityNo: true,
+} satisfies Prisma.ClientSelect;
+
+const PERMISSION_CLIENT_NAME_FIELDS = ['displayName', 'companyName', 'firstName', 'lastName', 'name'] as const;
+const PERMISSION_CLIENT_PAGE_SIZE = 50;
+
+function permissionClient(client: Prisma.ClientGetPayload<{ select: typeof PERMISSION_CLIENT_SELECT }>): PermissionClient {
+  const identityNo = effectiveClientIdentityNo(client);
+  return {
+    clientId: client.id,
+    clientName: client.displayName || client.companyName || [client.firstName, client.lastName].filter(Boolean).join(' ') || client.name || 'Adsız müvekkil',
+    identityMasked: identityNo ? maskIdentity(identityNo) : null,
+  };
+}
 
 /** F02-B görünürlük (owner ek talimatı 30.10.2026): bir alanda aktöre ŞU AN uygulanan liste kapsamı. */
 export type WorkScopeViewMode = 'OFF' | 'TENANT' | 'BOUND';
@@ -117,6 +150,32 @@ export class WorkScopePermissionService {
     };
   }
 
+  /**
+   * Owner kararı 27.12.2026, soru 17 (B): izin her kişi ve müvekkil için ayrı verilir; yönetici, dosyasında görevi olmayan müvekkili de
+   * seçebilmelidir. GET /clients kapsamı (clientObjectScope) genişletilmez; burada yalnız kayıt kimliği, ad ve maskeli numara döner.
+   * Numara ile arama yoktur: parça parça sorularak maskeli numara çözülebilirdi. Pasif müvekkil de gelir; mali kaydı durur.
+   */
+  async listClients(tenantId: string, actorUserId: string, query: { search?: unknown; page?: unknown }): Promise<PermissionClientPage> {
+    await this.assertAdmin(this.prisma, tenantId, actorUserId);
+    const { search = '', page: rawPage = '1' } = query;
+    if (typeof search !== 'string' || search.length > 100) throw new BadRequestException('Arama metni en çok 100 karakter olabilir');
+    if (typeof rawPage !== 'string' || !/^[1-9]\d{0,5}$/.test(rawPage)) throw new BadRequestException('Sayfa numarası geçersiz');
+    const page = Number(rawPage);
+    const rows = await this.prisma.client.findMany({
+      where: {
+        tenantId,
+        AND: search.split(/\s+/).filter(Boolean).map((word) => ({
+          OR: PERMISSION_CLIENT_NAME_FIELDS.map((field) => ({ [field]: { contains: word, mode: Prisma.QueryMode.insensitive } })),
+        })),
+      },
+      select: PERMISSION_CLIENT_SELECT,
+      orderBy: [{ displayName: 'asc' }, { id: 'asc' }],
+      skip: (page - 1) * PERMISSION_CLIENT_PAGE_SIZE,
+      take: PERMISSION_CLIENT_PAGE_SIZE + 1,
+    });
+    return { items: rows.slice(0, PERMISSION_CLIENT_PAGE_SIZE).map(permissionClient), page, hasMore: rows.length > PERMISSION_CLIENT_PAGE_SIZE };
+  }
+
   /** Caller: controller GET — ADMIN (güncel DB rolü); kişi kartı → bağlı hesap → anahtar başına etkin durum. */
   async describe(tenantId: string, actorUserId: string, ref: unknown): Promise<WorkScopePermissionState> {
     const person = this.personRef(ref);
@@ -147,12 +206,11 @@ export class WorkScopePermissionService {
     const financeKeys = new Map(rows.flatMap((r) => { const id = clientIdOfFinanceKey(r.permissionKey); return id ? [[id, r.permissionKey] as const] : []; }));
     const clients = financeKeys.size ? await this.prisma.client.findMany({
       where: { tenantId, id: { in: [...financeKeys.keys()] } }, orderBy: [{ displayName: 'asc' }, { id: 'asc' }],
-      select: { id: true, displayName: true, companyName: true, firstName: true, lastName: true, name: true },
+      select: PERMISSION_CLIENT_SELECT,
     }) : [];
     const clientFinance = clients.map((client) => {
       const { effect, validUntil } = stateOf(financeKeys.get(client.id)!);
-      const clientName = client.displayName || client.companyName || [client.firstName, client.lastName].filter(Boolean).join(' ') || client.name || 'Adsız müvekkil';
-      return { clientId: client.id, clientName, effect: effect as WorkScopeEffect, validUntil };
+      return { ...permissionClient(client), effect: effect as WorkScopeEffect, validUntil };
     });
     return { ...person, linked: true, permissions, clientFinance };
   }

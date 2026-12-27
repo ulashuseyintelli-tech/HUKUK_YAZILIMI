@@ -2,8 +2,10 @@ import type { Prisma, ServiceHistory, ServiceStatus } from "@prisma/client";
 
 /** Tebligat sonucunun yazdığı ServiceHistory satırının notu. */
 export const TEBLIGAT_SYNC_NOTE = "Tebligat sonucu senkronu (D5-b-1)";
-/** Aynı tebligata sonradan girilen sonucun, önceki TK 21/2 kaydını geri aldığını yazan satırın notu. */
-export const TK212_WITHDRAWAL_NOTE = "TK 21/2 kaydı geri alındı: muhtar sonucunun yazdığı tebliğ durumu artık geçerli değil";
+const WITHDRAWAL_TEXT = " kaydı geri alındı: muhtar sonucunun yazdığı tebliğ durumu artık geçerli değil";
+/** Aynı tebligata sonradan girilen sonucun, önceki muhtar kaydını (TK 21/1, 21/2, TK 20) geri aldığını yazan satırın notu. */
+export const withdrawalNote = (regime = "TK 21/2") => `${regime}${WITHDRAWAL_TEXT}`;
+const isWithdrawalNote = (note: string | null) => !!note?.startsWith("TK ") && note.endsWith(WITHDRAWAL_TEXT);
 
 /** Borçluya tebliğ tarihi yazan durumlar. */
 export const DELIVERY_STATUSES: readonly string[] = ["DELIVERED", "MUHTAR", "ANNOUNCEMENT"];
@@ -53,7 +55,7 @@ export async function loadServiceStatusHistory(db: Db, tenantId: string, caseDeb
       where: { caseDebtorId: { in: caseDebtorIds }, caseDebtor: { case: { tenantId } } },
       orderBy: { createdAt: "desc" },
     })
-  ).map((row) => ({ ...row, inForce: row.note !== TK212_WITHDRAWAL_NOTE }));
+  ).map((row) => ({ ...row, inForce: !isWithdrawalNote(row.note) }));
   const occurrences = await db.serviceOccurrence.findMany({
     where: { tenantId, caseDebtorId: { in: caseDebtorIds }, occurrenceType: "POSTAL_DELIVERY_RESULT" },
     orderBy: { recordedAt: "desc" },
@@ -104,7 +106,7 @@ export function serviceStateFrom(rows: ServiceStatusRow[], applies: (row: Servic
 
 /** Adres denemelerinden geçerli olanlar; geri alma satırı deneme değildir. Geçmiş yalnız tebligat sonucunun yazdığı satır varsa okunur. */
 export async function attemptsInForce<T extends Pick<ServiceHistory, "id" | "caseDebtorId" | "note">>(db: Db, tenantId: string, rows: T[]): Promise<T[]> {
-  const caseDebtorIds = new Set(rows.filter((row) => row.note === TEBLIGAT_SYNC_NOTE || row.note === TK212_WITHDRAWAL_NOTE).map((row) => row.caseDebtorId));
+  const caseDebtorIds = new Set(rows.filter((row) => row.note === TEBLIGAT_SYNC_NOTE || isWithdrawalNote(row.note)).map((row) => row.caseDebtorId));
   if (!caseDebtorIds.size) return rows;
   const history = await loadServiceStatusHistory(db, tenantId, [...caseDebtorIds]);
   const outdated = new Set(history.filter((row) => !row.inForce).map((row) => row.id));

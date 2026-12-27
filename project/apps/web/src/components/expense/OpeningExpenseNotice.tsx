@@ -14,6 +14,7 @@
 
 import { useEffect, useState } from "react";
 import { apiClient } from "@/lib/api/client";
+import { readFailureText } from "./read-failure-text";
 import {
   openingExpenseEmailNoticeOf,
   openingExpenseNoticeOf,
@@ -29,7 +30,7 @@ interface Props {
 
 export function OpeningExpenseNotice({ caseId, refreshKey, calculationNotice = true }: Props) {
   const [status, setStatus] = useState<OpeningExpenseAutomationStatus | null>(null);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadFailure, setLoadFailure] = useState<string | null>(null);
 
   useEffect(() => {
     if (!caseId) return;
@@ -39,11 +40,11 @@ export function OpeningExpenseNotice({ caseId, refreshKey, calculationNotice = t
         const response = await apiClient.get<OpeningExpenseAutomationStatus>(`/expense-requests/case/${caseId}/opening-status`);
         if (!active) return;
         setStatus(response?.data ?? null);
-        setLoadFailed(false);
-      } catch {
+        setLoadFailure(null);
+      } catch (error) {
         if (!active) return;
         setStatus(null);
-        setLoadFailed(true);
+        setLoadFailure(readFailureText(error, "Açılış masraf talebi durumu"));
       }
     })();
     return () => {
@@ -51,11 +52,11 @@ export function OpeningExpenseNotice({ caseId, refreshKey, calculationNotice = t
     };
   }, [caseId, refreshKey]);
 
-  if (loadFailed) {
+  if (loadFailure) {
     // Okuma hatası "uyarı yok" ile karıştırılmaz
     return (
       <div data-testid="acilis-masraf-talebi-durum-okunamadi" className="px-3 py-1 text-[10px] text-gray-500 border-b flex-shrink-0">
-        Açılış masraf talebi durumu okunamadı.
+        {loadFailure}
       </div>
     );
   }

@@ -8,6 +8,7 @@ import { useAuth } from "@/lib/auth-context";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { PendingDistributionDecisions } from "@/components/expense/PendingDistributionDecisions";
 import { ApproverAvailability } from "@/components/office-approval/ApproverAvailability";
+import { ClientFinanceScopeNote } from "@/components/scope/ClientFinanceScopeNote";
 import { ClipboardCheck } from "lucide-react";
 import { officeApprovalApi, type OfficeApprovalSummary, type OfficeApprovalStatusValue } from "@/lib/api/office-approval";
 import { OfficeApprovalDetailDrawer } from "@/components/office-approval/OfficeApprovalDetailDrawer";
@@ -107,6 +108,7 @@ function ApprovalInbox() {
         </select>
       </div>
 
+      {view === "inbox" && <ClientFinanceScopeNote className="mb-2" />}
       <div className="bg-white rounded-lg border">
         {loading ? (
           <div className="p-8 text-center text-gray-500">Yükleniyor...</div>

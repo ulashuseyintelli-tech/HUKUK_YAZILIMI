@@ -33,6 +33,13 @@ dbDescribe('F03 kısıtlı profil — müvekkil mali görme izni', () => {
     expect(lines((await w.sweep(w.admin, /Masraf takibi/)).leaks)).toEqual([]);
   });
 
+  it('R06d E1 — izin ekranının müvekkil listesi kısıtlı rolle okunur; yönetici olmayana kapalıdır', async () => {
+    const LIST = '/office/view-all-permissions/clients';
+    const list = await w.get(w.admin, `${LIST}?search=Birinci`);
+    expect([list.status, list.body]).toEqual([200, { items: [{ clientId: w.a, clientName: 'Sentetik Birinci', identityMasked: null }], page: 1, hasMore: false }]);
+    expect((await w.get(w.partner, LIST)).status).toBe(403);
+  });
+
   it('yönetici izni verir ve geri alır; yalnız o müvekkil açılır', async () => {
     const body = { personType: 'lawyer', personId: w.partner.lawyerId, key: FINANCE_KEY(w.a) };
     const given = await w.post(w.admin, '/office/view-all-permissions', { ...body, effect: 'ALLOW' });

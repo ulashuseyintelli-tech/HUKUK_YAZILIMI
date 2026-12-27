@@ -251,4 +251,44 @@ describeDb("R06d — tebligat sonucu kapıları (gerçek HTTP + tek kullanımlı
       expect(await t.row()).toEqual(before);
     });
   });
+
+  // R06d inceleme, belge bulgusu 7: yalnız 21/2 siliniyordu; 21/1 ve TK 20 rejimi ile tebliğ günü sonraki sonuçta duruyordu.
+  describe("muhtar sonucu düzeltilince önceki rejim ve tebliğ günü kalmaz", () => {
+    const TK20 = { ...MUHTAR, tk21Type: "TK_20", tk20CompletionMode: "NOTICE_POSTED", tk20CompletionDate: "2026-07-06", pttResultDate: "2026-07-06", muhtarlikDate: "2026-07-06" };
+    const TK211 = { ...MUHTAR, pttResultDate: "2026-07-06", muhtarlikDate: "2026-07-06" };
+    const notes = async (t: { caseDebtorId: string }) =>
+      (await db.serviceHistory.findMany({ where: { caseDebtorId: t.caseDebtorId }, orderBy: { createdAt: "asc" } })).map((row) => row.note).filter((note) => note?.includes("geri alındı"));
+
+    it.each([
+      ["TK 21/1", "iade", TK211, "TASINMIS", "IADE_GELDI", ["RETURNED", null]],
+      ["TK 21/1", "teslim", TK211, "TESLIM_EDILDI", "TESLIM_EDILDI", ["DELIVERED", "2026-07-20"]],
+      ["TK 20", "iade", TK20, "TASINMIS", "IADE_GELDI", ["RETURNED", null]],
+      ["TK 20", "teslim", TK20, "TESLIM_EDILDI", "TESLIM_EDILDI", ["DELIVERED", "2026-07-20"]],
+    ])("%s → %s", async (regime, _to, first, pttResult, status, debtor) => {
+      const t = await world();
+      await t.result(first);
+      expect((await t.row()).tebligSayilmaDate).not.toBeNull();
+      const { message } = await t.result({ pttResult, pttResultDate: "2026-07-20" });
+      expect(await t.row()).toMatchObject({ status, tk21Type: null, tebligSayilmaDate: null });
+      expect(await t.debtorState()).toEqual(debtor);
+      expect(message).toContain(`Önceki ${regime} sonucu ve tarihi geri alındı.`);
+      expect(await notes(t)).toEqual([expect.stringContaining(`${regime} kaydı geri alındı`)]);
+    });
+
+    it("aynı rejim yeniden girilince geri alma yazılmaz", async () => {
+      const t = await world();
+      await t.result(TK211);
+      const { message } = await t.result({ ...TK211, muhtarlikDate: "2026-07-07" });
+      expect(await t.row()).toMatchObject({ tk21Type: "TK_21_1", tebligSayilmaDate: new Date("2026-07-07") });
+      expect([message.includes("geri alındı"), await notes(t)]).toEqual([false, []]);
+    });
+
+    it("TK 20 sonucu 21/1 diye düzeltilince yeni rejim ve gün yazılır, borçludaki gün yeni sonuçtandır", async () => {
+      const t = await world();
+      await t.result(TK20);
+      await t.result({ ...TK211, pttResultDate: "2026-07-09", muhtarlikDate: "2026-07-09" });
+      expect(await t.row()).toMatchObject({ tk21Type: "TK_21_1", tebligSayilmaDate: new Date("2026-07-09") });
+      expect(await t.debtorState()).toEqual(["MUHTAR", "2026-07-09"]);
+    });
+  });
 });
