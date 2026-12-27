@@ -88,7 +88,7 @@ dbDescribe('Kısıtlı kurulum — sahibi okunamayan avans', () => {
       expect(JSON.stringify(body)).not.toMatch(TRACES);
     }
     const prepare = await w.post(w.partner, `/cases/${detached}/uyap/prepare`, {});
-    expect([prepare.status, prepare.body.code]).toEqual([403, 'F03_ROLE_DENIED']); // hazırlık kararı da bu kurulumda avansa bakamaz
+    expect([prepare.status, prepare.body.code]).toEqual([403, 'F03_READ_ONLY']); // hazırlık kararı (avans yeterliliği) bu kurulumda kapalıdır
     expect(JSON.stringify(prepare.body)).not.toMatch(TRACES);
     const ledger = await w.get(w.partner, `/cases/${detached}/balance/ledger`);
     expect([ledger.status, ledger.body.code]).toEqual([403, 'ADVANCE_OWNER_UNREADABLE']);

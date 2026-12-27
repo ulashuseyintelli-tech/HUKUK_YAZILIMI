@@ -131,8 +131,8 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
     expect((await deadlocks()) - before).toBe(0);
   }
 
-  /** Defterden bağımsız toplam (ürün hesabını kullanmaz): son sahip kaydı, yoksa ödemenin / talebin müvekkili. A + B = dosya bakiyesi. */
-  async function books() {
+  /** Defterden bağımsız toplam (ürün hesabını kullanmaz): son sahip kaydı, yoksa ödemenin / talebin müvekkili. A + B + sahibi belirsiz = dosya bakiyesi. */
+  async function books(unassigned = 0) {
     const tenantId = t.w.tenantId;
     const [rows, payments, requests] = await Promise.all([
       t.db.balanceLedger.findMany({ where: { tenantId }, include: { owners: { orderBy: { version: 'desc' }, take: 1 } } }),
@@ -144,7 +144,7 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
       .filter((row) => (row.owners[0]?.clientId ?? source.get(row.sourceId ?? '')) === clientId)
       .reduce((total, row) => total.plus(row.amount), new Prisma.Decimal(0)).toNumber();
     const result = { a: sum(t.a), b: sum(t.b), file: await t.fileBalance() };
-    expect(result.a + result.b).toBe(result.file);
+    expect(result.a + result.b + unassigned).toBe(result.file);
     return { ...result, rows: rows.length };
   }
 
@@ -220,6 +220,62 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
         verify: async (_order, a, b) => {
           expect([outcome(a), outcome(b)]).toEqual([spent, spent]);
           expect(await books()).toEqual({ a: 0, b: 0, file: 0, rows: 4 });
+        },
+      });
+    });
+
+    it('soru 11-B, sahibi belirsiz açık (-200) varken: ikisi de sınırının tamamını aynı anda harcar; açık ikisinden de ayrılı kalır', async () => {
+      await rounds({
+        setup: async () => {
+          await t.opening(1000, 500);
+          await t.legacy(-200);
+        },
+        first: spend(A, 800),
+        second: spend(B, 300, 1),
+        peerWaits: [true, true],
+        verify: async (_order, a, b) => {
+          expect([outcome(a), outcome(b)]).toEqual([spent, spent]);
+          expect(await books(-200)).toEqual({ a: 200, b: 200, file: 200, rows: 5 });
+          await t.expectClientRefused('debit', t.a, 0.01);
+          await t.expectClientRefused('expense-actual', t.b, 0.01);
+        },
+      });
+    });
+
+    it('soru 11-B, sahibi belirsiz açık (-200) varken: A sınırını aşar, B aynı anda kendi sınırını harcar; ret ötekini etkilemez', async () => {
+      await rounds({
+        setup: async () => {
+          await t.opening(1000, 500);
+          await t.legacy(-200);
+        },
+        first: spend(A, 800.01),
+        second: spend(B, 300),
+        peerWaits: [false, true],
+        verify: async (_order, a, b) => {
+          expect([outcome(a), outcome(b)]).toEqual([refused, spent]);
+          expect(await books(-200)).toEqual({ a: 1000, b: 200, file: 1000, rows: 4 });
+        },
+      });
+    });
+
+    it("sahibi belirsiz açık ↔ B'nin gideri: açığın A'nın olduğu onaylanmadan B onu harcayamaz, onaydan sonra tamamını harcar", async () => {
+      let approval = '';
+      let partner = '';
+      await rounds({
+        setup: async () => {
+          await t.opening(1000, 500);
+          const debt = await t.legacy(-200);
+          partner = await t.secondPartner();
+          approval = (await t.requestOwner(debt, t.a)).body.officeApprovalRequestId;
+        },
+        first: spend(B, 500),
+        second: () => () => t.approve(approval, partner),
+        peerWaits: [false, false], // reddedilen gider de sahip kaydı da avans hesabını yazmaz
+        verify: async (order, expense, assigned) => {
+          expect(outcome(assigned)).toEqual([201, undefined]);
+          const written = order === 'free' ? expense.status === 201 : order === 'second';
+          expect(outcome(expense)).toEqual(written ? spent : refused);
+          expect(await books()).toEqual({ a: 800, b: written ? 0 : 500, file: written ? 800 : 1300, rows: written ? 4 : 3 });
         },
       });
     });
