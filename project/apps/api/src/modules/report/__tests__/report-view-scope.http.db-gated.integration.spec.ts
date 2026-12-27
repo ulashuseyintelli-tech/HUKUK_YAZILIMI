@@ -17,6 +17,7 @@ import { RiskModule } from "../../risk/risk.module";
 import { ReportController } from "../report.controller";
 import { ReportModule } from "../report.module";
 import { ReportService } from "../report.service";
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * FINAL R03 — K-EK-09 (seçenek 3 + owner talimatı R03 §3): raporlar ve sayaçlar aktörün görebildiği dosyalardan üretilir.
@@ -171,6 +172,11 @@ describeDb("K-EK-09 — raporlar ve sayaçlar dosya görünüm kapsamında (ger�
       return groupId;
     };
     group = { a: await seedOffice(w.tA, [...A_CASE_KEYS]), b: await seedOffice(w.tB, ["b1"]) };
+    // Soru 17-B: aktörler KENDİ bürolarının müvekkillerinde mali izinlidir; sonucu daraltan yalnız dosya görünüm kapsamıdır.
+    for (const key of ["admin", "resp", "creator", "link", "staff", "noView", "allow", "deny", "nobody", "viewer"] as const) {
+      await grantClientFinance(db, w.tA, w.u[key], ...A_CASE_KEYS.map((k) => client[k].id));
+    }
+    for (const key of ["allow", "nobody"] as const) await grantClientFinance(db, w.tB, w.v[key], client.b1.id);
   });
 
   afterEach(() => flag.restore());
@@ -372,10 +378,13 @@ describeDb("K-EK-09 — raporlar ve sayaçlar dosya görünüm kapsamında (ger�
     });
   });
 
-  it("bayrak açıkken toplamın kapsamı yanıtta yazar; kapalıyken gövdeye alan eklenmez", async () => {
+  it("bayrak açıkken toplamın kapsamı yanıtta yazar; kapalıyken yalnız mali izinle daralan tahsilat toplamı yazar", async () => {
     for (const path of ["/reports/dashboard", "/reports/collection-summary"]) {
       flag.off();
-      expect((await okBody(w.u.link, path)).body.data.semantics).not.toHaveProperty("viewScope");
+      const { semantics } = (await okBody(w.u.link, path)).body.data;
+      // Soru 17-B: tahsilat toplamı dosya kapsamı kapalıyken de mali izinle sınırlıdır; yanıt bunu söyler.
+      if (path === "/reports/collection-summary") expect(semantics.viewScope).toBe("VISIBLE_CASES");
+      else expect(semantics).not.toHaveProperty("viewScope");
       flag.on();
       expect((await okBody(w.u.link, path)).body.data.semantics.viewScope).toBe("VISIBLE_CASES");
     }

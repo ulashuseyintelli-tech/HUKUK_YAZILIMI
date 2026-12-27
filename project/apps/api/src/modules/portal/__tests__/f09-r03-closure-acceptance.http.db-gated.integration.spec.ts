@@ -42,6 +42,7 @@ import { PORTAL_PASSWORD_MIN_LENGTH } from '../dto/portal-password.dto';
 import { PortalAuthGuard } from '../portal-auth.guard';
 import { PortalController } from '../portal.controller';
 import { PORTAL_MESSAGE_RECIPIENT_CLOSED, PortalService } from '../portal.service';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * F09 R03 PR-10 — KAPANIŞ KABUL SENARYOSU (paket §8). Tek dosya, gerçek HTTP + gerçek Nest bileşimi + gerçek,
@@ -194,6 +195,10 @@ dbDescribe('F09 R03 PR-10 — kapanış kabul senaryosu (gerçek HTTP, portal JW
     uOutsider = await person('ADMIN', null, false); // aynı kiracı, dosyaya bağlı değil
     uForeign = await person('USER', 'PARTNER', false, foreign);
     await proveTestIdentities(db, tenant, [uPrep, uReq, uSel, uM, uP1, uP2, uViewer, uOutsider]); // R06 / S34: onay iki kanıtlı kişi ister
+    // Soru 17-B: bürodaki kişiler bu müvekkilde mali izinlidir. Soru 51-B: iki onayı veren uM ve uP2 büronun mali yetkilileridir.
+    for (const userId of [uPrep, uReq, uSel, uM, uP1, uP2, uViewer, uOutsider]) await grantClientFinance(db, tenant, userId, clientId);
+    await appointFinanceManager(db, tenant, uM);
+    await appointSecondFinanceApprover(db, tenant, uP2);
   });
 
   afterEach(async () => {
@@ -212,6 +217,7 @@ dbDescribe('F09 R03 PR-10 — kapanış kabul senaryosu (gerçek HTTP, portal JW
     await db.portalNotification.deleteMany({ where: { clientId: { in: (await db.client.findMany({ where: { tenantId: { in: tids } }, select: { id: true } })).map((row) => row.id) } } });
     await db.portalDocument.deleteMany({ where: { tenantId: { in: tids } } });
     await db.clientLegalHold.deleteMany({ where: { tenantId: { in: tids } } });
+    await db.permissionGrant.deleteMany({ where: { tenantId: { in: tids } } });
     await db.officeApprovalRequest.deleteMany({ where: { tenantId: { in: tids } } });
     await sql(`DELETE FROM "ClientFinancialDisclosureLine" WHERE "tenantId" = '${tenant}'`);
     await sql(`UPDATE "ClientFinancialDisclosure" SET "currentVersionId" = NULL WHERE "tenantId" = '${tenant}'`);
@@ -765,9 +771,9 @@ dbDescribe('F09 R03 PR-10 — kapanış kabul senaryosu (gerçek HTTP, portal JW
 
   // ════════════════════════════════════════════════════════════════════════════════════════════════════
   it('K6 durum → çıkış yolu matrisi: on bir durumun her birinde ofis okumasının sunduğu eylemler (yetkili onaycı gözüyle) birleşik ağaçta ölçülür; bağsız (ilk) sürümde çıkışsız kalan tek durum kanıtı belirsiz gönderimdir (K1); bağlı düzeltme kolu K7 testindedir', async () => {
-    /** Yetkili onaycı (uP1; talep eden / ofis onaycısı / alıcıyı seçen DEĞİL) için açık olan eylemlerin sıralı listesi. */
+    /** Yetkili onaycı (uP2; soru 51-B: ikinci mali yetkili. Talep eden / ofis onaycısı / alıcıyı seçen DEĞİL) için açık olan eylemlerin sıralı listesi. */
     const open = async (versionId: string) => {
-      const body = (await fdRead(versionId, uP1).expect(200)).body as { status: string; actions: Record<string, boolean> };
+      const body = (await fdRead(versionId, uP2).expect(200)).body as { status: string; actions: Record<string, boolean> };
       return { status: body.status, open: Object.keys(body.actions).filter((key) => body.actions[key] === true).sort() };
     };
 
