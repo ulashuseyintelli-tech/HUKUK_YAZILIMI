@@ -3,9 +3,7 @@ import {
   TemplateEngineService,
   TemplateInstrumentInfo,
 } from '../template-engine.service';
-
-// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
-jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+import { sentetikOran } from './sentetik-oran';
 
 const activeCaseDebtor = {
   role: 'ASIL_BORCLU',
@@ -20,6 +18,7 @@ const activeCaseDebtor = {
 };
 
 const caseRecord = {
+  id: 'case-1',
   fileNumber: '2026/1',
   startDate: new Date('2026-01-01T00:00:00.000Z'),
   type: 'CHECK',
@@ -41,7 +40,8 @@ function buildService(instruments: any[] = []) {
     case: { findFirst: jest.fn().mockResolvedValue(caseRecord) },
     caseInstrument: { findMany: jest.fn().mockResolvedValue(instruments) },
   };
-  return { service: new TemplateEngineService(prisma), prisma };
+  const rateProvider = sentetikOran();
+  return { service: new TemplateEngineService(prisma, rateProvider), prisma };
 }
 
 function makeTemplateData(
@@ -57,7 +57,7 @@ function makeTemplateData(
     debtors: [],
     claimItems: [],
     totals: { principal: 2500, interest: 0, fees: 0, total: 2500, currency: 'TRY' },
-    interestInfo: { type: 'YASAL', description: '', variableRate: true },
+    interestInfo: { type: 'YASAL', rate: 24, description: 'YILLIK %24,00 (YASAL) değişen oranlarda', variableRate: true },
     caseType: 'CHECK',
     subCategory: 'CEK',
     executionPath: 'HACIZ',

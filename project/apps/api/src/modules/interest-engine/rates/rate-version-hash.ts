@@ -21,12 +21,12 @@ export function generateRateTableVersion(rates: RateEntry[]): string {
   const sortedRates = [...rates].sort((a, b) => {
     const typeCompare = a.interestType.localeCompare(b.interestType);
     if (typeCompare !== 0) return typeCompare;
-    return a.validFrom.localeCompare(b.validFrom);
+    return a.validFrom.localeCompare(b.validFrom) || (a.validTo ?? '').localeCompare(b.validTo ?? '') || a.annualRate - b.annualRate;
   });
 
   // Create canonical string representation
   const canonical = sortedRates.map(r => 
-    `${r.interestType}|${r.validFrom}|${r.annualRate}|${r.source}`
+    [r.interestType, r.validFrom, r.validTo ?? '', r.annualRate, r.source, r.sourceReference ?? ''].join('|')
   ).join('\n');
 
   return createHash('sha256').update(canonical).digest('hex').substring(0, 16);
@@ -38,10 +38,18 @@ export function generateRateTableVersion(rates: RateEntry[]): string {
 export function generateRateEntryHash(entry: {
   interestType: string;
   validFrom: string;
+  validTo?: string;
   annualRate: number;
   source: string;
+  sourceRef?: string;
+  sourceUrl?: string;
+  gazetteDate?: string;
+  gazetteNumber?: string;
 }): string {
-  const data = `${entry.interestType}|${entry.validFrom}|${entry.annualRate}|${entry.source}`;
+  const data = [
+    entry.interestType, entry.validFrom, entry.validTo ?? '', entry.annualRate, entry.source, entry.sourceRef ?? '', entry.sourceUrl ?? '',
+    entry.gazetteDate ?? '', entry.gazetteNumber ?? '',
+  ].join('|');
   return createHash('sha256').update(data).digest('hex').substring(0, 16);
 }
 

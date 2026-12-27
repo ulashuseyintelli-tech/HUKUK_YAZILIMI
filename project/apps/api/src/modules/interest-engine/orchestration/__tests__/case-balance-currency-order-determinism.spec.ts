@@ -37,6 +37,10 @@ const sabit = (id: string, currency: string, amount: number, start: string, rate
   id, itemType: 'PRINCIPAL', currency, status: 'ACTIVE', metadata: null, interestType: 'SABIT',
   interestTypeCode: null, interestRate: rate, interestStartDate: d(start), interestAccrualStatus: 'ACCRUES',
   interestStartDateProvenance: null, amount, demandedAmount: amount,
+  // Döviz alacağında oran, alacağa bağlı ve kaynağı yazılı çizelgeden gelir
+  ...(currency === 'TRY' ? {} : {
+    interestRateSchedule: [{ kind: 'AKDI', currency, validFrom: start, validTo: null, annualRatePercent: rate, sourceReference: 'Sentetik sözleşme m.4' }],
+  }),
 });
 const col = (id: string, currency: string, amount: number, date: string) => ({
   id, status: 'CONFIRMED', cancelledAt: null, amount, currency, date: d(date), sourceType: 'BANKA', channel: null,

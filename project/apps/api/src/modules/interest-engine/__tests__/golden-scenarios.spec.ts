@@ -356,6 +356,7 @@ describe('Task 15: Golden Scenarios', () => {
         startDate: '2025-01-15', 
         interestType: InterestTypeCode.LEGAL_3095, 
         dayCountBasis: 365,
+        rateSchedule: [{ id: 'b1', kind: 'DOVIZ_BANKA', validFrom: '2025-01-01', validTo: '2025-12-31', annualRate: 0.09, source: 'Banka yazısı: sentetik' }],
       };
       
       const request: CalculationRequest = {
@@ -396,6 +397,7 @@ describe('Task 15: Golden Scenarios', () => {
         startDate: '2025-02-01', 
         interestType: InterestTypeCode.LEGAL_3095, 
         dayCountBasis: 365,
+        rateSchedule: [{ id: 'b1', kind: 'DOVIZ_BANKA', validFrom: '2025-01-01', validTo: '2025-12-31', annualRate: 0.08, source: 'Banka yazısı: sentetik' }],
       };
       
       const request: CalculationRequest = {
@@ -429,7 +431,8 @@ describe('Task 15: Golden Scenarios', () => {
       
       const claims: ClaimBucket[] = [
         { id: 'c1', amount: 100000, currency: 'TRY', startDate: '2025-01-15', interestType: InterestTypeCode.LEGAL_3095, dayCountBasis: 365 },
-        { id: 'c2', amount: 5000, currency: 'USD', startDate: '2025-01-15', interestType: InterestTypeCode.COMMERCIAL_AVANS_3095_2_2, dayCountBasis: 365 },
+        { id: 'c2', amount: 5000, currency: 'USD', startDate: '2025-01-15', interestType: InterestTypeCode.COMMERCIAL_AVANS_3095_2_2, dayCountBasis: 365,
+          rateSchedule: [{ id: 'b1', kind: 'DOVIZ_BANKA', validFrom: '2025-01-01', validTo: '2025-12-31', annualRate: 0.09, source: 'Banka yazısı: sentetik' }] },
       ];
       
       const request: CalculationRequest = {

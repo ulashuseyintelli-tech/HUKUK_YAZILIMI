@@ -114,6 +114,7 @@ const seedReadyDraft = (currency: string, limitationChecked = true) =>
         takipTuruId: 'tt-ilamsiz',
         startDate: '2026-09-01',
         currency,
+        ...(currency === 'TRY' ? {} : { fxClaimForm: 'FIILI_ODEME_KURU' }), // K-20: dövizli dosyada zorunlu seçim
         interestType: 'YASAL',
         interestTypeSelected: true,
       },

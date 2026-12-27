@@ -177,15 +177,19 @@ class InterestInfoDto {
   @IsString()
   type: string;
 
+  /** Yalnız sabit oranlı türde, kullanıcının yazdığı yıllık yüzde. */
   @IsOptional()
   @IsNumber()
   rate?: number;
 
+  /** Eski istemciler gönderir; yok sayılır (metni ve değişen oranı sunucu yazar). */
+  @IsOptional()
   @IsString()
-  description: string;
+  description?: string;
 
+  @IsOptional()
   @IsBoolean()
-  variableRate: boolean;
+  variableRate?: boolean;
 
   /** Yalnız açıkça `false` ise faiz istenmiyor sayılır (soru 6-A). Oran ve açıklama sunucuda belirlenir. */
   @IsOptional()
@@ -288,7 +292,7 @@ export class GenerateTakipTalebiDto {
 
 // F02-D-2 dilim 2 (owner "Burada başla" 30.10.2026): VIEWER dosyadan belge artifact ÜRETEMEZ (`cases/:caseId/documents/:format` —
 // artifact kaydı + denetim izi = yazma). Ölçülen boşluk: yalnız JWT; TemplateEngineService rol sormuyor. JSON gövdesinden üreten 10 POST
-// (metin / önizleme / indirme / PDF / Word / UDF / XML) DB okumaz-yazmaz, denetim izi yazmaz, dış çağrı yapmaz → `@AllowViewerReadOnlyPost`
+// (metin / önizleme / indirme / PDF / Word / UDF / XML) yazmaz; faiz oranını büronun tablosundan OKUR, denetim izi yazmaz, dış çağrı yapmaz → `@AllowViewerReadOnlyPost`
 // (kaynaktan doğrulandı; statik bekçi template-engine-viewer-read-only-posts.static.spec.ts). Kapalı kural OWN-13 §51 / AK-1a / B4-B6
 // `ViewerWriteDenyGuard` (JwtAuthGuard'dan SONRA). Okuma uçları (GET; dosyadan üretim/indirme dahil) DEĞİŞMEZ.
 @Controller('template-engine')
@@ -305,7 +309,7 @@ export class TemplateEngineController {
   /**
    * Takip Talebi (Örnek 1) belgesi oluştur - JSON data ile
    */
-  @AllowViewerReadOnlyPost() // iş verisi yazmaz; elle yazılan numara kayıtlı müvekkile uyuyorsa denetim izi yazılır (R06b S24, draft-client-identity.service.ts)
+  @AllowViewerReadOnlyPost() // iş verisi yazmaz; faiz oranı yalnız okunur; elle yazılan numara kayıtlı müvekkile uyuyorsa denetim izi yazılır (R06b S24, draft-client-identity.service.ts)
   @Post('takip-talebi')
   async generateTakipTalebi(
     @Body() dto: GenerateTakipTalebiDto,
@@ -318,7 +322,7 @@ export class TemplateEngineController {
   /** Taslağın metin biçimi: elle yazılan numara denetlenir, not metnin başına yazılır. */
   private async draftText(dto: GenerateTakipTalebiDto, tenantId: string, userId: string): Promise<GeneratedDocument> {
     assertClientDraftRequirements(dto, 'takip-talebi');
-    const data = await this.draftClientIdentity.checkTypedNumbers(await this.templateEngineService.withDraftInterest(dto as TemplateData, 'TEXT'), { tenantId, userId, format: 'TEXT', caseId: dto.identityCaseId });
+    const data = await this.draftClientIdentity.checkTypedNumbers(await this.templateEngineService.resolveDraftInterest(dto as TemplateData, tenantId), { tenantId, userId, format: 'TEXT', caseId: dto.identityCaseId });
     return this.templateEngineService.withIdentityNotice(this.templateEngineService.generateTakipTalebi(data), data);
   }
 
@@ -343,7 +347,7 @@ export class TemplateEngineController {
   /**
    * Takip Talebi önizleme - HTML formatında
    */
-  @AllowViewerReadOnlyPost() // iş verisi yazmaz; elle yazılan numara kayıtlı müvekkile uyuyorsa denetim izi yazılır (R06b S24, draft-client-identity.service.ts)
+  @AllowViewerReadOnlyPost() // iş verisi yazmaz; faiz oranı yalnız okunur; elle yazılan numara kayıtlı müvekkile uyuyorsa denetim izi yazılır (R06b S24, draft-client-identity.service.ts)
   @Post('takip-talebi/preview')
   async previewTakipTalebi(
     @Body() dto: GenerateTakipTalebiDto,
@@ -363,7 +367,7 @@ export class TemplateEngineController {
   /**
    * Takip Talebi indir - Text dosyası olarak
    */
-  @AllowViewerReadOnlyPost() // iş verisi yazmaz; elle yazılan numara kayıtlı müvekkile uyuyorsa denetim izi yazılır (R06b S24, draft-client-identity.service.ts)
+  @AllowViewerReadOnlyPost() // iş verisi yazmaz; faiz oranı yalnız okunur; elle yazılan numara kayıtlı müvekkile uyuyorsa denetim izi yazılır (R06b S24, draft-client-identity.service.ts)
   @Post('takip-talebi/download')
   async downloadTakipTalebi(
     @Body() dto: GenerateTakipTalebiDto,
@@ -394,11 +398,11 @@ export class TemplateEngineController {
   /**
    * Ödeme Emri (Örnek 7) belgesi oluştur - JSON data ile
    */
-  @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
+  @AllowViewerReadOnlyPost() // yazma / denetim izi / dış çağrı yok; yalnız faiz oranı okunur (template-engine.service.ts, statik bekçi)
   @Post('odeme-emri')
-  generateOdemeEmri(@Body() dto: GenerateTakipTalebiDto): GeneratedDocument {
+  async generateOdemeEmri(@Body() dto: GenerateTakipTalebiDto, @CurrentUser('tenantId') tenantId: string): Promise<GeneratedDocument> {
     assertClientDraftRequirements(dto, 'odeme-emri');
-    return this.templateEngineService.generateOdemeEmri(dto as TemplateData);
+    return this.templateEngineService.generateOdemeEmri(await this.templateEngineService.resolveDraftInterest(dto as TemplateData, tenantId, 'odeme-emri'));
   }
 
   /**
@@ -421,11 +425,11 @@ export class TemplateEngineController {
   /**
    * İcra Emri (Örnek 4-5) belgesi oluştur - JSON data ile
    */
-  @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
+  @AllowViewerReadOnlyPost() // yazma / denetim izi / dış çağrı yok; yalnız faiz oranı okunur (template-engine.service.ts, statik bekçi)
   @Post('icra-emri')
-  generateIcraEmri(@Body() dto: GenerateTakipTalebiDto): GeneratedDocument {
+  async generateIcraEmri(@Body() dto: GenerateTakipTalebiDto, @CurrentUser('tenantId') tenantId: string): Promise<GeneratedDocument> {
     assertClientDraftRequirements(dto, 'icra-emri');
-    return this.templateEngineService.generateIcraEmri(dto as TemplateData);
+    return this.templateEngineService.generateIcraEmri(await this.templateEngineService.resolveDraftInterest(dto as TemplateData, tenantId, 'icra-emri'));
   }
 
   /**
@@ -469,7 +473,8 @@ export class TemplateEngineController {
     @Res() res: Response,
   ): Promise<void> {
     assertClientDraftRequirements(dto, 'takip-talebi');
-    const data = await this.draftClientIdentity.resolve(await this.templateEngineService.withDraftInterest(dto as TemplateData, 'PDF'), { tenantId, userId, format: 'PDF', caseId: dto.identityCaseId });
+    // Oran ÖNCE çözülür: bulunamazsa belge durur ve numaraya erişim izi yazılmaz
+    const data = await this.draftClientIdentity.resolve(await this.templateEngineService.resolveDraftInterest(dto as TemplateData, tenantId), { tenantId, userId, format: 'PDF', caseId: dto.identityCaseId });
     const pdfBuffer = await this.templateEngineService.generateTakipTalebiPdf(data);
     
     res.setHeader('Content-Type', 'application/pdf');
@@ -518,7 +523,8 @@ export class TemplateEngineController {
   ): Promise<void> {
     // K3-L Faz 2: istek gövdesi (TCKN/VKN/IBAN/adres) LOGLANMAZ; çıktı sunucu tarafında TASLAK olarak işaretlenir
     assertClientDraftRequirements(dto, 'takip-talebi');
-    const data = await this.draftClientIdentity.resolve(await this.templateEngineService.withDraftInterest(dto as TemplateData, 'DOCX'), { tenantId, userId, format: 'WORD', caseId: dto.identityCaseId });
+    // Oran ÖNCE çözülür: bulunamazsa belge durur ve numaraya erişim izi yazılmaz
+    const data = await this.draftClientIdentity.resolve(await this.templateEngineService.resolveDraftInterest(dto as TemplateData, tenantId), { tenantId, userId, format: 'WORD', caseId: dto.identityCaseId });
     const wordBuffer = await this.templateEngineService.generateTakipTalebiWord(data);
     
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
@@ -557,7 +563,7 @@ export class TemplateEngineController {
   /**
    * Takip Talebi UDF oluştur - JSON data ile (UYAP'a gönderim için)
    */
-  @AllowViewerReadOnlyPost() // iş verisi yazmaz; elle yazılan numara kayıtlı müvekkile uyuyorsa denetim izi yazılır (R06b S24, draft-client-identity.service.ts)
+  @AllowViewerReadOnlyPost() // iş verisi yazmaz; faiz oranı yalnız okunur; elle yazılan numara kayıtlı müvekkile uyuyorsa denetim izi yazılır (R06b S24, draft-client-identity.service.ts)
   @Post('takip-talebi/udf')
   async generateTakipTalebiUdf(
     @Body() dto: GenerateTakipTalebiDto,
@@ -565,7 +571,8 @@ export class TemplateEngineController {
     @CurrentUser('id') userId: string,
   ): Promise<UdfDocument> {
     assertClientDraftRequirements(dto, 'takip-talebi');
-    const data = await this.draftClientIdentity.checkTypedNumbers(await this.templateEngineService.withDraftInterest(dto as TemplateData, 'UDF'), { tenantId, userId, format: 'UDF', caseId: dto.identityCaseId });
+    // Oran ÖNCE çözülür: bulunamazsa belge durur ve numaraya erişim izi yazılmaz
+    const data = await this.draftClientIdentity.checkTypedNumbers(await this.templateEngineService.resolveDraftInterest(dto as TemplateData, tenantId), { tenantId, userId, format: 'UDF', caseId: dto.identityCaseId });
     return this.templateEngineService.generateTakipTalebiUdf(data);
   }
 
@@ -628,7 +635,8 @@ export class TemplateEngineController {
     @Res() res: Response,
   ): Promise<void> {
     assertClientDraftRequirements(dto, 'takip-talebi');
-    const data = await this.draftClientIdentity.resolve(await this.templateEngineService.withDraftInterest(dto as TemplateData, 'XML'), { tenantId, userId, format: 'XML', caseId: dto.identityCaseId });
+    // Oran ÖNCE çözülür: bulunamazsa belge durur ve numaraya erişim izi yazılmaz
+    const data = await this.draftClientIdentity.resolve(await this.templateEngineService.resolveDraftInterest(dto as TemplateData, tenantId), { tenantId, userId, format: 'XML', caseId: dto.identityCaseId });
     const xmlContent = this.templateEngineService.generateTakipTalebiXml(data);
     
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');

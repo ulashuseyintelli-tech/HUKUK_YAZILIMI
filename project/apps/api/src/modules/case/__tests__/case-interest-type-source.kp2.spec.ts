@@ -3,16 +3,17 @@
  *  - Yeni dosyada tür istekte açıkça gelmediyse şema varsayılanı (YASAL) KESİN tercih sayılmaz: kaynak SYSTEM_DEFAULT yazılır.
  *  - Mevcut dosyaların faiz türü DEĞİŞTİRİLMEZ; kaynağı doğrulanamayan eski YASAL uyarıyla gösterilir, geçersiz sayılmaz.
  *  - TK-13 (yeni dosya kısmı): açıkça seçilmiş YASAL belge şablonunda "belirtilmemiş" sayılıp TİCARİ ile ezilmez; kaynağı
- *    bilinmeyen eski YASAL'da mevcut şablon davranışı korunur.
+ *    bilinmeyen eski YASAL'da tür tahmin edilmez: kambiyo dosyasında belge durur, seçim istenir (K-09).
  */
 import { CaseService } from '../case.service';
-import { TemplateEngineService } from '../../template-engine/template-engine.service';
+import { filingInterestOf } from '../../template-engine/filing-claims';
 import {
   caseInterestTypeSourceForCreate,
   isExplicitCaseInterestType,
   isUnconfirmedDefaultLegalInterest,
   readCaseInterestTypeSource,
 } from '../../../common/case-interest-type-source';
+import { sentetikOran } from '../../template-engine/__tests__/sentetik-oran';
 
 // Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
 jest.mock('../../template-engine/verified-interest-rate', () => ({ verifiedInterestRate: async ({ type }: { type: string }) => (type === 'TICARI' ? 48 : 24) }));
@@ -40,10 +41,6 @@ function createHarness() {
     ),
   };
   return { service, caseCreate };
-}
-
-function templateService(): TemplateEngineService {
-  return new TemplateEngineService({} as any, { log: jest.fn() } as any);
 }
 
 describe('K3-L KP-2: kaynak yardımcıları', () => {
@@ -96,7 +93,9 @@ describe('K3-L KP-2: dosya açılışında faiz türü kaynağı yazılır', () 
 });
 
 describe('K3-L TK-13 (yeni dosya kısmı): şablon açıkça seçilmiş YASAL\'ı TİCARİ ile ezmez', () => {
-  const determine = (record: Record<string, unknown>) => (templateService() as any).determineInterestInfo(record);
+  const determine = (record: Record<string, unknown>) => 
+    filingInterestOf({} as any, sentetikOran(), 't1', { id: 'c1', ...record }, { filingDate: '2026-08-15', totals: { principal: 1000, interest: 0, fees: 0, total: 1000, currency: 'TRY' } })
+      .catch((error) => { throw error.toHttp?.('Belge üretilmedi') ?? error; });
   // Kayıtlı dosyada `subCategory` yalnız GENEL / NAFAKA / DOVIZ / KIRA / CEZA olabilir; şablonu TİCARİ'ye düşüren dosya
   // TÜRÜDÜR (CHECK / BOND). Fikstür gerçek değer taşır (önceki 'CEK' değeri veritabanında bulunamaz).
   const CEK_CASE = { type: 'CHECK', subCategory: 'GENEL', currency: 'TRY', interestType: 'YASAL' };
@@ -106,20 +105,22 @@ describe('K3-L TK-13 (yeni dosya kısmı): şablon açıkça seçilmiş YASAL\'�
     expect(info).toMatchObject({ type: 'YASAL', rate: 24 });
   });
 
-  it('çek dosyası + kaynağı bilinmeyen eski YASAL → mevcut davranış korunur (TİCARİ); dosya kaydı değişmez', async () => {
+  // Beklenti değişti (K-09): türü seçilmemiş kambiyo dosyasında ticari faiz tahmin edilmez, belge durur ve seçim istenir.
+  const secimIstenir = { response: { code: 'INTEREST_RATE_UNAVAILABLE', reason: 'INTEREST_UNRESOLVED', message: expect.stringContaining('faiz türünü seçin') } };
+
+  it('çek dosyası + kaynağı bilinmeyen eski YASAL → tür tahmin edilmez, seçim istenir; dosya kaydı değişmez', async () => {
     const record = { ...CEK_CASE, metadata: null };
-    const info = await determine(record);
-    expect(info).toMatchObject({ type: 'TICARI', rate: 48 });
+    await expect(determine(record)).rejects.toMatchObject(secimIstenir);
     expect(record.interestType).toBe('YASAL');
   });
 
-  it('çek dosyası + sistem varsayılanı YASAL → kesin tercih sayılmaz (mevcut davranış: TİCARİ)', async () => {
-    expect(await determine({ ...CEK_CASE, metadata: { interestTypeSource: 'SYSTEM_DEFAULT' } })).toMatchObject({ type: 'TICARI' });
+  it('çek dosyası + sistem varsayılanı YASAL → kesin tercih sayılmaz, seçim istenir', async () => {
+    await expect(determine({ ...CEK_CASE, metadata: { interestTypeSource: 'SYSTEM_DEFAULT' } })).rejects.toMatchObject(secimIstenir);
   });
 
   it('senet dosyası (BOND) da aynı kurala tabidir', async () => {
     const bond = { ...CEK_CASE, type: 'BOND' };
-    expect(await determine({ ...bond, metadata: null })).toMatchObject({ type: 'TICARI' });
+    await expect(determine({ ...bond, metadata: null })).rejects.toMatchObject(secimIstenir);
     expect(await determine({ ...bond, metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } })).toMatchObject({ type: 'YASAL' });
   });
 
@@ -128,7 +129,12 @@ describe('K3-L TK-13 (yeni dosya kısmı): şablon açıkça seçilmiş YASAL\'�
     expect(await determine(fatura)).toMatchObject({ type: 'YASAL', rate: 24 });
   });
 
-  it('YASAL dışı tür her zaman kayıttaki gibi', async () => {
-    expect(await determine({ ...CEK_CASE, interestType: 'SABIT', metadata: null })).toMatchObject({ type: 'SABIT' });
+  // Beklenti değişti (owner 25.12.2026, "Oran bulunamazsa belge üretimini durdur"): dosya düzeyi SABIT türünün oranı kayıtlı
+  // değildir; önceden belgeye yasal oran basılıyordu. Tür yine ezilmez, belge durur.
+  it('YASAL dışı tür her zaman kayıttaki gibi: TICARI korunur; oranı yazılmamış SABIT başka orana çevrilmez, belge durur', async () => {
+    expect(await determine({ type: 'GENERAL_EXECUTION', subCategory: 'GENEL', currency: 'TRY', interestType: 'TICARI', metadata: null })).toMatchObject({ type: 'TICARI', rate: 48 });
+    await expect(determine({ ...CEK_CASE, interestType: 'SABIT', metadata: null })).rejects.toMatchObject({
+      response: { code: 'INTEREST_RATE_UNAVAILABLE', reason: 'FIXED_RATE_REQUIRED' },
+    });
   });
 });

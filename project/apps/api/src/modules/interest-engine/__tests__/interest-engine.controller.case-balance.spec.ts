@@ -13,9 +13,8 @@ function makeController(computeCaseBalance: jest.Mock): InterestEngineController
   return new InterestEngineController(
     {} as never,
     {} as never,
-    {} as never,
-    {} as never,
     caseBalance,
+    {} as never,
   );
 }
 

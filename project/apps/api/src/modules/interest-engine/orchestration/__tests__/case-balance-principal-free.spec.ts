@@ -60,6 +60,7 @@ function setup(opts: { claimItems?: unknown[]; collections?: unknown[]; rates?: 
     collection: { findMany: jest.fn().mockResolvedValue(opts.collections ?? []) },
     collectionOverpayment: { findMany: jest.fn().mockResolvedValue([]) },
     icrabotTimelineEntry: { findMany: jest.fn().mockResolvedValue([]) },
+    caseJudgment: { findMany: jest.fn().mockResolvedValue([{ finalizationDate: new Date('2020-01-01T00:00:00Z') }]) },
     due: { findMany: jest.fn().mockResolvedValue([]) },
     claimFormationSnapshot: { findMany: jest.fn().mockResolvedValue([]) },
   };
@@ -326,14 +327,13 @@ describe('Anaparasız dosya — servis + görünüm + eski özet uyumluluğu', (
     expect(res.feeProjection.groups[0].diagnosticCodes).toEqual(['FEE_PROJECTION_SOURCE_AMOUNT_INVALID']);
   });
 
-  it('T12: fer\'i ACCRUES → hesaplanmadı kodu + mevcut motor uyarısı; açık NO_INTEREST → faiz kodu yok ama nihai engel sürer', async () => {
+  it('T12: fer\'i ACCRUES → hesaplanmadı kodu; açık NO_INTEREST → faiz kodu yok ama nihai engel sürer', async () => {
     const accrues = setup({ claimItems: [vekalet({ interestAccrualStatus: 'ACCRUES' })] });
     const r1 = await accrues.service.computeCaseBalance('t1', 'case1', AS_OF);
     expect(r1.diagnostics.perCurrency.map((d) => d.code).sort()).toEqual(['ANCILLARY_INTEREST_NOT_COMPUTED', 'NO_PRINCIPAL_BASIS']);
-    expect(r1.diagnostics.assembler.map((d) => d.code)).toContain('ACCRUAL_ENGINE_UNSUPPORTED');
     expect(display(r1).status).toBe('UNAVAILABLE');
 
-    const none = setup({ claimItems: [yargilama({ interestAccrualStatus: 'NO_INTEREST', interestType: null, interestTypeCode: null, interestStartDate: null })] });
+    const none = setup({ claimItems: [yargilama({ interestAccrualStatus: 'NO_INTEREST', noInterestConfirmedById: 'u1', interestType: null, interestTypeCode: null, interestStartDate: null })] });
     const r2 = await none.service.computeCaseBalance('t1', 'case1', AS_OF);
     expect(r2.diagnostics.perCurrency.map((d) => d.code)).toEqual(['NO_PRINCIPAL_BASIS']);
     const v2 = display(r2);
@@ -461,7 +461,7 @@ describe('D1 — anaparasız dosyada faizi açıkça belirlenmiş kalemler (aç�
     ['dayanak yok', { interestStartDateProvenance: null }, 'START_DATE_PROVENANCE_MISSING'],
     ['kendi türü yok (dosya / eski tür yedeğine düşülmez)', { interestTypeCode: null }, 'INTEREST_TYPE_CODE_MISSING'],
     ['başlangıç yok', { interestStartDate: null }, 'START_DATE_MISSING'],
-    ['bitiş tarihi var (motor taşımaz; sessizce yok sayılmaz)', { interestEndDate: new Date('2025-04-01') }, 'INTEREST_END_DATE_UNSUPPORTED'],
+    ['bitiş tarihi başlangıçtan sonra değil', { interestEndDate: belirli.interestStartDate }, 'INTEREST_END_BEFORE_START'],
     ['başlangıç hesap tarihinden sonra', { interestStartDate: new Date('2025-07-01') }, 'START_DATE_AFTER_AS_OF'],
   ])('T15: ACCRUES ama %s → hesaplanmadı (%s); motor çağrılmaz; ANCILLARY_INTEREST_NOT_COMPUTED', async (_ad, eksik, neden) => {
     const { service, computeBalanceSpy } = setup({ claimItems: [vekalet({ ...belirli, ...eksik })], rates: legalRate() });
@@ -472,6 +472,15 @@ describe('D1 — anaparasız dosyada faizi açıkça belirlenmiş kalemler (aç�
     const pb = buildAnaparasizKalemDokumu(display(res))!.paraBirimleri[0];
     expect(pb.kalemler[0]).toMatchObject({ faizDurumu: 'HESAPLANMADI', faizNedeni: neden });
     expect(pb.faizToplami).toBeNull();
+  });
+
+  it('T15b: kayıtlı faiz bitişi hesaba girer; bitiş günü sayılmaz (R06f K-32)', async () => {
+    const compute = async (end: Date | null, asOf: string) =>
+      (await setup({ claimItems: [vekalet({ ...belirli, interestEndDate: end })], rates: legalRate() }).service.computeCaseBalance('t1', 'case1', asOf))
+        .principalFreeBasis![0].items[0].interest!;
+    const ended = await compute(new Date('2025-04-01'), AS_OF);
+    expect(ended).toMatchObject({ status: 'COMPUTED', totalInterest: (await compute(null, '2025-04-01')).totalInterest });
+    expect(ended.totalInterest!).toBeLessThan((await compute(null, AS_OF)).totalInterest!);
   });
 
   it('T16: oran kapsamı eksik (oran 2025-03-01\'de başlıyor) → RATE_COVERAGE_MISSING; motor çalışmaz; komşu oran / sıfır yok', async () => {
@@ -510,12 +519,14 @@ describe('D1 — anaparasız dosyada faizi açıkça belirlenmiş kalemler (aç�
     expect(buildAnaparasizKalemDokumu(display(res))).toBeUndefined();
   });
 
-  it('T19: anaparalı dosyada belirlenmiş fer\'i → mevcut davranış (desteklenmiyor tanısı); motor yalnız anapara kovasıyla', async () => {
+  it('T19: anaparalı dosyada belirlenmiş fer\'i kendi kovası, türü ve başlangıcıyla aynı hesaba girer (K-24)', async () => {
     const { service, computeBalanceSpy } = setup({ claimItems: [principal(), vekalet(belirli)], rates: legalRate() });
     const res = await service.computeCaseBalance('t1', 'case1', AS_OF);
     expect(computeBalanceSpy).toHaveBeenCalledTimes(1);
-    expect(computeBalanceSpy.mock.calls[0][0].claimBuckets.map((b) => b.id)).toEqual(['ci-p']);
-    expect(res.diagnostics.assembler.map((d) => d.code)).toContain('ACCRUAL_ENGINE_UNSUPPORTED');
+    expect(computeBalanceSpy.mock.calls[0][0].claimBuckets.map((b) => [b.id, b.component, b.nonAccruing])).toEqual([
+      ['ci-p', undefined, undefined],
+      ['ci-vu', 'ANCILLARY', undefined],
+    ]);
     expect(res.principalFreeBasis).toBeUndefined();
   });
 });

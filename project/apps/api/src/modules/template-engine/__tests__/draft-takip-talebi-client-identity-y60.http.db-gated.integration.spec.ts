@@ -13,6 +13,7 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { TemplateEngineModule } from '../template-engine.module';
 import { extractPdfText, stripWhitespace } from './pdf-text-extract';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
 // Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
 jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
@@ -75,6 +76,8 @@ describeWithDisposableDb('Y-60 — taslak takip talebinde müvekkil kimliği sun
     await app.init();
 
     for (const id of tenantIds) await prisma.tenant.create({ data: { id, name: 'Sentetik büro', slug: id } });
+    await sentetikOranSatirlari(prisma, tenantId);
+    await sentetikOranSatirlari(prisma, otherTenantId);
     for (const [key, role] of [['assigned', 'USER'], ['unassigned', 'USER'], ['admin', 'ADMIN'], ['viewer', 'VIEWER']] as const) {
       users[key] = (await prisma.user.create({ data: { tenantId, email: `${key}-${suffix}@example.test`, name: key, surname: 'Y60', role } })).id;
     }
@@ -110,6 +113,7 @@ describeWithDisposableDb('Y-60 — taslak takip talebinde müvekkil kimliği sun
     await prisma.client.deleteMany(own);
     await prisma.lawyer.deleteMany(own);
     await prisma.user.deleteMany(own);
+    await sentetikOranSil(prisma, tenantIds);
     await prisma.tenant.deleteMany({ where: { id: { in: tenantIds } } });
     await prisma.$disconnect();
   });

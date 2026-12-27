@@ -25,6 +25,7 @@ import { PdfModule } from '../../pdf/pdf.module';
 import { TakipUyapDisputeService } from '../takip-uyap-dispute.service';
 import { TemplateEngineModule } from '../template-engine.module';
 import { extractPdfText } from './pdf-text-extract';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
 // Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
 // Ölçülen para birimi ve toplamdır. Faizli + faizsiz kalemli dosyanın durması (53-A) mixed-interest-demand testindedir.
@@ -54,8 +55,8 @@ jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async ({ c
  * aynı çıktı (Windows = Linux). PDF metninin doğruluğu template-engine-pdf-turkish.spec.ts'te ayrıca sınanır.
  * `pdf:odeme-emri` / `pdf:icra-emri` ayrıca ızgara düzeltmesiyle (template-pdf-text-grid.ts: ara sütunlar artık kırılabilir, dinamik
  * uzun satır sayfa içinde kalır) yeniden güncellendi: görünüm aynı, pdfmake o satırlarda metni kelime kelime yazar → içerik akışı baytları farklı.
- * `docProps/core.xml`, PDF bilgi sözlüğü) ve dilekçelerdeki günün tarihi. Faiz oranı tarifeden ve günden bağımsız
- * sabitlendi (TRY %24, döviz %9 — ölçüm günündeki değerler); belge üretim yolunun geri kalanı gerçektir.
+ * `docProps/core.xml`, PDF bilgi sözlüğü) ve dilekçelerdeki günün tarihi. Faiz oranı günden bağımsız
+ * sabitlendi (TRY %24 oran satırından, döviz %9 kalemdeki sözleşme oranından); belge üretim yolunun geri kalanı gerçektir.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) {
@@ -133,6 +134,9 @@ type Fingerprints = Record<string, string>;
 // değerleri (ilam satırı boşken dolu oldu) yenilendi. Takip talebi, ödeme emri, dilekçe ve merkezi uç değerleri aynıdır.
 // R06b denetim düzeltmesi: ilam kaydı olan düzenek dosyasında takip yolu artık seçilidir. `metin:*` yanıtı ve dataHash takip
 // seçiminin dayanağını da taşıdığı için YALNIZ bu 8 değer yenilendi; XML / PDF / Word / DOCX belge değerlerinin hepsi aynıdır.
+// Owner 25.12.2026 (oran tek kaynaktan): yenilenen yalnız dört değer — USD takip talebi PDF'i (iki yerde; sözleşme oranı artık
+// "YASAL" diye basılmaz) ve iki `dataHash` (oran satırı ve tarihi önbellek anahtarına girer). Metin / XML / UDF / Word
+// değerleri DEĞİŞMEDİ; faiz bölümü `previousInterest` ile eski yazıma çevrilerek karşılaştırılır.
 const GOLDEN: Record<string, Fingerprints> = {
   TRY: {
     'metin:takip-talebi': 'b625ec6b94555844dba26bf0ab28282723f4d395d0bf5ce0549ac61938133d80',
@@ -162,7 +166,7 @@ const GOLDEN: Record<string, Fingerprints> = {
     'xml:takip-talebi': 'e5d3bca85539adb304bf6a7ff3edf7c7b0bed708325b0491fe234da329a09686',
     'udf:takip-talebi': 'c827a12a4b4bce1240033962e6dd98f96e524ef26c3bfbf1026ae5561c52946e',
     'word:takip-talebi': 'bebd5d1c082b2ba6013e638f20b6a96f4e8be539dcb43f7b05e5f199d7caee10',
-    'pdf:takip-talebi': '26c50fdf4954a28b19beb047439a4ac8c014397ac02b4be898395634f37cfe27',
+    'pdf:takip-talebi': '4dc5b60f1f8edba54f49a00bfd9a40fae983e24f82e7f80b41d515d53d221423',
     'metin:odeme-emri': '5bd78fbd3e763a0057c83fb3f3e7b00175aad49f6909b6c0f9c31df9559b00da',
     'xml:odeme-emri': 'a3cf7b647d76b911ae2c8579b1207203028ac94fe826df5b85f6b1f46e0a56ed',
     'udf:odeme-emri': 'dd6f8fa32da9c0f4c8a06711c5a37abb160e2edb612f41e66bf5fd3141a5f898',
@@ -178,12 +182,14 @@ const GOLDEN: Record<string, Fingerprints> = {
     'xml': '668b810b9e8b1e53bb5d2ca42fd8bfc25ecbd3bfcbca987811e8767ae7e65570',
     'docx': '1fa43ca7a910b83daa2a7c39295edb07f52d4f7e8f47d382900a60fe8b5595cb',
     'pdf': '39019ef3ebcf956df299982008f643c328689beefc79a1d9527cb03e43ac82f1',
+    // ÖLÇÜM GEREKİR (ortak birleştirme): iki tarafın değişikliği birlikte yeni değer verir; aşağıdaki HEAD tarafının değeridir
     'dataHash': 'a9b16237854437f6',
   },
   MERKEZI_USD: {
     'xml': '3589ba273c4483db8565759cc16171e608354027f69fdad1050a1d421af10974',
     'docx': 'bebd5d1c082b2ba6013e638f20b6a96f4e8be539dcb43f7b05e5f199d7caee10',
-    'pdf': '26c50fdf4954a28b19beb047439a4ac8c014397ac02b4be898395634f37cfe27',
+    'pdf': '4dc5b60f1f8edba54f49a00bfd9a40fae983e24f82e7f80b41d515d53d221423',
+    // ÖLÇÜM GEREKİR (ortak birleştirme): iki tarafın değişikliği birlikte yeni değer verir; aşağıdaki HEAD tarafının değeridir
     'dataHash': 'd6f8e9dfc11a6534',
   },
 };
@@ -230,6 +236,9 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
 
     tenantId = `test-ci-tpltot-${suffix}`;
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI TPLTOT', slug: tenantId } });
+    // Yasal %24: altın değerlerin ölçüldüğü oran. Satır kimliği belgeye ve veri parmak izine girer; her koşuda aynı olmalı.
+    await sentetikOranSatirlari(prisma, tenantId, { LEGAL_3095: 24 });
+    await prisma.rateSchedule.updateMany({ where: { tenant: { tenantId } }, data: { id: 'tpltot-yasal-24' } });
     const admin = await prisma.user.create({
       data: { tenantId, email: `admin-${suffix}@example.test`, name: 'admin', surname: 'TPLTOT', role: 'ADMIN' },
     });
@@ -262,6 +271,7 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
     await app?.close();
     for (const id of [tenantId, otherTenantId]) {
       await prisma.auditLog.deleteMany({ where: { tenantId: id } }).catch(() => undefined);
+      await sentetikOranSil(prisma, [id]);
       await prisma.tenant.deleteMany({ where: { id } }).catch(() => undefined);
     }
     await prisma.$disconnect();
@@ -283,6 +293,9 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
       });
 
   const principal = (amount: number) => ({ type: 'PRINCIPAL', description: 'Asıl alacak', amount, dueDate: '2026-01-15' });
+  /** Döviz alacağa TL oranı uygulanmaz (kaynakta döviz satırı yok); sözleşme oranı kalemde yazılıdır. */
+  const contractual = (amount: number) => ({ ...principal(amount), interestTypeCode: 'CONTRACTUAL', interestRate: 9 });
+  const principalOf = (currency: string, amount: number) => (currency === 'TRY' ? principal(amount) : contractual(amount));
   const expense = (amount: number) => ({ type: 'EXPENSE', description: 'Masraf', amount, dueDate: '2026-01-15', interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Sentetik gerekçe' }); // 69-A: faiz durumu yazılı olmalı
 
   /** Dosya numarası büro içinde tekildir; belgeye girdiği için sabittir (büro her koşuda yenidir). */
@@ -326,25 +339,68 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
     return document as Omit<T, 'pathWarnings'>;
   };
 
+  /**
+   * Faiz bölümünü 25.12.2026 öncesi yazımına çevirir; böylece GOLDEN değerleri DEĞİŞMEDEN "faiz dışında her bayt aynı"
+   * iddiasını sınar. Eski yazım: metin / XML / UDF kayıtlı açıklamayı ("değişen oranlarda yasal faizi…"), Word ve PDF oran
+   * cümlesini basardı; yeni yazımda beşi aynı cümleyi basar ve o cümle burada bir kez aranır. PDF akışı geri çevrilemez:
+   * USD takip talebi PDF'inin parmak izi yenilendi, faiz cümlesi metinden ayrıca okunur.
+   */
+  const NEW_CLAUSE: Record<string, string> = { TRY: 'YILLIK %24,00 (YASAL) değişen oranlarda', USD: 'YILLIK %9,00 (SÖZLEŞME) (USD) sabit oranda' };
+  async function previousInterest(caseId: string) {
+    const { currency, interestDescription } = await prisma.case.findUniqueOrThrow({ where: { id: caseId } });
+    const code = String(currency);
+    const description = String(interestDescription);
+    const rate = code === 'TRY' ? 24 : 9;
+    expect(description).toBe('değişen oranlarda yasal faizi ile birlikte tahsili talebidir.'); // sistemin hazır cümlesi: yeni belgede basılmaz
+    const sentence = (text: string, previous: string): string => {
+      const present = `(${NEW_CLAUSE[code]}) faizi ile tahsili talebidir.`;
+      if (text.split(present).length !== 2) throw new Error(`Faiz cümlesi bir kez bulunmalı: ${present}`);
+      return text.replace(present, () => `(${previous}) faizi ile tahsili talebidir.`);
+    };
+    return {
+      text: (kind: string, body: { content: string }) => (kind === 'takip-talebi' ? { ...body, content: sentence(body.content, description) } : body),
+      word: (kind: string) => (text: string) =>
+        kind === 'takip-talebi' && text.includes('faizi ile tahsili') ? sentence(text, `YILLIK %${rate},00 (YASAL) değişen oranlarda`) : text,
+      xml: (xml: string) =>
+        xml.replace(
+          /<InterestInfo>[\s\S]*?<\/InterestInfo>/,
+          () => `<InterestInfo>\n    <Type>YASAL</Type>\n    <Rate>${rate}</Rate>\n    <Description>${description}</Description>\n    <VariableRate>true</VariableRate>\n  </InterestInfo>`,
+        ),
+      udf: (udf: Record<string, any>) => ({
+        ...udf,
+        content: {
+          ...udf.content,
+          sections: udf.content.sections.map((section: any) =>
+            section.type === 'INTEREST' ? { ...section, data: { interestInfo: { type: 'YASAL', rate, description, variableRate: true } } } : section,
+          ),
+        },
+      }),
+    };
+  }
+
   /** Dosya kaydından üretilen HER belgenin parmak izi (belge çıktısının değişmediğinin ölçüm birimi). */
   async function fingerprintsOf(caseId: string, withPetitions: boolean): Promise<Fingerprints> {
     const fp: Fingerprints = {};
+    const previous = await previousInterest(caseId);
     for (const kind of DOCUMENT_KINDS) {
       const text = await get(`/template-engine/${kind}/case/${caseId}`);
       expect(text.status).toBe(200);
-      fp[`metin:${kind}`] = sha256(JSON.stringify(withoutPathWarning(kind, text.body)));
+      fp[`metin:${kind}`] = sha256(JSON.stringify(previous.text(kind, withoutPathWarning(kind, text.body as { content: string }))));
       const xml = await getText(`/template-engine/case/${caseId}/xml?type=${kind}`);
       expect(xml.status).toBe(200);
-      fp[`xml:${kind}`] = sha256(normalizeXml(String(xml.body)));
+      fp[`xml:${kind}`] = sha256(normalizeXml(previous.xml(String(xml.body))));
       const udf = await get(`/template-engine/case/${caseId}/udf?type=${kind}`);
       expect(udf.status).toBe(200);
-      fp[`udf:${kind}`] = sha256(normalizeUdf(withoutPathWarning(kind, udf.body)));
+      fp[`udf:${kind}`] = sha256(normalizeUdf(previous.udf(withoutPathWarning(kind, udf.body))));
       const word = await getBinary(`/template-engine/case/${caseId}/word?type=${kind}`);
       expect(word.status).toBe(200);
-      fp[`word:${kind}`] = sha256(docxEntries(word.body as Buffer));
+      fp[`word:${kind}`] = sha256(docxEntries(word.body as Buffer, previous.word(kind)));
       const pdf = await getBinary(`/template-engine/case/${caseId}/pdf?type=${kind}`);
       expect(pdf.status).toBe(200);
       fp[`pdf:${kind}`] = sha256(pdfContentStreams(pdf.body as Buffer));
+      if (kind === 'takip-talebi') {
+        expect(extractPdfText(pdf.body as Buffer).text).toContain(`(${NEW_CLAUSE[withPetitions ? 'TRY' : 'USD']})faiziiletahsilitalebidir.(Fazlaya`.replace(/\s/g, ''));
+      }
     }
     for (const kind of withPetitions ? PETITION_KINDS : []) {
       const text = await get(`/template-engine/${kind}/case/${caseId}`);
@@ -456,7 +512,7 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
       ['TRY', 'TL'],
       ['USD', '$'],
     ])('%s dosya (10.000 anapara + 250 masraf): her belge bu değişiklikten önceki çıktıyla AYNI; yanıt şekli aynı, ek alan / başlık yok', async (currency, symbol) => {
-      const caseId = await openCase(`2026/TEK-${currency}`, { currency, dues: [principal(10_000), expense(250)] });
+      const caseId = await openCase(`2026/TEK-${currency}`, { currency, dues: [principalOf(currency, 10_000), expense(250)] });
 
       // Dilekçe sabit "TL" yazar: yalnız TRY dosyada geçerlidir (döviz dosyada reddedilir — aşağıdaki testte)
       const fp = await fingerprintsOf(caseId, currency === 'TRY');
@@ -488,15 +544,24 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
     });
 
     it.each(['TRY', 'USD'])('%s dosya: eski PDF ucu (2 kalem) 200 ve PDF döner', async (currency) => {
-      const caseId = await openCase(`2026/ESKIPDF-${currency}`, { currency, dues: [principal(10_000), expense(250)] });
+      const caseId = await openCase(`2026/ESKIPDF-${currency}`, { currency, dues: [principalOf(currency, 10_000), expense(250)] });
 
       const res = await getBinary(`/pdf/takip-talebi/${caseId}`);
 
       expect({ status: res.status, magic: (res.body as Buffer).subarray(0, 5).toString('latin1') }).toEqual({ status: 200, magic: '%PDF-' });
     });
 
+    it('döviz takibinin kayıtlı ödeme talebi (fiili ödeme günü kuru) faiz cümlesinden ayrı cümle olarak metinde ve Word\'de basılır', async () => {
+      const caseId = await openCase('2026/ODEME-TALEBI', { currency: 'USD', subCategory: 'DOVIZ', fxClaimForm: 'FIILI_ODEME_KURU', fxRateType: 'EFEKTIF_SATIS', dues: [contractual(10_000)] });
+      const expected = `(${NEW_CLAUSE.USD}) faizi ile tahsili talebidir. Fiili ödeme tarihindeki T.C. Merkez Bankası ABD Doları efektif satış kuru üzerinden Türk Lirası karşılığının tahsili talebidir. (Fazlaya`;
+
+      expect(await contentOf(caseId, 'takip-talebi')).toContain(expected);
+      const word = await getBinary(`/template-engine/case/${caseId}/word?type=takip-talebi`);
+      expect(docxEntries(word.body as Buffer)).toContain(expected);
+    });
+
     it('iptal edilmiş başka para birimindeki kalem belgeye girmez: iptalden önce reddedilir, iptalden sonra üretilir', async () => {
-      const caseId = await openCase('2026/IPTAL', { currency: 'USD', dues: [principal(10_000)] });
+      const caseId = await openCase('2026/IPTAL', { currency: 'USD', dues: [contractual(10_000)] });
       await addDue(caseId, expense(300), 'EUR');
       const before = await get(`/template-engine/odeme-emri/case/${caseId}`);
       expect({ status: before.status, code: before.body.code }).toEqual({ status: 400, code: REJECTION_CODE }); // kontrol: iptalden önce karma
@@ -518,7 +583,7 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
 
   describe('karma dosya — resmî çıktı HER yolda reddedilir (owner kararı B)', () => {
     it('USD dosya + USD 10.000 + EUR 5.000 + TRY 2.000: 37 yolun HEPSİ 400 + neden + para birimi dökümü; kayıt yazılmaz', async () => {
-      const caseId = await openCase('2026/KARMA-USD', { currency: 'USD', dues: [principal(10_000)] });
+      const caseId = await openCase('2026/KARMA-USD', { currency: 'USD', dues: [contractual(10_000)] });
       await addDue(caseId, principal(5_000), 'EUR');
       await addDue(caseId, principal(2_000), 'TRY');
 
@@ -549,7 +614,7 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
       const tryCase = await openCase('2026/KARMA-TRY', { dues: [principal(2_000)] });
       await addDue(tryCase, principal(10_000), 'USD');
       await addDue(tryCase, principal(5_000), 'EUR');
-      const reversed = await openCase('2026/KARMA-SIRA', { currency: 'USD', dues: [principal(10_000)] });
+      const reversed = await openCase('2026/KARMA-SIRA', { currency: 'USD', dues: [contractual(10_000)] });
       await addDue(reversed, principal(2_000), 'TRY');
       await addDue(reversed, principal(5_000), 'EUR');
 
@@ -561,7 +626,7 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
     });
 
     it('aynı kategoride farklı para birimi (USD 250 + EUR 300 masraf): reddedilir (fer\'iler 550 diye basılmaz)', async () => {
-      const caseId = await openCase('2026/KARMA-MASRAF', { currency: 'USD', dues: [principal(10_000), expense(250)] });
+      const caseId = await openCase('2026/KARMA-MASRAF', { currency: 'USD', dues: [contractual(10_000), expense(250)] });
       await addDue(caseId, expense(300), 'EUR');
 
       const res = await getText(`/template-engine/case/${caseId}/xml?type=takip-talebi`);
@@ -573,7 +638,7 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
   });
 
   it('dosya dövizli, kalem kaydı TRY (eski kayıt): icra belgeleri HER yolda ETIKET_UYUSMUYOR ile reddedilir (dilekçe etiketi TL = kalemler TRY → üretilir); kayıt DEĞİŞTİRİLMEZ', async () => {
-    const caseId = await openCase('2026/ESKI', { currency: 'USD', dues: [principal(10_000), expense(250)] });
+    const caseId = await openCase('2026/ESKI', { currency: 'USD', dues: [contractual(10_000), expense(250)] });
     // Eski dosyadaki durumun kurulumu: kalem para birimi TRY damgalı (dosya açılışı düzeltmesinden önceki kayıt)
     await prisma.claimItem.updateMany({ where: { tenantId, caseId }, data: { currency: 'TRY' } });
     const stored = () =>
@@ -600,7 +665,7 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
     });
 
     it('USD dosya (tek para birimli bile): dilekçe "10.250 TL" yazacağı için reddedilir; AYNI dosyanın icra belgeleri üretilir', async () => {
-      const caseId = await openCase('2026/DILEKCE-USD', { currency: 'USD', dues: [principal(10_000), expense(250)] });
+      const caseId = await openCase('2026/DILEKCE-USD', { currency: 'USD', dues: [contractual(10_000), expense(250)] });
 
       for (const kind of PETITION_KINDS) {
         for (const suffixPath of ['', '/preview', '/word']) {
@@ -626,7 +691,7 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
     it.each(['TRY', 'USD'])(
       '%s dosya: üretilen belge, üretim kaydı anahtarı ve denetim kaydı bu değişiklikten önceki ile AYNI; ek başlık / alan yok',
       async (currency) => {
-        const caseId = await openCase(`2026/MERKEZI-${currency}`, { currency, dues: [principal(10_000), expense(250)] });
+        const caseId = await openCase(`2026/MERKEZI-${currency}`, { currency, dues: [principalOf(currency, 10_000), expense(250)] });
 
         const xml = await postDocument(caseId, 'xml');
         const docx = await postDocument(caseId, 'docx');
@@ -636,9 +701,10 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
         // Üretilen belge + üretim kaydının anahtarı (veri parmak izi): bu değişiklikten önceki ile aynı
         const artifacts = await prisma.documentArtifact.findMany({ where: { tenantId, caseId }, orderBy: { format: 'asc' } });
         expect(artifacts.map((a) => [a.format, a.status])).toEqual([['DOCX', 'READY'], ['PDF', 'READY'], ['XML', 'READY']]);
+        const previous = await previousInterest(caseId);
         const produced = {
-          xml: sha256(normalizeXml((xml.body as Buffer).toString('utf8'))),
-          docx: sha256(docxEntries(docx.body as Buffer)),
+          xml: sha256(normalizeXml(previous.xml((xml.body as Buffer).toString('utf8')))),
+          docx: sha256(docxEntries(docx.body as Buffer, previous.word('takip-talebi'))),
           pdf: sha256(pdfContentStreams(pdf.body as Buffer)),
           dataHash: [...new Set(artifacts.map((a) => a.dataHash))].join(','),
         };
@@ -659,7 +725,7 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
     );
 
     it('karma dosya: üç biçimin HEPSİ 400 (JSON gövde, 500 DEĞİL); üretim kaydı ve denetim kaydı YOK; önbellekten de dönmez', async () => {
-      const caseId = await openCase('2026/MERKEZI-KARMA', { currency: 'USD', dues: [principal(10_000)] });
+      const caseId = await openCase('2026/MERKEZI-KARMA', { currency: 'USD', dues: [contractual(10_000)] });
       await addDue(caseId, principal(5_000), 'EUR');
       await addDue(caseId, principal(2_000), 'TRY');
 
@@ -676,7 +742,7 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
   });
 
   it('GET belge uçları büro sınırını korur: başka büro karma dosyanın belgesini de para birimi dökümünü de GÖRMEZ (404, 400 değil)', async () => {
-    const caseId = await openCase('2026/SINIR', { currency: 'USD', dues: [principal(10_000)] });
+    const caseId = await openCase('2026/SINIR', { currency: 'USD', dues: [contractual(10_000)] });
     await addDue(caseId, principal(5_000), 'EUR');
     expect((await get(`/template-engine/odeme-emri/case/${caseId}`)).status).toBe(400); // kontrol: kendi bürosu nedeni görüyor
 

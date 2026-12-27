@@ -26,7 +26,12 @@ export type InterestTypeCode =
   | 'TICARI_SABIT'
   | 'AKDI'
   | 'BANKA_TL'
-  | 'KAMU_BANKA_TL';
+  | 'KAMU_BANKA_TL'
+  | 'TTK_1530'
+  | 'MEVDUAT_USD_BANKALARCA'
+  | 'MEVDUAT_EUR_BANKALARCA'
+  | 'MEVDUAT_USD_KAMU'
+  | 'MEVDUAT_EUR_KAMU';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // API INTEREST TYPE (Backend InterestTypeCode enum değerleri)
@@ -58,6 +63,11 @@ const UI_TO_API_MAP: Record<InterestTypeCode, ApiInterestTypeCode | null> = {
   'AKDI': 'CONTRACTUAL',
   'BANKA_TL': 'MEVDUAT_TL_BANKALARCA',
   'KAMU_BANKA_TL': 'MEVDUAT_TL_KAMU',
+  'TTK_1530': 'TTK_1530',
+  'MEVDUAT_USD_BANKALARCA': 'MEVDUAT_USD_BANKALARCA',
+  'MEVDUAT_EUR_BANKALARCA': 'MEVDUAT_EUR_BANKALARCA',
+  'MEVDUAT_USD_KAMU': 'MEVDUAT_USD_KAMU',
+  'MEVDUAT_EUR_KAMU': 'MEVDUAT_EUR_KAMU',
 };
 
 /**
@@ -79,7 +89,7 @@ export interface UiInterestWriteIntent {
   noInterestReason?: string;
 }
 
-/** Kalemin faiz seçimi kaydedilemez; iletisi ekranda aynen gösterilir. */
+/** Kalemin faiz seçimi kaydedilemez; iletisi ekranda aynen gösterilir, kalem kaydedilmez. */
 export class InterestSelectionError extends Error {
   constructor(message: string) {
     super(message);
@@ -87,19 +97,24 @@ export class InterestSelectionError extends Error {
   }
 }
 
-export const INTEREST_BEFORE_AFTER_MISMATCH_MESSAGE =
-  'Takip öncesi ve sonrası için farklı faiz seçildi. Kalemde tek faiz türü kaydedildiğinden "Sonrası" seçimi düşerdi; kalem eklenmedi. İki alanda aynı faizi seçin. Faiz yalnız takip tarihinden istenecekse iki alanda da türü seçip faiz başlangıcını "takip tarihi" olarak beyan edin.';
+/** Alacak kalemi kaydı TEK faiz türü taşır; farklı "Sonrası" seçimi sessizce düşmesin diye kalem durur (owner talimatı 27.12.2026). */
+export const SPLIT_INTEREST_MESSAGE =
+  'Takip öncesi ve sonrası için farklı faiz seçildi. Bir alacak kalemi iki farklı faiz türü taşıyamaz, "Sonrası" seçimi düşerdi; kalem bu hâliyle kaydedilmez. "Öncesi" ve "Sonrası" alanlarında ikisini aynı seçin. Faiz yalnız takip tarihinden istenecekse iki alanda da türü seçip faiz başlangıcını "takip tarihi" olarak beyan edin.';
 
-/** Kaydedilen tek tür "Öncesi" alanındandır: "Sonrası" farklıysa o istek sessizce düşmez, kalem durur (owner talimatı 27.12.2026). */
-export function assertInterestBeforeMatchesAfter(before?: string | null, after?: string | null): void {
-  if (after && after !== before) throw new InterestSelectionError(INTEREST_BEFORE_AFTER_MISMATCH_MESSAGE);
-}
+/** Yıllık oranı kullanıcının yazdığı türler. */
+export const isUserRateInterestType = (uiType?: string | null): boolean => uiType === 'TICARI_SABIT' || uiType === 'AKDI';
+
+/** `postFilingType` verilmeyen (eski taslak) kalemde tek seçim vardır; "Öncesi" boşken yazılmış "Sonrası" da farklı sayılır. */
+export const hasSplitInterestSelection = (uiType?: string | null, postFilingType?: string | null): boolean =>
+  Boolean(postFilingType && uiType !== postFilingType);
 
 export function buildUiInterestWriteIntent(
   uiType: InterestTypeCode,
   fixedRate?: number | null,
   noInterestReason?: string,
+  postFilingType?: InterestTypeCode,
 ): UiInterestWriteIntent {
+  if (hasSplitInterestSelection(uiType, postFilingType)) throw new InterestSelectionError(SPLIT_INTEREST_MESSAGE);
   const interestTypeCode = mapUiToApiInterestType(uiType);
   if (uiType === 'YOK') {
     const reason = noInterestReason?.trim();
@@ -113,7 +128,7 @@ export function buildUiInterestWriteIntent(
     };
   }
 
-  const fixed = uiType === 'TICARI_SABIT' || uiType === 'AKDI';
+  const fixed = isUserRateInterestType(uiType);
   if (fixed && (typeof fixedRate !== 'number' || !Number.isFinite(fixedRate) || fixedRate <= 0)) {
     throw new InterestSelectionError('Sabit veya akdi faiz için sıfırdan büyük geçerli bir oran girilmelidir.');
   }
@@ -141,17 +156,17 @@ const API_TO_UI_MAP: Record<ApiInterestTypeCode, InterestTypeCode> = {
   'LEGAL_3095': 'YASAL',
   'COMMERCIAL_AVANS_3095_2_2': 'TICARI_DEGISEN',
   'COMMERCIAL_FIXED': 'TICARI_SABIT',
-  'TTK_1530': 'TICARI_DEGISEN', // TTK 1530 de ticari değişen olarak göster
+  'TTK_1530': 'TTK_1530',
   'CONTRACTUAL': 'AKDI',
   'MEVDUAT_TL_BANKALARCA': 'BANKA_TL',
-  'MEVDUAT_USD_BANKALARCA': 'BANKA_TL',
-  'MEVDUAT_EUR_BANKALARCA': 'BANKA_TL',
+  'MEVDUAT_USD_BANKALARCA': 'MEVDUAT_USD_BANKALARCA',
+  'MEVDUAT_EUR_BANKALARCA': 'MEVDUAT_EUR_BANKALARCA',
   'MEVDUAT_TL_KAMU': 'KAMU_BANKA_TL',
-  'MEVDUAT_USD_KAMU': 'KAMU_BANKA_TL',
-  'MEVDUAT_EUR_KAMU': 'KAMU_BANKA_TL',
+  'MEVDUAT_USD_KAMU': 'MEVDUAT_USD_KAMU',
+  'MEVDUAT_EUR_KAMU': 'MEVDUAT_EUR_KAMU',
 };
 
-function isApiInterestTypeCode(value: string): value is ApiInterestTypeCode {
+export function isApiInterestTypeCode(value: string): value is ApiInterestTypeCode {
   return Object.prototype.hasOwnProperty.call(API_TO_UI_MAP, value);
 }
 
@@ -428,12 +443,17 @@ export function getInterestTypeForKalemTuru(
  */
 export const INTEREST_TYPE_LABELS: Record<InterestTypeCode, string> = {
   YOK: 'Faiz Yok',
-  YASAL: 'Yasal Faiz (%9 / %24)',
+  YASAL: 'Yasal Faiz (değişen oran)',
   TICARI_DEGISEN: 'Ticari Temerrüt - TCMB Avans (Değişen)',
   TICARI_SABIT: 'Ticari - Sabit Oran',
   AKDI: 'Akdi Faiz (Sözleşme)',
   BANKA_TL: 'Mevduat Faizi TL',
   KAMU_BANKA_TL: 'Kamu Bankası Mevduat',
+  TTK_1530: 'TTK 1530 Geç Ödeme Faizi',
+  MEVDUAT_USD_BANKALARCA: 'Mevduat Faizi USD (Bankalar)',
+  MEVDUAT_EUR_BANKALARCA: 'Mevduat Faizi EUR (Bankalar)',
+  MEVDUAT_USD_KAMU: 'Mevduat Faizi USD (Devlet Bankaları)',
+  MEVDUAT_EUR_KAMU: 'Mevduat Faizi EUR (Devlet Bankaları)',
 };
 
 const API_INTEREST_TYPE_LABELS: Record<ApiInterestTypeCode, string> = {

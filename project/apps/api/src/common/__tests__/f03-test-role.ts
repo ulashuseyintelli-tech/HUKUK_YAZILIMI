@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { PrismaClient } from '@prisma/client';
 import { F03_DB_WRITE_RIGHTS, F03_PENDING_DB_WRITE_RIGHTS, type F03TableRights } from '../f03-write-matrix';
-import { F03_TEST_ROLE_READS } from './f03-read-rights';
+import { F03_TEST_RATE_READS, F03_TEST_ROLE_READS } from './f03-read-rights';
 
 const INSTALL_FILE = resolve(__dirname, '../../../scripts/f03-guard-v1.sql');
 
@@ -38,11 +38,14 @@ export function f03TestRole(db: PrismaClient, testDatabaseUrl: string) {
     url: url.toString(),
     exists,
 
-    /** Yazma hakları belgeli listeyle aynıdır (`F03_DB_WRITE_RIGHTS`); okuma hakları ondan dardır (`F03_TEST_ROLE_READS`). */
+    /**
+     * Yazma hakları belgeli listeyle aynıdır (`F03_DB_WRITE_RIGHTS`); okuma hakları politikadan dardır (`F03_TEST_ROLE_READS`). Oran motorunun
+     * okuduğu sütunlar ayrı listedendir (`F03_TEST_RATE_READS`; politika eki owner kararı bekler).
+     */
     async create() {
       await db.$executeRawUnsafe(`CREATE ROLE "${role}" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '${password}'`);
       await db.$executeRawUnsafe(`GRANT USAGE ON SCHEMA public TO "${role}"`);
-      for (const [table, columns] of Object.entries(F03_TEST_ROLE_READS)) {
+      for (const [table, columns] of [...Object.entries(F03_TEST_ROLE_READS), ...Object.entries(F03_TEST_RATE_READS)]) {
         await db.$executeRawUnsafe(`GRANT ${grant('SELECT', columns)} ON public."${table}" TO "${role}"`);
       }
       await grantWrites(F03_DB_WRITE_RIGHTS);

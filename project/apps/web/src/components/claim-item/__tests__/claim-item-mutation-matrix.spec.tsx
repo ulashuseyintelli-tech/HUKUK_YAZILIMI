@@ -7,7 +7,6 @@ import { api } from '@/lib/api';
  * PR-2A1 — FINANSAL MUTATION DAVRANIS MATRISI
  * stable keys:
  *   components/claim-item/ClaimItemPanel.tsx#handleDelete
- *   components/claim-item/ClaimItemPanel.tsx#handleRecalculateInterest
  *
  * Cekirdek ayrim: HTTP basarisi != DOMAIN basarisi. `approvalRequired` bir ARA
  * DURUMDUR — silme GERCEKLESMEMISTIR; success yan etkisi calismaz.
@@ -49,10 +48,6 @@ async function renderPanel() {
 /** Kesin erisilebilir ad — coklu kalemde yanlis satir secilemez. */
 function deleteButton(label = 'Asıl Alacak kalemini sil') {
   return screen.getByRole('button', { name: label });
-}
-
-function interestButton() {
-  return screen.getByRole('button', { name: 'Faizleri Yeniden Hesapla' });
 }
 
 beforeEach(() => {
@@ -149,50 +144,10 @@ describe('ClaimItemPanel#handleDelete', () => {
   });
 });
 
-describe('ClaimItemPanel#handleRecalculateInterest', () => {
-  it('backend hatasi GORUNUR; onceki deger DEGISMEZ', async () => {
-    mocked.post.mockRejectedValueOnce({ body: { message: 'Faiz hesaplanamadi.' } });
+describe('ClaimItemPanel — faiz yeniden hesaplama', () => {
+  it('K-08: sunucuda kaldırılmış uca giden düğme ekranda yoktur', async () => {
     await renderPanel();
-    fireEvent.click(interestButton());
-    await screen.findByText(/Faiz hesaplanamadi/i);
-    expect(screen.getByText(/Asil alacak kalemi/i)).toBeTruthy();
-  });
-
-  it('network hatasi GORUNUR', async () => {
-    mocked.post.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-    await renderPanel();
-    fireEvent.click(interestButton());
-    await screen.findByText(/Sunucuya ulaşılamadı/i);
-  });
-
-  it('sonuc YALNIZ dogrulanmis reload ile gosterilir', async () => {
-    mocked.post.mockResolvedValueOnce({ data: { data: { ok: true } } });
-    await renderPanel();
-    const before = mocked.get.mock.calls.length;
-    fireEvent.click(interestButton());
-    await waitFor(() => expect(mocked.get.mock.calls.length).toBeGreaterThan(before));
-  });
-
-  it('malformed reload BASARI SAYILMAZ -> SUCCESS_STALE', async () => {
-    mocked.post.mockResolvedValueOnce({ data: { data: { ok: true } } });
-    await renderPanel();
-    mocked.get.mockResolvedValue({ data: { data: null } });
-    fireEvent.click(interestButton());
-    await screen.findByTestId('stale-notice');
-  });
-
-  it('AYNI-TICK duplicate -> TEK mutation', async () => {
-    let release!: (v: unknown) => void;
-    mocked.post.mockImplementation(() => new Promise((res) => { release = res; }));
-    await renderPanel();
-    const btn = interestButton();
-
-    btn.click();
-    btn.click();
-    await Promise.resolve();
-
-    expect(mocked.post).toHaveBeenCalledTimes(1);
-    release({ data: { data: { ok: true } } });
+    expect(screen.queryByText(/Faizleri Yeniden Hesapla/)).toBeNull();
   });
 });
 

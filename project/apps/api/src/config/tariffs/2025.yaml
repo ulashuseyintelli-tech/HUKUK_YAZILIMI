@@ -82,43 +82,6 @@ postage:
     formula: "ilan_satir_sayisi * satir_ucreti"
 
 # --------------------------------------------
-# FAİZ ORANLARI (Yıllık %)
-# --------------------------------------------
-interest_rates:
-  TRY:
-    YASAL:
-      - start_date: "2024-07-01"
-        rate: 24
-      - start_date: "2025-01-01"
-        rate: 24  # Güncellenecek
-    TICARI:
-      - start_date: "2024-07-01"
-        rate: 48
-      - start_date: "2025-01-01"
-        rate: 48  # Güncellenecek
-    AVANS:
-      - start_date: "2024-07-01"
-        rate: 32
-      - start_date: "2025-01-01"
-        rate: 32  # Güncellenecek
-        
-  USD:
-    YASAL:
-      - start_date: "2024-01-01"
-        rate: 9
-    TICARI:
-      - start_date: "2024-01-01"
-        rate: 12
-        
-  EUR:
-    YASAL:
-      - start_date: "2024-01-01"
-        rate: 9
-    TICARI:
-      - start_date: "2024-01-01"
-        rate: 12
-
-# --------------------------------------------
 # CEZA/TAZMİNAT ORANLARI
 # --------------------------------------------
 penalties:

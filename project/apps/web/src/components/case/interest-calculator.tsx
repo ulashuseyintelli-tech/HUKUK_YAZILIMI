@@ -11,9 +11,10 @@
  */
 
 import { UNVERIFIED_INTEREST_OUTPUT_TEXT, UnverifiedInterestNotice } from '@/components/interest/UnverifiedInterestNotice';
+import { useInterestTypeCatalog } from '@/lib/interest-type-catalog';
 import { useState } from 'react';
 import { Calculator, Calendar, TrendingUp, Download, RefreshCw, AlertCircle } from 'lucide-react';
-import { apiClient } from '@/lib/api/client';
+import { interestEngineApi, InterestTypeCode } from '@/lib/api/interest-engine';
 import { toActionErrorMessage } from '@/lib/action-error';
 
 interface InterestPeriod {
@@ -28,24 +29,6 @@ interface InterestPeriod {
 interface InterestCalculatorProps {
   initialPrincipal?: number;
   initialDate?: string;
-  caseId?: string;
-}
-
-/** Sunucu, hesap reddinde de HTTP 200 döner; sonuç yalnız `success` ve `result` birlikte geldiğinde vardır. */
-interface CalculateResponse {
-  success: boolean;
-  result?: {
-    segments: Array<{
-      periodStart: string;
-      periodEnd: string;
-      days: number;
-      rate: number;
-      segmentInterest: number;
-    }>;
-    totalInterest: number;
-    totalDue: number;
-  };
-  error?: { code: string; message: string };
 }
 
 /** Ekrandaki sonuç, hesaplandığı ana parayla birlikte tutulur; sonradan değişen girdi eski faizle toplanmaz. */
@@ -57,41 +40,13 @@ interface ShownResult {
 }
 
 const CALCULATION_FAILED = 'Faiz hesaplanamadı. Tutarı, tarihleri ve oranı kontrol edin.';
-const RATES_UNAVAILABLE =
-  'Bu faiz türünün oranları hesaplayıcıya aktarılmıyor; faiz hesaplanmadı. "Özel Oran Kullan" ile oranı girerek hesaplayın.';
 
-/** `POST /interest-engine/calculate` gövdesi. Oran yalnız kullanıcının girdiği özel oransa gönderilir; oran uydurulmaz. */
-function calculationBody(caseId: string, amount: number, startDate: string, asOfDate: string, interestType: string, customRate: number | null) {
-  const fixedRate = customRate === null ? undefined : customRate / 100;
-  const type = fixedRate === undefined ? interestType : 'CONTRACTUAL';
-  return {
-    request: {
-      caseId,
-      claimBuckets: [{
-        id: 'ekran-hesabi', amount, currency: 'TRY', startDate, interestType: type, dayCountBasis: 365,
-        ...(fixedRate === undefined ? {} : { fixedRate }),
-      }],
-      asOfDate,
-      mode: 'PREVIEW',
-      options: {
-        dayCountBasis: 365, sameDayPaymentRule: 'START_OF_DAY', roundingMode: 'HALF_UP', roundingScope: 'PER_SEGMENT',
-        gapPolicy: 'BLOCK', claimPriorityRule: 'OLDEST_DUE_FIRST',
-      },
-    },
-    ...(fixedRate === undefined ? {} : {
-      rates: [{
-        id: 'ekran-ozel-oran', interestType: type, validFrom: startDate, validTo: null, annualRate: fixedRate,
-        source: 'CONTRACT', versionHash: `ozel-oran-${fixedRate}`, createdAt: new Date().toISOString(),
-      }],
-    }),
-  };
-}
-
-export function InterestCalculator({ initialPrincipal = 0, initialDate, caseId }: InterestCalculatorProps) {
+export function InterestCalculator({ initialPrincipal = 0, initialDate }: InterestCalculatorProps) {
   const [principal, setPrincipal] = useState(initialPrincipal);
   const [startDate, setStartDate] = useState(initialDate || '');
   const [endDate, setEndDate] = useState(new Date().toISOString().split('T')[0]);
-  const [interestType, setInterestType] = useState<'LEGAL_3095' | 'COMMERCIAL_AVANS_3095_2_2'>('LEGAL_3095');
+  const [interestType, setInterestType] = useState(InterestTypeCode.LEGAL_3095);
+  const { katalog } = useInterestTypeCatalog();
   const [customRate, setCustomRate] = useState<number | null>(null);
   const [shown, setShown] = useState<ShownResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -100,11 +55,6 @@ export function InterestCalculator({ initialPrincipal = 0, initialDate, caseId }
   const calculateInterest = async () => {
     if (!principal || !startDate || !endDate) return;
     setShown(null);
-    if (!caseId) {
-      setError('Faiz hesabı bir dosya için yapılır. Hesaplayıcıyı dosya ekranından açın.');
-      return;
-    }
-
     const start = new Date(startDate);
     const end = new Date(endDate);
     
@@ -117,30 +67,39 @@ export function InterestCalculator({ initialPrincipal = 0, initialDate, caseId }
     setError(null);
 
     try {
-      // Backend API'den hesaplama al
-      const { data } = await apiClient.post<CalculateResponse>(
-        '/interest-engine/calculate', calculationBody(caseId, principal, startDate, endDate, interestType, customRate));
-      const result = data?.success ? data.result : undefined;
-      if (!result) {
-        setError(data?.error?.message === 'rates are required' ? RATES_UNAVAILABLE : CALCULATION_FAILED);
+      // K-13: oran sunucunun tablosundan okunur; yalnız kullanıcının yazdığı sözleşme oranı gönderilir (yüzde).
+      const { data, error: failure } = await interestEngineApi.preview({
+        principalAmount: principal,
+        currency: 'TRY',
+        interestType: customRate === null ? interestType : InterestTypeCode.CONTRACTUAL,
+        startDate,
+        endDate,
+        ...(customRate === null ? {} : { fixedRate: customRate }),
+      });
+      if (!data) {
+        setError(failure?.message || CALCULATION_FAILED);
         return;
       }
 
-      // Segment'leri UI formatına dönüştür
       let cumulative = 0;
-      const calculatedPeriods: InterestPeriod[] = result.segments.map(seg => {
-        cumulative += seg.segmentInterest;
+      const calculatedPeriods: InterestPeriod[] = data.segments.map(seg => {
+        cumulative += seg.interest;
         return {
-          startDate: seg.periodStart,
-          endDate: seg.periodEnd,
+          startDate: seg.startDate,
+          endDate: seg.endDate,
           days: seg.days,
-          rate: seg.rate * 100, // Backend decimal döner, UI yüzde gösterir
-          interest: Math.round(seg.segmentInterest * 100) / 100,
+          rate: seg.annualRatePct,
+          interest: seg.interest,
           cumulative: Math.round(cumulative * 100) / 100,
         };
       });
 
-      setShown({ principal, totalInterest: result.totalInterest, totalDue: result.totalDue, periods: calculatedPeriods });
+      setShown({
+        principal,
+        totalInterest: data.estimatedInterest,
+        totalDue: Math.round((principal + data.estimatedInterest) * 100) / 100,
+        periods: calculatedPeriods,
+      });
     } catch (err) {
       setError(toActionErrorMessage(err, CALCULATION_FAILED));
     } finally {
@@ -203,11 +162,12 @@ export function InterestCalculator({ initialPrincipal = 0, initialDate, caseId }
             <label className="block text-sm font-medium mb-1">Faiz Türü</label>
             <select
               value={interestType}
-              onChange={(e) => setInterestType(e.target.value as any)}
+              onChange={(e) => setInterestType(e.target.value as InterestTypeCode)}
               className="w-full border rounded-lg px-3 py-2"
             >
-              <option value="LEGAL_3095">Yasal Faiz (3095)</option>
-              <option value="COMMERCIAL_AVANS_3095_2_2">Ticari Faiz (Avans)</option>
+              {(katalog?.turler ?? []).filter((t) => t.destekleniyor && !t.oranKullanicidan).map((t) => (
+                <option key={t.kod} value={t.kod}>{t.ad}</option>
+              ))}
             </select>
           </div>
         </div>
@@ -327,8 +287,8 @@ export function InterestCalculator({ initialPrincipal = 0, initialDate, caseId }
           <div className="text-sm text-blue-800">
             <p className="font-medium">Faiz Hesaplama Bilgisi</p>
             <p className="mt-1 text-blue-700">
-              Hesap sunucuda yapılır. Yalnız girdiğiniz özel oranla hesaplanır;
-              yasal ve ticari faiz oranları bu ekrana aktarılmaz.
+              Hesap sunucuda yapılır. Yasal ve ticari faiz oranları büronun oran tablosundan okunur;
+              dönemin oranı tabloda yoksa hesap yapılmaz ve nedeni yazılır.
             </p>
           </div>
         </div>

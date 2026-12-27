@@ -1233,6 +1233,9 @@ export class OfficeApprovalDomainSyncService {
     }
     // Açık null = "bilinmiyor"a dönüş (onaylı); alan yamada yoksa dokunulmaz.
     if (Object.prototype.hasOwnProperty.call(patch, 'attorneyFeeBasis')) data.attorneyFeeBasis = patch.attorneyFeeBasis ?? null;
+    for (const field of ['interestRateSchedule', 'paymentConversions'] as const) {
+      if (Object.prototype.hasOwnProperty.call(patch, field)) data[field] = patch[field] ?? Prisma.DbNull;
+    }
     if (patch.interestAccrualStatus === 'NO_INTEREST') {
       data.noInterestReason = patch.noInterestReason;
       data.noInterestConfirmedById = patch.noInterestConfirmedById;
@@ -1274,6 +1277,8 @@ export class OfficeApprovalDomainSyncService {
       interestAccrualStatus: item.interestAccrualStatus ?? null,
       interestStartDateProvenance: item.interestStartDateProvenance ?? null,
       attorneyFeeBasis: item.attorneyFeeBasis ?? null,
+      interestRateSchedule: item.interestRateSchedule ?? null,
+      paymentConversions: item.paymentConversions ?? null,
       noInterestReason: item.noInterestReason ?? null,
       noInterestConfirmedById: item.noInterestConfirmedById ?? null,
       noInterestConfirmedAt: this.dateScalar(item.noInterestConfirmedAt),

@@ -29,11 +29,11 @@ import {
   type TemplateTotalsCurrencyItem,
   type TemplateTotalsLabel,
 } from '../template-totals-currency';
+import { sentetikOran } from './sentetik-oran';
 
-// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; doğrulanmış oran satırı sentetik kaynaktan gelir. Kapalı durum: interest-rate-unverified spec'i.
 // Ölçülen para birimi ve toplamdır. Faizli + faizsiz kalemli dosyanın durması (53-A) mixed-interest-demand testindedir.
 jest.mock('../split-interest-sentence', () => ({ ...jest.requireActual('../split-interest-sentence'), splitInterestDemand: () => null }));
-jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async ({ currency }: { currency: string }) => (currency === 'TRY' ? 24 : 9) }));
 
 const FILE_LABEL = (paraBirimi: string): TemplateTotalsLabel => ({ paraBirimi, kaynak: 'DOSYA_PARA_BIRIMI' });
 const FIXED_TL: TemplateTotalsLabel = { paraBirimi: 'TRY', kaynak: 'SABIT_TL' };
@@ -278,6 +278,8 @@ describe('TemplateEngineService — resmî çıktı ret kapısı HER üretim yol
     status: 'ACTIVE',
     isVirtual: false,
     ...(itemType === 'EXPENSE' ? { interestAccrualStatus: 'NO_INTEREST' } : {}), // 69-A: masrafın faiz durumu yazılı olmalı
+    // TL oranı dövize uygulanmaz: döviz asıl alacak kendi sözleşme oranını taşır
+    ...(currency === 'USD' && itemType === 'PRINCIPAL' ? { interestTypeCode: 'CONTRACTUAL', interestRate: 9 } : {}),
   });
 
   const MIXED_ITEMS = [claimItem('PRINCIPAL', 10_000, 'USD'), claimItem('PRINCIPAL', 5_000, 'EUR'), claimItem('PRINCIPAL', 2_000, 'TRY')];
@@ -317,9 +319,10 @@ describe('TemplateEngineService — resmî çıktı ret kapısı HER üretim yol
       formType: { findUnique: jest.fn(async () => null) },
       documentArtifact: artifact,
     };
-    const service = new TemplateEngineService(prisma, audit as any);
+    const rateProvider = sentetikOran();
+    const service = new TemplateEngineService(prisma, rateProvider, audit as any);
     const warn = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
-    const getCaseData = (): Promise<TemplateData> => (service as any).getCaseData('case-1', 't1');
+    const getCaseData = (): Promise<TemplateData> => (service as any).getCaseData('case-1', 't1', undefined, 'CASE');
     return { service, artifact, audit, warn, getCaseData };
   }
 
@@ -472,7 +475,7 @@ describe('TemplateEngineService — resmî çıktı ret kapısı HER üretim yol
         debtors: [{ type: 'INDIVIDUAL', name: 'Borçlu', address: 'A' }],
         claimItems: [{ type: 'PRINCIPAL', description: 'Asıl', amount: 10_000, currency: 'USD' }, { type: 'PRINCIPAL', description: 'Asıl', amount: 5_000, currency: 'EUR' }],
         totals: { principal: 15_000, interest: 0, fees: 0, total: 15_000, currency: 'USD' },
-        interestInfo: { type: 'YASAL', description: '', variableRate: true }, caseType: 'GENERAL_EXECUTION', subCategory: 'GENEL', executionPath: 'HACIZ',
+        interestInfo: { type: 'YASAL', rate: 24, description: 'YILLIK %24,00 (YASAL) değişen oranlarda', variableRate: true }, caseType: 'GENERAL_EXECUTION', subCategory: 'GENEL', executionPath: 'HACIZ',
       } as unknown as TemplateData;
 
       expect(() => service.generateOdemeEmri(base)).not.toThrow();
@@ -515,7 +518,7 @@ describe('belge uçları hata yanıtı (gerçek HTTP + genel hata süzgeci)', ()
   const logged = jest.fn().mockResolvedValue(undefined);
 
   beforeAll(async () => {
-    const fail = () => new Proxy({}, { get: (_, key) => (String(key).startsWith('generate') ? () => { throw failure; } : key === 'withDraftInterest' ? async (data: unknown) => data : undefined) });
+    const fail = () => new Proxy({}, { get: (_, key) => (String(key).startsWith('generate') ? () => { throw failure; } : key === 'resolveDraftInterest' ? async (data: unknown) => data : undefined) });
     const moduleRef = await Test.createTestingModule({
       controllers: [PdfController, TemplateEngineController],
       providers: [

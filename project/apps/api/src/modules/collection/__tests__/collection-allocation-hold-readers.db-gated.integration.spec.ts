@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
 import { AccountingJournalWriterService } from '../../accounting-journal/accounting-journal.writer';
 import { AiService } from '../../ai/ai.service';
 import { AuditService } from '../../audit/audit.service';
@@ -75,7 +76,18 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
       new ReceiptObjectScopeAuthorizationService(prisma as any, { isSecretConfigured: () => false } as any),
     );
   const caseService = () => Object.assign(Object.create(CaseService.prototype), { prisma, collectionService: collections() }) as CaseService;
-  const reports = () => new ReportService(prisma as any, collections(), {} as any);
+  // Bu test yalnız tahsilatın borçtan düşülmesini ölçer; faiz bilinen 0 verilir (raporun faizi ve kalan borcu hesap motorundan gelir)
+  // ve yan alacak hesaba katılmaz. Borçtan düşen ödeme kümesini gerçek motor okur: bekletilen tahsilatı saysaydı kalan borç düşerdi
+  const zeroInterest = {
+    computeCaseBalance: async (tenantId: string, caseId: string, asOf: string) => {
+      const balance = await canonicalBalance().computeCaseBalance(tenantId, caseId, asOf);
+      const paid = (balance.paymentsInScope ?? []).reduce((sum, payment) => sum + payment.amount, 0);
+      const finalDebtStates = [{ claimId: 'anapara', currency: 'TRY', principal: 10000 - paid, accruedInterest: 0 }];
+      return { asOfDate: asOf, feeProjection: { groups: [] }, diagnostics: { perCurrency: [], fatal: [] },
+        currencyResults: [{ currency: 'TRY', grossPrincipal: 10000, result: { totalInterest: 0, interestType: 'LEGAL_3095', segments: [], finalDebtStates } }] };
+    },
+  } as any;
+  const reports = () => new ReportService(prisma as any, collections(), {} as any, undefined, zeroInterest);
   const clientCari = () => new ClientSettlementReadService(prisma as any);
   const recommendations = () =>
     new DistributionRecommendationService(
@@ -109,10 +121,11 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
       await prisma.office.create({ data: { id: tenantId, tenantId, name: `K3L D1 ${label}` } as never });
       await prisma.rateSchedule.create({
         data: {
+          ...SENTETIK_DOGRULAMA,
           tenantId,
           interestType: 'LEGAL_3095',
           validFrom: new Date('2020-01-01'),
-          validTo: null,
+          validTo: SENTETIK_ORAN_SONU,
           annualRate: 0.24,
           source: 'MANUAL',
           versionHash: `k3l-d1-${suffix}`,
@@ -157,6 +170,8 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
                 interestStartDateProvenance: 'DOCUMENT_DUE_DATE' as const,
               }
             : { interestAccrualStatus: 'NO_INTEREST' as const }),
+          // Günü yazılmamış fer'i, kayıttan önceki ödemeyle bakiyeyi durdurur; bu test bekletmeyi sınar
+          ...(itemType === 'CHECK_PENALTY' ? { issueDate: new Date('2026-01-01T00:00:00.000Z') } : {}),
           isAllDebtorsLiable: restrictedTo === null,
           liableDebtorIds: restrictedTo ?? [],
           sortOrder,

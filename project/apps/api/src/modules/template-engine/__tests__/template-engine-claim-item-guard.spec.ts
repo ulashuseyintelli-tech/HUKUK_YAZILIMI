@@ -7,9 +7,7 @@
  */
 
 import { TemplateEngineService } from '../template-engine.service';
-
-// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
-jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+import { sentetikOran } from './sentetik-oran';
 
 describe('TemplateEngineService.getCaseData — ClaimItem itemType guard (G1)', () => {
   function buildService(opts: { dues?: any[]; claimItems?: any[]; principalAmount?: number }) {
@@ -43,7 +41,8 @@ describe('TemplateEngineService.getCaseData — ClaimItem itemType guard (G1)', 
         })),
       },
     };
-    return new TemplateEngineService(prisma);
+    const rateProvider = sentetikOran();
+    return new TemplateEngineService(prisma, rateProvider);
   }
 
   it('ClaimItem (itemType) → principal/interest/fees doğru ayrışır (yığılmaz)', async () => {

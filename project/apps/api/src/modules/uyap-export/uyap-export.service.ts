@@ -1,18 +1,19 @@
-import { Injectable, BadRequestException, NotFoundException, Optional } from '@nestjs/common';
-import type { ClaimItem, Due } from '@prisma/client';
+import { Injectable, BadRequestException, HttpException, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { UyapXmlBuilderService } from './uyap-xml-builder.service';
-import { DEFAULT_INTEREST_BLOCK_MESSAGE, UYAP_MAPPED_INTEREST_TYPES, UyapCaseMapperService } from './uyap-case-mapper.service';
+import { DEFAULT_INTEREST_BLOCK_MESSAGE, exportInterestLines, UYAP_MAPPED_INTEREST_TYPES, UyapCaseMapperService } from './uyap-case-mapper.service';
 import { UyapDocumentService } from './uyap-document.service';
-import { ExportResultDto } from './dto/uyap-export.dto';
-import { DueCanonicalViewUnsafeError, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
+import { exportedClaims, missingInterestWarnings, type ExportedClaimRow } from './uyap-export-claim-rows';
+import { ExportResultDto, ExportStop } from './dto/uyap-export.dto';
+import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
 import { findCaseOutputBlock, findIlamRecordWarning } from '../template-engine/case-output-boundary';
+import { requireFilingInterest } from '../template-engine/filing-claims';
 import { interestCodeUnverifiedMessage } from '../template-engine/interest-code-gate';
 import { INTEREST_OUTSIDE_MESSAGE, INTEREST_RATE_UNVERIFIED_MESSAGE, interestUndecidedMessage } from '../template-engine/interest-rate-gate';
 import { MIXED_INTEREST_PENDING_MESSAGE } from '../template-engine/split-interest-sentence';
-import { compareInterestClaims, dueLines, interestDifferenceMessage, type InterestDifference } from '../template-engine/takip-talebi-interest-parity';
+import { compareInterestClaims, interestDifferenceMessage, type InterestDifference, type TakipTalebiInterestClaim } from '../template-engine/takip-talebi-interest-parity';
 import { NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
 
@@ -45,6 +46,7 @@ export class UyapExportService {
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
     // S19: takip talebi ile faiz karşılaştırması; servis yoksa çıktı verilmez (fail-closed).
     @Optional() private readonly templateEngine?: TemplateEngineService,
+    @Optional() private readonly rateProvider: RateProviderService = new RateProviderService(prisma),
   ) {}
 
   /**
@@ -82,6 +84,8 @@ export class UyapExportService {
       errors.push(...validationResult.errors);
       return {
         success: false,
+        code: validationResult.code,
+        reason: validationResult.reason,
         fileName: '',
         fileSize: 0,
         caseCount: 0,
@@ -126,6 +130,8 @@ export class UyapExportService {
     batchName?: string,
     includeDocuments = false,
     actorUserId?: string,
+    /** Eski çağrı imzası: indirme ucu verir. Bir dosya bile geçmezse zaten her uçta hiçbiri verilmez. */
+    _allOrNothing = true,
   ): Promise<ExportResultDto> {
     // K-EK-09: dosya kimlikleri GÖVDEDEN gelir ve güvenilmezdir. Biri bile aktörün kapsamında değilse (ya da yoksa) bütün istek
     // aynı 404'ü alır; kaç dosyanın gizli olduğu söylenmez, XML üretilmez. Bayrak kapalı → ek sorgu yok, bugünkü 400 sürer.
@@ -151,6 +157,7 @@ export class UyapExportService {
     const warnings: string[] = [];
     const errors: string[] = [];
     const validCaseIds: string[] = [];
+    let stop: ExportStop = {};
 
     // Her case için validasyon
     for (const caseId of caseIds) {
@@ -159,6 +166,7 @@ export class UyapExportService {
       if (validationResult.errors.length > 0) {
         const caseInfo = cases.find(c => c.id === caseId);
         errors.push(`${caseInfo?.fileNumber}: ${validationResult.errors.join(', ')}`);
+        if (!stop.code) stop = { code: validationResult.code, reason: validationResult.reason };
       } else {
         validCaseIds.push(caseId);
         warnings.push(...validationResult.warnings.map(w => 
@@ -171,6 +179,7 @@ export class UyapExportService {
     if (errors.length > 0 || validCaseIds.length === 0) {
       return {
         success: false,
+        ...stop,
         fileName: '',
         fileSize: 0,
         caseCount: 0,
@@ -218,10 +227,18 @@ export class UyapExportService {
     warnings: string[];
     /** Takip talebi ile UYAP dosyası arasındaki faiz farkları (alan alan). */
     farklar: InterestDifference[];
-  }> {
+  } & ExportStop> {
     const errors: string[] = [];
     const warnings: string[] = [];
     let farklar: InterestDifference[] = [];
+    let stop: ExportStop = {};
+    // Üretilemeyecek dosya: neden, dosya numarasıyla birlikte öteki doğrulama hataları gibi bildirilir
+    const stopWith = (error: unknown) => {
+      if (!(error instanceof HttpException)) throw error;
+      errors.push(error.message);
+      const { code, reason } = error.getResponse() as ExportStop;
+      if (!stop.code) stop = { code, reason };
+    };
 
     const caseData = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
@@ -281,17 +298,33 @@ export class UyapExportService {
       }
     }
 
+    // Faiz oranı: takip talebi duruyorsa UYAP dosyası da aynı kod ve nedenle durur
+    await requireFilingInterest(this.prisma, this.rateProvider, tenantId, caseData).catch(stopWith);
+
     // Alacak kalemi kontrolü
-    const exportedDues = this.exportedDues(caseData, caseId);
-    if (caseData.dues?.length && exportedDues?.length === 0) errors.push(NO_ACTIVE_CLAIM_MESSAGE);
+    let rows: ExportedClaimRow[] | null = null;
+    try {
+      rows = exportedClaims({ ...caseData, dues: caseData.dues ?? [], claimItems: caseData.claimItems ?? [] });
+      warnings.push(...missingInterestWarnings(rows));
+    } catch (error) {
+      stopWith(error);
+    }
+    if (rows?.length === 0 && (caseData.dues?.length || caseData.claimItems?.length)) errors.push(NO_ACTIVE_CLAIM_MESSAGE);
     // Soru 69-A: alacak satırı olmayan (ya da tutarı sıfır) dosyadan alacaksız UYAP dosyası çıkmaz
-    else if (exportedDues && !exportedDues.some((due) => Number(due.amount) > 0)) errors.push(NO_CLAIM_UYAP_MESSAGE);
-    if (exportedDues?.some((due) => due.interestType === 'TEMERRUT')) errors.push(DEFAULT_INTEREST_BLOCK_MESSAGE);
+    else if (rows && !rows.some((row) => Number(row.amount) > 0)) errors.push(NO_CLAIM_UYAP_MESSAGE);
+    if (rows?.some((row) => row.interestType === 'TEMERRUT' && !row.noInterest)) errors.push(DEFAULT_INTEREST_BLOCK_MESSAGE);
 
     // S19: fark varsa kesin çıktı durur. Dosya başka nedenle zaten durmuşsa karşılaştırma yapılmaz.
     if (errors.length === 0 && !this.templateEngine) errors.push('Takip talebi ile faiz karşılaştırması yapılamadı; UYAP dosyası oluşturulmadı.');
-    if (errors.length === 0 && exportedDues && this.templateEngine) {
-      const claim = await this.templateEngine.getTakipTalebiInterestClaim(caseId, tenantId);
+    let claim: TakipTalebiInterestClaim | null = null;
+    if (errors.length === 0 && rows && this.templateEngine) {
+      try {
+        claim = await this.templateEngine.getTakipTalebiInterestClaim(caseId, tenantId);
+      } catch (error) {
+        stopWith(error);
+      }
+    }
+    if (claim && rows && this.templateEngine) {
       const undecided = claim.undecided ?? []; // soru 69-A
       const rateUnverified = undecided.length === 0 && claim.demanded && claim.rate === null; // soru 6-A: oran yokken fark listesi anlamsızdır
       const unverifiedCodes = claim.unverifiedCodes ?? []; // soru 22-A: kod doğrulanmadan iki çıktı da durur
@@ -300,7 +333,7 @@ export class UyapExportService {
       const comparable = errors.length === 0 && !rateUnverified && unverifiedCodes.length === 0;
       // Soru 23-A: bu dosyanın öteki UYAP yolundaki fark da kaydedilir; takip talebiyle birlikte hepsi durur
       const dispute = comparable ? await this.templateEngine.settleTakipUyap(caseId, tenantId, claim) : null;
-      const own = comparable ? compareInterestClaims(claim, dueLines(exportedDues), UYAP_MAPPED_INTEREST_TYPES) : [];
+      const own = comparable ? compareInterestClaims(claim, exportInterestLines(rows), UYAP_MAPPED_INTEREST_TYPES) : [];
       farklar = [...own, ...(dispute?.farklar ?? []).filter((d) => !own.some((o) => o.alan === d.alan && o.takipTalebi === d.takipTalebi && o.uyap === d.uyap))];
       if (rateUnverified) errors.push(INTEREST_RATE_UNVERIFIED_MESSAGE);
       else if (unverifiedCodes.length > 0) errors.push(interestCodeUnverifiedMessage(unverifiedCodes));
@@ -316,23 +349,11 @@ export class UyapExportService {
 
     return {
       isValid: errors.length === 0,
+      ...stop,
       errors,
       warnings,
       farklar,
     };
-  }
-
-  /**
-   * Dışa aktarıma giren alacak satırları (eşleyici ile aynı onaylı görünüm). Görünüm kurulamıyorsa null: dışa aktarım
-   * eşleyicide aynı hatayla zaten durur.
-   */
-  private exportedDues(caseData: { dues?: Due[]; claimItems?: ClaimItem[] }, caseId: string): Due[] | null {
-    try {
-      return overlayDuesWithCanonicalItems(caseData.dues ?? [], caseData.claimItems ?? [], { caseId }).dues;
-    } catch (error) {
-      if (error instanceof DueCanonicalViewUnsafeError) return null;
-      throw error;
-    }
   }
 
   /**

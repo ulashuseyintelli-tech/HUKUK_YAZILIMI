@@ -92,6 +92,7 @@ export class PolicyGateV2Service {
 
     // 4. Validate each claim bucket
     for (const claim of request.claimBuckets) {
+      if (claim.nonAccruing) continue; // faiz işlemeyen kovanın gün denetimi yok
       // Negative days
       const negResult = detectNegativeDays(claim.startDate, request.asOfDate);
       if (negResult.detected && negResult.warning) {

@@ -16,6 +16,7 @@ import {
   UpdateCollectionDto,
   CancelCollectionDto,
 } from "./dto/collection.dto";
+import { calendarDayInput } from "../../common/calendar-day-input";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
@@ -159,7 +160,8 @@ export class CollectionController {
     @Param("caseId") caseId: string,
     @Query("date") date?: string
   ) {
-    const calcDate = date ? new Date(date) : undefined;
+    const day = calendarDayInput(date);
+    const calcDate = day ? new Date(day) : undefined;
     return this.collectionService.calculateCover(tenantId, caseId, calcDate);
   }
 

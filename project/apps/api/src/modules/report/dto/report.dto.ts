@@ -125,18 +125,23 @@ export interface CaseDebtReportResult {
   claimDetails: {
     principalAmount: number;
     currency: string;
-    interestAmount: number;
+    /** Hesap motorunun faizi; hesaplanamadıysa null (0 DEĞİL) ve neden `interestUnavailableReason`'dadır. */
+    interestAmount: number | null;
+    interestUnavailableReason?: string;
     /** false: tutar doğrulanmamış oranla hesaplandı; ekran uyarır (soru 56-A). */
     interestVerified: boolean;
+    /** Tutar ve güne göre ağırlıklı yıllık yüzde. */
     interestRate?: number;
     interestType?: string;
     interestStartDate?: string;
     interestEndDate: string;
-    expenseAmount: number;
-    feeAmount: number;
-    attorneyFeeAmount: number;
-    otherAmount: number;
-    totalClaim: number;
+    /** Masraf ve yan alacaklar hesap motorundan; hesaplanamadıysa null (0 DEĞİL). */
+    expenseAmount: number | null;
+    feeAmount: number | null;
+    attorneyFeeAmount: number | null;
+    /** Çek tazminatı ve öteki yan alacaklar. */
+    otherAmount: number | null;
+    totalClaim: number | null;
   };
   collectionDetails: {
     totalCollected: number;
@@ -156,7 +161,10 @@ export interface CaseDebtReportResult {
     remainingExpense: number | null;
     remainingFee: number | null;
     remainingAttorneyFee: number | null;
+    remainingOther: number | null;
   };
+  /** Raporun para birimi dışındaki borçlar; yukarıdaki toplamlara dahil DEĞİLDİR. */
+  otherCurrencies: { currency: string; totalClaim: number | null; remainingDebt: number | null; totalCollected: number; reason?: string }[];
   calculationDate: string;
   generatedAt: string;
 }
@@ -170,15 +178,30 @@ export interface InterestReportResult {
     currency: string;
   };
   interestDetails: {
-    type: string;
-    rate: number;
+    /** Motorun faiz türü kodu; aynı günde farklı oranlar işliyorsa KARMA, faiz istenmiyorsa NO_INTEREST, hesaplanamadıysa null. */
+    type: string | null;
+    /** Tutar ve güne göre ağırlıklı yıllık yüzde. */
+    rate: number | null;
     startDate: string;
     endDate: string;
     days: number;
-    calculatedAmount: number;
+    /** Hesaplanamadıysa null (0 DEĞİL); neden `unavailableReason`'dadır. */
+    calculatedAmount: number | null;
+    /** `calculatedAmount` içindeki, kayıttan gelen takip öncesi faiz; dönem satırlarında yoktur. */
+    recordedInterest: number | null;
+    unavailableReason?: string;
     /** false: tutar doğrulanmamış oranla hesaplandı; ekran uyarır (soru 56-A). */
     interestVerified: boolean;
   };
+  /** Oranın ya da matrahın değiştiği dönemler (bitiş günü hariç). */
+  periods: {
+    startDate: string;
+    endDate: string;
+    days: number;
+    rate: number;
+    principal: number;
+    interest: number;
+  }[];
   dailyBreakdown?: {
     date: string;
     principal: number;
@@ -188,8 +211,8 @@ export interface InterestReportResult {
   }[];
   summary: {
     totalDays: number;
-    averageRate: number;
-    totalInterest: number;
+    averageRate: number | null;
+    totalInterest: number | null;
   };
   generatedAt: string;
 }

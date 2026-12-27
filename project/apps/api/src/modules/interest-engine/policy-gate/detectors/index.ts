@@ -39,7 +39,7 @@ export function detectRateGaps(
       code: InterestEngineErrorCode.E_RATE_GAP,
       severity,
       message: `Oran tablosunda ${coverage.gaps.length} boşluk tespit edildi (toplam ${totalGapDays} gün)`,
-      suggestion: 'Manuel oran girişi yapın veya TCMB senkronizasyonu çalıştırın',
+      suggestion: 'Eksik dönemin oranı resmî kaynaktan doğrulanıp oran tablosuna eklenmelidir; sistem yöneticinize başvurun',
       evidence: { gaps: coverage.gaps },
     },
   };
@@ -209,7 +209,7 @@ export function detectExcessiveRate(
       code: InterestEngineErrorCode.E_EXCESSIVE_RATE,
       severity: 'WARNING',
       message: `Sözleşmesel faiz (%${(contractRate * 100).toFixed(2)}) yasal faizin ${ratio.toFixed(1)} katı`,
-      suggestion: 'Yargıtay içtihatlarına göre aşırı yüksek faiz indirilebilir',
+      suggestion: 'TBK m.88 ve m.120 sınırlarını ve ticari iş istisnasını kontrol edin; oran kendiliğinden düşürülmez',
       evidence: { contractRate, legalRate, ratio },
     },
   };

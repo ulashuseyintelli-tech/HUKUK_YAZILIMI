@@ -102,13 +102,16 @@ import { CaseBalanceService } from "../interest-engine/orchestration/case-balanc
 import type { CaseBalanceResult } from "../interest-engine/orchestration/case-balance.service";
 import { initialAddressSelection, withCaseDebtorAddressFields } from "../debtor/address-verification-basis";
 import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit, justifyForeignAddress } from "../debtor/foreign-address-selection";
-import { toCaseBalanceDisplay } from "../interest-engine/orchestration/case-balance-display";
+import { claimRemainingOf, toCaseBalanceDisplay } from "../interest-engine/orchestration/case-balance-display";
 import { claimedInterestAmount } from "../interest-engine/assembler/claim-bucket-assembler";
 import { INTEREST_CLAIM_ITEM_TYPES } from "../interest-engine/classification/claim-item-classifier";
 import {
   buildCaseCalculationSummaryCompatibilityAdapter,
   buildUnavailableCaseCalculationSummaryCompatibilityAdapter,
 } from "./case-calculation-summary.compatibility";
+import { assertFxClaimFields, assertFxRateDayMatchesFiling, FX_CLAIM_KEYS, fxClaimSentence, legacyFxClaimSentence, legacyRateTypeFor, type FxClaimFields } from "./fx-claim/fx-claim";
+import { unavailableEngineAccount } from "../interest-engine/engine-account/engine-account";
+import { loadEngineAccount } from "../interest-engine/engine-account/load-engine-account";
 import { buildAnaparasizKalemDokumu } from "./case-calculation-summary.principal-free";
 import { ANAPARALI_DOKUM_KALEM_SELECT, buildAnaparaliKalemDokumu } from "./case-calculation-summary.principal-legacy";
 import { buildCalculationSummaryCurrencyStatus } from "./case-calculation-summary-currency";
@@ -129,6 +132,7 @@ import { assertLegacyCloseAllowed } from "../case-status/case-close-interest-gat
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
 import { loadExpenseTargetStatus, EXPENSE_TARGET_MISSING, EXPENSE_TARGET_REQUIRED } from '../expense-request/expense-target';
 import type { ExpenseSendApprovalOutcome } from '../client-notification/expense-send-approval.service';
+import { INTEREST_RATE_UNAVAILABLE_CODE } from "../interest-engine/rates/interest-rate-unavailable";
 import { buildOpeningExpenseNotCreatedOutcome, OpeningExpenseNotCreatedOutcome } from "../expense-request/opening-expense-basis";
 import {
   buildOpeningExpenseEmailNotSentOutcome,
@@ -182,7 +186,8 @@ import { DebtorType } from "@prisma/client";
 import { ClaimItemWriterRouterService } from "../claim-item/claim-item-writer-router.service";
 import { ClaimItemSourceIntegrityException } from "../claim-item/claim-item-source-integrity.guard";
 import { turkeyToday } from "../../common/turkey-calendar";
-import { caseInterestTypeSourceForCreate, isUnconfirmedDefaultLegalInterest, readCaseInterestTypeSource } from "../../common/case-interest-type-source";
+import { filingDayOf } from "../interest-engine/orchestration/claim-item-input";
+import { caseInterestTypeSourceForCreate, DEFAULT_CASE_INTEREST_DESCRIPTION, isUnconfirmedDefaultLegalInterest, readCaseInterestTypeSource } from "../../common/case-interest-type-source";
 import {
   CASE_OPEN_LAWYER_PERMISSIONS_AUDIT_ACTION,
   decideCaseOpenDefaultPermissions,
@@ -1415,7 +1420,7 @@ export class CaseService {
    * - Nafaka seçildiğinde aylık tutar önerilir
    */
   private validateSubCategoryRules(dto: CreateCaseDto) {
-    const { subCategory, currency, exchangeDate, nafakaStartDate, monthlyNafakaAmount } = dto;
+    const { subCategory, currency, nafakaStartDate, monthlyNafakaAmount } = dto;
 
     // Kural 1: Nafaka + Döviz aynı anda olamaz
     if (subCategory === CaseSubCategory.NAFAKA && currency && currency !== Currency.TRY) {
@@ -1431,11 +1436,13 @@ export class CaseService {
       );
     }
 
-    // Kural 3: Döviz alacağı için kur tarihi zorunlu (uyarı seviyesinde)
-    if (subCategory === CaseSubCategory.DOVIZ && !exchangeDate) {
-      // Uyarı: Kur tarihi belirtilmedi, fiili ödeme tarihi kullanılacak
-      // Bu bir hata değil, sadece bilgi
-    }
+    // Kural 3: döviz talep biçimi ve kur bilgisi kendi içinde tutarlı olmalı; seçilmemişse "belirlenmedi" kalır
+    const amounts = [...(dto.dues ?? []).filter((due) => due.type === DueType.PRINCIPAL), ...(dto.instruments ?? [])].map((row) => Number(row.amount));
+    assertFxClaimFields({
+      ...dto,
+      caseDate: dto.startDate ? new Date(dto.startDate) : new Date(),
+      principal: amounts.length > 0 ? amounts.reduce((sum, amount) => sum + amount, 0) : dto.principalAmount,
+    });
 
     // Kural 4: Nafaka için başlangıç tarihi ve aylık tutar önerilir
     if (subCategory === CaseSubCategory.NAFAKA) {
@@ -1454,32 +1461,17 @@ export class CaseService {
   /**
    * Alt kategoriye göre faiz açıklaması otomatik oluştur
    */
-  private generateInterestDescription(subCategory: CaseSubCategory, currency?: Currency): string {
-    switch (subCategory) {
+  private generateInterestDescription(fields: FxClaimFields): string {
+    if (fields.fxClaimForm) return fxClaimSentence(fields);
+    switch (fields.subCategory) {
       case CaseSubCategory.NAFAKA:
         return "devam eden aylarla birlikte tahsili talebidir.";
       case CaseSubCategory.DOVIZ:
-        // Currency parametresini kullanarak daha spesifik açıklama
-        const currencyName = currency ? this.getCurrencyName(currency) : 'döviz';
-        return `fiili ödeme tarihindeki T.C. Merkez Bankası ${currencyName} efektif satış kuru üzerinden Türk Lirası karşılığının tahsili talebidir.`;
+        return fxClaimSentence(fields);
       case CaseSubCategory.GENEL:
       default:
-        return "değişen oranlarda yasal faizi ile birlikte tahsili talebidir.";
+        return DEFAULT_CASE_INTEREST_DESCRIPTION;
     }
-  }
-
-  /**
-   * Currency enum'ını Türkçe isme çevir
-   */
-  private getCurrencyName(currency: Currency): string {
-    const names: Record<Currency, string> = {
-      [Currency.TRY]: 'TL',
-      [Currency.USD]: 'ABD Doları',
-      [Currency.EUR]: 'Euro',
-      [Currency.GBP]: 'İngiliz Sterlini',
-      [Currency.CHF]: 'İsviçre Frangı',
-    };
-    return names[currency] || currency;
   }
 
   /**
@@ -2732,6 +2724,14 @@ export class CaseService {
           expenseEmailRequested: shouldSendEmail, expenseEmailSent: false,
         };
       }
+      if (code === INTEREST_RATE_UNAVAILABLE_CODE) {
+        return {
+          status: 'NOT_CREATED', reasonCode: code, message: err.getResponse().message,
+          requiredInfo: ['Takip öncesi dönemin faiz oranı'],
+          notCalculableItems: [{ itemCode: 'PESIN_HARC', label: 'Peşin Harç' }], caseCurrency: 'TRY', basisCurrencies: ['TRY'], tariffCurrency: 'TRY',
+          expenseEmailRequested: shouldSendEmail, expenseEmailSent: false,
+        };
+      }
       return shouldSendEmail
         ? buildOpeningExpenseEmailNotSentOutcome(describeOpeningExpenseEmailFailure('OPENING_REQUEST_NOT_CREATED'))
         : undefined;
@@ -3089,14 +3089,15 @@ export class CaseService {
               }),
             },
             interestStartDate: dto.interestStartDate ? new Date(dto.interestStartDate) : undefined,
-            interestDescription: dto.interestDescription || this.generateInterestDescription(
-              (dto.subCategory as CaseSubCategory) || CaseSubCategory.GENEL,
-              dto.currency as Currency
-            ),
-            // Döviz Bilgileri (Prisma generate sonrası aktif olacak)
+            interestDescription: dto.interestDescription || this.generateInterestDescription(dto),
+            // Döviz talebi: yalnız istekte gelen değer yazılır; varsayılan talep biçimi ya da kur günü yoktur (K-20)
             ...(dto.exchangeDate && { exchangeDate: new Date(dto.exchangeDate) }),
-            ...(dto.exchangeRateType && { exchangeRateType: dto.exchangeRateType }),
-            ...(!dto.exchangeRateType && dto.subCategory === "DOVIZ" && { exchangeRateType: "ODEME_TARIHI" }),
+            exchangeRateType: dto.fxClaimForm ? legacyRateTypeFor(dto.fxClaimForm) : dto.exchangeRateType,
+            fxClaimForm: dto.fxClaimForm,
+            fxRateType: dto.fxRateType,
+            fxRate: dto.fxRate,
+            fxRateSource: dto.fxRateSource?.trim() || undefined,
+            fxTlEquivalent: dto.fxTlEquivalent,
             // Nafaka Bilgileri
             ...(dto.nafakaStartDate && { nafakaStartDate: new Date(dto.nafakaStartDate) }),
             ...(dto.monthlyNafakaAmount && { monthlyNafakaAmount: dto.monthlyNafakaAmount }),
@@ -3714,6 +3715,16 @@ export class CaseService {
     }
   }
 
+  /** Dosyanın kendi para birimindeki kayıtlı asıl alacağı; alacak kalemi yoksa dosyadaki eski tutar. */
+  private recordedPrincipalOf(record: Awaited<ReturnType<CaseService["findOne"]>>): number | null {
+    const items = record.claimItems.filter(
+      (item) => item.itemType === "PRINCIPAL" && item.currency === record.currency && item.status !== "CANCELLED" && item.status !== "WAIVED",
+    );
+    return items.length > 0
+      ? items.reduce((sum, item) => sum + Number(item.demandedAmount ?? item.amount), 0)
+      : record.principalAmount == null ? null : Number(record.principalAmount);
+  }
+
   async update(tenantId: string, id: string, dto: UpdateCaseDto, userId: string) {
     const existing = await this.findOne(tenantId, id);
 
@@ -3748,6 +3759,20 @@ export class CaseService {
         data[key] = undefined;
       }
     });
+
+    // Döviz talebi: sonuç (kayıt + istek) birlikte denetlenir. Sistemin yazdığı talep cümlesi yeni seçime göre yenilenir;
+    // elle yazılmış cümleye dokunulmaz.
+    const next = { ...(existing as any), ...Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined)) };
+    if (data.caseDate && filingDayOf(data.caseDate) !== filingDayOf(existing.caseDate)) assertFxRateDayMatchesFiling(next);
+    if (FX_CLAIM_KEYS.some((key) => data[key] !== undefined)) {
+      assertFxClaimFields({ ...next, principal: this.recordedPrincipalOf(existing) });
+      if (data.exchangeDate) data.exchangeDate = new Date(data.exchangeDate);
+      if (data.fxClaimForm !== undefined) data.exchangeRateType = legacyRateTypeFor(data.fxClaimForm);
+      const written = (existing as any).interestDescription;
+      if (written === this.generateInterestDescription(existing as any) || ((existing as any).subCategory === "DOVIZ" && written === legacyFxClaimSentence(existing.currency))) {
+        data.interestDescription = this.generateInterestDescription(next);
+      }
+    }
 
     // P3-2B-3: STATÜ YAN-KAPISI KAPALI. Statü değişimi YALNIZCA kanonik POST /case-status/:caseId/change'ten
     // yapılır (history/decisionLog/observe orada yazılır). Farklı statü → 400; aynı statü (FE'nin "değişmeyen
@@ -6304,7 +6329,7 @@ export class CaseService {
     }
 
     // K3-L KP-11: dosyada takip tarihi yoksa gösterim yedeği Türkiye takvimine göre bugün (UTC günü değil)
-    const takipTarihi = caseData.caseDate?.toISOString().split('T')[0] || turkeyToday();
+    const takipTarihi = filingDayOf(caseData.caseDate) || turkeyToday();
     const hesapTarihi = calculationDate;
 
     // 2. Asıl alacak ve kalem türü belirleme
@@ -6575,10 +6600,19 @@ export class CaseService {
           caseCurrency: legacyCurrency,
         });
 
+    // K-07: ekranın okuduğu faiz, tahsilat ve borç toplamı faiz motorundan gelir; motor durursa tutar yerine neden yazılır.
+    // Soru 19-A: tahsilat ayrımı doğrulanamıyorsa kalan borç motorun dökümünde de verilmez.
+    const motorHesabi = !tahsilatAyrimiDogrulandi
+      ? { ...unavailableEngineAccount(hesapTarihi), gerekceler: ["Tahsilatın anapara / faiz ayrımı doğrulanamadı; kalan borç gösterilmiyor. Tahsilatın mahsup kaydı avukat incelemesi ister."] }
+      : canonicalResolution.status === "OK"
+      ? await loadEngineAccount(this.prisma, { tenantId, caseId, balance: canonicalResolution.balance })
+      : unavailableEngineAccount(hesapTarihi);
+
     return {
       ...legacySummary,
       tahsilatAyrimiDogrulandi,
       ...(tahsilatAyrimiDogrulandi ? {} : { kalanBorc: null, kalanAnapara: null }),
+      motorHesabi,
       canonicalShadow,
       canonicalCompatibility,
       ...(anaparasizKalemDokumu ? { anaparasizKalemDokumu } : {}),
@@ -6805,7 +6839,8 @@ export class CaseService {
       const canonicalProjectionCostsTotal = sumCanonicalProjectionTotal(balance.projections.costs);
       const canonicalProjectionAncillariesTotal = sumCanonicalProjectionTotal(balance.projections.ancillaries);
       const legacyCurrencyResult = balance.currencyResults.find((entry) => entry.currency === legacy.legacyCurrency);
-      const canonicalTotalDue = legacyCurrencyResult?.result?.totalDue ?? null;
+      // Masraf ve fer'i aşağıda projeksiyondan ayrıca eklenir; motor toplamından düşülür (iki kez sayılmaz)
+      const canonicalTotalDue = legacyCurrencyResult?.result ? claimRemainingOf(legacyCurrencyResult.result) : null;
       const rawDelta = canonicalTotalDue != null ? round2(canonicalTotalDue - legacy.legacySonBorc) : null;
       const canonicalClaimOnlyTotal = canonicalTotalDue;
       const canonicalProjectedWithCosts =
@@ -6858,7 +6893,7 @@ export class CaseService {
         rawDelta,
         engineSource: balance.source,
         currencyResults: balance.currencyResults.map((entry) => {
-          const totalDue = entry.result?.totalDue ?? null;
+          const totalDue = entry.result ? claimRemainingOf(entry.result) : null;
           const canCompareCurrency = entry.currency === legacy.legacyCurrency;
           const delta = canCompareCurrency && totalDue != null ? round2(totalDue - legacy.legacySonBorc) : null;
           const deltaPercent =

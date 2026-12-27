@@ -5,8 +5,6 @@ import {
   DRAFT_DOCUMENT_NOTICE,
   DRAFT_EXCLUDED_PENALTY_NOTICE,
   formatLawyerTitled,
-  computeTemplateTotals,
-  getClaimItemTypeLabel,
   getDebtorRoleLabelFromEnum,
   isKambiyoKind,
   isTemplateEligibleClaimItem,
@@ -17,7 +15,6 @@ import {
   NO_CLAIM_DOCUMENT_MESSAGE,
   normalizeClientTemplateData,
   orderLawyersForSignature,
-  resolveProceedingSelection,
   resolveProceedingSelectionFromLabels,
   TAKIP_TALEBI_TEMPLATE_BY_KIND,
   type ProceedingKind,
@@ -26,8 +23,7 @@ import {
 } from './template-case-classification';
 import {
   buildTemplateTotalsCurrencyStatus,
-  formatTemplateTotalsCurrencyRejection,
-  TEMPLATE_TOTALS_CURRENCY_REJECTION_CODE,
+  templateTotalsCurrencyRejection,
 } from './template-totals-currency';
 import {
   assertCaseDocumentRequirements,
@@ -45,6 +41,7 @@ import {
   interestOutsideError,
   interestUndecidedError,
   isInterestDemanded,
+  itemDemandsInterest,
   printsInterestDemand,
   undecidedInterestLabels,
   withoutInterestDemand,
@@ -55,11 +52,23 @@ import { disputeMessage, TakipUyapDisputeService } from './takip-uyap-dispute.se
 import { assertInterestCodesVerified, unverifiedInterestCodes } from './interest-code-gate';
 import { mixedInterestPendingError, splitInterestDemand, splitInterestSentenceApproved, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
 import { interestDay, takipTalebiItems, type InterestDifference, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
-import { interestAmountsVerified, verifiedInterestRate } from './verified-interest-rate';
+import { interestAmountsVerified } from './verified-interest-rate';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
+import { claimsInterestBeforeFiling, filingClaimsOf, filingInterestOf, readFilingSelection } from './filing-claims';
+import { InterestRateUnavailableError, stopWithoutRate } from '../interest-engine/rates/interest-rate-unavailable';
+import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
+import {
+  draftInterestResolution,
+  INTEREST_NOT_RESOLVED,
+  claimedInterestStart,
+  interestClause,
+  interestStatement,
+  resolveTemplateInterest,
+  type TemplateInterestInfo,
+} from './template-interest-info';
 import { resolveClientAddress } from '../client/client-address-resolver';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { protectCaseDocumentClients, xmlCommentText, type CaseDocumentIdentityAccess } from '../client/client-document-identity';
@@ -67,10 +76,48 @@ import type { TDocumentDefinitions } from 'pdfmake/interfaces';
 import { getTemplatePdfFonts, TEMPLATE_PDF_FONT } from './template-pdf-fonts';
 import { buildGridLine } from './template-pdf-text-grid';
 import { Document, Packer, Paragraph, TextRun, AlignmentType, HeadingLevel, Table, TableRow, TableCell, WidthType, BorderStyle } from 'docx';
-import { isExplicitCaseInterestType } from '../../common/case-interest-type-source';
+import { toTurkeyCalendarDay } from '../../common/turkey-calendar';
+import { tryMapInterestTypeString } from '../interest-engine/mapping/interest-type-bridge';
+import { EXPECTED_LEGACY_MIRROR } from '../uyap/numeric-interest-projection.adapter';
 
 /** Faiz istenmeyen dosya: tür ve oran belgeye taşınmaz. */
-const NO_INTEREST_DEMAND: TemplateData['interestInfo'] = { type: 'YASAL', description: '', variableRate: false, demanded: false };
+const NO_INTEREST_DEMAND: TemplateData['interestInfo'] = { type: 'YOK', description: '', variableRate: false, accrual: 'NO_INTEREST', demanded: false };
+
+/**
+ * `getCaseData()` verisinin kullanımı. Nesne: takip belgesi (zorunlu bilgi, faiz, kod ve fark kapıları uygulanır). 'PETITION': dava
+ * dilekçesi (TL toplam kapısı; faiz aranmaz). 'CASE': takip talebinin istediği faiz, belge üretmeden (UYAP karşılaştırması); oran
+ * yoksa durmaz, oranı boş döner. Verilmezse yalnız dosya bilgisi: faiz çözülmez.
+ */
+type CaseDataPurpose = { readonly type: CaseDocumentType; readonly format: DocumentFormat } | 'PETITION' | 'CASE';
+
+/** Takip talebine giren ham kayıtlar; sırası `filingClaimsOf()` satırlarıyla aynıdır. */
+const filingRows = (caseRecord: { claimItems?: any[] | null; dues?: any[] | null }): any[] =>
+  caseRecord.claimItems?.length ? caseRecord.claimItems.filter((item) => isTemplateEligibleClaimItem(item)) : (caseRecord.dues ?? []);
+
+/** Kalemin ham faiz isteği. Türü de yazılmamış eski satırda (Due) "faiz işlemez" kaydı, kalemdeki NO_INTEREST ile aynıdır. */
+const demandItemOf = (item: any): InterestDemandItem => ({
+  type: item.type || item.itemType || 'PRINCIPAL',
+  interestAccrualStatus: item.interestAccrualStatus ?? (item.accruesInterest === false && !item.interestType && !item.interestTypeCode ? 'NO_INTEREST' : undefined),
+  interestType: item.interestType,
+  interestTypeCode: item.interestTypeCode,
+  accruesInterest: item.accruesInterest,
+});
+
+/** Şablon metnindeki faiz yerleri (interestClause / interestStatement). */
+const CLAUSE_MARK = /\{\{interestInfo\.clause\}\}/g;
+const STATEMENT_MARK = /\{\{interestInfo\.statement\}\}/g;
+/** `withoutInterestDemand()` bu kalıbı metinden bütünüyle çıkarır; belgeye yazılmaz. */
+const REMOVED_CLAUSE = ' ve takip tarihinden itibaren asıl alacağa işleyecek () faizi';
+
+/** Faiz kaydı kendi içinde çelişkiliyse (ör. "faiz işlemez" satırında faiz türü yazılı) istek sessizce düşmez, belge durur. */
+export const INTEREST_CONTRADICTORY_CODE = 'FAIZ_KAYDI_CELISKILI';
+export const INTEREST_CONTRADICTORY_MESSAGE =
+  'Dosyadaki bir alacağın faiz kaydı çelişkili: faiz isteği var ama kalem "faiz işlemez" görünüyor ya da tersi. Belge üretilmedi. Alacak kaleminde faiz durumunu ve faiz türünü düzeltip yeniden deneyin.';
+
+/** Fark kapısı dosya düzeyinde tek tür, tek oran ve tek başlangıç karşılaştırır; ayrı ayrı istenen faiz tahminle eşlenmez. */
+export const INTEREST_NOT_COMPARABLE_CODE = 'FARKLI_FAIZLER_KARSILASTIRILAMIYOR';
+export const INTEREST_NOT_COMPARABLE_MESSAGE =
+  'Dosyada alacak kalemlerine farklı faiz türü, oranı ya da başlangıç günü isteniyor. Takip talebi ile UYAP dosyası bu durumda kalem kalem karşılaştırılamadığı için ikisi de üretilmedi.';
 
 // pdfmake için dinamik import kullanacağız
 let PdfPrinter: any = null;
@@ -202,8 +249,8 @@ export interface TemplateData {
   draftPenaltyNotice?: string;
   // Y-60: müvekkil numarası yazılmadıysa / maskeli yazıldıysa nedeni (taslak: DraftClientIdentityService; dosyadan: getCaseData)
   draftIdentityNotice?: string;
-  /** `demanded: false`: faiz istenmiyor; belgede faiz isteği, türü ve oranı yer almaz. */
-  interestInfo: { type: 'YASAL' | 'TICARI' | 'CUSTOM'; rate?: number; description: string; variableRate: boolean; demanded?: boolean };
+  /** `demanded: false`: faiz istenmiyor; belgede faiz isteği, türü ve oranı yer almaz. Taslakta istemci gönderir, belgede sunucu yazar. */
+  interestInfo: TemplateInterestInfo & { demanded?: boolean };
   /** Faiz istenip istenmediği yazılmamış yan alacakların tür adları (soru 69-A); takip talebi ve UYAP çıktısı durur. */
   undecidedInterest?: string[];
   /** Faizi yazılı nafaka satırı kalem kaydı olmadığından belgeye girmiyor; takip talebi ve UYAP çıktısı durur. */
@@ -360,6 +407,7 @@ export class TemplateEngineService {
 
   constructor(
     private prisma: PrismaService,
+    private rateProvider: RateProviderService,
     // K3-L Faz 2: üretilen belge denetimi (mevcut AuditService; testlerde mock prisma ile sessizce başarısız olur)
     @Optional() private readonly auditService: AuditService = new AuditService(prisma),
     // Soru 23-A: takip talebi / UYAP farkı kapısı. @Optional DEĞİL: çalışan uygulamada bu servis yoksa modül açılmaz.
@@ -496,9 +544,9 @@ export class TemplateEngineService {
     caseId: string,
     tenantId?: string,
     identityAccess?: CaseDocumentIdentityAccess,
-    /** Verilirse zorunlu bilgi denetimi uygulanır (takip talebi / ödeme emri / icra emri); dava dilekçelerinde verilmez. */
-    document?: { readonly type: CaseDocumentType; readonly format: DocumentFormat },
+    purpose?: CaseDataPurpose,
   ): Promise<TemplateData> {
+    const document = typeof purpose === 'object' ? purpose : undefined;
     const documentType = document?.type;
     // CLIENT-SEC-H1 (S2): fail-closed. Opsiyonel-tenantId fail-open fallback ({id: caseId})
     // KALDIRILDI; tenantId yoksa case yüklenmez. Tüm generate*FromCase yolları buradan geçtiği
@@ -554,59 +602,20 @@ export class TemplateEngineService {
     if (!caseRecord.debtors?.length) {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
     }
-    // Alacak kalemleri - önce claimItems, yoksa dues, yoksa boş array
-    // K3-L Faz 2: belgeye TALEP EDİLEN kalemler girer (iptal/feragat ve sanal hariç; tahsil edilmiş kalem talep
-    // tutarıyla kalır). Dosyada ClaimItem KAYDI varsa kaynak odur: hepsi elenmiş olsa bile eski Due kayıtlarına ya da
-    // principalAmount'a DÜŞÜLMEZ
-    // (iptal edilen alacak belgeye geri gelmesin). Due/principalAmount yalnız hiç ClaimItem yokken (eski dosya).
+    // Kalemler, tutarlar ve takip günü takip talebi ile UYAP çıktılarının ortak kaynağından gelir (filing-claims.ts)
+    const { filingDate, claimItems: filedItems, totals } = filingClaimsOf(caseRecord);
     const hasClaimItemRecords = (caseRecord.claimItems?.length ?? 0) > 0;
-    const eligibleClaimItems = (caseRecord.claimItems || []).filter((item: any) => isTemplateEligibleClaimItem(item));
-    const rawClaimItems = hasClaimItemRecords ? eligibleClaimItems : (caseRecord.dues?.length > 0 ? caseRecord.dues : []);
-    const claimItems = rawClaimItems.map((item: any) => ({
-      // G1: kaynak ClaimItem ise alan `itemType`, Due ise `type`. İkisini de tanı,
-      // yoksa tüm kalemler PRINCIPAL'a yığılır (faiz/masraf 0 → yanlış belge).
-      type: item.type || item.itemType || 'PRINCIPAL',
-      description: item.description || getClaimItemTypeLabel(item.type || item.itemType || 'PRINCIPAL'),
-      // Kanonik tutar demandedAmount (amount uyumluluk aynası); Due kaynağında yalnız amount
-      // İç (ofis) sorumluluk ve durum alanları DIŞ belge verisine TAŞINMAZ (UDF/XML ve hash'e sızmasın; borçlu
-      // sorumluluğundan borçlu başına farklı tutar üretilmez).
-      amount: Number(item.demandedAmount ?? item.amount) || 0,
-      currency: item.currency || 'TRY', 
-      dueDate: item.dueDate?.toISOString().split('T')[0],
-      interestType: item.interestAccrualStatus === 'NO_INTEREST' ? undefined : item.interestType || 'YASAL',
-      interestAmount: item.interestAmount ? Number(item.interestAmount) : undefined,
-      interestStartDate: item.interestStartDate?.toISOString().split('T')[0],
-    }));
-    
+    const rows = filingRows(caseRecord);
+    const claimItems = filedItems.map((item, index) => (rows[index]?.interestAccrualStatus === 'NO_INTEREST' ? { ...item, interestType: undefined } : item));
+
     // Faiz isteği kalemin HAM kaydından okunur; yukarıdaki satırlara varsayılan faiz türü yazılmıştır
-    const demandItems: InterestDemandItem[] = rawClaimItems.map((item: any) => ({
-      type: item.type || item.itemType || 'PRINCIPAL',
-      interestAccrualStatus: item.interestAccrualStatus,
-      interestType: item.interestType,
-      interestTypeCode: item.interestTypeCode,
-      accruesInterest: item.accruesInterest,
-    }));
+    const demandItems = rows.map(demandItemOf);
     const undecidedInterest = undecidedInterestLabels(demandItems);
     const interestOutsideItems = hasClaimItemRecords && hasInterestOnlyInDues(caseRecord.dues ?? []);
-    const demandAmounts = demandItems.map((item, index) => ({ ...item, amount: claimItems[index].amount }));
-    const interestSplit = splitInterestDemand(demandAmounts);
-    let interestDemanded = isInterestDemanded(demandItems);
+    const interestSplit = splitInterestDemand(demandItems.map((item, index) => ({ ...item, amount: claimItems[index].amount })));
+    // Kalemi olmayan eski dosyanın asıl alacağı: faizin istenmediğine dair kayıt yoktur
+    let interestDemanded = isInterestDemanded(demandItems) || (rows.length === 0 && claimItems.length > 0);
 
-    // Eğer alacak kalemi yoksa, principalAmount'tan oluştur
-    if (!hasClaimItemRecords && claimItems.length === 0 && caseRecord.principalAmount) {
-      claimItems.push({
-        type: 'PRINCIPAL',
-        description: 'Asıl Alacak',
-        amount: Number(caseRecord.principalAmount),
-        currency: caseRecord.currency || 'TRY',
-        dueDate: caseRecord.startDate?.toISOString().split('T')[0],
-        interestType: caseRecord.interestType || 'YASAL',
-      });
-      interestDemanded = true; // faizin istenmediğine dair kayıt yok
-    }
-    
-    // K3-L Faz 2: listelenen HER kalem toplama girer (çek tazminatı, vekalet ücreti, vergiler dahil) → satırlar ile toplam tutar
-    const totals = computeTemplateTotals(claimItems, caseRecord.currency || 'TRY');
     // Seçilen form: ilişki yoksa Case.subType form kodundan (sihirbaz form kodunu subType'a yazar)
     const selectedFormType =
       caseRecord.formType ??
@@ -622,12 +631,10 @@ export class TemplateEngineService {
       executionPath: caseRecord.executionPath ?? null,
       formType: selectedFormType,
     };
-    const preSelection = resolveProceedingSelection(classificationSource, []);
-    const preKind = preSelection.kind;
-    
+    const { selection, instruments } = await readFilingSelection(this.prisma, { ...caseRecord, formType: selectedFormType });
     // Kira bilgilerini çek
     let leaseInfo: TemplateData['leaseInfo'] = undefined;
-    if (preKind === 'KIRA' || caseRecord.subCategory === 'KIRA') {
+    if (selection.kind === 'KIRA' || caseRecord.subCategory === 'KIRA') {
       const lease = await (this.prisma as any).caseLease.findFirst({ where: { caseId } });
       if (lease) {
         leaseInfo = {
@@ -640,8 +647,8 @@ export class TemplateEngineService {
     
     // İlam bilgisi (YR-1): CaseJudgment kaydı ve ekrandan açılışta kaleme yazılan ilam bilgisi. Yalnız ilam basan belgede
     // yüklenir; eksik ya da çelişkili ilam belgeye TAŞINMAZ (boş mahkeme / esas / karar basılmaz).
-    const printsCourt = Boolean(documentType && requiresCourtInfo(preKind, caseRecord.subCategory, documentType));
-    const checksPath = Boolean(documentType && !preSelection.explicit); // takip yolu seçilmemiş: ilam / kira kaydı aranır
+    const printsCourt = Boolean(documentType && requiresCourtInfo(selection.kind, caseRecord.subCategory, documentType));
+    const checksPath = Boolean(documentType && !selection.explicit); // takip yolu seçilmemiş: ilam / kira kaydı aranır
     const judgments =
       printsCourt || checksPath
         ? await (this.prisma as any).caseJudgment.findMany({ where: { caseId, tenantId }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] })
@@ -651,75 +658,71 @@ export class TemplateEngineService {
     const courtInfo: CourtInfo | undefined = court.courtInfo;
     
     // Çek/Senet bilgilerini çek
-    let instrumentInfos: TemplateInstrumentInfo[] = [];
-    // Kambiyo senedi kayıtları (madde 8 metni) takip yolundan BAĞIMSIZ yüklenir: senet ilamsız takipte de
-    // "borcun sebebi"dir. Yükleme, takip yolu seçimi DEĞİLDİR.
-    if (isKambiyoKind(preKind) || ['CHECK', 'BOND'].includes(caseRecord.type) || ['CEK', 'SENET', 'KAMBIYO_CEK', 'KAMBIYO_SENET'].includes(caseRecord.subCategory)) {
-      const instruments = await (this.prisma as any).caseInstrument.findMany({
-        where: { caseId },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      });
-      instrumentInfos = instruments.map((instrument: any) => {
-        // Tutarı yazıyla ifade et
-        const amountText = this.numberToWords(Number(instrument.amount || 0));
+    const instrumentInfos: TemplateInstrumentInfo[] = instruments.map((instrument: any) => {
+      // Tutarı yazıyla ifade et
+      const amountText = this.numberToWords(Number(instrument.amount || 0));
 
-        return {
-          type: instrument.instrumentType || 'CEK',
-          serialNo: instrument.serialNo || instrument.instrumentNo,
-          instrumentNo: instrument.instrumentNo,
-          issueDate: instrument.issueDate?.toISOString().split('T')[0],
-          dueDate: instrument.maturityDate?.toISOString().split('T')[0] || instrument.dueDate?.toISOString().split('T')[0],
-          presentationDate: instrument.presentmentDate?.toISOString().split('T')[0] || instrument.presentationDate?.toISOString().split('T')[0],
-          bankName: instrument.bankName,
-          branchName: instrument.bankBranch || instrument.branchName,
-          drawerName: instrument.drawerName,
-          endorsers: extractEndorserNames(instrument.endorsers),
-          amount: this.formatMoney(Number(instrument.amount || 0)),
-          currency: instrument.currency || 'TRY',
-          amountText: amountText,
-          issuePlace: instrument.issuePlace || instrument.bankName || '',
-          bounceAmount: this.formatMoney(Number(instrument.amount || 0)),
-          isBounced: instrument.isBounced,
-          bounceDate: instrument.bounceDate?.toISOString().split('T')[0],
-        };
-      });
-    }
+      return {
+        type: instrument.instrumentType || 'CEK',
+        serialNo: instrument.serialNo || instrument.instrumentNo,
+        instrumentNo: instrument.instrumentNo,
+        issueDate: instrument.issueDate?.toISOString().split('T')[0],
+        dueDate: instrument.maturityDate?.toISOString().split('T')[0] || instrument.dueDate?.toISOString().split('T')[0],
+        presentationDate: instrument.presentmentDate?.toISOString().split('T')[0] || instrument.presentationDate?.toISOString().split('T')[0],
+        bankName: instrument.bankName,
+        branchName: instrument.bankBranch || instrument.branchName,
+        drawerName: instrument.drawerName,
+        endorsers: extractEndorserNames(instrument.endorsers),
+        amount: this.formatMoney(Number(instrument.amount || 0)),
+        currency: instrument.currency || 'TRY',
+        amountText: amountText,
+        issuePlace: instrument.issuePlace || instrument.bankName || '',
+        bounceAmount: this.formatMoney(Number(instrument.amount || 0)),
+        isBounced: instrument.isBounced,
+        bounceDate: instrument.bounceDate?.toISOString().split('T')[0],
+      };
+    });
     const instrumentInfo = instrumentInfos[0];
-    const selection = resolveProceedingSelection(classificationSource, instrumentInfos.map((i) => String(i.type || '')));
     if (documentType) {
       assertCaseDocumentRequirements({ selection, source: classificationSource, documentType, court, evidence: { judgments, claimItems: caseRecord.claimItems, leaseCount } });
     }
-    if (documentType && hasClaimItemRecords && eligibleClaimItems.length === 0) {
+    if (documentType && hasClaimItemRecords && rows.length === 0) {
       throw new BadRequestException({ code: NO_ACTIVE_CLAIM_CODE, message: NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE });
     }
     // Soru 69-A: alacağı girilmemiş dosyadan 0,00 tutarlı belge çıkmaz
     if (documentType && !(totals.total > 0)) {
       throw new BadRequestException({ code: NO_CLAIM_CODE, message: NO_CLAIM_DOCUMENT_MESSAGE });
     }
-    // Soru 6-A: kimlik erişim izinden ÖNCE
-    if (!interestDemanded && (await hasPendingInterestDeclaration(this.prisma, tenantId, eligibleClaimItems.map((item: any) => item.id)))) {
-      if (document && printsInterestDemand(document.type, document.format)) throw interestDeclarationPendingError();
-      interestDemanded = !document; // UYAP karşılaştırması da beyan sonuçlanana kadar faizsiz sayılmaz
-    }
-    if (document && interestOutsideItems && printsInterestDemand(document.type, document.format)) throw interestOutsideError();
-    if (document && undecidedInterest.length > 0 && printsInterestDemand(document.type, document.format)) throw interestUndecidedError(undecidedInterest); // soru 69-A
-    const interestInfo = interestDemanded ? await this.determineInterestInfo(caseRecord) : NO_INTEREST_DEMAND;
-    if (document && interestDemanded && interestInfo.rate === undefined && printsInterestDemand(document.type, document.format)) {
-      throw interestRateUnverifiedError();
-    }
-    // Soru 22-A: ticari / temerrüt faizinin UYAP kodu doğrulanana kadar faiz isteği taşıyan belge de çıkmaz
-    if (document && printsInterestDemand(document.type, document.format)) {
-      assertInterestCodesVerified(unverifiedInterestCodes(interestDemanded, interestInfo.type, demandItems));
-      // Soru 23-A: UYAP dosyasıyla fark varsa takip talebi de çıkmaz. Karma para birimli belgeyi toplam kapısı kendi nedeniyle durdurur.
-      if (buildTemplateTotalsCurrencyStatus(claimItems, { paraBirimi: totals.currency, kaynak: 'DOSYA_PARA_BIRIMI' }).toplamGosterilebilir) {
-        await this.dispute?.assertSettled(caseId, tenantId, {
-          demanded: interestDemanded, type: interestInfo.type, rate: interestInfo.rate ?? null, startDate: interestDay(caseRecord.startDate),
-          currency: totals.currency, principal: totals.principal, sideTotal: totals.total - totals.principal, ...takipTalebiItems(caseRecord),
-        });
+    // Toplamın para birimi faizden ÖNCE: karma para birimli dosya oran nedeniyle değil kendi nedeniyle durur
+    if (documentType) this.assertTotalsCurrencyValid(caseId, claimItems, totals.currency, 'CASE');
+    else if (purpose === 'PETITION') this.assertTotalsCurrencyValid(caseId, claimItems, totals.currency, 'PETITION');
+
+    // Soru 6-A: kimlik erişim izinden ÖNCE. Dilekçe ve karşılıksız çek şikâyeti faiz oranı basmaz: oran aranmaz.
+    const printsInterest = document !== undefined && printsInterestDemand(document.type, document.format);
+    let interestInfo: TemplateData['interestInfo'] = INTEREST_NOT_RESOLVED;
+    if (document || purpose === 'CASE') {
+      if (!interestDemanded && (await hasPendingInterestDeclaration(this.prisma, tenantId, hasClaimItemRecords ? rows.map((item) => item.id) : []))) {
+        if (printsInterest) throw interestDeclarationPendingError();
+        interestDemanded = !document; // UYAP karşılaştırması da beyan sonuçlanana kadar faizsiz sayılmaz
       }
+      if (printsInterest && interestOutsideItems) throw interestOutsideError();
+      if (printsInterest && undecidedInterest.length > 0) throw interestUndecidedError(undecidedInterest); // soru 69-A
+      // Oran yalnız hesap motorunun kaynağından: takip gününü kapsayan DOĞRULANMIŞ satır yoksa belge durur (ödeme / icra emri dahil)
+      const resolve = () => filingInterestOf(this.prisma, this.rateProvider, tenantId, caseRecord, { filingDate, totals }, selection.kind);
+      if (interestDemanded || printsInterest) interestInfo = await (document ? stopWithoutRate(resolve) : this.withoutRate(resolve));
+      if (!interestDemanded) interestInfo = interestInfo.accrual === 'ACCRUES' ? interestInfo : { ...NO_INTEREST_DEMAND, ...(interestInfo.statement ? { statement: interestInfo.statement } : {}) };
+    }
+    if (printsInterest) {
+      // Soru 22-A: ticari / temerrüt faizinin UYAP kodu doğrulanana kadar faiz isteği taşıyan belge de çıkmaz
+      assertInterestCodesVerified(this.unverifiedCodesOf(interestDemanded, interestInfo, demandItems));
+      // Soru 23-A: UYAP dosyasıyla fark varsa takip talebi de çıkmaz
+      await this.dispute?.assertSettled(caseId, tenantId, this.interestClaimOf(caseRecord, { interestInfo, filingDate, totals }, interestDemanded));
       // Soru 53-A: faizli ve faizsiz kalem ayrı cümle ister; metni onaylanana kadar belge bekler. XML / UDF tek faiz bölümü taşır.
       // Fark kapısından SONRA: UYAP ile fark, karma dosyada da kaydedilir ve önce o giderilir.
-      if (interestSplit && (!splitInterestSentenceApproved() || ['XML', 'UDF'].includes(document.format))) throw mixedInterestPendingError();
+      if (interestSplit && (!splitInterestSentenceApproved() || ['XML', 'UDF'].includes(document!.format))) throw mixedInterestPendingError();
+      if (interestDemanded !== (interestInfo.accrual === 'ACCRUES')) {
+        throw new BadRequestException({ code: INTEREST_CONTRADICTORY_CODE, message: INTEREST_CONTRADICTORY_MESSAGE });
+      }
     }
     
     // Rehin/İpotek bilgilerini çek
@@ -738,16 +741,17 @@ export class TemplateEngineService {
     }
     
     // Y-60 (16-A): alacaklının tam numarası yalnız görevli kişinin belgesine; ötekinde maskeli + not.
+    // EN SON: denetim izi yazar; ret kapılarından (para birimi, faiz oranı) önce çalışırsa üretilmeyen belge için iz kalır.
     // Belgeye yalnız TCKN / VKN sütunu taşınır; XML / UDF bütün alacaklıları, öteki biçimler yalnız ilkini basar.
     const printsAllCreditors = identityAccess?.format === 'XML' || identityAccess?.format === 'UDF';
     const { clients: creditorClients, notice: draftIdentityNotice } = await protectCaseDocumentClients(
       this.prisma, this.auditService, tenantId, caseId, (caseRecord.caseClients || []).map((c: any) => c.client ?? {}),
       (client, index) => (printsAllCreditors || index === 0 ? Object.values(effectiveClientIdentityColumns<any>(client)) : []), identityAccess,
     );
-    
+
     return {
       fileNumber: caseRecord.fileNumber,
-      filingDate: caseRecord.startDate?.toISOString().split('T')[0] || new Date().toISOString().split('T')[0],
+      filingDate,
       executionNumber: caseRecord.executionNumber,
       executionOffice: { name: caseRecord.executionOffice?.name || '', city: caseRecord.executionOffice?.city || '', uyapCode: caseRecord.executionOffice?.uyapCode },
       ...(draftIdentityNotice ? { draftIdentityNotice } : {}),
@@ -848,27 +852,71 @@ export class TemplateEngineService {
    * /// </remarks>
    */
   async getTakipTalebiInterestClaim(caseId: string, tenantId: string): Promise<TakipTalebiInterestClaim> {
-    const data = await this.getCaseData(caseId, tenantId);
-    // Belge kayıtsız takip tarihi yerine bugünü basar; karşılaştırmada tahmin edilmez.
-    const recorded = await this.prisma.case.findFirst({
-      where: { id: caseId, tenantId },
-      select: { startDate: true, claimItems: true, dues: true },
-    });
+    const data = await this.getCaseData(caseId, tenantId, undefined, 'CASE');
+    const recorded = (await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { claimItems: true, dues: true } })) ?? {};
     const demanded = data.interestInfo.demanded !== false;
-    const items = (recorded?.claimItems ?? []).filter(isTemplateEligibleClaimItem).map((item) => ({ ...item, type: item.itemType }));
+    const undecided = data.undecidedInterest ?? [];
     return {
-      demanded,
-      undecided: data.undecidedInterest ?? [],
+      ...this.interestClaimOf(recorded, data, demanded, undecided.length > 0 || data.interestOutsideItems),
+      undecided,
       ...(data.interestOutsideItems ? { outsideItems: true } : {}),
       awaitsSplitSentence: Boolean(data.interestSplit) && !splitInterestSentenceApproved(),
-      unverifiedCodes: unverifiedInterestCodes(demanded, data.interestInfo.type, items),
-      type: data.interestInfo.type,
-      rate: data.interestInfo.rate ?? null,
-      startDate: interestDay(recorded?.startDate),
-      currency: data.totals.currency,
-      principal: data.totals.principal,
-      sideTotal: data.totals.total - data.totals.principal,
-      ...takipTalebiItems(recorded ?? {}),
+      unverifiedCodes: this.unverifiedCodesOf(demanded, data.interestInfo, filingRows(recorded).map(demandItemOf)),
+    };
+  }
+
+  /** UYAP karşılaştırması için: oran bulunamazsa durmaz, oranı boş (bilinen türüyle) döner; iki çıktıyı da oran kapısı durdurur. */
+  private async withoutRate(resolve: () => Promise<TemplateInterestInfo>): Promise<TemplateInterestInfo> {
+    try {
+      return await resolve();
+    } catch (error) {
+      if (!(error instanceof InterestRateUnavailableError)) throw error;
+      const code = error.context.interestType ?? undefined;
+      return { ...INTEREST_NOT_RESOLVED, type: (code && (EXPECTED_LEGACY_MIRROR[code] ?? code)) ?? '', ...(code ? { interestTypeCode: code } : {}) };
+    }
+  }
+
+  /** UYAP kodu doğrulanmamış istenen faizler (soru 22-A): kalem kayıtları ve hesap motorunun çözdüğü türler. */
+  private unverifiedCodesOf(demanded: boolean, info: TemplateInterestInfo, items: readonly InterestDemandItem[]): string[] {
+    const resolved = [info, ...(info.components ?? [])].map(({ interestTypeCode }) => ({ type: 'PRINCIPAL', interestTypeCode }));
+    return unverifiedInterestCodes(demanded, info.type, [...items, ...resolved]);
+  }
+
+  /**
+   * Fark kapısının (soru 23-A) takip talebi tarafı: tür, oran ve başlangıç belgeye basılan faizin (`interestInfo`) kendisidir. Tür,
+   * kalemlerde yazılı ad aynı türü gösteriyorsa o adla söylenir. `incomplete`: eksik bilgi önce kendi nedeniyle söylenecek.
+   */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  ///  - getCaseData() (belge kapısı), getTakipTalebiInterestClaim() (UYAP yolları)
+  /// </remarks>
+  private interestClaimOf(
+    record: { claimItems?: any[] | null; dues?: any[] | null },
+    { interestInfo: info, filingDate, totals }: Pick<TemplateData, 'interestInfo' | 'filingDate' | 'totals'>,
+    demanded: boolean,
+    incomplete = false,
+  ): TakipTalebiInterestClaim {
+    const demanding = filingRows(record).filter((row) => itemDemandsInterest(demandItemOf(row)));
+    const only = <T>(values: readonly T[]): T | undefined => (new Set(values).size === 1 ? values[0] : undefined);
+    // Bir kısmı faizsiz dosyada tek bileşen vardır; iki bileşen farklı tür / oran demektir
+    const source = info.components?.length === 1 ? info.components[0] : info;
+    const starts =
+      info.startsFrom === 'VADE' ? demanding.map((row) => interestDay(row.dueDate)) : info.startsFrom === 'DATES' ? (info.startDates ?? []).map(({ date }) => date) : [filingDate || null];
+    if (!incomplete && demanded && ((info.components?.length ?? 0) > 1 || new Set(starts).size > 1)) {
+      throw new BadRequestException({ code: INTEREST_NOT_COMPARABLE_CODE, message: INTEREST_NOT_COMPARABLE_MESSAGE });
+    }
+    const code = source.interestTypeCode;
+    const written = only(demanding.map((row) => row.interestType as string | null));
+    const mapped = written ? tryMapInterestTypeString(written) : null;
+    return {
+      demanded,
+      type: mapped?.ok && mapped.code === code ? written! : code ? (EXPECTED_LEGACY_MIRROR[code] ?? code) : info.type,
+      rate: source.rate ?? null,
+      startDate: only(starts) ?? null,
+      currency: totals.currency,
+      principal: totals.principal,
+      sideTotal: totals.total - totals.principal,
+      ...takipTalebiItems(record),
     };
   }
 
@@ -924,23 +972,26 @@ export class TemplateEngineService {
     identityAccess?: CaseDocumentIdentityAccess,
   ): Promise<TemplateData> {
     // Zorunlu bilgi denetimi (ilam) yalnız takip belgelerinde; dava dilekçeleri bu bilgileri basmaz
-    const caseData = await this.getCaseData(caseId, tenantId, identityAccess, label === 'PETITION' ? undefined : { type: label, format });
+    return await this.getCaseData(caseId, tenantId, identityAccess, label === 'PETITION' ? label : { type: label, format });
+  }
+
+  private assertTotalsCurrencyValid(
+    caseId: string,
+    claimItems: TemplateData['claimItems'],
+    totalsCurrency: string,
+    label: 'CASE' | 'PETITION',
+  ): void {
     const status = buildTemplateTotalsCurrencyStatus(
-      caseData.claimItems,
-      label === 'PETITION' ? { paraBirimi: 'TRY', kaynak: 'SABIT_TL' } : { paraBirimi: caseData.totals.currency, kaynak: 'DOSYA_PARA_BIRIMI' },
+      claimItems,
+      label === 'PETITION' ? { paraBirimi: 'TRY', kaynak: 'SABIT_TL' } : { paraBirimi: totalsCurrency, kaynak: 'DOSYA_PARA_BIRIMI' },
     );
     if (!status.toplamGosterilebilir) {
       // Günlükte yalnız kimlik ve kodlar (tutar / ad yok)
       this.logger.warn(
         `[TotalsCurrency] resmi cikti reddedildi: case=${caseId} durum=${status.durum} etiket=${status.toplamEtiketi.paraBirimi} paraBirimleri=${status.paraBirimleri.join(',')}`,
       );
-      throw new BadRequestException({
-        code: TEMPLATE_TOTALS_CURRENCY_REJECTION_CODE,
-        message: formatTemplateTotalsCurrencyRejection(status),
-        paraBirimiDurumu: status,
-      });
+      throw templateTotalsCurrencyRejection(status);
     }
-    return caseData;
   }
 
   /** Sorgu metninden gelen belge türü: tanınmayan değer üreticilerde takip talebi sayılır; kapı da aynı türü denetler. */
@@ -956,18 +1007,39 @@ export class TemplateEngineService {
   /** Biçimli PDF / Word takip talebinin 4. madde cümlesi. Faiz istenip oran yoksa belge kurulmaz: oran uydurulmaz. */
   private claimSentence(data: TemplateData): string {
     const total = `${this.formatMoney(data.totals.total)} ${this.getCurrencySymbol(data.totals.currency)}`;
-    const { type, rate, demanded } = data.interestInfo;
-    if (demanded !== false && !rate) throw interestRateUnverifiedError();
-    const typeLabel = type === 'TICARI' ? 'TİCARİ' : type;
-    const text = `${total} tutarındaki alacağın icra gideri, vek.ücr. ve takip tarihinden itibaren asıl alacağa işleyecek (YILLIK %${(rate ?? 0).toFixed(2).replace('.', ',')} (${typeLabel}) değişen oranlarda) faizi ile tahsili talebidir. (Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır) TBK. 100.mad. gereğince kısmi ödemeler öncelikle işlemiş faiz, masraf ve fer'ilere mahsup edilecektir.`;
-    return demanded === false ? withoutInterestDemand(text) : this.splitSentence(text, data);
+    const text = this.interestText(
+      `tutarındaki alacağın icra gideri, vek.ücr.{{interestInfo.clause}} ile tahsili talebidir.{{interestInfo.statement}} (Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır) TBK. 100.mad. gereğince kısmi ödemeler öncelikle işlemiş faiz, masraf ve fer'ilere mahsup edilecektir.`,
+      data,
+    );
+    return `${total} ${text}`;
   }
 
-  /** Karma dosyada faizli ve faizsiz kısım ayrı yazılır (soru 53-A); öteki dosyanın cümlesi aynen kalır. */
+  /**
+   * Şablon metnindeki faiz yerlerini doldurur; bütün biçimlerin tek cümle kaynağı. Faiz istenmiyorsa istek cümleden çıkar (soru 6-A),
+   * karma dosyada faizli ve faizsiz kısım ayrı yazılır (soru 53-A), faizi çözülmemiş veriyle cümle kurulmaz.
+   */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - renderTemplate() (metin biçimleri), claimSentence() (PDF / Word)
+  /// </remarks>
+  private interestText(text: string, data: TemplateData): string {
+    if (text.search(CLAUSE_MARK) < 0) return text;
+    const info = data.interestInfo;
+    const statement = () => interestStatement(info);
+    if (info.demanded === false || info.accrual === 'NO_INTEREST' || info.accrual === 'NO_PRINCIPAL') {
+      return withoutInterestDemand(text.replace(CLAUSE_MARK, REMOVED_CLAUSE)).replace(STATEMENT_MARK, statement);
+    }
+    if (info.accrual === 'NOT_RESOLVED' || !info.description) throw interestRateUnverifiedError();
+    return this.splitSentence(text.replace(CLAUSE_MARK, () => interestClause(info)), data).replace(STATEMENT_MARK, statement);
+  }
+
+  /** Karma dosyada faizli ve faizsiz kısım ayrı yazılır (soru 53-A); öteki dosyanın cümlesi aynen kalır. Ayrılamayan cümle basılmaz. */
   private splitSentence(text: string, data: TemplateData): string {
     if (!data.interestSplit) return text;
     const currency = this.getCurrencySymbol(data.totals.currency);
-    return withSplitInterestSentence(text, data.interestSplit, (amount) => `${this.formatMoney(amount)} ${currency}`);
+    const split = withSplitInterestSentence(text, data.interestSplit, (amount) => `${this.formatMoney(amount)} ${currency}`);
+    if (split === text) throw mixedInterestPendingError();
+    return split;
   }
 
   private formatTakipTalebiInstrumentText(data: TemplateData, format: 'pdf' | 'word'): string {
@@ -999,88 +1071,35 @@ export class TemplateEngineService {
   }
 
   /**
-   * Faiz türünü belirle - takip türüne göre otomatik
-   * Fatura, ticari alacak, çek, senet → TİCARİ FAİZ
-   * Diğerleri → YASAL FAİZ
+   * Taslak belgenin TEK normalize edilmiş verisi: kalemler ve toplamlar sunucuda kurulur, bütün biçimler (metin, Word, PDF, XML,
+   * UDF) bu sonucu basar. Faiz de burada çözülür: istemcinin gönderdiği oran ve faiz metni kullanılmaz (kullanıcının yazdığı
+   * sabit / sözleşme oranı hariç). Belge üreten bütün taslak yolları ÖNCE bunu çağırır (denetim izi yazılmadan).
+   *
+   * <remarks>Çağrıldığı yerler: TemplateEngineController taslak POST uçları (takip talebi, ödeme emri, icra emri).</remarks>
    */
-  private async determineInterestInfo(caseRecord: any): Promise<TemplateData['interestInfo']> {
-    const build = (type: string, rateType = type) =>
-      this.buildInterestInfo(type, rateType, caseRecord.currency || 'TRY', interestDay(caseRecord.startDate), caseRecord.interestDescription);
-    
-    // 1. Eğer kayıtta açıkça belirtilmişse onu kullan.
-    // K3-L KP-2 / TK-13: açıkça seçilmiş YASAL (açılışta istekte geldi) de "belirtilmemiş" sayılmaz; ticari türle EZİLMEZ.
-    // Kaynağı bilinmeyen eski YASAL'da (varsayılan olabilir) mevcut davranış korunur; uyarı hesap özetinde gösterilir.
-    if (
-      caseRecord.interestType &&
-      (caseRecord.interestType !== 'YASAL' || isExplicitCaseInterestType(caseRecord.metadata))
-    ) {
-      return build(caseRecord.interestType);
-    }
-    
-    // 2. Takip türüne göre otomatik belirle
-    const subCategory = caseRecord.subCategory || '';
-    const caseType = caseRecord.type || '';
-    
-    // Ticari faiz gerektiren durumlar:
-    // - Çek takibi (CHECK)
-    // - Senet takibi (BOND)
-    // - Fatura alacağı (subCategory: FATURA veya CARI_HESAP)
-    // - Kambiyo senetleri
-    const ticariCaseTypes = ['CHECK', 'BOND', 'KAMBIYO'];
-    const ticariSubCategories = ['FATURA', 'CEK', 'SENET', 'KAMBIYO_CEK', 'KAMBIYO_SENET', 'CARI_HESAP', 'TICARI'];
-    
-    const isTicari = ticariCaseTypes.includes(caseType) || ticariSubCategories.includes(subCategory);
-    
-    if (isTicari) {
-      return build('TICARI');
-    }
-    
-    // 3. Varsayılan: Yasal faiz
-    return build(caseRecord.interestType || 'YASAL', 'YASAL');
-  }
-
-  /** Oran yalnız doğrulanmış kaynaktan gelir (soru 6-A); yoksa boş kalır, varsayılan oran konmaz. */
-  private async buildInterestInfo(type: string, rateType: string, currency: string, date: string | null, description?: string | null): Promise<TemplateData['interestInfo']> {
-    const rate = (await verifiedInterestRate({ type: rateType, currency, date: date ?? new Date().toISOString().split('T')[0] })) ?? undefined;
-    return {
-      type: type as TemplateData['interestInfo']['type'],
-      rate,
-      description: description || (rate === undefined ? '' : this.getInterestDescription(type, rate, currency)),
-      variableRate: true,
-    };
-  }
-
-  /**
-   * Dosyasız taslağın faiz bilgisi: ekranın gönderdiği oran ve açıklama kullanılmaz, sunucu kendi oranını yazar. Faiz istenen
-   * taslak, doğrulanmış oran yokken hiçbir biçimde üretilmez (soru 6-A ve 54-A).
-   */
-  /// <remarks>
-  /// Çağrıldığı yerler:
-  /// - TemplateEngineController: POST takip-talebi, /preview, /download, /pdf, /word, /udf, /xml
-  /// </remarks>
-  async withDraftInterest(data: TemplateData, format: DocumentFormat): Promise<TemplateData> {
-    const sent = data.interestInfo;
-    if (sent.demanded === false) return { ...data, interestInfo: NO_INTEREST_DEMAND };
-    const interestInfo = await this.buildInterestInfo(sent.type, sent.type, data.totals.currency, data.filingDate || null);
-    if (interestInfo.rate === undefined && printsInterestDemand('takip-talebi', format)) throw interestRateUnverifiedError();
-    assertInterestCodesVerified(unverifiedInterestCodes(true, sent.type, [])); // soru 22-A
-    return { ...data, interestInfo };
-  }
-  
-  /**
-   * Faiz türüne göre açıklama metni - oran ve para birimi ile
-   */
-  private getInterestDescription(interestType: string, rate: number, currency: string): string {
-    const currencyLabel = currency === 'TRY' ? '' : ` (${currency})`;
-    const typeLabel = interestType === 'TICARI' ? 'TİCARİ' : (interestType === 'YASAL' ? 'YASAL' : interestType);
-    return `YILLIK %${rate.toFixed(2).replace('.', ',')} (${typeLabel})${currencyLabel} değişen oranlarda`;
+  async resolveDraftInterest(data: TemplateData, tenantId: string, documentType: CaseDocumentType = 'takip-talebi'): Promise<TemplateData> {
+    const draft = this.normalizeClientDraft(data);
+    const { totals, claimItems, proceedingSelection } = draft;
+    const demanded = data.interestInfo?.demanded !== false;
+    const requested = demanded ? (data.interestInfo ?? {}) : { type: 'NO_INTEREST' };
+    const interestInfo = await stopWithoutRate(async () => {
+      const date = toTurkeyCalendarDay(String(data.filingDate ?? ''));
+      if (!date) throw new InterestRateUnavailableError('INVALID_DATE');
+      const items = draftInterestResolution(requested, totals.principal || totals.total - totals.interest, totals.currency);
+      const info = await resolveTemplateInterest(items, { tenantId, date }, this.rateProvider);
+      if (info.accrual !== 'ACCRUES') return { ...info, demanded: false };
+      return { ...info, ...claimedInterestStart(items, date, claimsInterestBeforeFiling(proceedingSelection!.kind, claimItems)) };
+    });
+    // Soru 22-A: UYAP kodu doğrulanmamış faizi isteyen takip talebi taslağı da çıkmaz (ödeme / icra emri taslağı faiz isteği yazmaz)
+    if (documentType === 'takip-talebi') assertInterestCodesVerified(this.unverifiedCodesOf(demanded, interestInfo, []));
+    return { ...draft, interestInfo };
   }
 
   private renderTemplate(template: any, data: TemplateData): string {
-    let content = data.interestInfo?.demanded === false ? withoutInterestDemand(template.content) : template.content;
+    let content = this.interestText(template.content, data);
     content = this.replaceVariables(content, data);
     content = this.processLoops(content, data);
-    return this.splitSentence(content, data);
+    return content;
   }
 
   private replaceVariables(content: string, data: TemplateData): string {
@@ -1095,7 +1114,6 @@ export class TemplateEngineService {
     content = content.replace(/\{\{totals\.fees\}\}/g, this.formatMoney(data.totals.fees));
     content = content.replace(/\{\{totals\.total\}\}/g, this.formatMoney(data.totals.total));
     content = content.replace(/\{\{totals\.currency\}\}/g, this.getCurrencySymbol(data.totals.currency));
-    content = content.replace(/\{\{interestInfo\.description\}\}/g, data.interestInfo.description);
     if (data.creditors.length > 0) {
       content = content.replace(/\{\{creditor\.name\}\}/g, data.creditors[0].name);
       content = content.replace(/\{\{creditor\.identityNo\}\}/g, data.creditors[0].identityNo || '');
@@ -1474,7 +1492,7 @@ Telefon:{{lawyer.phone}} - Faks:{{lawyer.fax}}
 +--------------
 {{totals.total}} {{totals.currency}}
 
-{{totals.total}} {{totals.currency}} tutarındaki alacağın icra gideri, vek.ücr. ve takip tarihinden itibaren asıl alacağa işleyecek ({{interestInfo.description}}) faizi ile tahsili talebidir. (Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır) TBK. 100.mad. gereğince kısmi ödemeler öncelikle işlemiş faiz, masraf ve fer'ilere mahsup edilecektir.
+{{totals.total}} {{totals.currency}} tutarındaki alacağın icra gideri, vek.ücr.{{interestInfo.clause}} ile tahsili talebidir.{{interestInfo.statement}} (Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır) TBK. 100.mad. gereğince kısmi ödemeler öncelikle işlemiş faiz, masraf ve fer'ilere mahsup edilecektir.
 
 5-Taşınır rehni veya ipotekle temin edilmiş olan bir alacak talebinde rehnedilenin ne olduğu rehnedilen üçüncü şahıslar tarafından verilmiş veya mülkiyeti üçüncü şahsa geçmiş ise adı ve soyadı, rehnedilen şey üzerinde, sonra gelen rehin hakkı varsa bu hakka sahip olan kişinin adı, soyadı, yerleşim yerindeki adresi:
 
@@ -1536,7 +1554,7 @@ Telefon:{{lawyer.phone}} - Faks:{{lawyer.fax}}
 +--------------
 {{totals.total}} {{totals.currency}}
 
-{{totals.total}} {{totals.currency}} tutarındaki çek alacağının icra gideri, vek.ücr., %10 çek tazminatı ve takip tarihinden itibaren asıl alacağa işleyecek değişen oranlarda ticari faizi ile tahsili talebidir. (Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır) TBK. 100.mad. gereğince kısmi ödemeler öncelikle işlemiş faiz, masraf ve fer'ilere mahsup edilecektir.
+{{totals.total}} {{totals.currency}} tutarındaki çek alacağının icra gideri, vek.ücr., %10 çek tazminatı{{interestInfo.clause}} ile tahsili talebidir.{{interestInfo.statement}} (Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır) TBK. 100.mad. gereğince kısmi ödemeler öncelikle işlemiş faiz, masraf ve fer'ilere mahsup edilecektir.
 
 5-Taşınır rehni veya ipotekle temin edilmiş olan bir alacak talebinde rehnedilenin ne olduğu rehnedilen üçüncü şahıslar tarafından verilmiş veya mülkiyeti üçüncü şahsa geçmiş ise adı ve soyadı, rehnedilen şey üzerinde, sonra gelen rehin hakkı varsa bu hakka sahip olan kişinin adı, soyadı, yerleşim yerindeki adresi:
 
@@ -1600,7 +1618,7 @@ Telefon:{{lawyer.phone}} - Faks:{{lawyer.fax}}
 +--------------
 {{totals.total}} {{totals.currency}}
 
-{{totals.total}} {{totals.currency}} tutarındaki senet alacağının icra gideri, vek.ücr. ve vade tarihinden itibaren asıl alacağa işleyecek değişen oranlarda ticari faizi ile tahsili talebidir. (Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır) TBK. 100.mad. gereğince kısmi ödemeler öncelikle işlemiş faiz, masraf ve fer'ilere mahsup edilecektir.
+{{totals.total}} {{totals.currency}} tutarındaki senet alacağının icra gideri, vek.ücr.{{interestInfo.clause}} ile tahsili talebidir.{{interestInfo.statement}} (Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır) TBK. 100.mad. gereğince kısmi ödemeler öncelikle işlemiş faiz, masraf ve fer'ilere mahsup edilecektir.
 
 5-Taşınır rehni veya ipotekle temin edilmiş olan bir alacak talebinde rehnedilenin ne olduğu rehnedilen üçüncü şahıslar tarafından verilmiş veya mülkiyeti üçüncü şahsa geçmiş ise adı ve soyadı, rehnedilen şey üzerinde, sonra gelen rehin hakkı varsa bu hakka sahip olan kişinin adı, soyadı, yerleşim yerindeki adresi:
 
@@ -1664,7 +1682,7 @@ Telefon:{{lawyer.phone}} - Faks:{{lawyer.fax}}
 +--------------
 {{totals.total}} {{totals.currency}}
 
-{{totals.total}} {{totals.currency}} tutarındaki ilam alacağının icra gideri, vek.ücr. ve takip tarihinden itibaren asıl alacağa işleyecek ({{interestInfo.description}}) faizi ile tahsili talebidir. (Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır) TBK. 100.mad. gereğince kısmi ödemeler öncelikle işlemiş faiz, masraf ve fer'ilere mahsup edilecektir.
+{{totals.total}} {{totals.currency}} tutarındaki ilam alacağının icra gideri, vek.ücr.{{interestInfo.clause}} ile tahsili talebidir.{{interestInfo.statement}} (Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır) TBK. 100.mad. gereğince kısmi ödemeler öncelikle işlemiş faiz, masraf ve fer'ilere mahsup edilecektir.
 
 5-Taşınır rehni veya ipotekle temin edilmiş olan bir alacak talebinde rehnedilenin ne olduğu rehnedilen üçüncü şahıslar tarafından verilmiş veya mülkiyeti üçüncü şahsa geçmiş ise adı ve soyadı, rehnedilen şey üzerinde, sonra gelen rehin hakkı varsa bu hakka sahip olan kişinin adı, soyadı, yerleşim yerindeki adresi:
 
@@ -1732,7 +1750,7 @@ Telefon:{{lawyer.phone}} - Faks:{{lawyer.fax}}
 +--------------
 {{totals.total}} {{totals.currency}}
 
-{{totals.total}} {{totals.currency}} tutarındaki birikmiş nafaka alacağının icra gideri, vek.ücr. ve takip tarihinden itibaren asıl alacağa işleyecek ({{interestInfo.description}}) faizi ile tahsili ve devam eden aylık nafaka bedellerinin tahsili talebidir. (Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır)
+{{totals.total}} {{totals.currency}} tutarındaki birikmiş nafaka alacağının icra gideri, vek.ücr.{{interestInfo.clause}} ile tahsili ve devam eden aylık nafaka bedellerinin tahsili talebidir.{{interestInfo.statement}} (Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır)
 
 5-Taşınır rehni veya ipotekle temin edilmiş olan bir alacak talebinde rehnedilenin ne olduğu rehnedilen üçüncü şahıslar tarafından verilmiş veya mülkiyeti üçüncü şahsa geçmiş ise adı ve soyadı, rehnedilen şey üzerinde, sonra gelen rehin hakkı varsa bu hakka sahip olan kişinin adı, soyadı, yerleşim yerindeki adresi:
 
@@ -1800,7 +1818,7 @@ Telefon:{{lawyer.phone}} - Faks:{{lawyer.fax}}
 +--------------
 {{totals.total}} {{totals.currency}}
 
-{{totals.total}} {{totals.currency}} tutarındaki alacağın icra gideri, vek.ücr. ve takip tarihinden itibaren asıl alacağa işleyecek ({{interestInfo.description}}) faizi ile tahsili talebidir. (Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır) TBK. 100.mad. gereğince kısmi ödemeler öncelikle işlemiş faiz, masraf ve fer'ilere mahsup edilecektir.
+{{totals.total}} {{totals.currency}} tutarındaki alacağın icra gideri, vek.ücr.{{interestInfo.clause}} ile tahsili talebidir.{{interestInfo.statement}} (Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır) TBK. 100.mad. gereğince kısmi ödemeler öncelikle işlemiş faiz, masraf ve fer'ilere mahsup edilecektir.
 
 5-Taşınır rehni veya ipotekle temin edilmiş olan bir alacak talebinde rehnedilenin ne olduğu rehnedilen üçüncü şahıslar tarafından verilmiş veya mülkiyeti üçüncü şahsa geçmiş ise adı ve soyadı, rehnedilen şey üzerinde, sonra gelen rehin hakkı varsa bu hakka sahip olan kişinin adı, soyadı, yerleşim yerindeki adresi:
 
@@ -2076,7 +2094,7 @@ Borclu: ............................    Yediemin: ..............................
    */
   async generateTakipTalebiPdf(data: TemplateData): Promise<Buffer> {
     // K3-L Faz 2: istemci verisi → normalize (tip takma adları, unvan, toplamlar sunucuda) + TASLAK işareti
-    return this.generateTakipTalebiPdfFormatted(this.normalizeClientDraft(data));
+    return this.generateTakipTalebiPdfFormatted(this.asDraft(data));
   }
 
   /**
@@ -2086,12 +2104,20 @@ Borclu: ............................    Yediemin: ..............................
    *
    * /// <remarks>
    * /// Çağrıldığı yerler:
-   * ///  - TemplateEngineService.generateTakipTalebiPdf() / generateTakipTalebiWord() (istemci yolu)
+   * ///  - TemplateEngineService.resolveDraftInterest() (bütün taslak uçları), asDraft()
    * /// </remarks>
    */
   private normalizeClientDraft(data: TemplateData): TemplateData {
     const { cekFormationPreview, ...rest } = data;
     return normalizeClientTemplateData(rest, this.resolveServerDraftPenalty(cekFormationPreview)) as TemplateData;
+  }
+
+  /**
+   * `resolveDraftInterest` sonucu yeniden normalize EDİLMEZ: sunucunun eklediği tazminat satırı istemci satırı sanılıp atılırdı.
+   * `isDraft` istemciden gelemez (DTO kabul etmez).
+   */
+  private asDraft(data: TemplateData): TemplateData {
+    return data.isDraft ? data : this.normalizeClientDraft(data);
   }
 
   private resolveServerDraftPenalty(input?: CekFormationPreviewInput): ServerDraftPenalty | null {
@@ -2113,14 +2139,14 @@ Borclu: ............................    Yediemin: ..............................
    */
   async generateTakipTalebiWord(data: TemplateData): Promise<Buffer> {
     // K3-L Faz 2: istemci verisi → normalize (tip takma adları, unvan, toplamlar sunucuda) + TASLAK işareti
-    return this.generateTakipTalebiWordFormatted(this.normalizeClientDraft(data));
+    return this.generateTakipTalebiWordFormatted(this.asDraft(data));
   }
 
   /**
    * Takip Talebi'ni UDF (UYAP Document Format) olarak oluştur
    */
   generateTakipTalebiUdf(data: TemplateData): UdfDocument {
-    return this.createUdfDocument(data, 'TAKIP_TALEBI', 'ORNEK_1');
+    return this.createUdfDocument(this.asDraft(data), 'TAKIP_TALEBI', 'ORNEK_1');
   }
 
   /**
@@ -2250,7 +2276,7 @@ Borclu: ............................    Yediemin: ..............................
    * Takip Talebi'ni XML formatında oluştur
    */
   generateTakipTalebiXml(data: TemplateData): string {
-    return this.createXmlDocument(data, 'TAKIP_TALEBI', 'ORNEK_1');
+    return this.createXmlDocument(this.asDraft(data), 'TAKIP_TALEBI', 'ORNEK_1');
   }
 
   /**
@@ -2403,14 +2429,29 @@ Borclu: ............................    Yediemin: ..............................
     <Currency>${escapeXml(data.totals.currency)}</Currency>
   </Totals>`;
 
-    if (data.interestInfo.demanded !== false) {
+    // Faiz istenmiyorsa bölüm yazılmaz; yalnız dövizli dosyanın kayıtlı ödeme talebi varsa o düşmesin diye kalır
+    if (data.interestInfo.demanded !== false || data.interestInfo.statement?.trim()) {
       xml += `
   
   <InterestInfo>
     <Type>${escapeXml(data.interestInfo.type)}</Type>
-    <Rate>${escapeXml(String(data.interestInfo.rate ?? ''))}</Rate>
-    <Description>${escapeXml(data.interestInfo.description)}</Description>
-    <VariableRate>${escapeXml(String(data.interestInfo.variableRate))}</VariableRate>
+    <Accrual>${escapeXml(data.interestInfo.accrual ?? 'ACCRUES')}</Accrual>${data.interestInfo.rate == null ? '' : `
+    <Rate>${escapeXml(String(data.interestInfo.rate))}</Rate>`}${data.interestInfo.rateId ? `
+    <RateId>${escapeXml(data.interestInfo.rateId)}</RateId>` : ''}${data.interestInfo.rateDate ? `
+    <RateDate>${escapeXml(data.interestInfo.rateDate)}</RateDate>` : ''}
+    <Description>${escapeXml(data.interestInfo.description)}</Description>${data.interestInfo.statement?.trim() ? `
+    <Statement>${escapeXml(data.interestInfo.statement.trim())}</Statement>` : ''}${data.interestInfo.startsFrom ? `
+    <StartsFrom>${escapeXml(data.interestInfo.startsFrom)}</StartsFrom>` : ''}${(data.interestInfo.startDates ?? []).map((s) => `
+    <StartDate>${escapeXml(s.date)}</StartDate>`).join('')}
+    <VariableRate>${escapeXml(String(data.interestInfo.variableRate))}</VariableRate>${(data.interestInfo.components ?? []).map((c) => `
+    <Component>
+      <Amount>${escapeXml(String(c.amount))}</Amount>
+      <Currency>${escapeXml(c.currency)}</Currency>
+      <Type>${escapeXml(c.interestTypeCode)}</Type>
+      <Rate>${escapeXml(String(c.rate))}</Rate>${c.rateId ? `
+      <RateId>${escapeXml(c.rateId)}</RateId>` : ''}
+      <VariableRate>${escapeXml(String(c.variableRate))}</VariableRate>
+    </Component>`).join('')}
   </InterestInfo>`;
     }
 
@@ -3179,7 +3220,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
               totals: data.totals
             }
           },
-          ...(data.interestInfo.demanded === false ? [] : [{
+          ...(data.interestInfo.demanded === false && !data.interestInfo.statement?.trim() ? [] : [{
             type: 'INTEREST',
             title: 'Faiz Bilgileri',
             data: {

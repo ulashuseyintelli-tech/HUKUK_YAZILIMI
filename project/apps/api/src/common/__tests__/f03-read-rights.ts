@@ -152,9 +152,9 @@ export const F03_DB_READ_RIGHTS: Readonly<Record<string, true | readonly string[
  * R06b EK-M8 — talimat tercihi (26.12.2026), kesin onay ayrıca alınacak: test rolüne sekiz tabloda toplu okuma verilmez. Politika kaydı
  * yukarıda aynen durur; test rolü ondan DARDIR. Burada yalnız testlerin çalıştırdığı ürün sorgusunun istediği alanlar vardır.
  *
- * Sekizden altısı hiç verilmez: PortalDocument ve PortalMessage (portal bu profilde kapalıdır), ClaimItemLiabilityParty, ExpenseAuditLog ve
- * rate_schedule (kısıtlı rol testlerinin hiçbiri onlarsız düşmez), DebtorCommunication (borçlu kartı ileti okumaz; owner kararı 27.12.2026,
- * soru 35/a). Kalan iki tabloyu borçlu ekranının sorgusu satır olarak seçer (`GET /debtors/:id`: assets, estateHeirs); bu yüzden her alan ayrı ayrı zorunludur. Alanın kendi gerekçesi yanındadır ve
+ * Sekizden altısı bu listeden hiç verilmez: PortalDocument ve PortalMessage (portal bu profilde kapalıdır), ClaimItemLiabilityParty ve
+ * ExpenseAuditLog (kısıtlı rol testlerinin hiçbiri onlarsız düşmez), DebtorCommunication (borçlu kartı ileti okumaz; owner kararı 27.12.2026,
+ * soru 35/a), rate_schedule (tek hesap kaynağı olan oran motoru okur; hakkı ayrı ve gerekçeli `F03_TEST_RATE_READS` listesindedir). Kalan iki tabloyu borçlu ekranının sorgusu satır olarak seçer (`GET /debtors/:id`: assets, estateHeirs); bu yüzden her alan ayrı ayrı zorunludur. Alanın kendi gerekçesi yanındadır ve
  * tek tek kapatılarak `f03-restricted-role` testinde ölçülür. Testteki satırlar sentetiktir.
  */
 export const F03_TEST_REASONED_READS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
@@ -181,6 +181,26 @@ export const F03_TEST_ROLE_READS: Readonly<Record<string, true | readonly string
   Object.entries({ ...F03_DB_READ_RIGHTS, ...Object.fromEntries(Object.entries(F03_TEST_REASONED_READS).map(([table, fields]) => [table, Object.keys(fields)])) })
     .filter(([, columns]) => columns === true || columns.length > 0),
 );
+
+/**
+ * Doğrulanmış oran tablosunun istediği EK okuma hakkı (R06 faiz). Politika 07'de YOKTUR: `F03_DB_READ_RIGHTS`'a ve özetine
+ * girmez; politika eki owner kararı bekler. Verilmeden bu sürüm kısıtlı kurulumda değişken oranlı hesabı 403 ile durdurur. Yalnız
+ * SELECT; yazma hakkı yoktur.
+ */
+export const F03_RATE_READ_ADDITION: Readonly<Record<string, readonly string[]>> = {
+  rate_schedule: ['gazetteDate', 'gazetteNumber', 'sourceUrl', 'status', 'verificationMethod', 'verifiedAt'],
+  // `id` ekranda gösterilmez; Prisma birincil anahtarı kendiliğinden okur.
+  rate_schedule_history: ['action', 'annualRate', 'createdAt', 'id', 'interestType', 'reason', 'tenantId', 'validFrom', 'validTo'],
+};
+
+/**
+ * Test rolünün oran motoru için okuduğu sütunlar: politikanın `rate_schedule` sütunları ve onay bekleyen ek. Sütun düzeyindedir; sonradan
+ * eklenen sütun kendiliğinden okunur olmaz.
+ */
+export const F03_TEST_RATE_READS: Readonly<Record<string, readonly string[]>> = {
+  rate_schedule: [...COLUMNS.rate_schedule, ...F03_RATE_READ_ADDITION.rate_schedule],
+  rate_schedule_history: F03_RATE_READ_ADDITION.rate_schedule_history,
+};
 
 /** Okunan tablolarda politikanın bilerek ya da henüz vermediği model sütunları. Bu tabloları `select`siz okuyan yol 403 alır. */
 export const F03_CLOSED_READ_COLUMNS: Readonly<Record<string, readonly string[]>> = {
@@ -221,4 +241,6 @@ export const F03_CLOSED_READ_COLUMNS: Readonly<Record<string, readonly string[]>
     'updatedAt', 'website',
   ],
   UserInvite: ['invitedById', 'tokenHash', 'updatedAt'],
+  // R06 faiz sütunları; ilk altısı politika eki bekler (`F03_RATE_READ_ADDITION`).
+  rate_schedule: ['gazetteDate', 'gazetteNumber', 'sourceUrl', 'status', 'supersededById', 'verificationMethod', 'verifiedAt'],
 };

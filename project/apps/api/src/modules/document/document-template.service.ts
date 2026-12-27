@@ -1,15 +1,18 @@
 import { assertCaseOutputAllowed, findIlamRecordWarning, hasPendingInterestDeclaration } from '../template-engine/case-output-boundary';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { DUE_OVERLAY_CLAIM_ITEM_SELECT } from '../case/due-canonical-overlay';
-import { assertActiveClaim, assertSingleCurrency, DOCUMENT_CLAIM_ITEM_EXTRA_SELECT, resolveDocumentAmounts } from './document-amounts';
+import { assertActiveClaim, resolveDocumentAmounts } from './document-amounts';
+import { readCaseDocumentAmounts, type CaseDocumentAmounts } from './case-document-amounts';
 import { resolveClientAddress } from '../client/client-address-resolver';
 import { effectiveClientIdentityNo } from '../client/client-effective-identity';
 import { protectCaseDocumentClients, type CaseDocumentIdentityAccess } from '../client/client-document-identity';
 import { AuditService } from '../audit/audit.service';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
-import { interestDeclarationPendingError, interestUndecidedError } from '../template-engine/interest-rate-gate';
+import { interestDeclarationPendingError, interestUndecidedError, itemDemandsInterest } from '../template-engine/interest-rate-gate';
 import { carriesInterestDemand, isTakipTalebiTemplate, storedTemplateInterestError, withoutStoredInterestWording } from './stored-template-interest';
+import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
+import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
+import { filingInterestStartDays } from '../template-engine/filing-claims';
 
 export interface TemplateVariables {
   // Dosya Bilgileri
@@ -70,17 +73,53 @@ export interface TemplateVariables {
   [key: string]: any;
 }
 
-/** Takip talebi / ödeme emri / icra emri şablonu mu? Callers: generateDocument(), DocumentController.previewTemplate(). */
+/** Takip talebi / ödeme emri / icra emri şablonu mu? Callers: generateDocument(), prepareVariablesFromCase(), DocumentController.previewTemplate(). */
 export function isCaseProceedingTemplate({ code, category }: { code: string; category: unknown }): boolean {
   return ['TAKIP_TALEBI', 'ODEME_EMRI'].includes(String(category)) || /TAKIP_TALEBI|ODEME_EMRI|ICRA_EMRI/.test(code);
 }
 
+/** Üretilecek kayıtlı şablon. */
+interface StoredTemplate {
+  readonly code: string;
+  readonly category: unknown;
+  readonly templateContent: string;
+}
+
+const printsAmounts = (content: string): boolean => /\{\{(?:principal|interest|expenses|total)\b/.test(content);
+
+/** Şablon faiz isteği taşıyor mu? Takip talebi, faizden hiç söz etmese de istek belgesidir. */
+const printsInterestDemand = (template: StoredTemplate): boolean => {
+  const isRequest = isTakipTalebiTemplate(template);
+  return isRequest || carriesInterestDemand(template.templateContent, isRequest);
+};
+
+const templateNotSuitable = (reason: string): BadRequestException =>
+  new BadRequestException({
+    code: 'DOCUMENT_TEMPLATE_NOT_SUITABLE',
+    message: `Belge üretilmedi: ${reason} Bu eski şablon yerine dosyadan üretilen güncel takip talebi belgesini (ya da güncel ödeme emrini) kullanın.`,
+  });
+
+/**
+ * Eski şablon ancak dosyayla uyuşuyorsa basılır: tutar basan şablon faiz / toplam bilinmiyorsa öteki belgeler gibi durur;
+ * sabit "TL" gerçek para birimine uymuyorsa belge üretilmez. Sabit faiz cümlesinin kuralı: `stored-template-interest.ts`.
+ */
+function assertAmountsFit(content: string, amounts: CaseDocumentAmounts): void {
+  if (!printsAmounts(content)) return;
+  if (amounts.stop) throw amounts.stop.error;
+  const { currency } = amounts.claims.totals;
+  if (currency !== 'TRY' && /\{\{(principal|interest|expenses|total)\}\}\s*TL\b/.test(content)) {
+    throw templateNotSuitable(`şablon tutarı "TL" olarak yazıyor, dosyanın para birimi ${currency}.`);
+  }
+}
 
 @Injectable()
 export class DocumentTemplateService {
   constructor(
     private prisma: PrismaService,
     @Optional() private readonly auditService: AuditService = new AuditService(prisma),
+    @Optional() private readonly caseBalance?: CaseBalanceService,
+    @Optional() private readonly rateProvider?: RateProviderService,
+    // Soru 23-A: takip talebi / UYAP farkı kapısı; servis yoksa takip talebi şablonu basılmaz (fail-closed)
     @Optional() private readonly templateEngine?: TemplateEngineService,
   ) {}
 
@@ -190,7 +229,13 @@ export class DocumentTemplateService {
   /// - DocumentTemplateService.generateDocument() → /documents/case/:caseId/generate/:templateCode şablon verisi
   /// </remarks>
   // Y-60 (16-A): `identityAccess` yalnız alacaklı numarasını basan şablonda verilir; verilmezse numara maskeli kalır.
-  async prepareVariablesFromCase(caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess, output: { isProceeding?: boolean; printsAmounts?: boolean; printsInterestDemand?: boolean } = {}): Promise<TemplateVariables> {
+  // `template` verilirse tutarlar o belgenin kesim gününe göredir ve şablon dosyaya uymuyorsa durulur.
+  async prepareVariablesFromCase(
+    caseId: string,
+    tenantId?: string,
+    identityAccess?: CaseDocumentIdentityAccess,
+    template?: StoredTemplate,
+  ): Promise<TemplateVariables> {
     // CLIENT-SEC-H2B: fail-closed (CLIENT-SEC-H1 S2 / template-engine.service.ts::getCaseData'nın
     // aynı deseni, document.service.ts::prepareDocumentData ile tutarlı). Opsiyonel-tenantId
     // fail-open fallback KALDIRILDI; tüm production çağıranlar zaten zorunlu tenantId geçiriyor.
@@ -216,6 +261,8 @@ export class DocumentTemplateService {
           include: { debtor: true },
         },
         lawyers: { include: { lawyer: true } },
+        formType: true,
+        takipTuru: { select: { code: true } },
         dues: true,
       },
     });
@@ -229,20 +276,26 @@ export class DocumentTemplateService {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
     }
     const lawyer = caseData.lawyers[0]?.lawyer;
-    // Onaylı değer bağlı kanonik kalemden okunur (owner 19.11.2026)
-    const resolved = resolveDocumentAmounts(
-      caseData,
-      await this.prisma.claimItem.findMany({ where: { caseId, tenantId }, select: { ...DUE_OVERLAY_CLAIM_ITEM_SELECT, ...DOCUMENT_CLAIM_ITEM_EXTRA_SELECT } }),
+    const claimItems = await this.prisma.claimItem.findMany({ where: { caseId, tenantId } });
+    // Üretilmeyecek belge kimlik erişim izi bırakmasın diye kapılar alacaklı numarasından ÖNCE
+    if (template) await this.assertClaimsPrintable(tenantId, caseData, claimItems, template);
+    const caseRecord = { ...caseData, claimItems };
+    // Takip talebi ve ödeme emri takip gününün tutarını, öteki belgeler belge gününün tutarını basar (bkz. InterestCutoff)
+    const amounts = await readCaseDocumentAmounts(
+      { prisma: this.prisma, rates: this.rateProvider, caseBalance: this.caseBalance },
+      tenantId,
+      caseRecord,
+      !template || isCaseProceedingTemplate(template) ? 'TAKIP_GUNU' : 'BELGE_GUNU',
     );
-    if (output.isProceeding || output.printsAmounts) assertActiveClaim(resolved);
-    if (output.printsAmounts) assertSingleCurrency(resolved);
-    // Soru 55-A: şablon faizi dosyadan yazamaz; faiz isteği ne sabit sözle yanlış yazılır ne sessizce düşer
-    if (output.printsInterestDemand) {
-      if (resolved.interestDemanded) throw storedTemplateInterestError(true);
-      if (await hasPendingInterestDeclaration(this.prisma, tenantId, resolved.eligibleClaimItemIds)) throw interestDeclarationPendingError();
-      if (resolved.undecidedInterest.length > 0) throw interestUndecidedError(resolved.undecidedInterest);
+    if (template) assertAmountsFit(template.templateContent, amounts);
+    // Yalnız başlangıç günü basan şablonda okunur: belge türü belirsiz dosya öteki şablonları durdurmaz
+    const startDays = !template || template.templateContent.includes('interestStartDate')
+      ? await filingInterestStartDays(this.prisma, tenantId, caseRecord, amounts.claims)
+      : [];
+    if (template && startDays.length > 1) {
+      throw templateNotSuitable('şablon tek faiz başlangıç günü yazıyor, dosyada kalemlerin faizi farklı günlerde başlıyor.');
     }
-    const { principal, interest, expenses, total } = resolved.amounts;
+    const interestStart = startDays.length === 1 ? startDays[0] : undefined;
     const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(
       this.prisma, this.auditService, tenantId, caseId, caseData.client ? [caseData.client] : [],
       (client) => [effectiveClientIdentityNo(client)], identityAccess,
@@ -288,16 +341,14 @@ export class DocumentTemplateService {
         barNumber: lawyer.barNumber || undefined,
       } : undefined,
 
-      principal: this.formatCurrency(principal),
-      interest: this.formatCurrency(interest),
-      expenses: this.formatCurrency(expenses),
-      total: this.formatCurrency(total),
-      currency: resolved.amounts.currency,
+      principal: this.formatCurrency(amounts.principal),
+      interest: amounts.interest === null ? undefined : this.formatCurrency(amounts.interest),
+      expenses: this.formatCurrency(amounts.expenses),
+      total: amounts.total === null ? undefined : this.formatCurrency(amounts.total),
+      currency: amounts.claims.totals.currency,
 
       // Faiz bilgileri
-      interestStartDate: (caseData as any).interestStartDate 
-        ? new Date((caseData as any).interestStartDate).toLocaleDateString('tr-TR')
-        : undefined,
+      interestStartDate: interestStart ? interestStart.split('-').reverse().join('.') : undefined,
 
       // Nafaka bilgileri
       monthlyAmount: (caseData as any).monthlyNafakaAmount 
@@ -319,6 +370,33 @@ export class DocumentTemplateService {
       // Alt kategori
       subCategory: (caseData as any).subCategory || 'GENEL',
     };
+  }
+
+  /** Şablonun basacağı alacağın ve faiz isteğinin kapısı; kimlik erişim izninden ÖNCE çalışır. */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - DocumentTemplateService.prepareVariablesFromCase() (yalnız belge üretilirken)
+  /// </remarks>
+  private async assertClaimsPrintable(
+    tenantId: string,
+    caseData: Parameters<typeof resolveDocumentAmounts>[0],
+    claimItems: Parameters<typeof resolveDocumentAmounts>[1],
+    template: StoredTemplate,
+  ): Promise<void> {
+    const withAmounts = printsAmounts(template.templateContent);
+    const withInterestDemand = printsInterestDemand(template);
+    const isProceeding = isCaseProceedingTemplate(template);
+    if (!withAmounts && !withInterestDemand && !isProceeding) return;
+    const resolved = resolveDocumentAmounts(caseData, claimItems);
+    if (withAmounts || isProceeding) assertActiveClaim(resolved);
+    // Soru 55-A: şablon faizi dosyadan yazamaz; faiz isteği ne sabit sözle yanlış yazılır ne sessizce düşer
+    if (withInterestDemand && resolved.interestDemanded) throw storedTemplateInterestError(true);
+    if (withAmounts || withInterestDemand) {
+      const eligible = new Set(resolved.eligibleClaimItemIds);
+      const withoutDemand = claimItems.filter((item) => eligible.has(item.id) && !itemDemandsInterest({ ...item, type: item.itemType })).map((item) => item.id);
+      if (await hasPendingInterestDeclaration(this.prisma, tenantId, withoutDemand)) throw interestDeclarationPendingError();
+    }
+    if (withInterestDemand && resolved.undecidedInterest.length > 0) throw interestUndecidedError(resolved.undecidedInterest);
   }
 
   // Nafaka dönemini hesapla
@@ -360,28 +438,26 @@ export class DocumentTemplateService {
   /// - DocumentController.generateFromTemplate() → GET /documents/case/:caseId/generate/:templateCode (şablondan belge üretimi)
   /// </remarks>
   async generateDocument(caseId: string, templateCode: string, tenantId?: string, actorUserId?: string): Promise<string> {
-    const template = await this.findByCode(templateCode);
+    const stored = await this.findByCode(templateCode);
+    const template: StoredTemplate = { code: templateCode, category: stored.category, templateContent: stored.templateContent };
     // YR-1: takip talebi / ödeme emri / icra emri şablonları ilam bölümü taşımaz; öteki şablonlar etkilenmez
-    const isProceeding = isCaseProceedingTemplate({ code: templateCode, category: template.category });
+    const isProceeding = isCaseProceedingTemplate(template);
     if (isProceeding) {
       await assertCaseOutputAllowed(this.prisma, caseId, tenantId);
       // Soru 22-A / 23-A: kayıtlı takip talebi şablonu da takip talebidir; ödeme / icra emri faiz isteği yazmaz
-      if (tenantId && isTakipTalebiTemplate({ code: templateCode, category: template.category })) {
+      if (tenantId && isTakipTalebiTemplate(template)) {
         if (!this.templateEngine) throw new BadRequestException('UYAP dosyasıyla karşılaştırma yapılamadı; takip talebi oluşturulmadı.');
         await this.templateEngine.assertTakipUyapSettled(caseId, tenantId);
       }
     }
-    const isRequest = isTakipTalebiTemplate({ code: templateCode, category: template.category });
-    const printsInterestDemand = isRequest || carriesInterestDemand(template.templateContent, isRequest);
     const printsIdentity = template.templateContent.includes('creditor.identityNo');
     const variables = await this.prepareVariablesFromCase(
-      caseId, tenantId, printsIdentity ? { actorUserId, document: templateCode, format: 'TEXT' } : undefined,
-      { isProceeding, printsInterestDemand, printsAmounts: /\{\{(?:principal|interest|expenses|total)\b/.test(template.templateContent) },
+      caseId, tenantId, printsIdentity ? { actorUserId, document: templateCode, format: 'TEXT' } : undefined, template,
     );
     // Buraya yalnız faiz istenmeyen dosya gelir: şablondaki sabit faiz sözü çıkar (soru 55-A)
-    const storedContent = printsInterestDemand ? withoutStoredInterestWording(template.templateContent) : template.templateContent;
-    if (carriesInterestDemand(storedContent, isRequest)) throw storedTemplateInterestError(false);
-    // Şablon metnindeki sabit "TL" yalnız TL dosyada doğrudur
+    const storedContent = printsInterestDemand(template) ? withoutStoredInterestWording(template.templateContent) : template.templateContent;
+    if (carriesInterestDemand(storedContent, isTakipTalebiTemplate(template))) throw storedTemplateInterestError(false);
+    // Alacak tutarı dışındaki sabit "TL" (ör. nafaka) da yalnız TL dosyada doğrudur; alacak tutarında belge yukarıda durdu
     const templateContent = variables.currency === 'TRY' ? storedContent : storedContent.replace(/(\{\{\w+\}\}) TL\b/g, '$1 {{currency}}');
     const content = this.renderTemplate(templateContent, variables);
     return variables.identityNotice ? `${variables.identityNotice}\n\n${content}` : content;

@@ -106,3 +106,11 @@ describe('TBK100 Interest Accrual Contract v1 — validateInterestAccrualState',
     });
   });
 });
+
+describe('ilama dayanan vekâlet ücreti', () => {
+  it('faiz durumu gönderilmemişse faizsiz değil "bilinmiyor" olur; takip vekâlet ücreti eskisi gibi kalır', () => {
+    expect(defaultInterestAccrualStatusForItemType('ATTORNEY_FEE', 'JUDGMENT_AWARDED')).toBe('UNKNOWN');
+    expect(defaultInterestAccrualStatusForItemType('ATTORNEY_FEE', 'ENFORCEMENT_TARIFF')).toBe('NO_INTEREST');
+    expect(defaultInterestAccrualStatusForItemType('ATTORNEY_FEE')).toBe('NO_INTEREST');
+  });
+});

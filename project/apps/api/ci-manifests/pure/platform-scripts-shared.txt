@@ -454,6 +454,8 @@ src/scripts/__tests__/adr014-session-observation-facts.security.spec.ts
 src/modules/report/__tests__/pre-haciz-risk-distribution.spec.ts
 src/modules/report/__tests__/dashboard-risk-summary.spec.ts
 src/modules/report/__tests__/report-passive-policy.spec.ts
+src/modules/report/__tests__/report-engine-totals.spec.ts
+src/modules/report/__tests__/report-interest.spec.ts
 src/modules/report/__tests__/report-person-filter-g5a.spec.ts
 src/modules/report/__tests__/report-personel-real-person-g5b.spec.ts
 src/modules/report/__tests__/report-warn-only.spec.ts
@@ -783,6 +785,8 @@ src/modules/interest-engine/__tests__/interest-engine.controller.case-balance.sp
 src/modules/interest-engine/__tests__/interest-engine.pr4-interest-base.spec.ts
 src/modules/interest-engine/__tests__/interest-engine.pr5-enforcement-date.spec.ts
 src/modules/interest-engine/__tests__/interest-engine.property.spec.ts
+src/modules/interest-engine/__tests__/interest-preview-periods.spec.ts
+src/modules/interest-engine/supported-types/__tests__/interest-type-catalog.spec.ts
 src/modules/interest-engine/__tests__/kvkk-audit.spec.ts
 src/modules/interest-engine/__tests__/mese-comparison.spec.ts
 src/modules/interest-engine/__tests__/operational.spec.ts
@@ -804,9 +808,11 @@ src/modules/interest-engine/assembler/__tests__/claim-bucket-assembler.spec.ts
 src/modules/interest-engine/calc-prep/__tests__/currency-grouper.spec.ts
 src/modules/interest-engine/calc-prep/__tests__/rate-requirements.spec.ts
 src/modules/interest-engine/calc-prep/__tests__/rate-coverage.spec.ts
+src/modules/interest-engine/calc-prep/__tests__/rate-line.spec.ts
 src/modules/interest-engine/classification/__tests__/claim-item-classifier.spec.ts
 # Yargilama Gideri turu (owner 12.11.2026 GO-COMPLETE P02): kayit / motor (TEBLIGAT_MASRAFI degil) / TBK 100 / faiz varsayilani UNKNOWN / ozet / belge + eski turler AYNEN.
 src/modules/interest-engine/classification/__tests__/yargilama-gideri-type.spec.ts
+src/modules/interest-engine/engine-account/__tests__/engine-account.spec.ts
 src/modules/interest-engine/legal-application-plan/__tests__/apply-allocation-core.spec.ts
 src/modules/interest-engine/legal-application-plan/__tests__/canonical-snapshot-validator.spec.ts
 src/modules/interest-engine/legal-application-plan/__tests__/i06-writer-compatibility-contract.spec.ts
@@ -815,6 +821,16 @@ src/modules/interest-engine/legal-application-plan/__tests__/legal-application-p
 src/modules/interest-engine/legal-application-plan/__tests__/plan-fingerprint.spec.ts
 src/modules/interest-engine/mapping/__tests__/interest-type-bridge.spec.ts
 src/modules/interest-engine/orchestration/__tests__/canonical-summary-rows.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-interest-type-choice.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-fee-buckets.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-fx-claim.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-legal-warnings.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-negotiable-instrument.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-recorded-interest.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-rate-schedule.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-scenarios.spec.ts
+src/modules/interest-engine/orchestration/__tests__/faiz-referans.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-principal-scope.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-display.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-explainability.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-fee-projection.spec.ts
@@ -822,6 +838,7 @@ src/modules/interest-engine/orchestration/__tests__/case-balance-rate-coverage.s
 src/modules/interest-engine/orchestration/__tests__/case-balance-asof-gross-received.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-currency-order-determinism.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-receipts-kp7.spec.ts
+src/common/__tests__/impossible-calendar-day.spec.ts
 src/common/turkey-calendar.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-kp2-case-interest-type.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-snapshot-readiness.spec.ts

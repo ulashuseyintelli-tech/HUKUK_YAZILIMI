@@ -6,7 +6,7 @@ export class PaymentPreviewRequestDto {
   amount!: number;
 
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   paymentDate?: string;
 
   @IsOptional()

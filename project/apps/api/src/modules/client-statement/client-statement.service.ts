@@ -1,3 +1,4 @@
+import { requireCalendarDay } from '../../common/calendar-day-input';
 import * as f03 from '../../common/f03-read-fields';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger, Optional } from '@nestjs/common';
 import { IntegrationErrorReporter } from '@/modules/error-log/integration-error-reporter';
@@ -504,6 +505,8 @@ export class ClientStatementService {
   // ==================== iç yardımcılar ====================
 
   private parsePeriod(startStr: string, endStr: string) {
+    requireCalendarDay(startStr);
+    requireCalendarDay(endStr);
     const periodStart = new Date(startStr);
     const periodEnd = new Date(endStr);
     if (periodStart.getTime() > periodEnd.getTime()) {

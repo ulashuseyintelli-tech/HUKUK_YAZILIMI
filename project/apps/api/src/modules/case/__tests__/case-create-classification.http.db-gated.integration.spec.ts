@@ -13,6 +13,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { AuditService } from '../../audit/audit.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -103,6 +104,7 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
     await app?.close();
     for (const tenantId of tenantIds) {
       await prisma.auditLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
+      await sentetikOranSil(prisma, [tenantId]);
       await prisma.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
     }
     await prisma.$disconnect();
@@ -114,6 +116,7 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
     const tenantId = `test-ci-cls-${label}-${suffix}`;
     tenantIds.add(tenantId);
     await prisma.tenant.create({ data: { id: tenantId, name: `CI CLS ${label}`, slug: tenantId } });
+    await sentetikOranSatirlari(prisma, tenantId); // belge, takip gününün oranı olmadan üretilmez
     const user = await prisma.user.create({
       data: { tenantId, email: `cls-${label}-${suffix}@example.test`, name: 'Cls', surname: 'Aktor', role: 'ADMIN' },
     });
@@ -146,6 +149,8 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
 
   /** Kambiyo sihirbazı → Çek → Haciz gövdesi (web doCreateCase şekli; #2847 ölçümündeki seçimler). */
   const kambiyoCekBody = (f: Fixture) => ({
+    // Çek dosyasında seçilmemiş faiz türü tahmin edilmez; belge için tür açıkça seçilir
+    interestType: 'TICARI',
     fileNumber: f.fileNumber,
     type: 'CHECK',
     interestType: 'YASAL', // açık seçim: ticari faiz kodu doğrulanana kadar belge çıkmaz (soru 22-A)

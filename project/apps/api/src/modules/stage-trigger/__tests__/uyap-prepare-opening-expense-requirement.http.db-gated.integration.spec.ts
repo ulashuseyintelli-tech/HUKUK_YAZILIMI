@@ -14,6 +14,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 import { addLegacyMixedDueFixture } from '../../../../test/legacy-mixed-due-fixture';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -127,6 +128,7 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
 
     tenantId = `test-ci-uoer-${suffix}`;
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI UOER', slug: tenantId } });
+    await sentetikOranSatirlari(prisma, tenantId);
     adminId = (await prisma.user.create({ data: { tenantId, email: `admin-${suffix}@example.test`, name: 'admin', surname: 'UOER', role: 'ADMIN' } })).id;
     // CL-R13: only balance setup uses this separate eligible actor; UYAP actors remain unchanged.
     advanceUserId = (await prisma.user.create({data:{tenantId,email:`advance-${suffix}@example.test`,name:'Synthetic',surname:'Advance',role:'USER'}})).id;
@@ -181,6 +183,7 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
       // UYAP istek kaydı ve denetim kaydı büroya ilişkiyle bağlı değildir: büro silinince kendiliğinden gitmez
       await prisma.uyapRequestLog.deleteMany({ where: { tenantId: id } }).catch(() => undefined);
       await prisma.auditLog.deleteMany({ where: { tenantId: id } }).catch(() => undefined);
+      await sentetikOranSil(prisma, [id]);
       await prisma.tenant.deleteMany({ where: { id } }).catch(() => undefined);
     }
     await prisma.$disconnect();

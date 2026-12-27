@@ -11,6 +11,7 @@ import { DocumentService } from '../../document/document.service';
 import { DocumentTemplateService } from '../../document/document-template.service';
 import { TemplateService } from '../../document/template.service';
 import { UyapXmlService } from '../../uyap/uyap-xml.service';
+import { sentetikOran } from '../../template-engine/__tests__/sentetik-oran';
 import { UyapCaseMapperService } from '../../uyap-export/uyap-case-mapper.service';
 import { UyapExportService } from '../../uyap-export/uyap-export.service';
 import { ValidationGateService } from '../../validation-gate/validation-gate.service';
@@ -19,6 +20,7 @@ const TCKN = '10000000146';
 const VKN = '1234567890';
 
 const ACTOR = 'user-1';
+const rates = sentetikOran();
 const names = {
   id: 'client-1', name: 'Sentetik Taraf', displayName: 'Sentetik Taraf', companyName: 'Sentetik A.Ş.', firstName: 'Sentetik', lastName: 'Taraf',
   address: 'Sentetik Cad. 1', city: 'Ankara', district: null, region: null, postalCode: null, addresses: [],
@@ -55,11 +57,16 @@ const templateIdentity = async (client: any) =>
   (await new DocumentTemplateService(prismaFor(client)).prepareVariablesFromCase('case-1', 't1', { actorUserId: ACTOR, document: 'SABLON', format: 'TEXT' })).creditor?.identityNo;
 const exportIdentity = (client: any) =>
   (new UyapCaseMapperService({} as any) as any).mapClientToTaraf(client, 'ALACAKLI').kisi.kimlikNo;
+// Takip talebi / UYAP karşılaştırması bu testin konusu değil: dosyada faiz istenmeyen tek masraf kalemi var, iki tarafta da istenen
+// faiz yok. Aynı nesne hem oran kaynağı hem karşılaştırma servisi yerine verilir.
+const noInterest = {
+  ...rates,
+  getTakipTalebiInterestClaim: async () => ({ demanded: false, type: 'YASAL', rate: null, startDate: null, currency: 'TRY', principal: 0 }),
+  settleTakipUyap: async () => ({ farklar: [], engel: null }),
+} as any;
 const exportWarnings = async (client: any) =>
-  (await new UyapExportService(prismaFor(client), {} as any, {} as any, {} as any).validateCaseForExport('case-1', 't1')).warnings.filter(w => w.startsWith('Müvekkil'));
-// S19 karşılaştırması bu testin konusu değil: dosyada alacak yok, iki tarafta da istenen faiz yok.
-const noInterest = { getTakipTalebiInterestClaim: async () => ({ demanded: false, type: 'YASAL', rate: null, startDate: null, currency: 'TRY', principal: 0 }), settleTakipUyap: async () => ({ farklar: [], engel: null }) } as any;
-const legacyXml = (client: any) => new UyapXmlService(prismaFor(client), undefined, noInterest).generateFromCase('case-1', 't1', { actorUserId: ACTOR });
+  (await new UyapExportService(prismaFor(client), {} as any, {} as any, {} as any, undefined, noInterest, noInterest).validateCaseForExport('case-1', 't1')).warnings.filter(w => w.startsWith('Müvekkil'));
+const legacyXml = (client: any) => new UyapXmlService(prismaFor(client), undefined, noInterest, noInterest).generateFromCase('case-1', 't1', { actorUserId: ACTOR });
 const gateAccepts = async (client: any) => {
   const gate = new ValidationGateService(prismaFor(client)) as any;
   const field = { path: 'case.clients[0].identity', rule: 'identity_valid', severity: 'ERROR', message: '' };

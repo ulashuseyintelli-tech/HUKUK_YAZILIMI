@@ -3,7 +3,8 @@
  * "dönemleri resmî kaynaklarla doğrula; mevcut oran yükleme mekanizmasını kullanarak yerel hedefe yükle. Kaynak,
  * geçerlilik tarihi ve oran türünü kaydet.").
  *
- * YALNIZ VERİ: çalışma zamanı bu dosyayı okumaz. Tüketici `scripts/seed-interest-rates.ts` (`rate_schedule` yükleme).
+ * YALNIZ VERİ. Tüketici: rates/verified-rate-catalog.ts → `scripts/seed-interest-rates.ts`. 31.07.2026 ve sonrası katalogda bu
+ * tablodan değil TCMB gözleminden türetilir; buradaki son satır kanıt kaydıdır ve türetmeyle eşitliği testle denetlenir.
  * Kapanan satırlar `validTo` taşır (açık uçlu eski satır kalmaz). Son satır da kapalıdır: 7589 sonrası oran her yıl
  * önceki yılın 31 Aralık reeskont oranından yeniden belirlenir; yeni yılın satırı doğrulanmadan eklenmez ve motor o
  * tarihten sonrası için oran kapsamı yok der (fail-closed), eski oranı sessizce sürdürmez.
@@ -11,12 +12,17 @@
  * Hukuki okuma avukat teyidi yerine geçmez. `UNVERIFIED` satır bu turda resmî kaynakla yeniden doğrulanmadı (önceki
  * başlangıç verisinden aynen taşındı; yalnız bitiş tarihi bir sonraki satırın başlangıcından türetildi).
  */
-export type LegalRateVerification = "VERIFIED_OFFICIAL" | "UNVERIFIED";
+export type LegalRateVerification =
+  /** Resmî dosya indirildi, özeti (SHA-256) yazıldı. */
+  | "VERIFIED_OFFICIAL"
+  /** Resmî sayfada görüldü; dosya özeti alınmadı. */
+  | "VERIFIED_SEEN"
+  | "UNVERIFIED";
 
 export interface LegalRateEvidence {
   url: string;
-  /** İndirilen dosyanın SHA-256 özeti. */
-  sha256: string;
+  /** İndirilen dosyanın SHA-256 özeti; yalnız sayfada görülen kaynakta yok. */
+  sha256?: string;
   retrievedAtUtc: string;
   /** Dosyada doğrulanan ifade (kısa). */
   finding: string;
@@ -33,6 +39,8 @@ export interface LegalRateTableRow {
   source: "RESMI_GAZETE";
   /** `rate_schedule.sourceRef`: kaynağın izlenebilir kısa adı. */
   sourceRef: string;
+  /** Resmî Gazete günü (ISO) ve sayısı. */
+  gazette: readonly [date: string, number: string];
   verification: LegalRateVerification;
   evidence: readonly LegalRateEvidence[];
 }
@@ -46,13 +54,53 @@ export const TCMB_REESKONT_2025_12_31 = 0.3875;
 
 export const LEGAL_3095_RATE_TABLE: readonly LegalRateTableRow[] = [
   {
+    validFrom: "2005-01-01",
+    validTo: "2005-04-30",
+    annualRate: 0.38,
+    source: "RESMI_GAZETE",
+    sourceRef: "4489 s.K. m.1 (RG 18.12.1999 sayi 23910): TCMB 31.12.2004 reeskont %38; 5335 s.K. ile 01.05.2005'te sona erdi",
+    gazette: ["1999-12-18", "23910"],
+    verification: "VERIFIED_SEEN",
+    evidence: [
+      {
+        url: "https://www.resmigazete.gov.tr/arsiv/23910.pdf",
+        retrievedAtUtc: "2026-12-27T00:00:00Z",
+        finding: "4489 m.1: kanuni faiz önceki yılın 31 Aralık kısa vadeli reeskont oranıdır; TCMB tablosunda 15.06.2004'ten %38",
+      },
+    ],
+  },
+  {
+    validFrom: "2005-05-01",
+    validTo: "2005-12-31",
+    annualRate: 0.12,
+    source: "RESMI_GAZETE",
+    sourceRef: "5335 s.K. m.14 ve m.35/c, RG 27.04.2005 sayi 25798",
+    gazette: ["2005-04-27", "25798"],
+    verification: "VERIFIED_SEEN",
+    evidence: [
+      {
+        url: "https://www.resmigazete.gov.tr/eskiler/2005/04/20050427-1.htm",
+        retrievedAtUtc: "2026-12-27T00:00:00Z",
+        finding: "Kanuni faiz yıllık yüzde on iki; yayımı izleyen ay başında yürürlük",
+      },
+    ],
+  },
+  {
+    // 2006–2024 arasında başka oran kararı taranmadı; bilinen ve çelişen kaynak yok
     validFrom: "2006-01-01",
     validTo: "2024-05-31",
     annualRate: 0.09,
     source: "RESMI_GAZETE",
-    sourceRef: "Resmi Gazete",
-    verification: "UNVERIFIED",
-    evidence: [],
+    sourceRef: "BKK 2005/9831, RG 30.12.2005 sayi 26039 (1.1.2006'dan gecerli yillik %9)",
+    gazette: ["2005-12-30", "26039"],
+    verification: "VERIFIED_SEEN",
+    evidence: [
+      {
+        url: "https://www.resmigazete.gov.tr/eskiler/2005/12/20051230-3.htm",
+        retrievedAtUtc: "2026-12-27T00:00:00Z",
+        finding: "Kanuni faiz oranının 1/1/2006'dan geçerli yıllık %9 uygulanması; Karar Sayısı 2005/9831",
+      },
+    ],
   },
   {
     validFrom: "2024-06-01",
@@ -60,6 +108,7 @@ export const LEGAL_3095_RATE_TABLE: readonly LegalRateTableRow[] = [
     annualRate: 0.24,
     source: "RESMI_GAZETE",
     sourceRef: "CB Karari 8485, RG 21.05.2024 sayi 32552 (1.6.2024'ten gecerli yillik %24)",
+    gazette: ["2024-05-21", "32552"],
     verification: "VERIFIED_OFFICIAL",
     evidence: [
       {
@@ -82,6 +131,7 @@ export const LEGAL_3095_RATE_TABLE: readonly LegalRateTableRow[] = [
     annualRate: 0.31,
     source: "RESMI_GAZETE",
     sourceRef: "7589 s.K. md.10 (RG 31.07.2026 sayi 33326, yururluk md.26/1-c): TCMB 31.12.2025 reeskont %38,75 x 0,80",
+    gazette: ["2026-07-31", "33326"],
     verification: "VERIFIED_OFFICIAL",
     evidence: [
       {

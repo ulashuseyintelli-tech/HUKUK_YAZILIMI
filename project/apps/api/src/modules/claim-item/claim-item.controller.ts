@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Get,
   Post,
@@ -12,6 +13,8 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { caseRecoveryHidden, hideClaimRecovery } from '../work-scope-permission/case-recovery-scope';
+import { toTurkeyCalendarDay } from '../../common/turkey-calendar';
+import { calendarDayInput } from '../../common/calendar-day-input';
 import { ClaimItemService } from './claim-item.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
@@ -27,6 +30,14 @@ import {
 import { previewCekFormation } from './formation-cek/cek-formation-preview';
 import { CaseViewScoped, CaseViewScopedBy, CaseViewScopedByObject } from '../case/case-view-scope.guard';
 import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
+
+/** Masraf / fer'inin borca girdiği gün; ödeme mahsubu bu günü kullanır. Yazılmışsa geçerli bir takvim günü olmalı. */
+function itemDayOf(value: string | undefined): string | undefined {
+  if (value == null || value === '') return undefined;
+  const day = typeof value === 'string' ? toTurkeyCalendarDay(value) : null;
+  if (!day) throw new BadRequestException('Kalemin günü geçerli bir gün değil.');
+  return day;
+}
 
 @Controller('claim-items')
 @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
@@ -116,14 +127,14 @@ export class ClaimItemController {
   }
 
   /**
-   * @deprecated Use /api/interest-engine/calculate instead
+   * @deprecated Faiz ön hesabı: POST /interest-engine/preview; dosya bakiyesi: GET /interest-engine/case/:caseId/balance
    * Bu endpoint geriye uyumluluk için korunuyor.
    */
   @Post('calculate-interest')
   @AllowViewerReadOnlyPost() // okuma/hesap: yazma YAPMAZ (kaynaktan dogrulandi)
   async calculateInterest(@Body() dto: CalculateInterestDto) {
     const data = await this.service.calculateInterest(dto);
-    return { success: true, data, _deprecated: 'Use /api/interest-engine/calculate for accurate calculations' };
+    return { success: true, data, _deprecated: 'Use /api/interest-engine/preview for accurate calculations' };
   }
 
   /**
@@ -147,7 +158,7 @@ export class ClaimItemController {
     @CurrentUser('id') actorUserId?: string, // sonda: mevcut konumsal çağrılar değişmez
   ) {
     const hidden = await caseRecoveryHidden(this.prisma, tenantId, actorUserId, caseId);
-    const data = await this.service.getClaimSummary(tenantId, caseId, calculationDate, hidden);
+    const data = await this.service.getClaimSummary(tenantId, caseId, calendarDayInput(calculationDate), hidden);
     return { success: true, data };
   }
 
@@ -176,7 +187,7 @@ export class ClaimItemController {
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') actorUserId: string,
     @Param('caseId') caseId: string,
-    @Body() body: { amount: number; description: string; currency?: string },
+    @Body() body: { amount: number; description: string; currency?: string; issueDate?: string },
   ) {
     const data = await this.service.createFromUser(
       tenantId,
@@ -187,6 +198,7 @@ export class ClaimItemController {
       amount: body.amount,
       description: body.description,
       currency: body.currency,
+      issueDate: itemDayOf(body.issueDate),
     });
     return { success: true, data };
   }
@@ -198,7 +210,7 @@ export class ClaimItemController {
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') actorUserId: string,
     @Param('caseId') caseId: string,
-    @Body() body: { amount: number; description: string; currency?: string },
+    @Body() body: { amount: number; description: string; currency?: string; issueDate?: string },
   ) {
     const data = await this.service.createFromUser(
       tenantId,
@@ -209,6 +221,7 @@ export class ClaimItemController {
       amount: body.amount,
       description: body.description,
       currency: body.currency,
+      issueDate: itemDayOf(body.issueDate),
     });
     return { success: true, data };
   }
@@ -220,7 +233,7 @@ export class ClaimItemController {
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') actorUserId: string,
     @Param('caseId') caseId: string,
-    @Body() body: { amount: number; description?: string; currency?: string },
+    @Body() body: { amount: number; description?: string; currency?: string; issueDate?: string },
   ) {
     const data = await this.service.createFromUser(
       tenantId,
@@ -231,6 +244,7 @@ export class ClaimItemController {
       amount: body.amount,
       description: body.description || 'Vekalet ücreti',
       currency: body.currency,
+      issueDate: itemDayOf(body.issueDate),
     });
     return { success: true, data };
   }

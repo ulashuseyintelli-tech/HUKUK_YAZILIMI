@@ -39,7 +39,6 @@ export interface TariffData {
   fixed_fees: Record<string, { amount: number; label: string; item_type: string; applies_to: string[] }>;
   rate_fees: Record<string, { rate: number; label: string; item_type: string; base: string; applies_to: string[]; min_amount?: number }>;
   postage: Record<string, { amount: number | null; label: string; description: string }>;
-  interest_rates: Record<string, Record<string, Array<{ start_date: string; rate: number }>>>;
   penalties: Record<string, { default_rate: number; max_rate?: number; label: string }>;
 }
 
@@ -53,7 +52,6 @@ const REQUIRED_TARIFF_SECTIONS: Array<keyof TariffData> = [
   'fixed_fees',
   'rate_fees',
   'postage',
-  'interest_rates',
   'penalties',
 ];
 
@@ -131,17 +129,6 @@ export class TariffService implements ITariffRepository {
           label: v.label,
           description: v.description,
         }])
-      ),
-      interestRates: Object.fromEntries(
-        Object.entries(data.interest_rates).map(([currency, types]) => [
-          currency,
-          Object.fromEntries(
-            Object.entries(types).map(([type, rates]) => [
-              type,
-              rates.map(r => ({ startDate: r.start_date, rate: r.rate }))
-            ])
-          )
-        ])
       ),
       penalties: Object.fromEntries(
         Object.entries(data.penalties).map(([k, v]) => [k, {
@@ -433,12 +420,6 @@ export class TariffService implements ITariffRepository {
         NORMAL: { amount: 0, label: 'Normal Tebligat', description: 'PTT normal tebligat' },
         FAST: { amount: 0, label: 'Hizli Tebligat', description: 'PTT hizli tebligat' },
       },
-      interest_rates: {
-        TRY: {
-          YASAL: [{ start_date: `${year}-01-01`, rate: 24 }],
-          TICARI: [{ start_date: `${year}-01-01`, rate: 48 }],
-        },
-      },
       penalties: {
         bad_check_compensation: { default_rate: 0.10, max_rate: 0.20, label: 'Karsiliksiz Cek Tazminati' },
       },
@@ -454,6 +435,10 @@ export class TariffService implements ITariffRepository {
     if (!fixed.length || !postage.length) return false;
     if (!fixed.every((fee) => isAmount(fee?.amount)) || !rates.every((fee) => isAmount(fee?.rate))) return false;
     if (!postage.every((fee) => isObject(fee) && (fee.amount === null || isAmount(fee.amount)))) return false;
+    // Tarifedeki eski faiz bölümü hesaba girmez (oran kaynağı `rate_schedule`); gelirse yine okunabilir olmalıdır, bozuk metin yazılmaz.
+    const interest = (data as TariffData & { interest_rates?: unknown }).interest_rates;
+    const isRateList = (rows: unknown) => Array.isArray(rows) && rows.every((row) => isObject(row) && isAmount(row.rate));
+    if (interest !== undefined && !(isObject(interest) && Object.values(interest as object).every((types) => isObject(types) && Object.values(types).every(isRateList)))) return false;
     try {
       this.toSharedFormat({ ...data, year });
       return true;
@@ -471,7 +456,7 @@ export class TariffService implements ITariffRepository {
       fixed_fees: jsonData.fixed_fees,
       rate_fees: jsonData.rate_fees,
       postage: jsonData.postage,
-      interest_rates: jsonData.interest_rates,
+      ...(jsonData.interest_rates === undefined ? {} : { interest_rates: jsonData.interest_rates }), // hesaba girmez; isComplete denetler
       penalties: jsonData.penalties,
     };
   }

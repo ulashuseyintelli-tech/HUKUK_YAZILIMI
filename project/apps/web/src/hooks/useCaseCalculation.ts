@@ -15,6 +15,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { apiClient } from '@/lib/api/client';
 import { turkeyToday } from "@/lib/turkey-calendar";
+import type { MotorHesabi } from "@/components/finance/MotorHesabiPanel";
 
 // ============================================
 // TYPES
@@ -57,6 +58,8 @@ export interface CheckPenaltySummary {
 }
 
 export interface CaseCalculationResult {
+  /** Faiz motorunun hesabı; faiz ve borç toplamı buradan gösterilir. Eski sunucu yanıtında bulunmaz. */
+  motorHesabi?: MotorHesabi;
   // Temel bilgiler
   caseId: string;
   hesapTarihi: string;

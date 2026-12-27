@@ -36,6 +36,20 @@ const intent = (proposedPatch: Record<string, unknown>, extra: Record<string, un
 const values = (result: ReturnType<typeof projectClaimItemUpdate>) => Object.fromEntries(result.fields.map((f) => [f.label, f.value]));
 
 describe("kalem alanı değişikliği özeti", () => {
+  it("oran çizelgesi ve ödeme kuru: her satır dönemi, oranı ve kaynağıyla; kaynaksız satır okunur özet üretmez", () => {
+    const schedule = [
+      { kind: "AKDI", currency: "USD", validFrom: "2025-01-01", validTo: null, annualRatePercent: 4.5, sourceReference: "Sentetik sözleşme m.4" },
+      { kind: "DOVIZ_BANKA", currency: "USD", validFrom: "2025-01-01", validTo: "2025-12-31", annualRatePercent: 3, sourceReference: "Sentetik banka yazısı" },
+    ];
+    const conversion = { paymentId: "o1", paymentCurrency: "TRY", paymentDate: "2025-01-11", paymentAmount: 10000, rateDate: "2025-01-11", rate: 40.5, sourceReference: "Sentetik bülten" };
+    expect(values(projectClaimItemUpdate(intent({ interestRateSchedule: schedule, paymentConversions: [conversion] }), {}))).toMatchObject({
+      "Oran çizelgesi":
+        "Boş → Akdi faiz 01.01.2025 – bitiş yok: %4,5 (Sentetik sözleşme m.4); Banka yazısı 01.01.2025 – 31.12.2025: %3 (Sentetik banka yazısı)",
+      "Ödeme kuru": "Boş → 11.01.2025 günlü 10000 TRY ödeme: 11.01.2025 kuru 40,5 (Sentetik bülten)",
+    });
+    expect(projectClaimItemUpdate(intent({ interestRateSchedule: [{ ...schedule[0], sourceReference: "" }] }), {}).kind).toBe("unsafe");
+  });
+
   it("faiz işler + kesinleşme: yalnız değişen alanlar; sunucunun aynen yazdığı faiz türü listelenmez", () => {
     const result = projectClaimItemUpdate(
       intent({
