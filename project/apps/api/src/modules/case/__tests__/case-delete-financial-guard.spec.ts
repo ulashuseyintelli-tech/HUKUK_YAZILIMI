@@ -123,23 +123,23 @@ describe('CBND-4 (H7) + CS2 CaseService.delete() — footprint guard', () => {
 
   // CS2 footprint matrisi — her yeni sayaç tek başına silmeyi bloklar.
   it.each([
-    ['LedgerEntry', { ledgerEntry: 1 }],
-    ['ClaimItem', { claimItem: 2 }],
-    ['Due', { due: 1 }],
-    ['Tebligat', { tebligat: 1 }],
-    ['ExpenseRequest', { expenseRequest: 1 }],
-    ['Task', { task: 4 }],
-    ['DecisionLog', { decisionLog: 1 }],
-    ['IcrabotTimelineEntry', { timelineEntry: 7 }],
-    ['CaseDocument', { caseDocument: 1 }],
-    ['UnownedExpense', { unownedExpense: 1 }], // soru 14 (A)
+    ['1 defter kaydı', { ledgerEntry: 1 }],
+    ['2 alacak kalemi', { claimItem: 2 }],
+    ['1 vade kaydı', { due: 1 }],
+    ['1 tebligat', { tebligat: 1 }],
+    ['1 masraf talebi', { expenseRequest: 1 }],
+    ['4 görev', { task: 4 }],
+    ['1 karar kaydı', { decisionLog: 1 }],
+    ['7 olay kaydı', { timelineEntry: 7 }],
+    ['1 belge', { caseDocument: 1 }],
+    ['1 sahibi bekleyen gider', { unownedExpense: 1 }], // soru 14 (A)
   ] as [string, Counts][])('CS2: %s var → ConflictException CASE_DELETE_FINANCIAL_ACTIVITY, transaction açılmaz', async (label, counts) => {
     const { service, transaction } = setup(counts);
 
     await expect(service.delete('tenant-1', 'case-1', 'user-1')).rejects.toMatchObject({
       response: expect.objectContaining({
         code: 'CASE_DELETE_FINANCIAL_ACTIVITY',
-        message: expect.stringContaining(label),
+        message: expect.stringMatching(new RegExp(`geçmişi var \\(${label}[,)]`)),
       }),
     });
     expect(transaction).not.toHaveBeenCalled();

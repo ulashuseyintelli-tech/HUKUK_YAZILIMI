@@ -187,6 +187,46 @@ describeAdvanceDb('Soru 15 (A) — ortak dosyada mali iletinin tek tek gönderil
     expect(await status(id)).toBe('QUEUED');
   });
 
+  it('Ü-5: görevli olmayan yönetici doğru nedeni okur; yanıt iletisi olan, olmayan, var olmayan ve başka büronun dosyasında aynıdır', async () => {
+    const id = await prepare(t.a, 777.43);
+    const { contentHash } = await preview(id);
+    // Bütün mali izinleri olan yönetici dosyada görevli değildir: kapı yine kapalıdır.
+    const outsider = await t.secondPartner();
+    await t.db.user.update({ where: { id: outsider }, data: { role: 'ADMIN' } });
+    await grant(outsider, t.a, t.b);
+    const { type } = await t.db.case.findUniqueOrThrow({ where: { id: t.w.caseId } });
+    const empty = await t.db.case.create({ data: { tenantId: t.w.tenantId, fileNumber: `BOS-${outsider.slice(-8)}`, type } });
+    const read = async (actor: string, caseId: string) => {
+      const res = await t.http.get(actor, `/cases/${caseId}/held-client-messages`);
+      return { status: res.status, body: res.body };
+    };
+    const refused = await read(outsider, t.w.caseId);
+    expect(refused).toEqual({
+      status: 404,
+      body: {
+        code: 'HELD_MESSAGE_CASE_NOT_ASSIGNED',
+        message:
+          'Bekleyen müvekkil iletilerini yalnız dosyanın avukatı ve dosyayı görme izni olan dosya personeli görebilir. Sizde bu koşul sağlanmıyor ya da dosya kayıtlı değil. ' +
+          'Bu uyarı, dosyada bekleyen ileti bulunduğu anlamına gelmez.',
+      },
+    });
+    expect(await read(outsider, empty.id)).toEqual(refused);
+    expect(await read(outsider, 'yok')).toEqual(refused);
+    expect(await read(t.w.foreignAdminId, t.w.caseId)).toEqual(refused);
+    // Dosyada görevli ama görünümü kapatılmış personel de aynı yanıtı alır; "görevli değilsiniz" onun için yanlış olurdu.
+    const clerk = await t.db.user.create({ data: { tenantId: t.w.tenantId, email: `kapali-${outsider}@local.test`, name: 'Sentetik', surname: 'Personel', role: 'USER', passwordHash: 'x' } });
+    const { id: officeId } = await t.db.office.findFirstOrThrow({ where: { tenantId: t.w.tenantId } });
+    const { id: staffMemberId } = await t.db.staffMember.create({ data: { tenantId: t.w.tenantId, officeId, userId: clerk.id, firstName: 'Sentetik', lastName: 'Personel', staffType: 'OFIS_KATIBI' } });
+    const link = await t.db.caseStaff.create({ data: { caseId: t.w.caseId, staffMemberId, roleOnCase: 'YAZI_ISLERI', canView: true } });
+    expect((await read(clerk.id, t.w.caseId)).status).toBe(200);
+    await t.db.caseStaff.update({ where: { id: link.id }, data: { canView: false } });
+    expect(await read(clerk.id, t.w.caseId)).toEqual(refused);
+    expect(refused.body.message).not.toMatch(/görevli değilsiniz/);
+    const sent = await send(id, { confirmed: true, contentHash }, outsider);
+    expect([sent.status, sent.body]).toEqual([404, refused.body]);
+    expect([await status(id), sendMail.mock.calls.length]).toEqual(['QUEUED', 0]);
+  });
+
   it('gönderimi kapalı kurulum: 503, ileti beklemede kalır; açılınca aynı ileti gönderilir', async () => {
     const id = await prepare(t.a, 777.43);
     process.env.OUTBOUND_MESSAGING_DISABLED = 'true';

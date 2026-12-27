@@ -31,7 +31,7 @@ export const PERMANENT_DELETE_SCOPE_DENIED = {
 export const CASE_DELETE_RESTRICTED_RELATION = {
   code: 'CASE_DELETE_RESTRICTED_RELATION',
   message:
-    'Dosya silinemez: dosyaya bağlı korumalı kayıtlar var (ör. müvekkil ekstresi/onay talebi/intake kaydı). İz taşıyan dosyalar kalıcı silinemez; kapatma veya arşivleme kullanın.',
+    'Dosya silinemez: dosyaya bağlı korumalı kayıtlar var (ör. müvekkil ekstresi, onay talebi ya da bilgi formu). İz taşıyan dosyalar kalıcı silinemez; kapatma veya arşivleme kullanın.',
 } as const;
 
 /**

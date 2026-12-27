@@ -360,7 +360,7 @@ export default function ClientsSettingsPage() {
   if (loading) return <div className="p-4 text-center">Yükleniyor...</div>;
 
   return (
-    <div className="h-full flex flex-col overflow-hidden p-4">
+    <div className="flex flex-col p-4 lg:h-full lg:overflow-x-clip">
       {/* WSMR-A4h: detay okunamadi -> modal ACILMAZ, gorunur hata basilir. */}
       {deepLinkError && (
         <div role="alert" className="mb-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
@@ -461,7 +461,7 @@ export default function ClientsSettingsPage() {
           </button>
         </div>
       )}
-      <div className="flex-1 overflow-auto border rounded-lg">
+      <div className="overflow-auto border rounded-lg pb-24 scroll-pb-24 lg:flex-1 lg:min-h-80">
         {clientsLoadError && clients.length === 0 ? (
           // WSMR-A4p: okuma HATASI "Henüz müvekkil eklenmedi" ile AYNI UI DEGILDIR.
           <div className="text-center py-12" role="alert">
@@ -663,7 +663,7 @@ export default function ClientsSettingsPage() {
       </div>
       
       {/* Toplam Sayı */}
-      <div className="mt-2 text-xs text-muted-foreground text-right">
+      <div className="mt-2 pr-20 text-xs text-muted-foreground text-right">
         Toplam {filtered.length} müvekkil {filtered.length !== clients.length && `(${clients.length} kayıttan)`}
       </div>
 

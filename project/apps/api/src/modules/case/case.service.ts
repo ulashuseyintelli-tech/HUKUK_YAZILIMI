@@ -3907,20 +3907,20 @@ export class CaseService {
     const blockers: string[] = [];
     const add = (visible: boolean, count: number, label: string) => { if (visible && count > 0) blockers.push(`${count} ${label}`); };
     const financeSeen = view !== 'NONE';
-    add(financeSeen, collectionCount, 'tahsilat (Collection)');
-    add(financeSeen, offsetCount, 'mahsup (ClientOffset)');
-    add(financeSeen, payoutCount, 'müvekkil ödemesi (ClientPayout)');
-    add(financeSeen, manualReversalCount, 'manuel reversal kaydı (ClientPayoutManualReversal)');
-    add(financeSeen, ledgerEntryCount, 'defter kaydı (LedgerEntry)');
-    add(true, claimItemCount, 'alacak kalemi (ClaimItem)');
-    add(true, dueCount, 'vade kaydı (Due)');
-    add(true, tebligatCount, 'tebligat (Tebligat)');
-    add(financeSeen, expenseRequestCount, 'masraf talebi (ExpenseRequest)');
-    add(view === 'OFFICE', unownedExpenseCount, 'sahibi bekleyen gider (UnownedExpense)'); // soru 14-A
-    add(true, taskCount, 'görev (Task)');
-    add(true, decisionLogCount, 'karar kaydı (DecisionLog)');
-    add(true, timelineEntryCount, 'olay kaydı (IcrabotTimelineEntry)');
-    add(true, documentCount, 'belge (CaseDocument)');
+    add(financeSeen, collectionCount, 'tahsilat');
+    add(financeSeen, offsetCount, 'mahsup');
+    add(financeSeen, payoutCount, 'müvekkile ödeme');
+    add(financeSeen, manualReversalCount, 'elle yapılmış ters kayıt');
+    add(financeSeen, ledgerEntryCount, 'defter kaydı');
+    add(true, claimItemCount, 'alacak kalemi');
+    add(true, dueCount, 'vade kaydı');
+    add(true, tebligatCount, 'tebligat');
+    add(financeSeen, expenseRequestCount, 'masraf talebi');
+    add(view === 'OFFICE', unownedExpenseCount, 'sahibi bekleyen gider'); // soru 14-A
+    add(true, taskCount, 'görev');
+    add(true, decisionLogCount, 'karar kaydı');
+    add(true, timelineEntryCount, 'olay kaydı');
+    add(true, documentCount, 'belge');
     if (financeSeen && hasMovement && !collectionCount && !offsetCount && !payoutCount && !manualReversalCount && !ledgerEntryCount
       && (view === 'OFFICE' ? !unownedExpenseCount : await caseHasFinancialMovement(db, tenantId, caseId, 'UNOWNED'))) {
       blockers.push('mali hareket (avans, ödeme, yevmiye ya da banka eşleşmesi)');
@@ -3929,7 +3929,7 @@ export class CaseService {
     if (blockers.length > 0) {
       throw new ConflictException({
         code: 'CASE_DELETE_FINANCIAL_ACTIVITY',
-        message: `Dosya silinemez: hukuki/finansal geçmişi var (${blockers.join(', ')}). İz taşıyan dosyalar kalıcı silinemez; dosyayı kapatın ya da arşivleyin; hatalı mali kaydı geçersiz işaretleyin ya da ters kayıtla düzeltin.`,
+        message: `Dosya silinemez: hukuki ya da mali geçmişi var (${blockers.join(', ')}). İz taşıyan dosyalar kalıcı silinemez; dosyayı kapatın ya da arşivleyin; hatalı mali kaydı geçersiz işaretleyin ya da ters kayıtla düzeltin.`,
       });
     }
     // Tek engel kişinin göremediği mali kayıtsa ret onu söylemez: mali olmayan korumalı bağın yanıtıyla aynıdır.

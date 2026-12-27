@@ -1412,9 +1412,10 @@ export function ProfessionalClaimItemForm({
   // RENDER
   // ============================================================================
   return (
-    <div className="min-h-[550px] flex gap-2">
+    // Dar ekranda paneller alt alta: sihirbaz adımı yatay kaydırmaz, yan yana kalırlarsa sağ taraf kesilir.
+    <div className="min-h-[550px] flex flex-col lg:flex-row gap-2">
       {/* SOL PANEL - Alacak Kalemi Formu */}
-      <div className="flex-1 space-y-1.5">
+      <div className="min-w-0 lg:flex-1 space-y-1.5">
         {/* Alacak Bilgileri */}
         <div className="border rounded p-2 bg-white">
           <h3 className="font-medium text-xs mb-1.5 flex items-center gap-1">
@@ -1422,7 +1423,7 @@ export function ProfessionalClaimItemForm({
             Alacak Bilgileri
           </h3>
           
-          <div className="grid grid-cols-4 gap-1.5">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-1.5">
             <div>
               <label className="block text-[10px] text-gray-500 mb-0.5">Borcun Sebebi</label>
               <select
@@ -1749,7 +1750,7 @@ export function ProfessionalClaimItemForm({
               <CreditCard className="h-3 w-3 text-green-600" />
               Çek Bilgileri
             </h3>
-            <div className="grid grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-1.5">
               <div>
                 <label className="block text-[10px] text-gray-500 mb-0.5">İbraz Tarihi *</label>
                 <input
@@ -1824,7 +1825,7 @@ export function ProfessionalClaimItemForm({
                   className="w-full border rounded px-1.5 py-0.5 text-xs"
                 />
               </div>
-              <div className="col-span-4">
+              <div className="col-span-2 lg:col-span-4">
                 <label className="block text-[10px] text-gray-500 mb-0.5">Banka ve Şube *</label>
                 <input
                   type="text"
@@ -1869,7 +1870,7 @@ export function ProfessionalClaimItemForm({
                   className="w-full border rounded px-1.5 py-0.5 text-xs disabled:bg-gray-50"
                 />
               </div>
-              <p className="col-span-4 text-[10px] text-gray-500">
+              <p className="col-span-2 lg:col-span-4 text-[10px] text-gray-500">
                 Çek tazminatı yalnız karşılıksız işareti ve tarihi girildiğinde sunucuda taslak olarak hesaplanır; kesin
                 kalem onaydan sonra oluşur.
               </p>
@@ -1971,7 +1972,7 @@ export function ProfessionalClaimItemForm({
               <FileText className="h-3 w-3 text-red-600" />
               İlam Bilgileri
             </h3>
-            <div className="grid grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-1.5">
               <div className="col-span-2">
                 <label className="block text-[10px] text-gray-500 mb-0.5">Mahkeme Adı *</label>
                 <input
@@ -2176,7 +2177,7 @@ export function ProfessionalClaimItemForm({
       </div>
 
       {/* SAĞ PANEL - Hesap Özeti */}
-      <div className="w-72 border-l pl-2 flex flex-col min-h-[520px]">
+      <div className="w-72 max-lg:w-full border-t pt-2 lg:border-t-0 lg:pt-0 lg:border-l lg:pl-2 flex flex-col lg:min-h-[520px]">
         <div className="bg-white pb-1">
           <div className="flex items-center justify-between mb-0.5">
             <h3 className="font-medium text-xs flex items-center gap-1">
