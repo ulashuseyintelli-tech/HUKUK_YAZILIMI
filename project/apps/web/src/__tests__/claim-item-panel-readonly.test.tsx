@@ -66,7 +66,8 @@ describe("ClaimItemPanel — PR-5a readOnly surfacing", () => {
   it("readOnly=false (varsayılan): mutation butonları görünür (regresyon)", async () => {
     render(<ClaimItemPanel caseId="c1" />);
     await waitFor(() => expect(screen.getByText("Ana Para Ekle")).toBeTruthy());
-    expect(screen.getByText("Faizleri Yeniden Hesapla")).toBeTruthy();
+    // K-08: sunucuda kaldırılmış uca giden düğme yazılabilir ekranda da yoktur
+    expect(screen.queryByText("Faizleri Yeniden Hesapla")).toBeNull();
   });
 
   it("PR-A3 rich-only ClaimItem faiz türünü legacy veya YASAL tahmini olmadan gösterir", async () => {

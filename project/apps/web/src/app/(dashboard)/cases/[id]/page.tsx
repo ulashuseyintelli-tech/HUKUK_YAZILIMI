@@ -69,7 +69,6 @@ import { DebtorsSummaryBar, DebtorRow, ServiceStatusBadge, AlertBadge, DebtorDet
 import { UyapExportButton } from "@/components/uyap-export/UyapExportButton";
 import { DueModal, CollectionModal, HesapOzetiPanel, BalanceShadowDiffPanel } from "@/components/finance";
 import { dueApprovalNotice, dueBlockNotice } from "@/components/finance/DueModal";
-import { FaizDokumuPanel } from "@/components/interest";
 import { OperationDeck } from "@/components/case-detail";
 import { IIK78_STATUTORY_INACTIVITY_DAYS } from "@/lib/iik78-inactivity";
 import { CaseTaskCancelModal, CaseTaskCreateModal } from "@/components/case-detail/CaseTaskCreateModal";
