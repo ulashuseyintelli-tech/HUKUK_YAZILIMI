@@ -15,6 +15,10 @@ export interface MotorHesabiParaBirimi {
   masrafVeFeri: number | null;
   toplamBorc: number | null;
   borcaSayilanTahsilat: number | null;
+  borcuAsanTahsilat: number | null;
+  sonrakiTahsilat: number;
+  kayitliFaizDahil: number;
+  kayitliFaizHaric: number;
   kalanAnapara: number | null;
   kalanFaiz: number | null;
   kalanBorc: number | null;
@@ -81,10 +85,13 @@ export function MotorHesabiPanel({ hesap }: { hesap: MotorHesabi }) {
             <Gerekceler baslik={pb.durum === "HESAPLANMADI" ? "Faiz ve borç toplamı hesaplanamadı" : "Dikkat"} satirlar={pb.durum === "HESAPLANMADI" ? pb.gerekceler : pb.uyarilar} />
             {satir("asilAlacak", "Asıl alacak", pb.asilAlacak)}
             {satir("takipOncesiFaiz", "Takip öncesi faiz", pb.takipOncesiFaiz, faizYok)}
+            {pb.kayitliFaizDahil > 0 && satir("kayitliFaizDahil", "Bunun kayıtlı takip öncesi faizi (hesaba dahil)", pb.kayitliFaizDahil, undefined, "pl-3 text-[11px]")}
             {satir("takipSonrasiFaiz", "Takip sonrası faiz", pb.takipSonrasiFaiz, faizYok)}
             {satir("masrafVeFeri", "Kayıtlı masraf ve yan alacaklar", pb.masrafVeFeri)}
             {satir("toplamBorc", "Toplam borç", pb.toplamBorc, undefined, "mt-1 rounded border-t-2 border-blue-400 bg-blue-100 px-2 py-1.5 font-bold text-blue-900")}
             {satir("borcaSayilanTahsilat", "Borca sayılan tahsilat", pb.borcaSayilanTahsilat)}
+            {(pb.borcuAsanTahsilat ?? 0) > 0 && satir("borcuAsanTahsilat", "Borcu aşan tahsilat (borca sayılmadı)", pb.borcuAsanTahsilat)}
+            {pb.sonrakiTahsilat > 0 && satir("sonrakiTahsilat", "Hesap gününden sonraki tahsilat (hesapta yok)", pb.sonrakiTahsilat)}
             {satir("kalanBorc", "Kalan borç", pb.kalanBorc, undefined, "mt-1 rounded border-t-2 border-green-400 bg-green-100 px-2 py-2 text-sm font-bold text-green-900")}
             {pb.kalanBorc != null && (pb.borcaSayilanTahsilat ?? 0) > 0 && pb.kalanAnapara != null && pb.kalanFaiz != null && (
               <p className="py-0.5 text-[11px] text-gray-600">Kalan asıl alacak {yaz(pb.kalanAnapara)}, kalan faiz {yaz(pb.kalanFaiz)}.</p>

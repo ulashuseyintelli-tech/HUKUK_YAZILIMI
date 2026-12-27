@@ -27,7 +27,7 @@ import {
 import { useCaseCalculation, formatTL, formatDate, CaseCalculationResult, CheckPenaltySummary, FaizSegment, MahsupDetay, ParaBirimiAlani, TahsilatGosterimi, TalepEdilenIslemisFaiz, AnaparasizKalemDokumu, AnaparaliKalemDokumu, AnaparasizKalemFaizDurumu } from "@/hooks/useCaseCalculation";
 import { useBalanceShadowDiff } from "@/hooks/useBalanceShadowDiff";
 import { turkeyToday } from "@/lib/turkey-calendar";
-import { MotorHesabiPanel } from "./MotorHesabiPanel";
+import { MotorHesabiPanel, type MotorHesabi } from "./MotorHesabiPanel";
 import { OpeningExpenseNotice } from "@/components/expense/OpeningExpenseNotice";
 import {
   buildGuardedPrimaryCalculationResult,
@@ -334,7 +334,7 @@ export function HesapOzetiPanel({
           <>
             <MotorHesabiPanel hesap={hesap.motorHesabi} />
             <CheckPenaltyInfo summary={hesap.tazminatDurumu} />
-            <ClaimedInterestInfo info={hesap.talepEdilenIslemisFaiz} />
+            <ClaimedInterestInfo info={hesapDisiKayitliFaiz(hesap.talepEdilenIslemisFaiz, hesap.motorHesabi)} />
             {Number(hesap.mahsubuBekleyenTahsilat ?? 0) > 0 && (
               <MahsubuBekleyenSatiri metin={tutar('mahsubuBekleyenTahsilat', Number(hesap.mahsubuBekleyenTahsilat))} />
             )}
@@ -729,6 +729,20 @@ export function CheckPenaltyInfo({ summary }: { summary?: CheckPenaltySummary })
       )}
     </div>
   );
+}
+
+/**
+ * Kayıtlı takip öncesi faizin, motorun hesapladığı para birimleri dışında kalan kısmı. Hesaplanan para biriminde faizin
+ * hesaba girip girmediğini motorun kendi satırı ve uyarısı söyler; kutu onu yinelemez ve onunla çelişmez.
+ */
+function hesapDisiKayitliFaiz(info: TalepEdilenIslemisFaiz | null | undefined, motor: MotorHesabi): TalepEdilenIslemisFaiz | null {
+  if (!info) return null;
+  const hesaplanan = new Set(motor.paraBirimleri.filter((pb) => pb.durum === "HESAPLANDI").map((pb) => pb.paraBirimi));
+  return {
+    ...info,
+    kalemler: info.kalemler.filter((kalem) => !hesaplanan.has(kalem.paraBirimi)),
+    toplamParaBirimiBazinda: Object.fromEntries(Object.entries(info.toplamParaBirimiBazinda).filter(([para]) => !hesaplanan.has(para))),
+  };
 }
 
 /**
