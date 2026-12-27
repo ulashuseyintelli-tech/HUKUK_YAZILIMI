@@ -118,4 +118,68 @@ describeDb("R06d — tebligat sonucu kapıları (gerçek HTTP + tek kullanımlı
       expect(await t.row(id)).toMatchObject({ tk21Type: "TK_21_2", tebligSayilmaDate: new Date("2026-07-20") });
     });
   });
+
+  describe("'gönderildi' yalnız hazırlanmış tebligatta işler", () => {
+    const send = (id: string) => http.post(w.u.link, `/tebligat/${id}/send`, { barcodeNo: "SENTETIK-1" });
+
+    it("hazırlanmış tebligat gönderildi olur; ikinci istek barkodu ve gönderim zamanını ezmez", async () => {
+      const t = await world({ status: "HAZIRLANDI" });
+      expect((await send(t.id)).status).toBe(201);
+      const sent = await t.row();
+      expect(sent).toMatchObject({ status: "GONDERILDI", barcodeNo: "SENTETIK-1", sentAt: expect.any(Date) });
+      expect((await http.post(w.u.link, `/tebligat/${t.id}/send`, {})).status).toBe(409);
+      expect(await t.row()).toEqual(sent);
+    });
+
+    it("aynı anda gelen iki istekten yalnız biri yazar", async () => {
+      const t = await world({ status: "HAZIRLANDI" });
+      expect((await Promise.all([send(t.id), send(t.id)])).map((res) => res.status).sort()).toEqual([201, 409]);
+    });
+
+    it("inceleme bekleyen sonuç eski sayfadan gelen istekle listeden silinmez", async () => {
+      const t = await world({ addressType: "MERNIS" });
+      await t.result({ ...MUHTAR, pttResultDate: "2026-07-20" });
+      const before = await t.row();
+      expect((await send(t.id)).status).toBe(409);
+      expect(await t.row()).toEqual(before);
+      expect((await t.listed()).tk21_2ReviewRequired).toBe(true);
+    });
+
+    it.each(["TESLIM_EDILDI", "IADE_GELDI", "TEBLIG_EDILMIS_SAYILDI", "IPTAL"])("%s durumundaki tebligat gönderilmiş sayılmaz", async (status) => {
+      const t = await world({ status });
+      expect((await send(t.id)).status).toBe(409);
+      expect((await t.row()).status).toBe(status);
+    });
+  });
+
+  describe("genel güncelleme girilmiş posta sonucunu değiştirmez", () => {
+    it("durum ve teslim tarihi reddedilir, hiçbir alan yazılmaz; not ve barkod düzenlenebilir", async () => {
+      const t = await world({ addressType: "MERNIS" });
+      await t.result({ ...MUHTAR, pttResultDate: "2026-07-20" });
+      const before = await t.row();
+      for (const body of [{ status: "TESLIM_EDILDI" }, { deliveredAt: "2026-07-20" }, { status: "GONDERILDI", notes: "yazılmaz" }]) {
+        const res = await put(`/tebligat/${t.id}`, body);
+        expect([res.status, res.body.message]).toEqual([409, expect.stringContaining("Posta sonucu girilmiş")]);
+      }
+      expect(await t.row()).toEqual(before);
+      expect((await put(`/tebligat/${t.id}`, { status: "MUHTARLIGA_BIRAKILDI", notes: "Sentetik not", barcodeNo: "SENTETIK-2" })).status).toBe(200);
+      expect(await t.row()).toMatchObject({ status: "MUHTARLIGA_BIRAKILDI", notes: "Sentetik not", barcodeNo: "SENTETIK-2" });
+      expect((await t.listed()).tk21_2ReviewRequired).toBe(true);
+    });
+
+    it("sonuç girilmemiş tebligatta durum eskisi gibi düzenlenir", async () => {
+      const t = await world();
+      expect((await put(`/tebligat/${t.id}`, { status: "IPTAL" })).status).toBe(200);
+      expect((await t.row()).status).toBe("IPTAL");
+    });
+
+    it("güncelleme sürerken girilen posta sonucu ezilmez", async () => {
+      for (let round = 0; round < 10; round++) {
+        const t = await world();
+        const [update] = await Promise.all([put(`/tebligat/${t.id}`, { status: "IPTAL" }), t.result({ pttResult: "TASINMIS", pttResultDate: "2026-07-20" })]);
+        expect([200, 409]).toContain(update.status);
+        expect(await t.row()).toMatchObject({ status: "IADE_GELDI", pttResult: "TASINMIS" });
+      }
+    });
+  });
 });

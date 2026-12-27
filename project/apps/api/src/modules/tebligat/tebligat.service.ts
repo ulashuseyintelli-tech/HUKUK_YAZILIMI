@@ -78,6 +78,8 @@ export const ELECTRONIC_DELIVERY_TO_TEBLIGAT_STATUS: Record<string, TebligatStat
   HATA: TebligatStatus.IPTAL,
 };
 
+const RESULT_ENTERED = "Posta sonucu girilmiş tebligatın durumu ve teslim tarihi buradan değiştirilemez. Düzeltmek için posta sonucunu yeniden girin.";
+
 @Injectable()
 export class TebligatService {
   private readonly logger = new Logger(TebligatService.name);
@@ -439,6 +441,9 @@ export class TebligatService {
    * bir tebligatı bu genel yüzeyden değiştirmek reddedilir; geç gelen dış
    * sonuçlar zaten markAsSent/recordPttResult/recordElectronicResult üzerinden
    * (guard'sız, ratified late-result kanalları) kaydedilebilir.
+   *
+   * R06d: sonucu girilmiş tebligatın durumu ve teslim tarihi buradan değişmez; değişirse sonuç inceleme listesinden düşer ya da borçluya
+   * yazılan tebliğle çelişir. Düzeltme posta sonucu yeniden girilerek yapılır. Not, barkod ve gönderim tarihi düzenlenebilir.
    */
   async update(tenantId: string, id: string, dto: UpdateTebligatDto) {
     const tebligat = await this.findById(tenantId, id);
@@ -451,16 +456,32 @@ export class TebligatService {
       );
     }
 
-    return (this.prisma as any).tebligat.update({
-      where: { id },
-      data: {
-        status: dto.status,
+    const deliveredAt = dto.deliveredAt ? new Date(dto.deliveredAt) : undefined;
+    const hasResult = !!(tebligat.pttResult || tebligat.deliveredAt || tebligat.tk21Type);
+    const changesResult = (!!dto.status && dto.status !== tebligat.status) || (!!deliveredAt && deliveredAt.getTime() !== tebligat.deliveredAt?.getTime());
+    if (hasResult && changesResult) throw new ConflictException(RESULT_ENTERED);
+
+    return this.updateIfStill(
+      { id, ...(changesResult && { pttResult: null, deliveredAt: null, tk21Type: null }) },
+      {
+        status: changesResult ? dto.status : undefined,
         sentAt: dto.sentAt ? new Date(dto.sentAt) : undefined,
-        deliveredAt: dto.deliveredAt ? new Date(dto.deliveredAt) : undefined,
+        deliveredAt: changesResult ? deliveredAt : undefined,
         notes: dto.notes,
         barcodeNo: dto.barcodeNo,
       },
-    });
+      RESULT_ENTERED,
+    );
+  }
+
+  /** Koşulu yazma anında arar: okumayla yazma arasında başka istek satırı değiştirdiyse hiçbir şey yazılmaz. */
+  private async updateIfStill(where: Prisma.TebligatWhereUniqueInput, data: Prisma.TebligatUncheckedUpdateInput, refusal: string): Promise<Tebligat> {
+    try {
+      return await this.prisma.tebligat.update({ where, data });
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === "P2025") throw new ConflictException(refusal);
+      throw error;
+    }
   }
 
   /**
@@ -471,18 +492,17 @@ export class TebligatService {
    * bu metod her zaman yalnız status=GONDERILDI (hardcoded) + sentAt + barcodeNo
    * yazar. Yapısal olarak dar/tek yönlü bir "gönderildi bilgisini kaydet"
    * işlemidir — recordPttResult/recordElectronicResult ile aynı sınıfta.
+   *
+   * R06d: yalnız HAZIRLANDI durumunda işler; gönderilmiş, sonucu girilmiş ya da iptal edilmiş tebligatı "gönderildi"ye döndürmez.
    */
   async markAsSent(tenantId: string, id: string, barcodeNo?: string) {
     await this.findById(tenantId, id);
 
-    return (this.prisma as any).tebligat.update({
-      where: { id },
-      data: {
-        status: TebligatStatus.GONDERILDI,
-        sentAt: new Date(),
-        barcodeNo,
-      },
-    });
+    return this.updateIfStill(
+      { id, status: TebligatStatus.HAZIRLANDI },
+      { status: TebligatStatus.GONDERILDI, sentAt: new Date(), barcodeNo },
+      "Yalnız hazırlanmış tebligat gönderildi olarak işaretlenir. Listeyi yenileyip güncel duruma bakın.",
+    );
   }
 
   // ==================== PTT SONUCU İŞLEME ====================
