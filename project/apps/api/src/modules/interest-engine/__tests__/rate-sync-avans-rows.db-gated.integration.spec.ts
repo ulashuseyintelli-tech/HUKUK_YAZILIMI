@@ -6,6 +6,7 @@ import { fetchWithTimeout } from '../../../common/fetch-with-timeout.util';
 import { RateScheduleService } from '../rate-schedule.service';
 import { RateSyncService } from '../rate-sync.service';
 import { RateProviderService } from '../rates/rate-provider.service';
+import { TCMB_REESKONT_AVANS_HISTORY } from '../rates/tcmb-reeskont-avans';
 import { InterestTypeCode } from '../types/domain.types';
 
 jest.mock('../../../common/fetch-with-timeout.util', () => ({ fetchWithTimeout: jest.fn() }));
@@ -40,7 +41,13 @@ describeDb('RateSyncService — avans satırları dönem sonunda kapalı yazıl�
       data: { ...(validTo ? SENTETIK_DOGRULAMA : {}), tenantId: officeId, interestType, validFrom: day(validFrom), validTo: validTo ? day(validTo) : null, annualRate, source: 'TCMB', versionHash: randomUUID() },
     });
 
-  async function sync(today: string, ...items: Array<[string, string]>): Promise<number> {
+  const iso = (tarih: string) => tarih.split('-').reverse().join('-');
+  async function sync(today: string, ...given: Array<[string, string]>): Promise<number> {
+    // İstek 01.01.2020'den başlar: tam yanıt, verilen ilk günden önceki bilinen değişiklikleri de içerir
+    const items = given.length === 0 ? [] : [
+      ...TCMB_REESKONT_AVANS_HISTORY.changes.filter((c) => c.from >= '2020-01-01' && c.from < iso(given[0][0])).map((c): [string, string] => [iso(c.from), String(c.avans)]),
+      ...given,
+    ];
     jest.useFakeTimers({ now: new Date(`${today}T09:00:00Z`), doNotFake: [...REAL_TIMERS] });
     (fetchWithTimeout as jest.Mock).mockImplementation(async (url: string) => ({
       ok: true,
@@ -95,7 +102,7 @@ describeDb('RateSyncService — avans satırları dönem sonunda kapalı yazıl�
     expect(await db.rateScheduleHistory.count({ where: { tenantId: officeId, action: 'EKLENDI', actor: 'RateSyncService' } })).toBe(3);
   });
 
-  it('31 Aralık görülmeden 2027 durur ve hata kaydına yazılır; sonraki TCMB değişikliğiyle eksik dönem tamamlanır', async () => {
+  it('31 Aralık görülmeden 2027 durur ve hata kaydına yazılır; o günün oranı görülünce eksik dönem tamamlanır', async () => {
     await store('2026-01-01', '2026-12-31', 0.3975);
     await store('2026-07-31', '2026-12-31', 0.31, LEGAL);
 
@@ -106,15 +113,19 @@ describeDb('RateSyncService — avans satırları dönem sonunda kapalı yazıl�
     expect(report.mock.calls[0][0]).toMatchObject({ source: 'CRON', level: 'WARN', tenantId, metadata: { reasonCode: 'RATE_NOT_FOUND' } });
     expect(report.mock.calls[0][0].error.message).toContain('31.12.2026');
 
-    // 05.03.2027'deki değişiklik 31.12.2026 gününün %37,75 olduğunu kesinleştirir; 2027'nin oranı yeni oran DEĞİLDİR
-    expect(await sync('2027-03-06', ['20-12-2025', '39.75'], ['17-12-2026', '37.75'], ['05-03-2027', '36.00'])).toBe(2);
+    // Yalnız sonraki değişikliğin görülmesi 31.12.2026 gününü görülmüş yapmaz (arada kaçan değişiklik olabilir)
+    expect(await sync('2027-03-06', ['20-12-2025', '39.75'], ['17-12-2026', '37.75'], ['05-03-2027', '36.00'])).toBe(0);
+    expect(await rateOn('2027-02-10')).toBe('RATE_NOT_FOUND');
+
+    // 31.12.2026 görülünce 2027'nin oranı o günün oranıdır; 05.03.2027'deki yeni oran DEĞİLDİR
+    expect(await sync('2027-03-06', ['20-12-2025', '39.75'], ['17-12-2026', '37.75'], ['31-12-2026', '37.75'], ['05-03-2027', '36.00'])).toBe(2);
     expect(await rateOn('2027-02-10')).toBe(0.3775);
     expect(await rateOn('2027-02-10', LEGAL)).toBe(0.294);
     expect(await rateOn('2026-12-31')).toBe(0.3975);
     expect(await rateOn('2027-07-01')).toBe('RATE_NOT_FOUND');
 
     // 30 Haziran görülünce (fark beş puanın altında) aynı oran ikinci yarıya sürer; yazılı satıra dokunulmaz
-    expect(await sync('2027-07-05', ['20-12-2025', '39.75'], ['17-12-2026', '37.75'], ['05-03-2027', '36.00'], ['02-07-2027', '35.00'])).toBe(2);
+    expect(await sync('2027-07-05', ['20-12-2025', '39.75'], ['17-12-2026', '37.75'], ['31-12-2026', '37.75'], ['05-03-2027', '36.00'], ['30-06-2027', '36.00'], ['02-07-2027', '35.00'])).toBe(2);
     expect(await rows()).toEqual([
       ['2026-01-01', '2026-12-31', 0.3975],
       ['2027-01-01', '2027-06-30', 0.3775],
@@ -126,7 +137,7 @@ describeDb('RateSyncService — avans satırları dönem sonunda kapalı yazıl�
   it('30 Haziran farkı beş puansa ikinci yarı yeni oranla kapalı yazılır; yinelenen koşu satır eklemez', async () => {
     await store('2027-01-01', '2027-06-30', 0.3775);
     await store('2027-01-01', '2027-06-30', 0.294, LEGAL);
-    const items: Array<[string, string]> = [['17-12-2026', '37.75'], ['20-05-2027', '32.75'], ['02-07-2027', '32.00']];
+    const items: Array<[string, string]> = [['17-12-2026', '37.75'], ['31-12-2026', '37.75'], ['20-05-2027', '32.75'], ['30-06-2027', '32.75'], ['02-07-2027', '32.00']];
     expect(await sync('2027-07-05', ...items)).toBe(2);
     expect(await sync('2027-07-06', ...items)).toBe(0);
     expect(await rows()).toEqual([

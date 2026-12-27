@@ -3,12 +3,12 @@ import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RateScheduleService, RateWriteRefusedError } from './rate-schedule.service';
 import { InterestTypeCode } from './types';
-import { derive3095RateRows, type DerivedRateRow, type TcmbRateChange, type TcmbRateHistory } from './rates/derive-3095-rates';
+import { derive3095RateRows, newYearRateNote, type DerivedRateRow, type TcmbRateChange, type TcmbRateHistory } from './rates/derive-3095-rates';
 import { derivedVerifiedRate, RATE_VERIFICATION_METHOD, trDay, type Derived3095Type } from './rates/verified-rate-catalog';
 import { TCMB_REESKONT_AVANS_HISTORY } from './rates/tcmb-reeskont-avans';
 import { diffRateTable } from './rates/rate-table-diff';
 import { RATE_ROW_SELECT, toStoredRateRow, type StoredRateRow } from './rates/rate-schedule-reader';
-import { isUsableRateRow, RATE_STATUS, rateRowOn } from './rates/rate-selection';
+import { addIsoDays, isUsableRateRow, RATE_STATUS, rateRowOn } from './rates/rate-selection';
 import { fetchWithTimeout } from '../../common/fetch-with-timeout.util';
 import { SCHEDULER_TIMEZONE } from '../../common/scheduler-timezone';
 import { turkeyToday } from '../../common/turkey-calendar';
@@ -31,6 +31,9 @@ const RATE_NAMES: Record<Derived3095Type, string> = {
   [InterestTypeCode.COMMERCIAL_AVANS_3095_2_2]: 'avans faizi',
   [InterestTypeCode.LEGAL_3095]: 'kanuni faiz',
 };
+
+/** Servisten istenen ilk gün. */
+const SERIES_START = '2020-01-01';
 
 /** Otomatik okuma başarısız: ileti yöneticinin hata kaydında aynen görünür (adres, anahtar ve ham yanıt içermez). */
 class TcmbSourceError extends Error {}
@@ -187,10 +190,13 @@ export class RateSyncService {
     if (rateRowOn(today, usable)) return null;
     const last = usable.filter((row) => row.validFrom <= today).pop();
     const old = stored.filter((row) => row.status !== RATE_STATUS.SUPERSEDED && !isUsableRateRow(row) && row.validFrom <= today && (row.validTo == null || row.validTo >= today)).pop();
-    const basis = today.slice(5) >= '07-01' ? `30.06.${today.slice(0, 4)} ya da 31.12.${Number(today.slice(0, 4)) - 1}` : `31.12.${Number(today.slice(0, 4)) - 1}`;
+    const year = Number(today.slice(0, 4));
+    const basis = today.slice(5) >= '07-01' ? `30.06.${year} ya da 31.12.${year - 1}` : `31.12.${year - 1}`;
     return `Bugün geçerli, doğrulanmış ${name} oranı yok${last?.validTo ? `; son satır ${trDay(last.validTo)} gününde bitti` : ''}. `
       + (old ? `${trDay(old.validFrom)} gününden beri kayıtlı eski satırın (${trPercent(old.annualRate)}) bitiş tarihi ya da resmî kaynak doğrulaması olmadığından kullanılmıyor. ` : '')
-      + `Yeni satır için ${basis} günkü TCMB oranı görülmelidir. Bu dönemde ${name} hesabı ve bu faize dayanan belge üretilmez.`;
+      + `Yeni satır için ${basis} günkü TCMB oranı görülmelidir. `
+      + (today.slice(5) < '07-01' ? `${newYearRateNote(year)} ` : '')
+      + `Bu dönemde ${name} hesabı ve bu faize dayanan belge üretilmez.`;
   }
 
   /** Yöneticinin hata kaydı ekranında görünür; aynı ileti yinelenen koşuda tek kayıtta toplanır. */
@@ -207,14 +213,23 @@ export class RateSyncService {
     });
   }
 
-  /** İki serinin ortak tarihçesi ya da neden okunamadığı. Kayıtlı resmî tarihçeyle uyuşmayan yanıt kullanılmaz. */
+  /**
+   * İki serinin ortak tarihçesi ya da neden okunamadığı. Eksik yanıt kullanılmaz: iki seri aynı günleri içermeli ve depodaki
+   * resmî tarihçenin istenen dönemdeki her değişikliğini doğrulamalıdır. Tarihçenin gördüğü günlerde tarihçe esastır; sonrası
+   * yanıttan eklenir. Dayanak günü (31 Aralık / 30 Haziran) yanıtta açıkça yoksa tarihçe ondan önceki günde biter: sonraki bir
+   * günün oranı dayanak gününün oranını kanıtlamaz.
+   */
   private async readTcmbHistory(): Promise<TcmbRateHistory | TcmbSourceError> {
     const apiKey = process.env.TCMB_EVDS_API_KEY;
     if (!apiKey) return new TcmbSourceError(`TCMB veri servisi anahtarı tanımlı değil. ${MANUAL_ENTRY}`);
     try {
       const [avans, reeskont] = [await this.fetchSeries(this.RATE_SERIES.AVANS, apiKey), await this.fetchSeries(this.RATE_SERIES.REESKONT, apiKey)];
-      const days = [...avans.keys()].filter((day) => reeskont.has(day)).sort();
+      const days = [...new Set([...avans.keys(), ...reeskont.keys()])].sort();
       if (days.length === 0) throw new TcmbSourceError(`TCMB veri servisi reeskont ve avans oranı döndürmedi. ${MANUAL_ENTRY}`);
+      const oneSided = days.find((day) => !avans.has(day) || !reeskont.has(day));
+      if (oneSided) {
+        throw new TcmbSourceError(`TCMB veri servisinin yanıtı eksik: ${trDay(oneSided)} günü reeskont ve avans serilerinin yalnız birinde var. ${MANUAL_ENTRY}`);
+      }
       const changes: TcmbRateChange[] = days.map((from) => ({ from, reeskont: reeskont.get(from)!, avans: avans.get(from)! }));
       const known = TCMB_REESKONT_AVANS_HISTORY;
       for (const change of changes) {
@@ -224,7 +239,24 @@ export class RateSyncService {
           throw new TcmbSourceError(`TCMB veri servisinin ${trDay(change.from)} günü için verdiği oran, kayıtlı resmî tarihçeyle uyuşmuyor. ${MANUAL_ENTRY}`);
         }
       }
-      return { changes, observedThrough: days[days.length - 1] };
+      const unconfirmed = known.changes.find((row, i) => {
+        const end = known.changes[i + 1] ? addIsoDays(known.changes[i + 1].from, -1) : known.observedThrough;
+        return row.from >= SERIES_START && !days.some((day) => row.from <= day && day <= end);
+      });
+      if (unconfirmed) {
+        throw new TcmbSourceError(`TCMB veri servisinin yanıtı eksik: ${trDay(unconfirmed.from)} günlü bilinen oran değişikliğini içermiyor. ${MANUAL_ENTRY}`);
+      }
+
+      const lastDay = days[days.length - 1];
+      let observedThrough = lastDay > known.observedThrough ? lastDay : known.observedThrough;
+      for (let year = Number(known.observedThrough.slice(0, 4)); year <= Number(lastDay.slice(0, 4)); year += 1) {
+        const unseen = [`${year}-06-30`, `${year}-12-31`].find((day) => day > known.observedThrough && day <= observedThrough && !avans.has(day));
+        if (unseen) {
+          observedThrough = addIsoDays(unseen, -1);
+          break;
+        }
+      }
+      return { changes: [...known.changes, ...changes.filter((change) => change.from > known.observedThrough)], observedThrough };
     } catch (error) {
       return error instanceof TcmbSourceError ? error : new TcmbSourceError(`TCMB veri servisine ulaşılamadı. ${MANUAL_ENTRY}`);
     }
@@ -233,7 +265,7 @@ export class RateSyncService {
   /** Gün → yüzde. Değeri boş gün "görülmemiş" sayılır. */
   private async fetchSeries(series: string, apiKey: string): Promise<Map<string, number>> {
     const [year, month, day] = turkeyToday().split('-');
-    const url = `${this.EVDS_BASE_URL}?series=${series}&startDate=01-01-2020&endDate=${day}-${month}-${year}&type=json&key=${apiKey}`;
+    const url = `${this.EVDS_BASE_URL}?series=${series}&startDate=${SERIES_START.split('-').reverse().join('-')}&endDate=${day}-${month}-${year}&type=json&key=${apiKey}`;
     const response = await fetchWithTimeout(url, { headers: { Accept: 'application/json' } }, 15_000);
     if (!response.ok) throw new TcmbSourceError(`TCMB veri servisi hata döndürdü (${response.status}). ${MANUAL_ENTRY}`);
     const body = await response.json().catch(() => null);

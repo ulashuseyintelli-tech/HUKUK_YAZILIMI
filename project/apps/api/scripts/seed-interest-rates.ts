@@ -16,8 +16,8 @@
  * Oran değeri bu dosyada YOKTUR; tek kaynak src/modules/interest-engine/rates/verified-rate-catalog.ts.
  *
  * TCMB veri servisi veri vermediğinde (27.12.2026 ölçümü) yeni dönem şöyle girilir: TCMB "Reeskont ve Avans Faiz Oranları"
- * sayfası açılır, 31 Aralık (ya da 30 Haziran) günkü oran ve ocak başındaki Resmî Gazete görülür, sayfanın SHA-256 özetiyle
- * gözlem dosyası hazırlanır; önce seçeneksiz koşuyla fark raporu okunur, sonra --yaz verilir.
+ * sayfası açılır, 31 Aralık (ya da 30 Haziran) günkü oran görülür (yılbaşı satırı için sayfa 10 Ocak'ta ya da sonra
+ * görülmelidir), sayfanın SHA-256 özetiyle gözlem dosyası hazırlanır; önce seçeneksiz koşuyla fark raporu okunur, sonra --yaz verilir.
  */
 import { readFileSync } from 'node:fs';
 import { PrismaClient } from '@prisma/client';
@@ -106,7 +106,7 @@ export async function runRateTool(prisma: PrismaClient, options: RateToolOptions
   });
   if (offices.length === 0) throw new Error(options.tenantSlug ? `Kiracı bulunamadı ya da bürosu yok: ${options.tenantSlug}` : 'Büro kaydı yok');
   log(options.write || options.correct ? 'YAZMA KİPİ' : 'Yalnız fark raporu; hiçbir şey yazılmaz.');
-  log(`TCMB tarihçesi ${trDay(observations.history.observedThrough)} gününe kadar görülmüş; dayanak günü görülmemiş dönem listede yoktur.`);
+  log(`TCMB tarihçesi ${trDay(observations.history.observedThrough)} gününe kadar görülmüş; dayanak günü görülmemiş dönem listede yoktur. Yeni yılın avans ve kanuni faiz satırı, tarihçe 10 Ocak'a kadar görülmeden listeye girmez.`);
 
   const service = new RateScheduleService(prisma as never);
   const total = { added: 0, superseded: 0 };

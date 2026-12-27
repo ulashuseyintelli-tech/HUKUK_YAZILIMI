@@ -64,21 +64,21 @@ describe('doğrulanmış oran kataloğu (27.12.2026 doğrulaması)', () => {
 
 describe('elle doğrulanmış gözlem', () => {
   const file = (extra: object = {}) => ({
-    sayfa: { adres: 'https://www.tcmb.gov.tr/oran', sha256: 'a'.repeat(64), gorulmeTarihi: '2027-01-04' }, gorulenSonGun: '2027-01-04', ...extra,
+    sayfa: { adres: 'https://www.tcmb.gov.tr/oran', sha256: 'a'.repeat(64), gorulmeTarihi: '2027-01-10' }, gorulenSonGun: '2027-01-10', ...extra,
   });
-  const apply = (input: object, today = '2027-01-05') => applyManualObservation(REPOSITORY_OBSERVATIONS, input, today);
+  const apply = (input: object, today = '2027-01-11') => applyManualObservation(REPOSITORY_OBSERVATIONS, input, today);
 
   it('31.12.2026 görülünce 2027\'nin yalnız ilk yarısı oluşur; eski satırlar değişmez', () => {
     const seen = apply(file());
     expect(values(LEGAL, seen).slice(-1)).toEqual([['2027-01-01', '2027-06-30', 0.294]]);
     expect(values(AVANS, seen).slice(-1)).toEqual([['2027-01-01', '2027-06-30', 0.3775]]);
     expect(values(AVANS, seen).slice(0, -1)).toEqual(values(AVANS));
-    expect(verifiedRateCatalog(AVANS, seen).pop()).toMatchObject({ verifiedAt: '2027-01-04', gazetteNumber: '33463' });
+    expect(verifiedRateCatalog(AVANS, seen).pop()).toMatchObject({ verifiedAt: '2027-01-10', gazetteNumber: '33463' });
     expect(values(TTK, seen)).toEqual(values(TTK)); // tebliği verilmeyen TTK yılı eklenmez
   });
 
-  it('görülen gün 31 Aralık\'tan önceyse 2027 satırı oluşmaz', () => {
-    expect(values(LEGAL, apply(file({ gorulenSonGun: '2026-12-30' })))).toEqual(values(LEGAL));
+  it.each(['2026-12-30', '2026-12-31', '2027-01-09'])('görülen son gün %s ise (10 Ocak\'tan önce) 2027 satırı oluşmaz', (gorulenSonGun) => {
+    for (const type of [LEGAL, AVANS] as const) expect(values(type, apply(file({ gorulenSonGun })))).toEqual(values(type));
   });
 
   it('yeni TCMB değişikliği ve TTK yılı kaynağıyla eklenir', () => {

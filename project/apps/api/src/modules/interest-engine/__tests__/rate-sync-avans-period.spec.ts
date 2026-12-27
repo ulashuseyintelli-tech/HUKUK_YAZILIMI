@@ -1,5 +1,6 @@
 import { fetchWithTimeout } from '../../../common/fetch-with-timeout.util';
 import { RateSyncService } from '../rate-sync.service';
+import { TCMB_REESKONT_AVANS_HISTORY } from '../rates/tcmb-reeskont-avans';
 
 jest.mock('../../../common/fetch-with-timeout.util', () => ({ fetchWithTimeout: jest.fn() }));
 
@@ -20,8 +21,15 @@ describe('RateSyncService — oranlar dönem kuralıyla yazılır', () => {
   });
   /** [gün, avans]; reeskont her zaman bir puan altta (TCMB tarihçesindeki son satırlarla aynı). */
   type Item = [string, string | null];
-  const answer = (items: Item[], names = ['TP.PY.AVANS', 'TP.PY.REESKONT']) => async (url: string) => {
+  const iso = (tarih: string) => tarih.split('-').reverse().join('-');
+  /** İstek 01.01.2020'den başlar: tam yanıt, verilen ilk günden önceki bilinen değişiklikleri de içerir. */
+  const withKnown = (items: Item[]): Item[] => items.length === 0 ? [] : [
+    ...TCMB_REESKONT_AVANS_HISTORY.changes.filter((c) => c.from >= '2020-01-01' && c.from < iso(items[0][0])).map((c): Item => [iso(c.from), String(c.avans)]),
+    ...items,
+  ];
+  const answer = (given: Item[], names = ['TP.PY.AVANS', 'TP.PY.REESKONT']) => async (url: string) => {
     const avans = url.includes('AVANS');
+    const items = withKnown(given);
     return { ok: true, redirected: false, json: async () => ({
       items: items.map(([Tarih, value]) => ({ Tarih, [names[avans ? 0 : 1]]: value && !avans ? String(Number(value) - 1) : value })),
     }) };
@@ -60,11 +68,31 @@ describe('RateSyncService — oranlar dönem kuralıyla yazılır', () => {
     expect(await sync('2027-01-02', ['20-12-2025', '39.75'], ['17-12-2026', '37.75'], ['30-12-2026', '37.75'], ['31-12-2026', null])).toEqual([]);
     expect(warning()).toMatch(/avans faizi oranı yok.*31\.12\.2026.*kanuni faiz oranı yok.*31\.12\.2026/s);
     report.mockClear();
-    expect(await sync('2027-01-02', ['20-12-2025', '39.75'], ['17-12-2026', '37.75'], ['31-12-2026', '37.75'])).toEqual([
+    expect(await sync('2027-01-11', ['20-12-2025', '39.75'], ['17-12-2026', '37.75'], ['31-12-2026', '37.75'], ['11-01-2027', '37.75'])).toEqual([
       ['buro-1', AVANS, '2027-01-01', '2027-06-30', 0.3775],
       ['buro-1', LEGAL, '2027-01-01', '2027-06-30', 0.294],
     ]);
     expect(report).not.toHaveBeenCalled();
+  });
+
+  it('31 Aralık oranı ocak başında geriye dönük düzeltilebilir (31.12.2021 örneği): 10 Ocak görülmeden satır yazılmaz, sonra düzeltilmiş oran yazılır', async () => {
+    const known: Item[] = [['20-12-2025', '39.75'], ['17-12-2026', '37.75']];
+    expect(await sync('2027-01-01', ...known, ['31-12-2026', '37.75'])).toEqual([]);
+    expect(warning()).toContain('10.01.2027 gününe kadar görülmeden');
+    expect(await sync('2027-01-09', ...known, ['31-12-2026', '35.75'], ['09-01-2027', '35.75'])).toEqual([]);
+    expect(await sync('2027-01-10', ...known, ['31-12-2026', '35.75'], ['10-01-2027', '35.75'])).toEqual([
+      ['buro-1', AVANS, '2027-01-01', '2027-06-30', 0.3575],
+      ['buro-1', LEGAL, '2027-01-01', '2027-06-30', 0.278],
+    ]);
+  });
+
+  it('dayanak günü iki seride de görülmeden satır yazılmaz: sonraki günün oranı onun yerine geçmez', async () => {
+    expect(await sync('2027-02-10', ['20-12-2025', '39.75'], ['17-12-2026', '37.75'], ['30-12-2026', '37.75'], ['31-12-2026', null], ['04-01-2027', '35.75'], ['10-02-2027', '35.75'])).toEqual([]);
+    expect(warning()).toContain('Yeni satır için 31.12.2026 günkü TCMB oranı görülmelidir');
+    report.mockClear();
+    rows = [row(AVANS, '2027-01-01', '2027-06-30', 0.3775), row(LEGAL, '2027-01-01', '2027-06-30', 0.294)];
+    expect(await sync('2027-07-05', ['31-12-2026', '37.75'], ['02-07-2027', '30.00'])).toEqual([]);
+    expect(warning()).toContain('30.06.2027');
   });
 
   it('30 Haziran farkı beş puanın altındaysa aynı oran sürer, beş puansa yeni oran 1 Temmuz\'da başlar', async () => {
@@ -97,6 +125,11 @@ describe('RateSyncService — oranlar dönem kuralıyla yazılır', () => {
     ['hata kodu', async () => ({ ok: false, status: 403 }), /hata döndürdü \(403\)/],
     ['erişilemiyor', async (url: string) => { throw new Error(`zaman aşımı ${url}`); }, /ulaşılamadı/],
     ['boş yanıt', answer([]), /oranı döndürmedi/],
+    ['bir seride dayanak günü boş', async (url: string) => {
+      const full = await (await answer([['20-12-2025', '39.75'], ['17-12-2026', '37.75'], ['31-12-2026', '35.75'], ['20-01-2027', '35.75']])(url)).json();
+      return { ok: true, redirected: false, json: async () => ({ items: full.items.map((item: any) => (item.Tarih === '31-12-2026' && url.includes('REESKONT') ? { Tarih: item.Tarih, 'TP.PY.REESKONT': null } : item)) }) };
+    }, /31\.12\.2026 günü.*yalnız birinde/],
+    ['bilinen 17.12.2026 değişikliği yanıtta yok', answer([['20-12-2025', '39.75'], ['31-12-2026', '35.75'], ['20-01-2027', '35.75']]), /17\.12\.2026.*içermiyor/],
     ['kayıtlı resmî tarihçeyle çelişen oran', answer([['20-12-2025', '99.75'], ['31-12-2026', '37.75']]), /20\.12\.2025.*uyuşmuyor/],
   ])('TCMB veri servisi — %s: satır yazılmaz, uyarı elle girişi söyler, anahtar ve adres sızmaz', async (_name, fetchImpl, reason) => {
     expect(await run('2027-01-02', fetchImpl)).toEqual([]);

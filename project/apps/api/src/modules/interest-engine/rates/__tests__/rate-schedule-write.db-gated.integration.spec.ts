@@ -171,11 +171,16 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
 
     it('elle doğrulanmış gözlem dosyasıyla yeni dönem eklenir', async () => {
       const dir = mkdtempSync(join(tmpdir(), 'oran-gozlem-'));
-      jest.useFakeTimers({ now: new Date('2027-01-05T09:00:00Z'), doNotFake: ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+      jest.useFakeTimers({ now: new Date('2027-01-11T09:00:00Z'), doNotFake: ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
       try {
         await tool('--yaz', `--tenant-slug=${tenantId}`, '--only=LEGAL_3095');
         const file = join(dir, 'gozlem.json');
-        writeFileSync(file, JSON.stringify({ sayfa: { adres: 'https://www.tcmb.gov.tr/oran', sha256: 'a'.repeat(64), gorulmeTarihi: '2027-01-04' }, gorulenSonGun: '2027-01-04' }));
+        const seen = (day: string) => writeFileSync(file, JSON.stringify({ sayfa: { adres: 'https://www.tcmb.gov.tr/oran', sha256: 'a'.repeat(64), gorulmeTarihi: day }, gorulenSonGun: day }));
+        seen('2026-12-31');
+        const early = await tool('--yaz', `--tenant-slug=${tenantId}`, '--only=LEGAL_3095', `--gozlem-dosyasi=${file}`);
+        expect(early.added).toBe(0);
+        expect(early.text).toContain('10 Ocak');
+        seen('2027-01-10');
         expect((await tool('--yaz', `--tenant-slug=${tenantId}`, '--only=LEGAL_3095', `--gozlem-dosyasi=${file}`)).added).toBe(1);
         expect(await rateOn('2027-01-05')).toBe(0.294);
         expect(await rateOn('2027-07-01')).toBe('RATE_NOT_FOUND');

@@ -9,7 +9,8 @@
  *    kararıyla sabittir (`LEGAL_3095_RATE_TABLE`) ve buradan TÜRETİLMEZ.
  *
  * Kaynağın görüldüğü günden sonrası için satır üretilmez: dayanak günü (31 Aralık / 30 Haziran) görülmemişse o dönem çıktıda
- * yoktur ve motor "oran yok" der. Veritabanı okumaz, yazmaz; yayımlanmış satırı değiştirmez.
+ * yoktur ve motor "oran yok" der. 31 Aralık oranı ocak başında geriye dönük düzeltilebildiği için yeni yılın satırı, kaynak
+ * `newYearRateSettledOn` gününe kadar görülmeden de üretilmez. Veritabanı okumaz, yazmaz; yayımlanmış satırı değiştirmez.
  *
  * Hukuki okuma avukat teyidi yerine geçmez (tam 5,00 puan farkın "beş puan veya daha çok" sayılması dahil).
  *
@@ -48,6 +49,16 @@ export interface DerivedRateRow {
 export const LEGAL_RULE_START = '2026-07-31';
 const HALF_YEAR_THRESHOLD_POINTS = 5;
 
+/**
+ * Kaynağın görülmesi gereken en erken gün; bundan önce o yılın satırı yazılmaz ve hesap durur. 31.12.2021 oranı 03.01.2022
+ * günlü Resmî Gazete (sayı 31708) düzeltmesiyle geriye dönük değişmişti. Kanunda böyle bir süre YOKTUR: 10 Ocak, owner
+ * kararına kadar seçilmiş temkinli sınırdır.
+ */
+export const newYearRateSettledOn = (year: number): string => `${year}-01-10`;
+/** Aynı kuralın kullanıcıya görünen açıklaması. */
+export const newYearRateNote = (year: number): string =>
+  `31 Aralık oranı ocak başında geriye dönük düzeltilebildiğinden, kaynak ${newYearRateSettledOn(year).split('-').reverse().join('.')} gününe kadar görülmeden yeni yılın satırı yazılmaz.`;
+
 export function derive3095RateRows(
   interestType: InterestTypeCode.LEGAL_3095 | InterestTypeCode.COMMERCIAL_AVANS_3095_2_2,
   history: TcmbRateHistory,
@@ -74,7 +85,7 @@ export function derive3095RateRows(
   const lastYear = Number(history.observedThrough.slice(0, 4)) + 1;
   for (let year = firstYear; year <= lastYear; year += 1) {
     const december = `${year - 1}-12-31`;
-    const base = onDay(december);
+    const base = history.observedThrough < newYearRateSettledOn(year) ? null : onDay(december);
     if (base == null) continue;
     const june = `${year}-06-30`;
     const midYear = onDay(june);

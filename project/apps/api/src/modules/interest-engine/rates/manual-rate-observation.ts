@@ -3,13 +3,13 @@
  *
  * Depodaki tarihçe değişmez; dosya yalnız ondan SONRAKİ TCMB değişikliklerini ve yeni TTK m.1530 yıllarını ekler. Dosya örneği:
  * {
- *   "sayfa": { "adres": "https://www.tcmb.gov.tr/...", "sha256": "<sayfanın özeti>", "gorulmeTarihi": "2027-01-04" },
- *   "gorulenSonGun": "2027-01-04",
+ *   "sayfa": { "adres": "https://www.tcmb.gov.tr/...", "sha256": "<sayfanın özeti>", "gorulmeTarihi": "2027-01-11" },
+ *   "gorulenSonGun": "2027-01-11",
  *   "degisiklikler": [{ "yururluk": "2027-01-01", "reeskont": 36.75, "avans": 37.75, "resmiGazete": { "tarih": "2027-01-01", "sayi": "00000" } }],
  *   "ttk1530": [{ "yil": 2027, "oran": 40, "adres": "https://www.resmigazete.gov.tr/...", "resmiGazete": { "tarih": "2027-01-02", "sayi": "00000" } }]
  * }
- * (Örnekteki sayılar yer tutucudur.) Yılbaşı oranını girerken ocak başındaki Resmî Gazete'ye de bakılır: 31.12.2021 oranı
- * 03.01.2022 günlü düzeltmeyle değişmişti.
+ * (Örnekteki sayılar yer tutucudur.) Yılbaşı satırı ancak `gorulenSonGun` 10 Ocak ya da sonrasıysa oluşur: 31 Aralık oranı ocak
+ * başında geriye dönük düzeltilebilir (derive-3095-rates.ts `newYearRateSettledOn`). Sayfa o gün ya da sonrasında görülmelidir.
  *
  * <remarks>Çağrıldığı yer: scripts/seed-interest-rates.ts --gozlem-dosyasi.</remarks>
  */
