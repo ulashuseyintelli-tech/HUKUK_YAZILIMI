@@ -581,7 +581,7 @@ const hesaplaFaizFromBackend = async (
   if (!tutar || !baslangic || !bitis || faizTuru === "YOK" || baslangic.slice(0, 10) >= bitis.slice(0, 10)) {
     return { 
       success: true, 
-      data: { estimatedInterest: 0, currentRate: 0, days: 0, interestType: EngineInterestTypeCode.LEGAL_3095 },
+      data: { estimatedInterest: 0, currentRate: 0, days: 0, segments: [], interestType: EngineInterestTypeCode.LEGAL_3095 },
       cached: false 
     };
   }

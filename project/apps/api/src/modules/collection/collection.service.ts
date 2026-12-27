@@ -2200,7 +2200,7 @@ export class CollectionService {
     const principalCurrency = caseData.currency || "TRY";
 
     // G5: calculatedInterest DB alanı YOK; faiz computeBalance/ledger entegrasyonu bekler (şu an 0).
-    // Güncel faiz için: POST /interest-engine/calculate (veya GET /interest-engine/case/:caseId/balance).
+    // Güncel faiz için: GET /interest-engine/case/:caseId/balance.
     const interestAmount = 0;
 
     // Masraflar (şimdilik sabit değerler - gerçek sistemde expense tablosundan)

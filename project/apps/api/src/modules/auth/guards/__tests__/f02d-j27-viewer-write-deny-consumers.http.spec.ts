@@ -373,8 +373,6 @@ const METHOD_GUARDED: ReadonlyArray<readonly [Type<unknown>, string]> = [
   [ClientNotificationController, 'testSmtpConnection'], [ClientNotificationController, 'testSmsConnection'],
   [ClientNotificationController, 'testSend'], [ClientNotificationController, 'sendBulkEmail'],
   [NotificationDispatchController, 'resend'],
-  // R05: interest-engine sınıf düzeyinde guard taşımaz (`health` açık); yalnız `calculate` denetim kaydı yazar → metot düzeyi.
-  [InterestEngineController, 'calculate'],
   // R07: seed (sınıf guard yok; D03 metot düzeyi JwtAuthGuard korunur) ve validation-gate (metot düzeyi; validateGate ValidationResult yazar)
   ...(['seedAll', 'seedLookups', 'seedLawyers', 'seedClients', 'seedDebtors', 'seedCases', 'seedExecutionOffices', 'seedStaff', 'fixClients', 'fixLawyers',
     'seedOffice', 'seedBankAccounts', 'seedPublicInstitutions', 'seedPublicInstitutionDebtors'] as const).map((h) => [SeedController, h] as const),

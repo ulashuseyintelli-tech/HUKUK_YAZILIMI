@@ -14,6 +14,7 @@ import { SegmentReporterService } from '../reporter/segment-reporter.service';
 import { AuditWriterService } from '../audit/audit-writer.service';
 import { VersionPinningService } from '../version/version-pinning.service';
 import { RateProviderService, RateEntry } from '../rates/rate-provider.service';
+import { InterestEngineMetricsService } from '../metrics/interest-engine-metrics.service';
 import { InterestTypeCode } from '../types/domain.types';
 
 const month = (index: number) => `${2020 + Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, '0')}-01`;
@@ -47,7 +48,7 @@ function setup(rates: RateEntry[]) {
     undefined,
     provider,
   );
-  return new InterestEngineController(engine, audit, {} as never, {} as never, {} as never);
+  return new InterestEngineController(engine, audit, {} as never, new InterestEngineMetricsService(), {} as never);
 }
 
 const body = (over: Partial<PreviewRequestDto> = {}): PreviewRequestDto => ({

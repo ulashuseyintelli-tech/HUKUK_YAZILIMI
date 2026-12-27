@@ -7,7 +7,7 @@
  */
 
 import { InterestEngineMetricsService } from '../metrics/interest-engine-metrics.service';
-import { InterestEngineController, CalculateRequestDto } from '../interest-engine.controller';
+import { InterestEngineController } from '../interest-engine.controller';
 import { InterestEngineService } from '../interest-engine.service';
 import { PolicyGateV2Service } from '../policy-gate/policy-gate-v2.service';
 import { SegmentBuilderService } from '../segments/segment-builder.service';
@@ -144,158 +144,23 @@ describe('Task 17.4-17.5: Controller and API Tests', () => {
     metrics.reset();
   });
 
-  describe('POST /interest-engine/calculate', () => {
-    it('should calculate interest successfully', async () => {
-      const claim: ClaimBucket = { 
-        id: 'c1', 
-        amount: 100000, 
-        currency: 'TRY', 
-        startDate: '2025-01-15', 
-        interestType: InterestTypeCode.LEGAL_3095, 
-        dayCountBasis: 365 
-      };
-      
-      const request: CalculationRequest = {
-        caseId: '2025/TEST/001',
-        claimBuckets: [claim],
-        asOfDate: '2025-03-15',
-        mode: CalculationMode.PREVIEW,
-        options: {
-          dayCountBasis: 365,
-          sameDayPaymentRule: SameDayPaymentRule.END_OF_DAY,
-          roundingMode: RoundingMode.HALF_UP,
-          roundingScope: RoundingScope.PER_SEGMENT,
-          gapPolicy: GapPolicy.BLOCK,
-          claimPriorityRule: ClaimPriorityRule.OLDEST_DUE_FIRST,
-        },
-      };
+  it('K-13: oranı istemciden alan hesap ucu yoktur; motor çağrısı yalnız sunucu içindendir', () => {
+    expect((controller as unknown as Record<string, unknown>).calculate).toBeUndefined();
+  });
 
-      const dto: CalculateRequestDto = {
-        request,
-        rates,
-      };
-
-      const response = await controller.calculate('tenant-1', 'user-1', dto);
-
-      expect(response.success).toBe(true);
-      expect(response.result).toBeDefined();
-      expect(response.result!.totalInterest).toBeGreaterThan(0);
-      expect(response.metrics).toBeDefined();
-      // `durationMs` = Date.now() farkı; bu senkron hesap bir saat tiki içinde bitebilir
-      // (Windows'ta Date.now() çözünürlüğü kaba olabilir) — meşru 0 değeri FAIL sayılmamalı.
-      // İzole ölçüm: bu satır tek başına 25 koşumda 18/25 FAIL verdi (>0 iddiasıyla),
-      // sıraya bağlı bir sızıntı DEĞİL — zamanlama çözünürlüğü kusuru. NaN/negatif hâlâ yakalanır.
-      expect(response.metrics!.durationMs).toBeGreaterThanOrEqual(0);
-    });
-
-    it('should return error for invalid request', async () => {
-      const dto: CalculateRequestDto = {
-        request: null as unknown as CalculationRequest,
-        rates,
-      };
-
-      const response = await controller.calculate('tenant-1', 'user-1', dto);
-      expect(response.success).toBe(false);
-      expect(response.error?.message).toContain('request is required');
-    });
-
-    it('should return error for missing rates', async () => {
-      const claim: ClaimBucket = { 
-        id: 'c1', 
-        amount: 100000, 
-        currency: 'TRY', 
-        startDate: '2025-01-15', 
-        interestType: InterestTypeCode.LEGAL_3095, 
-        dayCountBasis: 365 
-      };
-      
-      const request: CalculationRequest = {
-        caseId: '2025/TEST/001',
-        claimBuckets: [claim],
-        asOfDate: '2025-03-15',
-        mode: CalculationMode.PREVIEW,
-        options: {
-          dayCountBasis: 365,
-          sameDayPaymentRule: SameDayPaymentRule.END_OF_DAY,
-          roundingMode: RoundingMode.HALF_UP,
-          roundingScope: RoundingScope.PER_SEGMENT,
-          gapPolicy: GapPolicy.BLOCK,
-          claimPriorityRule: ClaimPriorityRule.OLDEST_DUE_FIRST,
-        },
-      };
-
-      const dto: CalculateRequestDto = {
-        request,
-        rates: [],
-      };
-
-      const response = await controller.calculate('tenant-1', 'user-1', dto);
-      expect(response.success).toBe(false);
-      expect(response.error?.message).toContain('rates are required');
-    });
-
-    /**
-     * FINAL-R03 Y-47: dosya ekranındaki faiz hesaplayıcının gönderdiği gövde (web `interest-calculator.tsx`; aynı gövdeyi
-     * web testi de sabitler). Özel oran kullanıcının girdiği sözleşme oranıdır; oran tablosu gerekmez.
-     */
-    it('Y-47: ekranın gövdesi JSON olarak kabul edilir; eski düz gövde reddedilir', async () => {
-      const claimBucket = { id: 'ekran-hesabi', amount: 100000, currency: 'TRY', startDate: '2025-01-01', interestType: 'CONTRACTUAL', dayCountBasis: 365, fixedRate: 0.24 };
-      const body = JSON.parse(JSON.stringify({
-        request: {
-          caseId: 'case-1', claimBuckets: [claimBucket], asOfDate: '2026-01-01', mode: 'PREVIEW',
-          options: { dayCountBasis: 365, sameDayPaymentRule: 'START_OF_DAY', roundingMode: 'HALF_UP', roundingScope: 'PER_SEGMENT', gapPolicy: 'BLOCK', claimPriorityRule: 'OLDEST_DUE_FIRST' },
-        },
-        rates: [{ id: 'ekran-ozel-oran', interestType: 'CONTRACTUAL', validFrom: '2025-01-01', validTo: null, annualRate: 0.24, source: 'CONTRACT', versionHash: 'ozel-oran-0.24', createdAt: '2025-01-01T00:00:00.000Z' }],
-      })) as CalculateRequestDto;
-      const response = await controller.calculate('tenant-1', 'user-1', body);
-      expect(response.error).toBeUndefined();
-      expect(response.result).toMatchObject({ totalInterest: 24000, segments: [{ periodStart: '2025-01-01', periodEnd: '2026-01-01', days: 365, rate: 0.24, segmentInterest: 24000 }] });
-
-      const oldBody = { principalItems: [claimBucket], asOfDate: '2026-01-01', caseId: 'case-1' } as unknown as CalculateRequestDto;
-      expect(await controller.calculate('tenant-1', 'user-1', oldBody)).toMatchObject({ success: false, error: { message: 'request is required' } });
-    });
-
-    it('should handle policy block gracefully', async () => {
-      const ratesWithGap: RateEntry[] = [
-        { id: 'r1', interestType: InterestTypeCode.LEGAL_3095, validFrom: '2025-01-01', validTo: '2025-02-01', annualRate: 0.24, source: RateSourceType.TCMB, versionHash: 'h1', createdAt: '2025-01-01T00:00:00Z' },
-        { id: 'r2', interestType: InterestTypeCode.LEGAL_3095, validFrom: '2025-03-01', validTo: null, annualRate: 0.24, source: RateSourceType.TCMB, versionHash: 'h2', createdAt: '2025-03-01T00:00:00Z' },
-      ];
-
-      const claim: ClaimBucket = { 
-        id: 'c1', 
-        amount: 100000, 
-        currency: 'TRY', 
-        startDate: '2025-01-15', 
-        interestType: InterestTypeCode.LEGAL_3095, 
-        dayCountBasis: 365 
-      };
-      
-      const request: CalculationRequest = {
-        caseId: '2025/TEST/002',
-        claimBuckets: [claim],
-        asOfDate: '2025-04-15',
-        mode: CalculationMode.PRODUCTION,
-        options: {
-          dayCountBasis: 365,
-          sameDayPaymentRule: SameDayPaymentRule.END_OF_DAY,
-          roundingMode: RoundingMode.HALF_UP,
-          roundingScope: RoundingScope.PER_SEGMENT,
-          gapPolicy: GapPolicy.BLOCK,
-          claimPriorityRule: ClaimPriorityRule.OLDEST_DUE_FIRST,
-        },
-      };
-
-      const dto: CalculateRequestDto = {
-        request,
-        rates: ratesWithGap,
-      };
-
-      const response = await controller.calculate('tenant-1', 'user-1', dto);
-
-      expect(response.success).toBe(false);
-      expect(response.error).toBeDefined();
-      expect(response.error!.code).toBe('E_RATE_GAP');
-    });
+  it('oransız gün varsa üretim hesabı durur (E_RATE_GAP)', async () => {
+    const gap: RateEntry[] = [{ ...rates[0], validTo: '2025-02-01' }, { ...rates[0], id: 'r2', validFrom: '2025-03-01', versionHash: 'h2' }];
+    const request: CalculationRequest = {
+      caseId: '2025/TEST/002',
+      claimBuckets: [{ id: 'c1', amount: 100000, currency: 'TRY', startDate: '2025-01-15', interestType: InterestTypeCode.LEGAL_3095, dayCountBasis: 365 }],
+      asOfDate: '2025-04-15',
+      mode: CalculationMode.PRODUCTION,
+      options: {
+        dayCountBasis: 365, sameDayPaymentRule: SameDayPaymentRule.END_OF_DAY, roundingMode: RoundingMode.HALF_UP, roundingScope: RoundingScope.PER_SEGMENT,
+        gapPolicy: GapPolicy.BLOCK, claimPriorityRule: ClaimPriorityRule.OLDEST_DUE_FIRST,
+      },
+    };
+    await expect(interestEngine.calculate(request, gap, 'tenant-1', 'user-1')).rejects.toMatchObject({ code: 'E_RATE_GAP' });
   });
 
   describe('GET /interest-engine/records/:id', () => {
@@ -325,13 +190,8 @@ describe('Task 17.4-17.5: Controller and API Tests', () => {
         },
       };
 
-      const dto: CalculateRequestDto = {
-        request,
-        rates,
-      };
-
-      const calcResponse = await controller.calculate('tenant-1', 'user-1', dto);
-      const recordId = calcResponse.result!.auditLogId;
+      const calcResponse = await interestEngine.calculate(request, rates, 'tenant-1', 'user-1');
+      const recordId = calcResponse.auditLogId;
 
       const record = await controller.getRecord('tenant-1', recordId);
       expect(record).toBeDefined();
@@ -364,8 +224,8 @@ describe('Task 17.4-17.5: Controller and API Tests', () => {
           claimPriorityRule: ClaimPriorityRule.OLDEST_DUE_FIRST,
         },
       };
-      const calcResponse = await controller.calculate('tenant-A', 'user-1', { request, rates });
-      const recordId = calcResponse.result!.auditLogId;
+      const calcResponse = await interestEngine.calculate(request, rates, 'tenant-A', 'user-1');
+      const recordId = calcResponse.auditLogId;
 
       await expect(controller.getRecord('tenant-B', recordId)).rejects.toThrow('not found');
     });
@@ -393,47 +253,6 @@ describe('Task 17.4-17.5: Controller and API Tests', () => {
   });
 
   describe('H6: runtime context hardening', () => {
-    it('calculate: body.tenantId/body.userId yok sayılır, gerçek aktör @CurrentUser değerleridir', async () => {
-      const claim: ClaimBucket = {
-        id: 'c1',
-        amount: 100000,
-        currency: 'TRY',
-        startDate: '2025-01-15',
-        interestType: InterestTypeCode.LEGAL_3095,
-        dayCountBasis: 365,
-      };
-      const request: CalculationRequest = {
-        caseId: '2025/TEST/H6',
-        claimBuckets: [claim],
-        asOfDate: '2025-03-15',
-        mode: CalculationMode.PREVIEW,
-        options: {
-          dayCountBasis: 365,
-          sameDayPaymentRule: SameDayPaymentRule.END_OF_DAY,
-          roundingMode: RoundingMode.HALF_UP,
-          roundingScope: RoundingScope.PER_SEGMENT,
-          gapPolicy: GapPolicy.BLOCK,
-          claimPriorityRule: ClaimPriorityRule.OLDEST_DUE_FIRST,
-        },
-      };
-      // dto'da spoofed bir tenant/user beyanı — sunucu bunu OKUMAMALI
-      const spoofedDto = {
-        request,
-        rates,
-        tenantId: 'attacker-tenant',
-        userId: 'attacker-user',
-      } as CalculateRequestDto;
-
-      const response = await controller.calculate('real-tenant', 'real-user', spoofedDto);
-      expect(response.success).toBe(true);
-      const recordId = response.result!.auditLogId;
-
-      // Kayıt gerçek (CurrentUser) tenant'a yazılmış olmalı — spoofed 'attacker-tenant'a DEĞİL.
-      const record = await controller.getRecord('real-tenant', recordId);
-      expect(record).toBeDefined();
-      await expect(controller.getRecord('attacker-tenant', recordId)).rejects.toThrow('not found');
-    });
-
     it('records: caseId sorgusu YALNIZ CurrentUser tenantId ile filtreler (önceki hardcoded \'default\' KALDIRILDI)', async () => {
       const claim: ClaimBucket = {
         id: 'c1',
@@ -457,8 +276,8 @@ describe('Task 17.4-17.5: Controller and API Tests', () => {
           claimPriorityRule: ClaimPriorityRule.OLDEST_DUE_FIRST,
         },
       };
-      await controller.calculate('tenant-X', 'user-1', { request, rates });
-      await controller.calculate('tenant-Y', 'user-1', { request, rates });
+      await interestEngine.calculate(request, rates, 'tenant-X', 'user-1');
+      await interestEngine.calculate(request, rates, 'tenant-Y', 'user-1');
 
       const forX = await controller.queryRecords('tenant-X', { caseId: '2025/TEST/H6B' });
       const forY = await controller.queryRecords('tenant-Y', { caseId: '2025/TEST/H6B' });
@@ -492,8 +311,8 @@ describe('Task 17.4-17.5: Controller and API Tests', () => {
           claimPriorityRule: ClaimPriorityRule.OLDEST_DUE_FIRST,
         },
       };
-      const calcResponse = await controller.calculate('tenant-X', 'user-1', { request, rates });
-      const recordId = calcResponse.result!.auditLogId;
+      const calcResponse = await interestEngine.calculate(request, rates, 'tenant-X', 'user-1');
+      const recordId = calcResponse.auditLogId;
 
       const ownTrace = await controller.getTrace('tenant-X', recordId);
       expect(ownTrace).toBeDefined();
@@ -510,6 +329,7 @@ describe('Task 17.4-17.5: Controller and API Tests', () => {
 
 describe('Integration: Full Calculation Flow', () => {
   let controller: InterestEngineController;
+  let interestEngine: InterestEngineService;
   let auditWriter: AuditWriterService;
   let metrics: InterestEngineMetricsService;
 
@@ -536,7 +356,7 @@ describe('Integration: Full Calculation Flow', () => {
     const reportRenderer = new LegalReportRendererService(segmentReporter);
     auditWriter = new AuditWriterService();
     const versionPinning = new VersionPinningService();
-    const interestEngine = new InterestEngineService(
+    interestEngine = new InterestEngineService(
       policyGate, 
       segmentBuilder, 
       allocationEngine, 
@@ -585,16 +405,10 @@ describe('Integration: Full Calculation Flow', () => {
       },
     };
 
-    const dto: CalculateRequestDto = {
-      request,
-      rates,
-    };
-
-    const calcResponse = await controller.calculate('tenant-1', 'user-1', dto);
-    expect(calcResponse.success).toBe(true);
+    const calcResponse = await interestEngine.calculate(request, rates, 'tenant-1', 'user-1');
 
     // 2. Verify audit record
-    const recordId = calcResponse.result!.auditLogId;
+    const recordId = calcResponse.auditLogId;
     const record = await controller.getRecord('tenant-1', recordId);
     expect(record).toBeDefined();
 
@@ -603,10 +417,10 @@ describe('Integration: Full Calculation Flow', () => {
     expect((dashboardMetrics as { calculationsToday: number }).calculationsToday).toBeGreaterThanOrEqual(0);
 
     // 4. Verify calculation result
-    expect(calcResponse.result!.totalInterest).toBeGreaterThan(0);
-    expect(calcResponse.result!.segments.length).toBe(1);
-    expect(calcResponse.result!.rateTableVersion).toBeDefined();
-    expect(calcResponse.result!.engineVersion).toBeDefined();
+    expect(calcResponse.totalInterest).toBeGreaterThan(0);
+    expect(calcResponse.segments.length).toBe(1);
+    expect(calcResponse.rateTableVersion).toBeDefined();
+    expect(calcResponse.engineVersion).toBeDefined();
   });
 
   it('should handle multiple calculations for same case', async () => {
@@ -635,7 +449,7 @@ describe('Integration: Full Calculation Flow', () => {
       },
     };
 
-    await controller.calculate('tenant-1', 'user-1', { request: request1, rates });
+    await interestEngine.calculate(request1, rates, 'tenant-1', 'user-1');
 
     // Second calculation with different asOfDate
     const request2: CalculationRequest = {
@@ -643,10 +457,10 @@ describe('Integration: Full Calculation Flow', () => {
       asOfDate: '2025-04-15',
     };
 
-    const response2 = await controller.calculate('tenant-1', 'user-1', { request: request2, rates });
+    const response2 = await interestEngine.calculate(request2, rates, 'tenant-1', 'user-1');
 
     // Second calculation should have more interest
-    expect(response2.result!.totalInterest).toBeGreaterThan(0);
+    expect(response2.totalInterest).toBeGreaterThan(0);
 
     // Both should be recorded
     const records = await controller.queryRecords('tenant-1', { caseId: '2025/MULTI/001' });

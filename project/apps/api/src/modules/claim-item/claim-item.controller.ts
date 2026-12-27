@@ -103,14 +103,14 @@ export class ClaimItemController {
   }
 
   /**
-   * @deprecated Use /api/interest-engine/calculate instead
+   * @deprecated Faiz ön hesabı: POST /interest-engine/preview; dosya bakiyesi: GET /interest-engine/case/:caseId/balance
    * Bu endpoint geriye uyumluluk için korunuyor.
    */
   @Post('calculate-interest')
   @AllowViewerReadOnlyPost() // okuma/hesap: yazma YAPMAZ (kaynaktan dogrulandi)
   async calculateInterest(@Body() dto: CalculateInterestDto) {
     const data = await this.service.calculateInterest(dto);
-    return { success: true, data, _deprecated: 'Use /api/interest-engine/calculate for accurate calculations' };
+    return { success: true, data, _deprecated: 'Use /api/interest-engine/preview for accurate calculations' };
   }
 
   /**

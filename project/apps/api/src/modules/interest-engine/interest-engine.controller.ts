@@ -1,8 +1,7 @@
 /**
  * Task 17.4 - Interest Engine Controller
  * 
- * POST /interest-engine/calculate
- * POST /interest-engine/preview  ← YENİ: Lightweight preview (no audit)
+ * POST /interest-engine/preview
  * GET /interest-engine/records/:id
  * GET /interest-engine/trace/:id
  */
@@ -16,14 +15,13 @@ import {
   Query,
   HttpCode,
   HttpStatus,
-  BadRequestException,
   NotFoundException,
   Optional,
   UseGuards,
 } from '@nestjs/common';
 // G4c-2: read-only bakiye endpoint (auth-context tenantId)
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
+import { AllowViewerReadOnlyPost } from '../auth/guards/viewer-write-deny.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { CaseBalanceService, CaseBalanceResult } from './orchestration/case-balance.service';
 import { CaseBalanceDisplay, toCaseBalanceDisplay } from './orchestration/case-balance-display';
@@ -31,8 +29,6 @@ import { InterestEngineService, PreviewSegment, PreviewWarning } from './interes
 import { AuditWriterService } from './audit/audit-writer.service';
 import { TraceExporterService } from './trace/trace-exporter.service';
 import { InterestEngineMetricsService } from './metrics/interest-engine-metrics.service';
-import { CalculationRequest, CalculationResult } from './types/calculation.types';
-import { RateEntry } from './rates/rate-entry.entity';
 import { CalculationMode } from './types/common.types';
 import { InterestTypeCode } from './types/domain.types';
 import { roleRefusal } from '../../common/f03-role-refusal';
@@ -43,29 +39,6 @@ import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-sc
 // ═══════════════════════════════════════════════════════════════════════════
 // DTOs
 // ═══════════════════════════════════════════════════════════════════════════
-
-export interface CalculateRequestDto {
-  request: CalculationRequest;
-  rates: RateEntry[];
-  /** @deprecated H6: sunucu tarafında OKUNMAZ; tenantId yalnız JWT auth context'inden alınır. */
-  tenantId?: string;
-  /** @deprecated H6: sunucu tarafında OKUNMAZ; userId yalnız JWT auth context'inden alınır. */
-  userId?: string;
-}
-
-export interface CalculateResponseDto {
-  success: boolean;
-  result?: CalculationResult;
-  error?: {
-    code: string;
-    message: string;
-    evidence?: Record<string, unknown>;
-  };
-  metrics?: {
-    durationMs: number;
-    segmentCount: number;
-  };
-}
 
 /**
  * Preview Request DTO - Lightweight hesaplama için
@@ -181,98 +154,6 @@ export class InterestEngineController {
   }
 
   /**
-   * POST /interest-engine/calculate
-   *
-   * Main calculation endpoint.
-   * H6: tenantId/userId YALNIZ auth context'ten (@CurrentUser); dto.tenantId/dto.userId ARTIK OKUNMAZ
-   * (geriye uyumluluk için body'de bulunmaları reddedilmez, sessizce yok sayılır).
-   */
-  // F02-D-2 dilim 3 (owner "Burada başla" + ek talimat 30.10.2026): `calculate` denetim kaydı YAZAR (InterestEngineService.calculate → writeAuditRecord) → VIEWER'a kapalı;
-  // metot düzeyi kapı (sınıf düzeyinde guard yok; `health` açık kalır). `preview` denetim yazmaz → saf.
-  @Post('calculate')
-  @HttpCode(HttpStatus.OK)
-  @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
-  async calculate(
-    @CurrentUser('tenantId') tenantId: string,
-    @CurrentUser('id') userId: string,
-    @Body() dto: CalculateRequestDto,
-  ): Promise<CalculateResponseDto> {
-    // K-EK-09: hesap kaydı gövdedeki dosyaya yazılır → dosya aktöre görünmeli (kapsam dışı / yok aynı 404). Kimlik verilmediyse
-    // bugünkü doğrulama hatası döner; bayrak kapalı → ek sorgu yok.
-    if (dto?.request?.caseId && !(await this.recordCaseVisible(tenantId, userId, dto.request.caseId))) {
-      throw new NotFoundException('Dosya bulunamadı');
-    }
-    const startTime = Date.now();
-
-    try {
-      // Validate request
-      if (!dto.request) {
-        throw new BadRequestException('request is required');
-      }
-      if (!dto.rates || dto.rates.length === 0) {
-        throw new BadRequestException('rates are required');
-      }
-
-      // Execute calculation
-      const result = await this.interestEngine.calculate(
-        dto.request,
-        dto.rates,
-        tenantId,
-        userId,
-      );
-
-      const durationMs = Date.now() - startTime;
-
-      // Record metrics
-      this.metrics.recordCalculation(
-        dto.request.mode,
-        durationMs,
-        result.segments.length,
-        true,
-        tenantId,
-      );
-
-      return {
-        success: true,
-        result,
-        metrics: {
-          durationMs,
-          segmentCount: result.segments.length,
-        },
-      };
-    } catch (error: unknown) {
-      const durationMs = Date.now() - startTime;
-      const err = error as { code?: string; message?: string; evidence?: Record<string, unknown> };
-
-      // Record metrics
-      this.metrics.recordCalculation(
-        dto.request?.mode || CalculationMode.PREVIEW,
-        durationMs,
-        0,
-        false,
-        tenantId,
-      );
-
-      if (err.code) {
-        this.metrics.recordPolicyBlock(err.code, dto.request?.mode || CalculationMode.PREVIEW, tenantId);
-      }
-
-      return {
-        success: false,
-        error: {
-          code: err.code || 'UNKNOWN_ERROR',
-          message: err.message || 'An unknown error occurred',
-          evidence: err.evidence,
-        },
-        metrics: {
-          durationMs,
-          segmentCount: 0,
-        },
-      };
-    }
-  }
-
-  /**
    * POST /interest-engine/preview
    *
    * Form ön izlemesi - denetim kaydı yok, yazma yok. Oran, oturumdaki kiracının bürosuna ait `rate_schedule`
@@ -300,6 +181,7 @@ export class InterestEngineController {
     if (!dto.startDate || !dto.endDate) {
       return failure('INVALID_INPUT', 'Başlangıç ve bitiş tarihini yazın.');
     }
+    const startedAt = Date.now();
     try {
       const result = await this.interestEngine.previewCalculation({
         principalAmount: dto.principalAmount,
@@ -310,7 +192,10 @@ export class InterestEngineController {
         currency: dto.currency,
         tenantId,
       });
+      const succeeded = result.success && !!result.data;
+      this.metrics.recordCalculation(CalculationMode.PREVIEW, Date.now() - startedAt, result.segments?.length ?? 0, succeeded, tenantId);
       if (!result.success || !result.data) {
+        if (result.error) this.metrics.recordPolicyBlock(result.error.code, CalculationMode.PREVIEW, tenantId);
         return failure((result.error?.code ?? 'SERVICE_UNAVAILABLE') as NonNullable<PreviewResponseDto['error']>['code'], result.error?.message ?? '');
       }
       return {
