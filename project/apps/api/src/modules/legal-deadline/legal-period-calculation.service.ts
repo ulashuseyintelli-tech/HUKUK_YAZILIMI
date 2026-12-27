@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, Logger } from "@nestjs/common";
 import { NextActionType, ProceedingType } from "@prisma/client";
 import { LegalDeadlineService } from "./legal-deadline.service";
 import { ProceedingClassificationService } from "./proceeding-classification.service";
+import { calendarDay, executionPeriod } from "./execution-period";
 import { resolveLegalPeriodRule } from "./legal-period-rule-matrix";
 
 /**
@@ -91,7 +92,6 @@ export class LegalPeriodCalculationService {
       ? this.assertValidCallerSuppliedPerformanceDays(input.callerSuppliedPerformanceDays)
       : rule.performanceDays;
 
-    const periodStartDate = addDays(legalServiceResult.legalServiceDate, 1);
     const nextActionWaitingDays = maxOf(
       rule.objectionDays,
       rule.paymentDays,
@@ -99,7 +99,7 @@ export class LegalPeriodCalculationService {
       performanceDays,
       rule.complaintDays,
     );
-    const nextActionEligibleDate = addDays(periodStartDate, nextActionWaitingDays - 1);
+    const { firstDay: periodStartDate, lastDay: nextActionEligibleDate } = executionPeriod(calendarDay(legalServiceResult.legalServiceDate), nextActionWaitingDays);
 
     this.logger.log(
       `Canonical legal period hesaplandı: case=${input.caseId}, proceedingType=${classification.proceedingType}, ` +
@@ -132,7 +132,7 @@ export class LegalPeriodCalculationService {
     const classification = await this.proceedingClassificationService.resolveProceedingClassification(tenantId, caseId);
     const rule = classification && resolveLegalPeriodRule(classification.proceedingType, classification.subTypeCode);
     if (!rule || rule.requiresCallerSuppliedPerformanceDays) return null;
-    return addDays(serviceDate, rule.objectionDays ?? maxOf(rule.paymentDays, rule.vacateDays, rule.performanceDays, rule.complaintDays));
+    return executionPeriod(calendarDay(serviceDate), rule.objectionDays ?? maxOf(rule.paymentDays, rule.vacateDays, rule.performanceDays, rule.complaintDays)).lastDay;
   }
 
   /**
@@ -153,12 +153,6 @@ export class LegalPeriodCalculationService {
     }
     return value;
   }
-}
-
-function addDays(date: Date, days: number): Date {
-  const result = new Date(date);
-  result.setDate(result.getDate() + days);
-  return result;
 }
 
 function maxOf(...values: Array<number | null>): number {

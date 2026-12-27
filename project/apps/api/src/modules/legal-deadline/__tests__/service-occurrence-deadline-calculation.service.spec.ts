@@ -208,7 +208,7 @@ describe("ServiceOccurrenceDeadlineCalculationService (mocked Prisma)", () => {
     return {
       tenantId: "tenant-1",
       serviceOccurrenceId: "occ-1",
-      calculationVersion: "occurrence-deadline-v1",
+      calculationVersion: "occurrence-deadline-v2",
       objectionPeriodDays: 7,
       ...overrides,
     };

@@ -1,6 +1,7 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { Prisma, LegalDeadlineSnapshot, LegalDeadlineType } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
+import { calendarDay, executionPeriod } from "./execution-period";
 import { determineOccurrenceLegalServiceDate } from "./service-occurrence-deadline-rule";
 import { serviceOccurrenceDeadlineCalculationLockKey } from "./service-occurrence-deadline-calculation-lock";
 import {
@@ -30,7 +31,8 @@ import {
  *   (P04-A2) ile çözülen serviceOccurrenceId ve canonical objectionPeriodDays kaynağıyla.
  */
 
-export const CALCULATION_VERSION = "occurrence-deadline-v1";
+/** v2: son gün resmî tatile rastlarsa tatili izleyen güne geçer (İİK m.19; owner kararı 27.12.2026, soru 27). v1 satırları değişmez. */
+export const CALCULATION_VERSION = "occurrence-deadline-v2";
 const MAX_TRANSACTION_ATTEMPTS = 3;
 const MAX_OBJECTION_PERIOD_DAYS = 365;
 
@@ -108,7 +110,7 @@ export class ServiceOccurrenceDeadlineCalculationService {
         addressTypeAtOccurrence: occurrence.addressTypeAtOccurrence,
         occurredOn: occurrence.occurredOn,
       });
-      const dueDate = addDays(regime.legalServiceDate, command.objectionPeriodDays);
+      const dueDate = executionPeriod(calendarDay(regime.legalServiceDate), command.objectionPeriodDays).lastDay;
 
       // Existing ACTIVE snapshot check — Tebligat-scoped (owner brief §8/§12; same scope
       // LegalDeadlineService.calculateDeadline already uses for its own existingActive lookup).
@@ -241,10 +243,4 @@ export class ServiceOccurrenceDeadlineCalculationService {
     this.logger.error(`Snapshot write failed: ${error instanceof Error ? error.message : String(error)}`);
     return new SnapshotWriteFailedError();
   }
-}
-
-function addDays(date: Date, days: number): Date {
-  const result = new Date(date);
-  result.setDate(result.getDate() + days);
-  return result;
 }

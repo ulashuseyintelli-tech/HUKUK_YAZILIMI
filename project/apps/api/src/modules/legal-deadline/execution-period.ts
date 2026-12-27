@@ -1,0 +1,93 @@
+import { turkeyCalendarDate } from "@/common/turkey-calendar";
+
+/**
+ * İcra takibindeki gün süresinin ilk günü, son günü ve tatile rastlaması (owner kararı 27.12.2026, soru 27 ve 57).
+ *
+ * Dayanak (resmî metin, mevzuat.gov.tr, 27.12.2026'da okundu):
+ * - 2004 s. İİK m.19: gün olarak belirlenen sürede ilk gün sayılmaz; son gün resmî tatile rastlarsa süre tatili izleyen günde biter.
+ * - 2429 s. Kanun m.1-3: resmî ve dinî bayram günleri, yılbaşı, 1 Mayıs, 15 Temmuz ve pazar tatildir; tatil cuma akşamı biterse izleyen
+ *   cumartesinin tamamı da tatildir. Dinî bayramların günü Diyanet İşleri Başkanlığı dinî günler listesinden alındı.
+ *
+ * Büronun çalışma takvimi (arife ve büroya özgü tatiller) burada BİLEREK okunmaz: o takvim iç planlama içindir, yasal süreyi değiştirmez.
+ * Doğrulanamayan durumda (cumartesi, öğleden sonra başlayan tatil, bayram günleri kayıtlı olmayan yıl) süre uzatılmaz, bu söylenir.
+ */
+const FIXED_HOLIDAYS: Record<string, string> = {
+  "01-01": "yılbaşı",
+  "04-23": "Ulusal Egemenlik ve Çocuk Bayramı",
+  "05-01": "Emek ve Dayanışma Günü",
+  "05-19": "Atatürk'ü Anma, Gençlik ve Spor Bayramı",
+  "07-15": "Demokrasi ve Milli Birlik Günü",
+  "08-30": "Zafer Bayramı",
+  "10-29": "Cumhuriyet Bayramı",
+};
+/** Bayramın ilk günü ve tam gün sayısı; arife ilk günden bir önceki gündür. */
+const RELIGIOUS_HOLIDAYS = [
+  { name: "Ramazan Bayramı", first: "2025-03-30", days: 3 },
+  { name: "Kurban Bayramı", first: "2025-06-06", days: 4 },
+  { name: "Ramazan Bayramı", first: "2026-03-20", days: 3 },
+  { name: "Kurban Bayramı", first: "2026-05-27", days: 4 },
+  { name: "Ramazan Bayramı", first: "2027-03-09", days: 3 },
+  { name: "Kurban Bayramı", first: "2027-05-16", days: 4 },
+] as const;
+const KNOWN_YEARS = new Set(RELIGIOUS_HOLIDAYS.map(({ first }) => first.slice(0, 4)));
+
+const iso = (day: Date) => day.toISOString().slice(0, 10);
+const at = (day: string) => new Date(`${day}T00:00:00.000Z`);
+const SUNDAY = 0;
+const FRIDAY = 5;
+const SATURDAY = 6;
+
+/** Bir anın Türkiye takvimindeki günü, UTC gece yarısı olarak. Tarih alanları zaten böyle saklanır; saatli teslim anı da güne iner. */
+export const calendarDay = (instant: Date): Date => at(turkeyCalendarDate(instant));
+
+/** Takvim günü ekler; sunucunun saat diliminden etkilenmez. */
+export function addCalendarDays(day: Date, days: number): Date {
+  const result = new Date(day);
+  result.setUTCDate(result.getUTCDate() + days);
+  return result;
+}
+
+function bayramOf(day: Date): string | null {
+  const key = iso(day);
+  const religious = RELIGIOUS_HOLIDAYS.find(({ first, days }) => key >= first && key < iso(addCalendarDays(at(first), days)));
+  return FIXED_HOLIDAYS[key.slice(5)] ?? religious?.name ?? null;
+}
+
+/** Tam gün resmî tatilin adı; değilse null. */
+export function officialHolidayOf(day: Date): string | null {
+  const bayram = bayramOf(day);
+  if (bayram) return bayram;
+  if (day.getUTCDay() === SUNDAY) return "pazar";
+  const previous = addCalendarDays(day, -1);
+  const afterFriday = day.getUTCDay() === SATURDAY && previous.getUTCDay() === FRIDAY ? bayramOf(previous) : null;
+  return afterFriday && `${afterFriday} sonrasındaki cumartesi`;
+}
+
+const startsAtNoon = (day: Date) => iso(day).slice(5) === "10-28" || RELIGIOUS_HOLIDAYS.some(({ first }) => iso(addCalendarDays(day, 1)) === first);
+
+export const showDay = (day: Date): string => iso(day).split("-").reverse().join(".");
+
+export interface ExecutionPeriod {
+  /** Sürenin ilk hesap günü: tebliğ gününün ertesi. */
+  firstDay: Date;
+  /** Sürenin son günü; resmî tatile rastlıyorsa tatili izleyen gün. */
+  lastDay: Date;
+  /** Son günün tatile rastlaması ya da doğrulanamayan durum; yoksa null. */
+  holidayNote: string | null;
+}
+
+/** @param serviceDay hukuki tebliğ günü (calendarDay) */
+export function executionPeriod(serviceDay: Date, days: number): ExecutionPeriod {
+  const counted = addCalendarDays(serviceDay, days);
+  const holiday = officialHolidayOf(counted);
+  let lastDay = counted;
+  while (officialHolidayOf(lastDay)) lastDay = addCalendarDays(lastDay, 1);
+
+  const notes: string[] = [];
+  if (holiday) notes.push(`Son gün ${showDay(counted)} resmî tatile rastlıyor (${holiday}); süre tatili izleyen ${showDay(lastDay)} günü biter.`);
+  if (lastDay.getUTCDay() === SATURDAY) notes.push(`${showDay(lastDay)} cumartesidir; sürenin uzayıp uzamadığını avukat belirlesin.`);
+  if (startsAtNoon(lastDay)) notes.push(`${showDay(lastDay)} günü tatil 13.00'te başlar; sürenin uzayıp uzamadığını avukat belirlesin.`);
+  const year = iso(counted).slice(0, 4);
+  if (!KNOWN_YEARS.has(year)) notes.push(`${year} yılının dinî bayram günleri programda kayıtlı değil; son günün bayrama rastlayıp rastlamadığını kontrol edin.`);
+  return { firstDay: addCalendarDays(serviceDay, 1), lastDay, holidayNote: notes.join(" ") || null };
+}
