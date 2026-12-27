@@ -25,20 +25,26 @@
     "gov:suite": "node scripts/governance/run-suite.cjs"
   },
   "devDependencies": {
-    "turbo": "^2.3.0",
+    "turbo": "^2.9.14",
     "typescript": "^5.3.3"
   },
   "pnpm": {
     "overrides": {
+      "@angular-devkit/core>ajv": "8.18.0",
+      "@angular-devkit/core>picomatch": "4.0.4",
       "@aws-sdk/xml-builder>fast-xml-parser": "5.12.1",
+      "@nestjs/cli>glob": "10.5.0",
       "@nestjs/common>file-type": "21.3.4",
       "@nestjs/config>lodash": "4.18.1",
       "@nestjs/platform-express>body-parser": "1.20.9",
       "@nestjs/platform-express>multer": "2.5.0",
+      "@next/eslint-plugin-next>glob": "10.5.0",
+      "@typescript-eslint/typescript-estree>minimatch": "9.0.9",
       "exceljs>unzipper": "0.12.5",
       "exceljs>uuid": "11.1.1",
       "express>body-parser": "1.20.9",
       "express>path-to-regexp": "0.1.13",
+      "external-editor>tmp": "0.2.7",
       "next>postcss": "8.5.23",
       "next>sharp": "0.35.5"
     }
