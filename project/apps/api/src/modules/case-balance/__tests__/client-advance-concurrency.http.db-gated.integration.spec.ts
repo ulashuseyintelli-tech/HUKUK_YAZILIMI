@@ -450,7 +450,7 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
       expect(await books()).toEqual({ a: 400, b: 0, file: 400, rows: 2 });
     });
 
-    it("R06b A1: A eksiye yalnız onaylı düzeltmeyle düşer; açık B'ye dağıtılmaz ama A kapatana kadar B dosya bakiyesiyle sınırlı kalır", async () => {
+    it("R06b A1: A eksiye yalnız onaylı düzeltmeyle düşer; açık B'ye dağıtılmaz ve B'yi sınırlamaz (soru 11-B)", async () => {
       await t.opening(0, 5000);
       const paymentId = await t.payA(1000);
       await t.expectSpent('expense-actual', t.a, 600);
@@ -460,15 +460,13 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
       expect(await books()).toEqual({ a: -600, b: 5000, file: 4400, rows: 4 });
       for (const p of SPEND_PATHS) {
         await t.expectClientRefused(p, t.a, 0.01);
-        const before = await t.snapshot();
-        const file = await t.write(p, t.b, 5000);
-        expect([file.status, file.body.code, file.body.message]).toEqual([400, undefined, expect.stringContaining('Müvekkilin kendi avansı yeterli')]);
-        expect(await t.snapshot()).toEqual(before);
+        await t.expectClientRefused(p, t.b, 5000.01);
       }
+      await t.expectSpent('expense-actual', t.b, 4500); // dosya bakiyesi 4.400'ken
       await t.credit(t.a, 600);
       await t.expectClientRefused('debit', t.a, 0.01);
-      await t.expectSpent('debit', t.b, 5000);
-      expect(await books()).toEqual({ a: 0, b: 0, file: 0, rows: 6 });
+      await t.expectSpent('debit', t.b, 500);
+      expect(await books()).toEqual({ a: 0, b: 0, file: 0, rows: 7 });
     });
 
     it('ödenmemiş talebin iptali avansa dokunmaz; yazılmış gider ve kalan avans aynen durur', async () => {

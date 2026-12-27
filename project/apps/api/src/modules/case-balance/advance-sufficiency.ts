@@ -1,13 +1,15 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import type { CaseOwnership, ClientAdvance } from '../client-statement/client-statement-case-ownership';
+import type { AdvanceAccount, CaseOwnership, ClientAdvance } from '../client-statement/client-statement-case-ownership';
 import { displayCurrency, formatTrAmount } from '../client-statement/client-statement-pdf.document';
 
 /**
- * Masraf avansı yeterliliği (owner kararı 20, MÜVEKKİL BAZI): ortak dosyada elle borç ve gerçekleşen gider iki sınırı birlikte aşamaz —
- * müvekkilin KENDİ avansı ve dosyanın avans bakiyesi. Başka müvekkil izi olmayan (ya da müvekkili bağlı olmayan) dosyada yalnız dosya
- * bakiyesi aranır. Müvekkil toplamı `CaseOwnership.clientAdvance` sonucudur; başka yerde ikinci bir hesap yazılmaz. Geçmiş satırlar
- * yalnız okunur. Hatalı ödeme kaydının düzeltilmesi aynı iki sınıra bakar; yetmiyorsa belge ve ikinci kişi onayı ister (R06b A1).
+ * Masraf avansı yeterliliği (owner kararı 20, MÜVEKKİL BAZI; owner kararı 27.12.2026, soru 11-B). Ortak dosyada elle borç ve
+ * gerçekleşen gider müvekkilin KENDİ avansını aşamaz: sahibi belli açık yalnız sahibini, sahibi belirsiz açık herkesi sınırlar. Dosya
+ * toplamı ayrı bir üst sınır değildir; bir müvekkilin açığı yüzünden dosya bakiyesi eksiye inebilir. Başka müvekkil izi olmayan (ya da
+ * müvekkili bağlı olmayan) dosyada yalnız dosya bakiyesi aranır. Tek hesap `CaseOwnership.clientAdvance` sonucudur; gider yolları,
+ * ödeme düzeltmesi, sahip düzeltmesi, UYAP hazırlığı ve ekranlar onu kullanır. Geçmiş satırlar yalnız okunur. Hatalı ödeme kaydının
+ * düzeltilmesi aynı sınıra bakar; yetmiyorsa belge ve ikinci kişi onayı ister (R06b A1).
  */
 
 /** İletisi tutar taşır; masraf kapsamı eksik kişiye denetleyici tutarsız iletiyle çevirir ve kodu düşürür (Y-78). Yanıt aynı 400'dür. */
@@ -17,11 +19,6 @@ export class InsufficientAdvanceException extends BadRequestException {}
 export class AdvanceLedgerCurrencyException extends ConflictException {}
 
 type OwnAdvance = ClientAdvance & { spendable: Prisma.Decimal };
-
-interface AdvanceAccount {
-  readonly balance: Prisma.Decimal;
-  readonly currency: string;
-}
 
 /**
  * Dosyanın avans kilidi (işlem sonuna kadar). Müvekkilin kullanılabilir avansını azaltabilen her yol toplamı okumadan ÖNCE alır.
@@ -41,51 +38,60 @@ export async function lockCaseAdvance(tx: Prisma.TransactionClient, tenantId: st
 /**
  * Yeni gider için kullanılabilir tutar (eksi olabilir). `own` yalnız ortak dosyada doludur. null: müvekkilin toplamı üretilemiyor
  * (eski bir satırın para birimi hesaptan farklı).
- * `disclosed`: yazılabilecek tutar. Ortak dosyada sınırı dosya bakiyesi koyuyorsa null: sayı, öteki müvekkilin eksisini farktan verirdi (K-8).
- * Callers: assertAdvanceCovers(); BalanceLedgerOwnerService.list → formdaki "kullanılabilir avans".
+ * Callers: assertAdvanceCovers(), advanceShortfall(), sharedAdvanceCeiling(); BalanceLedgerOwnerService.list → formdaki "kullanılabilir
+ * avans"; shared-case-advance → müvekkil carisi ve dosya bakiyesi ucu; StageTriggerService → UYAP hazırlığı.
  */
 export function advanceLimits(
   ownership: CaseOwnership | null, clientId: string | null, account: AdvanceAccount,
-): { available: Prisma.Decimal; own: OwnAdvance | null; disclosed: Prisma.Decimal | null } | null {
-  const file = new Prisma.Decimal(account.balance);
-  if (!clientId || !ownership?.hasOtherClient(clientId)) return { available: file, own: null, disclosed: file };
-  const own = ownership.clientAdvance(clientId, account.currency);
+): { available: Prisma.Decimal; own: OwnAdvance | null } | null {
+  if (!clientId || !ownership?.hasOtherClient(clientId)) return { available: new Prisma.Decimal(account.balance), own: null };
+  const own = ownership.clientAdvance(clientId, account);
   if (!own.spendable) return null;
-  return {
-    available: Prisma.Decimal.min(own.spendable, file),
-    own: { ...own, spendable: own.spendable },
-    disclosed: own.spendable.lt(0) || own.spendable.lte(file) ? own.spendable : null,
-  };
+  return { available: own.spendable, own: { ...own, spendable: own.spendable } };
+}
+
+/**
+ * Ortak dosyada müvekkillerin birlikte harcayabileceği en yüksek tutar (eksideki müvekkil 0 sayılır); null: hesaplanamıyor. Kimin
+ * ödeyeceğini söylemez, yalnız "hiçbiri yetmez" sorusunu yanıtlar. Caller: StageTriggerService (UYAP hazırlığı).
+ */
+export function sharedAdvanceCeiling(ownership: CaseOwnership, account: AdvanceAccount): Prisma.Decimal | null {
+  let total = new Prisma.Decimal(0);
+  for (const clientId of ownership.namedClientIds) {
+    const limits = advanceLimits(ownership, clientId, account);
+    if (!limits) return null;
+    total = total.plus(Prisma.Decimal.max(limits.available, 0));
+  }
+  return total;
 }
 
 const OFFSET_NOTE = 'Tahsilat dağıtımındaki avans mahsubu bu tutara dahil değildir.';
-const FILE_BOUND_NOTE = 'Kullanılabilir tutar dosyanın avans bakiyesiyle sınırlı; öteki müvekkillerin bilgisi korunduğu için tutarı yazılmadı.';
-const FILE_NEGATIVE_NOTE = 'Dosyanın avans bakiyesi eksi; eksi kapanmadan yeni gider yazılamaz.';
+const UNEXPLAINED_NOTE = 'Dosyanın avans bakiyesi kayıtlı hareketlerin toplamından düşük; farkın hangi müvekkile ait olduğu bilinmiyor.';
 
 /**
- * Müvekkilin kullanılabilir tutarının nedenleri: tutarı hangi sınırın belirlediği, eksinin kaynağı ve belirsiz satırın çözüm yolu.
+ * Müvekkilin kullanılabilir tutarının nedenleri: eksinin kaynağı ve belirsiz satırın çözüm yolu.
  * "Avans eksi" yalnız müvekkilin KENDİ satırları eksiyse yazılır. Öteki müvekkilin adı ya da tutarı yer almaz.
  * Callers: assertAdvanceCovers() → ret iletisi; BalanceLedgerOwnerService.list → formdaki açıklama.
  */
-export function advanceNotes(available: Prisma.Decimal, own: OwnAdvance): string {
+export function advanceNotes(own: OwnAdvance): string {
   const byUnassigned = own.spendable.lt(0) && !own.ownNegative;
-  const byFile = !own.spendable.lt(0) && available.lt(own.spendable);
   return [
     own.ownNegative && 'Avans eksi; eksi kapanmadan yeni gider yazılamaz.',
-    byFile && (available.lt(0) ? FILE_NEGATIVE_NOTE : FILE_BOUND_NOTE),
     own.hasDispositionOffset && OFFSET_NOTE,
     own.reducedByUnassigned
       && `Müvekkili belirsiz hareketlerin net eksiği bu tutardan düşüldü${byUnassigned ? '; eksi kapanmadan yeni gider yazılamaz' : ''}.`,
+    own.hasUnexplainedDeficit && UNEXPLAINED_NOTE,
     own.hasAssignable && 'Dosyada müvekkili belirsiz avans hareketi var; avans hareketlerinde "Müvekkili belirle" ile belirlenmeden kullanılamaz.',
     own.hasUnverifiable && 'Dosyada kaynağı doğrulanamayan avans hareketi var; müvekkili belirlenemediği için kullanılamaz.',
   ].filter(Boolean).join(' ');
 }
 
 /**
- * Tutar iki sınırdan birini aşıyorsa 400. Dosyanın avans kilidi altında, anahtar tekrarı ve müvekkil seçimi denetiminden SONRA çağrılır.
+ * Tutar kullanılabilir avansı aşıyorsa 400. Dönen değer koşullu düşümün alt sınırıdır: tek müvekkilli dosyada harcanan tutar, ortak
+ * dosyada hesaba esas alınan bakiye (bakiye bu arada düştüyse yazım yapılmaz). Dosyanın avans kilidi altında, anahtar tekrarı ve müvekkil seçimi
+ * denetiminden SONRA çağrılır.
  * İletide öteki müvekkilin adı ya da tutarı yer almaz. Callers: CaseBalanceService.{debit, postExpenseActual}.
  */
-export function assertAdvanceCovers(ownership: CaseOwnership | null, clientId: string | null, account: AdvanceAccount, amount: number): void {
+export function assertAdvanceCovers(ownership: CaseOwnership | null, clientId: string | null, account: AdvanceAccount, amount: number): Prisma.Decimal | number {
   const limits = advanceLimits(ownership, clientId, account);
   if (!limits) {
     throw new AdvanceLedgerCurrencyException({
@@ -95,26 +101,18 @@ export function assertAdvanceCovers(ownership: CaseOwnership | null, clientId: s
         'kullanılabilir avansı hesaplanamadı. Sorun seçtiğiniz para biriminde değil, eski kayıttadır. Kayıt yapılmadı.',
     });
   }
-  const { available, own, disclosed } = limits;
+  const { available, own } = limits;
   const required = new Prisma.Decimal(amount);
-  if (required.lte(available)) return;
+  if (required.lte(available)) return own ? new Prisma.Decimal(account.balance) : amount;
   const unit = displayCurrency(account.currency);
   const money = (value: Prisma.Decimal) => `${formatTrAmount(value)} ${unit}`;
   if (!own) throw new InsufficientAdvanceException(`Yetersiz bakiye. Mevcut: ${money(available)}, Gerekli: ${money(required)}`);
 
-  if (required.lte(own.spendable)) {
-    throw new InsufficientAdvanceException([
-      `Yetersiz bakiye. Gerekli: ${money(required)}.`,
-      'Müvekkilin kendi avansı yeterli; dosyanın avans bakiyesi bu tutarı karşılamıyor. Kayıt yapılmadı.',
-      available.lt(0) && FILE_NEGATIVE_NOTE,
-      own.hasDispositionOffset && OFFSET_NOTE,
-    ].filter(Boolean).join(' '));
-  }
   throw new InsufficientAdvanceException({
     code: 'ADVANCE_CLIENT_INSUFFICIENT',
     message: [
-      `Seçilen müvekkilin masraf avansı yetersiz. ${disclosed ? `Kullanılabilir: ${money(Prisma.Decimal.max(disclosed, 0))}, ` : ''}Gerekli: ${money(required)}. Kayıt yapılmadı.`,
-      advanceNotes(available, own),
+      `Seçilen müvekkilin masraf avansı yetersiz. Kullanılabilir: ${money(Prisma.Decimal.max(available, 0))}, Gerekli: ${money(required)}. Kayıt yapılmadı.`,
+      advanceNotes(own),
     ].filter(Boolean).join(' '),
   });
 }
@@ -126,12 +124,12 @@ export interface AdvanceShortfall {
   readonly advanceAfter: string | null;
   /** Düzeltmeden sonra müvekkilin kapatması gereken eksi. */
   readonly openAmount: string | null;
-  /** Dosyanın avans bakiyesi de eksiye düşer mi? */
+  /** Dosyanın avans bakiyesi de eksiye düşer mi? Bilgidir, sınır değildir (soru 11-B). */
   readonly fileNegative: boolean;
 }
 
 /**
- * Avanstan çıkacak tutar müvekkilin avansına ya da dosya bakiyesine sığmıyorsa etkisi; sığıyorsa null.
+ * Avanstan çıkacak tutar kullanılabilir avansa (`advanceLimits`) sığmıyorsa etkisi; sığıyorsa null.
  * Callers: ExpenseRequestService.{getPaymentReversalOptions, reversePaymentForActor, applyApprovedPaymentCorrection}.
  */
 export function advanceShortfall(ownership: CaseOwnership | null, clientId: string, account: AdvanceAccount, amount: Prisma.Decimal): AdvanceShortfall | null {
@@ -139,7 +137,7 @@ export function advanceShortfall(ownership: CaseOwnership | null, clientId: stri
   if (limits && limits.available.gte(amount)) return null;
   const fileNegative = new Prisma.Decimal(account.balance).lt(amount);
   if (!limits) return { advanceBefore: null, advanceAfter: null, openAmount: null, fileNegative };
-  const before = limits.own?.spendable ?? limits.available;
+  const before = limits.available;
   const after = before.minus(amount);
   return { advanceBefore: before.toFixed(2), advanceAfter: after.toFixed(2), openAmount: Prisma.Decimal.max(after.negated(), 0).toFixed(2), fileNegative };
 }
@@ -170,10 +168,10 @@ export interface OwnerChangeImpact {
  * Hareket `toClientId` müvekkiline geçerse eski ve yeni sahibin avansı (R06b A2). Yalnız bu iki müvekkil hesaplanır; fark başka
  * müvekkile dağıtılmaz. Caller: BalanceLedgerOwnerService (önizleme, talep, onay).
  */
-export function ownerChangeImpact(ownership: CaseOwnership, ledgerId: string, fromClientId: string | null, toClientId: string, currency: string): OwnerChangeImpact[] {
+export function ownerChangeImpact(ownership: CaseOwnership, ledgerId: string, fromClientId: string | null, toClientId: string, account: AdvanceAccount): OwnerChangeImpact[] {
   return [...(fromClientId ? [fromClientId] : []), toClientId].map((clientId) => {
-    const before = ownership.clientAdvance(clientId, currency).spendable;
-    const after = ownership.clientAdvance(clientId, currency, { ledgerId, clientId: toClientId }).spendable;
+    const before = ownership.clientAdvance(clientId, account).spendable;
+    const after = ownership.clientAdvance(clientId, account, { ledgerId, clientId: toClientId }).spendable;
     return {
       clientId, advanceBefore: before?.toFixed(2) ?? null, advanceAfter: after?.toFixed(2) ?? null,
       openAmount: after && Prisma.Decimal.max(after.negated(), 0).toFixed(2),
@@ -187,12 +185,12 @@ const OTHERS_AFFECTED_NOTE = 'Bu belirleme öteki müvekkillerin kullanılabilir
  * Belirsiz satırın eksiği her müvekkilden düşülür (K-1); sahibi belirlenince etkide adı geçmeyen müvekkillerin avansı da değişebilir.
  * Yalnız bunun olduğu söylenir: kim olduğu ve tutar yazılmaz (K-8). Caller: BalanceLedgerOwnerService.target().
  */
-export function ownerChangeOthersNote(ownership: CaseOwnership, ledgerId: string, impact: readonly OwnerChangeImpact[], toClientId: string, currency: string): string | undefined {
+export function ownerChangeOthersNote(ownership: CaseOwnership, ledgerId: string, impact: readonly OwnerChangeImpact[], toClientId: string, account: AdvanceAccount): string | undefined {
   const shown = new Set(impact.map((row) => row.clientId));
   const changes = [...ownership.linkedClientIds].some((clientId) => {
     if (shown.has(clientId)) return false;
-    const before = ownership.clientAdvance(clientId, currency).spendable;
-    const after = ownership.clientAdvance(clientId, currency, { ledgerId, clientId: toClientId }).spendable;
+    const before = ownership.clientAdvance(clientId, account).spendable;
+    const after = ownership.clientAdvance(clientId, account, { ledgerId, clientId: toClientId }).spendable;
     return !!before && !!after && !before.eq(after);
   });
   return changes ? OTHERS_AFFECTED_NOTE : undefined;

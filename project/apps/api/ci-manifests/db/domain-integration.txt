@@ -593,6 +593,7 @@ src/modules/case-balance/__tests__/advance-spend-without-client.http.db-gated.in
 src/modules/case-balance/__tests__/expense-actual-replay.http.db-gated.integration.spec.ts
 # Karar 20 (MUVEKKIL BAZI): ortak dosyada elle borc ve gerceklesen gider muvekkilin KENDI avansini ve dosya bakiyesini asamaz; sahibi belirsiz
 #   satir ve dagitim mahsubu harcanamaz; tek muvekkilli dosya degismez. GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 26 testin 22si duser.
+src/modules/case-balance/__tests__/client-advance-deficit-owner.http.db-gated.integration.spec.ts
 src/modules/case-balance/__tests__/client-advance-limit.http.db-gated.integration.spec.ts
 # R06b A1: avansi yetmeyen odeme duzeltmesi belge ve farkli ikinci kisi ister; onay aninda bayatlik, talep edenin yetkisi ve onaycinin masraf gorunumu
 #   yeniden aranir. GERCEK HTTP + disposable PostgreSQL.

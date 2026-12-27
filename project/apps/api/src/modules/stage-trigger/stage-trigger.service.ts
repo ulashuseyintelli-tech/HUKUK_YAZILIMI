@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException, Logger, Inject, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { advanceLimits } from '../case-balance/advance-sufficiency';
+import { advanceLimits, sharedAdvanceCeiling } from '../case-balance/advance-sufficiency';
 import { clientSelectionRequired } from '../case-balance/balance-ledger-owner';
 import { loadCaseOwnership } from '../client-statement/client-statement-case-ownership';
 import { formatTrAmount } from '../client-statement/client-statement-pdf.document';
@@ -402,9 +402,12 @@ export class StageTriggerService {
     if (balance.exists && balance.currency !== 'TRY' && required.gt(0)) {
       return this.notReady('Avansın para birimi farklı', `Masraf avansı hesabı ${balance.currency}; TL masrafla karşılaştırılamadığı için avans yeterli sayılmadı.`);
     }
-    // Tek müvekkilli dosyada gider yazımıyla aynı sınır; ortak dosyada toplam yalnız "o da mı yetmiyor" sorusunu yanıtlar.
-    const limits = balance.exists && !payerNotice ? advanceLimits(ownership, payer, { balance: balance.balance, currency: balance.currency }) : null;
-    const availableAdvance = limits?.available ?? new Prisma.Decimal(balance.exists ? balance.balance : 0);
+    // Gider yazımıyla aynı hesap (soru 11-B). Ortak dosyada toplam yalnız "hiçbiri mi yetmiyor" sorusunu yanıtlar; hesaplanamıyorsa
+    // "yetmiyor" da denmez, ödeyen belirsiz kalır.
+    const account = balance.exists ? { balance: balance.balance, currency: balance.currency } : null;
+    const ceiling = account && shared ? sharedAdvanceCeiling(ownership, account) ?? required : null;
+    const limits = account && !payerNotice ? advanceLimits(ownership, payer, account) : null;
+    const availableAdvance = ceiling ?? limits?.available ?? new Prisma.Decimal(balance.exists ? balance.balance : 0);
     // MESAJ yokluğu "0 TL" diye (gerçek sıfır bakiye gibi) YAZMAZ — owner kararı 5: yokluk sahte sıfır kaydı gibi üretilmez.
     const availableAdvanceText = balance.exists ? `${formatTrAmount(availableAdvance)} TL` : 'avans kaydı yok';
 

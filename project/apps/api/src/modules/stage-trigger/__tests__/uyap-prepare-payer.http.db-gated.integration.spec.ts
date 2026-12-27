@@ -123,6 +123,15 @@ describeDb('A3 — UYAP hazırlığında masrafı ödeyecek müvekkil (gerçek H
     expect(JSON.stringify(body)).not.toMatch(/223|123/);
   });
 
+  it('soru 11-B: bir müvekkilin açığı dosya toplamını düşürse de ötekinin avansı yetiyorsa "yetersiz" denmez; ödeyen belirsizdir', async () => {
+    const b = await addB();
+    await credit(1000, b);
+    const { id } = await db.caseBalance.update({ where: { caseId: w.caseId }, data: { balance: { decrement: 400 } } });
+    const debt = await db.balanceLedger.create({ data: { tenantId: w.tenantId, caseBalanceId: id, type: 'DEBIT', amount: -400, currency: 'TRY', source: 'manual' } });
+    await db.balanceLedgerOwner.create({ data: { tenantId: w.tenantId, balanceLedgerId: debt.id, clientId: w.clientId, basis: 'SELECTED', createdById: actor } });
+    expect(await prepare()).toMatchObject({ action: 'BLOCKED', blockReason: SHARED });
+  });
+
   it('dosyadan ayrılmış müvekkilin izi kalan dosya da ortak sayılır', async () => {
     const b = await addB();
     await credit(5000, b);

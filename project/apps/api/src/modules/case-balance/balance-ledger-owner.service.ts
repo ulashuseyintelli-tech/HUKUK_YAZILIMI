@@ -96,8 +96,8 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
     const availableAdvance = (clientId: string) => {
       const limits = selectionRequired && balance && ownership.linkedClientIds.has(clientId) ? advanceLimits(ownership, clientId, balance) : null;
       if (!limits) return {};
-      const availableAdvanceNote = limits.own && advanceNotes(limits.available, limits.own);
-      return { ...(limits.disclosed ? { availableAdvance: limits.disclosed.toFixed(2) } : {}), ...(availableAdvanceNote ? { availableAdvanceNote } : {}) };
+      const availableAdvanceNote = limits.own && advanceNotes(limits.own);
+      return { availableAdvance: limits.available.toFixed(2), ...(availableAdvanceNote ? { availableAdvanceNote } : {}) };
     };
     /** Müvekkilin mahsup toplamı (S7, K-5): kullanılabilir avansa eklenmez. Hesabınkinden farklı para birimindeki satır toplanmaz. */
     const offsetInReview = (clientId: string) => {
@@ -270,9 +270,9 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
     if (issue) throw new ConflictException({ code: 'BALANCE_LEDGER_OWNER_NOT_ASSIGNABLE', message: ledgerAssignRefusal(issue) });
     const current = await tx.balanceLedgerOwner.findFirst({ where: { tenantId, balanceLedgerId: ledgerId }, orderBy: { version: 'desc' } });
     const from = current && current.clientId !== clientId ? current.clientId : null;
-    const impact = ownerChangeImpact(ownership, ledgerId, from, clientId, balance.currency);
+    const impact = ownerChangeImpact(ownership, ledgerId, from, clientId, balance);
     const names = await this.clientNames(tx, tenantId, impact.map((entry) => entry.clientId));
-    const othersNote = ownerChangeOthersNote(ownership, ledgerId, impact, clientId, balance.currency);
+    const othersNote = ownerChangeOthersNote(ownership, ledgerId, impact, clientId, balance);
     return { ownership, movement, clientId, detached, current, impact, names, othersNote };
   }
 
