@@ -39,6 +39,8 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
     "GET /cases/:caseId/balance/ledger/:ledgerId/owner/preview": "ICERDE",
     "GET /cases/:caseId/balance/difference/preview": "ICERDE",
     "POST /cases/:caseId/balance/difference": "ICERDE",
+    "GET /cases/:caseId/balance/ledger/:ledgerId/offset-split/preview": "ICERDE",
+    "POST /cases/:caseId/balance/ledger/:ledgerId/offset-split": "ICERDE",
     "GET /cases/:caseId/balance/expense-actual-summary": "ICERDE",
     "POST /cases/:caseId/balance/credit": "DEKORATOR",
     "POST /cases/:caseId/balance/debit": "DEKORATOR",

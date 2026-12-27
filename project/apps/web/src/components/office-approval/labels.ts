@@ -14,6 +14,7 @@ const ACTION_LABELS: Record<string, string> = {
   EXPENSE_PAYMENT_CORRECTION: "Hatalı masraf ödemesinin düzeltilmesi",
   BALANCE_LEDGER_OWNER_ASSIGNMENT: "Avans hareketinin müvekkilini belirleme",
   ADVANCE_BALANCE_DIFFERENCE: "Avans bakiyesi farkının düzeltilmesi",
+  ADVANCE_OFFSET_SPLIT: "Avans mahsubunun ayrılması",
 };
 
 /** Aynı eylem kodu altında kayıtlı niyetin işlem türüne göre daha dar ad (yalnız tanınan sürüm). */

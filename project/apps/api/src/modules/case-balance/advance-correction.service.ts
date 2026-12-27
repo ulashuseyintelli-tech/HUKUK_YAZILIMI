@@ -6,16 +6,17 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { assertCaseBalanceExpensesVisible } from '../client-settlement/expense-visibility';
-import { lockCaseOwnership } from '../client-statement/client-statement-case-ownership';
+import { lockCaseOwnership, type AdvanceAccount, type CaseOwnership } from '../client-statement/client-statement-case-ownership';
 import {
-  ADVANCE_DIFFERENCE_ACTION_CODE, ADVANCE_DIFFERENCE_TARGET_TYPE, assertLedgerCorrectionCurrent, ledgerCorrectionKey, ledgerCorrectionUnavailable,
+  ADVANCE_DIFFERENCE_ACTION_CODE, ADVANCE_DIFFERENCE_TARGET_TYPE, ADVANCE_OFFSET_SPLIT_ACTION_CODE, assertLedgerCorrectionCurrent,
+  BALANCE_LEDGER_OWNER_TARGET_TYPE, ledgerCorrectionKey, ledgerCorrectionUnavailable,
   requireRequesterAuthority, type LedgerCorrectionIntent,
 } from '../office-approval/ledger-correction-approval';
 import { approvalRequestedMessage } from '../office-approval/office-approval-blocked-reason';
 import { OfficeApprovalDomainSyncService } from '../office-approval/office-approval-domain-sync.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
-import { MONEY_TEXT, type RecordBalanceDifferenceDto } from './advance-correction.dto';
-import { requireAdvanceEvidence } from './advance-evidence';
+import { MONEY_TEXT, type RecordBalanceDifferenceDto, type SplitAdvanceOffsetDto } from './advance-correction.dto';
+import { requireAdvanceEvidence, requireNamedEvidence } from './advance-evidence';
 import { addedMovementImpact, addedMovementOthersNote, AdvanceLedgerCurrencyException, lockCaseAdvance, ownerChangeNote, type OwnerChangeImpact } from './advance-sufficiency';
 import { advanceClientNames, assertAdvanceActor, correctableClient, requireDetachedPeriod } from './balance-ledger-owner';
 import { readCaseAdvance } from './case-advance-reader';
@@ -29,6 +30,21 @@ interface DifferenceIntent extends LedgerCorrectionIntent {
   readonly documentId: string;
 }
 
+interface SplitIntent extends LedgerCorrectionIntent {
+  readonly balanceLedgerId: string;
+  readonly closedAmount: string;
+  readonly freeAmount: string;
+  readonly reason: string;
+  readonly documentId: string;
+  readonly clientNamedInDocument: boolean;
+  readonly supportingDocumentId: string | null;
+}
+
+const notSplittable = () => new ConflictException({
+  code: 'ADVANCE_OFFSET_NOT_SPLITTABLE',
+  message: 'Bu hareket ayrılamaz: tahsilat dağıtımından gelen avans mahsubu değil, daha önce ayrılmış ya da dağıtımın tahsilatı iptal edilmiş.',
+});
+
 /**
  * Avans defterinin belgeli, gerekçeli ve iki kişi onaylı düzeltmeleri (owner kararı 27.12.2026). Talep hiçbir mali kayıt yazmaz; onay
  * mevcut motordan (`OfficeApprovalService` → `OfficeApprovalDomainSyncService`) geçer ve kayıt karar işleminin içinde yazılır.
@@ -36,6 +52,9 @@ interface DifferenceIntent extends LedgerCorrectionIntent {
  * Soru 64 (A): bakiye hareketlerin toplamından düşükse fark, belgenin gösterdiği müvekkile yeni bir `ADJUST` satırıyla yazılır. Eski
  * satır ve `CaseBalance.balance` DEĞİŞMEZ: satır toplamı bakiyeye eşitlenir, herkesi sınırlayan sahipsiz eksik kalkar. Fark kendiliğinden
  * bölünmez. Bakiye toplamdan yüksekse kapalıdır: kaynağı bilinmeyen para kimsenin avansına yazılmaz.
+ *
+ * Soru 12 (A): dağıtımın avans mahsubu "borç kapattı" / "serbest avans" diye ayrılır (`AdvanceOffsetSplit`, satır başına tek kayıt).
+ * Mahsup satırı ekstrede zaten sayılıdır: yeni defter satırı yazılmaz, serbest kısım `CaseBalance.balance` tutarına bir kez eklenir.
  */
 @Injectable()
 export class AdvanceCorrectionService implements OnModuleInit {
@@ -49,6 +68,7 @@ export class AdvanceCorrectionService implements OnModuleInit {
 
   onModuleInit(): void {
     this.domainSync?.registerLedgerCorrectionHandler(ADVANCE_DIFFERENCE_ACTION_CODE, (tx, req) => this.applyDifference(tx, req));
+    this.domainSync?.registerLedgerCorrectionHandler(ADVANCE_OFFSET_SPLIT_ACTION_CODE, (tx, req) => this.applySplit(tx, req));
   }
 
   /** Kayıt yazmaz, talep açmaz. Caller: CaseBalanceController.previewDifference. */
@@ -148,6 +168,110 @@ export class AdvanceCorrectionService implements OnModuleInit {
     const impact: OwnerChangeImpact = addedMovementImpact(ownership, clientId, amount.negated(), account);
     const names = await advanceClientNames(db, tenantId, [clientId]);
     return { account, before, amount, clientId, detached, impact, names, othersNote: addedMovementOthersNote(ownership, clientId, amount.negated(), account) };
+  }
+
+  /** Kayıt yazmaz, talep açmaz. Caller: CaseBalanceController.previewOffsetSplit. */
+  async previewOffsetSplit(tenantId: string, caseId: string, ledgerId: string, freeAmount: unknown, userId: string) {
+    if (limited) throw readOnlyRefusal();
+    await assertAdvanceActor(this.prisma, tenantId, userId);
+    const { account, ownership, movement, clientId } = await this.offset(this.prisma, tenantId, caseId, ledgerId);
+    const free = typeof freeAmount === 'string' && MONEY_TEXT.test(freeAmount) ? new Prisma.Decimal(freeAmount) : null;
+    if (!free || free.gt(movement.amount)) throw this.splitTotalInvalid();
+    const { impact, names } = await this.freeImpact(this.prisma, tenantId, ownership, clientId, free, account);
+    return { currency: account.currency, clients: [{ ...impact, name: names.get(clientId)! }], note: ownerChangeNote([impact], names, account.currency) };
+  }
+
+  /** Caller: CaseBalanceController.requestOffsetSplit → POST /cases/:caseId/balance/ledger/:ledgerId/offset-split. */
+  async requestOffsetSplit(tenantId: string, caseId: string, ledgerId: string, dto: SplitAdvanceOffsetDto, userId: string) {
+    if (limited) throw readOnlyRefusal();
+    if (!this.officeApproval) throw ledgerCorrectionUnavailable();
+    const officeApproval = this.officeApproval;
+    return this.prisma.$transaction(async (tx) => {
+      const { intent, note } = await this.prepareSplit(tx, tenantId, caseId, ledgerId, dto, userId);
+      const request = await officeApproval.createPendingRequestInTransaction({
+        tenantId, actionCode: ADVANCE_OFFSET_SPLIT_ACTION_CODE, targetType: BALANCE_LEDGER_OWNER_TARGET_TYPE, targetRef: ledgerId, requesterUserId: userId,
+        savedIntent: intent, reason: dto.reason, idempotencyKey: ledgerCorrectionKey(ADVANCE_OFFSET_SPLIT_ACTION_CODE, ledgerId, intent),
+      }, tx);
+      return { status: 'PENDING_APPROVAL' as const, officeApprovalRequestId: request.id, message: `${note} ${approvalRequestedMessage(request)}` };
+    });
+  }
+
+  private async applySplit(tx: Prisma.TransactionClient, req: OfficeApprovalRequest): Promise<void> {
+    const saved = req.savedIntent as unknown as SplitIntent;
+    const { tenantId, targetRef: ledgerId, requesterUserId: userId } = req;
+    await this.requireRequester(tx, tenantId, userId, saved.caseId);
+    const { intent, account, createdAt } = await this.prepareSplit(tx, tenantId, saved.caseId, ledgerId, {
+      closedAmount: saved.closedAmount, freeAmount: saved.freeAmount, reason: saved.reason, documentRef: saved.documentId,
+      clientNamedInDocument: saved.clientNamedInDocument, supportingDocumentRef: saved.supportingDocumentId ?? undefined,
+    }, userId);
+    assertLedgerCorrectionCurrent(req, intent);
+    const split = await tx.advanceOffsetSplit.create({
+      data: {
+        tenantId, balanceLedgerId: ledgerId, closedAmount: intent.closedAmount, freeAmount: intent.freeAmount, reason: intent.reason, documentRef: intent.documentId,
+        clientNamedInDocument: intent.clientNamedInDocument, supportingDocumentRef: intent.supportingDocumentId, approvalRequestId: req.id,
+        createdById: userId, approvedById: req.approverUserId!, createdAt,
+      },
+    }).catch((error: unknown) => {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw notSplittable();
+      throw error;
+    });
+    await tx.caseBalance.update({ where: { id: account.id }, data: { balance: { increment: new Prisma.Decimal(intent.freeAmount) } } });
+    await this.audit.logInTransaction(tx, {
+      tenantId, userId, action: 'ADVANCE_OFFSET_SPLIT_RECORDED', entityType: 'AdvanceOffsetSplit', entityId: split.id,
+      description: 'Tahsilat dağıtımındaki avans mahsubu belgeyle ayrıldı',
+      metadata: {
+        caseId: intent.caseId, balanceLedgerId: ledgerId, clientId: intent.clientId as string, closedAmount: intent.closedAmount, freeAmount: intent.freeAmount,
+        currency: account.currency, reason: intent.reason, documentRef: intent.documentId, clientNamedInDocument: intent.clientNamedInDocument,
+        supportingDocumentRef: intent.supportingDocumentId, impact: intent.impact as Prisma.InputJsonValue, officeApprovalRequestId: req.id, approvedById: req.approverUserId,
+      } as Prisma.InputJsonObject,
+    });
+  }
+
+  /** Ayrımın kilitleri ve denetimleri; talep ve onay AYNI yoldan geçer. Hiçbir şey yazmaz. */
+  private async prepareSplit(tx: Prisma.TransactionClient, tenantId: string, caseId: string, ledgerId: string, dto: SplitAdvanceOffsetDto, userId: string) {
+    await assertAdvanceActor(tx, tenantId, userId);
+    const createdAt = await lockCaseOwnership(tx, tenantId, caseId);
+    await lockCaseAdvance(tx, tenantId, caseId);
+    const { account, ownership, movement, clientId, detached } = await this.offset(tx, tenantId, caseId, ledgerId);
+    const closed = new Prisma.Decimal(dto.closedAmount);
+    const free = new Prisma.Decimal(dto.freeAmount);
+    if (!closed.plus(free).eq(movement.amount)) throw this.splitTotalInvalid();
+    if (detached) requireDetachedPeriod(dto.reason);
+    const { document, supporting } = await requireNamedEvidence(tx, { tenantId, caseId, userId, clientIds: [clientId] }, dto);
+    const { impact, names } = await this.freeImpact(tx, tenantId, ownership, clientId, free, account);
+    const intent: SplitIntent = {
+      version: 'ADVANCE_OFFSET_SPLIT_V1', caseId, balanceLedgerId: ledgerId, clientId, detached, amount: movement.amount.toFixed(2), closedAmount: closed.toFixed(2),
+      freeAmount: free.toFixed(2), currency: account.currency, movementDate: movement.createdAt.toISOString(), impact: [impact], reason: dto.reason, documentId: document.id,
+      clientNamedInDocument: dto.clientNamedInDocument === true, supportingDocumentId: supporting?.id ?? null,
+      display: { clientName: names.get(clientId)!, documentTitle: document.title, supportingDocumentTitle: supporting?.title ?? null },
+    };
+    return { intent, account, createdAt, note: ownerChangeNote([impact], names, account.currency) };
+  }
+
+  private splitTotalInvalid() {
+    return new BadRequestException({ code: 'ADVANCE_OFFSET_SPLIT_TOTAL_INVALID', message: '"Borç kapattı" ve "serbest avans" tutarlarının toplamı mahsup tutarına eşit olmalıdır. Kayıt yapılmadı.' });
+  }
+
+  /** Serbest kısım hem müvekkilin avansına hem hesap bakiyesine girer; öteki müvekkillerin avansı değişmez. */
+  private async freeImpact(db: Prisma.TransactionClient, tenantId: string, ownership: CaseOwnership, clientId: string, free: Prisma.Decimal, account: AdvanceAccount) {
+    const impact = addedMovementImpact(ownership, clientId, free, account, { ...account, balance: new Prisma.Decimal(account.balance).plus(free) });
+    return { impact, names: await advanceClientNames(db, tenantId, [clientId]) };
+  }
+
+  /** Ayrılabilir mahsup ve müvekkili; yalnız okur. */
+  private async offset(db: Prisma.TransactionClient, tenantId: string, caseId: string, ledgerId: string) {
+    const { account, ownership } = await this.load(db, tenantId, caseId);
+    const movement = await db.balanceLedger.findFirst({ where: { id: ledgerId, tenantId, caseBalanceId: account.id }, select: { amount: true, currency: true, createdAt: true } });
+    const owner = ownership.ledger.find((row) => row.id === ledgerId);
+    if (!movement || !owner) throw new NotFoundException('Avans hareketi bulunamadı');
+    if (!ownership.dispositionOffsetIds.has(ledgerId) || ownership.offsetSplits.has(ledgerId) || ownership.voidedOffsetIds.has(ledgerId)) throw notSplittable();
+    if (!owner.clientId) {
+      throw new ConflictException({ code: 'ADVANCE_OFFSET_OWNER_REQUIRED', message: 'Mahsubun hangi müvekkile ait olduğu belirlenmemiş. Önce "Müvekkili belirle" ile belgeleyin, sonra ayırın.' });
+    }
+    if (movement.currency !== account.currency) {
+      throw new AdvanceLedgerCurrencyException({ code: 'ADVANCE_LEDGER_CURRENCY_INCONSISTENT', message: 'Mahsubun para birimi avans hesabınınkinden farklı; ayrılamadı.' });
+    }
+    return { account, ownership, movement, clientId: owner.clientId, detached: !ownership.linkedClientIds.has(owner.clientId) };
   }
 
   /** Onay anında talep edenin yetkisi, dosya ve masraf kapsamı yeniden aranır (sahip atamasıyla aynı kapı). */

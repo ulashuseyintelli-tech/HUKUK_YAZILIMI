@@ -4,7 +4,7 @@ import { isClientFinanceHidden } from '../work-scope-permission/client-finance-s
 
 /** Satırı müvekkilin mali verisini (tutar ya da varlığını) taşıyan denetim kaydı türleri. Yeni mali tür buraya yazılır. */
 export const CLIENT_FINANCE_AUDIT_ENTITIES = [
-  'AccountingJournalEntry', 'BalanceLedger', 'BalanceLedgerOwner', 'CaseDocument', 'CASE_FEE_AGREEMENT', 'ClientFinancialDisclosureVersion', 'ClientOffset', 'ClientPayout',
+  'AccountingJournalEntry', 'AdvanceOffsetSplit', 'BalanceLedger', 'BalanceLedgerOwner', 'CaseDocument', 'CASE_FEE_AGREEMENT', 'ClientFinancialDisclosureVersion', 'ClientOffset', 'ClientPayout',
   'ClientPayoutManualReversal', 'ClientStatement', 'ClientStatementNativeSet',
 ] as const;
 /** Mali olmayan türe (görev) yazılan ama müvekkil ekstresinin üretildiğini, ekstre kimliğiyle söyleyen işlemler. */

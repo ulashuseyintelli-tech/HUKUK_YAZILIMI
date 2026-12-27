@@ -14,8 +14,9 @@ import { resolveMoneyInput } from '@/lib/money-input';
 import { formatMoneyString, type CaseBalanceInfo } from '@/lib/api/client-accounting';
 import { caseBalanceOwnerApi, type AdvanceMovement, type AdvanceMovementKind, type AdvanceOwnership, type ExpenseActualNotification } from '@/lib/api/case-balance-owner';
 import { AccountingTable } from './AccountingTable';
-import { AdvanceEffect, ClientSelect, EvidenceSelect, field, FormButtons } from './advance-form-parts';
+import { AdvanceEffect, ClientSelect, EvidenceSelect, field, FormButtons, NamedDocumentChoice, namedDocumentRefusal, type NamedDocument } from './advance-form-parts';
 import { BalanceDifferenceNotice } from './BalanceDifferenceNotice';
+import { OffsetSplitForm } from './OffsetSplitForm';
 import { actionRefusalText, readRefusalText } from './read-refusal';
 
 const KIND_LABELS: Record<AdvanceMovementKind, string> = { credit: 'Avans', debit: 'Borç', 'expense-actual': 'Gerçekleşen masraf' };
@@ -50,6 +51,7 @@ export function AdvanceMovementsSection({ caseId, clientId, caseCurrency, accoun
   const cache = useQueryClient();
   const [writing, setWriting] = useState(false);
   const [assigning, setAssigning] = useState<string | null>(null);
+  const [splitting, setSplitting] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   // Gönderim denemeleri sekme kaydındadır: form sökülse, başka dosyaya geçilse ya da sayfa yenilense de anahtar ve uyarı kaybolmaz.
   const { user, tenant } = useAuth();
@@ -100,7 +102,7 @@ export function AdvanceMovementsSection({ caseId, clientId, caseCurrency, accoun
           </div>
         )}
         {clientId && data?.canWrite && (data.narrowed || (showAll && data.selectionRequired)) && (
-          <button type="button" className="mb-2 text-sm text-blue-600 underline disabled:opacity-50" disabled={writing || !!assigning || !!inFlight} onClick={() => { setNotice(''); setShowAll((all) => !all); }}>
+          <button type="button" className="mb-2 text-sm text-blue-600 underline disabled:opacity-50" disabled={writing || !!assigning || !!splitting || !!inFlight} onClick={() => { setNotice(''); setShowAll((all) => !all); }}>
             {data.narrowed ? 'Dosyanın bütün hareketlerini göster' : 'Yalnız bu müvekkilin hareketlerini göster'}
           </button>
         )}
@@ -128,9 +130,11 @@ export function AdvanceMovementsSection({ caseId, clientId, caseCurrency, accoun
           <div className="overflow-auto border rounded-lg [container-type:inline-size]">
             <AccountingTable head={<><th>Tarih</th><th>Tür</th><th className="text-right">Tutar</th><th>Açıklama</th><th>Müvekkil</th><th /></>}>
               {data.rows.map((row) => (
-                <MovementRow key={row.id} row={row} canWrite={data.canWrite} nameOf={nameOf} open={assigning === row.id} onOpen={() => { setNotice(''); setAssigning(row.id); }}>
-                  <OwnerForm caseId={caseId} row={row} data={data} onCancel={() => setAssigning(null)}
-                    onDone={(message) => { setAssigning(null); done(`${message} Onaylanana kadar müvekkil kaydı değişmez; onaydan sonra da bu hareketi kapsayan eski ekstreler kendiliğinden yenilenmez.`); }} />
+                <MovementRow key={row.id} row={row} canWrite={data.canWrite} nameOf={nameOf} open={assigning === row.id || splitting === row.id}
+                  onOpen={() => { setNotice(''); setSplitting(null); setAssigning(row.id); }} onSplit={() => { setNotice(''); setAssigning(null); setSplitting(row.id); }}>
+                  {splitting === row.id ? <OffsetSplitForm caseId={caseId} row={row} data={data} onCancel={() => setSplitting(null)}
+                    onDone={(message) => { setSplitting(null); done(`${message} Onaylanana kadar kullanılabilir avans değişmez.`); }} /> : <OwnerForm caseId={caseId} row={row} data={data} onCancel={() => setAssigning(null)}
+                    onDone={(message) => { setAssigning(null); done(`${message} Onaylanana kadar müvekkil kaydı değişmez; onaydan sonra da bu hareketi kapsayan eski ekstreler kendiliğinden yenilenmez.`); }} />}
                 </MovementRow>
               ))}
             </AccountingTable>
@@ -141,15 +145,15 @@ export function AdvanceMovementsSection({ caseId, clientId, caseCurrency, accoun
   );
 }
 
-function MovementRow({ row, canWrite, nameOf, open, onOpen, children }: {
-  row: AdvanceMovement; canWrite: boolean; nameOf: (id: string | null) => string; open: boolean; onOpen: () => void; children: React.ReactNode;
+function MovementRow({ row, canWrite, nameOf, open, onOpen, onSplit, children }: {
+  row: AdvanceMovement; canWrite: boolean; nameOf: (id: string | null) => string; open: boolean; onOpen: () => void; onSplit: () => void; children: React.ReactNode;
 }) {
   const documented = row.history.filter((record) => record.basis === 'DOCUMENTED');
   return (
     <>
       <tr>
         <td className="whitespace-nowrap">{dateTime(row.createdAt)}</td>
-        <td>{row.offsetInReview ? 'Avans mahsubu (incelemede)' : movementLabel(row)}</td>
+        <td>{row.offsetInReview ? 'Avans mahsubu (incelemede)' : row.offsetSplit ? 'Avans mahsubu (ayrıldı)' : movementLabel(row)}</td>
         <td className="text-right">{formatMoneyString(row.amount, row.currency)}</td>
         <td className="text-gray-600">{row.description ?? '—'}</td>
         <td>
@@ -158,6 +162,13 @@ function MovementRow({ row, canWrite, nameOf, open, onOpen, children }: {
               : nameOf(row.clientId)}
           {row.unattributedOffset && <div className="text-xs text-amber-800">Alacaklısı yazılmamış eski mahsup; ayrı incelenir.</div>}
           {row.assignRefusal && <div className="text-xs text-amber-800">{row.assignRefusal}</div>}
+          {row.offsetSplit && (
+            <div className="text-xs text-gray-500">
+              Borç kapattı {formatMoneyString(row.offsetSplit.closedAmount, row.currency)} · Serbest avans {formatMoneyString(row.offsetSplit.freeAmount, row.currency)} · {dateTime(row.offsetSplit.createdAt)} · Belge: {[row.offsetSplit.documentRef, row.offsetSplit.supportingDocumentRef].filter(Boolean).join(', ')} · {row.offsetSplit.reason}
+              {row.offsetSplit.voided && <div className="text-amber-800">Dağıtımın tahsilatı iptal edilmiş; serbest kısım kullanılamaz.</div>}
+            </div>
+          )}
+          {row.splitPending && <div className="text-xs text-amber-800">Mahsubu ayırma talebi onay bekliyor.</div>}
           {row.pendingApproval && <div className="text-xs text-amber-800">Müvekkil belirleme talebi onay bekliyor.</div>}
           {documented.map((record) => (
             <div key={record.id} className="text-xs text-gray-500">
@@ -169,6 +180,7 @@ function MovementRow({ row, canWrite, nameOf, open, onOpen, children }: {
           {canWrite && row.assignable && !open && (
             <button type="button" className="px-2 py-1 border rounded text-xs" onClick={onOpen}>{row.state === 'RECORDED' ? 'Müvekkili düzelt' : 'Müvekkili belirle'}</button>
           )}
+          {canWrite && row.splittable && !open && <button type="button" className="ml-1 px-2 py-1 border rounded text-xs" onClick={onSplit}>Mahsubu ayır</button>}
         </td>
       </tr>
       {open && <tr><td colSpan={6} className="bg-gray-50">{/* Tablo geniş, form görünen alan kadar: dar ekranda tablo kaysa da form yerinde kalır. */}<div className="sticky left-2.5 w-[calc(100cqw-1.25rem)]">{children}</div></td></tr>}
@@ -274,9 +286,12 @@ function OwnerForm({ caseId, row, data, onCancel, onDone }: {
   const [reason, setReason] = useState('');
   const [documentRef, setDocumentRef] = useState('');
   const [offsetReviewed, setOffsetReviewed] = useState(false);
+  const [named, setNamed] = useState<NamedDocument>({ supportingDocumentRef: '' });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const current = row.history[0];
+  /** Ayrılmış müvekkilde evraktaki ad beyanı ve gerekirse ikinci evrak istenir (soru 12-A). */
+  const detached = data.clients.some((c) => c.id === clientId && c.detached);
   // Dekont yalnız yeni ya da bugünkü müvekkilinse dayanaktır (sunucu kuralı); müvekkil değişince uymayan seçim düşer.
   const documents = (data.documents ?? []).filter((d) => !d.clientId || d.clientId === clientId || d.clientId === current?.clientId);
   const chosen = documents.some((d) => d.id === documentRef) ? documentRef : '';
@@ -286,12 +301,15 @@ function OwnerForm({ caseId, row, data, onCancel, onDone }: {
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!clientId || !reason.trim() || !chosen) return setError('Müvekkil, gerekçe ve dayanak evrak zorunludur.');
+    const refusal = detached && namedDocumentRefusal(named, chosen);
+    if (refusal) return setError(refusal);
     if (!preview.data) return setError('Avans etkisi görülmeden talep gönderilemez.');
     if (row.unattributedOffset && !offsetReviewed) return setError('Eski mahsubun dağıtım kaydını ayrıca inceleyip işaretleyin.');
     setBusy(true);
     setError('');
     try {
-      const { message } = await caseBalanceOwnerApi.assign(caseId, row.id, { clientId, reason: reason.trim(), documentRef: chosen, ...(current ? { supersedesId: current.id } : {}), ...(row.unattributedOffset ? { offsetReviewed } : {}) });
+      const { message } = await caseBalanceOwnerApi.assign(caseId, row.id, { clientId, reason: reason.trim(), documentRef: chosen, ...(current ? { supersedesId: current.id } : {}), ...(row.unattributedOffset ? { offsetReviewed } : {}),
+        ...(detached ? { clientNamedInDocument: named.clientNamedInDocument, ...(named.clientNamedInDocument ? {} : { supportingDocumentRef: named.supportingDocumentRef }) } : {}) });
       onDone(message);
     } catch (e) {
       setError(actionRefusalText(e, 'Talep gönderilemedi.'));
@@ -308,8 +326,9 @@ function OwnerForm({ caseId, row, data, onCancel, onDone }: {
       </div>
       <EvidenceSelect id={`owner-document-${row.id}`} documents={documents} value={chosen} onChange={setDocumentRef} />
       {clientId && <AdvanceEffect preview={preview} />}
-      {data.clients.some((c) => c.id === clientId && c.detached) && (
-        <p role="note" className="text-xs text-amber-800 sm:col-span-3">Bu müvekkil dosyadan ayrılmış. Gerekçeye, hareketin onun dosyada olduğu döneme ait olduğunu gösteren tarihi yazın (örnek: 15.03.2026). Dosyaya erişimi açılmaz, bildirim gönderilmez.</p>
+      {detached && <NamedDocumentChoice id={`owner-${row.id}`} documents={documents.filter((d) => d.id !== chosen)} value={named} onChange={setNamed} />}
+      {detached && (
+        <p role="note" className="text-xs text-amber-800 sm:col-span-3">Bu müvekkil dosyadan ayrılmış. Gerekçeye ayrıldığı tarihi yazın (örnek: 15.03.2026) ve hareketin ondan önceki döneme ait olduğunu belirtin. Dosyaya erişimi açılmaz, bildirim gönderilmez.</p>
       )}
       {row.unattributedOffset && (
         <label className="text-xs text-amber-800 sm:col-span-3">

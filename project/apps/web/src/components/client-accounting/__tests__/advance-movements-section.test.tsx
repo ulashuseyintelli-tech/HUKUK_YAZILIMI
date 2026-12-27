@@ -641,6 +641,44 @@ describe('Masraf avansı hareketleri', () => {
     expect(screen.getAllByText('Avans mahsubu (incelemede)')).toHaveLength(1);
   });
 
+  it('soru 12 (A): mahsup "borç kapattı" / "serbest avans" diye ayrılır; toplam, ad beyanı ve gerekirse ikinci evrak istenir', async () => {
+    const target = OWNERSHIP.rows.find((r) => r.clientId === 'a')!;
+    data = { ...OWNERSHIP, rows: [{ ...target, amount: '500.00', assignable: false, offsetInReview: true, splittable: true }] };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Mahsubu ayır' }));
+    const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
+    set(/^Borç kapattı/, '300');
+    set(/^Serbest avans/, '199,99');
+    submit();
+    expect(await screen.findByRole('alert')).toHaveTextContent(/toplamı mahsup tutarına .*500,00.* eşit olmalıdır/);
+    set(/^Serbest avans/, '200');
+    await effect();
+    set('Gerekçe', 'Sentetik ayrım');
+    set('Dayanak evrak', 'SENT-9');
+    submit();
+    expect(await screen.findByRole('alert')).toHaveTextContent('adının yazıp yazmadığını seçin');
+    fireEvent.click(screen.getByLabelText('Yazmıyor'));
+    submit();
+    expect(await screen.findByRole('alert')).toHaveTextContent('farklı bir ikinci evrak seçin');
+    set('İkinci (destekleyici) evrak', 'SENT-10');
+    expect(posts()).toEqual([]);
+    submit();
+    expect(await screen.findByRole('status')).toHaveTextContent('Onaylanana kadar kullanılabilir avans değişmez');
+    expect(posts()).toEqual([expect.objectContaining({ path: `/cases/case-1/balance/ledger/${target.id}/offset-split`, body: {
+      closedAmount: '300.00', freeAmount: '200.00', reason: 'Sentetik ayrım', documentRef: 'SENT-9', clientNamedInDocument: false, supportingDocumentRef: 'SENT-10',
+    } })]);
+  });
+
+  it('soru 12 (A): ayrılmış mahsup iki tutarıyla yazar; ayıramayan kişiye düğme sunulmaz', async () => {
+    const target = OWNERSHIP.rows.find((r) => r.clientId === 'a')!;
+    const offsetSplit = { closedAmount: '300.00', freeAmount: '200.00', reason: 'Sentetik ayrım', documentRef: 'Dekont', supportingDocumentRef: null, createdAt: target.createdAt, voided: true };
+    data = { ...OWNERSHIP, rows: [{ ...target, offsetSplit }] };
+    show();
+    expect(await screen.findByText('Avans mahsubu (ayrıldı)')).toBeInTheDocument();
+    expect(screen.getByText(/Borç kapattı .*300,00.* Serbest avans .*200,00/)).toHaveTextContent('serbest kısım kullanılamaz');
+    expect(screen.queryByRole('button', { name: 'Mahsubu ayır' })).toBeNull();
+  });
+
   it('S9 (22): kaynağı doğrulanamayan satırda atama düğmesi yoktur, nedeni yazılır', async () => {
     data = { ...OWNERSHIP, rows: [{ ...row('bozuk', 'UNDETERMINED', null), assignable: false, assignRefusal: 'Bu hareketin kaynağı doğrulanamadı; elle atanamaz.' }] };
     show();

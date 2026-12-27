@@ -187,7 +187,7 @@ describeAdvanceDb('R06b — sahip ataması belge ve ikinci kişi ister', () => {
       expect(await clientRow(t.b)).toMatchObject({ linked: false, detached: true });
       const undated = await t.requestOwner(ledgerId, t.b, { supersedesId });
       expect([undated.status, undated.body.code]).toEqual([400, 'ADVANCE_DETACHED_PERIOD_REQUIRED']);
-      const id = await open(ledgerId, t.b, { supersedesId, reason: DATED });
+      const id = await open(ledgerId, t.b, { supersedesId, reason: DATED, clientNamedInDocument: true });
       expect((await requests())[0].savedIntent).toMatchObject({ detached: true, reason: DATED });
       const before = await t.snapshot();
       expect((await t.approve(id)).status).toBe(201);
@@ -197,6 +197,20 @@ describeAdvanceDb('R06b — sahip ataması belge ve ikinci kişi ister', () => {
       expect(await t.db.caseClient.count({ where: { caseId: t.w.caseId, clientId: t.b } })).toBe(0);
       expect(await clientRow(t.b)).toMatchObject({ linked: false, detached: true });
       for (const path of ['credit', 'debit', 'expense-actual'] as const) expect((await t.write(path, t.b, 1)).body.code).toBe('ADVANCE_CLIENT_INVALID');
+    });
+
+    it('soru 12 (A): belgede müvekkilin adı yoksa tek belge yetmez; ikinci evrakla onaylanır ve beyan denetim kaydında kalır', async () => {
+      const { ledgerId, supersedesId } = await detachedB();
+      const documentRef = await t.evidence('Adsız dekont');
+      const code = async (extra: Row) => (await t.requestOwner(ledgerId, t.b, { supersedesId, reason: DATED, documentRef, ...extra })).body.code;
+      expect(await code({})).toBe('ADVANCE_DOCUMENT_NAME_REVIEW_REQUIRED');
+      expect(await code({ clientNamedInDocument: false })).toBe('ADVANCE_SUPPORTING_EVIDENCE_REQUIRED');
+      expect(await code({ clientNamedInDocument: false, supportingDocumentRef: documentRef })).toBe('ADVANCE_SUPPORTING_EVIDENCE_REQUIRED');
+      expect(await requests()).toEqual([]);
+      const supportingDocumentRef = await t.evidence('Müvekkil yazışması');
+      const id = await open(ledgerId, t.b, { supersedesId, reason: DATED, documentRef, clientNamedInDocument: false, supportingDocumentRef });
+      expect((await t.approve(id)).status).toBe(201);
+      expect((await t.db.auditLog.findFirstOrThrow({ where: { tenantId: t.w.tenantId, action: 'BALANCE_LEDGER_OWNER_CORRECTED' } })).metadata).toMatchObject({ clientNamedInDocument: false, supportingDocumentRef });
     });
 
     it('bu dosyada izi olmayan müvekkil, başka büronunki ve olmayan kimlik aynı ret; kaynağı silinmiş satır ayrılmış müvekkile de atanamaz (22)', async () => {
@@ -218,7 +232,7 @@ describeAdvanceDb('R06b — sahip ataması belge ve ikinci kişi ister', () => {
 
     it('talepten sonra müvekkil yeniden bağlanırsa durum değişmiştir: onay yazılmaz', async () => {
       const { ledgerId, supersedesId } = await detachedB();
-      const id = await open(ledgerId, t.b, { supersedesId, reason: DATED });
+      const id = await open(ledgerId, t.b, { supersedesId, reason: DATED, clientNamedInDocument: true });
       await t.db.caseClient.create({ data: { caseId: t.w.caseId, clientId: t.b, role: 'ORTAK_ALACAKLI' } });
       expect((await t.approve(id)).body.code).toBe('OFFICE_APPROVAL_REQUEST_STALE');
       expect(await ownersOf(ledgerId)).toHaveLength(1);

@@ -31,4 +31,16 @@ export class AssignBalanceLedgerOwnerDto {
   @IsOptional()
   @IsBoolean()
   offsetReviewed?: boolean;
+
+  /** Yalnız ayrılmış müvekkilde zorunlu: evrakta müvekkilin adı yazıyor mu (soru 12-A)? */
+  @IsOptional()
+  @IsBoolean()
+  clientNamedInDocument?: boolean;
+
+  /** Evrakta ad yoksa zorunlu: farklı ikinci evrak. */
+  @trimmed
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  supportingDocumentRef?: string;
 }

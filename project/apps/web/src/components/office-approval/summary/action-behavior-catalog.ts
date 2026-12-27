@@ -24,6 +24,11 @@ export const ACTION_BEHAVIOR_CATALOG: Record<string, string[]> = {
     'Satır müvekkilin sonraki ekstrelerinde görünür. Kayıt silinemez.',
     'Talepten sonra fark, avans tutarı ya da evrak değiştiyse onay reddedilir ve kayıt yazılmaz.',
   ],
+  ADVANCE_OFFSET_SPLIT: [
+    'Yalnız serbest avans kısmı müvekkilin kullanılabilir avansına ve dosya bakiyesine bir kez eklenir; borç kapatan kısım eklenmez.',
+    'Mahsup hareketi ve ekstre değişmez. Mahsup bir kez ayrılır; kayıt değiştirilemez ve silinemez.',
+    'Talepten sonra avans, mahsup, tahsilat ya da evrak değiştiyse onay reddedilir ve kayıt yazılmaz.',
+  ],
   COLLECTION_DISPOSITION_POST: [
     "Tahsilat dağıtımı onaylanır.",
     "Onay sonrası dağıtım post edilmeye hazır hale gelir.",

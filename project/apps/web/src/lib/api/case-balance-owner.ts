@@ -33,6 +33,12 @@ export interface AdvanceMovement {
   pendingApproval?: boolean;
   /** Tahsilat dağıtımındaki avans mahsubu: kullanılabilir avansa eklenmedi, incelemede. */
   offsetInReview?: boolean;
+  /** Bu kullanıcı mahsubu "borç kapattı" / "serbest avans" diye ayırma talebi açabilir (soru 12-A). */
+  splittable?: boolean;
+  /** Mahsubu ayırma talebi onay bekliyor. */
+  splitPending?: boolean;
+  /** Onaylanmış ayrım. `voided`: dağıtımın tahsilatı iptal edilmiş, serbest kısım kullanılamaz. */
+  offsetSplit?: { closedAmount: string; freeAmount: string; reason: string; documentRef: string | null; supportingDocumentRef: string | null; createdAt: string; voided: boolean };
   /** En yeni kayıt başta. */
   history: LedgerOwnerRecord[];
 }
@@ -89,8 +95,16 @@ export const caseBalanceOwnerApi = {
     return (await apiClient.get<AdvanceOwnerPreview>(`${base(caseId)}/ledger/${encodeURIComponent(ledgerId)}/owner/preview?clientId=${encodeURIComponent(clientId)}`)).data;
   },
   /** Atama talebi: sahip kaydı ancak ikinci kişi onaylayınca yazılır. `documentRef` dosyada kayıtlı evrakın kimliğidir. */
-  async assign(caseId: string, ledgerId: string, input: { clientId: string; reason: string; documentRef: string; supersedesId?: string; offsetReviewed?: boolean }) {
+  async assign(caseId: string, ledgerId: string, input: { clientId: string; reason: string; documentRef: string; supersedesId?: string; offsetReviewed?: boolean; clientNamedInDocument?: boolean; supportingDocumentRef?: string }) {
     return (await apiClient.post<{ status: 'PENDING_APPROVAL'; officeApprovalRequestId: string; message: string }>(`${base(caseId)}/ledger/${encodeURIComponent(ledgerId)}/owner`, input)).data;
+  },
+  /** Mahsubun serbest kısmının müvekkilin avansına etkisi; kayıt yazmaz. */
+  async previewOffsetSplit(caseId: string, ledgerId: string, freeAmount: string): Promise<AdvanceOwnerPreview> {
+    return (await apiClient.get<AdvanceOwnerPreview>(`${base(caseId)}/ledger/${encodeURIComponent(ledgerId)}/offset-split/preview?freeAmount=${encodeURIComponent(freeAmount)}`)).data;
+  },
+  /** Mahsubu ayırma talebi: ayrım ancak ikinci kişi onaylayınca yazılır. */
+  async requestOffsetSplit(caseId: string, ledgerId: string, input: { closedAmount: string; freeAmount: string; reason: string; documentRef: string; clientNamedInDocument: boolean; supportingDocumentRef?: string }) {
+    return (await apiClient.post<{ status: 'PENDING_APPROVAL'; officeApprovalRequestId: string; message: string }>(`${base(caseId)}/ledger/${encodeURIComponent(ledgerId)}/offset-split`, input)).data;
   },
   /** Farkın seçilen müvekkile etkisi; kayıt yazmaz. */
   async previewDifference(caseId: string, clientId: string, amount: string): Promise<AdvanceOwnerPreview> {

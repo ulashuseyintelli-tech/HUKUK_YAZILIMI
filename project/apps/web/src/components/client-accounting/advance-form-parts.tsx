@@ -64,3 +64,37 @@ export function FormButtons({ busy, blocked = false, onCancel }: { busy: boolean
     </div>
   );
 }
+
+/** Kişinin beyanı: evrakta müvekkilin adı yazıyor mu? Yazmıyorsa farklı ikinci evrak zorunludur (soru 12-A; kuralı sunucu uygular). */
+export interface NamedDocument {
+  clientNamedInDocument?: boolean;
+  supportingDocumentRef: string;
+}
+
+export function namedDocumentRefusal(value: NamedDocument, documentRef: string): string | null {
+  if (value.clientNamedInDocument === undefined) return 'Dayanak evrakta müvekkilin adının yazıp yazmadığını seçin.';
+  if (!value.clientNamedInDocument && (!value.supportingDocumentRef || value.supportingDocumentRef === documentRef)) {
+    return 'Evrakta müvekkilin adı yazmıyorsa tek başına yetmez; farklı bir ikinci evrak seçin.';
+  }
+  return null;
+}
+
+export function NamedDocumentChoice({ id, documents, value, onChange }: { id: string; documents: AdvanceEvidence[]; value: NamedDocument; onChange: (value: NamedDocument) => void }) {
+  const option = (named: boolean, text: string) => (
+    <label className="mr-4 text-sm">
+      <input type="radio" name={`${id}-named`} checked={value.clientNamedInDocument === named} onChange={() => onChange({ ...value, clientNamedInDocument: named })} /> {text}
+    </label>
+  );
+  return (
+    <>
+      <fieldset>
+        <legend className={labelClass}>Evrakta müvekkilin adı yazıyor mu?</legend>
+        {option(true, 'Yazıyor')}
+        {option(false, 'Yazmıyor')}
+      </fieldset>
+      {value.clientNamedInDocument === false && (
+        <EvidenceSelect id={`${id}-supporting`} label="İkinci (destekleyici) evrak" documents={documents} value={value.supportingDocumentRef} onChange={(supportingDocumentRef) => onChange({ ...value, supportingDocumentRef })} />
+      )}
+    </>
+  );
+}

@@ -28,7 +28,8 @@ const WRITTEN_DATE = /(?<!\d)(?:(?:0?[1-9]|[12]\d|3[01])[./-](?:0?[1-9]|1[0-2])[
 
 /**
  * Yalnız belgeli sahip düzeltmesinde: dosyaya bağlı müvekkil ya da bu dosyada kayıtlı izi olan AYRILMIŞ müvekkil. Ayrılmış müvekkilde
- * hareketin onun dönemine ait olduğu belge + tarih yazılı gerekçe + ikinci kişiyle gösterilir (R06b S9-23, K-6). Dosya bağı kurmaz:
+ * hareketin onun dönemine ait olduğu belge + ayrılma tarihi yazılı gerekçe + ikinci kişiyle gösterilir (R06b S9-23, K-6; owner kararı
+ * 27.12.2026, soru 12-A). Dosya bağı kurmaz:
  * erişim, bildirim ve öteki yazımlar `requireLinkedClient` kuralında kalır. Caller: BalanceLedgerOwnerService (önizleme, talep, onay).
  */
 export function correctableClient(ownership: CaseOwnership, clientId: unknown): { clientId: string; detached: boolean } {
@@ -40,7 +41,7 @@ export function requireDetachedPeriod(reason: string): void {
   if (WRITTEN_DATE.test(reason)) return;
   throw new BadRequestException({
     code: 'ADVANCE_DETACHED_PERIOD_REQUIRED',
-    message: 'Seçilen müvekkil dosyadan ayrılmış. Gerekçeye, hareketin onun dosyada olduğu döneme ait olduğunu gösteren tarihi yazın (örnek: 15.03.2026). Talep açılmadı.',
+    message: 'Seçilen müvekkil dosyadan ayrılmış. Gerekçeye dosyadan ayrıldığı tarihi yazın (örnek: 15.03.2026) ve hareketin ondan önceki döneme ait olduğunu belirtin. Talep açılmadı.',
   });
 }
 

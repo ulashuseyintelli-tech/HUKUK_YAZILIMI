@@ -7913,7 +7913,8 @@ model BalanceLedger {
   expensePaymentReversalOriginals ExpensePaymentReversal[] @relation("ExpensePaymentReversalOriginalBalanceLedger")
   expensePaymentReversalResults   ExpensePaymentReversal[] @relation("ExpensePaymentReversalReversalBalanceLedger")
 
-  owners BalanceLedgerOwner[]
+  owners      BalanceLedgerOwner[]
+  offsetSplit AdvanceOffsetSplit?
 
   @@unique([id, tenantId])
   @@unique([tenantId, postingKey])
@@ -7945,6 +7946,31 @@ model BalanceLedgerOwner {
   @@unique([balanceLedgerId, version])
   @@index([tenantId])
   @@index([clientId])
+}
+
+/// Dağıtımın avans mahsubunun belgeli ayrımı (owner kararı 27.12.2026, soru 12-A). Satır başına tek kayıt; değiştirilemez (tetikleyici).
+/// `freeAmount` onay işleminde `CaseBalance.balance` tutarına bir kez eklenir; defter satırı ve ekstre değişmez.
+model AdvanceOffsetSplit {
+  id              String        @id @default(cuid())
+  tenantId        String
+  balanceLedgerId String
+  balanceLedger   BalanceLedger @relation(fields: [balanceLedgerId, tenantId], references: [id, tenantId], onDelete: Cascade)
+
+  closedAmount Decimal @db.Decimal(15, 2) // borç kapattı: avansa girmez
+  freeAmount   Decimal @db.Decimal(15, 2) // serbest avans
+
+  reason                String
+  documentRef           String
+  clientNamedInDocument Boolean // false ise ikinci evrak zorunlu
+  supportingDocumentRef String?
+
+  approvalRequestId String   @unique // OfficeApprovalRequest.id (FK yok)
+  createdById       String
+  approvedById      String
+  createdAt         DateTime @default(now())
+
+  @@unique([balanceLedgerId, tenantId])
+  @@index([tenantId])
 }
 
 enum BalanceLedgerType {

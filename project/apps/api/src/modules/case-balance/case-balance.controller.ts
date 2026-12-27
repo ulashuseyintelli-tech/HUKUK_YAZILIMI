@@ -3,7 +3,7 @@ import { F03ReadGuard } from '../../common/f03-read.guard';
 import { BalanceLedgerOwnerService } from './balance-ledger-owner.service';
 import { AssignBalanceLedgerOwnerDto } from './balance-ledger-owner.dto';
 import { AdvanceCorrectionService } from './advance-correction.service';
-import { RecordBalanceDifferenceDto } from './advance-correction.dto';
+import { RecordBalanceDifferenceDto, SplitAdvanceOffsetDto } from './advance-correction.dto';
 import { AdvanceLedgerCurrencyException } from './advance-sufficiency';
 import { CaseBalanceService, CreditBalanceDto, DebitBalanceDto, InsufficientAdvanceException, PostExpenseActualDto } from './case-balance.service';
 import { AuthGuard } from '@nestjs/passport';
@@ -158,6 +158,28 @@ export class CaseBalanceController {
   async previewOwner(@Param('caseId') caseId: string, @Param('ledgerId') ledgerId: string, @Query('clientId') clientId: string, @Req() req: AuthRequest) {
     await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
     return this.requireLedgerOwners().preview(req.user.tenantId, caseId, ledgerId, clientId, req.user.id);
+  }
+
+  /**
+   * Soru 12 (A) — mahsubun serbest kısmı müvekkilin avansını ne yapar (salt okunur; talepten önce gösterilir)
+   * GET /cases/:caseId/balance/ledger/:ledgerId/offset-split/preview?freeAmount=
+   */
+  @CaseViewScoped()
+  @Get('ledger/:ledgerId/offset-split/preview')
+  async previewOffsetSplit(@Param('caseId') caseId: string, @Param('ledgerId') ledgerId: string, @Query('freeAmount') freeAmount: string, @Req() req: AuthRequest) {
+    await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
+    return this.requireCorrections().previewOffsetSplit(req.user.tenantId, caseId, ledgerId, freeAmount, req.user.id);
+  }
+
+  /**
+   * Soru 12 (A) — mahsubu "borç kapattı" / "serbest avans" diye ayırma TALEBİ; ikinci kişi onaylayınca yazılır
+   * POST /cases/:caseId/balance/ledger/:ledgerId/offset-split
+   */
+  @CaseViewScoped()
+  @Post('ledger/:ledgerId/offset-split')
+  async requestOffsetSplit(@Param('caseId') caseId: string, @Param('ledgerId') ledgerId: string, @Body() dto: SplitAdvanceOffsetDto, @Req() req: AuthRequest) {
+    await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
+    return this.requireCorrections().requestOffsetSplit(req.user.tenantId, caseId, ledgerId, dto, req.user.id);
   }
 
   /**

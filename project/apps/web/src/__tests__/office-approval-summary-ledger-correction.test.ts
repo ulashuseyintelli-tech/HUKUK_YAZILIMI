@@ -65,10 +65,31 @@ describe('açıklanamayan bakiye farkı (soru 64-A)', () => {
   });
 });
 
+describe('avans mahsubunun ayrılması (soru 12-A)', () => {
+  const split = {
+    version: 'ADVANCE_OFFSET_SPLIT_V1', caseId: 'd', clientId: 'a', detached: false, amount: '500.00', closedAmount: '300.00', freeAmount: '200.00', currency: 'TRY', movementDate: '2026-10-10T10:00:00.000Z',
+    impact: [{ clientId: 'a', advanceBefore: '300.00', advanceAfter: '500.00', openAmount: '0.00' }], reason: 'Sentetik gerekçe', documentId: 'e', clientNamedInDocument: false,
+    display: { clientName: 'Sentetik Müvekkil', documentTitle: 'Sentetik dekont', supportingDocumentTitle: 'Sentetik yazışma' },
+  };
+  const values = (change = {}) => Object.fromEntries(getApprovalSummary('ADVANCE_OFFSET_SPLIT', { ...split, ...change }).fields.map((field) => [field.label, field.value]));
+  it('iki kısmı, etkiyi, ad beyanını ve ikinci evrakı gösterir', () => {
+    expect(values()).toMatchObject({
+      'Borç kapattı': '300,00 TRY', 'Serbest avans': '200,00 TRY', 'Sentetik Müvekkil avansı': '300,00 TRY → 500,00 TRY',
+      'Evrakta müvekkilin adı': 'Yazmıyor (talep edenin beyanı)', 'İkinci evrak': 'Sentetik yazışma',
+    });
+    expect(actionLabel('ADVANCE_OFFSET_SPLIT')).toBe('Avans mahsubunun ayrılması');
+  });
+  it('eksik niyet ya da ad yokken ikinci evrakı olmayan niyet özetlenmez', () => {
+    for (const change of [{ version: 'V9' }, { freeAmount: undefined }, { clientNamedInDocument: undefined }, { display: { ...split.display, supportingDocumentTitle: null } }]) {
+      expect(getApprovalSummary('ADVANCE_OFFSET_SPLIT', { ...split, ...change }).kind).toBe('unsafe');
+    }
+  });
+});
+
 describe('tutarları gizlenen düzeltme (Y-76)', () => {
   it('iki işlemde de sunucunun nedeni özet olarak yazar; ham veriye düşmez', () => {
     const hidden = { version: 'V1', caseId: 'd', amountsHidden: true, notice: 'Sentetik neden.' };
-    for (const code of ['EXPENSE_PAYMENT_CORRECTION', 'BALANCE_LEDGER_OWNER_ASSIGNMENT', 'ADVANCE_BALANCE_DIFFERENCE']) {
+    for (const code of ['EXPENSE_PAYMENT_CORRECTION', 'BALANCE_LEDGER_OWNER_ASSIGNMENT', 'ADVANCE_BALANCE_DIFFERENCE', 'ADVANCE_OFFSET_SPLIT']) {
       expect(getApprovalSummary(code, hidden)).toMatchObject({ kind: 'summary', fields: [{ label: 'Tutarlar', value: 'Sentetik neden.' }] });
     }
   });
