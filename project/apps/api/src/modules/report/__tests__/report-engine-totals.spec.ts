@@ -1,5 +1,5 @@
 /** Dosya raporları ile hesap motoru aynı tutarı yazar (gerçek motor, sentetik dosya). 10.000 TL, %36,5 → günde 10 TL. */
-import { balanceService, day, feri, payment, principal, rate, type Dossier } from '../../interest-engine/orchestration/__tests__/r06f-balance.fixture';
+import { balanceService, day, feri, interestFree, payment, principal, rate, type Dossier } from '../../interest-engine/orchestration/__tests__/r06f-balance.fixture';
 import { ReportService } from '../report.service';
 
 const CASE_ROW = { id: 'c1', fileNumber: '2026/1', client: { displayName: 'Sentetik' }, caseStatus: 'DERDEST', caseDate: day('2025-01-01'), createdAt: day('2025-01-01'), debtors: [], principalAmount: 10_000, currency: 'TRY' };
@@ -56,4 +56,14 @@ it.each(['2026-02-30', '30.02.2026', ''])('takvimde olmayan gün (%s) kaydırıl
   await expect(service.getCaseDebtReport('t1', 'c1', bad)).rejects.toThrow('takvimde');
   await expect(service.getInterestReport('t1', 'c1', undefined, bad)).rejects.toThrow('takvimde');
   await expect(service.getInterestReport('t1', 'c1', bad)).rejects.toThrow('takvimde');
+});
+
+it.each([
+  ['faiz istenmiyor', interestFree('a', 10_000)],
+  ['faiz henüz başlamadı', principal('a', 10_000, '2025-06-01')],
+])('%s: faiz bilinen sıfırdır; toplam ve kalan borç masrafla birlikte yazılır', async (_name, item) => {
+  const paid = [payment('o1', '2025-01-11', 1_000)];
+  const report = await reports({ items: [item, feri('m', 'EXPENSE', 200), feri('v', 'ATTORNEY_FEE', 300)], payments: paid }).getCaseDebtReport('t1', 'c1', '2025-01-21');
+  expect(report.claimDetails).toMatchObject({ interestAmount: 0, expenseAmount: 200, attorneyFeeAmount: 300, totalClaim: 10_500 });
+  expect(report.balance).toMatchObject({ remainingDebt: 9_500, remainingPrincipal: 9_500, remainingInterest: 0, remainingExpense: 0, remainingAttorneyFee: 0 });
 });
