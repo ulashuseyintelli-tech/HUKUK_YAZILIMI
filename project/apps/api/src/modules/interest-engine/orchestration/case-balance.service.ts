@@ -35,7 +35,7 @@ import type { LedgerPaymentRow, CollectionRow, PaymentMapDiagnostic } from '../c
 import { classifyCurrency, groupByCurrency } from '../calc-prep/currency-grouper';
 import type { CurrencyGroupDiagnostic } from '../calc-prep/currency-grouper';
 import { deriveRateRequirements } from '../calc-prep/rate-requirements';
-import { findUncoveredRateBuckets } from '../calc-prep/rate-coverage';
+import { accrualPeriodOf, findUncoveredRateBuckets } from '../calc-prep/rate-coverage';
 import type { UncoveredRateBucket } from '../calc-prep/rate-coverage';
 import {
   computedPrincipalFreeInterest,
@@ -45,7 +45,7 @@ import {
   type PrincipalFreeInterestItem,
   type PrincipalFreeInterestResult,
 } from './principal-free-interest';
-import { ClaimBucket, AncillaryType, InterestTypeCode } from '../types/domain.types';
+import { ClaimBucket, AncillaryType, InterestTypeCode, type Payment } from '../types/domain.types';
 import { caseInterestTypeChoiceRequired } from './case-principal-interest';
 import { filingDayOf, toClaimItemInput, toISO, toNum } from './claim-item-input';
 import { buildFeeBuckets, type ComponentWarning } from './fee-buckets';
@@ -764,6 +764,7 @@ export class CaseBalanceService {
         // K3-L TK-2: oran verisi faiz dönemini gün gün kapsamıyorsa motor ÇALIŞTIRILMAZ — komşu/gelecek oran ya da
         // sıfır faizle "kesin" toplam üretilmez. Bilinen anapara korunur (kapsanan kovalar grossPrincipal'da, kapsanmayanlar
         // simüle edilmeyen anapara olarak); eksik dönem tanıda gösterilir. D2-b1 ile aynı sözleşme (ADR-014 RD01).
+        group.buckets = this.endPaidBeforeRateGap(caseId, group.buckets, group.payments, rates, asOfDate, now);
         const uncovered = findUncoveredRateBuckets(group.buckets, rates, asOfDate);
         if (uncovered.length > 0) {
           const uncoveredIds = new Set(uncovered.map((bucket) => bucket.claimItemId));
@@ -1125,6 +1126,33 @@ export class CaseBalanceService {
       ? await this.rateProvider.getRatesForPeriodInTransaction(options, readContext)
       : await this.rateProvider.getRatesForPeriod(options);
     return rates.map(toEntityRate);
+  }
+
+  /**
+   * Oransız dönem, alacağın aslı ve faizi o güne kadar tamamen ödenmişse bakiyeyi etkilemez: kovanın faizi ilk oransız günde
+   * bitirilir. Ödenmemiş en küçük tutar varsa kova değişmez ve hesap oran eksikliğiyle durur.
+   */
+  private endPaidBeforeRateGap(
+    caseId: string,
+    buckets: ClaimBucket[],
+    payments: Payment[],
+    rates: RateEntry[],
+    asOfDate: string,
+    now: string,
+  ): ClaimBucket[] {
+    const firstGap = new Map(findUncoveredRateBuckets(buckets, rates, asOfDate).map((row) => [row.claimItemId, row.gaps[0].from] as [string, string]));
+    if (firstGap.size === 0 || payments.length === 0) return buckets;
+    const gapDay = [...firstGap.values()].sort()[0];
+    // Oran boşluğundan önceki durum; boşluk günündeki ödeme o günün faizini kapatmış sayılmaz
+    const before = buckets.filter((bucket) => accrualPeriodOf(bucket, asOfDate).start < gapDay || bucket.nonAccruing);
+    const paid = payments.filter((payment) => payment.date < gapDay);
+    if (before.length !== buckets.length || paid.length === 0) return buckets;
+    const states = this.engine.computeBalance(
+      { caseId, claimBuckets: before, payments: paid, asOfDate: gapDay, mode: CalculationMode.PREVIEW, options: DEFAULT_OPTIONS },
+      rates, now, DEFAULT_INTERPRETATION_PROFILE_ID,
+    ).finalDebtStates ?? [];
+    const closed = (id: string) => states.some((state) => state.claimId === id && state.principal === 0 && state.accruedInterest === 0);
+    return buckets.map((bucket) => (firstGap.has(bucket.id) && closed(bucket.id) ? { ...bucket, endDate: gapDay } : bucket));
   }
 
   private async gatherRates(

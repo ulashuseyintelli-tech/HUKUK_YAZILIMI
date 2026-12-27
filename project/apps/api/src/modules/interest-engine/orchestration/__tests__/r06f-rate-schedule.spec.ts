@@ -50,6 +50,22 @@ describe('sözleşme oran çizelgesi: akdi ve temerrüt ayrı', () => {
   });
 });
 
+describe('oran boşluğu kapanmış borcu durdurmaz', () => {
+  const run = (paid: number) => balance({
+    items: [principal('p1', 1000, '2025-01-01')], payments: [payment('o1', '2025-01-11', paid)], rates: [rate('l', '2024-01-01', '2025-01-31', 36.5)],
+  }, '2025-03-01');
+
+  it('oransız günden önce tamamen ödenmiş alacak: bakiye sıfır, dönem dökümü ödeme gününde biter', async () => {
+    const raw = await run(1010);
+    expect(raw.currencyResults[0].result).toMatchObject({ totalInterest: 10, totalDue: 0 });
+    expect(segments(raw)).toEqual([['2025-01-01', '2025-01-11', 10, 0.365, 10, undefined, expect.any(String)]]);
+  });
+
+  it('bir kuruş kalmışsa hesap durur', async () => {
+    expect((await run(1009.99)).currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
+  });
+});
+
 describe('döviz: TL oranı ve kaynaksız oran uygulanmaz', () => {
   const usd = (extra: Record<string, unknown>) => principal('u1', 1000, '2025-01-01', { currency: 'USD', ...extra });
   const bank = [row('DOVIZ_BANKA', '2025-01-01', '2025-12-31', 3.65, 'USD')];
