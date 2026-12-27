@@ -3,7 +3,7 @@
  * ayrı bir faiz formülü ya da oran YOKTUR; `Case.interestRate` kullanılmaz. Hesaplanamayan faiz 0 değildir: tutar null
  * döner ve nedeni yazılır. Belge gününe kadar hesaplanan dosya belgeleri işlemiş faizi aynı yerden okur.
  *
- * <remarks>Çağrıldığı yerler: readCaseInterest() → ReportService, document/case-document-amounts.ts; readPrincipalFreeInterest() → document/case-document-amounts.ts.</remarks>
+ * <remarks>Çağrıldığı yerler: readCaseDebt() → ReportService, CollectionService.calculateCover(), AiService; readCaseInterest() → ReportService, document/case-document-amounts.ts; readPrincipalFreeInterest() → document/case-document-amounts.ts.</remarks>
  */
 import { BadRequestException } from '@nestjs/common';
 import { roleRefusal } from '../../common/f03-role-refusal';
@@ -106,6 +106,12 @@ export function otherCurrenciesOf(balance: CaseBalanceResult, currency: string):
   return accountRows(balance).filter((row) => row.paraBirimi !== currency).map((row) => ({
     currency: row.paraBirimi, totalClaim: row.toplamBorc, remainingDebt: row.kalanBorc, ...(row.gerekceler.length > 0 ? { reason: row.gerekceler.join(' ') } : {}),
   }));
+}
+
+/** Toplam ve kalan borç yazılamıyorsa nedeni. Faiz bilinse de tutarı ya da para birimi eksik kalem toplamı boş bırakabilir. */
+export function debtUnavailableReason(interest: ReportInterest): string | undefined {
+  if (!interest.available) return interest.reason;
+  return (interest.totals?.remainingDebt ?? null) === null ? 'Alacak kalemlerinden birinin tutarı ya da para birimi eksik; toplam hesap yapılamadı.' : undefined;
 }
 
 /** Rapor günü: takvimde olmayan gün (30 Şubat) sonraki aya kaydırılmaz. */

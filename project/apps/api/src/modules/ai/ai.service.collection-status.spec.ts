@@ -38,6 +38,9 @@ describe('AiService — collection status filtresi', () => {
     };
   }
 
+  /** Hesap motorunun borcu: asıl alacak eksi tahsilattan bilerek farklı; istem çıkarma yapmaz, bunu yazar. */
+  const DEBT = { interest: { available: true, totals: { principal: 100000, totalClaim: 112000, remainingDebt: 81234 } }, others: [] };
+
   const NON_CONFIRMED = [
     { amount: 30000, status: 'CANCELLED' },
     { amount: 5000, status: 'PENDING' },
@@ -66,25 +69,26 @@ describe('AiService — collection status filtresi', () => {
     expect(prediction.recommendations.join(' ')).toContain('taksitlendirme');
   });
 
-  it('PROMPT (öneri): "Tahsil Edilen/Kalan Borç" yalnız CONFIRMED üzerinden yazılır', () => {
+  it('PROMPT (öneri): "Tahsil Edilen" yalnız CONFIRMED üzerinden, "Kalan Borç" hesap motorundan yazılır', () => {
     const svc = new AiService(makePrisma(null), makeConfig());
     const caseData = makeCaseData([...NON_CONFIRMED, { amount: 25000, status: 'CONFIRMED' }]);
 
-    const prompt = (svc as any).buildSuggestionPrompt(caseData) as string;
+    const prompt = (svc as any).buildSuggestionPrompt(caseData, DEBT) as string;
 
     expect(prompt).toContain('- Tahsil Edilen: 25000 TL'); // 36000'lik gürültü hariç
-    expect(prompt).toContain('- Kalan Borç: 75000 TL');
+    expect(prompt).toContain('- Kalan Borç: 81234 TL');
   });
 
   it('PROMPT (tahmin): "Tahsilat Oranı" yalnız CONFIRMED üzerinden yazılır (%0.0 / %25.0)', () => {
     const svc = new AiService(makePrisma(null), makeConfig());
 
-    const noneConfirmed = (svc as any).buildPredictionPrompt(makeCaseData(NON_CONFIRMED)) as string;
+    const noneConfirmed = (svc as any).buildPredictionPrompt(makeCaseData(NON_CONFIRMED), DEBT) as string;
     expect(noneConfirmed).toContain('- Tahsil Edilen: 0 TL');
     expect(noneConfirmed).toContain('- Tahsilat Oranı: 0.0%');
 
     const withConfirmed = (svc as any).buildPredictionPrompt(
       makeCaseData([...NON_CONFIRMED, { amount: 25000, status: 'CONFIRMED' }]),
+      DEBT,
     ) as string;
     expect(withConfirmed).toContain('- Tahsil Edilen: 25000 TL');
     expect(withConfirmed).toContain('- Tahsilat Oranı: 25.0%');
@@ -100,11 +104,11 @@ describe('AiService — collection status filtresi', () => {
       { amount: 7000, status: 'CANCELLED', allocationHold: { status: 'REVERSED' } },
     ]);
 
-    const prompt = (svc as any).buildSuggestionPrompt(caseData) as string;
+    const prompt = (svc as any).buildSuggestionPrompt(caseData, DEBT) as string;
 
     expect(prompt).toContain('- Tahsil Edilen: 30000 TL');
     expect(prompt).toContain('- Mahsubu Bekleyen Tahsilat (borçtan düşülmedi): 15000 TL');
-    expect(prompt).toContain('- Kalan Borç: 70000 TL');
+    expect(prompt).toContain('- Kalan Borç: 81234 TL');
   });
 
   it('K3-L (fallback tahmin): yalnız mahsubu bekleyen tahsilat varsa "borçlu ödüyor" sinyali üretilmez', async () => {
@@ -140,7 +144,7 @@ describe('AiService — collection status filtresi', () => {
       { amount: 15000, status: 'CONFIRMED', allocationHold: { status: 'HELD' } },
     ]);
 
-    const prompt = (svc as any).buildPredictionPrompt(caseData) as string;
+    const prompt = (svc as any).buildPredictionPrompt(caseData, DEBT) as string;
 
     expect(prompt).toContain('- Tahsil Edilen: 25000 TL');
     expect(prompt).toContain('- Tahsilat Oranı: 25.0%');

@@ -56,7 +56,7 @@ import { OccurredAtConfidence } from "../icrabot/domain-event-ingest/domain-even
 import { SummaryEngineService } from "../summary-engine/summary-engine.service";
 import { turkeyTodayAsUtcMidnight } from "../../common/turkey-calendar";
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
-import { interestPeriods, readCaseDebt } from "../report/report-interest";
+import { debtUnavailableReason, interestPeriods, readCaseDebt } from "../report/report-interest";
 import {
   AllocationBreakdown,
   emptyBreakdown,
@@ -2234,12 +2234,7 @@ export class CollectionService {
       ? interestPeriods(interest.segments, "0000-01-01", asOfDate).map((period) => period.startDate).sort()[0]
       : undefined;
 
-    // Faiz bilinse de toplam yazılamayabilir (tutarı ya da para birimi eksik kalem); neden boş bırakılmaz
-    const unavailableReason = !interest.available
-      ? interest.reason
-      : (totals?.remainingDebt ?? null) === null
-        ? "Alacak kalemlerinden birinin tutarı ya da para birimi eksik; toplam hesap yapılamadı."
-        : undefined;
+    const unavailableReason = debtUnavailableReason(interest);
 
     // G3b: mahsup kırılımı kanonik kaynaktan (ledger-varsa-ledger / yoksa-CollectionAllocation).
     const bd = await this.getCollectedBreakdown(tenantId, caseId);
