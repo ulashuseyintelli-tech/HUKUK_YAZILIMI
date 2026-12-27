@@ -21,20 +21,23 @@ export interface CaseInterestSource {
 }
 
 /**
- * Dosya düzeyi faiz türü — kalem kendi türünü taşımıyorsa kullanılır.
- * K3-L KP-2 / TK-13: açıkça seçilmiş tür (YASAL dahil) EZİLMEZ. Kaynağı bilinmeyen eski YASAL'da (şema varsayılanı
- * olabilir) çek / senet / fatura takibi ticari sayılır; uyarı hesap özetinde gösterilir.
+ * Dosya ticari görünüyor ama faiz türünü kimse açıkça seçmemiş mi? Kaynağı bilinmeyen YASAL, şema varsayılanı olabilir;
+ * ticari iş, taraf sıfatı ve talep kayıttan anlaşılmaz. Kanuni ya da avans TAHMİN EDİLMEZ: kalem kendi türünü taşımıyorsa
+ * hesap ve belge, avukat tür seçene kadar durur. Açıkça seçilmiş tür (YASAL dahil) ezilmez.
  *
- * <remarks>Çağrıldığı yerler: casePrincipalInterest().</remarks>
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - casePrincipalInterest() → takip belgeleri, açılış masraf talebi
+ * - CaseBalanceService.computeCaseBalance() → dosya bakiyesi
+ * </remarks>
  */
-export function caseInterestTypeOf(source: CaseInterestSource): string {
-  if (source.interestType && (source.interestType !== 'YASAL' || isExplicitCaseInterestType(source.metadata))) {
-    return source.interestType;
-  }
-  const isTicari =
+export function caseInterestTypeChoiceRequired(source: CaseInterestSource): boolean {
+  if (source.interestType && source.interestType !== 'YASAL') return false;
+  if (source.interestType && isExplicitCaseInterestType(source.metadata)) return false;
+  return (
     ['CHECK', 'BOND', 'KAMBIYO'].includes(source.type || '') ||
-    ['FATURA', 'CEK', 'SENET', 'KAMBIYO_CEK', 'KAMBIYO_SENET', 'CARI_HESAP', 'TICARI'].includes(source.subCategory || '');
-  return isTicari ? 'TICARI' : 'YASAL';
+    ['FATURA', 'CEK', 'SENET', 'KAMBIYO_CEK', 'KAMBIYO_SENET', 'CARI_HESAP', 'TICARI'].includes(source.subCategory || '')
+  );
 }
 
 /**
@@ -46,7 +49,8 @@ export function caseInterestTypeOf(source: CaseInterestSource): string {
  */
 export function casePrincipalInterest(source: CaseInterestSource, items: ClaimItemInput[]): PrincipalInterestResolution[] {
   return resolvePrincipalInterest(items, {
-    interestType: caseInterestTypeOf(source),
+    interestType: source.interestType || 'YASAL',
+    typeChoiceRequired: caseInterestTypeChoiceRequired(source),
     interestTypeSource: readCaseInterestTypeSource(source.metadata),
     interestStartDate: toISO(source.interestStartDate),
     enforcementProceedingDate: filingDayOf(source.caseDate),

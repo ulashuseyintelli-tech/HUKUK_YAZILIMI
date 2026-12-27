@@ -223,7 +223,7 @@ describe('takip yolu seçimi — yalnız AÇIK seçimden (owner kararı 2026-09-
 describe('alacak kalemleri ve toplamlar', () => {
   it('yalnız ACTIVE + sanal olmayan kalem; kanonik tutar demandedAmount; tazminat toplama girer; satırlar = toplam', async () => {
     const { getCaseData } = buildService({
-      type: 'CHECK',
+      type: 'CHECK', interestType: 'TICARI',
       claimItems: [
         { itemType: 'PRINCIPAL', amount: 9000, demandedAmount: 10000, status: 'ACTIVE', isVirtual: false, description: 'Çek Bedeli' },
         { itemType: 'CHECK_PENALTY', amount: 1000, demandedAmount: 1000, status: 'ACTIVE', isVirtual: false, isAllDebtorsLiable: false, liableDebtorIds: ['d-kesideci'] },
@@ -429,7 +429,7 @@ describe('üretim kaydı ve istemci önizlemesi', () => {
     };
     const audit = { log: jest.fn(async () => undefined) };
     const { service } = buildService(
-      { type: 'CHECK', claimItems: [{ itemType: 'PRINCIPAL', demandedAmount: 100, amount: 100, status: 'ACTIVE', isVirtual: false }] },
+      { type: 'CHECK', interestType: 'TICARI', claimItems: [{ itemType: 'PRINCIPAL', demandedAmount: 100, amount: 100, status: 'ACTIVE', isVirtual: false }] },
       { artifact, audit, instruments: [CEK_INSTRUMENT] },
     );
     const result = await service.generateDocumentFromCase('case-1', 'XML', 'takip-talebi', 'v1', 't1', 'user-1');

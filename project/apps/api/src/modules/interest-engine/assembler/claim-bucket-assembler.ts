@@ -94,6 +94,8 @@ export interface CaseInterestFallback {
    * kaynağı açık değilse uyarı üretilir (hesap sürer; tür geçersiz sayılmaz).
    */
   interestTypeSource?: 'REQUEST_EXPLICIT' | 'SYSTEM_DEFAULT' | null;
+  /** Ticari görünen dosyada tür açıkça seçilmemiş (`caseInterestTypeChoiceRequired`): dosya türü kaleme bağlanmaz. */
+  typeChoiceRequired?: boolean;
 }
 
 export type AssemblerDiagnosticCode =
@@ -122,6 +124,8 @@ export type AssemblerDiagnosticCode =
   | 'INTEREST_POLICY_HOLD'
   /** Kayıtlı faiz bitişi başlangıçtan sonra değil; dönem yok → çözülemeyen (sıfır sayılmaz). */
   | 'INTEREST_END_BEFORE_START'
+  /** Çek / senet / fatura görünen dosyada faiz türü açıkça seçilmemiş; kanuni ya da avans tahmin edilmez → çözülemeyen. */
+  | 'INTEREST_TYPE_CHOICE_REQUIRED'
   /**
    * K3-L KP-2: kalem faiz türünü dosya düzeyinden (YASAL) aldı ama dosya türü açıkça seçilmemiş ya da kaynağı
    * doğrulanamıyor. UYARI — engel değil (hesap sürer; tür geçersiz sayılmaz, değiştirilmez).
@@ -202,6 +206,7 @@ const TERMINAL_PRINCIPAL_CODES: ReadonlySet<AssemblerDiagnosticCode> = new Set<A
   'NO_INTEREST_AUDIT_INCOMPLETE',
   'INTEREST_POLICY_HOLD',
   'INTEREST_END_BEFORE_START',
+  'INTEREST_TYPE_CHOICE_REQUIRED',
 ]);
 
 /** K3-L D2-b1: kovası üretilmeyen principal → taşınan kayıt (bu kalem için basılan tanılardan). */
@@ -656,9 +661,8 @@ function resolveInterestConfig(
   // kaynağıdır. Kademe 3'ün case-tarihini SESSİZCE item-tarihinin üzerine yazmasını önlemek için
   // ayrı, adlandırılmış bir kademe olarak eklendi (mevcut atomik-kaynak modeli bozulmadı).
   if (item.interestStartDate != null && ctx.caseInterest?.interestType) {
-    const caseCode = resolveCaseCompatibilityType(ctx.caseInterest.interestType, item.id, diagnostics);
+    const caseCode = resolveCaseCompatibilityType(ctx.caseInterest, item, diagnostics);
     if (!caseCode) return null;
-    noteUnconfirmedCaseInterestType(item, ctx.caseInterest, diagnostics);
     return {
       interestTypeCode: caseCode,
       interestRate: item.interestRate ?? null,
@@ -682,9 +686,8 @@ function resolveInterestConfig(
 
   // 3) Case-level fallback (yalnız tür + başlangıç; rate YOK)
   if (ctx.caseInterest?.interestType) {
-    const caseCode = resolveCaseCompatibilityType(ctx.caseInterest.interestType, item.id, diagnostics);
+    const caseCode = resolveCaseCompatibilityType(ctx.caseInterest, item, diagnostics);
     if (!caseCode) return null;
-    noteUnconfirmedCaseInterestType(item, ctx.caseInterest, diagnostics);
     return {
       interestTypeCode: caseCode,
       interestRate: null,
@@ -765,15 +768,22 @@ function resolveOwnInterestConfig(
 }
 
 function resolveCaseCompatibilityType(
-  legacyType: string,
-  claimItemId: string,
+  caseInterest: CaseInterestFallback,
+  item: ClaimItemInput,
   diagnostics: AssemblerDiagnostic[],
 ): InterestTypeCode | null {
+  const legacyType = caseInterest.interestType ?? '';
+  if (caseInterest.typeChoiceRequired) {
+    diagnostics.push({ code: 'INTEREST_TYPE_CHOICE_REQUIRED', claimItemId: item.id, detail: `caseInterestType=${legacyType}` });
+    return null;
+  }
   try {
-    return mapInterestTypeString(legacyType);
+    const code = mapInterestTypeString(legacyType);
+    noteUnconfirmedCaseInterestType(item, caseInterest, diagnostics);
+    return code;
   } catch (error) {
     if (error instanceof UnsupportedInterestTypeError) {
-      diagnostics.push({ code: 'UNSUPPORTED_INTEREST_TYPE', claimItemId, detail: legacyType });
+      diagnostics.push({ code: 'UNSUPPORTED_INTEREST_TYPE', claimItemId: item.id, detail: legacyType });
       return null;
     }
     throw error;

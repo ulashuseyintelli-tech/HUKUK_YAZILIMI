@@ -45,6 +45,7 @@ import {
   type PrincipalFreeInterestResult,
 } from './principal-free-interest';
 import { ClaimBucket, AncillaryType, InterestTypeCode } from '../types/domain.types';
+import { caseInterestTypeChoiceRequired } from './case-principal-interest';
 import { filingDayOf, toClaimItemInput, toISO, toNum } from './claim-item-input';
 import { toEntityRate } from '../rates/to-entity-rate';
 import { RateEntry, RateSourceType } from '../rates/rate-entry.entity';
@@ -435,7 +436,7 @@ export class CaseBalanceService {
     const caseRow = await (readContext ?? this.prisma).case.findFirst({
       where: { id: caseId, tenantId },
       // K3-L KP-2: dosya faiz türünün kaynağı (metadata.interestTypeSource) — dosya düzeyine düşen kalemde uyarı için
-      select: { interestType: true, interestStartDate: true, caseDate: true, metadata: true },
+      select: { interestType: true, interestStartDate: true, caseDate: true, metadata: true, type: true, subCategory: true },
     });
     if (!caseRow) {
       empty.diagnostics.fatal.push({ code: 'CASE_NOT_FOUND', caseId });
@@ -503,6 +504,7 @@ export class CaseBalanceService {
       enforcementProceedingDate: filingDayOf(caseRow.caseDate),
       // K3-L KP-2
       interestTypeSource: readCaseInterestTypeSource((caseRow as { metadata?: unknown }).metadata),
+      typeChoiceRequired: caseInterestTypeChoiceRequired(caseRow),
     });
 
     // 4. Payments (G4b-1)
