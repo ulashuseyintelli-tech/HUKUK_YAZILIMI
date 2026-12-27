@@ -310,7 +310,7 @@ describeAdvanceDb('Karar 20 — ret hiçbir mali görünümü, kabul hiçbir esk
       await accepted(path, t.b, 500);
       await refused(path, t.b, 100); // A'nın ödemesi duruyor
       const rows = await history();
-      expect((await t.reversePayment(paymentId)).status).toBe(201); // B onu harcayamadığı için geri alınabilir
+      await t.correctPayment(paymentId); // B onu harcayamadığı için geri alınabilir
       await expectHistoryKept(rows);
       expect(await reconcile()).toEqual({ [t.a]: '0.00', [t.b]: '0.00' });
       await t.legacy(300);

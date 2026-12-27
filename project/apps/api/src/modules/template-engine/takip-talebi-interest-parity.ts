@@ -1,5 +1,6 @@
 import type { Due } from '@prisma/client';
 import { EXPECTED_LEGACY_MIRROR } from '../uyap/numeric-interest-projection.adapter';
+import type { SplitInterestAmounts } from './split-interest-sentence';
 import { isPrincipalClaimType } from './template-case-classification';
 
 /**
@@ -12,6 +13,14 @@ import { isPrincipalClaimType } from './template-case-classification';
 export interface TakipTalebiInterestClaim {
   /** Takip talebi faiz istiyor mu; false iken tür ve oran anlamsızdır. */
   readonly demanded: boolean;
+  /** Faiz istenip istenmediği yazılmamış yan alacakların tür adları; doluysa karşılaştırma yapılmaz, çıktı durur. */
+  readonly undecided?: readonly string[];
+  /** Faizi yazılı nafaka satırı takip talebine girmiyor; UYAP dosyası da durur. */
+  readonly outsideItems?: boolean;
+  /** Faizli ve faizsiz kalem birlikte: takip talebi ayrı cümle onayını beklediğinden UYAP dosyası da bekler (soru 53-A). */
+  readonly awaitsSplitSentence?: boolean;
+  /** Yalnız karma dosyada: faiz istenen tutarlar. Faizsiz kalem fark sayılmaz; faizli satırların toplamı bunlarla aynı olmalıdır. */
+  readonly interestAmounts?: SplitInterestAmounts;
   readonly type: string;
   readonly rate: number | null;
   /** Takip tarihi (YYYY-AA-GG); kayıtlı değilse null. */
@@ -74,8 +83,9 @@ export function compareInterestClaims(
   };
   const hasInterest = (line: UyapInterestLine) => Boolean(line.interestType || line.interestStartDate || line.interestRate !== null);
   const principalLines = lines.filter((line) => line.principal);
+  const split = claim.demanded ? claim.interestAmounts : undefined;
 
-  for (const line of principalLines) {
+  for (const line of split ? lines.filter(hasInterest) : principalLines) {
     if (!claim.demanded) {
       if (hasInterest(line)) add('faiz bilgisi', 'faiz istenmiyor', `${typeLabel(line.interestType)} faiz yazılıyor`);
       continue;
@@ -111,6 +121,13 @@ export function compareInterestClaims(
     }
   }
 
+  if (split) {
+    const interestTotal = (principal: boolean) => lines.filter((line) => line.principal === principal && hasInterest(line)).reduce((sum, line) => sum + line.amount, 0);
+    const amount = (value: number) => (sameNumber(value, 0) ? 'faiz istenmiyor' : amountLabel(value, claim.currency));
+    if (!sameNumber(interestTotal(true), split.principal)) add('faiz bilgisi', amount(split.principal), amount(interestTotal(true)));
+    if (!sameNumber(interestTotal(false), split.side)) add('yan kalem faizi', amount(split.side), amount(interestTotal(false)));
+    return differences;
+  }
   const sideLine = lines.find((line) => !line.principal && hasInterest(line));
   if (sideLine) add('yan kalem faizi', 'yalnız asıl alacağa istenir', `${amountLabel(sideLine.amount, sideLine.currency ?? '')} yan kaleme de yazılıyor`.replace('  ', ' '));
   return differences;

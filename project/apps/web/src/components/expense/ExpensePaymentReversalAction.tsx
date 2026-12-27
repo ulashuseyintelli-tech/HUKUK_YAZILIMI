@@ -8,7 +8,10 @@ import { turkeyCalendarDate } from '@/lib/turkey-calendar';
 
 const paymentDay = (instant: string) => turkeyCalendarDate(new Date(instant)).split('-').reverse().join('.');
 
-/** Existing case Finance row only; eligibility and every financial coordinate are server-owned. */
+/**
+ * Existing case Finance row only; every financial coordinate is server-owned. Avans yetse de düzeltme dayanak evrak ve ikinci kişinin
+ * onayıyla yapılır; ekranda doğrudan ters kayıt yolu yoktur (owner kararı 27.12.2026, soru 80).
+ */
 export function ExpensePaymentReversalAction({ expenseId, caseId, onReversed }: {
   expenseId: string; caseId: string; onReversed?: () => void | Promise<void>;
 }) {
@@ -33,7 +36,7 @@ export function ExpensePaymentReversalAction({ expenseId, caseId, onReversed }: 
   const choice = source?.payments.find(row => row.expensePaymentId === selected);
   const correction = choice?.correction;
   const documents = source?.documents ?? [];
-  const ready = !!choice && (choice.eligible || (!!correction && !!documentId)) && confirmed && reason.trim().length >= 10 && !outcome?.ok;
+  const ready = !!choice && !!correction && !!documentId && confirmed && reason.trim().length >= 10 && !outcome?.ok;
   if (!user) return null;
 
   const load = async () => {
@@ -52,9 +55,7 @@ export function ExpensePaymentReversalAction({ expenseId, caseId, onReversed }: 
     if (pending.current || !choice || !ready) return;
     const token = Symbol(); pending.current = token; setBusy(true); setResult(null);
     try {
-      const value = correction
-        ? await api.requestExpensePaymentCorrection(expenseId, choice.expensePaymentId, reason.trim(), documentId)
-        : await api.reverseExpensePayment(expenseId, choice.expensePaymentId, reason.trim());
+      const value = await api.requestExpensePaymentCorrection(expenseId, choice.expensePaymentId, reason.trim(), documentId);
       if (current.current !== key || pending.current !== token) return;
       if (value.originalAmount !== choice.originalAmount || value.currency !== choice.currency) throw new Error('Ters kayıt sonucu seçilen kaynakla eşleşmiyor; güncel kaydı yeniden okuyun.');
       if (value.status === 'PENDING_APPROVAL') {
@@ -63,13 +64,13 @@ export function ExpensePaymentReversalAction({ expenseId, caseId, onReversed }: 
       }
       setView(previous => previous?.key === key ? { key, value: { ...previous.value, payments: previous.value.payments.map(row => row.expensePaymentId === choice.expensePaymentId
         ? { ...row, eligible: false, completedAt: value.completedAt, blockedReason: null, correction: undefined } : row) } } : previous);
-      setResult({ key, ok: true, message: 'Tam ters kayıt tamamlandı. Özgün ödeme geçmişi korundu; banka iadesi veya talep iptali yapılmadı.' });
+      setResult({ key, ok: true, message: 'Bu ödemenin tam ters kaydı daha önce tamamlanmış. Özgün ödeme geçmişi korundu; banka iadesi veya talep iptali yapılmadı.' });
       try { await onReversed?.(); } catch {
-        if (current.current === key) setResult({ key, ok: true, message: 'Tam ters kayıt tamamlandı; güncel liste okunamadı. Listeyi yeniden okuyun.' });
+        if (current.current === key) setResult({ key, ok: true, message: 'Bu ödemenin tam ters kaydı daha önce tamamlanmış; güncel liste okunamadı. Listeyi yeniden okuyun.' });
       }
     } catch (error) {
       if (current.current === key && pending.current === token) {
-        setView(null); setResult({ key, ok: false, message: toActionError(error, 'Ters kayıt tamamlanamadı; otomatik tekrar yapılmadı.').message });
+        setView(null); setResult({ key, ok: false, message: toActionError(error, 'Düzeltme talebi gönderilemedi; otomatik tekrar yapılmadı.').message });
       }
     } finally {
       if (current.current === key && pending.current === token) { pending.current = null; setBusy(false); }
@@ -77,18 +78,18 @@ export function ExpensePaymentReversalAction({ expenseId, caseId, onReversed }: 
   };
   return <div className="mt-2 border-t pt-2 text-xs">
     <button type="button" onClick={load} disabled={busy} className="rounded border px-2 py-1 disabled:opacity-50">Ödeme düzeltme kaydını aç</button>
-    <p className="mt-1 text-gray-500">Ödemeyi yalnız büro ortağı ya da yöneticisi ters kaydedebilir.</p>
+    <p className="mt-1 text-gray-500">Düzeltmeyi yalnız büro ortağı ya da yöneticisi isteyebilir. Avans yetse de dayanak evrak, gerekçe ve ikinci kişinin onayı gerekir.</p>
     {source && <div>
       {source.payments.length === 0 && <p>Bu talepte kayıtlı ödeme yok.</p>}
       {source.payments.map(row => <p key={row.expensePaymentId}>
-        {row.originalAmount} {row.currency} — {row.completedAt ? 'Tam ters kaydedildi; özgün ödeme geçmiştedir.' : row.correction
-          ? 'Avans yetmiyor; dayanak evrak ve ikinci kişinin onayıyla düzeltilebilir.' : row.blockedReason === 'EXPENSE_PAYMENT_REVERSAL_INSUFFICIENT_BALANCE'
-          ? 'Kaynak dosya avans bakiyesi yetersiz.' : row.blockedReason ? 'Kaynak veya işlem koşulları doğrulanamadı.' : 'Tam düzeltme için seçilebilir.'}
+        {row.originalAmount} {row.currency} — {row.completedAt ? 'Tam ters kaydedildi; özgün ödeme geçmiştedir.' : !row.correction ? 'Kaynak veya işlem koşulları doğrulanamadı.'
+          : row.blockedReason === 'EXPENSE_PAYMENT_REVERSAL_INSUFFICIENT_BALANCE' ? 'Avans yetmiyor; dayanak evrak ve ikinci kişinin onayıyla düzeltilebilir.'
+            : 'Dayanak evrak ve ikinci kişinin onayıyla düzeltilebilir.'}
       </p>)}
-      {source.payments.some(row => row.eligible || row.correction) && <>
+      {source.payments.some(row => row.correction) && <>
         <label>Özgün ödeme<select aria-label="Ters kaydedilecek ödeme" disabled={busy || outcome?.ok} value={selected}
           onChange={event => { setSelected(event.target.value); setDocumentId(''); setConfirmed(false); }}>
-          <option value="">Seçiniz</option>{source.payments.filter(row => row.eligible || row.correction).map(row => <option key={row.expensePaymentId} value={row.expensePaymentId}>
+          <option value="">Seçiniz</option>{source.payments.filter(row => row.correction).map(row => <option key={row.expensePaymentId} value={row.expensePaymentId}>
             {row.originalAmount} {row.currency} — {paymentDay(row.paymentDate)}</option>)}
         </select></label>
         {correction && <div className="my-1 rounded border border-amber-300 bg-amber-50 p-2">
@@ -101,12 +102,10 @@ export function ExpensePaymentReversalAction({ expenseId, caseId, onReversed }: 
         </div>}
         <label className="block">Ters kayıt gerekçesi<textarea aria-label="Ödeme ters kayıt gerekçesi" value={reason} disabled={busy || outcome?.ok}
           onChange={event => setReason(event.target.value)} className="block w-full rounded border p-2" /></label>
-        <label className="block"><input type="checkbox" checked={confirmed} disabled={busy || !choice || (!choice.eligible && !documentId) || outcome?.ok}
-          onChange={event => setConfirmed(event.target.checked)} /> {correction
-            ? 'Ödemenin hatalı kaydedildiğini ve açık tutarı gördüm; tamamının düzeltilmesini istiyorum.'
-            : 'Özgün ödemenin tamamını aynı hesap ve para biriminde düzeltmeyi onaylıyorum.'}</label>
+        <label className="block"><input type="checkbox" checked={confirmed} disabled={busy || !choice || !documentId || outcome?.ok}
+          onChange={event => setConfirmed(event.target.checked)} /> Ödemenin hatalı kaydedildiğini ve avansa etkisini gördüm; tamamının düzeltilmesini istiyorum.</label>
         <button type="button" onClick={reverse} disabled={busy || !ready}
-          className="rounded border px-2 py-1 disabled:opacity-50">{busy ? 'İşleniyor…' : correction ? 'İkinci Kişinin Onayına Gönder' : 'Tam Ters Kayıt Yap'}</button>
+          className="rounded border px-2 py-1 disabled:opacity-50">{busy ? 'İşleniyor…' : 'İkinci Kişinin Onayına Gönder'}</button>
       </>}
     </div>}
     {outcome && <p role={outcome.ok ? 'status' : 'alert'}>{outcome.message}</p>}

@@ -23,6 +23,7 @@ import { ExpenseViewService } from '../expense-view.service';
 import {
   cleanupRemainingWorld, createRemainingWorld, createWorldPartner, D, offsetDto, remainingFootprint, RemainingWorld, seedApprovedReimbursement, seedHeldReimbursement,
 } from './expense-remaining-world.fixture';
+import { correctExpensePayment } from './expense-correction.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('FINAL R03 B02-EK-1 remaining and reserved require disposable TEST_DATABASE_URL');
@@ -50,6 +51,7 @@ dbDescribe('FINAL R03 B02-EK-1 — kalan ile dağıtıma ayrılan her yerde ayn�
   let approvals: OfficeApprovalService;
   let settlementRead: ClientSettlementReadService;
   let w: RemainingWorld;
+  let requests: ExpenseRequestService;
 
   const call = (method: 'post' | 'get', path: string, body?: object) => {
     const req = http(app.getHttpServer())[method](`/expense-requests${path}`).set('x-test-user-id', w.adminId);
@@ -61,7 +63,7 @@ dbDescribe('FINAL R03 B02-EK-1 — kalan ile dağıtıma ayrılan her yerde ayn�
   });
   const reverseLastPayment = async () => {
     const payment = await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: w.expenseRequestId }, orderBy: { createdAt: 'desc' } });
-    return call('post', `/${w.expenseRequestId}/payments/${payment.id}/reverse`, { reason: 'Sentetik düzeltme gerekçesi' });
+    return correctExpensePayment(db, requests, { tenantId: w.tenantId, requestId: w.expenseRequestId, paymentId: payment.id, actorId: w.adminId });
   };
   const applyOffset = (amount: number) => offsets.createOffset(w.tenantId, w.adminId, offsetDto(w, amount, `reserved-${++keySeq}`) as never);
   const post = (dispositionId: string) => posting.post(w.tenantId, dispositionId, { userId: w.adminId });
@@ -101,7 +103,7 @@ dbDescribe('FINAL R03 B02-EK-1 — kalan ile dağıtıma ayrılan her yerde ayn�
     const writer = new AccountingJournalWriterService(db);
     const audit = new AuditService(db);
     settlementRead = new ClientSettlementReadService(db);
-    const requests = new ExpenseRequestService(db, new CaseBalanceService(db, writer), {} as never,
+    requests = new ExpenseRequestService(db, new CaseBalanceService(db, writer), {} as never,
       { sendExpenseRequest: jest.fn() } as never, { dispatch: jest.fn().mockResolvedValue({ status: 'sent' }) } as never,
       { getOfficeIdentity: jest.fn().mockResolvedValue({ name: 'Synthetic Office' }) } as never, writer,
       undefined, new WorkScopePermissionService(db, audit), undefined, undefined, settlementRead);
@@ -217,7 +219,7 @@ dbDescribe('FINAL R03 B02-EK-1 — kalan ile dağıtıma ayrılan her yerde ayn�
       await expect(post(dispositionId)).rejects.toMatchObject({ response: { code: 'EXPENSE_REIMBURSEMENT_EXCEEDS_REMAINING' } });
       expect(await remainingFootprint(db, w)).toEqual(stuck);
 
-      expect((await reverseLastPayment()).status).toBe(201);
+      expect((await reverseLastPayment()).status).toBe('COMPLETED');
       expect((await screens())[0]).toEqual({ remaining: '1000.00', reserved: '300.00', blocked: false });
       await post(dispositionId);
       expect((await screens())[0]).toEqual({ remaining: '700.00', reserved: '0.00', blocked: false });

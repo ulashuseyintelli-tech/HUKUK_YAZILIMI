@@ -114,6 +114,12 @@ interface ExternalCase {
   canManualClose?: boolean;
 }
 
+/** 89/2 ve 89/3 belgesi, önceki ihbarnamenin tarihi girilmeden üretilmez (owner kararı 27.12.2026, soru 69-A). */
+const missingNoticeDates = (tp: ThirdParty, stage: string): string[] => [
+  ...((stage === "89_2" || stage === "89_3") && !tp.ihbarname89_1_date ? ["89/1"] : []),
+  ...(stage === "89_3" && !tp.ihbarname89_2_date ? ["89/2"] : []),
+];
+
 interface ThirdPartyPanelProps {
   caseDebtorId: string;
   debtorName: string;
@@ -587,11 +593,17 @@ interface OcrExternalCaseResult {
                     </div>
                     
                     {/* Belge Oluştur Butonu */}
+                    {missingNoticeDates(tp, status.currentStage).length > 0 && (
+                      <p role="note" className="text-xs text-amber-700">
+                        {status.currentStage.replace("_", "/")} belgesi oluşturulamıyor: {missingNoticeDates(tp, status.currentStage).join(" ve ")} ihbarnamesinin tarihi girilmemiş.
+                      </p>
+                    )}
                     {status.currentStage !== "NONE" && (
                       <button
                         type="button"
+                        disabled={missingNoticeDates(tp, status.currentStage).length > 0}
                         onClick={() => handleGenerateIhbarname(tp, status.currentStage)}
-                        className="px-3 py-1.5 bg-purple-500 text-white text-xs rounded-lg hover:bg-purple-600 flex items-center gap-1"
+                        className="px-3 py-1.5 bg-purple-500 text-white text-xs rounded-lg hover:bg-purple-600 disabled:opacity-50 flex items-center gap-1"
                       >
                         <FileText className="h-3 w-3" />
                         {status.currentStage} Belgesi

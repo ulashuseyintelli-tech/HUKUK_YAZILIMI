@@ -67,6 +67,7 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
   "case-balance/case-receipt.controller.ts": {
     "GET /cases/:caseId/receipts": "case-balance/case-receipt.service.ts::access",
     "POST /cases/:caseId/receipts": "case-balance/case-receipt.service.ts::access",
+    "POST /cases/:caseId/receipts/:receiptId/invalidate": "case-balance/case-receipt.service.ts::access",
     "GET /cases/:caseId/receipts/:receiptId/content": "case-balance/case-receipt.service.ts::access",
   },
   "case/case-payment-preview.controller.ts": {
@@ -142,6 +143,10 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
   "client-notification/expense-send-closure.controller.ts": {
     "GET /expense-requests/:id/send-closure": "client-notification/expense-send-closure.service.ts::assertInScope",
     "POST /expense-requests/:id/close-send": "client-notification/expense-send-closure.service.ts::assertInScope",
+  },
+  "client-notification/held-client-message.controller.ts": {
+    "GET /cases/:caseId/held-client-messages": "client-notification/held-client-message.service.ts::heldRows",
+    "POST /cases/:caseId/held-client-messages/:id/send": "client-notification/held-client-message.service.ts::heldRows",
   },
   "client-notification/notification-dispatch.controller.ts": {
     "POST /client-notifications/resend": "client-notification/notification-dispatcher.service.ts::resendForActor",

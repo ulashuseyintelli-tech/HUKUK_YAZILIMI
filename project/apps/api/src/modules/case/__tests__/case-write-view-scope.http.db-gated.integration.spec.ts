@@ -10,6 +10,7 @@ import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import * as request from "supertest";
 import { CASE_NOT_FOUND, ScopeWorld, buildScopeApp, createScopeWorld, expectHiddenResponse, scopeFlag } from "../../../../test/p3-scope-world";
+import { INTEREST_FREE } from "../../../../test/interest-claim-seeds";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AutomationModule } from "../../automation/automation.module";
 import { CalendarModule } from "../../calendar/calendar.module";
@@ -100,7 +101,7 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
     const noteId = (await db.caseLifecycle.create({ data: { caseId, stage: "INITIAL", action: "NOTE_ADDED", description: note } })).id;
     const caseDebtorId = (await db.caseDebtor.create({ data: { caseId, debtorId: s.debtor } })).id;
     const dueId = (await db.due.create({ data: { caseId, type: "NAFAKA", amount: 100, dueDate: new Date("2026-01-01T00:00:00Z") } as never })).id;
-    const claimItemId = (await db.claimItem.create({ data: { tenantId, caseId, itemType: "PRINCIPAL", originalAmount: 1000, demandedAmount: 1000, amount: 1000 } as never })).id;
+    const claimItemId = (await db.claimItem.create({ data: { tenantId, caseId, itemType: "PRINCIPAL", originalAmount: 1000, demandedAmount: 1000, amount: 1000, ...INTEREST_FREE } as never })).id; // soru 19-A: faizi belirsiz dosya kapatılamaz
     const collection = async (status: "PENDING" | "CONFIRMED") =>
       (await db.collection.create({ data: { tenantId, caseId, amount: 10, type: "BANK_TRANSFER", date: new Date("2026-01-02T00:00:00Z"), idempotencyKey: randomUUID(), status, description: note } as never })).id;
     const collectionId = await collection("PENDING");
@@ -180,7 +181,8 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
     { name: "DELETE /cases/:id/staff/:caseStaffId", verb: "delete", path: (t) => `/cases/${t.caseId}/staff/${t.caseStaffId}`, ok: 200, adminOnly: true, nested: true },
     { name: "POST /cases/:id/dues", verb: "post", path: (t) => `/cases/${t.caseId}/dues`, body: () => ({ type: "EXPENSE", amount: 5, dueDate: "2026-02-01" }), ...finance, ok: 202 },
     { name: "PATCH /cases/:id/dues/:dueId", verb: "patch", path: (t) => `/cases/${t.caseId}/dues/${t.dueId}`, body: () => ({ description: "EK09" }), ...finance, ok: 200, nested: true },
-    { name: "DELETE /cases/:id/dues/:dueId", verb: "delete", path: (t) => `/cases/${t.caseId}/dues/${t.dueId}`, ...finance, ok: 202, nested: true },
+    // Dosyada tahsilat var: kalem kalıcı silinmez (owner kararı 27.12.2026, soru 68). Hareketsiz dosyadaki silme talebi: case-permanent-delete.
+    { name: "DELETE /cases/:id/dues/:dueId", verb: "delete", path: (t) => `/cases/${t.caseId}/dues/${t.dueId}`, ...finance, ok: 409, nested: true },
     { name: "POST /cases/:id/collections", verb: "post", path: (t) => `/cases/${t.caseId}/collections`, body: receipt, ...finance },
     { name: "PATCH /cases/:id/collections/:collectionId", verb: "patch", path: (t) => `/cases/${t.caseId}/collections/${t.collectionId}`, body: () => ({ notes: "EK09" }), ok: 200, nested: true },
     { name: "POST /cases/:id/collections/:collectionId/cancel", verb: "post", path: (t) => `/cases/${t.caseId}/collections/${t.confirmedId}/cancel`, body: () => ({ reason: "EK09" }), ok: 201, nested: true },

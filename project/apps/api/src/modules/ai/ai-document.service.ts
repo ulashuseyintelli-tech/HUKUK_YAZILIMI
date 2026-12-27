@@ -1,3 +1,5 @@
+import { interestRateUnverifiedError } from '../template-engine/interest-rate-gate';
+import { interestAmountsVerified } from '../template-engine/verified-interest-rate';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import OpenAI from 'openai';
@@ -244,6 +246,8 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
   ): Promise<GeneratedDocument> {
     const template = this.getTemplate(templateCode);
     let content = template.content;
+    // Soru 56-A: kaynağı doğrulanamayan faiz tutarı belgeye yazılmaz; tutar sıfır değilse belge durur
+    if (!interestAmountsVerified() && content.includes('{{faiz}}') && /[1-9]/.test(variables.faiz ?? '')) throw interestRateUnverifiedError();
 
     // Değişkenleri yerleştir
     Object.entries(variables).forEach(([key, value]) => {

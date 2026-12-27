@@ -10,6 +10,7 @@
  *  6. Dosya referansı X2 primitifinin ETİKETİ ve DEĞERİ ile basılır; C3 kendi etiketini üretmez.
  *  7. Gerçek byte üretimi attachment'a uygun Buffer döndürür (pdf-poppler KULLANILMAZ).
  */
+import * as interestRate from '../../template-engine/verified-interest-rate';
 import { ClientStatementLineType, ClientStatementStatus } from '@prisma/client';
 import {
   CLIENT_STATEMENT_LINE_LABELS_TR,
@@ -172,7 +173,7 @@ describe('CAD C3-B02 — ekstre PDF belge sözleşmesi', () => {
     expect(serialized).toContain('Dönem Sonu Bakiye: 120,00 TL (Müvekkil lehine)');
   });
 
-  it('[X3-B03] tahakkuk faizi bilgi tutarı olarak görünür; kaynak iç-ID ve bakiye etkisi render dışı kalır', () => {
+  it('[X3-B03] tahakkuk faizi (oran doğrulanmışsa) bilgi tutarı olarak görünür; doğrulanmamışsa belgeye hiç yazılmaz (soru 56-A); kaynak iç-ID ve bakiye etkisi render dışı kalır', () => {
     const rawStatement = {
       caseId: null,
       currency: 'TRY',
@@ -194,12 +195,19 @@ describe('CAD C3-B02 — ekstre PDF belge sözleşmesi', () => {
         note: 'Bilgi amaçlı; müvekkil bakiyesine dahil değildir.',
       }],
     };
-    const render = buildClientStatementRender({
+    const build = () => buildClientStatementRender({
       statement: rawStatement as any,
       officeName: 'Telli Hukuk',
       clientName: 'Müvekkil',
       fileReferences: new Map([['case-internal-123', ref]]),
     });
+    const closed = build();
+    expect([closed.lines.length, closed.closingBalance]).toEqual([0, '120.00']);
+    expect(JSON.stringify(buildClientStatementPdfDocument(closed))).not.toContain('45,67');
+
+    const verified = jest.spyOn(interestRate, 'interestAmountsVerified').mockReturnValue(true);
+    const render = build();
+    verified.mockRestore();
     const serializedRender = JSON.stringify(render);
     expect(serializedRender).toContain('45.67');
     expect(serializedRender).not.toContain('allocation-internal-456');

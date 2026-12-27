@@ -42,6 +42,9 @@ const CLOSE_STATUS_LABELS: Readonly<Record<string, string>> = {
   BATAK: 'Batak',
   MAHSUP: 'Mahsup',
   TEMLIK: 'Temlik',
+  SULH: 'Sulh',
+  FERAGAT: 'Feragat',
+  AZIL: 'Azil',
 };
 
 /** Mali kapanış onayına takılan statü değişikliği (409). `approvalRequestId` kapanış talebidir; `refusal` ret kaydının açıklaması. */

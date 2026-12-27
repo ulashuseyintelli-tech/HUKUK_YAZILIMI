@@ -338,6 +338,7 @@ describeWithDisposableDb('K3 ÇEK auto-generate formation (HTTP + ikinci avukat 
       const service = Object.assign(Object.create(CaseService.prototype), {
         prisma: app.get(PrismaService, { strict: false }),
         logger: new Logger('K3L-summary'),
+        collectionService: { allocationVerified: async () => true }, // tahsilatsız dosya
       }) as CaseService;
       return service.getCalculationSummary(f.tenantId, f.caseId, '2026-09-28') as Promise<any>;
     };

@@ -108,6 +108,7 @@ export class AccountingJournalReversalService {
     await this.assertOriginalVisible(scope, normalized.tenantId, normalized.actorUserId, normalized.originalJournalEntryId);
 
     return this.prisma.$transaction(async (tx) => {
+      await assertNotExpensePayment(tx, normalized.tenantId, normalized.originalJournalEntryId);
       const txResult = await reverseAccountingJournalEntryInTransaction(
         tx,
         this.journalWriter,
@@ -186,6 +187,20 @@ export class AccountingJournalReversalService {
         message: 'This accounting journal reversal requires PARTNER or MANAGER office-admin capacity.',
       });
     }
+  }
+}
+
+/**
+ * Masraf ödemesinin fişi bu genel uçtan ters çevrilemez: tek kişi, belgesiz ve müvekkilin avansını değiştirmeden ödemeyi geri almış
+ * olurdu. Tek yol belge ve ikinci kişi onayı isteyen ödeme düzeltmesidir (owner kararı 27.12.2026, soru 80). Görünürlük ve mali izin
+ * denetiminden SONRA çağrılır. Caller: AccountingJournalReversalService.reverseEntry.
+ */
+async function assertNotExpensePayment(tx: Prisma.TransactionClient, tenantId: string, id: string): Promise<void> {
+  if (await tx.accountingJournalEntry.findFirst({ where: { id, tenantId, sourceType: 'EXPENSE_PAYMENT' }, select: { id: true } })) {
+    throw new ConflictException({
+      code: 'ACCOUNTING_JOURNAL_REVERSAL_EXPENSE_PAYMENT',
+      message: 'Masraf ödemesinin kaydı buradan ters çevrilemez. Dosyadaki masraf talebinin "Ödeme düzeltme kaydı" bölümünden dayanak evrak ve ikinci kişinin onayıyla düzeltilir.',
+    });
   }
 }
 

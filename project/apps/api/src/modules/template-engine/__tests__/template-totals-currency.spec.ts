@@ -31,6 +31,8 @@ import {
 } from '../template-totals-currency';
 
 // Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+// Ölçülen para birimi ve toplamdır. Faizli + faizsiz kalemli dosyanın durması (53-A) mixed-interest-demand testindedir.
+jest.mock('../split-interest-sentence', () => ({ ...jest.requireActual('../split-interest-sentence'), splitInterestDemand: () => null }));
 jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async ({ currency }: { currency: string }) => (currency === 'TRY' ? 24 : 9) }));
 
 const FILE_LABEL = (paraBirimi: string): TemplateTotalsLabel => ({ paraBirimi, kaynak: 'DOSYA_PARA_BIRIMI' });
@@ -275,6 +277,7 @@ describe('TemplateEngineService — resmî çıktı ret kapısı HER üretim yol
     currency,
     status: 'ACTIVE',
     isVirtual: false,
+    ...(itemType === 'EXPENSE' ? { interestAccrualStatus: 'NO_INTEREST' } : {}), // 69-A: masrafın faiz durumu yazılı olmalı
   });
 
   const MIXED_ITEMS = [claimItem('PRINCIPAL', 10_000, 'USD'), claimItem('PRINCIPAL', 5_000, 'EUR'), claimItem('PRINCIPAL', 2_000, 'TRY')];
@@ -455,10 +458,10 @@ describe('TemplateEngineService — resmî çıktı ret kapısı HER üretim yol
       expect((artifact.create.mock.calls[0] as any[])[0].data.dataHash).toBe((service as any).generateDataHash(data));
     });
 
-    it('kalemsiz dosya reddedilmez (toplam 0, para birimi çelişkisi yok)', async () => {
+    it('alacak girilmemiş dosyada 0,00 tutarlı belge çıkmaz (69-A)', async () => {
       const { service } = buildService({ claimItems: [], dues: [], principalAmount: 0 });
 
-      await expect(service.generateOdemeEmriFromCase('case-1', 't1')).resolves.toMatchObject({ templateCode: 'ORNEK_7_ILAMSIZ' });
+      await expect(service.generateOdemeEmriFromCase('case-1', 't1')).rejects.toMatchObject({ response: { code: 'ALACAK_KALEMI_YOK' } });
     });
 
     it('istemci verisiyle üretim (dosya kaydı yok) kapıya GİRMEZ: toplam istemciden gelir (kapsam dışı, ayrıca listelenir)', () => {

@@ -113,9 +113,8 @@ dbDescribe('FINAL R03 F06R03-S9-169 — paket talebinin kalem satırları ve e-p
     expect((await world.send(office, id)).body).toMatchObject({ success: true, newlySent: true });
     expect(world.smtp.accepted).toHaveLength(1);
     const [notification] = await db.clientNotification.findMany({ where: { dedupeKey: { contains: `:ExpenseRequest:${id}:` } } });
-    expect(notification.body).toContain('Başvurma harcı: 615,40');
-    expect(notification.body).toContain('Diğer masraf: 40,00 TL — Sentetik noter gideri');
-    expect(notification.body).toContain('660,60');
+    expect(notification.body).toContain('masraf avansı gerekmektedir. Tutar ve ayrıntılar için büromuzla iletişime geçebilirsiniz.');
+    expect(notification.body).not.toMatch(/Başvurma|615,40|40,00|noter|660,60/);
   });
 
   it('e-posta kapısı gevşemez: 0 tutarlı kalemi olan paket talebi ve kalem satırı bulunmayan eski talep gönderilmez; eski talep doldurulmaz', async () => {

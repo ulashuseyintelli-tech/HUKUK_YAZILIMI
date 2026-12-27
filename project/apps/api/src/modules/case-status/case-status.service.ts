@@ -3,6 +3,8 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { lockCaseOrderForChange } from '@/common/case-task-order';
 import { LegalCaseStatus, type Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
+import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
+import { assertCloseInterestSettled } from './case-close-interest-gate';
 import {
   assertApprovalNotOlderThanFinancialClose,
   assertNoPendingFinancialClose,
@@ -179,6 +181,7 @@ export class CaseStatusService {
     private prisma: PrismaService,
     // K-EK-04 ret kaydı (AuditModule küreseldir; uygulamada her zaman vardır).
     @Optional() private readonly audit?: AuditService,
+    @Optional() private readonly caseBalance?: CaseBalanceService,
   ) {}
 
   // Başlangıç statüsü doğrula (B.5)
@@ -199,6 +202,7 @@ export class CaseStatusService {
   /// P2b-2c-1 hardening: tenant-scoped lookup (cross-tenant/missing → NotFound 404) + truthful actorUserId = changedById.
   /// K-EK-04: bekleyen mali kapanış onayı varken 409; onaylı talep, ondan sonra onaylanan kapanışı geri açamaz. Denetim dosya
   /// kilidi altında yapılır.
+  /// Soru 19-A: işlemiş faizi yazılmamış dosya onaysız kapatılmaz (409).
   /// </remarks>
   // Statü değiştir (B.17)
   async changeStatus(
@@ -214,6 +218,7 @@ export class CaseStatusService {
       applyCaseStatusChange(this.prisma, tenantId, caseId, newStatus, actorUserId, reason, approvalBinding, async (tx) => {
         const current = await lockCaseStatus(tx, tenantId, caseId);
         await assertNoPendingFinancialClose(tx, tenantId, caseId);
+        await assertCloseInterestSettled(tx, this.caseBalance, { tenantId, caseId, status: newStatus, approved: Boolean(approvalBinding) });
         if (approvalBinding) await assertApprovalNotOlderThanFinancialClose(tx, tenantId, caseId, approvalBinding.approvalRequestId);
         return current;
       }),

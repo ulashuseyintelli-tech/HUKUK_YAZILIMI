@@ -40,6 +40,7 @@ import {
   FINANCIAL_CASE_CLOSE_ACTION_CODE,
   FINANCIAL_CASE_CLOSE_INTENT_VERSION,
   FINANCIAL_CASE_CLOSE_STATUSES,
+  INTEREST_GATED_CLOSE_STATUSES,
   FINANCIAL_CASE_CLOSE_TARGET_TYPE,
   type FinancialCaseCloseSavedIntent,
 } from '../case-status/financial-case-close.constants';
@@ -62,6 +63,7 @@ import { createCollectionMutationTrace } from '../collection/collection-audit';
 import {
   appendClaimItemContinuity,
   assertClaimItemCreateStatus,
+  assertCollectedStatusIsBacked,
   assertClaimItemLifecycleMutation,
   claimItemLifecycleRecordHash,
   lockClaimItemCaseBeforeWrite,
@@ -593,7 +595,7 @@ export class OfficeApprovalDomainSyncService {
     if (!value.caseId || value.caseId !== req.targetRef) {
       throw new ConflictException('FINANCIAL_CASE_CLOSE savedIntent hedef bilgisi gecersiz.');
     }
-    if (!value.status || typeof value.status !== 'string' || !FINANCIAL_CASE_CLOSE_STATUSES.has(value.status)) {
+    if (!value.status || typeof value.status !== 'string' || !(FINANCIAL_CASE_CLOSE_STATUSES.has(value.status) || INTEREST_GATED_CLOSE_STATUSES.has(value.status))) {
       throw new ConflictException('FINANCIAL_CASE_CLOSE savedIntent status bilgisi gecersiz.');
     }
     return value as FinancialCaseCloseSavedIntent;
@@ -981,6 +983,8 @@ export class OfficeApprovalDomainSyncService {
       ? { status: 'CANCELLED' }
       : this.buildClaimItemUpdateData(normalizedPatch as Record<string, unknown>);
     const lifecycle = assertClaimItemLifecycleMutation(current.status, data);
+    // Soru 41-A: tahsilat talep ile onay arasında iptal edilmiş olabilir; kilit altında yeniden bakılır.
+    await assertCollectedStatusIsBacked(tx, current as ClaimItemLifecycleRecord, data as Record<string, unknown>);
     if (intent.operation !== 'DELETE' && !lifecycle.noOp) {
       await assertStoredCaseClaimCurrency(tx, req.tenantId, current.caseId,
         data.currency === undefined ? current.currency : data.currency, true);

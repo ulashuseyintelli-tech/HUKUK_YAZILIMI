@@ -123,7 +123,8 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
   const MASRAF = { type: 'EXPENSE', amount: 500, dueDate: '2025-07-01', description: 'Sentetik masraf' };
   const NAFAKA = { type: 'NAFAKA', amount: 700, dueDate: '2025-07-05', description: 'Sentetik nafaka taksiti' };
 
-  async function fixture(label: string) {
+  /** `faizTuru: false`: günü yazılmamış faizli satır UYAP dosyasını durdurur (27.12.2026); çıktı ölçen tabanlarda tür yazılmaz. */
+  async function fixture(label: string, faizTuru = true) {
     const suffix = randomUUID().slice(0, 8);
     const tenantId = `test-due-out-${label}-${suffix}`;
     tenantIds.add(tenantId);
@@ -172,7 +173,7 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
         db: prisma, approvals, post: (path, body) => post(path, yetkili.userId, body),
         caseId: legalCase.id, due, requesterUserId: yetkili.userId, approverUserId: onayci.userId,
       });
-    const asil = await add(ASIL_ALACAK);
+    const asil = await add(faizTuru ? ASIL_ALACAK : { ...ASIL_ALACAK, interestType: undefined });
     const masraf = await add(MASRAF);
     const nafaka = await add(NAFAKA);
     const claims = await prisma.claimItem.findMany({ where: { caseId: legalCase.id } });
@@ -238,7 +239,7 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
   const dueRow = (id: string) => prisma.due.findUniqueOrThrow({ where: { id } });
 
   it('A. onaylı değişiklik yokken çıktılar bugünkü değerleri verir (taban)', async () => {
-    const f = await fixture('taban');
+    const f = await fixture('taban', false);
     const out = await outputs(f);
 
     expect(out.asilAlacak).toBe(30000);
@@ -290,7 +291,7 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
   });
 
   it('C. kalemi onayla iptal edilen Due çıktılara girmez; kanonik kalemi olmayan Due aynen kalır', async () => {
-    const f = await fixture('iptal');
+    const f = await fixture('iptal', false);
     await approveClaimChange(f, await del(`/claim-items/${f.masrafClaimId}`, f.yetkili.userId));
 
     expect((await prisma.claimItem.findUniqueOrThrow({ where: { id: f.masrafClaimId } })).status).toBe('CANCELLED');

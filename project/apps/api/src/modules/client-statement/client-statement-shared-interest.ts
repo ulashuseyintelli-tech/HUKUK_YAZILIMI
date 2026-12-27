@@ -1,8 +1,9 @@
 import { ClientStatementLineType, type Prisma } from '@prisma/client';
 import { loadCaseOwnership, type CaseOwnership } from './client-statement-case-ownership';
+import { interestAmountsVerified } from '../template-engine/verified-interest-rate';
 import { toClientSafeFileReference, type ClientStatementRenderV1 } from './client-statement-render.contract';
 
-/** Aylık teslim nedeni: belge ortak dosyanın toplam faizini taşıyor; gönderilmez, güncel kuralla yenilenmesi gerekir. */
+/** Aylık teslim nedeni: belge ortak dosyanın toplam faizini ya da doğrulanmamış faiz tutarını taşıyor; gönderilmez, güncel kuralla yenilenmesi gerekir. */
 export const STATEMENT_RENEWAL_REQUIRED = 'statement-renewal-required';
 
 /** Etkilenen set güncel kuralla neden yenilenemedi: dönemde müvekkile ait kayıt yok ya da kaynak kayıtlar yeni belgeye izin vermiyor. */
@@ -21,6 +22,11 @@ export interface InterestSet {
   /** Faiz satırlarının dosyaları; belgede faiz satırı varken boşsa set bu bağdan önce üretilmiştir. */
   readonly interestCaseIds: readonly string[];
   readonly documents: readonly { readonly render: unknown }[];
+}
+
+/** Para birimi başına eski set, doğrulanmamış oranla hesaplanan faiz tutarı taşıyor mu? (soru 56-A) Uyarıyla iner; müvekkile gönderilmez. */
+export function carriesUnverifiedInterest(documents: InterestSet['documents']): boolean {
+  return !interestAmountsVerified() && documents.some((doc) => (doc.render as ClientStatementRenderV1).lines.some((line) => line.informationalAmount !== null));
 }
 
 /**

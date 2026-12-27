@@ -68,7 +68,10 @@ function originalJournalEntry(overrides: any = {}) {
 function buildDb(opts: any = {}) {
   const tx: any = {
     accountingJournalEntry: {
-      findFirst: jest.fn().mockResolvedValue('original' in opts ? opts.original : originalJournalEntry()),
+      findFirst: jest.fn().mockImplementation(async ({ where }: any) => {
+        const original = 'original' in opts ? opts.original : originalJournalEntry();
+        return !where.sourceType || original?.sourceType === where.sourceType ? original : null;
+      }),
     },
   };
   const prisma: any = {
@@ -110,6 +113,17 @@ const INPUT = {
 };
 
 describe('AccountingJournalReversalService', () => {
+  // Owner kararı 27.12.2026 (soru 80): masraf ödemesi yalnız belge ve ikinci kişi onayıyla düzeltilir; genel uç yan yol olamaz.
+  it('refuses an expense payment entry and writes neither journal nor audit', async () => {
+    const db = buildDb({ original: originalJournalEntry({ sourceType: 'EXPENSE_PAYMENT', sourceId: 'expense-payment-1' }) });
+
+    await expect(svc(db).reverseEntry('tenant-1', 'user-1', 'journal-original-1', INPUT))
+      .rejects.toMatchObject({ status: 409, response: { code: 'ACCOUNTING_JOURNAL_REVERSAL_EXPENSE_PAYMENT' } });
+
+    expect(db.writer.write).not.toHaveBeenCalled();
+    expect(db.audit.logInTransaction).not.toHaveBeenCalled();
+  });
+
   it('creates a tenant-scoped generic reversal draft and audits in the same transaction', async () => {
     const db = buildDb();
 

@@ -1,7 +1,7 @@
 /**
  * S40 — 11 iş türünün her biri GERÇEK Postgres üzerinde ayrı ayrı: ya gerekçeli tek atlama kaydı ya hata kuyruğu.
  *
- * Dayanak: talimat tercihi (26.12.2026), kesin onay ayrıca alınacak. Bütün veriler sentetiktir.
+ * Dayanak: talimat tercihi (26.12.2026); CASE_OPENED ve INTEREST_POLICY_ASSIGNED için owner kararı 27.12.2026, soru 41-A. Bütün veriler sentetiktir.
  */
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
@@ -90,7 +90,7 @@ describeWithDisposableDb('S40 — olay ya tek etki ya gerekçeli atlama (gerçek
   describe('atlanan türler: tek gerekçeli kayıt, satır tamamlanır', () => {
     it.each([
       'CLAIM_ITEM_CREATED', 'CLAIM_ITEM_UPDATED', 'CLAIM_ITEM_CANCELLED', 'CLAIM_ITEM_WAIVED', 'CLAIM_ITEM_ROLLED_BACK',
-      'OVERPAYMENT_BLOCKED', 'OVERPAYMENT_RECORDED', 'PAYMENT_ALLOCATION_COMPLETED',
+      'OVERPAYMENT_BLOCKED', 'OVERPAYMENT_RECORDED', 'PAYMENT_ALLOCATION_COMPLETED', 'CASE_OPENED', 'INTEREST_POLICY_ASSIGNED',
     ])('%s', async (tur) => {
       const f = await dosya();
       await atlandiginiDogrula(f, await olayYaz(f, tur));
@@ -98,7 +98,7 @@ describeWithDisposableDb('S40 — olay ya tek etki ya gerekçeli atlama (gerçek
   });
 
   describe('kanıtlanamayan türler: hata kuyruğunda kalır, atlama kaydı yazılmaz', () => {
-    it.each(['CASE_OPENED', 'INTEREST_POLICY_ASSIGNED', 'CLAIM_ITEM_COLLECTED'])('%s', async (tur) => {
+    it.each(['CLAIM_ITEM_COLLECTED'])('%s', async (tur) => {
       const f = await dosya();
       const action = await olayYaz(f, tur);
       const sonuc = await isci().dispatch(action.id, platform);

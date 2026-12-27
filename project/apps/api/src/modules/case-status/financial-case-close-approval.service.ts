@@ -7,6 +7,7 @@ import { approvalBlockedMessage, approvalBlockedReasonOf } from '../office-appro
 import { buildGuardedEdgeOutcome } from '../permission-diagnostics/guided-edge/guarded-edge-outcome.envelope';
 import { GuidedOpenDecision } from '../policy-engine/types/effective-permission.types';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
+import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
 import {
   CASE_STATUS_LOCKED_BY_PENDING_FINANCIAL_CLOSE,
@@ -19,8 +20,10 @@ import {
   FINANCIAL_CASE_CLOSE_INTENT_VERSION,
   FINANCIAL_CASE_CLOSE_STATUSES,
   FINANCIAL_CASE_CLOSE_TARGET_TYPE,
+  INTEREST_GATED_CLOSE_STATUSES,
   type FinancialCaseCloseSavedIntent,
 } from './financial-case-close.constants';
+import { CASE_CLOSE_INTEREST_UNSETTLED, CASE_CLOSE_INTEREST_UNSETTLED_MESSAGE, hasUnsettledInterest } from './case-close-interest-gate';
 
 interface RequestFinancialCaseCloseApprovalInput {
   actorUserId: string;
@@ -37,10 +40,18 @@ export class FinancialCaseCloseApprovalService {
     private readonly officeApproval: OfficeApprovalService,
     // K-EK-04 ret kaydı (AuditModule küreseldir; uygulamada her zaman vardır).
     @Optional() private readonly audit?: AuditService,
+    // Bağlı değilse işlemiş faiz ölçülemez ve yazılmamış sayılır (kapalı kural).
+    @Optional() private readonly caseBalance?: CaseBalanceService,
   ) {}
 
   isFinancialCloseStatus(status: LegalCaseStatus): boolean {
     return FINANCIAL_CASE_CLOSE_STATUSES.has(status);
+  }
+
+  /** Soru 19-A: işlemiş faizi yazılmamış dosyada Sulh, Feragat ve Azil de avukat onayına gider. Çağıran: CaseStatusController.changeStatus(). */
+  async closeNeedsApproval(tenantId: string, caseId: string, status: LegalCaseStatus): Promise<boolean> {
+    if (this.isFinancialCloseStatus(status)) return true;
+    return INTEREST_GATED_CLOSE_STATUSES.has(status) && hasUnsettledInterest(this.prisma, this.caseBalance, tenantId, caseId);
   }
 
   async requestApproval(input: RequestFinancialCaseCloseApprovalInput) {
@@ -70,7 +81,9 @@ export class FinancialCaseCloseApprovalService {
           targetRef: input.caseId,
           requesterUserId: input.actorUserId,
           savedIntent,
-          reason: 'Finansal dosya kapanışı yetkili onayı gerektirir.',
+          reason: INTEREST_GATED_CLOSE_STATUSES.has(input.status)
+            ? CASE_CLOSE_INTEREST_UNSETTLED_MESSAGE
+            : 'Finansal dosya kapanışı yetkili onayı gerektirir.',
           idempotencyKey,
         },
         tx,
@@ -90,7 +103,8 @@ export class FinancialCaseCloseApprovalService {
       return this.buildEnvelope(request, input.caseId, 'FINANCIAL_CASE_CLOSE_PENDING_EXISTS');
     }
 
-    return this.buildEnvelope(request, input.caseId, 'FINANCIAL_CASE_CLOSE_REQUIRES_APPROVAL');
+    const interestGated = INTEREST_GATED_CLOSE_STATUSES.has(input.status);
+    return this.buildEnvelope(request, input.caseId, interestGated ? CASE_CLOSE_INTEREST_UNSETTLED : 'FINANCIAL_CASE_CLOSE_REQUIRES_APPROVAL');
   }
 
   /** K-EK-03: talep şu an karara kapalıysa (ör. tek kişilik büro) ileti nedeni ve çözümü yazar; ekran bunu `blockedReason` ile ayırır. */
@@ -101,7 +115,10 @@ export class FinancialCaseCloseApprovalService {
       actionCode: ActionCode.FINANCIAL_CASE_CLOSE,
       target: { resourceType: FINANCIAL_CASE_CLOSE_TARGET_TYPE, caseId },
       reasonCode,
-      message: approvalBlockedMessage(request) ?? 'Finansal dosya kapanışı için yetkili onayı gerekiyor.',
+      message: [
+        reasonCode === CASE_CLOSE_INTEREST_UNSETTLED ? CASE_CLOSE_INTEREST_UNSETTLED_MESSAGE : null,
+        approvalBlockedMessage(request),
+      ].filter(Boolean).join(' ') || 'Finansal dosya kapanışı için yetkili onayı gerekiyor.',
       approval: { requestId: request.id, status: 'PENDING_APPROVAL', ...(blockedReason ? { blockedReason } : {}) },
     });
   }

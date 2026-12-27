@@ -119,7 +119,7 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
     sendMail.mockResolvedValue({ messageId: 'sink-1' });
   });
 
-  it('E2E: posting → typed ledger + intent + journal AYNI commit; dispatch → SENT; içerik tr-TR + marka + raw ID YOK', async () => {
+  it('E2E: posting → typed ledger + intent + journal AYNI commit; dispatch → SENT; içerikte büro adı var, tutar / dosya no / raw ID YOK', async () => {
     const pk = `e2e-${suffix}`;
     const result = await service.postExpenseActual(tenantId, caseId, { currency: 'TRY', amount: 1250, postingKey: pk, description: 'Bilirkişi ücreti' }, 'user-b05b');
 
@@ -142,15 +142,15 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
     const journal = await prisma.accountingJournalEntry.findFirst({ where: { tenantId, sourceId: ledger!.id } });
     expect(journal).toBeTruthy();
 
-    // İçerik kabulü (local sink): tr-TR tutar, Office markası, insan-okur dosya no; {{token}} ve raw ID YOK
+    // İçerik kabulü (local sink): büronun kayıtlı adı var; tutar, dosya no, açıklama (soru 15-A), {{token}} ve raw ID YOK
     expect(sendMail).toHaveBeenCalledTimes(1);
     const mail = sendMail.mock.calls[0][0];
     expect(mail.to).toBe('muvekkil@local.test');
     const content = `${mail.subject} ${mail.html}`;
-    expect(content).toContain('1.250,00');
+    expect(content).not.toMatch(/1\.?250/);
     expect(content).toContain('Deneme Hukuk Bürosu');
-    expect(content).toContain(`B05B-${suffix}`);
-    expect(content).toContain('Bilirkişi ücreti');
+    expect(content).not.toContain(`B05B-${suffix}`);
+    expect(content).not.toContain('Bilirkişi');
     expect(content).not.toContain('{{');
     expect(content).not.toContain(ledger!.id);
     expect(content).not.toContain(caseId);

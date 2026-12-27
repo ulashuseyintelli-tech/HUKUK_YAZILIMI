@@ -1,7 +1,7 @@
 import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
 import { isFinanceNotification } from '../work-scope-permission/notification-finance-scope';
 import { assertCaseStatusNotificationComplete } from './case-status-notification';
-import { TEMPLATE_FIELDS_NOT_ALLOWED, fieldFreeTemplate } from '../message-template/message-template-defaults';
+import { TEMPLATE_FIELDS_NOT_ALLOWED, fieldFreeTemplate, financeSafeTemplate } from '../message-template/message-template-defaults';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { Injectable, Logger, Optional, ForbiddenException, ConflictException, NotFoundException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
@@ -102,7 +102,10 @@ export class NotificationDispatcherService {
       //    şablon için orphan claim oluşmasın.
       const template = await this.messageTemplate.findByCode(tenantId, input.templateCode);
       isExpense ||= ['EXPENSE_REQUEST', 'EXPENSE_REMINDER'].includes(template.category);
-      const source = fieldFreeTemplate(input.templateCode, { subject: template.subject, body: template.body });
+      const original = fieldFreeTemplate(input.templateCode, { subject: template.subject, body: template.body });
+      const source = financeSafeTemplate(input.templateCode, template.category, original); // soru 15-A
+      // Büro şablonundaki bilinmeyen alan, metin değiştirilse de gönderimi durdurur (düzeltilmesi gereken hata gizlenmez).
+      if (source !== original) this.messageTemplate.renderTemplate(original, input.tokens);
       const { subject, body } = this.messageTemplate.renderTemplate(
         input.amountCurrency ? withAmountCurrency(source, input.amountCurrency) : source,
         input.tokens,
@@ -303,7 +306,7 @@ export class NotificationDispatcherService {
         if (['EXPENSE_REQUEST', 'EXPENSE_REMINDER'].includes(t.category)) {
           return { status: 'failed', notificationId: row.id, dedupeKey, error: 'expense-send-domain-required' };
         }
-        const source = fieldFreeTemplate(meta.templateCode, { subject: t.subject, body: t.body });
+        const source = financeSafeTemplate(meta.templateCode, t.category, fieldFreeTemplate(meta.templateCode, { subject: t.subject, body: t.body }));
         template = { id: t.id, subject: source.subject };
         rendered = this.messageTemplate.renderTemplate(source, meta.tokens);
       } catch (renderError: any) {

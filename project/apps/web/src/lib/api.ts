@@ -233,7 +233,7 @@ export interface ExpensePaymentReversalOption {
   completedAt: string | null;
   eligible: boolean;
   blockedReason: string | null;
-  /** Yalnız avansı yetmeyen ödemede: düzeltmenin etkisi. Belge ve ikinci kişi onayı gerekir. */
+  /** Düzeltilebilir ödemede: düzeltmenin etkisi. Avans yetse de belge ve ikinci kişi onayı gerekir. */
   correction?: { note: string };
 }
 /** Avans düzeltmesinin dayanağı olarak seçilebilen dosya evrakı. */
@@ -260,7 +260,7 @@ export interface ExpensePaymentReversalOptions {
   expenseRequestId: string;
   caseId: string;
   payments: ExpensePaymentReversalOption[];
-  /** Yalnız düzeltme onayı gereken ödeme varken gelir. */
+  /** Yalnız düzeltilebilir ödeme varken gelir. */
   documents?: AdvanceEvidence[];
 }
 export interface ExpensePaymentCorrectionRequest {
@@ -2789,14 +2789,7 @@ class ApiClient {
     return value;
   }
 
-  async reverseExpensePayment(id: string, paymentId: string, reason: string): Promise<ExpensePaymentReversalResult> {
-    const value = await this.request<ExpensePaymentReversalResult>(`/expense-requests/${encodeURIComponent(id)}/payments/${encodeURIComponent(paymentId)}/reverse`, {
-      method: 'POST', body: JSON.stringify({ reason }),
-    });
-    return this.verifiedReversal(id, paymentId, value);
-  }
-
-  /** Avansı yetmeyen düzeltme: ikinci kişinin onayına gider. Avans bu arada yeterli olduysa sunucu ters kaydı hemen yazar. */
+  /** Ödeme düzeltmesi: belgeyle ikinci kişinin onayına gider. Ödeme daha önce düzeltilmişse sunucu o kaydı döner. */
   async requestExpensePaymentCorrection(id: string, paymentId: string, reason: string, documentId: string): Promise<ExpensePaymentReversalResult | ExpensePaymentCorrectionRequest> {
     const value = await this.request<ExpensePaymentReversalResult | ExpensePaymentCorrectionRequest>(`/expense-requests/${encodeURIComponent(id)}/payments/${encodeURIComponent(paymentId)}/reverse`, {
       method: 'POST', body: JSON.stringify({ reason, documentId }),
@@ -6518,9 +6511,10 @@ export interface ClaimLiabilityStateDTO {
     secimSurumu: number | null;
     tavanKapsami: "ITEM_AMOUNT" | null;
     tutar: number;
-    tahsilEdilen: number;
-    ortakKalan: number;
-    atifsizMahsup: number;
+    /** `mahsupDogrulanamadi` yanıtında null gelir (soru 19-A). */
+    tahsilEdilen: number | null;
+    ortakKalan: number | null;
+    atifsizMahsup: number | null;
     uzlasiyor: boolean;
     engeller: Array<{ kod: string; debtorId: string | null; borcluAdi: string | null; tutar: number | null; sinir: number | null }>;
     borcluGerekli: boolean;
@@ -6532,12 +6526,14 @@ export interface ClaimLiabilityStateDTO {
       payAgirligi: number | null;
       tavan: number | null;
       sinirsiz: boolean;
-      borcluHesabinaMahsup: number;
+      borcluHesabinaMahsup: number | null;
       kalanSorumluluk: number | null;
     }>;
   }>;
   borclular: Array<{ caseDebtorId: string; debtorId: string; ad: string; rol: string; etkin: boolean }>;
   dosyaKalani: CurrencyRemainingDTO[];
+  mahsupDogrulanamadi?: true;
+  mahsupNotu?: string;
   borcluGerekli: boolean;
   /** Yeni seçim oluşturma açık mı (bayrak). Kapalıyken okuma ve mevcut seçimler aynen çalışır. */
   secimYazmaAcik: boolean;
@@ -6570,8 +6566,9 @@ export interface ClaimLiabilityPreviewDTO {
     aciklama: string | null;
     paraBirimi: string;
     tutar: number;
-    tahsilEdilen: number;
-    ortakKalan: number;
+    /** `mahsupDogrulanamadi` yanıtında null gelir (soru 19-A). */
+    tahsilEdilen: number | null;
+    ortakKalan: number | null;
     oncekiTur: ClaimLiabilityKindDTO;
     oncekiSecimSurumu: number | null;
     sonrakiTur: ClaimLiabilityKindDTO | null;
@@ -6581,7 +6578,7 @@ export interface ClaimLiabilityPreviewDTO {
       caseDebtorId: string;
       debtorId: string;
       ad: string;
-      borcluHesabinaMahsup: number;
+      borcluHesabinaMahsup: number | null;
       oncekiKalanSorumluluk: number | null;
       sonrakiKalanSorumluluk: number | null;
       sonrakiPay: number | null;
@@ -6590,6 +6587,8 @@ export interface ClaimLiabilityPreviewDTO {
     }>;
     degisiklikYok: boolean;
   }>;
+  mahsupDogrulanamadi?: true;
+  mahsupNotu?: string;
   aciklamalar: Record<string, string>;
 }
 

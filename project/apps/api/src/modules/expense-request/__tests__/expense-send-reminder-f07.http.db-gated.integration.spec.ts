@@ -322,7 +322,7 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
       expect([attempts, await approvals(id)]).toEqual([before, approvalsBefore]);
     });
 
-    it('kısmi ödemede kalan tutar ve talebin para birimi yazılır; durum PARTIAL kalır, sayaç bir kez artar; tekrar "Yeniden gönderilmedi"', async () => {
+    it('kısmi ödemede hatırlatma tutar yazmadan gider; durum PARTIAL kalır, sayaç bir kez artar; tekrar "Yeniden gönderilmedi"', async () => {
       const id = await makeExpense(); await firstSend(id);
       await db.expenseRequest.update({ where: { id }, data: { paidTotal: 400, status: 'PARTIAL' } });
       const before = attempts, tasksBefore = await tasks();
@@ -333,8 +333,8 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
       expect(attempts - before).toBe(1);
       const [notification] = await reminderRows(id);
       expect(notification.status).toBe('SENT');
-      expect(notification.body).toContain('600,00 TL');
-      expect(notification.body).not.toContain('1.000,00');
+      expect(notification.body).toContain('Tutar ve ayrıntılar için büromuzla iletişime geçebilirsiniz.');
+      expect(notification.body).not.toMatch(/600,00|1\.000,00/);
       const after = await row(id);
       expect([after.status, after.reminderCount, after.paidTotal.toFixed(2)]).toEqual(['PARTIAL', 1, '400.00']);
       expect(after.lastReminderAt).toBeInstanceOf(Date);
@@ -351,13 +351,12 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
       expect(await tasks()).toBe(tasksBefore);
     });
 
-    it('dövizli talepte hatırlatma talebin para birimini yazar ("TL" yazmaz); ödenmemiş talepte durum REMINDED olur', async () => {
+    it('dövizli talepte de hatırlatmada tutar ve para birimi yazmaz; ödenmemiş talepte durum REMINDED olur', async () => {
       const id = await makeExpense({ currency: 'USD' }); await firstSend(id);
       await approveReminder(id);
       expect((await remind(id)).body).toMatchObject({ success: true, newlySent: true });
       const [notification] = await reminderRows(id);
-      expect(notification.body).toContain('1.000,00 USD');
-      expect(notification.body).not.toMatch(/\d TL\b/);
+      expect(notification.body).not.toMatch(/1\.000,00|USD|\bTL\b/);
       const after = await row(id);
       expect([after.status, after.reminderCount]).toEqual(['REMINDED', 1]);
     });

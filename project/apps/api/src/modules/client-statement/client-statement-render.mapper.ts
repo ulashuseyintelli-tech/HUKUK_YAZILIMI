@@ -1,3 +1,4 @@
+import { interestAmountsVerified } from '../template-engine/verified-interest-rate';
 import { ClientStatementLineType } from '@prisma/client';
 import type { ClientSafeFileReferenceV1 } from '../client-financial-disclosure/client-safe-file-reference.contract';
 import { lineLabelTr } from './client-statement-pdf.document';
@@ -50,7 +51,10 @@ export function buildClientStatementRender(input: {
 }): ClientStatementRenderV1 {
   const { statement, fileReferences } = input;
 
-  const lines: ClientStatementRenderLineV1[] = statement.lines.map((line) => {
+  // Soru 56-A: doğrulanmamış oranla hesaplanan faiz tutarı müvekkile giden belgeye yazılmaz. Bilgi satırıdır, bakiye değişmez;
+  // kayıtlı ekstre satırı durur ve iç ekranda uyarıyla görünür.
+  const printable = interestAmountsVerified() ? statement.lines : statement.lines.filter((line) => line.lineType !== ClientStatementLineType.INFORMATIONAL_ACCRUED_INTEREST);
+  const lines: ClientStatementRenderLineV1[] = printable.map((line) => {
     const debit = line.debit.toString();
     const credit = line.credit.toString();
     return {

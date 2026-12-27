@@ -1,3 +1,4 @@
+import { financialMovementCounts } from '../../case/__tests__/no-financial-movement.mock';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { readFileSync } from 'fs';
 import { join } from 'path';
@@ -6,6 +7,9 @@ import { PrecautionaryOrderService } from '../precautionary-order.service';
 describe('RCV-P2-WS01-P03 precautionary cost ClaimItem routing', () => {
   function setup(denied = false) {
     const tx: any = {
+      ...financialMovementCounts(),
+      $executeRaw: jest.fn().mockResolvedValue(0),
+      $queryRaw: jest.fn().mockResolvedValue([]),
       precautionaryCost: {
         count: jest.fn().mockResolvedValue(0),
         create: jest.fn().mockResolvedValue({ id: 'cost-1', amount: 100 }),

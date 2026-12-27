@@ -25,7 +25,7 @@ import { toActionErrorMessage } from "@/lib/action-error";
 import { readClientCreateResult, CLIENT_EXISTING_RETURNED_MESSAGE } from "@/lib/client-create-result";
 import { withClientCreateContacts } from "@/lib/client-create-contacts";
 import { buildCreateCaseDuesPayload, buildClaimDocumentFields, claimDescriptionOrUndefined, claimKalemTuruLabel, ClaimKalemTuruValidationError, mapClaimKalemTuruToDueType, flattenNestedYanAlacaklarRaws, formatCaseDueValidationError, formatCaseCreateAdmissionError } from "@/lib/case-due-payload";
-import { buildUiInterestWriteIntent, type InterestTypeCode as UiInterestTypeCode } from "@/lib/interest-type-resolver";
+import { assertInterestBeforeMatchesAfter, buildUiInterestWriteIntent, InterestSelectionError, type InterestTypeCode as UiInterestTypeCode } from "@/lib/interest-type-resolver";
 import { aggregateListedClaimItems } from "@/lib/case-claim-live-aggregate";
 import { isPoaDuplicateSuppressed, hasPoaInput, buildPoaCreatePayload, stripPoaFields, poaCreateFailureMessage } from "@/lib/poa-ux";
 // OWN-12 ADIM C: uc muvekkil formunun ORTAK alan modeli.
@@ -322,6 +322,7 @@ function buildDuesFromClaimItem(item: any, startDate: string, openingDebtorIds: 
   if (item.bakiyeTutar && item.bakiyeTutar > 0) {
     // PR-i1: fer'i/masraf kalemTuru → doğru DueType; bilinmeyen/boş değer fail-closed.
     const anaDueType = mapClaimKalemTuruToDueType(kalemTuru);
+    if (anaDueType !== 'INTEREST') assertInterestBeforeMatchesAfter(item.takipOncesiFaiz, item.takipSonrasiFaiz);
     const interestIntent = anaDueType === 'INTEREST'
       ? null
       : buildUiInterestWriteIntent(
@@ -343,12 +344,12 @@ function buildDuesFromClaimItem(item: any, startDate: string, openingDebtorIds: 
       interestAccrualStatus: interestIntent?.interestAccrualStatus,
       noInterestReason: interestIntent?.noInterestReason,
       interestAmount: 0,
-      interestStartDate: opening.omitInterestDates
+      interestStartDate: opening.omitInterestDates || item.takipOncesiFaiz === "YOK" // faizsiz kaleme faiz tarihi yazılmaz
         ? undefined
         : kalemTuru === 'CEK' && item.cekBilgileri?.ibrazTarihi
           ? item.cekBilgileri.ibrazTarihi
           : item.vadeTarihi,
-      interestEndDate: opening.omitInterestDates ? undefined : startDate,
+      interestEndDate: opening.omitInterestDates || item.takipOncesiFaiz === "YOK" ? undefined : startDate,
       // PR-2c-2: belge-özel alanlar (FATURA/İLAM/KİRA) → PRINCIPAL due (kambiyo-dışı; CEK/SENET → {})
       ...buildClaimDocumentFields(item),
       // K3-L KP-8: taramadan gelen fatura KDV bilgisi — yalnız kalem tutarı taramadaki tutarla aynı kaldıysa
@@ -1620,7 +1621,7 @@ export default function NewCasePage() {
         applyClaimDraftItems([...claimDraftItems, entry]);
       }
     } catch (classificationError) {
-      if (classificationError instanceof ClaimKalemTuruValidationError) {
+      if (classificationError instanceof ClaimKalemTuruValidationError || classificationError instanceof InterestSelectionError) {
         setError(classificationError.message);
         return;
       }
@@ -1867,6 +1868,7 @@ export default function NewCasePage() {
       manualInstruments = claimItemsToManualInstruments(effClaimItems, FEATURE_FLAGS.MANUAL_CASE_INSTRUMENTS);
     } catch (classificationError) {
       if (classificationError instanceof ClaimKalemTuruValidationError
+        || classificationError instanceof InterestSelectionError
         || (classificationError instanceof Error && classificationError.message === CASE_CLAIM_CURRENCY_MESSAGE)) {
         setError(classificationError.message);
         return;

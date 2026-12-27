@@ -23,6 +23,8 @@ import { CpeRequiredGuard } from "../../policy-engine";
 import { CaseModule } from "../case.module";
 import { CaseService } from "../case.service";
 import { CASE_VIEW_ALL_KEY, CASE_VIEW_SCOPE_FLAG } from "../case-view-scope";
+import { correctExpensePayment } from "../../expense-request/__tests__/expense-correction.fixture";
+import { ExpenseRequestService } from "../../expense-request/expense-request.service";
 
 /**
  * B02-EK-5 (owner kararı: b) — dosya listesi ve müvekkilin dosyalarındaki masraf ölçüsü: iptal edilmiş talep "toplam
@@ -200,8 +202,7 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
       expect((await listed("ters-kayit")).cases.expenseCollected).toBe(200);
 
       const payment = await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId, amount: 150 } });
-      const reversed = await http("post", `/expense-requests/${expenseRequestId}/payments/${payment.id}/reverse`, adminId, { reason: "Sentetik düzeltme gerekçesi" });
-      expect({ status: reversed.status, message: reversed.body?.message }).toEqual({ status: 201, message: undefined });
+      await correctExpensePayment(db, app.get(ExpenseRequestService, { strict: false }), { tenantId: T, requestId: expenseRequestId, paymentId: payment.id, actorId: adminId });
 
       const expected = { totalExpense: 400, expenseCollected: 50, expenseTotals: [{ currency: "TRY", total: 400, collected: 50 }] };
       expect(await listed("ters-kayit")).toEqual({ cases: expected, ofClient: expected });

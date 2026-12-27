@@ -52,3 +52,22 @@ describe('compareInterestClaims', () => {
     expect(message).not.toMatch(/YASAL|AVANS/);
   });
 });
+
+describe('Karma dosya (soru 53-A): faizsiz kalem fark değildir, faizli tutarlar aynı olmalıdır (soru 23-A)', () => {
+  const claim = { demanded: true, type: 'YASAL', rate: 24, startDate: '2026-02-01', currency: 'TRY', principal: 1500, sideTotal: 777.43, interestAmounts: { principal: 1000, side: 777.43 } };
+  const line = (principal: boolean, amount: number, faizli: boolean, extra: object = {}) => ({
+    principal, amount, currency: 'TRY', interestType: faizli ? 'YASAL' : null, interestRate: faizli ? 24 : null, interestStartDate: faizli ? '2026-02-01' : null, ...extra,
+  });
+  const same = [line(true, 1000, true), line(true, 500, false), line(false, 777.43, true)];
+  const fields = (lines: Parameters<typeof compareInterestClaims>[1]) => compareInterestClaims(claim, lines).map((d) => d.alan);
+
+  it('aynı kalemler faizliyse fark yok', () => expect(fields(same)).toEqual([]));
+  it('faizsiz asıl alacağa UYAP faiz yazarsa ya da faizli kalemi düşürürse fark', () => {
+    expect(fields([same[0], line(true, 500, true), same[2]])).toEqual(['faiz bilgisi']);
+    expect(fields([line(true, 1000, false), same[1], same[2]])).toEqual(['faiz bilgisi']);
+    expect(fields([same[0], same[1], line(false, 777.43, false)])).toEqual(['yan kalem faizi']);
+  });
+  it('yan kalemin türü, oranı ve başlangıç günü de karşılaştırılır', () => {
+    expect(fields([same[0], same[1], line(false, 777.43, true, { interestType: 'AVANS', interestRate: 1, interestStartDate: '2026-01-10' })])).toEqual(['faiz türü', 'faiz oranı', 'faiz başlangıç günü']);
+  });
+});

@@ -148,8 +148,8 @@ describeWithDisposableDb('OK-02 — POST /api/auth/register varsayılan KAPALI (
       'EXPENSE_REMINDER', 'EXPENSE_REQUEST', 'EXPENSE_REQUEST_SMS', 'GENEL_BILGILENDIRME', 'INTAKE_LINK', 'PARTIAL_PAYMENT_BALANCE', 'PAYMENT_RECEIVED', 'STATEMENT_READY',
     ]);
     expect(templates.every(row => row.tenantId === tenantId && row.isSystem && row.isActive)).toBe(true);
-    expect(templates.find(row => row.code === 'EXPENSE_REQUEST')?.body).toContain('{{paymentReference}}');
-    expect(templates.find(row => row.code === 'STATEMENT_READY')?.body).toContain('Ayrıntılı bilgi için büromuzla iletişime geçebilirsiniz.');
+    expect(templates.find(row => row.code === 'EXPENSE_REQUEST')?.body).toContain('{{accountHolder}}');
+    expect(templates.find(row => row.code === 'STATEMENT_READY')?.body).toContain('Tutar ve ayrıntılar için büromuzla iletişime geçebilirsiniz.');
   });
 
   it('5b büroların kopyaları ayrıdır; eşzamanlı açık seed özelleştirilmiş/pasif satırı ezmez', async () => {

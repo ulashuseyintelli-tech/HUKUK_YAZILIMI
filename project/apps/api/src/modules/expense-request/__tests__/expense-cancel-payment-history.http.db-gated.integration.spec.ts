@@ -14,6 +14,8 @@ import { ClientSettlementModule } from '../../client-settlement/client-settlemen
 import { ClientStatementModule } from '../../client-statement/client-statement.module';
 import { ExpenseRequestModule } from '../expense-request.module';
 import { cleanupRemainingWorld, createRemainingWorld, D, RemainingWorld } from './expense-remaining-world.fixture';
+import { correctExpensePayment } from './expense-correction.fixture';
+import { ExpenseRequestService } from '../expense-request.service';
 
 /**
  * Karar 19 (07.11.2026 kararı, OFFICE-EXPENSE-CANCEL-3C-SA01): ödeme görmüş masraf talebi, ödemesinin tamamı geri alınmış olsa da
@@ -71,9 +73,9 @@ describeDb('Karar 19 — ödeme görmüş masraf talebi iptal edilemez (gerçek 
     return (await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: id }, orderBy: { createdAt: 'desc' } })).id;
   };
   const reverseRaw = (paymentId: string, id = w.expenseRequestId) =>
-    http.post(w.adminId, `/expense-requests/${id}/payments/${paymentId}/reverse`, { reason: 'Sentetik ödeme düzeltmesi' });
+    correctExpensePayment(db, app.get(ExpenseRequestService), { tenantId: w.tenantId, requestId: id, paymentId, actorId: w.adminId });
   const reverse = async (paymentId: string, id = w.expenseRequestId) => {
-    expect((await reverseRaw(paymentId, id)).status).toBe(201);
+    expect((await reverseRaw(paymentId, id)).status).toBe('COMPLETED');
     await db.expensePaymentReversal.updateMany({ where: { expensePaymentId: paymentId }, data: { completedAt: at('2026-10-20T10:00:00Z') } });
   };
   const finance = async (id = w.expenseRequestId) => {
@@ -154,7 +156,7 @@ describeDb('Karar 19 — ödeme görmüş masraf talebi iptal edilemez (gerçek 
     const paymentId = await pay(400);
     await db.caseBalance.update({ where: { caseId: w.caseId }, data: { balance: D(100) } });
     const before = await books();
-    const refused = await reverseRaw(paymentId);
+    const refused = await http.post(w.adminId, `/expense-requests/${w.expenseRequestId}/payments/${paymentId}/reverse`, { reason: 'Sentetik ödeme düzeltmesi' });
     expect([refused.status, refused.body.code]).toEqual([409, 'EXPENSE_PAYMENT_REVERSAL_INSUFFICIENT_BALANCE']);
     expect(await books()).toEqual(before);
     await expectRefused();

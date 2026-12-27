@@ -46,6 +46,36 @@ describe('Dosyanın dekontları', () => {
     expect(screen.queryByRole('button', { name: /[Ss]il|[Dd]eğiştir|[Dd]üzenle/ })).toBeNull();
   });
 
+  it('yanlış dekont gerekçeyle geçersiz işaretlenir; gerekçesiz gönderilmez; işaretli satır nedenini gösterir (soru 63-A)', async () => {
+    data = { ...SHARED, canInvalidate: true, receipts: [receipt('d1', 'a', 'Müvekkil A'), { ...receipt('d2', 'a', 'Müvekkil A'), invalid: { reason: 'Yanlış müvekkil.', by: 'Sentetik Yönetici', at: '2026-12-27T10:00:00.000Z' } }] };
+    const client = show();
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    const marked = (await screen.findByText('Dekont d2')).closest('li')!;
+    expect(marked).toHaveTextContent(/Geçersiz.*Sentetik Yönetici.*Yanlış müvekkil\..*Yeni işlemde kullanılamaz/);
+    expect(within(marked).queryByRole('button', { name: /Geçersiz işaretle/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Geçersiz işaretle: Dekont d1' }));
+    const form = screen.getByRole('form', { name: 'Geçersiz işaretle: Dekont d1' });
+    expect(form).toHaveTextContent(/Belge silinmez.*geri alınamaz/);
+    fireEvent.submit(form);
+    expect(await within(form).findByRole('alert')).toHaveTextContent('neden geçersiz');
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.change(within(form).getByLabelText('Neden geçersiz?'), { target: { value: ' Yanlış müvekkil ' } });
+    post.mockRejectedValueOnce({ status: 409, body: { code: 'RECEIPT_IN_USE', message: 'Bu dekont bir onay talebinin ya da kaydın dayanağı; geçersiz işaretlenemez.' } });
+    fireEvent.submit(form);
+    expect(await within(form).findByRole('alert')).toHaveTextContent('onay talebinin');
+    post.mockResolvedValueOnce({ data: { status: 'INVALIDATED', receiptId: 'd1', message: 'Dekont geçersiz işaretlendi.' } });
+    fireEvent.submit(form);
+    expect(await screen.findByRole('status')).toHaveTextContent('Dekont geçersiz işaretlendi.');
+    expect(post).toHaveBeenLastCalledWith('/cases/case-1/receipts/d1/invalidate', { reason: 'Yanlış müvekkil' });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['case-advance-ownership', 'case-1'] });
+  });
+
+  it('yetkisi olmayana geçersiz işaretleme düğmesi çıkmaz', async () => {
+    show();
+    await screen.findByText('Dekont d1');
+    expect(screen.queryByRole('button', { name: /Geçersiz işaretle/ })).toBeNull();
+  });
+
   it('ortak dosyada müvekkil kullanıcı seçmeden gönderilmez; seçilince dosya ve müvekkil birlikte gider, avans listesi yenilenir', async () => {
     const client = show();
     const invalidate = vi.spyOn(client, 'invalidateQueries');

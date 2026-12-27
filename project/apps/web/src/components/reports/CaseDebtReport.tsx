@@ -4,6 +4,7 @@ import { useState } from "react";
 import { api } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { FileText, Calculator, Loader2, Download, Search } from "lucide-react";
+import { UnverifiedInterestNotice } from "@/components/interest/UnverifiedInterestNotice";
 import { turkeyToday } from "@/lib/turkey-calendar";
 
 interface CaseDebtReportData {
@@ -20,6 +21,8 @@ interface CaseDebtReportData {
     principalAmount: number;
     currency: string;
     interestAmount: number;
+    /** false: faiz tutarı doğrulanmamış oranla hesaplandı. */
+    interestVerified?: boolean;
     interestRate?: number;
     interestType?: string;
     interestStartDate?: string;
@@ -140,6 +143,7 @@ export function CaseDebtReport() {
       {/* Rapor Sonucu */}
       {report && (
         <div className="space-y-4">
+          {report.claimDetails.interestVerified === false && <UnverifiedInterestNotice />}
           {/* Dosya Bilgileri */}
           <div className="bg-white rounded-xl border p-6">
             <div className="flex items-center justify-between mb-4">

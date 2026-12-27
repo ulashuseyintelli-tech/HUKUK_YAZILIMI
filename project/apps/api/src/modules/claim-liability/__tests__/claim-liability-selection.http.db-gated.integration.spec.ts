@@ -16,8 +16,9 @@ import { ReceiptObjectScopeAuthorizationService } from '../../collection/receipt
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest';
 import { TBK100AllocatorService } from '../../interest-engine/allocation/tbk100-allocator.service';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
-import { noAccruedInterest } from '../../../../test/interest-claim-seeds';
+import { INTEREST_FREE, noAccruedInterest } from '../../../../test/interest-claim-seeds';
 import { SummaryEngineService } from '../../summary-engine/summary-engine.service';
+import { ErrorLogModule } from '../../error-log/error-log.module';
 import { ClaimLiabilityModule } from '../claim-liability.module';
 
 /**
@@ -64,7 +65,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — seçim, onay ve ge�
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await prisma.$connect();
     const moduleRef = await Test.createTestingModule({
-      imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), ClaimItemModule, ClaimLiabilityModule],
+      imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), ErrorLogModule, ClaimItemModule, ClaimLiabilityModule],
     })
       .overrideGuard(JwtAuthGuard)
       .useValue(new DbUserIdentityGuard(() => prisma))
@@ -136,7 +137,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — seçim, onay ve ge�
           demandedAmount: amount,
           amount,
           currency: 'TRY',
-          interestAccrualStatus: 'NO_INTEREST',
+          ...INTEREST_FREE, // beyanı tam faizsiz kalem: tahsilat ayrımı doğrulanır, önizleme tutar yazar (soru 19-A)
           liableDebtorIds: [],
           sortOrder: index + 1,
         },

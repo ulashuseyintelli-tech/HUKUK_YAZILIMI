@@ -16,6 +16,7 @@ import { api } from "@/lib/api";
 import { resolveApiBaseUrl } from "@/lib/api-base-url";
 import { reportClientError } from "@/lib/error-reporter";
 import { AddressWarningList } from "./AddressWarningList";
+import { SavedCaseDocuments } from "./SavedCaseDocuments";
 
 interface DocumentTemplate {
   id: string;
@@ -556,6 +557,8 @@ export function DocumentGenerator({
           </div>
         </>
       )}
+
+      <SavedCaseDocuments caseId={caseId} />
 
       {/* Önizleme Modal */}
       {previewContent && (

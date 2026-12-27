@@ -32,6 +32,7 @@ const describeDb = TEST_DB_URL ? describe : describe.skip;
 type Path = [name: string, method: 'GET' | 'POST', path: string, body?: object];
 const FARK = 'TAKIP_UYAP_FARKI';
 const BEKLIYOR = 'TAKIP_UYAP_KARAR_BEKLIYOR';
+const KARMA = 'KARMA_FAIZ_METNI_ONAY_BEKLIYOR';
 const GEREKCE = 'Sentetik gerekçe: masraf faizsiz istenecektir.';
 
 describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
@@ -234,12 +235,29 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     await ikisiDeCikar(id);
   });
 
-  it('bağlı dosyada yalnız alacak kalemi düzeltilir: masraf "faiz işlemez" yapılınca karar varsa iki belge de açılır', async () => {
+  it('bağlı dosyada yalnız masraf faizliyse iki belge aynı isteği yazar: fark yoktur, ayrı cümle onayı beklenir; masraf "faiz işlemez" yapılınca ikisi de açılır', async () => {
     const id = await seedCase([{}, { ortak: { type: 'EXPENSE', amount: 61.17, ...KANUNI } }]);
-    await ikisiDeDurur(id, FARK);
-    await kararVer(id, { karar: 'TAKIP_TALEBI_DOGRU', gerekce: GEREKCE, imza: (await durum(id)).imza });
+    // Soru 53-A'dan önce talep masraf faizini yazamadığından bu dosya farklı sayılıyordu; belge bugün de çıkmaz
+    const talep = talepYollari(id).filter(([ad]) => ad !== 'kayıtlı şablon');
+    expect(await sonuc(talep)).toEqual(hepsi(talep, KARMA));
+    for (const neden of Object.values(await sonuc([...talepYollari(id).slice(-1), ...uyapYollari(id)]))) expect(neden).not.toBe('ÜRETİLDİ');
+    expect(await durum(id)).toMatchObject({ durum: 'FARK_YOK', farklar: [] });
+    expect(await kayitlar(id)).toHaveLength(0);
     await prisma.claimItem.updateMany({ where: { caseId: id, itemType: 'EXPENSE' }, data: { ...FAIZSIZ, interestAccrualStatus: 'NO_INTEREST' } });
     await ikisiDeCikar(id);
+  });
+
+  it('faizli ve faizsiz kalemi birlikte olan dosyada iki kapı da durur: fark kaydedilir, giderilince ayrı cümle onayı (soru 53-A) beklenir', async () => {
+    const id = await seedCase([{ ortak: KANUNI }, { ortak: { type: 'EXPENSE', amount: 61.17 }, due: KANUNI, bagli: false }]);
+    await ikisiDeDurur(id, FARK);
+    expect((await kayitlar(id)).map((k) => k.action)).toEqual(['TAKIP_UYAP_FARKI_TESPIT']);
+    await kararVer(id, { karar: 'TAKIP_TALEBI_DOGRU', gerekce: GEREKCE, imza: (await durum(id)).imza });
+    await masrafiDuzelt(id);
+    const talep = talepYollari(id).filter(([ad]) => ad !== 'kayıtlı şablon');
+    expect(await sonuc(talep)).toEqual(hepsi(talep, KARMA));
+    // Kayıtlı şablon ayrı cümle yazamaz; kendi nedeniyle durur (soru 55-A)
+    expect(await sonuc(talepYollari(id).slice(-1))).toEqual({ 'kayıtlı şablon': 'SABLON_FAIZ_BOLUMU_YAZILAMIYOR' });
+    for (const neden of Object.values(await sonuc(uyapYollari(id)))) expect(neden).not.toBe('ÜRETİLDİ');
   });
 
   it('kapanan fark yeniden çıkarsa eski karar geçmez', async () => {

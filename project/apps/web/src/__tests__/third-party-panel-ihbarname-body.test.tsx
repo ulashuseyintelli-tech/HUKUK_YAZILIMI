@@ -26,4 +26,14 @@ describe("ThirdPartyPanel 89 ihbarname isteği", () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ name: "Sentetik Banka", address: "Sentetik Sokak", type: "BANKA", firstIhbarnameDate: "01.02.2026" });
   });
+
+  it("önceki ihbarnamenin tarihi yoksa düğme kapalıdır ve hangisinin eksik olduğu yazar (69-A)", async () => {
+    const tp = { id: "tp-1", type: "BANKA", name: "Sentetik Banka", ihbarname89_1_date: "2026-02-01T00:00:00.000Z", ihbarnameStatus: { currentStage: "89_3" } };
+    vi.mocked(api.get).mockImplementation((endpoint: string) =>
+      Promise.resolve({ data: endpoint.includes("/third-parties/with-status") ? [tp] : [] }) as never,
+    );
+    render(<ThirdPartyPanel caseDebtorId="cd-1" debtorName="Test Borçlu" caseId="c1" />);
+    expect(await screen.findByText("89/3 belgesi oluşturulamıyor: 89/2 ihbarnamesinin tarihi girilmemiş.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /89_3 Belgesi/ })).toBeDisabled();
+  });
 });

@@ -10,6 +10,7 @@ import { AuthGuard } from '@nestjs/passport';
 import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
+import * as AdmZip from 'adm-zip';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { StorageModule } from '../../../common/storage/storage.module';
@@ -18,6 +19,7 @@ import { CaseModule } from '../../case/case.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { UyapModule } from '../../uyap/uyap.module';
+import { extractPdfText } from '../../template-engine/__tests__/pdf-text-extract';
 import { UyapExportModule } from '../uyap-export.module';
 
 // Soru 6-A: bu dosyanın konusu faiz farkıdır; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
@@ -174,9 +176,14 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
     const YAN = { type: 'EXPENSE', amount: 50, interestType: null, interestRate: null, interestStartDate: null };
 
     it('tür, oran, başlangıç günü, para birimi ve tutar aynıysa dışa aktarım çıktı verir', async () => {
-      const caseId = await seedCase({}, [{}, YAN], [{}, YAN]);
+      const caseId = await seedCase({}, [{}]);
       await expectExported(caseId);
       expect((await get(`/uyap-export/validate/${caseId}`)).body).toMatchObject({ isValid: true, farklar: [] });
+    });
+
+    it('yanında faizsiz kalem varsa takip talebi ayrı cümle onayını beklediğinden dışa aktarım da bekler (53-A)', async () => {
+      const caseId = await seedCase({}, [{}, YAN], [{}, YAN]);
+      await expectExportStopped(caseId, ['faiz istenen ve istenmeyen alacak kalemleri birlikte var']);
     });
 
     it('faiz istenmeyen dosyada UYAP XML yolu da çıktı verir', async () => {
@@ -227,6 +234,7 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
 
     it.each<[string, Record<string, unknown>, Kalem[], string]>([
       ['başlangıç günü', {}, [{ interestStartDate: new Date('2026-01-10') }], 'faiz başlangıç günü'],
+      // Karma dosyada talep de masrafa faiz yazar (soru 53-A): kalemlerden kurulan XML'de yan kalem aynıdır; fark dışa aktarım satırlarından söylenir
       ['yan kalemde faiz', {}, [{}, { type: 'EXPENSE', amount: 50 }], 'yan kalem faizi'],
       ['dosya türü avans, kalem yasal', { interestType: 'AVANS' }, [{}], 'faiz türü'],
     ])('UYAP XML yolu — %s farkı: önizleme ve indirme durur', async (_ad, data, items, alan) => {
@@ -236,6 +244,52 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
         expect({ status: res.status, code: res.body.code, alan: String(res.body.message).includes(alan) }).toEqual({ status: 400, code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI', alan: true });
       }
       expect(await belgeIzi(caseId)).toBe(0);
+    });
+  });
+
+  /** Owner talimatı 27.12.2026: "Faiz talebi hiçbir koşulda sessizce düşmeyecek." Dosyadan takip talebi / UYAP çıktısı veren bütün uçlar. */
+  describe('faiz isteyen dosyada hiçbir çıktı yolu faizi sessizce düşürmez', () => {
+    const FAIZSIZ = { interestType: null, interestRate: null, interestStartDate: null };
+    const uclar = (id: string): Array<[string, () => request.Test]> => [
+      ['takip talebi metni', () => get(`/template-engine/takip-talebi/case/${id}`)],
+      ['PDF', () => get(`/template-engine/case/${id}/pdf?type=takip-talebi`)],
+      ['Word', () => get(`/template-engine/case/${id}/word?type=takip-talebi`)],
+      ['UDF', () => get(`/template-engine/case/${id}/udf?type=takip-talebi`)],
+      ['UDF indirme', () => get(`/template-engine/case/${id}/udf/download?type=takip-talebi`)],
+      ['XML', () => get(`/template-engine/case/${id}/xml?type=takip-talebi`)],
+      ['UYAP XML', () => get(paths(id).xml)],
+      ['UYAP XML indirme', () => get(paths(id).xmlIndir)],
+      ['dışa aktarım indirme', () => get(paths(id).indir)],
+      ['dışa aktarım toplu indirme', () => post('/uyap-export/batch/download', { caseIds: [id] })],
+    ];
+
+    it.each<[string, Kalem[], Kalem[]]>([
+      ['faizsiz asıl alacağın yanında faiz işleyen cezai şart', [{ ...FAIZSIZ }, { type: 'CEZAI_SART', amount: 300 }], [{ ...FAIZSIZ, dueIndex: 0 }, { type: 'CONTRACTUAL_PENALTY', amount: 300, dueIndex: 1 }]],
+      ['başlangıç günü yazılmamış faizli asıl alacak', [{ interestStartDate: null }], [{ interestStartDate: null, dueIndex: 0 }]],
+      ['kalem kaydı olmayan faizli nafaka satırı', [{ ...FAIZSIZ }, { type: 'NAFAKA', amount: 400 }], [{ ...FAIZSIZ, dueIndex: 0 }]],
+    ])('%s', async (_ad, dues, items) => {
+      const caseId = await seedCase({}, dues, items);
+      const sonuc: Record<string, string> = {};
+      for (const [ad, iste] of uclar(caseId)) {
+        const res = await iste().responseType('blob');
+        const body = res.body as Buffer;
+        const text = body.subarray(0, 4).toString() === '%PDF' ? extractPdfText(body).text
+          : body.subarray(0, 2).toString() === 'PK' ? new AdmZip(body).getEntry('word/document.xml')!.getData().toString('utf8') : body.toString('utf8');
+        // Ya neden söylenerek durur ya da faiz isteği belgede yazılıdır; faizsiz 200 yoktur.
+        sonuc[ad] = res.status === 400 && /faiz|nafaka/i.test(text) ? 'uygun' : res.status === 200 && /işleyecek|"interestInfo"[\s\S]*"rate":\s*24|<InterestInfo>[\s\S]*24/.test(text) ? 'uygun' : `${res.status} ${text.slice(0, 160)}`;
+      }
+      expect(sonuc).toEqual(Object.fromEntries(uclar(caseId).map(([ad]) => [ad, 'uygun'])));
+    });
+
+    it('kalem kaydı olmayan faizli nafaka satırı: neden ve yapılacak iş söylenir; faizsiz satır fark olarak durdurur (23-A)', async () => {
+      const faizli = await seedCase({}, [{ type: 'NAFAKA', amount: 400 }], [{ ...FAIZSIZ }]);
+      for (const path of [`/template-engine/takip-talebi/case/${faizli}`, paths(faizli).xml]) {
+        const res = await get(path);
+        expect([res.status, res.body.code]).toEqual([400, 'FAIZLI_SATIR_BELGEYE_GIRMIYOR']);
+      }
+      const faizsiz = await seedCase({}, [{ type: 'NAFAKA', amount: 400, ...FAIZSIZ }], [{ ...FAIZSIZ }]);
+      const res = await get(`/template-engine/takip-talebi/case/${faizsiz}`);
+      expect([res.status, res.body.code]).toEqual([400, 'TAKIP_UYAP_FARKI']); // satır yalnız UYAP dosyasına girer
     });
   });
 

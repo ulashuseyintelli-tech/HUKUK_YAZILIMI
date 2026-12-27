@@ -1,0 +1,205 @@
+/**
+ * Owner kararı 27.12.2026, soru 68 (B) ve "Mali hareket bulunan dosyalarda kalıcı silme olmayacak": gerçek AppModule + HTTP + PostgreSQL.
+ * Mali izin kuralı AÇIKTIR (`OFFICE_CLIENT_FINANCE_SCOPE` silinir). Düzenek: `client-finance-world.fixture.ts`; kayıtlar sentetiktir.
+ */
+jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('PDF bu testin kapsamı dışında'); } }));
+
+import { PrismaClient } from '@prisma/client';
+import * as request from 'supertest';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { ClientFinanceWorld, Person } from '../../work-scope-permission/__tests__/client-finance-world.fixture';
+
+const url = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !url) throw new Error('Kalıcı silme testi CI ortamında tek kullanımlık TEST_DATABASE_URL ister.');
+const dbDescribe = url ? describe : describe.skip;
+const SWITCH = 'OFFICE_CLIENT_FINANCE_SCOPE';
+const DENIED = 'PERMANENT_DELETE_FINANCE_SCOPE_DENIED';
+
+dbDescribe('soru 68 — mali hareketi olan dosyada kalıcı silme yok; silme bütün müvekkillerin mali iznini ister', () => {
+  jest.setTimeout(600_000);
+  const db = new PrismaClient({ datasources: { db: { url } } });
+  const w = new ClientFinanceWorld(db, url!, false);
+  const saved = process.env[SWITCH];
+  let seq = 0;
+
+  beforeAll(() => w.start());
+  afterAll(async () => {
+    if (saved === undefined) delete process.env[SWITCH]; else process.env[SWITCH] = saved;
+    await w.stop();
+    await db.$disconnect();
+  });
+  beforeEach(async () => { delete process.env[SWITCH]; await w.revokeAll(); });
+
+  const del = (who: Person, path: string) => request(w.server).delete(`/api${path}`).set('Authorization', `Bearer ${who.token}`);
+  const newCase = async (clients: string[]) => {
+    const caseId = (await db.case.create({ data: { tenantId: w.tenantId, fileNumber: `SIL-${++seq}-${w.suffix}`, type: 'GENERAL_EXECUTION', clientId: clients[0] ?? null, createdById: w.admin.userId } as never })).id;
+    for (const who of [w.admin, w.partner, w.second]) await db.caseLawyer.create({ data: { caseId, lawyerId: who.lawyerId, casePermissions: { canEditFinance: true } } });
+    for (const clientId of clients) await db.caseClient.create({ data: { caseId, clientId, role: 'ALACAKLI' } });
+    return caseId;
+  };
+  /** B'nin parası: yalnız avans hareketi (eski sayaçların hiçbiri görmezdi). */
+  const advance = async (caseId: string, clientId: string, amount = 777.43) => {
+    const balance = await db.caseBalance.create({ data: { tenantId: w.tenantId, caseId, balance: amount } });
+    const row = await db.balanceLedger.create({ data: { tenantId: w.tenantId, caseBalanceId: balance.id, type: 'CREDIT', amount, source: 'manual', createdById: w.admin.userId } });
+    await db.balanceLedgerOwner.create({ data: { tenantId: w.tenantId, balanceLedgerId: row.id, clientId, basis: 'SELECTED', createdById: w.admin.userId } });
+    return balance.id;
+  };
+  const exists = async (caseId: string) => (await db.case.count({ where: { id: caseId } })) === 1;
+
+  it('izni eksik kişi: hareket olan ve olmayan dosyada durum kodu ve ileti birebir aynıdır; hiçbir dosya silinmez', async () => {
+    const [empty, moved] = [await newCase([w.a, w.b]), await newCase([w.a, w.b])];
+    await advance(moved, w.b);
+    for (const grants of [[], [w.a]]) {
+      await w.revokeAll();
+      for (const clientId of grants) await w.allow(w.admin, clientId);
+      const [first, second] = [await del(w.admin, `/cases/${empty}`), await del(w.admin, `/cases/${moved}`)];
+      expect([first.status, first.body.code]).toEqual([403, DENIED]);
+      expect([second.status, second.body]).toEqual([first.status, first.body]);
+      expect(JSON.stringify(second.body)).not.toMatch(/777|avans|tahsilat|ödeme|\d+ /i);
+    }
+    expect([await exists(empty), await exists(moved)]).toEqual([true, true]);
+  });
+
+  it('bütün izinleri olan kişi: hareketsiz yanlış dosya silinir; yalnız avansı olan dosya silinmez, yerine geçen yol yazılır', async () => {
+    const [empty, moved] = [await newCase([w.a, w.b]), await newCase([w.a, w.b])];
+    const balanceId = await advance(moved, w.b);
+    await w.allow(w.admin, w.a);
+    await w.allow(w.admin, w.b);
+    expect((await del(w.admin, `/cases/${empty}`)).status).toBe(200);
+    expect(await exists(empty)).toBe(false);
+    const refused = await del(w.admin, `/cases/${moved}`);
+    expect([refused.status, refused.body.code]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY']);
+    expect(refused.body.message).toMatch(/mali hareket.*kapatın ya da arşivleyin.*geçersiz işaretleyin ya da ters kayıtla/);
+    // Basamaklı silme avansı ve hareketini götürmedi.
+    expect([await exists(moved), await db.balanceLedger.count({ where: { caseBalanceId: balanceId } })]).toEqual([true, 1]);
+  });
+
+  it('müvekkili yazılmamış taslak izinsiz de silinir; sahibi belirsiz avansı olan taslak silinmez ve ret aynı iletidir', async () => {
+    const [draft, odd] = [await newCase([]), await newCase([])];
+    await db.caseBalance.create({ data: { tenantId: w.tenantId, caseId: odd, balance: 777.43 } });
+    expect((await del(w.admin, `/cases/${draft}`)).status).toBe(200);
+    const refused = await del(w.admin, `/cases/${odd}`);
+    expect([refused.status, refused.body.code, await exists(odd)]).toEqual([403, DENIED, true]);
+  });
+
+  it.each([
+    ['ödenmiş haciz masrafı', async (caseId: string) => {
+      await db.precautionaryOrder.create({ data: { tenantId: w.tenantId, caseId, courtName: 'Sentetik', decisionDate: new Date(), securedAmount: 1, costs: { create: [{ tenantId: w.tenantId, costType: 'HARC', amount: 777.43, isPaid: true }] } } });
+    }],
+    ['yatırılmış teminat', async (caseId: string) => {
+      await db.precautionaryOrder.create({ data: { tenantId: w.tenantId, caseId, courtName: 'Sentetik', decisionDate: new Date(), securedAmount: 1, securityDepositAmount: 777.43, securityDepositPaidAt: new Date() } });
+    }],
+    ['yevmiye kaydı', async (caseId: string) => {
+      await db.accountingJournalEntry.create({ data: { tenantId: w.tenantId, caseId, entryType: 'ACCOUNTING_JOURNAL_MANUAL_ADJUSTMENT', sourceType: 'ACCOUNTING_JOURNAL_ENTRY', sourceId: caseId, sourceAction: 'RECORD', idempotencyKey: `sil-${caseId}` } as never });
+    }],
+    ['ekstre başlığı', async (caseId: string) => {
+      await db.clientStatement.create({ data: { tenantId: w.tenantId, clientId: w.a, caseId, periodStart: new Date(), periodEnd: new Date(), openingBalance: 777.43, closingBalance: 777.43, generatedById: w.admin.userId } as never });
+    }],
+    ['haricî dosyadan alınan para', async (caseId: string) => {
+      const debtor = await db.debtor.create({ data: { tenantId: w.tenantId, name: `Sentetik ${caseId}`, type: 'INDIVIDUAL' } as never });
+      const link = await db.caseDebtor.create({ data: { caseId, debtorId: debtor.id } as never });
+      await db.externalCase.create({ data: { tenantId: w.tenantId, caseDebtorId: link.id, externalOffice: 'Sentetik Daire', externalCaseNo: `H-${caseId}`, counterpartyName: 'Sentetik', claimAmount: 900, receivedAmount: 777.43 } as never });
+    }],
+  ] as const)('%s dosyayı silinmez yapar', async (_name, seed) => {
+    const caseId = await newCase([w.a]);
+    await seed(caseId);
+    await w.allow(w.admin, w.a);
+    const refused = await del(w.admin, `/cases/${caseId}`);
+    expect([refused.status, refused.body.code, await exists(caseId)]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY', true]);
+  });
+
+  // Birleşik ağaç, soru 14 (A) × 68 (B): gider kaydından sonra dosyaya müvekkil eklenmiş olabilir.
+  it('sahibi bekleyen gider: büronun bütün müvekkillerine izni olmayan kişiye kapalı ret, olana mali hareket; dosya ve gider kalır', async () => {
+    const caseId = await newCase([w.a]);
+    await db.unownedExpense.create({ data: {
+      tenantId: w.tenantId, caseId, amount: 777.43, currency: 'TRY', expenseDate: new Date('2026-07-10'), description: 'Sentetik', reason: 'Sentetik',
+      documentRef: `evrak-${caseId}`, approvalRequestId: `onay-${caseId}`, createdById: w.admin.userId, approvedById: w.second.userId,
+    } });
+    await w.allow(w.admin, w.a);
+    const partial = await del(w.admin, `/cases/${caseId}`);
+    expect([partial.status, partial.body.code]).toEqual([403, DENIED]);
+    expect(JSON.stringify(partial.body)).not.toMatch(/777|sahibi bekleyen|gider/i);
+    for (const { id } of await db.client.findMany({ where: { tenantId: w.tenantId, id: { not: w.a } }, select: { id: true } })) await w.allow(w.admin, id);
+    const refused = await del(w.admin, `/cases/${caseId}`);
+    expect([refused.status, refused.body.code]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY']);
+    expect(refused.body.message).toContain('1 sahibi bekleyen gider');
+    expect([await exists(caseId), await db.unownedExpense.count({ where: { caseId } })]).toEqual([true, 1]);
+  });
+
+  describe('dosyanın kayıtları', () => {
+    const RECORDS = {
+      '/case-instruments': (caseId: string) => db.caseInstrument.create({ data: { tenantId: w.tenantId, caseId, instrumentType: 'SENET', serialNo: 'S-1', issueDate: new Date(), amount: 777.43 } }),
+      '/case-judgments': (caseId: string) => db.caseJudgment.create({ data: { tenantId: w.tenantId, caseId, courtName: 'Sentetik', decisionDate: new Date(), judgmentAmount: 777.43 } as never }),
+      '/case-leases': (caseId: string) => db.caseLease.create({ data: { tenantId: w.tenantId, caseId, propertyType: 'KONUT', propertyAddress: 'Sentetik', startDate: new Date(), monthlyRent: 777.43 } as never }),
+      '/case-collaterals': (caseId: string) => db.caseCollateral.create({ data: { tenantId: w.tenantId, caseId, collateralType: 'IPOTEK', description: 'Sentetik', collateralAmount: 777.43 } as never }),
+      '/precautionary-orders': (caseId: string) => db.precautionaryOrder.create({ data: { tenantId: w.tenantId, caseId, courtName: 'Sentetik', decisionDate: new Date(), securedAmount: 1 } }),
+      '/precautionary-orders/costs': async (caseId: string) => (await db.precautionaryOrder.create({
+        data: { tenantId: w.tenantId, caseId, courtName: 'Sentetik', decisionDate: new Date(), securedAmount: 1, costs: { create: [{ tenantId: w.tenantId, costType: 'HARC', amount: 777.43 }] } }, include: { costs: true },
+      })).costs[0],
+    } as Record<string, (caseId: string) => Promise<{ id: string }>>;
+
+    it.each(Object.keys(RECORDS))('%s: izinsize hareketten bağımsız aynı ret; izinliye hareketsiz dosyada silinir, hareketlide silinmez', async (path) => {
+      const [empty, moved] = [await newCase([w.a, w.b]), await newCase([w.a, w.b])];
+      const [first, second] = [await RECORDS[path](empty), await RECORDS[path](moved)];
+      await advance(moved, w.b);
+      await w.allow(w.partner, w.a);
+      const [one, two] = [await del(w.partner, `${path}/${first.id}`), await del(w.partner, `${path}/${second.id}`)];
+      expect([one.status, one.body.code]).toEqual([403, DENIED]);
+      expect([two.status, two.body]).toEqual([one.status, one.body]);
+      await w.allow(w.partner, w.b);
+      expect((await del(w.partner, `${path}/${first.id}`)).status).toBe(200);
+      const refused = await del(w.partner, `${path}/${second.id}`);
+      expect([refused.status, refused.body.code]).toEqual([409, 'CASE_RECORD_DELETE_FINANCIAL_MOVEMENT']);
+      expect(refused.body.message).toMatch(/kalıcı olarak silinemez\. \S/);
+      expect((await del(w.partner, `${path}/${first.id}`)).status).toBe(404);
+    });
+
+    it('dosya kalemi (Due): silme isteği de onaylanan silme de aynı kapıdan geçer', async () => {
+      const [empty, moved] = [await newCase([w.a, w.b]), await newCase([w.a, w.b])];
+      const due = (caseId: string) => db.due.create({ data: { caseId, type: 'NAFAKA', amount: 777.43, dueDate: new Date(), description: 'Sentetik' } as never });
+      const [first, second] = [await due(empty), await due(moved)];
+      await advance(moved, w.b);
+      const send = (caseId: string, id: string) => del(w.partner, `/cases/${caseId}/dues/${id}`);
+      const [one, two] = [await send(empty, first.id), await send(moved, second.id)];
+      expect([one.status, one.body.code]).toEqual([403, DENIED]);
+      expect([two.status, two.body]).toEqual([one.status, one.body]);
+      for (const who of [w.partner, w.second]) for (const clientId of [w.a, w.b]) await w.allow(who, clientId);
+      await w.appoint(w.admin, w.second); // soru 51-B: mali onay ikinci mali yetkili ister
+      expect((await send(moved, second.id)).body.code).toBe('CASE_RECORD_DELETE_FINANCIAL_MOVEMENT');
+      const pending = await send(empty, first.id);
+      expect([pending.status, pending.body.approvalRequired, pending.body.code, pending.body.message]).toEqual([202, true, undefined, expect.any(String)]);
+      // Talepten sonra para girdi: onay kalemi silemez.
+      await advance(empty, w.a);
+      const approved = await w.post(w.second, `/office-approvals/${pending.body.approvalRequestId}/approve`, {});
+      expect([approved.status, approved.body.code]).toEqual([409, 'CASE_RECORD_DELETE_FINANCIAL_MOVEMENT']);
+      expect(await db.due.count({ where: { id: { in: [first.id, second.id] } } })).toBe(2);
+    });
+
+    it('takipte istenen masrafı olan haciz kararı silinmez: alacak kalemi sahipsiz kalmaz', async () => {
+      const caseId = await newCase([w.a]);
+      await w.allow(w.partner, w.a);
+      const order = await db.precautionaryOrder.create({ data: { tenantId: w.tenantId, caseId, courtName: 'Sentetik', decisionDate: new Date(), securedAmount: 1, costs: { create: [{ tenantId: w.tenantId, costType: 'HARC', amount: 777.43, claimItemId: 'sentetik-kalem' }] } } });
+      const refused = await del(w.partner, `/precautionary-orders/${order.id}`);
+      expect([refused.status, refused.body.code, await db.precautionaryCost.count({ where: { precautionaryOrderId: order.id } })]).toEqual([409, 'PRECAUTIONARY_ORDER_HAS_CLAIMED_COST', 1]);
+    });
+  });
+
+  it('yarış: silme denetimiyle aynı anda yazılan avans ya silmeyi durdurur ya da silinen dosyaya yazılamaz', async () => {
+    await w.allow(w.admin, w.a);
+    for (let round = 0; round < 8; round++) {
+      const caseId = await newCase([w.a]);
+      const [removed] = await Promise.all([del(w.admin, `/cases/${caseId}`), advance(caseId, w.a).then(() => 'yazildi', () => 'yazilamadi')]);
+      const [caseLeft, moneyLeft] = [await exists(caseId), await db.caseBalance.count({ where: { caseId } })];
+      expect([200, 409]).toContain(removed.status);
+      expect(caseLeft).toBe(removed.status === 409);
+      if (moneyLeft) expect(caseLeft).toBe(true);
+    }
+  });
+
+  it('müvekkil silme yalnız pasife alır: masrafı, avansı ve ekstresi yerinde kalır', async () => {
+    const count = async () => [await db.expenseRequest.count({ where: { clientId: w.b } }), await db.balanceLedgerOwner.count({ where: { clientId: w.b } }), await db.clientStatement.count({ where: { clientId: w.b } })];
+    const before = await count();
+    expect((await del(w.admin, `/clients/${w.b}`)).status).toBe(200);
+    expect([await count(), (await db.client.findUniqueOrThrow({ where: { id: w.b } })).isActive]).toEqual([before, false]);
+  });
+});

@@ -126,6 +126,8 @@ export interface CaseDebtReportResult {
     principalAmount: number;
     currency: string;
     interestAmount: number;
+    /** false: tutar doğrulanmamış oranla hesaplandı; ekran uyarır (soru 56-A). */
+    interestVerified: boolean;
     interestRate?: number;
     interestType?: string;
     interestStartDate?: string;
@@ -174,6 +176,8 @@ export interface InterestReportResult {
     endDate: string;
     days: number;
     calculatedAmount: number;
+    /** false: tutar doğrulanmamış oranla hesaplandı; ekran uyarır (soru 56-A). */
+    interestVerified: boolean;
   };
   dailyBreakdown?: {
     date: string;

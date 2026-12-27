@@ -6,6 +6,7 @@
  * runRollback (allocation reddi / dry-run silmez).
  */
 
+import { financialMovementCounts } from '../../__tests__/no-financial-movement.mock';
 import {
   planBackfillForCase,
   parseBackfillArgs,
@@ -249,9 +250,11 @@ describe('runBackfill (mock prisma)', () => {
 });
 
 describe('runRollback (mock prisma)', () => {
-  function mockPrisma(items: any[]) {
+  function mockPrisma(items: any[], movement?: string) {
     const del = jest.fn(async () => ({}));
     const tx: any = {
+      ...financialMovementCounts(movement),
+      $executeRaw: jest.fn().mockResolvedValue(0),
       $queryRaw: jest.fn().mockResolvedValue([{ id: 'locked' }]),
       claimItem: {
         findFirst: jest.fn(async ({ where }: any) =>
@@ -293,6 +296,13 @@ describe('runRollback (mock prisma)', () => {
     expect(report.refusedIds).toEqual(['x2']);
     expect(del).toHaveBeenCalledTimes(1);
     expect(del).toHaveBeenCalledWith({ where: { id: 'x1' } });
+  });
+
+  it('soru 68: dosyada mali hareket varsa kalem silinmez, neden ayrı sayılır', async () => {
+    const { prisma, del } = mockPrisma([items[0]], 'collection');
+    const report = await runRollback(prisma, parseBackfillArgs(['--rollback', 'run-X', '--apply']));
+    expect(del).not.toHaveBeenCalled();
+    expect([report.deleted, report.refused_hasFinancialMovement, report.refusedIds]).toEqual([0, 1, ['x1']]);
   });
 
   it('DRY-RUN → hiç silmez', async () => {

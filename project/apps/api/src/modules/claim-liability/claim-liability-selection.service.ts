@@ -37,7 +37,9 @@ import {
   type SelectionError,
 } from './claim-liability.domain';
 import { loadCaseLiabilityContext, loadLiabilityItemRows, type CaseLiabilityContext } from './claim-liability.reader';
-import { CLAIM_LIABILITY_KIND_LABEL, CLAIM_LIABILITY_NOTES, type ClaimLiabilityKindLabel } from './claim-liability.read-model';
+import { CLAIM_LIABILITY_KIND_LABEL, CLAIM_LIABILITY_NOTES, UNVERIFIED_SPLIT_NOTE, type ClaimLiabilityKindLabel } from './claim-liability.read-model';
+import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
+import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
 
 import { isClaimLiabilitySelectionEnabled } from './claim-liability.flag';
 
@@ -66,7 +68,8 @@ export interface LiabilitySelectionPreviewParty {
   readonly caseDebtorId: string;
   readonly debtorId: string;
   readonly ad: string;
-  readonly borcluHesabinaMahsup: number;
+  /** Tahsilat ayrımı doğrulanamıyorsa null (soru 19-A). */
+  readonly borcluHesabinaMahsup: number | null;
   readonly oncekiKalanSorumluluk: number | null;
   readonly sonrakiKalanSorumluluk: number | null;
   readonly sonrakiPay: number | null;
@@ -80,8 +83,9 @@ export interface LiabilitySelectionPreviewItem {
   readonly aciklama: string | null;
   readonly paraBirimi: string;
   readonly tutar: number;
-  readonly tahsilEdilen: number;
-  readonly ortakKalan: number;
+  /** Tahsilat ayrımı doğrulanamıyorsa null (soru 19-A). */
+  readonly tahsilEdilen: number | null;
+  readonly ortakKalan: number | null;
   readonly oncekiTur: ClaimLiabilityKindLabel;
   readonly oncekiSecimSurumu: number | null;
   readonly sonrakiTur: ClaimLiabilityKindLabel | null;
@@ -105,6 +109,9 @@ export interface LiabilitySelectionPreview {
   readonly kalemler: readonly LiabilitySelectionPreviewItem[];
   /** Önizlenen durumun özeti; talep bu özetle gönderilir, arada değişiklik olduysa talep reddedilir. */
   readonly onizlemeOzeti: string;
+  /** Tahsilat ayrımı doğrulanamadı: mahsuptan türeyen tutarlar boştur. */
+  readonly mahsupDogrulanamadi?: true;
+  readonly mahsupNotu?: string;
   readonly aciklamalar: typeof CLAIM_LIABILITY_NOTES & { readonly kullaniciTercihi: string; readonly gecmisTahsilat: string };
 }
 
@@ -115,6 +122,25 @@ const PREVIEW_NOTES = Object.freeze({
   gecmisTahsilat:
     'Seçim geçmiş tahsilatları taşımaz ve yeniden atfetmez; paylar kalemin tam tutarından hesaplanır, oranlar yeniden ölçeklenmez. Geçmiş tahsilat yeni seçimle uzlaşmıyorsa işlem durur.',
 });
+
+/**
+ * Owner kararı 27.12.2026, soru 19-A: işlemiş faizi doğrulanamayan tahsilat ayrımından türeyen tutar önizlemede de gösterilmez.
+ * Kalem tutarı, pay, tavan, engelin türü ve durum özeti aynen kalır.
+ */
+function withholdUnverifiedPreview(preview: LiabilitySelectionPreview): LiabilitySelectionPreview {
+  return {
+    ...preview,
+    mahsupDogrulanamadi: true,
+    mahsupNotu: UNVERIFIED_SPLIT_NOTE,
+    kalemler: preview.kalemler.map((kalem) => ({
+      ...kalem,
+      tahsilEdilen: null,
+      ortakKalan: null,
+      engeller: kalem.engeller.map((engel) => ({ ...engel, tutar: null })),
+      borclular: kalem.borclular.map((borclu) => ({ ...borclu, borcluHesabinaMahsup: null, oncekiKalanSorumluluk: null, sonrakiKalanSorumluluk: null })),
+    })),
+  };
+}
 
 /**
  * SEÇİMLİK KALEM BAZLI BORÇLU SORUMLULUĞU — seçim komutları.
@@ -134,6 +160,7 @@ export class ClaimLiabilitySelectionService implements OnModuleInit {
     private readonly domainSync: OfficeApprovalDomainSyncService,
     @Optional() private readonly officeApproval?: OfficeApprovalService,
     @Optional() private readonly writerRouter?: ClaimItemWriterRouterService,
+    @Optional() private readonly caseBalance?: CaseBalanceService,
   ) {}
 
   /**
@@ -166,7 +193,13 @@ export class ClaimLiabilitySelectionService implements OnModuleInit {
     this.assertSelectionWriteEnabled();
     const state = await this.loadState(database ?? this.prisma, tenantId, caseId);
     await this.assertActorMayWrite(tenantId, actorUserId, caseId, drafts, database);
-    return this.buildPreview(state, drafts).preview;
+    return this.withVerifiedAmounts(database ?? this.prisma, tenantId, caseId, this.buildPreview(state, drafts).preview);
+  }
+
+  /** Soru 19-A: tahsilat ayrımı doğrulanamıyorsa mahsuptan türeyen tutarlar çıkarılır. */
+  private async withVerifiedAmounts(db: Db, tenantId: string, caseId: string, preview: LiabilitySelectionPreview): Promise<LiabilitySelectionPreview> {
+    const verified = await caseAllocationVerified(db as Prisma.TransactionClient, this.caseBalance, { tenantId, caseId });
+    return verified ? preview : withholdUnverifiedPreview(preview);
   }
 
   /**
@@ -191,8 +224,9 @@ export class ClaimLiabilitySelectionService implements OnModuleInit {
     if (inputErrors.length > 0) {
       throw new BadRequestException({ code: 'LIABILITY_SELECTION_INVALID', message: 'Seçim girdisi geçersiz.', errors: inputErrors });
     }
-    const blockers = preview.kalemler.flatMap((kalem) => kalem.engeller.map((engel) => ({ claimItemId: kalem.claimItemId, ...engel })));
-    if (blockers.length > 0) {
+    if (preview.kalemler.some((kalem) => kalem.engeller.length > 0)) {
+      const shown = await this.withVerifiedAmounts(db, tenantId, caseId, preview);
+      const blockers = shown.kalemler.flatMap((kalem) => kalem.engeller.map((engel) => ({ claimItemId: kalem.claimItemId, ...engel })));
       throw new ConflictException({
         code: 'LIABILITY_SELECTION_BLOCKED',
         message: 'Seçim geçmiş tahsilatla uzlaşmıyor; işlem durdu. Hiçbir kaleme yazılmadı.',

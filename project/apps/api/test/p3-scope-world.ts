@@ -140,6 +140,22 @@ export async function createScopeWorld(db: PrismaClient, label: string): Promise
   return { suffix, tA, tB, missing: `yok-${suffix}`, u, v, lawyer, staff, c, fileNo, visibility, cleanup };
 }
 
+/** Soru 61 (A): mali izin kuralı AÇIK koşan testte kişiye bir müvekkilin mali bilgisini görme izni verir. */
+export async function grantClientFinanceView(db: PrismaClient, tenantId: string, clientId: string, userIds: readonly string[]): Promise<void> {
+  await db.permissionGrant.createMany({
+    data: userIds.map((subjectUserId) => ({ tenantId, subjectUserId, permissionKey: `office.client_finance.view:${clientId}`, effect: "ALLOW" as const, scope: "GLOBAL" as const })),
+  });
+}
+
+/** Soru 51 (B): büronun mali yetki sahibi ile ikinci mali yetkilisi (iki ayrı kişi). Mali kural AÇIK koşan testte mali onay bunlarsız verilemez. */
+export async function grantFinanceAuthority(db: PrismaClient, tenantId: string, managerUserId: string, secondApproverUserId: string): Promise<void> {
+  await db.permissionGrant.createMany({
+    data: [[managerUserId, "office.client_finance.manage"], [secondApproverUserId, "office.finance.second_approver"]].map(([subjectUserId, permissionKey]) => ({
+      tenantId, subjectUserId, permissionKey, effect: "ALLOW" as const, scope: "GLOBAL" as const,
+    })),
+  });
+}
+
 /** Gerçek HTTP uygulaması: verilen modüller + kök küresel modüller; JWT kapıları DB kimliğiyle değiştirilir. */
 export async function buildScopeApp(db: () => PrismaClient, imports: NonNullable<ModuleMetadata["imports"]>): Promise<INestApplication> {
   const identity = new DbUserIdentityGuard(db);

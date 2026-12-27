@@ -13,13 +13,14 @@
  */
 import { ConflictException } from '@nestjs/common';
 import { CaseService } from '../case.service';
+import { financialMovementCounts } from './no-financial-movement.mock';
 import { withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
 
 type Counts = {
   collection?: number; offset?: number; payout?: number; manualReversal?: number;
   ledgerEntry?: number; claimItem?: number; due?: number; tebligat?: number;
   expenseRequest?: number; task?: number; decisionLog?: number; timelineEntry?: number; caseDocument?: number;
-  unownedExpense?: number;
+  unownedExpense?: number; movement?: string;
 };
 
 function setup(counts: Counts = {}, opts: { deleteError?: any } = {}) {
@@ -43,13 +44,15 @@ function setup(counts: Counts = {}, opts: { deleteError?: any } = {}) {
     caseDocument: mkCount(counts.caseDocument),
     unownedExpense: mkCount(counts.unownedExpense),
   };
+  // Soru 68: hareket denetiminin öteki sayaçları (avans defteri, yevmiye, banka eşleşmesi …).
+  const movement = financialMovementCounts(counts.movement);
 
   const caseDelete = opts.deleteError
     ? jest.fn(async () => { throw opts.deleteError; })
     : jest.fn(async () => ({ id: 'case-1' }));
   const auditLogInTx = jest.fn(async () => undefined);
   // İşlem içinde, dosya kilidi altında yinelenen denetim aynı sayaçları okur.
-  const footprint = Object.fromEntries(Object.entries(counters).map(([model, count]) => [model, { count }]));
+  const footprint = { ...movement, ...Object.fromEntries(Object.entries(counters).map(([model, count]) => [model, { count }])) };
   const txMock = withCaseOrderTransaction({ ...footprint, case: { delete: caseDelete },
     clientSpecialCategoryGrantScope: { findMany: jest.fn().mockResolvedValue([]) },
     caseLawyer: { findMany: jest.fn().mockResolvedValue([]) },
@@ -60,6 +63,7 @@ function setup(counts: Counts = {}, opts: { deleteError?: any } = {}) {
   (service as any).findOne = jest.fn(async () => ({ id: 'case-1', tenantId: 'tenant-1', fileNumber: 'F-1' }));
   (service as any).auditService = { log: jest.fn(async () => undefined), logInTransaction: auditLogInTx };
   (service as any).prisma = {
+    ...movement,
     collection: { count: counters.collection },
     clientOffset: { count: counters.clientOffset },
     clientPayout: { count: counters.clientPayout },
@@ -128,6 +132,15 @@ describe('CBND-4 (H7) + CS2 CaseService.delete() — footprint guard', () => {
         code: 'CASE_DELETE_FINANCIAL_ACTIVITY',
         message: expect.stringContaining(label),
       }),
+    });
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it.each(['balanceLedger', 'caseBalance', 'expensePayment', 'collectionDisposition', 'accountingJournalEntry', 'bankTransaction', 'clientStatementLine',
+    'precautionaryCost', 'precautionaryOrder'])('soru 68: yalnız %s kaydı da silmeyi durdurur', async (movement) => {
+    const { service, transaction } = setup({ movement });
+    await expect(service.delete('tenant-1', 'case-1', 'user-1')).rejects.toMatchObject({
+      response: { code: 'CASE_DELETE_FINANCIAL_ACTIVITY', message: expect.stringContaining('mali hareket') },
     });
     expect(transaction).not.toHaveBeenCalled();
   });

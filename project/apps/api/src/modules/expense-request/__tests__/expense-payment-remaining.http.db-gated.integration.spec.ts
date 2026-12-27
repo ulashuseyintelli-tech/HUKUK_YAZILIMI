@@ -24,6 +24,7 @@ import {
   cleanupRemainingWorld, createRemainingWorld, createWorldPartner, createWorldUser, D, offsetDto, RemainingWorld, remainingFootprint,
   seedApprovedReimbursement, seedHeldReimbursement, seedPostedReimbursement,
 } from './expense-remaining-world.fixture';
+import { correctExpensePayment } from './expense-correction.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('F07 R03 PR-1 payment / cancel safety requires disposable TEST_DATABASE_URL');
@@ -298,7 +299,10 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal güvenliği: tek kalan, etkin mahsup
       };
       await refused(); // tek etkin ödeme
       const payment = await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: w.expenseRequestId } });
-      await active.reversePayment(w.tenantId, payment.id, { reason: 'Sentetik ödeme düzeltmesi' }, w.adminId);
+      const lawyer = await db.lawyer.findFirstOrThrow({ where: { tenantId: w.tenantId, userId: w.adminId } });
+      await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId: lawyer.id } }); // düzeltme dosyaya bağlı avukat ister
+      await correctExpensePayment(db, active, { tenantId: w.tenantId, requestId: w.expenseRequestId, paymentId: payment.id, actorId: w.adminId });
+      await db.caseLawyer.deleteMany({ where: { caseId: w.caseId } });
       await refused();
       await reverseOffset(offsetId, 'off-hist-rev');
       await reimbursement.reverse();

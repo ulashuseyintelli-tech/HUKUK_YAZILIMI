@@ -71,7 +71,7 @@ describeAdvanceDb('Kontrol örneği — A 1.000 / B 200', () => {
     expect([paid.status, paid.body.code]).toEqual([201, undefined]);
     await expectBooks(1000, 150);
     const { id: paymentId } = await t.db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: paidRequest } });
-    expect((await post(`${paidRequest}/payments/${paymentId}/reverse`, { reason: 'Sentetik düzeltme gerekçesi' })).status).toBe(201);
+    await t.correctPayment(paymentId, paidRequest);
     await expectBooks(1000, 50);
     await t.expectClientRefused(path, t.b, 50.01);
 

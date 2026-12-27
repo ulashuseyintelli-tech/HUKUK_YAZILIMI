@@ -123,9 +123,10 @@ import { isCaseViewScopeEnabled } from "./case-view-scope";
 import { CaseViewScopeService, embeddedExpenseScope, requireCaseViewScope } from "./case-view-scope.service";
 import { caseRecoveryHidden, hideCaseRecovery, RECOVERY_HIDDEN, RECOVERY_LIFECYCLE_ACTIONS } from "../work-scope-permission/case-recovery-scope";
 import { financeVisibleCaseIds, isClientFinanceHidden } from "../work-scope-permission/client-finance-scope";
+import { assertCaseRecordRemovable, assertPermanentDeleteAllowedFor, caseHasFinancialMovement, PERMANENT_DELETE_SCOPE_DENIED } from "./case-permanent-delete";
 import { caseExpenseTotalsHidden } from "../client-settlement/expense-visibility";
-import { CASE_RECEIPT_WHERE } from "../case-balance/case-receipt";
 import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockCaseStatus } from "../case-status/pending-financial-close";
+import { assertLegacyCloseAllowed } from "../case-status/case-close-interest-gate";
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
 import { loadExpenseTargetStatus, EXPENSE_TARGET_MISSING, EXPENSE_TARGET_REQUIRED } from '../expense-request/expense-target';
 import type { ExpenseSendApprovalOutcome } from '../client-notification/expense-send-approval.service';
@@ -151,7 +152,7 @@ import {
 } from "../collection/collection-allocation-hold";
 import type { ReceiptAuthorizationBasis } from "../collection/receipt-object-scope-authorization.service";
 import { loadCaseLiabilityContext } from "../claim-liability/claim-liability.reader";
-import { buildClaimLiabilityState } from "../claim-liability/claim-liability.read-model";
+import { buildClaimLiabilityState, withholdUnverifiedClaimLiability } from "../claim-liability/claim-liability.read-model";
 import { isClaimLiabilitySelectionEnabled } from "../claim-liability/claim-liability.flag";
 import { CaseOpeningClaimRequestsService, type OpeningClaimRequestsOutcome } from "./case-opening-claim-requests.service";
 import { rebindOpeningClaimPlan, type OpeningClaimPlan } from "./opening-claim-requests";
@@ -235,7 +236,8 @@ type CalculationSummaryCanonicalShadowMatchStatus =
 
 type CalculationSummaryCanonicalShadowErrorCode =
   | "CASE_BALANCE_SERVICE_UNAVAILABLE"
-  | "CANONICAL_SHADOW_COMPUTE_FAILED";
+  | "CANONICAL_SHADOW_COMPUTE_FAILED"
+  | "COLLECTION_SPLIT_UNVERIFIED";
 
 type CalculationSummaryCanonicalShadowAlignmentStatus =
   | "SCOPE_MISMATCH"
@@ -292,7 +294,7 @@ type CalculationSummaryCanonicalShadowPaymentSourceParityReason =
 type CalculationSummaryCanonicalShadowScopeComparison = {
   legacyField: CalculationSummaryCanonicalShadowLegacyField;
   canonicalScope: CalculationSummaryCanonicalShadowCanonicalScope;
-  legacyValue: number;
+  legacyValue: number | null;
   canonicalValue: number | null;
   delta: number | null;
   deltaPercent: number | null;
@@ -322,7 +324,7 @@ type CalculationSummaryCanonicalShadow = {
   legacyToplamBorc: number;
   legacySonBorc: number;
   legacyToplamTahsilat: number;
-  legacyKalanBorc: number;
+  legacyKalanBorc: number | null;
   legacyTahsilHarci: number;
   legacyIcraMasraflari: number;
   legacyVekaletUcreti: number;
@@ -362,7 +364,7 @@ type CalculationSummaryCanonicalShadow = {
 
 type CalculationSummaryCanonicalBalanceResolution =
   | { status: "OK"; balance: CaseBalanceResult }
-  | { status: "UNAVAILABLE"; errorCode: "CASE_BALANCE_SERVICE_UNAVAILABLE" }
+  | { status: "UNAVAILABLE"; errorCode: "CASE_BALANCE_SERVICE_UNAVAILABLE" | "COLLECTION_SPLIT_UNVERIFIED" }
   | { status: "ERROR"; errorCode: "CANONICAL_SHADOW_COMPUTE_FAILED" };
 
 const CANONICAL_SHADOW_MATCH_EPSILON = 0.01;
@@ -427,7 +429,7 @@ function buildCanonicalShadowScopeComparisonMatrix(
   legacy: {
     legacyToplamBorc: number;
     legacySonBorc: number;
-    legacyKalanBorc: number;
+    legacyKalanBorc: number | null;
   },
   canonical: {
     canonicalClaimOnlyTotal: number | null;
@@ -437,7 +439,7 @@ function buildCanonicalShadowScopeComparisonMatrix(
 ): CalculationSummaryCanonicalShadowScopeComparison[] {
   const legacyFields: Array<{
     legacyField: CalculationSummaryCanonicalShadowLegacyField;
-    legacyValue: number;
+    legacyValue: number | null;
   }> = [
     { legacyField: "toplamBorc", legacyValue: legacy.legacyToplamBorc },
     { legacyField: "sonBorc", legacyValue: legacy.legacySonBorc },
@@ -458,9 +460,9 @@ function buildCanonicalShadowScopeComparisonMatrix(
 
   return legacyFields.flatMap(({ legacyField, legacyValue }) =>
     canonicalScopes.map(({ canonicalScope, canonicalValue }) => {
-      const delta = canonicalValue != null ? round2(canonicalValue - legacyValue) : null;
+      const delta = canonicalValue != null && legacyValue != null ? round2(canonicalValue - legacyValue) : null;
       const deltaPercent =
-        delta != null && legacyValue !== 0 ? round2((delta / legacyValue) * 100) : null;
+        delta != null && legacyValue ? round2((delta / legacyValue) * 100) : null;
 
       return {
         legacyField,
@@ -679,6 +681,9 @@ function buildDosyaFaizTuru(interestType: unknown, metadata: unknown): {
       : null,
   };
 }
+
+/** Mali hareketi olan dosyada kalem silmenin yerine geçen yol (soru 68). */
+const DUE_DELETE_INSTEAD = "Kalem yanlışsa düzeltin; istenmeyecekse alacak kalemini iptal edin.";
 
 @Injectable()
 export class CaseService {
@@ -3825,8 +3830,10 @@ export class CaseService {
     const updated = await (statusChanges
       ? auditPendingFinancialCloseRefusal(this.auditService, { tenantId, caseId: id, actorUserId: userId, refusedStatus: data.status }, () =>
           this.prisma.$transaction(async (tx) => {
-            await lockCaseStatus(tx, tenantId, id);
+            const locked = await lockCaseStatus(tx, tenantId, id);
             await assertNoPendingFinancialClose(tx, tenantId, id);
+            // Soru 19-A: işlemiş faizi yazılmamış dosya bu eski alandan onaysız kapatılmaz.
+            await assertLegacyCloseAllowed(tx, this.canonicalCaseBalance, { tenantId, caseId: id, status: data.status, currentCaseStatus: locked.caseStatus });
             return write(tx);
           }),
         )
@@ -3868,10 +3875,16 @@ export class CaseService {
    * Mevcut 4 finansal sayaç (CBND-4) AYNEN korunur; hata kodu geriye-uyumluluk için değişmedi.
    */
   private async assertNoCaseFootprint(db: Prisma.TransactionClient, tenantId: string, caseId: string, actorUserId: string): Promise<void> {
+    // Soru 68 (B): izin HER ŞEYDEN önce; eksikse ret hareketten bağımsız ve aynıdır (kayıt sayılmaz).
+    const draft = await assertPermanentDeleteAllowedFor(db, tenantId, actorUserId, caseId);
+    // Masraf görünüm kapsamı dar olan kişiye adet ve tür yazılmaz; aynı ret verilir (Y-78).
+    if (!draft && await caseExpenseTotalsHidden(db, this.caseViewScopeService, tenantId, actorUserId, caseId)) {
+      throw new ForbiddenException(PERMANENT_DELETE_SCOPE_DENIED);
+    }
     const [
       collectionCount, offsetCount, payoutCount, manualReversalCount,
       ledgerEntryCount, claimItemCount, dueCount, tebligatCount, expenseRequestCount,
-      taskCount, decisionLogCount, timelineEntryCount, documentCount, receiptCount, unownedExpenseCount,
+      taskCount, decisionLogCount, timelineEntryCount, documentCount, unownedExpenseCount, hasMovement,
     ] = await Promise.all([
       db.collection.count({ where: { tenantId, caseId } }),
       db.clientOffset.count({ where: { tenantId, OR: [{ payableCaseId: caseId }, { expenseCaseId: caseId }] } }),
@@ -3888,43 +3901,35 @@ export class CaseService {
       db.decisionLog.count({ where: { caseId } }),
       db.icrabotTimelineEntry.count({ where: { caseId } }),
       db.caseDocument.count({ where: { caseId } }),
-      db.caseDocument.count({ where: { caseId, ...CASE_RECEIPT_WHERE } }), // dekont müvekkilin mali belgesidir (soru 8-A, 17-B)
       // Sahibi bekleyen gider (soru 14-A). Kısıtlı rol bu tabloyu okuyamaz; orada silmeyi veritabanı bağı durdurur.
       limited ? 0 : db.unownedExpense.count({ where: { tenantId, caseId } }),
+      // Yukarıdaki sayaçlarda olmayan hareketler: avans defteri, yevmiye, eşleşmiş banka hareketi, ekstre satırı, haciz masrafı ödemesi.
+      caseHasFinancialMovement(db, tenantId, caseId),
     ]);
 
-    // Y-78 + soru 17 (B): ret aynı; dosyanın bütün masraflarını ve müvekkil mali bilgilerini göremeyen kişiye adet yazılmaz.
-    // Soru 61 (A): borçludan tahsilat, defter ve tahsilatın olay kaydı da bu kapsamdadır.
-    // Göremediği söylenir, bulunduğu söylenmez: satır yalnız izne bağlıdır, gizli kaydın varlığına değil.
-    const hasFootprint = [collectionCount, offsetCount, payoutCount, manualReversalCount, ledgerEntryCount, claimItemCount, dueCount,
-      tebligatCount, expenseRequestCount, taskCount, decisionLogCount, timelineEntryCount, documentCount, unownedExpenseCount].some((count) => count > 0);
-    const financeHidden = hasFootprint
-      && await caseExpenseTotalsHidden(this.prisma, this.caseViewScopeService, tenantId, actorUserId, caseId);
-    // Sahibi bekleyen gider BÜTÜN müvekkillere mali izin ister (soru 14-A); eksikse cümle, kayıt olsa da olmasa da aynı yazılır.
-    const unownedHidden = !limited && hasFootprint && !financeHidden && await isClientFinanceHidden(this.prisma, tenantId, actorUserId, { office: true });
     const blockers: string[] = [];
-    if (!financeHidden && collectionCount > 0) blockers.push(`${collectionCount} tahsilat (Collection)`);
-    if (!financeHidden && offsetCount > 0) blockers.push(`${offsetCount} mahsup (ClientOffset)`);
-    if (!financeHidden && payoutCount > 0) blockers.push(`${payoutCount} müvekkil ödemesi (ClientPayout)`);
-    if (!financeHidden && manualReversalCount > 0) blockers.push(`${manualReversalCount} manuel reversal kaydı (ClientPayoutManualReversal)`);
-    if (!financeHidden && ledgerEntryCount > 0) blockers.push(`${ledgerEntryCount} defter kaydı (LedgerEntry)`);
+    if (collectionCount > 0) blockers.push(`${collectionCount} tahsilat (Collection)`);
+    if (offsetCount > 0) blockers.push(`${offsetCount} mahsup (ClientOffset)`);
+    if (payoutCount > 0) blockers.push(`${payoutCount} müvekkil ödemesi (ClientPayout)`);
+    if (manualReversalCount > 0) blockers.push(`${manualReversalCount} manuel reversal kaydı (ClientPayoutManualReversal)`);
+    if (ledgerEntryCount > 0) blockers.push(`${ledgerEntryCount} defter kaydı (LedgerEntry)`);
     if (claimItemCount > 0) blockers.push(`${claimItemCount} alacak kalemi (ClaimItem)`);
     if (dueCount > 0) blockers.push(`${dueCount} vade kaydı (Due)`);
     if (tebligatCount > 0) blockers.push(`${tebligatCount} tebligat (Tebligat)`);
-    if (!financeHidden && expenseRequestCount > 0) blockers.push(`${expenseRequestCount} masraf talebi (ExpenseRequest)`);
-    if (financeHidden) blockers.push('müvekkil mali kaydı (görme yetkiniz olmadığı için bulunup bulunmadığı, türü ve adedi gösterilmiyor)');
-    if (unownedHidden) blockers.push('müvekkil mali kaydı (tamamını görme yetkiniz olmadığı için başka kayıt bulunup bulunmadığı gösterilmiyor)');
-    if (!financeHidden && !unownedHidden && unownedExpenseCount > 0) blockers.push(`${unownedExpenseCount} sahibi bekleyen gider (UnownedExpense)`);
+    if (expenseRequestCount > 0) blockers.push(`${expenseRequestCount} masraf talebi (ExpenseRequest)`);
+    if (unownedExpenseCount > 0) blockers.push(`${unownedExpenseCount} sahibi bekleyen gider (UnownedExpense)`);
     if (taskCount > 0) blockers.push(`${taskCount} görev (Task)`);
     if (decisionLogCount > 0) blockers.push(`${decisionLogCount} karar kaydı (DecisionLog)`);
-    if (!financeHidden && timelineEntryCount > 0) blockers.push(`${timelineEntryCount} olay kaydı (IcrabotTimelineEntry)`);
-    const shownDocuments = documentCount - (financeHidden ? receiptCount : 0);
-    if (shownDocuments > 0) blockers.push(`${shownDocuments} belge (CaseDocument)`);
+    if (timelineEntryCount > 0) blockers.push(`${timelineEntryCount} olay kaydı (IcrabotTimelineEntry)`);
+    if (documentCount > 0) blockers.push(`${documentCount} belge (CaseDocument)`);
+    if (hasMovement && !collectionCount && !offsetCount && !payoutCount && !manualReversalCount && !ledgerEntryCount && !unownedExpenseCount) {
+      blockers.push('mali hareket (avans, ödeme, yevmiye ya da banka eşleşmesi)');
+    }
 
     if (blockers.length > 0) {
       throw new ConflictException({
         code: 'CASE_DELETE_FINANCIAL_ACTIVITY',
-        message: `Dosya silinemez: hukuki/finansal geçmişi var (${blockers.join(', ')}). İz taşıyan dosyalar kalıcı silinemez; kapatma veya arşivleme kullanın.`,
+        message: `Dosya silinemez: hukuki/finansal geçmişi var (${blockers.join(', ')}). İz taşıyan dosyalar kalıcı silinemez; dosyayı kapatın ya da arşivleyin; hatalı mali kaydı geçersiz işaretleyin ya da ters kayıtla düzeltin.`,
       });
     }
   }
@@ -4122,6 +4127,11 @@ export class CaseService {
     // Y-71: daire değişince ya da kaldırılınca eski dairenin UYAP kodu dosyada kalmaz (update() ile aynı kural).
     if (data.executionOfficeId !== undefined) {
       Object.assign(data, await this.executionOfficeUyapFields(tenantId, data.executionOfficeId));
+    }
+
+    // Soru 19-A: arşive kaldırma da dosyayı kapalı sayar; işlemiş faizi yazılmamış dosya önce onaylı kapanıştan geçer.
+    if (data.isArchived === true && !(existing as any).isArchived) {
+      await assertLegacyCloseAllowed(this.prisma, this.canonicalCaseBalance, { tenantId, caseId: id, status: "ARCHIVED", currentCaseStatus: String((existing as any).caseStatus) });
     }
 
     if (data.showToClient !== undefined) return this.withoutRiskScore(tenantId, actor?.userId, await this.patchClientVisibility(tenantId, id, data, actor?.userId));
@@ -5707,6 +5717,7 @@ export class CaseService {
   private async applyApprovedDueDeleteInTx(tx: Prisma.TransactionClient, req: ApprovedDueChangeRequest): Promise<void> {
     const intent = readCaseDueDeleteIntent(req);
     await this.lockApprovedDueChangeCaseInTx(tx, req.tenantId, intent.caseId);
+    await assertCaseRecordRemovable(tx, { tenantId: req.tenantId, actorUserId: req.approverUserId, caseId: intent.caseId, instead: DUE_DELETE_INSTEAD });
     await tx.$queryRaw`SELECT "id" FROM "Due" WHERE "id" = ${intent.dueId} AND "caseId" = ${intent.caseId} FOR UPDATE`;
     const due = await tx.due.findFirst({ where: { id: intent.dueId, caseId: intent.caseId } });
     if (!due || caseDueStateDigest(due) !== intent.stateDigest) throw new DueChangeStaleException(intent.dueId);
@@ -5827,6 +5838,7 @@ export class CaseService {
         where: { id: dueId, caseId },
       });
       if (!due) throw new NotFoundException("Alacak kalemi bulunamadı");
+      await assertCaseRecordRemovable(tx, { tenantId, actorUserId, caseId, instead: DUE_DELETE_INSTEAD });
 
       const claimItem = await this.findLockedDueSyncClaimItem(tx, tenantId, caseId, dueId);
       if (!claimItem && mapDueTypeToClaimItemType(due.type as DueType) !== null) {
@@ -6502,11 +6514,14 @@ export class CaseService {
       tahsilOranlari,
     };
 
+    // Soru 19-A: tahsilatın anapara / faiz ayrımı doğrulanamıyorsa kalan borç rakamı verilmez; teşhis blokları da rakam taşımaz.
+    const tahsilatAyrimiDogrulandi = await this.collectionService.allocationVerified(tenantId, caseId).catch(() => false);
+
     const legacyShadowInput = {
       legacyToplamBorc: toplamBorc,
       legacySonBorc: sonBorc,
       legacyToplamTahsilat: toplamTahsilat,
-      legacyKalanBorc: kalanBorc,
+      legacyKalanBorc: tahsilatAyrimiDogrulandi ? kalanBorc : null,
       legacyTahsilHarci: pesinHarcHaricTahsilHarci,
       legacyIcraMasraflari: icraMasraflari,
       legacyVekaletUcreti: vekaletUcreti,
@@ -6522,7 +6537,7 @@ export class CaseService {
       caseId,
       calculationDate,
       legacyShadowInput,
-      canonicalResolution,
+      tahsilatAyrimiDogrulandi ? canonicalResolution : { status: "UNAVAILABLE", errorCode: "COLLECTION_SPLIT_UNVERIFIED" },
     );
     const canonicalDisplay = canonicalResolution.status === "OK"
       ? toCaseBalanceDisplay({
@@ -6531,7 +6546,9 @@ export class CaseService {
         balance: canonicalResolution.balance,
       })
       : null;
-    const canonicalCompatibility = canonicalDisplay
+    const canonicalCompatibility = !tahsilatAyrimiDogrulandi
+      ? buildUnavailableCaseCalculationSummaryCompatibilityAdapter({ reason: "COLLECTION_SPLIT_UNVERIFIED" })
+      : canonicalDisplay
       ? buildCaseCalculationSummaryCompatibilityAdapter({
         legacy: legacySummary,
         display: canonicalDisplay,
@@ -6560,6 +6577,8 @@ export class CaseService {
 
     return {
       ...legacySummary,
+      tahsilatAyrimiDogrulandi,
+      ...(tahsilatAyrimiDogrulandi ? {} : { kalanBorc: null, kalanAnapara: null }),
       canonicalShadow,
       canonicalCompatibility,
       ...(anaparasizKalemDokumu ? { anaparasizKalemDokumu } : {}),
@@ -6652,7 +6671,7 @@ export class CaseService {
       items: caseData.claimItems as unknown as DebtorLedgerItemRow[],
       always: true,
     });
-    return buildClaimLiabilityState({
+    const state = buildClaimLiabilityState({
       items: caseData.claimItems.map((item: any) => ({
         id: item.id,
         itemType: String(item.itemType),
@@ -6671,6 +6690,8 @@ export class CaseService {
       // Bayrak yalnız YENİ seçim oluşturmayı açar; bu okuma ve mevcut seçimler bayraktan bağımsızdır.
       selectionWriteEnabled: isClaimLiabilitySelectionEnabled(),
     });
+    // Soru 19-A: borçlu bakiyesiyle aynı denetim; ayrım doğrulanamıyorsa tahsil edilen ve kalan gösterilmez.
+    return (await this.collectionService.allocationVerified(tenantId, caseId)) ? state : withholdUnverifiedClaimLiability(state);
   }
 
   /**
@@ -6719,7 +6740,7 @@ export class CaseService {
       legacyToplamBorc: number;
       legacySonBorc: number;
       legacyToplamTahsilat: number;
-      legacyKalanBorc: number;
+      legacyKalanBorc: number | null;
       legacyTahsilHarci: number;
       legacyIcraMasraflari: number;
       legacyVekaletUcreti: number;
@@ -6775,7 +6796,7 @@ export class CaseService {
         scopeComparisonMatrix,
         rawDelta: null,
         matchStatus: "UNAVAILABLE",
-        errorCode: "CASE_BALANCE_SERVICE_UNAVAILABLE",
+        errorCode: canonicalResolution.errorCode,
       };
     }
 

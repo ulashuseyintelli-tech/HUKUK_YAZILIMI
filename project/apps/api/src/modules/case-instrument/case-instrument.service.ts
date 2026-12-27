@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { removeCaseRecord } from '../case/case-permanent-delete';
 import { InstrumentType } from '@prisma/client';
 import { InstrumentChain } from './instrument-chain.contract';
 import { analyzeChain as runChainAnalysis, ChainAnalysis } from './instrument-chain-engine';
@@ -136,9 +137,9 @@ export class CaseInstrumentService {
     });
   }
 
-  async remove(tenantId: string, id: string) {
-    await this.findOne(tenantId, id);
-    return this.prisma.caseInstrument.delete({ where: { id } });
+  async remove(tenantId: string, id: string, actorUserId?: string) {
+    const { caseId } = await this.findOne(tenantId, id);
+    return removeCaseRecord(this.prisma, 'caseInstrument', { tenantId, id, caseId, actorUserId });
   }
 
   // Toplam tutar hesapla

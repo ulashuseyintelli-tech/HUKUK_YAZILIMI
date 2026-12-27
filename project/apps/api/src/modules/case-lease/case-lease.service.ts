@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { removeCaseRecord } from '../case/case-permanent-delete';
 import { PropertyType, EvictionReason } from '@prisma/client';
 
 export interface CreateLeaseDto {
@@ -113,9 +114,9 @@ export class CaseLeaseService {
     });
   }
 
-  async remove(tenantId: string, id: string) {
-    await this.findOne(tenantId, id);
-    return this.prisma.caseLease.delete({ where: { id } });
+  async remove(tenantId: string, id: string, actorUserId?: string) {
+    const { caseId } = await this.findOne(tenantId, id);
+    return removeCaseRecord(this.prisma, 'caseLease', { tenantId, id, caseId, actorUserId });
   }
 
   // Toplam kira borcu hesapla (rentPeriods JSON'dan)

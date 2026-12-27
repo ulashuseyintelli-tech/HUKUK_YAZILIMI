@@ -24,6 +24,7 @@ import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fi
 import { PdfModule } from '../../pdf/pdf.module';
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { UyapModule } from '../../uyap/uyap.module';
+import { getClaimItemTypeLabel } from '../template-case-classification';
 import { TemplateEngineModule } from '../template-engine.module';
 import { extractPdfText } from './pdf-text-extract';
 
@@ -230,10 +231,10 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), KOD));
     });
 
-    it('kambiyo: oran basan biçimler durur; oran yazmayan metin biçimi ve ondan kurulan eski PDF çıkar', async () => {
-      const caseId = await seedCase({ type: 'BOND', proceedingType: 'CAMBIO', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } }, [FAIZLI], { instrument: 'SENET' });
-      expect(await outcomes(ratePaths(caseId))).toEqual({ ...all(ratePaths(caseId), KOD), metin: 'ÜRETİLDİ', 'eski PDF ucu': 'ÜRETİLDİ' });
-      for (const path of [ratePaths(caseId)[0], ratePaths(caseId)[5]]) expect(await contentOf(path)).not.toMatch(/YILLIK|%\s?24|24,00/);
+    it.each([['SENET', 'BOND'], ['CEK', 'CHECK']])('kambiyo (%s): oran yazmayan metin ve ondan kurulan eski PDF dahil bütün biçimler aynı nedenle durur (54-A)', async (instrument, type) => {
+      const caseId = await seedCase({ type, proceedingType: 'CAMBIO' }, [FAIZLI], { instrument });
+      expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), KOD));
+      expect(await outcomes(orderPaths(caseId))).toEqual(all(orderPaths(caseId), 'ÜRETİLDİ'));
     });
 
     it.each<[string, Array<Record<string, unknown>>]>([
@@ -273,7 +274,7 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
     it.each<[string, Record<string, unknown>, Array<Record<string, unknown>>, { instrument?: string }]>([
       ['türü belirsiz yan alacak', {}, [{ itemType: 'YARGILAMA_GIDERI', ...BELIRSIZ }], {}],
       ['faizsiz kayıtlı asıl alacak (kambiyo metni dahil)', { type: 'BOND', proceedingType: 'CAMBIO' }, [FAIZSIZ], { instrument: 'SENET' }],
-    ])('%s: faiz taşıyan her belge ve UYAP durur; talep reddedilince faizsiz belge çıkar', async (_ad, data, items, extra) => {
+    ])('%s: faiz taşıyan her belge ve UYAP durur; talep reddedilince kalemin kendi kaydı uygulanır', async (_ad, data, items, extra) => {
       const caseId = await seedCase(data, items, extra);
       const istek = await declare(caseId);
       expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), BEKLIYOR));
@@ -281,11 +282,11 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       expect(await outcomes(orderPaths(caseId))).toEqual(all(orderPaths(caseId), 'ÜRETİLDİ'));
       expect((await get(`/uyap/xml/case/${caseId}`)).status).toBe(400);
       await prisma.officeApprovalRequest.update({ where: { id: istek.id }, data: { status: 'REJECTED', decidedAt: new Date() } });
-      expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), 'ÜRETİLDİ'));
+      expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), items[0] === FAIZSIZ ? 'ÜRETİLDİ' : 'FAIZ_DURUMU_BELIRSIZ'));
     });
 
     it('yan alacağa yalnız faiz türü seçen talep de belgeyi durdurur; faizle ilgisiz talep durdurmaz', async () => {
-      const [turlu, tutar] = [await seedCase({}, [{ itemType: 'YARGILAMA_GIDERI', ...BELIRSIZ }]), await seedCase({}, [{ itemType: 'YARGILAMA_GIDERI', ...BELIRSIZ }])];
+      const [turlu, tutar] = [await seedCase({}, [{ itemType: 'YARGILAMA_GIDERI', ...BELIRSIZ }]), await seedCase({}, [{ itemType: 'YARGILAMA_GIDERI', ...FAIZSIZ }])];
       await declare(turlu, { interestType: 'YASAL' });
       expect(await outcomes(ratePaths(turlu))).toEqual(all(ratePaths(turlu), BEKLIYOR));
       await declare(tutar, { amount: 900 });
@@ -294,6 +295,34 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
   });
 
   describe('belgeye girecek alacak yok', () => {
+    it.each<[string, Record<string, unknown>, Array<Record<string, unknown>>]>([
+      ['hiç alacak girilmemiş', {}, []],
+      ['tek kalemin tutarı sıfır', {}, [{ ...FAIZSIZ, originalAmount: 0, demandedAmount: 0, amount: 0 }]],
+    ])('%s: takip talebi ve ödeme emri 0,00 TL çıkmaz, eksik söylenir (69-A a)', async (_ad, data, items) => {
+      const caseId = await seedCase(data, items);
+      const paths = [...ratePaths(caseId), ...orderPaths(caseId).map(([name, method, path]): Path => [`emir ${name}`, method, path])];
+      expect(await outcomes(paths)).toEqual(all(paths, 'ALACAK_KALEMI_YOK'));
+      expect(json(await call(paths[0])).message).toContain('alacak kalemi girilmemiş');
+      expect(await prisma.documentArtifact.count({ where: { tenantId, caseId } })).toBe(0);
+    });
+
+    it.each<[string, Array<Record<string, unknown>>, boolean]>([
+      ['hiç alacak girilmemiş', [], false],
+      ['kalemlerin hepsi iptal, ayrıca alacak satırı yok', [{ ...FAIZSIZ, status: 'CANCELLED', itemType: 'PRINCIPAL' }], false],
+      ['yalnız alacak satırı olmayan etkin kalem', [{ ...FAIZSIZ, itemType: 'PRINCIPAL' }], true],
+    ])('%s: UYAP dışa aktarımı alacaksız dosya vermez', async (_ad, items, etkinKalem) => {
+      const caseId = await seedCase({}, items);
+      const saglam = await seedCase({}, [FAIZSIZ]);
+      expect((await get(`/uyap-export/download/${caseId}`)).status).toBe(400);
+      for (const [path, body] of [['/uyap-export/single', { caseId }], ['/uyap-export/batch', { caseIds: [saglam, caseId] }]] as const) {
+        const { success, xml, errors } = (await post(path, body)).body;
+        expect({ path, success, xml }).toEqual({ path, success: false, xml: undefined });
+        expect(JSON.stringify(errors)).toMatch(/alacak/);
+      }
+      expect((await post('/uyap-export/batch/download', { caseIds: [saglam, caseId] })).status).toBe(400);
+      if (!etkinKalem) for (const path of ['', '/download']) expect((await get(`/uyap/xml/case/${caseId}${path}`)).status).toBe(400);
+    });
+
     it('kalemlerin hepsi iptal / feragat: takip talebi ve ödeme emri UYAP ile aynı nedenle durur', async () => {
       const caseId = await seedCase({}, [{ ...FAIZSIZ, status: 'CANCELLED' }, { ...FAIZSIZ, status: 'WAIVED' }]);
       const paths = [...ratePaths(caseId), ...orderPaths(caseId).map(([name, method, path]): Path => [`emir ${name}`, method, path])];
@@ -302,10 +331,51 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
     });
   });
 
+  describe('faiz istenip istenmediği yazılmamış yan alacak (69-A b)', () => {
+    const BELIRLENMEDI = 'FAIZ_DURUMU_BELIRSIZ';
+
+    it.each(['CONTRACTUAL_PENALTY', 'PENALTY', 'CHECK_PENALTY', 'ATTORNEY_FEE', 'YARGILAMA_GIDERI', 'OTHER', 'EXPENSE'])('%s: takip talebi, XML / UDF ve UYAP durur, kalem adıyla söylenir; ödeme emri çıkar', async (itemType) => {
+      const caseId = await seedCase({}, [FAIZSIZ, { itemType, ...BELIRSIZ }]);
+      expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), BELIRLENMEDI));
+      const { message } = json(await call(ratePaths(caseId)[0]));
+      expect(message).toContain(getClaimItemTypeLabel(itemType));
+      expect(message).not.toMatch(/\d/);
+      expect(await outcomes(orderPaths(caseId))).toEqual(all(orderPaths(caseId), 'ÜRETİLDİ'));
+      for (const path of [`/uyap-export/download/${caseId}`, `/uyap/xml/case/${caseId}`, `/uyap/xml/case/${caseId}/download`]) {
+        const res = await get(path);
+        expect({ path, durum: res.status, neden: JSON.stringify(res.body).includes('faiz istenip istenmediği yazılmamış') }).toEqual({ path, durum: 400, neden: true });
+      }
+    });
+
+    it('eksik önce söylenir: faizli asıl alacağın yanında da kalem adı verilir; "faiz işlemez" yazılınca belge çıkar', async () => {
+      const karma = await seedCase({}, [FAIZLI, { itemType: 'PENALTY', ...BELIRSIZ }]);
+      expect(await outcomes(ratePaths(karma))).toEqual(all(ratePaths(karma), BELIRLENMEDI));
+      const caseId = await seedCase({}, [FAIZSIZ, { itemType: 'PENALTY', ...BELIRSIZ }]);
+      await prisma.claimItem.updateMany({ where: { caseId, itemType: 'PENALTY' }, data: { interestAccrualStatus: 'NO_INTEREST' } });
+      // Yan alacak UYAP satırında yokken iki belge farklıdır (soru 23-A)
+      expect(await outcomes([ratePaths(caseId)[0]])).toEqual({ metin: 'TAKIP_UYAP_FARKI' });
+      const olagan = await seedCase({}, [FAIZSIZ, { itemType: 'PENALTY', ...FAIZSIZ }]);
+      await prisma.due.create({ data: { caseId: olagan, type: 'TAZMINAT', amount: 1000, currency: 'TRY', description: 'Sentetik', dueDate: new Date('2026-02-01'), accruesInterest: false } as never });
+      expect(await outcomes(ratePaths(olagan))).toEqual(all(ratePaths(olagan), 'ÜRETİLDİ'));
+    });
+
+    it('kalem kaydı olmayan eski dosyada yan satır da aynı kurala uyar; işlemiş faiz satırı sorulmaz', async () => {
+      const eski = async (type: string, extra: object = {}) => {
+        const caseId = await seedCase({}, []);
+        await prisma.due.create({ data: { caseId, type, amount: 777.43, currency: 'TRY', description: 'Sentetik', dueDate: new Date('2026-02-01'), ...extra } as never });
+        return (await outcomes([ratePaths(caseId)[0]])).metin;
+      };
+      expect(await eski('CEZAI_SART')).toBe(BELIRLENMEDI);
+      expect(await eski('CEZAI_SART', { accruesInterest: false })).toBe('ÜRETİLDİ');
+      expect(await eski('CEZAI_SART', { interestType: 'YASAL' })).toBe(KOD);
+      expect(await eski('INTEREST')).toBe('ÜRETİLDİ');
+    });
+  });
+
   describe('faiz istenmeyen dosya', () => {
     it.each<[string, Array<Record<string, unknown>>]>([
       ['asıl alacak faizsiz kayıtlı', [FAIZSIZ]],
-      ['asıl alacak faizsiz, masraf belirlenmemiş', [FAIZSIZ, { itemType: 'EXPENSE', ...BELIRSIZ }]],
+      ['asıl alacak ve masraf faizsiz', [FAIZSIZ, { itemType: 'EXPENSE', ...FAIZSIZ }]],
       ['yalnız masraf kalemi var', [{ itemType: 'EXPENSE', ...FAIZSIZ }]],
     ])('%s: belge her biçimde çıkar ve faiz istemez', async (_ad, items) => {
       const caseId = await seedCase({}, items);

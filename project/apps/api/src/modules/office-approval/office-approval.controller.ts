@@ -221,7 +221,9 @@ export class OfficeApprovalController {
   /** Liste satırlarına talep edenin adı (yalnız talebin kiracısından; okunamazsa null — liste bozulmaz). */
   private async withRequesterNames(tenantId: string, rows: OfficeApprovalRequest[], actorUserId: string, known?: Map<string, Availability>) {
     const availability = known ?? await this.service.approvalAvailability(rows, actorUserId);
-    const dtos = rows.map(toSummaryDto);
+    // Gerekçe serbest metindir, tutar taşıyabilir: mali izni olmayan kişiye, talebi kendisi açmış olsa da verilmez (soru 59-A).
+    const hidden = rows.some(isClientFinanceApproval) ? await this.service.clientFinanceHidden(tenantId, rows, actorUserId) : undefined;
+    const dtos = rows.map((row) => ({ ...toSummaryDto(row), ...(hidden?.has(row.id) ? { reason: null } : {}) }));
     let names = new Map<string, string>();
     if (this.displayContext && rows.length > 0) {
       try {
@@ -236,7 +238,7 @@ export class OfficeApprovalController {
   private async presentDetail(request: OfficeApprovalRequest, context: OfficeApprovalDetailViewerContext, known?: Map<string, Availability>) {
     // R06b: avans düzeltmesinin tutarları, dosyanın bütün masraflarını göremeyen kişiye hiçbir yanıtta dönmez (Y-76 ile aynı kural).
     // Soru 17: bütün mali taleplerde müvekkil mali izni de aranır; talep eden de tabidir.
-    const clientFinanceHidden = isClientFinanceApproval(request) && await this.service.clientFinanceHidden(request, context.actorUserId);
+    const clientFinanceHidden = isClientFinanceApproval(request) && (await this.service.clientFinanceHidden(request.tenantId, [request], context.actorUserId)).has(request.id);
     const ledgerEffectHidden = !clientFinanceHidden && isLedgerCorrection(request) && await this.service.ledgerEffectHidden(request, context.actorUserId);
     const detail = toDetailDtoForViewer(request, { ...context, ledgerEffectHidden, clientFinanceHidden });
     if (this.displayContext) {
