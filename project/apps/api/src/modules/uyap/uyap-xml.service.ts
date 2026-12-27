@@ -3,6 +3,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
 import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary';
 import { interestRateUnverifiedError, interestUndecidedError, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
+import { mixedInterestPendingError } from '../template-engine/split-interest-sentence';
 import { compareInterestClaims, interestDay, interestDifferenceMessage, lacksUyapRate, interestRateOf } from '../template-engine/takip-talebi-interest-parity';
 import { isPrincipalClaimType, isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
@@ -1143,6 +1144,7 @@ export class UyapXmlService {
       const rateNote = lacksUyapRate(differences) ? ' Bu çıktı biçimi kanuni faiz oranını yazamadığından alacak kaydına oran girmek bu çıktıyı açmaz.' : '';
       throw new BadRequestException({ code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI', message: interestDifferenceMessage(differences) + rateNote, farklar: differences });
     }
+    if (claim.awaitsSplitSentence) throw mixedInterestPendingError(); // soru 53-A
   }
 
   private projectClaimItemInterest(claimItem: any): UyapFaiz | undefined {

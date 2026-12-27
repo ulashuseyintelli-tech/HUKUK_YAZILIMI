@@ -39,7 +39,7 @@ export interface InterestDemandItem {
  * Kalem faiz istiyor mu? "Faiz işlemez" kayıtlı kalem istemez. Ötekilerde "faiz işler" kaydı, seçilmiş faiz türü ya da kalemin
  * asıl alacak olması faiz isteğidir: "belirlenmedi" istenmiyor sayılmaz. Türü de seçilmemiş belirsiz yan kalem istemez.
  */
-function itemDemandsInterest(item: InterestDemandItem): boolean {
+export function itemDemandsInterest(item: InterestDemandItem): boolean {
   if (item.interestAccrualStatus === 'NO_INTEREST') return false;
   return item.interestAccrualStatus === 'ACCRUES' || Boolean(item.interestType || item.interestTypeCode) || isPrincipalClaimType(item.type);
 }

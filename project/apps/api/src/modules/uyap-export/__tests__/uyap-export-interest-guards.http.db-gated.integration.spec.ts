@@ -170,9 +170,14 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
     const YAN = { type: 'EXPENSE', amount: 50, interestType: null, interestRate: null, interestStartDate: null };
 
     it('tür, oran, başlangıç günü, para birimi ve tutar aynıysa dışa aktarım çıktı verir', async () => {
-      const caseId = await seedCase({}, [{}, YAN], [{}, YAN]);
+      const caseId = await seedCase({}, [{}]);
       await expectExported(caseId);
       expect((await get(`/uyap-export/validate/${caseId}`)).body).toMatchObject({ isValid: true, farklar: [] });
+    });
+
+    it('yanında faizsiz kalem varsa takip talebi ayrı cümle onayını beklediğinden dışa aktarım da bekler (53-A)', async () => {
+      const caseId = await seedCase({}, [{}, YAN], [{}, YAN]);
+      await expectExportStopped(caseId, ['faiz istenen ve istenmeyen alacak kalemleri birlikte var']);
     });
 
     it('faiz istenmeyen dosyada UYAP XML yolu da çıktı verir', async () => {

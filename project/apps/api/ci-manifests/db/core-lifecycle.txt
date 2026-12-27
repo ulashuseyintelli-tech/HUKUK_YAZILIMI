@@ -354,6 +354,7 @@ src/modules/template-engine/__tests__/check-complaint-without-check-y1.http.db-g
 # R06b YR-1 / YR-1b / S18-e: zorunlu bilgisi eksik belge hicbir yoldan uretilmez (GERCEK HTTP + disposable PostgreSQL)
 src/modules/template-engine/__tests__/case-document-requirements.http.db-gated.integration.spec.ts
 src/modules/template-engine/__tests__/interest-rate-unverified.http.db-gated.integration.spec.ts
+src/modules/template-engine/__tests__/mixed-interest-demand.http.db-gated.integration.spec.ts
 # R06f: eski /documents uclari — dogrulanmamis oran, para birimi, tutar kaynagi, adsiz 89, alacaksiz belge, takip yolu uyarisi
 src/modules/document/__tests__/legacy-document-endpoints.http.db-gated.integration.spec.ts
 

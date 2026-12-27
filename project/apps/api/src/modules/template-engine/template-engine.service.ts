@@ -48,6 +48,7 @@ import {
   type DocumentFormat,
   type InterestDemandItem,
 } from './interest-rate-gate';
+import { mixedInterestPendingError, splitInterestDemand, splitInterestSentenceApproved, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
 import { interestDay, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
 import { verifiedInterestRate } from './verified-interest-rate';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
@@ -200,6 +201,8 @@ export interface TemplateData {
   interestInfo: { type: 'YASAL' | 'TICARI' | 'CUSTOM'; rate?: number; description: string; variableRate: boolean; demanded?: boolean };
   /** Faiz istenip istenmediği yazılmamış yan alacakların tür adları (soru 69-A); takip talebi ve UYAP çıktısı durur. */
   undecidedInterest?: string[];
+  /** Yalnız karma dosyada: faizli ve faizsiz kısmın ayrı hesabı (soru 53-A). */
+  interestSplit?: SplitInterestDemand;
   caseType: string;
   subCategory: string;
   executionPath: string;
@@ -573,6 +576,7 @@ export class TemplateEngineService {
       accruesInterest: item.accruesInterest,
     }));
     const undecidedInterest = undecidedInterestLabels(demandItems);
+    const interestSplit = splitInterestDemand(demandItems.map((item, index) => ({ ...item, amount: claimItems[index].amount })));
     let interestDemanded = isInterestDemanded(demandItems);
 
     // Eğer alacak kalemi yoksa, principalAmount'tan oluştur
@@ -689,6 +693,10 @@ export class TemplateEngineService {
     if (document && interestDemanded && interestInfo.rate === undefined && printsInterestDemand(document.type, document.format)) {
       throw interestRateUnverifiedError();
     }
+    // Soru 53-A: faizli ve faizsiz kalem ayrı cümle ister; metni onaylanana kadar belge bekler. XML / UDF tek faiz bölümü taşır.
+    if (document && interestSplit && printsInterestDemand(document.type, document.format) && (!splitInterestSentenceApproved() || ['XML', 'UDF'].includes(document.format))) {
+      throw mixedInterestPendingError();
+    }
     
     // Rehin/İpotek bilgilerini çek
     let collateralInfo: TemplateData['collateralInfo'] = undefined;
@@ -783,6 +791,7 @@ export class TemplateEngineService {
       totals,
       interestInfo,
       ...(undecidedInterest.length > 0 ? { undecidedInterest } : {}),
+      ...(interestSplit ? { interestSplit } : {}),
       caseType: caseRecord.type || 'ILAMSIZ', 
       subCategory: caseRecord.subCategory || 'GENEL', 
       executionPath: caseRecord.executionPath || 'HACIZ',
@@ -820,6 +829,7 @@ export class TemplateEngineService {
     return {
       demanded: data.interestInfo.demanded !== false,
       undecided: data.undecidedInterest ?? [],
+      awaitsSplitSentence: Boolean(data.interestSplit) && !splitInterestSentenceApproved(),
       type: data.interestInfo.type,
       rate: data.interestInfo.rate ?? null,
       startDate: interestDay(recorded?.startDate),
@@ -893,7 +903,14 @@ export class TemplateEngineService {
     if (demanded !== false && !rate) throw interestRateUnverifiedError();
     const typeLabel = type === 'TICARI' ? 'TİCARİ' : type;
     const text = `${total} tutarındaki alacağın icra gideri, vek.ücr. ve takip tarihinden itibaren asıl alacağa işleyecek (YILLIK %${(rate ?? 0).toFixed(2).replace('.', ',')} (${typeLabel}) değişen oranlarda) faizi ile tahsili talebidir. (Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır) TBK. 100.mad. gereğince kısmi ödemeler öncelikle işlemiş faiz, masraf ve fer'ilere mahsup edilecektir.`;
-    return demanded === false ? withoutInterestDemand(text) : text;
+    return demanded === false ? withoutInterestDemand(text) : this.splitSentence(text, data);
+  }
+
+  /** Karma dosyada faizli ve faizsiz kısım ayrı yazılır (soru 53-A); öteki dosyanın cümlesi aynen kalır. */
+  private splitSentence(text: string, data: TemplateData): string {
+    if (!data.interestSplit) return text;
+    const currency = this.getCurrencySymbol(data.totals.currency);
+    return withSplitInterestSentence(text, data.interestSplit, (amount) => `${this.formatMoney(amount)} ${currency}`);
   }
 
   private formatTakipTalebiInstrumentText(data: TemplateData, format: 'pdf' | 'word'): string {
@@ -1005,7 +1022,7 @@ export class TemplateEngineService {
     let content = data.interestInfo?.demanded === false ? withoutInterestDemand(template.content) : template.content;
     content = this.replaceVariables(content, data);
     content = this.processLoops(content, data);
-    return content;
+    return this.splitSentence(content, data);
   }
 
   private replaceVariables(content: string, data: TemplateData): string {

@@ -10,6 +10,8 @@ export interface TakipTalebiInterestClaim {
   readonly demanded: boolean;
   /** Faiz istenip istenmediği yazılmamış yan alacakların tür adları; doluysa karşılaştırma yapılmaz, çıktı durur. */
   readonly undecided?: readonly string[];
+  /** Faizli ve faizsiz kalem birlikte: takip talebi ayrı cümle onayını beklediğinden UYAP dosyası da bekler (soru 53-A). */
+  readonly awaitsSplitSentence?: boolean;
   readonly type: string;
   readonly rate: number | null;
   /** Takip tarihi (YYYY-AA-GG); kayıtlı değilse null. */
