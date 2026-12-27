@@ -16,6 +16,7 @@ import * as bcrypt from 'bcrypt';
 import * as request from 'supertest';
 import { f03TestRole } from '../../../common/__tests__/f03-test-role';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { INTEREST_FREE, seedClaimItem } from '../../../../test/interest-claim-seeds';
 import { closeExpenseTasksInTx, expenseSentFollowupTaskKey } from '../expense-task-link';
 
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
@@ -179,8 +180,9 @@ describeDb('FINAL R03 Y-38 — kısıtlı rolle masraf görünümü', () => {
     await db.caseDebtor.create({ data: { caseId, debtorId: debtor.id, role: 'ASIL_BORCLU' } });
     await db.client.update({ where: { id: clientId }, data: { tckn: '10000000146' } });
     await db.case.update({ where: { id: caseId }, data: { clientId } });
+    await seedClaimItem(db, { tenantId, caseId }, 'EXPENSE', 777.43, INTEREST_FREE); // alacaksız dosyadan UYAP dosyası çıkmaz (69-A)
     const response = await get(`/documents/case/${caseId}/uyap-xml`);
-    expect({ status: response.status, code: response.body.code, full: (response.text || String(response.body)).includes('10000000146') }).toEqual({ status: 200, code: undefined, full: true });
+expect({ status: response.status, code: response.body.code, full: (response.text || String(response.body)).includes('10000000146') }).toEqual({ status: 200, code: undefined, full: true });
     expect(await db.auditLog.count({ where: { tenantId, action: 'CASE_DOCUMENT_CLIENT_IDENTITY_ACCESS', decisionResult: 'ALLOW' } })).toBe(1);
   });
 

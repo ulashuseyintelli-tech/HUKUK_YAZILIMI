@@ -232,10 +232,10 @@ describe('CaseService.getCalculationSummary canonicalShadow', () => {
         canonicalScope: 'PROJECTED_WITH_COSTS_AND_ANCILLARIES',
         legacyValue: result.kalanBorc,
         canonicalValue: expectedProjectedWithCostsAndAncillaries,
-        delta: round2(expectedProjectedWithCostsAndAncillaries - result.kalanBorc),
+        delta: round2(expectedProjectedWithCostsAndAncillaries - result.kalanBorc!),
         deltaPercent: deltaPercent(
-          round2(expectedProjectedWithCostsAndAncillaries - result.kalanBorc),
-          result.kalanBorc,
+          round2(expectedProjectedWithCostsAndAncillaries - result.kalanBorc!),
+          result.kalanBorc!,
         ),
         scopeStatus: 'CANDIDATE_ONLY',
         paymentScopeAlignment: 'POSSIBLE_NET_TO_NET',

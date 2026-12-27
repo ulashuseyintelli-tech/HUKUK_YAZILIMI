@@ -31,6 +31,8 @@ import {
 } from '../template-totals-currency';
 
 // Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+// Ölçülen para birimi ve toplamdır. Faizli + faizsiz kalemli dosyanın durması (53-A) mixed-interest-demand testindedir.
+jest.mock('../split-interest-sentence', () => ({ ...jest.requireActual('../split-interest-sentence'), splitInterestDemand: () => null }));
 jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async ({ currency }: { currency: string }) => (currency === 'TRY' ? 24 : 9) }));
 
 const FILE_LABEL = (paraBirimi: string): TemplateTotalsLabel => ({ paraBirimi, kaynak: 'DOSYA_PARA_BIRIMI' });

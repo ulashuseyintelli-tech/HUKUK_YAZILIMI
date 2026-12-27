@@ -129,7 +129,7 @@ export function assertClaimItemLifecycleMutation(
 /**
  * Owner kararı 27.12.2026, soru 41-A: tahsilat kaydı olmadan kalem "tahsil edildi" yapılamaz (dayanak olarak 6098 s. K. m. 508
  * gösterildi). ACTIVE → COLLECTED yalnız kalemin talep edilen tutarı, onaylı tahsilatlara bağlı geçerli mahsuplarla tamamen
- * karşılanmışsa geçer. Kalemdeki `collectedAmount` tek başına kanıt sayılmaz: tahsilata bağlı olmayan eski yazımlarla da dolabilir.
+ * karşılanmışsa geçer. Kalemdeki "tahsil edilen" tutar alanı tek başına kanıt sayılmaz: tahsilata bağlı olmayan eski yazımlarla da dolabilir.
  *
  * <remarks>
  * Çağrıldığı yerler:
