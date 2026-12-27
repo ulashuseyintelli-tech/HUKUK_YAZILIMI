@@ -224,6 +224,18 @@ describeDb('YR-4b — ekstrede tahsilatın anapara / faiz ayrımı doğrulanır'
     expect((await ROUTES['genel ekstre'](g)).status).toBe(201);
   });
 
+  it('aynı gün iki ödeme: önce kaydedilen sonradan mahsup edildiyse ekstre üretilir; faiz ikisinde de sayılmışsa ya da mahsup kaydı yoksa durur', async () => {
+    const f = await seed(null);
+    await pay(f, RIGHT);
+    await refused(await ROUTES['genel ekstre'](f), f.clientId); // ilk ödemenin mahsup kaydı yok
+    await allocate(f.collectionId, WRONG); // faiz karşılandı: tamamı anapara
+    const ok = await ROUTES['genel ekstre'](f);
+    expect([ok.status, ok.body.message]).toEqual([201, undefined]);
+    await db.ledgerEntry.deleteMany({ where: { collectionId: f.collectionId } });
+    await allocate(f.collectionId, RIGHT);
+    await refused(await http('post', `/client-statements/${ok.body.id}/supersede`, body), f.clientId);
+  });
+
   it('faizsiz dosya mahsup kaydı olmasa da etkilenmez; alacak kalemi olmayan ya da faizi hesaplanamayan dosya durur', async () => {
     const file = async (seedItems: (caseId: string) => Promise<unknown>) => {
       const clientId = await newClient();

@@ -2,7 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { turkeyCalendarDate } from '../../../common/turkey-calendar';
 import { toCents } from '../allocation/minor-unit';
 import { classifyClaimItemType } from '../classification/claim-item-classifier';
-import { readAccruedInterest, type CaseBalanceReader } from './accrued-interest-coverage';
+import { LIVE_LEDGER_PAYMENT, readAccruedInterest, type CaseBalanceReader } from './accrued-interest-coverage';
 
 /**
  * YR-4 / YR-4b (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak): kayıtlı mahsubun anapara / faiz ayrımı ana faiz motorunun
@@ -14,7 +14,8 @@ export interface CollectionSplit {
   readonly recordedAt: Date | null;
 }
 
-const paymentOrder = (a: { day: string; createdAt: Date; id: string }, b: { day: string; createdAt: Date; id: string }) =>
+/** Ödeme günü; aynı günde mahsup kaydının yazıldığı an. Tahsilatın kayıt anı kullanılmaz: bekletilen ödeme sonradan mahsup edilebilir. */
+const allocationOrder = (a: { day: string; createdAt: Date; id: string }, b: { day: string; createdAt: Date; id: string }) =>
   a.day.localeCompare(b.day) || a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id);
 
 /**
@@ -28,26 +29,28 @@ const paymentOrder = (a: { day: string; createdAt: Date; id: string }, b: { day:
  * </remarks>
  */
 export async function measureCollectionSplit(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, tenantId: string, collectionId: string): Promise<CollectionSplit> {
-  const collection = await db.collection.findFirst({ where: { id: collectionId, tenantId }, select: { id: true, caseId: true, amount: true, date: true, createdAt: true, status: true } });
+  const collection = await db.collection.findFirst({ where: { id: collectionId, tenantId }, select: { id: true, caseId: true, amount: true, date: true, status: true } });
   if (!collection || collection.status !== 'CONFIRMED') return { matches: false, recordedAt: null };
   const entries = await db.ledgerEntry.findMany({
-    where: { tenantId, caseId: collection.caseId, entryType: 'PAYMENT', status: 'CONFIRMED', collectionId: { not: null } },
+    where: { tenantId, caseId: collection.caseId, ...LIVE_LEDGER_PAYMENT },
     select: {
-      collectionId: true, createdAt: true, collection: { select: { id: true, date: true, createdAt: true } },
+      id: true, collectionId: true, createdAt: true, entryDate: true, effectiveDate: true, collection: { select: { date: true } },
       allocations: { select: { amount: true, claimItem: { select: { itemType: true, metadata: true } } } },
     },
   });
   const day = turkeyCalendarDate(collection.date);
-  const self = { day, createdAt: collection.createdAt, id: collection.id };
-  let recordedAt: Date | null = null;
+  // Tahsilata bağlı olmayan eski defter ödemesi de faizi karşılar; günü kendi tarihidir.
+  const rows = entries.map((entry) => ({ ...entry, own: entry.collectionId === collectionId, day: turkeyCalendarDate(entry.collection?.date ?? entry.effectiveDate ?? entry.entryDate) }))
+    .sort(allocationOrder);
+  const last = rows.map((row) => row.own).lastIndexOf(true);
+  const recordedAt = rows[last]?.createdAt ?? null;
   let recorded = 0n;
   let beforeInterest = 0n; // masraf ve fer'i: faizden önce gelir
   let paidEarlier = 0n;
-  for (const entry of entries) {
-    if (!entry.collection) continue;
-    const own = entry.collectionId === collectionId;
-    if (own && (!recordedAt || entry.createdAt > recordedAt)) recordedAt = entry.createdAt;
-    if (!own && paymentOrder({ ...entry.collection, day: turkeyCalendarDate(entry.collection.date) }, self) > 0) continue;
+  for (const [index, entry] of rows.entries()) {
+    const { own } = entry;
+    // Mahsup kaydı olmayan ödemenin aynı gündeki sırası bilinmez: yalnız önceki günler sayılır.
+    if (!own && (last < 0 ? entry.day >= day : index > last)) continue;
     for (const allocation of entry.allocations) {
       const cents = toCents(Number(allocation.amount));
       const { category } = classifyClaimItemType(allocation.claimItem.itemType);
