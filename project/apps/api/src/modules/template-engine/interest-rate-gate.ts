@@ -16,18 +16,44 @@ export function interestRateUnverifiedError(): BadRequestException {
   return new BadRequestException({ code: INTEREST_RATE_UNVERIFIED_CODE, message: INTEREST_RATE_UNVERIFIED_MESSAGE });
 }
 
+/** "Faiz işler" beyanı ikinci kişinin onayını beklerken belge sessizce faizsiz çıkmaz. */
+export const INTEREST_DECLARATION_PENDING_CODE = 'FAIZ_BEYANI_ONAY_BEKLIYOR';
+export const INTEREST_DECLARATION_PENDING_MESSAGE =
+  'Dosyada bir alacak kalemi için verilen "faiz işler" beyanı onay bekliyor. Onay sonuçlanmadan üretilecek belge faizsiz çıkacağı için belge üretilmedi.';
+
+export function interestDeclarationPendingError(): BadRequestException {
+  return new BadRequestException({ code: INTEREST_DECLARATION_PENDING_CODE, message: INTEREST_DECLARATION_PENDING_MESSAGE });
+}
+
+/** Kalemin HAM kaydı: varsayılan faiz türü konmuş belge verisi buraya verilmez. */
+export interface InterestDemandItem {
+  readonly type: string;
+  readonly interestAccrualStatus?: string | null;
+  readonly interestType?: string | null;
+  readonly interestTypeCode?: string | null;
+}
+
 /**
- * Takip faizi isteniyor mu? Takip talebi faizi asıl alacağa ister: asıl alacaklardan biri kayıtlı olarak "faiz işlemez" değilse
- * istenir. "Belirlenmedi" istenmiyor sayılmaz; faiz işleyen yan kalem de faiz isteğidir.
+ * Kalem faiz istiyor mu? "Faiz işlemez" kayıtlı kalem istemez. Ötekilerde "faiz işler" kaydı, seçilmiş faiz türü ya da kalemin
+ * asıl alacak olması faiz isteğidir: "belirlenmedi" istenmiyor sayılmaz. Türü de seçilmemiş belirsiz yan kalem istemez.
  */
-export function isInterestDemanded(items: ReadonlyArray<{ readonly type: string; readonly interestAccrualStatus?: string | null }>): boolean {
-  return items.some((item) => item.interestAccrualStatus === 'ACCRUES' || (isPrincipalClaimType(item.type) && item.interestAccrualStatus !== 'NO_INTEREST'));
+function itemDemandsInterest(item: InterestDemandItem): boolean {
+  if (item.interestAccrualStatus === 'NO_INTEREST') return false;
+  return item.interestAccrualStatus === 'ACCRUES' || Boolean(item.interestType || item.interestTypeCode) || isPrincipalClaimType(item.type);
+}
+
+export function isInterestDemanded(items: readonly InterestDemandItem[]): boolean {
+  return items.some(itemDemandsInterest);
+}
+
+/** Belge faiz isteği (cümle ya da faiz bölümü) taşır mı? Ödeme / icra emrinin metin biçimleri taşımaz. */
+export function printsInterestDemand(documentType: CaseDocumentType, format: DocumentFormat): boolean {
+  return documentType === 'takip-talebi' || format === 'XML' || format === 'UDF';
 }
 
 /** Belge bu biçimde faiz oranı basar mı? XML / UDF her belge türünde basar; ödeme / icra emri metni ve kambiyo talebinin metin biçimi basmaz. */
 export function printsInterestRate(kind: ProceedingKind, documentType: CaseDocumentType, format: DocumentFormat): boolean {
-  if (format === 'XML' || format === 'UDF') return true;
-  return documentType === 'takip-talebi' && !(format === 'TEXT' && isKambiyoKind(kind));
+  return printsInterestDemand(documentType, format) && !(format === 'TEXT' && isKambiyoKind(kind));
 }
 
 /** Faiz istenmeyen dosyada takip talebi cümlesinden yalnız faiz isteği çıkar; kalan metin aynen kalır. */

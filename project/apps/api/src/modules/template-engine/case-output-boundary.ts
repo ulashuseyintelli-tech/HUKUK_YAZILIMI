@@ -1,4 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
+import type { PrismaClient } from '@prisma/client';
+import { CLAIM_ITEM_TARGET_TYPE, type ClaimItemHighImpactSavedIntent } from '../claim-item/claim-item-approval.constants';
 import { DOCUMENT_KIND_UNCLEAR_CODE, DOCUMENT_KIND_UNCLEAR_MESSAGE, hasIlamRecord, PROCEEDING_PATH_REQUIRED_CODE, RENT_MISSING_CODE, unselectedPathReason } from './case-document-requirements';
 import { hasRentMark, isKambiyoKind, ProceedingSelectionWarning, resolveProceedingSelection } from './template-case-classification';
 
@@ -50,6 +52,23 @@ async function loadSelection(prisma: CaseReader, caseId: string, tenantId: strin
 
 const judgmentsOf = (prisma: CaseReader, caseId: string, tenantId: string) =>
   prisma.caseJudgment.findMany({ where: { caseId, tenantId }, select: { id: true }, take: 1 });
+
+/**
+ * Dosyanın kalemlerinden biri için onay bekleyen "faiz işler" beyanı var mı? Kalem kaydı onaya kadar değişmediğinden beyan yalnız
+ * onay talebinde görünür.
+ */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - TemplateEngineService.getCaseData(), DocumentService.prepareDocumentData()
+/// </remarks>
+export async function hasPendingInterestDeclaration(prisma: Pick<PrismaClient, 'officeApprovalRequest'>, tenantId: string, claimItemIds: string[]): Promise<boolean> {
+  if (claimItemIds.length === 0) return false;
+  const requests = await prisma.officeApprovalRequest.findMany({
+    where: { tenantId, status: 'PENDING_APPROVAL', targetType: CLAIM_ITEM_TARGET_TYPE, targetRef: { in: claimItemIds } },
+    select: { savedIntent: true },
+  });
+  return requests.some(({ savedIntent }) => (savedIntent as unknown as Partial<ClaimItemHighImpactSavedIntent> | null)?.proposedPatch?.interestAccrualStatus === 'ACCRUES');
+}
 
 export const ILAMSIZ_WITH_ILAM_RECORD: ProceedingSelectionWarning = 'ILAMSIZ_SECILDI_ILAM_KAYDI_VAR';
 

@@ -16,9 +16,11 @@ import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CaseModule } from '../../case/case.module';
+import { ClaimItemService } from '../../claim-item/claim-item.service';
 import { DocumentModule } from '../../document/document.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
+import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { PdfModule } from '../../pdf/pdf.module';
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { UyapModule } from '../../uyap/uyap.module';
@@ -213,6 +215,12 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       ['faiz durumu belirlenmemiş asıl alacak', {}, [BELIRSIZ]],
       ['iki asıl alacaktan biri faizli', {}, [FAIZSIZ, FAIZLI]],
       ['yalnız yan kalem faiz işletiyor', {}, [FAIZSIZ, { ...FAIZLI, itemType: 'EXPENSE' }]],
+      // Yeni dosya ekranı faiz seçilen kalemi "belirlenmedi" + faiz türüyle yazar
+      ...(['ATTORNEY_FEE', 'YARGILAMA_GIDERI', 'CONTRACTUAL_PENALTY', 'PENALTY', 'OTHER'] as const).map(
+        (itemType): [string, Record<string, unknown>, Array<Record<string, unknown>>] => [`yalnız yan alacak (${itemType}), faiz türü seçili`, {}, [{ itemType, ...BELIRSIZ, interestType: 'YASAL' }]],
+      ),
+      ['yan alacakta yalnız ayrıntılı faiz türü kayıtlı (akdi)', {}, [{ itemType: 'PENALTY', ...BELIRSIZ, interestTypeCode: 'CONTRACTUAL' }]],
+      ['asıl alacak faizsiz, yan alacakta faiz türü seçili', {}, [FAIZSIZ, { itemType: 'PENALTY', ...BELIRSIZ, interestType: 'YASAL' }]],
       ['kalem kaydı olmayan eski dosya', { principalAmount: 1000 }, []],
       ['türü açıkça seçilmiş ticari faiz', { interestType: 'TICARI' }, [{ ...FAIZLI, interestType: 'TICARI', interestRate: 48 }]],
       ['dosyada serbest faiz açıklaması var', { interestDescription: 'YILLIK %24 yasal' }, [FAIZLI]],
@@ -230,6 +238,39 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
     it('zorunlu bilgi eksikse önce o söylenir (tek kapı, sıra korunur)', async () => {
       const caseId = await seedCase({ proceedingType: 'JUDGMENT_ENFORCEMENT' }, [FAIZLI]);
       expect(json(await call(ratePaths(caseId)[0])).code).toBe('ILAM_BILGISI_EKSIK');
+    });
+  });
+
+  describe('onay bekleyen "faiz işler" beyanı', () => {
+    const BEKLIYOR = 'FAIZ_BEYANI_ONAY_BEKLIYOR';
+    let lawyerUserId: string;
+    let lawyerId: string;
+    beforeAll(async () => {
+      const office = await prisma.office.create({ data: { tenantId, name: 'Sentetik büro' } });
+      lawyerUserId = (await prisma.user.create({ data: { tenantId, email: `oran-av-${suffix}@example.test`, name: 'Sentetik', surname: 'Avukat', role: 'USER' } })).id;
+      lawyerId = (await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId: lawyerUserId, name: 'Sentetik', surname: 'Avukat', lawyerRank: 'AUTHORIZED', tckn: syntheticTckn(1) } })).id;
+    });
+    // Beyan gerçek yoldan verilir: kalem değişikliği ikinci kişinin onayını bekler, kalem kaydı değişmez.
+    const declare = async (caseId: string) => {
+      await prisma.caseLawyer.create({ data: { caseId, lawyerId, role: 'ASSIGNED', casePermissions: { canEditFinance: true } } });
+      const item = await prisma.claimItem.findFirstOrThrow({ where: { caseId }, orderBy: { createdAt: 'desc' } });
+      const sent = await app.get(ClaimItemService, { strict: false }).updateFromUser(tenantId, lawyerUserId, item.id, { interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestStartDate: '2026-02-01', interestStartDateProvenance: 'JUDGMENT_FINALIZATION_DATE' } as never);
+      expect(sent.approvalRequired).toBe(true);
+      return prisma.officeApprovalRequest.findFirstOrThrow({ where: { tenantId, targetRef: item.id, status: 'PENDING_APPROVAL' } });
+    };
+
+    it.each<[string, Record<string, unknown>, Array<Record<string, unknown>>, { instrument?: string }]>([
+      ['türü belirsiz yan alacak', {}, [{ itemType: 'YARGILAMA_GIDERI', ...BELIRSIZ }], {}],
+      ['faizsiz kayıtlı asıl alacak (kambiyo metni dahil)', { type: 'BOND', proceedingType: 'CAMBIO' }, [FAIZSIZ], { instrument: 'SENET' }],
+    ])('%s: faiz taşıyan her belge ve UYAP durur; talep reddedilince faizsiz belge çıkar', async (_ad, data, items, extra) => {
+      const caseId = await seedCase(data, items, extra);
+      const istek = await declare(caseId);
+      expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), BEKLIYOR));
+      expect(json(await call(ratePaths(caseId)[0])).message).toContain('beyanı onay bekliyor');
+      expect(await outcomes(orderPaths(caseId))).toEqual(all(orderPaths(caseId), 'ÜRETİLDİ'));
+      expect((await get(`/uyap/xml/case/${caseId}`)).status).toBe(400);
+      await prisma.officeApprovalRequest.update({ where: { id: istek.id }, data: { status: 'REJECTED', decidedAt: new Date() } });
+      expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), 'ÜRETİLDİ'));
     });
   });
 

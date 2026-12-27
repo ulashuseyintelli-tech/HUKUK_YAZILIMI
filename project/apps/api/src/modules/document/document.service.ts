@@ -1,4 +1,5 @@
-import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary';
+import { assertCaseOutputAllowed, hasPendingInterestDeclaration } from '../template-engine/case-output-boundary';
+import { interestDeclarationPendingError, isInterestDemanded } from '../template-engine/interest-rate-gate';
 import { isPrincipalClaimType, isTemplateEligibleClaimItem } from '../template-engine/template-case-classification';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
@@ -271,16 +272,20 @@ ${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""
     if (!tenantId) return; // kiracısız isteği prepareDocumentData reddeder
     const row = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
-      select: { principalAmount: true, claimItems: { select: { itemType: true, status: true, isVirtual: true } }, dues: { select: { type: true } } },
+      select: { principalAmount: true, claimItems: { select: { id: true, itemType: true, status: true, isVirtual: true, interestAccrualStatus: true, interestType: true, interestTypeCode: true } }, dues: { select: { type: true } } },
     });
     if (!row) return; // bulunamadı yanıtını prepareDocumentData verir
-    const types = [...(row.claimItems ?? []).filter(isTemplateEligibleClaimItem).map((item) => item.itemType), ...(row.dues ?? []).map((due) => due.type)];
-    if (types.some(isPrincipalClaimType) || (types.length === 0 && Number(row.principalAmount) > 0)) {
+    const items = (row.claimItems ?? []).filter(isTemplateEligibleClaimItem);
+    const types = [...items.map((item) => item.itemType), ...(row.dues ?? []).map((due) => due.type)];
+    // Yalnız yan alacak içeren dosyada kalemin kendi faiz isteği aranır; asıl alacakta kural değişmedi
+    const demanded = isInterestDemanded(items.map((item) => ({ ...item, type: item.itemType })));
+    if (types.some(isPrincipalClaimType) || (types.length === 0 && Number(row.principalAmount) > 0) || demanded) {
       throw new BadRequestException({
         code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI',
         message: 'Bu çıktı faizin türünü, oranını ve başlangıç gününü yazamıyor; takip talebi ise bunları istiyor. UYAP dosyası oluşturulmadı; avukat takip talebini dosya sayfasından almalıdır.',
       });
     }
+    if (await hasPendingInterestDeclaration(this.prisma, tenantId, items.map((item) => item.id))) throw interestDeclarationPendingError();
   }
 
   // 89/1 Haciz İhbarnamesi PDF oluştur
