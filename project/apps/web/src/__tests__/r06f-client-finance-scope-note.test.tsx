@@ -64,12 +64,12 @@ describe('E2 — mali izinle süzülen listelerde sabit not', () => {
   });
 
   it('dosyanın masraf talepleri okunamadığında ve listelendiğinde', () => {
-    const view = render(<OperationDeck caseCurrency="TRY" collectionsSource="READY" expenseRequestsSource="ERROR" />);
+    const view = render(<OperationDeck caseId="d1" caseCurrency="TRY" collectionsSource="READY" expenseRequestsSource="ERROR" />);
     fireEvent.click(screen.getByRole('button', { name: /^Finans/ }));
     expect(notes()).toHaveLength(1);
     view.unmount();
     render(
-      <OperationDeck caseCurrency="TRY" collectionsSource="READY" expenseRequestsSource="READY"
+      <OperationDeck caseId="d1" caseCurrency="TRY" collectionsSource="READY" expenseRequestsSource="READY"
         financeItems={[{ id: 'm1', type: 'MASRAF_TALEP', description: 'Masraf', amount: 10, status: 'PENDING', date: '2026-12-01', paidAmount: 0 }]} />,
     );
     fireEvent.click(screen.getByRole('button', { name: /^Finans/ }));
