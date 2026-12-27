@@ -1825,7 +1825,7 @@ export function ProfessionalClaimItemForm({
                   className="w-full border rounded px-1.5 py-0.5 text-xs"
                 />
               </div>
-              <div className="col-span-4">
+              <div className="col-span-2 lg:col-span-4">
                 <label className="block text-[10px] text-gray-500 mb-0.5">Banka ve Şube *</label>
                 <input
                   type="text"
@@ -1870,7 +1870,7 @@ export function ProfessionalClaimItemForm({
                   className="w-full border rounded px-1.5 py-0.5 text-xs disabled:bg-gray-50"
                 />
               </div>
-              <p className="col-span-4 text-[10px] text-gray-500">
+              <p className="col-span-2 lg:col-span-4 text-[10px] text-gray-500">
                 Çek tazminatı yalnız karşılıksız işareti ve tarihi girildiğinde sunucuda taslak olarak hesaplanır; kesin
                 kalem onaydan sonra oluşur.
               </p>

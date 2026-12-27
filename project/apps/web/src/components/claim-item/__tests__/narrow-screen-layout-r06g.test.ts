@@ -18,6 +18,8 @@ describe('Alacak Kalemleri formu telefonda kesilmez', () => {
     const grids = [...form.matchAll(/className="(grid [^"]*grid-cols-4[^"]*gap-1\.5[^"]*)"/g)].map((match) => match[1]);
     expect(grids).toHaveLength(3);
     expect(new Set(grids)).toEqual(new Set(['grid grid-cols-2 lg:grid-cols-4 gap-1.5']));
+    // İki sütunlu ızgarada dört sütun kaplayan alan, tarayıcıya iki görünmez sütun daha açtırır ve alanlar üst üste biner.
+    expect(form).not.toMatch(/(?<!lg:)col-span-[34]/);
     expect(form).not.toMatch(/(?<![-\w])w-(?:64|72|80|96)\b(?! max-lg:w-full)/);
   });
 });
