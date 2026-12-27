@@ -37,6 +37,8 @@ export const isElectronic = (channel: string): boolean => channel === "UETS" || 
 type StoredKey = "recipientDecision" | "recipientReview";
 const asObject = (metadata: unknown): Prisma.JsonObject => (metadata && typeof metadata === "object" && !Array.isArray(metadata) ? (metadata as Prisma.JsonObject) : {});
 export const storedDecision = (metadata: unknown, key: StoredKey): RecipientDecision | undefined => (asObject(metadata)[key] as unknown as RecipientDecision | undefined) ?? undefined;
+/** Tereke evrakı tek mirasçıya çıkarıldı: tebliği borçlu kartına, yani öteki mirasçılara geçmez (soru 26/A). Karar evrak oluşturulurken yazılır, sonradan değişmez. */
+export const isOneHeirNotice = (row: { metadata?: unknown }): boolean => storedDecision(row.metadata, "recipientDecision")?.kind === "ESTATE";
 export const withDecision = (metadata: unknown, key: StoredKey, decision: RecipientDecision): Prisma.InputJsonObject => ({ ...asObject(metadata), [key]: { ...decision } }) as Prisma.InputJsonObject;
 export const withoutReview = (metadata: unknown): Prisma.InputJsonObject => {
   const { recipientReview: _closed, ...rest } = asObject(metadata);

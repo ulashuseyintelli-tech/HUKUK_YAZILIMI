@@ -1,4 +1,5 @@
 import type { Prisma, ServiceHistory, ServiceStatus } from "@prisma/client";
+import { isOneHeirNotice } from "../tebligat/recipient-decision";
 
 /** Tebligat sonucunun yazdığı ServiceHistory satırının notu. */
 export const TEBLIGAT_SYNC_NOTE = "Tebligat sonucu senkronu (D5-b-1)";
@@ -57,7 +58,8 @@ export const isSourceKnown = (row: ServiceStatusRow | undefined): boolean => !!r
  *
  * Satır tebligatı taşımaz. Her posta sonucu aynı işlemde önce satırını, sonra olgu kaydını yazar ve dosya borçlusunun satır kilidini tuttuğu
  * için sonuçlar sıralıdır: olgu kaydının satırı, ondan önce yazılmış son boş satırdır. Olgusu olmayan satır (elle, UETS / KEP, eski) olduğu
- * gibi geçerli sayılır.
+ * gibi geçerli sayılır. Tek mirasçıya çıkan evrakın hiçbir sonucu karta satır yazmaz (soru 26/A); olguları eşleştirmeye girmez, yoksa
+ * terekenin başka evrakının satırını üstlenirdi.
  */
 export async function loadServiceStatusHistory(db: Db, tenantId: string, caseDebtorIds: string[]): Promise<ServiceStatusRow[]> {
   const rows: ServiceStatusRow[] = (
@@ -69,6 +71,7 @@ export async function loadServiceStatusHistory(db: Db, tenantId: string, caseDeb
   const occurrences = await db.serviceOccurrence.findMany({
     where: { tenantId, caseDebtorId: { in: caseDebtorIds }, occurrenceType: "POSTAL_DELIVERY_RESULT" },
     orderBy: { recordedAt: "desc" },
+    include: { sourceTebligat: { select: { metadata: true } } },
   });
 
   // Olgu kaydı olmayan elektronik / ilanen tebliğin düzeltilmiş satırı, kendinden önceki satırın yerine geçer (satırlar yeniden eskiye).
@@ -79,7 +82,8 @@ export async function loadServiceStatusHistory(db: Db, tenantId: string, caseDeb
   });
   const unmatched = rows.filter((row) => isSyncNote(row.note) && row.channel === "NORMAL");
   const seen = new Set<string>();
-  for (const { sourceTebligatId, sourceCode, serviceRegimeCode, caseDebtorId, recordedAt, correctionReasonCode } of occurrences) {
+  for (const { sourceTebligatId, sourceCode, serviceRegimeCode, caseDebtorId, recordedAt, correctionReasonCode, sourceTebligat } of occurrences) {
+    if (isOneHeirNotice(sourceTebligat)) continue;
     if (correctionReasonCode === CARD_KEPT) continue; // karta yazılmadı, satırı yok; önceki satır geçerliliğini korur
     const isLatest = !seen.has(sourceTebligatId);
     seen.add(sourceTebligatId);

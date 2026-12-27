@@ -11,6 +11,7 @@ import { buildScopeApp, createScopeWorld, scopeFlag, scopeHttp, ScopeWorld } fro
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AuditModule } from "../../audit/audit.module";
 import { DebtorModule } from "../../debtor/debtor.module";
+import { loadServiceStatusHistory } from "../../debtor/service-status-history";
 import { TebligatModule } from "../tebligat.module";
 
 /**
@@ -211,6 +212,94 @@ describeDb("FINAL R06g soru 26/A — muhatap kararı ve incelemenin kapatılmas�
         expect(term.text).toContain("tebliğ günü yazılı değil");
         expect(term.text).not.toContain("inceleme bekliyor");
       }
+    });
+  });
+
+  describe("terekenin kartını başka bir evrak yazmışken (soru 26 ile 57, 71)", () => {
+    const enter = (id: string, body: object) => http.post(w.u.link, `/tebligat/${id}/ptt-result`, body);
+    const correct = (id: string, deliveredDate: string) => http.post(w.u.link, `/tebligat/${id}/service-date`, { deliveredDate, reason: "Sentetik düzeltme" });
+    const ok = async (pending: PromiseLike<{ status: number; body: any }>) => {
+      const res = await pending;
+      expect([res.status, res.body.message]).toEqual([201, expect.any(String)]);
+      return res.body;
+    };
+    /** Muhatap kararı taşımayan eski evrak, bir mirasçının evrakı ve kartın özeti. */
+    const mixed = async () => {
+      const t = await world("ESTATE");
+      const old = await db.tebligat.create({
+        data: { tenantId: w.tA, caseId: t.caseId, caseDebtorId: t.caseDebtorId, tebligatType: "ODEME_EMRI", addressType: "BILINEN", addressText: "Sentetik Eski Sk. 1", recipientName: "Sentetik", channel: "PTT", status: "GONDERILDI" } as never,
+      });
+      const { id: heir } = (await t.create({ recipientHeirId: t.heirs[0].id, recipientReason: REASON })).body;
+      await http.post(w.u.link, `/tebligat/${heir}/send`, {});
+      const card = async () => {
+        const row = await t.card();
+        return [row.serviceStatus ?? "NOT_STARTED", row.deliveredAt?.toISOString().slice(0, 10) ?? null];
+      };
+      const rows = () => loadServiceStatusHistory(db, w.tA, [t.caseDebtorId]);
+      return { ...t, old: old.id, heir, state: card, rows };
+    };
+    const delivered = (day: string) => ({ pttResult: "TESLIM_EDILDI", pttResultDate: day });
+    const moved = { pttResult: "TASINMIS", pttResultDate: "2026-07-22", pttResultNote: "Sentetik yeniden giriş" };
+    const muhtar = { pttResult: "MUHTARLIGA_BIRAKILDI", pttResultDate: "2026-07-22", pttResultNote: "Sentetik yeniden giriş" };
+
+    it.each([["taşınmış", moved], ["muhtara bırakıldı", muhtar]])("mirasçı evrakına yeniden girilen sonuç (%s) öteki evrakın kart kaydını geri almaz", async (_name, again) => {
+      const t = await mixed();
+      await ok(enter(t.old, delivered("2026-07-10")));
+      expect(await t.state()).toEqual(["DELIVERED", "2026-07-10"]);
+      await ok(enter(t.heir, delivered("2026-07-22")));
+      const rows = await t.rows();
+      expect(rows.map((row) => [row.toStatus, row.tebligatId, row.inForce])).toEqual([["DELIVERED", t.old, true]]);
+      const { message } = await ok(enter(t.heir, again));
+      expect(message).not.toMatch(/borçlunun önceki tebliğ durumu|(^|[.] )Önceki teslim/);
+      expect(await t.state()).toEqual(["DELIVERED", "2026-07-10"]);
+      expect(await t.rows()).toEqual(rows);
+      expect((await db.tebligat.findUniqueOrThrow({ where: { id: t.heir } })).deliveredAt).toBeNull();
+    });
+
+    it.each([["muhtara bırakıldı", muhtar, "NOT_STARTED"], ["taşınmış", moved, "RETURNED"]])(
+      "öteki evrakın kendi sonucu değişince (%s) kart kaydı geri alınır; arada mirasçıya girilen sonuçlar engellemez", async (_name, again, status) => {
+        const t = await mixed();
+        await ok(enter(t.old, delivered("2026-07-10")));
+        await ok(enter(t.heir, delivered("2026-07-22")));
+        await ok(correct(t.heir, "2026-07-21"));
+        await ok(enter(t.heir, moved));
+        expect(await t.state()).toEqual(["DELIVERED", "2026-07-10"]);
+        const { message } = await ok(enter(t.old, again));
+        expect(message).not.toContain("bağlı olmadığı için değişmedi");
+        expect(await t.state()).toEqual([status, null]);
+      });
+
+    it("mirasçının sonucu önce girilmişse de kart yalnız öteki evrakı izler", async () => {
+      const t = await mixed();
+      await ok(enter(t.heir, delivered("2026-07-08")));
+      expect(await t.state()).toEqual(["NOT_STARTED", null]);
+      await ok(enter(t.old, delivered("2026-07-10")));
+      await ok(enter(t.heir, moved));
+      expect(await t.state()).toEqual(["DELIVERED", "2026-07-10"]);
+      await ok(enter(t.old, muhtar));
+      expect(await t.state()).toEqual(["NOT_STARTED", null]);
+    });
+
+    it("tarih düzeltmesi: mirasçınınki karta geçmez; öteki evrakınki geçer, kartın günü mirasçının gününe denk gelse de", async () => {
+      const t = await mixed();
+      await ok(enter(t.old, delivered("2026-07-10")));
+      await ok(enter(t.heir, delivered("2026-07-22")));
+      expect(await ok(correct(t.heir, "2026-07-10"))).toMatchObject({ cardFollowed: false });
+      expect(await t.state()).toEqual(["DELIVERED", "2026-07-10"]);
+      expect(await ok(correct(t.old, "2026-07-13"))).toMatchObject({ cardFollowed: true });
+      expect(await t.state()).toEqual(["DELIVERED", "2026-07-13"]);
+      await ok(enter(t.heir, moved));
+      expect(await t.state()).toEqual(["DELIVERED", "2026-07-13"]);
+      await ok(enter(t.old, muhtar));
+      expect(await t.state()).toEqual(["NOT_STARTED", null]);
+    });
+
+    it("mirasçı evrakı yokken geri alma ve düzeltme aynen işler", async () => {
+      const t = await mixed();
+      await ok(enter(t.old, delivered("2026-07-10")));
+      expect(await ok(correct(t.old, "2026-07-13"))).toMatchObject({ cardFollowed: true });
+      expect((await ok(enter(t.old, moved))).message).toContain("Önceki teslim sonucu ve tarihi geri alındı.");
+      expect(await t.state()).toEqual(["RETURNED", null]);
     });
   });
 

@@ -1,7 +1,8 @@
 import type { Prisma } from "@prisma/client";
 import { turkeyCalendarDate } from "@/common/turkey-calendar";
 import { DELIVERY_STATUSES } from "./service-status-history";
-import { isOneHeirNotice, isServed, legalServiceDayOf, type Notice } from "./service-term";
+import { isOneHeirNotice } from "../tebligat/recipient-decision";
+import { isServed, legalServiceDayOf, type Notice } from "./service-term";
 import { isThirdPartyNotice } from "./tebligat-debtor-link";
 
 /**

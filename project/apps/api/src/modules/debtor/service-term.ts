@@ -5,7 +5,7 @@ import { LegalDeadlineService } from "../legal-deadline/legal-deadline.service";
 import type { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
 import { noticeRecordOf } from "../legal-deadline/notice-record";
 import { DELIVERY_STATUSES } from "./service-status-history";
-import { storedDecision } from "../tebligat/recipient-decision";
+import { isOneHeirNotice, storedDecision } from "../tebligat/recipient-decision";
 import { tk212Closed } from "./tk212-review";
 import { debtorLinkOf, TO_DEBTOR_TYPES } from "./tebligat-debtor-link";
 
@@ -64,9 +64,6 @@ function missingDay(row: Notice): string {
 const closedWithoutDay = (row: Pick<Notice, "status" | "tk21Type" | "metadata">) =>
   row.status === "MUHTARLIGA_BIRAKILDI" && !row.tk21Type && !!storedDecision(row.metadata, "recipientReview");
 const CLOSED_WITHOUT_DAY = "Muhatap kararı kaydedildi, ancak evrakta tebliğ günü yazılı değil; süreyi görevli avukat belirlesin.";
-
-/** Tereke evrakı tek mirasçıya çıkarıldı: tebliği borçlu kartına, yani öteki mirasçılara geçmez (soru 26/A). */
-export const isOneHeirNotice = (row: Pick<Notice, "metadata">) => storedDecision(row.metadata, "recipientDecision")?.kind === "ESTATE";
 
 /** Tebliğ yapılmış sayılan evrakın süresi; tebliğ yapılmamışsa null. Muhatap kararıyla kapanan incelemede gün belirsiz olduğu söylenir. */
 export async function noticeTerm(periods: Periods, tenantId: string, row: Notice): Promise<ServiceTerm | null> {

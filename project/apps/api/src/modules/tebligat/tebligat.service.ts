@@ -19,7 +19,7 @@ import { addressVerificationFields } from "../debtor/address-verification-basis"
 import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit, justifyForeignAddress } from "../debtor/foreign-address-selection";
 import { CARD_FOLLOWED, CARD_KEPT, correctionNote, DATE_REMOVED, DELIVERY_STATUSES, lockServiceStatus } from "../debtor/service-status-history";
 import { AWAITING_TK21_2_REVIEW, awaitsTk212Review, describeTk212Review, isCompanyTebligat, separateReviewOf, tk212Closed, tk212DecisionOf } from "../debtor/tk212-review";
-import { isOneHeirNotice, isServed, legalServiceDayOf, NOT_CALCULATED, NOT_STOPPED, type Notice, noticeTerm, type ServiceTerm } from "../debtor/service-term";
+import { isServed, legalServiceDayOf, NOT_CALCULATED, NOT_STOPPED, type Notice, noticeTerm, type ServiceTerm } from "../debtor/service-term";
 import { addCalendarDays, calendarDay, showDay } from "../legal-deadline/execution-period";
 import { type NoticeRecord, noticeRecordOf, withNoticeRecord } from "../legal-deadline/notice-record";
 import { CALCULATION_VERSION, ServiceOccurrenceDeadlineCalculationService } from "../legal-deadline/service-occurrence-deadline-calculation.service";
@@ -31,7 +31,7 @@ import { correctedNotice, enteredDay, entersOwnDay, isoDay, postalFactsOf, recor
 import { foldField } from "@/common/address-hash.util";
 import { isAssignedLawyer } from "../debtor/assigned-lawyer";
 import { ActingLawyerResolverService } from "../lawyer/acting-lawyer-resolver.service";
-import { decideRecipient, isElectronic, ONLY_ASSIGNED_LAWYER, recipientAudit, sameHeir, storedDecision, withDecision, withoutReview, type RecipientDecision } from "./recipient-decision";
+import { decideRecipient, isElectronic, isOneHeirNotice, ONLY_ASSIGNED_LAWYER, recipientAudit, sameHeir, storedDecision, withDecision, withoutReview, type RecipientDecision } from "./recipient-decision";
 import { UetsService } from "./uets.service"; // PR-S1: UETS/KEP teslim durumu sorgulama
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
 import { ServiceOccurrenceService } from "./service-occurrence/service-occurrence.service";
@@ -810,7 +810,7 @@ export class TebligatService {
         : storedDecision(current?.metadata, "recipientReview") ? { metadata: kept } : {};
       const upd = await (tx as any).tebligat.update({ where: { id }, data: { ...(dropsRegime && { tk21Type: null, tebligSayilmaDate: null }), ...updateData, ...metadata } });
       if (hadResult && (!term || term.status === "REVIEW")) await this.deadlines?.supersedeInTransaction(tx, tenantId, id);
-      if (dropsRegime && tebligat.caseDebtorId) {
+      if (dropsRegime && !oneHeir && tebligat.caseDebtorId) {
         withdrawal = await this.debtorService.withdrawTk212StatusInTx(tx, { tenantId, caseDebtorId: tebligat.caseDebtorId, tebligatId: id, userId: actorUserId, regime: previousRegime });
       }
       if (shouldSync) {
@@ -911,7 +911,7 @@ export class TebligatService {
           : this.getNextActionMessage(nextAction, tk21Type)) +
         (oneHeir ? ` ${ONE_HEIR}` : "") +
         (term ? ` ${term.text}` : "") +
-        (dropsRegime ? ` ${dateUnknown ? "Tebligattaki önceki" : "Önceki"} ${previousRegime === "Teslim" ? "teslim" : previousRegime} sonucu ve tarihi geri alındı.` : "") +
+        (dropsRegime ? ` ${dateUnknown || oneHeir ? "Tebligattaki önceki" : "Önceki"} ${previousRegime === "Teslim" ? "teslim" : previousRegime} sonucu ve tarihi geri alındı.` : "") +
         (dateUnknown ? ` Dikkat: borçludaki tebliğ tarihinin (${keptDate}) hangi kayda dayandığı doğrulanamadı; bu tarih geri alınmadı, kontrol edin.` : "") +
         (keptDate && !dateUnknown ? ` Borçluda bu tebligata bağlı olmayan tebliğ tarihi duruyor: ${keptDate}.` : ""),
     };
@@ -1041,7 +1041,7 @@ export class TebligatService {
     const cardDay = DELIVERY_STATUSES.includes(card.serviceStatus ?? "") ? isoDay(card.deliveredAt) : null;
     if (DELIVERY_STATUSES.includes(card.serviceStatus ?? "") && cardDay === isoDay(newDay)) return { followed: false, note: "" };
     const others = cardDay ? await tx.tebligat.findMany({ where: { tenantId, caseDebtorId, id: { not: tebligatId } } }) : [];
-    if (others.some((row) => isServed(row) && isoDay(legalServiceDayOf(row)) === cardDay)) {
+    if (others.some((row) => isServed(row) && !isOneHeirNotice(row) && isoDay(legalServiceDayOf(row)) === cardDay)) {
       return { followed: false, note: `Borçlu kartındaki tebliğ günü (${showDay(new Date(cardDay!))}) başka bir evraka ait; değişmedi.` };
     }
     return { followed: true, note: newDay ? "Borçlu kartı da bu güne alındı." : "Borçlu kartındaki tebliğ günü kaldırıldı." };
