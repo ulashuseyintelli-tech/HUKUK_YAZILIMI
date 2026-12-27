@@ -40,10 +40,10 @@ function reportService(caseRow: Record<string, unknown>): ReportService {
   // Rapor faizi hesap motorundan okunur (Case.interestRate değil): 20.09'dan hesap gününe, 36.500 × %10
   const computeCaseBalance = async (_tenantId: string, _caseId: string, asOfDate: string) => {
     const days = (Date.parse(asOfDate) - Date.parse('2026-09-20')) / 86_400_000;
-    const segment = { periodStart: '2026-09-20', periodEnd: asOfDate, days, rate: 0.1, principal: 36_500, segmentInterest: 10 * days };
+    const segment = { claimBucketId: 'k1', rateId: 'FIXED', periodStart: '2026-09-20', periodEnd: asOfDate, days, rate: 0.1, principal: 36_500, segmentInterest: 10 * days };
     return {
       currencyResults: [{ currency: 'TRY', grossPrincipal: 36_500, result: { totalInterest: 10 * days, interestType: 'CONTRACTUAL', segments: [segment] } }],
-      diagnostics: { perCurrency: [] },
+      feeProjection: { groups: [] }, diagnostics: { perCurrency: [], fatal: [] },
     };
   };
   return new ReportService(prisma as never, collectionService as never, {} as never, undefined, { computeCaseBalance } as never);
