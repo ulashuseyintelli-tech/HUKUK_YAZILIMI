@@ -8,6 +8,7 @@ jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('PDF bu
 import { PrismaClient } from '@prisma/client';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { ClientFinanceWorld, Person } from './client-finance-world.fixture';
+import { RemainingMoneyWrites } from './remaining-money-writes.fixture';
 import { FINANCE_KEY, permissionApi, Reply, Row, SharedCase } from './shared-case-authority.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
@@ -57,6 +58,23 @@ dbDescribe('Ortak dosyada para işlemi ve yetki değişikliği — kısıtlı ku
     }
     expect(bodies.size).toBe(1);
     expect(await c.trace()).toEqual(before);
+  });
+
+  it('tahsilat, dağıtım, masraf ve öteki para yazımları: izinli kişide de, izni geri alınanda da, aynı anda izin değişirken de iz bırakmaz', async () => {
+    const clients = await db.client.findMany({ where: { tenantId: w.tenantId }, select: { id: true } });
+    for (const { id } of clients) await w.allow(w.admin, id);
+    await see(w.second, c.a, c.b);
+    const money = new RemainingMoneyWrites(w, db, c, w.admin);
+    const runs = await Promise.all(Object.entries(money.all).map(async ([name, write]) => ({ name, run: await write.prepare() })));
+    const before = await money.trace();
+    const send = () => Promise.all(runs.map(async ({ name, run }) => { const res = await run(w.admin); return { name, status: res.status, code: res.body.code }; }));
+    const allowed = await send();
+    const [denied] = await Promise.all([send(), hide(w.admin, c.b), send()]);
+    const after = await send();
+    const closed = ['F03_READ_ONLY', 'F03_ROLE_DENIED']; // ikincisi: uç kapısı olmayan yazımı veritabanı rolü reddeder
+    expect(allowed.filter(({ status, code }) => status !== 403 || !closed.includes(code))).toEqual([]);
+    expect([...denied, ...after].filter(({ status, code }) => status !== 403 || ![...closed, 'CLIENT_FINANCE_SCOPE_DENIED'].includes(code))).toEqual([]);
+    expect(await money.trace()).toEqual(before);
   });
 
   it('yetki iptali ve yeniden verme okumayı hemen kapatır ve açar; ortak dosyada iki izin de gerekir', async () => {
