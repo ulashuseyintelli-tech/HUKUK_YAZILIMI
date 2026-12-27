@@ -109,7 +109,7 @@ describeAdvanceDb('S12 — gerçekleşen masraf bildiriminin alıcısı', () => 
       for (const target of [`case/${t.w.caseId}`, `client/${t.b}`]) {
         const res = await history(blind, target);
         expect([res.status, res.body.length]).toEqual([200, 1]);
-        expect(JSON.stringify(res.body)).not.toContain('137');
+        expect(JSON.stringify(res.body)).not.toMatch(/(?<![a-z0-9])137(?![a-z0-9])/); // kayıt kimliğindeki rakamlar tutar sayılmaz
         expect(res.body[0]).toMatchObject({ id, status: 'SENT', type: 'MASRAF_GERCEKLESEN', createdAt: before.body[0].createdAt, sentAt: before.body[0].sentAt, body: CASE_EXPENSE_TOTALS_HIDDEN_NOTICE });
       }
       // Müvekkil zaman çizelgesi (konu satırı): yönetici, müvekkilin başka bir dosyasının avukatıdır.
@@ -118,7 +118,7 @@ describeAdvanceDb('S12 — gerçekleşen masraf bildiriminin alıcısı', () => 
         data: { tenantId: t.w.tenantId, type: 'GENERAL_EXECUTION', fileNumber: `OTEKI-${t.w.suffix}`, caseClients: { create: { clientId: t.b, role: 'ALACAKLI' } }, lawyers: { create: { lawyerId: lawyer.id } } },
       });
       const timeline = await t.app.get(ClientNotificationHistoryAccessService, { strict: false }).readForTimeline(t.w.tenantId, blind, t.b, { limit: 5 });
-      expect([timeline.length, JSON.stringify(timeline).includes('137')]).toEqual([1, false]);
+      expect([timeline.length, /(?<![a-z0-9])137(?![a-z0-9])/.test(JSON.stringify(timeline))]).toEqual([1, false]);
       // Dosyanın avukatı masrafları görür: yanıt bayrak kapalıyken alınanla aynıdır.
       const seen = await history(t.w.adminId);
       expect([seen.status, seen.body]).toEqual([200, before.body]);

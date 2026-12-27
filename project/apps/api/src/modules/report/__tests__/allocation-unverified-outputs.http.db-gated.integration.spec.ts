@@ -93,7 +93,7 @@ describeDb('YR-4 — doğrulanamayan mahsuptan kesin çıktı üretilmez', () =>
     await item('INTEREST', 300, { sortOrder: 1 });
     const id = await collect();
     await allPrincipal(id);
-    await db.collectionOverpayment.create({ data: { tenantId: w.tA, caseId: w.c.c1, collectionId: id, amount: 77, remainingAmount: 77, currency: 'TRY', caseDebtorId } });
+    await db.collectionOverpayment.create({ data: { tenantId: w.tA, caseId: w.c.c1, collectionId: id, amount: 777.43, remainingAmount: 777.43, currency: 'TRY', caseDebtorId } });
     const { report, cover, completion, balances } = await read();
     expect(report.collectionDetails).toMatchObject({ allocationVerified: false, totalCollected: 1000, collectionCount: 1, byType: null });
     expect(report.balance).toEqual({
@@ -105,7 +105,7 @@ describeDb('YR-4 — doğrulanamayan mahsuptan kesin çıktı üretilmez', () =>
     expect(balances).toMatchObject({ mahsupDogrulanamadi: true, mahsupNotu: expect.stringMatching(/doğrulanamadı/) });
     expect(balances.borclular).toEqual([expect.objectContaining({ caseDebtorId, toplamlar: [], toplamDurumu: 'BELIRLENEMEDI' })]);
     expect(balances.borclular[0].kalemler.map((k: any) => [k.tutar, k.tahsilEdilen, k.kalan])).toEqual([[10_000, null, null], [300, null, null]]);
-    for (const hidden of ['borcluAdinaFazlaOdeme', 'fazlaOdemeNotu', 'dosyaKalani', 'kalanSorumluluk', 'ortakKalan', '77']) expect(JSON.stringify(balances)).not.toContain(hidden);
+    for (const hidden of ['borcluAdinaFazlaOdeme', 'fazlaOdemeNotu', 'dosyaKalani', 'kalanSorumluluk', 'ortakKalan', '777.43', '777,43']) expect(JSON.stringify(balances)).not.toContain(hidden);
   });
 
   it('borcu tamamen kapanmış görünen dosyada yanlış ayrım varken kapanış önerilmez', async () => {

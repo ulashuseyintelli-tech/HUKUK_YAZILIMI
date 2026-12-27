@@ -202,9 +202,9 @@ dbDescribe('Soru 17 / 48 — müvekkil mali görme izni (gerçek AppModule + HTT
       const balance = async () => { const { body } = await w.get(w.partner, `/cases/${caseId}/balance`); return body.balance ?? null; };
       const decide = () => w.post(w.partner, `/office-approvals/${approvalId}/approve`, {});
       expect(await balance()).toBeNull();
-      expect((await w.get(w.partner, `/cases/${caseId}/balance/ledger`)).text).not.toContain('812');
+      expect((await w.get(w.partner, `/cases/${caseId}/balance/ledger`)).text).not.toMatch(/(?<![a-z0-9])812(?![a-z0-9])/); // kayıt kimliğindeki rakamlar tutar sayılmaz
       const refused = await decide();
-      expect([refused.status, refused.text.includes('812')]).toEqual([403, false]);
+      expect([refused.status, /(?<![a-z0-9])812(?![a-z0-9])/.test(refused.text)]).toEqual([403, false]);
       expect((await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: approvalId } })).status).toBe('PENDING_APPROVAL');
       await db.permissionGrant.create({ data: { tenantId: w.tenantId, subjectUserId: w.partner.userId, permissionKey: 'office.expenses.view_all', scope: 'GLOBAL', effect: 'ALLOW', grantedByUserId: w.admin.userId } });
       expect(await balance()).toBe('812');
