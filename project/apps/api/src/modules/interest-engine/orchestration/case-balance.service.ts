@@ -27,7 +27,7 @@ import { RateProviderService, rateAppliesToCurrency } from '../rates/rate-provid
 import { InterestRateUnavailableError } from '../rates/interest-rate-unavailable';
 import { InterestEngineService } from '../interest-engine.service';
 import { assembleClaimBuckets } from '../assembler/claim-bucket-assembler';
-import type { AssemblerDiagnostic, ClaimItemInput } from '../assembler/claim-bucket-assembler';
+import type { AssemblerDiagnostic, ClaimItemInput, PrincipalCarryItem } from '../assembler/claim-bucket-assembler';
 import { findActiveCollectionAllocationHolds } from '../../collection/collection-allocation-hold';
 import { readPolicyHoldClaimItemIds } from './claim-formation-policy-hold.reader';
 import { hasFatalPaymentMapDiagnostic, mapPayments, PaymentSource } from '../calc-prep/payment-mapper';
@@ -40,6 +40,7 @@ import type { UncoveredRateBucket } from '../calc-prep/rate-coverage';
 import {
   computedPrincipalFreeInterest,
   failedPrincipalFreeInterest,
+  finalityRecorded,
   resolvePrincipalFreeInterestBucket,
   type PrincipalFreeInterestItem,
   type PrincipalFreeInterestResult,
@@ -48,6 +49,7 @@ import { ClaimBucket, AncillaryType, InterestTypeCode } from '../types/domain.ty
 import { caseInterestTypeChoiceRequired } from './case-principal-interest';
 import { filingDayOf, toClaimItemInput, toISO, toNum } from './claim-item-input';
 import { buildFeeBuckets, type ComponentWarning } from './fee-buckets';
+import { splitRecordedInterest } from './recorded-interest';
 import { toEntityRate } from '../rates/to-entity-rate';
 import { RateEntry, RateSourceType } from '../rates/rate-entry.entity';
 import {
@@ -196,8 +198,9 @@ export interface CaseBalancePaymentAfterAsOf {
 export type CaseBalancePaymentInScope = CaseBalancePaymentAfterAsOf;
 
 /**
- * K3-L KP-3: talep edilmiş işlemiş faiz kalemi (INTEREST / PRE_INTEREST / POST_INTEREST). Kanonik hesaba DAHİL
- * EDİLMEDİ (assembler Q6) — toplama eklenmez (aynı faiz iki kez sayılmaz); yalnız varlığı ve tutarı görünür kılınır.
+ * K3-L KP-3: talep edilmiş işlemiş faiz kalemi, hesaba DAHİL EDİLMEDİ: takip sonrası faiz kaydı (POST_INTEREST; motorun
+ * işlettiği faizin kendisidir) ya da hesabı duran para birimindeki kayıt. Toplama eklenmez; varlığı ve tutarı görünür kılınır.
+ * Hesaba giren takip öncesi kayıtlar `recordedInterestItems`tadır.
  */
 export interface CaseBalanceClaimedInterestItem {
   claimItemId: string;
@@ -207,6 +210,14 @@ export interface CaseBalanceClaimedInterestItem {
   currency: string;
   includedInCanonical: false;
   reasonCode: 'CLAIMED_INTEREST_EXCLUDED_FROM_CANONICAL';
+}
+
+/** Kayıtlı tutarıyla bakiyeye ve faiz toplamına giren takip öncesi işlemiş faiz. */
+export interface CaseBalanceRecordedInterestItem {
+  claimItemId: string;
+  itemType: string;
+  amount: number;
+  currency: string;
 }
 
 /** K3-L — mahsubu bekletilen tahsilat (defter kaydı yok; fazla ödeme DEĞİL; ödeme sayılmaz). */
@@ -271,6 +282,8 @@ export interface CaseBalanceResult {
   paymentsInScope?: CaseBalancePaymentInScope[];
   /** K3-L KP-3: talep edilmiş işlemiş faiz kalemleri — kanonik hesaba dahil DEĞİL (yalnız dolu iken yazılır). */
   claimedInterestItems?: CaseBalanceClaimedInterestItem[];
+  /** Hesaba giren takip öncesi işlemiş faiz kayıtları (yalnız dolu iken yazılır). */
+  recordedInterestItems?: CaseBalanceRecordedInterestItem[];
   /** Anaparasız dosya: para birimi bazında kaynak tutar dökümü (yalnız dolu iken yazılır; bkz. NO_PRINCIPAL_BASIS). */
   principalFreeBasis?: CaseBalancePrincipalFreeBasis[];
 }
@@ -463,7 +476,8 @@ export class CaseBalanceService {
       policyHoldClaimItemIds,
     ] = await Promise.all([
       (readContext ?? this.prisma).claimItem.findMany({
-        where: { caseId, tenantId, status: { not: ClaimItemStatus.CANCELLED } },
+        // İptal edilmiş takip öncesi faiz kaydı tutar taşımaz ama o dönemin yeniden hesaplanmamasını belirler
+        where: { caseId, tenantId, OR: [{ status: { not: ClaimItemStatus.CANCELLED } }, { itemType: { in: ['INTEREST', 'PRE_INTEREST'] } }] },
       }),
       (readContext ?? this.prisma).ledgerEntry.findMany({
         where: { caseId, tenantId, entryType: { in: ['PAYMENT', 'REVERSAL'] }, status: 'CONFIRMED' },
@@ -596,27 +610,51 @@ export class CaseBalanceService {
       }))
       .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
 
-    // Masraf ve fer'iler asıl alacağın yanında kendi kovalarıyla mahsuba girer. Asıl alacağı hiç olmayan dosya aşağıdaki
-    // ayrı döküm yolunda kalır (NO_PRINCIPAL_BASIS / ödemeliyse NO_BUCKETS).
+    const filingDay = filingDayOf(caseRow.caseDate);
     const inputById = new Map(itemInputs.map((input) => [input.id, input] as [string, ClaimItemInput]));
     const warnings: ComponentWarning[] = [];
-    const componentBuckets: ClaimBucket[] = [];
+
+    // Kesinleşmeye bağlı başlangıç, kesinleşmiş ilam kaydı ister
+    const finalizationDays = itemInputs.some((input) => input.interestStartDateProvenance === 'JUDGMENT_FINALIZATION_DATE')
+      ? await this.readFinalizationDays(tenantId, caseId, readContext)
+      : [];
+    const principalCarry: PrincipalCarryItem[] = [...asm.principalCarry];
+    const finalPrincipals = asm.buckets.filter((bucket) => {
+      if (bucket.nonAccruing || finalityRecorded(inputById.get(bucket.id)?.interestStartDateProvenance, bucket.startDate, finalizationDays)) return true;
+      principalCarry.push({ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, kind: 'UNRESOLVED', reasonCode: 'FINALITY_RECORD_MISSING' });
+      warnings.push({
+        claimItemId: bucket.id,
+        currency: classifyCurrency(bucket.currency).currency,
+        code: 'FINALITY_RECORD_MISSING',
+        message: 'Faiz kesinleşme gününden başlatılmış ama dosyada bu güne kadar kesinleşmiş ilam kaydı yok; kesinleşme tarihini ilam kaydına işleyin.',
+      });
+      return false;
+    });
+
+    // Kayıtlı takip öncesi faiz ayrı kalemdir; motor o dönemi yeniden hesaplamaz
+    const split = splitRecordedInterest({ items: itemInputs, principals: finalPrincipals, payments: paymentsInScope, filingDay });
+    principalCarry.push(...split.carry);
+    warnings.push(...split.warnings);
+
+    // Masraf ve fer'iler asıl alacağın yanında kendi kovalarıyla mahsuba girer. Asıl alacağı hiç olmayan dosya aşağıdaki
+    // ayrı döküm yolunda kalır (NO_PRINCIPAL_BASIS / ödemeliyse NO_BUCKETS).
+    const componentBuckets: ClaimBucket[] = [...split.recorded];
     if (asm.buckets.length > 0 || asm.principalCarry.length > 0) {
-      const fees = buildFeeBuckets(asm.projectionItems, inputById, { filingDay: filingDayOf(caseRow.caseDate), asOfDate });
+      const fees = buildFeeBuckets(asm.projectionItems, inputById, { filingDay, asOfDate, finalizationDays });
       componentBuckets.push(...fees.buckets);
       warnings.push(...fees.warnings);
     }
 
     // 5. Currency gruplama (G4b-1). Faizi hesap gününden sonra başlayan alacak bakiyede kalır, faizi henüz işlemez.
-    const buckets = [...asm.buckets, ...componentBuckets].map((bucket): ClaimBucket =>
+    const buckets = [...split.principals, ...componentBuckets].map((bucket): ClaimBucket =>
       !bucket.nonAccruing && (bucket.ibrazTarihi || bucket.startDate) > asOfDate ? { ...bucket, nonAccruing: 'STARTS_AFTER_AS_OF' } : bucket);
     const grouped = groupByCurrency(buckets, paymentsInScope);
 
     // K3-L D2-b1: kovası üretilemeyen anapara (faizi çözülemeyen) para birimi bazında taşınır. O para
     // biriminde motor ÇALIŞTIRILMAZ (kısmi totalDue ya da "sıfır faiz" varsayımı yok); satır + fatal + tanı üretilir.
-    const carryByCurrency = new Map<string, { blockedReason?: string; items: typeof asm.principalCarry }>();
+    const carryByCurrency = new Map<string, { blockedReason?: string; items: PrincipalCarryItem[] }>();
     const carryCurrencyDiagnostics: CurrencyGroupDiagnostic[] = [];
-    for (const carry of asm.principalCarry) {
+    for (const carry of principalCarry) {
       const classified = classifyCurrency(carry.currency);
       const entry = carryByCurrency.get(classified.currency) ?? {
         ...(classified.blockedReason ? { blockedReason: classified.blockedReason } : {}),
@@ -634,7 +672,7 @@ export class CaseBalanceService {
         });
       }
     }
-    const carryTotal = (items: typeof asm.principalCarry): number => items.reduce((sum, item) => sum + item.amount, 0);
+    const carryTotal = (items: PrincipalCarryItem[]): number => items.reduce((sum, item) => sum + item.amount, 0);
     // Taşınan anaparası olan para biriminde "ödeme var, kova yok" bir para birimi uyuşmazlığı DEĞİLDİR (ödeme o para
     // biriminin simüle edilmeyen anaparasına aittir); gerçek neden yukarıdaki açık engeldir.
     const currencyDiagnostics = [
@@ -734,7 +772,7 @@ export class CaseBalanceService {
           claimBuckets: group.buckets,
           payments: group.payments,
           asOfDate,
-          enforcementDate: filingDayOf(caseRow.caseDate) ?? undefined,
+          enforcementDate: filingDay ?? undefined,
           mode: CalculationMode.PREVIEW,
           options: DEFAULT_OPTIONS,
         };
@@ -805,7 +843,8 @@ export class CaseBalanceService {
               interestPolicyHold: input?.interestPolicyHold ?? false,
             },
             asOfDate,
-            filingDayOf(caseRow.caseDate),
+            filingDay,
+            finalizationDays,
             now,
             readContext,
           );
@@ -841,7 +880,7 @@ export class CaseBalanceService {
 
     // K3-L TK-2: oran kapsaması eksik kovalar da faizi çözülemeyen anapara olarak taşınır (tek liste, kararlı sıra)
     const unsimulated = [
-      ...asm.principalCarry,
+      ...principalCarry,
       ...rateUncovered.map((bucket) => ({
         claimItemId: bucket.claimItemId,
         amount: bucket.amount,
@@ -855,6 +894,11 @@ export class CaseBalanceService {
       ...(hasNoBuckets ? ['NO_BUCKETS'] : []),
       ...(unsimulated.length > 0 ? ['INTEREST_UNRESOLVED'] : []),
     ];
+
+    // Hesaplanan satırlara giren kayıtlı faiz ile dışarıda kalan ayrı raporlanır
+    const calculatedIds = new Set(currencyResults.flatMap((row) => row.result?.finalDebtStates ?? []).map((state) => state.claimId));
+    const includedInterest = asm.excluded.interestItems.filter((item) => calculatedIds.has(item.claimItemId));
+    const excludedInterest = asm.excluded.interestItems.filter((item) => !calculatedIds.has(item.claimItemId));
 
     return {
       asOfDate,
@@ -882,11 +926,21 @@ export class CaseBalanceService {
       ...(unsimulated.length > 0 ? { unsimulatedPrincipals: toUnsimulatedPrincipals(unsimulated) } : {}),
       ...(paymentsAfterAsOf.length > 0 ? { paymentsAfterAsOf } : {}),
       paymentsInScope: paymentsInScopeOut,
-      ...(asm.excluded.interestItems.length > 0
-        ? { claimedInterestItems: toClaimedInterestItems(asm.excluded.interestItems) }
+      ...(excludedInterest.length > 0 ? { claimedInterestItems: toClaimedInterestItems(excludedInterest) } : {}),
+      ...(includedInterest.length > 0
+        ? { recordedInterestItems: toClaimedInterestItems(includedInterest).map(({ claimItemId, itemType, amount, currency }) => ({ claimItemId, itemType, amount, currency })) }
         : {}),
       ...(principalFreeBasis.length > 0 ? { principalFreeBasis } : {}),
     };
+  }
+
+  /** Dosyadaki kesinleşmiş ilamların kesinleşme günleri; salt okuma. */
+  private async readFinalizationDays(tenantId: string, caseId: string, readContext?: Prisma.TransactionClient): Promise<string[]> {
+    const rows = await (readContext ?? this.prisma).caseJudgment.findMany({
+      where: { tenantId, caseId, isFinalized: true, finalizationDate: { not: null } },
+      select: { finalizationDate: true },
+    });
+    return rows.map((row) => toISO(row.finalizationDate)).filter((day): day is string => day != null);
   }
 
   /**
@@ -993,10 +1047,11 @@ export class CaseBalanceService {
     item: PrincipalFreeInterestItem,
     asOfDate: string,
     enforcementDate: string | null,
+    finalizationDays: readonly string[],
     now: string,
     readContext?: Prisma.TransactionClient,
   ): Promise<PrincipalFreeInterestResult> {
-    const resolved = resolvePrincipalFreeInterestBucket(item, { enforcementProceedingDate: enforcementDate, asOfDate });
+    const resolved = resolvePrincipalFreeInterestBucket(item, { enforcementProceedingDate: enforcementDate, asOfDate, finalizationDays });
     if ('result' in resolved) return resolved.result;
     const { bucket } = resolved;
     const rates = await this.gatherRates(tenantId, [bucket], asOfDate, readContext);

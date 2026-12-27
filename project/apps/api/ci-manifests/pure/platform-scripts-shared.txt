@@ -805,6 +805,7 @@ src/modules/interest-engine/mapping/__tests__/interest-type-bridge.spec.ts
 src/modules/interest-engine/orchestration/__tests__/canonical-summary-rows.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06f-interest-type-choice.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06f-fee-buckets.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-recorded-interest.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06f-principal-scope.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-display.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-explainability.spec.ts

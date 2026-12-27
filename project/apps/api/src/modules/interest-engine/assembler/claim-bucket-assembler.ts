@@ -56,6 +56,8 @@ export interface ClaimItemInput {
   issueDate?: string | null;
   /** Kaydın oluşturulduğu gün; masraf / fer'ide tarih yazılmamışsa borca girdiği gün sayılır. */
   recordedOn?: string | null;
+  /** Yalnız özette gösterilen kalem; kayıtlı faiz sayılmaz. */
+  isVirtual?: boolean;
   /** Kalemin adı; yalnız uyarı metninde kullanılır. */
   description?: string | null;
   /**
@@ -148,8 +150,17 @@ export interface PrincipalCarryItem {
   amount: number;
   currency: string;
   kind: 'UNRESOLVED';
-  reasonCode: AssemblerDiagnosticCode;
+  reasonCode: AssemblerDiagnosticCode | PrincipalStopCode;
 }
+
+/** Kovası kurulduktan SONRA, dosyanın öteki kayıtlarına bakılınca faizi belirsiz kalan asıl alacağın nedeni. */
+export type PrincipalStopCode =
+  | 'RECORDED_INTEREST_FILING_DATE_MISSING'
+  | 'RECORDED_INTEREST_PERIOD_AFTER_FILING'
+  | 'RECORDED_INTEREST_PERIODS_OVERLAP'
+  | 'PAYMENT_BEFORE_FILING_WITH_RECORDED_INTEREST'
+  /** Faiz kesinleşmeden başlatılmış ama başlangıçtan önce ya da o gün kesinleşmiş ilam kaydı yok. */
+  | 'FINALITY_RECORD_MISSING';
 
 export interface ClaimBucketAssemblyResult {
   buckets: ClaimBucket[];

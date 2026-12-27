@@ -25,6 +25,7 @@ export type PrincipalFreeInterestReason =
   | 'START_DATE_PROVENANCE_MISSING'
   | 'START_DATE_MISSING'
   | 'ENFORCEMENT_DATE_MISSING'
+  | 'FINALITY_RECORD_MISSING'
   | 'START_DATE_AFTER_AS_OF'
   | 'INTEREST_END_BEFORE_START'
   | 'FIXED_RATE_REQUIRED'
@@ -58,6 +59,20 @@ export interface PrincipalFreeInterestItem {
   interestPolicyHold?: boolean;
 }
 
+/**
+ * Faiz kesinleşmeden başlatılmışsa dosyada başlangıçtan önce ya da o gün kesinleşmiş ilam kaydı aranır; seçilen dayanak tek
+ * başına kesinleşmeyi göstermez. Başka dayanakta her zaman true.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - resolvePrincipalFreeInterestBucket() → masraf / fer'i
+ * - CaseBalanceService.computeCaseBalance() → asıl alacak
+ * </remarks>
+ */
+export function finalityRecorded(provenance: string | null | undefined, startDate: string, finalizationDays: readonly string[]): boolean {
+  return provenance !== 'JUDGMENT_FINALIZATION_DATE' || finalizationDays.some((day) => day <= startDate);
+}
+
 const notComputed = (
   reasonCode: PrincipalFreeInterestReason,
   item: PrincipalFreeInterestItem,
@@ -84,7 +99,7 @@ const notComputed = (
  */
 export function resolvePrincipalFreeInterestBucket(
   item: PrincipalFreeInterestItem,
-  ctx: { enforcementProceedingDate: string | null; asOfDate: string },
+  ctx: { enforcementProceedingDate: string | null; asOfDate: string; finalizationDays: readonly string[] },
 ): { bucket: ClaimBucket } | { result: PrincipalFreeInterestResult } {
   // Faiz işlemeyen / durumu bilinmeyen kalemde kayıtlı tür ve tarih (örn. doğrulanmamış aktarım değeri) sonuca TAŞINMAZ.
   const empty = {
@@ -108,6 +123,9 @@ export function resolvePrincipalFreeInterestBucket(
     if (!startDate) return { result: notComputed('ENFORCEMENT_DATE_MISSING', item, null) };
   }
   if (!startDate) return { result: notComputed('START_DATE_MISSING', item, null) };
+  if (!finalityRecorded(item.interestStartDateProvenance, startDate, ctx.finalizationDays)) {
+    return { result: notComputed('FINALITY_RECORD_MISSING', item, startDate) };
+  }
   if (startDate > ctx.asOfDate) return { result: notComputed('START_DATE_AFTER_AS_OF', item, startDate) };
   if (item.interestEndDate && item.interestEndDate <= startDate) return { result: notComputed('INTEREST_END_BEFORE_START', item, startDate) };
 

@@ -71,7 +71,7 @@ function setup(opts: {
     },
     claimItem: {
       findMany: jest.fn().mockImplementation(async (args?: any) => {
-        const excludedStatus = args?.where?.status?.not;
+        const excludedStatus = args?.where?.status?.not ?? args?.where?.OR?.[0]?.status?.not;
         return excludedStatus
           ? claimItems.filter((item: any) => item.status !== excludedStatus)
           : claimItems;
@@ -374,7 +374,7 @@ describe('CaseBalanceService (G4c-1)', () => {
     });
   });
 
-  it('principal faiz configli + explicit INTEREST amount → engine tek principal bucket alır; INTEREST amount totalDueya eklenmez', async () => {
+  it('principal faiz configli + explicit INTEREST amount → kayıtlı faiz ayrı kovadır, anaparanın faizi takip gününden başlar (K-22)', async () => {
     const explicitInterest = {
       id: 'i1',
       itemType: 'INTEREST',
@@ -388,6 +388,7 @@ describe('CaseBalanceService (G4c-1)', () => {
       metadata: null,
     };
     const { service, computeBalanceSpy } = setup({
+      caseRow: { interestType: null, interestStartDate: null, caseDate: new Date('2025-01-01T00:00:00.000Z') },
       claimItems: [principal(), explicitInterest],
       collections: [],
       rates: legalRate(),
@@ -397,9 +398,9 @@ describe('CaseBalanceService (G4c-1)', () => {
 
     expect(computeBalanceSpy).toHaveBeenCalledTimes(1);
     const request = computeBalanceSpy.mock.calls[0][0];
-    expect(request.claimBuckets).toHaveLength(1);
-    expect(request.claimBuckets[0]).toMatchObject({ id: 'p1', amount: 10000 });
-    expect(request.claimBuckets.find((bucket) => bucket.id === 'i1')).toBeUndefined();
+    expect(request.claimBuckets).toHaveLength(2);
+    expect(request.claimBuckets[0]).toMatchObject({ id: 'p1', amount: 10000, startDate: '2025-01-01' });
+    expect(request.claimBuckets[1]).toMatchObject({ id: 'i1', amount: 500, component: 'RECORDED_INTEREST', nonAccruing: 'RECORDED_INTEREST' });
     expect(res.currencyResults[0].result).not.toBeNull();
     expect(res.currencyResults[0].result!.totalDue).toBeCloseTo(
       10000 + res.currencyResults[0].result!.totalInterest,
@@ -775,7 +776,7 @@ describe('CaseBalanceService (G4c-1)', () => {
     const res = await service.computeCaseBalance('t1', 'case1', '2025-06-01');
 
     expect(prisma.claimItem.findMany).toHaveBeenCalledWith({
-      where: { caseId: 'case1', tenantId: 't1', status: { not: ClaimItemStatus.CANCELLED } },
+      where: { caseId: 'case1', tenantId: 't1', OR: [{ status: { not: ClaimItemStatus.CANCELLED } }, { itemType: { in: ['INTEREST', 'PRE_INTEREST'] } }] },
     });
     expect(res.currencyResults).toHaveLength(0);
     expect(rateProvider.getRatesForPeriod).not.toHaveBeenCalled();
@@ -794,7 +795,7 @@ describe('CaseBalanceService (G4c-1)', () => {
     await service.computeCaseBalance('tenantX', 'caseY', '2025-06-01');
     expect(prisma.case.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'caseY', tenantId: 'tenantX' } }));
     expect(prisma.claimItem.findMany).toHaveBeenCalledWith({
-      where: { caseId: 'caseY', tenantId: 'tenantX', status: { not: ClaimItemStatus.CANCELLED } },
+      where: { caseId: 'caseY', tenantId: 'tenantX', OR: [{ status: { not: ClaimItemStatus.CANCELLED } }, { itemType: { in: ['INTEREST', 'PRE_INTEREST'] } }] },
     });
     expect(prisma.ledgerEntry.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: {

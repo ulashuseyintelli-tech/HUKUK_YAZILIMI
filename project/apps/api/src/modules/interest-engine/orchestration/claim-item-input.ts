@@ -53,6 +53,7 @@ export function toClaimItemInput(ci: ClaimItem, policyHoldClaimItemIds: Readonly
     dueDate: toISO(ci.dueDate),
     issueDate: toISO(ci.issueDate),
     recordedOn: toISO(ci.createdAt),
+    isVirtual: ci.isVirtual ?? false,
     description: ci.description ?? null,
     interestAccrualStatus: ci.interestAccrualStatus ?? null,
     interestStartDateProvenance: ci.interestStartDateProvenance ?? null,

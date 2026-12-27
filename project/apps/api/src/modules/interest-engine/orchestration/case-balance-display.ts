@@ -226,6 +226,13 @@ export interface BalanceDisplayClaimedInterest {
   items: Array<{ claimItemId: string; itemType: string; amount: number; currency: string }>;
 }
 
+/** Hesaba kayıtlı tutarıyla GİREN takip öncesi işlemiş faiz; faiz toplamının içindedir, ayrıca eklenmez. */
+export interface BalanceDisplayRecordedInterest {
+  includedInCalculation: true;
+  amountByCurrency: Record<string, number>;
+  items: Array<{ claimItemId: string; itemType: string; amount: number; currency: string }>;
+}
+
 export interface BalanceDisplayDiagnostic {
   code: BalanceDisplayDiagnosticCode;
   severity: 'INFO' | 'WARNING' | 'BLOCKER';
@@ -286,6 +293,7 @@ export interface CaseBalanceDisplay {
   receiptsUnavailableReason?: string;
   /** K3-L KP-3 / TK-7: talep edilmiş işlemiş faiz kaydı (yalnız varsa yazılır; hesaba dahil DEĞİL). */
   claimedInterest?: BalanceDisplayClaimedInterest;
+  recordedInterest?: BalanceDisplayRecordedInterest;
   diagnostics: BalanceDisplayDiagnostic[];
   unsafeSources?: BalanceDisplayUnsafeSource[];
   provenance: BalanceDisplayProvenance;
@@ -442,20 +450,19 @@ export function claimRemainingOf(result: Pick<CalculationResult, 'finalDebtState
 
 /** K3-L KP-3 / TK-7: talep edilmiş işlemiş faiz bloğu (yalnız kayıt varsa). */
 function buildClaimedInterest(balance: CaseBalanceResult): BalanceDisplayClaimedInterest | undefined {
-  const items = balance.claimedInterestItems ?? [];
+  const block = interestItemsBlock(balance.claimedInterestItems);
+  return block && { includedInCalculation: false, reasonCode: 'CLAIMED_INTEREST_EXCLUDED_FROM_CANONICAL', ...block };
+}
+
+function interestItemsBlock(
+  items: ReadonlyArray<{ claimItemId: string; itemType: string; amount: number; currency: string }> = [],
+): Pick<BalanceDisplayRecordedInterest, 'amountByCurrency' | 'items'> | undefined {
   if (items.length === 0) return undefined;
   const amountByCurrency: Record<string, number> = {};
   for (const item of items) amountByCurrency[item.currency] = round2((amountByCurrency[item.currency] ?? 0) + item.amount);
   return {
-    includedInCalculation: false,
-    reasonCode: 'CLAIMED_INTEREST_EXCLUDED_FROM_CANONICAL',
     amountByCurrency,
-    items: items.map((item) => ({
-      claimItemId: item.claimItemId,
-      itemType: item.itemType,
-      amount: round2(item.amount),
-      currency: item.currency,
-    })),
+    items: items.map((item) => ({ claimItemId: item.claimItemId, itemType: item.itemType, amount: round2(item.amount), currency: item.currency })),
   };
 }
 
@@ -1101,6 +1108,7 @@ export function toCaseBalanceDisplay(input: ToCaseBalanceDisplayInput): CaseBala
   // K3-L KP-7: tahsilat bloğu — hesap tarihi kapsamlı; durum UNAVAILABLE iken de bilinen tutarlar görünür
   const { receipts, unavailableReason: receiptsUnavailableReason } = buildReceipts(balance, displayCurrency);
   const claimedInterest = buildClaimedInterest(balance);
+  const recordedInterest = interestItemsBlock(balance.recordedInterestItems);
   const diagnostics = buildDiagnostics(balance, displayCurrency, blockedOverpayment, noBucketCurrencies, {
     present: finalDebtStatesPresent,
     currencyMismatch: finalDebtStatesCurrencyMismatch,
@@ -1199,6 +1207,7 @@ export function toCaseBalanceDisplay(input: ToCaseBalanceDisplayInput): CaseBala
     receipts,
     ...(receiptsUnavailableReason ? { receiptsUnavailableReason } : {}),
     ...(claimedInterest ? { claimedInterest } : {}),
+    ...(recordedInterest ? { recordedInterest: { includedInCalculation: true as const, ...recordedInterest } } : {}),
     diagnostics,
     ...(unsafeSources ? { unsafeSources } : {}),
     provenance: {

@@ -29,6 +29,7 @@ const REASONS: Record<string, string> = {
   START_DATE_PROVENANCE_MISSING: 'faiz başlangıcının dayanağı seçilmemiş',
   START_DATE_MISSING: 'faiz başlangıç günü yazılmamış',
   ENFORCEMENT_DATE_MISSING: 'takip günü kayıtlı değil',
+  FINALITY_RECORD_MISSING: 'faiz kesinleşmeden başlatılmış ama başlangıç gününe kadar kesinleşmiş ilam kaydı yok',
   INTEREST_END_BEFORE_START: 'faiz bitiş günü başlangıçtan sonra değil',
   FIXED_RATE_REQUIRED: 'sözleşme oranı yazılmamış',
 };
@@ -38,7 +39,7 @@ const isInterestBearing = (item: ClaimItemInput): boolean => item.interestAccrua
 export function buildFeeBuckets(
   items: readonly ClaimItemProjectionSource[],
   inputById: ReadonlyMap<string, ClaimItemInput>,
-  ctx: { filingDay: string | null; asOfDate: string },
+  ctx: { filingDay: string | null; asOfDate: string; finalizationDays: readonly string[] },
 ): { buckets: ClaimBucket[]; warnings: ComponentWarning[] } {
   const buckets: ClaimBucket[] = [];
   const warnings: ComponentWarning[] = [];
@@ -71,7 +72,7 @@ export function buildFeeBuckets(
         interestStartDateProvenance: input.interestStartDateProvenance ?? null,
         interestPolicyHold: input.interestPolicyHold,
       },
-      { enforcementProceedingDate: ctx.filingDay, asOfDate: ctx.asOfDate },
+      { enforcementProceedingDate: ctx.filingDay, asOfDate: ctx.asOfDate, finalizationDays: ctx.finalizationDays },
     );
     if ('bucket' in resolved) {
       buckets.push({ ...resolved.bucket, ...base });
