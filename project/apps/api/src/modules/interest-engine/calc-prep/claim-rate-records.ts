@@ -16,11 +16,11 @@
  * - toClaimItemInput() → hesap motoru ve takip belgeleri
  * </remarks>
  */
+import { Prisma } from '@prisma/client';
 import { percentToRate } from '@shared/types';
 import type { ClaimBucket, Payment } from '../types/domain.types';
 import { isSupportedCurrency } from '../types/common.types';
 import { addDays } from '../segments/day-count-calculator';
-import { fromCents, toCents } from '../allocation/minor-unit';
 
 export const CLAIM_RATE_KINDS = ['AKDI', 'TEMERRUT', 'DOVIZ_BANKA'] as const;
 export type ClaimRateKind = (typeof CLAIM_RATE_KINDS)[number];
@@ -150,11 +150,13 @@ const trDate = (iso: string): string => iso.split('-').reverse().join('.');
  * Ödemeyi alacağın para birimine çevirir (kuruşa yarım yukarı yuvarlar). Kur günü ödeme gününden sonraysa null: ödeme
  * gününde bilinmeyen kur kullanılmaz.
  *
- * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance().</remarks>
+ * <remarks>Çağrıldığı yerler: applyPaymentConversions().</remarks>
  */
 export function convertPayment(payment: Payment, row: PaymentConversionRow, claimCurrency: string): { payment: Payment; note: string } | null {
   if (payment.currency !== row.paymentCurrency || row.rateDate > payment.date) return null;
-  const amount = fromCents(toCents(claimCurrency === 'TRY' ? payment.amount * row.rate : payment.amount / row.rate));
+  // Ondalık aritmetik: kayan noktalı çarpım yarım kuruşu aşağı kaydırabilir
+  const paid = new Prisma.Decimal(payment.amount);
+  const amount = (claimCurrency === 'TRY' ? paid.times(row.rate) : paid.dividedBy(row.rate)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
   if (!(amount > 0)) return null;
   const late = row.rateDate === payment.date ? '' : ` Kur ödeme gününün (${trDate(payment.date)}) değil; o gün kur yayımlanmadığını doğrulayın.`;
   return {

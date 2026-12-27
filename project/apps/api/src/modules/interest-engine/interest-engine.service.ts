@@ -27,7 +27,7 @@ import { ClaimBucket, Segment, AllocationStep, InterestTypeCode, AncillaryType }
 import { requiresFixedRate, percentToRate } from '@shared/types';
 import { CalculationMode, RoundingMode, RoundingScope } from './types/common.types';
 import { RateEntry, RateSourceType } from './rates/rate-entry.entity';
-import { buildCoverageMap } from './calc-prep/rate-coverage';
+import { buildCoverageMap, hasContractSchedule } from './calc-prep/rate-coverage';
 import { INTEREST_DAY_RULE } from './calc-prep/day-rule';
 import { generateRateTableVersion } from './rates/rate-version-hash';
 import { PolicyGateV2Service } from './policy-gate/policy-gate-v2.service';
@@ -311,7 +311,7 @@ export class InterestEngineService {
     // oran yoksa generic hataya DÜŞME; net E_FIXED_RATE_REQUIRED üret (silent default yok).
     // claim.fixedRate burada 0-1 (ClaimBucket kanoniktir; % dönüşümü intake sınırında yapılır).
     for (const claim of request.claimBuckets) {
-      if (claim.nonAccruing || (claim.rateSchedule ?? []).some((row) => row.kind !== 'DOVIZ_BANKA')) continue;
+      if (claim.nonAccruing || hasContractSchedule(claim.rateSchedule)) continue;
       if (requiresFixedRate(claim.interestType) && claim.fixedRate == null) {
         throw new InterestEngineError(
           InterestEngineErrorCode.E_FIXED_RATE_REQUIRED,

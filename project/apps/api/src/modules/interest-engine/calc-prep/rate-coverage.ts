@@ -3,10 +3,9 @@
  * oransız kaldığı. Oran araması, kapsama denetimi, segment üretimi ve ön izleme AYNI kuralı buradan okur.
  *
  * d günü için kural:
- * - Kapanışı yazılı satır yalnız [validFrom, validTo] günlerini kapsar (iki uç DAHİL; rate_schedule yazım kuralı).
- * - Açık uçlu satır, kendisinden sonra başlayan satırın bir gün öncesine kadar geçerlidir. Yeni satır bittiğinde alttaki
- *   eski açık uçlu satıra geri DÜŞÜLMEZ.
- * - Birden çok satır kapsıyorsa en geç başlayan geçerlidir. Kapsayan satır yoksa oran YOKTUR: komşu ya da gelecek oran,
+ * - Yalnız o güne kadar en geç başlayan satıra bakılır; kapanışı yazılıysa [validFrom, validTo] günlerini kapsar (iki uç
+ *   DAHİL; rate_schedule yazım kuralı). O satır bittiğinde alttaki eski satıra, açık uçlu da kapalı da olsa DÜŞÜLMEZ.
+ * - Kapsayan satır yoksa oran YOKTUR: komşu ya da gelecek oran,
  *   sıfır faiz ya da son satır varsayılmaz; hesap durur (kararı çağıran verir).
  *
  * Alacağa bağlı oran çizelgesi (`rateSchedule`) varsa:
@@ -68,26 +67,11 @@ interface DatedRow {
 
 type DayRate = Omit<RateLinePiece, 'from' | 'toExclusive'>;
 
-/** Geçerlilik satırları: [start, end) yarı açık; açık uçlu satır bir sonraki başlangıçta biter. */
-function intervalsOf<R extends DatedRow>(rows: ReadonlyArray<R>): Array<{ row: R; start: string; end: string | null }> {
-  const starts = [...new Set(rows.map((row) => row.validFrom))].sort();
-  return rows
-    .map((row) => ({
-      row,
-      start: row.validFrom,
-      end: row.validTo ? addDays(row.validTo, 1) : starts.find((start) => start > row.validFrom) ?? null,
-    }))
-    .filter((interval) => interval.end == null || interval.end > interval.start);
-}
-
 /** O gün geçerli satır; yoksa null. */
 export function rowOnDay<R extends DatedRow>(day: string, rows: ReadonlyArray<R>): R | null {
-  let found: { row: R; start: string } | null = null;
-  for (const interval of intervalsOf(rows)) {
-    if (interval.start > day || (interval.end != null && interval.end <= day)) continue;
-    if (!found || interval.start > found.start) found = interval;
-  }
-  return found?.row ?? null;
+  const started = rows.filter((row) => row.validFrom <= day);
+  const latest = started.reduce((max, row) => (row.validFrom > max ? row.validFrom : max), '');
+  return started.find((row) => row.validFrom === latest && (!row.validTo || row.validTo >= day)) ?? null;
 }
 
 const percentText = (rate: number): string => `%${Number(rateToPercent(rate).toFixed(4)).toString().replace('.', ',')}`;
@@ -141,6 +125,11 @@ function dayRateOf(bucket: ClaimBucket, ownTypeRates: ReadonlyArray<RateEntry>, 
         'yüksek ve sözleşmede ayrı temerrüt faizi yazılı değil; 3095 sayılı Kanun m.2/3 uyarınca akdi oran uygulandı.',
     ],
   };
+}
+
+/** Sözleşme oranı (akdi / temerrüt) çizelgede yazılı mı? Yazılıysa kalemin tek oran alanı aranmaz. */
+export function hasContractSchedule(schedule: ClaimBucket['rateSchedule']): boolean {
+  return (schedule ?? []).some((row) => row.kind !== 'DOVIZ_BANKA');
 }
 
 /** Döviz alacağında faiz yalnız alacağa bağlı, kaynağı yazılı çizelgeden hesaplanır (sözleşme ya da banka yazısı). */

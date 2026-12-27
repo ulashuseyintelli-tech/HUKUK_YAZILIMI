@@ -1,6 +1,8 @@
 import { requiresFixedRate, percentToRate } from '@shared/types';
+import { toTurkeyCalendarDay } from '../../../common/turkey-calendar';
 import { INTEREST_DAY_RULE } from '../calc-prep/day-rule';
 import { classifyCurrency } from '../calc-prep/currency-grouper';
+import { hasContractSchedule } from '../calc-prep/rate-coverage';
 import type { ClaimBucket, InterestTypeCode } from '../types/domain.types';
 
 /**
@@ -76,7 +78,8 @@ export function finalityRecorded(provenance: string | null | undefined, startDat
 
 /**
  * Kalemin kesinleşmesini gösteren günler: kalemin kendi ilam bilgisindeki kesinleşme günü yazılıysa yalnız o, yoksa dosyadaki
- * kesinleşmiş ilam kayıtları. Yalnız denetim içindir; faiz başlangıcı bu günden türetilmez.
+ * kesinleşmiş ilam kayıtları. Saatli değer Türkiye gününe çevrilir; geçersiz gün kesinleşme göstermez ve dosyadaki başka ilam
+ * onun yerine geçmez. Yalnız denetim içindir; faiz başlangıcı bu günden türetilmez.
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -86,7 +89,10 @@ export function finalityRecorded(provenance: string | null | undefined, startDat
  */
 export function finalizationDaysOf(metadata: Record<string, unknown> | null | undefined, caseDays: readonly string[]): readonly string[] {
   const own = (metadata?.ilam as { kesinlesmeTarihi?: unknown } | null | undefined)?.kesinlesmeTarihi;
-  return typeof own === 'string' && /^\d{4}-\d{2}-\d{2}/.test(own) ? [own.slice(0, 10)] : caseDays;
+  if (own == null || own === '') return caseDays;
+  // Günün kendisi de denetlenir: Date, 30 Şubat'ı sonraki aya taşır
+  const day = typeof own === 'string' && /^\d{4}-\d{2}-\d{2}/.test(own) && toTurkeyCalendarDay(own.slice(0, 10)) ? toTurkeyCalendarDay(own) : null;
+  return day ? [day] : [];
 }
 
 const notComputed = (
@@ -162,7 +168,7 @@ export function resolvePrincipalFreeInterestBucket(
   if (requiresFixedRate(code)) {
     if (typeof item.interestRate === 'number' && Number.isFinite(item.interestRate) && item.interestRate > 0) {
       bucket.fixedRate = percentToRate(item.interestRate);
-    } else {
+    } else if (!hasContractSchedule(item.rateSchedule)) {
       return { result: notComputed('FIXED_RATE_REQUIRED', item, startDate) };
     }
   }

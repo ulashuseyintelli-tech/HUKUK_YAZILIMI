@@ -32,7 +32,7 @@ import {
 import { classifyClaimItemType } from '../classification/claim-item-classifier';
 import { requiresFixedRate, percentToRate } from '@shared/types';
 import type { PaymentConversionRow } from '../calc-prep/claim-rate-records';
-import { buildRateLine } from '../calc-prep/rate-coverage';
+import { buildRateLine, hasContractSchedule } from '../calc-prep/rate-coverage';
 import { addDays } from '../segments/day-count-calculator';
 import { INTEREST_DAY_RULE } from '../calc-prep/day-rule';
 
@@ -166,6 +166,10 @@ export type PrincipalStopCode =
   | 'RECORDED_INTEREST_PERIOD_AFTER_FILING'
   | 'RECORDED_INTEREST_PERIODS_OVERLAP'
   | 'PAYMENT_BEFORE_FILING_WITH_RECORDED_INTEREST'
+  /** Hesap günü takipten önce ve kayıtlı takip öncesi faiz o güne kadar bitmiyor. */
+  | 'RECORDED_INTEREST_AFTER_AS_OF'
+  /** Masraf / fer'inin günü yazılmamış ve kalem sisteme girilmeden önce ödeme var. */
+  | 'FEE_DAY_MISSING'
   /** Faiz kesinleşmeden başlatılmış ama başlangıçtan önce ya da o gün kesinleşmiş ilam kaydı yok. */
   | 'FINALITY_RECORD_MISSING'
   /** Alacaktan farklı para biriminde ödeme var; ödeme günü kuru ve kaynağı kayıtlı değil. */
@@ -642,8 +646,8 @@ function buildPrincipalBucket(
     const fixedRate = fixedRateOf(resolved);
     if (fixedRate != null) {
       bucket.fixedRate = fixedRate;
-    } else {
-      // Eksik, sıfır, negatif veya sonlu olmayan persisted yüzde fail-closed olur.
+    } else if (!hasContractSchedule(item.rateSchedule)) {
+      // Çizelge yoksa eksik, sıfır, negatif veya sonlu olmayan persisted yüzde fail-closed olur.
       diagnostics.push({ code: 'FIXED_RATE_REQUIRED', claimItemId: item.id, detail: code });
       return null;
     }

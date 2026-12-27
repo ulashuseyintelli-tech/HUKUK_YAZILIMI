@@ -34,6 +34,13 @@ describe('K-33 tek kapsama kuralı', () => {
     expect(findRateForDate('2025-02-05', rates)).toBeNull();
   });
 
+  it('daha geç başlayan satır bitince kapalı eski satıra da dönülmez', () => {
+    const rates = [row('a', '2024-01-01', '2025-12-31', 36.5), row('b', '2025-01-06', '2025-01-10', 73)];
+    expect(findRateCoverageGaps(L, '2025-01-01', '2025-01-21', rates)).toEqual([{ from: '2025-01-11', to: '2025-01-20' }]);
+    expect(findRateForDate('2025-01-10', rates)?.id).toBe('b');
+    expect(findRateForDate('2025-01-05', rates)?.id).toBe('a');
+  });
+
   it('ardışık kapalı satırlar arasında sahte boşluk ya da çakışma uyarısı yok', () => {
     const map = buildCoverageMap([bucket()], [row('a', '2025-01-01', '2025-01-31', 9), row('b', '2025-02-01', '2025-12-31', 24)], '2025-03-01');
     expect(map).toMatchObject({ gaps: [], overlaps: [], totalDays: 59, coveredDays: 59, coveragePercent: 100 });
