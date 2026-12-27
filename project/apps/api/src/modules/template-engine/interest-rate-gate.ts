@@ -46,6 +46,14 @@ export function isInterestDemanded(items: readonly InterestDemandItem[]): boolea
   return items.some(itemDemandsInterest);
 }
 
+/**
+ * Faiz istenen kalem ile "faiz işlemez" kayıtlı kalem birlikte mi? Kambiyo metni oran basmaz ama toplam tutar için faiz ister;
+ * karma dosyada bu cümle yanlıştır ve belge üretilmez.
+ */
+export function hasMixedInterestDemand(items: readonly InterestDemandItem[]): boolean {
+  return isInterestDemanded(items) && items.some((item) => item.interestAccrualStatus === 'NO_INTEREST');
+}
+
 /** Belge faiz isteği (cümle ya da faiz bölümü) taşır mı? Ödeme / icra emrinin metin biçimleri taşımaz. */
 export function printsInterestDemand(documentType: CaseDocumentType, format: DocumentFormat): boolean {
   return documentType === 'takip-talebi' || format === 'XML' || format === 'UDF';

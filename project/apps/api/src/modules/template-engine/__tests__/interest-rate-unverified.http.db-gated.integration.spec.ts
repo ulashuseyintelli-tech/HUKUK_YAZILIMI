@@ -235,6 +235,15 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       for (const path of [ratePaths(caseId)[0], ratePaths(caseId)[5]]) expect(await contentOf(path)).not.toMatch(/YILLIK|%\s?24|24,00/);
     });
 
+    it.each<[string, Array<Record<string, unknown>>]>([
+      ['iki asıl alacak', [FAIZSIZ, FAIZLI]],
+      ['belirlenmemiş asıl alacak ve faizsiz çek tazminatı', [BELIRSIZ, { itemType: 'CHECK_PENALTY', ...FAIZSIZ }]],
+    ])('karma kambiyo (%s): metin ve eski PDF dahil bütün yollar durur, ödeme emri çıkar', async (_ad, items) => {
+      const caseId = await seedCase({ type: 'BOND', proceedingType: 'CAMBIO' }, items, { instrument: 'SENET' });
+      expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), KOD));
+      expect(await outcomes(orderPaths(caseId))).toEqual(all(orderPaths(caseId), 'ÜRETİLDİ'));
+    });
+
     it('zorunlu bilgi eksikse önce o söylenir (tek kapı, sıra korunur)', async () => {
       const caseId = await seedCase({ proceedingType: 'JUDGMENT_ENFORCEMENT' }, [FAIZLI]);
       expect(json(await call(ratePaths(caseId)[0])).code).toBe('ILAM_BILGISI_EKSIK');

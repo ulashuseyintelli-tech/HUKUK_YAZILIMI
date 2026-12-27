@@ -35,6 +35,7 @@ import {
 import { hasPendingInterestDeclaration } from './case-output-boundary';
 import {
   interestRateUnverifiedError,
+  hasMixedInterestDemand,
   interestDeclarationPendingError,
   isInterestDemanded,
   printsInterestDemand,
@@ -669,7 +670,11 @@ export class TemplateEngineService {
       interestDemanded = !document; // UYAP karşılaştırması da beyan sonuçlanana kadar faizsiz sayılmaz
     }
     const interestInfo = interestDemanded ? await this.determineInterestInfo(caseRecord) : NO_INTEREST_DEMAND;
-    if (document && interestDemanded && interestInfo.rate === undefined && printsInterestRate(selection.kind, document.type, document.format)) {
+    // Karma kambiyo: oran basmayan metin (ve ondan kurulan eski PDF) bütün tutara faiz isterdi; öteki biçimlerle birlikte durur
+    if (
+      document && interestDemanded && interestInfo.rate === undefined && printsInterestDemand(document.type, document.format) &&
+      (printsInterestRate(selection.kind, document.type, document.format) || hasMixedInterestDemand(demandItems))
+    ) {
       throw interestRateUnverifiedError();
     }
     
