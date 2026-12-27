@@ -111,6 +111,25 @@ dbDescribe('Soru 17 — müvekkil mali kaydının varlığını açan izler (ger
     });
   });
 
+  it('yenilenecek ekstreler: "liste eksik" izinden gelir, gizli ekstrenin varlığından değil', async () => {
+    const affected = async () => (await w.get(w.admin, '/client-statements/review/affected')).body as { items: Array<{ clientId: string }>; incomplete: boolean };
+    await w.allow(w.admin, w.a);
+    const before = await affected();
+    expect(before.items.every((item) => item.clientId === w.a)).toBe(true);
+    // Kişinin açamadığı ekstreler: B'ninkiler ve ortak dosyadakiler.
+    const hidden = { tenantId: w.tenantId, OR: [{ clientId: w.b }, { caseId: w.kab }] };
+    await db.clientStatement.updateMany({ where: hidden, data: { status: 'VOID' } });
+    try {
+      expect(await affected()).toEqual(before);
+      expect(before.incomplete).toBe(true);
+    } finally {
+      await db.clientStatement.updateMany({ where: hidden, data: { status: 'ACTIVE' } });
+    }
+    await w.allow(w.admin, w.b);
+    const full = await affected();
+    expect([full.incomplete, full.items.some((item) => item.clientId === w.b)]).toEqual([false, true]);
+  });
+
   it('Y4 — kayıttan çözülen uçlar: B kaydı ile olmayan kayıt aynı yanıtı alır; bütün müvekkillere izinli kişiye 404', async () => {
     const [setA, setB] = [await nativeSet(w.a), await nativeSet(w.b)];
     const period = { periodStart: '2026-11-01', periodEnd: '2026-11-30' };

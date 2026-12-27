@@ -56,7 +56,7 @@ export function AffectedStatements() {
       {message && <p role={message.failed ? 'alert' : 'status'} className={`text-sm ${message.failed ? 'text-red-600' : 'text-emerald-700'}`}>{message.text}</p>}
       {query.isLoading && <Spinner className="w-5 h-5" />}
       {query.isError && <p role="alert" className="text-sm text-red-600">{readRefusalText(query.error, 'Liste yüklenemedi. Bu liste yönetici avukat yetkisi ister.')}</p>}
-      {query.data?.incomplete && <p role="note" className="text-sm text-amber-800">Görme yetkiniz olmayan dosyalardaki ekstreler listede yok; liste eksik.</p>}
+      {query.data?.incomplete && <p role="note" className="text-sm text-amber-800">Görme yetkiniz olmayan müvekkil ve dosyaların ekstreleri listede gösterilmez; liste eksik olabilir.</p>}
       {query.data && (query.data.items.length === 0
         ? <p className="text-sm text-gray-600">{query.data.incomplete ? 'Görebildiğiniz ekstreler arasında yenilenmesi gereken yok.' : 'Yenilenmesi gereken ekstre bulunmadı.'}</p>
         : (

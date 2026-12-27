@@ -21,7 +21,7 @@ import { assertStatementExpensesVisible } from '../client-settlement/expense-vis
 import { isExpenseReadScoped } from '../expense-request/expense-view-scope';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
-import { assertClientFinanceVisible, financeClientIds } from '../work-scope-permission/client-finance-scope';
+import { assertClientFinanceVisible, financeClientIds, isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
 
 interface AuthRequest extends Request {
   user: { id: string; tenantId: string; role: string };
@@ -236,7 +236,10 @@ export class ClientStatementController {
         if (!(error instanceof ForbiddenException) && !(error instanceof NotFoundException)) throw error;
       }
     }
-    return { items, incomplete: items.length !== found.length };
+    // Soru 17 (B): eksiklik mali izinden sorulur, gizli ekstrenin bulunup bulunmadığından değil; süzme onun varlığını açmaz.
+    const financeHidden = await isClientFinanceHidden(this.prisma, req.user.tenantId, req.user.id,
+      clientId ? { cases: { OR: [{ clientId }, { caseClients: { some: { clientId } } }] } } : { office: true });
+    return { items, incomplete: financeHidden || items.length !== found.length };
   }
 
   /** K3-A — bu kullanıcı etkilenen ekstre listesini görebilir mi (yalnız görünürlük; yetkiyi liste ucu uygular) — GET /client-statements/review/access */
