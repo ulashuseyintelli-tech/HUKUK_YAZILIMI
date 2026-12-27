@@ -26,6 +26,7 @@ import { ExpenseViewService } from '../expense-view.service';
 import {
   cleanupRemainingWorld, createRemainingWorld, D, offsetDto, remainingFootprint, RemainingWorld, seedApprovedReimbursement, seedPostedReimbursement,
 } from './expense-remaining-world.fixture';
+import { correctExpensePayment } from './expense-correction.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('FINAL R03 K-EK-05 settlement order requires disposable TEST_DATABASE_URL');
@@ -58,6 +59,7 @@ dbDescribe('FINAL R03 K-EK-05 — ödeme, mahsup ve iadenin her sırası aynı b
   let offsets: ClientOffsetService;
   let posting: DispositionPostingService;
   let w: RemainingWorld;
+  let requests: ExpenseRequestService;
 
   type Step = 'ödeme' | 'mahsup' | 'iade';
   /** Toplam 1.000: ödeme 500 + mahsup 300 + iade 200 → her sırada kalan 0, doğrudan ödenen 500. */
@@ -78,7 +80,7 @@ dbDescribe('FINAL R03 K-EK-05 — ödeme, mahsup ve iadenin her sırası aynı b
   });
   const reversePayment = async () => {
     const payment = await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: w.expenseRequestId }, orderBy: { createdAt: 'desc' } });
-    return call('post', `/${w.expenseRequestId}/payments/${payment.id}/reverse`, { reason: 'Sentetik düzeltme gerekçesi' });
+    return correctExpensePayment(db, requests, { tenantId: w.tenantId, requestId: w.expenseRequestId, paymentId: payment.id, actorId: w.adminId });
   };
   const applyOffset = async (amount: number) =>
     (await offsets.createOffset(w.tenantId, w.adminId, offsetDto(w, amount, `order-${++keySeq}`) as never) as { offsetId: string }).offsetId;
@@ -155,7 +157,7 @@ dbDescribe('FINAL R03 K-EK-05 — ödeme, mahsup ve iadenin her sırası aynı b
     const writer = new AccountingJournalWriterService(db);
     const audit = new AuditService(db);
     const settlementRead = new ClientSettlementReadService(db);
-    const requests = new ExpenseRequestService(db, new CaseBalanceService(db, writer), {} as never,
+    requests = new ExpenseRequestService(db, new CaseBalanceService(db, writer), {} as never,
       { sendExpenseRequest: jest.fn() } as never, { dispatch } as never,
       { getOfficeIdentity: jest.fn().mockResolvedValue({ name: 'Synthetic Office' }) } as never, writer,
       undefined, new WorkScopePermissionService(db, audit));
@@ -300,7 +302,7 @@ dbDescribe('FINAL R03 K-EK-05 — ödeme, mahsup ve iadenin her sırası aynı b
       await run('iade');
       await run('ödeme');
       expect(await states(ids)).toEqual([CLOSED, CLOSED, CLOSED]);
-      expect((await reversePayment()).status).toBe(201);
+      expect((await reversePayment()).status).toBe('COMPLETED');
       expect(await states(ids)).toEqual([OPEN, OPEN, OPEN]);
       for (const id of ids) {
         expect(await events(id)).toEqual(REOPENED_EVENTS('EXPENSE_PAYMENT', 'EXPENSE_PAYMENT_REVERSAL'));
@@ -315,7 +317,7 @@ dbDescribe('FINAL R03 K-EK-05 — ödeme, mahsup ve iadenin her sırası aynı b
       const ids = await seedBoundTasks();
       expect((await pay(1000)).status).toBe(201);
       expect(await states(ids)).toEqual([CLOSED, CLOSED, CLOSED]);
-      expect((await reversePayment()).status).toBe(201);
+      expect((await reversePayment()).status).toBe('COMPLETED');
       expect(await states(ids)).toEqual([OPEN, OPEN, OPEN]);
       expect((await pay(1000)).status).toBe(201);
       expect(await states(ids)).toEqual([CLOSED, CLOSED, CLOSED]);
@@ -329,7 +331,7 @@ dbDescribe('FINAL R03 K-EK-05 — ödeme, mahsup ve iadenin her sırası aynı b
       await seedPostedReimbursement(db, w, 500);
       await db.task.updateMany({ where: { id: { in: ids } }, data: { status: 'COMPLETED', resolutionType: 'AUTO_SYSTEM', completedAt: FIXED } });
       const before = await snapshot(ids);
-      expect((await reversePayment()).status).toBe(201);
+      expect((await reversePayment()).status).toBe('COMPLETED');
       expect((await view()).finance).toMatchObject({ remaining: '0.00', remainingNeedsReview: false });
       expect(await snapshot(ids)).toEqual(before);
     });
@@ -339,7 +341,7 @@ dbDescribe('FINAL R03 K-EK-05 — ödeme, mahsup ve iadenin her sırası aynı b
       const [followup] = await seedBoundTasks({ assigneeId: w.adminId, dueDate, priority: 'HIGH' });
       expect((await pay(1000)).status).toBe(201);
       expect((await db.task.findUniqueOrThrow({ where: { id: followup } })).assigneeId).toBe(w.adminId);
-      expect((await reversePayment()).status).toBe(201);
+      expect((await reversePayment()).status).toBe('COMPLETED');
       const task = await db.task.findUniqueOrThrow({ where: { id: followup } });
       expect([task.status, task.assigneeId, task.dueDate, task.priority]).toEqual(['PENDING', null, dueDate, 'HIGH']);
       const rows = await db.taskHistoryEvent.findMany({ where: { tenantId: w.tenantId, taskId: followup }, orderBy: { createdAt: 'asc' } });
@@ -361,7 +363,7 @@ dbDescribe('FINAL R03 K-EK-05 — ödeme, mahsup ve iadenin her sırası aynı b
       const ids = await seedBoundTasks(state());
       expect((await pay(1000)).status).toBe(201);
       const before = await snapshot(ids);
-      expect((await reversePayment()).status).toBe(201);
+      expect((await reversePayment()).status).toBe('COMPLETED');
       expect(await snapshot(ids)).toEqual(before);
     });
 
@@ -369,7 +371,7 @@ dbDescribe('FINAL R03 K-EK-05 — ödeme, mahsup ve iadenin her sırası aynı b
       const old = await seedTask({ dedupeKey: `EXPENSE_OVERDUE:${w.expenseRequestId}:1`, status: 'COMPLETED', completedAt: FIXED, resolutionType: 'AUTO_SYSTEM' });
       const recent = await seedTask({ dedupeKey: `EXPENSE_OVERDUE:${w.expenseRequestId}:2` });
       expect((await pay(1000)).status).toBe(201);
-      expect((await reversePayment()).status).toBe(201);
+      expect((await reversePayment()).status).toBe('COMPLETED');
       expect(await states([old, recent])).toEqual([CLOSED, OPEN]);
     });
 
@@ -378,7 +380,7 @@ dbDescribe('FINAL R03 K-EK-05 — ödeme, mahsup ve iadenin her sırası aynı b
       const first = await seedTask({ dedupeKey: `EXPENSE_OVERDUE:${w.expenseRequestId}:1` });
       expect((await pay(1000)).status).toBe(201);
       const second = await seedTask({ dedupeKey: `EXPENSE_OVERDUE:${w.expenseRequestId}:2`, assigneeId: w.adminId });
-      expect((await reversePayment()).status).toBe(201);
+      expect((await reversePayment()).status).toBe('COMPLETED');
       expect(await states([followup, first, second])).toEqual([OPEN, CLOSED, ['PENDING', null, null, w.adminId]]);
     });
 
@@ -397,7 +399,7 @@ dbDescribe('FINAL R03 K-EK-05 — ödeme, mahsup ve iadenin her sırası aynı b
       const [bound] = await seedBoundTasks();
       const before = await snapshot(untouched);
       expect((await pay(1000)).status).toBe(201);
-      expect((await reversePayment()).status).toBe(201);
+      expect((await reversePayment()).status).toBe('COMPLETED');
       expect(await snapshot(untouched)).toEqual(before);
       expect(await states([bound])).toEqual([OPEN]);
     });

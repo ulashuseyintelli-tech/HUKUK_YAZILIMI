@@ -49,6 +49,11 @@ describe('F07 R03 PR-1 — ödeme, iptal ve ödeme ters kaydı ortak kalan kilid
     status: 'CANCELLED', totalAmount: 100, paidTotal: 0, ...overrides,
   });
   const payment = { idempotencyKey: 'synthetic-key', amount: 10, method: 'CASH', paymentDate: new Date('2026-01-05T10:00:00Z') };
+  /** Ters kaydı yazan tek gövde; onay bilgisi olmadan çalışmaz (owner kararı 27.12.2026, soru 80). */
+  const approvedReversal = ({ service, tx }: ReturnType<typeof build>) => (service as any).reversePaymentInTransaction(tx, TENANT, 'payment-synthetic', {
+    reason: 'Sentetik düzeltme gerekçesi',
+    correction: { officeApprovalRequestId: 'onay-synthetic', approvedById: 'ikinci-synthetic', documentId: 'belge-synthetic' },
+  }, 'actor-synthetic');
   const sharedKey = clientOffsetLockKey(TENANT, 'client-synthetic', 'TRY');
 
   it('ortak anahtar mahsup ve iadenin kullandığı metindir (büro, müvekkil, para birimi)', () => {
@@ -74,16 +79,16 @@ describe('F07 R03 PR-1 — ödeme, iptal ve ödeme ters kaydı ortak kalan kilid
     expect(calls[1]).toMatchObject({ sql: SHARED_LOCK_SQL, values: [sharedKey] });
   });
 
-  it('ödeme ters kaydı (iki giriş): ortak kilit (hashtext + clientOffsetLockKey) → talep satırı kilidi → kilit altında okuma (K-EK-05)', async () => {
+  it('ödeme ters kaydı (talep ve onaylanan yazım): ortak kilit (hashtext + clientOffsetLockKey) → talep satırı kilidi → kilit altında okuma (K-EK-05)', async () => {
     // HTTP girişi: aktör bulunamaz, komut kilitlerden hemen sonra mevcut 403 ile durur (yalnız sıra ölçülür).
     const http = build({ probe: row({ status: 'PARTIAL' }), locked: row({ status: 'PARTIAL' }) });
     await expect(http.service.reversePaymentForActor(TENANT, REQUEST, 'payment-synthetic', 'Sentetik düzeltme gerekçesi', 'actor-synthetic'))
       .rejects.toMatchObject({ status: 403 });
     expect(http.calls.map((c) => c.kind)).toEqual(['probe-read', 'advisory', 'row-lock']);
     expect(http.calls[1]).toMatchObject({ sql: SHARED_LOCK_SQL, values: [sharedKey] });
-    // İç giriş: kilitli satır CANCELLED, komut kilitlerden hemen sonra mevcut 409 ile durur.
+    // Onaylanan yazım: kilitli satır CANCELLED, komut kilitlerden hemen sonra mevcut 409 ile durur.
     const inner = build({ probe: row({ status: 'PARTIAL' }), locked: row() });
-    await expect(inner.service.reversePayment(TENANT, 'payment-synthetic', { reason: 'Sentetik düzeltme gerekçesi' }, 'actor-synthetic'))
+    await expect(approvedReversal(inner))
       .rejects.toMatchObject({ response: { code: 'EXPENSE_PAYMENT_PARENT_CANCELLED_BLOCKED' } });
     expect(inner.calls.map((c) => c.kind)).toEqual(['probe-read', 'advisory', 'row-lock', 'locked-read']);
     expect(inner.calls[1]).toMatchObject({ sql: SHARED_LOCK_SQL, values: [sharedKey] });
@@ -108,8 +113,7 @@ describe('F07 R03 PR-1 — ödeme, iptal ve ödeme ters kaydı ortak kalan kilid
     ['müvekkil', { clientId: 'client-other' }],
     ['para birimi', { currency: 'USD' }],
   ])('kilit öncesi okunan %s kilitli satırla uyuşmuyorsa ödeme ters kaydı da 409 ile durur (K-EK-05)', async (_label, change) => {
-    const { service } = build({ probe: row({ status: 'PARTIAL' }), locked: row({ status: 'PARTIAL', ...change }) });
-    await expect(service.reversePayment(TENANT, 'payment-synthetic', { reason: 'Sentetik düzeltme gerekçesi' }, 'actor-synthetic'))
+    await expect(approvedReversal(build({ probe: row({ status: 'PARTIAL' }), locked: row({ status: 'PARTIAL', ...change }) })))
       .rejects.toMatchObject({ status: 409, response: { code: 'EXPENSE_REMAINING_LOCK_TARGET_CHANGED' } });
   });
 

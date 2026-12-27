@@ -19,6 +19,7 @@ import { ExpenseRequestController } from '../expense-request.controller';
 import { ExpenseRequestService } from '../expense-request.service';
 import { ExpenseViewService } from '../expense-view.service';
 import { cleanupRemainingWorld, createRemainingWorld, RemainingWorld } from './expense-remaining-world.fixture';
+import { correctExpensePayment } from './expense-correction.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('F07 R03 PR-3 reversal past-due requires disposable TEST_DATABASE_URL');
@@ -47,6 +48,7 @@ dbDescribe('F07 R03 PR-3 — ters kayıt sonrası vade göstergesi, yeniden aç�
   let db: PrismaService;
   let app: INestApplication;
   let w: RemainingWorld;
+  let requests: ExpenseRequestService;
   const call = (method: 'post' | 'get', path: string, body?: object) => {
     const req = http(app.getHttpServer())[method](`/expense-requests/${w.expenseRequestId}${path}`).set('x-test-user-id', w.adminId);
     return method === 'post' ? req.send(body ?? {}) : req;
@@ -55,7 +57,7 @@ dbDescribe('F07 R03 PR-3 — ters kayıt sonrası vade göstergesi, yeniden aç�
   const pay = (amount: number, key: string) => call('post', '/payment', {
     idempotencyKey: `synthetic-${key}-${w.suffix}`, amount, paymentDate: '2026-01-05T10:00:00.000Z', method: 'BANK_TRANSFER', reference: 'SYNTHETIC-REF',
   });
-  const reverse = (paymentId: string) => call('post', `/payments/${paymentId}/reverse`, { reason: 'Sentetik düzeltme gerekçesi' });
+  const reverse = (paymentId: string) => correctExpensePayment(db, requests, { tenantId: w.tenantId, requestId: w.expenseRequestId, paymentId, actorId: w.adminId });
   const request = () => db.expenseRequest.findUniqueOrThrow({ where: { id: w.expenseRequestId } });
   const overdueTasks = async () => (await db.task.findMany({
     where: { tenantId: w.tenantId, dedupeKey: { startsWith: `EXPENSE_OVERDUE:${w.expenseRequestId}:` } }, orderBy: { createdAt: 'asc' },
@@ -73,7 +75,7 @@ dbDescribe('F07 R03 PR-3 — ters kayıt sonrası vade göstergesi, yeniden aç�
       }
     }
     const writer = new AccountingJournalWriterService(db);
-    const requests = new ExpenseRequestService(db, new CaseBalanceService(db, writer), {} as never,
+    requests = new ExpenseRequestService(db, new CaseBalanceService(db, writer), {} as never,
       { sendExpenseRequest: jest.fn() } as never, { dispatch: jest.fn().mockResolvedValue({ status: 'sent' }) } as never,
       { getOfficeIdentity: jest.fn().mockResolvedValue({ name: 'Synthetic Office' }) } as never, writer,
       undefined, new WorkScopePermissionService(db, new AuditService(db)));
@@ -126,7 +128,7 @@ dbDescribe('F07 R03 PR-3 — ters kayıt sonrası vade göstergesi, yeniden aç�
     expect((await mark()).status).toBeGreaterThanOrEqual(400);
 
     const payment = await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: w.expenseRequestId } });
-    expect((await reverse(payment.id)).status).toBe(201);
+    expect((await reverse(payment.id)).status).toBe('COMPLETED');
 
     // Ters kayıt durumu ödeme öncesine göre hesaplar; OVERDUE geri yazılmaz. Gösterge okuma anında hesaplanır.
     const after = await request();
@@ -154,7 +156,7 @@ dbDescribe('F07 R03 PR-3 — ters kayıt sonrası vade göstergesi, yeniden aç�
     expect((await pay(400, 'partial')).status).toBe(201);
     expect((await request()).status).toBe('PARTIAL');
     const payment = await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: w.expenseRequestId } });
-    expect((await reverse(payment.id)).status).toBe(201);
+    expect((await reverse(payment.id)).status).toBe('COMPLETED');
 
     const after = await request();
     expect([after.status, after.paidTotal.toFixed(2)]).toEqual(['SENT', '0.00']);

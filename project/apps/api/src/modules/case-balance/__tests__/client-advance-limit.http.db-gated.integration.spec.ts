@@ -228,7 +228,7 @@ describeAdvanceDb('Karar 20 — ortak dosyada gider yalnız müvekkilin kendi av
     await t.db.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`advance-currency|${t.w.tenantId}|${t.w.caseId}`}, 0))`;
       pending = (async () => {
-        const res = kind === 'ödeme geri alma' ? await t.reversePayment(paymentId) : await t.assign(ledgerId, t.b);
+        const res = kind === 'ödeme geri alma' ? await t.correctPayment(paymentId) : await t.assign(ledgerId, t.b);
         done = true;
         return res;
       })();

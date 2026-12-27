@@ -14,6 +14,7 @@ import { ExpenseViewService } from '../expense-view.service';
 import { ExpenseGateService } from '../expense-gate.service';
 import { ExpenseNotificationService } from '../expense-notification.service';
 import { ExpenseCalculatorService } from '../expense-calculator.service';
+import { correctExpensePayment } from './expense-correction.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('3c unpaid cancellation requires disposable TEST_DATABASE_URL');
@@ -177,7 +178,9 @@ dbDescribe('3c unpaid cancellation and payment-history preservation (HTTP + disp
   // Karar 19 (07.11.2026 kararı): ödeme geçmişi olan talep, ödemenin tamamı geri alınmış olsa da iptal edilemez.
   it('a fully reversed historical payment remains protected even after paidTotal becomes zero', async () => {
     await pay(); const payment = await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: id } });
-    await active.reversePayment(tenantId, payment.id, { reason: 'Synthetic historical payment correction' }, actorId);
+    const lawyer = await db.lawyer.findFirstOrThrow({ where: { tenantId, userId: actorId } });
+    await db.caseLawyer.create({ data: { caseId, lawyerId: lawyer.id } }); // düzeltme dosyaya bağlı avukat ister
+    await correctExpensePayment(db, active, { tenantId, requestId: id, paymentId: payment.id, actorId });
     const before = await snapshot(); expect(before.requests[0].paidTotal.toString()).toBe('0'); expect(before.reversals).toHaveLength(1);
     expect((await post()).status).toBe(400); expect((await remove()).status).toBe(404); expect(await snapshot()).toEqual(before);
   });

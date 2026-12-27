@@ -13,6 +13,8 @@ import { buildScopeApp, scopeFlag } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { ExpenseRequestModule } from "../expense-request.module";
 import { cleanupOffices, createActor, createCase, createClient, createOffice, officeFootprint } from "./expense-office-world.fixture";
+import { correctExpensePayment } from "./expense-correction.fixture";
+import { ExpenseRequestService } from "../expense-request.service";
 
 /**
  * FINAL R03 — K-EK-02 (= F07 K9): avans hesabı olmayan dosyada İLK masraf ödemesi hesabı AYNI işlemde açar.
@@ -137,8 +139,8 @@ describeDb("FINAL R03 K-EK-02 — ilk ödemede avans hesabı aynı işlemde aç�
       const caseId = await newCase();
       const requestId = await newRequest(caseId);
       const paid = await pay(requestId, 600);
-      const reversal = await post(`/expense-requests/${requestId}/payments/${paid.body.payments[0].id}/reverse`, { reason: "Sentetik düzeltme gerekçesi" });
-      expect([reversal.status, reversal.body.status]).toEqual([201, "CREATED"]);
+      const reversal = await correctExpensePayment(db, app.get(ExpenseRequestService), { tenantId, requestId, paymentId: paid.body.payments[0].id, actorId });
+      expect(reversal.status).toBe("COMPLETED");
       expect((await accounts(caseId)).map((row) => row.balance.toFixed(2))).toEqual(["0.00"]);
       expect((await pay(requestId, 1000)).body.status).toBe("PAID");
       expect((await accounts(caseId)).map((row) => row.balance.toFixed(2))).toEqual(["1000.00"]);

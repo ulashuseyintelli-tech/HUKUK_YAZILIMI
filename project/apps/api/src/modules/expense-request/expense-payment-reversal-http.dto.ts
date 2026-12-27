@@ -2,11 +2,11 @@ import { BadRequestException } from '@nestjs/common';
 
 export interface ExpensePaymentReversalInput {
   readonly reason: string;
-  /** Yalnız avansı yetmeyen düzeltmede: dosyanın kayıtlı evrakı. */
+  /** Dosyanın kayıtlı evrakı. Verilmezse istek etkisiyle birlikte reddedilir; onay talebi açılmaz (owner kararı 27.12.2026, soru 80). */
   readonly documentId?: string;
 }
 
-/** Client input is the correction reason and, for an uncovered correction, the evidence id; all financial coordinates are server-derived. */
+/** Client input is the correction reason and the evidence id; all financial coordinates are server-derived. */
 export function expensePaymentReversalInput(body: unknown): ExpensePaymentReversalInput {
   if (!body || typeof body !== 'object' || Array.isArray(body)
     || Object.keys(body).some(key => key !== 'reason' && key !== 'documentId')) {

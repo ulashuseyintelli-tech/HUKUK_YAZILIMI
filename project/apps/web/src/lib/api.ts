@@ -228,7 +228,7 @@ export interface ExpensePaymentReversalOption {
   completedAt: string | null;
   eligible: boolean;
   blockedReason: string | null;
-  /** Yalnız avansı yetmeyen ödemede: düzeltmenin etkisi. Belge ve ikinci kişi onayı gerekir. */
+  /** Düzeltilebilir ödemede: düzeltmenin etkisi. Avans yetse de belge ve ikinci kişi onayı gerekir. */
   correction?: { note: string };
 }
 /** Avans düzeltmesinin dayanağı olarak seçilebilen dosya evrakı. */
@@ -243,7 +243,7 @@ export interface ExpensePaymentReversalOptions {
   expenseRequestId: string;
   caseId: string;
   payments: ExpensePaymentReversalOption[];
-  /** Yalnız düzeltme onayı gereken ödeme varken gelir. */
+  /** Yalnız düzeltilebilir ödeme varken gelir. */
   documents?: AdvanceEvidence[];
 }
 export interface ExpensePaymentCorrectionRequest {
@@ -2758,14 +2758,7 @@ class ApiClient {
     return value;
   }
 
-  async reverseExpensePayment(id: string, paymentId: string, reason: string): Promise<ExpensePaymentReversalResult> {
-    const value = await this.request<ExpensePaymentReversalResult>(`/expense-requests/${encodeURIComponent(id)}/payments/${encodeURIComponent(paymentId)}/reverse`, {
-      method: 'POST', body: JSON.stringify({ reason }),
-    });
-    return this.verifiedReversal(id, paymentId, value);
-  }
-
-  /** Avansı yetmeyen düzeltme: ikinci kişinin onayına gider. Avans bu arada yeterli olduysa sunucu ters kaydı hemen yazar. */
+  /** Ödeme düzeltmesi: belgeyle ikinci kişinin onayına gider. Ödeme daha önce düzeltilmişse sunucu o kaydı döner. */
   async requestExpensePaymentCorrection(id: string, paymentId: string, reason: string, documentId: string): Promise<ExpensePaymentReversalResult | ExpensePaymentCorrectionRequest> {
     const value = await this.request<ExpensePaymentReversalResult | ExpensePaymentCorrectionRequest>(`/expense-requests/${encodeURIComponent(id)}/payments/${encodeURIComponent(paymentId)}/reverse`, {
       method: 'POST', body: JSON.stringify({ reason, documentId }),

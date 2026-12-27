@@ -157,14 +157,13 @@ describeAdvanceDb('Soru 11-B — açığın sahibi', () => {
     const paymentId = await t.payA(1000);
     await t.legacy(-600, t.b); // açık bu kez B'nin; dosya 400
     const options = async () => (await t.http.get(t.w.adminId, `/expense-requests/${t.w.expenseRequestId}/payments/reversal-options`)).body.payments[0];
-    expect(await options()).toMatchObject({ eligible: true, blockedReason: null });
+    expect(await options()).toMatchObject({ eligible: false, blockedReason: 'EXPENSE_PAYMENT_CORRECTION_APPROVAL_REQUIRED', correction: { openAmount: '0.00' } });
     const unknown = await t.legacy(-100);
     expect(await options()).toMatchObject({ eligible: false, correction: { advanceBefore: '900.00', advanceAfter: '-100.00', openAmount: '100.00' } });
     const refused = await t.reversePayment(paymentId);
     expect([refused.status, refused.body.code]).toEqual([409, 'EXPENSE_PAYMENT_REVERSAL_INSUFFICIENT_BALANCE']);
     expect((await t.assign(unknown, t.b)).status).toBe(201);
-    const reversed = await t.reversePayment(paymentId);
-    expect([reversed.status, reversed.body.code]).toEqual([201, undefined]);
+    await t.correctPayment(paymentId);
     expect([await t.fileBalance(), await t.shownAdvances()]).toEqual([-700, { [t.a]: '0.00', [t.b]: '-700.00' }]);
   });
 

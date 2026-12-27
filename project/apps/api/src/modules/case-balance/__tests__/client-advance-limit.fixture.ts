@@ -137,7 +137,7 @@ export class AdvanceLimitWorld {
     return (await this.db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: this.w.expenseRequestId }, orderBy: { createdAt: 'desc' } })).id;
   }
 
-  /** A'nın ödemesini tam ters kayıtla geri alır (yanıtı denetlemez). */
+  /** Belgesiz, tek kişilik düzeltme isteği; owner kararı 27.12.2026 (soru 80) gereği hiçbir durumda yazmaz (yanıtı denetlemez). */
   reversePayment(paymentId: string) {
     return this.http.post(this.w.adminId, `/expense-requests/${this.w.expenseRequestId}/payments/${paymentId}/reverse`, { reason: 'Sentetik düzeltme gerekçesi' });
   }
@@ -155,21 +155,27 @@ export class AdvanceLimitWorld {
     return (await this.db.caseDocument.create({ data: { caseId, documentType: 'OTHER', title } })).id;
   }
 
-  /** Avansı yetmeyen ödeme düzeltmesinin talebi: belge verilir, kayıt yazılmaz. */
-  requestCorrection(paymentId: string, documentId: string, actor = this.w.adminId) {
-    return this.http.post(actor, `/expense-requests/${this.w.expenseRequestId}/payments/${paymentId}/reverse`, { reason: 'Sentetik düzeltme gerekçesi', documentId });
+  /** Ödeme düzeltmesinin talebi: belge verilir, kayıt yazılmaz. */
+  requestCorrection(paymentId: string, documentId: string, actor = this.w.adminId, requestId = this.w.expenseRequestId) {
+    return this.http.post(actor, `/expense-requests/${requestId}/payments/${paymentId}/reverse`, { reason: 'Sentetik düzeltme gerekçesi', documentId });
   }
 
   async approve(approvalId: string, actor?: string) {
     return this.http.post(actor ?? await this.secondPartner(), `/office-approvals/${approvalId}/approve`, {});
   }
 
-  /** Belgeli düzeltmeyi uçtan uca yürütür: talep + ikinci kişinin onayı. */
-  async correctPayment(paymentId: string): Promise<void> {
-    const requested = await this.requestCorrection(paymentId, await this.evidence());
+  /** Bekleyen düzeltme talebini açar, onay kaydının kimliğini döner; yarış testleri yalnız onayı yarıştırır. */
+  async pendingCorrection(paymentId: string, requestId?: string): Promise<string> {
+    const requested = await this.requestCorrection(paymentId, await this.evidence(), this.w.adminId, requestId);
     expect([requested.status, requested.body.status]).toEqual([201, 'PENDING_APPROVAL']);
-    const approved = await this.approve(requested.body.officeApprovalRequestId);
+    return requested.body.officeApprovalRequestId;
+  }
+
+  /** Belgeli düzeltmeyi uçtan uca yürütür: talep + ikinci kişinin onayı. */
+  async correctPayment(paymentId: string, requestId?: string): Promise<{ status: number; body: Row }> {
+    const approved = await this.approve(await this.pendingCorrection(paymentId, requestId));
     expect([approved.status, approved.body.message]).toEqual([201, undefined]);
+    return approved;
   }
 
   /** B lehine dağıtım avans mahsubu: gerçek kesinleştirme ucu; defter satırı doğar, dosya bakiyesi artmaz (karar 68). */

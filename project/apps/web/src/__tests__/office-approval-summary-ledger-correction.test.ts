@@ -18,6 +18,13 @@ describe('hatalı ödeme düzeltmesi (A1)', () => {
     expect(result.impactNotes?.join(' ')).toContain('özgün ödeme kaydı silinmez');
     expect([actionLabel('EXPENSE_PAYMENT_CORRECTION'), targetTypeLabel('EXPENSE_PAYMENT')]).toEqual(['Hatalı masraf ödemesinin düzeltilmesi', 'Masraf ödemesi']);
   });
+  it('soru 80: avansı yeten düzeltmede açık yoktur, tutarlar uyarı rengi almaz; hesaplanamayan tutar uyarı kalır', () => {
+    const tones = (change: object) => getApprovalSummary('EXPENSE_PAYMENT_CORRECTION', { ...payment, fileNegative: false, ...change }).fields
+      .filter((field) => ['Avans (sonra)', 'Açık tutar'].includes(field.label)).map((field) => field.tone);
+    expect(tones({ advanceBefore: '1000.00', advanceAfter: '0.00', openAmount: '0.00' })).toEqual([undefined, undefined]);
+    expect(tones({})).toEqual(['danger', 'danger']);
+    expect(tones({ advanceBefore: null, advanceAfter: null, openAmount: null })).toEqual(['danger', 'danger']);
+  });
   it('eksik ya da tanınmayan niyet özetlenmez', () => {
     for (const change of [{ version: 'V9' }, { display: {} }, { amount: undefined }]) expect(getApprovalSummary('EXPENSE_PAYMENT_CORRECTION', { ...payment, ...change }).kind).toBe('unsafe');
   });

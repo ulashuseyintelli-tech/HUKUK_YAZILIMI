@@ -21,6 +21,8 @@ import { ClientStatementModule } from '../client-statement.module';
 import { buildClientStatementPdfDocument } from '../client-statement-pdf.document';
 import { ClientStatementPdfService } from '../client-statement-pdf.service';
 import { buildClientStatementRender } from '../client-statement-render.mapper';
+import { correctExpensePayment } from '../../expense-request/__tests__/expense-correction.fixture';
+import { ExpenseRequestService } from '../../expense-request/expense-request.service';
 
 /**
  * Y-77 / karar 18-A — ortak alacaklılı dosyada müvekkile özel dosya ekstresi (gerçek HTTP + tek kullanımlık PostgreSQL).
@@ -101,8 +103,7 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     return id;
   };
   const reverse = async (requestId: string, paymentId: string, date: string) => {
-    const res = await http.post(w.adminId, `/expense-requests/${requestId}/payments/${paymentId}/reverse`, { reason: 'Sentetik hatalı tahsilat düzeltmesi' });
-    expect(res.status).toBe(201);
+    await correctExpensePayment(db, app.get(ExpenseRequestService), { tenantId: w.tenantId, requestId, paymentId, actorId: w.adminId });
     const row = await db.expensePaymentReversal.findFirstOrThrow({ where: { expensePaymentId: paymentId } });
     await db.expensePaymentReversal.update({ where: { id: row.id }, data: { completedAt: at(date) } });
     await db.balanceLedger.update({ where: { id: row.reversalBalanceLedgerId! }, data: { createdAt: at(date) } });

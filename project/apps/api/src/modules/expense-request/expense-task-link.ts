@@ -29,7 +29,7 @@ import { EXPENSE_PAST_DUE_MARK_STATUSES } from './expense-status-view';
  * - ExpenseNotificationService.createOverdueTask() → POST /expense-requests/:id/create-overdue-task
  * - ExpenseNotificationService.sendExpenseRequest() → POST /expense-requests/:id/send-email ve dosya açılış gönderimi
  * - ExpenseRequestService.recordPayment() → POST /expense-requests/:id/payment ve /:id/receive
- * - ExpenseRequestService.reversePaymentForActor() / reversePayment() → POST /expense-requests/:id/payments/:paymentId/reverse
+ * - ExpenseRequestService.applyApprovedPaymentCorrection() → POST /office-approvals/:id/approve (ödeme düzeltmesi)
  * - ExpenseRequestService.cancel() → POST /expense-requests/:id/cancel
  * </remarks>
  */
@@ -300,7 +300,7 @@ async function reopenExpenseTasksInTx(
  *
  * <remarks>
  * Çağrıldığı yerler:
- * - ExpenseRequestService.reversePaymentInTransaction() → POST /expense-requests/:id/payments/:paymentId/reverse
+ * - ExpenseRequestService.reversePaymentInTransaction() → POST /office-approvals/:id/approve (ödeme düzeltmesi)
  * </remarks>
  */
 export async function syncExpenseTasksWithRemaining(

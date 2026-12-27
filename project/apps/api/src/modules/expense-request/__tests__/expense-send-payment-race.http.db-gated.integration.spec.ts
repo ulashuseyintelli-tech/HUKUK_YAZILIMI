@@ -21,6 +21,7 @@ import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonic
 import * as requestLock from '../expense-request-lock';
 import { startExpenseEmailWorld, type ExpenseEmailOffice, type ExpenseEmailWorld } from './expense-email-office.fixture';
 import { offsetDto, seedPostedDisposition, seedPostedReimbursement, type RemainingWorld } from './expense-remaining-world.fixture';
+import { prepareApprovedCorrection } from './expense-correction.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('EXPENSE_SEND_PAYMENT_RACE_TEST_DATABASE_REQUIRED');
@@ -349,11 +350,15 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
       const applied = await db.clientOffset.findFirstOrThrow({ where: { expenseRequestId: id, kind: 'APPLY' } });
       return asReply(offsets().reverseOffset(office.tenantId, office.approverId, applied.id, { reason: 'Sentetik mahsup iptali', idempotencyKey: `geri-${id}` } as never));
     };
-    const reversePayment = async () => {
-      const payment = await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: id } });
-      return start(world.post(office.approverId, `/expense-requests/${id}/payments/${payment.id}/reverse`, { reason: 'Sentetik ödeme iadesi' }));
-    };
     const pay = () => start(world.pay(office, id, 400));
+    /** Düzeltmenin talebi önceden açılır; yarışan komut ikinci kişinin onayıdır (owner kararı 27.12.2026, soru 80). */
+    let correction: Awaited<ReturnType<typeof prepareApprovedCorrection>>;
+    const payAndRequestCorrection = async () => {
+      expect((await pay()).status).toBe(201);
+      const payment = await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: id } });
+      correction = await prepareApprovedCorrection(db, world.expenses, { tenantId: office.tenantId, requestId: id, paymentId: payment.id, actorId: office.approverId });
+    };
+    const reversePayment = () => asReply(correction());
     const seedPayable = async () => {
       caseClientId = (await db.caseClient.findFirstOrThrow({ where: { caseId: office.caseId } })).id;
       await seedPostedDisposition(db, settlement(), [{ type: 'CLIENT_PAYABLE', amount: 5000 }]);
@@ -386,7 +391,7 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
 
     it.each([
       ['ödeme (kalan azalır)', NOTHING, pay, '1.000,00', '600,00'],
-      ['ödeme iadesi / ters kaydı (kalan artar)', pay, reversePayment, '600,00', '1.000,00'],
+      ['ödeme iadesi / ters kaydı (kalan artar)', payAndRequestCorrection, reversePayment, '600,00', '1.000,00'],
     ] as const)('%s talep satırının kilidini tutarken son denetim bekler ve yeni kalanı görür', async (_name, before, move, oldAmount, newAmount) => {
       await ready('remind', before);
       const connections = world.smtp.connections();
@@ -458,7 +463,7 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
 
     it.each([
       ['azalırsa', NOTHING, pay, '1.000,00', '600,00'],
-      ['artarsa', pay, reversePayment, '600,00', '1.000,00'],
+      ['artarsa', payAndRequestCorrection, reversePayment, '600,00', '1.000,00'],
     ] as const)('metin üretildikten sonra, onay hazırlığından ÖNCE kalan %s eski metin yeni kalana bağlanıp onaya sunulmaz', async (_name, before, move, oldAmount, newAmount) => {
       await ready('remind', before);
       const connections = world.smtp.connections();

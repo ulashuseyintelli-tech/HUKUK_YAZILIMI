@@ -15,6 +15,7 @@ import { ExpenseRequestModule } from "../expense-request.module";
 import {
   cleanupOffices, createActor, createCase, createClient, createOffice, ELIGIBLE_ACTORS, INELIGIBLE_ACTORS, OfficeActor, officeFootprint,
 } from "./expense-office-world.fixture";
+import { syntheticTckn } from "../../office-approval/__tests__/synthetic-tckn.fixture";
 
 /**
  * FINAL R03 — F07 K12 (b): masraf talebinin iptali ile ödemesinin ters kaydı yalnız büro ortağına / yöneticisine açıktır.
@@ -46,6 +47,20 @@ describeDb("FINAL R03 F07 K12 — iptal ve ters kayıt ortak / yönetici yetkisi
   const post = (actorId: string, path: string, body: object) => request(app.getHttpServer()).post(path).set("x-test-user-id", actorId).send(body);
   const cancel = (actorId: string, reason = CANCEL_REASON) => post(actorId, `/expense-requests/${unpaidId}/cancel`, { reason });
   const reverse = (actorId: string) => post(actorId, `/expense-requests/${paidId}/payments/${paymentId}/reverse`, { reason: REVERSAL_REASON });
+  /** Belgeli talep + farklı ikinci kişinin onayı (owner kararı 27.12.2026, soru 80); tek kişilik istek yetkiliden de gelse yazmaz. */
+  const correct = async (actorId: string) => {
+    const alone = await reverse(actorId);
+    expect([alone.status, alone.body.code]).toEqual([409, "EXPENSE_PAYMENT_CORRECTION_APPROVAL_REQUIRED"]);
+    const { userId: approverId } = await createActor(db, tenantId, { rank: "PARTNER" });
+    await db.lawyer.updateMany({ where: { userId: actorId }, data: { tckn: syntheticTckn(1) } });
+    await db.lawyer.updateMany({ where: { userId: approverId }, data: { tckn: syntheticTckn(2) } });
+    const { id: documentId } = await db.caseDocument.create({ data: { caseId, documentType: "OTHER", title: "Sentetik dekont" } });
+    const asked = await post(actorId, `/expense-requests/${paidId}/payments/${paymentId}/reverse`, { reason: REVERSAL_REASON, documentId });
+    expect([asked.status, asked.body.status]).toEqual([201, "PENDING_APPROVAL"]);
+    const approved = await post(approverId, `/office-approvals/${asked.body.officeApprovalRequestId}/approve`, {});
+    expect([approved.status, approved.body.message]).toEqual([201, undefined]);
+    return reverse(actorId); // yazılmış düzeltmenin tekrarı
+  };
   const reversalOptions = (actorId: string) =>
     request(app.getHttpServer()).get(`/expense-requests/${paidId}/payments/reversal-options`).set("x-test-user-id", actorId);
   const footprint = () => officeFootprint(db, tenantId);
@@ -97,8 +112,8 @@ describeDb("FINAL R03 F07 K12 — iptal ve ters kayıt ortak / yönetici yetkisi
     const { userId } = await linkedActor(actor);
     const cancelled = await cancel(userId);
     expect([cancelled.status, cancelled.body.status]).toEqual([201, "CANCELLED"]);
-    const reversed = await reverse(userId);
-    expect([reversed.status, reversed.body.status, reversed.body.originalAmount]).toEqual([201, "CREATED", "600.00"]);
+    const reversed = await correct(userId);
+    expect([reversed.status, reversed.body.status, reversed.body.originalAmount]).toEqual([201, "REPLAYED", "600.00"]);
 
     const after = await footprint();
     expect(after.tasks.map((task) => [task.status, task.resolutionType])).toEqual([["COMPLETED", "AUTO_SYSTEM"]]);
@@ -110,7 +125,7 @@ describeDb("FINAL R03 F07 K12 — iptal ve ters kayıt ortak / yönetici yetkisi
 
   it("tamamlanmış işlemin tekrarı da yetki ister: yetkisiz aktör iptal ya da ters kayıt sonucunu alamaz", async () => {
     const { userId: managerId } = await linkedActor(ELIGIBLE_ACTORS["yönetici avukat"]);
-    expect([(await cancel(managerId)).status, (await reverse(managerId)).status]).toEqual([201, 201]);
+    expect([(await cancel(managerId)).status, (await correct(managerId)).status]).toEqual([201, 201]);
     const { userId } = await linkedActor(INELIGIBLE_ACTORS.avukat);
     const before = await footprint();
     expectSameRefusal([await cancel(userId), await reverse(userId)]);

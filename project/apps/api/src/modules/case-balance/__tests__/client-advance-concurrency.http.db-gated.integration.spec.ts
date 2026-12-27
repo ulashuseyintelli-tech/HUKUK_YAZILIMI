@@ -29,6 +29,8 @@ type Order = 'first' | 'second' | 'free';
 const GATED = 20;
 const FREE = 10;
 const FILE_REFUSED = 'EXPENSE_PAYMENT_REVERSAL_INSUFFICIENT_BALANCE';
+/** Talep ile onay arasında avans değişirse onay hiçbir şey yazmaz. */
+const STALE = [409, 'OFFICE_APPROVAL_REQUEST_STALE'];
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', () => {
@@ -167,8 +169,16 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
     expect(outcome(res)).toEqual([201, undefined]);
     return (await t.db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: requestId } })).id;
   };
-  const reverse = (requestId: string, paymentId: string) =>
-    t.http.post(t.w.adminId, `/expense-requests/${requestId}/payments/${paymentId}/reverse`, { reason: 'Sentetik düzeltme gerekçesi' });
+  const reverse = (requestId: string, paymentId: string) => t.correctPayment(paymentId, requestId);
+
+  /** Owner kararı 27.12.2026 (soru 80): düzeltmeyi yazan tek komut ikinci kişinin onayıdır; talep turdan önce açılır, onay yarışır. */
+  let approval = '';
+  let partner = '';
+  const openCorrection = async (paymentId: string) => {
+    partner = await t.secondPartner();
+    approval = await t.pendingCorrection(paymentId);
+  };
+  const approveCorrection = () => t.approve(approval, partner);
 
   describe('eş zamanlı', () => {
     it('sayaç denemesi: gerçek bir ölü kilit PostgreSQL sayacını artırır', async () => {
@@ -300,7 +310,6 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
     });
 
     it("gider ↔ A'nın ödemesinin geri alınması: geri alma önceyse gider reddedilir; gider önceyse geri alma dosya yetse de reddedilir (R06b A1)", async () => {
-      let paymentId = '';
       // Ortak dosyada yanıt dosya toplamını yazmaz (S41); yazımın kendi sonucu sıranın kanıtı olarak hizmetten okunur.
       const service = t.app.get(CaseBalanceService, { strict: false });
       const debit = jest.spyOn(service, 'debit');
@@ -308,17 +317,17 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
       await rounds({
         setup: async () => {
           await t.opening(0, 5000);
-          paymentId = await t.payA(1000);
+          await openCorrection(await t.payA(1000));
           debit.mockClear();
           actual.mockClear();
         },
         first: spend(A, 1000),
-        second: () => () => t.reversePayment(paymentId),
+        second: () => approveCorrection,
         peerWaits: [true, true],
         verify: async (order, expense, reversal) => {
           const expenseFirst = order === 'free' ? expense.status === 201 : order === 'first';
             // İkisi birden yazılamaz: A'yı eksiye düşüren düzeltme yalnız belge ve ikinci kişiyle yazılır.
-            expect([outcome(expense), outcome(reversal)]).toEqual(expenseFirst ? [spent, [409, FILE_REFUSED]] : [refused, [201, undefined]]);
+            expect([outcome(expense), outcome(reversal)]).toEqual(expenseFirst ? [spent, STALE] : [refused, [201, undefined]]);
             if (expenseFirst) {
               const [{ value }] = [...debit.mock.results, ...actual.mock.results];
               expect([(await value).newBalance, expense.body.newBalance]).toEqual([5000, null]);
@@ -330,19 +339,18 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
       actual.mockRestore();
     });
 
-    it('gider ↔ geri alma, dosyada başka avans yok: gider önceyse geri alma bugünkü 409 ile reddedilir', async () => {
-      let paymentId = '';
+    it('gider ↔ geri alma, dosyada başka avans yok: gider önceyse geri alma 409 ile reddedilir', async () => {
       await rounds({
         setup: async () => {
           await t.opening(0, 0);
-          paymentId = await t.payA(1000);
+          await openCorrection(await t.payA(1000));
         },
         first: spend(A, 600),
-        second: () => () => t.reversePayment(paymentId),
+        second: () => approveCorrection,
         peerWaits: [true, true],
         verify: async (order, expense, reversal) => {
           const expenseFirst = order === 'free' ? expense.status === 201 : order === 'first';
-          expect([outcome(expense), outcome(reversal)]).toEqual(expenseFirst ? [spent, [409, FILE_REFUSED]] : [refused, [201, undefined]]);
+          expect([outcome(expense), outcome(reversal)]).toEqual(expenseFirst ? [spent, STALE] : [refused, [201, undefined]]);
           expect(await books()).toEqual(expenseFirst ? { a: 400, b: 0, file: 400, rows: 2 } : { a: 0, b: 0, file: 0, rows: 2 });
         },
       });
@@ -398,26 +406,26 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
     });
 
     it.each([
-      ["dosyada B'nin avansı var: yine de ancak karşılama önce yazıldıysa geçer (R06b A1)", 5000],
-      ['dosyada başka avans yok: geri alma ancak karşılama önce yazıldıysa geçer', 0],
+      ["dosyada B'nin avansı var: onay önceyse açık yazılır ve karşılama onu kapatır; karşılama önceyse talep eskir", 5000],
+      ['dosyada başka avans yok: aynı kural', 0],
     ] as const)('ödeme geri alma ↔ büronun A adına karşıladığı masraf; %s', async (_name, other) => {
-      let paymentId = '';
       await rounds({
         setup: async () => {
           await t.opening(0, other);
-          paymentId = await t.payA(1000);
+          const paymentId = await t.payA(1000);
           await t.expectSpent('debit', t.a, 600);
+          await openCorrection(paymentId);
         },
-        first: () => () => t.reversePayment(paymentId),
+        first: () => approveCorrection,
         second: () => () => t.http.post(t.w.adminId, '/expense-requests', {
           caseId: t.w.caseId, clientId: t.a, paidByLawyer: true, idempotencyKey: `k20e-${randomUUID()}`,
           items: [{ type: 'TEBLIGAT', description: 'Sentetik tebligat gideri', amount: 600 }],
         }),
-        peerWaits: [false, true],
+        peerWaits: [true, true],
         verify: async (order, reversal, covered) => {
           expect(outcome(covered)).toEqual([201, undefined]);
-          const reversed = order === 'free' ? reversal.status === 201 : order === 'second';
-          expect(outcome(reversal)).toEqual(reversed ? [201, undefined] : [409, FILE_REFUSED]);
+          const reversed = order === 'free' ? reversal.status === 201 : order === 'first';
+          expect(outcome(reversal)).toEqual(reversed ? [201, undefined] : STALE);
           const a = reversed ? 0 : 1000;
           expect(await books()).toEqual({ a, b: other, file: other + a, rows: 3 + (other > 0 ? 1 : 0) + (reversed ? 1 : 0) });
         },
@@ -440,13 +448,12 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
     });
 
     it('geri alma ↔ iptal: ödeme görmüş talep iki sırada da iptal edilmez (karar 19), geri alma yazılır', async () => {
-      let paymentId = '';
       await rounds({
         setup: async () => {
           await t.opening(0, 5000);
-          paymentId = await t.payA(1000);
+          await openCorrection(await t.payA(1000));
         },
-        first: () => () => t.reversePayment(paymentId),
+        first: () => approveCorrection,
         second: () => () => cancel(),
         gate: (order) => (order === 'second' ? remainingGate() : advanceGate()), // iptal avans kilidini almaz; ortak kalan kilidinde sıralanır
         peerWaits: [true, false],
@@ -458,20 +465,22 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
       });
     });
 
-    it('aynı ödemenin iki eş zamanlı geri alınması: tek ters kayıt', async () => {
-      let paymentId = '';
-      const send = (): Send => () => t.reversePayment(paymentId);
+    it('aynı ödemenin iki ayrı düzeltme talebi aynı anda onaylanır: tek ters kayıt, öteki talep yazmadan bekler', async () => {
+      const approvals: string[] = [];
       await rounds({
         setup: async () => {
           await t.opening(0, 5000);
-          paymentId = await t.payA(1000);
+          const paymentId = await t.payA(1000);
+          partner = await t.secondPartner();
+          approvals.splice(0, 2, await t.pendingCorrection(paymentId), await t.pendingCorrection(paymentId));
         },
-        first: send,
-        second: send,
+        first: () => () => t.approve(approvals[0], partner),
+        second: () => () => t.approve(approvals[1], partner),
+        gate: remainingGate, // onayların ilk ortak kilidi
         peerWaits: [true, true],
-        verify: async (_order, one, two) => {
-          expect([outcome(one), outcome(two)]).toEqual([[201, undefined], [201, undefined]]);
-          expect([one.body.status, two.body.status].sort()).toEqual(['CREATED', 'REPLAYED']);
+        verify: async (order, one, two) => {
+          const firstWon = order === 'free' ? one.status === 201 : order === 'first';
+          expect([outcome(one), outcome(two)]).toEqual(firstWon ? [[201, undefined], STALE] : [STALE, [201, undefined]]);
           expect(await books()).toEqual({ a: 0, b: 5000, file: 5000, rows: 3 });
         },
       });
@@ -491,7 +500,7 @@ describeAdvanceDb('Karar 20 — ödeme geri alma, iptal ve eş zamanlı gider', 
 
     it("harcanmamış A ödemesinin geri alınması B'nin avansına dokunmaz; B 5.000'inin tamamını kullanır", async () => {
       await t.opening(0, 5000);
-      expect(outcome(await t.reversePayment(await t.payA(1000)))).toEqual([201, undefined]);
+      await t.correctPayment(await t.payA(1000));
       expect(await books()).toEqual({ a: 0, b: 5000, file: 5000, rows: 3 });
       await t.expectSpent('expense-actual', t.b, 5000);
     });

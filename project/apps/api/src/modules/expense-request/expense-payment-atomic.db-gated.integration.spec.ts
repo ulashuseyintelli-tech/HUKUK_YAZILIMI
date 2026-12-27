@@ -385,7 +385,10 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
       const value = (target as any)[key]; return typeof value === 'function' ? value.bind(target) : value;
     } });
     const paying = pay(payingService, input({ idempotencyKey: 'second-command', amount: 40 })); await locked;
-    const reversing = service(observed).reversePayment(tenantId, original.id, { reason: 'Synthetic duplicate payment correction' }, userId);
+    const reversing = observed.$transaction((tx: Prisma.TransactionClient) => (service(observed) as any).reversePaymentInTransaction(tx, tenantId, original.id, {
+      reason: 'Synthetic duplicate payment correction',
+      correction: { officeApprovalRequestId: 'synthetic-approval', approvedById: 'synthetic-second-person', documentId: 'synthetic-document' },
+    }, userId)) as Promise<{ paidTotal: string }>;
     try { await readBeforeCommit; } finally { release(); }
     await paying; expect((await reversing).paidTotal).toBe('40.00');
     const s = await snapshot(); expect(s.requests[0].paidTotal.toString()).toBe('40'); expect(s.requests[0].status).toBe('PARTIAL');
