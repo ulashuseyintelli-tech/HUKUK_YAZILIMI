@@ -6,6 +6,7 @@
  */
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 import { ClientPayoutService } from '../client-payout.service';
 import { ClientSettlementReadService } from '../client-settlement-read.service';
 import { AuditService } from '../../audit/audit.service';
@@ -56,7 +57,12 @@ function buildPrisma(opts: {
     $executeRaw: jest.fn().mockResolvedValue(1),
     $queryRaw: jest.fn().mockResolvedValue([]), // B10: aktör satırı FOR SHARE kilidi
     // B10: yetki transaction içinde, kilit altında AYNI aktör fikstüründen yeniden okunur.
-    user: { findUnique: (...args: any[]) => (prisma.user.findUnique as any)(...args) },
+    user: {
+      findUnique: (...args: any[]) => (prisma.user.findUnique as any)(...args),
+      findFirst: jest.fn(async ({ where }: any) => ({ id: where.id })), // etkin hesap (mali yetki sahibi / ikinci yetkili)
+    },
+    // Soru 51-B: mali yetki sahibi u-mali, ikinci mali yetkili onayı veren u-onay (iki ayrı kanıtlı kişi).
+    permissionGrant: fakeFinanceGrants({ tenantId: 't1', manager: 'u-mali', second: 'u-onay' }),
     officeApprovalRequest: {
       findUnique: jest.fn().mockResolvedValue(null),
       findFirst: jest.fn().mockResolvedValue(opts.approval ?? {
@@ -499,15 +505,16 @@ describe('CBND-5 (H2) ClientPayoutService.create — payoutLockKey paylaşılan 
     await svc(prisma).create('t1', DTO({ amount: '400' }), ACTOR);
 
     // tagged-template çağrısının ilk argümanı strings[], ikincisi interpolated key değeri.
-    const call = (tx.$executeRaw as jest.Mock).mock.calls[0];
+    // Owner kararı 27.12.2026, soru 51-B: işlem önce mali yetki kilidini alır; ödeme kilidi onu izler.
+    const call = (tx.$executeRaw as jest.Mock).mock.calls[1];
     expect(call[1]).toBe(payoutLockKey('t1', 'case1', 'cc-A', 'TRY'));
     expect(call[1]).toBe('payout:t1:case1:cc-A:TRY'); // tarihsel format korunuyor
   });
 
-  it('yalnız TEK kilit alınır (payout servisi client-offset kilidini asla almaz)', async () => {
+  it('mali yetki kilidi ve TEK ödeme kilidi alınır (payout servisi client-offset kilidini asla almaz)', async () => {
     const { prisma, tx } = buildPrisma(OUT_1000);
     await svc(prisma).create('t1', DTO({ amount: '400' }), ACTOR);
-    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+    expect((tx.$executeRaw as jest.Mock).mock.calls.map((call) => call[1])).toEqual(['finance-authority:t1', 'payout:t1:case1:cc-A:TRY']); // soru 51-B
   });
 });
 
@@ -877,7 +884,8 @@ describe('B4 + B10 — payout yürütmesi transaction içinde, kilit altında ye
       response: expect.objectContaining({ code: 'FINANCIAL_EXECUTION_DENIED_VIEWER' }),
     });
     expect(tx.$queryRaw).toHaveBeenCalledTimes(2); // Lawyer → User FOR SHARE
-    expect(tx.$executeRaw).not.toHaveBeenCalled(); // advisory lock bile alınmadı
+    // Soru 51-B: yalnız mali yetki kilidi alınmıştır; ödeme kilidi alınmadı.
+    expect((tx.$executeRaw as jest.Mock).mock.calls.map((call) => call[1])).toEqual(['finance-authority:t1']);
     expect(tx.clientPayout.create).not.toHaveBeenCalled();
     expect(tx.accountingJournalEntry.create).not.toHaveBeenCalled();
   });
@@ -886,7 +894,10 @@ describe('B4 + B10 — payout yürütmesi transaction içinde, kilit altında ye
     const { prisma, tx } = buildPrisma(OUT_1000);
     await svc(prisma).create('t1', DTO({ amount: '400' }), ACTOR);
     const lockAt = (tx.$queryRaw as jest.Mock).mock.invocationCallOrder[0];
-    expect(lockAt).toBeLessThan((tx.$executeRaw as jest.Mock).mock.invocationCallOrder[0]);
+    // Soru 51-B: sıra mali yetki kilidi → aktör satırı kilidi → ödeme kilidi.
+    const [authorityAt, payoutLockAt] = (tx.$executeRaw as jest.Mock).mock.invocationCallOrder;
+    expect(authorityAt).toBeLessThan(lockAt);
+    expect(lockAt).toBeLessThan(payoutLockAt);
     expect(lockAt).toBeLessThan((tx.clientPayout.create as jest.Mock).mock.invocationCallOrder[0]);
   });
 });

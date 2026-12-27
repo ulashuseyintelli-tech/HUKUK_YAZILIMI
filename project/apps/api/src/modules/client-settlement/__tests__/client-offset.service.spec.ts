@@ -18,6 +18,7 @@
 import 'reflect-metadata';
 import { BadRequestException, NotFoundException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 import { ClientOffsetService, offsetExpenseBlock } from '../client-offset.service';
 import { ClientSettlementReadService } from '../client-settlement-read.service';
 import { ClientOffsetController } from '../client-offset.controller';
@@ -35,6 +36,9 @@ const REVERSAL_CREATED_AT = new Date('2026-06-21T11:00:00.000Z');
 // payable=1000 (1 confirmed CLIENT_PAYABLE line), expense unpaid=1000 (ER total 1000 / paid 0)
 function makeDb(opts: any = {}) {
   const db: any = {
+    // Mali izin (soru 17-B): aktör u1 yalnız cl-1'e izinlidir.
+    permissionGrant: fakeFinanceGrants({ tenantId: 't1', views: { u1: ['cl-1'] } }),
+    client: { count: jest.fn(async ({ where }: any) => (where.id.notIn.includes('cl-1') ? 0 : 1)) },
     user: {
       findUnique: jest.fn().mockResolvedValue('user' in opts ? opts.user : PARTNER),
       findFirst: jest.fn().mockResolvedValue(opts.userDetail ?? { id: 'u1', name: 'Ayşe', surname: 'Yılmaz' }),
@@ -45,6 +49,8 @@ function makeDb(opts: any = {}) {
       findMany: jest.fn().mockResolvedValue(opts.ccList ?? []),
     },
     case: {
+      // Dosyaların tek müvekkili cl-1'dir: mali izin süzgeci, izinli müvekkiller arasında onu arar.
+      count: jest.fn(async ({ where }: any) => (JSON.stringify(where).includes('"every"') && !JSON.stringify(where).includes('"cl-1"') ? 0 : 1)),
       findFirst: jest.fn().mockImplementation((args: any) => {
         if (args.where?.id === 'case-P') return Promise.resolve(opts.payableCase ?? { id: 'case-P', fileNumber: '2026/1', executionFileNumber: '2026/EX-1' });
         if (args.where?.id === 'case-E') return Promise.resolve(opts.expenseCase ?? { id: 'case-E', fileNumber: '2026/2', executionFileNumber: '2026/EX-2' });
@@ -102,8 +108,17 @@ const journalWriter = () => ({
     output: { status: 'CREATED', journalEntryId: 'journal-1', idempotencyKey: 'journal-key', sourceVersion: 'journal-version', lineCount: 2 },
   }),
 }) as any;
+/**
+ * Soru 17-B: servis, masrafın aktöre görünür olduğunu işlemden önce ayrı bir okumayla arar. O okuma burada yanıtlanır; `db.expenseRequest.findFirst`
+ * yalnız masraf ayağının (tutar / durum) okumalarını sayar. cl-1 izni süzgeçte yoksa masraf görünmez.
+ */
+const isVisibilityRead = ({ where, select }: any) => !!where.AND && Object.keys(select ?? {}).join() === 'id';
+const withVisibility = (db: any) => Object.create(db, {
+  expenseRequest: { value: { ...db.expenseRequest, findFirst: (args: any) => (isVisibilityRead(args)
+    ? Promise.resolve(JSON.stringify(args.where.AND).includes('"cl-1"') ? { id: args.where.id } : null) : db.expenseRequest.findFirst(args)) } },
+});
 const svc = (db: any, a: any = audit(), writer: any = journalWriter()) => ({
-  service: new ClientOffsetService(db, a, new ClientSettlementReadService(db), writer),
+  service: new ClientOffsetService(withVisibility(db), a, new ClientSettlementReadService(db), writer),
   audit: a,
   journalWriter: writer,
 });
@@ -680,8 +695,8 @@ describe('ClientOffsetService.getEligibility', () => {
 
 describe('ClientOffsetService.listOffsets', () => {
   it('tenant+client scope + filtre ile findMany', async () => {
-    const db = makeDb({ offsetList: [APPLY_ROW()] });
-    const res = await svc(db).service.listOffsets('t1', 'cl-1', { currency: 'TRY', kind: 'APPLY' });
+    const db = makeDb({ offsetList: [APPLY_ROW()], erList: [{ id: 'er-1' }] });
+    const res = await svc(db).service.listOffsets('t1', 'cl-1', { currency: 'TRY', kind: 'APPLY' }, 'u1');
     expect(res).toHaveLength(1);
     expect(db.clientOffset.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ tenantId: 't1', clientId: 'cl-1', currency: 'TRY', kind: 'APPLY' }) }),
@@ -922,7 +937,7 @@ describe('ClientOffsetService.getOffsetDetail', () => {
       .mockResolvedValueOnce({ id: 'rev-1' });
 
     const { service, audit: a } = svc(db);
-    const res = await service.getOffsetDetail('t1', 'off-1');
+    const res = await service.getOffsetDetail('t1', 'off-1', 'u1');
 
     expect(db.clientOffset.findFirst).toHaveBeenNthCalledWith(1, expect.objectContaining({ where: { id: 'off-1', tenantId: 't1' } }));
     expect(db.case.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'case-P', tenantId: 't1' } }));

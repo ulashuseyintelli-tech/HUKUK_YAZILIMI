@@ -8,9 +8,10 @@ jest.mock('pdf-poppler', () => ({
 import { INestApplication } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import { buildScopeApp, scopeFlag, scopeHttp } from '../../../../test/p3-scope-world';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CASE_VIEW_ALL_KEY } from '../../case/case-view-scope';
-import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, RemainingWorld } from '../../expense-request/__tests__/expense-remaining-world.fixture';
+import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, grantWorldFinance, RemainingWorld } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
 import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from '../../expense-request/expense-view-scope';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -93,6 +94,8 @@ describeDb('Y-40 — müvekkil carisinde masraf görünüm kapsamı (gerçek HTT
     const linked = await mk('linked'); // yalnız ilk dosyaya bağlı
     actors.linked = linked.userId;
     await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId: linked.lawyerId } });
+    // Soru 17-B: bu dünyanın müvekkilinin mali izni hepsinde vardır; ölçülen ret masraf görünüm kapsamınındır.
+    await grantWorldFinance(db, w, w.adminId, actors.none, actors.denied, actors.granted, actors.linked);
   });
   afterEach(async () => {
     caseFlag.off();
@@ -146,6 +149,7 @@ describeDb('Y-40 — müvekkil carisinde masraf görünüm kapsamı (gerçek HTT
   it('aynı dosyadaki öteki alacaklının gizli masrafı dosya geneli avans satırından ve toplamından okunamaz', async () => {
     const other = (await db.client.create({ data: { tenantId: w.tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Other' } })).id;
     const link = await db.caseClient.create({ data: { caseId: w.caseId, clientId: other, role: 'ORTAK_ALACAKLI' } });
+    for (const userId of [w.adminId, actors.none, actors.granted]) await grantClientFinance(db, w.tenantId, userId, other); // ortak dosya: soru 17-B iki müvekkilin de iznini ister
     // Aktör sorulan müvekkilin bütün masraflarını görür (kendi oluşturdu); gizli olan yalnız öteki alacaklınınkidir.
     await db.expenseRequest.update({ where: { id: w.expenseRequestId }, data: { createdById: actors.none } });
     const hidden = await request(w.caseId, w.adminId, { clientId: other, totalAmount: D(777.43) });

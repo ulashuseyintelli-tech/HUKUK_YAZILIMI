@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { addExpenseRequest, addLedgerRow, addPayout, addPostedPayable, cleanupTenant, createCase,
   createClient, createTenantWithUser, linkClient, type TenantFixture } from '../../../../test/client-currency-fixture';
@@ -61,6 +62,7 @@ describeDb('G2 native General Account (real HTTP and disposable PostgreSQL)', ()
         await db.collectionDispositionExpenseApplication.deleteMany({ where: { tenantId: t.tenantId } });
         await db.clientOffset.deleteMany({ where: { tenantId: t.tenantId } });
         await db.collectionAllocationHold.deleteMany({ where: { tenantId: t.tenantId } });
+        await db.permissionGrant.deleteMany({ where: { tenantId: t.tenantId } });
         await cleanupTenant(db, t.tenantId);
       }
       await db.$disconnect();
@@ -73,6 +75,7 @@ describeDb('G2 native General Account (real HTTP and disposable PostgreSQL)', ()
     .get(`/clients/${id}/accounting/summary${legacy ? '?currency=TRY' : '/by-currency'}`).set('x-test-user-id', actor);
   async function fixture(currency: 'TRY' | 'USD' | 'EUR' = 'TRY', tenant = t1, clientId?: string, creator = tenant.userId) {
     const client = clientId ?? await createClient(db, tenant.tenantId, `g2-${key()}`);
+    if (!clientId) await grantClientFinance(db, tenant.tenantId, tenant.userId, client); // soru 17-B: okuyan kişi müvekkilin mali iznini taşır
     const caseId = await createCase(db, { tenantId: tenant.tenantId, clientId: client, userId: creator, fileNumber: `G2-${key()}`, currency });
     const cc = await linkClient(db, caseId, client, tenant.userId);
     return { clientId: client, caseId, cc, tenant };
@@ -214,6 +217,7 @@ describeDb('G2 native General Account (real HTTP and disposable PostgreSQL)', ()
 
   it('counts a shared case once in B and only the target creditor in A', async () => {
     const f = await fixture(); const otherClient = await createClient(db, t1.tenantId, `other-${key()}`);
+    await grantClientFinance(db, t1.tenantId, t1.userId, otherClient);
     const otherCc = await linkClient(db, f.caseId, otherClient, t1.userId);
     await payable(f, 500); await payable({ ...f, clientId: otherClient, cc: otherCc }, 700);
     const res = await get(f.clientId); expect(res.status).toBe(200);
@@ -303,8 +307,11 @@ describeDb('G2 native General Account (real HTTP and disposable PostgreSQL)', ()
   });
 
   it('rejects a foreign tenant client and does not disclose its currencies', async () => {
-    const f = await fixture('USD', t2); await payable(f, 100, 'USD'); const res = await get(f.clientId);
-    expect(res.status).toBe(404); expect(res.body.data).toBeUndefined();
+    const f = await fixture('USD', t2); await payable(f, 100, 'USD');
+    const res = await get(f.clientId);
+    // Owner kararı 27.12.2026, soru 17-B: izinsiz müvekkil. Başka büronun müvekkili, hiç var olmayanla aynı yanıtı alır.
+    expect([res.status, res.body.code]).toEqual([403, 'CLIENT_FINANCE_SCOPE_DENIED']); expect(res.body.data).toBeUndefined();
+    expect(res.body).toEqual((await get('var-olmayan-muvekkil')).body);
   });
 
   it('rejects an inactive authenticated user before reading the summary', async () => {
@@ -321,6 +328,7 @@ describeDb('G2 native General Account (real HTTP and disposable PostgreSQL)', ()
   it('does not invent a new VIEWER read prohibition or grant it a write operation', async () => {
     const actor = await db.user.create({ data: { tenantId: t1.tenantId, email: `viewer-${key()}@example.test`, name: 'Viewer', surname: 'G2', role: 'VIEWER' } });
     const f = await fixture('TRY', t1, undefined, actor.id); await payable(f, 25);
+    await grantClientFinance(db, t1.tenantId, actor.id, f.clientId);
     const res = await get(f.clientId, actor.id); expect(res.status).toBe(200); expect(res.body.data.groups[0].clientScoped.payableNet).toBe('25');
   });
 
