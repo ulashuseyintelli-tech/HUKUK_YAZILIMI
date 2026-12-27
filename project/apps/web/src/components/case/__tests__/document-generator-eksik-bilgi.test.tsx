@@ -35,7 +35,7 @@ describe("belge ekranı", () => {
   it.each(["Dosyada ilam bilgisi eksik (mahkeme adı).", "Dosyada kira bilgisi eksik."])("%s → neden görünür, hiçbir biçimde dosya inmez", async (message) => {
     block = message;
     show();
-    expect(await screen.findByText(new RegExp(message.replace(/[().]/g, "\\$&")))).toBeTruthy();
+    expect(await screen.findByText((text) => text.includes(message))).toBeTruthy();
     const all = (await buttons()) as HTMLButtonElement[];
     expect(all).toHaveLength(3);
     for (const button of all) {
@@ -43,7 +43,7 @@ describe("belge ekranı", () => {
       await waitFor(() => expect(button.disabled).toBe(false));
     }
     expect(fetch).toHaveBeenCalledTimes(4); // durum denetimi + PDF + Word + UDF
-    await waitFor(() => expect(screen.getAllByText(new RegExp(message.replace(/[().]/g, "\\$&"))).length).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.getAllByText((text) => text.includes(message)).length).toBeGreaterThan(0));
     expect(createObjectURL).not.toHaveBeenCalled();
   });
 
