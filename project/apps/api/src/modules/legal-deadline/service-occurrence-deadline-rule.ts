@@ -34,7 +34,12 @@ export interface OccurrenceLegalServiceDateResult {
   deadlineReasonCode: string;
 }
 
+/** Usulsüz tebliğ (TK 32) olgusunun kaynak kodları; şemada rejim kodu yoktur. Beyan günü olmayan olgudan süre hesaplanmaz. */
+export const TK_32_DECLARED = "TK_32_BEYAN";
+export const TK_32_UNDECLARED = "TK_32_BEYAN_YOK";
+
 export interface OccurrenceDeadlineFacts {
+  sourceCode?: string;
   serviceRegimeCode: ServiceOccurrenceRegimeCode | null;
   serviceCompletionMode: ServiceCompletionMode | null;
   substituteRecipientBasis: SubstituteRecipientBasis | null;
@@ -55,6 +60,9 @@ export function determineOccurrenceLegalServiceDate(
 ): OccurrenceLegalServiceDateResult {
   if (!facts.addressTypeAtOccurrence) {
     throw new DeadlineInputIncompleteError("addressTypeAtOccurrence is missing");
+  }
+  if (facts.sourceCode === TK_32_DECLARED && !facts.serviceRegimeCode) {
+    return { legalServiceDate: facts.occurredOn, calculationRule: "TK_32_DECLARED_DAY", deadlineReasonCode: "TK_32" };
   }
   if (!facts.serviceRegimeCode) {
     throw new DeadlineInputIncompleteError(

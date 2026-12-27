@@ -23,6 +23,7 @@ function buildHarness(overrides: { createOccurrence?: any; appendEvent?: any } =
     },
     $transaction: jest.fn().mockImplementation(async (cb: any) => cb(prisma)),
     $queryRaw: jest.fn().mockResolvedValue([{ tk21Type: null }]), // tebligat satır kilidi
+    task: { findFirst: jest.fn().mockResolvedValue({ id: "gorev", status: "PENDING" }), update: jest.fn() }, // süre hesaplanamadı görevi (R06g soru 27)
     caseDebtor: { findFirst: jest.fn().mockResolvedValue({ debtorId: "d1" }) },
     debtor: { findUnique: jest.fn().mockResolvedValue({ type: "INDIVIDUAL" }) }, // tereke / kamu kurumu denetimi (R06b S21 K8)
   };
@@ -86,7 +87,7 @@ describe("TebligatService.recordPttResult — ServiceOccurrence/outbox entegrasy
   it("TEST-05: authenticated actor recordedByUserId olarak aktarılır", async () => {
     const { svc, serviceOccurrenceService } = buildHarness();
 
-    await svc.recordPttResult("t1", "tb-1", { pttResult: TebligatPttResult.TESLIM_EDILDI } as any, "actor-42");
+    await svc.recordPttResult("t1", "tb-1", { pttResult: TebligatPttResult.TESLIM_EDILDI, pttResultDate: "2026-07-20" } as any, "actor-42");
 
     const [, command] = serviceOccurrenceService.createWithinTransaction.mock.calls[0];
     expect(command.actor).toEqual({ userId: "actor-42" });
@@ -95,7 +96,7 @@ describe("TebligatService.recordPttResult — ServiceOccurrence/outbox entegrasy
   it("TEST-06: caseId/caseDebtorId command'da YOK — parent'tan (ServiceOccurrenceService içinde) türetilir, caller command'a koyamaz", async () => {
     const { svc, serviceOccurrenceService } = buildHarness();
 
-    await svc.recordPttResult("t1", "tb-1", { pttResult: TebligatPttResult.TESLIM_EDILDI } as any, "user-1");
+    await svc.recordPttResult("t1", "tb-1", { pttResult: TebligatPttResult.TESLIM_EDILDI, pttResultDate: "2026-07-20" } as any, "user-1");
 
     const [tx, command] = serviceOccurrenceService.createWithinTransaction.mock.calls[0];
     expect(command).not.toHaveProperty("caseId");
@@ -110,7 +111,7 @@ describe("TebligatService.recordPttResult — ServiceOccurrence/outbox entegrasy
     });
 
     await expect(
-      svc.recordPttResult("t1", "tb-1", { pttResult: TebligatPttResult.TESLIM_EDILDI } as any, "user-1"),
+      svc.recordPttResult("t1", "tb-1", { pttResult: TebligatPttResult.TESLIM_EDILDI, pttResultDate: "2026-07-20" } as any, "user-1"),
     ).rejects.toThrow("occurrence create failed");
     // $transaction callback'i hata fırlattı — gerçek Prisma'da bu tüm transaction'ı rollback eder
     // (disposable-DB kanıtı: tebligat-service-occurrence-write.db-gated.integration.spec.ts TEST-12).
@@ -123,7 +124,7 @@ describe("TebligatService.recordPttResult — ServiceOccurrence/outbox entegrasy
     });
 
     await expect(
-      svc.recordPttResult("t1", "tb-1", { pttResult: TebligatPttResult.TESLIM_EDILDI } as any, "user-1"),
+      svc.recordPttResult("t1", "tb-1", { pttResult: TebligatPttResult.TESLIM_EDILDI, pttResultDate: "2026-07-20" } as any, "user-1"),
     ).rejects.toThrow("outbox append failed");
     expect(serviceOccurrenceService.createWithinTransaction).toHaveBeenCalledTimes(1);
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
@@ -150,7 +151,7 @@ describe("TebligatService.recordPttResult — ServiceOccurrence/outbox entegrasy
   it("TEST-12: recordPttResult doğru addressTypeAtOccurrence yazar (Tebligat.addressType'tan türetilir)", async () => {
     const { svc, serviceOccurrenceService } = buildHarness();
 
-    await svc.recordPttResult("t1", "tb-1", { pttResult: TebligatPttResult.TESLIM_EDILDI } as any, "user-1");
+    await svc.recordPttResult("t1", "tb-1", { pttResult: TebligatPttResult.TESLIM_EDILDI, pttResultDate: "2026-07-20" } as any, "user-1");
 
     const [, command] = serviceOccurrenceService.createWithinTransaction.mock.calls[0];
     expect(command.addressTypeAtOccurrence).toBe("BILINEN"); // buildHarness fixture'ının tebligat.addressType'ı
@@ -160,21 +161,21 @@ describe("TebligatService.recordPttResult — ServiceOccurrence/outbox entegrasy
     // DIRECT_DELIVERY — başarılı teslim.
     {
       const { svc, serviceOccurrenceService } = buildHarness();
-      await svc.recordPttResult("t1", "tb-1", { pttResult: TebligatPttResult.TESLIM_EDILDI } as any, "user-1");
+      await svc.recordPttResult("t1", "tb-1", { pttResult: TebligatPttResult.TESLIM_EDILDI, pttResultDate: "2026-07-20" } as any, "user-1");
       const [, command] = serviceOccurrenceService.createWithinTransaction.mock.calls[0];
       expect(command.serviceDateRole).toBe("DIRECT_DELIVERY");
     }
     // MUHTAR_DELIVERY — muhtarlığa bırakıldı (bilinen adres; tarihsiz sonuç incelemeye düşer, soru 27/a).
     {
       const { svc, serviceOccurrenceService } = buildHarness();
-      await svc.recordPttResult("t1", "tb-1", { pttResult: TebligatPttResult.MUHTARLIGA_BIRAKILDI, muhtarlikDate: "2026-07-15" } as any, "user-1");
+      await svc.recordPttResult("t1", "tb-1", { pttResult: TebligatPttResult.MUHTARLIGA_BIRAKILDI, ilanDate: "2026-07-15" } as any, "user-1");
       const [, command] = serviceOccurrenceService.createWithinTransaction.mock.calls[0];
       expect(command.serviceDateRole).toBe("MUHTAR_DELIVERY");
     }
     // null — başarısız/yönlendirme sonucu (hiçbir teslim/tevdi mekanizması gerçekleşmedi).
     {
       const { svc, serviceOccurrenceService } = buildHarness();
-      await svc.recordPttResult("t1", "tb-1", { pttResult: TebligatPttResult.ADRESTE_BULUNAMADI } as any, "user-1");
+      await svc.recordPttResult("t1", "tb-1", { pttResult: TebligatPttResult.ADRESTE_BULUNAMADI, pttResultDate: "2026-07-20" } as any, "user-1");
       const [, command] = serviceOccurrenceService.createWithinTransaction.mock.calls[0];
       expect(command.serviceDateRole).toBeNull();
       expect(command.addressTypeAtOccurrence).toBe("BILINEN"); // context fact yine de dolu
@@ -204,7 +205,7 @@ describe("TebligatService.recordPttResult — ServiceOccurrence/outbox entegrasy
     const { svc } = buildHarness();
 
     await expect(
-      svc.recordPttResult("t1", "tb-1", { pttResult: "TAMAMEN_BILINMEYEN_DEGER" } as any, "user-1"),
+      svc.recordPttResult("t1", "tb-1", { pttResult: "TAMAMEN_BILINMEYEN_DEGER", pttResultDate: "2026-07-20" } as any, "user-1"),
     ).rejects.toThrow(/serviceDateRole belirlenemedi/);
   });
 });

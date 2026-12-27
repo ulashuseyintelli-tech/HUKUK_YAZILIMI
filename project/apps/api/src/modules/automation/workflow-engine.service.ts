@@ -1,3 +1,4 @@
+import { serviceTermsOf } from "../debtor/service-term";
 import { Injectable, Logger, Optional, Inject, forwardRef, NotFoundException, BadRequestException, ConflictException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { lockCaseOrderForChange, writeCaseInOrder } from "@/common/case-task-order";
@@ -652,6 +653,8 @@ export class WorkflowEngine {
     switch (caseData.workflowStage) {
       case WorkflowStage.PAYMENT_ORDER:
       case WorkflowStage.WAITING_RESPONSE: {
+        const fromNotice = await this.nextActionFromNotices(tenantId, caseId);
+        if (fromNotice !== undefined) return fromNotice;
         const canonicalDate = await this.computeCanonicalNextActionTime(tenantId, caseId);
         if (canonicalDate) {
           return canonicalDate;
@@ -681,6 +684,23 @@ export class WorkflowEngine {
     }
 
     return null;
+  }
+
+  /**
+   * Tebliğ edilmiş evrakı olan dosyada zaman evraktan okunur (owner kararı 27.12.2026, soru 27 ve 71): bütün borçluların süresi belliyse en
+   * geç biten, biri bile belirsizse null; "tebliğden 10 gün sonra" gibi bir tahmin yazılmaz. Tebliğ yoksa undefined.
+   */
+  private async nextActionFromNotices(tenantId: string, caseId: string): Promise<Date | null | undefined> {
+    if (!this.legalPeriodCalculationService) return undefined;
+    const cards = await this.prisma.caseDebtor.findMany({
+      where: { caseId, case: { tenantId }, lifecycleStatus: "ACTIVE" },
+      select: { id: true, caseId: true, serviceStatus: true, deliveredAt: true },
+    });
+    const terms = [...(await serviceTermsOf(this.prisma, this.legalPeriodCalculationService, tenantId, caseId, cards)).values()];
+    if (!terms.length) return undefined;
+    if (terms.some((term) => term.status !== "OK")) return null;
+    const ends = await Promise.all(terms.map((term) => this.legalPeriodCalculationService!.computeCanonicalLegalPeriod({ tenantId, tebligatId: term.tebligatId!, caseId })));
+    return ends.reduce<Date | null>((latest, end) => (end.status !== "RESOLVED" || !latest ? null : end.nextActionEligibleDate > latest ? end.nextActionEligibleDate : latest), new Date(0));
   }
 
   private isLegalTimeCutoverEnabled(): boolean {

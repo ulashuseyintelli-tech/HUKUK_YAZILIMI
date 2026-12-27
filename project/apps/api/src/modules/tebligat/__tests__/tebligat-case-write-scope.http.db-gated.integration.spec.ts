@@ -108,11 +108,12 @@ describeDb("K-EK-09 — tebligat yazım uçları dosya görünüm kapsamı (ger�
   });
 
   type Write = { name: string; seed?: Record<string, unknown>; call: (actor: string, id: string) => request.Test };
-  /** Kendi kimliğiyle yazan yedi uç; `seed`: işlemin geçerli olması için satırın başlangıç hâli. */
+  /** Kendi kimliğiyle yazan sekiz uç; `seed`: işlemin geçerli olması için satırın başlangıç hâli. */
   const WRITES: Write[] = [
     { name: "PUT :id", call: (a, id) => put(a, `/tebligat/${id}`, { notes: "degisti" }) },
     { name: "POST :id/send", call: (a, id) => http.post(a, `/tebligat/${id}/send`, { barcodeNo: "SENTETIK-1" }) },
     { name: "POST :id/ptt-result", call: (a, id) => http.post(a, `/tebligat/${id}/ptt-result`, { pttResult: "TESLIM_EDILDI", pttResultDate: "2026-12-01" }) },
+    { name: "POST :id/service-date", seed: { channel: "UETS" }, call: (a, id) => http.post(a, `/tebligat/${id}/service-date`, { deliveredDate: "2026-12-01" }) },
     { name: "POST :id/electronic-result", seed: { channel: "UETS", barcodeNo: "SENTETIK-2" }, call: (a, id) => http.post(a, `/tebligat/${id}/electronic-result`) },
     {
       name: "POST :id/create-mernis",
@@ -200,7 +201,7 @@ describeDb("K-EK-09 — tebligat yazım uçları dosya görünüm kapsamı (ger�
       expect(await db.tebligat.count({ where: { tenantId: w.tA } })).toBe(before);
     });
 
-    it.each([["POST :id/ptt-result"], ["POST :id/electronic-result"]])(
+    it.each([["POST :id/ptt-result"], ["POST :id/service-date"], ["POST :id/electronic-result"]])(
       "%s: tebligat görünür dosyada ama borçlu satırı kapsam dışı dosyada → aynı 404; kapsam dışı borçlunun tebligat durumu değişmez",
       async (name) => {
         const route = byName(name);

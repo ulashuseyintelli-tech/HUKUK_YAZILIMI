@@ -47,6 +47,7 @@ describe("MPB-028(a) PR-5: WorkflowEngine.calculateNextActionTime legacy vs kano
     const prisma: any = {
       case: { findFirst: jest.fn().mockResolvedValue(caseRow) },
       tebligat: { findFirst: jest.fn().mockResolvedValue(tebligat) },
+      caseDebtor: { findMany: jest.fn().mockResolvedValue([]) }, // tebliğ edilmiş evrakı olan borçlu yok (R06g soru 71)
     };
 
     const legalPeriodCalculationService = withLegalPeriodService

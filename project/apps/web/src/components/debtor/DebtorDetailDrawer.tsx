@@ -30,6 +30,7 @@ import { toActionErrorMessage } from "@/lib/action-error";
 import { RECOVERY_HIDDEN_REASON } from "@/lib/recovery-scope";
 import { AlertBadge } from "./AlertBadge";
 import { ServiceUpdateModal } from "./modals/ServiceUpdateModal";
+import { ServiceTermBox } from "../tebligat/service-days";
 import { ServiceHistoryTimeline } from "./ServiceHistoryTimeline";
 import { NewDebtorModal } from "./NewDebtorModal";
 import { AddressListSection } from "./AddressListSection";
@@ -676,7 +677,7 @@ export function DebtorDetailDrawer({
               <div className="bg-gray-50 rounded-lg p-2 space-y-1">
                 <h3 className="font-medium text-[11px]">Tebligat Durumu</h3>
 
-                {/* TEBLİĞ TARİHİ + KESİNLEŞME GERİ SAYIMI */}
+                {/* Tebliğ tarihi; süre ve geri sayım aşağıda evraktan */}
                 {debtor.service.deliveredAt && (
                   <div className="p-1.5 bg-amber-50 border border-amber-200 rounded">
                     <div className="flex items-center justify-between">
@@ -690,20 +691,8 @@ export function DebtorDetailDrawer({
                           })}
                         </div>
                       </div>
-                      {/* MPB-028(a) PR-4 (owner kararı, 2026-07-14): finalizationDate bir LEGACY
-                          COMPATIBILITY alanıdır, GERÇEK kesinleşme olgusu değildir. Flag
-                          açıkken (finalizationEligibilitySource !== LEGACY) bu "Kesinleşti"
-                          göstergesi ARTIK HİÇ render edilmez — yalnız flag kapalı/backward-
-                          compat durumunda (mevcut davranış birebir korunur). */}
-                      {(!debtor.finalizationEligibilitySource ||
-                        debtor.finalizationEligibilitySource === "LEGACY") && (
-                        <FinalizationCountdown deliveredAt={debtor.service.deliveredAt} />
-                      )}
                     </div>
-                    {/* Flag açıkken ayrı ve açıkça etiketlenmiş, nötr bir "kesinleştirme talebi
-                        uygunluğu" (read-only projection) göstergesi gösterilir; GERÇEK
-                        finalizationDate ile ASLA karıştırılmaz, "Kesinleşti" ifadesi
-                        KULLANILMAZ. */}
+                    {/* Kesinleştirme talebi uygunluğu bir süre hesabıdır; kesinleşme olgusu değildir. */}
                     {debtor.finalizationEligibilitySource &&
                       debtor.finalizationEligibilitySource !== "LEGACY" && (
                         <div className="flex items-center justify-between mt-1.5 pt-1.5 border-t border-amber-200">
@@ -719,7 +708,8 @@ export function DebtorDetailDrawer({
                   </div>
                 )}
 
-                {debtor.serviceDateConflict && (
+                {debtor.serviceTerm && <ServiceTermBox term={debtor.serviceTerm} />}
+                {debtor.serviceDateConflict && debtor.serviceTerm?.status !== "REVIEW" && (
                   <p role="status" className="p-2 text-xs text-red-700 bg-red-50 border border-red-200 rounded">{debtor.serviceDateConflict.text}</p>
                 )}
 
@@ -1103,44 +1093,6 @@ function AssetBadge({
     <span className={`px-2 py-1 rounded text-xs ${colors[status]}`}>
       {icon} {label}: {status === "YES" ? "Var" : status === "NO" ? "Yok" : status === "PENDING" ? "Sorgulanıyor" : "?"}
     </span>
-  );
-}
-
-// Kesinleşme Geri Sayımı (LEGACY) — deliveredAt'ten +7 gün, GERÇEK kesinleşme olgusu
-// (owner kararı, 2026-07-14): bu hesap flag'den bağımsızdır, HİÇ DEĞİŞMEZ.
-function FinalizationCountdown({ deliveredAt }: { deliveredAt: string }) {
-  const delivered = new Date(deliveredAt);
-  const finalization = new Date(delivered);
-  finalization.setDate(finalization.getDate() + 7); // İlamsız icra için 7 gün
-
-  const now = new Date();
-  const diffMs = finalization.getTime() - now.getTime();
-  const diffDays = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
-
-  if (diffDays <= 0) {
-    return (
-      <div className="text-right">
-        <div className="px-3 py-1.5 bg-emerald-500 text-white rounded-lg text-sm font-bold">
-          ✓ Kesinleşti
-        </div>
-        <div className="text-xs text-emerald-600 mt-1">
-          {finalization.toLocaleDateString("tr-TR")}
-        </div>
-      </div>
-    );
-  }
-
-  const urgencyColor = diffDays <= 2 ? "bg-red-500" : diffDays <= 5 ? "bg-amber-500" : "bg-blue-500";
-
-  return (
-    <div className="text-right">
-      <div className={`px-3 py-1.5 ${urgencyColor} text-white rounded-lg text-sm font-bold`}>
-        {diffDays} gün kaldı
-      </div>
-      <div className="text-xs text-slate-500 mt-1">
-        Kesinleşme: {finalization.toLocaleDateString("tr-TR")}
-      </div>
-    </div>
   );
 }
 

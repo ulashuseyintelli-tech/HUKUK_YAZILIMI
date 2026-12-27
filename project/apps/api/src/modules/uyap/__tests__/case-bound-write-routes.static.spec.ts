@@ -172,6 +172,7 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["PUT /tebligat/:id", "KAPILI", ""],
     ["POST /tebligat/:id/send", "KAPILI", ""],
     ["POST /tebligat/:id/ptt-result", "KAPILI", ""],
+    ["POST /tebligat/:id/service-date", "KAPILI", ""],
     ["POST /tebligat/:id/electronic-result", "KAPILI", ""],
     ["POST /tebligat/:id/create-mernis", "KAPILI", ""],
     ["POST /tebligat/ptt-track-bulk", "DOSYA_DISI", "dış sistem barkod sorgusu; DB okumaz / yazmaz"],

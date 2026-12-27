@@ -15,14 +15,15 @@ import { ServiceOccurrenceRecordedConsumerService } from "../service-occurrence/
 import { TebligatModule } from "../tebligat.module";
 
 /**
- * FINAL R06b S21 K7 — muhtara bırakılan ve TK 21/2 incelemesi bekleyen sonuçta olası süre gösterilir, sorumlu avukata görev açılır.
+ * FINAL R06b S21 K7 — muhtara bırakılan ve TK 21/2 incelemesi bekleyen sonuçta sorumlu avukata görev açılır. Olası son gün gösterilmez:
+ * "hesaplanamadı, mazbatayı hemen inceleyin" denir (owner kararı 27.12.2026, soru 27).
  * Gerçek HTTP + tek kullanımlık PostgreSQL; bütün veri sentetiktir. Olgu kayıtları silinemediği için dünya temizlenmez, adları tekildir.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error("TK 21/2 review (R06b) requires TEST_DATABASE_URL in CI.");
 const describeDb = TEST_DB_URL ? describe : describe.skip;
 
-describeDb("FINAL R06b S21 K7 — olası süre ve inceleme görevi (gerçek HTTP + tek kullanımlık PostgreSQL)", () => {
+describeDb("FINAL R06b S21 K7 — süre uyarısı ve inceleme görevi (gerçek HTTP + tek kullanımlık PostgreSQL)", () => {
   jest.setTimeout(180_000);
   let db: PrismaClient;
   let app: INestApplication;
@@ -31,7 +32,10 @@ describeDb("FINAL R06b S21 K7 — olası süre ve inceleme görevi (gerçek HTTP
   const http = scopeHttp(() => app);
   let sequence = 0;
   const DATES = { pttResultDate: "2026-07-22", ilanDate: "2026-07-20" };
+  const NOT_CALCULATED = "Hesaplanamadı, mazbatayı hemen inceleyin.";
   const NOT_STOPPED = "İnceleme beklemek süreyi durdurmaz.";
+  /** Hiçbir yanıtta tahmini son gün yoktur. */
+  const expectNoEstimate = (value: unknown) => expect(JSON.stringify(value)).not.toMatch(/possibleLastDay|Olası s/);
 
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
@@ -78,7 +82,7 @@ describeDb("FINAL R06b S21 K7 — olası süre ve inceleme görevi (gerçek HTTP
       })).id;
     const id = await send();
     const left = async (body: object = DATES, tebligatId = id) => {
-      const res = await http.post(w.u.link, `/tebligat/${tebligatId}/ptt-result`, { pttResult: "MUHTARLIGA_BIRAKILDI", ...body });
+      const res = await http.post(w.u.link, `/tebligat/${tebligatId}/ptt-result`, { pttResult: "MUHTARLIGA_BIRAKILDI", pttResultNote: "Sentetik gerekçe", ...body });
       if (res.status !== 201) throw new Error(`posta sonucu ${res.status}: ${JSON.stringify(res.body)}`);
       return res.body;
     };
@@ -91,30 +95,33 @@ describeDb("FINAL R06b S21 K7 — olası süre ve inceleme görevi (gerçek HTTP
   };
   const codes = (row: { issues: { code: string }[] }) => row.issues.map((issue) => issue.code).filter((code) => code.startsWith("SERVICE") || code.startsWith("TK21"));
 
-  describe("olası son gün", () => {
-    it("ihbar tarihinden sayılır; sonuç iletisinde, tebligat ve borçlu ekranlarının verisinde görünür, kesin tarih yazılmaz", async () => {
+  describe("süre uyarısı", () => {
+    it("süre hesaplanamadı denir; sonuç iletisinde, tebligat ve borçlu ekranlarının verisinde görünür, kesin tarih yazılmaz", async () => {
       const t = await world();
       const response = await t.left();
-      expect(response.message).toContain("Olası son gün: 27 Tem 2026.");
+      expect(response.message).toContain(NOT_CALCULATED);
       expect(response.message).toContain(NOT_STOPPED);
-      const review = { possibleLastDay: "2026-07-27T00:00:00.000Z", text: expect.stringMatching(/^Olası son gün: 27 Tem 2026\. .* İnceleme beklemek süreyi durdurmaz\./) };
+      expectNoEstimate(response);
+      const review = { text: expect.stringMatching(/^Hesaplanamadı, mazbatayı hemen inceleyin\. .* İnceleme beklemek süreyi durdurmaz\./) };
       expect(await t.listed()).toMatchObject({ tk21_2ReviewRequired: true, tk21_2Review: review, tk21Type: null, tebligSayilmaDate: null });
       for (const row of [await t.debtorRow(), await t.debtorDetail()]) {
         expect(row).toMatchObject({ serviceStatus: "NOT_STARTED", serviceLabel: "Muhtara bırakıldı — inceleme bekliyor", tk21_2Review: review, alertLevel: "DANGER" });
+        expectNoEstimate(row);
+        expect(row.serviceTerm).toMatchObject({ status: "REVIEW", serviceDay: null, lastDay: null });
         expect([row.deliveredAt, row.finalizationDate, codes(row)]).toEqual([undefined, undefined, ["TK21_2_REVIEW"]]);
       }
     });
 
-    it("ihbar tarihi yoksa kayıtlı en erken tarihten sayılır ve eksik olduğu söylenir", async () => {
+    it("yapıştırma günü yoksa başka tarihten sayılmaz", async () => {
       const t = await world();
-      expect((await t.left({ pttResultDate: "2026-07-22", muhtarlikDate: "2026-07-21" })).message).toContain(
-        "Olası son gün: 28 Tem 2026 (ihbar tarihi eksik; kayıtlı en erken tarihten hesaplandı).",
-      );
+      const response = await t.left({ pttResultDate: "2026-07-22", muhtarlikDate: "2026-07-21" });
+      expect(response.message).toContain(NOT_CALCULATED);
+      expectNoEstimate(response);
     });
 
     it("hiç tarih girilmemişse bugünün tarihi uydurulmaz", async () => {
       const t = await world();
-      expect((await t.left({})).message).toContain("Olası süre hesaplanamadı; hemen inceleyin.");
+      expect((await t.left({})).message).toContain(NOT_CALCULATED);
       const { pttResultDate, ilanDate } = await db.tebligat.findUniqueOrThrow({ where: { id: t.id } });
       expect([pttResultDate, ilanDate]).toEqual([null, null]);
     });
@@ -126,34 +133,36 @@ describeDb("FINAL R06b S21 K7 — olası süre ve inceleme görevi (gerçek HTTP
     ])("%s: tarih üretilmez, hemen incelenmesi istenir", async (_label, over) => {
       const t = await world(over);
       const response = await t.left();
-      expect(response.possibleLastDay).toBeNull();
-      expect(response.message).toContain("Olası süre hesaplanamadı; hemen inceleyin.");
+      expect(response.message).toContain(NOT_CALCULATED);
       expect(response.message).toContain(NOT_STOPPED);
-      expect((await t.debtorRow()).tk21_2Review.possibleLastDay).toBeNull();
+      expectNoEstimate([response, await t.debtorRow()]);
     });
 
-    it("kambiyo takibinde itiraz süresi kullanılır", async () => {
+    it("kambiyo takibinde de incelemedeki sonuçtan gün hesaplanmaz; karar girilince itiraz süresi kullanılır", async () => {
       const t = await world({ file: { proceedingType: "CAMBIO" } });
-      expect((await t.left()).possibleLastDay).toBe("2026-07-25T00:00:00.000Z");
+      expectNoEstimate(await t.left());
+      await t.decide("APPLICABLE");
+      expect((await t.left()).serviceTerm).toMatchObject({ status: "OK", serviceDay: "2026-07-20", firstDay: "2026-07-21", lastDay: "2026-07-25" });
     });
 
-    it("gönderilmiş ve bekleyen borçluda 'takılı' uyarısı yerine inceleme uyarısı çıkar; birden çok sonuçta en yakın gün gösterilir", async () => {
+    it("gönderilmiş ve bekleyen borçluda 'takılı' uyarısı yerine inceleme uyarısı çıkar; birden çok sonuçta da gün gösterilmez", async () => {
       const t = await world({ link: { serviceStatus: "SENT", sentAt: new Date("2026-07-01") } });
       expect(codes(await t.debtorRow())).toEqual(["SERVICE_STUCK"]);
       await t.left();
       await t.left({ pttResultDate: "2026-07-10", ilanDate: "2026-07-10" }, await t.send());
       const row = await t.debtorRow();
-      expect([codes(row), row.tk21_2Review.possibleLastDay]).toEqual([["TK21_2_REVIEW"], "2026-07-17T00:00:00.000Z"]);
+      expect(codes(row)).toEqual(["TK21_2_REVIEW"]);
+      expectNoEstimate(row);
     });
 
     it("tereke borçlusunda nedeni ayrı incelemedir", async () => {
       const t = await world();
       const { debtorId } = await db.caseDebtor.findUniqueOrThrow({ where: { id: t.caseDebtorId } });
       await db.debtor.update({ where: { id: debtorId }, data: { type: "ESTATE" } });
-      expect((await t.left()).message).toContain("Olası son gün: 27 Tem 2026. Tereke borçlusunun tebligatı ayrı inceleme gerektirir.");
+      expect((await t.left()).message).toContain(`${NOT_CALCULATED} Tereke borçlusunun tebligatı ayrı inceleme gerektirir.`);
     });
 
-    it("karar 'uygulanabilir' olup sonuç yeniden girilince inceleme ve olası gün kalkar", async () => {
+    it("karar 'uygulanabilir' olup sonuç yeniden girilince inceleme kalkar", async () => {
       const t = await world();
       await t.left();
       await t.decide("APPLICABLE");
@@ -174,7 +183,8 @@ describeDb("FINAL R06b S21 K7 — olası süre ve inceleme görevi (gerçek HTTP
       const [task, ...rest] = await t.tasks();
       expect(rest).toEqual([]);
       expect(task).toMatchObject({ status: "PENDING", priority: "URGENT", taskCategory: "LEGAL_WORKFLOW", assigneeId: responsible.userId, dedupeKey: `TK21_2_REVIEW:${t.id}` });
-      expect(task.description).toContain("Olası son gün: 28 Tem 2026.");
+      expect(task.description).toContain(NOT_CALCULATED);
+      expectNoEstimate(task.description);
       expect(task.description).toContain(NOT_STOPPED);
       expect(task.historyEvents).toHaveLength(1);
 

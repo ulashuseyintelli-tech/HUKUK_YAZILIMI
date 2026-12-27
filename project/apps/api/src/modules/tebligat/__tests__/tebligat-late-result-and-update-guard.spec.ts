@@ -241,13 +241,12 @@ describe("P1-I13 (R02-A) TebligatService — update() genel guard vs late-result
     expect(prisma.tebligat.update).toHaveBeenCalledTimes(1);
   });
 
-  it("14) ACTIVE yolda update() tüm DTO alanlarını (status/sentAt/deliveredAt/notes/barcodeNo) doğru eşler (guard eklenmesi mevcut yazma şeklini bozmadı)", async () => {
+  it("14) ACTIVE yolda update() DTO alanlarını (status/sentAt/notes/barcodeNo) doğru eşler (guard eklenmesi mevcut yazma şeklini bozmadı)", async () => {
     const { svc, prisma } = build();
 
     await svc.update("tenant-1", "tb-1", {
-      status: TebligatStatus.TESLIM_EDILDI,
+      status: TebligatStatus.IPTAL,
       sentAt: "2026-01-01T00:00:00.000Z",
-      deliveredAt: "2026-01-02T00:00:00.000Z",
       notes: "not",
       barcodeNo: "PTT-X",
     } as any);
@@ -255,13 +254,23 @@ describe("P1-I13 (R02-A) TebligatService — update() genel guard vs late-result
     expect(prisma.tebligat.update).toHaveBeenCalledWith({
       where: { id: "tb-1", pttResult: null, deliveredAt: null, tk21Type: null }, // sonuç bu sırada girildiyse yazılmaz (R06d)
       data: {
-        status: TebligatStatus.TESLIM_EDILDI,
+        status: TebligatStatus.IPTAL,
         sentAt: new Date("2026-01-01T00:00:00.000Z"),
-        deliveredAt: new Date("2026-01-02T00:00:00.000Z"),
         notes: "not",
         barcodeNo: "PTT-X",
       },
     });
+  });
+
+  it.each([
+    { status: TebligatStatus.TESLIM_EDILDI },
+    { status: TebligatStatus.MUHTARLIGA_BIRAKILDI },
+    { deliveredAt: "2026-01-02T00:00:00.000Z" },
+  ])("14b) update() tebliğ sonucu ve günü yazmaz: %j (R06g soru 71)", async (dto) => {
+    const { svc, prisma } = build();
+
+    await expect(svc.update("tenant-1", "tb-1", dto as any)).rejects.toThrow(/Tebliğ sonucu ve günü buradan yazılmaz/);
+    expect(prisma.tebligat.update).not.toHaveBeenCalled();
   });
 
   it("15) caller DTO'ya caseDebtorId/lifecycleStatus gibi ilgisiz alanlar eklese de guard her zaman tebligatın KENDİ persisted caseDebtorId/caseId'sini kullanır", async () => {

@@ -139,6 +139,29 @@ export class ServiceOccurrenceService {
   }
 
   async supersedeOccurrence(command: SupersedeServiceOccurrenceCommand): Promise<SupersedeServiceOccurrenceResult> {
+    this.validateSupersede(command);
+
+    // Hızlı ön-kontrol (kilitsiz) — açıkça geçersiz istekleri transaction açmadan reddeder.
+    const precheck = await this.prisma.serviceOccurrence.findFirst({
+      where: { id: command.previousOccurrenceId, tenantId: command.tenantId },
+    });
+    if (!precheck || precheck.status !== "ACTIVE") {
+      throw new ServiceOccurrenceNotActiveError();
+    }
+    return this.withRetryableTransaction((tx) => this.supersedeCore(tx, command));
+  }
+
+  /** `supersedeOccurrence` ile aynı yazım, çağıranın işlemi içinde: tarih düzeltmesi evrakı, kartı ve süreyi birlikte yazar (soru 71). */
+  async supersedeWithinTransaction(tx: Prisma.TransactionClient, command: SupersedeServiceOccurrenceCommand): Promise<SupersedeServiceOccurrenceResult> {
+    this.validateSupersede(command);
+    try {
+      return await this.supersedeCore(tx, command);
+    } catch (error) {
+      throw this.mapWriteError(error);
+    }
+  }
+
+  private validateSupersede(command: SupersedeServiceOccurrenceCommand): void {
     this.validateFactualFields(
       command.replacement.occurrenceType,
       command.replacement.timePrecision,
@@ -162,69 +185,60 @@ export class ServiceOccurrenceService {
     if (command.idempotencyMode === IdempotencyMode.STRONG_SOURCE_HASH && !command.replacement.sourcePayloadHash?.trim()) {
       throw new ServiceOccurrenceValidationError("STRONG_SOURCE_HASH modu sourcePayloadHash gerektirir");
     }
+  }
 
-    // Hızlı ön-kontrol (kilitsiz) — açıkça geçersiz istekleri transaction açmadan reddeder.
-    const precheck = await this.prisma.serviceOccurrence.findFirst({
+  private async supersedeCore(tx: Prisma.TransactionClient, command: SupersedeServiceOccurrenceCommand): Promise<SupersedeServiceOccurrenceResult> {
+    const lockKey = serviceOccurrenceSupersedeLockKey(command.tenantId, command.previousOccurrenceId);
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+
+    // Yetkili yeniden-kontrol (kilit altında) — ön-kontrol ile burası arasında kazanan bir
+    // eşzamanlı istek varsa burada yakalanır (ALREADY_SUPERSEDED).
+    const previous = await tx.serviceOccurrence.findFirst({
       where: { id: command.previousOccurrenceId, tenantId: command.tenantId },
     });
-    if (!precheck || precheck.status !== "ACTIVE") {
-      throw new ServiceOccurrenceNotActiveError();
+    if (!previous || previous.status !== "ACTIVE") {
+      throw new ServiceOccurrenceAlreadySupersededError();
     }
 
-    const lockKey = serviceOccurrenceSupersedeLockKey(command.tenantId, command.previousOccurrenceId);
+    // Owner brief §10: yeni occurrence aynı tenantId/sourceTebligatId/caseId/caseDebtorId
+    // scope'unda oluşturulur — bunlar Tebligat'tan DEĞİL, previous occurrence'ın kendisinden
+    // kopyalanır (previous zaten doğru şekilde türetilmişti).
+    const createData: Prisma.ServiceOccurrenceUncheckedCreateInput = {
+      tenantId: command.tenantId,
+      caseId: previous.caseId,
+      caseDebtorId: previous.caseDebtorId,
+      sourceTebligatId: previous.sourceTebligatId,
+      occurrenceType: command.replacement.occurrenceType,
+      sourceSystemCode: command.replacement.sourceSystemCode,
+      sourceCode: command.replacement.sourceCode,
+      occurredOn: command.replacement.occurredOn,
+      occurredAt: command.replacement.occurredAt ?? null,
+      timePrecision: command.replacement.timePrecision,
+      addressTypeAtOccurrence: command.replacement.addressTypeAtOccurrence,
+      serviceDateRole: command.replacement.serviceDateRole ?? null,
+      serviceRegimeCode: command.replacement.serviceRegimeCode ?? null,
+      serviceCompletionMode: command.replacement.serviceCompletionMode ?? null,
+      substituteRecipientBasis: command.replacement.substituteRecipientBasis ?? null,
+      receivedAt: command.replacement.receivedAt ?? null,
+      recordedByUserId: command.actor.userId ?? null,
+      recordedBySystem: command.actor.systemCode ?? null,
+      barcodeNo: command.replacement.barcodeNo ?? null,
+      sourceNote: command.replacement.sourceNote ?? null,
+      sourcePayloadHash: command.replacement.sourcePayloadHash ?? null,
+      evidenceReference: command.replacement.evidenceReference ?? null,
+      supersedesOccurrenceId: previous.id,
+      correctionReasonCode: command.correctionReasonCode,
+    };
 
-    return this.withRetryableTransaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
-
-      // Yetkili yeniden-kontrol (kilit altında) — ön-kontrol ile burası arasında kazanan bir
-      // eşzamanlı istek varsa burada yakalanır (ALREADY_SUPERSEDED).
-      const previous = await tx.serviceOccurrence.findFirst({
-        where: { id: command.previousOccurrenceId, tenantId: command.tenantId },
-      });
-      if (!previous || previous.status !== "ACTIVE") {
-        throw new ServiceOccurrenceAlreadySupersededError();
-      }
-
-      // Owner brief §10: yeni occurrence aynı tenantId/sourceTebligatId/caseId/caseDebtorId
-      // scope'unda oluşturulur — bunlar Tebligat'tan DEĞİL, previous occurrence'ın kendisinden
-      // kopyalanır (previous zaten doğru şekilde türetilmişti).
-      const createData: Prisma.ServiceOccurrenceUncheckedCreateInput = {
-        tenantId: command.tenantId,
-        caseId: previous.caseId,
-        caseDebtorId: previous.caseDebtorId,
-        sourceTebligatId: previous.sourceTebligatId,
-        occurrenceType: command.replacement.occurrenceType,
-        sourceSystemCode: command.replacement.sourceSystemCode,
-        sourceCode: command.replacement.sourceCode,
-        occurredOn: command.replacement.occurredOn,
-        occurredAt: command.replacement.occurredAt ?? null,
-        timePrecision: command.replacement.timePrecision,
-        addressTypeAtOccurrence: command.replacement.addressTypeAtOccurrence,
-        serviceDateRole: command.replacement.serviceDateRole ?? null,
-        serviceRegimeCode: command.replacement.serviceRegimeCode ?? null,
-        serviceCompletionMode: command.replacement.serviceCompletionMode ?? null,
-        substituteRecipientBasis: command.replacement.substituteRecipientBasis ?? null,
-        receivedAt: command.replacement.receivedAt ?? null,
-        recordedByUserId: command.actor.userId ?? null,
-        recordedBySystem: command.actor.systemCode ?? null,
-        barcodeNo: command.replacement.barcodeNo ?? null,
-        sourceNote: command.replacement.sourceNote ?? null,
-        sourcePayloadHash: command.replacement.sourcePayloadHash ?? null,
-        evidenceReference: command.replacement.evidenceReference ?? null,
-        supersedesOccurrenceId: previous.id,
-        correctionReasonCode: command.correctionReasonCode,
-      };
-
-      // Owner brief §10 sıralaması: INSERT önce, sonra eski kaydın ACTIVE→SUPERSEDED güncellemesi,
-      // AYNI transaction içinde (P01 trigger'ı yalnız bu tek geçişe izin verir).
-      const newOccurrence = await tx.serviceOccurrence.create({ data: createData });
-      const updatedPrevious = await tx.serviceOccurrence.update({
-        where: { id: previous.id },
-        data: { status: "SUPERSEDED" },
-      });
-
-      return { newOccurrence, previousOccurrence: updatedPrevious };
+    // Owner brief §10 sıralaması: INSERT önce, sonra eski kaydın ACTIVE→SUPERSEDED güncellemesi,
+    // AYNI transaction içinde (P01 trigger'ı yalnız bu tek geçişe izin verir).
+    const newOccurrence = await tx.serviceOccurrence.create({ data: createData });
+    const updatedPrevious = await tx.serviceOccurrence.update({
+      where: { id: previous.id },
+      data: { status: "SUPERSEDED" },
     });
+
+    return { newOccurrence, previousOccurrence: updatedPrevious };
   }
 
   private validateFactualFields(

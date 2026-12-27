@@ -4,6 +4,7 @@ import {
   IsEnum,
   IsDateString,
   IsBoolean,
+  MaxLength,
 } from "class-validator";
 
 // Tebligat Türü
@@ -183,13 +184,20 @@ export class RecordPttResultDto {
   @IsEnum(Tk21Type)
   tk21Type?: Tk21Type;
 
+  /** Evrakın muhtara / kolluğa bırakıldığı gün; tebliğ günü değildir (soru 57). */
   @IsOptional()
   @IsDateString()
   muhtarlikDate?: string;
 
+  /** TK 21/1, 21/2 ve 20'de ihbarnamenin kapıya yapıştırıldığı gün; ilanen tebliğde ilan günü. */
   @IsOptional()
   @IsDateString()
   ilanDate?: string;
+
+  /** Kullanıcının açık işareti: ihbarname, evrakın muhtara bırakıldığı gün kapıya yapıştırıldı (soru 57). */
+  @IsOptional()
+  @IsBoolean()
+  noticeSameDay?: boolean;
 
   // DEBTOR-OF01-HISTORY-P04-A1-R2 STOP-03 çözümü: tk21Type=TK_20 olduğunda ZORUNLU, aksi
   // halde GÖNDERİLEMEZ (bkz. TebligatService.determinePttResultAction fail-closed kontrolü —
@@ -207,6 +215,62 @@ export class RecordPttResultDto {
   @IsOptional()
   @IsEnum(SubstituteRecipientBasis)
   substituteRecipientBasis?: SubstituteRecipientBasis;
+}
+
+/**
+ * Evrakta tebliğ tarihinin gerekçeli düzeltmesi (owner kararı 27.12.2026, soru 71); elektronik ve ilanen tebligatta ilk girişi de budur.
+ * Yalnız evrakın kendi rejiminin günleri verilir, verilmeyen gün değişmez.
+ */
+export class CorrectServiceDateDto {
+  /** Tebliğ edilmiş evrakta zorunlu; ilk girişte istenmez. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(400)
+  reason?: string;
+
+  /** Teslim günü; elektronik tebligatta elektronik adrese ulaştığı gün. */
+  @IsOptional()
+  @IsDateString()
+  deliveredDate?: string;
+
+  @IsOptional()
+  @IsDateString()
+  muhtarlikDate?: string;
+
+  /** Kapıya yapıştırma günü; ilanen tebligatta ilan günü. */
+  @IsOptional()
+  @IsDateString()
+  ilanDate?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  noticeSameDay?: boolean;
+
+  @IsOptional()
+  @IsDateString()
+  pttResultDate?: string;
+
+  @IsOptional()
+  @IsEnum(Tk20CompletionMode)
+  tk20CompletionMode?: Tk20CompletionMode;
+
+  @IsOptional()
+  @IsDateString()
+  tk20CompletionDate?: string;
+
+  @IsOptional()
+  @IsEnum(SubstituteRecipientBasis)
+  substituteRecipientBasis?: SubstituteRecipientBasis;
+
+  /** Usulsüz tebliğ (TK 32): true işaretler, false işareti kaldırır. */
+  @IsOptional()
+  @IsBoolean()
+  irregular?: boolean;
+
+  /** Muhatabın öğrendiğini beyan ettiği gün; yalnız usulsüz tebliğde. */
+  @IsOptional()
+  @IsDateString()
+  declaredDate?: string;
 }
 
 // Tebligat Güncelleme DTO

@@ -14,6 +14,7 @@
  */
 import { Injectable } from "@nestjs/common";
 import { PrismaService } from "../../../prisma/prisma.service";
+import { TK_32_UNDECLARED } from "../../legal-deadline/service-occurrence-deadline-rule";
 import { ServiceOccurrenceRecordedEventNotFoundError } from "./service-occurrence-recorded-event.errors";
 
 /**
@@ -118,10 +119,10 @@ export class ServiceOccurrenceRecordedEventAccessor {
     };
   }
 
-  /** Muhtara bırakıldı, ancak TK 21/2 kararı beklediği için rejimi yazılmadı: süre bu olgudan hesaplanamaz (R06b S21 K7). */
+  /** Muhtara bırakıldı ama rejimi yazılmadı ya da usulsüz tebliğde beyan günü yok: süre bu olgudan hesaplanamaz (R06b S21 K7, R06g soru 57). */
   async awaitsRegimeReview(tenantId: string, serviceOccurrenceId: string): Promise<boolean> {
     const occurrence = await this.prisma.serviceOccurrence.findFirst({
-      where: { id: serviceOccurrenceId, tenantId, sourceCode: "MUHTARLIGA_BIRAKILDI", serviceRegimeCode: null, serviceDateRole: null },
+      where: { id: serviceOccurrenceId, tenantId, sourceCode: { in: ["MUHTARLIGA_BIRAKILDI", TK_32_UNDECLARED] }, serviceRegimeCode: null, serviceDateRole: null },
       select: { id: true },
     });
     return !!occurrence;

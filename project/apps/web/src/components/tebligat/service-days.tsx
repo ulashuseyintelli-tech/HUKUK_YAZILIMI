@@ -1,0 +1,362 @@
+"use client";
+
+import { type ReactNode, useState } from "react";
+import {
+  api, type CorrectServiceDateInput, type ServiceDateCorrectionDTO, type ServiceTermDTO, type SubstituteRecipientBasis, type Tk20CompletionMode,
+} from "@/lib/api";
+
+/**
+ * Evrakın günleri: girme, gösterme ve düzeltme (owner kararı 27.12.2026, soru 27, 57 ve 71). İki tebligat paneli ve borçlu kartı buradan okur.
+ * Tebliğ gününü ve süreyi sunucu belirler; ekran gün hesaplamaz ve boş bir günü ötekinden doldurmaz.
+ */
+
+/** Gösterilen tebligat satırı; iki paneldeki satır tipleri buna uyar. */
+export interface NoticeRow {
+  id: string;
+  channel: string;
+  status: string;
+  pttResult?: string;
+  pttResultDate?: string | null;
+  tk21Type?: string | null;
+  deliveredAt?: string | null;
+  muhtarlikDate?: string | null;
+  ilanDate?: string | null;
+  serviceTerm?: ServiceTermDTO;
+  serviceDateCorrections?: ServiceDateCorrectionDTO[];
+  metadata?: { service?: { tk20?: { mode: Tk20CompletionMode; day: string; basis?: string | null }; irregular?: { declaredDay: string | null } } } | null;
+}
+
+/** Türkiye takvimindeki gün (YYYY-MM-DD). */
+const isoDay = (value: string | Date) => new Date(value).toLocaleDateString("en-CA", { timeZone: "Europe/Istanbul" });
+export const showDay = (value: string) => (/^\d{4}-\d{2}-\d{2}/.test(value) ? isoDay(value).split("-").reverse().join(".") : value);
+const inputDay = (value: string | null | undefined) => (value ? isoDay(value) : "");
+
+const isElectronic = (channel: string) => channel === "UETS" || channel === "KEP";
+/** Posta sonucu girilmeyen kanallar: tebliğ günü doğrudan evraka yazılır. */
+export const entersOwnDay = (channel: string) => isElectronic(channel) || channel === "ILANEN";
+const isServed = (row: NoticeRow) =>
+  row.status === "TESLIM_EDILDI" || row.status === "TEBLIG_EDILMIS_SAYILDI" || (row.status === "MUHTARLIGA_BIRAKILDI" && !!row.tk21Type);
+
+const COMPLETION: Record<Tk20CompletionMode, string> = {
+  NOTICE_POSTED: "Muhtara / kolluğa bırakıldı, ihbarname kapıya yapıştırıldı",
+  DELIVERED_TO_AUTHORIZED_PERSON: "Evrak kanunda sayılan kişiye verildi",
+};
+const BASIS: Record<SubstituteRecipientBasis, string> = {
+  ARTICLE_13: "Tüzel kişinin memuru ya da çalışanı (TK 13)",
+  ARTICLE_14: "Askerî birlikte nöbetçi amir ya da subay (TK 14)",
+  ARTICLE_16: "Aynı konutta oturan kişi ya da hizmetçi (TK 16)",
+  ARTICLE_17: "İşyerindeki memur ya da çalışan (TK 17)",
+  ARTICLE_18: "Otel, hastane, okul gibi yerin yöneticisi (TK 18)",
+};
+
+const LABEL = "block text-xs font-medium text-gray-600";
+const INPUT = "mt-1 w-full rounded border px-2 py-1.5 text-sm disabled:bg-gray-100";
+
+function DayInput({ label, value, onChange, required, disabled }: { label: string; value: string; onChange: (value: string) => void; required?: boolean; disabled?: boolean }) {
+  return (
+    <label className={LABEL}>
+      {label}{required && " *"}
+      <input type="date" value={value} required={required} disabled={disabled} onChange={(event) => onChange(event.target.value)} className={INPUT} />
+    </label>
+  );
+}
+
+function Tick({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <label className="flex items-start gap-2 text-xs text-gray-700">
+      <input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} className="mt-0.5" />
+      {label}
+    </label>
+  );
+}
+
+interface Tk20Value { mode: Tk20CompletionMode | ""; day: string; basis: SubstituteRecipientBasis | "" }
+const tk20Body = ({ mode, day, basis }: Tk20Value) => ({
+  tk20CompletionMode: mode || undefined,
+  tk20CompletionDate: day || undefined,
+  substituteRecipientBasis: (mode === "DELIVERED_TO_AUTHORIZED_PERSON" && basis) || undefined,
+});
+
+function Tk20Fields({ value, onChange }: { value: Tk20Value; onChange: (value: Tk20Value) => void }) {
+  const toPerson = value.mode === "DELIVERED_TO_AUTHORIZED_PERSON";
+  return (
+    <>
+      <label className={LABEL}>
+        Nasıl tamamlandı *
+        <select required value={value.mode} onChange={(event) => onChange({ ...value, mode: event.target.value as Tk20Value["mode"] })} className={INPUT}>
+          <option value="">Seçin...</option>
+          {Object.entries(COMPLETION).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+        </select>
+      </label>
+      {toPerson && (
+        <label className={LABEL}>
+          Teslim alanın sıfatı *
+          <select required value={value.basis} onChange={(event) => onChange({ ...value, basis: event.target.value as Tk20Value["basis"] })} className={INPUT}>
+            <option value="">Seçin...</option>
+            {Object.entries(BASIS).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+          </select>
+        </label>
+      )}
+      {value.mode && <DayInput label={toPerson ? "Evrakın verildiği gün" : "Kapıya yapıştırıldığı gün"} required value={value.day} onChange={(day) => onChange({ ...value, day })} />}
+      <p className="text-xs text-gray-600">Evrak kişiye verilmişse tebliğ o gündür; kapıya yapıştırılmışsa yapıştırmadan 15 gün sonradır (TK 20).</p>
+    </>
+  );
+}
+
+// ==================== POSTA SONUCU FORMU ====================
+
+export interface PostalDays { muhtarlikDate: string; ilanDate: string; noticeSameDay: boolean; tk20: boolean; completion: Tk20Value }
+export const EMPTY_POSTAL_DAYS: PostalDays = { muhtarlikDate: "", ilanDate: "", noticeSameDay: false, tk20: false, completion: { mode: "", day: "", basis: "" } };
+
+/** TK 20 ancak bu sonuçlarla birlikte olur; başka sonuca geçilince işaret sayılmaz. */
+const allowsTk20 = (pttResult: string) => ["MUHTARLIGA_BIRAKILDI", "IMTINA", "AYNI_KONUTTA_TESLIM", "ISYERINDE_TESLIM"].includes(pttResult);
+/** Bilinen adreste imtina da TK 21/1'dir. */
+const isLeftWithMuhtar = (pttResult: string, addressType: string) => pttResult === "MUHTARLIGA_BIRAKILDI" || (pttResult === "IMTINA" && addressType === "BILINEN");
+
+/** Muhtara bırakılan evrakta ve TK 20'de posta sonucu günü boş bırakılabilir; öteki sonuçlarda gün zorunludur. */
+export const needsResultDay = (pttResult: string, addressType: string, days: PostalDays) =>
+  !isLeftWithMuhtar(pttResult, addressType) && !(days.tk20 && allowsTk20(pttResult));
+
+export function postalDaysBody(pttResult: string, addressType: string, days: PostalDays) {
+  const empty = { muhtarlikDate: undefined, ilanDate: undefined, noticeSameDay: undefined, tk20CompletionMode: undefined, tk20CompletionDate: undefined, substituteRecipientBasis: undefined };
+  if (days.tk20 && allowsTk20(pttResult)) return { ...empty, tk21Type: "TK_20" as const, muhtarlikDate: days.muhtarlikDate || undefined, ...tk20Body(days.completion) };
+  if (!isLeftWithMuhtar(pttResult, addressType)) return empty;
+  return { ...empty, muhtarlikDate: days.muhtarlikDate || undefined, ...(days.noticeSameDay ? { noticeSameDay: true } : { ilanDate: days.ilanDate || undefined }) };
+}
+
+export function PostalDayFields({ pttResult, addressType, storedNoticeDay, value, onChange }: {
+  pttResult: string;
+  addressType: string;
+  /** Önceki girişte yazılmış yapıştırma günü; boş bırakılırsa o kalır. */
+  storedNoticeDay?: string | null;
+  value: PostalDays;
+  onChange: (value: PostalDays) => void;
+}) {
+  const muhtar = isLeftWithMuhtar(pttResult, addressType);
+  if (!muhtar && !allowsTk20(pttResult)) return null;
+  const noticeDay = value.noticeSameDay ? value.muhtarlikDate : value.ilanDate;
+  return (
+    <fieldset className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
+      <legend className="px-1 text-xs font-medium text-amber-700">Mazbatadaki günler</legend>
+      <Tick label="Muhatap adresten geçici olarak ayrılmış (TK 20)" checked={value.tk20} onChange={(tk20) => onChange({ ...value, tk20 })} />
+      {(muhtar || value.tk20) && value.completion.mode !== "DELIVERED_TO_AUTHORIZED_PERSON" && (
+        <DayInput label="Muhtarlığa Bırakılma Tarihi (muhtar / kolluk)" value={value.muhtarlikDate} onChange={(muhtarlikDate) => onChange({ ...value, muhtarlikDate })} />
+      )}
+      {value.tk20 ? (
+        <Tk20Fields value={value.completion} onChange={(completion) => onChange({ ...value, completion })} />
+      ) : muhtar && (
+        <>
+          <Tick label="İhbarname aynı gün kapıya yapıştırıldı" checked={value.noticeSameDay} onChange={(noticeSameDay) => onChange({ ...value, noticeSameDay })} />
+          <DayInput label="İhbar Yapıştırma Tarihi (kapıya)" value={noticeDay} disabled={value.noticeSameDay} onChange={(ilanDate) => onChange({ ...value, ilanDate })} />
+          {noticeDay ? (
+            <p className="text-xs text-gray-600">Tebliğ günü ihbarnamenin kapıya yapıştırıldığı gündür (TK 21); muhtara bırakma ve posta sonucu günü onun yerine geçmez.</p>
+          ) : storedNoticeDay ? (
+            <p className="text-xs text-gray-600">Boş bırakılırsa evrakta kayıtlı yapıştırma günü ({showDay(storedNoticeDay)}) kalır.</p>
+          ) : (
+            <p className="text-xs font-medium text-red-700">Kapıya yapıştırma günü boş: süre başlamaz, avukat incelemesi açılır. İnceleme beklemek süreyi durdurmaz.</p>
+          )}
+          <p className="text-xs text-gray-600">TK 21/1 ya da 21/2 burada seçilmez; adres türüne ve adres kaydındaki karara bakılır.</p>
+        </>
+      )}
+    </fieldset>
+  );
+}
+
+// ==================== EVRAKIN GÜNLERİ ====================
+
+const CORRECTED: Record<string, string> = {
+  sonuc: "Posta sonucu", teblig: "Tebliğ günü", muhtar: "Muhtara bırakıldı", yapistirma: "Kapıya yapıştırma / ilan", teslim: "Teslim", postaSonucu: "Posta sonucu günü",
+  tk20Bicim: "TK 20 biçimi", tk20Gun: "TK 20 günü", usulsuzBeyan: "Usulsüz tebliğ, beyan edilen gün",
+};
+const changesOf = ({ from, to }: ServiceDateCorrectionDTO, results: Record<string, string>) => {
+  const show = (key: string, value: string | null | undefined) =>
+    !value ? "yok" : key === "sonuc" ? results[value] ?? "başka sonuç" : key === "tk20Bicim" ? COMPLETION[value as Tk20CompletionMode] ?? "başka biçim" : showDay(value);
+  return Object.keys(CORRECTED).filter((key) => (from[key] ?? null) !== (to[key] ?? null)).map((key) => `${CORRECTED[key]}: ${show(key, from[key])} → ${show(key, to[key])}`);
+};
+
+/** Evrakta kayıtlı günler, sunucunun belirlediği tebliğ günü ve süre, düzeltme geçmişi. Sonucu girilmemiş evrakta hiçbir şey göstermez. */
+export function NoticeDays({ notice, results }: { notice: NoticeRow; results: Record<string, string> }) {
+  const { serviceTerm: term, tk21Type, metadata } = notice;
+  const { tk20, irregular } = metadata?.service ?? {};
+  const served = isServed(notice);
+  const muhtar = notice.status === "MUHTARLIGA_BIRAKILDI";
+  if (!served && !muhtar && !notice.serviceDateCorrections?.length) return null;
+
+  const rows: Array<[string, string | null | undefined, string?]> = [
+    ...(muhtar ? ([["Muhtara / kolluğa bırakıldı", notice.muhtarlikDate]] as typeof rows) : []),
+    ...(muhtar && tk21Type !== "TK_20" ? ([["Kapıya yapıştırıldı", notice.ilanDate]] as typeof rows) : []),
+    ...(tk21Type === "TK_20" ? ([["TK 20 tamamlandı", tk20?.day]] as typeof rows) : []),
+    ...(notice.channel === "ILANEN" ? ([["İlan günü", notice.ilanDate]] as typeof rows) : []),
+    ...(isElectronic(notice.channel) ? ([["Elektronik adrese ulaştı", notice.deliveredAt]] as typeof rows) : []),
+    ...(!entersOwnDay(notice.channel) ? ([["Posta sonucu", notice.pttResultDate]] as typeof rows) : []),
+    ...(irregular ? ([["Beyan edilen öğrenme günü", irregular.declaredDay]] as typeof rows) : []),
+    ...(served || muhtar ? ([["Hukuki tebliğ günü", term?.serviceDay, "Belirlenemedi"]] as typeof rows) : []),
+    ...(term?.firstDay ? ([["Sürenin ilk günü", term.firstDay]] as typeof rows) : []),
+    ...(term?.lastDay ? ([["Son gün", term.lastDay]] as typeof rows) : []),
+  ];
+  return (
+    <section aria-label="Evrakın günleri" className="mb-3 space-y-1 rounded-lg bg-gray-50 p-2 text-left text-xs">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
+        {rows.map(([label, value, missing = "Yazılmamış"]) => (
+          <div key={label} className="contents">
+            <dt className="text-gray-500">{label}</dt>
+            <dd className={value ? "font-medium text-gray-800" : "text-red-700"}>{value ? showDay(value) : missing}</dd>
+          </div>
+        ))}
+      </dl>
+      {irregular && <p className="font-medium text-amber-700">Usulsüz tebliğ (TK 32): tebliğ günü muhatabın beyan ettiği öğrenme günüdür.</p>}
+      {term?.status === "REVIEW" && <p role="status" className="rounded border border-red-200 bg-red-50 p-2 text-red-700">{term.text}</p>}
+      {term?.status === "DAY_ONLY" && <p className="text-gray-600">{term.text}</p>}
+      {term?.holidayNote && <p className="text-gray-700">{term.holidayNote}</p>}
+      {!!notice.serviceDateCorrections?.length && (
+        <details>
+          <summary className="cursor-pointer text-gray-600">Tarih geçmişi ({notice.serviceDateCorrections.length})</summary>
+          <ul className="mt-1 space-y-1">
+            {[...notice.serviceDateCorrections].reverse().map((correction) => (
+              <li key={correction.at} className="border-l-2 border-gray-200 pl-2">
+                <p>{showDay(correction.at)}: {correction.reason}</p>
+                {changesOf(correction, results).map((change) => <p key={change} className="text-gray-600">{change}</p>)}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </section>
+  );
+}
+
+// ==================== TEBLİĞ TARİHİNİ DÜZELT ====================
+
+type DayKey = "deliveredDate" | "muhtarlikDate" | "ilanDate" | "pttResultDate";
+
+function CorrectServiceDateDialog({ notice, title, onClose, onSaved }: { notice: NoticeRow; title: string; onClose: () => void; onSaved: () => void }) {
+  const served = isServed(notice);
+  const stored = notice.metadata?.service;
+  const isTk21 = notice.tk21Type === "TK_21_1" || notice.tk21Type === "TK_21_2";
+  const isTk20 = notice.tk21Type === "TK_20";
+  const initial: Record<DayKey, string> = {
+    deliveredDate: inputDay(notice.deliveredAt), muhtarlikDate: inputDay(notice.muhtarlikDate), ilanDate: inputDay(notice.ilanDate), pttResultDate: inputDay(notice.pttResultDate),
+  };
+  const initialTk20: Tk20Value = { mode: stored?.tk20?.mode ?? "", day: stored?.tk20?.day ?? "", basis: (stored?.tk20?.basis as SubstituteRecipientBasis | undefined) ?? "" };
+  const [days, setDays] = useState(initial);
+  const [sameDay, setSameDay] = useState(false);
+  const [tk20, setTk20] = useState(initialTk20);
+  const [irregular, setIrregular] = useState(!!stored?.irregular);
+  const [declaredDate, setDeclaredDate] = useState(stored?.irregular?.declaredDay ?? "");
+  const [reason, setReason] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Tek günü olan evrakta (teslim, elektronik, ilan) gün zorunludur; kayıtlı bir gün boşaltılamaz, yalnız değiştirilir.
+  const field = (key: DayKey, label: string, only = false, disabled = false) => (
+    <DayInput label={label} value={key === "ilanDate" && sameDay ? days.muhtarlikDate : days[key]} required={only || !!initial[key]} disabled={disabled} onChange={(value) => setDays({ ...days, [key]: value })} />
+  );
+  const fields: ReactNode = isTk21 ? (
+    <>
+      {field("muhtarlikDate", "Muhtara / kolluğa bırakılma günü")}
+      <Tick label="İhbarname aynı gün kapıya yapıştırıldı" checked={sameDay} onChange={setSameDay} />
+      {field("ilanDate", "Kapıya yapıştırma günü", true, sameDay)}
+      {field("pttResultDate", "Posta sonucu günü")}
+    </>
+  ) : isTk20 ? (
+    <>
+      {field("muhtarlikDate", "Muhtara / kolluğa bırakılma günü")}
+      <Tk20Fields value={tk20} onChange={setTk20} />
+      {field("pttResultDate", "Posta sonucu günü")}
+    </>
+  ) : isElectronic(notice.channel) ? (
+    <>
+      {field("deliveredDate", "Elektronik adrese ulaştığı gün", true)}
+      <p className="text-xs text-gray-600">Tebliğ, bu günü izleyen beşinci günün sonunda yapılmış sayılır (TK 7/a). Hukuki tebliğ gününü program hesaplar; siz ulaştığı günü yazın.</p>
+    </>
+  ) : notice.channel === "ILANEN" ? field("ilanDate", "İlan günü", true) : field("deliveredDate", "Teslim günü", true);
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const body: CorrectServiceDateInput = {};
+    if (irregular) Object.assign(body, { irregular: true }, declaredDate && { declaredDate });
+    else {
+      if (stored?.irregular) body.irregular = false;
+      for (const key of Object.keys(days) as DayKey[]) if (days[key] && days[key] !== initial[key] && !(key === "ilanDate" && sameDay)) body[key] = days[key];
+      if (sameDay) body.noticeSameDay = true;
+      if (isTk20 && JSON.stringify(tk20) !== JSON.stringify(initialTk20)) Object.assign(body, tk20Body(tk20));
+    }
+    if (served) body.reason = reason.trim();
+    setError(null);
+    setSaving(true);
+    try {
+      const { message } = await api.correctServiceDate(notice.id, body);
+      onSaved();
+      alert(message);
+    } catch (failure) {
+      setError((failure as Error).message || "Tebliğ günü kaydedilemedi.");
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 text-left">
+      <div role="dialog" aria-modal="true" aria-label={title} className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg bg-white p-6">
+        <h4 className="mb-4 font-medium">{title}</h4>
+        <form onSubmit={submit} className="space-y-3">
+          {!irregular && fields}
+          {served && (
+            <>
+              <Tick label="Tebliğ usulsüz; muhatap evrakı sonradan öğrendi (TK 32)" checked={irregular} onChange={setIrregular} />
+              {irregular && (
+                <>
+                  <DayInput label="Muhatabın beyan ettiği öğrenme günü" value={declaredDate} onChange={setDeclaredDate} />
+                  <p className="text-xs text-gray-600">Tebliğ günü beyan edilen gündür; mazbatadaki günler kayıtta kalır. Beyan yoksa boş bırakın: süre başlamaz, avukat incelemesi açılır.</p>
+                </>
+              )}
+              <label className={LABEL}>
+                Gerekçe *
+                <textarea required maxLength={400} rows={2} value={reason} onChange={(event) => setReason(event.target.value)} className={INPUT} />
+              </label>
+              <p className="text-xs text-gray-600">Eski gün evrakın tarih geçmişinde kalır. Borçlu kartı, süre ve açık görev bu evrakı izler.</p>
+            </>
+          )}
+          {error && <p role="alert" className="rounded bg-red-50 p-2 text-xs text-red-700">{error}</p>}
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={onClose} className="rounded border px-3 py-1.5 text-sm hover:bg-gray-100">Vazgeç</button>
+            <button type="submit" disabled={saving} className="rounded bg-indigo-500 px-3 py-1.5 text-sm text-white hover:bg-indigo-600 disabled:opacity-50">{saving ? "Kaydediliyor..." : "Kaydet"}</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+/** Tebliğ edilmiş evrakta gün düzeltme, elektronik ve ilanen tebligatta ilk gün girişi. Başka evrakta düğme yoktur. */
+export function CorrectServiceDate({ notice, onSaved }: { notice: NoticeRow; onSaved: () => void }) {
+  const [open, setOpen] = useState(false);
+  const served = isServed(notice);
+  if (!served && !(entersOwnDay(notice.channel) && notice.status === "GONDERILDI")) return null;
+  const title = served ? "Tebliğ Tarihini Düzelt" : "Tebliğ Gününü Gir";
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)} className="rounded-lg border border-indigo-300 px-3 py-1.5 text-xs text-indigo-700 hover:bg-indigo-50">{title}</button>
+      {open && <CorrectServiceDateDialog notice={notice} title={title} onClose={() => setOpen(false)} onSaved={() => { setOpen(false); onSaved(); }} />}
+    </>
+  );
+}
+
+// ==================== BORÇLU KARTI ====================
+
+const DAY_MS = 86_400_000;
+
+/** Borçlu kartındaki süre: evraktan gelen günler ve kalan gün. Sürenin dolması kesinleşme değildir (karar 10-C). */
+export function ServiceTermBox({ term }: { term: ServiceTermDTO }) {
+  if (term.status === "REVIEW") return <p role="status" className="rounded border border-red-200 bg-red-50 p-2 text-xs text-red-700">{term.text}</p>;
+  if (term.status === "DAY_ONLY" || !term.firstDay || !term.lastDay) return <p className="text-xs text-gray-600">{term.text}</p>;
+  const left = Math.round((Date.parse(term.lastDay) - Date.parse(isoDay(new Date()))) / DAY_MS);
+  const color = left < 0 ? "bg-slate-500" : left <= 2 ? "bg-red-500" : left <= 5 ? "bg-amber-500" : "bg-blue-500";
+  return (
+    <div className="space-y-1 rounded border border-amber-200 bg-amber-50 p-1.5 text-xs text-gray-700">
+      <span className={`inline-block rounded px-2 py-0.5 font-bold text-white ${color}`}>{left < 0 ? "Son gün geçti" : left === 0 ? "Bugün son gün" : `${left} gün kaldı`}</span>
+      <p>İlk hesap günü {showDay(term.firstDay)}, son gün {showDay(term.lastDay)}.</p>
+      {term.holidayNote && <p>{term.holidayNote}</p>}
+      <p className="text-gray-500">Süre evrakın tebliğ gününden hesaplanır; dolması kesinleşme değildir.</p>
+    </div>
+  );
+}

@@ -1,14 +1,14 @@
-import type { Prisma, Tebligat } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import { turkeyCalendarDate } from "@/common/turkey-calendar";
-import { LegalDeadlineService } from "../legal-deadline/legal-deadline.service";
 import { DELIVERY_STATUSES } from "./service-status-history";
+import { isServed, legalServiceDayOf, type Notice } from "./service-term";
 import { isThirdPartyNotice } from "./tebligat-debtor-link";
 
 /**
  * Borçlu kartındaki tebliğ tarihi ile tebligat kaydındaki farklı günse iki tarihi birlikte söyleyen uyarı.
  *
- * Kart elle düzeltilince tebligat kaydı değişmez; yasal süre (LegalDeadlineSnapshot, kanonik kesinleştirme günü) tebligattan, ekrandaki
- * kesinleşme geri sayımı karttan okunur. Hangi günün esas alınacağı hukuki karardır: burada seçilmez, hiçbir kayıt ve hesap değişmez.
+ * Kaynak evraktır, kart onu izler (owner kararı 27.12.2026, soru 71); eski kayıtlar kendiliğinden değişmediği için fark kalmış olabilir.
+ * Fark sürerken süre gösterilmez (service-term). Hangi günün doğru olduğu burada seçilmez, hiçbir kayıt değişmez.
  */
 export interface ServiceDateConflict {
   /** Türkiye takvim günleri (YYYY-MM-DD). */
@@ -19,37 +19,11 @@ export interface ServiceDateConflict {
 }
 
 type Card = { id: string; serviceStatus?: string | null; deliveredAt?: Date | null };
-type Notice = Pick<
-  Tebligat,
-  "id" | "caseDebtorId" | "tebligatType" | "channel" | "status" | "tk21Type" | "deliveredAt" | "muhtarlikDate" | "ilanDate" | "pttResultDate" | "tebligSayilmaDate" | "createdAt"
->;
-
-/** Tebliğ yapılmış sayılan tebligat: iptal, iade, gönderilmemiş, sonuç bekleyen ve incelemedeki (rejimi yazılmamış) kayıt sayılmaz. */
-const isServed = (row: Notice) =>
-  row.status === "TESLIM_EDILDI" || row.status === "TEBLIG_EDILMIS_SAYILDI" || (row.status === "MUHTARLIGA_BIRAKILDI" && !!row.tk21Type);
-
-/**
- * Tebligatın kendi tebliğ günü ve kartta görülmesi olağan olan günler. Elektronik ve ilanen tebliğde hukuki tebliğ günü teslimden / ilandan
- * sonradır, muhtar sonucunda kart posta sonuç gününü taşır, eski kuralla yazılmış kayıt +15'li tebliğ sayılma gününü taşır; bunlar çelişki
- * değildir. Günü tebligat satırından belirlenemeyen kayıt (ör. TK 20) karşılaştırılmaz.
- */
-function daysOf(row: Notice): { day: string; expected: Set<string> } | null {
-  const facts = LegalDeadlineService.buildLegalServiceDateFacts(row);
-  const legal = LegalDeadlineService.determineLegalServiceDate(row);
-  if (!facts || !legal) return null;
-  const others = row.tk21Type ? [row.pttResultDate, row.tebligSayilmaDate] : [row.tebligSayilmaDate];
-  const dates = [facts.baseDate, legal.legalServiceDate, ...others].filter((date): date is Date => !!date);
-  return { day: turkeyCalendarDate(facts.baseDate), expected: new Set(dates.map(turkeyCalendarDate)) };
-}
 
 const show = (day: string) => day.split("-").reverse().join(".");
 
-function describe(cardDay: string, tebligatDay: string): string {
-  const used = process.env.LEGAL_TIME_CUTOVER === "true"
-    ? "Yasal süre tebligat kaydından hesaplanır; borçlu kartındaki tarih süreyi değiştirmez."
-    : "Yasal süre tebligat kaydından, borçlu kartındaki kesinleşme geri sayımı ise kart tarihinden hesaplanır.";
-  return `Tebliğ tarihi iki kayıtta farklı: borçlu kartında ${show(cardDay)}, tebligat kaydında ${show(tebligatDay)}. ${used} Evrakı inceleyip doğru günü belirleyin; bu uyarı hiçbir kaydı ve hesabı değiştirmez.`;
-}
+const describe = (cardDay: string, tebligatDay: string): string =>
+  `Tebliğ tarihi iki kayıtta farklı: borçlu kartında ${show(cardDay)}, evrakta ${show(tebligatDay)}. Süre bu yüzden gösterilmiyor. Mazbatayı hemen inceleyin; doğru günü evraktaki "Tebliğ tarihini düzelt" ile kaydedin, kart evrakı izler.`;
 
 /**
  * Verilen dosya borçlularından tarihi çelişenler. Kart günü borçlunun tebliğ edilmiş evrakından HERHANGİ biriyle uyuşuyorsa uyarı yoktur
@@ -67,10 +41,10 @@ export async function serviceDateConflicts(
   for (const card of dated) {
     const cardDay = turkeyCalendarDate(card.deliveredAt!);
     const served = rows.flatMap((row) => {
-      const days = row.caseDebtorId === card.id && isServed(row) ? daysOf(row) : null;
-      return days ? [{ row, ...days }] : [];
+      const legal = row.caseDebtorId === card.id && isServed(row) ? legalServiceDayOf(row) : null;
+      return legal ? [{ row, day: legal.toISOString().slice(0, 10) }] : [];
     });
-    if (served.some(({ expected }) => expected.has(cardDay))) continue;
+    if (served.some(({ day }) => day === cardDay)) continue;
     const latest = served.find(({ row }) => !isThirdPartyNotice(row.tebligatType));
     if (latest) conflicts.set(card.id, { cardDay, tebligatDay: latest.day, tebligatId: latest.row.id, text: describe(cardDay, latest.day) });
   }

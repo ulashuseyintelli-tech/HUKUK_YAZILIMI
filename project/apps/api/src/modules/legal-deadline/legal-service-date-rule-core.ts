@@ -27,6 +27,7 @@ import {
   ServiceCompletionMode,
   SubstituteRecipientBasis,
 } from "@prisma/client";
+import { addCalendarDays } from "./execution-period";
 
 const PUBLICATION_DELAY_DAYS = 7;
 const ELECTRONIC_DELAY_DAYS = 5;
@@ -113,7 +114,7 @@ export function resolveLegalServiceDate(facts: LegalServiceDateFacts): LegalServ
       }
       if (serviceCompletionMode === ServiceCompletionMode.NOTICE_POSTED) {
         return {
-          legalServiceDate: addDays(baseDate, TK20_NOTICE_POSTED_DELAY_DAYS),
+          legalServiceDate: addCalendarDays(baseDate, TK20_NOTICE_POSTED_DELAY_DAYS),
           calculationRule: "TK_20_NOTICE_POSTED_PLUS_15_DAYS",
           deadlineReasonCode: "TK_20",
         };
@@ -128,7 +129,7 @@ export function resolveLegalServiceDate(facts: LegalServiceDateFacts): LegalServ
     case ServiceOccurrenceRegimeCode.PUBLICATION:
       requireNoCompletionMode(serviceRegimeCode, serviceCompletionMode);
       return {
-        legalServiceDate: addDays(baseDate, PUBLICATION_DELAY_DAYS),
+        legalServiceDate: addCalendarDays(baseDate, PUBLICATION_DELAY_DAYS),
         calculationRule: "PUBLICATION_PLUS_7_DAYS",
         deadlineReasonCode: "ILANEN_M31",
       };
@@ -136,7 +137,7 @@ export function resolveLegalServiceDate(facts: LegalServiceDateFacts): LegalServ
     case ServiceOccurrenceRegimeCode.ELECTRONIC:
       requireNoCompletionMode(serviceRegimeCode, serviceCompletionMode);
       return {
-        legalServiceDate: addDays(baseDate, ELECTRONIC_DELAY_DAYS),
+        legalServiceDate: addCalendarDays(baseDate, ELECTRONIC_DELAY_DAYS),
         calculationRule: "ELECTRONIC_PLUS_5_DAYS",
         deadlineReasonCode: "UETS_M7A",
       };
@@ -166,10 +167,4 @@ function requireNoCompletionMode(
       `${regimeCode} does not accept a serviceCompletionMode (got ${completionMode})`,
     );
   }
-}
-
-function addDays(date: Date, days: number): Date {
-  const result = new Date(date);
-  result.setDate(result.getDate() + days);
-  return result;
 }

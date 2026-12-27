@@ -73,7 +73,7 @@ describeDb("R06d — tebligat sonucu kapıları (gerçek HTTP + tek kullanımlı
       } as never,
     });
     const result = async (body: object, tebligatId = id) => {
-      const res = await http.post(w.u.link, `/tebligat/${tebligatId}/ptt-result`, body);
+      const res = await http.post(w.u.link, `/tebligat/${tebligatId}/ptt-result`, { pttResultNote: "Sentetik gerekçe", ...body });
       if (res.status !== 201) throw new Error(`posta sonucu ${res.status}: ${JSON.stringify(res.body)}`);
       return res.body;
     };
@@ -183,7 +183,7 @@ describeDb("R06d — tebligat sonucu kapıları (gerçek HTTP + tek kullanımlı
     });
   });
 
-  describe("TK 21/1: muhtara bırakılma tarihi yoksa bugünün tarihi yazılmaz (27/a)", () => {
+  describe("TK 21/1: kapıya yapıştırma günü yoksa başka gün yazılmaz (27/a, R06g soru 57)", () => {
     it.each([
       ["muhtara bırakıldı", MUHTAR, "2026-07-22"],
       ["imtina", { pttResult: "IMTINA" }, "2026-07-22"],
@@ -192,7 +192,7 @@ describeDb("R06d — tebligat sonucu kapıları (gerçek HTTP + tek kullanımlı
       const t = await world();
       const response = await t.result({ ...body, pttResultDate });
       expect(response).toMatchObject({ reviewRequired: true, message: expect.stringContaining("tebliğ rejimi ve tarihi yazılmadı") });
-      for (const part of ["Muhtarlığa bırakılma tarihi girilmemiş.", "Posta sonucunu muhtarlığa bırakılma tarihiyle yeniden girin."]) expect(response.message).toContain(part);
+      for (const part of ["İhbarnamenin kapıya yapıştırıldığı gün girilmemiş.", "Mazbatadaki yapıştırma gününü yazıp posta sonucunu yeniden girin."]) expect(response.message).toContain(part);
       expect(response.message).not.toContain("TK 21/2");
       expect(await t.row()).toMatchObject({
         status: "MUHTARLIGA_BIRAKILDI", pttResult: body.pttResult, pttResultDate: pttResultDate ? new Date(pttResultDate) : null,
@@ -201,7 +201,7 @@ describeDb("R06d — tebligat sonucu kapıları (gerçek HTTP + tek kullanımlı
       expect(await t.occurrence()).toMatchObject({ sourceCode: "MUHTARLIGA_BIRAKILDI", serviceRegimeCode: null, serviceDateRole: null });
       expect(await t.debtorState()).toEqual(["NOT_STARTED", null]);
       expect((await t.listed()).tk21_2ReviewRequired).toBe(true);
-      expect(await t.tasks()).toMatchObject([{ status: "PENDING", title: "Muhtara bırakılan tebligatı inceleyin (TK 21/1 tarihi eksik)" }]);
+      expect(await t.tasks()).toMatchObject([{ status: "PENDING", title: "Muhtara bırakılan tebligatı inceleyin (yapıştırma günü eksik)" }]);
       expect(await t.consume()).toBe(0);
     });
 
@@ -210,23 +210,23 @@ describeDb("R06d — tebligat sonucu kapıları (gerçek HTTP + tek kullanımlı
       const priority = async () => (await http.get(w.u.link, `/tebligat/check-priority/${t.caseId}?caseDebtorId=${t.caseDebtorId}`)).body;
       await t.result({ ...MUHTAR, pttResultDate: "2026-07-22" });
       expect(await priority()).toMatchObject({ suggestedAction: "BEKLE", canUseMernis: false, mustUseBilinen: false });
-      await t.result({ ...MUHTAR, pttResultDate: "2026-07-22", muhtarlikDate: "2026-07-21" });
+      await t.result({ ...MUHTAR, pttResultDate: "2026-07-22", muhtarlikDate: "2026-07-20", ilanDate: "2026-07-21" });
       expect(await t.row()).toMatchObject({ tk21Type: "TK_21_1", tebligSayilmaDate: new Date("2026-07-21"), nextAction: "TEBLIG_TAMAMLANDI" });
-      expect(await t.debtorState()).toEqual(["MUHTAR", "2026-07-22"]);
+      expect(await t.debtorState()).toEqual(["MUHTAR", "2026-07-21"]);
       expect(await t.tasks()).toMatchObject([{ status: "COMPLETED" }]);
       expect(await priority()).toMatchObject({ suggestedAction: "TEBLIG_TAMAMLANDI" });
       expect(await t.consume()).toBe(1);
     });
 
-    it("önceki girişte kayıtlı muhtar tarihi yeniden istenmez", async () => {
+    it("önceki girişte kayıtlı yapıştırma günü yeniden istenmez", async () => {
       const t = await world();
-      await t.result({ ...MUHTAR, pttResultDate: "2026-07-22", muhtarlikDate: "2026-07-21" });
+      await t.result({ ...MUHTAR, pttResultDate: "2026-07-22", ilanDate: "2026-07-21" });
       await t.result({ ...MUHTAR, pttResultDate: "2026-07-23" });
       expect(await t.row()).toMatchObject({ tk21Type: "TK_21_1", tebligSayilmaDate: new Date("2026-07-21") });
     });
 
     it.each([
-      ["TK 21/1", {}, { muhtarlikDate: "2026-07-21" }, "TK_21_1"],
+      ["TK 21/1", {}, { ilanDate: "2026-07-21" }, "TK_21_1"],
       ["TK 21/2", { addressType: "MERNIS" }, { ilanDate: "2026-07-21" }, "TK_21_2"],
     ])("%s: sonuç tarihi girilmemişse olgu, borçlu ve süre bugünden değil tebliğ gününden yazılır", async (_label, over, dates, tk21Type) => {
       const t = await world(over);
@@ -240,7 +240,7 @@ describeDb("R06d — tebligat sonucu kapıları (gerçek HTTP + tek kullanımlı
     it("iade sonucu muhtara bırakıldı diye düzeltilince iadenin tarihi borçluya tebliğ tarihi olarak geçmez", async () => {
       const t = await world();
       await t.result({ pttResult: "TASINMIS", pttResultDate: "2026-07-10" });
-      await t.result({ ...MUHTAR, muhtarlikDate: "2026-07-21" });
+      await t.result({ ...MUHTAR, ilanDate: "2026-07-21" });
       expect([(await t.row()).pttResultDate, await t.debtorState()]).toEqual([null, ["MUHTAR", "2026-07-21"]]);
     });
 
@@ -255,7 +255,7 @@ describeDb("R06d — tebligat sonucu kapıları (gerçek HTTP + tek kullanımlı
   // R06d inceleme, belge bulgusu 7: yalnız 21/2 siliniyordu; 21/1 ve TK 20 rejimi ile tebliğ günü sonraki sonuçta duruyordu.
   describe("muhtar sonucu düzeltilince önceki rejim ve tebliğ günü kalmaz", () => {
     const TK20 = { ...MUHTAR, tk21Type: "TK_20", tk20CompletionMode: "NOTICE_POSTED", tk20CompletionDate: "2026-07-06", pttResultDate: "2026-07-06", muhtarlikDate: "2026-07-06" };
-    const TK211 = { ...MUHTAR, pttResultDate: "2026-07-06", muhtarlikDate: "2026-07-06" };
+    const TK211 = { ...MUHTAR, pttResultDate: "2026-07-06", ilanDate: "2026-07-06" };
     const notes = async (t: { caseDebtorId: string }) =>
       (await db.serviceHistory.findMany({ where: { caseDebtorId: t.caseDebtorId }, orderBy: { createdAt: "asc" } })).map((row) => row.note).filter((note) => note?.includes("geri alındı"));
 
@@ -268,6 +268,7 @@ describeDb("R06d — tebligat sonucu kapıları (gerçek HTTP + tek kullanımlı
       const t = await world();
       await t.result(first);
       expect((await t.row()).tebligSayilmaDate).not.toBeNull();
+      await expect(t.result({ pttResult, pttResultDate: "2026-07-20", pttResultNote: undefined })).rejects.toThrow(/posta sonucu 400: .*Gerekçeyi açıklama alanına yazın/); // R06g soru 71
       const { message } = await t.result({ pttResult, pttResultDate: "2026-07-20" });
       expect(await t.row()).toMatchObject({ status, tk21Type: null, tebligSayilmaDate: null });
       expect(await t.debtorState()).toEqual(debtor);
@@ -278,15 +279,18 @@ describeDb("R06d — tebligat sonucu kapıları (gerçek HTTP + tek kullanımlı
     it("aynı rejim yeniden girilince geri alma yazılmaz", async () => {
       const t = await world();
       await t.result(TK211);
-      const { message } = await t.result({ ...TK211, muhtarlikDate: "2026-07-07" });
-      expect(await t.row()).toMatchObject({ tk21Type: "TK_21_1", tebligSayilmaDate: new Date("2026-07-07") });
+      const { message } = await t.result({ ...TK211, pttResultDate: "2026-07-07" });
+      expect(await t.row()).toMatchObject({ tk21Type: "TK_21_1", tebligSayilmaDate: new Date("2026-07-06") });
       expect([message.includes("geri alındı"), await notes(t)]).toEqual([false, []]);
+      // Aynı sonuçta tebliğ günü yeniden girişle değişmez; gerekçeli düzeltme istenir (R06g soru 71).
+      await expect(t.result({ ...TK211, ilanDate: "2026-07-07" })).rejects.toThrow(/posta sonucu 409: .*Tebliğ tarihini düzelt/);
+      expect(await t.row()).toMatchObject({ tebligSayilmaDate: new Date("2026-07-06") });
     });
 
     it("TK 20 sonucu 21/1 diye düzeltilince yeni rejim ve gün yazılır, borçludaki gün yeni sonuçtandır", async () => {
       const t = await world();
       await t.result(TK20);
-      await t.result({ ...TK211, pttResultDate: "2026-07-09", muhtarlikDate: "2026-07-09" });
+      await t.result({ ...TK211, pttResultDate: "2026-07-09", ilanDate: "2026-07-09" });
       expect(await t.row()).toMatchObject({ tk21Type: "TK_21_1", tebligSayilmaDate: new Date("2026-07-09") });
       expect(await t.debtorState()).toEqual(["MUHTAR", "2026-07-09"]);
     });

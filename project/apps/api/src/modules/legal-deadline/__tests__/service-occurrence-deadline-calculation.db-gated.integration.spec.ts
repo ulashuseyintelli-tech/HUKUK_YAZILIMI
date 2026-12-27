@@ -126,7 +126,7 @@ describeWithDisposableDb("ServiceOccurrenceDeadlineCalculationService — dispos
     return {
       tenantId: fx.tenantId,
       serviceOccurrenceId: occurrenceId,
-      calculationVersion: "occurrence-deadline-v1",
+      calculationVersion: "occurrence-deadline-v2",
       objectionPeriodDays: 7,
       ...overrides,
     };
@@ -185,7 +185,7 @@ describeWithDisposableDb("ServiceOccurrenceDeadlineCalculationService — dispos
         legalServiceDate: new Date("2099-01-01T00:00:00Z"),
         dueDate: new Date("2099-01-08T00:00:00Z"),
         calculationRule: "OCCURRENCE_DIRECT_DELIVERY_NO_DELAY",
-        calculationVersion: "occurrence-deadline-v1",
+        calculationVersion: "occurrence-deadline-v2",
         deadlineReasonCode: "DIRECT_DELIVERY",
         status: "ACTIVE",
       },

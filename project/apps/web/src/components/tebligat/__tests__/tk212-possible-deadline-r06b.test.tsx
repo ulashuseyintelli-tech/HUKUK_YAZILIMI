@@ -6,10 +6,11 @@ import { TebligatPanel as CaseTebligatPanel } from "@/components/case/TebligatPa
 import { TebligatPanel } from "../TebligatPanel";
 
 /**
- * FINAL R06b S21 K7: TK 21/2 incelemesi bekleyen tebligatta sunucunun olası süre metni iki tebligat panelinde ve borçlu listesinde görünür.
+ * FINAL R06b S21 K7: TK 21/2 incelemesi bekleyen tebligatta sunucunun inceleme metni iki tebligat panelinde ve borçlu listesinde görünür.
  * Dosya sekmesindeki posta sonucu formu muhtara bırakılma ve ihbar tarihini de alır.
  */
-const REVIEW = { possibleLastDay: "2026-07-27T00:00:00.000Z", text: "Olası son gün: 27 Tem 2026. TK 21/2 kararı yok. İnceleme beklemek süreyi durdurmaz." };
+// Beklenti DEĞİŞTİ (owner kararı 27.12.2026, soru 27): tahmini son gün hiçbir yerde gösterilmez.
+const REVIEW = { text: "Hesaplanamadı, mazbatayı hemen inceleyin. TK 21/2 kararı yok. İnceleme beklemek süreyi durdurmaz." };
 const row = (over: object = {}) => ({
   id: "t1", caseId: "c1", tebligatType: "ODEME_EMRI", addressType: "MERNIS", addressText: "Sentetik Sk. 1", recipientName: "Sentetik Alıcı",
   channel: "PTT", status: "MUHTARLIGA_BIRAKILDI", pttResult: "MUHTARLIGA_BIRAKILDI", preparedAt: "2026-07-01T10:00:00.000Z", createdAt: "2026-07-01T10:00:00.000Z", ...over,
@@ -23,7 +24,7 @@ const openCaseTab = (data: object) => {
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-describe("R06b S21 K7 — olası süre metni", () => {
+describe("R06b S21 K7 — inceleme metni", () => {
   it("dosya kartı ve dosya sekmesinde sunucunun metni görünür", async () => {
     vi.spyOn(api, "get").mockImplementation((async (url: string) => ({ data: url.includes("/summary") ? SUMMARY : url.includes("/tebligat/case") ? [row({ tk21_2ReviewRequired: true, tk21_2Review: REVIEW })] : null })) as never);
     render(<TebligatPanel caseId="c1" />);
@@ -39,7 +40,7 @@ describe("R06b S21 K7 — olası süre metni", () => {
     expect(screen.getByText(REVIEW.text)).toBeTruthy();
     expect(screen.getByText("Muhtara bırakıldı — inceleme bekliyor")).toBeTruthy();
     rerender(<DebtorRow debtor={debtor as never} />);
-    expect(screen.queryByText(/Olası son gün/)).toBeNull();
+    expect(screen.queryByText(/Hesaplanamadı/)).toBeNull();
   });
 });
 

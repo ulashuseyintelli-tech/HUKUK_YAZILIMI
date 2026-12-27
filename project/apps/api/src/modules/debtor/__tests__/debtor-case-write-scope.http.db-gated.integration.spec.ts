@@ -49,7 +49,7 @@ describeDb("K-EK-09 — borçlu yazım uçları dosya görünüm kapsamı (gerç
   const GROUPS: ReadonlyArray<readonly [label: string, notFound: string, ops: readonly Op[]]> = [
     ["dosya kimlikli", "Dosya bulunamadı", [
       ["not", "put", (s) => `/debtors/case/${s.caseId}/${s.cd}/note`, () => ({ text: "Sentetik not" }), 200],
-      ["tebligat durumu", "put", (s) => `/debtors/case/${s.caseId}/${s.cd}/service`, () => ({ status: "DELIVERED", directEntry: true }), 200],
+      ["tebligat durumu", "put", (s) => `/debtors/case/${s.caseId}/${s.cd}/service`, () => ({ status: "RETURNED", returnedAt: "2026-12-01", directEntry: true }), 200],
       ["yeni tebligat denemesi", "post", (s) => `/debtors/case/${s.caseId}/${s.cd}/service/retry`, () => ({}), 201],
       ["dosyaya borçlu ekleme", "post", (s) => `/cases/${s.caseId}/debtors`, (s) => ({ debtorId: s.free }), 201],
       ["dosyaya toplu borçlu ekleme", "post", (s) => `/cases/${s.caseId}/debtors/bulk`, (s) => [{ debtorId: s.free }], 201],

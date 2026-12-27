@@ -129,15 +129,16 @@ describe("tebligat güncelleme penceresi", () => {
     render(<ServiceUpdateModal isOpen onClose={vi.fn()} onSubmit={vi.fn()} debtor={debtor as never} />);
   };
 
-  it("karar yokken TK 21/2 uygulama düğmesi çıkmaz, belirlenmedi yazar", async () => {
+  it("karar yokken TK 21/2 yönlendirmesi çıkmaz, belirlenmedi yazar", async () => {
     show(address());
     expect(await screen.findByText("Sentetik öneri")).toBeTruthy();
     expect(screen.getByText("TK 21/2 belirlenmedi")).toBeTruthy();
-    expect(screen.queryByText("TK 21/2 Uygula")).toBeNull();
+    expect(screen.queryByText(/Bu adrese TK 21\/2 uygulanabilir/)).toBeNull();
   });
 
-  it("uygulanabilir kararı kayıtlıysa düğme çıkar", async () => {
+  it("uygulanabilir kararı kayıtlıysa yeni tebligata yönlendirir; günleri kart almaz (R06g soru 71)", async () => {
     show(address({ tk21_2Eligibility: "APPLICABLE", canApply21_2: true }));
-    expect(await screen.findByText("TK 21/2 Uygula")).toBeTruthy();
+    expect(await screen.findByText(/Bu adrese TK 21\/2 uygulanabilir/)).toBeTruthy();
+    expect(screen.queryByText(/Kapıya Yapıştırma Tarihi/)).toBeNull();
   });
 });

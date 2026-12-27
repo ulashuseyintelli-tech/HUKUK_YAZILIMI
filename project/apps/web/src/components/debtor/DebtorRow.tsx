@@ -34,6 +34,10 @@ export function DebtorRow({ debtor, onClick }: DebtorRowProps) {
   const addressCount = (debtor as any).addressCount || 0;
   const pendingRequests = (debtor as any).pendingRequests || 0;
 
+  // İnceleme isteyen süre uyarısı iki tarihi de söyler; aynı uyarı ikinci kez yazılmaz.
+  const termReview = debtor.serviceTerm?.status === "REVIEW" && !debtor.tk21_2Review ? debtor.serviceTerm.text : undefined;
+  const dateWarning = termReview ?? debtor.serviceDateConflict?.text;
+
   return (
     <div
       role="button"
@@ -45,7 +49,7 @@ export function DebtorRow({ debtor, onClick }: DebtorRowProps) {
           onClick?.();
         }
       }}
-      className={`w-full flex items-center gap-2 p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 transition-colors cursor-pointer group ${debtor.serviceDateConflict ? "flex-wrap" : ""}`}
+      className={`w-full flex items-center gap-2 p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 transition-colors cursor-pointer group ${dateWarning ? "flex-wrap" : ""}`}
     >
       {/* Person type icon */}
       <div className={`flex-shrink-0 w-7 h-7 rounded-full flex items-center justify-center ${
@@ -124,7 +128,7 @@ export function DebtorRow({ debtor, onClick }: DebtorRowProps) {
       <ServiceStatusBadge
         status={debtor.serviceStatus}
         serviceLabel={debtor.serviceLabel}
-        finalizationDate={debtor.finalizationDate}
+        serviceTerm={debtor.serviceTerm}
         finalizationRequestEligibleDate={debtor.finalizationRequestEligibleDate}
         finalizationEligibilitySource={debtor.finalizationEligibilitySource}
         size="sm"
@@ -141,7 +145,7 @@ export function DebtorRow({ debtor, onClick }: DebtorRowProps) {
       <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-slate-500 transition-colors flex-shrink-0" />
 
       {/* Dar kartta ad sütununa sığmaz (kelime kelime kırılırdı): satırın altında bütün eni kaplar. */}
-      {debtor.serviceDateConflict && <div role="status" className="basis-full text-[10px] text-red-700">{debtor.serviceDateConflict.text}</div>}
+      {dateWarning && <div role="status" className="basis-full text-[10px] text-red-700">{dateWarning}</div>}
     </div>
   );
 }
