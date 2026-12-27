@@ -1,7 +1,15 @@
 import { BadRequestException } from '@nestjs/common';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 import { AccountingJournalCutoverReadinessController } from '../accounting-journal-cutover-readiness.controller';
 import { AccountingJournalFinancialStatementController } from '../accounting-journal-financial-statement.controller';
 import { AccountingJournalTrialBalanceController } from '../accounting-journal-trial-balance.controller';
+
+/** Taklit büro: tek müvekkil client-1, dosyaların tek müvekkili de odur. Mali izin süzgeci, izinli müvekkiller arasında onu arar. */
+const financeDb = {
+  permissionGrant: fakeFinanceGrants({ tenantId: 'tenant-auth', views: { 'admin-1': ['client-1'] } }),
+  case: { count: jest.fn(async ({ where }: { where: object }) => (JSON.stringify(where).includes('"every"') && !JSON.stringify(where).includes('"client-1"') ? 0 : 1)) },
+  client: { count: jest.fn(async ({ where }: { where: { id: { notIn: string[] } } }) => (where.id.notIn.includes('client-1') ? 0 : 1)) },
+};
 
 /**
  * FINAL-R04: mizan `from` / `to` gibi tanımadığı süzgeç adını sessizce yok sayıyor, süzülmemiş toplamı 200 ile dönüyordu;
@@ -9,8 +17,8 @@ import { AccountingJournalTrialBalanceController } from '../accounting-journal-t
  */
 const service = () => ({ getTrialBalance: jest.fn().mockResolvedValue({ ok: true }), getCutoverReadiness: jest.fn().mockResolvedValue({ rows: [] }) });
 const uclar = {
-  mizan: (s: any, query: object) => new AccountingJournalTrialBalanceController(s).getTrialBalance('tenant-auth', query),
-  'geçiş hazırlığı': (s: any, query: object) => new AccountingJournalCutoverReadinessController(s).getCutoverReadiness('tenant-auth', query),
+  mizan: (s: any, query: object) => new AccountingJournalTrialBalanceController(s, undefined, financeDb as any).getTrialBalance('tenant-auth', query, 'admin-1'),
+  'geçiş hazırlığı': (s: any, query: object) => new AccountingJournalCutoverReadinessController(s, undefined, financeDb as any).getCutoverReadiness('tenant-auth', query, 'admin-1'),
 };
 async function red(uc: keyof typeof uclar, query: object): Promise<string> {
   const s = service();

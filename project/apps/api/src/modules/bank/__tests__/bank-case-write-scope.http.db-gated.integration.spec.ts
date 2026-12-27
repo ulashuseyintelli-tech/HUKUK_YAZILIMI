@@ -9,6 +9,7 @@ import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { A_CASE_KEYS, buildScopeApp, CASE_NOT_FOUND, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp, ScopeWorld } from "../../../../test/p3-scope-world";
+import { grantClientFinance } from "../../../../test/finance-access";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import * as boundary from "../../../common/f03-boundary";
 import { CASE_VIEW_ALL_KEY } from "../../case/case-view-scope";
@@ -60,6 +61,11 @@ describeDb("K-EK-09 — banka yazma uçları dosya görünüm kapsamı (gerçek 
       db.permissionGrant.create({ data: { tenantId: w.tA, subjectUserId, permissionKey, effect: "ALLOW", scope: "GLOBAL" } });
     await grant(chief, CASE_VIEW_ALL_KEY);
     for (const verifier of [chief, w.u.link]) await grant(verifier, SETTLEMENT_VERIFY_PERMISSION_KEY);
+
+    // Eşleştirme tahsilat yazar (soru 61-A): dosyaların müvekkili vardır ve konusu dosya kapsamı / işlem yetkisi olan kişiler onun mali iznini taşır.
+    const party = (await db.client.create({ data: { tenantId: w.tA, type: "PERSON", name: `MUVEKKIL-ortak-${w.suffix}` } as never })).id;
+    for (const k of A_CASE_KEYS) await db.caseClient.create({ data: { caseId: w.c[k], clientId: party, role: "ALACAKLI" } });
+    for (const actor of new Set([chief, ...w.visibility.map(([, id]) => id)])) await grantClientFinance(db, w.tA, actor, party);
 
     const mkAccount = async (tenantId: string, key: string) =>
       (await db.bankAccount.create({ data: { tenantId, bankCode: "0001", bankName: "Test Bankası", iban: `TRW${key}${w.suffix}`, ownerType: "TENANT", ownerName: key } })).id;
@@ -320,6 +326,8 @@ describeDb("K-EK-09 — banka yazma uçları dosya görünüm kapsamı (gerçek 
         client[key] = (await db.client.create({ data: { tenantId: w.tA, type: "PERSON", name: `MUVEKKIL-${key}-${w.suffix}` } as never })).id;
         if (key !== "bos") await db.caseClient.create({ data: { caseId: w.c[key], clientId: client[key], role: "ALACAKLI" } });
       }
+      // Konu dosya kapsamıdır: hareketi işleyen iki kişinin mali izni tamdır, ret yalnız dosya kapsamından gelir.
+      for (const actor of [w.u.link, chief]) await grantClientFinance(db, w.tA, actor, ...Object.values(client));
       for (const key of ["c4", "c6", "bos", "sahipsiz"] as const) {
         const ownerId = key === "sahipsiz" ? null : client[key];
         owned[key] = (

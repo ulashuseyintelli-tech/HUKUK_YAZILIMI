@@ -3,6 +3,7 @@ import { BadRequestException } from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { AdminGuard } from '../../auth/guards/admin.guard';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 import { AccountingJournalTrialBalanceController } from '../accounting-journal-trial-balance.controller';
 
 function serviceMock() {
@@ -10,6 +11,17 @@ function serviceMock() {
     getTrialBalance: jest.fn().mockResolvedValue({ report: 'trial-balance' }),
   } as any;
 }
+
+/** Taklit büro: tek müvekkil client-1, dosyaların tek müvekkili de odur. Mali izin süzgeci, izinli müvekkiller arasında onu arar. */
+const financeDb = {
+  permissionGrant: fakeFinanceGrants({ tenantId: 'tenant-auth', views: { 'admin-1': ['client-1'] } }),
+  case: { count: jest.fn(async ({ where }: { where: object }) => (JSON.stringify(where).includes('"every"') && !JSON.stringify(where).includes('"client-1"') ? 0 : 1)) },
+  client: { count: jest.fn(async ({ where }: { where: { id: { notIn: string[] } } }) => (where.id.notIn.includes('client-1') ? 0 : 1)) },
+};
+/** Uç, oturumdaki yöneticiyle çağrılır; yönetici büronun bütün müvekkillerinin mali iznini taşır (soru 17-B). */
+const controllerFor = (service: any) => ({
+  getTrialBalance: (tenantId: string, query: any) => new AccountingJournalTrialBalanceController(service, undefined, financeDb as any).getTrialBalance(tenantId, query, 'admin-1'),
+});
 
 function classGuards(): any[] {
   return Reflect.getMetadata(GUARDS_METADATA, AccountingJournalTrialBalanceController) || [];
@@ -25,7 +37,7 @@ function methodGuards(): any[] {
 describe('AccountingJournalTrialBalanceController', () => {
   it('auth tenant delegation: tenantId is taken from CurrentUser context and filters are forwarded', async () => {
     const service = serviceMock();
-    const controller = new AccountingJournalTrialBalanceController(service);
+    const controller = controllerFor(service);
 
     await controller.getTrialBalance('tenant-auth', {
       currency: 'TRY',
@@ -58,7 +70,7 @@ describe('AccountingJournalTrialBalanceController', () => {
 
   it('accepts ExpenseRequest skeleton filters for trial balance diagnostics', async () => {
     const service = serviceMock();
-    const controller = new AccountingJournalTrialBalanceController(service);
+    const controller = controllerFor(service);
 
     await controller.getTrialBalance('tenant-auth', {
       sourceType: 'EXPENSE_REQUEST',
@@ -76,7 +88,7 @@ describe('AccountingJournalTrialBalanceController', () => {
 
   it('accepts ExpensePayment skeleton filters for trial balance diagnostics', async () => {
     const service = serviceMock();
-    const controller = new AccountingJournalTrialBalanceController(service);
+    const controller = controllerFor(service);
 
     await controller.getTrialBalance('tenant-auth', {
       sourceType: 'EXPENSE_PAYMENT',
@@ -94,7 +106,7 @@ describe('AccountingJournalTrialBalanceController', () => {
 
   it('accepts expense application skeleton filters for trial balance diagnostics', async () => {
     const service = serviceMock();
-    const controller = new AccountingJournalTrialBalanceController(service);
+    const controller = controllerFor(service);
 
     await controller.getTrialBalance('tenant-auth', {
       sourceType: 'COLLECTION_DISPOSITION_EXPENSE_APPLICATION',
@@ -112,7 +124,7 @@ describe('AccountingJournalTrialBalanceController', () => {
 
   it('accepts raw collection cash journal filters for trial balance diagnostics', async () => {
     const service = serviceMock();
-    const controller = new AccountingJournalTrialBalanceController(service);
+    const controller = controllerFor(service);
 
     await controller.getTrialBalance('tenant-auth', {
       accountCode: 'CASE_COLLECTION_CLEARING',
@@ -132,7 +144,7 @@ describe('AccountingJournalTrialBalanceController', () => {
 
   it('accepts manual adjustment journal filters for trial balance diagnostics', async () => {
     const service = serviceMock();
-    const controller = new AccountingJournalTrialBalanceController(service);
+    const controller = controllerFor(service);
 
     await controller.getTrialBalance('tenant-auth', {
       sourceType: 'ACCOUNTING_JOURNAL_ENTRY',
@@ -150,7 +162,7 @@ describe('AccountingJournalTrialBalanceController', () => {
 
   it('query tenant ignore: query tenantId cannot override the auth tenant', async () => {
     const service = serviceMock();
-    const controller = new AccountingJournalTrialBalanceController(service);
+    const controller = controllerFor(service);
 
     await controller.getTrialBalance('tenant-auth', {
       tenantId: 'tenant-query',
@@ -174,7 +186,7 @@ describe('AccountingJournalTrialBalanceController', () => {
     ['entryType', 'NOT_AN_ENTRY'],
   ])('invalid enum query: %s is rejected before service delegation', async (field, value) => {
     const service = serviceMock();
-    const controller = new AccountingJournalTrialBalanceController(service);
+    const controller = controllerFor(service);
 
     await expect(
       controller.getTrialBalance('tenant-auth', { [field]: value }),
@@ -184,7 +196,7 @@ describe('AccountingJournalTrialBalanceController', () => {
 
   it('invalid date query: postedFrom is rejected before service delegation', async () => {
     const service = serviceMock();
-    const controller = new AccountingJournalTrialBalanceController(service);
+    const controller = controllerFor(service);
 
     await expect(
       controller.getTrialBalance('tenant-auth', { postedFrom: 'not-a-date' }),
@@ -194,7 +206,7 @@ describe('AccountingJournalTrialBalanceController', () => {
 
   it('read-only service delegation: returns the service report without writer-side behavior', async () => {
     const service = serviceMock();
-    const controller = new AccountingJournalTrialBalanceController(service);
+    const controller = controllerFor(service);
 
     await expect(controller.getTrialBalance('tenant-auth', {})).resolves.toEqual({
       report: 'trial-balance',

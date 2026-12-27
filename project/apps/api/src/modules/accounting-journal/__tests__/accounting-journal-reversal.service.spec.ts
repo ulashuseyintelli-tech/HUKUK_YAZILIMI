@@ -1,11 +1,19 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 import { AccountingJournalReversalService } from '../accounting-journal-reversal.service';
 
 const D = (value: string | number) => new Prisma.Decimal(value);
 const PARTNER = { id: 'user-1', lawyer: { lawyerRank: 'PARTNER' }, staffMember: null };
 const MANAGER = { id: 'user-1', lawyer: null, staffMember: { staffType: 'MANAGER' } };
 const PLAIN_LAWYER = { id: 'user-1', lawyer: { lawyerRank: 'LAWYER' }, staffMember: null };
+
+/** Taklit büro: tek müvekkil client-1, dosyaların tek müvekkili de odur. Mali izin süzgeci, izinli müvekkiller arasında onu arar. */
+const financeDb = {
+  permissionGrant: fakeFinanceGrants({ tenantId: 'tenant-1', views: { 'user-1': ['client-1'] } }),
+  case: { count: jest.fn(async ({ where }: { where: object }) => (JSON.stringify(where).includes('"every"') && !JSON.stringify(where).includes('"client-1"') ? 0 : 1)) },
+  client: { count: jest.fn(async ({ where }: { where: { id: { notIn: string[] } } }) => (where.id.notIn.includes('client-1') ? 0 : 1)) },
+};
 
 function originalJournalEntry(overrides: any = {}) {
   return {
@@ -76,6 +84,9 @@ function buildDb(opts: any = {}) {
   };
   const prisma: any = {
     user: { findFirst: jest.fn().mockResolvedValue('user' in opts ? opts.user : PARTNER) },
+    ...financeDb,
+    // Kaydın dosya ve müvekkilleri işlemden önce, mali izin denetimi için okunur.
+    accountingJournalEntry: { findFirst: jest.fn().mockResolvedValue('original' in opts ? opts.original : originalJournalEntry()) },
     $transaction: jest.fn().mockImplementation(async (cb: any) => cb(tx)),
   };
   const audit: any = {
@@ -210,6 +221,7 @@ describe('AccountingJournalReversalService', () => {
     const db = buildDb({ user: PLAIN_LAWYER });
 
     await expect(svc(db).reverseEntry('tenant-1', 'user-1', 'journal-original-1', INPUT)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(db.prisma.accountingJournalEntry.findFirst).not.toHaveBeenCalled();
     expect(db.tx.accountingJournalEntry.findFirst).not.toHaveBeenCalled();
     expect(db.writer.write).not.toHaveBeenCalled();
     expect(db.audit.logInTransaction).not.toHaveBeenCalled();

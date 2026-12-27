@@ -9,6 +9,7 @@ import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
 import { A_CASE_KEYS, ACaseKey, ScopeWorld, buildScopeApp, createScopeWorld, scopeFlag, scopeHttp } from "../../../../test/p3-scope-world";
+import { grantClientFinance } from "../../../../test/finance-access";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { CASE_VIEW_ALL_KEY } from "../../case/case-view-scope";
 import { BankModule } from "../bank.module";
@@ -73,6 +74,11 @@ describeDb("F02 P3 K1 — banka hareket okumaları yalnız ADMIN (gerçek HTTP +
     await db.caseLawyer.create({ data: { caseId: w.c.c4, lawyerId: lawyer.id } });
     await db.permissionGrant.create({ data: { tenantId: w.tA, subjectUserId: admin.allow, permissionKey: CASE_VIEW_ALL_KEY, effect: "ALLOW", scope: "GLOBAL" } });
 
+    // Eşleşen hareket borçludan tahsilatı gösterir (soru 61-A): dosyaların müvekkili vardır, yöneticiler onun mali iznini taşır; maskeyi yalnız dosya kapsamı belirler.
+    const party = (await db.client.create({ data: { tenantId: w.tA, type: "PERSON", name: `MUVEKKIL-ortak-${w.suffix}` } as never })).id;
+    for (const k of A_CASE_KEYS) await db.caseClient.create({ data: { caseId: w.c[k], clientId: party, role: "ALACAKLI" } });
+    for (const actor of [w.u.admin, admin.link, admin.allow]) await grantClientFinance(db, w.tA, actor, party);
+
     accountA = (await db.bankAccount.create({ data: { tenantId: w.tA, bankCode: "0001", bankName: "Test Bankası", iban: `TRA${w.suffix}`, ownerType: "OFFICE", ownerName: "Büro A" } as never })).id;
     accountB = (await db.bankAccount.create({ data: { tenantId: w.tB, bankCode: "0001", bankName: "Test Bankası", iban: `TRB${w.suffix}`, ownerType: "OFFICE", ownerName: "Büro B" } as never })).id;
     for (const k of A_CASE_KEYS) {
@@ -132,12 +138,14 @@ describeDb("F02 P3 K1 — banka hareket okumaları yalnız ADMIN (gerçek HTTP +
     expect(balance.status).toBe(503); // entegrasyonsuz hesap: bugünkü yanıt (rol reddi DEĞİL)
   });
 
-  it("bayrak kapalı: ADMIN bugünkü yanıtları alır (ham yük, eşleşen dosya kimliği, eşleşmemiş hareket, istatistik)", async () => {
+  it("bayrak kapalı: mali izinli ADMIN bugünkü yanıtları alır (eşleşen dosya kimliği, eşleşmemiş hareket, istatistik); ham yük dosya bayrağından bağımsız dönmez", async () => {
     flag.off();
     const res = await http.get(w.u.admin, `/bank/accounts/${accountA}/transactions`);
     expect([res.status, rows(res).length]).toEqual([200, A_CASE_KEYS.length + 1]);
     const c6 = rows(res).find((x) => x.id === tx.c6)!;
-    expect([c6.matchedCaseId, c6.matchedCollectionId, JSON.stringify(c6.rawData)]).toEqual([w.c.c6, mark("TAHSILAT", "c6"), JSON.stringify({ ham: mark("HAM", "c6") })]);
+    expect([c6.matchedCaseId, c6.matchedCollectionId]).toEqual([w.c.c6, mark("TAHSILAT", "c6")]);
+    // Owner kararı 27.12.2026, soru 61-A: hareket mali izin süzgecinden geçer; ham banka yükü hiçbir satırda dönmez.
+    expect([text(res).includes("HAM-"), rows(res).some((x) => "rawData" in x)]).toEqual([false, false]);
     const unmatched = await http.get(w.u.admin, `/bank/transactions/unmatched`);
     expect([unmatched.status, (unmatched.body as Tx[]).map((x) => x.id)]).toEqual([200, [tx.unmatched]]);
     const stats = await http.get(w.u.admin, `/bank/stats`);

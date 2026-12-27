@@ -1,5 +1,15 @@
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 import { AuditService } from '../audit.service';
 import { AuditController } from '../audit.controller';
+
+/**
+ * Taklit büronun tek müvekkili client-1'dir. Konu yansıtma ve okuma amacıdır: okuyan kişi büronun bütün müvekkillerine izinlidir (soru 17-B),
+ * bu yüzden denetim listesine mali süzgeç eklenmez. İzni eksik kişinin süzgecini mali kapsam testleri ölçer.
+ */
+const financeDb = (tenantId: string, userId: string) => ({
+  permissionGrant: fakeFinanceGrants({ tenantId, views: { [userId]: ['client-1'] } }),
+  client: { count: jest.fn(async ({ where }: { where: { id: { notIn: string[] } } }) => (where.id.notIn.includes('client-1') ? 0 : 1)) },
+});
 
 describe('AuditService safe projection reads', () => {
   const createdAt = new Date('2026-06-30T10:00:00.000Z');
@@ -59,6 +69,7 @@ describe('AuditService safe projection reads', () => {
       },
     };
     Object.assign(prisma, {
+      ...financeDb('tenant-1', 'user-1'),
       user: { findUnique: jest.fn().mockResolvedValue({ tenantId: 'tenant-1', isActive: true, role: 'ADMIN' }) },
       $transaction: (callback: (tx: unknown) => unknown) => callback(prisma),
     });
@@ -315,6 +326,7 @@ describe('K16 purpose-bound standard audit access', () => {
   beforeEach(() => {
     actor = { tenantId: 'tenant-A', isActive: true, role: 'USER', lawyer: profile };
     db = {
+      ...financeDb('tenant-A', 'actor'),
       user: { findUnique: jest.fn().mockImplementation(async () => actor) },
       case: { findFirst: jest.fn().mockResolvedValue({ id: 'case-A' }) },
       caseDebtor: { findMany: jest.fn().mockResolvedValue([]) },
