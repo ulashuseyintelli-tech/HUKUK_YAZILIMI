@@ -52,6 +52,13 @@ function externalReceiptIdentity(externalCaseId: string, dto: ExternalCaseReceip
   return createHash("sha256").update(payload).digest("hex");
 }
 
+function cancelledReceiptRejection(): ConflictException {
+  return new ConflictException({
+    code: "EXTERNAL_RECEIPT_CANCELLED",
+    message: "Bu tahsilat bu dosyaya daha önce girilmiş ve iptal edilmiş; yeniden kaydedilmedi.",
+  });
+}
+
 @Injectable()
 export class ThirdPartyService {
   constructor(
@@ -820,11 +827,14 @@ export class ThirdPartyService {
     // (alan taşımayan eski makbuzların parmak izi korunur); yalnız DOLU alan payload'a girer.
     //
     // Tekrar kimliği idempotency satırıyla AYNI kaynaktan okunur (durum filtresi YOK: iptal edilmiş eski makbuzun
-    // tekrarında da kalıcı değerler kullanılır → SEMANTIC_CONFLICT üretilmez).
+    // tekrarında da kalıcı değerler kullanılır → SEMANTIC_CONFLICT değil, aşağıdaki açık ret döner).
     const persistedReceipt = await this.prisma.collection.findFirst({
       where: { tenantId, idempotencyKey: `external-case:${externalCaseId}:${receiptIdentity}` },
-      select: { caseDebtorId: true, payerName: true, forwardingOfficeName: true },
+      select: { status: true, caseDebtorId: true, payerName: true, forwardingOfficeName: true },
     });
+    // Anahtarsız girişte kimlik makbuzun kendisidir (tutar, gün, not): iptal edilmişse giren kişi değişse de aynı açık ret döner.
+    // Anahtarlı istek tahsilat kapısından geçer; aynı anahtarla farklı içerik orada çakışma reddi alır.
+    if (persistedReceipt?.status === CollectionStatus.CANCELLED && !dto.idempotencyKey?.trim()) throw cancelledReceiptRejection();
     // PASİF dosya borçlusu: doğrulanmış tahsilat REDDEDİLMEZ (mevcut "late-result" kararı; tahsilat kapısı pasif
     // borçluyu yeni operasyon hedefi olarak reddeder). Borçlu kimliği DTO'ya KONMAZ → tahsilat önceki davranışla
     // kaydedilir (kısıtlı kalemli dosyada mahsup bekletilir); gönderen ve ileten yine yazılır.
@@ -865,10 +875,8 @@ export class ThirdPartyService {
         actor: { type: "HUMAN", userId: actorUserId },
       },
     );
-    // İptal edilmiş makbuzun tekrar gönderilmesi yeni para değildir: haricî dosyanın tutarı, günü ve durumu değişmez.
-    if (receipt?.status === CollectionStatus.CANCELLED) {
-      return this.prisma.externalCase.findFirst({ where: { id: externalCaseId, tenantId } });
-    }
+    // İptal edilmiş makbuzun tekrar gönderilmesi yeni para değildir: haricî dosya değişmez, istek de başarılı gibi dönmez.
+    if (receipt?.status === CollectionStatus.CANCELLED) throw cancelledReceiptRejection();
 
     // DEBTOR-EXTERNAL-CASE-STATUS-INTEGRITY-P1-I15-D2-I02 (OWNER-RATIFIED,
     // concurrency fix): receivedAmount/attachmentStatus artık applySystemDerived

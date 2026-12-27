@@ -57,14 +57,25 @@ export class CollectionCancelWorld extends ClientFinanceWorld {
   }
 
   /** Dosyaya tahsilat + kesinleşmiş dağıtım (öneri → ikinci kişinin onayı → kesinleştirme). Kimlikleri döner. */
-  async distributed(file: CancelFile, amount: number, type: string, client = 0) {
+  async distributed(file: CancelFile, amount: number, type: string, client = 0, extra: { expenseRequestId?: string } = {}) {
     await this.ok(this.admin, `/cases/${file.caseId}/collections`, { idempotencyKey: randomUUID(), amount, type: 'TAHSILAT', channel: 'BANKA', date: '2026-11-10' });
     await this.drain();
     const held = await this.db.collectionDisposition.findFirstOrThrow({ where: { caseId: file.caseId, status: 'HELD_PENDING_DISTRIBUTION' } });
-    await this.ok(this.admin, `/collection-dispositions/${held.id}/recommend`, { lines: [{ type, amount: String(amount), caseClientId: file.links[client] }] });
+    await this.ok(this.admin, `/collection-dispositions/${held.id}/recommend`, { lines: [{ type, amount: String(amount), caseClientId: file.links[client], ...extra }] });
     await this.ok(this.second, `/collection-dispositions/${held.id}/approve`, {});
     await this.ok(this.admin, `/collection-dispositions/${held.id}/post`, {});
     return { dispositionId: held.id, collectionId: held.collectionId };
+  }
+
+  /** Dağıtım onayı verilmiş, gönderilmiş, ödenmemiş ve işlemi bekleten (BLOCKING) masraf talebi. */
+  async expense(file: CancelFile, amount: number, client = 0): Promise<string> {
+    return (await this.db.expenseRequest.create({
+      data: {
+        tenantId: this.tenantId, caseId: file.caseId, clientId: file.clients[client], createdById: this.admin.userId, totalAmount: D(amount), currency: 'TRY',
+        status: 'SENT', sentAt: new Date(), expenseApprovalStatus: 'APPROVED', gateType: 'BLOCKING',
+        requestItems: { create: [{ itemCode: 'TEBLIGAT_GIDERI', label: 'Sentetik kalem', suggestedAmount: D(amount), finalAmount: D(amount) }] },
+      } as never,
+    })).id;
   }
 
   /** Dosyanın borçlusuna bağlı haricî dosya (alacak haczi); durumu elle `HACIZ_KONDU` yapılmış. */

@@ -111,7 +111,7 @@ const DAY = 86_400_000;
     expect(await openings()).toEqual([0, 0, 0, 0]);
   });
 
-  it('işaret iptalle aynı işlemde yazılır; kuyruk ilk kez işlenirken zamanı korunur, ters fiş bir kez yazılır', async () => {
+  it('işaret ve ters fiş iptalle aynı işlemde yazılır; kuyruk işlenirken işaretin zamanı korunur, ikinci ters fiş yazılmaz', async () => {
     const file = await w.file();
     const x = await w.distributed(file, 777.43, 'CLIENT_PAYABLE');
     const journals = () => db.accountingJournalEntry.count({ where: { tenantId: w.tenantId, caseId: file.caseId, reversalOfEntryId: { not: null } } });
@@ -119,13 +119,13 @@ const DAY = 86_400_000;
     const { cancelledAt } = await db.collection.findUniqueOrThrow({ where: { id: x.collectionId } });
     const first = await marker(x.dispositionId);
     expect([first.status, first.manualReversalRequiredAt, first.manualReversalSourceActionId]).toEqual(['POSTED', cancelledAt, null]);
-    const before = await journals();
+    const after = await journals();
+    expect(after).toBe(1);
     await w.drain();
+    expect(await journals()).toBe(after);
     const second = await marker(x.dispositionId);
     expect([second.status, second.manualReversalRequiredAt]).toEqual(['POSTED', cancelledAt]);
     expect(second.manualReversalSourceActionId).toEqual(expect.any(String));
-    const after = await journals();
-    expect(after).toBeGreaterThan(before);
     await w.drain();
     expect([await journals(), await marker(x.dispositionId)]).toEqual([after, second]);
   });

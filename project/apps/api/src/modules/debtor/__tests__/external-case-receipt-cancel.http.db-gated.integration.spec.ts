@@ -12,6 +12,8 @@ jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('stub')
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('External case receipt cancel requires disposable TEST_DATABASE_URL in CI.');
 
+const CANCELLED_RECEIPT = [409, 'EXTERNAL_RECEIPT_CANCELLED', 'Bu tahsilat bu dosyaya daha önce girilmiş ve iptal edilmiş; yeniden kaydedilmedi.'];
+
 (url ? describe : describe.skip)('haricî dosya tahsilatının iptali (HTTP + PostgreSQL)', () => {
   jest.setTimeout(300_000);
   const db = new PrismaClient({ datasources: { db: { url } } });
@@ -82,14 +84,34 @@ if (process.env.CI && !url) throw new Error('External case receipt cancel requir
     expect((await view(id)).slice(0, 2)).toEqual([0, 'HACIZ_KONDU']);
   });
 
-  it('iptal edilmiş makbuzun tekrar gönderilmesi haricî dosyayı değiştirmez', async () => {
+  it('iptal edilmiş makbuzun tekrar gönderilmesi açıkça reddedilir; haricî dosya ve tahsilat sayısı değişmez', async () => {
     const id = await w.external(await w.file());
     const key = randomUUID();
     await w.cancel(await w.received(id, 777.43, '2026-11-10', key));
     const before = await db.externalCase.findUniqueOrThrow({ where: { id } });
-    expect((await w.receive(id, 777.43, '2026-11-10', key)).status).toBe(201);
+    const again = await w.receive(id, 777.43, '2026-11-10', key);
+    expect([again.status, again.body.code, again.body.message]).toEqual(CANCELLED_RECEIPT);
     expect(await db.externalCase.findUniqueOrThrow({ where: { id } })).toEqual(before);
     expect(await db.collection.count({ where: { sourceId: { startsWith: `${id}:` } } })).toBe(1);
+  });
+
+  it('ekrandaki gibi anahtarsız giriş: aynı bilgi, giren kim olursa olsun açık ret alır; farklı bilgi yeni tahsilattır', async () => {
+    const id = await w.external(await w.file());
+    const enter = (who: typeof w.admin, body: object) => w.post(who, `/external-cases/${id}/collection`, { amount: 300, date: '2026-11-10', notes: 'Sentetik dekont 1', ...body });
+    expect((await enter(w.admin, {})).status).toBe(201);
+    // İptal edilmemiş makbuzun tekrarı bugünkü gibi aynı kaydı döner; ikinci tahsilat doğmaz.
+    expect((await enter(w.admin, {})).status).toBe(201);
+    const receipts = () => db.collection.findMany({ where: { sourceId: { startsWith: `${id}:` } }, select: { id: true, status: true }, orderBy: { createdAt: 'asc' } });
+    expect(await receipts()).toHaveLength(1);
+    await w.cancel((await receipts())[0].id);
+    const before = await db.externalCase.findUniqueOrThrow({ where: { id } });
+    for (const who of [w.admin, w.second]) {
+      const again = await enter(who, {});
+      expect([again.status, again.body.code, again.body.message]).toEqual(CANCELLED_RECEIPT);
+    }
+    expect([await receipts(), await db.externalCase.findUniqueOrThrow({ where: { id } })]).toEqual([[{ id: expect.any(String), status: 'CANCELLED' }], before]);
+    expect((await enter(w.admin, { notes: 'Sentetik dekont 2' })).status).toBe(201);
+    expect((await receipts()).map(({ status }) => status)).toEqual(['CANCELLED', 'CONFIRMED']);
   });
 
   it('iptal ile yeni tahsilat aynı anda: tutar yalnız geçerli tahsilatların toplamıdır', async () => {
