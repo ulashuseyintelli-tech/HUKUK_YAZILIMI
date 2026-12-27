@@ -129,19 +129,19 @@ export class CreateClaimItemDto {
   interestRate?: number | null;
 
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   interestStartDate?: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   interestEndDate?: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   dueDate?: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   issueDate?: string;
 
   @IsOptional()
@@ -189,11 +189,11 @@ export class ClaimRateRowDto {
   @IsIn(CLAIM_RATE_KINDS)
   kind: ClaimRateKind;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   validFrom: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   validTo?: string | null;
 
   /** Yıllık yüzde: 24 = %24 */
@@ -212,7 +212,7 @@ export class PaymentConversionDto {
   @IsString()
   paymentCurrency: string;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   rateDate: string;
 
   /** Yabancı paranın bir biriminin TL karşılığı. */
@@ -250,15 +250,15 @@ export class UpdateClaimItemDto {
   interestRate?: number | null;
 
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   interestStartDate?: string | null;
 
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   interestEndDate?: string | null;
 
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   dueDate?: string;
 
   @IsOptional()
@@ -341,11 +341,11 @@ export class AutoGenerateClaimItemsDto {
   currency?: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   dueDate?: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   issueDate?: string;
 
   @IsOptional()
@@ -384,11 +384,11 @@ export class CalculateInterestDto {
   @IsEnum(InterestType)
   interestType: InterestType;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   startDate: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   endDate?: string;
 
   @IsOptional()
@@ -444,7 +444,7 @@ export class CekFormationPreviewInstrumentDto {
   isBounced?: boolean;
 
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   bounceDate?: string;
 }
 

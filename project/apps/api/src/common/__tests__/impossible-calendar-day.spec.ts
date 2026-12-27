@@ -5,6 +5,13 @@
 // CaseController grafiği `pdf-poppler`'ı yükler; paket Linux'ta yükleme anında process.exit(1) verir
 jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('pdf-poppler is stubbed in unit tests'); } }));
 
+import 'reflect-metadata';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
+import { PaymentPreviewRequestDto } from '../../modules/case/dto/payment-preview.dto';
+import { CreateCaseDto } from '../../modules/case/dto/case.dto';
+import { CreateClaimItemDto, UpdateClaimItemDto } from '../../modules/claim-item/dto/claim-item.dto';
+import { CreateCollectionDto } from '../../modules/collection/dto/collection.dto';
 import { BadRequestException } from '@nestjs/common';
 import { BalanceDisplayShadowDiffController } from '../../modules/balance-display-shadow-diff/balance-display-shadow-diff.controller';
 import { BalanceShadowCompareController } from '../../modules/balance-shadow-compare/balance-shadow-compare.controller';
@@ -82,5 +89,20 @@ describe('takvimde olmayan gün', () => {
   it('saatli girdide de gün takvimde olmalıdır', () => {
     expect(toTurkeyCalendarDay('2026-02-30T01:30:00+03:00')).toBeNull();
     expect(toTurkeyCalendarDay('2026-02-28T22:30:00Z')).toBe('2026-03-01');
+  });
+});
+
+// Saklanan günler de motorun girdisidir: 30 Şubat başlangıç ya da ödeme günü 2 Mart olarak yazılmaz
+describe('kayda giren günler takvimde olmalı', () => {
+  const invalid = (Dto: new () => object, field: string, value: string) =>
+    validateSync(plainToInstance(Dto, { [field]: value }) as object).some((error) => error.property === field);
+
+  it.each([
+    [CreateClaimItemDto, 'interestStartDate'], [CreateClaimItemDto, 'interestEndDate'], [CreateClaimItemDto, 'dueDate'], [CreateClaimItemDto, 'issueDate'],
+    [UpdateClaimItemDto, 'interestStartDate'], [UpdateClaimItemDto, 'dueDate'],
+    [CreateCollectionDto, 'date'], [CreateCaseDto, 'startDate'], [PaymentPreviewRequestDto, 'paymentDate'],
+  ] as Array<[new () => object, string]>)('%p %s', (Dto, field) => {
+    for (const day of ['2026-02-30', '2026-02-30T10:00:00.000Z', '2026-04-31']) expect({ day, invalid: invalid(Dto, field, day) }).toEqual({ day, invalid: true });
+    for (const day of ['2028-02-29', '2026-03-02T00:00:00.000Z', '2026-03-02T00:00:00+03:00']) expect({ day, invalid: invalid(Dto, field, day) }).toEqual({ day, invalid: false });
   });
 });

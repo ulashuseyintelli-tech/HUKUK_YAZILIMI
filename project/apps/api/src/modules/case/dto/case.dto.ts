@@ -309,7 +309,7 @@ export class DueDto {
   @IsNumber()
   amount: number;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   dueDate: string;
 
   @IsEnum(InterestType)
@@ -332,11 +332,11 @@ export class DueDto {
   @IsOptional()
   noInterestReason?: string;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   interestStartDate?: string;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   interestEndDate?: string;
 
@@ -386,25 +386,25 @@ export class DueDto {
   @IsOptional()
   ilamKararNo?: string; // → referenceNo birleşik + metadata.ilam.kararNo
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   davaTarihi?: string; // → metadata.ilam.davaTarihi (faiz motoru DEĞİŞMEZ; yalnız kayıt)
 
   // İlamın kesinleşme tarihi → metadata.ilam.kesinlesmeTarihi. YALNIZ kayıt: faiz başlangıcı bu alandan TÜRETİLMEZ;
   // faiz başlangıcı ve dayanağı ayrıca ve açıkça beyan edilir (açılışta `openingClaimRequests`).
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   ilamKesinlesmeTarihi?: string;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   issueDate?: string; // FATURA/İLAM düzenleme tarihi → ClaimItem.issueDate (tipli kolon)
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   kiraDonemBaslangic?: string; // → metadata.kira.donemBaslangic
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   kiraDonemBitis?: string; // → metadata.kira.donemBitis
 }
@@ -432,7 +432,7 @@ export class UpdateDueDto {
   @IsOptional()
   amount?: number;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   dueDate?: string;
 
@@ -460,11 +460,11 @@ export class UpdateDueDto {
   @IsOptional()
   noInterestReason?: string;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   interestStartDate?: string;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   interestEndDate?: string;
 
@@ -489,7 +489,7 @@ export class UpdateDueDto {
   @IsOptional()
   isFinalized?: boolean;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   finalizationDate?: string;
 
@@ -541,7 +541,7 @@ export class CaseInstrumentInputDto {
   @IsNumber()
   amount: number; // ZORUNLU — CaseInstrument.amount şema-zorunlu
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   issueDate: string; // YYYY-MM-DD (keşide) — CaseInstrument.issueDate şema-ZORUNLU
 
   @IsString()
@@ -550,7 +550,7 @@ export class CaseInstrumentInputDto {
   @IsEnum(Currency)
   currency: Currency; // ZORUNLU — sessiz TRY-default YOK (OCR Instrument.currency zaten zorunlu)
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   dueDate?: string; // CEK→presentmentDate · SENET/BONO/POLICE→maturityDate (K2)
 
@@ -597,7 +597,7 @@ export class CaseInstrumentInputDto {
 
   // Karşılıksız işareti TARİHSİZ kabul edilmez: sessizce düşürülmek yerine 400 (fail-closed)
   @ValidateIf((o) => o.isBounced === true || o.bounceDate !== undefined)
-  @IsDateString()
+  @IsDateString({ strict: true })
   bounceDate?: string;
 }
 
@@ -652,7 +652,7 @@ export class OpeningInterestAccrualDto {
   dueIndex: number;
 
   // Dayanak "takip tarihi" değilse zorunlu (sonradan düzenlemeyle aynı kural; `validateInterestAccrualState`).
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   interestStartDate?: string;
 
@@ -847,7 +847,7 @@ export class CreateCaseDto {
   @IsOptional()
   interestType?: InterestType;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   interestStartDate?: string;
 
@@ -856,7 +856,7 @@ export class CreateCaseDto {
   interestDescription?: string;
 
   // Döviz Alacağı Bilgileri
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   exchangeDate?: string;
 
@@ -887,7 +887,7 @@ export class CreateCaseDto {
   fxTlEquivalent?: number;
 
   // Nafaka Bilgileri
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   nafakaStartDate?: string;
 
@@ -911,7 +911,7 @@ export class CreateCaseDto {
   @IsOptional()
   interestRate?: number;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   startDate?: string;
 
@@ -1114,16 +1114,16 @@ export class UpdateCaseDto {
   @IsOptional()
   interestRate?: number;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   startDate?: string;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   caseDate?: string;
 
   // Döviz talebi: null alanı boşaltır (belirlenmedi)
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   exchangeDate?: string | null;
 

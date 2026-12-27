@@ -19,7 +19,7 @@ export class PrincipalItemDto {
   @IsIn(CURRENCY_VALUES)
   currency: Currency;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   startDate: string;
 
   @IsEnum(InterestTypeCode)
@@ -43,11 +43,11 @@ export class PrincipalItemDto {
   description?: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   ibrazTarihi?: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   vadeTarihi?: string;
 }
 
@@ -59,7 +59,7 @@ export class PaymentDto {
   @IsString()
   id: string;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   date: string;
 
   @IsNumber()
@@ -102,7 +102,7 @@ export class InterestCalculationRequestDto {
   @Type(() => PaymentDto)
   payments?: PaymentDto[];
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   asOfDate: string;
 
   @IsOptional()
@@ -119,11 +119,11 @@ export class CreateRateDto {
   @IsEnum(InterestTypeCode)
   interestType: InterestTypeCode;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   validFrom: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   validTo?: string;
 
   @IsNumber()
@@ -145,14 +145,14 @@ export class GetRatesQueryDto {
   @IsEnum(InterestTypeCode)
   type: InterestTypeCode;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   from: string;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   to: string;
 }
 
 export class CalculateForCaseQueryDto {
-  @IsDateString()
+  @IsDateString({ strict: true })
   asOfDate: string;
 }

@@ -112,11 +112,11 @@ export class CreateCollectionDto {
   @IsEnum(CollectionChannel)
   channel?: CollectionChannel;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
   date: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   valueDate?: string;
 
   @IsOptional()
@@ -178,7 +178,7 @@ export class UpdateCollectionDto {
   amount?: number;
 
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   date?: string;
 
   @IsOptional()
