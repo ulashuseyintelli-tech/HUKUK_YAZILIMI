@@ -4,6 +4,9 @@
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
+import { CLIENT_FINANCE_SCOPE_DENIED } from '../../work-scope-permission/client-finance-scope';
+import { CASE_EXPENSE_TOTALS_HIDDEN_NOTICE } from '../../client-settlement/expense-visibility';
+import { PERMANENT_DELETE_SCOPE_DENIED } from '../case-permanent-delete';
 
 const SRC = join(__dirname, '..', '..', '..');
 const MODELS = [
@@ -21,7 +24,7 @@ const KNOWN: Readonly<Record<string, string>> = {
   'modules/case/case.service.ts#case': 'delete(): izin + iz + hareket denetimi, dosya kilidi altında yeniden',
   'modules/case/case.service.ts#due': 'deleteDue / onaylanan silme: assertCaseRecordRemovable',
   'modules/case/backfill/due-to-claimitem-backfill.core.ts#claimItem': 'aktarımı geri alma: hareketli dosyada kalem silinmez',
-  'modules/debtor/third-party.service.ts#externalCase': 'deleteExternalCase: tahsil edilen tutarı olan haricî dosya silinmez; uç müvekkil mali izni ister',
+  'modules/debtor/third-party.service.ts#externalCase': 'deleteExternalCase: tahsilatı (iptal edilmiş dahil) olan haricî dosya silinmez; satır kilidi ve denetim izi; uç müvekkil mali izni ister',
   'modules/debtor/debtor.service.ts#debtor': 'dosya bağı olan borçlu silinmez; mali hareket ancak dosyada olur',
   'modules/precautionary-order/precautionary-order.service.ts#precautionaryCost': 'assertCaseRecordRemovable',
   'modules/precautionary-order/precautionary-order.service.ts#precautionaryOrder': 'assertCaseRecordRemovable',
@@ -52,6 +55,15 @@ describe('soru 68 — kalıcı silme yolları', () => {
       if (MODELS.includes(model)) found.add(`${file}#${model}`);
     }
   }
+
+  it('soru 51 (B): ret iletisi mali iznin sahibini doğru gösterir (yönetici değil, mali yetki sahibi)', () => {
+    for (const { message } of [PERMANENT_DELETE_SCOPE_DENIED, CLIENT_FINANCE_SCOPE_DENIED]) {
+      expect(message).toMatch(/büronun mali yetki sahibi kişi kartından müvekkil bazında verir/);
+      expect(message).not.toMatch(/büro yöneticisi/);
+    }
+    // Gizlenen dosya toplamı iki ayrı izne bağlıdır: masraf görüntülemeyi yönetici, müvekkil mali bilgisini mali yetki sahibi verir.
+    expect(CASE_EXPENSE_TOTALS_HIDDEN_NOTICE).toMatch(/büronun mali yetki sahibinden müvekkil mali bilgisi izni isteyin/);
+  });
 
   it('dosyayı ve mali kaydı silen her yol bilinir', () => {
     expect([...found].filter((key) => !KNOWN[key] && !KNOWN[key.split('#')[0]])).toEqual([]);

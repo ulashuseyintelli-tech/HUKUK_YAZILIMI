@@ -30,6 +30,7 @@ import {
   MANUAL_FACT_OR_PROCESS_TRANSITIONS,
 } from "./external-case-status-transition.service";
 import { ExternalCaseStatusAuthorityService } from "./external-case-status-authority.service";
+import { EXTERNAL_CASE_HAS_FINANCIAL_MOVEMENT, externalCaseReceiptsWhere } from "./external-case-receipts";
 
 export interface ExternalCaseReceiptInput {
   amount: number;
@@ -841,7 +842,7 @@ export class ThirdPartyService {
       ...(identity.forwardingOfficeName ? { forwardingOfficeName: String(identity.forwardingOfficeName) } : {}),
     };
 
-    await this.collectionService.create(
+    const receipt = await this.collectionService.create(
       tenantId,
       {
         caseId,
@@ -864,6 +865,10 @@ export class ThirdPartyService {
         actor: { type: "HUMAN", userId: actorUserId },
       },
     );
+    // İptal edilmiş makbuzun tekrar gönderilmesi yeni para değildir: haricî dosyanın tutarı, günü ve durumu değişmez.
+    if (receipt?.status === CollectionStatus.CANCELLED) {
+      return this.prisma.externalCase.findFirst({ where: { id: externalCaseId, tenantId } });
+    }
 
     // DEBTOR-EXTERNAL-CASE-STATUS-INTEGRITY-P1-I15-D2-I02 (OWNER-RATIFIED,
     // concurrency fix): receivedAmount/attachmentStatus artık applySystemDerived
@@ -921,9 +926,9 @@ export class ThirdPartyService {
   }
 
   /**
-   * Dış dosya sil
+   * Dış dosya sil. Mali hareketi olan (iptal edilmiş tahsilat dahil) kayıt kalıcı silinmez (owner kararı 27.12.2026).
    */
-  async deleteExternalCase(tenantId: string, externalCaseId: string) {
+  async deleteExternalCase(tenantId: string, externalCaseId: string, actorUserId: string) {
     const externalCase = await (this.prisma as any).externalCase.findFirst({
       where: { id: externalCaseId, tenantId },
     });
@@ -935,15 +940,19 @@ export class ThirdPartyService {
     // Gate-2: pasif CaseDebtor üzerinde operasyonel write engellenir (tarihsel read serbest).
     await this.caseDebtorLifecycleGuard.assertActiveByCaseDebtorId(tenantId, externalCase.caseDebtorId);
 
-    // Tahsilat varsa uyar
-    if (externalCase.receivedAmount && Number(externalCase.receivedAmount) > 0) {
-      throw new BadRequestException(
-        `Bu dış dosyada ${Number(externalCase.receivedAmount).toLocaleString('tr-TR')} ${externalCase.claimCurrency} tahsilat kaydı bulunmaktadır. Silmek için önce tahsilatları iptal edin.`
-      );
-    }
-
-    return (this.prisma as any).externalCase.delete({
-      where: { id: externalCaseId },
+    return this.prisma.$transaction(async (tx) => {
+      // Satır kilidi: tahsilat yazan işlem aynı satırı tutar (`holdExternalCaseForReceiptInTx`); denetimle silme arasına tahsilat giremez.
+      const [current] = await tx.$queryRaw<{ receivedAmount: Prisma.Decimal; attachmentStatus: string }[]>`
+        SELECT "receivedAmount", "attachmentStatus"::text AS "attachmentStatus" FROM "ExternalCase"
+        WHERE "id" = ${externalCaseId} AND "tenantId" = ${tenantId} FOR UPDATE`;
+      if (!current) throw new NotFoundException("Dış dosya bulunamadı");
+      if (Number(current.receivedAmount) > 0 || (await tx.collection.count({ where: externalCaseReceiptsWhere(tenantId, externalCaseId) }))) {
+        throw new BadRequestException(EXTERNAL_CASE_HAS_FINANCIAL_MOVEMENT);
+      }
+      await this.externalCaseStatusTransition.logDeletedInTransaction(tx, {
+        tenantId, externalCaseId, actorUserId, caseDebtorId: externalCase.caseDebtorId, attachmentStatus: current.attachmentStatus,
+      });
+      return tx.externalCase.delete({ where: { id: externalCaseId } });
     });
   }
 }

@@ -9,6 +9,7 @@ import {
   type CollectionDispositionExpenseApplicationJournalSource,
 } from '../accounting-journal';
 import type { ActionHandlerContext } from '../icrabot/v28-engine/action-handler.service';
+import { COLLECTION_CANCELLED_DISPOSITION_REASON } from '../collection/collection-cancel-executor';
 import { clientOffsetLockKey } from './expense-remaining-lock';
 import { ClientSettlementReadService } from './client-settlement-read.service';
 import { syncExpenseTasksWithRemaining } from '../expense-request/expense-task-link';
@@ -49,6 +50,7 @@ interface PostedDispositionForReversal {
   status: string;
   currency: string;
   manualReversalRequiredAt: Date | null;
+  manualReversalReason: string | null;
 }
 
 /**
@@ -187,6 +189,7 @@ export class CollectionReversalService {
         status: true,
         currency: true,
         manualReversalRequiredAt: true,
+        manualReversalReason: true,
       },
     });
 
@@ -284,18 +287,20 @@ export class CollectionReversalService {
         // P0-2A: posted disposition line journal etkisi generic storno ile terslenir;
         // ClientStatement/BalanceLedger/payout taraflari otomatik yazilmaz. FU1: manuel
         // reversal sinyali artÄ±k KALICI kolona persist edilir (operasyonel gÃ¶rÃ¼nÃ¼rlÃ¼k â€” takip kaÃ§aÄŸÄ± Ã¶nlenir).
-        const alreadyMarked = Boolean(disp.manualReversalRequiredAt);
+        // Iptal, isareti kendi isleminde koyar (COLLECTION_CANCELLED_DISPOSITION_REASON); o isaret "islendi" demek DEGILDIR:
+        // ters fisler ve odeme takibi burada, ilk kez yazilir. Isaretin zamani korunur, neden ve olay kimligi tamamlanir.
+        const alreadyMarked = Boolean(disp.manualReversalRequiredAt) && disp.manualReversalReason !== COLLECTION_CANCELLED_DISPOSITION_REASON;
         const workflowCount = await this.prisma.$transaction(async (tx) => {
           await this.reversePostedDispositionLineJournals(tx, { ...disp, collectionId }, collectionId, context);
 
-          if (!disp.manualReversalRequiredAt) {
+          if (!alreadyMarked) {
             const reason =
               'PAYMENT_REVERSED POSTED disposition\'a geldi - posted journal storno yazildi; ClientStatement/' +
               'BalanceLedger/payout manual boundary; status POSTED kalir.';
             await (tx as ManualReversalTransaction).collectionDisposition.update({
               where: { id: disp.id },
               data: {
-                manualReversalRequiredAt: new Date(),
+                manualReversalRequiredAt: disp.manualReversalRequiredAt ?? new Date(),
                 manualReversalReason: reason,
                 manualReversalSourceActionId: context?.actionId ?? null,
               },
@@ -315,7 +320,7 @@ export class CollectionReversalService {
           );
         });
 
-        if (disp.manualReversalRequiredAt) {
+        if (alreadyMarked) {
           // Ä°dempotent: marker ZATEN konmuÅŸ (Ã¶r. ikinci PAYMENT_REVERSED). Overwrite YOK â€” ilk
           // tetikleyen kayÄ±t (zaman/sebep/sourceActionId) korunur; TM47D-3 yine de eksik exact
           // prior-payout workflow kaydÄ±nÄ± dedupeKey ile idempotent ÅŸekilde aÃ§abilir.
@@ -397,6 +402,7 @@ export class CollectionReversalService {
         status: true,
         currency: true,
         manualReversalRequiredAt: true,
+        manualReversalReason: true,
       },
     });
 

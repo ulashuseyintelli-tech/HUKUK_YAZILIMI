@@ -192,6 +192,10 @@ src/modules/debtor/__tests__/third-party-external-case-status-integrity-schema.d
 #   Collection() cagrisi sonrasi receivedAmount TAM OLARAK canonical Collection
 #   toplamina esit (eski read-aggregate-write deseninin lost-update acigi kapatildi).
 src/modules/debtor/__tests__/external-case-status-integration.db-gated.integration.spec.ts
+#   Mali inceleme M-2 (R06g): tahsilatı olan (iptal edilmiş dahil) haricî dosya kalıcı silinmez; kilit, yarış ve silme izi.
+src/modules/debtor/__tests__/external-case-permanent-delete.http.db-gated.integration.spec.ts
+#   Mali inceleme M-3 (R06g): tahsilat iptalinde haricî dosyanın tutarı, son günü ve sistemin yazdığı durumu geri alınır.
+src/modules/debtor/__tests__/external-case-receipt-cancel.http.db-gated.integration.spec.ts
 #
 #   CLIENT-P2-U03-TRACK-B-I02 disclosure writer service (gercek PostgreSQL)
 #     Tenant/case-client/source-scope fail-closed enforcement, atomik aggregate+version+line
@@ -341,6 +345,8 @@ src/modules/client-statement/__tests__/client-statement-collection-split.http.db
 #     test behavior; unchanged and green (7 suites/tests, verified fresh on disposable
 #     Postgres 16 against origin/main before wiring).
 src/modules/collection/__tests__/collection-cancel-reversal.db-gated.integration.spec.ts
+#   Mali inceleme M-1 (R06g): iptal edilen tahsilat olay kuyruğu işlenmeden de para sayılmaz (avans ayırma, harcama, ekstre devri, yarış).
+src/modules/collection/__tests__/collection-cancel-immediate-effect.http.db-gated.integration.spec.ts
 #
 #   ADR014-REPRESENTATIVE-FIXTURES-R01: ayni is olayi legacy (Case.dues) ve canonical (G1 kopru ClaimItem)
 #     kaynakta; gercek CaseService.create + CollectionService.create/cancel; canonical bagimsiz elle

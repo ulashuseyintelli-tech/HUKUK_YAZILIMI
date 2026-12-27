@@ -10,7 +10,8 @@ import {
   type ValidatedJournalEntryDraft,
   validateJournalDraft,
 } from "../accounting-journal";
-import { CancelCollectionDto, CollectionStatus } from "./dto/collection.dto";
+import { CancelCollectionDto, CollectionSource, CollectionStatus } from "./dto/collection.dto";
+import { reprojectExternalCaseAfterCancelInTx } from "../debtor/external-case-receipts";
 import { AuditService } from "../audit/audit.service";
 import {
   COLLECTION_AUDIT_ACTION,
@@ -44,6 +45,12 @@ export interface ExecuteCollectionCancelInput {
   trace?: CollectionMutationTrace;
   approvalRequestId?: string;
 }
+
+/**
+ * İptalin dağıtım satırına yazdığı neden. Kuyruk işlenene kadar durur; `CollectionReversalService` onu görünce ters fişi ve ödeme
+ * takibini yazar, nedeni ve olay kimliğini kendi kaydıyla tamamlar.
+ */
+export const COLLECTION_CANCELLED_DISPOSITION_REASON = "Tahsilat iptal edildi; dağıtımın ters kayıtları olay kuyruğunda bekliyor.";
 
 const PAYMENT_REVERSED_EVENT_NAMESPACE = "PAYMENT_REVERSED:v1";
 const PAYMENT_RECEIVED_EVENT_NOT_FOUND = "PAYMENT_RECEIVED_EVENT_NOT_FOUND";
@@ -159,6 +166,19 @@ export async function executeCollectionCancelInTransaction(
       cancelReason: dto.cancelReason,
     },
   });
+
+  // Kesinleşmiş dağıtım iptalle AYNI işlemde işaretlenir: avans ayırma, harcama ve ekstre yalnız bu işarete bakar; işaret olay
+  // kuyruğuna bırakılsaydı arada iptal edilmiş tahsilat para sayılırdı. Kesinleştirme tahsilat satırını kilitlediğinden araya giremez.
+  await tx.collectionDisposition.updateMany({
+    where: { tenantId, caseId: collection.caseId, collectionId: collection.id, status: "POSTED", manualReversalRequiredAt: null },
+    data: { manualReversalRequiredAt: cancelledAt, manualReversalReason: COLLECTION_CANCELLED_DISPOSITION_REASON },
+  });
+
+  if (collection.sourceType === CollectionSource.EXTERNAL_CASE && collection.sourceId) {
+    await reprojectExternalCaseAfterCancelInTx(tx, deps.auditService, {
+      tenantId, caseId: collection.caseId, collectionId: collection.id, sourceId: collection.sourceId, cancelledAt, actorUserId,
+    });
+  }
 
   const reversalLedgerEntryIds: string[] = [];
   let reversalAllocationCount = 0;
