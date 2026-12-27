@@ -8,7 +8,7 @@ import { projectChangeStatus } from "./change-status.projector";
 import { projectFinancialCaseClose } from "./financial-case-close.projector";
 import { actionBehaviorNotes } from "./action-behavior-catalog";
 import { projectExpenseSend } from './expense-send.projector';
-import { projectBalanceLedgerOwner, projectExpensePaymentCorrection } from './ledger-correction.projector';
+import { projectAdvanceDifference, projectBalanceLedgerOwner, projectExpensePaymentCorrection } from './ledger-correction.projector';
 import { projectClaimItemLiabilitySelection } from "./claim-item-liability-selection.projector";
 import { CLAIM_ITEM_UPDATE_OPERATION, projectClaimItemUpdate } from "./claim-item-update.projector";
 import { CASE_DUE_CHANGE_INTENT_VERSION, projectCaseDueChange } from "./case-due-change.projector";
@@ -32,6 +32,7 @@ const PROJECTORS: Record<string, ApprovalSummaryProjector> = {
   EXPENSE_REQUEST_SEND: projectExpenseSend,
   EXPENSE_PAYMENT_CORRECTION: projectExpensePaymentCorrection,
   BALANCE_LEDGER_OWNER_ASSIGNMENT: projectBalanceLedgerOwner,
+  ADVANCE_BALANCE_DIFFERENCE: projectAdvanceDifference,
   CLAIM_ITEM_HIGH_IMPACT_CHANGE: projectClaimItemHighImpact,
 };
 

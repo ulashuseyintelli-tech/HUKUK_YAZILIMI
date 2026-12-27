@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AdvanceCorrectionService } from './advance-correction.service';
 import { BalanceLedgerOwnerService } from './balance-ledger-owner.service';
 import { CaseBalanceService } from './case-balance.service';
 import { CaseBalanceController } from './case-balance.controller';
@@ -17,7 +18,7 @@ import { ClientNotificationModule } from '@/modules/client-notification/client-n
 @Module({
   imports: [PrismaModule, ClientNotificationModule, CaseViewScopeModule, OfficeApprovalModule, WorkScopePermissionModule],
   controllers: [CaseBalanceController, CaseReceiptController],
-  providers: [CaseBalanceService, BalanceLedgerOwnerService, CaseReceiptService, AccountingJournalWriterService],
+  providers: [CaseBalanceService, BalanceLedgerOwnerService, AdvanceCorrectionService, CaseReceiptService, AccountingJournalWriterService],
   exports: [CaseBalanceService],
 })
 export class CaseBalanceModule {}

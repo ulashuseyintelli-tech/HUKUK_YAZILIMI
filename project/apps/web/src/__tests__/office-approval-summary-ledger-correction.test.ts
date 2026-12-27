@@ -49,10 +49,26 @@ describe('avans hareketinin müvekkili (S13)', () => {
   });
 });
 
+describe('açıklanamayan bakiye farkı (soru 64-A)', () => {
+  const difference = {
+    version: 'ADVANCE_BALANCE_DIFFERENCE_V1', caseId: 'd', clientId: 'a', detached: false, amount: '300.00', currency: 'TRY', differenceBefore: '-500.00', differenceAfter: '-200.00',
+    impact: [{ clientId: 'a', advanceBefore: '1700.00', advanceAfter: '1700.00', openAmount: '0.00' }], reason: 'Sentetik neden', documentId: 'e', display: { clientName: 'Sentetik Müvekkil', documentTitle: 'Sentetik dekont' },
+  };
+  it('tutarı, kalan farkı, müvekkili ve nedeni düz metinle gösterir; eksik niyet özetlenmez', () => {
+    const result = getApprovalSummary('ADVANCE_BALANCE_DIFFERENCE', difference);
+    expect(Object.fromEntries(result.fields.map((field) => [field.label, field.value]))).toMatchObject({
+      Müvekkil: 'Sentetik Müvekkil', 'Müvekkile yazılacak eksik': '300,00 TRY', 'Dosyadaki fark': '-500,00 TRY → -200,00 TRY', 'Farkın nedeni': 'Sentetik neden', 'Dayanak evrak': 'Sentetik dekont',
+    });
+    expect(result.impactNotes?.join(' ')).toContain('eski hareketler ve dosyanın avans bakiyesi değişmez');
+    expect([actionLabel('ADVANCE_BALANCE_DIFFERENCE'), targetTypeLabel('CASE_BALANCE')]).toEqual(['Avans bakiyesi farkının düzeltilmesi', 'Dosyanın masraf avansı hesabı']);
+    for (const change of [{ version: 'V9' }, { display: {} }, { amount: undefined }, { impact: null }]) expect(getApprovalSummary('ADVANCE_BALANCE_DIFFERENCE', { ...difference, ...change }).kind).toBe('unsafe');
+  });
+});
+
 describe('tutarları gizlenen düzeltme (Y-76)', () => {
   it('iki işlemde de sunucunun nedeni özet olarak yazar; ham veriye düşmez', () => {
     const hidden = { version: 'V1', caseId: 'd', amountsHidden: true, notice: 'Sentetik neden.' };
-    for (const code of ['EXPENSE_PAYMENT_CORRECTION', 'BALANCE_LEDGER_OWNER_ASSIGNMENT']) {
+    for (const code of ['EXPENSE_PAYMENT_CORRECTION', 'BALANCE_LEDGER_OWNER_ASSIGNMENT', 'ADVANCE_BALANCE_DIFFERENCE']) {
       expect(getApprovalSummary(code, hidden)).toMatchObject({ kind: 'summary', fields: [{ label: 'Tutarlar', value: 'Sentetik neden.' }] });
     }
   });

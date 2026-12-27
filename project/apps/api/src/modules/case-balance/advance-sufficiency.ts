@@ -185,7 +185,32 @@ export function ownerChangeImpact(ownership: CaseOwnership, ledgerId: string, fr
   });
 }
 
+/**
+ * `clientId` müvekkiline işaretli tutarla yeni satır eklenirse avansı (kayıt yazmaz). `after`: satırla birlikte değişecek hesap bakiyesi;
+ * verilmezse bakiye aynı kalır. Caller: AdvanceCorrectionService (önizleme, talep, onay).
+ */
+export function addedMovementImpact(ownership: CaseOwnership, clientId: string, added: Prisma.Decimal, account: AdvanceAccount, after: AdvanceAccount = account): OwnerChangeImpact {
+  const shared = ownership.hasOtherClient(clientId);
+  const before = shared ? ownership.clientAdvance(clientId, account).spendable : new Prisma.Decimal(account.balance);
+  const next = shared ? ownership.clientAdvance(clientId, after, { added, clientId }).spendable : new Prisma.Decimal(after.balance);
+  return {
+    clientId, advanceBefore: before?.toFixed(2) ?? null, advanceAfter: next?.toFixed(2) ?? null,
+    openAmount: next && Prisma.Decimal.max(next.negated(), 0).toFixed(2),
+  };
+}
+
 const OTHERS_AFFECTED_NOTE = 'Bu belirleme öteki müvekkillerin kullanılabilir avansını da değiştirir.';
+
+/** `ownerChangeOthersNote` ile aynı kural: yalnız değiştiği söylenir. Caller: AdvanceCorrectionService. */
+export function addedMovementOthersNote(ownership: CaseOwnership, clientId: string, added: Prisma.Decimal, account: AdvanceAccount, after: AdvanceAccount = account): string | undefined {
+  const changes = [...ownership.linkedClientIds].some((other) => {
+    if (other === clientId) return false;
+    const before = ownership.clientAdvance(other, account).spendable;
+    const next = ownership.clientAdvance(other, after, { added, clientId }).spendable;
+    return !!before && !!next && !before.eq(next);
+  });
+  return changes ? OTHERS_AFFECTED_NOTE : undefined;
+}
 
 /**
  * Belirsiz satırın eksiği her müvekkilden düşülür (K-1); sahibi belirlenince etkide adı geçmeyen müvekkillerin avansı da değişebilir.

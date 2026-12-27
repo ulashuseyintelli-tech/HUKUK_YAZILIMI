@@ -59,3 +59,35 @@ export const projectBalanceLedgerOwner: ApprovalSummaryProjector = (intent) => {
     { label: 'Gerekçe', value: intent.reason },
   ] };
 };
+
+/** Müvekkilin önce / sonra avansı ve varsa açığı. */
+const advanceEffect = (name: string, row: Record<string, unknown>, currency: string) => {
+  const money = (value: unknown) => (isNonEmptyString(value) ? formatAmountWithCurrency(value, currency) : 'Hesaplanamadı');
+  const open = isNonEmptyString(row.openAmount) && Number(row.openAmount) > 0;
+  return [
+    { label: `${name} avansı`, value: `${money(row.advanceBefore)} → ${money(row.advanceAfter)}`, ...(open ? { tone: 'danger' as const } : {}) },
+    ...(open ? [{ label: `${name} açık tutarı`, value: money(row.openAmount), tone: 'danger' as const }] : []),
+  ];
+};
+
+/** Soru 64 (A) — hareketlerle açıklanamayan avans bakiyesi farkının belgeli düzeltmesi. */
+export const projectAdvanceDifference: ApprovalSummaryProjector = (intent) => {
+  const hidden = hiddenEffect(intent);
+  if (hidden) return hidden;
+  if (!isRecord(intent) || intent.version !== 'ADVANCE_BALANCE_DIFFERENCE_V1' || !isRecord(intent.display)
+    || !isNonEmptyString(intent.amount) || !isNonEmptyString(intent.currency) || !isNonEmptyString(intent.reason)
+    || !isNonEmptyString(intent.differenceBefore) || !isNonEmptyString(intent.differenceAfter) || typeof intent.detached !== 'boolean'
+    || !isNonEmptyString(intent.display.clientName) || !isNonEmptyString(intent.display.documentTitle)
+    || !Array.isArray(intent.impact) || !intent.impact.every(isRecord)) return { kind: 'unsafe', fields: [] };
+  const { currency } = intent;
+  const name = intent.display.clientName;
+  return { kind: 'summary', fields: [
+    { label: 'İşlem', value: 'Açıklanamayan avans bakiyesi farkının düzeltilmesi' },
+    { label: 'Müvekkil', value: intent.detached ? `${name} (dosyadan ayrılmış)` : name },
+    { label: 'Müvekkile yazılacak eksik', value: formatAmountWithCurrency(intent.amount, currency), tone: 'warning' },
+    { label: 'Dosyadaki fark', value: `${formatAmountWithCurrency(intent.differenceBefore, currency)} → ${formatAmountWithCurrency(intent.differenceAfter, currency)}` },
+    ...intent.impact.flatMap((row) => advanceEffect(name, row, currency)),
+    { label: 'Dayanak evrak', value: intent.display.documentTitle },
+    { label: 'Farkın nedeni', value: intent.reason },
+  ] };
+};

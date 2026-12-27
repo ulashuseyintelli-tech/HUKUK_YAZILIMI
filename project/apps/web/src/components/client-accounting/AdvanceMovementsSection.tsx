@@ -14,12 +14,13 @@ import { resolveMoneyInput } from '@/lib/money-input';
 import { formatMoneyString, type CaseBalanceInfo } from '@/lib/api/client-accounting';
 import { caseBalanceOwnerApi, type AdvanceMovement, type AdvanceMovementKind, type AdvanceOwnership, type ExpenseActualNotification } from '@/lib/api/case-balance-owner';
 import { AccountingTable } from './AccountingTable';
+import { AdvanceEffect, ClientSelect, EvidenceSelect, field, FormButtons } from './advance-form-parts';
+import { BalanceDifferenceNotice } from './BalanceDifferenceNotice';
 import { actionRefusalText, readRefusalText } from './read-refusal';
 
 const KIND_LABELS: Record<AdvanceMovementKind, string> = { credit: 'Avans', debit: 'Borç', 'expense-actual': 'Gerçekleşen masraf' };
 /** Uyarıdaki gönderim ile listedeki satır eşleştirilebilsin diye ikisi de aynı biçimde (tarih + saat) yazılır. */
 const dateTime = (value: string | number) => new Date(value).toLocaleString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-const field = 'w-full border rounded px-3 py-2 text-sm';
 
 /** Masrafın müvekkile bildirimi: gönderilmediyse neden (S12). */
 function notificationText(notification: ExpenseActualNotification | undefined) {
@@ -111,6 +112,8 @@ export function AdvanceMovementsSection({ caseId, clientId, caseCurrency, accoun
         {data?.canWrite && writing && account && scope && <MovementForm key={fixedCurrency ?? 'secim'} caseId={caseId} fixedCurrency={fixedCurrency} caseCurrency={caseCurrency} data={data} scope={scope} busy={!!inFlight}
           onCancel={() => { clearAdvanceRefusal(scope); setWriting(false); }} onUncertain={refresh}
           onDone={(resend, notification) => { setWriting(false); done(resend ? 'Hareket kaydedildi. Bu, sonucu belirsiz kalan gönderiminizin tekrarıdır; ikinci hareket oluşmadı. Aynı bilgilerle ayrı bir hareket gerekiyorsa yeniden ekleyin.' : `Hareket kaydedildi.${notificationText(notification)}`); }} />}
+        {data && <BalanceDifferenceNotice key={`${caseId}:${data.balanceDifference ?? ''}`} caseId={caseId} currency={account?.exists ? account.currency : caseCurrency} data={data} disabled={!!inFlight}
+          onDone={(message) => done(`${message} Onaylanana kadar hiçbir kayıt değişmez.`)} />}
         {data?.unownedShortfall && (
           <p role="note" className="mb-2 rounded border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900">
             Sahibi belirsiz, incelemede: {formatMoneyString(data.unownedShortfall, account?.exists ? account.currency : caseCurrency)}. Bu tutar, sahibi belirlenene kadar her müvekkilin kullanılabilir avansından ayrılır; borç kaydı değildir.
@@ -170,18 +173,6 @@ function MovementRow({ row, canWrite, nameOf, open, onOpen, children }: {
       </tr>
       {open && <tr><td colSpan={6} className="bg-gray-50">{/* Tablo geniş, form görünen alan kadar: dar ekranda tablo kaysa da form yerinde kalır. */}<div className="sticky left-2.5 w-[calc(100cqw-1.25rem)]">{children}</div></td></tr>}
     </>
-  );
-}
-
-function ClientSelect({ id, data, value, onChange, withDetached = false }: { id: string; data: AdvanceOwnership; value: string; onChange: (value: string) => void; withDetached?: boolean }) {
-  return (
-    <div>
-      <label htmlFor={id} className="block text-xs font-medium text-gray-600 mb-1">Hareketin müvekkili</label>
-      <select id={id} className={field} value={value} onChange={(e) => onChange(e.target.value)}>
-        <option value="">Müvekkil seçin</option>
-        {data.clients.filter((c) => c.linked || (withDetached && c.detached)).map((c) => <option key={c.id} value={c.id}>{c.linked ? c.name : `${c.name} (ayrılmış)`}</option>)}
-      </select>
-    </div>
   );
 }
 
@@ -315,27 +306,8 @@ function OwnerForm({ caseId, row, data, onCancel, onDone }: {
         <label htmlFor={`owner-reason-${row.id}`} className="block text-xs font-medium text-gray-600 mb-1">Gerekçe</label>
         <input id={`owner-reason-${row.id}`} maxLength={500} className={field} value={reason} onChange={(e) => setReason(e.target.value)} />
       </div>
-      <div>
-        <label htmlFor={`owner-document-${row.id}`} className="block text-xs font-medium text-gray-600 mb-1">Dayanak evrak</label>
-        <select id={`owner-document-${row.id}`} className={field} value={chosen} onChange={(e) => setDocumentRef(e.target.value)}>
-          <option value="">Evrak seçin</option>
-          {documents.map((d) => <option key={d.id} value={d.id}>{d.title}</option>)}
-        </select>
-        {documents.length === 0 && <p className="mt-1 text-xs text-amber-800">Bu dosyada dayanak gösterilebilecek kayıtlı evrak yok; evrak olmadan talep gönderilemez. Dekontu bu sayfadaki Dekontlar bölümünden yükleyebilirsiniz.</p>}
-      </div>
-      {clientId && (
-        <div className="text-xs sm:col-span-3" aria-label="Avans etkisi" role="group">
-          {preview.isError && <p role="alert" className="text-red-600">{readRefusalText(preview.error, 'Avans etkisi hesaplanamadı.')}</p>}
-          {preview.isFetching && <p className="text-gray-600">Avans etkisi hesaplanıyor…</p>}
-          {preview.data?.clients.map((c) => (
-            <p key={c.clientId} className={Number(c.openAmount ?? 0) > 0 ? 'font-medium text-red-700' : 'text-gray-700'}>
-              {c.name}: {c.advanceBefore === null || c.advanceAfter === null ? 'eski bir hareketin para birimi farklı olduğu için avans hesaplanamıyor.' : `${formatMoneyString(c.advanceBefore, preview.data.currency)} → ${formatMoneyString(c.advanceAfter, preview.data.currency)}`}
-              {Number(c.openAmount ?? 0) > 0 && ` · Açık tutar ${formatMoneyString(c.openAmount!, preview.data.currency)}; açık kapanmadan bu müvekkil için yeni gider yazılamaz.`}
-            </p>
-          ))}
-          {preview.data?.othersNote && <p role="note" className="text-amber-800">{preview.data.othersNote}</p>}
-        </div>
-      )}
+      <EvidenceSelect id={`owner-document-${row.id}`} documents={documents} value={chosen} onChange={setDocumentRef} />
+      {clientId && <AdvanceEffect preview={preview} />}
       {data.clients.some((c) => c.id === clientId && c.detached) && (
         <p role="note" className="text-xs text-amber-800 sm:col-span-3">Bu müvekkil dosyadan ayrılmış. Gerekçeye, hareketin onun dosyada olduğu döneme ait olduğunu gösteren tarihi yazın (örnek: 15.03.2026). Dosyaya erişimi açılmaz, bildirim gönderilmez.</p>
       )}
@@ -346,11 +318,7 @@ function OwnerForm({ caseId, row, data, onCancel, onDone }: {
       )}
       <p className="text-xs text-gray-600 sm:col-span-3">Talep farklı bir ikinci kişinin onayına gider. Kayıt sonradan değiştirilemez; düzeltme yeni kayıtla yapılır ve önceki kayıt görünür kalır. Tutar değişmez.</p>
       {error && <p role="alert" className="text-sm text-red-600 sm:col-span-3">{error}</p>}
-      {/* Sola yaslı: sağ alttaki kayan düğme gönder düğmesinin üstüne gelmesin. */}
-      <div className="flex flex-col items-start gap-2 sm:flex-row sm:col-span-3">
-        <Button type="button" variant="ghost" onClick={onCancel} disabled={busy}>Vazgeç</Button>
-        <Button type="submit" disabled={busy || preview.isFetching}>{busy ? <Spinner className="w-4 h-4" /> : 'Onaya gönder'}</Button>
-      </div>
+      <FormButtons busy={busy} blocked={preview.isFetching} onCancel={onCancel} />
     </form>
   );
 }

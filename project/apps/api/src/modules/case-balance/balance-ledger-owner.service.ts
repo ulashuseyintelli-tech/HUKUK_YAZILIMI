@@ -17,7 +17,7 @@ import { OfficeApprovalDomainSyncService } from '../office-approval/office-appro
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { listAdvanceEvidence, requireAdvanceEvidence } from './advance-evidence';
 import { advanceLimits, advanceNotes, lockCaseAdvance, ownerChangeImpact, ownerChangeNote, ownerChangeOthersNote, type OwnerChangeImpact } from './advance-sufficiency';
-import { advanceClientName, assertAdvanceActor, clientSelectionRequired, correctableClient, isAdvanceActor, requireDetachedPeriod, requireLinkedClient } from './balance-ledger-owner';
+import { advanceClientNames, assertAdvanceActor, clientSelectionRequired, correctableClient, isAdvanceActor, requireDetachedPeriod, requireLinkedClient } from './balance-ledger-owner';
 import { readCaseAdvance } from './case-advance-reader';
 import type { AssignBalanceLedgerOwnerDto } from './balance-ledger-owner.dto';
 
@@ -85,7 +85,7 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
       ? allRows.filter((row) => ownerById.get(row.id)?.clientId === only).map((row) => ({ ...row, owners: row.owners.filter((owner) => owner.clientId === only) }))
       : allRows;
     const clientIds = narrowed ? new Set([only]) : new Set([...ownership.namedClientIds, ...ownership.ledger.flatMap((row) => row.clientId ?? []), ...rows.flatMap((row) => row.owners.map((o) => o.clientId))]);
-    const clients = await this.clientNames(this.prisma, tenantId, [...clientIds]);
+    const clients = await advanceClientNames(this.prisma, tenantId, [...clientIds]);
     // Daraltılmış yanıtta atama yapılmaz: evrak adı öteki müvekkili anlatabileceği için dosya evrakı da gelmez (K-8).
     const documents = canWrite && !narrowed ? await listAdvanceEvidence(this.prisma, { tenantId, caseId, userId }) : [];
     const titles = new Map(documents.map((document) => [document.id, document.title]));
@@ -109,6 +109,8 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
     };
     // Sahibi belirsiz net eksik (K-1): bugünkü gibi her müvekkilden ayrılır, "incelemede" diye ayrıca gösterilir.
     const [someClient] = ownership.linkedClientIds;
+    // Soru 64 (A): farkı düzeltebilen kişi bütün hareketlerin görünümünde görür.
+    const difference = canWrite && !narrowed && balance ? ownership.balanceDifference(balance) : null;
     const shortfall = selectionRequired && balance && someClient ? advanceLimits(ownership, someClient, balance)?.own?.unassignedShortfall : undefined;
     return {
       caseId,
@@ -116,6 +118,7 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
       /** Yalnız seçilen müvekkilin hareketleri: sahip belirleme ve düzeltme bütün hareketlerde yapılır. */
       ...(narrowed ? { narrowed } : {}),
       ...(shortfall?.gt(0) ? { unownedShortfall: shortfall.toFixed(2) } : {}),
+      ...(difference && !difference.isZero() ? { balanceDifference: difference.toFixed(2) } : {}),
       /** Ekran yazım girişlerini buna göre gösterir; yetkiyi yazım uçları ayrıca uygular. */
       canWrite,
       /** Atamada seçilebilecek dayanak evrak; yalnız yazım yetkilisine gelir. */
@@ -273,16 +276,9 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
     const current = await tx.balanceLedgerOwner.findFirst({ where: { tenantId, balanceLedgerId: ledgerId }, orderBy: { version: 'desc' } });
     const from = current && current.clientId !== clientId ? current.clientId : null;
     const impact = ownerChangeImpact(ownership, ledgerId, from, clientId, balance);
-    const names = await this.clientNames(tx, tenantId, impact.map((entry) => entry.clientId));
+    const names = await advanceClientNames(tx, tenantId, impact.map((entry) => entry.clientId));
     const othersNote = ownerChangeOthersNote(ownership, ledgerId, impact, clientId, balance);
     return { ownership, movement, clientId, detached, current, impact, names, othersNote };
-  }
-
-  private async clientNames(db: Prisma.TransactionClient, tenantId: string, ids: string[]): Promise<Map<string, string>> {
-    const clients = await db.client.findMany({
-      where: { tenantId, id: { in: ids } }, select: { id: true, displayName: true, name: true, firstName: true, lastName: true, companyName: true },
-    });
-    return new Map(clients.map((client) => [client.id, advanceClientName(client)]));
   }
 
   /** Talep ve onay (işlem içi) hesap satırını kilitler; liste ve önizleme tek görüntü okur (M-1). */

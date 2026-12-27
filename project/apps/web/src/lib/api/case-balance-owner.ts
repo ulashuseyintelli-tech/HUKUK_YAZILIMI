@@ -50,6 +50,11 @@ export interface AdvanceOwnership {
   narrowed?: boolean;
   /** Sunucu kararı: bu kullanıcı hareket ekleyebilir / müvekkil belirleyebilir. */
   canWrite: boolean;
+  /**
+   * Hesap bakiyesi − kayıtlı hareketlerin toplamı (işaretli); fark yoksa, hesaplanamıyorsa ya da kişi düzeltemiyorsa gelmez.
+   * Eksi fark belgeli düzeltmeyle kapatılır (soru 64-A).
+   */
+  balanceDifference?: string;
   /** Hesap rolü ADMIN mi: gerçekleşen masraf ucu ayrıca bunu ister. */
   canPostActualExpense: boolean;
   /**
@@ -86,6 +91,14 @@ export const caseBalanceOwnerApi = {
   /** Atama talebi: sahip kaydı ancak ikinci kişi onaylayınca yazılır. `documentRef` dosyada kayıtlı evrakın kimliğidir. */
   async assign(caseId: string, ledgerId: string, input: { clientId: string; reason: string; documentRef: string; supersedesId?: string; offsetReviewed?: boolean }) {
     return (await apiClient.post<{ status: 'PENDING_APPROVAL'; officeApprovalRequestId: string; message: string }>(`${base(caseId)}/ledger/${encodeURIComponent(ledgerId)}/owner`, input)).data;
+  },
+  /** Farkın seçilen müvekkile etkisi; kayıt yazmaz. */
+  async previewDifference(caseId: string, clientId: string, amount: string): Promise<AdvanceOwnerPreview> {
+    return (await apiClient.get<AdvanceOwnerPreview>(`${base(caseId)}/difference/preview?clientId=${encodeURIComponent(clientId)}&amount=${encodeURIComponent(amount)}`)).data;
+  },
+  /** Bakiye farkının düzeltme talebi: satır ancak ikinci kişi onaylayınca yazılır. */
+  async requestDifference(caseId: string, input: { clientId: string; amount: string; reason: string; documentRef: string }) {
+    return (await apiClient.post<{ status: 'PENDING_APPROVAL'; officeApprovalRequestId: string; message: string }>(`${base(caseId)}/difference`, input)).data;
   },
   /** Aynı anahtar + aynı içerik tek kayıttır; gerçekleşen masrafta anahtar gövdede (`postingKey`), ötekilerde başlıktadır. */
   async write(

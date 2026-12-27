@@ -159,11 +159,20 @@ export interface CaseOwnership {
   /** Bu müvekkilin bakiyesinde sahibi belirlenemeyen kaynaklar (sıralı). */
   undeterminedSources(clientId: string): ClientStatementCurrencySource[];
   /**
-   * Müvekkilin harcanabilir avansı; yalnız çağrılınca hesaplanır. `reassigned`: satırın sahibi değişseydi tutar ne olurdu (kayıt yazmaz).
-   * Callers: advanceLimits() → avans yeterliliği ve sahip listesi; ownerChangeImpact() → sahip düzeltmesinin etkisi.
+   * Müvekkilin harcanabilir avansı; yalnız çağrılınca hesaplanır. `change`: satırın sahibi değişseydi ya da müvekkile yeni bir satır
+   * eklenseydi tutar ne olurdu (kayıt yazmaz).
+   * Callers: advanceLimits() → avans yeterliliği ve sahip listesi; ownerChangeImpact(), addedMovementImpact() → düzeltmelerin etkisi.
    */
-  clientAdvance(clientId: string, account: AdvanceAccount, reassigned?: { ledgerId: string; clientId: string }): ClientAdvance;
+  clientAdvance(clientId: string, account: AdvanceAccount, change?: AdvanceChange): ClientAdvance;
+  /**
+   * Hesap bakiyesi − kayıtlı hareketlerin toplamı (mahsup hariç; bakiyeyi oynatmaz). Eksi fark her müvekkilin sınırından düşülür; artı
+   * fark kimsenin avansına girmez. null: bir satırın para birimi hesaptan farklı, toplam kurulamaz. Caller: AdvanceCorrectionService.
+   */
+  balanceDifference(account: AdvanceAccount): Prisma.Decimal | null;
 }
+
+/** Varsayım: var olan satırın sahibi değişir ya da müvekkile işaretli tutarla yeni satır eklenir. */
+export type AdvanceChange = { readonly ledgerId: string; readonly clientId: string } | { readonly added: Prisma.Decimal; readonly clientId: string };
 
 const SOURCE_KINDS = { expense_payment: 'EXPENSE_PAYMENT', expense_request: 'EXPENSE_REQUEST', disposition_line: 'DISPOSITION_LINE' } as const;
 const SYSTEM_SOURCE = /^(expense_payment|expense_request|disposition_line)(?::([^:]*)|$)/;
@@ -460,9 +469,11 @@ export async function loadCaseOwnership(
       if (ledger.some((row) => !row.clientId)) sources.add('BalanceLedger');
       return [...sources].sort();
     },
-    clientAdvance: (clientId, account, reassigned) => {
+    clientAdvance: (clientId, account, change) => {
+      const reassigned = change && 'ledgerId' in change ? change : undefined;
+      const added = change && 'added' in change ? change : undefined;
       const zero = new Prisma.Decimal(0);
-      let own = zero, unassigned = zero, recorded = zero;
+      let own = added?.clientId === clientId ? added.added : zero, unassigned = zero, recorded = added?.added ?? zero;
       let sameCurrency = true, hasDispositionOffset = false, hasAssignable = false, hasUnverifiable = false;
       rows.forEach((row, index) => {
         const now = ledger[index]; // `ledger` satırlarla aynı sıradadır
@@ -492,6 +503,11 @@ export async function loadCaseOwnership(
         ownNegative: own.lt(0),
         hasDispositionOffset, hasAssignable, hasUnverifiable, reducedByUnassigned: shortfall.lt(0), hasUnexplainedDeficit: shortfall.lt(0) && unexplained.lt(0), unassignedShortfall: shortfall.neg(),
       };
+    },
+    balanceDifference: (account) => {
+      const counted = rows.filter((row) => !isDispositionOffset(row, new Prisma.Decimal(row.amount)));
+      if (counted.some((row) => row.currency !== account.currency)) return null;
+      return counted.reduce((rest, row) => rest.minus(row.amount), new Prisma.Decimal(account.balance));
     },
   };
 }

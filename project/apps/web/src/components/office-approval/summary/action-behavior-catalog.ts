@@ -19,6 +19,11 @@ export const ACTION_BEHAVIOR_CATALOG: Record<string, string[]> = {
     'Eski müvekkilin avansı eksiye düşebilir; açık başka müvekkile dağıtılmaz ve kapanana kadar yeni gider yazılamaz.',
     'Talepten sonra avans tutarı, kayıt ya da evrak değiştiyse onay reddedilir ve kayıt yazılmaz.',
   ],
+  ADVANCE_BALANCE_DIFFERENCE: [
+    'Müvekkile eksi tutarlı yeni bir düzeltme satırı yazılır; eski hareketler ve dosyanın avans bakiyesi değişmez.',
+    'Satır müvekkilin sonraki ekstrelerinde görünür. Kayıt silinemez.',
+    'Talepten sonra fark, avans tutarı ya da evrak değiştiyse onay reddedilir ve kayıt yazılmaz.',
+  ],
   COLLECTION_DISPOSITION_POST: [
     "Tahsilat dağıtımı onaylanır.",
     "Onay sonrası dağıtım post edilmeye hazır hale gelir.",

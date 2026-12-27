@@ -136,3 +136,11 @@ export async function assertAdvanceActor(db: Prisma.TransactionClient, tenantId:
 /** Müvekkilin görünen adı. Callers: BalanceLedgerOwnerService, ExpenseRequestService ödeme düzeltmesi. */
 export const advanceClientName = (client: Partial<Record<'displayName' | 'companyName' | 'name' | 'firstName' | 'lastName', string | null>> | null): string =>
   client?.displayName || client?.companyName || client?.name || [client?.firstName, client?.lastName].filter(Boolean).join(' ') || 'Adsız müvekkil';
+
+/** Callers: BalanceLedgerOwnerService, AdvanceCorrectionService. */
+export async function advanceClientNames(db: Prisma.TransactionClient, tenantId: string, ids: string[]): Promise<Map<string, string>> {
+  const clients = await db.client.findMany({
+    where: { tenantId, id: { in: ids } }, select: { id: true, displayName: true, name: true, firstName: true, lastName: true, companyName: true },
+  });
+  return new Map(clients.map((client) => [client.id, advanceClientName(client)]));
+}
