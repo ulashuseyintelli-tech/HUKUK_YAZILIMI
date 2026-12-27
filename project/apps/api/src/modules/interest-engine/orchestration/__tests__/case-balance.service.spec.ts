@@ -566,7 +566,7 @@ describe('CaseBalanceService (G4c-1)', () => {
     expect(computeBalanceSpy).not.toHaveBeenCalled();
   });
 
-  describe('K3-L D2-b1: faizsiz / faizi çözülemeyen anapara sessizce düşmez, kısmi bakiye üretilmez', () => {
+  describe('K3-L D2-b1 / R06f K-03: faizi çözülemeyen anapara sessizce düşmez; faizsiz anapara bakiyeye faiz işletmeden girer', () => {
     // K3-L TK-9: geçerli açık faizsizlik beyanı PR-A0 A2 denetimini (gerekçe/onaylayan/zaman) taşır
     const noInterest = (p: Record<string, unknown> = {}) =>
       principal({
@@ -577,92 +577,58 @@ describe('CaseBalanceService (G4c-1)', () => {
     const display = (res: Awaited<ReturnType<CaseBalanceService['computeCaseBalance']>>) =>
       toCaseBalanceDisplay({ tenantId: 't1', caseId: 'case1', balance: res, generatedAt: '2025-06-01T00:00:00.000Z' });
 
-    it('yalnız faizsiz anapara, ödeme yok: eskiden hiç satır yok + görünüm OK → artık satır + açık engel', async () => {
-      const { service, computeBalanceSpy, rateProvider } = setup({ claimItems: [noInterest()], rates: legalRate() });
+    it('yalnız faizsiz anapara, ödeme yok: bakiye hesaplanır; faiz bilinen sıfırdır, oran aranmaz', async () => {
+      const { service, rateProvider } = setup({ claimItems: [noInterest()], rates: legalRate() });
       const res = await service.computeCaseBalance('t1', 'case1', '2025-06-01');
 
-      expect(res.currencyResults).toEqual([
-        { currency: 'TRY', result: null, skippedReason: 'NON_ACCRUING_NOT_SIMULATED', grossPrincipal: 0, unsimulatedPrincipal: 5000 },
-      ]);
-      expect(res.diagnostics.fatal).toEqual([{ code: 'NON_ACCRUING_NOT_SIMULATED', caseId: 'case1' }]);
-      expect(res.unsimulatedPrincipals).toEqual([
-        { claimItemId: 'p-ni', currency: 'TRY', amount: 5000, kind: 'NON_ACCRUING', reasonCode: 'NO_INTEREST_DECLARED', accruedInterest: null },
-      ]);
-      expect(computeBalanceSpy).not.toHaveBeenCalled();
+      expect(res.diagnostics.fatal).toEqual([]);
+      expect(res).not.toHaveProperty('unsimulatedPrincipals');
+      expect(res.currencyResults).toHaveLength(1);
+      expect(res.currencyResults[0]).toMatchObject({
+        currency: 'TRY', grossPrincipal: 5000, result: { totalInterest: 0, totalDue: 5000, interestType: 'NO_INTEREST', segments: [] },
+      });
       expect(rateProvider.getRatesForPeriod).not.toHaveBeenCalled();
 
       const view = display(res);
-      expect(view.status).toBe('UNAVAILABLE');
-      expect(view.unavailableReason).toBe('NON_ACCRUING_NOT_SIMULATED');
-      expect(view.readiness.blockers).toEqual([
-        expect.objectContaining({ code: 'INTEREST_BASE', sourceCodes: ['NON_ACCRUING_NOT_SIMULATED', 'NO_INTEREST_DECLARED'] }),
-      ]);
+      expect(view.status).toBe('OK');
+      expect(view.readiness.blockers).toEqual([]);
       expect(view.currencies).toEqual([
-        expect.objectContaining({
-          currency: 'TRY', skipped: true, skippedReason: 'NON_ACCRUING_NOT_SIMULATED', unsimulatedPrincipal: 5000,
-          // faiz ve kalan BİLİNMİYOR → null (0 değil)
-          interest: null, claimRemaining: null, preEnforcementInterest: null, postEnforcementInterest: null,
-        }),
+        expect.objectContaining({ currency: 'TRY', skipped: false, interest: 0, claimRemaining: 5000, remainingPrincipal: 5000 }),
       ]);
-      const blocker = view.diagnostics.find((d) => d.code === 'NON_ACCRUING_NOT_SIMULATED');
-      expect(blocker).toMatchObject({
-        severity: 'BLOCKER',
-        details: {
-          currencies: ['TRY'],
-          amountByCurrency: { TRY: 5000 },
-          observations: [{ claimItemId: 'p-ni', currency: 'TRY', amount: 5000, reasonCode: 'NO_INTEREST_DECLARED', accruedInterest: null }],
-        },
-      });
-      expect(view.unsafeSources).toEqual(
-        expect.arrayContaining([expect.objectContaining({ code: 'NON_ACCRUING_NOT_SIMULATED', source: 'CaseBalanceResult.unsimulatedPrincipals' })]),
-      );
-      // uydurma toplam yok; faiz kovası "0" GÖSTERİLMEZ (faiz bilinmiyor)
-      expect(view.totals.outstandingAmount).toBeNull();
-      expect(view.buckets.find((b) => b.code === 'ACCRUED_INTEREST')).toEqual({
-        code: 'ACCRUED_INTEREST',
-        currency: 'TRY',
-        amount: null,
-        displayable: false,
-        source: 'UNAVAILABLE',
-        diagnosticCodes: ['NON_ACCRUING_NOT_SIMULATED'],
-      });
-      expect(view.diagnostics.map((d) => d.code)).not.toContain('CASE_BALANCE_UNAVAILABLE');
+      expect(view.totals.outstandingAmount).toBe(5000);
+      expect(view.buckets.find((b) => b.code === 'ACCRUED_INTEREST')).toMatchObject({ amount: 0, displayable: true });
     });
 
-    it('faizsiz anapara + ödeme: eskiden NO_BUCKETS + CURRENCY_MISMATCH → artık gerçek neden, sahte para birimi uyuşmazlığı yok', async () => {
-      const { service, computeBalanceSpy } = setup({ claimItems: [noInterest()], collections: [collection({ amount: 1000 })] });
+    it('faizsiz anapara + ödeme: ödeme anaparaya mahsup edilir; sahte para birimi uyuşmazlığı yok', async () => {
+      const { service } = setup({ claimItems: [noInterest()], collections: [collection({ amount: 1000 })] });
       const res = await service.computeCaseBalance('t1', 'case1', '2025-06-01');
 
-      expect(res.currencyResults).toEqual([
-        { currency: 'TRY', result: null, skippedReason: 'NON_ACCRUING_NOT_SIMULATED', grossPrincipal: 0, unsimulatedPrincipal: 5000 },
-      ]);
-      expect(res.diagnostics.fatal.map((f) => f.code)).toEqual(['NON_ACCRUING_NOT_SIMULATED']);
+      expect(res.diagnostics.fatal).toEqual([]);
       expect(res.diagnostics.currency).toEqual([]);
-      expect(computeBalanceSpy).not.toHaveBeenCalled();
+      expect(res.currencyResults[0]).toMatchObject({ grossPrincipal: 5000, result: { totalInterest: 0, totalDue: 4000 } });
       const view = display(res);
-      expect(view.readiness.blockers.map((b) => b.code)).toEqual(['INTEREST_BASE']);
+      expect(view.readiness.blockers).toEqual([]);
+      expect(view.receipts).toMatchObject({ receivedAmount: 1000, appliedToDebtAmount: 1000, notAppliedAmount: 0 });
       expect(view.diagnostics.map((d) => d.code)).not.toContain('NO_BUCKETS');
       expect(view.diagnostics.map((d) => d.code)).not.toContain('CURRENCY_MISMATCH');
     });
 
-    it('karma (faiz işleyen + faizsiz anapara): eskiden eksik totalDue ile OK → artık o para biriminde kısmi bakiye YOK', async () => {
-      const { service, computeBalanceSpy } = setup({ claimItems: [principal(), noInterest()], rates: legalRate() });
+    it('karma (faiz işleyen + faizsiz anapara): iki tutar da bakiyede; faiz yalnız faiz işleyen kalemden', async () => {
+      const alone = await setup({ claimItems: [principal()], rates: legalRate() }).service.computeCaseBalance('t1', 'case1', '2025-06-01');
+      const { service } = setup({ claimItems: [principal(), noInterest()], rates: legalRate() });
       const res = await service.computeCaseBalance('t1', 'case1', '2025-06-01');
 
-      expect(res.currencyResults).toEqual([
-        { currency: 'TRY', result: null, skippedReason: 'NON_ACCRUING_NOT_SIMULATED', grossPrincipal: 10000, unsimulatedPrincipal: 5000 },
-      ]);
-      expect(computeBalanceSpy).not.toHaveBeenCalled();
-      const view = display(res);
-      expect(view.status).toBe('UNAVAILABLE');
-      // eskiden kısmi gerçek faiz vardı; şimdi faiz kovası da satır faizi de "0" DEĞİL, bilinmiyor
-      expect(view.buckets.find((b) => b.code === 'ACCRUED_INTEREST')).toMatchObject({ amount: null, displayable: false });
-      expect(view.currencies[0]).toMatchObject({ interest: null, claimRemaining: null, grossPrincipal: 10000, unsimulatedPrincipal: 5000 });
+      const interest = alone.currencyResults[0].result!.totalInterest;
+      expect(interest).toBeGreaterThan(0);
+      expect(res.currencyResults[0]).toMatchObject({
+        grossPrincipal: 15000, result: { totalInterest: interest, totalDue: alone.currencyResults[0].result!.totalDue + 5000 },
+      });
+      expect(display(res)).toMatchObject({ status: 'OK', currencies: [expect.objectContaining({ interest, grossPrincipal: 15000 })] });
     });
 
     it('çok para birimi: yalnız etkilenen para birimi durur; diğeri normal hesaplanır', async () => {
       const { service, computeBalanceSpy } = setup({
-        claimItems: [principal({ id: 'p-usd', currency: 'USD' }), noInterest()],
+        claimItems: [principal({ id: 'p-usd', currency: 'USD' }), noInterest({ noInterestReason: null })],
         rates: legalRate(),
       });
       const res = await service.computeCaseBalance('t1', 'case1', '2025-06-01');
@@ -671,23 +637,23 @@ describe('CaseBalanceService (G4c-1)', () => {
       const tryRow = res.currencyResults.find((r) => r.currency === 'TRY');
       expect(usd?.result).not.toBeNull();
       expect(usd?.unsimulatedPrincipal).toBeUndefined();
-      expect(tryRow).toEqual({ currency: 'TRY', result: null, skippedReason: 'NON_ACCRUING_NOT_SIMULATED', grossPrincipal: 0, unsimulatedPrincipal: 5000 });
+      expect(tryRow).toEqual({ currency: 'TRY', result: null, skippedReason: 'INTEREST_UNRESOLVED', grossPrincipal: 0, unsimulatedPrincipal: 5000 });
       expect(computeBalanceSpy).toHaveBeenCalledTimes(1);
     });
 
-    it('aynı para biriminde çözülemeyen + faizsiz: çözülemeyen öncelikli; iki fatal de raporlanır', async () => {
-      const { service } = setup({
+    it('aynı para biriminde çözülemeyen + faizsiz: çözülemeyen kalem para birimini durdurur; kısmi bakiye yok', async () => {
+      const { service, computeBalanceSpy } = setup({
         caseRow: { interestType: null, interestStartDate: null },
         claimItems: [principal({ id: 'p-un', interestType: null, interestStartDate: null }), noInterest()],
       });
       const res = await service.computeCaseBalance('t1', 'case1', '2025-06-01');
 
       expect(res.currencyResults).toEqual([
-        { currency: 'TRY', result: null, skippedReason: 'INTEREST_UNRESOLVED', grossPrincipal: 0, unsimulatedPrincipal: 15000 },
+        { currency: 'TRY', result: null, skippedReason: 'INTEREST_UNRESOLVED', grossPrincipal: 5000, unsimulatedPrincipal: 10000 },
       ]);
-      expect(res.diagnostics.fatal.map((f) => f.code)).toEqual(['INTEREST_UNRESOLVED', 'NON_ACCRUING_NOT_SIMULATED']);
-      const codes = display(res).diagnostics.filter((d) => d.severity === 'BLOCKER').map((d) => d.code);
-      expect(codes).toEqual(expect.arrayContaining(['INTEREST_UNRESOLVED', 'NON_ACCRUING_NOT_SIMULATED']));
+      expect(res.diagnostics.fatal.map((f) => f.code)).toEqual(['INTEREST_UNRESOLVED']);
+      expect(computeBalanceSpy).not.toHaveBeenCalled();
+      expect(display(res).status).toBe('UNAVAILABLE');
     });
 
     it('çelişkili faizsizlik beyanı (NO_INTEREST + faiz türü) bilinen sıfır SAYILMAZ → çözülemeyen', async () => {
@@ -701,13 +667,13 @@ describe('CaseBalanceService (G4c-1)', () => {
     });
 
     it('desteklenmeyen para biriminde taşınan anapara: para birimi engeli + anapara engeli birlikte', async () => {
-      const { service } = setup({ claimItems: [noInterest({ currency: 'XYZ' })] });
+      const { service } = setup({ claimItems: [noInterest({ currency: 'XYZ', noInterestReason: null })] });
       const res = await service.computeCaseBalance('t1', 'case1', '2025-06-01');
 
       expect(res.currencyResults).toEqual([
         { currency: 'XYZ', result: null, skippedReason: 'INVALID_CURRENCY', grossPrincipal: 0, unsimulatedPrincipal: 5000 },
       ]);
-      expect(res.diagnostics.fatal.map((f) => f.code)).toEqual(['CURRENCY_UNSUPPORTED', 'NON_ACCRUING_NOT_SIMULATED']);
+      expect(res.diagnostics.fatal.map((f) => f.code)).toEqual(['CURRENCY_UNSUPPORTED', 'INTEREST_UNRESOLVED']);
       expect(res.diagnostics.currency).toEqual([
         expect.objectContaining({ code: 'CURRENCY_UNSUPPORTED', currency: 'XYZ', sourceId: 'p-ni' }),
       ]);
@@ -718,7 +684,7 @@ describe('CaseBalanceService (G4c-1)', () => {
       const tenantId = 't1';
       const caseId = 'case1';
       const { service } = setup({
-        claimItems: [noInterest()],
+        claimItems: [noInterest({ noInterestReason: null })],
         ledger: [
           {
             id: 'P1', tenantId, caseId, entryType: 'PAYMENT', status: 'CONFIRMED', amount: 1000,
@@ -732,7 +698,7 @@ describe('CaseBalanceService (G4c-1)', () => {
       });
       const res = await service.computeCaseBalance(tenantId, caseId, '2025-06-01');
 
-      expect(res.diagnostics.fatal.map((f) => f.code)).toEqual(['REVERSAL_INTEGRITY_INVALID', 'NON_ACCRUING_NOT_SIMULATED']);
+      expect(res.diagnostics.fatal.map((f) => f.code)).toEqual(['REVERSAL_INTEGRITY_INVALID', 'INTEREST_UNRESOLVED']);
       expect(res.unsimulatedPrincipals).toHaveLength(1);
       expect(display(res).readiness.blockers.map((b) => b.code)).toEqual(['REVERSAL_INTEGRITY', 'INTEREST_BASE']);
     });

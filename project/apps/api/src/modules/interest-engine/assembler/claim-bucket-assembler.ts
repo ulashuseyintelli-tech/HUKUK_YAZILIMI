@@ -48,6 +48,11 @@ export interface ClaimItemInput {
   interestRate?: number | null;
   /** ISO date (YYYY-MM-DD). */
   interestStartDate?: string | null;
+  /** Faizin bittiği gün (HARİÇ); boşsa hesap gününe kadar işler. */
+  interestEndDate?: string | null;
+  /** Yalnız faiz istenmeyen asıl alacağın mahsup sırası için; faiz başlangıcı YERİNE GEÇMEZ. */
+  dueDate?: string | null;
+  issueDate?: string | null;
   /**
    * TBK100 Interest Accrual Contract v1: ACCRUES/NO_INTEREST/UNKNOWN (Prisma InterestAccrualStatus,
    * string yüzeyi). undefined/null → eski kayıt/backfill-öncesi; UNKNOWN gibi ele alınır (davranış
@@ -115,6 +120,8 @@ export type AssemblerDiagnosticCode =
   | 'NO_INTEREST_AUDIT_INCOMPLETE'
   /** K3-L TK-10: politika bekletmeli oluşum kalemi, kendi faiz otoritesi yok (23.7.8) → çözülemeyen. */
   | 'INTEREST_POLICY_HOLD'
+  /** Kayıtlı faiz bitişi başlangıçtan sonra değil; dönem yok → çözülemeyen (sıfır sayılmaz). */
+  | 'INTEREST_END_BEFORE_START'
   /**
    * K3-L KP-2: kalem faiz türünü dosya düzeyinden (YASAL) aldı ama dosya türü açıkça seçilmemiş ya da kaynağı
    * doğrulanamıyor. UYARI — engel değil (hesap sürer; tür geçersiz sayılmaz, değiştirilmez).
@@ -128,15 +135,15 @@ export interface AssemblerDiagnostic {
 }
 
 /**
- * K3-L D2-b1: kovası üretilemeyen PRINCIPAL kalem. `NON_ACCRUING` = açık faizsizlik beyanı (NO_INTEREST, çelişkisiz);
- * `UNRESOLVED` = faiz ayarı çözülemedi (terminal tanı kodu). Faiz türü alanı TAŞINMAZ; tutar = demandedAmount ?? amount.
+ * K3-L D2-b1: faiz ayarı çözülemediği için kovası üretilemeyen PRINCIPAL kalem (terminal tanı kodu). Faiz türü alanı
+ * TAŞINMAZ; tutar = demandedAmount ?? amount. Denetimi tam faizsizlik beyanı burada değildir: faiz işletmeyen kovadır.
  */
 export interface PrincipalCarryItem {
   claimItemId: string;
   amount: number;
   currency: string;
-  kind: 'NON_ACCRUING' | 'UNRESOLVED';
-  reasonCode: 'NO_INTEREST_DECLARED' | AssemblerDiagnosticCode;
+  kind: 'UNRESOLVED';
+  reasonCode: AssemblerDiagnosticCode;
 }
 
 export interface ClaimBucketAssemblyResult {
@@ -178,6 +185,9 @@ interface ResolvedInterestConfig {
   interestStartDate?: string | null;
 }
 
+/** Faiz istenmeyen kalemin hiçbir tarihi yoksa sıralama değeri; faiz hesabına girmez. */
+const NO_KNOWN_DATE = '9999-12-31';
+
 const ASSEMBLE_EXCLUDED_STATUSES: ReadonlySet<string> = new Set(['CANCELLED', 'WAIVED']);
 
 /** Principal kovasını ENGELLEYEN (terminal) tanı kodları; INTEREST_TYPE_MIRROR_DRIFT gibi uyarılar hariç. */
@@ -191,6 +201,7 @@ const TERMINAL_PRINCIPAL_CODES: ReadonlySet<AssemblerDiagnosticCode> = new Set<A
   'NO_INTEREST_AUTHORITY_CONFLICT',
   'NO_INTEREST_AUDIT_INCOMPLETE',
   'INTEREST_POLICY_HOLD',
+  'INTEREST_END_BEFORE_START',
 ]);
 
 /** K3-L D2-b1: kovası üretilmeyen principal → taşınan kayıt (bu kalem için basılan tanılardan). */
@@ -204,9 +215,6 @@ function principalCarryFor(
   const invalidDeclaration =
     terminal.find((d) => d.code === 'NO_INTEREST_AUTHORITY_CONFLICT') ??
     terminal.find((d) => d.code === 'NO_INTEREST_AUDIT_INCOMPLETE');
-  if (item.interestAccrualStatus === 'NO_INTEREST' && !invalidDeclaration) {
-    return { claimItemId: item.id, amount: base, currency: item.currency, kind: 'NON_ACCRUING', reasonCode: 'NO_INTEREST_DECLARED' };
-  }
   return {
     claimItemId: item.id,
     amount: base,
@@ -540,13 +548,26 @@ function buildPrincipalBucket(
   diagnostics: AssemblerDiagnostic[],
 ): ClaimBucket | null {
   // PR-A3 precedence: explicit NO_INTEREST bütün type fallback'lerinden önce gelir.
-  if (suppressExplicitNoInterest(item, diagnostics)) {
+  if (item.interestAccrualStatus === 'NO_INTEREST') {
+    const before = diagnostics.length;
+    suppressExplicitNoInterest(item, diagnostics);
     // K3-L TK-9: denetimi eksik beyan bilinen sıfır sayılmaz (PR-A0 A2) — çözülemeyen olarak taşınır
     const missing = missingNoInterestAudit(item);
     if (missing.length > 0) {
       diagnostics.push({ code: 'NO_INTEREST_AUDIT_INCOMPLETE', claimItemId: item.id, detail: `missing=${missing.join(',')}` });
     }
-    return null;
+    if (diagnostics.length > before) return null;
+    // Geçerli beyan: tutar bakiyeye ve mahsuba girer, faiz işlemez. `interestType` alan zorunlu olduğu için yazılır;
+    // `nonAccruing` kovada oran aranmaz ve tür gösterilmez.
+    return {
+      id: item.id,
+      amount: base,
+      currency: item.currency as ClaimBucket['currency'],
+      startDate: item.dueDate ?? item.issueDate ?? ctx.caseInterest?.enforcementProceedingDate ?? NO_KNOWN_DATE,
+      interestType: InterestTypeCode.LEGAL_3095,
+      dayCountBasis: INTEREST_DAY_RULE.dayCountBasis,
+      nonAccruing: 'NO_INTEREST_DECLARED',
+    };
   }
 
   // K3-L TK-10: politika bekletmeli oluşum kalemi kendi faiz otoritesi olmadan dosya/kademe yedeklerinden faiz ALMAZ
@@ -575,6 +596,14 @@ function buildPrincipalBucket(
     );
     return null;
   }
+  if (item.interestEndDate && item.interestEndDate <= resolvedStartDate) {
+    diagnostics.push({
+      code: 'INTEREST_END_BEFORE_START',
+      claimItemId: item.id,
+      detail: `start=${resolvedStartDate};end=${item.interestEndDate}`,
+    });
+    return null;
+  }
 
   const bucket: ClaimBucket = {
     id: item.id,
@@ -583,6 +612,7 @@ function buildPrincipalBucket(
     startDate: resolvedStartDate,
     interestType: code,
     dayCountBasis: INTEREST_DAY_RULE.dayCountBasis,
+    ...(item.interestEndDate ? { endDate: item.interestEndDate } : {}),
   };
 
   // E-G2b WIRING: requiresFixedRate ise interestRate(%) → fixedRate(0-1)

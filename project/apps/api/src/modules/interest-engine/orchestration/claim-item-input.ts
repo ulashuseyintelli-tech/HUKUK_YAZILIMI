@@ -49,6 +49,9 @@ export function toClaimItemInput(ci: ClaimItem, policyHoldClaimItemIds: Readonly
     interestTypeCode: ci.interestTypeCode == null ? null : mapPersistedInterestTypeCode(ci.interestTypeCode),
     interestRate: toNum(ci.interestRate),
     interestStartDate: toISO(ci.interestStartDate),
+    interestEndDate: toISO(ci.interestEndDate),
+    dueDate: toISO(ci.dueDate),
+    issueDate: toISO(ci.issueDate),
     interestAccrualStatus: ci.interestAccrualStatus ?? null,
     interestStartDateProvenance: ci.interestStartDateProvenance ?? null,
     // K3-L TK-9: faizsizlik beyanı denetim alanları (PR-A0 A2) — satır zaten okunuyor, ek sorgu yok

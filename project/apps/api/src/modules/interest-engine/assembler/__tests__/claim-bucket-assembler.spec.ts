@@ -19,7 +19,7 @@ function item(p: Partial<ClaimItemInput> & { id: string; itemType: string }): Cl
 
 /**
  * K3-L TK-9: geçerli açık faizsizlik beyanı PR-A0 A2 gereği aktör/gerekçe/zaman denetimini taşır. Açık NO_INTEREST
- * yolunu (NON_ACCRUING) sınayan kurgular bu alanları taşır; eksik denetim ayrı testte (TK-9 bloğu).
+ * yolunu sınayan kurgular bu alanları taşır; eksik denetim ayrı testte (TK-9 bloğu).
  */
 const NO_INTEREST_AUDIT = {
   noInterestReason: 'Sözleşmede faiz kararlaştırılmadı',
@@ -28,19 +28,17 @@ const NO_INTEREST_AUDIT = {
 } as const;
 
 describe('K3-L D2-b1: kovası üretilmeyen principal principalCarry ile taşınır (sessiz düşme yok)', () => {
-  it('açık NO_INTEREST → NON_ACCRUING; faiz türü alanı taşınmaz; kova ve tanılar DEĞİŞMEZ', () => {
+  it('açık NO_INTEREST → faiz işletmeyen kova (R06f K-03); taşınan kayıt ve tanı yok', () => {
     const res = assembleClaimBuckets([
       item({
         id: 'p1', itemType: 'PRINCIPAL', amount: 5000, demandedAmount: 4000, interestAccrualStatus: 'NO_INTEREST',
         ...NO_INTEREST_AUDIT,
       }),
     ]);
-    expect(res.buckets).toEqual([]);
+    expect(res.buckets).toEqual([expect.objectContaining({ id: 'p1', amount: 4000, currency: 'TRY', nonAccruing: 'NO_INTEREST_DECLARED' })]);
+    expect(res.buckets[0]).not.toHaveProperty('fixedRate');
     expect(res.diagnostics).toEqual([]);
-    expect(res.principalCarry).toEqual([
-      { claimItemId: 'p1', amount: 4000, currency: 'TRY', kind: 'NON_ACCRUING', reasonCode: 'NO_INTEREST_DECLARED' },
-    ]);
-    expect(JSON.stringify(res.principalCarry)).not.toContain('interestType');
+    expect(res.principalCarry).toEqual([]);
   });
 
   it.each([
@@ -199,13 +197,12 @@ describe('K3-L TK-10: politika bekletmeli oluşum kalemi kendi faiz otoritesi ol
     expect(res.principalCarry).toEqual([]);
   });
 
-  it('ayrı onaylı güncellemeyle denetimi tam açık faizsizlik geldiyse → NON_ACCRUING', () => {
+  it('ayrı onaylı güncellemeyle denetimi tam açık faizsizlik geldiyse → faiz işletmeyen kova', () => {
     const res = assembleClaimBuckets([
       item({ id: 'p1', itemType: 'PRINCIPAL', interestPolicyHold: true, interestAccrualStatus: 'NO_INTEREST', ...NO_INTEREST_AUDIT }),
     ], caseYasal);
-    expect(res.principalCarry).toEqual([
-      { claimItemId: 'p1', amount: 1000, currency: 'TRY', kind: 'NON_ACCRUING', reasonCode: 'NO_INTEREST_DECLARED' },
-    ]);
+    expect(res.principalCarry).toEqual([]);
+    expect(res.buckets).toEqual([expect.objectContaining({ id: 'p1', amount: 1000, nonAccruing: 'NO_INTEREST_DECLARED' })]);
   });
 });
 
@@ -691,7 +688,7 @@ describe('claim-bucket-assembler (G4a)', () => {
   });
 
   describe('TBK100 Interest Accrual Contract v1 — interestAccrualStatus', () => {
-    it('NO_INTEREST PRINCIPAL → bucket üretilmez, diagnostic YOK (bilinçli faizsiz, hata değil)', () => {
+    it('NO_INTEREST PRINCIPAL → faiz işletmeyen kova, diagnostic YOK (bilinçli faizsiz, hata değil)', () => {
       const res = assembleClaimBuckets([
         item({
           id: 'p1', itemType: 'PRINCIPAL', interestAccrualStatus: 'NO_INTEREST',
@@ -700,7 +697,7 @@ describe('claim-bucket-assembler (G4a)', () => {
           ...NO_INTEREST_AUDIT,
         }),
       ], { interestType: 'YASAL', interestStartDate: '2025-01-01' });
-      expect(res.buckets).toHaveLength(0);
+      expect(res.buckets).toEqual([expect.objectContaining({ nonAccruing: 'NO_INTEREST_DECLARED' })]);
       expect(res.diagnostics).toHaveLength(0);
     });
 

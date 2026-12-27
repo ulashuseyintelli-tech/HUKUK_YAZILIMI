@@ -13,7 +13,8 @@ import type { ClaimBucket, InterestTypeCode } from '../types/domain.types';
  * - UNKNOWN / boş durum "belirlenemedi" kalır; sıfır SAYILMAZ. NO_INTEREST kayıtlı faizsizdir.
  * - Sahte anapara YOK: kurulan kova yalnız bellekte faiz matrahıdır; anapara alanlarına, kovalarına ya da toplamlarına
  *   girmez. Kalem başına ayrı motor çağrısı yapılır (ödeme verilmez) — ödemeli dosya bu yola hiç girmez.
- * - Desteklenmeyen girdi (bitiş tarihi, eksik sabit oran, başlangıç hesap tarihinden sonra…) hesaplanmaz; neden kodu taşır.
+ * - Kullanılamayan girdi (eksik sabit oran, başlangıçtan önceki bitiş, hesap gününden sonraki başlangıç…) hesaplanmaz; neden
+ *   kodu taşır.
  */
 export type PrincipalFreeInterestStatus = 'COMPUTED' | 'NOT_COMPUTED' | 'UNKNOWN' | 'NO_INTEREST';
 
@@ -25,7 +26,7 @@ export type PrincipalFreeInterestReason =
   | 'START_DATE_MISSING'
   | 'ENFORCEMENT_DATE_MISSING'
   | 'START_DATE_AFTER_AS_OF'
-  | 'INTEREST_END_DATE_UNSUPPORTED'
+  | 'INTEREST_END_BEFORE_START'
   | 'FIXED_RATE_REQUIRED'
   | 'CURRENCY_UNSUPPORTED'
   | 'RATE_COVERAGE_MISSING'
@@ -108,8 +109,7 @@ export function resolvePrincipalFreeInterestBucket(
   }
   if (!startDate) return { result: notComputed('START_DATE_MISSING', item, null) };
   if (startDate > ctx.asOfDate) return { result: notComputed('START_DATE_AFTER_AS_OF', item, startDate) };
-  // Motor kovası bitiş tarihi taşımaz; kayıtlı bitiş tarihi sessizce yok sayılmaz.
-  if (item.interestEndDate) return { result: notComputed('INTEREST_END_DATE_UNSUPPORTED', item, startDate) };
+  if (item.interestEndDate && item.interestEndDate <= startDate) return { result: notComputed('INTEREST_END_BEFORE_START', item, startDate) };
 
   const classified = classifyCurrency(item.currency);
   if (classified.blockedReason) return { result: notComputed('CURRENCY_UNSUPPORTED', item, startDate) };
@@ -122,6 +122,7 @@ export function resolvePrincipalFreeInterestBucket(
     startDate,
     interestType: code,
     dayCountBasis: INTEREST_DAY_RULE.dayCountBasis,
+    ...(item.interestEndDate ? { endDate: item.interestEndDate } : {}),
   };
   if (requiresFixedRate(code)) {
     if (typeof item.interestRate === 'number' && Number.isFinite(item.interestRate) && item.interestRate > 0) {

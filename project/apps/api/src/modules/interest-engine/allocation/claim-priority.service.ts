@@ -24,6 +24,11 @@ function compareClaimId(a: ClaimWithInterest, b: ClaimWithInterest): number {
   return a.claim.id < b.claim.id ? -1 : a.claim.id > b.claim.id ? 1 : 0;
 }
 
+/** Aynı mahsup sınıfında faiz işlemeyen kalem, faiz işleyenlerden sonra gelir. Ürün kuralıdır; TBK 102 ayrımı owner sorusudur. */
+function interestFreeRank(item: ClaimWithInterest): number {
+  return item.claim.nonAccruing === 'NO_INTEREST_DECLARED' || item.claim.nonAccruing === 'NO_INTEREST_BASIS' ? 1 : 0;
+}
+
 export enum ClaimPriorityRule {
   OLDEST_DUE_FIRST = 'OLDEST_DUE_FIRST',
   HIGHEST_RATE_FIRST = 'HIGHEST_RATE_FIRST',
@@ -82,6 +87,9 @@ export class ClaimPriorityService {
    */
   sortByOldestDueFirst(claims: ClaimWithInterest[]): ClaimWithInterest[] {
     return claims.sort((a, b) => {
+      const rankCompare = interestFreeRank(a) - interestFreeRank(b);
+      if (rankCompare !== 0) return rankCompare;
+
       const dateA = a.claim.ibrazTarihi || a.claim.startDate;
       const dateB = b.claim.ibrazTarihi || b.claim.startDate;
       
