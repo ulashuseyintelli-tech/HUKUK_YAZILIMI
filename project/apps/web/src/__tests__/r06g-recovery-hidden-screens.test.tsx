@@ -8,6 +8,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { apiClient } from '@/lib/api/client';
 import { clientAccountingApi } from '@/lib/api/client-accounting';
+import { heldClientMessagesApi } from '@/lib/api/held-client-messages';
 import CaseDetailPage from '@/app/(dashboard)/cases/[id]/page';
 import CasesPage from '@/app/(dashboard)/cases/page';
 import ReportsPage from '@/app/(dashboard)/reports/page';
@@ -146,6 +147,7 @@ describe('müvekkil', () => {
   it('muhasebe sayfasının borçlu tahsilatı kartı sunucunun nedenini yazar', async () => {
     vi.spyOn(clientAccountingApi, 'getCases').mockResolvedValue([{ caseId: 'case-1', caseClientId: 'cc-1', role: 'ALACAKLI', caseNumber: 'case-1', executionFileNumber: null, currency: 'TRY', caseOpenedAt: null }]);
     vi.spyOn(clientAccountingApi, 'getDebtorCollectionTotal').mockRejectedValue(denied());
+    vi.spyOn(heldClientMessagesApi, 'list').mockResolvedValue({ canSend: false, blockedReason: null, messages: [] }); // soru 15-A bölümü aynı sayfada
     for (const read of ['getOutstanding', 'getExpenseSummary', 'listPayouts'] as const) vi.spyOn(clientAccountingApi, read).mockRejectedValue(new Error('x'));
     show(<ClientAccountingPage />);
     expect((await screen.findAllByText(SERVER)).length).toBeGreaterThan(0);
