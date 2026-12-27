@@ -35,7 +35,7 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
     await waitFor(() => expect(box.getByLabelText('Müvekkil ara')).toBeEnabled());
     fireEvent.change(box.getByLabelText('Müvekkil ara'), { target: { value: ' Örnek ' } });
     fireEvent.click(box.getByRole('button', { name: 'Ara' }));
-    fireEvent.change(await box.findByLabelText('Müvekkil'), { target: { value: 'c2' } });
+    fireEvent.click(await box.findByLabelText('Örnek Müvekkil B'));
     expect(mocked.getClients).toHaveBeenCalledWith('Örnek');
     fireEvent.change(box.getByLabelText(/Bitiş/), { target: { value: '2027-03-01' } });
     fireEvent.change(box.getByLabelText('Neden'), { target: { value: 'vekâlet devri' } });
@@ -64,13 +64,44 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
     expect(mocked.setWorkScopePermission).not.toHaveBeenCalled();
   });
 
+  it('yeni kurulum: listelenen müvekkiller tek onayla seçilir, her biri için AYRI izin isteği gider; kaydı olan toplu seçime girmez', async () => {
+    mocked.getWorkScopePermissions.mockResolvedValue(state([{ clientId: 'c3', clientName: 'Örnek Müvekkil C', effect: 'DENY', validUntil: null }]));
+    mocked.getClients.mockResolvedValue({ data: ['c1', 'c2', 'c3'].map((id, i) => ({ id, displayName: `Örnek Müvekkil ${'ABC'[i]}` })) });
+    show();
+    const box = within(await section());
+    await waitFor(() => expect(box.getByRole('button', { name: 'Ara' })).toBeEnabled());
+    fireEvent.click(box.getByRole('button', { name: 'Ara' }));
+    fireEvent.click(await box.findByLabelText('Görünen müvekkilleri seç (2)'));
+    expect(box.getByLabelText(/Örnek Müvekkil C \(şu an/)).not.toBeChecked();
+    expect(box.getByText(/sonradan eklenen müvekkilleri kapsamaz/)).toBeInTheDocument();
+    fireEvent.click(box.getByRole('button', { name: '2 müvekkil için izni kaydet' }));
+    await waitFor(() => expect(mocked.setWorkScopePermission).toHaveBeenCalledTimes(2));
+    expect(mocked.setWorkScopePermission.mock.calls.map(([body]) => body)).toEqual(['c1', 'c2'].map((id) => ({ ...PERSON, key: `office.client_finance.view:${id}`, effect: 'ALLOW' })));
+  });
+
+  it('toplu kayıtta ilk redde durur; kaçının kaydedildiğini yazar, kalanlar işaretli kalır', async () => {
+    mocked.setWorkScopePermission.mockResolvedValueOnce({} as never).mockRejectedValueOnce(Object.assign(new Error('404'), { status: 404, body: { message: 'Müvekkil bulunamadı' } }));
+    show();
+    const box = () => within(screen.getByRole('region', { name: 'Müvekkil Mali Bilgileri' }));
+    await section();
+    await waitFor(() => expect(box().getByRole('button', { name: 'Ara' })).toBeEnabled());
+    fireEvent.click(box().getByRole('button', { name: 'Ara' }));
+    fireEvent.click(await screen.findByLabelText('Görünen müvekkilleri seç (2)'));
+    mocked.getWorkScopePermissions.mockResolvedValue(state([{ clientId: 'c1', clientName: 'Örnek Müvekkil A', effect: 'ALLOW', validUntil: null }]));
+    fireEvent.click(screen.getByRole('button', { name: '2 müvekkil için izni kaydet' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/2 müvekkilden 1 tanesinin izni kaydedildi.*Örnek Müvekkil B.*Müvekkil bulunamadı/);
+    expect(mocked.setWorkScopePermission).toHaveBeenCalledTimes(2);
+    expect(box().getByLabelText('Örnek Müvekkil B')).toBeChecked();
+    expect(box().getByLabelText(/Örnek Müvekkil A \(şu an/)).not.toBeChecked();
+  });
+
   it('sunucu reddederse nedeni yazılır; izin verilmiş gibi görünmez', async () => {
     mocked.setWorkScopePermission.mockRejectedValue(Object.assign(new Error('403'), { status: 403, body: { message: 'Bu işlem için yönetici hesabı gerekir.' } }));
     show();
     const box = within(await section());
     fireEvent.change(box.getByLabelText('Müvekkil ara'), { target: { value: 'Örnek' } });
     fireEvent.click(box.getByRole('button', { name: 'Ara' }));
-    fireEvent.change(await box.findByLabelText('Müvekkil'), { target: { value: 'c1' } });
+    fireEvent.click(await box.findByLabelText('Örnek Müvekkil A'));
     fireEvent.click(box.getByRole('button', { name: 'İzni kaydet' }));
     expect(await box.findByRole('alert')).toHaveTextContent('Bu işlem için yönetici hesabı gerekir.');
     expect(box.getByText(/Hiçbir müvekkil için izin verilmemiş/)).toBeInTheDocument();
