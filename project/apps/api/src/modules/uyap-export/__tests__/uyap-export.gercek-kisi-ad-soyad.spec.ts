@@ -28,6 +28,7 @@ function serviceWith(caseRow: any) {
   const xml = { buildXml: jest.fn(() => '<xml/>') };
   const service = new UyapExportService(prisma as any, xml as any, mapper as any, {} as any, undefined, {
     getTakipTalebiInterestClaim: async () => ({ demanded: true, type: 'YASAL', rate: 24, startDate: '2026-01-01', currency: 'TRY', principal: 100 }),
+    settleTakipUyap: async () => ({ farklar: [], engel: null }),
   } as any);
   return { service, mapper };
 }

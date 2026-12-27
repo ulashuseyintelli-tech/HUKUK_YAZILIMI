@@ -21,7 +21,7 @@ function build(clientOver: Record<string, unknown>) {
   };
   const prisma: any = { case: { findFirst: jest.fn().mockResolvedValue(caseRecord) } };
   // S19 karşılaştırması bu testin konusu değil: dosyada alacak yok, iki tarafta da istenen faiz yok.
-  const templateEngine: any = { getTakipTalebiInterestClaim: async () => ({ demanded: false, type: 'YASAL', rate: null, startDate: null, currency: 'TRY', principal: 0 }) };
+  const templateEngine: any = { getTakipTalebiInterestClaim: async () => ({ demanded: false, type: 'YASAL', rate: null, startDate: null, currency: 'TRY', principal: 0 }), settleTakipUyap: async () => ({ farklar: [], engel: null }) };
   return { svc: new UyapXmlService(prisma, undefined, templateEngine), prisma };
 }
 

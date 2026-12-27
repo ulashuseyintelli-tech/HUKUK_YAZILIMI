@@ -775,6 +775,10 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
     "GET /tebligat/check-priority/:caseId", "GET /tebligat/pending-actions", "GET /tebligat/ptt-track/:barcodeNo", "GET /tebligat/uets-check/:tcVkn",
     "GET /tebligat/uets-status/:uetsNo", "GET /tebligat/electronic-channel/:tcVkn",
   ],
+  "template-engine/takip-uyap-dispute.controller.ts": [
+    "takip belgesi (alacak)",
+    "GET /template-engine/cases/:caseId/uyap-farki",
+  ],
   "template-engine/template-engine.controller.ts": [
     "takip belgesi (alacak)",
     "GET /template-engine/takip-talebi/case/:caseId", "GET /template-engine/templates", "GET /template-engine/odeme-emri/case/:caseId",

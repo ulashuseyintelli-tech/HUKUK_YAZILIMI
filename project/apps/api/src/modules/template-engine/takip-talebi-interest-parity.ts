@@ -1,7 +1,11 @@
+import type { Due } from '@prisma/client';
+import { EXPECTED_LEGACY_MIRROR } from '../uyap/numeric-interest-projection.adapter';
+import { isPrincipalClaimType } from './template-case-classification';
+
 /**
  * Takip talebi ile UYAP'a verilecek dosyanın faiz isteğini alan alan karşılaştırır (S19). SAF: hiçbir kaynağa üstünlük
- * vermez, eksik değeri tahmin etmez, düzeltme yapmaz; yalnız farkları listeler. Fark varsa çağıran çıktıyı durdurur.
- * Talimat tercihi (26.12.2026), kesin onay ayrıca alınacak.
+ * vermez, eksik değeri tahmin etmez, düzeltme yapmaz; yalnız farkları listeler. Fark varsa takip talebi de UYAP dosyası da
+ * durur (owner kararı 27.12.2026, soru 23-A; bkz. TakipUyapDisputeService).
  */
 
 /** Takip talebinin istediği faiz: dosya düzeyinde tek tür, asıl alacağa, takip tarihinden itibaren. */
@@ -14,6 +18,8 @@ export interface TakipTalebiInterestClaim {
   readonly startDate: string | null;
   readonly currency: string;
   readonly principal: number;
+  /** Asıl alacak dışındaki kalemlerin toplamı; verilirse UYAP satırlarıyla karşılaştırılır. */
+  readonly sideTotal?: number;
   /** UYAP kodu doğrulanmamış istenen faizlerin adı (soru 22-A); doluysa iki çıktı da durur. */
   readonly unverifiedCodes?: readonly string[];
 }
@@ -42,7 +48,8 @@ export const interestRateOf = (value: unknown): number | null => (value === null
 const TYPE_LABELS: Readonly<Record<string, string>> = {
   YASAL: 'yasal', TICARI: 'ticari', AVANS: 'avans', TEMERRUT: 'temerrüt', SABIT: 'sabit oranlı', YOKSUN: 'yoksun kalınan', REESKONT: 'reeskont', OZEL: 'özel',
 };
-const NOT_RECORDED = 'kayıtlı değil';
+export const UYAP_VALUE_NOT_RECORDED = 'kayıtlı değil';
+const NOT_RECORDED = UYAP_VALUE_NOT_RECORDED;
 const typeLabel = (type: string | null) => (type ? (TYPE_LABELS[type] ?? 'diğer') : NOT_RECORDED);
 const dayLabel = (day: string | null) => (day ? day.split('-').reverse().join('.') : NOT_RECORDED);
 const rateLabel = (rate: number | null) => (rate === null ? NOT_RECORDED : `yıllık %${String(rate).replace('.', ',')}`);
@@ -96,6 +103,12 @@ export function compareInterestClaims(
   } else {
     const total = principalLines.reduce((sum, line) => sum + line.amount, 0);
     if (!sameNumber(total, claim.principal)) add('faiz uygulanan tutar', amountLabel(claim.principal, claim.currency), amountLabel(total, claim.currency));
+    // Yan kalem takip talebinde yazılıp UYAP dosyasında eksikse (ya da tersi) toplam da farklıdır
+    const side = lines.filter((line) => !line.principal);
+    const sideTotal = side.reduce((sum, line) => sum + line.amount, 0);
+    if (claim.sideTotal !== undefined && side.every((line) => line.currency === claim.currency) && !sameNumber(sideTotal, claim.sideTotal)) {
+      add('yan alacak tutarı', amountLabel(claim.sideTotal, claim.currency), amountLabel(sideTotal, claim.currency));
+    }
   }
 
   const sideLine = lines.find((line) => !line.principal && hasInterest(line));
@@ -108,5 +121,34 @@ export const lacksUyapRate = (differences: readonly InterestDifference[]): boole
 
 export function interestDifferenceMessage(differences: readonly InterestDifference[]): string {
   const list = differences.map((d) => `${d.alan} (takip talebi: ${d.takipTalebi}; UYAP dosyası: ${d.uyap})`).join('; ');
-  return `Takip talebi ile UYAP dosyası faizde farklı; UYAP dosyası oluşturulmadı. Farklar: ${list}. Hangisinin doğru olduğuna avukat karar verip alacak kaydını düzeltmelidir.`;
+  return `Takip talebi ile UYAP dosyası farklı; ikisi de oluşturulmadı. Farklar: ${list}. Hangisinin doğru olduğuna avukat karar verip gerekçesini yazmalı ve alacak kaydı düzeltilmelidir; fark giderilmeden belge açılmaz.`;
+}
+
+/** Dışa aktarıma giren satırlar (kanonik kalem değeri bindirilmiş Due görünümü). */
+export function dueLines(dues: ReadonlyArray<Pick<Due, 'type' | 'amount' | 'currency' | 'interestType' | 'interestRate' | 'interestStartDate'>>): UyapInterestLine[] {
+  return dues.map((due) => ({
+    principal: isPrincipalClaimType(due.type),
+    amount: Number(due.amount),
+    currency: due.currency,
+    interestType: due.interestType,
+    interestRate: interestRateOf(due.interestRate),
+    interestStartDate: interestDay(due.interestStartDate),
+  }));
+}
+
+/** UYAP XML'e giren satırlar: etkin alacak kalemleri; hiç kalem yoksa dosyadaki asıl alacak. */
+export function claimItemLines(caseRecord: { claimItems?: any[] | null; principalAmount?: unknown; currency?: string | null }): UyapInterestLine[] {
+  const items: any[] = caseRecord.claimItems?.length
+    ? caseRecord.claimItems
+    : caseRecord.principalAmount
+      ? [{ itemType: 'PRINCIPAL', amount: caseRecord.principalAmount, currency: caseRecord.currency }]
+      : [];
+  return items.map((item) => ({
+    principal: isPrincipalClaimType(item.itemType ?? 'PRINCIPAL'),
+    amount: Number(item.amount) || 0,
+    currency: item.currency ?? null,
+    interestType: item.interestType ?? EXPECTED_LEGACY_MIRROR[item.interestTypeCode as keyof typeof EXPECTED_LEGACY_MIRROR] ?? item.interestTypeCode ?? null,
+    interestRate: interestRateOf(item.interestRate),
+    interestStartDate: interestDay(item.interestStartDate),
+  }));
 }

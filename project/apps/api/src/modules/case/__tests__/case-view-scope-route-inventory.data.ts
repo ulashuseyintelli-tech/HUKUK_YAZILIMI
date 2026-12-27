@@ -1035,6 +1035,10 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /tebligat/electronic-channel/:tcVkn", "DOSYA_DISI", "dış sistem sorgusu (DB okumaz)"],
     ["PUT /tebligat/:id", "KAPILI", ""],
   ],
+  "template-engine/takip-uyap-dispute.controller.ts": [
+    ["GET /template-engine/cases/:caseId/uyap-farki", "KAPILI", ""],
+    ["POST /template-engine/cases/:caseId/uyap-farki/karar", "KAPILI", ""],
+  ],
   "template-engine/template-engine.controller.ts": [
     ["POST /template-engine/takip-talebi", "DOSYA_DISI", "gövdeden üretim / şablon listesi"],
     ["GET /template-engine/takip-talebi/case/:caseId", "KAPILI", ""],

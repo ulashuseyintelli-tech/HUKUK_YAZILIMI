@@ -22,6 +22,7 @@ import { CaseModule } from '../../case/case.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { PdfModule } from '../../pdf/pdf.module';
+import { TakipUyapDisputeService } from '../takip-uyap-dispute.service';
 import { TemplateEngineModule } from '../template-engine.module';
 import { extractPdfText } from './pdf-text-extract';
 
@@ -216,6 +217,10 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
     })
       .overrideGuard(JwtAuthGuard)
       .useValue(new DbUserIdentityGuard(() => prisma))
+      // Burada ölçülen, belgenin baytı baytına aynı kaldığıdır. Düzenek dosyasında faiz kaleme yazılı değildir; UYAP farkı
+      // kapısı (soru 23-A) bu dosyayı haklı olarak durdurur ve takip-uyap-dispute HTTP testinde ölçülür.
+      .overrideProvider(TakipUyapDisputeService)
+      .useValue({ assertSettled: async () => undefined })
       .compile();
     app = moduleRef.createNestApplication();
     app.useGlobalPipes(new ValidationPipe(PRODUCTION_VALIDATION_OPTIONS));

@@ -46,8 +46,9 @@ import {
   type DocumentFormat,
   type InterestDemandItem,
 } from './interest-rate-gate';
+import { disputeMessage, TakipUyapDisputeService } from './takip-uyap-dispute.service';
 import { assertInterestCodesVerified, unverifiedInterestCodes } from './interest-code-gate';
-import { interestDay, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
+import { interestDay, type InterestDifference, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
 import { verifiedInterestRate } from './verified-interest-rate';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
@@ -349,6 +350,8 @@ export class TemplateEngineService {
     private prisma: PrismaService,
     // K3-L Faz 2: üretilen belge denetimi (mevcut AuditService; testlerde mock prisma ile sessizce başarısız olur)
     @Optional() private readonly auditService: AuditService = new AuditService(prisma),
+    // Soru 23-A: takip talebi / UYAP farkı kapısı. @Optional DEĞİL: çalışan uygulamada bu servis yoksa modül açılmaz.
+    private readonly dispute?: TakipUyapDisputeService,
   ) {
     this.loadTemplates();
   }
@@ -688,6 +691,13 @@ export class TemplateEngineService {
     // Soru 22-A: ticari / temerrüt faizinin UYAP kodu doğrulanana kadar faiz isteği taşıyan belge de çıkmaz
     if (document && printsInterestDemand(document.type, document.format)) {
       assertInterestCodesVerified(unverifiedInterestCodes(interestDemanded, interestInfo.type, demandItems));
+      // Soru 23-A: UYAP dosyasıyla fark varsa takip talebi de çıkmaz. Karma para birimli belgeyi toplam kapısı kendi nedeniyle durdurur.
+      if (buildTemplateTotalsCurrencyStatus(claimItems, { paraBirimi: totals.currency, kaynak: 'DOSYA_PARA_BIRIMI' }).toplamGosterilebilir) {
+        await this.dispute?.assertSettled(caseId, tenantId, {
+          demanded: interestDemanded, type: interestInfo.type, rate: interestInfo.rate ?? null, startDate: interestDay(caseRecord.startDate),
+          currency: totals.currency, principal: totals.principal, sideTotal: totals.total - totals.principal,
+        });
+      }
     }
     
     // Rehin/İpotek bilgilerini çek
@@ -829,7 +839,29 @@ export class TemplateEngineService {
       startDate: interestDay(recorded?.startDate),
       currency: data.totals.currency,
       principal: data.totals.principal,
+      sideTotal: data.totals.total - data.totals.principal,
     };
+  }
+
+  /** UYAP yollarının fark kapısı (soru 23-A): fark kaydedilir; takip talebi de aynı kayıtla durur. */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  ///  - UyapExportService.validateCaseForExport(), UyapXmlService.assertInterestMatchesTakipTalebi()
+  /// </remarks>
+  async settleTakipUyap(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim): Promise<{ farklar: InterestDifference[]; engel: { code: string; message: string } | null }> {
+    const farklar = (await this.dispute?.differences(caseId, tenantId, claim)) ?? [];
+    return { farklar, engel: this.dispute ? disputeMessage(await this.dispute.settle(caseId, tenantId, farklar), farklar) : null };
+  }
+
+  /** Takip talebini bu servisten almayan yollar (eski belge uçları) için kod (22-A) ve fark (23-A) kapısı. */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  ///  - DocumentService.generateUyapXml(), DocumentTemplateService.generateDocument() (takip talebi şablonu)
+  /// </remarks>
+  async assertTakipUyapSettled(caseId: string, tenantId: string): Promise<void> {
+    const claim = await this.getTakipTalebiInterestClaim(caseId, tenantId);
+    assertInterestCodesVerified(claim.unverifiedCodes ?? []);
+    await this.dispute?.assertSettled(caseId, tenantId, claim);
   }
 
   /** Metin belgede not başa yazılır (PDF / Word / XML / UDF kendi yerinde gösterir). */

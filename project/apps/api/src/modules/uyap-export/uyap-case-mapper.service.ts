@@ -22,6 +22,7 @@ import {
   UyapAlacakTuru,
 } from './uyap-xml.types';
 import {
+  ClaimItem,
   Client,
   ClientAddress,
   Debtor,
@@ -63,6 +64,42 @@ export const DEFAULT_INTEREST_BLOCK_MESSAGE = `Temerrüt faizi seçili alacak va
 export const UYAP_MAPPED_INTEREST_TYPES: ReadonlySet<string> = new Set([
   'YASAL', 'AVANS', 'BANKA_MEVDUAT', 'KAMU_BANKASI', 'KREDI_KARTI_AKDI', 'KREDI_KARTI_GECIKME', 'REESKONT', 'OZEL',
 ]);
+
+/**
+ * CaseType ve subType'ı UYAP TakipTuru'na dönüştür
+ */
+function mapTakipTuru(type: CaseType, subType: string | null): UyapTakipTuru {
+  const typeStr = type as string;
+  const subTypeStr = subType || '';
+  
+  // Kambiyo takipleri
+  if (typeStr.includes('KAMBIYO') || subTypeStr.includes('KAMBIYO')) {
+    if (subTypeStr.includes('CEK')) return 'KAMBIYO_CEK';
+    if (subTypeStr.includes('SENET')) return 'KAMBIYO_SENET';
+    if (subTypeStr.includes('POLICE')) return 'KAMBIYO_POLICE';
+    return 'KAMBIYO_SENET';
+  }
+
+  // Özel takip türleri
+  if (typeStr.includes('KIRA') || subTypeStr.includes('KIRA')) return 'KIRA';
+  if (typeStr.includes('NAFAKA') || subTypeStr.includes('NAFAKA')) return 'NAFAKA';
+  if (typeStr.includes('IPOTEK')) return 'IPOTEK';
+  if (typeStr.includes('REHIN')) return 'REHIN';
+  if (typeStr.includes('IFLAS')) return 'IFLAS';
+
+  return 'GENEL_HACIZ';
+}
+
+/** Kambiyo senedi verisi gerektiren dosya: bu dışa aktarım o veriyi yazamadığından dosyada üretilmez. */
+export function exportNeedsInstrumentData(caseData: {
+  type: CaseType; subType: string | null; caseInstruments: readonly unknown[]; claimItems: ReadonlyArray<Pick<ClaimItem, 'instrumentId' | 'sourceDocumentType'>>;
+}): boolean {
+  return (
+    mapTakipTuru(caseData.type, caseData.subType).startsWith('KAMBIYO_') ||
+    caseData.caseInstruments.length > 0 ||
+    caseData.claimItems.some((item) => Boolean(item.instrumentId) || item.sourceDocumentType === 'CEK' || item.sourceDocumentType === 'SENET')
+  );
+}
 
 @Injectable()
 export class UyapCaseMapperService {
@@ -113,19 +150,8 @@ export class UyapCaseMapperService {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
     }
 
-    const takipTuru = this.mapTakipTuru(caseData.type, caseData.subType);
-    const hasInstrumentClaim = caseData.claimItems.some(
-      (item) =>
-        Boolean(item.instrumentId) ||
-        item.sourceDocumentType === 'CEK' ||
-        item.sourceDocumentType === 'SENET',
-    );
-    const requiresInstrumentOutput =
-      takipTuru.startsWith('KAMBIYO_') ||
-      caseData.caseInstruments.length > 0 ||
-      hasInstrumentClaim;
-
-    if (requiresInstrumentOutput) {
+    const takipTuru = mapTakipTuru(caseData.type, caseData.subType);
+    if (exportNeedsInstrumentData(caseData)) {
       throw new BadRequestException({
         code: 'LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE',
         message:
@@ -531,31 +557,6 @@ export class UyapCaseMapperService {
       return 'ILAMLI';
     }
     return 'ILAMSIZ';
-  }
-
-  /**
-   * CaseType ve subType'ı UYAP TakipTuru'na dönüştür
-   */
-  private mapTakipTuru(type: CaseType, subType: string | null): UyapTakipTuru {
-    const typeStr = type as string;
-    const subTypeStr = subType || '';
-    
-    // Kambiyo takipleri
-    if (typeStr.includes('KAMBIYO') || subTypeStr.includes('KAMBIYO')) {
-      if (subTypeStr.includes('CEK')) return 'KAMBIYO_CEK';
-      if (subTypeStr.includes('SENET')) return 'KAMBIYO_SENET';
-      if (subTypeStr.includes('POLICE')) return 'KAMBIYO_POLICE';
-      return 'KAMBIYO_SENET';
-    }
-
-    // Özel takip türleri
-    if (typeStr.includes('KIRA') || subTypeStr.includes('KIRA')) return 'KIRA';
-    if (typeStr.includes('NAFAKA') || subTypeStr.includes('NAFAKA')) return 'NAFAKA';
-    if (typeStr.includes('IPOTEK')) return 'IPOTEK';
-    if (typeStr.includes('REHIN')) return 'REHIN';
-    if (typeStr.includes('IFLAS')) return 'IFLAS';
-
-    return 'GENEL_HACIZ';
   }
 
   /**
