@@ -20,6 +20,7 @@ import { OfficeApprovalService } from '../office-approval/office-approval.servic
 import { AuditService } from '../audit/audit.service';
 import { CASE_OBJECT_NOT_FOUND } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { assertClientFinanceOfRecordInTx } from '../work-scope-permission/client-finance-scope.guard';
 import {
   CreateCaseFeeAgreementInput,
   UpdateCaseFeeAgreementInput,
@@ -77,6 +78,7 @@ export class CaseFeeAgreementService {
     const caseId = await this.resolveCaseId(input.caseClientId);
 
     const created = await this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceOfRecordInTx(tx, tenantId, actor.userId, 'caseClient', input.caseClientId); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür (hesap satırlarından önce)
       await this.assertCanManageInTx(tx, actor.userId, tenantId); // K4-4: ilk yazmadan ÖNCE
       const existingActive = await tx.caseFeeAgreement.findFirst({
         where: { tenantId, caseClientId: input.caseClientId, status: FeeAgreementStatus.ACTIVE },
@@ -148,6 +150,7 @@ export class CaseFeeAgreementService {
     const norm = this.validateFeeShape(input);
 
     const created = await this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceOfRecordInTx(tx, tenantId, actor.userId, 'caseFeeAgreement', agreementId); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür (hesap satırlarından önce)
       await this.assertCanManageInTx(tx, actor.userId, tenantId); // K4-4: ilk yazmadan ÖNCE
       const current = await tx.caseFeeAgreement.findFirst({
         where: { id: agreementId, tenantId },
@@ -239,6 +242,7 @@ export class CaseFeeAgreementService {
     await this.assertCanManage(actor.userId, tenantId);
 
     await this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceOfRecordInTx(tx, tenantId, actor.userId, 'caseFeeAgreement', agreementId); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür (hesap satırlarından önce)
       await this.assertCanManageInTx(tx, actor.userId, tenantId); // K4-4: ilk yazmadan ÖNCE
       // A1A: oldValues snapshot — tx üzerinden (transaction-tutarlı okuma). updateMany'nin
       // count-tabanlı ACTIVE/yok-ayrımına DOKUNMAZ (aynı where + aynı Conflict davranışı korunur;

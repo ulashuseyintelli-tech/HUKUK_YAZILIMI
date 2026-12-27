@@ -263,6 +263,7 @@ export class ClientPayoutService {
       idempotencyKey: `client-payout-request:${dto.idempotencyKey}`,
     };
     const approval = await this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceVisibleInTx(tx, tenantId, userId, { cases: { id: dto.caseId } }); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür
       const lockKey = payoutLockKey(tenantId, dto.caseId, dto.caseClientId, currency);
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
       if (dto.renewApprovalRequestId === undefined) {

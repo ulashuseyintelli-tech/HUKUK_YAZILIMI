@@ -18,6 +18,7 @@ import { OfficeApprovalService } from '../office-approval/office-approval.servic
 import { listAdvanceEvidence, requireAdvanceEvidence, requireNamedEvidence } from './advance-evidence';
 import { advanceLimits, advanceNotes, lockCaseAdvance, ownerChangeImpact, ownerChangeNote, ownerChangeOthersNote, type OwnerChangeImpact } from './advance-sufficiency';
 import { advanceClientNames, assertAdvanceActor, clientSelectionRequired, correctableClient, isAdvanceActor, requireDetachedPeriod, requireLinkedClient } from './balance-ledger-owner';
+import { assertClientFinanceVisibleInTx } from '../work-scope-permission/second-finance-approver';
 import { readCaseAdvance } from './case-advance-reader';
 import type { AssignBalanceLedgerOwnerDto } from './balance-ledger-owner.dto';
 
@@ -187,6 +188,7 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
     if (!this.officeApproval) throw ledgerCorrectionUnavailable();
     const officeApproval = this.officeApproval;
     return this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceVisibleInTx(tx, tenantId, userId, { cases: { id: caseId } }); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür
       const { intent, note } = await this.prepare(tx, tenantId, caseId, ledgerId, dto, userId);
       const request = await officeApproval.createPendingRequestInTransaction({
         tenantId, actionCode: BALANCE_LEDGER_OWNER_ACTION_CODE, targetType: BALANCE_LEDGER_OWNER_TARGET_TYPE, targetRef: ledgerId, requesterUserId: userId,

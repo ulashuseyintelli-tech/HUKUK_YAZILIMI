@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClientPayoutManualReversalService } from '../client-payout-manual-reversal.service';
+import { withFakeFinance } from '../../../../test/finance-access-tx';
 
 const D = (n: number) => new Prisma.Decimal(n);
 const PARTNER = { lawyer: { lawyerRank: 'PARTNER' }, staffMember: null };
@@ -45,6 +46,7 @@ function buildDb(opts: {
     evidenceRef: 'ev-1',
   };
   const tx: any = {
+    $executeRaw: jest.fn().mockResolvedValue(1),
     clientPayoutManualReversal: {
       findFirst: jest.fn().mockResolvedValue(opts.existing === undefined ? OPEN_ROW : opts.existing),
       updateMany: jest.fn().mockResolvedValue({ count: opts.updateCount ?? 1 }),
@@ -64,6 +66,7 @@ function buildDb(opts: {
     clientStatement: { update: jest.fn(), create: jest.fn() },
     clientOffset: { create: jest.fn(), findMany: jest.fn(), aggregate: jest.fn() },
   };
+  withFakeFinance(tx, { tenantId: 't1', views: { u1: ['cl-1'], 'manager-1': ['cl-1'] } }, [{ id: 'case-1', tenantId: 't1', clientId: 'cl-1' }]);
   const prisma: any = {
     user: { findUnique: jest.fn().mockResolvedValue(opts.user ?? PARTNER) },
     $transaction: jest.fn().mockImplementation(async (cb: any) => cb(tx)),

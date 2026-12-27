@@ -12,6 +12,7 @@ import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-sc
 import { isOfficeAdminCapacity, capacityFromUser } from '../policy-engine/effective-permission-mapping';
 import { PrismaService } from '../../prisma/prisma.service';
 import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
+import { assertClientFinanceOfRecordInTx } from '../work-scope-permission/client-finance-scope.guard';
 import { assertJournalFinanceVisible, hiddenJournalReferences, isHiddenJournalReference } from './accounting-journal-case-scope';
 import { buildAccountingJournal } from './accounting-journal.builder';
 import { createCanonicalSourceHash } from './accounting-journal-source-hash';
@@ -108,6 +109,7 @@ export class AccountingJournalReversalService {
     await this.assertOriginalVisible(scope, normalized.tenantId, normalized.actorUserId, normalized.originalJournalEntryId);
 
     return this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceOfRecordInTx(tx, normalized.tenantId, normalized.actorUserId, 'accountingJournalEntry', normalized.originalJournalEntryId); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür
       await assertNotExpensePayment(tx, normalized.tenantId, normalized.originalJournalEntryId);
       const txResult = await reverseAccountingJournalEntryInTransaction(
         tx,
