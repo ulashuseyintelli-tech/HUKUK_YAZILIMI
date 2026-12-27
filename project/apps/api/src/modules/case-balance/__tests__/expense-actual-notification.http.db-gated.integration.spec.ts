@@ -97,19 +97,20 @@ describeAdvanceDb('S12 — gerçekleşen masraf bildiriminin alıcısı', () => 
       await t.opening(1000, 200);
       await email(t.b, 'b@local.test');
       const blind = await t.restrictedPartner();
-      expect((await t.write('expense-actual', t.b, 137, { body: { description: 'Sentetik 137 TL harç' } })).status).toBe(201);
+      expect((await t.write('expense-actual', t.b, 137.43, { body: { description: 'Sentetik 137,43 TL harç' } })).status).toBe(201);
       const [{ id }] = await notifications();
       // Gönderilmiş bildirimin gövdesi ve konusu şablondan doldurulmuştur.
-      await t.db.clientNotification.update({ where: { id }, data: { status: 'SENT', sentAt: new Date(), subject: 'Masraf 137,00 TL', body: 'Tutar: 137,00 TL' } });
+      await t.db.clientNotification.update({ where: { id }, data: { status: 'SENT', sentAt: new Date(), subject: 'Masraf 137,43 TL', body: 'Tutar: 137,43 TL' } });
       const history = (actor: string, target = `case/${t.w.caseId}`) => t.http.get(actor, `/client-notifications/${target}`);
       const before = await history(blind);
+      expect(JSON.stringify(before.body)).toMatch(/137[.,]43/); // olumlu kontrol: kural kapalıyken arama tutarı bulur
 
       flag.on();
       expect((await t.http.get(blind, `/cases/${t.w.caseId}/balance/expense-actual-summary`)).status).toBe(403);
       for (const target of [`case/${t.w.caseId}`, `client/${t.b}`]) {
         const res = await history(blind, target);
         expect([res.status, res.body.length]).toEqual([200, 1]);
-        expect(JSON.stringify(res.body)).not.toMatch(/(?<![a-z0-9])137(?![a-z0-9])/); // kayıt kimliğindeki rakamlar tutar sayılmaz
+        expect(JSON.stringify(res.body)).not.toMatch(/137[.,]43/);
         expect(res.body[0]).toMatchObject({ id, status: 'SENT', type: 'MASRAF_GERCEKLESEN', createdAt: before.body[0].createdAt, sentAt: before.body[0].sentAt, body: CASE_EXPENSE_TOTALS_HIDDEN_NOTICE });
       }
       // Müvekkil zaman çizelgesi (konu satırı): yönetici, müvekkilin başka bir dosyasının avukatıdır.
@@ -118,11 +119,11 @@ describeAdvanceDb('S12 — gerçekleşen masraf bildiriminin alıcısı', () => 
         data: { tenantId: t.w.tenantId, type: 'GENERAL_EXECUTION', fileNumber: `OTEKI-${t.w.suffix}`, caseClients: { create: { clientId: t.b, role: 'ALACAKLI' } }, lawyers: { create: { lawyerId: lawyer.id } } },
       });
       const timeline = await t.app.get(ClientNotificationHistoryAccessService, { strict: false }).readForTimeline(t.w.tenantId, blind, t.b, { limit: 5 });
-      expect([timeline.length, /(?<![a-z0-9])137(?![a-z0-9])/.test(JSON.stringify(timeline))]).toEqual([1, false]);
+      expect([timeline.length, /137[.,]43/.test(JSON.stringify(timeline))]).toEqual([1, false]);
       // Dosyanın avukatı masrafları görür: yanıt bayrak kapalıyken alınanla aynıdır.
       const seen = await history(t.w.adminId);
       expect([seen.status, seen.body]).toEqual([200, before.body]);
-      expect(seen.body[0].metadata.tokens.amount).toBe('137,00');
+      expect(seen.body[0].metadata.tokens.amount).toBe('137,43');
     } finally {
       flag.restore();
     }

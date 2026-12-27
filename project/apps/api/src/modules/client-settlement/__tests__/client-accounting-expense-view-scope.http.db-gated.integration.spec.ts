@@ -10,7 +10,7 @@ import { PrismaClient } from '@prisma/client';
 import { buildScopeApp, scopeFlag, scopeHttp } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CASE_VIEW_ALL_KEY } from '../../case/case-view-scope';
-import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, RemainingWorld, numberTrace } from '../../expense-request/__tests__/expense-remaining-world.fixture';
+import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, RemainingWorld } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
 import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from '../../expense-request/expense-view-scope';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -26,6 +26,8 @@ import { ClientSettlementModule } from '../client-settlement.module';
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Client accounting expense view scope requires TEST_DATABASE_URL in CI.');
 const describeDb = url ? describe : describe.skip;
+/** Öteki alacaklının gizli tutarı (777,43): kimlik ya da saatte rastlanmayacak tutar; yanıtın bütün metninde aranır. */
+const HIDDEN_AMOUNT = /777[.,]43/;
 
 const DENIED = {
   code: 'EXPENSE_VIEW_SCOPE_CLIENT_TOTAL',
@@ -146,31 +148,31 @@ describeDb('Y-40 — müvekkil carisinde masraf görünüm kapsamı (gerçek HTT
     const link = await db.caseClient.create({ data: { caseId: w.caseId, clientId: other, role: 'ORTAK_ALACAKLI' } });
     // Aktör sorulan müvekkilin bütün masraflarını görür (kendi oluşturdu); gizli olan yalnız öteki alacaklınınkidir.
     await db.expenseRequest.update({ where: { id: w.expenseRequestId }, data: { createdById: actors.none } });
-    const hidden = await request(w.caseId, w.adminId, { clientId: other, totalAmount: D(777) });
+    const hidden = await request(w.caseId, w.adminId, { clientId: other, totalAmount: D(777.43) });
     // Defter satırını gerçek ödeme komutu yazar.
     const paid = await http.post(w.adminId, `/expense-requests/${hidden.id}/payment`, {
-      amount: 777, paymentDate: '2026-02-01T10:00:00.000Z', method: 'BANK_TRANSFER', idempotencyKey: `y40-${w.suffix}`,
+      amount: 777.43, paymentDate: '2026-02-01T10:00:00.000Z', method: 'BANK_TRANSFER', idempotencyKey: `y40-${w.suffix}`,
     });
     expect(paid.status).toBe(201);
     const caseWide = [...PATHS, caseMovements(w.caseId), 'movements?group=CASE_CONTEXT', 'movements?group=bilinmeyen'];
     // S41: ortak dosyada öteki alacaklının satırı bayrak kapalıyken de yazılmaz.
-    for (const path of caseWide) expect(JSON.stringify((await get(actors.none, path)).body)).not.toMatch(numberTrace('777'));
+    for (const path of caseWide) expect(JSON.stringify((await get(actors.none, path)).body)).not.toMatch(HIDDEN_AMOUNT);
     const before = await http.get(actors.none, `/clients/${other}/accounting/movements`); // satır kendi müvekkilinin carisindedir
-    expect(before.body.data.items.filter((i: { sourceType: string }) => i.sourceType === 'CASE_BALANCE').map((i: { amount: string }) => i.amount)).toEqual(['777']);
-    expect(JSON.stringify(before.body)).toMatch(numberTrace('777')); // olumlu kontrol: arama gerçek tutarı bulur
+    expect(before.body.data.items.filter((i: { sourceType: string }) => i.sourceType === 'CASE_BALANCE').map((i: { amount: string }) => i.amount)).toEqual(['777.43']);
+    expect(JSON.stringify(before.body)).toMatch(HIDDEN_AMOUNT); // olumlu kontrol: arama gerçek tutarı bulur
 
     expenseFlag.on();
     expect((await http.get(actors.none, `/expense-requests/${hidden.id}`)).status).toBe(404);
     for (const path of caseWide) {
       const res = await get(actors.none, path);
       deniedBody(res);
-      expect(JSON.stringify(res.body)).not.toMatch(numberTrace('777'));
+      expect(JSON.stringify(res.body)).not.toMatch(HIDDEN_AMOUNT);
     }
     // Yalnız müvekkile özgü satırlar dosya geneli tutar taşımaz: okunur ve öteki alacaklının tutarı yoktur.
     const own = await get(actors.none, 'movements?group=CLIENT_SPECIFIC');
     expect(own.status).toBe(200);
     expect(own.body.data.items.length).toBeGreaterThan(0);
-    expect(JSON.stringify(own.body)).not.toMatch(numberTrace('777'));
+    expect(JSON.stringify(own.body)).not.toMatch(HIDDEN_AMOUNT);
     // Öteki dosyanın hareketinde bu dosyanın gizli masrafı aranmaz.
     expect((await get(actors.none, caseMovements(secondCaseId))).status).toBe(200);
     // Bütün masrafları gören ve bu dosyada masrafı kendisi oluşturan kullanıcı okur.
@@ -183,7 +185,7 @@ describeDb('Y-40 — müvekkil carisinde masraf görünüm kapsamı (gerçek HTT
     await db.caseClient.update({ where: { id: link.id }, data: { role: 'VEKIL' } });
     await db.expenseRequest.update({ where: { id: hidden.id }, data: { clientId: w.clientId } });
     const outsider = await http.get(actors.none, `/clients/${other}/accounting/movements`);
-    expect([outsider.status, JSON.stringify(outsider.body).includes('777')]).toEqual([200, false]);
+    expect([outsider.status, HIDDEN_AMOUNT.test(JSON.stringify(outsider.body))]).toEqual([200, false]);
   });
 
   it('bütün masrafları gören kullanıcı ve masrafı olmayan müvekkil bugünkü yanıtı aynen alır', async () => {

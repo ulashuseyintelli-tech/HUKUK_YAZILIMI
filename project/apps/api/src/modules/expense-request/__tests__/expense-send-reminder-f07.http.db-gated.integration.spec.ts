@@ -24,7 +24,6 @@ import { ExpenseGateService } from '../expense-gate.service';
 import { ExpenseViewService } from '../expense-view.service';
 import { ExpenseCalculatorService } from '../expense-calculator.service';
 import { ClientSettlementReadService } from '../../client-settlement/client-settlement-read.service';
-import { numberTrace } from './expense-remaining-world.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('F07 R03 PR-3 send / reminder result requires disposable TEST_DATABASE_URL');
@@ -424,7 +423,7 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
       expect(await audits(id, 'REMINDER_SENT')).toHaveLength(0);
       const failures = await audits(id, 'REMINDER_FAILED');
       expect(failures.map(a => (a.details as { reason?: string }).reason)).toEqual(['DELIVERY_REJECTED']);
-      expect(JSON.stringify(failures[0].details)).not.toMatch(numberTrace('550'));
+      expect(JSON.stringify(failures[0].details)).not.toMatch(/isolated test|SMTP|550[ :)]/); // sunucunun ham yanıtı kayda geçmez
       smtpMode = 'accept';
       expect((await remind(id)).body).toMatchObject({ success: true, newlySent: true });
       expect(attempts - before).toBe(1);
