@@ -4,6 +4,7 @@
  */
 import { Prisma, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../../../test/test-db-env';
 import { RateProviderService } from '../../rates/rate-provider.service';
 import { CaseBalanceService } from '../case-balance.service';
@@ -43,7 +44,7 @@ describeWithDisposableDb('R06f on durum — PostgreSQL', () => {
     });
     for (const r of s.rates ?? [rate('l1', '2024-01-01', null, 36.5)]) {
       await prisma.rateSchedule.create({
-        data: { tenantId: office.id, interestType: r.interestType, validFrom: day(r.validFrom), validTo: r.validTo ? day(r.validTo) : null, annualRate: r.annualRate, source: 'TCMB', versionHash: `${run}-${r.id}` },
+        data: { ...SENTETIK_DOGRULAMA, tenantId: office.id, interestType: r.interestType, validFrom: day(r.validFrom), validTo: r.validTo ? day(r.validTo) : SENTETIK_ORAN_SONU, annualRate: r.annualRate, source: 'TCMB', versionHash: `${run}-${r.id}` },
       });
     }
     for (const item of s.items) {
