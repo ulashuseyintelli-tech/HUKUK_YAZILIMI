@@ -2,9 +2,12 @@
 
 import { useState, useEffect, useRef } from "react";
 import { api } from "@/lib/api";
+import { ClientFinanceScopeNote } from "@/components/scope/ClientFinanceScopeNote";
 import { DollarSign, Loader2, Search, Filter, BarChart3 } from "lucide-react";
 
 interface CollectionHistoryData {
+  /** Soru 61: süzgeçte tahsilatı görüntüleyene kapalı dosya var; liste ve toplam yalnız izinli dosyalarındır. */
+  recoveryHidden?: boolean;
   currency: string | null;
   summary: {
     totalCollected: number;
@@ -196,6 +199,7 @@ export function CollectionHistoryReport() {
       {/* Rapor Sonucu */}
       {report && !loading && (
         <div className="space-y-4">
+          {report.recoveryHidden && <ClientFinanceScopeNote />}
           {/* Özet Kartları */}
           <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
             <div className="bg-green-50 rounded-xl border border-green-200 p-4">
@@ -328,7 +332,7 @@ export function CollectionHistoryReport() {
                   {report.collections.length === 0 && (
                     <tr>
                       <td colSpan={7} className="px-4 py-8 text-center text-muted-foreground">
-                        Tahsilat kaydı bulunamadı
+                        {report.recoveryHidden ? "Görebildiğiniz dosyalarda tahsilat kaydı bulunamadı" : "Tahsilat kaydı bulunamadı"}
                       </td>
                     </tr>
                   )}

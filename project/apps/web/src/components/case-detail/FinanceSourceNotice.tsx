@@ -1,6 +1,7 @@
 "use client";
 
 import type { FinanceSourceStatus, FinanceSourceView } from "@/lib/operation-deck-finance-sources";
+import { RECOVERY_HIDDEN_REASON } from "@/lib/recovery-scope";
 
 /**
  * OperationDeck "Finans" sekmesinde bağlı kaynakların (tahsilat, masraf talebi) durum yazıları.
@@ -22,6 +23,7 @@ export const FINANCE_SOURCE_LIST_TEXT: Record<FinanceSourceKind, Record<Exclude<
   collections: {
     NOT_CONNECTED: "Tahsilatlar henüz bu ekrana bağlanmadı. Bu, tahsilat bulunmadığı anlamına gelmez.",
     LOADING: "Tahsilatlar yükleniyor…",
+    DENIED: RECOVERY_HIDDEN_REASON,
     ERROR: "Tahsilatlar okunamadı. Bu, tahsilat bulunmadığı anlamına gelmez.",
     REFRESHING: "Tahsilatlar güncelleniyor…",
     REFRESH_FAILED: "Tahsilatlar güncellenemedi; son başarılı veri gösteriliyor.",
@@ -29,6 +31,7 @@ export const FINANCE_SOURCE_LIST_TEXT: Record<FinanceSourceKind, Record<Exclude<
   expenseRequests: {
     NOT_CONNECTED: "Masraf talepleri henüz bu ekrana bağlanmadı. Bu, masraf talebi bulunmadığı anlamına gelmez.",
     LOADING: "Masraf talepleri yükleniyor…",
+    DENIED: "Masraf talepleri, müvekkilin mali bilgisini görme izniniz olmadığı için gösterilmiyor.",
     ERROR: "Masraf talepleri okunamadı. Bu, masraf talebi bulunmadığı anlamına gelmez.",
     REFRESHING: "Masraf talepleri güncelleniyor…",
     REFRESH_FAILED: "Masraf talepleri güncellenemedi; son başarılı veri gösteriliyor.",

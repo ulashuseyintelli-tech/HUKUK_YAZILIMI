@@ -5,6 +5,7 @@ import { api, type ClaimLiabilityStateDTO } from "@/lib/api";
 import { CLAIM_LIABILITY_KIND_LABELS, ClaimLiabilitySelectionDrawer } from "./ClaimLiabilitySelectionDrawer";
 import { ActionError } from '@/components/ui/action-error';
 import { isDefiniteRefusal, toActionErrorMessage } from '@/lib/action-error';
+import { isClientFinanceDenied, RECOVERY_HIDDEN_REASON } from '@/lib/recovery-scope';
 import { runMutation, runRefreshOnly } from '@/lib/mutation-outcome';
 import { useKeyedSubmitLock } from '@/lib/use-submit-lock';
 import { getInterestReadDisplayLabel } from "@/lib/interest-type-resolver";
@@ -98,7 +99,7 @@ interface ClaimSummaryCurrencyStatus {
 type AnaparasizDokumDurumu =
   | { kaynak: "YOK" }
   | { kaynak: "DOKUM"; dokum: AnaparasizKalemDokumu }
-  | { kaynak: "OKUNAMADI" };
+  | { kaynak: "OKUNAMADI"; izinYok: boolean };
 
 async function readAnaparasizDokum(caseId: string): Promise<AnaparasizDokumDurumu> {
   try {
@@ -112,8 +113,8 @@ async function readAnaparasizDokum(caseId: string): Promise<AnaparasizDokumDurum
       : undefined;
     if (dokum && dokum.gerekce === "NO_PRINCIPAL_BASIS" && Array.isArray(dokum.paraBirimleri)) return { kaynak: "DOKUM", dokum };
     return { kaynak: "YOK" };
-  } catch {
-    return { kaynak: "OKUNAMADI" };
+  } catch (error) {
+    return { kaynak: "OKUNAMADI", izinYok: isClientFinanceDenied(error) };
   }
 }
 
@@ -370,6 +371,8 @@ export function ClaimItemPanel({
   // Sunucunun faiz toplamı (yalnız her kalemin faiz durumu belliyken sayı; gerçek sıfır dahil). Aksi hâlde null = belirlenemedi.
   const anaparasizFaiz: number | null = anaparasizGrup && typeof anaparasizGrup.faizToplami === "number" ? anaparasizGrup.faizToplami : null;
   const anaparasizOkunuyor = anaparasizKip && anaparasiz === null;
+  /** Soru 61: faiz dökümü hesap özetinden gelir; özet müvekkil mali izni ister. */
+  const faizIzniYok = anaparasizKip && anaparasiz?.kaynak === "OKUNAMADI" && anaparasiz.izinYok;
 
   return (
     <div className="space-y-6">
@@ -457,9 +460,10 @@ export function ClaimItemPanel({
               </>
             ) : (
               <p data-testid="claim-summary-interest-undetermined" className="text-sm font-medium text-gray-500">
-                belirlenemedi
+                {faizIzniYok ? "gösterilmiyor" : "belirlenemedi"}
               </p>
             )}
+            {faizIzniYok && <p className="text-[11px] text-green-700">{RECOVERY_HIDDEN_REASON}</p>}
           </div>
           <div className="bg-orange-50 rounded-xl border border-orange-200 p-4">
             <p className="text-sm text-orange-700">Masraf + Harç</p>
@@ -821,7 +825,7 @@ export function ClaimItemPanel({
                 <div className="flex justify-between py-2 border-b" data-testid="claim-summary-principal-free-interest-row">
                   <span>Faiz</span>
                   <span className="font-medium">
-                    {anaparasizOkunuyor ? "…" : anaparasizFaiz !== null ? formatCurrency(anaparasizFaiz, summary.currency) : "belirlenemedi"}
+                    {anaparasizOkunuyor ? "…" : anaparasizFaiz !== null ? formatCurrency(anaparasizFaiz, summary.currency) : faizIzniYok ? "gösterilmiyor" : "belirlenemedi"}
                   </span>
                 </div>
                 <div className="flex justify-between py-2 border-b">

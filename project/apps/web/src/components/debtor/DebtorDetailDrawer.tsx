@@ -27,6 +27,7 @@ import {
 import { Button } from "@hukuk/ui";
 import { api, DebtorDetailDTO, ServiceHistoryItem, DebtorRoleLabels, UpdateServiceStatusDTO, CrossFileDebtorAlertDTO } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
+import { RECOVERY_HIDDEN_REASON } from "@/lib/recovery-scope";
 import { AlertBadge } from "./AlertBadge";
 import { ServiceUpdateModal } from "./modals/ServiceUpdateModal";
 import { ServiceHistoryTimeline } from "./ServiceHistoryTimeline";
@@ -668,7 +669,7 @@ export function DebtorDetailDrawer({
                 </div>
               </div>
 
-              <DebtorFinancialSummaryCard summary={debtor.financialSummary} />
+              <DebtorFinancialSummaryCard summary={debtor.financialSummary} hidden={debtor.recoveryHidden} />
               <DebtorLedgerBalanceCard caseId={caseId} caseDebtorId={caseDebtorId} onAllocationCompleted={onUpdate} />
 
               {/* Service Status Section */}
@@ -993,8 +994,10 @@ export function DebtorDetailDrawer({
 
 function DebtorFinancialSummaryCard({
   summary,
+  hidden,
 }: {
   summary?: DebtorDetailDTO["financialSummary"];
+  hidden?: boolean;
 }) {
   const currencyBreakdown = summary?.currencyBreakdown ?? [];
   const hasCollections = Boolean(summary && summary.collectionCount > 0);
@@ -1005,10 +1008,12 @@ function DebtorFinancialSummaryCard({
         <h3 className="font-medium text-[11px] flex items-center gap-1 text-blue-900">
           <CreditCard className="w-3.5 h-3.5" /> Tahsilat Ozeti
         </h3>
-        <span className="text-[10px] text-blue-700">{summary?.collectionCount ?? 0} kayit</span>
+        {!hidden && <span className="text-[10px] text-blue-700">{summary?.collectionCount ?? 0} kayit</span>}
       </div>
 
-      {!hasCollections ? (
+      {hidden ? (
+        <p className="text-xs text-blue-700">{RECOVERY_HIDDEN_REASON}</p>
+      ) : !hasCollections ? (
         <p className="text-xs text-blue-700">Bu borcluya bagli tahsilat kaydi yok.</p>
       ) : (
         <>

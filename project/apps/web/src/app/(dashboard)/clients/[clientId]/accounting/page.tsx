@@ -307,6 +307,7 @@ export default function ClientAccountingPage() {
           title="Borçlu Tahsilatı"
           loading={collectionQ.isLoading}
           error={collectionQ.isError}
+          errorText={readRefusalText(collectionQ.error, 'Yüklenemedi.')}
           fetching={collectionQ.isFetching}
           value={collectionQ.data != null ? formatMoneyString(String(collectionQ.data), currency) : null}
           note="Borçludan dosyaya gelen tahsilatlar. Otomatik olarak müvekkile borç anlamına gelmez."
