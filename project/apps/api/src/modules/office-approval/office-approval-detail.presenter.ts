@@ -62,7 +62,9 @@ export function toDetailDtoForViewer(
       payloadHash: null,
       replacementPayloadHash: null,
       decisionNote: null,
-      financeVisibility: { applied: true, level: 'MASKED', contractVersion: null, maskedFields: ['savedIntent', 'decisionNote'] },
+      // Soru 59 (A): gerekçe de serbest metindir; talebi açan kişiye istisna yoktur.
+      ...(context.clientFinanceHidden ? { reason: null } : {}),
+      financeVisibility: { applied: true, level: 'MASKED', contractVersion: null, maskedFields: ['savedIntent', 'decisionNote', ...(context.clientFinanceHidden ? ['reason'] : [])] },
     };
   }
   const shouldMaskSavedIntent = requiresServerSideFinanceMasking(dto.savedIntent);

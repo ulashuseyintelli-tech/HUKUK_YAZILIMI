@@ -54,8 +54,9 @@ export async function listAdvanceEvidence(db: Prisma.TransactionClient, { tenant
  * Callers: BalanceLedgerOwnerService (talep + onay), ExpenseRequestService ödeme düzeltmesi (talep + onay).
  */
 export async function requireAdvanceEvidence(db: Prisma.TransactionClient, scope: AdvanceEvidenceScope, id: unknown): Promise<AdvanceEvidence> {
-  await lockCaseReceipts(db, scope.tenantId, scope.caseId); // talep kesinleşene kadar dekont geçersiz işaretlenemez
-  const [found] = typeof id === 'string' && id ? await listAdvanceEvidence(db, scope, id) : [];
+  const chosen = typeof id === 'string' && id ? id : null;
+  if (chosen) await lockCaseReceipts(db, scope.tenantId, scope.caseId); // talep kesinleşene kadar dekont geçersiz işaretlenemez
+  const [found] = chosen ? await listAdvanceEvidence(db, scope, chosen) : [];
   if (!found) {
     throw new BadRequestException({
       code: 'ADVANCE_EVIDENCE_INVALID', message: 'Dayanak evrak bu dosyanın kayıtlı evrakları arasından seçilmelidir. Kayıt yapılmadı.',
