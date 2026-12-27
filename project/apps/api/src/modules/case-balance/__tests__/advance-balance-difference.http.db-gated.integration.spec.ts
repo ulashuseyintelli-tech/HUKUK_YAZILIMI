@@ -7,7 +7,7 @@ jest.mock('pdf-poppler', () => ({
 
 import { AuditService } from '../../audit/audit.service';
 import { CASE_VIEW_ALL_KEY, CASE_VIEW_SCOPE_FLAG } from '../../case/case-view-scope';
-import { createWorldUser } from '../../expense-request/__tests__/expense-remaining-world.fixture';
+import { createWorldUser, numberTrace } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { EXPENSE_VIEW_SCOPE_FLAG } from '../../expense-request/expense-view-scope';
 import { describeAdvanceDb, Row, useAdvanceLimitWorld } from './client-advance-limit.fixture';
 
@@ -214,7 +214,10 @@ describeAdvanceDb('soru 64 (A) — açıklanamayan bakiye farkının düzeltmesi
         await ask('777.43', t.a, {}, partial), await t.approve(id, partial), await t.http.get(partial, `/office-approvals/${id}`), await t.http.get(partial, '/office-approvals/inbox'),
       ];
       expect(refused.slice(0, 4).every((res) => res.status === 403 || res.status === 404)).toBe(true);
-      for (const res of refused) expect(JSON.stringify(res.body)).not.toMatch(/777|balance_difference/);
+      for (const res of refused) {
+        expect(JSON.stringify(res.body)).not.toMatch(numberTrace('777'));
+        expect(JSON.stringify(res.body)).not.toContain('balance_difference');
+      }
       expect(await adjustments()).toHaveLength(0);
       await grant(partial, t.b);
       await t.approveOnceAppointed(id, partial);

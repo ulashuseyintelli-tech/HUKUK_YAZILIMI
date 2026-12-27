@@ -11,6 +11,7 @@ jest.mock('nodemailer', () => ({ createTransport: jest.fn(() => ({ sendMail, clo
 import { defaultMessageTemplateRows } from '../../message-template/message-template-defaults';
 import { OfficeService } from '../../office/office.service';
 import { clientFinanceKey, CLIENT_FINANCE_TEST_SWITCH } from '../../work-scope-permission/client-finance-scope';
+import { numberTrace } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { describeAdvanceDb, Row, useAdvanceLimitWorld } from './client-advance-limit.fixture';
 
 /**
@@ -88,7 +89,10 @@ describeAdvanceDb('Soru 15 (A) — ortak dosyada mali iletinin tek tek gönderil
     expect(listed.body.messages.map((message: Row) => [message.id, message.clientId, message.clientName, message.state, message.blockedReason]))
       .toEqual([[forA, t.a, 'Birinci Alacakli', 'READY', null], [forB, t.b, 'Ikinci Alacakli', 'READY', null]]);
     const { fileNumber } = await t.db.case.findUniqueOrThrow({ where: { id: t.w.caseId } });
-    for (const trace of ['777', '666', fileNumber, 'bilirkişi', 'metadata', 'birinci@local.test', 'ikinci@local.test']) expect(JSON.stringify(listed.body)).not.toContain(trace);
+    // Rakam, rastgele kimliğin ve özetin içinde de geçebilir; aranan ayrı duran tutardır.
+    expect(['"contentHash":"9a666b777"', 'Tutar 777,43 TL', '"amount":"777.43"', '"amount":666.31'].map((text) => numberTrace('777').test(text) || numberTrace('666').test(text))).toEqual([false, true, true, true]);
+    for (const amount of ['777', '666']) expect(JSON.stringify(listed.body)).not.toMatch(numberTrace(amount));
+    for (const trace of [fileNumber, 'bilirkişi', 'metadata', 'birinci@local.test', 'ikinci@local.test']) expect(JSON.stringify(listed.body)).not.toContain(trace);
     expect(sendMail).not.toHaveBeenCalled();
 
     const shown = await preview(forB);
