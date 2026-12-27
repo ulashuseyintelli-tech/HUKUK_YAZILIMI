@@ -1212,11 +1212,6 @@ export class CaseBalanceService {
   }
 
   /**
-   * D1 — anaparasız dosyada TEK kalemin açıklayıcı faizi (owner GO-COMPLETE 13.11.2026). Uygun değilse neden kodlu sonuç;
-   * uygunsa yalnız bellekte kurulan faiz matrahı kovasıyla mevcut motor (ödemesiz, takip tarihi ile öncesi / sonrası ayrımı).
-   * Oran kapsamı eksikse motor ÇALIŞTIRILMAZ (komşu oran ya da sıfır yok); motor hatası "hesaplanamadı" olur.
-   */
-  /**
    * Seçilen kurla Türk Lirasına çevrilen asıl alacaklar. Takip kurunda takip gününe kadarki döviz faizi mevcut motorla dövizde
    * hesaplanır, sonra çevrilir; oranı ya da kaynağı eksikse alacak durur.
    */
@@ -1269,6 +1264,11 @@ export class CaseBalanceService {
     return out;
   }
 
+  /**
+   * D1 — anaparasız dosyada TEK kalemin açıklayıcı faizi (owner GO-COMPLETE 13.11.2026). Uygun değilse neden kodlu sonuç;
+   * uygunsa yalnız bellekte kurulan faiz matrahı kovasıyla mevcut motor (ödemesiz, takip tarihi ile öncesi / sonrası ayrımı).
+   * Oran kapsamı eksikse motor ÇALIŞTIRILMAZ (komşu oran ya da sıfır yok); motor hatası "hesaplanamadı" olur.
+   */
   private async computePrincipalFreeInterest(
     caseId: string,
     tenantId: string,
