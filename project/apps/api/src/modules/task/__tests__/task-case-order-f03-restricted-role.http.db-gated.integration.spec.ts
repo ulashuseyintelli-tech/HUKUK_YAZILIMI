@@ -422,8 +422,13 @@ describeDb('F03 kısıtlı profil — dosyaya bağlı görev ile dosya değişik
     },
     'icrabot v28 statü eylemi': {
       run: async ({ caseId }) => (await service(async () => (await import('../../icrabot/v28-engine/action-handler.service')).ActionHandlerService))
-        // Aktörsüz kapanış ve arşivleme artık reddedilir (soru 61-A); aynı yolun izinli durum yazımı ölçülür.
+        // Aktörsüz kapanış ve arşivleme, dosya onaylı yoldan kapanmadıkça reddedilir (soru 19-A × 61-A); burada izinli durum yazımı ölçülür.
         .executeDirectly('update_case_status', { status: 'SUSPENDED' }, caseId, { kind: 'tenant', tenantId }),
+    },
+    'icrabot v28 arşivleme (onaylı kapanıştan sonra)': {
+      prepare: ({ caseId }) => db.case.update({ where: { id: caseId }, data: { caseStatus: 'SULH' } }),
+      run: async ({ caseId }) => (await service(async () => (await import('../../icrabot/v28-engine/action-handler.service')).ActionHandlerService))
+        .executeDirectly('update_case_status', { status: 'ARCHIVED' }, caseId, { kind: 'tenant', tenantId }),
     },
     'politika motoru geçişi': {
       run: async ({ caseId }) => {
