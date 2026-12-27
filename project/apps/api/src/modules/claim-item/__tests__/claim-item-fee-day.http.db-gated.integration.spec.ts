@@ -14,8 +14,6 @@ import { ClaimItemModule } from '../claim-item.module';
  * Masraf / yan alacağın günü ve dayanağı, faiz durumu: GERÇEK HTTP (PUT /claim-items/:id) + iki kişi onayı + PostgreSQL.
  * Onaysız yazılmaz; dayanaksız gün talep bile oluşturmaz. Tutarlar sentetiktir.
  */
-// Yeni mali sınama kural açıkken koşar.
-delete process.env.OFFICE_CLIENT_FINANCE_SCOPE;
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) {
   throw new Error('CLAIM-ITEM-FEE-DAY DB gate blocked: CI requires an approved TEST_DATABASE_URL.');

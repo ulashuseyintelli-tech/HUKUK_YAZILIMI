@@ -194,22 +194,16 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
   });
 
   it('mali izni olmayan kişi alacak kaleminde ödeme kurunu (ödemenin günü ve tutarı) göremez', async () => {
-    const saved = process.env.OFFICE_CLIENT_FINANCE_SCOPE;
-    delete process.env.OFFICE_CLIENT_FINANCE_SCOPE;
-    try {
-      const f = await fixture('gizli', {
-        paymentConversions: [{ paymentId: 'sentetik-odeme', paymentCurrency: 'TRY', rateDate: '2025-03-03', rate: 40, sourceReference: 'Sentetik bülten', paymentDate: '2025-03-04', paymentAmount: 777.43 }],
-      });
-      const stranger = await prisma.user.create({ data: { tenantId: f.tenantId, email: `rs-str-${randomUUID()}@example.test`, name: 'Str', surname: 'User', role: 'ADMIN' } });
-      for (const path of [`/claim-items/case/${f.caseId}`, `/claim-items/${f.claimItemId}`]) {
-        const read = (userId: string) => request(app.getHttpServer()).get(path).set('x-test-user-id', userId);
-        const hidden = await read(stranger.id);
-        expect(hidden.status).toBe(200);
-        expect(JSON.stringify(hidden.body)).not.toMatch(/777\.43|2025-03-04|sentetik-odeme/);
-        expect(JSON.stringify((await read(f.requesterUserId)).body)).toContain('777.43');
-      }
-    } finally {
-      if (saved !== undefined) process.env.OFFICE_CLIENT_FINANCE_SCOPE = saved;
+    const f = await fixture('gizli', {
+      paymentConversions: [{ paymentId: 'sentetik-odeme', paymentCurrency: 'TRY', rateDate: '2025-03-03', rate: 40, sourceReference: 'Sentetik bülten', paymentDate: '2025-03-04', paymentAmount: 777.43 }],
+    });
+    const stranger = await prisma.user.create({ data: { tenantId: f.tenantId, email: `rs-str-${randomUUID()}@example.test`, name: 'Str', surname: 'User', role: 'ADMIN' } });
+    for (const path of [`/claim-items/case/${f.caseId}`, `/claim-items/${f.claimItemId}`]) {
+      const read = (userId: string) => request(app.getHttpServer()).get(path).set('x-test-user-id', userId);
+      const hidden = await read(stranger.id);
+      expect(hidden.status).toBe(200);
+      expect(JSON.stringify(hidden.body)).not.toMatch(/777\.43|2025-03-04|sentetik-odeme/);
+      expect(JSON.stringify((await read(f.requesterUserId)).body)).toContain('777.43');
     }
   });
 
