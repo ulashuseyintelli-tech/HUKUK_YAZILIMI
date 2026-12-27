@@ -10,6 +10,7 @@ import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import * as request from "supertest";
 import { CASE_NOT_FOUND, ScopeWorld, buildScopeApp, createScopeWorld, expectHiddenResponse, scopeFlag } from "../../../../test/p3-scope-world";
+import { INTEREST_FREE } from "../../../../test/interest-claim-seeds";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AutomationModule } from "../../automation/automation.module";
 import { CalendarModule } from "../../calendar/calendar.module";
@@ -100,7 +101,7 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
     const noteId = (await db.caseLifecycle.create({ data: { caseId, stage: "INITIAL", action: "NOTE_ADDED", description: note } })).id;
     const caseDebtorId = (await db.caseDebtor.create({ data: { caseId, debtorId: s.debtor } })).id;
     const dueId = (await db.due.create({ data: { caseId, type: "NAFAKA", amount: 100, dueDate: new Date("2026-01-01T00:00:00Z") } as never })).id;
-    const claimItemId = (await db.claimItem.create({ data: { tenantId, caseId, itemType: "PRINCIPAL", originalAmount: 1000, demandedAmount: 1000, amount: 1000 } as never })).id;
+    const claimItemId = (await db.claimItem.create({ data: { tenantId, caseId, itemType: "PRINCIPAL", originalAmount: 1000, demandedAmount: 1000, amount: 1000, ...INTEREST_FREE } as never })).id; // soru 19-A: faizi belirsiz dosya kapatılamaz
     const collection = async (status: "PENDING" | "CONFIRMED") =>
       (await db.collection.create({ data: { tenantId, caseId, amount: 10, type: "BANK_TRANSFER", date: new Date("2026-01-02T00:00:00Z"), idempotencyKey: randomUUID(), status, description: note } as never })).id;
     const collectionId = await collection("PENDING");

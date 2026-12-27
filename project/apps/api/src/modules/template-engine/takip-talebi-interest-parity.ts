@@ -12,6 +12,12 @@ import { isPrincipalClaimType } from './template-case-classification';
 export interface TakipTalebiInterestClaim {
   /** Takip talebi faiz istiyor mu; false iken tür ve oran anlamsızdır. */
   readonly demanded: boolean;
+  /** Faiz istenip istenmediği yazılmamış yan alacakların tür adları; doluysa karşılaştırma yapılmaz, çıktı durur. */
+  readonly undecided?: readonly string[];
+  /** Faizi yazılı nafaka satırı takip talebine girmiyor; UYAP dosyası da durur. */
+  readonly outsideItems?: boolean;
+  /** Faizli ve faizsiz kalem birlikte: takip talebi ayrı cümle onayını beklediğinden UYAP dosyası da bekler (soru 53-A). */
+  readonly awaitsSplitSentence?: boolean;
   readonly type: string;
   readonly rate: number | null;
   /** Takip tarihi (YYYY-AA-GG); kayıtlı değilse null. */

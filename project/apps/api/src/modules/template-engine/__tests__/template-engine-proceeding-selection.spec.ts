@@ -474,14 +474,14 @@ describe('üretim kaydı ve istemci önizlemesi', () => {
       create: jest.fn(async () => { throw p2002; }),
     };
     const audit = { log: jest.fn(async () => undefined) };
-    const a = buildService({}, { artifact: raced, audit });
+    const a = buildService({ principalAmount: 777.43 }, { artifact: raced, audit });
     const first = await a.service.generateDocumentFromCase('case-1', 'XML', 'takip-talebi', 'v1', 't1', 'user-1');
     expect(first.buffer.length).toBeGreaterThan(0);
     expect(audit.log).toHaveBeenCalledWith(expect.objectContaining({ entityType: 'DocumentArtifact', entityId: 'art-raced' }));
 
     const failing = { findFirst: jest.fn(async () => null), create: jest.fn(async () => { throw new Error('db down'); }) };
     const audit2 = { log: jest.fn(async () => undefined) };
-    const b = buildService({}, { artifact: failing, audit: audit2 });
+    const b = buildService({ principalAmount: 777.43 }, { artifact: failing, audit: audit2 });
     const second = await b.service.generateDocumentFromCase('case-1', 'XML', 'takip-talebi', 'v1', 't1', 'user-1');
     expect(second.buffer.length).toBeGreaterThan(0);
     expect(audit2.log).toHaveBeenCalledWith(expect.objectContaining({ entityType: 'Case', entityId: 'case-1' }));
@@ -512,7 +512,7 @@ describe('üretim kaydı ve istemci önizlemesi', () => {
   });
 
   it('istemci yolu normalize edilmiş TASLAK veriyle üretir; dosya-bazlı yol TASLAK değildir', async () => {
-    const { service } = buildService();
+    const { service } = buildService({ principalAmount: 777.43 });
     const spy = jest.spyOn(service as any, 'generateTakipTalebiWordFormatted').mockResolvedValue(Buffer.from('docx'));
     const base = {
       fileNumber: '2026/1', filingDate: '2026-01-01', executionOffice: { name: 'Ankara', city: 'Ankara' },

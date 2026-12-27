@@ -24,7 +24,11 @@ function setup(existing: Record<string, any> = {}) {
   }));
   (service as any).validateCaseFkOwnership = jest.fn(async () => undefined);
   (service as any).auditService = { log: auditLog, logInTransaction: jest.fn(async () => undefined) };
-  (service as any).prisma = withCaseOrderTransaction({ case: { update: caseUpdate } });
+  (service as any).prisma = withCaseOrderTransaction({
+    // soru 19-A: alacak kalemi ve bekletme yok → işlemiş faiz sorusu doğmaz
+    collectionAllocationHold: { findMany: jest.fn(async () => []) }, claimItem: { count: jest.fn(async () => 0) },
+    case: { update: caseUpdate },
+  });
 
   return { service, caseUpdate, auditLog };
 }

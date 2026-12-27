@@ -27,6 +27,7 @@ import { ClientStatementNotificationDeliveryAdapter } from '../client-statement-
 import { ClientStatementPdfService } from '../client-statement-pdf.service';
 import { buildMonthlyStatementDedupeKey, resolvePreviousMonthPeriod } from '../client-statement-monthly-period';
 import { nativeMonthlyDedupeKey, nativeMonthlyLockKey } from '../client-statement-native.contract';
+import * as interestRate from '../../template-engine/verified-interest-rate';
 import * as sharedInterest from '../client-statement-shared-interest';
 
 /**
@@ -110,7 +111,10 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
       data: { tenantId: tenant.tenantId, code: 'STATEMENT_READY', name: 'R04 CI', channel: 'EMAIL', category: 'STATEMENT_READY', subject: '{{clientName}}', body: '{{closingBalanceLine}} · {{lineCount}}' },
     });
   });
+  let verified: jest.SpyInstance;
   beforeEach(() => {
+    // Bu dosyanın konusu ORTAK dosya kuralıdır: faiz tutarı doğrulanmış sayılır. Kapalı durum: sondaki soru 56-A testi ve E2 spec'i.
+    verified = jest.spyOn(interestRate, 'interestAmountsVerified').mockReturnValue(true);
     process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY = 'true';
     delete process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY;
     delete process.env.OUTBOUND_MESSAGING_DISABLED;
@@ -259,6 +263,20 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
   };
   const tasks = (clientId: string) => db.task.findMany({ where: { tenantId: tenant.tenantId, clientId }, select: { dedupeKey: true, title: true, description: true, status: true } });
   const interestLines = (lines: { lineType: string }[]) => lines.filter((line) => line.lineType === 'INFORMATIONAL_ACCRUED_INTEREST').length;
+
+  it('soru 56-A: tek müvekkilli dosyada doğrulanmamış faiz tutarı müvekkile giden belgede yok; kayıtlı ekstre satırında durur', async () => {
+    verified.mockRestore();
+    const f = await seed();
+    const render = jest.spyOn(app.get(ClientStatementPdfService), 'render');
+    expect((await run(f.clientId))[0].outcome).toBe('DELIVERED');
+    const [printed] = render.mock.calls[0];
+    render.mockRestore();
+    expect(JSON.stringify(printed)).not.toContain('321.45');
+    expect(printed.lines.map((line) => line.informationalAmount)).toEqual([null]);
+    expect([printed.closingBalance, mail.mock.calls.length]).toEqual(['5000', 1]);
+    const [stored] = await db.clientStatement.findMany({ where: { clientId: f.clientId }, include: { lines: true } });
+    expect(stored.lines.filter((line) => line.interestAmount !== null).map((line) => line.interestAmount!.toFixed(2))).toEqual(['321.45']);
+  });
 
   describe('aylık teslim — genel (TL) ekstre', () => {
     const statements = (clientId: string) => db.clientStatement.findMany({ where: { tenantId: tenant.tenantId, clientId }, include: { lines: { orderBy: { id: 'asc' } } }, orderBy: { createdAt: 'asc' } });

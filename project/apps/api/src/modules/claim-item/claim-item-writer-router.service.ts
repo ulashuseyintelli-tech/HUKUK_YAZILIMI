@@ -24,6 +24,7 @@ import {
 import {
   appendClaimItemContinuity,
   assertClaimItemCreateStatus,
+  assertCollectedStatusIsBacked,
   assertClaimItemLifecycleMutation,
   lockClaimItemCaseBeforeWrite,
   type ClaimItemLifecycleRecord,
@@ -199,6 +200,7 @@ export class ClaimItemWriterRouterService {
     const current = await this.findLifecycleRecord(input, database);
     const lifecycle = assertClaimItemLifecycleMutation(current.status, input.data);
     if (lifecycle.noOp) return current as T;
+    await assertCollectedStatusIsBacked(database as Prisma.TransactionClient, current, input.data);
     if (Object.prototype.hasOwnProperty.call(input.data, 'currency') || Object.prototype.hasOwnProperty.call(input.data, 'amount')) {
       await assertStoredCaseClaimCurrency(database as any, input.tenantId, input.caseId,
         input.data.currency === undefined ? current.currency : input.data.currency);

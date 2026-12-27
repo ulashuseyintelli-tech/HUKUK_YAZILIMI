@@ -110,6 +110,8 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     const debtorId = (await db.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu', firstName: 'Sentetik', lastName: 'Borçlu' } })).id;
     await db.caseClient.create({ data: { caseId, clientId } });
     await db.caseDebtor.create({ data: { caseId, debtorId } });
+    await db.due.create({ data: { caseId: caseId, type: 'EXPENSE', amount: 777.43, currency: 'TRY', dueDate: new Date('2026-02-01'), accruesInterest: false } }); // 69-A: alacaksız dosyadan UYAP çıktısı yok
+    await db.claimItem.create({ data: { tenantId, caseId: caseId, itemType: 'EXPENSE', description: 'Sentetik masraf', originalAmount: 777.43, demandedAmount: 777.43, amount: 777.43, currency: 'TRY', status: 'ACTIVE', interestAccrualStatus: 'NO_INTEREST' } as never });
     staffId = (await db.staffMember.create({ data: { tenantId, officeId, firstName: 'Sentetik', lastName: 'Personel', staffType: 'SEKRETER' } })).id;
     admin = await person(officeId, 'yonetici', 'ADMIN', 'PARTNER');
     lawyer = await person(officeId, 'avukat', 'USER', 'LAWYER');

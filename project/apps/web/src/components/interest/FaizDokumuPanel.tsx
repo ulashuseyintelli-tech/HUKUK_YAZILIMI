@@ -26,6 +26,7 @@ import {
   getWarningSeverityColor,
 } from '@/lib/api/interest-engine';
 import { FaizSegmentTable } from './FaizSegmentTable';
+import { UNVERIFIED_INTEREST_OUTPUT_TEXT, UnverifiedInterestNotice } from './UnverifiedInterestNotice';
 
 interface FaizDokumuPanelProps {
   caseId: string;
@@ -124,8 +125,9 @@ export function FaizDokumuPanel({
   const hasRateChanges = uniqueRates.length > 1;
   const totalDays = result.segments.reduce((sum, s) => sum + s.days, 0);
 
+  // Soru 56-A: faiz tutarı yazdırılan çıktıya girmez (tarayıcının kendi yazdırma komutunda da)
   return (
-    <Card className={`overflow-hidden ${className}`}>
+    <Card className={`overflow-hidden print:hidden ${className}`}>
       {/* Header */}
       {showHeader && (
         <div 
@@ -169,6 +171,7 @@ export function FaizDokumuPanel({
 
       {isExpanded && (
         <div className="p-4 space-y-4">
+          <UnverifiedInterestNotice />
           {/* Özet Kartları */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <SummaryCard
@@ -261,12 +264,14 @@ export function FaizDokumuPanel({
           <div className="flex items-center justify-between pt-2 border-t">
             <div className="text-xs text-gray-500">
               Hesaplama ID: {result.auditLogId?.slice(0, 8)}...
+              <p>{UNVERIFIED_INTEREST_OUTPUT_TEXT}</p>
             </div>
             <div className="flex gap-2">
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => window.print()}
+                disabled
+                title={UNVERIFIED_INTEREST_OUTPUT_TEXT}
               >
                 <Printer className="w-4 h-4 mr-1" />
                 Yazdır

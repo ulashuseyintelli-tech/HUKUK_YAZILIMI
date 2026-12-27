@@ -6511,9 +6511,10 @@ export interface ClaimLiabilityStateDTO {
     secimSurumu: number | null;
     tavanKapsami: "ITEM_AMOUNT" | null;
     tutar: number;
-    tahsilEdilen: number;
-    ortakKalan: number;
-    atifsizMahsup: number;
+    /** `mahsupDogrulanamadi` yanıtında null gelir (soru 19-A). */
+    tahsilEdilen: number | null;
+    ortakKalan: number | null;
+    atifsizMahsup: number | null;
     uzlasiyor: boolean;
     engeller: Array<{ kod: string; debtorId: string | null; borcluAdi: string | null; tutar: number | null; sinir: number | null }>;
     borcluGerekli: boolean;
@@ -6525,12 +6526,14 @@ export interface ClaimLiabilityStateDTO {
       payAgirligi: number | null;
       tavan: number | null;
       sinirsiz: boolean;
-      borcluHesabinaMahsup: number;
+      borcluHesabinaMahsup: number | null;
       kalanSorumluluk: number | null;
     }>;
   }>;
   borclular: Array<{ caseDebtorId: string; debtorId: string; ad: string; rol: string; etkin: boolean }>;
   dosyaKalani: CurrencyRemainingDTO[];
+  mahsupDogrulanamadi?: true;
+  mahsupNotu?: string;
   borcluGerekli: boolean;
   /** Yeni seçim oluşturma açık mı (bayrak). Kapalıyken okuma ve mevcut seçimler aynen çalışır. */
   secimYazmaAcik: boolean;

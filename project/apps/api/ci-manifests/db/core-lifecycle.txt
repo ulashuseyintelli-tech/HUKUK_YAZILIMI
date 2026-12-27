@@ -32,6 +32,7 @@ src/modules/claim-item/__tests__/cek-formation-resolvers.db-gated.integration.sp
 src/modules/claim-item/__tests__/cek-auto-generate-formation.http.db-gated.integration.spec.ts
 src/modules/claim-item/__tests__/case-open-check-penalty-formation.db-gated.integration.spec.ts
 src/modules/claim-item/__tests__/claim-item-formation-intent.db-gated.integration.spec.ts
+src/modules/claim-item/__tests__/claim-item-collected-requires-collection.http.db-gated.integration.spec.ts
 src/modules/claim-item/__tests__/claim-item-lifecycle.db-gated.integration.spec.ts
 src/modules/claim-item/__tests__/claim-item-source-integrity.db-gated.integration.spec.ts
 src/modules/claim-item/__tests__/claim-item-user-interest-accrual-gate.db-gated.integration.spec.ts
@@ -356,6 +357,7 @@ src/modules/template-engine/__tests__/case-document-requirements.http.db-gated.i
 src/modules/template-engine/__tests__/interest-code-unverified.http.db-gated.integration.spec.ts
 src/modules/template-engine/__tests__/interest-rate-unverified.http.db-gated.integration.spec.ts
 src/modules/template-engine/__tests__/takip-uyap-dispute.http.db-gated.integration.spec.ts
+src/modules/template-engine/__tests__/mixed-interest-demand.http.db-gated.integration.spec.ts
 # R06f: eski /documents uclari — dogrulanmamis oran, para birimi, tutar kaynagi, adsiz 89, alacaksiz belge, takip yolu uyarisi
 src/modules/document/__tests__/legacy-document-endpoints.http.db-gated.integration.spec.ts
 
@@ -572,6 +574,7 @@ src/modules/uyap-export/__tests__/uyap-export-interest-guards.http.db-gated.inte
 src/modules/case/__tests__/case-write-view-scope.http.db-gated.integration.spec.ts
 src/modules/case/__tests__/case-permanent-delete.http.db-gated.integration.spec.ts
 # FINAL R03 K-EK-04: mali kapanis onayi beklerken statu degisikligi 409; onay sonuclaninca yeniden mumkun; yarislar
+src/modules/case-status/__tests__/case-close-unsettled-interest.http.db-gated.integration.spec.ts
 src/modules/case-status/__tests__/financial-close-pending-status-lock.http.db-gated.integration.spec.ts
 # F02 P3 K1 (owner 11.11.2026): banka hareket okumalari (hesap hareketleri / eslesmemis / istatistik) yalniz ADMIN; kiraci siniri + P3 maskelemesi - gercek HTTP + disposable PostgreSQL.
 src/modules/bank/__tests__/bank-movement-reads-admin.http.db-gated.integration.spec.ts

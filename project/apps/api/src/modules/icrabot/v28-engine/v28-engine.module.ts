@@ -58,8 +58,10 @@ import {
   ActionFeedbackController,
 } from './v28-engine.controller';
 
+import { InterestEngineModule } from '../../interest-engine/interest-engine.module';
+
 @Module({
-  imports: [PrismaModule, CaseViewScopeModule], // F02 P3 tarama S11: dosya kimlikli okumaların dosya kapısı
+  imports: [PrismaModule, CaseViewScopeModule, InterestEngineModule], // F02 P3 tarama S11: dosya kimlikli okumaların dosya kapısı
   controllers: [
     UyapEventController,
     FactStoreController,

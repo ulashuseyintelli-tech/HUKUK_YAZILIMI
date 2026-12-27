@@ -1,4 +1,4 @@
-import { isInterestDemanded, printsInterestRate, withoutInterestDemand } from '../interest-rate-gate';
+import { isInterestDemanded, printsInterestDemand, withoutInterestDemand } from '../interest-rate-gate';
 import { TemplateEngineService, type TemplateData } from '../template-engine.service';
 import { verifiedInterestRate } from '../verified-interest-rate';
 
@@ -35,10 +35,14 @@ describe('faiz oranı kapısı', () => {
     ['faiz işlemez kaydı türden üstün', [{ type: 'PENALTY', interestAccrualStatus: 'NO_INTEREST', interestType: 'YASAL' }], false],
   ])('faiz isteği: %s', (_ad, items, beklenen) => expect(isInterestDemanded(items)).toBe(beklenen));
 
-  it('oran basan biçimler', () => {
-    expect((['TEXT', 'PDF', 'DOCX', 'UDF', 'XML'] as const).map((f) => printsInterestRate('ILAMSIZ', 'takip-talebi', f))).toEqual([true, true, true, true, true]);
-    expect((['TEXT', 'PDF', 'DOCX', 'UDF', 'XML'] as const).map((f) => printsInterestRate('ILAMSIZ', 'odeme-emri', f))).toEqual([false, false, false, true, true]);
-    expect((['TEXT', 'PDF'] as const).map((f) => printsInterestRate('KAMBIYO_CEK', 'takip-talebi', f))).toEqual([false, true]);
+  it('faiz isteği taşıyan biçimler (takip türünden bağımsız: kambiyo metni de durur)', () => {
+    expect((['TEXT', 'PDF', 'DOCX', 'UDF', 'XML'] as const).map((f) => printsInterestDemand('takip-talebi', f))).toEqual([true, true, true, true, true]);
+    expect((['TEXT', 'PDF', 'DOCX', 'UDF', 'XML'] as const).map((f) => printsInterestDemand('odeme-emri', f))).toEqual([false, false, false, true, true]);
+  });
+
+  it.each(['KAMBIYO_CEK', 'KAMBIYO_SENET'])('dosyasız kambiyo taslağının metni oran yokken üretilmez (54-A): %s', async (subCategory) => {
+    kaynak.mockResolvedValue(null);
+    await expect(service.withDraftInterest(taslak({ type: 'TICARI', description: '', variableRate: true }, { subCategory }), 'TEXT')).rejects.toMatchObject({ response: { code: 'FAIZ_ORANI_DOGRULANMADI' } });
   });
 
   it('hiçbir takip talebi şablonunda faiz isteği kalmaz; çek tazminatı isteği korunur', () => {

@@ -5,6 +5,7 @@ jest.mock("pdf-poppler", () => ({
   },
 }));
 
+import { INTEREST_FREE, seedClaimItem } from "../../../../test/interest-claim-seeds";
 import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
 import { Test } from "@nestjs/testing";
@@ -23,7 +24,7 @@ import { TemplateEngineModule } from "../../template-engine/template-engine.modu
 import { CASE_VIEW_ALL_KEY, CASE_VIEW_SCOPE_FLAG } from "../case-view-scope";
 
 // Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
-jest.mock('../../template-engine/verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+jest.mock('../../template-engine/verified-interest-rate', () => ({ ...jest.requireActual('../../template-engine/verified-interest-rate'), verifiedInterestRate: async () => 24 }));
 
 /**
  * F02 P3 — kalan iki belge erişim açığı (owner kararları 08.11.2026), gerçek HTTP (TemplateEngineModule + ValidationPipe) +
@@ -112,6 +113,7 @@ describeDb("F02 P3 — D2b belge üretim ucu kapsamı + artefakt/dosya/aktör ki
     for (const k of ["c4", "c6", "c8"]) {
       const debtor = await db.debtor.create({ data: { tenantId: tA, type: "COMPANY", name: `Borclu-${k}-${suffix}` } as never });
       await db.caseDebtor.create({ data: { caseId: c[k], debtorId: debtor.id } as never });
+      await seedClaimItem(db, { tenantId: tA, caseId: c[k] }, "PRINCIPAL", 1000, INTEREST_FREE); // alacaksız dosyadan belge çıkmaz (soru 69-A)
     }
     await db.caseLawyer.create({ data: { caseId: c.c4, lawyerId: await lawyer(u.link) } });
     await db.caseLawyer.create({ data: { caseId: c.c4, lawyerId: await lawyer(u.viewer) } });

@@ -191,14 +191,14 @@ const ROW_LABELS: Record<AccountSummaryRowId, string> = {
 
 function monetaryRow(
   id: AccountSummaryRowId,
-  value: number,
+  value: number | null,
   sourceAuthority: AccountSummarySourceAuthority,
   cutoverPolicy: AccountSummaryCutoverPolicy,
 ): AccountSummaryDisplayRow {
   return {
     id,
     label: ROW_LABELS[id],
-    value,
+    value: value ?? undefined,
     sourceAuthority,
     cutoverPolicy,
   };

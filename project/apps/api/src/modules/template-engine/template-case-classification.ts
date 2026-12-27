@@ -361,6 +361,11 @@ export const NO_ACTIVE_CLAIM_MESSAGE = 'Dosyada etkin alacak kalemi yok (kalemle
 /** Aynı neden (aynı kod), takip talebi / ödeme emri / icra emri için. */
 export const NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE = 'Dosyada belgeye girecek etkin alacak kalemi yok (kalemlerin hepsi iptal edilmiş, feragat edilmiş ya da sanal); belge oluşturulmadı.';
 
+/** Hiç alacak girilmemiş (ya da tutarı sıfır) dosyada 0,00 tutarlı belge üretilmez (owner kararı 27.12.2026, soru 69-A). */
+export const NO_CLAIM_CODE = 'ALACAK_KALEMI_YOK';
+export const NO_CLAIM_DOCUMENT_MESSAGE = 'Dosyaya alacak kalemi girilmemiş ya da tutarı sıfır; belge oluşturulmadı. Alacak kalemini tutarıyla ekleyip yeniden deneyin.';
+export const NO_CLAIM_UYAP_MESSAGE = 'Dosyada UYAP dosyasına yazılacak alacak yok; UYAP dosyası oluşturulmadı. Dosyanın alacak kalemlerini kontrol edin.';
+
 const CLAIM_ITEM_TYPE_LABELS: Readonly<Record<string, string>> = Object.freeze({
   PRINCIPAL: 'Asıl Alacak',
   ASIL_ALACAK: 'Asıl Alacak',
@@ -407,6 +412,10 @@ export function isPrincipalClaimType(type: unknown): boolean {
 }
 
 const INTEREST_TYPES = new Set(['INTEREST', 'ISLEMIS_FAIZ', 'PRE_INTEREST', 'POST_INTEREST']);
+/** Kalemin kendisi işlemiş faiz tutarı mı. */
+export function isInterestClaimType(type: unknown): boolean {
+  return INTEREST_TYPES.has(String(type).toUpperCase());
+}
 
 export interface TemplateTotals {
   principal: number;

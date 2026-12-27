@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import type { CaseDocumentType } from './case-document-requirements';
-import { isKambiyoKind, isPrincipalClaimType, type ProceedingKind } from './template-case-classification';
+import { getClaimItemTypeLabel, isInterestClaimType, isPrincipalClaimType } from './template-case-classification';
 
 /**
  * Faiz oranı basan takip belgesi, oran doğrulanana kadar üretilmez; faiz istenmeyen dosyanın belgesi faiz cümlesi olmadan çıkar
@@ -31,13 +31,15 @@ export interface InterestDemandItem {
   readonly interestAccrualStatus?: string | null;
   readonly interestType?: string | null;
   readonly interestTypeCode?: string | null;
+  /** Yalnız eski alacak satırı (Due): false = faiz işlemez kaydı. */
+  readonly accruesInterest?: boolean | null;
 }
 
 /**
  * Kalem faiz istiyor mu? "Faiz işlemez" kayıtlı kalem istemez. Ötekilerde "faiz işler" kaydı, seçilmiş faiz türü ya da kalemin
  * asıl alacak olması faiz isteğidir: "belirlenmedi" istenmiyor sayılmaz. Türü de seçilmemiş belirsiz yan kalem istemez.
  */
-function itemDemandsInterest(item: InterestDemandItem): boolean {
+export function itemDemandsInterest(item: InterestDemandItem): boolean {
   if (item.interestAccrualStatus === 'NO_INTEREST') return false;
   return item.interestAccrualStatus === 'ACCRUES' || Boolean(item.interestType || item.interestTypeCode) || isPrincipalClaimType(item.type);
 }
@@ -46,22 +48,47 @@ export function isInterestDemanded(items: readonly InterestDemandItem[]): boolea
   return items.some(itemDemandsInterest);
 }
 
-/**
- * Faiz istenen kalem ile "faiz işlemez" kayıtlı kalem birlikte mi? Kambiyo metni oran basmaz ama toplam tutar için faiz ister;
- * karma dosyada bu cümle yanlıştır ve belge üretilmez.
- */
-export function hasMixedInterestDemand(items: readonly InterestDemandItem[]): boolean {
-  return isInterestDemanded(items) && items.some((item) => item.interestAccrualStatus === 'NO_INTEREST');
+/** Faiz istenip istenmediği hiç yazılmamış yan alacak varken belge sessizce faizsiz çıkmaz (owner kararı 27.12.2026, soru 69-A). */
+export const INTEREST_UNDECIDED_CODE = 'FAIZ_DURUMU_BELIRSIZ';
+
+/** Faiz durumu "belirlenmedi", faiz türü de seçilmemiş yan alacakların tür adları. İşlemiş faiz kalemine ayrıca faiz sorulmaz. */
+export function undecidedInterestLabels(items: readonly InterestDemandItem[]): string[] {
+  const undecided = items.filter(
+    (item) => !itemDemandsInterest(item) && item.interestAccrualStatus !== 'NO_INTEREST' && item.accruesInterest !== false && !isInterestClaimType(item.type),
+  );
+  return [...new Set(undecided.map((item) => getClaimItemTypeLabel(item.type)))];
 }
 
-/** Belge faiz isteği (cümle ya da faiz bölümü) taşır mı? Ödeme / icra emrinin metin biçimleri taşımaz. */
+export function interestUndecidedMessage(labels: readonly string[]): string {
+  return `Dosyadaki şu alacak kaleminde faiz istenip istenmediği yazılmamış: ${labels.join(', ')}. Belge faizsiz çıkacağı için üretilmedi. Alacak kaleminde "faiz işler" ya da "faiz işlemez" seçip yeniden deneyin.`;
+}
+
+export function interestUndecidedError(labels: readonly string[]): BadRequestException {
+  return new BadRequestException({ code: INTEREST_UNDECIDED_CODE, message: interestUndecidedMessage(labels), kalemler: [...labels] });
+}
+
+/** Kalem kaydı üretmeyen alacak satırının (nafaka taksiti) faizi: belge kalem kayıtlarından kurulduğunda satır belgeye girmez. */
+export const INTEREST_OUTSIDE_CODE = 'FAIZLI_SATIR_BELGEYE_GIRMIYOR';
+export const INTEREST_OUTSIDE_MESSAGE =
+  'Dosyada faiz bilgisi yazılı bir nafaka satırı var; bu satır alacak kalemi olmadığından belgeye girmez ve faiz isteği düşerdi. Belge üretilmedi. Nafaka alacağını faiz durumuyla birlikte alacak kalemi olarak ekleyip satırdaki faiz bilgisini kaldırın.';
+
+export function interestOutsideError(): BadRequestException {
+  return new BadRequestException({ code: INTEREST_OUTSIDE_CODE, message: INTEREST_OUTSIDE_MESSAGE });
+}
+
+/** Faiz talebi hiçbir yolda sessizce düşmez (owner talimatı 27.12.2026): satırda tür, oran ya da başlangıç günü varsa faiz istenmiştir. */
+export function hasInterestOnlyInDues(
+  dues: readonly { type: string; interestType?: unknown; interestTypeCode?: unknown; interestRate?: unknown; interestStartDate?: unknown }[],
+): boolean {
+  return dues.some((due) => due.type === 'NAFAKA' && Boolean(due.interestType || due.interestTypeCode || due.interestRate != null || due.interestStartDate));
+}
+
+/**
+ * Belge faiz isteği (cümle ya da faiz bölümü) taşır mı? Ödeme / icra emrinin metin biçimleri taşımaz. Faiz isteyen belge, oran
+ * yazmasa da oran doğrulanana kadar durur: senet / çek metni ile öteki biçimler aynı davranır (owner kararı 27.12.2026, soru 54-A).
+ */
 export function printsInterestDemand(documentType: CaseDocumentType, format: DocumentFormat): boolean {
   return documentType === 'takip-talebi' || format === 'XML' || format === 'UDF';
-}
-
-/** Belge bu biçimde faiz oranı basar mı? XML / UDF her belge türünde basar; ödeme / icra emri metni ve kambiyo talebinin metin biçimi basmaz. */
-export function printsInterestRate(kind: ProceedingKind, documentType: CaseDocumentType, format: DocumentFormat): boolean {
-  return printsInterestDemand(documentType, format) && !(format === 'TEXT' && isKambiyoKind(kind));
 }
 
 /** Faiz istenmeyen dosyada takip talebi cümlesinden yalnız faiz isteği çıkar; kalan metin aynen kalır. */

@@ -1,11 +1,13 @@
 import { BadRequestException } from '@nestjs/common';
 import { overlayDuesWithCanonicalItems, type DueOverlayClaimItem, type DueOverlayRow } from '../case/due-canonical-overlay';
-import { isInterestDemanded, type InterestDemandItem } from '../template-engine/interest-rate-gate';
+import { isInterestDemanded, undecidedInterestLabels, type InterestDemandItem } from '../template-engine/interest-rate-gate';
 import {
   computeTemplateTotals,
   isTemplateEligibleClaimItem,
   NO_ACTIVE_CLAIM_CODE,
   NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE,
+  NO_CLAIM_CODE,
+  NO_CLAIM_DOCUMENT_MESSAGE,
 } from '../template-engine/template-case-classification';
 import {
   buildTemplateTotalsCurrencyStatus,
@@ -71,6 +73,7 @@ export function resolveDocumentAmounts(source: AmountSource, claimItems: readonl
     amounts: { principal, interest, expenses, total: principal + interest + expenses, currency } as DocumentAmounts,
     rows,
     interestDemanded: isInterestDemanded(demandItems),
+    undecidedInterest: undecidedInterestLabels(demandItems),
     eligibleClaimItemIds: eligible.map((item) => item.id),
     /** Takip belgesine girecek alacak yok: kalem kaydı var ama hepsi elenmiş (UYAP kuralıyla aynı). */
     noActiveClaim: hasClaimItemRecords && eligible.length === 0,
@@ -86,8 +89,10 @@ export function assertSingleCurrency({ rows, amounts }: ResolvedDocumentAmounts)
   throw new BadRequestException({ code: TEMPLATE_TOTALS_CURRENCY_REJECTION_CODE, message: formatTemplateTotalsCurrencyRejection(status), paraBirimiDurumu: status });
 }
 
-export function assertActiveClaim({ noActiveClaim }: ResolvedDocumentAmounts): void {
+/** Etkin alacağı olmayan ya da hiç alacak girilmemiş dosyadan 0,00 tutarlı belge çıkmaz (owner kararı 27.12.2026, soru 69-A). */
+export function assertActiveClaim({ noActiveClaim, amounts }: ResolvedDocumentAmounts): void {
   if (noActiveClaim) throw new BadRequestException({ code: NO_ACTIVE_CLAIM_CODE, message: NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE });
+  if (!(amounts.total > 0)) throw new BadRequestException({ code: NO_CLAIM_CODE, message: NO_CLAIM_DOCUMENT_MESSAGE });
 }
 
 /** Kalemden belge tutarı ve faiz isteği için okunan ek alanlar (`DUE_OVERLAY_CLAIM_ITEM_SELECT` üstüne). */

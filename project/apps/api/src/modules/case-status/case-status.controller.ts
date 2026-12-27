@@ -70,7 +70,7 @@ export class CaseStatusController {
       caseId,
       actionCode: ActionCode.CHANGE_STATUS,
     });
-    if (this.financialCaseCloseApproval.isFinancialCloseStatus(body.status)) {
+    if (await this.financialCaseCloseApproval.closeNeedsApproval(tenantId, caseId, body.status)) {
       return this.financialCaseCloseApproval.requestApproval({
         actorUserId,
         tenantId,

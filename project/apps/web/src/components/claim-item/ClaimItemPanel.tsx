@@ -582,6 +582,9 @@ export function ClaimItemPanel({
               Borçlu sorumluluğu okunamadı; kalemlerde sorumluluk etiketi gösterilmiyor. {liabilityUnreadable}
             </p>
           )}
+          {liability?.mahsupDogrulanamadi && (
+            <p role="note" data-testid="claim-liability-split-unverified" className="mt-2 text-xs text-amber-800">{liability.mahsupNotu}</p>
+          )}
           {liabilityNotice && (
             <p data-testid="claim-liability-notice" className="mt-2 text-xs text-indigo-800">
               {liabilityNotice}

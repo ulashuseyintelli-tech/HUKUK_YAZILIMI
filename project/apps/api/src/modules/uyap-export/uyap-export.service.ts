@@ -10,9 +10,10 @@ import { ExportResultDto } from './dto/uyap-export.dto';
 import { DueCanonicalViewUnsafeError, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
 import { findCaseOutputBlock, findIlamRecordWarning } from '../template-engine/case-output-boundary';
 import { interestCodeUnverifiedMessage } from '../template-engine/interest-code-gate';
-import { INTEREST_RATE_UNVERIFIED_MESSAGE } from '../template-engine/interest-rate-gate';
+import { INTEREST_OUTSIDE_MESSAGE, INTEREST_RATE_UNVERIFIED_MESSAGE, interestUndecidedMessage } from '../template-engine/interest-rate-gate';
+import { MIXED_INTEREST_PENDING_MESSAGE } from '../template-engine/split-interest-sentence';
 import { compareInterestClaims, dueLines, interestDifferenceMessage, type InterestDifference } from '../template-engine/takip-talebi-interest-parity';
-import { NO_ACTIVE_CLAIM_MESSAGE } from '../template-engine/template-case-classification';
+import { NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
 
 /** Gerçek kişinin ad VE soyadı ayrı alanlarda (boşluk dışı) kayıtlı mı. Tam ad (`name`) yerine GEÇMEZ. */
@@ -281,21 +282,22 @@ export class UyapExportService {
     }
 
     // Alacak kalemi kontrolü
-    if (!caseData.dues?.length) {
-      warnings.push('Dosyada alacak kalemi tanımlı değil');
-    }
-
     const exportedDues = this.exportedDues(caseData, caseId);
     if (caseData.dues?.length && exportedDues?.length === 0) errors.push(NO_ACTIVE_CLAIM_MESSAGE);
+    // Soru 69-A: alacak satırı olmayan (ya da tutarı sıfır) dosyadan alacaksız UYAP dosyası çıkmaz
+    else if (exportedDues && !exportedDues.some((due) => Number(due.amount) > 0)) errors.push(NO_CLAIM_UYAP_MESSAGE);
     if (exportedDues?.some((due) => due.interestType === 'TEMERRUT')) errors.push(DEFAULT_INTEREST_BLOCK_MESSAGE);
 
     // S19: fark varsa kesin çıktı durur. Dosya başka nedenle zaten durmuşsa karşılaştırma yapılmaz.
     if (errors.length === 0 && !this.templateEngine) errors.push('Takip talebi ile faiz karşılaştırması yapılamadı; UYAP dosyası oluşturulmadı.');
     if (errors.length === 0 && exportedDues && this.templateEngine) {
       const claim = await this.templateEngine.getTakipTalebiInterestClaim(caseId, tenantId);
-      const rateUnverified = claim.demanded && claim.rate === null; // soru 6-A: oran yokken fark listesi anlamsızdır
+      const undecided = claim.undecided ?? []; // soru 69-A
+      const rateUnverified = undecided.length === 0 && claim.demanded && claim.rate === null; // soru 6-A: oran yokken fark listesi anlamsızdır
       const unverifiedCodes = claim.unverifiedCodes ?? []; // soru 22-A: kod doğrulanmadan iki çıktı da durur
-      const comparable = !rateUnverified && unverifiedCodes.length === 0;
+      if (claim.outsideItems) errors.push(INTEREST_OUTSIDE_MESSAGE);
+      if (undecided.length > 0) errors.push(interestUndecidedMessage(undecided));
+      const comparable = errors.length === 0 && !rateUnverified && unverifiedCodes.length === 0;
       // Soru 23-A: bu dosyanın öteki UYAP yolundaki fark da kaydedilir; takip talebiyle birlikte hepsi durur
       const dispute = comparable ? await this.templateEngine.settleTakipUyap(caseId, tenantId, claim) : null;
       const own = comparable ? compareInterestClaims(claim, dueLines(exportedDues), UYAP_MAPPED_INTEREST_TYPES) : [];
@@ -304,6 +306,7 @@ export class UyapExportService {
       else if (unverifiedCodes.length > 0) errors.push(interestCodeUnverifiedMessage(unverifiedCodes));
       if (farklar.length > 0) errors.push(interestDifferenceMessage(farklar));
       else if (dispute?.engel) errors.push(dispute.engel.message);
+      else if (claim.awaitsSplitSentence && errors.length === 0) errors.push(MIXED_INTEREST_PENDING_MESSAGE); // soru 53-A
     }
 
     // UYAP birim kodu kontrolü

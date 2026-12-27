@@ -79,6 +79,22 @@ export interface UiInterestWriteIntent {
   noInterestReason?: string;
 }
 
+/** Kalemin faiz seçimi kaydedilemez; iletisi ekranda aynen gösterilir. */
+export class InterestSelectionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InterestSelectionError';
+  }
+}
+
+export const INTEREST_BEFORE_AFTER_MISMATCH_MESSAGE =
+  'Takip öncesi ve sonrası için farklı faiz seçildi. Kalemde tek faiz türü kaydedildiğinden "Sonrası" seçimi düşerdi; kalem eklenmedi. İki alanda aynı faizi seçin. Faiz yalnız takip tarihinden istenecekse iki alanda da türü seçip faiz başlangıcını "takip tarihi" olarak beyan edin.';
+
+/** Kaydedilen tek tür "Öncesi" alanındandır: "Sonrası" farklıysa o istek sessizce düşmez, kalem durur (owner talimatı 27.12.2026). */
+export function assertInterestBeforeMatchesAfter(before?: string | null, after?: string | null): void {
+  if (after && after !== before) throw new InterestSelectionError(INTEREST_BEFORE_AFTER_MISMATCH_MESSAGE);
+}
+
 export function buildUiInterestWriteIntent(
   uiType: InterestTypeCode,
   fixedRate?: number | null,
@@ -87,7 +103,7 @@ export function buildUiInterestWriteIntent(
   const interestTypeCode = mapUiToApiInterestType(uiType);
   if (uiType === 'YOK') {
     const reason = noInterestReason?.trim();
-    if (!reason) throw new Error('Faiz yok seçimi için gerekçe zorunludur.');
+    if (!reason) throw new InterestSelectionError('Faiz yok seçimi için gerekçe zorunludur.');
     return {
       interestTypeCode: null,
       interestType: null,
@@ -99,7 +115,7 @@ export function buildUiInterestWriteIntent(
 
   const fixed = uiType === 'TICARI_SABIT' || uiType === 'AKDI';
   if (fixed && (typeof fixedRate !== 'number' || !Number.isFinite(fixedRate) || fixedRate <= 0)) {
-    throw new Error('Sabit veya akdi faiz için sıfırdan büyük geçerli bir oran girilmelidir.');
+    throw new InterestSelectionError('Sabit veya akdi faiz için sıfırdan büyük geçerli bir oran girilmelidir.');
   }
 
   const legacy = uiType === 'YASAL'

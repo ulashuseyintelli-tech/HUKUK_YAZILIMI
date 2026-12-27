@@ -9,6 +9,7 @@ import { CaseViewScopeGuard } from '../case/case-view-scope.guard';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
 import { isCaseViewScopeEnabled } from '../case/case-view-scope';
 import { AddressWarningInterceptor } from '../debtor/address-warning.interceptor';
+import { INTEREST_WARNING_HEADER, UNVERIFIED_INTEREST_WARNING } from './verified-interest-rate';
 import { PATH_WARNING_HEADER, PathWarningInterceptor } from './path-warning.interceptor';
 import { assertClientDraftRequirements } from './case-document-requirements';
 import { TemplateEngineService, TemplateData, GeneratedDocument, UdfDocument } from './template-engine.service';
@@ -1039,6 +1040,7 @@ export class TemplateEngineController {
     }
     
     res.setHeader('Content-Type', result.mimeType);
+    if (result.interestUnverified) res.setHeader(INTEREST_WARNING_HEADER, UNVERIFIED_INTEREST_WARNING); // soru 56-A
     res.setHeader('Content-Disposition', `attachment; filename="${result.fileName}"`);
     res.send(result.buffer);
   }

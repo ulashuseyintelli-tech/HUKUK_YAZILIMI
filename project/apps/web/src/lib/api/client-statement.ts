@@ -26,6 +26,8 @@ export interface ClientStatementLine {
   credit: string;
   runningBalance: string;
   note: string | null;
+  /** Decimal string; yalnız faiz satırlarında dolu. */
+  interestAmount?: string | null;
 }
 
 export interface ClientStatement {
@@ -80,7 +82,7 @@ export interface AffectedStatement {
   periodStart: string;
   periodEnd: string;
   createdAt: string;
-  reasons: ('OTHER_CLIENT_MOVEMENTS' | 'CASE_TOTAL_INTEREST' | 'OWNER_CHANGED_LATER' | 'COLLECTION_SPLIT_UNVERIFIED')[];
+  reasons: ('OTHER_CLIENT_MOVEMENTS' | 'CASE_TOTAL_INTEREST' | 'OWNER_CHANGED_LATER' | 'COLLECTION_SPLIT_UNVERIFIED' | 'UNVERIFIED_INTEREST')[];
   /** Müvekkil pasif olduğu için bu set yenilenemez; yalnız doğruyken bulunur. */
   clientInactive?: true;
 }

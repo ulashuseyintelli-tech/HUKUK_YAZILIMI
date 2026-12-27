@@ -7,10 +7,12 @@
  * NO_REGISTERED_HANDLER ile hata kuyruğunda kalır. İşleyici eksikliği tek başına atlama gerekçesi DEĞİLDİR; bir tür
  * buraya yalnız etkisinin üretici işlemde tamamlandığı koddan kanıtlanınca girer.
  *
- * Bilerek dışarıda bırakılanlar (etkinin tamamlandığı kanıtlanamadı):
- *  - CASE_OPENED: sync-safahat tarifi bu olayı tetikleyici olarak bildirir, tetikleyiciyi çalıştıran kod yoktur.
- *  - INTEREST_POLICY_ASSIGNED: beklenen bakiye / mahsup yenilemesinin bu kaydı okuduğu gösterilemedi.
- *  - CLAIM_ITEM_COLLECTED: kalem durumu değişir, tahsilat ya da defter kaydı aynı işlemde yazılmaz.
+ * Yalnız kayıt sayılanlar (owner kararı 27.12.2026, soru 41-A): CASE_OPENED ve INTEREST_POLICY_ASSIGNED. Bu iki olay geçmişi
+ * tutar; ayrıca yapılacak iş yoktur.
+ *
+ * Bilerek dışarıda bırakılan:
+ *  - CLAIM_ITEM_COLLECTED: aynı kararla tahsilat kaydı olmadan artık oluşamaz; kararın "yalnız kayıt" saydığı olaylar arasında değildir.
+ *    Eski, karşılıksız bir olay sessizce kapanmasın diye hata kuyruğunda görünür kalır.
  */
 export interface PredefinedOutboxSkip {
   readonly actionType: string;
@@ -66,6 +68,16 @@ export const PREDEFINED_OUTBOX_SKIPS: readonly PredefinedOutboxSkip[] = Object.f
     'PAYMENT_ALLOCATION_COMPLETED',
     'Mahsup, defter kaydı ve bekletmenin kaldırılması olayla aynı işlemde tamamlandı; dağıtım, bekletme durumunu işlem anında kendisi denetler.',
     'Bekletilen tahsilatın mahsup tamamlama işlemi (defter + bekletme kaydı)',
+  ),
+  skip(
+    'CASE_OPENED',
+    'Bu olay yalnız dosyanın açıldığını kaydeder; olaya bağlı ayrıca yapılacak iş yoktur.',
+    'Dosya açılış işlemi (dosya kaydı + dosya çizelgesindeki açılış kaydı)',
+  ),
+  skip(
+    'INTEREST_POLICY_ASSIGNED',
+    'Bu olay yalnız dosyaya hangi faiz kuralının atandığını kaydeder; faiz, okuma anında dosya ve kalem kayıtlarından hesaplanır.',
+    'Dosya açılış işlemi (dosya kaydı + dosya çizelgesindeki faiz kuralı kaydı)',
   ),
 ]);
 

@@ -62,6 +62,7 @@ describeDb("K-EK-09 — UYAP dışa aktarım uçları dosya görünüm kapsamı 
       await db.caseClient.create({ data: { caseId: w.c[k], clientId: client.id } });
       const debtor = await db.debtor.create({ data: { tenantId, type: "COMPANY", name: debtorMark(k), companyName: debtorMark(k) } as never });
       await db.caseDebtor.create({ data: { caseId: w.c[k], debtorId: debtor.id } as never });
+      await db.due.create({ data: { caseId: w.c[k], type: 'EXPENSE', amount: 777.43, currency: 'TRY', dueDate: new Date('2026-02-01'), accruesInterest: false } }); // 69-A: alacaksız dosyadan UYAP çıktısı yok
     }
   });
 

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { api } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { TrendingUp, Loader2, Search, Calendar } from "lucide-react";
+import { UnverifiedInterestNotice } from "@/components/interest/UnverifiedInterestNotice";
 import { turkeyToday } from "@/lib/turkey-calendar";
 
 interface InterestReportData {
@@ -20,6 +21,8 @@ interface InterestReportData {
     endDate: string;
     days: number;
     calculatedAmount: number;
+    /** false: tutar doğrulanmamış oranla hesaplandı. */
+    interestVerified?: boolean;
   };
   dailyBreakdown?: {
     date: string;
@@ -135,6 +138,7 @@ export function InterestReport() {
       {/* Rapor Sonucu */}
       {report && (
         <div className="space-y-4">
+          {report.interestDetails.interestVerified === false && <UnverifiedInterestNotice />}
           {/* Özet Kartları */}
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
             <div className="bg-white rounded-xl border p-4">

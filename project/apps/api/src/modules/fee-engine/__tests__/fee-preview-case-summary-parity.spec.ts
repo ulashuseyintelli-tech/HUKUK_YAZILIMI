@@ -43,7 +43,7 @@ function makePrisma(principal: number, debtorCount: number) {
 }
 
 describe('sihirbaz önizlemesi ↔ dosya hesap özeti — masraf eşitliği YALNIZ ILAMSIZ_GENEL için (gerçek 2026 tarifesi)', () => {
-  const stub = {} as any;
+  const stub = { allocationVerified: async () => true } as any; // soru 19-A: tahsilat ayrımı doğrulanmış dosya
   let fee: FeeEngineService;
 
   beforeAll(async () => {

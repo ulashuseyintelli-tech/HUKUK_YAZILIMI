@@ -10,6 +10,7 @@
  * @see interest-engine/interest-engine.service.ts
  */
 
+import { UNVERIFIED_INTEREST_OUTPUT_TEXT, UnverifiedInterestNotice } from '@/components/interest/UnverifiedInterestNotice';
 import { useState } from 'react';
 import { Calculator, Calendar, TrendingUp, Download, RefreshCw, AlertCircle } from 'lucide-react';
 import { apiClient } from '@/lib/api/client';
@@ -149,24 +150,6 @@ export function InterestCalculator({ initialPrincipal = 0, initialDate, caseId }
 
   const formatCurrency = (amount: number) => {
     return new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(amount);
-  };
-
-  const handleExport = () => {
-    if (!shown) return;
-
-    let csv = 'Başlangıç,Bitiş,Gün,Oran (%),Faiz,Kümülatif\n';
-    shown.periods.forEach(p => {
-      csv += `${p.startDate},${p.endDate},${p.days},${p.rate},${p.interest},${p.cumulative}\n`;
-    });
-    csv += `\nAna Para:,${shown.principal}\n`;
-    csv += `Toplam Faiz:,${shown.totalInterest}\n`;
-    csv += `Genel Toplam:,${shown.totalDue}\n`;
-
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = `faiz_hesaplama_${new Date().toISOString().split('T')[0]}.csv`;
-    link.click();
   };
 
   const handleReset = () => {
@@ -329,15 +312,10 @@ export function InterestCalculator({ initialPrincipal = 0, initialDate, caseId }
             </table>
           </div>
 
-          {/* Export */}
-          <div className="p-4 border-t">
-            <button
-              onClick={handleExport}
-              className="flex items-center gap-2 px-4 py-2 border rounded-lg hover:bg-gray-50"
-            >
-              <Download className="h-4 w-4" />
-              CSV İndir
-            </button>
+          {/* Soru 56-A: doğrulanmamış oranla hesaplanan tutar dosya olarak dışarı verilmez */}
+          <div className="p-4 border-t space-y-2">
+            <UnverifiedInterestNotice />
+            <p className="text-xs text-gray-600">{UNVERIFIED_INTEREST_OUTPUT_TEXT}</p>
           </div>
         </div>
       )}

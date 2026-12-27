@@ -14,6 +14,7 @@ import { OfficeApprovalService } from '../../office-approval/office-approval.ser
 import { ClientNotificationService } from '../../client-notification/client-notification.service';
 import { NotificationDispatcherService } from '../../client-notification/notification-dispatcher.service';
 import { MessageTemplateService } from '../../message-template/message-template.service';
+import * as interestRate from '../../template-engine/verified-interest-rate';
 import { CaseBalanceService } from '../../interest-engine/orchestration/case-balance.service';
 import { InterestEngineService } from '../../interest-engine/interest-engine.service';
 import { PolicyGateV2Service } from '../../interest-engine/policy-gate/policy-gate-v2.service';
@@ -336,6 +337,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
   });
 
   it('canonical engine accrued interest stays informational in its own currency, never an added balance', async () => {
+    jest.spyOn(interestRate, 'interestAmountsVerified').mockReturnValue(true); // kapalı durum: aşağıdaki soru 56-A testleri
     const f = await seed({ amounts: false });
     for (const currency of ['TRY', 'USD']) await db.claimItem.create({ data: { tenantId: tenant.tenantId, caseId: f.caseId, itemType: 'PRINCIPAL',
       originalAmount: 1000, demandedAmount: 1000, amount: 1000, currency, interestTypeCode: 'CONTRACTUAL', interestRate: 10,
@@ -353,6 +355,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
   });
 
   it('FINAL R04 K1-B / K3-A: ortak dosyada toplam faiz ve yalnız faizden doğan para birimi belgesi yok; eski set listelenir, tek tek yenilenince düşer', async () => {
+    jest.spyOn(interestRate, 'interestAmountsVerified').mockReturnValue(true); // konu ortak dosya kuralı
     const f = await seed();
     await db.claimItem.create({ data: { tenantId: tenant.tenantId, caseId: f.caseId, itemType: 'PRINCIPAL',
       originalAmount: 1000, demandedAmount: 1000, amount: 1000, currency: 'EUR', interestTypeCode: 'CONTRACTUAL', interestRate: 10,
@@ -376,6 +379,56 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
     expect(await affected()).toEqual([]);
     const kept = await db.clientStatementNativeSet.findUniqueOrThrow({ where: { id: old.id }, include: { documents: true } });
     expect([kept.status, informational(kept)]).toEqual(['SUPERSEDED', ['EUR']]); // geçmiş belge aynen durur
+  });
+
+  describe('soru 56-A: doğrulanmamış oranla hesaplanan faiz tutarı', () => {
+    const withInterest = async () => {
+      const f = await seed();
+      await db.claimItem.create({ data: { tenantId: tenant.tenantId, caseId: f.caseId, itemType: 'PRINCIPAL',
+        originalAmount: 1000, demandedAmount: 1000, amount: 1000, currency: 'EUR', interestTypeCode: 'CONTRACTUAL', interestRate: 10,
+        interestStartDate: new Date('2026-10-01T00:00:00Z'), interestAccrualStatus: 'ACCRUES', createdById: tenant.userId } });
+      return f;
+    };
+    /** Kuraldan önce üretilmiş, faiz tutarı yazan set. */
+    const oldRule = async <T>(work: () => Promise<T>) => {
+      const spy = jest.spyOn(interestRate, 'interestAmountsVerified').mockReturnValue(true);
+      try { return await work(); } finally { spy.mockRestore(); }
+    };
+    const amounts = (set: any) => set.documents.flatMap((d: any) => d.render.lines.map((l: any) => l.informationalAmount).filter(Boolean));
+
+    it('yeni sete yazılmaz; bakiye değişmez ve indirilen belge uyarı taşımaz', async () => {
+      const f = await withInterest();
+      const made = await create(f);
+      expect([made.status, amounts(made.body)]).toEqual([201, []]);
+      expect(made.body.documents.map((d: any) => [d.currency, d.render.closingBalance])).toEqual([['EUR', '0'], ['TRY', '5000'], ['USD', '100']]);
+      const download = await get(`/client-statement-sets/${made.body.id}/pdf/EUR`);
+      expect([download.status, download.headers['x-faiz-uyari']]).toEqual([200, undefined]);
+    });
+
+    it('eski set uyarıyla iner (yalnız tutarı taşıyan belge), yenilenecekler listesine düşer ve gönderilmeden önce yenilenir', async () => {
+      const f = await withInterest();
+      const old = (await oldRule(() => create(f))).body;
+      expect(amounts(old)).toHaveLength(1);
+      const downloads = await Promise.all(['EUR', 'USD'].map((currency) => get(`/client-statement-sets/${old.id}/pdf/${currency}`)));
+      expect(downloads.map((r) => [r.status, r.headers['x-faiz-uyari']])).toEqual([[200, 'DOGRULANMAMIS_FAIZ'], [200, undefined]]);
+      const listed = await get(`/client-statements/review/affected?clientId=${f.clientId}`);
+      expect(listed.body.items.map((i: any) => [i.id, i.reasons])).toEqual([[old.id, ['UNVERIFIED_INTEREST']]]);
+      process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'true';
+      expect((await nativeMonthly.process(tenant.tenantId, f.clientId, period, RUN_AT)).outcome).toBe('DELIVERED');
+      const sets = await db.clientStatementNativeSet.findMany({ where: { clientId: f.clientId }, include: { documents: true }, orderBy: { createdAt: 'asc' } });
+      expect(sets.map((s) => [s.status, amounts(s).length])).toEqual([['SUPERSEDED', 1], ['ACTIVE', 0]]);
+    });
+
+    it('gönderimi denenmiş eski set yeniden gönderilmez', async () => {
+      const f = await withInterest();
+      process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'true';
+      mail.mockRejectedValueOnce(Object.assign(new Error('test-smtp-definite-rejection'), { responseCode: 550 }));
+      expect((await oldRule(() => nativeMonthly.process(tenant.tenantId, f.clientId, period, RUN_AT))).outcome).toBe('FAILED');
+      const row = await db.clientStatementNativeDelivery.findFirstOrThrow({ where: { clientId: f.clientId } });
+      const retry = await post(`/client-statement-sets/${row.setId}/monthly-delivery/retry`);
+      expect([retry.body.target.outcome, retry.body.target.reason]).toEqual(['RECONCILIATION_REQUIRED', 'statement-renewal-required']);
+      expect(mail).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('unproven canonical interest is a visible whole-set refusal, never a silently omitted currency', async () => {

@@ -104,6 +104,10 @@ export function statusApprovalPendingMessage(
   if (env.reasonCode === "FINANCIAL_CASE_CLOSE_PENDING_EXISTS") {
     return `Statü değişmedi: bu dosya için zaten bekleyen bir kapanış onayı var, yeni talep oluşturulmadı.${blocked}`;
   }
+  // Soru 19-A: işlemiş faizi yazılmamış dosyanın kapatılması; sunucunun iletisi nedeni yazar.
+  if (env.reasonCode === "CASE_CLOSE_INTEREST_UNSETTLED" && env.message) {
+    return `Statü değişmedi: değişiklik avukat onayına gönderildi. ${env.message}`;
+  }
   if (env.actionCode !== "FINANCIAL_CASE_CLOSE" && env.message) return `Statü değişmedi. ${env.message}`;
   return `Statü değişmedi: değişiklik yetkili onayına gönderildi.${blocked}`;
 }

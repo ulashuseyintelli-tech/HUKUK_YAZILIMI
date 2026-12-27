@@ -65,6 +65,8 @@ export const UYAP_MAPPED_INTEREST_TYPES: ReadonlySet<string> = new Set([
   'YASAL', 'AVANS', 'BANKA_MEVDUAT', 'KAMU_BANKASI', 'KREDI_KARTI_AKDI', 'KREDI_KARTI_GECIKME', 'REESKONT', 'OZEL',
 ]);
 
+/** Faiz bilgisi eksik satır faizsiz yazılmaz (owner talimatı 27.12.2026: faiz talebi hiçbir yolda sessizce düşmez). */
+export const UYAP_INTEREST_INCOMPLETE_CODE = 'FAIZ_BILGISI_EKSIK';
 /**
  * CaseType ve subType'ı UYAP TakipTuru'na dönüştür
  */
@@ -392,6 +394,18 @@ export class UyapCaseMapperService {
         tutar: Number(due.amount),
         paraBirimi: this.mapCurrency(due.currency),
       };
+
+      // Bilginin bir parçası yazılıysa faiz istenmiştir: eksiğiyle sessizce faizsiz yazılmaz, çıktı durur.
+      const eksik = [
+        ...(due.interestType ? [] : ['faiz türü']),
+        ...(due.interestStartDate ? [] : ['faiz başlangıç günü']),
+      ];
+      if (eksik.length > 0 && (due.interestType || due.interestTypeCode || due.interestStartDate || due.interestRate !== null && due.interestRate !== undefined)) {
+        throw new BadRequestException({
+          code: UYAP_INTEREST_INCOMPLETE_CODE,
+          message: `Alacak satırında faiz bilgisi eksik (${eksik.join(', ')}): ${kalem.aciklama}. Faiz isteği düşeceği için UYAP dosyası oluşturulmadı.`,
+        });
+      }
 
       // Faiz bilgisi ekle
       if (due.interestType && due.interestStartDate) {

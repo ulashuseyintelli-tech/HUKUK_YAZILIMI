@@ -6,7 +6,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { isAdvanceActor } from '../case-balance/balance-ledger-owner';
 import type { CollectionSplit } from '../interest-engine/orchestration/collection-split-check';
 import type { StatementSplitScope } from './client-statement-collection-split';
-import { sharedInterestCheck } from './client-statement-shared-interest';
+import { carriesUnverifiedInterest, sharedInterestCheck } from './client-statement-shared-interest';
 import { ClientStatementService } from './client-statement.service';
 
 /**
@@ -14,8 +14,9 @@ import { ClientStatementService } from './client-statement.service';
  * CASE_TOTAL_INTEREST: ortak dosyanın toplam tahakkuk faizi satırını taşıyor (K1-B). OWNER_CHANGED_LATER: kapsadığı bir hareketin
  * müvekkili ekstre üretildikten sonra belgeyle belirlenmiş / düzeltilmiş. COLLECTION_SPLIT_UNVERIFIED (YR-4b): kapsadığı bir tahsilatın
  * anapara / faiz ayrımı ölçülen faizle doğrulanamıyor ya da tahsilat sonradan geri alınmış; belge indirilemez ve gönderilemez.
+ * UNVERIFIED_INTEREST (soru 56-A): eski set doğrulanmamış oranla hesaplanan faiz tutarını yazıyor; uyarıyla iner, gönderilmez.
  */
-export type AffectedStatementReason = 'OTHER_CLIENT_MOVEMENTS' | 'CASE_TOTAL_INTEREST' | 'OWNER_CHANGED_LATER' | 'COLLECTION_SPLIT_UNVERIFIED';
+export type AffectedStatementReason = 'OTHER_CLIENT_MOVEMENTS' | 'CASE_TOTAL_INTEREST' | 'OWNER_CHANGED_LATER' | 'COLLECTION_SPLIT_UNVERIFIED' | 'UNVERIFIED_INTEREST';
 
 export interface AffectedStatement {
   id: string;
@@ -103,6 +104,7 @@ export class ClientStatementReviewService {
     for (const set of sets) {
       const reasons: AffectedStatementReason[] = [];
       if (await interest.set(set)) reasons.push('CASE_TOTAL_INTEREST');
+      if (carriesUnverifiedInterest(set.documents)) reasons.push('UNVERIFIED_INTEREST');
       if (await splitUnverified({ clientId: set.clientId, caseId: null, periodStart: set.periodStart, periodEnd: set.periodEnd, documentAt: set.sourceCutAt })) {
         reasons.push('COLLECTION_SPLIT_UNVERIFIED');
       }
