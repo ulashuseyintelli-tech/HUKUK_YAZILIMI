@@ -819,6 +819,7 @@ src/modules/interest-engine/orchestration/__tests__/case-balance-rate-coverage.s
 src/modules/interest-engine/orchestration/__tests__/case-balance-asof-gross-received.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-currency-order-determinism.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-receipts-kp7.spec.ts
+src/common/__tests__/impossible-calendar-day.spec.ts
 src/common/turkey-calendar.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-kp2-case-interest-type.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-snapshot-readiness.spec.ts

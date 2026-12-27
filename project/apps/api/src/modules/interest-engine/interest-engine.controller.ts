@@ -33,6 +33,7 @@ import { CalculationMode } from './types/common.types';
 import { InterestTypeCode } from './types/domain.types';
 import { roleRefusal } from '../../common/f03-role-refusal';
 import { turkeyToday } from '../../common/turkey-calendar';
+import { calendarDayInput } from '../../common/calendar-day-input';
 import { CaseViewScoped } from '../case/case-view-scope.guard';
 import { FX_CLAIM_FORM_OPTIONS, FX_TL_EQUIVALENT_WARNING } from '../case/fx-claim/fx-claim';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
@@ -120,7 +121,7 @@ export class InterestEngineController {
     @Query('asOfDate') asOfDate?: string,
   ): Promise<CaseBalanceResult> {
     // K3-L KP-11: varsayılan hesap tarihi Türkiye takvimine göre bugün (UTC günü değil)
-    const date = asOfDate ?? turkeyToday();
+    const date = calendarDayInput(asOfDate) ?? turkeyToday();
     return this.caseBalance.computeCaseBalance(tenantId, caseId, date);
   }
 
@@ -143,7 +144,7 @@ export class InterestEngineController {
     @Query('asOfDate') asOfDate?: string,
   ): Promise<CaseBalanceDisplay> {
     // K3-L KP-11: varsayılan hesap tarihi Türkiye takvimine göre bugün (UTC günü değil)
-    const date = asOfDate ?? turkeyToday();
+    const date = calendarDayInput(asOfDate) ?? turkeyToday();
     const balance = await this.caseBalance.computeCaseBalance(tenantId, caseId, date);
     return toCaseBalanceDisplay({ tenantId, caseId, balance });
   }

@@ -11,6 +11,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { toTurkeyCalendarDay } from '../../common/turkey-calendar';
+import { calendarDayInput } from '../../common/calendar-day-input';
 import { ClaimItemService } from './claim-item.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
@@ -142,7 +143,7 @@ export class ClaimItemController {
     @Param('caseId') caseId: string,
     @Query('calculationDate') calculationDate?: string,
   ) {
-    const data = await this.service.getClaimSummary(tenantId, caseId, calculationDate);
+    const data = await this.service.getClaimSummary(tenantId, caseId, calendarDayInput(calculationDate));
     return { success: true, data };
   }
 

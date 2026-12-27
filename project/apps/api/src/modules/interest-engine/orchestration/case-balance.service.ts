@@ -73,6 +73,7 @@ import {
   type CaseBalanceFeeProjection,
 } from './case-balance-fee-projection';
 import { fromCents, toCents } from '../allocation/minor-unit';
+import { requireCalendarDay } from '../../../common/calendar-day-input';
 import { requiresFixedRate } from '@shared/types';
 
 /** Oran satırı bulunamayan dönemin nedeni: tür bu para birimine ait değil / dövizin yazılı kaynağı yok / o dönem için satır yok. */
@@ -471,9 +472,10 @@ export class CaseBalanceService {
   async computeCaseBalance(
     tenantId: string,
     caseId: string,
-    asOfDate: string,
+    requestedDay: string,
     readContext?: Prisma.TransactionClient,
   ): Promise<CaseBalanceResult> {
+    const asOfDate = requireCalendarDay(requestedDay);
     const empty: CaseBalanceResult = {
       asOfDate,
       source: 'NONE',

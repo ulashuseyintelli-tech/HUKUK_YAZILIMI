@@ -4,6 +4,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { BalanceDisplayShadowDiffService } from './balance-display-shadow-diff.service';
 import type { BalanceDisplayShadowDiffReport } from './balance-display-shadow-diff.types';
 import { turkeyToday } from '../../common/turkey-calendar';
+import { calendarDayInput } from '../../common/calendar-day-input';
 import { CaseViewScoped } from '../case/case-view-scope.guard';
 
 @Controller('interest-engine')
@@ -34,7 +35,7 @@ export class BalanceDisplayShadowDiffController {
     const now = new Date();
     const generatedAt = now.toISOString();
     // K3-L KP-11: varsayılan hesap tarihi Türkiye takvimine göre bugün (generatedAt'in UTC günü değil)
-    const effectiveDate = asOfDate ?? date ?? turkeyToday(now);
+    const effectiveDate = calendarDayInput(asOfDate ?? date) ?? turkeyToday(now);
     return this.shadowDiff.compare(tenantId, caseId, effectiveDate, generatedAt);
   }
 }
