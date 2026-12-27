@@ -219,13 +219,14 @@ dbDescribe('Soru 61 — borçludan tahsilat müvekkil mali iznine bağlıdır (g
     expect([res.status, res.body.receivedAmount, res.body.attachmentStatus, res.body.recoveryHidden, money(res.text)]).toEqual([201, null, null, true, []]);
   });
 
-  it('kalemin açıklaması izinsiz değişir, yanıt tahsil edileni taşımaz', async () => {
+  it('kalemin açıklaması da mali izin ister: "tahsil edildi" kalem değişmediğinden kabul / ret farkı tahsilatı ele verirdi', async () => {
     // Yazma yetkisi olan, mali izni geri alınmış kişi (iki kapı ayrıdır).
     await w.revokeAll();
     const res = await call(w.second, 'put', `/claim-items/${w.shared.ids[0]}`, { description: 'Sentetik yeni açıklama' });
     await both();
-    if (res.status !== 200) throw new Error(res.text);
-    expect([res.status, res.body.data.data.collectedAmount, res.body.data.data.recoveryHidden]).toEqual([200, null, true]);
+    expect([res.status, res.body.code]).toEqual([403, 'CLIENT_FINANCE_SCOPE_DENIED']);
+    const open = await call(w.second, 'put', `/claim-items/${w.shared.ids[0]}`, { description: 'Sentetik yeni açıklama' });
+    expect([open.status, open.body.data.data.description]).toEqual([200, 'Sentetik yeni açıklama']);
   });
 
   it('dosya güncelleme yanıtı tahsilat oranından hesaplanan risk puanını taşımaz', async () => {

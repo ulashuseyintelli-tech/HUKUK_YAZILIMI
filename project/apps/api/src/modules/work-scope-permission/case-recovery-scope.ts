@@ -17,8 +17,14 @@ export const RECOVERY_HIDDEN = { recoveryHidden: true } as const;
 export const caseRecoveryHidden = (db: Db | undefined, tenantId: string, userId: string | null | undefined, caseId: string): Promise<boolean> =>
   isClientFinanceHidden(db, tenantId, userId, { cases: { id: caseId } });
 
-/** Alacak kalemi: tahsil edilen tutar ve mahsupla birlikte değişen güncelleme anı kapanır. */
-export const hideClaimRecovery = <T extends object>(item: T) => ({ ...item, collectedAmount: null, updatedAt: null, ...RECOVERY_HIDDEN });
+/** Takipte duran kalemin iki durumu: "tahsil edildi" ancak tam tahsilatla yazılır (soru 41-A), ayrımın kendisi tahsilatı söyler. */
+export const DEMANDED_CLAIM_STATUSES = ['ACTIVE', 'COLLECTED'] as const;
+export const isDemandedClaim = (status: unknown): boolean => (DEMANDED_CLAIM_STATUSES as readonly unknown[]).includes(status);
+
+/** Alacak kalemi: tahsil edilen tutar, mahsupla birlikte değişen güncelleme anı ve "tahsil edildi" ayrımı kapanır; iptal ve feragat görünür. */
+export const hideClaimRecovery = <T extends object>(item: T) => ({
+  ...item, collectedAmount: null, updatedAt: null, ...(isDemandedClaim((item as { status?: unknown }).status) ? { status: null } : {}), ...RECOVERY_HIDDEN,
+});
 
 /** Dosya ayrıntısı: takipte istenen tutar kalır; tahsilat, mahsup ve tahsilat oranından hesaplanan risk kapanır. */
 export const hideCaseRecovery = <C extends object, E extends { action: string }>(row: { claimItems: C[]; lifecycleEvents: E[] }) => ({

@@ -114,6 +114,16 @@ describe("AT-26 kalem paneli ve seçim çekmecesi", () => {
     expect(apiMock.getCaseClaimLiability).toHaveBeenCalledWith("case-1");
   });
 
+  it("tahsilat bilgisi gizli kişide kalem durumu boş gelir: kalem yine takiptedir ve sorumluluk seçilebilir (soru 61-A)", async () => {
+    panelYanitlari(true);
+    const answer = apiMock.get.getMockImplementation()!;
+    apiMock.get.mockImplementation((url: string) =>
+      url.endsWith("/summary") ? answer(url) : Promise.resolve({ data: { data: ITEMS.map((item) => ({ ...item, status: null, collectedAmount: null, recoveryHidden: true })) } }));
+    render(<ClaimItemPanel caseId="case-1" />);
+    expect(await screen.findByTestId("claim-item-liability-select-k1")).toBeTruthy();
+    expect(screen.getByTestId("claim-liability-bulk-button")).toBeTruthy();
+  });
+
   it("bayrak kapalıyken etiket görünür ama seçim girişi YOKTUR; salt okunur panelde de yoktur", async () => {
     panelYanitlari(false);
     render(<ClaimItemPanel caseId="case-1" />);

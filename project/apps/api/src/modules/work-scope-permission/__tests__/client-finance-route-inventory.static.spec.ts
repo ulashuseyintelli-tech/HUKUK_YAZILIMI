@@ -19,6 +19,7 @@ const GATE = new RegExp([
   // Kendi kapısını çağıran ortak okumalar.
   'caseRecoveryHidden', 'recoveryReportScope', 'recoveryTotalHidden', 'this\\.recoveryHidden', 'outboxActorWhere', 'isRecoveryActionHidden', 'timelineRecoveryWhere', 'hiddenFactKey', // soru 61
   'projectTaskCards', 'visibleKeys', 'assertStatementVisible', 'findOneForActor',
+  'assertPermanentDeleteAllowedFor', // soru 68: kalıcı silme büronun bütün müvekkillerine mali izin arar (case-permanent-delete.ts)
 ].map((name) => `${name}\\(`).join('|'));
 const source = (file: string) => readFileSync(join(MODULES_DIR, file), 'utf8');
 

@@ -53,7 +53,7 @@ import {
 import { throwClaimItemFormationContextRequired } from './claim-item-formation-containment';
 import { buildClaimSummaryCurrencyStatus, sumClaimSummaryTotals } from './claim-summary-currency';
 import { CekAutoGenerateFormationService } from './formation-cek/cek-auto-generate-formation.service';
-import { caseRecoveryHidden, hideClaimRecovery } from '../work-scope-permission/case-recovery-scope';
+import { caseRecoveryHidden, DEMANDED_CLAIM_STATUSES, hideClaimRecovery, isDemandedClaim } from '../work-scope-permission/case-recovery-scope';
 import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
 import {
   CLAIM_ITEM_ADD_INTEREST_REMOVED_MESSAGE,
@@ -67,6 +67,9 @@ export interface ClaimItemMutationResult {
   approvalRequestId?: string;
   data?: unknown;
 }
+
+/** Tahsilatı göremeyen kişiye "tahsil edildi" kalem de takipteki kalem olarak sayılır; yokluğu tahsilatı ele verirdi (soru 61-A). */
+const claimStatusFilter = (recoveryHidden: boolean) => (recoveryHidden ? { in: [...DEMANDED_CLAIM_STATUSES] } : 'ACTIVE');
 
 @Injectable()
 export class ClaimItemService {
@@ -178,9 +181,9 @@ export class ClaimItemService {
 
 
   // Dosyanın alacak kalemlerini getir
-  async findByCaseId(tenantId: string, caseId: string) {
+  async findByCaseId(tenantId: string, caseId: string, recoveryHidden = false) {
     return (this.prisma as any).claimItem.findMany({
-      where: { tenantId, caseId, status: 'ACTIVE' },
+      where: { tenantId, caseId, status: claimStatusFilter(recoveryHidden) },
       orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
     });
   }
@@ -301,7 +304,7 @@ export class ClaimItemService {
         throw new ConflictException('ClaimItem low-impact update is not supported inside a caller transaction.');
       }
       const data = await this.applyLowImpactMetadataUpdate(tenantId, actorUserId, id, patch);
-      // Soru 61 (A): açıklama değişikliği izin istemez; yanıtı izinsiz kişiye tahsil edilen tutarı taşımaz.
+      // Soru 61 (A): değişiklik mali izinle yapılır; izin yazımdan sonra kapandıysa yanıt yine tahsilat taşımaz.
       const hidden = await caseRecoveryHidden(this.prisma, tenantId, actorUserId, data.caseId);
       return { applied: true, approvalRequired: false, data: hidden ? hideClaimRecovery(data) : data };
     }
@@ -686,7 +689,7 @@ export class ClaimItemService {
    * Cagrildigi yerler:
    * - ClaimItemController.getClaimSummary() -> GET /claim-items/case/:caseId/summary (web: ClaimItemPanel)
    */
-  async getClaimSummary(tenantId: string, caseId: string, calculationDate?: string): Promise<ClaimSummary> {
+  async getClaimSummary(tenantId: string, caseId: string, calculationDate?: string, recoveryHidden = false): Promise<ClaimSummary> {
     const calcDate = calculationDate ? new Date(calculationDate) : new Date();
 
     // Aktif alacak kalemlerini getir.
@@ -694,7 +697,7 @@ export class ClaimItemService {
     // plana / yığın yerleşimine bağlı kalır (aynı veri, farklı plan → farklı sıra). `items` (türün ilk görünme sırası) ve
     // `currency` (son kalemin para birimi) bu sırayı izler. Emsal: template-engine.service.ts (sortOrder, createdAt, id).
     const items = await (this.prisma as any).claimItem.findMany({
-      where: { tenantId, caseId, status: 'ACTIVE' },
+      where: { tenantId, caseId, status: claimStatusFilter(recoveryHidden) },
       orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
     });
 
@@ -963,6 +966,7 @@ export class ClaimItemService {
     subCategory: string,
     extractedData: Record<string, any> = {},
     wizardData: Record<string, any> = {},
+    recoveryHidden = false,
   ) {
     if (!this.claimEngineService) {
       return { isValid: true, errors: [], warnings: [] };
@@ -970,7 +974,7 @@ export class ClaimItemService {
 
     // Mevcut alacak kalemlerini al
     const items = await (this.prisma as any).claimItem.findMany({
-      where: { tenantId, caseId, status: 'ACTIVE' },
+      where: { tenantId, caseId, status: claimStatusFilter(recoveryHidden) },
     });
 
     const claimItems = items.map((item: any) => ({ type: item.itemType }));
@@ -1033,6 +1037,10 @@ export class ClaimItemService {
       });
       if (!existing) {
         throw new NotFoundException('Alacak kalemi bulunamadı');
+      }
+      // Soru 61 (A): "tahsil edildi" kalem değişmez; değişiklik denemesi tahsilatın bittiğini ele verirdi, iki durumda da aynı ret.
+      if (isDemandedClaim(existing.status)) {
+        await assertClientFinanceVisible(tx, tenantId, actorUserId, { cases: { id: existing.caseId } });
       }
 
       assertClaimItemLifecycleMutation(existing.status, data);

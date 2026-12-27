@@ -121,8 +121,8 @@ import { isTaskViewScopeEnabled, TASK_VIEW_ALL_KEY, taskViewWhereFor } from "../
 import { WorkScopePermissionService } from "../work-scope-permission/work-scope-permission.service";
 import { isCaseViewScopeEnabled } from "./case-view-scope";
 import { CaseViewScopeService, embeddedExpenseScope, requireCaseViewScope } from "./case-view-scope.service";
-import { caseRecoveryHidden, hideCaseRecovery, RECOVERY_HIDDEN, RECOVERY_LIFECYCLE_ACTIONS } from "../work-scope-permission/case-recovery-scope";
-import { financeVisibleCaseIds, isClientFinanceHidden } from "../work-scope-permission/client-finance-scope";
+import { caseRecoveryHidden, hideCaseRecovery, isDemandedClaim, RECOVERY_HIDDEN, RECOVERY_LIFECYCLE_ACTIONS } from "../work-scope-permission/case-recovery-scope";
+import { assertClientFinanceVisible, financeVisibleCaseIds, isClientFinanceHidden } from "../work-scope-permission/client-finance-scope";
 import { assertCaseRecordRemovable, assertPermanentDeleteAllowedFor, caseHasFinancialMovement } from "./case-permanent-delete";
 import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockCaseStatus } from "../case-status/pending-financial-close";
 import { assertLegacyCloseAllowed } from "../case-status/case-close-interest-gate";
@@ -5542,6 +5542,10 @@ export class CaseService {
         normalizedInterest: normalizedInterest.persisted,
       });
       const claimItemTouched = claimItem !== null && Object.keys(plan.claimItemPatch).length > 0;
+      // Soru 61 (A): kaleme ulaşan değişiklik "tahsil edildi" kalemde reddedilir; ret farkı tahsilatı ele vermesin diye izin önce aranır.
+      if (!approved && claimItem && isDemandedClaim(claimItem.status) && (plan.highImpactFields.length > 0 || claimItemTouched)) {
+        await assertClientFinanceVisible(tx, tenantId, actorUserId, { cases: { id: caseId } });
+      }
       if (claimItem && claimItem.status !== "ACTIVE" && (plan.highImpactFields.length > 0 || claimItemTouched)) {
         // Kapalı (iptal / feragat / tahsil) kalem kalem ucundan da değiştirilemez: "onaya gönder" yönlendirmesi
         // yanıltıcı olurdu. Kaleme ulaşacak her Due değişikliği (yüksek ya da düşük etkili) yazımdan önce reddedilir.

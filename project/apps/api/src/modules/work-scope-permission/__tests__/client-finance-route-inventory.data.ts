@@ -81,6 +81,7 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
     "GET /cases": "case/case.service.ts::findAll",
     "GET /cases/:id": "case/case.service.ts::findOneVisible",
     "DELETE /cases/:id": "case/case.service.ts::assertNoCaseFootprint",
+    "PATCH /cases/:id/dues/:dueId": "case/case.service.ts::updateDueCoreInTx",
     "GET /cases/:id/timeline": "case/case.service.ts::getTimeline",
     "GET /cases/:id/collections": "case/case.service.ts::getCaseCollections",
     "POST /cases/:id/collections": "DEKORATOR",
@@ -96,6 +97,8 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
   "claim-item/claim-item.controller.ts": {
     "GET /claim-items/case/:caseId": "ICERDE",
     "GET /claim-items/:id": "ICERDE",
+    "GET /claim-items/case/:caseId/summary": "ICERDE",
+    "POST /claim-items/case/:caseId/validate": "ICERDE",
     "PUT /claim-items/:id": "claim-item/claim-item.service.ts::updateFromUser",
     "DELETE /claim-items/:id": "DEKORATOR",
   },
@@ -503,7 +506,7 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
     "GET /cases/:id/debtors/notifications", "PATCH /cases/:id/debtors/:caseDebtorId/notification", "GET /cases/:id/lawyers",
     "POST /cases/:id/lawyers", "DELETE /cases/:id/lawyers/:caseLawyerId", "PATCH /cases/:id/lawyers/:caseLawyerId", "GET /cases/:id/staff",
     "POST /cases/:id/staff", "DELETE /cases/:id/staff/:caseStaffId", "PATCH /cases/:id/staff/:caseStaffId", "GET /cases/:id/dues",
-    "POST /cases/:id/dues", "PATCH /cases/:id/dues/:dueId", "DELETE /cases/:id/dues/:dueId",
+    "POST /cases/:id/dues", "DELETE /cases/:id/dues/:dueId",
   ],
   "claim-engine/claim-engine.controller.ts": [
     "alacak hesabı",
@@ -514,10 +517,10 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
   "claim-item/claim-item.controller.ts": [
     "takipte istenen alacak; tahsil edilen tutarı döndürmez",
     "POST /claim-items", "POST /claim-items/auto-generate", "POST /claim-items/calculate-interest", "POST /claim-items/cek-formation/preview",
-    "GET /claim-items/case/:caseId/summary", "POST /claim-items/case/:caseId/add-interest", "POST /claim-items/case/:caseId/add-expense",
+    "POST /claim-items/case/:caseId/add-interest", "POST /claim-items/case/:caseId/add-expense",
     "POST /claim-items/case/:caseId/add-fee", "POST /claim-items/case/:caseId/add-attorney-fee",
     "POST /claim-items/case/:caseId/recalculate-interest", "POST /claim-items/case/:caseId/generate-from-rules",
-    "POST /claim-items/case/:caseId/validate", "POST /claim-items/calculate-check-penalty",
+    "POST /claim-items/calculate-check-penalty",
   ],
   "client-intake-link/client-intake-link.controller.ts": [
     "müvekkil bilgi formu",

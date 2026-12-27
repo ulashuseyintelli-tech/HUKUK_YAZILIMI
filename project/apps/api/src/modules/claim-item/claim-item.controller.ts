@@ -57,9 +57,10 @@ export class ClaimItemController {
     @Param('caseId') caseId: string,
     @CurrentUser('id') actorUserId?: string, // sonda: mevcut konumsal çağrılar değişmez
   ) {
-    const data = await this.service.findByCaseId(tenantId, caseId);
+    const hidden = await caseRecoveryHidden(this.prisma, tenantId, actorUserId, caseId);
+    const data = await this.service.findByCaseId(tenantId, caseId, hidden);
     // Soru 61 (A): takipte istenen tutar görünür, tahsil edilen tutar müvekkil mali izni ister.
-    return { success: true, data: (await caseRecoveryHidden(this.prisma, tenantId, actorUserId, caseId)) ? data.map(hideClaimRecovery) : data };
+    return { success: true, data: hidden ? data.map(hideClaimRecovery) : data };
   }
 
   // Tek alacak kalemi getir
@@ -143,8 +144,10 @@ export class ClaimItemController {
     @CurrentUser('tenantId') tenantId: string,
     @Param('caseId') caseId: string,
     @Query('calculationDate') calculationDate?: string,
+    @CurrentUser('id') actorUserId?: string, // sonda: mevcut konumsal çağrılar değişmez
   ) {
-    const data = await this.service.getClaimSummary(tenantId, caseId, calculationDate);
+    const hidden = await caseRecoveryHidden(this.prisma, tenantId, actorUserId, caseId);
+    const data = await this.service.getClaimSummary(tenantId, caseId, calculationDate, hidden);
     return { success: true, data };
   }
 
@@ -284,7 +287,9 @@ export class ClaimItemController {
       extractedData?: Record<string, any>;
       wizardData?: Record<string, any>;
     },
+    @CurrentUser('id') actorUserId?: string, // sonda: mevcut konumsal çağrılar değişmez
   ) {
+    const hidden = await caseRecoveryHidden(this.prisma, tenantId, actorUserId, caseId);
     const data = await this.service.validateWithRuleEngine(
       tenantId,
       caseId,
@@ -292,6 +297,7 @@ export class ClaimItemController {
       body.subCategory,
       body.extractedData || {},
       body.wizardData || {},
+      hidden,
     );
     return { success: true, data };
   }

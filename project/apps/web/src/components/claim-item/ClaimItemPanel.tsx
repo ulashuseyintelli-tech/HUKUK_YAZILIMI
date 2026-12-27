@@ -35,6 +35,9 @@ import {
   Pencil,
 } from "lucide-react";
 
+/** Durumu gizli gelen kalem de takiptedir; iptal ve feragat edilen kalemin durumu gizlenmez. */
+const isOpenClaim = (item: { status: string | null }) => item.status === "ACTIVE" || item.status === null;
+
 interface ClaimItem {
   id: string;
   itemType: string;
@@ -55,7 +58,8 @@ interface ClaimItem {
   /** Vekâlet ücretinin kayıtlı hukuki kaynağı (owner K1); yalnız ATTORNEY_FEE; null = bilinmiyor (çıkarım yok). */
   attorneyFeeBasis?: AttorneyFeeBasis | null;
   sortOrder?: number;
-  status: string;
+  /** Tahsilat bilgisi gizliyse null: takipte duran kalem (soru 61-A). */
+  status: string | null;
   isCalculated: boolean;
 }
 
@@ -546,14 +550,14 @@ export function ClaimItemPanel({
             <Calculator className="h-5 w-5" />
             Alacak Kalemleri ({items.length})
           </h3>
-          {canRequestLiability && items.some((item) => item.status === "ACTIVE") && (
+          {canRequestLiability && items.some((item) => isOpenClaim(item)) && (
             <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="claim-liability-bulk-actions">
               <button
                 type="button"
                 data-testid="claim-liability-bulk-button"
                 onClick={() =>
                   setLiabilityTarget({
-                    claimItemIds: items.filter((item) => item.status === "ACTIVE").map((item) => item.id),
+                    claimItemIds: items.filter((item) => isOpenClaim(item)).map((item) => item.id),
                     presetJointAll: false,
                   })
                 }
@@ -566,7 +570,7 @@ export function ClaimItemPanel({
                 data-testid="claim-liability-bulk-joint-button"
                 onClick={() =>
                   setLiabilityTarget({
-                    claimItemIds: items.filter((item) => item.status === "ACTIVE").map((item) => item.id),
+                    claimItemIds: items.filter((item) => isOpenClaim(item)).map((item) => item.id),
                     presetJointAll: true,
                   })
                 }
@@ -688,7 +692,7 @@ export function ClaimItemPanel({
                   <span className="text-lg font-bold">
                     {formatCurrency(item.amount, item.currency)}
                   </span>
-                  {canRequestLiability && item.status === "ACTIVE" && (
+                  {canRequestLiability && isOpenClaim(item) && (
                     <button
                       type="button"
                       data-testid={`claim-item-liability-select-${item.id}`}
