@@ -65,11 +65,14 @@ export class AiController {
     // S6: toplu öneride kapsam dışı dosya var olmayan dosyayla AYNI satırı alır (öneri üretilmez).
     const visible = await requireCaseViewScope(this.caseViewScope)?.visibleCaseIds(tenantId, req.user.id, Array.isArray(body?.caseIds) ? body.caseIds : []);
     // Soru 61 (A): öneri tahsilat oranına dayanır; izinsiz dosyada öneri değil izin nedeni döner.
-    const finance = await financeVisibleCaseIds(this.prisma, tenantId, req.user.id, Array.isArray(body?.caseIds) ? body.caseIds : []);
+    const asked = Array.isArray(body?.caseIds) ? body.caseIds : [];
+    const finance = await financeVisibleCaseIds(this.prisma, tenantId, req.user.id, asked);
+    // İzin nedeni yalnız büroda var olan dosyada yazılır: olmayan ya da başka büronun dosyası dosya kapsamı kapalıyken de "bulunamadı"dır.
+    const known = new Set(((await this.prisma?.case.findMany({ where: { tenantId, id: { in: asked } }, select: { id: true } })) ?? []).map((row) => row.id));
     const results = await Promise.all(
       body.caseIds.map(async (caseId) => {
         try {
-          if (visible && !visible.has(caseId)) throw new Error('Case not found');
+          if (!known.has(caseId) || (visible && !visible.has(caseId))) throw new Error('Case not found');
           if (!finance.has(caseId)) throw new Error(CLIENT_FINANCE_SCOPE_DENIED.message);
           const suggestions = await this.aiService.getSuggestions(tenantId, caseId);
           return { caseId, suggestions, error: null };
