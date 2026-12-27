@@ -749,7 +749,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /interest-engine/preview", "DOSYA_DISI", "saf hesap / metrik"],
     ["GET /interest-engine/records/:id", "KAPILI_ICERDE", "recordCaseVisible"],
     ["GET /interest-engine/records", "KAPILI_ICERDE", "recordCaseVisible"],
-    ["GET /interest-engine/trace/:recordId", "KAPILI_ICERDE", "recordCaseVisible"],
+    ["GET /interest-engine/records/:id/diff", "KAPILI_ICERDE", "recordCaseVisible"],
     ["GET /interest-engine/metrics", "DOSYA_DISI", "saf hesap / metrik"],
     ["GET /interest-engine/health", "DOSYA_DISI", "saf hesap / metrik"],
   ],

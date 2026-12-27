@@ -1773,6 +1773,7 @@ model Case {
 
   // Interest Engine
   interestCalculationLogs InterestCalculationLog[]
+  interestCalculationRecords InterestCalculationRecord[]
 
   // Address Task System
   addressTasks     AddressTask[]
@@ -9253,6 +9254,29 @@ model InterestCalculationLog {
   @@index([tenantId, calculatedAt])
   @@index([tenantId, flaggedForReview])
   @@map("interest_calculation_log")
+}
+
+// Belge / rapor anındaki faiz hesabı (K-14): yalnız eklenir, veritabanı tetikleyicisi değiştirmeyi ve silmeyi reddeder
+model InterestCalculationRecord {
+  id               String   @id @default(cuid())
+  tenantId         String
+  caseId           String
+  calculationDate  DateTime @db.Date
+  purpose          String // kaydı isteyen iş (ör. TAKIP_TALEBI)
+  referenceId      String? // üretilen belgenin / raporun kimliği
+  status           String // HESAPLANDI | KISMEN | HESAPLANMADI
+  engineVersion    String?
+  ruleVersion      String?
+  rateTableVersion String?
+  input            Json
+  rateRows         Json
+  result           Json
+  createdById      String?
+  createdAt        DateTime @default(now())
+
+  case Case @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, caseId, createdAt])
 }
 
 // Faiz Segment Logu

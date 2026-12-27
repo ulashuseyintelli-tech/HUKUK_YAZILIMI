@@ -200,8 +200,7 @@ import { LimitationEngineController } from '../../../limitation-engine/limitatio
 import { LimitationEngineService } from '../../../limitation-engine/limitation-engine.service';
 import { InterestEngineController } from '../../../interest-engine/interest-engine.controller';
 import { InterestEngineService } from '../../../interest-engine/interest-engine.service';
-import { AuditWriterService } from '../../../interest-engine/audit/audit-writer.service';
-import { TraceExporterService } from '../../../interest-engine/trace/trace-exporter.service';
+import { CalculationRecordService } from '../../../interest-engine/calculation-record/calculation-record.service';
 import { InterestEngineMetricsService } from '../../../interest-engine/metrics/interest-engine-metrics.service';
 import { CaseBalanceService } from '../../../interest-engine/orchestration/case-balance.service';
 // R06 (F02-D-2 dilim 4): UYAP / icrabot yolları
@@ -496,8 +495,7 @@ describe('F02-D / J-27: VIEWER yazma reddi — consumer uygulaması (gerçek JWT
         { provide: OcrFeedbackService, useValue: stubService('OcrFeedbackService') },
         { provide: LimitationEngineService, useValue: stubService('LimitationEngineService') },
         { provide: InterestEngineService, useValue: stubService('InterestEngineService') },
-        { provide: AuditWriterService, useValue: stubService('AuditWriterService') },
-        { provide: TraceExporterService, useValue: stubService('TraceExporterService') },
+        { provide: CalculationRecordService, useValue: stubService('CalculationRecordService') },
         { provide: InterestEngineMetricsService, useValue: stubService('InterestEngineMetricsService') },
         { provide: CaseBalanceService, useValue: stubService('CaseBalanceService') },
         // R06 (F02-D-2 dilim 4) servisleri (stub; UYAP'a / tarayıcıya / zamanlayıcıya çağrı YOK, DB yazma YOK)

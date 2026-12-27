@@ -3,7 +3,7 @@
  * 
  * POST /interest-engine/preview
  * GET /interest-engine/records/:id
- * GET /interest-engine/trace/:id
+ * GET /interest-engine/records/:id/diff
  */
 
 import { INTEREST_TYPE_CATALOG, UNSUPPORTED_INTEREST_CLAIMS } from './supported-types/interest-type-catalog';
@@ -27,8 +27,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { CaseBalanceService, CaseBalanceResult } from './orchestration/case-balance.service';
 import { CaseBalanceDisplay, toCaseBalanceDisplay } from './orchestration/case-balance-display';
 import { InterestEngineService, PreviewSegment, PreviewWarning } from './interest-engine.service';
-import { AuditWriterService } from './audit/audit-writer.service';
-import { TraceExporterService } from './trace/trace-exporter.service';
+import { CalculationRecordService } from './calculation-record/calculation-record.service';
 import { InterestEngineMetricsService } from './metrics/interest-engine-metrics.service';
 import { CalculationMode } from './types/common.types';
 import { InterestTypeCode } from './types/domain.types';
@@ -78,11 +77,6 @@ export interface PreviewResponseDto {
 
 export interface RecordQueryDto {
   caseId?: string;
-  mode?: CalculationMode;
-  startDate?: string;
-  endDate?: string;
-  limit?: number;
-  offset?: number;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -93,10 +87,9 @@ export interface RecordQueryDto {
 export class InterestEngineController {
   constructor(
     private readonly interestEngine: InterestEngineService,
-    private readonly auditWriter: AuditWriterService,
-    private readonly traceExporter: TraceExporterService,
     private readonly metrics: InterestEngineMetricsService,
     private readonly caseBalance: CaseBalanceService,
+    private readonly records: CalculationRecordService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
@@ -236,73 +229,33 @@ export class InterestEngineController {
     }
   }
 
-  /**
-   * GET /interest-engine/records/:id
-   *
-   * Get calculation record by ID.
-   * H6: tenant-ownership doğrulanır; başka tenant'a ait kayıt aynı 404 ile döner
-   * (existence-oracle yok — office-approval controller'daki çapraz-tenant deseniyle aynı).
-   */
+  /** GET /interest-engine/records/:id — belge / rapor anında saklanan hesap (girdi, oran satırları, dönemler, sürümler, sonuç). */
   @Get('records/:id')
   @UseGuards(JwtAuthGuard)
-  async getRecord(@CurrentUser('tenantId') tenantId: string, @Param('id') id: string, @CurrentUser('id') actorUserId?: string): Promise<unknown> {
-    const record = await this.auditWriter.getRecord(id);
-
-    // S1: kapsam dışı dosyanın kaydı = var olmayan kayıt (aynı 404)
-    if (!record || record.tenantId !== tenantId || !(await this.recordCaseVisible(tenantId, actorUserId, record.caseId))) {
-      throw new NotFoundException(`Record ${id} not found`);
-    }
-
+  async getRecord(@CurrentUser('tenantId') tenantId: string, @Param('id') id: string, @CurrentUser('id') actorUserId?: string) {
+    // H6 + S1: başka kiracının ya da kapsam dışı dosyanın kaydı, var olmayan kayıtla aynı 404'ü alır
+    const record = await this.records.get(tenantId, id);
+    if (!record || !(await this.recordCaseVisible(tenantId, actorUserId, record.caseId))) throw new NotFoundException(`Record ${id} not found`);
     return record;
   }
 
-  /**
-   * GET /interest-engine/records
-   *
-   * Query calculation records.
-   * H6: tenantId YALNIZ auth context'ten; önceki hardcoded 'default' kaldırıldı
-   * (o haliyle her tenant'ın kaydı ortak 'default' havuzunda görünür/karışabilirdi).
-   */
-  @Get('records')
+  /** GET /interest-engine/records/:id/diff — saklanan hesabın bugünkü veri ve kuralla farkı. Yazmaz. */
+  @Get('records/:id/diff')
   @UseGuards(JwtAuthGuard)
-  async queryRecords(
-    @CurrentUser('tenantId') tenantId: string,
-    @Query() query: RecordQueryDto,
-    @CurrentUser('id') actorUserId?: string,
-  ): Promise<unknown[]> {
-    if (query.caseId) {
-      // S1: kapsam dışı dosya = kaydı olmayan / var olmayan dosya (aynı boş liste)
-      if (!(await this.recordCaseVisible(tenantId, actorUserId, query.caseId))) return [];
-      return this.auditWriter.getRecordsForCase(query.caseId, tenantId);
-    }
-
-    // Return empty for now - would need full query implementation
-    return [];
+  async getRecordDiff(@CurrentUser('tenantId') tenantId: string, @Param('id') id: string, @CurrentUser('id') actorUserId?: string) {
+    // H6 + S1: başka kiracının ya da kapsam dışı dosyanın kaydı, var olmayan kayıtla aynı 404'ü alır
+    const record = await this.records.get(tenantId, id);
+    if (!record || !(await this.recordCaseVisible(tenantId, actorUserId, record.caseId))) throw new NotFoundException(`Record ${id} not found`);
+    return this.records.compareWithCurrent(tenantId, id);
   }
 
-  /**
-   * GET /interest-engine/trace/:recordId
-   *
-   * Get calculation trace for a record.
-   * H6: tenant-ownership kaydın kendisinden doğrulanır (aynı 404, existence-oracle yok);
-   * traceExporter'a/auditWriter'a dokunulmadı — kontrol yalnız burada.
-   */
-  @Get('trace/:recordId')
+  /** GET /interest-engine/records?caseId= — dosyanın hesap kayıtları, yeniden eskiye. Dosya verilmezse liste boştur. */
+  @Get('records')
   @UseGuards(JwtAuthGuard)
-  async getTrace(@CurrentUser('tenantId') tenantId: string, @Param('recordId') recordId: string, @CurrentUser('id') actorUserId?: string): Promise<unknown> {
-    const record = await this.auditWriter.getRecord(recordId);
-    // S1: kapsam dışı dosyanın izi = var olmayan iz (aynı 404)
-    if (!record || record.tenantId !== tenantId || !(await this.recordCaseVisible(tenantId, actorUserId, record.caseId))) {
-      throw new NotFoundException(`Trace for record ${recordId} not found`);
-    }
-
-    const trace = await this.traceExporter.exportTrace(recordId);
-
-    if (!trace) {
-      throw new NotFoundException(`Trace for record ${recordId} not found`);
-    }
-
-    return trace;
+  async queryRecords(@CurrentUser('tenantId') tenantId: string, @Query() query: RecordQueryDto, @CurrentUser('id') actorUserId?: string) {
+    // S1: kapsam dışı dosya = kaydı olmayan / var olmayan dosya (aynı boş liste). Dizi verilen caseId dosya çözmez.
+    if (typeof query.caseId !== 'string' || !(await this.recordCaseVisible(tenantId, actorUserId, query.caseId))) return [];
+    return this.records.listForCase(tenantId, query.caseId);
   }
 
   /**

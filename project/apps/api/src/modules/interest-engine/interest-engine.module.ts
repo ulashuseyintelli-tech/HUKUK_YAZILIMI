@@ -32,6 +32,7 @@ import { CaseTypeStrategyRegistry } from './strategy/case-type-strategy.registry
 import { StrategySelectorService } from './strategy/strategy-selector.service';
 import { InterestEngineMetricsService } from './metrics/interest-engine-metrics.service';
 // G4c-1: compute-on-demand bakiye orkestrasyonu (additive, read-only)
+import { CalculationRecordService } from './calculation-record/calculation-record.service';
 import { CaseBalanceService } from './orchestration/case-balance.service';
 import { CaseViewScopeModule } from '../case/case-view-scope.module';
 
@@ -112,6 +113,7 @@ const AuditServiceProvider = {
 
     // G4c-1 orchestration (additive, read-only)
     CaseBalanceService,
+    CalculationRecordService,
   ],
   exports: [
     InterestEngineService,
@@ -133,6 +135,7 @@ const AuditServiceProvider = {
 
     // G4c-1
     CaseBalanceService,
+    CalculationRecordService,
   ],
 })
 export class InterestEngineModule {}
