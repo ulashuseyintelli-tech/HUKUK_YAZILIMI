@@ -56,4 +56,14 @@ dbDescribe('Soru 17 — müvekkil mali kaydının varlığını açan izler (ger
     await w.allow(w.admin, w.b);
     expect(await seen()).toEqual(['KA', 'KB']);
   });
+
+  it('Y2 — dosya ekstre listesi: ekstre olsun olmasın, hangi durum sorulursa sorulsun aynı ret', async () => {
+    for (const who of [w.partner, w.admin]) {
+      await w.allow(who, w.a);
+      for (const status of ['', '?status=ACTIVE', '?status=VOID', '?status=SUPERSEDED']) {
+        for (const caseId of [w.kb, w.kab]) expect(kind(await w.get(who, `/client-statements/case/${caseId}${status}`))).toEqual(DENIED);
+        expect((await w.get(who, `/client-statements/case/${w.ka}${status}`)).status).toBe(200);
+      }
+    }
+  });
 });

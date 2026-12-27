@@ -158,7 +158,7 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
     "POST /client-statements/client/:clientId": "ICERDE",
     "POST /client-statements/:id/supersede": "client-statement/client-statement.controller.ts::assertStatementVisible",
     "POST /client-statements/:id/void": "client-statement/client-statement.controller.ts::assertStatementVisible",
-    "GET /client-statements/case/:caseId": "ICERDE",
+    "GET /client-statements/case/:caseId": "DEKORATOR",
     "GET /client-statements/client/:clientId": "ICERDE",
     "GET /client-statements/review/affected": "ICERDE",
     "GET /client-statements/:id": "client-statement/client-statement.controller.ts::assertStatementVisible",

@@ -20,6 +20,7 @@ import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-sc
 import { assertStatementExpensesVisible } from '../client-settlement/expense-visibility';
 import { isExpenseReadScoped } from '../expense-request/expense-view-scope';
 import { PrismaService } from '../../prisma/prisma.service';
+import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 import { assertClientFinanceVisible, financeClientIds } from '../work-scope-permission/client-finance-scope';
 
 interface AuthRequest extends Request {
@@ -183,6 +184,7 @@ export class ClientStatementController {
 
   /** Dosya bazlı liste (default ACTIVE) — GET /client-statements/case/:caseId?status= */
   @Get('case/:caseId')
+  @ClientFinanceScoped('case', 'caseId') // Soru 17 (B): izin satırlardan önce sorulur; boş liste "kayıt yok" demez
   @CaseViewScoped() // F02 P3 tarama S3: dosya görünüm kapsamı (bayrak açıkken)
   async listByCase(
     @Req() req: AuthRequest,
