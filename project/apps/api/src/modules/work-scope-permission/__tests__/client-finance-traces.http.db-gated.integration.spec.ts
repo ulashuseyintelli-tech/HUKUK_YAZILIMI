@@ -210,4 +210,30 @@ dbDescribe('Soru 17 — müvekkil mali kaydının varlığını açan izler (ger
     expect((await remove(paid.caseId))[1]).toContain('1 müvekkil ödemesi');
     expect((await remove(plain.caseId))[1]).not.toContain('müvekkil mali kaydı');
   });
+
+  it('elle aylık koşu: sayaçlar yalnız izinli müvekkilin satırlarını sayar; daraltıldığı açıkça yazılır', async () => {
+    process.env[MONTHLY] = 'true';
+    const run = async () => {
+      const res = await w.post(w.partner, '/client-statements/monthly-delivery/run-now', {});
+      expect(res.status).toBe(201);
+      return res.body.result;
+    };
+    const COUNTS = ['generated', 'reused', 'delivered', 'planned', 'skipped', 'failed', 'reconciled', 'reconciliationRequired'];
+    const outcomes = (result: Record<string, number>) => ['delivered', 'planned', 'skipped', 'failed', 'reconciled', 'reconciliationRequired'].reduce((sum, key) => sum + result[key], 0);
+    try {
+      await w.allow(w.partner, w.a);
+      const partial = await run();
+      expect(partial.targets.map((target: { clientId: string }) => target.clientId)).toEqual([w.a]);
+      expect([partial.scanned, outcomes(partial), partial.incomplete]).toEqual([1, 1, true]);
+      await w.revokeAll();
+      const none = await run();
+      expect([none.scanned, ...COUNTS.map((key) => none[key]), none.targets, none.incomplete]).toEqual([0, ...COUNTS.map(() => 0), [], true]);
+      await w.allow(w.partner, w.a);
+      await w.allow(w.partner, w.b);
+      const full = await run();
+      expect([full.scanned, outcomes(full), full.targets.length, full.incomplete]).toEqual([2, 2, 2, undefined]);
+    } finally {
+      delete process.env[MONTHLY];
+    }
+  });
 });

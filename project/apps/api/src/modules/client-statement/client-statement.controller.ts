@@ -6,7 +6,7 @@ import { ClientStatementStatus } from '@prisma/client';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { ClientStatementService } from './client-statement.service';
 import { ClientStatementReviewService } from './client-statement-review.service';
-import { ClientStatementMonthlyDeliveryService } from './client-statement-monthly-delivery.service';
+import { ClientStatementMonthlyDeliveryService, tallyMonthlyTargets } from './client-statement-monthly-delivery.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { decideManualSchedulerRun, SCHEDULER_MANUAL_RUN_REASON } from '../scheduler/scheduler-manual-run-policy';
 import {
@@ -90,10 +90,13 @@ export class ClientStatementController {
     const result = await this.monthlyDelivery.runMonthlyDelivery(new Date(), { tenantId: req.user.tenantId });
     // Soru 17 (B): koşu büronun işidir ve izinle daralmaz; müvekkil satırları yalnız izinli müvekkilde kişiye döner.
     const ids = await financeClientIds(this.prisma, req.user.tenantId, req.user.id);
-    return {
-      record: 'CLIENT_STATEMENT_MONTHLY_DELIVERY_MANUAL_RUN', tenantId: req.user.tenantId,
-      result: ids ? { ...result, targets: result.targets.filter((target) => ids.includes(target.clientId)) } : result,
+    const targets = ids ? result.targets.filter((target) => ids.includes(target.clientId)) : result.targets;
+    // Sayaçlar da dönen satırlardandır: büro toplamı, gizli müvekkilin gönderimini fark olarak verirdi.
+    const partial = ids && {
+      ...tallyMonthlyTargets(targets), scanned: new Set(targets.map((target) => target.clientId)).size, targets,
+      ...(await isClientFinanceHidden(this.prisma, req.user.tenantId, req.user.id, { office: true }) ? { incomplete: true } : {}),
     };
+    return { record: 'CLIENT_STATEMENT_MONTHLY_DELIVERY_MANUAL_RUN', tenantId: req.user.tenantId, result: { ...result, ...partial } };
   }
 
   /** Existing monthly execution authority, further bounded to a persisted delivery and canonical Client relation. */
