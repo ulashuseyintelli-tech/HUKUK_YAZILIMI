@@ -404,6 +404,7 @@ src/common/__tests__/f03-restricted-role.http.db-gated.integration.spec.ts
 src/modules/task/__tests__/task-case-order-f03-restricted-role.http.db-gated.integration.spec.ts
 #   Soru 5: kisitli rolde gorev acma izninin verilmesi; ek veritabani hakki yoksa kapali kalir, yalniz bu anahtar yazilir.
 src/modules/work-scope-permission/__tests__/case-task-permission-f03-restricted-role.http.db-gated.integration.spec.ts
+src/modules/work-scope-permission/__tests__/case-recovery-finance-scope-f03-restricted-role.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/client-finance-scope-f03-restricted-role.http.db-gated.integration.spec.ts
 #   MALI-1: sahibi okunamayan avansta cari, bakiye ve denetim listesi tutar yerine neden gosterir.
 src/modules/client-settlement/__tests__/client-accounting-advance-f03-restricted-role.http.db-gated.integration.spec.ts
@@ -639,6 +640,7 @@ src/modules/uyap/__tests__/uyap-submit-runtime-authz.http.db-gated.integration.s
 src/modules/uyap/__tests__/uyap-case-scope.http.db-gated.integration.spec.ts
 src/modules/portal/__tests__/portal-document-transitions.db-gated.integration.spec.ts
 src/modules/client-notification/__tests__/notification-history-permission.http.db-gated.integration.spec.ts
+src/modules/work-scope-permission/__tests__/case-recovery-finance-scope.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/client-finance-scope.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/client-finance-traces.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/finance-authority.http.db-gated.integration.spec.ts

@@ -17,6 +17,7 @@ const GATE = new RegExp([
   // Masraf süzgeçleri iki kuralı birlikte uygular (expense-view-scope.ts, expense-visibility.ts).
   'readScopeWhere', 'viewScopeWhere', 'requestWriteScopeWhere', 'expenseScopeWhere', 'embeddedExpenseScope', 'assertRequestVisible', 'reversalParentForActor', 'caseExpenseTotalsHidden', 'assert\\w*ExpensesVisible',
   // Kendi kapısını çağıran ortak okumalar.
+  'caseRecoveryHidden', 'recoveryReportScope', 'recoveryTotalHidden', 'this\\.recoveryHidden', 'outboxActorWhere', 'isRecoveryActionHidden', 'timelineRecoveryWhere', 'hiddenFactKey', // soru 61
   'projectTaskCards', 'visibleKeys', 'assertStatementVisible', 'findOneForActor',
 ].map((name) => `${name}\\(`).join('|'));
 const source = (file: string) => readFileSync(join(MODULES_DIR, file), 'utf8');

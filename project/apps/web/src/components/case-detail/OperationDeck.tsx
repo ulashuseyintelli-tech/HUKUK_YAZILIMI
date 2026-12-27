@@ -361,7 +361,8 @@ const formatCollectionAmount = (n: number, currency?: string | null) =>
 const MIXED_COLLECTION_CURRENCY_REASON =
   "Tahsilatlar birden fazla para biriminde; tutarlar çevrilmez ve tek toplamda birleştirilmez.";
 // Kaynağı READY olmayan alanın metni: sayı ya da "kayıt yok" beyanı DEĞİLDİR.
-const UNAVAILABLE_CARD_TEXT: Record<UnavailableSourceStatus, string> = {
+const UNAVAILABLE_CARD_TEXT: Record<UnavailableSourceStatus | "DENIED", string> = {
+  DENIED: "Mali bilgi görme izniniz yok; gösterilmiyor",
   NOT_CONNECTED: "Bu bilgi henüz bu ekrana bağlanmadı",
   LOADING: "Yükleniyor…",
   ERROR: "Bu bilgi okunamadı",

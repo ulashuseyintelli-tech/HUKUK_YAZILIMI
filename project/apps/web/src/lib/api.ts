@@ -5883,7 +5883,9 @@ export interface DebtorDetailDTO extends DebtorListItemDTO {
   service: ServiceDTO;
   assets: AssetsDTO;
   riskFlags: string[];
-  financialSummary?: DebtorFinancialSummaryDTO;
+  financialSummary?: DebtorFinancialSummaryDTO | null;
+  /** Soru 61: tahsilat özeti görüntüleyene kapalı (financialSummary null gelir). */
+  recoveryHidden?: boolean;
   staleDays?: number;
   quickNote?: string;
   issues: DebtorIssue[];

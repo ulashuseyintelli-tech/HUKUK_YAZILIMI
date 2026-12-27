@@ -21,13 +21,14 @@ import { recordCurrencyCode } from "@/lib/record-currency-display";
  *  - NOT_CONNECTED: durum bildirilmedi (varsayılan — güvenli taraf)
  *  - LOADING: ilk okuma sürüyor; gösterilebilecek başarılı veri yok
  *  - ERROR: okunamadı ve gösterilebilecek başarılı veri yok
+ *  - DENIED: görüntüleyenin müvekkil mali izni yok; yeniden denemek sonucu değiştirmez, sayı ve "kayıt yok" yazılmaz
  *  - READY: okundu; sıfır ve boş liste GERÇEK sıfır / gerçek "kayıt yok"tur
  *  - REFRESHING: son başarılı veri ekranda, yeniden okunuyor
  *  - REFRESH_FAILED: son başarılı veri ekranda, yeniden okuma düştü
  */
-export type FinanceSourceStatus = "NOT_CONNECTED" | "LOADING" | "ERROR" | "READY" | "REFRESHING" | "REFRESH_FAILED";
+export type FinanceSourceStatus = "NOT_CONNECTED" | "LOADING" | "ERROR" | "DENIED" | "READY" | "REFRESHING" | "REFRESH_FAILED";
 /** Gösterilecek veri yokken yazılan durum. */
-export type FinanceSourceUnavailableStatus = "NOT_CONNECTED" | "LOADING" | "ERROR";
+export type FinanceSourceUnavailableStatus = "NOT_CONNECTED" | "LOADING" | "ERROR" | "DENIED";
 /** Son başarılı veri ekrandayken yazılan yenileme durumu. */
 export type FinanceSourceRefreshStatus = "REFRESHING" | "REFRESH_FAILED";
 
@@ -68,6 +69,7 @@ export function resolveFinanceSourceView(status: unknown): FinanceSourceView {
       return withData(status);
     case "LOADING":
     case "ERROR":
+    case "DENIED":
     case "NOT_CONNECTED":
       return withoutData(status);
     case undefined:
@@ -98,7 +100,7 @@ export interface FinanceSourceReadState {
  * okuma tamamlanana kadar LOADING, o okuma düşerse ERROR döner — READY dönmez. Başka bir bağlam için başlatılmış okumanın
  * `loading` / `failed` bilgisi bu bağlama taşınmaz.
  */
-export function deriveFinanceSourceStatus(state: FinanceSourceReadState): Exclude<FinanceSourceStatus, "NOT_CONNECTED"> {
+export function deriveFinanceSourceStatus(state: FinanceSourceReadState): Exclude<FinanceSourceStatus, "NOT_CONNECTED" | "DENIED"> {
   const { contextKey } = state;
   if (contextKey === null) return "LOADING";
   const attemptIsCurrent = state.attemptKey === contextKey;

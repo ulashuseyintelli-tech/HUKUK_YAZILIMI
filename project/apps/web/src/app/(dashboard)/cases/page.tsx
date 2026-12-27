@@ -56,6 +56,8 @@ interface CaseItem {
   notificationStatus?: string;
   automationStatus?: string;
   lastCollectionDate?: string;
+  /** Soru 61: tahsilat bilgisi görüntüleyene kapalı; tarihin boş olması "tahsilat yok" demek değildir. */
+  recoveryHidden?: boolean;
   // Masraf talebi alanları
   expenseRequestStatus?: string;
   /** `null`: dosyanın masrafı var ya da olabilir, ama kişinin görme izni yok. */
@@ -1441,6 +1443,7 @@ export default function CasesPage() {
           break;
         }
         case "no-collection-90d": {
+          if (caseAny.recoveryHidden) return false;
           if (caseAny.lastCollectionDate) {
             const collDate = new Date(caseAny.lastCollectionDate);
             if (collDate >= day90Ago) return false;
@@ -2137,6 +2140,12 @@ export default function CasesPage() {
       {cases.some((c) => c.expenseTotals === null) && (
         <p data-testid="expense-hidden-notice" className="mb-3 text-xs text-amber-700">
           Bazı dosyaların masraf bilgisi, görme izniniz olmadığı için gösterilmiyor; bu dosyalar masraf süzgeçlerine ve sayaçlarına eksik yansır.
+        </p>
+      )}
+
+      {cases.some((c) => c.recoveryHidden) && (
+        <p data-testid="recovery-hidden-notice" className="mb-3 text-xs text-amber-700">
+          Bazı dosyaların tahsilat bilgisi, müvekkilin mali bilgisini görme izniniz olmadığı için gösterilmiyor; bu dosyalar tahsilat süzgeçlerine ve sayaçlarına girmez.
         </p>
       )}
 

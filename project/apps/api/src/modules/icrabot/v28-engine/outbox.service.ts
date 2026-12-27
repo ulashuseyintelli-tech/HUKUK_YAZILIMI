@@ -17,6 +17,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AggregateVersionAllocator } from '../domain-event-ingest';
 import { OutboxScope, outboxScopeWhere } from './outbox-scope';
+import { outboxActorWhere } from './recovery-scope';
 import type { PredefinedOutboxSkip } from './outbox-predefined-skips';
 import {
   getIcrabotOutboxMaxAttempts,
@@ -151,7 +152,7 @@ export class OutboxService {
   async getPendingActions(scope: OutboxScope, limit = 100): Promise<any[]> {
     return (this.prisma as any).icrabotOutboxAction.findMany({
       where: {
-        ...outboxScopeWhere(scope),
+        ...(await outboxActorWhere(this.prisma, scope)),
         status: 'pending',
         OR: [
           { nextRetryAt: null },
@@ -173,7 +174,7 @@ export class OutboxService {
   async getRetryableActions(scope: OutboxScope, limit = 100): Promise<any[]> {
     return (this.prisma as any).icrabotOutboxAction.findMany({
       where: {
-        ...outboxScopeWhere(scope),
+        ...(await outboxActorWhere(this.prisma, scope)),
         status: 'failed',
         nextRetryAt: { lte: new Date() },
         attemptCount: { lt: this.maxAttempts },
@@ -463,7 +464,7 @@ export class OutboxService {
       limit?: number;
     },
   ): Promise<any[]> {
-    const where: any = { ...outboxScopeWhere(scope), caseId };
+    const where: any = { ...(await outboxActorWhere(this.prisma, scope)), caseId };
     if (options?.status) where.status = options.status;
     if (options?.actionType) where.actionType = options.actionType;
 
@@ -486,7 +487,7 @@ export class OutboxService {
   async getStats(scope: OutboxScope): Promise<Record<OutboxStatus, number>> {
     const stats = await (this.prisma as any).icrabotOutboxAction.groupBy({
       by: ['status'],
-      where: outboxScopeWhere(scope),
+      where: await outboxActorWhere(this.prisma, scope),
       _count: true,
     });
 
@@ -510,7 +511,7 @@ export class OutboxService {
    */
   async getDeadLetterQueue(scope: OutboxScope, limit = 100): Promise<any[]> {
     return (this.prisma as any).icrabotOutboxAction.findMany({
-      where: { ...outboxScopeWhere(scope), status: 'dead' },
+      where: { ...(await outboxActorWhere(this.prisma, scope)), status: 'dead' },
       orderBy: { updatedAt: 'desc' },
       take: limit,
     });
@@ -532,7 +533,7 @@ export class OutboxService {
   async retryDeadAction(scope: OutboxScope, actionId: string): Promise<void> {
     const result = await (this.prisma as any).icrabotOutboxAction.updateMany({
       where: {
-        ...outboxScopeWhere(scope),
+        ...(await outboxActorWhere(this.prisma, scope)),
         id: actionId,
         status: 'dead',
       },
@@ -560,7 +561,7 @@ export class OutboxService {
    */
   async getAction(scope: OutboxScope, actionId: string): Promise<OutboxActionResponse | null> {
     const action = await (this.prisma as any).icrabotOutboxAction.findFirst({
-      where: { ...outboxScopeWhere(scope), id: actionId },
+      where: { ...(await outboxActorWhere(this.prisma, scope)), id: actionId },
     });
     return action ? this.toApiFormat(action) : null;
   }

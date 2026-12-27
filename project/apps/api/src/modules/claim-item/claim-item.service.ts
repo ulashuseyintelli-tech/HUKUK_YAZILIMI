@@ -52,6 +52,8 @@ import {
 import { throwClaimItemFormationContextRequired } from './claim-item-formation-containment';
 import { buildClaimSummaryCurrencyStatus, sumClaimSummaryTotals } from './claim-summary-currency';
 import { CekAutoGenerateFormationService } from './formation-cek/cek-auto-generate-formation.service';
+import { caseRecoveryHidden, hideClaimRecovery } from '../work-scope-permission/case-recovery-scope';
+import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
 import {
   CLAIM_ITEM_ADD_INTEREST_REMOVED_MESSAGE,
   CLAIM_ITEM_RECALCULATE_INTEREST_REMOVED_MESSAGE,
@@ -297,10 +299,15 @@ export class ClaimItemService {
         throw new ConflictException('ClaimItem low-impact update is not supported inside a caller transaction.');
       }
       const data = await this.applyLowImpactMetadataUpdate(tenantId, actorUserId, id, patch);
-      return { applied: true, approvalRequired: false, data };
+      // Soru 61 (A): açıklama değişikliği izin istemez; yanıtı izinsiz kişiye tahsil edilen tutarı taşımaz.
+      const hidden = await caseRecoveryHidden(this.prisma, tenantId, actorUserId, data.caseId);
+      return { applied: true, approvalRequired: false, data: hidden ? hideClaimRecovery(data) : data };
     }
 
     const existing = database ? await this.findOneIn(database, tenantId, id) : await this.findOne(tenantId, id);
+    // Soru 61 (A): tutarı etkileyen değişiklik tahsil edilenle karşılaştırılır; yanıtı ve onay talebi tahsilatı ele verirdi.
+    // Dosya açılışı (`database`) yeni kalemi yazar; orada tahsilat yoktur.
+    if (!database) await assertClientFinanceVisible(this.prisma, tenantId, actorUserId, { cases: { id: existing.caseId } });
     assertInvoiceClaimItemTypeTransitionAllowed(existing, dto.itemType);
     this.assertUpdateInvariants(existing, dto);
     await this.assertNoActiveLiabilitySelectionForLegacyPatch(tenantId, id, patch, database);

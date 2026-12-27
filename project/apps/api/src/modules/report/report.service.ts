@@ -221,7 +221,8 @@ export class ReportService {
   }
 
   // 3. Risk Yönetimi Raporu
-  async getRiskReport(tenantId: string, riskId?: string, caseFilter?: Prisma.CaseWhereInput) {
+  /** `byScore` false: puanın bir kısmı görüntüleyene kapalıdır (soru 61); sıra puanı ele vermesin diye dosya numarasıdır. */
+  async getRiskReport(tenantId: string, riskId?: string, caseFilter?: Prisma.CaseWhereInput, byScore = true) {
     const where: any = caseWhere(tenantId, caseFilter);
     if (riskId) where.riskId = riskId;
 
@@ -237,7 +238,7 @@ export class ReportService {
         asama: { select: { name: true } },
         durumEtiketi: { select: { name: true, color: true } },
       },
-      orderBy: { riskScore: 'desc' },
+      orderBy: byScore ? { riskScore: 'desc' } : [{ fileNumber: 'asc' }, { id: 'asc' }],
       take: 100,
     });
 

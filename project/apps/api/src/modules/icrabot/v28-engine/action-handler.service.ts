@@ -34,7 +34,8 @@ import {
   lockCaseStatus,
 } from '../../case-status/pending-financial-close';
 import { OutboxService, OutboxFailureMarkResult } from './outbox.service';
-import { isCaseVisibleInScope, OutboxScope, outboxRowInScope, outboxScopeWhere } from './outbox-scope';
+import { isCaseVisibleInScope, OutboxScope, outboxRowInScope } from './outbox-scope';
+import { isRecoveryActionHidden, outboxActorWhere } from './recovery-scope';
 import { TimelineService } from './timeline.service';
 import { FactStoreService } from './factstore.service';
 import { maskPhone } from '../../../common/pii-mask.util';
@@ -179,7 +180,8 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
     // satirin tenant'inin cagiranin kapsamiyla esleştigini yeniden dogrular.
     // Kapsam disi satir "bulunamadi" ile AYNI sekilde doner (varlik sizintisi yok)
     // ve HICBIR state mutation (claim/attempt/timeline/feedback) uretilmez.
-    if (!outboxRowInScope(action, scope)) {
+    // Soru 61 (A): izinsiz kişi tahsilat olayını çalıştıramaz; yanıt var olmayan satırla aynıdır.
+    if (!outboxRowInScope(action, scope) || (await isRecoveryActionHidden(this.prisma, scope, action))) {
       return {
         success: false,
         actionId,
@@ -1139,7 +1141,7 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
     // V28-XTEN-I03: onceki hali TUM tenant'larin outbox sayimlarini donen global
     // aggregate'ti. `IcrabotOutboxAction.tenantId` NOT NULL oldugu icin burada
     // gercek kolon predicate'i kullanilabilir (OUTBOX-F4 ile ayni kapsam sozlesmesi).
-    const scoped = outboxScopeWhere(scope);
+    const scoped = await outboxActorWhere(this.prisma, scope);
 
     for (const actionType of this.handlers.keys()) {
       const [total, success, failed] = await Promise.all([

@@ -11,6 +11,10 @@ import {
   Optional,
 } from "@nestjs/common";
 import { CaseViewScoped, CaseViewScopedByObject } from "../case/case-view-scope.guard";
+import { PrismaService } from "../../prisma/prisma.service";
+import { hideExternalCaseRecovery } from "../work-scope-permission/case-recovery-scope";
+import { isClientFinanceHidden } from "../work-scope-permission/client-finance-scope";
+import { ClientFinanceScoped } from "../work-scope-permission/client-finance-scope.guard";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
 import { ThirdPartyService } from "./third-party.service";
 import type { ExternalCaseReceiptInput } from "./third-party.service";
@@ -44,6 +48,8 @@ export class ThirdPartyController {
     private externalCaseStatusTransition: ExternalCaseStatusTransitionService,
     // F02 P3 tarama S4: kiracı geneli gecikmiş ihbarname listesinde satır süzgeci (bayrak açıkken zorunlu; yoksa 403)
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
+    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (kural açıkken eksikse kapalı).
+    @Optional() private readonly prisma?: PrismaService,
   ) {}
 
   // ==================== THIRD PARTY CRUD ====================
@@ -166,12 +172,18 @@ export class ThirdPartyController {
    */
   @CaseViewScopedByObject("caseDebtor", "caseDebtorId") // F02 P3 tarama S4: dosya, dosya borçlusu satırından çözülür
   @Get("case-debtors/:caseDebtorId/external-cases")
-  getExternalCases(
+  async getExternalCases(
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") actorUserId: string,
     @Param("caseDebtorId") caseDebtorId: string
   ) {
-    return this.thirdPartyService.getExternalCases(tenantId, caseDebtorId, actorUserId);
+    const rows = await this.thirdPartyService.getExternalCases(tenantId, caseDebtorId, actorUserId);
+    return (await this.recoveryHidden(tenantId, actorUserId, caseDebtorId)) ? rows.map(hideExternalCaseRecovery) : rows;
+  }
+
+  /** Soru 61 (A): dosyanın tahsilat bilgisi bu kişiden gizli mi? Haricî dosyanın durumu ve tahsil edileni buna bağlıdır. */
+  private recoveryHidden(tenantId: string, actorUserId: string, caseDebtorId: string): Promise<boolean> {
+    return isClientFinanceHidden(this.prisma, tenantId, actorUserId, { cases: { debtors: { some: { id: caseDebtorId } } } });
   }
 
   /**
@@ -180,19 +192,22 @@ export class ThirdPartyController {
    */
   @CaseViewScopedByObject("caseDebtor", "caseDebtorId") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post("case-debtors/:caseDebtorId/external-cases")
-  createExternalCase(
+  async createExternalCase(
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") actorUserId: string,
     @Param("caseDebtorId") caseDebtorId: string,
     @Body() dto: CreateExternalCaseDto
   ) {
-    return this.thirdPartyService.createExternalCase(tenantId, caseDebtorId, dto, actorUserId);
+    const row = await this.thirdPartyService.createExternalCase(tenantId, caseDebtorId, dto, actorUserId);
+    // Aynı kayıt daha önce açılmışsa var olan satır döner; izinsiz kişide yeni kayıtla aynı biçimdedir.
+    return (await this.recoveryHidden(tenantId, actorUserId, caseDebtorId)) ? hideExternalCaseRecovery(row) : row;
   }
 
   /**
    * Dış dosya güncelle (yalnız metadata — attachmentStatus BURADAN değişmez)
    * PUT /external-cases/:id
    */
+  @ClientFinanceScoped("externalCase", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScopedByObject("externalCase", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Put("external-cases/:id")
   updateExternalCase(
@@ -209,6 +224,7 @@ export class ThirdPartyController {
    * DEBTOR-EXTERNAL-CASE-STATUS-INTEGRITY-P1-I15-D2-I02 (OWNER-RATIFIED).
    * POST /external-cases/:id/transition-status
    */
+  @ClientFinanceScoped("externalCase", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScopedByObject("externalCase", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post("external-cases/:id/transition-status")
   transitionExternalCaseStatus(
@@ -225,6 +241,7 @@ export class ThirdPartyController {
    * DEBTOR-EXTERNAL-CASE-STATUS-INTEGRITY-P1-I15-D2-I02 (OWNER-RATIFIED).
    * POST /external-cases/:id/close
    */
+  @ClientFinanceScoped("externalCase", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScopedByObject("externalCase", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post("external-cases/:id/close")
   closeExternalCase(
@@ -240,6 +257,7 @@ export class ThirdPartyController {
    * Dış dosyaya tahsilat ekle
    * POST /external-cases/:id/collection
    */
+  @ClientFinanceScoped("externalCase", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScopedByObject("externalCase", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post("external-cases/:id/collection")
   async addExternalCaseCollection(
@@ -277,6 +295,7 @@ export class ThirdPartyController {
    * Dış dosya sil
    * DELETE /external-cases/:id
    */
+  @ClientFinanceScoped("externalCase", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScopedByObject("externalCase", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Delete("external-cases/:id")
   deleteExternalCase(

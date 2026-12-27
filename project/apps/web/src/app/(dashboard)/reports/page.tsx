@@ -26,7 +26,9 @@ interface DashboardStats {
   totalCases: number;
   activeCases: number;
   closedCases: number;
-  totalCollection: number;
+  totalCollection: number | null;
+  /** Soru 61: toplamın bir parçası görüntüleyene kapalı; toplam null gelir. */
+  recoveryHidden?: boolean;
   byTakipTuru: { takipTuru: string; count: number }[];
 }
 
@@ -75,7 +77,7 @@ export default function ReportsPage() {
   const [activeTab, setActiveTab] = useState("dashboard");
   const [loading, setLoading] = useState(true);
   const [dashboardStats, setDashboardStats] = useState<DashboardStats | null>(null);
-  const [riskReport, setRiskReport] = useState<{ summary: RiskSummary[]; cases: any[] } | null>(null);
+  const [riskReport, setRiskReport] = useState<{ summary: RiskSummary[]; cases: any[]; recoveryHidden?: boolean } | null>(null);
   const [durumReport, setDurumReport] = useState<any[]>([]);
   const [caseList, setCaseList] = useState<CaseListItem[]>([]);
   // WSMR-A4q: okuma HATASI ilgili "Henüz ... yok" render'i ile AYNI görünemez.
@@ -433,7 +435,11 @@ export default function ReportsPage() {
                     </div>
                     <div>
                       <p className="text-sm text-muted-foreground">Toplam Tahsilat</p>
+                      {dashboardStats.recoveryHidden ? (
+                        <p className="text-xs text-gray-600">Toplam gösterilmiyor: bazı dosyaların tahsilat bilgisi, müvekkilin mali bilgisini görme izniniz olmadığı için size kapalı.</p>
+                      ) : (
                       <p className="text-2xl font-bold">{Number(dashboardStats.totalCollection).toLocaleString("tr-TR")} ₺</p>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -807,7 +813,10 @@ export default function ReportsPage() {
 
               {/* Yüksek Riskli Dosyalar */}
               <div className="bg-white rounded-xl border p-6">
-                <h3 className="font-semibold mb-4">Risk Skoruna Göre Dosyalar</h3>
+                <h3 className="font-semibold mb-4">{riskReport.recoveryHidden ? "Dosyalar" : "Risk Skoruna Göre Dosyalar"}</h3>
+                {riskReport.recoveryHidden && (
+                  <p className="mb-3 text-xs text-gray-600">Risk puanı tahsilattan hesaplanır. Müvekkilin mali bilgisini görme izniniz olmayan dosyaların puanı gösterilmez; liste puana göre değil dosya numarasına göre sıralanmıştır.</p>
+                )}
                 <div className="space-y-2">
                   {riskReport.cases.slice(0, 10).map((c, i) => (
                     <div key={i} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
@@ -817,6 +826,7 @@ export default function ReportsPage() {
                       </div>
                       <div className="flex items-center gap-3">
                         <span className="text-sm" style={{ color: c.riskColor }}>{c.risk}</span>
+                        {c.recoveryHidden ? <span className="text-xs text-gray-500">puan gösterilmiyor</span> : (
                         <span className={`px-2 py-1 rounded text-xs font-bold ${
                           (c.riskScore || 0) >= 70 ? 'bg-red-100 text-red-700' :
                           (c.riskScore || 0) >= 40 ? 'bg-yellow-100 text-yellow-700' :
@@ -824,6 +834,7 @@ export default function ReportsPage() {
                         }`}>
                           {c.riskScore || 0}
                         </span>
+                        )}
                       </div>
                     </div>
                   ))}

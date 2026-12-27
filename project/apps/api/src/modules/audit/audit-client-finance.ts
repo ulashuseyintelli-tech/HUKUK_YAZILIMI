@@ -4,8 +4,10 @@ import { isClientFinanceHidden } from '../work-scope-permission/client-finance-s
 
 /** Satırı müvekkilin mali verisini (tutar ya da varlığını) taşıyan denetim kaydı türleri. Yeni mali tür buraya yazılır. */
 export const CLIENT_FINANCE_AUDIT_ENTITIES = [
-  'AccountingJournalEntry', 'BalanceLedgerOwner', 'CaseDocument', 'CASE_FEE_AGREEMENT', 'ClientFinancialDisclosureVersion', 'ClientOffset', 'ClientPayout',
+  'AccountingJournalEntry', 'BalanceLedgerOwner', 'BANK_SETTLEMENT_EVIDENCE', 'BANK_TRANSACTION', 'CaseDocument', 'CASE_FEE_AGREEMENT', 'ClientFinancialDisclosureVersion', 'ClientOffset', 'ClientPayout',
   'ClientPayoutManualReversal', 'ClientStatement', 'ClientStatementNativeSet',
+  // Soru 61 (A): borçludan tahsilat, eşleşen banka hareketi, haricî dosya tahsilatı ve tahsil edilen tutarı taşıyan alacak kalemi.
+  'ClaimItem', 'COLLECTION', 'EXTERNAL_CASE',
 ] as const;
 /** Mali olmayan türe (görev) yazılan ama müvekkil ekstresinin üretildiğini, ekstre kimliğiyle söyleyen işlemler. */
 export const CLIENT_FINANCE_AUDIT_ACTIONS = ['MONTHLY_STATEMENT_SKIP_RESOLVED'] as const;

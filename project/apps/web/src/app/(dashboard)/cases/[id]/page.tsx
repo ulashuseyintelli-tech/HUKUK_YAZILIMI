@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { isAllocationHeldCollection } from "@/lib/collection-allocation-hold";
 import { deriveFinanceSourceStatus, financeSourceContextKey } from "@/lib/operation-deck-finance-sources";
+import { isClientFinanceDenied, RECOVERY_HIDDEN_REASON } from "@/lib/recovery-scope";
 import { recordCurrencySuffix, sharedRecordCurrency } from "@/lib/record-currency-display";
 import { statusApprovalPendingMessage } from "@/lib/guarded-edge";
 import { useGuardedAction } from "@/components/guarded-edge/use-guarded-action";
@@ -844,6 +845,8 @@ export default function CaseDetailPage() {
     byCurrency: Record<string, { totalClaim: number; totalCollected: number; totalExpense: number; expenseCollected: number; includesSharedCase: boolean }>;
     /** Y-4: en az bir dosyanın masrafı kullanıcının masraf kapsamı dışında → masraf toplamı yazılmaz. */
     expenseHidden: boolean;
+    /** Soru 61: en az bir dosyanın tahsilatı görüntüleyene kapalı → tahsilat toplamı ve oranı yazılmaz. */
+    recoveryHidden: boolean;
     totalReceivable: number;
     totalCollected: number;
     totalExpense: number;
@@ -983,6 +986,8 @@ export default function CaseDetailPage() {
   const financeFetchTokenRef = useRef(0);
   const [financeAttemptKey, setFinanceAttemptKey] = useState<string | null>(null);
   const [financeLoadedKey, setFinanceLoadedKey] = useState<string | null>(null);
+  // Soru 61: tahsilat izin nedeniyle reddedildi; "ödeme yok" ya da okuma hatası DEĞİLDİR, alacak kalemleri okunmaya devam eder.
+  const [collectionsDenied, setCollectionsDenied] = useState(false);
   const [financialSummaryRefreshKey, setFinancialSummaryRefreshKey] = useState(0);
   
   // Due Modal State
@@ -1282,11 +1287,15 @@ export default function CaseDetailPage() {
       setFinanceAttemptKey(contextKey);
       const [duesRes, collectionsRes] = await Promise.all([
         api.getCaseDues(params.id as string),
-        api.getCaseCollections(params.id as string),
+        api.getCaseCollections(params.id as string).catch((error: unknown) => {
+          if (isClientFinanceDenied(error)) return null;
+          throw error;
+        }),
         fetchDispositions(),
       ]);
       if (!isMountedRef.current || token !== financeFetchTokenRef.current) return; // bayat/unmount
       setDues(duesRes || []);
+      setCollectionsDenied(collectionsRes === null);
       setCollections(collectionsRes || []);
       setFinanceLoadedKey(contextKey);
     } catch (error) {
@@ -1499,13 +1508,15 @@ export default function CaseDetailPage() {
 
   // Operasyon Masası "Finans" sekmesinin iki bağlı kaynağı AYRI durum taşır: biri okunmuşken diğeri okunmamış olabilir.
   // İlk okuma bitmeden READY denmez (bayraklar `false` başlar; "henüz okunmadı" ile "okundu, boş" bu türetmeyle ayrılır).
-  const collectionsSourceStatus = deriveFinanceSourceStatus({
+  const collectionsReadStatus = deriveFinanceSourceStatus({
     contextKey: financeContextKey,
     loadedKey: financeLoadedKey,
     attemptKey: financeAttemptKey,
     loading: loadingFinance,
     failed: financeLoadError !== null,
   });
+  const recoveryDenied = collectionsDenied && financeLoadedKey === financeContextKey;
+  const collectionsSourceStatus = recoveryDenied && collectionsReadStatus !== "LOADING" ? "DENIED" : collectionsReadStatus;
   const expenseRequestsSourceStatus = deriveFinanceSourceStatus({
     contextKey: financeContextKey,
     loadedKey: expenseThreeViewLoadedKey,
@@ -1944,6 +1955,8 @@ export default function CaseDetailPage() {
       // hiçbir para biriminde sayı yazılmaz, yerine "—" ve neden gösterilir.
       const expenseHidden = cases.some((c: any) => isPrimaryClientCase(c) && c.expenseTotals === null);
 
+      const recoveryHidden = cases.some((c: any) => isPrimaryClientCase(c) && c.recoveryHidden === true);
+
       cases.forEach((c: any) => {
         if (!isPrimaryClientCase(c)) return;
         const currency = c.currency || 'TRY';
@@ -1973,6 +1986,7 @@ export default function CaseDetailPage() {
         // Finansal veriler para birimine göre gruplu
         byCurrency,
         expenseHidden,
+        recoveryHidden,
         // TRY toplamları (geriye uyumluluk)
         totalReceivable: byCurrency['TRY']?.totalClaim || 0,
         totalCollected: byCurrency['TRY']?.totalCollected || 0,
@@ -3256,16 +3270,20 @@ export default function CaseDetailPage() {
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between mb-2">
                     <h4 className="text-[11px] font-semibold text-gray-700">Ödemeler</h4>
+                    {!recoveryDenied && (
                     <button 
                       className="text-[9px] text-green-600 hover:text-green-800 hover:underline"
                       onClick={() => { setEditingCollection(null); setCollectionModalOpen(true); }}
                     >
                       + Yeni Ödeme
                     </button>
+                    )}
                   </div>
                   <div className="bg-[#FAFAFB] border border-[#E5E7EB] rounded-lg p-2 min-h-[80px] max-h-[150px] overflow-y-auto">
                     {loadingFinance ? (
                       <p className="text-[9px] text-gray-400 text-center py-2">Yükleniyor...</p>
+                    ) : recoveryDenied ? (
+                      <p data-testid="case-payments-denied" className="text-[9px] text-gray-600 text-center py-2">{RECOVERY_HIDDEN_REASON}</p>
                     ) : financeLoadError && collections.length === 0 ? (
                       // WSMR-A4w: okuma HATASI "Henüz ödeme yok" ile AYNI UI DEGILDIR.
                       <div className="text-center py-2" role="alert">
@@ -4591,7 +4609,7 @@ export default function CaseDetailPage() {
                       <div key={currency} className="bg-white rounded-lg p-2 border border-emerald-100">
                         <div className="flex items-center justify-between mb-1">
                           <span className="text-[10px] font-medium text-gray-500">{currency}</span>
-                          {data.totalClaim > 0 && (
+                          {data.totalClaim > 0 && !clientStats.recoveryHidden && (
                             <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${
                               ratio >= 0.6 ? 'bg-emerald-100 text-emerald-700' :
                               ratio >= 0.3 ? 'bg-amber-100 text-amber-700' : 'bg-red-100 text-red-700'
@@ -4607,7 +4625,7 @@ export default function CaseDetailPage() {
                             {caseTotalLabel}
                           </div>
                           <div>
-                            <p className="text-xs font-bold text-emerald-600">{formatCurrency(data.totalCollected)}</p>
+                            <p className="text-xs font-bold text-emerald-600">{clientStats.recoveryHidden ? '—' : formatCurrency(data.totalCollected)}</p>
                             <p className="text-[8px] text-gray-500">Tahsil</p>
                             {caseTotalLabel}
                           </div>
@@ -4631,6 +4649,9 @@ export default function CaseDetailPage() {
                   )}
                   {clientStats.expenseHidden && (
                     <p className="text-[10px] text-gray-600">Masraf toplamı gösterilmiyor: bazı masraf talepleri görüntüleme kapsamınız dışında.</p>
+                  )}
+                  {clientStats.recoveryHidden && (
+                    <p className="text-[10px] text-gray-600">{RECOVERY_HIDDEN_REASON}</p>
                   )}
                   {Object.keys(clientStats.byCurrency).length === 0 && (
                     <p className="text-xs text-gray-400 text-center py-2">Finansal veri yok</p>
