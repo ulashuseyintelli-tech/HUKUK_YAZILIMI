@@ -6,6 +6,8 @@ import { EXPECTED_LEGACY_MIRROR } from '../uyap/numeric-interest-projection.adap
 export const CHECK_PENALTY_MISSING_CODE = 'CEK_TAZMINATI_KALEMI_YOK';
 export const CHECK_PENALTY_MISSING_MESSAGE =
   'Dosyada çek tazminatı kalemi yok; metin biçimi ise tutarını yazmadan çek tazminatı istiyor. Belge üretilmedi. Tazminat istenecekse alacak kalemi olarak ekleyin; istenmeyecekse takip talebini PDF ya da Word olarak alın (o biçimler yalnız kayıtlı kalemleri ister).';
+/** Tazminat genel "Tazminat" türüyle kayıtlıysa yeni kalem açmak onu ikinci kez istetir. */
+const OTHER_PENALTY_NOTE = ' Dosyada "Tazminat" türünde bir kalem var; bu çek tazminatıysa ikinci bir kalem eklemeyin, takip talebini PDF ya da Word olarak alın.';
 
 /** Tazminat kalemi tutarıyla toplamın içindedir: sabit cümle onu ikinci kez istemez. */
 export const hasCheckPenaltyItem = (items: ReadonlyArray<{ readonly type: string }>): boolean => items.some((item) => item.type === 'CHECK_PENALTY');
@@ -16,7 +18,7 @@ export const withoutFixedCheckPenalty = (text: string): string => text.replace(/
 ///  - TemplateEngineService.getCaseData() (dosyadan üretilen çek takip talebinin metin biçimi)
 /// </remarks>
 export function assertCheckPenaltyRecorded(items: ReadonlyArray<{ readonly type: string }>): void {
-  if (!hasCheckPenaltyItem(items)) throw new BadRequestException({ code: CHECK_PENALTY_MISSING_CODE, message: CHECK_PENALTY_MISSING_MESSAGE });
+  if (!hasCheckPenaltyItem(items)) throw new BadRequestException({ code: CHECK_PENALTY_MISSING_CODE, message: CHECK_PENALTY_MISSING_MESSAGE + (items.some((item) => item.type === 'PENALTY') ? OTHER_PENALTY_NOTE : '') });
 }
 
 export const KAMBIYO_INTEREST_CONFLICT_CODE = 'KAMBIYO_FAIZ_METNI_CELISIYOR';

@@ -273,6 +273,13 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
       expect(await pdfCumlesi(id)).toContain('777,43');
     });
 
+    it('tazminat başka türde kayıtlıysa ileti ikinci kalem açtırmaz', async () => {
+      const id = await cekDosyasi();
+      await kalem(id, { itemType: 'PENALTY', amount: 77.74 });
+      const hata = JSON.parse(govde(await iste(`/template-engine/takip-talebi/case/${id}`)));
+      expect(hata.code).toBe('CEK_TAZMINATI_KALEMI_YOK');
+      expect(hata.message).toContain('ikinci bir kalem eklemeyin');
+    });
   });
   describe('kambiyo metni kayıtlı faizle çelişirse durur', () => {
     it.each([['CEK', 'CHECK'], ['SENET', 'BOND']])('%s: kanuni faiz kayıtlıyken "ticari faizi" yazan metin çıkmaz; kaydı yazan PDF çıkar', async (tur, type) => {
