@@ -947,7 +947,7 @@ export class CollectionService {
                   ? 'Dosyada daha sonraki tarihli bir ödeme mahsup edilmiş; bu ödeme onun faiz ve anapara ayrımını değiştirir. Mahsup yapılmadı, tahsilat kaydı ve bekletme korunur. Önce sonraki tarihli tahsilat iptal edilmeli, ardından ödemeler tarih sırasıyla mahsup edilmelidir.'
                   : ledger.accruedInterest?.reason === 'REVERSAL_ALLOCATION_MISSING'
                   ? 'Dosyada geri alınmış eski bir ödemenin hangi alacak kalemlerinden geri alındığı kayıtlı değil; kalemlerin kalan tutarı doğrulanamıyor. Mahsup yapılmadı, tahsilat kaydı ve bekletme korunur. Önce bu eski ters kayıt düzeltilmelidir.'
-                  : 'Ödeme gününe kadar işleyen faizin alacak kalemlerinde karşılandığı doğrulanamadı; mahsup yapılmadı, tahsilat kaydı ve bekletme korunur.'
+                  : 'Ödeme gününe kadar işleyen faizin alacak kalemlerinde karşılandığı doğrulanamadı; mahsup yapılmadı, tahsilat kaydı ve bekletme korunur. Takipten sonra işleyen faiz için dosyaya "Takip Sonrası Faiz" kalemi eklenmelidir.'
               : ledger.reason === 'UNRECONCILED_REMAINDER'
                 ? `Ödeme, seçilen borçlu için mevcut kurallarla mahsup edilebilen tutarı (${formatTl(ledger.unreconciled?.plannedAllocatedAmount ?? 0)}) ` +
                   `${formatTl(ledger.unreconciled?.excessAmount ?? 0)} aşıyor ve aşan tutar kalıcı fazla ödeme / bekletme kaydına alınamıyor; ` +

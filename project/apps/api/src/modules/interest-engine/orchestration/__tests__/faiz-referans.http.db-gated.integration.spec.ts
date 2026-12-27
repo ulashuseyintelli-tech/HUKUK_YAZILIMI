@@ -11,6 +11,7 @@ import { Test } from '@nestjs/testing';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { grantClientFinance } from '../../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../../test/test-db-env';
 import { StorageModule } from '../../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
@@ -50,6 +51,7 @@ describeWithDisposableDb('faiz referansı — HTTP + PostgreSQL', () => {
   const tenantId = `test-ci-faizref-${suffix}`;
   let officeId: string;
   let userId: string;
+  let clientId: string;
 
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
@@ -62,6 +64,9 @@ describeWithDisposableDb('faiz referansı — HTTP + PostgreSQL', () => {
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI FAIZREF', slug: tenantId } });
     officeId = (await prisma.office.create({ data: { tenantId, name: 'CI FAIZREF Büro' } })).id;
     userId = (await prisma.user.create({ data: { tenantId, role: 'ADMIN', email: `faizref-${suffix}@example.test`, name: 'Sentetik', surname: 'Admin' } })).id;
+    // Soru 17-B: bakiyeyi okuyan kişinin müvekkil izni açıkça verilir.
+    clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik müvekkil' } as never })).id;
+    await grantClientFinance(prisma, tenantId, userId, clientId);
     await prisma.rateSchedule.createMany({
       data: KATALOG.map((r, i) => ({
         tenantId: officeId, interestType: r.interestType, validFrom: day(r.validFrom), validTo: day(r.validTo), annualRate: r.annualRate, source: r.source, sourceRef: r.sourceRef,
@@ -81,7 +86,7 @@ describeWithDisposableDb('faiz referansı — HTTP + PostgreSQL', () => {
   async function yaz(kayit: UrunKaydi): Promise<{ caseId: string; onek: string }> {
     const run = randomUUID().slice(0, 8);
     const { metadata, ...dosya } = kayit.caseRow;
-    const row = await prisma.case.create({ data: { tenantId, fileNumber: `FR-${run}`, type: 'GENERAL_EXECUTION', ...dosya, ...(metadata ? { metadata } : {}) } as unknown as Prisma.CaseUncheckedCreateInput });
+    const row = await prisma.case.create({ data: { tenantId, clientId, fileNumber: `FR-${run}`, type: 'GENERAL_EXECUTION', ...dosya, ...(metadata ? { metadata } : {}) } as unknown as Prisma.CaseUncheckedCreateInput });
     for (const { id, ...instrument } of kayit.instruments) {
       await prisma.caseInstrument.create({ data: { ...instrument, id: `${run}-${id}`, tenantId, caseId: row.id, serialNo: `FR-${run}-${id}` } as unknown as Prisma.CaseInstrumentUncheckedCreateInput });
     }

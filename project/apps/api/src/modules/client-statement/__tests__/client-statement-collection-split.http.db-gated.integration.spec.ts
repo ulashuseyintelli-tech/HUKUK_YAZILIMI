@@ -48,7 +48,7 @@ const CODE = 'CLIENT_STATEMENT_COLLECTION_SPLIT_UNVERIFIED';
 const REASON = 'statement-collection-split-unverified';
 const FLAGS = ['CLIENT_STATEMENT_MONTHLY_DELIVERY', 'CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY', 'OUTBOUND_MESSAGING_DISABLED'] as const;
 type Split = readonly (readonly [string, number])[];
-const RIGHT: Split = [['INTEREST', 400], ['PRINCIPAL', 600]];
+const RIGHT: Split = [['POST_INTEREST', 400], ['PRINCIPAL', 600]];
 const WRONG: Split = [['PRINCIPAL', 1000]];
 
 class DbIdentityGuard implements CanActivate {
@@ -126,6 +126,9 @@ describeDb('YR-4b — ekstrede tahsilatın anapara / faiz ayrımı doğrulanır'
   };
   const newCase = async (clientId: string) => {
     const caseId = await createCase(db, { tenantId: tenant.tenantId, clientId, userId: tenant.userId, fileNumber: `YR4B-${suffix}-${++seq}`, currency: 'TRY' });
+    // Takip günü faizin başladığı gündür: işleyen faiz takip sonrasıdır ve avukat onu "Takip Sonrası Faiz" kalemiyle ekler (19-A).
+    // Takip öncesi türler (INTEREST, PRE_INTEREST) motorda ayrıca borca eklenir; aynı dönem için kullanılmaz.
+    await db.case.update({ where: { id: caseId }, data: { caseDate: new Date(`${START}T00:00:00Z`) } });
     const caseClientId = await linkClient(db, caseId, clientId, tenant.userId);
     await db.caseLawyer.create({ data: { caseId, lawyerId } });
     return { caseId, caseClientId };
@@ -159,7 +162,7 @@ describeDb('YR-4b — ekstrede tahsilatın anapara / faiz ayrımı doğrulanır'
     const clientId = await newClient();
     const file = await newCase(clientId);
     await claim(file.caseId, 'PRINCIPAL', 10_000, accruing(START));
-    await claim(file.caseId, 'INTEREST', 400, { sortOrder: 1 });
+    await claim(file.caseId, 'POST_INTEREST', 400, { sortOrder: 1 });
     return { clientId, ...file, collectionId: await pay(file, split) };
   };
   const resplit = async (collectionId: string, split: Split) => {
@@ -198,8 +201,8 @@ describeDb('YR-4b — ekstrede tahsilatın anapara / faiz ayrımı doğrulanır'
 
     it.each<[string, Split | null]>([
       ['mahsup kaydı hiç yok', null],
-      ['faiz bir kuruş eksik', [['INTEREST', 399.99], ['PRINCIPAL', 600.01]]],
-      ['faiz bir kuruş fazla', [['INTEREST', 400.01], ['PRINCIPAL', 599.99]]],
+      ['faiz bir kuruş eksik', [['POST_INTEREST', 399.99], ['PRINCIPAL', 600.01]]],
+      ['faiz bir kuruş fazla', [['POST_INTEREST', 400.01], ['PRINCIPAL', 599.99]]],
     ])('%s → 409', async (_label, split) => {
       const f = await seed(split);
       await refused(await create(f), f.clientId);
@@ -216,16 +219,16 @@ describeDb('YR-4b — ekstrede tahsilatın anapara / faiz ayrımı doğrulanır'
   it('masraf önce düşer, önceki ödemenin karşıladığı faiz ikinci kez beklenmez; sonraki ödeme yalnız yeni işleyen faizi taşır', async () => {
     const f = await seed(RIGHT);
     // kalan anapara 9.400 × 10 gün × %36,5 / 365 = 94,00
-    await db.claimItem.updateMany({ where: { caseId: f.caseId, itemType: 'INTEREST' }, data: { demandedAmount: 494 } });
-    const second = await pay(f, [['INTEREST', 94], ['PRINCIPAL', 906]], new Date('2026-10-21T09:00:00Z'));
+    await db.claimItem.updateMany({ where: { caseId: f.caseId, itemType: 'POST_INTEREST' }, data: { demandedAmount: 494 } });
+    const second = await pay(f, [['POST_INTEREST', 94], ['PRINCIPAL', 906]], new Date('2026-10-21T09:00:00Z'));
     const ok = await ROUTES['genel ekstre'](f);
     expect([ok.status, ok.body.message]).toEqual([201, undefined]);
-    await resplit(second, [['INTEREST', 93], ['PRINCIPAL', 907]]);
+    await resplit(second, [['POST_INTEREST', 93], ['PRINCIPAL', 907]]);
     await refused(await http('post', `/client-statements/${ok.body.id}/supersede`, body), f.clientId);
 
     const g = await seed(null);
-    await claim(g.caseId, 'EXPENSE', 700, { sortOrder: 2, interestAccrualStatus: 'NO_INTEREST' });
-    await allocate(g.collectionId, [['EXPENSE', 700], ['INTEREST', 300]]);
+    await claim(g.caseId, 'EXPENSE', 700, { dueDate: new Date(`${START}T00:00:00Z`), sortOrder: 2, interestAccrualStatus: 'NO_INTEREST' });
+    await allocate(g.collectionId, [['EXPENSE', 700], ['POST_INTEREST', 300]]);
     expect((await ROUTES['genel ekstre'](g)).status).toBe(201);
   });
 

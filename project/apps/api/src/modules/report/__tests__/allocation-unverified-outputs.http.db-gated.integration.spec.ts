@@ -45,7 +45,7 @@ describeDb('YR-4 — doğrulanamayan mahsuptan kesin çıktı üretilmez', () =>
   beforeEach(async () => {
     w = await createScopeWorld(db, 'yr4r');
     const client = await db.client.create({ data: { tenantId: w.tA, displayName: 'Sentetik Alacaklı', type: 'COMPANY' } as never });
-    await db.case.update({ where: { id: w.c.c1 }, data: { clientId: client.id, currency: 'TRY', caseStatus: 'DERDEST', principalAmount: 10_000 } });
+    await db.case.update({ where: { id: w.c.c1 }, data: { clientId: client.id, currency: 'TRY', caseStatus: 'DERDEST', principalAmount: 10_000, caseDate: new Date('2026-09-01T00:00:00Z') } });
     // Soru 17-B, 61-A: tahsilatı giren ve raporu okuyan sorumlu avukat dosyanın müvekkilinde mali izinlidir.
     await db.caseClient.create({ data: { caseId: w.c.c1, clientId: client.id, role: 'ALACAKLI' } });
     await grantClientFinance(db, w.tA, w.u.resp, client.id);
@@ -72,7 +72,7 @@ describeDb('YR-4 — doğrulanamayan mahsuptan kesin çıktı üretilmez', () =>
   };
   const read = async () => {
     const [report, cover, completion, balances] = await Promise.all([
-      http.get(w.u.resp, `/reports/case-debt/${w.c.c1}?calculationDate=2026-10-01`), http.get(w.u.resp, `/collections/cover/${w.c.c1}`),
+      http.get(w.u.resp, `/reports/case-debt/${w.c.c1}?calculationDate=2026-10-01`), http.get(w.u.resp, `/collections/cover/${w.c.c1}?date=2026-10-01`),
       http.get(w.u.resp, `/collections/check-completion/${w.c.c1}`), http.get(w.u.resp, `/cases/${w.c.c1}/debtor-balances`),
     ]);
     for (const res of [report, cover, completion, balances]) expect(res.status).toBe(200);
@@ -81,27 +81,29 @@ describeDb('YR-4 — doğrulanamayan mahsuptan kesin çıktı üretilmez', () =>
 
   it('ayrım doğruysa bütün tutarlar eskisi gibi döner', async () => {
     await item('PRINCIPAL', 10_000, accruing('2026-09-01'));
-    await item('INTEREST', 300, { sortOrder: 1 });
+    await item('POST_INTEREST', 300, { sortOrder: 1 });
     await collect();
     const { report, cover, completion, balances } = await read();
     expect(report.collectionDetails).toMatchObject({ allocationVerified: true, totalCollected: 1000, byType: { INTEREST: 300, PRINCIPAL: 700 } });
-    expect(report.balance).toMatchObject({ remainingDebt: 9000, remainingPrincipal: 9300 });
-    expect(cover).toMatchObject({ allocationVerified: true, remainingDebt: 9000, collectionDetails: { principal: 700, interest: 300 } });
-    expect(completion).toMatchObject({ canClose: false, remainingDebt: 9000 });
+    expect(report.balance).toMatchObject({ remainingDebt: 9300, remainingPrincipal: 9300 });
+    expect(cover).toMatchObject({ allocationVerified: true, remainingDebt: 9300, collectionDetails: { principal: 700, interest: 300 } });
+    // Kapanış denetimi bugünkü borcu okur: ödemeden sonra işleyen faiz de içindedir
+    expect(completion.canClose).toBe(false);
+    expect(completion.remainingDebt).toBeGreaterThan(9300);
     expect(balances.mahsupDogrulanamadi).toBeUndefined();
     expect(balances.borclular[0].kalemler.map((k: any) => k.kalan)).toEqual([9300, 0]);
   });
 
   it('faizi anaparaya yazılmış tahsilatta kırılım, kalanlar, borçlu bakiyesi ve eski fazla ödeme kesin değer taşımaz; tahsilat toplamı görünür', async () => {
     await item('PRINCIPAL', 10_000, accruing('2026-09-01'));
-    await item('INTEREST', 300, { sortOrder: 1 });
+    await item('POST_INTEREST', 300, { sortOrder: 1 });
     const id = await collect();
     await allPrincipal(id);
     await db.collectionOverpayment.create({ data: { tenantId: w.tA, caseId: w.c.c1, collectionId: id, amount: 777.43, remainingAmount: 777.43, currency: 'TRY', caseDebtorId } });
     const { report, cover, completion, balances } = await read();
     expect(report.collectionDetails).toMatchObject({ allocationVerified: false, totalCollected: 1000, collectionCount: 1, byType: null });
     expect(report.balance).toEqual({
-      remainingDebt: null, remainingPrincipal: null, remainingInterest: null, remainingExpense: null, remainingFee: null, remainingAttorneyFee: null,
+      remainingDebt: null, remainingPrincipal: null, remainingInterest: null, remainingExpense: null, remainingFee: null, remainingAttorneyFee: null, remainingOther: null,
     });
     expect(cover).toMatchObject({ allocationVerified: false, totalCollected: 1000, collectionDetails: null, remainingDebt: null });
     expect([completion.canClose, completion.remainingDebt]).toEqual([false, null]);
@@ -115,7 +117,7 @@ describeDb('YR-4 — doğrulanamayan mahsuptan kesin çıktı üretilmez', () =>
   it('borcu tamamen kapanmış görünen dosyada yanlış ayrım varken kapanış önerilmez', async () => {
     await db.case.update({ where: { id: w.c.c1 }, data: { principalAmount: 1000 } });
     await item('PRINCIPAL', 1000, accruing('2026-09-01'));
-    await item('INTEREST', 30, { sortOrder: 1 });
+    await item('POST_INTEREST', 30, { sortOrder: 1 });
     await allPrincipal(await collect());
     expect((await read()).completion).toMatchObject({ canClose: false, remainingDebt: null });
   });
@@ -123,7 +125,7 @@ describeDb('YR-4 — doğrulanamayan mahsuptan kesin çıktı üretilmez', () =>
   it('mahsubu bekletilen tahsilat ve kayıtlı faizsiz dosya kesin değerleri kapatmaz', async () => {
     await item('PRINCIPAL', 10_000, accruing('2026-09-01'));
     await collect(); // faiz kalemi yok: bekletilir
-    expect((await read()).report).toMatchObject({ collectionDetails: { allocationVerified: true, allocationHeldAmount: 1000, byType: {} }, balance: { remainingDebt: 10_000 } });
+    expect((await read()).report).toMatchObject({ collectionDetails: { allocationVerified: true, allocationHeldAmount: 1000, byType: {} }, balance: { remainingDebt: 10_300 } });
     await db.claimItem.updateMany({ where: { caseId: w.c.c1 }, data: { ...INTEREST_FREE, interestTypeCode: null, interestRate: null, interestStartDate: null, interestStartDateProvenance: null } });
     await collect();
     const { report, balances } = await read();

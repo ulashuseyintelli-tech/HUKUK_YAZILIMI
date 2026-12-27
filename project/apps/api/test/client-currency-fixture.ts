@@ -132,7 +132,7 @@ export async function addPostedPayable(
   const amount = new Prisma.Decimal(input.amount);
   // YR-4b: tahsilatın anapara / faiz ayrımı doğrulanamayan dosyada ekstre üretilmez; bu dünyanın dosyası kayıtlı faizsizdir.
   if (!input.ownClaimItems && !(await prisma.claimItem.count({ where: { tenantId: input.tenantId, caseId: input.caseId } }))) {
-    await seedClaimItem(prisma, input, 'ATTORNEY_FEE', input.amount, INTEREST_FREE);
+    await seedClaimItem(prisma, input, 'ATTORNEY_FEE', input.amount, { ...INTEREST_FREE, dueDate: input.postedAt }); // günü yazılmayan kalemde motor durur
   }
   await prisma.collection.create({
     data: {

@@ -138,6 +138,7 @@ type Fingerprints = Record<string, string>;
 // Owner 25.12.2026 (oran tek kaynaktan): yenilenen yalnız dört değer — USD takip talebi PDF'i (iki yerde; sözleşme oranı artık
 // "YASAL" diye basılmaz) ve iki `dataHash` (oran satırı ve tarihi önbellek anahtarına girer). Metin / XML / UDF / Word
 // değerleri DEĞİŞMEDİ; faiz bölümü `previousInterest` ile eski yazıma çevrilerek karşılaştırılır.
+// Birleştirme (28.12.2026): anahtar hem takip seçiminin dayanağını hem oran satırını taşır; YALNIZ iki `dataHash` yenilendi, belgeler aynıdır.
 const GOLDEN: Record<string, Fingerprints> = {
   TRY: {
     'metin:takip-talebi': 'b625ec6b94555844dba26bf0ab28282723f4d395d0bf5ce0549ac61938133d80',
@@ -184,14 +185,14 @@ const GOLDEN: Record<string, Fingerprints> = {
     'docx': '1fa43ca7a910b83daa2a7c39295edb07f52d4f7e8f47d382900a60fe8b5595cb',
     'pdf': '39019ef3ebcf956df299982008f643c328689beefc79a1d9527cb03e43ac82f1',
     // ÖLÇÜM GEREKİR (ortak birleştirme): iki tarafın değişikliği birlikte yeni değer verir; aşağıdaki HEAD tarafının değeridir
-    'dataHash': 'a9b16237854437f6',
+    'dataHash': '7b0bcdabc329a006',
   },
   MERKEZI_USD: {
     'xml': '3589ba273c4483db8565759cc16171e608354027f69fdad1050a1d421af10974',
     'docx': 'bebd5d1c082b2ba6013e638f20b6a96f4e8be539dcb43f7b05e5f199d7caee10',
     'pdf': '4dc5b60f1f8edba54f49a00bfd9a40fae983e24f82e7f80b41d515d53d221423',
     // ÖLÇÜM GEREKİR (ortak birleştirme): iki tarafın değişikliği birlikte yeni değer verir; aşağıdaki HEAD tarafının değeridir
-    'dataHash': 'd6f8e9dfc11a6534',
+    'dataHash': 'b865e590c3e73c09',
   },
 };
 

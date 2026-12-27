@@ -170,7 +170,7 @@ describeWithDisposableDb('ADR-014 temsili fikstürler — legacy ve canonical ay
 
     // YR-4: işlemiş faiz kalemlerce karşılanmıyorsa mahsup bekletilir; ödeme gününe kadar işleyen faiz talep edilmiştir.
     if (scenario === 'SINGLE_PAYMENT') {
-      await seedClaimItem(prisma, { tenantId: t.tenantId, caseId }, 'INTEREST', simple(PRINCIPAL, START, PAYMENT_DATE), { sortOrder: 1 });
+      await seedClaimItem(prisma, { tenantId: t.tenantId, caseId }, 'POST_INTEREST', simple(PRINCIPAL, START, PAYMENT_DATE), { sortOrder: 1 });
     }
 
     if (scenario !== 'NO_PAYMENT') {

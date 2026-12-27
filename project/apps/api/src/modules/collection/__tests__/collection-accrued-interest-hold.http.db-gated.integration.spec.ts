@@ -46,7 +46,9 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
   beforeEach(async () => {
     w = await createScopeWorld(db, 'yr4');
     const client = await db.client.create({ data: { tenantId: w.tA, displayName: 'Sentetik Alacaklı', type: 'COMPANY' } as never });
-    await db.case.update({ where: { id: w.c.c1 }, data: { clientId: client.id, currency: 'TRY', caseStatus: 'DERDEST' } });
+    // Takip günü faizin başladığı gündür: işleyen faiz takip sonrasıdır ve avukat onu "Takip Sonrası Faiz" kalemiyle ekler (19-A).
+    // Takip öncesi türler (INTEREST, PRE_INTEREST) motorda ayrıca borca eklenir; aynı dönem için kullanılmaz.
+    await db.case.update({ where: { id: w.c.c1 }, data: { clientId: client.id, currency: 'TRY', caseStatus: 'DERDEST', caseDate: new Date(`${START}T00:00:00Z`) } });
     await grantClientFinance(db, w.tA, w.u.resp, client.id); // soru 61-A: tahsilatı kaydeden kişi müvekkilin mali iznini taşır
     await db.caseLawyer.create({ data: { caseId: w.c.c1, lawyerId: w.lawyer.resp } });
     const debtor = await db.debtor.create({ data: { tenantId: w.tA, type: 'INDIVIDUAL', name: 'Sentetik Borçlu' } as never });
@@ -109,20 +111,20 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
     expect(refused.body.message).toMatch(/işleyen faizin alacak kalemlerinde karşılandığı doğrulanamadı/);
     expect(await state(id)).toEqual(before);
 
-    await item('INTEREST', 300, { sortOrder: 1 });
+    await item('POST_INTEREST', 300, { sortOrder: 1 });
     const done = await complete();
     expect(done.status).toBe(201);
     const after = await state(id);
     expect(after.hold?.status).toBe('RELEASED');
-    expect(after.ledger).toEqual([[['INTEREST', 300], ['PRINCIPAL', 700]]]);
+    expect(after.ledger).toEqual([[['POST_INTEREST', 300], ['PRINCIPAL', 700]]]);
   });
 
   it('işlemiş faiz kuruşu kuruşuna karşılanıyorsa mahsup olağan sırayla yapılır; bir kuruş eksikse bekletilir', async () => {
     await item('PRINCIPAL', 10_000, accruing(START));
-    const interest = await item('INTEREST', 300, { sortOrder: 1, demandedAmount: 299.99 });
+    const interest = await item('POST_INTEREST', 300, { sortOrder: 1, demandedAmount: 299.99 });
     expect((await state(await collected())).hold?.basis).toBe('ACCRUED_EXCEEDS_CLAIMED');
     await db.claimItem.update({ where: { id: interest }, data: { demandedAmount: 300 } });
-    expect(await state(await collected())).toMatchObject({ hold: null, ledger: [[['INTEREST', 300], ['PRINCIPAL', 700]]] });
+    expect(await state(await collected())).toMatchObject({ hold: null, ledger: [[['POST_INTEREST', 300], ['PRINCIPAL', 700]]] });
   });
 
   describe('ödemelerin kayıt sırası faizi atlatmaz', () => {
@@ -131,8 +133,8 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
 
     it('faiz kalemini tüketen ileri tarihli ödemeden sonra geriye tarihli ödeme anaparaya yazılmaz, bekletilir', async () => {
       await item('PRINCIPAL', 10_000, accruing(START));
-      await item('INTEREST', 400, { sortOrder: 1 });
-      expect(await state(await collected({ date: LATER }))).toMatchObject({ hold: null, ledger: [[['INTEREST', 400], ['PRINCIPAL', 600]]] });
+      await item('POST_INTEREST', 400, { sortOrder: 1 });
+      expect(await state(await collected({ date: LATER }))).toMatchObject({ hold: null, ledger: [[['POST_INTEREST', 400], ['PRINCIPAL', 600]]] });
       const back = await state(await collected());
       expect(back).toMatchObject({ hold: { status: 'HELD', basis: 'LATER_PAYMENT_ALLOCATED' }, ledger: [], shadow: 0, collectedOnItems: 1000 });
       // Aynı günkü ikinci ödeme etkilenmez: faiz ödenmiştir, yeni faiz işlememiştir.
@@ -143,7 +145,7 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
       await item('PRINCIPAL', 10_000, accruing(START));
       const early = await collected();
       const late = await collected({ date: LATER });
-      await item('INTEREST', 400, { sortOrder: 1 });
+      await item('POST_INTEREST', 400, { sortOrder: 1 });
       expect((await complete(late)).status).toBe(201);
       const before = await state(early);
       const refused = await complete(early);
@@ -156,17 +158,17 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
       await item('PRINCIPAL', 10_000, accruing(START));
       const early = await collected();
       const late = await collected({ date: LATER });
-      await item('INTEREST', 300, { sortOrder: 1 });
+      await item('POST_INTEREST', 300, { sortOrder: 1 });
       expect((await complete(early)).status).toBe(201);
       expect((await complete(late)).status).toBe(409);
-      await item('INTEREST', 93, { sortOrder: 2 }); // kalan 9.300 anapara × 10 gün
+      await item('POST_INTEREST', 93, { sortOrder: 2 }); // kalan 9.300 anapara × 10 gün
       expect((await complete(late)).status).toBe(201);
-      expect((await state(late)).ledger).toEqual([[['INTEREST', 93], ['PRINCIPAL', 907]]]);
+      expect((await state(late)).ledger).toEqual([[['POST_INTEREST', 93], ['PRINCIPAL', 907]]]);
     });
 
     it('kalemde tahsil edilmiş görünen faiz yeni ödemeyi karşılamış sayılmaz', async () => {
       await item('PRINCIPAL', 10_000, accruing(START));
-      await item('INTEREST', 300, { sortOrder: 1, collectedAmount: 300 }); // ödeme kaydı yok
+      await item('POST_INTEREST', 300, { sortOrder: 1, collectedAmount: 300 }); // ödeme kaydı yok
       expect((await state(await collected())).hold?.basis).toBe('ACCRUED_EXCEEDS_CLAIMED');
     });
 
@@ -178,7 +180,7 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
 
   it('aynı gün kendisi de dahil önceki ödemeler tabanı bozmaz; sonraki ödeme yeni işleyen faizle ölçülür', async () => {
     await item('PRINCIPAL', 10_000, accruing(START));
-    const interest = await item('INTEREST', 300, { sortOrder: 1 });
+    const interest = await item('POST_INTEREST', 300, { sortOrder: 1 });
     await collected();
     expect((await state(await collected({ amount: 100 }))).hold).toBeNull(); // aynı gün
     const later = '2026-10-11'; // kalan 9.200 anapara × 10 gün = 92,00
@@ -209,11 +211,11 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
     it('aynı gün: önce kaydedilip bekletilen ödeme sonradan tamamlanınca dosya doğrulanmış kalır', async () => {
       await item('PRINCIPAL', 10_000, accruing(START));
       const waiting = await collected();
-      await item('INTEREST', 300, { sortOrder: 1 });
+      await item('POST_INTEREST', 300, { sortOrder: 1 });
       const direct = await collected();
       expect(await verified()).toBe(true);
       await complete(waiting);
-      expect((await state(direct)).ledger).toEqual([[['INTEREST', 300], ['PRINCIPAL', 700]]]);
+      expect((await state(direct)).ledger).toEqual([[['POST_INTEREST', 300], ['PRINCIPAL', 700]]]);
       expect((await state(waiting)).ledger).toEqual([[['PRINCIPAL', 1000]]]);
       expect(await verified()).toBe(true);
     });
@@ -222,7 +224,7 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
       await item('PRINCIPAL', 10_000, accruing(START));
       const first = await collected();
       const second = await collected();
-      const interest = await item('INTEREST', 300, { sortOrder: 1 });
+      const interest = await item('POST_INTEREST', 300, { sortOrder: 1 });
       await complete(second);
       await complete(first);
       expect(await verified()).toBe(true);
@@ -233,7 +235,7 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
     });
 
     it('mahsup anı işlemin açılış anı değildir: kilit bekleyen işlemin kaydı sonra yazılmış görünür', async () => {
-      const interest = await item('INTEREST', 300);
+      const interest = await item('POST_INTEREST', 300);
       const order: string[] = [];
       await db.$transaction(async (early) => {
         await early.$queryRaw`SELECT 1`; // işlem açık, kaydı henüz yok
@@ -247,7 +249,7 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
 
     it('tahsilata bağlı olmayan eski defter ödemesinin karşıladığı faiz yeni ödemede ikinci kez aranmaz', async () => {
       await item('PRINCIPAL', 10_000, accruing(START));
-      await legacy(await item('INTEREST', 300, { sortOrder: 1, collectedAmount: 300 }), 300);
+      await legacy(await item('POST_INTEREST', 300, { sortOrder: 1, collectedAmount: 300 }), 300);
       const id = await collected();
       expect(await state(id)).toMatchObject({ hold: null, ledger: [[['PRINCIPAL', 1000]]] });
       expect(await verified()).toBe(true);
@@ -255,13 +257,13 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
 
     it('eski defter ödemesi faizin yalnız bir kısmını karşıladıysa kalan faiz yine aranır', async () => {
       await item('PRINCIPAL', 10_000, accruing(START));
-      await legacy(await item('INTEREST', 200, { sortOrder: 1, collectedAmount: 200 }), 200);
+      await legacy(await item('POST_INTEREST', 200, { sortOrder: 1, collectedAmount: 200 }), 200);
       expect((await state(await collected())).hold?.basis).toBe('ACCRUED_EXCEEDS_CLAIMED');
     });
 
     it.each([['geçerli', 'CONFIRMED', 'ACCRUED_EXCEEDS_CLAIMED'], ['iptal edilmiş', 'CANCELLED', undefined]] as const)('%s ters kayıt: eski ödeme motorla aynı biçimde sayılır', async (_name, status, basis) => {
       await item('PRINCIPAL', 10_000, accruing(START));
-      const paid = await legacy(await item('INTEREST', 300, { sortOrder: 1, collectedAmount: 300 }), 300);
+      const paid = await legacy(await item('POST_INTEREST', 300, { sortOrder: 1, collectedAmount: 300 }), 300);
       await db.ledgerEntry.create({ data: {
         tenantId: w.tA, caseId: w.c.c1, entryType: 'REVERSAL', status, amount: -300, currency: 'TRY', entryDate: paid.entryDate, effectiveDate: paid.entryDate, reversesLedgerEntryId: paid.id,
       } });
@@ -284,12 +286,12 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
     };
     const seed = async (extra: Record<string, unknown> = {}) => {
       await item('PRINCIPAL', 10_000, accruing(START));
-      return item('INTEREST', 300, { sortOrder: 1, ...extra });
+      return item('POST_INTEREST', 300, { sortOrder: 1, ...extra });
     };
 
     it('daha geç tarihli olsa da geriye tarihli ödemeyi bekletmez', async () => {
       await reversed(await seed(), LATER, 'CONFIRMED', true);
-      expect(await state(await collected())).toMatchObject({ hold: null, ledger: [[['INTEREST', 300], ['PRINCIPAL', 700]]] });
+      expect(await state(await collected())).toMatchObject({ hold: null, ledger: [[['POST_INTEREST', 300], ['PRINCIPAL', 700]]] });
     });
 
     it('ters kaydı iptal edilmişse ödeme geçerlidir: geriye tarihli ödeme bekletilir', async () => {
@@ -312,7 +314,7 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
       // Eksik satır tamamlanınca bekletme olağan yoldan kalkar.
       await db.ledgerAllocation.create({ data: { ledgerEntryId: reversal.id, claimItemId: interest, amount: -100, allocationOrder: 1 } });
       expect((await complete(id)).status).toBe(201);
-      expect((await state(id)).ledger).toEqual([[['INTEREST', 300], ['PRINCIPAL', 700]]]);
+      expect((await state(id)).ledger).toEqual([[['POST_INTEREST', 300], ['PRINCIPAL', 700]]]);
     });
 
     it('faizsiz dosyada da aynı: kalem satırı olmayan ters kayıt 500 doğurmaz, bekletilir', async () => {
@@ -321,7 +323,7 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
     });
 
     it('ödeme eksik satırlı kaleme düşmüyorsa bekletilmez; düştüğü tutarda bekletilir. Önizleme ikisinde de kayıtla aynı', async () => {
-      await item('EXPENSE', 1500, { ...INTEREST_FREE, sortOrder: 0 });
+      await item('EXPENSE', 1500, { dueDate: new Date(`${START}T00:00:00Z`), ...INTEREST_FREE, sortOrder: 0 });
       await reversed(await item('PRINCIPAL', 10_000, { ...INTEREST_FREE, sortOrder: 1 }), PAID, 'CONFIRMED', false);
       const warnings = async () => (await http.post(w.u.resp, `/cases/${w.c.c1}/payment-preview`, { amount: 1000, paymentDate: PAID, currency: 'TRY', caseDebtorId })).body.acceptance.warnings;
       expect(await warnings()).not.toContain('ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED');
@@ -334,8 +336,8 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
 
   it('önceki ödeme masrafa düşmüşse motorun anaparası defterden küçüktür: faiz ölçülemez, bekletilir', async () => {
     await item('PRINCIPAL', 10_000, accruing(START));
-    await item('INTEREST', 5000, { sortOrder: 1 });
-    await item('EXPENSE', 400, { sortOrder: 2, interestAccrualStatus: 'NO_INTEREST' });
+    await item('POST_INTEREST', 5000, { sortOrder: 1 });
+    await item('EXPENSE', 400, { dueDate: new Date(`${START}T00:00:00Z`), sortOrder: 2, interestAccrualStatus: 'NO_INTEREST' });
     expect((await state(await collected())).hold).toBeNull();
     expect((await state(await collected({ date: '2026-10-11' }))).hold?.basis).toBe('PRINCIPAL_BASE_MISMATCH');
   });
@@ -344,7 +346,7 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
     it.each<[string, () => Promise<unknown>, string]>([
       ['faiz ayarı belirlenmemiş anapara', () => item('PRINCIPAL', 10_000), 'INTEREST_NOT_COMPUTABLE'],
       ['denetimi eksik faizsizlik beyanı', () => item('PRINCIPAL', 10_000, { interestAccrualStatus: 'NO_INTEREST' }), 'INTEREST_NOT_COMPUTABLE'],
-      ['faizli ve faizsiz anapara birlikte', async () => { await item('PRINCIPAL', 10_000, INTEREST_FREE); await item('PRINCIPAL', 5000, accruing(START)); }, 'INTEREST_NOT_COMPUTABLE'],
+      ['faizli ve faizsiz anapara birlikte', async () => { await item('PRINCIPAL', 10_000, INTEREST_FREE); await item('PRINCIPAL', 5000, accruing(START)); }, 'ACCRUED_EXCEEDS_CLAIMED'],
       ['faiz işleyen fer’i', async () => { await item('PRINCIPAL', 10_000, INTEREST_FREE); await item('ATTORNEY_FEE', 500, accruing(START)); }, 'ANCILLARY_INTEREST_NOT_COMPUTED'],
       ['anaparasız, faiz durumu bilinmeyen', () => item('ATTORNEY_FEE', 500), 'INTEREST_NOT_COMPUTABLE'],
       ['alacak kalemi yok', async () => undefined, 'NO_CLAIM_ITEMS'],
@@ -357,7 +359,7 @@ describeDb('YR-4 — işlemiş faiz karşılanmadan mahsup yapılmaz', () => {
   describe('faizsiz dosya etkilenmez', () => {
     it('denetimi tam faizsiz anapara + faiz durumu yazılmamış masraf: önce masraf, sonra anapara; ikinci ödeme de geçer', async () => {
       await item('PRINCIPAL', 10_000, INTEREST_FREE);
-      await item('EXPENSE', 200, { sortOrder: 1 });
+      await item('EXPENSE', 200, { dueDate: new Date(`${START}T00:00:00Z`), sortOrder: 1 });
       const first = await state(await collected());
       expect(first).toMatchObject({ hold: null, ledger: [[['EXPENSE', 200], ['PRINCIPAL', 800]]] });
       expect(first.shadow).toBeGreaterThan(0);

@@ -110,7 +110,7 @@ describe("PR-RE2 report passive policy", () => {
       collection: { findMany: jest.fn().mockResolvedValue([]) },
     } as any, collectionService as any, validationGate as any, undefined, {
       // Rapor faizi hesap motorundan gelir: faizli dosyada tutar vardır, faizsiz dosyada sıfırdır
-      computeCaseBalance: async () => ({ currencyResults: [{ currency: "TRY", grossPrincipal: 1000, result: { totalInterest: interestRate, interestType: "LEGAL_3095", segments: [], finalDebtStates: [{ claimId: "k1", currency: "TRY", principal: 1000, accruedInterest: interestRate }], allocations: [] } }], feeProjection: { groups: [] }, asOfDate: "2026-06-01", diagnostics: { perCurrency: [], fatal: [] } }),
+      computeCaseBalance: async () => ({ currencyResults: [{ currency: "TRY", grossPrincipal: 1000, result: { totalInterest: interestRate, interestType: "LEGAL_3095", segments: interestRate ? [{ claimBucketId: "k1", periodStart: "2026-01-01", periodEnd: "2026-06-01", days: 151, rate: 0.1, principal: 1000, segmentInterest: interestRate }] : [], finalDebtStates: [{ claimId: "k1", currency: "TRY", principal: 1000, accruedInterest: interestRate }], allocations: [] } }], feeProjection: { groups: [] }, asOfDate: "2026-06-01", diagnostics: { perCurrency: [], fatal: [] } }),
     } as any);
     const flags = async (interestRate: number) => {
       const debt = await report(interestRate).getCaseDebtReport("tenant-1", "case-1", "2026-06-01");

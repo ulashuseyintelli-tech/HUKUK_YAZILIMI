@@ -303,6 +303,7 @@ describeWithDisposableDb('Hesap özeti para birimi bağlamı (HTTP + disposable 
     );
     // YR-4: faiz durumu belirlenmemiş dosyada mahsup bekletilir. Bu test para birimi gösterimini ölçer; kalem denetimli faizsizdir.
     await prisma.claimItem.updateMany({ where: { caseId }, data: { ...INTEREST_FREE, interestStartDate: null } });
+    await prisma.case.update({ where: { id: caseId }, data: { fxClaimForm: 'FIILI_ODEME_KURU' } }); // kur günü kendiliğinden seçilmez
     const caseDebtor = await prisma.caseDebtor.findFirstOrThrow({ where: { caseId } });
     const collection = await post(
       '/collections',

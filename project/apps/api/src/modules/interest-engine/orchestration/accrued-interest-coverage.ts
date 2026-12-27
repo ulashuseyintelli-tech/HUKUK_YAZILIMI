@@ -134,6 +134,11 @@ export async function readAccruedInterest(balances: CaseBalanceReader | undefine
 
   const accruedCents = engineInterestCents(balance);
   if (accruedCents === null) return unresolved('INTEREST_NOT_COMPUTABLE');
+  // Motor faizsiz anaparayı da hesaba katar: bütün anapara kayıtlı ve denetimi tam faizsiz (eksik beyanda motor durur), işleyen faiz sıfırsa
+  // dosya faizsizdir; ödemelerin sırası ve masrafa düşen kısmı ayrımı değiştirmez.
+  if (hasPrincipal && accruedCents === 0n && bases.every((item) => item.category !== 'PRINCIPAL' || item.status === 'NO_INTEREST')) {
+    return { resolved: true, accruedCents, claimedCents, interestBearing: false };
+  }
   if (hasPrincipal && !(await samePrincipalBase(balances, db, scope))) return unresolved('PRINCIPAL_BASE_MISMATCH');
   return { resolved: true, accruedCents, claimedCents, interestBearing: true };
 }

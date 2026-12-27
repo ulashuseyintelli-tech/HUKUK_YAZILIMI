@@ -344,6 +344,8 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
 
   /** seed() tahsilatları kendi para birimindeki faizsiz alacağa sayılır; başka para birimine kursuz sayılmaz. */
   const interestFreePrincipals = async (caseId: string) => {
+    // Ödenen döviz alacağında talep biçimi yazılıdır; motor kur gününü kendiliğinden seçmez
+    await db.case.update({ where: { id: caseId }, data: { fxClaimForm: 'FIILI_ODEME_KURU' } });
     for (const [currency, amount] of [['TRY', 5000], ['USD', 100]] as const) await db.claimItem.create({ data: { tenantId: tenant.tenantId, caseId, itemType: 'PRINCIPAL',
       originalAmount: amount, demandedAmount: amount, amount, currency, interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'sentetik', noInterestConfirmedById: tenant.userId, noInterestConfirmedAt: new Date(), createdById: tenant.userId } });
   };

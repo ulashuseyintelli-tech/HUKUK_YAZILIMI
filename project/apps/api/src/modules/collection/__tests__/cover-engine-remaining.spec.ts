@@ -53,6 +53,13 @@ it('kapakta faiz, masraf ve vekâlet ücreti sıfır yazılmaz', async () => {
 
 describe('kapanış kontrolü motorun kalanına bakar', () => {
   const check = (dossier: Dossier, collections: Row[] = [], engine = true) => setup(dossier, collections, engine).cover.checkCaseCompletion('t1', 'c1');
+  it('tahsilatın ayrımı doğrulanamadıysa kapak da kapanış da kalan borç yazmaz; borç bitmiş görünse de dosya kapanmaz', async () => {
+    const { cover } = setup({ items: [asil, dolar], payments: [payment('o1', '2025-01-11', 10_100)] }, [collected('x', 10_100, '2025-01-11')], true, false);
+    const own = await cover.calculateCover('t1', 'c1', day('2025-01-21'));
+    expect(own).toMatchObject({ allocationVerified: false, remainingDebt: null, collectionDetails: null, totalCollected: 10_100, unavailableReason: expect.stringMatching(/ayrımı doğrulanamadı/) });
+    expect(own.otherCurrencies.map((row) => [row.currency, row.remainingDebt])).toEqual([['USD', null]]);
+    expect(await cover.checkCaseCompletion('t1', 'c1')).toMatchObject({ canClose: false, remainingDebt: null, message: expect.stringMatching(/ayrımı doğrulanamadı/) });
+  });
   it('asıl alacak kadar tahsilat faiz ve masraf kalmışken dosyayı kapattırmaz', async () => {
     const result = await check({ items, payments: [payment('o1', '2025-01-11', 10_000)] }, [collected('x', 10_000, '2025-01-11')]);
     expect(result.canClose).toBe(false);
