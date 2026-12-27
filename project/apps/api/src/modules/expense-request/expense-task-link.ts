@@ -3,6 +3,7 @@ import {
   diffTaskHistory, newTaskHistoryCorrelationId, systemCompletion, systemTaskHistoryRow, TASK_HISTORY_ACTOR, TASK_HISTORY_EVENT,
 } from '../task/task-history';
 import type { Prisma } from '@prisma/client';
+import { limitationWarningIdOf } from '../task/limitation-task-key';
 import { TASK_REVIEW_STATUS } from '../task/task-review';
 import { lockExpenseRequest } from './expense-request-lock';
 import { EXPENSE_PAST_DUE_MARK_STATUSES } from './expense-status-view';
@@ -223,8 +224,8 @@ export async function closeExpenseTasksInTx(
   };
   if (requiredId) verifyScope(ids.includes(requiredId));
   if (ids.length === 0) return;
-  const locked = await tx.$queryRaw<{ id: string; status: string }[]>`
-    SELECT id, status FROM "Task"
+  const locked = await tx.$queryRaw<{ id: string; status: string; dedupeKey?: string | null }[]>`
+    SELECT id, status, "dedupeKey" FROM "Task"
     WHERE "tenantId" = ${tenantId} AND "caseId" = ${request.caseId} AND id = ANY(${ids}::text[])
     ORDER BY id FOR UPDATE`;
   if (requiredId) {
@@ -240,6 +241,8 @@ export async function closeExpenseTasksInTx(
   }
   for (const task of locked) {
     if (task.status !== 'PENDING' && task.status !== 'IN_PROGRESS') continue;
+    // Zamanaşımı görevi yalnız aksiyon / avukat kararı kaydıyla kapanır; masraf bağı taşısa da otomatik kapanmaz (soru 30).
+    if (limitationWarningIdOf(task)) continue;
     const result = await tx.task.updateMany({
       where: { ...where, id: task.id }, data: expenseTaskAutoCloseData(now),
     });

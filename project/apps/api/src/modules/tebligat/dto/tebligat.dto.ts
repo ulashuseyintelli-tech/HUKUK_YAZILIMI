@@ -147,6 +147,20 @@ export class CreateTebligatDto {
   @IsString()
   notes?: string;
 
+  /** Tereke / kamu kurumu borçlusunda görevli avukatın muhatap kararı (soru 26/A): terekede mirasçı, her ikisinde gerekçe. */
+  @IsOptional()
+  @IsString()
+  recipientHeirId?: string;
+
+  @IsOptional()
+  @IsString()
+  recipientReason?: string;
+
+  /** Kamu kurumunda elektronik yol dışında zorunlu. */
+  @IsOptional()
+  @IsString()
+  electronicNotPossibleReason?: string;
+
   /** Borçluya ait sayılmayan adreste zorunlu gerekçe ve dayanak (R06b S21 K6). */
   @IsString()
   @IsOptional()
@@ -155,6 +169,24 @@ export class CreateTebligatDto {
   @IsString()
   @IsOptional()
   addressBasis?: string;
+}
+
+/** Bekleyen incelemeyi kapatan muhatap kararı (soru 26/A). Tarih ve rejim alanı yoktur; bu karar onları yazmaz. */
+export class CloseRecipientReviewDto {
+  @IsOptional()
+  @IsString()
+  recipientHeirId?: string;
+
+  @IsOptional()
+  @IsString()
+  recipientName?: string;
+
+  @IsString()
+  reason: string;
+
+  @IsOptional()
+  @IsString()
+  electronicNotPossibleReason?: string;
 }
 
 // PTT Sonucu Kaydetme DTO

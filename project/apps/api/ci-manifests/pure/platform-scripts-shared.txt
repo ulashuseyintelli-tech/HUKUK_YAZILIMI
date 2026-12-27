@@ -767,6 +767,7 @@ src/modules/debtor/__tests__/debtor-update-duplicate-guard.spec.ts
 src/modules/debtor/debtor.service.risk-very-high-mapping.spec.ts
 src/modules/document/__tests__/document-passive-policy.spec.ts
 src/modules/greeting/__tests__/greeting-schedule.spec.ts
+src/modules/greeting/__tests__/business-calendar-boundary.static.spec.ts
 src/modules/greeting/__tests__/business-calendar.spec.ts
 src/modules/greeting/__tests__/default-special-days.spec.ts
 src/modules/greeting/__tests__/turkey-business-days.spec.ts
@@ -857,6 +858,7 @@ src/modules/summary-engine/__tests__/tax-parent-category.spec.ts
 src/modules/task/__tests__/task-include.spec.ts
 src/modules/task/__tests__/task.service.spec.ts
 src/modules/task/__tests__/task-view-scope.spec.ts
+src/modules/task/__tests__/limitation-task-writers.static.spec.ts
 src/modules/task/__tests__/task-history.spec.ts
 src/modules/task/__tests__/manual-leave-confirmation.spec.ts
 src/modules/task/__tests__/task-review.spec.ts

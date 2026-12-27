@@ -17,6 +17,7 @@ import { TebligatService } from "./tebligat.service";
 import { PttTrackingService } from "./ptt-tracking.service";
 import { UetsService, UetsSendRequest } from "./uets.service";
 import {
+  CloseRecipientReviewDto,
   CorrectServiceDateDto,
   CreateTebligatDto,
   RecordPttResultDto,
@@ -221,6 +222,39 @@ export class TebligatController {
   ) {
     await this.assertDebtorRowVisible(tenantId, actorUserId, id);
     return this.tebligatService.recordPttResult(tenantId, id, dto, actorUserId);
+  }
+
+  // ==================== MUHATAP KARARI (soru 26/A) ====================
+
+  /**
+   * Tereke / kamu kurumu borçlusunda formun soracağı alanlar; öteki borçluda `kind` boştur. Mirasçılar yalnız karar verebilecek avukata gelir.
+   * GET /tebligat/recipient-options/:caseId?caseDebtorId=
+   */
+  @CaseViewScoped() // dosya görünüm kapsamı (kapsam dışı / yok aynı 404)
+  @Get("recipient-options/:caseId")
+  getRecipientOptions(
+    @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") actorUserId: string,
+    @Param("caseId") caseId: string,
+    @Query("caseDebtorId") caseDebtorId?: string
+  ) {
+    return this.tebligatService.getRecipientOptions(tenantId, caseId, actorUserId, caseDebtorId);
+  }
+
+  /**
+   * Bekleyen incelemeyi muhatap ve gerekçeyle kapatır; tebliğ rejimi, tarihi ve süre yazmaz.
+   * POST /tebligat/:id/recipient-review
+   */
+  @CaseViewScopedByObject("tebligat", "id") // K-EK-09: yazım dosya kapsamı ister (dosya tebligat satırından)
+  @Post(":id/recipient-review")
+  async closeRecipientReview(
+    @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") actorUserId: string,
+    @Param("id") id: string,
+    @Body() dto: CloseRecipientReviewDto
+  ) {
+    await this.assertDebtorRowVisible(tenantId, actorUserId, id);
+    return this.tebligatService.closeRecipientReview(tenantId, id, dto, actorUserId);
   }
 
   /**

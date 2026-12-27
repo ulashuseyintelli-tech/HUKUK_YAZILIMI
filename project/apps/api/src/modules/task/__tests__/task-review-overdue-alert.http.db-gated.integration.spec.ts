@@ -263,7 +263,7 @@ describeDb("1-A — bakılmayan kontrol uyarısı", () => {
       }
     });
 
-    it("aralıktaki yarım gün sayılır ama bildirilir: 28 Ekim ve bayram arifesi", async () => {
+    it("aralıktaki yarım gün yarım iş günü sayılır ve bildirilir: 28 Ekim ve bayram arifesi", async () => {
       const id = await submitted("yarim");
       await backdate(id, at("2026-10-26T10:00:00"));
       clock = at("2026-10-29T00:00:00");

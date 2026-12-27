@@ -129,9 +129,14 @@ describe("dosya borçlusunun adres listesi", () => {
     expect(screen.getByText(/kendiliğinden kullanılabilecek adres yok/)).toBeTruthy();
   });
 
-  it("merkez adresi varken iade için TK 35 uygulanabilir denmez; yolu avukat belirler (R06b S21 K5)", () => {
+  it("özel hukuk tüzel kişisinde iade yolu yazılır: elektronik tebligat, olmazsa TK 35 incelemesi (owner kararı 27.12.2026, soru 25/B)", () => {
+    list([address({ id: "a2", type: "LEGAL_CENTER" })], "LEGAL", { isCompany: true });
+    expect(screen.getByText(/İade halinde: Önce elektronik tebligat değerlendirilsin; yapılamıyorsa TK 35 incelemesini görevli avukat yapsın\./)).toBeTruthy();
+  });
+
+  it("türü bilinmeyen ya da kamu tüzel kişisinde TK 35 yazılmaz; yolu avukat belirler (R06b S21 K5)", () => {
     render(<AddressListSection debtorId="d1" caseDebtorId="cd1" debtorType="LEGAL" selectedAddressId="a1" addresses={[address({ type: "LEGAL_CENTER" })]} onUpdate={vi.fn()} />);
-    expect(screen.getByText(/merkez adresi mevcut\. İade halinde sonraki tebligat yolunu avukat belirlesin/)).toBeTruthy();
+    expect(screen.getByText(/merkez adresi mevcut\. İade halinde: sonraki tebligat yolunu avukat belirlesin/)).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/TK 35/);
   });
 

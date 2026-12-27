@@ -3207,7 +3207,7 @@ class ApiClient {
   }
 
   async recordUyapQueryResponse(id: string, data: UpdateUyapQueryResponseDTO) {
-    return this.request<UyapQueryDTO & { addressNotices?: AddressNoticeDTO[] }>(`/address-discovery/uyap-query/${id}/response`, {
+    return this.request<UyapQueryDTO & { addressNotices?: AddressNoticeDTO[]; registryDecision?: RegistryDecisionDTO }>(`/address-discovery/uyap-query/${id}/response`, {
       method: 'PUT',
       body: JSON.stringify(data),
     });
@@ -3252,7 +3252,7 @@ class ApiClient {
   }
 
   async markInstitutionLetterAsResponded(id: string, data: MarkLetterAsRespondedDTO) {
-    return this.request<InstitutionLetterDTO & { addressNotices?: AddressNoticeDTO[] }>(`/address-discovery/institution-letter/${id}/responded`, {
+    return this.request<InstitutionLetterDTO & { addressNotices?: AddressNoticeDTO[]; registryDecision?: RegistryDecisionDTO }>(`/address-discovery/institution-letter/${id}/responded`, {
       method: 'PUT',
       body: JSON.stringify(data),
     });
@@ -5165,6 +5165,24 @@ export interface AddressNoticeDTO {
   message: string;
 }
 
+/** Nüfus adres yanıtında kaynak sistem + sorgu tarihi yolunun durumu; öteki yanıtlarda yok (soru 24-B) */
+export interface RegistryEvidenceNoticeDTO {
+  open: boolean;
+  text: string;
+}
+
+/** Bu yoldan elverişlilik / TK 21/2 kararı yazıldı mı, yazılmadıysa nedeni */
+export interface RegistryDecisionDTO {
+  applied: boolean;
+  message: string;
+}
+
+/** Yanıtta yazan kaynak sistem ve sorgu tarihi (YYYY-AA-GG) */
+export interface RegistryEvidenceDTO {
+  registrySource?: string;
+  registryQueriedAt?: string;
+}
+
 export interface UyapQueryDTO {
   id: string;
   caseDebtorId: string;
@@ -5177,6 +5195,7 @@ export interface UyapQueryDTO {
   errorMessage?: string;
   /** Sorgu borçlunun kendi adresini bildirmiyorsa yanıt penceresinde gösterilen uyarı */
   addressNotice?: string;
+  registryEvidence?: RegistryEvidenceNoticeDTO;
   addressesFound: number;
   /** Yenilediği önceki sorgu */
   renewsQueryId?: string | null;
@@ -5189,7 +5208,7 @@ export interface UyapQueryDTO {
   };
 }
 
-export interface UpdateUyapQueryResponseDTO {
+export interface UpdateUyapQueryResponseDTO extends RegistryEvidenceDTO {
   status: 'COMPLETED' | 'FAILED' | 'NO_RESULT';
   response?: any;
   errorMessage?: string;
@@ -5246,6 +5265,9 @@ export interface InstitutionLetterDTO {
   sentMethod?: string;
   respondedAt?: string;
   responseNotes?: string;
+  /** Yazı borçlunun kendi adresini bildirmiyorsa yanıt penceresinde gösterilen uyarı */
+  addressNotice?: string;
+  registryEvidence?: RegistryEvidenceNoticeDTO;
   addressesFound: number;
   createdAt: string;
   caseDebtor?: {
@@ -5260,7 +5282,7 @@ export interface MarkLetterAsSentDTO {
   notes?: string;
 }
 
-export interface MarkLetterAsRespondedDTO {
+export interface MarkLetterAsRespondedDTO extends RegistryEvidenceDTO {
   responseNotes?: string;
   addressesFound?: number;
   addresses?: AddressFromQueryDTO[];
@@ -5649,6 +5671,8 @@ export interface AddressLegalStatusDTO {
   tk21_2Eligibility?: "APPLICABLE" | "NOT_APPLICABLE" | "UNDETERMINED" | "UNAVAILABLE";
   /** Türü TK 21/2 değerlendirmesine aday; uygulanabilir demek değildir */
   tk21_2Candidate?: boolean;
+  /** Eski "uygulanabilir" kararı kayıtlı ama artık geçerli sayılmıyor; karar "belirlenmedi" gelir (soru 25/B) */
+  tk21_2Superseded?: boolean;
 }
 
 export interface AddressEligibilityDTO extends Pick<AddressLegalStatusDTO, "serviceEligibility" | "tk21_2Eligibility"> {
@@ -5928,6 +5952,8 @@ export interface CrossFileDebtorAlertDTO {
 }
 
 export interface DebtorDetailDTO extends DebtorListItemDTO {
+  /** Borçlunun türü; tebligat yolu buna göre ayrılır (personType tereke ve kamu kurumunu ayırmaz) */
+  debtorType?: "INDIVIDUAL" | "COMPANY" | "PUBLIC_INSTITUTION" | "ESTATE";
   emailMasked?: string;
   // Full contact info (unmasked) for detail view
   phone?: string;

@@ -78,7 +78,7 @@ describeDb("K-EK-09 — tebligat yazım uçları dosya görünüm kapsamı (ger�
     w = await createScopeWorld(db, "tebyaz");
     for (const k of [...A_CASE_KEYS, "b1"] as CaseKey[]) {
       const tenantId = k === "b1" ? w.tB : w.tA;
-      const debtor = await db.debtor.create({ data: { tenantId, type: "COMPANY", name: `Borclu-${k}-${w.suffix}` } as never });
+      const debtor = await db.debtor.create({ data: { tenantId, type: "INDIVIDUAL", name: `Borclu-${k}-${w.suffix}` } as never });
       cd[k] = (await db.caseDebtor.create({ data: { caseId: w.c[k], debtorId: debtor.id } as never })).id;
     }
     const service = app.get(UetsService, { strict: false });

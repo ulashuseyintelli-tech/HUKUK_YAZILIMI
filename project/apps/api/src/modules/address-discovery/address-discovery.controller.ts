@@ -479,6 +479,7 @@ export class AddressDiscoveryController {
       req.user.tenantId,
       id,
       dto,
+      req.user.id,
     );
   }
 
@@ -594,6 +595,7 @@ export class AddressDiscoveryController {
       req.user.tenantId,
       id,
       dto,
+      req.user.id,
     );
   }
 

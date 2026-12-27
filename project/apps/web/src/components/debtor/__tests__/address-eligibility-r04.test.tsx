@@ -50,6 +50,17 @@ describe("adresin tebligata elverişliliği (ADR-3)", () => {
     expect(screen.getByText(/uygulanabilir kararı kayıtlı\./)).toBeTruthy();
   });
 
+  it("tüzel kişi merkezinde eski 'uygulanabilir' kararı belirlenmedi görünür, geçersizliği ve doğru yol yazar; seçenek kapalıdır (owner kararı 27.12.2026, soru 25/B)", async () => {
+    render(<AddressListSection debtorId="d1" caseDebtorId="cd1" debtorType="LEGAL" isCompany selectedAddressId="a1" onUpdate={vi.fn()}
+      addresses={[address({ type: "LEGAL_CENTER", tk21_2Candidate: false, tk21_2Superseded: true, eligibilityBasis: "Sentetik eski gerekçe" })]} />);
+    expect(screen.getByText("TK 21/2 belirlenmedi")).toBeTruthy();
+    openDecision();
+    const note = (await screen.findByRole("note")).textContent;
+    expect(note).toContain("eski bir TK 21/2 uygulanabilir kararı kayıtlı; artık geçerli sayılmaz");
+    expect(note).toContain("Önce elektronik tebligat değerlendirilsin; yapılamıyorsa TK 35 incelemesini görevli avukat yapsın.");
+    expect((screen.getByRole("option", { name: "Uygulanabilir" }) as HTMLOptionElement).disabled).toBe(true);
+  });
+
   it("eski metne dönen adreste önceki karar gerekçesiyle gösterilir, yeni değerlendirme istenir; seçim boş gelir (R06b S22)", async () => {
     vi.spyOn(api, "getAddressEligibility").mockResolvedValue({
       canDecide: true, previousDecision: { serviceEligibility: null, tk21_2Eligibility: "APPLICABLE", basis: "Sentetik eski gerekçe", decidedAt: "2026-07-01T10:00:00.000Z" },

@@ -173,6 +173,7 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["POST /tebligat/:id/send", "KAPILI", ""],
     ["POST /tebligat/:id/ptt-result", "KAPILI", ""],
     ["POST /tebligat/:id/service-date", "KAPILI", ""],
+    ["POST /tebligat/:id/recipient-review", "KAPILI", ""],
     ["POST /tebligat/:id/electronic-result", "KAPILI", ""],
     ["POST /tebligat/:id/create-mernis", "KAPILI", ""],
     ["POST /tebligat/ptt-track-bulk", "DOSYA_DISI", "dış sistem barkod sorgusu; DB okumaz / yazmaz"],
@@ -286,6 +287,7 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["POST /limitation-engine/warnings", "DOSYA_DISI", "kullanıcının taslak zamanaşımı uyarısı; dosya kimliği almaz"],
     ["POST /limitation-engine/warnings/:warningId/events", "KAPILI", ""],
     ["POST /limitation-engine/cases/:caseId/warnings", "KAPILI", ""],
+    ["POST /limitation-engine/cases/:caseId/warnings/:warningId/resolution", "KAPILI", ""],
   ],
   "policy-engine/policy-engine.controller.ts": [
     ["POST /policy-engine/cases/:caseId/can-perform-action", "KAPILI", ""],

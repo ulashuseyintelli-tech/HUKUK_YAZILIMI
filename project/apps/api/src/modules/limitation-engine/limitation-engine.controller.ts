@@ -122,6 +122,16 @@ export class LimitationWarningEventDto {
   caseId?: string;
 }
 
+/** Alınan aksiyon (`ACTION`) ya da gerekçeli avukat kararı (`DECISION`). */
+export class LimitationResolutionDto {
+  @IsIn(['ACTION', 'DECISION'])
+  kind: 'ACTION' | 'DECISION';
+
+  @IsString()
+  @MaxLength(2000)
+  note: string;
+}
+
 export class LinkLimitationWarningsDto {
   @IsArray()
   @ArrayMaxSize(50)
@@ -248,11 +258,18 @@ export class LimitationEngineController {
     return this.warnings.record(req.user, warningId, dto.event, dto.caseId);
   }
 
-  /** R06 / S30 — açılan dosyaya taslak uyarılarını ve denetlenemeyen kalemleri bağla; "gördüm" yoksa takip görevi açılır. */
+  /** R06 / S30 — açılan dosyaya taslak uyarılarını ve denetlenemeyen kalemleri bağla; her uyarıya takip görevi açılır. */
   @Post('cases/:caseId/warnings')
   @CaseViewScoped()
   async linkWarnings(@Request() req: any, @Param('caseId') caseId: string, @Body() dto: LinkLimitationWarningsDto) {
     return this.warnings.linkToCase(req.user, caseId, dto.warningIds, dto.unchecked);
+  }
+
+  /** Owner kararı 27.12.2026, soru 30 — alınan aksiyon ya da gerekçeli avukat kararı; takip görevi bu kayıt olmadan kapanmaz. */
+  @Post('cases/:caseId/warnings/:warningId/resolution')
+  @CaseViewScoped()
+  async resolveWarning(@Request() req: any, @Param('caseId') caseId: string, @Param('warningId') warningId: string, @Body() dto: LimitationResolutionDto) {
+    return this.warnings.resolve(req.user, caseId, warningId, dto);
   }
 
   @Get('cases/:caseId/warnings')

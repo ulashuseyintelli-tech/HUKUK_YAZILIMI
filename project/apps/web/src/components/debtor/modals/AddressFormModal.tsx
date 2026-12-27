@@ -203,7 +203,9 @@ export function AddressFormModal({
               </select>
               {(formData.type === "MERNIS" || formData.type === "LEGAL_CENTER") && (
                 <p className="mt-1 text-xs text-gray-600">
-                  Tür seçimi TK 21/2 uygulanabilirliğini belirlemez; karar adres kartından girilir
+                  {formData.type === "MERNIS"
+                    ? "Tür seçimi TK 21/2 uygulanabilirliğini belirlemez; karar adres kartından girilir"
+                    : "Ticaret sicili merkezinde TK 21/2 uygulanmaz"}
                 </p>
               )}
             </div>

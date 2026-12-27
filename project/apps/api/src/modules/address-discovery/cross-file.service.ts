@@ -243,7 +243,7 @@ export class CrossFileService {
         fullText: address.fullText || undefined,
         source: address.source,
         verified: address.verified,
-        ...addressVerificationFields(address),
+        ...addressVerificationFields(address, address.debtor.type),
         confidenceScore: address.confidenceScore || undefined,
         fromCaseId: fromCase.id,
         fromCaseFileNumber: fromCase.fileNumber,

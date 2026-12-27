@@ -95,7 +95,7 @@ describeDb("R06 / S30 — zamanaşımı uyarısının izi (gerçek HTTP + tek ku
     expect(await trail(id)).toHaveLength(2);
   });
 
-  it("dosyaya bağlanınca 'gördüm' yoksa sorumlu avukata tek takip görevi açılır; sonraki 'gördüm' görevi kapatmaz", async () => {
+  it("dosyaya bağlanınca sorumlu avukata tek takip görevi açılır; sonraki 'gördüm' görevi kapatmaz", async () => {
     const id = randomUUID();
     await create(w.u.resp, id);
     await event(w.u.resp, id, "SHOWN");
@@ -110,12 +110,16 @@ describeDb("R06 / S30 — zamanaşımı uyarısının izi (gerçek HTTP + tek ku
     expect((await tasks(w.c.c1)).map((task) => task.status)).toEqual(["PENDING"]);
   });
 
-  it("taslakta 'gördüm' denmiş uyarı için görev açılmaz; sorumlu avukatı olmayan dosyada görev dosyayı açana gider", async () => {
+  it("taslakta 'gördüm' denmiş uyarı için de görev açılır (soru 30); sorumlu avukatı olmayan dosyada görev dosyayı açana gider", async () => {
     const [seen, unseen] = [randomUUID(), randomUUID()];
     for (const id of [seen, unseen]) { await create(w.u.link, id); await event(w.u.link, id, "SHOWN"); }
     await event(w.u.link, seen, "SEEN");
-    expect((await link(w.u.link, w.c.c4, seen, unseen, seen)).body).toEqual({ linked: 2, tasks: 1 });
-    expect((await tasks(w.c.c4)).map((task) => [task.assigneeId, task.dedupeKey])).toEqual([[w.u.link, `LIMITATION_WARNING:${unseen}`]]);
+    expect((await link(w.u.link, w.c.c4, seen, unseen, seen)).body).toEqual({ linked: 2, tasks: 2 });
+    const opened = await tasks(w.c.c4);
+    expect(opened.map((task) => [task.assigneeId, task.dedupeKey]).sort()).toEqual([seen, unseen].sort().map((id) => [w.u.link, `LIMITATION_WARNING:${id}`]));
+    const about = (id: string) => opened.find((task) => task.dedupeKey === `LIMITATION_WARNING:${id}`)!.description;
+    expect(about(seen)).toContain("Avukat uyarıyı gördü; bu yeterli değildir.");
+    expect(about(unseen)).toContain('"gördüm" kaydı yok');
   });
 
   it("kapsam dışı dosya 404'tür: bağlanmaz, listelenmez, olay yazılmaz", async () => {

@@ -15,6 +15,8 @@ describe('businessCalendarNotice — tatil takvimi bildirimi (R06 / S28)', () =>
     expect(missing('2026-11-16T10:00:00', '2026-11-19T00:00:00', year(2026, 6))).toEqual([2026]);
     expect(missing('2026-11-16T10:00:00', '2026-11-19T00:00:00', [...year(2026, 6), ...year(2026, 1)])).toEqual([2026]);
     expect(missing('2026-11-16T10:00:00', '2026-11-19T00:00:00', year(2026).map((row) => ({ ...row, type: 'NATIONAL' })))).toEqual([2026]);
+    // Arife satırı bayram günü değildir; yılı tamamlamaz.
+    expect(missing('2026-11-16T10:00:00', '2026-11-19T00:00:00', [...year(2026, 6), { ...year(2026)[6], name: 'Bayram arifesi' }])).toEqual([2026]);
   });
 
   it('yıl Türkiye saatine göre belirlenir', () => {
@@ -28,5 +30,6 @@ describe('businessCalendarNotice — tatil takvimi bildirimi (R06 / S28)', () =>
     expect(half('2026-11-16T10:00:00', '2026-11-19T00:00:00', feast(19))).toBe(true);
     expect(half('2026-11-13T10:00:00', '2026-11-17T00:00:00', feast(16))).toBe(false); // arife pazar
     expect(half('2026-11-16T10:00:00', '2026-11-19T00:00:00', feast(17))).toBe(false); // arife gönderim günü
+    expect(half('2026-11-16T10:00:00', '2026-11-18T00:00:00', [{ ...feast(17)[0], name: 'Arife' }])).toBe(true); // ayrı arife satırı
   });
 });

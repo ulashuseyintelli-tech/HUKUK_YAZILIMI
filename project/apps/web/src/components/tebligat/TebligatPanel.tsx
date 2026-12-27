@@ -12,6 +12,7 @@ import { TK21_2_REVIEW_TEXT } from "@/components/debtor/address-source";
 import { asksAddressReason, ForeignAddressReasonFields } from "@/components/debtor/ForeignAddressReason";
 import { CaseDebtorSelect, debtorToSend } from "./CaseDebtorSelect";
 import { CorrectServiceDate, EMPTY_POSTAL_DAYS, entersOwnDay, needsResultDay, NoticeDays, type NoticeRow, PostalDayFields, postalDaysBody } from "./service-days";
+import { isElectronicChannel, RecipientDecisionFields, RecipientReviewModal, useRecipientOptions, type RecipientChoice, type RecipientDecision } from "./RecipientDecision";
 
 // Tebligat Türleri
 const TebligatTypeLabels: Record<string, string> = {
@@ -114,6 +115,9 @@ interface Tebligat extends NoticeRow {
   tebligSayilmaDate?: string;
   nextAction?: string;
   tk21_2ReviewRequired?: boolean;
+  /** Tereke / kamu kurumu: görevli avukat muhatap ve gerekçeyle kapatabilir (soru 26/A) */
+  recipientReviewOpen?: boolean;
+  metadata?: (NonNullable<NoticeRow["metadata"]> & { recipientDecision?: RecipientDecision; recipientReview?: RecipientDecision }) | null;
   tk21_2Review?: Tk212ReviewDTO;
   serviceDateConflict?: ServiceDateConflictDTO;
   barcodeNo?: string;
@@ -158,6 +162,7 @@ export function TebligatPanel({ caseId, caseDebtorId, debtorName, readOnly = fal
   const [showNewModal, setShowNewModal] = useState(false);
   const [showPttResultModal, setShowPttResultModal] = useState(false);
   const [showMernisModal, setShowMernisModal] = useState(false);
+  const [reviewed, setReviewed] = useState<Tebligat | null>(null);
   const [selectedTebligat, setSelectedTebligat] = useState<Tebligat | null>(null);
   // WSMR-A4-AB-6: okuma HATASI eskiden yalniz `console.error` ile YUTULUYORDU;
   // `tebligatlar`/`summary`/`priorityCheck` degismiyordu — ilk yuklemede bu,
@@ -511,6 +516,20 @@ export function TebligatPanel({ caseId, caseDebtorId, debtorName, readOnly = fal
                 <p role="status" className="p-2 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-700 mb-3">{t.tk21_2Review?.text ?? TK21_2_REVIEW_TEXT}</p>
               )}
 
+              {[t.metadata?.recipientReview ?? t.metadata?.recipientDecision].map((decision) => decision && (
+                <p key="muhatap" className="p-2 bg-gray-50 border rounded-lg text-xs text-gray-700 mb-3">
+                  <span className="font-medium">Muhatap kararı:</span> {decision.recipientName}. {decision.reason}
+                  {decision.electronicNotPossibleReason && ` Elektronik tebligat yapılamadı: ${decision.electronicNotPossibleReason}`}
+                  {t.metadata?.recipientReview && " İnceleme kapatıldı; tebliğ tarihi yazılmadı."}
+                </p>
+              ))}
+
+              {t.metadata?.recipientDecision && isElectronicChannel(t.channel) && t.status === "GONDERILDI" && (
+                <p role="status" className="p-2 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-700 mb-3">
+                  Elektronik tebligat: posta sonucu girilmez. Tebliğ gününü görevli avukat TK 7/a&apos;ya göre belirlesin; süreyi ayrıca izleyin.
+                </p>
+              )}
+
               {t.serviceDateConflict && (
                 <p role="status" className="p-2 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 mb-3">{t.serviceDateConflict.text}</p>
               )}
@@ -524,11 +543,16 @@ export function TebligatPanel({ caseId, caseDebtorId, debtorName, readOnly = fal
                     onClick={() => handleSendTebligat(t.id)}
                     className="px-3 py-1.5 bg-blue-500 text-white text-xs rounded-lg hover:bg-blue-600 flex items-center gap-1"
                   >
-                    <Send className="h-3 w-3" /> Gönder
+                    <Send className="h-3 w-3" /> {isElectronicChannel(t.channel) ? "Gönderildi olarak işaretle" : "Gönder"}
                   </button>
                 )}
                 <CorrectServiceDate notice={t} onSaved={loadData} />
-                {((t.status === "GONDERILDI" && !entersOwnDay(t.channel)) || t.tk21_2ReviewRequired) && (
+                {t.recipientReviewOpen && (
+                  <button type="button" onClick={() => setReviewed(t)} className="px-3 py-1.5 bg-indigo-500 text-white text-xs rounded-lg hover:bg-indigo-600">
+                    İncelemeyi kapat
+                  </button>
+                )}
+                {(t.status === "GONDERILDI" || t.tk21_2ReviewRequired) && !entersOwnDay(t.channel) && (
                   <button
                     type="button"
                     onClick={() => {
@@ -569,6 +593,17 @@ export function TebligatPanel({ caseId, caseDebtorId, debtorName, readOnly = fal
           onClose={() => setShowNewModal(false)}
           onSaved={() => {
             setShowNewModal(false);
+            loadData();
+          }}
+        />
+      )}
+
+      {reviewed && !readOnly && (
+        <RecipientReviewModal
+          tebligat={reviewed}
+          onClose={() => setReviewed(null)}
+          onSaved={() => {
+            setReviewed(null);
             loadData();
           }}
         />
@@ -644,6 +679,20 @@ function NewTebligatModal({ caseId, caseDebtorId, priorityCheck, priorityCheckUn
     channel: "PTT",
     notes: "",
   });
+  // Tereke / kamu kurumu borçlusunda muhatabı görevli avukat gerekçesiyle belirler (soru 26/A). 89 ihbarnamesinin muhatabı borçlu değildir.
+  const [recipient, setRecipient] = useState<RecipientChoice>({});
+  const debtorId = debtorToSend(formData.tebligatType, caseDebtorId, chosenDebtor);
+  const toDebtor = !formData.tebligatType.startsWith("HACIZ_IHBARNAMESI_89");
+  const { options, error: optionsError } = useRecipientOptions(caseId, debtorId, toDebtor);
+  const kind = options?.kind ?? null;
+  useEffect(() => {
+    setRecipient({});
+    setFormData((current) => ({
+      ...current,
+      channel: kind === "PUBLIC_INSTITUTION" ? "UETS" : isElectronicChannel(current.channel) ? "PTT" : current.channel,
+    }));
+  }, [kind, debtorId]);
+  const electronic = isElectronicChannel(formData.channel);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -662,8 +711,10 @@ function NewTebligatModal({ caseId, caseDebtorId, priorityCheck, priorityCheckUn
       setSaving(true);
       await api.post("/tebligat", {
         caseId,
-        caseDebtorId: debtorToSend(formData.tebligatType, caseDebtorId, chosenDebtor),
+        caseDebtorId: debtorId,
         ...formData,
+        ...(electronic && { addressType: "KEP" }),
+        ...(kind && recipient),
         ...addressReason,
       });
       onSaved();
@@ -726,8 +777,19 @@ function NewTebligatModal({ caseId, caseDebtorId, priorityCheck, priorityCheckUn
 
           {!caseDebtorId && <CaseDebtorSelect caseId={caseId} tebligatType={formData.tebligatType} value={chosenDebtor} onChange={setChosenDebtor} />}
 
+          {optionsError && <p role="alert" className="text-xs text-amber-700">{optionsError} Borçlu tereke ya da kamu kurumuysa kayıt kabul edilmez.</p>}
+          {kind && options && (
+            <RecipientDecisionFields
+              options={options}
+              channel={formData.channel}
+              value={recipient}
+              onChange={setRecipient}
+              onHeir={(heir) => setFormData((current) => ({ ...current, recipientName: heir?.name ?? "", addressText: heir?.addressText ?? "", city: heir?.city ?? "" }))}
+            />
+          )}
+
           {/* Adres Türü */}
-          <div>
+          {!electronic && <div>
             <label className="block text-sm font-medium mb-1">Adres Türü *</label>
             <select
               value={formData.addressType}
@@ -747,7 +809,7 @@ function NewTebligatModal({ caseId, caseDebtorId, priorityCheck, priorityCheckUn
                 MERNİS seçimi TK 21/2 uygulanabilirliğini belirlemez; adres kaydındaki karara bakın
               </p>
             )}
-          </div>
+          </div>}
 
           {/* Muhatap Adı */}
           <div>
@@ -756,7 +818,8 @@ function NewTebligatModal({ caseId, caseDebtorId, priorityCheck, priorityCheckUn
               type="text"
               value={formData.recipientName}
               onChange={(e) => setFormData({ ...formData, recipientName: e.target.value })}
-              placeholder="Borçlu adı/ünvanı"
+              placeholder={kind === "PUBLIC_INSTITUTION" ? "Muhatap kurum / birim" : "Borçlu adı/ünvanı"}
+              readOnly={kind === "ESTATE"}
               className="w-full px-3 py-2 border rounded-lg focus:outline-none focus:border-indigo-500"
               required
             />
@@ -780,7 +843,7 @@ function NewTebligatModal({ caseId, caseDebtorId, priorityCheck, priorityCheckUn
             <textarea
               value={formData.addressText}
               onChange={(e) => setFormData({ ...formData, addressText: e.target.value })}
-              placeholder="Tam adres"
+              placeholder={electronic ? "Kurumun elektronik tebligat adresi" : "Tam adres"}
               rows={3}
               className="w-full px-3 py-2 border rounded-lg focus:outline-none focus:border-indigo-500 resize-none"
               required
@@ -800,8 +863,8 @@ function NewTebligatModal({ caseId, caseDebtorId, priorityCheck, priorityCheckUn
             />
           </div>
 
-          {/* Kanal — C2b-manuel (K2=A): YALNIZ fiziksel kanallar. UETS/KEP elektronik gönderim,
-              gerçek entegrasyon + hukuki onaya kadar UI'ya BAĞLANMAZ (stub sahte-başarı riski). */}
+          {/* Kanal — C2b-manuel (K2=A): elektronik GÖNDERİM, gerçek entegrasyon + hukuki onaya kadar UI'ya BAĞLANMAZ (stub
+              sahte-başarı riski). Kamu kurumunda elektronik yol yalnız KAYIT olarak seçilir (soru 26/A); hiçbir gönderim ucu çağrılmaz. */}
           <div>
             <label className="block text-sm font-medium mb-1">Tebligat Kanalı</label>
             <select
@@ -809,6 +872,8 @@ function NewTebligatModal({ caseId, caseDebtorId, priorityCheck, priorityCheckUn
               onChange={(e) => setFormData({ ...formData, channel: e.target.value })}
               className="w-full px-3 py-2 border rounded-lg focus:outline-none focus:border-indigo-500"
             >
+              {kind === "PUBLIC_INSTITUTION" && <option value="UETS">Elektronik tebligat (UETS) — yalnız kayıt</option>}
+              {kind === "PUBLIC_INSTITUTION" && <option value="KEP">Elektronik tebligat (KEP) — yalnız kayıt</option>}
               <option value="PTT">PTT (Fiziki Tebligat)</option>
               <option value="ILANEN">İlanen Tebligat</option>
               <option value="ELDEN">Elden Tebligat</option>
@@ -831,7 +896,7 @@ function NewTebligatModal({ caseId, caseDebtorId, priorityCheck, priorityCheckUn
           <div className="flex gap-2 pt-2">
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || (!!kind && !options?.canDecide)}
               className="flex-1 px-4 py-2.5 bg-indigo-500 text-white rounded-lg hover:bg-indigo-600 disabled:opacity-50 flex items-center justify-center gap-2"
             >
               {saving ? (

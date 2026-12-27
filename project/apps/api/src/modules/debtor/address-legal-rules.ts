@@ -1,15 +1,25 @@
-import { AddressType, LegalPriority } from "@prisma/client";
+import type { AddressType, DebtorType, LegalPriority } from "@prisma/client";
 import { limited } from "@/common/f03-boundary";
 
-/** Adres türünün TK 21/2 adaylığı ve tebligat sırası (FINAL R04 §3; tek tanım yeri). Yeni tür sınıflanmadan derlenmez. */
+/**
+ * Adres türünün TK 21/2 adaylığı ve tebligat sırası (FINAL R04 §3; tek tanım yeri). Yeni tür sınıflanmadan derlenmez.
+ * TK 21/2 adres kayıt sistemindeki yerleşim yeri adresine özgüdür; ticaret sicili merkezi aday değildir (owner kararı 27.12.2026, soru 25/B).
+ */
 const TYPE_RULES: Record<AddressType, { canApply21_2: boolean; legalPriority: LegalPriority }> = {
   MERNIS: { canApply21_2: true, legalPriority: "HIGH" },
-  LEGAL_CENTER: { canApply21_2: true, legalPriority: "HIGH" },
+  LEGAL_CENTER: { canApply21_2: false, legalPriority: "HIGH" },
   DECLARED: { canApply21_2: false, legalPriority: "MEDIUM" },
   BUSINESS_HQ: { canApply21_2: false, legalPriority: "MEDIUM" },
   BUSINESS_BRANCH: { canApply21_2: false, legalPriority: "LOW" },
   KEP: { canApply21_2: false, legalPriority: "LOW" },
 };
+
+/** Özel hukuk tüzel kişisinde iade sonrası yol (soru 25/B); TK 35 yazılmaz, incelemesi önerilir. */
+export const COMPANY_NEXT_STEP = "Önce elektronik tebligat değerlendirilsin; yapılamıyorsa TK 35 incelemesini görevli avukat yapsın.";
+export const COMPANY_TK21_2_CLOSED = `Özel hukuk tüzel kişisine TK 21/2 uygulanmaz. ${COMPANY_NEXT_STEP}`;
+
+/** "Uygulanabilir" kararının hüküm ifade ettiği adres: türü aday ve borçlu özel hukuk tüzel kişisi değil. Eski elle kararlar da buna tabidir; satırları değişmez. */
+export const tk212Open = (type?: string, debtorType?: DebtorType): boolean => !!TYPE_RULES[type as AddressType]?.canApply21_2 && debtorType !== "COMPANY";
 
 /** Karar girilmemiş (sütun boş) satır: hukuki sonuç bilinmiyor. Hiçbir okuma bunu sessizce true ya da false'a çevirmez. */
 const UNDETERMINED = "UNDETERMINED";
@@ -32,6 +42,8 @@ export interface AddressLegalStatus {
   tk21_2Candidate: boolean;
   /** Yalnız `tk21_2Eligibility` APPLICABLE ise true (alanın eski adı; sütundaki değer yalnız adaylıktır) */
   canApply21_2: boolean;
+  /** Eski "uygulanabilir" kararı kayıtlı ama artık hüküm ifade etmiyor; yukarıda "belirlenmedi" görünür (soru 25/B) */
+  tk21_2Superseded?: true;
 }
 
 /**
@@ -44,9 +56,9 @@ export function addressLegalStatus(address: {
   responseOrigin?: string;
   serviceEligibility?: string | null;
   tk21_2Eligibility?: string | null;
-}): AddressLegalStatus {
+}, debtorType?: DebtorType): AddressLegalStatus {
   const foreign = !!address.responseOrigin;
-  const tk21_2Candidate = !foreign && !!address.type && TYPE_RULES[address.type].canApply21_2;
+  const tk21_2Candidate = !foreign && tk212Open(address.type, debtorType);
   const service = decided(SERVICE_ELIGIBILITY, address.serviceEligibility);
   const tk21_2 = decided(TK21_2_ELIGIBILITY, address.tk21_2Eligibility);
   const tk21_2Eligibility = tk21_2 === "APPLICABLE" && !tk21_2Candidate ? UNDETERMINED : tk21_2;
@@ -56,6 +68,7 @@ export function addressLegalStatus(address: {
     tk21_2Eligibility,
     tk21_2Candidate,
     canApply21_2: tk21_2Eligibility === "APPLICABLE",
+    ...(tk21_2 === "APPLICABLE" && !tk212Open(address.type, debtorType) && { tk21_2Superseded: true as const }),
   };
 }
 

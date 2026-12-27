@@ -645,6 +645,7 @@ export function DebtorDetailDrawer({
                     selectionWarning={debtor.selectedAddressWarning}
                     selectionJustification={debtor.selectedAddressJustification}
                     debtorType={debtor.personType === "LEGAL" ? "LEGAL" : "NATURAL"}
+                    isCompany={debtor.debtorType === "COMPANY"}
                     identityNo={debtor.identityNo}
                     readOnly={isPassive}
                     onUpdate={fetchDebtor}

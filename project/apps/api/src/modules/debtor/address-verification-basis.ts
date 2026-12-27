@@ -1,4 +1,4 @@
-import { AddressSource, AddressType } from "@prisma/client";
+import { AddressSource, AddressType, DebtorType } from "@prisma/client";
 import { foldField } from "@/common/address-hash.util";
 import { addressLegalStatus, AddressLegalStatus, typeDerivedFields, UNAVAILABLE, usableByDefault } from "./address-legal-rules";
 
@@ -128,9 +128,10 @@ type AddressRow = {
 /**
  * Yanıtlara eklenen alanlar: dayanak kodu, hukuki durum (addressLegalStatus) ve adresin kökeni. `recordedOrigin`: adresi açan kurum
  * yanıtı borçlunun kendi adresini bildirmiyordu; değeri o adresin tanımıdır ve doğrulanmış satırda da görünür. `responseOrigin`: aynı
- * bilgi, satır doğrulanmamışken; adresin borçlununki sayılmasını engeller.
+ * bilgi, satır doğrulanmamışken; adresin borçlununki sayılmasını engeller. Borçlunun türünü bilen okuma onu da verir: özel hukuk tüzel
+ * kişisinde TK 21/2 adres türünden bağımsız kapalıdır (soru 25/B).
  */
-export function addressVerificationFields(address: AddressRow): AddressLegalStatus & {
+export function addressVerificationFields(address: AddressRow, debtorType?: DebtorType): AddressLegalStatus & {
   verificationBasis?: AddressVerificationBasis;
   responseOrigin?: string;
   recordedOrigin?: string;
@@ -141,7 +142,7 @@ export function addressVerificationFields(address: AddressRow): AddressLegalStat
     recordedOrigin,
     responseOrigin: address.verified ? undefined : recordedOrigin,
   };
-  return { ...origin, ...addressLegalStatus({ ...address, ...origin }) };
+  return { ...origin, ...addressLegalStatus({ ...address, ...origin }, debtorType) };
 }
 
 /** Mevcut satıra tür yazılırken türe bağlı sütunlar: borçluya ait sayılmayan adresin türü ne yapılırsa yapılsın TK 21/2 adayı yazılmaz. */
@@ -151,7 +152,7 @@ export const typeColumnsFor = (address: AddressRow, type: AddressType) => {
 };
 
 /** Yanıta gömülen tek adres satırı (dosya borçlusunun seçili adresi gibi). */
-export const withAddressFields = <A extends AddressRow>(address: A) => ({ ...address, ...addressVerificationFields(address) });
+export const withAddressFields = <A extends AddressRow>(address: A, debtorType?: DebtorType) => ({ ...address, ...addressVerificationFields(address, debtorType) });
 
 const isUsable = (address: AddressRow) => usableByDefault(addressVerificationFields(address));
 
@@ -225,21 +226,21 @@ export const addressSelectionFields = <A extends AddressRow>(selection: Selectio
 });
 
 /** Adres satırlarını gömen borçlu yanıtına dayanak kodunu ve kullanıcı seçmezse sunucunun seçeceği adresi ekler; öteki alanlar değişmez. */
-export const withAddressVerificationBasis = <A extends AddressRow & { id: string }, T extends { debtorAddresses: A[] }>(debtor: T) => ({
+export const withAddressVerificationBasis = <A extends AddressRow & { id: string }, T extends { type?: DebtorType; debtorAddresses: A[] }>(debtor: T) => ({
   ...debtor,
-  debtorAddresses: debtor.debtorAddresses?.map(withAddressFields),
+  debtorAddresses: debtor.debtorAddresses?.map((address) => withAddressFields(address, debtor.type)),
   defaultAddressId: defaultDebtorAddress(debtor.debtorAddresses)?.id,
 });
 
 /** Dosya borçlusu yanıtı: borçlunun adresleri ve seçili adres aynı alanları taşır. */
 export const withCaseDebtorAddressFields = <
   A extends AddressRow & { id: string },
-  T extends { debtor: { debtorAddresses: A[] }; selectedAddress: A | null; selectedAddressSource?: string | null },
+  T extends { debtor: { type?: DebtorType; debtorAddresses: A[] }; selectedAddress: A | null; selectedAddressSource?: string | null },
 >(row: T) => ({
   ...row,
   ...addressSelectionFields(row, row.debtor.debtorAddresses),
   debtor: withAddressVerificationBasis(row.debtor),
-  selectedAddress: row.selectedAddress && withAddressFields(row.selectedAddress),
+  selectedAddress: row.selectedAddress && withAddressFields(row.selectedAddress, row.debtor.type),
 });
 
 /**
