@@ -3871,7 +3871,7 @@ export class CaseService {
     const [
       collectionCount, offsetCount, payoutCount, manualReversalCount,
       ledgerEntryCount, claimItemCount, dueCount, tebligatCount, expenseRequestCount,
-      taskCount, decisionLogCount, timelineEntryCount, documentCount, receiptCount,
+      taskCount, decisionLogCount, timelineEntryCount, documentCount, receiptCount, unownedExpenseCount,
     ] = await Promise.all([
       db.collection.count({ where: { tenantId, caseId } }),
       db.clientOffset.count({ where: { tenantId, OR: [{ payableCaseId: caseId }, { expenseCaseId: caseId }] } }),
@@ -3889,15 +3889,19 @@ export class CaseService {
       db.icrabotTimelineEntry.count({ where: { caseId } }),
       db.caseDocument.count({ where: { caseId } }),
       db.caseDocument.count({ where: { caseId, ...CASE_RECEIPT_WHERE } }), // dekont müvekkilin mali belgesidir (soru 8-A, 17-B)
+      // Sahibi bekleyen gider (soru 14-A). Kısıtlı rol bu tabloyu okuyamaz; orada silmeyi veritabanı bağı durdurur.
+      limited ? 0 : db.unownedExpense.count({ where: { tenantId, caseId } }),
     ]);
 
     // Y-78 + soru 17 (B): ret aynı; dosyanın bütün masraflarını ve müvekkil mali bilgilerini göremeyen kişiye adet yazılmaz.
     // Soru 61 (A): borçludan tahsilat, defter ve tahsilatın olay kaydı da bu kapsamdadır.
     // Göremediği söylenir, bulunduğu söylenmez: satır yalnız izne bağlıdır, gizli kaydın varlığına değil.
     const hasFootprint = [collectionCount, offsetCount, payoutCount, manualReversalCount, ledgerEntryCount, claimItemCount, dueCount,
-      tebligatCount, expenseRequestCount, taskCount, decisionLogCount, timelineEntryCount, documentCount].some((count) => count > 0);
+      tebligatCount, expenseRequestCount, taskCount, decisionLogCount, timelineEntryCount, documentCount, unownedExpenseCount].some((count) => count > 0);
     const financeHidden = hasFootprint
       && await caseExpenseTotalsHidden(this.prisma, this.caseViewScopeService, tenantId, actorUserId, caseId);
+    // Sahibi bekleyen gider BÜTÜN müvekkillere mali izin ister (soru 14-A); eksikse cümle, kayıt olsa da olmasa da aynı yazılır.
+    const unownedHidden = !limited && hasFootprint && !financeHidden && await isClientFinanceHidden(this.prisma, tenantId, actorUserId, { office: true });
     const blockers: string[] = [];
     if (!financeHidden && collectionCount > 0) blockers.push(`${collectionCount} tahsilat (Collection)`);
     if (!financeHidden && offsetCount > 0) blockers.push(`${offsetCount} mahsup (ClientOffset)`);
@@ -3909,6 +3913,8 @@ export class CaseService {
     if (tebligatCount > 0) blockers.push(`${tebligatCount} tebligat (Tebligat)`);
     if (!financeHidden && expenseRequestCount > 0) blockers.push(`${expenseRequestCount} masraf talebi (ExpenseRequest)`);
     if (financeHidden) blockers.push('müvekkil mali kaydı (görme yetkiniz olmadığı için bulunup bulunmadığı, türü ve adedi gösterilmiyor)');
+    if (unownedHidden) blockers.push('müvekkil mali kaydı (tamamını görme yetkiniz olmadığı için başka kayıt bulunup bulunmadığı gösterilmiyor)');
+    if (!financeHidden && !unownedHidden && unownedExpenseCount > 0) blockers.push(`${unownedExpenseCount} sahibi bekleyen gider (UnownedExpense)`);
     if (taskCount > 0) blockers.push(`${taskCount} görev (Task)`);
     if (decisionLogCount > 0) blockers.push(`${decisionLogCount} karar kaydı (DecisionLog)`);
     if (!financeHidden && timelineEntryCount > 0) blockers.push(`${timelineEntryCount} olay kaydı (IcrabotTimelineEntry)`);

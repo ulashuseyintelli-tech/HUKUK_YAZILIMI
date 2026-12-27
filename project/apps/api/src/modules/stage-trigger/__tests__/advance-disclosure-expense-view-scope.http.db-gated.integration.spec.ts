@@ -251,6 +251,66 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
     expect(await db.case.count({ where: { id: w.caseId } })).toBe(1);
   });
 
+  // Sahibi bekleyen gider büronun BÜTÜN müvekkillerine mali izin ister (soru 14-A): izni eksik kişinin yanıtı kayıttan sonra da aynıdır.
+  it('dosya silme reddi: sahibi bekleyen gider sayılır, varlığı yalnız bütün müvekkillere mali izni olana yazılır', async () => {
+    const saved = process.env.OFFICE_CLIENT_FINANCE_SCOPE;
+    const remove = async (actor: string, caseId = w.caseId) => {
+      const { status, body } = await send('delete', actor, `/cases/${caseId}`);
+      return { status, code: body.code, message: body.message };
+    };
+    const grant = (subjectUserId: string, clientId: string) =>
+      db.permissionGrant.create({ data: { tenantId: w.tenantId, subjectUserId, permissionKey: `office.client_finance.view:${clientId}`, effect: 'ALLOW', scope: 'GLOBAL' } });
+    const record = (caseId: string) => db.unownedExpense.create({
+      data: {
+        tenantId: w.tenantId, caseId, amount: '777.43', currency: 'TRY', expenseDate: new Date('2026-02-20'), description: 'Sentetik makbuz', reason: 'Sentetik gerekçe',
+        documentRef: 'sentetik-evrak', approvalRequestId: randomUUID(), createdById: w.adminId, approvedById: actors.adminGranted,
+      },
+    });
+    const { type } = await db.case.findUniqueOrThrow({ where: { id: w.caseId } });
+    const emptyCase = (key: string, clientId: string | null) =>
+      db.case.create({ data: { tenantId: w.tenantId, fileNumber: `${key}-${w.suffix}`, type, clientId } as never });
+    const second = await db.client.create({ data: { tenantId: w.tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Ikinci' } });
+    const [bare, other] = [await emptyCase('BOS', null), await emptyCase('OTEKI', second.id)];
+    const HIDDEN = 'müvekkil mali kaydı (görme yetkiniz olmadığı için bulunup bulunmadığı, türü ve adedi gösterilmiyor)';
+    const PARTIAL = 'müvekkil mali kaydı (tamamını görme yetkiniz olmadığı için başka kayıt bulunup bulunmadığı gösterilmiyor)';
+    try {
+      delete process.env.OFFICE_CLIENT_FINANCE_SCOPE;
+      const { adminNone: none, adminGranted: partial } = actors;
+      const full = (await mk('admin-full', 'ADMIN', [CASE_VIEW_ALL_KEY, EXPENSE_VIEW_ALL_KEY])).userId;
+      for (const [user, client] of [[partial, w.clientId], [full, w.clientId], [full, second.id]]) await grant(user, client);
+      const before = [await remove(none), await remove(partial), await remove(full)];
+      expect(before[0].message).toContain(HIDDEN);
+      expect(before[1].message).toContain(PARTIAL);
+      expect(before[1].message).toContain('1 masraf talebi (ExpenseRequest)');
+      expect(before[2].message).not.toContain('görme yetkiniz');
+
+      for (const caseId of [w.caseId, bare.id]) await record(caseId);
+      expect([await remove(none), await remove(partial)]).toEqual(before.slice(0, 2));
+      const seen = await remove(full);
+      expect([seen.status, seen.code]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY']);
+      expect(seen.message).toContain('1 sahibi bekleyen gider (UnownedExpense)');
+
+      // Dosyada başka iz yokken de ret, öteki gizli mali kayıtlarla aynı genel cümledir; tür, adet ve tutar yazılmaz.
+      expect(await remove(none, bare.id)).toEqual({
+        status: 409, code: 'CASE_DELETE_FINANCIAL_ACTIVITY',
+        message: `Dosya silinemez: hukuki/finansal geçmişi var (${HIDDEN}). İz taşıyan dosyalar kalıcı silinemez; kapatma veya arşivleme kullanın.`,
+      });
+      process.env.OFFICE_CLIENT_FINANCE_SCOPE = 'off';
+      expect((await remove(none, bare.id)).message).toContain('(1 sahibi bekleyen gider (UnownedExpense))');
+      expect(await db.case.count({ where: { id: { in: [w.caseId, bare.id] } } })).toBe(2);
+    } finally {
+      if (saved === undefined) delete process.env.OFFICE_CLIENT_FINANCE_SCOPE;
+      else process.env.OFFICE_CLIENT_FINANCE_SCOPE = saved;
+      // Kayıt silinemez; sentetik büro yalnız test bağlantısında, tetikleyici kapatılarak boşaltılır.
+      await db.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = 'replica'`);
+        await tx.$executeRaw`DELETE FROM "UnownedExpense" WHERE "tenantId" = ${w.tenantId}`;
+      });
+      await db.case.deleteMany({ where: { id: { in: [bare.id, other.id] } } });
+      await db.client.deleteMany({ where: { id: second.id } });
+    }
+  });
+
   it('politika motoru uçları adet, tutar ve bakiye taşımaz (ölçüm)', async () => {
     expenseFlag.on();
     const can = await send('post', actors.none, `/policy-engine/cases/${w.caseId}/can-perform-action`, { actionCode: 'UYAP_SEND' });

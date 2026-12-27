@@ -19,6 +19,7 @@ type Counts = {
   collection?: number; offset?: number; payout?: number; manualReversal?: number;
   ledgerEntry?: number; claimItem?: number; due?: number; tebligat?: number;
   expenseRequest?: number; task?: number; decisionLog?: number; timelineEntry?: number; caseDocument?: number;
+  unownedExpense?: number;
 };
 
 function setup(counts: Counts = {}, opts: { deleteError?: any } = {}) {
@@ -40,6 +41,7 @@ function setup(counts: Counts = {}, opts: { deleteError?: any } = {}) {
     decisionLog: mkCount(counts.decisionLog),
     icrabotTimelineEntry: mkCount(counts.timelineEntry),
     caseDocument: mkCount(counts.caseDocument),
+    unownedExpense: mkCount(counts.unownedExpense),
   };
 
   const caseDelete = opts.deleteError
@@ -71,6 +73,7 @@ function setup(counts: Counts = {}, opts: { deleteError?: any } = {}) {
     decisionLog: { count: counters.decisionLog },
     icrabotTimelineEntry: { count: counters.icrabotTimelineEntry },
     caseDocument: { count: counters.caseDocument },
+    unownedExpense: { count: counters.unownedExpense },
     $transaction: transaction,
   };
 
@@ -116,6 +119,7 @@ describe('CBND-4 (H7) + CS2 CaseService.delete() — footprint guard', () => {
     ['DecisionLog', { decisionLog: 1 }],
     ['IcrabotTimelineEntry', { timelineEntry: 7 }],
     ['CaseDocument', { caseDocument: 1 }],
+    ['UnownedExpense', { unownedExpense: 1 }], // soru 14 (A)
   ] as [string, Counts][])('CS2: %s var → ConflictException CASE_DELETE_FINANCIAL_ACTIVITY, transaction açılmaz', async (label, counts) => {
     const { service, transaction } = setup(counts);
 
@@ -153,6 +157,7 @@ describe('CBND-4 (H7) + CS2 CaseService.delete() — footprint guard', () => {
     expect(counters.tebligat).toHaveBeenCalledWith({ where: { tenantId: 'tenant-1', caseId: 'case-1' } });
     expect(counters.expenseRequest).toHaveBeenCalledWith({ where: { tenantId: 'tenant-1', caseId: 'case-1' } });
     expect(counters.task).toHaveBeenCalledWith({ where: { tenantId: 'tenant-1', caseId: 'case-1' } });
+    expect(counters.unownedExpense).toHaveBeenCalledWith({ where: { tenantId: 'tenant-1', caseId: 'case-1' } });
     // tenantId alanı olmayan/nullable modeller: yalnız caseId (Case zaten tenant-scoped findOne'dan geçti).
     expect(counters.due).toHaveBeenCalledWith({ where: { caseId: 'case-1' } });
     expect(counters.decisionLog).toHaveBeenCalledWith({ where: { caseId: 'case-1' } });
