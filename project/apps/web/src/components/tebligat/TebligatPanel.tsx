@@ -11,7 +11,7 @@ import { toActionErrorMessage } from "@/lib/action-error";
 import { TK21_2_REVIEW_TEXT } from "@/components/debtor/address-source";
 import { asksAddressReason, ForeignAddressReasonFields } from "@/components/debtor/ForeignAddressReason";
 import { CaseDebtorSelect, debtorToSend } from "./CaseDebtorSelect";
-import { CorrectServiceDate, EMPTY_POSTAL_DAYS, entersOwnDay, keptNoticeDay, needsResultDay, NoticeDays, type NoticeRow, PostalDayFields, postalDaysBody } from "./service-days";
+import { CorrectServiceDate, EMPTY_POSTAL_DAYS, entersOwnDay, isServed, keptNoticeDay, needsResultDay, NoticeDays, type NoticeRow, PostalDayFields, postalDaysBody, showDay } from "./service-days";
 import { isElectronicChannel, RecipientDecisionFields, RecipientReviewModal, useRecipientOptions, type RecipientChoice, type RecipientDecision } from "./RecipientDecision";
 
 // Tebligat Türleri
@@ -123,6 +123,10 @@ interface Tebligat extends NoticeRow {
   barcodeNo?: string;
   notes?: string;
 }
+
+/** Aşama şeridindeki tebliğ günü sunucunun belirlediği gündür; KEP iletisinin ulaştığı ya da çelişkili bir gün tebliğ günü diye yazılmaz (soru 27, 57). */
+const servedDay = (t: Tebligat) => (isServed(t) ? t.serviceTerm?.serviceDay : null);
+const dayUnknown = (t: Tebligat) => isServed(t) && !servedDay(t);
 
 interface TebligatSummary {
   total: number;
@@ -471,18 +475,16 @@ export function TebligatPanel({ caseId, caseDebtorId, debtorName, readOnly = fal
                 </div>
                 <ChevronRight className="h-3 w-3 text-gray-300" />
                 <div className={`px-2 py-1 rounded ${
-                  t.deliveredAt || t.tebligSayilmaDate 
+                  dayUnknown(t)
+                    ? "bg-amber-100 text-amber-700"
+                    : servedDay(t)
                     ? "bg-emerald-100 text-emerald-700" 
                     : t.returnedAt 
                     ? "bg-red-100 text-red-700"
                     : "bg-gray-50 text-gray-400"
                 }`}>
                   {t.returnedAt ? "İade" : "Tebliğ"}
-                  {(t.tebligSayilmaDate || t.deliveredAt || t.returnedAt) && (
-                    <span className="ml-1">
-                      {new Date(t.tebligSayilmaDate || t.deliveredAt || t.returnedAt!).toLocaleDateString("tr-TR")}
-                    </span>
-                  )}
+                  {dayUnknown(t) ? ": günü belirlenemedi" : (servedDay(t) || t.returnedAt) && `: ${showDay((servedDay(t) || t.returnedAt)!)}`}
                 </div>
               </div>
 

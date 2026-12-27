@@ -37,7 +37,7 @@ export const lastDayLabel = (term: Pick<ServiceTermDTO, "objection">) => (term.o
 const isElectronic = (channel: string) => channel === "UETS" || channel === "KEP";
 /** Posta sonucu girilmeyen kanallar: tebliğ günü doğrudan evraka yazılır. */
 export const entersOwnDay = (channel: string) => isElectronic(channel) || channel === "ILANEN";
-const isServed = (row: NoticeRow) =>
+export const isServed = (row: NoticeRow) =>
   row.status === "TESLIM_EDILDI" || row.status === "TEBLIG_EDILMIS_SAYILDI" || (row.status === "MUHTARLIGA_BIRAKILDI" && !!row.tk21Type);
 
 const COMPLETION: Record<Tk20CompletionMode, string> = {

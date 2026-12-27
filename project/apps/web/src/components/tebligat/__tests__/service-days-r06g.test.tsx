@@ -336,3 +336,27 @@ describe.each(PANELS)("tebliğ tarihini düzelt — %s (soru 71)", (_label, open
     expect(screen.queryByRole("button", { name: /Tebliğ Tarihini Düzelt|Tebliğ Gününü Gir/ })).toBeNull();
   });
 });
+
+describe("evrak satırındaki aşama şeridi (soru 27 ve 57)", () => {
+  const strip = async (over: object) => {
+    PANELS[0][1](row(over));
+    return (await screen.findByText(/^Tebliğ$|^Tebliğ gününü|^Tebliğ:/)).closest("div")!;
+  };
+  const review = (serviceDay: string | null) => ({ status: "REVIEW", serviceDay, firstDay: null, lastDay: null, objection: false, holidayNote: null, tebligatId: "t1", text: "Hesaplanamadı." });
+
+  it.each([
+    ["KEP ulaşma günü", { channel: "KEP", status: "TESLIM_EDILDI", deliveredAt: day("2026-09-07"), serviceTerm: review(null) }, "07.09.2026"],
+    ["çelişkili yapıştırma günü", { ...TK21, ilanDate: day("2025-09-08"), tebligSayilmaDate: day("2025-09-08"), serviceTerm: review(null) }, "08.09.2025"],
+  ])("%s tebliğ günü diye gösterilmez", async (_ad, over, wrong) => {
+    const step = await strip(over);
+    expect(step.textContent).toBe("Tebliğ: günü belirlenemedi");
+    expect(step.textContent).not.toContain(wrong);
+    expect(step.className).toContain("amber");
+  });
+
+  it("tebliğ günü belliyse sunucunun belirlediği gün görünür", async () => {
+    expect((await strip(TK21)).textContent).toBe("Tebliğ: 08.09.2026");
+    cleanup();
+    expect((await strip({ ...DELIVERED, serviceTerm: review("2026-12-14") })).textContent).toBe("Tebliğ: 14.12.2026"); // tereke: gün belli, süre incelemede
+  });
+});
