@@ -896,8 +896,9 @@ export class TemplateEngineService {
   ///  - UyapExportService.validateCaseForExport(), UyapXmlService.assertInterestMatchesTakipTalebi()
   /// </remarks>
   async settleTakipUyap(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim): Promise<{ farklar: InterestDifference[]; engel: { code: string; message: string } | null }> {
-    const farklar = (await this.dispute?.differences(caseId, tenantId, claim)) ?? [];
-    return { farklar, engel: this.dispute ? disputeMessage(await this.dispute.settle(caseId, tenantId, farklar), farklar) : null };
+    if (!this.dispute) return { farklar: [], engel: null };
+    const { farklar, durum } = await this.dispute.settleCurrent(caseId, tenantId, claim);
+    return { farklar, engel: disputeMessage(durum, farklar) };
   }
 
   /** Takip talebini bu servisten almayan yollar (eski belge uçları) için kod (22-A) ve fark (23-A) kapısı. */

@@ -257,4 +257,27 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
     expect(await metin(id, 'odeme-emri')).toContain('1.277,43');
     expect(JSON.parse(govde(await iste(`/documents/case/${id}/preview-data`))).amounts).toMatchObject({ principal: 1077.43, interest: 0, expenses: 200, total: 1277.43 });
   });
+  it('karara bağlanan fark, dosya karşılaştırılamaz hâle gelince "giderildi" diye kaydedilmez', async () => {
+    const id = await dosya();
+    await kalem(id, { dueId: await satir(id, {}) });
+    await satir(id, { ...KANUNI, type: 'EXPENSE', amount: 61.17 });
+    await kalem(id, { itemType: 'EXPENSE', amount: 61.17 });
+    const kayitlar = async () => (await prisma.auditLog.findMany({ where: { tenantId, entityId: id, action: { startsWith: 'TAKIP_UYAP_FARKI_' } }, orderBy: { createdAt: 'asc' } })).map((k) => k.action.replace('TAKIP_UYAP_FARKI_', ''));
+    expect(await metin(id)).toBe('TAKIP_UYAP_FARKI');
+    const { imza } = JSON.parse(govde(await iste(`/template-engine/cases/${id}/uyap-farki`)));
+    const karar = await iste(`/template-engine/cases/${id}/uyap-farki/karar`, { karar: 'TAKIP_TALEBI_DOGRU', gerekce: 'Sentetik gerekçe: masraf faizsiz istenecektir.', imza });
+    expect(karar.status).toBeLessThan(300);
+
+    await prisma.case.update({ where: { id }, data: { type: 'BOND', proceedingType: 'CAMBIO' } as never });
+    await senet(id, 'SENET');
+    await metin(id);
+    expect(await kayitlar()).toEqual(['TESPIT', 'KARAR']);
+
+    await prisma.caseInstrument.deleteMany({ where: { caseId: id } });
+    await prisma.case.update({ where: { id }, data: { type: 'GENERAL_EXECUTION', proceedingType: 'GENERAL_EXECUTION' } as never });
+    expect(await metin(id)).toBe('TAKIP_UYAP_FARKI');
+    await prisma.due.updateMany({ where: { caseId: id }, data: { interestType: null, interestRate: null, interestStartDate: null } });
+    expect(await metin(id)).toContain('838,60');
+    expect(await kayitlar()).toEqual(['TESPIT', 'KARAR', 'GIDERILDI']);
+  });
 });
