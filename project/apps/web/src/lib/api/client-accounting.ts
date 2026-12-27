@@ -433,7 +433,9 @@ export const clientAccountingApi = {
     const resp = await apiClient.get<{ toplamTahsilat?: number }>(
       `/cases/${caseId}/calculation-summary`,
     );
-    return Number(resp.data?.toplamTahsilat ?? 0);
+    // Alan yoksa sıfır tahsilat değil, okunamamış tutardır
+    if (typeof resp.data?.toplamTahsilat !== 'number') throw new Error('Borçlu tahsilatı okunamadı.');
+    return resp.data.toplamTahsilat;
   },
 };
 

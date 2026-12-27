@@ -81,8 +81,9 @@ export interface CaseCalculationResult {
   /** K3-L: kalem bazlı sorumlular + durum + ayrı (bakiyeye dahil olmayan) bilgi tahmini. */
   tazminatDurumu?: CheckPenaltySummary;
   komisyon: number;
-  takipOncesiFaiz: number;
-  takipTutari: number;
+  /** null: hesap motoru durdu ya da tek para biriminde gösterilemez (0 değildir); neden `hesaplanamamaNedeni`nde. */
+  takipOncesiFaiz: number | null;
+  takipTutari: number | null;
   
   // Masraflar
   basvurmaHarci: number;
@@ -99,11 +100,12 @@ export interface CaseCalculationResult {
   
   // Vekalet ve faiz
   vekaletUcreti: number;
-  takipSonrasiFaiz: number;
+  takipSonrasiFaiz: number | null;
   
   // Toplamlar
-  toplamBorc: number;
-  sonBorc: number;
+  toplamBorc: number | null;
+  sonBorc: number | null;
+  hesaplanamamaNedeni?: string | null;
   toplamTahsilat: number;
   /** K3-L KP-7: toplamTahsilat (tarih süzgeçsiz) içindeki hesap tarihinden SONRA tarihli kısım — sunucu hesabı, bilgi */
   hesapTarihindenSonrakiTahsilat?: number;
@@ -129,8 +131,8 @@ export interface CaseCalculationResult {
    * hesap tarihi kapsamlı. Legacy yanıtta YOK (legacy panel "Tahsilat Düşümü" satırını gösterir).
    */
   tahsilatGosterimi?: TahsilatGosterimi;
-  kalanBorc: number;
-  kalanAnapara: number;
+  kalanBorc: number | null;
+  kalanAnapara: number | null;
   
   // Detaylar
   mahsupDetaylari: MahsupDetay[];
@@ -143,7 +145,7 @@ export interface CaseCalculationResult {
   tahsilOranlari: Array<{
     oran: number;
     label: string;
-    tutar: number;
+    tutar: number | null;
   }>;
 }
 

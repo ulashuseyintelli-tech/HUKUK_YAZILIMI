@@ -4674,18 +4674,20 @@ export interface SummaryResult {
   currency: string;
   sections: SectionResult[];
   totals: {
-    takipTutari: number;
+    takipTutari: number | null;
     icraMasraflari: number;
     vekaletUcreti: number;
-    takipSonrasiFaiz: number;
-    toplamBorc: number;
+    takipSonrasiFaiz: number | null;
+    toplamBorc: number | null;
     toplamTahsilat: number;
-    sonBorc: number;
+    sonBorc: number | null;
   };
+  /** Hesap durduysa boş tutarların nedeni. */
+  unavailableReason?: string;
   alternativeScenarios: Array<{
     rate: number;
     label: string;
-    amount: number;
+    amount: number | null;
   }>;
   items: ClaimItemSummary[];
 }
@@ -4697,13 +4699,13 @@ export interface SectionResult {
   isSubtotal?: boolean;
   isTotal?: boolean;
   lines: LineResult[];
-  sectionTotal: number;
+  sectionTotal: number | null;
 }
 
 export interface LineResult {
   key: string;
   label: string;
-  amount: number;
+  amount: number | null;
   originalAmount?: number;
   collectedAmount?: number;
   remainingAmount?: number;
@@ -6469,11 +6471,13 @@ export interface PaymentPreviewResponseDTO {
     warnings: string[];
   };
   balanceImpact: {
-    currentOutstandingAmount: number;
+    /** null: kalan borç hesaplanamadı (0 değildir); neden `unavailableReason`da. */
+    currentOutstandingAmount: number | null;
     paymentAmount: number;
-    appliedAmount: number;
-    overpaymentAmount: number;
-    projectedOutstandingAmount: number;
+    appliedAmount: number | null;
+    overpaymentAmount: number | null;
+    projectedOutstandingAmount: number | null;
+    unavailableReason?: string;
   };
   distributionPreview: {
     source: PaymentPreviewDistributionSource;
