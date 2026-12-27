@@ -4,9 +4,6 @@ import { PdfController } from '../pdf.controller';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { TemplateEngineService } from '../../template-engine/template-engine.service';
 
-// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
-jest.mock('../../template-engine/verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
-
 /**
  * CLIENT-SEC-H1 (S2) regression — PDF takip-talebi authentication + tenant scoping.
  *
@@ -59,7 +56,7 @@ describe('CLIENT-SEC-H1 (S2) — PDF takip-talebi auth + tenant', () => {
   describe('TemplateEngineService.getCaseData fail-closed (fail-open kaldırıldı)', () => {
     it('tenantId yoksa ForbiddenException; hiçbir tenantsız sorgu yapılmaz', async () => {
       const prisma: any = { case: { findFirst: jest.fn(), findUnique: jest.fn() } };
-      const svc = new TemplateEngineService(prisma);
+      const svc = new TemplateEngineService(prisma, {} as never);
 
       await expect((svc as any).getCaseData('case-1', undefined)).rejects.toBeInstanceOf(ForbiddenException);
       // Guard prisma'ya ulaşmadan çalışır (fallback `{id: caseId}` YOK):

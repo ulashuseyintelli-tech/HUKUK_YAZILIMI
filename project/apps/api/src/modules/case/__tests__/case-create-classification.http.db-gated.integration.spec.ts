@@ -22,9 +22,6 @@ import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.m
 import { TemplateEngineModule } from '../../template-engine/template-engine.module';
 import { CaseModule } from '../case.module';
 
-// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
-jest.mock('../../template-engine/verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
-
 /**
  * Dosya açılışında takip sınıflandırması (#2847 bulgusu) — GERÇEK HTTP + disposable PostgreSQL.
  *
@@ -149,11 +146,9 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
 
   /** Kambiyo sihirbazı → Çek → Haciz gövdesi (web doCreateCase şekli; #2847 ölçümündeki seçimler). */
   const kambiyoCekBody = (f: Fixture) => ({
-    // Çek dosyasında seçilmemiş faiz türü tahmin edilmez; belge için tür açıkça seçilir
-    interestType: 'TICARI',
     fileNumber: f.fileNumber,
     type: 'CHECK',
-    interestType: 'YASAL', // açık seçim: ticari faiz kodu doğrulanana kadar belge çıkmaz (soru 22-A)
+    interestType: 'YASAL', // çek dosyasında seçilmemiş tür tahmin edilmez, açıkça seçilir; ticari faiz kodu doğrulanana kadar belge çıkmaz (soru 22-A)
     subType: 'FORM_10',
     subCategory: 'GENEL',
     executionPath: 'HACIZ',

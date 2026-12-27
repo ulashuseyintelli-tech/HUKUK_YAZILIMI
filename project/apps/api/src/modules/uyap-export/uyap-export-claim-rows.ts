@@ -13,6 +13,8 @@ import { filingInterestStartOf, type FilingInterestStart } from '../template-eng
 import { getClaimItemTypeLabel, isTemplateEligibleClaimItem, templateTotalsBucket } from '../template-engine/template-case-classification';
 
 export type ExportedClaimRow = Pick<Due, 'type' | 'description' | 'amount' | 'currency' | 'interestType' | 'interestTypeCode' | 'interestStartDate' | 'interestRate'> & {
+  /** Satırın kaynağı (dosya satırı ya da kalem); takip talebindeki kalemle eşleme bundan yapılır. */
+  id?: string;
   dueDate: Date | null;
   interestStartDateProvenance?: ClaimItem['interestStartDateProvenance'];
   /** Üzerinde faiz istenmeyen satır. */
@@ -44,6 +46,7 @@ const DUE_TYPE_OF_ITEM: Readonly<Record<ClaimItemType, DueType>> = {
 };
 
 const rowOfItem = (item: ClaimItem): ExportedClaimRow => ({
+  id: dueSyncSourceDueId(item.metadata) ?? item.id,
   type: DUE_TYPE_OF_ITEM[item.itemType],
   description: item.description || getClaimItemTypeLabel(item.itemType),
   amount: item.demandedAmount ?? item.amount,
@@ -199,12 +202,8 @@ export function missingInterestWarnings(rows: readonly ExportedClaimRow[]): stri
   for (const row of rows.filter(claimsInterestOn(rows))) {
     if (row.noInterest) continue;
     const name = `Alacak kalemi "${row.description || getClaimItemTypeLabel(row.type)}"`;
-    const code = interestCodeOf(row);
-    if (row.interestType && row.interestStart) {
-      if (isFixedRate(code)) {
-        warnings.push(`${name}: ${INTEREST_TYPE_NAMES[code as keyof typeof INTEREST_TYPE_NAMES]} UYAP dosyasına "Diğer" olarak, oranı belirtilmeden yazılıyor. Bu kalemin faiz türünü ve oranını UYAP'ta elle girin.`);
-      }
-    } else if (!row.interestType && row.interestTypeCode) {
+    if (row.interestType && row.interestStart) continue; // kodu doğrulanmamış tür (ör. sabit oranlı) uyarıyla geçmez, çıktı durur
+    if (!row.interestType && row.interestTypeCode) {
       const day = row.interestStart ? '' : ' Ayrıca faiz başlangıç günü kayıtlı değil; kalemde tamamlayın.';
       warnings.push(`${name}: ${INTEREST_TYPE_NAMES[row.interestTypeCode]} kayıtlı, ancak bu faiz türü UYAP dosyasına yazılamıyor. Bu kalemin faizini UYAP'ta elle girin.${day}`);
     } else {

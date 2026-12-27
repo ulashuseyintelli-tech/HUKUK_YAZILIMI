@@ -3,10 +3,12 @@ import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { DueCanonicalViewUnsafeError, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
-import { exportNeedsInstrumentData, UYAP_MAPPED_INTEREST_TYPES } from '../uyap-export/uyap-case-mapper.service';
+import { exportInterestLines, exportNeedsInstrumentData, UYAP_MAPPED_INTEREST_TYPES } from '../uyap-export/uyap-case-mapper.service';
+import { exportedClaims } from '../uyap-export/uyap-export-claim-rows';
 import { findCaseOutputBlock } from './case-output-boundary';
+import { filingInterestStartOf } from './filing-claims';
 import {
-  claimItemLines, compareInterestClaims, dueLines, interestDifferenceMessage, UYAP_VALUE_NOT_RECORDED, type InterestDifference, type TakipTalebiInterestClaim,
+  compareInterestClaims, dueLines, interestDifferenceMessage, UYAP_VALUE_NOT_RECORDED, writtenXmlLines, type InterestDifference, type TakipTalebiInterestClaim, type UyapInterestLine,
 } from './takip-talebi-interest-parity';
 import { isTemplateEligibleClaimItem } from './template-case-classification';
 
@@ -67,28 +69,38 @@ export class TakipUyapDisputeService {
   async differences(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim): Promise<InterestDifference[]> {
     const row = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
-      select: { type: true, subType: true, currency: true, principalAmount: true, interestType: true, interestRate: true, claimItems: true, dues: true, caseInstruments: { select: { id: true } } },
+      select: { id: true, caseDate: true, startDate: true, type: true, subType: true, currency: true, principalAmount: true, interestType: true, interestRate: true, claimItems: true, dues: true, caseInstruments: { select: { id: true } } },
     });
     if (!row || (await findCaseOutputBlock(this.prisma, caseId, tenantId))) return [];
 
     const found: InterestDifference[] = [];
-    if (row.dues.length > 0 && !exportNeedsInstrumentData(row)) {
-      try {
-        const { dues } = overlayDuesWithCanonicalItems(row.dues, row.claimItems, { caseId });
-        if (dues.length > 0) found.push(...compareInterestClaims(claim, dueLines(dues), UYAP_MAPPED_INTEREST_TYPES));
-      } catch (error) {
-        if (!(error instanceof DueCanonicalViewUnsafeError)) throw error;
-      }
+    if (!exportNeedsInstrumentData(row)) {
+      const lines = this.exportLines(row);
+      if (lines.length > 0) found.push(...compareInterestClaims(claim, lines, UYAP_MAPPED_INTEREST_TYPES));
     }
     const items = row.claimItems.filter(isTemplateEligibleClaimItem);
     const legacyWithoutInterest = row.claimItems.length === 0 && !row.interestType && !row.interestRate;
     if (items.length > 0 || legacyWithoutInterest) {
       // UYAP XML biçimi kanuni faiz oranını hiç yazamaz; bu, kayıt düzeltilerek giderilecek bir fark değildir (o yol kendisi durur)
-      found.push(...compareInterestClaims(claim, claimItemLines({ ...row, claimItems: items })).filter((d) => !(d.alan === 'faiz oranı' && d.uyap === UYAP_VALUE_NOT_RECORDED)));
+      found.push(...compareInterestClaims(claim, writtenXmlLines({ ...row, claimItems: items }, filingInterestStartOf(row))).filter((d) => !(d.alan === 'faiz oranı' && d.uyap === UYAP_VALUE_NOT_RECORDED)));
     }
     // Oran doğrulanmadan (soru 6-A) oran farkı anlamsızdır; faiz isteyen belge zaten durur
     const relevant = claim.demanded && claim.rate === null ? found.filter((d) => d.alan !== 'faiz oranı') : found;
     return relevant.filter((d, index) => relevant.findIndex((other) => keyOf(other) === keyOf(d)) === index);
+  }
+
+  /**
+   * Dışa aktarımın yazacağı satırlar. Eski kayıtlarla kalemlerin toplamı uyuşmuyorsa dışa aktarım zaten durur; takip talebi de
+   * dursun diye fark, eski kayıtların görünümünden çıkarılır (soru 23-A).
+   */
+  private exportLines(row: Parameters<typeof exportedClaims>[0]): UyapInterestLine[] {
+    try {
+      return exportInterestLines(exportedClaims(row));
+    } catch (error) {
+      if (error instanceof DueCanonicalViewUnsafeError) return [];
+      if (!(error instanceof BadRequestException)) throw error;
+      return dueLines(overlayDuesWithCanonicalItems(row.dues, row.claimItems, { caseId: row.id }).dues);
+    }
   }
 
   /** Belge üretiminden hemen önceki kapı: farkı kaydeder, giderilmiş ve karara bağlanmış farkı kapatır. */

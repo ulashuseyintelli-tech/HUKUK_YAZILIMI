@@ -25,10 +25,9 @@ import { UyapModule } from '../../uyap/uyap.module';
 import * as splitSentence from '../split-interest-sentence';
 import { TemplateEngineModule } from '../template-engine.module';
 import { extractPdfText } from './pdf-text-extract';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
 /** Doğrulanmış oran VAR kabul edilir; böylece yalnız karma dosya kuralı ölçülür. */
-jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async () => 31.5 }));
-
 /**
  * Soru 53-A (owner kararı 27.12.2026) — faizli ve faizsiz kalem ayrı hesaplanır ve ayrı cümleye yazılır; cümlenin metni onaylanana
  * kadar karma dosyanın takip talebi ve UYAP çıktısı üretilmez. GERÇEK HTTP + disposable PostgreSQL. Bütün değerler sentetiktir.
@@ -97,6 +96,7 @@ describeWithDisposableDb('Karma dosyada faizli ve faizsiz kalem (HTTP + disposab
 
     tenantId = `test-ci-karma-${suffix}`;
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI KARMA', slug: tenantId } });
+    await sentetikOranSatirlari(prisma, tenantId, { LEGAL_3095: 31.5 }); // belge, takip gününün doğrulanmış oranı olmadan üretilmez (soru 6-A)
     adminId = (
       await prisma.user.create({ data: { tenantId, email: `karma-${suffix}@example.test`, name: 'Sentetik', surname: 'Yönetici', role: 'ADMIN' } })
     ).id;
@@ -110,6 +110,7 @@ describeWithDisposableDb('Karma dosyada faizli ve faizsiz kalem (HTTP + disposab
   afterAll(async () => {
     await app?.close();
     await prisma.auditLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
+    await sentetikOranSil(prisma, [tenantId]);
     await prisma.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
     await prisma.$disconnect();
   });

@@ -18,9 +18,7 @@ import { TemplateEngineService } from "../../template-engine/template-engine.ser
 import { UyapXmlService } from "../../uyap/uyap-xml.service";
 import { ValidationGateService } from "../../validation-gate/validation-gate.service";
 import { DebtorModule } from "../debtor.module";
-
-// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
-jest.mock('../../template-engine/verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+import { sentetikOranSatirlari, sentetikOranSil } from "../../../../test/sentetik-oran-satirlari";
 
 /**
  * FINAL R04 §3 — borçlu, adres, tebligat kuralları (R03D-22, R03D-23, R03D-27, ADR-1, ADR-2, ADR-3).
@@ -71,12 +69,14 @@ describeDb("FINAL R04 §3 — adres kuralları (gerçek HTTP + tek kullanımlık
     await db.$connect();
     app = await buildScopeApp(() => db, [AuditModule, DebtorModule, AddressDiscoveryModule]);
     w = await createScopeWorld(db, "adresr04");
+    await sentetikOranSatirlari(db, w.tA); // belge, takip gününün doğrulanmış oranı olmadan üretilmez (soru 6-A)
     flag.off();
   });
   afterAll(async () => {
     flag.restore();
     await app?.close();
     await w?.cleanup(async (tenants) => {
+      await sentetikOranSil(db, tenants);
       const where = { tenantId: { in: tenants } };
       const ofDebtor = { debtor: where };
       await db.debtorIntelligence.deleteMany({ where });

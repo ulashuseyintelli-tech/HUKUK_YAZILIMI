@@ -1,4 +1,4 @@
-import { splitInterestDemand, splitInterestSentenceApproved, withSplitInterestSentence } from '../split-interest-sentence';
+import { splitInterestDemand, splitInterestSentenceApproved } from '../split-interest-sentence';
 import { TemplateEngineService } from '../template-engine.service';
 
 /** Soru 53-A (owner kararı 27.12.2026): ayrı hesap ve ayrı cümle; saf kurallar. HTTP karşılığı: mixed-interest-demand.http spec'i. */
@@ -25,14 +25,17 @@ describe('faizli ve faizsiz kalemin ayrı hesabı', () => {
   ])('karma mı: %s', (_ad, items, karma) => expect(splitInterestDemand(items) !== null).toBe(karma));
 
   it('altı takip talebi şablonunun cümlesi de ayrılır; saklı haklar, TBK 100, çek tazminatı ve devam eden nafaka isteği düşmez', () => {
-    const service = new TemplateEngineService({} as never, { log: jest.fn() } as never);
+    const service = new TemplateEngineService({} as never, {} as never, { log: jest.fn() } as never);
     const split = splitInterestDemand([{ type: 'PRINCIPAL', amount: 100000, ...FAIZLI }, { type: 'EXPENSE', amount: 50000, ...FAIZSIZ }])!;
     const templates = [...(service as unknown as { templates: Map<string, { content: string }> }).templates].filter(([code]) => code.startsWith('ORNEK_1_'));
     expect(templates).toHaveLength(6);
     for (const [code, { content }] of templates) {
-      const text = withSplitInterestSentence(content, split, (amount) => `${amount} TL`);
+      // Belgenin geçtiği yol: faiz cümlesi doldurulur, sonra faizli ve faizsiz kısım ayrılır
+      const text = (service as unknown as { interestText(t: string, d: unknown): string }).interestText(content, {
+        interestInfo: { type: 'YASAL', rate: 24, description: 'YILLIK %24,00 (YASAL) değişen oranlarda', variableRate: true, accrual: 'ACCRUES' }, interestSplit: split, totals: { currency: 'TRY' },
+      });
       expect({
-        code, eski: text.includes('faizi ile tahsili'), faizli: text.includes('yalnız 100000 TL tutarındaki kısmına (Asıl Alacak) '), faizsiz: text.includes('Kalan 50000 TL (Masraf) için faiz istenmemektedir.'),
+        code, eski: text.includes('faizi ile tahsili'), faizli: text.includes('yalnız 100.000,00 TL tutarındaki kısmına (Asıl Alacak) '), faizsiz: text.includes('Kalan 50.000,00 TL (Masraf) için faiz istenmemektedir.'),
         hak: text.includes('talep hakkımız saklıdır)'), tbk: text.includes('TBK. 100.mad.') === content.includes('TBK. 100.mad.'),
         tazminat: text.includes('%10 çek tazminatı ile tahsili') === (code === 'ORNEK_1_KAMBIYO_CEK'), nafaka: text.includes('devam eden aylık nafaka') === content.includes('devam eden aylık nafaka'),
       }).toEqual({ code, eski: false, faizli: true, faizsiz: true, hak: true, tbk: true, tazminat: true, nafaka: true });

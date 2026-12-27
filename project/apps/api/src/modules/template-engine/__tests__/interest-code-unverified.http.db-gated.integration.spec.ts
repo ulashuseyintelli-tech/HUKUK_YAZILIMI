@@ -4,8 +4,6 @@ jest.mock('pdf-poppler', () => ({
   },
 }));
 // Oran kapısı (soru 6-A) bugün faiz isteyen belgeyi zaten durdurur; burada oran doğrulanmış sayılıp yalnız KOD kapısı ölçülür.
-jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
-
 import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AuthGuard } from '@nestjs/passport';
@@ -24,6 +22,7 @@ import { PdfModule } from '../../pdf/pdf.module';
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { UyapModule } from '../../uyap/uyap.module';
 import { TemplateEngineModule } from '../template-engine.module';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
 /** Owner kararı 27.12.2026, soru 22-A: ticari ve temerrüt faizinin UYAP kodu doğrulanana kadar iki çıktı da durur. */
 const TEST_DB_URL = resolveTestDatabaseUrl();
@@ -45,6 +44,7 @@ describeDb('22-A — ticari / temerrüt faizi kodu doğrulanmadan çıktı yok (
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI FAIZKOD', slug: tenantId } });
+    await sentetikOranSatirlari(prisma, tenantId); // belge, takip gününün doğrulanmış oranı olmadan üretilmez (soru 6-A)
     adminId = (await prisma.user.create({ data: { tenantId, email: `faizkod-${suffix}@example.test`, name: 'Sentetik', surname: 'Yönetici', role: 'ADMIN' } })).id;
     clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890' } as never })).id;
     debtorId = (await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik Borçlu Ltd.' } as never })).id;
@@ -70,6 +70,7 @@ describeDb('22-A — ticari / temerrüt faizi kodu doğrulanmadan çıktı yok (
   afterAll(async () => {
     await app?.close();
     await prisma.auditLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
+    await sentetikOranSil(prisma, [tenantId]);
     await prisma.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
     await prisma.$disconnect();
   });

@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { api, TemplateData } from "@/lib/api";
 import { interestTypeOptions, useInterestTypeCatalog } from "@/lib/interest-type-catalog";
+import { UnverifiedInterestNotice } from "@/components/interest/UnverifiedInterestNotice";
 import { InterestTypeNotes } from "@/components/interest/InterestTypeNotes";
 import { InterestPeriodTable, type InterestPeriodRow } from "@/components/interest/InterestPeriodTable";
 import { buildCekPreviewRequest, CHECK_PENALTY_DRAFT_NOTICE, type CheckPenaltyPreviewDebtor } from "@/lib/check-penalty-formation";
@@ -2416,7 +2417,9 @@ export function ProfessionalClaimItemForm({
                 </button>
                 
                 {faizDokumuVisible && (
-                  <div className="mt-1.5 space-y-2">
+                  // Soru 56-A: doğrulanmamış faiz tutarı uyarıyla görünür, yazdırmaya girmez
+                  <div className="mt-1.5 space-y-2 print:hidden">
+                    <UnverifiedInterestNotice className="text-[10px]" />
                     <InterestPeriodTable baslik="Takip öncesi faiz" donemler={faizSegmentleri.takipOncesi} tutarYaz={(t) => formatCurrency(t, kalem.currency)} />
                     <InterestPeriodTable baslik="Takip sonrası faiz" donemler={faizSegmentleri.takipSonrasi} tutarYaz={(t) => formatCurrency(t, kalem.currency)} />
                     <p className="text-[10px] text-gray-500">Bu döküm ön izlemedir; dosya açılınca hesap kayıtlı alacaklardan yeniden yapılır.</p>

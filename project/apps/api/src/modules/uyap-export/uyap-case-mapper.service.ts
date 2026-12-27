@@ -72,11 +72,11 @@ export const UYAP_MAPPED_INTEREST_TYPES: ReadonlySet<string> = new Set([
  */
 /// <remarks>
 /// Çağrıldığı yerler:
-///  - UyapExportService.validateCaseForExport() (S19 karşılaştırması)
+///  - UyapExportService.validateCaseForExport() (S19 karşılaştırması), TakipUyapDisputeService.differences() (soru 23-A)
 /// </remarks>
 export function exportInterestLines(rows: readonly ExportedClaimRow[]): UyapInterestLine[] {
   return rows.map((row) => ({
-    ref: (row as { id?: string }).id,
+    ref: row.id,
     principal: isPrincipalClaimType(row.type),
     amount: Number(row.amount),
     currency: row.currency,

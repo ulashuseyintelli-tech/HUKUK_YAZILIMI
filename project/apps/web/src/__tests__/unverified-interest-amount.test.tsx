@@ -4,11 +4,10 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { apiClient } from '@/lib/api/client';
-import { interestEngineApi } from '@/lib/api/interest-engine';
 import { nativeStatementApi } from '@/lib/api/client-statement-native';
 import { CaseDebtReport } from '@/components/reports/CaseDebtReport';
 import { InterestReport } from '@/components/reports/InterestReport';
-import { FaizDokumuPanel } from '@/components/interest/FaizDokumuPanel';
+import { HesapOzetiPanel } from '@/components/finance/HesapOzetiPanel';
 import { InterestCalculator } from '@/components/case/interest-calculator';
 import { SavedCaseDocuments } from '@/components/case/SavedCaseDocuments';
 import { InternalInterest } from '@/components/client-accounting/InternalInterest';
@@ -57,22 +56,27 @@ describe('raporlar', () => {
 });
 
 describe('faiz dökümü ve hesaplayıcı', () => {
-  it('döküm: tutar uyarıyla görünür; Yazdır kapalıdır, nedeni yazar ve bölüm yazdırmaya girmez', async () => {
-    vi.spyOn(interestEngineApi, 'calculateForCase').mockResolvedValue({
-      segments: [{ periodStart: '2026-01-01', periodEnd: '2026-02-01', days: 31, rate: 0.24, rateSource: 'sentetik', principal: 1000, segmentInterest: 777.43 }],
-      totalInterest: 777.43, totalDue: 1777.43, asOfDate: '2026-02-01', policyWarnings: [], auditLogId: 'kayit-1',
-    } as never);
-    const { container } = wrap(<FaizDokumuPanel caseId="d" defaultExpanded />);
-    const button = (await screen.findByRole('button', { name: /Yazdır/ })) as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
-    expect(screen.getByTestId('unverified-interest')).toBeTruthy();
-    expect(page()).toContain('faiz tutarı yazdırılamaz ve dosya olarak indirilemez');
-    expect(container.querySelector('.print\\:hidden')?.textContent).toContain('777,43');
+  // Dosyanın faiz dökümü artık Hesap Özeti'ndedir (ayrı Faiz Dökümü paneli kaldırıldı)
+  it.each([[777.43, true], [0, false]] as const)('Hesap Özeti dökümü: faiz %s iken uyarı ve yazdırma kapısı %s', async (faiz, kapali) => {
+    const donemler = faiz ? [{ alacakId: 'a', alacak: null, asama: 'TAKIP_ONCESI', baslangic: '2026-01-01', bitis: '2026-02-01', gun: 31, oranYuzde: 24, matrah: 1000, tutar: faiz, kaynak: 'sentetik' }] : [];
+    vi.spyOn(apiClient, 'get').mockImplementation((async (url: string) => ({ data: String(url).includes('calculation-summary') ? {
+      caseId: 'd', hesapTarihi: '2026-02-01', takipTarihi: '2026-02-01', kalemTuru: 'ASIL_ALACAK', asilAlacak: 1000, tazminat: 0, komisyon: 0, takipOncesiFaiz: 0, takipTutari: 1000,
+      basvurmaHarci: 0, vekaletHarci: 0, pesinHarc: 0, dosyaGideri: 0, tebligatGideri: 0, vekaletPulu: 0, icraMasraflari: 0, pesinHarcDahilTahsilHarci: 0, pesinHarcHaricTahsilHarci: 0,
+      vekaletUcreti: 0, takipSonrasiFaiz: 0, toplamBorc: 1000, sonBorc: 1000, toplamTahsilat: 0, kalanBorc: 1000, kalanAnapara: 1000, mahsupDetaylari: [], faizSegmentleri: { takipOncesi: [], takipSonrasi: [] }, tahsilOranlari: [],
+      motorHesabi: { durum: 'HESAPLANDI', hesapGunu: '2026-02-01', gerekceler: [], faizIstenmiyor: !faiz, motorSurumu: '2', kuralSurumu: 'v2', oranTablosuSurumu: 'x', paraBirimleri: [{
+        paraBirimi: 'TRY', durum: 'HESAPLANDI', gerekceler: [], asilAlacak: 1000, takipOncesiFaiz: faiz, takipSonrasiFaiz: 0, toplamFaiz: faiz, masrafVeFeri: 0, toplamBorc: 1000 + faiz, borcaSayilanTahsilat: 0,
+        borcuAsanTahsilat: 0, sonrakiTahsilat: 0, kayitliFaizDahil: 0, kayitliFaizHaric: 0, kalanAnapara: 1000, kalanFaiz: faiz, kalanBorc: 1000 + faiz, uyarilar: [], donemler }] },
+    } : null })) as never);
+    wrap(<HesapOzetiPanel caseId="d" />);
+    await screen.findByTestId('motor-hesabi');
+    expect(screen.queryAllByTestId('unverified-interest')).toHaveLength(kapali ? 1 : 0);
+    expect(screen.getByTestId('hesap-ozeti').classList.contains('print:hidden')).toBe(kapali);
+    expect(page().includes('777,43')).toBe(kapali);
   });
 
   it('hesaplayıcı: sonuç uyarıyla görünür, CSV indirme yoktur', async () => {
-    vi.spyOn(apiClient, 'post').mockResolvedValue({ data: { success: true, result: { segments: [], totalInterest: 777.43, totalDue: 1777.43 } } } as never);
-    render(<InterestCalculator caseId="d" initialPrincipal={1000} initialDate="2025-01-01" />);
+    vi.spyOn(apiClient, 'post').mockResolvedValue({ data: { success: true, data: { segments: [], estimatedInterest: 777.43, currentRate: 24, days: 1, interestType: 'CONTRACTUAL' } } } as never);
+    render(<InterestCalculator initialPrincipal={1000} initialDate="2025-01-01" />);
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(screen.getByRole('button', { name: 'Hesapla' }));
     expect(await screen.findByTestId('unverified-interest')).toBeTruthy();

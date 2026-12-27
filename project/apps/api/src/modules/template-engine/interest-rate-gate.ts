@@ -4,7 +4,8 @@ import { getClaimItemTypeLabel, isInterestClaimType, isPrincipalClaimType } from
 
 /**
  * Faiz oranı basan takip belgesi, oran doğrulanana kadar üretilmez; faiz istenmeyen dosyanın belgesi faiz cümlesi olmadan çıkar
- * (owner kararı 27.12.2026, soru 6-A). SAF kurallar; oranın kaynağı ve yolun açılışı yalnız `verified-interest-rate.ts`.
+ * (owner kararı 27.12.2026, soru 6-A). SAF kurallar; oranın tek kaynağı hesap
+ * motorunun doğrulanmış oran satırlarıdır (RateProviderService).
  */
 export const INTEREST_RATE_UNVERIFIED_CODE = 'FAIZ_ORANI_DOGRULANMADI';
 export const INTEREST_RATE_UNVERIFIED_MESSAGE =

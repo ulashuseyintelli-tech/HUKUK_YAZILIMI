@@ -25,9 +25,7 @@ import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { UyapModule } from '../../uyap/uyap.module';
 import { TemplateEngineModule } from '../template-engine.module';
 import { extractPdfText } from './pdf-text-extract';
-
-// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
-jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
 /**
  * YR-1 / YR-1b / S18-e — zorunlu bilgisi eksik ya da çelişkili belge ÜRETİLMEZ. GERÇEK HTTP + disposable PostgreSQL.
@@ -104,6 +102,7 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
 
     tenantId = `test-ci-belge-${suffix}`;
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI BELGE', slug: tenantId } });
+    await sentetikOranSatirlari(prisma, tenantId); // belge, takip gününün doğrulanmış oranı olmadan üretilmez (soru 6-A)
     adminId = (
       await prisma.user.create({ data: { tenantId, email: `belge-${suffix}@example.test`, name: 'Sentetik', surname: 'Yönetici', role: 'ADMIN' } })
     ).id;
@@ -117,6 +116,7 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
   afterAll(async () => {
     await app?.close();
     await prisma.auditLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
+    await sentetikOranSil(prisma, [tenantId]);
     await prisma.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
     await prisma.$disconnect();
   });

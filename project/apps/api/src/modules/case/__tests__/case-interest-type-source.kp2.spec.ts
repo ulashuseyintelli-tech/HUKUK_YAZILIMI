@@ -15,9 +15,6 @@ import {
 } from '../../../common/case-interest-type-source';
 import { sentetikOran } from '../../template-engine/__tests__/sentetik-oran';
 
-// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
-jest.mock('../../template-engine/verified-interest-rate', () => ({ verifiedInterestRate: async ({ type }: { type: string }) => (type === 'TICARI' ? 48 : 24) }));
-
 const STOP = '__STOP_AFTER_CASE_CREATE__';
 
 function createHarness() {

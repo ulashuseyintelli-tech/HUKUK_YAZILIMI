@@ -257,7 +257,7 @@ describe("K3-L D1 — mahsubu bekleyen tahsilat gösterimi", () => {
       await load();
 
       const box = await screen.findByTestId("case-debt-remaining");
-      expect(box.textContent?.match(/Doğrulanamadı/g)).toHaveLength(4);
+      expect(box.textContent?.match(/Doğrulanamadı/g)).toHaveLength(6);
       expect(box.textContent).toContain("Tahsilatların anapara ve faiz ayrımı doğrulanamadı");
       expect(box.textContent).not.toMatch(/\d/);
       expect(screen.getByText(/500,00/)).toBeInTheDocument(); // tahsilat toplamı görünür kalır

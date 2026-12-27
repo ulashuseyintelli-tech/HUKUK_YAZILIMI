@@ -234,6 +234,22 @@ export function dueLines(dues: ReadonlyArray<Pick<Due, 'id' | 'type' | 'amount' 
   }));
 }
 
+/** UYAP XML'e yazılan satırlar: faiz başlangıcı, XML'e yazılan gündür (dayanağı takip tarihi olan kalemde takip günü). */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - UyapXmlService.assertInterestMatchesTakipTalebi(), TakipUyapDisputeService.differences()
+/// </remarks>
+export function writtenXmlLines(
+  caseRecord: { claimItems?: any[] | null; principalAmount?: unknown; currency?: string | null },
+  startOf: (item: any) => string | null,
+): UyapInterestLine[] {
+  const claimItems = (caseRecord.claimItems ?? []).map((item) => {
+    const start = item.interestAccrualStatus === 'NO_INTEREST' ? null : startOf(item);
+    return start ? { ...item, interestStartDate: new Date(start) } : item;
+  });
+  return claimItemLines({ ...caseRecord, claimItems });
+}
+
 /** UYAP XML'e giren satırlar: etkin alacak kalemleri; hiç kalem yoksa dosyadaki asıl alacak. */
 export function claimItemLines(caseRecord: { claimItems?: any[] | null; principalAmount?: unknown; currency?: string | null }): UyapInterestLine[] {
   const items: any[] = caseRecord.claimItems?.length

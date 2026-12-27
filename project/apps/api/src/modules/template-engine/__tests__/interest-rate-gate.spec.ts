@@ -1,11 +1,9 @@
-import { isInterestDemanded, printsInterestDemand, withoutInterestDemand } from '../interest-rate-gate';
+import { isInterestDemanded, printsInterestDemand } from '../interest-rate-gate';
 import { TemplateEngineService, type TemplateData } from '../template-engine.service';
-import { verifiedInterestRate } from '../verified-interest-rate';
+import { InterestTypeCode } from '../../interest-engine/types/domain.types';
+import { sentetikOran } from './sentetik-oran';
 
-/** Soru 6-A (owner kararı 27.12.2026): saf kurallar ve tek açılış noktası. HTTP karşılığı: interest-rate-unverified.http spec'i. */
-jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: jest.fn() }));
-const kaynak = verifiedInterestRate as jest.MockedFunction<typeof verifiedInterestRate>;
-const gercekKaynak = jest.requireActual<typeof import('../verified-interest-rate')>('../verified-interest-rate').verifiedInterestRate;
+/** Soru 6-A (owner kararı 27.12.2026): saf kurallar ve hesap motorunun oran kaynağına bağlanan taslak. HTTP karşılığı: interest-rate-unverified.http spec'i. */
 
 const taslak = (interestInfo: TemplateData['interestInfo'], over: Partial<TemplateData> = {}): TemplateData => ({
   fileNumber: 'T', filingDate: '2026-02-01', executionOffice: { name: '', city: '' }, creditors: [], lawyers: [], debtors: [],
@@ -16,11 +14,17 @@ const taslak = (interestInfo: TemplateData['interestInfo'], over: Partial<Templa
 const EKRAN = { type: 'YASAL', rate: 24, description: 'YILLIK %24,00 (YASAL) değişen oranlarda', variableRate: true } as const;
 
 describe('faiz oranı kapısı', () => {
-  const service = new TemplateEngineService({} as never, { log: jest.fn() } as never);
+  const kaynak = (yasal?: number) => sentetikOran({ [InterestTypeCode.LEGAL_3095]: yasal, [InterestTypeCode.COMMERCIAL_AVANS_3095_2_2]: undefined });
+  const servis = (oran = kaynak()) => new TemplateEngineService({} as never, oran, { log: jest.fn() } as never);
+  const service = servis();
+  const ORAN_YOK = { response: { code: 'INTEREST_RATE_UNAVAILABLE' } };
 
-  it('açılış noktası kapalı: hiçbir tür, para birimi ve gün için oran vermez', async () => {
+  it('doğrulanmış oran satırı yokken hiçbir tür ve para biriminde takip talebi taslağı üretilmez', async () => {
     for (const type of ['YASAL', 'TICARI', 'AVANS', 'SABIT', 'TEMERRUT']) {
-      for (const currency of ['TRY', 'USD']) expect(await gercekKaynak({ type, currency, date: '2026-12-27' })).toBeNull();
+      for (const currency of ['TRY', 'USD']) {
+        const veri = taslak({ type, description: '', variableRate: true }, { totals: { principal: 100, interest: 0, fees: 0, total: 100, currency }, claimItems: [{ type: 'PRINCIPAL', description: 'Asıl alacak', amount: 100, currency }] });
+        await expect(service.resolveDraftInterest(veri, 't1')).rejects.toMatchObject(ORAN_YOK);
+      }
     }
   });
 
@@ -41,33 +45,32 @@ describe('faiz oranı kapısı', () => {
   });
 
   it.each(['KAMBIYO_CEK', 'KAMBIYO_SENET'])('dosyasız kambiyo taslağının metni oran yokken üretilmez (54-A): %s', async (subCategory) => {
-    kaynak.mockResolvedValue(null);
-    await expect(service.withDraftInterest(taslak({ type: 'TICARI', description: '', variableRate: true }, { subCategory }), 'TEXT')).rejects.toMatchObject({ response: { code: 'FAIZ_ORANI_DOGRULANMADI' } });
+    await expect(service.resolveDraftInterest(taslak({ type: 'TICARI', description: '', variableRate: true }, { subCategory }), 't1')).rejects.toMatchObject(ORAN_YOK);
   });
 
   it('hiçbir takip talebi şablonunda faiz isteği kalmaz; çek tazminatı isteği korunur', () => {
     const templates = [...(service as unknown as { templates: Map<string, { content: string }> }).templates].filter(([code]) => code.startsWith('ORNEK_1_'));
     expect(templates).toHaveLength(6);
     for (const [code, { content }] of templates) {
-      const text = withoutInterestDemand(content);
+      const text = (service as unknown as { interestText(t: string, d: TemplateData): string }).interestText(content, taslak({ type: 'YOK', description: '', variableRate: false, demanded: false }));
       expect({ code, kalan: /faizi ile|asıl alacağa işleyecek|oranlarındaki artış|interestInfo/.test(text), degisti: text !== content }).toEqual({ code, kalan: false, degisti: true });
       expect(text.includes('%10 çek tazminatı ile tahsili')).toBe(code === 'ORNEK_1_KAMBIYO_CEK');
     }
   });
 
-  it('açılış noktası oran verdiğinde yol kendiliğinden açılır; ekranın oranı değil kaynağın oranı basılır', async () => {
-    kaynak.mockResolvedValue(31.5);
-    const data = await service.withDraftInterest(taslak(EKRAN), 'TEXT');
-    expect(kaynak).toHaveBeenLastCalledWith({ type: 'YASAL', currency: 'TRY', date: '2026-02-01' });
-    const { content } = service.generateTakipTalebi(data);
+  it('doğrulanmış satır varsa taslak açılır; ekranın oranı değil kaynağın oranı basılır', async () => {
+    const oran = kaynak(31.5);
+    const acik = servis(oran);
+    const data = await acik.resolveDraftInterest(taslak(EKRAN), 't1');
+    expect(oran.requireRateOnDate).toHaveBeenLastCalledWith({ tenantId: 't1', interestType: 'LEGAL_3095', currency: 'TRY', date: '2026-02-01' });
+    const { content } = acik.generateTakipTalebi(data);
     expect(content).toContain('YILLIK %31,50 (YASAL)');
     expect(content).not.toContain('24,00');
-    expect(service.generateTakipTalebiXml(data)).toContain('<Rate>31.5</Rate>');
+    expect(acik.generateTakipTalebiXml(data)).toContain('<Rate>31.5</Rate>');
   });
 
   it('kaynakta o tür / gün için kayıt yoksa üretilmez; biçimli belge oran uydurmaz', async () => {
-    kaynak.mockResolvedValue(null);
-    await expect(service.withDraftInterest(taslak(EKRAN), 'PDF')).rejects.toMatchObject({ response: { code: 'FAIZ_ORANI_DOGRULANMADI' } });
+    await expect(service.resolveDraftInterest(taslak(EKRAN), 't1')).rejects.toMatchObject(ORAN_YOK);
     await expect(service.generateTakipTalebiPdf(taslak({ type: 'YASAL', description: '', variableRate: true }))).rejects.toMatchObject({ response: { code: 'FAIZ_ORANI_DOGRULANMADI' } });
   });
 });

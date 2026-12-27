@@ -319,7 +319,7 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
     "GET /interest-engine/case/:caseId/balance/display": "DEKORATOR",
     "GET /interest-engine/records/:id": "ICERDE",
     "GET /interest-engine/records": "ICERDE",
-    "GET /interest-engine/trace/:recordId": "ICERDE",
+    "GET /interest-engine/records/:id/diff": "ICERDE",
   },
   "office-approval/office-approval-controlled-execution.controller.ts": {
     "POST /office-approvals/:id/execute": "office-approval/office-approval-controlled-execution.service.ts::execute",
@@ -511,7 +511,7 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
   "claim-engine/claim-engine.controller.ts": [
     "alacak hesabı",
     "GET /claim-engine/document-types", "GET /claim-engine/sub-categories", "GET /claim-engine/templates/:subCategory",
-    "GET /claim-engine/interest-rate", "GET /claim-engine/template/:subCategory", "GET /claim-engine/communication-suggestions/:caseType",
+    "GET /claim-engine/template/:subCategory", "GET /claim-engine/communication-suggestions/:caseType",
     "GET /claim-engine/defaults",
   ],
   "claim-item/claim-item.controller.ts": [
@@ -671,7 +671,7 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
   ],
   "fee-engine/fee-engine.controller.ts": [
     "tarife hesabı",
-    "GET /fee-engine/interest-rate", "GET /fee-engine/postage-types", "GET /fee-engine/current-tariff-year",
+    "GET /fee-engine/postage-types", "GET /fee-engine/current-tariff-year",
   ],
   "form-type/form-type.controller.ts": [
     "sabit liste",
@@ -742,7 +742,11 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
   ],
   "interest-engine/interest-engine.controller.ts": [
     "faiz oranı, önizleme ve sağlık; dosya tahsilatını okumaz",
-    "POST /interest-engine/calculate", "POST /interest-engine/preview", "GET /interest-engine/metrics", "GET /interest-engine/health",
+    "POST /interest-engine/preview", "GET /interest-engine/types", "GET /interest-engine/metrics", "GET /interest-engine/health",
+  ],
+  "interest-engine/rates/rate-list.controller.ts": [
+    "büronun faiz oranı tablosu; dosya, müvekkil ve tahsilat verisi okumaz, kendi görme izni vardır",
+    "GET /interest-rates",
   ],
   "lawyer/lawyer.controller.ts": [
     "büro kişisi",

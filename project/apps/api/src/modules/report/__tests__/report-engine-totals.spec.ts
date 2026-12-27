@@ -9,7 +9,7 @@ function reports(dossier: Dossier, collections: Array<Record<string, unknown>> =
     collection: { findMany: async () => collections },
     collectionAllocationHold: { findMany: async () => [] },
   };
-  return new ReportService(prisma as never, { getCollectedBreakdown: async () => ({}) } as never, {} as never, undefined, balanceService(dossier));
+  return new ReportService(prisma as never, { getCollectedBreakdown: async () => ({}), allocationVerified: async () => true } as never, {} as never, undefined, balanceService(dossier));
 }
 const recorded = principal('f', 300, '2024-10-01', { itemType: 'PRE_INTEREST', interestAccrualStatus: 'UNKNOWN', interestTypeCode: null, interestStartDateProvenance: null, interestEndDate: day('2025-01-01') });
 const asil = principal('a', 10_000, '2025-01-01');

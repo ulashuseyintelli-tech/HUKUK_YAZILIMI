@@ -360,7 +360,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
       expect(line).toMatchObject({ isInformational: true, debit: '0', credit: '0' });
       expect(Number(line.informationalAmount)).toBeGreaterThan(0);
       const result = balance.currencyResults.find(c => c.currency === doc.currency)!.result!;
-      expect(Number(line.informationalAmount)).toBeCloseTo(result.finalDebtStates.reduce((n, d) => n + d.accruedInterest, 0), 2);
+      expect(Number(line.informationalAmount)).toBeCloseTo((result.finalDebtStates ?? []).reduce((n, d) => n + d.accruedInterest, 0), 2);
     }
   });
 

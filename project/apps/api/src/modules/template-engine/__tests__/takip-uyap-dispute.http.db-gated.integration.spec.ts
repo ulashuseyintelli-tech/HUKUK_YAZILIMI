@@ -4,8 +4,6 @@ jest.mock('pdf-poppler', () => ({
   },
 }));
 // Oran kapısı (soru 6-A) bugün faiz isteyen belgeyi zaten durdurur; fark kuralı oran doğrulanmış sayılarak ölçülür.
-jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
-
 import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AuthGuard } from '@nestjs/passport';
@@ -25,6 +23,7 @@ import { PdfModule } from '../../pdf/pdf.module';
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { UyapModule } from '../../uyap/uyap.module';
 import { TemplateEngineModule } from '../template-engine.module';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
 /** Owner kararı 27.12.2026, soru 23-A: takip talebi ile UYAP farklıysa ikisi de durur; fark giderilmeden karar belgeyi açmaz. */
 const TEST_DB_URL = resolveTestDatabaseUrl();
@@ -60,6 +59,7 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     users.izleyici = await user('Izleyici', 'VIEWER');
     users.yabanci = await user('Yabanci', 'ADMIN', yabanciTenant);
     const office = await prisma.office.create({ data: { tenantId, name: 'Sentetik büro' } });
+    await sentetikOranSatirlari(prisma, tenantId); // belge, takip gününün doğrulanmış oranı olmadan üretilmez (soru 6-A)
     for (const [sira, [userId, isActive]] of ([[users.avukat, true], [users.pasifAvukat, false], [users.izleyici, true]] as const).entries()) {
       await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId, isActive, name: 'Sentetik', surname: `Avukat ${sira}`, tckn: syntheticTckn(sira + 1) } });
     }
@@ -94,6 +94,7 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     await prisma.documentTemplate.deleteMany({ where: { code: templateCode } }).catch(() => undefined);
     for (const id of [tenantId, yabanciTenant]) {
       await prisma.auditLog.deleteMany({ where: { tenantId: id } }).catch(() => undefined);
+      await sentetikOranSil(prisma, [id]);
       await prisma.tenant.deleteMany({ where: { id } }).catch(() => undefined);
     }
     await prisma.$disconnect();

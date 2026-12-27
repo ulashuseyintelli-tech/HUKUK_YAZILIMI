@@ -15,9 +15,6 @@ import { TemplateEngineModule } from '../template-engine.module';
 import { extractPdfText, stripWhitespace } from './pdf-text-extract';
 import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
-// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
-jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
-
 /**
  * Y-60 (owner kararı 16-A): taslak takip talebinde kayıtlı müvekkilin tam TCKN / VKN'sini SUNUCU yazar.
  *  - Ekran numara değil `clientId` gönderir; numara yalnız müvekkilin dosyasında görevli kişinin PDF / Word / XML'ine yazılır.

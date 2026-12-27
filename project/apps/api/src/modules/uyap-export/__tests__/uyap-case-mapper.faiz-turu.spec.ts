@@ -11,14 +11,15 @@ const faizOf = (interestType: string) => {
 };
 
 describe('UyapCaseMapperService — faiz türü', () => {
-  it.each(['YASAL', 'TICARI', 'AVANS'])('%s: kod ve açıklama onaylı eşlemeyle aynıdır', (interestType) => {
+  it.each(['YASAL', 'AVANS'])('%s: kod ve açıklama onaylı eşlemeyle aynıdır', (interestType) => {
     const projection = resolveUyapInterestProjection({ interestTypeCode: mapInterestTypeString(interestType), projection: 'FAIZT' });
     expect(projection).toMatchObject({ ok: true });
     const code = (projection as { code: string }).code;
     expect(faizOf(interestType)).toMatchObject({ faizTuruKodu: code, faizTuruAciklama: getFaizTuruByKod(code)!.aciklama });
   });
 
-  it('TICARI avans faizidir (3095 md. 2/2): TTK 1530 yazılmaz', () => {
-    expect(faizOf('TICARI')).toMatchObject({ faizTuruKodu: 'FAIZT00007', faizTuruAciklama: 'Reeskont Avans' });
+  // Soru 22-A (27.12.2026): ticari faizin güncel UYAP kodu doğrulanana kadar hiçbir kod yazılmaz; TTK 1530 kodu da yazılmaz
+  it('TICARI: kod yazılmaz, aktarım durur', () => {
+    expect(() => faizOf('TICARI')).toThrow('ticari faiz');
   });
 });

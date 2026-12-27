@@ -32,7 +32,7 @@ export function interestCodeUnverifiedMessage(labels: readonly string[]): string
 
 /// <remarks>
 /// Çağrıldığı yerler:
-///  - TemplateEngineService.getCaseData() (takip talebinin her biçimi, XML / UDF), withDraftInterest() (dosyasız taslak)
+///  - TemplateEngineService.getCaseData() (takip talebinin her biçimi, XML / UDF), resolveDraftInterest() (dosyasız taslak)
 ///  - UyapXmlService.assertInterestMatchesTakipTalebi(), DocumentService.generateUyapXml()
 ///  - UyapExportService.validateCaseForExport() aynı iletiyi hata listesine yazar
 /// </remarks>

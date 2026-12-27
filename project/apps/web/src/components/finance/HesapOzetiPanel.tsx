@@ -262,7 +262,9 @@ export function HesapOzetiPanel({
       ? 'belirlenemedi'
       : tutar('takipSonrasiFaiz', displayHesap.takipSonrasiFaiz);
   // Soru 56-A: ekranda faiz TUTARI varsa doğrulanmamış oranla hesaplandığı söylenir
-  const faizTutariVar = anaparasizDokum
+  const faizTutariVar = hesap.motorHesabi
+    ? hesap.motorHesabi.paraBirimleri.some((pb) => Number(pb.toplamFaiz) > 0 || pb.donemler.length > 0)
+    : anaparasizDokum
     ? dokumFaizTutari('oncesi') != null || dokumFaizTutari('sonrasi') != null
     : anaparaliFaizMetniDegeri == null && (Number(displayHesap.takipOncesiFaiz) > 0 || Number(takipSonrasiFaizDegeri) > 0);
   // Tutar yerine "gösterilemez" yazılan toplam satırı vurgulu tutar biçimiyle (büyük, renkli) basılmaz
@@ -270,7 +272,8 @@ export function HesapOzetiPanel({
     nihaiToplamYok || (paraBirimiKisitli && alan(ad)?.durum !== 'GECERLI') ? 'font-medium text-gray-500' : vurgulu;
 
   return (
-    <div className={`bg-white border rounded-lg flex flex-col ${className}`}>
+    // Soru 56-A: doğrulanmamış faiz tutarı (toplamlar dahil) yazdırmaya girmez
+    <div data-testid="hesap-ozeti" className={`bg-white border rounded-lg flex flex-col ${faizTutariVar ? 'print:hidden' : ''} ${className}`}>
       {baslik}
 
       {/* K3-L KP-2: kaynağı doğrulanamayan dosya faiz türü (eski varsayılan olabilir) — uyarı; tür değiştirilmedi */}
@@ -340,6 +343,7 @@ export function HesapOzetiPanel({
 
         {hesap.motorHesabi ? (
           <>
+            {faizTutariVar && <UnverifiedInterestNotice className="my-1 text-[10px]" />}
             <MotorHesabiPanel hesap={hesap.motorHesabi} />
             <CheckPenaltyInfo summary={hesap.tazminatDurumu} />
             <ClaimedInterestInfo info={hesapDisiKayitliFaiz(hesap.talepEdilenIslemisFaiz, hesap.motorHesabi)} />

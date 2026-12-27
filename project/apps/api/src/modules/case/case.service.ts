@@ -3762,6 +3762,8 @@ export class CaseService {
 
     // Döviz talebi: sonuç (kayıt + istek) birlikte denetlenir. Sistemin yazdığı talep cümlesi yeni seçime göre yenilenir;
     // elle yazılmış cümleye dokunulmaz.
+    // Ekrandaki "Takip Tarihi" startDate'tir; hesap motoru, takip talebi ve UYAP caseDate'i okur. Tarih değiştiyse ikisi birlikte değişir.
+    if (data.startDate && !data.caseDate && filingDayOf(data.startDate) !== filingDayOf(existing.startDate)) data.caseDate = data.startDate;
     const next = { ...(existing as any), ...Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined)) };
     if (data.caseDate && filingDayOf(data.caseDate) !== filingDayOf(existing.caseDate)) assertFxRateDayMatchesFiling(next);
     if (FX_CLAIM_KEYS.some((key) => data[key] !== undefined)) {

@@ -27,7 +27,7 @@ function service(computeCaseBalance: jest.Mock, collected = 0) {
     collection: { findMany: async () => (collected ? [{ id: 'c1', amount: collected, date: new Date('2026-08-01') }] : []) },
     collectionAllocationHold: { findMany: async () => [] },
   };
-  return new ReportService(prisma as any, { getCollectedBreakdown: async () => ({}) } as any, {} as any, undefined, { computeCaseBalance } as any);
+  return new ReportService(prisma as any, { getCollectedBreakdown: async () => ({}), allocationVerified: async () => true } as any, {} as any, undefined, { computeCaseBalance } as any);
 }
 
 describe('rapor faizi — hesap motoru bölümleri', () => {

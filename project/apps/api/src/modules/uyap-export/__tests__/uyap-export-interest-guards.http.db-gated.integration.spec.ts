@@ -21,9 +21,7 @@ import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.m
 import { UyapModule } from '../../uyap/uyap.module';
 import { extractPdfText } from '../../template-engine/__tests__/pdf-text-extract';
 import { UyapExportModule } from '../uyap-export.module';
-
-// Soru 6-A: bu dosyanın konusu faiz farkıdır; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
-jest.mock('../../template-engine/verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
 /**
  * UYAP'a verilecek dosyada faiz denetimleri — GERÇEK HTTP + disposable PostgreSQL. Talimat tercihi (26.12.2026), kesin
@@ -49,6 +47,7 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
     await prisma.$connect();
     tenantId = `test-ci-uyapfaiz-${suffix}`;
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI UYAPFAIZ', slug: tenantId } });
+    await sentetikOranSatirlari(prisma, tenantId); // belge, takip gününün doğrulanmış oranı olmadan üretilmez (soru 6-A)
     adminId = (
       await prisma.user.create({ data: { tenantId, email: `uyapfaiz-${suffix}@example.test`, name: 'Sentetik', surname: 'Yönetici', role: 'ADMIN' } })
     ).id;
@@ -82,6 +81,7 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
   afterAll(async () => {
     await app?.close();
     await prisma.auditLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
+    await sentetikOranSil(prisma, [tenantId]);
     await prisma.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
     await prisma.$disconnect();
   });

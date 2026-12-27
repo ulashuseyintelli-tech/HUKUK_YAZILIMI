@@ -21,9 +21,7 @@ import { extractPdfText, stripWhitespace } from '../../template-engine/__tests__
 import { TemplateEngineModule } from '../../template-engine/template-engine.module';
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { UyapModule } from '../../uyap/uyap.module';
-
-// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
-jest.mock('../../template-engine/verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
 /**
  * Y-60 (owner kararı 16-A) — kural yalnız sihirbaz taslağında değil, DOSYADAN üretilen her belgede aynıdır:
@@ -114,6 +112,7 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
     app.useLogger(false);
 
     await prisma.tenant.create({ data: { id: tenantId, name: 'Sentetik büro', slug: tenantId } });
+    await sentetikOranSatirlari(prisma, tenantId); // belge, takip gününün doğrulanmış oranı olmadan üretilmez (soru 6-A)
     for (const [key, role] of [['assigned', 'USER'], ['unassigned', 'USER'], ['admin', 'ADMIN'], ['viewer', 'VIEWER']] as const) {
       users[key] = (await prisma.user.create({ data: { tenantId, email: `${key}-${suffix}@example.test`, name: key, surname: 'Y60', role } })).id;
     }
@@ -182,6 +181,7 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
     await prisma.client.deleteMany(own);
     await prisma.lawyer.deleteMany(own);
     await prisma.user.deleteMany(own);
+    await sentetikOranSil(prisma, [tenantId]);
     await prisma.tenant.deleteMany({ where: { id: tenantId } });
     await prisma.$disconnect();
   });

@@ -8,6 +8,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { ProfessionalClaimItemForm } from "../ProfessionalClaimItemForm";
 import { apiClient } from "@/lib/api/client";
 import { api } from "@/lib/api";
+import { faizTuruKatalogu } from "@/test-utils/faiz-turu-katalogu";
 
 vi.mock("@/lib/api/client", () => ({ apiClient: { get: vi.fn(), post: vi.fn() } }));
 vi.mock("@/lib/api", () => ({
@@ -33,6 +34,7 @@ const KALEMLER = [{
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.getToken).mockReturnValue("jeton");
+  vi.mocked(apiClient.get).mockResolvedValue({ data: faizTuruKatalogu } as any);
   vi.mocked(apiClient.post).mockImplementation((async (url: string, body: any) => url === "/fee-engine/preview"
     ? { data: { success: true, cached: false, data: { estimatedFees: 1431.1, estimatedAttorneyFee: 11000, tariffYear: 2026, breakdown: { basvurmaHarci: 738.5, vekaletHarci: 105, pesinHarc: 120, dosyaGideri: 50, tebligatGideri: 252, vekaletPulu: 165.6 } } } }
     : { data: { success: true, cached: false, data: { estimatedInterest: 0, currentRate: 24, days: 0, interestType: body.interestType } } }) as any);
@@ -238,10 +240,11 @@ describe("6-A — taslak belgede faiz bilgisi", () => {
     return [api.downloadTakipTalebiWord, api.downloadTakipTalebiPdf, api.downloadTakipTalebiXml].map((fn) => (vi.mocked(fn).mock.calls[0][0] as any).interestInfo);
   };
 
-  it.each([["YASAL", "YASAL", true], ["YOK", "YASAL", true], ["YASAL", "YOK", true], ["YOK", "YOK", false]])(
+  // Cümle yalnız takip gününden sonraki faizi ister: sonrası YOK ise istek yoktur, takip öncesi faiz tutar olarak kalır
+  it.each([["YASAL", "YASAL", "LEGAL_3095"], ["YOK", "YASAL", "LEGAL_3095"], ["YASAL", "YOK", "NO_INTEREST"], ["YOK", "YOK", "NO_INTEREST"]])(
     "takipten önce %s, sonra %s: üç çıktı da aynı bilgiyi taşır, oran yok",
-    async (onceki, sonraki, demanded) => {
-      for (const bilgi of await faizBilgisi(onceki, sonraki)) expect(bilgi).toEqual({ type: "YASAL", description: "", variableRate: true, demanded });
+    async (onceki, sonraki, type) => {
+      for (const bilgi of await faizBilgisi(onceki, sonraki)) expect(bilgi).toEqual({ type });
     },
   );
 

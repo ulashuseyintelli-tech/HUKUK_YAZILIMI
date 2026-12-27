@@ -5,7 +5,7 @@ import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary
 import { assertInterestCodesVerified } from '../template-engine/interest-code-gate';
 import { interestRateUnverifiedError, interestOutsideError, interestUndecidedError, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
 import { mixedInterestPendingError } from '../template-engine/split-interest-sentence';
-import { claimItemLines, compareInterestClaims, interestDifferenceMessage, lacksUyapRate } from '../template-engine/takip-talebi-interest-parity';
+import { compareInterestClaims, interestDifferenceMessage, lacksUyapRate, writtenXmlLines } from '../template-engine/takip-talebi-interest-parity';
 import { isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
 import { resolveClientAddress } from '../client/client-address-resolver';
@@ -1120,7 +1120,7 @@ export class UyapXmlService {
         aciklama: 'Asıl Alacak',
         tutar: Number(caseRecord.principalAmount),
         paraBirimi: UYAP_PARA_BIRIMLERI[caseRecord.currency as keyof typeof UYAP_PARA_BIRIMLERI]?.kod || 'TL',
-        vadeTarihi: filingDayOf(caseRecord.startDate) ?? undefined,
+        vadeTarihi: filingDayOf(caseRecord.caseDate ?? caseRecord.startDate) ?? undefined,
       });
     }
 
@@ -1135,12 +1135,7 @@ export class UyapXmlService {
     if (claim.undecided?.length) throw interestUndecidedError(claim.undecided); // soru 69-A
     if (claim.demanded && claim.rate === null) throw interestRateUnverifiedError(); // soru 6-A
     assertInterestCodesVerified(claim.unverifiedCodes ?? []); // soru 22-A
-    // XML'e yazılan başlangıç günü karşılaştırılır (dayanağı takip tarihi olan kalemde takip günü)
-    const written = (caseRecord.claimItems ?? []).map((item: any) => {
-      const start = item.interestAccrualStatus === 'NO_INTEREST' ? null : interestStartOf(item);
-      return start ? { ...item, interestStartDate: new Date(start) } : item;
-    });
-    const differences = compareInterestClaims(claim, claimItemLines({ ...caseRecord, claimItems: written }));
+    const differences = compareInterestClaims(claim, writtenXmlLines(caseRecord, interestStartOf));
     const { farklar, engel } = await this.templateEngine.settleTakipUyap(caseRecord.id, tenantId, claim); // soru 23-A: fark kaydedilir, iki belge birlikte durur
     if (differences.length > 0) {
       // Bu biçim kanuni faizde oran taşımaz (bkz. projectClaimItemInterest): oranı kayda yazmak burada yolu açmaz, kullanıcı boşuna denemesin

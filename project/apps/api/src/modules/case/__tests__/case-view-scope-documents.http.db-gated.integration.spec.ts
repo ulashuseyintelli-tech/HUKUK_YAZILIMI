@@ -25,9 +25,7 @@ import { PdfModule } from "../../pdf/pdf.module";
 import { TemplateEngineModule } from "../../template-engine/template-engine.module";
 import { CASE_VIEW_ALL_KEY, CASE_VIEW_SCOPE_FLAG } from "../case-view-scope";
 import { CaseViewScopeService } from "../case-view-scope.service";
-
-// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
-jest.mock('../../template-engine/verified-interest-rate', () => ({ ...jest.requireActual('../../template-engine/verified-interest-rate'), verifiedInterestRate: async () => 24 }));
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
 /**
  * F02 P3-D2 (owner kararı 08.11.2026) — dosyaya bağlı belge OKUMA yolları D1 dosya kapsamını dolanamaz: gerçek HTTP
@@ -96,6 +94,7 @@ describeDb("F02 P3-D2 — dosyaya bağlı belge okuma yolları dosya görünüm 
     scope = app.get(CaseViewScopeService);
 
     for (const id of [tA, tB]) await db.tenant.create({ data: { id, name: id, slug: id } });
+    await sentetikOranSatirlari(db, tA); // belge, takip gününün doğrulanmış oranı olmadan üretilmez (soru 6-A)
     const mkUser = async (tenantId: string, label: string, role: "ADMIN" | "USER" = "USER") =>
       (await db.user.create({ data: { tenantId, email: `${label}-${suffix}@example.test`, name: label, surname: "DS", role } })).id;
     u.admin = await mkUser(tA, "admin", "ADMIN");
@@ -156,6 +155,7 @@ describeDb("F02 P3-D2 — dosyaya bağlı belge okuma yolları dosya görünüm 
       await db.case.deleteMany({ where: { tenantId } }).catch(() => undefined);
       await db.staffMember.deleteMany({ where: { tenantId } }).catch(() => undefined);
       await db.lawyer.deleteMany({ where: { tenantId } }).catch(() => undefined);
+      await sentetikOranSil(db, [tenantId]);
       await db.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
     }
     await db.$disconnect();
