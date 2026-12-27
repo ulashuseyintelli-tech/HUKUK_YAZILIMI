@@ -15,7 +15,7 @@ export const OUTBOUND_DELIVERY_TIMEOUT_MS = 4_000;
 const MAX_ADDRESS_FIELD_LENGTH = 8_192;
 
 /**
- * nodemailer 7'nin adres çözümleyicisi uzun ve bozuk adreste sunucuyu saniyelerce meşgul eder (GHSA-v53p-9fqp-m79j).
+ * Adres çözümlemesi uzunlukla ağırlaşır: 100 KB alan nodemailer 10'da da sunucuyu yarım saniyeye yakın meşgul eder.
  * Aşırı uzun adres çözümleyiciye verilmeden reddedilir; hata kodu `classify` için kesin rettir.
  * Çağıran: bütün `sendMail` çağrıları.
  */
