@@ -1,12 +1,18 @@
 import { compareInterestClaims, interestDifferenceMessage, type UyapInterestLine } from '../takip-talebi-interest-parity';
 
 /** S19 — takip talebi ile UYAP dosyasının faiz karşılaştırması (SAF). Değerler sentetiktir. */
-const TALEP = { type: 'YASAL', rate: 24, startDate: '2026-02-01', currency: 'TRY', principal: 1000 };
+const TALEP = { demanded: true, type: 'YASAL', rate: 24, startDate: '2026-02-01', currency: 'TRY', principal: 1000 };
 const SATIR: UyapInterestLine = { principal: true, amount: 1000, currency: 'TRY', interestType: 'YASAL', interestRate: 24, interestStartDate: '2026-02-01' };
-const alanlar = (lines: UyapInterestLine[], claim: { startDate?: string | null; principal?: number; rate?: number | null } = {}) =>
+const alanlar = (lines: UyapInterestLine[], claim: { demanded?: boolean; startDate?: string | null; principal?: number; rate?: number | null } = {}) =>
   compareInterestClaims({ ...TALEP, ...claim } as never, lines).map((d) => d.alan);
 
 describe('compareInterestClaims', () => {
+  it('faiz istenmeyen takip talebi: UYAP satırı da faizsizse fark yok, faiz yazıyorsa durur (soru 6-A)', () => {
+    const faizsiz = { ...SATIR, interestType: null, interestRate: null, interestStartDate: null };
+    expect(alanlar([faizsiz], { demanded: false, rate: null })).toEqual([]);
+    expect(alanlar([SATIR], { demanded: false, rate: null })).toEqual(['faiz bilgisi']);
+  });
+
   it('bütün alanlar aynıysa fark yok; tutar satırlara bölünmüş olabilir', () => {
     expect(alanlar([SATIR])).toEqual([]);
     expect(alanlar([{ ...SATIR, amount: 400.1 }, { ...SATIR, amount: 599.9 }])).toEqual([]);

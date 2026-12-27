@@ -14,6 +14,9 @@ import { resolveClientAddress } from '../../client/client-address-resolver';
 import { formatCreditorAddressLine, TemplateEngineService, type TemplateData } from '../template-engine.service';
 import { extractPdfText } from './pdf-text-extract';
 
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+
 const DISTRICT = 'Mavikent';
 const CITY = 'Yeşilova';
 /** Kanonik çözümleyicinin ürettiği biçim: "sokak, ilçe/il". */
@@ -40,7 +43,7 @@ function data(creditor: { address: string; district?: string; city?: string }, o
 
 function buildService(caseData: TemplateData) {
   const audit: any = { logAction: jest.fn(), log: jest.fn() };
-  const service = new TemplateEngineService({} as any, { getInterestRate: jest.fn().mockReturnValue(24) } as any, audit);
+  const service = new TemplateEngineService({} as any, audit);
   jest.spyOn((service as any).logger, 'log').mockImplementation(() => undefined);
   jest.spyOn(service as any, 'getCaseData').mockResolvedValue(caseData);
   return service;

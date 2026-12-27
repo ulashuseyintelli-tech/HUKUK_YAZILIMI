@@ -20,11 +20,13 @@ import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CaseModule } from '../../case/case.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
-import { FeeEngineService } from '../../fee-engine/fee-engine.service';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { PdfModule } from '../../pdf/pdf.module';
 import { TemplateEngineModule } from '../template-engine.module';
 import { extractPdfText } from './pdf-text-extract';
+
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async ({ currency }: { currency: string }) => (currency === 'TRY' ? 24 : 9) }));
 
 /**
  * Belge şablonu toplamı — para birimi bağlamı ve RESMÎ ÇIKTI RET KAPISI. GERÇEK HTTP + disposable PostgreSQL.
@@ -218,11 +220,6 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
     app = moduleRef.createNestApplication();
     app.useGlobalPipes(new ValidationPipe(PRODUCTION_VALIDATION_OPTIONS));
     await app.init();
-
-    // Faiz oranı tarifeye ve güne bağlıdır; altın değerler zamanla kaymasın diye sabitlenir (ölçüm günündeki değerler).
-    jest
-      .spyOn(app.get(FeeEngineService, { strict: false }), 'getInterestRate')
-      .mockImplementation((currency: string) => (currency === 'TRY' ? 24 : 9));
 
     tenantId = `test-ci-tpltot-${suffix}`;
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI TPLTOT', slug: tenantId } });

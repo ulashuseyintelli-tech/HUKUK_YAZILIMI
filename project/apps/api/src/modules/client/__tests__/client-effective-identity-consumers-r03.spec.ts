@@ -55,7 +55,7 @@ const exportIdentity = (client: any) =>
 const exportWarnings = async (client: any) =>
   (await new UyapExportService(prismaFor(client), {} as any, {} as any, {} as any).validateCaseForExport('case-1', 't1')).warnings.filter(w => w.startsWith('Müvekkil'));
 // S19 karşılaştırması bu testin konusu değil: dosyada alacak yok, iki tarafta da istenen faiz yok.
-const noInterest = { getTakipTalebiInterestClaim: async () => ({ type: 'YASAL', rate: null, startDate: null, currency: 'TRY', principal: 0 }) } as any;
+const noInterest = { getTakipTalebiInterestClaim: async () => ({ demanded: false, type: 'YASAL', rate: null, startDate: null, currency: 'TRY', principal: 0 }) } as any;
 const legacyXml = (client: any) => new UyapXmlService(prismaFor(client), undefined, noInterest).generateFromCase('case-1', 't1', { actorUserId: ACTOR });
 const gateAccepts = async (client: any) => {
   const gate = new ValidationGateService(prismaFor(client)) as any;

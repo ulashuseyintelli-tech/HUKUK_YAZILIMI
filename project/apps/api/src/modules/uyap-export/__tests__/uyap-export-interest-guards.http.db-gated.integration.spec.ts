@@ -20,6 +20,9 @@ import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.m
 import { UyapModule } from '../../uyap/uyap.module';
 import { UyapExportModule } from '../uyap-export.module';
 
+// Soru 6-A: bu dosyanın konusu faiz farkıdır; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../../template-engine/verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+
 /**
  * UYAP'a verilecek dosyada faiz denetimleri — GERÇEK HTTP + disposable PostgreSQL. Talimat tercihi (26.12.2026), kesin
  * onay ayrıca alınacak. Bütün değerler sentetiktir; UYAP'a hiçbir şey gönderilmez.
@@ -176,6 +179,14 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
       for (const path of [paths(caseId).xml, paths(caseId).xmlIndir]) expect((await get(path)).status).toBe(200);
     });
 
+    it('soru 6-A: asıl alacağı faizsiz işaretli dosyada iki belge de faiz istemez; UYAP XML çıkar', async () => {
+      const caseId = await seedCase({}, [{}], [{ interestType: null }]);
+      for (const path of [paths(caseId).xml, paths(caseId).xmlIndir]) {
+        const res = await get(path).responseType('blob');
+        expect({ status: res.status, faiz: /faiz/i.test((res.body as Buffer).toString('utf8')) }).toEqual({ status: 200, faiz: false });
+      }
+    });
+
     it('takip talebi oran yazarken UYAP satırında oran yoksa hiçbir uç çıktı vermez; iki değer ve avukat kararı gereği söylenir', async () => {
       const caseId = await seedCase({}, [{ interestRate: null }]);
       const parcalar = ['faiz oranı (takip talebi: yıllık %24; UYAP dosyası: kayıtlı değil)', 'avukat karar'];
@@ -210,7 +221,6 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
 
     it.each<[string, Record<string, unknown>, Kalem[], string]>([
       ['başlangıç günü', {}, [{ interestStartDate: new Date('2026-01-10') }], 'faiz başlangıç günü'],
-      ['faizsiz işaretli asıl alacak', {}, [{ interestType: null }], 'faiz bilgisi'],
       ['yan kalemde faiz', {}, [{}, { type: 'EXPENSE', amount: 50 }], 'yan kalem faizi'],
       ['dosya türü ticari, kalem yasal', { interestType: 'TICARI' }, [{}], 'faiz türü'],
     ])('UYAP XML yolu — %s farkı: önizleme ve indirme durur', async (_ad, data, items, alan) => {

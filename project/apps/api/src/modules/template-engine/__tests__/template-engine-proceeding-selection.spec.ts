@@ -17,6 +17,9 @@ import {
   stripLawyerTitle,
 } from '../template-case-classification';
 
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+
 const debtor = (name: string, role: string, extra: Record<string, unknown> = {}) => ({
   id: `cd-${name}`,
   role,
@@ -56,8 +59,7 @@ function buildService(
     formType: { findUnique: jest.fn(async ({ where }: any) => extra.formTypes?.[where.code] ?? null) },
     ...(extra.artifact ? { documentArtifact: extra.artifact } : {}),
   };
-  const feeEngine: any = { getInterestRate: jest.fn().mockReturnValue(0) };
-  const service = new TemplateEngineService(prisma, feeEngine, extra.audit);
+  const service = new TemplateEngineService(prisma, extra.audit);
   jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
   const getCaseData = (): Promise<TemplateData> => (service as any).getCaseData('case-1', 't1');
   return { service, prisma, getCaseData };
