@@ -13,6 +13,7 @@ import { sharedCaseAdvanceRefusal } from '../client-settlement/shared-case-advan
 import { loadCaseOwnership, type CaseOwnership } from '../client-statement/client-statement-case-ownership';
 import { EXPENSE_VIEW_ALL_KEY, expenseCaseLinkWhere } from '../expense-request/expense-view-scope';
 import { POA_UPLOAD_ALLOWED_MIME_TYPES, POA_UPLOAD_MAX_BYTES } from '../poa/poa.service';
+import { assertClientFinanceVisible, CLIENT_FINANCE_SCOPE_DENIED, financeClientIds, isClientFinanceScopeEnabled } from '../work-scope-permission/client-finance-scope';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 import { advanceClientName, clientSelectionRequired, correctableClient, isAdvanceActor, requireLinkedClient } from './balance-ledger-owner';
 import { CASE_RECEIPT_WHERE, caseReceiptMetadata, readCaseReceipt } from './case-receipt';
@@ -29,6 +30,9 @@ const TEXT_LIMIT = 200;
 
 const LIMITED_NOTICE =
   'Bu kurulumda dosyaya dekont yüklenemez ve kayıtlı dekontlar gösterilemez. Bu bölümün açılması ayrı bir yayın kararı ister; dekontu bu sırada büronun kendi evrak düzeninde saklayın.';
+
+/** Her zaman aynı cümle: gizli dekont olup olmadığını söylemez (soru 17-B). */
+const FINANCE_NOTICE = 'Yalnız mali bilgilerini görme izniniz olan müvekkillerin dekontları gösterilir. Bu izni büro yöneticisi kişi kartından müvekkil bazında verir.';
 
 const refused = (code: string, message: string) => new BadRequestException({ code, message });
 /** Denetim ve yön değiştirme karakterleri ile yol ayraçları ekrana da yazılmaz; ad yalnız gösterilir, yol olmaz. */
@@ -49,6 +53,12 @@ function requireReceiptFile(file: Express.Multer.File | undefined): { mimeType: 
   return { mimeType, extension };
 }
 
+type Access = {
+  readonly ownership: CaseOwnership;
+  readonly financeActor: boolean;
+  /** Kişi bu müvekkilin mali bilgisini görebilir mi (soru 17-B)? */
+  readonly sees: (clientId: string) => boolean;
+};
 type Scope = { readonly tenantId: string; readonly caseId: string; readonly userId: string };
 
 /**
@@ -66,9 +76,10 @@ export class CaseReceiptService {
 
   /**
    * Dekont mali belgedir: dosyaya bağlı olmak ya da büro geneli masraf görüntüleme izni gerekir. Hesap rolü ve büro konumu tek başına
-   * yetmez; görünüm bayrakları kapalıyken de aranır. Müvekkil bazlı mali görme izni (soru 17-B) buraya, `clientId` ile eklenir.
+   * yetmez; görünüm bayrakları kapalıyken de aranır. Ayrıca müvekkil bazlı mali görme izni (soru 17-B) aranır: istenen müvekkilin, müvekkil
+   * istenmemişse dosyadaki müvekkillerden en az birinin. İzinsiz müvekkilin dosyaya bağlı olup olmadığı yanıttan ayırt edilmez.
    */
-  private async access(db: Prisma.TransactionClient, { tenantId, caseId, userId }: Scope): Promise<{ ownership: CaseOwnership; financeActor: boolean }> {
+  private async access(db: Prisma.TransactionClient, { tenantId, caseId, userId }: Scope, clientId?: string): Promise<Access> {
     const balance = await db.caseBalance.findFirst({ where: { tenantId, caseId }, select: { id: true } });
     const ownership = await loadCaseOwnership(db, { tenantId, caseId, caseBalanceId: balance?.id ?? null });
     if (!ownership) throw new NotFoundException('Dosya bulunamadı');
@@ -80,26 +91,31 @@ export class CaseReceiptService {
         message: 'Dekontlar mali belgedir. Görmek ve yüklemek için bu dosyaya atanmış olmanız ya da büro yöneticinizin size masraf görüntüleme izni vermesi gerekir.',
       });
     }
-    return { ownership, financeActor: await isAdvanceActor(db, tenantId, userId) };
+    if (clientId) await assertClientFinanceVisible(db, tenantId, userId, { clientIds: [clientId] });
+    const financeIds = await financeClientIds(db, tenantId, userId);
+    const sees = (id: string) => !financeIds || financeIds.includes(id);
+    if (ownership.namedClientIds.size > 0 && ![...ownership.namedClientIds].some(sees)) throw new ForbiddenException(CLIENT_FINANCE_SCOPE_DENIED);
+    return { ownership, financeActor: await isAdvanceActor(db, tenantId, userId), sees };
   }
 
   /**
    * Seçilen müvekkilin dekontları. Müvekkil verilmezse bütün dekontlar yalnız mali yazım yetkilisine (PARTNER / MANAGER) gelir; öteki
-   * kişi ortak dosyada nedenini, tek müvekkilli dosyada o müvekkilin dekontlarını alır. Dosyadan ayrılmış müvekkilin dekontu kalanınkine karışmaz.
+   * kişi ortak dosyada nedenini, tek müvekkilli dosyada o müvekkilin dekontlarını alır. Mali izni olmayan müvekkil hiçbir yanıtta yer almaz. Dosyadan ayrılmış müvekkilin dekontu kalanınkine karışmaz.
    * Caller: CaseReceiptController.list → GET /cases/:caseId/receipts.
    */
   async list(scope: Scope, clientId?: string) {
     if (limited) return { canUpload: false, notice: LIMITED_NOTICE, selectionRequired: false, canSeeAll: false, clients: [], receipts: [] };
-    const { ownership, financeActor } = await this.access(this.prisma, scope);
+    const { ownership, financeActor, sees } = await this.access(this.prisma, scope, clientId);
     const selectionRequired = clientSelectionRequired(ownership);
     let only = clientId ? this.selectable(ownership, financeActor, clientId) : undefined;
     if (!only && !financeActor) {
       if (selectionRequired) throw sharedCaseAdvanceRefusal();
       [only] = ownership.linkedClientIds;
+      if (only && !sees(only)) throw new ForbiddenException(CLIENT_FINANCE_SCOPE_DENIED);
     }
-    const all = await this.receipts(scope);
+    const all = (await this.receipts(scope)).filter((row) => sees(row.receipt.clientId));
     const visible = financeActor && !only ? all : all.filter((row) => row.receipt.clientId === only);
-    const selectable = financeActor ? [...new Set([...ownership.linkedClientIds, ...ownership.namedClientIds])] : only ? [only] : [];
+    const selectable = financeActor ? [...new Set([...ownership.linkedClientIds, ...ownership.namedClientIds])].filter(sees) : only ? [only] : [];
     const names = new Map((await this.prisma.client.findMany({
       where: { tenantId: scope.tenantId, id: { in: [...selectable, ...visible.map((row) => row.receipt.clientId)] } },
       select: { id: true, displayName: true, companyName: true, name: true, firstName: true, lastName: true },
@@ -109,10 +125,10 @@ export class CaseReceiptService {
     })).map((user) => [user.id, `${user.name} ${user.surname}`.trim()]));
     return {
       canUpload: ownership.linkedClientIds.size > 0,
-      ...(ownership.linkedClientIds.size > 0 ? {} : { notice: 'Bu dosyaya bağlı müvekkil bulunmuyor; dekontun kime ait olduğu belirlenemediği için yüklenemez.' }),
+      ...(ownership.linkedClientIds.size > 0 ? (only || !isClientFinanceScopeEnabled() ? {} : { notice: FINANCE_NOTICE }) : { notice: 'Bu dosyaya bağlı müvekkil bulunmuyor; dekontun kime ait olduğu belirlenemediği için yüklenemez.' }),
       selectionRequired,
       /** Bütün müvekkillerin dekontları istenebilir (yalnız mali yazım yetkilisi). */
-      canSeeAll: financeActor && (selectionRequired || all.some((row) => !ownership.linkedClientIds.has(row.receipt.clientId))),
+      canSeeAll: financeActor && (selectable.length > 1 || all.some((row) => !ownership.linkedClientIds.has(row.receipt.clientId))),
       clients: selectable.map((id) => ({ id, name: names.get(id) ?? 'Adsız müvekkil', detached: !ownership.linkedClientIds.has(id) })),
       receipts: visible.map(({ receipt, id, title, fileSize, mimeType, createdAt }) => ({
         id, title, fileName: receipt.fileName, fileSize, mimeType, createdAt, clientId: receipt.clientId,
@@ -128,7 +144,7 @@ export class CaseReceiptService {
   async upload(scope: Scope, file: Express.Multer.File | undefined, input: { clientId?: string; title?: string }) {
     if (limited) throw readOnlyRefusal();
     const { tenantId, caseId, userId } = scope;
-    await this.access(this.prisma, scope); // yetkisiz kişi dosya denetiminin sonucunu da öğrenmez
+    await this.access(this.prisma, scope, input.clientId); // yetkisiz kişi dosya denetiminin sonucunu da öğrenmez
     const { mimeType, extension } = requireReceiptFile(file);
     const { buffer, size, originalname } = file!;
     const sha256 = digest(buffer);
@@ -138,8 +154,8 @@ export class CaseReceiptService {
     try {
       return await this.prisma.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`case-receipt|${tenantId}|${caseId}`}, 0))`;
-        const { ownership, financeActor } = await this.access(tx, scope);
-        const clientId = this.uploadClient(ownership, financeActor, input.clientId);
+        const access = await this.access(tx, scope, input.clientId);
+        const clientId = this.uploadClient(access, input.clientId);
         const same = (await this.receipts(scope, tx)).find((row) => row.receipt.clientId === clientId && row.receipt.sha256 === sha256);
         if (same) {
           return { status: 'ALREADY_UPLOADED' as const, receiptId: same.id, clientId, message: `Bu dosya bu müvekkil için daha önce yüklenmiş ("${same.title}"); ikinci kez kaydedilmedi.` };
@@ -173,10 +189,10 @@ export class CaseReceiptService {
    */
   async content(scope: Scope, receiptId: string): Promise<{ content: Buffer; mimeType: string; fileName: string }> {
     if (limited) throw readOnlyRefusal();
-    const { ownership, financeActor } = await this.access(this.prisma, scope);
+    const { ownership, financeActor, sees } = await this.access(this.prisma, scope);
     const [row] = await this.receipts(scope, this.prisma, receiptId);
     const type = row && TYPES[row.mimeType ?? ''];
-    if (row?.filePath && type && (financeActor || ownership.linkedClientIds.has(row.receipt.clientId))) {
+    if (row?.filePath && type && sees(row.receipt.clientId) && (financeActor || ownership.linkedClientIds.has(row.receipt.clientId))) {
       const storage = runtimeStoragePaths();
       try {
         const content = await readFile(storage.assertContained(BUCKET, join(storage.resolveBucketDir(BUCKET, scope.tenantId), row.filePath), scope.tenantId));
@@ -205,13 +221,14 @@ export class CaseReceiptService {
     return financeActor ? correctableClient(ownership, clientId).clientId : requireLinkedClient(ownership, clientId);
   }
 
-  private uploadClient(ownership: CaseOwnership, financeActor: boolean, clientId: string | undefined): string {
+  private uploadClient({ ownership, financeActor, sees }: Access, clientId: string | undefined): string {
     if (clientId) return this.selectable(ownership, financeActor, clientId);
     if (clientSelectionRequired(ownership)) {
-      throw refused('RECEIPT_CLIENT_REQUIRED', 'Bu dosyada birden çok müvekkil var; dekontun hangi müvekkile ait olduğunu seçin. Dekont yüklenmedi.');
+      throw refused('RECEIPT_CLIENT_REQUIRED', 'Dekontun hangi müvekkile ait olduğunu seçin. Dekont yüklenmedi.');
     }
     const [sole] = ownership.linkedClientIds;
     if (!sole) throw refused('RECEIPT_CLIENT_MISSING', 'Bu dosyaya bağlı müvekkil bulunmuyor; dekontun kime ait olduğu belirlenemedi. Dekont yüklenmedi.');
+    if (!sees(sole)) throw new ForbiddenException(CLIENT_FINANCE_SCOPE_DENIED);
     return sole;
   }
 }

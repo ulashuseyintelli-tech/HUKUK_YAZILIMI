@@ -5,6 +5,7 @@
 jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('PDF bu testin kapsamı dışında'); } }));
 
 import { PrismaClient } from '@prisma/client';
+import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { A_WORD, ClientFinanceWorld, FINANCE_KEY, Person } from './client-finance-world.fixture';
 
@@ -106,6 +107,19 @@ dbDescribe('Soru 17 / 48 — müvekkil mali görme izni (gerçek AppModule + HTT
     expect(await ledger()).toBe(before);
     expect((await credit(w.ka)).status).toBe(201);
     expect(await ledger()).toBe(before + 1);
+  });
+
+  it('dosya silme reddi izinsiz müvekkilin dekont sayısını söylemez; izinli kişiye adet yazılır', async () => {
+    const id = (await db.case.create({ data: { tenantId: w.tenantId, fileNumber: `KD-${w.suffix}`, type: 'GENERAL_EXECUTION', clientId: w.a, createdById: w.admin.userId } as never })).id;
+    await db.caseClient.createMany({ data: [{ caseId: id, clientId: w.a, role: 'ALACAKLI' }, { caseId: id, clientId: w.b, role: 'ORTAK_ALACAKLI' }] });
+    await db.caseDocument.createMany({ data: [1, 2].map((n) => ({ caseId: id, documentType: 'OTHER' as const, title: `Dekont ${n}`, metadata: { kind: 'OFFICE_RECEIPT', clientId: w.b, uploadedById: w.admin.userId } })) });
+    await db.caseDocument.create({ data: { caseId: id, documentType: 'OTHER', title: 'Sentetik dilekçe' } });
+    await w.allow(w.admin, w.a);
+    const remove = () => request(w.server).delete(`/api/cases/${id}`).set('Authorization', `Bearer ${w.admin.token}`);
+    const hidden = await remove();
+    expect([hidden.status, hidden.body.message.includes('1 belge'), hidden.body.message.includes('müvekkil mali kaydı')]).toEqual([409, true, true]);
+    await w.allow(w.admin, w.b);
+    expect((await remove()).body.message).toContain('3 belge');
   });
 
   it('onay: izni olan onaycı yoksa talep bekler ve nedeni söylenir; izinsiz kişi görmez, karar veremez; izin verilince karara açılır', async () => {

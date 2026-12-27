@@ -42,6 +42,11 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
     "POST /cases/:caseId/balance/debit": "DEKORATOR",
     "POST /cases/:caseId/balance/expense-actual": "DEKORATOR",
   },
+  "case-balance/case-receipt.controller.ts": {
+    "GET /cases/:caseId/receipts": "case-balance/case-receipt.service.ts::access",
+    "POST /cases/:caseId/receipts": "case-balance/case-receipt.service.ts::access",
+    "GET /cases/:caseId/receipts/:receiptId/content": "case-balance/case-receipt.service.ts::access",
+  },
   "case/case.controller.ts": {
     "GET /cases": "case/case.service.ts::findAll",
     "DELETE /cases/:id": "case/case.service.ts::assertNoCaseFootprint",

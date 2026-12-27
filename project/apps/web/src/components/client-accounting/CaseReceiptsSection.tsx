@@ -61,12 +61,12 @@ export function CaseReceiptsSection({ caseId, clientId }: { caseId: string; clie
         )}
         {data?.canSeeAll && (
           <button type="button" className="mb-2 text-sm text-blue-600 underline" onClick={() => { setNotice(''); setShowAll((all) => !all); }}>
-            {showAll ? 'Yalnız bu müvekkilin dekontlarını göster' : 'Dosyanın bütün dekontlarını göster'}
+            {showAll ? 'Yalnız bu müvekkilin dekontlarını göster' : 'Dosyada görebildiğiniz bütün dekontları göster'}
           </button>
         )}
         {query.isLoading && <Spinner className="w-5 h-5" />}
         {query.isError && <p role="alert" className="text-sm text-red-600">{readRefusalText(query.error, 'Dekontlar yüklenemedi.')}</p>}
-        {data?.canUpload && data.receipts.length === 0 && <p className="py-4 text-center text-sm text-gray-500">{showAll ? 'Bu dosyada yüklenmiş dekont yok.' : 'Bu müvekkil için yüklenmiş dekont yok.'}</p>}
+        {data?.canUpload && data.receipts.length === 0 && <p className="py-4 text-center text-sm text-gray-500">{showAll ? 'Bu dosyada görebildiğiniz yüklenmiş dekont yok.' : 'Bu müvekkil için yüklenmiş dekont yok.'}</p>}
         {data && data.receipts.length > 0 && (
           <ul className="divide-y rounded-lg border">
             {data.receipts.map((row) => (
@@ -98,7 +98,7 @@ function UploadForm({ caseId, data, onCancel, onDone }: { caseId: string; data: 
     if (!file) return setError('Dosya seçin.');
     if (!TYPES.includes(file.type)) return setError('Dekont yalnız PDF, JPG ya da PNG dosyası olabilir.');
     if (file.size >= MAX_BYTES) return setError('Dosya 10 MB sınırını aşıyor.');
-    if (data.selectionRequired && !clientId) return setError('Bu dosyada birden çok müvekkil var; dekontun hangi müvekkile ait olduğunu seçin.');
+    if (data.selectionRequired && !clientId) return setError('Dekontun hangi müvekkile ait olduğunu seçin.');
     setBusy(true);
     setError('');
     try {
@@ -127,6 +127,7 @@ function UploadForm({ caseId, data, onCancel, onDone }: { caseId: string; data: 
             <option value="">Müvekkil seçin</option>
             {data.clients.map((client) => <option key={client.id} value={client.id}>{client.detached ? `${client.name} (ayrılmış)` : client.name}</option>)}
           </select>
+          <p className="mt-1 text-xs text-gray-600">Listede yalnız mali bilgilerini görme izniniz olan müvekkiller yer alır.</p>
         </div>
       )}
       <div className="min-w-0">

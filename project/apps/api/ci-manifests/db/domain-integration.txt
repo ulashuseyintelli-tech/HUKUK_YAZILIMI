@@ -610,6 +610,7 @@ src/modules/case-balance/__tests__/client-advance-concurrency.http.db-gated.inte
 # Owner karari 27.12.2026 soru 8-A: dosyaya dekont yukleme -> sahip belirleme talebi -> ikinci kisi onayi -> ekstre; muvekkil ayrimi, yetki,
 #   dosya denetimi, denetim izi, degistirilemezlik. GERCEK HTTP + disposable PostgreSQL + gecici veri koku. Ozelliksiz kodla hepsi duser.
 src/modules/case-balance/__tests__/case-receipt.http.db-gated.integration.spec.ts
+src/modules/case-balance/__tests__/case-receipt-client-finance.http.db-gated.integration.spec.ts
 # Kisitli kurulumda ayni bolum: yazim kapali kalir (403), liste nedenini soyler. GERCEK AppModule + yalniz belgeli haklari olan PostgreSQL rolu.
 src/modules/case-balance/__tests__/case-receipt-f03-restricted-role.http.db-gated.integration.spec.ts
 # Karar 20 mali tutarlilik: her retten sonra defter, sahip kaydi, bakiye, yevmiye, bildirim ve butun muvekkil ekstreleri / carileri ayni; her

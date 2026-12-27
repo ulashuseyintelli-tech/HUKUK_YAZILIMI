@@ -111,7 +111,7 @@ describe('Dosyanın dekontları', () => {
 
   it('bütün dekontlar yalnız sunucunun izin verdiği kişiye ve kendi isteğiyle gelir', async () => {
     show();
-    fireEvent.click(await screen.findByRole('button', { name: 'Dosyanın bütün dekontlarını göster' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Dosyada görebildiğiniz bütün dekontları göster' }));
     await waitFor(() => expect(get).toHaveBeenLastCalledWith('/cases/case-1/receipts'));
     cleanup();
     data = { ...SHARED, canSeeAll: false };
