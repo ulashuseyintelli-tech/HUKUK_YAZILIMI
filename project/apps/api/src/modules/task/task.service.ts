@@ -57,6 +57,7 @@ import { WorkScopePermissionService } from "@/modules/work-scope-permission/work
 import { assertCaseTaskCreateAllowed } from "@/modules/work-scope-permission/case-task-create";
 import { TASK_VIEW_ALL_KEY, TASK_WRITE_HIDDEN_MESSAGE, isTaskViewScopeEnabled, taskViewWhereFor, taskWriteWhere } from "./task-view-scope";
 import { isCaseViewScopeEnabled, CASE_VIEW_ALL_KEY, caseViewWhereFor } from "../case/case-view-scope";
+import { isClientFinanceHidden } from "../work-scope-permission/client-finance-scope";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
 import { projectTaskCards, taskProducerIds, visibleTaskCases } from "./task-card";
 
@@ -93,6 +94,11 @@ const INVALID_TASK_CASE_MESSAGE = "Geçersiz dosya: aynı ofise ait bir dosya de
 
 /** FINAL-R01 B11: masraf talebine bağlı görevin dosya bağını değiştirme / kaldırma reddinin kararlı kodu (PUT /tasks/:id → 409). */
 export const TASK_CASE_LINK_LOCKED_BY_EXPENSE = "TASK_CASE_LINK_LOCKED_BY_EXPENSE";
+/** Dosyanın mali bilgisini göremeyen kişiye: bağlı kaydın türü yazılmaz. */
+const TASK_LINKED_RECORD_DENIED = {
+  caseLink: { code: "TASK_CASE_LINK_LOCKED", message: "Bu görev başka bir kayda bağlı olduğu için dosya bağı değiştirilemez." },
+  review: { code: TASK_REVIEW_ERROR.NOT_APPLICABLE, message: "Bu görev başka bir kayda bağlı olduğu için kontrole tabi tutulamaz." },
+} as const;
 
 const REVIEW_AWAITING_MESSAGE = "Görev kontrolde; durumu yalnız kontrol kararıyla ya da kontrol işaretinin kaldırılmasıyla değişir.";
 const CLOSED_TASK_STATUSES: ReadonlySet<string> = new Set(["COMPLETED", "CANCELLED"]);
@@ -623,6 +629,8 @@ export class TaskService {
       if (dto.caseId !== undefined && (dto.caseId || null) !== existing.caseId) {
         const sources = await taskProducerIds(tx, tenantId, [existing]);
         if (sources.expenses.has(id) || (await tx.expenseRequest.count({ where: { tenantId, taskId: id } })) > 0) {
+          // Soru 17 (B) ve 61 (A): kart mali izni olmayana masraf bağını söylemez; ret de söylemez.
+          if (await isClientFinanceHidden(tx, tenantId, userId, existing.caseId ? { cases: { id: existing.caseId } } : { office: true })) throw new ConflictException(TASK_LINKED_RECORD_DENIED.caseLink);
           throw new ConflictException({ code: TASK_CASE_LINK_LOCKED_BY_EXPENSE, message: "Masraf talebine bağlı görevin dosya bağı değiştirilemez." });
         }
       }
@@ -773,6 +781,7 @@ export class TaskService {
         const sources = await taskProducerIds(tx, tenantId, [task]);
         if (sources.produced.has(id) || sources.expenses.has(id) ||
             (await tx.expenseRequest.count({ where: { tenantId, taskId: id } })) > 0) {
+          if (await isClientFinanceHidden(tx, tenantId, userId, task.caseId ? { cases: { id: task.caseId } } : { office: true })) throw new ConflictException(TASK_LINKED_RECORD_DENIED.review);
           throw new ConflictException({ code: TASK_REVIEW_ERROR.NOT_APPLICABLE, message: "Üreticiye veya masraf talebine bağlı görev kontrole tabi tutulamaz." });
         }
       }

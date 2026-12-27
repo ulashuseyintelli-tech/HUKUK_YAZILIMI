@@ -18,7 +18,7 @@ import { assertClientStillActive, CLIENT_INACTIVE, CLIENT_INACTIVE_REASON, isCli
 import { ExpenseSendApprovalService, type ExpenseSendContext } from './expense-send-approval.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { isClientObjectInScope } from '../client/client-object-scope';
-import { CLIENT_FINANCE_HIDDEN_NOTICE, financeClientIds } from '../work-scope-permission/client-finance-scope';
+import { CLIENT_FINANCE_HIDDEN_NOTICE, financeClientIds, isOfficeFinanceHidden } from '../work-scope-permission/client-finance-scope';
 import { isNotificationTextVisible, notificationFinanceWhere } from '../work-scope-permission/notification-finance-scope';
 import { CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS, CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES, hasOtherPeriodDelivery, type StatementDeliveryGuard } from '../client-statement/client-statement-delivery-ledger.contract';
 
@@ -284,6 +284,10 @@ export function parseIletiMerkeziBalance(
   return { ok: false, error: "Doğrulanamadı (beklenmeyen yanıt)", definite: false };
 }
 
+/** Sayaçları mali izin süzgecinden geçen kişiye; gizli bildirimin olup olmadığını söylemez. */
+const NOTIFICATION_COUNT_PARTIAL_NOTICE =
+  'Bütün müvekkillerin mali bilgilerini görme izniniz olmadığından bu sayfadaki liste ve sayılar mali bildirimleri yalnız izinli olduğunuz müvekkiller için içerir.';
+
 @Injectable()
 export class ClientNotificationService {
   private readonly logger = new Logger(ClientNotificationService.name);
@@ -321,7 +325,7 @@ export class ClientNotificationService {
       const filter = looseCaseIdWhere(await caseVisibility(candidates.map((row) => row.caseId)));
       if (filter) recentWhere = { tenantId, AND: [filter] };
     }
-    // Soru 17 (B): mali bildirim ve ekstre teslimi yalnız izinli müvekkilde listelenir; sayaçlar müvekkil ve tutar taşımaz.
+    // Soru 17 (B) ve 61 (A): mali bildirim ve ekstre teslimi yalnız izinli müvekkilde listelenir ve sayılır; sayı farkı gizli kaydı ele verirdi.
     const financeIds = await financeClientIds(this.prisma, tenantId, actorUserId);
     if (financeIds) recentWhere = { AND: [recentWhere, notificationFinanceWhere(financeIds)] };
     const now = new Date();
@@ -341,7 +345,7 @@ export class ClientNotificationService {
       // Son 24 saat: gerçek müvekkil/tebrik gönderimleri, status bazında
       this.prisma.clientNotification.groupBy({
         by: ["status"],
-        where: { tenantId, createdAt: { gte: since24h } },
+        where: { tenantId, createdAt: { gte: since24h }, ...(financeIds ? { AND: [notificationFinanceWhere(financeIds)] } : {}) },
         _count: { _all: true },
       }),
       // Son 24 saat: eskalasyon bildirim sonuçları (ClientNotification'dan AYRI kaynak)
@@ -631,6 +635,8 @@ export class ClientNotificationService {
       },
       channels,
       engines,
+      // İzinden gelir, gizli bildirimin varlığından değil.
+      financeNotice: (await isOfficeFinanceHidden(this.prisma, tenantId, actorUserId)) ? NOTIFICATION_COUNT_PARTIAL_NOTICE : null,
       stats: {
         last24hSent,
         last24hFailed,

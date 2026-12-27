@@ -59,6 +59,14 @@ describe('Bildirim Kontrol Merkezi — gönderim durumu', () => {
     expect(screen.getByRole('link', { name: 'Bildirim Geçmişi İzni' })).toHaveAttribute('href', '/settings/notifications/history-permissions');
   });
 
+  it('sayılar mali izne göre daraltıldıysa açıklaması yazılır, tam izinli kişide yazılmaz (soru 61-A)', async () => {
+    await open({ financeNotice: 'Sentetik daraltma açıklaması' });
+    expect(screen.getByText('Sentetik daraltma açıklaması')).toBeTruthy();
+    cleanup();
+    await open({ financeNotice: null });
+    expect(screen.queryByText('Sentetik daraltma açıklaması')).toBeNull();
+  });
+
   it('gönderim kapalı: açık uyarı; hiçbir kanal "hazır" görünmez ve test gönderimi yapılamaz', async () => {
     await open({ outbound: { disabled: true, systemEmailConfigured: true } });
 
