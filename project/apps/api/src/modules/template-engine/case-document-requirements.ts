@@ -144,6 +144,18 @@ export interface PathEvidence {
   readonly leaseCount?: number;
 }
 
+/** Etkin kalemlerden biri bu bilgiyi ya da belge türünü taşıyor mu. */
+function hasItemRecord(evidence: PathEvidence, key: 'ilam' | 'kira', sourceTypes: readonly string[]): boolean {
+  return (evidence.claimItems ?? []).filter(isTemplateEligibleClaimItem).some((item) =>
+    sourceTypes.includes(String(item.sourceDocumentType)) ||
+    Object.values((item.metadata as Record<string, object> | null | undefined)?.[key] ?? {}).some((value) => text(value)));
+}
+
+/** Dosyada ilam kaydı var mı (karar kaydı ya da etkin kalemdeki ilam bilgisi). */
+export function hasIlamRecord(evidence: PathEvidence): boolean {
+  return Boolean(evidence.judgments?.length) || hasItemRecord(evidence, 'ilam', ['ILAM', 'KARAR']);
+}
+
 /**
  * Takip yolu SEÇİLMEMİŞ dosyada ilam ya da kira kaydı varsa neden (yoksa null). Bu dosya ilamsız sayılır ve ilgili madde
  * boş basılırdı. Yol kayıttan tahmin edilmez. Yolu açıkça seçilmiş dosyada (ilamsız dahil) kayıt tek başına ret DEĞİLDİR.
@@ -155,11 +167,8 @@ export interface PathEvidence {
  */
 export function unselectedPathReason(selection: ProceedingSelection, evidence: PathEvidence): string | null {
   if (selection.explicit) return null;
-  const items = (evidence.claimItems ?? []).filter(isTemplateEligibleClaimItem);
-  const carries = (key: 'ilam' | 'kira') =>
-    items.some((item) => Object.values((item.metadata as Record<string, object> | null | undefined)?.[key] ?? {}).some((value) => text(value)));
-  const ilam = Boolean(evidence.judgments?.length) || carries('ilam') || items.some((item) => item.sourceDocumentType === 'ILAM' || item.sourceDocumentType === 'KARAR');
-  const kira = Boolean(evidence.leaseCount) || carries('kira') || items.some((item) => item.sourceDocumentType === 'KIRA');
+  const ilam = hasIlamRecord(evidence);
+  const kira = Boolean(evidence.leaseCount) || hasItemRecord(evidence, 'kira', ['KIRA']);
   if (!ilam && !kira) return null;
   return `Dosyada ${ilam ? 'ilam' : 'kira'} kaydı var ama takip yolu seçilmemiş; belge üretilmedi. Dosyada takip türünü seçip yeniden deneyin.`;
 }

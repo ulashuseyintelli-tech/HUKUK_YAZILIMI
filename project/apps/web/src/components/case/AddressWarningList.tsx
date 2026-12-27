@@ -1,6 +1,6 @@
 import { AlertTriangle } from "lucide-react";
 
-/** Sunucunun belge / UYAP çıktısı yanıtına eklediği borçlu adresi uyarıları (FINAL R04 ADR-3). */
+/** Sunucunun belge / UYAP çıktısı yanıtına eklediği uyarılar: borçlu adresi (FINAL R04 ADR-3) ve takip yolu. */
 export function AddressWarningList({ warnings }: { warnings?: string[] }) {
   if (!warnings?.length) return null;
   return (

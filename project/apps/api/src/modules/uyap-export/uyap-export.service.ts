@@ -8,7 +8,7 @@ import { DEFAULT_INTEREST_BLOCK_MESSAGE, UYAP_MAPPED_INTEREST_TYPES, UyapCaseMap
 import { UyapDocumentService } from './uyap-document.service';
 import { ExportResultDto } from './dto/uyap-export.dto';
 import { DueCanonicalViewUnsafeError, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
-import { findCaseOutputBlock } from '../template-engine/case-output-boundary';
+import { findCaseOutputBlock, findIlamRecordWarning } from '../template-engine/case-output-boundary';
 import { INTEREST_RATE_UNVERIFIED_MESSAGE } from '../template-engine/interest-rate-gate';
 import { compareInterestClaims, interestDay, interestDifferenceMessage, interestRateOf, type InterestDifference } from '../template-engine/takip-talebi-interest-parity';
 import { isPrincipalClaimType, NO_ACTIVE_CLAIM_MESSAGE } from '../template-engine/template-case-classification';
@@ -242,6 +242,8 @@ export class UyapExportService {
     // YR-1: ilam bölümünü yazmayan çıktı ilamlı / nafaka dosyasında üretilmez
     const outputBlock = await findCaseOutputBlock(this.prisma, caseId, tenantId);
     if (outputBlock) errors.push(outputBlock.message);
+    const ilamWarning = await findIlamRecordWarning(this.prisma, caseId, tenantId);
+    if (ilamWarning) warnings.push(ilamWarning);
 
     // Müvekkil kontrolü
     if (!caseData.caseClients?.length) {
