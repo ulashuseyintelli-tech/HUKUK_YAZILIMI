@@ -3835,12 +3835,15 @@ export class CaseService {
     });
 
     // Audit log
+    const changedFx = FX_CLAIM_KEYS.filter((key) => data[key] !== undefined);
     await this.auditService.log({
       tenantId,
       action: 'UPDATE',
       entityType: 'CASE',
       entityId: id,
       userId, // WP-1c-2: user-driven CASE update → actor zorunlu
+      // Döviz talebi borcu değiştirir: yeni değerin yanında önceki de yazılır
+      ...(changedFx.length > 0 ? { oldValues: Object.fromEntries(changedFx.map((key) => [key, (existing as any)[key] ?? null])) } : {}),
       newValues: data,
       description: `Takip güncellendi: ${updated?.fileNumber}`,
     });
@@ -3860,7 +3863,7 @@ export class CaseService {
     const [
       collectionCount, offsetCount, payoutCount, manualReversalCount,
       ledgerEntryCount, claimItemCount, dueCount, tebligatCount, expenseRequestCount,
-      taskCount, decisionLogCount, timelineEntryCount, documentCount,
+      taskCount, decisionLogCount, timelineEntryCount, documentCount, calculationRecordCount,
     ] = await Promise.all([
       db.collection.count({ where: { tenantId, caseId } }),
       db.clientOffset.count({ where: { tenantId, OR: [{ payableCaseId: caseId }, { expenseCaseId: caseId }] } }),
@@ -3877,6 +3880,7 @@ export class CaseService {
       db.decisionLog.count({ where: { caseId } }),
       db.icrabotTimelineEntry.count({ where: { caseId } }),
       db.caseDocument.count({ where: { caseId } }),
+      db.interestCalculationRecord.count({ where: { tenantId, caseId } }),
     ]);
 
     const blockers: string[] = [];
@@ -3900,6 +3904,7 @@ export class CaseService {
     if (decisionLogCount > 0) blockers.push(`${decisionLogCount} karar kaydı (DecisionLog)`);
     if (timelineEntryCount > 0) blockers.push(`${timelineEntryCount} olay kaydı (IcrabotTimelineEntry)`);
     if (documentCount > 0) blockers.push(`${documentCount} belge (CaseDocument)`);
+    if (calculationRecordCount > 0) blockers.push(`${calculationRecordCount} hesap kaydı (InterestCalculationRecord)`);
 
     if (blockers.length > 0) {
       throw new ConflictException({
