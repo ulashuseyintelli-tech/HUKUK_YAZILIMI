@@ -45,6 +45,7 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ENTITY,
   CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS,
 } from './client-financial-disclosure-publication.contract';
+import { assertFinanceDecisionInTx, assertFinanceExecutionInTx, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
 
 /** Onaya kapalı terminal yaşam döngüsü durumları (§41.4). */
 const TERMINAL_STATUSES: readonly ClientFinancialDisclosureStatus[] = [
@@ -400,6 +401,7 @@ export class ClientFinancialDisclosureApprovalService {
         // VIEWER ONAY KARARI SINIRI — rol karar anında, sürüm/talep yazmalarından ÖNCE okunur.
         await this.assertDecisionRoleAllowed(tx, input.approverUserId);
         await this.assertApproverEligible(tx, input.approverUserId, version.tenantId);
+        await assertFinanceDecisionInTx(tx, version.tenantId, input.approverUserId);
         // Tercih 4: anlık görüntü + işlem anındaki kaynak; ret halinde sürüm de talep de yazılmaz.
         await this.assertSnapshotAndSourceCurrent(tx, version);
 
@@ -572,6 +574,7 @@ export class ClientFinancialDisclosureApprovalService {
         // B4: kayıtlı kararın kurtarılması da YÜRÜTMEDİR — kurtarma anında VIEWER olan aktör kurtaramaz.
         await this.assertDecisionRoleAllowed(tx, request.approverUserId);
         await this.assertApproverEligible(tx, request.approverUserId, version.tenantId);
+        await assertFinanceDecisionInTx(tx, version.tenantId, request.approverUserId);
         // Tercih 4: kurtarma da aynı geçişi yapar; kayıtlı karar, kaynağı tutmayan sürüme taşınmaz.
         await this.assertSnapshotAndSourceCurrent(tx, version);
 
@@ -821,6 +824,8 @@ export class ClientFinancialDisclosureApprovalService {
         // VIEWER ONAY KARARI SINIRI — rol karar anında, sürüm yazmasından ÖNCE okunur.
         await this.assertDecisionRoleAllowed(tx, input.contentApproverUserId);
         await this.assertApproverEligible(tx, input.contentApproverUserId, version.tenantId);
+        await assertFinanceDecisionInTx(tx, version.tenantId, input.contentApproverUserId);
+        await assertFinanceExecutionInTx(tx, version.tenantId, [version.officeApprovedById]);
         // Tercih 4: anlık görüntü + işlem anındaki kaynak.
         await this.assertSnapshotAndSourceCurrent(tx, version);
 
@@ -860,6 +865,8 @@ export class ClientFinancialDisclosureApprovalService {
     tenantId: string,
     versionId: string,
   ): Promise<void> {
+    // Soru 51 (B): mali yetki kilidi öteki kilitlerden önce alınır.
+    await lockFinanceAuthorityInTx(tx, tenantId, 'USE');
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`client-financial-disclosure-approval:${tenantId}:${versionId}`}, 0))`;
   }
 

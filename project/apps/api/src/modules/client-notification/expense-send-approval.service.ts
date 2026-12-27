@@ -15,6 +15,7 @@ import { expenseReminderTurn } from '../expense-request/expense-reminder-limit';
 import { ClientSettlementReadService } from '../client-settlement/client-settlement-read.service';
 import { clientEmailRecipient } from './client-email-recipient';
 import { assertClientStillActive } from './inactive-client';
+import { assertFinanceExecutionInTx, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
 
 export const EXPENSE_SEND_ACTION = 'EXPENSE_REQUEST_SEND';
 export const EXPENSE_SEND_VERSION = 'EXPENSE_SEND_V1';
@@ -165,6 +166,7 @@ export class ExpenseSendApprovalService {
   }
 
   private async snapshot(tx: Prisma.TransactionClient, tenantId: string, userId: string, id: string, content: ExpenseSendContent) {
+    await lockFinanceAuthorityInTx(tx, tenantId, 'USE');
     await lockExpenseRequest(tx, tenantId, id);
     const request = await tx.expenseRequest.findFirst({
       where: { id, tenantId }, include: { requestItems: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] }, client: { include: { contacts: true } } },
@@ -251,6 +253,8 @@ export class ExpenseSendApprovalService {
       });
     }
     await this.assertRecordedAuthority(tx, row, locked);
+    // Soru 51 (B): onayı veren hâlâ mali yetki sahibi ya da ikinci mali yetkili olmalıdır.
+    await assertFinanceExecutionInTx(tx, tenantId, [row.approverUserId]);
     // R06 / S34: masrafı oluşturan da kanıtlı kişi olmalı; iki farklı TCKN taşıyan hesap kanıtsızdır.
     const unproven = await findUnresolvedApprovalParties(tx, tenantId, [
       { party: 'REQUESTER', userId: row.requesterUserId },

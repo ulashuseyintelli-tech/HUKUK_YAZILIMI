@@ -516,6 +516,7 @@ import type { ParaBirimiAlani } from '@/hooks/useCaseCalculation';
 import { assertNoMockInProduction } from '@/lib/config/feature-flags';
 import { CASE_FORM_SELECTION_REQUIRED_FOR_DOCUMENT_MESSAGE } from '@/lib/case-wizard-form-selection';
 import { turkeyToday } from "@/lib/turkey-calendar";
+import { DraftIdentityCaseSelect } from './DraftIdentityCaseSelect';
 import { isCorporateParty, partyIdentityFields } from "@/lib/client-display";
 
 /**
@@ -1390,6 +1391,11 @@ export function ProfessionalClaimItemForm({
   // toplam basılmaz (owner kararı 12: "eksik bilgi sıfır sayılmasın"): düğmeler pasif ve neden görünür.
   const taslakBelgeEngelli = masrafHesaplanamadi !== null;
   const sunucununYazacagiTaraflar = (creditors || []).filter(identityWrittenByServer).map((p) => p.name || 'adsız taraf');
+  // Soru 33 (A): tam numara için önce dosya seçilir. Seçim yalnız o müvekkillerin dosyalarından biriyse belgeye gider.
+  const kimlikMuvekkilleri = [...new Set((creditors || []).filter(identityWrittenByServer).map((p) => p.clientId!))];
+  const [secilenKimlikDosyasi, setSecilenKimlikDosyasi] = useState('');
+  const [gecerliKimlikDosyalari, setGecerliKimlikDosyalari] = useState<readonly string[]>([]);
+  const kimlikDosyasi = gecerliKimlikDosyalari.includes(secilenKimlikDosyasi) ? secilenKimlikDosyasi : '';
   const maskeliKimlikliTaraflar = [...(creditors || []).filter((p) => !identityWrittenByServer(p)), ...(debtors || [])]
     .filter(hasMaskedIdentity).map((p) => p.name || 'adsız taraf');
   const adresiAcilistaGelecekler = (debtors || []).filter((d) => d.addressNotice && !d.address).map((d) => d.name || 'adsız borçlu');
@@ -2443,9 +2449,12 @@ export function ProfessionalClaimItemForm({
               {/* Y-60 (16-A): kayıtlı müvekkilin numarasını sunucu yazar; yetki yoksa boş kalacağı indirmeden önce söylenir */}
               {isCalculated && hesapOzeti.length > 0 && sunucununYazacagiTaraflar.length > 0 && (
                 <p data-testid="taslak-belge-sunucu-kimlik-notu" className="text-[9px] text-gray-600">
-                  Kimlik / vergi numarasını sunucu yazar: {sunucununYazacagiTaraflar.join(', ')}. Bu müvekkilin bir dosyasında
-                  görevli değilseniz numara boş kalır ve belgede nedeni yazar.
+                  Kimlik / vergi numarasını sunucu yazar: {sunucununYazacagiTaraflar.join(', ')}. Numara yalnız aşağıda seçtiğiniz
+                  dosyanın müvekkili ve siz o dosyada görevliyseniz yazılır; yoksa boş kalır ve belgede nedeni yazar.
                 </p>
+              )}
+              {isCalculated && hesapOzeti.length > 0 && kimlikMuvekkilleri.length > 0 && (
+                <DraftIdentityCaseSelect clientIds={kimlikMuvekkilleri} value={kimlikDosyasi} onChange={setSecilenKimlikDosyasi} onLoaded={setGecerliKimlikDosyalari} />
               )}
               {/* Y-60: maskeli gelen numara hiçbir çıktıya yazılmaz; eksik kaldığı indirmeden önce söylenir */}
               {isCalculated && hesapOzeti.length > 0 && maskeliKimlikliTaraflar.length > 0 && (
@@ -2601,6 +2610,7 @@ export function ProfessionalClaimItemForm({
                           fileNumber: fileNumber || '',
                           filingDate: takipTarihi,
                           executionOffice: executionOffice || { name: '', city: '' },
+                          ...(kimlikDosyasi ? { identityCaseId: kimlikDosyasi } : {}),
                           creditors: formattedCreditors,
                           lawyers: formattedLawyers,
                           debtors: formattedDebtors,
@@ -2692,6 +2702,7 @@ export function ProfessionalClaimItemForm({
                           fileNumber: fileNumber || '',
                           filingDate: takipTarihi,
                           executionOffice: executionOffice || { name: '', city: '' },
+                          ...(kimlikDosyasi ? { identityCaseId: kimlikDosyasi } : {}),
                           creditors: formattedCreditors,
                           lawyers: formattedLawyers,
                           debtors: formattedDebtors,
@@ -2789,6 +2800,7 @@ export function ProfessionalClaimItemForm({
                           fileNumber: fileNumber || '',
                           filingDate: takipTarihi,
                           executionOffice: executionOffice || { name: '', city: '' },
+                          ...(kimlikDosyasi ? { identityCaseId: kimlikDosyasi } : {}),
                           creditors: formattedCreditors,
                           lawyers: formattedLawyers,
                           debtors: formattedDebtors,

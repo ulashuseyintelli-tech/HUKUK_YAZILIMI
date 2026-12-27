@@ -149,6 +149,8 @@ export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
   readonly samePersonApproval?: true;
   /** R06 / S34: taraflardan birinin kişi kartı ya da tek geçerli TCKN'si yok; kart tamamlanana dek gönderilemez. Kişi bilgisi taşımaz. */
   readonly approvalIdentityUnproven?: true;
+  /** Soru 51 (B): ikinci mali yetkili yok ya da onayı verenin mali yetkisi artık yok; sürüm onaylanamaz / gönderilemez. Kişi bilgisi taşımaz. */
+  readonly financeAuthorityBlock?: 'SECOND_APPROVER_MISSING' | 'APPROVAL_SUPERSEDED';
   /** F09 K1 — kapatılacak bir gönderim yoksa (hiç gönderilmemiş, yayımlanmış, iptal edilmiş) `null`. */
   readonly sendClosure: OfficeDisclosureSendClosure | null;
   /**

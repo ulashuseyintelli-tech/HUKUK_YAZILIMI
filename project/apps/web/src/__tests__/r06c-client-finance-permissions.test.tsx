@@ -13,7 +13,10 @@ vi.mock('@/lib/api', () => ({
 }));
 const mocked = vi.mocked(api);
 const PERSON = { personType: 'lawyer' as const, personId: 'l1' };
-const state = (clientFinance: unknown[], linked = true) => ({ ...PERSON, linked, permissions: [], clientFinance }) as never;
+const SECOND = { assigned: false, isPerson: false, recorded: false };
+/** Bakan kişi mali yetki sahibidir (soru 51, B); öteki durumlar `authority` ile verilir. */
+const state = (clientFinance: unknown[], linked = true, authority: object | null = { canManage: true, managerAssigned: true, secondApprover: SECOND }) =>
+  ({ ...PERSON, linked, permissions: [], clientFinance, financeAuthority: linked ? authority : null }) as never;
 const show = (formDirty = false) => render(<WorkScopePermissionCard {...PERSON} formDirty={formDirty} />);
 const section = () => screen.findByRole('region', { name: 'Müvekkil Mali Bilgileri' });
 
@@ -203,5 +206,73 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
     expect(box.getByLabelText('Görünen müvekkilleri seç (3)')).not.toBeChecked();
     expect(box.queryByText(/Listenin devamı var/)).toBeNull();
     expect(box.queryByRole('button', { name: 'Daha fazla göster' })).toBeNull();
+  });
+});
+
+const GRANTED = [{ clientId: 'c1', clientName: 'Örnek Müvekkil A', effect: 'ALLOW', validUntil: null }];
+const authority = (over: object = {}, second: object = {}) => ({ canManage: true, managerAssigned: true, ...over, secondApprover: { ...SECOND, ...second } });
+const secondSection = async () => within(await screen.findByRole('region', { name: 'İkinci mali yetkili' }));
+
+describe('Soru 51 (B) — mali yetki sahibi ve ikinci mali yetkili', () => {
+  beforeEach(() => {
+    role = 'ADMIN';
+    Object.values(mocked).forEach((fn) => fn.mockReset());
+    mocked.setWorkScopePermission.mockResolvedValue({} as never);
+    mocked.revokeWorkScopePermission.mockResolvedValue({} as never);
+  });
+  afterEach(cleanup);
+
+  it.each([
+    ['yönetici, mali yetki sahibi değil', authority({ canManage: false }), /yalnız büronun mali yetki sahibi verebilir/],
+    ['mali yetki sahibi kurulmamış', authority({ canManage: false, managerAssigned: false }), /mali yetki sahibi henüz kurulmadı/],
+    ['eski sunucu: durum bilinmiyor', undefined, /yalnız büronun mali yetki sahibi verebilir/],
+  ])('%s: izinler salt okunur, nedeni yazar', async (_name, given, text) => {
+    mocked.getWorkScopePermissions.mockResolvedValue({ ...(state(GRANTED) as object), financeAuthority: given } as never);
+    show();
+    const box = within(await section());
+    expect(box.getByRole('note')).toHaveTextContent(text);
+    expect(box.getByText(/Örnek Müvekkil A/)).toBeInTheDocument();
+    expect(box.queryByLabelText('Müvekkil ara')).toBeNull();
+    expect(box.queryByRole('button')).toBeNull();
+  });
+
+  it('ikinci mali yetkili yokken nedeni yazar; yalnız mali yetki sahibi verebilir', async () => {
+    mocked.getWorkScopePermissions.mockResolvedValue(state([], true, authority({ canManage: false })));
+    const first = show();
+    expect((await secondSection()).getByText(/İkinci mali yetkili henüz belirlenmedi/)).toBeInTheDocument();
+    expect((await secondSection()).queryByRole('button')).toBeNull();
+    first.unmount();
+    mocked.getWorkScopePermissions.mockResolvedValue(state([]));
+    show();
+    const button = await screen.findByRole('button', { name: 'Bu kişiyi ikinci mali yetkili yap' });
+    await waitFor(() => expect(button).toBeEnabled());
+    mocked.getWorkScopePermissions.mockResolvedValue(state([], true, authority({}, { assigned: true, isPerson: true, recorded: true })));
+    fireEvent.click(button);
+    await waitFor(() => expect(mocked.setWorkScopePermission).toHaveBeenCalledWith({ ...PERSON, key: 'office.finance.second_approver', effect: 'ALLOW' }));
+    expect(await screen.findByText('Bu kişi büronun ikinci mali yetkilisidir.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'İkinci mali yetkiyi geri al' }));
+    await waitFor(() => expect(mocked.revokeWorkScopePermission).toHaveBeenCalledWith({ ...PERSON, key: 'office.finance.second_approver' }));
+  });
+
+  it('başka bir kişi ikinci mali yetkiliyse bu kişiye verilemez; geçersizleşmiş izin geri alınabilir', async () => {
+    mocked.getWorkScopePermissions.mockResolvedValue(state([], true, authority({}, { assigned: true })));
+    const first = show();
+    expect((await secondSection()).getByText(/başka bir kişidir/)).toBeInTheDocument();
+    expect((await secondSection()).queryByRole('button')).toBeNull();
+    first.unmount();
+    mocked.getWorkScopePermissions.mockResolvedValue(state([], true, authority({}, { recorded: true })));
+    show();
+    expect((await secondSection()).getByText(/şu anda geçerli değil/)).toBeInTheDocument();
+    expect((await secondSection()).getByRole('button', { name: 'İkinci mali yetkiyi geri al' })).toBeInTheDocument();
+  });
+
+  it('sunucu reddederse nedeni yazılır (kendisine verme)', async () => {
+    mocked.getWorkScopePermissions.mockResolvedValue(state([]));
+    mocked.setWorkScopePermission.mockRejectedValue(Object.assign(new Error('409'), { status: 409, body: { message: 'İkinci mali yetkili, mali yetki sahibinden ayrı bir kişi olmalıdır.' } }));
+    show();
+    const button = await screen.findByRole('button', { name: 'Bu kişiyi ikinci mali yetkili yap' });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    expect(await (await secondSection()).findByRole('alert')).toHaveTextContent('ayrı bir kişi olmalıdır');
   });
 });

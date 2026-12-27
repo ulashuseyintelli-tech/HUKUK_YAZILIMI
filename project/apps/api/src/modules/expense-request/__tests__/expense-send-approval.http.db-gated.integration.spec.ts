@@ -8,6 +8,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as net from 'node:net';
 import * as request from 'supertest';
+import { withFinanceRule } from '../../work-scope-permission/__tests__/finance-rule.fixture';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditService } from '../../audit/audit.service';
@@ -495,5 +496,38 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
       });
       expect(result.approval?.approvalRequired).toBe(true); expect(attempts).toBe(before);
     } finally { await module.close(); }
+  });
+
+  it('soru 51 (B): masraf e-postası ve dağıtım kararı — ikinci mali yetkili yokken onay yok; yetki geri alınınca onaylı e-posta gitmez', async () => {
+    for (const [key, tckn] of [['PARTNER2', '50000000050'], ['OTHER_PARTNER', '60000000028']]) {
+      ids[key] = (await db.user.create({ data: { tenantId, email: `${key}-${suffix}@example.test`, name: key, surname: '3a', role: 'USER' } })).id;
+      await db.lawyer.create({ data: { tenantId, userId: ids[key], name: key, surname: '3a', tckn, lawyerRank: 'PARTNER' } });
+    }
+    await withFinanceRule(db, tenantId, ids.APPROVER, async (rule) => {
+      const id = await makeExpense(), before = attempts;
+      const approvalId = await requestApproval(id);
+      const code = async (work: Promise<{ status: number; body: { code?: string } }>) => { const { status, body } = await work; return [status, body.code]; };
+      const distribute = (actor: string, action = 'approve') => post(actor, `/expense-requests/${id}/${action}`, action === 'reject' ? { note: 'Sentetik ret' } : {});
+      expect(await code(approve(approvalId))).toEqual([409, 'SECOND_FINANCE_APPROVER_MISSING']);
+      expect(await code(distribute('APPROVER'))).toEqual([409, 'SECOND_FINANCE_APPROVER_MISSING']);
+      expect((await db.expenseRequest.findUniqueOrThrow({ where: { id } })).expenseApprovalStatus).toBe('PENDING_APPROVAL');
+      await rule.appointSecond(ids.PARTNER2);
+      expect(await code(approve(approvalId, 'OTHER_PARTNER'))).toEqual([403, 'FINANCE_APPROVER_NOT_AUTHORIZED']);
+      expect(await code(distribute('OTHER_PARTNER'))).toEqual([403, 'FINANCE_APPROVER_NOT_AUTHORIZED']);
+      expect((await approve(approvalId, 'PARTNER2')).status).toBe(201);
+      await rule.dropSecond();
+      expect(await code(send(id))).toEqual([409, 'SECOND_FINANCE_APPROVER_MISSING']);
+      await rule.appointSecond(ids.OTHER_PARTNER);
+      expect(await code(send(id))).toEqual([409, 'FINANCE_APPROVAL_SUPERSEDED']);
+      expect([attempts, (await db.expenseRequest.findUniqueOrThrow({ where: { id } })).status]).toEqual([before, 'PENDING']);
+      expect((await distribute('OTHER_PARTNER')).status).toBe(201);
+      await rule.appointSecond(ids.PARTNER2);
+      expect((await send(id)).status).toBe(201);
+      expect(attempts).toBe(before + 1);
+      // Ret ikinci mali yetkili istemez.
+      await rule.dropSecond();
+      const other = await makeExpense();
+      expect((await post('APPROVER', `/expense-requests/${other}/reject`, { note: 'Sentetik ret' })).status).toBe(201);
+    });
   });
 });

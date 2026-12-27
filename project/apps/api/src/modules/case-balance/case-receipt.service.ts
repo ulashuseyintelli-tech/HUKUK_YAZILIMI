@@ -32,7 +32,7 @@ const LIMITED_NOTICE =
   'Bu kurulumda dosyaya dekont yüklenemez ve kayıtlı dekontlar gösterilemez. Bu bölümün açılması ayrı bir yayın kararı ister; dekontu bu sırada büronun kendi evrak düzeninde saklayın.';
 
 /** Her zaman aynı cümle: gizli dekont olup olmadığını söylemez (soru 17-B). */
-const FINANCE_NOTICE = 'Yalnız mali bilgilerini görme izniniz olan müvekkillerin dekontları gösterilir. Bu izni büro yöneticisi kişi kartından müvekkil bazında verir.';
+const FINANCE_NOTICE = 'Yalnız mali bilgilerini görme izniniz olan müvekkillerin dekontları gösterilir. Bu izni büronun mali yetki sahibi kişi kartından müvekkil bazında verir.';
 
 const refused = (code: string, message: string) => new BadRequestException({ code, message });
 /** Denetim ve yön değiştirme karakterleri ile yol ayraçları ekrana da yazılmaz; ad yalnız gösterilir, yol olmaz. */

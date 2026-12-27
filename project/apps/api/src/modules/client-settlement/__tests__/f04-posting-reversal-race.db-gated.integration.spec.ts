@@ -25,6 +25,8 @@ import { executeCollectionCancelInTransaction } from '../../collection/collectio
 import { clientOffsetLockKey } from '../expense-remaining-lock';
 import { payoutLockKey } from '../payout-lock';
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest/domain-event-ingest.service';
+import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { withFinanceRule } from '../../work-scope-permission/__tests__/finance-rule.fixture';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditService } from '../../audit/audit.service';
@@ -1015,5 +1017,23 @@ describeWithDatabase('F04: posting / cancellation / reversal race on real Postgr
     expect(after.status).toBe('DISTRIBUTION_APPROVED');
     expect(after.applyCount).toBe(0);
     expect(after.journalCount).toBe(0);
+  });
+
+  it('soru 51 (B): onaylı dağıtım, ikinci mali yetkili yokken ya da onayı veren artık yetkili değilken kesinleşmez', async () => {
+    const s = await seedScenario();
+    const other = async (name: string) => (await prisma.user.create({ data: { tenantId: s.tenantId, email: `${name}-${randomUUID()}@example.test`, name, surname: 'F04' } })).id;
+    const [owner, second] = [await other('Sahip'), await other('Ikinci')];
+    await proveTestIdentities(prisma, s.tenantId, [s.userId, owner, second]);
+    await withFinanceRule(prisma, s.tenantId, owner, async (rule) => {
+      const post = () => posting.post(s.tenantId, s.dispositionId, { userId: s.userId }).then(() => 'TAMAM', (e) => e.response?.code ?? e.message);
+      expect(await post()).toBe('SECOND_FINANCE_APPROVER_MISSING');
+      await rule.appointSecond(second);
+      expect(await post()).toBe('FINANCE_APPROVAL_SUPERSEDED');
+      const untouched = await financialFootprint(s);
+      expect([untouched.status, untouched.applyCount, untouched.journalCount]).toEqual(['DISTRIBUTION_APPROVED', 0, 0]);
+      await rule.appointSecond(s.userId);
+      expect(await post()).toBe('TAMAM');
+      expect((await financialFootprint(s)).status).toBe('POSTED');
+    });
   });
 });

@@ -71,7 +71,10 @@ describe('Soru 17 — müvekkil mali bilgisi rota envanteri', () => {
 
   it('izin anahtarı tek yerde; portal ve zamanlanmış iş büro iznini okumaz; her onay türü sınıflı', () => {
     const files = walk(MODULES_DIR).map((file) => ({ file: file.replace(/\\/g, '/').slice(MODULES_DIR.length + 1), text: readFileSync(file, 'utf8') }));
-    expect(files.filter(({ text }) => /['"`]office\.client_finance/.test(text)).map(({ file }) => file)).toEqual(['work-scope-permission/client-finance-scope.ts']);
+    const holding = (key: RegExp) => files.filter(({ text }) => key.test(text)).map(({ file }) => file);
+    expect(holding(/['"`]office\.client_finance(?!\.manage['"`])/)).toEqual(['work-scope-permission/client-finance-scope.ts']);
+    // Soru 51 (B): mali yetki hakkı ve ikinci mali yetkili de tek yerde.
+    expect(holding(/['"`]office\.(client_finance\.manage|finance\.second_approver)/)).toEqual(['work-scope-permission/second-finance-approver.ts']);
     expect(files.filter(({ file, text }) => /^(portal|scheduler)\//.test(file) && /client-finance-scope/.test(text)).map(({ file }) => file)).toEqual([]);
     expect(Object.keys(APPROVAL_CLIENT_FINANCE).sort()).toEqual(Object.keys(APPROVAL_CASE_SOURCES).sort());
   });

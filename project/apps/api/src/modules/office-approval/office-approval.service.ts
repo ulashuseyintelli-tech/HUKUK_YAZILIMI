@@ -35,6 +35,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
+import { assertFinanceDecisionInTx, financeApprovers, isFinancialApproval, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
 import { OfficeApprovalDomainSyncService } from './office-approval-domain-sync.service';
 import { PayoutApprovalPolicy, payoutApprovalWindow } from './client-payout-approval.policy';
 import type { OfficeApprovalDetailDto } from './dto/office-approval.dto';
@@ -480,6 +481,8 @@ export class OfficeApprovalService {
   /** Kesinleştirmenin aradığı iki kişi kuralı (ClientPayoutService.finalize ile aynı); ekran yapılamayacak işlemi sunmaz. Caller: payoutExecutionState. */
   private async hasIndependentProvenApprover({ requesterUserId, approverUserId, tenantId }: OfficeApprovalRequest): Promise<boolean> {
     if (!approverUserId || await isSameApprovalIdentity(this.prisma, requesterUserId, approverUserId, tenantId)) return false;
+    const financeOnly = await financeApprovers(this.prisma, tenantId);
+    if (financeOnly && !financeOnly.has(approverUserId)) return false;
     const parties = [{ party: 'REQUESTER' as const, userId: requesterUserId }, { party: 'APPROVER' as const, userId: approverUserId }];
     return (await findUnresolvedApprovalParties(this.prisma, tenantId, parties)).length === 0;
   }
@@ -871,7 +874,12 @@ export class OfficeApprovalService {
     tx: Prisma.TransactionClient,
     req: OfficeApprovalRequest,
     approverUserId: string,
+    next: OfficeApprovalStatus,
   ): Promise<DecisionBasis | undefined> {
+    // Owner kararı 27.12.2026, soru 51 (B): mali onayı yalnız mali yetki sahibi ya da ikinci mali yetkili verir. Ret ve revizyon para
+    // hareketi doğurmaz, açıktır. Kilit bütün satır kilitlerinden ÖNCE alınır; yetki arada geri alınırsa karar olmaz.
+    const financeGrant = isFinancialApproval(req) && (next === OfficeApprovalStatus.APPROVED || next === OfficeApprovalStatus.APPROVED_WITH_CHANGES);
+    if (financeGrant) await lockFinanceAuthorityInTx(tx, req.tenantId, 'USE');
     const expense = req.actionCode === 'EXPENSE_REQUEST_SEND';
     if (expense) await lockExpenseRequest(tx, req.tenantId, req.targetRef);
     const direct = !isDelegable(req) || await this.isApproverEligible(approverUserId, req.tenantId, tx);
@@ -902,6 +910,8 @@ export class OfficeApprovalService {
     await this.assertCaseVisible(req, approverUserId, tx);
     // R06b: etkisini göremediği avans düzeltmesine kimse karar veremez (ekrandaki `canDecide` ile aynı kural).
     if (await ledgerEffectHiddenFrom(tx, this.caseScope, req, approverUserId)) throw ledgerEffectHiddenRefusal();
+    // Görme denetiminden sonra: gizli talebin varlığı bu retle öğrenilemez.
+    if (financeGrant) await assertFinanceDecisionInTx(tx, req.tenantId, approverUserId);
     // B03-b: karar okumaya hizalıdır — talep eden ve karar veren TEK kanıtlı kişi olmalıdır (ekrandaki `canDecide` ile aynı
     // kural; işlem türünden ve bayraktan bağımsız). Uygunluk ve öz-onay kurallarından ÖNCE, ilk yazmadan ÖNCE.
     await this.assertPartiesProven(tx, req.tenantId, [
@@ -974,7 +984,7 @@ export class OfficeApprovalService {
     let basis: DecisionBasis | undefined;
     await this.prisma.$transaction(async (tx) => {
       // K4-1: yetki kilit ALTINDA ve ilk yazmadan (durum CAS'ı + domain senkronu) ÖNCE.
-      basis = await this.authorizeDecisionInTx(tx, req, approverUserId);
+      basis = await this.authorizeDecisionInTx(tx, req, approverUserId, next);
       if (basis?.authority === 'DELEGATED' && next === OfficeApprovalStatus.APPROVED_WITH_CHANGES) {
         throw approvalRefusal(403, 'APPROVAL_DELEGATION_CHANGES_NOT_ALLOWED', 'Süreli devir işlem içeriğini değiştirme yetkisi vermez.');
       }

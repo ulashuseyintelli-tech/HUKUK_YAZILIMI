@@ -22,6 +22,8 @@ import { ClientSettlementReadService } from './client-settlement-read.service';
 import { payoutLockKey } from './payout-lock';
 import { APPROVAL_IDENTITY_UNPROVEN, approvalIdentityUnprovenMessage, findUnresolvedApprovalParties, isSameApprovalIdentity } from '../../common/approval-identity';
 import { parseSettlementAmount } from './settlement-amount';
+import { assertFinanceExecutionInTx, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
+import { isClientFinanceScopeEnabled } from '../work-scope-permission/client-finance-scope';
 
 export interface CreatePayoutResult {
   created: boolean;
@@ -102,6 +104,9 @@ function compareAllocationSourceLines(a: AllocationSourceLine, b: AllocationSour
   return a.id.localeCompare(b.id);
 }
 
+/** Ödeme talebi açamayan kişiye uçta ve ekranda gösterilen neden. */
+export const PAYOUT_REQUEST_NOT_ALLOWED = 'Müvekkile ödeme talebini yalnız ortak ya da yönetici konumundaki avukat açar.';
+
 /**
  * TM3 M3 — Müvekkile Ödeme (ClientPayout).
  *
@@ -157,6 +162,20 @@ export class ClientPayoutService {
     private readonly journalWriter: AccountingJournalWriterService = new AccountingJournalWriterService(prisma),
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
+
+  /**
+   * Owner kararı 27.12.2026, soru 51 (B): müvekkilin mali bilgisini görme izni ödeme talebi açma hakkı DEĞİLDİR; talep, ödeme kaydının
+   * aradığı konumu (ortak ya da yönetici avukat) ister. Mali izin kuralı kapalı kurulumda bugünkü davranış sürer.
+   * Callers: requestPayout, DispositionController.outstanding (ekran düğmesi).
+   */
+  async canRequestPayout(userId: string): Promise<boolean> {
+    if (!isClientFinanceScopeEnabled()) return true;
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { lawyer: { select: { lawyerRank: true, isActive: true } }, staffMember: { select: { staffType: true } } },
+    });
+    return user?.lawyer?.isActive !== false && isOfficeAdminCapacity(capacityFromUser(user));
+  }
 
   /**
    * CBND-3 (H3) hard gate: actor PARTNER/MANAGER (office-admin) DEĞİLSE 403. ClientOffsetService.
@@ -225,6 +244,9 @@ export class ClientPayoutService {
   async requestPayout(tenantId: string, dto: CreateClientPayoutDto, actor?: { userId?: string }): Promise<RequestPayoutResult> {
     const userId = actor?.userId;
     if (!userId) throw new BadRequestException('actor (req.user.id) yok — payout talebi oluşturulamaz');
+    if (!(await this.canRequestPayout(userId))) {
+      throw new ForbiddenException({ code: 'CLIENT_PAYOUT_FORBIDDEN', message: PAYOUT_REQUEST_NOT_ALLOWED, requiredCapability: 'CLIENT_PAYOUT_CREATE' });
+    }
     if (!dto?.idempotencyKey) throw new BadRequestException('idempotencyKey zorunlu');
     const amount = this.parseAmount(dto.amount);
     const currency = dto.currency || 'TRY';
@@ -405,6 +427,7 @@ export class ClientPayoutService {
 
     try {
       return await this.prisma.$transaction(async (tx) => {
+        await lockFinanceAuthorityInTx(tx, tenantId, 'USE');
         const authorizedCapacity = await assertAuthorityInTx(tx);
 
         // Concurrency guard: advisory xact lock (scope tenant+case+caseClientId+currency) → aynı
@@ -439,6 +462,8 @@ export class ClientPayoutService {
               message: 'Bu ödeme talebini talep edenden başka bir yetkili onaylamamış; ödeme yapılamaz. Yeni ödeme talebi açın ve başka bir yetkilinin onayına gönderin.',
             });
           }
+          // Soru 51 (B): kayıtlı onayı veren hâlâ mali yetki sahibi ya da ikinci mali yetkili olmalıdır.
+          await assertFinanceExecutionInTx(tx, tenantId, [approval.approverUserId]);
           // S34 / B2: kişisi kanıtlanamayan taraf ayrı kişi sayılmaz. Kayıtlı ödemenin tekrarı yukarıda yanıtlanmıştır.
           const unproven = await findUnresolvedApprovalParties(tx, tenantId, [
             { party: 'REQUESTER', userId: approval.requesterUserId },

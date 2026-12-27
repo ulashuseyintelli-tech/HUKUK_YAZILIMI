@@ -128,6 +128,9 @@ export type WorkScopeViewAllKey = "office.tasks.view_all" | "office.expenses.vie
 export type WorkScopeKey = WorkScopeViewAllKey | "office.case_tasks.create";
 /** Müvekkil bazında mali görme izni (owner kararı 27.12.2026, soru 17); anahtar müvekkil kimliğini taşır. */
 export type ClientFinanceKey = `office.client_finance.view:${string}`;
+/** İkinci mali yetkili (owner kararı 27.12.2026, soru 51); yalnız mali yetki sahibi verir ve geri alır. */
+export type SecondFinanceApproverKey = "office.finance.second_approver";
+export type ManagedPermissionKey = WorkScopeKey | ClientFinanceKey | SecondFinanceApproverKey;
 export type WorkScopeResolution = "ALLOW" | "DENY" | "NONE";
 export interface WorkScopePermissionState {
   personType: "lawyer" | "staff";
@@ -137,6 +140,8 @@ export interface WorkScopePermissionState {
   permissions: Array<{ key: WorkScopeKey; effect: WorkScopeResolution; validUntil: string | null }>;
   /** Mali bilgisi açılmış ya da açıkça kapatılmış müvekkiller; listede olmayan müvekkil kapalıdır. */
   clientFinance: Array<{ clientId: string; clientName: string; identityMasked?: string | null; effect: "ALLOW" | "DENY"; validUntil: string | null }>;
+  /** Mali yetki durumu; giriş hesabı olmayan kişide null, eski sunucuda alan yoktur (ikisinde de mali izin düzenlenemez). */
+  financeAuthority?: { canManage: boolean; managerAssigned: boolean; secondApprover: { assigned: boolean; isPerson: boolean; recorded: boolean } } | null;
 }
 
 // F02 K-A1 B-1 (owner kararı 31.10.2026): kartsız hesabı kişi kartına bağlama (ADMIN; yeni kimlik mimarisi yok; e-posta yok).
@@ -547,15 +552,15 @@ class ApiClient {
     );
   }
 
-  async setWorkScopePermission(data: { personType: "lawyer" | "staff"; personId: string; key: WorkScopeKey | ClientFinanceKey; effect: "ALLOW" | "DENY"; validUntil?: string; reason?: string }) {
-    return this.request<{ key: WorkScopeKey | ClientFinanceKey; effect: "ALLOW" | "DENY"; validUntil: string | null; supersededCount: number }>(
+  async setWorkScopePermission(data: { personType: "lawyer" | "staff"; personId: string; key: ManagedPermissionKey; effect: "ALLOW" | "DENY"; validUntil?: string; reason?: string }) {
+    return this.request<{ key: ManagedPermissionKey; effect: "ALLOW" | "DENY"; validUntil: string | null; supersededCount: number }>(
       "/office/view-all-permissions",
       { method: "POST", body: JSON.stringify(data) }
     );
   }
 
-  async revokeWorkScopePermission(data: { personType: "lawyer" | "staff"; personId: string; key: WorkScopeKey | ClientFinanceKey; reason?: string }) {
-    return this.request<{ key: WorkScopeKey | ClientFinanceKey; revoked: number }>(
+  async revokeWorkScopePermission(data: { personType: "lawyer" | "staff"; personId: string; key: ManagedPermissionKey; reason?: string }) {
+    return this.request<{ key: ManagedPermissionKey; revoked: number }>(
       "/office/view-all-permissions/revoke",
       { method: "POST", body: JSON.stringify(data) }
     );
@@ -1102,6 +1107,7 @@ class ApiClient {
    * Cagrildigi yerler:
    * - ClientProfile.loadCases -> GET /clients/:clientId/cases (Dosyalar sekmesi, "Dosya" kartı)
    * - ClientActionsTab dosya durumu bildirimi dosya seçimi (`assigned`: yalnız komutun kabul edeceği dosyalar)
+   * - DraftIdentityCaseSelect taslak takip talebinde kimlik numarası için dosya seçimi (`assigned`)
    */
   async getClientCases(clientId: string, params?: { page?: number; limit?: number; assigned?: boolean }) {
     const query = new URLSearchParams();

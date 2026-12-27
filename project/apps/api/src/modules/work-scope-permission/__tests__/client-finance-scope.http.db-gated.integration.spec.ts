@@ -63,7 +63,8 @@ dbDescribe('Soru 17 / 48 — müvekkil mali görme izni (gerçek AppModule + HTT
     w.post(w.admin, '/office/view-all-permissions/revoke', { personType: 'lawyer', personId: card.lawyerId, key: FINANCE_KEY(clientId), reason: 'Sentetik geri alma' });
   const sees = async (who: Person, caseId: string) => (await w.get(who, `/expense-requests/case/${caseId}/summary`)).status === 200;
 
-  it('izni yalnız yönetici verir ve geri alır; müvekkil müvekkil işler, açık ret üstündür, süre dolunca kapanır, denetim izi kalır', async () => {
+  it('izni yalnız mali yetki sahibi verir ve geri alır; müvekkil müvekkil işler, açık ret üstündür, süre dolunca kapanır, denetim izi kalır', async () => {
+    await w.appoint(w.admin);
     expect(await sees(w.partner, w.ka)).toBe(false);
     const own = await grant(w.partner, w.partner, w.a);
     expect([own.status, own.body.code]).toEqual([403, 'WORK_SCOPE_ADMIN_REQUIRED']);
@@ -130,11 +131,12 @@ dbDescribe('Soru 17 / 48 — müvekkil mali görme izni (gerçek AppModule + HTT
   });
 
   it('başka büronun ya da olmayan müvekkil için izin yazılmaz', async () => {
+    await w.appoint(w.admin);
     for (const id of ['olmayan-muvekkil', w.ka]) {
       const refused = await grant(w.admin, w.partner, id);
       expect([refused.status, refused.body.message]).toEqual([404, 'Müvekkil bulunamadı']);
     }
-    expect(await db.permissionGrant.count({ where: { tenantId: w.tenantId } })).toBe(0);
+    expect(await db.permissionGrant.count({ where: { tenantId: w.tenantId, permissionKey: { startsWith: FINANCE_KEY('') } } })).toBe(0);
   });
 
   it('mali yazım izinsiz müvekkile işlemez; ret iletisi tutar ve müvekkil adı taşımaz', async () => {
@@ -176,6 +178,7 @@ dbDescribe('Soru 17 / 48 — müvekkil mali görme izni (gerçek AppModule + HTT
   });
 
   it('onay: izni olan onaycı yoksa talep bekler ve nedeni söylenir; izinsiz kişi görmez, karar veremez; izin verilince karara açılır', async () => {
+    await w.appoint(w.admin, w.partner); // soru 51 (B): onayı yalnız mali yetki sahibi ya da ikinci mali yetkili verir
     const approval = (tag: string) => w.ids.get(`approval:${tag}`)!;
     // Talebi açan kendi talebini görür: neden ve çözüm yazılı, tutar yok.
     const mine = await w.get(w.second, `/office-approvals/${approval('KB')}`);
@@ -197,6 +200,7 @@ dbDescribe('Soru 17 / 48 — müvekkil mali görme izni (gerçek AppModule + HTT
   it('48-B: hiç masraf talebi yok, yalnız elle avans var: mali izin yetmez, masraf görme izni de aranır; onay da veremez', async () => {
     process.env.OFFICE_EXPENSE_VIEW_SCOPE_ENABLED = 'true';
     try {
+      await w.appoint(w.admin, w.partner); // ret, ikinci mali yetkili eksikliğinden değil görme izninden gelsin
       const { caseId, approvalId } = await w.advanceOnlyCase();
       await w.allow(w.partner, w.a);
       const balance = async () => { const { body } = await w.get(w.partner, `/cases/${caseId}/balance`); return body.balance ?? null; };

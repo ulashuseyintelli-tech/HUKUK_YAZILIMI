@@ -1,6 +1,6 @@
 /**
  * Owner kararı 27.12.2026, soru 17 (B) — müvekkil bazında mali görme izni KISITLI kurulumda (gerçek AppModule + F03 veritabanı rolü).
- * Bütün okuma uçları aynı taramadan geçer; izin yazımı `F03_PENDING_DB_WRITE_RIGHTS` hakkıyla ve yalnız yöneticiyle çalışır.
+ * Bütün okuma uçları aynı taramadan geçer; izin yazımı `F03_PENDING_DB_WRITE_RIGHTS` hakkıyla ve yalnız mali yetki sahibiyle çalışır.
  */
 jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('PDF bu testin kapsamı dışında'); } }));
 
@@ -40,7 +40,8 @@ dbDescribe('F03 kısıtlı profil — müvekkil mali görme izni', () => {
     expect((await w.get(w.partner, LIST)).status).toBe(403);
   });
 
-  it('yönetici izni verir ve geri alır; yalnız o müvekkil açılır', async () => {
+  it('mali yetki sahibi izni verir ve geri alır; yalnız o müvekkil açılır', async () => {
+    await w.appoint(w.admin);
     const body = { personType: 'lawyer', personId: w.partner.lawyerId, key: FINANCE_KEY(w.a) };
     const given = await w.post(w.admin, '/office/view-all-permissions', { ...body, effect: 'ALLOW' });
     expect([given.status, given.body.code]).toEqual([201, undefined]);

@@ -28,6 +28,7 @@ import { closeSettledExpenseApprovals } from '../expense-request/expense-settled
 import { ExpenseSendApprovalService } from '../client-notification/expense-send-approval.service';
 import { actorExpenseScopeWhere } from './expense-visibility';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
+import { assertFinanceExecutionInTx, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
 
 const HELD = CollectionDispositionLineType.HELD_PENDING_DISTRIBUTION;
 /** CLUSTER'da caseClientId zorunlu olan müvekkile-atfedilen tipler. */
@@ -278,7 +279,7 @@ export class DispositionPostingService {
     // P4 approval kaydını TÜKET: gerçekten APPROVED mı (disp.status ile P4 arasında drift guard).
     const approval = await this.prisma.officeApprovalRequest.findFirst({
       where: { id: disp.approvalRequestId, tenantId },
-      select: { status: true },
+      select: { status: true, approverUserId: true },
     });
     if (!approval || (approval.status !== OfficeApprovalStatus.APPROVED && approval.status !== OfficeApprovalStatus.APPROVED_WITH_CHANGES)) {
       throw new ConflictException('Onay kaydı APPROVED değil — post yasak');
@@ -322,9 +323,12 @@ export class DispositionPostingService {
     const messageScope = lines.some((l) => REIMBURSEMENT_TYPES.has(l.type)) ? await this.postExpenseMessageScope(tenantId, actor.userId) : null;
 
     await this.prisma.$transaction(async (tx) => {
+      await lockFinanceAuthorityInTx(tx, tenantId, 'USE');
       // B4+B10: YETKILI aktor kontrolu. Yukaridaki isApproverEligible yalniz UCUZ ERKEN-FAIL'dir; yetki
       // iptaliyle serilesen, VIEWER'i reddeden karar burada, ILK finansal yazimdan ONCE verilir.
       await this.officeApproval.assertApproverExecutionAuthorityInTx(tx, actor.userId!, tenantId);
+      // Soru 51 (B): karar verilmiş talepte onaylayan değişmez; yetkisinin sürdüğü burada, kilit altında aranır.
+      await assertFinanceExecutionInTx(tx, tenantId, [approval.approverUserId]);
 
       // F04: YETKILI tahsilat kontrolu. Collection satiri ILK finansal yazimdan ONCE kilitlenir
       // ve kilit transaction sonuna kadar tutulur (asagidaki metodun dokumantasyonuna bakiniz).

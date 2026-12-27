@@ -10,6 +10,7 @@ import { ledgerEffectHiddenFrom } from './ledger-correction-visibility';
 import type { ApprovalBlockedReason } from './office-approval-blocked-reason';
 import { isClientFinanceApproval, readApprovalCaseAccess } from './office-approval-case-scope';
 import { isDomainOwnedApprovalActionCode } from './office-approval-domain-ownership';
+import { financeApprovers, isFinancialApproval } from '../work-scope-permission/second-finance-approver';
 import { isOfficeWriteDeniedForRole } from './office-write-role.policy';
 
 /**
@@ -66,7 +67,10 @@ export async function readApprovalAvailability(
   const scoped = isCaseViewScopeEnabled();
   const access = scoped ? (scope && await readApprovalCaseAccess(db, tenantId, requests, scope))
     : requests.some(isClientFinanceApproval) ? await readApprovalCaseAccess(db, tenantId, requests, undefined) : undefined;
+  // Soru 51 (B): mali talepte yalnız mali yetki sahibi ve ikinci mali yetkili onaycı sayılır (karar kuralıyla aynı yardımcı).
+  const finance = requests.some(isFinancialApproval) ? await financeApprovers(db, tenantId) : null;
   for (const req of requests) {
+    const financeOnly = finance && isFinancialApproval(req) ? finance : null;
     const hidden = !!access && !(await access.isCaseVisible(actorId, req.id));
     if ((hidden || (!!access && await access.isFinanceHidden(actorId, req.id))) && req.requesterUserId !== actorId) {
       output.set(req.id, { independentApproverCount: null, canDecide: false, canCancel: false });
@@ -79,6 +83,7 @@ export async function readApprovalAvailability(
     let withoutCaseAccess = false; // yeterli ama talebin dosyasını göremeyen onaycı var
     let withoutFinanceAccess = false; // dosyayı görüyor, müvekkil mali izni eksik (soru 17)
     let withoutExpenseAccess = false; // dosyayı görüyor, avans düzeltmesinin tutarlarını göremiyor (R06b)
+    let withoutFinanceAuthority = false; // onaycı ama mali yetki sahibi ya da ikinci mali yetkili değil (soru 51)
     let canDecide = false;
     let viaDelegation = false;
     const delegates = new Set(byRequest.get(req.id)?.map(row => row.delegateUserId));
@@ -98,6 +103,10 @@ export async function readApprovalAvailability(
           : req.actionCode === ActionCode.CLIENT_FINANCIAL_DISCLOSURE_APPROVE ? isDisclosureApproverEligible(user, tenantId)
           : isDirectOfficeApprover(user, tenantId);
         if (!authorized && !delegates.has(user.id)) continue;
+        if (financeOnly && !financeOnly.has(user.id)) {
+          withoutFinanceAuthority = true;
+          continue;
+        }
         if (scoped && !(await access?.isCaseVisible(user.id, req.id))) {
           withoutCaseAccess = true;
           continue;
@@ -116,17 +125,20 @@ export async function readApprovalAvailability(
       }
     }
     const noAccess = !!access && !caseMissing && eligible.size === 0 && (withoutCaseAccess || withoutFinanceAccess);
+    const secondMissing = financeOnly?.size === 0 ? 'NO_SECOND_FINANCE_APPROVER' as const : undefined;
     const blockedReason = uncountable
+      ?? secondMissing
       ?? (eligible.size === 0 && withoutExpenseAccess ? 'NO_APPROVER_WITH_EXPENSE_ACCESS' as const : undefined)
       ?? (eligible.size === 0 && withoutFinanceAccess ? 'NO_APPROVER_WITH_CLIENT_FINANCE_ACCESS' as const : undefined)
       ?? (noAccess ? 'NO_APPROVER_WITH_CASE_ACCESS' as const : undefined)
+      ?? (eligible.size === 0 && withoutFinanceAuthority ? 'NO_FINANCE_AUTHORIZED_APPROVER' as const : undefined)
       ?? (eligible.size === 0 ? 'NO_INDEPENDENT_APPROVER' as const : undefined);
     output.set(req.id, {
       independentApproverCount: uncountable || (scoped && !access) ? null : eligible.size,
       canDecide,
       ...(viaDelegation ? { viaDelegation: true as const } : {}),
       canCancel: generic && actorId === req.requesterUserId,
-      ...(blockedReason && (generic || noAccess) && (access || !scoped) ? { blockedReason } : {}),
+      ...(blockedReason && (generic || noAccess || secondMissing) && (access || !scoped) ? { blockedReason } : {}),
     });
   }
   return output;

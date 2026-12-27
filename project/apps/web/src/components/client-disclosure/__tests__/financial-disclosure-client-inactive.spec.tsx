@@ -1,10 +1,10 @@
 /** Owner kararı 3 — pasif müvekkile mali bildirim gönderilmez; ekran nedeni yazar. Kararı sunucu verir. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { FinancialDisclosureWorkspace } from '@/components/client-disclosure/FinancialDisclosureWorkspace';
 import { DISCLOSURE_ACCEPTED_CLIENT_INACTIVE_TEXT, DISCLOSURE_CLIENT_INACTIVE_TEXT } from '@/components/client-disclosure/disclosure-client-inactive';
-import { DISCLOSURE_IDENTITY_UNPROVEN_TEXT, DISCLOSURE_SAME_PERSON_APPROVAL_TEXT } from '@/components/client-disclosure/disclosure-same-person-approval';
+import { DISCLOSURE_FINANCE_AUTHORITY_TEXT, DISCLOSURE_IDENTITY_UNPROVEN_TEXT, DISCLOSURE_SAME_PERSON_APPROVAL_TEXT } from '@/components/client-disclosure/disclosure-same-person-approval';
 
 const { fd } = vi.hoisted(() => ({
   fd: {
@@ -147,6 +147,22 @@ describe('OFF/OD-11 — onaylar ayrı kişilerden gelmiyorsa ekran nedeni ve kap
     expect(banner).toHaveTextContent('kart tamamlanınca');
     expect(screen.queryByTestId('financial-disclosure-same-person')).toBeNull();
     expect(screen.queryByRole('button', { name: /retry/ })).toBeNull();
+  });
+
+  it.each([
+    ['SECOND_APPROVER_MISSING', 'SECOND_FINANCE_APPROVER_MISSING', 'İkinci mali yetkili henüz belirlenmedi'],
+    ['APPROVAL_SUPERSEDED', 'FINANCE_APPROVAL_SUPERSEDED', 'Gönderimi kapat'],
+  ] as const)('Soru 51 (B) — mali yetki engeli %s: neden yazılır; gönderme düğmesi çıkmaz, sunucu reddi aynı metni verir', async (block, code, words) => {
+    show({ ...failed, financeAuthorityBlock: block });
+    const banner = await screen.findByTestId('financial-disclosure-finance-authority');
+    expect(banner).toHaveTextContent(DISCLOSURE_FINANCE_AUTHORITY_TEXT[block]);
+    expect(banner).toHaveTextContent(words);
+    expect(screen.queryByRole('button', { name: /retry/ })).toBeNull();
+    cleanup();
+    fd.retryPublication.mockRejectedValue({ status: 409, body: { code } });
+    show({ ...failed, actions: { ...actions, canRetryPublication: true } });
+    fireEvent.click(await screen.findByRole('button', { name: /retry/ }));
+    expect(await screen.findByText(DISCLOSURE_FINANCE_AUTHORITY_TEXT[block])).toHaveAttribute('role', 'alert');
   });
 
   it('R06 / S34 — kanıtsız kimlik nedeniyle reddedilen yeniden gönderme genel hata yerine nedeni yazar', async () => {

@@ -60,6 +60,8 @@ describeWithDisposableDb('Y-60 — taslak takip talebinde müvekkil kimliği sun
   let withoutNumber: string;
   let unifiedOnly: string;
   let foreign: string;
+  /** `person` ve ötekilerin dosyası; `assigned` burada görevlidir. */
+  let fileId: string;
 
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
@@ -86,6 +88,7 @@ describeWithDisposableDb('Y-60 — taslak takip talebinde müvekkil kimliği sun
     foreign = await newClient(otherTenantId, { type: 'INDIVIDUAL', displayName: 'Öteki Kişi', tckn: TCKN });
 
     const caseId = (await prisma.case.create({ data: { tenantId, fileNumber: `Y60-${suffix}`, type: 'GENERAL_EXECUTION' } })).id;
+    fileId = caseId;
     for (const clientId of [person, company, withoutNumber, unifiedOnly]) await prisma.caseClient.create({ data: { caseId, clientId } });
     // VIEWER de dosyada görevlidir: reddi görevsizlikten değil rolden gelir.
     for (const key of ['assigned', 'viewer']) {
@@ -111,7 +114,8 @@ describeWithDisposableDb('Y-60 — taslak takip talebinde müvekkil kimliği sun
     await prisma.$disconnect();
   });
 
-  const body = (creditors: object[]) => ({
+  const body = (creditors: object[], identityCaseId: string | null = fileId) => ({
+    ...(identityCaseId === null ? {} : { identityCaseId }),
     fileNumber: `Y60-${suffix}`,
     filingDate: '01.10.2026',
     executionOffice: { name: 'Sentetik İcra Dairesi', city: 'Ankara' },
@@ -125,8 +129,8 @@ describeWithDisposableDb('Y-60 — taslak takip talebinde müvekkil kimliği sun
     subCategory: 'GENEL',
     executionPath: 'HACIZ',
   });
-  const post = (user: string, format: string, creditors: object[]) =>
-    request(app.getHttpServer()).post(`/template-engine/takip-talebi/${format}`).set('x-test-user-id', users[user]).send(body(creditors))
+  const post = (user: string, format: string, creditors: object[], identityCaseId?: string | null) =>
+    request(app.getHttpServer()).post(`/template-engine/takip-talebi/${format}`).set('x-test-user-id', users[user]).send(body(creditors, identityCaseId))
       .buffer(true).parse((res, done) => {
         const chunks: Buffer[] = [];
         res.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -137,8 +141,8 @@ describeWithDisposableDb('Y-60 — taslak takip talebinde müvekkil kimliği sun
       : format === 'word' ? new AdmZip(content).readAsText('word/document.xml').split(/<[^>]+>/).join('')
         : content.toString('utf8'),
   );
-  const draft = async (user: string, format: Format, creditors: object[]) => {
-    const response = await post(user, format, creditors);
+  const draft = async (user: string, format: Format, creditors: object[], identityCaseId?: string | null) => {
+    const response = await post(user, format, creditors, identityCaseId);
     expect({ status: response.status, error: response.status === 201 ? undefined : response.body.toString() }).toEqual({ status: 201, error: undefined });
     return readText(format, response.body);
   };
@@ -171,6 +175,62 @@ describeWithDisposableDb('Y-60 — taslak takip talebinde müvekkil kimliği sun
     expect((await audits()).map((row) => [row.userId, row.decisionResult])).toEqual([
       [users.unassigned, 'DENY'], [users.admin, 'DENY'], [users.viewer, 'DENY'],
     ]);
+  });
+
+  describe('soru 33 (A) — önce dosya seçilir, numarayı yalnız o dosyanın görevlisi görür', () => {
+    const CHOOSE = 'tam numara için önce bu müvekkilin görevli olduğunuz bir dosyasını seçin';
+    /** Aynı büroda: görevlinin başka dosyası (`person` taraf değil), `person`ın görevlinin bulunmadığı ikinci dosyası; başka büronun dosyası. */
+    let ownOther: string;
+    let personOther: string;
+    let foreignCase: string;
+    beforeAll(async () => {
+      const file = async (tenant: string, name: string, clientId: string) => {
+        const id = (await prisma.case.create({ data: { tenantId: tenant, fileNumber: `Y60-${name}-${suffix}`, type: 'GENERAL_EXECUTION' } })).id;
+        await prisma.caseClient.create({ data: { caseId: id, clientId } });
+        return id;
+      };
+      ownOther = await file(tenantId, 'baska', company);
+      personOther = await file(tenantId, 'ikinci', person);
+      foreignCase = await file(otherTenantId, 'yabanci', foreign);
+      const lawyer = async (key: string) => (await prisma.lawyer.findFirst({ where: { tenantId, userId: users[key] } }))
+        ?? prisma.lawyer.create({ data: { tenantId, userId: users[key], name: key, surname: 'Y60' } as never });
+      await prisma.caseLawyer.create({ data: { caseId: ownOther, lawyerId: (await lawyer('assigned')).id } });
+      await prisma.caseLawyer.create({ data: { caseId: personOther, lawyerId: (await lawyer('unassigned')).id } });
+    });
+
+    it.each(FORMATS)('%s: dosya seçilmediyse görevli kişi de numarayı alamaz; belge dosya seçmesini söyler, ret izlenir', async (format) => {
+      for (const identityCaseId of [null, '']) {
+        const text = await draft('assigned', format, [{ type: 'INDIVIDUAL', name: 'Sentetik Kişi', clientId: person }], identityCaseId);
+        expect([text.includes(TCKN), has(text, CHOOSE)]).toEqual([false, true]);
+      }
+      expect((await audits()).map((row) => row.decisionResult)).toEqual(['DENY', 'DENY']);
+    });
+
+    it.each(FORMATS)('%s: müvekkilin başka dosyasında görevli olmak yetmez; seçilen dosya kişinin ve müvekkilin olmalıdır', async (format) => {
+      const creditors = [{ type: 'INDIVIDUAL', name: 'Sentetik Kişi', clientId: person }];
+      const read = async (user: string, identityCaseId: string) => { const text = await draft(user, format, creditors, identityCaseId); return [text.includes(TCKN), has(text, NOT_ALLOWED)]; };
+      expect(await read('assigned', personOther)).toEqual([false, true]); // müvekkilin dosyası, ama görevlisi değil
+      expect(await read('assigned', ownOther)).toEqual([false, true]); // görevlisi, ama müvekkil bu dosyada yok
+      expect(await read('assigned', foreignCase)).toEqual([false, true]);
+      expect(await read('assigned', 'yok-boyle-bir-dosya')).toEqual([false, true]);
+      expect(await read('unassigned', fileId)).toEqual([false, true]); // müvekkilin ÖTEKİ dosyasında görevli
+      expect(await read('unassigned', personOther)).toEqual([true, false]);
+      expect((await audits()).map((row) => row.decisionResult)).toEqual(['DENY', 'DENY', 'DENY', 'DENY', 'DENY', 'ALLOW']);
+      await prisma.caseLawyer.deleteMany({ where: { caseId: personOther } });
+      expect(await read('unassigned', personOther)).toEqual([false, true]); // görev bitince aynı oturumda kapanır
+      await prisma.caseLawyer.create({ data: { caseId: personOther, lawyerId: (await prisma.lawyer.findFirstOrThrow({ where: { tenantId, userId: users.unassigned } })).id } });
+    });
+
+    it('elle yazılan kayıtlı numara da dosya seçilmeden ve yanlış dosyayla hiçbir uçta basılmaz', async () => {
+      for (const path of ['', 'preview', 'download', 'udf', ...FORMATS]) {
+        for (const identityCaseId of [null, ownOther, personOther]) {
+          const response = await post('assigned', path, [{ type: 'INDIVIDUAL', name: 'Elle Yazılan', identityNo: TCKN }], identityCaseId);
+          expect(response.status).toBe(201);
+          const text = (FORMATS as readonly string[]).includes(path) ? readText(path as Format, response.body) : stripWhitespace(response.body.toString('utf8'));
+          expect({ path, identityCaseId, full: text.includes(TCKN) }).toEqual({ path, identityCaseId, full: false });
+        }
+      }
+    });
   });
 
   it('başka büronun müvekkili ile var olmayan kayıt aynı belgeyi verir; iz isteği yapanın bürosundadır', async () => {
