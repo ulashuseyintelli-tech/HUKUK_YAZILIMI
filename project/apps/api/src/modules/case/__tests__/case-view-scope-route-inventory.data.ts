@@ -149,6 +149,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /cases/:caseId/receipts", "KAPILI", ""],
     ["GET /cases/:caseId/receipts/:receiptId/content", "KAPILI", ""],
     ["POST /cases/:caseId/receipts", "KAPILI", ""],
+    ["POST /cases/:caseId/receipts/:receiptId/invalidate", "KAPILI", ""],
   ],
   "case-balance/case-balance.controller.ts": [
     ["GET /cases/:caseId/balance", "KAPILI", ""],

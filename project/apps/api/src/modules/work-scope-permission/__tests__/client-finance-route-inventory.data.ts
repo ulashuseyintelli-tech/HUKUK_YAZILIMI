@@ -45,6 +45,7 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
   "case-balance/case-receipt.controller.ts": {
     "GET /cases/:caseId/receipts": "case-balance/case-receipt.service.ts::access",
     "POST /cases/:caseId/receipts": "case-balance/case-receipt.service.ts::access",
+    "POST /cases/:caseId/receipts/:receiptId/invalidate": "case-balance/case-receipt.service.ts::access",
     "GET /cases/:caseId/receipts/:receiptId/content": "case-balance/case-receipt.service.ts::access",
   },
   "case/case.controller.ts": {

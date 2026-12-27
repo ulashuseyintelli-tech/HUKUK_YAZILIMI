@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile, rm, writeFile } from 'node:fs/promises';
@@ -13,10 +13,10 @@ import { sharedCaseAdvanceRefusal } from '../client-settlement/shared-case-advan
 import { loadCaseOwnership, type CaseOwnership } from '../client-statement/client-statement-case-ownership';
 import { EXPENSE_VIEW_ALL_KEY, expenseCaseLinkWhere } from '../expense-request/expense-view-scope';
 import { POA_UPLOAD_ALLOWED_MIME_TYPES, POA_UPLOAD_MAX_BYTES } from '../poa/poa.service';
-import { assertClientFinanceVisible, CLIENT_FINANCE_SCOPE_DENIED, financeClientIds, isClientFinanceScopeEnabled } from '../work-scope-permission/client-finance-scope';
+import { assertClientFinanceVisible, CLIENT_FINANCE_SCOPE_DENIED, financeClientIds, isClientFinanceHidden, isClientFinanceScopeEnabled } from '../work-scope-permission/client-finance-scope';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 import { advanceClientName, clientSelectionRequired, correctableClient, isAdvanceActor, requireLinkedClient } from './balance-ledger-owner';
-import { CASE_RECEIPT_WHERE, caseReceiptMetadata, readCaseReceipt } from './case-receipt';
+import { CASE_RECEIPT_WHERE, caseReceiptMetadata, type CaseReceiptData, isReceiptReferenced, lockCaseReceipts, readCaseReceipt } from './case-receipt';
 
 const BUCKET = 'CASE_DOCUMENTS';
 /** Tür → uzantı ve dosyanın ilk baytları. Beyan edilen tür tek başına kabul edilmez. */
@@ -58,13 +58,15 @@ type Access = {
   readonly financeActor: boolean;
   /** Kişi bu müvekkilin mali bilgisini görebilir mi (soru 17-B)? */
   readonly sees: (clientId: string) => boolean;
+  /** Dekontun kendisi görülür mü? Geçersiz işaretli dekontun gerçek sahibi belirsizdir: yalnız dosyanın bütün müvekkillerine izinli mali yetkili görür. */
+  readonly shows: (receipt: CaseReceiptData) => boolean;
 };
 type Scope = { readonly tenantId: string; readonly caseId: string; readonly userId: string };
 
 /**
  * Büronun dosyaya dekont yüklediği tek yol (owner kararı 27.12.2026, soru 8-A). Dekont dosya evrakıdır: para kaydı, bildirim ya da onay
  * talebi doğurmaz; avans sahibi belirleme / düzeltme ve ödeme düzeltmesinde dayanak seçilebilir (`listAdvanceEvidence`).
- * Değiştirme ve silme yolu YOKTUR: onaya bağlanmış dekont da, bağlanmamış olan da olduğu gibi kalır.
+ * Değiştirme ve silme yolu YOKTUR; yanlış dekont yalnız gerekçeyle geçersiz işaretlenir (soru 63-A), onaya bağlanmışsa o da yapılamaz.
  */
 @Injectable()
 export class CaseReceiptService {
@@ -95,7 +97,9 @@ export class CaseReceiptService {
     const financeIds = await financeClientIds(db, tenantId, userId);
     const sees = (id: string) => !financeIds || financeIds.includes(id);
     if (ownership.namedClientIds.size > 0 && ![...ownership.namedClientIds].some(sees)) throw new ForbiddenException(CLIENT_FINANCE_SCOPE_DENIED);
-    return { ownership, financeActor: await isAdvanceActor(db, tenantId, userId), sees };
+    const financeActor = await isAdvanceActor(db, tenantId, userId);
+    const seesInvalid = financeActor && !(await isClientFinanceHidden(db, tenantId, userId, { cases: { id: caseId } }));
+    return { ownership, financeActor, sees, shows: (receipt) => sees(receipt.clientId) && (!receipt.invalid || seesInvalid) };
   }
 
   /**
@@ -104,8 +108,8 @@ export class CaseReceiptService {
    * Caller: CaseReceiptController.list → GET /cases/:caseId/receipts.
    */
   async list(scope: Scope, clientId?: string) {
-    if (limited) return { canUpload: false, notice: LIMITED_NOTICE, selectionRequired: false, canSeeAll: false, clients: [], receipts: [] };
-    const { ownership, financeActor, sees } = await this.access(this.prisma, scope, clientId);
+    if (limited) return { canUpload: false, canInvalidate: false, notice: LIMITED_NOTICE, selectionRequired: false, canSeeAll: false, clients: [], receipts: [] };
+    const { ownership, financeActor, sees, shows } = await this.access(this.prisma, scope, clientId);
     const selectionRequired = clientSelectionRequired(ownership);
     let only = clientId ? this.selectable(ownership, financeActor, clientId) : undefined;
     if (!only && !financeActor) {
@@ -113,7 +117,7 @@ export class CaseReceiptService {
       [only] = ownership.linkedClientIds;
       if (only && !sees(only)) throw new ForbiddenException(CLIENT_FINANCE_SCOPE_DENIED);
     }
-    const all = (await this.receipts(scope)).filter((row) => sees(row.receipt.clientId));
+    const all = (await this.receipts(scope)).filter((row) => shows(row.receipt));
     const visible = financeActor && !only ? all : all.filter((row) => row.receipt.clientId === only);
     const selectable = financeActor ? [...new Set([...ownership.linkedClientIds, ...ownership.namedClientIds])].filter(sees) : only ? [only] : [];
     // Müvekkil belirtildiyse yanıtta ötekilerin adı ve kimliği yer almaz; başka dekont istenebildiğini yalnız `canSeeAll` söyler.
@@ -123,10 +127,12 @@ export class CaseReceiptService {
       select: { id: true, displayName: true, companyName: true, name: true, firstName: true, lastName: true },
     })).map((client) => [client.id, advanceClientName(client)]));
     const uploaders = new Map((await this.prisma.user.findMany({
-      where: { tenantId: scope.tenantId, id: { in: visible.map((row) => row.receipt.uploadedById) } }, select: { id: true, name: true, surname: true },
+      where: { tenantId: scope.tenantId, id: { in: visible.flatMap(({ receipt }) => [receipt.uploadedById, ...(receipt.invalid ? [receipt.invalid.byId] : [])]) } }, select: { id: true, name: true, surname: true },
     })).map((user) => [user.id, `${user.name} ${user.surname}`.trim()]));
     return {
       canUpload: ownership.linkedClientIds.size > 0,
+      /** Yanlış dekontu geçersiz işaretleyebilir (yalnız mali yazım yetkilisi). */
+      canInvalidate: financeActor,
       ...(ownership.linkedClientIds.size > 0 ? (only || !isClientFinanceScopeEnabled() ? {} : { notice: FINANCE_NOTICE }) : { notice: 'Bu dosyaya bağlı müvekkil bulunmuyor; dekontun kime ait olduğu belirlenemediği için yüklenemez.' }),
       selectionRequired,
       /** Bütün müvekkillerin dekontları istenebilir (yalnız mali yazım yetkilisi). */
@@ -135,6 +141,7 @@ export class CaseReceiptService {
       receipts: visible.map(({ receipt, id, title, fileSize, mimeType, createdAt }) => ({
         id, title, fileName: receipt.fileName, fileSize, mimeType, createdAt, clientId: receipt.clientId,
         clientName: names.get(receipt.clientId) ?? 'Adsız müvekkil', uploadedBy: uploaders.get(receipt.uploadedById) ?? 'Bilinmeyen kullanıcı',
+        ...(receipt.invalid ? { invalid: { reason: receipt.invalid.reason, by: uploaders.get(receipt.invalid.byId) ?? 'Bilinmeyen kullanıcı', at: receipt.invalid.at } } : {}),
       })),
     };
   }
@@ -155,10 +162,10 @@ export class CaseReceiptService {
     let written: string | undefined;
     try {
       return await this.prisma.$transaction(async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`case-receipt|${tenantId}|${caseId}`}, 0))`;
+        await lockCaseReceipts(tx, tenantId, caseId);
         const access = await this.access(tx, scope, input.clientId);
         const clientId = this.uploadClient(access, input.clientId);
-        const same = (await this.receipts(scope, tx)).find((row) => row.receipt.clientId === clientId && row.receipt.sha256 === sha256);
+        const same = (await this.receipts(scope, tx)).find((row) => !row.receipt.invalid && row.receipt.clientId === clientId && row.receipt.sha256 === sha256);
         if (same) {
           return { status: 'ALREADY_UPLOADED' as const, receiptId: same.id, clientId, message: `Bu dosya bu müvekkil için daha önce yüklenmiş ("${same.title}"); ikinci kez kaydedilmedi.` };
         }
@@ -191,10 +198,10 @@ export class CaseReceiptService {
    */
   async content(scope: Scope, receiptId: string): Promise<{ content: Buffer; mimeType: string; fileName: string }> {
     if (limited) throw readOnlyRefusal();
-    const { ownership, financeActor, sees } = await this.access(this.prisma, scope);
+    const { ownership, financeActor, shows } = await this.access(this.prisma, scope);
     const [row] = await this.receipts(scope, this.prisma, receiptId);
     const type = row && TYPES[row.mimeType ?? ''];
-    if (row?.filePath && type && sees(row.receipt.clientId) && (financeActor || ownership.linkedClientIds.has(row.receipt.clientId))) {
+    if (row?.filePath && type && shows(row.receipt) && (financeActor || ownership.linkedClientIds.has(row.receipt.clientId))) {
       const storage = runtimeStoragePaths();
       try {
         const content = await readFile(storage.assertContained(BUCKET, join(storage.resolveBucketDir(BUCKET, scope.tenantId), row.filePath), scope.tenantId));
@@ -204,6 +211,42 @@ export class CaseReceiptService {
       }
     }
     throw new NotFoundException('Dekont bulunamadı');
+  }
+
+  /**
+   * Yanlış yüklenen dekontu gerekçeyle geçersiz işaretler (owner kararı 27.12.2026, soru 63-A). Dosya, müvekkil ve yükleme bilgisi aynı
+   * kalır; yeni işlemde dayanak seçilemez, işaret kaldırılamaz. Yaşayan bir onaya bağlı dekont işaretlenemez. Görülemeyen dekont yok
+   * gibidir (404). Gerekçe denetim satırına yazılmaz: başka müvekkili anabilir. Caller: CaseReceiptController.invalidate.
+   */
+  async invalidate(scope: Scope, receiptId: string, reasonText: string) {
+    if (limited) throw readOnlyRefusal();
+    const { tenantId, caseId, userId } = scope;
+    const reason = reasonText.replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/g, ' ').trim();
+    return this.prisma.$transaction(async (tx) => {
+      await lockCaseReceipts(tx, tenantId, caseId);
+      const { financeActor, sees, shows } = await this.access(tx, scope);
+      if (!financeActor) {
+        throw new ForbiddenException({ code: 'RECEIPT_INVALIDATE_DENIED', message: 'Dekontu yalnız mali kayıt yetkisi olan kişi geçersiz işaretleyebilir. Yanlış dekontu ona bildirin.' });
+      }
+      const row = (await tx.caseDocument.findFirst({ where: { id: receiptId, caseId, case: { tenantId }, ...CASE_RECEIPT_WHERE }, select: { metadata: true } }));
+      const receipt = readCaseReceipt(row?.metadata);
+      if (!receipt || !sees(receipt.clientId) || (receipt.invalid && !shows(receipt))) throw new NotFoundException('Dekont bulunamadı');
+      if (receipt.invalid) return { status: 'ALREADY_INVALID' as const, receiptId, message: 'Dekont daha önce geçersiz işaretlenmiş; ilk gerekçe korunuyor.' };
+      if (!reason) throw refused('RECEIPT_REASON_REQUIRED', 'Dekontun neden geçersiz olduğunu yazın. Dekont işaretlenmedi.');
+      if (await isReceiptReferenced(tx, tenantId, caseId, receiptId)) {
+        throw new ConflictException({
+          code: 'RECEIPT_IN_USE',
+          message: 'Bu dekont bir onay talebinin ya da kaydın dayanağı; geçersiz işaretlenemez. Talep bekliyorsa önce onu geri çekin ya da reddettirin; onaylanmış kayıt yanlışsa düzeltme talebi açın.',
+        });
+      }
+      const at = new Date().toISOString();
+      await tx.caseDocument.update({ where: { id: receiptId }, data: { metadata: { ...(row!.metadata as Prisma.JsonObject), invalid: { reason, byId: userId, at } } }, select: { id: true } });
+      await this.audit.logInTransaction(tx, {
+        tenantId, userId, action: 'CASE_RECEIPT_INVALIDATED', entityType: 'CaseDocument', entityId: receiptId,
+        description: 'Dekont geçersiz işaretlendi', metadata: { caseId, clientId: receipt.clientId, sha256: receipt.sha256 },
+      });
+      return { status: 'INVALIDATED' as const, receiptId, message: 'Dekont geçersiz işaretlendi. Belge saklanıyor; yeni işlemde kullanılamaz. Doğru müvekkilin dekontunu ayrıca yükleyin.' };
+    });
   }
 
   private async receipts({ tenantId, caseId }: Scope, db: Prisma.TransactionClient = this.prisma, id?: string) {

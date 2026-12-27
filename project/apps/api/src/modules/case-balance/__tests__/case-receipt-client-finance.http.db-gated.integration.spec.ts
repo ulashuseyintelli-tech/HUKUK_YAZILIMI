@@ -111,6 +111,94 @@ describeAdvanceDb('Dekont ve ortak avans, müvekkil mali izniyle birlikte (8-A, 
     expect([requested.status, requested.body.status]).toEqual([201, 'PENDING_APPROVAL']);
   });
 
+  describe('yanlış dekontu geçersiz işaretleme (soru 63-A)', () => {
+    const mark = (id: string, body: Row = { reason: 'Sentetik: yanlış müvekkil seçildi' }, actor = t.w.adminId) => t.http.post(actor, `${base()}/${id}/invalidate`, body);
+    const saved = (id: string) => t.db.caseDocument.findUniqueOrThrow({ where: { id } });
+
+    it('gerekçe zorunlu; belge, müvekkil ve dosya aynı kalır; dayanak listesinden çıkar ve kimliği verilse de kabul edilmez; iz kalır', async () => {
+      const receipts = await three();
+      const movement = await t.legacy(777.43);
+      await ruleOn(t.a, t.b, receipts.clientC);
+      const before = await saved(receipts.a);
+      const stored = files();
+      for (const body of [{}, { reason: '   ' }, { reason: 'x'.repeat(501) }]) expect((await mark(receipts.a, body)).status).toBe(400);
+      expect(await saved(receipts.a)).toEqual(before);
+      const done = await mark(receipts.a);
+      expect([done.status, done.body.status]).toEqual([201, 'INVALIDATED']);
+      const after = await saved(receipts.a);
+      expect(after).toEqual({ ...before, updatedAt: after.updatedAt, metadata: { ...(before.metadata as object), invalid: { reason: 'Sentetik: yanlış müvekkil seçildi', byId: t.w.adminId, at: expect.any(String) } } });
+      expect([files(), (await content(receipts.a)).status]).toEqual([stored, 200]);
+      const page = (await list()).body;
+      expect(page.canInvalidate).toBe(true);
+      expect(page.receipts.find((row: Row) => row.id === receipts.a).invalid).toEqual({ reason: 'Sentetik: yanlış müvekkil seçildi', by: expect.any(String), at: expect.any(String) });
+      const documents = (await t.http.get(t.w.adminId, `/cases/${t.w.caseId}/balance/ownership`)).body.documents.map((row: Row) => row.id);
+      expect([documents.includes(receipts.a), documents.includes(receipts.b)]).toEqual([false, true]);
+      const refused = await t.requestOwner(movement, t.a, { documentRef: receipts.a });
+      expect([refused.status, refused.body.code]).toEqual([400, 'ADVANCE_EVIDENCE_INVALID']);
+      const logs = await t.db.auditLog.findMany({ where: { tenantId: t.w.tenantId, action: 'CASE_RECEIPT_INVALIDATED' } });
+      expect(logs.map((row) => [row.userId, row.entityId])).toEqual([[t.w.adminId, receipts.a]]);
+      expect(JSON.stringify(logs)).not.toContain('yanlış müvekkil');
+      const again = await mark(receipts.a, { reason: 'başka gerekçe' });
+      expect([again.body.status, (await saved(receipts.a)).metadata]).toEqual(['ALREADY_INVALID', after.metadata]);
+    });
+
+    it('doğru müvekkile aynı dosya yeniden yüklenir; yanlış işaretlenmişse aynı müvekkile de', async () => {
+      await t.addB();
+      const wrong = await uploaded(t.a, 'ortak dekont');
+      await ruleOn(t.a, t.b);
+      await mark(wrong);
+      for (const clientId of [t.b, t.a]) expect((await upload(clientId, 'ortak dekont')).body.status).toBe('UPLOADED');
+    });
+
+    it('onaya bağlı dekont işaretlenemez; talep reddedilince işaretlenir; onaylanan talebinki hiç işaretlenemez', async () => {
+      await t.addB();
+      const [rejected, approved] = [await uploaded(t.a, 'red'), await uploaded(t.a, 'onay')];
+      const [first, second] = [await t.legacy(100), await t.legacy(200)];
+      await ruleOn(t.a, t.b);
+      const approver = await t.secondPartner();
+      for (const clientId of [t.a, t.b]) await t.grantView(approver, `office.client_finance.view:${clientId}`);
+      const pending = (await t.requestOwner(first, t.a, { documentRef: rejected })).body.officeApprovalRequestId;
+      const blocked = await mark(rejected);
+      expect([blocked.status, blocked.body.code]).toEqual([409, 'RECEIPT_IN_USE']);
+      expect((await t.http.post(approver, `/office-approvals/${pending}/reject`, { note: 'Sentetik ret' })).status).toBe(201);
+      expect((await mark(rejected)).body.status).toBe('INVALIDATED');
+      const other = (await t.requestOwner(second, t.a, { documentRef: approved })).body.officeApprovalRequestId;
+      expect((await t.approve(other, approver)).status).toBe(201);
+      expect((await mark(approved)).body.code).toBe('RECEIPT_IN_USE');
+      expect((await saved(approved)).metadata).not.toHaveProperty('invalid');
+    });
+
+    it('aynı anda işaretleme ve onay talebi: yalnız biri olur', async () => {
+      await t.addB();
+      const movements = [await t.legacy(100), await t.legacy(200), await t.legacy(300)];
+      const ids = [await uploaded(t.a, 'y1'), await uploaded(t.a, 'y2'), await uploaded(t.a, 'y3')];
+      await ruleOn(t.a, t.b);
+      for (const [index, id] of ids.entries()) {
+        const [marked, requested] = await Promise.all([mark(id), t.requestOwner(movements[index], t.a, { documentRef: id })]);
+        expect([[201, 400], [409, 201]]).toContainEqual([marked.status, requested.status]);
+      }
+    });
+
+    it('izinsiz müvekkilin dekontu yok gibidir; dosyanın tamamını göremeyen kişiye geçersiz dekont gösterilmez', async () => {
+      const receipts = await three();
+      await ruleOn(t.a);
+      const refusals = [];
+      for (const id of [receipts.b, receipts.c, 'yok']) { const res = await mark(id); refusals.push(JSON.stringify([res.status, res.body.message])); }
+      expect([new Set(refusals).size, refusals[0]]).toEqual([1, JSON.stringify([404, 'Dekont bulunamadı'])]);
+      expect((await mark(receipts.a)).status).toBe(201);
+      expect(((await list()).body.receipts)).toEqual([]);
+      expect([(await content(receipts.a)).status, (await mark(receipts.a)).status]).toEqual([404, 404]);
+    });
+
+    it('mali kayıt yetkisi olmayan kişi işaretleyemez', async () => {
+      const id = await uploaded(t.a, 'A dekontu');
+      await t.db.lawyer.updateMany({ where: { userId: t.w.adminId }, data: { lawyerRank: 'LAWYER' } });
+      await ruleOn(t.a);
+      const res = await mark(id);
+      expect([res.status, res.body.code, (await list(t.a)).body.canInvalidate]).toEqual([403, 'RECEIPT_INVALIDATE_DENIED', false]);
+    });
+  });
+
   it('yalnız A izinli: sahip belirleme listesi, önizlemesi ve talebi kapalı; ret B yi anlatmaz', async () => {
     const receipts = await three();
     const movement = await t.legacy(300);
