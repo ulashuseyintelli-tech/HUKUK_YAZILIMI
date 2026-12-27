@@ -7,6 +7,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { OfficeService } from '@/modules/office/office.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { assertClientObjectScope } from '../client/client-object-scope';
+import { refuseOutOfScopeFinanceRecord } from '../work-scope-permission/client-finance-scope';
 import { ACTIVE_TENANT_WHERE } from '@/modules/tenant/tenant-lifecycle';
 import { resolveSchedulerTimezone } from '../../common/scheduler-timezone';
 import { ClientStatementNativeMonthlyService, resolveStatementRecipient } from './client-statement-native-monthly.service';
@@ -429,8 +430,9 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
     if (!this.isEnabled()) return { enabled: false, target: null };
     const statement = await this.statements.findOne(tenantId, statementId);
     await assertClientObjectScope(this.prisma, tenantId, actorUserId, statement.clientId).catch(error => {
-      // Kapsam dışı ekstre, var olmayan ekstreyle aynı yanıtı alır; teslim kaydı ancak bundan sonra sorulur.
-      throw error instanceof NotFoundException ? new NotFoundException('Ekstre bulunamadı') : error;
+      // Kapsam dışı ekstre, var olmayan ekstreyle aynı yanıtı alır (soru 17); teslim kaydı ancak bundan sonra sorulur.
+      if (error instanceof NotFoundException) return refuseOutOfScopeFinanceRecord(this.prisma, tenantId, actorUserId, 'Ekstre bulunamadı');
+      throw error;
     });
     const rows = await this.prisma.clientStatementDeliveryLedger.findMany({ where: { tenantId, statementId }, take: 2 });
     if (rows.length !== 1) throw new NotFoundException('Tekil aylık teslim bulunamadı');

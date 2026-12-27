@@ -248,8 +248,14 @@ describeDb('F07 K14 — kapanan aylık ekstre teslimini yetkili yeniden açar (g
       // Pasif kart: bugün kapsam dışı (404); O paketi (B03-c) onaycı yetkisini pasif kartta kapatınca 403. İkisi de satır yazmaz.
       return { id: user.id, status: kind === 'authorized-lawyer' ? [201] : ['unrelated', 'foreign'].includes(kind) ? [404] : kind === 'inactive-card' ? [403, 404] : [403] };
     }
+    /** Soru 17-B: büronun öteki müvekkillerinde de mali izin; böylece 404'ün nedeni yalnız dosya bağıdır. */
+    const grantOthers = async (f: Fixture, userId: string) => {
+      const others = await db.client.findMany({ where: { tenantId: tenant.tenantId, id: { not: f.clientId } }, select: { id: true } });
+      await grantClientFinance(db, tenant.tenantId, userId, ...others.map((row) => row.id));
+    };
     it.each(['viewer', 'admin-only', 'ordinary-lawyer', 'inactive-card', 'unrelated', 'foreign'])('%s teslimi yeniden açamaz; hiçbir satır yazılmaz', async kind => {
       const f = await seed(), who = await actor(kind, f);
+      if (kind === 'unrelated') await grantOthers(f, who.id);
       const before = await state(f), result = await reopen(f, who.id);
       expect(who.status).toContain(result.status);
       // Uç atlansa da servis aynı yetkiyi kendisi arar.
@@ -259,12 +265,17 @@ describeDb('F07 K14 — kapanan aylık ekstre teslimini yetkili yeniden açar (g
     });
     it.each(['unrelated', 'foreign'])('%s ortak için kapsam dışı ekstre ile var olmayan ekstre aynı yanıtı alır', async kind => {
       const f = await seed(), who = await actor(kind, f);
-      if (kind !== 'foreign') { // soru 17-B: büronun öteki müvekkillerinde de mali izinli; 404'ün nedeni yalnız dosya bağıdır
-        const others = await db.client.findMany({ where: { tenantId: tenant.tenantId, id: { not: f.clientId } }, select: { id: true } });
-        await grantClientFinance(db, tenant.tenantId, who.id, ...others.map((row) => row.id));
-      }
+      if (kind !== 'foreign') await grantOthers(f, who.id);
       const hidden = await reopen(f, who.id), missing = await send('reopen', 'yok-boyle-kayit', who.id, {});
       expect([hidden.status, hidden.body]).toEqual([404, missing.body]);
+    });
+    it.each(['reopen', 'retry'] as const)('%s: yalnız bu müvekkilde mali izinli, dosyaya bağlı olmayan ortak var olan ekstreyi olmayandan ayıramaz (soru 17-B)', async action => {
+      await seed(); // büroda izinli olmadığı bir müvekkil daha vardır
+      const f = await seed(), who = await actor('unrelated', f), before = await state(f);
+      const hidden = await send(action, f.statementId, who.id, {}), missing = await send(action, 'yok-boyle-kayit', who.id, {});
+      expect([hidden.status, hidden.body]).toEqual([missing.status, missing.body]);
+      expect([hidden.status, hidden.body.code]).toEqual([403, 'CLIENT_FINANCE_SCOPE_DENIED']);
+      expect(await state(f)).toEqual(before);
     });
     it('onay yetkisi verilmiş ve dosyaya bağlı avukat yeniden açabilir', async () => {
       const f = await seed(), who = await actor('authorized-lawyer', f);

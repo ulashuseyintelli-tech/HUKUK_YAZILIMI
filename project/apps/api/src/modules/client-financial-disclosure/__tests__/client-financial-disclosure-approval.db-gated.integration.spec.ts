@@ -8,7 +8,7 @@ import {
 import { parseClientFinancialDisclosureRenderOutput } from '../client-financial-disclosure-renderer.contract';
 import { ClientFinancialDisclosureWriterService } from '../client-financial-disclosure-writer.service';
 import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
-import { appointFinanceManager, appointSecondFinanceApprover } from '../../../../test/finance-access';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * CLIENT-P2-U03-TRACK-B-I03 — gerçek PostgreSQL approval + concurrency suite.
@@ -79,7 +79,8 @@ describeDb('CLIENT-P2-U03-TRACK-B-I03 — disclosure approval (gerçek PostgreSQ
     });
     // R06 / S34: talep edenin kişi kimliği kanıtlıdır → bağımsız onaycı sayılır. Kartsız talep edende alanın dönmediğini
     // onay zinciri görünürlüğü testi (E2) sınar.
-    expect(r).toHaveProperty('independentApproverCount', 4);
+    // Soru 51-B: rütbece yeterli dört kişiden yalnız vakanın iki mali yetkilisi sayılır.
+    expect(r).toHaveProperty('independentApproverCount', 2);
     return { versionId, approvalRequestId: r.approvalRequestId as string };
   };
 
@@ -172,7 +173,8 @@ describeDb('CLIENT-P2-U03-TRACK-B-I03 — disclosure approval (gerçek PostgreSQ
       ${lawyer(uPlainLawyer, tA, 'LAWYER', false)}, ${lawyer(uInactive, tA, 'PARTNER', false)},
       ${lawyer(uOtherTenant, tB, 'PARTNER', false)}`);
     await proveTestIdentities(prisma, tA, [uRequester, uPartner, uPartner2, uManager, uAuthorized, uPlainLawyer, uNoLawyer, uInactive]);
-
+    // Soru 17-B: onaylayabilecek kişiler müvekkilin mali iznini taşır.
+    for (const id of [uPartner, uPartner2, uManager, uAuthorized]) await grantClientFinance(prisma, tA, id, clA);
   });
 
   afterAll(async () => {

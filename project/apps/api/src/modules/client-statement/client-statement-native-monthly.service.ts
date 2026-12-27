@@ -5,7 +5,7 @@ import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { NotificationDispatcherService } from '../client-notification/notification-dispatcher.service';
 import { ACTIVE_TENANT_WHERE } from '../tenant/tenant-lifecycle';
-import { ClientStatementNativeService, type NativeStatementActor } from './client-statement-native.service';
+import { ClientStatementNativeService, SET_NOT_FOUND, type NativeStatementActor } from './client-statement-native.service';
 import { isCollectionSplitRefusal, STATEMENT_SPLIT_UNVERIFIED } from './client-statement-collection-split';
 import { ClientStatementService } from './client-statement.service';
 import { carriesUnverifiedInterest, sharedInterestCheck, STATEMENT_RENEWAL_REQUIRED } from './client-statement-shared-interest';
@@ -99,9 +99,9 @@ export class ClientStatementNativeMonthlyService {
   private async recover(tenantId: string, setId: string, actor: NativeStatementActor, now: Date, reopen: boolean) {
     await this.prisma.$transaction(async tx => {
       const set = await this.native.findSet(tx, tenantId, setId);
-      await this.native.assertActorScope(tx, tenantId, set.clientId, actor, true).catch(error => {
-        // Kapsam dışı set, var olmayan setle aynı yanıtı alır.
-        throw error instanceof NotFoundException ? new NotFoundException('Belge seti bulunamadı') : error;
+      await this.native.assertSetScope(tx, tenantId, set.clientId, actor, true).catch(error => {
+        // Kapalı müvekkilin seti de var olmayan setle aynı 404'ü alır.
+        throw error instanceof NotFoundException ? new NotFoundException(SET_NOT_FOUND) : error;
       });
       if (!await this.approval.isApproverEligibleInTx(tx, actor.userId, tenantId)) throw new ForbiddenException('MONTHLY_DELIVERY_AUTHORITY_REQUIRED');
       if (!await tx.clientStatementNativeDelivery.findFirst({ where: { tenantId, setId } })) throw new NotFoundException('Aylık teslim bulunamadı');

@@ -425,7 +425,8 @@ if (limited) {
     if (kind === 'admin-only' || kind === 'unrelated' || kind === 'foreign') {
       const t = kind === 'foreign' ? foreign : tenant;
       actorId = (await db.user.create({ data: { tenantId: t.tenantId, role: 'ADMIN', email: `actor-${suffix}-${++seq}@example.test`, name: 'CI', surname: 'Actor' } })).id;
-      if (kind !== 'foreign') await grantClientFinance(db, tenant.tenantId, actorId, f.clientId); // ret yetkiden / dosya bağından gelir
+      // Ret yetkiden / dosya bağından gelir: kişi büronun bütün müvekkillerinde mali izinlidir (soru 17-B; kısmi izinli hâl reopen-k14 testindedir).
+      if (kind !== 'foreign') await grantClientFinance(db, tenant.tenantId, actorId, ...(await db.client.findMany({ where: { tenantId: tenant.tenantId }, select: { id: true } })).map((row) => row.id));
       if (kind !== 'admin-only') await db.lawyer.create({ data: { tenantId: t.tenantId, userId: actorId, name: 'CI', surname: 'Other', lawyerRank: 'PARTNER' } }); else expected = 403;
     }
     // B03-c: kartı pasif avukat onaycı sayılmaz; yetki reddi (403) kayda bakılmadan önce verilir.

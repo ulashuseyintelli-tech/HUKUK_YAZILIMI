@@ -92,7 +92,7 @@ export async function readApprovalAvailability(
     const targetReadable = !expense || (req.targetType === 'ExpenseRequest' && !!creatorId);
     const excluded = expense && creatorId !== 'system' ? creatorId : undefined;
     const caseMissing = hidden && await access!.isCaseMissing(req.id);
-    const uncountable: ApprovalBlockedReason | undefined = caseMissing && targetReadable ? 'APPROVAL_CASE_NOT_FOUND'
+    const uncountable: ApprovalBlockedReason | undefined = caseMissing && targetReadable && generic ? 'APPROVAL_CASE_NOT_FOUND'
       : !people.proven(req.requesterUserId) ? 'REQUESTER_IDENTITY_UNPROVEN'
       : !targetReadable ? 'EXPENSE_NOT_FOUND'
       : excluded && !people.proven(excluded) ? 'EXPENSE_CREATOR_IDENTITY_UNPROVEN' : undefined;
@@ -134,7 +134,7 @@ export async function readApprovalAvailability(
       ?? (eligible.size === 0 && withoutFinanceAuthority ? 'NO_FINANCE_AUTHORIZED_APPROVER' as const : undefined)
       ?? (eligible.size === 0 ? 'NO_INDEPENDENT_APPROVER' as const : undefined);
     output.set(req.id, {
-      independentApproverCount: uncountable || (scoped && !access) ? null : eligible.size,
+      independentApproverCount: uncountable || caseMissing || (scoped && !access) ? null : eligible.size,
       canDecide,
       ...(viaDelegation ? { viaDelegation: true as const } : {}),
       canCancel: generic && actorId === req.requesterUserId,

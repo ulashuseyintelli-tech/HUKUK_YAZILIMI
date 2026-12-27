@@ -221,6 +221,8 @@ export interface DisclosureApprovalTransitionResult {
   readonly independentApproverCount?: number;
   /** F09 K10 — onay yetkisi olduğu hâlde dosyayı göremediği için sayılmayan kişi sayısı (eski sunucuda yoktur). */
   readonly approversWithoutCaseAccess?: number;
+  /** Soru 51 (B), 17 (B) — sayının 0 olmasının nedeni (onay kutusunun kodu; eski sunucuda yoktur). */
+  readonly blockedReason?: 'NO_SECOND_FINANCE_APPROVER' | 'NO_APPROVER_WITH_CLIENT_FINANCE_ACCESS';
   readonly disclosureVersionId: string;
   readonly previousStatus: OfficeDisclosureStatus;
   readonly status: OfficeDisclosureStatus;

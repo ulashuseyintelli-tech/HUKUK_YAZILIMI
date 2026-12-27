@@ -651,20 +651,30 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
       expect([await state(waiting.clientId), await state(uncertain.clientId)]).toEqual(before); expect(mail).not.toHaveBeenCalled();
     });
 
-    it('dosyaya bağlı olmayan ortak kapsam dışı set ile var olmayan sette aynı 404 yanıtını alır; satır yazılmaz', async () => {
+    it('dosyaya bağlı olmayan ortak kapsam dışı set ile var olmayan sette aynı yanıtı alır; satır yazılmaz', async () => {
       const f = await failed(3), old = await state(f.clientId);
       const unrelated = await db.user.create({ data: { tenantId: tenant.tenantId, email: `k14-partner-${suffix}@example.test`, name: 'CI', surname: 'Bağsız', role: 'ADMIN' } });
       await db.lawyer.create({ data: { tenantId: tenant.tenantId, userId: unrelated.id, name: 'CI', surname: 'Bağsız', lawyerRank: 'PARTNER' } });
       await grantClientFinance(db, tenant.tenantId, unrelated.id, f.clientId); // soru 17-B: müvekkilde mali izinli, dosyaya bağlı değil
-      const partial = await recover('reopen', f.setId, unrelated.id), partialMissing = await recover('reopen', 'yok-boyle-set', unrelated.id);
-      expect(partial.status).toBe(404);
+      /** Kimlikle açılan bütün uçlar: var olan (kapsam dışı) ve var olmayan setin yanıtları. */
+      const answers = async (setId: string) => {
+        const list = [
+          await get(`/client-statement-sets/${setId}`, unrelated.id), await get(`/client-statement-sets/${setId}/pdf/USD`, unrelated.id),
+          await post(`/client-statement-sets/${setId}/supersede`, {}, unrelated.id), await post(`/client-statement-sets/${setId}/void`, { note: 'sentetik' }, unrelated.id),
+          await recover('retry', setId, unrelated.id), await recover('reopen', setId, unrelated.id),
+        ];
+        return list.map((res) => [res.status, res.body]);
+      };
+      // Yalnız bu müvekkilde izinli kişi: olmayan sette izin reddi alır; kapsam dışı set de aynı yanıtı verir (varlık sızıntısı yok).
+      const partial = await answers(f.setId);
+      expect(partial).toEqual(await answers('yok-boyle-set'));
+      expect(partial.map(([status, body]) => [status, body.code])).toEqual(partial.map(() => [403, 'CLIENT_FINANCE_SCOPE_DENIED']));
       const others = await db.client.findMany({ where: { tenantId: tenant.tenantId, id: { not: f.clientId } }, select: { id: true } });
       await grantClientFinance(db, tenant.tenantId, unrelated.id, ...others.map((row) => row.id)); // büronun bütün müvekkilleri
-      const hidden = await recover('reopen', f.setId, unrelated.id), missing = await recover('reopen', 'yok-boyle-set', unrelated.id);
-      expect([hidden.status, hidden.body]).toEqual([404, missing.body]);
+      const hidden = await answers(f.setId);
+      expect(hidden).toEqual(await answers('yok-boyle-set'));
+      expect(hidden.map(([status]) => status)).toEqual(hidden.map(() => 404));
       expect(await state(f.clientId)).toEqual(old);
-      // Yalnız bu müvekkilde izinli kişi de iki yanıtı ayıramamalıdır (varlık sızıntısı yok).
-      expect([partial.status, partial.body]).toEqual([partialMissing.status, partialMissing.body]);
     });
 
     it('yeniden açma denetimi yazılamazsa teslim kapalı kalır ve gönderim başlamaz', async () => {
