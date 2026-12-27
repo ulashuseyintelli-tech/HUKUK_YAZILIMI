@@ -46,7 +46,7 @@ export const recordedDays = (row: Notice & Pick<Tebligat, "pttResult" | "pttResu
 
 const isElectronic = (channel: string) => channel === "UETS" || channel === "KEP";
 
-/** Tebliğ sayılmadan önce günü doğrudan evrakta girilen kanallar: elektronik (ulaşma günü) ve ilanen (ilan günü). */
+/** Tebliğ sayılmadan önce günü doğrudan evrakta girilen kanallar: elektronik (ulaşma günü) ve ilanen (son ilan günü; TK 31, Yönetmelik m.52). */
 export const entersOwnDay = (channel: string) => isElectronic(channel) || channel === "ILANEN";
 
 /**
@@ -59,7 +59,7 @@ export function correctedNotice(row: Tebligat, dto: CorrectServiceDateDto): { da
   const sent: Partial<Tebligat> = sentDate ? { sentAt: new Date(sentDate) } : {};
   const given = {
     deliveredDate: enteredDay(isElectronic(row.channel) ? "Elektronik adrese ulaştığı gün" : "Teslim günü", dto.deliveredDate),
-    ilanDate: enteredDay(row.channel === "ILANEN" ? "İlan günü" : "Kapıya yapıştırma günü", dto.ilanDate),
+    ilanDate: enteredDay(row.channel === "ILANEN" ? "Son ilan günü" : "Kapıya yapıştırma günü", dto.ilanDate),
     muhtarlikDate: enteredDay("Muhtara bırakılma günü", dto.muhtarlikDate),
     pttResultDate: enteredDay("Posta sonucu günü", dto.pttResultDate),
     tk20CompletionDate: enteredDay("TK 20 tamamlanma günü", dto.tk20CompletionDate),

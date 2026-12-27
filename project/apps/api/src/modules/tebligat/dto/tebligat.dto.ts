@@ -221,7 +221,7 @@ export class RecordPttResultDto {
   @IsDateString()
   muhtarlikDate?: string;
 
-  /** TK 21/1, 21/2 ve 20'de ihbarnamenin kapıya yapıştırıldığı gün; ilanen tebliğde ilan günü. */
+  /** TK 21/1, 21/2 ve 20'de ihbarnamenin kapıya yapıştırıldığı gün; ilanen tebliğde son ilan günü. */
   @IsOptional()
   @IsDateString()
   ilanDate?: string;
@@ -285,7 +285,7 @@ export class CorrectServiceDateDto {
   @IsDateString()
   muhtarlikDate?: string;
 
-  /** Kapıya yapıştırma günü; ilanen tebligatta ilan günü. */
+  /** Kapıya yapıştırma günü; ilanen tebligatta son ilan günü (birden çok ilanda sonuncusu). */
   @IsOptional()
   @IsDateString()
   ilanDate?: string;

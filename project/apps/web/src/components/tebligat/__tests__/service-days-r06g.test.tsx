@@ -286,7 +286,8 @@ describe.each(PANELS)("tebliğ tarihini düzelt — %s (soru 71)", (_label, open
     cleanup();
     const publish = await start(row({ channel: "ILANEN" }), /Tebliğ Gününü Gir/);
     expect(screen.queryByLabelText(/^Dayanak belge|^Gerekçe/)).toBeNull();
-    type(/^İlan günü/, "2026-12-07");
+    expect(screen.getByText(/Birden çok ilan yapıldıysa sonuncusunun gününü yazın/)).toBeInTheDocument();
+    type(/^Son ilan günü/, "2026-12-07");
     submit();
     await waitFor(() => expect(publish).toHaveBeenCalledWith("t1", { ilanDate: "2026-12-07" }));
   });

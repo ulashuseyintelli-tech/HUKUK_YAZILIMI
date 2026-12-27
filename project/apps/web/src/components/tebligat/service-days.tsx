@@ -196,7 +196,7 @@ export function NoticeDays({ notice, results }: { notice: NoticeRow; results: Re
     ...(muhtar ? ([["Muhtara / kolluğa bırakıldı", notice.muhtarlikDate]] as typeof rows) : []),
     ...(muhtar && tk21Type !== "TK_20" ? ([["Kapıya yapıştırıldı", notice.ilanDate]] as typeof rows) : []),
     ...(tk21Type === "TK_20" ? ([["TK 20 tamamlandı", tk20?.day]] as typeof rows) : []),
-    ...(notice.channel === "ILANEN" ? ([["İlan günü", notice.ilanDate]] as typeof rows) : []),
+    ...(notice.channel === "ILANEN" ? ([["Son ilan günü", notice.ilanDate]] as typeof rows) : []),
     ...(isElectronic(notice.channel) ? ([["Elektronik adrese ulaştı", notice.deliveredAt]] as typeof rows) : []),
     ...(!entersOwnDay(notice.channel) ? ([["Posta sonucu", notice.pttResultDate]] as typeof rows) : []),
     ...(irregular ? ([["Beyan edilen öğrenme günü", irregular.declaredDay]] as typeof rows) : []),
@@ -304,7 +304,12 @@ function CorrectServiceDateDialog({ notice, title, onClose, onSaved }: { notice:
         <input type="text" required={!served || days.deliveredDate !== initial.deliveredDate} maxLength={200} value={evidence} onChange={(event) => setEvidence(event.target.value)} className={INPUT} />
       </label>
     </>
-  ) : notice.channel === "ILANEN" ? field("ilanDate", "İlan günü", true) : field("deliveredDate", "Teslim günü", true);
+  ) : notice.channel === "ILANEN" ? (
+    <>
+      {field("ilanDate", "Son ilan günü", true)}
+      <p className="text-xs text-gray-600">Birden çok ilan yapıldıysa sonuncusunun gününü yazın. Tebliğ, son ilandan yedi gün sonra yapılmış sayılır (TK 31).</p>
+    </>
+  ) : field("deliveredDate", "Teslim günü", true);
 
   /** Yanlış gönderim günü tebliğ günüyle çelişir, süre bu yüzden hesaplanamaz; ulaşmadı sonucunda sorulmaz. */
   const sent = notice.sentAt && !notDelivered && field("sentDate", "Gönderim günü");

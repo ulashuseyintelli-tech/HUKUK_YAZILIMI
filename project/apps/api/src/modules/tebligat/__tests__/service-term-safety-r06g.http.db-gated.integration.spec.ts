@@ -306,4 +306,13 @@ describeDb("R06g — çelişkili ya da dayanağı belirsiz evrakta kesin son gü
       expect((await t.card()).serviceTerm.objection).toBe(objection);
     }
   });
+
+  describe("ilanen tebliğ (TK 31, Yönetmelik m.52)", () => {
+    it("son ilan günü esas alınır ve adıyla sorulur", async () => {
+      const t = await world();
+      const id = await t.send({ channel: "ILANEN" });
+      expect((await t.correct(id, { pttResultDate: undefined })).body.message).toBe("Son ilan gününü yazın.");
+      expect((await t.correct(id, { ilanDate: "2126-09-01" })).body.message).toContain("Son ilan günü ileri bir gün olamaz");
+    });
+  });
 });

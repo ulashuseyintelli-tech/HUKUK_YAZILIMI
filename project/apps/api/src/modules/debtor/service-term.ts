@@ -59,7 +59,7 @@ function missingDay(row: Notice): string {
   if (noticeRecordOf(row.metadata).irregular) return "Usulsüz tebliğde muhatabın beyan ettiği öğrenme günü kayıtlı değil.";
   if (row.tk21Type === "TK_20") return "TK 20'nin nasıl ve hangi gün tamamlandığı evrakta kayıtlı değil.";
   if (row.tk21Type) return "İhbarnamenin kapıya yapıştırıldığı gün evrakta kayıtlı değil.";
-  return row.channel === "ILANEN" ? "İlan günü evrakta kayıtlı değil." : "Tebliğ günü evrakta kayıtlı değil.";
+  return row.channel === "ILANEN" ? "Son ilan günü evrakta kayıtlı değil." : "Tebliğ günü evrakta kayıtlı değil.";
 }
 
 /** İnceleme muhatap kararıyla kapandı (soru 26/A), ancak evraka tebliğ günü yazılmadı: süre hâlâ belirsizdir. */
@@ -83,7 +83,7 @@ function dayOrderProblem(row: Notice): string | null {
       : row.tk21Type
         ? [muhtar, ["kapıya yapıştırma günü", row.ilanDate]]
         : row.channel === "ILANEN"
-          ? [["ilan günü", row.ilanDate]]
+          ? [["son ilan günü", row.ilanDate]]
           : [[row.channel === "UETS" || row.channel === "KEP" ? "elektronik adrese ulaştığı gün" : "teslim günü", row.deliveredAt]];
   const days = [["gönderim günü", row.sentAt] as DayInOrder, ...own].flatMap(([label, day]) => (day ? [{ label, day: iso(calendarDay(day)) }] : []));
   for (const [index, later] of days.entries()) {

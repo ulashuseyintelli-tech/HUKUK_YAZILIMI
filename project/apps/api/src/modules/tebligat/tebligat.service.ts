@@ -1004,7 +1004,7 @@ export class TebligatService {
     if (!served) Object.assign(data, { status: stored.channel === "ILANEN" ? "TEBLIG_EDILMIS_SAYILDI" : "TESLIM_EDILDI", returnedAt: null });
     const draft = { ...stored, ...data, metadata: withNoticeRecord(stored.metadata, record) as Prisma.JsonObject };
     const newDay = legalServiceDayOf(draft);
-    if (!served && !newDay) throw new BadRequestException(stored.channel === "ILANEN" ? "İlan gününü yazın." : "Evrakın elektronik adrese ulaştığı günü yazın.");
+    if (!served && !newDay) throw new BadRequestException(stored.channel === "ILANEN" ? "Son ilan gününü yazın." : "Evrakın elektronik adrese ulaştığı günü yazın.");
     if (served && !newDay && !record.irregular) throw new BadRequestException("Bu günlerle tebliğ günü belirlenemiyor. Mazbatadaki günleri eksiksiz yazın.");
     // Rejimli evrakta ve elektronik tebligatta hukuki gün ayrıca durur; beyan günü mazbatadaki günün üstüne yazılmaz.
     if (!record.irregular && (stored.tk21Type || entersOwnDay(stored.channel))) draft.tebligSayilmaDate = data.tebligSayilmaDate = newDay;
