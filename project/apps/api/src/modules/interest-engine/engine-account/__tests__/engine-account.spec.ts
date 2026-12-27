@@ -57,7 +57,7 @@ async function account(items: unknown[], options: { rates?: unknown[]; asOf?: st
   };
   const service = new CaseBalanceService(prisma as never, { getRatesForPeriod: async () => options.rates ?? RATES } as never, engine());
   const balance = await service.computeCaseBalance('t1', 'c1', options.asOf ?? '2026-03-02');
-  return { account: await loadEngineAccount(prisma as never, { tenantId: 't1', caseId: 'c1', balance }), prisma };
+  return { account: await loadEngineAccount(prisma as never, { tenantId: 't1', caseId: 'c1', balance }), balance, prisma };
 }
 
 describe('dosya hesabının dökümü', () => {
@@ -107,6 +107,35 @@ describe('dosya hesabının dökümü', () => {
       item({ id: 'X', itemType: 'EXPENSE', amount: 300, status: 'CANCELLED', interestAccrualStatus: 'UNKNOWN' }),
     ]);
     expect(result.paraBirimleri[0]).toMatchObject({ masrafVeFeri: 200, uyarilar: [] });
+  });
+
+  // E-3: takip öncesi işlemiş faiz kaydı toplama girmiyorsa sonuç bunu söyler
+  it('toplama girmeyen kayıtlı takip öncesi faiz tutarı ve uyarısıyla yazılır', async () => {
+    const { account: result } = await account([yasal({ id: 'A', amount: 1000 }), item({ id: 'I', itemType: 'PRE_INTEREST', amount: 1250.5 })]);
+    expect(result.paraBirimleri[0]).toMatchObject({
+      toplamBorc: 1089, kayitliFaizHaric: 1250.5, kayitliFaizDahil: 0,
+      uyarilar: ['Kayıtlı takip öncesi faiz (1.250,50 TL) bu hesaba girmedi; toplam borca eklenmedi.'],
+    });
+  });
+
+  it('motorun hesaba kattığı kayıtlı faiz dahil yazılır, "girmedi" uyarısı çıkmaz', async () => {
+    const { balance, prisma } = await account([yasal({ id: 'A', amount: 1000 })]);
+    const merged = { ...balance, recordedInterestItems: [{ claimItemId: 'I', itemType: 'PRE_INTEREST', amount: 250, currency: 'TRY' }] };
+    const result = await loadEngineAccount(prisma as never, { tenantId: 't1', caseId: 'c1', balance: merged });
+    expect(result.paraBirimleri[0]).toMatchObject({ kayitliFaizHaric: 0, kayitliFaizDahil: 250, uyarilar: [] });
+  });
+
+  // E-5: borcu aşan ve hesap gününden sonraki tahsilat kaybolmaz
+  it('borcu aşan ve hesap gününden sonraki tahsilat ayrı yazılır', async () => {
+    const { account: result } = await account([yasal({ id: 'A', amount: 1000 })], { payments: [['2026-02-01', 5000], ['2026-03-03', 40.25]] });
+    expect(result.paraBirimleri[0]).toMatchObject({ borcaSayilanTahsilat: 1031, borcuAsanTahsilat: 3969, sonrakiTahsilat: 40.25, kalanBorc: 0 });
+  });
+
+  it('tahsilat borcu aşmıyorsa fark sıfırdır; hesap durduysa aşan tutar bilinmez, sonraki tahsilat yine yazılır', async () => {
+    const paid = await account([yasal({ id: 'A', amount: 1000 })], { payments: [['2026-02-01', 100]] });
+    expect(paid.account.paraBirimleri[0]).toMatchObject({ borcuAsanTahsilat: 0, sonrakiTahsilat: 0 });
+    const stopped = await account([item({ id: 'A', amount: 500 })], { payments: [['2026-04-01', 10]] });
+    expect(stopped.account.paraBirimleri[0]).toMatchObject({ borcuAsanTahsilat: null, sonrakiTahsilat: 10 });
   });
 
   it('oran eksikse faiz, toplam ve kalan boş kalır; gerekçe alacağın adını ve eksik günleri söyler', async () => {

@@ -45,6 +45,14 @@ export interface EngineAccountCurrency {
   toplamBorc: number | null;
   /** Hesap gününe kadar borca sayılan tahsilat. */
   borcaSayilanTahsilat: number | null;
+  /** Hesap gününe kadarki tahsilatın borcu aşan, hiçbir kaleme sayılmayan kısmı. */
+  borcuAsanTahsilat: number | null;
+  /** Hesap gününden sonraki tahsilat; bu hesapta yoktur. */
+  sonrakiTahsilat: number;
+  /** Kayıtlı takip öncesi işlemiş faizin takip öncesi faize ve toplam borca giren kısmı. */
+  kayitliFaizDahil: number;
+  /** Kayıtlı takip öncesi işlemiş faizin bu hesaba girmeyen kısmı. */
+  kayitliFaizHaric: number;
   kalanAnapara: number | null;
   kalanFaiz: number | null;
   kalanBorc: number | null;
@@ -86,6 +94,10 @@ const sum = (values: Iterable<number | undefined>): number => {
   for (const value of values) total += cents(value ?? 0);
   return total / 100;
 };
+const amountIn = (rows: ReadonlyArray<{ currency: string; amount: number }> | undefined, currency: string): number =>
+  sum((rows ?? []).filter((row) => row.currency === currency).map((row) => row.amount));
+const trAmount = (n: number, currency: string): string =>
+  `${n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency === 'TRY' ? 'TL' : currency}`;
 const trDay = (iso: string): string => iso.slice(0, 10).split('-').reverse().join('.');
 
 /** Alacak kaleminin faizinin neden hesaplanamadığı (assembler neden kodu → kullanıcı cümlesi). */
@@ -141,6 +153,12 @@ export function buildEngineAccount({ balance, rateRows = new Map(), itemLabels =
 
   const paraBirimleri = balance.currencyResults.map((row): EngineAccountCurrency => {
     const { currency, result } = row;
+    const elsewhere = {
+      sonrakiTahsilat: amountIn(balance.paymentsAfterAsOf, currency),
+      // Motor kayıtlı faizi hesaba kattığında onu bu ayrı listede bildirir; liste yoksa hiçbiri girmemiştir
+      kayitliFaizDahil: amountIn((balance as { recordedInterestItems?: Array<{ currency: string; amount: number }> }).recordedInterestItems, currency),
+      kayitliFaizHaric: amountIn(balance.claimedInterestItems, currency),
+    };
     if (!result) {
       const items = unsimulated.filter((item) => item.currency === currency);
       const messages = balance.diagnostics.perCurrency.filter((d) => d.currency === currency).map((d) => readable(d.message, itemLabels));
@@ -164,6 +182,8 @@ export function buildEngineAccount({ balance, rateRows = new Map(), itemLabels =
         masrafVeFeri: projectedCosts(balance, currency),
         toplamBorc: null,
         borcaSayilanTahsilat: null,
+        borcuAsanTahsilat: null,
+        ...elsewhere,
         kalanAnapara: null,
         kalanFaiz: null,
         kalanBorc: null,
@@ -195,6 +215,9 @@ export function buildEngineAccount({ balance, rateRows = new Map(), itemLabels =
     // aralık dışı sayan eski denetimden gelir ve her oran değişikliğinde yanlış alarm verir; gösterilmez.
     const uyarilar = (result.policyWarnings ?? []).filter((w) => w.severity !== 'INFO' && w.code !== InterestEngineErrorCode.E_RATE_GAP).map((w) => readable(w.message, itemLabels));
     uyarilar.push(...feeInterestWarnings(balance, currency, new Set(states.map((state) => state.claimId)), itemLabels, accrualStatuses));
+    if (elsewhere.kayitliFaizHaric > 0) {
+      uyarilar.push(`Kayıtlı takip öncesi faiz (${trAmount(elsewhere.kayitliFaizHaric, currency)}) bu hesaba girmedi; toplam borca eklenmedi.`);
+    }
     if (masrafVeFeri == null) uyarilar.push('Masraf ve yan alacak kalemlerinden birinin tutarı ya da para birimi eksik; toplam yazılmadı.');
     if (toplamBorc != null && kalanBorc != null && Math.abs(cents(toplamBorc - applied) - cents(kalanBorc)) > 1) {
       uyarilar.push('Toplam borç, tahsilat ve kalan borç birbirini tutmuyor; hesabı belgeye taşımadan önce kontrol edin.');
@@ -213,6 +236,8 @@ export function buildEngineAccount({ balance, rateRows = new Map(), itemLabels =
       masrafVeFeri,
       toplamBorc,
       borcaSayilanTahsilat: applied,
+      borcuAsanTahsilat: Math.max(0, round2(amountIn(balance.paymentsInScope, currency) - applied)),
+      ...elsewhere,
       kalanAnapara,
       kalanFaiz,
       kalanBorc,
