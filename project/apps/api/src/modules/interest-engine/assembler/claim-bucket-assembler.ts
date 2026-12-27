@@ -65,7 +65,9 @@ export interface ClaimItemInput {
   rateSchedule?: ClaimBucket['rateSchedule'];
   /** Farklı para birimindeki ödemelerin bu alacağa çevrim kayıtları. */
   paymentConversions?: PaymentConversionRow[];
-  /** Kalemin adı; yalnız uyarı metninde kullanılır. */
+  /** Alacağın dayandığı çek / senet kaydı. */
+  instrumentId?: string | null;
+  /** Kalemin adı; uyarı metninde ve kambiyo komisyonunu tanımada kullanılır. */
   description?: string | null;
   /** Vekâlet ücretinin kayıtlı kaynağı; yalnız gösterim adı içindir. */
   attorneyFeeBasis?: string | null;
@@ -196,7 +198,13 @@ export type PrincipalStopCode =
   | 'FX_START_BEFORE_MATURITY'
   | 'FX_RECORDED_INTEREST_CONVERSION'
   | 'FX_PAYMENT_BEFORE_CONVERSION'
-  | 'FX_COMPONENT_NOT_CONVERTED';
+  | 'FX_COMPONENT_NOT_CONVERTED'
+  /** Çek / senet kaydıyla çelişen başlangıç, komisyon ya da tazminat (orchestration/negotiable-instrument-rules.ts). */
+  | 'CHECK_PRESENTMENT_MISSING'
+  | 'CHECK_START_BEFORE_PRESENTMENT'
+  | 'NOTE_START_BEFORE_MATURITY'
+  | 'INSTRUMENT_COMMISSION_LIMIT'
+  | 'CHECK_PENALTY_LIMIT';
 
 export interface ClaimBucketAssemblyResult {
   buckets: ClaimBucket[];

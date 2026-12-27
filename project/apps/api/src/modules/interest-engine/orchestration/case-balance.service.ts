@@ -53,6 +53,7 @@ import { filingDayOf, toClaimItemInput, toISO, toNum } from './claim-item-input'
 import { buildFeeBuckets, feeDayOf, type ComponentWarning, feeLabel } from './fee-buckets';
 import type { FxClaimForm } from '../../case/fx-claim/fx-claim';
 import { decideFxClaims, fxStopCarry, preFilingFxInterestBucket, toTry, toTryBucket, type FxConversionPlan } from './fx-claim-conversion';
+import { checkInstrumentClaims } from './negotiable-instrument-rules';
 import { splitRecordedInterest } from './recorded-interest';
 import { applyPaymentConversions, type ConvertedPaymentSource } from './payment-conversion';
 import { comparisonNeeds, rateWarnings } from '../calc-prep/rate-warnings';
@@ -689,7 +690,17 @@ export class CaseBalanceService {
       }))
       .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
 
-    const warnings: ComponentWarning[] = [...conversion.warnings, ...fx.warnings];
+
+    // Çek / senet kaydına bağlı alacak: başlangıç, komisyon ve tazminat denetimi
+    const instrumentIds = [...new Set(itemInputs.flatMap((item) => (item.instrumentId ? [item.instrumentId] : [])))];
+    const instrumentRows = instrumentIds.length === 0 ? [] : await (readContext ?? this.prisma).caseInstrument.findMany({
+      where: { id: { in: instrumentIds }, caseId, tenantId },
+      select: { id: true, instrumentType: true, maturityDate: true, presentmentDate: true },
+    });
+    const instruments = checkInstrumentClaims(itemInputs, asm.buckets, instrumentRows.map((row) => ({
+      id: row.id, instrumentType: row.instrumentType, maturityDate: toISO(row.maturityDate), presentmentDate: toISO(row.presentmentDate),
+    })));
+    const warnings: ComponentWarning[] = [...conversion.warnings, ...fx.warnings, ...instruments.warnings];
 
     // Kesinleşmeye bağlı başlangıç, kesinleşmiş ilam kaydı ister
     const finalizationDays = itemInputs.some((input) => input.interestStartDateProvenance === 'JUDGMENT_FINALIZATION_DATE')
@@ -697,9 +708,9 @@ export class CaseBalanceService {
       : [];
     const principalCarry: PrincipalCarryItem[] = [...asm.principalCarry];
     const finalPrincipals = asm.buckets.filter((bucket) => {
-      const fxStop = fx.stops.get(bucket.id);
-      if (fxStop) {
-        principalCarry.push(fxStopCarry(bucket, fxStop));
+      const stop = fx.stops.get(bucket.id) ?? instruments.stops.get(bucket.id);
+      if (stop) {
+        principalCarry.push(fxStopCarry(bucket, stop));
         return false;
       }
       const input = inputById.get(bucket.id);
@@ -749,7 +760,7 @@ export class CaseBalanceService {
     // ayrı döküm yolunda kalır (NO_PRINCIPAL_BASIS / ödemeliyse NO_BUCKETS).
     const componentBuckets: ClaimBucket[] = [...split.recorded];
     // Bakiyeyi durduran masraf / fer'i: günü yazılmamış ve ondan önce ödeme var (mahsup sırası kurulamaz) ya da faiz türü hesaplanmıyor
-    const stoppedFees: PrincipalCarryItem[] = [...orphanedInterest];
+    const stoppedFees: PrincipalCarryItem[] = [...orphanedInterest, ...instruments.overLimit];
     if (asm.buckets.length > 0 || asm.principalCarry.length > 0) {
       const fees = buildFeeBuckets(asm.projectionItems, inputById, { filingDay, asOfDate, finalizationDays, payments: paymentsInScope });
       componentBuckets.push(...fees.buckets);

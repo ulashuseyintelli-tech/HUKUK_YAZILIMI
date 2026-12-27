@@ -75,6 +75,8 @@ export interface UrunKaydi {
   items: Array<Record<string, any>>;
   payments: Array<ReturnType<typeof payment>>;
   judgments: Array<{ finalizationDate: Date }>;
+  /** Çek / senet kayıtları; kimlik `<kalem>s`. */
+  instruments: Array<Record<string, any>>;
   caseRow: Record<string, any>;
 }
 
@@ -118,7 +120,7 @@ function oranAlanlari(k: any, takip: string): Record<string, any> {
 
 export function urunKaydi(s: ReferansSenaryo): UrunKaydi {
   const g = s.girdi;
-  const out: UrunKaydi = { kayitReddi: null, items: [], payments: [], judgments: [], caseRow: { caseDate: day(g.takip_tarihi), interestType: 'YASAL', metadata: null } };
+  const out: UrunKaydi = { kayitReddi: null, items: [], payments: [], judgments: [], instruments: [], caseRow: { caseDate: day(g.takip_tarihi), interestType: 'YASAL', metadata: null } };
 
   const doviz = g.kalemler.find((k) => k.para_birimi !== 'TRY');
   if (doviz) {
@@ -146,6 +148,16 @@ export function urunKaydi(s: ReferansSenaryo): UrunKaydi {
       issueDate: k.tarih ?? k.borc_dogum_tarihi ? day(k.tarih ?? k.borc_dogum_tarihi) : null,
       dueDate: k.senet?.vade ?? k.vade ? day(k.senet?.vade ?? k.vade) : null,
     };
+    if (k.senet) {
+      x.instrumentId = `${k.id}s`;
+      const gun = (value?: string) => (value ? day(value) : null);
+      out.instruments.push({
+        id: x.instrumentId, instrumentType: k.senet.tur === 'BONO' ? 'SENET' : k.senet.tur, amount: sutun(k.senet.senet_bedeli ?? k.tutar), currency: k.para_birimi,
+        issueDate: gun(k.senet.keside_tarihi) ?? day('2020-01-01'), maturityDate: gun(k.senet.vade), presentmentDate: gun(k.senet.ibraz_tarihi),
+      });
+    }
+    if (k.alt_tur === 'KAMBIYO_KOMISYONU') x.description = 'Kambiyo komisyonu';
+    if (k.alt_tur === 'CEK_TAZMINATI') x.instrumentId = `${k.bagli_kalem}s`;
     if (itemType === 'ATTORNEY_FEE') x.attorneyFeeBasis = k.alt_tur === 'ICRA_VEKALET_UCRETI' ? 'ENFORCEMENT_TARIFF' : 'JUDGMENT_AWARDED';
     if (faizsiz) {
       Object.assign(x, { interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Faiz istenmiyor (sentetik)', noInterestConfirmedById: 'u1', noInterestConfirmedAt: day('2020-01-01') });
@@ -238,7 +250,11 @@ const DURMA_NEDENI: Record<string, (gun: string) => RegExp> = {
   TUR_DESTEKLENMIYOR: () => /Bilinmeyen interestTypeCode/,
   TUR_BELIRSIZ: () => /UNSUPPORTED_INTEREST_TYPE/,
   ORAN_EKSIK: () => /FIXED_RATE_REQUIRED/,
-  BASLANGIC_BELIRSIZ: () => /MISSING_START_DATE/,
+  BASLANGIC_BELIRSIZ: () => /MISSING_START_DATE|CHECK_PRESENTMENT_MISSING/,
+  CEK_BASLANGIC_IBRAZDAN_ONCE: () => /CHECK_START_BEFORE_PRESENTMENT/,
+  SENET_BASLANGIC_VADEDEN_ONCE: () => /NOTE_START_BEFORE_MATURITY/,
+  KOMISYON_ASIMI: () => /INSTRUMENT_COMMISSION_LIMIT/,
+  CEK_TAZMINATI_ASIMI: () => /CHECK_PENALTY_LIMIT/,
   KUR_GUNU_UYUMSUZ: () => /kur günü takip tarihiyle aynı olmalıdır/,
   KUR_YOK: () => /Türk Lirası karşılığını yazın|FX_RATE_MISSING/,
   KUR_SECIMI_YOK: () => /FX_CLAIM_FORM_MISSING/,
@@ -287,6 +303,6 @@ const BELLEK_ORANLARI = KATALOG.map((r, i) => ({
 export async function motoruCalistir(s: ReferansSenaryo): Promise<MotorSonucu> {
   const kayit = urunKaydi(s);
   if (kayit.kayitReddi) return kayittaDurdu(kayit.kayitReddi);
-  const servis = balanceService({ items: kayit.items, payments: kayit.payments, caseRow: kayit.caseRow, rates: BELLEK_ORANLARI, tables: { caseJudgment: kayit.judgments } });
+  const servis = balanceService({ items: kayit.items, payments: kayit.payments, caseRow: kayit.caseRow, rates: BELLEK_ORANLARI, tables: { caseJudgment: kayit.judgments, caseInstrument: kayit.instruments } });
   return motorSonucu(await servis.computeCaseBalance('t1', 'c1', s.girdi.hesap_gunu));
 }
