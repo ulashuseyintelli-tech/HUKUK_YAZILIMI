@@ -380,6 +380,31 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
       expect(hata.message).toContain('ikinci bir kalem eklemeyin');
     });
   });
+  describe('dosyasız çek taslağında tazminat, dosyalı yolla aynı kurala bağlıdır', () => {
+    const METIN_UCLARI = ['', '/preview', '/download'];
+    const taslak = (subCategory: string, ...ekler: object[]) => ({
+      fileNumber: '', filingDate: '2026-02-01', executionOffice: { name: '', city: '' }, creditors: [{ type: 'COMPANY', name: 'Sentetik Taslak A.Ş.' }], lawyers: [],
+      debtors: [{ type: 'COMPANY', role: 'BORCLU', name: 'Sentetik Borçlu Ltd.', address: '' }],
+      claimItems: [{ type: 'PRINCIPAL', description: 'Asıl Alacak', amount: 777.43, currency: 'TRY' }, ...ekler],
+      totals: { principal: 777.43, interest: 0, fees: 77.74, total: 855.17, currency: 'TRY' },
+      interestInfo: { type: 'TICARI', description: '', variableRate: true, demanded: false }, caseType: 'KAMBIYO', subCategory, executionPath: 'HACIZ',
+    });
+
+    it('kalemi yoksa metin durur; PDF çıkar', async () => {
+      for (const uc of METIN_UCLARI) expect({ uc, sonuc: await sonuc(`/template-engine/takip-talebi${uc}`, taslak('CEK')) }).toEqual({ uc, sonuc: 'CEK_TAZMINATI_KALEMI_YOK' });
+      expect(await sonuc('/template-engine/takip-talebi/pdf', taslak('CEK'))).toBe('ÜRETİLDİ');
+    });
+
+    it.each(['CHECK_PENALTY', 'COMPENSATION', 'CEK_TAZMINATI'])('kalemi varsa (%s) metin çıkar ve tazminatı ikinci kez istemez', async (type) => {
+      const talep = await sonuc('/template-engine/takip-talebi', taslak('CEK', { type, description: 'Çek Tazminatı', amount: 77.74, currency: 'TRY' }));
+      expect(talep).toContain('855,17');
+      expect(talep).not.toContain('%10 çek tazminatı');
+    });
+
+    it('senet taslağı etkilenmez', async () => {
+      expect(await sonuc('/template-engine/takip-talebi', taslak('SENET'))).toContain('855,17');
+    });
+  });
   describe('kambiyo metni kayıtlı faizle çelişirse durur', () => {
     it.each([['CEK', 'CHECK'], ['SENET', 'BOND']])('%s: kanuni faiz kayıtlıyken "ticari faizi" yazan metin çıkmaz; kaydı yazan PDF çıkar', async (tur, type) => {
       (globalThis as { testOrani?: number }).testOrani = 24;

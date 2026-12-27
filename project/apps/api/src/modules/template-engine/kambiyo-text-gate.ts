@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { EXPECTED_LEGACY_MIRROR } from '../uyap/numeric-interest-projection.adapter';
+import { CLIENT_PENALTY_TYPES } from './template-case-classification';
 
 /** Çek / senet takip talebinin METİN biçimi şablondaki sabit cümleyi basar; cümle kayıtlı alacakla çelişiyorsa metin üretilmez. SAF. */
 
@@ -9,13 +10,13 @@ export const CHECK_PENALTY_MISSING_MESSAGE =
 /** Tazminat genel "Tazminat" türüyle kayıtlıysa yeni kalem açmak onu ikinci kez istetir. */
 const OTHER_PENALTY_NOTE = ' Dosyada "Tazminat" türünde bir kalem var; bu çek tazminatıysa ikinci bir kalem eklemeyin, takip talebini PDF ya da Word olarak alın.';
 
-/** Tazminat kalemi tutarıyla toplamın içindedir: sabit cümle onu ikinci kez istemez. */
-export const hasCheckPenaltyItem = (items: ReadonlyArray<{ readonly type: string }>): boolean => items.some((item) => item.type === 'CHECK_PENALTY');
+/** Tazminat kalemi tutarıyla toplamın içindedir: sabit cümle onu ikinci kez istemez. Taslak kalemi eski tür adıyla gelebilir. */
+export const hasCheckPenaltyItem = (items: ReadonlyArray<{ readonly type: string }>): boolean => items.some((item) => CLIENT_PENALTY_TYPES.has(String(item.type).toUpperCase()));
 export const withoutFixedCheckPenalty = (text: string): string => text.replace(/icra gideri, vek\.ücr\., %10 çek tazminatı ve/g, 'icra gideri, vek.ücr. ve');
 
 /// <remarks>
 /// Çağrıldığı yerler:
-///  - TemplateEngineService.getCaseData() (dosyadan üretilen çek takip talebinin metin biçimi)
+///  - TemplateEngineService.getCaseData() (dosyadan üretilen çek takip talebinin metin biçimi), withDraftInterest() (dosyasız taslağın metni)
 /// </remarks>
 export function assertCheckPenaltyRecorded(items: ReadonlyArray<{ readonly type: string }>): void {
   if (!hasCheckPenaltyItem(items)) throw new BadRequestException({ code: CHECK_PENALTY_MISSING_CODE, message: CHECK_PENALTY_MISSING_MESSAGE + (items.some((item) => item.type === 'PENALTY') ? OTHER_PENALTY_NOTE : '') });

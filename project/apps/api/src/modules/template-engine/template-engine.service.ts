@@ -1084,12 +1084,17 @@ export class TemplateEngineService {
   /// </remarks>
   async withDraftInterest(data: TemplateData, format: DocumentFormat): Promise<TemplateData> {
     const sent = data.interestInfo;
-    if (sent.demanded === false) return { ...data, interestInfo: NO_INTEREST_DEMAND };
+    const kind = format === 'TEXT' ? this.resolveSelection(data).kind : null;
+    if (sent.demanded === false) {
+      if (kind === 'KAMBIYO_CEK') assertCheckPenaltyRecorded(data.claimItems);
+      return { ...data, interestInfo: NO_INTEREST_DEMAND };
+    }
     const interestInfo = await this.buildInterestInfo(sent.type, sent.type, data.totals.currency, data.filingDate || null);
     if (interestInfo.rate === undefined && printsInterestDemand('takip-talebi', format)) throw interestRateUnverifiedError();
     assertInterestCodesVerified(unverifiedInterestCodes(true, sent.type, [])); // soru 22-A
     // Çek / senet metni sabit "ticari faizi" yazar; taslakta başka tür seçiliyse metin çıkmaz
-    if (format === 'TEXT' && sent.type !== 'TICARI' && isKambiyoKind(this.resolveSelection(data).kind)) throw kambiyoInterestConflictError();
+    if (kind && sent.type !== 'TICARI' && isKambiyoKind(kind)) throw kambiyoInterestConflictError();
+    if (kind === 'KAMBIYO_CEK') assertCheckPenaltyRecorded(data.claimItems);
     return { ...data, interestInfo };
   }
   
