@@ -19,7 +19,7 @@ export function interestRateUnverifiedError(): BadRequestException {
 /** "Faiz işler" beyanı ikinci kişinin onayını beklerken belge sessizce faizsiz çıkmaz. */
 export const INTEREST_DECLARATION_PENDING_CODE = 'FAIZ_BEYANI_ONAY_BEKLIYOR';
 export const INTEREST_DECLARATION_PENDING_MESSAGE =
-  'Dosyada bir alacak kalemi için verilen "faiz işler" beyanı onay bekliyor. Onay sonuçlanmadan üretilecek belge faizsiz çıkacağı için belge üretilmedi.';
+  'Dosyada bir alacak kalemi için verilen "faiz işler" beyanı ya da seçilen faiz türü onay bekliyor. Onay sonuçlanmadan üretilecek belge faizsiz çıkacağı için belge üretilmedi.';
 
 export function interestDeclarationPendingError(): BadRequestException {
   return new BadRequestException({ code: INTEREST_DECLARATION_PENDING_CODE, message: INTEREST_DECLARATION_PENDING_MESSAGE });

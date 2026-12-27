@@ -260,10 +260,11 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       lawyerId = (await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId: lawyerUserId, name: 'Sentetik', surname: 'Avukat', lawyerRank: 'AUTHORIZED', tckn: syntheticTckn(1) } })).id;
     });
     // Beyan gerçek yoldan verilir: kalem değişikliği ikinci kişinin onayını bekler, kalem kaydı değişmez.
-    const declare = async (caseId: string) => {
+    const FAIZ_ISLER = { interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestStartDate: '2026-02-01', interestStartDateProvenance: 'JUDGMENT_FINALIZATION_DATE' };
+    const declare = async (caseId: string, patch: object = FAIZ_ISLER) => {
       await prisma.caseLawyer.create({ data: { caseId, lawyerId, role: 'ASSIGNED', casePermissions: { canEditFinance: true } } });
       const item = await prisma.claimItem.findFirstOrThrow({ where: { caseId }, orderBy: { createdAt: 'desc' } });
-      const sent = await app.get(ClaimItemService, { strict: false }).updateFromUser(tenantId, lawyerUserId, item.id, { interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestStartDate: '2026-02-01', interestStartDateProvenance: 'JUDGMENT_FINALIZATION_DATE' } as never);
+      const sent = await app.get(ClaimItemService, { strict: false }).updateFromUser(tenantId, lawyerUserId, item.id, patch as never);
       expect(sent.approvalRequired).toBe(true);
       return prisma.officeApprovalRequest.findFirstOrThrow({ where: { tenantId, targetRef: item.id, status: 'PENDING_APPROVAL' } });
     };
@@ -275,11 +276,19 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       const caseId = await seedCase(data, items, extra);
       const istek = await declare(caseId);
       expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), BEKLIYOR));
-      expect(json(await call(ratePaths(caseId)[0])).message).toContain('beyanı onay bekliyor');
+      expect(json(await call(ratePaths(caseId)[0])).message).toContain('onay bekliyor');
       expect(await outcomes(orderPaths(caseId))).toEqual(all(orderPaths(caseId), 'ÜRETİLDİ'));
       expect((await get(`/uyap/xml/case/${caseId}`)).status).toBe(400);
       await prisma.officeApprovalRequest.update({ where: { id: istek.id }, data: { status: 'REJECTED', decidedAt: new Date() } });
       expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), 'ÜRETİLDİ'));
+    });
+
+    it('yan alacağa yalnız faiz türü seçen talep de belgeyi durdurur; faizle ilgisiz talep durdurmaz', async () => {
+      const [turlu, tutar] = [await seedCase({}, [{ itemType: 'YARGILAMA_GIDERI', ...BELIRSIZ }]), await seedCase({}, [{ itemType: 'YARGILAMA_GIDERI', ...BELIRSIZ }])];
+      await declare(turlu, { interestType: 'YASAL' });
+      expect(await outcomes(ratePaths(turlu))).toEqual(all(ratePaths(turlu), BEKLIYOR));
+      await declare(tutar, { amount: 900 });
+      expect(await outcomes(ratePaths(tutar))).toEqual(all(ratePaths(tutar), 'ÜRETİLDİ'));
     });
   });
 

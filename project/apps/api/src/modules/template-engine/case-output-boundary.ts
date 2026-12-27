@@ -54,8 +54,8 @@ const judgmentsOf = (prisma: CaseReader, caseId: string, tenantId: string) =>
   prisma.caseJudgment.findMany({ where: { caseId, tenantId }, select: { id: true }, take: 1 });
 
 /**
- * Dosyanın kalemlerinden biri için onay bekleyen "faiz işler" beyanı var mı? Kalem kaydı onaya kadar değişmediğinden beyan yalnız
- * onay talebinde görünür.
+ * Dosyanın kalemlerinden biri için faiz isteyecek bir değişiklik onay bekliyor mu ("faiz işler" beyanı ya da seçilen faiz türü)?
+ * Kalem kaydı onaya kadar değişmediğinden değişiklik yalnız onay talebinde görünür.
  */
 /// <remarks>
 /// Çağrıldığı yerler:
@@ -67,7 +67,10 @@ export async function hasPendingInterestDeclaration(prisma: Pick<PrismaClient, '
     where: { tenantId, status: 'PENDING_APPROVAL', targetType: CLAIM_ITEM_TARGET_TYPE, targetRef: { in: claimItemIds } },
     select: { savedIntent: true },
   });
-  return requests.some(({ savedIntent }) => (savedIntent as unknown as Partial<ClaimItemHighImpactSavedIntent> | null)?.proposedPatch?.interestAccrualStatus === 'ACCRUES');
+  return requests.some(({ savedIntent }) => {
+    const patch = (savedIntent as unknown as Partial<ClaimItemHighImpactSavedIntent> | null)?.proposedPatch;
+    return patch?.interestAccrualStatus === 'ACCRUES' || (patch?.interestAccrualStatus !== 'NO_INTEREST' && Boolean(patch?.interestType || patch?.interestTypeCode));
+  });
 }
 
 export const ILAMSIZ_WITH_ILAM_RECORD: ProceedingSelectionWarning = 'ILAMSIZ_SECILDI_ILAM_KAYDI_VAR';
