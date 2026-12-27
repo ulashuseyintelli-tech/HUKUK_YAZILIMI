@@ -230,14 +230,17 @@ export function resolveInterestType(input: InterestTypeInput): InterestTypeResul
   const defaultCommercial = getDefaultCommercialStatus(kalemTuru);
   const isCommercial = userIsCommercial ?? defaultCommercial;
   
-  // 2. Kambiyo senetleri için özel kural (TTK gereği her zaman ticari)
+  // 2. Kambiyo senetlerinde avans önerilir; seçimi avukat değiştirebilir (3095 s.K. m.2/2: "istenebilir")
   if (kalemTuru === 'CEK' || kalemTuru === 'SENET' || documentSource === 'KAMBIYO') {
     return {
       interestType: 'TICARI_DEGISEN',
-      explanation: 'Kambiyo senetleri (çek/senet) için TTK gereği ticari temerrüt faizi uygulanır.',
+      explanation: 'Çek ve senette TCMB avans oranı önerilir (3095 s.K. m.2/2); başka bir tür seçebilirsiniz.',
       isCommercial: true,
-      canOverride: false, // Kambiyo için değiştirilemez
-      alternatives: [],
+      canOverride: true,
+      alternatives: [
+        { code: 'YASAL', label: 'Yasal Faiz', reason: 'Avans oranı istenmiyor' },
+        { code: 'AKDI', label: 'Akdi Faiz', reason: 'Senette oran yazılı' },
+      ],
     };
   }
   

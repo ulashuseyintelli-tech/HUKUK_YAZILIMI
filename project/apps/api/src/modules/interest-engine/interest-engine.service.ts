@@ -713,6 +713,17 @@ export class InterestEngineService {
       return { success: false, error: { code: 'RATE_NOT_FOUND', message: `Faiz türü tanınmıyor: ${interestType}` } };
     }
 
+    // Döviz alacağında kaleme yazılı oran, kaynağı oran çizelgesinde olmadan hesaba girmez (motorla aynı kural); çizelge burada okunmaz
+    if (currency !== 'TRY' && requiresFixedRate(interestType)) {
+      return {
+        success: false,
+        error: {
+          code: 'RATE_NOT_FOUND',
+          message: `${currency} alacağında yazılı oran tek başına hesaba girmez; oranın yazılı kaynağı (sözleşme maddesi, ilam ya da banka yazısı) alacağın oran çizelgesinde kayıtlı olmalıdır. Ön izleme çizelgeyi okumaz; kaynağı kayıtlı alacağın faizi dosyanın Hesap Özeti ekranında görünür.`,
+        },
+      };
+    }
+
     // 2. Dönemin oranları: sabit oran kullanıcının yazdığı değerdir, değişken oran `rate_schedule` satırlarıdır.
     // Eksik gün varsa tahmin üretilmez.
     let rates: RateEntry[];
