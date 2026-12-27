@@ -244,7 +244,7 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
     const hidden = await remove(actors.adminNone);
     expect([hidden.status, hidden.body.code]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY']);
     expect(hidden.body.message).toBe(
-      open.body.message.replace('1 masraf talebi (ExpenseRequest)', 'müvekkil mali kaydı (türü ve adedi, görme yetkiniz olmadığı için gösterilmiyor)'),
+      open.body.message.replace('1 masraf talebi (ExpenseRequest)', 'müvekkil mali kaydı (görme yetkiniz olmadığı için bulunup bulunmadığı, türü ve adedi gösterilmiyor)'),
     );
     expect(await db.case.count({ where: { id: w.caseId } })).toBe(1);
   });

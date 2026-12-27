@@ -171,4 +171,24 @@ dbDescribe('Soru 17 — müvekkil mali kaydının varlığını açan izler (ger
     await w.allow(w.admin, w.b);
     expect(actions(await read())).toContain('MONTHLY_STATEMENT_SKIP_RESOLVED');
   });
+
+  it('dosya silme reddi: B mali kaydı olan ve olmayan dosyada ileti aynıdır', async () => {
+    const draft = async (tag: string) => {
+      const caseId = (await db.case.create({ data: { tenantId: w.tenantId, fileNumber: `${tag}-${w.suffix}`, type: 'GENERAL_EXECUTION', clientId: w.b, createdById: w.admin.userId } as never })).id;
+      const caseClientId = (await db.caseClient.create({ data: { caseId, clientId: w.b, role: 'ALACAKLI' } })).id;
+      await db.caseDocument.create({ data: { caseId, documentType: 'OTHER', title: 'Sentetik dilekçe' } });
+      return { caseId, caseClientId };
+    };
+    const [plain, paid] = [await draft('KS'), await draft('KP')];
+    await db.clientPayout.create({ data: { tenantId: w.tenantId, ...paid, amount: 5, idempotencyKey: `silme-${w.suffix}`, paidById: w.admin.userId } });
+    const remove = async (caseId: string) => { const res = await request(w.server).delete(`/api/cases/${caseId}`).set('Authorization', `Bearer ${w.admin.token}`); return [res.status, res.body.message]; };
+    await w.allow(w.admin, w.a);
+    const [without, withRecord] = [await remove(plain.caseId), await remove(paid.caseId)];
+    expect(without[0]).toBe(409);
+    expect(withRecord).toEqual(without);
+    expect(without[1]).toContain('1 belge');
+    await w.allow(w.admin, w.b);
+    expect((await remove(paid.caseId))[1]).toContain('1 müvekkil ödemesi');
+    expect((await remove(plain.caseId))[1]).not.toContain('müvekkil mali kaydı');
+  });
 });
