@@ -6,7 +6,7 @@ import {
   Logger,
   Optional,
 } from "@nestjs/common";
-import { Prisma, Tebligat } from "@prisma/client";
+import { Prisma, ServiceOccurrence, Tebligat } from "@prisma/client";
 import { randomUUID } from "crypto";
 import { PrismaService } from "../../prisma/prisma.service";
 import { limited } from "@/common/f03-boundary";
@@ -15,16 +15,17 @@ import { addressFullText } from "../debtor/address-edit";
 import { AuditService } from "../audit/audit.service";
 import { addressVerificationFields } from "../debtor/address-verification-basis";
 import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit, justifyForeignAddress } from "../debtor/foreign-address-selection";
-import { DELIVERY_STATUSES } from "../debtor/service-status-history";
+import { CARD_FOLLOWED, CARD_KEPT, correctionNote, DATE_REMOVED, DELIVERY_STATUSES, lockServiceStatus } from "../debtor/service-status-history";
 import { AWAITING_TK21_2_REVIEW, awaitsTk212Review, describeTk212Review, separateReviewOf, tk212DecisionOf } from "../debtor/tk212-review";
 import { isServed, legalServiceDayOf, NOT_CALCULATED, NOT_STOPPED, type Notice, noticeTerm, type ServiceTerm } from "../debtor/service-term";
 import { addCalendarDays, calendarDay, showDay } from "../legal-deadline/execution-period";
 import { type NoticeRecord, noticeRecordOf, withNoticeRecord } from "../legal-deadline/notice-record";
-import { ServiceOccurrenceDeadlineCalculationService } from "../legal-deadline/service-occurrence-deadline-calculation.service";
+import { CALCULATION_VERSION, ServiceOccurrenceDeadlineCalculationService } from "../legal-deadline/service-occurrence-deadline-calculation.service";
 import { serviceDateConflicts, type ServiceDateConflict } from "../debtor/service-date-conflict";
 import { CHOOSE_DEBTOR, debtorLinkOf, isThirdPartyNotice, TO_DEBTOR_TYPES } from "../debtor/tebligat-debtor-link";
 import { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
 import { closeTk212ReviewTask, openTk212ReviewTask } from "./tk212-review-task";
+import { correctedNotice, enteredDay, entersOwnDay, isoDay, postalFactsOf, recordedDays, sameNoticeDay } from "./service-date-correction";
 import { foldField } from "@/common/address-hash.util";
 import { UetsService } from "./uets.service"; // PR-S1: UETS/KEP teslim durumu sorgulama
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
@@ -37,6 +38,7 @@ import { SubstituteRecipientBasis as PrismaSubstituteRecipientBasis } from "@pri
 import { DomainEventIngestService } from "../icrabot/domain-event-ingest/domain-event-ingest.service";
 import { DomainEvent } from "../icrabot/domain-event-ingest/domain-event-ingest.types";
 import {
+  CorrectServiceDateDto,
   CreateTebligatDto,
   RecordPttResultDto,
   UpdateTebligatDto,
@@ -88,29 +90,6 @@ export const ELECTRONIC_DELIVERY_TO_TEBLIGAT_STATUS: Record<string, TebligatStat
 const RESULT_ENTERED = "Posta sonucu girilmiş tebligatın durumu ve teslim tarihi buradan değiştirilemez. Düzeltmek için posta sonucunu yeniden girin.";
 const RESULT_ONLY = "Tebliğ sonucu ve günü buradan yazılmaz. Evrakın posta sonucunu, elektronik ya da ilanen tebliğde tebliğ gününü girin.";
 const RESULT_STATUSES: readonly string[] = ["TESLIM_EDILDI", "MUHTARLIGA_BIRAKILDI", "TEBLIG_EDILMIS_SAYILDI", "IADE_GELDI"];
-const OWN_DAY_CHANNELS: readonly string[] = ["UETS", "KEP", "ILANEN"];
-
-const isoDay = (day: Date | null | undefined) => (day ? calendarDay(day).toISOString().slice(0, 10) : null);
-
-/** Girilen gün (Türkiye takvimi); boşsa undefined. İleri bir gün kabul edilmez. */
-function enteredDay(label: string, value: string | null | undefined): string | undefined {
-  if (!value) return undefined;
-  const instant = new Date(value);
-  if (Number.isNaN(instant.getTime())) throw new BadRequestException(`${label} geçerli bir tarih değil.`);
-  const day = calendarDay(instant);
-  if (day > calendarDay(new Date())) throw new BadRequestException(`${label} ileri bir gün olamaz; mazbatadaki günü yazın.`);
-  return isoDay(day)!;
-}
-
-/** Evrakın düzeltme geçmişine yazılan günleri. */
-const recordedDays = (row: Notice & Pick<Tebligat, "pttResult" | "pttResultDate" | "muhtarlikDate">): Record<string, string | null> => ({
-  sonuc: row.pttResult,
-  teblig: isoDay(legalServiceDayOf(row)),
-  muhtar: isoDay(row.muhtarlikDate),
-  yapistirma: isoDay(row.ilanDate),
-  teslim: isoDay(row.deliveredAt),
-  postaSonucu: isoDay(row.pttResultDate),
-});
 
 @Injectable()
 export class TebligatService {
@@ -189,7 +168,7 @@ export class TebligatService {
     return Promise.all(rows.map(async (row) => {
       const tebligat = row as unknown as Tebligat;
       const awaiting = awaitsTk212Review(tebligat);
-      const contradicted = !limited && tebligat.status === "MUHTARLIGA_BIRAKILDI" && tebligat.tk21Type === "TK_21_2";
+      const contradicted = !limited && tebligat.status === "MUHTARLIGA_BIRAKILDI" && tebligat.tk21Type === "TK_21_2" && !noticeRecordOf(tebligat.metadata).irregular;
       const required = awaiting || (contradicted && (await tk212DecisionOf(this.prisma, tenantId, tebligat)) === "NOT_APPLICABLE");
       return {
         ...row,
@@ -560,7 +539,7 @@ export class TebligatService {
    */
   async recordPttResult(tenantId: string, id: string, input: RecordPttResultDto, actorUserId: string) {
     const stored = await this.findById(tenantId, id);
-    if (OWN_DAY_CHANNELS.includes(stored.channel)) {
+    if (entersOwnDay(stored.channel)) {
       throw new BadRequestException("Elektronik ya da ilanen tebligata posta sonucu girilmez; tebliğ gününü evraktaki tebliğ günü alanından yazın.");
     }
     const dto = this.withEnteredDays(input);
@@ -766,26 +745,7 @@ export class TebligatService {
       // (bounded-context dışı). Repository'nin KENDİ konvansiyonuna uyulur: tüm case-scoped event'ler
       // aggregateType='Case'+aggregateId=caseId kullanır (bkz. PAYMENT_REVERSED emsali); occurrence'a
       // özgü alanlar (serviceOccurrenceId dahil) payload'da taşınır.
-      const event: DomainEvent = {
-        header: {
-          eventId: randomUUID(),
-          aggregateType: "Case",
-          aggregateId: tebligat.caseId,
-          eventType: "SERVICE_OCCURRENCE_RECORDED",
-          occurredAt: serviceOccurrenceOccurredOn.toISOString(),
-          occurredAtConfidence: "USER_DECLARED",
-          actor: { type: "HUMAN", userId: actorUserId },
-          tenantId,
-        },
-        payload: {
-          serviceOccurrenceId: occurrenceResult.occurrence.id,
-          sourceTebligatId: tebligat.id,
-          occurrenceType: "POSTAL_DELIVERY_RESULT",
-          occurredOn: serviceOccurrenceOccurredOn.toISOString(),
-          recordedAt: occurrenceResult.occurrence.recordedAt.toISOString(),
-        },
-      };
-      await this.domainEventIngestService.appendInTransaction(tx, event);
+      await this.appendOccurrenceEvent(tx, occurrenceResult.occurrence, actorUserId, serviceOccurrenceOccurredOn);
 
       if (review) await openTk212ReviewTask(tx, { tenantId, caseId: tebligat.caseId, tebligatId: id, kind: separate ? "SEPARATE" : tk21Type === Tk21Type.TK_21_1 && !tebligSayilmaDate ? "TK_21_1_DATE" : "TK_21_2", description: [review.text, ...declared].filter(Boolean).join(" ") });
       else if (term?.status === "REVIEW") await openTk212ReviewTask(tx, { tenantId, caseId: tebligat.caseId, tebligatId: id, kind: "TERM", description: term.text });
@@ -842,6 +802,164 @@ export class TebligatService {
         (dateUnknown ? ` Dikkat: borçludaki tebliğ tarihinin (${keptDate}) hangi kayda dayandığı doğrulanamadı; bu tarih geri alınmadı, kontrol edin.` : "") +
         (keptDate && !dateUnknown ? ` Borçluda bu tebligata bağlı olmayan tebliğ tarihi duruyor: ${keptDate}.` : ""),
     };
+  }
+
+  private async appendOccurrenceEvent(
+    tx: Prisma.TransactionClient, occurrence: Pick<ServiceOccurrence, "id" | "caseId" | "tenantId" | "sourceTebligatId" | "recordedAt">, actorUserId: string, occurredOn: Date,
+  ): Promise<void> {
+    const event: DomainEvent = {
+      header: {
+        eventId: randomUUID(),
+        aggregateType: "Case",
+        aggregateId: occurrence.caseId,
+        eventType: "SERVICE_OCCURRENCE_RECORDED",
+        occurredAt: occurredOn.toISOString(),
+        occurredAtConfidence: "USER_DECLARED",
+        actor: { type: "HUMAN", userId: actorUserId },
+        tenantId: occurrence.tenantId,
+      },
+      payload: {
+        serviceOccurrenceId: occurrence.id,
+        sourceTebligatId: occurrence.sourceTebligatId,
+        occurrenceType: "POSTAL_DELIVERY_RESULT",
+        occurredOn: occurredOn.toISOString(),
+        recordedAt: occurrence.recordedAt.toISOString(),
+      },
+    };
+    await this.domainEventIngestService.appendInTransaction(tx, event);
+  }
+
+  /**
+   * Tebliğ tarihinin evrakta düzeltilmesi (owner kararı 27.12.2026, soru 71). Evrak, düzeltme geçmişi, borçlu kartı, olgu kaydı, kayıtlı süre,
+   * inceleme görevi ve denetim kaydı aynı işlemde yazılır. Elektronik ve ilanen tebligatta ilk giriş de buradandır; postada sonuç önce girilir.
+   * Kartın günü başka tebliğ edilmiş evraka aitse kart değişmez, bu yanıtta söylenir.
+   */
+  async correctServiceDate(tenantId: string, id: string, dto: CorrectServiceDateDto, actorUserId: string) {
+    const { audit, deadlines } = this;
+    if (limited || !audit || !deadlines) throw new ConflictException("Bu kurulumda tebliğ tarihi düzeltilemez.");
+    const stored = (await this.findById(tenantId, id)) as unknown as Tebligat;
+    const served = isServed(stored);
+    if (!served && (!entersOwnDay(stored.channel) || stored.status === "IPTAL")) {
+      throw new ConflictException(
+        stored.status === "IPTAL" ? "İptal edilmiş evraka tebliğ günü yazılmaz." : "Bu evrakta tebliğ kaydı yok; günler posta sonucu girilirken yazılır. Önce posta sonucunu girin.",
+      );
+    }
+    const reason = dto.reason?.trim() ?? "";
+    if (served && !reason) throw new BadRequestException("Tebliğ tarihini düzeltmek için gerekçe yazın.");
+    if (!dto.irregular && stored.tk21Type === "TK_21_2" && (await tk212DecisionOf(this.prisma, tenantId, stored)) === "NOT_APPLICABLE") {
+      throw new ConflictException("Bu adres için TK 21/2 uygulanamaz kararı kayıtlı. Tarihi düzeltmek yerine sonucu yeniden girin ya da tebliği usulsüz olarak işaretleyin.");
+    }
+
+    const { data, record } = correctedNotice(stored, dto);
+    if (!served) data.status = stored.channel === "ILANEN" ? "TEBLIG_EDILMIS_SAYILDI" : "TESLIM_EDILDI";
+    const draft = { ...stored, ...data, metadata: withNoticeRecord(stored.metadata, record) as Prisma.JsonObject };
+    const newDay = legalServiceDayOf(draft);
+    if (!served && !newDay) throw new BadRequestException(stored.channel === "ILANEN" ? "İlan gününü yazın." : "Evrakın elektronik adrese ulaştığı günü yazın.");
+    if (served && !newDay && !record.irregular) throw new BadRequestException("Bu günlerle tebliğ günü belirlenemiyor. Mazbatadaki günleri eksiksiz yazın.");
+    // Rejimli evrakta ve elektronik tebligatta hukuki gün ayrıca durur; beyan günü mazbatadaki günün üstüne yazılmaz.
+    if (!record.irregular && (stored.tk21Type || entersOwnDay(stored.channel))) draft.tebligSayilmaDate = data.tebligSayilmaDate = newDay;
+    const [from, to] = [recordedDays(stored), recordedDays(draft)];
+    const changed = !served || JSON.stringify(from) !== JSON.stringify(to) || isoDay(stored.tebligSayilmaDate) !== isoDay(draft.tebligSayilmaDate);
+    const nextRecord: NoticeRecord = changed && served
+      ? { ...record, corrections: [...(record.corrections ?? []), { at: new Date().toISOString(), by: actorUserId, reason, from, to }] }
+      : record;
+    const term = (await noticeTerm(this.legalPeriods, tenantId, draft))!;
+    const objectionDays = term.status === "OK" && newDay ? (await this.legalPeriods?.termFor(tenantId, stored.caseId, newDay))?.objectionDays : null;
+    const caseDebtorId = stored.caseDebtorId ?? (await debtorLinkOf(this.prisma, tenantId, stored))?.id ?? null;
+    const [oldText, newText] = [isoDay(legalServiceDayOf(stored)), isoDay(newDay)].map((day) => (day ? showDay(new Date(day)) : "yok"));
+    let card: { followed: boolean; note: string } = { followed: false, note: "" };
+    let synced: Awaited<ReturnType<DebtorService["syncServiceStatusInTx"]>> = null;
+
+    const tebligat = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Tebligat" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR NO KEY UPDATE`;
+      const current = await tx.tebligat.findFirst({ where: { id, tenantId }, select: { updatedAt: true } });
+      if (current?.updatedAt.getTime() !== stored.updatedAt.getTime()) throw new ConflictException("Evrak bu sırada değişti. Listeyi yenileyip yeniden deneyin.");
+
+      const status = TEBLIGAT_TO_SERVICE_STATUS[draft.status];
+      card = await this.cardFollows(tx, tenantId, caseDebtorId, id, newDay);
+      if (!changed && !card.followed) throw new BadRequestException("Yazılan günler evraktakiyle aynı; değişiklik yok.");
+      const updated = await tx.tebligat.update({
+        where: { id },
+        data: {
+          ...data, ...(caseDebtorId && !stored.caseDebtorId && { caseDebtorId }), metadata: withNoticeRecord(stored.metadata, nextRecord),
+        } as Prisma.TebligatUncheckedUpdateInput,
+      });
+      if (card.followed) {
+        synced = await this.debtorService.syncServiceStatusInTx(tx, {
+          tenantId, caseDebtorId: caseDebtorId!, newStatus: status, channel: stored.channel === "PTT" ? "NORMAL" : stored.channel,
+          addressId: stored.addressId, addressText: stored.addressText, userId: actorUserId,
+          ...(newDay ? { actionDate: newDay } : { withoutDate: true }),
+          ...(served && { note: correctionNote(`${newDay ? "Tebliğ tarihi evrakta düzeltildi" : DATE_REMOVED}: ${oldText} → ${newText}. ${reason}`) }),
+        });
+      }
+
+      const facts = entersOwnDay(stored.channel) ? null : postalFactsOf(draft); // elektronik ve ilanen tebliğin olgu kaydı tutulmaz
+      if (facts) await this.replaceOccurrence(tx, draft, facts, { actorUserId, reason, cardWritten: card.followed, objectionDays: objectionDays ?? null });
+      else await deadlines.supersedeInTransaction(tx, tenantId, id);
+
+      if (term.status === "REVIEW") await openTk212ReviewTask(tx, { tenantId, caseId: stored.caseId, tebligatId: id, kind: "TERM", description: term.text });
+      else await closeTk212ReviewTask(tx, tenantId, id);
+      await audit.logInTransaction(tx, {
+        tenantId, action: served ? "TEBLIGAT_SERVICE_DATE_CORRECTED" : "TEBLIGAT_SERVICE_DATE_ENTERED", entityType: "TEBLIGAT", entityId: id, userId: actorUserId,
+        oldValues: from, newValues: to, metadata: { reason: reason || null, caseDebtorId, cardFollowed: card.followed },
+      });
+      return updated;
+    });
+
+    if (!served && synced) {
+      const { debtorId, addressId, newStatus, channel, returnReason } = synced as NonNullable<typeof synced>;
+      await this.debtorService.runServiceResultIntelligence(tenantId, debtorId, addressId, newStatus, channel, returnReason);
+    }
+    return {
+      tebligat, serviceTerm: term, cardFollowed: card.followed,
+      message: `${served ? "Tebliğ tarihi düzeltildi; eski gün geçmişte." : "Tebliğ günü kaydedildi."} ${term.text}${card.note ? ` ${card.note}` : ""}`,
+    };
+  }
+
+  /** Kart evrakı izler mi: kartın günü borçlunun başka tebliğ edilmiş evrakına aitse ya da zaten aynıysa yazılmaz. Kart satırını kilitler. */
+  private async cardFollows(
+    tx: Prisma.TransactionClient, tenantId: string, caseDebtorId: string | null, tebligatId: string, newDay: Date | null,
+  ): Promise<{ followed: boolean; note: string }> {
+    if (!caseDebtorId || !(await lockServiceStatus(tx, caseDebtorId))) return { followed: false, note: "" };
+    const card = await tx.caseDebtor.findFirst({ where: { id: caseDebtorId, case: { tenantId } }, select: { serviceStatus: true, deliveredAt: true } });
+    if (!card) return { followed: false, note: "" };
+    const cardDay = DELIVERY_STATUSES.includes(card.serviceStatus ?? "") ? isoDay(card.deliveredAt) : null;
+    if (DELIVERY_STATUSES.includes(card.serviceStatus ?? "") && cardDay === isoDay(newDay)) return { followed: false, note: "" };
+    const others = cardDay ? await tx.tebligat.findMany({ where: { tenantId, caseDebtorId, id: { not: tebligatId } } }) : [];
+    if (others.some((row) => isServed(row) && isoDay(legalServiceDayOf(row)) === cardDay)) {
+      return { followed: false, note: `Borçlu kartındaki tebliğ günü (${showDay(new Date(cardDay!))}) başka bir evraka ait; değişmedi.` };
+    }
+    return { followed: true, note: newDay ? "Borçlu kartı da bu güne alındı." : "Borçlu kartındaki tebliğ günü kaldırıldı." };
+  }
+
+  /**
+   * Düzeltilen günün olgu kaydını eskisinin yerine yazar ve kayıtlı süreyi aynı işlemde yeniler. Olgusu olmayan eski evrakta, karta satır
+   * yazılmadıysa olgu üretilmez: borçludaki eski satırın bu evraka ait olduğu kanıtlanamaz.
+   */
+  private async replaceOccurrence(
+    tx: Prisma.TransactionClient, row: Tebligat, facts: NonNullable<ReturnType<typeof postalFactsOf>>,
+    by: { actorUserId: string; reason: string; cardWritten: boolean; objectionDays: number | null },
+  ): Promise<void> {
+    const { tenantId, id: sourceTebligatId } = row;
+    const previous = await tx.serviceOccurrence.findFirst({
+      where: { tenantId, sourceTebligatId, status: "ACTIVE", occurrenceType: "POSTAL_DELIVERY_RESULT" }, orderBy: { recordedAt: "desc" },
+    });
+    const fields = {
+      ...facts, occurrenceType: "POSTAL_DELIVERY_RESULT" as const, sourceSystemCode: "MANUAL", occurredAt: null, timePrecision: "DATE_ONLY" as const,
+      addressTypeAtOccurrence: row.addressType, barcodeNo: row.barcodeNo, sourceNote: `Tebliğ tarihi düzeltildi: ${by.reason}`.slice(0, 500), evidenceReference: null,
+    };
+    const actor = { userId: by.actorUserId };
+    const occurrence = previous
+      ? (await this.serviceOccurrenceService.supersedeWithinTransaction(tx, {
+          tenantId, previousOccurrenceId: previous.id, correctionReasonCode: by.cardWritten ? CARD_FOLLOWED : CARD_KEPT, idempotencyMode: IdempotencyMode.NONE, actor, replacement: fields,
+        })).newOccurrence
+      : by.cardWritten
+        ? (await this.serviceOccurrenceService.createWithinTransaction(tx, { ...fields, tenantId, sourceTebligatId, actor, idempotencyMode: IdempotencyMode.NONE })).occurrence
+        : null;
+    if (occurrence && by.objectionDays) {
+      await this.deadlines!.calculateInTransaction(tx, { tenantId, serviceOccurrenceId: occurrence.id, calculationVersion: CALCULATION_VERSION, objectionPeriodDays: by.objectionDays }, sourceTebligatId);
+    } else await this.deadlines!.supersedeInTransaction(tx, tenantId, sourceTebligatId);
+    if (occurrence) await this.appendOccurrenceEvent(tx, occurrence, by.actorUserId, facts.occurredOn);
   }
 
   /**
@@ -945,7 +1063,7 @@ export class TebligatService {
       ilanDate: enteredDay("Kapıya yapıştırma günü", input.ilanDate),
       tk20CompletionDate: enteredDay("TK 20 tamamlanma günü", input.tk20CompletionDate),
     };
-    if (dto.noticeSameDay) dto.ilanDate = this.sameNoticeDay(dto.muhtarlikDate, dto.ilanDate);
+    if (dto.noticeSameDay) dto.ilanDate = sameNoticeDay(dto.muhtarlikDate, dto.ilanDate);
     if (dto.tk21Type === Tk21Type.TK_20) {
       if (dto.tk20CompletionMode === Tk20CompletionMode.NOTICE_POSTED) dto.ilanDate ??= dto.tk20CompletionDate;
       return dto;
@@ -953,12 +1071,6 @@ export class TebligatService {
     const left = dto.pttResult === TebligatPttResult.MUHTARLIGA_BIRAKILDI || dto.pttResult === TebligatPttResult.IMTINA;
     if (!left && !dto.pttResultDate) throw new BadRequestException("Posta sonucunun günü girilmedi. Mazbatadaki günü yazın; tarihsiz sonuca bugünün tarihi yazılmaz.");
     return dto;
-  }
-
-  private sameNoticeDay(muhtarlikDate: string | undefined, ilanDate: string | undefined): string {
-    if (!muhtarlikDate) throw new BadRequestException('"Aynı gün" işareti için evrakın muhtara bırakıldığı günü yazın.');
-    if (ilanDate && ilanDate !== muhtarlikDate) throw new BadRequestException('"Aynı gün" işaretli, ancak kapıya yapıştırma günü olarak başka bir gün yazılmış. Birini düzeltin.');
-    return muhtarlikDate;
   }
 
   /**

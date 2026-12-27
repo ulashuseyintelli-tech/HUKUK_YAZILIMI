@@ -57,9 +57,9 @@ const ALL = routes();
 const byKey = Object.fromEntries(ALL.map((r) => [r.key, r]));
 
 describe("F02 P3 Tebligat — dosyaya bağlı okuma rota envanteri (fail-closed)", () => {
-  it("envanter dolu: denetleyicinin tüm uçları okundu (10 GET + 9 yazım)", () => {
+  it("envanter dolu: denetleyicinin tüm uçları okundu (10 GET + 10 yazım)", () => {
     expect(ALL.filter((r) => r.method === "GET")).toHaveLength(10);
-    expect(ALL.filter((r) => r.method !== "GET")).toHaveLength(9);
+    expect(ALL.filter((r) => r.method !== "GET")).toHaveLength(10);
   });
 
   it("dosya kimliği yolda olan okumalar CaseViewScopeGuard taşır (parametre caseId)", () => {
@@ -100,7 +100,7 @@ describe("F02 P3 Tebligat — dosyaya bağlı okuma rota envanteri (fail-closed)
     expect(writes.filter((r) => !r.scopeParam && !r.object).map((r) => r.key)).toEqual(["POST tebligat/ptt-track-bulk"]);
     expect([byKey["POST tebligat"]?.scopeParam, byKey["POST tebligat"]?.source]).toEqual(["caseId", { from: "body", optional: false }]);
     for (const r of writes.filter((x) => x.object)) expect([r.key, r.object]).toEqual([r.key, { kind: "tebligat", param: "id" }]);
-    expect(writes.filter((r) => r.object)).toHaveLength(7);
+    expect(writes.filter((r) => r.object)).toHaveLength(8);
   });
 
   it("sınıf kapıları (JWT + VIEWER yazma reddi) aynı ve kapsam kapısından önce çalışır", () => {

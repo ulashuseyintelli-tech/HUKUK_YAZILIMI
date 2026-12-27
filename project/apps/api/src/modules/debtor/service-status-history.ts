@@ -10,6 +10,9 @@ const isWithdrawalNote = (note: string | null) => !!note?.includes(WITHDRAWN) &&
 const isSyncNote = (note: string | null) => !!note?.startsWith(TEBLIGAT_SYNC_NOTE);
 /** Tarih düzeltmesinin yazdığı satırın notu (soru 71). */
 export const correctionNote = (text: string) => `${TEBLIGAT_SYNC_NOTE} - ${text}`;
+/** Düzeltmede karttaki günün kaldırıldığını söyleyen not (usulsüz tebliğ, beyan günü yok). */
+export const DATE_REMOVED = "Tebliğ tarihi kaldırıldı";
+const isDateRemoved = (note: string | null) => !!note?.startsWith(correctionNote(DATE_REMOVED));
 /** Karta dokunmayan tarih düzeltmesinin olgu kaydı; tebliğ geçmişinde satırı yoktur. */
 export const CARD_KEPT = "DATE_CORRECTED_CARD_KEPT";
 export const CARD_FOLLOWED = "DATE_CORRECTED";
@@ -68,6 +71,12 @@ export async function loadServiceStatusHistory(db: Db, tenantId: string, caseDeb
     orderBy: { recordedAt: "desc" },
   });
 
+  // Olgu kaydı olmayan elektronik / ilanen tebliğin düzeltilmiş satırı, kendinden önceki satırın yerine geçer (satırlar yeniden eskiye).
+  rows.forEach((row, index) => {
+    if (row.channel === "NORMAL" || !row.note?.startsWith(correctionNote(""))) return;
+    const previous = rows.slice(index + 1).find((older) => older.caseDebtorId === row.caseDebtorId && older.channel === row.channel && isSyncNote(older.note));
+    if (previous) previous.inForce = false;
+  });
   const unmatched = rows.filter((row) => isSyncNote(row.note) && row.channel === "NORMAL");
   const seen = new Set<string>();
   for (const { sourceTebligatId, sourceCode, serviceRegimeCode, caseDebtorId, recordedAt, correctionReasonCode } of occurrences) {
@@ -91,7 +100,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * döner. Girilen tarih gün başıdır (saatsiz), kayıt anıyla karışmaz.
  */
 const deliveryDateOf = ({ toStatus, note, actionDate, createdAt }: ServiceStatusRow): Date | undefined => {
-  if (!DELIVERY_STATUSES.includes(toStatus)) return undefined;
+  if (!DELIVERY_STATUSES.includes(toStatus) || isDateRemoved(note)) return undefined;
   const entryMoment = actionDate.getTime() % DAY_MS !== 0 && Math.abs(createdAt.getTime() - actionDate.getTime()) < 60_000;
   return !isSyncNote(note) && entryMoment ? undefined : actionDate;
 };
@@ -107,7 +116,7 @@ export function serviceStateFrom(rows: ServiceStatusRow[], applies: (row: Servic
     Object.assign(state, { status: row.toStatus, statusRow: row });
     const deliveredAt = deliveryDateOf(row);
     if (deliveredAt) Object.assign(state, { deliveredAt, dateRow: row }); // tarihsiz kayıt borçludaki tarihi değiştirmemiştir
-    if (row.toStatus === "READY") Object.assign(state, { deliveredAt: null, dateRow: undefined }); // yeni deneme tarihleri sıfırlar
+    if (row.toStatus === "READY" || isDateRemoved(row.note)) Object.assign(state, { deliveredAt: null, dateRow: undefined }); // yeni deneme tarihleri sıfırlar
   }
   return state;
 }

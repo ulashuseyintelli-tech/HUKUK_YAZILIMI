@@ -17,6 +17,7 @@ import { TebligatService } from "./tebligat.service";
 import { PttTrackingService } from "./ptt-tracking.service";
 import { UetsService, UetsSendRequest } from "./uets.service";
 import {
+  CorrectServiceDateDto,
   CreateTebligatDto,
   RecordPttResultDto,
   UpdateTebligatDto,
@@ -220,6 +221,22 @@ export class TebligatController {
   ) {
     await this.assertDebtorRowVisible(tenantId, actorUserId, id);
     return this.tebligatService.recordPttResult(tenantId, id, dto, actorUserId);
+  }
+
+  /**
+   * Tebliğ tarihini evrakta gerekçeyle düzelt; borçlu kartı, süre ve görev aynı işlemde izler (owner kararı 27.12.2026, soru 71).
+   * POST /tebligat/:id/service-date
+   */
+  @CaseViewScopedByObject("tebligat", "id")
+  @Post(":id/service-date")
+  async correctServiceDate(
+    @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") actorUserId: string,
+    @Param("id") id: string,
+    @Body() dto: CorrectServiceDateDto
+  ) {
+    await this.assertDebtorRowVisible(tenantId, actorUserId, id);
+    return this.tebligatService.correctServiceDate(tenantId, id, dto, actorUserId);
   }
 
   /**

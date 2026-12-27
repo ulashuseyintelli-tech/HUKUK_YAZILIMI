@@ -4,6 +4,7 @@ import {
   IsEnum,
   IsDateString,
   IsBoolean,
+  MaxLength,
 } from "class-validator";
 
 // Tebligat Türü
@@ -214,6 +215,62 @@ export class RecordPttResultDto {
   @IsOptional()
   @IsEnum(SubstituteRecipientBasis)
   substituteRecipientBasis?: SubstituteRecipientBasis;
+}
+
+/**
+ * Evrakta tebliğ tarihinin gerekçeli düzeltmesi (owner kararı 27.12.2026, soru 71); elektronik ve ilanen tebligatta ilk girişi de budur.
+ * Yalnız evrakın kendi rejiminin günleri verilir, verilmeyen gün değişmez.
+ */
+export class CorrectServiceDateDto {
+  /** Tebliğ edilmiş evrakta zorunlu; ilk girişte istenmez. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(400)
+  reason?: string;
+
+  /** Teslim günü; elektronik tebligatta elektronik adrese ulaştığı gün. */
+  @IsOptional()
+  @IsDateString()
+  deliveredDate?: string;
+
+  @IsOptional()
+  @IsDateString()
+  muhtarlikDate?: string;
+
+  /** Kapıya yapıştırma günü; ilanen tebligatta ilan günü. */
+  @IsOptional()
+  @IsDateString()
+  ilanDate?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  noticeSameDay?: boolean;
+
+  @IsOptional()
+  @IsDateString()
+  pttResultDate?: string;
+
+  @IsOptional()
+  @IsEnum(Tk20CompletionMode)
+  tk20CompletionMode?: Tk20CompletionMode;
+
+  @IsOptional()
+  @IsDateString()
+  tk20CompletionDate?: string;
+
+  @IsOptional()
+  @IsEnum(SubstituteRecipientBasis)
+  substituteRecipientBasis?: SubstituteRecipientBasis;
+
+  /** Usulsüz tebliğ (TK 32): true işaretler, false işareti kaldırır. */
+  @IsOptional()
+  @IsBoolean()
+  irregular?: boolean;
+
+  /** Muhatabın öğrendiğini beyan ettiği gün; yalnız usulsüz tebliğde. */
+  @IsOptional()
+  @IsDateString()
+  declaredDate?: string;
 }
 
 // Tebligat Güncelleme DTO

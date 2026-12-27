@@ -97,9 +97,8 @@ export async function serviceTermsOf(
 ): Promise<Map<string, ServiceTerm>> {
   const terms = new Map<string, ServiceTerm>();
   if (!cards.length) return terms;
-  const rows: Notice[] = await db.tebligat.findMany({
-    where: { tenantId, caseId, tebligatType: { in: [...TO_DEBTOR_TYPES] as Tebligat["tebligatType"][] } }, orderBy: { createdAt: "desc" },
-  });
+  const all: Notice[] = await db.tebligat.findMany({ where: { tenantId, caseId }, orderBy: { createdAt: "desc" } });
+  const rows = all.filter((row) => TO_DEBTOR_TYPES.includes(row.tebligatType));
   const concerned = rows.filter((row) => isServed(row) || (row.status === "MUHTARLIGA_BIRAKILDI" && !row.tk21Type));
   const unlinked = concerned.filter((row) => !row.caseDebtorId);
   const soleDebtor = unlinked.length ? (await debtorLinkOf(db, tenantId, unlinked[0]))?.id : undefined;
@@ -107,12 +106,15 @@ export async function serviceTermsOf(
   for (const card of cards) {
     const own = concerned.filter((row) => (row.caseDebtorId ?? soleDebtor) === card.id);
     const cardDay = card.deliveredAt && DELIVERY_STATUSES.includes(card.serviceStatus ?? "") ? iso(calendarDay(card.deliveredAt)) : null;
+    // Kart, borçluya sonradan tebliğ edilen başka bir evrakın (kıymet takdiri, satış ilanı) gününü taşıyor olabilir; bu bir çelişki değildir.
+    const laterNotice = cardDay ? all.find((row) => row.caseDebtorId === card.id && !rows.includes(row) && isServed(row) && iso(legalServiceDayOf(row) ?? new Date(0)) === cardDay) : undefined;
     if (unlinked.length && !soleDebtor) {
       terms.set(card.id, review("Dosyada hangi borçluya çıkarıldığı kayıtlı olmayan tebligat var.", unlinked[0].id));
       continue;
     }
     if (!own.length) {
-      if (DELIVERY_STATUSES.includes(card.serviceStatus ?? "")) {
+      if (laterNotice) terms.set(card.id, (await noticeTerm(periods, tenantId, laterNotice))!);
+      else if (DELIVERY_STATUSES.includes(card.serviceStatus ?? "")) {
         terms.set(card.id, review(`Karttaki tebliğ bilgisi${cardDay ? ` (${show(cardDay)})` : ""} hiçbir evraka dayanmıyor; sonucunu evrakın üzerinden girin.`, null));
       }
       continue;
@@ -122,7 +124,7 @@ export async function serviceTermsOf(
       terms.set(card.id, review("Muhtara bırakılan evrak avukat incelemesi bekliyor.", awaiting.id));
       continue;
     }
-    for (const row of limited ? [] : own.filter(({ tk21Type }) => tk21Type === "TK_21_2")) {
+    for (const row of limited ? [] : own.filter((notice) => notice.tk21Type === "TK_21_2" && !noticeRecordOf(notice.metadata).irregular)) {
       if ((await tk212DecisionOf(db, tenantId, row)) !== "NOT_APPLICABLE") continue;
       terms.set(card.id, review("Evrak TK 21/2'ye göre tebliğ edilmiş yazılı, ancak adres için TK 21/2 uygulanamaz kararı kayıtlı.", row.id));
     }
@@ -133,7 +135,7 @@ export async function serviceTermsOf(
     if (undated) terms.set(card.id, undated);
     else if (days.length > 1) {
       terms.set(card.id, review(`Borçlunun evraklarında farklı tebliğ günleri var: ${days.map((day) => show(day!)).sort().join(", ")}. Hangisinin süreyi başlattığını avukat belirlesin.`, found[0].tebligatId));
-    } else if (cardDay !== days[0]) {
+    } else if (cardDay !== days[0] && !laterNotice) {
       terms.set(card.id, review(`Borçlu kartında ${cardDay ? show(cardDay) : "tebliğ günü yok"}, evrakta ${show(days[0]!)} yazıyor.`, found[0].tebligatId, days[0]));
     } else terms.set(card.id, found[0]);
   }
