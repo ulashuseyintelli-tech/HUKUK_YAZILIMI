@@ -41,6 +41,13 @@ export interface PermissionClient {
   identityMasked: string | null;
 }
 
+/** İzin ekranının müvekkil listesi; `hasMore`: devamı var (toplam sayı dönmez). */
+export interface PermissionClientPage {
+  items: PermissionClient[];
+  page: number;
+  hasMore: boolean;
+}
+
 export interface WorkScopePermissionState {
   personType: WorkScopePersonType;
   personId: string;
@@ -56,6 +63,9 @@ type Db = Prisma.TransactionClient | PrismaService;
 const PERMISSION_CLIENT_SELECT = {
   id: true, displayName: true, companyName: true, firstName: true, lastName: true, name: true, type: true, tckn: true, vkn: true, identityNo: true,
 } satisfies Prisma.ClientSelect;
+
+const PERMISSION_CLIENT_NAME_FIELDS = ['displayName', 'companyName', 'firstName', 'lastName', 'name'] as const;
+const PERMISSION_CLIENT_PAGE_SIZE = 50;
 
 function permissionClient(client: Prisma.ClientGetPayload<{ select: typeof PERMISSION_CLIENT_SELECT }>): PermissionClient {
   const identityNo = effectiveClientIdentityNo(client);
@@ -138,6 +148,32 @@ export class WorkScopePermissionService {
       expenses, tasks, cases, approvalIdentity: { flagEnabled: isApprovalIdentityProofRequired(env) },
       caseTaskCreate: { resolution: taskCreate, allowed: taskCreate === 'ALLOW' },
     };
+  }
+
+  /**
+   * Owner kararı 27.12.2026, soru 17 (B): izin her kişi ve müvekkil için ayrı verilir; yönetici, dosyasında görevi olmayan müvekkili de
+   * seçebilmelidir. GET /clients kapsamı (clientObjectScope) genişletilmez; burada yalnız kayıt kimliği, ad ve maskeli numara döner.
+   * Numara ile arama yoktur: parça parça sorularak maskeli numara çözülebilirdi. Pasif müvekkil de gelir; mali kaydı durur.
+   */
+  async listClients(tenantId: string, actorUserId: string, query: { search?: unknown; page?: unknown }): Promise<PermissionClientPage> {
+    await this.assertAdmin(this.prisma, tenantId, actorUserId);
+    const { search = '', page: rawPage = '1' } = query;
+    if (typeof search !== 'string' || search.length > 100) throw new BadRequestException('Arama metni en çok 100 karakter olabilir');
+    if (typeof rawPage !== 'string' || !/^[1-9]\d{0,5}$/.test(rawPage)) throw new BadRequestException('Sayfa numarası geçersiz');
+    const page = Number(rawPage);
+    const rows = await this.prisma.client.findMany({
+      where: {
+        tenantId,
+        AND: search.split(/\s+/).filter(Boolean).map((word) => ({
+          OR: PERMISSION_CLIENT_NAME_FIELDS.map((field) => ({ [field]: { contains: word, mode: Prisma.QueryMode.insensitive } })),
+        })),
+      },
+      select: PERMISSION_CLIENT_SELECT,
+      orderBy: [{ displayName: 'asc' }, { id: 'asc' }],
+      skip: (page - 1) * PERMISSION_CLIENT_PAGE_SIZE,
+      take: PERMISSION_CLIENT_PAGE_SIZE + 1,
+    });
+    return { items: rows.slice(0, PERMISSION_CLIENT_PAGE_SIZE).map(permissionClient), page, hasMore: rows.length > PERMISSION_CLIENT_PAGE_SIZE };
   }
 
   /** Caller: controller GET — ADMIN (güncel DB rolü); kişi kartı → bağlı hesap → anahtar başına etkin durum. */

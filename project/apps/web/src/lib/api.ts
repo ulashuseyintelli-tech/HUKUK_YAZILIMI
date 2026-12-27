@@ -540,6 +540,13 @@ class ApiClient {
     );
   }
 
+  /** İzin verilecek müvekkili seçme listesi (yalnız yönetici): dosyada görevi olmayan yönetici de büronun bütün müvekkillerini görür. */
+  async getPermissionClients(search: string, page: number) {
+    return this.request<{ items: Array<{ clientId: string; clientName: string; identityMasked: string | null }>; page: number; hasMore: boolean }>(
+      `/office/view-all-permissions/clients?search=${encodeURIComponent(search)}&page=${page}`
+    );
+  }
+
   async setWorkScopePermission(data: { personType: "lawyer" | "staff"; personId: string; key: WorkScopeKey | ClientFinanceKey; effect: "ALLOW" | "DENY"; validUntil?: string; reason?: string }) {
     return this.request<{ key: WorkScopeKey | ClientFinanceKey; effect: "ALLOW" | "DENY"; validUntil: string | null; supersededCount: number }>(
       "/office/view-all-permissions",

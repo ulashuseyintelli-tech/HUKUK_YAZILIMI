@@ -15,7 +15,6 @@ type Found = { clientId: string; clientName: string; identityMasked?: string | n
 
 const EFFECT_LABEL: Record<Row["effect"], string> = { ALLOW: "Mali bilgileri görür", DENY: "Açık ret (görmez)" };
 const financeKey = (clientId: string): ClientFinanceKey => `office.client_finance.view:${clientId}`;
-const nameOf = (client: { displayName?: string | null; name?: string | null }) => client.displayName || client.name || "Adsız müvekkil";
 /** Aynı adlı müvekkiller karışmasın: adın yanına maskeli kimlik no; o da ayırmıyorsa kayıt kodunun sonu. Sunucu maskeli gönderir. */
 function clientLabels(clients: Found[]): (clientId: string) => string {
   const byId = new Map(clients.map((client) => [client.clientId, client]));
@@ -50,6 +49,8 @@ export function ClientFinancePermissions({
 }) {
   const [search, setSearch] = useState("");
   const [found, setFound] = useState<Found[] | null>(null);
+  /** Gösterilen listenin araması ve son sayfası; `more`: sunucuda devamı var. */
+  const [shown, setShown] = useState({ query: "", page: 1, more: false });
   const [picked, setPicked] = useState<string[]>([]);
   const [progress, setProgress] = useState<string | null>(null);
   const [effect, setEffect] = useState<Row["effect"]>("ALLOW");
@@ -77,13 +78,21 @@ export function ClientFinancePermissions({
   const selectable = (found ?? []).filter((client) => !rowOf(client.clientId));
   const allPicked = selectable.length > 0 && selectable.every((client) => picked.includes(client.clientId));
 
+  const loadPage = async (query: string, page: number, before: Found[]) => {
+    const response = await api.getPermissionClients(query, page);
+    if (!Array.isArray(response?.items)) throw new Error("Müvekkil listesi okunamadı.");
+    const known = new Set(before.map((client) => client.clientId));
+    setFound([...before, ...response.items.filter((client) => !known.has(client.clientId))]);
+    setShown({ query, page, more: response.hasMore === true });
+  };
+
   const find = () => run(async () => {
     setPicked([]);
     setFound(null);
-    const response = await api.getClients(search.trim());
-    if (!Array.isArray(response?.data)) throw new Error("Müvekkil listesi okunamadı.");
-    setFound(response.data.map((client: { id: string; displayName?: string; name?: string; identityNo?: string | null }) => ({ clientId: client.id, clientName: nameOf(client), identityMasked: client.identityNo })));
+    await loadPage(search.trim(), 1, []);
   }, "Müvekkil aranamadı.");
+
+  const showMore = () => run(() => loadPage(shown.query, shown.page + 1, found ?? []), "Listenin devamı okunamadı.");
 
   const save = () => run(async () => {
     const chosen = (found ?? []).filter((client) => picked.includes(client.clientId));
@@ -166,7 +175,7 @@ export function ClientFinancePermissions({
               Görünen müvekkilleri seç ({selectable.length})
             </label>
             <p className="py-1 text-[10px] text-muted-foreground">
-              Yalnız şu an listelenen ve bu kişide kaydı olmayan müvekkilleri seçer; sonradan eklenen müvekkilleri kapsamaz. Adla aramada en çok 20 sonuç gelir; tümü için arama alanını boş bırakın.
+              Yalnız ekrandaki ve bu kişide kaydı olmayan müvekkilleri seçer; listenin devamını ve sonradan eklenen müvekkilleri kapsamaz. Bütün müvekkiller için arama alanını boş bırakın.
             </p>
             <div className="max-h-48 overflow-y-auto">
               {found.map((client) => {
@@ -183,6 +192,12 @@ export function ClientFinancePermissions({
                 );
               })}
             </div>
+            {shown.more && (
+              <p className="mt-1 flex flex-wrap items-center gap-2 border-t pt-1 text-[11px] text-amber-700">
+                <span>Listenin devamı var; ekranda {found.length} müvekkil gösteriliyor.</span>
+                <button type="button" className="underline" onClick={() => void showMore()}>Daha fazla göster</button>
+              </p>
+            )}
           </fieldset>
           <select className={INPUT} aria-label="İzin" value={effect} disabled={off} onChange={(e) => setEffect(e.target.value as Row["effect"])}>
             <option value="ALLOW">{EFFECT_LABEL.ALLOW}</option>

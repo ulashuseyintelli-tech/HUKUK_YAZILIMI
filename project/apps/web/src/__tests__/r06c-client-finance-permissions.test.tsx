@@ -9,7 +9,7 @@ import { api } from '@/lib/api';
 let role: 'ADMIN' | 'USER' = 'ADMIN';
 vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ user: { id: 'u1', tenantId: 't1', role }, loading: false }) }));
 vi.mock('@/lib/api', () => ({
-  api: { getWorkScopePermissions: vi.fn(), setWorkScopePermission: vi.fn(), revokeWorkScopePermission: vi.fn(), getClients: vi.fn() },
+  api: { getWorkScopePermissions: vi.fn(), setWorkScopePermission: vi.fn(), revokeWorkScopePermission: vi.fn(), getPermissionClients: vi.fn() },
 }));
 const mocked = vi.mocked(api);
 const PERSON = { personType: 'lawyer' as const, personId: 'l1' };
@@ -17,12 +17,15 @@ const state = (clientFinance: unknown[], linked = true) => ({ ...PERSON, linked,
 const show = (formDirty = false) => render(<WorkScopePermissionCard {...PERSON} formDirty={formDirty} />);
 const section = () => screen.findByRole('region', { name: 'Müvekkil Mali Bilgileri' });
 
+const page = (items: Array<{ clientId: string; clientName: string; identityMasked?: string | null }>, hasMore = false, number = 1) =>
+  ({ items: items.map((item) => ({ identityMasked: null, ...item })), page: number, hasMore });
+
 describe('Soru 17 — müvekkil bazında mali görme izni', () => {
   beforeEach(() => {
     role = 'ADMIN';
     Object.values(mocked).forEach((fn) => fn.mockReset());
     mocked.getWorkScopePermissions.mockResolvedValue(state([]));
-    mocked.getClients.mockResolvedValue({ data: [{ id: 'c1', displayName: 'Örnek Müvekkil A' }, { id: 'c2', name: 'Örnek Müvekkil B' }] });
+    mocked.getPermissionClients.mockResolvedValue(page([{ clientId: 'c1', clientName: 'Örnek Müvekkil A' }, { clientId: 'c2', clientName: 'Örnek Müvekkil B' }]));
     mocked.setWorkScopePermission.mockResolvedValue({} as never);
     mocked.revokeWorkScopePermission.mockResolvedValue({} as never);
   });
@@ -36,7 +39,7 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
     fireEvent.change(box.getByLabelText('Müvekkil ara'), { target: { value: ' Örnek ' } });
     fireEvent.click(box.getByRole('button', { name: 'Ara' }));
     fireEvent.click(await box.findByLabelText('Örnek Müvekkil B'));
-    expect(mocked.getClients).toHaveBeenCalledWith('Örnek');
+    expect(mocked.getPermissionClients).toHaveBeenCalledWith('Örnek', 1);
     fireEvent.change(box.getByLabelText(/Bitiş/), { target: { value: '2027-03-01' } });
     fireEvent.change(box.getByLabelText('Neden'), { target: { value: 'vekâlet devri' } });
     mocked.getWorkScopePermissions.mockResolvedValue(state([{ clientId: 'c2', clientName: 'Örnek Müvekkil B', effect: 'ALLOW', validUntil: null }]));
@@ -66,7 +69,7 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
 
   it('yeni kurulum: listelenen müvekkiller tek onayla seçilir, her biri için AYRI izin isteği gider; kaydı olan toplu seçime girmez', async () => {
     mocked.getWorkScopePermissions.mockResolvedValue(state([{ clientId: 'c3', clientName: 'Örnek Müvekkil C', effect: 'DENY', validUntil: null }]));
-    mocked.getClients.mockResolvedValue({ data: ['c1', 'c2', 'c3'].map((id, i) => ({ id, displayName: `Örnek Müvekkil ${'ABC'[i]}` })) });
+    mocked.getPermissionClients.mockResolvedValue(page(['c1', 'c2', 'c3'].map((clientId, i) => ({ clientId, clientName: `Örnek Müvekkil ${'ABC'[i]}` }))));
     show();
     const box = within(await section());
     await waitFor(() => expect(box.getByRole('button', { name: 'Ara' })).toBeEnabled());
@@ -128,7 +131,7 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
     // fireEvent, varsayılan davranış durdurulduysa false döner.
     expect(fireEvent.keyDown(box.getByLabelText('Müvekkil ara'), { key: 'Enter' })).toBe(false);
     const check = await box.findByLabelText('Örnek Müvekkil A');
-    expect(mocked.getClients).toHaveBeenCalledTimes(1);
+    expect(mocked.getPermissionClients).toHaveBeenCalledTimes(1);
     fireEvent.click(check);
     for (const input of [check, box.getByLabelText('Neden'), box.getByLabelText(/Bitiş/), box.getByLabelText(/Görünen müvekkilleri seç/)]) {
       expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false);
@@ -167,10 +170,10 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
       { clientId: 'kayit-0004', clientName: 'Aynı Ad', identityMasked: '400****46', effect: 'ALLOW', validUntil: null },
       { clientId: 'kayit-0003', clientName: 'Aynı Ad', identityMasked: null, effect: 'DENY', validUntil: null },
     ]));
-    mocked.getClients.mockResolvedValue({ data: [
-      { id: 'kayit-0001', displayName: 'Aynı Ad', identityNo: '100****46' }, { id: 'kayit-0002', displayName: 'Aynı Ad', identityNo: '100****46' },
-      { id: 'kayit-0005', displayName: 'Tek Ad', identityNo: '500****46' }, { id: 'kayit-0006', displayName: 'Kimliksiz Tek' },
-    ] });
+    mocked.getPermissionClients.mockResolvedValue(page([
+      { clientId: 'kayit-0001', clientName: 'Aynı Ad', identityMasked: '100****46' }, { clientId: 'kayit-0002', clientName: 'Aynı Ad', identityMasked: '100****46' },
+      { clientId: 'kayit-0005', clientName: 'Tek Ad', identityMasked: '500****46' }, { clientId: 'kayit-0006', clientName: 'Kimliksiz Tek' },
+    ]));
     show();
     const box = within(await section());
     fireEvent.click(box.getByRole('button', { name: 'Ara' }));
@@ -178,5 +181,27 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
     for (const label of ['Aynı Ad (kimlik no 100****46, kayıt …t-0001)', 'Aynı Ad (kimlik no 100****46, kayıt …t-0002)', 'Tek Ad (kimlik no 500****46)']) expect(box.getByLabelText(label)).toBeInTheDocument();
     expect(box.getByRole('button', { name: 'Aynı Ad (kimlik no 400****46) iznini geri al' })).toBeInTheDocument();
     expect(box.getByRole('button', { name: 'Aynı Ad (kayıt …t-0003) iznini geri al' })).toBeInTheDocument();
+  });
+
+  it('E1 — liste sayfalıdır: kalan olduğunu söyler, devamı eklenir; seçim yalnız ekrandakileri kapsar', async () => {
+    mocked.getPermissionClients.mockResolvedValueOnce(page([{ clientId: 'c1', clientName: 'Örnek Müvekkil A' }, { clientId: 'c2', clientName: 'Örnek Müvekkil B' }], true))
+      .mockResolvedValueOnce(page([{ clientId: 'c2', clientName: 'Örnek Müvekkil B' }, { clientId: 'c3', clientName: 'Örnek Müvekkil C' }], false, 2));
+    show();
+    const box = within(await section());
+    fireEvent.change(box.getByLabelText('Müvekkil ara'), { target: { value: 'Örnek' } });
+    fireEvent.click(box.getByRole('button', { name: 'Ara' }));
+    fireEvent.click(await box.findByLabelText('Görünen müvekkilleri seç (2)'));
+    expect(box.getByText(/Yalnız ekrandaki/)).toBeInTheDocument();
+    expect(box.getByText('Listenin devamı var; ekranda 2 müvekkil gösteriliyor.')).toBeInTheDocument();
+    // Arama kutusu bu arada değişse de devam, gösterilen aramanın devamıdır.
+    fireEvent.change(box.getByLabelText('Müvekkil ara'), { target: { value: 'Başka' } });
+    fireEvent.click(box.getByRole('button', { name: 'Daha fazla göster' }));
+    const third = await box.findByLabelText('Örnek Müvekkil C');
+    expect(mocked.getPermissionClients).toHaveBeenLastCalledWith('Örnek', 2);
+    expect(box.getAllByLabelText('Örnek Müvekkil B')).toHaveLength(1);
+    expect([(box.getByLabelText('Örnek Müvekkil A') as HTMLInputElement).checked, (third as HTMLInputElement).checked]).toEqual([true, false]);
+    expect(box.getByLabelText('Görünen müvekkilleri seç (3)')).not.toBeChecked();
+    expect(box.queryByText(/Listenin devamı var/)).toBeNull();
+    expect(box.queryByRole('button', { name: 'Daha fazla göster' })).toBeNull();
   });
 });

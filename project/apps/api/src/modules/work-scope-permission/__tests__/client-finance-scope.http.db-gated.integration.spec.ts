@@ -90,6 +90,45 @@ dbDescribe('Soru 17 / 48 — müvekkil mali görme izni (gerçek AppModule + HTT
     expect(await sees(w.partner, w.ka)).toBe(false);
   });
 
+  // R06d E1: hiçbir dosyada görevi olmayan yönetici GET /clients'ta müvekkil göremez; izin veremezse 17-B kurulamaz.
+  it('izin ekranının müvekkil listesi: yalnız yönetici, yalnız kendi bürosu, yalnız ad ve maskeli numara; aranır ve sayfalanır', async () => {
+    const LIST = '/office/view-all-permissions/clients';
+    const other = `${w.tenantId}-diger`;
+    const person = (tenantId: string, lastName: string, extra: object = {}) => ({ tenantId, type: 'INDIVIDUAL' as const, firstName: 'Sentetik', lastName, displayName: `Sentetik ${lastName}`, ...extra });
+    await db.tenant.create({ data: { id: other, slug: other, name: 'Sentetik diğer büro' } });
+    try {
+      await db.client.createMany({ data: [
+        person(other, 'Yabanci'),
+        person(w.tenantId, 'Dosyasiz', { tckn: '10000000146', phone: '05550000000', email: 'sentetik@example.test', notes: 'Sentetik gizli not', isActive: false }),
+      ] });
+      const all = await w.get(w.admin, LIST);
+      expect([all.status, all.body.page, all.body.hasMore]).toEqual([200, 1, false]);
+      expect(all.body.items.map((row: { clientName: string }) => row.clientName)).toEqual(['Sentetik Birinci', 'Sentetik Dosyasiz', 'Sentetik Ikinci']);
+      expect(all.body.items[1]).toEqual({ clientId: expect.any(String), clientName: 'Sentetik Dosyasiz', identityMasked: '100****46' });
+      expect(all.body.items[0]).toEqual({ clientId: w.a, clientName: 'Sentetik Birinci', identityMasked: null });
+
+      const names = async (query: string) => (await w.get(w.admin, `${LIST}?search=${encodeURIComponent(query)}`)).body.items.map((row: { clientId: string }) => row.clientId);
+      expect(await names('  birinci   sentetik ')).toEqual([w.a]);
+      // Numara ile arama yoktur: parça parça sorularak maskeli numara çözülemesin.
+      expect(await names('10000000146')).toEqual([]);
+      expect(await names('Yabanci')).toEqual([]);
+
+      const refused = await w.get(w.partner, LIST);
+      expect([refused.status, refused.body.code, refused.body.items]).toEqual([403, 'WORK_SCOPE_ADMIN_REQUIRED', undefined]);
+      for (const bad of ['page=0', 'page=x', 'page=1&page=2', 'search=a&search=b', `search=${'a'.repeat(101)}`]) expect((await w.get(w.admin, `${LIST}?${bad}`)).status).toBe(400);
+
+      await db.client.createMany({ data: Array.from({ length: 50 }, () => person(w.tenantId, 'Ayni')) });
+      const pages = [await w.get(w.admin, `${LIST}?page=1`), await w.get(w.admin, `${LIST}?page=2`)];
+      expect(pages.map(({ body }) => [body.items.length, body.hasMore])).toEqual([[50, true], [3, false]]);
+      expect(new Set(pages.flatMap(({ body }) => body.items.map((row: { clientId: string }) => row.clientId))).size).toBe(53);
+      // GET /clients görevli kapsamı değişmedi: görevi olmayan yönetici orada bu müvekkilleri görmez.
+      expect((await w.get(w.admin, '/clients')).text).not.toContain('Dosyasiz');
+    } finally {
+      await db.client.deleteMany({ where: { OR: [{ tenantId: other }, { tenantId: w.tenantId, lastName: { in: ['Dosyasiz', 'Ayni'] } }] } });
+      await db.tenant.delete({ where: { id: other } });
+    }
+  });
+
   it('başka büronun ya da olmayan müvekkil için izin yazılmaz', async () => {
     for (const id of ['olmayan-muvekkil', w.ka]) {
       const refused = await grant(w.admin, w.partner, id);
