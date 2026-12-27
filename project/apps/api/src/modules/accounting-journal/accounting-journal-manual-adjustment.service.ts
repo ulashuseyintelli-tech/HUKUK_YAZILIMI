@@ -10,7 +10,8 @@ import { AuditService } from '../audit/audit.service';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { isOfficeAdminCapacity, capacityFromUser } from '../policy-engine/effective-permission-mapping';
 import { PrismaService } from '../../prisma/prisma.service';
-import { assertJournalFinanceVisible, type HiddenJournalReferences, hiddenJournalReferences } from './accounting-journal-case-scope';
+import { assertJournalFinanceVisible, type HiddenJournalReferences, hiddenJournalReferences, journalFinanceSubject } from './accounting-journal-case-scope';
+import { assertClientFinanceVisibleInTx } from '../work-scope-permission/second-finance-approver';
 import { buildAccountingJournal } from './accounting-journal.builder';
 import { createCanonicalSourceHash } from './accounting-journal-source-hash';
 import type {
@@ -94,6 +95,7 @@ export class AccountingJournalManualAdjustmentService {
     await assertJournalFinanceVisible(this.prisma, normalized.tenantId, normalized.actorUserId, normalized.lines);
 
     return this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceVisibleInTx(tx, normalized.tenantId, normalized.actorUserId, journalFinanceSubject(normalized.lines)); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür
       const source = buildManualAdjustmentSource(normalized);
       const draft = validateBuiltDraft(buildAccountingJournal(source));
       const writeResult = await this.journalWriter.write({ draft }, tx);

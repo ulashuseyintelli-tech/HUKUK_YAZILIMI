@@ -1,6 +1,7 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { CollectionService } from '../collection.service';
 import { CollectionStatus } from '../dto/collection.dto';
+import { withFakeFinance } from '../../../../test/finance-access-tx';
 
 function buildService(prisma: any) {
   return new CollectionService(prisma, {} as any, {} as any);
@@ -9,11 +10,13 @@ function buildService(prisma: any) {
 function buildPrisma(collection: any) {
   const prisma: any = {
     collection: {
-      findFirst: jest.fn(async () => collection),
+      findFirst: jest.fn(async () => collection && { caseId: 'c1', ...collection }),
       update: jest.fn(async ({ data }) => ({ ...collection, ...data })),
     },
     auditLog: { create: jest.fn() },
   };
+  prisma.$executeRaw = jest.fn(async () => 1);
+  withFakeFinance(prisma, { tenantId: 't1', views: { u1: ['cl1'] } }, [{ id: 'c1', tenantId: 't1', clientId: 'cl1' }]);
   prisma.$transaction = jest.fn(async (fn: any) => fn(prisma));
   return prisma;
 }
@@ -33,7 +36,7 @@ describe('CollectionService.update TM3-S1 safety', () => {
     const service = buildService(prisma);
 
     try {
-      await service.update('t1', 'col1', { amount: 2000 } as any);
+      await service.update('t1', 'col1', { amount: 2000 } as any, 'u1');
       throw new Error('update should have failed');
     } catch (error: any) {
       expectCollectionRequiresReversal(error, ['amount']);
@@ -47,7 +50,7 @@ describe('CollectionService.update TM3-S1 safety', () => {
     const service = buildService(prisma);
 
     try {
-      await service.update('t1', 'col1', { status: CollectionStatus.CANCELLED } as any);
+      await service.update('t1', 'col1', { status: CollectionStatus.CANCELLED } as any, 'u1');
       throw new Error('update should have failed');
     } catch (error: any) {
       expectCollectionRequiresReversal(error, ['status']);
@@ -70,7 +73,7 @@ describe('CollectionService.update TM3-S1 safety', () => {
     try {
       await service.update('t1', 'col1', {
         confirmedAt: new Date('2026-07-02T10:00:00.000Z'),
-      } as any);
+      } as any, 'u1');
       throw new Error('update should have failed');
     } catch (error: any) {
       expectCollectionRequiresReversal(error, ['confirmedAt']);
@@ -84,7 +87,7 @@ describe('CollectionService.update TM3-S1 safety', () => {
     const service = buildService(prisma);
 
     try {
-      await service.update('t1', 'col1', { bankName: 'Banka A' } as any);
+      await service.update('t1', 'col1', { bankName: 'Banka A' } as any, 'u1');
       throw new Error('update should have failed');
     } catch (error: any) {
       expectCollectionRequiresReversal(error, ['bankName']);
@@ -104,7 +107,7 @@ describe('CollectionService.update TM3-S1 safety', () => {
     });
     const service = buildService(prisma);
 
-    const result = await service.update('t1', 'col1', { description: 'dekont notu', receiptNo: 'R-1' } as any);
+    const result = await service.update('t1', 'col1', { description: 'dekont notu', receiptNo: 'R-1' } as any, 'u1');
 
     expect(prisma.collection.update).toHaveBeenCalledWith({
       where: { id: 'col1' },
@@ -130,7 +133,7 @@ describe('CollectionService.update TM3-S1 safety', () => {
     const result = await service.update('t1', 'col1', {
       description: 'pending note',
       confirmedAt: new Date('2026-07-01T10:00:00.000Z'),
-    } as any);
+    } as any, 'u1');
 
     expect(prisma.collection.update).toHaveBeenCalledWith({
       where: { id: 'col1' },
@@ -144,7 +147,7 @@ describe('CollectionService.update TM3-S1 safety', () => {
     const prisma = buildPrisma({ id: 'col1', tenantId: 't1', status: CollectionStatus.PENDING, allocations: [] });
     const service = buildService(prisma);
 
-    await service.update('t1', 'col1', { amount: 500, date: '2026-01-02' } as any);
+    await service.update('t1', 'col1', { amount: 500, date: '2026-01-02' } as any, 'u1');
 
     expect(prisma.collection.update).toHaveBeenCalledWith({
       where: { id: 'col1' },
@@ -160,7 +163,7 @@ describe('CollectionService.update TM3-S1 safety', () => {
     const prisma = buildPrisma(null);
     const service = buildService(prisma);
 
-    await expect(service.update('tenant-a', 'collection-b', { amount: 2000 } as any)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.update('tenant-a', 'collection-b', { amount: 2000 } as any, 'u1')).rejects.toBeInstanceOf(NotFoundException);
 
     expect(prisma.collection.findFirst).toHaveBeenCalledWith({
       where: { id: 'collection-b', tenantId: 'tenant-a' },

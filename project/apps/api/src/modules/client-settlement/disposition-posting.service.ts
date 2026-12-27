@@ -28,7 +28,7 @@ import { closeSettledExpenseApprovals } from '../expense-request/expense-settled
 import { ExpenseSendApprovalService } from '../client-notification/expense-send-approval.service';
 import { actorExpenseScopeWhere } from './expense-visibility';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
-import { assertFinanceExecutionInTx, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
+import { assertClientFinanceVisibleInTx, assertFinanceExecutionInTx } from '../work-scope-permission/second-finance-approver';
 
 const HELD = CollectionDispositionLineType.HELD_PENDING_DISTRIBUTION;
 /** CLUSTER'da caseClientId zorunlu olan müvekkile-atfedilen tipler. */
@@ -174,6 +174,7 @@ export class DispositionPostingService {
     // Reddedilen öneri onay talebi bırakmaz. Kilit sırası post() ile aynıdır (ortak kilit → dağıtım satırı). READ COMMITTED
     // açıkça sabitlenir: kilit altındaki okuma, kilidi bırakan işlemin yazdığını görmek zorundadır.
     const approval = await this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceVisibleInTx(tx, tenantId, actor.userId, { cases: { id: disp.caseId } }); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür (ortak kalandan önce)
       await this.lockReimbursementTargets(tx, tenantId, disp, reimbursedIds);
       const held = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "CollectionDisposition"
         WHERE "id" = ${dispositionId} AND "tenantId" = ${tenantId} AND "status" = 'HELD_PENDING_DISTRIBUTION' FOR NO KEY UPDATE`;
@@ -323,7 +324,7 @@ export class DispositionPostingService {
     const messageScope = lines.some((l) => REIMBURSEMENT_TYPES.has(l.type)) ? await this.postExpenseMessageScope(tenantId, actor.userId) : null;
 
     await this.prisma.$transaction(async (tx) => {
-      await lockFinanceAuthorityInTx(tx, tenantId, 'USE');
+      await assertClientFinanceVisibleInTx(tx, tenantId, actor.userId, { cases: { id: disp.caseId } }); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür
       // B4+B10: YETKILI aktor kontrolu. Yukaridaki isApproverEligible yalniz UCUZ ERKEN-FAIL'dir; yetki
       // iptaliyle serilesen, VIEWER'i reddeden karar burada, ILK finansal yazimdan ONCE verilir.
       await this.officeApproval.assertApproverExecutionAuthorityInTx(tx, actor.userId!, tenantId);

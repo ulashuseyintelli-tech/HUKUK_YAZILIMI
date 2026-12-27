@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { AuditService } from '../../audit/audit.service';
 import { CaseDebtorLifecycleGuardService } from '../../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
 import { CollectionService } from '../../collection/collection.service';
@@ -45,6 +46,7 @@ describeWithDisposableDb('W2.2D-3 bank match + Collection admission atomicity', 
     const client = await prisma.client.create({
       data: { tenantId, displayName: 'Atomicity Client', type: 'INDIVIDUAL' },
     });
+    await grantClientFinance(prisma, tenantId, 'actor-1', client.id);
     const caseRow = await prisma.case.create({
       data: {
         tenantId,

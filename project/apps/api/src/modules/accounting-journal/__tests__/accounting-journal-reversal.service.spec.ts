@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, NotFoundExc
 import { Prisma } from '@prisma/client';
 import { fakeFinanceGrants } from '../../../../test/finance-access';
 import { AccountingJournalReversalService } from '../accounting-journal-reversal.service';
+import { withFakeFinance } from '../../../../test/finance-access-tx';
 
 const D = (value: string | number) => new Prisma.Decimal(value);
 const PARTNER = { id: 'user-1', lawyer: { lawyerRank: 'PARTNER' }, staffMember: null };
@@ -90,6 +91,12 @@ function buildDb(opts: any = {}) {
     accountingJournalEntry: { findFirst: jest.fn().mockResolvedValue('original' in opts ? opts.original : originalJournalEntry()) },
     $transaction: jest.fn().mockImplementation(async (cb: any) => cb(tx)),
   };
+  // Giriş kapısı ve işlem içindeki yeniden okuma aynı izni arar: yalnız `user-1`, yalnız `client-1`.
+  for (const target of [tx, prisma]) {
+    target.$executeRaw = jest.fn().mockResolvedValue(1);
+    withFakeFinance(target, { tenantId: 'tenant-1', views: { 'user-1': ['client-1'] } }, [{ id: 'case-1', tenantId: 'tenant-1', clientId: 'client-1' }]);
+    target.accountingJournalEntry = tx.accountingJournalEntry;
+  }
   const audit: any = {
     logInTransaction: opts.auditReject
       ? jest.fn().mockRejectedValue(opts.auditReject)

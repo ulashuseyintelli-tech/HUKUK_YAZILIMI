@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { fakeFinanceGrants } from '../../../../test/finance-access';
 import { AccountingJournalManualAdjustmentService } from '../accounting-journal-manual-adjustment.service';
+import { withFakeFinance } from '../../../../test/finance-access-tx';
 
 const PARTNER = { id: 'user-1', lawyer: { lawyerRank: 'PARTNER' }, staffMember: null };
 const MANAGER = { id: 'user-1', lawyer: null, staffMember: { staffType: 'MANAGER' } };
@@ -38,6 +39,11 @@ function buildDb(opts: any = {}) {
     caseClient: { findMany: echoFound(opts.ownedCaseClientIds) },
     $transaction: jest.fn().mockImplementation(async (cb: any) => cb(tx)),
   };
+  // Giriş kapısı ve işlem içindeki yeniden okuma aynı izni arar: yalnız `user-1`, yalnız `client-1`.
+  for (const target of [tx, prisma]) {
+    target.$executeRaw = jest.fn().mockResolvedValue(1);
+    withFakeFinance(target, { tenantId: 'tenant-1', views: { 'user-1': ['client-1'] } }, [{ id: 'case-1', tenantId: 'tenant-1', clientId: 'client-1' }]);
+  }
   const audit: any = {
     logInTransaction: opts.auditReject
       ? jest.fn().mockRejectedValue(opts.auditReject)

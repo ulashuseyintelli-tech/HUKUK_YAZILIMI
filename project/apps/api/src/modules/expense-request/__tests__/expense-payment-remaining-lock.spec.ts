@@ -1,6 +1,6 @@
 import { clientOffsetLockKey } from '../../client-settlement/expense-remaining-lock';
 import { ExpenseRequestService } from '../expense-request.service';
-import { fakeFinanceGrants } from '../../../../test/finance-access';
+import { withFakeFinance } from '../../../../test/finance-access-tx';
 
 /**
  * F07 R03 PR-1 — ödeme, iptal ve (FINAL R03 K-EK-05) ödeme ters kaydının kilit sırası (saf; veritabanı yok).
@@ -8,20 +8,21 @@ import { fakeFinanceGrants } from '../../../../test/finance-access';
  * Mahsup (ClientOffsetService), masraf iadesi (DispositionPostingService) ve iade ters kaydı (CollectionReversalService)
  * aynı masraf talebinin "kalan" değerini `pg_advisory_xact_lock(hashtext(clientOffsetLockKey(büro, müvekkil, para birimi)))`
  * altında okuyup yazar. Ödeme, iptal ve ödeme ters kaydı aynı kilidi BİREBİR tüketmelidir: aynı yardımcı, aynı `hashtext` çağrısı
- * (`hashtextextended` başka bir kilit üretir). Sıra: mali izin kilidi (soru 17-B; ödeme ve iptal) → ödeme anahtarı → ortak kilit → talep satırı.
+ * (`hashtextextended` başka bir kilit üretir). Sıra: mali izin kilidi (soru 17-B) → ödeme anahtarı → ortak kilit → talep satırı.
  * Gerçek PostgreSQL'deki bekleme / yarış kanıtı: expense-payment-remaining-race.db-gated.integration.spec.ts.
  */
 describe('F07 R03 PR-1 — ödeme, iptal ve ödeme ters kaydı ortak kalan kilidini talep satırından önce alır (saf)', () => {
   const TENANT = 'tenant-synthetic';
   const REQUEST = 'expense-synthetic';
+  // Soru 17 (B): talebin müvekkili okunur, mali izin kilidi alınır, izin yeniden okunur; öteki kilitler bundan sonra gelir.
+  const FINANCE_FIRST = ['probe-read', 'advisory'];
+  const FINANCE_LOCK = { sql: 'SELECT pg_advisory_xact_lock_shared(hashtextextended(?, 0))', values: [`finance-authority:${TENANT}`] };
   const SHARED_LOCK_SQL = 'SELECT pg_advisory_xact_lock(hashtext(?))';
   const sql = (strings: TemplateStringsArray) => Array.from(strings).join('?').replace(/\s+/g, ' ').trim();
 
   function build(rows: { probe: Record<string, unknown> | null; locked: Record<string, unknown> | null }) {
     const calls: Array<{ kind: string; sql?: string; values?: unknown[] }> = [];
     let rowLocked = false;
-    // Soru 17 (B): aktörün izni var; yalnız kilit sırası ölçülür. Kilitten önceki yazma kapısı işlem dışındadır, sıraya girmez.
-    const grants = fakeFinanceGrants({ tenantId: TENANT, views: { 'actor-synthetic': ['client-synthetic', 'client-other'] } });
     const tx = {
       $executeRaw: jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
         calls.push({ kind: 'advisory', sql: sql(strings), values }); return 1;
@@ -37,13 +38,14 @@ describe('F07 R03 PR-1 — ödeme, iptal ve ödeme ters kaydı ortak kalan kilid
           return rowLocked ? rows.locked : rows.probe;
         }),
       },
-      permissionGrant: grants,
       user: { findFirst: jest.fn(async () => null) },
       balanceLedger: { findUnique: jest.fn(async () => null) },
       expensePayment: { findFirst: jest.fn(async () => ({ id: 'payment-synthetic', expenseRequestId: REQUEST, expenseRequest: rows.probe })) },
       expensePaymentReversal: { findFirst: jest.fn(async () => null) },
     };
-    const prisma = { permissionGrant: grants, expenseRequest: { findFirst: jest.fn(async () => rows.probe) }, $transaction: jest.fn(async (fn: (inner: typeof tx) => unknown) => fn(tx)) };
+    withFakeFinance(tx, { tenantId: TENANT, views: { 'actor-synthetic': ['client-synthetic'] } });
+    // İşlemden önceki giriş kapısı aynı talebi ve aynı izni okur; kilit sırasına sayılmaz.
+    const prisma = { permissionGrant: (tx as any).permissionGrant, expenseRequest: { findFirst: jest.fn(async () => rows.probe) }, $transaction: jest.fn(async (fn: (inner: typeof tx) => unknown) => fn(tx)) };
     const service = new ExpenseRequestService(prisma as never, {} as never, {} as never, {} as never, {} as never, {} as never,
       {} as never, {} as never);
     return { service, calls, tx };
@@ -58,9 +60,6 @@ describe('F07 R03 PR-1 — ödeme, iptal ve ödeme ters kaydı ortak kalan kilid
     reason: 'Sentetik düzeltme gerekçesi',
     correction: { officeApprovalRequestId: 'onay-synthetic', approvedById: 'ikinci-synthetic', documentId: 'belge-synthetic' },
   }, 'actor-synthetic');
-  /** İşlemin ilk iki adımı: talebin müvekkili okunur, mali izin değişikliği kilidi alınır ve izin yeniden denetlenir. */
-  const FINANCE_FIRST = ['probe-read', 'advisory'];
-  const financeLock = { values: [`finance-authority:${TENANT}`] };
   const sharedKey = clientOffsetLockKey(TENANT, 'client-synthetic', 'TRY');
 
   it('ortak anahtar mahsup ve iadenin kullandığı metindir (büro, müvekkil, para birimi)', () => {
@@ -74,7 +73,7 @@ describe('F07 R03 PR-1 — ödeme, iptal ve ödeme ters kaydı ortak kalan kilid
       response: { code: 'EXPENSE_PAYMENT_PARENT_CANCELLED' },
     });
     expect(calls.map((c) => c.kind)).toEqual([...FINANCE_FIRST, 'advisory', 'probe-read', 'advisory', 'row-lock', 'locked-read']);
-    expect(calls[1]).toMatchObject(financeLock);
+    expect(calls[1]).toMatchObject(FINANCE_LOCK);
     expect(calls[2]).toMatchObject({ sql: 'SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', values: [`expense-payment-key:${TENANT}:synthetic-key`] });
     expect(calls[4]).toMatchObject({ sql: SHARED_LOCK_SQL, values: [sharedKey] });
   });
@@ -84,7 +83,7 @@ describe('F07 R03 PR-1 — ödeme, iptal ve ödeme ters kaydı ortak kalan kilid
     // Aktör bulunamaz: komut kilitlerden hemen sonra mevcut 403 ile durur (yalnız sıra ölçülür).
     await expect(service.cancel(TENANT, REQUEST, 'sentetik gerekçe', 'actor-synthetic')).rejects.toMatchObject({ status: 403 });
     expect(calls.map((c) => c.kind)).toEqual([...FINANCE_FIRST, 'probe-read', 'advisory', 'row-lock', 'locked-read']);
-    expect(calls[1]).toMatchObject(financeLock);
+    expect(calls[1]).toMatchObject(FINANCE_LOCK);
     expect(calls[3]).toMatchObject({ sql: SHARED_LOCK_SQL, values: [sharedKey] });
   });
 
@@ -93,8 +92,9 @@ describe('F07 R03 PR-1 — ödeme, iptal ve ödeme ters kaydı ortak kalan kilid
     const http = build({ probe: row({ status: 'PARTIAL' }), locked: row({ status: 'PARTIAL' }) });
     await expect(http.service.reversePaymentForActor(TENANT, REQUEST, 'payment-synthetic', 'Sentetik düzeltme gerekçesi', 'actor-synthetic'))
       .rejects.toMatchObject({ status: 403 });
-    expect(http.calls.map((c) => c.kind)).toEqual(['probe-read', 'advisory', 'row-lock']);
-    expect(http.calls[1]).toMatchObject({ sql: SHARED_LOCK_SQL, values: [sharedKey] });
+    expect(http.calls.map((c) => c.kind)).toEqual([...FINANCE_FIRST, 'probe-read', 'advisory', 'row-lock']);
+    expect(http.calls[1]).toMatchObject(FINANCE_LOCK);
+    expect(http.calls[3]).toMatchObject({ sql: SHARED_LOCK_SQL, values: [sharedKey] });
     // Onaylanan yazım: kilitli satır CANCELLED, komut kilitlerden hemen sonra mevcut 409 ile durur.
     const inner = build({ probe: row({ status: 'PARTIAL' }), locked: row() });
     await expect(approvedReversal(inner))

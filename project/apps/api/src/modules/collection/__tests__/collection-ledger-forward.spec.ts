@@ -8,6 +8,7 @@
  */
 
 import { CollectionService } from '../collection.service';
+import { withFakeFinance } from '../../../../test/finance-access-tx';
 import { CollectionChannel, CollectionSource, CollectionType } from '../dto/collection.dto';
 import { BadRequestException } from '@nestjs/common';
 
@@ -59,6 +60,7 @@ function setup(opts: { summaryEngine?: any; caseRecord?: any; lockedDup?: any; p
     // P0-1: advisory xact lock — mock no-op.
     $executeRaw: jest.fn(async () => 0),
   };
+  withFakeFinance(tx, { tenantId: 't1', views: { u1: ['cl1'] } }, [{ id: 'c1', tenantId: 't1', clientId: 'cl1' }]);
   const prisma: any = {
     $transaction: jest.fn(async (fn: any) => fn(tx)),
     // P0-1: idempotent fast-path (tx öncesi) → varsayılan null (pre-existing yok).

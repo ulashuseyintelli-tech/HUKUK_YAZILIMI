@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { CaseViewScopeService } from '../../case/case-view-scope.service';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { AccountingJournalWriterService } from '../../accounting-journal/accounting-journal.writer';
 import { AiService } from '../../ai/ai.service';
 import { AuditService } from '../../audit/audit.service';
@@ -170,6 +171,7 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
     const user = await prisma.user.create({
       data: { tenantId, email: `k3l-d1-${suffix}@example.test`, name: 'Mahsup', surname: 'Aktörü' },
     });
+    await grantClientFinance(prisma, tenantId, user.id, client.id);
     const lawyer = await prisma.lawyer.create({ data: { tenantId, userId: user.id, name: 'Mahsup', surname: 'Aktörü' } });
     await prisma.caseLawyer.create({ data: { caseId: legalCase.id, lawyerId: lawyer.id } });
 

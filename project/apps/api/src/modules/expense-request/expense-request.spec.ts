@@ -15,6 +15,7 @@ import { Decimal } from '@prisma/client/runtime/library';
 import { Prisma } from '@prisma/client';
 import { stageExpenseRequestFingerprint } from './stage-expense-idempotency';
 import { closableExpenseFollowupTasksWhere } from './expense-task-link';
+import { lockKeys, withFakeFinance } from '../../../test/finance-access-tx';
 
 // Dosya sırası kilidi gerçek veritabanı testindedir (task-case-order-f03-restricted-role); burada $executeRaw yalnız masraf seti kilidini sayar.
 jest.mock('../../common/case-task-order', () => ({ lockCaseOrderForChange: jest.fn() }));
@@ -130,6 +131,11 @@ const mockPrismaService: any = {
   $queryRaw: jest.fn().mockResolvedValue([{ id: 'exp-1' }]),
 };
 
+// İzin yalnız bu testlerin aktörünün, bu testlerin müvekkili içindir; para yazan işlemin içinde yeniden okunur.
+withFakeFinance(mockPrismaService, { tenantId: 'tenant-1', views: { 'user-1': ['client-1'] } }, [{ id: 'case-1', tenantId: 'tenant-1', clientId: 'client-1' }]);
+const financeLock = 'finance-authority:tenant-1';
+const BROKEN_SHARE_SQL = 'share.\"caseClientId\"'; // bağı silinmiş alacaklı payı okuması; bu testlerde yok
+
 const mockCaseBalanceService = {
   credit: jest.fn(),
 };
@@ -189,6 +195,7 @@ describe('ExpenseRequestService - Property Tests', () => {
     mockPrismaService.caseClient.findMany.mockReset().mockResolvedValue([{ clientId: 'client-1', role: 'ALACAKLI', client: { tenantId: 'tenant-1', name: 'Test Client', displayName: null } }]);
     mockPrismaService.$queryRaw.mockReset().mockImplementation((strings: TemplateStringsArray) => {
       const sql = strings.join('?');
+      if (sql.includes(BROKEN_SHARE_SQL)) return Promise.resolve([]);
       if (sql.includes('FROM "CaseClient"')) return Promise.resolve([{ clientId: 'client-1', role: 'ALACAKLI', tenantId: 'tenant-1', name: 'Test Client', displayName: null }]);
       return Promise.resolve([{ id: sql.includes('FROM "Case"') ? 'case-1' : 'exp-1' }]);
     });
@@ -602,7 +609,7 @@ describe('ExpenseRequestService - Property Tests', () => {
     it('should reject when no canonical creditor exists', async () => {
       mockPrismaService.case.findFirst.mockResolvedValue({ ...mockCase, clientId: null });
       mockPrismaService.expenseRequest.findFirst.mockResolvedValue(null);
-      mockPrismaService.$queryRaw.mockImplementation((strings: TemplateStringsArray) => Promise.resolve(strings.join('?').includes('FROM "CaseClient"') ? [] : [{ id: 'case-1' }]));
+      mockPrismaService.$queryRaw.mockImplementation((strings: TemplateStringsArray) => Promise.resolve(/FROM "CaseClient"/.test(strings.join('?')) ? [] : [{ id: 'case-1' }]));
 
       await expect(
         service.createOpeningExpenseSet('case-1', 'tenant-1', 'user-1')
@@ -656,16 +663,16 @@ describe('ExpenseRequestService - Property Tests', () => {
 
       await service.createOpeningExpenseSet('case-1', 'tenant-1', 'user-1');
 
-      // Kilit: işlem (transaction) istemcisi üzerinde, dosyaya özgü anahtarla, tam bir kez
-      expect(mockPrismaService.$executeRaw).toHaveBeenCalledTimes(1);
-      const [strings, lockKey] = mockPrismaService.$executeRaw.mock.calls[0];
+      // Kilit: işlem (transaction) istemcisi üzerinde, önce mali izin, sonra dosyaya özgü anahtar; ikisi de tam bir kez
+      expect(lockKeys(mockPrismaService)).toEqual([financeLock, 'expense-request-opening-set:tenant-1:case-1']);
+      const [strings, lockKey] = mockPrismaService.$executeRaw.mock.calls[1];
       expect(strings.join('?')).toBe('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))');
       expect(lockKey).toBe('expense-request-opening-set:tenant-1:case-1');
       // Sıra: işlem dışı ön denetim → kilit → kilit altında yeniden denetim → yazma
       const where = { caseId: 'case-1', tenantId: 'tenant-1', stageCode: 'OPENING', status: { not: 'CANCELLED' } };
       expect(mockPrismaService.expenseRequest.findFirst.mock.calls.map(([args]: [any]) => args.where)).toEqual([where, where]);
       const [preCheckOrder, reCheckOrder] = mockPrismaService.expenseRequest.findFirst.mock.invocationCallOrder;
-      const lockOrder = mockPrismaService.$executeRaw.mock.invocationCallOrder[0];
+      const lockOrder = mockPrismaService.$executeRaw.mock.invocationCallOrder[1];
       const createOrder = mockPrismaService.expenseRequest.create.mock.invocationCallOrder[0];
       expect(preCheckOrder).toBeLessThan(lockOrder);
       expect(lockOrder).toBeLessThan(reCheckOrder);
@@ -680,7 +687,7 @@ describe('ExpenseRequestService - Property Tests', () => {
         'Bu takip için açılış masrafları zaten oluşturulmuş',
       );
 
-      expect(mockPrismaService.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(lockKeys(mockPrismaService)).toEqual([financeLock, 'expense-request-opening-set:tenant-1:case-1']);
       expect(mockPrismaService.expenseRequest.findFirst).toHaveBeenCalledTimes(2);
       expect(mockPrismaService.expenseRequest.create).not.toHaveBeenCalled();
       expect(mockPrismaService.expenseRequestItem.create).not.toHaveBeenCalled();
@@ -824,7 +831,7 @@ describe('ExpenseRequestService - Property Tests', () => {
 
       expect(result).toEqual(expect.objectContaining({ id: 'keyed-1', idempotentReplay: true }));
       expect(mockPrismaService.expenseRequest.findFirst).toHaveBeenCalledWith({ where: { tenantId: 'tenant-1', idempotencyKey: 'key-1' } });
-      expect(mockPrismaService.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(lockKeys(mockPrismaService)).toEqual([financeLock, 'expense-request-stage-key:tenant-1:key-1']);
       expectNothingWritten();
     });
 
@@ -868,13 +875,14 @@ describe('ExpenseRequestService - Property Tests', () => {
       const result = await service.createStageExpenseSet('case-1', 'SEIZURE', 'tenant-1', 'user-1', { idempotencyKey: '  key-new  ' });
 
       expect(result).toEqual(expect.objectContaining({ id: 'keyed-new', idempotentReplay: false }));
-      const [strings, lockKey] = mockPrismaService.$executeRaw.mock.calls[0];
+      expect(lockKeys(mockPrismaService)[0]).toBe(financeLock);
+      const [strings, lockKey] = mockPrismaService.$executeRaw.mock.calls[1];
       expect(strings.join('?')).toBe('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))');
       expect(lockKey).toBe('expense-request-stage-key:tenant-1:key-new');
       const where = { tenantId: 'tenant-1', idempotencyKey: 'key-new' };
       expect(mockPrismaService.expenseRequest.findFirst.mock.calls.map(([args]: [any]) => args.where)).toEqual([where]);
       const [reCheckOrder] = mockPrismaService.expenseRequest.findFirst.mock.invocationCallOrder;
-      const lockOrder = mockPrismaService.$executeRaw.mock.invocationCallOrder[0];
+      const lockOrder = mockPrismaService.$executeRaw.mock.invocationCallOrder[1];
       const createOrder = mockPrismaService.expenseRequest.create.mock.invocationCallOrder[0];
       expect(lockOrder).toBeLessThan(reCheckOrder);
       expect(reCheckOrder).toBeLessThan(createOrder);
@@ -892,7 +900,7 @@ describe('ExpenseRequestService - Property Tests', () => {
       const result = await service.createStageExpenseSet('case-1', 'SEIZURE', 'tenant-1', 'user-1', { idempotencyKey: 'key-1' });
 
       expect(result).toEqual(expect.objectContaining({ id: 'keyed-race', idempotentReplay: true }));
-      expect(mockPrismaService.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(lockKeys(mockPrismaService)).toEqual([financeLock, 'expense-request-stage-key:tenant-1:key-1']);
       expect(mockPrismaService.expenseRequest.create).not.toHaveBeenCalled();
       expect(mockPrismaService.expenseRequestItem.create).not.toHaveBeenCalled();
       expect(mockPrismaService.expenseAuditLog.create).not.toHaveBeenCalled();
@@ -918,7 +926,7 @@ describe('ExpenseRequestService - Property Tests', () => {
       const result = await service.createStageExpenseSet('case-1', 'SEIZURE', 'tenant-1', 'user-1');
 
       expect(result).not.toHaveProperty('idempotentReplay');
-      expect(mockPrismaService.$executeRaw).not.toHaveBeenCalled();
+      expect(lockKeys(mockPrismaService)).toEqual([financeLock]);
       expect(mockPrismaService.expenseRequest.findFirst).not.toHaveBeenCalled();
       const data = mockPrismaService.expenseRequest.create.mock.calls[0][0].data;
       expect(data).not.toHaveProperty('idempotencyKey');
@@ -2129,7 +2137,7 @@ describe('Property 6: Task Completion on Payment', () => {
       status: 'PAID',
     });
     mockPrismaService.$queryRaw.mockImplementation((strings: TemplateStringsArray) => Promise.resolve(
-      strings.join('?').includes('FROM "Task"') ? [{ id: 'task-123', status: 'IN_PROGRESS' }] : [{ id: 'exp-1' }],
+      strings.join('?').includes(BROKEN_SHARE_SQL) ? [] : strings.join('?').includes('FROM "Task"') ? [{ id: 'task-123', status: 'IN_PROGRESS' }] : [{ id: 'exp-1' }],
     ));
     mockPrismaService.task = {
       findFirst: jest.fn().mockResolvedValue(null),

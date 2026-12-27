@@ -87,9 +87,9 @@ import {
   AutomationExpenseSetMarker,
   readAutomationExpenseSetMarker,
 } from './automatic-stage-expense-set';
-import { fingerprintDueDate, manualExpenseRequestFingerprint, packageExpenseRequestFingerprint } from './user-expense-idempotency';
+import { AUTOMATION_IDEMPOTENCY_KEY_PREFIX, fingerprintDueDate, manualExpenseRequestFingerprint, packageExpenseRequestFingerprint } from './user-expense-idempotency';
 import { clientOffsetLockKey } from '@/modules/client-settlement/expense-remaining-lock';
-import { assertFinanceDecisionInTx, clientFinanceHiddenInTx, financeApprovers, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
+import { assertClientFinanceVisibleInTx, assertFinanceDecisionInTx, clientFinanceHiddenInTx, financeApprovers, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
 
 const OPENING_EXPENSE_ALREADY_CREATED = 'Bu takip için açılış masrafları zaten oluşturulmuş';
 
@@ -393,8 +393,20 @@ export class ExpenseRequestService {
       if (!target) throw new NotFoundException('Takip bulunamadı');
     }
     // Soru 17: talebin müvekkili seçildiyse onun, seçilmediyse dosyanın bütün müvekkillerinin mali izni aranır (tutar yanıtta döner).
-    await assertClientFinanceVisible(this.prisma, tenantId, actorUserId, typeof clientId === 'string' && clientId
-      ? { clientIds: [clientId] } : { cases: { id: typeof caseId === 'string' ? caseId : '' } });
+    await assertClientFinanceVisible(this.prisma, tenantId, actorUserId, this.newRequestFinanceSubject(caseId, clientId));
+  }
+
+  private newRequestFinanceSubject(caseId: unknown, clientId?: unknown): FinanceSubject {
+    return typeof clientId === 'string' && clientId ? { clientIds: [clientId] } : { cases: { id: typeof caseId === 'string' ? caseId : '' } };
+  }
+
+  /**
+   * Yeni talep yazan işlemin İLK işi: giriş kapısındaki mali izin, izin değişikliği kilidi altında yeniden okunur (anahtar ve dosya
+   * kilitlerinden önce). `clientId` yalnız kapının da seçili müvekkile baktığı yollarda verilir. Otomasyonun ('system') mali izni yoktur, aranmaz.
+   * Callers: writeUserExpenseRequest, createOpeningExpenseSet, createStageExpenseSet.
+   */
+  private async assertNewRequestFinanceStillVisible(tx: Prisma.TransactionClient, tenantId: string, actorUserId: string, caseId: string, clientId?: unknown): Promise<void> {
+    if (actorUserId !== 'system') await assertClientFinanceVisibleInTx(tx, tenantId, actorUserId, this.newRequestFinanceSubject(caseId, clientId));
   }
 
   async findOne(tenantId: string, id: string) {
@@ -572,7 +584,7 @@ export class ExpenseRequestService {
     if (exactTotal.gt('9999999999999.99')) throw itemAmountInvalid('toplam');
     const totalAmount = exactTotal.toNumber();
 
-    const expenseRequest = await this.writeUserExpenseRequest(tenantId, dto.caseId, dto.clientId, options?.idempotencyKey, dto.paidByLawyer ? { userId } : null, dto.closedCaseReason, (clientId) => manualExpenseRequestFingerprint({
+    const expenseRequest = await this.writeUserExpenseRequest(tenantId, dto.caseId, dto.clientId, options?.idempotencyKey, userId, Boolean(dto.paidByLawyer), dto.closedCaseReason, (clientId) => manualExpenseRequestFingerprint({
       caseId: dto.caseId, clientId, items: normalizedItems,
       // Yazım `dto.paidByLawyer`'ı doğruluk değeriyle okur; özet de aynı okumayı kullanır (ikisi ayrışmasın).
       dueDate: fingerprintDueDate(dto.dueDate), paidByLawyer: Boolean(dto.paidByLawyer),
@@ -742,7 +754,7 @@ export class ExpenseRequestService {
       amount: item.finalAmount,
     }));
 
-    const expenseRequest = await this.writeUserExpenseRequest(tenantId, dto.caseId, dto.clientId, options?.idempotencyKey, dto.paidByLawyer ? { userId } : null, dto.closedCaseReason, (clientId) => packageExpenseRequestFingerprint({
+    const expenseRequest = await this.writeUserExpenseRequest(tenantId, dto.caseId, dto.clientId, options?.idempotencyKey, userId, Boolean(dto.paidByLawyer), dto.closedCaseReason, (clientId) => packageExpenseRequestFingerprint({
       caseId: dto.caseId, clientId, packageCode: dto.packageCode, items: dto.items,
       dueDate: fingerprintDueDate(dto.dueDate), paidByLawyer: Boolean(dto.paidByLawyer),
     }), async (tx, clientId, idempotency, closedCase) => {
@@ -803,7 +815,7 @@ export class ExpenseRequestService {
    * kazananı taze işlemde yeniden okuma. Kilit metni aşama yoluyla AYNIDIR: benzersiz kısıt (büro, anahtar) yollar arasında
    * ortaktır, bu yüzden aynı anahtarın elle / paket / aşama yazımları birbirini bekler.
    *
-   * F07 K5 (ilk adım): `advanceCreditor` verilirse ("avukat karşıladı" → avansa kredi) ortak / yönetici yetkisi hedef çözümünden,
+   * F07 K5 (ilk adım): `creditsAdvance` ise ("avukat karşıladı" → avansa kredi) ortak / yönetici yetkisi hedef çözümünden,
    * anahtar tekrarından ve her yazımdan ÖNCE aranır; yetkisiz aktör anahtarla başkasının talebini de okuyamaz.
    *
    * FINAL R03 K-EK-07: kapalı / arşivdeki dosyada yeni yazım gerekçe ister (`requireClosedCaseReason`); gerekçe parmak izine girmez.
@@ -815,7 +827,7 @@ export class ExpenseRequestService {
    * </remarks>
    */
   private async writeUserExpenseRequest<T extends { id: string }>(
-    tenantId: string, caseId: string, rawClientId: unknown, rawKey: unknown, advanceCreditor: { userId: string } | null, rawClosedCaseReason: unknown,
+    tenantId: string, caseId: string, rawClientId: unknown, rawKey: unknown, actorUserId: string, creditsAdvance: boolean, rawClosedCaseReason: unknown,
     fingerprintOf: (clientId: string) => string,
     write: (
       tx: Prisma.TransactionClient, clientId: string, idempotency: { idempotencyKey?: string; requestFingerprint?: string }, closedCase: ClosedCaseAudit,
@@ -825,12 +837,16 @@ export class ExpenseRequestService {
     if (!keyCheck.ok) throw new BadRequestException({ code: keyCheck.code, message: keyCheck.message });
     const idempotencyKey = keyCheck.key;
     const resolveTarget = async (tx: Prisma.TransactionClient): Promise<string> => {
-      if (advanceCreditor) await this.requireOfficeAdminActor(tx, tenantId, advanceCreditor.userId, EXPENSE_LAWYER_PAID_FORBIDDEN);
+      if (creditsAdvance) await this.requireOfficeAdminActor(tx, tenantId, actorUserId, EXPENSE_LAWYER_PAID_FORBIDDEN);
       return resolveExpenseTarget(tx, caseId, tenantId, rawClientId);
     };
+    const recheckFinance = (tx: Prisma.TransactionClient) => this.assertNewRequestFinanceStillVisible(tx, tenantId, actorUserId, caseId, rawClientId);
     const closedCaseAudit = (tx: Prisma.TransactionClient) => requireClosedCaseReason(tx, tenantId, caseId, rawClosedCaseReason);
     if (!idempotencyKey) {
-      return this.prisma.$transaction(async (tx) => write(tx, await resolveTarget(tx), {}, await closedCaseAudit(tx)));
+      return this.prisma.$transaction(async (tx) => {
+        await recheckFinance(tx);
+        return write(tx, await resolveTarget(tx), {}, await closedCaseAudit(tx));
+      });
     }
     const include = {
       case: { select: { id: true, fileNumber: true, executionFileNumber: true } },
@@ -846,6 +862,7 @@ export class ExpenseRequestService {
     };
     try {
       return await this.prisma.$transaction(async (tx) => {
+        await recheckFinance(tx);
         await this.lockStageExpenseIdempotencyKey(tx, tenantId, idempotencyKey);
         const clientId = await resolveTarget(tx);
         const replayed = await replay(tx, clientId);
@@ -856,7 +873,10 @@ export class ExpenseRequestService {
     } catch (error) {
       // Danışma kilidini kullanmayan eşzamanlı bir yazıcı kazanmış olabilir: benzersiz kısıt son savunmadır.
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        const replayed = await this.prisma.$transaction(async (tx) => replay(tx, await resolveTarget(tx)));
+        const replayed = await this.prisma.$transaction(async (tx) => {
+          await recheckFinance(tx);
+          return replay(tx, await resolveTarget(tx));
+        });
         if (replayed) return replayed;
       }
       throw error;
@@ -874,7 +894,7 @@ export class ExpenseRequestService {
   /**
    * Soru 17 (B): talebin müvekkilinin mali izni işlemin başında, izin değişikliği kilidi altında yeniden okunur (`assertRequestWritable`
    * işlemden önce çalışır). İzni bu arada geri alınan kişi var olmayan taleple AYNI 404'ü alır. Ortak kalan ve talep kilitlerinden ÖNCE çağrılır.
-   * Callers: recordPayment (markAsReceived dahil), cancel.
+   * Callers: recordPayment (markAsReceived dahil), cancel, reversePaymentForActor.
    */
   private async assertFinanceStillVisible(tx: Prisma.TransactionClient, tenantId: string, id: string, actorUserId: string): Promise<void> {
     const target = await tx.expenseRequest.findFirst({ where: { id, tenantId }, select: { clientId: true } });
@@ -1604,6 +1624,7 @@ export class ExpenseRequestService {
       // Yukarıdaki "zaten oluşturulmuş" denetimi ile yazma arasında kilit yoktu: eşzamanlı iki istek (ya da dosya açılışının
       // arka plan işi ile açık istek) iki talep ve iki günlük kaydı yazıyordu. Aynı dosyanın açılış seti yazımları
       // serileştirilir; kural kilit altında yeniden denetlenir (kilit işlem bitince kendiliğinden bırakılır).
+      await this.assertNewRequestFinanceStillVisible(tx, tenantId, userId, caseId); // set dosya başına tektir: bütün müvekkiller
       await this.lockOpeningExpenseSet(tx, tenantId, caseId);
       const targetClientId = await resolveExpenseTarget(tx, caseId, tenantId, clientId);
       const concurrent = await tx.expenseRequest.findFirst({
@@ -1732,7 +1753,10 @@ export class ExpenseRequestService {
       return this.createOpeningExpenseSet(caseId, tenantId, userId, options?.clientId, options?.closedCaseReason);
     }
 
+    // Aşama geçişinin seti (sunucunun türettiği anahtar) geçiş başına tektir: kapıdaki gibi dosyanın bütün müvekkilleri aranır.
+    const financeClientId = idempotencyKey?.startsWith(AUTOMATION_IDEMPOTENCY_KEY_PREFIX) ? undefined : options?.clientId;
     const write = async (tx: Prisma.TransactionClient) => {
+      await this.assertNewRequestFinanceStillVisible(tx, tenantId, userId, caseId, financeClientId);
       if (idempotencyKey) await this.lockStageExpenseIdempotencyKey(tx, tenantId, idempotencyKey);
       const clientId = await resolveExpenseTarget(tx, caseId, tenantId, options?.clientId);
       // Case bilgilerini al
@@ -1848,6 +1872,7 @@ export class ExpenseRequestService {
       // the canonical target in a fresh transaction before replaying its winner.
       if (idempotencyKey && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         return this.prisma.$transaction(async tx => {
+          await this.assertNewRequestFinanceStillVisible(tx, tenantId, userId, caseId, financeClientId);
           const clientId = await resolveExpenseTarget(tx, caseId, tenantId, options?.clientId);
           const winner = await tx.expenseRequest.findFirst({ where: { tenantId, idempotencyKey } });
           if (!winner) throw error;
@@ -2283,6 +2308,7 @@ export class ExpenseRequestService {
   async reversePaymentForActor(tenantId: string, requestId: string, paymentId: string, reason: string, actorUserId: string, documentId?: string) {
     const input = expensePaymentReversalInput({ reason, ...(documentId === undefined ? {} : { documentId }) });
     return this.prisma.$transaction(async tx => {
+      await this.assertFinanceStillVisible(tx, tenantId, requestId, actorUserId);
       const target = await this.lockReversalTarget(tx, tenantId, requestId, paymentId, actorUserId);
       const { parent, payment, reversal, impact } = target;
       if (reversal) return this.publicReversalResult(reversal, 'REPLAYED');

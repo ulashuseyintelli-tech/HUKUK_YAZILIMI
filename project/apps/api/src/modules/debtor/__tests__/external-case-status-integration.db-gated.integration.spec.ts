@@ -2,6 +2,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { ThirdPartyService } from '../third-party.service';
 import { CaseDebtorLifecycleGuardService } from '../../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
 import { CollectionService } from '../../collection/collection.service';
@@ -92,6 +93,7 @@ describeWithDisposableDb('D2-I02 — ExternalCase status transition/close/collec
     const lawyerUser = await prisma.user.create({
       data: { tenantId, email: `lawyer-${suffix}@test.local`, name: 'Test', surname: 'Avukat' },
     });
+    await grantClientFinance(prisma, tenantId, lawyerUser.id, client.id);
     const lawyer = await prisma.lawyer.create({
       data: { tenantId, name: 'Test', surname: 'Avukat', userId: lawyerUser.id, isActive: true },
     });
