@@ -14,6 +14,7 @@
  * 8. Write audit record
  */
 
+import { unsupportedInterestReason } from './supported-types/interest-type-catalog';
 import { Injectable, Optional } from '@nestjs/common';
 import {
   CalculationRequest,
@@ -687,7 +688,7 @@ export class InterestEngineService {
         success: false,
         error: {
           code: 'INVALID_DATE_RANGE',
-          message: 'startDate must be before endDate',
+          message: 'Bitiş tarihi başlangıç tarihinden sonra olmalıdır.',
         },
       };
     }
@@ -703,6 +704,10 @@ export class InterestEngineService {
         },
       };
     }
+
+    // Desteklenmeyen tür hesaplanmaz; neden, form seçenekleriyle aynı listeden gelir (K-19)
+    const unsupported = unsupportedInterestReason(interestType);
+    if (unsupported) return { success: false, error: { code: 'UNSUPPORTED_INTEREST_TYPE', message: unsupported } };
 
     if (!requiresFixedRate(interestType) && !(Object.values(InterestTypeCode) as string[]).includes(interestType)) {
       return { success: false, error: { code: 'RATE_NOT_FOUND', message: `Faiz türü tanınmıyor: ${interestType}` } };
@@ -771,22 +776,9 @@ export class InterestEngineService {
       },
     );
 
-    // 5. Truncate segments for light preview (max 20)
-    const MAX_PREVIEW_SEGMENTS = 20;
-    const truncated = segmentResult.segments.length > MAX_PREVIEW_SEGMENTS;
-    const previewSegments = segmentResult.segments.slice(0, MAX_PREVIEW_SEGMENTS);
-    
-    if (truncated) {
-      warnings.push({
-        code: 'SEGMENTS_TRUNCATED',
-        severity: 'info',
-        message: `Önizleme segmentleri kısaltıldı (${segmentResult.segments.length} → ${MAX_PREVIEW_SEGMENTS})`,
-        evidence: { 
-          totalSegments: segmentResult.segments.length,
-          returnedSegments: MAX_PREVIEW_SEGMENTS,
-        },
-      });
-    }
+    // 5. K-44: bütün dönemler döner (kesme yok); her dönem kendi oran satırının kaynağını taşır
+    const segments = segmentResult.segments;
+    const rateRow = new Map(rates.map((rate) => [rate.id, rate]));
 
     // 6. Dönemin son gününde geçerli oran; dönem içindeki değişiklik `segments`'te ayrı ayrı görünür
     const totalDays = segmentResult.segments.reduce((sum, s) => sum + s.days, 0);
@@ -801,13 +793,12 @@ export class InterestEngineService {
         days: totalDays,
         interestType,
         dayCountBasis,
-        formula: `Segment-based calculation (${previewSegments.length} segments)`,
+        formula: `Segment-based calculation (${segments.length} segments)`,
         // Phase 3.1.1: Segment detayları
         preEnforcementInterest: segmentResult.preEnforcementInterest,
         postEnforcementInterest: segmentResult.postEnforcementInterest,
       },
-      // Phase 3.1.1: Segments array (truncated)
-      segments: previewSegments.map(s => ({
+      segments: segments.map(s => ({
         startDate: s.periodStart,
         endDate: s.periodEnd,
         days: s.days,
@@ -815,13 +806,10 @@ export class InterestEngineService {
         principal: s.principal,
         interest: s.segmentInterest,
         phase: s.phase,
-        rateSource: s.rateSource,
+        rateId: s.rateId,
+        rateSource: rateRow.get(s.rateId)?.sourceReference ?? s.rateSource,
       })),
-      segmentsMeta: {
-        total: segmentResult.segments.length,
-        returned: previewSegments.length,
-        truncated,
-      },
+      segmentsMeta: { total: segments.length, returned: segments.length, truncated: false },
       // Phase 3.1.1: Coverage info
       coverage: {
         percent: coverage.coveragePercent,
@@ -835,7 +823,7 @@ export class InterestEngineService {
       versions: {
         engineVersion: ENGINE_VERSION,
         ruleVersion: this.versionPinning.getRuleVersion(),
-        rateTableVersion: `${new Date().getFullYear()}.01`, // TODO: gerçek version
+        rateTableVersion: generateRateTableVersion(rates),
       },
     };
   }
@@ -889,6 +877,8 @@ export interface PreviewSegment {
   principal: number;
   interest: number;
   phase?: 'PRE_ENFORCEMENT' | 'POST_ENFORCEMENT';
+  /** Uygulanan `rate_schedule` satırı; sabit oranda `FIXED`. */
+  rateId?: string;
   rateSource?: string;
 }
 
@@ -913,7 +903,7 @@ export interface InterestPreviewResult {
     preEnforcementInterest?: number;
     postEnforcementInterest?: number;
   };
-  // Phase 3.1.1: Segment detayları (truncated)
+  /** Hesabın bütün dönemleri. */
   segments?: PreviewSegment[];
   segmentsMeta?: {
     total: number;

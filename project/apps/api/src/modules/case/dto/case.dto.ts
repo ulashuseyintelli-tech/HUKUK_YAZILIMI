@@ -19,6 +19,7 @@ import {
 import { Type } from "class-transformer";
 import { DebtorType, DocumentSourceType, InterestAccrualStatus, InterestTypeCode } from "@prisma/client";
 import { AttorneyFeeBasis } from "../../claim-item/attorney-fee-basis";
+import { FX_CLAIM_FORMS, FX_RATE_TYPES, type FxClaimForm, type FxRateType } from "../fx-claim/fx-claim";
 import { IsClaimDescription } from "../../claim-item/claim-description.validator";
 
 export enum CaseType {
@@ -863,6 +864,28 @@ export class CreateCaseDto {
   @IsOptional()
   exchangeRateType?: "TAKIP_TARIHI" | "ODEME_TARIHI";
 
+  // K-20: döviz talep biçimi. Alanların birbiriyle tutarlılığını fx-claim.ts denetler.
+  @IsIn(FX_CLAIM_FORMS)
+  @IsOptional()
+  fxClaimForm?: FxClaimForm;
+
+  @IsIn(FX_RATE_TYPES)
+  @IsOptional()
+  fxRateType?: FxRateType;
+
+  @IsNumber()
+  @IsOptional()
+  fxRate?: number;
+
+  @IsString()
+  @MaxLength(200)
+  @IsOptional()
+  fxRateSource?: string;
+
+  @IsNumber()
+  @IsOptional()
+  fxTlEquivalent?: number;
+
   // Nafaka Bilgileri
   @IsDateString()
   @IsOptional()
@@ -1098,6 +1121,33 @@ export class UpdateCaseDto {
   @IsDateString()
   @IsOptional()
   caseDate?: string;
+
+  // Döviz talebi: null alanı boşaltır (belirlenmedi)
+  @IsDateString()
+  @IsOptional()
+  exchangeDate?: string | null;
+
+  // K-20: döviz talep biçimi. Alanların birbiriyle tutarlılığını fx-claim.ts denetler.
+  @IsIn(FX_CLAIM_FORMS)
+  @IsOptional()
+  fxClaimForm?: FxClaimForm | null;
+
+  @IsIn(FX_RATE_TYPES)
+  @IsOptional()
+  fxRateType?: FxRateType | null;
+
+  @IsNumber()
+  @IsOptional()
+  fxRate?: number | null;
+
+  @IsString()
+  @MaxLength(200)
+  @IsOptional()
+  fxRateSource?: string | null;
+
+  @IsNumber()
+  @IsOptional()
+  fxTlEquivalent?: number | null;
 
   @IsString()
   @IsOptional()

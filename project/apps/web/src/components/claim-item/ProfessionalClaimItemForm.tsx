@@ -26,6 +26,9 @@ import {
   Info,
 } from "lucide-react";
 import { api, TemplateData } from "@/lib/api";
+import { interestTypeOptions, useInterestTypeCatalog } from "@/lib/interest-type-catalog";
+import { InterestTypeNotes } from "@/components/interest/InterestTypeNotes";
+import { InterestPeriodTable, type InterestPeriodRow } from "@/components/interest/InterestPeriodTable";
 import { buildCekPreviewRequest, CHECK_PENALTY_DRAFT_NOTICE, type CheckPenaltyPreviewDebtor } from "@/lib/check-penalty-formation";
 import { LimitationBanner, LimitationStatus } from "@/components/limitation/LimitationWarningModal";
 import { 
@@ -307,65 +310,6 @@ const CURRENCY_OPTIONS = [
   { value: "CHF", label: "CHF", symbol: "CHF" },
 ];
 
-const FAIZ_TURU_OPTIONS = [
-  { value: "YOK", label: "Faiz Yok", rate: 0, variable: false },
-  // ═══════════════════════════════════════════════════════════════════════════
-  // TİCARİ FAİZ SEÇENEKLERİ
-  // ═══════════════════════════════════════════════════════════════════════════
-  { 
-    value: "TICARI_DEGISEN", 
-    label: "Ticari - TCMB Avans (Değişen Oran)", 
-    rate: null, // TCMB tablosundan
-    variable: true,
-    description: "TCMB avans faiz oranı tablosuna göre dönemsel hesaplama"
-  },
-  { 
-    value: "TICARI_SABIT", 
-    label: "Ticari - Sabit Oran", 
-    rate: null, // Kullanıcı girer
-    variable: false,
-    description: "Kullanıcının belirlediği sabit oran"
-  },
-  // ═══════════════════════════════════════════════════════════════════════════
-  // YASAL FAİZ (3095 m.1)
-  // Ticari temerrüt faizinden farklıdır!
-  // ═══════════════════════════════════════════════════════════════════════════
-  { 
-    value: "YASAL", 
-    label: "Yasal Faiz (değişen oran)", 
-    rate: null, // Dönemsel; oran sunucudaki tablodan
-    variable: true,
-    description: "3095 sayılı Kanun m.1 - Adi alacaklar için, dönemin yasal oranı"
-  },
-  // ═══════════════════════════════════════════════════════════════════════════
-  // MEVDUAT FAİZLERİ (Döviz alacakları için)
-  // ═══════════════════════════════════════════════════════════════════════════
-  { 
-    value: "BANKA_TL", 
-    label: "Mevduat Faizi TL (Bankalar)", 
-    rate: null, 
-    variable: true,
-    description: "Bankalarca uygulanan en yüksek mevduat faizi"
-  },
-  { 
-    value: "KAMU_BANKA_TL", 
-    label: "Mevduat Faizi TL (Kamu Bankaları)", 
-    rate: null, 
-    variable: true,
-    description: "Kamu bankalarınca uygulanan en yüksek mevduat faizi"
-  },
-  // ═══════════════════════════════════════════════════════════════════════════
-  // AKDİ FAİZ
-  // ═══════════════════════════════════════════════════════════════════════════
-  { 
-    value: "AKDI", 
-    label: "Akdi Faiz (Sözleşme)", 
-    rate: null, // Kullanıcı girer
-    variable: false,
-    description: "Sözleşmede belirtilen faiz oranı"
-  },
-];
-
 // ============================================================================
 // INTERFACES
 // ============================================================================
@@ -532,7 +476,6 @@ interface Props {
 import { interestEngineApi, InterestTypeCode as EngineInterestTypeCode, InterestPreviewResponse } from '@/lib/api/interest-engine';
 import { feeEngineApi, FeePreviewResponse, type FeePreviewParaBirimiDurumu } from '@/lib/api/fee-engine';
 import type { ParaBirimiAlani } from '@/hooks/useCaseCalculation';
-import { assertNoMockInProduction } from '@/lib/config/feature-flags';
 import { CASE_FORM_SELECTION_REQUIRED_FOR_DOCUMENT_MESSAGE } from '@/lib/case-wizard-form-selection';
 import { requiresFixedRate } from '@shared/types';
 import { turkeyToday } from "@/lib/turkey-calendar";
@@ -581,7 +524,7 @@ const hesaplaFaizFromBackend = async (
   if (!tutar || !baslangic || !bitis || faizTuru === "YOK" || baslangic.slice(0, 10) >= bitis.slice(0, 10)) {
     return { 
       success: true, 
-      data: { estimatedInterest: 0, currentRate: 0, days: 0, interestType: EngineInterestTypeCode.LEGAL_3095 },
+      data: { estimatedInterest: 0, currentRate: 0, days: 0, segments: [], interestType: EngineInterestTypeCode.LEGAL_3095 },
       cached: false 
     };
   }
@@ -597,6 +540,18 @@ const hesaplaFaizFromBackend = async (
     fixedRate: requiresFixedRate(interestType) && sabitOran != null ? sabitOran : undefined,
   });
 };
+
+/** Ön izleme yanıtındaki dönemler; sunucu dönem bildirmediyse döküm gösterilmez. */
+const onIzlemeDonemleri = (result: InterestPreviewResponse): InterestPeriodRow[] =>
+  (result.data?.segments ?? []).map((d) => ({
+    baslangic: d.startDate,
+    bitis: d.endDate,
+    gun: d.days,
+    oranYuzde: d.annualRatePct,
+    matrah: d.principal,
+    tutar: d.interest,
+    kaynak: d.rateSource ?? null,
+  }));
 
 /**
  * Taslak belgenin faiz seçimi: belge takip tarihinden SONRA işleyecek faizi ister, bu yüzden "Sonrası" alanı okunur
@@ -694,43 +649,6 @@ const hesaplaMasrafFromBackend = async (
   });
 };
 
-/**
- * Senkron faiz hesaplama - KALDIRILDI
- * 
- * ⚠️ Bu fonksiyon artık sadece "hesaplanamadı" durumu için placeholder.
- * Gerçek hesaplama için hesaplaFaizFromBackend() kullanın.
- */
-const hesaplaFaiz = (
-  _tutar: number, 
-  _faizTuru: string, 
-  _baslangic: string, 
-  _bitis: string,
-  _sabitOran?: number
-): number => {
-  // Production'da mock hesaplama yasak
-  assertNoMockInProduction('hesaplaFaiz');
-  
-  // Development'ta bile artık 0 döndürüyoruz - backend kullanılmalı
-  console.warn('⚠️ hesaplaFaiz() çağrıldı - backend API kullanılmalı');
-  return 0;
-};
-
-/**
- * Segmentli faiz hesaplama - KALDIRILDI
- * 
- * ⚠️ Bu fonksiyon artık sadece "hesaplanamadı" durumu için placeholder.
- */
-const hesaplaSegmentliFaiz = (
-  _tutar: number, 
-  _baslangic: string, 
-  _bitis: string,
-  _oranlar: Array<{ validFrom: string; rate: number }>
-): { toplam: number; segmentler: Array<{ baslangic: string; bitis: string; gun: number; oran: number; faiz: number }> } => {
-  assertNoMockInProduction('hesaplaSegmentliFaiz');
-  console.warn('⚠️ hesaplaSegmentliFaiz() çağrıldı - backend API kullanılmalı');
-  return { toplam: 0, segmentler: [] };
-};
-
 const formatCurrency = (amount: number, curr = "TRY") => {
   const symbol = CURRENCY_OPTIONS.find(c => c.value === curr)?.symbol || "₺";
   return `${amount.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${symbol}`;
@@ -777,19 +695,6 @@ const formatBildirilenParaBirimi = (amount: number, curr: string) =>
   CURRENCY_OPTIONS.some(c => c.value === curr)
     ? formatCurrency(amount, curr)
     : `${amount.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${curr}`;
-
-/**
- * Senkron vekalet ücreti hesaplama - KALDIRILDI
- * 
- * ⚠️ Bu fonksiyon artık sadece "hesaplanamadı" durumu için placeholder.
- * Gerçek hesaplama için feeEngineApi.preview() kullanın.
- */
-const hesaplaVekaletUcreti = (_takipTutari: number): number => {
-  assertNoMockInProduction('hesaplaVekaletUcreti');
-  console.warn('⚠️ hesaplaVekaletUcreti() çağrıldı - backend API kullanılmalı');
-  return 0;
-};
-
 
 const createEmptyKalem = (kalemTuru: string, currency = "TRY"): AlacakKalemi => {
   const config = TAKIP_TIPI_CONFIG[kalemTuru] || TAKIP_TIPI_CONFIG.ASIL_ALACAK;
@@ -936,10 +841,7 @@ export function ProfessionalClaimItemForm({
 
   // Faiz Dökümü Preview State
   const [faizDokumuVisible, setFaizDokumuVisible] = useState(false);
-  const [faizSegmentleri, setFaizSegmentleri] = useState<{
-    takipOncesi: Array<{ baslangic: string; bitis: string; gun: number; oran: number; faiz: number }>;
-    takipSonrasi: Array<{ baslangic: string; bitis: string; gun: number; oran: number; faiz: number }>;
-  }>({ takipOncesi: [], takipSonrasi: [] });
+  const [faizSegmentleri, setFaizSegmentleri] = useState<{ takipOncesi: InterestPeriodRow[]; takipSonrasi: InterestPeriodRow[] }>({ takipOncesi: [], takipSonrasi: [] });
 
   // Zamanaşımı durumu
   const [limitationStatus, setLimitationStatus] = useState<LimitationStatus | null>(null);
@@ -952,6 +854,7 @@ export function ProfessionalClaimItemForm({
   // ═══════════════════════════════════════════════════════════════════════════
   // FAİZ TÜRÜ BELİRLEME STATE'LERİ
   // ═══════════════════════════════════════════════════════════════════════════
+  const faizTurleri = useInterestTypeCatalog();
   // Ticari iş mi? (kullanıcı override edebilir)
   const [isCommercial, setIsCommercial] = useState<boolean | null>(null);
   // Sözleşmede belirtilen akdi faiz oranı
@@ -1166,6 +1069,7 @@ export function ProfessionalClaimItemForm({
     // 5. Takip Öncesi Faiz - BACKEND API KULLANIMI
     const isIlamsizTakip = ["FATURA", "ASIL_ALACAK", "KIRA"].includes(kalem.kalemTuru);
     let takipOncesiFaiz = 0;
+    const donemler: { takipOncesi: InterestPeriodRow[]; takipSonrasi: InterestPeriodRow[] } = { takipOncesi: [], takipSonrasi: [] };
     let takipOncesiUnavailable = false;
     let faizHatasi: string | undefined;
     
@@ -1196,6 +1100,7 @@ export function ProfessionalClaimItemForm({
       
       if (result.success && result.data) {
         takipOncesiFaiz = result.data.estimatedInterest;
+        donemler.takipOncesi = onIzlemeDonemleri(result);
       } else {
         // API erişilemez - UNAVAILABLE state
         takipOncesiUnavailable = true;
@@ -1294,6 +1199,7 @@ export function ProfessionalClaimItemForm({
       
       if (result.success && result.data) {
         takipSonrasiFaiz = result.data.estimatedInterest;
+        donemler.takipSonrasi = onIzlemeDonemleri(result);
       } else {
         takipSonrasiUnavailable = true;
         faizHatasi ??= result.error?.message;
@@ -1309,12 +1215,6 @@ export function ProfessionalClaimItemForm({
       satirlar.push({ key: "takip_sonrasi_faiz", label: "Takip Sonrası Faiz", tutar: takipSonrasiFaiz, bold: true });
     }
     
-    // Faiz segmentlerini temizle (artık backend'den segment detayı gelmediği için)
-    setFaizSegmentleri({
-      takipOncesi: [],
-      takipSonrasi: [],
-    });
-
     // 12. Toplam Borç
     const toplamBorc = takipTutari + icraMasraflari + ihtiyatiHacizToplam + vekaletUcreti + takipSonrasiFaiz;
     satirlar.push({ key: "toplam_borc", label: "Toplam Borç Tutarı", tutar: toplamBorc, bold: true, color: "blue", ...(masrafUnavailable || takipOncesiUnavailable || takipSonrasiUnavailable ? { hesaplanamadi: true } : {}) });
@@ -1341,6 +1241,7 @@ export function ProfessionalClaimItemForm({
     if (!mountedRef.current || generation !== calcGenerationRef.current) return;
 
     setHesapOzeti(satirlar);
+    setFaizSegmentleri(donemler);
     // Satırlarla AYNI hesabın para birimi bağlamı (sunucu kararı; masraf önizlemesi alınamadıysa karar yok)
     setOzetBaglami({
       paraBirimiDurumu: (masrafResult.success && masrafResult.data?.paraBirimiDurumu) || null,
@@ -1867,8 +1768,9 @@ export function ProfessionalClaimItemForm({
                 onChange={(e) => { const oncesi = e.target.value; setKalem(prev => faizSecimiUygula(prev, { oncesi })); }}
                 className="border rounded px-1 py-0.5 text-[10px]"
               >
-                {FAIZ_TURU_OPTIONS.map(opt => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                <option value="YOK">Faiz Yok</option>
+                {interestTypeOptions(faizTurleri.katalog, kalem.currency, kalem.takipOncesiFaiz).map(opt => (
+                  <option key={opt.value} value={opt.value} disabled={opt.disabled}>{opt.label}</option>
                 ))}
               </select>
             </div>
@@ -1908,8 +1810,9 @@ export function ProfessionalClaimItemForm({
                 onChange={(e) => { const sonrasi = e.target.value; setKalem(prev => faizSecimiUygula(prev, { sonrasi })); }}
                 className="border rounded px-1 py-0.5 text-[10px]"
               >
-                {FAIZ_TURU_OPTIONS.map(opt => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                <option value="YOK">Faiz Yok</option>
+                {interestTypeOptions(faizTurleri.katalog, kalem.currency, kalem.takipSonrasiFaiz).map(opt => (
+                  <option key={opt.value} value={opt.value} disabled={opt.disabled}>{opt.label}</option>
                 ))}
               </select>
             </div>
@@ -1923,6 +1826,7 @@ export function ProfessionalClaimItemForm({
               <span className="text-[10px] text-gray-500">Hesaplanmış Faiz</span>
             </label>
           </div>
+          <InterestTypeNotes katalog={faizTurleri.katalog} hata={faizTurleri.hata} onYenile={faizTurleri.yenile} secili={[kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz]} currency={kalem.currency} />
           {hasSplitInterestSelection(kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz) && (
             <p role="alert" data-testid="faiz-secimi-farkli" className="mt-1 text-[10px] text-amber-800">{SPLIT_INTEREST_MESSAGE}</p>
           )}
@@ -2714,7 +2618,7 @@ export function ProfessionalClaimItemForm({
                 >
                   <span className="flex items-center gap-1">
                     <Calculator className="h-3 w-3" />
-                    Faiz Dökümü (Segment Detayı)
+                    Faiz dökümü
                   </span>
                   {faizDokumuVisible ? (
                     <ChevronDown className="h-3 w-3" />
@@ -2725,55 +2629,9 @@ export function ProfessionalClaimItemForm({
                 
                 {faizDokumuVisible && (
                   <div className="mt-1.5 space-y-2">
-                    {/* Takip Öncesi Faiz Segmentleri */}
-                    {faizSegmentleri.takipOncesi.length > 0 && (
-                      <div className="bg-gray-50 rounded p-1.5">
-                        <h5 className="text-[9px] font-medium text-gray-600 mb-1">
-                          Takip Öncesi Faiz ({faizSegmentleri.takipOncesi.length} dönem)
-                        </h5>
-                        <div className="space-y-0.5">
-                          {faizSegmentleri.takipOncesi.map((seg, idx) => (
-                            <div key={idx} className="grid grid-cols-4 gap-1 text-[8px] text-gray-600 bg-white px-1 py-0.5 rounded">
-                              <span>{new Date(seg.baslangic).toLocaleDateString('tr-TR')} - {new Date(seg.bitis).toLocaleDateString('tr-TR')}</span>
-                              <span className="text-center">{seg.gun} gün</span>
-                              <span className="text-center text-blue-600">%{seg.oran.toFixed(2)}</span>
-                              <span className="text-right font-medium">{formatCurrency(seg.faiz, kalem.currency)}</span>
-                            </div>
-                          ))}
-                          <div className="flex justify-between text-[9px] font-medium text-gray-700 pt-0.5 border-t mt-0.5">
-                            <span>Toplam:</span>
-                            <span>{formatCurrency(faizSegmentleri.takipOncesi.reduce((t, s) => t + s.faiz, 0), kalem.currency)}</span>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                    
-                    {/* Takip Sonrası Faiz Segmentleri */}
-                    {faizSegmentleri.takipSonrasi.length > 0 && (
-                      <div className="bg-green-50 rounded p-1.5">
-                        <h5 className="text-[9px] font-medium text-green-700 mb-1">
-                          Takip Sonrası Faiz ({faizSegmentleri.takipSonrasi.length} dönem)
-                        </h5>
-                        <div className="space-y-0.5">
-                          {faizSegmentleri.takipSonrasi.map((seg, idx) => (
-                            <div key={idx} className="grid grid-cols-4 gap-1 text-[8px] text-gray-600 bg-white px-1 py-0.5 rounded">
-                              <span>{new Date(seg.baslangic).toLocaleDateString('tr-TR')} - {new Date(seg.bitis).toLocaleDateString('tr-TR')}</span>
-                              <span className="text-center">{seg.gun} gün</span>
-                              <span className="text-center text-green-600">%{seg.oran.toFixed(2)}</span>
-                              <span className="text-right font-medium">{formatCurrency(seg.faiz, kalem.currency)}</span>
-                            </div>
-                          ))}
-                          <div className="flex justify-between text-[9px] font-medium text-green-800 pt-0.5 border-t mt-0.5">
-                            <span>Toplam:</span>
-                            <span>{formatCurrency(faizSegmentleri.takipSonrasi.reduce((t, s) => t + s.faiz, 0), kalem.currency)}</span>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                    
-                    <p className="text-[8px] text-gray-400 italic">
-                      * Bu döküm frontend preview hesaplamasıdır. Kesin hesaplama için backend API kullanılır.
-                    </p>
+                    <InterestPeriodTable baslik="Takip öncesi faiz" donemler={faizSegmentleri.takipOncesi} tutarYaz={(t) => formatCurrency(t, kalem.currency)} />
+                    <InterestPeriodTable baslik="Takip sonrası faiz" donemler={faizSegmentleri.takipSonrasi} tutarYaz={(t) => formatCurrency(t, kalem.currency)} />
+                    <p className="text-[10px] text-gray-500">Bu döküm ön izlemedir; dosya açılınca hesap kayıtlı alacaklardan yeniden yapılır.</p>
                   </div>
                 )}
               </div>

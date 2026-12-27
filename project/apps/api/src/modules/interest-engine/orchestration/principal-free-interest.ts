@@ -33,6 +33,7 @@ export type PrincipalFreeInterestReason =
   | 'FIXED_RATE_REQUIRED'
   | 'CURRENCY_UNSUPPORTED'
   | 'RATE_COVERAGE_MISSING'
+  | 'UNSUPPORTED_INTEREST_TYPE'
   | 'ENGINE_ERROR';
 
 export interface PrincipalFreeInterestResult {
@@ -195,7 +196,7 @@ export function computedPrincipalFreeInterest(
 export function failedPrincipalFreeInterest(
   item: PrincipalFreeInterestItem,
   bucket: ClaimBucket,
-  reasonCode: 'CURRENCY_UNSUPPORTED' | 'RATE_COVERAGE_MISSING' | 'ENGINE_ERROR',
+  reasonCode: 'CURRENCY_UNSUPPORTED' | 'RATE_COVERAGE_MISSING' | 'UNSUPPORTED_INTEREST_TYPE' | 'ENGINE_ERROR',
 ): PrincipalFreeInterestResult {
   return notComputed(reasonCode, item, bucket.startDate);
 }

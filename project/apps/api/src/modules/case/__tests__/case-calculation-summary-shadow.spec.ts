@@ -249,7 +249,8 @@ describe('CaseService.getCalculationSummary canonicalShadow', () => {
       primaryAuthorityPromoted: false,
       legacyFieldsPreserved: true,
     });
-    const { canonicalShadow, canonicalCompatibility, ...legacyResponse } = result;
+    const { canonicalShadow, canonicalCompatibility, motorHesabi, ...legacyResponse } = result;
+    expect(motorHesabi.durum).toBe('HESAPLANDI');
     expect(canonicalShadow).toBeDefined();
     expect(canonicalCompatibility).toBeDefined();
     expect(Object.keys(legacyResponse).sort()).toEqual([

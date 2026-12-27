@@ -1,0 +1,116 @@
+// CaseModule grafiği `pdf-poppler`'ı yükler; paket Linux'ta yükleme anında process.exit(1) verir
+jest.mock('pdf-poppler', () => ({
+  convert: async () => {
+    throw new Error('pdf-poppler is stubbed in unit tests');
+  },
+}));
+
+import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { Test } from '@nestjs/testing';
+import { PrismaClient } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import * as request from 'supertest';
+import { resolveTestDatabaseUrl } from '../../../../../test/test-db-env';
+import { StorageModule } from '../../../../common/storage/storage.module';
+import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
+import { CaseModule } from '../../../case/case.module';
+import { ErrorLogModule } from '../../../error-log/error-log.module';
+import { MetricsRegistryModule } from '../../../metrics-registry/metrics-registry.module';
+
+/**
+ * K-07 / K-08: Hesap Özeti motorun sonucunu okur. Gerçek HTTP + gerçek oran tablosu + tek kullanımlık PostgreSQL.
+ * Oranlar ve tutarlar sentetik.
+ */
+const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !TEST_DB_URL) throw new Error('ENGINE-ACCOUNT DB gate blocked: CI requires an approved TEST_DATABASE_URL.');
+const describeWithDisposableDb = TEST_DB_URL ? describe : describe.skip;
+const day = (value: string) => new Date(`${value}T00:00:00.000Z`);
+
+class DbUserIdentityGuard implements CanActivate {
+  constructor(private readonly db: () => PrismaClient) {}
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const req = context.switchToHttp().getRequest();
+    const user = await this.db().user.findUnique({ where: { id: String(req.headers['x-test-user-id']) }, include: { tenant: true } });
+    if (!user) throw new UnauthorizedException();
+    req.user = user;
+    return true;
+  }
+}
+
+describeWithDisposableDb('Hesap Özeti motor dökümü — HTTP + PostgreSQL', () => {
+  jest.setTimeout(120_000);
+  let prisma: PrismaClient;
+  let app: INestApplication;
+  const suffix = randomUUID().slice(0, 8);
+  const tenantId = `test-ci-engacc-${suffix}`;
+  let officeId: string;
+  let userId: string;
+
+  beforeAll(async () => {
+    prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
+    const moduleRef = await Test.createTestingModule({
+      imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), StorageModule, ErrorLogModule, MetricsRegistryModule, CaseModule],
+    }).overrideGuard(JwtAuthGuard).useValue(new DbUserIdentityGuard(() => prisma)).compile();
+    app = moduleRef.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+    await app.init();
+    await prisma.tenant.create({ data: { id: tenantId, name: 'CI ENGACC', slug: tenantId } });
+    officeId = (await prisma.office.create({ data: { tenantId, name: 'CI ENGACC Büro' } })).id;
+    userId = (await prisma.user.create({ data: { tenantId, role: 'ADMIN', email: `engacc-${suffix}@example.test`, name: 'Sentetik', surname: 'Admin' } })).id;
+    await prisma.rateSchedule.createMany({
+      data: [
+        { tenantId: officeId, interestType: 'LEGAL_3095', validFrom: day('2026-01-01'), validTo: day('2026-01-31'), annualRate: 0.365, source: 'MANUAL', sourceRef: 'Sentetik karar 1', versionHash: `a-${suffix}` },
+        { tenantId: officeId, interestType: 'LEGAL_3095', validFrom: day('2026-02-01'), validTo: null, annualRate: 0.73, source: 'MANUAL', sourceRef: 'Sentetik karar 2', versionHash: `b-${suffix}` },
+      ],
+    });
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    await prisma.rateSchedule.deleteMany({ where: { tenantId: officeId } }).catch(() => undefined);
+    await prisma.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
+    await prisma.$disconnect();
+  });
+
+  async function openCase(startDate: string | null) {
+    const legalCase = await prisma.case.create({
+      data: { tenantId, fileNumber: `EA-${randomUUID().slice(0, 8)}`, type: 'GENERAL_EXECUTION', caseDate: day('2026-02-01'), principalAmount: 1000 },
+    });
+    await prisma.claimItem.create({
+      data: {
+        tenantId, caseId: legalCase.id, itemType: 'PRINCIPAL', description: 'Sentetik fatura', amount: 1000, originalAmount: 1000, demandedAmount: 1000, currency: 'TRY',
+        interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestTypeCode: 'LEGAL_3095', interestStartDate: startDate ? day(startDate) : null,
+      } as never,
+    });
+    return legalCase.id;
+  }
+  const summary = async (caseId: string, date: string) => {
+    const res = await request(app.getHttpServer()).get(`/cases/${caseId}/calculation-summary`).query({ date }).set('x-test-user-id', userId);
+    expect(res.status).toBe(200);
+    return res.body.motorHesabi;
+  };
+
+  it('dönemler, oran satırının kaynağı ve toplam borç gerçek oran tablosundan gelir; gün değişince sonuç değişir', async () => {
+    const caseId = await openCase('2026-01-01');
+    const first = await summary(caseId, '2026-03-02');
+    expect(first.durum).toBe('HESAPLANDI');
+    expect(first.paraBirimleri[0]).toMatchObject({ asilAlacak: 1000, takipOncesiFaiz: 31, takipSonrasiFaiz: 58, toplamFaiz: 89, toplamBorc: 1089, kalanBorc: 1089 });
+    expect(first.paraBirimleri[0].donemler.map((p: any) => [p.gun, p.oranYuzde, p.matrah, p.tutar, p.kaynak])).toEqual([
+      [31, 36.5, 1000, 31, 'Sentetik karar 1'],
+      [29, 73, 1000, 58, 'Sentetik karar 2'],
+    ]);
+    // Oran değişikliği boşluk değildir: önceki oranın son günü ile yeni oranın ilk günü ardışık
+    expect(first.paraBirimleri[0].uyarilar).toEqual([]);
+    const second = await summary(caseId, '2026-03-12');
+    expect(second.hesapGunu).toBe('2026-03-12');
+    expect(second.paraBirimleri[0].toplamFaiz).toBe(109);
+  });
+
+  it('faiz başlangıcı yoksa tutar yerine gerekçe döner', async () => {
+    const account = await summary(await openCase(null), '2026-03-02');
+    expect(account.durum).toBe('HESAPLANMADI');
+    expect(account.paraBirimleri[0]).toMatchObject({ toplamFaiz: null, toplamBorc: null, kalanBorc: null });
+    expect(account.paraBirimleri[0].gerekceler.join(' ')).toContain('faiz başlangıç günü yok');
+  });
+});

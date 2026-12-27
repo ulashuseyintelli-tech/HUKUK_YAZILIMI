@@ -10,9 +10,7 @@ import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
 import { buildScopeApp, CASE_NOT_FOUND, CaseKey, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp, ScopeWorld } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
-import { AuditWriterService } from "../../interest-engine/audit/audit-writer.service";
 import { InterestEngineModule } from "../../interest-engine/interest-engine.module";
-import { InterestEngineService } from "../../interest-engine/interest-engine.service";
 import { LegalTimeShadowModule } from "../../legal-time-shadow/legal-time-shadow.module";
 import { LegalTimeShadowService } from "../../legal-time-shadow/legal-time-shadow.service";
 import { LimitationEngineModule } from "../../limitation-engine/limitation-engine.module";
@@ -30,7 +28,7 @@ import { ValidationGateService } from "../validation-gate.service";
  *
  *  - doğrulama kapısı (6 uç; `ValidationResult` yazar) · aşama tetiği (3 uç; dosyanın bakiye / masraf / politika kararını döner) ·
  *    politika "eylem yürütüldü" kancası (yürütme kaydı + dosya aşaması) → dosya YOLDA;
- *  - faiz hesabı kaydı ve zamanaşımı risk kaydı → dosya GÖVDEDE;
+ *  - zamanaşımı risk kaydı → dosya GÖVDEDE;
  *  - süre gölge farkı → dosya TEBLİGATTAN çözülür.
  *
  * Kapsam dışı = var olmayan = AYNI 404; hiçbir kayıt oluşmaz, dosyanın aşaması değişmez, servis çağrılmaz.
@@ -56,16 +54,6 @@ describeDb("K-EK-09 — doğrulama, aşama, politika, süre, faiz ve zamanaşım
   const http = scopeHttp(() => app);
   const TEBLIGAT_NOT_FOUND = { statusCode: 404, message: "Tebligat bulunamadı", error: "Not Found" };
 
-  const calculation = (caseId: unknown) => ({
-    request: {
-      caseId,
-      claimBuckets: [{ id: "k1", amount: 100000, currency: "TRY", startDate: "2025-01-15", interestType: "LEGAL_3095", dayCountBasis: 365 }],
-      asOfDate: "2025-03-15",
-      mode: "PREVIEW",
-      options: { dayCountBasis: 365, sameDayPaymentRule: "END_OF_DAY", roundingMode: "HALF_UP", roundingScope: "PER_SEGMENT", gapPolicy: "BLOCK", claimPriorityRule: "OLDEST_DUE_FIRST" },
-    },
-    rates: [{ id: "r1", interestType: "LEGAL_3095", validFrom: "2025-01-01", validTo: null, annualRate: 0.24, source: "TCMB", versionHash: "h1", createdAt: "2025-01-01T00:00:00Z" }],
-  });
   const risk = (caseId?: unknown) => ({ caseId, claimTypeCode: "TBK_10", level: "RED", ackAction: "PROCEED" });
 
   const VALIDATION: readonly Op[] = ["validate/GATE_1_CASE_CREATION", "validate-all", "case-creation", "ornek1-generation", "service-of-process", "uyap-integration"].map(
@@ -78,9 +66,8 @@ describeDb("K-EK-09 — doğrulama, aşama, politika, süre, faiz ve zamanaşım
   ];
   const EXECUTED: Op = ["action-executed", (id) => `/policy-engine/cases/${id}/action-executed`, () => ({ actionCode: "REQUEST_EXPENSE", executionId: `yurutme-${++executionNo}-${w.suffix}`, result: { success: true } })];
   const NOT_ADMIN = { statusCode: 403, message: "Bu işlem için ADMIN yetkisi gerekir", error: "Forbidden" };
-  const CALCULATE: Op = ["interest-engine/calculate", () => "/interest-engine/calculate", (id) => calculation(id)];
   const RISK: Op = ["limitation-engine/log-risk", () => "/limitation-engine/log-risk", (id) => risk(id)];
-  const WRITES: readonly Op[] = [...VALIDATION, EXECUTED, CALCULATE, RISK];
+  const WRITES: readonly Op[] = [...VALIDATION, EXECUTED, RISK];
   const OPS: readonly Op[] = [...WRITES, ...STAGE];
 
   const run = (actor: string, [, path, body]: Op, caseId: string) => http.post(actor, path(caseId), body(caseId));
@@ -96,7 +83,6 @@ describeDb("K-EK-09 — doğrulama, aşama, politika, süre, faiz ve zamanaşım
       triggerStage: on(StageTriggerService, "triggerStage"),
       prepareForUyap: on(StageTriggerService, "prepareForUyap"),
       onActionExecuted: on(CasePolicyEngine, "onActionExecuted"),
-      calculate: on(InterestEngineService, "calculate"),
       logLimitationRisk: on(LimitationEngineService, "logLimitationRisk"),
       computeShadowDiff: on(LegalTimeShadowService, "computeShadowDiff"),
     };
@@ -104,15 +90,11 @@ describeDb("K-EK-09 — doğrulama, aşama, politika, süre, faiz ve zamanaşım
   };
   const footprint = async () => {
     const where = { tenantId: { in: [w.tA, w.tB] } };
-    const interest = await Promise.all(
-      [...Object.values(w.c), w.missing].flatMap((caseId) => [w.tA, w.tB].map((tenantId) => app.get(AuditWriterService, { strict: false }).getRecordsForCase(caseId, tenantId))),
-    );
     return {
       validations: await db.validationResult.count({ where }),
       executions: await db.cpeExecutionRecord.count({ where }),
       shadows: await db.legalTimeShadowDiff.count({ where }),
       risks: await db.limitationRiskLog.count({ where }),
-      interest: interest.map((rows) => rows.length),
       stages: await db.case.findMany({ where, select: { id: true, workflowStage: true, updatedAt: true }, orderBy: { id: "asc" } }),
     };
   };
@@ -158,12 +140,10 @@ describeDb("K-EK-09 — doğrulama, aşama, politika, süre, faiz ve zamanaşım
     expect((await compute(w.u.nobody, seeded.id)).body).toMatchObject({ triggered: true, diff: { caseId: w.c.c6 } });
     const after = await footprint();
     expect(after.shadows).toBe(before.shadows + 1);
-    expect(after.interest).not.toEqual(before.interest);
-    // Olmayan dosya: doğrulama 201 + "Dosya bulunamadi" bulgusu; aşama tetiği ve politika 404; faiz ve risk kaydı dosyayı aramaz.
+    // Olmayan dosya: doğrulama 201 + "Dosya bulunamadi" bulgusu; aşama tetiği ve politika 404; risk kaydı dosyayı aramaz.
     expect((await run(w.u.nobody, VALIDATION[0], w.missing)).body).toMatchObject({ isValid: false, errors: [{ id: "case_not_found" }] });
     expectHiddenResponse(await run(w.u.nobody, STAGE[0], w.missing), { ...CASE_NOT_FOUND, message: "Takip bulunamadı" }, []);
     expectHiddenResponse(await run(w.u.admin, EXECUTED, w.missing), CASE_NOT_FOUND, []);
-    expect((await run(w.u.nobody, CALCULATE, w.missing)).body.success).toBe(true);
     expect((await run(w.u.nobody, RISK, w.missing)).body).toEqual({ success: true });
     expectHiddenResponse(await compute(w.u.nobody, w.missing), TEBLIGAT_NOT_FOUND, []);
   });
@@ -204,7 +184,6 @@ describeDb("K-EK-09 — doğrulama, aşama, politika, süre, faiz ve zamanaşım
             expect(open.status).not.toBe(404);
           }
           expect([dosya("validateGate", 0), dosya("validateAllGates", 0), dosya("triggerStage", 1), dosya("prepareForUyap", 1), dosya("logLimitationRisk", 2)]).toEqual(Array(5).fill(w.c[k]));
-          expect((await http.get(actor, `/interest-engine/records?caseId=${w.c[k]}`)).body.length).toBeGreaterThan(0);
           expect((await run(actor, EXECUTED, w.c[k])).body).toEqual(NOT_ADMIN);
         }
       } finally {
@@ -214,15 +193,16 @@ describeDb("K-EK-09 — doğrulama, aşama, politika, süre, faiz ve zamanaşım
 
     it("gövdedeki dosya kimliği: verilmediyse bugünkü yanıt; verilmiş ama geçersizse aynı 404", async () => {
       const before = await footprint();
-      // Faiz hesabı dosya kimliği ister (bugünkü doğrulama hatası); zamanaşımı uyarısı dosya açılmadan da kaydedilir.
-      expect((await http.post(w.u.nobody, "/interest-engine/calculate", calculation(undefined))).body).toMatchObject({ success: false, error: { code: "E_MISSING_REQUIRED" } });
-      expect((await http.post(w.u.nobody, "/interest-engine/calculate", {})).body).toMatchObject({ success: false });
+      // Zamanaşımı uyarısı dosya açılmadan da kaydedilir.
       expect((await http.post(w.u.nobody, "/limitation-engine/log-risk", risk())).body).toEqual({ success: true });
       for (const caseId of [{ not: "" }, [w.c.c4]]) {
-        expectHiddenResponse(await http.post(w.u.link, "/interest-engine/calculate", calculation(caseId)), CASE_NOT_FOUND, [w.c.c4]);
         expectHiddenResponse(await http.post(w.u.link, "/limitation-engine/log-risk", risk(caseId)), CASE_NOT_FOUND, [w.c.c4]);
       }
-      expect((await footprint()).interest).toEqual(before.interest);
+      expect((await footprint()).risks).toBe(before.risks + 1);
+    });
+
+    it("K-13: oranı istemciden alan faiz hesabı ucu yoktur", async () => {
+      expect((await http.post(w.u.admin, "/interest-engine/calculate", { request: { caseId: w.c.c1 }, rates: [] })).status).toBe(404);
     });
 
     it("süre gölge farkı: dosya tebligattan çözülür; görünmeyen / başka büro / uyuşmaz satır / olmayan = aynı 404, satır yazılmaz", async () => {

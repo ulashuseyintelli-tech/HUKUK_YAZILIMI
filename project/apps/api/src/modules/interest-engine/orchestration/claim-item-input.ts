@@ -58,6 +58,7 @@ export function toClaimItemInput(ci: ClaimItem, policyHoldClaimItemIds: Readonly
     ...(ci.paymentConversions == null ? {} : { paymentConversions: parsePaymentConversions(ci.paymentConversions, ci.currency) }),
     isVirtual: ci.isVirtual ?? false,
     description: ci.description ?? null,
+    attorneyFeeBasis: ci.attorneyFeeBasis ?? null,
     interestAccrualStatus: ci.interestAccrualStatus ?? null,
     interestStartDateProvenance: ci.interestStartDateProvenance ?? null,
     // K3-L TK-9: faizsizlik beyanı denetim alanları (PR-A0 A2) — satır zaten okunuyor, ek sorgu yok

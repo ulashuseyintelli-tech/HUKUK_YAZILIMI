@@ -1,12 +1,12 @@
 /**
  * Task 17.4 - Interest Engine Controller
  * 
- * POST /interest-engine/calculate
- * POST /interest-engine/preview  ← YENİ: Lightweight preview (no audit)
+ * POST /interest-engine/preview
  * GET /interest-engine/records/:id
- * GET /interest-engine/trace/:id
+ * GET /interest-engine/records/:id/diff
  */
 
+import { INTEREST_TYPE_CATALOG, UNSUPPORTED_INTEREST_CLAIMS } from './supported-types/interest-type-catalog';
 import {
   Controller,
   Post,
@@ -16,56 +16,30 @@ import {
   Query,
   HttpCode,
   HttpStatus,
-  BadRequestException,
   NotFoundException,
   Optional,
   UseGuards,
 } from '@nestjs/common';
 // G4c-2: read-only bakiye endpoint (auth-context tenantId)
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
+import { AllowViewerReadOnlyPost } from '../auth/guards/viewer-write-deny.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { CaseBalanceService, CaseBalanceResult } from './orchestration/case-balance.service';
 import { CaseBalanceDisplay, toCaseBalanceDisplay } from './orchestration/case-balance-display';
-import { InterestEngineService } from './interest-engine.service';
-import { AuditWriterService } from './audit/audit-writer.service';
-import { TraceExporterService } from './trace/trace-exporter.service';
+import { InterestEngineService, PreviewSegment, PreviewWarning } from './interest-engine.service';
+import { CalculationRecordService } from './calculation-record/calculation-record.service';
 import { InterestEngineMetricsService } from './metrics/interest-engine-metrics.service';
-import { CalculationRequest, CalculationResult } from './types/calculation.types';
-import { RateEntry } from './rates/rate-entry.entity';
 import { CalculationMode } from './types/common.types';
 import { InterestTypeCode } from './types/domain.types';
 import { roleRefusal } from '../../common/f03-role-refusal';
 import { turkeyToday } from '../../common/turkey-calendar';
 import { CaseViewScoped } from '../case/case-view-scope.guard';
+import { FX_CLAIM_FORM_OPTIONS, FX_TL_EQUIVALENT_WARNING } from '../case/fx-claim/fx-claim';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // DTOs
 // ═══════════════════════════════════════════════════════════════════════════
-
-export interface CalculateRequestDto {
-  request: CalculationRequest;
-  rates: RateEntry[];
-  /** @deprecated H6: sunucu tarafında OKUNMAZ; tenantId yalnız JWT auth context'inden alınır. */
-  tenantId?: string;
-  /** @deprecated H6: sunucu tarafında OKUNMAZ; userId yalnız JWT auth context'inden alınır. */
-  userId?: string;
-}
-
-export interface CalculateResponseDto {
-  success: boolean;
-  result?: CalculationResult;
-  error?: {
-    code: string;
-    message: string;
-    evidence?: Record<string, unknown>;
-  };
-  metrics?: {
-    durationMs: number;
-    segmentCount: number;
-  };
-}
 
 /**
  * Preview Request DTO - Lightweight hesaplama için
@@ -88,10 +62,14 @@ export interface PreviewResponseDto {
     currentRate: number;
     days: number;
     interestType: InterestTypeCode;
-    segments: Array<{ startDate: string; endDate: string; days: number; annualRatePct: number }>;
+    /** Hesabın bütün dönemleri; tutarların toplamı `estimatedInterest`'tir. */
+    segments: PreviewSegment[];
+    warnings: PreviewWarning[];
+    engineVersion?: string;
+    ruleVersion?: string;
   };
   error?: {
-    code: 'RATE_NOT_FOUND' | 'SERVICE_UNAVAILABLE' | 'INVALID_INPUT' | 'INVALID_DATE_RANGE' | 'FIXED_RATE_REQUIRED';
+    code: 'RATE_NOT_FOUND' | 'SERVICE_UNAVAILABLE' | 'INVALID_INPUT' | 'INVALID_DATE_RANGE' | 'FIXED_RATE_REQUIRED' | 'UNSUPPORTED_INTEREST_TYPE';
     message: string;
   };
   cached: boolean;
@@ -99,11 +77,6 @@ export interface PreviewResponseDto {
 
 export interface RecordQueryDto {
   caseId?: string;
-  mode?: CalculationMode;
-  startDate?: string;
-  endDate?: string;
-  limit?: number;
-  offset?: number;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -114,10 +87,9 @@ export interface RecordQueryDto {
 export class InterestEngineController {
   constructor(
     private readonly interestEngine: InterestEngineService,
-    private readonly auditWriter: AuditWriterService,
-    private readonly traceExporter: TraceExporterService,
     private readonly metrics: InterestEngineMetricsService,
     private readonly caseBalance: CaseBalanceService,
+    private readonly records: CalculationRecordService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
@@ -177,95 +149,18 @@ export class InterestEngineController {
   }
 
   /**
-   * POST /interest-engine/calculate
-   *
-   * Main calculation endpoint.
-   * H6: tenantId/userId YALNIZ auth context'ten (@CurrentUser); dto.tenantId/dto.userId ARTIK OKUNMAZ
-   * (geriye uyumluluk için body'de bulunmaları reddedilmez, sessizce yok sayılır).
+   * GET /interest-engine/types — formların faiz türü seçenekleri ve hesaplanmayan türlerin nedenleri (K-19, K-27).
+   * Sabit liste; kiracı verisi içermez.
    */
-  // F02-D-2 dilim 3 (owner "Burada başla" + ek talimat 30.10.2026): `calculate` denetim kaydı YAZAR (InterestEngineService.calculate → writeAuditRecord) → VIEWER'a kapalı;
-  // metot düzeyi kapı (sınıf düzeyinde guard yok; `health` açık kalır). `preview` denetim yazmaz → saf.
-  @Post('calculate')
-  @HttpCode(HttpStatus.OK)
-  @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
-  async calculate(
-    @CurrentUser('tenantId') tenantId: string,
-    @CurrentUser('id') userId: string,
-    @Body() dto: CalculateRequestDto,
-  ): Promise<CalculateResponseDto> {
-    // K-EK-09: hesap kaydı gövdedeki dosyaya yazılır → dosya aktöre görünmeli (kapsam dışı / yok aynı 404). Kimlik verilmediyse
-    // bugünkü doğrulama hatası döner; bayrak kapalı → ek sorgu yok.
-    if (dto?.request?.caseId && !(await this.recordCaseVisible(tenantId, userId, dto.request.caseId))) {
-      throw new NotFoundException('Dosya bulunamadı');
-    }
-    const startTime = Date.now();
-
-    try {
-      // Validate request
-      if (!dto.request) {
-        throw new BadRequestException('request is required');
-      }
-      if (!dto.rates || dto.rates.length === 0) {
-        throw new BadRequestException('rates are required');
-      }
-
-      // Execute calculation
-      const result = await this.interestEngine.calculate(
-        dto.request,
-        dto.rates,
-        tenantId,
-        userId,
-      );
-
-      const durationMs = Date.now() - startTime;
-
-      // Record metrics
-      this.metrics.recordCalculation(
-        dto.request.mode,
-        durationMs,
-        result.segments.length,
-        true,
-        tenantId,
-      );
-
-      return {
-        success: true,
-        result,
-        metrics: {
-          durationMs,
-          segmentCount: result.segments.length,
-        },
-      };
-    } catch (error: unknown) {
-      const durationMs = Date.now() - startTime;
-      const err = error as { code?: string; message?: string; evidence?: Record<string, unknown> };
-
-      // Record metrics
-      this.metrics.recordCalculation(
-        dto.request?.mode || CalculationMode.PREVIEW,
-        durationMs,
-        0,
-        false,
-        tenantId,
-      );
-
-      if (err.code) {
-        this.metrics.recordPolicyBlock(err.code, dto.request?.mode || CalculationMode.PREVIEW, tenantId);
-      }
-
-      return {
-        success: false,
-        error: {
-          code: err.code || 'UNKNOWN_ERROR',
-          message: err.message || 'An unknown error occurred',
-          evidence: err.evidence,
-        },
-        metrics: {
-          durationMs,
-          segmentCount: 0,
-        },
-      };
-    }
+  @Get('types')
+  @UseGuards(JwtAuthGuard)
+  getTypes() {
+    return {
+      turler: INTEREST_TYPE_CATALOG,
+      hesaplanmayanlar: UNSUPPORTED_INTEREST_CLAIMS,
+      dovizTalepBicimleri: FX_CLAIM_FORM_OPTIONS,
+      dovizTlKarsiligiUyarisi: FX_TL_EQUIVALENT_WARNING,
+    };
   }
 
   /**
@@ -287,12 +182,16 @@ export class InterestEngineController {
       error: { code, message },
       cached: false,
     });
-    if (!dto.principalAmount || dto.principalAmount <= 0) {
-      return failure('INVALID_INPUT', 'principalAmount must be greater than 0');
+    if (!(Number.isFinite(dto.principalAmount) && dto.principalAmount > 0)) {
+      return failure('INVALID_INPUT', 'Hesaplanacak tutarı sıfırdan büyük bir sayı olarak yazın.');
+    }
+    if (dto.fixedRate != null && !(Number.isFinite(dto.fixedRate) && dto.fixedRate >= 0)) {
+      return failure('INVALID_INPUT', 'Yıllık oranı sıfır ya da daha büyük bir yüzde olarak yazın.');
     }
     if (!dto.startDate || !dto.endDate) {
-      return failure('INVALID_INPUT', 'startDate and endDate are required');
+      return failure('INVALID_INPUT', 'Başlangıç ve bitiş tarihini yazın.');
     }
+    const startedAt = Date.now();
     try {
       const result = await this.interestEngine.previewCalculation({
         principalAmount: dto.principalAmount,
@@ -303,7 +202,10 @@ export class InterestEngineController {
         currency: dto.currency,
         tenantId,
       });
+      const succeeded = result.success && !!result.data;
+      this.metrics.recordCalculation(CalculationMode.PREVIEW, Date.now() - startedAt, result.segments?.length ?? 0, succeeded, tenantId);
       if (!result.success || !result.data) {
+        if (result.error) this.metrics.recordPolicyBlock(result.error.code, CalculationMode.PREVIEW, tenantId);
         return failure((result.error?.code ?? 'SERVICE_UNAVAILABLE') as NonNullable<PreviewResponseDto['error']>['code'], result.error?.message ?? '');
       }
       return {
@@ -313,84 +215,47 @@ export class InterestEngineController {
           currentRate: result.data.currentRate,
           days: result.data.days,
           interestType: dto.interestType,
-          segments: (result.segments ?? []).map(({ startDate, endDate, days, annualRatePct }) => ({ startDate, endDate, days, annualRatePct })),
+          segments: result.segments ?? [],
+          warnings: result.warnings ?? [],
+          engineVersion: result.versions?.engineVersion,
+          ruleVersion: result.versions?.ruleVersion,
         },
         cached: false,
       };
     } catch (error) {
       if (roleRefusal(error)) throw error; // kısıtlı profil: açık 403 (AllExceptionsFilter)
       console.error('[InterestEngine] Preview error:', error);
-      return failure('SERVICE_UNAVAILABLE', 'Interest calculation service is temporarily unavailable');
+      return failure('SERVICE_UNAVAILABLE', 'Faiz şu anda hesaplanamıyor. Biraz sonra yeniden deneyin; sürerse sistem yöneticinize başvurun.');
     }
   }
 
-  /**
-   * GET /interest-engine/records/:id
-   *
-   * Get calculation record by ID.
-   * H6: tenant-ownership doğrulanır; başka tenant'a ait kayıt aynı 404 ile döner
-   * (existence-oracle yok — office-approval controller'daki çapraz-tenant deseniyle aynı).
-   */
+  /** GET /interest-engine/records/:id — belge / rapor anında saklanan hesap (girdi, oran satırları, dönemler, sürümler, sonuç). */
   @Get('records/:id')
   @UseGuards(JwtAuthGuard)
-  async getRecord(@CurrentUser('tenantId') tenantId: string, @Param('id') id: string, @CurrentUser('id') actorUserId?: string): Promise<unknown> {
-    const record = await this.auditWriter.getRecord(id);
-
-    // S1: kapsam dışı dosyanın kaydı = var olmayan kayıt (aynı 404)
-    if (!record || record.tenantId !== tenantId || !(await this.recordCaseVisible(tenantId, actorUserId, record.caseId))) {
-      throw new NotFoundException(`Record ${id} not found`);
-    }
-
+  async getRecord(@CurrentUser('tenantId') tenantId: string, @Param('id') id: string, @CurrentUser('id') actorUserId?: string) {
+    // H6 + S1: başka kiracının ya da kapsam dışı dosyanın kaydı, var olmayan kayıtla aynı 404'ü alır
+    const record = await this.records.get(tenantId, id);
+    if (!record || !(await this.recordCaseVisible(tenantId, actorUserId, record.caseId))) throw new NotFoundException(`Record ${id} not found`);
     return record;
   }
 
-  /**
-   * GET /interest-engine/records
-   *
-   * Query calculation records.
-   * H6: tenantId YALNIZ auth context'ten; önceki hardcoded 'default' kaldırıldı
-   * (o haliyle her tenant'ın kaydı ortak 'default' havuzunda görünür/karışabilirdi).
-   */
-  @Get('records')
+  /** GET /interest-engine/records/:id/diff — saklanan hesabın bugünkü veri ve kuralla farkı. Yazmaz. */
+  @Get('records/:id/diff')
   @UseGuards(JwtAuthGuard)
-  async queryRecords(
-    @CurrentUser('tenantId') tenantId: string,
-    @Query() query: RecordQueryDto,
-    @CurrentUser('id') actorUserId?: string,
-  ): Promise<unknown[]> {
-    if (query.caseId) {
-      // S1: kapsam dışı dosya = kaydı olmayan / var olmayan dosya (aynı boş liste)
-      if (!(await this.recordCaseVisible(tenantId, actorUserId, query.caseId))) return [];
-      return this.auditWriter.getRecordsForCase(query.caseId, tenantId);
-    }
-
-    // Return empty for now - would need full query implementation
-    return [];
+  async getRecordDiff(@CurrentUser('tenantId') tenantId: string, @Param('id') id: string, @CurrentUser('id') actorUserId?: string) {
+    // H6 + S1: başka kiracının ya da kapsam dışı dosyanın kaydı, var olmayan kayıtla aynı 404'ü alır
+    const record = await this.records.get(tenantId, id);
+    if (!record || !(await this.recordCaseVisible(tenantId, actorUserId, record.caseId))) throw new NotFoundException(`Record ${id} not found`);
+    return this.records.compareWithCurrent(tenantId, id);
   }
 
-  /**
-   * GET /interest-engine/trace/:recordId
-   *
-   * Get calculation trace for a record.
-   * H6: tenant-ownership kaydın kendisinden doğrulanır (aynı 404, existence-oracle yok);
-   * traceExporter'a/auditWriter'a dokunulmadı — kontrol yalnız burada.
-   */
-  @Get('trace/:recordId')
+  /** GET /interest-engine/records?caseId= — dosyanın hesap kayıtları, yeniden eskiye. Dosya verilmezse liste boştur. */
+  @Get('records')
   @UseGuards(JwtAuthGuard)
-  async getTrace(@CurrentUser('tenantId') tenantId: string, @Param('recordId') recordId: string, @CurrentUser('id') actorUserId?: string): Promise<unknown> {
-    const record = await this.auditWriter.getRecord(recordId);
-    // S1: kapsam dışı dosyanın izi = var olmayan iz (aynı 404)
-    if (!record || record.tenantId !== tenantId || !(await this.recordCaseVisible(tenantId, actorUserId, record.caseId))) {
-      throw new NotFoundException(`Trace for record ${recordId} not found`);
-    }
-
-    const trace = await this.traceExporter.exportTrace(recordId);
-
-    if (!trace) {
-      throw new NotFoundException(`Trace for record ${recordId} not found`);
-    }
-
-    return trace;
+  async queryRecords(@CurrentUser('tenantId') tenantId: string, @Query() query: RecordQueryDto, @CurrentUser('id') actorUserId?: string) {
+    // S1: kapsam dışı dosya = kaydı olmayan / var olmayan dosya (aynı boş liste). Dizi verilen caseId dosya çözmez.
+    if (typeof query.caseId !== 'string' || !(await this.recordCaseVisible(tenantId, actorUserId, query.caseId))) return [];
+    return this.records.listForCase(tenantId, query.caseId);
   }
 
   /**

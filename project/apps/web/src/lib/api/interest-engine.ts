@@ -40,6 +40,12 @@ export enum RateSourceType {
   CONTRACT = 'CONTRACT',
 }
 
+export interface RateQueryResult {
+  rates: RateEntry[];
+  hasGaps: boolean;
+  gaps?: { from: string; to: string }[];
+}
+
 export interface RateEntry {
   id: string;
   interestType: InterestTypeCode;
@@ -50,116 +56,6 @@ export interface RateEntry {
   sourceReference?: string;
   versionHash: string;
   createdAt: string;
-  createdBy?: string;
-}
-
-export interface PrincipalItem {
-  id: string;
-  amount: number;
-  currency: string;
-  startDate: string;
-  interestType: InterestTypeCode;
-  dayCountBasis?: 365 | 360;
-  compounding?: boolean;
-  description?: string;
-  ibrazTarihi?: string;
-  vadeTarihi?: string;
-  fixedRate?: number; // For COMMERCIAL_FIXED, CONTRACTUAL (e.g., 0.48 for %48)
-}
-
-export interface Payment {
-  id: string;
-  date: string;
-  amount: number;
-  currency: string;
-  source?: string;
-}
-
-export interface InterestCalculationRequest {
-  caseId: string;
-  principalItems: PrincipalItem[];
-  payments?: Payment[];
-  asOfDate: string;
-  options?: {
-    includeKarsilisizCekTazminati?: boolean;
-    skipPolicyGate?: boolean;
-  };
-}
-
-export interface InterestSegment {
-  principalItemId: string;
-  periodStart: string;
-  periodEnd: string;
-  days: number;
-  rate: number;
-  rateId: string;
-  rateSource: string;
-  principal: number;
-  segmentInterest: number;
-  /** Segment türü: takip öncesi mi sonrası mı */
-  phase?: 'PRE_ENFORCEMENT' | 'POST_ENFORCEMENT';
-}
-
-export interface PolicyWarning {
-  code: string;
-  severity: 'ERROR' | 'WARNING' | 'INFO';
-  message: string;
-  suggestion?: string;
-  field?: string;
-}
-
-export interface AllocationCategory {
-  category: 'INTEREST' | 'COSTS' | 'ANCILLARY' | 'PRINCIPAL';
-  label: string;
-  amountBefore: number;
-  amountAllocated: number;
-  amountAfter: number;
-}
-
-export interface PaymentAllocationResult {
-  paymentId: string;
-  paymentDate: string;
-  paymentAmount: number;
-  allocations: AllocationCategory[];
-  remainingPayment: number;
-  newPrincipal: number;
-}
-
-export interface InterestCalculationResult {
-  caseId: string;
-  calculatedAt: string;
-  asOfDate: string;
-  segments: InterestSegment[];
-  totalInterest: number;
-  totalDue: number;
-  paymentAllocations?: PaymentAllocationResult[];
-  policyWarnings: PolicyWarning[];
-  auditLogId: string;
-  legalText: string;
-  /** Takip öncesi faiz (vade/ibraz → takip tarihi) */
-  preEnforcementInterest?: number;
-  /** Takip sonrası faiz (takip tarihi → hesap tarihi) */
-  postEnforcementInterest?: number;
-  /** Takip tarihi (caseDate) */
-  enforcementDate?: string;
-}
-
-export interface RateQueryResult {
-  rates: RateEntry[];
-  hasGaps: boolean;
-  gaps?: { from: string; to: string }[];
-}
-
-export interface InterestAuditLog {
-  id: string;
-  caseId: string;
-  tenantId: string;
-  calculatedAt: string;
-  asOfDate: string;
-  request: InterestCalculationRequest;
-  result: InterestCalculationResult;
-  segments: InterestSegment[];
-  rateVersionHashes: string[];
   createdBy?: string;
 }
 
@@ -176,6 +72,18 @@ export interface InterestPreviewRequest {
   fixedRate?: number;
 }
 
+/** Hesabın bir dönemi; dönem sonu günü faize dahil değildir. */
+export interface InterestPreviewSegment {
+  startDate: string;
+  endDate: string;
+  days: number;
+  annualRatePct: number;
+  principal: number;
+  interest: number;
+  rateId?: string;
+  rateSource?: string;
+}
+
 export interface InterestPreviewResponse {
   success: boolean;
   data?: {
@@ -183,9 +91,12 @@ export interface InterestPreviewResponse {
     currentRate: number;
     days: number;
     interestType: InterestTypeCode;
+    /** Hesabın bütün dönemleri. */
+    segments: InterestPreviewSegment[];
+    warnings?: Array<{ code: string; severity: 'info' | 'warn'; message: string }>;
   };
   error?: {
-    code: 'RATE_NOT_FOUND' | 'SERVICE_UNAVAILABLE' | 'INVALID_INPUT' | 'INVALID_DATE_RANGE';
+    code: 'RATE_NOT_FOUND' | 'SERVICE_UNAVAILABLE' | 'INVALID_INPUT' | 'INVALID_DATE_RANGE' | 'FIXED_RATE_REQUIRED' | 'UNSUPPORTED_INTEREST_TYPE';
     message: string;
   };
   cached: boolean;
@@ -223,32 +134,6 @@ export const interestEngineApi = {
   },
 
   /**
-   * Calculate interest for given principal items
-   */
-  calculate: async (request: InterestCalculationRequest): Promise<InterestCalculationResult> => {
-    const response = await apiClient.post('/interest-engine/calculate', request);
-    return response.data;
-  },
-
-  /**
-   * Calculate interest for an existing case
-   */
-  calculateForCase: async (caseId: string, asOfDate: string): Promise<InterestCalculationResult> => {
-    const response = await apiClient.post(
-      `/interest-engine/calculate/${caseId}?asOfDate=${asOfDate}`
-    );
-    return response.data;
-  },
-
-  /**
-   * Get calculation history for a case
-   */
-  getHistory: async (caseId: string): Promise<InterestCalculationResult[]> => {
-    const response = await apiClient.get(`/interest-engine/history/${caseId}`);
-    return response.data;
-  },
-
-  /**
    * Get rates for a period
    */
   getRates: async (
@@ -258,14 +143,6 @@ export const interestEngineApi = {
   ): Promise<RateQueryResult> => {
     const queryParams = new URLSearchParams({ type, from, to }).toString();
     const response = await apiClient.get(`/interest-engine/rates?${queryParams}`);
-    return response.data;
-  },
-
-  /**
-   * Get current rate for an interest type
-   */
-  getCurrentRate: async (type: InterestTypeCode): Promise<RateEntry | null> => {
-    const response = await apiClient.get(`/interest-engine/rates/current/${type}`);
     return response.data;
   },
 
@@ -299,22 +176,6 @@ export const interestEngineApi = {
     const response = await apiClient.post('/interest-engine/rates/seed');
     return response.data;
   },
-
-  /**
-   * Get a specific audit log
-   */
-  getAuditLog: async (logId: string): Promise<InterestAuditLog | null> => {
-    const response = await apiClient.get(`/interest-engine/audit/${logId}`);
-    return response.data;
-  },
-
-  /**
-   * Get flagged logs for review
-   */
-  getFlaggedLogs: async (): Promise<InterestAuditLog[]> => {
-    const response = await apiClient.get('/interest-engine/audit/flagged');
-    return response.data;
-  },
 };
 
 // ============================================================================
@@ -342,43 +203,6 @@ export function getInterestTypeLabel(type: InterestTypeCode): string {
 }
 
 /**
- * Get short label for interest type (for UI badges)
- */
-export function getInterestTypeShortLabel(type: InterestTypeCode): string {
-  const labels: Record<InterestTypeCode, string> = {
-    [InterestTypeCode.LEGAL_3095]: 'Yasal',
-    [InterestTypeCode.COMMERCIAL_AVANS_3095_2_2]: 'Ticari (Değişen)',
-    [InterestTypeCode.COMMERCIAL_FIXED]: 'Ticari (Sabit)',
-    [InterestTypeCode.TTK_1530]: 'TTK 1530',
-    [InterestTypeCode.CONTRACTUAL]: 'Akdi',
-    [InterestTypeCode.MEVDUAT_TL_BANKALARCA]: 'Mevduat TL',
-    [InterestTypeCode.MEVDUAT_USD_BANKALARCA]: 'Mevduat USD',
-    [InterestTypeCode.MEVDUAT_EUR_BANKALARCA]: 'Mevduat EUR',
-    [InterestTypeCode.MEVDUAT_TL_KAMU]: 'Mevduat TL (K)',
-    [InterestTypeCode.MEVDUAT_USD_KAMU]: 'Mevduat USD (K)',
-    [InterestTypeCode.MEVDUAT_EUR_KAMU]: 'Mevduat EUR (K)',
-  };
-  return labels[type] || type;
-}
-
-/**
- * Check if interest type uses variable rates (TCMB table)
- */
-export function isVariableRateType(type: InterestTypeCode): boolean {
-  return [
-    InterestTypeCode.LEGAL_3095,
-    InterestTypeCode.COMMERCIAL_AVANS_3095_2_2,
-    InterestTypeCode.TTK_1530,
-    InterestTypeCode.MEVDUAT_TL_BANKALARCA,
-    InterestTypeCode.MEVDUAT_USD_BANKALARCA,
-    InterestTypeCode.MEVDUAT_EUR_BANKALARCA,
-    InterestTypeCode.MEVDUAT_TL_KAMU,
-    InterestTypeCode.MEVDUAT_USD_KAMU,
-    InterestTypeCode.MEVDUAT_EUR_KAMU,
-  ].includes(type);
-}
-
-/**
  * Sabit oran girişi gerektiren faiz türü mü?
  * E-G2a/Q5: TEK OTORİTE = packages/types. Yerel kopya KALDIRILDI → re-export.
  * (packages/types.requiresFixedRate param'ı `InterestTypeCode | string` olduğundan bu
@@ -391,30 +215,4 @@ export { requiresFixedRate } from '@shared/types';
  */
 export function formatRate(rate: number): string {
   return `%${(rate * 100).toFixed(2)}`;
-}
-
-/**
- * Format currency amount
- */
-export function formatCurrency(amount: number, currency = 'TRY'): string {
-  return new Intl.NumberFormat('tr-TR', {
-    style: 'currency',
-    currency,
-  }).format(amount);
-}
-
-/**
- * Get severity color for policy warning
- */
-export function getWarningSeverityColor(severity: PolicyWarning['severity']): string {
-  switch (severity) {
-    case 'ERROR':
-      return 'text-red-600';
-    case 'WARNING':
-      return 'text-yellow-600';
-    case 'INFO':
-      return 'text-blue-600';
-    default:
-      return 'text-gray-600';
-  }
 }

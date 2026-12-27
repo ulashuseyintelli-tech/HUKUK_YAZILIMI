@@ -1211,14 +1211,15 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       await expectEveryPathStops(caseId, 'a', 'UNSUPPORTED_INTEREST_TYPE', 'faiz türü');
     });
 
-    it('ön izleme ucu da tahmin üretmez: RATE_NOT_FOUND', async () => {
+    it('ön izleme ucu da tahmin üretmez: oran yoksa RATE_NOT_FOUND, desteklenmeyen türde UNSUPPORTED_INTEREST_TYPE', async () => {
       const noRow = await post('/interest-engine/preview', { principalAmount: 1000, interestType: 'LEGAL_3095', startDate: '2026-12-01', endDate: '2027-02-01' });
       expect(noRow.body).toMatchObject({ success: false, error: { code: 'RATE_NOT_FOUND' } });
       const otherOffice = await post('/interest-engine/preview', { principalAmount: 1000, interestType: 'LEGAL_3095', startDate: '2026-08-01', endDate: '2026-08-15' }, 'b');
       expect(otherOffice.body).toMatchObject({ success: false, error: { code: 'RATE_NOT_FOUND' } });
-      for (const interestType of ['TTK_1530', 'MEVDUAT_TL_BANKALARCA', 'MEVDUAT_TL_KAMU']) {
+      // Mevduat türleri katalogda desteklenmiyor: oran aranmadan, türün kendi nedeniyle durur
+      for (const [interestType, code] of [['TTK_1530', 'RATE_NOT_FOUND'], ['MEVDUAT_TL_BANKALARCA', 'UNSUPPORTED_INTEREST_TYPE'], ['MEVDUAT_TL_KAMU', 'UNSUPPORTED_INTEREST_TYPE']]) {
         const res = await post('/interest-engine/preview', { principalAmount: 1000, interestType, startDate: '2026-08-01', endDate: '2026-08-15' });
-        expect(res.body).toMatchObject({ success: false, error: { code: 'RATE_NOT_FOUND' } });
+        expect(res.body).toMatchObject({ success: false, error: { code } });
       }
     });
 

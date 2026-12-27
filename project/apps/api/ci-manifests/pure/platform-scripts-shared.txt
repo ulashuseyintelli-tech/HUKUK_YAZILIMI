@@ -770,6 +770,8 @@ src/modules/interest-engine/__tests__/interest-engine.controller.case-balance.sp
 src/modules/interest-engine/__tests__/interest-engine.pr4-interest-base.spec.ts
 src/modules/interest-engine/__tests__/interest-engine.pr5-enforcement-date.spec.ts
 src/modules/interest-engine/__tests__/interest-engine.property.spec.ts
+src/modules/interest-engine/__tests__/interest-preview-periods.spec.ts
+src/modules/interest-engine/supported-types/__tests__/interest-type-catalog.spec.ts
 src/modules/interest-engine/__tests__/kvkk-audit.spec.ts
 src/modules/interest-engine/__tests__/mese-comparison.spec.ts
 src/modules/interest-engine/__tests__/operational.spec.ts
@@ -795,6 +797,7 @@ src/modules/interest-engine/calc-prep/__tests__/rate-line.spec.ts
 src/modules/interest-engine/classification/__tests__/claim-item-classifier.spec.ts
 # Yargilama Gideri turu (owner 12.11.2026 GO-COMPLETE P02): kayit / motor (TEBLIGAT_MASRAFI degil) / TBK 100 / faiz varsayilani UNKNOWN / ozet / belge + eski turler AYNEN.
 src/modules/interest-engine/classification/__tests__/yargilama-gideri-type.spec.ts
+src/modules/interest-engine/engine-account/__tests__/engine-account.spec.ts
 src/modules/interest-engine/legal-application-plan/__tests__/apply-allocation-core.spec.ts
 src/modules/interest-engine/legal-application-plan/__tests__/canonical-snapshot-validator.spec.ts
 src/modules/interest-engine/legal-application-plan/__tests__/i06-writer-compatibility-contract.spec.ts

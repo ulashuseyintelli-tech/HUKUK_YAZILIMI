@@ -329,6 +329,8 @@ describe('CaseBalanceService (G4c-1)', () => {
       InterestTypeCode.LEGAL_3095,
       InterestTypeCode.COMMERCIAL_AVANS_3095_2_2,
       InterestTypeCode.TTK_1530,
+    ];
+    const unsupportedCodes = [
       InterestTypeCode.MEVDUAT_TL_BANKALARCA,
       InterestTypeCode.MEVDUAT_USD_BANKALARCA,
       InterestTypeCode.MEVDUAT_EUR_BANKALARCA,
@@ -353,6 +355,20 @@ describe('CaseBalanceService (G4c-1)', () => {
 
       expect(rateProvider.getRatesForPeriod).toHaveBeenCalledWith(expect.objectContaining({ interestType: code }));
       expect(computeBalanceSpy.mock.calls[0][0].claimBuckets[0].interestType).toBe(code);
+    });
+
+    it.each(unsupportedCodes)('%s desteklenmeyen türdür: oran sorulmaz, motor çalışmaz, dosya türüne de düşülmez', async (code) => {
+      const { service, rateProvider, computeBalanceSpy } = setup({
+        caseRow: { interestType: 'YASAL', interestStartDate: new Date('2024-01-01') },
+        claimItems: [principal({ interestTypeCode: code, interestType: null })],
+      });
+
+      const res = await service.computeCaseBalance('t1', 'case1', '2025-06-01');
+
+      expect(rateProvider.getRatesForPeriod).not.toHaveBeenCalled();
+      expect(computeBalanceSpy).not.toHaveBeenCalled();
+      expect(res.unsimulatedPrincipals).toEqual([expect.objectContaining({ kind: 'UNRESOLVED', reasonCode: 'UNSUPPORTED_INTEREST_TYPE', accruedInterest: null })]);
+      expect(res.diagnostics.fatal).toEqual([{ code: 'INTEREST_UNRESOLVED', caseId: 'case1' }]);
     });
 
     it.each([

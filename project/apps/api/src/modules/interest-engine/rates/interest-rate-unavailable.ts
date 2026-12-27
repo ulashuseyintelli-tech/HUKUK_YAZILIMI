@@ -14,6 +14,7 @@
  */
 import { HttpException, HttpStatus } from '@nestjs/common';
 import { InterestTypeCode } from '../types/domain.types';
+import { unsupportedInterestReason } from '../supported-types/interest-type-catalog';
 
 export type InterestRateUnavailableReason =
   /** O gün için bu türde doğrulanmış satır yok. */
@@ -46,13 +47,13 @@ export const INTEREST_TYPE_NAMES: Readonly<Record<InterestTypeCode, string>> = {
   [InterestTypeCode.MEVDUAT_EUR_KAMU]: 'kamu bankalarınca uygulanan en yüksek EUR mevduat faizi',
 };
 
-/** Bankalarca uygulanan en yüksek mevduat faizi türleri: ne otomatik kaynak ne elle giriş yolu var, oran eklenemez. */
-export const isUnsupportedDepositRate = (interestType?: string | null): boolean => !!interestType?.startsWith('MEVDUAT_');
+/** Oran tablosuna satırı eklenmeyen (hesaplanmayan) tür; tek liste: supported-types/interest-type-catalog. */
+export const isUnsupportedDepositRate = (interestType?: string | null): boolean => !!interestType && unsupportedInterestReason(interestType) != null;
 
 /** Oranı eksik türde ne yapılacağı; yapılamayacak iş önerilmez. */
 export const missingRateAdvice = (interestType?: string | null): string =>
   isUnsupportedDepositRate(interestType)
-    ? 'Bu faiz türü şu anda desteklenmiyor; oranı girilemez ve faizi hesaplanmaz. Alacak kaleminin faiz türünü gözden geçirin.'
+    ? `Bu faiz türü şu anda desteklenmiyor: ${unsupportedInterestReason(interestType!)}`
     : 'Oranın resmî kaynaktan tabloya eklenmesi için sistem yöneticinize başvurun, sonra yeniden deneyin.';
 
 export interface InterestRateUnavailableContext {

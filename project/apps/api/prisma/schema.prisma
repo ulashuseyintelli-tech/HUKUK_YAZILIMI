@@ -1570,6 +1570,12 @@ model Case {
   // Döviz Alacağı Bilgileri
   exchangeDate     DateTime? // Kur tarihi (döviz alacağı için)
   exchangeRateType String? // "TAKIP_TARIHI" veya "ODEME_TARIHI"
+  // K-20: avukatın seçimi; boş = belirlenmedi. Geçerli değerler: modules/case/fx-claim/fx-claim.ts
+  fxClaimForm      String? // FIILI_ODEME_KURU | TAKIP_TARIHI_KURU | VADE_KURU | AYNEN_ODEME | TL_KARSILIGI
+  fxRateType       String? // EFEKTIF_SATIS | DOVIZ_SATIS
+  fxRate           Decimal?  @db.Decimal(18, 6)
+  fxRateSource     String?
+  fxTlEquivalent   Decimal?  @db.Decimal(18, 2) // Takip talebindeki Türk Lirası karşılığı; kur günü = exchangeDate
 
   // Nafaka Bilgileri
   nafakaStartDate     DateTime? // Nafaka başlangıç tarihi
@@ -1767,6 +1773,7 @@ model Case {
 
   // Interest Engine
   interestCalculationLogs InterestCalculationLog[]
+  interestCalculationRecords InterestCalculationRecord[]
 
   // Address Task System
   addressTasks     AddressTask[]
@@ -9288,6 +9295,29 @@ model InterestCalculationLog {
   @@index([tenantId, calculatedAt])
   @@index([tenantId, flaggedForReview])
   @@map("interest_calculation_log")
+}
+
+// Belge / rapor anındaki faiz hesabı (K-14): yalnız eklenir, veritabanı tetikleyicisi değiştirmeyi ve silmeyi reddeder
+model InterestCalculationRecord {
+  id               String   @id @default(cuid())
+  tenantId         String
+  caseId           String
+  calculationDate  DateTime @db.Date
+  purpose          String // kaydı isteyen iş (ör. TAKIP_TALEBI)
+  referenceId      String? // üretilen belgenin / raporun kimliği
+  status           String // HESAPLANDI | KISMEN | HESAPLANMADI
+  engineVersion    String?
+  ruleVersion      String?
+  rateTableVersion String?
+  input            Json
+  rateRows         Json
+  result           Json
+  createdById      String?
+  createdAt        DateTime @default(now())
+
+  case Case @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, caseId, createdAt])
 }
 
 // Faiz Segment Logu

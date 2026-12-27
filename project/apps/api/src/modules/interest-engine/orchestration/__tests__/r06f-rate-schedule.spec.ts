@@ -93,12 +93,24 @@ describe('döviz: TL oranı ve kaynaksız oran uygulanmaz', () => {
   it.each([
     ['yasal faiz', { interestTypeCode: 'LEGAL_3095' }, 'RATE_CURRENCY_UNSUPPORTED'],
     ['kaynaksız sözleşme oranı', { interestTypeCode: 'CONTRACTUAL', interestRate: 10 }],
-    ['tablodaki mevduat oranı (3095 m.4/a için kaynak sayılmaz)', { interestTypeCode: 'MEVDUAT_USD_KAMU' }],
+    ['tablodaki mevduat oranı (3095 m.4/a için kaynak sayılmaz)', { interestTypeCode: 'MEVDUAT_USD_KAMU' }, 'UNSUPPORTED_INTEREST_TYPE', 'Banka yazısındaki oran alacağa bağlanmadan hesap yapılmaz'],
     ['sözleşme türünde yalnız banka yazısı', { interestTypeCode: 'CONTRACTUAL', interestRate: 10, interestRateSchedule: bank }],
-  ])('%s: tutar yok, açık neden var', async (_name, extra, code = 'FOREIGN_RATE_SOURCE_MISSING') => {
+  ])('%s: tutar yok, açık neden var', async (_name, extra, code = 'FOREIGN_RATE_SOURCE_MISSING', message = 'yazılı kaynağı kayıtlı değil') => {
     const raw = await balance({ items: [usd(extra)], rates: [legal(36.5), rate('m', '2024-01-01', null, 5, 'MEVDUAT_USD_KAMU', 'USD')] }, '2025-01-11');
     expect(raw.currencyResults).toEqual([expect.objectContaining({ currency: 'USD', result: null, skippedReason: 'INTEREST_UNRESOLVED' })]);
-    expect(raw.diagnostics.perCurrency).toContainEqual(expect.objectContaining({ code, message: expect.stringContaining('yazılı kaynağı kayıtlı değil') }));
+    expect(raw.diagnostics.perCurrency).toContainEqual(expect.objectContaining({ code, message: expect.stringContaining(message) }));
+  });
+
+  it('mevduat türü seçilen fer\'i de asıl alacakla aynı nedenle durur', async () => {
+    const raw = await balance({
+      items: [principal('p1', 1000, '2025-01-01'), feri('v1', 'ATTORNEY_FEE', 100, {
+        interestAccrualStatus: 'ACCRUES', interestTypeCode: 'MEVDUAT_TL_KAMU', interestStartDate: day('2025-01-01'), interestStartDateProvenance: 'JUDGMENT_DATE', issueDate: day('2025-01-01'),
+      })],
+      rates: [legal(36.5), rate('m', '2024-01-01', null, 5, 'MEVDUAT_TL_KAMU')],
+    }, '2025-01-11');
+    expect(raw.currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED', grossPrincipal: 1000 });
+    expect(raw.unsimulatedPrincipals).toMatchObject([{ claimItemId: 'v1', reasonCode: 'UNSUPPORTED_INTEREST_TYPE' }]);
+    expect(raw.diagnostics.perCurrency).toContainEqual(expect.objectContaining({ code: 'UNSUPPORTED_INTEREST_TYPE', message: expect.stringContaining('hesaplanmıyor') }));
   });
 
   it('banka yazısındaki oranla hesaplanır; yazının bittiği günden sonrası için durur', async () => {

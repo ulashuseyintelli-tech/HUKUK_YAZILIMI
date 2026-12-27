@@ -10,6 +10,7 @@
  *
  * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance() → asıl alacağı olan dosya.</remarks>
  */
+import { etiket } from '../../case/case-calculation-summary.principal-legacy';
 import type { ClaimItemInput, ClaimItemProjectionSource, PrincipalCarryItem } from '../assembler/claim-bucket-assembler';
 import { classifyCurrency } from '../calc-prep/currency-grouper';
 import { INTEREST_DAY_RULE } from '../calc-prep/day-rule';
@@ -57,6 +58,10 @@ export const feeDayMissingMessage = (label: string, paymentDay: string): string 
   `${label}: kalemin günü yazılmamış, ${paymentDay.split('-').reverse().join('.')} günlü ödeme ise kalem sisteme girilmeden önce alınmış. ` +
   'Ödemenin bu kaleme mi, faize ve anaparaya mı sayılacağı bilinmiyor; kalemin gününü yazın, bakiye o zamana kadar hesaplanmaz.';
 
+/** Uyarılarda görünen ad (ör. "Yargılama Gideri — Bilirkişi"); Hesap Özeti dökümüyle aynı kural. */
+export const feeLabel = ({ itemType, description = null, attorneyFeeBasis = null }: ClaimItemInput): string =>
+  etiket({ itemType, description, attorneyFeeBasis });
+
 const isInterestBearing = (item: ClaimItemInput): boolean => item.interestAccrualStatus !== 'NO_INTEREST';
 
 export function buildFeeBuckets(
@@ -72,7 +77,7 @@ export function buildFeeBuckets(
     const { currency, blockedReason } = classifyCurrency(source.currency);
     // Tutarı ya da para birimi geçersiz kalem ücret projeksiyonunda kendi engeliyle görünür
     if (!input || source.sourceStatus !== 'AVAILABLE' || blockedReason) continue;
-    const label = input.description?.trim() || source.itemType;
+    const label = feeLabel(input);
     const { bornOn, knownBy } = feeDayOf(input);
     const earlier = knownBy && ctx.payments.find((payment) => payment.currency === currency && payment.date < knownBy);
     if (earlier) {

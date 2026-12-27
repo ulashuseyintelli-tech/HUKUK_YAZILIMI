@@ -745,11 +745,11 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
   "interest-engine/interest-engine.controller.ts": [
     ["GET /interest-engine/case/:caseId/balance", "KAPILI", ""],
     ["GET /interest-engine/case/:caseId/balance/display", "KAPILI", ""],
-    ["POST /interest-engine/calculate", "KAPILI_ICERDE", "recordCaseVisible"],
+    ["GET /interest-engine/types", "DOSYA_DISI", "sabit faiz türü listesi"],
     ["POST /interest-engine/preview", "DOSYA_DISI", "saf hesap / metrik"],
     ["GET /interest-engine/records/:id", "KAPILI_ICERDE", "recordCaseVisible"],
     ["GET /interest-engine/records", "KAPILI_ICERDE", "recordCaseVisible"],
-    ["GET /interest-engine/trace/:recordId", "KAPILI_ICERDE", "recordCaseVisible"],
+    ["GET /interest-engine/records/:id/diff", "KAPILI_ICERDE", "recordCaseVisible"],
     ["GET /interest-engine/metrics", "DOSYA_DISI", "saf hesap / metrik"],
     ["GET /interest-engine/health", "DOSYA_DISI", "saf hesap / metrik"],
   ],
