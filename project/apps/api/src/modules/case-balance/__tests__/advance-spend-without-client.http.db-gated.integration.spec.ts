@@ -15,10 +15,9 @@ import { describeAdvanceDb, SPEND_PATHS, useAdvanceLimitWorld } from './client-a
  */
 describeAdvanceDb('A4 — bağlı müvekkili olmayan dosyada masraf yazılmaz', () => {
   jest.setTimeout(300_000);
-  const t = useAdvanceLimitWorld();
-  const MESSAGE =
-    'Bu dosyaya bağlı müvekkil bulunmuyor; masrafın hangi müvekkile ait olduğu belirlenemediği için kayıt yapılmadı. ' +
-    'Masraf belgesini dosyanın evraklarında saklayın; dosyanın müvekkili belirlendikten sonra masrafı kaydedin.';
+  const t = useAdvanceLimitWorld('approval');
+  /** Owner kararı 27.12.2026, soru 17-B: müvekkili kayıtlı olmayan dosyanın mali kaydı herkese kapalıdır; ret, dosyaya özgü eski iletiden önce gelir. */
+  const CLOSED = [403, 'CLIENT_FINANCE_SCOPE_DENIED', expect.stringContaining('Dosyada müvekkil kayıtlı değilse önce müvekkil eklenmelidir.')];
 
   /** Dosyada hiçbir müvekkil izi bırakmaz. */
   const unlinkAll = async () => {
@@ -28,24 +27,29 @@ describeAdvanceDb('A4 — bağlı müvekkili olmayan dosyada masraf yazılmaz', 
     await t.db.case.update({ where: { id: t.w.caseId }, data: { clientId: null } });
   };
 
-  it.each(SPEND_PATHS)('%s: bakiye yetse de 400 ve ne yapılacağı yazılır; hiçbir kayıt değişmez, müvekkil bağlanınca aynı anahtar yazılır', async (path) => {
+  it.each(SPEND_PATHS)('%s: bakiye yetse de 403 ve ne yapılacağı yazılır; hiçbir kayıt değişmez, müvekkil bağlanınca aynı anahtar yazılır', async (path) => {
     await t.legacy(500);
     await unlinkAll();
     const key = `a4-${randomUUID()}`;
     const before = await t.snapshot();
     const res = await t.write(path, undefined, 100, { key });
-    expect([res.status, res.body.code, res.body.message]).toEqual([400, 'ADVANCE_CLIENT_MISSING', MESSAGE]);
-    expect((await t.write(path, t.a, 100)).body.code).toBe('ADVANCE_CLIENT_INVALID'); // bağlı olmayan müvekkil seçilemez
+    expect([res.status, res.body.code, res.body.message]).toEqual(CLOSED);
+    expect((await t.write(path, t.a, 100)).body.code).toBe('CLIENT_FINANCE_SCOPE_DENIED'); // bağlı olmayan müvekkil seçilemez
     expect(await t.snapshot()).toEqual(before);
 
     await t.db.caseClient.create({ data: { caseId: t.w.caseId, clientId: t.a, role: 'ALACAKLI' } });
     await t.expectSpent(path, undefined, 100, key);
   });
 
-  it('gelen avans bugünkü gibi yazılır; sahibi uydurulmaz', async () => {
+  it('gelen avans da yazılmaz ve sahibi uydurulmaz; müvekkil bağlanınca yazılır', async () => {
     await unlinkAll();
+    const before = await t.snapshot();
+    const res = await t.write('credit', undefined, 250);
+    expect([res.status, res.body.code, res.body.message]).toEqual(CLOSED);
+    expect(await t.snapshot()).toEqual(before);
+    await t.db.caseClient.create({ data: { caseId: t.w.caseId, clientId: t.a, role: 'ALACAKLI' } });
     const ledgerId = await t.credit(undefined, 250);
-    expect(await t.db.balanceLedgerOwner.count({ where: { balanceLedgerId: ledgerId } })).toBe(0);
+    expect(await t.db.balanceLedgerOwner.findMany({ where: { balanceLedgerId: ledgerId }, select: { clientId: true } })).toEqual([{ clientId: t.a }]);
     expect(await t.fileBalance()).toBe(250);
   });
 
@@ -54,7 +58,7 @@ describeAdvanceDb('A4 — bağlı müvekkili olmayan dosyada masraf yazılmaz', 
     await t.db.caseClient.deleteMany({ where: { caseId: t.w.caseId } });
     await t.db.case.update({ where: { id: t.w.caseId }, data: { clientId: null } });
     const before = await t.snapshot();
-    expect((await t.write(path, undefined, 100)).body.code).toBe('ADVANCE_CLIENT_MISSING');
+    expect((await t.write(path, undefined, 100)).body.code).toBe('CLIENT_FINANCE_SCOPE_DENIED');
     expect(await t.snapshot()).toEqual(before);
   });
 });

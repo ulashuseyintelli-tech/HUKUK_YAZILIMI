@@ -14,7 +14,7 @@ import { CLIENT_REFUSED, describeAdvanceDb, Row, SPEND_PATHS, useAdvanceLimitWor
  */
 describeAdvanceDb('Soru 11-B — açığın sahibi', () => {
   jest.setTimeout(300_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('approval');
 
   /** Aynı tutarı gösteren üç okuma: avans hareketleri, dosya bakiyesi ucu ve müvekkil carisi. */
   const shown = async (clientId: string) => {

@@ -15,7 +15,7 @@ import { describeAdvanceDb, Row, useAdvanceLimitWorld } from './client-advance-l
  */
 describeAdvanceDb('soru 12 (A) — avans mahsubunun ayrılması', () => {
   jest.setTimeout(300_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('approval');
   const base = (ledgerId: string) => `/cases/${t.w.caseId}/balance/ledger/${ledgerId}/offset-split`;
   const requests = () => t.db.officeApprovalRequest.findMany({ where: { tenantId: t.w.tenantId, actionCode: 'ADVANCE_OFFSET_SPLIT' }, orderBy: { createdAt: 'asc' } });
   const splits = () => t.db.$queryRaw<Row[]>`SELECT * FROM "AdvanceOffsetSplit" WHERE "tenantId" = ${t.w.tenantId}`;
@@ -191,7 +191,7 @@ describeAdvanceDb('soru 12 (A) — avans mahsubunun ayrılması', () => {
       await t.dropSecondFinanceApprover();
       const ledgerId = (await t.db.balanceLedger.findFirstOrThrow({ where: { tenantId: t.w.tenantId, source: { startsWith: 'disposition_line:' } } })).id;
       const partial = await t.secondPartner();
-      await grant(partial, t.a);
+      await t.revokeFinance(partial, t.b);
       const id = await open(ledgerId, '0', '777.43');
       const refused = [await ask(ledgerId, '0', '777.43', {}, partial), await t.http.get(partial, `${base(ledgerId)}/preview?freeAmount=777.43`), await t.approve(id, partial)];
       for (const res of refused) {

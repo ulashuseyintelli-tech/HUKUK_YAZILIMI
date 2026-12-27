@@ -35,7 +35,7 @@ const HISTORY: Record<string, string> = {
 
 describeAdvanceDb('Karar 20 — ret hiçbir mali görünümü, kabul hiçbir eski satırı değiştirmez; ekstreler dosya bakiyesiyle uyuşur', () => {
   jest.setTimeout(300_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('approval');
   const DAY = 86_400_000;
   let sequence = 0;
 

@@ -14,7 +14,7 @@ import { describeAdvanceDb, Row, useAdvanceLimitWorld } from './client-advance-l
  */
 describeAdvanceDb('S7 — avans mahsubunun incelemede gösterimi', () => {
   jest.setTimeout(300_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('approval');
 
   it('mahsup kullanılabilir avansı artırmaz; satırı ve müvekkilin toplamı "incelemede" döner', async () => {
     await t.opening(400, 300);

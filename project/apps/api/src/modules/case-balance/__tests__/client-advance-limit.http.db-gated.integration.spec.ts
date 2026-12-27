@@ -18,7 +18,7 @@ import { describeAdvanceDb, SPEND_PATHS, useAdvanceLimitWorld } from './client-a
  */
 describeAdvanceDb('Karar 20 — ortak dosyada gider yalnız müvekkilin kendi avansından yazılır', () => {
   jest.setTimeout(300_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('approval');
 
   describe.each(SPEND_PATHS)('%s', (path) => {
     it("A 0 / B 5.000: A'nın 1.000 gideri 400, hiçbir kayıt değişmez; B kendi 5.000'ini kullanır", async () => {

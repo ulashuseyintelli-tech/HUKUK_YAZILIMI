@@ -25,7 +25,7 @@ const NAME = 'Dekont şubat.pdf';
 
 describeAdvanceDb('Dosyaya dekont yükleme (8-A)', () => {
   jest.setTimeout(120_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('approval');
 
   afterEach(() => {
     for (const flag of [CASE_VIEW_SCOPE_FLAG, EXPENSE_VIEW_SCOPE_FLAG]) {
@@ -56,6 +56,7 @@ describeAdvanceDb('Dosyaya dekont yükleme (8-A)', () => {
     const userId = await createWorldUser(t.db, t.w, name, role);
     const lawyer = await t.db.lawyer.create({ data: { tenantId: t.w.tenantId, userId, name: 'Synthetic', surname: name, lawyerRank: 'LAWYER' } });
     await t.db.caseLawyer.create({ data: { caseId: t.w.caseId, lawyerId: lawyer.id } });
+    await t.grantFinance(userId);
     return userId;
   };
   const refusedWith = async (res: request.Response, status: number, code?: string) => {
@@ -112,15 +113,18 @@ describeAdvanceDb('Dosyaya dekont yükleme (8-A)', () => {
     expect(JSON.stringify(row)).not.toContain('dekont_'); // saklanan ad yanıta çıkmaz
   });
 
-  it('ortak dosyada müvekkil seçilmeden yüklenmez; dosyaya bağlı olmayan ya da başka büronun müvekkili aynı yanıtı alır', async () => {
+  it('ortak dosyada müvekkil seçilmeden yüklenmez; dosyaya bağlı olmayan ya da başka büronun müvekkili aynı reddi alır', async () => {
     await t.addB();
     expect(await refusedWith(await upload(), 400, 'RECEIPT_CLIENT_REQUIRED')).toMatch(/hangi müvekkile ait/);
     await refusedWith(await upload({ clientId: '' }), 400, 'RECEIPT_CLIENT_REQUIRED');
     const stranger = await t.db.client.create({ data: { tenantId: t.w.tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Bagsiz' } });
     const foreign = await t.db.client.create({ data: { tenantId: t.w.foreignTenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Yabanci' } });
     const messages = [];
-    for (const clientId of [stranger.id, foreign.id, 'yok']) messages.push(await refusedWith(await upload({ clientId }), 400, 'ADVANCE_CLIENT_INVALID'));
+    // Owner kararı 27.12.2026, soru 17-B: izni olmayan müvekkil adıyla seçilirse ret mali izinden gelir; üçü ayırt edilemez.
+    for (const clientId of [stranger.id, foreign.id, 'yok']) messages.push(await refusedWith(await upload({ clientId }), 403, 'CLIENT_FINANCE_SCOPE_DENIED'));
     expect(new Set(messages).size).toBe(1);
+    await t.grantFinance(t.w.adminId); // izin verilse de dosyaya bağlı olmayan müvekkil seçilemez
+    await refusedWith(await upload({ clientId: stranger.id }), 400, 'ADVANCE_CLIENT_INVALID');
   });
 
   it('tek müvekkilli dosyada seçim istenmez; müvekkili olmayan dosyaya yüklenmez', async () => {
@@ -222,6 +226,7 @@ describeAdvanceDb('Dosyaya dekont yükleme (8-A)', () => {
     expect((await upload({}, { actor: viewer })).status).toBe(403);
     process.env[CASE_VIEW_SCOPE_FLAG] = 'true';
     const stranger = await createWorldUser(t.db, t.w, 'gorevsiz', 'USER');
+    await t.grantFinance(stranger);
     for (const res of [await list(stranger), await content('yok', stranger), await upload({}, { actor: stranger })]) expect(res.status).toBe(404);
     await refusedWith(await list(stranger), 404, undefined);
   });

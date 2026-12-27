@@ -16,7 +16,7 @@ import { describeAdvanceDb, Row, useAdvanceLimitWorld } from './client-advance-l
  */
 describeAdvanceDb('R06b — sahip ataması belge ve ikinci kişi ister', () => {
   jest.setTimeout(300_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('approval');
   const requests = () => t.db.officeApprovalRequest.findMany({ where: { tenantId: t.w.tenantId, actionCode: 'BALANCE_LEDGER_OWNER_ASSIGNMENT' }, orderBy: { createdAt: 'asc' } });
   const ownersOf = (balanceLedgerId: string) => t.db.balanceLedgerOwner.findMany({ where: { balanceLedgerId }, orderBy: { version: 'asc' } });
   const listed = async (ledgerId: string): Promise<Row> =>
@@ -52,6 +52,7 @@ describeAdvanceDb('R06b — sahip ataması belge ve ikinci kişi ister', () => {
       expect(JSON.stringify(res.body)).not.toMatch(/Ucuncu|250/);
       expect([await t.snapshot(), await requests()]).toEqual([before, []]);
       const reader = await createWorldUser(t.db, t.w, 'okur');
+      await t.grantFinance(reader); // ret yetkiden gelir, mali izinden değil
       expect((await preview(ledgerId, t.b, reader)).status).toBe(403);
       expect((await preview('yok', t.b)).status).toBe(404);
       expect((await preview(ledgerId, 'yok')).body.code).toBe('ADVANCE_CLIENT_INVALID');
@@ -338,7 +339,7 @@ describeAdvanceDb('R06b — sahip ataması belge ve ikinci kişi ister', () => {
       await t.addB();
       const documentRef = await t.evidence();
       const alone = await t.requestOwner(ledgerId, t.b, { documentRef });
-      expect(alone.body.message).toContain('Uygun bağımsız onaycı yok');
+      expect(alone.body.message).toContain('İkinci mali yetkili henüz belirlenmedi') /* owner kararı 27.12.2026, soru 51-B */;
       const id = alone.body.officeApprovalRequestId;
       expect(await open(ledgerId, t.b, { documentRef })).toBe(id);
       const partner = await t.secondPartner();

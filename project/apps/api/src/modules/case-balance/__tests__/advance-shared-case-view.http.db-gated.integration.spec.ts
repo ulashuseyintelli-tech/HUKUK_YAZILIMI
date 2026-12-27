@@ -17,14 +17,18 @@ import { describeAdvanceDb, Row, useAdvanceLimitWorld } from './client-advance-l
  */
 describeAdvanceDb('S41 — ortak dosyada avans okuma uçları', () => {
   jest.setTimeout(300_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('approval');
   const flags = [scopeFlag(), scopeFlag(EXPENSE_VIEW_SCOPE_FLAG)];
   beforeEach(() => flags.forEach((flag) => flag.off()));
   afterAll(() => flags.forEach((flag) => flag.restore()));
 
   const get = (actor: string, path = '') => t.http.get(actor, `/cases/${t.w.caseId}/balance${path}`);
   /** Dosyayı gören, sahip atama yetkisi olmayan kullanıcı. */
-  const reader = () => createWorldUser(t.db, t.w, 'okur', 'USER');
+  const reader = async () => {
+    const userId = await createWorldUser(t.db, t.w, 'okur', 'USER');
+    await t.grantFinance(userId);
+    return userId;
+  };
   const shared = async () => {
     await t.opening(1000, 200);
     await t.postOffsetForB(77);

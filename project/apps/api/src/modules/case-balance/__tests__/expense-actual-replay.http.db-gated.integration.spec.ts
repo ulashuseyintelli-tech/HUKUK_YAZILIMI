@@ -15,7 +15,7 @@ import { describeAdvanceDb, Row, useAdvanceLimitWorld } from './client-advance-l
  */
 describeAdvanceDb('Gerçekleşen masraf — aynı anahtar farklı içerikle kullanılamaz', () => {
   jest.setTimeout(300_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('approval');
 
   const refused = async (res: Row, before: unknown) => {
     expect([res.status, res.body.code]).toEqual([409, 'EXPENSE_ACTUAL_KEY_CONFLICT']);

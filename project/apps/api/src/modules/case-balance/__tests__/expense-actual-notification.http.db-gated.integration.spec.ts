@@ -25,7 +25,7 @@ import { describeAdvanceDb, useAdvanceLimitWorld } from './client-advance-limit.
  */
 describeAdvanceDb('S12 — gerçekleşen masraf bildiriminin alıcısı', () => {
   jest.setTimeout(300_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('approval');
   let dispatch: jest.SpyInstance;
 
   beforeEach(() => {

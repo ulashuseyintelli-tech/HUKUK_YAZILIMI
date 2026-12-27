@@ -23,7 +23,7 @@ const APPROVAL_REQUIRED = 'EXPENSE_PAYMENT_CORRECTION_APPROVAL_REQUIRED';
 
 describeAdvanceDb('R06b A1 / soru 80 — ödeme düzeltmesi her durumda belge ve ikinci kişi ister', () => {
   jest.setTimeout(300_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('approval');
   const reversals = () => t.db.expensePaymentReversal.findMany({ where: { tenantId: t.w.tenantId } });
   const requests = () => t.db.officeApprovalRequest.findMany({ where: { tenantId: t.w.tenantId, actionCode: 'EXPENSE_PAYMENT_CORRECTION' }, orderBy: { createdAt: 'asc' } });
   const options = async () => (await t.http.get(t.w.adminId, `/expense-requests/${t.w.expenseRequestId}/payments/reversal-options`)).body;
@@ -273,10 +273,11 @@ describeAdvanceDb('R06b A1 / soru 80 — ödeme düzeltmesi her durumda belge ve
     const paymentId = await spentPayment();
     const documentId = await t.evidence();
     const alone = await t.requestCorrection(paymentId, documentId);
-    expect(alone.body.message).toContain('Uygun bağımsız onaycı yok');
+    expect(alone.body.message).toContain('İkinci mali yetkili henüz belirlenmedi') /* owner kararı 27.12.2026, soru 51-B */;
     const id = alone.body.officeApprovalRequestId;
     const before = await t.snapshot();
     const cardless = await createWorldUser(t.db, t.w, 'kartsiz', 'ADMIN');
+    await t.grantFinance(cardless);
     expect((await t.approve(id, cardless)).status).toBeGreaterThanOrEqual(400);
     const partner = await t.secondPartner();
     const changed = await t.http.post(partner, `/office-approvals/${id}/approve-with-changes`, { replacementSavedIntent: { openAmount: '0.00' } });

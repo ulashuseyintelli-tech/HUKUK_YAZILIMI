@@ -17,7 +17,7 @@ import { describeAdvanceDb, Row, useAdvanceLimitWorld } from './client-advance-l
  */
 describeAdvanceDb('soru 64 (A) — açıklanamayan bakiye farkının düzeltmesi', () => {
   jest.setTimeout(300_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('approval');
   const base = () => `/cases/${t.w.caseId}/balance/difference`;
   const requests = () => t.db.officeApprovalRequest.findMany({ where: { tenantId: t.w.tenantId, actionCode: 'ADVANCE_BALANCE_DIFFERENCE' }, orderBy: { createdAt: 'asc' } });
   /** Bakiye, satırların toplamından `by` kadar ayrılır (eski, nedeni bilinmeyen fark). */
@@ -111,6 +111,7 @@ describeAdvanceDb('soru 64 (A) — açıklanamayan bakiye farkının düzeltmesi
     expect((await ask('300', t.a, { reason: ' ' })).status).toBe(400);
     expect((await ask('1.005', t.a)).status).toBe(400);
     const reader = await createWorldUser(t.db, t.w, 'okur');
+    await t.grantFinance(reader); // ret yetkiden gelir, mali izinden değil
     expect((await ask('300', t.a, {}, reader)).status).toBe(403);
     expect((await t.http.get(reader, `${base()}/preview?clientId=${t.a}&amount=300`)).status).toBe(403);
     const seen = await t.http.get(reader, `/cases/${t.w.caseId}/balance/ownership?clientId=${t.a}`);
@@ -204,7 +205,7 @@ describeAdvanceDb('soru 64 (A) — açıklanamayan bakiye farkının düzeltmesi
       await t.credit(t.a, 1000);
       await drift(-777.43);
       const partial = await t.secondPartner();
-      await grant(partial, t.a);
+      await t.revokeFinance(partial, t.b);
       const id = await open('777.43', t.a);
       const refused = [
         await t.http.get(partial, `/cases/${t.w.caseId}/balance/ownership`), await t.http.get(partial, `${base()}/preview?clientId=${t.a}&amount=777.43`),
