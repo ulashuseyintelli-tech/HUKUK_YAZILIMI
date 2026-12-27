@@ -71,6 +71,6 @@ describe('kapanış kontrolü motorun kalanına bakar', () => {
   ])('kalan borç bilinmiyorsa kapatılmaz ve nedeni yazılır: %s', async (_ad, dossier, engine) => {
     const result = await check(dossier, [collected('x', 99_999, '2025-01-11')], engine);
     expect(result).toMatchObject({ canClose: false, remainingDebt: null });
-    expect(result.message).toContain('hesap');
+    expect(result.message).toMatch(/dosya kapatılamaz\. \S/);
   });
 });
