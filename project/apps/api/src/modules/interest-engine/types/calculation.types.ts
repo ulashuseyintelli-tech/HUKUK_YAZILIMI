@@ -6,7 +6,7 @@
  * - Tüm parametreler açık
  */
 
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { createHash } from 'crypto';
 import {
   Currency,

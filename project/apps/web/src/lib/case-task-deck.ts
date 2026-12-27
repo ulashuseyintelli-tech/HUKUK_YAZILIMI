@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "zod/v3";
 
 /**
  * F03-B2 (OFP-02; owner kararı K2-a, 25.11.2026) — dosyaya bağlı Task satırı → Operasyon Masası "Yapılacaklar" görevi.
