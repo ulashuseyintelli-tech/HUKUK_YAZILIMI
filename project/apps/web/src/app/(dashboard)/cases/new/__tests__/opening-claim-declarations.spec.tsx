@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 import NewCasePage from '../page';
+import { limitationCheckInputOf, limitationKeyOf } from '@/components/limitation/limitation-warnings';
 import { api } from '@/lib/api';
 
 /**
@@ -134,6 +135,7 @@ const kalem = (kalemTuru: string, tutar: number, extra: Record<string, unknown> 
   bakiyeTutar: tutar,
   currency: 'TRY',
   vadeTarihi: KESINLESME,
+  limitationCheckedKey: limitationKeyOf(limitationCheckInputOf({ kalemTuru, vadeTarihi: KESINLESME })!), // zamanaşımı denetlenmiş
   takipOncesiFaiz: 'YASAL',
   takipSonrasiFaiz: 'YASAL',
   faizOrani: null,

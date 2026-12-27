@@ -146,6 +146,7 @@ describe("PR-RE2 UYAP export passive policy", () => {
   it("export validation PASSIVE borclulari exportable saymaz", async () => {
     const prisma: any = {
       case: { findFirst: jest.fn().mockResolvedValue(caseData([])) },
+      caseJudgment: { findMany: jest.fn().mockResolvedValue([]) },
     };
     const service = new UyapExportService(prisma, {} as any, {} as any, {} as any);
 
