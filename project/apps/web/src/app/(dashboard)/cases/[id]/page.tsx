@@ -96,6 +96,7 @@ import { TebligatCard } from "@/components/case/TebligatCard";
 import { PreHacizRiskCard } from "@/components/case/PreHacizRiskCard";
 import { CaseLimitationWarnings } from "@/components/case/CaseLimitationWarnings";
 import { CaseBasisDocumentCard } from "@/components/case/CaseBasisDocumentCard";
+import { CASE_SECTIONS } from "@/lib/engine-reason-guide";
 import { CaseOutputDisputeCard } from "@/components/case/CaseOutputDisputeCard";
 import { ResponsiblePersonPicker } from "@/components/case/responsible-person-picker";
 import {
@@ -1005,6 +1006,13 @@ export default function CaseDetailPage() {
   const [dueModalOpen, setDueModalOpen] = useState(false);
   // PR-5a: kanonik ClaimItem paneli collapsible + lazy (yalnız açılınca mount → GET /claim-items).
   const [showCanonicalClaims, setShowCanonicalClaims] = useState(false);
+  // Hesap Özeti'ndeki yönlendirme bu bölüme gelince kapalı bölüm açılır
+  useEffect(() => {
+    const ac = () => { if (window.location.hash === `#${CASE_SECTIONS.KALEMLER}`) setShowCanonicalClaims(true); };
+    ac();
+    window.addEventListener("hashchange", ac);
+    return () => window.removeEventListener("hashchange", ac);
+  }, []);
   const [editingDue, setEditingDue] = useState<any>(null);
   
   // Doküman İndirme State
@@ -2641,7 +2649,7 @@ export default function CaseDetailPage() {
             <h4 className="text-[9px] font-semibold text-gray-400 uppercase tracking-wider mb-1.5 border-b pb-1">Takibin Yaşamı</h4>
             <div className="space-y-1">
               {/* Açılış tarihi - düzenlenebilir */}
-              <div className="flex items-center justify-between text-[11px]">
+              <div id={CASE_SECTIONS.TAKIP_GUNU} className="flex items-center justify-between text-[11px]">
                 <span className="text-gray-500">Açılış</span>
                 <div className="flex items-center gap-1">
                   {editingCaseDate ? (
@@ -3116,7 +3124,7 @@ export default function CaseDetailPage() {
         </div>
 
         {/* Döviz talep biçimi ve kur bilgisi (yalnız dövizli dosyada) */}
-        <div className="px-3 pt-3 empty:hidden">
+        <div id={CASE_SECTIONS.DOVIZ} className="px-3 pt-3 empty:hidden">
           <FxClaimCard key={caseData.id} caseId={caseData.id} currency={caseData.currency} record={caseData} principal={recordedPrincipal(caseData)} onSaved={fetchCase} />
         </div>
 
@@ -3160,7 +3168,7 @@ export default function CaseDetailPage() {
                 {/* Sol Sütun - Alacak Kalemleri */}
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between mb-2">
-                    <h4 className="text-[11px] font-semibold text-gray-700">Alacak Kalemleri</h4>
+                    <h4 id={CASE_SECTIONS.TUTARLAR} className="text-[11px] font-semibold text-gray-700">Alacak Kalemleri</h4>
                     <button 
                       className="text-[9px] text-blue-600 hover:text-blue-800 hover:underline"
                       onClick={() => { setEditingDue(null); setDueModalOpen(true); }}
@@ -3284,7 +3292,7 @@ export default function CaseDetailPage() {
                 </div>
 
                 {/* Sağ Sütun - Ödemeler/Tahsilatlar */}
-                <div className="flex-1 min-w-0">
+                <div id={CASE_SECTIONS.ODEMELER} className="flex-1 min-w-0">
                   <div className="flex items-center justify-between mb-2">
                     <h4 className="text-[11px] font-semibold text-gray-700">Ödemeler</h4>
                     {!recoveryDenied && (
@@ -3409,7 +3417,7 @@ export default function CaseDetailPage() {
             </div>
 
             {/* PR-5a: Alacak Kalemleri (Kanonik) — salt görüntüleme · collapsible + lazy (kapalı gelir) */}
-            <div className="bg-white border border-[#E5E7EB] rounded-lg shadow-[0_1px_2px_rgba(0,0,0,0.04)] p-3">
+            <div id={CASE_SECTIONS.KALEMLER} className="bg-white border border-[#E5E7EB] rounded-lg shadow-[0_1px_2px_rgba(0,0,0,0.04)] p-3">
               <button
                 type="button"
                 onClick={() => setShowCanonicalClaims((v) => !v)}
@@ -3441,7 +3449,7 @@ export default function CaseDetailPage() {
 
             {/* CASEDETAILTABS-MIGRATION-C3a: #116 Haciz Öncesi Risk — salt-okuma collapsible + lazy (UYAP gönderimi YOK) */}
             <CaseLimitationWarnings caseId={caseData.id} />
-            <CaseBasisDocumentCard caseId={caseData.id} />
+            <div id={CASE_SECTIONS.BELGE}><CaseBasisDocumentCard caseId={caseData.id} /></div>
             <CaseOutputDisputeCard caseId={caseData.id} />
             <PreHacizRiskCard caseId={caseData.id} />
 

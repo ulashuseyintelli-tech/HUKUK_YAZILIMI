@@ -2,6 +2,7 @@
 
 import { InterestPeriodTable, type InterestPeriodRow } from "@/components/interest/InterestPeriodTable";
 import { formatTL, formatDate } from "@/hooks/useCaseCalculation";
+import { reasonGuide } from "@/lib/engine-reason-guide";
 
 /** Sunucudaki `EngineAccount` sözleşmesi (`interest-engine/engine-account/engine-account.ts`). `null` = hesaplanamadı. */
 export interface MotorHesabiParaBirimi {
@@ -50,7 +51,17 @@ function Gerekceler({ baslik, satirlar }: { baslik: string; satirlar: string[] }
     <div className="my-1 rounded border border-amber-300 bg-amber-50 px-2 py-1.5 text-amber-900">
       <p className="font-medium">{baslik}</p>
       <ul className="list-disc space-y-0.5 pl-4">
-        {satirlar.map((satir) => <li key={satir} className="break-words">{satir}</li>)}
+        {satirlar.map((satir) => {
+          const yol = reasonGuide(satir);
+          return (
+            <li key={satir} className="break-words">
+              {satir}
+              {yol && (yol.hedef
+                ? <a href={yol.hedef} className="block underline">{yol.metin}</a>
+                : <span className="block">{yol.metin}</span>)}
+            </li>
+          );
+        })}
       </ul>
     </div>
   );
