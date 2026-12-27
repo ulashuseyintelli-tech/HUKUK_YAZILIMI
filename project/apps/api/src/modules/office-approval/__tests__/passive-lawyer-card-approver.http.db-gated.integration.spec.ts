@@ -16,6 +16,7 @@ import { ClientSettlementModule } from '../../client-settlement/client-settlemen
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
 import { OfficeApprovalModule } from '../office-approval.module';
 import { syntheticTckn } from './synthetic-tckn.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * FINAL R03 / B03-c (owner kararı: "Sayılmasın") — hesabı etkin, AVUKAT KARTI PASİF kişi onaycı SAYILMAZ.
@@ -79,6 +80,12 @@ describeDb('B03-c — avukat kartı pasif hesap onaycı sayılmaz (gerçek HTTP 
     clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'B03-c müvekkil', displayName: 'B03-c müvekkil' } })).id;
     caseId = (await db.case.create({ data: { tenantId, fileNumber: `B03C-${suffix}`, type: 'GENERAL_EXECUTION', createdById: id.talep } })).id;
     caseClientId = await linkClient(db, caseId, clientId, id.talep);
+    // Soru 17-B: bütün hesaplar bu müvekkilde mali izinlidir; ret yalnız karttan gelir. Soru 51-B: kartı etkin iki onaycı mali yetkilidir.
+    for (const key of ['talep', 'etkinOrtak', 'pasifOrtak', 'pasifYetkili', 'etkinYonetici', 'pasifYonetici', 'baskaBuroKarti'] as const) {
+      await grantClientFinance(db, tenantId, id[key], clientId);
+    }
+    await appointFinanceManager(db, tenantId, id.etkinYonetici);
+    await appointSecondFinanceApprover(db, tenantId, id.etkinOrtak);
   });
 
   afterAll(async () => {
@@ -90,6 +97,7 @@ describeDb('B03-c — avukat kartı pasif hesap onaycı sayılmaz (gerçek HTTP 
       await wipe(db.clientPayout.deleteMany({ where: { tenantId: t } }));
       await wipe(db.collectionDispositionLine.deleteMany({ where: { disposition: { tenantId: t } } }));
       await wipe(db.collectionDisposition.deleteMany({ where: { tenantId: t } }));
+      await wipe(db.permissionGrant.deleteMany({ where: { tenantId: t } }));
       await wipe(db.officeApprovalRequest.deleteMany({ where: { tenantId: t } }));
       await wipe(db.collection.deleteMany({ where: { tenantId: t } }));
       await wipe(db.expenseAuditLog.deleteMany({ where: { expenseRequest: { tenantId: t } } }));
@@ -283,7 +291,12 @@ describeDb('B03-c — avukat kartı pasif hesap onaycı sayılmaz (gerçek HTTP 
 
     it('kartı pasif ortak ve kartı pasif yönetici ödemeyi ne onaylar ne kesinleştirir; kartı etkin yönetici ikisini de yapar', async () => {
       const body = dto();
-      const opened = await http.post(id.talep, '/client-payouts/request', body);
+      // Soru 51-B: ödeme talebini yalnız ortak ya da yönetici açar; görme izni yetmez. Kartı pasif ortak da açamaz.
+      for (const key of ['talep', 'pasifOrtak'] as const) {
+        const refused = await http.post(id[key], '/client-payouts/request', body);
+        expect([key, refused.status, refused.body.code]).toEqual([key, 403, 'CLIENT_PAYOUT_FORBIDDEN']);
+      }
+      const opened = await http.post(id.etkinOrtak, '/client-payouts/request', body);
       expect(opened.status).toBe(201);
       const approvalId = opened.body.data.approvalRequestId as string;
 

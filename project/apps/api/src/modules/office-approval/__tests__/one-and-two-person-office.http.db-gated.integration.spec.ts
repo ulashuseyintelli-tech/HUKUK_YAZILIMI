@@ -10,10 +10,12 @@ import { ExpenseSendApprovalService } from '../../client-notification/expense-se
 import { OfficeApprovalModule } from '../office-approval.module';
 import { OfficeApprovalService } from '../office-approval.service';
 import { syntheticTckn } from './synthetic-tckn.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * FINAL R03 / K-EK-03 (owner kararı 1) — tek avukatlı büroda masraf e-postası ve mali kapanış kilidi SÜRER; öz-onay istisnası
- * yoktur. Bekleyen iş nedenini makine okunur kodla taşır (`NO_INDEPENDENT_APPROVER`; metni office-approval-blocked-reason.ts).
+ * yoktur. Bekleyen iş nedenini makine okunur kodla taşır (`NO_SECOND_FINANCE_APPROVER`; metni office-approval-blocked-reason.ts).
+ * Owner kararı 27.12.2026, soru 51-B: mali talepte neden artık "ikinci mali yetkili yok"tur; ikinci avukat ayrıca bu hakla atanmalıdır.
  * Tek ve iki kişilik büro AYRI vakalarla sabitlenir. Talepler gerçek üreticilerle açılır; kimlik numaraları sentetiktir.
  */
 const dbUrl = resolveTestDatabaseUrl(process.env);
@@ -59,6 +61,7 @@ describeDb('K-EK-03 — tek ve iki kişilik büroda bağımsız onay (gerçek HT
   afterAll(async () => {
     await app?.close();
     const where = { tenantId: { in: tenants } };
+    await db.permissionGrant.deleteMany({ where });
     await db.officeApprovalRequest.deleteMany({ where });
     await db.auditLog.deleteMany({ where });
     await db.expenseRequest.deleteMany({ where });
@@ -90,9 +93,17 @@ describeDb('K-EK-03 — tek ve iki kişilik büroda bağımsız onay (gerçek HT
       await db.caseLawyer.create({ data: { caseId, lawyerId: id } });
       return id;
     };
+    /** Soru 17-B: hesap bu müvekkilde mali izinlidir; kilidin nedeni görme izni değildir. */
+    const see = (userId: string) => grantClientFinance(db, tenantId, userId, clientId);
+    /** Soru 51-B: mali yetki sahibi, ikinci mali yetkiliyi atar. */
+    const appoint = async (manager: string, second: string | null) => {
+      await appointFinanceManager(db, tenantId, manager);
+      await appointSecondFinanceApprover(db, tenantId, second);
+    };
     const partner = async (person: number) => {
       const userId = await account();
       await card({ userId, tckn: syntheticTckn(person), lawyerRank: 'PARTNER' });
+      await see(userId);
       return userId;
     };
 
@@ -123,19 +134,20 @@ describeDb('K-EK-03 — tek ve iki kişilik büroda bağımsız onay (gerçek HT
         done: async () => (await db.case.findUniqueOrThrow({ where: { id: caseId } })).caseStatus === 'HITAM',
       },
     };
-    return { tenantId, account, card, partner, works };
+    return { tenantId, caseId, account, card, partner, works, see, appoint };
   }
   const WORKS = ['masraf e-postası', 'mali kapanış'];
   const state = async (tenantId: string, id: string) => ({
     row: await db.officeApprovalRequest.findUniqueOrThrow({ where: { id } }),
     audits: await db.auditLog.count({ where: { tenantId } }),
   });
-  const closed = { independentApproverCount: 0, blockedReason: 'NO_INDEPENDENT_APPROVER', canDecide: false };
+  const closed = { independentApproverCount: 0, blockedReason: 'NO_SECOND_FINANCE_APPROVER', canDecide: false };
 
   it.each(WORKS)('TEK KİŞİLİK BÜRO — %s: kilit sürer; aynı kişi hiçbir hesabından karar veremez, neden her okumada yazar', async (work) => {
-    const { tenantId, partner, works } = await office();
+    const { tenantId, partner, works, appoint } = await office();
     const owner = await partner(1);
     const secondAccount = await partner(1);
+    await appoint(owner, secondAccount); // aynı kişinin ikinci hesabına yazılan hak, ayrı kişi kanıtı olmadığı için yok sayılır
     const id = await works[work].start(owner);
 
     for (const row of [await detail(owner, id), await listed(owner, 'mine', id)]) expect(row).toMatchObject({ ...closed, canCancel: true });
@@ -158,9 +170,10 @@ describeDb('K-EK-03 — tek ve iki kişilik büroda bağımsız onay (gerçek HT
   });
 
   it.each(WORKS)('İKİ KİŞİLİK BÜRO — %s: ikinci onaycı karar verir, talep eden yine veremez; kapalı nedeni yazılmaz', async (work) => {
-    const { partner, works } = await office();
+    const { partner, works, appoint } = await office();
     const owner = await partner(1);
     const second = await partner(2);
+    await appoint(owner, second);
     const id = await works[work].start(owner);
 
     expect(await detail(second, id)).toMatchObject({ independentApproverCount: 1, canDecide: true });
@@ -177,9 +190,10 @@ describeDb('K-EK-03 — tek ve iki kişilik büroda bağımsız onay (gerçek HT
     expect(await works[work].done(owner)).toBe(true);
   });
 
-  it.each(WORKS)('ekrandaki çözüm — %s: ikinci avukatın kartına onay yetkisi, TCKN ve giriş hesabı verilince AYNI talep karara açılır', async (work) => {
-    const { partner, account, card, works } = await office();
+  it.each(WORKS)('ekrandaki çözüm — %s: ikinci avukatın kartına onay yetkisi, TCKN, giriş hesabı ve ikinci mali yetki (soru 51-B) verilince AYNI talep karara açılır', async (work) => {
+    const { partner, account, card, works, see, appoint } = await office();
     const owner = await partner(1);
+    await appoint(owner, null);
     const cardId = await card({ lawyerRank: 'LAWYER' });
     const id = await works[work].start(owner);
     // Adımlardan biri eksikken talep kapalı kalır.
@@ -189,6 +203,9 @@ describeDb('K-EK-03 — tek ve iki kişilik büroda bağımsız onay (gerçek HT
       await db.lawyer.update({ where: { id: cardId }, data: step });
     }
     const second = steps[2].userId!;
+    await see(second);
+    expect(await detail(second, id)).toMatchObject(closed); // kart tamam, ikinci mali yetki henüz verilmedi
+    await appoint(owner, second);
     expect(await detail(second, id)).toMatchObject({ independentApproverCount: 1, canDecide: true });
     expect(await detail(second, id)).not.toHaveProperty('blockedReason');
     expect(await works[work].start(owner)).toBe(id);
@@ -196,23 +213,25 @@ describeDb('K-EK-03 — tek ve iki kişilik büroda bağımsız onay (gerçek HT
     expect(await works[work].done(owner)).toBe(true);
   });
 
-  it('mali bildirimde bu neden yazılmaz (kendi ekranındadır); R06 / S34: müvekkile ödemede tek avukat kendi talebini onaylayamaz, neden yazılır ve talep bekler', async () => {
-    const { tenantId, partner } = await office();
+  it('ikinci mali yetkili yokken mali bildirimde ve ödemede aynı neden yazılır (soru 51-B); R06 / S34: müvekkile ödemede tek avukat kendi talebini onaylayamaz, neden yazılır ve talep bekler', async () => {
+    const { tenantId, caseId, partner, appoint } = await office();
     const owner = await partner(1);
+    await appoint(owner, null);
     for (const [actionCode, targetType] of [
       ['CLIENT_FINANCIAL_DISCLOSURE_APPROVE', 'CLIENT_FINANCIAL_DISCLOSURE_VERSION'], ['CLIENT_PAYOUT_POST', 'CLIENT_PAYOUT_REQUEST'],
     ]) {
       const request = await approvals.createPendingRequest({
-        tenantId, requesterUserId: owner, actionCode, targetType, targetRef: 'sentetik', savedIntent: {}, idempotencyKey: randomUUID(),
+        tenantId, requesterUserId: owner, actionCode, targetType, targetRef: 'sentetik', savedIntent: { caseId }, idempotencyKey: randomUUID(),
       });
       for (const source of [request, await detail(owner, request.id)]) {
         expect([actionCode, source]).toEqual([actionCode, expect.objectContaining({ independentApproverCount: 0 })]);
-        expect((source as { blockedReason?: string }).blockedReason).toBe(actionCode === 'CLIENT_PAYOUT_POST' ? 'NO_INDEPENDENT_APPROVER' : undefined);
+        expect((source as { blockedReason?: string }).blockedReason).toBe('NO_SECOND_FINANCE_APPROVER');
       }
       if (actionCode !== 'CLIENT_PAYOUT_POST') continue;
       const own = await http.post(owner, `/office-approvals/${request.id}/approve`);
       expect([own.status, own.body.code]).toEqual([400, 'SELF_APPROVAL_FORBIDDEN']);
       const second = await partner(2);
+      await appoint(owner, second);
       expect((await detail(second, request.id)).canDecide).toBe(true);
       expect((await http.post(second, `/office-approvals/${request.id}/approve`)).status).toBe(201);
     }
