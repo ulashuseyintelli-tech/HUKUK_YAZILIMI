@@ -33,7 +33,7 @@ export interface ServiceTerm {
 type Periods = Pick<LegalPeriodCalculationService, "termFor"> | undefined;
 export type Notice = Pick<
   Tebligat,
-  "id" | "caseId" | "caseDebtorId" | "tebligatType" | "channel" | "status" | "tk21Type" | "addressId" | "addressText" | "deliveredAt" | "ilanDate" | "tebligSayilmaDate" | "metadata" | "createdAt"
+  "id" | "caseId" | "caseDebtorId" | "tebligatType" | "channel" | "status" | "tk21Type" | "addressId" | "addressText" | "deliveredAt" | "ilanDate" | "tebligSayilmaDate" | "metadata" | "createdAt" | "sentAt" | "muhtarlikDate"
 >;
 
 const iso = (day: Date) => day.toISOString().slice(0, 10);
@@ -65,12 +65,50 @@ const closedWithoutDay = (row: Pick<Notice, "status" | "tk21Type" | "metadata">)
   row.status === "MUHTARLIGA_BIRAKILDI" && !row.tk21Type && !!storedDecision(row.metadata, "recipientReview");
 const CLOSED_WITHOUT_DAY = "Muhatap kararı kaydedildi, ancak evrakta tebliğ günü yazılı değil; süreyi görevli avukat belirlesin.";
 
+/**
+ * Evrakta yazılı günler gerçekleşme sırasına uymuyorsa hangisinin yanlış olduğu seçilmez; iki gün birlikte söylenir. Sıra: gönderim, sonra
+ * muhtara bırakma, sonra kapıya yapıştırma (TK 21); öteki yollarda gönderim, sonra teslim / ulaşma / ilan / beyan. Yazılmamış gün aranmaz.
+ */
+function dayOrderProblem(row: Notice): string | null {
+  const { irregular, tk20 } = noticeRecordOf(row.metadata);
+  const muhtar: DayInOrder = ["muhtara bırakılma günü", row.muhtarlikDate];
+  const own: DayInOrder[] = irregular
+    ? [["beyan edilen öğrenme günü", irregular.declaredDay ? new Date(irregular.declaredDay) : null]]
+    : row.tk21Type === "TK_20"
+      ? tk20?.mode === "NOTICE_POSTED"
+        ? [muhtar, ["kapıya yapıştırma günü", new Date(tk20.day)]]
+        : [["evrakın verildiği gün", tk20 ? new Date(tk20.day) : null]]
+      : row.tk21Type
+        ? [muhtar, ["kapıya yapıştırma günü", row.ilanDate]]
+        : row.channel === "ILANEN"
+          ? [["ilan günü", row.ilanDate]]
+          : [[row.channel === "UETS" || row.channel === "KEP" ? "elektronik adrese ulaştığı gün" : "teslim günü", row.deliveredAt]];
+  const days = [["gönderim günü", row.sentAt] as DayInOrder, ...own].flatMap(([label, day]) => (day ? [{ label, day: iso(calendarDay(day)) }] : []));
+  for (const [index, later] of days.entries()) {
+    const earlier = days.slice(0, index).find(({ day }) => day > later.day);
+    if (earlier) return `Evrakta ${earlier.label} ${show(earlier.day)}, ${later.label} ${show(later.day)} yazıyor; bu sıra mümkün değil. Mazbataya bakıp yanlış günü düzeltin.`;
+  }
+  return null;
+}
+type DayInOrder = [label: string, day: Date | null | undefined];
+
+type TermDb = Pick<Prisma.TransactionClient, "caseDebtor" | "debtorAddress" | "debtorAddressHistory" | "debtor">;
+
+/** Günü belli görünse de süresi hesaplanmayacak evrakın nedeni; ekran, kayıtlı süre ve görev aynı nedeni kullanır. Neden yoksa null. */
+export async function withheldTermOf(_db: TermDb, _tenantId: string, row: Notice): Promise<{ reason: string; serviceDay: Date | null } | null> {
+  const disorder = dayOrderProblem(row);
+  if (disorder) return { reason: disorder, serviceDay: null };
+  return null;
+}
+
 /** Tebliğ yapılmış sayılan evrakın süresi; tebliğ yapılmamışsa null. Muhatap kararıyla kapanan incelemede gün belirsiz olduğu söylenir. */
-export async function noticeTerm(periods: Periods, tenantId: string, row: Notice): Promise<ServiceTerm | null> {
+export async function noticeTerm(db: TermDb, periods: Periods, tenantId: string, row: Notice): Promise<ServiceTerm | null> {
   if (closedWithoutDay(row)) return review(CLOSED_WITHOUT_DAY, row.id);
   if (!isServed(row)) return null;
   const legal = legalServiceDayOf(row);
   if (!legal) return review(missingDay(row), row.id);
+  const withheld = await withheldTermOf(db, tenantId, row);
+  if (withheld) return review(withheld.reason, row.id, withheld.serviceDay && iso(withheld.serviceDay));
   const serviceDay = iso(legal);
   // Eski kuralla yazılmış ya da sonradan bozulmuş kayıt: iki günden biri seçilmez.
   const stored = row.tk21Type && row.tebligSayilmaDate ? iso(calendarDay(row.tebligSayilmaDate)) : serviceDay;
@@ -120,7 +158,7 @@ export async function serviceTermsOf(
       continue;
     }
     if (!own.length) {
-      if (laterNotice) terms.set(card.id, (await noticeTerm(periods, tenantId, laterNotice))!);
+      if (laterNotice) terms.set(card.id, (await noticeTerm(db, periods, tenantId, laterNotice))!);
       else if (DELIVERY_STATUSES.includes(card.serviceStatus ?? "")) {
         terms.set(card.id, review(`Karttaki tebliğ bilgisi${cardDay ? ` (${show(cardDay)})` : ""} hiçbir evraka dayanmıyor; sonucunu evrakın üzerinden girin.`, null));
       }
@@ -143,7 +181,7 @@ export async function serviceTermsOf(
       terms.set(card.id, review(`Evrak TK 21/2'ye göre tebliğ edilmiş yazılı, ancak ${why}.`, row.id));
     }
     if (terms.has(card.id)) continue;
-    const found = await Promise.all(own.map(async (row) => (await noticeTerm(periods, tenantId, row))!));
+    const found = await Promise.all(own.map(async (row) => (await noticeTerm(db, periods, tenantId, row))!));
     const days = [...new Set(found.map((term) => term.serviceDay))];
     const undated = found.find((term) => !term.serviceDay);
     if (undated) terms.set(card.id, undated);
@@ -151,7 +189,7 @@ export async function serviceTermsOf(
       terms.set(card.id, review(`Borçlunun evraklarında farklı tebliğ günleri var: ${days.map((day) => show(day!)).sort().join(", ")}. Hangisinin süreyi başlattığını avukat belirlesin.`, found[0].tebligatId));
     } else if (cardDay !== days[0] && !laterNotice) {
       terms.set(card.id, review(`Borçlu kartında ${cardDay ? show(cardDay) : "tebliğ günü yok"}, evrakta ${show(days[0]!)} yazıyor.`, found[0].tebligatId, days[0]));
-    } else terms.set(card.id, found[0]);
+    } else terms.set(card.id, found.find((term) => term.status === "REVIEW") ?? found[0]);
   }
   return terms;
 }

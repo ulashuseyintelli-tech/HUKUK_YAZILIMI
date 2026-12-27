@@ -534,6 +534,7 @@ src/modules/tebligat/__tests__/electronic-service-r06g.http.db-gated.integration
 src/modules/tebligat/__tests__/service-date-conflict-r06f.http.db-gated.integration.spec.ts
 src/modules/tebligat/__tests__/service-date-correction-r06g.http.db-gated.integration.spec.ts
 src/modules/tebligat/__tests__/service-notice-day-r06g.http.db-gated.integration.spec.ts
+src/modules/tebligat/__tests__/service-term-safety-r06g.http.db-gated.integration.spec.ts
 src/modules/tebligat/__tests__/tk212-review-r06b.http.db-gated.integration.spec.ts
 # R06g soru 26/A: tereke / kamu kurumu borclusunda gorevli avukatin muhatap karari ve incelemenin kapatilmasi - gercek HTTP + disposable PostgreSQL.
 src/modules/tebligat/__tests__/recipient-decision-r06g.http.db-gated.integration.spec.ts

@@ -13,7 +13,9 @@ const isSyncNote = (note: string | null) => !!note?.startsWith(TEBLIGAT_SYNC_NOT
 export const correctionNote = (text: string) => `${TEBLIGAT_SYNC_NOTE} - ${text}`;
 /** Düzeltmede karttaki günün kaldırıldığını söyleyen not (usulsüz tebliğ, beyan günü yok). */
 export const DATE_REMOVED = "Tebliğ tarihi kaldırıldı";
-const isDateRemoved = (note: string | null) => !!note?.startsWith(correctionNote(DATE_REMOVED));
+/** Sonuç karta tebliğ günü olmadan yazıldı: gün evrakta çelişkili ya da belirsiz, avukat incelemesinde. */
+export const DATE_UNKNOWN_NOTE = `${TEBLIGAT_SYNC_NOTE}; tebliğ günü belirlenemedi`;
+const isDateRemoved = (note: string | null) => note === DATE_UNKNOWN_NOTE || !!note?.startsWith(correctionNote(DATE_REMOVED));
 /** Karta dokunmayan tarih düzeltmesinin olgu kaydı; tebliğ geçmişinde satırı yoktur. */
 export const CARD_KEPT = "DATE_CORRECTED_CARD_KEPT";
 export const CARD_FOLLOWED = "DATE_CORRECTED";

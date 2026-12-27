@@ -4427,6 +4427,7 @@ export interface CorrectServiceDateInput {
   reason?: string;
   evidence?: string;
   notDeliveredDate?: string;
+  sentDate?: string;
   deliveredDate?: string;
   muhtarlikDate?: string;
   ilanDate?: string;

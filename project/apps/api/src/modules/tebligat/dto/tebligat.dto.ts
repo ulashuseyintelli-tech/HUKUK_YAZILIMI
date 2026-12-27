@@ -271,6 +271,11 @@ export class CorrectServiceDateDto {
   @IsDateString()
   notDeliveredDate?: string;
 
+  /** Evrakın çıkarıldığı gün; yanlış yazılmışsa tebliğ günüyle çelişir ve süre hesaplanmaz. */
+  @IsOptional()
+  @IsDateString()
+  sentDate?: string;
+
   /** Teslim günü; elektronik tebligatta elektronik adrese ulaştığı gün. */
   @IsOptional()
   @IsDateString()

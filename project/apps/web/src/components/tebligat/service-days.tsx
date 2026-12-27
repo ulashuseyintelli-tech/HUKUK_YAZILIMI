@@ -17,6 +17,7 @@ export interface NoticeRow {
   status: string;
   pttResult?: string;
   pttResultDate?: string | null;
+  sentAt?: string | null;
   tk21Type?: string | null;
   deliveredAt?: string | null;
   muhtarlikDate?: string | null;
@@ -165,7 +166,7 @@ export function PostalDayFields({ pttResult, addressType, storedNoticeDay, value
 // ==================== EVRAKIN GÜNLERİ ====================
 
 const CORRECTED: Record<string, string> = {
-  sonuc: "Posta sonucu", teblig: "Tebliğ günü", muhtar: "Muhtara bırakıldı", yapistirma: "Kapıya yapıştırma / ilan", teslim: "Teslim", postaSonucu: "Posta sonucu günü",
+  sonuc: "Posta sonucu", gonderim: "Gönderim", teblig: "Tebliğ günü", muhtar: "Muhtara bırakıldı", yapistirma: "Kapıya yapıştırma / ilan", teslim: "Teslim", postaSonucu: "Posta sonucu günü",
   tk20Bicim: "TK 20 biçimi", tk20Gun: "TK 20 günü", usulsuzBeyan: "Usulsüz tebliğ, beyan edilen gün",
 };
 const changesOf = ({ from, to }: ServiceDateCorrectionDTO, results: Record<string, string>) => {
@@ -235,7 +236,7 @@ export function NoticeDays({ notice, results }: { notice: NoticeRow; results: Re
 
 // ==================== TEBLİĞ TARİHİNİ DÜZELT ====================
 
-type DayKey = "deliveredDate" | "muhtarlikDate" | "ilanDate" | "pttResultDate";
+type DayKey = "sentDate" | "deliveredDate" | "muhtarlikDate" | "ilanDate" | "pttResultDate";
 
 function CorrectServiceDateDialog({ notice, title, onClose, onSaved }: { notice: NoticeRow; title: string; onClose: () => void; onSaved: () => void }) {
   const served = isServed(notice);
@@ -243,7 +244,7 @@ function CorrectServiceDateDialog({ notice, title, onClose, onSaved }: { notice:
   const isTk21 = notice.tk21Type === "TK_21_1" || notice.tk21Type === "TK_21_2";
   const isTk20 = notice.tk21Type === "TK_20";
   const initial: Record<DayKey, string> = {
-    deliveredDate: inputDay(notice.deliveredAt), muhtarlikDate: inputDay(notice.muhtarlikDate), ilanDate: inputDay(notice.ilanDate), pttResultDate: inputDay(notice.pttResultDate),
+    sentDate: inputDay(notice.sentAt), deliveredDate: inputDay(notice.deliveredAt), muhtarlikDate: inputDay(notice.muhtarlikDate), ilanDate: inputDay(notice.ilanDate), pttResultDate: inputDay(notice.pttResultDate),
   };
   const initialTk20: Tk20Value = { mode: stored?.tk20?.mode ?? "", day: stored?.tk20?.day ?? "", basis: (stored?.tk20?.basis as SubstituteRecipientBasis | undefined) ?? "" };
   const [days, setDays] = useState(initial);
@@ -298,10 +299,13 @@ function CorrectServiceDateDialog({ notice, title, onClose, onSaved }: { notice:
     </>
   ) : notice.channel === "ILANEN" ? field("ilanDate", "İlan günü", true) : field("deliveredDate", "Teslim günü", true);
 
+  /** Yanlış gönderim günü tebliğ günüyle çelişir, süre bu yüzden hesaplanamaz; ulaşmadı sonucunda sorulmaz. */
+  const sent = notice.sentAt && !notDelivered && field("sentDate", "Gönderim günü");
+
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     const body: CorrectServiceDateInput = {};
-    if (irregular) Object.assign(body, { irregular: true }, declaredDate && { declaredDate });
+    if (irregular) Object.assign(body, { irregular: true }, declaredDate && { declaredDate }, days.sentDate !== initial.sentDate && { sentDate: days.sentDate });
     else if (notDelivered) body.notDeliveredDate = notDeliveredDate;
     else {
       if (stored?.irregular) body.irregular = false;
@@ -328,6 +332,7 @@ function CorrectServiceDateDialog({ notice, title, onClose, onSaved }: { notice:
       <div role="dialog" aria-modal="true" aria-label={title} className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg bg-white p-6">
         <h4 className="mb-4 font-medium">{title}</h4>
         <form onSubmit={submit} className="space-y-3">
+          {sent}
           {!irregular && fields}
           {served && (
             <>

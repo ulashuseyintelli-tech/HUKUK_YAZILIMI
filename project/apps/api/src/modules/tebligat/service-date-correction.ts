@@ -29,10 +29,11 @@ export function sameNoticeDay(muhtarlikDate: string | undefined, ilanDate: strin
 }
 
 /** Evrakın düzeltme geçmişine yazılan günleri. */
-export const recordedDays = (row: Notice & Pick<Tebligat, "pttResult" | "pttResultDate" | "muhtarlikDate">): Record<string, string | null> => {
+export const recordedDays = (row: Notice & Pick<Tebligat, "pttResult" | "pttResultDate">): Record<string, string | null> => {
   const { tk20, irregular } = noticeRecordOf(row.metadata);
   return {
     sonuc: row.pttResult,
+    gonderim: isoDay(row.sentAt),
     teblig: isoDay(legalServiceDayOf(row)),
     muhtar: isoDay(row.muhtarlikDate),
     yapistirma: isoDay(row.ilanDate),
@@ -54,6 +55,8 @@ export const entersOwnDay = (channel: string) => isElectronic(channel) || channe
  */
 export function correctedNotice(row: Tebligat, dto: CorrectServiceDateDto): { data: Partial<Tebligat>; record: NoticeRecord } {
   const record = noticeRecordOf(row.metadata);
+  const sentDate = enteredDay("Gönderim günü", dto.sentDate);
+  const sent: Partial<Tebligat> = sentDate ? { sentAt: new Date(sentDate) } : {};
   const given = {
     deliveredDate: enteredDay(isElectronic(row.channel) ? "Elektronik adrese ulaştığı gün" : "Teslim günü", dto.deliveredDate),
     ilanDate: enteredDay(row.channel === "ILANEN" ? "İlan günü" : "Kapıya yapıştırma günü", dto.ilanDate),
@@ -67,7 +70,7 @@ export function correctedNotice(row: Tebligat, dto: CorrectServiceDateDto): { da
 
   if (dto.irregular) {
     if (dayGiven) throw new BadRequestException("Usulsüz tebliğ işaretlenirken mazbatadaki günler değiştirilmez; yalnız beyan edilen öğrenme gününü yazın.");
-    return { data: {}, record: { ...record, irregular: { declaredDay: given.declaredDate ?? null } } };
+    return { data: sent, record: { ...record, irregular: { declaredDay: given.declaredDate ?? null } } };
   }
   if (given.declaredDate) throw new BadRequestException("Beyan edilen öğrenme günü yalnız usulsüz tebliğde yazılır; önce tebliği usulsüz olarak işaretleyin.");
   if (record.irregular && dto.irregular !== false) {
@@ -85,7 +88,7 @@ export function correctedNotice(row: Tebligat, dto: CorrectServiceDateDto): { da
   if (given.pttResultDate && !postal) throw new BadRequestException("Posta sonucu günü yalnız postayla çıkan evrakta yazılır.");
   if (tk20 && !isTk20) throw new BadRequestException("TK 20 bilgileri yalnız TK 20'ye göre tebliğ edilen evrakta yazılır.");
 
-  const data: Partial<Tebligat> = {};
+  const data: Partial<Tebligat> = { ...sent };
   if (given.muhtarlikDate) data.muhtarlikDate = new Date(given.muhtarlikDate);
   const ilanDate = dto.noticeSameDay ? sameNoticeDay(given.muhtarlikDate ?? isoDay(row.muhtarlikDate) ?? undefined, given.ilanDate) : given.ilanDate;
   if (ilanDate) data.ilanDate = new Date(ilanDate);

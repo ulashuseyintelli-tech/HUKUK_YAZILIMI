@@ -14,6 +14,7 @@
  */
 import { Injectable } from "@nestjs/common";
 import { PrismaService } from "../../../prisma/prisma.service";
+import { withheldTermOf } from "../../debtor/service-term";
 import { TK_32_UNDECLARED } from "../../legal-deadline/service-occurrence-deadline-rule";
 import { ServiceOccurrenceRecordedEventNotFoundError } from "./service-occurrence-recorded-event.errors";
 
@@ -119,12 +120,17 @@ export class ServiceOccurrenceRecordedEventAccessor {
     };
   }
 
-  /** Muhtara bırakıldı ama rejimi yazılmadı ya da usulsüz tebliğde beyan günü yok: süre bu olgudan hesaplanamaz (R06b S21 K7, R06g soru 57). */
+  /**
+   * Süre bu olgudan hesaplanamaz: muhtara bırakıldı ama rejimi yazılmadı, usulsüz tebliğde beyan günü yok (R06b S21 K7, R06g soru 57) ya da
+   * evrakın süresi ekranda da incelemede (withheldTermOf, soru 71). Neden sonradan kalkarsa süreyi o değişikliğin kendi işlemi yazar.
+   */
   async awaitsRegimeReview(tenantId: string, serviceOccurrenceId: string): Promise<boolean> {
     const occurrence = await this.prisma.serviceOccurrence.findFirst({
       where: { id: serviceOccurrenceId, tenantId, sourceCode: { in: ["MUHTARLIGA_BIRAKILDI", TK_32_UNDECLARED] }, serviceRegimeCode: null, serviceDateRole: null },
       select: { id: true },
     });
-    return !!occurrence;
+    if (occurrence) return true;
+    const tebligat = await this.prisma.tebligat.findFirst({ where: { tenantId, serviceOccurrences: { some: { id: serviceOccurrenceId } } } });
+    return !!tebligat && !!(await withheldTermOf(this.prisma, tenantId, tebligat));
   }
 }

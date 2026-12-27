@@ -202,6 +202,24 @@ describe.each(PANELS)("tebliğ tarihini düzelt — %s (soru 71)", (_label, open
     await waitFor(() => expect(save).toHaveBeenCalledWith("t1", { irregular: true, declaredDate: "2026-12-18", reason: "Usulsüzlük şikâyeti" }));
   });
 
+  it("yanlış gönderim günü aynı pencereden düzeltilir; TK 32'de de sorulur, gönderim günü yazılmamış evrakta sorulmaz (T1)", async () => {
+    const save = await start({ ...TK21, sentAt: day("2026-09-20") });
+    type(/^Gönderim günü/, "2026-09-01");
+    type(/^Gerekçe/, "Barkod kaydı");
+    submit();
+    await waitFor(() => expect(save).toHaveBeenCalledWith("t1", { sentDate: "2026-09-01", reason: "Barkod kaydı" }));
+    cleanup();
+    const irregular = await start({ ...TK21, sentAt: day("2026-09-20") });
+    fireEvent.click(screen.getByLabelText(/Tebliğ usulsüz/));
+    type(/^Gönderim günü/, "2026-09-01");
+    type(/^Gerekçe/, "Barkod kaydı");
+    submit();
+    await waitFor(() => expect(irregular).toHaveBeenCalledWith("t1", { irregular: true, sentDate: "2026-09-01", reason: "Barkod kaydı" }));
+    cleanup();
+    await start(TK21);
+    expect(screen.queryByLabelText(/^Gönderim günü/)).toBeNull();
+  });
+
   it("elektronik tebligatta ulaşma günü belge ve gerekçeyle girilir; gün önerilmez, beşinci gün kuralı ve kimin yazabileceği görünür (soru 26/A)", async () => {
     const save = await start(row({ channel: "UETS", sentAt: day("2026-12-01") }), /Elektronik Sonucu Gir/);
     expect(screen.getByLabelText(/^Elektronik adrese ulaştığı gün/)).toHaveValue("");
