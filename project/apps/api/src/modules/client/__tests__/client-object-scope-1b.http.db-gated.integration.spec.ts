@@ -45,6 +45,7 @@ import { assertClientObjectScope } from '../client-object-scope';
 import { ClientCasesReadService } from '../client-cases-read.service';
 import { disableClientPortalAccessInTx } from '../client-portal-access-state';
 import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('1b acceptance requires disposable TEST_DATABASE_URL; integration SKIP is not acceptance');
@@ -432,6 +433,7 @@ dbDescribe('1b canonical Client object boundary — real Nest HTTP and PostgreSQ
     beforeEach(async () => {
       // Fixture only: prevent an unrelated contact-follow-up transition from adding another revision.
       await db.client.update({ where: { id: clientId }, data: { email: 'cas@example.invalid', contactFollowUpStatus: 'WAIVED' } });
+      for (const who of [admin, staffUser]) await grantClientFinance(db, tenant, who, clientId); // Mali izin açıkça verilir (owner kararı 27.12.2026, soru 51-B; R06g Y1/Y2).
     });
     const cas = (body: object, who = admin) => req('put', '/clients/' + clientId, who, body);
     const readVersion = async () => (await db.client.findUniqueOrThrow({ where: { id: clientId } })).version;

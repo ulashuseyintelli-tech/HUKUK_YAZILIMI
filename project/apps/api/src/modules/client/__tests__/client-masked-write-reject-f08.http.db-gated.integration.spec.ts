@@ -19,6 +19,7 @@ import { ClientController } from '../client.controller';
 import { ClientService } from '../client.service';
 import { AuditService } from '../../audit/audit.service';
 import { ClientIntakeLinkService } from '../../client-intake-link/client-intake-link.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('F08 PR-9 masked write acceptance requires disposable TEST_DATABASE_URL');
@@ -60,6 +61,7 @@ dbDescribe('F08 PR-9 — maskeli müvekkil yazımı reddedilir (gerçek HTTP / P
     const lawyer = await db.lawyer.create({ data: { tenantId: tenant, userId: admin.id, name: 'Sentetik', surname: 'Avukat', lawyerRank: 'PARTNER' } });
     await db.caseLawyer.create({ data: { caseId, lawyerId: lawyer.id } });
     adminId = admin.id;
+    await grantClientFinance(db, tenant, adminId, clientId); // Mali izin açıkça verilir (owner kararı 27.12.2026, soru 51-B; R06g Y1/Y2).
   });
   afterEach(async () => { jest.restoreAllMocks(); await db.tenant.delete({ where: { id: tenant } }); });
   afterAll(async () => { await app?.close(); await db?.$disconnect(); });

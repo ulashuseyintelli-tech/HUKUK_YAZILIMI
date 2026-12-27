@@ -87,4 +87,37 @@ dbDescribe('Portal hesabı ve ekstre adresi müvekkil mali izni ister (gerçek A
       expect(await accounts()).toEqual([]);
     });
   });
+
+  describe('ekstrenin gideceği adres', () => {
+    const state = () => db.client.findUniqueOrThrow({ where: { id: clientId }, select: { email: true, version: true, notes: true, contacts: { select: { type: true, value: true, isPrimary: true }, orderBy: { value: 'asc' } } } });
+    const update = async (data: Record<string, unknown>) => {
+      const { version } = await state();
+      return request(w.server).put(`/api/clients/${clientId}`).set('Authorization', `Bearer ${w.admin.token}`).send({ ...data, expectedVersion: version });
+    };
+
+    it.each([
+      ['e-posta alanı', () => ({ email: address('yeni') })],
+      ['e-posta listesi', () => ({ emails: [{ value: address('yeni'), isPrimary: true }] })],
+      ['ikinci birincil adres', () => ({ emails: [{ value: address('eski'), isPrimary: true }, { value: address('yeni'), isPrimary: true }] })],
+      ['telefon satırında e-posta türü', () => ({ phones: [{ type: 'EMAIL', value: address('yeni'), isPrimary: true }] })],
+    ])('%s: izni olmayan kişi alıcıyı değiştiremez', async (_name, body) => {
+      const before = await state();
+      const res = await update({ ...body(), notes: 'sentetik not' });
+      // Reddedilen istek hiçbir alanı yazmaz.
+      expect([res.status, res.body.code]).toEqual([403, 'CLIENT_FINANCE_SCOPE_DENIED']);
+      expect(await state()).toEqual(before);
+    });
+
+    it('adres değişmeyen güncelleme izin istemez; e-posta geri gönderilse de', async () => {
+      expect((await update({ notes: 'birinci not' })).status).toBe(200);
+      expect((await update({ email: address('eski'), emails: [{ value: address('eski'), isPrimary: true }], notes: 'ikinci not' })).status).toBe(200);
+      expect(await state()).toMatchObject({ email: address('eski'), notes: 'ikinci not' });
+    });
+
+    it('izinli kişi adresi değiştirir', async () => {
+      await w.allow(w.admin, clientId);
+      expect((await update({ email: address('yeni'), emails: [{ value: address('yeni'), isPrimary: true }] })).status).toBe(200);
+      expect((await state()).contacts.filter((row) => row.type === 'EMAIL').map((row) => row.value)).toEqual([address('yeni')]);
+    });
+  });
 });

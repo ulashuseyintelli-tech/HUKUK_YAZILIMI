@@ -140,6 +140,12 @@ export const CLIENT_FINANCE_SCOPE_DENIED = {
   message: `Bu kayıttaki müvekkil mali bilgilerinin tamamını görme izniniz yok. ${ASK} Dosyada müvekkil kayıtlı değilse önce müvekkil eklenmelidir.`,
 } as const;
 
+/** Owner kararı 27.12.2026, soru 17 (B) — ekstre müvekkilin kayıtlı e-posta adresine gider; adresi değiştiren kişi ekstreyi kendisine yönlendirebilir. */
+export const STATEMENT_ADDRESS_FINANCE_DENIED = {
+  code: CLIENT_FINANCE_SCOPE_DENIED.code,
+  message: `Müvekkilin hesap ekstresi kayıtlı e-posta adresine gönderilir. Bu adresi değiştirmek için müvekkilin mali bilgilerini görme izniniz olmalıdır; hiçbir değişiklik kaydedilmedi. ${ASK}`,
+} as const;
+
 export async function assertClientFinanceVisible(
   db: Db | undefined, tenantId: string, userId: string | null | undefined, subject: FinanceSubject,
 ): Promise<void> {
