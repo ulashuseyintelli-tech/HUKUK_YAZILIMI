@@ -78,7 +78,7 @@ export class CollectionCancelWorld extends ClientFinanceWorld {
   }
 
   /** Haricî dosyaya tahsilat: gerçek uç. */
-  receive(externalId: string, amount: number, date: string, key = randomUUID()) {
+  receive(externalId: string, amount: number, date: string, key: string = randomUUID()) {
     return this.post(this.admin, `/external-cases/${externalId}/collection`, { idempotencyKey: key, amount, date });
   }
 
