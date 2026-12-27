@@ -1,4 +1,4 @@
-import type { DebtorType, Prisma, Tebligat } from "@prisma/client";
+import { Prisma, type DebtorType, type Tebligat } from "@prisma/client";
 import { limited } from "@/common/f03-boundary";
 import { foldField } from "@/common/address-hash.util";
 import { COMPANY_NEXT_STEP, COMPANY_TK21_2_CLOSED, tk212Open } from "./address-legal-rules";
@@ -6,17 +6,21 @@ import type { LegalPeriodCalculationService } from "../legal-deadline/legal-peri
 import { addressFullText } from "./address-edit";
 import { debtorLinkOf, isThirdPartyNotice, TO_DEBTOR_TYPES } from "./tebligat-debtor-link";
 
-/** Muhtara bırakıldı, ancak tebliğ rejimi ve tarihi yazılmadı: insan incelemesi bekler (TebligatService.recordPttResult). */
+/**
+ * Muhtara bırakıldı, ancak tebliğ rejimi ve tarihi yazılmadı: insan incelemesi bekler (TebligatService.recordPttResult). Tereke / kamu
+ * kurumu borçlusunda avukat muhatabı ve gerekçesini yazıp incelemeyi kapattıysa beklemez (soru 26/A, tebligat/recipient-decision.ts).
+ */
 export const AWAITING_TK21_2_REVIEW = {
   status: "MUHTARLIGA_BIRAKILDI",
   pttResult: { not: null },
   tk21Type: null,
   nextAction: null,
+  metadata: { path: ["recipientReview"], equals: Prisma.DbNull },
 } satisfies Prisma.TebligatWhereInput;
 
 /** AWAITING_TK21_2_REVIEW koşulunun okunmuş satırdaki karşılığı. */
-export const awaitsTk212Review = (row: Partial<Pick<Tebligat, "status" | "pttResult" | "tk21Type" | "nextAction">>): boolean =>
-  row.status === "MUHTARLIGA_BIRAKILDI" && !!row.pttResult && !row.tk21Type && !row.nextAction;
+export const awaitsTk212Review = (row: Partial<Pick<Tebligat, "status" | "pttResult" | "tk21Type" | "nextAction" | "metadata">>): boolean =>
+  row.status === "MUHTARLIGA_BIRAKILDI" && !!row.pttResult && !row.tk21Type && !row.nextAction && !(row.metadata as { recipientReview?: unknown } | null | undefined)?.recipientReview;
 
 type Db = Pick<Prisma.TransactionClient, "debtorAddress" | "debtorAddressHistory" | "caseDebtor" | "debtor">;
 type AddressText = { street: string; district: string | null; city: string };
@@ -115,7 +119,7 @@ export async function separateReviewOf(
     types = links.map((link) => link.debtor.type);
   }
   const found = types.find((type) => SEPARATE_REVIEW[type]);
-  return found ? { ...SEPARATE_REVIEW[found]!, mixed: types.some((type) => type !== found) } : null;
+  return found ? { type: found as "ESTATE" | "PUBLIC_INSTITUTION", ...SEPARATE_REVIEW[found]!, mixed: types.some((type) => type !== found) } : null;
 }
 
 const showDate = (date: Date) => date.toLocaleDateString("tr-TR", { day: "2-digit", month: "short", year: "numeric" });

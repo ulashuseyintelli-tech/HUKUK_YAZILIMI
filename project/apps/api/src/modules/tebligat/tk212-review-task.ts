@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { diffTaskHistory, newTaskHistoryCorrelationId, systemTaskHistoryRow, systemTransition, withSystemCreation } from "../task/task-history";
+import { diffTaskHistory, newTaskHistoryCorrelationId, systemTaskHistoryRow, systemTransition, taskHistoryUserAuthority, userTaskHistoryRows, withSystemCreation } from "../task/task-history";
 import { CASE_ASSIGNMENT_COUNTED_ROLES } from "../lawyer/acting-lawyer-resolver.service";
 
 /**
@@ -60,10 +60,24 @@ export async function openTk212ReviewTask(tx: Prisma.TransactionClient, input: {
   });
 }
 
-/** Sonuç kesin yazıldı ya da başka sonuç girildi: inceleme görevi kalmaz. */
-export async function closeTk212ReviewTask(tx: Prisma.TransactionClient, tenantId: string, tebligatId: string) {
+/** Sonuç kesin yazıldı ya da başka sonuç girildi: inceleme görevi kalmaz. `userId`: incelemeyi muhatap kararıyla kapatan avukat (soru 26/A). */
+export async function closeTk212ReviewTask(tx: Prisma.TransactionClient, tenantId: string, tebligatId: string, userId?: string) {
   const task = await lockTask(tx, tenantId, tebligatId);
   if (!task || !isOpen(task)) return;
+  if (userId) {
+    const actor = await tx.user.findFirstOrThrow({ where: { id: userId, tenantId }, select: { id: true, role: true } });
+    await tx.task.update({
+      where: { id: task.id, tenantId, status: task.status },
+      data: { status: "COMPLETED", completedAt: new Date(), resolutionType: "MANUAL", completedByUserId: userId },
+    });
+    await tx.taskHistoryEvent.createMany({
+      data: userTaskHistoryRows({
+        tenantId, taskId: task.id, actor, authoritySource: taskHistoryUserAuthority(actor, task), correlationId: newTaskHistoryCorrelationId(),
+        changes: diffTaskHistory(task, { ...task, status: "COMPLETED" }),
+      }),
+    });
+    return;
+  }
   await tx.task.update({
     where: { id: task.id, tenantId, status: task.status },
     data: { status: "COMPLETED", completedAt: new Date(), resolutionType: "AUTO_SYSTEM", completedByUserId: null, historyEvents: systemTransition(task, PRODUCER, "COMPLETED") },

@@ -527,6 +527,8 @@ src/modules/tebligat/__tests__/tk21-2-decision-r04.db-gated.integration.spec.ts
 # FINAL R06b S21 K7: muhtara birakilan sonucta olasi sure, sorumlu avukat gorevi ve sure tuketicisi - gercek HTTP + disposable PostgreSQL.
 src/modules/tebligat/__tests__/service-date-conflict-r06f.http.db-gated.integration.spec.ts
 src/modules/tebligat/__tests__/tk212-review-r06b.http.db-gated.integration.spec.ts
+# R06g soru 26/A: tereke / kamu kurumu borclusunda gorevli avukatin muhatap karari ve incelemenin kapatilmasi - gercek HTTP + disposable PostgreSQL.
+src/modules/tebligat/__tests__/recipient-decision-r06g.http.db-gated.integration.spec.ts
 src/modules/tebligat/__tests__/tebligat-debtor-link-r06b.http.db-gated.integration.spec.ts
 # R06d: tebligat sonucu kapilari (kararin metni, gonderildi / genel guncelleme, tarihsiz TK 21/1) - gercek HTTP + disposable PostgreSQL.
 src/modules/tebligat/__tests__/tebligat-result-guards-r06d.http.db-gated.integration.spec.ts

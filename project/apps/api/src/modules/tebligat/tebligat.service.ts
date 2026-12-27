@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Logger,
   Optional,
 } from "@nestjs/common";
@@ -23,6 +24,9 @@ import { CHOOSE_DEBTOR, debtorLinkOf, isThirdPartyNotice, TO_DEBTOR_TYPES } from
 import { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
 import { closeTk212ReviewTask, openTk212ReviewTask } from "./tk212-review-task";
 import { foldField } from "@/common/address-hash.util";
+import { isAssignedLawyer } from "../debtor/assigned-lawyer";
+import { ActingLawyerResolverService } from "../lawyer/acting-lawyer-resolver.service";
+import { decideRecipient, isElectronic, ONLY_ASSIGNED_LAWYER, recipientAudit, sameHeir, storedDecision, withDecision, withoutReview, type RecipientDecision } from "./recipient-decision";
 import { UetsService } from "./uets.service"; // PR-S1: UETS/KEP teslim durumu sorgulama
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
 import { ServiceOccurrenceService } from "./service-occurrence/service-occurrence.service";
@@ -34,6 +38,7 @@ import { SubstituteRecipientBasis as PrismaSubstituteRecipientBasis } from "@pri
 import { DomainEventIngestService } from "../icrabot/domain-event-ingest/domain-event-ingest.service";
 import { DomainEvent } from "../icrabot/domain-event-ingest/domain-event-ingest.types";
 import {
+  CloseRecipientReviewDto,
   CreateTebligatDto,
   RecordPttResultDto,
   UpdateTebligatDto,
@@ -103,6 +108,7 @@ export class TebligatService {
     private domainEventIngestService: DomainEventIngestService, // DEBTOR-OF01-HISTORY-P03
     @Optional() private readonly audit?: AuditService, // yoksa borçluya ait sayılmayan adrese tebligat yazılamaz (R06b S21 K6)
     @Optional() private readonly legalPeriods?: LegalPeriodCalculationService, // yoksa olası süre "hesaplanamadı" diye söylenir (R06b S21 K7)
+    @Optional() private readonly actingLawyer?: ActingLawyerResolverService, // yoksa muhatap kararı yazılamaz (soru 26/A)
   ) {}
 
   /// <remarks>
@@ -168,7 +174,9 @@ export class TebligatService {
       const awaiting = awaitsTk212Review(tebligat);
       const contradicted = !limited && tebligat.status === "MUHTARLIGA_BIRAKILDI" && tebligat.tk21Type === "TK_21_2";
       const required = awaiting || (contradicted && ((await tk212DecisionOf(this.prisma, tenantId, tebligat)) === "NOT_APPLICABLE" || (await isCompanyTebligat(this.prisma, tenantId, tebligat))));
-      return { ...row, tk21_2ReviewRequired: required, tk21_2Review: required ? await describeTk212Review(this.prisma, this.legalPeriods, tenantId, tebligat) : undefined };
+      // Muhatap ve gerekçeyle kapatılabilen inceleme (soru 26/A): yalnız tereke / kamu kurumu borçlusunun evrakı.
+      const separate = awaiting && !limited ? await separateReviewOf(this.prisma, tenantId, tebligat) : null;
+      return { ...row, recipientReviewOpen: !!separate && !separate.mixed, tk21_2ReviewRequired: required, tk21_2Review: required ? await describeTk212Review(this.prisma, this.legalPeriods, tenantId, tebligat) : undefined };
     }));
   }
 
@@ -205,25 +213,33 @@ export class TebligatService {
       throw new NotFoundException("Dosya bulunamadı");
     }
 
+    const decided = [dto.recipientHeirId, dto.recipientReason, dto.electronicNotPossibleReason].some((value) => value !== undefined)
+      ? await this.decideRecipientForNew(tenantId, dto, actorUserId)
+      : undefined;
+
     await this.validateCreateCaseDebtorAddress(
       tenantId,
       dto.caseId,
       dto.tebligatType,
-      dto.caseDebtorId,
-      dto.addressId
+      decided?.caseDebtorId ?? dto.caseDebtorId,
+      dto.addressId,
+      !!decided
     );
     // Ekran borçlu göndermediyse ve evrakın muhatabı borçluysa bağ, tek etkin borçluyla kurulur; birden çoksa seçim istenir (R06b S21 K7).
-    const caseDebtorId = dto.caseDebtorId ?? (await this.soleActiveDebtor(tenantId, dto.caseId, dto.tebligatType));
+    const caseDebtorId = decided?.caseDebtorId ?? dto.caseDebtorId ?? (await this.soleActiveDebtor(tenantId, dto.caseId, dto.tebligatType));
 
     // Adres öncelik kontrolü
     const priorityCheck = await this.checkAddressPriority(
       tenantId,
       dto.caseId,
       caseDebtorId,
-      dto.addressType
+      dto.addressType,
+      decided?.decision.kind === "ESTATE" ? decided.decision : undefined
     );
+    // Kamu kurumunun elektronik adresi TK 10 sırasına girmez: elektronik tebligat esastır (soru 26/A).
+    const electronicToInstitution = decided?.decision.kind === "PUBLIC_INSTITUTION" && isElectronic(dto.channel);
 
-    if (priorityCheck.mustUseBilinen && dto.addressType !== TebligatAddressType.BILINEN) {
+    if (!electronicToInstitution && priorityCheck.mustUseBilinen && dto.addressType !== TebligatAddressType.BILINEN) {
       throw new BadRequestException(
         "Önce bilinen adrese tebligat çıkarılmalıdır. " + priorityCheck.message
       );
@@ -239,12 +255,88 @@ export class TebligatService {
       addressText: dto.addressText,
       city: dto.city,
       district: dto.district,
-      recipientName: dto.recipientName,
-      recipientTcVkn: dto.recipientTcVkn,
+      recipientName: decided?.decision.recipientName ?? dto.recipientName,
+      recipientTcVkn: decided?.decision.kind === "ESTATE" ? decided.tckn : dto.recipientTcVkn,
       channel: dto.channel,
       status: TebligatStatus.HAZIRLANDI,
       notes: dto.notes,
+    }, decided?.decision);
+  }
+
+  // ==================== MUHATAP KARARI (owner kararı 27.12.2026, soru 26/A) ====================
+
+  private async assertAssignedLawyer(db: Prisma.TransactionClient, tenantId: string, caseId: string, userId: string | undefined): Promise<string> {
+    if (!userId || limited || !(await isAssignedLawyer(db, this.actingLawyer, tenantId, userId, { id: caseId }))) throw new ForbiddenException(ONLY_ASSIGNED_LAWYER);
+    return userId;
+  }
+
+  /** Tereke / kamu kurumu borçlusuna yeni evrakın muhatap kararı. Öteki borçluda karar alanları kabul edilmez. */
+  private async decideRecipientForNew(tenantId: string, dto: CreateTebligatDto, actorUserId?: string) {
+    const caseDebtorId = dto.caseDebtorId ?? (await this.soleActiveDebtor(tenantId, dto.caseId, dto.tebligatType));
+    const link = caseDebtorId ? await this.prisma.caseDebtor.findFirst({ where: { id: caseDebtorId, caseId: dto.caseId, case: { tenantId } }, select: { id: true, debtorId: true } }) : null;
+    const separate = link && (await separateReviewOf(this.prisma, tenantId, { caseId: dto.caseId, tebligatType: dto.tebligatType, caseDebtorId: link.id }));
+    if (!link || !separate || isThirdPartyNotice(dto.tebligatType)) throw new BadRequestException("Muhatap kararı yalnız tereke ya da kamu kurumu borçlusunun tebligatında yazılır.");
+    const userId = await this.assertAssignedLawyer(this.prisma as unknown as Prisma.TransactionClient, tenantId, dto.caseId, actorUserId);
+    const given = { ...dto, reason: dto.recipientReason };
+    const { decision, tckn } = await decideRecipient(this.prisma, { kind: separate.type, debtorId: link.debtorId, channel: dto.channel }, given, userId);
+    if (separate.type === "ESTATE" && dto.addressId) throw new BadRequestException("Mirasçıya çıkan tebligat terekenin adres kaydına bağlanmaz; mirasçının adresini yazın.");
+    if (separate.type === "PUBLIC_INSTITUTION" && isElectronic(dto.channel) && dto.addressType !== TebligatAddressType.KEP) {
+      throw new BadRequestException("Elektronik tebligatta kurumun elektronik tebligat adresini yazın.");
+    }
+    return { decision, tckn, caseDebtorId: link.id };
+  }
+
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - TebligatController.getRecipientOptions() → GET /tebligat/recipient-options/:caseId (yeni tebligat ve inceleme formu)
+  /// </remarks>
+  async getRecipientOptions(tenantId: string, caseId: string, userId: string, caseDebtorId?: string) {
+    const none = { kind: null, canDecide: false, caseDebtorId: null, heirs: [] };
+    const links = await this.prisma.caseDebtor.findMany({
+      where: { caseId, case: { tenantId }, ...(caseDebtorId ? { id: caseDebtorId } : { lifecycleStatus: "ACTIVE" }) },
+      select: { id: true, debtorId: true, debtor: { select: { type: true } } },
+      take: 2,
     });
+    const [link] = links;
+    const kind = link?.debtor.type;
+    if (links.length !== 1 || (kind !== "ESTATE" && kind !== "PUBLIC_INSTITUTION")) return none;
+    const canDecide = !limited && (await isAssignedLawyer(this.prisma as unknown as Prisma.TransactionClient, this.actingLawyer, tenantId, userId, { id: caseId }));
+    const heirs = canDecide && kind === "ESTATE" ? await this.prisma.estateHeir.findMany({ where: { debtorId: link.debtorId }, orderBy: [{ sortOrder: "asc" }, { id: "asc" }] }) : [];
+    return {
+      kind, canDecide, caseDebtorId: link.id,
+      heirs: heirs.map(({ id, name, address, district, city }) => ({ id, name, addressText: [address, district, city].filter(Boolean).join(" "), city })),
+    };
+  }
+
+  /**
+   * Muhtara bırakılıp incelemede bekleyen tereke / kamu kurumu evrakında görevli avukat muhatabı ve gerekçesini yazar; inceleme ve görevi
+   * kapanır. Tebliğ rejimi, tarihi, süre ve borçlu kartı DEĞİŞMEZ. Yeni posta sonucu girilirse inceleme yeniden açılır.
+   */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - TebligatController.closeRecipientReview() → POST /tebligat/:id/recipient-review
+  /// </remarks>
+  async closeRecipientReview(tenantId: string, id: string, dto: CloseRecipientReviewDto, actorUserId: string) {
+    const stored: Tebligat = await this.findById(tenantId, id);
+    const separate = await separateReviewOf(this.prisma, tenantId, stored);
+    if (!separate) throw new BadRequestException("Bu yol yalnız tereke ya da kamu kurumu borçlusunun tebligatında kullanılır.");
+    const link = separate.mixed ? null : await debtorLinkOf(this.prisma, tenantId, stored);
+    if (!link) throw new BadRequestException("Tebligatın hangi borçluya çıkarıldığı kayıtlı değil. Önce posta sonucunu borçlusunu seçerek yeniden girin.");
+    if (!this.audit) throw new Error("Muhatap kararı kayda geçirilemiyor");
+    const { audit } = this;
+    const tebligat = await this.prisma.$transaction(async (tx) => {
+      const userId = await this.assertAssignedLawyer(tx, tenantId, stored.caseId, actorUserId);
+      await tx.$queryRaw`SELECT "id" FROM "Tebligat" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR NO KEY UPDATE`;
+      const current = await tx.tebligat.findFirstOrThrow({ where: { id, tenantId } });
+      if (!awaitsTk212Review(current)) throw new ConflictException("Bu tebligatta bekleyen inceleme yok. Listeyi yenileyip güncel duruma bakın.");
+      const earlier = storedDecision(current.metadata, "recipientDecision");
+      const { decision } = await decideRecipient(tx, { kind: separate.type, debtorId: link.debtorId, channel: current.channel, earlier }, dto, userId);
+      const updated = await tx.tebligat.update({ where: { id }, data: { metadata: withDecision(current.metadata, "recipientReview", decision) } });
+      await closeTk212ReviewTask(tx, tenantId, id, userId);
+      await audit.logInTransaction(tx, recipientAudit("TEBLIGAT_RECIPIENT_REVIEW_CLOSED", tenantId, id, decision));
+      return updated;
+    });
+    return { tebligat, message: "Muhatap ve gerekçe kaydedildi, inceleme kapandı. Tebliğ tarihi yazılmadı ve süre bu kararla başlamadı; süreyi ayrıca izleyin." };
   }
 
   /**
@@ -254,8 +346,9 @@ export class TebligatService {
    * borçlularının adreslerine bakılır; 89 ihbarnamesinin muhatabı borçlu olmadığı için orada bu soru sorulmaz.
    */
   private async createToAddress(
-    tenantId: string, given: AddressJustificationInput, actorUserId: string | undefined, data: Prisma.TebligatUncheckedCreateInput,
+    tenantId: string, given: AddressJustificationInput, actorUserId: string | undefined, input: Prisma.TebligatUncheckedCreateInput, decision?: RecipientDecision,
   ): Promise<Tebligat> {
+    const data = decision ? { ...input, metadata: withDecision(undefined, "recipientDecision", decision) } : input;
     const links =
       !data.caseDebtorId && isThirdPartyNotice(data.tebligatType)
         ? []
@@ -270,12 +363,13 @@ export class TebligatService {
     const written = addresses.filter((row) => foldField(addressFullText(row)) === foldField(data.addressText));
     const bound = addresses.find((row) => row.id === data.addressId);
     const foreign = justifyForeignAddress(bound && isForeign(bound) ? bound : written.every(isForeign) ? written[0] : undefined, given);
-    if (!foreign) return this.prisma.tebligat.create({ data });
-    if (!this.audit) throw new Error("Adres gerekçesi kayda geçirilemiyor");
+    if (!foreign && !decision) return this.prisma.tebligat.create({ data });
+    if (!this.audit) throw new Error("Gerekçe kayda geçirilemiyor");
     const { audit } = this;
     return this.prisma.$transaction(async (tx) => {
       const tebligat = await tx.tebligat.create({ data });
-      await audit.logInTransaction(tx, foreignSelectionAudit(tenantId, "TEBLIGAT", tebligat.id, actorUserId, foreign));
+      if (foreign) await audit.logInTransaction(tx, foreignSelectionAudit(tenantId, "TEBLIGAT", tebligat.id, actorUserId, foreign));
+      if (decision) await audit.logInTransaction(tx, recipientAudit("TEBLIGAT_RECIPIENT_DECIDED", tenantId, tebligat.id, decision));
       return tebligat;
     });
   }
@@ -289,7 +383,8 @@ export class TebligatService {
     caseId: string,
     tebligatType: string,
     caseDebtorId?: string | null,
-    addressId?: string | null
+    addressId?: string | null,
+    recipientDecided = false // muhatap kararı yazıldı: ayrı inceleme bu istekle yapıldı (soru 26/A)
   ) {
     const hasCaseDebtorId = caseDebtorId !== undefined && caseDebtorId !== null;
     const hasAddressId = addressId !== undefined && addressId !== null;
@@ -328,7 +423,7 @@ export class TebligatService {
         throw error;
       }
 
-      await this.assertNoSeparateReview(tenantId, { caseId, tebligatType, caseDebtorId: caseDebtor.id });
+      if (!recipientDecided) await this.assertNoSeparateReview(tenantId, { caseId, tebligatType, caseDebtorId: caseDebtor.id });
     }
 
     if (!hasAddressId) {
@@ -531,6 +626,10 @@ export class TebligatService {
    */
   async recordPttResult(tenantId: string, id: string, dto: RecordPttResultDto, actorUserId: string) {
     const stored = await this.findById(tenantId, id);
+    const decided = storedDecision(stored.metadata, "recipientDecision");
+    if (decided && isElectronic(stored.channel)) {
+      throw new BadRequestException("Elektronik tebligata posta sonucu girilmez; tebliğ günü TK 7/a'ya göre ayrıca belirlenir.");
+    }
     // Eski ekranın açtığı bağsız tebligat, borçlusu belliyse ya da seçildiyse bu sonuçla birlikte borçluya bağlanır (R06b S21 K7).
     const caseDebtorId = await this.debtorOf(tenantId, stored, dto.caseDebtorId);
     const tebligat = { ...stored, caseDebtorId };
@@ -612,7 +711,9 @@ export class TebligatService {
     // PR-D5-b-1: Tebligat sonucu + CaseDebtor senkronu AYNI TRANSACTION (atomik; sync başarısızsa
     // Tebligat de yazılmaz → divergence yok, kullanıcı retry eder). caseDebtorId yoksa NO-OP.
     const serviceStatus = TEBLIGAT_TO_SERVICE_STATUS[status];
-    const shouldSync = !reviewRequired && !!tebligat.caseDebtorId && SYNC_SERVICE_STATUSES.has(serviceStatus);
+    // Bir mirasçıya yapılan tebliğ ötekilere yapılmış sayılmaz: borçlu kartı terekenin tamamı için değişmez (soru 26/A).
+    const oneHeir = decided?.kind === "ESTATE";
+    const shouldSync = !oneHeir && !reviewRequired && !!tebligat.caseDebtorId && SYNC_SERVICE_STATUSES.has(serviceStatus);
     const returnReason = status === TebligatStatus.IADE_GELDI ? (PTT_RESULT_TO_RETURN_REASON[dto.pttResult] || "OTHER") : null;
     const actionDate = dto.pttResultDate ? new Date(dto.pttResultDate) : keptResultDate ?? (isArticle21 ? tebligSayilmaDate : undefined) ?? new Date();
 
@@ -654,9 +755,9 @@ export class TebligatService {
 
     const updated = await this.prisma.$transaction(async (tx) => {
       // Aynı tebligata eşzamanlı girilen iki sonuç sıraya girer: önceki rejim, ötekinin yazımı bittikten sonra okunur.
-      const [current] = await tx.$queryRaw<{ caseDebtorId: string | null; tk21Type: Tk21Type | null; hadResult: boolean; awaited: boolean }[]>`
+      const [current] = await tx.$queryRaw<{ caseDebtorId: string | null; tk21Type: Tk21Type | null; hadResult: boolean; awaited: boolean; metadata: unknown }[]>`
         SELECT "caseDebtorId", "tk21Type"::text AS "tk21Type", ("pttResult" IS NOT NULL OR "deliveredAt" IS NOT NULL OR "tk21Type" IS NOT NULL) AS "hadResult",
-          ("status" = 'MUHTARLIGA_BIRAKILDI' AND "tk21Type" IS NULL) AS "awaited"
+          ("status" = 'MUHTARLIGA_BIRAKILDI' AND "tk21Type" IS NULL) AS "awaited", "metadata"
         FROM "Tebligat" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR NO KEY UPDATE`;
       if (current?.caseDebtorId && current.caseDebtorId !== caseDebtorId) {
         throw new ConflictException("Tebligat bu sırada başka bir borçluya bağlandı. Listeyi yenileyip sonucu yeniden girin.");
@@ -664,7 +765,7 @@ export class TebligatService {
       dropsRegime = dropsRegimeFrom(current?.tk21Type);
       previousRegime = current?.tk21Type ? REGIME_LABEL[current.tk21Type] : undefined;
       hadResult = !!current?.hadResult;
-      const upd = await (tx as any).tebligat.update({ where: { id }, data: { ...(dropsRegime && { tk21Type: null, tebligSayilmaDate: null }), ...updateData } });
+      const upd = await (tx as any).tebligat.update({ where: { id }, data: { ...(dropsRegime && { tk21Type: null, tebligSayilmaDate: null }), ...updateData, ...(storedDecision(current?.metadata, "recipientReview") && { metadata: withoutReview(current?.metadata) }) } });
       if (dropsRegime && tebligat.caseDebtorId) {
         withdrawal = await this.debtorService.withdrawTk212StatusInTx(tx, { tenantId, caseDebtorId: tebligat.caseDebtorId, tebligatId: id, userId: actorUserId, regime: previousRegime });
       }
@@ -782,6 +883,7 @@ export class TebligatService {
           : company
           ? `Bilinen adrese tebligat başarısız oldu. ${COMPANY_NEXT_STEP}`
           : this.getNextActionMessage(nextAction, tk21Type)) +
+        (oneHeir ? " Sonuç yalnız bu mirasçı içindir; borçlu kartındaki tebliğ durumu değişmedi." : "") +
         (dropsRegime ? ` ${dateUnknown ? "Tebligattaki önceki" : "Önceki"} ${previousRegime} sonucu ve tarihi geri alındı.` : "") +
         (dateUnknown ? ` Dikkat: borçludaki tebliğ tarihinin (${keptDate}) hangi kayda dayandığı doğrulanamadı; bu tarih geri alınmadı, kontrol edin.` : "") +
         (keptDate && !dateUnknown ? ` Borçluda bu tebligata bağlı olmayan tebliğ tarihi duruyor: ${keptDate}.` : ""),
@@ -836,7 +938,7 @@ export class TebligatService {
 
     const updated = await this.prisma.$transaction(async (tx) => {
       const upd = await (tx as any).tebligat.update({ where: { id }, data: updateData });
-      if (shouldSync) {
+      if (shouldSync && storedDecision(tebligat.metadata, "recipientDecision")?.kind !== "ESTATE") { // tek mirasçı (soru 26/A)
         syncResult = await this.debtorService.syncServiceStatusInTx(tx, {
           tenantId,
           caseDebtorId: tebligat.caseDebtorId,
@@ -1209,11 +1311,12 @@ export class TebligatService {
     tenantId: string,
     caseId: string,
     caseDebtorId?: string,
-    requestedAddressType?: TebligatAddressType
+    requestedAddressType?: TebligatAddressType,
+    heir?: Pick<RecipientDecision, "heirId" | "recipientName"> // terekede sıra her mirasçı için ayrı işler (soru 26/A)
   ): Promise<AddressPriorityCheck> {
     // Bu borçlu için önceki tebligatları getir; eski ekranın bağsız açtıkları, borçluları belliyse onun denemesidir (debtorLinkOf)
     const unlinkedOwn = caseDebtorId && (await debtorLinkOf(this.prisma, tenantId, { caseId, tebligatType: TO_DEBTOR_TYPES[0] }))?.id === caseDebtorId;
-    const previousTebligatlar = await (this.prisma as any).tebligat.findMany({
+    const allPrevious = await (this.prisma as any).tebligat.findMany({
       where: {
         tenantId,
         caseId,
@@ -1223,6 +1326,10 @@ export class TebligatService {
       },
       orderBy: { createdAt: "desc" },
     });
+
+    const previousTebligatlar = heir
+      ? allPrevious.filter((t: Tebligat) => sameHeir(storedDecision(t.metadata, "recipientDecision"), { id: heir.heirId ?? "", name: heir.recipientName }))
+      : allPrevious;
 
     // Önceki denemeleri analiz et
     const previousAttempts = previousTebligatlar

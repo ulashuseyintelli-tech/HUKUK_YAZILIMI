@@ -19,7 +19,6 @@ import {
   LegalPriority,
   DebtorType,
   ServiceReturnReason,
-  CaseLawyerRole,
   Prisma,
 } from "@prisma/client";
 import { addressFullText, deleteDebtorAddress, editDebtorAddress, recordAddressHistory } from "./address-edit";
@@ -44,7 +43,8 @@ import { DebtorCrossCaseNotificationService } from "./debtor-cross-case-notifica
 import { AddressJustificationInput, foreignSelectionAudit, justifyForeignAddress } from "./foreign-address-selection";
 import { attemptsInForce } from "./service-status-history";
 import { previousDecisionOf, type PreviousDecision } from "./tk212-review";
-import { ActingLawyerResolverService, CASE_ASSIGNMENT_COUNTED_ROLES } from "../lawyer/acting-lawyer-resolver.service";
+import { ActingLawyerResolverService } from "../lawyer/acting-lawyer-resolver.service";
+import { isAssignedLawyer } from "./assigned-lawyer";
 
 // Re-export for controller
 export type AddressRiskFlagType = AddressRiskFlag;
@@ -576,26 +576,9 @@ export class AddressService {
 
   // ==================== TEBLİGATA ELVERİŞLİLİK (ADR-3) ====================
 
-  /**
-   * Kullanıcı, borçlunun en az bir dosyasında görevli etkin avukat mı (R06b S21 K2). Görevli: dosya sorumlusu ya da geçerli avukat
-   * ataması (CASE_ASSIGNMENT_COUNTED_ROLES); stajyer, yardımcı rolü, personel ve yönetici rolü tek başına yetmez.
-   */
+  /** Kullanıcı, borçlunun en az bir dosyasında görevli etkin avukat mı (R06b S21 K2). */
   private async isAssignedLawyer(tx: Prisma.TransactionClient, tenantId: string, debtorId: string, userId: string): Promise<boolean> {
-    const acting = await this.actingLawyer?.tryResolve({ userId, tenantId }, tx as unknown as PrismaService);
-    if (!acting?.resolved) return false;
-    const ofDebtor = { tenantId, debtors: { some: { debtorId } } };
-    const assigned = await tx.lawyer.count({
-      where: {
-        id: acting.actingLawyer.lawyerId,
-        lawyerRank: { not: "INTERN" },
-        role: { not: "INTERN" },
-        OR: [
-          { responsibleForCases: { some: ofDebtor } },
-          { caseLawyers: { some: { role: { in: [...CASE_ASSIGNMENT_COUNTED_ROLES] as CaseLawyerRole[] }, case: ofDebtor } } },
-        ],
-      },
-    });
-    return assigned > 0;
+    return isAssignedLawyer(tx, this.actingLawyer, tenantId, userId, { debtors: { some: { debtorId } } });
   }
 
   /**

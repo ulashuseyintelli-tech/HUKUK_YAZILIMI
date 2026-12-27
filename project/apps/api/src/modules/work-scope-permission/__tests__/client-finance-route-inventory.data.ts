@@ -772,7 +772,7 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
   "tebligat/tebligat.controller.ts": [
     "tebligat",
     "GET /tebligat/summary", "GET /tebligat/:id", "GET /tebligat/case/:caseId", "GET /tebligat/case-debtor/:caseDebtorId",
-    "GET /tebligat/check-priority/:caseId", "GET /tebligat/pending-actions", "GET /tebligat/ptt-track/:barcodeNo", "GET /tebligat/uets-check/:tcVkn",
+    "GET /tebligat/check-priority/:caseId", "GET /tebligat/recipient-options/:caseId", "GET /tebligat/pending-actions", "GET /tebligat/ptt-track/:barcodeNo", "GET /tebligat/uets-check/:tcVkn",
     "GET /tebligat/uets-status/:uetsNo", "GET /tebligat/electronic-channel/:tcVkn",
   ],
   "template-engine/template-engine.controller.ts": [

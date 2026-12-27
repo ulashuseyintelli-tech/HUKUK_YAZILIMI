@@ -13,6 +13,7 @@ import { LegalDeadlineModule } from "../legal-deadline/legal-deadline.module"; /
 import { V28EngineModule } from "../icrabot/v28-engine/v28-engine.module"; // DEBTOR-OF01-HISTORY-P04-C-I01
 import { ServiceOccurrenceRecordedConsumerService } from "./service-occurrence/service-occurrence-recorded.consumer"; // DEBTOR-OF01-HISTORY-P04-C-I01
 import { ServiceOccurrenceRecordedRegistrar } from "./service-occurrence/service-occurrence-recorded.registrar"; // DEBTOR-OF01-HISTORY-P04-C-I01
+import { LawyerModule } from "../lawyer/lawyer.module"; // soru 26/A: muhatap kararını yalnız görevli avukat yazar
 import { CaseViewScopeModule } from "../case/case-view-scope.module"; // F02 P3: dosyaya bağlı tebligat okumalarının kapsam kapısı
 
 @Module({
@@ -20,6 +21,7 @@ import { CaseViewScopeModule } from "../case/case-view-scope.module"; // F02 P3:
     PrismaModule,
     CaseViewScopeModule,
     DebtorModule,
+    LawyerModule,
     CaseDebtorLifecycleGuardModule,
     DomainEventIngestModule,
     LegalDeadlineModule,

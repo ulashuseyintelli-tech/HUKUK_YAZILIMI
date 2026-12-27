@@ -1022,6 +1022,8 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /tebligat/case-debtor/:caseDebtorId", "KAPILI", ""],
     ["POST /tebligat/:id/send", "KAPILI", ""],
     ["POST /tebligat/:id/ptt-result", "KAPILI", ""],
+    ["GET /tebligat/recipient-options/:caseId", "KAPILI", ""],
+    ["POST /tebligat/:id/recipient-review", "KAPILI", ""],
     ["POST /tebligat/:id/electronic-result", "KAPILI", ""],
     ["GET /tebligat/check-priority/:caseId", "KAPILI", ""],
     ["POST /tebligat/:id/create-mernis", "KAPILI", ""],
