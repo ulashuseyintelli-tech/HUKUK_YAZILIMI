@@ -2,7 +2,8 @@
  * Oran tablosu denetimi ve elle yükleme.
  *
  * Seçenek verilmezse HİÇBİR ŞEY YAZMAZ: her büronun kayıtlı satırlarını doğrulanmış oranlarla karşılaştırır, farkı yazar.
- *   pnpm --filter @hukuk/api seed:rates
+ *   apps/api içinde: npx ts-node@10.9.2 scripts/seed-interest-rates.ts
+ * (`pnpm seed:rates` aynı betiği çağırır ama ts-node depoda bağımlılık değildir; makinede yoksa komut açılmaz.)
  *
  *   --only=LEGAL_3095[,TTK_1530,...]   yalnız verilen türler
  *   --tenant-slug=<kiracı>             yalnız o kiracının bürosu (bulunamazsa çıkış 1)
