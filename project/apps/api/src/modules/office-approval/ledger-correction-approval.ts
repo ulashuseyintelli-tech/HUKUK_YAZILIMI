@@ -20,12 +20,16 @@ export const ADVANCE_DIFFERENCE_ACTION_CODE = 'ADVANCE_BALANCE_DIFFERENCE';
 export const ADVANCE_DIFFERENCE_TARGET_TYPE = 'CASE_BALANCE';
 /** Soru 12 (A): dağıtımın avans mahsubunu "borç kapattı" / "serbest avans" diye ayırma. Hedef, mahsup satırıdır. */
 export const ADVANCE_OFFSET_SPLIT_ACTION_CODE = 'ADVANCE_OFFSET_SPLIT';
+/** Soru 14 (A): müvekkili kalmamış dosyanın gideri. Hedef dosyadır; ilgilisi büronun BÜTÜN müvekkilleridir. */
+export const UNOWNED_EXPENSE_ACTION_CODE = 'UNOWNED_EXPENSE_RECORD';
+export const UNOWNED_EXPENSE_TARGET_TYPE = 'UNOWNED_EXPENSE_CASE';
 
 const LEDGER_CORRECTIONS: Readonly<Record<string, string>> = {
   [EXPENSE_PAYMENT_CORRECTION_ACTION_CODE]: EXPENSE_PAYMENT_CORRECTION_TARGET_TYPE,
   [BALANCE_LEDGER_OWNER_ACTION_CODE]: BALANCE_LEDGER_OWNER_TARGET_TYPE,
   [ADVANCE_DIFFERENCE_ACTION_CODE]: ADVANCE_DIFFERENCE_TARGET_TYPE,
   [ADVANCE_OFFSET_SPLIT_ACTION_CODE]: BALANCE_LEDGER_OWNER_TARGET_TYPE,
+  [UNOWNED_EXPENSE_ACTION_CODE]: UNOWNED_EXPENSE_TARGET_TYPE,
 };
 export const isLedgerCorrection = (req: Pick<OfficeApprovalRequest, 'actionCode'>): boolean =>
   Object.prototype.hasOwnProperty.call(LEDGER_CORRECTIONS, req.actionCode);

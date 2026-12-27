@@ -15,7 +15,7 @@ import { decisionRefusalText } from "./decision-refusal";
 type DecisionKind = "approve" | "reject" | "revision" | "approve-with-changes" | "cancel";
 
 /** Yalnız kayıtlı niyetle uygulanan işlemler. */
-const UNCHANGEABLE_ACTIONS = new Set(["CLIENT_PAYOUT_POST", "EXPENSE_REQUEST_SEND", "EXPENSE_PAYMENT_CORRECTION", "BALANCE_LEDGER_OWNER_ASSIGNMENT", "ADVANCE_BALANCE_DIFFERENCE", "ADVANCE_OFFSET_SPLIT"]);
+const UNCHANGEABLE_ACTIONS = new Set(["CLIENT_PAYOUT_POST", "EXPENSE_REQUEST_SEND", "EXPENSE_PAYMENT_CORRECTION", "BALANCE_LEDGER_OWNER_ASSIGNMENT", "ADVANCE_BALANCE_DIFFERENCE", "ADVANCE_OFFSET_SPLIT", "UNOWNED_EXPENSE_RECORD"]);
 
 interface Props {
   detail: OfficeApprovalDetail;

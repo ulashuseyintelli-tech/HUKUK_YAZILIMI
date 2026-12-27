@@ -29,6 +29,11 @@ export const ACTION_BEHAVIOR_CATALOG: Record<string, string[]> = {
     'Mahsup hareketi ve ekstre değişmez. Mahsup bir kez ayrılır; kayıt değiştirilemez ve silinemez.',
     'Talepten sonra avans, mahsup, tahsilat ya da evrak değiştiyse onay reddedilir ve kayıt yazılmaz.',
   ],
+  UNOWNED_EXPENSE_RECORD: [
+    'Gider "sahibi bekleyen gider" olarak kaydedilir; hiçbir müvekkile borç, avans hareketi ya da ekstre satırı yazılmaz.',
+    'Kaydı yalnız büronun bütün müvekkillerinin mali bilgilerini görebilen kişiler görür. Kayıt değiştirilemez ve silinemez.',
+    'Talepten sonra dosyaya müvekkil eklendiyse ya da evrak değiştiyse onay reddedilir ve kayıt yazılmaz.',
+  ],
   COLLECTION_DISPOSITION_POST: [
     "Tahsilat dağıtımı onaylanır.",
     "Onay sonrası dağıtım post edilmeye hazır hale gelir.",

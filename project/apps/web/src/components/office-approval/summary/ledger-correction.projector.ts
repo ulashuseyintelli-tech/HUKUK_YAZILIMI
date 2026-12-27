@@ -123,3 +123,20 @@ export const projectAdvanceOffsetSplit: ApprovalSummaryProjector = (intent) => {
     { label: 'Gerekçe', value: intent.reason },
   ] };
 };
+
+/** Soru 14 (A) — müvekkili kalmamış dosyanın sahibi bekleyen gideri. */
+export const projectUnownedExpense: ApprovalSummaryProjector = (intent) => {
+  const hidden = hiddenEffect(intent);
+  if (hidden) return hidden;
+  if (!isRecord(intent) || intent.version !== 'UNOWNED_EXPENSE_V1' || !isRecord(intent.display)
+    || !isNonEmptyString(intent.amount) || !isNonEmptyString(intent.currency) || !isNonEmptyString(intent.expenseDate) || !isNonEmptyString(intent.description)
+    || !isNonEmptyString(intent.reason) || !isNonEmptyString(intent.display.documentTitle)) return { kind: 'unsafe', fields: [] };
+  return { kind: 'summary', fields: [
+    { label: 'İşlem', value: 'Sahibi bekleyen gider kaydı' },
+    { label: 'Gider', value: intent.description },
+    { label: 'Tutar', value: formatAmountWithCurrency(intent.amount, intent.currency), tone: 'warning' },
+    { label: 'Belgedeki tarih', value: intent.expenseDate.split('-').reverse().join('.') },
+    { label: 'Dayanak evrak', value: intent.display.documentTitle },
+    { label: 'Neden sahibi bekliyor', value: intent.reason },
+  ] };
+};

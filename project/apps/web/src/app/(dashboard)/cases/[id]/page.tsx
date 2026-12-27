@@ -65,6 +65,7 @@ import { LegalResponsibleDrawerAction } from "@/components/case/legal-responsibl
 import { useAuth } from "@/lib/auth-context";
 import { PaymentInstructionModal } from "@/components/payment/PaymentInstructionModal";
 import { ExpenseRequestModal, BalanceWidget } from "@/components/expense";
+import { UnownedExpenseSection } from "@/components/client-accounting/UnownedExpenseSection";
 import { SendMessageModal } from "@/components/message/SendMessageModal";
 import { DebtorsSummaryBar, DebtorRow, ServiceStatusBadge, AlertBadge, DebtorDetailDrawer } from "@/components/debtor";
 import { UyapExportButton } from "@/components/uyap-export/UyapExportButton";
@@ -3123,6 +3124,7 @@ export default function CaseDetailPage() {
         <div className="flex flex-col md:flex-row gap-3 p-3 min-h-[900px]">
           {/* SOL - Finans + Notlar */}
           <div className="w-full min-w-0 md:w-auto md:flex-1 flex flex-col overflow-hidden gap-3">
+            <UnownedExpenseSection caseId={caseData.id} />
             {/* Finans Paneli - 2 Sütun */}
             <div className="bg-white border border-[#E5E7EB] rounded-lg shadow-[0_1px_2px_rgba(0,0,0,0.04)] p-3">
               <div className="flex gap-4">

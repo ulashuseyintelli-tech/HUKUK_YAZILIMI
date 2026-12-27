@@ -51,6 +51,10 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
     "POST /cases/:caseId/receipts": "case-balance/case-receipt.service.ts::access",
     "GET /cases/:caseId/receipts/:receiptId/content": "case-balance/case-receipt.service.ts::access",
   },
+  "case-balance/unowned-expense.controller.ts": {
+    "GET /cases/:caseId/unowned-expenses": "case-balance/unowned-expense.service.ts::list",
+    "POST /cases/:caseId/unowned-expenses": "case-balance/unowned-expense.service.ts::prepare",
+  },
   "case/case.controller.ts": {
     "GET /cases": "case/case.service.ts::findAll",
     "DELETE /cases/:id": "case/case.service.ts::assertNoCaseFootprint",

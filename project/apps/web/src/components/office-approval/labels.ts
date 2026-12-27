@@ -15,6 +15,7 @@ const ACTION_LABELS: Record<string, string> = {
   BALANCE_LEDGER_OWNER_ASSIGNMENT: "Avans hareketinin müvekkilini belirleme",
   ADVANCE_BALANCE_DIFFERENCE: "Avans bakiyesi farkının düzeltilmesi",
   ADVANCE_OFFSET_SPLIT: "Avans mahsubunun ayrılması",
+  UNOWNED_EXPENSE_RECORD: "Sahibi bekleyen gider kaydı",
 };
 
 /** Aynı eylem kodu altında kayıtlı niyetin işlem türüne göre daha dar ad (yalnız tanınan sürüm). */
@@ -36,6 +37,7 @@ const TARGET_TYPE_LABELS: Record<string, string> = {
   EXPENSE_PAYMENT: "Masraf ödemesi",
   BALANCE_LEDGER: "Masraf avansı hareketi",
   CASE_BALANCE: "Dosyanın masraf avansı hesabı",
+  UNOWNED_EXPENSE_CASE: "Müvekkili kalmamış dosya",
 };
 
 const EXECUTION_STATUS_LABELS: Record<string, string> = {

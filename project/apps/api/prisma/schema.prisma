@@ -300,6 +300,7 @@ model Tenant {
   // DEBTOR-CPE-TENANT-HARDENING-P1-I01 (DEBTOR-IDOR-02): CPE execution kayitlarinin
   // canonical tenant karsi iliskisi.
   cpeExecutionRecords CpeExecutionRecord[] @relation("CpeExecutionRecordTenant")
+  unownedExpenses UnownedExpense[] // soru 14-A
 
   @@index([slug])
   @@index([accountType])
@@ -1736,6 +1737,7 @@ model Case {
   expenseBlockReasons           ExpenseBlockReason[] // "Ödeme/onay yok → işlem yapılmadı" savunma kayıtları (PR-1)
   clientApprovalRequests        ClientApprovalRequest[] // Müvekkil onay defteri (PR-2)
   clientStatements              ClientStatement[] // Müvekkil ekstresi (PR-3)
+  unownedExpenses               UnownedExpense[] // soru 14-A
   clientPayoutAllocations       ClientPayoutAllocation[]
   clientPayoutManualReversals   ClientPayoutManualReversal[]
   clientIntelStatements         ClientIntelStatement[] // Müvekkil yumuşak-istihbarat beyanı (Faz 4.0)
@@ -7946,6 +7948,31 @@ model BalanceLedgerOwner {
   @@unique([balanceLedgerId, version])
   @@index([tenantId])
   @@index([clientId])
+}
+
+/// Müvekkili kalmamış dosyanın sonradan bulunan gideri (owner kararı 27.12.2026, soru 14-A). Kimseye borç, avans ya da yevmiye yazmaz;
+/// değiştirilemez ve silinemez (tetikleyici). Yalnız büronun bütün müvekkillerine mali izni olan kişi görür.
+model UnownedExpense {
+  id       String @id @default(cuid())
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  caseId   String
+  case     Case   @relation(fields: [caseId, tenantId], references: [id, tenantId], onDelete: NoAction)
+
+  amount      Decimal  @db.Decimal(15, 2)
+  currency    String
+  expenseDate DateTime @db.Date
+  description String
+  reason      String
+  documentRef String
+
+  approvalRequestId String   @unique // OfficeApprovalRequest.id (FK yok)
+  createdById       String
+  approvedById      String
+  createdAt         DateTime @default(now())
+
+  @@unique([tenantId, caseId, documentRef, expenseDate, amount, currency], map: "UnownedExpense_same_receipt_key")
+  @@index([caseId])
 }
 
 /// Dağıtımın avans mahsubunun belgeli ayrımı (owner kararı 27.12.2026, soru 12-A). Satır başına tek kayıt; değiştirilemez (tetikleyici).

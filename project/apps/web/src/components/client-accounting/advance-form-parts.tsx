@@ -25,7 +25,9 @@ export function ClientSelect({ id, data, value, onChange, withDetached = false, 
   );
 }
 
-export function EvidenceSelect({ id, label = 'Dayanak evrak', documents, value, onChange }: { id: string; label?: string; documents: AdvanceEvidence[]; value: string; onChange: (value: string) => void }) {
+const NO_EVIDENCE = 'Bu dosyada dayanak gösterilebilecek kayıtlı evrak yok; evrak olmadan talep gönderilemez. Dekontu bu sayfadaki Dekontlar bölümünden yükleyebilirsiniz.';
+
+export function EvidenceSelect({ id, label = 'Dayanak evrak', documents, value, onChange, emptyText = NO_EVIDENCE }: { id: string; label?: string; emptyText?: string; documents: AdvanceEvidence[]; value: string; onChange: (value: string) => void }) {
   return (
     <div>
       <label htmlFor={id} className={labelClass}>{label}</label>
@@ -33,7 +35,7 @@ export function EvidenceSelect({ id, label = 'Dayanak evrak', documents, value, 
         <option value="">Evrak seçin</option>
         {documents.map((d) => <option key={d.id} value={d.id}>{d.title}</option>)}
       </select>
-      {documents.length === 0 && <p className="mt-1 text-xs text-amber-800">Bu dosyada dayanak gösterilebilecek kayıtlı evrak yok; evrak olmadan talep gönderilemez. Dekontu bu sayfadaki Dekontlar bölümünden yükleyebilirsiniz.</p>}
+      {documents.length === 0 && <p className="mt-1 text-xs text-amber-800">{emptyText}</p>}
     </div>
   );
 }

@@ -2,6 +2,7 @@ import type { OfficeApprovalRequest, Prisma } from '@prisma/client';
 import { limited } from '../../common/f03-boundary';
 import type { CaseViewScopeService } from '../case/case-view-scope.service';
 import { isClientFinanceHidden, isClientFinanceScopeEnabled } from '../work-scope-permission/client-finance-scope';
+import { UNOWNED_EXPENSE_TARGET_TYPE } from './ledger-correction-approval';
 
 /**
  * FINAL R03 / Y-8 — genel onay motorunda DOSYA KAPSAMI. Yalnız `OFFICE_CASE_VIEW_SCOPE_ENABLED` açıkken çalışır; kapalıyken
@@ -35,6 +36,7 @@ export const APPROVAL_CASE_SOURCES: Readonly<Record<string, CaseSource>> = {
   EXPENSE_PAYMENT: 'INTENT',
   BALANCE_LEDGER: 'INTENT',
   CASE_BALANCE: 'INTENT',
+  [UNOWNED_EXPENSE_TARGET_TYPE]: 'INTENT',
   ExpenseRequest: (db, tenantId, ids) => db.expenseRequest.findMany({ where: { tenantId, id: { in: ids } }, select }),
   // Kısıtlı profilin rolü mali bildirim sürümünü okuyamaz: talep kapalı kalır, kutunun geri kalanı açılır.
   ClientFinancialDisclosureVersion: async (db, tenantId, ids) => limited ? [] : (await db.clientFinancialDisclosureVersion.findMany({
@@ -44,7 +46,8 @@ export const APPROVAL_CASE_SOURCES: Readonly<Record<string, CaseSource>> = {
 
 /**
  * Soru 17 (B) — hedefi müvekkilin mali verisi (avans, masraf, dağıtım, ödeme, mali bildirim) olan türler: gören, karar veren ve onaycı
- * sayılan herkes ayrıca müvekkil bazında mali izin ister. Masraf talebinde talebin müvekkili, ötekilerde dosyanın BÜTÜN müvekkilleri
+ * sayılan herkes ayrıca müvekkil bazında mali izin ister. Masraf talebinde talebin müvekkili, sahibi bekleyen giderde (dosyada müvekkil
+ * yoktur; soru 14-A) büronun bütün müvekkilleri, ötekilerde dosyanın BÜTÜN müvekkilleri
  * aranır. `false` = müvekkil mali verisi taşımaz (dosya durumu, alacak kalemi, borçludan tahsilat). Her tür burada sınıflanır; yazılmayan
  * tür mali sayılır (kapalı).
  */
@@ -60,6 +63,7 @@ export const APPROVAL_CLIENT_FINANCE: Readonly<Record<keyof typeof APPROVAL_CASE
   EXPENSE_PAYMENT: true,
   BALANCE_LEDGER: true,
   CASE_BALANCE: true,
+  [UNOWNED_EXPENSE_TARGET_TYPE]: true,
   ExpenseRequest: true,
   ClientFinancialDisclosureVersion: true,
 };
@@ -125,10 +129,11 @@ export async function readApprovalCaseAccess(
       if (req && !isClientFinanceApproval(req)) return false;
       const caseId = cases.get(requestId);
       if (!req || !caseId) return true;
-      const key = JSON.stringify([userId, req.targetType === 'ExpenseRequest' ? req.targetRef : caseId]);
+      const office = req.targetType === UNOWNED_EXPENSE_TARGET_TYPE;
+      const key = JSON.stringify([userId, office ? 'OFFICE' : req.targetType === 'ExpenseRequest' ? req.targetRef : caseId]);
       let hidden = finance.get(key);
       if (hidden === undefined) {
-        hidden = await isClientFinanceHidden(db, tenantId, userId, req.targetType === 'ExpenseRequest'
+        hidden = await isClientFinanceHidden(db, tenantId, userId, office ? { office: true } : req.targetType === 'ExpenseRequest'
           ? { clientIds: [(await db.expenseRequest.findFirst({ where: { id: req.targetRef, tenantId }, select: { clientId: true } }))?.clientId] }
           : { cases: { id: caseId } });
         finance.set(key, hidden);
