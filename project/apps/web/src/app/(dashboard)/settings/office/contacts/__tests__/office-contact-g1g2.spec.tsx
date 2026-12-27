@@ -81,7 +81,7 @@ describe('G1/G2 bounded contact UI', () => {
     mock.get.mockResolvedValue(wrap(review)); mock.post.mockResolvedValue(wrap({ account: { isActive: true }, keptGrantCount: 1, expiredGrantCount: 2, keptContactGrantCount: 1, expiredContactGrantCount: 0, sessionsInvalidated: true }));
     render(<StaffAccountReopenDialog staffId="s1" staffName="Sentetik" onClose={vi.fn()} />);
     const contacts = await screen.findByRole('group', { name: 'Korunacak iletişim yazma izinleri (G1/G2)' });
-    const views = screen.getByRole('group', { name: 'Korunacak büro geneli görünüm izinleri' });
+    const views = screen.getByRole('group', { name: 'Korunacak büro geneli görünüm ve görev açma izinleri' });
     expect(within(views).getAllByRole('checkbox')).toHaveLength(3);
     expect(within(contacts).getByRole('checkbox')).not.toBeChecked();
     fireEvent.click(within(contacts).getByRole('checkbox')); fireEvent.click(within(views).getAllByRole('checkbox')[2]);

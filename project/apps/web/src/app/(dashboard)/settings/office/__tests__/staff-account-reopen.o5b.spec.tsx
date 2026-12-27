@@ -91,7 +91,7 @@ describe('O-5b hesap açma onay diyaloğu', () => {
     expect(etki).toContain('bütün oturumlar geçersiz olur');
     expect(etki).toContain('Açık parola sıfırlama bağlantıları iptal edilir.');
     expect(etki).toContain('Rol değişmez: Kullanıcı (USER).');
-    expect(etki).toContain('İşaretlemediğiniz büro geneli görünüm izinleri sona erer');
+    expect(etki).toContain('İşaretlemediğiniz büro geneli görünüm ve görev açma izinleri sona erer');
     expect(etki).toContain('Açık ret (DENY) kayıtları değişmez: Masraflar — büro geneli görünüm.');
     expect(mocked.get).toHaveBeenCalledWith('/staff/s1/account-reopen-review');
     const boxes = within(dlg).getAllByRole('checkbox') as HTMLInputElement[];

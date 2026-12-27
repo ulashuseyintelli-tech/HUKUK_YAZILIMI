@@ -468,3 +468,33 @@ describe('Dosya görevi — gerekçeli iptal', () => {
     expect(screen.queryByText('Bekleyen iş yok')).toBeNull();
   });
 });
+
+describe('dosyaya bağlı görev açma izni (owner kararı 27.12.2026, soru 5)', () => {
+  const REASON = /Dosyaya bağlı görev açma izniniz yok/;
+  const permission = (allowed: boolean) =>
+    mocked.get.mockImplementation(async (url: string) => (url === '/office/view-scope' ? { data: { caseTaskCreate: { resolution: allowed ? 'ALLOW' : 'NONE', allowed } } } : { data: [] }));
+  afterEach(() => mocked.get.mockResolvedValue([]));
+
+  it('izni olmayana (yönetici dahil) görev ve adres iş akışı düğmeleri sunulmaz, nedeni yazılır; mevcut görev tamamlanabilir', async () => {
+    permission(false);
+    primeTasks({ current: [taskRow('task-1', TASK_TITLE)] });
+    mountCase();
+    await openTasksTab();
+    expect(await screen.findByText(REASON, undefined, WAIT)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Manuel Görev Ekle/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Adres İş Akışını Başlat/ })).toBeNull();
+    const row = await waitFor(() => rowOf(TASK_TITLE), WAIT);
+    expect(within(row).getByRole('button', { name: `Görevi tamamla: ${TASK_TITLE}` })).toBeTruthy();
+  });
+
+  it('izinli kişi iki düğmeyi de görür; neden yazılmaz', async () => {
+    permission(true);
+    primeTasks({ current: [] });
+    mountCase();
+    await openTasksTab();
+    await waitFor(() => expect(mocked.get).toHaveBeenCalledWith('/office/view-scope'), WAIT);
+    expect(screen.getByRole('button', { name: /Manuel Görev Ekle/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Adres İş Akışını Başlat/ })).toBeTruthy();
+    expect(screen.queryByText(REASON)).toBeNull();
+  });
+});

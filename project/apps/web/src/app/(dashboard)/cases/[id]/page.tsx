@@ -48,6 +48,7 @@ import {
 } from "lucide-react";
 import { api, DebtorListItemDTO, DebtorsSummaryDTO, CollectionDispositionDTO, PostCollectionDispositionLineDTO, GenerateDistributionRecommendationDTO } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
+import { useCaseTaskCreateDenied } from "@/lib/case-task-create-permission";
 import { caseStaffEditFields, buildCaseStaffPatch, type CaseStaffEditFields } from "@/lib/case-staff-edit";
 import { buildCaseLawyerPatch, caseAssignmentSaveErrorMessage, caseTeamMembershipErrorMessage, type CaseLawyerEditState } from "@/lib/case-lawyer-edit";
 import {
@@ -1025,6 +1026,7 @@ export default function CaseDetailPage() {
   const [caseTasksLoadError, setCaseTasksLoadError] = useState<string | null>(null);
   const [caseTasksIncomplete, setCaseTasksIncomplete] = useState<"truncated" | "invalid" | null>(null);
   const [taskCreateScope, setTaskCreateScope] = useState<string | null>(null);
+  const caseTaskCreateDenied = useCaseTaskCreateDenied(taskActorId);
   const [cancelTaskId, setCancelTaskId] = useState<string | null>(null);
   const cancelTask = caseTasks.find(task => task.id === cancelTaskId && task.canCancel);
 
@@ -3654,7 +3656,9 @@ export default function CaseDetailPage() {
                 // F03-B2 (owner kararı K2-a): gerçek görev oluşturma penceresi. VIEWER görev yazamaz (sunucu da reddeder) →
                 // düğme hiç sunulmaz; API'nin reddedeceği bir eylem ekranda gösterilmez.
                 caseTasksUnavailable={taskList?.scope !== taskScope || !!caseTasksLoadError}
-                onAddTask={user && user.role !== 'VIEWER' ? () => setTaskCreateScope(taskScope) : undefined}
+                // Owner kararı 27.12.2026, soru 5: görev açma izni olmayana düğme yerine nedeni yazılır.
+                caseTaskCreateDenied={caseTaskCreateDenied && user?.role !== 'VIEWER'}
+                onAddTask={user && user.role !== 'VIEWER' && !caseTaskCreateDenied ? () => setTaskCreateScope(taskScope) : undefined}
                 onTaskAction={async (taskId, action) => {
                   // F03-B2: dosyaya bağlı Task satırı kendi uçlarına gider (`/tasks`); adres görevi uçlarıyla karışmaz.
                   const task = caseTasks.find(row => row.id === taskId);
@@ -3712,7 +3716,7 @@ export default function CaseDetailPage() {
                     alert('Görev tamamlanırken bir hata oluştu');
                   }
                 }}
-                onTriggerAddressWorkflow={async () => {
+                onTriggerAddressWorkflow={caseTaskCreateDenied ? undefined : async () => {
                   // Adres iş akışını başlat
                   if (addressWorkflowLoading) return; // Çift tıklama koruması
                   
@@ -3739,7 +3743,7 @@ export default function CaseDetailPage() {
                     fetchAddressTasksAndNotes();
                   } catch (error) {
                     console.error('Adres iş akışı başlatılamadı:', error);
-                    alert('Adres iş akışı başlatılırken bir hata oluştu');
+                    alert(toActionErrorMessage(error, 'Adres iş akışı başlatılırken bir hata oluştu'));
                   } finally {
                     setAddressWorkflowLoading(false);
                   }
