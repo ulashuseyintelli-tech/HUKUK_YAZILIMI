@@ -45,7 +45,7 @@ function make(opts?: { inactiveActor?: boolean; missingLock?: boolean; user?: an
       ...(linked ? [{ id: linked.id, officeId: null, userId: target.id }] : []),
     ];
   });
-  const tx = { auditLog: { findFirst: jest.fn().mockResolvedValue(null) }, user, lawyer, staffMember, $queryRaw };
+  const tx = { auditLog: { findFirst: jest.fn().mockResolvedValue(null) }, permissionGrant: { findFirst: jest.fn().mockResolvedValue(null) }, user, lawyer, staffMember, $queryRaw };
   const prisma = { user, lawyer, staffMember, $transaction: jest.fn(async (cb: any) => cb(tx)) } as any;
   const audit = { logInTransaction: jest.fn().mockResolvedValue(undefined), log: jest.fn().mockResolvedValue(undefined) } as any;
   return { svc: new AccountCardLinkService(prisma, audit), prisma, audit, user, lawyer, staffMember, tx };

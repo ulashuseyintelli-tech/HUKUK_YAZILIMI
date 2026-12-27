@@ -16,6 +16,9 @@ import { BALANCE_LEDGER_OWNER_ACTION_CODE, BALANCE_LEDGER_OWNER_TARGET_TYPE } fr
  * tek tek toplam sayılmadan bulunur. B'nin serbest metinleri `SIZINTI` sözcüğünü, A'nınkiler `GORUNUR` sözcüğünü taşır.
  */
 export type Person = { userId: string; lawyerId: string; token: string };
+/** Anahtarlar burada yazılıdır: kaynak modül, kısıtlı profil bayrağı `start()` içinde konmadan yüklenmemelidir (bayrak yüklenirken okunur). */
+const CLIENT_FINANCE_MANAGE_KEY = 'office.client_finance.manage';
+const SECOND_FINANCE_APPROVER_KEY = 'office.finance.second_approver';
 export const FINANCE_KEY = (clientId: string) => `office.client_finance.view:${clientId}`;
 const D = (value: number) => new Prisma.Decimal(value);
 const B_WORD = 'SIZINTI';
@@ -110,7 +113,7 @@ export class ClientFinanceWorld {
     }
   }
 
-  private async person(name: string, role: 'ADMIN' | 'USER', lawyerRank: 'PARTNER' | 'LAWYER', tckn: string, password: string): Promise<Person> {
+  async person(name: string, role: 'ADMIN' | 'USER', lawyerRank: 'PARTNER' | 'LAWYER', tckn: string, password: string = randomUUID()): Promise<Person> {
     const email = `${name}-${this.suffix}@example.test`;
     const user = await this.db.user.create({ data: { tenantId: this.tenantId, email, name: 'Sentetik', surname: name, role, passwordHash: await bcrypt.hash(password, 4) } });
     const card = await this.db.lawyer.create({ data: { tenantId: this.tenantId, userId: user.id, name: 'Sentetik', surname: name, email, lawyerRank, tckn } });
@@ -282,6 +285,13 @@ export class ClientFinanceWorld {
 
   allow(who: Person, clientId: string) {
     return this.db.permissionGrant.create({ data: { tenantId: this.tenantId, subjectUserId: who.userId, permissionKey: FINANCE_KEY(clientId), scope: 'GLOBAL', effect: 'ALLOW', grantedByUserId: this.admin.userId } });
+  }
+  /** Kurulum adımının karşılığı (soru 51-B): mali yetki sahibi ve isteğe bağlı ikinci mali yetkili. Hiçbir uç ilk satırı yazamaz. */
+  async appoint(manager: Person = this.admin, second?: Person) {
+    const row = (subjectUserId: string, permissionKey: string) => ({ tenantId: this.tenantId, subjectUserId, permissionKey, scope: 'GLOBAL' as const, effect: 'ALLOW' as const, grantedByUserId: manager.userId });
+    await this.db.permissionGrant.createMany({ data: [
+      row(manager.userId, CLIENT_FINANCE_MANAGE_KEY), ...(second ? [row(second.userId, SECOND_FINANCE_APPROVER_KEY)] : []),
+    ] });
   }
   revokeAll() { return this.db.permissionGrant.deleteMany({ where: { tenantId: this.tenantId } }); }
 

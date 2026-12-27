@@ -39,12 +39,15 @@ export function ClientFinancePermissions({
   personId,
   rows,
   disabled,
+  lockedReason = null,
   onChanged,
 }: {
   personType: "lawyer" | "staff";
   personId: string;
   rows: Row[];
   disabled: boolean;
+  /** Doluysa bakan kişi mali izin veremez: izinler salt okunur gösterilir, nedeni yazılır. Kuralı sunucu uygular. */
+  lockedReason?: string | null;
   onChanged: () => Promise<void>;
 }) {
   const [search, setSearch] = useState("");
@@ -135,6 +138,7 @@ export function ClientFinancePermissions({
         Avans, masraf, dağıtım, ödeme, ücret ve ekstreyi görme ve bunlara onay verme izni; her müvekkil için ayrı verilir. Listede olmayan
         müvekkilin mali bilgisi bu kişiye kapalıdır. Ortak dosyada bütün müvekkillerin izni gerekir. Dosya görünümünü genişletmez.
       </p>
+      {lockedReason && <p className="mt-1 text-[11px] text-amber-700" role="note">{lockedReason}</p>}
       {error && <p className="mt-1 text-xs text-red-600" role="alert">{error}</p>}
       {rows.length === 0 ? (
         <p className="mt-1 text-[11px] text-amber-700">Hiçbir müvekkil için izin verilmemiş; bu kişi müvekkillerin mali bilgilerini göremez.</p>
@@ -147,14 +151,16 @@ export function ClientFinancePermissions({
                 <span className={`ml-2 text-[10px] ${row.effect === "DENY" ? "text-red-700" : "text-green-700"}`}>{EFFECT_LABEL[row.effect]}</span>
                 {row.validUntil && <span className="ml-2 text-[10px] text-muted-foreground">Bitiş: {new Date(row.validUntil).toLocaleDateString("tr-TR")}</span>}
               </span>
-              <button type="button" className="text-[11px] underline disabled:opacity-50" disabled={off} onClick={() => void revoke(row)} aria-label={`${labelOf(row.clientId)} iznini geri al`}>
-                Geri al
-              </button>
+              {!lockedReason && (
+                <button type="button" className="text-[11px] underline disabled:opacity-50" disabled={off} onClick={() => void revoke(row)} aria-label={`${labelOf(row.clientId)} iznini geri al`}>
+                  Geri al
+                </button>
+              )}
             </li>
           ))}
         </ul>
       )}
-      <div className="mt-2 flex flex-wrap items-center gap-2">
+      {!lockedReason && <div className="mt-2 flex flex-wrap items-center gap-2">
         <input
           className={INPUT} aria-label="Müvekkil ara" placeholder="Müvekkil adı (boş: tümü)" value={search} disabled={off}
           onChange={(e) => setSearch(e.target.value)}
@@ -162,8 +168,8 @@ export function ClientFinancePermissions({
         />
         <button type="button" className={INPUT} disabled={off} onClick={() => void find()}>Ara</button>
         {found?.length === 0 && <span className="text-[11px] text-muted-foreground">Müvekkil bulunamadı.</span>}
-      </div>
-      {!!found?.length && (
+      </div>}
+      {!lockedReason && !!found?.length && (
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <fieldset className="w-full rounded border bg-white p-2 text-xs" disabled={off}>
             <legend className="px-1 text-[11px]">Müvekkiller</legend>

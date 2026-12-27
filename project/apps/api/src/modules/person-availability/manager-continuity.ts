@@ -1,5 +1,6 @@
 import { ConflictException, NotFoundException } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
+import { assertNotFinanceManagerAccount } from "../work-scope-permission/second-finance-approver";
 
 type Loss = "CLOSE_ACCOUNT" | "DEMOTE_PARTNER" | "STAFF_LINK";
 
@@ -22,6 +23,8 @@ export async function lockManagerScopeInTx(tx: Prisma.TransactionClient, tenantI
 export async function assertManagerContinuityInTx(
   tx: Prisma.TransactionClient, tenantId: string, userId: string, loss: Loss,
 ): Promise<void> {
+  // Owner kararı 27.12.2026, soru 51 (B): hesabı kapatmak mali yetki sahibinin hakkını düşürürdü; bütün kapatma yolları buradan geçer.
+  if (loss === "CLOSE_ACCOUNT") await assertNotFinanceManagerAccount(tx, tenantId, userId);
   // Eski bir pasif karta bağlı aktif hesabın ADMIN veya PARTNER yetkisi sürebilir.
   // Hedefi koru. Başkasının yerine geçecek kartın ise etkin olması zorunlu.
   const managers = await tx.$queryRaw<Array<{

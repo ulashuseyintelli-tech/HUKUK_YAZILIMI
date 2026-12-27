@@ -61,7 +61,7 @@ const buildTransactionalHarness = (options: { failAudit?: boolean } = {}) => {
         task: { findFirst: jest.fn().mockResolvedValue(null) },
         userInvite: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
         passwordResetToken: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
-        permissionGrant: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+        permissionGrant: { findFirst: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
         clientSpecialCategoryGrantScope: { findMany: jest.fn().mockResolvedValue([]) },
         user: {
           findUnique: jest.fn(async ({ select }) => select.tokenVersion

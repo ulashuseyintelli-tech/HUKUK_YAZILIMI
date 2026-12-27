@@ -1,4 +1,5 @@
 import type { CLIENT_FINANCE_KEY_PREFIX } from './client-finance-scope';
+import type { SECOND_FINANCE_APPROVER_KEY } from './second-finance-approver';
 
 /**
  * F02-B-1 (owner kararı 2026-10-29/30; OK-34 / OD-08 B / OD-10 B) — görev ve masraf listelerinde "büro geneli görünüm"
@@ -32,8 +33,10 @@ export type WorkScopeKey = (typeof WORK_SCOPE_KEYS)[number];
  * Owner kararı 27.12.2026, soru 17 (B) — müvekkil bazında mali görme izni aynı kişi kartından verilir ve geri alınır; anahtarı müvekkil
  * kimliğini taşır (`client-finance-scope.ts`). `WORK_SCOPE_KEYS`'te YOKTUR: hesap kapatılınca ya da yeniden açılınca incelenmeden
  * sürmez, `expireUnreviewedStaffAllowsInTx` onu sona erdirir ve yeniden verilmesi gerekir.
+ * Soru 51 (B): mali izni ve ikinci mali yetkiliyi yalnız mali yetki sahibi yazar; onun kendi hakkı (CLIENT_FINANCE_MANAGE_KEY)
+ * bu listede bilerek YOKTUR, hiçbir uçtan verilemez (`second-finance-approver.ts`).
  */
-export type ManagedPermissionKey = WorkScopeKey | `${typeof CLIENT_FINANCE_KEY_PREFIX}${string}`;
+export type ManagedPermissionKey = WorkScopeKey | `${typeof CLIENT_FINANCE_KEY_PREFIX}${string}` | typeof SECOND_FINANCE_APPROVER_KEY;
 
 export const WORK_SCOPE_PERSON_TYPES = ['lawyer', 'staff'] as const;
 export type WorkScopePersonType = (typeof WORK_SCOPE_PERSON_TYPES)[number];

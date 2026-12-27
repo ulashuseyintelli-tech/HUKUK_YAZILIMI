@@ -17,6 +17,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { ClientFinancePermissions } from "./client-finance-permissions";
+import { SecondFinanceApprover } from "./second-finance-approver";
 import { api, type WorkScopePermissionState, type WorkScopeResolution, type WorkScopeKey } from "@/lib/api";
 
 const KEYS: Array<{ key: WorkScopeKey; label: string; hint: string }> = [
@@ -39,6 +40,13 @@ const EFFECT_LABEL: Record<WorkScopeResolution, string> = {
 };
 const TASK_CREATE_LABEL: Record<WorkScopeResolution, string> = { NONE: "İzin yok", ALLOW: "Görev açabilir", DENY: "Açık ret (görev açamaz)" };
 const effectLabels = (key: WorkScopeKey) => (key === TASK_CREATE.key ? TASK_CREATE_LABEL : EFFECT_LABEL);
+
+/** Mali izni yalnız mali yetki sahibi verir (soru 51, B). Hesabı olmayan kişide neden zaten yukarıda yazılıdır. */
+function financeLockedReason({ linked, financeAuthority }: WorkScopePermissionState): string | null {
+  if (!linked || financeAuthority?.canManage) return null;
+  if (financeAuthority && !financeAuthority.managerAssigned) return "Büronun mali yetki sahibi henüz kurulmadı; mali izinler verilemez ve değiştirilemez.";
+  return "Müvekkil mali iznini yalnız büronun mali yetki sahibi verebilir ve geri alabilir. Yönetici olmak bunun için yeterli değildir.";
+}
 
 function fmt(d: string | null): string {
   if (!d) return "";
@@ -158,7 +166,11 @@ export function WorkScopePermissionCard({
         })}
       </div>
       {state && (
-        <ClientFinancePermissions personType={personType} personId={personId} rows={state.clientFinance ?? []} disabled={loading || !!disabledReason} onChanged={load} />
+        <ClientFinancePermissions personType={personType} personId={personId} rows={state.clientFinance ?? []} disabled={loading || !!disabledReason}
+          lockedReason={financeLockedReason(state)} onChanged={load} />
+      )}
+      {state?.financeAuthority && (
+        <SecondFinanceApprover personType={personType} personId={personId} authority={state.financeAuthority} disabled={loading || !!disabledReason} onChanged={load} />
       )}
     </div>
   );

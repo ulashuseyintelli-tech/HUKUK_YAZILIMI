@@ -100,7 +100,7 @@ export async function isClientFinanceHidden(
   })) > 0;
 }
 
-const ASK = 'Bu izni büro yöneticisi kişi kartından müvekkil bazında verir.';
+const ASK = 'Bu izni büronun mali yetki sahibi kişi kartından müvekkil bazında verir.';
 /** Hangi müvekkilin eksik olduğu, kaç müvekkil olduğu ve tutar yazılmaz. */
 export const CLIENT_FINANCE_HIDDEN_NOTICE = `Mali bilgilerin tamamını görme izniniz olmadığı için gösterilmiyor. ${ASK}`;
 export const CLIENT_FINANCE_SCOPE_DENIED = {
