@@ -84,6 +84,13 @@ export function buildFeeBuckets(
       undated.push({ claimItemId: input.id, amount: source.amount, currency, kind: 'UNRESOLVED', reasonCode: 'FEE_DAY_MISSING' });
       warnings.push({ claimItemId: input.id, currency, code: 'FEE_DAY_MISSING', message: feeDayMissingMessage(label, earlier.date) });
     }
+    // Kalem bakiyede kalır (dışarıda bırakılması ürün kararıdır); aynı hesapta o güne kadarki ödeme yer almadığından sessiz geçilmez
+    if (bornOn && bornOn > ctx.asOfDate) {
+      warnings.push({
+        claimItemId: input.id, currency, code: 'FEE_DAY_AFTER_AS_OF',
+        message: `${label}: günü (${bornOn.split('-').reverse().join('.')}) hesap gününden sonra ama borca eklendi. Bu kalemin o gün istenip istenmeyeceğini kontrol edin.`,
+      });
+    }
     const base = {
       id: source.sourceItemId,
       amount: source.amount,

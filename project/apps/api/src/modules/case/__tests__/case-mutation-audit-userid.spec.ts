@@ -45,6 +45,7 @@ const zeroFootprintCounts = () => ({
   icrabotTimelineEntry: { count: jest.fn().mockResolvedValue(0) },
   caseDocument: { count: jest.fn().mockResolvedValue(0) },
   unownedExpense: { count: jest.fn().mockResolvedValue(0) },
+  interestCalculationRecord: { count: jest.fn().mockResolvedValue(0) },
 });
 
 describe('WP-1c-2 — CASE update/delete/batchUpdate audit actor userId', () => {
@@ -57,6 +58,17 @@ describe('WP-1c-2 — CASE update/delete/batchUpdate audit actor userId', () => 
     expect(auditLog).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'UPDATE', entityType: 'CASE', entityId: 'case-1', userId: ACTOR }),
     );
+  });
+
+  it('döviz talep alanı değişince önceki değer de ize yazılır (G-9)', async () => {
+    const { service, auditLog } = makeSvc();
+    const before = { id: 'case-1', fileNumber: 'F1', currency: 'USD', fxClaimForm: null, fxRate: 40, fxRateSource: 'Sentetik kur', exchangeDate: null, claimItems: [] };
+    (service as any).findOne = jest.fn(async () => before);
+    (service as any).prisma = withCaseOrderTransaction({ case: { update: jest.fn(async () => ({ fileNumber: 'F1' })) } });
+
+    await (service as any).update('t1', 'case-1', { fxRate: null, fxRateSource: null }, ACTOR);
+
+    expect(auditLog).toHaveBeenCalledWith(expect.objectContaining({ oldValues: { fxRate: 40, fxRateSource: 'Sentetik kur' } }));
   });
 
   it('delete → CASE DELETE audit userId = actor (CS2: logInTransaction ile tx içinde)', async () => {

@@ -21,6 +21,7 @@ type Counts = {
   ledgerEntry?: number; claimItem?: number; due?: number; tebligat?: number;
   expenseRequest?: number; task?: number; decisionLog?: number; timelineEntry?: number; caseDocument?: number;
   unownedExpense?: number; movement?: string;
+  calculationRecord?: number;
 };
 
 function setup(counts: Counts = {}, opts: { deleteError?: any } = {}) {
@@ -43,6 +44,7 @@ function setup(counts: Counts = {}, opts: { deleteError?: any } = {}) {
     icrabotTimelineEntry: mkCount(counts.timelineEntry),
     caseDocument: mkCount(counts.caseDocument),
     unownedExpense: mkCount(counts.unownedExpense),
+    interestCalculationRecord: mkCount(counts.calculationRecord),
   };
   // Soru 68: hareket denetiminin öteki sayaçları (avans defteri, yevmiye, banka eşleşmesi …).
   const movement = financialMovementCounts(counts.movement);
@@ -78,6 +80,7 @@ function setup(counts: Counts = {}, opts: { deleteError?: any } = {}) {
     icrabotTimelineEntry: { count: counters.icrabotTimelineEntry },
     caseDocument: { count: counters.caseDocument },
     unownedExpense: { count: counters.unownedExpense },
+    interestCalculationRecord: { count: counters.interestCalculationRecord },
     $transaction: transaction,
   };
 
@@ -124,6 +127,7 @@ describe('CBND-4 (H7) + CS2 CaseService.delete() — footprint guard', () => {
     ['IcrabotTimelineEntry', { timelineEntry: 7 }],
     ['CaseDocument', { caseDocument: 1 }],
     ['UnownedExpense', { unownedExpense: 1 }], // soru 14 (A)
+    ['InterestCalculationRecord', { calculationRecord: 1 }],
   ] as [string, Counts][])('CS2: %s var → ConflictException CASE_DELETE_FINANCIAL_ACTIVITY, transaction açılmaz', async (label, counts) => {
     const { service, transaction } = setup(counts);
 

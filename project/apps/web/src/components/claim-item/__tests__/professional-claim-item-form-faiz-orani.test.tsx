@@ -65,6 +65,18 @@ const satir = (container: HTMLElement, basi: string) =>
 
 const faizIstekleri = () => vi.mocked(apiClient.post).mock.calls.filter(([url]) => url === "/interest-engine/preview").map(([, body]) => body as any);
 
+describe("çek / senet: avans yalnız öneridir (H-10)", () => {
+  it.each(["CEK", "SENET"])("%s kaleminde yasal faiz seçilir ve seçim kalır", async (kalemTuru) => {
+    await goster({ kalemTuru, takipOncesiFaiz: "TICARI_DEGISEN", takipSonrasiFaiz: "TICARI_DEGISEN" });
+    const secim = () => (screen.getAllByRole("combobox") as HTMLSelectElement[]).find((s) => Array.from(s.options).some((o) => o.value === "AKDI"))!;
+    await waitFor(() => expect(Array.from(secim().options).find((o) => o.value === "YASAL")?.disabled).toBe(false));
+    expect(secim().value).toBe("TICARI_DEGISEN");
+    fireEvent.change(secim(), { target: { value: "YASAL" } });
+    await waitFor(() => expect(faizIstekleri().some((body) => body.interestType === "LEGAL_3095")).toBe(true));
+    expect(secim().value).toBe("YASAL");
+  });
+});
+
 describe("faiz türü seçenekleri ve dönem dökümü", () => {
   const secenekler = () => Array.from((screen.getAllByRole("combobox") as HTMLSelectElement[]).find((s) => Array.from(s.options).some((o) => o.value === "AKDI"))!.options);
 

@@ -114,6 +114,14 @@ describe('RateSyncService — oranlar dönem kuralıyla yazılır', () => {
     expect(warning()).toMatch(/17\.09\.2025 gününden beri kayıtlı eski satırın \(%42,25\).*kullanılmıyor/);
   });
 
+  it('yönlendirme izlenmez: anahtar başka adrese taşınamaz', async () => {
+    await run('2026-12-18', answer([['20-12-2025', '39.75'], ['17-12-2026', '37.75']]));
+    for (const [, init] of (fetchWithTimeout as jest.Mock).mock.calls) expect(init).toMatchObject({ redirect: 'manual' });
+    report.mockClear();
+    expect(await run('2026-12-18', async () => ({ ok: false, status: 302, redirected: false }))).toEqual([]);
+    expect(warning()).toContain('başka bir sayfa');
+  });
+
   it('alan adı alt çizgili gelse de okunur', async () => {
     rows = [];
     expect(await run('2026-12-18', answer([['20-12-2025', '39.75'], ['17-12-2026', '37.75']], ['TP_PY_AVANS', 'TP_PY_REESKONT']))).toHaveLength(3);

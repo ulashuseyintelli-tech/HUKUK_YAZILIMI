@@ -59,30 +59,30 @@ interface TakipTipiConfig {
   donemsel?: boolean;
   /** Varsayılan olarak ticari iş mi? */
   defaultCommercial?: boolean;
-  /** Faiz türü değiştirilebilir mi? (kambiyo için false) */
+  /** false: öneri yeniden hesaplanınca kullanıcının seçtiği tür ezilmez. Seçim listesini kapatmaz. */
   canOverrideInterest?: boolean;
 }
 
 const TAKIP_TIPI_CONFIG: Record<string, TakipTipiConfig> = {
   CEK: {
     label: "Çek",
-    faizTuru: "TICARI_DEGISEN", // TTK gereği zorunlu
+    faizTuru: "TICARI_DEGISEN", // öneri: avans istenebilir (3095 s.K. m.2/2)
     tazminatOrani: 0.10,
     komisyonOrani: 0.003,
     zorunluAlanlar: ["tutar", "vadeTarihi", "cekSeriNo", "bankaVeSube"],
     ekBilgiler: "cekBilgileri",
     defaultCommercial: true,
-    canOverrideInterest: false, // Kambiyo için değiştirilemez
+    canOverrideInterest: false, // öneri değişse de kullanıcının seçtiği tür ezilmez
   },
   SENET: {
     label: "Senet/Bono",
-    faizTuru: "TICARI_DEGISEN", // TTK gereği zorunlu
+    faizTuru: "TICARI_DEGISEN", // öneri: avans istenebilir (3095 s.K. m.2/2)
     tazminatOrani: 0,
     komisyonOrani: 0.003,
     zorunluAlanlar: ["tutar", "vadeTarihi"],
     ekBilgiler: "senetBilgileri",
     defaultCommercial: true,
-    canOverrideInterest: false, // Kambiyo için değiştirilemez
+    canOverrideInterest: false, // öneri değişse de kullanıcının seçtiği tür ezilmez
   },
   KIRA: {
     label: "Kira Alacağı",

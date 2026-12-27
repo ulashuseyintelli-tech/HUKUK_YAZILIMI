@@ -3872,12 +3872,15 @@ export class CaseService {
     });
 
     // Audit log
+    const changedFx = FX_CLAIM_KEYS.filter((key) => data[key] !== undefined);
     await this.auditService.log({
       tenantId,
       action: 'UPDATE',
       entityType: 'CASE',
       entityId: id,
       userId, // WP-1c-2: user-driven CASE update → actor zorunlu
+      // Döviz talebi borcu değiştirir: yeni değerin yanında önceki de yazılır
+      ...(changedFx.length > 0 ? { oldValues: Object.fromEntries(changedFx.map((key) => [key, (existing as any)[key] ?? null])) } : {}),
       newValues: data,
       description: `Takip güncellendi: ${updated?.fileNumber}`,
     });
@@ -3905,7 +3908,7 @@ export class CaseService {
     const [
       collectionCount, offsetCount, payoutCount, manualReversalCount,
       ledgerEntryCount, claimItemCount, dueCount, tebligatCount, expenseRequestCount,
-      taskCount, decisionLogCount, timelineEntryCount, documentCount, unownedExpenseCount, hasMovement,
+      taskCount, decisionLogCount, timelineEntryCount, documentCount, unownedExpenseCount, hasMovement, calculationRecordCount,
     ] = await Promise.all([
       db.collection.count({ where: { tenantId, caseId } }),
       db.clientOffset.count({ where: { tenantId, OR: [{ payableCaseId: caseId }, { expenseCaseId: caseId }] } }),
@@ -3926,6 +3929,8 @@ export class CaseService {
       limited ? 0 : db.unownedExpense.count({ where: { tenantId, caseId } }),
       // Yukarıdaki sayaçlarda olmayan hareketler: avans defteri, yevmiye, eşleşmiş banka hareketi, ekstre satırı, haciz masrafı ödemesi.
       caseHasFinancialMovement(db, tenantId, caseId),
+      // Hesap kaydı: kısıtlı rol okuyamaz; o rolün hiçbir tabloda silme hakkı da yoktur.
+      limited ? 0 : db.interestCalculationRecord.count({ where: { tenantId, caseId } }),
     ]);
 
     const blockers: string[] = [];
@@ -3946,6 +3951,7 @@ export class CaseService {
     if (hasMovement && !collectionCount && !offsetCount && !payoutCount && !manualReversalCount && !ledgerEntryCount && !unownedExpenseCount) {
       blockers.push('mali hareket (avans, ödeme, yevmiye ya da banka eşleşmesi)');
     }
+    if (calculationRecordCount > 0) blockers.push(`${calculationRecordCount} hesap kaydı (InterestCalculationRecord)`);
 
     if (blockers.length > 0) {
       throw new ConflictException({

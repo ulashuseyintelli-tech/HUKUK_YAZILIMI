@@ -1,12 +1,24 @@
 /** K-05 / K-24: masraf ve fer'iler bakiyede, mahsupta ve — yalnız kendi dayanağıyla — faizde ayrı kalemdir. */
 import { balance, balanceService, day, feri, payment, principal, rate } from './r06f-balance.fixture';
 import { toCaseBalanceDisplay } from '../case-balance-display';
+import { buildCaseBalanceSnapshotReadiness } from '../case-balance-snapshot-readiness';
 
 const cost = (id: string, amount: number, date: string) => feri(id, 'EXPENSE', amount, { issueDate: day(date) });
 const fee = (extra: Record<string, unknown> = {}) =>
   feri('v1', 'ATTORNEY_FEE', 2000, { issueDate: day('2025-01-01'), description: 'İlam vekâlet ücreti', ...extra });
 const accrues = { interestAccrualStatus: 'ACCRUES', interestTypeCode: 'LEGAL_3095', interestStartDate: day('2025-01-11'), interestStartDateProvenance: 'JUDGMENT_DATE' };
 const only = (result: Awaited<ReturnType<typeof balance>>) => result.currencyResults[0].result!;
+
+it('MT-5: günü hesap gününden sonra olan kalem borçta kalır ama söylenir', async () => {
+  const items = [principal('p1', 10000, '2025-01-01'), cost('m1', 700, '2025-06-01'), cost('m2', 50, '2025-01-05')];
+  const result = await balance({ items }, '2025-01-11');
+  const warnings = result.diagnostics.perCurrency.filter((d) => d.code === 'FEE_DAY_AFTER_AS_OF');
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0].message).toContain('01.06.2025');
+  expect(only(result).totalDue).toBe(10850);
+  expect(only(result).policyWarnings!.map((w) => w.message).join()).toContain('01.06.2025');
+  expect(buildCaseBalanceSnapshotReadiness(result).blockers).toEqual([]);
+});
 
 describe('K-05: masraf ve fer\'i mahsuba girer', () => {
   it('ödeme önce masrafa, sonra fer\'iye, sonra faize, en son anaparaya gider; faiz kalan anaparadan işler', async () => {

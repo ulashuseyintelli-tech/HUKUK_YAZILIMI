@@ -86,3 +86,10 @@ describe('K-44 — ön izleme dönem dökümü', () => {
     expect(response.error!.message).toMatch(/yazın/);
   });
 });
+
+it('T-12: döviz alacağında yazılı oranın kaynağı yoksa geçici arıza değil gerçek neden söylenir', async () => {
+  const response = await setup([]).preview(body({ currency: 'USD', interestType: InterestTypeCode.CONTRACTUAL, fixedRate: 10 }), 'kiraci');
+  expect(response).toMatchObject({ success: false, error: { code: 'RATE_NOT_FOUND' } });
+  expect(response.error!.message).toContain('oran çizelgesinde');
+  expect(response.error!.message).not.toMatch(/yeniden deneyin|yöneticinize/);
+});
