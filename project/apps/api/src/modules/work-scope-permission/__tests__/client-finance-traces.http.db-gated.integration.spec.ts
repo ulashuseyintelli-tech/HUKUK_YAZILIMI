@@ -297,6 +297,10 @@ dbDescribe('Soru 17 — müvekkil mali kaydının varlığını açan izler (ger
       await w.allow(w.partner, w.b);
       const full = await run();
       expect([full.scanned, outcomes(full), full.targets.length, full.incomplete]).toEqual([2, 2, 2, undefined]);
+      // Dosyası olmayan izinsiz müvekkilin satırı da düşer: eksik sayaç tam gibi gösterilmez.
+      const third = (await db.client.create({ data: { tenantId: w.tenantId, type: 'INDIVIDUAL', firstName: 'Sentetik', lastName: 'Dorduncu', displayName: 'Sentetik Dorduncu' } })).id;
+      const dropped = await run();
+      expect([dropped.scanned, dropped.targets.length, dropped.incomplete]).toEqual([2, 2, true]);
     } finally {
       delete process.env[MONTHLY];
     }

@@ -98,7 +98,7 @@ export class ClientStatementController {
     // Sayaçlar da dönen satırlardandır: büro toplamı, gizli müvekkilin gönderimini fark olarak verirdi.
     const partial = ids && {
       ...tallyMonthlyTargets(targets), scanned: new Set(targets.map((target) => target.clientId)).size, targets,
-      ...(await isClientFinanceHidden(this.prisma, req.user.tenantId, req.user.id, { office: true }) ? { incomplete: true } : {}),
+      ...(targets.length !== result.targets.length || await isClientFinanceHidden(this.prisma, req.user.tenantId, req.user.id, { office: true }) ? { incomplete: true } : {}),
     };
     return { record: 'CLIENT_STATEMENT_MONTHLY_DELIVERY_MANUAL_RUN', tenantId: req.user.tenantId, result: { ...result, ...partial } };
   }
