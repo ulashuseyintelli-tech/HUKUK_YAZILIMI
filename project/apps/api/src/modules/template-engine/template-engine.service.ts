@@ -10,6 +10,8 @@ import {
   getDebtorRoleLabelFromEnum,
   isKambiyoKind,
   isTemplateEligibleClaimItem,
+  NO_ACTIVE_CLAIM_CODE,
+  NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE,
   normalizeClientTemplateData,
   orderLawyersForSignature,
   resolveProceedingSelection,
@@ -663,6 +665,9 @@ export class TemplateEngineService {
     const selection = resolveProceedingSelection(classificationSource, instrumentInfos.map((i) => String(i.type || '')));
     if (documentType) {
       assertCaseDocumentRequirements({ selection, source: classificationSource, documentType, court, evidence: { judgments, claimItems: caseRecord.claimItems, leaseCount } });
+    }
+    if (documentType && hasClaimItemRecords && eligibleClaimItems.length === 0) {
+      throw new BadRequestException({ code: NO_ACTIVE_CLAIM_CODE, message: NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE });
     }
     // Soru 6-A: kimlik erişim izinden ÖNCE
     if (!interestDemanded && (await hasPendingInterestDeclaration(this.prisma, tenantId, eligibleClaimItems.map((item: any) => item.id)))) {

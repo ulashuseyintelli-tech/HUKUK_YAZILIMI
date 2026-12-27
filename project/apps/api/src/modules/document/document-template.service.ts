@@ -2,7 +2,7 @@ import { assertCaseOutputAllowed, findIlamRecordWarning } from '../template-engi
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { DUE_OVERLAY_CLAIM_ITEM_SELECT } from '../case/due-canonical-overlay';
-import { assertSingleCurrency, DOCUMENT_CLAIM_ITEM_EXTRA_SELECT, resolveDocumentAmounts } from './document-amounts';
+import { assertActiveClaim, assertSingleCurrency, DOCUMENT_CLAIM_ITEM_EXTRA_SELECT, resolveDocumentAmounts } from './document-amounts';
 import { resolveClientAddress } from '../client/client-address-resolver';
 import { effectiveClientIdentityNo } from '../client/client-effective-identity';
 import { protectCaseDocumentClients, type CaseDocumentIdentityAccess } from '../client/client-document-identity';
@@ -185,7 +185,7 @@ export class DocumentTemplateService {
   /// - DocumentTemplateService.generateDocument() → /documents/case/:caseId/generate/:templateCode şablon verisi
   /// </remarks>
   // Y-60 (16-A): `identityAccess` yalnız alacaklı numarasını basan şablonda verilir; verilmezse numara maskeli kalır.
-  async prepareVariablesFromCase(caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess, output: { printsAmounts?: boolean } = {}): Promise<TemplateVariables> {
+  async prepareVariablesFromCase(caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess, output: { isProceeding?: boolean; printsAmounts?: boolean } = {}): Promise<TemplateVariables> {
     // CLIENT-SEC-H2B: fail-closed (CLIENT-SEC-H1 S2 / template-engine.service.ts::getCaseData'nın
     // aynı deseni, document.service.ts::prepareDocumentData ile tutarlı). Opsiyonel-tenantId
     // fail-open fallback KALDIRILDI; tüm production çağıranlar zaten zorunlu tenantId geçiriyor.
@@ -229,6 +229,7 @@ export class DocumentTemplateService {
       caseData,
       await this.prisma.claimItem.findMany({ where: { caseId, tenantId }, select: { ...DUE_OVERLAY_CLAIM_ITEM_SELECT, ...DOCUMENT_CLAIM_ITEM_EXTRA_SELECT } }),
     );
+    if (output.isProceeding) assertActiveClaim(resolved);
     if (output.printsAmounts) assertSingleCurrency(resolved);
     const { principal, interest, expenses, total } = resolved.amounts;
     const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(
@@ -357,7 +358,7 @@ export class DocumentTemplateService {
     const printsIdentity = template.templateContent.includes('creditor.identityNo');
     const variables = await this.prepareVariablesFromCase(
       caseId, tenantId, printsIdentity ? { actorUserId, document: templateCode, format: 'TEXT' } : undefined,
-      { printsAmounts: /\{\{(?:principal|interest|expenses|total)\b/.test(template.templateContent) },
+      { isProceeding, printsAmounts: /\{\{(?:principal|interest|expenses|total)\b/.test(template.templateContent) },
     );
     // Şablon metnindeki sabit "TL" yalnız TL dosyada doğrudur
     const templateContent = variables.currency === 'TRY' ? template.templateContent : template.templateContent.replace(/(\{\{\w+\}\}) TL\b/g, '$1 {{currency}}');

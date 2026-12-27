@@ -246,6 +246,16 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     expect(await codes({ bir, iki, uc })).toEqual({ bir: 'UCUNCU_KISI_ADI_EKSIK', iki: 'UCUNCU_KISI_ADI_EKSIK', uc: 'UCUNCU_KISI_ADI_EKSIK' });
   });
 
+  describe('belgeye girecek alacak yok', () => {
+    it('ödeme emri ve takip şablonu UYAP ile aynı nedenle durur; önizleme verisi okunur', async () => {
+      const code = await template('TAKIP_TALEBI_SENTETIK', 'TAKIP_TALEBI', 'Tutar: {{principal}} TL');
+      const caseId = await seedCase({ principalAmount: 77777 }, [{ ...FAIZSIZ, status: 'CANCELLED', itemType: 'PRINCIPAL' }]);
+      const calls = { emir: () => get(`/documents/case/${caseId}/payment-order`), sablon: () => get(`/documents/case/${caseId}/generate/${code}`) };
+      expect(await codes(calls)).toEqual(each(calls, 'UYAP_ETKIN_ALACAK_YOK'));
+      expect(await amounts(caseId)).toMatchObject({ total: 0 });
+    });
+  });
+
   describe('takip yolu uyarısı', () => {
     const KOD_UYARI = 'ILAMSIZ_SECILDI_ILAM_KAYDI_VAR';
 

@@ -283,6 +283,15 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
     });
   });
 
+  describe('belgeye girecek alacak yok', () => {
+    it('kalemlerin hepsi iptal / feragat: takip talebi ve ödeme emri UYAP ile aynı nedenle durur', async () => {
+      const caseId = await seedCase({}, [{ ...FAIZSIZ, status: 'CANCELLED' }, { ...FAIZSIZ, status: 'WAIVED' }]);
+      const paths = [...ratePaths(caseId), ...orderPaths(caseId).map(([name, method, path]): Path => [`emir ${name}`, method, path])];
+      expect(await outcomes(paths)).toEqual(all(paths, 'UYAP_ETKIN_ALACAK_YOK'));
+      expect(json(await call(paths[0])).message).toContain('belge oluşturulmadı');
+    });
+  });
+
   describe('faiz istenmeyen dosya', () => {
     it.each<[string, Array<Record<string, unknown>>]>([
       ['asıl alacak faizsiz kayıtlı', [FAIZSIZ]],

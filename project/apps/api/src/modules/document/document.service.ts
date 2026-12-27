@@ -4,7 +4,7 @@ import { isPrincipalClaimType, isTemplateEligibleClaimItem } from '../template-e
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { DUE_OVERLAY_CLAIM_ITEM_SELECT } from "../case/due-canonical-overlay";
-import { assertSingleCurrency, DOCUMENT_CLAIM_ITEM_EXTRA_SELECT, resolveDocumentAmounts, type ResolvedDocumentAmounts } from "./document-amounts";
+import { assertActiveClaim, assertSingleCurrency, DOCUMENT_CLAIM_ITEM_EXTRA_SELECT, resolveDocumentAmounts, type ResolvedDocumentAmounts } from "./document-amounts";
 import { TemplateService, DocumentData } from "./template.service";
 import { TDocumentDefinitions } from "pdfmake/interfaces";
 import { resolveClientAddress } from "../client/client-address-resolver";
@@ -174,6 +174,7 @@ export class DocumentService {
     resolved: ResolvedDocumentAmounts,
     output: DocumentOutput,
   ): Promise<void> {
+    if (output === 'TAKIP') assertActiveClaim(resolved);
     assertSingleCurrency(resolved);
     // Eskiden dosyadaki doğrulanmamış oranla faiz hesaplanan dosya: faiz isteniyorsa belge faizsiz de çıkmaz, durur (soru 6-A)
     const calculatesInterest =

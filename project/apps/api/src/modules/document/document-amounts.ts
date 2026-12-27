@@ -4,6 +4,8 @@ import { isInterestDemanded, type InterestDemandItem } from '../template-engine/
 import {
   computeTemplateTotals,
   isTemplateEligibleClaimItem,
+  NO_ACTIVE_CLAIM_CODE,
+  NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE,
 } from '../template-engine/template-case-classification';
 import {
   buildTemplateTotalsCurrencyStatus,
@@ -70,6 +72,8 @@ export function resolveDocumentAmounts(source: AmountSource, claimItems: readonl
     rows,
     interestDemanded: isInterestDemanded(demandItems),
     eligibleClaimItemIds: eligible.map((item) => item.id),
+    /** Takip belgesine girecek alacak yok: kalem kaydı var ama hepsi elenmiş (UYAP kuralıyla aynı). */
+    noActiveClaim: hasClaimItemRecords && eligible.length === 0,
   };
 }
 
@@ -80,6 +84,10 @@ export function assertSingleCurrency({ rows, amounts }: ResolvedDocumentAmounts)
   const status = buildTemplateTotalsCurrencyStatus(rows, { paraBirimi: amounts.currency, kaynak: 'DOSYA_PARA_BIRIMI' });
   if (status.toplamGosterilebilir) return;
   throw new BadRequestException({ code: TEMPLATE_TOTALS_CURRENCY_REJECTION_CODE, message: formatTemplateTotalsCurrencyRejection(status), paraBirimiDurumu: status });
+}
+
+export function assertActiveClaim({ noActiveClaim }: ResolvedDocumentAmounts): void {
+  if (noActiveClaim) throw new BadRequestException({ code: NO_ACTIVE_CLAIM_CODE, message: NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE });
 }
 
 /** Kalemden belge tutarı ve faiz isteği için okunan ek alanlar (`DUE_OVERLAY_CLAIM_ITEM_SELECT` üstüne). */
