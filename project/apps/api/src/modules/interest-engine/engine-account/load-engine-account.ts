@@ -13,7 +13,7 @@ export async function loadEngineAccount(
   ].filter((id) => id && id !== 'FIXED');
   const items = await prisma.claimItem.findMany({
     where: { caseId, tenantId },
-    select: { id: true, itemType: true, description: true, attorneyFeeBasis: true },
+    select: { id: true, itemType: true, description: true, attorneyFeeBasis: true, interestAccrualStatus: true },
   });
   // rate_schedule.tenantId büro (Office) kimliğidir; kiracı sınırı ilişki üzerinden kurulur
   const rates = rateIds.length === 0
@@ -22,6 +22,7 @@ export async function loadEngineAccount(
   return buildEngineAccount({
     balance,
     itemLabels: new Map(items.map((item) => [item.id, etiket(item)])),
+    accrualStatuses: new Map(items.map((item) => [item.id, item.interestAccrualStatus])),
     rateRows: new Map(rates.map((rate) => [rate.id, rate])),
   });
 }

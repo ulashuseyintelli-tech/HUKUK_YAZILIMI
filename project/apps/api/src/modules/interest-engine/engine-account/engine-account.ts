@@ -75,6 +75,8 @@ export interface EngineAccountInput {
   /** `rate_schedule` satırları; motorun yazdığı kaynak adı yerine satırın kendi kaynağı gösterilir. */
   rateRows?: ReadonlyMap<string, RateRowInfo>;
   itemLabels?: ReadonlyMap<string, string>;
+  /** Kalemin kayıtlı faiz durumu (`ACCRUES`, `NO_INTEREST`, `UNKNOWN` ya da boş). */
+  accrualStatuses?: ReadonlyMap<string, string | null>;
 }
 
 const cents = (n: number): number => Math.round((n + Number.EPSILON) * 100);
@@ -133,7 +135,7 @@ function readable(message: string, labels: ReadonlyMap<string, string>): string 
   return text;
 }
 
-export function buildEngineAccount({ balance, rateRows = new Map(), itemLabels = new Map() }: EngineAccountInput): EngineAccount {
+export function buildEngineAccount({ balance, rateRows = new Map(), itemLabels = new Map(), accrualStatuses = new Map() }: EngineAccountInput): EngineAccount {
   const versions = balance.currencyResults.find((row) => row.result)?.result ?? null;
   const unsimulated = balance.unsimulatedPrincipals ?? [];
 
@@ -192,6 +194,7 @@ export function buildEngineAccount({ balance, rateRows = new Map(), itemLabels =
     // Oransız gün varsa motor hiç sonuç vermez (RATE_COVERAGE_MISSING). Sonuç varken gelen boşluk uyarısı, oranın son gününü
     // aralık dışı sayan eski denetimden gelir ve her oran değişikliğinde yanlış alarm verir; gösterilmez.
     const uyarilar = (result.policyWarnings ?? []).filter((w) => w.severity !== 'INFO' && w.code !== InterestEngineErrorCode.E_RATE_GAP).map((w) => readable(w.message, itemLabels));
+    uyarilar.push(...feeInterestWarnings(balance, currency, new Set(states.map((state) => state.claimId)), itemLabels, accrualStatuses));
     if (masrafVeFeri == null) uyarilar.push('Masraf ve yan alacak kalemlerinden birinin tutarı ya da para birimi eksik; toplam yazılmadı.');
     if (toplamBorc != null && kalanBorc != null && Math.abs(cents(toplamBorc - applied) - cents(kalanBorc)) > 1) {
       uyarilar.push('Toplam borç, tahsilat ve kalan borç birbirini tutmuyor; hesabı belgeye taşımadan önce kontrol edin.');
@@ -256,6 +259,24 @@ function projectedCosts(balance: CaseBalanceResult, currency: string): number | 
   if (groups.some((group) => group.currency === 'UNKNOWN' && group.lines.length > 0)) return null;
   const lines = groups.filter((group) => group.currency === currency).flatMap((group) => group.lines);
   return lines.some((line) => line.amount == null) ? null : sum(lines.map((line) => line.amount ?? 0));
+}
+
+/** Faizi hesaba girmeyen masraf ve yan alacaklar. Motorun kendi kovasıyla hesapladığı kalemin uyarısını motor verir. */
+function feeInterestWarnings(
+  balance: CaseBalanceResult,
+  currency: string,
+  inEngine: ReadonlySet<string>,
+  labels: ReadonlyMap<string, string>,
+  statuses: ReadonlyMap<string, string | null>,
+): string[] {
+  const lines = balance.feeProjection.groups.filter((group) => group.currency === currency).flatMap((group) => group.lines);
+  const ids = [...new Set(lines.map((line) => line.sourceItemId))].filter((id) => !inEngine.has(id) && statuses.get(id) !== 'NO_INTEREST');
+  return ids.map((id) => {
+    const label = labels.get(id) ?? 'Yan alacak kalemi';
+    return statuses.get(id) === 'ACCRUES'
+      ? `${label}: bu kalemin faizi hesaba katılmadı.`
+      : `${label}: faiz dayanağı belirlenmedi; bu kaleme faiz hesaplanmadı.`;
+  });
 }
 
 /** Hesap servisi yanıt vermediğinde: tutar yok, neden var. */

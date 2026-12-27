@@ -87,6 +87,28 @@ describe('dosya hesabının dökümü', () => {
     expect(row.toplamBorc).toBe(Math.round((1200 + row.toplamFaiz!) * 100) / 100);
   });
 
+  // E-1: masraf ve yan alacağın faizi hesaba girmiyorsa bu, sonuçta yazılır
+  it.each([
+    ['ACCRUES', 'Yargılama Gideri: bu kalemin faizi hesaba katılmadı.'],
+    ['UNKNOWN', 'Yargılama Gideri: faiz dayanağı belirlenmedi; bu kaleme faiz hesaplanmadı.'],
+    [null, 'Yargılama Gideri: faiz dayanağı belirlenmedi; bu kaleme faiz hesaplanmadı.'],
+  ])('faizi hesaba girmeyen yan alacak uyarıyla görünür: %s', async (interestAccrualStatus, uyari) => {
+    const { account: result } = await account([
+      yasal({ id: 'A', amount: 1000 }),
+      yasal({ id: 'F', itemType: 'YARGILAMA_GIDERI', amount: 500, interestAccrualStatus, interestTypeCode: 'LEGAL_3095' }),
+    ]);
+    expect(result.paraBirimleri[0]).toMatchObject({ durum: 'HESAPLANDI', toplamFaiz: 89, masrafVeFeri: 500, uyarilar: [uyari] });
+  });
+
+  it('faiz istenmeyen ve iptal edilmiş yan alacak uyarı üretmez', async () => {
+    const { account: result } = await account([
+      yasal({ id: 'A', amount: 1000 }),
+      item({ id: 'M', itemType: 'EXPENSE', amount: 200, interestAccrualStatus: 'NO_INTEREST' }),
+      item({ id: 'X', itemType: 'EXPENSE', amount: 300, status: 'CANCELLED', interestAccrualStatus: 'UNKNOWN' }),
+    ]);
+    expect(result.paraBirimleri[0]).toMatchObject({ masrafVeFeri: 200, uyarilar: [] });
+  });
+
   it('oran eksikse faiz, toplam ve kalan boş kalır; gerekçe alacağın adını ve eksik günleri söyler', async () => {
     const { account: result } = await account([yasal({ id: 'cmkalem1', amount: 1000, description: 'Kira' })], { rates: [RATES[1]] });
     expect(result.durum).toBe('HESAPLANMADI');
