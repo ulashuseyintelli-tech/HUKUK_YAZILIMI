@@ -1,7 +1,7 @@
 /**
  * Owner kararı 27.12.2026, soru 17 (B) — müvekkil mali bilgisi ROTA ENVANTERİ verisi. Tüketen: client-finance-route-inventory.static.spec.ts.
  * Bu dosya KURAL TANIMLAMAZ (kural `client-finance-scope.ts`): her ucun müvekkil mali verisi (avans, masraf, dağıtım, ödeme, mahsup, ücret
- * sözleşmesi, cari, ekstre, mali bildirim, bunların onayı ve denetim izi) taşıyıp taşımadığını kaydeder. Yeni okuma ucu yazılmadan geçemez.
+ * sözleşmesi, cari, ekstre, mali bildirim, bunların onayı ve denetim izi; soru 61 (A): borçludan tahsilat ve ondan hesaplanan) taşıyıp taşımadığını kaydeder. Yeni okuma ucu yazılmadan geçemez.
  *
  * MALİ ucun kapısı:
  *  DEKORATOR     `@ClientFinanceScoped(...)`
@@ -26,10 +26,28 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
   "accounting-journal/accounting-journal-trial-balance.controller.ts": {
     "GET /accounting-journal/trial-balance": "ICERDE",
   },
+  "ai/ai.controller.ts": {
+    "GET /ai/case/:caseId/suggest": "DEKORATOR",
+    "GET /ai/case/:caseId/predict": "DEKORATOR",
+    "POST /ai/batch-suggest": "ICERDE",
+  },
   "audit/audit.controller.ts": {
     "GET /audit/logs": "audit/audit.service.ts::readStandard",
     "GET /audit/entity-history": "audit/audit.service.ts::readStandard",
     "GET /audit/user-activity": "audit/audit.service.ts::readStandard",
+  },
+  "automation/automation.controller.ts": {
+    "GET /automation/cases/:id/context": "DEKORATOR",
+  },
+  "balance-display-shadow-diff/balance-display-shadow-diff.controller.ts": {
+    "GET /interest-engine/case/:caseId/balance/display/shadow-diff": "DEKORATOR",
+  },
+  "balance-shadow-compare/balance-shadow-compare.controller.ts": {
+    "GET /balance-compare/case/:caseId": "DEKORATOR",
+  },
+  "bank/bank.controller.ts": {
+    "GET /bank/accounts/:id/transactions": "ICERDE",
+    "POST /bank/transactions/:id/match": "ICERDE",
   },
   "case-balance/case-balance.controller.ts": {
     "GET /cases/:caseId/balance": "ICERDE",
@@ -47,10 +65,35 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
     "POST /cases/:caseId/receipts": "case-balance/case-receipt.service.ts::access",
     "GET /cases/:caseId/receipts/:receiptId/content": "case-balance/case-receipt.service.ts::access",
   },
+  "case/case-payment-preview.controller.ts": {
+    "POST /cases/:caseId/payment-preview": "DEKORATOR",
+  },
   "case/case.controller.ts": {
     "GET /cases": "case/case.service.ts::findAll",
+    "GET /cases/:id": "case/case.service.ts::findOneVisible",
     "DELETE /cases/:id": "case/case.service.ts::assertNoCaseFootprint",
+    "GET /cases/:id/timeline": "case/case.service.ts::getTimeline",
     "GET /cases/:id/collections": "case/case.service.ts::getCaseCollections",
+    "POST /cases/:id/collections": "DEKORATOR",
+    "PATCH /cases/:id/collections/:collectionId": "DEKORATOR",
+    "POST /cases/:id/collections/:collectionId/cancel": "DEKORATOR",
+    "POST /cases/:id/collections/:collectionId/allocation/complete": "DEKORATOR",
+    "DELETE /cases/:id/collections/:collectionId": "DEKORATOR",
+    "GET /cases/:id/finance-summary": "DEKORATOR",
+    "GET /cases/:id/calculation-summary": "DEKORATOR",
+    "GET /cases/:id/debtor-balances": "DEKORATOR",
+    "GET /cases/:id/claim-liability": "DEKORATOR",
+  },
+  "claim-item/claim-item.controller.ts": {
+    "GET /claim-items/case/:caseId": "ICERDE",
+    "GET /claim-items/:id": "ICERDE",
+    "PUT /claim-items/:id": "claim-item/claim-item.service.ts::updateFromUser",
+    "DELETE /claim-items/:id": "DEKORATOR",
+  },
+  "claim-liability/claim-liability.controller.ts": {
+    "GET /cases/:caseId/claim-liability/history": "DEKORATOR",
+    "POST /cases/:caseId/claim-liability/preview": "DEKORATOR",
+    "POST /cases/:caseId/claim-liability/request": "DEKORATOR",
   },
   "client-approval/client-approval.controller.ts": {
     "POST /client-approvals/case/:caseId": "DEKORATOR",
@@ -168,6 +211,28 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
     "GET /clients/:clientId/operating-snapshot": "client/client.service.ts::getOperatingSnapshot",
     "GET /clients/:clientId/cases": "client/client-cases-read.service.ts::listClientCases",
   },
+  "collection/collection.controller.ts": {
+    "POST /collections": "DEKORATOR",
+    "GET /collections/:id": "DEKORATOR",
+    "GET /collections/case/:caseId": "DEKORATOR",
+    "PUT /collections/:id": "DEKORATOR",
+    "POST /collections/:id/cancel": "DEKORATOR",
+    "GET /collections/cover/:caseId": "DEKORATOR",
+    "GET /collections/summary": "ICERDE",
+    "GET /collections/check-completion/:caseId": "DEKORATOR",
+  },
+  "debtor/debtor.controller.ts": {
+    "GET /debtors/case/:caseId/:caseDebtorId": "debtor/debtor.service.ts::getCaseDebtorDetail",
+  },
+  "debtor/third-party.controller.ts": {
+    "GET /case-debtors/:caseDebtorId/external-cases": "ICERDE",
+    "POST /case-debtors/:caseDebtorId/external-cases": "ICERDE",
+    "PUT /external-cases/:id": "DEKORATOR",
+    "POST /external-cases/:id/transition-status": "DEKORATOR",
+    "POST /external-cases/:id/close": "DEKORATOR",
+    "POST /external-cases/:id/collection": "DEKORATOR",
+    "DELETE /external-cases/:id": "DEKORATOR",
+  },
   "expense-block-reason/expense-block-reason.controller.ts": {
     "POST /expense-block-reasons/case/:caseId": "ICERDE",
     "POST /expense-block-reasons/:id/resolve": "DEKORATOR",
@@ -210,6 +275,36 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
     "GET /expense-requests/case/:caseId/finance-items": "ICERDE",
     "GET /expense-requests/client/:clientId/requests": "ICERDE",
   },
+  "icrabot/v28-engine/v28-engine.controller.ts": {
+    "GET /icrabot/v28/facts/:caseId": "icrabot/v28-engine/factstore.service.ts::getSnapshot",
+    "GET /icrabot/v28/facts/:caseId/fact/:key": "icrabot/v28-engine/factstore.service.ts::getFact",
+    "GET /icrabot/v28/facts/:caseId/audit": "icrabot/v28-engine/factstore.service.ts::getAuditHistory",
+    "GET /icrabot/v28/facts/:caseId/pattern/:pattern": "icrabot/v28-engine/factstore.service.ts::getFactsByPattern",
+    "GET /icrabot/v28/facts/:caseId/audit/:key": "icrabot/v28-engine/factstore.service.ts::getKeyAuditHistory",
+    "GET /icrabot/v28/timeline/:caseId": "icrabot/v28-engine/timeline.service.ts::getTimelinePaged",
+    "GET /icrabot/v28/timeline/:caseId/stats": "icrabot/v28-engine/timeline.service.ts::getStats",
+    "GET /icrabot/v28/timeline/:caseId/summary": "icrabot/v28-engine/timeline.service.ts::getRecentSummary",
+    "GET /icrabot/v28/timeline/run/:runId": "icrabot/v28-engine/timeline.service.ts::getTimelineByRun",
+    "GET /icrabot/v28/timeline/entry/:entryId": "icrabot/v28-engine/timeline.service.ts::getEntry",
+    "GET /icrabot/v28/outbox/stats": "icrabot/v28-engine/outbox.service.ts::getStats",
+    "GET /icrabot/v28/outbox/pending": "icrabot/v28-engine/outbox.service.ts::getPendingActions",
+    "GET /icrabot/v28/outbox/dead-letter": "icrabot/v28-engine/outbox.service.ts::getDeadLetterQueue",
+    "GET /icrabot/v28/outbox/case/:caseId": "icrabot/v28-engine/outbox.service.ts::getActionsByCaseId",
+    "POST /icrabot/v28/outbox/:actionId/retry": "icrabot/v28-engine/outbox.service.ts::retryDeadAction",
+    "GET /icrabot/v28/outbox/handler-stats": "icrabot/v28-engine/action-handler.service.ts::getHandlerStats",
+    "GET /icrabot/v28/actions/:actionId": "icrabot/v28-engine/outbox.service.ts::getAction",
+    "GET /icrabot/v28/feedback/:caseId/:actionType": "icrabot/v28-engine/factstore.service.ts::getSnapshot",
+    "GET /icrabot/v28/feedback/:caseId": "icrabot/v28-engine/factstore.service.ts::getSnapshot",
+    "GET /icrabot/v28/feedback/:caseId/callbacks": "icrabot/v28-engine/factstore.service.ts::getSnapshot",
+    "GET /icrabot/v28/feedback/:caseId/last": "icrabot/v28-engine/factstore.service.ts::getSnapshot",
+  },
+  "interest-engine/interest-engine.controller.ts": {
+    "GET /interest-engine/case/:caseId/balance": "DEKORATOR",
+    "GET /interest-engine/case/:caseId/balance/display": "DEKORATOR",
+    "GET /interest-engine/records/:id": "ICERDE",
+    "GET /interest-engine/records": "ICERDE",
+    "GET /interest-engine/trace/:recordId": "ICERDE",
+  },
   "office-approval/office-approval-controlled-execution.controller.ts": {
     "POST /office-approvals/:id/execute": "office-approval/office-approval-controlled-execution.service.ts::execute",
     "POST /office-approvals/:id/reconcile": "office-approval/office-approval-controlled-execution.service.ts::reconcile",
@@ -223,8 +318,31 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
     "POST /office-approvals/:id/approve-with-changes": "ICERDE",
     "POST /office-approvals/:id/cancel": "ICERDE",
   },
+  "report/report.controller.ts": {
+    "GET /reports/dashboard": "ICERDE",
+    "GET /reports/risk": "ICERDE",
+    "GET /reports/group/:groupId": "ICERDE",
+    "GET /reports/case-debt/:caseId": "DEKORATOR",
+    "GET /reports/collection-history": "ICERDE",
+    "GET /reports/collection-summary": "ICERDE",
+  },
   "report/work-management.controller.ts": {
     "GET /reports/work-management": "report/work-management.service.ts::missingApprovers",
+  },
+  "risk/risk.controller.ts": {
+    "POST /risk/case/:caseId/analyze": "DEKORATOR",
+    "GET /risk/case/:caseId/latest": "DEKORATOR",
+    "GET /risk/case/:caseId/history": "DEKORATOR",
+    "GET /risk/high-risk": "ICERDE",
+    "GET /risk/stats": "ICERDE",
+  },
+  "scheduler/scheduler.controller.ts": {
+    "GET /scheduler/status": "ICERDE",
+  },
+  "summary-engine/summary-engine.controller.ts": {
+    "GET /summary-engine/case/:caseId": "DEKORATOR",
+    "POST /summary-engine/case/:caseId/payment": "DEKORATOR",
+    "PUT /summary-engine/claim-item/:id/demanded-amount": "DEKORATOR",
   },
   "task/task.controller.ts": {
     "GET /tasks": "task/task.service.ts::findAll",
@@ -254,8 +372,9 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
     "GET /address-tasks/debtor/:debtorId", "GET /address-tasks/overdue", "GET /address-tasks/debtor/:debtorId/has-useful-addresses",
   ],
   "ai/ai.controller.ts": [
-    "dosya öneri / belge üretimi",
-    "GET /ai/case/:caseId/suggest", "GET /ai/case/:caseId/predict", "GET /ai/stats", "GET /ai/document/templates",
+    "istatistik ve belge şablonu; tahsilat taşımaz",
+    "GET /ai/stats", "POST /ai/document/generate", "POST /ai/document/download", "POST /ai/document/template/:templateCode",
+    "GET /ai/document/templates",
   ],
   "asset-query/asset-query.controller.ts": [
     "borçlu malvarlığı sorgusu",
@@ -278,21 +397,13 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
     "GET /auth/invites",
   ],
   "automation/automation.controller.ts": [
-    "dosya otomasyon durumu",
-    "GET /automation/stats", "GET /automation/cases/:id/context", "GET /automation/cases/:id/next-action",
-  ],
-  "balance-display-shadow-diff/balance-display-shadow-diff.controller.ts": [
-    "alacak bakiyesi (borçlunun borcu)",
-    "GET /interest-engine/case/:caseId/balance/display/shadow-diff",
-  ],
-  "balance-shadow-compare/balance-shadow-compare.controller.ts": [
-    "alacak bakiyesi (borçlunun borcu)",
-    "GET /balance-compare/case/:caseId",
+    "dosya otomasyon durumu; tutar taşımaz",
+    "GET /automation/stats", "POST /automation/cases/:id/toggle-auto", "POST /automation/cases/:id/process", "GET /automation/cases/:id/next-action",
   ],
   "bank/bank.controller.ts": [
-    "büro banka hesabı ve hareketi (karar listesinde açık soru)",
-    "GET /bank/accounts", "GET /bank/accounts/:id/balance", "GET /bank/accounts/:id/transactions", "GET /bank/transactions/unmatched",
-    "GET /bank/stats",
+    "büro banka hesabı; dosyayla eşleşmemiş hareket (karar listesinde açık soru)",
+    "POST /bank/accounts", "GET /bank/accounts", "GET /bank/accounts/:id/balance", "POST /bank/accounts/:id/sync", "GET /bank/transactions/unmatched",
+    "POST /bank/transfer", "GET /bank/stats",
   ],
   "calc-preview/break-glass/controllers/break-glass.controller.ts": [
     "hesap altyapısı / teşhis",
@@ -370,19 +481,16 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
     "GET /case-status/list", "GET /case-status/:caseId/history",
   ],
   "case/case.controller.ts": [
-    "dosya kartı, ekip, alacak kalemi, borçludan tahsilat ve alacak hesabı; GET /cases/:id ve taksit uçları müvekkil avansı / masrafı döndürmez",
+    "dosya kartı, ekip, alacak kalemi ve vade; müvekkil avansı / masrafı ve borçludan tahsilat döndürmez",
     "GET /cases/stats", "GET /cases/responsible-candidates", "GET /cases/lawyer-candidates", "GET /cases/:id/responsible-person",
     "GET /cases/:id/responsibility-at", "GET /cases/:id/responsibility-history", "PATCH /cases/:id/responsible-person",
-    "PATCH /cases/:id/legal-responsible-lawyer", "GET /cases/next-file-number", "GET /cases/:id", "POST /cases", "POST /cases/opening-claim-preview",
+    "PATCH /cases/:id/legal-responsible-lawyer", "GET /cases/next-file-number", "POST /cases", "POST /cases/opening-claim-preview",
     "POST /cases/historical-import", "PUT /cases/:id", "PATCH /cases/:id", "POST /cases/suggest-type", "POST /cases/batch-update",
-    "POST /cases/fix-uyap-codes", "GET /cases/:id/notes", "POST /cases/:id/notes", "DELETE /cases/:id/notes/:noteId", "GET /cases/:id/timeline",
-    "GET /cases/:id/debtors/notifications", "PATCH /cases/:id/debtors/:caseDebtorId/notification", "GET /cases/:id/lawyers", "POST /cases/:id/lawyers",
-    "DELETE /cases/:id/lawyers/:caseLawyerId", "PATCH /cases/:id/lawyers/:caseLawyerId", "GET /cases/:id/staff", "POST /cases/:id/staff",
-    "DELETE /cases/:id/staff/:caseStaffId", "PATCH /cases/:id/staff/:caseStaffId", "GET /cases/:id/dues", "POST /cases/:id/dues",
-    "PATCH /cases/:id/dues/:dueId", "DELETE /cases/:id/dues/:dueId", "POST /cases/:id/collections", "PATCH /cases/:id/collections/:collectionId",
-    "POST /cases/:id/collections/:collectionId/cancel", "POST /cases/:id/collections/:collectionId/allocation/complete",
-    "DELETE /cases/:id/collections/:collectionId", "GET /cases/:id/finance-summary", "GET /cases/:id/calculation-summary",
-    "GET /cases/:id/debtor-balances", "GET /cases/:id/claim-liability",
+    "POST /cases/fix-uyap-codes", "GET /cases/:id/notes", "POST /cases/:id/notes", "DELETE /cases/:id/notes/:noteId",
+    "GET /cases/:id/debtors/notifications", "PATCH /cases/:id/debtors/:caseDebtorId/notification", "GET /cases/:id/lawyers",
+    "POST /cases/:id/lawyers", "DELETE /cases/:id/lawyers/:caseLawyerId", "PATCH /cases/:id/lawyers/:caseLawyerId", "GET /cases/:id/staff",
+    "POST /cases/:id/staff", "DELETE /cases/:id/staff/:caseStaffId", "PATCH /cases/:id/staff/:caseStaffId", "GET /cases/:id/dues",
+    "POST /cases/:id/dues", "PATCH /cases/:id/dues/:dueId", "DELETE /cases/:id/dues/:dueId",
   ],
   "claim-engine/claim-engine.controller.ts": [
     "alacak hesabı",
@@ -391,12 +499,12 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
     "GET /claim-engine/defaults",
   ],
   "claim-item/claim-item.controller.ts": [
-    "alacak kalemi",
-    "GET /claim-items/case/:caseId", "GET /claim-items/:id", "GET /claim-items/case/:caseId/summary",
-  ],
-  "claim-liability/claim-liability.controller.ts": [
-    "alacak sorumluluğu",
-    "GET /cases/:caseId/claim-liability/history",
+    "takipte istenen alacak; tahsil edilen tutarı döndürmez",
+    "POST /claim-items", "POST /claim-items/auto-generate", "POST /claim-items/calculate-interest", "POST /claim-items/cek-formation/preview",
+    "GET /claim-items/case/:caseId/summary", "POST /claim-items/case/:caseId/add-interest", "POST /claim-items/case/:caseId/add-expense",
+    "POST /claim-items/case/:caseId/add-fee", "POST /claim-items/case/:caseId/add-attorney-fee",
+    "POST /claim-items/case/:caseId/recalculate-interest", "POST /claim-items/case/:caseId/generate-from-rules",
+    "POST /claim-items/case/:caseId/validate", "POST /claim-items/calculate-check-penalty",
   ],
   "client-intake-link/client-intake-link.controller.ts": [
     "müvekkil bilgi formu",
@@ -480,11 +588,6 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
     "POST /clients/:clientId/poas/:poaId/file", "GET /clients/lifecycle-eligibility", "GET /clients/:id", "POST /clients",
     "POST /clients/backfill-contact-followup", "PUT /clients/:id", "DELETE /clients/:id",
   ],
-  "collection/collection.controller.ts": [
-    "borçludan tahsilat (alacak); dağıtım durumu dönmez",
-    "GET /collections/:id", "GET /collections/case/:caseId", "GET /collections/cover/:caseId", "GET /collections/summary",
-    "GET /collections/check-completion/:caseId",
-  ],
   "cost-package/cost-package.controller.ts": [
     "büronun masraf paketi tanımı; müvekkile bağlı değil",
     "GET /cost-packages", "GET /cost-packages/:code",
@@ -504,15 +607,20 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
     "GET /debtors/:debtorId/communications", "GET /communication-templates",
   ],
   "debtor/debtor.controller.ts": [
-    "borçlu",
-    "GET /debtors/case/:caseId", "GET /debtors/case/:caseId/:caseDebtorId", "GET /debtors/case/:caseId/:caseDebtorId/service/history", "GET /debtors",
-    "GET /debtors/statistics", "GET /debtors/cross-case-notifications", "GET /debtors/case-debtors/:caseDebtorId/active-process-summary",
-    "GET /debtors/:id", "GET /debtors/:id/cross-file-alerts",
+    "borçlu kimlik, adres ve tebligat bilgisi",
+    "GET /debtors/case/:caseId", "PUT /debtors/case/:caseId/:caseDebtorId/note", "PUT /debtors/case/:caseId/:caseDebtorId/service",
+    "GET /debtors/case/:caseId/:caseDebtorId/service/history", "POST /debtors/case/:caseId/:caseDebtorId/service/retry", "GET /debtors",
+    "GET /debtors/statistics", "GET /debtors/cross-case-notifications", "POST /debtors/cross-case-notifications/:id/acknowledge",
+    "GET /debtors/case-debtors/:caseDebtorId/active-process-summary", "POST /debtors/cross-case-notifications/:id/create-task", "GET /debtors/:id",
+    "POST /debtors", "PUT /debtors/:id", "DELETE /debtors/:id", "POST /debtors/check-duplicate", "POST /debtors/:id/intelligence",
+    "POST /debtors/:id/addresses", "PUT /debtors/:id/addresses/:addressId", "GET /debtors/:id/cross-file-alerts",
+    "DELETE /debtors/:id/addresses/:addressId", "POST /debtors/:id/addresses/:addressId/set-primary",
   ],
   "debtor/third-party.controller.ts": [
-    "borçlu",
-    "GET /case-debtors/:caseDebtorId/third-parties", "GET /third-parties/overdue", "GET /case-debtors/:caseDebtorId/third-parties/with-status",
-    "GET /cases/:caseId/ihbarname-summary", "GET /case-debtors/:caseDebtorId/external-cases",
+    "üçüncü kişi ve ihbarname",
+    "GET /case-debtors/:caseDebtorId/third-parties", "POST /case-debtors/:caseDebtorId/third-parties", "PUT /third-parties/:id",
+    "DELETE /third-parties/:id", "POST /third-parties/:id/ihbarname", "POST /third-parties/:id/response", "GET /third-parties/overdue",
+    "GET /case-debtors/:caseDebtorId/third-parties/with-status", "POST /third-parties/:id/send-next", "GET /cases/:caseId/ihbarname-summary",
   ],
   "document/document.controller.ts": [
     "dosya belgesi",
@@ -601,22 +709,24 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
     "GET /icrabot/health/high-fail-selectors",
   ],
   "icrabot/v28-engine/v28-engine.controller.ts": [
-    "icra takip adımları",
-    "GET /icrabot/v28/facts/:caseId", "GET /icrabot/v28/facts/:caseId/fact/:key", "GET /icrabot/v28/facts/:caseId/flag/:key",
-    "GET /icrabot/v28/facts/:caseId/audit", "GET /icrabot/v28/facts/:caseId/pattern/:pattern", "GET /icrabot/v28/facts/:caseId/audit/:key",
-    "GET /icrabot/v28/facts/by-flag/:key", "GET /icrabot/v28/timeline/:caseId", "GET /icrabot/v28/timeline/:caseId/stats",
-    "GET /icrabot/v28/timeline/:caseId/summary", "GET /icrabot/v28/timeline/run/:runId", "GET /icrabot/v28/timeline/entry/:entryId",
-    "GET /icrabot/v28/runs/:runId", "GET /icrabot/v28/runs/case/:caseId", "GET /icrabot/v28/runs/stats", "GET /icrabot/v28/outbox/stats",
-    "GET /icrabot/v28/outbox/pending", "GET /icrabot/v28/outbox/dead-letter", "GET /icrabot/v28/outbox/case/:caseId",
-    "GET /icrabot/v28/outbox/handlers", "GET /icrabot/v28/outbox/handler-stats", "GET /icrabot/v28/outbox/locks", "GET /icrabot/v28/actions/:actionId",
-    "GET /icrabot/v28/rules/active", "GET /icrabot/v28/rules/packs", "GET /icrabot/v28/rules/versions/:packName/:ruleKey",
-    "GET /icrabot/v28/compute/engines", "GET /icrabot/v28/scenarios", "GET /icrabot/v28/feedback/:caseId/:actionType",
-    "GET /icrabot/v28/feedback/:caseId", "GET /icrabot/v28/feedback/:caseId/callbacks", "GET /icrabot/v28/feedback/:caseId/last",
+    "icra takip adımları; tahsilat olayı taşımaz",
+    "POST /icrabot/v28/events", "POST /icrabot/v28/events/batch", "GET /icrabot/v28/facts/:caseId/flag/:key", "POST /icrabot/v28/facts/:caseId/batch",
+    "POST /icrabot/v28/facts/:caseId/fact/:key", "POST /icrabot/v28/facts/:caseId/flag/:key", "POST /icrabot/v28/facts/:caseId/increment/:key",
+    "POST /icrabot/v28/facts/:caseId/append/:key", "DELETE /icrabot/v28/facts/:caseId", "POST /icrabot/v28/facts/:caseId/clear",
+    "GET /icrabot/v28/facts/by-flag/:key", "POST /icrabot/v28/facts/bulk-snapshot", "GET /icrabot/v28/runs/:runId",
+    "GET /icrabot/v28/runs/case/:caseId", "GET /icrabot/v28/runs/stats", "POST /icrabot/v28/outbox/process",
+    "POST /icrabot/v28/outbox/process-retryable", "GET /icrabot/v28/outbox/handlers", "GET /icrabot/v28/outbox/locks",
+    "POST /icrabot/v28/outbox/execute-direct", "POST /icrabot/v28/outbox/dispatch-batch", "GET /icrabot/v28/rules/active",
+    "GET /icrabot/v28/rules/packs", "POST /icrabot/v28/rules/reload", "POST /icrabot/v28/rules", "POST /icrabot/v28/rules/disable-revision",
+    "POST /icrabot/v28/rules/disable-rule", "POST /icrabot/v28/rules/enable-rule", "POST /icrabot/v28/rules/pin-version",
+    "GET /icrabot/v28/rules/versions/:packName/:ruleKey", "GET /icrabot/v28/compute/engines", "POST /icrabot/v28/compute/:engineName",
+    "POST /icrabot/v28/seed/:caseId", "POST /icrabot/v28/seed/:caseId/uyap-events", "GET /icrabot/v28/scenarios",
+    "POST /icrabot/v28/scenarios/run/:scenarioKey", "POST /icrabot/v28/scenarios/run-all", "POST /icrabot/v28/scenarios/run-custom",
+    "POST /icrabot/v28/feedback/callback",
   ],
   "interest-engine/interest-engine.controller.ts": [
-    "faiz (alacak)",
-    "GET /interest-engine/case/:caseId/balance", "GET /interest-engine/case/:caseId/balance/display", "GET /interest-engine/records/:id",
-    "GET /interest-engine/records", "GET /interest-engine/trace/:recordId", "GET /interest-engine/metrics", "GET /interest-engine/health",
+    "faiz oranı, önizleme ve sağlık; dosya tahsilatını okumaz",
+    "POST /interest-engine/calculate", "POST /interest-engine/preview", "GET /interest-engine/metrics", "GET /interest-engine/health",
   ],
   "lawyer/lawyer.controller.ts": [
     "büro kişisi",
@@ -726,23 +836,19 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
     "GET /related-lawsuits/generate/karsiliksiz-cek/:caseId/word",
   ],
   "report/report.controller.ts": [
-    "dosya, alacak ve borçludan tahsilat raporları; müvekkil avansı, masrafı, payı içermez",
-    "GET /reports/dashboard", "GET /reports/client", "GET /reports/personel", "GET /reports/lawyer-workload", "GET /reports/task-performance",
-    "GET /reports/pre-haciz-risk-distribution", "GET /reports/risk", "GET /reports/group/:groupId", "GET /reports/durum-etiketi",
-    "GET /reports/cases-with-summary", "GET /reports/risk-summary", "GET /reports/export/cases", "GET /reports/case-debt/:caseId",
-    "GET /reports/interest/:caseId", "GET /reports/collection-history", "GET /reports/collection-summary",
+    "dosya, alacak ve iş yükü raporları; tahsilat, müvekkil avansı, masrafı ve payı içermez",
+    "GET /reports/client", "GET /reports/personel", "GET /reports/lawyer-workload", "GET /reports/task-performance",
+    "GET /reports/pre-haciz-risk-distribution", "GET /reports/durum-etiketi", "GET /reports/cases-with-summary", "GET /reports/risk-summary",
+    "GET /reports/export/cases", "GET /reports/interest/:caseId",
   ],
   "reporting-line/reporting-line.controller.ts": [
     "büro hiyerarşisi",
     "GET /reporting-lines", "GET /reporting-lines/eligible", "GET /reporting-lines/reconciliation",
   ],
-  "risk/risk.controller.ts": [
-    "borçlu riski",
-    "GET /risk/case/:caseId/latest", "GET /risk/case/:caseId/history", "GET /risk/high-risk", "GET /risk/stats",
-  ],
   "scheduler/scheduler.controller.ts": [
-    "zamanlanmış iş durumu",
-    "GET /scheduler/status",
+    "zamanlanmış işi elle başlatma; dosya bilgisi döndürmez",
+    "POST /scheduler/run-all", "POST /scheduler/check/payment-orders", "POST /scheduler/check/nafaka", "POST /scheduler/check/mts",
+    "POST /scheduler/check/uyap-retry",
   ],
   "seed/seed.controller.ts": [
     "örnek veri",
@@ -753,8 +859,8 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
     "GET /staff", "GET /staff/:id", "GET /staff/:id/account-reopen-review",
   ],
   "summary-engine/summary-engine.controller.ts": [
-    "alacak özeti",
-    "GET /summary-engine/case/:caseId", "GET /summary-engine/rules", "GET /summary-engine/buckets", "GET /summary-engine/allocation-order",
+    "özet kuralları",
+    "GET /summary-engine/rules", "GET /summary-engine/buckets", "GET /summary-engine/allocation-order",
   ],
   "tariff/tariff.controller.ts": [
     "tarife",

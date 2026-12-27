@@ -75,6 +75,7 @@ import {
 } from "./debtor-cross-case-notification.service";
 // MPB-028(a) PR-4: LEGAL_TIME_CUTOVER flag altında kanonik finalizationDate kaynağı.
 import { LegalPeriodCalculationService } from "@/modules/legal-deadline/legal-period-calculation.service";
+import { caseRecoveryHidden, RECOVERY_HIDDEN } from "../work-scope-permission/case-recovery-scope";
 
 // ==================== PR-D5-a: DEPRECATED addressType/isMernis → KANONİK type/source ====================
 // Frontend hâlâ DTO addressType (EV/IS/TEBLIGAT/MERNIS/KEP) + isMernis gönderir; backend KANONİK
@@ -335,7 +336,9 @@ export interface DebtorDetailDTO extends DebtorListItemDTO {
   service: ServiceDTO;
   assets: AssetsDTO;
   riskFlags: string[];
-  financialSummary?: DebtorFinancialSummaryDTO;
+  /** Müvekkil mali izni yoksa null; `recoveryHidden` nedeni ekrana taşır (soru 61). */
+  financialSummary?: DebtorFinancialSummaryDTO | null;
+  recoveryHidden?: true;
   staleDays?: number;
   quickNote?: string;
   issues: DebtorIssue[];
@@ -2359,7 +2362,7 @@ export class DebtorService {
   /**
    * Get detailed debtor info for drawer
    */
-  async getCaseDebtorDetail(tenantId: string, caseId: string, caseDebtorId: string): Promise<DebtorDetailDTO> {
+  async getCaseDebtorDetail(tenantId: string, caseId: string, caseDebtorId: string, actorUserId?: string): Promise<DebtorDetailDTO> {
     const caseDebtor = await this.prisma.caseDebtor.findFirst({
       where: { 
         id: caseDebtorId, 
@@ -2386,7 +2389,9 @@ export class DebtorService {
     const issues = this.calculateDebtorIssues(caseDebtor, debtor, address, tk21_2Review);
     const alertLevel = this.getMaxAlertLevel(issues);
     const serviceStatus = (caseDebtor.serviceStatus as ServiceStatus) || "NOT_STARTED";
-    const financialSummary = await this.buildCaseDebtorFinancialSummary(tenantId, caseId, caseDebtor.id);
+    // Soru 61 (A): borçlunun tahsilat, kalan borç ve fazla ödeme özeti müvekkil mali izni ister.
+    const recoveryHidden = await caseRecoveryHidden(this.prisma, tenantId, actorUserId, caseId);
+    const financialSummary = recoveryHidden ? null : await this.buildCaseDebtorFinancialSummary(tenantId, caseId, caseDebtor.id);
     // Kesinleşme tarihi — liste (getDebtorsForCase) ile AYNI: flag'den bağımsız, GERÇEK
     // kesinleşme olgusu (owner kararı, 2026-07-14) — hiçbir canonical hesapla doldurulmaz.
     const finalizationDate = caseDebtor.deliveredAt
@@ -2464,6 +2469,7 @@ export class DebtorService {
       },
       riskFlags: this.extractRiskFlags(debtor, debtor.debtorAddresses, caseDebtor.selectedAddressId ? address?.id : undefined),
       financialSummary,
+      ...(recoveryHidden ? RECOVERY_HIDDEN : {}),
       staleDays: this.calculateStaleDays(caseDebtor.updatedAt),
       quickNote: caseDebtor.quickNote || undefined,
       issues,
@@ -3068,7 +3074,7 @@ export class DebtorService {
       await this.runServiceResultIntelligence(tenantId, caseDebtor.debtor.id, addressId, newStatus, mappedChannel, data.returnReason ?? null);
 
       // Return updated detail
-      return this.getCaseDebtorDetail(tenantId, caseId, caseDebtorId);
+      return this.getCaseDebtorDetail(tenantId, caseId, caseDebtorId, userId);
     } catch (error) {
       console.error("updateServiceStatus error:", error);
       throw error;
@@ -3233,6 +3239,6 @@ export class DebtorService {
       });
     });
 
-    return this.getCaseDebtorDetail(tenantId, caseId, caseDebtorId);
+    return this.getCaseDebtorDetail(tenantId, caseId, caseDebtorId, userId);
   }
 }

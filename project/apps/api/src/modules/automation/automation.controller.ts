@@ -5,6 +5,7 @@ import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
 import { CaseViewScoped } from "../case/case-view-scope.guard";
+import { ClientFinanceScoped } from "../work-scope-permission/client-finance-scope.guard";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
 
 // F02-D-2 dilim 5 (owner ek talimatı 30.10.2026): VIEWER otomatik modu açamaz / dosya işleyemez (2 yazma). Kapalı kural OWN-13 §51 / AK-1a / B4-B6 `ViewerWriteDenyGuard`; okuma uçları DEĞİŞMEZ.
@@ -51,6 +52,7 @@ export class AutomationController {
 
   // Dosya için bağlam bilgisi al
   @Get("cases/:id/context")
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // F02 P3 tarama S5–S7: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   async getCaseContext(@CurrentUser() user: any, @Param("id") caseId: string) {
     return this.workflowEngine.buildContext(caseId, user.tenantId);

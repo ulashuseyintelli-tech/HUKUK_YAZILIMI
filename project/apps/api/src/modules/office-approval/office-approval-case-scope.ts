@@ -1,6 +1,7 @@
 import type { OfficeApprovalRequest, Prisma } from '@prisma/client';
 import { limited } from '../../common/f03-boundary';
 import type { CaseViewScopeService } from '../case/case-view-scope.service';
+import { CLAIM_ITEM_LIABILITY_SELECTION_INTENT_VERSION } from '../claim-item/claim-item-approval.constants';
 import { isClientFinanceHidden, isClientFinanceScopeEnabled } from '../work-scope-permission/client-finance-scope';
 
 /**
@@ -44,16 +45,16 @@ export const APPROVAL_CASE_SOURCES: Readonly<Record<string, CaseSource>> = {
 /**
  * Soru 17 (B) — hedefi müvekkilin mali verisi (avans, masraf, dağıtım, ödeme, mali bildirim) olan türler: gören, karar veren ve onaycı
  * sayılan herkes ayrıca müvekkil bazında mali izin ister. Masraf talebinde talebin müvekkili, ötekilerde dosyanın BÜTÜN müvekkilleri
- * aranır. `false` = müvekkil mali verisi taşımaz (dosya durumu, alacak kalemi, borçludan tahsilat). Her tür burada sınıflanır; yazılmayan
- * tür mali sayılır (kapalı).
+ * aranır. Soru 61 (A): borçludan tahsilat (iptal) ve tahsil edilen tutarı taşıyan alacak kalemi değişikliği de malidir. `false` = müvekkil
+ * mali verisi taşımaz (dosya durumu, yeni kalem oluşumu). Her tür burada sınıflanır; yazılmayan tür mali sayılır (kapalı).
  */
 export const APPROVAL_CLIENT_FINANCE: Readonly<Record<keyof typeof APPROVAL_CASE_SOURCES, boolean>> = {
   LegalCase: false,
   CLAIM_ITEM_CASE: false,
-  CLAIM_ITEM: false,
+  CLAIM_ITEM: true,
   CLAIM_ITEM_FORMATION_INTENT: false,
   CLAIM_ITEM_FORMATION_BATCH: false,
-  COLLECTION: false,
+  COLLECTION: true,
   COLLECTION_DISPOSITION: true,
   CLIENT_PAYOUT_REQUEST: true,
   EXPENSE_PAYMENT: true,
@@ -61,8 +62,12 @@ export const APPROVAL_CLIENT_FINANCE: Readonly<Record<keyof typeof APPROVAL_CASE
   ExpenseRequest: true,
   ClientFinancialDisclosureVersion: true,
 };
-export const isClientFinanceApproval = (req: Pick<OfficeApprovalRequest, 'targetType'>): boolean =>
-  isClientFinanceScopeEnabled() && (Object.prototype.hasOwnProperty.call(APPROVAL_CLIENT_FINANCE, req.targetType) ? APPROVAL_CLIENT_FINANCE[req.targetType] : true);
+/** Toplu alacak kalemi talebinde sorumluluk seçimi tahsil edilen ve kalan tutarı taşır; ötekiler (toplu oluşum) taşımaz. */
+const carriesRecovery = (intent: unknown): boolean =>
+  (intent as { version?: unknown } | null | undefined)?.version === CLAIM_ITEM_LIABILITY_SELECTION_INTENT_VERSION;
+export const isClientFinanceApproval = (req: Pick<OfficeApprovalRequest, 'targetType'> & { savedIntent?: unknown }): boolean =>
+  isClientFinanceScopeEnabled() && (Object.prototype.hasOwnProperty.call(APPROVAL_CLIENT_FINANCE, req.targetType)
+    ? APPROVAL_CLIENT_FINANCE[req.targetType] || (req.targetType === 'CLAIM_ITEM_CASE' && carriesRecovery(req.savedIntent)) : true);
 
 /** Dosyaya bağlı OLMAYAN hedef türleri: kapsam aranmaz. Bugün böyle bir üretici yoktur; eklenirse buraya bilerek yazılır. */
 export const CASELESS_APPROVAL_TARGET_TYPES: ReadonlySet<string> = new Set<string>();

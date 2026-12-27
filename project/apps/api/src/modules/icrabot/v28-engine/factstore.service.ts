@@ -17,6 +17,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { OutboxScope } from './outbox-scope';
 import { assertCaseInScope, filterCaseIdsInScope } from './case-scope';
+import { hiddenFactKey } from './recovery-scope';
 // UYAP-LEGACY-POA-FLAG-DEPRECATION-I01: computed fact'ler ELLE yazılamaz (fail-closed).
 // Bu depo serbest anahtarlıdır ve `POST /v28-engine/:caseId/flag/:key` ile İSTEMCİ
 // TARAFINDAN erişilebilirdi → `case.has_power_of_attorney = true` gibi sahte bir yetki
@@ -81,8 +82,9 @@ export class FactStoreService {
       }),
     ]);
 
+    const hidden = await hiddenFactKey(this.prisma, scope, [caseId]); // soru 61 (A): tahsilat olayının izi
     return {
-      facts: Object.fromEntries(facts.map((f: any) => [f.key, f.value])),
+      facts: Object.fromEntries(facts.filter((f: any) => !hidden(caseId, f.key)).map((f: any) => [f.key, f.value])),
       flags: Object.fromEntries(flags.map((f: any) => [f.key, f.value])),
     };
   }
@@ -198,6 +200,7 @@ export class FactStoreService {
    */
   async getFact(caseId: string, key: string, scope: OutboxScope): Promise<any> {
     await assertCaseInScope(this.prisma as any, caseId, scope);
+    if ((await hiddenFactKey(this.prisma, scope, [caseId]))(caseId, key)) return undefined;
 
     const fact = await (this.prisma as any).icrabotCaseFact.findUnique({
       where: { caseId_key: { caseId, key } },
@@ -223,11 +226,13 @@ export class FactStoreService {
   async getAuditHistory(caseId: string, scope: OutboxScope, limit = 100): Promise<any[]> {
     await assertCaseInScope(this.prisma as any, caseId, scope);
 
-    return (this.prisma as any).icrabotFactAudit.findMany({
+    const hidden = await hiddenFactKey(this.prisma, scope, [caseId]);
+    const rows: any[] = await (this.prisma as any).icrabotFactAudit.findMany({
       where: { caseId },
       orderBy: { createdAt: 'desc' },
-      take: limit,
+      ...(hidden(caseId, 'actions.last.') ? {} : { take: limit }), // sınır, gizlenen satırların sayısını söylemesin
     });
+    return rows.filter((row) => !hidden(caseId, row.key)).slice(0, limit);
   }
 
   // ==================== v28_factstore_actions EXTENSIONS ====================
@@ -454,7 +459,8 @@ export class FactStoreService {
       ORDER BY "key"
     `;
 
-    return Object.fromEntries((facts as any[]).map((f) => [f.key, f.value]));
+    const hidden = await hiddenFactKey(this.prisma, scope, [caseId]);
+    return Object.fromEntries((facts as any[]).filter((f) => !hidden(caseId, f.key)).map((f) => [f.key, f.value]));
   }
 
   /**
@@ -462,6 +468,7 @@ export class FactStoreService {
    */
   async hasFact(caseId: string, key: string, scope: OutboxScope): Promise<boolean> {
     await assertCaseInScope(this.prisma as any, caseId, scope);
+    if ((await hiddenFactKey(this.prisma, scope, [caseId]))(caseId, key)) return false;
 
     const count = await (this.prisma as any).icrabotCaseFact.count({
       where: { caseId, key },
@@ -527,6 +534,7 @@ export class FactStoreService {
     limit = 50,
   ): Promise<any[]> {
     await assertCaseInScope(this.prisma as any, caseId, scope);
+    if ((await hiddenFactKey(this.prisma, scope, [caseId]))(caseId, key)) return [];
 
     return (this.prisma as any).icrabotFactAudit.findMany({
       where: { caseId, key },
@@ -591,7 +599,8 @@ export class FactStoreService {
     }
 
     // Populate facts
-    for (const f of facts as any[]) {
+    const hidden = await hiddenFactKey(this.prisma, scope, scopedIds);
+    for (const f of (facts as any[]).filter((row) => !hidden(row.caseId, row.key))) {
       const snapshot = result.get(f.caseId)!;
       snapshot.facts[f.key] = f.value;
     }

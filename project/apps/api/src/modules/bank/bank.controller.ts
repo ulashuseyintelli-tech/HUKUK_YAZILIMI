@@ -14,6 +14,8 @@ import {
   RECEIPT_AUTHORIZATION_SURFACES,
   ReceiptObjectScopeAuthorizationService,
 } from '../collection/receipt-object-scope-authorization.service';
+import { PrismaService } from '../../prisma/prisma.service';
+import { assertClientFinanceVisible, financeVisibleCaseIds } from '../work-scope-permission/client-finance-scope';
 import { CaseViewScopedBy } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 
@@ -51,6 +53,8 @@ export class BankController {
     @Optional()
     private receiptAuthorization?: ReceiptObjectScopeAuthorizationService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
+    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (kural açıkken eksikse kapalı).
+    @Optional() private readonly prisma?: PrismaService,
   ) {}
 
   /**
@@ -164,11 +168,14 @@ export class BankController {
     // ve tahsilat kimliği yalnız dosya aktöre görünüyorsa döner. Ayrı muhasebe izni YOK; okuma K1 ile ADMIN rolüne sınırlı (yukarıdaki AdminGuard).
     // K-EK-09: görünmeyen dosyayla eşleşmiş satırda dosyayı / kişiyi ele veren öteki serbest alanlar da boş döner (HIDDEN_CASE_MOVEMENT_FIELDS).
     const viewScope = requireCaseViewScope(this.caseViewScope);
-    if (!viewScope) return rows;
     const list = rows as Array<Record<string, unknown> & { matchedCaseId?: string | null }>;
-    const visible = await viewScope.visibleCaseIds(tenantId, actorUserId, list.map((row) => row.matchedCaseId));
+    const matched = list.map((row) => row.matchedCaseId);
+    // Soru 61 (A): eşleşme o dosyanın tahsilatıdır; mali izin yoksa satır aynı kuralla dosyasız ve kişisiz döner.
+    const finance = await financeVisibleCaseIds(this.prisma, tenantId, actorUserId, matched.filter((id): id is string => !!id));
+    if (!viewScope && !finance) return rows;
+    const visible = viewScope ? await viewScope.visibleCaseIds(tenantId, actorUserId, matched) : null;
     return list.map(({ rawData: _rawData, ...row }) =>
-      visible && row.matchedCaseId && !visible.has(row.matchedCaseId)
+      row.matchedCaseId && ((visible && !visible.has(row.matchedCaseId)) || (finance && !finance.has(row.matchedCaseId)))
         ? Object.fromEntries(Object.entries(row).map(([field, value]) => [field, HIDDEN_CASE_MOVEMENT_FIELDS.has(field) ? null : value]))
         : row,
     );
@@ -213,6 +220,8 @@ export class BankController {
       transactionId: id,
       requestedCaseId: body.caseId,
     });
+    // Soru 61 (A): eşleştirme dosyaya tahsilat yazar.
+    await assertClientFinanceVisible(this.prisma, tenantId, userId, { cases: { id: caseId } });
     const authorization = await this.receiptAuthorization.authorize({
       tenantId,
       actorUserId: userId,

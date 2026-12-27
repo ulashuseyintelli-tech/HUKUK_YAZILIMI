@@ -18,6 +18,7 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { AggregateVersionAllocator } from '../domain-event-ingest';
 import { OutboxScope } from './outbox-scope';
 import { assertCaseInScope, isCaseInScope } from './case-scope';
+import { timelineRecoveryWhere } from './recovery-scope';
 
 export type TimelineEntryType = 
   | 'UYAP_EVENT' 
@@ -134,7 +135,7 @@ export class TimelineService {
     await assertCaseInScope(this.prisma as any, caseId, scope);
 
     const limit = Math.min(options?.limit || 50, 200);
-    const where: any = { caseId };
+    const where: any = { caseId, ...(await timelineRecoveryWhere(this.prisma, scope, caseId)) };
     
     if (options?.type) where.type = options.type;
     if (options?.severity) where.severity = options.severity;
@@ -193,7 +194,7 @@ export class TimelineService {
   ): Promise<any[]> {
     await assertCaseInScope(this.prisma as any, caseId, scope);
 
-    const where: any = { caseId };
+    const where: any = { caseId, ...(await timelineRecoveryWhere(this.prisma, scope, caseId)) };
     if (options?.type) where.type = options.type;
     if (options?.severity) where.severity = options.severity;
     if (options?.source) where.source = options.source;
@@ -230,6 +231,9 @@ export class TimelineService {
     if (!(await isCaseInScope(this.prisma as any, entry.caseId, scope))) {
       return null;
     }
+    // Soru 61 (A): izinsiz kişiye tahsilat olayı da var olmayan kayıtla aynı yanıtı verir.
+    const { id } = (await timelineRecoveryWhere(this.prisma, scope, entry.caseId)) as { id?: { notIn: string[] } };
+    if (id?.notIn.includes(entry.id)) return null;
 
     return this.toApiFormat(entry);
   }
@@ -265,7 +269,7 @@ export class TimelineService {
     if (!(await isCaseInScope(this.prisma as any, run.caseId, scope))) return [];
 
     const entries = await (this.prisma as any).icrabotTimelineEntry.findMany({
-      where: { runId },
+      where: { runId, ...(await timelineRecoveryWhere(this.prisma, scope, run.caseId)) },
       orderBy: { createdAt: 'asc' },
     });
     return entries.map((e: any) => this.toApiFormat(e)); // Y-26: ham satırdaki BigInt sürüm JSON'a çevrilemez
@@ -279,7 +283,7 @@ export class TimelineService {
 
     const entries = await (this.prisma as any).icrabotTimelineEntry.groupBy({
       by: ['type'],
-      where: { caseId },
+      where: { caseId, ...(await timelineRecoveryWhere(this.prisma, scope, caseId)) },
       _count: true,
     });
 
@@ -310,6 +314,7 @@ export class TimelineService {
       where: {
         caseId,
         createdAt: { gte: since },
+        ...(await timelineRecoveryWhere(this.prisma, scope, caseId)),
       },
       select: {
         type: true,

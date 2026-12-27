@@ -121,6 +121,7 @@ import { isTaskViewScopeEnabled, TASK_VIEW_ALL_KEY, taskViewWhereFor } from "../
 import { WorkScopePermissionService } from "../work-scope-permission/work-scope-permission.service";
 import { isCaseViewScopeEnabled } from "./case-view-scope";
 import { CaseViewScopeService, embeddedExpenseScope, requireCaseViewScope } from "./case-view-scope.service";
+import { caseRecoveryHidden, hideCaseRecovery, RECOVERY_HIDDEN, RECOVERY_LIFECYCLE_ACTIONS } from "../work-scope-permission/case-recovery-scope";
 import { financeVisibleCaseIds, isClientFinanceHidden } from "../work-scope-permission/client-finance-scope";
 import { caseExpenseTotalsHidden } from "../client-settlement/expense-visibility";
 import { CASE_RECEIPT_WHERE } from "../case-balance/case-receipt";
@@ -1772,7 +1773,7 @@ export class CaseService {
             where: { action: { in: ['ICRA_ISLEMI', 'TEBLIGAT', 'HACIZ', 'TAHSILAT', 'STATUS_CHANGE'] } },
             orderBy: { createdAt: 'desc' },
             take: 1,
-            select: { createdAt: true },
+            select: { createdAt: true, action: true },
           },
           collections: {
             orderBy: { date: 'desc' },
@@ -1798,13 +1799,20 @@ export class CaseService {
     const now = new Date();
     // FINAL R01 D05-4: vekâlet durumu bütün alacaklı müvekkillerden, liste için tek sorguyla okunur.
     const hasValidPoa = await loadCasePoaCoverage(this.prisma, tenantId, cases, now);
+    // Soru 61 (A): tahsil edilen tutar, son tahsilat günü ve tahsilat oranından hesaplanan risk puanı müvekkil mali izni ister.
+    const financeVisible = await financeVisibleCaseIds(this.prisma, tenantId, actorUserId, cases.map((c) => c.id));
     // B02-EK-5: masraf ölçüsü müvekkilin dosyalarıyla ortaktır (iptal hariç; tahsil edilen = kayıtlı ödemeler).
-    const expenseSummaryOf = await loadCaseExpenseSummaries(this.prisma, tenantId, cases, expenseScope,
-      await financeVisibleCaseIds(this.prisma, tenantId, actorUserId, cases.map((c) => c.id)));
+    const expenseSummaryOf = await loadCaseExpenseSummaries(this.prisma, tenantId, cases, expenseScope, financeVisible);
     const casesWithExtras = await Promise.all(
       cases.map(async (c) => {
-        // Son işlem tarihi
-        const lastActionDate = c.lifecycleEvents?.[0]?.createdAt || null;
+        const recoveryHidden = !!financeVisible && !financeVisible.has(c.id);
+        // Son işlem tarihi (izinsiz dosyada son işlem tahsilatsa ondan önceki işlem)
+        const lastEvent = recoveryHidden && RECOVERY_LIFECYCLE_ACTIONS.includes(c.lifecycleEvents?.[0]?.action)
+          ? await this.prisma.caseLifecycle.findFirst({
+              where: { caseId: c.id, action: { in: ['ICRA_ISLEMI', 'TEBLIGAT', 'HACIZ', 'STATUS_CHANGE'] } }, orderBy: { createdAt: 'desc' }, select: { createdAt: true },
+            })
+          : c.lifecycleEvents?.[0];
+        const lastActionDate = lastEvent?.createdAt || null;
         
         // Son tahsilat tarihi
         const lastCollectionDate = c.collections?.[0]?.date || null;
@@ -1859,6 +1867,7 @@ export class CaseService {
           // Finansal özet
           totalClaim,
           totalCollected,
+          ...(recoveryHidden ? { totalCollected: null, lastCollectionDate: null, riskScore: null, ...RECOVERY_HIDDEN } : {}),
           // totalExpense, expenseCollected, expenseTotals (null → bkz. CaseExpenseSummary)
           ...expenseSummaryOf(c),
           // Masraf talebi durumu (kapsamdaki son talep)
@@ -1923,8 +1932,10 @@ export class CaseService {
       const resolvedAddress = addressByClient.get(client.id);
       return resolvedAddress ? { ...presentInternalClient(client, "CONTACT_DETAIL"), resolvedAddress } : { resolvedAddress: { line: null, source: "none" as const } };
     };
+    const recoveryHidden = await caseRecoveryHidden(this.prisma, tenantId, actorUserId, id);
     return {
       ...caseItem,
+      ...(recoveryHidden ? hideCaseRecovery(caseItem) : {}),
       // F09 K16: "Müvekkile göster / gizle" düğmesi yalnız bu değer true iken görünür; yazma ucu yetkiyi yeniden denetler.
       canChangeClientVisibility: await canChangeCaseClientVisibility(this.prisma, tenantId, id, actorUserId),
       clientId: caseItem.clientId && addressByClient.has(caseItem.clientId) ? caseItem.clientId : null,
@@ -3840,7 +3851,12 @@ export class CaseService {
       description: `Takip güncellendi: ${updated?.fileNumber}`,
     });
 
-    return updated;
+    return this.withoutRiskScore(tenantId, userId, updated);
+  }
+
+  /** Soru 61 (A): risk puanı tahsilat oranından hesaplanır; dosyayı güncelleyen izinsiz kişiye yanıtta dönmez. */
+  private async withoutRiskScore<T extends { id: string } | null>(tenantId: string, actorUserId: string | undefined, row: T): Promise<T> {
+    return row && (await caseRecoveryHidden(this.prisma, tenantId, actorUserId, row.id)) ? { ...row, riskScore: null, ...RECOVERY_HIDDEN } : row;
   }
 
   /**
@@ -3876,17 +3892,18 @@ export class CaseService {
     ]);
 
     // Y-78 + soru 17 (B): ret aynı; dosyanın bütün masraflarını ve müvekkil mali bilgilerini göremeyen kişiye adet yazılmaz.
+    // Soru 61 (A): borçludan tahsilat, defter ve tahsilatın olay kaydı da bu kapsamdadır.
     // Göremediği söylenir, bulunduğu söylenmez: satır yalnız izne bağlıdır, gizli kaydın varlığına değil.
     const hasFootprint = [collectionCount, offsetCount, payoutCount, manualReversalCount, ledgerEntryCount, claimItemCount, dueCount,
       tebligatCount, expenseRequestCount, taskCount, decisionLogCount, timelineEntryCount, documentCount].some((count) => count > 0);
     const financeHidden = hasFootprint
       && await caseExpenseTotalsHidden(this.prisma, this.caseViewScopeService, tenantId, actorUserId, caseId);
     const blockers: string[] = [];
-    if (collectionCount > 0) blockers.push(`${collectionCount} tahsilat (Collection)`);
+    if (!financeHidden && collectionCount > 0) blockers.push(`${collectionCount} tahsilat (Collection)`);
     if (!financeHidden && offsetCount > 0) blockers.push(`${offsetCount} mahsup (ClientOffset)`);
     if (!financeHidden && payoutCount > 0) blockers.push(`${payoutCount} müvekkil ödemesi (ClientPayout)`);
     if (!financeHidden && manualReversalCount > 0) blockers.push(`${manualReversalCount} manuel reversal kaydı (ClientPayoutManualReversal)`);
-    if (ledgerEntryCount > 0) blockers.push(`${ledgerEntryCount} defter kaydı (LedgerEntry)`);
+    if (!financeHidden && ledgerEntryCount > 0) blockers.push(`${ledgerEntryCount} defter kaydı (LedgerEntry)`);
     if (claimItemCount > 0) blockers.push(`${claimItemCount} alacak kalemi (ClaimItem)`);
     if (dueCount > 0) blockers.push(`${dueCount} vade kaydı (Due)`);
     if (tebligatCount > 0) blockers.push(`${tebligatCount} tebligat (Tebligat)`);
@@ -3894,7 +3911,7 @@ export class CaseService {
     if (financeHidden) blockers.push('müvekkil mali kaydı (görme yetkiniz olmadığı için bulunup bulunmadığı, türü ve adedi gösterilmiyor)');
     if (taskCount > 0) blockers.push(`${taskCount} görev (Task)`);
     if (decisionLogCount > 0) blockers.push(`${decisionLogCount} karar kaydı (DecisionLog)`);
-    if (timelineEntryCount > 0) blockers.push(`${timelineEntryCount} olay kaydı (IcrabotTimelineEntry)`);
+    if (!financeHidden && timelineEntryCount > 0) blockers.push(`${timelineEntryCount} olay kaydı (IcrabotTimelineEntry)`);
     const shownDocuments = documentCount - (financeHidden ? receiptCount : 0);
     if (shownDocuments > 0) blockers.push(`${shownDocuments} belge (CaseDocument)`);
 
@@ -4085,6 +4102,7 @@ export class CaseService {
       // F08 K13: bu dal da HTTP yanıtıdır; müvekkil kimliği ve IBAN dosya ayrıntısındaki kuralla maskelenir.
       return {
         ...existing,
+        ...((await caseRecoveryHidden(this.prisma, tenantId, actor?.userId, id)) ? hideCaseRecovery(existing) : {}),
         client: existing.client ? presentInternalClient(existing.client, "CONTACT_DETAIL") : existing.client,
         caseClients: existing.caseClients?.map((row) => ({ ...row, client: presentInternalClient(row.client, "CONTACT_DETAIL") })),
       };
@@ -4100,7 +4118,7 @@ export class CaseService {
       Object.assign(data, await this.executionOfficeUyapFields(tenantId, data.executionOfficeId));
     }
 
-    if (data.showToClient !== undefined) return this.patchClientVisibility(tenantId, id, data, actor?.userId);
+    if (data.showToClient !== undefined) return this.withoutRiskScore(tenantId, actor?.userId, await this.patchClientVisibility(tenantId, id, data, actor?.userId));
 
     const updated = await writeCaseInOrder(this.prisma, [id], this.prisma.case.update({
       where: { id },
@@ -4123,7 +4141,7 @@ export class CaseService {
       newValues: data,
     });
 
-    return updated;
+    return this.withoutRiskScore(tenantId, actor?.userId, updated);
   }
 
   /**
@@ -4419,15 +4437,17 @@ export class CaseService {
 
   // ==================== DOSYA ZAMAN ÇİZELGESİ ====================
 
-  async getTimeline(tenantId: string, caseId: string) {
+  async getTimeline(tenantId: string, caseId: string, actorUserId?: string) {
     // Dosyanın bu tenant'a ait olduğunu kontrol et
     const caseExists = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
     });
     if (!caseExists) throw new NotFoundException("Dosya bulunamadı");
 
+    // Soru 61 (A): tahsilat hareketi izinsiz kişinin zaman çizelgesinde yer almaz.
+    const recoveryHidden = await caseRecoveryHidden(this.prisma, tenantId, actorUserId, caseId);
     const events = await this.prisma.caseLifecycle.findMany({
-      where: { caseId },
+      where: { caseId, ...(recoveryHidden ? { action: { notIn: RECOVERY_LIFECYCLE_ACTIONS } } : {}) },
       orderBy: { createdAt: "desc" },
     });
 

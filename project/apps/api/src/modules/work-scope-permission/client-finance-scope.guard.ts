@@ -27,6 +27,11 @@ export const CLIENT_FINANCE_SUBJECTS = {
     const row = await db.clientOffset.findFirst({ where: { id, tenantId }, select: { clientId: true } });
     return row && { clientIds: [row.clientId] };
   },
+  // Soru 61 (A): borçludan tahsilat, alacak kalemi ve haciz konan haricî dosya kendi dosyasının bütün müvekkillerini ister.
+  collection: async (db, tenantId, id) => ofCase(await db.collection.findFirst({ where: { id, tenantId }, select: { caseId: true } })),
+  claimItem: async (db, tenantId, id) => ofCase(await db.claimItem.findFirst({ where: { id, tenantId }, select: { caseId: true } })),
+  externalCase: async (db, tenantId, id) =>
+    ofCase((await db.externalCase.findFirst({ where: { id, tenantId }, select: { caseDebtor: { select: { caseId: true } } } }))?.caseDebtor ?? null),
   collectionDisposition: async (db, tenantId, id) => ofCase(await db.collectionDisposition.findFirst({ where: { id, tenantId }, select: { caseId: true } })),
   clientPayoutManualReversal: async (db, tenantId, id) => ofCase(await db.clientPayoutManualReversal.findFirst({ where: { id, tenantId }, select: { caseId: true } })),
   clientApproval: async (db, tenantId, id) => ofCase(await db.clientApprovalRequest.findFirst({ where: { id, tenantId }, select: { caseId: true } })),

@@ -254,6 +254,14 @@ export const COLLECTED_AMOUNT_REFERENCE_MANIFEST_V1: ReadonlyArray<{
       + 'tahsil = 0); kalem satırına yazma YOK, borçlu başına ayrı sayaç YOK.',
   },
   {
+    path: 'src/modules/work-scope-permission/case-recovery-scope.ts',
+    classification: 'DISPLAY_ONLY',
+    access: 'READ',
+    rationale:
+      'Soru 61 (A), owner kararı 27.12.2026: müvekkil mali izni olmayan kişiye giden yanıtta alan null yapılır; '
+      + 'kalem satırına yazma ve mahsup YOK.',
+  },
+  {
     path: 'src/modules/case/check-penalty-summary.ts',
     classification: 'DISPLAY_ONLY',
     access: 'READ',

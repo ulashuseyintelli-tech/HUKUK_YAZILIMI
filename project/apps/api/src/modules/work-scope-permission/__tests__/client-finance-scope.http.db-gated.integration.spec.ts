@@ -41,9 +41,9 @@ dbDescribe('Soru 17 / 48 — müvekkil mali görme izni (gerçek AppModule + HTT
       const refused = await w.get(w.admin, path);
       expect([refused.status, refused.body.code]).toEqual([403, 'CLIENT_FINANCE_SCOPE_DENIED']);
     }
+    // Soru 61 (A), 27.12.2026: borçludan tahsilat da müvekkil mali izni ister; liste artık gizli dağıtımla değil, izin reddiyle döner.
     const collections = await w.get(w.admin, `/cases/${w.kab}/collections`);
-    expect(collections.status).toBe(200);
-    expect(collections.body.every((row: { accountingDispositionHidden?: boolean }) => row.accountingDispositionHidden === true)).toBe(true);
+    expect([collections.status, collections.body.code]).toEqual([403, 'CLIENT_FINANCE_SCOPE_DENIED']);
   });
 
   it('yalnız A izinli ortak: B, dosya toplamı ve fark hiçbir uçta yok; A görünür', async () => {

@@ -1,3 +1,5 @@
+import { isClientFinanceScopeEnabled } from '../../work-scope-permission/client-finance-scope';
+
 /**
  * Outbox erişim kapsamı (OUTBOX-F1..F4 remediation).
  *
@@ -19,6 +21,8 @@ export type OutboxScope =
        * büro geneli izinli değilken taşınır (bkz. `case-visibility.ts`). Alan yoksa kapsam yalnız kiracıdır (bugünkü davranış).
        */
       readonly visibleCaseIds?: ReadonlySet<string>;
+      /** Soru 61 (A): isteği yapan kişi. Yalnız HTTP kapsamında ve müvekkil mali izni kuralı açıkken taşınır (bkz. `recovery-scope.ts`). */
+      readonly actorUserId?: string;
     }
   | { readonly kind: 'platform' };
 
@@ -40,7 +44,9 @@ export function tenantScopeFromRequestUser(user: unknown): OutboxScope {
   if (typeof tenantId !== 'string' || tenantId.length === 0) {
     throw new Error('outbox_scope_missing_tenant: request.user.tenantId cozumlenemedi');
   }
-  return { kind: 'tenant', tenantId };
+  if (!isClientFinanceScopeEnabled()) return { kind: 'tenant', tenantId };
+  const id = (user as { id?: unknown }).id;
+  return { kind: 'tenant', tenantId, actorUserId: typeof id === 'string' ? id : '' }; // kişi bilinmiyorsa izni de yoktur (kapalı)
 }
 
 /** K-EK-09: kapsam görünür dosya kümesi taşıyorsa dosya bu kümede olmalıdır; taşımıyorsa dosya süzmesi yoktur. */
