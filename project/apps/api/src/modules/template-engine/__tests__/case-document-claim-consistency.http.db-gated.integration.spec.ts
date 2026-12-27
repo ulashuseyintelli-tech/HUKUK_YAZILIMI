@@ -228,4 +228,25 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
       expect(await pdfCumlesi(id)).toContain('777,43');
     });
   });
+  describe('kambiyo metni kayıtlı faizle çelişirse durur', () => {
+    it.each([['CEK', 'CHECK'], ['SENET', 'BOND']])('%s: kanuni faiz kayıtlıyken "ticari faizi" yazan metin çıkmaz; kaydı yazan PDF çıkar', async (tur, type) => {
+      (globalThis as { testOrani?: number }).testOrani = 24;
+      const id = await dosya({ type, proceedingType: 'CAMBIO', interestType: 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } });
+      await kalem(id, { ...KANUNI, dueId: await satir(id, KANUNI) });
+      await senet(id, tur);
+      expect(await metin(id)).toBe('KAMBIYO_FAIZ_METNI_CELISIYOR');
+      const pdf = await iste(`/template-engine/case/${id}/pdf?type=takip-talebi`);
+      expect(pdf.status).toBe(200);
+      expect(extractPdfText(pdf.body as Buffer).text.replace(/\s+/g, '')).toContain('YILLIK%24,00(YASAL)');
+    });
+
+    it('faiz istenmeyen senet dosyasının metni çıkar; faiz cümlesi yoktur', async () => {
+      const id = await dosya({ type: 'BOND', proceedingType: 'CAMBIO' });
+      await kalem(id, { dueId: await satir(id, {}) });
+      await senet(id, 'SENET');
+      const talep = await metin(id);
+      expect(talep).toContain('icra gideri ve vek.ücr. ile tahsili');
+      expect(talep).not.toContain('ticari faizi');
+    });
+  });
 });

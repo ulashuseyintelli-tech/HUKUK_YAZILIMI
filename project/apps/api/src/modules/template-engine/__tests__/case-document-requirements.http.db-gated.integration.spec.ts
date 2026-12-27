@@ -431,10 +431,13 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
 
     it('türü belli kambiyo dosyası üretilmeye devam eder', async () => {
       const KANUNI = { metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } }; // kanuni faiz açıkça seçilmiş (soru 22-A: ticari faizde belge çıkmaz)
-      const [cekMetni, ...cekBelgeleri] = casePaths(await seedCase({ proceedingType: 'CAMBIO', ...KANUNI }, { instruments: [CEK] }), ['takip-talebi', 'odeme-emri']);
-      await expectProduced(cekBelgeleri);
-      await expectRejected([cekMetni], 'CEK_TAZMINATI_KALEMI_YOK', []); // metin, kaydı olmayan çek tazminatını istiyordu
-      await expectProduced(casePaths(await seedCase({ proceedingType: 'CAMBIO', type: 'BOND', ...KANUNI }), ['takip-talebi', 'odeme-emri']));
+      // Çek / senet metni sabit sözle ticari faiz istiyordu: kayıtla çelişen metin durur, öteki biçimler çıkar
+      const metindenKurulan = ([yol]: Path) => ['metin takip-talebi', 'eski PDF ucu'].includes(yol);
+      for (const caseId of [await seedCase({ proceedingType: 'CAMBIO', ...KANUNI }, { instruments: [CEK] }), await seedCase({ proceedingType: 'CAMBIO', type: 'BOND', ...KANUNI })]) {
+        const yollar = casePaths(caseId, ['takip-talebi', 'odeme-emri']);
+        await expectProduced(yollar.filter((yol) => !metindenKurulan(yol)));
+        await expectRejected(yollar.filter(metindenKurulan), 'KAMBIYO_FAIZ_METNI_CELISIYOR', []);
+      }
     });
   });
 

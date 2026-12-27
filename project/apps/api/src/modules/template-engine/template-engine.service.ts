@@ -45,6 +45,7 @@ import {
   interestOutsideError,
   interestUndecidedError,
   isInterestDemanded,
+  itemDemandsInterest,
   printsInterestDemand,
   undecidedInterestLabels,
   withoutInterestDemand,
@@ -54,7 +55,7 @@ import {
 import { disputeMessage, TakipUyapDisputeService } from './takip-uyap-dispute.service';
 import { assertInterestCodesVerified, unverifiedInterestCodes } from './interest-code-gate';
 import { mixedInterestPendingError, splitInterestDemand, splitInterestSentenceApproved, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
-import { assertCheckPenaltyRecorded, hasCheckPenaltyItem, withoutFixedCheckPenalty } from './kambiyo-text-gate';
+import { assertCheckPenaltyRecorded, assertKambiyoInterestText, hasCheckPenaltyItem, withoutFixedCheckPenalty } from './kambiyo-text-gate';
 import { assertAllDuesWritten, unwrittenDueLabels } from './unwritten-dues';
 import { interestDay, takipTalebiItems, type InterestDifference, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
 import { interestAmountsVerified, verifiedInterestRate } from './verified-interest-rate';
@@ -729,6 +730,12 @@ export class TemplateEngineService {
     // Fark kapısından SONRA: UYAP ile fark önce kaydedilir. Ödeme / icra emri dahil bütün takip belgeleri durur.
     if (documentType) assertAllDuesWritten(unwrittenDues);
     const printsKambiyoText = document?.type === 'takip-talebi' && document.format === 'TEXT';
+    if (printsKambiyoText && interestDemanded && (selection.kind === 'KAMBIYO_CEK' || selection.kind === 'KAMBIYO_SENET')) {
+      assertKambiyoInterestText({
+        kind: selection.kind, type: interestInfo.type, filingDay: interestDay(caseRecord.startDate), maturityDays: instrumentInfos.map((i) => i.dueDate),
+        items: rawClaimItems.filter((_item: any, index: number) => itemDemandsInterest(demandItems[index])).map((item: any) => ({ interestType: item.interestType, startDay: interestDay(item.interestStartDate) })),
+      });
+    }
     if (printsKambiyoText && selection.kind === 'KAMBIYO_CEK') assertCheckPenaltyRecorded(claimItems);
     
     // Rehin/İpotek bilgilerini çek

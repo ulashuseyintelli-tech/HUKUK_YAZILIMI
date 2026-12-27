@@ -238,9 +238,9 @@ describeWithDisposableDb('Karma dosyada faizli ve faizsiz kalem (HTTP + disposab
       expect(await outcomes(dataPaths(caseId))).toEqual(all(dataPaths(caseId), BEKLIYOR));
     });
 
-    it('senet dosyasında başlangıç "vade tarihi" kalır', async () => {
+    it('senet metni sabit sözle "vade tarihinden ticari faiz" yazdığından kanuni faiz kayıtlı karma dosyada yine durur', async () => {
       const caseId = await seedCase(KARMA, { type: 'BOND', proceedingType: 'CAMBIO', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } }); // ticari faizde kod kapısı durdurur (soru 22-A)
-      expect(flat(await contentOf(textPaths(caseId)[0]))).toContain(flat('(Asıl Alacak) vade tarihinden itibaren değişen oranlarda ticari faiz işletilmesi talebidir. Kalan 50.000,00 TL (Asıl Alacak) için faiz istenmemektedir.'));
+      expect((await outcomes(textPaths(caseId))).metin).toBe('KAMBIYO_FAIZ_METNI_CELISIYOR');
     });
   });
 });

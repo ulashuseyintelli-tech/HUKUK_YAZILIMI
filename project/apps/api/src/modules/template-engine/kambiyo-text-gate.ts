@@ -17,3 +17,32 @@ export const withoutFixedCheckPenalty = (text: string): string => text.replace(/
 export function assertCheckPenaltyRecorded(items: ReadonlyArray<{ readonly type: string }>): void {
   if (!hasCheckPenaltyItem(items)) throw new BadRequestException({ code: CHECK_PENALTY_MISSING_CODE, message: CHECK_PENALTY_MISSING_MESSAGE });
 }
+
+export const KAMBIYO_INTEREST_CONFLICT_CODE = 'KAMBIYO_FAIZ_METNI_CELISIYOR';
+export const KAMBIYO_INTEREST_CONFLICT_MESSAGE =
+  'Çek / senet takip talebinin metin biçimi faizi sabit sözle "ticari faiz" olarak ve senette vade, çekte takip tarihinden ister. Dosyada kayıtlı faiz türü ya da başlangıç günü bundan farklı; belge yanlış faiz isteyeceği için üretilmedi. Alacak kalemindeki faiz türünü ve başlangıcını kontrol edin ya da kayıtlı faizi yazan PDF / Word biçimini alın.';
+
+/** Metindeki sabit faiz sözü, kayıtlı faiz türü ve başlangıç gününe uyuyor mu. Başlangıcı yazılmamış kalemde takip tarihi esastır (PDF ile aynı). */
+export function kambiyoInterestTextConflicts(input: {
+  readonly kind: 'KAMBIYO_CEK' | 'KAMBIYO_SENET';
+  readonly type: string;
+  readonly filingDay: string | null;
+  readonly maturityDays: ReadonlyArray<string | null | undefined>;
+  /** Faiz isteyen kalemler. */
+  readonly items: ReadonlyArray<{ readonly interestType?: string | null; readonly startDay: string | null }>;
+}): boolean {
+  const written = input.kind === 'KAMBIYO_CEK' ? [input.filingDay] : input.maturityDays;
+  const recorded = input.items.length > 0 ? input.items.map((item) => item.startDay ?? input.filingDay) : [input.filingDay];
+  return (
+    input.type !== 'TICARI' || input.items.some((item) => Boolean(item.interestType) && item.interestType !== 'TICARI') ||
+    written.length === 0 || written.some((day) => !day || recorded.some((other) => other !== day))
+  );
+}
+
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - TemplateEngineService.getCaseData() (dosyadan üretilen çek / senet takip talebinin metin biçimi, faiz isteniyorsa)
+/// </remarks>
+export function assertKambiyoInterestText(input: Parameters<typeof kambiyoInterestTextConflicts>[0]): void {
+  if (kambiyoInterestTextConflicts(input)) throw new BadRequestException({ code: KAMBIYO_INTEREST_CONFLICT_CODE, message: KAMBIYO_INTEREST_CONFLICT_MESSAGE });
+}
