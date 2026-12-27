@@ -9,7 +9,7 @@ import { AddressFormModal } from "./modals/AddressFormModal";
 import { AddressHistoryModal } from "./modals/AddressHistoryModal";
 import { AddressEligibilityModal } from "./modals/AddressEligibilityModal";
 import { DeletedAddressesModal } from "./modals/DeletedAddressesModal";
-import { confirmAddressSelection, isUsableByDefault } from "./address-source";
+import { COMPANY_NEXT_STEP, confirmAddressSelection, isUsableByDefault } from "./address-source";
 import { ForeignAddressReasonModal } from "./ForeignAddressReason";
 
 type DebtorPersonType = "NATURAL" | "LEGAL";
@@ -26,6 +26,8 @@ interface AddressListSectionProps {
   selectionWarning?: string;
   selectionJustification?: DebtorDetailDTO["selectedAddressJustification"];
   debtorType?: DebtorPersonType;
+  /** Özel hukuk tüzel kişisi; kamu kurumu değildir. Bilinmiyorsa yol yazılmaz. */
+  isCompany?: boolean;
   identityNo?: string; // TCKN or VKN
   readOnly?: boolean;
   onUpdate: () => void;
@@ -42,6 +44,7 @@ export function AddressListSection({
   selectionWarning,
   selectionJustification,
   debtorType,
+  isCompany = false,
   identityNo,
   readOnly = false,
   onUpdate,
@@ -145,7 +148,7 @@ export function AddressListSection({
       if (hasLegalCenter && !hasBranch && !hasKep) {
         return {
           type: "success",
-          message: "✓ TK m.12 uyumlu: Ticaret Sicili merkez adresi mevcut. İade halinde sonraki tebligat yolunu avukat belirlesin."
+          message: `✓ TK m.12 uyumlu: Ticaret Sicili merkez adresi mevcut. İade halinde: ${isCompany ? COMPANY_NEXT_STEP : "sonraki tebligat yolunu avukat belirlesin."}`
         };
       }
     }

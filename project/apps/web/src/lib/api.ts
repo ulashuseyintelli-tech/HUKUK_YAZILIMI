@@ -5581,6 +5581,8 @@ export interface AddressLegalStatusDTO {
   tk21_2Eligibility?: "APPLICABLE" | "NOT_APPLICABLE" | "UNDETERMINED" | "UNAVAILABLE";
   /** Türü TK 21/2 değerlendirmesine aday; uygulanabilir demek değildir */
   tk21_2Candidate?: boolean;
+  /** Eski "uygulanabilir" kararı kayıtlı ama artık geçerli sayılmıyor; karar "belirlenmedi" gelir (soru 25/B) */
+  tk21_2Superseded?: boolean;
 }
 
 export interface AddressEligibilityDTO extends Pick<AddressLegalStatusDTO, "serviceEligibility" | "tk21_2Eligibility"> {
@@ -5860,6 +5862,8 @@ export interface CrossFileDebtorAlertDTO {
 }
 
 export interface DebtorDetailDTO extends DebtorListItemDTO {
+  /** Borçlunun türü; tebligat yolu buna göre ayrılır (personType tereke ve kamu kurumunu ayırmaz) */
+  debtorType?: "INDIVIDUAL" | "COMPANY" | "PUBLIC_INSTITUTION" | "ESTATE";
   emailMasked?: string;
   // Full contact info (unmasked) for detail view
   phone?: string;

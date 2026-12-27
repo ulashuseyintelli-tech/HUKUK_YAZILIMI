@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { Button } from "@hukuk/ui";
 import { AddressChangeDTO, AddressDTO, AddressEligibilityContextDTO, AddressEligibilityDTO, api } from "@/lib/api";
-import { legalStatusLabels } from "../address-source";
+import { COMPANY_NEXT_STEP, legalStatusLabels } from "../address-source";
 import { AddressChangeItem } from "./AddressChangeItem";
 
 interface AddressEligibilityModalProps {
@@ -123,6 +123,12 @@ export function AddressEligibilityModal({ address, readOnly = false, onClose, on
               <option value="NOT_APPLICABLE">Uygulanamaz</option>
             </select>
           </label>
+          {(address.tk21_2Superseded || address.type === "LEGAL_CENTER") && (
+            <p role="note" className="p-2 bg-amber-50 border border-amber-200 rounded text-amber-800">
+              {address.tk21_2Superseded && "Bu adreste eski bir TK 21/2 uygulanabilir kararı kayıtlı; artık geçerli sayılmaz, kaydı değişmedi. "}
+              Özel hukuk tüzel kişisine ve ticaret sicili merkezine TK 21/2 uygulanmaz.{address.type === "LEGAL_CENTER" && ` ${COMPANY_NEXT_STEP}`}
+            </p>
+          )}
           {!readOnly && !canDecide && (context || contextError) && (
             <p role="status" className="p-2 bg-gray-50 border rounded text-gray-700">
               {contextError ? "Karar yetkisi okunamadı; pencereyi kapatıp yeniden açın." : "Bu kararı yalnız borçlunun dosyasında görevli avukat kaydedebilir."}

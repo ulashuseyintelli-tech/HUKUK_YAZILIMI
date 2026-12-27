@@ -13,10 +13,11 @@ import { limited } from "@/common/f03-boundary";
 import { DebtorService } from "../debtor/debtor.service";
 import { addressFullText } from "../debtor/address-edit";
 import { AuditService } from "../audit/audit.service";
+import { COMPANY_NEXT_STEP, COMPANY_TK21_2_CLOSED } from "../debtor/address-legal-rules";
 import { addressVerificationFields } from "../debtor/address-verification-basis";
 import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit, justifyForeignAddress } from "../debtor/foreign-address-selection";
 import { DELIVERY_STATUSES } from "../debtor/service-status-history";
-import { AWAITING_TK21_2_REVIEW, awaitsTk212Review, describeTk212Review, separateReviewOf, tk212DecisionOf } from "../debtor/tk212-review";
+import { AWAITING_TK21_2_REVIEW, awaitsTk212Review, describeTk212Review, isCompanyTebligat, separateReviewOf, tk212DecisionOf } from "../debtor/tk212-review";
 import { serviceDateConflicts, type ServiceDateConflict } from "../debtor/service-date-conflict";
 import { CHOOSE_DEBTOR, debtorLinkOf, isThirdPartyNotice, TO_DEBTOR_TYPES } from "../debtor/tebligat-debtor-link";
 import { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
@@ -157,7 +158,8 @@ export class TebligatService {
 
   /**
    * Liste satırına `tk21_2ReviewRequired` ekler: posta sonucu "TK 21/2 uygulanamaz" kararıyla çelişiyor, ekran sonucu yeniden girdirir.
-   * İki hâl: rejim karar yüzünden hiç yazılmadı, ya da rejim yazıldıktan sonra bu karar verildi. İkincisi kararı okur; kısıtlı profil
+   * İki hâl: rejim karar yüzünden hiç yazılmadı, ya da rejim yazıldıktan sonra bu karar verildi. İkincisi kararı okur; özel hukuk
+   * tüzel kişisine eskiden yazılmış TK 21/2 sonucu da işaretlenir, kaydı değişmez (soru 25/B). Kısıtlı profil
    * kararı okuyamaz ve posta sonucu da yazamaz, orada yalnız birincisi işaretlenir. İşaretli satır olası son günü ve nedeni de taşır.
    */
   private async withTk212Review<T extends object>(tenantId: string, rows: T[]) {
@@ -165,7 +167,7 @@ export class TebligatService {
       const tebligat = row as unknown as Tebligat;
       const awaiting = awaitsTk212Review(tebligat);
       const contradicted = !limited && tebligat.status === "MUHTARLIGA_BIRAKILDI" && tebligat.tk21Type === "TK_21_2";
-      const required = awaiting || (contradicted && (await tk212DecisionOf(this.prisma, tenantId, tebligat)) === "NOT_APPLICABLE");
+      const required = awaiting || (contradicted && ((await tk212DecisionOf(this.prisma, tenantId, tebligat)) === "NOT_APPLICABLE" || (await isCompanyTebligat(this.prisma, tenantId, tebligat))));
       return { ...row, tk21_2ReviewRequired: required, tk21_2Review: required ? await describeTk212Review(this.prisma, this.legalPeriods, tenantId, tebligat) : undefined };
     }));
   }
@@ -542,16 +544,20 @@ export class TebligatService {
     };
 
     // PTT sonucuna göre durum ve sonraki adım belirle
+    const action = this.determinePttResultAction(tebligat, dto);
     const {
       status,
-      nextAction,
       tk21Type,
       tebligSayilmaDate,
       serviceRegimeCode,
       serviceCompletionMode,
       substituteRecipientBasis,
       serviceOccurredOnOverride,
-    } = this.determinePttResultAction(tebligat, dto);
+    } = action;
+
+    // Özel hukuk tüzel kişisinde MERNİS / TK 21/2 yolu önerilmez; satır, yolu avukatın belirleyeceği işler arasında bekler (soru 25/B).
+    const company = action.nextAction === TebligatNextAction.MERNIS_TEBLIGAT && (await isCompanyTebligat(this.prisma, tenantId, tebligat));
+    const nextAction = company ? TebligatNextAction.ILANEN_TEBLIGAT : action.nextAction;
 
     // TK 21/2 rejimi ve tebliğ sayılma tarihi yalnız "uygulanabilir" kararı ve girilmiş ihbar tarihi varken kesin yazılır; yoksa yalnız olgu
     // kaydedilir, sonuç insan incelemesine düşer (R06b S21 K7). İhbar tarihi önceki girişte yazılmış olabilir.
@@ -773,6 +779,8 @@ export class TebligatService {
           ? "Sonuç kaydedildi. Tebligatın hangi borçluya çıkarıldığı kayıtlı değil; sonraki tebligatı oluştururken borçluyu seçin."
           : separate
           ? `Sonuç kaydedildi. ${separate.of[0].toLocaleUpperCase("tr")}${separate.of.slice(1)} tebligatı ayrı inceleme gerektirir; sonraki adımı görevli avukat belirlesin.`
+          : company
+          ? `Bilinen adrese tebligat başarısız oldu. ${COMPANY_NEXT_STEP}`
           : this.getNextActionMessage(nextAction, tk21Type)) +
         (dropsRegime ? ` ${dateUnknown ? "Tebligattaki önceki" : "Önceki"} ${previousRegime} sonucu ve tarihi geri alındı.` : "") +
         (dateUnknown ? ` Dikkat: borçludaki tebliğ tarihinin (${keptDate}) hangi kayda dayandığı doğrulanamadı; bu tarih geri alınmadı, kontrol edin.` : "") +
@@ -1276,6 +1284,9 @@ export class TebligatService {
       canUseMernis = false;
       suggestedAction = TebligatNextAction.TEBLIG_TAMAMLANDI;
       message = "Bilinen adrese tebligat başarılı olmuştur.";
+    } else if (bilinenFailed && (await isCompanyTebligat(this.prisma, tenantId, { caseId, caseDebtorId, tebligatType: TO_DEBTOR_TYPES[0] }))) {
+      suggestedAction = TebligatNextAction.ILANEN_TEBLIGAT;
+      message = `Bilinen adres başarısız. ${COMPANY_NEXT_STEP}`;
     } else if (bilinenFailed) {
       // Bilinen adres başarısız, MERNİS'e geçilebilir
       mustUseBilinen = false;
@@ -1463,6 +1474,7 @@ export class TebligatService {
       );
     }
     await this.assertNoSeparateReview(tenantId, { caseId, tebligatType, caseDebtorId });
+    if (await isCompanyTebligat(this.prisma, tenantId, { caseId, tebligatType, caseDebtorId })) throw new BadRequestException(COMPANY_TK21_2_CLOSED);
     if (!caseDebtorId && TO_DEBTOR_TYPES.includes(tebligatType) && (await this.prisma.caseDebtor.count({ where: { caseId, case: { tenantId } } }))) {
       throw new BadRequestException(CHOOSE_DEBTOR);
     }

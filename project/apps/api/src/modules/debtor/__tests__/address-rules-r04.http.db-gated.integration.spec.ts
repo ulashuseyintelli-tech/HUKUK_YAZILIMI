@@ -451,7 +451,7 @@ describeDb("FINAL R04 §3 — adres kuralları (gerçek HTTP + tek kullanımlık
       const d = await debtor();
       const id = await address(d.id, { type: "LEGAL_CENTER", canApply21_2: true, verified: true, verifiedAt: OLD, verifiedSource: null });
       const before = await row(id);
-      expect(legal((await get(`/debtors/${d.id}/addresses`)).body[0])).toEqual({ ownAddress: "NOT_CONFIRMED", ...UNDECIDED, tk21_2Candidate: true });
+      expect(legal((await get(`/debtors/${d.id}/addresses`)).body[0])).toEqual({ ownAddress: "NOT_CONFIRMED", ...UNDECIDED, tk21_2Candidate: false }); // merkez aday değildir (soru 25/B)
       expect(await row(id)).toEqual(before);
     });
   });

@@ -319,6 +319,8 @@ export interface AssetsDTO {
 }
 
 export interface DebtorDetailDTO extends DebtorListItemDTO {
+  /** Tebligat yolu türe göre ayrılır: özel hukuk tüzel kişisi, kamu kurumu ve tereke `personType`tan anlaşılmaz (soru 25, 26) */
+  debtorType: `${DebtorType}`;
   emailMasked?: string;
   // Full contact info (unmasked) for detail view
   phone?: string;
@@ -461,7 +463,7 @@ const debtorCard = <T extends Awaited<ReturnType<DebtorService["findOne"]>>>(deb
   caseDebtors: debtor.caseDebtors?.map((row) => ({
     ...row,
     ...addressSelectionFields(row, debtor.debtorAddresses),
-    selectedAddress: row.selectedAddress && withAddressFields(row.selectedAddress),
+    selectedAddress: row.selectedAddress && withAddressFields(row.selectedAddress, debtor.type),
   })),
 });
 
@@ -1754,7 +1756,7 @@ export class DebtorService {
    * ve kaynağın karşılığını AddressService.create yazar; yeni adresin sonuçları (görev, saha teyidi, bildirim) iki gövdede de aşağıdadır.
    */
   async addAddress(tenantId: string, debtorId: string, dto: AddDebtorAddressDto) {
-    await this.findOne(tenantId, debtorId);
+    const debtor = await this.findOne(tenantId, debtorId);
 
     // PR-D5-final-1: DTO addressType/isMernis yalnız kanonik map için kullanılır; deprecated KOLONA
     // ARTIK YAZILMAZ (bağımlılık kesildi). Kanonik type/source asıl kaynak.
@@ -1792,7 +1794,7 @@ export class DebtorService {
       // DBND-D6A-2: yeni adres = adres değişikliği (idempotent eşleşmede tetiklenmez, best-effort).
       await this.notifyCrossCaseAddressChangeSafe(tenantId, debtorId, created.createdAt, sourceCaseId);
     }
-    return { ...created, ...addressVerificationFields(created) };
+    return { ...created, ...addressVerificationFields(created, debtor?.type) };
   }
 
   private async findOrCreateFormAddress(tenantId: string, debtorId: string, dto: CreateAddressDto) {
@@ -1842,7 +1844,7 @@ export class DebtorService {
     dto: UpdateDebtorAddressDto,
     actor?: AuditActor
   ) {
-    await this.findOne(tenantId, debtorId);
+    const debtor = await this.findOne(tenantId, debtorId);
 
     const address = await this.prisma.debtorAddress.findFirst({
       where: { id: addressId, debtorId },
@@ -1906,7 +1908,7 @@ export class DebtorService {
     // için tüketir). changeGeneration = güncelleme-ÖNCESİ updatedAt.
     await this.notifyCrossCaseAddressChangeSafe(tenantId, debtorId, before.updatedAt, sourceCaseId);
 
-    return { ...updated, ...addressVerificationFields(updated) };
+    return { ...updated, ...addressVerificationFields(updated, debtor?.type) };
   }
 
   /**
@@ -2402,6 +2404,7 @@ export class DebtorService {
       displayName: debtor.name,
       personType: this.mapDebtorTypeToPersonType(debtor.type),
       role: caseDebtor.role as DebtorRole,
+      debtorType: debtor.type,
       lifecycleStatus: caseDebtor.lifecycleStatus as CaseDebtorLifecycleStatus,
       identityMasked: this.maskIdentity(debtor.identityNo, debtor.type),
       phoneMasked: this.maskPhone(debtor.phone),
@@ -2429,7 +2432,7 @@ export class DebtorService {
         updatedAt: addr.updatedAt?.toISOString(), // karar penceresi görülen satırı bununla bildirir
         verified: addr.verified,
         verifiedAt: addr.verifiedAt?.toISOString(),
-        ...addressVerificationFields(addr),
+        ...addressVerificationFields(addr, debtor.type),
         riskFlags: (addr.riskFlags || []) as string[],
         isPrimary: addr.isPrimary,
         tk21_2Applied: addr.tk21_2Applied || false,

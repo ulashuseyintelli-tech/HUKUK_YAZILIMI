@@ -66,15 +66,18 @@ describeDb("FINAL R06b — adres kuralları (gerçek HTTP + tek kullanımlık Po
     await db?.$disconnect();
   });
 
-  describe("S21 K5 — adresler tükendiğinde ilan / TK 35 önerilmez", () => {
-    it.each(["COMPANY", "INDIVIDUAL"] as const)("%s: öneri ve zincir, sonraki yolu avukatın belirleyeceğini söyler", async (type) => {
+  describe("S21 K5 — adresler tükendiğinde ilan / TK 35 yazılmaz", () => {
+    it.each([
+      ["COMPANY", "Adresler tükendi. Önce elektronik tebligat değerlendirilsin; yapılamıyorsa TK 35 incelemesini görevli avukat yapsın."], // soru 25/B
+      ["INDIVIDUAL", "Adresler tükendi; sonraki tebligat yolunu avukat belirlesin."],
+    ] as const)("%s: öneri ve zincir, sonraki yolu avukatın belirleyeceğini söyler", async (type, text) => {
       const d = await debtor(type);
       const id = await address(d.id, { type: type === "COMPANY" ? "LEGAL_CENTER" : "DECLARED" });
       const { body } = await post(`/addresses/${id}/suggest-next`, { debtorId: d.id, returnReason: "REFUSED" });
-      expect([body.shouldAnnounce, body.suggestion]).toEqual([true, "Adresler tükendi; sonraki tebligat yolunu avukat belirlesin."]);
+      expect([body.shouldAnnounce, body.suggestion]).toEqual([true, text]);
       const chain = (await get(`/debtors/${d.id}/notification-chain`)).body;
       expect(chain.chainStatus).toBe("EXHAUSTED");
-      expect(chain.recommendation).toBe("Adresler tükendi; sonraki tebligat yolunu avukat belirlesin.");
+      expect(chain.recommendation).toBe(text);
     });
   });
 

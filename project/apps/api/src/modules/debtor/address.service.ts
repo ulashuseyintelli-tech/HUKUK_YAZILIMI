@@ -23,7 +23,7 @@ import {
   Prisma,
 } from "@prisma/client";
 import { addressFullText, deleteDebtorAddress, editDebtorAddress, recordAddressHistory } from "./address-edit";
-import { AddressLegalStatus, foreignAddressWarning, ownAddressesFirst, SERVICE_ELIGIBILITY, TK21_2_ELIGIBILITY, typeDerivedFields } from "./address-legal-rules";
+import { AddressLegalStatus, COMPANY_NEXT_STEP, COMPANY_TK21_2_CLOSED, foreignAddressWarning, ownAddressesFirst, SERVICE_ELIGIBILITY, TK21_2_ELIGIBILITY, typeDerivedFields } from "./address-legal-rules";
 import {
   addressConfidenceScore,
   isRegistryQuerySource,
@@ -155,6 +155,8 @@ export interface AddressDTO extends AddressLegalStatus {
 
 /** Adres kalmayınca verilen öneri: TK 35 / ilan yolu hukuki teyit almadan önerilmez (R06b S21 K5). */
 const ADDRESSES_EXHAUSTED = "Adresler tükendi; sonraki tebligat yolunu avukat belirlesin.";
+/** Özel hukuk tüzel kişisinde yol bellidir: elektronik tebligat, olmazsa TK 35 incelemesi (owner kararı 27.12.2026, soru 25/B). */
+const exhaustedNote = (type: DebtorType): string => (type === "COMPANY" ? `Adresler tükendi. ${COMPANY_NEXT_STEP}` : ADDRESSES_EXHAUSTED);
 
 /** MERNİS / MERSİS ile gerçek bağlantı yok: doğrulama ucu bu yanıtla durur, hiçbir alan yazmaz (FINAL R03 düzeltmesi 2-C, Y-30). */
 const registryNotConnected = () =>
@@ -219,7 +221,7 @@ export class AddressService {
       confidenceScore: addressConfidenceScore(dto.source, false),
     });
 
-    return this.toDTO(address);
+    return this.toDTO(address, undefined, debtor.type);
   }
 
   /**
@@ -311,7 +313,7 @@ export class AddressService {
     // yarışan çağrılar dedupe edilsin diye — DebtorService.updateAddress() ile AYNI desen).
     await this.notifyCrossCaseAddressChangeSafe(tenantId, address.debtorId, before.updatedAt, sourceCaseId);
 
-    return this.toDTO(updated);
+    return this.toDTO(updated, undefined, address.debtor?.type);
   }
 
   private async notifyCrossCaseAddressChangeSafe(
@@ -372,7 +374,7 @@ export class AddressService {
     }));
     const attempts = await attemptsInForce(this.prisma, tenantId, addresses.flatMap((addr) => addr.serviceHistory));
 
-    return addresses.map((addr) => this.toDTO(addr, attempts.find((row) => row.addressId === addr.id)));
+    return addresses.map((addr) => this.toDTO(addr, attempts.find((row) => row.addressId === addr.id), debtor.type));
   }
 
   /**
@@ -522,7 +524,7 @@ export class AddressService {
 
     // Don't add duplicate flags
     if (address.riskFlags.includes(flag)) {
-      return this.toDTO(address);
+      return this.toDTO(address, undefined, address.debtor?.type);
     }
 
     const updated = await this.prisma.debtorAddress.update({
@@ -535,7 +537,7 @@ export class AddressService {
       },
     });
 
-    return this.toDTO(updated);
+    return this.toDTO(updated, undefined, address.debtor?.type);
   }
 
   /**
@@ -551,7 +553,7 @@ export class AddressService {
       },
     });
 
-    return this.toDTO(updated);
+    return this.toDTO(updated, undefined, address.debtor?.type);
   }
 
   /**
@@ -627,12 +629,12 @@ export class AddressService {
     const serviceEligibility = next(SERVICE_ELIGIBILITY, dto.serviceEligibility, address.serviceEligibility);
     const tk21_2Eligibility = next(TK21_2_ELIGIBILITY, dto.tk21_2Eligibility, address.tk21_2Eligibility);
 
-    const { responseOrigin, tk21_2Candidate } = addressVerificationFields(address);
+    const { responseOrigin, tk21_2Candidate } = addressVerificationFields(address, address.debtor?.type);
     if (responseOrigin && (serviceEligibility === "ELIGIBLE" || tk21_2Eligibility === "APPLICABLE")) {
       throw new BadRequestException(`Bu adres borçlunun kendi adresi sayılmıyor (${responseOrigin}); tebligata elverişli kararı yazılamaz.`);
     }
     if (tk21_2Eligibility === "APPLICABLE" && !tk21_2Candidate) {
-      throw new BadRequestException("TK 21/2 yalnız MERNİS ya da ticaret sicili merkez adresi türünde değerlendirilebilir.");
+      throw new BadRequestException(address.debtor?.type === "COMPANY" ? COMPANY_TK21_2_CLOSED : "TK 21/2 yalnız MERNİS adresi türünde değerlendirilebilir.");
     }
     if (tk21_2Eligibility === "APPLICABLE" && serviceEligibility === "NOT_ELIGIBLE") {
       throw new BadRequestException("Tebligata elverişsiz adres için TK 21/2 uygulanabilir kararı yazılamaz.");
@@ -659,7 +661,7 @@ export class AddressService {
       await recordAddressHistory(tx, tenantId, address, cleared ? "ELIGIBILITY_CLEARED" : "ELIGIBILITY_DECIDED", address.verified, userId);
       return tx.debtorAddress.findUniqueOrThrow({ where: { id: addressId } });
     });
-    return this.toDTO(updated);
+    return this.toDTO(updated, undefined, address.debtor?.type);
   }
 
   // ==================== TK 21/2 SUPPORT ====================
@@ -679,6 +681,7 @@ export class AddressService {
   async recordTK21_2(tenantId: string, addressId: string, dto: TK21_2RecordDto): Promise<AddressDTO> {
     const address = await this.findAddressWithTenantCheck(tenantId, addressId);
 
+    if (address.debtor?.type === "COMPANY") throw new BadRequestException(COMPANY_TK21_2_CLOSED); // soru 25/B
     if (!addressVerificationFields(address).canApply21_2) {
       throw new BadRequestException(
         "Bu adres için TK 21/2 uygulanabilirliği kararı yok. Önce adres kartından gerekçesiyle karar girin."
@@ -705,7 +708,7 @@ export class AddressService {
       },
     });
 
-    return this.toDTO(updated);
+    return this.toDTO(updated, undefined, address.debtor?.type);
   }
 
   /**
@@ -798,8 +801,9 @@ export class AddressService {
       suggestion = `Sıradaki adres: ${AddressTypeLabels[nextAddress.type]} - ${nextAddress.fullText.substring(0, 50)}...`;
     } else {
       shouldAnnounce = true;
-      suggestion = ADDRESSES_EXHAUSTED;
+      suggestion = exhaustedNote(debtor.type);
     }
+    if (nextAddress && debtor.type === 'COMPANY') suggestion += ` ${COMPANY_NEXT_STEP}`;
 
     if (tk21_2Relevant && currentAddress.tk21_2Eligibility === 'UNDETERMINED') {
       suggestion += ' TK 21/2 uygulanabilirliği bu adres için belirlenmedi; adres kartından gerekçesiyle karar girilebilir.';
@@ -1024,7 +1028,7 @@ export class AddressService {
     if (chainStatus === 'DELIVERED') {
       recommendation = 'Tebligat başarıyla tamamlandı.';
     } else if (chainStatus === 'EXHAUSTED') {
-      recommendation = ADDRESSES_EXHAUSTED;
+      recommendation = exhaustedNote(debtor.type);
     } else if (nextAvailable) {
       const warning = foreignAddressWarning(nextAvailable.address);
       recommendation = `Sıradaki adres: ${AddressTypeLabels[nextAvailable.address.type]}${warning ? `. ${warning}` : ''}`;
@@ -1198,6 +1202,7 @@ export class AddressService {
         id: addressId,
         debtor: { tenantId },
       },
+      include: { debtor: { select: { type: true } } },
     });
 
     if (!address) {
@@ -1207,7 +1212,7 @@ export class AddressService {
     return address;
   }
 
-  private toDTO(address: any, lastHistory?: any): AddressDTO {
+  private toDTO(address: any, lastHistory?: any, debtorType?: DebtorType): AddressDTO {
     const verificationInfo = this.getVerificationStatus(address);
     
     return {
@@ -1226,7 +1231,7 @@ export class AddressService {
       updatedAt: address.updatedAt?.toISOString(),
       verified: address.verified,
       verifiedAt: address.verifiedAt?.toISOString(),
-      ...addressVerificationFields(address),
+      ...addressVerificationFields(address, debtorType),
       riskFlags: address.riskFlags || [],
       isPrimary: address.isPrimary,
       tk21_2Applied: address.tk21_2Applied || false,

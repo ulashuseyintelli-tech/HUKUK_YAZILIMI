@@ -103,7 +103,7 @@ describeDb("K-EK-09 — borçlu yazım uçları dosya görünüm kapsamı (gerç
 
   let sequence = 0;
   const debtorData = (tenantId: string, label: string) =>
-    ({ tenantId, type: "COMPANY", name: `BORCLU-${label}-${++sequence}-${w.suffix}`, phone: "5550000000", email: "borclu@ornek.test" }) as never;
+    ({ tenantId, type: "INDIVIDUAL", name: `BORCLU-${label}-${++sequence}-${w.suffix}`, phone: "5550000000", email: "borclu@ornek.test" }) as never;
   const addressData = (debtorId: string, street: string, extra: object = {}) =>
     ({ debtorId, street, city: "Ankara", canApply21_2: true, riskFlags: ["CLOSED"], ...extra }) as never;
   /** Yeni ve bağımsız borçlu tarafı. `rowTenant`: satırların kiracısı (uyuşmaz satır üretmek için). */

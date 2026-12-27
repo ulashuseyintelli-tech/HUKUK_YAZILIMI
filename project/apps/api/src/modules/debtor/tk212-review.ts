@@ -1,6 +1,7 @@
 import type { DebtorType, Prisma, Tebligat } from "@prisma/client";
 import { limited } from "@/common/f03-boundary";
 import { foldField } from "@/common/address-hash.util";
+import { COMPANY_NEXT_STEP, COMPANY_TK21_2_CLOSED, tk212Open } from "./address-legal-rules";
 import type { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
 import { addressFullText } from "./address-edit";
 import { debtorLinkOf, isThirdPartyNotice, TO_DEBTOR_TYPES } from "./tebligat-debtor-link";
@@ -20,6 +21,15 @@ export const awaitsTk212Review = (row: Partial<Pick<Tebligat, "status" | "pttRes
 type Db = Pick<Prisma.TransactionClient, "debtorAddress" | "debtorAddressHistory" | "caseDebtor" | "debtor">;
 type AddressText = { street: string; district: string | null; city: string };
 
+/** `id` büro süzgecinden geçmiş dosya borçlusundan ya da adresten gelir. */
+const debtorTypeOf = async (db: Pick<Db, "debtor">, id?: string): Promise<DebtorType | undefined> =>
+  id ? (await db.debtor.findUnique({ where: { id }, select: { type: true } }))?.type : undefined;
+
+/** Tebligatın borçlusu özel hukuk tüzel kişisi mi; borçlu bağı yoksa kendiliğinden belli olan borçluya bakılır. */
+export async function isCompanyTebligat(db: Db, tenantId: string, tebligat: Parameters<typeof debtorLinkOf>[2]): Promise<boolean> {
+  return (await debtorTypeOf(db, (await debtorLinkOf(db, tenantId, tebligat))?.debtorId)) === "COMPANY";
+}
+
 /** OTHER_TEXT: "uygulanabilir" kararı var ama evrakın gittiği metin için değil. */
 export type Tk212Decision = "APPLICABLE" | "NOT_APPLICABLE" | "OTHER_TEXT" | null;
 
@@ -28,14 +38,18 @@ export type Tk212Decision = "APPLICABLE" | "NOT_APPLICABLE" | "OTHER_TEXT" | nul
  * ya da metni sonradan değişmişse borçlunun metni aynı olan adresine bakılır. Böyle bir adres varsa kararsız olsa da geçmişe dönülmez
  * (R06b S22): eski satırın kararı yeni eklenen adrese geçmez. O da yoksa metnin geçmişteki son hâline
  * bakılır: metin düzenlenince karar satırdan düşer, evrak eski metne gitmiştir. Hiçbiri yoksa eldeki satırın kararı okunur; metni
- * tebligattakinden başka olan adresin, tebligat ona bağlı olsa da "uygulanabilir" kararı yetmez. ELIGIBILITY_CLEARED aranmaz; kullanıcının kaldırdığı karar yeniden canlanmaz.
+ * tebligattakinden başka olan adresin, tebligat ona bağlı olsa da "uygulanabilir" kararı yetmez. Aday olmayan türdeki ya da özel hukuk tüzel kişisindeki eski "uygulanabilir"
+ * kararı yok sayılır (soru 25/B). ELIGIBILITY_CLEARED aranmaz; kullanıcının kaldırdığı karar yeniden canlanmaz.
  */
 export async function tk212DecisionOf(
   db: Db, tenantId: string, tebligat: { caseId: string; tebligatType: string; addressId?: string | null; caseDebtorId?: string | null; addressText: string },
 ): Promise<Tk212Decision> {
-  type Row = { tk21_2Eligibility: string | null };
+  type Row = { tk21_2Eligibility: string | null; type: string };
+  const link = await debtorLinkOf(db, tenantId, tebligat);
+  const linked = tebligat.addressId ? await db.debtorAddress.findFirst({ where: { id: tebligat.addressId, debtor: { tenantId } } }) : null;
+  const debtorType = await debtorTypeOf(db, link?.debtorId ?? linked?.debtorId);
   /** Çelişen iki karardan "uygulanamaz" geçerlidir. */
-  const either = (rows: Row[]) => (["NOT_APPLICABLE", "APPLICABLE"] as const).find((decision) => rows.some((row) => row.tk21_2Eligibility === decision)) ?? null;
+  const either = (rows: Row[]) => (["NOT_APPLICABLE", "APPLICABLE"] as const).find((decision) => rows.some((row) => row.tk21_2Eligibility === decision && (decision !== "APPLICABLE" || tk212Open(row.type, debtorType)))) ?? null;
   const elsewhere = (rows: Row[]): Tk212Decision => (either(rows) === "APPLICABLE" ? "OTHER_TEXT" : either(rows));
   const sameText = (row: AddressText) => foldField(addressFullText(row)) === foldField(tebligat.addressText);
   const history = (where: Prisma.DebtorAddressHistoryWhereInput) =>
@@ -43,11 +57,10 @@ export async function tk212DecisionOf(
       where: { ...where, tenantId, event: { in: ["DELETED", "TEXT_CHANGED"] } },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     });
-  const link = await debtorLinkOf(db, tenantId, tebligat);
   const addresses = link ? await db.debtorAddress.findMany({ where: { debtorId: link.debtorId } }) : [];
   const matching = addresses.filter(sameText);
   if (tebligat.addressId) {
-    const address = await db.debtorAddress.findFirst({ where: { id: tebligat.addressId, debtor: { tenantId } } });
+    const address = linked;
     if (address && sameText(address)) return either([address]);
     const past = await history({ addressId: tebligat.addressId });
     if (matching.length && (!address || past.some(sameText))) return either(matching);
@@ -147,6 +160,7 @@ async function reviewReason(db: Db, tenantId: string, tebligat: ReviewedTebligat
   }
   const link = await debtorLinkOf(db, tenantId, tebligat);
   if (!link) return ["Tebligatın hangi borçluya çıkarıldığı kayıtlı değil.", "Posta sonucunu borçlusunu seçerek yeniden girin."];
+  if ((await debtorTypeOf(db, link.debtorId)) === "COMPANY") return [COMPANY_TK21_2_CLOSED, "Sonucu görevli avukat incelesin."];
   switch (await tk212DecisionOf(db, tenantId, tebligat)) {
     case "NOT_APPLICABLE":
       return ["Bu adres için TK 21/2 uygulanamaz kararı kayıtlı.", "Sonucu inceleyin; karar değişecekse adres kartında değiştirip sonucu yeniden girin."];

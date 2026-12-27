@@ -113,9 +113,9 @@ it("seçili adresin kayıtlı gerekçesi ve dayanağı listede görünür", () =
   expect(screen.getByText(/Seçim gerekçesi: Sentetik gerekçe\. Dayanak: Sentetik dayanak\./)).toBeTruthy();
 });
 
-it.each(["NATURAL", "LEGAL"] as const)("adres formunda tür TK 21/2 sonucu gibi yazılmaz (%s)", (debtorType) => {
+it.each([["NATURAL", /Tür seçimi TK 21\/2 uygulanabilirliğini belirlemez/], ["LEGAL", /Ticaret sicili merkezinde TK 21\/2 uygulanmaz/]] as const)("adres formunda tür TK 21/2 sonucu gibi yazılmaz (%s)", (debtorType, text) => {
   render(<AddressFormModal isOpen onClose={vi.fn()} onSave={vi.fn()} debtorId="d1" debtorType={debtorType} />);
-  expect(screen.getByText(/Tür seçimi TK 21\/2 uygulanabilirliğini belirlemez/)).toBeTruthy();
+  expect(screen.getByText(text)).toBeTruthy();
   expect(document.body.textContent).not.toMatch(/✓ TK 21\/2/);
 });
 
