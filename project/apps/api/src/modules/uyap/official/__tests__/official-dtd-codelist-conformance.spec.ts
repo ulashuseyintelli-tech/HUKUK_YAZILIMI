@@ -28,7 +28,6 @@ import {
 } from '../official-conformance-measurement';
 import { OFFICIAL_CONTRACT_PROVENANCE } from '../official-contract-provenance';
 import { resolveOfficialRole } from '../official-role-translator';
-import { UYAP_ROL_TURLERI } from '../../uyap-xml.service';
 
 const API_ROOT = path.resolve(__dirname, '../../../../..');
 const SRC = path.join(API_ROOT, 'src');
@@ -121,12 +120,11 @@ describe('I07 — strict DTD doğrulaması yapılabilirliği', () => {
 // ============================================================================
 
 describe('I07 — rolTur codelist uyumu', () => {
-  const legacyCodes = Object.values(UYAP_ROL_TURLERI).map((r) => r.kod);
+  /** Üretimden kaldırılan eski yerel kodlar (27.12.2026); ölçüm aracının ayrılığı gördüğü burada sınanır. */
+  const legacyCodes = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'];
 
-  it('legacy kod kümesi tam olarak 1..10 dur (davranış kilidi)', () => {
-    expect([...legacyCodes].sort((a, b) => Number(a) - Number(b))).toEqual([
-      '1', '2', '3', '4', '5', '6', '7', '8', '9', '10',
-    ]);
+  it('üretim kodunda legacy rol tablosu kalmadı', () => {
+    expect(walk(SRC).filter((file) => stripComments(fs.readFileSync(file, 'utf8')).includes('UYAP_ROL_TURLERI')).map((file) => path.relative(API_ROOT, file))).toEqual([]);
   });
 
   it('legacy kodların HİÇBİRİ resmî rolID aralığında (21-71) DEĞİLDİR', () => {

@@ -5,7 +5,6 @@ import { TemplateEngineModule } from '../template-engine/template-engine.module'
 import { InterestEngineModule } from '../interest-engine/interest-engine.module';
 import { UyapExportController } from './uyap-export.controller';
 import { UyapExportService } from './uyap-export.service';
-import { UyapXmlBuilderService } from './uyap-xml-builder.service';
 import { UyapCaseMapperService } from './uyap-case-mapper.service';
 import { UyapDocumentService } from './uyap-document.service';
 
@@ -14,7 +13,6 @@ import { UyapDocumentService } from './uyap-document.service';
   controllers: [UyapExportController],
   providers: [
     UyapExportService,
-    UyapXmlBuilderService,
     UyapCaseMapperService,
     UyapDocumentService,
   ],

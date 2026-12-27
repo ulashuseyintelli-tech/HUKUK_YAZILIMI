@@ -57,7 +57,7 @@ export const MAHIYET_TIPI_CATALOG: readonly MahiyetSeedItem[] = [
   { code: 'KREDI', name: 'Kredi Alacağı', description: 'Tüketici/ticari kredi alacağı', uyapCode: null, sortOrder: 4 },
   { code: 'KREDI_KARTI', name: 'Kredi Kartı Alacağı', description: 'Kredi kartı borcu', uyapCode: null, sortOrder: 5 },
   { code: 'BANKA', name: 'Banka Alacağı (İİK 68)', description: 'Banka genel kredi sözleşmesine dayalı alacak', uyapCode: null, sortOrder: 6 },
-  { code: 'NAFAKA', name: 'Nafaka Alacağı', description: 'Nafaka alacağı takibi', uyapCode: '201', sortOrder: 7 },
+  { code: 'NAFAKA', name: 'Nafaka Alacağı', description: 'Nafaka alacağı takibi', uyapCode: null, sortOrder: 7 },
   { code: 'KIRA_FARK', name: 'Kira Farkı / Ecrimisil', description: 'Kira farkı ve ecrimisil alacağı', uyapCode: null, sortOrder: 8 },
   { code: 'FATURA', name: 'Fatura Alacağı', description: 'Fatura ve cari hesap alacağı', uyapCode: null, sortOrder: 9 },
   { code: 'CEK', name: 'Çek Alacağı', description: 'Çeke dayalı alacak', uyapCode: null, sortOrder: 10 },

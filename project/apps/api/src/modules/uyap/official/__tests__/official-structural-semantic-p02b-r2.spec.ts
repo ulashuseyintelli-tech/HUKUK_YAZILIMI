@@ -130,15 +130,14 @@ describe('XS — alacakKalemi yapısal yerleşimi', () => {
     }
   });
 
-  it('XS-03: legacy yol DEĞİŞMEDİ — yerel türev tabanlı davranış yerinde', () => {
+  it('XS-03: legacy yolun yerel kod uzayı kaldırıldı (karar 27.12.2026)', () => {
     const legacy = fs.readFileSync(
       path.join(API_ROOT, 'src/modules/uyap/uyap-xml.service.ts'),
       'utf8',
     );
-    expect(legacy).toContain('UYAP_MAHIYET_KODLARI');
-    expect(legacy).toContain('UYAP_ROL_TURLERI');
-    // Legacy hâlâ kendi kod uzayını kullanıyor (cutover YAPILMADI).
-    expect(legacy).toMatch(/takipTuru:\s*'1'\s*\|\s*'2'/);
+    expect(legacy).not.toContain('UYAP_MAHIYET_KODLARI');
+    expect(legacy).not.toContain('UYAP_ROL_TURLERI');
+    expect(legacy).not.toMatch(/takipTuru:\s*'1'\s*\|\s*'2'/);
   });
 
   it('XS-04: yapısal guard strict DTD PASS İDDİA ETMEZ', () => {
@@ -208,7 +207,7 @@ describe('MS — mahiyetKodu anlam eşlemesi', () => {
 
   it('MS-03b: caller-created 5045 provenance/capability kapısında reddedilir', () => {
     expect(OFFICIAL_CODELIST_MAHIYET_KODU_SET.has('5045')).toBe(true);
-    expect(OFFICIAL_DTD_MAHIYET_KODU_SET.has('5045')).toBe(false);
+    expect(OFFICIAL_DTD_MAHIYET_KODU_SET.has('5045')).toBe(true);
 
     const r = serializeUyapExchangeCanonical(input({ mahiyetResolution: resolved('5045') }));
     expect(r.status).toBe('CODELIST_REJECTED');

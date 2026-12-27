@@ -3,6 +3,7 @@ import type {
   InstrumentType,
   ProceedingType,
 } from '@prisma/client';
+import { UYAP_KOD_LISTESI_KAYNAGI, UYAP_RESMI_MAHIYET_LISTESI } from '../../../config/uyap-resmi-kod-listesi';
 
 /**
  * UYAP-OFFICIAL-CODELIST-EMISSION-I01B-1 — CANONICAL RESMÎ CODELIST REGISTRY.
@@ -12,12 +13,8 @@ import type {
  *
  * ## Kaynak ve provenance
  *
- * Değerler Model B canonical evidence bundle'ından çıkarılmıştır:
- *
- * ```text
- * KodluBilgilerData.xml   SHA-256 f95925714428b66eec9b0b29be761e4982fd0a207ae90bff34bbffeaf979ec7c
- *                         134717 B · MANIFEST ile birebir eşleşir (drift YOK)
- * ```
+ * Mahiyet kodları güncel paketten (11.12.2026) üretilen tek listeden okunur: `config/uyap-resmi-kod-listesi.ts`.
+ * Rol kodları 2024 paketinden çıkarılmıştır; güncel paketteki 17 rol aynıdır.
  *
  * Registry **runtime'da bu dosyayı OKUMAZ**: değerler derleme zamanı sabitleridir.
  * Operatör iş istasyonu yoluna bağımlılık, ağ çağrısı, mutable global state ve
@@ -35,9 +32,6 @@ import type {
  * olması gereken : "BORÇLU/MÜFLİS"
  * ```
  *
- * Dosya hash'i MANIFEST ile **eşleştiği** için bu bir *canonical evidence drift*
- * DEĞİLDİR — bundle bozulmamıştır; kayıp **kaynaktadır**.
- *
  * **Sonuç:** `rolID` / `kod` değerleri (saf ASCII) **güvenilirdir ve kullanılır**;
  * **etiketler artefakttan türetilemez**. Bu yüzden her etiket bir `labelProvenance`
  * taşır ve **yalnız `OWNER_RATIFIED` etiket emit edilebilir** (bkz. `emittableLabel`).
@@ -50,13 +44,13 @@ export const UYAP_OFFICIAL_CODELIST_VERSION = 'UYAP-OFFICIAL-CODELIST/v1' as con
 /** Kaynak artefaktın kimliği — governance kaydıyla çapraz doğrulanabilir. */
 export const OFFICIAL_CODELIST_PROVENANCE = Object.freeze({
   artefact: 'KodluBilgilerData.xml',
-  sha256: 'f95925714428b66eec9b0b29be761e4982fd0a207ae90bff34bbffeaf979ec7c',
-  byteLength: 134717,
-  packageDate: '2024-03-20',
-  /** Etiketler kaynakta U+FFFD ile bozulmuştur; kodlar sağlamdır. */
+  sha256: UYAP_KOD_LISTESI_KAYNAGI.sha256,
+  byteLength: UYAP_KOD_LISTESI_KAYNAGI.bayt,
+  packageDate: UYAP_KOD_LISTESI_KAYNAGI.paketTarihi,
+  /** Rol ve para birimi etiketleri kaynakta bozuktur ("?"); kodlar sağlamdır. */
   labelsLossyAtSource: true,
-  /** Bundle intake sonrası DEĞİŞMEMİŞTİR (MANIFEST hash eşleşmesi). */
-  bundleDriftDetected: false,
+  /** 2024 paketinden bu yana liste değişti: mahiyet 18 → 26. */
+  bundleDriftDetected: true,
 });
 
 /**
@@ -114,47 +108,24 @@ export const OFFICIAL_ROLE_REGISTRY: readonly OfficialRoleEntry[] = Object.freez
   { rolID: '71', label: 'ARACI KİŞİ/KURUM', labelProvenance: 'MANIFEST_TRANSCRIBED' },
 ]);
 
-/**
- * Resmî `mahiyetKodu` codelist sözlüğü — **18 kod** (`KodluBilgilerData.xml` ASCII
- * iskeleti; etiketler lossy).
- */
-export const OFFICIAL_CODELIST_MAHIYET_KODU_SET: ReadonlySet<string> = new Set([
-  '1007', '1107', '1207', '1307', '1407',
-  '2007', '3007', '4007', '5007', '6007', '7007',
-  '8008', '9009',
-  '1045', '2045', '3045', '4045', '5045',
-]);
+/** Resmî `mahiyetKodu` sözlüğü: 26 kod, tek kaynaktan (`config/uyap-resmi-kod-listesi.ts`, paket 11.12.2026). */
+export const OFFICIAL_CODELIST_MAHIYET_KODU_SET: ReadonlySet<string> = new Set(Object.keys(UYAP_RESMI_MAHIYET_LISTESI));
+
+/** Güncel `exchange.dtd` de aynı 26 kodu tanır; eski paketteki `5045` ayrılığı giderilmiştir. */
+export const OFFICIAL_DTD_MAHIYET_KODU_SET: ReadonlySet<string> = OFFICIAL_CODELIST_MAHIYET_KODU_SET;
 
 /**
- * Resmî `exchange.dtd` (`124a9a96…`, 9273 B) `ATTLIST dosya` içindeki `mahiyetKodu`
- * enumerasyonu — **17 kod**.
- *
- * ⚠ Ölçüm: iki resmî artefakt AYNI FİKİRDE DEĞİL. Codelist `5045`
- * (`Arabulucuk - Örnek 4-5`) taşır; DTD enumerasyonu **taşımaz**. `5045` emit edilirse
- * strict DTD doğrulamasında attribute-değer ihlali olur.
- *
- * **`5045` DİSPOZİSYONU: EXTERNAL TECHNICAL AUTHORITY REQUIRED.** Hangi artefaktın bu
- * alan için authority olduğu bir **owner hukuki kararı değildir** — UYAP/BİGM veya
- * yetkili entegratöre sorulacak teknik sorudur (`P04B-EXT-01` sınıfı). Cevap gelene
- * kadar kesişim uygulanır ve `5045` fail-closed kalır.
- * (`UYAP-P02B-R2-FOLLOWUP-CANONICALIZATION-R01`)
+ * Emit edilebilir `mahiyetKodu` kümesi: güncel sözlükte olan VE yönetişim tablosunda değerlendirilmiş 17 kod. 2026
+ * paketiyle gelen 8 kod ile `5045` o tabloda onaylı değildir; kapalı kalır.
  */
-export const OFFICIAL_DTD_MAHIYET_KODU_SET: ReadonlySet<string> = new Set([
+const GOVERNANCE_REVIEWED_MAHIYET = [
   '1007', '1107', '1207', '1307', '1407',
   '2007', '3007', '4007', '5007', '6007', '7007',
   '8008', '9009',
   '1045', '2045', '3045', '4045',
-]);
-
-/**
- * Emit edilebilir `mahiyetKodu` kümesi = **iki resmî artefaktın KESİŞİMİ** (17 kod).
- *
- * Fail-closed ilkesi: bir kod ancak HER İKİ resmî artefakt da onu tanıyorsa emit
- * edilebilir. Tek artefaktta bulunan kod (`5045`) reddedilir —
- * `OFFICIAL_MAHIYET_DTD_UNREPRESENTABLE`.
- */
+];
 export const OFFICIAL_MAHIYET_KODU_SET: ReadonlySet<string> = new Set(
-  [...OFFICIAL_CODELIST_MAHIYET_KODU_SET].filter((k) => OFFICIAL_DTD_MAHIYET_KODU_SET.has(k)),
+  GOVERNANCE_REVIEWED_MAHIYET.filter((k) => OFFICIAL_CODELIST_MAHIYET_KODU_SET.has(k)),
 );
 
 /**
@@ -210,7 +181,7 @@ export type OfficialCodelistFailureCode =
   | 'INVALID_OFFICIAL_MAHIYET_KODU'
   | 'INVALID_OFFICIAL_TAKIP_TURU'
   | 'OFFICIAL_CODELIST_LABEL_MISMATCH'
-  /** Kod codelist'te var ama resmî DTD `ATTLIST dosya` enumerasyonunda YOK (ör. `5045`). */
+  /** Kod güncel sözlükte var ama yönetişim tablosunda değerlendirilmedi (ör. `5045`). Kod adı eski paketten kalmadır. */
   | 'OFFICIAL_MAHIYET_DTD_UNREPRESENTABLE'
   /**
    * Kod resmî sözlükte geçerli, ancak **hangi iç domain türünün bu koda karşılık
@@ -300,14 +271,13 @@ export function validateOfficialMahiyetKodu(value: string | undefined): Official
   if (value === undefined) return { ok: true }; // opsiyonel alan — ATANMAZ, uydurulmaz
   if (OFFICIAL_MAHIYET_KODU_SET.has(value)) return { ok: true };
 
-  // Codelist tanıyor ama DTD enumerasyonu tanımıyor → ayrı, daha kesin reason.
   if (OFFICIAL_CODELIST_MAHIYET_KODU_SET.has(value)) {
     return {
       ok: false,
       failureCode: 'OFFICIAL_MAHIYET_DTD_UNREPRESENTABLE',
       detail:
-        `mahiyetKodu ${value} codelist'te var ancak resmi DTD ATTLIST dosya ` +
-        `enumerasyonunda YOK; emit edilirse attribute-deger ihlali olur`,
+        `mahiyetKodu ${value} resmi sozlukte var ancak hangi dosyaya karsilik geldigi ` +
+        `degerlendirilmedi; yazilmaz`,
     };
   }
   return {

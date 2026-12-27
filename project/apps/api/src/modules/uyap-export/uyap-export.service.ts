@@ -2,10 +2,8 @@ import { Injectable, BadRequestException, HttpException, NotFoundException, Opti
 import { PrismaService } from '@/prisma/prisma.service';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
-import { UyapXmlBuilderService } from './uyap-xml-builder.service';
-import { DEFAULT_INTEREST_BLOCK_MESSAGE, exportInterestLines, UYAP_MAPPED_INTEREST_TYPES, UyapCaseMapperService } from './uyap-case-mapper.service';
-import { UyapDocumentService } from './uyap-document.service';
-import { exportedClaims, missingInterestWarnings, type ExportedClaimRow } from './uyap-export-claim-rows';
+import { DEFAULT_INTEREST_BLOCK_MESSAGE, exportInterestLines, UYAP_MAPPED_INTEREST_TYPES } from './uyap-case-mapper.service';
+import { exportedClaims, missingInterestErrors, missingInterestWarnings, type ExportedClaimRow } from './uyap-export-claim-rows';
 import { ExportResultDto, ExportStop } from './dto/uyap-export.dto';
 import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
 import { findCaseOutputBlock, findIlamRecordWarning } from '../template-engine/case-output-boundary';
@@ -16,11 +14,16 @@ import { MIXED_INTEREST_PENDING_MESSAGE } from '../template-engine/split-interes
 import { compareInterestClaims, interestDifferenceMessage, type InterestDifference, type TakipTalebiInterestClaim } from '../template-engine/takip-talebi-interest-parity';
 import { NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
+import { UYAP_FILE_NOT_AVAILABLE_CODE, UYAP_FILE_NOT_AVAILABLE_MESSAGE } from '../uyap/uyap-file-gate';
+import { uyapParaKodu } from '../uyap/uyap-kod-eslemesi';
 
 /** Gerçek kişinin ad VE soyadı ayrı alanlarda (boşluk dışı) kayıtlı mı. Tam ad (`name`) yerine GEÇMEZ. */
 function hasSeparateFullName(person: { firstName?: string | null; lastName?: string | null }): boolean {
   return Boolean(person.firstName?.trim()) && Boolean(person.lastName?.trim());
 }
+
+/** Hiçbir istekte dosya verilmez. */
+const NO_FILE = { success: false, fileName: '', fileSize: 0, caseCount: 0 } as const;
 
 /** K-3 hata metni: taraf, nedeni ve kullanıcının yapacağı düzeltme (kayıt kartında ad / soyad). */
 function missingSeparateNameError(rol: 'Müvekkil' | 'Borçlu', gorunenAd: string | null | undefined, kart: 'Müvekkil' | 'Borçlu'): string {
@@ -31,17 +34,13 @@ function missingSeparateNameError(rol: 'Müvekkil' | 'Borçlu', gorunenAd: strin
 }
 
 /**
- * UYAP e-Takip Export Orchestration Service
- * 
- * Case verilerini UYAP XML formatına dönüştürür ve export eder.
+ * Dosya ekranındaki UYAP dışa aktarımı. Dosyayı denetler ve engelleri söyler; UYAP'a yüklenecek dosya VERMEZ
+ * (bkz. uyap/uyap-file-gate.ts). Her yanıtın son nedeni bu genel kapıdır.
  */
 @Injectable()
 export class UyapExportService {
   constructor(
     private prisma: PrismaService,
-    private xmlBuilder: UyapXmlBuilderService,
-    private caseMapper: UyapCaseMapperService,
-    private documentService: UyapDocumentService,
     // K-EK-09: yalnız dosya görünüm kapsamı bayrağı açıkken kullanılır; bayrak açık + servis yok → 403 (fail-closed).
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
     // S19: takip talebi ile faiz karşılaştırması; servis yoksa çıktı verilmez (fail-closed).
@@ -49,88 +48,31 @@ export class UyapExportService {
     @Optional() private readonly rateProvider: RateProviderService = new RateProviderService(prisma),
   ) {}
 
-  /**
-   * Tek bir case'i XML olarak export et
-   */
+  /** Tek dosya isteği: engeller ve genel kapı nedeni döner, dosya verilmez. */
   /// <remarks>
   /// Çağrıldığı yerler:
-  /// - UyapExportController.exportSingle() → POST /uyap-export/single (tek dosya XML export)
-  /// - UyapExportController.downloadSingle() → GET /uyap-export/download/:caseId (tek dosya XML download)
+  /// - UyapExportController.exportSingle() → POST /uyap-export/single
+  /// - UyapExportController.downloadSingle() → GET /uyap-export/download/:caseId
   /// </remarks>
-  async exportSingleCase(
-    caseId: string,
-    tenantId: string,
-    includeDocuments = false,
-    actorUserId?: string,
-  ): Promise<ExportResultDto> {
-    // Case'in tenant'a ait olduğunu kontrol et
-    const caseData = await this.prisma.case.findFirst({
-      where: { id: caseId, tenantId },
-      select: { id: true, fileNumber: true },
-    });
-
-    if (!caseData) {
-      throw new BadRequestException('Dosya bulunamadı');
-    }
-
-    const warnings: string[] = [];
-    const errors: string[] = [];
-
-    // Validasyonları kontrol et
-    const validationResult = await this.validateCaseForExport(caseId, tenantId);
-    warnings.push(...validationResult.warnings);
-    
-    if (validationResult.errors.length > 0) {
-      errors.push(...validationResult.errors);
-      return {
-        success: false,
-        code: validationResult.code,
-        reason: validationResult.reason,
-        fileName: '',
-        fileSize: 0,
-        caseCount: 0,
-        errors,
-        warnings,
-      };
-    }
-
-    // e-Takip dosyası oluştur
-    const etakipDosyasi = await this.caseMapper.mapCasesToETakipDosyasi(
-      [caseId],
-      tenantId,
-      actorUserId,
-    );
-    warnings.push(...etakipDosyasi.takipTalepleri.flatMap((talep) => talep.kimlikNotu ?? [])); // Y-60
-
-    // XML oluştur
-    const xml = this.xmlBuilder.buildXml(etakipDosyasi);
-    const fileName = `etakip_${caseData.fileNumber}_${Date.now()}.xml`;
-
-    return {
-      success: true,
-      fileName,
-      fileSize: Buffer.byteLength(xml, 'utf8'),
-      caseCount: 1,
-      xml,
-      warnings,
-    };
+  async exportSingleCase(caseId: string, tenantId: string, _includeDocuments = false, _actorUserId?: string): Promise<ExportResultDto> {
+    const caseData = await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { id: true } });
+    if (!caseData) throw new BadRequestException('Dosya bulunamadı');
+    const { code, reason, errors, warnings } = await this.validateCaseForExport(caseId, tenantId);
+    return { ...NO_FILE, code, reason, errors, warnings };
   }
 
-  /**
-   * Birden fazla case'i toplu XML olarak export et
-   */
+  /** Toplu istek: her dosyanın kendi engeli numarasıyla, genel kapı nedeni bir kez söylenir; dosya verilmez. */
   /// <remarks>
   /// Çağrıldığı yerler:
-  /// - UyapExportController.exportBatch() → POST /uyap-export/batch (toplu XML export)
-  /// - UyapExportController.downloadBatch() → POST /uyap-export/batch/download (toplu XML download)
+  /// - UyapExportController.exportBatch() → POST /uyap-export/batch (engellerin listesi)
+  /// - UyapExportController.downloadBatch() → POST /uyap-export/batch/download (indirme isteği)
   /// </remarks>
   async exportBatchCases(
     caseIds: string[],
     tenantId: string,
-    batchName?: string,
-    includeDocuments = false,
+    _batchName?: string,
+    _includeDocuments = false,
     actorUserId?: string,
-    /** Eski çağrı imzası: indirme ucu verir. Bir dosya bile geçmezse zaten her uçta hiçbiri verilmez. */
     _allOrNothing = true,
   ): Promise<ExportResultDto> {
     // K-EK-09: dosya kimlikleri GÖVDEDEN gelir ve güvenilmezdir. Biri bile aktörün kapsamında değilse (ya da yoksa) bütün istek
@@ -156,70 +98,27 @@ export class UyapExportService {
 
     const warnings: string[] = [];
     const errors: string[] = [];
-    const validCaseIds: string[] = [];
-    let stop: ExportStop = {};
-
-    // Her case için validasyon
+    let stop: ExportStop = { code: UYAP_FILE_NOT_AVAILABLE_CODE };
     for (const caseId of caseIds) {
-      const validationResult = await this.validateCaseForExport(caseId, tenantId);
-      
-      if (validationResult.errors.length > 0) {
-        const caseInfo = cases.find(c => c.id === caseId);
-        errors.push(`${caseInfo?.fileNumber}: ${validationResult.errors.join(', ')}`);
-        if (!stop.code) stop = { code: validationResult.code, reason: validationResult.reason };
-      } else {
-        validCaseIds.push(caseId);
-        warnings.push(...validationResult.warnings.map(w => 
-          `${cases.find(c => c.id === caseId)?.fileNumber}: ${w}`
-        ));
-      }
+      const fileNumber = cases.find((c) => c.id === caseId)?.fileNumber;
+      const result = await this.validateCaseForExport(caseId, tenantId);
+      const own = result.errors.filter((error) => error !== UYAP_FILE_NOT_AVAILABLE_MESSAGE);
+      if (own.length > 0) errors.push(`${fileNumber}: ${own.join(', ')}`);
+      else warnings.push(...result.warnings.map((w) => `${fileNumber}: ${w}`));
+      if (stop.code === UYAP_FILE_NOT_AVAILABLE_CODE && own.length > 0) stop = { code: result.code, reason: result.reason };
     }
-
-    // Toplu istekte tek ret bütün çıktıyı durdurur: eksik dosya kümesi "tamam" gibi görünmesin (indirme ucu K-3 ile aynı)
-    if (errors.length > 0 || validCaseIds.length === 0) {
-      return {
-        success: false,
-        ...stop,
-        fileName: '',
-        fileSize: 0,
-        caseCount: 0,
-        errors,
-        warnings,
-      };
-    }
-
-    // e-Takip dosyası oluştur
-    const etakipDosyasi = await this.caseMapper.mapCasesToETakipDosyasi(
-      validCaseIds,
-      tenantId,
-      actorUserId,
-    );
-    warnings.push(...etakipDosyasi.takipTalepleri.flatMap((talep) => (talep.kimlikNotu ? `${talep.dosyaBelirleyici}: ${talep.kimlikNotu}` : []))); // Y-60
-
-    // XML oluştur
-    const xml = this.xmlBuilder.buildXml(etakipDosyasi);
-    const fileName = batchName 
-      ? `etakip_${batchName}_${Date.now()}.xml`
-      : `etakip_toplu_${validCaseIds.length}_dosya_${Date.now()}.xml`;
-
-    return {
-      success: true,
-      fileName,
-      fileSize: Buffer.byteLength(xml, 'utf8'),
-      caseCount: validCaseIds.length,
-      xml,
-      warnings,
-    };
+    return { ...NO_FILE, ...stop, errors: [...errors, UYAP_FILE_NOT_AVAILABLE_MESSAGE], warnings };
   }
 
   /**
-   * Case'in UYAP export için uygun olup olmadığını kontrol et
+   * Dosyanın UYAP engelleri. Takip talebini de durduran engeller (faiz farkı, doğrulanmamış oran ya da kod, alacaksız dosya)
+   * burada görünür; en sonda her dosya için genel kapı nedeni yazılır.
    */
   /// <remarks>
   /// Çağrıldığı yerler:
   /// - UyapExportController.validateCase() → GET /uyap-export/validate/:caseId (export uygunluk kontrolü)
-  /// - UyapExportService.exportSingleCase() → tek dosya export öncesi validasyon
-  /// - UyapExportService.exportBatchCases() → toplu export öncesi validasyon
+  /// - UyapExportService.exportSingleCase() → tek dosya isteği
+  /// - UyapExportService.exportBatchCases() → toplu istek
   /// </remarks>
   async validateCaseForExport(caseId: string, tenantId: string): Promise<{
     isValid: boolean;
@@ -341,6 +240,18 @@ export class UyapExportService {
       else if (dispute?.engel) errors.push(dispute.engel.message);
       else if (claim.awaitsSplitSentence && errors.length === 0) errors.push(MIXED_INTEREST_PENDING_MESSAGE); // soru 53-A
     }
+
+    // Satırın faizi ya da para birimi yazılamıyorsa bu, uyarıyla geçilmez (karşılaştırmadan SONRA: farkın kaydını engellemez)
+    if (rows) {
+      errors.push(...missingInterestErrors(rows));
+      for (const currency of new Set(rows.map((row) => row.currency))) {
+        const para = uyapParaKodu(currency);
+        if (!para.ok) errors.push(`${para.neden}. Başka para birimi yazılmaz.`);
+      }
+    }
+    // Özel engel varsa yanıtın kodu onundur; yalnız genel kapı kaldıysa kapınındır
+    if (errors.length === 0) stop = { code: UYAP_FILE_NOT_AVAILABLE_CODE };
+    errors.push(UYAP_FILE_NOT_AVAILABLE_MESSAGE);
 
     // UYAP birim kodu kontrolü
     if (!caseData.uyapBirimKodu) {

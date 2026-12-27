@@ -185,31 +185,36 @@ export function exportedClaims<T extends Due>(caseRecord: { id: string; dues: T[
   return exportedClaimRows(view, caseRecord.claimItems, filingInterestStartOf(caseRecord));
 }
 
-/**
- * Takip talebinin üzerine faiz istediği ama UYAP dosyasına faizi yazılamayan ya da eksik yazılan satırlar; ayrıca eski
- * kayıtla kalemin faizi ayrıştığında hangisinin yazıldığı. Türü kayıtlı ama bu çıktının yazamadığı faiz eksik bilgi sayılmaz.
- *
- * <remarks>Çağrıldığı yerler: UyapExportService.validateCaseForExport() → ön doğrulama ve dışa aktarım uyarıları.</remarks>
- */
+/** Satırların hepsi okunur ama eski kayıtla kalemin faizi ayrışıyorsa hangisinin esas alındığı söylenir. */
+/// <remarks>
+/// Çağrıldığı yerler: UyapExportService.validateCaseForExport()
+/// </remarks>
 export function missingInterestWarnings(rows: readonly ExportedClaimRow[]): string[] {
   const warnings: string[] = [];
   if (rows.some((row) => row.replacesDue)) {
-    warnings.push('Dosyanın eski alacak kayıtlarındaki faiz bilgisi alacak kalemlerinden farklı. UYAP dosyasına alacak kalemleri yazıldı; tutar ve faiz bilgisini takip talebiyle karşılaştırın.');
+    warnings.push('Dosyanın eski alacak kayıtlarındaki faiz bilgisi alacak kalemlerinden farklı. Denetimde alacak kalemleri esas alındı; tutar ve faiz bilgisini takip talebiyle karşılaştırın.');
   }
   if (rows.some((row) => row.itemInterestMissing && !row.noInterest && row.interestType && row.interestStart)) {
-    warnings.push('Alacak kaleminde faiz türü ya da başlangıç günü yazılı değil; UYAP dosyasına eski alacak kaydındaki faiz yazıldı. Takip talebiyle karşılaştırın ve kalemin faiz bilgisini tamamlayın.');
-  }
-  for (const row of rows.filter(claimsInterestOn(rows))) {
-    if (row.noInterest) continue;
-    const name = `Alacak kalemi "${row.description || getClaimItemTypeLabel(row.type)}"`;
-    if (row.interestType && row.interestStart) continue; // kodu doğrulanmamış tür (ör. sabit oranlı) uyarıyla geçmez, çıktı durur
-    if (!row.interestType && row.interestTypeCode) {
-      const day = row.interestStart ? '' : ' Ayrıca faiz başlangıç günü kayıtlı değil; kalemde tamamlayın.';
-      warnings.push(`${name}: ${INTEREST_TYPE_NAMES[row.interestTypeCode]} kayıtlı, ancak bu faiz türü UYAP dosyasına yazılamıyor. Bu kalemin faizini UYAP'ta elle girin.${day}`);
-    } else {
-      const missing = [row.interestType ? '' : 'faiz türü', row.interestStart ? '' : 'faiz başlangıç günü'].filter(Boolean).join(' ve ');
-      warnings.push(`${name}: ${missing} kayıtlı değil; UYAP dosyasına bu kalemin faizi yazılmaz. Kalemin faiz bilgisini tamamlayın.`);
-    }
+    warnings.push('Alacak kaleminde faiz türü ya da başlangıç günü yazılı değil; denetimde eski alacak kaydındaki faiz esas alındı. Takip talebiyle karşılaştırın ve kalemin faiz bilgisini tamamlayın.');
   }
   return warnings;
+}
+
+/**
+ * Takip talebinin üzerine faiz istediği ama faizi UYAP dosyasına yazılamayan satırlar: faiz isteği uyarıyla düşürülmez,
+ * nedeniyle durur (owner talimatı 27.12.2026).
+ *
+ * <remarks>Çağrıldığı yerler: UyapExportService.validateCaseForExport().</remarks>
+ */
+export function missingInterestErrors(rows: readonly ExportedClaimRow[]): string[] {
+  return rows.filter(claimsInterestOn(rows)).flatMap((row) => {
+    if (row.noInterest || (row.interestType && row.interestStart)) return [];
+    const name = `Alacak kalemi "${row.description || getClaimItemTypeLabel(row.type)}"`;
+    if (!row.interestType && row.interestTypeCode) {
+      const day = row.interestStart ? '' : ' Ayrıca faiz başlangıç günü kayıtlı değil; kalemde tamamlayın.';
+      return [`${name}: ${INTEREST_TYPE_NAMES[row.interestTypeCode]} kayıtlı, ancak bu faiz türünün UYAP dosyasına nasıl yazılacağı doğrulanmadı.${day}`];
+    }
+    const missing = [row.interestType ? '' : 'faiz türü', row.interestStart ? '' : 'faiz başlangıç günü'].filter(Boolean).join(' ve ');
+    return [`${name}: ${missing} kayıtlı değil. Kalemin faiz bilgisini tamamlayın.`];
+  });
 }

@@ -12,6 +12,7 @@
 import { HttpStatus } from '@nestjs/common';
 import { UyapExportService } from '../uyap-export.service';
 import { UyapExportController } from '../uyap-export.controller';
+import { UYAP_FILE_NOT_AVAILABLE_MESSAGE } from '../../uyap/uyap-file-gate';
 import { sentetikOran } from '../../template-engine/__tests__/sentetik-oran';
 
 const client = (over: Record<string, unknown> = {}) => ({
@@ -25,13 +26,11 @@ const debtor = (over: Record<string, unknown> = {}) => ({
 
 function serviceWith(caseRow: any) {
   const prisma = { case: { findFirst: jest.fn(async () => caseRow), findMany: jest.fn(async () => [caseRow]) }, caseJudgment: { findMany: jest.fn(async () => []) } };
-  const mapper = { mapCasesToETakipDosyasi: jest.fn(async () => ({ takipTalepleri: [] })) };
-  const xml = { buildXml: jest.fn(() => '<xml/>') };
-  const service = new UyapExportService(prisma as any, xml as any, mapper as any, {} as any, undefined, {
+  const service = new UyapExportService(prisma as any, undefined, {
     getTakipTalebiInterestClaim: async () => ({ demanded: true, type: 'YASAL', rate: 24, startDate: '2026-01-01', currency: 'TRY', principal: 100 }),
     settleTakipUyap: async () => ({ farklar: [], engel: null }),
   } as any, sentetikOran());
-  return { service, mapper };
+  return { service };
 }
 const caseRow = (clients: any[], debtors: any[]) => ({
   id: 'case-1', fileNumber: '2026/1', proceedingType: 'GENERAL_EXECUTION', caseDate: new Date('2026-07-01'), uyapBirimKodu: 'SENTETIK-001',
@@ -66,22 +65,22 @@ describe('K-3 — gerçek kişi ad / soyad kapısı (validateCaseForExport)', ()
       ],
     ));
     const r = await service.validateCaseForExport('case-1', 'tenant-a');
-    expect(r.errors).toEqual([]);
-    expect(r.isValid).toBe(true);
+    expect(r.errors).toEqual([UYAP_FILE_NOT_AVAILABLE_MESSAGE]); // dosyanın kendi hatası yok, yalnız genel kapı
+    expect(r.isValid).toBe(false);
   });
 
   it('[4] ad ve soyadı tam gerçek kişiler → hata yok (eski INDIVIDUAL müvekkil dahil)', async () => {
     const { service } = serviceWith(caseRow([client(), client({ type: 'INDIVIDUAL' })], [debtor()]));
     const r = await service.validateCaseForExport('case-1', 'tenant-a');
-    expect(r.errors).toEqual([]);
+    expect(r.errors).toEqual([UYAP_FILE_NOT_AVAILABLE_MESSAGE]);
   });
 
-  it('[5] tek dosya dışa aktarımı hatada XML üretmez (eşleyici çağrılmaz)', async () => {
-    const { service, mapper } = serviceWith(caseRow([client()], [debtor({ firstName: null, lastName: null })]));
+  it('[5] tek dosya dışa aktarımı hatada XML üretmez', async () => {
+    const { service } = serviceWith(caseRow([client()], [debtor({ firstName: null, lastName: null })]));
     const r = await service.exportSingleCase('case-1', 'tenant-a');
     expect(r.success).toBe(false);
     expect(r.xml).toBeUndefined();
-    expect(mapper.mapCasesToETakipDosyasi).not.toHaveBeenCalled();
+    expect(r.errors![0]).toContain('gerçek kişi ad ve soyadı');
   });
 });
 

@@ -46,9 +46,6 @@ import { CaseDebtorLifecycleGuardModule } from '../case-debtor-lifecycle-guard/c
 import { TemplateEngineModule } from '../template-engine/template-engine.module'; // S19: takip talebi ile faiz karşılaştırması (cycle yok)
 import { CaseViewScopeModule } from '../case/case-view-scope.module'; // K-EK-09: dosya görünüm kapsamı (CaseModule DEĞİL)
 
-// Re-export UYAP codes for external use
-export * from './uyap-codes';
-
 @Module({
   imports: [
     PrismaModule,

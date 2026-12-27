@@ -4,6 +4,7 @@ import { interestCodeUnverifiedMessage } from '../template-engine/interest-code-
 import { interestDay, interestRateOf, type UyapInterestLine } from '../template-engine/takip-talebi-interest-parity';
 import { isPrincipalClaimType } from '../template-engine/template-case-classification';
 import { exportedClaims, type ExportedClaimRow } from './uyap-export-claim-rows';
+import { UYAP_FAIZ_KODLARI, type UyapFaizKodu } from '../../config/uyap-resmi-kod-listesi';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { protectCaseDocumentClients } from '../client/client-document-identity';
 import { AuditService } from '../audit/audit.service';
@@ -52,15 +53,12 @@ interface ClaimItemWithInstrument {
   currency: string;
 }
 
-/**
- * Case verilerini UYAP XML formatına dönüştürür
- */
 /** Owner kararı 27.12.2026, soru 22-A: takip talebi de durur. */
 export const DEFAULT_INTEREST_BLOCK_MESSAGE = `Temerrüt faizi seçili alacak var. ${interestCodeUnverifiedMessage(['temerrüt faizi'])}`;
 
 /**
- * UYAP kodu bilinen faiz türleri. Listede olmayan tür (ör. sabit oranlı ticari faiz) için "diğer" kodu yazılmaz; dışa
- * aktarım durur (S19-d). TEMERRUT ve TICARI bilerek yoktur (soru 22-A).
+ * Takip talebiyle KARŞILAŞTIRMADA adı tanınan faiz türleri; kodunun yazılabildiği anlamına gelmez (bkz. mapInterestTypeToCode).
+ * Listede olmayan tür fark sayılır ve takip talebini de durdurur (S19-d). TEMERRUT ve TICARI bilerek yoktur (soru 22-A).
  */
 export const UYAP_MAPPED_INTEREST_TYPES: ReadonlySet<string> = new Set([
   'YASAL', 'AVANS', 'BANKA_MEVDUAT', 'KAMU_BANKASI', 'KREDI_KARTI_AKDI', 'KREDI_KARTI_GECIKME', 'REESKONT', 'OZEL',
@@ -447,7 +445,6 @@ export class UyapCaseMapperService {
           faizTuruKodu: this.mapInterestTypeToCode(due.interestType),
           faizTuruAciklama: this.getInterestTypeDescription(due.interestType),
           faizOrani: due.interestRate ? Number(due.interestRate) : undefined,
-          faizSureTipi: 'YILLIK',
         };
       }
 
@@ -505,49 +502,33 @@ export class UyapCaseMapperService {
    * Para birimini UYAP formatına dönüştür
    */
   private mapCurrency(currency: string): 'TRY' | 'USD' | 'EUR' | 'GBP' | 'CHF' {
-    const validCurrencies = ['TRY', 'USD', 'EUR', 'GBP', 'CHF'];
-    return validCurrencies.includes(currency) 
-      ? (currency as 'TRY' | 'USD' | 'EUR' | 'GBP' | 'CHF') 
-      : 'TRY';
+    if (!['TRY', 'USD', 'EUR', 'GBP', 'CHF'].includes(currency)) {
+      throw new BadRequestException({ code: 'UYAP_PARA_BIRIMI_KODU_YOK', message: `"${currency || 'boş'}" para biriminin UYAP kodu doğrulanmadı. Başka para birimi yazılmaz; UYAP dosyası oluşturulmadı.` });
+    }
+    return currency as 'TRY' | 'USD' | 'EUR' | 'GBP' | 'CHF';
   }
 
   /**
    * Faiz türünü UYAP koduna dönüştür
    */
-  private mapInterestTypeToCode(interestType: string): string {
+  private mapInterestTypeToCode(interestType: string): UyapFaizKodu {
     // Temerrüt faizinin UYAP kodu doğrulanmadı; yasal faiz kodu yazılmaz (doğrulama ucu daha önce durdurur, bu son savunmadır)
     if (interestType === 'TEMERRUT') throw new BadRequestException(DEFAULT_INTEREST_BLOCK_MESSAGE);
     if (interestType === 'TICARI') throw new BadRequestException(interestCodeUnverifiedMessage(['ticari faiz'])); // soru 22-A; doğrulanınca adayı avans kodudur (UYAP_INTEREST_CROSSWALK)
     // Kodu bilinmeyen tür (ör. sabit oranlı ticari) "Diğer" yazılmaz (S19-d)
     if (!UYAP_MAPPED_INTEREST_TYPES.has(interestType)) throw new BadRequestException(interestCodeUnverifiedMessage([interestType === 'SABIT' ? 'sabit oranlı faiz' : 'bu türde faiz']));
-    const codeMap: Record<string, string> = {
+    // Yalnız adı açık olan iki türün kodu vardır; mevduat, kredi kartı, reeskont ve özel oran için kod yazılmaz (karar 27.12.2026)
+    const codeMap: Record<string, UyapFaizKodu> = {
       YASAL: 'FAIZT00002',
       AVANS: 'FAIZT00007',
-      BANKA_MEVDUAT: 'FAIZT00011',
-      KAMU_BANKASI: 'FAIZT00026',
-      KREDI_KARTI_AKDI: 'FAIZT00018',
-      KREDI_KARTI_GECIKME: 'FAIZT00021',
-      REESKONT: 'FAIZT00001',
-      OZEL: 'FAIZT00003',
     };
+    if (!codeMap[interestType]) throw new BadRequestException(interestCodeUnverifiedMessage(['bu türde faiz']));
     return codeMap[interestType];
   }
 
-  /**
-   * Faiz türü açıklaması
-   */
+  /** Resmî listedeki ad. */
   private getInterestTypeDescription(interestType: string): string {
-    const descMap: Record<string, string> = {
-      YASAL: 'Adi Kanuni Faiz',
-      AVANS: 'Reeskont Avans',
-      BANKA_MEVDUAT: 'Bankalarca 1 Yıla Kadar Vadeli Mevduatlara Fiilen Uygulanan Azami Faiz (TL)',
-      KAMU_BANKASI: 'Kamu Bankalarınca 1 Yıla Kadar Vadeli Mevduatlara Fiilen Uygulanan Azami Faiz (TL)',
-      KREDI_KARTI_AKDI: 'Kredi Kartı Azami Akdi Faizi (Türk Lirası)',
-      KREDI_KARTI_GECIKME: 'Kredi Kartı Azami Gecikme Faizi (Türk Lirası)',
-      REESKONT: 'Reeskont İskonto',
-      OZEL: 'Diğer',
-    };
-    return descMap[interestType] || 'Diğer';
+    return UYAP_FAIZ_KODLARI[this.mapInterestTypeToCode(interestType)];
   }
 
   // ==========================================
