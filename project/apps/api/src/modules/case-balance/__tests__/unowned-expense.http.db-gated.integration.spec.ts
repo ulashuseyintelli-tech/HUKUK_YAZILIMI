@@ -6,7 +6,7 @@ jest.mock('pdf-poppler', () => ({
 }));
 
 import { AuditService } from '../../audit/audit.service';
-import { numberTrace } from '../../expense-request/__tests__/expense-remaining-world.fixture';
+import { withoutRandomValues } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { describeAdvanceDb, Row, useAdvanceLimitWorld } from './client-advance-limit.fixture';
 
 /**
@@ -139,7 +139,7 @@ describeAdvanceDb('soru 14 (A) — sahibi bekleyen gider', () => {
       expect([pending.body, recorded.body]).toEqual([empty.body, empty.body]);
       expect([pending.status, recorded.status]).toEqual([403, 403]);
       for (const res of [pending, seen, refused, recorded]) {
-        expect(JSON.stringify(res.body)).not.toMatch(numberTrace('777'));
+        expect(withoutRandomValues(res.body)).not.toContain('777');
         expect(JSON.stringify(res.body)).not.toMatch(/Posta|Makbuz/);
       }
       await t.db.case.delete({ where: { id: other.id } });

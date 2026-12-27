@@ -8,7 +8,7 @@ jest.mock('pdf-poppler', () => ({
 import { randomUUID } from 'node:crypto';
 import { AccountingJournalWriterService } from '../../accounting-journal';
 import { describeAdvanceDb, Row, useAdvanceLimitWorld } from '../../case-balance/__tests__/client-advance-limit.fixture';
-import { createWorldPartner, D, numberTrace, seedHeldReimbursement, seedPostedDisposition } from '../../expense-request/__tests__/expense-remaining-world.fixture';
+import { createWorldPartner, D, withoutRandomValues, seedHeldReimbursement, seedPostedDisposition } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { clientFinanceKey } from '../../work-scope-permission/client-finance-scope';
 
 /**
@@ -109,7 +109,7 @@ describeAdvanceDb('Ortak dosyada iki müvekkilin parası kesin ayrıdır (bütü
       const before = await trace();
       const refused = await finalize(id, dto);
       expect(refused.status).toBe(400);
-      for (const amount of ['5000', '5.000', '5777.43']) expect(JSON.stringify(refused.body)).not.toMatch(numberTrace(amount));
+      for (const amount of ['5000', '5.000', '5777.43']) expect(withoutRandomValues(refused.body)).not.toContain(amount);
       expect(await trace()).toEqual(before);
     });
 
@@ -181,8 +181,9 @@ describeAdvanceDb('Ortak dosyada iki müvekkilin parası kesin ayrıdır (bütü
     expect([Number(ofA.closingBalance).toFixed(2), Number(ofB.closingBalance).toFixed(2)]).toEqual(['6888.54', '1554.93']);
     const amounts = (doc: Row) => doc.lines.flatMap((line: Row) => [line.debit, line.credit]).map(Number).filter(Boolean).sort((x: number, y: number) => x - y);
     expect([amounts(ofA), amounts(ofB)]).toEqual([[1888.54, 5000], [222.23, 555.27, 777.43]]);
-    for (const trace of ['777.43', '555.27', '222.23', '666.31', t.b]) expect(JSON.stringify(ofA)).not.toMatch(numberTrace(trace));
-    for (const trace of ['1888.54', '5000', t.a]) expect(JSON.stringify(ofB)).not.toMatch(numberTrace(trace));
+    for (const trace of ['777.43', '555.27', '222.23', '666.31']) expect(withoutRandomValues(ofA)).not.toContain(trace);
+    for (const trace of ['1888.54', '5000']) expect(withoutRandomValues(ofB)).not.toContain(trace);
+    expect([JSON.stringify(ofA).includes(t.b), JSON.stringify(ofB).includes(t.a)]).toEqual([false, false]);
   });
 
   describe('ayrılan müvekkil', () => {
