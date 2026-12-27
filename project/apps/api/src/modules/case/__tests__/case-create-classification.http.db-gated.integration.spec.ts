@@ -21,6 +21,9 @@ import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.m
 import { TemplateEngineModule } from '../../template-engine/template-engine.module';
 import { CaseModule } from '../case.module';
 
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../../template-engine/verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+
 /**
  * Dosya açılışında takip sınıflandırması (#2847 bulgusu) — GERÇEK HTTP + disposable PostgreSQL.
  *

@@ -22,6 +22,9 @@ import { TemplateEngineModule } from '../../template-engine/template-engine.modu
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { UyapModule } from '../../uyap/uyap.module';
 
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../../template-engine/verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+
 /**
  * Y-60 (owner kararı 16-A) — kural yalnız sihirbaz taslağında değil, DOSYADAN üretilen her belgede aynıdır:
  *  - Müvekkilin tam TCKN / VKN'si yalnız BELGESİ ÜRETİLEN dosyada görevli etkin kullanıcının belgesine yazılır; müvekkilin başka

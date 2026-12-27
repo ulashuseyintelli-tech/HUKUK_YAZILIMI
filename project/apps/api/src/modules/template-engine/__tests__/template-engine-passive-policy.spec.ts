@@ -1,6 +1,9 @@
 import { BadRequestException } from "@nestjs/common";
 import { TemplateEngineService } from "../template-engine.service";
 
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+
 const activeCaseDebtor = {
   role: "ASIL_BORCLU",
   selectedAddress: null,
@@ -35,8 +38,7 @@ describe("PR-RE2 TemplateEngineService passive policy", () => {
     const prisma: any = {
       case: { findFirst: jest.fn().mockResolvedValue(caseRecord) },
     };
-    const feeEngine: any = { getInterestRate: jest.fn().mockReturnValue(0) };
-    return { service: new TemplateEngineService(prisma, feeEngine), prisma };
+    return { service: new TemplateEngineService(prisma), prisma };
   }
 
   it("case data tenant-safe lookup ile ACTIVE-only debtors okur", async () => {

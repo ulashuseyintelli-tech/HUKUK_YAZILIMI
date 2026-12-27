@@ -6,6 +6,8 @@
 
 /** Takip talebinin istediği faiz: dosya düzeyinde tek tür, asıl alacağa, takip tarihinden itibaren. */
 export interface TakipTalebiInterestClaim {
+  /** Takip talebi faiz istiyor mu; false iken tür ve oran anlamsızdır. */
+  readonly demanded: boolean;
   readonly type: string;
   readonly rate: number | null;
   /** Takip tarihi (YYYY-AA-GG); kayıtlı değilse null. */
@@ -65,6 +67,10 @@ export function compareInterestClaims(
   const principalLines = lines.filter((line) => line.principal);
 
   for (const line of principalLines) {
+    if (!claim.demanded) {
+      if (hasInterest(line)) add('faiz bilgisi', 'faiz istenmiyor', `${typeLabel(line.interestType)} faiz yazılıyor`);
+      continue;
+    }
     if (!hasInterest(line)) {
       add('faiz bilgisi', `${typeLabel(claim.type)}, ${dayLabel(claim.startDate)} tarihinden itibaren`, 'faiz yazılmıyor');
       continue;

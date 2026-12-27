@@ -168,3 +168,42 @@ describe("FINAL-R04 — borçlu adresi taslak belgede sessizce boş kalmaz", () 
     expect(not).not.toContain("Adresi olmayan borçlu");
   });
 });
+
+/** Soru 6-A (owner kararı 27.12.2026): ekran oran göndermez; oranı yalnız sunucu, doğrulanmış kaynaktan yazar. */
+describe("6-A — taslak belgede faiz bilgisi", () => {
+  const faizBilgisi = async (onceki: string, sonraki: string) => {
+    render(
+      <ProfessionalClaimItemForm caseType="GENEL_ICRA" currency="TRY" takipTuruCode="ILAMSIZ_GENEL" takipTarihi="2026-10-01"
+        hesapTarihi="2026-10-01" borcluSayisi={1} caseDebtors={BOS} creditors={[]} debtors={[]}
+        initialItems={KALEMLER} />,
+    );
+    await screen.findByText("SON BORÇ", {}, { timeout: 4000 });
+    // Form faiz türünü açılışta kendi belirler; kullanıcı iki alanı ayrı ayrı seçer.
+    const secimler = screen.getAllByRole("combobox").filter((el) => el.querySelector('option[value="YOK"]'));
+    expect(secimler).toHaveLength(2);
+    fireEvent.change(secimler[0], { target: { value: onceki } });
+    fireEvent.change(secimler[1], { target: { value: sonraki } });
+    await screen.findByText("SON BORÇ", {}, { timeout: 4000 });
+    fireEvent.click(screen.getByRole("button", { name: "Word" }));
+    fireEvent.click(screen.getByTestId("taslak-belge-pdf"));
+    fireEvent.click(screen.getByTestId("taslak-belge-xml"));
+    await waitFor(() => expect(api.downloadTakipTalebiXml).toHaveBeenCalledTimes(1));
+    return [api.downloadTakipTalebiWord, api.downloadTakipTalebiPdf, api.downloadTakipTalebiXml].map((fn) => (vi.mocked(fn).mock.calls[0][0] as any).interestInfo);
+  };
+
+  it.each([["YASAL", "YASAL", true], ["YOK", "YASAL", true], ["YASAL", "YOK", true], ["YOK", "YOK", false]])(
+    "takipten önce %s, sonra %s: üç çıktı da aynı bilgiyi taşır, oran yok",
+    async (onceki, sonraki, demanded) => {
+      for (const bilgi of await faizBilgisi(onceki, sonraki)) expect(bilgi).toEqual({ type: "YASAL", description: "", variableRate: true, demanded });
+    },
+  );
+
+  it("sunucu belgeyi üretmezse nedeni aynen gösterilir", async () => {
+    const neden = "Bu belgeye yazılacak faiz oranı henüz doğrulanmadığı için belge üretilmedi.";
+    vi.mocked(api.downloadTakipTalebiPdf).mockRejectedValue(new Error(neden));
+    const uyari = vi.spyOn(window, "alert").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await faizBilgisi("YASAL", "YASAL");
+    await waitFor(() => expect(uyari).toHaveBeenCalledWith(expect.stringContaining(neden)));
+  });
+});

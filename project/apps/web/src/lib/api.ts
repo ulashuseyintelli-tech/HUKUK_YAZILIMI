@@ -4872,7 +4872,7 @@ export interface TemplateData {
   debtors: Array<{ type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; address?: string; role?: string }>;
   claimItems: Array<{ type: string; description: string; amount: number; currency: string; dueDate?: string }>;
   totals: { principal: number; interest: number; fees: number; total: number; currency: string };
-  interestInfo: { type: 'YASAL' | 'TICARI' | 'CUSTOM'; rate?: number; description: string; variableRate: boolean };
+  interestInfo: { type: 'YASAL' | 'TICARI' | 'CUSTOM'; rate?: number; description: string; variableRate: boolean; demanded?: boolean };
   caseType: string;
   subCategory: string;
   executionPath: string;

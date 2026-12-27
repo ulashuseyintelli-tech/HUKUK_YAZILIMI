@@ -12,7 +12,8 @@ const document = {
   debtors: [{ type: 'INDIVIDUAL', name: 'Sentetik Borçlu' }],
   claimItems: [{ type: 'PRINCIPAL', description: 'Asıl alacak', amount: 1000, currency: 'TRY' }],
   totals: { principal: 1000, interest: 0, fees: 0, total: 1000, currency: 'TRY' },
-  interestInfo: { type: 'YASAL', description: 'Yasal faiz', variableRate: true },
+  // Soru 6-A: faiz isteyen taslak doğrulanmış oran yokken üretilmez; önizlemenin sonuna kadar gitmesi için faiz istenmez.
+  interestInfo: { type: 'YASAL', description: '', variableRate: true, demanded: false },
   caseType: 'GENERAL_EXECUTION', subCategory: 'GENEL', executionPath: 'ILAMSIZ',
 };
 

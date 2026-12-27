@@ -146,6 +146,8 @@ describe('C1-B05-B postExpenseActual — typed posting + QUEUED intent', () => {
     (tx.balanceLedger as any).findMany.mockResolvedValue([
       { id: 'bl-a', type: 'CREDIT', amount: D(1000), currency: 'TRY', source: 'manual', sourceId: null, postingKey: null, owners: [{ clientId: 'client-A' }] },
     ]);
+    // Soru 11-B: ortak dosyada bakiye, satır kilitliyken hareketlerle birlikte yeniden okunur.
+    (tx.caseBalance as any).findUniqueOrThrow.mockResolvedValueOnce({ id: 'bal-1', balance: D(1000), currency: 'TRY' });
     // FINAL R04 K2-A: müvekkil seçilmeden yazılmaz; seçilince yazılır.
     await expect(service.postExpenseActual('tenant-1', 'case-1', dto, 'user-1')).rejects.toMatchObject({ response: { code: 'ADVANCE_CLIENT_REQUIRED' } });
     expect(tx.balanceLedger.create).not.toHaveBeenCalled();

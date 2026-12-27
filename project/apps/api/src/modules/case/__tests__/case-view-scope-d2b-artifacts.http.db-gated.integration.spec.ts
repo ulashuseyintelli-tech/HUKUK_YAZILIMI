@@ -22,6 +22,9 @@ import { MetricsRegistryModule } from "../../metrics-registry/metrics-registry.m
 import { TemplateEngineModule } from "../../template-engine/template-engine.module";
 import { CASE_VIEW_ALL_KEY, CASE_VIEW_SCOPE_FLAG } from "../case-view-scope";
 
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../../template-engine/verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+
 /**
  * F02 P3 — kalan iki belge erişim açığı (owner kararları 08.11.2026), gerçek HTTP (TemplateEngineModule + ValidationPipe) +
  * tek kullanımlık PostgreSQL. JWT yerine DB kimliği.

@@ -260,6 +260,31 @@ export class CaseBalanceService {
   }
 
   /**
+   * Harcamanın müvekkili ve yeterlilik denetimi (karar 20 ve soru 11-B; K2-A, A4). Ortak dosyada bakiye ile hareketler hesap satırı
+   * kilitliyken YENİDEN okunur: masraf ödemesi avans kilidini değil yalnız bu satırı tutar, yarım görülen ödeme sahibi belirsiz açık
+   * sayılırdı. Kilit kipi ödeme geri almanınkiyle aynıdır. `floor`: koşullu düşümün alt sınırı.
+   */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - CaseBalanceService.debit(), postExpenseActual()
+  /// </remarks>
+  private async assertSpendable(
+    tx: Prisma.TransactionClient, tenantId: string, caseId: string, balance: { id: string; balance: Prisma.Decimal; currency: string }, dto: { amount: number; clientId?: string },
+  ) {
+    const load = () => loadCaseOwnership(tx, { tenantId, caseId, caseBalanceId: balance.id });
+    let account: { balance: Prisma.Decimal; currency: string } = balance;
+    let ownership = await load();
+    let owner = spendOwnerFrom(ownership, dto.clientId);
+    if (owner.clientId && ownership?.hasOtherClient(owner.clientId)) {
+      await tx.$executeRaw`SELECT "id" FROM "CaseBalance" WHERE "id" = ${balance.id} AND "tenantId" = ${tenantId} FOR NO KEY UPDATE`;
+      account = await tx.caseBalance.findUniqueOrThrow({ where: { id: balance.id } });
+      ownership = await load();
+      owner = spendOwnerFrom(ownership, dto.clientId);
+    }
+    return { ownership, owner, floor: assertAdvanceCovers(ownership, owner.clientId, account, dto.amount) };
+  }
+
+  /**
    * Dosya bakiyesini getir (SALT OKUNUR — satır oluşturmaz).
    *
    * Satır VARSA yanıt eskisi gibidir (+ `exists: true`). Satır YOKSA `exists: false` ve değer alanları `null`'dır:
@@ -474,9 +499,7 @@ export class CaseBalanceService {
           return { balance, ledger: existing, lowThreshold: balance.lowThreshold };
         }
       }
-      const ownership = await loadCaseOwnership(tx, { tenantId, caseId, caseBalanceId: balance.id });
-      const owner = spendOwnerFrom(ownership, dto.clientId); // K2-A, A4
-      assertAdvanceCovers(ownership, owner.clientId, balance, dto.amount); // karar 20
+      const { owner, floor } = await this.assertSpendable(tx, tenantId, caseId, balance, dto);
       // Ledger kaydı oluştur (negatif tutar)
       const ledger = await tx.balanceLedger.create({
         data: {
@@ -498,7 +521,7 @@ export class CaseBalanceService {
       // The H07 advisory lock is preserved; the conditional write is the last defence against a writer
       // that does not take it (an older build, a direct row change).
       const changed = await tx.caseBalance.updateMany({
-        where: { id: balance.id, tenantId, currency, balance: { gte: dto.amount } },
+        where: { id: balance.id, tenantId, currency, balance: { gte: floor } },
         data: {
           balance: { decrement: dto.amount },
         },
@@ -621,9 +644,7 @@ export class CaseBalanceService {
         // DOKUNULMAZ (QUEUED ise drain işler; PENDING/SENT/FAILED durumları korunur).
         return { alreadyPosted: true as const, ledgerId: existing.id, intentId: null, newBalance: Number(balance.balance) };
       }
-      const ownership = await loadCaseOwnership(tx, { tenantId, caseId, caseBalanceId: balance.id });
-      const owner = spendOwnerFrom(ownership, dto.clientId); // K2-A, A4
-      assertAdvanceCovers(ownership, owner.clientId, balance, dto.amount); // karar 20
+      const { ownership, owner, floor } = await this.assertSpendable(tx, tenantId, caseId, balance, dto);
 
       const ledger = await tx.balanceLedger.create({
         data: {
@@ -644,9 +665,9 @@ export class CaseBalanceService {
 
       // Koşullu düşüm (debit() ile birebir): dosyanın avans kilidini almayan bir yazar (eski derleme, doğrudan
       // satır değişikliği) okuma ile yazım arasında bakiyeyi düşürdüyse koşul güncel satırda tutmaz; işlem tamamen
-      // geri alınır (defter satırı, yevmiye, gönderim niyeti yazılmaz) ve bakiye eksiye inmez.
+      // geri alınır (defter satırı, yevmiye, gönderim niyeti yazılmaz).
       const changed = await tx.caseBalance.updateMany({
-        where: { id: balance.id, tenantId, currency, balance: { gte: dto.amount } },
+        where: { id: balance.id, tenantId, currency, balance: { gte: floor } },
         data: { balance: { decrement: dto.amount } },
       });
       if (changed.count !== 1) throw new BadRequestException('Yetersiz bakiye veya işlem sırasında bakiye değişti.');

@@ -9,6 +9,7 @@ import { UyapDocumentService } from './uyap-document.service';
 import { ExportResultDto } from './dto/uyap-export.dto';
 import { DueCanonicalViewUnsafeError, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
 import { findCaseOutputBlock } from '../template-engine/case-output-boundary';
+import { INTEREST_RATE_UNVERIFIED_MESSAGE } from '../template-engine/interest-rate-gate';
 import { compareInterestClaims, interestDay, interestDifferenceMessage, interestRateOf, type InterestDifference } from '../template-engine/takip-talebi-interest-parity';
 import { isPrincipalClaimType } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
@@ -296,7 +297,9 @@ export class UyapExportService {
         interestRate: interestRateOf(due.interestRate),
         interestStartDate: interestDay(due.interestStartDate),
       }));
-      farklar = compareInterestClaims(claim, lines, UYAP_MAPPED_INTEREST_TYPES);
+      const rateUnverified = claim.demanded && claim.rate === null; // soru 6-A: oran yokken fark listesi anlamsızdır
+      farklar = rateUnverified ? [] : compareInterestClaims(claim, lines, UYAP_MAPPED_INTEREST_TYPES);
+      if (rateUnverified) errors.push(INTEREST_RATE_UNVERIFIED_MESSAGE);
       if (farklar.length > 0) errors.push(interestDifferenceMessage(farklar));
     }
 

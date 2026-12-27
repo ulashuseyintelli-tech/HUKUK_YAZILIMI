@@ -19,6 +19,9 @@ import { UyapXmlService } from "../../uyap/uyap-xml.service";
 import { ValidationGateService } from "../../validation-gate/validation-gate.service";
 import { DebtorModule } from "../debtor.module";
 
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../../template-engine/verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+
 /**
  * FINAL R04 §3 — borçlu, adres, tebligat kuralları (R03D-22, R03D-23, R03D-27, ADR-1, ADR-2, ADR-3).
  * Gerçek HTTP + tek kullanımlık PostgreSQL; bütün veri sentetiktir, UYAP çağrısı yoktur.
@@ -455,7 +458,7 @@ describeDb("FINAL R04 §3 — adres kuralları (gerçek HTTP + tek kullanımlık
 
   describe("ADR-3 — belge, UYAP çıktısı ve haciz öncesi uyarı varsayılan adresi aynı kuraldan alır", () => {
     /** Yalnız veritabanını okuyan özel yöntemler çağrılır; belge dosyası üretilmez, UYAP çağrısı yoktur. */
-    const service = (type: { prototype: object }): any => Object.assign(Object.create(type.prototype), { prisma: db, feeEngine: { getInterestRate: () => 0 }, logger: { warn: () => undefined, log: () => undefined, error: () => undefined } });
+    const service = (type: { prototype: object }): any => Object.assign(Object.create(type.prototype), { prisma: db, logger: { warn: () => undefined, log: () => undefined, error: () => undefined } });
     const outputs = async (d: { id: string; link: string }) => {
       const name = (await db.debtor.findUniqueOrThrow({ where: { id: d.id } })).name;
       const document = (await service(TemplateEngineService).getCaseData(w.c.c4, w.tA)).debtors.find((x: any) => x.name === name);

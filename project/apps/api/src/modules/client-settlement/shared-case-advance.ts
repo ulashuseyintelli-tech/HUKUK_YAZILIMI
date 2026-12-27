@@ -9,7 +9,7 @@ import { loadCaseOwnership, type CaseOwnership } from '../client-statement/clien
 export interface SharedCaseAdvance {
   /** Müvekkilin kendi kayıtlı avansı (dağıtım mahsubu hariç); null: hesaplanamadı, nedeni `reason`. */
   registered: string | null;
-  /** Yeni gider için kullanılabilir tutar; null: sayı yazılmadı, nedeni `reason`. */
+  /** Yeni gider için kullanılabilir tutar; null: hesaplanamadı, nedeni `reason`. */
   available: string | null;
   reason: string | null;
 }
@@ -64,10 +64,10 @@ function advanceFrom(ownership: CaseOwnership, clientId: string, account?: { bal
   const ledgerIds = ownership.ledger.filter((row) => row.clientId === clientId).map((row) => row.id);
   const limits = account ? advanceLimits(ownership, clientId, account) : null;
   if (!limits?.own) return { advance: { registered: null, available: null, reason: MIXED_CURRENCY }, ledgerIds };
-  const { available, own, disclosed } = limits;
+  const { available, own } = limits;
   const registered = own.spendable.plus(own.unassignedShortfall).toFixed(2);
   return {
-    advance: { registered, available: disclosed && Prisma.Decimal.max(disclosed, 0).toFixed(2), reason: advanceNotes(available, own) || null },
+    advance: { registered, available: Prisma.Decimal.max(available, 0).toFixed(2), reason: advanceNotes(own) || null },
     ledgerIds,
   };
 }

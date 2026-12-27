@@ -107,7 +107,8 @@ export interface LedgerOwner {
 /** Ortak dosyada bir müvekkilin yeni gider için kullanabileceği avans (karar 20). Ekstre bakiyesi değildir. */
 export interface ClientAdvance {
   /**
-   * Müvekkilin satırlarının işaretli toplamı − dağıtımın avans mahsubu − sahibi belirsiz satırların net eksiği.
+   * Müvekkilin satırlarının işaretli toplamı − dağıtımın avans mahsubu − sahibi belirsiz net eksik. Başka müvekkile ait olduğu bilinen
+   * açık ve dosya toplamı bu tutara girmez (owner kararı 27.12.2026, soru 11-B).
    * null: sayılan satırlardan birinin para birimi avans hesabından farklı; farklı para birimleri toplanmaz.
    */
   readonly spendable: Prisma.Decimal | null;
@@ -120,8 +121,16 @@ export interface ClientAdvance {
   readonly hasUnverifiable: boolean;
   /** Belirsiz satırların net eksiği bu tutardan düşüldü mü? */
   readonly reducedByUnassigned: boolean;
+  /** Dosyanın avans bakiyesi kayıtlı hareketlerin toplamından düşük mü? Farkın sahibi bilinmez; belirsiz eksiğe katılır. */
+  readonly hasUnexplainedDeficit: boolean;
   /** Düşülen net eksik (artı sayı); sahibi belirlenene kadar her müvekkilden ayrılır. */
   readonly unassignedShortfall: Prisma.Decimal;
+}
+
+/** Dosyanın avans hesabı (`CaseBalance`): tutar ve para birimi. Satırlardan ÖNCE ya da aynı kilit altında okunmalıdır. */
+export interface AdvanceAccount {
+  readonly balance: Prisma.Decimal;
+  readonly currency: string;
 }
 
 export interface CaseOwnership {
@@ -153,7 +162,7 @@ export interface CaseOwnership {
    * Müvekkilin harcanabilir avansı; yalnız çağrılınca hesaplanır. `reassigned`: satırın sahibi değişseydi tutar ne olurdu (kayıt yazmaz).
    * Callers: advanceLimits() → avans yeterliliği ve sahip listesi; ownerChangeImpact() → sahip düzeltmesinin etkisi.
    */
-  clientAdvance(clientId: string, currency: string, reassigned?: { ledgerId: string; clientId: string }): ClientAdvance;
+  clientAdvance(clientId: string, account: AdvanceAccount, reassigned?: { ledgerId: string; clientId: string }): ClientAdvance;
 }
 
 const SOURCE_KINDS = { expense_payment: 'EXPENSE_PAYMENT', expense_request: 'EXPENSE_REQUEST', disposition_line: 'DISPOSITION_LINE' } as const;
@@ -451,20 +460,22 @@ export async function loadCaseOwnership(
       if (ledger.some((row) => !row.clientId)) sources.add('BalanceLedger');
       return [...sources].sort();
     },
-    clientAdvance: (clientId, currency, reassigned) => {
+    clientAdvance: (clientId, account, reassigned) => {
       const zero = new Prisma.Decimal(0);
-      let own = zero, unassigned = zero;
+      let own = zero, unassigned = zero, recorded = zero;
       let sameCurrency = true, hasDispositionOffset = false, hasAssignable = false, hasUnverifiable = false;
       rows.forEach((row, index) => {
         const now = ledger[index]; // `ledger` satırlarla aynı sıradadır
         const owner = reassigned?.ledgerId === row.id ? { ...now, clientId: reassigned.clientId } : now;
-        if (owner.clientId && owner.clientId !== clientId) return;
         const amount = new Prisma.Decimal(row.amount);
-        if (isDispositionOffset(row, amount)) {
+        const offset = isDispositionOffset(row, amount);
+        if (!offset) recorded = recorded.plus(amount); // hesap bakiyesi de satırları yazıldıkları tutarla toplar
+        if (owner.clientId && owner.clientId !== clientId) return;
+        if (offset) {
           if (owner.clientId) hasDispositionOffset = true;
           return;
         }
-        if (row.currency !== currency) sameCurrency = false;
+        if (row.currency !== account.currency) sameCurrency = false;
         if (owner.clientId) own = own.plus(amount);
         else {
           unassigned = unassigned.plus(amount);
@@ -473,11 +484,13 @@ export async function loadCaseOwnership(
         }
       });
       // Belirsiz net artı kimsenin avansına girmez; net eksi, sahibi belirlenene kadar her müvekkilden düşülür (sahip atanmaz).
-      const shortfall = Prisma.Decimal.min(unassigned, zero);
+      // Bakiye satırların toplamından düşükse fark da sahibi belirsiz eksiktir; yüksekse fazlası hiçbir eksiği kapatmaz.
+      const unexplained = Prisma.Decimal.min(new Prisma.Decimal(account.balance).minus(recorded), zero);
+      const shortfall = Prisma.Decimal.min(unassigned.plus(unexplained), zero);
       return {
         spendable: sameCurrency ? own.plus(shortfall) : null,
         ownNegative: own.lt(0),
-        hasDispositionOffset, hasAssignable, hasUnverifiable, reducedByUnassigned: shortfall.lt(0), unassignedShortfall: shortfall.neg(),
+        hasDispositionOffset, hasAssignable, hasUnverifiable, reducedByUnassigned: shortfall.lt(0), hasUnexplainedDeficit: shortfall.lt(0) && unexplained.lt(0), unassignedShortfall: shortfall.neg(),
       };
     },
   };

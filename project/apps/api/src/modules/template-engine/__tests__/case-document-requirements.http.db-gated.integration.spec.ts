@@ -25,6 +25,9 @@ import { UyapModule } from '../../uyap/uyap.module';
 import { TemplateEngineModule } from '../template-engine.module';
 import { extractPdfText } from './pdf-text-extract';
 
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+
 /**
  * YR-1 / YR-1b / S18-e — zorunlu bilgisi eksik ya da çelişkili belge ÜRETİLMEZ. GERÇEK HTTP + disposable PostgreSQL.
  * Talimat tercihi (26.12.2026), kesin onay ayrıca alınacak. Bütün değerler sentetiktir.

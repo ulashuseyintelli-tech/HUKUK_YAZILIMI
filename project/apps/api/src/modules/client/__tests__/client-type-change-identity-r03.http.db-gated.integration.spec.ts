@@ -19,6 +19,9 @@ import { TemplateEngineModule } from "../../template-engine/template-engine.modu
 import { extractPdfText, stripWhitespace } from "../../template-engine/__tests__/pdf-text-extract";
 import { ClientModule } from "../client.module";
 
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../../template-engine/verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+
 /**
  * FINAL-R03 K-EK-20 (seçenek 2) — müvekkil türü değişince eski kimlik numarası kolonda KALIR; belge, dışa aktarma ve
  * birleşik kimlik kaydın ETKİN türüne göre okunur (gerçek HTTP + tek kullanımlık PostgreSQL; bütün veri sentetiktir).

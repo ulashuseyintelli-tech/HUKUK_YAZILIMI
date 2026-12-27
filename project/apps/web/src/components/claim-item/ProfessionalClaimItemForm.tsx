@@ -517,6 +517,19 @@ import { turkeyToday } from "@/lib/turkey-calendar";
 import { isCorporateParty, partyIdentityFields } from "@/lib/client-display";
 
 /**
+ * Taslak belgenin faiz bilgisi (soru 6-A). Oran ve açıklama GÖNDERİLMEZ: sunucu yalnız doğrulanmış oranı yazar. Faiz ancak takipten
+ * önce ve sonra "yok" seçilmişse istenmiyor sayılır.
+ */
+function draftInterestInfo(kalem: AlacakKalemi) {
+  return {
+    type: kalem.kalemTuru === 'CEK' || kalem.kalemTuru === 'SENET' ? 'TICARI' as const : 'YASAL' as const,
+    description: '',
+    variableRate: true,
+    demanded: !(kalem.takipOncesiFaiz === 'YOK' && kalem.takipSonrasiFaiz === 'YOK'),
+  };
+}
+
+/**
  * Y-17: taslak takip talebinin Word, PDF ve XML çıktısı taraf kimliğini aynı alanlarla taşır (etiket kimlik türüne göre basılır).
  * Y-60: müvekkil listesi numaraları maskeli döndürür; maskeli değer kimlik numarası gibi basılmaz. Kayıtlı müvekkilde
  * numara yerine `clientId` gider; tam numarayı, görme yetkisi olan kişinin belgesine sunucu yazar (16-A).
@@ -2605,10 +2618,6 @@ export function ProfessionalClaimItemForm({
                         const takipTutari = hesapOzeti.find(h => h.key === 'takip_tutari');
                         const totalAmount = takipTutari?.tutar || claimItems.reduce((sum, item) => sum + item.amount, 0);
                         
-                        // Faiz türü belirleme - takip tipine göre
-                        const faizTuru = kalem.kalemTuru === 'CEK' || kalem.kalemTuru === 'SENET' ? 'TICARI' : 'YASAL';
-                        const faizOrani = kalem.kalemTuru === 'CEK' || kalem.kalemTuru === 'SENET' ? 39.75 : 24.00;
-                        
                         const templateData = {
                           fileNumber: fileNumber || '',
                           filingDate: takipTarihi,
@@ -2624,12 +2633,7 @@ export function ProfessionalClaimItemForm({
                             total: totalAmount,
                             currency: kalem.currency || 'TRY',
                           },
-                          interestInfo: {
-                            type: faizTuru,
-                            rate: faizOrani,
-                            description: `YILLIK %${faizOrani.toFixed(2).replace('.', ',')} (${faizTuru === 'TICARI' ? 'TİCARİ' : 'YASAL'}) değişen oranlarda`,
-                            variableRate: true,
-                          },
+                          interestInfo: draftInterestInfo(kalem),
                           caseType: _caseType,
                           subCategory: kalem.kalemTuru || 'GENEL',
                           executionPath: 'HACIZ',
@@ -2726,11 +2730,7 @@ export function ProfessionalClaimItemForm({
                             total: hesapOzeti.find(h => h.key === 'son_borc')?.tutar || 0,
                             currency: kalem.currency || 'TRY',
                           },
-                          interestInfo: {
-                            type: 'YASAL',
-                            description: 'Değişen oranlarda faiz',
-                            variableRate: true,
-                          },
+                          interestInfo: draftInterestInfo(kalem),
                           caseType: _caseType,
                           subCategory: kalem.kalemTuru || 'GENEL',
                           executionPath: 'HACIZ',
@@ -2827,11 +2827,7 @@ export function ProfessionalClaimItemForm({
                             total: hesapOzeti.find(h => h.key === 'son_borc')?.tutar || 0,
                             currency: kalem.currency || 'TRY',
                           },
-                          interestInfo: {
-                            type: 'YASAL',
-                            description: 'Değişen oranlarda faiz',
-                            variableRate: true,
-                          },
+                          interestInfo: draftInterestInfo(kalem),
                           caseType: _caseType,
                           subCategory: kalem.kalemTuru || 'GENEL',
                           executionPath: 'HACIZ',

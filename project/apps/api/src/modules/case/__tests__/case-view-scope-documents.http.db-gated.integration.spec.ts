@@ -25,6 +25,9 @@ import { TemplateEngineModule } from "../../template-engine/template-engine.modu
 import { CASE_VIEW_ALL_KEY, CASE_VIEW_SCOPE_FLAG } from "../case-view-scope";
 import { CaseViewScopeService } from "../case-view-scope.service";
 
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../../template-engine/verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+
 /**
  * F02 P3-D2 (owner kararı 08.11.2026) — dosyaya bağlı belge OKUMA yolları D1 dosya kapsamını dolanamaz: gerçek HTTP
  * (DocumentModule + TemplateEngineModule + PdfModule + ValidationPipe) + tek kullanımlık PostgreSQL. JWT yerine DB kimliği.

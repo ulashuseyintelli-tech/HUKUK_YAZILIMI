@@ -30,6 +30,9 @@ import {
   type TemplateTotalsLabel,
 } from '../template-totals-currency';
 
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async ({ currency }: { currency: string }) => (currency === 'TRY' ? 24 : 9) }));
+
 const FILE_LABEL = (paraBirimi: string): TemplateTotalsLabel => ({ paraBirimi, kaynak: 'DOSYA_PARA_BIRIMI' });
 const FIXED_TL: TemplateTotalsLabel = { paraBirimi: 'TRY', kaynak: 'SABIT_TL' };
 
@@ -311,8 +314,7 @@ describe('TemplateEngineService — resmî çıktı ret kapısı HER üretim yol
       formType: { findUnique: jest.fn(async () => null) },
       documentArtifact: artifact,
     };
-    const feeEngine: any = { getInterestRate: jest.fn().mockReturnValue(9) };
-    const service = new TemplateEngineService(prisma, feeEngine, audit as any);
+    const service = new TemplateEngineService(prisma, audit as any);
     const warn = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
     const getCaseData = (): Promise<TemplateData> => (service as any).getCaseData('case-1', 't1');
     return { service, artifact, audit, warn, getCaseData };
@@ -510,7 +512,7 @@ describe('belge uçları hata yanıtı (gerçek HTTP + genel hata süzgeci)', ()
   const logged = jest.fn().mockResolvedValue(undefined);
 
   beforeAll(async () => {
-    const fail = () => new Proxy({}, { get: (_, key) => (String(key).startsWith('generate') ? () => { throw failure; } : undefined) });
+    const fail = () => new Proxy({}, { get: (_, key) => (String(key).startsWith('generate') ? () => { throw failure; } : key === 'withDraftInterest' ? async (data: unknown) => data : undefined) });
     const moduleRef = await Test.createTestingModule({
       controllers: [PdfController, TemplateEngineController],
       providers: [

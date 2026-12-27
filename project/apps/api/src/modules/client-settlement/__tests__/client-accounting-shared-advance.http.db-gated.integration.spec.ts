@@ -49,12 +49,11 @@ describeAdvanceDb('S41 — ortak dosyada müvekkil carisinin avansı', () => {
     expect(await ledgerMovements(t.b)).toEqual([[234, 'Masraf/avans hareketi (müvekkilin)']]);
   });
 
-  it('dosya sınırı bağlıyorsa sayı yerine neden yazılır; öteki müvekkilin eksisi farktan çıkarılamaz', async () => {
+  it('soru 11-B: öteki müvekkilin eksisi kullanılabilir tutarı değiştirmez ve hiçbir alandan çıkarılamaz', async () => {
     await t.opening(0, 5000);
     await t.legacy(-600, t.a);
     const b = await cari(t.b);
-    expect(b.row.advanceShared).toEqual({ registered: '5000.00', available: null, reason: expect.stringMatching(/^Kullanılabilir tutar dosyanın avans bakiyesiyle sınırlı/) });
-    expect(b.row.advanceShared.reason).not.toMatch(/\d/);
+    expect(b.row.advanceShared).toEqual({ registered: '5000.00', available: '5000.00', reason: null });
     expect(b.text).not.toMatch(/4400|600/);
     const a = await cari(t.a);
     expect(a.row.advanceShared).toEqual({ registered: '-600.00', available: '0.00', reason: expect.stringMatching(/Avans eksi/) });

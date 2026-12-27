@@ -4,6 +4,9 @@ import {
   TemplateInstrumentInfo,
 } from '../template-engine.service';
 
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+
 const activeCaseDebtor = {
   role: 'ASIL_BORCLU',
   selectedAddress: null,
@@ -38,8 +41,7 @@ function buildService(instruments: any[] = []) {
     case: { findFirst: jest.fn().mockResolvedValue(caseRecord) },
     caseInstrument: { findMany: jest.fn().mockResolvedValue(instruments) },
   };
-  const feeEngine: any = { getInterestRate: jest.fn().mockReturnValue(0) };
-  return { service: new TemplateEngineService(prisma, feeEngine), prisma };
+  return { service: new TemplateEngineService(prisma), prisma };
 }
 
 function makeTemplateData(

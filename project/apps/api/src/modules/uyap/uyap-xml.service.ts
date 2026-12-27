@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, Logger, NotFoundException, Optional } 
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
 import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary';
+import { interestRateUnverifiedError } from '../template-engine/interest-rate-gate';
 import { compareInterestClaims, interestDay, interestDifferenceMessage, lacksUyapRate, interestRateOf } from '../template-engine/takip-talebi-interest-parity';
 import { isPrincipalClaimType } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
@@ -1113,8 +1114,10 @@ export class UyapXmlService {
       : caseRecord.principalAmount
         ? [{ itemType: 'PRINCIPAL', amount: caseRecord.principalAmount, currency: caseRecord.currency }]
         : [];
+    const claim = await this.templateEngine.getTakipTalebiInterestClaim(caseRecord.id, tenantId);
+    if (claim.demanded && claim.rate === null) throw interestRateUnverifiedError(); // soru 6-A
     const differences = compareInterestClaims(
-      await this.templateEngine.getTakipTalebiInterestClaim(caseRecord.id, tenantId),
+      claim,
       items.map((item) => ({
         principal: isPrincipalClaimType(item.itemType ?? 'PRINCIPAL'),
         amount: Number(item.amount) || 0,

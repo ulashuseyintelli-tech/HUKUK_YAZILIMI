@@ -23,6 +23,9 @@ import { ValidationGateService } from "../../validation-gate/validation-gate.ser
 import { caseAddressWarnings } from "../address-warning.interceptor";
 import { DebtorModule } from "../debtor.module";
 
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../../template-engine/verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+
 /**
  * FINAL R04 §3 ikinci tur — adresin kime ait olduğu bilgisi kalıcıdır; dosya borçlusunun adresini sistemin mi kullanıcının mı seçtiği
  * ayrı kayıtlıdır; silinen adresin geçmişi okunur; ülke farkı eşlemeyi ayırır; bildirim zinciri elverişsiz adresi saymaz.
@@ -75,7 +78,7 @@ describeDb("FINAL R04 §3 — adres kökeni, seçim kaynağı, silme geçmişi (
 
   /** Belge verisi, UYAP çıktısı ve haciz öncesi denetimin aynı borçlu için kullandığı adres ile uyarılar. */
   const service = (type: { prototype: object }): any =>
-    Object.assign(Object.create(type.prototype), { prisma: db, feeEngine: { getInterestRate: () => 0 }, logger: { warn: () => undefined, log: () => undefined, error: () => undefined } });
+    Object.assign(Object.create(type.prototype), { prisma: db, logger: { warn: () => undefined, log: () => undefined, error: () => undefined } });
   const outputs = async (d: D) => {
     const caseData = await service(TemplateEngineService).getCaseData(w.c.c4, w.tA);
     // S19 faiz karşılaştırması gerçek belge verisiyle çalışır.

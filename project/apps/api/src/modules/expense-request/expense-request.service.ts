@@ -2242,8 +2242,8 @@ export class ExpenseRequestService {
   }
 
   /**
-   * HTTP correction: authorization precedes replay; every check and write shares the same transaction. Müvekkilin avansı ve dosya
-   * bakiyesi yetiyorsa ters kayıt hemen yazılır; yetmiyorsa belge ister ve ikinci kişinin onayına gider (R06b A1).
+   * HTTP correction: authorization precedes replay; every check and write shares the same transaction. Müvekkilin kullanılabilir
+   * avansı yetiyorsa ters kayıt hemen yazılır; yetmiyorsa belge ister ve ikinci kişinin onayına gider (R06b A1).
    */
   async reversePaymentForActor(tenantId: string, requestId: string, paymentId: string, reason: string, actorUserId: string, documentId?: string) {
     const input = expensePaymentReversalInput({ reason, ...(documentId === undefined ? {} : { documentId }) });
@@ -2322,7 +2322,7 @@ export class ExpenseRequestService {
     return { parent, payment, reversal: null, shortfall: await this.reversalShortfall(tx, parent, payment, locked) };
   }
 
-  /** Ters kayıt müvekkilin avansına ve dosya bakiyesine sığıyor mu? Hesap gider sınırıyla aynıdır (karar 20). */
+  /** Ters kayıt müvekkilin kullanılabilir avansına sığıyor mu? Hesap gider sınırıyla aynıdır (karar 20, soru 11-B). */
   private async reversalShortfall(tx: Prisma.TransactionClient, parent: Prisma.ExpenseRequestGetPayload<{}>, payment: Prisma.ExpensePaymentGetPayload<{}>,
     account: Prisma.CaseBalanceGetPayload<{}>) {
     const ownership = await loadCaseOwnership(tx, { tenantId: parent.tenantId, caseId: parent.caseId, caseBalanceId: account.id });

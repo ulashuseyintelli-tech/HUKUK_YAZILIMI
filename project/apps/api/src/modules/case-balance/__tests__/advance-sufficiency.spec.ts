@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { loadCaseOwnership } from '../../client-statement/client-statement-case-ownership';
 import { advanceLimits, assertAdvanceCovers, InsufficientAdvanceException, lockCaseAdvance } from '../advance-sufficiency';
 
-/** Karar 20 (MÜVEKKİL BAZI): ortak dosyada iki sınır, ayıklanan satırlar ve ret iletileri (saf). HTTP + veritabanı kanıtı ayrı spec'tedir. */
+/** Karar 20 (MÜVEKKİL BAZI): ortak dosyada müvekkil sınırı (soru 11-B), ayıklanan satırlar ve ret iletileri (saf). HTTP + veritabanı kanıtı ayrı spec'tedir. */
 type Row = Record<string, unknown>;
 let sequence = 0;
 const row = (amount: string, client: string | null, over: Row = {}): Row => ({
@@ -78,10 +78,33 @@ describe('müvekkilin kendi avansı', () => {
 });
 
 describe('dosya bakiyesi', () => {
-  it('ortak dosyada kendi avansı yetse de dosya bakiyesi aşılamaz; kodsuz 400 ve neden', async () => {
-    const error = await refusal([row('-600', 'a'), row('5000', 'b')], 'b', '4400', 4401);
-    expect([code(error), error?.message]).toEqual([undefined, 'Yetersiz bakiye. Gerekli: 4.401,00 TL. '
-      + 'Müvekkilin kendi avansı yeterli; dosyanın avans bakiyesi bu tutarı karşılamıyor. Kayıt yapılmadı.']);
+  it('soru 11-B: sahibi belli açık yalnız sahibini sınırlar; dosya toplamı ayrı sınır değildir (A −300 / B 1.000)', async () => {
+    const rows = [row('-300', 'a'), row('1000', 'b')];
+    expect(await refusal(rows, 'b', '700', 1000)).toBeNull();
+    const over = await refusal(rows, 'b', '700', 1000.01);
+    expect(code(over)).toBe('ADVANCE_CLIENT_INSUFFICIENT');
+    expect(text(over)).toBe('Seçilen müvekkilin masraf avansı yetersiz. Kullanılabilir: 1.000,00 TL, Gerekli: 1.000,01 TL. Kayıt yapılmadı.');
+    expect(code(await refusal(rows, 'a', '700', 1))).toBe('ADVANCE_CLIENT_INSUFFICIENT');
+  });
+
+  it('soru 11-B: sahibi belirsiz açık herkesi sınırlar ve bir kez düşülür (A −300 / B 1.000 / belirsiz −200)', async () => {
+    const rows = [row('-300', 'a'), row('1000', 'b'), row('-200', null)];
+    expect(await refusal(rows, 'b', '500', 800)).toBeNull();
+    expect(text(await refusal(rows, 'b', '500', 800.01))).toMatch(/Kullanılabilir: 800,00 TL.*net eksiği bu tutardan düşüldü/);
+  });
+
+  it('dosya bakiyesi kayıtlı hareketlerin toplamından düşükse fark sahibi belirsiz açıktır; yüksekse kimsenin avansı değildir', async () => {
+    const rows = [row('-300', 'a'), row('1000', 'b')];
+    expect(await refusal(rows, 'b', '600', 900)).toBeNull();
+    const low = text(await refusal(rows, 'b', '600', 901));
+    expect(low).toMatch(/Kullanılabilir: 900,00 TL.*bakiyesi kayıtlı hareketlerin toplamından düşük/);
+    expect(code(await refusal(rows, 'b', '5000', 1000.01))).toBe('ADVANCE_CLIENT_INSUFFICIENT');
+    // Açıklanamayan fazla, belirsiz borcu kapatmış sayılmaz.
+    expect(code(await refusal([...rows, row('-200', null)], 'b', '5000', 801))).toBe('ADVANCE_CLIENT_INSUFFICIENT');
+    // Belirsiz artı, aynı büyüklükteki açıklanamayan eksiği karşılar: aynı tutar iki kez düşülmez.
+    expect(await refusal([...rows, row('100', null)], 'b', '700', 1000)).toBeNull();
+    // Mahsup dosya bakiyesini artırmaz; fark sayılmaz.
+    expect(await refusal([...rows, offset('400', 'cc-a')], 'b', '700', 1000)).toBeNull();
   });
 
   it.each([
@@ -126,21 +149,13 @@ describe('ileti', () => {
     expect(text(await refusal([...debt, row('-50', 'b')], 'b', '550', 100))).toMatch(/Avans eksi; eksi kapanmadan yeni gider yazılamaz\. .*net eksiği bu tutardan düşüldü\./);
   });
 
-  it('K-8: tutarı dosya bakiyesi belirliyorsa sayı yerine neden yazılır; müvekkilin kendi avansı eksi gösterilmez', async () => {
+  it('K-8: öteki müvekkilin eksisi ne tutara ne iletiye yansır', async () => {
     const rows = [row('600', 'a'), row('-200', 'b')];
-    expect(text(await refusal(rows, 'a', '400', 700))).toBe('Seçilen müvekkilin masraf avansı yetersiz. Gerekli: 700,00 TL. Kayıt yapılmadı. '
-      + 'Kullanılabilir tutar dosyanın avans bakiyesiyle sınırlı; öteki müvekkillerin bilgisi korunduğu için tutarı yazılmadı.');
-    const below = [row('100', 'a'), row('-300', 'b')];
-    for (const amount of [50, 150]) { // yalnız dosya sınırı; iki sınır birden
-      const message = text(await refusal(below, 'a', '-200', amount));
-      expect(message).toContain('Dosyanın avans bakiyesi eksi; eksi kapanmadan yeni gider yazılamaz.');
-      expect(message).not.toContain('Avans eksi');
-      expect(message).not.toMatch(/Kullanılabilir:|Mevcut:|200|300/);
-    }
-    // Müvekkilin kendi avansı eksiyken de dosyanın (öteki müvekkilden gelen) eksisi tutar olarak verilmez.
+    expect(text(await refusal(rows, 'a', '400', 700)))
+      .toBe('Seçilen müvekkilin masraf avansı yetersiz. Kullanılabilir: 600,00 TL, Gerekli: 700,00 TL. Kayıt yapılmadı.');
+    expect(await refusal([row('100', 'a'), row('-300', 'b')], 'a', '-200', 100)).toBeNull(); // dosya eksideyken de
     const both = await ownershipOf([row('-100', 'a'), row('-300', 'b')]);
-    const limits = advanceLimits(both, 'a', account('-400'))!;
-    expect([limits.available.toFixed(2), limits.disclosed?.toFixed(2)]).toEqual(['-400.00', '-100.00']);
+    expect(advanceLimits(both, 'a', account('-400'))!.available.toFixed(2)).toBe('-100.00');
   });
 
   it("öteki müvekkilin mahsubu ya da farklı para birimli eski satırı A'nın yanıtını değiştirmez", async () => {

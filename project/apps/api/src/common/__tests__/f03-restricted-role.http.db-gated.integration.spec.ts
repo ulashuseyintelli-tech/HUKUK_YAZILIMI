@@ -345,6 +345,16 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     }
   });
 
+  it('soru 6-A: faiz isteyen takip talebi taslağı kısıtlı profilde de üretilmez; yazma ve rol reddi yok', async () => {
+    const body = { ...f03DraftDocument, interestInfo: { type: 'YASAL', rate: 24, description: 'Yasal faiz', variableRate: true } };
+    for (const path of ['', '/preview', '/download', '/pdf', '/word', '/udf', '/xml']) {
+      await sent();
+      const response = await call('POST', `/template-engine/takip-talebi${path}`, body);
+      expect({ path, status: response.status, code: response.body.code, ...await sent() })
+        .toEqual({ path, status: 400, code: 'FAIZ_ORANI_DOGRULANMADI', writes: [], refusals: [] });
+    }
+  });
+
   it('izinli kişiye atama ve kontrol kararı teyit istemeden çalışır; satır ve geçmiş kaydı oluşur (Y-39)', async () => {
     const absence = await db.personAbsence.create({ data: { tenantId, lawyerId: lawyer.lawyerId, startsAt: new Date('2026-01-01'), createdById: admin.userId } });
     const saved = async (id: string) => ({

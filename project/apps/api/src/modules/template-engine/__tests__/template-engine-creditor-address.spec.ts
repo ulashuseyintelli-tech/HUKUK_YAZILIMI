@@ -6,6 +6,9 @@
  */
 import { TemplateEngineService } from '../template-engine.service';
 
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+
 describe('ARC-07 I07 — TemplateEngineService.getCaseData creditors[] adres retarget', () => {
   function buildService(caseClients: any[]) {
     const prisma: any = {
@@ -34,8 +37,7 @@ describe('ARC-07 I07 — TemplateEngineService.getCaseData creditors[] adres ret
         })),
       },
     };
-    const feeEngine: any = { getInterestRate: () => 0 };
-    return new TemplateEngineService(prisma, feeEngine);
+    return new TemplateEngineService(prisma);
   }
 
   it('[1] yapısal BİRİNCİL ClientAddress VARSA creditors[].address ONDAN üretilir', async () => {
@@ -151,7 +153,7 @@ describe('ARC-07 I07 — TemplateEngineService.getCaseData creditors[] adres ret
         })),
       },
     };
-    const svc = new TemplateEngineService(prisma, { getInterestRate: () => 0 } as any);
+    const svc = new TemplateEngineService(prisma);
     const data: any = await (svc as any).getCaseData('case-1', 'tenant-1');
     expect(data.debtors[0].address).toBe('Seçili Sokak');
   });
@@ -213,7 +215,7 @@ describe('FINAL-R01 B15-6a — TemplateEngineService.getCaseData kayıtlı vergi
         })),
       },
     };
-    return new TemplateEngineService(prisma, { getInterestRate: () => 0 } as any);
+    return new TemplateEngineService(prisma);
   }
 
   it('[7] vergi dairesi DOLU: alacaklı ve borçlu eşlemesi kayıtlı değeri taşır; ilçe ayrı alanda kalır', async () => {

@@ -348,6 +348,7 @@ src/modules/summary-engine/__tests__/allocation-drift-baseline.spec.ts
 src/modules/template-engine/__tests__/template-artifact-tenant-scope.spec.ts
 # R06b YR-1 / YR-1b / S18-e: belge icin zorunlu bilgi denetimi (saf yardimci)
 src/modules/template-engine/__tests__/case-document-requirements.spec.ts
+src/modules/template-engine/__tests__/interest-rate-gate.spec.ts
 src/modules/template-engine/__tests__/takip-talebi-interest-parity.spec.ts
 # CLIENT-ARC-07-OFFICIAL-CONSUMER-ADAPTER-I07 discovery: four sibling template-engine
 # specs existed and passed locally but were never referenced by any CI manifest or
