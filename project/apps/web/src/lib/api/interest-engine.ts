@@ -60,7 +60,6 @@ export interface PrincipalItem {
   startDate: string;
   interestType: InterestTypeCode;
   dayCountBasis?: 365 | 360;
-  compounding?: boolean;
   description?: string;
   ibrazTarihi?: string;
   vadeTarihi?: string;

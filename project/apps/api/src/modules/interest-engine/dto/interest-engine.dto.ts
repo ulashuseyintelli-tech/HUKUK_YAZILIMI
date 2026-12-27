@@ -39,10 +39,6 @@ export class PrincipalItemDto {
   dayCountBasis?: 365 | 360;
 
   @IsOptional()
-  @IsBoolean()
-  compounding?: boolean;
-
-  @IsOptional()
   @IsString()
   description?: string;
 
