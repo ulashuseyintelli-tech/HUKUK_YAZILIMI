@@ -4433,6 +4433,8 @@ export interface CorrectServiceDateInput {
   deliveredDate?: string;
   muhtarlikDate?: string;
   ilanDate?: string;
+  /** İlanen tebligatta merciin belirlediği süre (7–15 gün, TK 31); uzun sürede evidence karardır */
+  publicationDays?: number;
   noticeSameDay?: boolean;
   pttResultDate?: string;
   tk20CompletionMode?: Tk20CompletionMode;
@@ -4486,7 +4488,7 @@ export interface Tebligat {
   tebligSayilmaDate?: string;
   serviceTerm?: ServiceTermDTO;
   serviceDateCorrections?: ServiceDateCorrectionDTO[];
-  metadata?: { service?: { tk20?: { mode: Tk20CompletionMode; day: string; basis?: string | null }; irregular?: { declaredDay: string | null }; electronicResults?: ElectronicResultDTO[] } } | null;
+  metadata?: { service?: { tk20?: { mode: Tk20CompletionMode; day: string; basis?: string | null }; irregular?: { declaredDay: string | null }; publication?: { days: number; evidence: string }; electronicResults?: ElectronicResultDTO[] } } | null;
   nextAction?: TebligatNextAction;
   /** Posta sonucu kayıtlı "TK 21/2 uygulanamaz" kararıyla çelişiyor: sonuç incelenip yeniden girilir */
   tk21_2ReviewRequired?: boolean;

@@ -29,7 +29,9 @@ import {
 } from "@prisma/client";
 import { addCalendarDays } from "./execution-period";
 
-const PUBLICATION_DELAY_DAYS = 7;
+/** TK 31: tebliğ son ilandan yedi gün sonra yapılmış sayılır; merci daha uzun süre koyabilir, on beş günü geçemez. */
+export const PUBLICATION_DELAY_DAYS = 7;
+export const MAX_PUBLICATION_DELAY_DAYS = 15;
 const ELECTRONIC_DELAY_DAYS = 5;
 const TK20_NOTICE_POSTED_DELAY_DAYS = 15;
 
@@ -58,6 +60,8 @@ export interface LegalServiceDateFacts {
    * (owner brief). Çekirdek bu alanı kabul eder ama dallanmada OKUMAZ.
    */
   substituteRecipientBasis?: SubstituteRecipientBasis | null;
+  /** Merciin belirlediği ilan süresi (TK 31); verilmezse yedi gün. Yalnız PUBLICATION rejiminde okunur. */
+  publicationDays?: number;
   baseDate: Date;
 }
 
@@ -126,13 +130,18 @@ export function resolveLegalServiceDate(facts: LegalServiceDateFacts): LegalServ
           : `TK_20_TEMPORARY_ABSENCE does not accept serviceCompletionMode=${serviceCompletionMode}`,
       );
 
-    case ServiceOccurrenceRegimeCode.PUBLICATION:
+    case ServiceOccurrenceRegimeCode.PUBLICATION: {
       requireNoCompletionMode(serviceRegimeCode, serviceCompletionMode);
+      const publicationDays = facts.publicationDays ?? PUBLICATION_DELAY_DAYS;
+      if (!Number.isInteger(publicationDays) || publicationDays < PUBLICATION_DELAY_DAYS || publicationDays > MAX_PUBLICATION_DELAY_DAYS) {
+        throw new IncompatibleCompletionModeError(`PUBLICATION does not accept publicationDays=${publicationDays}`);
+      }
       return {
-        legalServiceDate: addCalendarDays(baseDate, PUBLICATION_DELAY_DAYS),
-        calculationRule: "PUBLICATION_PLUS_7_DAYS",
+        legalServiceDate: addCalendarDays(baseDate, publicationDays),
+        calculationRule: `PUBLICATION_PLUS_${publicationDays}_DAYS`,
         deadlineReasonCode: "ILANEN_M31",
       };
+    }
 
     case ServiceOccurrenceRegimeCode.ELECTRONIC:
       requireNoCompletionMode(serviceRegimeCode, serviceCompletionMode);

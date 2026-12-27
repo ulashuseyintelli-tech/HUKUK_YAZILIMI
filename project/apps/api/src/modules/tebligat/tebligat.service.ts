@@ -1053,7 +1053,7 @@ export class TebligatService {
       }
 
       const facts = serviceFactsOf(draft);
-      if (facts) await this.replaceOccurrence(tx, draft, facts, { actorUserId, evidence, note: `${served ? "Tebliğ tarihi düzeltildi" : "Tebliğ günü girildi"}${reason && `: ${reason}`}`, cardWritten: card.followed, objectionDays: objectionDays ?? null });
+      if (facts) await this.replaceOccurrence(tx, draft, facts, { actorUserId, evidence: evidence || record.publication?.evidence || "", note: `${served ? "Tebliğ tarihi düzeltildi" : "Tebliğ günü girildi"}${reason && `: ${reason}`}`, cardWritten: card.followed, objectionDays: objectionDays ?? null });
       else await deadlines.supersedeInTransaction(tx, tenantId, id);
 
       if (term.status === "REVIEW") await openTk212ReviewTask(tx, { tenantId, caseId: stored.caseId, tebligatId: id, kind: "TERM", description: term.text });

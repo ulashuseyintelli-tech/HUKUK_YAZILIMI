@@ -339,5 +339,38 @@ describeDb("R06g — çelişkili ya da dayanağı belirsiz evrakta kesin son gü
       expect((await t.correct(id, { pttResultDate: undefined })).body.message).toBe("Son ilan gününü yazın.");
       expect((await t.correct(id, { ilanDate: "2126-09-01" })).body.message).toContain("Son ilan günü ileri bir gün olamaz");
     });
+
+    it("merciin belirlediği uzun süre kararıyla yazılır; evrak, kart, olgu ve kayıtlı süre aynı günü taşır", async () => {
+      const t = await world();
+      const id = await t.send({ channel: "ILANEN" });
+      const res = await t.correct(id, { ilanDate: "2026-09-01", publicationDays: 15, evidence });
+      expect([res.status, res.body.serviceTerm]).toEqual([201, expect.objectContaining({ status: "OK", serviceDay: "2026-09-16", lastDay: "2026-09-23" })]);
+      expect(isoDay((await t.row(id)).tebligSayilmaDate)).toBe("2026-09-16");
+      expect(isoDay((await t.stored()).deliveredAt)).toBe("2026-09-16");
+      expect((await t.occurrences(id)).at(-1)).toMatchObject({ serviceRegimeCode: "PUBLICATION", occurredOn: utcDay("2026-09-01"), evidenceReference: evidence });
+      await t.consume();
+      expect((await t.deadlines(id)).map((row) => [isoDay(row.legalServiceDate), isoDay(row.dueDate), row.calculationRule, row.status])).toEqual([["2026-09-16", "2026-09-23", "PUBLICATION_PLUS_15_DAYS", "ACTIVE"]]);
+      expect((await t.card()).serviceTerm).toMatchObject({ status: "OK", serviceDay: "2026-09-16" });
+      // Süre evrakta kalır; yalnız ilan günü düzeltilince de uygulanır, 7 yazılınca kanundaki süreye döner.
+      expect((await t.correct(id, { ilanDate: "2026-09-02", reason })).body.serviceTerm.serviceDay).toBe("2026-09-17");
+      expect((await t.correct(id, { publicationDays: 7, reason })).body.serviceTerm.serviceDay).toBe("2026-09-09");
+      expect((await t.listed(id)).serviceDateCorrections.at(-1)).toMatchObject({ from: { ilanSuresi: "15" }, to: {} });
+      expect(isoDay((await t.deadline(id))?.legalServiceDate)).toBe("2026-09-09");
+    });
+
+    it.each<[string, object, string]>([
+      ["yediden az", { publicationDays: 6 }, ""], ["on beşten çok", { publicationDays: 16 }, ""], ["kesirli", { publicationDays: 8.5 }, ""],
+      ["kararı yazılmamış", { publicationDays: 10 }, "kararı yazın"],
+    ])("%s süre kabul edilmez, hiçbir şey yazılmaz", async (_ad, body, text) => {
+      const t = await world();
+      const id = await t.send({ channel: "ILANEN" });
+      const res = await t.correct(id, { ilanDate: "2026-09-01", ...(text ? {} : { evidence }), ...body });
+      expect([res.status, JSON.stringify(res.body.message)]).toEqual([400, expect.stringContaining(text)]);
+      expect((await t.row(id)).status).toBe("GONDERILDI");
+      const post = await world();
+      const letter = await post.send();
+      await post.result(letter, LEFT);
+      expect((await post.correct(letter, { publicationDays: 10, evidence, reason })).status).toBe(400);
+    });
   });
 });

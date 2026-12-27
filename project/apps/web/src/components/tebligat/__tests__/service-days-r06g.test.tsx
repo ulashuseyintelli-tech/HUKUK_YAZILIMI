@@ -299,6 +299,22 @@ describe.each(PANELS)("tebliğ tarihini düzelt — %s (soru 71)", (_label, open
     await waitFor(() => expect(publish).toHaveBeenCalledWith("t1", { ilanDate: "2026-12-07" }));
   });
 
+  it("ilanen tebligatta merciin uzun süresi kararıyla yazılır, evrakta görünür; en çok on beş gündür (TK 31)", async () => {
+    const save = await start(row({ channel: "ILANEN" }), /Tebliğ Gününü Gir/);
+    type(/^Son ilan günü/, "2026-12-07");
+    const length = screen.getByLabelText(/^Süre \(gün\)/);
+    expect([length, length.getAttribute("min"), length.getAttribute("max")]).toEqual([expect.objectContaining({ value: "7" }), "7", "15"]);
+    expect(screen.queryByLabelText(/^Merciin süre kararı/)).toBeNull();
+    type(/^Süre \(gün\)/, "15");
+    expect(screen.getByLabelText(/^Merciin süre kararı/)).toBeRequired();
+    type(/^Merciin süre kararı/, " Sentetik karar 1 ");
+    submit();
+    await waitFor(() => expect(save).toHaveBeenCalledWith("t1", { ilanDate: "2026-12-07", publicationDays: 15, evidence: "Sentetik karar 1" }));
+    cleanup();
+    open(row({ channel: "ILANEN", status: "TEBLIG_EDILMIS_SAYILDI", ilanDate: day("2026-12-07"), metadata: { service: { publication: { days: 15, evidence: "Sentetik karar 1" } } } }));
+    expect(await screen.findByText(/Merci ilan süresini 15 gün belirledi\. Karar: Sentetik karar 1/)).toBeInTheDocument();
+  });
+
   it("yazılmış elektronik sonuçlar günü, belgesi ve gerekçesiyle evrakta görünür", async () => {
     const result = (over: object) => ({ at: "2026-12-10T10:00:00.000Z", by: "u1", evidence: "Teslim kaydı 1", reason: "İncelendi", ...over });
     open(row({

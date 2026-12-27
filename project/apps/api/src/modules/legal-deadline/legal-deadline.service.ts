@@ -299,6 +299,7 @@ export class LegalDeadlineService {
       if (!tebligat.ilanDate) return null;
       return {
         serviceRegimeCode: ServiceOccurrenceRegimeCode.PUBLICATION,
+        publicationDays: noticeRecordOf(tebligat.metadata).publication?.days,
         baseDate: tebligat.ilanDate,
       };
     }

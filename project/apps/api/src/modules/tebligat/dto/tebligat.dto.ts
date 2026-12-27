@@ -4,6 +4,9 @@ import {
   IsEnum,
   IsDateString,
   IsBoolean,
+  IsInt,
+  Max,
+  Min,
   MaxLength,
 } from "class-validator";
 
@@ -289,6 +292,13 @@ export class CorrectServiceDateDto {
   @IsOptional()
   @IsDateString()
   ilanDate?: string;
+
+  /** İlanen tebligatta merciin belirlediği süre (TK 31): yedi gün olağandır, en çok on beş gün. Uzun sürede `evidence` karardır. */
+  @IsOptional()
+  @IsInt({ message: "İlan süresi tam gün olmalıdır." })
+  @Min(7, { message: "İlan süresi yedi günden az olamaz (TK 31)." })
+  @Max(15, { message: "İlan süresi on beş günü geçemez (TK 31)." })
+  publicationDays?: number;
 
   @IsOptional()
   @IsBoolean()
