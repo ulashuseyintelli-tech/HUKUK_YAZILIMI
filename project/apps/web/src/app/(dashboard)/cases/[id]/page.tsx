@@ -902,6 +902,10 @@ export default function CaseDetailPage() {
   
   // Borçlu Drawer State
   const [debtorDrawerOpen, setDebtorDrawerOpen] = useState(false);
+  // Kayıttan sonra fetchCase sayfayı yükleme ekranına alır ve çekmece yeniden kurulur; kayıt iletisi bu yüzden burada durur.
+  const [savedDateConflict, setSavedDateConflict] = useState<string | null>(null);
+  /** Borçlu kartında kayıt yapılınca açık Tebligat bölümü yeniden okunur. */
+  const [tebligatRefreshKey, setTebligatRefreshKey] = useState(0);
   const [selectedDebtor, setSelectedDebtor] = useState<{
     caseDebtorId: string;
     debtorId: string;
@@ -3398,7 +3402,7 @@ export default function CaseDetailPage() {
             <HacizHistoryCard caseId={caseData.id} />
 
             {/* CASEDETAILTABS-MIGRATION-C2b-manuel: Tebligat — manuel write açık (oluştur/gönder/PTT/MERNİS); UETS/KEP elektronik UI'ya bağlı DEĞİL (guardrail) */}
-            <TebligatCard caseId={caseData.id} readOnly={false} />
+            <TebligatCard caseId={caseData.id} readOnly={false} refreshKey={tebligatRefreshKey} />
 
             {/* CASEDETAILTABS-MIGRATION-C3a: #116 Haciz Öncesi Risk — salt-okuma collapsible + lazy (UYAP gönderimi YOK) */}
             <CaseLimitationWarnings caseId={caseData.id} />
@@ -5038,6 +5042,7 @@ export default function CaseDetailPage() {
           onClose={() => {
             setDebtorDrawerOpen(false);
             setSelectedDebtor(null);
+            setSavedDateConflict(null);
           }}
           caseId={caseData.id}
           caseDebtorId={selectedDebtor.caseDebtorId}
@@ -5046,7 +5051,10 @@ export default function CaseDetailPage() {
           onUpdate={() => {
             fetchCaseDebtors();
             fetchCase();
+            setTebligatRefreshKey((key) => key + 1);
           }}
+          savedDateConflict={savedDateConflict}
+          onSavedDateConflict={setSavedDateConflict}
         />
       )}
 

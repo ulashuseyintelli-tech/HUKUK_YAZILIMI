@@ -267,7 +267,8 @@ function MovementForm({ caseId, fixedCurrency, caseCurrency, data, scope, busy, 
         </p>
       )}
       {error && <p role="alert" className="text-sm text-red-600 sm:col-span-2">{error}</p>}
-      <div className="flex justify-end gap-2 sm:col-span-2">
+      {/* Sola yaslı: sağ alttaki kayan düğme gönder düğmesinin üstüne gelmesin. */}
+      <div className="flex flex-col items-start gap-2 sm:flex-row sm:col-span-2">
         <Button type="button" variant="ghost" onClick={onCancel} disabled={busy}>Vazgeç</Button>
         <Button type="submit" disabled={busy}>{busy ? <Spinner className="w-4 h-4" /> : 'Kaydet'}</Button>
       </div>
@@ -345,7 +346,8 @@ function OwnerForm({ caseId, row, data, onCancel, onDone }: {
       )}
       <p className="text-xs text-gray-600 sm:col-span-3">Talep farklı bir ikinci kişinin onayına gider. Kayıt sonradan değiştirilemez; düzeltme yeni kayıtla yapılır ve önceki kayıt görünür kalır. Tutar değişmez.</p>
       {error && <p role="alert" className="text-sm text-red-600 sm:col-span-3">{error}</p>}
-      <div className="flex justify-end gap-2 sm:col-span-3">
+      {/* Sola yaslı: sağ alttaki kayan düğme gönder düğmesinin üstüne gelmesin. */}
+      <div className="flex flex-col items-start gap-2 sm:flex-row sm:col-span-3">
         <Button type="button" variant="ghost" onClick={onCancel} disabled={busy}>Vazgeç</Button>
         <Button type="submit" disabled={busy || preview.isFetching}>{busy ? <Spinner className="w-4 h-4" /> : 'Onaya gönder'}</Button>
       </div>

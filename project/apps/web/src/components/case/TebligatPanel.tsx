@@ -335,6 +335,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
                       {STATUS_LABELS[teb.status]}
                     </span>
                     {teb.tk21_2ReviewRequired && <div role="status" className="text-xs text-amber-700 mt-1">{teb.tk21_2Review?.text ?? TK21_2_REVIEW_TEXT}</div>}
+                    {teb.serviceDateConflict && <div role="status" className="text-xs text-red-700 mt-1">{teb.serviceDateConflict.text}</div>}
                     {teb.nextAction && teb.nextAction !== "TEBLIG_TAMAMLANDI" && (
                       <div className="text-xs text-amber-600 mt-1">
                         {teb.nextAction === "MERNIS_TEBLIGAT" && "→ MERNİS'e git"}

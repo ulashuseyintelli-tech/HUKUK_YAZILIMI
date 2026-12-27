@@ -116,8 +116,10 @@ export class CaseReceiptService {
     const all = (await this.receipts(scope)).filter((row) => sees(row.receipt.clientId));
     const visible = financeActor && !only ? all : all.filter((row) => row.receipt.clientId === only);
     const selectable = financeActor ? [...new Set([...ownership.linkedClientIds, ...ownership.namedClientIds])].filter(sees) : only ? [only] : [];
+    // Müvekkil belirtildiyse yanıtta ötekilerin adı ve kimliği yer almaz; başka dekont istenebildiğini yalnız `canSeeAll` söyler.
+    const clientIds = only ? [only] : selectable;
     const names = new Map((await this.prisma.client.findMany({
-      where: { tenantId: scope.tenantId, id: { in: [...selectable, ...visible.map((row) => row.receipt.clientId)] } },
+      where: { tenantId: scope.tenantId, id: { in: [...clientIds, ...visible.map((row) => row.receipt.clientId)] } },
       select: { id: true, displayName: true, companyName: true, name: true, firstName: true, lastName: true },
     })).map((client) => [client.id, advanceClientName(client)]));
     const uploaders = new Map((await this.prisma.user.findMany({
@@ -129,7 +131,7 @@ export class CaseReceiptService {
       selectionRequired,
       /** Bütün müvekkillerin dekontları istenebilir (yalnız mali yazım yetkilisi). */
       canSeeAll: financeActor && (selectable.length > 1 || all.some((row) => !ownership.linkedClientIds.has(row.receipt.clientId))),
-      clients: selectable.map((id) => ({ id, name: names.get(id) ?? 'Adsız müvekkil', detached: !ownership.linkedClientIds.has(id) })),
+      clients: clientIds.map((id) => ({ id, name: names.get(id) ?? 'Adsız müvekkil', detached: !ownership.linkedClientIds.has(id) })),
       receipts: visible.map(({ receipt, id, title, fileSize, mimeType, createdAt }) => ({
         id, title, fileName: receipt.fileName, fileSize, mimeType, createdAt, clientId: receipt.clientId,
         clientName: names.get(receipt.clientId) ?? 'Adsız müvekkil', uploadedBy: uploaders.get(receipt.uploadedById) ?? 'Bilinmeyen kullanıcı',

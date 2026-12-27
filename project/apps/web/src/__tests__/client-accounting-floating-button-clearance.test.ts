@@ -1,0 +1,26 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+/**
+ * Sağ alttaki kayan "Hızlı İşlemler" düğmesi muhasebe sayfasındaki formların gönder düğmesini örtmemeli. jsdom yerleşim hesaplamaz;
+ * burada yalnız yerleşim kuralının durduğu denetlenir (örtüşme gerçek tarayıcıda 320, 375, 700 ve 1440 px'te ölçüldü).
+ */
+const source = (path: string) => readFileSync(resolve(__dirname, '..', path), 'utf8');
+
+describe('muhasebe sayfası ve kayan düğme', () => {
+  it.each([
+    ['components/client-accounting/AdvanceMovementsSection.tsx', 2],
+    ['components/client-accounting/CaseReceiptsSection.tsx', 1],
+  ])('%s: form düğmeleri sola yaslıdır, dar ekranda alt alta durur', (path, forms) => {
+    const code = source(path);
+    expect(code.match(/<form /g)).toHaveLength(forms);
+    expect(code.match(/className="flex flex-col items-start gap-2 sm:flex-row sm:col-span-\d"/g)).toHaveLength(forms);
+    expect(code).not.toMatch(/justify-end/);
+  });
+
+  it('dosya görünümünün altında kayan düğme kadar boşluk vardır; sabit yükseklikli Genel Cari görünümü değişmez', () => {
+    const page = source('app/(dashboard)/clients/[clientId]/accounting/page.tsx');
+    expect(page).toContain("scope === 'client' ? 'overflow-auto xl:overflow-hidden' : 'overflow-auto pb-24'");
+  });
+});

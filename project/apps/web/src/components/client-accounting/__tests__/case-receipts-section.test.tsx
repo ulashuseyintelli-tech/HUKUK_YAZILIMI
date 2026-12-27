@@ -14,6 +14,8 @@ const SHARED = {
   clients: [{ id: 'a', name: 'Müvekkil A', detached: false }, { id: 'b', name: 'Müvekkil B', detached: false }, { id: 'c', name: 'Müvekkil C', detached: true }],
   receipts: [receipt('d1', 'a', 'Müvekkil A')],
 };
+/** Sunucu, müvekkil belirtilince `clients` alanında yalnız onu verir. */
+const NARROW = { ...SHARED, clients: [SHARED.clients[0]] };
 let data: unknown;
 let get: MockInstance;
 let post: MockInstance;
@@ -29,7 +31,7 @@ const send = () => fireEvent.click(screen.getByRole('button', { name: 'Yükle' }
 
 beforeEach(() => {
   data = SHARED;
-  get = vi.spyOn(api, 'get').mockImplementation(async () => ({ data }) as never);
+  get = vi.spyOn(api, 'get').mockImplementation(async (path: string) => ({ data: data === SHARED && path.includes('clientId=a') ? NARROW : data }) as never);
   post = vi.spyOn(api, 'post').mockResolvedValue({ data: { status: 'UPLOADED', receiptId: 'yeni', clientId: 'b', message: 'Dekont yüklendi.' } } as never);
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
@@ -47,6 +49,7 @@ describe('Dosyanın dekontları', () => {
   it('ortak dosyada müvekkil kullanıcı seçmeden gönderilmez; seçilince dosya ve müvekkil birlikte gider, avans listesi yenilenir', async () => {
     const client = show();
     const invalidate = vi.spyOn(client, 'invalidateQueries');
+    fireEvent.click(await screen.findByRole('button', { name: /bütün dekontları göster/ })); // öteki müvekkiller yalnız bütün listede
     await openForm();
     expect(screen.getByText(/para kaydı oluşturmaz/)).toHaveTextContent(/değiştirilemez ve silinemez/);
     choose(file());
@@ -64,6 +67,29 @@ describe('Dosyanın dekontları', () => {
     expect([path, (body.get('file') as File).name, body.get('clientId'), body.get('title')]).toEqual(['/cases/case-1/receipts', 'dekont.pdf', 'b', 'Şubat havalesi']);
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['case-advance-ownership', 'case-1'] });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['case-receipts', 'case-1'] });
+  });
+
+  it('daraltılmış ekranda yalnız sayfadaki müvekkile yüklenir; bütün listede seçilen öteki müvekkil daraltınca formda kalmaz', async () => {
+    show();
+    await openForm();
+    const options = () => within(screen.getByLabelText('Dekontun müvekkili')).getAllByRole('option').map((o) => o.textContent);
+    expect(options()).toEqual(['Müvekkil seçin', 'Müvekkil A']);
+    expect(screen.getByText(/Başka bir müvekkil için önce/)).toHaveTextContent('bütün dekontları gösterin');
+    fireEvent.click(screen.getByRole('button', { name: /bütün dekontları göster/ }));
+    await waitFor(() => expect(options()).toHaveLength(4));
+    expect(screen.queryByText(/Başka bir müvekkil için önce/)).toBeNull();
+    fireEvent.change(screen.getByLabelText('Dekontun müvekkili'), { target: { value: 'b' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Yalnız bu müvekkilin dekontlarını göster' }));
+    await waitFor(() => expect(options()).toHaveLength(2));
+    choose(file());
+    send();
+    expect(await screen.findByRole('alert')).toHaveTextContent('hangi müvekkile ait');
+    expect(post).not.toHaveBeenCalled();
+    post.mockResolvedValue({ data: { status: 'UPLOADED', receiptId: 'yeni', clientId: 'a', message: 'Dekont yüklendi.' } } as never);
+    fireEvent.change(screen.getByLabelText('Dekontun müvekkili'), { target: { value: 'a' } });
+    send();
+    expect(await screen.findByRole('status')).toHaveTextContent('Müvekkil: Müvekkil A');
+    expect((post.mock.calls[0][1] as FormData).get('clientId')).toBe('a');
   });
 
   it('tek müvekkilli dosyada seçim gösterilmez ve müvekkili sunucu belirler', async () => {

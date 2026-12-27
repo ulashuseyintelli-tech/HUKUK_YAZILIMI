@@ -45,7 +45,7 @@ export function DebtorRow({ debtor, onClick }: DebtorRowProps) {
           onClick?.();
         }
       }}
-      className="w-full flex items-center gap-2 p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 transition-colors cursor-pointer group"
+      className={`w-full flex items-center gap-2 p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 transition-colors cursor-pointer group ${debtor.serviceDateConflict ? "flex-wrap" : ""}`}
     >
       {/* Person type icon */}
       <div className={`flex-shrink-0 w-7 h-7 rounded-full flex items-center justify-center ${
@@ -139,6 +139,9 @@ export function DebtorRow({ debtor, onClick }: DebtorRowProps) {
 
       {/* Chevron */}
       <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-slate-500 transition-colors flex-shrink-0" />
+
+      {/* Dar kartta ad sütununa sığmaz (kelime kelime kırılırdı): satırın altında bütün eni kaplar. */}
+      {debtor.serviceDateConflict && <div role="status" className="basis-full text-[10px] text-red-700">{debtor.serviceDateConflict.text}</div>}
     </div>
   );
 }

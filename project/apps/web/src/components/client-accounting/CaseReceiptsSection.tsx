@@ -18,7 +18,7 @@ const size = (bytes: number | null) => (bytes === null ? '' : bytes < 1024 * 102
 /**
  * Büronun dosyaya YALNIZ dekont yüklediği dar ekran (owner kararı 27.12.2026, soru 8-A). Dekont para kaydı oluşturmaz; avans hareketinin
  * müvekkilini belirleme / düzeltme ve ödeme düzeltmesinde dayanak seçilir. Liste sayfadaki müvekkile dardır; bütün dekontları yalnız
- * sunucunun izin verdiği kişi, kendisi isteyerek açar. Müvekkil hiçbir zaman önceden seçili gelmez.
+ * sunucunun izin verdiği kişi, kendisi isteyerek açar; öteki müvekkile yükleme de yalnız o görünümde yapılır. Müvekkil hiçbir zaman önceden seçili gelmez.
  */
 export function CaseReceiptsSection({ caseId, clientId }: { caseId: string; clientId: string }) {
   const cache = useQueryClient();
@@ -51,7 +51,7 @@ export function CaseReceiptsSection({ caseId, clientId }: { caseId: string; clie
         {error && <p role="alert" className="mb-2 text-sm text-red-600">{error}</p>}
         {data?.notice && <p role="note" className="mb-2 rounded border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900">{data.notice}</p>}
         {data?.canUpload && uploading && (
-          <UploadForm caseId={caseId} data={data} onCancel={() => setUploading(false)}
+          <UploadForm key={only ?? 'bütün'} caseId={caseId} data={data} narrowed={data.canSeeAll && !showAll} onCancel={() => setUploading(false)}
             onDone={(message) => {
               setUploading(false);
               setNotice(message);
@@ -85,7 +85,7 @@ export function CaseReceiptsSection({ caseId, clientId }: { caseId: string; clie
   );
 }
 
-function UploadForm({ caseId, data, onCancel, onDone }: { caseId: string; data: CaseReceipts; onCancel: () => void; onDone: (message: string) => void }) {
+function UploadForm({ caseId, data, narrowed, onCancel, onDone }: { caseId: string; data: CaseReceipts; narrowed: boolean; onCancel: () => void; onDone: (message: string) => void }) {
   const [file, setFile] = useState<File | null>(null);
   const [clientId, setClientId] = useState('');
   const [title, setTitle] = useState('');
@@ -127,7 +127,7 @@ function UploadForm({ caseId, data, onCancel, onDone }: { caseId: string; data: 
             <option value="">Müvekkil seçin</option>
             {data.clients.map((client) => <option key={client.id} value={client.id}>{client.detached ? `${client.name} (ayrılmış)` : client.name}</option>)}
           </select>
-          <p className="mt-1 text-xs text-gray-600">Listede yalnız mali bilgilerini görme izniniz olan müvekkiller yer alır.</p>
+          <p className="mt-1 text-xs text-gray-600">Listede yalnız mali bilgilerini görme izniniz olan müvekkiller yer alır.{narrowed && ' Başka bir müvekkil için önce dosyada görebildiğiniz bütün dekontları gösterin.'}</p>
         </div>
       )}
       <div className="min-w-0">
@@ -138,7 +138,8 @@ function UploadForm({ caseId, data, onCancel, onDone }: { caseId: string; data: 
         Dekont para kaydı oluşturmaz; avans hareketinin müvekkilini belirlerken ya da düzeltirken dayanak olarak seçilir. Yüklenen dekont değiştirilemez ve silinemez; dosyayı ve müvekkili yüklemeden önce denetleyin.
       </p>
       {error && <p role="alert" className="text-sm text-red-600 sm:col-span-3">{error}</p>}
-      <div className="flex justify-end gap-2 sm:col-span-3">
+      {/* Sola yaslı: sağ alttaki kayan düğme gönder düğmesinin üstüne gelmesin. */}
+      <div className="flex flex-col items-start gap-2 sm:flex-row sm:col-span-3">
         <Button type="button" variant="ghost" onClick={onCancel} disabled={busy}>Vazgeç</Button>
         <Button type="submit" disabled={busy}>{busy ? <Spinner className="w-4 h-4" /> : 'Yükle'}</Button>
       </div>

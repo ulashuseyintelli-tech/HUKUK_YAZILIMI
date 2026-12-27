@@ -65,6 +65,7 @@ import { addressFullText, deleteDebtorAddress, editDebtorAddress, recordAddressH
 import { AddressLegalStatus, typeDerivedFields } from "./address-legal-rules";
 import { DELIVERY_STATUSES, TEBLIGAT_SYNC_NOTE, isSourceKnown, loadServiceStatusHistory, lockHistoryAddress, lockServiceStatus, serviceStateFrom, type ServiceState, withdrawalNote } from "./service-status-history";
 import { AWAITING_TK21_2_REVIEW, describeTk212Review, separateReviewOf, type Tk212Review } from "./tk212-review";
+import { serviceDateConflicts, type ServiceDateConflict } from "./service-date-conflict";
 import { debtorLinkOf, TO_DEBTOR_TYPES } from "./tebligat-debtor-link";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort — bkz. Safe çağrı deseni).
@@ -258,6 +259,8 @@ export interface DebtorListItemDTO {
   deliveredAt?: string;
   /** Muhtara bırakıldı, TK 21/2 incelemesi bekliyor: olası son gün ve nedeni. Kesin tebliğ tarihi değildir (R06b S21 K7) */
   tk21_2Review?: Tk212Review;
+  /** Karttaki tebliğ günü tebligat kaydındakinden farklı: iki tarih ve hangisinin nerede kullanıldığı. Yalnız uyarıdır. */
+  serviceDateConflict?: ServiceDateConflict;
   /**
    * ⚠️ LEGACY COMPATIBILITY ALANI — değiştirilmez. GERÇEK bir kesinleşme OLGUSU DEĞİLDİR;
    * yalnız tebliğ + sabit 7 gün (eski/kaba bir TAHMİN) formülüdür, itiraz/durdurucu-etki/
@@ -2247,6 +2250,7 @@ export class DebtorService {
     // Transform to DTOs and calculate issues
     const items: DebtorListItemDTO[] = [];
     const reviews = await this.tk212Reviews(tenantId, caseId, caseDebtors);
+    const dateConflicts = await serviceDateConflicts(this.prisma, tenantId, caseDebtors);
 
     for (const cd of caseDebtors) {
       const debtor = cd.debtor;
@@ -2318,6 +2322,7 @@ export class DebtorService {
         serviceLabel: this.serviceLabelOf(serviceStatus, cd, tk21_2Review),
         deliveredAt: cd.deliveredAt?.toISOString(),
         tk21_2Review,
+        serviceDateConflict: dateConflicts.get(cd.id),
         finalizationDate,
         finalizationRequestEligibleDate,
         finalizationEligibilitySource,
@@ -2435,6 +2440,7 @@ export class DebtorService {
       serviceStatus,
       serviceLabel: this.serviceLabelOf(serviceStatus, caseDebtor, tk21_2Review),
       tk21_2Review,
+      serviceDateConflict: (await serviceDateConflicts(this.prisma, tenantId, [caseDebtor])).get(caseDebtor.id),
       finalizationDate,
       finalizationRequestEligibleDate,
       finalizationEligibilitySource,

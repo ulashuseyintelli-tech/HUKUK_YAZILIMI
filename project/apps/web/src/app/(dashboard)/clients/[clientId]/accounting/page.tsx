@@ -86,6 +86,9 @@ export default function ClientAccountingPage() {
     enabled: !!caseId && !!caseClientId,
   });
 
+  // Ödeme talebi ile bu okuma aynı izin kapısındadır (owner kararı 27.12.2026, soru 17-B): okuma reddedildiyse talep de reddedilir.
+  const payoutDenied = (outstandingQ.error as { status?: unknown } | null)?.status === 403;
+
   // Kart 2/3 — Seçili müvekkilin masraf özeti (ExpenseRequest, clientId filtreli)
   const expenseQ = useQuery({
     queryKey: ['client-accounting-expense', caseId, clientId, EXPENSE_CURRENCY],
@@ -158,7 +161,8 @@ export default function ClientAccountingPage() {
         <PageHeader />
         <Card className="p-8 mt-4 flex flex-col items-center gap-2 text-gray-500">
           <FolderOpen className="w-8 h-8" />
-          <span className="text-sm">Bu müvekkilin alacaklı olduğu (muhasebeye konu) dosya bulunmuyor.</span>
+          {/* Sunucu, dosyası olmayan müvekkil ile kişinin göremediği dosyada aynı boş listeyi verir; metin ikisinde de aynı ve doğrudur. */}
+          <span className="text-center text-sm">Bu müvekkilin muhasebesi için görebildiğiniz dosya yok. Dosyası varsa görmek için o dosyada görevli olmanız gerekir.</span>
         </Card>
       </div>
     );
@@ -170,9 +174,10 @@ export default function ClientAccountingPage() {
     // B-2.2: Genel Cari (scope=client) = fixed-viewport dashboard (>=xl: overflow-hidden, panel iç scroll).
     // Case-scope DOKUNULMADI: klasik sayfa scroll'u korunur (overflow-auto). Yükseklik dashboard
     // layout'tan gelir (main = flex-1 overflow-auto); burada 100dvh calc YOK.
+    // pb-24 (dosya görünümü): en alttaki içerik, kayan "Hızlı İşlemler" düğmesinin üstüne kadar kaydırılabilir.
     <div
       className={`h-full min-h-0 flex flex-col p-4 gap-4 ${
-        scope === 'client' ? 'overflow-auto xl:overflow-hidden' : 'overflow-auto'
+        scope === 'client' ? 'overflow-auto xl:overflow-hidden' : 'overflow-auto pb-24'
       }`}
     >
       <PageHeader />
@@ -219,6 +224,7 @@ export default function ClientAccountingPage() {
           loading={outstandingQ.isLoading}
           error={outstandingQ.isError}
           errorText={readRefusalText(outstandingQ.error, 'Yüklenemedi.')}
+          errorId="payout-denied-reason"
           fetching={outstandingQ.isFetching}
           value={outstandingQ.data ? formatMoneyString(outstandingQ.data.outstanding, currency) : null}
           note={
@@ -227,7 +233,7 @@ export default function ClientAccountingPage() {
             </>
           }
           action={
-            <Button size="sm" onClick={() => setShowPayoutModal(true)} disabled={!caseId || !caseClientId}>
+            <Button size="sm" onClick={() => setShowPayoutModal(true)} disabled={!caseId || !caseClientId || outstandingQ.isLoading || payoutDenied} aria-describedby={payoutDenied ? 'payout-denied-reason' : undefined}>
               <Plus className="w-4 h-4 mr-1" /> Ödeme Talebi Oluştur
             </Button>
           }
@@ -451,6 +457,7 @@ function SummaryCard({
   loading,
   error,
   errorText = 'Yüklenemedi.',
+  errorId,
   fetching,
   action,
 }: {
@@ -465,6 +472,8 @@ function SummaryCard({
   error?: boolean;
   /** Hata metni; sunucunun yazdığı neden varsa o. */
   errorText?: string;
+  /** Pasif düğmenin nedeni olarak bağlanan hata metninin kimliği. */
+  errorId?: string;
   fetching?: boolean;
   action?: ReactNode;
 }) {
@@ -486,7 +495,7 @@ function SummaryCard({
         {error ? (
           <div className="flex items-center gap-2 text-red-600 text-sm">
             <AlertCircle className="w-4 h-4" />
-            <span>{errorText}</span>
+            <span id={errorId}>{errorText}</span>
           </div>
         ) : loading || value === null ? (
           <Spinner className="w-5 h-5" />

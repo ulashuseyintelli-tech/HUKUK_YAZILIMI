@@ -4361,6 +4361,14 @@ export interface Tk212ReviewDTO {
   text: string;
 }
 
+/** Borçlu kartındaki tebliğ günü tebligat kaydındakinden farklı: metni sunucu yazar, ekran karşılaştırma yapmaz. */
+export interface ServiceDateConflictDTO {
+  cardDay: string;
+  tebligatDay: string;
+  tebligatId: string;
+  text: string;
+}
+
 export interface Tebligat {
   id: string;
   caseId: string;
@@ -4390,6 +4398,7 @@ export interface Tebligat {
   /** Posta sonucu kayıtlı "TK 21/2 uygulanamaz" kararıyla çelişiyor: sonuç incelenip yeniden girilir */
   tk21_2ReviewRequired?: boolean;
   tk21_2Review?: Tk212ReviewDTO;
+  serviceDateConflict?: ServiceDateConflictDTO;
   notes?: string;
   createdAt: string;
 }
@@ -5464,6 +5473,7 @@ export interface DebtorListItemDTO {
   deliveredAt?: string;
   /** Muhtara bırakıldı, TK 21/2 incelemesi bekliyor: olası son gün ve nedeni */
   tk21_2Review?: Tk212ReviewDTO;
+  serviceDateConflict?: ServiceDateConflictDTO;
   /**
    * ⚠️ LEGACY COMPATIBILITY ALANI — değiştirilmez. GERÇEK bir kesinleşme olgusu DEĞİLDİR;
    * yalnız tebliğ + sabit 7 gün (eski/kaba bir tahmin), itiraz/durdurucu-etki gibi hiçbir

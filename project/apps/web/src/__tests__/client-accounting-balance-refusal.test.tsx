@@ -3,13 +3,13 @@
  * göstermez ve öteki kartlar çalışır. Neden gelmeyen hatada kartın kendi metni kalır.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import ClientAccountingPage from '@/app/(dashboard)/clients/[clientId]/accounting/page';
 import { clientAccountingApi, formatMoneyString } from '@/lib/api/client-accounting';
 
 vi.mock('next/navigation', () => ({ useParams: () => ({ clientId: 'c1' }), useSearchParams: () => new URLSearchParams({ caseId: 'case-1' }), usePathname: () => '/clients/c1/accounting', useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
-vi.mock('@/components/client-accounting/PayoutCreateModal', () => ({ PayoutCreateModal: () => null }));
+vi.mock('@/components/client-accounting/PayoutCreateModal', () => ({ PayoutCreateModal: () => 'ödeme penceresi' }));
 vi.mock('@/components/client-accounting/PendingPayoutRequests', () => ({ PendingPayoutRequests: () => null }));
 vi.mock('@/components/client-accounting/AdvanceMovementsSection', () => ({ AdvanceMovementsSection: () => null })); // kendi ret metni kendi testinde
 vi.mock('@/components/client-accounting/CaseReceiptsSection', () => ({ CaseReceiptsSection: () => null })); // kendi testinde
@@ -65,6 +65,42 @@ describe('Y-76 — avans bakiyesi kartında ret nedeni', () => {
     await vi.waitFor(() => expect(screen.getAllByText(message)).toHaveLength(5));
     expect(screen.queryByText(/kayıtlı ödeme yok/)).toBeNull();
     expect(screen.queryByText('Yüklenemedi.')).toBeNull();
+  });
+
+  it('soru 17: mali izni olmayan kişide ödeme talebi düğmesi pasiftir ve nedeni düğmeye bağlıdır; pencere açılmaz', async () => {
+    const message = 'Bu kayıttaki müvekkil mali bilgilerinin tamamını görme izniniz yok.';
+    const denied = Object.assign(new Error('403'), { status: 403, body: { code: 'CLIENT_FINANCE_SCOPE_DENIED', message } });
+    vi.spyOn(clientAccountingApi, 'getOutstanding').mockRejectedValue(denied);
+    fetchMock.mockImplementation(async () => json(403, denied.body));
+    show();
+    const button = await screen.findByRole('button', { name: /Ödeme Talebi Oluştur/ });
+    await vi.waitFor(() => expect(button).toHaveAccessibleDescription(message)); // okuma sürerken de pasiftir; neden yanıtla gelir
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(screen.queryByText('ödeme penceresi')).toBeNull();
+  });
+
+  it.each([
+    ['izinli kişide', null],
+    ['geçici hatada (izin reddi değil)', Object.assign(new Error('500'), { status: 500, body: { message: 'Internal server error' } })],
+  ])('ödeme talebi düğmesi %s açık kalır', async (_ad, failure) => {
+    fetchMock.mockImplementation(async () => json(403, body));
+    if (failure) vi.spyOn(clientAccountingApi, 'getOutstanding').mockRejectedValue(failure);
+    show();
+    await screen.findByText(failure ? 'Yüklenemedi.' : formatMoneyString('300', 'TRY'));
+    const button = screen.getByRole('button', { name: /Ödeme Talebi Oluştur/ });
+    expect(button).toBeEnabled();
+    expect(button).not.toHaveAttribute('aria-describedby');
+    fireEvent.click(button);
+    expect(await screen.findByText('ödeme penceresi')).toBeInTheDocument();
+  });
+
+  it('sunucu dosya döndürmezse "dosya bulunmuyor" denmez: görünmeyen dosya olabileceği ve görevli olmak gerektiği yazar', async () => {
+    // Sunucu gerçekten dosyası olmayan ile görülemeyen dosyada aynı boş listeyi verir; ekran da ikisini ayırmaz.
+    vi.spyOn(clientAccountingApi, 'getCases').mockResolvedValue([]);
+    show();
+    expect(await screen.findByText('Bu müvekkilin muhasebesi için görebildiğiniz dosya yok. Dosyası varsa görmek için o dosyada görevli olmanız gerekir.')).toBeInTheDocument();
+    expect(screen.queryByText(/bulunmuyor/)).toBeNull();
   });
 
   it('yanıt gelmezse kartın kendi metni kalır', async () => {
