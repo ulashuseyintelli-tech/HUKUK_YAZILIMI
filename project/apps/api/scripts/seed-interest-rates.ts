@@ -51,6 +51,7 @@ export interface RateToolOptions {
 export function parseArgs(argv: readonly string[]): RateToolOptions {
   const options: RateToolOptions = { only: RATE_TYPES, allOffices: false, write: false, correct: false };
   for (const arg of argv) {
+    if (arg === '--') continue; // pnpm ayırıcıyı da iletir
     const [name, ...rest] = arg.split('=');
     const value = rest.join('=').trim();
     if (arg === '--yaz') options.write = true;

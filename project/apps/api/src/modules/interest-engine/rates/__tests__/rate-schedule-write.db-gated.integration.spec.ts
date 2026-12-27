@@ -190,6 +190,10 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
       expect(() => parseArgs(argv)).toThrow(message);
     });
 
+    it('ayırıcı ve seçeneksiz çağrı yazma açmaz', () => {
+      expect(parseArgs(['--'])).toMatchObject({ write: false, correct: false, allOffices: false });
+    });
+
     it('olmayan kiracı hatadır', async () => {
       await expect(tool('--yaz', '--tenant-slug=yok-boyle-kiraci')).rejects.toThrow('Kiracı bulunamadı');
     });
