@@ -294,10 +294,10 @@ dbDescribe('Ortak dosyada para işlemi ve yetki değişikliği — tam kurulum (
   describe('yarıda kalan yetki işlemi', () => {
     const breakAudit = () => jest.spyOn(AuditService.prototype, 'logInTransaction').mockRejectedValueOnce(new Error('sentetik denetim arızası'));
     it.each([
-      ['izin verme', () => w.partner, () => FINANCE_KEY(c.b), 'give', []],
-      ['izin geri alma', () => doer, () => FINANCE_KEY(c.b), 'take', ['ALLOW']],
-      ['açık ret yazma', () => doer, () => FINANCE_KEY(c.b), 'deny', ['ALLOW']],
-      ['ikinci mali yetkiliyi geri alma', () => w.second, () => SECOND_FINANCE_APPROVER_KEY, 'take', ['ALLOW']],
+      ['izin verme', (): Person => w.partner, (): string => FINANCE_KEY(c.b), 'give', []],
+      ['izin geri alma', (): Person => doer, (): string => FINANCE_KEY(c.b), 'take', ['ALLOW']],
+      ['açık ret yazma', (): Person => doer, (): string => FINANCE_KEY(c.b), 'deny', ['ALLOW']],
+      ['ikinci mali yetkiliyi geri alma', (): Person => w.second, (): string => SECOND_FINANCE_APPROVER_KEY, 'take', ['ALLOW']],
     ] as const)('%s: denetim kaydı yazılamazsa eski yetki aynen kalır; yinelenince bir kez işler', async (_name, card, key, action, held) => {
       const run = (): PromiseLike<Reply> => (action === 'take' ? api.take(w.admin, card(), key()) : api.give(w.admin, card(), key(), action === 'deny' ? { effect: 'DENY' } : {}));
       const rows = () => db.permissionGrant.findMany({ where: { tenantId: w.tenantId }, orderBy: { id: 'asc' } });
