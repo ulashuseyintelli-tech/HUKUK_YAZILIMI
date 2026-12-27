@@ -44,7 +44,7 @@ interface CaseDebtReportData {
   };
   balance: {
     remainingDebt: number | null;
-    remainingPrincipal: number;
+    remainingPrincipal: number | null;
     remainingInterest: number | null;
     remainingExpense: number | null;
     remainingFee: number | null;
