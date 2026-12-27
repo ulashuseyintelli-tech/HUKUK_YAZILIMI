@@ -811,6 +811,7 @@ src/modules/interest-engine/orchestration/__tests__/r06f-fee-buckets.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06f-recorded-interest.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06f-rate-schedule.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06f-scenarios.spec.ts
+src/modules/interest-engine/orchestration/__tests__/faiz-referans.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06f-principal-scope.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-display.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-explainability.spec.ts
