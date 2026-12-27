@@ -119,7 +119,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
   // PTT sonucu form
   const [pttForm, setPttForm] = useState({
     pttResult: "" as TebligatPttResult | "",
-    pttResultDate: new Date().toISOString().split("T")[0],
+    pttResultDate: "",
     pttResultNote: "",
     barcodeNo: "",
     muhtarlikDate: "",
@@ -183,7 +183,8 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
     }
   };
 
-  const toMuhtar = pttForm.pttResult === "MUHTARLIGA_BIRAKILDI";
+  // Bilinen adreste imtina da TK 21/1'dir. Muhtara bırakılan evrakta tarihsiz sonuç incelemeye düşer; öteki sonuçlarda tarih zorunludur.
+  const toMuhtar = pttForm.pttResult === "MUHTARLIGA_BIRAKILDI" || (pttForm.pttResult === "IMTINA" && selectedTebligat?.addressType === "BILINEN");
 
   const handleRecordPttResult = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -193,7 +194,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
       const result = await api.recordPttResult(selectedTebligat.id, {
         caseDebtorId: (!selectedTebligat.caseDebtorId && chosenDebtor) || undefined,
         pttResult: pttForm.pttResult,
-        pttResultDate: pttForm.pttResultDate,
+        pttResultDate: pttForm.pttResultDate || undefined,
         pttResultNote: pttForm.pttResultNote,
         barcodeNo: pttForm.barcodeNo || undefined,
         muhtarlikDate: (toMuhtar && pttForm.muhtarlikDate) || undefined,
@@ -245,7 +246,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
     setChosenDebtor("");
     setPttForm({
       pttResult: "",
-      pttResultDate: new Date().toISOString().split("T")[0],
+      pttResultDate: "",
       pttResultNote: "",
       barcodeNo: "",
       muhtarlikDate: "",
@@ -532,15 +533,16 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
                   ))}
                 </select>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-gray-600 mb-1">Tarih</label>
+              <label className="block text-xs font-medium text-gray-600">
+                Tarih{toMuhtar ? "" : " *"}
                 <input
                   type="date"
                   value={pttForm.pttResultDate}
                   onChange={(e) => setPttForm({ ...pttForm, pttResultDate: e.target.value })}
-                  className="w-full px-2 py-1.5 text-sm border rounded"
+                  className="w-full px-2 py-1.5 text-sm border rounded mt-1"
+                  required={!toMuhtar}
                 />
-              </div>
+              </label>
               {toMuhtar && (
                 <>
                   <label className="block text-xs font-medium text-gray-600">

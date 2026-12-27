@@ -70,18 +70,13 @@ export class GreetingService {
     private errorReporter: IntegrationErrorReporter
   ) {}
 
-  // Varsayılan özel günleri oluştur
+  // Varsayılan özel günleri oluştur. Kayıtlı gün değişmez. Bayramın ilk günü önceden kayıtlıysa (tarihi yanlış ya da elle girilmiş olabilir)
+  // öteki günleri eklenmez: takvim yanlış satırla tamamlanmış görünüp "takvim eksik" uyarısı susmasın.
   async createDefaultSpecialDays(tenantId: string) {
-    for (const day of DEFAULT_SPECIAL_DAYS) {
-      const existing = await (this.prisma as any).specialDay.findFirst({
-        where: { tenantId, name: day.name },
-      });
-
-      if (!existing) {
-        await (this.prisma as any).specialDay.create({
-          data: { tenantId, ...day, isActive: true },
-        });
-      }
+    const present = new Set((await this.prisma.specialDay.findMany({ where: { tenantId }, select: { name: true } })).map((row) => row.name));
+    for (const { firstDay, ...day } of DEFAULT_SPECIAL_DAYS) {
+      if (present.has(day.name) || (firstDay && present.has(firstDay))) continue;
+      await this.prisma.specialDay.create({ data: { tenantId, ...day, isActive: true } });
     }
 
     return { message: "Varsayılan özel günler oluşturuldu" };

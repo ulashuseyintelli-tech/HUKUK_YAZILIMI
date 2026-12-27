@@ -29,6 +29,8 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
   let db: PrismaClient;
   const REFUSED = { tk21_2Eligibility: "NOT_APPLICABLE", eligibilityBasis: "Sentetik gerekçe", eligibilityDecidedAt: new Date("2026-07-01") };
   const TEXT = "Sentetik Tebliğ Sk. 7, Ankara";
+  /** "Sentetik Öteki Sk. 9" adresine çıkarılan evrakın metni: karar yalnız kendi metni için geçerlidir (R06d). */
+  const OTHER_TEXT = "Sentetik Öteki Sk. 9, Ankara";
 
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
@@ -270,10 +272,12 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
       await expectReview(w, id, await w.left(id));
     });
 
-    it("metni elle farklı yazılmış ama adresi hiç değişmemiş tebligatta bağlı adresin 'uygulanabilir' kararı yeterlidir (K7)", async () => {
+    it("metni elle farklı yazılmış tebligatta bağlı adresin 'uygulanabilir' kararı yetmez: karar o metin için verilmemiştir (R06d)", async () => {
       const w = await world();
       const { id } = await w.send({ addressId: (await w.address()).id, addressText: "Sentetik Tebliğ Sokağı No: 7 Ankara" });
-      await expectWritten(w, id);
+      const response = await w.left(id);
+      await expectReview(w, id, response);
+      expect(response.message).toContain("tebligattaki adres metni için verilmemiş");
     });
 
     it("tebligatın metni hiçbir kayıtla eşleşmiyorsa bağlı adresin kararı geçerli kalır", async () => {
@@ -331,7 +335,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
     it("başka tebligatın sonucuna dokunulmaz: sonradan gelen kalır, önceki geri gelir", async () => {
       const w = await world();
       const [refusedAddress, own] = [await w.address(), await w.address({ street: "Sentetik Öteki Sk. 9" })];
-      const [later, first] = [await w.send({ addressId: own.id }), await w.send({ addressId: refusedAddress.id })];
+      const [later, first] = [await w.send({ addressId: own.id, addressText: OTHER_TEXT }), await w.send({ addressId: refusedAddress.id })];
       await w.left(first.id);
       await w.left(later.id, { pttResultDate: "2026-07-25", ilanDate: "2026-07-25" });
       await decide(refusedAddress.id, REFUSED);
@@ -340,7 +344,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
 
       const v = await world();
       const [vRefused, vOwn] = [await v.address(), await v.address({ street: "Sentetik Öteki Sk. 9" })];
-      const [before, last] = [await v.send({ addressId: vOwn.id }), await v.send({ addressId: vRefused.id })];
+      const [before, last] = [await v.send({ addressId: vOwn.id, addressText: OTHER_TEXT }), await v.send({ addressId: vRefused.id })];
       await v.left(before.id, { pttResultDate: "2026-07-10", ilanDate: "2026-07-10" });
       await v.left(last.id);
       await decide(vRefused.id, REFUSED);
@@ -362,7 +366,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
       const w = await world();
       const first = await w.address();
       const second = sameAddress ? first : await w.address({ street: "Sentetik Öteki Sk. 9" });
-      const [a, b] = [(await w.send({ addressId: first.id })).id, (await w.send({ addressId: second.id })).id];
+      const [a, b] = [(await w.send({ addressId: first.id })).id, (await w.send({ addressId: second.id, ...(!sameAddress && { addressText: OTHER_TEXT }) })).id];
       await w.left(a, on("2026-07-10"));
       await w.left(b);
       return { w, first, second, ids: { a, b } };
@@ -550,7 +554,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
         for (let round = 0; round < 10; round++) {
           const w = await world();
           const adr = { "2026-07-10": await w.address(), "2026-07-20": await w.address({ street: "Sentetik Öteki Sk. 9" }) };
-          const sent = { "2026-07-10": (await w.send({ addressId: adr["2026-07-10"].id })).id, "2026-07-20": (await w.send({ addressId: adr["2026-07-20"].id })).id };
+          const sent = { "2026-07-10": (await w.send({ addressId: adr["2026-07-10"].id })).id, "2026-07-20": (await w.send({ addressId: adr["2026-07-20"].id, addressText: OTHER_TEXT })).id };
           const dates = ["2026-07-10", "2026-07-20"] as const;
           await Promise.all(dates.map((date) => w.left(sent[date], on(date))));
           await expectChain(w);
@@ -645,7 +649,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
       it("borçlu iade durumuna döndüğünde geri alma satırı araştırmadaki başarısız tebligat sayısını artırmaz", async () => {
         const w = await world();
         const [first, second] = [await w.address(), await w.address({ street: "Sentetik Öteki Sk. 9" })];
-        const [a, b] = [(await w.send({ addressId: first.id })).id, (await w.send({ addressId: second.id })).id];
+        const [a, b] = [(await w.send({ addressId: first.id })).id, (await w.send({ addressId: second.id, addressText: OTHER_TEXT })).id];
         await w.left(a, returned("2026-07-10"));
         await w.left(b);
         await decide(second.id);

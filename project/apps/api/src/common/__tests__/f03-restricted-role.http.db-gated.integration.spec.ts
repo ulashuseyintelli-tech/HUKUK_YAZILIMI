@@ -566,7 +566,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
   });
 
   // R06b EK-M8: sekiz tabloda toplu okuma yoktur; verilen her alan borçlu ekranı için tek tek zorunludur.
-  it('test rolü beş tabloyu hiç okuyamaz; kalan üç tabloda her alan kapatıldığında borçlu ayrıntısı 403 olur', async () => {
+  it('test rolü altı tabloyu hiç okuyamaz; kalan iki tabloda her alan kapatıldığında borçlu ayrıntısı 403 olur', async () => {
     const reads = async (table: string, right: string) => {
       const [{ allowed }] = await db.$queryRawUnsafe<Array<{ allowed: boolean }>>(`SELECT ${right}('${role}', '"${table}"', 'SELECT') AS allowed`);
       return allowed;

@@ -152,9 +152,9 @@ export const F03_DB_READ_RIGHTS: Readonly<Record<string, true | readonly string[
  * R06b EK-M8 — talimat tercihi (26.12.2026), kesin onay ayrıca alınacak: test rolüne sekiz tabloda toplu okuma verilmez. Politika kaydı
  * yukarıda aynen durur; test rolü ondan DARDIR. Burada yalnız testlerin çalıştırdığı ürün sorgusunun istediği alanlar vardır.
  *
- * Sekizden beşi hiç verilmez: PortalDocument ve PortalMessage (portal bu profilde kapalıdır), ClaimItemLiabilityParty, ExpenseAuditLog ve
- * rate_schedule (kısıtlı rol testlerinin hiçbiri onlarsız düşmez). Kalan üç tabloyu borçlu ekranının sorgusu satır olarak seçer
- * (`GET /debtors/:id`: assets, communications, estateHeirs); bu yüzden her alan ayrı ayrı zorunludur. Alanın kendi gerekçesi yanındadır ve
+ * Sekizden altısı hiç verilmez: PortalDocument ve PortalMessage (portal bu profilde kapalıdır), ClaimItemLiabilityParty, ExpenseAuditLog ve
+ * rate_schedule (kısıtlı rol testlerinin hiçbiri onlarsız düşmez), DebtorCommunication (borçlu kartı ileti okumaz; owner kararı 27.12.2026,
+ * soru 35/a). Kalan iki tabloyu borçlu ekranının sorgusu satır olarak seçer (`GET /debtors/:id`: assets, estateHeirs); bu yüzden her alan ayrı ayrı zorunludur. Alanın kendi gerekçesi yanındadır ve
  * tek tek kapatılarak `f03-restricted-role` testinde ölçülür. Testteki satırlar sentetiktir.
  */
 export const F03_TEST_REASONED_READS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
@@ -163,13 +163,7 @@ export const F03_TEST_REASONED_READS: Readonly<Record<string, Readonly<Record<st
     value: 'kayıtlı değer', details: 'türe özgü ek bilgi', status: 'kaydın durumu', createdAt: 'kayıt zamanı', updatedAt: 'son değişiklik zamanı',
   },
   ClaimItemLiabilityParty: {},
-  DebtorCommunication: {
-    id: 'satır kimliği', tenantId: 'büro sınırı; satırla birlikte seçilir', debtorId: 'borçluya bağ; ilişki bu alanla kurulur',
-    caseId: 'dosya bağı; görünmeyen dosyanın iletişimi bu alanla ayıklanır', channel: 'iletişim kanalı', templateId: 'kullanılan şablonun kimliği',
-    templateName: 'kullanılan şablonun adı', content: 'ileti metni; satırla birlikte seçilir', status: 'gönderim durumu', sentAt: 'gönderim zamanı',
-    deliveredAt: 'teslim zamanı', failReason: 'gönderilemeyen iletinin nedeni', callDuration: 'telefon görüşmesinin süresi', callNotes: 'telefon görüşmesinin notu',
-    createdAt: 'son on kaydın sıralandığı alan',
-  },
+  DebtorCommunication: {},
   EstateHeir: {
     id: 'satır kimliği; mirasçı eksikliği uyarısı satırın varlığına bakar', debtorId: 'terekeye bağ; ilişki bu alanla kurulur', name: 'mirasçının adı',
     tckn: 'mirasçı kimlik numarası; borçlu listesi ve ayrıntısı satırla birlikte seçer', address: 'mirasçının adresi', city: 'mirasçının ili', district: 'mirasçının ilçesi',

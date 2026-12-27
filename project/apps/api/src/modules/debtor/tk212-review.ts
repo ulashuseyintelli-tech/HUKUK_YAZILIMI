@@ -28,7 +28,7 @@ export type Tk212Decision = "APPLICABLE" | "NOT_APPLICABLE" | "OTHER_TEXT" | nul
  * ya da metni sonradan değişmişse borçlunun metni aynı olan adresine bakılır. Böyle bir adres varsa kararsız olsa da geçmişe dönülmez
  * (R06b S22): eski satırın kararı yeni eklenen adrese geçmez. O da yoksa metnin geçmişteki son hâline
  * bakılır: metin düzenlenince karar satırdan düşer, evrak eski metne gitmiştir. Hiçbiri yoksa eldeki satırın kararı okunur; metni
- * sonradan değişen ya da başka olan adresin "uygulanabilir" kararı yetmez. ELIGIBILITY_CLEARED aranmaz; kullanıcının kaldırdığı karar yeniden canlanmaz.
+ * tebligattakinden başka olan adresin, tebligat ona bağlı olsa da "uygulanabilir" kararı yetmez. ELIGIBILITY_CLEARED aranmaz; kullanıcının kaldırdığı karar yeniden canlanmaz.
  */
 export async function tk212DecisionOf(
   db: Db, tenantId: string, tebligat: { caseId: string; tebligatType: string; addressId?: string | null; caseDebtorId?: string | null; addressText: string },
@@ -53,8 +53,7 @@ export async function tk212DecisionOf(
     if (matching.length && (!address || past.some(sameText))) return either(matching);
     const sent = either(past.filter(sameText).slice(0, 1));
     if (sent) return sent;
-    const last = address ? [address] : past.filter((row) => row.event === "DELETED");
-    return past.some((row) => row.event === "TEXT_CHANGED") ? elsewhere(last) : either(last);
+    return elsewhere(address ? [address] : past.filter((row) => row.event === "DELETED"));
   }
   if (!link) return null;
   if (matching.length) return either(matching);
@@ -140,6 +139,9 @@ async function reviewReason(db: Db, tenantId: string, tebligat: ReviewedTebligat
   if (limited) return ["TK 21/2 incelemesi bekliyor.", ""]; // kısıtlı profil adres kararını okuyamaz
   const separate = await separateReviewOf(db, tenantId, tebligat);
   if (separate && !separate.mixed) return [`${separate.of[0].toLocaleUpperCase("tr")}${separate.of.slice(1)} tebligatı ayrı inceleme gerektirir.`, "Sonucu görevli avukat incelesin."];
+  if (tebligat.addressType === "BILINEN" && !tebligat.muhtarlikDate) {
+    return ["Muhtarlığa bırakılma tarihi girilmemiş.", "Posta sonucunu muhtarlığa bırakılma tarihiyle yeniden girin."]; // TK 21/1 (soru 27/a)
+  }
   if (!tebligat.caseDebtorId && isThirdPartyNotice(tebligat.tebligatType)) {
     return ["Evrakın muhatabı dosya borçlusu değil; adresi için TK 21/2 kararı kayıtlı değildir.", "Sonucu görevli avukat incelesin."];
   }

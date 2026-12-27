@@ -304,15 +304,15 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
     const DEBTOR_NOT_FOUND = { statusCode: 404, message: "Borçlu bulunamadı", error: "Not Found" };
     const ADDRESS_NOT_FOUND = { statusCode: 404, message: "Adres bulunamadı", error: "Not Found" };
 
-    it("GET debtors/:id — görünen dosyası olmayana 404; kartta dosya borçlusu satırları ve dosyalı iletişimler yalnız görünen dosyalardan", async () => {
+    it("GET debtors/:id — görünen dosyası olmayana 404; kartta dosya borçlusu satırları yalnız görünen dosyalardan, ileti metni hiç yok (R06d 35/a)", async () => {
       for (const actor of actorsUnderTest()) {
         if (!seen(actor).length) { await expectDebtorHidden(actor, `/debtors/${shared.debtor}`); continue; }
         const res = await http.get(actor, `/debtors/${shared.debtor}`);
         expect([res.status, res.body.name]).toEqual([200, mark("ORTAK", "borclu")]);
         expect((res.body.caseDebtors as Array<{ case: { fileNumber: string } }>).map((x) => x.case.fileNumber).sort()).toEqual(seen(actor).map((k) => w.fileNo(k as K)).sort());
-        expect(has(res, "ORTAK-ILETISIM", "dosyasiz")).toBe(true); // dosyasız kayıt değişmez
+        expect(res.body).not.toHaveProperty("communications"); // iletinin tek okuma yolu GET debtors/:debtorId/communications
+        for (const k of ["dosyasiz", ...SHARED_CASES]) expect([actor, k, has(res, "ORTAK-ILETISIM", k)]).toEqual([actor, k, false]);
         for (const k of SHARED_CASES) {
-          expect([actor, k, has(res, "ORTAK-ILETISIM", k)]).toEqual([actor, k, seen(actor).includes(k)]);
           if (!seen(actor).includes(k)) for (const leak of [w.fileNo(k), w.c[k], shared.cd[k]]) expect(text(res)).not.toContain(leak);
         }
       }

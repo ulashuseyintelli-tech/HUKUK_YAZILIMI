@@ -866,7 +866,7 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
   const [chosenDebtor, setChosenDebtor] = useState("");
   const [formData, setFormData] = useState({
     pttResult: "",
-    pttResultDate: new Date().toISOString().split("T")[0],
+    pttResultDate: "",
     pttResultNote: "",
     barcodeNo: tebligat.barcodeNo || "",
     muhtarlikDate: "",
@@ -886,11 +886,11 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
       const res = await api.post(`/tebligat/${tebligat.id}/ptt-result`, {
         caseDebtorId: chosenDebtor || undefined,
         pttResult: formData.pttResult,
-        pttResultDate: formData.pttResultDate,
+        pttResultDate: formData.pttResultDate || undefined,
         pttResultNote: formData.pttResultNote,
         barcodeNo: formData.barcodeNo,
-        muhtarlikDate: formData.muhtarlikDate || undefined,
-        ilanDate: formData.ilanDate || undefined,
+        muhtarlikDate: (showMuhtarlikFields && formData.muhtarlikDate) || undefined,
+        ilanDate: (showMuhtarlikFields && formData.ilanDate) || undefined,
       });
 
       // Sonraki adım mesajını göster
@@ -910,6 +910,8 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
   const showMuhtarlikFields = 
     formData.pttResult === "MUHTARLIGA_BIRAKILDI" || 
     formData.pttResult === "IMTINA";
+  // Muhtara bırakılan evrakta tarihsiz sonuç incelemeye düşer; öteki sonuçlarda (MERNİS adresinde imtina dahil) tarih zorunludur.
+  const dateRequired = !(formData.pttResult === "MUHTARLIGA_BIRAKILDI" || (formData.pttResult === "IMTINA" && tebligat.addressType === "BILINEN"));
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
@@ -971,9 +973,11 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
 
           {/* Sonuç Tarihi */}
           <div>
-            <label className="block text-sm font-medium mb-1">Sonuç Tarihi</label>
+            <label htmlFor="ptt-result-date" className="block text-sm font-medium mb-1">Sonuç Tarihi{dateRequired ? " *" : ""}</label>
             <input
+              id="ptt-result-date"
               type="date"
+              required={dateRequired}
               value={formData.pttResultDate}
               onChange={(e) => setFormData({ ...formData, pttResultDate: e.target.value })}
               className="w-full px-3 py-2 border rounded-lg focus:outline-none focus:border-indigo-500"
@@ -1007,8 +1011,9 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
 
                 {/* Muhtarlık Tarihi */}
                 <div className="mb-3">
-                  <label className="block text-sm mb-1">Muhtarlığa Bırakılma Tarihi</label>
+                  <label htmlFor="ptt-muhtarlik-date" className="block text-sm mb-1">Muhtarlığa Bırakılma Tarihi</label>
                   <input
+                    id="ptt-muhtarlik-date"
                     type="date"
                     value={formData.muhtarlikDate}
                     onChange={(e) => setFormData({ ...formData, muhtarlikDate: e.target.value })}

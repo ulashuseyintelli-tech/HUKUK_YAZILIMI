@@ -1,16 +1,35 @@
+export interface DefaultSpecialDay {
+  name: string;
+  type: "RELIGIOUS" | "NATIONAL" | "MEMORIAL";
+  month: number;
+  day: number;
+  isVariable?: boolean;
+  year?: number;
+  sendGreeting?: boolean;
+  greetingMessage?: string;
+  smsMessage?: string;
+  firstDay?: string;
+}
+
 /**
  * Büroya yüklenen varsayılan özel günler. Tarihi sabit NATIONAL günler iş günü hesabında da resmî tatildir.
  *
  * Çağrıldığı yerler: GreetingService.createDefaultSpecialDays(), fullBusinessDaysBetween().
  */
-export const DEFAULT_SPECIAL_DAYS = [
-  // Dini Bayramlar (değişken tarihli - her yıl güncellenmeli)
-  { name: "Ramazan Bayramı", type: "RELIGIOUS", month: 4, day: 10, isVariable: true, year: 2025,
+export const DEFAULT_SPECIAL_DAYS: readonly DefaultSpecialDay[] = [
+  // Dini Bayramlar: yalnız 2025. Sonraki yıllar resmî takvimle onaylanmadan eklenmez; eksik yıl business-calendar.ts'te bildirilir.
+  // Tebrik yalnız bayramın ilk gününde açıktır. `firstDay`: bayramın ilk günü büroda önceden varsa bu gün yüklenmez.
+  { name: "Ramazan Bayramı", type: "RELIGIOUS", month: 3, day: 30, isVariable: true, year: 2025,
     greetingMessage: "Ramazan Bayramınızı en içten dileklerimizle kutlar, sağlık ve mutluluklar dileriz.",
     smsMessage: "Ramazan Bayramınız kutlu olsun. Sağlık ve mutluluklar dileriz." },
-  { name: "Kurban Bayramı", type: "RELIGIOUS", month: 6, day: 17, isVariable: true, year: 2025,
+  { name: "Ramazan Bayramı (2. gün)", firstDay: "Ramazan Bayramı", type: "RELIGIOUS", month: 3, day: 31, isVariable: true, year: 2025, sendGreeting: false },
+  { name: "Ramazan Bayramı (3. gün)", firstDay: "Ramazan Bayramı", type: "RELIGIOUS", month: 4, day: 1, isVariable: true, year: 2025, sendGreeting: false },
+  { name: "Kurban Bayramı", type: "RELIGIOUS", month: 6, day: 6, isVariable: true, year: 2025,
     greetingMessage: "Kurban Bayramınızı en içten dileklerimizle kutlar, sağlık ve mutluluklar dileriz.",
     smsMessage: "Kurban Bayramınız kutlu olsun. Sağlık ve mutluluklar dileriz." },
+  { name: "Kurban Bayramı (2. gün)", firstDay: "Kurban Bayramı", type: "RELIGIOUS", month: 6, day: 7, isVariable: true, year: 2025, sendGreeting: false },
+  { name: "Kurban Bayramı (3. gün)", firstDay: "Kurban Bayramı", type: "RELIGIOUS", month: 6, day: 8, isVariable: true, year: 2025, sendGreeting: false },
+  { name: "Kurban Bayramı (4. gün)", firstDay: "Kurban Bayramı", type: "RELIGIOUS", month: 6, day: 9, isVariable: true, year: 2025, sendGreeting: false },
   
   // Milli Bayramlar
   { name: "Yılbaşı", type: "NATIONAL", month: 1, day: 1,

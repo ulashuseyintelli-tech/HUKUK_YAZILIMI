@@ -244,7 +244,7 @@ describeDb("FINAL R06b S21 — ekrandan açılan tebligatın borçlusu ve incele
     it("olağan borçluda bilinen adres sonucu eskisi gibi yazılır; önce yazılmış sonuç tür değişince yeniden girilirse geri alınır", async () => {
       const t = await world();
       const id = await t.old({ addressType: "BILINEN" });
-      await t.result(id, { ilanDate: undefined });
+      await t.result(id, { ilanDate: undefined, muhtarlikDate: "2026-07-20" }); // tarihsiz sonuç artık incelemeye düşer (soru 27/a)
       expect([(await t.row(id)).tk21Type, (await t.shown())[t.caseDebtorId].serviceStatus]).toEqual(["TK_21_1", "MUHTAR"]);
       await db.debtor.update({ where: { id: t.debtorId }, data: { type: "ESTATE" } });
       await t.result(id, { ilanDate: undefined });

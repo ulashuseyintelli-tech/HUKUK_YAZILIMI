@@ -78,6 +78,8 @@ export const ELECTRONIC_DELIVERY_TO_TEBLIGAT_STATUS: Record<string, TebligatStat
   HATA: TebligatStatus.IPTAL,
 };
 
+const RESULT_ENTERED = "Posta sonucu girilmiş tebligatın durumu ve teslim tarihi buradan değiştirilemez. Düzeltmek için posta sonucunu yeniden girin.";
+
 @Injectable()
 export class TebligatService {
   private readonly logger = new Logger(TebligatService.name);
@@ -439,6 +441,9 @@ export class TebligatService {
    * bir tebligatı bu genel yüzeyden değiştirmek reddedilir; geç gelen dış
    * sonuçlar zaten markAsSent/recordPttResult/recordElectronicResult üzerinden
    * (guard'sız, ratified late-result kanalları) kaydedilebilir.
+   *
+   * R06d: sonucu girilmiş tebligatın durumu ve teslim tarihi buradan değişmez; değişirse sonuç inceleme listesinden düşer ya da borçluya
+   * yazılan tebliğle çelişir. Düzeltme posta sonucu yeniden girilerek yapılır. Not, barkod ve gönderim tarihi düzenlenebilir.
    */
   async update(tenantId: string, id: string, dto: UpdateTebligatDto) {
     const tebligat = await this.findById(tenantId, id);
@@ -451,16 +456,32 @@ export class TebligatService {
       );
     }
 
-    return (this.prisma as any).tebligat.update({
-      where: { id },
-      data: {
-        status: dto.status,
+    const deliveredAt = dto.deliveredAt ? new Date(dto.deliveredAt) : undefined;
+    const hasResult = !!(tebligat.pttResult || tebligat.deliveredAt || tebligat.tk21Type);
+    const changesResult = (!!dto.status && dto.status !== tebligat.status) || (!!deliveredAt && deliveredAt.getTime() !== tebligat.deliveredAt?.getTime());
+    if (hasResult && changesResult) throw new ConflictException(RESULT_ENTERED);
+
+    return this.updateIfStill(
+      { id, ...(changesResult && { pttResult: null, deliveredAt: null, tk21Type: null }) },
+      {
+        status: changesResult ? dto.status : undefined,
         sentAt: dto.sentAt ? new Date(dto.sentAt) : undefined,
-        deliveredAt: dto.deliveredAt ? new Date(dto.deliveredAt) : undefined,
+        deliveredAt: changesResult ? deliveredAt : undefined,
         notes: dto.notes,
         barcodeNo: dto.barcodeNo,
       },
-    });
+      RESULT_ENTERED,
+    );
+  }
+
+  /** Koşulu yazma anında arar: okumayla yazma arasında başka istek satırı değiştirdiyse hiçbir şey yazılmaz. */
+  private async updateIfStill(where: Prisma.TebligatWhereUniqueInput, data: Prisma.TebligatUncheckedUpdateInput, refusal: string): Promise<Tebligat> {
+    try {
+      return await this.prisma.tebligat.update({ where, data });
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === "P2025") throw new ConflictException(refusal);
+      throw error;
+    }
   }
 
   /**
@@ -471,18 +492,17 @@ export class TebligatService {
    * bu metod her zaman yalnız status=GONDERILDI (hardcoded) + sentAt + barcodeNo
    * yazar. Yapısal olarak dar/tek yönlü bir "gönderildi bilgisini kaydet"
    * işlemidir — recordPttResult/recordElectronicResult ile aynı sınıfta.
+   *
+   * R06d: yalnız HAZIRLANDI durumunda işler; gönderilmiş, sonucu girilmiş ya da iptal edilmiş tebligatı "gönderildi"ye döndürmez.
    */
   async markAsSent(tenantId: string, id: string, barcodeNo?: string) {
     await this.findById(tenantId, id);
 
-    return (this.prisma as any).tebligat.update({
-      where: { id },
-      data: {
-        status: TebligatStatus.GONDERILDI,
-        sentAt: new Date(),
-        barcodeNo,
-      },
-    });
+    return this.updateIfStill(
+      { id, status: TebligatStatus.HAZIRLANDI },
+      { status: TebligatStatus.GONDERILDI, sentAt: new Date(), barcodeNo },
+      "Yalnız hazırlanmış tebligat gönderildi olarak işaretlenir. Listeyi yenileyip güncel duruma bakın.",
+    );
   }
 
   // ==================== PTT SONUCU İŞLEME ====================
@@ -518,22 +538,27 @@ export class TebligatService {
 
     // TK 21/2 rejimi ve tebliğ sayılma tarihi yalnız "uygulanabilir" kararı ve girilmiş ihbar tarihi varken kesin yazılır; yoksa yalnız olgu
     // kaydedilir, sonuç insan incelemesine düşer (R06b S21 K7). İhbar tarihi önceki girişte yazılmış olabilir.
+    // TK 21/1 de muhtara bırakılma tarihi olmadan yazılmaz (owner kararı 27.12.2026, soru 27/a).
     // Tereke / kamu kurumu borçlusunda karar bulunsa da rejim (TK 21/1 ve TK 20 dahil) yazılmaz ve sonraki adım önerilmez (R06b S21 K8).
     const suggestsPath = !!tk21Type || nextAction === TebligatNextAction.MERNIS_TEBLIGAT || nextAction === TebligatNextAction.ILANEN_TEBLIGAT;
     const separate = suggestsPath ? await separateReviewOf(this.prisma, tenantId, tebligat) : null;
     const reviewRequired =
       !!tk21Type &&
       (!!separate ||
-        (tk21Type === Tk21Type.TK_21_2 &&
-          (!(dto.ilanDate || tebligat.ilanDate) || (await tk212DecisionOf(this.prisma, tenantId, tebligat)) !== "APPLICABLE")));
+        !tebligSayilmaDate ||
+        (tk21Type === Tk21Type.TK_21_2 && (await tk212DecisionOf(this.prisma, tenantId, tebligat)) !== "APPLICABLE"));
     // Önceki girişin yazdığı 21/2 rejimi ve tarihi, sonuç incelemeye düşünce ya da başka bir sonuç girilince kalmaz.
     const dropsTk212From = (previous: Tk21Type | null | undefined) => reviewRequired || (previous === Tk21Type.TK_21_2 && tk21Type !== Tk21Type.TK_21_2);
 
     updateData.status = status;
     updateData.nextAction = reviewRequired ? null : nextAction;
     // Olası süre bu tarihten sayılabilir: girilmemiş posta tarihi bugünün tarihiyle doldurulmaz, önce kaydedilmiş tarih korunur (R06b S21 K7).
-    const keptResultDate: Date | null = reviewRequired && !dto.pttResultDate ? tebligat.pttResultDate ?? null : null;
-    if (reviewRequired && !dto.pttResultDate) updateData.pttResultDate = keptResultDate;
+    // Kesin TK 21 sonucunda da öyle, ancak başka sonucun tarihi devralınmaz; tarih yoksa olgu ve borçlu tarihi tebliğ gününden yazılır (soru 27/a).
+    // TK 20'nin tebliğ günü +15'li olduğu için kullanılmaz.
+    const isArticle21 = tk21Type === Tk21Type.TK_21_1 || tk21Type === Tk21Type.TK_21_2;
+    const keepsResultDate = !dto.pttResultDate && (reviewRequired || isArticle21);
+    const keptResultDate: Date | null = keepsResultDate && (reviewRequired || tebligat.pttResult === dto.pttResult) ? tebligat.pttResultDate ?? null : null;
+    if (keepsResultDate) updateData.pttResultDate = keptResultDate;
 
     if (tk21Type && !reviewRequired) {
       updateData.tk21Type = tk21Type;
@@ -566,7 +591,7 @@ export class TebligatService {
     const serviceStatus = TEBLIGAT_TO_SERVICE_STATUS[status];
     const shouldSync = !reviewRequired && !!tebligat.caseDebtorId && SYNC_SERVICE_STATUSES.has(serviceStatus);
     const returnReason = status === TebligatStatus.IADE_GELDI ? (PTT_RESULT_TO_RETURN_REASON[dto.pttResult] || "OTHER") : null;
-    const actionDate = dto.pttResultDate ? new Date(dto.pttResultDate) : keptResultDate ?? new Date();
+    const actionDate = dto.pttResultDate ? new Date(dto.pttResultDate) : keptResultDate ?? (isArticle21 ? tebligSayilmaDate : undefined) ?? new Date();
 
     let syncResult: { debtorId: string; addressId: string | null; newStatus: string; channel: string | null; returnReason: string | null } | null = null;
 
@@ -681,7 +706,7 @@ export class TebligatService {
       };
       await this.domainEventIngestService.appendInTransaction(tx, event);
 
-      if (review) await openTk212ReviewTask(tx, { tenantId, caseId: tebligat.caseId, tebligatId: id, separate: !!separate, description: [review.text, ...declared].filter(Boolean).join(" ") });
+      if (review) await openTk212ReviewTask(tx, { tenantId, caseId: tebligat.caseId, tebligatId: id, kind: separate ? "SEPARATE" : tk21Type === Tk21Type.TK_21_1 && !tebligSayilmaDate ? "TK_21_1_DATE" : "TK_21_2", description: [review.text, ...declared].filter(Boolean).join(" ") });
       else if (current?.awaited) await closeTk212ReviewTask(tx, tenantId, id);
 
       return upd;
@@ -972,6 +997,9 @@ export class TebligatService {
     // constraint serviceCompletionMode=NULL'ı bu iki rejim için kabul eder, bkz. migration
     // occ_p04a1r2_completion_mode_consistent_with_regime_check) — yalnız bu alanı doldurmaz;
     // bulgu final raporda ayrıca owner'a bildirilir.
+    // TK 21/1'in günü muhtara bırakılma tarihidir; girilmemişse bugünün tarihi yazılmaz, sonuç incelemeye düşer (soru 27/a).
+    const leftDate = muhtarlikDate ?? tebligat.muhtarlikDate;
+
     // İmtina durumu (21/1)
     if (pttResult === TebligatPttResult.IMTINA) {
       // Bilinen adreste imtina = 21/1 (aynı gün tebliğ)
@@ -980,7 +1008,7 @@ export class TebligatService {
           status: TebligatStatus.MUHTARLIGA_BIRAKILDI,
           nextAction: TebligatNextAction.TEBLIG_TAMAMLANDI,
           tk21Type: Tk21Type.TK_21_1,
-          tebligSayilmaDate: muhtarlikDate ? new Date(muhtarlikDate) : new Date(),
+          tebligSayilmaDate: leftDate ? new Date(leftDate) : undefined,
           serviceRegimeCode: ServiceOccurrenceRegimeCode.TK_21_1,
         };
       }
@@ -1009,7 +1037,7 @@ export class TebligatService {
         status: TebligatStatus.MUHTARLIGA_BIRAKILDI,
         nextAction: TebligatNextAction.TEBLIG_TAMAMLANDI,
         tk21Type: Tk21Type.TK_21_1,
-        tebligSayilmaDate: muhtarlikDate ? new Date(muhtarlikDate) : new Date(),
+        tebligSayilmaDate: leftDate ? new Date(leftDate) : undefined,
         serviceRegimeCode: ServiceOccurrenceRegimeCode.TK_21_1,
       };
     }
@@ -1183,6 +1211,11 @@ export class TebligatService {
       (a: any) => a.addressType === TebligatAddressType.BILINEN
     );
 
+    // Tarihi eksik olduğu için incelemeye düşen sonuç "başarılı" sayılmaz; insan kararı beklenir.
+    const awaitsReview = awaitsTk212Review(
+      previousTebligatlar.find((t: Tebligat) => t.pttResult && t.addressType === TebligatAddressType.BILINEN) ?? {},
+    );
+
     // Bilinen adres başarısız mı?
     const bilinenFailed =
       bilinenAttempt &&
@@ -1218,7 +1251,7 @@ export class TebligatService {
       canUseMernis = false;
       suggestedAction = TebligatNextAction.BEKLE;
       message = "Önce bilinen adrese tebligat çıkarılmalıdır (TK m.10).";
-    } else if (bilinenSuccess) {
+    } else if (bilinenSuccess && !awaitsReview) {
       // Bilinen adres başarılı
       mustUseBilinen = false;
       canUseMernis = false;
@@ -1235,7 +1268,7 @@ export class TebligatService {
       mustUseBilinen = false;
       canUseMernis = false;
       suggestedAction = TebligatNextAction.BEKLE;
-      message = "Tebligat sonucu bekleniyor.";
+      message = awaitsReview ? "Bilinen adresteki muhtar sonucu inceleme bekliyor; tebliğ tarihi yazılmadı." : "Tebligat sonucu bekleniyor.";
     }
 
     return {
