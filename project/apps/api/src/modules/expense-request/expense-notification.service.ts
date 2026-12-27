@@ -19,6 +19,8 @@ import { assignExpenseTaskInTx, lockExpenseTaskAssignee } from './expense-task-a
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
 import { decideOverdueEligibility } from './expense-overdue-eligibility';
 import { hasRecordedExpenseSend } from './expense-send-evidence';
+import { assertCaseTaskCreateAllowed } from '../work-scope-permission/case-task-create';
+import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 import {
   closeExpenseTasksInTx, expenseOverdueTaskKey, expenseOverdueTaskKeyPrefix, expenseSentFollowupTaskKey,
   nextExpenseOverdueTaskSequence, openExpenseOverdueTaskWhere,
@@ -132,6 +134,7 @@ export class ExpenseNotificationService {
     private readonly dispatcher: NotificationDispatcherService,
     // F07 K7: takip görevinin kişi ve kapsam kuralı görev modülündendir.
     @Optional() private readonly assignment: TaskAssignmentService = new TaskAssignmentService(),
+    @Optional() private readonly workScope?: WorkScopePermissionService,
   ) {}
 
   /**
@@ -1009,6 +1012,8 @@ export class ExpenseNotificationService {
       // başına en fazla bir AÇIK gecikme görevi bulunur (satır kilidi altında). Açık görev varsa yeni görev açılmaz.
       const overdue = await this.planOverdueTask(tx, tenantId, request);
       if (overdue.openTask) return this.reuseOpenOverdueTask(tx, request, overdue.openTask, overdue.auditDetails, userId);
+      // Owner kararı 27.12.2026, soru 5: yeni dosya görevi izin ister (kişi satırı yukarıda kilitlendi); izinsiz işaretleme de yapılmaz.
+      await assertCaseTaskCreateAllowed(this.workScope, tx, tenantId, userId);
       const formattedTotal = request.totalAmount.toNumber().toLocaleString('tr-TR', { minimumFractionDigits: 2 });
       const created = await tx.task.create({
         data: {

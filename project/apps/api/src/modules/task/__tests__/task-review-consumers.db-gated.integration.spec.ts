@@ -9,6 +9,7 @@ import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import * as request from "supertest";
+import { allowCaseTaskCreate } from "../../../../test/case-task-permission";
 import { buildScopeApp, scopeFlag } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { CASE_VIEW_SCOPE_FLAG } from "../../case/case-view-scope";
@@ -76,6 +77,7 @@ describeDb("F03-C — 'kontrolde' görevin tüketicileri (gerçek tüketici kodu
     u.admin = await mkUser("admin", "ADMIN");
     u.creator = await mkUser("creator");
     u.doer = await mkUser("doer");
+    await allowCaseTaskCreate(db, tenantId, u.creator); // soru 5: burada izin değil, sınanan öteki kural ölçülür
     await proveTestIdentities(db, tenantId, [u.admin, u.creator, u.doer]);
     caseId = (await db.case.create({ data: { tenantId, fileNumber: `F03C-TUK-${suffix}`, type: "GENERAL_EXECUTION" } as never })).id;
   });
@@ -88,6 +90,7 @@ describeDb("F03-C — 'kontrolde' görevin tüketicileri (gerçek tüketici kodu
     await db.taskHistoryEvent.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await db.taskCancellationEvent.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await db.task.deleteMany({ where: { tenantId } }).catch(() => undefined);
+    await db.permissionGrant.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await db.case.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await db.auditLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await db.lawyer.deleteMany({ where: { tenantId } }).catch(() => undefined);

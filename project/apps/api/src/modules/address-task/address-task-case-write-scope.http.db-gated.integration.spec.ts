@@ -7,6 +7,7 @@ jest.mock("pdf-poppler", () => ({
 
 import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
+import { allowCaseTaskCreate } from "../../../test/case-task-permission";
 import { A_CASE_KEYS, buildScopeApp, CASE_NOT_FOUND, CaseKey, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp, ScopeWorld } from "../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../test/test-db-env";
 import { AddressTaskModule } from "./address-task.module";
@@ -57,6 +58,7 @@ describeDb("K-EK-09 — adres görevi yazım uçları dosya görünüm kapsamı 
     await db.$connect();
     app = await buildScopeApp(() => db, [AddressTaskModule]);
     w = await createScopeWorld(db, "adrgorev");
+    await allowCaseTaskCreate(db, w.tA, ...Object.values(w.u)); // soru 5: burada izin değil, sınanan öteki kural ölçülür
     for (const k of [...A_CASE_KEYS, "b1"] as CaseKey[]) {
       debtor[k] = (await db.debtor.create({ data: { tenantId: k === "b1" ? w.tB : w.tA, type: "COMPANY", name: `BORCLU-${k}-${w.suffix}` } as never })).id;
       await db.caseDebtor.create({ data: { caseId: w.c[k], debtorId: debtor[k] } as never });

@@ -3,6 +3,7 @@ import { AuthGuard } from '@nestjs/passport';
 import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import * as http from 'supertest';
+import { allowCaseTaskCreate } from '../../../../test/case-task-permission';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { turkeyTodayAsUtcMidnight } from '../../../common/turkey-calendar';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -134,7 +135,7 @@ dbDescribe('F07 R03 PR-2 — gecikme görevi uygunluğu, tek açık görev ve ok
       undefined, new WorkScopePermissionService(db, new AuditService(db)));
     const module = await Test.createTestingModule({ controllers: [ExpenseRequestController], providers: [
       { provide: ExpenseRequestService, useValue: requests },
-      { provide: ExpenseNotificationService, useValue: new ExpenseNotificationService(db, {} as never, {} as never, {} as never) },
+      { provide: ExpenseNotificationService, useValue: new ExpenseNotificationService(db, {} as never, {} as never, {} as never, undefined, new WorkScopePermissionService(db, new AuditService(db))) },
       { provide: ExpenseGateService, useValue: new ExpenseGateService(db, settlementRead) },
       ...[ExpenseViewService, ExpenseCalculatorService].map((provide) => ({ provide, useValue: {} })),
     ] }).overrideGuard(AuthGuard('jwt')).useValue(new Identity())
@@ -146,6 +147,7 @@ dbDescribe('F07 R03 PR-2 — gecikme görevi uygunluğu, tek açık görev ve ok
   beforeEach(async () => {
     delete process.env[FLAG];
     w = await createRemainingWorld(db);
+    await allowCaseTaskCreate(db, w.tenantId, w.adminId); // soru 5: burada izin değil, sınanan öteki kural ölçülür
     dispatch.mockClear();
   });
   afterEach(async () => {
@@ -516,6 +518,7 @@ dbDescribe('F07 R03 PR-2 — gecikme görevi uygunluğu, tek açık görev ve ok
       await makeEligible();
       linkedId = await createWorldUser(db, w, 'linked');
       outsiderId = await createWorldUser(db, w, 'outsider');
+      await allowCaseTaskCreate(db, w.tenantId, linkedId, outsiderId); // soru 5: burada izin değil, sınanan öteki kural ölçülür
       const lawyer = await db.lawyer.create({ data: { tenantId: w.tenantId, userId: linkedId, name: 'Synthetic', surname: 'Linked', isActive: true } });
       await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId: lawyer.id } });
     });

@@ -593,6 +593,8 @@ src/modules/claim-item/__tests__/claim-item-approval-currency-admission.http.db-
 src/modules/claim-item/__tests__/claim-item-case-write-scope.http.db-gated.integration.spec.ts
 # F03-B2 (OFP-02): dosyadan gorev — dosyaya bagli gorev olusturma kapsami (dosya gorunum kapsami; kapsam disi = var olmayanla ayni 400) + GET /tasks?caseId= dosya suzgeci.
 src/modules/task/__tests__/task-case-bound.http.db-gated.integration.spec.ts
+# Owner karari 27.12.2026, soru 5: dosyaya bagli gorevi yalniz ayri izni olan kisi acar (gorev, masraf gecikmesi, adres gorevi); dosyasiz ve sistem gorevi etkilenmez.
+src/modules/task/__tests__/case-task-create-permission.http.db-gated.integration.spec.ts
 # F03-A1 (K-7): tamamlama atfi yalniz gercek geciste yazilir; COMPLETED -> COMPLETED gidis-donusu ve sistem kapanisi atfi ezmez; yeniden acma sonrasi yeni kisi.
 src/modules/task/__tests__/task-completion-attribution.http.db-gated.integration.spec.ts
 # F03-A2 (OFP-03a / OFF-INV-08): genel gorev gecmisi — islem ici yazim (atomiklik), GET /tasks/:id/history birlesik okuma, kapsam ve dosya numarasi gorunurlugu.

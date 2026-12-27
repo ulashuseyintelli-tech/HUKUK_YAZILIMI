@@ -9,12 +9,16 @@ import { EXPENSE_VIEW_ALL_KEY, isExpenseViewScopeEnabled } from '../expense-requ
 import { TASK_VIEW_ALL_KEY, isTaskViewScopeEnabled } from '../task/task-view-scope';
 import { CASE_VIEW_ALL_KEY, isCaseViewScopeEnabled } from '../case/case-view-scope';
 import { isApprovalIdentityProofRequired } from '../../common/approval-identity';
+import * as f03 from '../../common/f03-boundary';
+import { readOnlyRefusal } from '../../common/f03-read.guard';
 import {
+  CASE_TASK_CREATE_KEY,
   WORK_SCOPE_EFFECTS,
+  WORK_SCOPE_KEYS,
   WORK_SCOPE_PERSON_TYPES,
-  WORK_SCOPE_VIEW_ALL_KEYS,
-  isWorkScopeViewAllKey,
+  isWorkScopeKey,
   type WorkScopeEffect,
+  type WorkScopeKey,
   type WorkScopePersonType,
   type WorkScopeResolution,
   type WorkScopeViewAllKey,
@@ -30,7 +34,7 @@ export interface WorkScopePermissionState {
   personId: string;
   /** Kişi kartına bağlı giriş hesabı var mı (yoksa grant verilemez: önce davet). */
   linked: boolean;
-  permissions: Array<{ key: WorkScopeViewAllKey; effect: WorkScopeResolution; validUntil: string | null }>;
+  permissions: Array<{ key: WorkScopeKey; effect: WorkScopeResolution; validUntil: string | null }>;
 }
 
 type Db = Prisma.TransactionClient | PrismaService;
@@ -45,6 +49,8 @@ export interface WorkScopeViewState {
   /** F02 P3-D1 (owner 07.11.2026): dosya liste + detay kapsamı (GET /cases, GET /cases/:id). */
   cases: WorkScopeAreaView;
   approvalIdentity: { flagEnabled: boolean };
+  /** Owner kararı 27.12.2026, soru 5: aktörün KENDİ dosyaya bağlı görev açma izni. Ekran düğmeyi buna göre açar; karar uçtadır. */
+  caseTaskCreate: { resolution: WorkScopeResolution; allowed: boolean };
 }
 
 /**
@@ -65,7 +71,7 @@ export class WorkScopePermissionService {
    * Saf okuma: aktörün verilen anahtar için etkin izni. DENY > ALLOW > NONE; yalnız GLOBAL kapsam ve geçerlilik penceresi
    * içindeki satırlar. Rol, rütbe, ReportingLine HESABA GİRMEZ (yalnız açık grant).
    */
-  async resolve(db: Db, tenantId: string, subjectUserId: string, key: WorkScopeViewAllKey, now = new Date()): Promise<WorkScopeResolution> {
+  async resolve(db: Db, tenantId: string, subjectUserId: string, key: WorkScopeKey, now = new Date()): Promise<WorkScopeResolution> {
     if (!tenantId || !subjectUserId) return 'NONE';
     const rows = await db.permissionGrant.findMany({
       where: {
@@ -93,14 +99,18 @@ export class WorkScopePermissionService {
       const mode: WorkScopeViewMode = !flagEnabled ? 'OFF' : resolution === 'ALLOW' ? 'TENANT' : 'BOUND';
       return { flagEnabled, resolution, mode };
     };
-    const [expenses, tasks, cases] = await Promise.all([
+    const [expenses, tasks, cases, taskCreate] = await Promise.all([
       area(isExpenseViewScopeEnabled(env), EXPENSE_VIEW_ALL_KEY),
       area(isTaskViewScopeEnabled(env), TASK_VIEW_ALL_KEY),
       // F02 P3-D1: dosya servisiyle AYNI bayrak okuyucusu + AYNI anahtar (BOUND = Dosya Sorumlusu ∪ oluşturan ∪ dosya bağı).
       area(isCaseViewScopeEnabled(env), CASE_VIEW_ALL_KEY),
+      this.resolve(this.prisma, tenantId, actorUserId, CASE_TASK_CREATE_KEY),
     ]);
     // Kimlik bayrağı: onay motorunun kullandığı AYNI okuyucu (common/approval-identity) → ekran/ölçüm ↔ yürütme yolu tutarlı; env değeri dökülmez.
-    return { expenses, tasks, cases, approvalIdentity: { flagEnabled: isApprovalIdentityProofRequired(env) } };
+    return {
+      expenses, tasks, cases, approvalIdentity: { flagEnabled: isApprovalIdentityProofRequired(env) },
+      caseTaskCreate: { resolution: taskCreate, allowed: taskCreate === 'ALLOW' },
+    };
   }
 
   /** Caller: controller GET — ADMIN (güncel DB rolü); kişi kartı → bağlı hesap → anahtar başına etkin durum. */
@@ -109,17 +119,17 @@ export class WorkScopePermissionService {
     await this.assertAdmin(this.prisma, tenantId, actorUserId);
     const subjectUserId = await this.linkedUserId(this.prisma, tenantId, person);
     if (!subjectUserId) {
-      return { ...person, linked: false, permissions: WORK_SCOPE_VIEW_ALL_KEYS.map((key) => ({ key, effect: 'NONE' as const, validUntil: null })) };
+      return { ...person, linked: false, permissions: WORK_SCOPE_KEYS.map((key) => ({ key, effect: 'NONE' as const, validUntil: null })) };
     }
     const now = new Date();
     const rows = await this.prisma.permissionGrant.findMany({
       where: {
-        tenantId, subjectUserId, permissionKey: { in: [...WORK_SCOPE_VIEW_ALL_KEYS] }, scope: PermissionGrantScope.GLOBAL,
+        tenantId, subjectUserId, permissionKey: { in: [...WORK_SCOPE_KEYS] }, scope: PermissionGrantScope.GLOBAL,
         validFrom: { lte: now }, OR: [{ validUntil: null }, { validUntil: { gt: now } }],
       },
       select: { permissionKey: true, effect: true, validUntil: true },
     });
-    const permissions = WORK_SCOPE_VIEW_ALL_KEYS.map((key) => {
+    const permissions = WORK_SCOPE_KEYS.map((key) => {
       const mine = rows.filter((r) => r.permissionKey === key);
       const deny = mine.find((r) => r.effect === PermissionGrantEffect.DENY);
       const allow = mine.find((r) => r.effect === PermissionGrantEffect.ALLOW);
@@ -204,7 +214,7 @@ export class WorkScopePermissionService {
 
   /**
    * O-5b — verilen GLOBAL ALLOW kayıtlarını ÇAĞIRANIN transaction'ında sona erdirir (validUntil = now). Yalnız F02 anahtarları
-   * (WORK_SCOPE_VIEW_ALL_KEYS: office.tasks.view_all / office.expenses.view_all / P3-D1 office.cases.view_all) ve yalnız ALLOW:
+   * (WORK_SCOPE_KEYS: kişi kartından yönetilen izinler) ve yalnız ALLOW:
    * DENY ve F02 dışı izinler kapsam dışıdır, dokunulmaz.
    * Mevcut `revoke()` kendi transaction'ını açtığı ve anahtarın DENY kaydını da bitirdiği için hesap açmada kullanılamaz
    * (O5B-ANALIZ-R01 ölçümü); bu yöntem onun yerine geçer, `grant()` / `revoke()` davranışı DEĞİŞMEZ.
@@ -221,7 +231,7 @@ export class WorkScopePermissionService {
     const { tenantId, actorUserId, person, subjectUserId, grantIds, now, requestId } = input;
     if (grantIds.length === 0) return 0;
     const where: Prisma.PermissionGrantWhereInput = {
-      id: { in: grantIds }, tenantId, subjectUserId, permissionKey: { in: [...WORK_SCOPE_VIEW_ALL_KEYS] },
+      id: { in: grantIds }, tenantId, subjectUserId, permissionKey: { in: [...WORK_SCOPE_KEYS] },
       scope: PermissionGrantScope.GLOBAL, effect: PermissionGrantEffect.ALLOW, OR: [{ validUntil: null }, { validUntil: { gt: now } }],
     };
     const before = await tx.permissionGrant.findMany({
@@ -234,7 +244,7 @@ export class WorkScopePermissionService {
     if (result.count !== grantIds.length) {
       throw new ConflictException({ code: 'WORK_SCOPE_GRANT_CHANGED', message: 'Büro geneli izin kaydı bu arada değişti; işlem uygulanmadı.' });
     }
-    for (const key of WORK_SCOPE_VIEW_ALL_KEYS) {
+    for (const key of WORK_SCOPE_KEYS) {
       const rows = before.filter((r) => r.permissionKey === key);
       if (rows.length === 0) continue;
       await this.audit.logInTransaction(tx, {
@@ -297,8 +307,10 @@ export class WorkScopePermissionService {
     return { personType: personType as WorkScopePersonType, personId };
   }
 
-  private key(value: unknown): WorkScopeViewAllKey {
-    if (!isWorkScopeViewAllKey(value)) throw new BadRequestException(`key şunlardan biri olmalıdır: ${WORK_SCOPE_VIEW_ALL_KEYS.join(', ')}`);
+  /** Callers: grant / revoke. Kısıtlı profilde yalnız görev açma izni yazılır (soru 5); büro geneli görünüm izinleri orada kapalı kalır. */
+  private key(value: unknown): WorkScopeKey {
+    if (!isWorkScopeKey(value)) throw new BadRequestException(`key şunlardan biri olmalıdır: ${WORK_SCOPE_KEYS.join(', ')}`);
+    if (f03.limited && value !== CASE_TASK_CREATE_KEY) throw readOnlyRefusal();
     return value;
   }
 

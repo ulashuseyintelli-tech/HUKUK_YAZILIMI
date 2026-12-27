@@ -10,6 +10,7 @@ import { AuthGuard } from "@nestjs/passport";
 import { Test } from "@nestjs/testing";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
+import { allowCaseTaskCreate } from "../../../../test/case-task-permission";
 import { buildScopeApp, scopeFlag } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { PrismaService } from "../../../prisma/prisma.service";
@@ -138,7 +139,8 @@ dbDescribe("FINAL-R01 B11 — masraf talebine bağlı görevin dosya bağı koru
     }
     const writer = new AccountingJournalWriterService(db);
     const settlementRead = new ClientSettlementReadService(db);
-    const notification = new ExpenseNotificationService(db, {} as never, { get: () => undefined } as never, sendDispatcher as never);
+    const notification = new ExpenseNotificationService(db, {} as never, { get: () => undefined } as never, sendDispatcher as never,
+      undefined, new WorkScopePermissionService(db, new AuditService(db)));
     requests = new ExpenseRequestService(db, new CaseBalanceService(db, writer), {} as never,
       notification, { dispatch: jest.fn().mockResolvedValue({ status: "sent" }) } as never,
       { getOfficeIdentity: jest.fn().mockResolvedValue({ name: "Synthetic Office" }) } as never, writer,
@@ -155,6 +157,7 @@ dbDescribe("FINAL-R01 B11 — masraf talebine bağlı görevin dosya bağı koru
   });
   beforeEach(async () => {
     w = await createRemainingWorld(db);
+    await allowCaseTaskCreate(db, w.tenantId, w.adminId); // soru 5: burada izin değil, sınanan öteki kural ölçülür
     // F07 K1: masraf e-postası yalnız büronun kendi varsayılan hesabıyla gider.
     await db.office.create({ data: { tenantId: w.tenantId, name: "Synthetic Office",
       bankAccounts: { create: { bankName: "Synthetic Bank", iban: "TR000000000000000000000000", accountName: "Synthetic Office", isDefault: true } } } });

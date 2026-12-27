@@ -12,7 +12,7 @@ import { normalizePersonName } from '../../common/name-match.util';
 import { maskTckn } from '../../common/pii-mask.util';
 import { AuditService } from '../audit/audit.service';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
-import { WORK_SCOPE_VIEW_ALL_KEYS } from '../work-scope-permission/work-scope-permission.constants';
+import { WORK_SCOPE_KEYS } from '../work-scope-permission/work-scope-permission.constants';
 import { ReactivateStaffDto, ReopenStaffAccountDto } from './dto/staff.dto';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { expireUnreviewedStaffAllowsInTx, revokePersonAccessInTx } from '../person-availability/revoke-person-access';
@@ -893,7 +893,7 @@ export class StaffService {
     // "Bitmemiş" = süresiz ya da bitişi gelecekte; başlangıcı gelecekte olan (ileri tarihli) kayıtlar da DAHİL.
     const notEnded = { OR: [{ validUntil: null }, { validUntil: { gt: now } }] };
     const subject = user
-      ? { tenantId, subjectUserId: user.id, permissionKey: { in: [...WORK_SCOPE_VIEW_ALL_KEYS] }, scope: PermissionGrantScope.GLOBAL, ...notEnded }
+      ? { tenantId, subjectUserId: user.id, permissionKey: { in: [...WORK_SCOPE_KEYS] }, scope: PermissionGrantScope.GLOBAL, ...notEnded }
       : null;
     const allow = subject
       ? await db.permissionGrant.findMany({

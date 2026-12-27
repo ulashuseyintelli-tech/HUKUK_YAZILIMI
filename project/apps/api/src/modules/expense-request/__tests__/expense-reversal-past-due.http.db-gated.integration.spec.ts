@@ -2,6 +2,7 @@ import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException 
 import { AuthGuard } from '@nestjs/passport';
 import { Test } from '@nestjs/testing';
 import * as http from 'supertest';
+import { allowCaseTaskCreate } from '../../../../test/case-task-permission';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AccountingJournalWriterService } from '../../accounting-journal';
@@ -78,7 +79,7 @@ dbDescribe('F07 R03 PR-3 — ters kayıt sonrası vade göstergesi, yeniden aç�
       undefined, new WorkScopePermissionService(db, new AuditService(db)));
     const module = await Test.createTestingModule({ controllers: [ExpenseRequestController], providers: [
       { provide: ExpenseRequestService, useValue: requests },
-      { provide: ExpenseNotificationService, useValue: new ExpenseNotificationService(db, {} as never, {} as never, {} as never) },
+      { provide: ExpenseNotificationService, useValue: new ExpenseNotificationService(db, {} as never, {} as never, {} as never, undefined, new WorkScopePermissionService(db, new AuditService(db))) },
       { provide: ExpenseGateService, useValue: new ExpenseGateService(db, new ClientSettlementReadService(db)) },
       ...[ExpenseViewService, ExpenseCalculatorService].map((provide) => ({ provide, useValue: {} })),
     ] }).overrideGuard(AuthGuard('jwt')).useValue(new Identity())
@@ -89,6 +90,7 @@ dbDescribe('F07 R03 PR-3 — ters kayıt sonrası vade göstergesi, yeniden aç�
   beforeEach(async () => {
     delete process.env[FLAG];
     w = await createRemainingWorld(db);
+    await allowCaseTaskCreate(db, w.tenantId, w.adminId); // soru 5: burada izin değil, sınanan öteki kural ölçülür
     // Ters kayıt yetkisi dosyaya bağlı avukat ister (K16 nesne kapsamı).
     const lawyer = await db.lawyer.findFirstOrThrow({ where: { tenantId: w.tenantId, userId: w.adminId } });
     await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId: lawyer.id } });

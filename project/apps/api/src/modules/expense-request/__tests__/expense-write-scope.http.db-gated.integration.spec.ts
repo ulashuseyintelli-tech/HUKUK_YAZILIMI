@@ -9,6 +9,7 @@ import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import * as request from "supertest";
+import { allowCaseTaskCreate } from "../../../../test/case-task-permission";
 import { ScopeWorld, buildScopeApp, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { ExpenseRequestModule } from "../expense-request.module";
@@ -136,6 +137,7 @@ describeDb("FINAL R03 K-EK-01 / K-EK-08 — masraf yazma uçlarında görünüm 
     partnerOut = await mkUser("partner-out");
     await mkPartner(partnerOut);
     await db.caseLawyer.create({ data: { caseId: w.c.c4, lawyerId: await mkPartner(partnerIn) } });
+    await allowCaseTaskCreate(db, w.tA, ...Object.values(w.u), partnerIn, partnerOut); // soru 5: burada izin değil, sınanan öteki kural ölçülür
     await proveTestIdentities(db, w.tA, [w.u.resp, partnerIn, partnerOut]);
     await db.permissionGrant.create({ data: { tenantId: w.tA, subjectUserId: expAll, permissionKey: "office.expenses.view_all", effect: "ALLOW", scope: "GLOBAL" } as never });
     for (const [tenantId, caseIds] of [[w.tA, [w.c.c4, w.c.c5, w.c.c6]], [w.tB, [w.c.b1]]] as Array<[string, string[]]>) {

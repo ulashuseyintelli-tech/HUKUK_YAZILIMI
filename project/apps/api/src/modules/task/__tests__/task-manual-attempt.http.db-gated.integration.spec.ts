@@ -5,6 +5,7 @@ import { INestApplication } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { PrismaClient } from "@prisma/client";
 import { createHash, randomUUID } from "node:crypto";
+import { allowCaseTaskCreate } from "../../../../test/case-task-permission";
 import { ScopeWorld, buildScopeApp, createScopeWorld, scopeFlag, scopeHttp } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { turkeyToday } from "../../../common/turkey-calendar";
@@ -51,6 +52,7 @@ describeDb("M-2 — el ile görev denemesi (gerçek HTTP + PostgreSQL)", () => {
     app = await buildScopeApp(() => db, [TaskModule]);
     app.get(ConfigService).set("GUIDED_OPEN_CONFIRM_TOKEN_SECRET", randomUUID());
     w = await createScopeWorld(db, "m2");
+    await allowCaseTaskCreate(db, w.tA, w.u.link); // soru 5: burada izin değil, sınanan öteki kural ölçülür
   });
   beforeEach(() => { taskFlag.on(); caseFlag.on(); });
   afterAll(async () => {

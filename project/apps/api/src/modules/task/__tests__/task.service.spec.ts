@@ -49,7 +49,9 @@ function withTx<T extends Record<string, any>>(prisma: T, actor: { role: string 
 
 /** F03-A2: yazım yolları denetim servisi ister (yoksa 503). Testler işlem içi denetim yazımını bu sahteyle görür. */
 const auditMock = () => ({ logInTransaction: jest.fn().mockResolvedValue(undefined) });
-const serviceOf = (prisma: any, caseViewScope?: any, audit: any = auditMock()) => new TaskService(prisma, undefined, audit, caseViewScope);
+/** Soru 5: dosyaya bağlı görev açma izni; dosya görünümü testlerinde izin vardır, iznin kendisi kendi testinde değişir. */
+const taskPermission = (resolution = "ALLOW") => ({ resolve: jest.fn().mockResolvedValue(resolution) });
+const serviceOf = (prisma: any, caseViewScope?: any, audit: any = auditMock(), workScope: any = taskPermission()) => new TaskService(prisma, workScope, audit, caseViewScope);
 
 const buildPrisma = (existing: any = { id: "tk", status: "PENDING" }) =>
   withTx({
@@ -431,6 +433,20 @@ describe("TaskService — F03-B2 dosya süzgeci ve dosyaya bağlama kapsamı", (
     expect(summaryWhere).not.toHaveProperty("status");
     // Kiracı sınırı korunur: dosya süzgeci `case.tenantId` koşulunun yerine geçmez.
     expect(summaryWhere.OR).toEqual([{ caseId: null }, { case: { tenantId: "t1" } }]);
+  });
+
+  it.each(["NONE", "DENY", null])("soru 5: dosyayı gören ama görev açma izni olmayan kişi (%s) dosyaya görev açamaz ve bağlayamaz; dosyasız görev serbest", async (resolution) => {
+    delete process.env[FLAG];
+    const refused = { status: 403, response: { code: "CASE_TASK_CREATE_NOT_ALLOWED" } };
+    const prisma = buildWritePrisma() as any;
+    const permission = resolution === null ? null : taskPermission(resolution); // null: izin servisi yok → kapalı kalır
+    const service = serviceOf(prisma, scopeOf(null), auditMock(), permission);
+    await expect(service.create("t1", "u1", { title: "G", caseId: "c1" } as any)).rejects.toMatchObject(refused);
+    await expect(service.update("t1", "tk", "u1", { caseId: "c1" } as any)).rejects.toMatchObject(refused);
+    expect(prisma.task.create).not.toHaveBeenCalled();
+    expect(prisma.task.update).not.toHaveBeenCalled();
+    await service.create("t1", "u1", { title: "Dosyasız" } as any);
+    expect(prisma.task.create).toHaveBeenCalledTimes(1);
   });
 
   it("findAll: caseId verilmezse dosya süzgeci eklenmez (bugünkü liste)", async () => {

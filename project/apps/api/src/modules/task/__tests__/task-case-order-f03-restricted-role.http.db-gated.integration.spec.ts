@@ -16,6 +16,7 @@ import { LegalCaseStatus, Prisma, PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import * as request from 'supertest';
 import { f03TestRole } from '../../../common/__tests__/f03-test-role';
+import { allowCaseTaskCreate } from '../../../../test/case-task-permission';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
@@ -75,6 +76,7 @@ describeDb('F03 kısıtlı profil — dosyaya bağlı görev ile dosya değişik
     const password = randomUUID();
     admin = await person('yonetici', 'ADMIN', password);
     actor = await person('eski', 'USER', password);
+    await allowCaseTaskCreate(db, tenantId, actor.userId); // soru 5: burada ölçülen sıra kuralıdır
     next = await person('yeni', 'USER', password);
   });
 
@@ -85,6 +87,7 @@ describeDb('F03 kısıtlı profil — dosyaya bağlı görev ile dosya değişik
       await restricted?.$disconnect();
       const own = { where: { tenantId } };
       await db.taskHistoryEvent.deleteMany(own);
+      await db.permissionGrant.deleteMany(own);
       await db.auditLog.deleteMany(own);
       await db.errorLog.deleteMany(own);
       await db.task.deleteMany(own);
