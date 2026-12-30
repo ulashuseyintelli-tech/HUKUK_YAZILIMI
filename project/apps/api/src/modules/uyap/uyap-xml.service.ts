@@ -8,13 +8,14 @@ import { mixedInterestPendingError } from '../template-engine/split-interest-sen
 import { compareInterestClaims, interestDifferenceMessage, lacksUyapRate, writtenXmlLines } from '../template-engine/takip-talebi-interest-parity';
 import { isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE, resolveProceedingSelection } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
+import { dueSyncSourceDueId } from '../case/due-canonical-overlay';
 import { resolveClientAddress } from '../client/client-address-resolver';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { protectCaseDocumentClients } from '../client/client-document-identity';
 import { AuditService } from '../audit/audit.service';
 import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
 import { filingInterestStartOf, requireFilingInterest, type FilingInterestStart } from '../template-engine/filing-claims';
-import type { CaseInstrument, ClaimItemType } from '@prisma/client';
+import type { CaseInstrument, ClaimItemType, DueType } from '@prisma/client';
 import {
   resolveDormantNumericInterestProjection,
   type NumericInterestProjectionAdapterResult,
@@ -32,7 +33,7 @@ import { UYAP_ALACAKLI_ROLU, uyapBorcluRolu, uyapKalemKodu, uyapParaKodu, uyapTa
 type Reader = { actorUserId?: string | null } | typeof UYAP_SUBMISSION_IDENTITY;
 
 /** Okunan alacak kalemi; UYAP kodu, takibin türü belli olunca verilir. */
-type KalemKaydi = Omit<UyapCheckKalem, 'kalemKodu'> & { itemType: ClaimItemType; dovizli: boolean; vergiler: boolean; oranCizelgeli: boolean };
+type KalemKaydi = Omit<UyapCheckKalem, 'kalemKodu'> & { itemType: ClaimItemType; kaynak?: DueType; dovizli: boolean; vergiler: boolean; oranCizelgeli: boolean };
 
 /** Y-60: XML bir kişiye değil gönderim işlemine verilir. */
 export const UYAP_SUBMISSION_IDENTITY = 'UYAP_SUBMISSION' as const;
@@ -176,8 +177,8 @@ export class UyapXmlService {
         eposta: lawyer.email || undefined,
       }] : [])),
       belgeler: instruments.map((row) => this.instrumentToBelge(row)),
-      alacakKalemleri: alacakKalemleri.map(({ itemType, vergiler, dovizli, oranCizelgeli, ...kalem }) => {
-        const kalemKodu = uyapKalemKodu(itemType, ilamli);
+      alacakKalemleri: alacakKalemleri.map(({ itemType, kaynak, vergiler, dovizli, oranCizelgeli, ...kalem }) => {
+        const kalemKodu = uyapKalemKodu(itemType, ilamli, kaynak);
         if (!kalemKodu.ok) eksikler.push(`"${kalem.aciklama}": ${kalemKodu.neden}`);
         if (vergiler) eksikler.push(`"${kalem.aciklama}": faize BSMV / KKDF istendiği kayıtlı; BSMV oranı seçilmediği için yazılamadı`);
         if (oranCizelgeli) eksikler.push(`"${kalem.aciklama}": dönemlere göre değişen oran kayıtlı; UYAP yapısında yeri açıklanmamış, tek oran yazılmadı`);
@@ -276,6 +277,7 @@ export class UyapXmlService {
       const faiz = this.projectClaimItemInterest(ci, interestStartOf);
       kalemleri.push({
         itemType: ci.itemType,
+        kaynak: (caseRecord.dues ?? []).find((due: any) => due.id === dueSyncSourceDueId(ci.metadata))?.type,
         aciklama: ci.description || 'Alacak',
         tutar: Number(ci.demandedAmount ?? ci.amount) || 0,
         paraKodu: this.paraKoduOf(ci.currency),

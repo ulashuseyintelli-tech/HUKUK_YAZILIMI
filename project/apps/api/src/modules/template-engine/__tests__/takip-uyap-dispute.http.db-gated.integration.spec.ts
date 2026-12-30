@@ -23,6 +23,7 @@ import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fi
 import { PdfModule } from '../../pdf/pdf.module';
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { UyapModule } from '../../uyap/uyap.module';
+import { UyapXmlService } from '../../uyap/uyap-xml.service';
 import { TemplateEngineModule } from '../template-engine.module';
 import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
@@ -211,6 +212,14 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     // Kayda bağlı farkta yönlendirme sürer
     expect(json(await send(talepYollari(await masrafFarki())[0])).message).toContain('alacak kaydı düzeltilmelidir');
   });
+
+  it.each([['KIRA', 'PRINCIPAL', 'kira alacağı'], ['AIDAT', 'PRINCIPAL', 'aidat'], ['PRIM', 'PRINCIPAL', 'prim'], ['KOMISYON', 'EXPENSE', 'komisyon']])(
+    'UYAP iç denetim verisi: %s satırından doğan kalem genel kod almaz, nedeni eksik listesinde yazar', async (dueType, itemType, ad) => {
+      const id = await seedCase([{}, { due: { type: dueType, amount: 61.17 }, kalem: { type: itemType, amount: 61.17 } }]);
+      const { xml, eksikler } = await app.get(UyapXmlService, { strict: false }).buildInternalCheckXml(id, tenantId, { actorUserId: users.yonetici });
+      expect(eksikler.filter((neden) => neden.includes(ad))).toHaveLength(1);
+      expect(xml.match(/alacakKalemKod="\d+"/g)).toEqual(['alacakKalemKod="7168"']); // yalnız asıl alacak
+    });
 
   it('nafaka satırı olan dosyada ileti satırın takip talebine girmediğini söyler', async () => {
     const id = await seedCase([{}, { ortak: { type: 'NAFAKA', amount: 61.17 }, kalem: null }]);

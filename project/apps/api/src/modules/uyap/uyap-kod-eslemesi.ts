@@ -2,7 +2,7 @@
  * Dosya kaydından UYAP koduna eşleme. SAF. Kod yalnız adı resmî listede birebir bulunan ve tek adayı olan yerde verilir;
  * öbür her durumda neden döner. Yakın anlamlı ya da "Diğer" kodu hiçbir yerde yazılmaz.
  */
-import { ClaimItemType, type DebtorRole } from '@prisma/client';
+import { ClaimItemType, type DebtorRole, type DueType } from '@prisma/client';
 import { UYAP_KALEM_KODLARI, UYAP_PARA_KODLARI, type UyapKalemKoduNo } from '../../config/uyap-resmi-kod-listesi';
 import { isKambiyoKind, type ProceedingSelection } from '../template-engine/template-case-classification';
 
@@ -19,8 +19,18 @@ export function uyapParaKodu(currency: string | null | undefined): UyapKodSonucu
   return known ? kod(known) : yok(`"${currency || 'boş'}" para biriminin UYAP kodu doğrulanmadı`);
 }
 
-/** Alacak kalemi türü × takibin ilamlı olup olmadığı. */
-export function uyapKalemKodu(type: ClaimItemType, ilamli: boolean): UyapKodSonucu<UyapKalemKoduNo> {
+/** Kalem türüne çevrilirken adı kaybolan dosya satırları: genel "Asıl Alacak" / "Masraf" kodu yakın anlamlıdır, yazılmaz. */
+const KAYNAK_NEDENLERI: Partial<Record<DueType, string>> = {
+  KIRA: 'kira alacağının kendi UYAP kodu var; hangi takip yolunda yazılacağı onaylanmadı',
+  AIDAT: 'aidat için UYAP listesinde birebir karşılık yok',
+  PRIM: 'prim için UYAP listesinde birebir karşılık belirlenmedi',
+  KOMISYON: 'komisyonun UYAP kodu onaylanmadı',
+};
+
+/** Alacak kalemi türü × takibin ilamlı olup olmadığı. `kaynak`: kalemin doğduğu dosya satırının türü. */
+export function uyapKalemKodu(type: ClaimItemType, ilamli: boolean, kaynak?: DueType | null): UyapKodSonucu<UyapKalemKoduNo> {
+  const kaynakNedeni = kaynak && KAYNAK_NEDENLERI[kaynak];
+  if (kaynakNedeni) return yok(kaynakNedeni);
   const iki = (ilamsizKod: UyapKalemKoduNo, ilamliKod: UyapKalemKoduNo | null): UyapKodSonucu<UyapKalemKoduNo> => {
     const secilen = ilamli ? ilamliKod : ilamsizKod;
     return secilen ? kod(secilen) : yok(`"${UYAP_KALEM_KODLARI[ilamsizKod].ad}" kaleminin ilamlı takipte UYAP karşılığı yok`);

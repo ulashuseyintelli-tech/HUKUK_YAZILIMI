@@ -56,6 +56,11 @@ describe('kod eşlemesi', () => {
     },
   );
 
+  it.each([['PRINCIPAL', 'KIRA'], ['PRINCIPAL', 'AIDAT'], ['PRINCIPAL', 'PRIM'], ['EXPENSE', 'KOMISYON']] as const)('%s kaleminin kaynağı %s ise genel kod yazılmaz, neden söylenir', (type, kaynak) => {
+    for (const ilamli of [true, false]) expect(uyapKalemKodu(type, ilamli, kaynak)).toEqual({ ok: false, neden: expect.stringMatching(/\S/) });
+    expect(uyapKalemKodu(type, false, 'PRINCIPAL')).toEqual(uyapKalemKodu(type, false));
+  });
+
   it('verilen her kalem kodu resmî listededir ve takibin türüne uyar', () => {
     for (const type of Object.values(ClaimItemType)) {
       for (const ilamli of [true, false]) {
