@@ -4,6 +4,7 @@
  */
 import { BadRequestException } from '@nestjs/common';
 import { roleRefusal } from '../../common/f03-role-refusal';
+import type { PrismaService } from '../../prisma/prisma.service';
 import { addDays } from '../interest-engine/segments/day-count-calculator';
 import type { CaseBalanceResult, CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { toClaimItemInput, toISO } from '../interest-engine/orchestration/claim-item-input';
@@ -11,6 +12,7 @@ import { INTEREST_RATE_UNAVAILABLE_CODE } from '../interest-engine/rates/interes
 import { InterestTypeCode } from '../interest-engine/types/domain.types';
 import { reportInterestOf } from '../report/report-interest';
 import { buildEngineAccount, PAYMENT_REASON_CODES } from '../interest-engine/engine-account/engine-account';
+import { isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
 import { filingRecordsOf, hasRecordedInterestBeforeFiling, type FilingClaims } from './filing-claims';
 import { isConvertingForm, isForeignCurrency, readFxClaimOutput, type FxClaimOutput } from './fx-claim-output';
 import { itemDemandsInterest } from './interest-rate-gate';
@@ -52,6 +54,7 @@ export async function readFilingEngine(
   tenantId: string,
   caseRecord: any,
   { filingDate, totals }: Pick<FilingClaims, 'filingDate' | 'totals'>,
+  reader: { prisma: PrismaService; actorUserId?: string | null },
 ): Promise<FilingEngine | null> {
   if (!caseBalance || !filingDate || !(caseRecord.claimItems?.length > 0) || !(totals.principal > 0)) return null;
   let balance: CaseBalanceResult;
@@ -68,7 +71,10 @@ export async function readFilingEngine(
       if (onDay) rates.set(segment.claimBucketId, { rate: segment.rate, rateId: segment.rateId, rateSource: segment.rateSource });
     }
   }
-  return { stop: engineStopReason(balance, totals.currency, caseRecord.fxClaimForm), rates };
+  let stop = engineStopReason(balance, totals.currency, caseRecord.fxClaimForm);
+  // Genel metin yalnız ödeme nedeninde yazılsaydı ödemenin varlığını söylerdi: mali izni olmayan kişiye her neden aynı yazılır (soru 61-A)
+  if (stop && (await isClientFinanceHidden(reader.prisma, tenantId, reader.actorUserId, { cases: { id: caseRecord.id } }))) stop = SEE_ACCOUNT_SUMMARY;
+  return { stop, rates };
 }
 
 const SEE_ACCOUNT_SUMMARY = 'Faiz hesaplanamadı. Ayrıntı için dosyanın hesap özetine bakın.';

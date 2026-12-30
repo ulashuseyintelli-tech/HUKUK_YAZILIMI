@@ -194,6 +194,7 @@ export class DocumentService {
       tenantId,
       { ...caseData, claimItems },
       printed ? interestCutoffOf(printed) : "TAKIP_GUNU",
+      actorUserId ?? identityAccess?.actorUserId,
     );
     // Üretilmeyecek belge kimlik erişim izi de bırakmasın diye alacaklı numarasından ÖNCE durulur
     if (printed && printed !== "IHBARNAME_89_2" && amounts.stop) throw amounts.stop.error; // 89/2 tutar basmaz

@@ -301,6 +301,26 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
       expect(motorHesabi.nedenler).toEqual([{ kod: 'PAYMENT_SPLIT_UNVERIFIED', metin: motorHesabi.gerekceler[0] }]);
     });
 
+    it('mali izni olmayan kişiye ret metni bütün nedenlerde aynıdır; izinli kişi ödeme dışındaki nedeni okur', async () => {
+      const paid = await mkCase('a', FILED, [legal(), recorded('INTEREST', 500)]);
+      await collect(paid, 777.43, '2026-08-01');
+      const undated = await mkCase('a', FILED, [legal({ undated: 'YOK' })]);
+      const outsider = (await db.user.create({ data: { tenantId: t.a, email: `bmotor-izinsiz-${suffix}@example.test`, name: 'BMOTOR', surname: 'izinsiz', role: 'ADMIN' } })).id;
+      const as = (userId: string, path: string) => http().get(path).set('x-test-user-id', userId);
+      const reasons = async (userId: string, caseId: string) => ({
+        ...Object.fromEntries(await Promise.all(['takip-talebi', 'odeme-emri'].map(async (type) => [type, jsonOf(await as(userId, `/template-engine/${type}/case/${caseId}`)).message]))),
+        belge: jsonOf(await as(userId, `/documents/case/${caseId}/payment-order`)).message,
+        onizleme: (await as(userId, `/documents/case/${caseId}/preview-data`)).body.amounts.interestUnavailableReason,
+        uyap: (await as(userId, `/uyap-export/validate/${caseId}`)).body.errors[0], // sonraki satırlar kalem kaydının eksiğidir, ödemeyi anlatmaz
+        fark: (await as(userId, `/template-engine/cases/${caseId}/uyap-farki`)).body,
+      });
+      const generic = 'Belge üretilmedi: Faiz hesaplanamadı. Ayrıntı için dosyanın hesap özetine bakın.';
+      const hidden = await reasons(outsider, undated);
+      expect(hidden).toMatchObject({ 'takip-talebi': generic, 'odeme-emri': generic, belge: generic });
+      expect(hidden).toEqual(await reasons(outsider, paid));
+      expect((await reasons(admin.a, undated))['takip-talebi']).toContain('faiz başlangıç günü yok');
+    });
+
     it('satılacak mal yazılmadan satış talebi nedeniyle durur, sunucu hatası vermez', async () => {
       const caseId = await mkCase('a', FILED, [legal()]);
       expect(codeOf(await post(`/documents/case/${caseId}/sale-request`, {}))).toEqual({ status: 400, code: 'SATILACAK_MAL_EKSIK' });

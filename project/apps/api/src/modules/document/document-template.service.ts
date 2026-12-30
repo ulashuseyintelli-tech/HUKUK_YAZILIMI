@@ -302,6 +302,7 @@ export class DocumentTemplateService {
       tenantId,
       caseRecord,
       cutoff,
+      actorUserId,
     );
     if (template) {
       assertAmountsFit(template.templateContent, amounts);
@@ -469,7 +470,7 @@ export class DocumentTemplateService {
       // Soru 22-A / 23-A: kayıtlı takip talebi şablonu da takip talebidir; ödeme / icra emri faiz isteği yazmaz
       if (tenantId && isTakipTalebiTemplate(template)) {
         if (!this.templateEngine) throw new BadRequestException('UYAP dosyasıyla karşılaştırma yapılamadı; takip talebi oluşturulmadı.');
-        outputStop = await this.templateEngine.readTakipOutputStop(caseId, tenantId);
+        outputStop = await this.templateEngine.readTakipOutputStop(caseId, tenantId, actorUserId);
       }
     }
     const printsIdentity = template.templateContent.includes('creditor.identityNo');

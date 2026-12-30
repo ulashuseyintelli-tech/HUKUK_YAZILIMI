@@ -503,8 +503,8 @@ export class TemplateEngineService {
   /// Çağrıldığı yerler:
   /// - TemplateEngineController.generateOdemeEmriFromCase() → GET /template-engine/odeme-emri/case/:caseId (ödeme emri üretimi)
   /// </remarks>
-  async generateOdemeEmriFromCase(caseId: string, tenantId?: string): Promise<GeneratedDocument> {
-    const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'odeme-emri', 'TEXT');
+  async generateOdemeEmriFromCase(caseId: string, tenantId?: string, actorUserId?: string): Promise<GeneratedDocument> {
+    const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'odeme-emri', 'TEXT', undefined, actorUserId);
     return this.generateOdemeEmri(caseData);
   }
 
@@ -512,8 +512,8 @@ export class TemplateEngineService {
   /// Çağrıldığı yerler:
   /// - TemplateEngineController.generateIcraEmriFromCase() → GET /template-engine/icra-emri/case/:caseId (icra emri üretimi)
   /// </remarks>
-  async generateIcraEmriFromCase(caseId: string, tenantId?: string): Promise<GeneratedDocument> {
-    const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'icra-emri', 'TEXT');
+  async generateIcraEmriFromCase(caseId: string, tenantId?: string, actorUserId?: string): Promise<GeneratedDocument> {
+    const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'icra-emri', 'TEXT', undefined, actorUserId);
     return this.generateIcraEmri(caseData);
   }
 
@@ -562,6 +562,7 @@ export class TemplateEngineService {
     tenantId?: string,
     identityAccess?: CaseDocumentIdentityAccess,
     purpose?: CaseDataPurpose,
+    actorUserId?: string,
   ): Promise<TemplateData> {
     const document = typeof purpose === 'object' ? purpose : undefined;
     const documentType = document?.type;
@@ -727,7 +728,7 @@ export class TemplateEngineService {
       }
       if (printsInterest && interestOutsideItems) throw interestOutsideError();
       if (printsInterest && undecidedInterest.length > 0) throw interestUndecidedError(undecidedInterest); // soru 69-A
-      if (interestDemanded || printsInterest) engine = await readFilingEngine(this.caseBalance, tenantId, caseRecord, claims);
+      if (interestDemanded || printsInterest) engine = await readFilingEngine(this.caseBalance, tenantId, caseRecord, claims, { prisma: this.prisma, actorUserId: actorUserId ?? document?.actorUserId ?? identityAccess?.actorUserId });
       // Oran yalnız hesap motorunun kaynağından: takip gününü kapsayan DOĞRULANMIŞ satır yoksa belge durur (ödeme / icra emri dahil)
       const resolve = () => filingInterestOf(this.prisma, this.rateProvider, tenantId, caseRecord, { filingDate, totals }, selection.kind, engine);
       if (interestDemanded || printsInterest) interestInfo = await (document ? stopWithoutRate(resolve) : this.withoutRate(resolve));
@@ -900,8 +901,8 @@ export class TemplateEngineService {
    * ///  - UyapExportService.validateCaseForExport(), UyapXmlService.getCaseDataForExchange()
    * /// </remarks>
    */
-  async getTakipTalebiInterestClaim(caseId: string, tenantId: string): Promise<TakipTalebiInterestClaim> {
-    const data = await this.getCaseData(caseId, tenantId, undefined, 'CASE');
+  async getTakipTalebiInterestClaim(caseId: string, tenantId: string, actorUserId?: string): Promise<TakipTalebiInterestClaim> {
+    const data = await this.getCaseData(caseId, tenantId, undefined, 'CASE', actorUserId);
     const recorded = (await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { claimItems: true, dues: true } })) ?? {};
     const demanded = data.interestInfo.demanded !== false;
     const undecided = data.undecidedInterest ?? [];
@@ -996,8 +997,8 @@ export class TemplateEngineService {
   /// Çağrıldığı yerler:
   ///  - assertTakipUyapSettled(), DocumentTemplateService.generateDocument()
   /// </remarks>
-  async readTakipOutputStop(caseId: string, tenantId: string): Promise<{ code: string; message: string } | null> {
-    const claim = await this.getTakipTalebiInterestClaim(caseId, tenantId);
+  async readTakipOutputStop(caseId: string, tenantId: string, actorUserId?: string): Promise<{ code: string; message: string } | null> {
+    const claim = await this.getTakipTalebiInterestClaim(caseId, tenantId, actorUserId);
     if (claim.outsideItems) throw interestOutsideError();
     if (claim.undecided?.length) throw interestUndecidedError(claim.undecided); // soru 69-A: eksik bilgi, farktan önce kalem adıyla söylenir
     assertInterestCodesVerified(claim.unverifiedCodes ?? []);

@@ -41,7 +41,7 @@ export class TakipUyapDisputeController {
   async view(@Param('caseId') caseId: string, @CurrentUser('tenantId') tenantId: string, @CurrentUser('id') userId: string) {
     let claim;
     try {
-      claim = await this.templateEngine.getTakipTalebiInterestClaim(caseId, tenantId);
+      claim = await this.templateEngine.getTakipTalebiInterestClaim(caseId, tenantId, userId);
     } catch (error) {
       if (!(error instanceof BadRequestException)) throw error;
       return { durum: 'KARSILASTIRILAMADI' as const, neden: error.message, farklar: [], imza: '', karar: null, kararVerebilir: false, engeller: [] };
@@ -56,7 +56,7 @@ export class TakipUyapDisputeController {
   @UseGuards(CaseViewScopeGuard)
   @Post('karar')
   async decide(@Param('caseId') caseId: string, @CurrentUser('tenantId') tenantId: string, @CurrentUser('id') userId: string, @Body() dto: DisputeDecisionDto) {
-    await this.dispute.decide(caseId, tenantId, await this.templateEngine.getTakipTalebiInterestClaim(caseId, tenantId), userId, dto);
+    await this.dispute.decide(caseId, tenantId, await this.templateEngine.getTakipTalebiInterestClaim(caseId, tenantId, userId), userId, dto);
     return this.view(caseId, tenantId, userId);
   }
 }

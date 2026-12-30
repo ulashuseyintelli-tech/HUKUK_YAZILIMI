@@ -54,10 +54,10 @@ export class UyapExportService {
   /// - UyapExportController.exportSingle() → POST /uyap-export/single
   /// - UyapExportController.downloadSingle() → GET /uyap-export/download/:caseId
   /// </remarks>
-  async exportSingleCase(caseId: string, tenantId: string, _includeDocuments = false, _actorUserId?: string): Promise<ExportResultDto> {
+  async exportSingleCase(caseId: string, tenantId: string, _includeDocuments = false, actorUserId?: string): Promise<ExportResultDto> {
     const caseData = await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { id: true } });
     if (!caseData) throw new BadRequestException('Dosya bulunamadı');
-    const { code, reason, errors, warnings } = await this.validateCaseForExport(caseId, tenantId);
+    const { code, reason, errors, warnings } = await this.validateCaseForExport(caseId, tenantId, actorUserId);
     return { ...NO_FILE, code, reason, errors, warnings };
   }
 
@@ -101,7 +101,7 @@ export class UyapExportService {
     let stop: ExportStop = { code: UYAP_FILE_NOT_AVAILABLE_CODE };
     for (const caseId of caseIds) {
       const fileNumber = cases.find((c) => c.id === caseId)?.fileNumber;
-      const result = await this.validateCaseForExport(caseId, tenantId);
+      const result = await this.validateCaseForExport(caseId, tenantId, actorUserId);
       const own = result.errors.filter((error) => error !== UYAP_FILE_NOT_AVAILABLE_MESSAGE);
       if (own.length > 0) errors.push(`${fileNumber}: ${own.join(', ')}`);
       else warnings.push(...result.warnings.map((w) => `${fileNumber}: ${w}`));
@@ -120,7 +120,7 @@ export class UyapExportService {
   /// - UyapExportService.exportSingleCase() → tek dosya isteği
   /// - UyapExportService.exportBatchCases() → toplu istek
   /// </remarks>
-  async validateCaseForExport(caseId: string, tenantId: string): Promise<{
+  async validateCaseForExport(caseId: string, tenantId: string, actorUserId?: string): Promise<{
     isValid: boolean;
     errors: string[];
     warnings: string[];
@@ -219,7 +219,7 @@ export class UyapExportService {
     let claim: TakipTalebiInterestClaim | null = null;
     if (errors.length === 0 && rows && this.templateEngine) {
       try {
-        claim = await this.templateEngine.getTakipTalebiInterestClaim(caseId, tenantId);
+        claim = await this.templateEngine.getTakipTalebiInterestClaim(caseId, tenantId, actorUserId);
       } catch (error) {
         stopWith(error);
       }

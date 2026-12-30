@@ -418,8 +418,9 @@ export class TemplateEngineController {
   async generateOdemeEmriFromCase(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
   ): Promise<GeneratedDocument> {
-    return this.templateEngineService.generateOdemeEmriFromCase(caseId, tenantId);
+    return this.templateEngineService.generateOdemeEmriFromCase(caseId, tenantId, userId);
   }
 
   /**
@@ -444,8 +445,9 @@ export class TemplateEngineController {
   async generateIcraEmriFromCase(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
   ): Promise<GeneratedDocument> {
-    return this.templateEngineService.generateIcraEmriFromCase(caseId, tenantId);
+    return this.templateEngineService.generateIcraEmriFromCase(caseId, tenantId, userId);
   }
 
   /**

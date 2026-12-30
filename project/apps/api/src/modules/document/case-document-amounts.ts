@@ -77,6 +77,7 @@ export async function readCaseDocumentAmounts(
   tenantId: string,
   caseRecord: any,
   cutoff: InterestCutoff,
+  actorUserId?: string | null,
 ): Promise<CaseDocumentAmounts> {
   // Bağlı Due ile kalemin para birimi ayrışmışsa burada 409 ile durulur (owner 19.11.2026)
   overlayDuesWithCanonicalItems(caseRecord.dues ?? [], caseRecord.claimItems, { caseId: caseRecord.id });
@@ -97,7 +98,7 @@ export async function readCaseDocumentAmounts(
       // Oran yoksa takip talebi de üretilmez; ödeme emri tek başına çıkmaz. Asıl alacağı olmayan dosyada (ör. ilam vekâlet
       // ücreti) faiz öteki kalemlere istenir; aynı denetim geçerlidir.
       if (!deps.rates) throw new InterestRateUnavailableError('SOURCE_UNREADABLE');
-      const engine = await readFilingEngine(deps.caseBalance, tenantId, caseRecord, claims);
+      const engine = await readFilingEngine(deps.caseBalance, tenantId, caseRecord, claims, { prisma: deps.prisma, actorUserId });
       const interestInfo = await filingInterestOf(deps.prisma, deps.rates, tenantId, caseRecord, claims, undefined, engine);
       const amounts = known(recordedInterest, interestInfo);
       try {

@@ -57,8 +57,8 @@ export class UyapXmlService {
   /// - UyapController.downloadXmlFromCase() → GET /uyap/xml/case/:caseId/download
   /// - UyapController.submitXmlToUyap() → POST /uyap/xml/submit/:caseId
   /// </remarks>
-  async generateFromCase(caseId: string, tenantId: string, _reader?: Reader): Promise<string> {
-    await this.readCase(caseId, tenantId);
+  async generateFromCase(caseId: string, tenantId: string, reader?: Reader): Promise<string> {
+    await this.readCase(caseId, tenantId, reader);
     throw uyapFileNotAvailableError();
   }
 
@@ -70,7 +70,7 @@ export class UyapXmlService {
   // ==================== DOSYA KAYDI ====================
 
   /** Dosyayı okur ve kendi engeli varsa durur; kimlik erişim izi yazmaz. */
-  private async readCase(caseId: string, tenantId: string) {
+  private async readCase(caseId: string, tenantId: string, reader?: Reader) {
     const caseRecord = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
       include: {
@@ -127,13 +127,13 @@ export class UyapXmlService {
     const interestStartOf = filingInterestStartOf(caseRecord);
     caseRecord.claimItems = claimItems;
     const alacakKalemleri = this.buildAlacakKalemleri(caseRecord, interestStartOf);
-    await this.assertInterestMatchesTakipTalebi(caseRecord, tenantId, interestStartOf);
+    await this.assertInterestMatchesTakipTalebi(caseRecord, tenantId, interestStartOf, reader === UYAP_SUBMISSION_IDENTITY ? undefined : reader?.actorUserId ?? undefined);
 
     return { caseRecord, alacakKalemleri };
   }
 
   private async getCaseDataForExchange(caseId: string, tenantId: string, reader?: Reader): Promise<UyapCheckData> {
-    const { caseRecord, alacakKalemleri } = await this.readCase(caseId, tenantId);
+    const { caseRecord, alacakKalemleri } = await this.readCase(caseId, tenantId, reader);
     const eksikler: string[] = [];
 
     const caseClientRows = (caseRecord.caseClients || []).map((cc) => cc.client);
@@ -315,9 +315,9 @@ export class UyapXmlService {
   }
 
   /** S19: bu XML ile takip talebi farklı faiz isterse çıktı durur; hangisinin doğru olduğu seçilmez. */
-  private async assertInterestMatchesTakipTalebi(caseRecord: any, tenantId: string, interestStartOf: FilingInterestStart): Promise<void> {
+  private async assertInterestMatchesTakipTalebi(caseRecord: any, tenantId: string, interestStartOf: FilingInterestStart, actorUserId?: string): Promise<void> {
     if (!this.templateEngine) throw new BadRequestException('Takip talebi ile faiz karşılaştırması yapılamadı; UYAP dosyası oluşturulmadı.');
-    const claim = await this.templateEngine.getTakipTalebiInterestClaim(caseRecord.id, tenantId);
+    const claim = await this.templateEngine.getTakipTalebiInterestClaim(caseRecord.id, tenantId, actorUserId);
     if (claim.outsideItems) throw interestOutsideError();
     if (claim.undecided?.length) throw interestUndecidedError(claim.undecided); // soru 69-A
     if (claim.demanded && claim.rate === null) throw interestRateUnverifiedError(); // soru 6-A

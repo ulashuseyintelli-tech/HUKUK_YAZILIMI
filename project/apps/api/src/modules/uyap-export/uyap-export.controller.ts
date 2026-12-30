@@ -158,7 +158,7 @@ export class UyapExportController {
     @Param('caseId') caseId: string,
     @CurrentUser() user: AuthUser,
   ) {
-    return this.uyapExportService.validateCaseForExport(caseId, user.tenantId);
+    return this.uyapExportService.validateCaseForExport(caseId, user.tenantId, user.id);
   }
 
   /**
