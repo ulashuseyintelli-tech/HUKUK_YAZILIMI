@@ -57,6 +57,8 @@ jest.mock('../split-interest-sentence', () => ({ ...jest.requireActual('../split
  * `pdf:odeme-emri` / `pdf:icra-emri` ayrıca ızgara düzeltmesiyle (template-pdf-text-grid.ts: ara sütunlar artık kırılabilir, dinamik
  * uzun satır sayfa içinde kalır) yeniden güncellendi: görünüm aynı, pdfmake o satırlarda metni kelime kelime yazar → içerik akışı baytları farklı.
  * `metin / word / pdf:odeme-emri` 30.12.2026'da bilinçli olarak güncellendi: ödeme emrine takip talebindeki faiz isteği eklendi (İİK m.60/2-1).
+ * `metin / word / pdf:icra-emri` 31.12.2026'da aynı nedenle güncellendi. Eklenen yalnız o cümledir: `metin:icra-emri isteksiz` satırı,
+ * cümle çıkarılınca metnin önceki parmak izini verdiğini her koşuda ölçer. XML / UDF ve öteki belgeler DEĞİŞMEDİ.
  * `docProps/core.xml`, PDF bilgi sözlüğü) ve dilekçelerdeki günün tarihi. Faiz oranı günden bağımsız
  * sabitlendi (TRY %24 oran satırından, döviz %9 kalemdeki sözleşme oranından); belge üretim yolunun geri kalanı gerçektir.
  */
@@ -154,11 +156,12 @@ const GOLDEN: Record<string, Fingerprints> = {
     'udf:odeme-emri': '8eb1b05f9f388c0d40c7eb6369149d021d2dbd0c3cb5274ee21c4cc86bcc133d',
     'word:odeme-emri': 'a4668c55d17dd50e8df8d4be4e1417496c27f8c7e648a228d658184c9561aa83',
     'pdf:odeme-emri': '1a90fb79d6e71364354aeb619ced8817bc93c2c570869c6c7931488df3fe02ab',
-    'metin:icra-emri': '362b667994af255b09c51e0ea09f40d51f029272fead63f6f6e6e2bbcee0803d',
+    'metin:icra-emri isteksiz': '362b667994af255b09c51e0ea09f40d51f029272fead63f6f6e6e2bbcee0803d',
+    'metin:icra-emri': '4aaa26c7246b8222db15924ded4229615ef4d2eee9996bca1bcedf7c787d3d7f',
     'xml:icra-emri': '0c3c5d4180bf7ba8a9de12023b4f198c5d90326ffe4c539654e9ac97240bcedc',
     'udf:icra-emri': '80ddadc9caa3e3e7cb4989c055ff471ab35e269517ffd5b9cddca1c2d8fd0c15',
-    'word:icra-emri': '632f0d89774da2241f61c5c41c187b8965b288ed14178b4cb969d9b9f5ff27fb',
-    'pdf:icra-emri': '741ae7507dec8e4ec075e76891b5b07c4b794fa6d6796882b8f53111463e09ce',
+    'word:icra-emri': '79c251cae420549c4008efa3fad1e8a835f0415c86acc7349b974b9b9af53866',
+    'pdf:icra-emri': '4678f364e3d58137daec11a624d95ec1330ea079ea46e172fe001b4587f6f4e4',
     'dilekce:itirazin-iptali': '4b99d48c12b168d5a2c1c7ee6692405fc606e2b398fefd6a88f7a7da298c95bb',
     'dilekce-word:itirazin-iptali': 'c1e9ca87149b327a84c4d2b439f14230db336077cfd37dd0480b4826f2ea1e6a',
     'dilekce:tasarrufun-iptali': '4128d2a923c85caee93154fff48ceea03b67c8b2e5ff703b108f32ab1a31e24c',
@@ -177,11 +180,12 @@ const GOLDEN: Record<string, Fingerprints> = {
     'udf:odeme-emri': 'dd6f8fa32da9c0f4c8a06711c5a37abb160e2edb612f41e66bf5fd3141a5f898',
     'word:odeme-emri': 'cff890a1b7e08dac57cbf24f914cd91f6faeda68c71507303b42dd1daabc0574',
     'pdf:odeme-emri': '9700612ec61c1af09f5ade637d8860664d232ea211e70ca8ccda84fd1f02f0f6',
-    'metin:icra-emri': '1077934667ae8d708676b9043089a1b477f35fdad9084ded43bd3262797c528d',
+    'metin:icra-emri isteksiz': '1077934667ae8d708676b9043089a1b477f35fdad9084ded43bd3262797c528d',
+    'metin:icra-emri': 'e1d9d20a797b7a0b384b7cf67766252f05bf7f889d0f1a621fbd1bbd8cb30a54',
     'xml:icra-emri': 'ccfd694d6faef4e60034db9835f208ceb94eba7cb12a66f3f166dfd244ffd58b',
     'udf:icra-emri': 'd8bcedca60d5aefa77d51f0e21e3fded18060b8cd3621c3151abd2c8557a9ef3',
-    'word:icra-emri': 'f80749c73b1c9a6a56b255057b65c4fdf5822186727956fb3be1fe0dd0d70af8',
-    'pdf:icra-emri': 'dd51889362b40496aaa3ba695fb631c5942abd243e32efc796d18fb0674e0151',
+    'word:icra-emri': '5933e091574c7f0fe9165368785cf478e1ee50bd4a67a066136a46cb8ef67d3d',
+    'pdf:icra-emri': '7f8d0738e65807628de9bf2c963778b7b1ca541a62723c981cc1f911d5213b90',
   },
   MERKEZI_TRY: {
     'xml': '668b810b9e8b1e53bb5d2ca42fd8bfc25ecbd3bfcbca987811e8767ae7e65570',
@@ -434,6 +438,12 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
       const text = await get(`/template-engine/${kind}/case/${caseId}`);
       expect(text.status).toBe(200);
       fp[`metin:${kind}`] = sha256(JSON.stringify(previous.text(kind, withoutPathWarning(kind, text.body as { content: string }))));
+      if (kind === 'icra-emri') {
+        const body = previous.text(kind, withoutPathWarning(kind, text.body as { content: string }));
+        const demand = /(\nTOPLAM[^\n]*)\n\n(\S[^\n]*faiz[^\n]*)(\n\n +\*{5}\n)/.exec(body.content)!;
+        expect(await contentOf(caseId, 'odeme-emri')).toContain(demand[2]); // ödeme emrindeki cümlenin aynısı
+        fp['metin:icra-emri isteksiz'] = sha256(JSON.stringify({ ...body, content: body.content.replace(demand[0], () => demand[1] + demand[3]) }));
+      }
       const xml = await getText(`/template-engine/case/${caseId}/xml?type=${kind}`);
       expect(xml.status).toBe(200);
       fp[`xml:${kind}`] = sha256(normalizeXml(previous.xml(String(xml.body))));
