@@ -336,12 +336,26 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
 
   describe('takip talebi faizi motorla aynı başlangıçtan ister (T-05, K-23)', () => {
     it('dayanağı seçilmiş takip öncesi başlangıç kendi günüyle yazılır; haciz yazısı aynı günden hesaplar', async () => {
-      const caseId = await mkCase('a', FILED, [legal({ start: '2026-07-01' })]);
+      const caseId = await mkCase('a', FILED, [legal({ start: '2026-08-01' })]);
       const out = await outputs(caseId);
-      for (const text of [out.text, out.word, out.pdf]) expect(stripWhitespace(text)).toContain(stripWhitespace('ve 01.07.2026 tarihinden itibaren asıl alacağa işleyecek'));
-      expect(out.udf.startDates).toEqual([{ amount: 36_500, currency: 'TRY', date: '2026-07-01' }]);
+      for (const text of [out.text, out.word, out.pdf]) expect(stripWhitespace(text)).toContain(stripWhitespace('ve 01.08.2026 tarihinden itibaren asıl alacağa işleyecek'));
+      expect(out.udf.startDates).toEqual([{ amount: 36_500, currency: 'TRY', date: '2026-08-01' }]);
       const { totals } = await engine(caseId);
       expect(documentText(await letter(caseId, 'seizure-notice'))).toContain(tl(totals!.remainingDebt!));
+    });
+
+    it('takip öncesinde oran değişmişse tek oranlı cümle yazılmaz: belge dönemleri söyleyerek durur; işlemiş faiz kayıtlıysa ya da oran değişmemişse çıkar', async () => {
+      const changed = await mkCase('a', FILED, [legal({ start: '2026-07-01' })]);
+      const res = await takip(changed);
+      expect(codeOf(res)).toEqual({ status: 400, code: 'TAKIP_ONCESI_ORAN_DEGISIYOR' });
+      expect(jsonOf(res).message).toContain('01.07.2026 gününden yıllık %24; 31.07.2026 gününden yıllık %31');
+      expect(await records(changed)).toHaveLength(0);
+      expect((await get(`/uyap-export/validate/${changed}`)).body.errors[0]).toContain('takipten önce değişiyor');
+      const schedule = [['2026-01-01', '2026-07-31', 20], ['2026-08-01', null, 30]].map(([validFrom, validTo, annualRatePercent]) => ({ kind: 'AKDI', currency: 'TRY', validFrom, validTo, annualRatePercent, sourceReference: 'Sentetik sözleşme m.5' }));
+      expect(codeOf(await takip(await mkCase('a', FILED, [{ code: 'CONTRACTUAL', schedule, start: '2026-07-01' }])))).toEqual({ status: 400, code: 'TAKIP_ONCESI_ORAN_DEGISIYOR' });
+      for (const items of [[legal({ start: '2026-08-01' })], [legal({ start: '2026-07-01' }), recorded('INTEREST', 500)]]) {
+        expect((await takip(await mkCase('a', FILED, items))).body.message).toBeUndefined();
+      }
     });
 
     it('ne kaydı ne dayanağı olan takip öncesi başlangıçta gün tahmin edilmez, belge durur', async () => {

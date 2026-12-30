@@ -30,6 +30,13 @@ export interface FilingEngine {
   /** Motorun hesap yapamama nedeni; yoksa null. */
   stop: string | null;
   rates: ReadonlyMap<string, FilingDayRate>;
+  /** Takip gününden önce oranı değişen kalemin dönemleri (kayıt kimliğiyle). */
+  ratesBeforeFiling?: ReadonlyMap<string, readonly RatePeriod[]>;
+}
+
+interface RatePeriod {
+  readonly from: string;
+  readonly rate: number;
 }
 
 const stopError = (code: string, message: string): BadRequestException => new BadRequestException({ code, message: `Belge üretilmedi: ${message}` });
@@ -65,16 +72,29 @@ export async function readFilingEngine(
     return { stop: 'Faiz hesaplanamadı: faiz oranı tablosu bu kullanım kipinde kapalı.', rates: new Map() };
   }
   const rates = new Map<string, FilingDayRate>();
+  const periods = new Map<string, RatePeriod[]>();
   for (const { result } of balance.currencyResults) {
     for (const segment of result?.segments ?? []) {
-      const onDay = segment.days > 0 && (segment.component ?? 'PRINCIPAL') === 'PRINCIPAL' && segment.periodStart <= filingDate && filingDate < segment.periodEnd;
-      if (onDay) rates.set(segment.claimBucketId, { rate: segment.rate, rateId: segment.rateId, rateSource: segment.rateSource });
+      if (!(segment.days > 0) || (segment.component ?? 'PRINCIPAL') !== 'PRINCIPAL' || segment.periodStart > filingDate) continue;
+      const known = periods.get(segment.claimBucketId) ?? [];
+      periods.set(segment.claimBucketId, [...known, { from: segment.periodStart, rate: segment.rate }]);
+      if (filingDate < segment.periodEnd) rates.set(segment.claimBucketId, { rate: segment.rate, rateId: segment.rateId, rateSource: segment.rateSource });
     }
   }
   let stop = engineStopReason(balance, totals.currency, caseRecord.fxClaimForm);
   // Genel metin yalnız ödeme nedeninde yazılsaydı ödemenin varlığını söylerdi: mali izni olmayan kişiye her neden aynı yazılır (soru 61-A)
   if (stop && (await isClientFinanceHidden(reader.prisma, tenantId, reader.actorUserId, { cases: { id: caseRecord.id } }))) stop = SEE_ACCOUNT_SUMMARY;
-  return { stop, rates };
+  return { stop, rates, ratesBeforeFiling: changedRates(periods) };
+}
+
+/** Oranı değişmeyen kalem çıkar; art arda aynı oranlı dönemler birleşir. */
+function changedRates(periods: ReadonlyMap<string, readonly RatePeriod[]>): Map<string, RatePeriod[]> {
+  const changed = new Map<string, RatePeriod[]>();
+  for (const [id, rows] of periods) {
+    const merged = [...rows].sort((a, b) => a.from.localeCompare(b.from)).filter((row, i, all) => i === 0 || row.rate !== all[i - 1].rate);
+    if (merged.length > 1) changed.set(id, merged);
+  }
+  return changed;
 }
 
 const SEE_ACCOUNT_SUMMARY = 'Faiz hesaplanamadı. Ayrıntı için dosyanın hesap özetine bakın.';
@@ -124,6 +144,7 @@ export function assertFilingOutput(input: FilingOutputInput): FxClaimOutput | nu
     assertWritableInterest(records.filter((item: any) => itemDemandsInterest({ ...item, type: typeOf(item) })), claims.filingDate);
     assertStatementMatchesType(input.interestInfo);
     if (kind) assertEarlyStartConfirmed(caseRecord, claims.filingDate, kind);
+    if (input.interestInfo?.startsFrom) assertSingleRateBeforeFiling(records, engine);
   }
   if (demanded && engine?.stop) throw engineStopError(engine.stop);
   return fx;
@@ -160,6 +181,17 @@ function assertWritableInterest(items: any[], filingDate: string): void {
       throw stopError('DONEMLI_ORAN_YAZILAMIYOR',
         `"${name}" kaleminin sözleşme oranı takipten sonra değişiyor; talep cümlesi tek oran yazıyor. Dönemli oranı yazan cümle avukat onayı bekliyor.`);
     }
+  }
+}
+
+/** Faiz takipten önceki bir günden isteniyorsa cümledeki tek oran o günden itibaren istenmiş olur; oran arada değişmişse hesaptan farklıdır. */
+function assertSingleRateBeforeFiling(items: any[], engine: FilingEngine | null): void {
+  for (const item of items) {
+    const periods = engine?.ratesBeforeFiling?.get(item.id);
+    if (!periods) continue;
+    const list = periods.map(({ from, rate }) => `${trDate(from)} gününden yıllık %${Number((rate * 100).toFixed(4)).toString().replace('.', ',')}`).join('; ');
+    throw stopError('TAKIP_ONCESI_ORAN_DEGISIYOR',
+      `"${item.description || 'Alacak kalemi'}" kaleminin faiz oranı takipten önce değişiyor (${list}); talep cümlesi ise tek oran yazıyor. Dönemleri yazan cümle avukat onayı bekliyor. Takip gününe kadar işlemiş faizi ayrı kalem olarak eklerseniz faiz takip gününden istenir.`);
   }
 }
 
