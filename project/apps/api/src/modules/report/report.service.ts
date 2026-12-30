@@ -9,6 +9,7 @@ import { collectionReportCurrency, resolveCollectionReportScope } from '../colle
 import { turkeyTodayAsUtcMidnight } from '../../common/turkey-calendar';
 import { roleRefusal } from '../../common/f03-role-refusal';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
+import { interestRatesVerified } from '../interest-engine/engine-account/load-engine-account';
 import { averageRate, dailyInterest, interestPeriods, readCaseDebt, readCaseInterest, recordedInterestOf, reportDay } from './report-interest';
 import { ValidationGateService } from "../validation-gate/validation-gate.service"; // D4e-8: pre-haciz risk teşhisi
 import { readWorkDistribution } from './work-distribution';
@@ -654,7 +655,7 @@ export class ReportService {
     const allocatedCollections = collectedIn(currency);
 
     // Faiz, masraf, yan alacak ve kalan borç hesap motorundan okunur; raporda ayrı hesap yoktur
-    const { interest, others } = await readCaseDebt(this.caseBalance, tenantId, caseId, currency, asOfDate);
+    const { interest, others, allSegments } = await readCaseDebt(this.caseBalance, tenantId, caseId, currency, asOfDate);
     const totals = interest.available ? interest.totals : undefined;
     const principalAmount = totals?.principal ?? Number(caseData.principalAmount || 0);
     const interestAmount = interest.available ? interest.total : null;
@@ -702,6 +703,7 @@ export class ReportService {
         currency,
         interestAmount: round2OrNull(interestAmount),
         interestVerified: !interestAmount || interestAmountsVerified(),
+        interestRatesVerified: allSegments.length === 0 && !interestAmount ? true : await interestRatesVerified(this.prisma, tenantId, allSegments),
         interestUnavailableReason: interest.available ? undefined : interest.reason,
         interestRate: averageRate(periods) ?? undefined,
         interestType: (interest.available && interest.interestType) || undefined,

@@ -1,6 +1,6 @@
 /** K-07 / K-08: Hesap Özeti faizi ve borcu motorun hesabından okur; motor durursa sıfır yerine gerekçe yazar. Değerler sentetik. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HesapOzetiPanel } from "../HesapOzetiPanel";
 import { apiClient } from "@/lib/api/client";
 import { formatTL } from "@/hooks/useCaseCalculation";
@@ -91,6 +91,15 @@ describe("Hesap Özeti: motor hesabı", () => {
     expect(sonra).toHaveTextContent("Sentetik dönem uyarısı.");
     expect(within(sonra).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["https://example.test/a"]);
     expect(screen.getByTestId("motor-hesabi")).toHaveTextContent(/günlü 10,00 USD ödeme .*400,00.* sayıldı\. Kur 40 .*Sentetik kur/);
+  });
+
+  it("oran uyarısı yalnız bütün dönemler doğrulanmışsa kalkar; yazdırma kapısı (soru 56-A) kapalı kalır", async () => {
+    for (const [dogrulandi, sayi] of [[true, 0], [false, 1], [undefined, 1]] as const) {
+      await ac(hesaplandi, { faizOranlariDogrulandi: dogrulandi });
+      expect(screen.queryAllByTestId("unverified-interest")).toHaveLength(sayi);
+      expect(screen.getByTestId("hesap-ozeti")).toHaveClass("print:hidden");
+      cleanup();
+    }
   });
 
   it("motor durursa sıfır yerine hesaplanamadı ve gerekçe yazar", async () => {

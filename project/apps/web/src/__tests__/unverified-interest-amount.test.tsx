@@ -55,6 +55,23 @@ describe('raporlar', () => {
   });
 });
 
+describe('kapak hesabı: oran uyarısı', () => {
+  const ac = async (ek: object) => {
+    const body = debt(false);
+    vi.mocked(api.get).mockResolvedValue({ data: { data: { ...body, claimDetails: { ...body.claimDetails, ...ek } } } } as never);
+    render(<CaseDebtReport />);
+    fireEvent.change(screen.getByPlaceholderText('Dosya ID girin...'), { target: { value: 'd' } });
+    fireEvent.click(screen.getByRole('button', { name: /Hesapla/ }));
+    expect((await screen.findAllByText(/777,43/)).length).toBeGreaterThan(0);
+    return screen.queryAllByTestId('unverified-interest').length;
+  };
+  it.each([
+    ['bütün dönemler doğrulanmış', { interestRatesVerified: true }, 0],
+    ['tek dönem bile doğrulanmamış', { interestRatesVerified: false }, 1],
+    ['bilgi gelmedi (eski sunucu)', {}, 1],
+  ])('%s', async (_ad, ek, sayi) => { expect(await ac(ek)).toBe(sayi); });
+});
+
 describe('faiz dökümü ve hesaplayıcı', () => {
   // Dosyanın faiz dökümü artık Hesap Özeti'ndedir (ayrı Faiz Dökümü paneli kaldırıldı)
   it.each([[777.43, true], [0, false]] as const)('Hesap Özeti dökümü: faiz %s iken uyarı ve yazdırma kapısı %s', async (faiz, kapali) => {

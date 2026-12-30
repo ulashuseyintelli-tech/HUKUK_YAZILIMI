@@ -261,7 +261,7 @@ export function HesapOzetiPanel({
       : takipSonrasiFaizBelirsiz
       ? 'belirlenemedi'
       : tutar('takipSonrasiFaiz', displayHesap.takipSonrasiFaiz);
-  // Soru 56-A: ekranda faiz TUTARI varsa doğrulanmamış oranla hesaplandığı söylenir
+  // Soru 56-A: ekranda faiz TUTARI varsa yazdırılmaz; dönemlerden biri bile doğrulanmamış orana dayanıyorsa bu söylenir
   const faizTutariVar = hesap.motorHesabi
     ? hesap.motorHesabi.paraBirimleri.some((pb) => Number(pb.toplamFaiz) > 0 || pb.donemler.length > 0)
     : anaparasizDokum
@@ -343,7 +343,7 @@ export function HesapOzetiPanel({
 
         {hesap.motorHesabi ? (
           <>
-            {faizTutariVar && <UnverifiedInterestNotice className="my-1 text-[10px]" />}
+            {faizTutariVar && hesap.faizOranlariDogrulandi !== true && <UnverifiedInterestNotice className="my-1 text-[10px]" />}
             <MotorHesabiPanel hesap={hesap.motorHesabi} />
             <CheckPenaltyInfo summary={hesap.tazminatDurumu} />
             <ClaimedInterestInfo info={hesapDisiKayitliFaiz(hesap.talepEdilenIslemisFaiz, hesap.motorHesabi)} />

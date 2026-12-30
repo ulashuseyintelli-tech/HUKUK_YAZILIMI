@@ -204,6 +204,12 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     // Faiz: rapor, hesap özeti ve özet motoru
     const faiz = await govde(`/reports/interest/${caseId}?endDate=${bugun}`);
     expect(motor.toplamFaiz).toBe(rapor.claimDetails.interestAmount);
+    // Oran uyarısı: Hesap Özeti ve kapak aynı bilgiyi okur. Doğrulanmış tablo satırına dayanmayan tek dönem (banka oranı, kayıttan gelen takip öncesi faiz) yeter.
+    if (ornek.hesaplanir) {
+      const yalnizTablo = !ornek.kalemler.some((k) => (k.paraBirimi ?? 'TRY') !== 'TRY' || k.tur === 'PRE_INTEREST');
+      expect([ozet.faizOranlariDogrulandi, rapor.claimDetails.interestRatesVerified]).toEqual([yalnizTablo, yalnizTablo]);
+      expect(rapor.claimDetails.interestVerified).toBe(false); // soru 56-A kapısı ayrı ve kapalı
+    }
     if (ozet.paraBirimiDurumu.durum === 'TEK_PARA_BIRIMI_TL') {
       expect([ozet.takipOncesiFaiz, ozet.takipSonrasiFaiz]).toEqual([motor.takipOncesiFaiz, motor.takipSonrasiFaiz]);
     }

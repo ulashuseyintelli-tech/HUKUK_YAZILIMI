@@ -112,7 +112,7 @@ import {
 } from "./case-calculation-summary.compatibility";
 import { assertFxClaimFields, assertFxRateDayMatchesFiling, FX_CLAIM_KEYS, fxClaimSentence, legacyFxClaimSentence, legacyRateTypeFor, type FxClaimFields } from "./fx-claim/fx-claim";
 import { unavailableEngineAccount } from "../interest-engine/engine-account/engine-account";
-import { loadEngineAccount } from "../interest-engine/engine-account/load-engine-account";
+import { interestRatesVerified, loadEngineAccount } from "../interest-engine/engine-account/load-engine-account";
 import { buildAnaparasizKalemDokumu } from "./case-calculation-summary.principal-free";
 import { ANAPARALI_DOKUM_KALEM_SELECT, buildAnaparaliKalemDokumu } from "./case-calculation-summary.principal-legacy";
 import { buildCalculationSummaryCurrencyStatus } from "./case-calculation-summary-currency";
@@ -6635,12 +6635,16 @@ export class CaseService {
       : canonicalResolution.status === "OK"
       ? await loadEngineAccount(this.prisma, { tenantId, caseId, balance: canonicalResolution.balance })
       : unavailableEngineAccount(hesapTarihi);
+    // Ekran uyarısı: motorun kullandığı bütün oran satırları doğrulanmış mı (belge kapısı soru 56-A'dan bağımsız)
+    const faizOranlariDogrulandi = tahsilatAyrimiDogrulandi && canonicalResolution.status === "OK"
+      && await interestRatesVerified(this.prisma, tenantId, canonicalResolution.balance.currencyResults.flatMap((row) => row.result?.segments ?? []));
 
     return {
       ...legacySummary,
       tahsilatAyrimiDogrulandi,
       ...(tahsilatAyrimiDogrulandi ? {} : { kalanBorc: null, kalanAnapara: null }),
       motorHesabi,
+      faizOranlariDogrulandi,
       canonicalShadow,
       canonicalCompatibility,
       ...(anaparasizKalemDokumu ? { anaparasizKalemDokumu } : {}),

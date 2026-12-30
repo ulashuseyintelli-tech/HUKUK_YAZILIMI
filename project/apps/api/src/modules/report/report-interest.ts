@@ -185,9 +185,9 @@ export async function readCaseInterest(
 }
 
 /** Borç raporu: faizle birlikte öteki para birimlerindeki borçlar da aynı hesaptan okunur. */
-export async function readCaseDebt(caseBalance: CaseBalanceService | undefined, tenantId: string, caseId: string, currency: string, asOfDate: string): Promise<{ interest: ReportInterest; others: ReportOtherCurrency[] }> {
-  const read = await readBalance(caseBalance, tenantId, caseId, asOfDate, (balance) => ({ interest: reportInterestOf(balance, currency), others: otherCurrenciesOf(balance, currency) }));
-  return 'interest' in read ? read : { interest: read, others: [] };
+export async function readCaseDebt(caseBalance: CaseBalanceService | undefined, tenantId: string, caseId: string, currency: string, asOfDate: string): Promise<{ interest: ReportInterest; others: ReportOtherCurrency[]; allSegments: Segment[] }> {
+  const read = await readBalance(caseBalance, tenantId, caseId, asOfDate, (balance) => ({ interest: reportInterestOf(balance, currency), others: otherCurrenciesOf(balance, currency), allSegments: balance.currencyResults.flatMap((row) => row.result?.segments ?? []) }));
+  return 'interest' in read ? read : { interest: read, others: [], allSegments: [] };
 }
 
 /**
