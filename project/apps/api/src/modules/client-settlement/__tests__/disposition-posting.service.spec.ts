@@ -721,7 +721,7 @@ describe('F06 R03 PR-4 — iade satırı ↔ onaylı masraf talebi', () => {
     };
 
     it('talep bu büroda / bu dosyada yok → EXPENSE_REIMBURSEMENT_NOT_FOUND (kilit alınmadan)', async () => {
-      const tx = await expectRejected('EXPENSE_REIMBURSEMENT_NOT_FOUND', { expenseRequest: null });
+      const tx = await expectRejected('EXPENSE_REIMBURSEMENT_NOT_FOUND', { expenseRequest: null, expenseRequests: { er1: null } });
       expect(tx.expenseRequest.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'er1', tenantId: 't1', caseId: 'case1' } }));
       expect(lockKeys(tx)).toEqual(['finance-authority:t1']);
     });

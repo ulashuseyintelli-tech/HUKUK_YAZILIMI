@@ -10,7 +10,7 @@ import {
 } from '../accounting-journal';
 import { syncExpenseTasksWithRemaining } from '../expense-request/expense-task-link';
 import { ClientSettlementReadService } from './client-settlement-read.service';
-import { clientOffsetLockKey } from './expense-remaining-lock';
+import { lockExpenseTargets } from './expense-remaining-lock';
 
 /**
  * Kesinleşmiş dağıtımın, tahsilat iptalinde yazılan ters kayıtları: dağıtım fişinin tersi ve masraf iadesinin geri alınması.
@@ -157,8 +157,11 @@ export async function writeReimbursementReversals(
   const applies = await tx.collectionDispositionExpenseApplication.findMany({
     where: { tenantId: disp.tenantId, collectionDispositionId: disp.id, kind: 'APPLY' },
     select: { id: true, expenseRequestId: true, collectionDispositionLineId: true, amount: true, currency: true, reimbursementScope: true },
+    orderBy: { id: 'asc' },
   });
   if (applies.length === 0) return 0;
+  // ROLL-001b: computeExpenseRemaining'in bütün yazarlarıyla aynı kilit; hepsi ilk yazımdan ÖNCE ve tek sırayla alınır.
+  await lockExpenseTargets(tx, disp, applies);
   const existing = await tx.collectionDispositionExpenseApplication.findMany({
     where: { tenantId: disp.tenantId, collectionDispositionId: disp.id, kind: 'REVERSAL' },
     select: { reversesApplicationId: true },
@@ -176,10 +179,6 @@ export async function writeReimbursementReversals(
     if (!expenseRequest) {
       throw new ConflictException(`Expense application reversal target request missing: ${a.expenseRequestId}`);
     }
-    // ROLL-001b: ClientOffsetService (APPLY/REVERSAL) ve DispositionPostingService (reimbursement APPLY,
-    // ROLL-001) ile BİREBİR aynı key — computeExpenseRemaining'in TÜM yazarları (bu REVERSAL dahil) aynı
-    // kilit altında serialize olur. Lock, reversal create()'den ÖNCE alınır.
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${clientOffsetLockKey(disp.tenantId, expenseRequest.clientId, a.currency)}))`;
     const reversalApplication = await tx.collectionDispositionExpenseApplication.create({
       data: {
         tenantId: disp.tenantId,

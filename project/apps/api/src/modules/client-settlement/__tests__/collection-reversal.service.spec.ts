@@ -167,7 +167,10 @@ function buildPrisma(
       })),
     },
     // K-EK-05: ters kayıttan sonra kalan yeniden hesaplanır; 1.000,00 kalan sıfır sınırını geçmez → görev adımı satır okumaz.
-    expenseRequest: { findFirst: jest.fn().mockResolvedValue({ clientId: 'client-1', totalAmount: new Prisma.Decimal(1000), paidTotal: new Prisma.Decimal(0) }) },
+    expenseRequest: {
+      findFirst: jest.fn().mockResolvedValue({ clientId: 'client-1', totalAmount: new Prisma.Decimal(1000), paidTotal: new Prisma.Decimal(0) }),
+      findMany: jest.fn(async ({ where }: any) => where.id.in.map((id: string) => ({ id, clientId: 'client-1' }))), // ortak kalan kilidinin hedefleri
+    },
     clientOffset: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }) },
     accountingJournalEntry: {
       findMany: jest.fn().mockImplementation((args: any) => {
@@ -630,7 +633,7 @@ describe('CollectionReversalService.reverseFromPaymentReversed', () => {
     expect(lockOrder).toBeLessThan(createOrder);
   });
 
-  it('FAZ-1b: ayni dispositionda 2 farkli expenseRequestId ile lock 2 kez, farkli key\'lerle cagrilir', async () => {
+  it('FAZ-1b: ayni dispositionda 2 farkli expenseRequestId ile lock 2 kez, farkli key\'lerle, ANAHTAR SIRASIYLA ve ilk kayittan once cagrilir', async () => {
     const prisma = buildPrisma(disposition());
     prisma.collectionDispositionExpenseApplication.findMany = jest
       .fn()
@@ -641,13 +644,16 @@ describe('CollectionReversalService.reverseFromPaymentReversed', () => {
       .mockResolvedValueOnce([]);
     prisma.expenseRequest.findFirst = jest
       .fn()
-      .mockResolvedValueOnce({ clientId: 'client-1' })
       .mockResolvedValueOnce({ clientId: 'client-2' })
+      .mockResolvedValueOnce({ clientId: 'client-1' })
       .mockResolvedValue({ totalAmount: new Prisma.Decimal(1000), paidTotal: new Prisma.Decimal(0) }); // K-EK-05 kalan okuması
+    prisma.expenseRequest.findMany = jest.fn().mockResolvedValue([{ id: 'er1', clientId: 'client-2' }, { id: 'er2', clientId: 'client-1' }]);
     await svc(prisma).reverseFromPaymentReversed({ collectionId: 'col1' }, 'case1', CTX);
     expect(prisma.$executeRaw).toHaveBeenCalledTimes(2);
     const keys = (prisma.$executeRaw as jest.Mock).mock.calls.map((c: any[]) => c[1]);
     expect(keys).toEqual(['client-offset:t1:client-1:TRY', 'client-offset:t1:client-2:TRY']);
+    expect((prisma.$executeRaw as jest.Mock).mock.invocationCallOrder[1])
+      .toBeLessThan((prisma.collectionDispositionExpenseApplication.create as jest.Mock).mock.invocationCallOrder[0]);
   });
 
   it('FAZ-1b: reimbursement reversal journal write hatasi fail-closed throw eder', async () => {

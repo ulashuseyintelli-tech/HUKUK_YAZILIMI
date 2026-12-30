@@ -99,13 +99,15 @@ export async function executeCollectionCancelInTransaction(
   }
 
   // K3-L — iptal ↔ mahsup tamamlama yarışı: defter kaydını okumadan ÖNCE dosya kilidi (COL-LOCK-001) ve tahsilat
-  // satırı (FOR UPDATE). Tamamlama yolu ile AYNI sıra (dosya → satır) → kilitlenme yok; önce commit eden kazanır,
+  // satırı. Tamamlama yolu ile AYNI sıra (dosya → satır) → kilitlenme yok; önce commit eden kazanır,
   // diğeri güncel durumu görür (iptal edilmiş tahsilat tamamlanamaz; tamamlanmış tahsilatın defteri iptalde terslenir).
+  // `FOR NO KEY UPDATE`: müvekkile ödeme, ödeme kilidini tutarken tahsilata yabancı anahtar denetimi yapar (KEY SHARE). `FOR UPDATE` onu
+  // bekletir; ödeme → iptal → masraf mahsubu → ödeme döngüsü kurulurdu. Durum değişikliği yine bu kilitte sıraya girer.
   await tx.$executeRaw`
     /* COL-LOCK-001: canonical allocation lock */
     SELECT pg_advisory_xact_lock(hashtextextended(${collection.caseId}, 0))
   `;
-  const lockedRows = await tx.$queryRaw<{ status: string }[]>`SELECT "status" FROM "Collection" WHERE "id" = ${collection.id} FOR UPDATE`;
+  const lockedRows = await tx.$queryRaw<{ status: string }[]>`SELECT "status" FROM "Collection" WHERE "id" = ${collection.id} FOR NO KEY UPDATE`;
   if (lockedRows[0]?.status !== CollectionStatus.CONFIRMED) {
     throw new ConflictException("Tahsilat eşzamanlı değişti; iptal uygulanmadı");
   }
