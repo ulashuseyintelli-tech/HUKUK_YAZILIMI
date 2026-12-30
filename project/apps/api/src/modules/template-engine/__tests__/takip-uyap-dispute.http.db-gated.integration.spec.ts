@@ -24,6 +24,7 @@ import { PdfModule } from '../../pdf/pdf.module';
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { UyapModule } from '../../uyap/uyap.module';
 import { UyapXmlService } from '../../uyap/uyap-xml.service';
+import { TakipUyapDisputeService } from '../takip-uyap-dispute.service';
 import { TemplateEngineModule } from '../template-engine.module';
 import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
@@ -206,14 +207,53 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     expect((await send(odemeEmri)).status).toBe(200);
   });
 
-  it('kanuni faizin kaydedilemeyen oranı: ikisi de durur; ileti kaydı düzelttirmez, avukat kararının da açmadığını söyler', async () => {
+  it('olağan yasal faizli dosya: oran kaleme yazılmadığı hâlde iki taraf aynı doğrulanmış tablodan okur, takip talebi çıkar', async () => {
     const id = await seedCase([{ ortak: { ...KANUNI, interestRate: null } }]);
-    const ret = json(await send(talepYollari(id)[0]));
-    expect({ kod: ret.code, farklar: ret.farklar }).toEqual({ kod: FARK, farklar: [{ alan: 'faiz oranı', takipTalebi: 'yıllık %24', uyap: 'kayıtlı değil' }] });
-    expect(ret.message).toContain('Bu fark alacak kaydı düzeltilerek ya da avukat kararı yazılarak giderilemez');
-    expect(ret.message).not.toContain('düzeltilmelidir');
-    // Kayda bağlı farkta yönlendirme sürer
-    expect(json(await send(talepYollari(await masrafFarki())[0])).message).toContain('alacak kaydı düzeltilmelidir');
+    const talep = talepYollari(id).filter(([ad]) => ad !== 'kayıtlı şablon'); // kayıtlı şablon faiz istenen dosyada basılmaz (55-A)
+    expect(await sonuc(talep)).toEqual(hepsi(talep, 'ÜRETİLDİ'));
+    expect(await sonuc(uyapYollari(id))).toEqual(hepsi(uyapYollari(id), KAPI));
+    expect(await durum(id)).toMatchObject({ durum: 'FARK_YOK', farklar: [] });
+    expect(await kayitlar(id)).toHaveLength(0);
+  });
+
+  it('oran doğrulanmamışsa olağan dosya yine durur', async () => {
+    const id = await seedCase([{ ortak: { ...KANUNI, interestRate: null } }]);
+    await prisma.rateSchedule.updateMany({ where: { tenant: { tenantId }, interestType: 'LEGAL_3095' }, data: { status: 'TASLAK' } });
+    try {
+      for (const neden of Object.values(await sonuc(talepYollari(id)))) expect(neden).not.toBe('ÜRETİLDİ');
+      for (const neden of Object.values(await sonuc(uyapYollari(id)))) expect(['ÜRETİLDİ', KAPI]).not.toContain(neden);
+    } finally {
+      await prisma.rateSchedule.updateMany({ where: { tenant: { tenantId }, interestType: 'LEGAL_3095' }, data: { status: 'DOGRULANDI' } });
+    }
+  });
+
+  // Karşılaştırma aynı değeri kendisiyle karşılaştırmaz: UYAP satırının tek alanı oynatılınca iki belge de durur
+  it.each<[string, Kalem, string[]]>([
+    ['tür', { interestType: 'AVANS' }, ['faiz türü', 'faiz oranı']], ['oran', { interestRate: 25 }, ['faiz oranı']], ['gün', { interestStartDate: '2026-01-31' }, ['faiz başlangıç günü']],
+    ['matrah', { amount: 777.42 }, ['faiz uygulanan tutar']], ['faiz isteği', { interestType: null, interestRate: null, interestStartDate: null }, ['faiz bilgisi']],
+  ])('UYAP satırında yalnız %s farklıysa ikisi de durur', async (_ad, degisen, alanlar) => {
+    const id = await seedCase([{ ortak: { ...KANUNI, interestRate: null } }]);
+    const asil = (TakipUyapDisputeService.prototype as any).exportLines;
+    const casus = jest.spyOn(TakipUyapDisputeService.prototype as any, 'exportLines').mockImplementation(function (this: unknown, ...args: unknown[]) {
+      const sonucu = asil.apply(this, args);
+      return { ...sonucu, lines: sonucu.lines.map((line: object) => ({ ...line, ...degisen })) };
+    });
+    try {
+      await ikisiDeDurur(id, FARK);
+      expect(json(await send(talepYollari(id)[0])).farklar.map((f: { alan: string }) => f.alan)).toEqual(alanlar);
+    } finally {
+      casus.mockRestore();
+    }
+  });
+
+  it.each<[string, Kalem, string[]]>([
+    ['kalemde değişken faize ayrıca yazılmış oran', { interestRate: 25 }, ['faiz oranı']],
+    ['kalemin eski ve yeni tür alanı çelişiyor', { interestType: 'AVANS', interestTypeCode: 'LEGAL_3095' }, ['faiz türü', 'faiz oranı']],
+  ])('gerçek kayıt farkı (%s) iki belgeyi de durdurur', async (_ad, kalem, alanlar) => {
+    const id = await seedCase([{ ortak: { ...KANUNI, interestRate: null } }]);
+    await prisma.claimItem.updateMany({ where: { caseId: id }, data: kalem });
+    await ikisiDeDurur(id, FARK);
+    expect(json(await send(talepYollari(id)[0])).farklar.map((f: { alan: string }) => f.alan)).toEqual(alanlar);
   });
 
   it.each([['KIRA', 'PRINCIPAL', 'kira alacağı'], ['AIDAT', 'PRINCIPAL', 'aidat'], ['PRIM', 'PRINCIPAL', 'prim'], ['KOMISYON', 'EXPENSE', 'komisyon']])(

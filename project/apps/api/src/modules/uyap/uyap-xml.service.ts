@@ -2,11 +2,13 @@ import { BadRequestException, Injectable, NotFoundException, Optional } from '@n
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
 import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary';
+import { filingDayOf } from '../interest-engine/orchestration/claim-item-input';
 import { assertInterestCodesVerified } from '../template-engine/interest-code-gate';
+import { withScheduleRates } from '../template-engine/uyap-line-rates';
 import { assertClaimFullyWritten } from '../template-engine/unwritten-dues';
 import { interestRateUnverifiedError, interestOutsideError, interestUndecidedError, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
 import { mixedInterestPendingError } from '../template-engine/split-interest-sentence';
-import { compareInterestClaims, interestDifferenceMessage, lacksUyapRate, writtenXmlLines } from '../template-engine/takip-talebi-interest-parity';
+import { compareInterestClaims, interestDifferenceMessage, writtenXmlLines } from '../template-engine/takip-talebi-interest-parity';
 import { isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE, resolveProceedingSelection } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
 import { dueSyncSourceDueId } from '../case/due-canonical-overlay';
@@ -329,14 +331,12 @@ export class UyapXmlService {
     if (claim.undecided?.length) throw interestUndecidedError(claim.undecided); // soru 69-A
     if (claim.demanded && claim.rate === null) throw interestRateUnverifiedError(); // soru 6-A
     assertInterestCodesVerified(claim.unverifiedCodes ?? []); // soru 22-A
-    const differences = compareInterestClaims(claim, writtenXmlLines(caseRecord, interestStartOf));
+    const differences = compareInterestClaims(claim, await withScheduleRates(this.rateProvider, tenantId, filingDayOf(caseRecord.caseDate ?? caseRecord.startDate), writtenXmlLines(caseRecord, interestStartOf)));
     const { farklar, engel } = await this.templateEngine.settleTakipUyap(caseRecord.id, tenantId, claim); // soru 23-A: fark kaydedilir, iki belge birlikte durur
     if (differences.length > 0) {
-      // Bu biçim kanuni faizde oran taşımaz (bkz. projectClaimItemInterest): oranı kayda yazmak burada yolu açmaz, kullanıcı boşuna denemesin
-      const rateNote = lacksUyapRate(differences) ? ' Bu çıktı biçimi kanuni faiz oranını yazamadığından alacak kaydına oran girmek bu çıktıyı açmaz.' : '';
       // Dışa aktarım satırlarındaki fark da söylenir; kullanıcı yalnız bu biçimin farkını düzeltip yeniden durmasın
       const all = [...differences, ...farklar.filter((d) => !differences.some((o) => o.alan === d.alan && o.takipTalebi === d.takipTalebi && o.uyap === d.uyap))];
-      throw new BadRequestException({ code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI', message: interestDifferenceMessage(all) + rateNote, farklar: all });
+      throw new BadRequestException({ code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI', message: interestDifferenceMessage(all), farklar: all });
     }
     if (engel) throw new BadRequestException({ code: engel.code, message: engel.message, farklar });
     if (claim.awaitsSplitSentence) throw mixedInterestPendingError(); // soru 53-A
