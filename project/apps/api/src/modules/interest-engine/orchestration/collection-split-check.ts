@@ -3,6 +3,10 @@ import { turkeyCalendarDate } from '../../../common/turkey-calendar';
 import { toCents } from '../allocation/minor-unit';
 import { classifyClaimItemType } from '../classification/claim-item-classifier';
 import { LIVE_LEDGER_PAYMENT, readAccruedInterest, type CaseBalanceReader } from './accrued-interest-coverage';
+import type { CaseBalanceResult } from './case-balance.service';
+
+/** YR-4: ayrımı doğrulanamayan tahsilat varken kalan borç yazılmaz; bütün uçlar aynı cümleyi söyler. */
+export const UNVERIFIED_SPLIT_REASON = 'Tahsilatın anapara / faiz ayrımı doğrulanamadı; kalan borç gösterilmiyor.';
 
 /**
  * YR-4 / YR-4b (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak): kayıtlı mahsubun anapara / faiz ayrımı ana faiz motorunun
@@ -83,4 +87,44 @@ export async function caseAllocationVerified(db: Prisma.TransactionClient, balan
   });
   for (const { id } of collections) if (!(await measureCollectionSplit(db, balances, scope.tenantId, id)).matches) return false;
   return true;
+}
+
+/**
+ * Ayrımı doğrulanamayan dosyada motorun sonucu verilmez (soru 19-A). Zaten hesaplanamayan para birimi kendi nedenini korur;
+ * verilecek sonuç yoksa bakiye aynen döner.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - readVerifiedCaseBalance()
+ * - BalanceDisplayShadowDiffService.compare() → gölge karşılaştırma raporu
+ * </remarks>
+ */
+export function withholdUnverifiedSplit(caseId: string, balance: CaseBalanceResult): CaseBalanceResult {
+  const computed = balance.currencyResults.filter((row) => row.result !== null).map((row) => row.currency);
+  if (computed.length === 0) return balance;
+  return {
+    ...balance,
+    currencyResults: balance.currencyResults.map((row) => (row.result === null ? row : { ...row, result: null, skippedReason: 'COLLECTION_SPLIT_UNVERIFIED' as const })),
+    diagnostics: {
+      ...balance.diagnostics,
+      fatal: [...balance.diagnostics.fatal, { code: 'COLLECTION_SPLIT_UNVERIFIED', caseId }],
+      perCurrency: [...balance.diagnostics.perCurrency, ...computed.map((currency) => ({ currency, code: 'COLLECTION_SPLIT_UNVERIFIED', message: UNVERIFIED_SPLIT_REASON }))],
+    },
+  };
+}
+
+/**
+ * Dışarı verilecek dosya bakiyesi: ayrım doğrulanamıyorsa ya da denetlenemiyorsa sonuçsuz ve nedeniyle döner.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - InterestEngineController.getCaseBalance() → GET /interest-engine/case/:caseId/balance
+ * - InterestEngineController.getCaseBalanceDisplay() → GET /interest-engine/case/:caseId/balance/display
+ * </remarks>
+ */
+export async function readVerifiedCaseBalance(
+  db: Prisma.TransactionClient | undefined, balances: CaseBalanceReader, scope: { tenantId: string; caseId: string }, asOfDate: string,
+): Promise<CaseBalanceResult> {
+  const balance = await balances.computeCaseBalance(scope.tenantId, scope.caseId, asOfDate);
+  return db && (await caseAllocationVerified(db, balances, scope)) ? balance : withholdUnverifiedSplit(scope.caseId, balance);
 }

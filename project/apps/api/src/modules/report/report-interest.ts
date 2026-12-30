@@ -108,8 +108,7 @@ export function otherCurrenciesOf(balance: CaseBalanceResult, currency: string):
   }));
 }
 
-/** YR-4: ayrımı doğrulanamayan tahsilat varken kalan borç yazılmaz (kapak hesabı, yapay zekâ istemi). */
-export const UNVERIFIED_SPLIT_REASON = 'Tahsilatın anapara / faiz ayrımı doğrulanamadı; kalan borç gösterilmiyor.';
+export { UNVERIFIED_SPLIT_REASON } from '../interest-engine/orchestration/collection-split-check';
 
 /** Toplam ve kalan borç yazılamıyorsa nedeni. Faiz bilinse de tutarı ya da para birimi eksik kalem toplamı boş bırakabilir. */
 export function debtUnavailableReason(interest: ReportInterest): string | undefined {

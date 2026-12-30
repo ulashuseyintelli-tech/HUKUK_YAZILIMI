@@ -138,7 +138,9 @@ export type CaseBalanceSkipReason =
    * anapara ve kapsamdaki ödeme YOK. Motor çalıştırılmadı; masraf / fer'i tutarları kayıtlı kaynak tutarıdır, faizleri
    * hesaplanmadı (sıfır SAYILMAZ), nihai bakiye üretilmez. Para birimi yalnız kalemin kendi (destekli) para biriminden.
    */
-  | 'NO_PRINCIPAL_BASIS';
+  | 'NO_PRINCIPAL_BASIS'
+  /** Motor hesapladı; tahsilatın anapara / faiz ayrımı doğrulanamadığı için sonuç verilmiyor (soru 19-A, withholdUnverifiedSplit). */
+  | 'COLLECTION_SPLIT_UNVERIFIED';
 
 export interface CaseBalanceCurrencyResult {
   currency: string;

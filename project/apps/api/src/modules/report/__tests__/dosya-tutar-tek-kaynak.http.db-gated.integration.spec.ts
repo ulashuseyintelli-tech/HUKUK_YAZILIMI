@@ -16,6 +16,7 @@ import { buildScopeApp } from '../../../../test/p3-scope-world';
 import { SENTETIK_DOGRULAMA, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { turkeyToday } from '../../../common/turkey-calendar';
+import { BalanceDisplayShadowDiffModule } from '../../balance-display-shadow-diff/balance-display-shadow-diff.module';
 import { CaseModule } from '../../case/case.module';
 import { ClaimItemModule } from '../../claim-item/claim-item.module';
 import { ClientModule } from '../../client/client.module';
@@ -91,7 +92,7 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
 
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url: url! } } });
-    app = await buildScopeApp(() => db, [CaseModule, ClaimItemModule, ClientModule, CollectionModule, InterestEngineModule, SummaryEngineModule, ReportModule, DocumentModule, TemplateEngineModule]);
+    app = await buildScopeApp(() => db, [BalanceDisplayShadowDiffModule, CaseModule, ClaimItemModule, ClientModule, CollectionModule, InterestEngineModule, SummaryEngineModule, ReportModule, DocumentModule, TemplateEngineModule]);
     bugun = turkeyToday();
     await db.tenant.create({ data: { id: tenantId, name: tenantId, slug: tenantId } });
     const officeId = (await db.office.create({ data: { tenantId, name: 'Sentetik büro' } })).id;
@@ -267,6 +268,17 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     expect(ozetMotoru.unavailableReason).toMatch(/ayrımı doğrulanamadı/);
     expect(etki.unavailableReason).toMatch(/ayrımı doğrulanamadı/);
     expect(ozetMotoru.alternativeScenarios.filter((x: { amount: number | null }) => x.amount !== null)).toEqual([]);
+
+    // Hesap motorunun kendi uçları da aynı kurala uyar: tutar boştur, neden yazılıdır; boş tutar sıfır yazılmaz
+    const ham = await govde(`/interest-engine/case/${caseId}/balance?asOfDate=${bugun}`);
+    expect(ham.currencyResults.map((x: any) => [x.currency, x.result, x.skippedReason])).toEqual([['TRY', null, 'COLLECTION_SPLIT_UNVERIFIED']]);
+    expect(ham.diagnostics.perCurrency.map((x: any) => x.message).join(' ')).toMatch(/ayrımı doğrulanamadı/);
+    const gorunum = await govde(`/interest-engine/case/${caseId}/balance/display?asOfDate=${bugun}`);
+    expect([gorunum.status, gorunum.unavailableReason, gorunum.totals.outstandingAmount]).toEqual(['UNAVAILABLE', 'COLLECTION_SPLIT_UNVERIFIED', null]);
+    expect(gorunum.currencies.map((x: any) => [x.remainingPrincipal, x.interest, x.claimRemaining])).toEqual([[null, null, null]]);
+    const fark = await govde(`/interest-engine/case/${caseId}/balance/display/shadow-diff?asOfDate=${bugun}`);
+    expect(JSON.stringify(fark)).toContain('COLLECTION_SPLIT_UNVERIFIED');
+    expect(borcAlanlari([ham, gorunum, fark.totals.canonical])).toEqual([]); // `totals.legacy`: motordan önceki eski hesap, yalnız karşılaştırma girdisi
   });
 });
 
