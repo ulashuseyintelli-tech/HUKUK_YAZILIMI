@@ -125,7 +125,8 @@ export async function isClientFinanceHidden(
  * Büronun BÜTÜN müvekkillerinin mali izni eksik mi? Sahibi yazılmamış mali kaydın (soru 14-A) varlığını yalnız bu izni tam olan görür.
  * Hiçbir müvekkile izni olmayan kişi, büroda henüz müvekkilli dosya yokken de göremez sayılır (kapalı kural).
  *
- * <remarks>Çağrıldığı yerler: closeFinanceHidden (dosya kapanışı), assertPermanentDeleteAllowedFor (reddin nedeni ne kadar yazılır).</remarks>
+ * <remarks>Çağrıldığı yerler: closeFinanceHidden (dosya kapanışı), assertPermanentDeleteAllowedFor (reddin nedeni ne kadar yazılır),
+ * BankController.assertOfficeFinanceVisible (eşleşmemiş banka hareketi, banka toplamları).</remarks>
  */
 export async function isOfficeFinanceHidden(db: Db | undefined, tenantId: string, userId: string | null | undefined): Promise<boolean> {
   return (await financeClientIds(db, tenantId, userId)).length === 0 || isClientFinanceHidden(db, tenantId, userId, { office: true });
