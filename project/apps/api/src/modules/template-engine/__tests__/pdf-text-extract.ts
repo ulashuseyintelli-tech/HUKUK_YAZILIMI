@@ -194,7 +194,7 @@ export function extractPdfText(pdf: Buffer): PdfTextExtraction {
             if (glyph.trim()) ink = advance;
           }
           words.push(w);
-          placed.push({ text: w, x, x1: x + ink, size, ...(joined ? { joined } : {}) });
+          placed.push({ text: w, x, x1: x + (ink || advance), size, ...(joined ? { joined } : {}) });
           joined = true;
           x += advance;
         } else {
