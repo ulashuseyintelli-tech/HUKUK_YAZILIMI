@@ -94,9 +94,16 @@ describe('F03 kısıtlı profil — yazma izin matrisi ile rotaların karşıla�
     expect(Object.keys(F03_WRITE_ROUTES).filter((key) => key.startsWith('DELETE '))).toEqual([]);
   });
 
-  it('politikada bekleyen ek hak yalnız görev açma izninindir: iki uç, tek tablo; politika listesinde yoktur ve satırın kimliğini değiştirmez', () => {
-    expect(Object.keys(F03_PENDING_DB_WRITE_RIGHTS)).toEqual(['PermissionGrant']);
-    expect(Object.keys(F03_DB_WRITE_RIGHTS)).not.toContain('PermissionGrant');
+  it('politikada bekleyen ek hak iki tablodadır: belge hesap kaydı (yalnız okuma ve ekleme) ve görev açma izni; politika listesinde yoktur', () => {
+    expect(Object.keys(F03_PENDING_DB_WRITE_RIGHTS)).toEqual(['InterestCalculationRecord', 'PermissionGrant']);
+    expect(Object.keys(F03_DB_WRITE_RIGHTS).filter((table) => table in F03_PENDING_DB_WRITE_RIGHTS)).toEqual([]);
+    const model = Prisma.dmmf.datamodel.models.find((item) => item.name === 'InterestCalculationRecord')!;
+    const all = model.fields.filter((field) => field.kind !== 'object').map((field) => field.name).sort();
+    const { SELECT, INSERT: added, ...rest } = F03_PENDING_DB_WRITE_RIGHTS.InterestCalculationRecord;
+    expect([[...SELECT!].sort(), [...(added as readonly string[])].sort(), rest]).toEqual([all, all, {}]);
+  });
+
+  it('görev açma izninin ek hakkı iki uçtadır ve satırın kimliğini değiştirmez', () => {
     expect(Object.entries(F03_WRITE_ROUTES).filter(([, { writes }]) => writes.some((write) => write.startsWith('PermissionGrant:'))).map(([key]) => key))
       .toEqual(['POST /office/view-all-permissions', 'POST /office/view-all-permissions/revoke']);
     const { INSERT, UPDATE } = F03_PENDING_DB_WRITE_RIGHTS.PermissionGrant;

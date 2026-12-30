@@ -16,6 +16,12 @@
 type Columns = true | readonly string[];
 export type F03TableRights = Readonly<{ INSERT?: Columns; UPDATE?: Columns }>;
 
+/** Belgenin dayandığı hesap kaydının bütün sütunları; kayıt yazılırken aynı satır geri okunur. */
+const CALCULATION_RECORD = [
+  'calculationDate', 'caseId', 'createdAt', 'createdById', 'engineVersion', 'id', 'input', 'purpose', 'rateRows', 'rateTableVersion', 'referenceId', 'result',
+  'ruleVersion', 'status', 'tenantId',
+] as const;
+
 /** `true` = tablonun her sütunu. Listede olmayan tabloya yazılamaz. */
 export const F03_DB_WRITE_RIGHTS: Readonly<Record<string, F03TableRights>> = {
   AuditLog: { INSERT: true },
@@ -72,8 +78,13 @@ export const F03_DB_WRITE_RIGHTS: Readonly<Record<string, F03TableRights>> = {
  * kişi kartından verir). Politika listesi bilerek değişmedi: bu hak veritabanında kurulana kadar izin yazan iki uç rol reddi
  * (403 F03_ROLE_DENIED) alır, satır kalmaz ve kimse dosyaya bağlı görev açamaz. Silme ve satırın sahibini, anahtarını, etkisini
  * değiştirme hakkı istenmez.
+ *
+ * `InterestCalculationRecord` (K-14): takip talebi, ödeme / icra emri ve müzekkereler dayandığı faiz hesabını saklar. Hak kurulana kadar bu
+ * belgeler 400 `HESAP_KAYDI_YAZILAMADI` ile nedenini söyleyerek durur; hesapsız belge çıkmaz. Yalnız ekleme ve okuma istenir;
+ * değiştirme ve silmeyi tablo zaten reddeder.
  */
-export const F03_PENDING_DB_WRITE_RIGHTS: Readonly<Record<string, F03TableRights>> = {
+export const F03_PENDING_DB_WRITE_RIGHTS: Readonly<Record<string, F03TableRights & { SELECT?: readonly string[] }>> = {
+  InterestCalculationRecord: { SELECT: CALCULATION_RECORD, INSERT: CALCULATION_RECORD },
   PermissionGrant: {
     INSERT: [
       'createdAt', 'effect', 'grantedByUserId', 'id', 'permissionKey', 'reason', 'scope', 'subjectUserId', 'tenantId', 'updatedAt',

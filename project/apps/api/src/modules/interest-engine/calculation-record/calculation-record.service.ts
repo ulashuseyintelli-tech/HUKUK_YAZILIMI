@@ -77,7 +77,7 @@ const plain = <T>(value: unknown): T => JSON.parse(JSON.stringify(value)) as T;
  * <remarks>
  * Çağrıldığı yerler:
  * - InterestEngineController: GET /interest-engine/records, /records/:id, /records/:id/diff
- * - record(): henüz çağıran yok; belge ve rapor üretimi bağlanınca oradan çağrılacak (aynı transaction verilebilir)
+ * - record(): keepDocumentCalculation() → takip talebi, ödeme / icra emri, müzekkereler ve kayıtlı şablonlar
  * </remarks>
  */
 @Injectable()

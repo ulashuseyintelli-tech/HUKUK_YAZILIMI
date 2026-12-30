@@ -54,8 +54,8 @@ export function f03TestRole(db: PrismaClient, testDatabaseUrl: string) {
     /** Politikada HENÜZ olmayan ek hak (`F03_PENDING_DB_WRITE_RIGHTS`); `create` vermez, isteyen test açıkça kurar. */
     grantPending: () => grantWrites(F03_PENDING_DB_WRITE_RIGHTS),
     async revokePending() {
-      for (const table of Object.keys(F03_PENDING_DB_WRITE_RIGHTS)) {
-        await db.$executeRawUnsafe(`REVOKE INSERT, UPDATE, DELETE ON public."${table}" FROM "${role}"`);
+      for (const [table, { SELECT }] of Object.entries(F03_PENDING_DB_WRITE_RIGHTS)) {
+        await db.$executeRawUnsafe(`REVOKE ${SELECT ? 'SELECT, ' : ''}INSERT, UPDATE, DELETE ON public."${table}" FROM "${role}"`);
       }
     },
 

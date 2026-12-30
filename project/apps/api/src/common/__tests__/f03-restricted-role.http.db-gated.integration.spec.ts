@@ -738,6 +738,11 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
         },
       });
       try {
+        // Belgenin hesap kaydı politikada bekleyen hak ister: kurulana kadar takip talebi nedeniyle durur, satır yazılmaz
+        const stopped = await call('GET', `/template-engine/takip-talebi/case/${caseId}`);
+        expect({ status: stopped.status, code: stopped.body.code }).toEqual({ status: 400, code: 'HESAP_KAYDI_YAZILAMADI' });
+        expect(await db.interestCalculationRecord.count({ where: { tenantId } })).toBe(0);
+        await f03.grantPending();
         await sent();
         const denied: Record<string, unknown> = {};
         const bodies: Record<string, any> = {};
@@ -766,6 +771,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
           expect((await sent()).refusals.join()).toContain('permission denied for table DebtorAddress'); // adresin kendisi ya da geçmişi
         }
       } finally {
+        await f03.revokePending();
         await db.tebligat.delete({ where: { id: tebligat.id } });
         await db.debtorAddress.delete({ where: { id: address.id } });
       }

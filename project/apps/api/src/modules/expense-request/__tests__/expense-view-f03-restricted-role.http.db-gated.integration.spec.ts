@@ -186,7 +186,13 @@ describeDb('FINAL R03 Y-38 — kısıtlı rolle masraf görünümü', () => {
     const uyap = await get(`/documents/case/${caseId}/uyap-xml`);
     expect({ status: uyap.status, code: uyap.body.code, number: JSON.stringify(uyap.body).includes('10000000146') }).toEqual({ status: 400, code: 'UYAP_DOSYASI_VERILMIYOR', number: false });
     expect(await db.auditLog.count({ where: { tenantId, action: 'CASE_DOCUMENT_CLIENT_IDENTITY_ACCESS' } })).toBe(0);
-    const response = await get(`/documents/case/${caseId}/payment-order`);
+    // Hesap kaydı hakkı politikada bekliyor: kurulana kadar belge çıkmaz, nedeni yazılır ve erişim izi kalmaz
+    const stopped = await get(`/documents/case/${caseId}/payment-order`);
+    expect({ status: stopped.status, code: stopped.body.code, message: stopped.body.message }).toEqual({ status: 400, code: 'HESAP_KAYDI_YAZILAMADI', message: expect.stringContaining('veritabanı yetkisi hesap kaydını kapsamıyor') });
+    expect(await db.auditLog.count({ where: { tenantId, action: 'CASE_DOCUMENT_CLIENT_IDENTITY_ACCESS' } })).toBe(0);
+    await f03.grantPending();
+    const response = await get(`/documents/case/${caseId}/payment-order`).then((sent) => sent).finally(() => f03.revokePending());
+    expect(await db.interestCalculationRecord.count({ where: { tenantId, caseId, purpose: 'ODEME_EMRI' } })).toBe(1);
     expect({ status: response.status, code: response.body.code, full: (response.text || String(response.body)).includes('10000000146') }).toEqual({ status: 200, code: undefined, full: true });
     expect(await db.auditLog.count({ where: { tenantId, action: 'CASE_DOCUMENT_CLIENT_IDENTITY_ACCESS', decisionResult: 'ALLOW' } })).toBe(1);
   });

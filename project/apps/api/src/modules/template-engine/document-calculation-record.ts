@@ -37,6 +37,6 @@ export async function keepDocumentCalculation(
     );
   } catch (error) {
     if (!roleRefusal(error)) throw error;
-    throw new BadRequestException({ code: 'HESAP_KAYDI_YAZILAMADI', message: 'Belge üretilmedi: belgenin dayandığı faiz hesabı bu kullanım kipinde kaydedilemiyor.' });
+    throw new BadRequestException({ code: 'HESAP_KAYDI_YAZILAMADI', message: 'Belge üretilmedi: belgenin dayandığı faiz hesabı saklanamıyor; sınırlı kurulumun veritabanı yetkisi hesap kaydını kapsamıyor. Sistem yöneticinize başvurun.' });
   }
 }
