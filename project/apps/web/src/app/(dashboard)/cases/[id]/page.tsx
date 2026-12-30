@@ -1947,7 +1947,10 @@ export default function CaseDetailPage() {
         if (!isPrimaryClientCase(c)) return;
         const currency = c.currency || 'TRY';
         const caseStats = statsOf(currency);
-        caseStats.totalClaim += Number(c.totalClaim) || Number(c.principalAmount) || 0;
+        // Alacak da kendi para biriminde toplanır; `claimTotals` taşımayan eski yanıt biçiminde tek toplam okunur.
+        const claimLines: Array<{ currency: string; total: unknown }> = c.claimTotals
+          ?? [{ currency, total: Number(c.totalClaim) || Number(c.principalAmount) || 0 }];
+        claimLines.forEach((line) => { statsOf(line.currency).totalClaim += Number(line.total) || 0; });
         caseStats.totalCollected += Number(c.totalCollected) || 0;
         caseStats.includesSharedCase ||= hasMultipleCreditors(c);
         // B02-EK-5: masraf, talebin kendi para biriminde toplanır (dosyanın para birimine katılmaz). `expenseTotals`

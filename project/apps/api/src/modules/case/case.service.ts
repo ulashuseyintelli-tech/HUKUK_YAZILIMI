@@ -28,6 +28,7 @@ import { presentInternalClient } from "../client/client-internal-read.presenter"
 import { CLIENT_CASE_MEMBERSHIP_ROLES, clientCaseMembershipWhere } from "../client/client-case-membership";
 import { loadCasePoaCoverage } from "./case-creditor-clients";
 import { loadCaseExpenseSummaries } from "./case-expense-summary";
+import { loadCaseClaimSummaries } from "./case-claim-total";
 import { canChangeCaseClientVisibility, lockCaseClientVisibilityActor } from "./case-client-visibility";
 import { CreateCaseDto, CreateDueDto, UpdateCaseDto, UpdateDueDto, CaseSubCategory, Currency, DueDto, DueType, InterestType, CaseInstrumentInputDto, CaseInstrumentSource, CaseStaffInputDto } from "./dto/case.dto";
 import { Prisma, LegalCaseStatus, InterestType as PrismaInterestType, DocumentSourceType, InterestAccrualStatus, InterestTypeCode, type OfficeApprovalRequest } from "@prisma/client";
@@ -1771,6 +1772,7 @@ export class CaseService {
     const hasValidPoa = await loadCasePoaCoverage(this.prisma, tenantId, cases, now);
     // B02-EK-5: masraf ölçüsü müvekkilin dosyalarıyla ortaktır (iptal hariç; tahsil edilen = kayıtlı ödemeler).
     const expenseSummaryOf = await loadCaseExpenseSummaries(this.prisma, tenantId, cases, expenseScope);
+    const claimSummaryOf = await loadCaseClaimSummaries(this.prisma, tenantId, cases);
     const casesWithExtras = await Promise.all(
       cases.map(async (c) => {
         // Son işlem tarihi
@@ -1788,27 +1790,14 @@ export class CaseService {
         }
         
         // Finansal özet hesapla
-        const [collectionAgg, claimAgg] = await Promise.all([
-          // Tahsilat toplamı
-          // K3-L: yalnız ONAYLI ve mahsubu bekletilmeyen tahsilat "tahsil edilen" sayılır (iptal/iade/taslak ve
-          // mahsubu bekleyen tahsilat toplamı ve tahsilat oranını şişirmez).
-          this.prisma.collection.aggregate({
-            where: { caseId: c.id, status: "CONFIRMED", ...EXCLUDE_ALLOCATION_HELD_COLLECTIONS },
-            _sum: { amount: true },
-          }),
-          // Toplam alacak (ClaimItem'lardan - demandedAmount toplamı)
-          this.prisma.claimItem.aggregate({
-            where: { caseId: c.id },
-            _sum: { demandedAmount: true },
-            _count: true,
-          }),
-        ]);
+        // K3-L: yalnız ONAYLI ve mahsubu bekletilmeyen tahsilat "tahsil edilen" sayılır (iptal/iade/taslak ve
+        // mahsubu bekleyen tahsilat toplamı ve tahsilat oranını şişirmez).
+        const collectionAgg = await this.prisma.collection.aggregate({
+          where: { caseId: c.id, status: "CONFIRMED", ...EXCLUDE_ALLOCATION_HELD_COLLECTIONS },
+          _sum: { amount: true },
+        });
         
         const totalCollected = Number(collectionAgg._sum?.amount || 0);
-        // Toplam alacak: ClaimItem varsa oradan, yoksa principalAmount'tan
-        const totalClaim = claimAgg._count > 0
-          ? Number(claimAgg._sum?.demandedAmount ?? 0)
-          : Number(c.principalAmount ?? 0);
         
         // Borçu adresleriyle birlikte döndür
         const debtorsWithAddress = c.debtors.map((d: any) => ({
@@ -1827,7 +1816,7 @@ export class CaseService {
           lastCollectionDate: lastCollectionDate?.toISOString() || null,
           daysUntilPassive,
           // Finansal özet
-          totalClaim,
+          ...claimSummaryOf(c), // totalClaim, claimTotals
           totalCollected,
           // totalExpense, expenseCollected, expenseTotals (null → bkz. CaseExpenseSummary)
           ...expenseSummaryOf(c),

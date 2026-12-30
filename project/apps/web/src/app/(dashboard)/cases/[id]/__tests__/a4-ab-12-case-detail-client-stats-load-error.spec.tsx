@@ -385,6 +385,19 @@ describe('Müvekkil iş kartı drawer — ortak alacaklı dosyalar (FINAL-R01 B1
     expect(digits(panelValue('Finansal Durum', 'Alacak'))).toBe('1000');
   });
 
+  it('para birimi karışık dosyanın alacağı kendi para birimlerine yazılır; asıl alacak alanı onun yerine konmaz', async () => {
+    mocked.getCases.mockResolvedValue({ data: [
+      { ...PRIMARY, principalAmount: 99999, totalClaim: null, claimTotals: [{ currency: 'TRY', total: 36500 }, { currency: 'USD', total: 777 }] },
+      { ...PRIMARY, id: 'k-iptal', principalAmount: 88888, totalClaim: 0, claimTotals: [] },
+    ] });
+    renderPage();
+    await openClientDrawer();
+
+    await waitFor(() => expect(panelValue('Dosya Yoğunluğu', 'Toplam')).toBe('2'));
+    const amounts = screen.getAllByText('Alacak').map((label) => digits(label.previousElementSibling?.textContent ?? null)).filter(Boolean);
+    expect(amounts).toEqual(['36500', '777']);
+  });
+
   it('karşı örnek: iki dosya da birincil müvekkilin ise sayı ve tutar bugünkü gibi toplanır', async () => {
     mocked.getCases.mockResolvedValue({ data: [PRIMARY, row('k-birincil-2', { clientId: TEST_CLIENT.id, client: { id: TEST_CLIENT.id, name: TEST_CLIENT.name }, totalClaim: 5000 })] });
     renderPage();

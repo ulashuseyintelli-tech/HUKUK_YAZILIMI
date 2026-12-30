@@ -71,7 +71,9 @@ interface ClientCaseRow {
   caseStatus?: string | null;
   /** FINAL-R01 B13-b-fx: dosyanın para birimi kodu (sunucu satırda döner); tutarlar bu kodla biçimlenir, çevrilmez. */
   currency?: string | null;
+  /** null: kalemler birden çok para biriminde; tutarlar `claimTotals`ta ayrı ayrı. */
   totalClaim?: number | null;
+  claimTotals?: Array<{ currency: string; total: number }> | null;
   totalCollected?: number | null;
   /** CL-R06: müvekkilin bu dosyadaki rolü (ortak alacaklı etiketi için). */
   clientRole?: 'ALACAKLI' | 'ORTAK_ALACAKLI' | null;
@@ -579,7 +581,9 @@ export function ClientProfile({ clientId }: ClientProfileProps) {
                       <div>
                         <p className="text-gray-500">Toplam Alacak</p>
                         <p className="font-medium">
-                          {fmtCaseAmount(c.totalClaim, c.currency)}
+                          {c.totalClaim == null && c.claimTotals?.length
+                            ? c.claimTotals.map((line) => fmtCaseAmount(line.total, line.currency)).join(' + ')
+                            : fmtCaseAmount(c.totalClaim, c.currency)}
                           {c.hasMultipleCreditors && caseTotalLabel}
                         </p>
                       </div>
