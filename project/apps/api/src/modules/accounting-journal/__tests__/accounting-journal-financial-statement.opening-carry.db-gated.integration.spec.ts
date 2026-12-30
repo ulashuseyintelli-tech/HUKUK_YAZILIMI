@@ -134,6 +134,8 @@ describeDb('Muhasebe Defteri: açılış devri (gerçek PostgreSQL)', () => {
 
     // Onay kararı müvekkillerin mali iznini de ister (soru 17-B).
     await grantClientFinance(prisma, tenant.id, user.id, ...creditors.map((creditor) => creditor.clientId));
+    // Ödeme talebini açan da izni taşır: talep, izni kendi işleminde yeniden okur (soru 17-B).
+    await grantClientFinance(prisma, tenant.id, requester.id, ...creditors.map((creditor) => creditor.clientId));
 
     const total = payables.reduce((sum, amount) => sum.plus(D(amount)), D(0));
     const collection = await prisma.collection.create({

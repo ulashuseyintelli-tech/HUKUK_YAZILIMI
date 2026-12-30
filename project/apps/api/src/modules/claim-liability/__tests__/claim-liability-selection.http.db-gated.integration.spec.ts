@@ -213,7 +213,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — seçim, onay ve ge�
         date: '2026-09-20T09:00:00.000Z',
         ...(caseDebtorId ? { caseDebtorId } : {}),
       } as CreateCollectionDto,
-      `actor-${f.tenantId}`,
+      f.requesterUserId, // gerçek ve izinli kişi: tahsilat girişi mali izni kendi işleminde okur (soru 17-B)
     );
 
   const sets = (f: Fixture) =>

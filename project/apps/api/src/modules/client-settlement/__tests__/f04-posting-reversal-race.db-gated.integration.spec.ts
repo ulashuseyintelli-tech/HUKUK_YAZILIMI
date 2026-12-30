@@ -25,7 +25,7 @@ import { executeCollectionCancelInTransaction } from '../../collection/collectio
 import { clientOffsetLockKey } from '../expense-remaining-lock';
 import { payoutLockKey } from '../payout-lock';
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest/domain-event-ingest.service';
-import { appointFinanceManager, appointSecondFinanceApprover } from '../../../../test/finance-access';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { withFinanceRule } from '../../work-scope-permission/__tests__/finance-rule.fixture';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
@@ -320,6 +320,7 @@ describeWithDatabase('F04: posting / cancellation / reversal race on real Postgr
       data: { tenantId: tenant.id, type: 'PERSON', name: `F04 Client ${sfx}` },
       select: { id: true },
     });
+    await grantClientFinance(prisma, tenant.id, user.id, client.id); // kesinleştirme izni kilit altında da ister (soru 17-B); yarış izinli kişiyle ölçülür
     const kase = await prisma.case.create({
       data: {
         tenantId: tenant.id,
