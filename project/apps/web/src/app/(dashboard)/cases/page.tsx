@@ -1835,7 +1835,8 @@ export default function CasesPage() {
 
 
   return (
-    <div className="h-full flex flex-col overflow-hidden">
+    // Dar ekranda süzgeçler ekranı doldurur, tabloya yer kalmaz; orada sayfanın tamamı kayar. Alçak pencerede de tablo ezilmez, sayfa kayar.
+    <div className="flex flex-col lg:h-full lg:overflow-x-clip">
       {casesLoadError && cases.length > 0 && (
         /* WSMR-A4o: liste ZATEN yukluyken bir YENILEME basarisiz olursa mevcut
            veri SILINMEZ — yalnizca bu gorunur uyari belirir (tablo govdesindeki
@@ -2584,8 +2585,8 @@ export default function CasesPage() {
         </div>
       )}
 
-      {/* Tablo */}
-      <div className="flex-1 overflow-auto border rounded-lg">
+      {/* Tablo. pb-24: son satır, kayan "Hızlı İşlemler" düğmesinin üstüne kadar kaydırılabilir; klavyeyle gelince de orada durur. */}
+      <div className="overflow-auto border rounded-lg pb-24 scroll-pb-24 lg:flex-1 lg:min-h-80">
         <table className="w-full text-sm">
           <thead className="bg-muted sticky top-0 z-10 shadow-sm">
             <tr className="border-b">

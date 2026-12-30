@@ -269,9 +269,9 @@ dbDescribe('Soru 17 — müvekkil mali kaydının varlığını açan izler (ger
     const [without, withRecord] = [await remove(plain.caseId), await remove(paid.caseId)];
     expect(without[0]).toBe(403); // soru 68 (B): silme önce bütün müvekkillerin mali iznini ister
     expect(withRecord).toEqual(without);
-    expect(without[1]).not.toMatch(/belge|ödemesi/);
+    expect(without[1]).not.toMatch(/belge|ödeme/);
     await w.allow(w.admin, w.b);
-    expect((await remove(paid.caseId))[1]).toContain('1 müvekkil ödemesi');
+    expect((await remove(paid.caseId))[1]).toContain('1 müvekkile ödeme');
     expect((await remove(plain.caseId))[1]).toContain('1 belge');
   });
 

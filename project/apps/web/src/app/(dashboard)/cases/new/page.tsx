@@ -2131,7 +2131,8 @@ export default function NewCasePage() {
   );
 
   return (
-    <div className="flex flex-col" style={{ height: 'calc(100vh - 120px)' }}>
+    // En az yükseklik: alçak ekranda (yatay telefon) form alanı sıfıra inmez, sayfa kayar.
+    <div className="flex min-h-[540px] flex-col" style={{ height: 'calc(100vh - 120px)' }}>
       {loadFailures.length > 0 && (
         /* WSMR-A4l: dogrulanamayan kaynaklar ISIMLE gorunur ve HER adimda
            gorunur kalir. Bos secim havuzu "kayit yok" olarak yorumlanamaz;
@@ -3245,7 +3246,7 @@ export default function NewCasePage() {
           <div
             data-testid="wizard-footer"
             className={`flex flex-col sm:flex-row justify-between gap-3 border-t ${
-              currentStep === steps.length - 1 ? "mt-2 pt-2 mb-1 sm:pr-24" : "mt-8 pt-4 mb-16"
+              currentStep === steps.length - 1 ? "mt-2 pt-2 mb-1 pr-24" : "mt-8 pt-4 mb-16"
             }`}
           >
             <button type="button" onClick={prevStep} className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-gray-100 border border-gray-300 text-gray-700 font-medium rounded-lg hover:bg-gray-200 hover:border-gray-400 transition-colors order-2 sm:order-1"><ArrowLeft className="h-4 w-4" /> Geri</button>

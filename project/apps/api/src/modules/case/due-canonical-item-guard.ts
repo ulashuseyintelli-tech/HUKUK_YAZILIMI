@@ -89,6 +89,8 @@ export interface DueRowForCanonicalGuard {
   readonly interestRate: unknown;
   readonly interestStartDate: Date | null;
   readonly interestEndDate: Date | null;
+  /** false: satır "faiz işlemez" kayıtlı. */
+  readonly accruesInterest?: boolean;
   readonly sortOrder: number;
 }
 
@@ -115,6 +117,7 @@ export interface DueNormalizedInterestWrite {
   readonly interestTypeCode?: string | null;
   readonly interestType?: string | null;
   readonly interestRate?: number | null;
+  readonly accruesInterest?: boolean;
 }
 
 export interface DueCanonicalUpdatePlan {
@@ -290,6 +293,9 @@ export function planDueOnlyEffectiveChange(input: {
     }
     if (has(normalizedInterest, 'interestRate') && !sameDecimal(normalizedInterest.interestRate, due.interestRate)) {
       fields.add('interestRate');
+    }
+    if (has(normalizedInterest, 'accruesInterest') && normalizedInterest.accruesInterest !== (due.accruesInterest ?? true)) {
+      fields.add('interestAccrualStatus');
     }
     if (has(request, 'interestStartDate') && request.interestStartDate && !sameInstant(request.interestStartDate, due.interestStartDate)) {
       fields.add('interestStartDate');

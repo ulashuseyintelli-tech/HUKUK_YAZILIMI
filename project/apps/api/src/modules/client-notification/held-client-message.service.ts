@@ -33,6 +33,13 @@ export interface HeldClientMessage {
 export interface HeldClientMessages { canSend: boolean; blockedReason: string | null; messages: HeldClientMessage[] }
 
 const NOT_FOUND = 'Gönderilmeyi bekleyen ileti bulunamadı';
+/** Dosya bağı olmayan (görünümü kapatılmış dosya personeli dahil), var olmayan ve başka büronun dosyasında yanıt aynıdır; hangisi olduğu ve bekleyen ileti olup olmadığı yazılmaz. */
+const CASE_NOT_OPEN = {
+  code: 'HELD_MESSAGE_CASE_NOT_ASSIGNED',
+  message:
+    'Bekleyen müvekkil iletilerini yalnız dosyanın avukatı ve dosyayı görme izni olan dosya personeli görebilir. Sizde bu koşul sağlanmıyor ya da dosya kayıtlı değil. ' +
+    'Bu uyarı, dosyada bekleyen ileti bulunduğu anlamına gelmez.',
+} as const;
 const NOT_RESPONSIBLE = {
   code: 'HELD_MESSAGE_NOT_RESPONSIBLE', message: 'İleti gönderilmedi. Mali iletiyi yalnız dosyanın sorumlu avukatı gönderebilir.',
 } as const;
@@ -116,7 +123,7 @@ export class HeldClientMessageService {
 
   private async assertCase(db: Db, { tenantId, userId }: HeldMessageActor, caseId: string) {
     if (!(await db.case.findFirst({ where: await clientCaseObjectScope(db, tenantId, userId, caseId), select: { id: true } }))) {
-      throw new NotFoundException('Dosya bulunamadı');
+      throw new NotFoundException(CASE_NOT_OPEN);
     }
   }
 

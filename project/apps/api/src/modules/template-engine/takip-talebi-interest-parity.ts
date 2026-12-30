@@ -4,6 +4,7 @@ import { dueSyncSourceDueId } from '../case/due-canonical-overlay';
 import { itemDemandsInterest } from './interest-rate-gate';
 import { splitInterestDemand } from './split-interest-sentence';
 import { getClaimItemTypeLabel, isPrincipalClaimType, isTemplateEligibleClaimItem } from './template-case-classification';
+import type { UnwrittenClaim } from './unwritten-dues';
 
 /**
  * Takip talebi ile UYAP'a verilecek dosyanın faiz isteğini alan alan karşılaştırır (S19). SAF: hiçbir kaynağa üstünlük
@@ -30,6 +31,8 @@ export interface TakipTalebiInterestClaim {
   readonly undecided?: readonly string[];
   /** Faizi yazılı nafaka satırı takip talebine girmiyor; UYAP dosyası da durur. */
   readonly outsideItems?: boolean;
+  /** Kayıtlı olduğu hâlde takip talebine girmeyen alacak; UYAP dosyası da durur. */
+  readonly unwrittenClaim?: UnwrittenClaim;
   /** Faizli ve faizsiz kalem birlikte: takip talebi ayrı cümle onayını beklediğinden UYAP dosyası da bekler (soru 53-A). */
   readonly awaitsSplitSentence?: boolean;
   /** Faizli ve faizsiz kalem birlikte: kalemler toplamla değil tek tek karşılaştırılır; faizsiz kalem fark sayılmaz. */

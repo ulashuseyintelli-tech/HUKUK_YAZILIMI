@@ -147,7 +147,7 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
       await prisma.claimItem.create({
         data: {
           tenantId, caseId, itemType: 'PRINCIPAL', originalAmount: 1000, demandedAmount: 1000, amount: 1000, currency: 'TRY',
-          description: 'Sentetik asıl alacak', status: item.status ?? 'ACTIVE', interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestStartDate: new Date('2026-02-01'),
+          description: 'Sentetik asıl alacak', dueDate: new Date('2026-02-01'), status: item.status ?? 'ACTIVE', interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestStartDate: new Date('2026-02-01'),
           ...(item.ilam ? { metadata: { ilam: item.ilam } } : {}),
           ...(item.issueDate ? { issueDate: new Date(item.issueDate) } : {}),
           ...(item.extra ?? {}),
@@ -443,8 +443,16 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
 
     it('türü belli kambiyo dosyası üretilmeye devam eder', async () => {
       const KANUNI = { metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } }; // kanuni faiz açıkça seçilmiş (soru 22-A: ticari faizde belge çıkmaz)
-      await expectProduced(casePaths(await seedCase({ proceedingType: 'CAMBIO', ...KANUNI }, { instruments: [CEK] }), ['takip-talebi', 'odeme-emri']));
-      await expectProduced(casePaths(await seedCase({ proceedingType: 'CAMBIO', type: 'BOND', ...KANUNI }), ['takip-talebi', 'odeme-emri']));
+      // Çek metni sabit sözle tazminat ister: tazminat kalemi yoksa yalnız o biçim durur. Faiz cümlesi kayıttan yazıldığından senet metni çıkar
+      const metindenKurulan = ([yol]: Path) => ['metin takip-talebi', 'eski PDF ucu'].includes(yol);
+      const yollar = casePaths(await seedCase({ proceedingType: 'CAMBIO', ...KANUNI }, { instruments: [CEK] }), ['takip-talebi', 'odeme-emri']);
+      await expectProduced(yollar.filter((yol) => !metindenKurulan(yol)));
+      await expectRejected(yollar.filter(metindenKurulan), 'CEK_TAZMINATI_KALEMI_YOK', ['çek tazminatı kalemi yok']);
+      const senet = await seedCase({ proceedingType: 'CAMBIO', type: 'BOND', ...KANUNI });
+      await expectProduced(casePaths(senet, ['takip-talebi', 'odeme-emri']));
+      const metin = String(json(await call(['', 'GET', `/template-engine/takip-talebi/case/${senet}`])).content);
+      expect(metin).toContain('(YASAL)');
+      expect(metin).not.toMatch(/ticari faiz/i);
     });
   });
 
@@ -630,18 +638,27 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
       });
     });
 
-    it('türü belirsiz ya da karışık kambiyo dosyası kapı dışındaki uçlardan da çıkmaz; türü belli dosya çıkar', async () => {
+    it('türü belirsiz ya da karışık kambiyo dosyası kapı dışındaki uçlardan da çıkmaz; türü belli dosyada UYAP çıktıları senet bilgisini yazamadığı için durur, ötekiler çıkar', async () => {
       const cek = { instrumentType: 'CEK', serialNo: 'S-1', amount: 1000, currency: 'TRY', issueDate: new Date('2026-01-02') };
       const kambiyo = { proceedingType: 'CAMBIO' };
       await expectOutsideRejected(await seedCase(kambiyo), 'belge türü (çek / senet) belirlenemedi');
       await expectOutsideRejected(await seedCase(kambiyo, { instruments: [cek, { ...cek, instrumentType: 'BONO', serialNo: 'S-2' }] }), 'belge türü (çek / senet) belirlenemedi');
-      for (const instrumentType of ['CEK', 'BONO']) {
-        const [disaAktarim, ...digerleri] = outsidePaths(await seedCase(kambiyo, { items: [FAIZSIZ], instruments: [{ ...cek, instrumentType }] }));
-        await expectProduced(digerleri);
-        // Eski dışa aktarım senet kaydı olan dosyada bundan bağımsız, önceden var olan korumayla durur
-        await expectRejected([disaAktarim], 'LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE', []);
+      // UYAP çıktıları çek / senedi yazamaz; yazmadan üretmek kambiyo dosyasını senetsiz, genel haciz mahiyetiyle göndermek olurdu.
+      const dosyalar = [
+        ...(await Promise.all(['CEK', 'SENET', 'BONO', 'POLICE'].map((instrumentType) => seedCase(kambiyo, { items: [FAIZSIZ], instruments: [{ ...cek, instrumentType }] })))),
+        await seedCase({ ...kambiyo, type: 'BOND' }, { items: [FAIZSIZ] }), // senet kaydı hiç girilmemiş kambiyo takibi
+        await seedCase({ proceedingType: 'GENERAL_EXECUTION' }, { items: [FAIZSIZ], instruments: [cek] }), // çeke dayanan genel haciz
+      ];
+      for (const caseId of dosyalar) {
+        const yollar = outsidePaths(caseId);
+        const uyap = yollar.filter(([ad]) => ad.startsWith('UYAP '));
+        expect(uyap).toHaveLength(3);
+        await expectRejected(uyap, 'LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE', ['çek / senet bilgilerini yazamadığı için UYAP dosyası oluşturulmadı', 'dosya sayfasından']);
+        await expectProduced(yollar.filter((yol) => !uyap.includes(yol)));
+        const gonderim = await post(`/uyap/xml/submit/${caseId}`);
+        expect(gonderim.body).not.toMatchObject({ success: true });
+        expect((await get(`/uyap-export/validate/${caseId}`)).body.isValid).toBe(false);
       }
-      await expectProduced(outsidePaths(await seedCase({ ...kambiyo, type: 'BOND' }, { items: [FAIZSIZ] })));
     });
   });
 
@@ -682,7 +699,11 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
 
     it('kambiyo taslağında belge türü belirsizse hiçbir biçim üretilmez; tür belliyse üretilir', async () => {
       expect(await statuses(DRAFT_PATHS, draft('KAMBIYO', 'GENEL'))).toEqual(all(DRAFT_PATHS, 'BELGE_TURU_BELIRSIZ'));
+      // Metin biçimi de faizi seçilen türle yazar: "ticari faizi" sabit sözü kalmadı, hiçbir biçim çelişkiyle durmaz
       expect(await statuses(DRAFT_PATHS, draft('KAMBIYO', 'SENET'))).toEqual(all(DRAFT_PATHS, 201));
+      const metin = await post('/template-engine/takip-talebi', draft('KAMBIYO', 'SENET'));
+      expect(String(metin.body.content)).toContain('(YASAL)');
+      expect(String(metin.body.content)).not.toMatch(/ticari faiz/i);
     });
 
     it('ilamsız taslak üretilir; icra emri taslağı ilam bilgisi taşıyamadığından üretilmez', async () => {

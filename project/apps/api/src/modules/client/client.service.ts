@@ -42,7 +42,9 @@ import { activePoaWindow } from './client-poa-validity';
 import { effectiveClientIdentityNo } from './client-effective-identity';
 import { withClientCaseCounts } from './client-case-membership';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
-import { financeClientIds, withFinanceCases } from '../work-scope-permission/client-finance-scope';
+import { financeClientIds, STATEMENT_ADDRESS_FINANCE_DENIED, withFinanceCases } from '../work-scope-permission/client-finance-scope';
+import { clientFinanceHiddenInTx } from '../work-scope-permission/second-finance-approver';
+import { clientEmailDestinationChanged } from '../client-notification/client-email-recipient';
 import { notificationFinanceWhere } from '../work-scope-permission/notification-finance-scope';
 import { clientUpdateBusinessPayload, requireClientUpdateVersion, clientVersionConflict } from './client-update-version';
 import { assertNoMaskedClientWrite } from './client-masked-write-guard';
@@ -2027,6 +2029,10 @@ export class ClientService {
     let result: Awaited<ReturnType<ClientService['mutationResult']>>;
     try {
     result = await this.prisma.$transaction(async (tx) => {
+      // Soru 17 (B): ekstre müvekkilin kayıtlı e-postasına gider. E-posta alanı taşıyan istekte mali izin işlemin başında (izin uçlarıyla
+      // aynı kilit sırası) okunur; ret yalnız ekstrenin gideceği adres ya da kayıtlı adresler GERÇEKTEN değişince, yazımlardan sonra aşağıda verilir ve hepsi geri alınır.
+      const emailSent = data.email !== undefined || data.emails !== undefined || !!data.phones?.some((p: any) => p?.type === 'EMAIL');
+      const financeHidden = emailSent && (await clientFinanceHiddenInTx(tx, tenantId, actor?.userId, { clientIds: [id] }));
       const objectScope = await clientObjectScope(tx, tenantId, actor?.userId);
       await assertClientObjectScope(tx, tenantId, actor?.userId, id);
       // P0.5: tenant-scoped write — update() whereUnique tenantId taşıyamaz; updateMany {id,tenantId} guard.
@@ -2196,6 +2202,12 @@ export class ClientService {
       if (contacts.length > 0) {
         await tx.clientContact.createMany({ data: contacts });
       }
+    }
+
+    if (financeHidden) {
+      const stored = await tx.client.findFirst({ where: { id, tenantId }, select: { email: true, contacts: { select: { type: true, isPrimary: true, value: true } } } });
+      // `existing` sürüm koşuluyla yazılan satırın eski hâlidir (`version: expectedVersion`).
+      if (!stored || clientEmailDestinationChanged(existing, stored)) throw new ForbiddenException(STATEMENT_ADDRESS_FINANCE_DENIED);
     }
 
     // VER-02: data.addresses[] yalnız bu müvekkilin HENÜZ hiç ClientAddress satırı yoksa

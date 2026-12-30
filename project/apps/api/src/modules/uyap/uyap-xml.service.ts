@@ -3,12 +3,14 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
 import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary';
 import { assertInterestCodesVerified } from '../template-engine/interest-code-gate';
+import { assertClaimFullyWritten } from '../template-engine/unwritten-dues';
 import { interestRateUnverifiedError, interestOutsideError, interestUndecidedError, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
 import { mixedInterestPendingError } from '../template-engine/split-interest-sentence';
 import { compareInterestClaims, interestDifferenceMessage, lacksUyapRate, writtenXmlLines } from '../template-engine/takip-talebi-interest-parity';
 import { isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE, resolveProceedingSelection } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
 import { dueSyncSourceDueId } from '../case/due-canonical-overlay';
+import { exportNeedsInstrumentData, instrumentDataUnavailableError } from '../template-engine/uyap-instrument-gate';
 import { resolveClientAddress } from '../client/client-address-resolver';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { protectCaseDocumentClients } from '../client/client-document-identity';
@@ -59,7 +61,9 @@ export class UyapXmlService {
   /// - UyapController.submitXmlToUyap() → POST /uyap/xml/submit/:caseId
   /// </remarks>
   async generateFromCase(caseId: string, tenantId: string, reader?: Reader): Promise<string> {
-    await this.readCase(caseId, tenantId, reader);
+    const { caseRecord } = await this.readCase(caseId, tenantId, reader);
+    // Genel kapı bir gün açılsa da çek / senet dosyası, senet verisinin aktarımı doğrulanmadan çıkmaz
+    if (exportNeedsInstrumentData(caseRecord)) throw instrumentDataUnavailableError();
     throw uyapFileNotAvailableError();
   }
 
@@ -100,6 +104,7 @@ export class UyapXmlService {
         },
         claimItems: true,
         dues: true, // kalem kaydı olmayan eski dosyada faiz oranı kapısı
+        caseInstruments: { select: { id: true } },
         formType: true,
         mahiyetTipi: true,
         takipTuru: { select: { code: true } },
@@ -335,6 +340,7 @@ export class UyapXmlService {
     }
     if (engel) throw new BadRequestException({ code: engel.code, message: engel.message, farklar });
     if (claim.awaitsSplitSentence) throw mixedInterestPendingError(); // soru 53-A
+    assertClaimFullyWritten(claim.unwrittenClaim);
   }
 
   private projectClaimItemInterest(claimItem: any, interestStartOf?: FilingInterestStart): UyapCheckFaiz | undefined {

@@ -322,7 +322,7 @@ export class TemplateEngineController {
   /** Taslağın metin biçimi: elle yazılan numara denetlenir, not metnin başına yazılır. */
   private async draftText(dto: GenerateTakipTalebiDto, tenantId: string, userId: string): Promise<GeneratedDocument> {
     assertClientDraftRequirements(dto, 'takip-talebi');
-    const data = await this.draftClientIdentity.checkTypedNumbers(await this.templateEngineService.resolveDraftInterest(dto as TemplateData, tenantId), { tenantId, userId, format: 'TEXT', caseId: dto.identityCaseId });
+    const data = await this.draftClientIdentity.checkTypedNumbers(await this.templateEngineService.resolveDraftInterest(dto as TemplateData, tenantId, 'takip-talebi', 'TEXT'), { tenantId, userId, format: 'TEXT', caseId: dto.identityCaseId });
     return this.templateEngineService.withIdentityNotice(this.templateEngineService.generateTakipTalebi(data), data);
   }
 

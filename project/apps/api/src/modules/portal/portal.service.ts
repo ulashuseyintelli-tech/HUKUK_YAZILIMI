@@ -34,6 +34,7 @@ import {
 import { clearPasswordChangeAttempts, takePasswordChangeAttempt } from "./portal-password-change-limit";
 import { ACTIVE_TENANT_LIFECYCLE, isLoginableLifecycle } from "../tenant/tenant-lifecycle";
 import { CLIENT_REACTIVATION_UNAVAILABLE } from "../client-notification/inactive-client";
+import { clientFinanceHiddenInTx, PORTAL_ACCESS_FINANCE_DENIED } from "../work-scope-permission/second-finance-approver";
 
 /**
  * D5-DIAG-R01 — hesap açma / yeniden açma transaction'ı. Adres kilidinden sonraki çakışma ölçümü, kilidi bekleyen isteğin
@@ -391,6 +392,11 @@ export class PortalService {
     }
   }
 
+  /** Hesap açma / yeniden açma işleminin İLK işi: aktörün mali izni, izin uçlarıyla aynı kilit altında okunur. Caller: createPortalUser. */
+  private async assertPortalFinanceInTx(tx: Prisma.TransactionClient, userId: string | undefined, tenantId: string, clientId: string): Promise<void> {
+    if (await clientFinanceHiddenInTx(tx, tenantId, userId, { clientIds: [clientId] })) throw new ForbiddenException(PORTAL_ACCESS_FINANCE_DENIED);
+  }
+
   /**
    * Portal kullanıcısı oluştur
    *
@@ -419,6 +425,8 @@ export class PortalService {
 
     // Task 10-S: yetkisiz aktör hiçbir yazma yapmaz (mutasyondan/audit'ten ÖNCE).
     await this.assertCanManagePortalAccess(actor?.userId, tenantId);
+    // Owner kararı 27.12.2026, soru 17 (B): parolayı belirleyen kişi portala girebilir; müvekkilin mali iznini ister.
+    // İzin aşağıda, iki yazımın da işleminde ilk iş olarak okunur (`assertPortalFinanceInTx`).
 
     // FINAL-R01 B06-a2 (F08 R03 §3.17 ilkesi): maskeli gösterim değeri portal hesabının giriş adresi olamaz. Büro
     // müvekkil listesi e-postayı maskeli döndürür; o değer geri gelirse hesap açma / yeniden açma reddedilir. Kural
@@ -475,6 +483,7 @@ export class PortalService {
       // before/after diff snapshot'ı da tx içinde okunur (atomik boundary, race azaltır); audit
       // yazılamazsa rollback → audit'siz erişim açma kalmaz (C0-a deseni).
       await this.prisma.$transaction(async (tx) => {
+        await this.assertPortalFinanceInTx(tx, actor?.userId, tenantId, clientId);
         await this.assertCanManagePortalAccessInTx(tx, actor?.userId, tenantId); // K4-3: ilk yazmadan ÖNCE
         const before = await lockClientPortalState(tx, tenantId, clientId);
         await this.assertPortalAccountScope(tx, actor?.userId, tenantId, clientId); // Y-18: kilit altında, ilk yazmadan ÖNCE
@@ -518,6 +527,7 @@ export class PortalService {
 
     // C0 bypass fix: portalUser create + client erişim-bayrağı + audit AYNI transaction.
     const portalUserId = await this.prisma.$transaction(async (tx) => {
+      await this.assertPortalFinanceInTx(tx, actor?.userId, tenantId, clientId);
       await this.assertCanManagePortalAccessInTx(tx, actor?.userId, tenantId); // K4-3: ilk yazmadan ÖNCE
       const before = await lockClientPortalState(tx, tenantId, clientId);
       await this.assertPortalAccountScope(tx, actor?.userId, tenantId, clientId); // Y-18: kilit altında, ilk yazmadan ÖNCE

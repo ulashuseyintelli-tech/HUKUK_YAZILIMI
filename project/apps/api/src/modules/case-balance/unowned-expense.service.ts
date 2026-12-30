@@ -14,6 +14,7 @@ import { approvalRequestedMessage } from '../office-approval/office-approval-blo
 import { OfficeApprovalDomainSyncService } from '../office-approval/office-approval-domain-sync.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
+import { assertClientFinanceVisibleInTx } from '../work-scope-permission/second-finance-approver';
 import { listAdvanceEvidence, requireAdvanceEvidence } from './advance-evidence';
 import { assertAdvanceActor, isAdvanceActor } from './balance-ledger-owner';
 import type { RecordUnownedExpenseDto } from './unowned-expense.dto';
@@ -121,7 +122,7 @@ export class UnownedExpenseService implements OnModuleInit {
   /** Talep ve onay AYNI yoldan geçer. Hiçbir şey yazmaz. */
   private async prepare(tx: Prisma.TransactionClient, tenantId: string, caseId: string, dto: RecordUnownedExpenseDto, userId: string) {
     // İzin ilk denetimdir: izni eksik kişi müvekkil, evrak ya da kayıt durumunu yanıttan öğrenemez.
-    await assertClientFinanceVisible(tx, tenantId, userId, { office: true });
+    await assertClientFinanceVisibleInTx(tx, tenantId, userId, { office: true });
     await assertAdvanceActor(tx, tenantId, userId);
     const createdAt = await lockCaseOwnership(tx, tenantId, caseId);
     if (!(await this.isClientless(tx, tenantId, caseId))) {

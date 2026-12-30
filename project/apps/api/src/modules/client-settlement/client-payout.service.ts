@@ -14,7 +14,7 @@ import { ActionCode } from '../policy-engine/types/action-code.enum';
 import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { PayoutApprovalPolicy, payoutApprovalWindow } from '../office-approval/client-payout-approval.policy';
-import { lockAndAssertExecutionRole } from '../office-approval/office-approval-execution-authority';
+import { lockAndAssertExecutionRole, lockExecutionActorRows } from '../office-approval/office-approval-execution-authority';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { CreateClientPayoutDto } from './dto/create-client-payout.dto';
@@ -22,7 +22,7 @@ import { ClientSettlementReadService } from './client-settlement-read.service';
 import { payoutLockKey } from './payout-lock';
 import { APPROVAL_IDENTITY_UNPROVEN, approvalIdentityUnprovenMessage, findUnresolvedApprovalParties, isSameApprovalIdentity } from '../../common/approval-identity';
 import { parseSettlementAmount } from './settlement-amount';
-import { assertFinanceExecutionInTx, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
+import { assertClientFinanceVisibleInTx, assertFinanceExecutionInTx, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
 
 export interface CreatePayoutResult {
   created: boolean;
@@ -165,10 +165,10 @@ export class ClientPayoutService {
   /**
    * Owner kararı 27.12.2026, soru 51 (B): müvekkilin mali bilgisini görme izni ödeme talebi açma hakkı DEĞİLDİR; talep, ödeme kaydının
    * aradığı konumu (ortak ya da yönetici avukat) ister.
-   * Callers: requestPayout, DispositionController.outstanding (ekran düğmesi).
+   * Callers: requestPayout (erken ret ve işlem içinde kilit altında), DispositionController.outstanding (ekran düğmesi).
    */
-  async canRequestPayout(userId: string): Promise<boolean> {
-    const user = await this.prisma.user.findUnique({
+  async canRequestPayout(userId: string, db: Prisma.TransactionClient = this.prisma): Promise<boolean> {
+    const user = await db.user.findUnique({
       where: { id: userId },
       select: { lawyer: { select: { lawyerRank: true, isActive: true } }, staffMember: { select: { staffType: true } } },
     });
@@ -242,9 +242,11 @@ export class ClientPayoutService {
   async requestPayout(tenantId: string, dto: CreateClientPayoutDto, actor?: { userId?: string }): Promise<RequestPayoutResult> {
     const userId = actor?.userId;
     if (!userId) throw new BadRequestException('actor (req.user.id) yok — payout talebi oluşturulamaz');
-    if (!(await this.canRequestPayout(userId))) {
+    const assertMayRequest = async (db?: Prisma.TransactionClient) => {
+      if (await this.canRequestPayout(userId, db)) return;
       throw new ForbiddenException({ code: 'CLIENT_PAYOUT_FORBIDDEN', message: PAYOUT_REQUEST_NOT_ALLOWED, requiredCapability: 'CLIENT_PAYOUT_CREATE' });
-    }
+    };
+    await assertMayRequest();
     if (!dto?.idempotencyKey) throw new BadRequestException('idempotencyKey zorunlu');
     const amount = this.parseAmount(dto.amount);
     const currency = dto.currency || 'TRY';
@@ -263,6 +265,9 @@ export class ClientPayoutService {
       idempotencyKey: `client-payout-request:${dto.idempotencyKey}`,
     };
     const approval = await this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceVisibleInTx(tx, tenantId, userId, { cases: { id: dto.caseId } }); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür
+      await lockExecutionActorRows(tx, userId);
+      await assertMayRequest(tx); // rütbe, kapıdan sonra düşürüldüyse burada görülür
       const lockKey = payoutLockKey(tenantId, dto.caseId, dto.caseClientId, currency);
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
       if (dto.renewApprovalRequestId === undefined) {
@@ -425,7 +430,8 @@ export class ClientPayoutService {
 
     try {
       return await this.prisma.$transaction(async (tx) => {
-        await lockFinanceAuthorityInTx(tx, tenantId, 'USE');
+        // Soru 17 (B): girişteki izin kapısından sonra geri alınan izin burada görülür.
+        await assertClientFinanceVisibleInTx(tx, tenantId, userId, { cases: { id: dto.caseId } });
         const authorizedCapacity = await assertAuthorityInTx(tx);
 
         // Concurrency guard: advisory xact lock (scope tenant+case+caseClientId+currency) → aynı

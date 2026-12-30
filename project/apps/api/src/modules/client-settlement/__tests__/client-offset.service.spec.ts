@@ -25,6 +25,7 @@ import { ClientOffsetController } from '../client-offset.controller';
 import { CPE_ACTION_CODE_KEY } from '../../policy-engine/decorators/cpe-required.decorator';
 import { ActionCode } from '../../policy-engine/types/action-code.enum';
 import { payoutLockKey } from '../payout-lock';
+import { financeAuthorityLockKey } from '../../work-scope-permission/second-finance-approver';
 
 const D = (n: number) => new Prisma.Decimal(n);
 const PARTNER = { lawyer: { lawyerRank: 'PARTNER' }, staffMember: null };
@@ -493,16 +494,17 @@ describe('ClientOffsetService.reverseOffset', () => {
 });
 
 describe('CBND-5 (H2) createOffset/reverseOffset — payout lock disiplini', () => {
-  it('createOffset: İKİ kilit alınır — önce client-offset (client-scope), sonra payout (caseClientId-scope, payableCaseId ile)', async () => {
+  it('createOffset: ÜÇ kilit alınır — mali izin, client-offset (client-scope), sonra payout (caseClientId-scope, payableCaseId ile)', async () => {
     const db = makeDb();
     await svc(db).service.createOffset('t1', 'u1', CREATE({ amount: '400' }));
 
-    expect(db.$executeRaw).toHaveBeenCalledTimes(2);
+    expect(db.$executeRaw).toHaveBeenCalledTimes(3);
     const calls = (db.$executeRaw as jest.Mock).mock.calls;
+    expect(calls[0][1]).toBe(financeAuthorityLockKey('t1')); // müvekkil mali izni her şeyden önce (soru 17-B)
     // tagged-template çağrısının ilk argümanı strings[], ikincisi interpolated key değeri.
-    expect(calls[0][1]).toBe('client-offset:t1:cl-1:TRY'); // clientOffsetLockKey(tenantId, dto.clientId, currency) — DEĞİŞMEDİ
-    expect(calls[1][1]).toBe(payoutLockKey('t1', 'case-P', 'cc-A', 'TRY')); // payoutLockKey(tenantId, payableCaseId, payableCaseClientId, currency)
-    expect(calls[1][1]).toBe('payout:t1:case-P:cc-A:TRY');
+    expect(calls[1][1]).toBe('client-offset:t1:cl-1:TRY'); // clientOffsetLockKey(tenantId, dto.clientId, currency) — DEĞİŞMEDİ
+    expect(calls[2][1]).toBe(payoutLockKey('t1', 'case-P', 'cc-A', 'TRY')); // payoutLockKey(tenantId, payableCaseId, payableCaseClientId, currency)
+    expect(calls[2][1]).toBe('payout:t1:case-P:cc-A:TRY');
   });
 
   it('createOffset: client-offset kilidi payout kilidinden ÖNCE alınır (sabit sıra, invocationCallOrder)', async () => {
@@ -510,7 +512,8 @@ describe('CBND-5 (H2) createOffset/reverseOffset — payout lock disiplini', () 
     await svc(db).service.createOffset('t1', 'u1', CREATE({ amount: '400' }));
 
     const calls = (db.$executeRaw as jest.Mock).mock.invocationCallOrder;
-    expect(calls[0]).toBeLessThan(calls[1]);
+    expect(calls).toHaveLength(3); // izin, client-offset, payout
+    expect(calls[1]).toBeLessThan(calls[2]);
   });
 
   // Nihai kapanış B01: masraf ayağı kilit ÖNCESİ okunur (erken ret) ve iki kilitten SONRA yeniden okunur; karar verisi
@@ -526,7 +529,7 @@ describe('CBND-5 (H2) createOffset/reverseOffset — payout lock disiplini', () 
     const reads = (db.expenseRequest.findFirst as jest.Mock).mock.invocationCallOrder;
     const locks = (db.$executeRaw as jest.Mock).mock.invocationCallOrder;
     expect(reads[0]).toBeLessThan(locks[0]); // erken ret okuması: kilitten önce
-    expect(reads[1]).toBeGreaterThan(locks[1]); // karar okuması: iki kilitten sonra
+    expect(reads[1]).toBeGreaterThan(locks[2]); // karar okuması: izin kilidi ve iki ortak kilitten sonra
     expect(reads[1]).toBeLessThan((db.clientOffset.create as jest.Mock).mock.invocationCallOrder[0]); // yazımdan önce
   });
 
@@ -601,17 +604,18 @@ describe('CBND-5 (H2) createOffset/reverseOffset — payout lock disiplini', () 
     expect((reversed.$transaction as jest.Mock).mock.calls[0][1]).toEqual({ isolationLevel: 'ReadCommitted' });
   });
 
-  it('reverseOffset: İKİ kilit alınır — client-offset sonra payout (original.payableCaseId/payableCaseClientId ile)', async () => {
+  it('reverseOffset: ÜÇ kilit alınır — mali izin, client-offset, payout (original.payableCaseId/payableCaseClientId ile)', async () => {
     const db = makeDb();
     db.clientOffset.findFirst.mockResolvedValueOnce(APPLY_ROW()).mockResolvedValueOnce(null);
     db.clientOffset.create.mockResolvedValue({ id: 'rev-new', createdAt: REVERSAL_CREATED_AT });
 
     await svc(db).service.reverseOffset('t1', 'u1', 'off-1', REVERSE());
 
-    expect(db.$executeRaw).toHaveBeenCalledTimes(2);
+    expect(db.$executeRaw).toHaveBeenCalledTimes(3);
     const calls = (db.$executeRaw as jest.Mock).mock.calls;
-    expect(calls[0][1]).toBe('client-offset:t1:cl-1:TRY');
-    expect(calls[1][1]).toBe(payoutLockKey('t1', 'case-P', 'cc-A', 'TRY'));
+    expect(calls[0][1]).toBe(financeAuthorityLockKey('t1')); // müvekkil mali izni her şeyden önce (soru 17-B)
+    expect(calls[1][1]).toBe('client-offset:t1:cl-1:TRY');
+    expect(calls[2][1]).toBe(payoutLockKey('t1', 'case-P', 'cc-A', 'TRY'));
   });
 
   it('reverseOffset: client-offset kilidi payout kilidinden ÖNCE alınır', async () => {
@@ -622,7 +626,8 @@ describe('CBND-5 (H2) createOffset/reverseOffset — payout lock disiplini', () 
     await svc(db).service.reverseOffset('t1', 'u1', 'off-1', REVERSE());
 
     const calls = (db.$executeRaw as jest.Mock).mock.invocationCallOrder;
-    expect(calls[0]).toBeLessThan(calls[1]);
+    expect(calls).toHaveLength(3); // izin, client-offset, payout
+    expect(calls[1]).toBeLessThan(calls[2]);
   });
 
   it('payoutLockKey aynı (tenant,caseId,caseClientId,currency) için ClientPayoutService ile BİREBİR aynı string üretir', () => {
@@ -796,7 +801,7 @@ describe('F07 R03 K8 — mahsup yalnız dağıtım onayı verilmiş masrafa', ()
     db.expenseRequest.findFirst.mockResolvedValueOnce(ER()).mockResolvedValueOnce(ER({ expenseApprovalStatus: 'REJECTED' }));
     const { service, audit: a, journalWriter: j } = svc(db);
     await expect(service.createOffset('t1', 'u1', CREATE())).rejects.toMatchObject(NOT_APPROVED);
-    expect(db.$executeRaw).toHaveBeenCalledTimes(2); // iki ortak kilit alındı
+    expect(db.$executeRaw).toHaveBeenCalledTimes(3); // izin kilidi ve iki ortak kilit alındı
     expectNoTrace(db, a, j);
   });
 
@@ -828,7 +833,7 @@ describe('F07 R03 K8 — mahsup yalnız dağıtım onayı verilmiş masrafa', ()
     late.expenseRequest.findFirst.mockResolvedValueOnce(ER()).mockResolvedValueOnce(ER({ status }));
     const second = svc(late);
     await expect(second.service.createOffset('t1', 'u1', CREATE())).rejects.toMatchObject({ status: 409, response: { code } });
-    expect(late.$executeRaw).toHaveBeenCalledTimes(2);
+    expect(late.$executeRaw).toHaveBeenCalledTimes(3); // izin kilidi ve iki ortak kilit
     expectNoTrace(late, second.audit, second.journalWriter);
   });
 
@@ -1023,21 +1028,21 @@ describe('K-EK-22 — masraf görünüm kapsamı bütün mahsup uçlarında', ()
   });
 });
 describe('B4 + B10 — mahsup yürütmesi transaction içinde, kilit altında yetkilendirilir', () => {
-  it('PARTNER avukata bağlı VIEWER → tx içinde 403 FINANCIAL_EXECUTION_DENIED_VIEWER; advisory kilit ve yazma YOK', async () => {
+  it('PARTNER avukata bağlı VIEWER → tx içinde 403 FINANCIAL_EXECUTION_DENIED_VIEWER; ortak bakiye kilidi ve yazma YOK', async () => {
     const db = makeDb({ user: { ...PARTNER, role: 'VIEWER' } });
     await expect(svc(db).service.createOffset('t1', 'u1', CREATE({ amount: '400' }))).rejects.toMatchObject({
       response: expect.objectContaining({ code: 'FINANCIAL_EXECUTION_DENIED_VIEWER' }),
     });
     expect(db.$queryRaw).toHaveBeenCalledTimes(2); // Lawyer → User FOR SHARE
-    expect(db.$executeRaw).not.toHaveBeenCalled();
+    expect((db.$executeRaw as jest.Mock).mock.calls.map((call) => call[1])).toEqual([financeAuthorityLockKey('t1')]); // yalnız paylaşımlı izin kilidi
     expect(db.clientOffset.create).not.toHaveBeenCalled();
   });
 
-  it('yetkili aktörde aktör kilidi advisory kilitten ve ilk yazmadan ÖNCE alınır', async () => {
+  it('yetkili aktörde aktör kilidi ortak bakiye kilidinden ve ilk yazmadan ÖNCE alınır', async () => {
     const db = makeDb();
     await svc(db).service.createOffset('t1', 'u1', CREATE({ amount: '400' }));
     const lockAt = (db.$queryRaw as jest.Mock).mock.invocationCallOrder[0];
-    expect(lockAt).toBeLessThan((db.$executeRaw as jest.Mock).mock.invocationCallOrder[0]);
+    expect(lockAt).toBeLessThan((db.$executeRaw as jest.Mock).mock.invocationCallOrder[1]); // [0] izin kilidi
     expect(lockAt).toBeLessThan((db.clientOffset.create as jest.Mock).mock.invocationCallOrder[0]);
   });
 });

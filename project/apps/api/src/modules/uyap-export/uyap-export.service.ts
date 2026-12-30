@@ -2,7 +2,7 @@ import { Injectable, BadRequestException, HttpException, NotFoundException, Opti
 import { PrismaService } from '@/prisma/prisma.service';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
-import { DEFAULT_INTEREST_BLOCK_MESSAGE, exportInterestLines, exportNeedsInstrumentData, instrumentDataUnavailableError, UYAP_MAPPED_INTEREST_TYPES } from './uyap-case-mapper.service';
+import { DEFAULT_INTEREST_BLOCK_MESSAGE, exportInterestLines, UYAP_MAPPED_INTEREST_TYPES } from './uyap-case-mapper.service';
 import { exportedClaims, missingInterestErrors, missingInterestWarnings, unwritableInterestErrors, type ExportedClaimRow } from './uyap-export-claim-rows';
 import { ExportResultDto, ExportStop } from './dto/uyap-export.dto';
 import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
@@ -14,6 +14,8 @@ import { MIXED_INTEREST_PENDING_MESSAGE } from '../template-engine/split-interes
 import { compareInterestClaims, interestDifferenceMessage, type InterestDifference, type TakipTalebiInterestClaim } from '../template-engine/takip-talebi-interest-parity';
 import { NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
+import { unwrittenClaimMessage } from '../template-engine/unwritten-dues';
+import { exportNeedsInstrumentData, instrumentDataUnavailableError } from '../template-engine/uyap-instrument-gate';
 import { UYAP_FILE_NOT_AVAILABLE_CODE, UYAP_FILE_NOT_AVAILABLE_MESSAGE } from '../uyap/uyap-file-gate';
 import { uyapParaKodu } from '../uyap/uyap-kod-eslemesi';
 
@@ -240,6 +242,7 @@ export class UyapExportService {
       if (farklar.length > 0) errors.push(interestDifferenceMessage(farklar));
       else if (dispute?.engel) errors.push(dispute.engel.message);
       else if (claim.awaitsSplitSentence && errors.length === 0) errors.push(MIXED_INTEREST_PENDING_MESSAGE); // soru 53-A
+      if (claim.unwrittenClaim) errors.push(unwrittenClaimMessage(claim.unwrittenClaim)); // eksik alacakla dosya hazırlanmaz
     }
 
     // Satırın faizi ya da para birimi yazılamıyorsa bu, uyarıyla geçilmez (karşılaştırmadan SONRA: farkın kaydını engellemez)

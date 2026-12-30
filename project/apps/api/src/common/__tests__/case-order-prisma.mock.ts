@@ -15,7 +15,7 @@ export function withCaseOrderTransaction<T extends object>(prisma: T, rows: Arra
   return prisma;
 }
 
-type Where = { AND?: Where | Where[]; id?: { in?: string[]; notIn?: string[] }; caseClients?: { every?: { clientId?: { in?: string[] } } } };
+type Where = { AND?: Where | Where[]; clientId?: unknown; id?: { in?: string[]; notIn?: string[] }; caseClients?: { every?: { clientId?: { in?: string[] } } } };
 /** Süzgeçteki izinli müvekkiller (`financeCaseWhere`); süzgeç mali değilse undefined. */
 const financeIdsIn = (where: Where = {}): string[] | undefined =>
   where.caseClients?.every?.clientId?.in ?? (where.AND ? [where.AND].flat().map(financeIdsIn).find(Boolean) : undefined);
@@ -31,6 +31,7 @@ export function withCaseFinance<T extends object>(prisma: T, { tenantId, viewers
   const wrapped = {
     count: async (args: { where: Where }) => {
       const ids = financeIdsIn(args.where);
+      if (!ids && args.where.clientId === null) return 0; // müvekkili yazılmamış dosya yok
       return ids ? Number(ids.includes(clientId)) : count ? count(args) : 1;
     },
     findMany: async (args: { where: Where }) => {
@@ -39,6 +40,8 @@ export function withCaseFinance<T extends object>(prisma: T, { tenantId, viewers
       return ids.includes(clientId) ? (args.where.id?.in ?? []).map((id) => ({ id })) : [];
     },
   };
+  // Bağı silinmiş pay yok; işlem istemcisinin kendi `$queryRaw` sahtesi değişmez.
+  if (!('$queryRaw' in prisma)) Object.assign(prisma, { $queryRaw: jest.fn(async () => []) });
   return Object.assign(prisma, {
     permissionGrant: fakeFinanceGrants({ tenantId, views: Object.fromEntries(viewers.map((userId) => [userId, [clientId]])) }),
     case: { ...target.case, ...wrapped },

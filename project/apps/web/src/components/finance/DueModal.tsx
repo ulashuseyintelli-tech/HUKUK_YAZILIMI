@@ -65,6 +65,9 @@ export interface DueFormState {
   interestType: string;
   /** Yalnız sabit oranlı türde: yıllık yüzde. */
   interestRate: string;
+  /** Yalnız nafaka: satırın alacak kalemi olmadığından "faiz istenmiyor" kaydı satırda tutulur. */
+  noInterest?: boolean;
+  noInterestReason?: string;
 }
 
 /** Eski kayıtların tek kelimelik türü → form kodu. Karşılığı kesin olmayan tür (ör. TEMERRUT) çevrilmez. */
@@ -91,6 +94,7 @@ export function dueFormFromRecord(due: any): DueFormState {
     currency: due.currency || "TRY",
     interestType: recordInterestType(due),
     interestRate: due.interestRate == null ? "" : String(Number(due.interestRate)),
+    ...(due.type === "NAFAKA" ? { noInterest: due.accruesInterest === false } : {}),
   };
 }
 
@@ -110,6 +114,10 @@ export function buildDueUpdatePayload(initial: DueFormState, form: DueFormState)
   if (form.currency !== initial.currency) changes.currency = form.currency;
   if (form.type === "PRINCIPAL" && (form.interestType !== initial.interestType || (isUserRateInterestType(form.interestType) && form.interestRate !== initial.interestRate))) {
     Object.assign(changes, dueInterestFields(form));
+  }
+  if (form.type === "NAFAKA" && Boolean(form.noInterest) !== Boolean(initial.noInterest)) {
+    if (form.noInterest) Object.assign(changes, { interestAccrualStatus: "NO_INTEREST", noInterestReason: form.noInterestReason?.trim(), interestTypeCode: null });
+    else changes.interestAccrualStatus = "UNKNOWN";
   }
   return changes;
 }
@@ -224,6 +232,9 @@ export function DueModal({ isOpen, onClose, caseId, due, onSuccess, defaultCurre
               dueDate: form.dueDate,
               currency: form.currency,
               ...(interestFields as any),
+              ...(form.type === 'NAFAKA' && form.noInterest
+                ? { interestAccrualStatus: 'NO_INTEREST' as const, noInterestReason: form.noInterestReason?.trim() }
+                : {}),
             });
       const pending = dueApprovalNotice(result);
       if (pending) {
@@ -269,6 +280,9 @@ export function DueModal({ isOpen, onClose, caseId, due, onSuccess, defaultCurre
   };
 
   if (!isOpen) return null;
+
+  /** Faiz istenmediği bu pencerede yeni bildiriliyor: gerekçe zorunludur. */
+  const declaresNoInterest = form.type === "NAFAKA" && Boolean(form.noInterest) && !(due?.id && dueFormFromRecord(due).noInterest);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
@@ -432,6 +446,40 @@ export function DueModal({ isOpen, onClose, caseId, due, onSuccess, defaultCurre
             </div>
           )}
 
+          {/* Nafaka: satırın alacak kalemi yoktur; faiz istenmediği burada kaydedilir (owner kararı 27.12.2026, soru 69-A) */}
+          {form.type === 'NAFAKA' && (
+            <div className="space-y-2">
+              <div>
+                <label htmlFor="due-interest-status" className="block text-xs font-medium text-gray-700 mb-1">Faiz durumu</label>
+                <select
+                  id="due-interest-status"
+                  value={form.noInterest ? "NO_INTEREST" : "UNKNOWN"}
+                  onChange={(e) => setForm({ ...form, noInterest: e.target.value === "NO_INTEREST" })}
+                  className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                >
+                  <option value="UNKNOWN">Faiz isteniyor ya da henüz belirlenmedi</option>
+                  <option value="NO_INTEREST">Faiz istenmiyor</option>
+                </select>
+                <p className="text-[10px] text-gray-500 mt-1">
+                  {form.noInterest ? "Takip talebi bu satır için faiz istemez." : "Takip talebinde bu satır için faiz istendiği kabul edilir."}
+                </p>
+              </div>
+              {declaresNoInterest && (
+                <div>
+                  <label htmlFor="due-no-interest-reason" className="block text-xs font-medium text-gray-700 mb-1">Faiz istenmeme gerekçesi *</label>
+                  <input
+                    id="due-no-interest-reason"
+                    type="text"
+                    required
+                    value={form.noInterestReason ?? ""}
+                    onChange={(e) => setForm({ ...form, noInterestReason: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
@@ -442,7 +490,7 @@ export function DueModal({ isOpen, onClose, caseId, due, onSuccess, defaultCurre
             </button>
             <button
               type="submit"
-              disabled={loading || !form.amount}
+              disabled={loading || !form.amount || (declaresNoInterest && !form.noInterestReason?.trim())}
               className="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 flex items-center gap-2"
             >
               {loading && <Loader2 className="h-4 w-4 animate-spin" />}

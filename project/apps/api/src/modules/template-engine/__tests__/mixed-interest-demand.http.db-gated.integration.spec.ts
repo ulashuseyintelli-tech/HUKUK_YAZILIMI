@@ -144,7 +144,7 @@ describeWithDisposableDb('Karma dosyada faizli ve faizsiz kalem (HTTP + disposab
         } as never,
       });
       await prisma.claimItem.create({
-        data: { tenantId, caseId, itemType: type, originalAmount: amount, demandedAmount: amount, amount, currency: 'TRY', description: 'Sentetik', status: 'ACTIVE', ...item } as never,
+        data: { tenantId, caseId, itemType: type, originalAmount: amount, demandedAmount: amount, amount, currency: 'TRY', description: 'Sentetik', dueDate: new Date('2026-02-01'), status: 'ACTIVE', ...item } as never,
       });
     }
     return caseId;

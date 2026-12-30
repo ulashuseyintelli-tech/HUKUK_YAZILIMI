@@ -1,6 +1,6 @@
 "use client";
 
-import { showDay } from "@/components/tebligat/service-days";
+import { lastDayLabel, showDay } from "@/components/tebligat/service-days";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
@@ -690,7 +690,7 @@ export default function CaseDetailV2Page() {
                         </span>
                       )}
                       {d.serviceTerm?.lastDay && (
-                        <span className="px-2 py-0.5 bg-blue-50 text-blue-700 text-[10px] rounded">Son gün {showDay(d.serviceTerm.lastDay)}</span>
+                        <span className="px-2 py-0.5 bg-blue-50 text-blue-700 text-[10px] rounded">{lastDayLabel(d.serviceTerm)} {showDay(d.serviceTerm.lastDay)}</span>
                       )}
                       {isPending && (
                         <span className="px-2 py-0.5 bg-amber-100 text-amber-700 text-[10px] rounded flex items-center gap-1">

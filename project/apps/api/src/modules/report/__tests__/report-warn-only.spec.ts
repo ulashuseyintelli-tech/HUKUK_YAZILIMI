@@ -19,7 +19,7 @@ function mk(auditOverride?: { log: jest.Mock }) {
   const audit = auditOverride ?? { log: jest.fn().mockResolvedValue(undefined) };
   const warn = new WarnOnlyAuditService(audit as any);
   // Soru 61-A: u1 büronun tek müvekkilinde mali izinlidir; tahsilat toplamı ona gizlenmez.
-  const prisma = { permissionGrant: fakeFinanceGrants({ tenantId: "t1", views: { u1: ["client-1"] } }), case: { count: jest.fn(caseCount) } };
+  const prisma = { $queryRaw: jest.fn().mockResolvedValue([]), permissionGrant: fakeFinanceGrants({ tenantId: "t1", views: { u1: ["client-1"] } }), case: { count: jest.fn(caseCount) } };
   const controller = new ReportController(service as any, warn, undefined, prisma as any);
   return { controller, service, audit };
 }

@@ -13,7 +13,7 @@ import {
 import { TK21_2_REVIEW_TEXT } from "@/components/debtor/address-source";
 import { asksAddressReason, ForeignAddressReasonFields } from "@/components/debtor/ForeignAddressReason";
 import { CaseDebtorSelect, debtorToSend } from "@/components/tebligat/CaseDebtorSelect";
-import { CorrectServiceDate, EMPTY_POSTAL_DAYS, entersOwnDay, needsResultDay, NoticeDays, PostalDayFields, postalDaysBody } from "@/components/tebligat/service-days";
+import { CorrectServiceDate, EMPTY_POSTAL_DAYS, entersOwnDay, keptNoticeDay, needsResultDay, NoticeDays, PostalDayFields, postalDaysBody } from "@/components/tebligat/service-days";
 import { toActionErrorMessage } from "@/lib/action-error";
 
 interface TebligatPanelProps {
@@ -183,7 +183,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
     }
   };
 
-  const dateRequired = !!selectedTebligat && needsResultDay(pttForm.pttResult, selectedTebligat.addressType, postalDays);
+  const dateRequired = !!selectedTebligat && needsResultDay(pttForm.pttResult, postalDays);
 
   const handleRecordPttResult = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -196,7 +196,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
         pttResultDate: pttForm.pttResultDate || undefined,
         pttResultNote: pttForm.pttResultNote,
         barcodeNo: pttForm.barcodeNo || undefined,
-        ...postalDaysBody(pttForm.pttResult, selectedTebligat.addressType, postalDays),
+        ...postalDaysBody(pttForm.pttResult, postalDays),
       });
       
       alert(result.message);
@@ -543,7 +543,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
                   required={dateRequired}
                 />
               </label>
-              <PostalDayFields pttResult={pttForm.pttResult} addressType={selectedTebligat.addressType} storedNoticeDay={selectedTebligat.ilanDate} value={postalDays} onChange={setPostalDays} />
+              <PostalDayFields pttResult={pttForm.pttResult} storedNoticeDay={keptNoticeDay(selectedTebligat, pttForm.pttResult, selectedTebligat.addressType)} value={postalDays} onChange={setPostalDays} />
               <div>
                 <label className="block text-xs font-medium text-gray-600 mb-1">Barkod No</label>
                 <input

@@ -39,6 +39,7 @@ import { CredentialRecoveryRateLimitGuard } from '../../auth/guards/credential-r
 import { ClientFinancialDisclosurePortalService } from '../client-financial-disclosure-portal.service';
 import { AuditService } from '../../audit/audit.service';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Portal office object scope acceptance requires disposable TEST_DATABASE_URL');
@@ -162,6 +163,8 @@ dbDescribe('F09 R03 K11 — portal büro işlemlerinde tek müvekkil / dosya eri
     idleLawyerId = await user(tenantId, 'USER'); await lawyerProfile(tenantId, idleLawyerId);
     foreignPartnerId = await user(foreignTenantId, 'ADMIN'); await lawyerProfile(foreignTenantId, foreignPartnerId, { lawyerRank: 'PARTNER' });
 
+    // Portal hesabı açmak mali izin ister; reddedilmesi beklenen aktörler de izinlidir, ret dosya kuralından gelir (soru 51-B; R06g Y1).
+    for (const who of [partnerId, assignedPartnerId, delegateId, unrelatedAdminId]) await grantClientFinance(a, tenantId, who, linkedClientId, noCaseClientId);
     linked = { clientId: linkedClientId, messageId: await message(linkedClientId, 'Genel mesaj'), documentId: await document(linkedClientId, 'Genel belge') };
     caseMessageId = await message(linkedClientId, 'Öteki dosyanın mesajı', otherCaseId);
     caseDocumentId = await document(linkedClientId, 'Öteki dosyanın belgesi', otherCaseId);

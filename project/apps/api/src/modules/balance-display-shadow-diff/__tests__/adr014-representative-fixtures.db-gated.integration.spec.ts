@@ -35,6 +35,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { seedClaimItem } from '../../../../test/interest-claim-seeds';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { Adr014ShadowEvidenceRunnerModule } from '../../../scripts/adr014-shadow-evidence-runner.module';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { BalanceDisplayShadowDiffService } from '../balance-display-shadow-diff.service';
@@ -120,6 +121,7 @@ describeWithDisposableDb('ADR-014 temsili fikstürler — legacy ve canonical ay
       },
     });
     const client = await prisma.client.create({ data: { tenantId, displayName: 'ADR014 Muvekkil', type: 'INDIVIDUAL' } });
+    await grantClientFinance(prisma, tenantId, user.id, client.id);
     const debtor = await prisma.debtor.create({ data: { tenantId, name: 'ADR014 Borclu', type: 'INDIVIDUAL' } });
     return { tenantId, userId: user.id, clientId: client.id, debtorId: debtor.id, suffix };
   }

@@ -19,6 +19,7 @@ import { MONEY_TEXT, type RecordBalanceDifferenceDto, type SplitAdvanceOffsetDto
 import { requireAdvanceEvidence, requireNamedEvidence } from './advance-evidence';
 import { addedMovementImpact, addedMovementOthersNote, AdvanceLedgerCurrencyException, lockCaseAdvance, ownerChangeNote, type OwnerChangeImpact } from './advance-sufficiency';
 import { advanceClientNames, assertAdvanceActor, correctableClient, requireDetachedPeriod } from './balance-ledger-owner';
+import { assertClientFinanceVisibleInTx } from '../work-scope-permission/second-finance-approver';
 import { readCaseAdvance } from './case-advance-reader';
 
 export const BALANCE_DIFFERENCE_SOURCE = 'balance_difference';
@@ -88,6 +89,7 @@ export class AdvanceCorrectionService implements OnModuleInit {
     if (!this.officeApproval) throw ledgerCorrectionUnavailable();
     const officeApproval = this.officeApproval;
     return this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceVisibleInTx(tx, tenantId, userId, { cases: { id: caseId } }); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür
       const { intent, account, note } = await this.prepareDifference(tx, tenantId, caseId, dto, userId);
       const request = await officeApproval.createPendingRequestInTransaction({
         tenantId, actionCode: ADVANCE_DIFFERENCE_ACTION_CODE, targetType: ADVANCE_DIFFERENCE_TARGET_TYPE, targetRef: account.id, requesterUserId: userId,
@@ -187,6 +189,7 @@ export class AdvanceCorrectionService implements OnModuleInit {
     if (!this.officeApproval) throw ledgerCorrectionUnavailable();
     const officeApproval = this.officeApproval;
     return this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceVisibleInTx(tx, tenantId, userId, { cases: { id: caseId } }); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür
       const { intent, note } = await this.prepareSplit(tx, tenantId, caseId, ledgerId, dto, userId);
       const request = await officeApproval.createPendingRequestInTransaction({
         tenantId, actionCode: ADVANCE_OFFSET_SPLIT_ACTION_CODE, targetType: BALANCE_LEDGER_OWNER_TARGET_TYPE, targetRef: ledgerId, requesterUserId: userId,

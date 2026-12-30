@@ -139,7 +139,7 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
       await prisma.caseDebtor.create({ data: { caseId, debtorId: debtor.id, role: 'ASIL_BORCLU' } as never });
       await prisma.claimItem.create({
         data: {
-          tenantId, caseId, itemType: 'EXPENSE', originalAmount: 100, demandedAmount: 100, amount: 100, currency: 'TRY',
+          tenantId, caseId, itemType: 'EXPENSE', originalAmount: 100, demandedAmount: 100, amount: 100, currency: 'TRY', dueDate: new Date('2026-01-05'),
           // Denetimli faizsizlik beyanı: belgeler tutarı kalemden okur, faizi bilinmeyen dosyada durur (owner 25.12.2026)
           interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'sentetik', noInterestConfirmedById: users.admin, noInterestConfirmedAt: new Date(),
         } as never,

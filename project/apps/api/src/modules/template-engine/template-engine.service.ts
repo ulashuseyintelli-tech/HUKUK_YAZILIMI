@@ -40,6 +40,7 @@ import {
   hasInterestOnlyInDues,
   interestOutsideError,
   interestUndecidedError,
+  declinesInterest,
   isInterestDemanded,
   itemDemandsInterest,
   printsInterestDemand,
@@ -52,6 +53,8 @@ import {
 import { disputeMessage, TakipUyapDisputeService } from './takip-uyap-dispute.service';
 import { assertInterestCodesVerified, unverifiedInterestCodes } from './interest-code-gate';
 import { mixedInterestPendingError, splitInterestDemand, splitInterestSentenceApproved, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
+import { assertCheckPenaltyRecorded, hasCheckPenaltyItem, withoutFixedCheckPenalty } from './kambiyo-text-gate';
+import { assertClaimFullyWritten, findUnwrittenClaim, type UnwrittenClaim } from './unwritten-dues';
 import { interestDay, takipTalebiItems, type InterestDifference, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
 import { interestAmountsVerified } from './verified-interest-rate';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
@@ -107,13 +110,15 @@ type CaseDataPurpose = {
 const filingRows = (caseRecord: { claimItems?: any[] | null; dues?: any[] | null }): any[] =>
   caseRecord.claimItems?.length ? caseRecord.claimItems.filter((item) => isTemplateEligibleClaimItem(item)) : (caseRecord.dues ?? []);
 
-/** Kalemin ham faiz isteği. Türü de yazılmamış eski satırda (Due) "faiz işlemez" kaydı, kalemdeki NO_INTEREST ile aynıdır. */
+/** Kalemin ham faiz isteği; eski satırın (Due) "faiz işlemez" kaydını `declinesInterest` okur. */
 const demandItemOf = (item: any): InterestDemandItem => ({
   type: item.type || item.itemType || 'PRINCIPAL',
-  interestAccrualStatus: item.interestAccrualStatus ?? (item.accruesInterest === false && !item.interestType && !item.interestTypeCode ? 'NO_INTEREST' : undefined),
+  interestAccrualStatus: item.interestAccrualStatus,
   interestType: item.interestType,
   interestTypeCode: item.interestTypeCode,
   accruesInterest: item.accruesInterest,
+  interestRate: item.interestRate,
+  interestStartDate: item.interestStartDate,
 });
 
 /** Şablon metnindeki faiz yerleri (interestClause / interestStatement). */
@@ -279,6 +284,8 @@ export interface TemplateData {
   calculationRecordId?: string;
   /** Yalnız UYAP karşılaştırmasında: takip talebinin üretilememe nedeni. */
   outputStop?: { code: string; message: string };
+  /** Kayıtlı olduğu hâlde belgeye girmeyen alacak; varsa hiçbir belge çıkmaz. */
+  unwrittenClaim?: UnwrittenClaim;
   /** Yalnız karma dosyada: faizli ve faizsiz kısmın ayrı hesabı (soru 53-A). */
   interestSplit?: SplitInterestDemand;
   caseType: string;
@@ -633,12 +640,13 @@ export class TemplateEngineService {
     const { filingDate, claimItems: filedItems, totals } = filingClaimsOf(caseRecord);
     const hasClaimItemRecords = (caseRecord.claimItems?.length ?? 0) > 0;
     const rows = filingRows(caseRecord);
-    const claimItems = filedItems.map((item, index) => (rows[index]?.interestAccrualStatus === 'NO_INTEREST' ? { ...item, interestType: undefined } : item));
+    const claimItems = filedItems.map((item, index) => (rows[index] && declinesInterest(demandItemOf(rows[index])) ? { ...item, interestType: undefined } : item));
 
     // Faiz isteği kalemin HAM kaydından okunur; yukarıdaki satırlara varsayılan faiz türü yazılmıştır
     const demandItems = rows.map(demandItemOf);
     const undecidedInterest = undecidedInterestLabels(demandItems);
     const interestOutsideItems = hasClaimItemRecords && hasInterestOnlyInDues(caseRecord.dues ?? []);
+    const unwrittenClaim = findUnwrittenClaim(caseRecord.dues ?? [], caseRecord.claimItems ?? [], caseRecord.principalAmount);
     const interestSplit = splitInterestDemand(demandItems.map((item, index) => ({ ...item, amount: claimItems[index].amount })));
     // Kalemi olmayan eski dosyanın asıl alacağı: faizin istenmediğine dair kayıt yoktur
     let interestDemanded = isInterestDemanded(demandItems) || (rows.length === 0 && claimItems.length > 0);
@@ -757,6 +765,8 @@ export class TemplateEngineService {
         throw new BadRequestException({ code: INTEREST_CONTRADICTORY_CODE, message: INTEREST_CONTRADICTORY_MESSAGE });
       }
     }
+    // Fark kapısından SONRA: UYAP ile fark önce kaydedilir. Ödeme / icra emri ve dilekçe dahil hiçbir belge eksik alacakla çıkmaz.
+    if (documentType || purpose === 'PETITION') assertClaimFullyWritten(unwrittenClaim);
     const outputGates = (prints: boolean) =>
       assertFilingOutput({ caseRecord, claims, kind: selection.kind, interestInfo, demanded: interestDemanded, printsInterest: prints, engine });
     let fxClaim = document ? outputGates(printsInterest) : null;
@@ -770,7 +780,8 @@ export class TemplateEngineService {
         outputStop = { code: code ?? 'BELGE_URETILEMEDI', message: message ?? error.message };
       }
     }
-    
+    if (document?.type === 'takip-talebi' && document.format === 'TEXT' && selection.kind === 'KAMBIYO_CEK') assertCheckPenaltyRecorded(claimItems);
+
     // Rehin/İpotek bilgilerini çek
     let collateralInfo: TemplateData['collateralInfo'] = undefined;
     if (caseRecord.executionPath === 'REHIN' || caseRecord.hasCollateral) {
@@ -882,6 +893,7 @@ export class TemplateEngineService {
       ...(undecidedInterest.length > 0 ? { undecidedInterest } : {}),
       ...(interestSplit ? { interestSplit } : {}),
       ...(interestOutsideItems ? { interestOutsideItems } : {}),
+      ...(unwrittenClaim ? { unwrittenClaim } : {}),
       caseType: caseRecord.type || 'ILAMSIZ', 
       subCategory: caseRecord.subCategory || 'GENEL', 
       executionPath: caseRecord.executionPath || 'HACIZ',
@@ -921,6 +933,7 @@ export class TemplateEngineService {
       ...this.interestClaimOf(recorded, data, demanded, undecided.length > 0 || data.interestOutsideItems),
       undecided,
       ...(data.interestOutsideItems ? { outsideItems: true } : {}),
+      ...(data.unwrittenClaim ? { unwrittenClaim: data.unwrittenClaim } : {}),
       awaitsSplitSentence: Boolean(data.interestSplit) && !splitInterestSentenceApproved(),
       unverifiedCodes: this.unverifiedCodesOf(demanded, data.interestInfo, filingRows(recorded).map(demandItemOf)),
       ...(data.outputStop ? { belgeEngeli: data.outputStop } : {}),
@@ -988,9 +1001,9 @@ export class TemplateEngineService {
   ///  - UyapExportService.validateCaseForExport(), UyapXmlService.assertInterestMatchesTakipTalebi()
   /// </remarks>
   async settleTakipUyap(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim): Promise<{ farklar: InterestDifference[]; engel: { code: string; message: string } | null }> {
-    const farklar = (await this.dispute?.differences(caseId, tenantId, claim)) ?? [];
-    const dispute = this.dispute ? disputeMessage(await this.dispute.settle(caseId, tenantId, farklar), farklar) : null;
-    return { farklar, engel: dispute ?? claim.belgeEngeli ?? null };
+    if (!this.dispute) return { farklar: [], engel: claim.belgeEngeli ?? null };
+    const { farklar, durum } = await this.dispute.settleCurrent(caseId, tenantId, claim);
+    return { farklar, engel: disputeMessage(durum, farklar) ?? claim.belgeEngeli ?? null };
   }
 
   /** Takip talebini bu servisten almayan yollar (eski belge uçları) için kod (22-A) ve fark (23-A) kapısı. */
@@ -1014,6 +1027,7 @@ export class TemplateEngineService {
     if (claim.undecided?.length) throw interestUndecidedError(claim.undecided); // soru 69-A: eksik bilgi, farktan önce kalem adıyla söylenir
     assertInterestCodesVerified(claim.unverifiedCodes ?? []);
     await this.dispute?.assertSettled(caseId, tenantId, claim);
+    assertClaimFullyWritten(claim.unwrittenClaim);
     return claim.belgeEngeli ?? null;
   }
 
@@ -1182,7 +1196,7 @@ export class TemplateEngineService {
    *
    * <remarks>Çağrıldığı yerler: TemplateEngineController taslak POST uçları (takip talebi, ödeme emri, icra emri).</remarks>
    */
-  async resolveDraftInterest(data: TemplateData, tenantId: string, documentType: CaseDocumentType = 'takip-talebi'): Promise<TemplateData> {
+  async resolveDraftInterest(data: TemplateData, tenantId: string, documentType: CaseDocumentType = 'takip-talebi', format?: DocumentFormat): Promise<TemplateData> {
     const draft = this.normalizeClientDraft(data);
     const { totals, claimItems, proceedingSelection } = draft;
     const demanded = data.interestInfo?.demanded !== false;
@@ -1197,6 +1211,7 @@ export class TemplateEngineService {
     });
     // Soru 22-A: UYAP kodu doğrulanmamış faizi isteyen takip talebi taslağı da çıkmaz (ödeme / icra emri taslağı faiz isteği yazmaz)
     if (documentType === 'takip-talebi') assertInterestCodesVerified(this.unverifiedCodesOf(demanded, interestInfo, []));
+    if (documentType === 'takip-talebi' && format === 'TEXT' && proceedingSelection!.kind === 'KAMBIYO_CEK') assertCheckPenaltyRecorded(claimItems, draft.draftPenaltyNotice);
     return { ...draft, interestInfo };
   }
 
@@ -1208,7 +1223,8 @@ export class TemplateEngineService {
 
   private renderTemplate(template: any, data: TemplateData): string {
     const fxLines = this.fxLines(data);
-    const source = fxLines.length > 0 ? template.content.replace(TOTAL_LINE, (line: string) => `${line}\n${FX_MARK}`) : template.content;
+    const claimed = hasCheckPenaltyItem(data.claimItems ?? []) ? withoutFixedCheckPenalty(template.content) : template.content;
+    const source = fxLines.length > 0 ? claimed.replace(TOTAL_LINE, (line: string) => `${line}\n${FX_MARK}`) : claimed;
     let content = this.interestText(source, data);
     if (content.includes(DEMAND_LINE)) {
       const demand = this.claimDemand(data);

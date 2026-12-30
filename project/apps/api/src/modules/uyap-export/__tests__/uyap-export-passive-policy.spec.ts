@@ -82,7 +82,8 @@ describe("PR-RE2 UYAP export passive policy", () => {
       status: 400,
       response: {
         code: "LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE",
-        message: expect.stringContaining("çek, senet ya da poliçe bilgisini UYAP dosyasına yazamıyor"),
+        message:
+          expect.stringContaining("çek / senet bilgilerini yazamadığı için UYAP dosyası oluşturulmadı"),
       },
     });
   });
@@ -103,7 +104,8 @@ describe("PR-RE2 UYAP export passive policy", () => {
       status: 400,
       response: {
         code: "LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE",
-        message: expect.stringContaining("çek, senet ya da poliçe bilgisini UYAP dosyasına yazamıyor"),
+        message:
+          expect.stringContaining("çek / senet bilgilerini yazamadığı için UYAP dosyası oluşturulmadı"),
       },
     });
   });
@@ -124,7 +126,8 @@ describe("PR-RE2 UYAP export passive policy", () => {
       status: 400,
       response: {
         code: "LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE",
-        message: expect.stringContaining("çek, senet ya da poliçe bilgisini UYAP dosyasına yazamıyor"),
+        message:
+          expect.stringContaining("çek / senet bilgilerini yazamadığı için UYAP dosyası oluşturulmadı"),
       },
     });
   });

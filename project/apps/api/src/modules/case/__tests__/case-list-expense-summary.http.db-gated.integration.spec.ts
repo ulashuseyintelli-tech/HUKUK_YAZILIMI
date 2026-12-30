@@ -109,6 +109,8 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
     caseIds[key] = id;
     return id;
   };
+  /** Dosyadaki müvekkil bağının kimliği; mahsup payı gerçek bağı taşır (bağı silinmiş pay ayrı kuraldır, soru 14-A / 17-B). */
+  const linkOf = async (key: string) => (await db.caseClient.findFirstOrThrow({ where: { caseId: caseIds[key] } })).id;
   const addRequest = async (key: string, totalAmount: number, data: Record<string, unknown> = {}) =>
     (await db.expenseRequest.create({
       data: { tenantId: T, caseId: caseIds[key], clientId: (await db.case.findUniqueOrThrow({ where: { id: caseIds[key] } })).clientId, createdById: adminId, totalAmount, status: "SENT", expenseApprovalStatus: "APPROVED", ...data } as never,
@@ -460,7 +462,7 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
       const offsetRequest = await db.expenseRequest.findFirstOrThrow({ where: { tenantId: T, caseId: caseIds["ek2-mahsuplu"] } });
       await db.clientOffset.create({
         data: {
-          tenantId: T, clientId, amount: 100, kind: "APPLY", payableCaseId: offsetRequest.caseId, payableCaseClientId: "sentetik",
+          tenantId: T, clientId, amount: 100, kind: "APPLY", payableCaseId: offsetRequest.caseId, payableCaseClientId: await linkOf("ek2-mahsuplu"),
           expenseCaseId: offsetRequest.caseId, expenseRequestId: offsetRequest.id, idempotencyKey: `ek2-${suffix}`, createdById: adminId,
         },
       });
@@ -484,9 +486,10 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
     it("mahsubun ters kaydı kalanı açınca işaret yeniden doğar; başka büronun mahsubu işareti kaldırmaz", async () => {
       await mkCase("ek2-mahsup-donusu");
       const expenseRequestId = await addRequest("ek2-mahsup-donusu", 100, { dueDate: due(-3) });
+      const payableCaseClientId = await linkOf("ek2-mahsup-donusu");
       const offset = (kind: "APPLY" | "REVERSAL", tenantId: string, reversesOffsetId?: string) => db.clientOffset.create({
         data: {
-          tenantId, clientId, amount: 100, kind, payableCaseId: caseIds["ek2-mahsup-donusu"], payableCaseClientId: "sentetik", reversesOffsetId,
+          tenantId, clientId, amount: 100, kind, payableCaseId: caseIds["ek2-mahsup-donusu"], payableCaseClientId, reversesOffsetId,
           expenseCaseId: caseIds["ek2-mahsup-donusu"], expenseRequestId, idempotencyKey: randomUUID(), createdById: adminId,
         },
       });

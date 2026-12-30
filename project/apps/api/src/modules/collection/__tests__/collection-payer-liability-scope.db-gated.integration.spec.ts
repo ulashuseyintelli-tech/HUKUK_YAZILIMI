@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { AuditService } from '../../audit/audit.service';
 import { CaseDebtorLifecycleGuardService } from '../../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
 import { CasePaymentPreviewService } from '../../case/case-payment-preview.service';
@@ -67,6 +68,7 @@ describeWithDisposableDb('K3-L ödeyen borçluya göre tahsilat mahsubu (disposa
     const tenantId = `test-k3l-pay-${label}-${suffix}`;
     await prisma.tenant.create({ data: { id: tenantId, name: `K3L ${label}`, slug: tenantId } });
     const client = await prisma.client.create({ data: { tenantId, displayName: 'Alacaklı', type: 'COMPANY' } as never });
+    await grantClientFinance(prisma, tenantId, `actor-${tenantId}`, client.id); // `pay` ve `create` aktörü
     const legalCase = await prisma.case.create({
       data: {
         tenantId,
@@ -100,7 +102,7 @@ describeWithDisposableDb('K3-L ödeyen borçluya göre tahsilat mahsubu (disposa
       });
     const principal = await item('PRINCIPAL', 10000, 1, null);
     const penalty = await item('CHECK_PENALTY', 1000, 2, penaltyRestricted ? [kesideci.id] : null);
-    return { tenantId, caseId: legalCase.id, kesideciCd, cirantaCd, principal, penalty };
+    return { tenantId, clientId: client.id, caseId: legalCase.id, kesideciCd, cirantaCd, principal, penalty };
   }
   type Fixture = Awaited<ReturnType<typeof fixture>>;
 
@@ -252,6 +254,7 @@ describeWithDisposableDb('K3-L ödeyen borçluya göre tahsilat mahsubu (disposa
         data: { tenantId: f.tenantId, email: `k3l-${suffix}@example.test`, name: 'Mahsup', surname: 'Aktörü' },
       });
       const lawyer = await prisma.lawyer.create({ data: { tenantId: f.tenantId, userId: user.id, name: 'Mahsup', surname: 'Aktörü' } });
+      await grantClientFinance(prisma, f.tenantId, user.id, f.clientId); // burada dosya üyeliği ölçülür, mali izin değil
       if (member) await prisma.caseLawyer.create({ data: { caseId: f.caseId, lawyerId: lawyer.id } });
       return { userId: user.id, lawyerId: lawyer.id };
     }
@@ -472,6 +475,7 @@ describeWithDisposableDb('K3-L ödeyen borçluya göre tahsilat mahsubu (disposa
         data: { tenantId: f.tenantId, email: `unrec-${randomUUID().slice(0, 8)}@example.test`, name: 'Mahsup', surname: 'Aktörü' },
       });
       const lawyer = await prisma.lawyer.create({ data: { tenantId: f.tenantId, userId: user.id, name: 'Mahsup', surname: 'Aktörü' } });
+      await grantClientFinance(prisma, f.tenantId, user.id, f.clientId);
       await prisma.caseLawyer.create({ data: { caseId: f.caseId, lawyerId: lawyer.id } });
       return user.id;
     }

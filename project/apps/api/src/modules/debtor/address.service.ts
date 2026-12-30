@@ -45,6 +45,9 @@ import { attemptsInForce } from "./service-status-history";
 import { previousDecisionOf, type PreviousDecision } from "./tk212-review";
 import { ActingLawyerResolverService } from "../lawyer/acting-lawyer-resolver.service";
 import { isAssignedLawyer } from "./assigned-lawyer";
+import { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
+import { ServiceOccurrenceDeadlineCalculationService } from "../legal-deadline/service-occurrence-deadline-calculation.service";
+import { refreshingDebtorTerms } from "../tebligat/service-term-refresh";
 
 // Re-export for controller
 export type AddressRiskFlagType = AddressRiskFlag;
@@ -175,6 +178,8 @@ export class AddressService {
     private readonly audit: AuditService,
     private readonly crossCaseNotification: DebtorCrossCaseNotificationService,
     @Optional() private readonly actingLawyer?: ActingLawyerResolverService, // yoksa karar yazılamaz
+    @Optional() private readonly legalPeriods?: LegalPeriodCalculationService,
+    @Optional() private readonly deadlines?: ServiceOccurrenceDeadlineCalculationService,
   ) {}
 
   // ==================== CRUD OPERATIONS ====================
@@ -628,7 +633,8 @@ export class AddressService {
       if (!(await this.isAssignedLawyer(tx, tenantId, address.debtorId, userId))) {
         throw new ForbiddenException("Bu kararı yalnız borçlunun dosyasında görevli avukat kaydedebilir.");
       }
-      const { count } = await tx.debtorAddress.updateMany({
+      // Karar yazılmış bir TK 21/2 tebliğinin dayanağını kaldırabilir ya da geri getirebilir: süre ve görev aynı işlemde izler (soru 71).
+      const { count } = await refreshingDebtorTerms(tx, { periods: this.legalPeriods, deadlines: this.deadlines }, tenantId, address.debtorId, () => tx.debtorAddress.updateMany({
         where: { id: addressId, updatedAt: expectedUpdatedAt },
         data: {
           serviceEligibility,
@@ -637,7 +643,7 @@ export class AddressService {
           eligibilityDecidedById: cleared ? null : userId,
           eligibilityDecidedAt: cleared ? null : new Date(),
         },
-      });
+      }));
       if (!count || address.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
         throw new ConflictException("Adres siz incelerken değişti. Güncel kaydı açıp kararı yeniden verin.");
       }

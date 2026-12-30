@@ -106,6 +106,7 @@ describe('avans etkisinin görünürlüğü (Y-76)', () => {
     const db = {
       expenseRequest: { count: jest.fn() }, case: { count: jest.fn(caseCount) },
       permissionGrant: fakeFinanceGrants({ tenantId: 'tenant-1', views: { u: ['client-1'] } }),
+      $queryRaw: jest.fn().mockResolvedValue([]), // bağı silinmiş pay yok
     } as any;
     // Owner kararı 27.12.2026, soru 17-B: müvekkil mali izni olmayan kişiye masraf bayrağı kapalıyken de gizlidir.
     expect(await ledgerEffectHiddenFrom(db, undefined, request(), 'izinsiz')).toBe(true);

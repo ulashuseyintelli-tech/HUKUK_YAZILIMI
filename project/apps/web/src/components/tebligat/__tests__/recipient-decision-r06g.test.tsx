@@ -105,5 +105,14 @@ describe("soru 26/A — muhatap kararı ekranı", () => {
     expect(screen.getByText(/posta sonucu girilmez/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /PTT Sonucu Gir/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "İncelemeyi kapat" })).toBeNull();
+    expect(screen.getByText(/TK 7\/a'ya göre hesaplanır/)).toBeTruthy();
+  });
+
+  it("KEP iletisinde tebliğ gününün hesaplanacağı yazmaz: günü görevli avukat belirler (soru 57)", async () => {
+    const decision = { kind: "PUBLIC_INSTITUTION", heirId: null, recipientName: "Sentetik Kurum", reason: "Yetkili birim", electronicNotPossibleReason: null };
+    await open(PUBLIC, [row({ status: "GONDERILDI", pttResult: undefined, tk21_2ReviewRequired: false, recipientReviewOpen: false, channel: "KEP", metadata: { recipientDecision: decision } })]);
+    expect(await screen.findByText(/posta sonucu girilmez/)).toBeTruthy();
+    expect(screen.getByText(/KEP iletisinde tebliğ gününü program hesaplamaz; tebliğ gününü ve son günü siz belirleyin/)).toBeTruthy();
+    expect(screen.queryByText(/7\/a/)).toBeNull();
   });
 });

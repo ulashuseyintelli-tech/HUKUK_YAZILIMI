@@ -10,6 +10,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { buildScopeApp, CASE_NOT_FOUND, expectHiddenResponse, scopeFlag } from '../../../../test/p3-scope-world';
+import { revokeClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseBalanceModule } from '../../case-balance/case-balance.module';
 import { CASE_VIEW_ALL_KEY } from '../../case/case-view-scope';
@@ -241,8 +242,8 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
     const remove = (actor: string) => send('delete', actor, `/cases/${w.caseId}`);
     const open = await remove(actors.adminNone);
     expect([open.status, open.body.code]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY']);
-    expect(open.body.message).toContain('1 masraf talebi (ExpenseRequest)');
-    expect(open.body.message).toContain('1 tahsilat (Collection), ');
+    expect(open.body.message).toMatch(/[(,] ?1 masraf talebi[,)]/);
+    expect(open.body.message).toMatch(/[(,] ?1 tahsilat[,)]/);
     expenseFlag.on();
     expect((await remove(actors.adminGranted)).body).toEqual(open.body);
     const hidden = await remove(actors.adminNone);
@@ -251,7 +252,7 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
     expect(await db.case.count({ where: { id: w.caseId } })).toBe(1);
   });
 
-  // Sahibi bekleyen gider büronun BÜTÜN müvekkillerine mali izin ister (soru 14-A): izni eksik kişinin yanıtı kayıttan sonra da aynıdır.
+  // Silme dosyanın müvekkillerinin iznini ister (68-B); sahibi bekleyen giderin varlığını yalnız büronun BÜTÜN müvekkillerine izinli kişi görür (14-A).
   it('dosya silme reddi: sahibi bekleyen gider sayılır, varlığı yalnız bütün müvekkillere mali izni olana yazılır', async () => {
     const remove = async (actor: string, caseId = w.caseId) => {
       const { status, body } = await send('delete', actor, `/cases/${caseId}`);
@@ -272,24 +273,28 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
     const [bare, other] = [await emptyCase('BOS', null), await emptyCase('OTEKI', second.id)];
     try {
       const { adminNone: none, adminGranted: partial } = actors;
+      for (const user of [none, partial]) await revokeClientFinance(db, w.tenantId, user); // ortak kurulumun izni bu ölçümde yok
       const full = (await mk('admin-full', 'ADMIN', [CASE_VIEW_ALL_KEY, EXPENSE_VIEW_ALL_KEY])).userId;
       for (const [user, client] of [[partial, w.clientId], [full, w.clientId], [full, second.id]]) await grant(user, client);
       const before = [await remove(none), await remove(partial), await remove(full)];
       // Soru 68 (B): izni eksik kişiye her durumda aynı 403; hangi iznin eksik olduğu ve dosyada ne bulunduğu yazılmaz.
       expect([before[0].status, before[0].code]).toEqual([403, 'PERMANENT_DELETE_FINANCE_SCOPE_DENIED']);
       expect(before[0].message).not.toMatch(/masraf talebi|tahsilat|\d/);
-      expect(before[1]).toEqual(before[0]);
-      expect([before[2].status, before[2].message.includes('1 masraf talebi (ExpenseRequest)')]).toEqual([409, true]);
+      expect(before[1]).toEqual(before[2]); // dosyanın müvekkiline izinli kişi bu dosyanın kayıtlarını görür
+      expect([before[2].status, /[(,] ?1 masraf talebi[,)]/.test(before[2].message)]).toEqual([409, true]);
 
       for (const caseId of [w.caseId, bare.id]) await record(caseId);
       expect([await remove(none), await remove(partial)]).toEqual(before.slice(0, 2));
       const seen = await remove(full);
       expect([seen.status, seen.code]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY']);
-      expect(seen.message).toContain('1 sahibi bekleyen gider (UnownedExpense)');
+      expect(seen.message).toMatch(/[(,] ?1 sahibi bekleyen gider[,)]/);
 
       // Dosyada başka iz yokken de ret aynıdır; tür, adet ve tutar yazılmaz.
-      expect(await remove(none, bare.id)).toEqual(before[0]);
-      expect((await remove(full, bare.id)).message).toContain('(1 sahibi bekleyen gider (UnownedExpense))');
+      const draft = await remove(none, bare.id);
+      expect([draft.status, draft.code]).toEqual([409, 'CASE_DELETE_RESTRICTED_RELATION']); // müvekkilsiz taslak: genel ret
+      expect(draft.message).not.toMatch(/gider|sahibi|mali|\d/);
+      expect(await remove(partial, bare.id)).toEqual(draft);
+      expect((await remove(full, bare.id)).message).toContain('(1 sahibi bekleyen gider)');
       expect(await db.case.count({ where: { id: { in: [w.caseId, bare.id] } } })).toBe(2);
     } finally {
       // Kayıt silinemez; sentetik büro yalnız test bağlantısında, tetikleyici kapatılarak boşaltılır.

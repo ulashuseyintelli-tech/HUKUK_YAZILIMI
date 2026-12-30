@@ -353,6 +353,7 @@ src/modules/template-engine/__tests__/template-artifact-tenant-scope.spec.ts
 # R06b YR-1 / YR-1b / S18-e: belge icin zorunlu bilgi denetimi (saf yardimci)
 src/modules/template-engine/__tests__/case-document-requirements.spec.ts
 src/modules/template-engine/__tests__/interest-rate-gate.spec.ts
+src/modules/template-engine/__tests__/kambiyo-text-gate.spec.ts
 src/modules/template-engine/__tests__/split-interest-sentence.spec.ts
 src/modules/template-engine/__tests__/takip-talebi-interest-parity.spec.ts
 # CLIENT-ARC-07-OFFICIAL-CONSUMER-ADAPTER-I07 discovery: four sibling template-engine
@@ -574,6 +575,7 @@ src/modules/address-task/utils/address-normalizer.spec.ts
 # R04 CodeQL js/reflected-xss: AI taslak indirmesi ek dosya + nosniff (yalniz sentetik HTTP; DB / dis cagri yok)
 src/modules/ai/ai-document-interest-amount.spec.ts
 src/modules/ai/ai-document-download-content-safety.http.spec.ts
+src/modules/ai/ai.controller.batch-suggest.spec.ts
 src/modules/ai/ai.service.collection-status.spec.ts
 src/modules/ai/ai.service.engine-remaining.spec.ts
 src/modules/automation/__tests__/automation.service.spec.ts

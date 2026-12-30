@@ -1,6 +1,7 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { CaseBalanceService } from '../case-balance.service';
+import { withFakeFinance } from '../../../../test/finance-access-tx';
 import { withOwnerReads } from './owner-reads.fixture';
 
 /**
@@ -77,6 +78,8 @@ function buildHarness(options: HarnessOptions = {}) {
   Object.assign(tx, { user: { findFirst: jest.fn(async (q:any)=>({role:'USER',lawyer:{tenantId:q.where.tenantId,isActive:true,lawyerRank:'PARTNER'},staffMember:null})) }, case: prisma.case, $executeRaw: jest.fn().mockResolvedValue(1) });
   Object.assign(tx.caseBalance, { findUnique: prisma.caseBalance.findUnique, create: prisma.caseBalance.create });
   withOwnerReads(tx);
+  // İzin yalnız kendi bürosundaki kişinindir; başka büronun dosyası izin okumasında da yoktur.
+  withFakeFinance(tx, { tenantId: 'tenant-A', views: { 'user-A': ['client-1'] } }, Object.entries(caseOwner).map(([id, tenantId]) => ({ id, tenantId, clientId: 'client-1' })));
   const service = new CaseBalanceService(prisma as never, journalWriter as never);
   return { tx, prisma, journalWriter, service };
 }

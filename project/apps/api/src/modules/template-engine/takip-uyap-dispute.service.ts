@@ -3,7 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { DueCanonicalViewUnsafeError, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
-import { exportInterestLines, exportNeedsInstrumentData, UYAP_MAPPED_INTEREST_TYPES } from '../uyap-export/uyap-case-mapper.service';
+import { exportInterestLines, UYAP_MAPPED_INTEREST_TYPES } from '../uyap-export/uyap-case-mapper.service';
 import { exportedClaims } from '../uyap-export/uyap-export-claim-rows';
 import { findCaseOutputBlock } from './case-output-boundary';
 import { filingInterestStartOf } from './filing-claims';
@@ -11,6 +11,7 @@ import {
   amountLabel, compareInterestClaims, dueLines, interestDifferenceMessage, UYAP_VALUE_NOT_RECORDED, writtenXmlLines, type InterestDifference, type TakipTalebiInterestClaim, type UyapInterestLine,
 } from './takip-talebi-interest-parity';
 import { isTemplateEligibleClaimItem } from './template-case-classification';
+import { exportNeedsInstrumentData } from './uyap-instrument-gate';
 
 /**
  * Takip talebi ile UYAP dosyası farklıysa ikisi de durur; belge ancak fark giderilmiş VE avukat gerekçeli karar yazmışsa açılır.
@@ -67,15 +68,22 @@ export class TakipUyapDisputeService {
    * çıktı veremiyorsa (ilam, kira, kambiyo senedi verisi, onaylı kalemle uyuşmayan kayıt) karşılaştırılacak belge yoktur.
    */
   async differences(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim): Promise<InterestDifference[]> {
+    return (await this.compare(caseId, tenantId, claim)).farklar;
+  }
+
+  /** `eksik`: bir UYAP yolu bu dosyada çıktı veremediği için karşılaştırılamadı; farkın görünmemesi giderildiği anlamına gelmez. */
+  private async compare(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim): Promise<{ farklar: InterestDifference[]; eksik: boolean }> {
     const row = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
-      select: { id: true, caseDate: true, startDate: true, type: true, subType: true, currency: true, principalAmount: true, interestType: true, interestRate: true, claimItems: true, dues: true, caseInstruments: { select: { id: true } } },
+      select: { id: true, caseDate: true, startDate: true, type: true, subType: true, proceedingType: true, currency: true, principalAmount: true, interestType: true, interestRate: true, claimItems: true, dues: true, caseInstruments: { select: { id: true } } },
     });
-    if (!row || (await findCaseOutputBlock(this.prisma, caseId, tenantId))) return [];
+    if (!row || (await findCaseOutputBlock(this.prisma, caseId, tenantId))) return { farklar: [], eksik: true };
 
     const found: InterestDifference[] = [];
-    if (!exportNeedsInstrumentData(row)) {
-      const lines = this.exportLines(row);
+    let eksik = exportNeedsInstrumentData(row);
+    if (!eksik) {
+      const { lines, durdu } = this.exportLines(row);
+      eksik = durdu;
       if (lines.length > 0) found.push(...compareInterestClaims(claim, lines, UYAP_MAPPED_INTEREST_TYPES));
       // Nafaka satırı alacak kalemi olmadığından talebe girmez; toplam farkı bunu tek başına anlatmaz
       if (found.length > 0 && row.claimItems.length > 0) {
@@ -92,25 +100,34 @@ export class TakipUyapDisputeService {
     }
     // Oran doğrulanmadan (soru 6-A) oran farkı anlamsızdır; faiz isteyen belge zaten durur
     const relevant = claim.demanded && claim.rate === null ? found.filter((d) => d.alan !== 'faiz oranı') : found;
-    return relevant.filter((d, index) => relevant.findIndex((other) => keyOf(other) === keyOf(d)) === index);
+    return { farklar: relevant.filter((d, index) => relevant.findIndex((other) => keyOf(other) === keyOf(d)) === index), eksik };
   }
 
   /**
-   * Dışa aktarımın yazacağı satırlar. Eski kayıtlarla kalemlerin toplamı uyuşmuyorsa dışa aktarım zaten durur; takip talebi de
-   * dursun diye fark, eski kayıtların görünümünden çıkarılır (soru 23-A).
+   * Dışa aktarımın yazacağı satırlar. Eski kayıtlarla kalemlerin toplamı uyuşmuyorsa dışa aktarım zaten durur (`durdu`); takip
+   * talebi de dursun diye fark, eski kayıtların görünümünden çıkarılır (soru 23-A).
    */
-  private exportLines(row: Parameters<typeof exportedClaims>[0]): UyapInterestLine[] {
+  private exportLines(row: Parameters<typeof exportedClaims>[0]): { lines: UyapInterestLine[]; durdu: boolean } {
     try {
-      return exportInterestLines(exportedClaims(row));
+      return { lines: exportInterestLines(exportedClaims(row)), durdu: false };
     } catch (error) {
-      if (error instanceof DueCanonicalViewUnsafeError) return [];
+      if (error instanceof DueCanonicalViewUnsafeError) return { lines: [], durdu: true };
       if (!(error instanceof BadRequestException)) throw error;
-      return dueLines(overlayDuesWithCanonicalItems(row.dues, row.claimItems, { caseId: row.id }).dues);
+      return { lines: dueLines(overlayDuesWithCanonicalItems(row.dues, row.claimItems, { caseId: row.id }).dues), durdu: true };
     }
   }
 
-  /** Belge üretiminden hemen önceki kapı: farkı kaydeder, giderilmiş ve karara bağlanmış farkı kapatır. */
-  async settle(caseId: string, tenantId: string, farklar: readonly InterestDifference[]): Promise<DisputeState> {
+  /** Belge üretiminden hemen önceki kapı: farkı kaydeder, giderildiği ölçülen ve karara bağlanmış farkı kapatır. */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  ///  - TakipUyapDisputeService.assertSettled(), TemplateEngineService.settleTakipUyap()
+  /// </remarks>
+  async settleCurrent(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim): Promise<{ farklar: InterestDifference[]; durum: DisputeState }> {
+    const { farklar, eksik } = await this.compare(caseId, tenantId, claim);
+    return { farklar, durum: await this.settle(caseId, tenantId, farklar, eksik) };
+  }
+
+  private async settle(caseId: string, tenantId: string, farklar: readonly InterestDifference[], eksik: boolean): Promise<DisputeState> {
     if (farklar.length === 0 && !(await this.openDispute(this.prisma, caseId, tenantId))) return 'FARK_YOK';
     return this.prisma.$transaction(async (tx) => {
       await this.lock(tx, caseId, tenantId);
@@ -121,7 +138,7 @@ export class TakipUyapDisputeService {
       }
       if (!open) return 'FARK_YOK' as const;
       if (!open.karar) return 'KARAR_BEKLIYOR' as const;
-      await this.append(tx, caseId, tenantId, RESOLVED, {});
+      if (!eksik) await this.append(tx, caseId, tenantId, RESOLVED, {});
       return 'FARK_YOK' as const;
     });
   }
@@ -132,8 +149,8 @@ export class TakipUyapDisputeService {
   ///  - TemplateEngineService.assertTakipUyapSettled() → UyapXmlService, DocumentService.generateUyapXml(), DocumentTemplateService.generateDocument()
   /// </remarks>
   async assertSettled(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim): Promise<void> {
-    const farklar = await this.differences(caseId, tenantId, claim);
-    const message = disputeMessage(await this.settle(caseId, tenantId, farklar), farklar);
+    const { farklar, durum } = await this.settleCurrent(caseId, tenantId, claim);
+    const message = disputeMessage(durum, farklar);
     if (message) throw new BadRequestException({ code: message.code, message: message.message, farklar });
   }
 

@@ -109,7 +109,7 @@ describeDb("FINAL R04 §3 — adres kökeni, seçim kaynağı, silme geçmişi (
     await sentetikOranSatirlari(db, w.tA); // belge, takip gününün doğrulanmış oranı olmadan üretilmez (soru 6-A)
     // 69-A: alacaksız dosyadan belge ve UYAP çıktısı çıkmaz; faiz istenmeyen tek kalem
     await db.due.create({ data: { caseId: w.c.c4, type: "EXPENSE", amount: 777.43, currency: "TRY", dueDate: new Date("2026-02-01"), accruesInterest: false } });
-    await db.claimItem.create({ data: { tenantId: w.tA, caseId: w.c.c4, itemType: "EXPENSE", description: "Sentetik masraf", originalAmount: 777.43, demandedAmount: 777.43, amount: 777.43, currency: "TRY", status: "ACTIVE", interestAccrualStatus: "NO_INTEREST" } as never });
+    await db.claimItem.create({ data: { tenantId: w.tA, caseId: w.c.c4, itemType: "EXPENSE", description: "Sentetik masraf", originalAmount: 777.43, demandedAmount: 777.43, amount: 777.43, currency: "TRY", status: "ACTIVE", interestAccrualStatus: "NO_INTEREST", dueDate: new Date("2026-02-01") } as never });
     flag.off();
   });
   afterAll(async () => {

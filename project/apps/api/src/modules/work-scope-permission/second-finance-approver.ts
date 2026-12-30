@@ -1,6 +1,7 @@
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { PermissionGrantEffect, PermissionGrantScope, Prisma } from '@prisma/client';
 import { findUnresolvedApprovalParties, isSameApprovalIdentity } from '../../common/approval-identity';
+import { ASK, assertClientFinanceVisible, CLIENT_FINANCE_SCOPE_DENIED, isClientFinanceHidden, type FinanceSubject } from './client-finance-scope';
 
 /**
  * Owner kararı 27.12.2026, soru 51 (B) — iki mali hak ve bunlara bağlı kurallar. Kuralın TEK yeri burasıdır.
@@ -61,12 +62,50 @@ export async function readFinanceAuthority(db: Db, tenantId: string, now = new D
   return { managerUserId, secondApproverUserId: second && await areProvenDistinctPeople(db, tenantId, managerUserId, second) ? second : null };
 }
 
-/** `CHANGE`: hakkı yazan işlem (tek başına). `USE`: hakka dayanan onay / yürütme (birbirini bekletmez, değişikliği bekletir). */
+/**
+ * `CHANGE`: hakkı yazan ya da sona erdiren işlem (tek başına). `USE`: hakka dayanan onay / yürütme (birbirini bekletmez, değişikliği bekletir).
+ *
+ * <remarks>`CHANGE` ile çağrıldığı yerler: izin verme / geri alma ve ikinci yetkiliyi belirleme uçları, hesap kapatma (`runDeparture`:
+ * erişimi dondurma, avukat ve personel pasifleştirme).</remarks>
+ */
 export async function lockFinanceAuthorityInTx(tx: Db, tenantId: string, mode: 'CHANGE' | 'USE'): Promise<void> {
   const key = financeAuthorityLockKey(tenantId);
   if (mode === 'CHANGE') await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
   else await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(hashtextextended(${key}, 0))`;
 }
+
+/**
+ * Para yazan işlemin İLK işi: müvekkil mali izni (soru 17-B) değişikliğe kapatılır ve kilit altında yeniden okunur. İstek girişindeki kapı
+ * erken rettir; o kapıdan sonra tamamlanan iptal burada görülür, burada izin bulan yazım bitmeden iptal tamamlanamaz.
+ * Hesap satırı, avans ve ortak kalan kilitlerinden ÖNCE çağrılır (izin uçları da bu kilidi önce alır); sonra alınırsa karşılıklı kilitlenir.
+ *
+ * <remarks>
+ * Çağrıldığı yerler: ClientPayoutService.runPayoutCreationTransaction, ClientOffsetService.createOffset / reverseOffset,
+ * CaseBalanceService.credit (doğrudan giriş) / debit / postExpenseActual, CollectionService.create (insan aktör) / completeHeldAllocation,
+ * CaseService.updateCollection, BankService.matchTransaction, DispositionPostingService.recommend / post, ExpenseRequestService (yeni talep,
+ * paket, açılış ve aşama seti), ClientPayoutService.requestPayout, AdvanceCorrectionService talepleri, BalanceLedgerOwnerService.assign,
+ * UnownedExpenseService, AccountingJournalManualAdjustmentService. Kaydından çözülen ilgililer: `assertClientFinanceOfRecordInTx`.
+ * </remarks>
+ */
+export async function assertClientFinanceVisibleInTx(tx: Db, tenantId: string, userId: string | null | undefined, subject: FinanceSubject): Promise<void> {
+  await lockFinanceAuthorityInTx(tx, tenantId, 'USE');
+  await assertClientFinanceVisible(tx, tenantId, userId, subject);
+}
+
+/**
+ * `assertClientFinanceVisibleInTx` ile aynı kilit ve okuma; yanıtı çağıran verir. Çağrıldığı yerler: ExpenseRequestService.recordPayment / cancel /
+ * reversePaymentForActor (olmayan taleple aynı 404), PortalService.createPortalUser, ClientService.update (ekstrenin gideceği adres).
+ */
+export async function clientFinanceHiddenInTx(tx: Db, tenantId: string, userId: string | null | undefined, subject: FinanceSubject): Promise<boolean> {
+  await lockFinanceAuthorityInTx(tx, tenantId, 'USE');
+  return isClientFinanceHidden(tx, tenantId, userId, subject);
+}
+
+/** Owner kararı 27.12.2026, soru 17 (B) — portal hesabı: parolayı belirleyen kişi müvekkilin portalda gördüğü mali bilgiyi okuyabilir. */
+export const PORTAL_ACCESS_FINANCE_DENIED = {
+  code: CLIENT_FINANCE_SCOPE_DENIED.code,
+  message: `Portal hesabı müvekkilin mali bilgilerini gösterir. Hesap açmak ve parola belirlemek için bu müvekkilin mali bilgilerini görme izniniz olmalıdır. ${ASK}`,
+} as const;
 
 export const FINANCE_MANAGER_REQUIRED = {
   code: 'CLIENT_FINANCE_MANAGER_REQUIRED',

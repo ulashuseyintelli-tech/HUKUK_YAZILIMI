@@ -34,6 +34,17 @@ export interface InterestDemandItem {
   readonly interestTypeCode?: string | null;
   /** Yalnız eski alacak satırı (Due): false = faiz işlemez kaydı. */
   readonly accruesInterest?: boolean | null;
+  readonly interestRate?: unknown;
+  readonly interestStartDate?: unknown;
+}
+
+/** Satır "faiz işlemez" kayıtlı ve faiz bilgisi taşımıyor. Tür, oran ya da başlangıç yazılıysa kayıt çelişiktir: faiz istenmemiş sayılmaz. */
+function rowDeclinesInterest(item: InterestDemandItem): boolean {
+  return item.accruesInterest === false && !item.interestType && !item.interestTypeCode && item.interestRate == null && !item.interestStartDate;
+}
+
+export function declinesInterest(item: InterestDemandItem): boolean {
+  return item.interestAccrualStatus === 'NO_INTEREST' || rowDeclinesInterest(item);
 }
 
 /**
@@ -41,7 +52,7 @@ export interface InterestDemandItem {
  * asıl alacak olması faiz isteğidir: "belirlenmedi" istenmiyor sayılmaz. Türü de seçilmemiş belirsiz yan kalem istemez.
  */
 export function itemDemandsInterest(item: InterestDemandItem): boolean {
-  if (item.interestAccrualStatus === 'NO_INTEREST') return false;
+  if (declinesInterest(item)) return false;
   return item.interestAccrualStatus === 'ACCRUES' || Boolean(item.interestType || item.interestTypeCode) || isPrincipalClaimType(item.type);
 }
 
@@ -55,7 +66,7 @@ export const INTEREST_UNDECIDED_CODE = 'FAIZ_DURUMU_BELIRSIZ';
 /** Faiz durumu "belirlenmedi", faiz türü de seçilmemiş yan alacakların tür adları. İşlemiş faiz kalemine ayrıca faiz sorulmaz. */
 export function undecidedInterestLabels(items: readonly InterestDemandItem[]): string[] {
   const undecided = items.filter(
-    (item) => !itemDemandsInterest(item) && item.interestAccrualStatus !== 'NO_INTEREST' && item.accruesInterest !== false && !isInterestClaimType(item.type),
+    (item) => !itemDemandsInterest(item) && !declinesInterest(item) && !isInterestClaimType(item.type),
   );
   return [...new Set(undecided.map((item) => getClaimItemTypeLabel(item.type)))];
 }

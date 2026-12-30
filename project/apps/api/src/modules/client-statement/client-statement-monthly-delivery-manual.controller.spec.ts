@@ -26,6 +26,7 @@ function makeController(opts: { eligible: boolean }) {
   // Soru 17-B: aktörün büronun tek müvekkilinde mali izni vardır; müvekkil satırları ve sayaçlar ona döner.
   const prisma = {
     permissionGrant: fakeFinanceGrants({ tenantId: ACTOR_TENANT, views: { [ACTOR_USER]: ['client-1'] } }),
+    $queryRaw: jest.fn().mockResolvedValue([]), // bağı silinmiş pay yok
     client: { count: jest.fn(async ({ where }: { where: { id: { notIn: string[] } } }) => (where.id.notIn.includes('client-1') ? 0 : 1)) },
   };
   const controller = new ClientStatementController(

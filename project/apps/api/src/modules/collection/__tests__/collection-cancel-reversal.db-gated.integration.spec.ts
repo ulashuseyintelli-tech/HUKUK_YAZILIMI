@@ -4,6 +4,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { CollectionService } from '../collection.service';
 import {
   CollectionChannel,
@@ -103,6 +104,7 @@ describeWithDisposableDb('ADR-014 PR-1B CollectionService cancellation reversal 
     await prisma.caseDebtor.deleteMany({ where: { case: { tenantId } } });
     await prisma.case.deleteMany({ where: { tenantId } });
     await prisma.debtor.deleteMany({ where: { tenantId } });
+    await prisma.permissionGrant.deleteMany({ where: { tenantId } });
     await prisma.client.deleteMany({ where: { tenantId } });
     await prisma.user.deleteMany({ where: { tenantId } });
     await prisma.tenant.deleteMany({ where: { id: tenantId } });
@@ -143,6 +145,7 @@ describeWithDisposableDb('ADR-014 PR-1B CollectionService cancellation reversal 
     const client = await prisma.client.create({
       data: { tenantId, displayName: 'ADR-014 Muvekkil', type: 'INDIVIDUAL' },
     });
+    await grantClientFinance(prisma, tenantId, user.id, client.id);
     const debtor = await prisma.debtor.create({
       data: { tenantId, name: 'ADR-014 Borclu', type: 'INDIVIDUAL' },
     });

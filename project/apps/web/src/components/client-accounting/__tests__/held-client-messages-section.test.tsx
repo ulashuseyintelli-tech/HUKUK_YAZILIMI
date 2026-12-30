@@ -81,6 +81,14 @@ describe('Bekleyen müvekkil iletileri', () => {
     expect(sendButton()).toBeDisabled();
   });
 
+  it('Ü-5: dosyanın ekibinde olmayan kişi sunucunun yazdığı nedeni okur; ileti, önizleme ve gönderme düğmesi yoktur', async () => {
+    const reason = 'Bekleyen müvekkil iletilerini yalnız dosyanın avukatı ve dosyayı görme izni olan dosya personeli görebilir. Sizde bu koşul sağlanmıyor ya da dosya kayıtlı değil.';
+    get.mockRejectedValue({ status: 404, body: { code: 'HELD_MESSAGE_CASE_NOT_ASSIGNED', message: reason } });
+    show();
+    expect(await screen.findByRole('alert')).toHaveTextContent(reason);
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
   it('bağlantı koptuysa "gönderilmedi" denmez', async () => {
     show();
     await open();

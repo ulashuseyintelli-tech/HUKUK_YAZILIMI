@@ -1,4 +1,4 @@
-import { isServed, legalServiceDayOf } from '../debtor/service-term';
+import { isServed, legalServiceDayOf, withheldTermOf } from '../debtor/service-term';
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { 
@@ -89,6 +89,9 @@ export class RecipeService {
     };
 
     const lastTebligat = caseData.tebligatlar[0];
+    // Hukuki tebliğ günü evraktan (soru 71); evrakın günleri çelişiyorsa ikiz de gün vermez (soru 27).
+    const withheld = lastTebligat && isServed(lastTebligat) ? await withheldTermOf(this.prisma, tenantId, lastTebligat) : null;
+    const servedDay = lastTebligat && isServed(lastTebligat) ? (withheld ? withheld.serviceDay : legalServiceDayOf(lastTebligat)) : null;
     const hasAssets = caseData.debtors.some(cd => cd.debtor.assets.length > 0);
 
     return {
@@ -100,7 +103,7 @@ export class RecipeService {
       lastSyncAt: caseData.updatedAt,
       nextActions: [], // Aşağıda doldurulacak
       evidence: {
-        tebligTarihi: (lastTebligat && isServed(lastTebligat) && legalServiceDayOf(lastTebligat)) || undefined, // hukuki tebliğ günü evraktan (soru 71)
+        tebligTarihi: servedDay ?? undefined,
       },
       tebligatStatus: lastTebligat ? {
         type: lastTebligat.channel === 'E_TEBLIGAT' ? 'E_TEBLIGAT' : 'PTT',

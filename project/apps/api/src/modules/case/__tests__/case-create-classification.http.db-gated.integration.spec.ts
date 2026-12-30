@@ -260,6 +260,21 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
     const eksik = await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`);
     expect([eksik.status, eksik.body.code, eksik.body.message]).toEqual([400, 'INTEREST_RATE_UNAVAILABLE', expect.stringContaining('çekin ibraz günü kayıtlı değil')]);
     await prisma.caseInstrument.updateMany({ where: { caseId: row.id }, data: { presentmentDate: new Date('2026-02-01') } });
+    // Metin biçimi çek tazminatını sabit sözle ister: kalemi kayıtlı değilse çıkmaz
+    const tazminatsiz = await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`);
+    expect([tazminatsiz.status, tazminatsiz.body.code]).toEqual([400, 'CEK_TAZMINATI_KALEMI_YOK']);
+    await prisma.claimItem.create({
+      data: {
+        tenantId: f.tenantId, caseId: row.id, itemType: 'CHECK_PENALTY', originalAmount: 1500, demandedAmount: 1500, amount: 1500, currency: 'TRY',
+        description: 'Sentetik çek tazminatı', status: 'ACTIVE', interestAccrualStatus: 'NO_INTEREST',
+      } as never,
+    });
+    // Tazminata faiz istenmediğinden ayrı talep cümlesi gerekir; onaylanana kadar belge durur (53-A)
+    const karma = await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`);
+    expect([karma.status, karma.body.code]).toEqual([400, 'KARMA_FAIZ_METNI_ONAY_BEKLIYOR']);
+    const FAIZSIZ = { interestType: null, interestTypeCode: null, interestRate: null, interestStartDate: null };
+    await prisma.claimItem.updateMany({ where: { caseId: row.id }, data: { ...FAIZSIZ, interestStartDateProvenance: null, interestAccrualStatus: 'NO_INTEREST' } });
+    await prisma.due.updateMany({ where: { caseId: row.id }, data: FAIZSIZ });
     const before = await tenantRowCounts(f.tenantId);
     const talep = await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`);
     expect({ status: talep.status, code: talep.body.code, message: talep.body.message }).toEqual({ status: 200 });

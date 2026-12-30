@@ -1,5 +1,5 @@
 import { F03ReadGuard } from '../../common/f03-read.guard';
-import { Controller, Get, Post, Put, Delete, Body, NotFoundException, Param, Query, UseGuards, Req, Optional, ServiceUnavailableException } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, ForbiddenException, NotFoundException, Param, Query, UseGuards, Req, Optional, ServiceUnavailableException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { BankService } from './bank.service';
 import { normalizeOptionalCaseDebtorId } from '../collection/collection-source-identity';
@@ -15,7 +15,7 @@ import {
   ReceiptObjectScopeAuthorizationService,
 } from '../collection/receipt-object-scope-authorization.service';
 import { PrismaService } from '../../prisma/prisma.service';
-import { assertClientFinanceVisible, financeVisibleCaseIds } from '../work-scope-permission/client-finance-scope';
+import { assertClientFinanceVisible, CLIENT_FINANCE_SCOPE_DENIED, financeVisibleCaseIds, isOfficeFinanceHidden } from '../work-scope-permission/client-finance-scope';
 import { CaseViewScopedBy } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 
@@ -65,6 +65,14 @@ export class BankController {
   private async accountScope(tenantId: string, actorUserId?: string): Promise<Prisma.BankAccountWhereInput | undefined> {
     const caseScope = await requireCaseViewScope(this.caseViewScope)?.scopeWhere(tenantId, actorUserId);
     return caseScope ? this.bankService.clientAccountFilter(tenantId, caseScope) : undefined;
+  }
+
+  /**
+   * Hiçbir dosyayla eşleşmemiş hareket hangi müvekkilin parası olduğu bilinmeyen tutardır, toplamlar da onu içerir: büronun bütün
+   * müvekkillerine mali izin aranır (owner kararı 27.12.2026, soru 51-B ve 58-A). Ret sabittir, kayıt olup olmadığını söylemez.
+   */
+  private async assertOfficeFinanceVisible(tenantId: string, actorUserId?: string): Promise<void> {
+    if (await isOfficeFinanceHidden(this.prisma, tenantId, actorUserId)) throw new ForbiddenException(CLIENT_FINANCE_SCOPE_DENIED);
   }
 
   // ==================== HESAP YÖNETİMİ ====================
@@ -252,6 +260,7 @@ export class BankController {
     @Query('limit') limit?: string,
     @CurrentUser('id') actorUserId?: string, // sonda: mevcut konumsal çağrılar değişmez
   ) {
+    await this.assertOfficeFinanceVisible(tenantId, actorUserId);
     const rows = await this.bankService.getUnmatchedTransactions(tenantId, limit ? parseInt(limit) : undefined, await this.accountScope(tenantId, actorUserId));
     // S7 + K-EK-09: dosyaya bağlanamayan satır büro yönetimi yetkisinde kalır; ham banka yükü (`rawData`) bayrak açıkken burada da dönmez.
     if (!requireCaseViewScope(this.caseViewScope)) return rows;
@@ -301,7 +310,8 @@ export class BankController {
    */
   @Get('stats')
   @UseGuards(AdminGuard) // F02 P3 K1: hareket sayıları ve gelen / giden toplamları — yalnız ADMIN
-  async getStats(@CurrentUser('tenantId') tenantId: string) {
+  async getStats(@CurrentUser('tenantId') tenantId: string, @CurrentUser('id') actorUserId?: string) {
+    await this.assertOfficeFinanceVisible(tenantId, actorUserId);
     return this.bankService.getStats(tenantId);
   }
 }

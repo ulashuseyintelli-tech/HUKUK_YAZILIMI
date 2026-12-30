@@ -36,6 +36,7 @@ function request() {
 /** Soru 61-A: eşleştiren kişi, dosyanın tek müvekkilinin (client-1) mali iznini taşır. */
 const financeDb = () => ({
   permissionGrant: fakeFinanceGrants({ tenantId: 'tenant-1', views: { 'user-1': ['client-1'] } }),
+  $queryRaw: jest.fn().mockResolvedValue([]), // bağı silinmiş pay yok
   case: { count: jest.fn(async ({ where }: { where: object }) => (JSON.stringify(where).includes('"every"') && !JSON.stringify(where).includes('"client-1"') ? 0 : 1)) },
 });
 

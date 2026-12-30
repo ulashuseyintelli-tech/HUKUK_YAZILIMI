@@ -9,9 +9,9 @@
  */
 import { NotFoundException, BadRequestException, ForbiddenException, ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { fakeFinanceGrants } from '../../../../test/finance-access';
-import { syntheticPeople } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { DispositionPostingService } from '../disposition-posting.service';
+import { syntheticPeople } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { lockKeys, withFakeFinance } from '../../../../test/finance-access-tx';
 
 const D = (n: number) => new Prisma.Decimal(n);
 
@@ -42,15 +42,13 @@ const DEFAULT_EXPENSE_REQUEST = { totalAmount: D(50), paidTotal: D(0), currency:
 function buildPrisma(opts: { disp?: any; col?: any; validCaseClients?: any[]; lines?: any[]; approval?: any; expenseRequest?: any; expenseRequests?: Record<string, any>; user?: any; allocationHold?: any; reservations?: any[] } = {}) {
   const caseClients = opts.validCaseClients ?? [{ id: 'cc-A', clientId: 'client-A' }];
   const tx = {
-    // Soru 51-B: mali yetki sahibi u-mali, ikinci mali yetkili onayı veren u2 (iki ayrı kanıtlı kişi).
-    permissionGrant: fakeFinanceGrants({ tenantId: 't1', manager: 'u-mali', second: 'u2' }),
-    user: { findFirst: jest.fn(async ({ where }: any) => ({ id: where.id })), findUnique: jest.fn(syntheticPeople('t1')) },
     // F06 R03 PR-4: post() içindeki alacaklı–müvekkil eşleşmesi (etkin alacaklının müvekkili)
     caseClient: { findFirst: jest.fn().mockImplementation(async ({ where }: any) => caseClients.find((row) => row.id === where.id) ?? null) },
     $executeRaw: jest.fn().mockResolvedValue(1), // ROLL-001: pg_advisory_xact_lock
     // F04: assertCollectionConfirmedForUpdate() -> SELECT ... FOR UPDATE (kilitli Collection okumasi).
     // Kilitli okuma, transaction disindaki `collection.findFirst` ile AYNI fixture'i yansitir.
-    $queryRaw: jest.fn().mockImplementation(async () => {
+    $queryRaw: jest.fn().mockImplementation(async (strings: TemplateStringsArray) => {
+      if (strings.join('?').includes('share."caseClientId"')) return []; // bağı silinmiş alacaklı payı yok
       const col = opts.col === undefined ? { status: 'CONFIRMED' } : opts.col;
       return col ? [{ status: col.status }] : [];
     }),
@@ -85,8 +83,6 @@ function buildPrisma(opts: { disp?: any; col?: any; validCaseClients?: any[]; li
     },
   };
   const prisma: any = {
-    // Soru 17-B: öneren (u1) ve kesinleştiren (u3) masrafın müvekkiline (client-A) izinlidir.
-    permissionGrant: fakeFinanceGrants({ tenantId: 't1', views: { u1: ['client-A'], u3: ['client-A'] } }),
     collectionDisposition: {
       findFirst: jest.fn().mockResolvedValue(opts.disp === undefined ? DISP_HELD : opts.disp),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -108,24 +104,22 @@ function buildPrisma(opts: { disp?: any; col?: any; validCaseClients?: any[]; li
       // açık (post edilmemiş) başka dağıtımların aynı talebe ayırdığı tutar — varsayılan: ayrılmış tutar yok
       groupBy: jest.fn().mockResolvedValue(opts.reservations ?? []),
     },
-    officeApprovalRequest: { findFirst: jest.fn().mockResolvedValue(opts.approval === undefined ? { status: 'APPROVED', approverUserId: 'u2' } : opts.approval) },
+    officeApprovalRequest: { findFirst: jest.fn().mockResolvedValue(opts.approval === undefined ? { status: 'APPROVED', approverUserId: 'u-onay' } : opts.approval) },
     user: { findUnique: jest.fn().mockResolvedValue(opts.user === undefined ? DEFAULT_ELIGIBLE_USER : opts.user) },
     $transaction: jest.fn().mockImplementation(async (cb: any) => cb(tx)),
   };
   // Y-56: öneri, hedef talepleri ortak kilit altında (işlem içinde) aynı kaynaktan yeniden okur.
-  Object.assign(tx.expenseRequest, {
-    findMany: prisma.expenseRequest.findMany,
-    count: jest.fn(async ({ where }: any) => (JSON.stringify(where).includes('"client-A"') ? 1 : 0)), // Y-81: kalan tutarı ret iletisinde görebilir mi
-  });
+  Object.assign(tx.expenseRequest, { findMany: prisma.expenseRequest.findMany, count: jest.fn(async ({ where }: any) => (JSON.stringify(where).includes('"client-A"') ? 1 : 0)) }); // Y-81: kalan tutarı ret iletisinde yalnız izinli kişi görür
   Object.assign(tx.caseClient, { findMany: prisma.caseClient.findMany });
   Object.assign(tx.collectionDispositionLine, { groupBy: prisma.collectionDispositionLine.groupBy });
+  // Öneri ve işleme, dosyanın müvekkil mali iznini işlemin içinde yeniden okur: izin yalnız bu testlerin yetkili kişilerinindir.
+  // Karar soru 51 (B): kayıtlı onayı veren kişi iki mali yetkiliden biridir (varsayılan onaylayan `u-onay`).
+  Object.assign(tx, { user: { findFirst: jest.fn(async ({ where }: any) => ({ id: where.id })), findUnique: jest.fn(syntheticPeople('t1')) } });
+  withFakeFinance(tx, { tenantId: 't1', manager: 'u-sahip', second: 'u-onay', views: Object.fromEntries(['u1', 'u2', 'u3', 'u9', 'u-prep', 'u-muhasebe', 'u-lawyer'].map((id) => [id, ['client-A']])) },
+    [{ id: 'case1', tenantId: 't1', clientId: 'client-A' }]);
+  // Dağıtım ekranının mesaj kapsamı aynı izni işlemden önce okur.
+  Object.assign(prisma, { permissionGrant: (tx as any).permissionGrant, case: (tx as any).case, $queryRaw: jest.fn().mockResolvedValue([]) });
   return { prisma, tx };
-}
-/** Danışma kilitleri. Owner kararı 27.12.2026, soru 51-B: kesinleştirme HER ZAMAN önce mali yetki kilidini alır; ondan sonrakiler döner. */
-function lockKeys(tx: any): string[] {
-  const [first, ...rest] = (tx.$executeRaw as jest.Mock).mock.calls.map((call) => call[1]);
-  expect(first).toBe('finance-authority:t1');
-  return rest;
 }
 function buildReadService(remaining?: any) {
   return { computeExpenseRemaining: jest.fn().mockResolvedValue(remaining ?? D(1000000)) } as any;
@@ -524,16 +518,14 @@ describe('DispositionPostingService FAZ-1b reimbursement', () => {
   it('post: REIMBURSEMENT → pg_advisory_xact_lock çağrılır, key ClientOffsetService.lockKey ile BİREBİR aynı format', async () => {
     const { prisma, tx } = buildPrisma({ disp: DISP_APPROVED, lines: [{ id: 'l1', type: 'CLIENT_EXPENSE_REIMBURSEMENT', amount: D(100), caseClientId: 'cc-A', expenseRequestId: 'er1' }] });
     await svc(prisma).post('t1', 'd1', { userId: 'u3' });
-    expect(lockKeys(tx)).toHaveLength(1);
-    // clientOffsetLockKey('t1', 'client-A', 'TRY') = 'client-offset:t1:client-A:TRY' — tagged-template çağrısının
-    // ilk argümanı strings[], ikincisi interpolated key değeri.
-    expect(lockKeys(tx)[0]).toBe('client-offset:t1:client-A:TRY');
+    // clientOffsetLockKey('t1', 'client-A', 'TRY') = 'client-offset:t1:client-A:TRY'. Mali izin kilidi ondan önce alınır.
+    expect(lockKeys(tx)).toEqual(['finance-authority:t1', 'client-offset:t1:client-A:TRY']);
   });
 
   it('post: advisory-lock, authoritative expense okuması + computeExpenseRemaining hesabından ÖNCE alınır', async () => {
     const { prisma, tx } = buildPrisma({ disp: DISP_APPROVED, lines: [{ id: 'l1', type: 'CLIENT_EXPENSE_REIMBURSEMENT', amount: D(100), caseClientId: 'cc-A', expenseRequestId: 'er1' }] });
     await svc(prisma).post('t1', 'd1', { userId: 'u3' });
-    const lockOrder = (tx.$executeRaw as jest.Mock).mock.invocationCallOrder[1]; // [0] mali yetki kilidi (soru 51-B)
+    const lockOrder = (tx.$executeRaw as jest.Mock).mock.invocationCallOrder[1]; // [0] mali izin kilidi
     const applyOrder = (tx.collectionDispositionExpenseApplication.create as jest.Mock).mock.invocationCallOrder[0];
     expect(lockOrder).toBeLessThan(applyOrder);
   });
@@ -541,7 +533,7 @@ describe('DispositionPostingService FAZ-1b reimbursement', () => {
   it('post: OFFSET_CLIENT_ADVANCE satırında advisory-lock ALINMAZ (yalnız reimbursement path kilitli)', async () => {
     const { prisma, tx } = buildPrisma({ disp: DISP_APPROVED, lines: [{ id: 'l1', type: 'OFFSET_CLIENT_ADVANCE', amount: D(100) }] });
     await svc(prisma).post('t1', 'd1', { userId: 'u3' });
-    expect(lockKeys(tx)).toEqual([]);
+    expect(lockKeys(tx)).toEqual(['finance-authority:t1']);
   });
 });
 
@@ -591,7 +583,7 @@ describe('F06 R03 PR-4 — iade satırı ↔ onaylı masraf talebi', () => {
 
     it('talep bu büroda / bu dosyada yok → EXPENSE_REIMBURSEMENT_NOT_FOUND (okuma büro + dosya ile sınırlı)', async () => {
       const prisma = await expectRejected('EXPENSE_REIMBURSEMENT_NOT_FOUND', { expenseRequests: { er1: null } }, [clientLine()]);
-      expect(prisma.expenseRequest.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: ['er1'] }, tenantId: 't1', caseId: 'case1', AND: [{ clientId: { in: ['client-A'] } }] /* soru 17-B */ } }));
+      expect(prisma.expenseRequest.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: ['er1'] }, tenantId: 't1', caseId: 'case1', AND: [{ clientId: { in: ['client-A'] } }] } }));
     });
 
     it('masraf görünüm bayrağı açık ama izin çözücüsü yok → 403 ile kapanır; talep okunmaz, onay talebi açılmaz', async () => {
@@ -729,9 +721,9 @@ describe('F06 R03 PR-4 — iade satırı ↔ onaylı masraf talebi', () => {
     };
 
     it('talep bu büroda / bu dosyada yok → EXPENSE_REIMBURSEMENT_NOT_FOUND (kilit alınmadan)', async () => {
-      const tx = await expectRejected('EXPENSE_REIMBURSEMENT_NOT_FOUND', { expenseRequest: null });
+      const tx = await expectRejected('EXPENSE_REIMBURSEMENT_NOT_FOUND', { expenseRequest: null, expenseRequests: { er1: null } });
       expect(tx.expenseRequest.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'er1', tenantId: 't1', caseId: 'case1' } }));
-      expect(lockKeys(tx)).toEqual([]);
+      expect(lockKeys(tx)).toEqual(['finance-authority:t1']);
     });
 
     it('iptal edilmiş talep → EXPENSE_REIMBURSEMENT_CANCELLED', async () => {
@@ -755,7 +747,7 @@ describe('F06 R03 PR-4 — iade satırı ↔ onaylı masraf talebi', () => {
       const { prisma, tx } = buildPrisma({ disp: DISP_APPROVED, lines: [LINE], expenseRequest: ER({ clientId: 'client-B' }) });
       await expect(svc(prisma, undefined, read).post('t1', 'd1', { userId: 'u3' })).rejects.toMatchObject(coded('EXPENSE_REIMBURSEMENT_CLIENT_MISMATCH'));
       expect(tx.caseClient.findFirst).toHaveBeenCalledWith({ where: { id: 'cc-A', caseId: 'case1', client: { tenantId: 't1' } }, select: { clientId: true } });
-      expect(lockKeys(tx)).toHaveLength(1);
+      expect(lockKeys(tx)).toEqual(['finance-authority:t1', 'client-offset:t1:client-B:TRY']);
       expect(read.computeExpenseRemaining).not.toHaveBeenCalled();
       expect(tx.collectionDispositionExpenseApplication.create).not.toHaveBeenCalled();
       expect(tx.collectionDisposition.updateMany).not.toHaveBeenCalled();

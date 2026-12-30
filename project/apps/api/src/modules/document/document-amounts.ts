@@ -9,7 +9,8 @@ import {
   NO_CLAIM_CODE,
   NO_CLAIM_DOCUMENT_MESSAGE,
 } from '../template-engine/template-case-classification';
-type DueRow = DueOverlayRow & { readonly type: string; readonly amount: unknown; readonly currency?: string | null };
+import { assertClaimFullyWritten, findUnwrittenClaim } from '../template-engine/unwritten-dues';
+type DueRow = DueOverlayRow & { readonly type: string; readonly dueDate?: Date | null; readonly amount: unknown; readonly currency?: string | null };
 type ClaimItemRow = DueOverlayClaimItem & { readonly itemType: string; readonly isVirtual?: boolean | null; readonly interestAccrualStatus?: string | null };
 
 interface AmountSource {
@@ -27,11 +28,9 @@ export interface DocumentAmounts {
   readonly currency: string;
 }
 
-const LEGACY_EXPENSE_TYPES = new Set(['EXPENSE', 'OTHER', 'YARGILAMA_GIDERI']);
-
 /**
  * Eski belge uçlarının tutarları. Kaynak takip talebiyle aynıdır: kalem kaydı varsa yalnız etkin kalemler (hepsi elenmiş olsa bile
- * eski Due'ya ya da dosyadaki tutara DÜŞÜLMEZ); kalem kaydı hiç yoksa Due satırları ve dosyadaki tutar. Faiz HESAPLANMAZ.
+ * eski Due'ya ya da dosyadaki tutara DÜŞÜLMEZ); kalem kaydı hiç yoksa Due satırları, o da yoksa dosyadaki tutar. Faiz HESAPLANMAZ.
  */
 /// <remarks>
 /// Çağrıldığı yerler:
@@ -47,18 +46,10 @@ export function resolveDocumentAmounts(source: AmountSource, claimItems: readonl
     ? eligible.map((item) => ({ type: item.itemType, amount: Number(item.demandedAmount ?? item.amount), currency: item.currency }))
     : dues.map((due) => ({ type: due.type, amount: Number(due.amount), currency: due.currency }));
 
-  let principal: number;
-  let interest: number;
-  let expenses: number;
-  if (hasClaimItemRecords) {
-    ({ principal, interest, fees: expenses } = computeTemplateTotals(rows, currency));
-  } else {
-    // Kalem kaydı olmayan eski dosya: tür sınıfları değişmedi
-    const sum = (counts: (type: string) => boolean) => rows.filter((row) => counts(row.type)).reduce((total, row) => total + row.amount, 0);
-    principal = sum((type) => type === 'PRINCIPAL') || Number(source.principalAmount || 0);
-    interest = sum((type) => type === 'INTEREST');
-    expenses = sum((type) => LEGACY_EXPENSE_TYPES.has(type));
-  }
+  // Takip belgesiyle aynı toplam: dosyadaki tutar yalnız hiç satır ve kalem yokken kullanılır, satırların üstüne eklenmez
+  const totals = computeTemplateTotals(rows, currency);
+  const { interest, fees: expenses } = totals;
+  const principal = rows.length === 0 && !hasClaimItemRecords ? Number(source.principalAmount || 0) : totals.principal;
   const demandItems: InterestDemandItem[] = hasClaimItemRecords
     ? eligible.map((item) => ({ ...item, type: item.itemType }))
     : dues.length > 0 ? (dues as unknown as InterestDemandItem[]) : [{ type: 'PRINCIPAL' }];
@@ -71,13 +62,16 @@ export function resolveDocumentAmounts(source: AmountSource, claimItems: readonl
     eligibleClaimItemIds: eligible.map((item) => item.id),
     /** Takip belgesine girecek alacak yok: kalem kaydı var ama hepsi elenmiş (UYAP kuralıyla aynı). */
     noActiveClaim: hasClaimItemRecords && eligible.length === 0,
+    /** Kayıtlı olduğu hâlde tutara girmeyen alacak. */
+    unwrittenClaim: findUnwrittenClaim(source.dues ?? [], claimItems, source.principalAmount),
   };
 }
 
 export type ResolvedDocumentAmounts = ReturnType<typeof resolveDocumentAmounts>;
 
-/** Etkin alacağı olmayan ya da hiç alacak girilmemiş dosyadan 0,00 tutarlı belge çıkmaz (owner kararı 27.12.2026, soru 69-A). */
-export function assertActiveClaim({ noActiveClaim, amounts }: ResolvedDocumentAmounts): void {
+/** Etkin alacağı olmayan, hiç alacak girilmemiş (owner kararı 27.12.2026, soru 69-A) ya da kayıtlı bir alacağı tutara girmeyen dosyadan belge çıkmaz. */
+export function assertActiveClaim({ noActiveClaim, amounts, unwrittenClaim }: ResolvedDocumentAmounts): void {
   if (noActiveClaim) throw new BadRequestException({ code: NO_ACTIVE_CLAIM_CODE, message: NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE });
   if (!(amounts.total > 0)) throw new BadRequestException({ code: NO_CLAIM_CODE, message: NO_CLAIM_DOCUMENT_MESSAGE });
+  assertClaimFullyWritten(unwrittenClaim);
 }

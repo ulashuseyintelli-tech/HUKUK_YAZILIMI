@@ -48,6 +48,8 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
   "bank/bank.controller.ts": {
     "GET /bank/accounts/:id/transactions": "ICERDE",
     "POST /bank/transactions/:id/match": "ICERDE",
+    "GET /bank/transactions/unmatched": "ICERDE", // eşleşmemiş hareket ve büro toplamı: bütün müvekkillere mali izin
+    "GET /bank/stats": "ICERDE",
   },
   "case-balance/case-balance.controller.ts": {
     "GET /cases/:caseId/balance": "ICERDE",
@@ -418,9 +420,9 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
     "GET /automation/stats", "POST /automation/cases/:id/toggle-auto", "POST /automation/cases/:id/process", "GET /automation/cases/:id/next-action",
   ],
   "bank/bank.controller.ts": [
-    "büro banka hesabı; dosyayla eşleşmemiş hareket (karar listesinde açık soru)",
-    "POST /bank/accounts", "GET /bank/accounts", "GET /bank/accounts/:id/balance", "POST /bank/accounts/:id/sync", "GET /bank/transactions/unmatched",
-    "POST /bank/transfer", "GET /bank/stats",
+    "büro banka hesabı",
+    "POST /bank/accounts", "GET /bank/accounts", "GET /bank/accounts/:id/balance", "POST /bank/accounts/:id/sync",
+    "POST /bank/transfer",
   ],
   "calc-preview/break-glass/controllers/break-glass.controller.ts": [
     "hesap altyapısı / teşhis",

@@ -36,6 +36,7 @@ import { LawyerService } from '../../lawyer/lawyer.service';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { PortalService } from '../../portal/portal.service';
 import { OfficeApprovalService } from '../office-approval.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) {
@@ -151,6 +152,7 @@ describeWithDisposableDb('K4-2..4 — yetki verme / erişim açma yazıları yet
     // Portal hesabını açan yetkili müvekkilin dosyasında görevlidir (Y-18).
     for (const { lawyerId } of [partner, delegate]) await prisma.caseLawyer.create({ data: { caseId: legalCase.id, lawyerId } });
     const client = await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: `CI K42 muvekkil ${label}` } as never });
+    for (const { userId } of [partner, delegate]) await grantClientFinance(prisma, tenantId, userId, client.id); // Mali izin açıkça verilir (owner kararı 27.12.2026, soru 51-B; R06g Y1/Y2).
     const caseClient = await prisma.caseClient.create({ data: { caseId: legalCase.id, clientId: client.id } });
 
     return { tenantId, admin, partner, delegate, target, caseId: legalCase.id, targetClId: targetCl.id, clientId: client.id, caseClientId: caseClient.id };

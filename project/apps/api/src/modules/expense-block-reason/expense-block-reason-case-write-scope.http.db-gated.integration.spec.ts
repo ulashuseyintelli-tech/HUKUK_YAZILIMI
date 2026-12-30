@@ -72,8 +72,9 @@ describeDb("K-EK-09 — masraf blok gerekçesi yazım uçları dosya görünüm 
     expect((await move(w.u.nobody, await seed("c6"), "cancel")).body.status).toBe("CANCELLED");
     expect((await create(w.u.nobody, "missing")).status).toBe(404);
     expectHiddenResponse(await move(w.u.nobody, w.missing, "resolve"), REASON_NOT_FOUND, []);
-    // Görünmeyen dosyanın masraf talebi "var ama bu takibe ait değil" yanıtıyla ayırt edilebiliyordu.
-    expect((await create(w.u.link, "c4", { expenseRequestId: request.c6 })).status).toBe(400);
+    // Başka dosyanın masraf talebi "var ama bu takibe ait değil" (400) yanıtıyla ayırt edilebiliyordu; olmayan taleple aynı yanıttır.
+    expectHiddenResponse(await create(w.u.link, "c4", { expenseRequestId: request.c6 }), REQUEST_NOT_FOUND, [w.c.c6]);
+    expectHiddenResponse(await create(w.u.link, "c4", { expenseRequestId: w.missing }), REQUEST_NOT_FOUND, []);
   });
 
   describe("bayrak AÇIK — yazım dosya kapsamı ister", () => {
@@ -103,11 +104,11 @@ describeDb("K-EK-09 — masraf blok gerekçesi yazım uçları dosya görünüm 
       expect(await rows()).toEqual(before);
     });
 
-    it("gövdedeki masraf talebi: görünmeyen dosyanınki = olmayan talep = aynı 404; görünen dosyanınki bugünkü 400", async () => {
+    it("gövdedeki masraf talebi: görünmeyen dosyanınki = olmayan talep = aynı 404; görünen başka dosyanınki de aynı 404", async () => {
       const before = await rows();
       expectHiddenResponse(await create(w.u.link, "c4", { expenseRequestId: request.c6 }), REQUEST_NOT_FOUND, [w.c.c6]);
       expectHiddenResponse(await create(w.u.link, "c4", { expenseRequestId: w.missing }), REQUEST_NOT_FOUND, []);
-      expect((await create(w.u.allow, "c4", { expenseRequestId: request.c6 })).body.message).toBe("Masraf talebi bu takibe ait değil");
+      expectHiddenResponse(await create(w.u.allow, "c4", { expenseRequestId: request.c6 }), REQUEST_NOT_FOUND, [w.c.c6]);
       expect(await rows()).toEqual(before);
     });
 
@@ -160,7 +161,7 @@ describeDb("K-EK-09 — masraf blok gerekçesi yazım uçları dosya görünüm 
         expect([k, a.status, b.status]).toEqual([k, 201, 201]);
         expect([k, (await move(actor, a.body.id, "resolve")).body.status, (await move(actor, b.body.id, "cancel")).body.status]).toEqual([k, "RESOLVED", "CANCELLED"]);
       }
-      expect((await create(w.u.allow, "c4", { expenseRequestId: request.c6 })).body.message).toBe("Masraf talebi bu takibe ait değil");
+      expectHiddenResponse(await create(w.u.allow, "c4", { expenseRequestId: request.c6 }), REQUEST_NOT_FOUND, [w.c.c6]);
     });
 
     it("dosya görünümü bayrağı KAPALIYKEN de aynı: ilişkisiz kişi yazamaz; görünmeyen dosyanın talebi olmayan taleple aynı 404", async () => {

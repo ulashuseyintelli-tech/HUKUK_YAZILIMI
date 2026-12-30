@@ -37,6 +37,12 @@ export async function createServiceDayWorld(db: PrismaClient, app: INestApplicat
   const toMernis = { addressType: "MERNIS", addressId: mernis.id, addressText: `${mernis.street}, Ankara` };
   const result = (id: string, body: object) => http.post(w.u.link, `/tebligat/${id}/ptt-result`, body);
   const correct = (id: string, body: object, user = w.u.link) => http.post(user, `/tebligat/${id}/service-date`, body);
+  /** Elektronik tebligat sonucunu yalnız görevli avukat yazar (soru 26/A): `w.u.link` bu dosyaya avukat olarak atanır. */
+  const assignLawyer = async () => {
+    const lawyer = await db.lawyer.findFirstOrThrow({ where: { userId: w.u.link } });
+    const base = await db.caseLawyer.findFirstOrThrow({ where: { caseId: w.c.c4, lawyerId: lawyer.id } });
+    await db.caseLawyer.create({ data: { caseId: file.id, lawyerId: lawyer.id, role: base.role } });
+  };
   const cardPath = `/debtors/case/${file.id}/${caseDebtor.id}`;
   /** Son olgu kaydının olayını süre tüketicisine işletir. */
   const consume = async () => {
@@ -44,7 +50,7 @@ export async function createServiceDayWorld(db: PrismaClient, app: INestApplicat
     await app.get(ServiceOccurrenceRecordedConsumerService).handle({ timelineEntryId: entry.id }, file.id, { actionId: "a", tenantId: w.tA, actionType: "t" } as never);
   };
   return {
-    caseId: file.id, debtorId: debtor.id, caseDebtorId: caseDebtor.id, cardPath, toMernis, send, result, correct, consume,
+    caseId: file.id, debtorId: debtor.id, caseDebtorId: caseDebtor.id, cardPath, toMernis, assignLawyer, send, result, correct, consume,
     row: (id: string) => db.tebligat.findUniqueOrThrow({ where: { id } }),
     card: async () => (await http.get(w.u.link, cardPath)).body,
     debtorRow: async () => (await http.get(w.u.link, `/debtors/case/${file.id}`)).body.items[0],

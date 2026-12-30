@@ -71,7 +71,7 @@ function buildController(caseViewScope?: { caseRowFilter: jest.Mock }) {
       office as any,
       caseViewScope as any,
       writer as any,
-      { permissionGrant: fakeFinanceGrants({ tenantId: TENANT_ID, views: { [ACTOR_ID]: ['client-1'] } }) } as any,
+      { $queryRaw: jest.fn().mockResolvedValue([]), permissionGrant: fakeFinanceGrants({ tenantId: TENANT_ID, views: { [ACTOR_ID]: ['client-1'] } }) } as any,
     ),
     approval,
     publication,

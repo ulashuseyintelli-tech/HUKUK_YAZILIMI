@@ -1,10 +1,12 @@
 import { BadRequestException } from "@nestjs/common";
 import {
-  Prisma, type ServiceCompletionMode, type ServiceOccurrenceRegimeCode, type ServiceOccurrenceServiceDateRole, type SubstituteRecipientBasis, type Tebligat,
+  Prisma, type ServiceCompletionMode, type ServiceOccurrenceRegimeCode, type ServiceOccurrenceServiceDateRole, type ServiceOccurrenceType, type SubstituteRecipientBasis,
+  type Tebligat,
 } from "@prisma/client";
 import { calendarDay } from "../legal-deadline/execution-period";
 import { type NoticeRecord, noticeRecordOf, withNoticeRecord } from "../legal-deadline/notice-record";
-import { TK_32_DECLARED, TK_32_UNDECLARED } from "../legal-deadline/service-occurrence-deadline-rule";
+import { KEP_ARRIVED, publishedCode, TK_32_DECLARED, TK_32_UNDECLARED } from "../legal-deadline/service-occurrence-deadline-rule";
+import { PUBLICATION_DELAY_DAYS } from "../legal-deadline/legal-service-date-rule-core";
 import { legalServiceDayOf, type Notice } from "../debtor/service-term";
 import { type CorrectServiceDateDto, Tk20CompletionMode } from "./dto/tebligat.dto";
 
@@ -28,23 +30,25 @@ export function sameNoticeDay(muhtarlikDate: string | undefined, ilanDate: strin
 }
 
 /** Evrakın düzeltme geçmişine yazılan günleri. */
-export const recordedDays = (row: Notice & Pick<Tebligat, "pttResult" | "pttResultDate" | "muhtarlikDate">): Record<string, string | null> => {
-  const { tk20, irregular } = noticeRecordOf(row.metadata);
+export const recordedDays = (row: Notice & Pick<Tebligat, "pttResult" | "pttResultDate">): Record<string, string | null> => {
+  const { tk20, irregular, publication } = noticeRecordOf(row.metadata);
   return {
     sonuc: row.pttResult,
+    gonderim: isoDay(row.sentAt),
     teblig: isoDay(legalServiceDayOf(row)),
     muhtar: isoDay(row.muhtarlikDate),
     yapistirma: isoDay(row.ilanDate),
     teslim: isoDay(row.deliveredAt),
     postaSonucu: isoDay(row.pttResultDate),
     ...(tk20 && { tk20Bicim: tk20.mode, tk20Gun: tk20.day }),
+    ...(publication && { ilanSuresi: String(publication.days) }),
     ...(irregular && { usulsuzBeyan: irregular.declaredDay ?? "beyan yok" }),
   };
 };
 
 const isElectronic = (channel: string) => channel === "UETS" || channel === "KEP";
 
-/** Tebliğ sayılmadan önce günü doğrudan evrakta girilen kanallar: elektronik (ulaşma günü) ve ilanen (ilan günü). */
+/** Tebliğ sayılmadan önce günü doğrudan evrakta girilen kanallar: elektronik (ulaşma günü) ve ilanen (son ilan günü; TK 31, Yönetmelik m.52). */
 export const entersOwnDay = (channel: string) => isElectronic(channel) || channel === "ILANEN";
 
 /**
@@ -53,26 +57,35 @@ export const entersOwnDay = (channel: string) => isElectronic(channel) || channe
  */
 export function correctedNotice(row: Tebligat, dto: CorrectServiceDateDto): { data: Partial<Tebligat>; record: NoticeRecord } {
   const record = noticeRecordOf(row.metadata);
+  const sentDate = enteredDay("Gönderim günü", dto.sentDate);
+  const sent: Partial<Tebligat> = sentDate ? { sentAt: new Date(sentDate) } : {};
   const given = {
     deliveredDate: enteredDay(isElectronic(row.channel) ? "Elektronik adrese ulaştığı gün" : "Teslim günü", dto.deliveredDate),
-    ilanDate: enteredDay(row.channel === "ILANEN" ? "İlan günü" : "Kapıya yapıştırma günü", dto.ilanDate),
+    ilanDate: enteredDay(row.channel === "ILANEN" ? "Son ilan günü" : "Kapıya yapıştırma günü", dto.ilanDate),
     muhtarlikDate: enteredDay("Muhtara bırakılma günü", dto.muhtarlikDate),
     pttResultDate: enteredDay("Posta sonucu günü", dto.pttResultDate),
     tk20CompletionDate: enteredDay("TK 20 tamamlanma günü", dto.tk20CompletionDate),
     declaredDate: enteredDay("Beyan edilen öğrenme günü", dto.declaredDate),
   };
   const tk20 = !!(given.tk20CompletionDate || dto.tk20CompletionMode || dto.substituteRecipientBasis);
-  const dayGiven = !!(given.deliveredDate || given.ilanDate || given.muhtarlikDate || given.pttResultDate || dto.noticeSameDay || tk20);
+  const dayGiven = !!(given.deliveredDate || given.ilanDate || given.muhtarlikDate || given.pttResultDate || dto.noticeSameDay || dto.publicationDays || tk20);
 
   if (dto.irregular) {
     if (dayGiven) throw new BadRequestException("Usulsüz tebliğ işaretlenirken mazbatadaki günler değiştirilmez; yalnız beyan edilen öğrenme gününü yazın.");
-    return { data: {}, record: { ...record, irregular: { declaredDay: given.declaredDate ?? null } } };
+    return { data: sent, record: { ...record, irregular: { declaredDay: given.declaredDate ?? null } } };
   }
   if (given.declaredDate) throw new BadRequestException("Beyan edilen öğrenme günü yalnız usulsüz tebliğde yazılır; önce tebliği usulsüz olarak işaretleyin.");
   if (record.irregular && dto.irregular !== false) {
     throw new BadRequestException('Evrak usulsüz tebliğ olarak işaretli. Mazbatadaki günleri değiştirmek için "Usulsüz tebliğ" işaretini kaldırın.');
   }
   const { irregular: _removed, ...regular } = record;
+  if (dto.publicationDays && row.channel !== "ILANEN") throw new BadRequestException("İlan süresi yalnız ilanen tebligatta yazılır.");
+  if (dto.publicationDays === PUBLICATION_DELAY_DAYS) delete regular.publication;
+  else if (dto.publicationDays) {
+    const evidence = dto.evidence?.trim();
+    if (!evidence) throw new BadRequestException("Merciin yedi günden uzun süre belirlediği kararı yazın (tarih, sayı).");
+    regular.publication = { days: dto.publicationDays, evidence };
+  }
 
   const isTk20 = row.tk21Type === "TK_20";
   const isTk21 = row.tk21Type === "TK_21_1" || row.tk21Type === "TK_21_2";
@@ -84,7 +97,7 @@ export function correctedNotice(row: Tebligat, dto: CorrectServiceDateDto): { da
   if (given.pttResultDate && !postal) throw new BadRequestException("Posta sonucu günü yalnız postayla çıkan evrakta yazılır.");
   if (tk20 && !isTk20) throw new BadRequestException("TK 20 bilgileri yalnız TK 20'ye göre tebliğ edilen evrakta yazılır.");
 
-  const data: Partial<Tebligat> = {};
+  const data: Partial<Tebligat> = { ...sent };
   if (given.muhtarlikDate) data.muhtarlikDate = new Date(given.muhtarlikDate);
   const ilanDate = dto.noticeSameDay ? sameNoticeDay(given.muhtarlikDate ?? isoDay(row.muhtarlikDate) ?? undefined, given.ilanDate) : given.ilanDate;
   if (ilanDate) data.ilanDate = new Date(ilanDate);
@@ -105,8 +118,15 @@ export function correctedNotice(row: Tebligat, dto: CorrectServiceDateDto): { da
   return { data, record: { ...regular, tk20: { mode, day, basis } } };
 }
 
-/** Postayla çıkan, tebliğ edilmiş evrakın olgu kaydı alanları; hukuki rejim evrakta yazılı olandır, yeniden yorumlanmaz. */
-export function postalFactsOf(row: Tebligat): {
+/** Olgunun türü kanaldan gelir; borçlu geçmişi yalnız posta sonuçlarını kart satırlarıyla eşler. */
+export const occurrenceTypeOf = (channel: string): Exclude<ServiceOccurrenceType, "LEGACY_BASELINE"> =>
+  isElectronic(channel) ? "ELECTRONIC_DELIVERY_RESULT" : channel === "ILANEN" ? "MANUAL_ATTESTATION" : "POSTAL_DELIVERY_RESULT";
+
+/**
+ * Tebliğ edilmiş evrakın olgu kaydı alanları; hukuki rejim evrakta yazılı olandır, yeniden yorumlanmaz. Elektronik ve ilanen tebliğde olgunun
+ * günü ulaşma / ilan günüdür; tebliğ gününü ondan süre kuralı hesaplar (UETS, TK 7/a: izleyen beşinci gün; TK 31: yedi gün ya da merciin belirlediği süre). KEP olgusundan gün hesaplanmaz.
+ */
+export function serviceFactsOf(row: Tebligat): {
   sourceCode: string;
   occurredOn: Date;
   serviceDateRole?: ServiceOccurrenceServiceDateRole;
@@ -114,11 +134,18 @@ export function postalFactsOf(row: Tebligat): {
   serviceCompletionMode?: ServiceCompletionMode;
   substituteRecipientBasis?: SubstituteRecipientBasis;
 } | null {
-  const { irregular, tk20 } = noticeRecordOf(row.metadata);
-  const regular = legalServiceDayOf({ ...row, metadata: withNoticeRecord(null, { tk20 }) as Prisma.JsonObject });
+  const { irregular, tk20, publication } = noticeRecordOf(row.metadata);
+  const regular = legalServiceDayOf({ ...row, metadata: withNoticeRecord(null, { tk20, publication }) as Prisma.JsonObject });
   if (irregular) {
-    const day = irregular.declaredDay ? new Date(irregular.declaredDay) : regular;
+    const day = irregular.declaredDay ? new Date(irregular.declaredDay) : regular ?? (row.channel === "KEP" && row.deliveredAt ? calendarDay(row.deliveredAt) : null);
     return day && { sourceCode: irregular.declaredDay ? TK_32_DECLARED : TK_32_UNDECLARED, occurredOn: day };
+  }
+  if (row.channel === "KEP") return row.deliveredAt && { sourceCode: KEP_ARRIVED, occurredOn: calendarDay(row.deliveredAt) }; // hukuki rejimi yazılmaz
+  if (isElectronic(row.channel)) {
+    return row.deliveredAt && { sourceCode: "ELEKTRONIK_ADRESE_ULASTI", occurredOn: calendarDay(row.deliveredAt), serviceDateRole: "DIRECT_DELIVERY", serviceRegimeCode: "ELECTRONIC" };
+  }
+  if (row.channel === "ILANEN") {
+    return row.ilanDate && { sourceCode: publishedCode(publication?.days), occurredOn: calendarDay(row.ilanDate), serviceDateRole: "PUBLICATION", serviceRegimeCode: "PUBLICATION" };
   }
   if (row.tk21Type === "TK_20") {
     return tk20

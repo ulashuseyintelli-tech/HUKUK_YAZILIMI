@@ -126,7 +126,8 @@ import { isCaseViewScopeEnabled } from "./case-view-scope";
 import { CaseViewScopeService, embeddedExpenseScope, requireCaseViewScope } from "./case-view-scope.service";
 import { caseRecoveryHidden, hideCaseRecovery, isDemandedClaim, RECOVERY_HIDDEN, RECOVERY_LIFECYCLE_ACTIONS } from "../work-scope-permission/case-recovery-scope";
 import { assertClientFinanceVisible, financeVisibleCaseIds, isClientFinanceHidden } from "../work-scope-permission/client-finance-scope";
-import { assertCaseRecordRemovable, assertPermanentDeleteAllowedFor, caseHasFinancialMovement } from "./case-permanent-delete";
+import { assertClientFinanceVisibleInTx } from "../work-scope-permission/second-finance-approver";
+import { assertCaseRecordRemovable, assertPermanentDeleteAllowedFor, CASE_DELETE_RESTRICTED_RELATION, caseHasFinancialMovement } from "./case-permanent-delete";
 import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockCaseStatus } from "../case-status/pending-financial-close";
 import { assertLegacyCloseAllowed } from "../case-status/case-close-interest-gate";
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
@@ -3904,8 +3905,8 @@ export class CaseService {
    */
   private async assertNoCaseFootprint(db: Prisma.TransactionClient, tenantId: string, caseId: string, actorUserId: string): Promise<void> {
     // Soru 68 (B): izin HER ŞEYDEN önce; eksikse ret hareketten bağımsız ve aynıdır (kayıt sayılmaz).
-    // Masraf görünüm kapsamı (Y-78) da aynı kapıdadır: adet ve tür yalnız hepsini görebilene yazılır.
-    await assertPermanentDeleteAllowedFor(db, tenantId, actorUserId, caseId);
+    // Masraf görünüm kapsamı (Y-78) da aynı kapıdadır. Dönen `view`, hangi mali kaydın adının ve adedinin yazılabileceğidir.
+    const view = await assertPermanentDeleteAllowedFor(db, tenantId, actorUserId, caseId);
     const [
       collectionCount, offsetCount, payoutCount, manualReversalCount,
       ledgerEntryCount, claimItemCount, dueCount, tebligatCount, expenseRequestCount,
@@ -3935,31 +3936,36 @@ export class CaseService {
     ]);
 
     const blockers: string[] = [];
-    if (collectionCount > 0) blockers.push(`${collectionCount} tahsilat (Collection)`);
-    if (offsetCount > 0) blockers.push(`${offsetCount} mahsup (ClientOffset)`);
-    if (payoutCount > 0) blockers.push(`${payoutCount} müvekkil ödemesi (ClientPayout)`);
-    if (manualReversalCount > 0) blockers.push(`${manualReversalCount} manuel reversal kaydı (ClientPayoutManualReversal)`);
-    if (ledgerEntryCount > 0) blockers.push(`${ledgerEntryCount} defter kaydı (LedgerEntry)`);
-    if (claimItemCount > 0) blockers.push(`${claimItemCount} alacak kalemi (ClaimItem)`);
-    if (dueCount > 0) blockers.push(`${dueCount} vade kaydı (Due)`);
-    if (tebligatCount > 0) blockers.push(`${tebligatCount} tebligat (Tebligat)`);
-    if (expenseRequestCount > 0) blockers.push(`${expenseRequestCount} masraf talebi (ExpenseRequest)`);
-    if (unownedExpenseCount > 0) blockers.push(`${unownedExpenseCount} sahibi bekleyen gider (UnownedExpense)`);
-    if (taskCount > 0) blockers.push(`${taskCount} görev (Task)`);
-    if (decisionLogCount > 0) blockers.push(`${decisionLogCount} karar kaydı (DecisionLog)`);
-    if (timelineEntryCount > 0) blockers.push(`${timelineEntryCount} olay kaydı (IcrabotTimelineEntry)`);
-    if (documentCount > 0) blockers.push(`${documentCount} belge (CaseDocument)`);
-    if (hasMovement && !collectionCount && !offsetCount && !payoutCount && !manualReversalCount && !ledgerEntryCount && !unownedExpenseCount) {
+    const add = (visible: boolean, count: number, label: string) => { if (visible && count > 0) blockers.push(`${count} ${label}`); };
+    const financeSeen = view !== 'NONE';
+    add(financeSeen, collectionCount, 'tahsilat');
+    add(financeSeen, offsetCount, 'mahsup');
+    add(financeSeen, payoutCount, 'müvekkile ödeme');
+    add(financeSeen, manualReversalCount, 'elle yapılmış ters kayıt');
+    add(financeSeen, ledgerEntryCount, 'defter kaydı');
+    add(true, claimItemCount, 'alacak kalemi');
+    add(true, dueCount, 'vade kaydı');
+    add(true, tebligatCount, 'tebligat');
+    add(financeSeen, expenseRequestCount, 'masraf talebi');
+    add(view === 'OFFICE', unownedExpenseCount, 'sahibi bekleyen gider'); // soru 14-A
+    add(true, taskCount, 'görev');
+    add(true, decisionLogCount, 'karar kaydı');
+    add(true, timelineEntryCount, 'olay kaydı');
+    add(true, documentCount, 'belge');
+    add(true, calculationRecordCount, 'hesap kaydı');
+    if (financeSeen && hasMovement && !collectionCount && !offsetCount && !payoutCount && !manualReversalCount && !ledgerEntryCount
+      && (view === 'OFFICE' ? !unownedExpenseCount : await caseHasFinancialMovement(db, tenantId, caseId, 'UNOWNED'))) {
       blockers.push('mali hareket (avans, ödeme, yevmiye ya da banka eşleşmesi)');
     }
-    if (calculationRecordCount > 0) blockers.push(`${calculationRecordCount} hesap kaydı (InterestCalculationRecord)`);
 
     if (blockers.length > 0) {
       throw new ConflictException({
         code: 'CASE_DELETE_FINANCIAL_ACTIVITY',
-        message: `Dosya silinemez: hukuki/finansal geçmişi var (${blockers.join(', ')}). İz taşıyan dosyalar kalıcı silinemez; dosyayı kapatın ya da arşivleyin; hatalı mali kaydı geçersiz işaretleyin ya da ters kayıtla düzeltin.`,
+        message: `Dosya silinemez: hukuki ya da mali geçmişi var (${blockers.join(', ')}). İz taşıyan dosyalar kalıcı silinemez; dosyayı kapatın ya da arşivleyin; hatalı mali kaydı geçersiz işaretleyin ya da ters kayıtla düzeltin.`,
       });
     }
+    // Tek engel kişinin göremediği mali kayıtsa ret onu söylemez: mali olmayan korumalı bağın yanıtıyla aynıdır.
+    if (hasMovement || (!financeSeen && expenseRequestCount > 0)) throw new ConflictException(CASE_DELETE_RESTRICTED_RELATION);
   }
 
   async delete(tenantId: string, id: string, userId: string) {
@@ -3999,11 +4005,7 @@ export class CaseService {
       // ClientApprovalRequest, intake modelleri vb.) ham Prisma P2003 olarak patlıyordu —
       // kontrollü 409'a çevrilir (davranış yalnız güvenli yönde daralır, silme zaten olmuyordu).
       if (error?.code === 'P2003') {
-        throw new ConflictException({
-          code: 'CASE_DELETE_RESTRICTED_RELATION',
-          message:
-            'Dosya silinemez: dosyaya bağlı korumalı kayıtlar var (ör. müvekkil ekstresi/onay talebi/intake kaydı). İz taşıyan dosyalar kalıcı silinemez; kapatma veya arşivleme kullanın.',
-        });
+        throw new ConflictException(CASE_DELETE_RESTRICTED_RELATION);
       }
       throw error;
     }
@@ -5615,8 +5617,8 @@ export class CaseService {
           dueDate: data.dueDate ? new Date(data.dueDate) : undefined,
           currency: data.currency,
           ...normalizedInterest.persisted,
-          interestStartDate: data.interestStartDate ? new Date(data.interestStartDate) : undefined,
-          interestEndDate: data.interestEndDate ? new Date(data.interestEndDate) : undefined,
+          interestStartDate: normalizedInterest.clearsInterestDates ? null : data.interestStartDate ? new Date(data.interestStartDate) : undefined,
+          interestEndDate: normalizedInterest.clearsInterestDates ? null : data.interestEndDate ? new Date(data.interestEndDate) : undefined,
           sourceDocumentNo: data.sourceDocumentNo,
           hasKdv: data.hasKdv,
           kdvRate: data.kdvRate,
@@ -5778,7 +5780,10 @@ export class CaseService {
       interestTypeCode?: InterestTypeCode | null;
       interestType?: PrismaInterestType | null;
       interestRate?: number | null;
+      accruesInterest?: boolean;
     };
+    /** Nafaka satırı faizsiz kaydedilirken satırdaki faiz günleri de kalkar. */
+    clearsInterestDates?: boolean;
     bridge: Partial<DueForClaimItemSync>;
   } {
     const hasInterestWrite = [
@@ -5818,7 +5823,15 @@ export class CaseService {
       noInterestReason: input.noInterestReason,
     });
 
-    if (normalized.mode === 'OMITTED') return { persisted: {}, bridge: {} };
+    // Nafaka satırının alacak kalemi yoktur: "faiz işlemez" beyanı satırın kendisinde tutulur (faiz istenip istenmediği düşmesin)
+    const ownsInterestStatus = (input.type ?? current?.type) === DueType.NAFAKA;
+    if (normalized.mode === 'OMITTED') {
+      return { persisted: ownsInterestStatus && input.interestAccrualStatus === InterestAccrualStatus.UNKNOWN ? { accruesInterest: true } : {}, bridge: {} };
+    }
+    const declined = normalized.mode === 'NO_INTEREST';
+    if (ownsInterestStatus && declined && (input.interestStartDate || input.interestEndDate)) {
+      throw new BadRequestException('Faiz istenmeyen nafaka satırına faiz tarihi yazılamaz.');
+    }
 
     if (normalized.mode === 'NO_INTEREST' && !actorUserId) {
       throw new BadRequestException('NO_INTEREST aktörü authenticated server context üzerinden zorunludur.');
@@ -5843,7 +5856,9 @@ export class CaseService {
         interestTypeCode: normalizedData.interestTypeCode,
         interestType: normalizedData.interestType as PrismaInterestType | null,
         interestRate: normalizedData.interestRate,
+        ...(ownsInterestStatus ? { accruesInterest: !declined } : {}),
       },
+      clearsInterestDates: ownsInterestStatus && declined,
       bridge,
     };
   }
@@ -6120,6 +6135,7 @@ export class CaseService {
   ) {
     const trace = createCollectionMutationTrace(correlationId);
     return this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceVisibleInTx(tx, tenantId, actorUserId, { cases: { id: caseId } }); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür
       const collection = await tx.collection.findFirst({
         where: { id: collectionId, caseId, tenantId },
       });

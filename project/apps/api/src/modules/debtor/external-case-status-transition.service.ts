@@ -5,8 +5,11 @@ import { AuditService } from "../audit/audit.service";
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
 import { ExternalCaseStatusAuthorityService } from "./external-case-status-authority.service";
 import { CloseExternalCaseDto, TransitionExternalCaseStatusDto } from "./dto/third-party.dto";
+import { EXTERNAL_CASE_STATUS_TRANSITION_AUDIT_ACTION } from "./external-case-receipts";
 
-export const EXTERNAL_CASE_STATUS_TRANSITION_AUDIT_ACTION = "EXTERNAL_CASE_STATUS_TRANSITIONED" as const;
+export { EXTERNAL_CASE_STATUS_TRANSITION_AUDIT_ACTION };
+
+export const EXTERNAL_CASE_DELETED_AUDIT_ACTION = "EXTERNAL_CASE_DELETED" as const;
 
 interface ManualTransitionRule {
   readonly from: ExternalCaseStatus;
@@ -63,6 +66,9 @@ export interface ExternalCaseDerivedProjectionNext {
  *   ile bounded retry — insan CAS'ından farklı olarak, çakışma tespit edilince
  *   409 DÖNMEZ, taze aggregate ile YENİDEN hesaplar (sistem her zaman doğru
  *   toplam değere yakınsamalı, insan onayına gerek yok).
+ *
+ * Tek istisna, tahsilat iptalidir: `reprojectExternalCaseAfterCancelInTx` sistemin türettiği durumu iptalin KENDİ işleminde geri alır
+ * (aynı satır kilidi, aynı denetim kaydı).
  *
  * Yeni tarihçe tablosu YOK — `AuditService.logInTransaction` (C0-a, mevcut) reuse
  * edilir; mutation ile AYNI transaction içinde, hata yutmadan.
@@ -312,6 +318,22 @@ export class ExternalCaseStatusTransitionService {
       // bkz. REVIZYON 2 yorumu. Bu yalnız bu tek transaction'ı etkiler.
       { maxWait: 15_000, timeout: 20_000 },
     );
+  }
+
+  /** Kalıcı silmenin izi; silmeyle AYNI işlemde yazılır. Caller: ThirdPartyService.deleteExternalCase. */
+  async logDeletedInTransaction(
+    tx: Prisma.TransactionClient,
+    input: { tenantId: string; externalCaseId: string; actorUserId: string; caseDebtorId: string; attachmentStatus: string },
+  ): Promise<void> {
+    await this.auditService.logInTransaction(tx, {
+      tenantId: input.tenantId,
+      action: EXTERNAL_CASE_DELETED_AUDIT_ACTION,
+      entityType: "EXTERNAL_CASE",
+      entityId: input.externalCaseId,
+      userId: input.actorUserId,
+      description: "Mali hareketi olmayan dış dosya kalıcı silindi.",
+      metadata: { caseDebtorId: input.caseDebtorId, attachmentStatus: input.attachmentStatus },
+    });
   }
 
   private async loadForTenant(tenantId: string, externalCaseId: string): Promise<LoadedExternalCase> {

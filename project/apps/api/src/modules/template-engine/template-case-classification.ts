@@ -549,7 +549,7 @@ export type ServerDraftPenalty =
   | { status: 'VERI_EKSIK'; reason: string; previewHash: string };
 
 /** İstemcinin gönderdiği, KAYITLI kalemden gelmeyen çek tazminatı satırı türleri (istemci hesabı) */
-const CLIENT_PENALTY_TYPES = new Set(['COMPENSATION', 'CEK_TAZMINATI', 'CHECK_PENALTY']);
+export const CLIENT_PENALTY_TYPES: ReadonlySet<string> = new Set(['COMPENSATION', 'CEK_TAZMINATI', 'CHECK_PENALTY']);
 
 /**
  * İstemci verisiyle üretilen takip talebi (POST /template-engine/takip-talebi/*) için normalizasyon:

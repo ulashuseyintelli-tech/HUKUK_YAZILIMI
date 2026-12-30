@@ -367,6 +367,7 @@ src/modules/template-engine/__tests__/draft-takip-talebi-client-identity-y60.htt
 #   baska buro 404. Duzeltmesiz kodda 15 testin 7si DUSER.
 src/modules/template-engine/__tests__/check-complaint-without-check-y1.http.db-gated.integration.spec.ts
 # R06b YR-1 / YR-1b / S18-e: zorunlu bilgisi eksik belge hicbir yoldan uretilmez (GERCEK HTTP + disposable PostgreSQL)
+src/modules/template-engine/__tests__/case-document-claim-consistency.http.db-gated.integration.spec.ts
 src/modules/template-engine/__tests__/case-document-requirements.http.db-gated.integration.spec.ts
 src/modules/template-engine/__tests__/interest-code-unverified.http.db-gated.integration.spec.ts
 src/modules/template-engine/__tests__/interest-rate-unverified.http.db-gated.integration.spec.ts
@@ -542,10 +543,14 @@ src/modules/tebligat/__tests__/tebligat-case-view-scope.http.db-gated.integratio
 src/modules/tebligat/__tests__/tebligat-case-write-scope.http.db-gated.integration.spec.ts
 # FINAL R04 ADR-3: kayitli "TK 21/2 uygulanamaz" karari varken rejim ve tarih yazilmaz, sonuc incelemeye duser - disposable PostgreSQL.
 src/modules/tebligat/__tests__/tk21-2-decision-r04.db-gated.integration.spec.ts
+# FINAL R06g soru 26/A, 57, 71: elektronik tebligat sonucu, elektronik ve ilanen teblig icin olgu ve kayitli sure - gercek HTTP + disposable PostgreSQL.
+src/modules/tebligat/__tests__/electronic-service-r06g.http.db-gated.integration.spec.ts
 # FINAL R06b S21 K7: muhtara birakilan sonucta olasi sure, sorumlu avukat gorevi ve sure tuketicisi - gercek HTTP + disposable PostgreSQL.
 src/modules/tebligat/__tests__/service-date-conflict-r06f.http.db-gated.integration.spec.ts
 src/modules/tebligat/__tests__/service-date-correction-r06g.http.db-gated.integration.spec.ts
 src/modules/tebligat/__tests__/service-notice-day-r06g.http.db-gated.integration.spec.ts
+src/modules/tebligat/__tests__/service-term-cross-check-r06g.http.db-gated.integration.spec.ts
+src/modules/tebligat/__tests__/service-term-safety-r06g.http.db-gated.integration.spec.ts
 src/modules/tebligat/__tests__/tk212-review-r06b.http.db-gated.integration.spec.ts
 # R06g soru 26/A: tereke / kamu kurumu borclusunda gorevli avukatin muhatap karari ve incelemenin kapatilmasi - gercek HTTP + disposable PostgreSQL.
 src/modules/tebligat/__tests__/recipient-decision-r06g.http.db-gated.integration.spec.ts

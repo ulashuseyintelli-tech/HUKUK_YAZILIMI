@@ -11,7 +11,7 @@ import { toActionErrorMessage } from "@/lib/action-error";
 import { TK21_2_REVIEW_TEXT } from "@/components/debtor/address-source";
 import { asksAddressReason, ForeignAddressReasonFields } from "@/components/debtor/ForeignAddressReason";
 import { CaseDebtorSelect, debtorToSend } from "./CaseDebtorSelect";
-import { CorrectServiceDate, EMPTY_POSTAL_DAYS, entersOwnDay, needsResultDay, NoticeDays, type NoticeRow, PostalDayFields, postalDaysBody } from "./service-days";
+import { CorrectServiceDate, EMPTY_POSTAL_DAYS, entersOwnDay, isServed, keptNoticeDay, needsResultDay, NoticeDays, type NoticeRow, PostalDayFields, postalDaysBody, showDay } from "./service-days";
 import { isElectronicChannel, RecipientDecisionFields, RecipientReviewModal, useRecipientOptions, type RecipientChoice, type RecipientDecision } from "./RecipientDecision";
 
 // Tebligat Türleri
@@ -123,6 +123,10 @@ interface Tebligat extends NoticeRow {
   barcodeNo?: string;
   notes?: string;
 }
+
+/** Aşama şeridindeki tebliğ günü sunucunun belirlediği gündür; KEP iletisinin ulaştığı ya da çelişkili bir gün tebliğ günü diye yazılmaz (soru 27, 57). */
+const servedDay = (t: Tebligat) => (isServed(t) ? t.serviceTerm?.serviceDay : null);
+const dayUnknown = (t: Tebligat) => isServed(t) && !servedDay(t);
 
 interface TebligatSummary {
   total: number;
@@ -471,18 +475,16 @@ export function TebligatPanel({ caseId, caseDebtorId, debtorName, readOnly = fal
                 </div>
                 <ChevronRight className="h-3 w-3 text-gray-300" />
                 <div className={`px-2 py-1 rounded ${
-                  t.deliveredAt || t.tebligSayilmaDate 
+                  dayUnknown(t)
+                    ? "bg-amber-100 text-amber-700"
+                    : servedDay(t)
                     ? "bg-emerald-100 text-emerald-700" 
                     : t.returnedAt 
                     ? "bg-red-100 text-red-700"
                     : "bg-gray-50 text-gray-400"
                 }`}>
                   {t.returnedAt ? "İade" : "Tebliğ"}
-                  {(t.tebligSayilmaDate || t.deliveredAt || t.returnedAt) && (
-                    <span className="ml-1">
-                      {new Date(t.tebligSayilmaDate || t.deliveredAt || t.returnedAt!).toLocaleDateString("tr-TR")}
-                    </span>
-                  )}
+                  {dayUnknown(t) ? ": günü belirlenemedi" : (servedDay(t) || t.returnedAt) && `: ${showDay((servedDay(t) || t.returnedAt)!)}`}
                 </div>
               </div>
 
@@ -526,7 +528,9 @@ export function TebligatPanel({ caseId, caseDebtorId, debtorName, readOnly = fal
 
               {t.metadata?.recipientDecision && isElectronicChannel(t.channel) && t.status === "GONDERILDI" && (
                 <p role="status" className="p-2 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-700 mb-3">
-                  Elektronik tebligat: posta sonucu girilmez. Elektronik adrese ulaştığı günü &quot;Tebliğ Gününü Gir&quot; ile yazın; tebliğ günü TK 7/a&apos;ya göre bu günden hesaplanır.
+                  Elektronik tebligat: posta sonucu girilmez. Teslim kaydındaki sonucu &quot;Elektronik Sonucu Gir&quot; ile yazın{t.channel === "KEP"
+                    ? ". KEP iletisinde tebliğ gününü program hesaplamaz; tebliğ gününü ve son günü siz belirleyin."
+                    : "; tebliğ günü, ulaştığı günden TK 7/a'ya göre hesaplanır."}
                 </p>
               )}
 
@@ -960,7 +964,7 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
         pttResultDate: formData.pttResultDate || undefined,
         pttResultNote: formData.pttResultNote,
         barcodeNo: formData.barcodeNo,
-        ...postalDaysBody(formData.pttResult, tebligat.addressType, days),
+        ...postalDaysBody(formData.pttResult, days),
       });
 
       // Sonraki adım mesajını göster
@@ -976,7 +980,7 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
     }
   };
 
-  const dateRequired = needsResultDay(formData.pttResult, tebligat.addressType, days);
+  const dateRequired = needsResultDay(formData.pttResult, days);
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
@@ -1061,7 +1065,7 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
             />
           </div>
 
-          <PostalDayFields pttResult={formData.pttResult} addressType={tebligat.addressType} storedNoticeDay={tebligat.ilanDate} value={days} onChange={setDays} />
+          <PostalDayFields pttResult={formData.pttResult} storedNoticeDay={keptNoticeDay(tebligat, formData.pttResult, tebligat.addressType)} value={days} onChange={setDays} />
 
           {/* Açıklama */}
           <div>

@@ -141,7 +141,7 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       const { id: claimItemId } = await prisma.claimItem.create({
         data: {
           tenantId, caseId, itemType: 'PRINCIPAL', originalAmount: 1000, demandedAmount: 1000, amount: 1000, currency: 'TRY',
-          description: 'Sentetik asıl alacak', status: 'ACTIVE', ...item,
+          description: 'Sentetik asıl alacak', dueDate: new Date('2026-02-01'), status: 'ACTIVE', ...item,
         } as never,
       });
       // Asıl alacak ve masrafın eski dosya satırı da vardır ve kaleme bağlıdır (olağan dosya)

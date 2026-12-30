@@ -8,6 +8,7 @@ import { assertClientFinanceVisible } from "../work-scope-permission/client-fina
 import { assertActiveClaim, resolveDocumentAmounts } from "./document-amounts";
 import { keepAmountsCalculation, readCaseDocumentAmounts, type InterestCutoff } from "./case-document-amounts";
 import { TemplateService, DocumentData } from "./template.service";
+import { findUnwrittenClaim, unwrittenClaimMessage } from "../template-engine/unwritten-dues";
 import { TDocumentDefinitions } from "pdfmake/interfaces";
 import { resolveClientAddress } from "../client/client-address-resolver";
 import { effectiveClientIdentityNo } from "../client/client-effective-identity";
@@ -196,6 +197,7 @@ export class DocumentService {
       printed ? interestCutoffOf(printed) : "TAKIP_GUNU",
       actorUserId ?? identityAccess?.actorUserId,
     );
+    const unwrittenClaim = findUnwrittenClaim(caseData.dues ?? [], claimItems, caseData.principalAmount);
     // Üretilmeyecek belge kimlik erişim izi de bırakmasın diye alacaklı numarasından ÖNCE durulur
     if (printed && printed !== "IHBARNAME_89_2" && amounts.stop) throw amounts.stop.error; // 89/2 tutar basmaz
     if (printed && printed !== "IHBARNAME_89_2") {
@@ -260,6 +262,7 @@ export class DocumentService {
         ...(amounts.fx ? { fxLines: fxClaimLines(amounts.fx, amounts.currency) } : {}),
         ...(amounts.stop ? { interestUnavailableReason: amounts.stop.reason } : {}),
       },
+      ...(unwrittenClaim ? { amountsWarning: unwrittenClaimMessage(unwrittenClaim) } : {}),
       dates: {
         created: caseData.createdAt,
         dueDate: caseData.startDate || undefined,
@@ -391,7 +394,7 @@ export class DocumentService {
     if (!tenantId) throw new BadRequestException("tenantId is required for case document access");
     const row = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
-      select: { principalAmount: true, claimItems: { select: { id: true, itemType: true, status: true, isVirtual: true, interestAccrualStatus: true, interestType: true, interestTypeCode: true } }, dues: { select: { type: true, interestType: true, interestTypeCode: true, accruesInterest: true } } },
+      select: { principalAmount: true, claimItems: { select: { id: true, itemType: true, status: true, isVirtual: true, interestAccrualStatus: true, interestType: true, interestTypeCode: true } }, dues: { select: { type: true, interestType: true, interestTypeCode: true, accruesInterest: true, interestRate: true, interestStartDate: true } } },
     });
     if (!row) throw new NotFoundException("Dosya bulunamadı");
     const items = (row.claimItems ?? []).filter(isTemplateEligibleClaimItem);

@@ -39,6 +39,8 @@ export interface DocumentData {
     /** Dövizli talepte Türk Lirası karşılığı, kur ve talep biçimi satırları. */
     fxLines?: string[];
   };
+  /** Önizlemede: bu tutarlarla belge üretilmez, nedeni (kayıtlı bir alacak tutara girmiyor). */
+  amountsWarning?: string;
   dates: {
     created: Date;
     dueDate?: Date;

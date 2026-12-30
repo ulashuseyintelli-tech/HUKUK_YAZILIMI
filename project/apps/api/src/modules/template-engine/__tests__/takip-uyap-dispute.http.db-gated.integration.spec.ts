@@ -123,7 +123,7 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
         const { type, amount, ...faiz } = { ...base, ...kalem };
         await prisma.claimItem.create({
           data: {
-            tenantId, caseId, itemType: type, originalAmount: amount, demandedAmount: amount, amount, currency: 'TRY', description: 'Sentetik kalem', status: 'ACTIVE',
+            tenantId, caseId, itemType: type, originalAmount: amount, demandedAmount: amount, amount, currency: 'TRY', description: 'Sentetik kalem', dueDate: GUN, status: 'ACTIVE',
             interestAccrualStatus: faiz.interestType ? 'ACCRUES' : 'NO_INTEREST', ...faiz, ...(dueRow && bagli ? { metadata: { dueSync: { sourceDueId: dueRow.id } } } : {}),
           } as never,
         });
@@ -199,8 +199,11 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     expect(ret.message).toContain('ikisi de oluşturulmadı');
     expect((await kayitlar(id)).map((k) => k.action)).toEqual(['TAKIP_UYAP_FARKI_TESPIT']);
     expect(await prisma.documentArtifact.count({ where: { caseId: id } })).toBe(0);
-    // Faiz isteği yazmayan ödeme emri metni etkilenmez
-    expect((await send(['', 'GET', `/template-engine/odeme-emri/case/${id}`])).status).toBe(200);
+    // Ödeme emri fark nedeniyle değil, kaleme bağlı olmayan masraf satırı eksik kalacağı için durur; satır bağlanınca çıkar
+    const odemeEmri: Path = ['', 'GET', `/template-engine/odeme-emri/case/${id}`];
+    expect(json(await send(odemeEmri))).toMatchObject({ code: 'ALACAK_SATIRI_BELGEYE_GIRMIYOR', message: expect.stringContaining('Masraf (1 satır)') });
+    await masrafiDuzelt(id);
+    expect((await send(odemeEmri)).status).toBe(200);
   });
 
   it('kanuni faizin kaydedilemeyen oranı: ikisi de durur; ileti kaydı düzelttirmez, avukat kararının da açmadığını söyler', async () => {
@@ -369,7 +372,7 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
   });
 
   it('UYAP çıktısı zaten verilemeyen dosyada (çek / senet kaydı) dışa aktarım satırları takip talebini kilitlemez', async () => {
-    const id = await seedCase([{ due: { amount: 700.01 }, bagli: false }], { type: 'BOND', proceedingType: 'CAMBIO' });
+    const id = await seedCase([{ due: KANUNI, bagli: false }], { type: 'BOND', proceedingType: 'CAMBIO' });
     await prisma.caseInstrument.create({ data: { tenantId, caseId: id, instrumentType: 'SENET', serialNo: 'SNT-1', issueDate: GUN, amount: 777.43, currency: 'TRY' } as never });
     expect((await send(talepYollari(id)[0])).status).toBe(200);
     expect((await send(uyapYollari(id)[0])).status).toBe(400);

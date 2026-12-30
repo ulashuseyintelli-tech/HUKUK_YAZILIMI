@@ -300,8 +300,9 @@ export class ThirdPartyController {
   @Delete("external-cases/:id")
   deleteExternalCase(
     @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") actorUserId: string,
     @Param("id") id: string
   ) {
-    return this.thirdPartyService.deleteExternalCase(tenantId, id);
+    return this.thirdPartyService.deleteExternalCase(tenantId, id, actorUserId);
   }
 }
