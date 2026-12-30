@@ -706,6 +706,19 @@ export function sanitizeClientPhone(raw: unknown): string | undefined {
   return `0${national}`;
 }
 
+/**
+ * `text.replace(/\s+/g, " ")` ile aynı sonuç, sınırlı adımla. Süreçte çok düzenli ifade derlendiğinde V8 iyileştirmeyi
+ * kapatır; sınırsız `\s+` o hâlde milyonlarca boşlukta yığını doldurup "Maximum call stack size exceeded" verir.
+ */
+function collapseWhitespace(text: string): string {
+  let length: number;
+  do {
+    length = text.length;
+    text = text.replace(/\s{1,1024}/g, " ");
+  } while (text.length < length);
+  return text;
+}
+
 @Injectable()
 export class OcrService {
   private readonly logger = new Logger(OcrService.name);
@@ -1270,9 +1283,7 @@ JSON formatında yanıt ver:
    * OCR metnini temizle
    */
   private cleanOcrText(text: string): string {
-    return text
-      // Fazla boşlukları temizle
-      .replace(/\s+/g, " ")
+    return collapseWhitespace(text) // Fazla boşlukları temizle
       // Satır sonlarını normalize et
       .replace(/\r\n/g, "\n")
       // Çoklu satır sonlarını tek satıra indir
@@ -1341,7 +1352,7 @@ JSON formatında yanıt ver:
           if (entry.name.endsWith(".xml") && entry.name.includes("word")) {
             const xml = entry.read().toString("utf-8");
             // Tüm tag'leri kaldır
-            const text = xml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+            const text = collapseWhitespace(xml.replace(/<[^>]+>/g, " ")).trim();
             if (text.length > contentText.length) {
               contentText = text;
             }
@@ -1507,7 +1518,7 @@ JSON formatında yanıt ver:
       rtfContent = rtfContent.replace(/[{}]/g, "");
       
       // 5. Fazla boşlukları temizle
-      rtfContent = rtfContent.replace(/\s+/g, " ").trim();
+      rtfContent = collapseWhitespace(rtfContent).trim();
       
       this.logger.log(`RTF'den ${rtfContent.length} karakter çıkarıldı`);
       

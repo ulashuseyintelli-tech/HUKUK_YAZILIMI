@@ -233,7 +233,7 @@ describeWithDisposableDb('ADR-014 temsili fikstürler — legacy ve canonical ay
       );
 
       const caseService = moduleRef.get(CaseService, { strict: false });
-      const legacy: any = await caseService.getCalculationSummary(s.tenantId, s.caseId, AS_OF);
+      const legacy: any = await caseService.getLegacyCalculationSummary(s.tenantId, s.caseId, AS_OF);
       // Legacy aynı anaparayı ve aynı AKTİF ödemeyi görür (önceki fikstür artefaktları giderildi).
       expect(legacy.asilAlacak).toBe(PRINCIPAL);
       expect(legacy.toplamTahsilat).toBe(expected(scenario).paid);

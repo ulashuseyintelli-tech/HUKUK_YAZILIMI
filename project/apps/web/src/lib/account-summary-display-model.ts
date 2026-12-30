@@ -51,7 +51,7 @@ export interface AccountSummaryDisplayRow {
   label: string;
   sourceAuthority: AccountSummarySourceAuthority;
   cutoverPolicy: AccountSummaryCutoverPolicy;
-  value?: number;
+  value?: number | null;
   textValue?: string;
   itemCount?: number;
   derivedFrom?: AccountSummarySourceAuthority[];

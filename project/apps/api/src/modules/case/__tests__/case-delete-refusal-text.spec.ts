@@ -25,12 +25,12 @@ const refusal = async (rowsPerModel: number, deleteError?: Error): Promise<{ cod
 const CODE_NAME = /[a-zçğıöşü][A-Z]|\([A-Z]|reversal|intake|footprint/;
 
 describe('dosya silme reddi düz Türkçedir', () => {
-  it('on dört kayıt türünün hepsi adıyla ve adediyle yazılır', async () => {
+  it('on beş kayıt türünün hepsi adıyla ve adediyle yazılır', async () => {
     const { code, message } = await refusal(1);
     expect(code).toBe('CASE_DELETE_FINANCIAL_ACTIVITY');
     expect(message).toBe(
       'Dosya silinemez: hukuki ya da mali geçmişi var (1 tahsilat, 1 mahsup, 1 müvekkile ödeme, 1 elle yapılmış ters kayıt, 1 defter kaydı, 1 alacak kalemi, ' +
-        '1 vade kaydı, 1 tebligat, 1 masraf talebi, 1 sahibi bekleyen gider, 1 görev, 1 karar kaydı, 1 olay kaydı, 1 belge). İz taşıyan dosyalar kalıcı silinemez; ' +
+        '1 vade kaydı, 1 tebligat, 1 masraf talebi, 1 sahibi bekleyen gider, 1 görev, 1 karar kaydı, 1 olay kaydı, 1 belge, 1 hesap kaydı). İz taşıyan dosyalar kalıcı silinemez; ' +
         'dosyayı kapatın ya da arşivleyin; hatalı mali kaydı geçersiz işaretleyin ya da ters kayıtla düzeltin.',
     );
     expect(message).not.toMatch(CODE_NAME);

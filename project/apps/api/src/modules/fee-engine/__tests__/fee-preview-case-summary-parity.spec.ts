@@ -59,7 +59,18 @@ describe('sihirbaz önizlemesi ↔ dosya hesap özeti — masraf eşitliği YALN
     [1_000_000, 2],
     [5_000_000, 3],
   ])('takip %s TL, %s borçlu: altı satır ve İCRA MASRAFLARI eşit', async (principal, debtorCount) => {
-    const service = new CaseService(makePrisma(principal, debtorCount) as any, stub, stub, stub, stub, stub, stub, stub, stub, stub);
+    // Faizi olmayan alacak: motorun satırı asıl alacaktır (takip tutarı motor hesabından okunur)
+    const canonical = {
+      computeCaseBalance: async () => ({
+        asOfDate: '2026-10-01', source: 'LEDGER', projections: { costs: {}, ancillaries: {} }, feeProjection: { groups: [] }, overpayments: { held: [], blocked: [] },
+        diagnostics: { fatal: [], assembler: [], payments: [], currency: [], perCurrency: [] },
+        currencyResults: [{
+          currency: 'TRY', grossPrincipal: principal,
+          result: { totalInterest: 0, preEnforcementInterest: 0, postEnforcementInterest: 0, allocations: [], segments: [], finalDebtStates: [{ claimId: 'k', currency: 'TRY', principal, accruedInterest: 0 }] },
+        }],
+      }),
+    };
+    const service = new CaseService(makePrisma(principal, debtorCount) as any, stub, stub, stub, stub, stub, stub, stub, stub, stub, canonical as any);
     const summary: any = await service.getCalculationSummary('tenant-1', 'case-1', '2026-10-01');
 
     // Özet kalemi ASIL_ALACAK + takip öncesi faiz 0 → takipTutari = anapara; önizleme aynı matrahla çağrılır

@@ -665,5 +665,7 @@ src/modules/client/__tests__/contact-followup-task-history.db-gated.integration.
 src/modules/report/__tests__/workload.http.db-gated.integration.spec.ts
 # FINAL R03 K-EK-09: raporlar ve sayaclar aktorun gorebildigi dosyalardan uretilir; buro geneli yalniz office.cases.view_all ile.
 src/modules/report/__tests__/report-view-scope.http.db-gated.integration.spec.ts
+# Dosya tutarı tek kaynak: ekran, rapor, kapak, ön izleme, belge ve dışa aktarma aynı sonucu verir ya da nedeniyle durur
+src/modules/report/__tests__/dosya-tutar-tek-kaynak.http.db-gated.integration.spec.ts
 # F05 R03 PR-7 — yetkili yonetim ozeti ve gorev baglantisi.
 src/modules/report/__tests__/work-management.http.db-gated.integration.spec.ts

@@ -7,6 +7,7 @@ import { PrismaService } from "../../prisma/prisma.service";
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
 import { SummaryEngineService } from "../summary-engine/summary-engine.service";
 import { isExternalRealizedReceipt } from "../collection/collection.service";
+import { debtUnavailableReason, readCaseDebt } from "../report/report-interest";
 import { toTurkeyCalendarDay, turkeyToday } from "../../common/turkey-calendar";
 import {
   PaymentPreviewLiabilityDto,
@@ -35,10 +36,7 @@ type PayerScope =
   | { status: "PAYER_NOT_LIABLE" }
   | { status: "SCOPED"; outstanding: Prisma.Decimal; liability?: { capacityKurus: bigint; shareOrCapBound: boolean } };
 
-type CurrencyResultLike = {
-  currency?: string;
-  result?: { totalDue?: unknown } | null;
-};
+const DEBT_SERVICE_FAILED = "Kalan borç hesaplanamadı: hesap servisi yanıt vermedi. Yeniden deneyin; sürerse sistem yöneticinize başvurun.";
 
 function toDecimal(value: unknown): Prisma.Decimal {
   if (value == null) return new Prisma.Decimal(0);
@@ -195,20 +193,18 @@ export class CasePaymentPreviewService {
       liability?.excessHandling === "ALLOCATION_HELD_LIMIT_EXCEEDED" ||
       remainder?.handling === "ALLOCATION_HELD";
 
-    const currentOutstandingAmount =
+    const { amount: currentOutstandingAmount, reason: unavailableReason } =
       payerScope.status === "SCOPED"
-        ? payerScope.outstanding
+        ? { amount: payerScope.outstanding, reason: undefined }
         : await this.readCurrentOutstanding(tenantId, caseId, currency, asOfDate, warnings);
 
+    // Kalan borç hesaplanamadıysa ona bağlı tutarlar da boştur; sıfır ya da eksik bir borç yazılmaz.
     const paymentAmount = roundMoney(amount);
-    const appliedAmount = allocationHeld ? ZERO : roundMoney(minMoney(paymentAmount, currentOutstandingAmount));
-    const overpaymentAmount = allocationHeld
-      ? ZERO
-      : roundMoney(maxMoney(ZERO, paymentAmount.minus(currentOutstandingAmount)));
-    const projectedOutstandingAmount = allocationHeld
-      ? currentOutstandingAmount
-      : roundMoney(maxMoney(ZERO, currentOutstandingAmount.minus(paymentAmount)));
-    if (overpaymentAmount.greaterThan(0)) {
+    const known = currentOutstandingAmount;
+    const appliedAmount = allocationHeld ? ZERO : known && roundMoney(minMoney(paymentAmount, known));
+    const overpaymentAmount = allocationHeld ? ZERO : known && roundMoney(maxMoney(ZERO, paymentAmount.minus(known)));
+    const projectedOutstandingAmount = allocationHeld ? known : known && roundMoney(maxMoney(ZERO, known.minus(paymentAmount)));
+    if (overpaymentAmount?.greaterThan(0)) {
       warnings.push("PAYMENT_EXCEEDS_CURRENT_OUTSTANDING");
     }
 
@@ -253,11 +249,12 @@ export class CasePaymentPreviewService {
         warnings,
       },
       balanceImpact: {
-        currentOutstandingAmount: moneyToNumber(currentOutstandingAmount),
+        currentOutstandingAmount: known && moneyToNumber(known),
         paymentAmount: moneyToNumber(paymentAmount),
-        appliedAmount: moneyToNumber(appliedAmount),
-        overpaymentAmount: moneyToNumber(overpaymentAmount),
-        projectedOutstandingAmount: moneyToNumber(projectedOutstandingAmount),
+        appliedAmount: appliedAmount && moneyToNumber(appliedAmount),
+        overpaymentAmount: overpaymentAmount && moneyToNumber(overpaymentAmount),
+        projectedOutstandingAmount: projectedOutstandingAmount && moneyToNumber(projectedOutstandingAmount),
+        ...(unavailableReason ? { unavailableReason } : {}),
       },
       distributionPreview,
       ...(liability ? { liability } : {}),
@@ -408,85 +405,31 @@ export class CasePaymentPreviewService {
     }
   }
 
+  /**
+   * Dosyanın kalan borcu: borç raporu ve kapak hesabıyla aynı okuma. Hesap durduysa tutar yoktur, nedeni vardır; asıl
+   * alacak eksi tahsilat yerine konmaz.
+   *
+   * <remarks>Çağrıldığı yerler: CasePaymentPreviewService.preview()</remarks>
+   */
   private async readCurrentOutstanding(
     tenantId: string,
     caseId: string,
     currency: string,
     asOfDate: string,
     warnings: string[],
-  ): Promise<Prisma.Decimal> {
-    if (this.caseBalanceService) {
-      try {
-        const balance = await this.caseBalanceService.computeCaseBalance(tenantId, caseId, asOfDate);
-        const fromBalance = this.extractOutstandingFromBalance(balance, currency, warnings);
-        if (fromBalance !== null) return fromBalance;
-        warnings.push("CURRENT_BALANCE_UNAVAILABLE");
-      } catch {
-        warnings.push("CURRENT_BALANCE_UNAVAILABLE");
-      }
-    } else {
-      warnings.push("CURRENT_BALANCE_SERVICE_UNAVAILABLE");
-    }
-
-    warnings.push("CLAIM_ITEM_READ_FALLBACK_USED");
-    return this.readClaimItemOutstandingFallback(tenantId, caseId, currency);
-  }
-
-  private extractOutstandingFromBalance(
-    balance: unknown,
-    currency: string,
-    warnings: string[],
-  ): Prisma.Decimal | null {
-    const currencyResults = (balance as { currencyResults?: CurrencyResultLike[] })?.currencyResults;
-    if (!Array.isArray(currencyResults)) return null;
-
-    // K3-L D2-P0: yalnız önizlenen para biriminin kanonik sonucu kullanılır. Bu para biriminde sonuç yoksa başka para
-    // biriminin borcu bu para biriminin borcu SAYILMAZ (önceden ilk sonuçlu para birimine düşülüyordu); aynı para
-    // birimindeki kalem okuma yedeğine geçilir ve bu açıkça uyarılır.
-    const exact = currencyResults.find((row) => row.currency === currency && row.result);
-    if (!exact) {
-      if (currencyResults.some((row) => row.result)) warnings.push("CURRENT_BALANCE_CURRENCY_NOT_COMPUTED");
-      return null;
-    }
-    const totalDue = exact.result?.totalDue;
-    if (totalDue === undefined || totalDue === null) return null;
-
+  ): Promise<{ amount: Prisma.Decimal | null; reason?: string }> {
     try {
-      const amount = toDecimal(totalDue);
-      return amount.isFinite() ? roundMoney(maxMoney(ZERO, amount)) : null;
+      const { interest, others } = await readCaseDebt(this.caseBalanceService, tenantId, caseId, currency, asOfDate);
+      const remaining = interest.available ? interest.totals?.remainingDebt ?? null : null;
+      if (remaining !== null) return { amount: roundMoney(maxMoney(ZERO, toDecimal(remaining))) };
+      // Başka para birimindeki borç bu para biriminin borcu sayılmaz
+      if (others.some((row) => row.remainingDebt !== null)) warnings.push("CURRENT_BALANCE_CURRENCY_NOT_COMPUTED");
+      warnings.push(this.caseBalanceService ? "CURRENT_BALANCE_UNAVAILABLE" : "CURRENT_BALANCE_SERVICE_UNAVAILABLE");
+      return { amount: null, reason: debtUnavailableReason(interest) ?? DEBT_SERVICE_FAILED };
     } catch {
-      return null;
+      warnings.push("CURRENT_BALANCE_UNAVAILABLE");
+      return { amount: null, reason: DEBT_SERVICE_FAILED };
     }
-  }
-
-  private async readClaimItemOutstandingFallback(
-    tenantId: string,
-    caseId: string,
-    currency: string,
-  ): Promise<Prisma.Decimal> {
-    const claimItems = await this.prisma.claimItem.findMany({
-      where: {
-        tenantId,
-        caseId,
-        currency,
-        status: { not: ClaimItemStatus.CANCELLED },
-      },
-      select: {
-        amount: true,
-        demandedAmount: true,
-        collectedAmount: true,
-      },
-    });
-
-    const total = claimItems.reduce((sum, item) => {
-      const demanded = item.demandedAmount == null
-        ? toDecimal(item.amount)
-        : toDecimal(item.demandedAmount);
-      const collected = toDecimal(item.collectedAmount);
-      return sum.plus(maxMoney(ZERO, demanded.minus(collected)));
-    }, new Prisma.Decimal(0));
-
-    return roundMoney(total);
   }
 
   private async buildDistributionPreview(

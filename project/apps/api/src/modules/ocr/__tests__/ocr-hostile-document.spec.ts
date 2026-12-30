@@ -11,11 +11,14 @@ jest.mock('pdf-poppler', () => ({
 }));
 
 import * as AdmZip from 'adm-zip';
+import { setFlagsFromString } from 'node:v8';
 import { ZIP_CONTENT_LIMIT_BYTES } from '../zip-entry.util';
 import { OcrService } from '../ocr.service';
 
 const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
 const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+/** Boşluk, sekme ve satır sonu karışık 24 milyon karakter. */
+const BLANK = ' \t\n'.repeat(8_000_000);
 const CENTRAL_HEADER = Buffer.from('504b0102', 'hex');
 
 function zip(files: Record<string, string>): Buffer {
@@ -76,6 +79,21 @@ describe('OcrService — bozuk belge', () => {
     archive.addFile('word/a.xml', half);
     archive.addFile('word/b.xml', half);
     await expect(service.extractTextFromDocx(archive.toBuffer())).rejects.toThrow('çok büyük');
+  }, 60_000);
+
+  // Süreçte çok düzenli ifade derlendiğinde V8 iyileştirmeyi kapatır; `\s+` o hâlde uzun boşlukta yığını doldurur.
+  // Yukarıdaki sınır testinin ara sıra "Maximum call stack size exceeded" ile düşmesinin nedeni budur.
+  it.each([
+    ['DOCX', () => service.extractTextFromDocx(zip({ 'word/document.xml': `<w:p>baş${BLANK}son</w:p>` }))],
+    ['UDF', async () => (await service.extractTextFromUdf(zip({ 'content.xml': `<![CDATA[baş${BLANK}son]]>` }))).text],
+    ['RTF', async () => (await service.extractText(Buffer.from(`{\\rtf1}baş${BLANK}son`), 'application/rtf', 'a.rtf')).text],
+  ])('%s: çok uzun boşluk, düzenli ifade iyileştirmesi kapalıyken de tek boşluğa iner', async (_ad, read) => {
+    setFlagsFromString('--no-regexp-optimization');
+    try {
+      expect(await read()).toBe('baş son');
+    } finally {
+      setFlagsFromString('--regexp-optimization');
+    }
   }, 60_000);
 
   it('boyutu sıfır beyan edilen dolu dosya açılmadan reddedilir', async () => {

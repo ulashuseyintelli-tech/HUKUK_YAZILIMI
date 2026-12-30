@@ -105,6 +105,7 @@ describe('nafaka satırında faiz durumu', () => {
     sec('NO_INTEREST');
     fireEvent.change(screen.getByLabelText('Faiz istenmeme gerekçesi *'), { target: { value: 'Sentetik gerekçe' } });
     fireEvent.click(screen.getByRole('button', { name: 'Ekle' }));
-    await waitFor(() => expect(api.createDue).toHaveBeenCalledWith('case-1', expect.objectContaining({ type: 'NAFAKA', interestType: undefined, interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Sentetik gerekçe' })));
+    await waitFor(() => expect(api.createDue).toHaveBeenCalledWith('case-1', expect.objectContaining({ type: 'NAFAKA', interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Sentetik gerekçe' })));
+    expect(vi.mocked(api.createDue).mock.calls[0][1]).not.toHaveProperty('interestType');
   });
 });

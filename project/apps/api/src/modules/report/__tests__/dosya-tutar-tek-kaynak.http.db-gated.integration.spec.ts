@@ -1,0 +1,276 @@
+/**
+ * Dosya tutarı tek kaynak: aynı dosyanın toplam ve kalan borcunu gösteren bütün uçlar borç raporuyla (hesap motoru) aynı
+ * sonucu verir; hesap durduysa hiçbiri tutar yazmaz ve nedenini söyler. Gerçek HTTP + tek kullanımlık PostgreSQL; veri sentetik.
+ *
+ * Yeni bir uç dosyanın borcunu gösteriyorsa `tutarlar()` listesine eklenir. `BORC_ALANI` taraması, listeye eklenmemiş borç
+ * alanını da yakalar.
+ */
+jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('kullanılmaz'); } }));
+import { type INestApplication } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
+import * as AdmZip from 'adm-zip';
+import { randomUUID } from 'node:crypto';
+import * as request from 'supertest';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { buildScopeApp } from '../../../../test/p3-scope-world';
+import { SENTETIK_DOGRULAMA, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { turkeyToday } from '../../../common/turkey-calendar';
+import { CaseModule } from '../../case/case.module';
+import { ClaimItemModule } from '../../claim-item/claim-item.module';
+import { ClientModule } from '../../client/client.module';
+import { CollectionModule } from '../../collection/collection.module';
+import { DocumentModule } from '../../document/document.module';
+import { InterestEngineModule } from '../../interest-engine/interest-engine.module';
+import { SummaryEngineModule } from '../../summary-engine/summary-engine.module';
+import { extractPdfText } from '../../template-engine/__tests__/pdf-text-extract';
+import { TemplateEngineModule } from '../../template-engine/template-engine.module';
+import { ReportModule } from '../report.module';
+
+const url = resolveTestDatabaseUrl(process.env);
+const dbDescribe = url ? describe : describe.skip;
+const gun = (s: string): Date => new Date(`${s}T00:00:00.000Z`);
+const TAKIP = '2026-09-01';
+
+type Kalem = { tutar: number; tur?: string; paraBirimi?: string; faizsiz?: boolean; ek?: Record<string, unknown> };
+/**
+ * `takipBelgesiFarki`: BİLİNEN FARK. Faizi takipten önce başlatılmış fakat takip öncesi faiz kaydı olmayan dosyada belgeler
+ * takip öncesi faizi istenmemiş sayar ve yalnız bu tutarı yazar; ekran ve rapor o faizi de hesaplar ya da oran yoksa durur (T-04, T-05).
+ * Hangisinin doğru olduğu avukat kararıdır; karar uygulanınca alan kaldırılır.
+ */
+interface Ornek { ad: string; paraBirimi?: string; dosya?: Record<string, unknown>; kalemler: Kalem[]; odeme?: Odeme; hesaplanir: boolean; takipBelgesiFarki?: number; kapilar?: Kapilar }
+/** `mahsup` false: işlemiş faizi kalemlerde karşılanmayan ödeme bekletilir (YR-4), borçtan düşülmez. */
+interface Odeme { tutar: number; gun: string; mahsup: boolean }
+
+const yasal = { interestTypeCode: 'LEGAL_3095', interestRate: 31, interestType: 'YASAL', interestStartDate: gun(TAKIP), interestStartDateProvenance: 'MANUAL_LAWYER_CONFIRMED' };
+const usd = {
+  interestTypeCode: 'CONTRACTUAL', interestRate: 10, interestStartDate: gun(TAKIP), interestStartDateProvenance: 'MANUAL_LAWYER_CONFIRMED',
+  interestRateSchedule: [{ kind: 'AKDI', currency: 'USD', validFrom: '2026-01-01', validTo: '2099-01-01', annualRatePercent: 10, sourceReference: 'Sentetik belge' }],
+};
+const masraf: Kalem = { tur: 'EXPENSE', tutar: 1234.56, faizsiz: true, ek: { issueDate: gun(TAKIP) } };
+/** Belgeyi tutar dışındaki bir nedenle durduran kapının kodu; yazılmayan belge üretilmek ve doğru tutarı yazmak zorundadır. */
+type Kapilar = Partial<Record<'takip talebi' | 'Word' | 'XML' | 'ödeme emri' | 'UYAP dosyası' | '89/1', string>>;
+const takipKapisi = (kod: string, odemeEmri: string | null = kod): Kapilar => ({ 'takip talebi': kod, Word: kod, XML: kod, ...(odemeEmri ? { 'ödeme emri': odemeEmri } : {}) });
+const KARMA = takipKapisi('KARMA_FAIZ_METNI_ONAY_BEKLIYOR'); // ayrı talep cümlesi onay bekliyor (53-A)
+const ORNEKLER: Ornek[] = [
+  { ad: 'masraflı ve vekâlet ücretli', kapilar: KARMA, kalemler: [{ tutar: 36_500, ek: yasal }, masraf, { tur: 'ATTORNEY_FEE', tutar: 7_300.25, faizsiz: true, ek: { attorneyFeeBasis: 'JUDGMENT_AWARDED', issueDate: gun(TAKIP) } }], hesaplanir: true },
+  { ad: 'masraflı ve kısmi ödemeli', kapilar: KARMA, kalemler: [{ tutar: 36_500, ek: yasal }, masraf], odeme: { tutar: 5_000, gun: TAKIP, mahsup: true }, hesaplanir: true },
+  { ad: 'masraflı, ödemesi bekletilen', kapilar: { ...KARMA, '89/1': 'INTEREST_RATE_UNAVAILABLE' }, kalemler: [{ tutar: 36_500, ek: yasal }, masraf], odeme: { tutar: 5_000, gun: '2026-10-01', mahsup: false }, hesaplanir: true },
+  { ad: 'takip öncesi faizli', kapilar: takipKapisi('TAKIP_UYAP_FARKI', null), kalemler: [{ tutar: 36_500, ek: { ...yasal, interestStartDate: gun('2026-07-01') } }, { tur: 'PRE_INTEREST', tutar: 517.31, faizsiz: true, ek: { interestStartDate: gun('2026-07-01'), interestEndDate: gun(TAKIP) } }], hesaplanir: true },
+  { ad: 'döviz', kapilar: takipKapisi('TAKIP_UYAP_FARKI', 'DOVIZ_TALEP_BILGISI_EKSIK'), paraBirimi: 'USD', dosya: { fxClaimForm: 'FIILI_ODEME_KURU' }, kalemler: [{ tutar: 4_321, paraBirimi: 'USD', ek: usd }], hesaplanir: true },
+  { ad: 'TL ve döviz birlikte', dosya: { fxClaimForm: 'FIILI_ODEME_KURU' }, kalemler: [{ tutar: 36_500, ek: yasal }, { tutar: 1_111, paraBirimi: 'USD', ek: usd }], hesaplanir: true },
+  { ad: 'hesabı duran (faiz türü yok)', dosya: { metadata: {} , type: 'BOND', proceedingType: 'CAMBIO' }, kalemler: [{ tutar: 36_500, ek: { interestStartDate: gun(TAKIP), interestStartDateProvenance: 'MANUAL_LAWYER_CONFIRMED' } }, masraf], hesaplanir: false },
+  { ad: 'hesabı duran ve ödemeli (oran yok)', kapilar: takipKapisi('INTEREST_RATE_UNAVAILABLE'), kalemler: [{ tutar: 36_500, ek: { ...yasal, interestStartDate: gun('2020-01-01') } }], odeme: { tutar: 5_000, gun: '2026-10-01', mahsup: false }, hesaplanir: false, takipBelgesiFarki: 36_500 },
+  { ad: 'faizi takipten önce başlayan, takip öncesi faiz kaydı olmayan', kalemler: [{ tutar: 36_500, ek: { ...yasal, interestStartDate: gun('2026-07-01') } }], hesaplanir: true, takipBelgesiFarki: 36_500 },
+  { ad: 'iptal ve feragat edilmiş kalemli', kalemler: [{ tutar: 36_500, ek: yasal }, { tutar: 9_000, ek: { ...yasal, status: 'CANCELLED' } }, { tutar: 777.43, ek: { ...yasal, status: 'WAIVED' } }], hesaplanir: true },
+];
+
+/** Bir uçta dosyanın borcu anlamına gelen alanlar. Kalem düzeyindeki tutarlar ve gölge karşılaştırma blokları borç sayılmaz. */
+const BORC_ALANI = /^(kalanBorc|sonBorc|toplamBorc|remainingDebt|totalDebt|totalDue|outstandingAmount|currentOutstandingAmount|openBalance|kalanAlacak)$/;
+const TANI_BLOGU = /^(canonicalShadow|canonicalCompatibility)$/;
+function borcAlanlari(deger: unknown, yol = ''): Array<[string, number]> {
+  if (Array.isArray(deger)) return deger.flatMap((x, i) => borcAlanlari(x, `${yol}[${i}]`));
+  if (!deger || typeof deger !== 'object') return [];
+  return Object.entries(deger).flatMap(([ad, x]) => {
+    if (TANI_BLOGU.test(ad)) return [];
+    if (typeof x === 'number' && BORC_ALANI.test(ad)) return [[`${yol}.${ad}`, x] as [string, number]];
+    return borcAlanlari(x, `${yol}.${ad}`);
+  });
+}
+
+dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
+  jest.setTimeout(300_000);
+  const ek = randomUUID().slice(0, 8);
+  const tenantId = `test-tek-kaynak-${ek}`;
+  const eskiKapsam = process.env.OFFICE_CLIENT_FINANCE_SCOPE;
+  let db: PrismaClient;
+  let app: INestApplication;
+  let userId: string;
+  let debtorId: string;
+  let lawyerId: string;
+  let bugun: string;
+
+  beforeAll(async () => {
+    delete process.env.OFFICE_CLIENT_FINANCE_SCOPE;
+    db = new PrismaClient({ datasources: { db: { url: url! } } });
+    app = await buildScopeApp(() => db, [CaseModule, ClaimItemModule, ClientModule, CollectionModule, InterestEngineModule, SummaryEngineModule, ReportModule, DocumentModule, TemplateEngineModule]);
+    bugun = turkeyToday();
+    await db.tenant.create({ data: { id: tenantId, name: tenantId, slug: tenantId } });
+    const officeId = (await db.office.create({ data: { tenantId, name: 'Sentetik büro' } })).id;
+    userId = (await db.user.create({ data: { tenantId, email: `${ek}@example.test`, name: 'Sentetik', surname: 'Yönetici', role: 'ADMIN' } })).id;
+    debtorId = (await db.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik borçlu' } as never })).id;
+    lawyerId = (await db.lawyer.create({ data: { tenantId, officeId, userId, lawyerRank: 'PARTNER', name: 'Sentetik', surname: 'Vekil', barNumber: '1', barCity: 'Ankara' } as never })).id;
+    await db.rateSchedule.create({ data: { ...SENTETIK_DOGRULAMA, tenantId: officeId, interestType: 'LEGAL_3095', annualRate: 0.31, validFrom: gun('2026-01-01'), validTo: gun('2099-12-31'), source: 'TCMB', sourceRef: 'sentetik', versionHash: ek } });
+  });
+  afterAll(async () => {
+    if (eskiKapsam === undefined) delete process.env.OFFICE_CLIENT_FINANCE_SCOPE; else process.env.OFFICE_CLIENT_FINANCE_SCOPE = eskiKapsam;
+    await app?.close();
+    if (db) await sentetikOranSil(db, [tenantId]);
+    await db?.$disconnect();
+  });
+
+  const al = (yol: string) => request(app.getHttpServer()).get(yol).set('x-test-user-id', userId);
+  const gonder = (yol: string, govde: object) => request(app.getHttpServer()).post(yol).set('x-test-user-id', userId).send(govde);
+  const govde = async (yol: string) => { const r = await al(yol); expect([yol, r.status]).toEqual([yol, 200]); return r.body.data ?? r.body; };
+
+  async function dosyaKur(o: Ornek, i: number) {
+    const paraBirimi = o.paraBirimi ?? 'TRY';
+    const clientId = (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: `Sentetik ${i}`, name: `Sentetik ${i}`, firstName: 'Sentetik', lastName: String(i) } as never })).id;
+    await grantClientFinance(db, tenantId, userId, clientId); // mali izin kapısı (soru 61-A) burada ölçülmez
+    const caseId = (await db.case.create({ data: {
+      tenantId, clientId, fileNumber: `TEK-${i}-${ek}`, type: 'GENERAL_EXECUTION', currency: paraBirimi, interestType: 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' },
+      principalAmount: o.kalemler[0].tutar, caseDate: gun(TAKIP), startDate: gun(TAKIP), ...o.dosya,
+    } as never })).id;
+    await db.caseClient.create({ data: { caseId, clientId } as never });
+    await db.caseLawyer.create({ data: { caseId, lawyerId } as never });
+    const caseDebtorId = (await db.caseDebtor.create({ data: { caseId, debtorId, role: 'ASIL_BORCLU' } as never })).id;
+    for (const k of o.kalemler) {
+      await db.claimItem.create({ data: {
+        tenantId, caseId, itemType: k.tur ?? 'PRINCIPAL', status: 'ACTIVE', originalAmount: k.tutar, demandedAmount: k.tutar, amount: k.tutar, currency: k.paraBirimi ?? 'TRY',
+        description: k.tur ?? 'Asıl alacak', liableDebtorIds: [],
+        ...(k.faizsiz ? { interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'sentetik', noInterestConfirmedById: userId, noInterestConfirmedAt: new Date() } : { interestAccrualStatus: 'ACCRUES' }),
+        ...k.ek,
+      } as never });
+    }
+    if (o.odeme) {
+      const r = await gonder('/collections', { caseId, idempotencyKey: `tek-${randomUUID()}`, caseDebtorId, amount: o.odeme.tutar, currency: paraBirimi, type: 'BANK_TRANSFER', date: o.odeme.gun, sourceType: 'MANUAL' });
+      expect(r.status).toBe(201);
+      expect(await db.collectionAllocationHold.count({ where: { tenantId, collection: { caseId }, status: 'HELD' } })).toBe(o.odeme.mahsup ? 0 : 1);
+    }
+    return { caseId, clientId, paraBirimi };
+  }
+
+  /** Dosyanın borcunu gösteren her uç: [uç, toplam borç (undefined: uçta yok), kalan borç, tutar yoksa neden]. */
+  async function tutarlar(caseId: string, paraBirimi: string) {
+    const ozet = await govde(`/cases/${caseId}/calculation-summary?date=${bugun}`);
+    const motor = ozet.motorHesabi.paraBirimleri.find((p: { paraBirimi: string }) => p.paraBirimi === paraBirimi);
+    const kapak = await govde(`/collections/cover/${caseId}`);
+    const kapanis = await govde(`/collections/check-completion/${caseId}`);
+    const ozetMotoru = await govde(`/summary-engine/case/${caseId}`);
+    const on = await gonder(`/cases/${caseId}/payment-preview`, { amount: 10, currency: paraBirimi });
+    expect([200, 201]).toContain(on.status);
+    const etki = on.body.balanceImpact;
+    // Örneklerde bugüne kadar işlemiş faiz kalemlerde karşılanmıyor: yeni ödeme bekletilir (YR-4), borçtan düşülmez
+    expect(on.body.acceptance.warnings).toContain('ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED');
+    const tekParaBirimi = ozet.paraBirimiDurumu.durum === 'TEK_PARA_BIRIMI_TL';
+    return {
+      ozet, etki,
+      satirlar: [
+        ['hesap özeti, motor paneli', motor.toplamBorc, motor.kalanBorc, motor.gerekceler.join(' ')],
+        // Harç tarifesi TL olduğu için dövizli dosyada bu alanlar zaten tek sayı olarak gösterilmez: boş ve nedeni yazılı
+        ['hesap özeti, düz alanlar', tekParaBirimi ? ozet.toplamBorc : 'yok', tekParaBirimi ? ozet.kalanBorc : 'yok', ozet.hesaplanamamaNedeni],
+        ['kapak hesabı', kapak.totalClaim, kapak.remainingDebt, kapak.unavailableReason],
+        ['kapanış kontrolü', 'yok', kapanis.remainingDebt, kapanis.message],
+        ['özet motoru', ozetMotoru.totals.toplamBorc, ozetMotoru.totals.sonBorc, ozetMotoru.unavailableReason],
+        ['ödeme ön izlemesi', 'yok', etki.currentOutstandingAmount, etki.unavailableReason],
+      ] as Array<[string, number | null | 'yok', number | null | 'yok', string | null | undefined]>,
+    };
+  }
+
+  it.each(ORNEKLER.map((o, i) => [o.ad, o, i] as const))('%s', async (_ad, ornek, i) => {
+    const { caseId, clientId, paraBirimi } = await dosyaKur(ornek, i);
+    const rapor = await govde(`/reports/case-debt/${caseId}?calculationDate=${bugun}`);
+    const toplam: number | null = rapor.claimDetails.totalClaim;
+    const kalan: number | null = rapor.balance.remainingDebt;
+    expect([toplam !== null, kalan !== null]).toEqual([ornek.hesaplanir, ornek.hesaplanir]);
+    if (kalan !== null && toplam !== null) {
+      // Ayırt edici: işlemiş faiz var, yani asıl alacak eksi tahsilat bu tutarı tutturamaz
+      expect(rapor.claimDetails.interestAmount).toBeGreaterThan(0);
+      expect(kalan).toBeCloseTo(toplam - (ornek.odeme?.mahsup ? ornek.odeme.tutar : 0), 2);
+    }
+
+    const { ozet, etki, satirlar } = await tutarlar(caseId, paraBirimi);
+    expect(satirlar.map(([uc, t, k]) => [uc, t, k])).toEqual(satirlar.map(([uc, t, k]) => [uc, t === 'yok' ? 'yok' : toplam, k === 'yok' ? 'yok' : kalan]));
+    if (!ornek.hesaplanir) {
+      expect(satirlar.filter(([, , , neden]) => !String(neden ?? '').trim()).map(([uc]) => uc)).toEqual([]);
+      // Boş tutar sıfır değildir ve yerine asıl alacak eksi tahsilat konmaz
+      expect(etki).toMatchObject({ appliedAmount: 0, overpaymentAmount: 0, projectedOutstandingAmount: null }); // bekletilen ödeme
+      expect([ozet.takipSonrasiFaiz, ozet.sonBorc, ozet.kalanAnapara, ...ozet.tahsilOranlari.map((x: { tutar: number | null }) => x.tutar)].filter((x) => x !== null)).toEqual([]);
+    } else {
+      expect(etki.projectedOutstandingAmount).toBe(kalan);
+      if (!ornek.odeme && !ornek.takipBelgesiFarki && !/takip öncesi/.test(ornek.ad)) {
+        // Takip gününde işlemiş faiz yoktur: ödeme mahsup edilir ve kalan borç ödeme kadar azalır
+        const ilkGun = (await gonder(`/cases/${caseId}/payment-preview`, { amount: 10, currency: paraBirimi, paymentDate: TAKIP })).body;
+        const ilkKalan = (await govde(`/reports/case-debt/${caseId}?calculationDate=${TAKIP}`)).balance.remainingDebt;
+        expect(ilkGun.balanceImpact).toMatchObject({ currentOutstandingAmount: ilkKalan, appliedAmount: 10, projectedOutstandingAmount: iki(ilkKalan - 10) });
+      }
+      if (ozet.paraBirimiDurumu.durum !== 'TEK_PARA_BIRIMI_TL') {
+        expect([ozet.toplamBorc, ozet.sonBorc, ozet.kalanBorc]).toEqual([null, null, null]);
+        expect(ozet.hesaplanamamaNedeni).toBeTruthy();
+      }
+    }
+
+    // Kalan ana para da motorun mahsup sonucudur; hesap durduysa asıl alacak eksi tahsilat yazılmaz
+    const motor = ozet.motorHesabi.paraBirimleri.find((p: { paraBirimi: string }) => p.paraBirimi === paraBirimi);
+    expect(rapor.balance.remainingPrincipal).toBe(motor.kalanAnapara);
+
+    // Faiz: rapor, hesap özeti ve özet motoru
+    const faiz = await govde(`/reports/interest/${caseId}?endDate=${bugun}`);
+    expect(motor.toplamFaiz).toBe(rapor.claimDetails.interestAmount);
+    if (ozet.paraBirimiDurumu.durum === 'TEK_PARA_BIRIMI_TL') {
+      expect([ozet.takipOncesiFaiz, ozet.takipSonrasiFaiz]).toEqual([motor.takipOncesiFaiz, motor.takipSonrasiFaiz]);
+    }
+    if (ornek.hesaplanir) expect(faiz.interestDetails.calculatedAmount).toBe(motor.toplamFaiz);
+
+    // Belgeler ve dışa aktarma: takip günü belgeleri raporun o günkü toplamını, 89/1 bildirimi bugünkü kalan borcu yazar; hesap durduysa çıktı da durur
+    const takipGunu: number | null = (await govde(`/reports/case-debt/${caseId}?calculationDate=${TAKIP}`)).claimDetails.totalClaim;
+    const tekToplam = rapor.otherCurrencies.length === 0; // birden fazla para biriminde resmî belge durur
+    const takipBelgesi = ornek.takipBelgesiFarki ?? (tekToplam ? takipGunu : null);
+    const veri = (await govde(`/documents/case/${caseId}/preview-data`)).amounts;
+    expect([veri.total, veri.total === null ? Boolean(veri.interestUnavailableReason) : true]).toEqual([takipBelgesi, true]);
+    const belgeler: Record<string, string> = {};
+    for (const [ad, yol] of [['takip talebi', `/template-engine/takip-talebi/case/${caseId}`], ['Word', `/template-engine/case/${caseId}/word`], ['XML', `/template-engine/case/${caseId}/xml`], ['ödeme emri', `/documents/case/${caseId}/payment-order`], ['UYAP dosyası', `/documents/case/${caseId}/uyap-xml`]]) {
+      belgeler[ad] = belgeTutari(await al(yol).responseType('blob'), takipBelgesi);
+    }
+    const bildirim = await gonder(`/documents/case/${caseId}/ihbarname-89-1`, { name: 'Sentetik Banka', type: 'BANKA', address: 'Sentetik adres' }).responseType('blob');
+    belgeler['89/1'] = belgeTutari(bildirim, tekToplam ? kalan : null);
+    // Faiz isteyen dosyada /documents UYAP dosyası her zaman durur: biçim faizin türünü, oranını ve gününü yazamıyor
+    const kapilar: Kapilar = { ...(takipBelgesi === null ? {} : { 'UYAP dosyası': 'UYAP_TAKIP_TALEBI_FAIZ_FARKI' }), ...ornek.kapilar };
+    expect(belgeler).toEqual(Object.fromEntries(Object.keys(belgeler).map((ad) => [ad, kapilar[ad as keyof Kapilar] ? `durdu: ${kapilar[ad as keyof Kapilar]}` : 'uyumlu'])));
+
+    // Dosya listeleri: alacak toplamı iptal / feragat edilen kalemi saymaz; öteki para birimi dosya parasına katılmaz
+    const alacaklar = new Map<string, number>();
+    for (const k of ornek.kalemler) if (!['CANCELLED', 'WAIVED'].includes(String(k.ek?.status))) alacaklar.set(k.paraBirimi ?? paraBirimi, iki((alacaklar.get(k.paraBirimi ?? paraBirimi) ?? 0) + k.tutar));
+    const claimTotals = [...alacaklar].map(([currency, total]) => ({ currency, total })).sort((x, y) => (x.currency < y.currency ? -1 : 1));
+    for (const yol of ['/cases?limit=100', `/clients/${clientId}/cases`]) {
+      const b = await govde(yol);
+      const satir = (b.data ?? b.cases ?? b).find((c: { id: string }) => c.id === caseId);
+      expect([yol, satir.totalClaim, satir.claimTotals]).toEqual([yol, claimTotals.length === 1 ? claimTotals[0].total : null, claimTotals]);
+    }
+    // Özet motoru: asıl alacak yalnız dosya para biriminden; öteki borç ayrıca ve raporla aynı
+    const ozetMotoru = await govde(`/summary-engine/case/${caseId}`);
+    const satirTutari = (key: string) => ozetMotoru.sections.flatMap((x: any) => x.lines).find((x: any) => x.key === key).amount;
+    expect([satirTutari('principal_line'), ozetMotoru.otherCurrencies]).toEqual([motor.asilAlacak, rapor.otherCurrencies.map(({ totalCollected: _t, ...x }: any) => x)]);
+    expect(ozetMotoru.sections.find((x: any) => x.key === 'toplam').sectionTotal).toBe(kalan);
+
+    // Liste ve ayrıntı uçlarında borç alanı yoktur; bir gün eklenirse raporun kalanı ya da toplamı olmak zorundadır
+    const izinli = [toplam, kalan, ...rapor.otherCurrencies.flatMap((x: { totalClaim: number | null; remainingDebt: number | null }) => [x.totalClaim, x.remainingDebt])];
+    for (const yol of ['/cases?limit=100', `/cases/${caseId}`, `/clients/${clientId}/cases`, '/reports/cases-with-summary', `/claim-items/case/${caseId}/summary`, `/cases/${caseId}/calculation-summary?date=${bugun}`, `/interest-engine/case/${caseId}/balance/display`, `/reports/case-debt/${caseId}?calculationDate=${bugun}`]) {
+      const r = await al(yol);
+      expect([yol, r.status]).toEqual([yol, 200]);
+      const satir = /^\/(cases\?|reports\/cases)/.test(yol) ? (r.body.data ?? r.body.cases ?? r.body).find((c: { id: string }) => c.id === caseId) : r.body;
+      expect(satir).toBeTruthy();
+      expect([yol, borcAlanlari(satir).filter(([, tutar]) => !izinli.includes(tutar))]).toEqual([yol, []]);
+    }
+  });
+});
+
+const iki = (n: number): number => Math.round(n * 100) / 100;
+
+/** 'uyumlu': tutar varsa belgede yazıyor; tutar yoksa belge nedeniyle durdu. Aksi hâlde ne olduğu. */
+function belgeTutari(yanit: request.Response, tutar: number | null): string {
+  const ham = Buffer.isBuffer(yanit.body) ? yanit.body : Buffer.from(JSON.stringify(yanit.body));
+  const metin = belgeMetni(ham);
+  if (tutar === null) return yanit.status === 400 && JSON.parse(metin).message ? 'uyumlu' : `durmadı: ${yanit.status}`;
+  if (yanit.status >= 300) return `durdu: ${JSON.parse(metin).code ?? metin.slice(0, 700)}`;
+  const yazilislar = [tutar.toLocaleString('tr-TR', { minimumFractionDigits: 2 }), tutar.toFixed(2), String(tutar)];
+  const sayilar = metin.match(/\d[\d.,]*\d/g) ?? [];
+  return sayilar.some((x) => yazilislar.includes(x)) ? 'uyumlu' : `tutar yok: ${yazilislar[0]}`;
+}
+
+/** İndirilen belgenin (PDF ya da docx) metni. */
+function belgeMetni(b: Buffer): string {
+  if (b.subarray(0, 4).toString() === '%PDF') return extractPdfText(b).text;
+  if (b.subarray(0, 2).toString() === 'PK') return new AdmZip(b).readAsText('word/document.xml').split(/<[^>]*>/).join(' ');
+  return b.toString('utf8');
+}

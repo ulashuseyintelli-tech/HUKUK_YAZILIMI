@@ -78,7 +78,7 @@ export class BalanceShadowCompareService {
     let summaryCurrency: string | null = null;
     let summaryFailed = false;
     try {
-      const summaryResult = await this.summary.calculateSummary(tenantId, caseId, new Date(asOfDate));
+      const summaryResult = await this.summary.calculateStoredSummary(tenantId, caseId, new Date(asOfDate));
       summaryCurrency = summaryResult.currency ?? null;
       summarySonBorc = summaryResult.totals.sonBorc ?? null;
       summaryInterest = summaryResult.totals.takipSonrasiFaiz ?? null;

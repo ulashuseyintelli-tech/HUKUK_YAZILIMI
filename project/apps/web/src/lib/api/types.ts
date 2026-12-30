@@ -344,14 +344,15 @@ export interface SummaryResult {
   asOfDate: string;
   currency: string;
   totals: {
-    takipTutari: number;
+    takipTutari: number | null;
     icraMasraflari: number;
     vekaletUcreti: number;
-    takipSonrasiFaiz: number;
-    toplamBorc: number;
+    takipSonrasiFaiz: number | null;
+    toplamBorc: number | null;
     toplamTahsilat: number;
-    sonBorc: number;
+    sonBorc: number | null;
   };
+  unavailableReason?: string;
 }
 
 export interface BankAccount {

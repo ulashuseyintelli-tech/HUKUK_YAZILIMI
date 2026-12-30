@@ -81,7 +81,23 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — tahsilat / mahsup k
       new AuditService(prisma as any),
       new ReceiptObjectScopeAuthorizationService(prisma as any, { isSecretConfigured: () => false } as any),
     );
-  const previewService = () => new CasePaymentPreviewService(prisma as any, undefined, engine);
+  /** Önizleme kalan borcu hesap motorundan okur. Buradaki kalemler faiz işlemez: motorun satırı kalemlerin ödenmemiş kısmıdır. */
+  const balance = {
+    computeCaseBalance: async (tenantId: string, caseId: string) => {
+      const items = await prisma.claimItem.findMany({ where: { tenantId, caseId, status: 'ACTIVE' } });
+      const remaining = items.map((item) => ({ claimId: item.id, currency: 'TRY', principal: Number(item.amount) - Number(item.collectedAmount), accruedInterest: 0 }));
+      return {
+        feeProjection: { groups: [] },
+        diagnostics: { fatal: [], perCurrency: [], assembler: [] },
+        currencyResults: [{
+          currency: 'TRY',
+          grossPrincipal: items.reduce((sum, item) => sum + Number(item.amount), 0),
+          result: { totalInterest: 0, segments: [], allocations: [], finalDebtStates: remaining },
+        }],
+      };
+    },
+  };
+  const previewService = () => new CasePaymentPreviewService(prisma as any, balance as any, engine);
 
   async function fixture(label: string, amount: number, debtorCount: number) {
     const suffix = randomUUID().slice(0, 8);

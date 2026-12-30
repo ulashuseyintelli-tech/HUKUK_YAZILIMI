@@ -675,7 +675,7 @@ export class ReportService {
       if (amount !== 0) allocatedByType[type] = amount;
     }
 
-    // Faizi hesaplanamayan dosyada masraf, toplam ve kalan borç da yazılmaz (eksik toplam kesin sayı gibi görünmez)
+    // Faizi hesaplanamayan dosyada masraf, toplam, kalan borç ve kalan ana para da yazılmaz (eksik toplam kesin sayı gibi görünmez)
     const claimed = totals?.claimed;
     const remaining = totals?.remaining;
 
@@ -728,7 +728,7 @@ export class ReportService {
         remainingDebt: null, remainingPrincipal: null, remainingInterest: null, remainingExpense: null, remainingFee: null, remainingAttorneyFee: null, remainingOther: null,
       } : {
         remainingDebt: totals?.remainingDebt ?? null,
-        remainingPrincipal: totals?.remainingPrincipal ?? Math.max(0, principalAmount - (allocatedByType['PRINCIPAL'] || 0)),
+        remainingPrincipal: totals?.remainingPrincipal ?? null,
         remainingInterest: totals?.remainingInterest ?? null,
         remainingExpense: remaining?.expense ?? null,
         remainingFee: remaining?.fee ?? null,

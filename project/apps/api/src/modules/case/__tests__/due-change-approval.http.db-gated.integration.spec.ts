@@ -436,8 +436,8 @@ describeWithDisposableDb('Due ekleme iki kişi onayına tabidir — HTTP + gerç
 
       expect((await dueRow(dueId))!.type).toBe('KIRA');
       expect(await prisma.claimItem.findUniqueOrThrow({ where: { id: claimBefore.id } })).toEqual(claimBefore); // kaleme ulaşmaz
-      // Etki: eski hesap özeti yalnız "asıl alacak" türündeki Due'ları sayar → değişir (bu yüzden onaya tabidir).
-      expect(Number((await balanceView(f)).summary.asilAlacak)).not.toBe(1000);
+      // Hesap özeti kalemi okuyan motordan gelir: kalem değişmediği için asıl alacak borç raporundaki gibi 1.000 kalır.
+      expect(Number((await balanceView(f)).summary.asilAlacak)).toBe(1000);
       const applied = await prisma.auditLog.findMany({ where: { tenantId: f.tenantId, action: 'CASE_DUE_UPDATE_APPROVED_APPLIED' } });
       expect(applied).toHaveLength(1);
       expect(applied[0]).toMatchObject({ userId: f.onayci.userId });

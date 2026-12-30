@@ -31,7 +31,8 @@ import { CaseModule } from '../case.module';
  * (peşin harç 120, vekalet ücreti 9.000, toplam borç 20.431,10); yanıtta tutarların para birimini bildiren alan yoktu
  * ve panel hepsini "₺" ile gösteriyordu. USD + EUR + TRY anapara tek sayıda (17.000) toplanıyordu.
  *
- * Kural (politika gerektirmeyen kısım): mevcut sayısal alanların DEĞERİ değişmez, tutar ÇEVRİLMEZ; eklemeli
+ * Kural (politika gerektirmeyen kısım): tutar ÇEVRİLMEZ; toplam ve kalan alanları motor hesabından gelir, tek para
+ * biriminde gösterilemezse boştur. Eklemeli
  * `paraBirimiDurumu` bloğu her alanın para birimini ve geçerliliğini bildirir — dövizli alacağa TL tarifesi oranı
  * uygulanarak bulunan alanlar HESAPLANAMADI, farklı para birimlerini toplayan alanlar GOSTERILEMEZ.
  *
@@ -176,7 +177,10 @@ describeWithDisposableDb('Hesap özeti para birimi bağlamı (HTTP + disposable 
   it('TL dosya (kontrol): tek toplam gösterilebilir; bütün alanlar TRY ve geçerli', async () => {
     const summary = await summaryOf(await openCase('try', { currency: 'TRY', dues: [principal(10_000), EXPENSE] }));
 
-    expect(numbersOf(summary)).toMatchObject({ asilAlacak: 10_000, pesinHarc: 120, vekaletUcreti: 9000, toplamBorc: 20_431.1, sonBorc: 20_945.76 });
+    expect(numbersOf(summary)).toMatchObject({ asilAlacak: 10_000, pesinHarc: 120, vekaletUcreti: 9000 });
+    // Faiz başlangıç günü girilmemiş: hesap durur, toplam boştur ve nedeni yazılır (tarife tahmininden toplam kurulmaz)
+    expect(numbersOf(summary)).toMatchObject({ takipSonrasiFaiz: null, toplamBorc: null, sonBorc: null, kalanBorc: null });
+    expect(summary.hesaplanamamaNedeni).toContain('faiz başlangıç günü yok');
     expect(summary.paraBirimiDurumu).toMatchObject({
       dosyaParaBirimi: 'TRY',
       tarifeParaBirimi: 'TRY',
@@ -194,7 +198,7 @@ describeWithDisposableDb('Hesap özeti para birimi bağlamı (HTTP + disposable 
   });
 
   it.each(['USD', 'EUR'])(
-    '%s dosya: sayılar TL dosyayla AYNI (legacy değişmedi, çevirme yok) ama oranlı kalemler HESAPLANAMADI, toplamlar GOSTERILEMEZ',
+    '%s dosya: sayılar TL dosyayla aynı (çevirme yok); oranlı kalemler HESAPLANAMADI, toplamlar GOSTERILEMEZ',
     async (currency) => {
       const tl = await summaryOf(await openCase(`cmp-try-${currency}`, { currency: 'TRY', dues: [principal(10_000), EXPENSE] }));
       const fx = await summaryOf(
@@ -323,9 +327,10 @@ describeWithDisposableDb('Hesap özeti para birimi bağlamı (HTTP + disposable 
 
     const summary = await summaryOf(caseId, memberLawyer.userId);
 
-    // Legacy: 1.000 USD tahsilat, USD + TL karışık "son borç"tan düşülüyor (değişmedi) — blok bunun geçerli olmadığını bildirir
+    // 1.000 USD tahsilat, USD ile TL'nin karıştığı bir "son borç"tan düşülmez: tek sayı yazılmaz, nedeni yazılır
     expect(summary.toplamTahsilat).toBe(1_000);
-    expect(summary.kalanBorc).toBeCloseTo(summary.sonBorc - 1_000, 2);
+    expect(summary).toMatchObject({ toplamBorc: null, sonBorc: null, kalanBorc: null });
+    expect(summary.hesaplanamamaNedeni).toEqual(expect.any(String));
     expect(summary.paraBirimiDurumu).toMatchObject({
       durum: 'TEK_PARA_BIRIMI_DOVIZ',
       tahsilatParaBirimiBazinda: [{ paraBirimi: 'USD', tutar: 1_000 }],

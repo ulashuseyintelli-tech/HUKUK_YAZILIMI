@@ -3,7 +3,7 @@
  * ayrı bir faiz formülü ya da oran YOKTUR; `Case.interestRate` kullanılmaz. Hesaplanamayan faiz 0 değildir: tutar null
  * döner ve nedeni yazılır. Belge gününe kadar hesaplanan dosya belgeleri işlemiş faizi aynı yerden okur.
  *
- * <remarks>Çağrıldığı yerler: readCaseDebt() → ReportService, CollectionService.calculateCover(), AiService; readCaseInterest() → ReportService, document/case-document-amounts.ts; readPrincipalFreeInterest() → document/case-document-amounts.ts.</remarks>
+ * <remarks>Çağrıldığı yerler: readCaseDebt() → ReportService, CollectionService.calculateCover(), AiService, CasePaymentPreviewService, SummaryEngineService; readCaseInterest() → ReportService, document/case-document-amounts.ts; readPrincipalFreeInterest() → document/case-document-amounts.ts.</remarks>
  */
 import { BadRequestException } from '@nestjs/common';
 import { roleRefusal } from '../../common/f03-role-refusal';

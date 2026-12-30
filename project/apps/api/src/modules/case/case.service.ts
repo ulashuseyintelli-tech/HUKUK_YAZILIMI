@@ -29,6 +29,7 @@ import { presentInternalClient } from "../client/client-internal-read.presenter"
 import { CLIENT_CASE_MEMBERSHIP_ROLES, clientCaseMembershipWhere } from "../client/client-case-membership";
 import { loadCasePoaCoverage } from "./case-creditor-clients";
 import { loadCaseExpenseSummaries } from "./case-expense-summary";
+import { loadCaseClaimSummaries } from "./case-claim-total";
 import { canChangeCaseClientVisibility, lockCaseClientVisibilityActor } from "./case-client-visibility";
 import { CreateCaseDto, CreateDueDto, UpdateCaseDto, UpdateDueDto, CaseSubCategory, Currency, DueDto, DueType, InterestType, CaseInstrumentInputDto, CaseInstrumentSource, CaseStaffInputDto } from "./dto/case.dto";
 import { Prisma, LegalCaseStatus, InterestType as PrismaInterestType, DocumentSourceType, InterestAccrualStatus, InterestTypeCode, type OfficeApprovalRequest } from "@prisma/client";
@@ -115,6 +116,7 @@ import { loadEngineAccount } from "../interest-engine/engine-account/load-engine
 import { buildAnaparasizKalemDokumu } from "./case-calculation-summary.principal-free";
 import { ANAPARALI_DOKUM_KALEM_SELECT, buildAnaparaliKalemDokumu } from "./case-calculation-summary.principal-legacy";
 import { buildCalculationSummaryCurrencyStatus } from "./case-calculation-summary-currency";
+import { engineFieldsOf } from "./case-calculation-summary.engine-fields";
 import { assertCaseClaimCurrency } from "../claim-item/case-claim-currency-policy";
 import { resolveInitialPolicy } from "../interest-engine/interest-strategy.config";
 import { mapDtoCaseTypeToInterestCaseType } from "./case-type-mapping";
@@ -1799,6 +1801,7 @@ export class CaseService {
     const financeVisible = await financeVisibleCaseIds(this.prisma, tenantId, actorUserId, cases.map((c) => c.id));
     // B02-EK-5: masraf ölçüsü müvekkilin dosyalarıyla ortaktır (iptal hariç; tahsil edilen = kayıtlı ödemeler).
     const expenseSummaryOf = await loadCaseExpenseSummaries(this.prisma, tenantId, cases, expenseScope, financeVisible);
+    const claimSummaryOf = await loadCaseClaimSummaries(this.prisma, tenantId, cases);
     const casesWithExtras = await Promise.all(
       cases.map(async (c) => {
         const recoveryHidden = !financeVisible.has(c.id);
@@ -1822,27 +1825,14 @@ export class CaseService {
         }
         
         // Finansal özet hesapla
-        const [collectionAgg, claimAgg] = await Promise.all([
-          // Tahsilat toplamı
-          // K3-L: yalnız ONAYLI ve mahsubu bekletilmeyen tahsilat "tahsil edilen" sayılır (iptal/iade/taslak ve
-          // mahsubu bekleyen tahsilat toplamı ve tahsilat oranını şişirmez).
-          this.prisma.collection.aggregate({
-            where: { caseId: c.id, status: "CONFIRMED", ...EXCLUDE_ALLOCATION_HELD_COLLECTIONS },
-            _sum: { amount: true },
-          }),
-          // Toplam alacak (ClaimItem'lardan - demandedAmount toplamı)
-          this.prisma.claimItem.aggregate({
-            where: { caseId: c.id },
-            _sum: { demandedAmount: true },
-            _count: true,
-          }),
-        ]);
+        // K3-L: yalnız ONAYLI ve mahsubu bekletilmeyen tahsilat "tahsil edilen" sayılır (iptal/iade/taslak ve
+        // mahsubu bekleyen tahsilat toplamı ve tahsilat oranını şişirmez).
+        const collectionAgg = await this.prisma.collection.aggregate({
+          where: { caseId: c.id, status: "CONFIRMED", ...EXCLUDE_ALLOCATION_HELD_COLLECTIONS },
+          _sum: { amount: true },
+        });
         
         const totalCollected = Number(collectionAgg._sum?.amount || 0);
-        // Toplam alacak: ClaimItem varsa oradan, yoksa principalAmount'tan
-        const totalClaim = claimAgg._count > 0
-          ? Number(claimAgg._sum?.demandedAmount ?? 0)
-          : Number(c.principalAmount ?? 0);
         
         // Borçu adresleriyle birlikte döndür
         const debtorsWithAddress = c.debtors.map((d: any) => ({
@@ -1861,7 +1851,7 @@ export class CaseService {
           lastCollectionDate: lastCollectionDate?.toISOString() || null,
           daysUntilPassive,
           // Finansal özet
-          totalClaim,
+          ...claimSummaryOf(c), // totalClaim, claimTotals
           totalCollected,
           ...(recoveryHidden ? { totalCollected: null, lastCollectionDate: null, riskScore: null, ...RECOVERY_HIDDEN } : {}),
           // totalExpense, expenseCollected, expenseTotals (null → bkz. CaseExpenseSummary)
@@ -6315,18 +6305,33 @@ export class CaseService {
    * - Masraf/harç: fee-engine
    * - Vekalet ücreti: fee-engine/attorney-fee
    * 
-   * UI'da hesaplama YAPILMAZ.
+   * UI'da hesaplama YAPILMAZ. Faiz, toplam ve kalan borç alanları motor hesabından (`motorHesabi`) yazılır; motor
+   * durduysa tutar null, nedeni `hesaplanamamaNedeni`dir.
    * 
    * <remarks>
    * Çağrıldığı yerler:
    * - CaseController.getCalculationSummary() → GET /cases/:id/calculation-summary (case detay hesap özeti)
-   * - BalanceDisplayShadowDiffService.compare() → gölge karşılaştırma raporunun legacy tarafı
-   * - scripts/adr014-rep-02-local-execution.ts (observeCase) → yerel ADR-014 kanıt betiği
    * </remarks>
    *
    * @see ARCHITECTURE.md - Source of Truth Matrix
    */
   async getCalculationSummary(tenantId: string, caseId: string, calculationDate: string) {
+    const stored = await this.getLegacyCalculationSummary(tenantId, caseId, calculationDate);
+    return { ...stored, ...engineFieldsOf(stored, stored.motorHesabi) };
+  }
+
+  /**
+   * Hesap özetinin motora bağlanmadan önceki tutarları (faizsiz, tarife tahminleri toplama dahil). Yalnız eski hesabı
+   * motorla karşılaştıran tanı araçları okur; kullanıcıya gösterilmez.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - CaseService.getCalculationSummary() → motora bağlanmadan önceki girdi
+   * - BalanceDisplayShadowDiffService.compare() → gölge karşılaştırma raporunun legacy tarafı
+   * - scripts/adr014-rep-02-local-execution.ts (observeCase) → yerel ADR-014 kanıt betiği
+   * </remarks>
+   */
+  async getLegacyCalculationSummary(tenantId: string, caseId: string, calculationDate: string) {
     // 1. Case verilerini al
     const caseData = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },

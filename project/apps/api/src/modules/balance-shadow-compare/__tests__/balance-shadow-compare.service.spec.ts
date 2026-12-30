@@ -9,7 +9,7 @@ import type { CaseBalanceService } from '../../interest-engine/orchestration/cas
 
 function makeSummary(totals?: { sonBorc: number; takipSonrasiFaiz: number } | 'throw', currency = 'TRY') {
   return {
-    calculateSummary: jest.fn().mockImplementation(async () => {
+    calculateStoredSummary: jest.fn().mockImplementation(async () => {
       if (totals === 'throw') throw new Error('Dosya bulunamadı');
       return { currency, totals: { sonBorc: totals?.sonBorc ?? 0, takipSonrasiFaiz: totals?.takipSonrasiFaiz ?? 0 } };
     }),
@@ -88,7 +88,7 @@ describe('BalanceShadowCompareService (G4c-3)', () => {
 
   it('Y-23: ham veritabanı hatası yanıta girmez; sabit metin ve kod döner, ayrıntı yalnız sunucu günlüğündedir', async () => {
     const raw = 'Invalid `prisma.case.findFirst()` invocation: PostgresError { code: "42501", message: "permission denied for table Case" }';
-    const summary = { calculateSummary: async () => { throw new Error(raw); } } as unknown as SummaryEngineService;
+    const summary = { calculateStoredSummary: async () => { throw new Error(raw); } } as unknown as SummaryEngineService;
     const logged = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     try {
       const res = await new BalanceShadowCompareService(summary, makeEngine(engineResult([{ currency: 'TRY', totalDue: 800, totalInterest: 0 }]))).compare('t1', 'c1', '2025-06-01');
@@ -130,7 +130,7 @@ describe('BalanceShadowCompareService (G4c-3)', () => {
     const svc = new BalanceShadowCompareService(summary, engine);
     const res = await svc.compare('tenantX', 'caseY', '2025-06-01');
     expect(res.engineDiagnostics).toBeDefined();
-    expect((summary.calculateSummary as jest.Mock).mock.calls[0][0]).toBe('tenantX');
+    expect((summary.calculateStoredSummary as jest.Mock).mock.calls[0][0]).toBe('tenantX');
     expect((engine.computeCaseBalance as jest.Mock)).toHaveBeenCalledWith('tenantX', 'caseY', '2025-06-01');
   });
 });
