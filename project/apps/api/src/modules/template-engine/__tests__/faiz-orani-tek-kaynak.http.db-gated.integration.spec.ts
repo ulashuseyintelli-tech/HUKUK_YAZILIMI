@@ -969,12 +969,13 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
         // Faiz istenmeyen kalem ve faizi yazılan kalem uyarı üretmez
         const quiet = await mkCase('a', '2026-07-01', [legal(), recorded('INTEREST', 240)]);
         expect((await get(`/uyap-export/validate/${quiet}`)).body.warnings.filter((w: string) => w.includes('faiz'))).toEqual([]);
-        // Türü yazılı ama "faiz işlemez" işaretli eski kayıt çelişkilidir: takip talebi durur, dışa aktarım faiz yazmaz
+        // Türü yazılı ama "faiz işlemez" işaretli eski kayıt çelişkilidir: takip talebi de dışa aktarım da durur, faizsiz sayılmaz
         const off = await mkCase('a', '2026-07-01', []);
         await db.due.create({ data: { caseId: off, type: 'PRINCIPAL', amount: 36_500, currency: 'TRY', dueDate: day('2026-06-21'), description: 'Asıl alacak', interestType: 'YASAL', interestStartDate: day('2026-07-01'), accruesInterest: false } as never });
         expect((await get(`/template-engine/takip-talebi/case/${off}`)).body).toMatchObject({ code: 'FAIZ_KAYDI_CELISKILI' });
-        expect((await get(`/uyap-export/validate/${off}`)).body).toMatchObject({ isValid: false, errors: expect.arrayContaining([KAPI_ILETISI]) });
-        expect(exportStarts(await aktarimMetni(app, off, t.a, admin.a))).toEqual([]);
+        const celiski = expect.stringContaining('"faiz işlemez" kayıtlı ama faiz türü ve faiz başlangıç günü da yazılı');
+        expect((await get(`/uyap-export/validate/${off}`)).body).toMatchObject({ isValid: false, errors: expect.arrayContaining([celiski, KAPI_ILETISI]) });
+        await expect(aktarimMetni(app, off, t.a, admin.a)).rejects.toMatchObject({ response: { code: 'FAIZ_KAYDI_CELISKILI', message: celiski } });
       });
 
       it('aralarında bağ işareti olmayan eski kayıtta aynı alacak iki kez yazılmaz; toplamlar ayrışıyorsa dışa aktarım durur', async () => {

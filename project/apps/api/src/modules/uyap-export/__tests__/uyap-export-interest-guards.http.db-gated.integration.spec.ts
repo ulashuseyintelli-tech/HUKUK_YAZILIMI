@@ -187,6 +187,17 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
     });
   });
 
+  it('"faiz işlemez" kaydında faiz bilgisi de yazılıysa dışa aktarımın hiçbir ucu faizsiz çıktı vermez, çelişki söylenir', async () => {
+    const eski = await seedCase({}, [{}], []);
+    await prisma.due.updateMany({ where: { caseId: eski }, data: { accruesInterest: false } });
+    await expectExportStopped(eski, ['kayıtlı ama faiz türü, faiz oranı ve faiz başlangıç günü da yazılı']);
+
+    const kalem = await seedCase({}, [], [{ description: 'Çelişkili alacak' }]);
+    await prisma.claimItem.updateMany({ where: { caseId: kalem }, data: { interestAccrualStatus: 'NO_INTEREST' } });
+    await expectExportStopped(kalem, ['Çelişkili alacak', 'kayıtlı ama faiz türü ve faiz başlangıç günü da yazılı']);
+    await expect(aktarimMetni(app, kalem, tenantId, adminId)).rejects.toMatchObject({ response: { message: expect.stringContaining('"faiz işlemez" kayıtlı') } });
+  });
+
   describe('takip talebi ile UYAP dosyası arasında faiz farkı (S19)', () => {
     const YAN = { type: 'EXPENSE', amount: 50, interestType: null, interestRate: null, interestStartDate: null };
 

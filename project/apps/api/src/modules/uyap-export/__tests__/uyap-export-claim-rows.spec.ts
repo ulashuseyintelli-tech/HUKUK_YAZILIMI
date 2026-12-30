@@ -70,6 +70,26 @@ describe('exportedClaims', () => {
     expect(engeller([due('d1', 1, { accruesInterest: false })], [])).toEqual([]);
   });
 
+  it.each<[string, object, string]>([
+    ['tür', { interestType: 'YASAL' }, 'faiz türü'],
+    ['zengin tür kodu', { interestTypeCode: 'LEGAL_3095' }, 'faiz türü'],
+    ['oran', { interestRate: 24 }, 'faiz oranı'],
+    ['başlangıç günü', { interestStartDate: new Date('2026-07-01') }, 'faiz başlangıç günü'],
+    ['başlangıç dayanağı', { interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE' }, 'faiz başlangıç günü'],
+  ])('"faiz işlemez" kalemde faiz bilgisi de yazılıysa sessizce faizsiz sayılmaz, adıyla bildirilir: %s', (_ad, extra, alan) => {
+    const engeller = (dues: object[], items: object[]) =>
+      missingInterestErrors(exportedClaims({ id: 'c', caseDate: new Date('2026-07-01'), dues, claimItems: items } as never));
+    const celiski = [expect.stringMatching(new RegExp(`"x": "faiz işlemez" kayıtlı ama ${alan} da yazılı`))];
+    const faizsiz = { interestAccrualStatus: 'NO_INTEREST', ...extra };
+    expect(engeller([], [item('x', 1, faizsiz)])).toEqual(celiski);
+    expect(engeller([due('d1', 1, { interestType: null, interestTypeCode: null, interestRate: null, interestStartDate: null })], [item('x', 1, { ...faizsiz, ...bound('d1') })])).toEqual(celiski);
+    if (!('interestStartDateProvenance' in extra)) expect(engeller([due('x', 1, { accruesInterest: false, ...extra })], [])).toEqual(celiski);
+    // Asıl alacağın yanındaki faiz istenmeyen yan kalemde de geçerli
+    expect(engeller([], [item('asil', 1, { interestType: 'YASAL', interestStartDate: new Date('2026-07-01') }), item('x', 1, { itemType: 'EXPENSE', ...faizsiz })])).toEqual(celiski);
+    // İşlemiş faiz satırının günleri faizin dönemidir, faiz isteği değildir
+    expect(engeller([], [item('asil', 1, { interestType: 'YASAL', interestStartDate: new Date('2026-07-01') }), item('x', 1, { itemType: 'PRE_INTEREST', ...faizsiz })])).toEqual([]);
+  });
+
   it('türü zengin kodda kayıtlı ama yazılamayan faiz "kayıtlı değil" diye bildirilmez; gerçekten eksik olan gün ayrıca söylenir', () => {
     const engeller = (item_: object) => missingInterestErrors(exportedClaims({ id: 'c', caseDate: new Date('2026-07-01'), dues: [], claimItems: [item('x', 1, item_)] } as never));
     const start = { interestStartDate: new Date('2026-07-01') };
