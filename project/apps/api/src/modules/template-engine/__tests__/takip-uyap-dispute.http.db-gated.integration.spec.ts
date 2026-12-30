@@ -470,8 +470,8 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
   });
 
   it('ekran, oran / kod engelini ve karşılaştırılamayan dosyayı da söyler', async () => {
-    const ticari = await seedCase([{ ortak: { ...KANUNI, interestType: 'TICARI' } }], { interestType: 'TICARI' });
-    expect((await durum(ticari)).engeller).toEqual([expect.stringContaining('ticari faiz isteniyor')]);
+    const sabit = await seedCase([{ ortak: { ...KANUNI, interestType: 'SABIT' }, kalem: { interestTypeCode: 'COMMERCIAL_FIXED' } }]);
+    expect((await durum(sabit)).engeller).toEqual([expect.stringContaining('sabit oranlı ticari faiz isteniyor')]); // avansın kodu doğrulandı (soru 22-A)
     const borclusuz = await seedCase([{}]);
     await prisma.caseDebtor.deleteMany({ where: { caseId: borclusuz } });
     expect(await durum(borclusuz)).toMatchObject({ durum: 'KARSILASTIRILAMADI', kararVerebilir: false });

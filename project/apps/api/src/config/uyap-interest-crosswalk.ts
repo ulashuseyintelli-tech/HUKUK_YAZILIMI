@@ -1,5 +1,5 @@
 import { InterestTypeCode } from '@prisma/client';
-import type { UyapFaizKodu } from './uyap-resmi-kod-listesi';
+import { UYAP_FAIZ_KODLARI, UYAP_KOD_LISTESI_KAYNAGI, type UyapFaizKodu } from './uyap-resmi-kod-listesi';
 
 export type UyapInterestProjection = 'FAIZT';
 
@@ -71,6 +71,19 @@ function accepted<Code extends string>(
   });
 }
 
+/** Kanıt: bakanlığın güncel kod dosyası (owner'ın indirmeye izin verdiği resmî paket). */
+const OFFICIAL_LIST_EVIDENCE = Object.freeze({
+  kind: 'OFFICIAL_UYAP_DOCUMENT' as const,
+  reference: `${UYAP_KOD_LISTESI_KAYNAGI.dosya}, paket ${UYAP_KOD_LISTESI_KAYNAGI.paketTarihi}, sha256 ${UYAP_KOD_LISTESI_KAYNAGI.sha256}`,
+});
+
+/** Kodun resmî listedeki adı burada yazılanla birebir aynı değilse modül yüklenmez: liste yenilenip ad değişirse eşleme sessizce sürmez. */
+/// <remarks>Çağrıldığı yerler: UYAP_INTEREST_CROSSWALK (avans ve TTK m. 1530).</remarks>
+export function verifiedOfficially<Code extends UyapFaizKodu>(code: Code, officialName: (typeof UYAP_FAIZ_KODLARI)[Code]): UyapProjectionCell<Code> {
+  if (UYAP_FAIZ_KODLARI[code] !== officialName) throw new Error(`${code} resmî listede "${officialName}" adıyla yazılı değil`);
+  return Object.freeze({ verification: 'VERIFIED_OFFICIAL' as const, code, evidence: OFFICIAL_LIST_EVIDENCE, requiredContext: NO_CONTEXT });
+}
+
 function unverified<Code extends string>(
   requiredContext: readonly UyapProjectionRequiredContext[],
 ): UyapProjectionCell<Code> {
@@ -99,7 +112,8 @@ const DEPOSIT_FAIZT_CONTEXT_REQUIRED = [
 /**
  * PR-A4-R1 canonical UYAP interest projection contract.
  *
- * Yalnız UYAP'ın güncel listesindeki FAIZT kodları (paket 11.12.2026). Adı açık olan üç tür eşlenir; akdi, sabit
+ * Yalnız UYAP'ın güncel listesindeki FAIZT kodları (paket 11.12.2026). Adı açık olan üç tür eşlenir; avans ve TTK m. 1530'un adı
+ * listede birebir aranır (soru 22-A'nın koşulu bu iki tür için gerçekleşti); akdi, sabit
  * oranlı ve mevduat faizinin kodu yoktur (karar 27.12.2026).
  */
 export const UYAP_INTEREST_CROSSWALK = Object.freeze({
@@ -107,10 +121,10 @@ export const UYAP_INTEREST_CROSSWALK = Object.freeze({
     accepted('FAIZT00002'),
   ),
   [InterestTypeCode.COMMERCIAL_AVANS_3095_2_2]: entry(
-    accepted('FAIZT00007'),
+    verifiedOfficially('FAIZT00007', 'Reeskont Avans'),
   ),
   [InterestTypeCode.TTK_1530]: entry(
-    accepted('FAIZT00017'),
+    verifiedOfficially('FAIZT00017', 'TTK.1530. Madde Temerrüt Faizi'),
   ),
   [InterestTypeCode.CONTRACTUAL]: entry(
     unverified<UyapFaiztInterestCode>(FIXED_MAPPING_REQUIRED),

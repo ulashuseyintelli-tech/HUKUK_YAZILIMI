@@ -2,19 +2,19 @@ import { BadRequestException } from '@nestjs/common';
 import type { InterestDemandItem } from './interest-rate-gate';
 
 /**
- * Ticari ve temerrüt faizi istenen dosyada takip talebi de UYAP dosyası da üretilmez (owner kararı 27.12.2026, soru 22-A). SAF kurallar.
+ * UYAP kodu doğrulanmamış faiz istenen dosyada takip talebi de UYAP dosyası da üretilmez (owner kararı 27.12.2026, soru 22-A:
+ * "güncel resmî kod dosyası gelene kadar"). SAF kurallar.
  *
- * DURUM: avans (FAIZT00007) ve TTK m. 1530 (FAIZT00017) kodu resmî listede doğrulandı (bkz. config/uyap-interest-crosswalk.ts);
- * durdurmanın bu ikisi için kalkması ayrı owner iznine bağlıdır. İzin gelince yalnız o tür / kod aşağıdaki kümelerden çıkarılır ve
- * UyapCaseMapperService'teki kod eşlemesi aynı anda güncellenir.
+ * DURUM: owner'ın indirmeye izin verdiği resmî pakette (11.12.2026, KodluBilgilerData.xml) avans faizi FAIZT00007 "Reeskont Avans" ve
+ * TTK m. 1530 faizi FAIZT00017 "TTK.1530. Madde Temerrüt Faizi" adıyla bulundu; koşul bu iki tür için gerçekleştiğinden kod
+ * gerekçesiyle durmazlar. Adın birebir denetimi `config/uyap-interest-crosswalk.ts` (`verifiedOfficially`) içindedir. Temerrüt ve sabit
+ * oranlı ticari faiz burada; sözleşme, mevduat ve kredi kartı faizi karşılaştırmada (kod listesinde olmayan tür) ya da hesap
+ * motorunda (tanınmayan tür) durur. UYAP'a yüklenecek dosyanın genel kapısı (`uyap-file-gate`) ayrıdır ve kapalıdır.
  */
 export const INTEREST_CODE_UNVERIFIED_CODE = 'FAIZ_KODU_DOGRULANMADI';
 
-const UNVERIFIED_TYPES: Readonly<Record<string, string>> = { TICARI: 'ticari faiz', TEMERRUT: 'temerrüt faizi' };
-/** Ayrıntılı faiz türü kodlarının karşılığı: ticari temerrüt / avans, TTK m. 1530 geç ödeme, sabit oranlı ticari. */
-const UNVERIFIED_TYPE_CODES: Readonly<Record<string, string>> = { COMMERCIAL_AVANS_3095_2_2: 'ticari faiz', TTK_1530: 'TTK 1530 temerrüt faizi', COMMERCIAL_FIXED: 'sabit oranlı ticari faiz' };
-/** Kodu resmî listede doğrulanmış, kullanılması owner iznini bekleyen türler. */
-const AWAITING_APPROVAL: ReadonlySet<string> = new Set(['ticari faiz', 'TTK 1530 temerrüt faizi']);
+const UNVERIFIED_TYPES: Readonly<Record<string, string>> = { TEMERRUT: 'temerrüt faizi' };
+const UNVERIFIED_TYPE_CODES: Readonly<Record<string, string>> = { COMMERCIAL_FIXED: 'sabit oranlı ticari faiz' };
 
 /** Dosyada istenen faizlerden kodu doğrulanmamış olanların adı (boş dizi: kapı açık). */
 export function unverifiedInterestCodes(demanded: boolean, documentInterestType: string, items: readonly InterestDemandItem[]): string[] {
@@ -28,11 +28,7 @@ export function unverifiedInterestCodes(demanded: boolean, documentInterestType:
 }
 
 export function interestCodeUnverifiedMessage(labels: readonly string[]): string {
-  const ad = labels.join(' ve ');
-  const neden = labels.every((label) => AWAITING_APPROVAL.has(label))
-    ? 'Bu faizin UYAP kodu resmî listede doğrulandı; ancak kodun kullanılması henüz onaylanmadığı için'
-    : 'Bu faizin UYAP kodu doğrulanmadığı için';
-  return `Dosyada ${ad} isteniyor. ${neden} takip talebi de UYAP dosyası da üretilmedi. Dosyada yapılacak bir düzeltme beklenmiyor.`;
+  return `Dosyada ${labels.join(' ve ')} isteniyor. Bu faizin UYAP kodu doğrulanmadığı için takip talebi de UYAP dosyası da üretilmedi. Dosyada yapılacak bir düzeltme beklenmiyor.`;
 }
 
 /// <remarks>
