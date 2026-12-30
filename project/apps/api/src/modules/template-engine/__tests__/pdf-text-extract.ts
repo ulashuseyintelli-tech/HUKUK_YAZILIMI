@@ -26,6 +26,8 @@ export interface PlacedWord {
   x: number;
   x1: number;
   size: number;
+  /** Aynı kelimenin harf aralığı düzeltmesiyle ayrılmış sonraki parçası */
+  joined?: boolean;
 }
 
 export interface PdfTextExtraction {
@@ -101,7 +103,8 @@ function parseToUnicode(cmap: string): Map<number, string> {
       const lo = parseInt(e[1], 16);
       const hi = parseInt(e[2], 16);
       if (e[3].startsWith('[')) {
-        [...e[3].matchAll(/<([0-9a-fA-F]+)>/gu)].forEach((d, i) => map.set(lo + i, hexToUnicode(d[1])));
+        // Bitişik harf (fl) iki kod taşır ve arada boşluk olur: `<0066 006c>`
+        [...e[3].matchAll(/<([0-9a-fA-F ]+)>/gu)].forEach((d, i) => map.set(lo + i, hexToUnicode(d[1].replace(/ /gu, ''))));
       } else {
         const base = hexToUnicode(e[3].slice(1, -1));
         for (let c = lo; c <= hi; c++) map.set(c, base.length === 1 ? String.fromCodePoint(base.codePointAt(0)! + (c - lo)) : base);
@@ -171,8 +174,13 @@ export function extractPdfText(pdf: Buffer): PdfTextExtraction {
         size = Number(t[3]);
         continue;
       }
-      const strings = t[4] !== undefined ? [...t[4].matchAll(/<([0-9a-fA-F]*)>|\(((?:\\.|[^)\\])*)\)/gu)] : [...t[5].matchAll(/<([0-9a-fA-F]*)>|\(((?:\\.|[^)\\])*)\)/gu)];
+      const strings = t[4] !== undefined ? [...t[4].matchAll(/<([0-9a-fA-F]*)>|\(((?:\\.|[^)\\])*)\)|(-?[\d.]+)/gu)] : [...t[5].matchAll(/<([0-9a-fA-F]*)>|\(((?:\\.|[^)\\])*)\)/gu)];
+      let joined = false;
       for (const sm of strings) {
+        if (sm[3] !== undefined) {
+          x -= (Number(sm[3]) * size) / 1000; // harf aralığı düzeltmesi: aynı kelimenin sonraki parçası
+          continue;
+        }
         const raw = sm[1] !== undefined ? Buffer.from(sm[1], 'hex') : Buffer.from((sm[2] ?? '').replace(/\\(.)/gu, '$1'), 'latin1');
         if (current?.cmap) {
           let w = '';
@@ -183,7 +191,9 @@ export function extractPdfText(pdf: Buffer): PdfTextExtraction {
             advance += ((current.widths?.get(code) ?? 0) * size) / 1000;
           }
           words.push(w);
-          placed.push({ text: w, x, x1: x + advance, size });
+          placed.push({ text: w, x, x1: x + advance, size, ...(joined ? { joined } : {}) });
+          joined = true;
+          x += advance;
         } else {
           const w = win1252.decode(raw); // standart yazı tipi: tek bayt (Türkçe harfler burada bozuk görünür)
           words.push(w);
@@ -204,6 +214,18 @@ export function extractPdfText(pdf: Buffer): PdfTextExtraction {
     pageCount: (pdf.toString('latin1').match(/\/Type\s*\/Page(?![s\w])/gu) ?? []).length,
     embeddedFontFiles: (pdf.toString('latin1').match(/\/FontFile2\b/gu) ?? []).length,
   };
+}
+
+/** Belge yanıtının okunur metni: PDF ise sayfadaki kelimeler (aralığı olmayan parçalar bitişik), değilse düz metin. */
+export function readableDocumentText(body: Buffer): string {
+  if (body.subarray(0, 5).toString('latin1') !== '%PDF-') return body.toString('utf8');
+  let end = Number.NaN;
+  let out = '';
+  for (const word of extractPdfText(body).placed) {
+    out += (word.joined || Math.abs(word.x - end) < 0.6 ? '' : ' ') + word.text;
+    end = word.x1;
+  }
+  return out.replace(/\s+/gu, ' ').trim();
 }
 
 /** pdfmake belge tanımındaki (içerik) metin dizelerini akış sırasıyla toplar — karşılaştırmanın KAYNAK tarafı. */

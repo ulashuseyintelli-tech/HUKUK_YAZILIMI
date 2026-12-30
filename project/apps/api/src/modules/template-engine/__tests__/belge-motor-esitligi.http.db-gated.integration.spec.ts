@@ -35,7 +35,7 @@ import { UyapModule } from '../../uyap/uyap.module';
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { compareInterestClaims } from '../takip-talebi-interest-parity';
 import { TemplateEngineModule } from '../template-engine.module';
-import { extractPdfText, stripWhitespace } from './pdf-text-extract';
+import { extractPdfText, readableDocumentText, stripWhitespace } from './pdf-text-extract';
 
 /**
  * Belge = hesap motoru (H-05, H-06, T-01, T-04, T-05, T-07, T-08, T-11, T-14; K-20, K-23, K-36, K-37, K-45, K-47). Gerçek HTTP,
@@ -65,8 +65,9 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
   const get = (path: string, k: T = 'a') => http().get(path).set('x-test-user-id', admin[k]);
   const post = (path: string, body: object, k: T = 'a') => http().post(path).set('x-test-user-id', admin[k]).send(body);
   const day = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
+  const isPdf = (body: Buffer) => body.subarray(0, 5).toString('latin1') === '%PDF-';
   const jsonOf = (res: { body: unknown }): Record<string, any> =>
-    Buffer.isBuffer(res.body) ? JSON.parse(res.body.toString('utf8')) : (res.body as Record<string, any>);
+    Buffer.isBuffer(res.body) ? (isPdf(res.body) ? {} : JSON.parse(res.body.toString('utf8'))) : (res.body as Record<string, any>);
 
   const mkRate = async (interestType: string, annualRate: number, validFrom: string, validTo: string | null) =>
     (
@@ -234,7 +235,7 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
     targetType: 'BANKA', targetDetails: {}, assetDetails: {}, name: 'Sentetik Banka', type: 'BANKA', firstIhbarnameDate: '2026-01-01', secondIhbarnameDate: '2026-01-15',
     externalOffice: 'Sentetik Daire', externalCaseNo: '2026/1', counterpartyName: 'Sentetik', claimAmount: 1,
   });
-  const documentText = (res: { text?: string; body: unknown }): string => (Buffer.isBuffer(res.body) ? res.body.toString('utf8') : String(res.text));
+  const documentText = (res: { text?: string; body: unknown }): string => (Buffer.isBuffer(res.body) ? readableDocumentText(res.body) : String(res.text));
   const records = (caseId: string) => db.interestCalculationRecord.findMany({ where: { caseId }, orderBy: { createdAt: 'asc' } });
 
   describe('takipten sonraki belgeler tahsilatı düşer (T-01, K-45)', () => {

@@ -35,7 +35,7 @@ import { ReportModule } from '../../report/report.module';
 import { UyapModule } from '../../uyap/uyap.module';
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { TemplateEngineModule } from '../template-engine.module';
-import { extractPdfText, stripWhitespace } from './pdf-text-extract';
+import { extractPdfText, readableDocumentText, stripWhitespace } from './pdf-text-extract';
 
 /**
  * FAİZ ORANI TEK KAYNAK — kabul testi (owner 25.12.2026, faiz-oranı kararı). Gerçek HTTP + tek kullanımlık PostgreSQL.
@@ -549,7 +549,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
 
     /** Kendisine faiz işlemeyen kayıtlı kalem (işlemiş faiz, masraf). */
     const recorded = (itemType: string, amount: number, extra: ItemInput = {}): ItemInput => ({ itemType, amount, noInterest: true, ...extra });
-    const documentText = (res: { text?: string; body: unknown }): string => (Buffer.isBuffer(res.body) ? res.body.toString('utf8') : String(res.text));
+    const documentText = (res: { text?: string; body: unknown }): string => (Buffer.isBuffer(res.body) ? readableDocumentText(res.body) : String(res.text));
     const tl = (n: number) => n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const daysFrom = (from: string) => (Date.parse(turkeyToday()) - Date.parse(from)) / 86_400_000;
     const tag = (xml: string, name: string) => Number(new RegExp(`<${name}>([^<]*)</${name}>`).exec(xml)?.[1]);

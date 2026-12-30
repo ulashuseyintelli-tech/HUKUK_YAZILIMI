@@ -15,6 +15,7 @@ import { uyapFileNotAvailableError } from "../uyap/uyap-file-gate";
 import { protectCaseDocumentClients, type CaseDocumentIdentityAccess } from "../client/client-document-identity";
 import { AuditService } from "../audit/audit.service";
 import { fxClaimLines } from "../template-engine/fx-claim-output";
+import { getTemplatePdfFonts, TEMPLATE_PDF_FONT } from "../template-engine/template-pdf-fonts";
 import { CalculationRecordService } from "../interest-engine/calculation-record/calculation-record.service";
 import { TemplateEngineService } from "../template-engine/template-engine.service";
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
@@ -84,6 +85,22 @@ function assertThirdPartyName(details: { name?: unknown } | undefined): void {
   }
 }
 
+/** Haciz konulacak dış dosyanın bilgisi eksikse talep üretilmez (boş ya da "undefined" satır basılmasın). */
+/// <remarks>
+/// Çağrıldığı yerler:
+/// - DocumentService.generateAlacakHacziTalebi()
+/// </remarks>
+function assertExternalCaseDetails(details: { externalOffice?: unknown; externalCaseNo?: unknown; counterpartyName?: unknown; claimAmount?: unknown } | undefined): void {
+  const missing = [
+    ...([["icra dairesi", details?.externalOffice], ["dosya numarası", details?.externalCaseNo], ["karşı tarafın adı", details?.counterpartyName]] as const)
+      .filter(([, value]) => typeof value !== "string" || !value.trim()).map(([label]) => label),
+    ...(Number(details?.claimAmount) > 0 ? [] : ["alacak tutarı"]),
+  ];
+  if (missing.length > 0) {
+    throw new BadRequestException({ code: "DIS_DOSYA_BILGISI_EKSIK", message: `Dış dosyanın bilgisi (${missing.join(", ")}) eksik olduğu için alacak haczi talebi üretilmedi.`, eksikler: missing });
+  }
+}
+
 /** Dış dosyanın para birimi serbest metin saklanır; tanınmayan kod tahmin edilmez. Verilmezse TL. */
 /// <remarks>
 /// Çağrıldığı yerler:
@@ -100,7 +117,6 @@ function externalClaimCurrency(value: unknown): Currency {
 @Injectable()
 export class DocumentService {
   private readonly logger = new Logger(DocumentService.name);
-  private printer: any;
 
   constructor(
     private prisma: PrismaService,
@@ -111,9 +127,7 @@ export class DocumentService {
     // Soru 23-A: takip talebi / UYAP farkı kapısı; servis yoksa UYAP XML verilmez (fail-closed)
     @Optional() private readonly templateEngine?: TemplateEngineService,
     @Optional() private readonly calculationRecords?: CalculationRecordService,
-  ) {
-    // pdfmake için basit bir yaklaşım kullanacağız
-  }
+  ) {}
 
   // Dosya verilerini hazırla
   /// <remarks>
@@ -331,12 +345,23 @@ export class DocumentService {
     return this.generatePdf(docDefinition);
   }
 
-  // PDF oluştur (basit versiyon - gerçek implementasyon için pdfmake kullanılacak)
+  /** Belge tanımından gerçek PDF: takip talebiyle aynı gömülü yazı tipi (Türkçe harfler ve ₺ işareti sayfaya basılır). */
+  /// <remarks>
+  /// Çağrıldığı yerler: ödeme emri, haciz müzekkeresi, satış talebi, 89/1-2-3 ve alacak haczi talebi üreticileri.
+  /// </remarks>
   private async generatePdf(docDefinition: TDocumentDefinitions): Promise<Buffer> {
-    // Basit bir text-based PDF simülasyonu
-    // Gerçek implementasyonda pdfmake kullanılacak
-    const content = JSON.stringify(docDefinition, null, 2);
-    return Buffer.from(content, "utf-8");
+    const pdfmake = await import("pdfmake");
+    const PdfPrinter = (pdfmake as any).default || pdfmake;
+    const document = new PdfPrinter(getTemplatePdfFonts()).createPdfKitDocument({
+      pageSize: "A4", pageMargins: [40, 60, 40, 60], ...docDefinition, defaultStyle: { ...docDefinition.defaultStyle, font: TEMPLATE_PDF_FONT },
+    });
+    return new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      document.on("data", (chunk: Buffer) => chunks.push(chunk));
+      document.on("end", () => resolve(Buffer.concat(chunks)));
+      document.on("error", reject);
+      document.end();
+    });
   }
 
   /** Eski UYAP XML ucu: dosyanın kendi engelini, engel yoksa genel nedeni söyler; dosya vermez (bkz. uyap/uyap-file-gate.ts). */
@@ -473,6 +498,7 @@ export class DocumentService {
     tenantId?: string,
     actorUserId?: string,
   ): Promise<Buffer> {
+    assertExternalCaseDetails(externalCaseDetails);
     const claimCurrency = externalClaimCurrency(externalCaseDetails?.claimCurrency);
     const data = await this.printableDocumentData("ALACAK_HACZI_TALEBI", caseId, tenantId, undefined, actorUserId);
     const docDefinition = this.templateService.getAlacakHacziTalebiTemplate(data, { ...externalCaseDetails, claimCurrency });

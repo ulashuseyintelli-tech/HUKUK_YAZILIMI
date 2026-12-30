@@ -1,3 +1,4 @@
+import { readableDocumentText } from '../../template-engine/__tests__/pdf-text-extract';
 import { DocumentService } from '../document.service';
 import { TemplateService } from '../template.service';
 
@@ -64,7 +65,7 @@ describe('CLIENT-DOCUMENT-ADDRESS-OUTPUT-DEFECT-R01 — alacaklı adresi hukuki 
   it('[3] adres gerçek ödeme emri PDF payload\'ında YER ALIR (paylaşılan hazırlama yolu)', async () => {
     const svc = build(CREDITOR_ADDRESS);
     const buf = await svc.generatePaymentOrder('case-1', 'tenant-A');
-    expect(buf.toString('utf-8')).toContain(CREDITOR_ADDRESS);
+    expect(readableDocumentText(buf)).toContain(CREDITOR_ADDRESS);
   });
 
   it('[4] null adres güvenli — undefined döner, ödeme emri "undefined" basmaz, çökme YOK', async () => {
@@ -72,7 +73,7 @@ describe('CLIENT-DOCUMENT-ADDRESS-OUTPUT-DEFECT-R01 — alacaklı adresi hukuki 
     const data = await svc.prepareDocumentData('case-1', 'tenant-A');
     expect(data.creditor.address).toBeUndefined();
 
-    const emir = (await svc.generatePaymentOrder('case-1', 'tenant-A')).toString('utf-8');
+    const emir = readableDocumentText(await svc.generatePaymentOrder('case-1', 'tenant-A'));
     expect(emir).not.toContain('undefined'); // sözleşme: yok → boş
   });
 
@@ -98,7 +99,7 @@ describe('CLIENT-DOCUMENT-ADDRESS-OUTPUT-DEFECT-R01 — alacaklı adresi hukuki 
     expect(CREDITOR_ADDRESS.trim() || undefined).toBe(CREDITOR_ADDRESS);
 
     // Ve uçtan uca: onarılmış servis ödeme emrine adresi yazar; eski ifade yazamazdı.
-    const emir = (await build(CREDITOR_ADDRESS).generatePaymentOrder('case-1', 'tenant-A')).toString('utf-8');
+    const emir = readableDocumentText(await build(CREDITOR_ADDRESS).generatePaymentOrder('case-1', 'tenant-A'));
     expect(emir).toContain(CREDITOR_ADDRESS);
     expect(legacyExpression(CREDITOR_ADDRESS)).toBeUndefined();
   });

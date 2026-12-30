@@ -76,7 +76,7 @@ const ROUTES: Route[] = [
   get('/related-lawsuits/generate/karsiliksiz-cek/:cek/preview'),
   get('/related-lawsuits/generate/karsiliksiz-cek/:cek/word', 'word'),
   get('/pdf/takip-talebi/:id', 'pdf'),
-  get('/documents/case/:id/payment-order'),
+  get('/documents/case/:id/payment-order', 'pdf'),
   get('/documents/case/:id/preview-data'),
   get('/documents/case/:id/generate/:code'),
   post('/template-engine/cases/:id/documents/docx', () => ({}), 'word', false),

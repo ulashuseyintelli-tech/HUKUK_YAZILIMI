@@ -14,6 +14,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as request from 'supertest';
 import { grantClientFinance } from '../../../../test/finance-access';
+import { extractPdfText, readableDocumentText } from '../../template-engine/__tests__/pdf-text-extract';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -170,7 +171,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     const out: Record<string, { status: number; code?: string; text: string }> = {};
     for (const [name, send] of Object.entries(calls)) {
       const res = await send().responseType('blob');
-      out[name] = { status: res.status < 300 ? 200 : res.status, code: res.status === 400 ? json(res).code : undefined, text: Buffer.isBuffer(res.body) ? res.body.toString('utf8') : JSON.stringify(res.body) };
+      out[name] = { status: res.status < 300 ? 200 : res.status, code: res.status === 400 ? json(res).code : undefined, text: Buffer.isBuffer(res.body) ? readableDocumentText(res.body) : JSON.stringify(res.body) };
     }
     return out;
   }
@@ -218,6 +219,30 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       expect(await codes(xml(await seedCase({}, [yan])))).toEqual({ xml: 'FAIZ_DURUMU_BELIRSIZ' }); // 69-A b
       expect(await codes(xml(await seedCase({}, [{ ...yan, ...FAIZSIZ }])))).toEqual({ xml: 'UYAP_DOSYASI_VERILMIYOR' });
     });
+  });
+
+  it('yedi eski uç da açılabilen gerçek PDF verir; başlık, taraf ve Türkçe harfler sayfada okunur', async () => {
+    const caseId = await seedCase({}, [{ ...FAIZSIZ, itemType: 'PRINCIPAL', amount: 777.43, demandedAmount: 777.43, originalAmount: 777.43 }]);
+    const BASLIK: Record<string, string> = {
+      'ödeme emri': 'ÖDEME EMRİ', haciz: 'HACİZ MÜZEKKERESİ', 'satış talebi': 'SATIŞ TALEBİ', '89/1': 'BİRİNCİ HACİZ İHBARNAMESİ (89/1)',
+      '89/2': 'İKİNCİ HACİZ İHBARNAMESİ (89/2)', '89/3': 'ÜÇÜNCÜ HACİZ İHBARNAMESİ (89/3)', 'alacak haczi': 'ALACAK HACZİ TALEBİ',
+    };
+    for (const [name, send] of Object.entries({ ...legacy(caseId), ...second(caseId) })) {
+      const body = (await send().responseType('blob')).body as Buffer;
+      const pdf = body.subarray(0, 5).toString('latin1') === '%PDF-' ? extractPdfText(body) : null;
+      const text = readableDocumentText(body);
+      expect({ name, sayfa: (pdf?.pageCount ?? 0) > 0, gomulu: pdf?.fonts.every((font) => !font.standard), baslik: text.includes(BASLIK[name]), borclu: text.includes('Sentetik Borçlu Ltd.'), tutar: text.includes('₺777,43'), ham: /"text":|undefined/.test(text) })
+        .toEqual({ name, sayfa: true, gomulu: true, baslik: true, borclu: true, tutar: name !== '89/2', ham: false });
+    }
+  });
+
+  it('dış dosyanın bilgisi eksikse alacak haczi talebi nedeniyle durur, sunucu hatası vermez', async () => {
+    const caseId = await seedCase({}, [FAIZSIZ]);
+    const tam = { externalOffice: 'Sentetik İcra', externalCaseNo: '2026/1', counterpartyName: 'Sentetik', claimAmount: 500 };
+    for (const [eksik, ad] of [[{ externalOffice: '' }, 'icra dairesi'], [{ externalCaseNo: undefined }, 'dosya numarası'], [{ counterpartyName: undefined }, 'karşı tarafın adı'], [{ claimAmount: undefined }, 'alacak tutarı']] as const) {
+      const res = await post(`/documents/case/${caseId}/alacak-haczi-talebi`, { ...tam, ...eksik });
+      expect([res.status, res.body.code, res.body.eksikler]).toEqual([400, 'DIS_DOSYA_BILGISI_EKSIK', [ad]]);
+    }
   });
 
   describe('para birimi ve tutar kaynağı', () => {
