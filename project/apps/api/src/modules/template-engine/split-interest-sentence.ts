@@ -17,8 +17,21 @@ export const MIXED_INTEREST_PENDING_CODE = 'KARMA_FAIZ_METNI_ONAY_BEKLIYOR';
 export const MIXED_INTEREST_PENDING_MESSAGE =
   'Dosyada faiz istenen ve istenmeyen alacak kalemleri birlikte var. Bunları ayrı yazan talep cümlesi henüz onaylanmadığı için belge üretilmedi; faizsiz kaleme faiz istenmiş ya da faiz isteği düşmüş olmasın diye belge bekletilir.';
 
-export function mixedInterestPendingError(): BadRequestException {
-  return new BadRequestException({ code: MIXED_INTEREST_PENDING_CODE, message: MIXED_INTEREST_PENDING_MESSAGE });
+/** Faizsiz istenen kalem yok; engel, cümlenin yalnız asıl alacağa faiz isteyebilmesidir. */
+export const SIDE_INTEREST_PENDING_MESSAGE =
+  'Dosyada asıl alacak dışındaki kalemlere de faiz isteniyor; talep cümlesi ise yalnız asıl alacağa faiz isteyebiliyor. Bu kalemlere de faiz isteyen cümle henüz onaylanmadığı için belge üretilmedi; faiz isteği düşmesin diye belge bekletilir.';
+
+/** Karma dosyanın bekleme nedeni; faizsiz kalem yoksa varmış gibi söylenmez. */
+/// <remarks>
+/// Çağrıldığı yerler:
+/// - TemplateEngineService.getCaseData(), getTakipTalebiInterestClaim() → UYAP çıktıları
+/// </remarks>
+export function mixedInterestPendingMessage(items: readonly InterestDemandItem[]): string {
+  return items.some((item) => !itemDemandsInterest(item) && !isInterestClaimType(item.type)) ? MIXED_INTEREST_PENDING_MESSAGE : SIDE_INTEREST_PENDING_MESSAGE;
+}
+
+export function mixedInterestPendingError(message: string = MIXED_INTEREST_PENDING_MESSAGE): BadRequestException {
+  return new BadRequestException({ code: MIXED_INTEREST_PENDING_CODE, message });
 }
 
 export interface SplitInterestPart {

@@ -41,8 +41,10 @@ export interface TakipTalebiInterestClaim {
   readonly outsideItems?: boolean;
   /** Kayıtlı olduğu hâlde takip talebine girmeyen alacak; UYAP dosyası da durur. */
   readonly unwrittenClaim?: UnwrittenClaim;
-  /** Faizli ve faizsiz kalem birlikte: takip talebi ayrı cümle onayını beklediğinden UYAP dosyası da bekler (soru 53-A). */
-  readonly awaitsSplitSentence?: boolean;
+  /** Doluysa takip talebi ayrı cümle onayını bekliyor; UYAP dosyası da aynı nedenle bekler (soru 53-A). */
+  readonly awaitsSplitSentence?: string;
+  /** Oran bulunamadığı için duran belgenin iletisi; ekran ve UYAP denetimi aynı metni yazar. */
+  readonly rateStop?: string;
   /** Faizli ve faizsiz kalem birlikte: kalemler toplamla değil tek tek karşılaştırılır; faizsiz kalem fark sayılmaz. */
   readonly itemized?: boolean;
   /** Takip talebine giren kalemler, kendi para birimiyle. */
@@ -248,9 +250,16 @@ export function compareInterestClaims(
 const beyondRecords = (d: InterestDifference): boolean =>
   d.alan === 'faiz türü kodu' || (d.uyap === NOT_RECORDED && (d.alan === 'faiz oranı' || (d.alan === 'faiz türü' && d.takipTalebi.endsWith('diğer'))));
 
+/** Karar yazılarak giderilemeyen fark varsa nedeni; yoksa null. */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - interestDifferenceMessage(), TakipUyapDisputeService.view() ve decide()
+/// </remarks>
+export const undecidableReason = (differences: readonly InterestDifference[]): string | null => (differences.some(beyondRecords) ? OWNER_PENDING : null);
+
 export function interestDifferenceMessage(differences: readonly InterestDifference[]): string {
   const list = differences.map((d) => `${d.alan} (takip talebi: ${d.takipTalebi}; UYAP dosyası: ${d.uyap})`).join('; ');
-  return `Takip talebi ile UYAP dosyası farklı; ikisi de oluşturulmadı. Farklar: ${list}. ${differences.some(beyondRecords) ? OWNER_PENDING : 'Hangisinin doğru olduğuna avukat karar verip gerekçesini yazmalı ve alacak kaydı düzeltilmelidir; fark giderilmeden belge açılmaz.'}`;
+  return `Takip talebi ile UYAP dosyası farklı; ikisi de oluşturulmadı. Farklar: ${list}. ${undecidableReason(differences) ?? 'Hangisinin doğru olduğuna avukat karar verip gerekçesini yazmalı ve alacak kaydı düzeltilmelidir; fark giderilmeden belge açılmaz.'}`;
 }
 
 /** Dışa aktarıma giren satırlar (kanonik kalem değeri bindirilmiş Due görünümü). */

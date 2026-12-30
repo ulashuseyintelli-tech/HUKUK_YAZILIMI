@@ -45,10 +45,10 @@ export class TakipUyapDisputeController {
       claim = await this.templateEngine.getTakipTalebiInterestClaim(caseId, tenantId, userId);
     } catch (error) {
       if (!(error instanceof BadRequestException)) throw error;
-      return { durum: 'KARSILASTIRILAMADI' as const, neden: error.message, farklar: [], imza: '', karar: null, kararVerebilir: false, engeller: [] };
+      return { durum: 'KARSILASTIRILAMADI' as const, neden: error.message, farklar: [], imza: '', karar: null, cozulemezNeden: null, kararVerebilir: false, engeller: [] };
     }
     const engeller = [
-      ...(claim.demanded && claim.rate === null && !hasItemDemands(claim) ? [INTEREST_RATE_UNVERIFIED_MESSAGE] : []),
+      ...(claim.demanded && claim.rate === null && !hasItemDemands(claim) ? [claim.rateStop ?? INTEREST_RATE_UNVERIFIED_MESSAGE] : []),
       ...(claim.unverifiedCodes?.length ? [interestCodeUnverifiedMessage(claim.unverifiedCodes)] : []),
     ];
     return { ...(await this.dispute.view(caseId, tenantId, claim, userId)), engeller };

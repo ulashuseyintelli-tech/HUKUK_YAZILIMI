@@ -59,6 +59,8 @@ export interface TemplateInterestInfo {
   startDates?: Array<{ amount: number; currency: string; date: string }>;
   /** Dövizli alacak takipte Türk Lirasına çevrildi: faiz TL karşılığına istenir. */
   onTlEquivalent?: true;
+  /** Oran bulunamadı: aynı dosyada duran belgenin iletisi (yalnız UYAP karşılaştırması ve ekran okur). */
+  rateStop?: string;
   /** Takip kuruyla çevrilen alacakta faizin takipten önceki başlangıcı: o süre döviz faizidir, belge durur (`assertNoFxInterestBeforeFiling`). */
   fxInterestBeforeFiling?: string;
   /** Yalnız kalemlerin türü, oranı ya da başlangıcı farklıyken: UYAP karşılaştırması bunu kalem kalem okur; belgeye basılmaz. */

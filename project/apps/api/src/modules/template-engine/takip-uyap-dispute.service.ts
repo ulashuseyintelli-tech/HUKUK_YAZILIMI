@@ -10,7 +10,7 @@ import { RateProviderService } from '../interest-engine/rates/rate-provider.serv
 import { findCaseOutputBlock } from './case-output-boundary';
 import { filingInterestStartOf } from './filing-claims';
 import {
-  amountLabel, compareInterestClaims, dueLines, hasItemDemands, interestDifferenceMessage, writtenXmlLines, type InterestDifference, type TakipTalebiInterestClaim, type UyapInterestLine,
+  amountLabel, compareInterestClaims, dueLines, hasItemDemands, interestDifferenceMessage, undecidableReason, writtenXmlLines, type InterestDifference, type TakipTalebiInterestClaim, type UyapInterestLine,
 } from './takip-talebi-interest-parity';
 import { isTemplateEligibleClaimItem } from './template-case-classification';
 import { exportNeedsInstrumentData } from './uyap-instrument-gate';
@@ -165,9 +165,11 @@ export class TakipUyapDisputeService {
     const decided = open?.karar && covers(open.farklar, farklar) ? open.karar : null;
     const shown = farklar.length > 0 ? farklar : (open?.farklar ?? []);
     const durum: DisputeState = farklar.length > 0 ? 'FARK_VAR' : open && !decided ? 'KARAR_BEKLIYOR' : 'FARK_YOK';
+    // Giderilmiş farkın kararı yazılabilir; süren farkı karar da kayıt da gideremiyorsa karar istenmez
+    const cozulemezNeden = undecidableReason(farklar);
     return {
-      durum, farklar: shown, imza: disputeSignature(shown), karar: decided,
-      kararVerebilir: shown.length > 0 && (await this.isActiveLawyer(this.prisma, tenantId, userId)),
+      durum, cozulemezNeden, farklar: shown, imza: disputeSignature(shown), karar: decided,
+      kararVerebilir: shown.length > 0 && !cozulemezNeden && (await this.isActiveLawyer(this.prisma, tenantId, userId)),
     };
   }
 
@@ -180,6 +182,8 @@ export class TakipUyapDisputeService {
     if (gerekce.length < DISPUTE_REASON_MIN || gerekce.length > 1000) throw new BadRequestException(`Gerekçe en az ${DISPUTE_REASON_MIN}, en çok 1000 karakter olmalıdır.`);
 
     const farklar = await this.differences(caseId, tenantId, claim);
+    const cozulemezNeden = undecidableReason(farklar);
+    if (cozulemezNeden) throw new ConflictException({ code: 'TAKIP_UYAP_KARARLA_COZULMEZ', message: cozulemezNeden });
     await this.prisma.$transaction(async (tx) => {
       await this.lock(tx, caseId, tenantId);
       const open = await this.openDispute(tx, caseId, tenantId);

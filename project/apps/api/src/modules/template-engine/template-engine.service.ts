@@ -52,7 +52,7 @@ import {
 } from './interest-rate-gate';
 import { disputeMessage, TakipUyapDisputeService } from './takip-uyap-dispute.service';
 import { assertInterestCodesVerified, unverifiedInterestCodes } from './interest-code-gate';
-import { mixedInterestPendingError, splitInterestDemand, splitInterestSentenceApproved, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
+import { mixedInterestPendingError, mixedInterestPendingMessage, splitInterestDemand, splitInterestSentenceApproved, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
 import { assertCheckPenaltyRecorded, hasCheckPenaltyItem, withoutFixedCheckPenalty } from './kambiyo-text-gate';
 import { assertClaimFullyWritten, findUnwrittenClaim, type UnwrittenClaim } from './unwritten-dues';
 import { interestDay, takipTalebiItems, type InterestDifference, type ItemDemand, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
@@ -770,7 +770,7 @@ export class TemplateEngineService {
       }
       // Soru 53-A: faizli ve faizsiz kalem ayrı cümle ister; metni onaylanana kadar belge bekler. XML / UDF tek faiz bölümü taşır.
       // Fark kapısından SONRA: UYAP ile fark, karma dosyada da kaydedilir ve önce o giderilir.
-      if (interestSplit && (!splitInterestSentenceApproved() || ['XML', 'UDF'].includes(document!.format))) throw mixedInterestPendingError();
+      if (interestSplit && (!splitInterestSentenceApproved() || ['XML', 'UDF'].includes(document!.format))) throw mixedInterestPendingError(mixedInterestPendingMessage(demandItems));
       if (interestDemanded !== (interestInfo.accrual === 'ACCRUES')) {
         throw new BadRequestException({ code: INTEREST_CONTRADICTORY_CODE, message: INTEREST_CONTRADICTORY_MESSAGE });
       }
@@ -945,7 +945,8 @@ export class TemplateEngineService {
       undecided,
       ...(data.interestOutsideItems ? { outsideItems: true } : {}),
       ...(data.unwrittenClaim ? { unwrittenClaim: data.unwrittenClaim } : {}),
-      awaitsSplitSentence: Boolean(data.interestSplit) && !splitInterestSentenceApproved(),
+      ...(data.interestSplit && !splitInterestSentenceApproved() ? { awaitsSplitSentence: mixedInterestPendingMessage(filingRows(recorded).map(demandItemOf)) } : {}),
+      ...(data.interestInfo.rateStop ? { rateStop: data.interestInfo.rateStop } : {}),
       unverifiedCodes: this.unverifiedCodesOf(demanded, data.interestInfo, filingRows(recorded).map(demandItemOf)),
       ...(data.outputStop ? { belgeEngeli: data.outputStop } : {}),
     };
@@ -958,7 +959,8 @@ export class TemplateEngineService {
     } catch (error) {
       if (!(error instanceof InterestRateUnavailableError)) throw error;
       const code = error.context.interestType ?? undefined;
-      return { ...INTEREST_NOT_RESOLVED, type: (code && (EXPECTED_LEGACY_MIRROR[code] ?? code)) ?? '', ...(code ? { interestTypeCode: code } : {}) };
+      const { message } = error.toHttp('Belge üretilmedi').getResponse() as { message: string };
+      return { ...INTEREST_NOT_RESOLVED, rateStop: message, type: (code && (EXPECTED_LEGACY_MIRROR[code] ?? code)) ?? '', ...(code ? { interestTypeCode: code } : {}) };
     }
   }
 

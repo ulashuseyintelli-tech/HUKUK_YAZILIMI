@@ -461,6 +461,36 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     expect((await send(uyapYollari(id)[0])).status).toBe(400);
   });
 
+  it('kararla giderilemeyen farkta karar istenmez ve yazılmaz; neden söylenir (B-4)', async () => {
+    const id = await seedCase([{ ortak: { ...KANUNI, interestType: null, interestRate: 36.5 }, kalem: { interestTypeCode: 'CONTRACTUAL', interestAccrualStatus: 'ACCRUES' } }]);
+    await ikisiDeDurur(id, FARK);
+    const gorunum = await durum(id);
+    expect(gorunum).toMatchObject({ durum: 'FARK_VAR', kararVerebilir: false, karar: null, cozulemezNeden: expect.stringContaining('avukat kararı yazılarak giderilemez') });
+    expect(json(await send(talepYollari(id)[0])).message).toContain(gorunum.cozulemezNeden); // kart ve indirme aynı nedeni yazar
+    const red = await kararVer(id, { karar: 'TAKIP_TALEBI_DOGRU', gerekce: 'Yeterince uzun gerekçe.', imza: gorunum.imza });
+    expect([red.status, json(red).code]).toEqual([409, 'TAKIP_UYAP_KARARLA_COZULMEZ']);
+    // Kayıt giderilebilir hâle gelince eski farkın kararı yazılabilir
+    await prisma.claimItem.updateMany({ where: { caseId: id }, data: { interestType: 'YASAL', interestTypeCode: 'LEGAL_3095', interestRate: 24 } });
+    await prisma.due.updateMany({ where: { caseId: id }, data: { interestType: 'YASAL', interestRate: 24 } });
+    expect(await durum(id)).toMatchObject({ durum: 'KARAR_BEKLIYOR', kararVerebilir: true, cozulemezNeden: null });
+  });
+
+  it('bütün kalemleri faizli dosyada neden doğru söylenir: cümle yalnız asıl alacağa faiz isteyebiliyor (B4)', async () => {
+    const id = await seedCase([{ ortak: KANUNI }, { ortak: { ...KANUNI, type: 'EXPENSE', amount: 61.17 } }]);
+    const { code, message } = json(await send(talepYollari(id)[0]));
+    expect({ code, dogru: message.includes('asıl alacak dışındaki kalemlere de faiz isteniyor'), yanlis: message.includes('istenmeyen') }).toEqual({ code: KARMA, dogru: true, yanlis: false });
+    expect(json(await send(['', 'GET', `/uyap-export/validate/${id}`])).errors[0]).toBe(message);
+  });
+
+  it('senet dosyasında UYAP denetimi yalnız senet nedenini söyler; çıkan takip talebine "oluşturulmadı" demez (B2)', async () => {
+    const id = await seedCase([{ ortak: { ...KANUNI, interestType: null, interestRate: 36.5 }, kalem: { interestTypeCode: 'CONTRACTUAL', interestAccrualStatus: 'ACCRUES' } }], { type: 'BOND', proceedingType: 'CAMBIO' });
+    await prisma.caseInstrument.create({ data: { tenantId, caseId: id, instrumentType: 'SENET', serialNo: 'SNT-2', issueDate: GUN, amount: 777.43, currency: 'TRY' } as never });
+    const talep = await send(talepYollari(id)[0]);
+    const { errors, farklar } = json(await send(['', 'GET', `/uyap-export/validate/${id}`]));
+    expect({ talep: talep.status, farklar, yanlis: errors.filter((e: string) => e.includes('ikisi de oluşturulmadı')), senet: errors.some((e: string) => e.includes('çek / senet')) }).toEqual({ talep: 200, farklar: [], yanlis: [], senet: true });
+    expect(await durum(id)).toMatchObject({ durum: 'FARK_YOK' });
+  });
+
   it('takip tarihi düzenlenirse takip talebi yeni günü yazar, UYAP denetimi fark görmez', async () => {
     const id = await seedCase([{}]);
     expect((await request(app.getHttpServer()).put(`/cases/${id}`).set('x-test-user-id', users.yonetici).send({ startDate: '2026-03-05' })).status).toBe(200);

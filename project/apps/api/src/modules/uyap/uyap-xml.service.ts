@@ -339,7 +339,7 @@ export class UyapXmlService {
       throw new BadRequestException({ code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI', message: interestDifferenceMessage(all), farklar: all });
     }
     if (engel) throw new BadRequestException({ code: engel.code, message: engel.message, farklar });
-    if (claim.awaitsSplitSentence) throw mixedInterestPendingError(); // soru 53-A
+    if (claim.awaitsSplitSentence) throw mixedInterestPendingError(claim.awaitsSplitSentence); // soru 53-A
     assertClaimFullyWritten(claim.unwrittenClaim);
   }
 
