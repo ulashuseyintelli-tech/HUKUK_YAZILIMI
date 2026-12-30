@@ -89,10 +89,10 @@ interface StoredTemplate {
 
 const printsAmounts = (content: string): boolean => /\{\{(?:principal|interest|expenses|total)\b/.test(content);
 
-/** Şablon faiz isteği taşıyor mu? Takip talebi, faizden hiç söz etmese de istek belgesidir. */
+/** Şablon faiz isteği taşıyor mu? Takip talebi ve ödeme emri (İİK m.60/2-1), faizden hiç söz etmese de istek belgesidir. */
 const printsInterestDemand = (template: StoredTemplate): boolean => {
   const isRequest = isTakipTalebiTemplate(template);
-  return isRequest || carriesInterestDemand(template.templateContent, isRequest);
+  return isRequest || String(template.category) === 'ODEME_EMRI' || template.code.includes('ODEME_EMRI') || carriesInterestDemand(template.templateContent, isRequest);
 };
 
 const templateNotSuitable = (reason: string): BadRequestException =>

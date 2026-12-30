@@ -85,10 +85,16 @@ export function hasInterestOnlyInDues(
 }
 
 /**
- * Belge faiz isteği (cümle ya da faiz bölümü) taşır mı? Ödeme / icra emrinin metin biçimleri taşımaz. Faiz isteyen belge, oran
+ * Belge faiz isteği (cümle ya da faiz bölümü) taşır mı? Ödeme emri takip talebindeki faizi yazar (İİK m.60/2-1, m.58/2-3); icra
+ * emrinin metin biçimleri taşımaz. Faiz isteyen belge, oran
  * yazmasa da oran doğrulanana kadar durur: senet / çek metni ile öteki biçimler aynı davranır (owner kararı 27.12.2026, soru 54-A).
  */
 export function printsInterestDemand(documentType: CaseDocumentType, format: DocumentFormat): boolean {
+  return documentType !== 'icra-emri' || format === 'XML' || format === 'UDF';
+}
+
+/** UYAP kodu ve UYAP dosyasıyla fark (soru 22-A, 23-A) ödeme emrinin metin biçimlerini durdurmaz: kararlar takip talebi ile UYAP dosyasınındır. */
+export function waitsForUyapMatch(documentType: CaseDocumentType, format: DocumentFormat): boolean {
   return documentType === 'takip-talebi' || format === 'XML' || format === 'UDF';
 }
 

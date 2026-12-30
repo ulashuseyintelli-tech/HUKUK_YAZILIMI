@@ -508,7 +508,7 @@ describe('ret kapısı atlanamaz — statik tarama', () => {
     expect(names).toEqual(['generateKarsiliksizCekSikayetFromCase', 'getCaseDataForOfficialTotals', 'getTakipTalebiInterestClaim']);
     expect(
       (source.match(/getCaseDataForOfficialTotals\(caseId, tenantId, ('(takip-talebi|odeme-emri|icra-emri|PETITION)'|this\.knownDocumentType\(documentType\))[,)]/g) ?? []).length,
-    ).toBe(11);
+    ).toBe(12); // + paymentOrderDemandOf: eski ödeme emri PDF'inin faiz isteği
   });
 });
 

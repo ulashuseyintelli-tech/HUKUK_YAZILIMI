@@ -43,6 +43,7 @@ import {
   isInterestDemanded,
   itemDemandsInterest,
   printsInterestDemand,
+  waitsForUyapMatch,
   undecidedInterestLabels,
   withoutInterestDemand,
   type DocumentFormat,
@@ -115,6 +116,8 @@ const STATEMENT_MARK = /\{\{interestInfo\.statement\}\}/g;
 /** Metin şablonlarında toplam satırı; dövizli dosyanın Türk Lirası karşılığı bunun altına yazılır. */
 const TOTAL_LINE = /^((?:\+-+\n|TOPLAM +: )\{\{totals\.total\}\} \{\{totals\.currency\}\})$/gm;
 const FX_MARK = '{{fxClaim.lines}}';
+/** Ödeme emrinde takip talebinin faiz isteği; faiz istenmiyorsa üstündeki boş satırla birlikte çıkar. */
+const DEMAND_LINE = '\n\n{{claimDemand}}';
 /** `withoutInterestDemand()` bu kalıbı metinden bütünüyle çıkarır; belgeye yazılmaz. */
 const REMOVED_CLAUSE = ' ve takip tarihinden itibaren asıl alacağa işleyecek () faizi';
 
@@ -735,10 +738,12 @@ export class TemplateEngineService {
       if (!interestDemanded) interestInfo = interestInfo.accrual === 'ACCRUES' ? interestInfo : { ...NO_INTEREST_DEMAND, ...(interestInfo.statement ? { statement: interestInfo.statement } : {}) };
     }
     if (printsInterest) {
-      // Soru 22-A: ticari / temerrüt faizinin UYAP kodu doğrulanana kadar faiz isteği taşıyan belge de çıkmaz
-      assertInterestCodesVerified(this.unverifiedCodesOf(interestDemanded, interestInfo, demandItems));
-      // Soru 23-A: UYAP dosyasıyla fark varsa takip talebi de çıkmaz
-      await this.dispute?.assertSettled(caseId, tenantId, this.interestClaimOf(caseRecord, { interestInfo, filingDate, totals }, interestDemanded));
+      if (waitsForUyapMatch(document!.type, document!.format)) {
+        // Soru 22-A: ticari / temerrüt faizinin UYAP kodu doğrulanana kadar takip talebi de çıkmaz
+        assertInterestCodesVerified(this.unverifiedCodesOf(interestDemanded, interestInfo, demandItems));
+        // Soru 23-A: UYAP dosyasıyla fark varsa takip talebi de çıkmaz
+        await this.dispute?.assertSettled(caseId, tenantId, this.interestClaimOf(caseRecord, { interestInfo, filingDate, totals }, interestDemanded));
+      }
       // Soru 53-A: faizli ve faizsiz kalem ayrı cümle ister; metni onaylanana kadar belge bekler. XML / UDF tek faiz bölümü taşır.
       // Fark kapısından SONRA: UYAP ile fark, karma dosyada da kaydedilir ve önce o giderilir.
       if (interestSplit && (!splitInterestSentenceApproved() || ['XML', 'UDF'].includes(document!.format))) throw mixedInterestPendingError();
@@ -1097,6 +1102,29 @@ export class TemplateEngineService {
     return this.splitSentence(text.replace(CLAUSE_MARK, () => interestClause(info)), data).replace(STATEMENT_MARK, statement);
   }
 
+  /**
+   * Ödeme emrine yazılan faiz isteği: takip talebinin tutarı, faiz cümlesi ve kayıtlı ödeme talebi. Faiz istenmiyorsa boştur.
+   */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - renderTemplate() (ödeme emri şablonları)
+  /// - paymentOrderDemandOf() → eski ödeme emri PDF'i
+  /// </remarks>
+  private claimDemand(data: TemplateData): string {
+    if (data.interestInfo.demanded === false || ['NO_INTEREST', 'NO_PRINCIPAL'].includes(String(data.interestInfo.accrual))) return '';
+    const text = this.interestText('tutarındaki alacağın icra gideri, vek.ücr.{{interestInfo.clause}} ile tahsili talebidir.{{interestInfo.statement}}', data);
+    return `Alacaklının takip talebindeki isteği: ${this.formatMoney(data.totals.total)} ${this.getCurrencySymbol(data.totals.currency)} ${text}`;
+  }
+
+  /** Dosyanın ödeme emrine yazılacak faiz isteği; ödeme emrinin bütün kapılarından geçer. */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - DocumentService.generatePaymentOrder() → GET /documents/case/:caseId/payment-order
+  /// </remarks>
+  async paymentOrderDemandOf(caseId: string, tenantId?: string, actorUserId?: string): Promise<string> {
+    return this.claimDemand(await this.getCaseDataForOfficialTotals(caseId, tenantId, 'odeme-emri', 'TEXT', undefined, actorUserId));
+  }
+
   /** Karma dosyada faizli ve faizsiz kısım ayrı yazılır (soru 53-A); öteki dosyanın cümlesi aynen kalır. Ayrılamayan cümle basılmaz. */
   private splitSentence(text: string, data: TemplateData): string {
     if (!data.interestSplit) return text;
@@ -1175,6 +1203,10 @@ export class TemplateEngineService {
     const fxLines = this.fxLines(data);
     const source = fxLines.length > 0 ? template.content.replace(TOTAL_LINE, (line: string) => `${line}\n${FX_MARK}`) : template.content;
     let content = this.interestText(source, data);
+    if (content.includes(DEMAND_LINE)) {
+      const demand = this.claimDemand(data);
+      content = content.replace(DEMAND_LINE, () => (demand ? `\n\n${demand}` : ''));
+    }
     content = this.replaceVariables(content, data);
     content = this.processLoops(content, data);
     return content.replace(FX_MARK, () => fxLines.join('\n'));
@@ -1959,6 +1991,8 @@ ALACAGIN TUTARI :
 
 TOPLAM          : {{totals.total}} {{totals.currency}}
 
+{{claimDemand}}
+
                               *****
 
 Yukarda yazili borcun ve takip giderlerinin isbu odeme emrinin tebliginden itibaren 7 gun icinde odenmesi, borca itiraziniz varsa ayni sure icinde icra dairesine bildirmeniz, mal beyaninda bulunmaniz, aksi halde hapisle tazyik olunacaginiz, borcun odenmemesi ve itiraz edilmemesi halinde cebri icraya devam edilecegi ihtar olunur.
@@ -1998,6 +2032,8 @@ ALACAGIN TUTARI :
 {{/each}}
 
 TOPLAM          : {{totals.total}} {{totals.currency}}
+
+{{claimDemand}}
 
                               *****
 

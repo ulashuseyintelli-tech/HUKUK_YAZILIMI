@@ -194,13 +194,14 @@ describeWithDisposableDb('Karma dosyada faizli ve faizsiz kalem (HTTP + disposab
     ['iki asıl alacaktan yalnız biri faizli', KARMA],
     ['asıl alacak faizli, masraf faizsiz', MASRAFLI],
     ['asıl alacak faizsiz, cezai şart faizli', [{ amount: 50000, ...FAIZSIZ }, { amount: 100000, itemType: 'CONTRACTUAL_PENALTY', ...FAIZLI }]],
-  ])('metin onaylanmadıkça bütün yollar durur, ödeme emri çıkar: %s', async (_ad, items) => {
+  ])('metin onaylanmadıkça bütün yollar ve ödeme emri durur: %s', async (_ad, items) => {
     const caseId = await seedCase(items);
     const paths = [...textPaths(caseId), ...dataPaths(caseId)];
     expect(await outcomes(paths)).toEqual(all(paths, BEKLIYOR));
     expect(json(await call(paths[0])).message).toContain('faiz istenen ve istenmeyen alacak kalemleri birlikte var');
     expect(await prisma.documentArtifact.count({ where: { tenantId, caseId } })).toBe(0);
-    expect((await get(`/template-engine/odeme-emri/case/${caseId}`)).status).toBe(200);
+    // Ödeme emri aynı isteği yazar (İİK m.60/2-1): ayrılamayan cümleyle o da çıkmaz
+    for (const path of [`/template-engine/odeme-emri/case/${caseId}`, `/documents/case/${caseId}/payment-order`]) expect((await get(path)).body).toMatchObject({ code: BEKLIYOR });
   });
 
   it('takip talebi beklerken UYAP çıktıları da bekler', async () => {

@@ -486,6 +486,16 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
     });
   });
 
+  it('ödeme emri takip talebindeki faizin türünü, oranını ve başlangıcını yazar (İİK m.60/2-1); faizsiz dosyada cümle yoktur', async () => {
+    const pdfOf = async (caseId: string) => stripWhitespace(extractPdfText((await binary(`/template-engine/case/${caseId}/pdf?type=odeme-emri`)).body as Buffer).text);
+    const emirler = async (caseId: string) => [stripWhitespace(String((await order(caseId)).body.content)), await pdfOf(caseId), stripWhitespace(documentText(await binary(`/documents/case/${caseId}/payment-order`)))];
+    const caseId = await mkCase('a', FILED, [legal()]);
+    const istek = /ve \S+ tarihinden itibaren asıl alacağa işleyecek \([^)]*\([^)]*\)[^)]*\) faizi ile tahsili/.exec(String((await takip(caseId)).body.content));
+    expect(istek?.[0]).toContain('YILLIK %31,00 (YASAL)');
+    for (const emir of await emirler(caseId)) expect(emir).toContain(stripWhitespace(istek![0]));
+    for (const emir of await emirler(await mkCase('a', FILED, [recorded('PRINCIPAL', 777.43)]))) expect(emir).not.toMatch(/faiziile|takiptalebindekiisteği/i);
+  });
+
   it('ödeme emri metni süreleri takip yoluna göre yazar: ilamsızda 7 gün icra dairesi, kambiyoda 10 gün ödeme ve 5 gün icra mahkemesi', async () => {
     const metin = async (extra: Record<string, unknown>) => {
       const caseId = await mkCase('a', FILED, [legal()], extra);

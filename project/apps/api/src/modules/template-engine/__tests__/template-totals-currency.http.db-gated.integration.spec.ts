@@ -56,6 +56,7 @@ jest.mock('../split-interest-sentence', () => ({ ...jest.requireActual('../split
  * aynı çıktı (Windows = Linux). PDF metninin doğruluğu template-engine-pdf-turkish.spec.ts'te ayrıca sınanır.
  * `pdf:odeme-emri` / `pdf:icra-emri` ayrıca ızgara düzeltmesiyle (template-pdf-text-grid.ts: ara sütunlar artık kırılabilir, dinamik
  * uzun satır sayfa içinde kalır) yeniden güncellendi: görünüm aynı, pdfmake o satırlarda metni kelime kelime yazar → içerik akışı baytları farklı.
+ * `metin / word / pdf:odeme-emri` 30.12.2026'da bilinçli olarak güncellendi: ödeme emrine takip talebindeki faiz isteği eklendi (İİK m.60/2-1).
  * `docProps/core.xml`, PDF bilgi sözlüğü) ve dilekçelerdeki günün tarihi. Faiz oranı günden bağımsız
  * sabitlendi (TRY %24 oran satırından, döviz %9 kalemdeki sözleşme oranından); belge üretim yolunun geri kalanı gerçektir.
  */
@@ -148,11 +149,11 @@ const GOLDEN: Record<string, Fingerprints> = {
     'udf:takip-talebi': '34b0d9a4052113c6e7e14a863569ba120de68ee0875238ed58d4138db1c0c705',
     'word:takip-talebi': '1fa43ca7a910b83daa2a7c39295edb07f52d4f7e8f47d382900a60fe8b5595cb',
     'pdf:takip-talebi': '39019ef3ebcf956df299982008f643c328689beefc79a1d9527cb03e43ac82f1',
-    'metin:odeme-emri': 'adfaa65cc7ebfc7e597ec323c906084313d21d4076e76e7b264bb14e450e8319',
+    'metin:odeme-emri': '71afc8f1f9c1df4d3198344f8e73e3b7db59746774063206b7424d83c8b73b2b',
     'xml:odeme-emri': '90e84aa80dd755cd24ca2abb3dd4d300e11f5b6abcd882535ff5b3b47050af42',
     'udf:odeme-emri': '8eb1b05f9f388c0d40c7eb6369149d021d2dbd0c3cb5274ee21c4cc86bcc133d',
-    'word:odeme-emri': '3d1312465b3376f6ed762b7f089003c5d1beb4796a6995525a0babbdb48e8548',
-    'pdf:odeme-emri': '36fbda3432aa633e1eb5e95ebc185ca5036128c6c5eaa140063f1c6552c20ee3',
+    'word:odeme-emri': 'a4668c55d17dd50e8df8d4be4e1417496c27f8c7e648a228d658184c9561aa83',
+    'pdf:odeme-emri': '1a90fb79d6e71364354aeb619ced8817bc93c2c570869c6c7931488df3fe02ab',
     'metin:icra-emri': '362b667994af255b09c51e0ea09f40d51f029272fead63f6f6e6e2bbcee0803d',
     'xml:icra-emri': '0c3c5d4180bf7ba8a9de12023b4f198c5d90326ffe4c539654e9ac97240bcedc',
     'udf:icra-emri': '80ddadc9caa3e3e7cb4989c055ff471ab35e269517ffd5b9cddca1c2d8fd0c15',
@@ -171,11 +172,11 @@ const GOLDEN: Record<string, Fingerprints> = {
     'udf:takip-talebi': 'c827a12a4b4bce1240033962e6dd98f96e524ef26c3bfbf1026ae5561c52946e',
     'word:takip-talebi': 'bebd5d1c082b2ba6013e638f20b6a96f4e8be539dcb43f7b05e5f199d7caee10',
     'pdf:takip-talebi': '0d6db02e5aed7158b6d5e4bd7a96335d4ddad444ecceb2926b33828f826401fd',
-    'metin:odeme-emri': '5bd78fbd3e763a0057c83fb3f3e7b00175aad49f6909b6c0f9c31df9559b00da',
+    'metin:odeme-emri': '37e9b3151d4c82faa7e0942eff0c79a9ca070b9f2108c826f3c6d8df89139874',
     'xml:odeme-emri': 'a3cf7b647d76b911ae2c8579b1207203028ac94fe826df5b85f6b1f46e0a56ed',
     'udf:odeme-emri': 'dd6f8fa32da9c0f4c8a06711c5a37abb160e2edb612f41e66bf5fd3141a5f898',
-    'word:odeme-emri': '5a753daf621589dca102e5cf2bf077c6fa5cc87ea302be2c8b738347020fba4e',
-    'pdf:odeme-emri': '2b5422a222df420e96e431b390248105e23b5b24c301474299d57c072de31aae',
+    'word:odeme-emri': 'cff890a1b7e08dac57cbf24f914cd91f6faeda68c71507303b42dd1daabc0574',
+    'pdf:odeme-emri': '9700612ec61c1af09f5ade637d8860664d232ea211e70ca8ccda84fd1f02f0f6',
     'metin:icra-emri': '1077934667ae8d708676b9043089a1b477f35fdad9084ded43bd3262797c528d',
     'xml:icra-emri': 'ccfd694d6faef4e60034db9835f208ceb94eba7cb12a66f3f166dfd244ffd58b',
     'udf:icra-emri': 'd8bcedca60d5aefa77d51f0e21e3fded18060b8cd3621c3151abd2c8557a9ef3',

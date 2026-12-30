@@ -71,7 +71,7 @@ export class TemplateService {
   }
 
   // Ödeme Emri şablonu
-  getPaymentOrderTemplate(data: DocumentData, kambiyo = false): TDocumentDefinitions {
+  getPaymentOrderTemplate(data: DocumentData, kambiyo = false, demand = ''): TDocumentDefinitions {
     const today = new Date().toLocaleDateString("tr-TR");
 
     return {
@@ -133,6 +133,7 @@ export class TemplateService {
           },
         },
         ...(data.amounts.fxLines ?? []).map((text) => ({ text })),
+        ...(demand ? [{ text: "\n" }, { text: demand }] : []),
         { text: "\n\n" },
 
         // Uyarı metni

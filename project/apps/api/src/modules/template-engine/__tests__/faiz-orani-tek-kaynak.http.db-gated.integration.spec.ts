@@ -745,13 +745,15 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
         expect({ name, found: documentText(await letter(none, name, 'b')).includes(tl(36_500)) }).toEqual({ name, found: true });
       }
       // Ödeme emri takip talebindeki tutarda kalır
-      expect(documentText(await binary(`/documents/case/${caseId}/payment-order`))).toContain(tl(36_790));
+      // Asıl alacağı olmayan, faizi yan kaleme istenen dosyada cümle onay bekler; ödeme emri de takip talebi gibi durur
+      for (const path of [`/template-engine/takip-talebi/case/${caseId}`, `/documents/case/${caseId}/payment-order`]) expect((await get(path)).body).toMatchObject({ code: SPLIT_PENDING });
+      expect((await get(`/documents/case/${caseId}/preview-data`)).body.amounts.total).toBe(36_790);
     });
 
     it('asıl alacağı olmayan dosyada hesap motoru istenen faizi hesaplayamıyorsa belge 0 yazmaz, nedeniyle durur', async () => {
       const caseId = await mkCase('a', '2026-08-15', [legal({ itemType: 'ATTORNEY_FEE' })]);
       await db.claimItem.updateMany({ where: { caseId }, data: { interestAccrualStatus: 'UNKNOWN' } });
-      expect((await get(`/documents/case/${caseId}/payment-order`)).status).toBe(200); // takip talebi de faiz istiyor, oranı var
+      expect((await get(`/documents/case/${caseId}/payment-order`)).body).toMatchObject({ code: SPLIT_PENDING }); // takip talebi de aynı nedenle bekler
       for (const name of PRICED) {
         const res = await letter(caseId, name);
         expect({ name, status: res.status, body: res.body }).toMatchObject({ name, status: 400, body: { code: REJECTION_CODE, message: expect.stringContaining('faiz işleyip işlemediği') } });
@@ -1206,7 +1208,10 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
 
     it('ödeme emri takip talebinin tutarını, haciz müzekkeresi belge gününün tutarını taşır', async () => {
       const caseId = await mkCase('a', '2025-01-01', [{ code: 'CONTRACTUAL', rate: 36.5 }, { itemType: 'INTEREST', amount: 400, noInterest: true }], { principalAmount: 36_500 });
-      expect((await generate(caseId, 'order')).body.content).toBe('Asıl 36.500,00 TL Faiz 400,00 TL Masraf 0,00 TL TOPLAM 36.900,00 TL');
+      // Kayıtlı ödeme emri şablonu istenen faizi yazamaz (55-A, İİK m.60/2-1); faiz istenmeyen dosyada takip talebinin tutarını taşır
+      expect((await generate(caseId, 'order')).body).toMatchObject({ code: STORED_TEMPLATE });
+      const faizsiz = await mkCase('a', '2025-01-01', [{ noInterest: true }, { itemType: 'INTEREST', amount: 400, noInterest: true }], { principalAmount: 36_500 });
+      expect((await generate(faizsiz, 'order')).body.content).toBe('Asıl 36.500,00 TL Faiz 400,00 TL Masraf 0,00 TL TOPLAM 36.900,00 TL');
       const today = 36_900 + 36.5 * ((Date.parse(turkeyToday()) - Date.parse('2025-01-01')) / 86_400_000);
       expect((await generate(caseId, 'bank')).body.content).toBe(`ALACAK MİKTARI: ${today.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL`);
     });
@@ -1246,10 +1251,10 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       const noRate = await mkCase('b', '2026-08-15', [legal()]);
       for (const key of ['order', 'claim', 'bank'] as const) {
         const res = await get(`/documents/case/${noRate}/generate/${codes[key]}`, 'b');
-        expect({ key, status: res.status, code: res.body.code }).toEqual({ key, status: 400, code: key === 'claim' ? STORED_TEMPLATE : REJECTION_CODE });
+        expect({ key, status: res.status, code: res.body.code }).toEqual({ key, status: 400, code: key === 'bank' ? REJECTION_CODE : STORED_TEMPLATE });
       }
       expect((await get(`/documents/case/${noRate}/generate/${codes.plain}`, 'b')).status).toBe(200);
-      const usd = await mkCase('a', '2026-08-15', [USD_FAIZ], { currency: 'USD', fxClaimForm: 'FIILI_ODEME_KURU', ...KUR });
+      const usd = await mkCase('a', '2026-08-15', [{ ...USD_FAIZ, code: undefined, rate: undefined, noInterest: true }], { currency: 'USD', fxClaimForm: 'FIILI_ODEME_KURU', ...KUR });
       const before = await counts('a');
       expect((await generate(usd, 'order')).body).toMatchObject({ code: 'DOCUMENT_TEMPLATE_NOT_SUITABLE', message: expect.stringContaining('USD') });
       expect(await counts('a')).toEqual(before);

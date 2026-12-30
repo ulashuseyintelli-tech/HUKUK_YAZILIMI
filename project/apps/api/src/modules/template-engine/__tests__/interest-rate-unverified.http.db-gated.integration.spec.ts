@@ -284,7 +284,7 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       const istek = await declare(caseId);
       expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), BEKLIYOR));
       expect(json(await call(ratePaths(caseId)[0])).message).toContain('onay bekliyor');
-      expect(await outcomes(orderPaths(caseId))).toEqual(all(orderPaths(caseId), 'ÜRETİLDİ'));
+      expect(await outcomes(orderPaths(caseId))).toEqual(all(orderPaths(caseId), BEKLIYOR));
       expect((await get(`/uyap/xml/case/${caseId}`)).status).toBe(400);
       await prisma.officeApprovalRequest.update({ where: { id: istek.id }, data: { status: 'REJECTED', decidedAt: new Date() } });
       expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), items[0] === FAIZSIZ ? 'ÜRETİLDİ' : 'FAIZ_DURUMU_BELIRSIZ'));
@@ -343,13 +343,13 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
   describe('faiz istenip istenmediği yazılmamış yan alacak (69-A b)', () => {
     const BELIRLENMEDI = 'FAIZ_DURUMU_BELIRSIZ';
 
-    it.each(['CONTRACTUAL_PENALTY', 'PENALTY', 'CHECK_PENALTY', 'ATTORNEY_FEE', 'YARGILAMA_GIDERI', 'OTHER', 'EXPENSE'])('%s: takip talebi, XML / UDF ve UYAP durur, kalem adıyla söylenir; ödeme emri çıkar', async (itemType) => {
+    it.each(['CONTRACTUAL_PENALTY', 'PENALTY', 'CHECK_PENALTY', 'ATTORNEY_FEE', 'YARGILAMA_GIDERI', 'OTHER', 'EXPENSE'])('%s: takip talebi, XML / UDF ve UYAP durur, kalem adıyla söylenir; ödeme emri de faizsiz çıkmaz', async (itemType) => {
       const caseId = await seedCase({}, [FAIZSIZ, { itemType, ...BELIRSIZ }]);
       expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), BELIRLENMEDI));
       const { message } = json(await call(ratePaths(caseId)[0]));
       expect(message).toContain(getClaimItemTypeLabel(itemType));
       expect(message).not.toMatch(/\d/);
-      expect(await outcomes(orderPaths(caseId))).toEqual(all(orderPaths(caseId), 'ÜRETİLDİ'));
+      expect(await outcomes(orderPaths(caseId))).toEqual(all(orderPaths(caseId), BELIRLENMEDI));
       for (const path of [`/uyap-export/download/${caseId}`, `/uyap/xml/case/${caseId}`, `/uyap/xml/case/${caseId}/download`]) {
         const res = await get(path);
         expect({ path, durum: res.status, neden: JSON.stringify(res.body).includes('faiz istenip istenmediği yazılmamış') }).toEqual({ path, durum: 400, neden: true });

@@ -22,7 +22,7 @@ const oran = { requireRateOnDate: async () => ({ id: 'oran', annualRate: 0.24, v
  * KAPSAM SINIRI: yalnız legacy flat `Client.address` kolonu. ClientAddress (çok-adres)
  * retarget'ı ARC-07'nin ayrı dilimidir — burada NE yapılır NE varsayılır.
  */
-const farksiz: any = { assertTakipUyapSettled: async () => undefined }; // fark kapısı kendi HTTP testinde ölçülür
+const farksiz: any = { assertTakipUyapSettled: async () => undefined, paymentOrderDemandOf: async () => '' }; // fark kapısı kendi HTTP testinde ölçülür
 
 describe('CLIENT-DOCUMENT-ADDRESS-OUTPUT-DEFECT-R01 — alacaklı adresi hukuki çıktıya ulaşır', () => {
   const CREDITOR_ADDRESS = 'Atatürk Cad. No:5 Kadıköy/İstanbul';

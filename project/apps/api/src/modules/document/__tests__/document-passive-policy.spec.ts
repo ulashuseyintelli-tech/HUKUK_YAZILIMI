@@ -77,7 +77,7 @@ describe("PR-RE2 document passive policy", () => {
     };
     const service = new DocumentTemplateService(prisma);
 
-    await service.generateDocument("case-1", "ODEME_EMRI", "tenant-1");
+    await service.generateDocument("case-1", "BORCLU_BILGISI", "tenant-1");
 
     expect(prisma.case.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({

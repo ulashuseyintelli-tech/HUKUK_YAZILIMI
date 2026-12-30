@@ -305,8 +305,11 @@ export class DocumentService {
   /// </remarks>
   async generatePaymentOrder(caseId: string, tenantId?: string, actorUserId?: string): Promise<Buffer> {
     await assertCaseOutputAllowed(this.prisma, caseId, tenantId);
+    // Takip talebindeki faiz isteği aynı kaynaktan yazılır; yazılamıyorsa ödeme emri kimlik okunmadan durur
+    if (!this.templateEngine) throw new BadRequestException("Takip talebindeki faiz isteği okunamadı; ödeme emri üretilmedi.");
+    const demand = await this.templateEngine.paymentOrderDemandOf(caseId, tenantId, actorUserId);
     const data = await this.printableDocumentData("PAYMENT_ORDER", caseId, tenantId, { actorUserId, document: 'ODEME_EMRI', format: 'PDF' });
-    const docDefinition = this.templateService.getPaymentOrderTemplate(data, await isKambiyoCase(this.prisma, caseId, tenantId));
+    const docDefinition = this.templateService.getPaymentOrderTemplate(data, await isKambiyoCase(this.prisma, caseId, tenantId), demand);
     return this.generatePdf(docDefinition);
   }
 

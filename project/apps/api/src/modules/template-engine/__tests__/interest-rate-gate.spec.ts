@@ -41,7 +41,8 @@ describe('faiz oranı kapısı', () => {
 
   it('faiz isteği taşıyan biçimler (takip türünden bağımsız: kambiyo metni de durur)', () => {
     expect((['TEXT', 'PDF', 'DOCX', 'UDF', 'XML'] as const).map((f) => printsInterestDemand('takip-talebi', f))).toEqual([true, true, true, true, true]);
-    expect((['TEXT', 'PDF', 'DOCX', 'UDF', 'XML'] as const).map((f) => printsInterestDemand('odeme-emri', f))).toEqual([false, false, false, true, true]);
+    expect((['TEXT', 'PDF', 'DOCX', 'UDF', 'XML'] as const).map((f) => printsInterestDemand('odeme-emri', f))).toEqual([true, true, true, true, true]); // İİK m.60/2-1
+    expect((['TEXT', 'PDF', 'DOCX', 'UDF', 'XML'] as const).map((f) => printsInterestDemand('icra-emri', f))).toEqual([false, false, false, true, true]);
   });
 
   it.each(['KAMBIYO_CEK', 'KAMBIYO_SENET'])('dosyasız kambiyo taslağının metni oran yokken üretilmez (54-A): %s', async (subCategory) => {

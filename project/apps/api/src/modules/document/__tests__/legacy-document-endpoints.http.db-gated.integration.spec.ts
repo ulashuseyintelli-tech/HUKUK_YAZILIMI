@@ -385,7 +385,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       expect(await codes({ sablon: () => uret(caseId, code) })).toEqual({ sablon: KAPALI });
     });
 
-    it('faiz istenen dosyada sabit metin de, faizi hiç yazmayan takip talebi de çıkmaz; ödeme emri şablonu oran bekler', async () => {
+    it('faiz istenen dosyada sabit metin de, faizi hiç yazmayan takip talebi de çıkmaz; ödeme emri şablonu da faizi düşürerek çıkmaz', async () => {
       const kurulum = await template('TAKIP_TALEBI_KURULUM2', 'TAKIP_TALEBI', kurulumMetni());
       const sessiz = await template('TAKIP_TALEBI_SESSIZ', 'TAKIP_TALEBI', 'Tutar: {{principal}} TL');
       const digerTur = await template('SENTETIK_DILEKCE', 'DIGER', 'Alacağın 01.02.2026 tarihinden itibaren işleyecek yasal faizi ile birlikte tahsili');
@@ -394,7 +394,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       for (const [data, items, talep] of [[{}, [FAIZLI], KAPALI], [{}, [BELIRSIZ], 'TAKIP_UYAP_FARKI'], [{ principalAmount: 1000 }, [], KAPALI]] as Array<[object, object[], string]>) {
         const caseId = await seedCase({ ...data }, items as Array<Record<string, unknown>>);
         const calls = { kurulum: () => uret(caseId, kurulum), sessiz: () => uret(caseId, sessiz), digerTur: () => uret(caseId, digerTur), emir: () => uret(caseId, emir) };
-        expect(await codes(calls)).toEqual({ kurulum: talep, sessiz: talep, digerTur: KAPALI, emir: KOD });
+        expect(await codes(calls)).toEqual({ kurulum: talep, sessiz: talep, digerTur: KAPALI, emir: KAPALI });
       }
     });
 

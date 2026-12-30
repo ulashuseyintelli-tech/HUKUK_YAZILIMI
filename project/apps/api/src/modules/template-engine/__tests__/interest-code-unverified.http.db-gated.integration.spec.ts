@@ -159,8 +159,8 @@ describeDb('22-A — ticari / temerrüt faizi kodu doğrulanmadan çıktı yok (
     }
     expect((await send(['', 'POST', '/uyap-export/batch/download'], { caseIds: [id] })).status).toBe(400);
 
-    // Kod kapısı faiz isteği yazmayan ödeme emri metnini durdurmaz; oranı aranamayan tür durdurur. Kimlik erişim izi oluşmaz
-    expect(await sonuc(emirYollari(id))).toEqual(hepsi(emirYollari(id), kod === KOD ? 'ÜRETİLDİ' : kod));
+    // Kod kapısı ödeme emri metnini durdurmaz (22-A takip talebi ve UYAP dosyası içindir); karma dosyanın cümlesi onay bekler; oranı aranamayan tür durdurur. Kimlik erişim izi oluşmaz
+    expect(await sonuc(emirYollari(id))).toEqual(hepsi(emirYollari(id), kod !== KOD ? kod : _ad.startsWith('yalnız yan alacakta') ? 'KARMA_FAIZ_METNI_ONAY_BEKLIYOR' : 'ÜRETİLDİ'));
     expect(await prisma.documentArtifact.count({ where: { caseId: id } })).toBe(0);
   });
 
