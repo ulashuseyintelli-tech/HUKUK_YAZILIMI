@@ -252,6 +252,29 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     }
   });
 
+  const tlyeCevrilen = { fxClaimForm: 'TAKIP_TARIHI_KURU', exchangeDate: gun(TAKIP), fxRate: 40, fxRateType: 'EFEKTIF_SATIS', fxRateSource: 'Sentetik kur' };
+  it("Türk Lirasına çevrilen döviz alacağında raporlar 'asıl alacak kayıtlı değil' demez; çevrildiğini ve tutarın yerini yazar", async () => {
+    const { caseId } = await dosyaKur({ ad: 'çevrilen', paraBirimi: 'USD', dosya: tlyeCevrilen, kalemler: [{ tutar: 777.43, paraBirimi: 'USD', ek: yasal }], hesaplanir: false }, 91);
+    const rapor = await govde(`/reports/case-debt/${caseId}?calculationDate=${bugun}`);
+    const faiz = await govde(`/reports/interest/${caseId}?endDate=${bugun}`);
+    for (const neden of [rapor.claimDetails.interestUnavailableReason, faiz.interestDetails.unavailableReason]) {
+      expect(neden).toMatch(/Türk Lirasına çevrildi/);
+      expect(neden).toMatch(/"TRY borcu" bölümünde/);
+      expect(neden).not.toMatch(/kayıtlı değil/);
+    }
+    // Tutar değişmedi: dosya parasında sayı yok, çevrilen borç (777,43 × 40 + faizi) kendi satırında
+    expect([rapor.claimDetails.totalClaim, rapor.balance.remainingDebt, faiz.interestDetails.calculatedAmount]).toEqual([null, null, null]);
+    expect(rapor.otherCurrencies.map((x: any) => [x.currency, x.remainingDebt > 31_097.2])).toEqual([['TRY', true]]);
+  });
+
+  it('çevrilen alacağın Türk Lirası hesabı da durduysa rapor hesaplandı demez, duran hesabın nedenini yazar', async () => {
+    const { caseId } = await dosyaKur({ ad: 'çevrilen, oransız', paraBirimi: 'USD', dosya: { ...tlyeCevrilen, fxClaimForm: 'VADE_KURU', exchangeDate: gun('2020-01-01') }, kalemler: [{ tutar: 777.43, paraBirimi: 'USD', ek: { ...yasal, interestStartDate: gun('2020-01-01'), dueDate: gun('2020-01-01') } }], hesaplanir: false }, 92);
+    const rapor = await govde(`/reports/case-debt/${caseId}?calculationDate=${bugun}`);
+    expect(rapor.claimDetails.interestUnavailableReason).toMatch(/Türk Lirasına çevrildi.*oran tablosunda oran yok/);
+    expect(rapor.claimDetails.interestUnavailableReason).not.toMatch(/üzerinden hesaplandı/);
+    expect(rapor.otherCurrencies.map((x: any) => [x.currency, x.remainingDebt])).toEqual([['TRY', null]]);
+  });
+
   it('tahsilatın anapara / faiz ayrımı doğrulanamıyorsa hiçbir uç kalan borç yazmaz ve nedenini söyler (soru 19-A)', async () => {
     const { caseId, paraBirimi } = await dosyaKur({ ad: 'ayrımı bozulan', kalemler: [{ tutar: 36_500, ek: yasal }], odeme: { tutar: 5_000, gun: TAKIP, mahsup: true }, hesaplanir: true }, 90);
     // Faiz başlangıcı sonradan öne alındı: kayıtlı mahsup o günkü işlemiş faizi karşılamamış olur
