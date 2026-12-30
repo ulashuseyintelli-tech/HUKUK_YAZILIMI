@@ -10,7 +10,7 @@ jest.mock('pdf-poppler', () => ({
  * sayılır; taklitsiz ölçümleri `interest-code-unverified` ve `takip-uyap-dispute` testlerindedir.
  */
 jest.mock('../interest-code-gate', () => ({ ...jest.requireActual('../interest-code-gate'), unverifiedInterestCodes: () => [] }));
-jest.mock('../takip-talebi-interest-parity', () => ({ ...jest.requireActual('../takip-talebi-interest-parity'), compareInterestClaims: () => [] }));
+jest.mock('../takip-talebi-interest-parity', () => ({ ...jest.requireActual('../takip-talebi-interest-parity'), compareInterestClaims: jest.fn(() => []) }));
 
 import { INestApplication } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
@@ -30,8 +30,10 @@ import { DocumentModule } from '../../document/document.module';
 import { InterestEngineModule } from '../../interest-engine/interest-engine.module';
 import { PdfModule } from '../../pdf/pdf.module';
 import { ReportModule } from '../../report/report.module';
+import { eTakipXml, faizBaslangiclari, KAPI_ILETISI } from '../../uyap/__tests__/uyap-ic-veri';
 import { UyapModule } from '../../uyap/uyap.module';
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
+import { compareInterestClaims } from '../takip-talebi-interest-parity';
 import { TemplateEngineModule } from '../template-engine.module';
 import { extractPdfText, stripWhitespace } from './pdf-text-extract';
 
@@ -447,6 +449,50 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
         expect({ format, nokta: /\.{6,}TL/.test(text), not: text.includes(stripWhitespace('Taslakta Türk Lirası karşılığı yoktur')) }).toEqual({ format, nokta: false, not: true });
       }
     });
+  });
+
+  /** İşlemiş faiz tutarı ayrı kalemse takip gününden, değilse kalemin kendi başlangıcından faiz istenir. */
+  it.each<[string, number, number | null, string]>([
+    ['faiz takipten önce başlıyor', 36_501.37, null, '2026-08-01'],
+    ['işlemiş faiz ayrı kalem', 36_501.37, 777.43, FILED],
+  ])('belge, ekran ve UYAP denetimi aynı tutarı, aynı başlangıcı ve aynı oranı verir: %s', async (_ad, principal, interest, start) => {
+    const caseId = await mkCase('a', FILED, [legal({ amount: principal, start: '2026-08-01' }), ...(interest === null ? [] : [recorded('INTEREST', interest)])]);
+    const total = Math.round((principal + (interest ?? 0)) * 100) / 100;
+    const items = interest === null ? [principal] : [principal, interest];
+
+    const screen = (await get(`/cases/${caseId}/calculation-summary?date=2026-08-16`)).body.motorHesabi.paraBirimleri[0];
+    const running = screen.donemler.filter((row: any) => row.bolum === 'ASIL_ALACAK');
+    expect(screen).toMatchObject({ durum: 'HESAPLANDI', asilAlacak: principal });
+    if (interest !== null) expect(screen.takipOncesiFaiz).toBe(interest); // kayıtlı tutar; aynı dönem ikinci kez hesaplanmaz
+    expect(running[0]).toMatchObject({ baslangic: start, oranYuzde: 31, matrah: principal, oranSatiriId: rateIds.legal31 });
+    expect(new Set(running.map((row: any) => row.oranYuzde))).toEqual(new Set([31]));
+
+    const out = await outputs(caseId);
+    const dd = start.split('-').reverse().join('.');
+    for (const text of [out.text, out.word, out.pdf]) {
+      const flat = stripWhitespace(text);
+      for (const part of [...items.map((amount) => `${tl(amount)} TL`), `${tl(total)} TL tutarındaki alacağın`, 'YILLIK %31,00 (YASAL)', start === FILED ? 've takip tarihinden itibaren asıl alacağa' : `ve ${dd} tarihinden itibaren asıl alacağa`]) expect(flat).toContain(stripWhitespace(part));
+    }
+    expect(out.xml).toContain(`<Total>${total}</Total>`);
+    expect(out.xml).toContain(`<RateId>${rateIds.legal31}</RateId>`);
+    expect((await get(`/documents/case/${caseId}/preview-data`)).body.amounts).toMatchObject({ principal, interest: interest ?? 0, total });
+    for (const emir of [String((await order(caseId)).body.content), documentText(await binary(`/documents/case/${caseId}/payment-order`))]) expect(emir).toContain(tl(total));
+
+    const uyap = await eTakipXml(app, caseId, t.a, admin.a);
+    expect([...uyap.matchAll(/alacakKalemTutar="([\d.]+)"/g)].map(([, amount]) => Number(amount))).toEqual(items);
+    expect(faizBaslangiclari(uyap)).toEqual([start]); // yalnız asıl alacak; işlemiş faize ayrıca faiz yazılmaz
+    expect((await get(`/uyap-export/validate/${caseId}`)).body.errors).toEqual([KAPI_ILETISI]); // öteki denetimlerde neden yok
+    // Karşılaştırma burada GERÇEK kodla koşar: tür, başlangıç ve kalem aynıdır. Kanuni faizin oranı kaleme yazılmadığı için kalan tek
+    // fark orandır ve bugün takip talebini de durdurur (soru 23-A); UYAP yüzü oranı takip talebinden farklı YAZMAZ, boş bırakır.
+    const compare = jest.mocked(compareInterestClaims);
+    compare.mockClear();
+    compare.mockImplementation(jest.requireActual('../takip-talebi-interest-parity').compareInterestClaims);
+    try {
+      expect((await get(`/uyap-export/validate/${caseId}`)).body.farklar).toEqual([{ alan: 'faiz oranı', takipTalebi: 'yıllık %31', uyap: 'kayıtlı değil' }]);
+      expect(codeOf(await takip(caseId)).status).toBe(400);
+    } finally {
+      compare.mockImplementation(() => []);
+    }
   });
 
   it('takip talebinin kullandığı hesap saklanır; duran belge kayıt bırakmaz (K-14)', async () => {
