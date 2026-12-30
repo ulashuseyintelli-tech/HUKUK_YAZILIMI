@@ -21,6 +21,8 @@ export type CaseDocumentType = 'takip-talebi' | 'odeme-emri' | 'icra-emri';
 export const ILAM_MISSING_CODE = 'ILAM_BILGISI_EKSIK';
 export const ILAM_CONFLICT_CODE = 'ILAM_BILGISI_CELISKILI';
 export const NAFAKA_JUDGMENT_CODE = 'NAFAKA_ILAM_GEREKLI';
+/** İİK m. 32: ilama dayanan takipte borçluya ödeme emri değil icra emri gönderilir. */
+export const ICRA_ORDER_REQUIRED_CODE = 'ILAMLI_TAKIPTE_ICRA_EMRI';
 export const RENT_MISSING_CODE = 'KIRA_BILGISI_EKSIK';
 export const DOCUMENT_KIND_UNCLEAR_CODE = 'BELGE_TURU_BELIRSIZ';
 export const PROCEEDING_PATH_REQUIRED_CODE = 'TAKIP_YOLU_SECILMELI';
@@ -261,6 +263,12 @@ export function assertCaseDocumentRequirements(input: {
       throw new BadRequestException({
         code: NAFAKA_JUDGMENT_CODE,
         message: `Nafaka belgeleri yalnız mahkeme ilamı için hazırlanabiliyor; dosyada ${court.courtInfo.basis.label.toLocaleLowerCase('tr-TR')} kayıtlı. Belge üretilmedi.`,
+      });
+    }
+    if (documentType === 'odeme-emri') {
+      throw new BadRequestException({
+        code: ICRA_ORDER_REQUIRED_CODE,
+        message: 'İlamlı takipte borçluya ödeme emri değil icra emri gönderilir (İİK m. 32); ödeme emri üretilmedi. Bu dosya için icra emri alın.',
       });
     }
   }

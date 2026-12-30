@@ -220,6 +220,12 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
     expect(results).toEqual(paths.map(([yol]) => ({ yol, uretildi: true })));
   }
 
+  /** İlamlı / nafaka dosyasında takip talebi ve icra emri üretilir; ödeme emri icra emrine yönlendirerek durur (İİK m. 32). */
+  async function expectIlamliProduced(caseId: string) {
+    await expectProduced(casePaths(caseId, ['takip-talebi', 'icra-emri']));
+    await expectRejected(casePaths(caseId, ['odeme-emri']), 'ILAMLI_TAKIPTE_ICRA_EMRI', ['icra emri', 'm. 32']);
+  }
+
   const docxText = (res: { body: unknown }) => new AdmZip(res.body as Buffer).getEntry('word/document.xml')!.getData().toString('utf8');
 
   /** Tam ilam bilgisi beş biçimin beşinde de basılır. */
@@ -256,13 +262,13 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
         }],
       });
       expect({ status: opened.status, message: opened.body?.message }).toEqual({ status: 201, message: undefined });
-      await expectProduced(casePaths(opened.body.id));
+      await expectIlamliProduced(opened.body.id);
       await expectIlamPrinted(opened.body.id);
     });
 
     it('CaseJudgment kaydı tam olan dosya: bütün yollar üretir; esas / karar no ve özet basılır', async () => {
       const caseId = await seedCase(ILAMLI, { judgments: [TAM_KARAR] });
-      await expectProduced(casePaths(caseId));
+      await expectIlamliProduced(caseId);
       await expectIlamPrinted(caseId);
       expect((await get(`/template-engine/takip-talebi/case/${caseId}`)).body.content).toContain('Özet: Sentetik hüküm özeti');
     });
@@ -272,7 +278,7 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
         judgments: [TAM_KARAR],
         items: [TAM_ILAM, { ilam: { ...ILAM, esasNo: ' 2025/101 E.', mahkemeAdi: 'SENTETİK 3. ASLİYE HUKUK MAHKEMESİ' }, issueDate: ILAM_TARIHI }],
       });
-      await expectProduced(casePaths(caseId));
+      await expectIlamliProduced(caseId);
     });
 
     it('ilam bilgisi hiç yok: dosya kaydından belge üreten her yol 400 ve eksik alan adları', async () => {
@@ -310,7 +316,7 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
 
     it('nafaka dosyası da ilam bilgisi ister', async () => {
       await expectRejected(casePaths(await seedCase({ subCategory: 'NAFAKA' })), 'ILAM_BILGISI_EKSIK', ['mahkeme adı']);
-      await expectProduced(casePaths(await seedCase({ subCategory: 'NAFAKA' }, { items: [TAM_ILAM] })));
+      await expectIlamliProduced(await seedCase({ subCategory: 'NAFAKA' }, { items: [TAM_ILAM] }));
     });
 
     it('ilamsız dosya: takip talebi ve ödeme emri üretilir; icra emri ilam bilgisi ister', async () => {
@@ -337,7 +343,7 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
     it.each(TURLER)('%s: bilgi tamsa bütün yollar üretir ve kendi alanlarını basar; esas / karar satırı boş basılmaz', async (tur, tam, _eksik, basilan, ad) => {
       const caseId = await seedCase(ILAMLI);
       expect((await kaydet(caseId, tur, tam)).status).toBe(201);
-      await expectProduced(casePaths(caseId));
+      await expectIlamliProduced(caseId);
       const outputs: Record<string, string> = {
         talep: String((await get(`/template-engine/takip-talebi/case/${caseId}`)).body.content),
         icra: String((await get(`/template-engine/icra-emri/case/${caseId}`)).body.content),
