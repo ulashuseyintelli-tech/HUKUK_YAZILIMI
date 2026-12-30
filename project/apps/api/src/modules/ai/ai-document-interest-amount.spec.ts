@@ -1,6 +1,8 @@
 import { AiDocumentService } from './ai-document.service';
 import { paymentOrderNoticeText, type PaymentOrderPath } from '../template-engine/payment-order-notice';
 
+const SEIZURE = { dosyaNo: '1', date: '01.12.2026', muhatap: 'Sentetik', borclu: 'B', borcMiktari: '1.000,00' };
+
 /** Soru 56-A (owner kararı 27.12.2026): kaynağı doğrulanamayan faiz tutarı hazır şablonla dışarı çıkmaz. */
 describe('AiDocumentService.generateFromTemplate — faiz tutarı', () => {
   const service = new AiDocumentService({ get: () => undefined } as never);
@@ -12,7 +14,7 @@ describe('AiDocumentService.generateFromTemplate — faiz tutarı', () => {
   });
   it('faiz tutarı sıfırsa ve faiz alanı olmayan şablonda belge üretilir', async () => {
     expect((await service.generateFromTemplate('ODEME_EMRI', { ...variables, faiz: '0,00', takipYolu: 'ILAMSIZ_GENEL' })).content).toContain('Faiz: 0,00 TL');
-    expect((await service.generateFromTemplate('HACIZ_MUZEKKERE', { faiz: '777,43' })).content).not.toContain('777,43');
+    expect((await service.generateFromTemplate('HACIZ_MUZEKKERE', { ...SEIZURE, faiz: '777,43' })).content).not.toContain('777,43');
   });
 });
 
@@ -33,5 +35,21 @@ describe('AiDocumentService.generateFromTemplate — ödeme emri süreleri', () 
 
   it.each([[undefined], ['BILINMEYEN'], ['ILAMSIZ_KIRA'], ['ILAMLI'], ['REHIN']])('takip yolu %s: süre tahmin edilmez, belge durur', async (takipYolu) => {
     await expect(service.generateFromTemplate('ODEME_EMRI', { ...variables, ...(takipYolu ? { takipYolu } : {}) })).rejects.toMatchObject({ response: { code: 'ODEME_EMRI_SURESI_BELIRSIZ' } });
+  });
+});
+
+/** Doldurulmayan alan belgeye `{{alan}}` ya da boş satır olarak basılmaz. */
+describe('AiDocumentService.generateFromTemplate — boş alan', () => {
+  const service = new AiDocumentService({ get: () => undefined } as never);
+  beforeEach(() => { jest.spyOn(service as any, 'generatePDF').mockResolvedValue(Buffer.from('%PDF-')); });
+
+  it('bütün alanlar doluysa belge kalıntısız çıkar', async () => {
+    expect((await service.generateFromTemplate('HACIZ_MUZEKKERE', SEIZURE)).content).not.toMatch(/\{\{|\}\}/);
+  });
+  it.each([...Object.keys(SEIZURE).flatMap((key) => [[key, undefined], [key, '  ']])])('%s = %j: haciz müzekkeresi durur', async (key, value) => {
+    await expect(service.generateFromTemplate('HACIZ_MUZEKKERE', { ...SEIZURE, [key as string]: value } as never)).rejects.toMatchObject({ response: { code: 'SABLON_ALANI_BOS_KALDI' } });
+  });
+  it('tanınmayan şablon kodu içeriksiz belge üretmez', async () => {
+    await expect(service.generateFromTemplate('YOK', {})).rejects.toMatchObject({ response: { code: 'SABLON_ALANI_BOS_KALDI' } });
   });
 });

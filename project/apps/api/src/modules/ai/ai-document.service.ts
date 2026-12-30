@@ -255,6 +255,12 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
     if (!interestAmountsVerified() && content.includes('{{faiz}}') && /[1-9]/.test(variables.faiz ?? '')) throw interestRateUnverifiedError();
     if (content.includes(NOTICE_MARK)) content = content.replace(NOTICE_MARK, () => this.paymentOrderNotice(variables.takipYolu));
 
+    // Doldurulmayan alan belgeye "{{borclu}}" ya da boş satır olarak basılmaz
+    const missing = [...new Set([...content.matchAll(/\{\{(\w+)\}\}/g)].map((match) => match[1]))].filter((key) => !String(variables[key] ?? '').trim());
+    if (missing.length > 0) {
+      throw new BadRequestException({ code: 'SABLON_ALANI_BOS_KALDI', message: 'Belgenin zorunlu alanları doldurulmadığı için belge hazırlanmadı.', eksikler: missing });
+    }
+
     // Değişkenleri yerleştir
     Object.entries(variables).forEach(([key, value]) => {
       content = content.replace(new RegExp(`{{${key}}}`, 'g'), value);
