@@ -108,6 +108,10 @@ export class CaseInstrumentService {
 
   async update(tenantId: string, id: string, dto: UpdateInstrumentDto) {
     await this.findOne(tenantId, id);
+    // İbraz günü faizi etkiler: dayanağı, ileri gün denetimi, mali izni ve denetim kaydı ayrı uçtadır; burada sessizce yazılmaz.
+    if (dto.presentmentDate !== undefined) {
+      throw new BadRequestException({ code: 'IBRAZ_GUNU_AYRI_YAZILIR', message: 'Çekin ibraz günü bu işlemle değiştirilemez. Çek kaydındaki "İbraz günü" alanından, dayanağıyla birlikte yazın.' });
+    }
 
     return this.prisma.caseInstrument.update({
       where: { id },
@@ -116,7 +120,6 @@ export class CaseInstrumentService {
         ...(dto.serialNo && { serialNo: dto.serialNo }),
         ...(dto.issueDate && { issueDate: new Date(dto.issueDate) }),
         ...(dto.maturityDate !== undefined && { maturityDate: dto.maturityDate ? new Date(dto.maturityDate) : null }),
-        ...(dto.presentmentDate !== undefined && { presentmentDate: dto.presentmentDate ? new Date(dto.presentmentDate) : null }),
         ...(dto.amount !== undefined && { amount: dto.amount }),
         ...(dto.currency && { currency: dto.currency }),
         ...(dto.bankName !== undefined && { bankName: dto.bankName }),

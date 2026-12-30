@@ -148,12 +148,23 @@ describeWithDisposableDb('Hesap Özeti motor dökümü — HTTP + PostgreSQL', (
       { caseId, oncekiGun: '2026-01-10', yeniGun: '2026-01-20', dayanak: sourceReference },
     ]);
 
+    // Genel güncelleme ucu ibraz gününü yazmaz (GG-3): dayanak, ileri gün, yalnız çek, mali izin ve denetim kuralları atlanmasın
+    const generic = (body: object, id = check.id) => request(app.getHttpServer()).put(`/case-instruments/${id}`).set('x-test-user-id', userId).send(body);
+    for (const presentmentDate of ['2026-01-12', '2099-01-01', null]) {
+      const res = await generic({ presentmentDate, notes: 'Sentetik not' });
+      expect([res.status, res.body.code]).toEqual([400, 'IBRAZ_GUNU_AYRI_YAZILIR']);
+    }
+    expect(await prisma.caseInstrument.findUniqueOrThrow({ where: { id: check.id }, select: { presentmentDate: true, notes: true } })).toEqual({ presentmentDate: day('2026-01-20'), notes: null });
+    expect((await generic({ notes: 'Sentetik not' })).status).toBe(200); // öteki alanlar bu uçtan yazılır
+
     // Senede yazılmaz; mali izni olmayan kişi yazamaz
     const note = await prisma.caseInstrument.create({ data: { tenantId, caseId, instrumentType: 'SENET', serialNo: 'SENTETIK-2', amount: 1000, issueDate: day('2026-01-05') } });
     expect((await write({ presentmentDate: '2026-01-10', sourceReference }, note.id)).status).toBe(400);
+    expect((await generic({ presentmentDate: '2026-01-10' }, note.id)).body.code).toBe('IBRAZ_GUNU_AYRI_YAZILIR');
     await revokeClientFinance(prisma, tenantId, userId);
     try {
       expect((await write({ presentmentDate: '2026-01-10', sourceReference })).body.code).toBe('CLIENT_FINANCE_SCOPE_DENIED');
+      expect((await generic({ presentmentDate: '2026-01-10' })).body.code).toBe('IBRAZ_GUNU_AYRI_YAZILIR');
     } finally {
       await grantClientFinance(prisma, tenantId, userId, clientId);
     }
