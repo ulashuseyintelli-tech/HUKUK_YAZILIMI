@@ -189,6 +189,7 @@ import { DebtorType } from "@prisma/client";
 import { ClaimItemWriterRouterService } from "../claim-item/claim-item-writer-router.service";
 import { ClaimItemSourceIntegrityException } from "../claim-item/claim-item-source-integrity.guard";
 import { turkeyToday } from "../../common/turkey-calendar";
+import { debtUnavailableReason, readCaseDebt, UNVERIFIED_SPLIT_REASON } from "../report/report-interest";
 import { filingDayOf } from "../interest-engine/orchestration/claim-item-input";
 import { caseInterestTypeSourceForCreate, DEFAULT_CASE_INTEREST_DESCRIPTION, isUnconfirmedDefaultLegalInterest, readCaseInterestTypeSource } from "../../common/case-interest-type-source";
 import {
@@ -6238,7 +6239,10 @@ export class CaseService {
   }
 
   /**
-   * Dosya finans özeti
+   * Dosya finans özeti. `balance` bugünkü kalan borçtur ve borç raporuyla aynı hesaptan okunur; kayıtlı borçlar eksi tahsilat
+   * DEĞİLDİR. Hesap durduysa ya da tahsilat ayrımı doğrulanamıyorsa (soru 19-A) null, nedeni `unavailableReason`dur.
+   *
+   * <remarks>Çağrıldığı yerler: CaseController.getCaseFinanceSummary() → GET /cases/:id/finance-summary</remarks>
    */
   async getCaseFinanceSummary(tenantId: string, caseId: string) {
     const caseExists = await this.prisma.case.findFirst({
@@ -6285,13 +6289,20 @@ export class CaseService {
       return acc;
     }, [] as Array<{ channel: string; amount: number; count: number }>);
 
+    const currency = caseExists.currency || "TRY";
+    const { interest, others } = await readCaseDebt(this.canonicalCaseBalance, tenantId, caseId, currency, turkeyToday());
+    const verified = await this.collectionService.allocationVerified(tenantId, caseId);
+    const unavailableReason = debtUnavailableReason(interest) ?? (verified ? undefined : UNVERIFIED_SPLIT_REASON);
+
     return {
       caseId,
-      currency: caseExists.currency || "TRY",
+      currency,
       totalDues,
       totalCollections,
       mahsubuBekleyenTahsilat: allocationHold.amount,
-      balance: totalDues - totalCollections,
+      balance: verified && interest.available ? interest.totals?.remainingDebt ?? null : null,
+      ...(unavailableReason ? { unavailableReason } : {}),
+      otherCurrencies: verified ? others : others.map((row) => ({ ...row, remainingDebt: null, reason: row.reason ?? UNVERIFIED_SPLIT_REASON })),
       duesByType,
       collectionsByChannel,
     };

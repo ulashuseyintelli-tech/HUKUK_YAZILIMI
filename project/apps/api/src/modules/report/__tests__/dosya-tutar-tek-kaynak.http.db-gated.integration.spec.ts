@@ -145,6 +145,7 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     const kapak = await govde(`/collections/cover/${caseId}`);
     const kapanis = await govde(`/collections/check-completion/${caseId}`);
     const ozetMotoru = await govde(`/summary-engine/case/${caseId}`);
+    const finans = await govde(`/cases/${caseId}/finance-summary`);
     const on = await gonder(`/cases/${caseId}/payment-preview`, { amount: 10, currency: paraBirimi });
     expect([200, 201]).toContain(on.status);
     const etki = on.body.balanceImpact;
@@ -160,6 +161,7 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
         ['kapak hesabı', kapak.totalClaim, kapak.remainingDebt, kapak.unavailableReason],
         ['kapanış kontrolü', 'yok', kapanis.remainingDebt, kapanis.message],
         ['özet motoru', ozetMotoru.totals.toplamBorc, ozetMotoru.totals.sonBorc, ozetMotoru.unavailableReason],
+        ['finans özeti', 'yok', finans.balance, finans.unavailableReason],
         ['ödeme ön izlemesi', 'yok', etki.currentOutstandingAmount, etki.unavailableReason],
       ] as Array<[string, number | null | 'yok', number | null | 'yok', string | null | undefined]>,
     };
@@ -240,6 +242,7 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     const satirTutari = (key: string) => ozetMotoru.sections.flatMap((x: any) => x.lines).find((x: any) => x.key === key).amount;
     expect([satirTutari('principal_line'), ozetMotoru.otherCurrencies]).toEqual([motor.asilAlacak, rapor.otherCurrencies.map(({ totalCollected: _t, ...x }: any) => x)]);
     expect(ozetMotoru.sections.find((x: any) => x.key === 'toplam').sectionTotal).toBe(kalan);
+    expect((await govde(`/cases/${caseId}/finance-summary`)).otherCurrencies).toEqual(ozetMotoru.otherCurrencies);
 
     // Liste ve ayrıntı uçlarında borç alanı yoktur; bir gün eklenirse raporun kalanı ya da toplamı olmak zorundadır
     const izinli = [toplam, kalan, ...rapor.otherCurrencies.flatMap((x: { totalClaim: number | null; remainingDebt: number | null }) => [x.totalClaim, x.remainingDebt])];
