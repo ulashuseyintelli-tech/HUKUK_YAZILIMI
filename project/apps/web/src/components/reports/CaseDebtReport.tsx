@@ -102,7 +102,8 @@ export function CaseDebtReport() {
   };
 
   return (
-    <div className="space-y-6">
+    // pb-20: son değerler, kayan "Hızlı İşlemler" düğmesinin üstüne kadar kaydırılabilir.
+    <div className="space-y-6 pb-20">
       {/* Arama Formu */}
       <div className="bg-white rounded-xl border p-6">
         <h3 className="font-semibold mb-4 flex items-center gap-2">

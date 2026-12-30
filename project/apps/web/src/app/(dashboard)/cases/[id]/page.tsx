@@ -2401,7 +2401,7 @@ export default function CaseDetailPage() {
   const caseDebtorLinks = caseData.debtors || [];
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F1F3F6]">
+    <div className="min-h-screen flex flex-col bg-[#F1F3F6] pb-20">
 
       {caseLoadError && (
         /* WSMR-A4n: dosya ZATEN yüklüyken bir YENİLEME (mutasyon-sonrası
@@ -2451,8 +2451,8 @@ export default function CaseDetailPage() {
       
       {/* HEADER */}
       <div className="bg-white border-b px-4 py-2 flex-shrink-0">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
+        <div data-testid="case-header-row" className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
             <Link href="/cases" className="text-gray-500 hover:text-gray-700"><ArrowLeft className="h-5 w-5" /></Link>
             <span className="text-sm text-gray-500">TAKİP:</span>
             <span className="font-bold text-gray-700">{caseData.fileNumber}</span>
@@ -2463,7 +2463,7 @@ export default function CaseDetailPage() {
             }`}>{caseData.caseStatus}</span>
             <span className="text-sm text-gray-500">{caseTypeShort[caseData.type] || caseData.type} • {caseData.executionPath || 'HACİZ'}</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div data-testid="case-header-actions" className="flex flex-wrap items-center gap-2">
             {editMode ? (
               <>
                 <button onClick={handleCancel} className="px-3 py-1.5 text-sm border rounded hover:bg-gray-50 flex items-center gap-1"><X className="h-4 w-4" /> İptal</button>
@@ -2529,10 +2529,11 @@ export default function CaseDetailPage() {
 
       {/* ANA PANEL - 3 BLOK KOMPAKT */}
       <div className="bg-white border-b px-3 py-2 flex-shrink-0">
-        <div className="grid grid-cols-12 gap-2">
+        {/* Dar ekranda kartlar alt alta: yan yana sığmayan değerler komşu kartın altında kalıyordu. */}
+        <div data-testid="case-top-cards" className="grid grid-cols-1 lg:grid-cols-12 gap-2">
           
           {/* KART A: İCRA MERCİİ & ENTEGRASYON (5/12) - Bulut Mavisi */}
-          <div className="col-span-5 bg-[#EEF4FB] border border-[#DCE6F2] rounded-lg p-2 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+          <div className="lg:col-span-5 bg-[#EEF4FB] border border-[#DCE6F2] rounded-lg p-2 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
             <div className="flex items-center justify-between mb-1.5 border-b pb-1">
               <h4 className="text-[9px] font-semibold text-gray-400 uppercase tracking-wider">İcra Mercii & Entegrasyon</h4>
               <button onClick={() => setFinanceDrawerOpen(true)} className="text-blue-600 hover:text-blue-800 text-[9px] flex items-center gap-0.5">
@@ -2648,7 +2649,7 @@ export default function CaseDetailPage() {
           </div>
 
           {/* KART B: TAKİBİN YAŞAMI (3/12) - Açık Yeşil (risk durumuna göre değişir) */}
-          <div className={`col-span-3 rounded-lg p-2 shadow-[0_1px_2px_rgba(0,0,0,0.04)] ${remainingDays <= 60 ? 'bg-red-50 border border-red-200' : remainingDays <= 180 ? 'bg-yellow-50 border border-yellow-200' : 'bg-[#EDF8F1] border border-[#D7EFE2]'}`}>
+          <div className={`lg:col-span-3 rounded-lg p-2 shadow-[0_1px_2px_rgba(0,0,0,0.04)] ${remainingDays <= 60 ? 'bg-red-50 border border-red-200' : remainingDays <= 180 ? 'bg-yellow-50 border border-yellow-200' : 'bg-[#EDF8F1] border border-[#D7EFE2]'}`}>
             <h4 className="text-[9px] font-semibold text-gray-400 uppercase tracking-wider mb-1.5 border-b pb-1">Takibin Yaşamı</h4>
             <div className="space-y-1">
               {/* Açılış tarihi - düzenlenebilir */}
@@ -2782,7 +2783,7 @@ export default function CaseDetailPage() {
           </div>
 
           {/* KART C: TAKİP TÜRÜ (4/12) - Bulut Mavisi */}
-          <div className="col-span-4 bg-[#EEF4FB] border border-[#DCE6F2] rounded-lg p-2 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+          <div className="lg:col-span-4 bg-[#EEF4FB] border border-[#DCE6F2] rounded-lg p-2 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
             <h4 className="text-[9px] font-semibold text-gray-400 uppercase tracking-wider mb-1.5 border-b pb-1">Takip Türü</h4>
             <div className="space-y-1 text-[11px]">
               <div className="flex items-center justify-between">
