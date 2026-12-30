@@ -82,7 +82,6 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
   jest.setTimeout(300_000);
   const ek = randomUUID().slice(0, 8);
   const tenantId = `test-tek-kaynak-${ek}`;
-  const eskiKapsam = process.env.OFFICE_CLIENT_FINANCE_SCOPE;
   let db: PrismaClient;
   let app: INestApplication;
   let userId: string;
@@ -91,7 +90,6 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
   let bugun: string;
 
   beforeAll(async () => {
-    delete process.env.OFFICE_CLIENT_FINANCE_SCOPE;
     db = new PrismaClient({ datasources: { db: { url: url! } } });
     app = await buildScopeApp(() => db, [CaseModule, ClaimItemModule, ClientModule, CollectionModule, InterestEngineModule, SummaryEngineModule, ReportModule, DocumentModule, TemplateEngineModule]);
     bugun = turkeyToday();
@@ -103,7 +101,6 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     await db.rateSchedule.create({ data: { ...SENTETIK_DOGRULAMA, tenantId: officeId, interestType: 'LEGAL_3095', annualRate: 0.31, validFrom: gun('2026-01-01'), validTo: gun('2099-12-31'), source: 'TCMB', sourceRef: 'sentetik', versionHash: ek } });
   });
   afterAll(async () => {
-    if (eskiKapsam === undefined) delete process.env.OFFICE_CLIENT_FINANCE_SCOPE; else process.env.OFFICE_CLIENT_FINANCE_SCOPE = eskiKapsam;
     await app?.close();
     if (db) await sentetikOranSil(db, [tenantId]);
     await db?.$disconnect();

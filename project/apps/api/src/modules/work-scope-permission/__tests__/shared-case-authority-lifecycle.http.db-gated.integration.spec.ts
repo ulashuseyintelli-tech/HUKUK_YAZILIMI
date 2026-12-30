@@ -120,7 +120,7 @@ dbDescribe('Ortak dosyada para işlemi ve yetki değişikliği — tam kurulum (
       const res = await run(doer);
       if (name === 'masraf ödemesi' || name === 'mahsup') { // bu iki uç kaydın kendi müvekkiline bağlıdır
         expect(outcome(res)).toEqual([201, undefined]);
-        expect(JSON.stringify(res.body)).not.toMatch(/5000|1888[.,]54|2443[.,]81|Ortaka/);
+        expect(JSON.stringify(res.body)).not.toMatch(/(?<![0-9a-z])5000(?![0-9a-z])|1888[.,]54|2443[.,]81|Ortaka/); // 5000 tutar olarak: kayıt kimliğinin içinde de geçebilir
         return;
       }
       expect(outcome(res)).toEqual(DENIED);
