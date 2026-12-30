@@ -468,6 +468,17 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
     expect(kambiyo).not.toContain('ayni sure');
   });
 
+  it.each([['2026-02-02', true], [null, false]] as const)('çek numarası ve ibraz günü bütün biçimlerde çek kaydından okunur; kalemin vadesi ibraz günü diye basılmaz: %s', async (presentment, printed) => {
+    const caseId = await mkCase('a', FILED, [legal({ due: '2026-03-03' })], { proceedingType: 'CAMBIO', type: 'CHECK' });
+    await db.caseInstrument.create({ data: { tenantId: t.a, caseId, instrumentType: 'CEK', serialNo: 'SNT-77743', issueDate: day('2026-01-05'), presentmentDate: presentment && day(presentment), bankName: 'Sentetik Banka', amount: 36_500, currency: 'TRY' } as never });
+    const out = await outputs(caseId);
+    for (const [name, text] of Object.entries({ metin: out.text, word: out.word, pdf: out.pdf })) {
+      const flat = stripWhitespace(text);
+      expect({ name, no: flat.includes('ÇekNo:SNT-77743'), ibraz: /İbrazTarihi:02\.02\.2026/.test(flat), bos: /İbrazTarihi:(?!\d)/.test(flat), vade: /İbrazTarihi:03\.03\.2026/.test(flat) }).toEqual({ name, no: true, ibraz: printed, bos: false, vade: false });
+    }
+    expect(out.xml).toContain('<InstrumentNo>SNT-77743</InstrumentNo>');
+  });
+
   /** İşlemiş faiz tutarı ayrı kalemse takip gününden, değilse kalemin kendi başlangıcından faiz istenir. */
   it.each<[string, number, number | null, string]>([
     ['faiz takipten önce başlıyor', 36_501.37, null, '2026-08-01'],

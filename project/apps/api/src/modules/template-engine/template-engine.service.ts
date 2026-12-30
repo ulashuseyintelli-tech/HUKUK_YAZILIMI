@@ -681,8 +681,8 @@ export class TemplateEngineService {
 
       return {
         type: instrument.instrumentType || 'CEK',
-        serialNo: instrument.serialNo || instrument.instrumentNo,
-        instrumentNo: instrument.instrumentNo,
+        serialNo: instrument.serialNo,
+        instrumentNo: instrument.serialNo, // kayıttaki tek numara alanı
         issueDate: instrument.issueDate?.toISOString().split('T')[0],
         dueDate: instrument.maturityDate?.toISOString().split('T')[0] || instrument.dueDate?.toISOString().split('T')[0],
         presentationDate: instrument.presentmentDate?.toISOString().split('T')[0] || instrument.presentationDate?.toISOString().split('T')[0],
@@ -1118,7 +1118,13 @@ export class TemplateEngineService {
         const bankText = format === 'pdf'
           ? `${instrument.bankName || ''} ${instrument.branchName || ''}`
           : instrument.bankName || '';
-        return `${amountAndCurrency} ÇEK ALACAĞI\nÇek No: ${instrument.instrumentNo || ''}\nBanka: ${bankText}\nİbraz Tarihi: ${instrument.presentationDate ? this.formatDate(instrument.presentationDate) : ''}`;
+        const number = instrument.instrumentNo || instrument.serialNo;
+        return [
+          `${amountAndCurrency} ÇEK ALACAĞI`,
+          ...(number ? [`Çek No: ${number}`] : []),
+          ...(bankText.trim() ? [`Banka: ${bankText}`] : []),
+          ...(instrument.presentationDate ? [`İbraz Tarihi: ${this.formatDate(instrument.presentationDate)}`] : []), // ibraz edilmemiş çekte satır yoktur
+        ].join('\n');
       }
 
       const issueDateText = format === 'pdf'
@@ -1174,6 +1180,7 @@ export class TemplateEngineService {
   }
 
   private replaceVariables(content: string, data: TemplateData): string {
+    content = content.replace(/\{\{checkLines\}\}/g, () => this.formatTakipTalebiInstrumentText(data, 'pdf') || `${this.formatMoney(data.totals.principal)} ${this.getCurrencySymbol(data.totals.currency)} ÇEK ALACAĞI`);
     content = content.replace(/\{\{fileNumber\}\}/g, data.fileNumber || '');
     content = content.replace(/\{\{executionNumber\}\}/g, data.executionNumber || '....../......');
     content = content.replace(/\{\{filingDate\}\}/g, this.formatDate(data.filingDate));
@@ -1634,9 +1641,7 @@ Telefon:{{lawyer.phone}} - Faks:{{lawyer.fax}}
 
 8-Tevdi edilen senet (Poliçe, emre muharrer senet, çek) in tarih ve numarası, özeti, senede dayalı değilse borcun sebebi:
 
-{{#each claimItems}}
-{{amount}} {{currency}} ÇEK ALACAĞI{{#if dueDate}} (İbraz Tarihi:{{dueDate}}){{/if}}
-{{/each}}
+{{checkLines}}
 
 EK: Çek fotokopisi
 
