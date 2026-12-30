@@ -95,6 +95,16 @@ export async function findIlamRecordWarning(reader: unknown, caseId: string, ten
   return hasIlamRecord({ judgments, claimItems: loaded.row.claimItems }) ? ILAMSIZ_WITH_ILAM_RECORD_MESSAGE : null;
 }
 
+/** Dosyanın takip yolu kambiyo senetlerine özgü haciz yolu mu (ödeme emrindeki yasal süreler buna göre değişir). */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - DocumentService.generatePaymentOrder()
+/// </remarks>
+export async function isKambiyoCase(reader: unknown, caseId: string, tenantId?: string): Promise<boolean> {
+  const loaded = tenantId ? await loadSelection(reader as CaseReader, caseId, tenantId) : null;
+  return loaded !== null && isKambiyoKind(loaded.selection.kind);
+}
+
 /// <remarks>
 /// Çağrıldığı yerler:
 ///  - UyapExportService.validateCaseForExport() (tekil, toplu ve doğrulama uçları)

@@ -236,6 +236,26 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     }
   });
 
+  it('ödeme emri yasal süreleri takip yoluna göre yazar; 89/3 üç yolu ve süreleri birlikte söyler', async () => {
+    const metin = async (caseId: string, yol: string) => (await run({ yol: () => (yol === '89/3' ? legacy(caseId)[yol]() : get(`/documents/case/${caseId}/payment-order`)) })).yol.text;
+    const ilamsiz = await seedCase({}, [FAIZSIZ]);
+    const adi = await metin(ilamsiz, 'emir');
+    expect(adi).toContain('tebliğinden itibaren 7 GÜN içinde yukarıda yazılı borcu ve takip masraflarını icra dairesinin banka hesabına ödemeniz'); // m. 60/2-2
+    expect(adi).toContain('aynı süre içinde icra dairesine bildirmeniz'); // m. 62
+    expect(adi).not.toMatch(/10 GÜN|5 GÜN|icra mahkemesi/);
+
+    const kambiyo = await metin(await seedCase({ proceedingType: 'CAMBIO' }, [FAIZSIZ], { instrument: 'BONO' }), 'emir');
+    expect(kambiyo).toContain('10 GÜN içinde yukarıda yazılı borcu'); // m. 168/2
+    expect(kambiyo).toMatch(/kambiyo senedi niteliğinde değilse 5 GÜN içinde icra mahkemesine şikâyet/); // m. 168/3
+    expect(kambiyo).toMatch(/imza size ait değilse .* 5 GÜN içinde .* icra mahkemesine/); // m. 168/4
+    expect(kambiyo).not.toMatch(/7 GÜN|icra dairesine bildir/);
+
+    const uc = await metin(ilamsiz, '89/3');
+    expect(uc).toMatch(/15 \(onbeş\) gün içinde parayı icra dairesine ödemeniz, yedinizdeki malı icra dairesine teslim etmeniz ya da .*menfi tespit davası açmanız/);
+    expect(uc).toContain('bu ihbarnamenin tebliğinden itibaren 20 (yirmi) gün içinde');
+    expect(uc).not.toMatch(/belgeyi 15 gün/);
+  });
+
   it('dış dosyanın bilgisi eksikse alacak haczi talebi nedeniyle durur, sunucu hatası vermez', async () => {
     const caseId = await seedCase({}, [FAIZSIZ]);
     const tam = { externalOffice: 'Sentetik İcra', externalCaseNo: '2026/1', counterpartyName: 'Sentetik', claimAmount: 500 };

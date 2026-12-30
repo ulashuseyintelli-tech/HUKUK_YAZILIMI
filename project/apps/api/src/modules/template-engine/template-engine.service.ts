@@ -311,7 +311,6 @@ export interface TemplateData {
     deceasedName: string;
     heirs: Array<{ name: string; address: string }>;
   };
-  paymentDeadline?: string;
   seizureInfo?: { date: string; location: string; items: Array<{ description: string; value: number }> };
 }
 
@@ -1178,7 +1177,6 @@ export class TemplateEngineService {
     content = content.replace(/\{\{fileNumber\}\}/g, data.fileNumber || '');
     content = content.replace(/\{\{executionNumber\}\}/g, data.executionNumber || '....../......');
     content = content.replace(/\{\{filingDate\}\}/g, this.formatDate(data.filingDate));
-    content = content.replace(/\{\{paymentDeadline\}\}/g, data.paymentDeadline || '7 gun');
     content = content.replace(/\{\{executionOffice\.name\}\}/g, data.executionOffice.name);
     content = content.replace(/\{\{executionOffice\.city\}\}/g, data.executionOffice.city);
     content = content.replace(/\{\{totals\.principal\}\}/g, this.formatMoney(data.totals.principal));
@@ -1957,7 +1955,7 @@ TOPLAM          : {{totals.total}} {{totals.currency}}
 
                               *****
 
-Yukarda yazili borcun ve takip giderlerinin isbu odeme emrinin tebliginden itibaren {{paymentDeadline}} icinde odenmesi, borca itiraziniz varsa ayni sure icinde icra dairesine bildirmeniz, mal beyaninda bulunmaniz, aksi halde hapisle tazyik olunacaginiz, borcun odenmemesi ve itiraz edilmemesi halinde cebri icraya devam edilecegi ihtar olunur.
+Yukarda yazili borcun ve takip giderlerinin isbu odeme emrinin tebliginden itibaren 7 gun icinde odenmesi, borca itiraziniz varsa ayni sure icinde icra dairesine bildirmeniz, mal beyaninda bulunmaniz, aksi halde hapisle tazyik olunacaginiz, borcun odenmemesi ve itiraz edilmemesi halinde cebri icraya devam edilecegi ihtar olunur.
 
 Teblig Tarihi: ....../....../..........
 
@@ -1997,7 +1995,7 @@ TOPLAM          : {{totals.total}} {{totals.currency}}
 
                               *****
 
-Yukarda yazili borcun ve takip giderlerinin isbu odeme emrinin tebliginden itibaren 10 GUN icinde odenmesi, takibin dayanagi olan kambiyo senedindeki imzanin size ait olmadigina veya borcun odenmis ya da ertelenmis olduguna dair itiraziniz varsa ayni sure icinde icra mahkemesine bildirmeniz, aksi halde cebri icraya devam edilecegi ve mal beyaninda bulunmaniz gerektigi ihtar olunur.
+Yukarda yazili borcun ve takip giderlerinin isbu odeme emrinin tebliginden itibaren 10 GUN icinde odenmesi; takibin dayanagi olan senet kambiyo senedi niteliginde degilse 5 GUN icinde icra mahkemesine sikayet etmeniz; senetteki imza size ait degilse bunu 5 GUN icinde acikca bir dilekce ile icra mahkemesine bildirmeniz; borclu olmadiginiza, borcun odendigine, sure verildigine, zamanasimina ya da yetkiye iliskin itirazinizi sebepleriyle birlikte 5 GUN icinde bir dilekce ile icra mahkemesine bildirmeniz; itiraz etmez ve borcu odemezseniz 10 GUN icinde mal beyaninda bulunmaniz gerektigi, icra mahkemesinden itirazinizin kabulune dair karar getirmediginiz takdirde cebri icraya devam edilecegi ihtar olunur.
 
 Teblig Tarihi: ....../....../..........
 

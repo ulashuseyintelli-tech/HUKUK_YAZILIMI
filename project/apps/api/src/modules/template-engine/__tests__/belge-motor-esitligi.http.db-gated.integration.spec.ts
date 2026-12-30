@@ -452,6 +452,22 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
     });
   });
 
+  it('ödeme emri metni süreleri takip yoluna göre yazar: ilamsızda 7 gün icra dairesi, kambiyoda 10 gün ödeme ve 5 gün icra mahkemesi', async () => {
+    const metin = async (extra: Record<string, unknown>) => {
+      const caseId = await mkCase('a', FILED, [legal()], extra);
+      if (extra.proceedingType) await db.caseInstrument.create({ data: { tenantId: t.a, caseId, instrumentType: 'BONO', serialNo: 'SNT-7', issueDate: day('2026-01-05'), amount: 36_500, currency: 'TRY' } as never });
+      const res = await order(caseId);
+      expect([res.status, res.body.message]).toEqual([200, undefined]);
+      return String(res.body.content);
+    };
+    const adi = await metin({});
+    expect(adi).toContain('tebliginden itibaren 7 gun icinde odenmesi, borca itiraziniz varsa ayni sure icinde icra dairesine');
+    const kambiyo = await metin({ proceedingType: 'CAMBIO' });
+    expect(kambiyo).toContain('10 GUN icinde odenmesi'); // m. 168/2
+    expect(kambiyo.match(/5 GUN icinde/g)).toHaveLength(3); // m. 168/3, 4, 5
+    expect(kambiyo).not.toContain('ayni sure');
+  });
+
   /** İşlemiş faiz tutarı ayrı kalemse takip gününden, değilse kalemin kendi başlangıcından faiz istenir. */
   it.each<[string, number, number | null, string]>([
     ['faiz takipten önce başlıyor', 36_501.37, null, '2026-08-01'],

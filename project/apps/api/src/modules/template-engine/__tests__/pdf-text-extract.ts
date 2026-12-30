@@ -185,13 +185,16 @@ export function extractPdfText(pdf: Buffer): PdfTextExtraction {
         if (current?.cmap) {
           let w = '';
           let advance = 0;
+          let ink = 0; // sondaki boşluk görünmez: kelimenin sağ kenarı sayılmaz
           for (let i = 0; i + 1 < raw.length; i += 2) {
             const code = raw.readUInt16BE(i);
-            w += current.cmap.get(code) ?? '\uFFFD';
+            const glyph = current.cmap.get(code) ?? '\uFFFD';
+            w += glyph;
             advance += ((current.widths?.get(code) ?? 0) * size) / 1000;
+            if (glyph.trim()) ink = advance;
           }
           words.push(w);
-          placed.push({ text: w, x, x1: x + advance, size, ...(joined ? { joined } : {}) });
+          placed.push({ text: w, x, x1: x + ink, size, ...(joined ? { joined } : {}) });
           joined = true;
           x += advance;
         } else {

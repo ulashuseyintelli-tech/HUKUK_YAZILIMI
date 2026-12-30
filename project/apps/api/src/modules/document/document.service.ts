@@ -1,4 +1,4 @@
-import { assertCaseOutputAllowed, hasPendingInterestDeclaration } from '../template-engine/case-output-boundary';
+import { assertCaseOutputAllowed, isKambiyoCase, hasPendingInterestDeclaration } from '../template-engine/case-output-boundary';
 import { interestDeclarationPendingError, interestUndecidedError, isInterestDemanded, itemDemandsInterest, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
 import { isPrincipalClaimType, isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
@@ -305,7 +305,7 @@ export class DocumentService {
   async generatePaymentOrder(caseId: string, tenantId?: string, actorUserId?: string): Promise<Buffer> {
     await assertCaseOutputAllowed(this.prisma, caseId, tenantId);
     const data = await this.printableDocumentData("PAYMENT_ORDER", caseId, tenantId, { actorUserId, document: 'ODEME_EMRI', format: 'PDF' });
-    const docDefinition = this.templateService.getPaymentOrderTemplate(data);
+    const docDefinition = this.templateService.getPaymentOrderTemplate(data, await isKambiyoCase(this.prisma, caseId, tenantId));
     return this.generatePdf(docDefinition);
   }
 

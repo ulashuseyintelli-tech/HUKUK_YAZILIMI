@@ -49,8 +49,29 @@ export interface DocumentData {
 
 @Injectable()
 export class TemplateService {
+  /**
+   * Ödeme emrinin yasal süreleri: ilamsız haciz yolunda İİK m. 60, 62 (ödeme, itiraz ve mal beyanı 7 gün, icra dairesi);
+   * kambiyo senetlerine özgü haciz yolunda m. 168 (ödeme 10 gün; şikâyet, imza ve borca itiraz 5 gün, icra mahkemesi).
+   */
+  private paymentOrderWarning(kambiyo: boolean): Content {
+    const gun = (text: string) => ({ text, bold: true });
+    return {
+      text: kambiyo
+        ? [
+            "İşbu ödeme emrinin tebliğinden itibaren ", gun("10 GÜN"), " içinde yukarıda yazılı borcu ve takip masraflarını icra dairesinin banka hesabına ödemeniz; takibin dayanağı senet kambiyo senedi niteliğinde değilse ",
+            gun("5 GÜN"), " içinde icra mahkemesine şikâyet etmeniz; senetteki imza size ait değilse bunu ", gun("5 GÜN"), " içinde açıkça bir dilekçe ile icra mahkemesine bildirmeniz; borçlu olmadığınıza, borcun ödendiğine, süre verildiğine, zamanaşımına ya da yetkiye ilişkin itirazınızı sebepleriyle birlikte ",
+            gun("5 GÜN"), " içinde bir dilekçe ile icra mahkemesine bildirmeniz; itiraz etmez ve borcu ödemezseniz ", gun("10 GÜN"), " içinde mal beyanında bulunmanız gerektiği, icra mahkemesinden itirazınızın kabulüne dair karar getirmediğiniz takdirde cebri icraya devam olunacağı ihtar olunur.",
+          ]
+        : [
+            "İşbu ödeme emrinin tebliğinden itibaren ", gun("7 GÜN"), " içinde yukarıda yazılı borcu ve takip masraflarını icra dairesinin banka hesabına ödemeniz, senetteki imzaya, borcun tamamına veya bir kısmına ya da alacaklının takip hakkına itirazınız varsa bunu ",
+            gun("aynı süre içinde"), " icra dairesine bildirmeniz, itiraz etmezseniz yine bu süre içinde mal beyanında bulunmanız gerektiği, borç ödenmez veya itiraz olunmazsa cebri icraya devam olunacağı ihtar olunur.",
+          ],
+      style: "warning",
+    };
+  }
+
   // Ödeme Emri şablonu
-  getPaymentOrderTemplate(data: DocumentData): TDocumentDefinitions {
+  getPaymentOrderTemplate(data: DocumentData, kambiyo = false): TDocumentDefinitions {
     const today = new Date().toLocaleDateString("tr-TR");
 
     return {
@@ -115,16 +136,7 @@ export class TemplateService {
         { text: "\n\n" },
 
         // Uyarı metni
-        {
-          text: [
-            "İşbu ödeme emrinin tebliğinden itibaren ",
-            { text: "10 GÜN", bold: true },
-            " içinde yukarıda yazılı borcu ödemeniz, borcun tamamına veya bir kısmına ya da alacaklının takip hakkına itirazınız varsa ",
-            { text: "7 GÜN", bold: true },
-            " içinde icra dairesine bildirmeniz, aksi halde cebri icraya devam olunacağı ihtar olunur.",
-          ],
-          style: "warning",
-        },
+        this.paymentOrderWarning(kambiyo),
         { text: "\n\n" },
 
         // İcra Dairesi Hesap Bilgileri
@@ -615,15 +627,15 @@ export class TemplateService {
             { text: "KESİN İHTAR: ", bold: true, color: "#8B0000" },
             "İşbu Üçüncü Haciz İhbarnamesinin tebliğinden itibaren ",
             { text: "15 (onbeş) gün", bold: true },
-            " içinde menfi tespit davası açmamanız halinde, borçlunun nezdinizdeki hak ve alacakları oranında ",
-            { text: "KESİN OLARAK SORUMLU TUTULACAKSINIZ", bold: true, color: "#8B0000" },
-            " ve hakkınızda haciz işlemi yapılacaktır.",
+            " içinde parayı icra dairesine ödemeniz, yedinizdeki malı icra dairesine teslim etmeniz ya da icra takibinin yapıldığı veya yerleşim yerinizin bulunduğu yer mahkemesinde menfi tespit davası açmanız gerekir. Aksi halde zimmetinizde sayılan borcu ödemeye veya yedinizde sayılan malı teslime ",
+            { text: "ZORLANACAKSINIZ", bold: true, color: "#8B0000" },
+            " (İİK m. 89/3).",
           ],
         },
         { text: "\n\n" },
 
         {
-          text: "Menfi tespit davası açmanız halinde, dava açtığınıza dair belgeyi 15 gün içinde icra dairesine ibraz etmeniz gerekmektedir.",
+          text: "Menfi tespit davası açarsanız, dava açtığınıza dair belgeyi bu ihbarnamenin tebliğinden itibaren 20 (yirmi) gün içinde icra dairesine teslim etmeniz gerekir; bu durumda hakkınızdaki cebri icra işlemleri karar kesinleşinceye kadar durur.",
           style: "warning",
         },
         { text: "\n\n" },
