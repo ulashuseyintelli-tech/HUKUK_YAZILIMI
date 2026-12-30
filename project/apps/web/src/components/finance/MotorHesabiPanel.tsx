@@ -4,11 +4,19 @@ import { InterestPeriodTable, type InterestPeriodRow } from "@/components/intere
 import { formatTL, formatDate } from "@/hooks/useCaseCalculation";
 import { reasonGuide } from "@/lib/engine-reason-guide";
 
+/** Hesabın yapılamama nedeni: yön koddan, cümle sunucudan gelir. */
+export interface MotorNedeni {
+  kod?: string;
+  metin: string;
+}
+
 /** Sunucudaki `EngineAccount` sözleşmesi (`interest-engine/engine-account/engine-account.ts`). `null` = hesaplanamadı. */
 export interface MotorHesabiParaBirimi {
   paraBirimi: string;
   durum: "HESAPLANDI" | "HESAPLANMADI";
   gerekceler: string[];
+  /** `gerekceler` ile aynı nedenler, koduyla. */
+  nedenler?: MotorNedeni[];
   asilAlacak: number;
   takipOncesiFaiz: number | null;
   takipSonrasiFaiz: number | null;
@@ -33,6 +41,8 @@ export interface MotorHesabi {
   durum: "HESAPLANDI" | "KISMEN" | "HESAPLANMADI";
   hesapGunu: string;
   gerekceler: string[];
+  /** `gerekceler` ile aynı nedenler, koduyla. */
+  nedenler?: MotorNedeni[];
   faizIstenmiyor: boolean;
   paraBirimleri: MotorHesabiParaBirimi[];
   motorSurumu: string | null;
@@ -45,17 +55,19 @@ const tutarYaz = (paraBirimi: string) => (tutar: number) =>
     ? formatTL(tutar)
     : `${tutar.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${paraBirimi}`;
 
-function Gerekceler({ baslik, satirlar }: { baslik: string; satirlar: string[] }) {
+const metinler = (satirlar: string[]): MotorNedeni[] => satirlar.map((metin) => ({ metin }));
+
+function Gerekceler({ baslik, satirlar }: { baslik: string; satirlar: MotorNedeni[] }) {
   if (satirlar.length === 0) return null;
   return (
     <div className="my-1 rounded border border-amber-300 bg-amber-50 px-2 py-1.5 text-amber-900">
       <p className="font-medium">{baslik}</p>
       <ul className="list-disc space-y-0.5 pl-4">
-        {satirlar.map((satir) => {
-          const yol = reasonGuide(satir);
+        {satirlar.map(({ kod, metin }) => {
+          const yol = reasonGuide(metin, kod);
           return (
-            <li key={satir} className="break-words">
-              {satir}
+            <li key={metin} className="break-words">
+              {metin}
               {yol && (yol.hedef
                 ? <a href={yol.hedef} className="block underline">{yol.metin}</a>
                 : <span className="block">{yol.metin}</span>)}
@@ -74,7 +86,7 @@ function Gerekceler({ baslik, satirlar }: { baslik: string; satirlar: string[] }
 export function MotorHesabiPanel({ hesap }: { hesap: MotorHesabi }) {
   return (
     <div data-testid="motor-hesabi" className="space-y-3">
-      <Gerekceler baslik="Hesap yapılamadı" satirlar={hesap.gerekceler} />
+      <Gerekceler baslik="Hesap yapılamadı" satirlar={hesap.nedenler ?? metinler(hesap.gerekceler)} />
       {hesap.paraBirimleri.map((pb) => {
         const yaz = tutarYaz(pb.paraBirimi);
         const faizYok = hesap.faizIstenmiyor ? "istenmiyor" : "hesaplanamadı";
@@ -95,7 +107,7 @@ export function MotorHesabiPanel({ hesap }: { hesap: MotorHesabi }) {
         return (
           <section key={pb.paraBirimi} aria-label={`Hesap ${pb.paraBirimi}`} className="text-gray-700">
             {hesap.paraBirimleri.length > 1 && <h4 className="font-semibold">{pb.paraBirimi}</h4>}
-            <Gerekceler baslik={pb.durum === "HESAPLANMADI" ? "Faiz ve borç toplamı hesaplanamadı" : "Dikkat"} satirlar={pb.durum === "HESAPLANMADI" ? pb.gerekceler : pb.uyarilar} />
+            <Gerekceler baslik={pb.durum === "HESAPLANMADI" ? "Faiz ve borç toplamı hesaplanamadı" : "Dikkat"} satirlar={pb.durum === "HESAPLANMADI" ? pb.nedenler ?? metinler(pb.gerekceler) : metinler(pb.uyarilar)} />
             {satir("asilAlacak", "Asıl alacak", pb.asilAlacak)}
             {satir("takipOncesiFaiz", "Takip öncesi faiz", pb.takipOncesiFaiz, faizYok)}
             {pb.kayitliFaizDahil > 0 && satir("kayitliFaizDahil", "Bunun kayıtlı takip öncesi faizi (hesaba dahil)", pb.kayitliFaizDahil, undefined, "pl-3 text-[11px]")}
