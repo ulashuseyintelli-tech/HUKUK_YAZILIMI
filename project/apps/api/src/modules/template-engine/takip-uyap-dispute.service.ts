@@ -8,7 +8,7 @@ import { exportedClaims } from '../uyap-export/uyap-export-claim-rows';
 import { findCaseOutputBlock } from './case-output-boundary';
 import { filingInterestStartOf } from './filing-claims';
 import {
-  compareInterestClaims, dueLines, interestDifferenceMessage, UYAP_VALUE_NOT_RECORDED, writtenXmlLines, type InterestDifference, type TakipTalebiInterestClaim, type UyapInterestLine,
+  amountLabel, compareInterestClaims, dueLines, interestDifferenceMessage, UYAP_VALUE_NOT_RECORDED, writtenXmlLines, type InterestDifference, type TakipTalebiInterestClaim, type UyapInterestLine,
 } from './takip-talebi-interest-parity';
 import { isTemplateEligibleClaimItem } from './template-case-classification';
 
@@ -77,6 +77,12 @@ export class TakipUyapDisputeService {
     if (!exportNeedsInstrumentData(row)) {
       const lines = this.exportLines(row);
       if (lines.length > 0) found.push(...compareInterestClaims(claim, lines, UYAP_MAPPED_INTEREST_TYPES));
+      // Nafaka satırı alacak kalemi olmadığından talebe girmez; toplam farkı bunu tek başına anlatmaz
+      if (found.length > 0 && row.claimItems.length > 0) {
+        for (const due of row.dues.filter(({ id, type }) => type === 'NAFAKA' && lines.some((line) => line.ref === id))) {
+          found.push({ alan: 'nafaka satırı', takipTalebi: 'yazılmıyor (alacak kalemi değil)', uyap: amountLabel(Number(due.amount), due.currency) });
+        }
+      }
     }
     const items = row.claimItems.filter(isTemplateEligibleClaimItem);
     const legacyWithoutInterest = row.claimItems.length === 0 && !row.interestType && !row.interestRate;

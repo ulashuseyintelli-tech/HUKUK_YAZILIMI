@@ -202,6 +202,24 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     expect((await send(['', 'GET', `/template-engine/odeme-emri/case/${id}`])).status).toBe(200);
   });
 
+  it('kanuni faizin kaydedilemeyen oranı: ikisi de durur; ileti kaydı düzelttirmez, avukat kararının da açmadığını söyler', async () => {
+    const id = await seedCase([{ ortak: { ...KANUNI, interestRate: null } }]);
+    const ret = json(await send(talepYollari(id)[0]));
+    expect({ kod: ret.code, farklar: ret.farklar }).toEqual({ kod: FARK, farklar: [{ alan: 'faiz oranı', takipTalebi: 'yıllık %24', uyap: 'kayıtlı değil' }] });
+    expect(ret.message).toContain('Bu fark alacak kaydı düzeltilerek ya da avukat kararı yazılarak giderilemez');
+    expect(ret.message).not.toContain('düzeltilmelidir');
+    // Kayda bağlı farkta yönlendirme sürer
+    expect(json(await send(talepYollari(await masrafFarki())[0])).message).toContain('alacak kaydı düzeltilmelidir');
+  });
+
+  it('nafaka satırı olan dosyada ileti satırın takip talebine girmediğini söyler', async () => {
+    const id = await seedCase([{}, { ortak: { type: 'NAFAKA', amount: 61.17 }, kalem: null }]);
+    const ret = json(await send(talepYollari(id)[0]));
+    expect(ret.code).toBe(FARK);
+    expect(ret.farklar).toContainEqual({ alan: 'nafaka satırı', takipTalebi: 'yazılmıyor (alacak kalemi değil)', uyap: '61,17 TRY' });
+    expect(ret.message).toContain('nafaka satırı (takip talebi: yazılmıyor');
+  });
+
   // Takip talebi artık kalemin kendi başlangıç gününü yazar (K-23): UYAP ile gün farkı doğmaz, dayanağı seçilmemiş gün ikisini de durdurur
   it('takipten önceki faiz başlangıcı: dayanaksızsa ikisi de durur, dayanağı seçilince iki belge de aynı günü yazar', async () => {
     const id = await seedCase([{ ortak: { ...KANUNI, interestStartDate: new Date('2026-01-10') } }]);
