@@ -1006,12 +1006,14 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
           await db.claimItem.create({ data: { tenantId: t.a, caseId, itemType: 'PRINCIPAL', originalAmount: 36_500, demandedAmount: 36_500, amount: 36_500, currency: 'TRY', description: 'Asıl alacak', dueDate: day('2026-02-10'), ...recordedOnItem } as never });
           // Kalemde gün yoksa hesap motoru da belge de tahmin etmez; gün yazılınca faiz belgede yer alır
           expect((await get(`/template-engine/takip-talebi/case/${caseId}`)).body).toMatchObject({ code: REJECTION_CODE, message: expect.stringContaining('faiz başlangıç günü yok') });
+          expect((await get(`/uyap-export/validate/${caseId}`)).body.errors).toContainEqual(expect.stringContaining('faiz başlangıç günü yok'));
           await db.claimItem.updateMany({ where: { caseId }, data: { interestStartDate: day('2026-06-18') } });
           expect((await outputs(caseId)).text).toContain(claimed);
-          await db.claimItem.updateMany({ where: { caseId }, data: { interestStartDate: null } });
           expect((await claimText(caseId))).toContain(`${tl(36_500)} TRY (2026-06-18 tarihinden itibaren ${written} işletilecektir)`);
           const { errors, warnings } = (await get(`/uyap-export/validate/${caseId}`)).body;
-          expect({ errors, faiz: warnings.filter((w: string) => w.includes('faiz')) }).toEqual({ errors: [KAPI_ILETISI], faiz: [expect.stringContaining('eski alacak kaydındaki faiz esas alındı')] });
+          // Tür de gün de kalemde yazılıysa eski kayda başvurulmaz; uyarı da çıkmaz
+          const faiz = 'interestType' in recordedOnItem ? [] : [expect.stringContaining('eski alacak kaydındaki faiz esas alındı')];
+          expect({ errors, faiz: warnings.filter((w: string) => w.includes('faiz')) }).toEqual({ errors: [KAPI_ILETISI], faiz });
         });
 
         it('bir kalemin faizi eski kayıttan farklı, ötekininki hiç yazılmamışsa kayıtlı faiz düşürülmez: çıktı nedeniyle durur', async () => {
@@ -1213,7 +1215,8 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       ['yalnız vekâlet ücreti', () => [legal({ itemType: 'ATTORNEY_FEE' })]], ['başlangıcı farklı iki kalem', () => [legal(), legal({ start: '2026-07-20' })]],
     ])('faiz istenen dosyada sabit faiz cümleli kayıtlı takip talebi şablonu basılmaz (soru 55-A) — %s', async (_name, items) => {
       const res = await generate(await mkCase('a', '2026-08-15', items()), 'claim');
-      expect({ status: res.status, code: res.body.code, content: res.body.content }).toEqual({ status: 400, code: STORED_TEMPLATE, content: undefined });
+      // Günleri farklı kalemde takip talebi / UYAP karşılaştırması şablondan önce durur
+      expect({ status: res.status, code: res.body.code, content: res.body.content }).toEqual({ status: 400, code: _name.startsWith('başlangıcı farklı') ? NOT_COMPARABLE : STORED_TEMPLATE, content: undefined });
     });
 
     it.each<[string, ItemInput[], Record<string, unknown>]>([
@@ -1245,7 +1248,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
         expect({ key, status: res.status, code: res.body.code }).toEqual({ key, status: 400, code: key === 'claim' ? STORED_TEMPLATE : REJECTION_CODE });
       }
       expect((await get(`/documents/case/${noRate}/generate/${codes.plain}`, 'b')).status).toBe(200);
-      const usd = await mkCase('a', '2026-08-15', [{ code: 'CONTRACTUAL', rate: 9 }], { currency: 'USD' });
+      const usd = await mkCase('a', '2026-08-15', [USD_FAIZ], { currency: 'USD', fxClaimForm: 'FIILI_ODEME_KURU', ...KUR });
       const before = await counts('a');
       expect((await generate(usd, 'order')).body).toMatchObject({ code: 'DOCUMENT_TEMPLATE_NOT_SUITABLE', message: expect.stringContaining('USD') });
       expect(await counts('a')).toEqual(before);
