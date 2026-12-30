@@ -6691,6 +6691,8 @@ export interface PaymentPreviewResponseDTO {
   acceptance: {
     wouldAccept: boolean;
     blockingReasons: string[];
+    /** Kaydın aynı durumda döneceği ret metni; varsa koda ait sabit etiket yerine gösterilir. */
+    blockingDetails?: Array<{ code: string; message: string }>;
     warnings: string[];
   };
   balanceImpact: {

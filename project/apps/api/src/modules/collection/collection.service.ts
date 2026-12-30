@@ -9,6 +9,7 @@ import {
 } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { resolveCollectionReportScope } from './collection-report-currency';
+import { collectionCurrencyRefusal } from './collection-currency-refusal';
 import { allocationHoldReason } from "../claim-item/payer-liability-scope";
 import { assertClientFinanceOfRecordInTx } from "../work-scope-permission/client-finance-scope.guard";
 import { assertClientFinanceVisibleInTx } from "../work-scope-permission/second-finance-approver";
@@ -626,7 +627,7 @@ export class CollectionService {
     if (ledgerCurrency !== input.caseCurrency || ledgerCurrency !== input.currency) {
       throw new BadRequestException({
         code: 'COLLECTION_CURRENCY_MISMATCH',
-        message: 'Persisted ledger currency must match the collection and case currencies.',
+        message: 'Defter kaydının para birimi ödeme ve dosyanınkiyle aynı çıkmadı; ödeme kaydedilmedi.',
         collectionCurrency: input.currency,
         caseCurrency: input.caseCurrency,
         ledgerCurrency,
@@ -887,14 +888,14 @@ export class CollectionService {
       const currency = String(collection.currency || 'TRY');
       const caseCurrency = String(caseData.currency || 'TRY');
       if (currency !== caseCurrency || String(hold.currency || 'TRY') !== currency) {
-        throw new BadRequestException({ code: 'COLLECTION_CURRENCY_MISMATCH', message: 'Collection and case currencies must match.' });
+        throw new BadRequestException({ code: 'COLLECTION_CURRENCY_MISMATCH', message: 'Bekletilen ödeme borca sayılamaz: ödemenin para birimi dosyanınkiyle aynı değil. Hiçbir kayıt değişmedi.' });
       }
       const activeAllocationItems = await tx.claimItem.findMany({
         where: { tenantId, caseId: input.caseId, status: 'ACTIVE' },
         select: { currency: true, isAllDebtorsLiable: true, liableDebtorIds: true },
       });
       if (activeAllocationItems.some((item) => String(item.currency || 'TRY') !== caseCurrency)) {
-        throw new BadRequestException({ code: 'COLLECTION_CURRENCY_MISMATCH', message: 'Active allocation-input currencies must match the case currency.' });
+        throw new BadRequestException({ code: 'COLLECTION_CURRENCY_MISMATCH', message: 'Bekletilen ödeme borca sayılamaz: etkin alacak kalemlerinden bazıları dosyadan farklı para biriminde. Hiçbir kayıt değişmedi.' });
       }
       await this.validateCaseDebtorForCollectionInTx(tx, tenantId, input.caseId, input.caseDebtorId);
       const scope = await this.resolveAllocationScopeInTx(tx, tenantId, input.caseId, input.caseDebtorId, activeAllocationItems);
@@ -1255,14 +1256,8 @@ export class CollectionService {
       // compatible TRY semantiğini korur; non-TRY Case için explicit eşleşme gerekir.
       const currency = String(dto.currency || 'TRY');
       const caseCurrency = String(caseData.currency || 'TRY');
-      if (currency !== caseCurrency) {
-        throw new BadRequestException({
-          code: 'COLLECTION_CURRENCY_MISMATCH',
-          message: 'Collection and case currencies must match.',
-          collectionCurrency: currency,
-          caseCurrency,
-        });
-      }
+      const currencyRefusal = collectionCurrencyRefusal({ collectionCurrency: currency, caseCurrency });
+      if (currencyRefusal) throw new BadRequestException(currencyRefusal);
 
       // ── COL-LOCK-001: canonical allocation concurrency authority ─────────
       // Tenant-scoped Case doğrulamasından sonra, ilk allocation-sensitive ClaimItem
@@ -1278,18 +1273,10 @@ export class CollectionService {
         where: { tenantId, caseId: dto.caseId, status: 'ACTIVE' },
         select: { currency: true, isAllDebtorsLiable: true, liableDebtorIds: true },
       });
-      const allocationCurrencies = Array.from(
-        new Set(activeAllocationItems.map((claimItem) => String(claimItem.currency || 'TRY'))),
-      ).sort();
-      if (allocationCurrencies.some((claimCurrency) => claimCurrency !== caseCurrency)) {
-        throw new BadRequestException({
-          code: 'COLLECTION_CURRENCY_MISMATCH',
-          message: 'Active allocation-input currencies must match the case currency.',
-          collectionCurrency: currency,
-          caseCurrency,
-          allocationCurrencies,
-        });
-      }
+      const itemCurrencyRefusal = collectionCurrencyRefusal({
+        collectionCurrency: currency, caseCurrency, itemCurrencies: activeAllocationItems.map((claimItem) => claimItem.currency),
+      });
+      if (itemCurrencyRefusal) throw new BadRequestException(itemCurrencyRefusal);
 
       // ── 2. Duplicate pre-check (external source) ────────────────────────
       await this.validateCaseDebtorForCollectionInTx(tx, tenantId, dto.caseId, dto.caseDebtorId);

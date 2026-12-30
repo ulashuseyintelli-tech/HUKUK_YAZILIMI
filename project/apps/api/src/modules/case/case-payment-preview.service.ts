@@ -7,6 +7,7 @@ import { PrismaService } from "../../prisma/prisma.service";
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
 import { SummaryEngineService } from "../summary-engine/summary-engine.service";
 import { isExternalRealizedReceipt } from "../collection/collection.service";
+import { collectionCurrencyRefusal } from "../collection/collection-currency-refusal";
 import { debtUnavailableReason, readCaseDebt, UNVERIFIED_SPLIT_REASON } from "../report/report-interest";
 import { caseAllocationVerified } from "../interest-engine/orchestration/collection-split-check";
 import { toTurkeyCalendarDay, turkeyToday } from "../../common/turkey-calendar";
@@ -135,6 +136,47 @@ export class CasePaymentPreviewService {
     const blockingReasons: string[] = [];
     if (CLOSED_FOR_COLLECTION.has(String(caseRow.caseStatus || "").toUpperCase())) {
       blockingReasons.push("CASE_CLOSED_FOR_COLLECTION");
+    }
+    // Kayıt yolunun reddi (aynı işlev, aynı metin). Uymayan tutar borçla karşılaştırılmaz ve dağıtılmış gibi gösterilmez.
+    const activeItems = await this.prisma.claimItem.findMany({
+      where: { tenantId, caseId, status: ClaimItemStatus.ACTIVE },
+      select: { currency: true },
+    });
+    const refusal = collectionCurrencyRefusal({
+      collectionCurrency: input.currency?.trim().toUpperCase(),
+      caseCurrency: caseRow.currency,
+      itemCurrencies: activeItems.map((item) => item.currency),
+    });
+    if (refusal) {
+      const paymentAmount = moneyToNumber(amount);
+      return {
+        nonPersistent: true,
+        caseId,
+        asOfDate,
+        asOfDateSource: paymentDate ? "PAYMENT_DATE" : "TURKEY_TODAY_DEFAULT",
+        input: {
+          amount: paymentAmount,
+          ...(paymentDate ? { paymentDate } : {}),
+          currency: refusal.collectionCurrency,
+          ...(input.paymentMethod ? { paymentMethod: input.paymentMethod } : {}),
+          caseDebtorId: input.caseDebtorId || null,
+        },
+        acceptance: {
+          wouldAccept: false,
+          blockingReasons: [...blockingReasons, refusal.code],
+          blockingDetails: [{ code: refusal.code, message: refusal.message }],
+          warnings,
+        },
+        balanceImpact: {
+          currentOutstandingAmount: null,
+          paymentAmount,
+          appliedAmount: null,
+          overpaymentAmount: null,
+          projectedOutstandingAmount: null,
+          unavailableReason: "Ödeme kaydedilemeyeceği için borca etkisi hesaplanmadı.",
+        },
+        distributionPreview: { source: "UNKNOWN", status: "BLOCKED", totalAmount: paymentAmount, requiresClientSelection: false, lines: [] },
+      };
     }
 
     // K3-L (owner kararı 2026-09-28): yalnız bazı borçlulara bağlı kalem varsa ödeyen borçlu zorunlu; kalan borç
