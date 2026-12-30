@@ -261,8 +261,8 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
       await satir(id, MASRAF);
       const yollar: Array<[string, object?]> = [
         [`/template-engine/odeme-emri/case/${id}`], [`/template-engine/itirazin-iptali/case/${id}`], [`/template-engine/tasarrufun-iptali/case/${id}`],
-        [`/documents/case/${id}/payment-order`], [`/documents/case/${id}/sale-request`, { assetDetails: {} }],
-        [`/documents/case/${id}/seizure-notice`, { targetType: 'BANK', targetDetails: {} }],
+        [`/documents/case/${id}/payment-order`], [`/documents/case/${id}/sale-request`, { assetDetails: { items: ['Sentetik hacizli mal'] } }],
+        [`/documents/case/${id}/seizure-notice`, { targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' } }],
       ];
       for (const [path, body] of yollar) expect({ path, sonuc: await sonuc(path, body) }).toEqual({ path, sonuc: KART_DISARIDA });
       const dogrulama = JSON.parse(govde(await iste(`/uyap-export/validate/${id}`)));

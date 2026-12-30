@@ -232,7 +232,7 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
   /** Tutar basan yazılar (89/2 tutar basmaz). */
   const LETTERS = ['seizure-notice', 'sale-request', 'ihbarname-89-1', 'ihbarname-89-3', 'alacak-haczi-talebi'];
   const letter = (caseId: string, name: string) => post(`/documents/case/${caseId}/${name}`, {
-    targetType: 'BANKA', targetDetails: {}, assetDetails: {}, name: 'Sentetik Banka', type: 'BANKA', firstIhbarnameDate: '2026-01-01', secondIhbarnameDate: '2026-01-15',
+    targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' }, assetDetails: { items: ['Sentetik hacizli mal'] }, name: 'Sentetik Banka', type: 'BANKA', firstIhbarnameDate: '2026-01-01', secondIhbarnameDate: '2026-01-15',
     externalOffice: 'Sentetik Daire', externalCaseNo: '2026/1', counterpartyName: 'Sentetik', claimAmount: 1,
   });
   const documentText = (res: { text?: string; body: unknown }): string => (Buffer.isBuffer(res.body) ? readableDocumentText(res.body) : String(res.text));
@@ -321,10 +321,10 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
       expect((await reasons(admin.a, undated))['takip-talebi']).toContain('faiz başlangıç günü yok');
     });
 
-    it('satılacak mal yazılmadan satış talebi nedeniyle durur, sunucu hatası vermez', async () => {
+    it('satılacak mal ya da haciz hedefi yazılmadan belge nedeniyle durur, sunucu hatası vermez', async () => {
       const caseId = await mkCase('a', FILED, [legal()]);
       expect(codeOf(await post(`/documents/case/${caseId}/sale-request`, {}))).toEqual({ status: 400, code: 'SATILACAK_MAL_EKSIK' });
-      expect((await post(`/documents/case/${caseId}/seizure-notice`, { targetType: 'BANK' })).status).toBe(201);
+      expect(codeOf(await post(`/documents/case/${caseId}/seizure-notice`, { targetType: 'BANK' }))).toEqual({ status: 400, code: 'HACIZ_HEDEFI_EKSIK' });
     });
 
     it('saklanan hesapta belgeyi üreten kişi yazar', async () => {

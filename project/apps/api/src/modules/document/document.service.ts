@@ -86,6 +86,28 @@ function assertThirdPartyName(details: { name?: unknown } | undefined): void {
   }
 }
 
+const isText = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
+
+/** Müzekkerenin hedef türleri ve metne basılan zorunlu bilgi. Tapuya yazılan metin ayrı bilgi basmaz. */
+const SEIZURE_TARGETS = new Map<string, readonly [field: string, label: string] | null>([
+  ["BANK", ["bankName", "banka adı"]], ["VEHICLE", ["plate", "araç plakası"]], ["SALARY", ["employer", "işverenin adı"]], ["PROPERTY", null],
+]);
+
+/** Kime ve neye yazıldığı belli olmayan haciz müzekkeresi üretilmez (yer tutucu ya da boş muhatap basılmasın). */
+/// <remarks>
+/// Çağrıldığı yerler:
+/// - DocumentService.generateSeizureNotice()
+/// </remarks>
+function assertSeizureTarget(targetType: unknown, details: Record<string, unknown> | null | undefined): void {
+  const required = SEIZURE_TARGETS.get(String(targetType));
+  if (required === undefined) {
+    throw new BadRequestException({ code: "HACIZ_HEDEFI_TANINMIYOR", message: "Haczin neye konulacağı (banka hesabı, araç, taşınmaz, maaş) seçilmediği ya da tanınmadığı için haciz müzekkeresi üretilmedi." });
+  }
+  if (required && !isText(details?.[required[0]])) {
+    throw new BadRequestException({ code: "HACIZ_HEDEFI_EKSIK", message: `Haciz müzekkeresi için gereken bilgi (${required[1]}) yazılmadığı için belge üretilmedi.` });
+  }
+}
+
 /** Haciz konulacak dış dosyanın bilgisi eksikse talep üretilmez (boş ya da "undefined" satır basılmasın). */
 /// <remarks>
 /// Çağrıldığı yerler:
@@ -330,6 +352,7 @@ export class DocumentService {
     tenantId?: string,
     actorUserId?: string,
   ): Promise<Buffer> {
+    assertSeizureTarget(targetType, targetDetails);
     // Bütün haciz müzekkerelerinin kesim günü aynıdır; hedef türü (banka, araç, taşınmaz, maaş) tutarı değiştirmez
     const data = await this.printableDocumentData("SEIZURE_BANK", caseId, tenantId, undefined, actorUserId);
     const docDefinition = this.templateService.getSeizureNoticeTemplate(
@@ -346,7 +369,8 @@ export class DocumentService {
   /// - DocumentController.getSaleRequest() → POST /documents/case/:caseId/sale-request (satış talebi PDF)
   /// </remarks>
   async generateSaleRequest(caseId: string, assetDetails: any, tenantId?: string, actorUserId?: string): Promise<Buffer> {
-    if (!assetDetails || typeof assetDetails !== "object") {
+    // Belgeye yalnız `items` satırları yazılır; başka alanda gelen bilgi sessizce düşmesin
+    if (!Array.isArray(assetDetails?.items) || assetDetails.items.length === 0 || !assetDetails.items.every(isText)) {
       throw new BadRequestException({ code: "SATILACAK_MAL_EKSIK", message: "Satışı istenen hacizli mal yazılmadığı için satış talebi üretilmedi." });
     }
     const data = await this.printableDocumentData("SALE_REQUEST", caseId, tenantId, undefined, actorUserId);

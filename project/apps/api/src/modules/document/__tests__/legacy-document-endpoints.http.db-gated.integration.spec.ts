@@ -159,8 +159,8 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
   /** Tutar basan eski uçlar (UYAP XML ayrıca: asıl alacaklı dosyada kendi nedeniyle durur). */
   const legacy = (caseId: string, thirdParty: object = UCUNCU): Record<string, () => request.Test> => ({
     'ödeme emri': () => get(`/documents/case/${caseId}/payment-order`),
-    haciz: () => post(`/documents/case/${caseId}/seizure-notice`, { targetType: 'BANKA', targetDetails: { name: 'Sentetik Banka' } }),
-    'satış talebi': () => post(`/documents/case/${caseId}/sale-request`, { assetDetails: { type: 'ARAC', description: 'Sentetik' } }),
+    haciz: () => post(`/documents/case/${caseId}/seizure-notice`, { targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' } }),
+    'satış talebi': () => post(`/documents/case/${caseId}/sale-request`, { assetDetails: { items: ['Sentetik hacizli mal'] } }),
     '89/1': () => post(`/documents/case/${caseId}/ihbarname-89-1`, thirdParty),
     '89/3': () => post(`/documents/case/${caseId}/ihbarname-89-3`, thirdParty),
     'alacak haczi': () => post(`/documents/case/${caseId}/alacak-haczi-talebi`, { externalOffice: 'Sentetik İcra', externalCaseNo: '2026/1', counterpartyName: 'Sentetik', claimAmount: 500, claimCurrency: 'EUR' }),
@@ -254,6 +254,49 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     expect(uc).toMatch(/15 \(onbeş\) gün içinde parayı icra dairesine ödemeniz, yedinizdeki malı icra dairesine teslim etmeniz ya da .*menfi tespit davası açmanız/);
     expect(uc).toContain('bu ihbarnamenin tebliğinden itibaren 20 (yirmi) gün içinde');
     expect(uc).not.toMatch(/belgeyi 15 gün/);
+  });
+
+  it('rehin, ipotek ve iflas dosyasında ödeme emri o yolun süresini yazar; türü belirsizse, icra emrinde ve süresi uymayan kayıtlı şablonda belge durur', async () => {
+    const emir = (caseId: string) => ({ pdf: () => get(`/documents/case/${caseId}/payment-order`), metin: () => get(`/template-engine/odeme-emri/case/${caseId}`), xml: () => get(`/template-engine/case/${caseId}/xml?type=odeme-emri`) });
+    const sablon = await template('ODEME_EMRI_SURE', 'ODEME_EMRI', 'İşbu ödeme emrinin tebliğinden itibaren 10 GÜN içinde ödeyin.');
+    for (const [data, gunler] of [
+      [{ proceedingType: 'MORTGAGE' }, [30, 7]], [{ executionPath: 'IPOTEK' }, [30, 7]], [{ executionPath: 'IFLAS' }, [7]],
+      [{ proceedingType: 'BANKRUPTCY', bankruptcyType: 'CAMBIO', executionPath: 'IFLAS' }, [5]],
+    ] as Array<[Record<string, unknown>, number[]]>) {
+      const caseId = await seedCase(data, [FAIZSIZ]);
+      const out = await run(emir(caseId));
+      expect({ data, pdf: out.pdf.status, metin: out.metin.status, xml: out.xml.code }).toEqual({ data, pdf: 200, metin: 200, xml: 'ODEME_EMRI_BELGE_KODU_YOK' });
+      for (const text of [out.pdf.text, out.metin.text]) {
+        expect([...new Set([...text.matchAll(/(\d+) G[ÜU]N/g)].map((m) => Number(m[1])))]).toEqual(gunler);
+        expect(text).not.toMatch(/hapis|mal beyan/i);
+      }
+      expect(await codes({ sablon: () => get(`/documents/case/${caseId}/generate/${sablon}`) })).toEqual({ sablon: 'SABLON_SURESI_UYUSMUYOR' });
+    }
+    for (const data of [{ executionPath: 'REHIN' }, { proceedingType: 'PLEDGE' }, { proceedingType: 'BANKRUPTCY' }, { proceedingType: 'PUBLIC_RECEIVABLE' }]) {
+      const caseId = await seedCase(data, [FAIZSIZ]);
+      expect({ data, kod: await codes(emir(caseId)) }).toEqual({ data, kod: each(emir(caseId), 'ODEME_EMRI_SURESI_BELIRSIZ') });
+      expect(await prisma.auditLog.count({ where: { tenantId, entityId: caseId } })).toBe(0);
+    }
+  });
+
+  it('haciz müzekkeresi ve satış talebi hedefi yazılmadan yer tutucuyla çıkmaz', async () => {
+    const caseId = await seedCase({}, [FAIZSIZ]);
+    const haciz = (body: object) => ({ x: () => post(`/documents/case/${caseId}/seizure-notice`, body) });
+    const satis = (body: object) => ({ x: () => post(`/documents/case/${caseId}/sale-request`, body) });
+    for (const body of [{}, { targetType: 'BANKA', targetDetails: { bankName: 'Sentetik' } }, { targetType: 'toString', targetDetails: {} }]) {
+      expect({ body, kod: await codes(haciz(body)) }).toEqual({ body, kod: { x: 'HACIZ_HEDEFI_TANINMIYOR' } });
+    }
+    for (const body of [{ targetType: 'BANK' }, { targetType: 'BANK', targetDetails: { bankName: ' ' } }, { targetType: 'VEHICLE', targetDetails: { plate: 5 } }, { targetType: 'SALARY', targetDetails: { bankName: 'Sentetik' } }]) {
+      expect({ body, kod: await codes(haciz(body)) }).toEqual({ body, kod: { x: 'HACIZ_HEDEFI_EKSIK' } });
+    }
+    for (const assetDetails of [{}, { items: [] }, { items: ['Sentetik', ' '] }, { items: [{ ad: 'x' }] }, { items: 'metin' }, { type: 'ARAC', description: 'Sentetik' }]) {
+      expect({ assetDetails, kod: await codes(satis({ assetDetails })) }).toEqual({ assetDetails, kod: { x: 'SATILACAK_MAL_EKSIK' } });
+    }
+    const metin = async (calls: Record<string, () => request.Test>) => (await run(calls)).x.text;
+    expect(await metin(haciz({ targetType: 'VEHICLE', targetDetails: { plate: '00 SNT 00' } }))).toContain('adına kayıtlı 00 SNT 00 üzerine');
+    expect(await metin(haciz({ targetType: 'SALARY', targetDetails: { employer: 'Sentetik İşyeri' } }))).toContain('Sentetik İşyeri');
+    expect(await codes(haciz({ targetType: 'PROPERTY' }))).toEqual({ x: 200 });
+    expect(await metin(satis({ assetDetails: { items: ['Sentetik hacizli mal'] } }))).toContain('Sentetik hacizli mal');
   });
 
   it('dış dosyanın bilgisi eksikse alacak haczi talebi nedeniyle durur, sunucu hatası vermez', async () => {

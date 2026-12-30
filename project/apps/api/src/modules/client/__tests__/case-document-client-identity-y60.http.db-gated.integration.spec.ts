@@ -336,7 +336,7 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
       get('/template-engine/itirazin-iptali/case/:id'),
       get('/documents/case/:id/available-templates'),
       { name: 'numarasız şablon', path: (i) => `/documents/case/${i.plain}/generate/${i.noNumberTemplate}` },
-      { ...post('/documents/case/:id/sale-request', () => ({ assetDetails: {} })), name: 'satış talebi' },
+      { ...post('/documents/case/:id/sale-request', () => ({ assetDetails: { items: ['Sentetik hacizli mal'] } })), name: 'satış talebi' },
     ];
     await grantClientFinance(prisma, tenantId, users.unassigned, person, company); // satış talebi kalan borcu yazar (soru 61-A)
     for (const route of silent) {

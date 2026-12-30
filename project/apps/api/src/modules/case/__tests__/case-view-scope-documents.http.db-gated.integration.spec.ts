@@ -171,7 +171,7 @@ describeDb("F02 P3-D2 — dosyaya bağlı belge okuma yolları dosya görünüm 
     { name: "GET documents/case/:caseId/preview-data", call: (x, id) => get(x, `/documents/case/${id}/preview-data`) },
     { name: "GET documents/case/:caseId/payment-order", call: (x, id) => get(x, `/documents/case/${id}/payment-order`) },
     { name: "GET documents/case/:caseId/available-templates", call: (x, id) => get(x, `/documents/case/${id}/available-templates`) },
-    { name: "POST documents/case/:caseId/seizure-notice", call: (x, id) => post(x, `/documents/case/${id}/seizure-notice`, { targetType: "BANKA", targetDetails: {} }) },
+    { name: "POST documents/case/:caseId/seizure-notice", call: (x, id) => post(x, `/documents/case/${id}/seizure-notice`, { targetType: "BANK", targetDetails: { bankName: "Sentetik Banka" } }) },
     { name: "GET template-engine/takip-talebi/case/:caseId", call: (x, id) => get(x, `/template-engine/takip-talebi/case/${id}`) },
     { name: "GET template-engine/case/:caseId/pdf", call: (x, id) => get(x, `/template-engine/case/${id}/pdf?type=takip-talebi`) },
     { name: "GET template-engine/case/:caseId/udf/download", call: (x, id) => get(x, `/template-engine/case/${id}/udf/download?type=takip-talebi`) },
@@ -332,7 +332,7 @@ describeDb("F02 P3-D2 — dosyaya bağlı belge okuma yolları dosya görünüm 
     it("mevcut işlem yetkisi korunur: kapsam kapısı VIEWER yazım reddinin YERİNE geçmez (önce 403 VIEWER)", async () => {
       const viewer = (await db.user.create({ data: { tenantId: tA, email: `viewer-${suffix}@example.test`, name: "viewer", surname: "DS", role: "VIEWER" } })).id;
       await db.permissionGrant.create({ data: { tenantId: tA, subjectUserId: viewer, permissionKey: CASE_VIEW_ALL_KEY, effect: "ALLOW", scope: "GLOBAL" } });
-      const r = await post(viewer, `/documents/case/${c.c4}/seizure-notice`, { targetType: "BANKA", targetDetails: {} });
+      const r = await post(viewer, `/documents/case/${c.c4}/seizure-notice`, { targetType: "BANK", targetDetails: { bankName: "Sentetik Banka" } });
       expect(r.status).toBe(403);
       expect(JSON.stringify(r.body)).not.toContain("CASE_VIEW_SCOPE");
     });

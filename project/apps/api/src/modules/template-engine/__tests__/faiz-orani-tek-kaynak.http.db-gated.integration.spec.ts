@@ -540,7 +540,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
   describe('dosya belgeleri (/documents): işlemiş faiz ve toplam', () => {
     const LETTERS = ['seizure-notice', 'sale-request', 'ihbarname-89-1', 'ihbarname-89-2', 'ihbarname-89-3', 'alacak-haczi-talebi'];
     const letter = (caseId: string, name: string, k: T = 'a', extra: object = {}) => post(`/documents/case/${caseId}/${name}`, {
-      targetType: 'BANKA', targetDetails: {}, assetDetails: {}, name: 'Sentetik Banka', type: 'BANKA', firstIhbarnameDate: '2026-01-01', secondIhbarnameDate: '2026-01-15',
+      targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' }, assetDetails: { items: ['Sentetik hacizli mal'] }, name: 'Sentetik Banka', type: 'BANKA', firstIhbarnameDate: '2026-01-01', secondIhbarnameDate: '2026-01-15',
       externalOffice: 'Sentetik Daire', externalCaseNo: '2026/1', counterpartyName: 'Sentetik', claimAmount: 1, ...extra,
     }, k);
 

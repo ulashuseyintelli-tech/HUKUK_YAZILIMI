@@ -179,19 +179,19 @@ export class TemplateService {
 
     switch (targetType) {
       case "BANK":
-        recipientText = targetDetails.bankName || "İLGİLİ BANKA";
+        recipientText = targetDetails.bankName;
         targetText = `Borçlu ${data.debtor.name}'ın bankanızdaki tüm hesaplarına haciz konulması`;
         break;
       case "VEHICLE":
         recipientText = "TRAFİK TESCİL ŞUBE MÜDÜRLÜĞÜ";
-        targetText = `Borçlu ${data.debtor.name} adına kayıtlı ${targetDetails.plate || "araç"} üzerine haciz şerhi konulması`;
+        targetText = `Borçlu ${data.debtor.name} adına kayıtlı ${targetDetails.plate} üzerine haciz şerhi konulması`;
         break;
       case "PROPERTY":
         recipientText = "TAPU MÜDÜRLÜĞÜ";
         targetText = `Borçlu ${data.debtor.name} adına kayıtlı taşınmaz üzerine haciz şerhi konulması`;
         break;
       case "SALARY":
-        recipientText = targetDetails.employer || "İŞVEREN";
+        recipientText = targetDetails.employer;
         targetText = `Borçlu ${data.debtor.name}'ın maaşının 1/4'üne haciz konulması`;
         break;
     }
@@ -295,7 +295,7 @@ export class TemplateService {
 
         { text: "HACİZLİ MALLAR:", style: "label" },
         {
-          ul: assetDetails.items?.map((item: string) => item) || ["Hacizli mal bilgisi"],
+          ul: assetDetails.items.map((item: string) => item),
         },
         { text: "\n" },
 
