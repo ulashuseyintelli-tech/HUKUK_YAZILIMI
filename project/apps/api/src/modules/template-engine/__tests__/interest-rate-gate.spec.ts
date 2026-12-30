@@ -42,7 +42,7 @@ describe('faiz oranı kapısı', () => {
   it('faiz isteği taşıyan biçimler (takip türünden bağımsız: kambiyo metni de durur)', () => {
     expect((['TEXT', 'PDF', 'DOCX', 'UDF', 'XML'] as const).map((f) => printsInterestDemand('takip-talebi', f))).toEqual([true, true, true, true, true]);
     expect((['TEXT', 'PDF', 'DOCX', 'UDF', 'XML'] as const).map((f) => printsInterestDemand('odeme-emri', f))).toEqual([true, true, true, true, true]); // İİK m.60/2-1
-    expect((['TEXT', 'PDF', 'DOCX', 'UDF', 'XML'] as const).map((f) => printsInterestDemand('icra-emri', f))).toEqual([false, false, false, true, true]);
+    expect((['TEXT', 'PDF', 'DOCX', 'UDF', 'XML'] as const).map((f) => printsInterestDemand('icra-emri', f))).toEqual([true, true, true, true, true]); // takip talebindeki istek icra emrinde de yazar
   });
 
   it.each(['KAMBIYO_CEK', 'KAMBIYO_SENET'])('dosyasız kambiyo taslağının metni oran yokken üretilmez (54-A): %s', async (subCategory) => {
@@ -68,6 +68,23 @@ describe('faiz oranı kapısı', () => {
     expect(content).toContain('YILLIK %31,50 (YASAL)');
     expect(content).not.toContain('24,00');
     expect(acik.generateTakipTalebiXml(data)).toContain('<Rate>31.5</Rate>');
+  });
+
+  it.each<[TemplateData['proceedingKind'], string]>([['ILAMLI', 'ORNEK_4_ILAMLI'], ['NAFAKA', 'ORNEK_5_NAFAKA']])('%s icra emri takip talebindeki faiz isteğini aynı cümleyle yazar', async (proceedingKind, templateCode) => {
+    const acik = servis(kaynak(31.5));
+    const data = { ...(await acik.resolveDraftInterest(taslak(EKRAN), 't1')), proceedingKind, proceedingSelection: undefined };
+    const icra = acik.generateIcraEmri(data);
+    const faiz = /ve takip tarihinden itibaren .*?faizi ile tahsili/;
+    expect(icra.templateCode).toBe(templateCode);
+    expect(icra.content).toContain('Alacaklının takip talebindeki isteği: 100,00');
+    expect(icra.content.match(faiz)?.[0]).toBeTruthy();
+    expect(icra.content.match(faiz)![0]).toBe(acik.generateTakipTalebi(data).content.match(faiz)![0]);
+  });
+
+  it('icra emri: istenen faiz çözülemediyse durur, faiz istenmiyorsa cümle yazılmaz', () => {
+    const metin = (interestInfo: TemplateData['interestInfo']) => service.generateIcraEmri(taslak(interestInfo, { proceedingKind: 'ILAMLI' })).content;
+    expect(() => metin({ type: 'YASAL', description: '', variableRate: true })).toThrow(expect.objectContaining({ response: expect.objectContaining({ code: 'FAIZ_ORANI_DOGRULANMADI' }) }));
+    expect(metin({ type: 'YOK', description: '', variableRate: false, demanded: false })).not.toMatch(/faiz|isteği/i);
   });
 
   it('kaynakta o tür / gün için kayıt yoksa üretilmez; biçimli belge oran uydurmaz', async () => {

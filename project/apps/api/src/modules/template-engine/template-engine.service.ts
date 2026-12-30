@@ -1139,11 +1139,11 @@ export class TemplateEngineService {
   }
 
   /**
-   * Ödeme emrine yazılan faiz isteği: takip talebinin tutarı, faiz cümlesi ve kayıtlı ödeme talebi. Faiz istenmiyorsa boştur.
+   * Ödeme ve icra emrine yazılan faiz isteği: takip talebinin tutarı, faiz cümlesi ve kayıtlı ödeme talebi. Faiz istenmiyorsa boştur.
    */
   /// <remarks>
   /// Çağrıldığı yerler:
-  /// - renderTemplate() (ödeme emri şablonları)
+  /// - renderTemplate() (ödeme ve icra emri şablonları)
   /// - paymentOrderDemandOf() → eski ödeme emri PDF'i
   /// </remarks>
   private claimDemand(data: TemplateData): string {
@@ -1224,7 +1224,7 @@ export class TemplateEngineService {
       if (info.accrual !== 'ACCRUES') return { ...info, demanded: false };
       return { ...info, ...claimedInterestStart(items, date, claimsInterestBeforeFiling(proceedingSelection!.kind, claimItems)) };
     });
-    // Soru 22-A: UYAP kodu doğrulanmamış faizi isteyen takip talebi taslağı da çıkmaz (ödeme / icra emri taslağı faiz isteği yazmaz)
+    // Soru 22-A: UYAP kodu doğrulanmamış faizi isteyen takip talebi taslağı da çıkmaz (ödeme / icra emri taslağı bu kararı beklemez)
     if (documentType === 'takip-talebi') assertInterestCodesVerified(this.unverifiedCodesOf(demanded, interestInfo, []));
     if (documentType === 'takip-talebi' && format === 'TEXT' && proceedingSelection!.kind === 'KAMBIYO_CEK') assertCheckPenaltyRecorded(claimItems, draft.draftPenaltyNotice);
     return { ...draft, interestInfo };
@@ -2141,6 +2141,8 @@ ALACAGIN TUTARI :
 
 TOPLAM          : {{totals.total}} {{totals.currency}}
 
+{{claimDemand}}
+
                               *****
 
 Yukarda yazili ilam alacaginin ve takip giderlerinin isbu icra emrinin tebliginden itibaren 7 GUN icinde odenmesi, bu sure icinde borcun odenmemesi halinde cebri icraya devam edilecegi ve mal beyaninda bulunmaniz gerektigi ihtar olunur.
@@ -2184,6 +2186,8 @@ NAFAKA ALACAGI  :
 {{/each}}
 
 TOPLAM          : {{totals.total}} {{totals.currency}}
+
+{{claimDemand}}
 
                               *****
 
