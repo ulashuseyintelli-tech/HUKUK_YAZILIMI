@@ -95,7 +95,13 @@ const NO_INTEREST_DEMAND: TemplateData['interestInfo'] = { type: 'YOK', descript
  * dilekçesi (TL toplam kapısı; faiz aranmaz). 'CASE': takip talebinin istediği faiz, belge üretmeden (UYAP karşılaştırması); oran
  * yoksa durmaz, oranı boş döner. Verilmezse yalnız dosya bilgisi: faiz çözülmez.
  */
-type CaseDataPurpose = { readonly type: CaseDocumentType; readonly format: DocumentFormat; readonly actorUserId?: string } | 'PETITION' | 'CASE';
+type CaseDataPurpose = {
+  readonly type: CaseDocumentType;
+  readonly format: DocumentFormat;
+  readonly actorUserId?: string;
+  /** Yalnız talep cümlesi okunur: hesap kaydını belgeyi üreten çağıran bir kez saklar. */
+  readonly demandOnly?: boolean;
+} | 'PETITION' | 'CASE';
 
 /** Takip talebine giren ham kayıtlar; sırası `filingClaimsOf()` satırlarıyla aynıdır. */
 const filingRows = (caseRecord: { claimItems?: any[] | null; dues?: any[] | null }): any[] =>
@@ -783,7 +789,7 @@ export class TemplateEngineService {
     // K-14: belgenin dayandığı hesap, bütün ret kapılarından sonra saklanır
     const usedRateIds = [...(engine?.rates.values() ?? [])].map(({ rateId }) => rateId);
     const calculationRecordId =
-      document && filingDate && hasClaimItemRecords
+      document && !document.demandOnly && filingDate && hasClaimItemRecords
         ? await keepDocumentCalculation(
             this.prisma,
             this.calculationRecords,
@@ -1039,9 +1045,10 @@ export class TemplateEngineService {
     format: DocumentFormat,
     identityAccess?: CaseDocumentIdentityAccess,
     actorUserId?: string,
+    demandOnly = false,
   ): Promise<TemplateData> {
     // Zorunlu bilgi denetimi (ilam) yalnız takip belgelerinde; dava dilekçeleri bu bilgileri basmaz
-    return await this.getCaseData(caseId, tenantId, identityAccess, label === 'PETITION' ? label : { type: label, format, actorUserId });
+    return await this.getCaseData(caseId, tenantId, identityAccess, label === 'PETITION' ? label : { type: label, format, actorUserId, demandOnly });
   }
 
   private assertTotalsCurrencyValid(
@@ -1122,7 +1129,7 @@ export class TemplateEngineService {
   /// - DocumentService.generatePaymentOrder() → GET /documents/case/:caseId/payment-order
   /// </remarks>
   async paymentOrderDemandOf(caseId: string, tenantId?: string, actorUserId?: string): Promise<string> {
-    return this.claimDemand(await this.getCaseDataForOfficialTotals(caseId, tenantId, 'odeme-emri', 'TEXT', undefined, actorUserId));
+    return this.claimDemand(await this.getCaseDataForOfficialTotals(caseId, tenantId, 'odeme-emri', 'TEXT', undefined, actorUserId, true));
   }
 
   /** Karma dosyada faizli ve faizsiz kısım ayrı yazılır (soru 53-A); öteki dosyanın cümlesi aynen kalır. Ayrılamayan cümle basılmaz. */

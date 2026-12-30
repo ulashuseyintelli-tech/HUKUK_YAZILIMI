@@ -19,6 +19,7 @@ import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { INTEREST_FREE, seedClaimItem } from '../../../../test/interest-claim-seeds';
 import { closeExpenseTasksInTx, expenseSentFollowupTaskKey } from '../expense-task-link';
 import { grantClientFinance } from '../../../../test/finance-access';
+import { readableDocumentText } from '../../template-engine/__tests__/pdf-text-extract';
 
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error('Y-38 kısıtlı rol testi CI ortamında onaylı bir TEST_DATABASE_URL ister.');
@@ -191,9 +192,10 @@ describeDb('FINAL R03 Y-38 — kısıtlı rolle masraf görünümü', () => {
     expect({ status: stopped.status, code: stopped.body.code, message: stopped.body.message }).toEqual({ status: 400, code: 'HESAP_KAYDI_YAZILAMADI', message: expect.stringContaining('veritabanı yetkisi hesap kaydını kapsamıyor') });
     expect(await db.auditLog.count({ where: { tenantId, action: 'CASE_DOCUMENT_CLIENT_IDENTITY_ACCESS' } })).toBe(0);
     await f03.grantPending();
-    const response = await get(`/documents/case/${caseId}/payment-order`).then((sent) => sent).finally(() => f03.revokePending());
+    const response = await get(`/documents/case/${caseId}/payment-order`).responseType('blob').then((sent) => sent).finally(() => f03.revokePending());
     expect(await db.interestCalculationRecord.count({ where: { tenantId, caseId, purpose: 'ODEME_EMRI' } })).toBe(1);
-    expect({ status: response.status, code: response.body.code, full: (response.text || String(response.body)).includes('10000000146') }).toEqual({ status: 200, code: undefined, full: true });
+    expect(response.status).toBe(200);
+    expect(readableDocumentText(response.body as Buffer)).toContain('10000000146'); // belge gerçek PDF'tir
     expect(await db.auditLog.count({ where: { tenantId, action: 'CASE_DOCUMENT_CLIENT_IDENTITY_ACCESS', decisionResult: 'ALLOW' } })).toBe(1);
   });
 
