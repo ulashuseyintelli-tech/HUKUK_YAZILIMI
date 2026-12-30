@@ -12,10 +12,11 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../../test/sentetik-oran-satirlari';
-import { grantClientFinance } from '../../../../../test/finance-access';
+import { grantClientFinance, revokeClientFinance } from '../../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../../test/test-db-env';
 import { StorageModule } from '../../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
+import { CaseInstrumentModule } from '../../../case-instrument/case-instrument.module';
 import { CaseModule } from '../../../case/case.module';
 import { ErrorLogModule } from '../../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../../metrics-registry/metrics-registry.module';
@@ -53,7 +54,7 @@ describeWithDisposableDb('Hesap Özeti motor dökümü — HTTP + PostgreSQL', (
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     const moduleRef = await Test.createTestingModule({
-      imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), StorageModule, ErrorLogModule, MetricsRegistryModule, CaseModule],
+      imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), StorageModule, ErrorLogModule, MetricsRegistryModule, CaseModule, CaseInstrumentModule],
     }).overrideGuard(JwtAuthGuard).useValue(new DbUserIdentityGuard(() => prisma)).compile();
     app = moduleRef.createNestApplication();
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
@@ -120,6 +121,41 @@ describeWithDisposableDb('Hesap Özeti motor dökümü — HTTP + PostgreSQL', (
     for (const path of [`/cases/${caseId}/calculation-summary?date=2026-02-30`, `/interest-engine/case/${caseId}/balance?asOfDate=2026-02-30`]) {
       const res = await request(app.getHttpServer()).get(path).set('x-test-user-id', userId);
       expect({ status: res.status, code: res.body.code }).toEqual({ status: 400, code: 'INVALID_DATE' });
+    }
+  });
+
+  it('açılmış dosyada çekin ibraz günü yazılınca duran hesap çalışır; başlangıç ibrazdan önceyse yine durur; eski ve yeni gün denetimde', async () => {
+    const caseId = await openCase('2026-01-10');
+    const check = await prisma.caseInstrument.create({ data: { tenantId, caseId, instrumentType: 'CEK', serialNo: 'SENTETIK-1', amount: 1000, issueDate: day('2026-01-05') } });
+    await prisma.claimItem.updateMany({ where: { caseId }, data: { instrumentId: check.id } });
+    const codes = async () => (await summary(caseId, '2026-03-02')).paraBirimleri[0].nedenler.map((neden: any) => neden.kod);
+    const write = (body: object, id = check.id) => request(app.getHttpServer()).put(`/case-instruments/${id}/presentment-day`).set('x-test-user-id', userId).send(body);
+    const sourceReference = 'Sentetik banka şerhi';
+    expect(await codes()).toContain('CHECK_PRESENTMENT_MISSING');
+
+    for (const body of [{ presentmentDate: '2026-01-08' }, { presentmentDate: '2026-02-30', sourceReference }, { presentmentDate: '2999-01-01', sourceReference }, { presentmentDate: '', sourceReference }]) {
+      expect((await write(body)).status).toBe(400);
+    }
+    expect((await prisma.caseInstrument.findUniqueOrThrow({ where: { id: check.id } })).presentmentDate).toBeNull();
+
+    expect((await write({ presentmentDate: '2026-01-10', sourceReference })).status).toBe(200);
+    expect((await summary(caseId, '2026-03-02')).durum).toBe('HESAPLANDI');
+    expect((await write({ presentmentDate: '2026-01-20', sourceReference })).status).toBe(200);
+    expect(await codes()).toContain('CHECK_START_BEFORE_PRESENTMENT');
+    const audit = await prisma.auditLog.findMany({ where: { tenantId, action: 'CHECK_PRESENTMENT_DAY_SET', entityId: check.id }, orderBy: { createdAt: 'asc' } });
+    expect(audit.map((row) => row.metadata)).toEqual([
+      { caseId, oncekiGun: null, yeniGun: '2026-01-10', dayanak: sourceReference },
+      { caseId, oncekiGun: '2026-01-10', yeniGun: '2026-01-20', dayanak: sourceReference },
+    ]);
+
+    // Senede yazılmaz; mali izni olmayan kişi yazamaz
+    const note = await prisma.caseInstrument.create({ data: { tenantId, caseId, instrumentType: 'SENET', serialNo: 'SENTETIK-2', amount: 1000, issueDate: day('2026-01-05') } });
+    expect((await write({ presentmentDate: '2026-01-10', sourceReference }, note.id)).status).toBe(400);
+    await revokeClientFinance(prisma, tenantId, userId);
+    try {
+      expect((await write({ presentmentDate: '2026-01-10', sourceReference })).body.code).toBe('CLIENT_FINANCE_SCOPE_DENIED');
+    } finally {
+      await grantClientFinance(prisma, tenantId, userId, clientId);
     }
   });
 

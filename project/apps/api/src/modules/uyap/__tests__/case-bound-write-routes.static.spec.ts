@@ -205,6 +205,7 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["POST /case-instruments", "KAPILI", ""],
     ["POST /case-instruments/chain/analyze", "DOSYA_DISI", "gövdeden saf kambiyo zinciri analizi; DB okumaz / yazmaz"],
     ["PUT /case-instruments/:id", "KAPILI", ""],
+    ["PUT /case-instruments/:id/presentment-day", "KAPILI", ""],
     ["DELETE /case-instruments/:id", "KAPILI", ""],
   ],
   "case-judgment/case-judgment.controller.ts": [

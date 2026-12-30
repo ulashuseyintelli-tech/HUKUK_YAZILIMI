@@ -4,6 +4,7 @@ import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/vi
 import { CaseViewScoped, CaseViewScopedBy, CaseViewScopedByObject } from '../case/case-view-scope.guard';
 import { CaseInstrumentService, CreateInstrumentDto, UpdateInstrumentDto } from './case-instrument.service';
 import { AnalyzeChainDto } from './dto/analyze-chain.dto';
+import { CheckPresentmentDayDto } from './dto/check-presentment-day.dto';
 
 @Controller('case-instruments')
 // F02-D / J-27: VIEWER yazma reddi (kapalı kural; B4/B6 yüklemi). Saf zincir analizi POST'u açık kalır.
@@ -63,6 +64,16 @@ export class CaseInstrumentController {
   @Put(':id')
   async update(@Request() req: any, @Param('id') id: string, @Body() dto: UpdateInstrumentDto) {
     return this.service.update(req.user.tenantId, id, dto);
+  }
+
+  /**
+   * Açılmış dosyada çekin ibraz günü (dayanağıyla; denetim kaydı kalır)
+   * PUT /api/case-instruments/:id/presentment-day
+   */
+  @CaseViewScopedByObject("caseInstrument", "id")
+  @Put(':id/presentment-day')
+  async setPresentmentDay(@Request() req: any, @Param('id') id: string, @Body() dto: CheckPresentmentDayDto) {
+    return this.service.setPresentmentDay(req.user.tenantId, id, req.user.id, dto);
   }
 
   /**

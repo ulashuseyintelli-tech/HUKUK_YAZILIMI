@@ -66,6 +66,7 @@ const EXPECTED_WRITES: Record<string, CaseViewScopeObjectMeta> = {
   "PUT case-collaterals/:id": { kind: "caseCollateral", param: "id" },
   "DELETE case-collaterals/:id": { kind: "caseCollateral", param: "id" },
   "PUT case-instruments/:id": { kind: "caseInstrument", param: "id" },
+  "PUT case-instruments/:id/presentment-day": { kind: "caseInstrument", param: "id" }, // açılmış dosyada çek ibraz günü
   "DELETE case-instruments/:id": { kind: "caseInstrument", param: "id" },
   "PUT case-judgments/:id": { kind: "caseJudgment", param: "id" },
   "DELETE case-judgments/:id": { kind: "caseJudgment", param: "id" },
@@ -74,8 +75,8 @@ const EXPECTED_WRITES: Record<string, CaseViewScopeObjectMeta> = {
 };
 
 describe("F02 P3-D3b-2 — kendi kimlikli dosya nesnesi okuma rota envanteri (fail-closed)", () => {
-  it("envanter boş değil: beş controller okundu (25 + 6 uç)", () => {
-    expect(ALL.length).toBe(31);
+  it("envanter boş değil: beş controller okundu (26 + 6 uç)", () => {
+    expect(ALL.length).toBe(32);
     expect(ALL.filter((r) => r.ctrl === "case-fee-agreements")).toHaveLength(6);
   });
 

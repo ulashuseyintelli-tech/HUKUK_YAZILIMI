@@ -170,6 +170,17 @@ describeDb("K-EK-09 — dosya kayıtları (teminat, çek / senet, ilam, kira) ya
       expect(await rows(r)).toEqual(before);
     });
 
+    it("çek ibraz günü: görünmeyen kayıt = olmayan = aynı 404; VIEWER 403; dosyayı gören ve mali izinli kişi yazar", async () => {
+      const r = RECORDS[1];
+      const [own, hidden] = [await seed(r, "c4"), await seed(r, "c6")];
+      const body = { presentmentDate: "2026-02-02", sourceReference: "Sentetik şerh" };
+      const before = await rows(r);
+      for (const id of [hidden, w.missing]) expectHiddenResponse(await put(w.u.link, `${r.path}/${id}/presentment-day`, body), nf(r), [w.c.c6]);
+      expect((await put(w.u.viewer, `${r.path}/${own}/presentment-day`, body)).body.code).toBe("VIEWER_WRITE_DENIED");
+      expect(await rows(r)).toEqual(before);
+      expect((await put(w.u.link, `${r.path}/${own}/presentment-day`, body)).status).toBe(200);
+    });
+
     it("saf kambiyo zinciri analizi dosyaya bağlı değildir: ilişkisiz kişiye ve VIEWER'a açık kalır, satır yazmaz", async () => {
       const before = await rows(RECORDS[1]);
       const chain = { nodes: [{ role: "DRAWER", party: { name: "Sentetik", type: "INDIVIDUAL" }, position: 0, provenance: { source: "MANUAL", confidence: 1 } }] };

@@ -18,6 +18,7 @@ import {
 } from "@/lib/interest-type-resolver";
 import { interestTypeOptions, useInterestTypeCatalog } from "@/lib/interest-type-catalog";
 import { trDay } from "@/lib/claim-rate-records";
+import { CheckPresentmentDays } from "./CheckPresentmentDays";
 import { FeeDayModal, issueDateSourceOf, PaymentConversionModal, RateScheduleModal, type ClaimRecordItem } from "./ClaimRecordModals";
 import type { AnaparasizKalemDokumu } from "@/hooks/useCaseCalculation";
 import {
@@ -50,6 +51,8 @@ const isOpenClaim = (item: { status: string | null }) => item.status === "ACTIVE
 interface ClaimItem extends ClaimRecordItem {
   id: string;
   itemType: string;
+  /** Kalemin bağlı olduğu çek / senet kaydı. */
+  instrumentId?: string | null;
   amount: number;
   currency: string;
   description?: string;
@@ -535,6 +538,10 @@ export function ClaimItemPanel({
       </div>
       )}
 
+
+      {metadataEdit && items.some((item) => item.instrumentId) && (
+        <CheckPresentmentDays caseId={caseId} onSaved={async () => { await onMetadataEditSuccess?.(); }} />
+      )}
 
       {/* Alacak Kalemleri Listesi */}
       <div className="bg-white rounded-xl border overflow-hidden">
