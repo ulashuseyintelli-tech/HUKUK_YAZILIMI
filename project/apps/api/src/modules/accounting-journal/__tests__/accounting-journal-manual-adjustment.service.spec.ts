@@ -29,9 +29,10 @@ function echoFound(ownedIds?: string[]) {
 }
 
 function buildDb(opts: any = {}) {
-  const tx: any = { __tx: true };
+  const user = { findFirst: jest.fn().mockResolvedValue('user' in opts ? opts.user : PARTNER) };
+  const tx: any = { __tx: true, user, $queryRaw: financeDb.$queryRaw }; // rütbe, işlem içinde satırlar kilitlenip yeniden okunur
   const prisma: any = {
-    user: { findFirst: jest.fn().mockResolvedValue('user' in opts ? opts.user : PARTNER) },
+    user,
     permissionGrant: financeDb.permissionGrant,
     $queryRaw: financeDb.$queryRaw,
     case: { findMany: echoFound(opts.ownedCaseIds), count: financeDb.case.count },

@@ -9,6 +9,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { lockExecutionActorRows } from '../office-approval/office-approval-execution-authority';
 import { isOfficeAdminCapacity, capacityFromUser } from '../policy-engine/effective-permission-mapping';
 import { PrismaService } from '../../prisma/prisma.service';
 import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
@@ -110,6 +111,8 @@ export class AccountingJournalReversalService {
 
     return this.prisma.$transaction(async (tx) => {
       await assertClientFinanceOfRecordInTx(tx, normalized.tenantId, normalized.actorUserId, 'accountingJournalEntry', normalized.originalJournalEntryId); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür
+      await lockExecutionActorRows(tx, normalized.actorUserId);
+      await this.assertOfficeAdmin(normalized.tenantId, normalized.actorUserId, tx); // rütbe, kapıdan sonra düşürüldüyse burada görülür
       await assertNotExpensePayment(tx, normalized.tenantId, normalized.originalJournalEntryId);
       const txResult = await reverseAccountingJournalEntryInTransaction(
         tx,
@@ -171,8 +174,8 @@ export class AccountingJournalReversalService {
     await assertJournalFinanceVisible(this.prisma, tenantId, actorUserId, references);
   }
 
-  private async assertOfficeAdmin(tenantId: string, actorUserId: string): Promise<void> {
-    const user = await this.prisma.user.findFirst({
+  private async assertOfficeAdmin(tenantId: string, actorUserId: string, db: Prisma.TransactionClient = this.prisma): Promise<void> {
+    const user = await db.user.findFirst({
       where: { id: actorUserId, tenantId, isActive: true },
       select: {
         id: true,

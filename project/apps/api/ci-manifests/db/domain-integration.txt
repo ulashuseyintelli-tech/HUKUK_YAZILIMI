@@ -665,6 +665,7 @@ src/modules/work-scope-permission/__tests__/second-finance-approver.http.db-gate
 src/modules/work-scope-permission/__tests__/departure-finance-lock.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/finance-permission-recheck-remaining-writes.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/finance-permission-recheck-under-lock.http.db-gated.integration.spec.ts
+src/modules/work-scope-permission/__tests__/finance-rank-recheck-under-lock.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/portal-access-statement-address-finance.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/shared-case-authority-lifecycle.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/client-finance-owner-58-62.http.db-gated.integration.spec.ts

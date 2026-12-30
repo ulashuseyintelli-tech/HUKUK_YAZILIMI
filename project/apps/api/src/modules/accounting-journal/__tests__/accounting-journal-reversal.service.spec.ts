@@ -76,7 +76,9 @@ function originalJournalEntry(overrides: any = {}) {
 }
 
 function buildDb(opts: any = {}) {
+  const user = { findFirst: jest.fn().mockResolvedValue('user' in opts ? opts.user : PARTNER) };
   const tx: any = {
+    user, $queryRaw: financeDb.$queryRaw, // rütbe, işlem içinde satırlar kilitlenip yeniden okunur
     accountingJournalEntry: {
       findFirst: jest.fn().mockImplementation(async ({ where }: any) => {
         const original = 'original' in opts ? opts.original : originalJournalEntry();
@@ -85,7 +87,7 @@ function buildDb(opts: any = {}) {
     },
   };
   const prisma: any = {
-    user: { findFirst: jest.fn().mockResolvedValue('user' in opts ? opts.user : PARTNER) },
+    user,
     ...financeDb,
     // Kaydın dosya ve müvekkilleri işlemden önce, mali izin denetimi için okunur.
     accountingJournalEntry: { findFirst: jest.fn().mockResolvedValue('original' in opts ? opts.original : originalJournalEntry()) },
