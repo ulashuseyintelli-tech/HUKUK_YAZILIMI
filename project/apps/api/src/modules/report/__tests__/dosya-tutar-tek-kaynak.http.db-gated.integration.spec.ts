@@ -54,6 +54,7 @@ const ORNEKLER: Ornek[] = [
   { ad: 'hesabı duran (faiz türü yok)', dosya: { metadata: {} , type: 'BOND', proceedingType: 'CAMBIO' }, kalemler: [{ tutar: 36_500, ek: { interestStartDate: gun(TAKIP), interestStartDateProvenance: 'MANUAL_LAWYER_CONFIRMED' } }, masraf], hesaplanir: false },
   { ad: 'hesabı duran ve ödemeli (oran yok)', kalemler: [{ tutar: 36_500, ek: { ...yasal, interestStartDate: gun('2020-01-01') } }], odeme: 5_000, hesaplanir: false, takipBelgesiFarki: 36_500 },
   { ad: 'faizi takipten önce başlayan, takip öncesi faiz kaydı olmayan', kalemler: [{ tutar: 36_500, ek: { ...yasal, interestStartDate: gun('2026-07-01') } }], hesaplanir: true, takipBelgesiFarki: 36_500 },
+  { ad: 'iptal ve feragat edilmiş kalemli', kalemler: [{ tutar: 36_500, ek: yasal }, { tutar: 9_000, ek: { ...yasal, status: 'CANCELLED' } }, { tutar: 777.43, ek: { ...yasal, status: 'WAIVED' } }], hesaplanir: true },
 ];
 
 /** Bir uçta dosyanın borcu anlamına gelen alanlar. Kalem düzeyindeki tutarlar ve gölge karşılaştırma blokları borç sayılmaz. */
@@ -206,6 +207,21 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     // BİLİNEN FARK: bildirim tahsilatı düşmez, kalan borcu değil toplam borcu yazar (T-01). Düzeltilince burası `kalan` olur.
     const bildirimTutari = ornek.takipBelgesiFarki && toplam !== null ? iki(ornek.takipBelgesiFarki + motor.takipSonrasiFaiz) : tekToplam ? toplam : null;
     expect(belgeTutari(bildirim, bildirimTutari)).toBe('uyumlu');
+
+    // Dosya listeleri: alacak toplamı iptal / feragat edilen kalemi saymaz; öteki para birimi dosya parasına katılmaz
+    const alacaklar = new Map<string, number>();
+    for (const k of ornek.kalemler) if (!['CANCELLED', 'WAIVED'].includes(String(k.ek?.status))) alacaklar.set(k.paraBirimi ?? paraBirimi, iki((alacaklar.get(k.paraBirimi ?? paraBirimi) ?? 0) + k.tutar));
+    const claimTotals = [...alacaklar].map(([currency, total]) => ({ currency, total })).sort((x, y) => (x.currency < y.currency ? -1 : 1));
+    for (const yol of ['/cases?limit=100', `/clients/${clientId}/cases`]) {
+      const b = await govde(yol);
+      const satir = (b.data ?? b.cases ?? b).find((c: { id: string }) => c.id === caseId);
+      expect([yol, satir.totalClaim, satir.claimTotals]).toEqual([yol, claimTotals.length === 1 ? claimTotals[0].total : null, claimTotals]);
+    }
+    // Özet motoru: asıl alacak yalnız dosya para biriminden; öteki borç ayrıca ve raporla aynı
+    const ozetMotoru = await govde(`/summary-engine/case/${caseId}`);
+    const satirTutari = (key: string) => ozetMotoru.sections.flatMap((x: any) => x.lines).find((x: any) => x.key === key).amount;
+    expect([satirTutari('principal_line'), ozetMotoru.otherCurrencies]).toEqual([motor.asilAlacak, rapor.otherCurrencies.map(({ totalCollected: _t, ...x }: any) => x)]);
+    expect(ozetMotoru.sections.find((x: any) => x.key === 'toplam').sectionTotal).toBe(kalan);
 
     // Liste ve ayrıntı uçlarında borç alanı yoktur; bir gün eklenirse raporun kalanı ya da toplamı olmak zorundadır
     const izinli = [toplam, kalan, ...rapor.otherCurrencies.flatMap((x: { totalClaim: number | null; remainingDebt: number | null }) => [x.totalClaim, x.remainingDebt])];

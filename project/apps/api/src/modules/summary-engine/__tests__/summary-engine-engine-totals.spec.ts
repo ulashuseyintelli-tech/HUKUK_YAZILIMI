@@ -9,8 +9,8 @@ const engineRow = {
     finalDebtStates: [{ claimId: 'k', currency: 'TRY', principal: 1000, accruedInterest: 26 }],
   },
 };
-async function service(currencyResults: unknown[] | null) {
-  const prisma = { case: { findFirst: jest.fn(async () => ({ currency: 'TRY', claimItems: [item('PRINCIPAL', 1000, 7)], ledgerEntries: [] })) } };
+async function service(currencyResults: unknown[] | null, extraItems: unknown[] = []) {
+  const prisma = { case: { findFirst: jest.fn(async () => ({ currency: 'TRY', claimItems: [item('PRINCIPAL', 1000, 7), ...extraItems], ledgerEntries: [] })) } };
   const balance = currencyResults && { computeCaseBalance: jest.fn(async () => ({ asOfDate: '2026-12-28', currencyResults, feeProjection: { groups: [] }, diagnostics: { fatal: [], perCurrency: [], assembler: [] } })) };
   const summary = new SummaryEngineService(prisma as never, {} as never, undefined, (balance ?? undefined) as never);
   await summary.onModuleInit();
@@ -39,6 +39,15 @@ describe('özet motoru: faiz, toplam ve kalan borç hesap motorundan', () => {
     expect(r.alternativeScenarios.length).toBeGreaterThan(0);
     expect(r.alternativeScenarios.every((s) => s.amount === null)).toBe(true);
     expect(r.unavailableReason).toMatch(/faiz/i);
+  });
+
+  it('öteki para birimindeki kalem dosya parasına katılmaz; ayrı bildirilir, bölüm toplamı kalan borçtur', async () => {
+    const usd = { ...engineRow, currency: 'USD', result: { ...engineRow.result, finalDebtStates: [{ claimId: 'u', currency: 'USD', principal: 1000, accruedInterest: 26 }] } };
+    const { summary } = await service([engineRow, usd], [{ ...item('PRINCIPAL', 777.43), id: 'u', currency: 'USD' }]);
+    const r = await summary.calculateSummary('t', 'c', new Date('2026-12-28'));
+    expect(lines(r)).toMatchObject({ principal_line: 1000, takip_tutari_line: 1011 });
+    expect(r.otherCurrencies).toEqual([expect.objectContaining({ currency: 'USD', remainingDebt: 1026 })]);
+    expect(r.sections.find((s) => s.key === 'toplam')!.sectionTotal).toBe(1026);
   });
 
   it('gölge karşılaştırmanın okuduğu eski özet değişmez ve motora sormaz', async () => {

@@ -18,7 +18,7 @@ import { mapItemTypeToAncillary as classifierMapAncillary, isCostItemType } from
 import { ClaimItemService } from '../claim-item/claim-item.service';
 import { turkeyToday } from '../../common/turkey-calendar';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
-import { debtUnavailableReason, readCaseDebt } from '../report/report-interest';
+import { debtUnavailableReason, readCaseDebt, type ReportOtherCurrency } from '../report/report-interest';
 import { PayerLiabilityScopeError, scopeItemsToPayer } from '../claim-item/payer-liability-scope';
 import { buildCapacityViewItems, fromKurus, toKurus } from '../claim-liability/claim-liability.domain';
 import {
@@ -136,6 +136,8 @@ export interface SummaryResult {
     sonBorc: number | null;
   };
   unavailableReason?: string;
+  /** Dosya para birimi dışındaki borçlar (borç raporuyla aynı); satırlara ve toplamlara katılmaz. */
+  otherCurrencies?: ReportOtherCurrency[];
   alternativeScenarios: Array<{
     rate: number;
     label: string;
@@ -325,15 +327,15 @@ export class SummaryEngineService implements OnModuleInit {
   async calculateSummary(tenantId: string, caseId: string, asOfDate?: Date): Promise<SummaryResult> {
     const day = asOfDate?.toISOString().slice(0, 10) ?? turkeyToday();
     const record = await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { currency: true } });
-    const { interest } = await readCaseDebt(this.caseBalance, tenantId, caseId, record?.currency || 'TRY', day);
+    const { interest, others } = await readCaseDebt(this.caseBalance, tenantId, caseId, record?.currency || 'TRY', day);
     const unavailableReason = debtUnavailableReason(interest);
     const summary = await this.buildSummary(tenantId, caseId, asOfDate, {
       pre_interest_line: interest.available ? Math.round((interest.total - interest.sinceFiling) * 100) / 100 : null,
       post_filing_interest_line: interest.available ? interest.sinceFiling : null,
       total_gross_debt_line: interest.available ? interest.totals?.totalClaim ?? null : null,
       final_balance_line: interest.available ? interest.totals?.remainingDebt ?? null : null,
-    });
-    return { ...summary, ...(unavailableReason ? { unavailableReason } : {}) };
+    }, true);
+    return { ...summary, otherCurrencies: others, ...(unavailableReason ? { unavailableReason } : {}) };
   }
 
   /**
@@ -351,6 +353,7 @@ export class SummaryEngineService implements OnModuleInit {
     caseId: string,
     asOfDate: Date | undefined,
     fromEngine: Readonly<Record<string, number | null>>,
+    caseCurrencyOnly = false,
   ): Promise<SummaryResult> {
     const effectiveDate = asOfDate || new Date();
 
@@ -374,7 +377,7 @@ export class SummaryEngineService implements OnModuleInit {
     }
 
     const currency = caseRecord.currency || 'TRY';
-    const items = caseRecord.claimItems || [];
+    const items = (caseRecord.claimItems || []).filter((item) => !caseCurrencyOnly || (item.currency || currency) === currency);
 
     // Kalemleri özet formatına dönüştür
     const itemSummaries: ClaimItemSummary[] = items.map(item => {
@@ -442,6 +445,9 @@ export class SummaryEngineService implements OnModuleInit {
           }
         }
 
+        // Kendi toplam satırını taşıyan bölümde satırlar yeniden toplanmaz (borç + tahsilat + kalan bir tutar değildir)
+        const last = section.lines[section.lines.length - 1];
+        if (last?.amount.sum_of_keys || last?.amount.subtract) sectionResult.sectionTotal = lineResults[last.key];
         sections.push(sectionResult);
       }
     }
