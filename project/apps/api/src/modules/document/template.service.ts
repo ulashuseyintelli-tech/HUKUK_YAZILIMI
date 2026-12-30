@@ -1,5 +1,6 @@
 import { Injectable } from "@nestjs/common";
 import { TDocumentDefinitions, Content } from "pdfmake/interfaces";
+import { isSpecialPaymentOrderPath, paymentOrderNotice, SPECIAL_PATH_TITLES, type PaymentOrderPath } from "../template-engine/payment-order-notice";
 
 export interface DocumentData {
   fileNumber: string;
@@ -51,29 +52,8 @@ export interface DocumentData {
 
 @Injectable()
 export class TemplateService {
-  /**
-   * Ödeme emrinin yasal süreleri: ilamsız haciz yolunda İİK m. 60, 62 (ödeme, itiraz ve mal beyanı 7 gün, icra dairesi);
-   * kambiyo senetlerine özgü haciz yolunda m. 168 (ödeme 10 gün; şikâyet, imza ve borca itiraz 5 gün, icra mahkemesi).
-   */
-  private paymentOrderWarning(kambiyo: boolean): Content {
-    const gun = (text: string) => ({ text, bold: true });
-    return {
-      text: kambiyo
-        ? [
-            "İşbu ödeme emrinin tebliğinden itibaren ", gun("10 GÜN"), " içinde yukarıda yazılı borcu ve takip masraflarını icra dairesinin banka hesabına ödemeniz; takibin dayanağı senet kambiyo senedi niteliğinde değilse ",
-            gun("5 GÜN"), " içinde icra mahkemesine şikâyet etmeniz; senetteki imza size ait değilse bunu ", gun("5 GÜN"), " içinde açıkça bir dilekçe ile icra mahkemesine bildirmeniz; borçlu olmadığınıza, borcun ödendiğine, süre verildiğine, zamanaşımına ya da yetkiye ilişkin itirazınızı sebepleriyle birlikte ",
-            gun("5 GÜN"), " içinde bir dilekçe ile icra mahkemesine bildirmeniz; itiraz etmez ve borcu ödemezseniz ", gun("10 GÜN"), " içinde mal beyanında bulunmanız gerektiği, icra mahkemesinden itirazınızın kabulüne dair karar getirmediğiniz takdirde cebri icraya devam olunacağı ihtar olunur.",
-          ]
-        : [
-            "İşbu ödeme emrinin tebliğinden itibaren ", gun("7 GÜN"), " içinde yukarıda yazılı borcu ve takip masraflarını icra dairesinin banka hesabına ödemeniz, senetteki imzaya, borcun tamamına veya bir kısmına ya da alacaklının takip hakkına itirazınız varsa bunu ",
-            gun("aynı süre içinde"), " icra dairesine bildirmeniz, itiraz etmezseniz yine bu süre içinde mal beyanında bulunmanız gerektiği, borç ödenmez veya itiraz olunmazsa cebri icraya devam olunacağı ihtar olunur.",
-          ],
-      style: "warning",
-    };
-  }
-
   // Ödeme Emri şablonu
-  getPaymentOrderTemplate(data: DocumentData, kambiyo = false, demand = ''): TDocumentDefinitions {
+  getPaymentOrderTemplate(data: DocumentData, path: PaymentOrderPath = 'ILAMSIZ', demand = ''): TDocumentDefinitions {
     const today = new Date().toLocaleDateString("tr-TR");
 
     return {
@@ -85,6 +65,7 @@ export class TemplateService {
         { text: `Tarih: ${today}`, alignment: "right" },
         { text: "\n\n" },
         { text: "ÖDEME EMRİ", style: "title", alignment: "center" },
+        ...(isSpecialPaymentOrderPath(path) ? [{ text: SPECIAL_PATH_TITLES[path], alignment: "center" as const }] : []),
         { text: "\n\n" },
 
         // Alacaklı bilgileri
@@ -139,7 +120,7 @@ export class TemplateService {
         { text: "\n\n" },
 
         // Uyarı metni
-        this.paymentOrderWarning(kambiyo),
+        { text: paymentOrderNotice(path).map((part) => ({ ...part })), style: "warning" },
         { text: "\n\n" },
 
         // İcra Dairesi Hesap Bilgileri

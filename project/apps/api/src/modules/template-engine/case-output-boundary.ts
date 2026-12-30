@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import type { PrismaClient } from '@prisma/client';
 import { CLAIM_ITEM_TARGET_TYPE, type ClaimItemHighImpactSavedIntent } from '../claim-item/claim-item-approval.constants';
 import { DOCUMENT_KIND_UNCLEAR_CODE, DOCUMENT_KIND_UNCLEAR_MESSAGE, hasIlamRecord, PROCEEDING_PATH_REQUIRED_CODE, RENT_MISSING_CODE, unselectedPathReason } from './case-document-requirements';
+import { resolvePaymentOrderPath, type PaymentOrderPath } from './payment-order-notice';
 import { hasRentMark, isKambiyoKind, ProceedingSelectionWarning, resolveProceedingSelection } from './template-case-classification';
 
 /**
@@ -32,7 +33,7 @@ async function loadSelection(prisma: CaseReader, caseId: string, tenantId: strin
   const row = (await prisma.case.findFirst({
     where: { id: caseId, tenantId },
     select: {
-      type: true, subCategory: true, subType: true, proceedingType: true, executionPath: true,
+      type: true, subCategory: true, subType: true, proceedingType: true, executionPath: true, bankruptcyType: true, judgmentExecutionType: true,
       takipTuru: { select: { code: true } }, formType: true,
       claimItems: { select: { metadata: true, status: true, isVirtual: true, sourceDocumentType: true } },
     },
@@ -95,14 +96,14 @@ export async function findIlamRecordWarning(reader: unknown, caseId: string, ten
   return hasIlamRecord({ judgments, claimItems: loaded.row.claimItems }) ? ILAMSIZ_WITH_ILAM_RECORD_MESSAGE : null;
 }
 
-/** Dosyanın takip yolu kambiyo senetlerine özgü haciz yolu mu (ödeme emrindeki yasal süreler buna göre değişir). */
+/** Dosyanın ödeme emri hangi yolun yasal süreleriyle yazılır; yol belirsizse belge nedeniyle durur. Dosya bu büroda yoksa null. */
 /// <remarks>
 /// Çağrıldığı yerler:
-///  - DocumentService.generatePaymentOrder()
+///  - DocumentService.generatePaymentOrder(), DocumentTemplateService.generateDocument() (kayıtlı ödeme emri şablonu)
 /// </remarks>
-export async function isKambiyoCase(reader: unknown, caseId: string, tenantId?: string): Promise<boolean> {
+export async function readPaymentOrderPath(reader: unknown, caseId: string, tenantId?: string): Promise<PaymentOrderPath | null> {
   const loaded = tenantId ? await loadSelection(reader as CaseReader, caseId, tenantId) : null;
-  return loaded !== null && isKambiyoKind(loaded.selection.kind);
+  return loaded && resolvePaymentOrderPath(loaded.source, loaded.selection);
 }
 
 /// <remarks>
