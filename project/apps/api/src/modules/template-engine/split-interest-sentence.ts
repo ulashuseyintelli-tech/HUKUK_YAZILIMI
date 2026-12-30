@@ -54,20 +54,52 @@ export function splitInterestDemand(items: ReadonlyArray<InterestDemandItem & { 
   return mixed ? { withInterest: part(demanding), withoutInterest: part(others) } : null;
 }
 
+const SENTENCE_HEAD = /icra gideri, vek\.ücr\.(, %10 çek tazminatı)? ve (takip|vade) tarihinden itibaren asıl alacağa işleyecek /g;
+const COLLECTION_PHRASE = 'faizi ile tahsili';
+const SENTENCE_END = ' talebidir.';
+
 /** Takip talebinin tek cümlesini faizli ve faizsiz kısım ayrı görünecek biçimde yazar; cümlenin geri kalanı (saklı haklar, TBK 100) aynen kalır. */
 export function withSplitInterestSentence(text: string, split: SplitInterestDemand, money: (amount: number) => string): string {
-  return text.replace(
-    /icra gideri, vek\.ücr\.(, %10 çek tazminatı)? ve (takip|vade) tarihinden itibaren asıl alacağa işleyecek (.*?) ?faizi ile tahsili(.*?) talebidir\./g,
-    (_match, penalty: string | undefined, start: string, rate: string, more: string) => {
-      const costs = penalty ? 'icra gideri, vek.ücr. ve %10 çek tazminatı ile' : 'icra gideri ve vek.ücr. ile';
-      const rest =
-        split.withoutInterest.amount > 0
-          ? ` Kalan ${money(split.withoutInterest.amount)} (${split.withoutInterest.labels.join(', ')}) için faiz istenmemektedir.`
-          : '';
-      return (
-        `${costs} tahsili${more}; yalnız ${money(split.withInterest.amount)} tutarındaki kısmına (${split.withInterest.labels.join(', ')}) ` +
-        `${start} tarihinden itibaren ${rate} faiz işletilmesi talebidir.${rest}`
-      );
-    },
+  // Cümle satır sınırını aşmaz; satır satır ve tek geçişte aranır (iç içe tembel arama uzun metinde çok yavaşlardı)
+  return text
+    .split(/([\n\r\u2028\u2029])/)
+    .map((line) => splitSentencesInLine(line, split, money))
+    .join('');
+}
+
+function splitSentencesInLine(line: string, split: SplitInterestDemand, money: (amount: number) => string): string {
+  let out = '';
+  let position = 0;
+  for (const head of line.matchAll(SENTENCE_HEAD)) {
+    if (head.index < position) continue;
+    const rateStart = head.index + head[0].length;
+    const phrase = line.indexOf(COLLECTION_PHRASE, rateStart);
+    const end = phrase < 0 ? -1 : line.indexOf(SENTENCE_END, phrase + COLLECTION_PHRASE.length);
+    // Bu başlangıçtan sonra cümle sonu yoksa sonraki başlangıçlardan sonra da yoktur
+    if (end < 0) break;
+    const rate = line.slice(rateStart, phrase).replace(/ $/, '');
+    const more = line.slice(phrase + COLLECTION_PHRASE.length, end);
+    out += line.slice(position, head.index) + splitSentence(head[1], head[2], rate, more, split, money);
+    position = end + SENTENCE_END.length;
+  }
+  return out + line.slice(position);
+}
+
+function splitSentence(
+  penalty: string | undefined,
+  start: string,
+  rate: string,
+  more: string,
+  split: SplitInterestDemand,
+  money: (amount: number) => string,
+): string {
+  const costs = penalty ? 'icra gideri, vek.ücr. ve %10 çek tazminatı ile' : 'icra gideri ve vek.ücr. ile';
+  const rest =
+    split.withoutInterest.amount > 0
+      ? ` Kalan ${money(split.withoutInterest.amount)} (${split.withoutInterest.labels.join(', ')}) için faiz istenmemektedir.`
+      : '';
+  return (
+    `${costs} tahsili${more}; yalnız ${money(split.withInterest.amount)} tutarındaki kısmına (${split.withInterest.labels.join(', ')}) ` +
+    `${start} tarihinden itibaren ${rate} faiz işletilmesi talebidir.${rest}`
   );
 }
