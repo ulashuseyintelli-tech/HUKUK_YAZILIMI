@@ -62,7 +62,12 @@ export async function readFinanceAuthority(db: Db, tenantId: string, now = new D
   return { managerUserId, secondApproverUserId: second && await areProvenDistinctPeople(db, tenantId, managerUserId, second) ? second : null };
 }
 
-/** `CHANGE`: hakkı yazan işlem (tek başına). `USE`: hakka dayanan onay / yürütme (birbirini bekletmez, değişikliği bekletir). */
+/**
+ * `CHANGE`: hakkı yazan ya da sona erdiren işlem (tek başına). `USE`: hakka dayanan onay / yürütme (birbirini bekletmez, değişikliği bekletir).
+ *
+ * <remarks>`CHANGE` ile çağrıldığı yerler: izin verme / geri alma ve ikinci yetkiliyi belirleme uçları, hesap kapatma (`runDeparture`:
+ * erişimi dondurma, avukat ve personel pasifleştirme).</remarks>
+ */
 export async function lockFinanceAuthorityInTx(tx: Db, tenantId: string, mode: 'CHANGE' | 'USE'): Promise<void> {
   const key = financeAuthorityLockKey(tenantId);
   if (mode === 'CHANGE') await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;

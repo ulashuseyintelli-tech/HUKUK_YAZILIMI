@@ -40,6 +40,7 @@ const build = (
   const existing = opts.existing === undefined ? EXISTING : opts.existing;
 
   const prisma: any = {
+    $executeRaw: jest.fn(async () => 1), // mali yetki kilidi (runDeparture)
     $queryRaw: jest.fn(async (sql: TemplateStringsArray) =>
       sql.join('?').includes('"StaffMember"') ? [existing] : [{ id: 'u-linked' }]),
     case: { findFirst: jest.fn().mockResolvedValue(null) },
