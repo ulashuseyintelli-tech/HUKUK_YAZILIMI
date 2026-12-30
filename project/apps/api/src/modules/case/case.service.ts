@@ -6611,7 +6611,7 @@ export class CaseService {
     // K-07: ekranın okuduğu faiz, tahsilat ve borç toplamı faiz motorundan gelir; motor durursa tutar yerine neden yazılır.
     // Soru 19-A: tahsilat ayrımı doğrulanamıyorsa kalan borç motorun dökümünde de verilmez.
     const motorHesabi = !tahsilatAyrimiDogrulandi
-      ? { ...unavailableEngineAccount(hesapTarihi), gerekceler: ["Tahsilatın anapara / faiz ayrımı doğrulanamadı; kalan borç gösterilmiyor. Tahsilatın mahsup kaydı avukat incelemesi ister."] }
+      ? unavailableEngineAccount(hesapTarihi, { kod: "PAYMENT_SPLIT_UNVERIFIED", metin: "Tahsilatın anapara / faiz ayrımı doğrulanamadı; kalan borç gösterilmiyor. Tahsilatın mahsup kaydı avukat incelemesi ister." })
       : canonicalResolution.status === "OK"
       ? await loadEngineAccount(this.prisma, { tenantId, caseId, balance: canonicalResolution.balance })
       : unavailableEngineAccount(hesapTarihi);

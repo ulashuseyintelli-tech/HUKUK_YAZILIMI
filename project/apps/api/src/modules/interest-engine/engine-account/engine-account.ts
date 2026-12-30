@@ -64,10 +64,17 @@ export interface EngineAccountConvertedPayment {
   karsilik: number;
 }
 
+/** Hesabın yapılamama nedeni. Ekran `kod`a göre yön gösterir; `metin` kullanıcıya yazılan cümledir ve `gerekceler`de aynı sırayla durur. */
+export interface EngineReason {
+  kod: string;
+  metin: string;
+}
+
 export interface EngineAccountCurrency {
   paraBirimi: string;
   durum: 'HESAPLANDI' | 'HESAPLANMADI';
   gerekceler: string[];
+  nedenler: EngineReason[];
   /** Ödemelerden önceki asıl alacak. */
   asilAlacak: number;
   takipOncesiFaiz: number | null;
@@ -100,6 +107,7 @@ export interface EngineAccount {
   hesapGunu: string;
   /** Dosyanın bütününe ait neden (para birimine bağlı değil). */
   gerekceler: string[];
+  nedenler: EngineReason[];
   /** Hesaplanmayan bütün anapara için "faiz istenmiyor" beyanı kayıtlı: faiz bilinmiyor değil, istenmemiş. */
   faizIstenmiyor: boolean;
   paraBirimleri: EngineAccountCurrency[];
@@ -202,6 +210,15 @@ const FATAL_REASONS: Readonly<Record<string, string>> = {
   CURRENCY_UNSUPPORTED: 'Para birimi desteklenmeyen alacak ya da tahsilat kaydı var.',
 };
 
+/** Ödemenin varlığını söyleyen nedenler: mali izin aranmayan belgede olduğu gibi yazılmaz. */
+export const PAYMENT_REASON_CODES: ReadonlySet<string> = new Set([
+  'PAYMENT_BEFORE_FILING_WITH_RECORDED_INTEREST', 'FEE_DAY_MISSING', 'PAYMENT_CONVERSION_REQUIRED', 'FX_PAYMENT_BEFORE_CONVERSION',
+]);
+
+const reason = (kod: string, metin: string): EngineReason => ({ kod, metin });
+/** Aynı cümle bir kez yazılır; ilk kod kalır. */
+const uniqueReasons = (rows: EngineReason[]): EngineReason[] => rows.filter((row, i) => rows.findIndex((other) => other.metin === row.metin) === i);
+
 /** Tanı metnindeki kayıt kimlikleri (yalnız bütün sözcük) ve tür kodları kullanıcı adlarıyla değiştirilir. */
 function readable(message: string, labels: ReadonlyMap<string, string>): string {
   let text = message;
@@ -231,22 +248,23 @@ export function buildEngineAccount({ balance, rateRows = new Map(), itemLabels =
     };
     if (!result) {
       const items = unsimulated.filter((item) => item.currency === currency);
-      const messages = balance.diagnostics.perCurrency.filter((d) => d.currency === currency).map((d) => readable(d.message, itemLabels));
-      const gerekceler = [
+      const messages = balance.diagnostics.perCurrency.filter((d) => d.currency === currency).map((d) => reason(d.code, readable(d.message, itemLabels)));
+      const nedenler = uniqueReasons([
         row.interestStartsAfterAsOf
-          ? row.interestStartsAfterAsOf === 'ALL'
+          ? reason('INTEREST_STARTS_AFTER_AS_OF', row.interestStartsAfterAsOf === 'ALL'
             ? `Faiz, ${trDay(balance.asOfDate)} gününden sonra başlıyor; daha ileri bir hesap günü seçin.`
-            : `Alacaklardan bir kısmının faizi ${trDay(balance.asOfDate)} gününden sonra başlıyor; daha ileri bir hesap günü seçin.`
-          : SKIP_REASONS[row.skippedReason ?? ''] ?? 'Hesap yapılamadı.',
-        ...items.map((item) => `${itemLabels.get(item.claimItemId) ?? 'Alacak kalemi'}: ${ITEM_REASONS[item.reasonCode] ?? 'faiz ayarı çözülemedi'}.`),
+            : `Alacaklardan bir kısmının faizi ${trDay(balance.asOfDate)} gününden sonra başlıyor; daha ileri bir hesap günü seçin.`)
+          : reason(row.skippedReason ?? 'UNKNOWN', SKIP_REASONS[row.skippedReason ?? ''] ?? 'Hesap yapılamadı.'),
+        ...items.map((item) => reason(item.reasonCode, `${itemLabels.get(item.claimItemId) ?? 'Alacak kalemi'}: ${ITEM_REASONS[item.reasonCode] ?? 'faiz ayarı çözülemedi'}.`)),
         // Faiz türü yazılmamış kalemde bağlanan dosya türü (yasal) seçilmiş bir tür değildir
-        ...items.filter((item) => unconfirmedType.has(item.claimItemId)).map((item) => `${itemLabels.get(item.claimItemId) ?? 'Alacak kalemi'}: faiz türü yazılmamış; dosyanın varsayılan yasal faizi kesin seçim sayılmaz.`),
+        ...items.filter((item) => unconfirmedType.has(item.claimItemId)).map((item) => reason('CASE_INTEREST_TYPE_UNCONFIRMED', `${itemLabels.get(item.claimItemId) ?? 'Alacak kalemi'}: faiz türü yazılmamış; dosyanın varsayılan yasal faizi kesin seçim sayılmaz.`)),
         ...(row.interestStartsAfterAsOf || row.skippedReason === 'NO_PRINCIPAL_BASIS' ? [] : messages),
-      ];
+      ]);
       return {
         paraBirimi: currency,
         durum: 'HESAPLANMADI',
-        gerekceler: [...new Set(gerekceler)],
+        gerekceler: nedenler.map((row) => row.metin),
+        nedenler,
         asilAlacak: round2(row.grossPrincipal + (row.unsimulatedPrincipal ?? 0)),
         takipOncesiFaiz: null,
         takipSonrasiFaiz: null,
@@ -305,6 +323,7 @@ export function buildEngineAccount({ balance, rateRows = new Map(), itemLabels =
       paraBirimi: currency,
       durum: 'HESAPLANDI',
       gerekceler: [],
+      nedenler: [],
       asilAlacak: round2(row.grossPrincipal),
       takipOncesiFaiz: result.preEnforcementInterest ?? null,
       takipSonrasiFaiz: result.postEnforcementInterest ?? null,
@@ -323,12 +342,13 @@ export function buildEngineAccount({ balance, rateRows = new Map(), itemLabels =
   });
 
   const computed = paraBirimleri.filter((row) => row.durum === 'HESAPLANDI').length;
-  const gerekceler = balance.diagnostics.fatal.map((d) => FATAL_REASONS[d.code]).filter((text): text is string => Boolean(text));
-  if (paraBirimleri.length === 0 && gerekceler.length === 0) gerekceler.push('Dosyada hesaplanacak alacak kalemi yok.');
+  const nedenler = uniqueReasons(balance.diagnostics.fatal.filter((d) => FATAL_REASONS[d.code]).map((d) => reason(d.code, FATAL_REASONS[d.code])));
+  if (paraBirimleri.length === 0 && nedenler.length === 0) nedenler.push(reason('NO_CLAIM_ITEM', 'Dosyada hesaplanacak alacak kalemi yok.'));
   return {
     durum: computed === 0 ? 'HESAPLANMADI' : computed === paraBirimleri.length ? 'HESAPLANDI' : 'KISMEN',
     hesapGunu: balance.asOfDate,
-    gerekceler: [...new Set(gerekceler)],
+    gerekceler: nedenler.map((row) => row.metin),
+    nedenler,
     faizIstenmiyor:
       computed === 0 && unsimulated.length > 0 && unsimulated.every((item) => item.kind === 'NON_ACCRUING') &&
       paraBirimleri.every((row) => unsimulated.some((item) => item.currency === row.paraBirimi)),
@@ -404,10 +424,14 @@ function feeInterestWarnings(
 }
 
 /** Hesap servisi yanıt vermediğinde: tutar yok, neden var. */
-export const unavailableEngineAccount = (hesapGunu: string): EngineAccount => ({
+export const unavailableEngineAccount = (
+  hesapGunu: string,
+  neden: EngineReason = { kod: 'ENGINE_UNAVAILABLE', metin: 'Faiz motoru yanıt vermedi. Yeniden hesaplayın; sürerse sistem yöneticinize başvurun.' },
+): EngineAccount => ({
   durum: 'HESAPLANMADI',
   hesapGunu,
-  gerekceler: ['Faiz motoru yanıt vermedi. Yeniden hesaplayın; sürerse sistem yöneticinize başvurun.'],
+  gerekceler: [neden.metin],
+  nedenler: [neden],
   faizIstenmiyor: false,
   paraBirimleri: [],
   motorSurumu: null,

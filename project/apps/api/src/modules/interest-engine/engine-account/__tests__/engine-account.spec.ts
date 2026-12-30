@@ -199,6 +199,9 @@ describe('dosya hesabının dökümü', () => {
     expect(text).toContain('Asıl Alacak — Kira');
     expect(text).toContain('2026-01-01');
     expect(text).not.toMatch(/cmkalem1|LEGAL_3095|RATE_COVERAGE/);
+    // Her neden koduyla da döner; cümleler `gerekceler` ile aynı sıradadır
+    expect(row.nedenler.map((neden) => neden.kod)).toEqual(['INTEREST_UNRESOLVED', 'RATE_COVERAGE_MISSING', 'RATE_COVERAGE_MISSING']);
+    expect(row.nedenler.map((neden) => neden.metin)).toEqual(row.gerekceler);
   });
 
   // E-2: ön izlemede reddedilen tür dosya hesabında da hesaplanmaz; oran satırı bulunsa bile
@@ -230,6 +233,6 @@ describe('dosya hesabının dökümü', () => {
 
   it('alacak yoksa boş dosya gerekçesi döner', async () => {
     const { account: result } = await account([]);
-    expect(result).toMatchObject({ durum: 'HESAPLANMADI', paraBirimleri: [], gerekceler: ['Dosyada hesaplanacak alacak kalemi yok.'] });
+    expect(result).toMatchObject({ durum: 'HESAPLANMADI', paraBirimleri: [], gerekceler: ['Dosyada hesaplanacak alacak kalemi yok.'], nedenler: [{ kod: 'NO_CLAIM_ITEM', metin: 'Dosyada hesaplanacak alacak kalemi yok.' }] });
   });
 });
