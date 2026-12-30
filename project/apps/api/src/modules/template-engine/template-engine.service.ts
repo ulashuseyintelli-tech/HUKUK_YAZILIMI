@@ -62,7 +62,7 @@ import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
 import { claimsInterestBeforeFiling, filingClaimsOf, filingInterestOf, readFilingSelection } from './filing-claims';
-import { assertFilingOutput, readFilingEngine } from './filing-output-gates';
+import { assertFilingOutput, assertNoFxInterestBeforeFiling, readFilingEngine } from './filing-output-gates';
 import { DRAFT_FX_NOTICE, fxClaimLines, isForeignCurrency, type FxClaimOutput } from './fx-claim-output';
 import { keepDocumentCalculation } from './document-calculation-record';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
@@ -762,6 +762,7 @@ export class TemplateEngineService {
     }
     if (printsInterest) {
       if (waitsForUyapMatch(document!.type, document!.format)) {
+        if (interestDemanded) assertNoFxInterestBeforeFiling(interestInfo);
         // Soru 22-A: ticari / temerrüt faizinin UYAP kodu doğrulanana kadar takip talebi de çıkmaz
         assertInterestCodesVerified(this.unverifiedCodesOf(interestDemanded, interestInfo, demandItems));
         // Soru 23-A: UYAP dosyasıyla fark varsa takip talebi de çıkmaz

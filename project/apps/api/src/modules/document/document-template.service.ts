@@ -15,6 +15,8 @@ import { carriesInterestDemand, isTakipTalebiTemplate, storedTemplateInterestErr
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
 import { filingInterestStartDays } from '../template-engine/filing-claims';
+import { assertNoFxInterestBeforeFiling } from '../template-engine/filing-output-gates';
+import { isForeignCurrency } from '../template-engine/fx-claim-output';
 
 export interface TemplateVariables {
   // Dosya Bilgileri
@@ -314,6 +316,10 @@ export class DocumentTemplateService {
       : [];
     if (template && startDays.length > 1) {
       throw templateNotSuitable('şablon tek faiz başlangıç günü yazıyor, dosyada kalemlerin faizi farklı günlerde başlıyor.');
+    }
+    // Takip kuruyla Türk Lirasına çevrilen alacakta takipten önceki süre döviz faizidir; tek gün yazan şablon onu da TL faizi gibi gösterir
+    if (template && caseRecord.fxClaimForm === 'TAKIP_TARIHI_KURU' && isForeignCurrency(amounts.claims.totals.currency)) {
+      assertNoFxInterestBeforeFiling({ fxInterestBeforeFiling: startDays.find((day) => day < amounts.claims.filingDate) });
     }
     if (template && printsAmounts(template.templateContent)) {
       await keepAmountsCalculation({ prisma: this.prisma, records: this.calculationRecords }, { tenantId, caseId, amac: `SABLON:${template.code}`, actorUserId: actorUserId ?? identityAccess?.actorUserId ?? undefined }, amounts);

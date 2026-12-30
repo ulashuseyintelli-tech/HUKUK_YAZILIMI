@@ -140,6 +140,7 @@ export function assertFilingOutput(input: FilingOutputInput): FxClaimOutput | nu
   assertNoDroppedInterest(caseRecord, records);
   const principalDueDates = records.filter((item: any) => isPrincipalClaimType(typeOf(item))).map((item: any) => toISO(item.dueDate));
   const fx = readFxClaimOutput(caseRecord, claims, principalDueDates);
+  if (demanded) assertNoFxInterestBeforeFiling(input.interestInfo);
   if (demanded && printsInterest) {
     assertWritableInterest(records.filter((item: any) => itemDemandsInterest({ ...item, type: typeOf(item) })), claims.filingDate);
     assertStatementMatchesType(input.interestInfo);
@@ -148,6 +149,19 @@ export function assertFilingOutput(input: FilingOutputInput): FxClaimOutput | nu
   }
   if (demanded && engine?.stop) throw engineStopError(engine.stop);
   return fx;
+}
+
+/**
+ * Takip kuruyla Türk Lirasına çevrilen alacakta takip gününe kadar döviz faizi, sonra çevrilen asıl alacağa TL faizi işler (3095 s.K.
+ * m.4/a). Belgenin tek faiz cümlesi TL faizini baştan isterdi: iki dönemi ayrı yazan cümle onaylanana kadar faizli belge durur.
+ *
+ * <remarks>Çağrıldığı yerler: assertFilingOutput(); TemplateEngineService.getCaseData() (UYAP farkı kapısından önce, asıl neden söylensin diye);
+ * DocumentTemplateService.prepareVariablesFromCase() (başlangıç günü basan şablon).</remarks>
+ */
+export function assertNoFxInterestBeforeFiling(info: Pick<TemplateInterestInfo, 'fxInterestBeforeFiling'> | undefined): void {
+  if (!info?.fxInterestBeforeFiling) return;
+  throw stopError('DOVIZ_TAKIP_ONCESI_FAIZ',
+    `alacak takip günündeki kurla Türk Lirasına çevriliyor, faizi ise ${trDate(info.fxInterestBeforeFiling)} gününden, yani takip gününden önce başlıyor. Takip gününden önce işleyen döviz faizi ile sonraki Türk Lirası faizini ayrı yazan cümle henüz yok; belge önceki süreye de Türk Lirası faizi istemiş olurdu. Takip gününe kadar işlemiş faizi ayrı alacak kalemi olarak eklerseniz faiz takip gününden istenir.`);
 }
 
 const typeOf = (item: any): string => String(item.itemType || item.type || 'PRINCIPAL');

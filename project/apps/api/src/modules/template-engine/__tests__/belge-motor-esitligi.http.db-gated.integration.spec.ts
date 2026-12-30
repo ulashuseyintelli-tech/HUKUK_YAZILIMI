@@ -477,6 +477,57 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
       expect(codeOf(await takip(none))).toEqual({ status: 400, code: REJECTION_CODE });
     });
 
+    describe('takip kuruyla TL’ye çevrilen alacağa takipten önce döviz faizi işlemişse belge durur (B1)', () => {
+      const EARLY = '2026-05-15';
+      const usd = [{ kind: 'DOVIZ_BANKA', currency: 'USD', validFrom: '2026-01-01', validTo: '2026-12-31', annualRatePercent: 3.65, sourceReference: 'Sentetik banka yazısı 1' }];
+      const early = (extra: ItemInput = {}): ItemInput => ({ amount: 1_000, type: 'YASAL', code: 'LEGAL_3095', schedule: usd, start: EARLY, ...extra });
+      const form = { ...FX, fxClaimForm: 'TAKIP_TARIHI_KURU' };
+      const ciktilar = (id: string): Array<[string, Promise<{ status: number; body: unknown }>]> => [
+        ['takip talebi', takip(id) as never], ['takip talebi Word', binary(`/template-engine/case/${id}/word?type=takip-talebi`) as never],
+        ['takip talebi PDF', binary(`/template-engine/case/${id}/pdf?type=takip-talebi`) as never], ['takip talebi XML', binary(`/template-engine/case/${id}/xml?type=takip-talebi`) as never],
+        ['takip talebi UDF', get(`/template-engine/case/${id}/udf?type=takip-talebi`) as never], ['ödeme emri', order(id) as never],
+        ['ödeme emri Word', binary(`/template-engine/case/${id}/word?type=odeme-emri`) as never], ['/documents ödeme emri', get(`/documents/case/${id}/payment-order`) as never],
+      ];
+
+      it('bütün faizli takip belgeleri ve UYAP denetimi aynı açık nedenle durur; hesap saklanmaz', async () => {
+        const caseId = await mkCase('a', FILED, [early()], form);
+        for (const [ad, istek] of ciktilar(caseId)) {
+          const res = await istek;
+          const { code, message } = jsonOf(res);
+          expect({ ad, status: res.status, code, message: code === 'DOVIZ_TAKIP_ONCESI_FAIZ' ? null : message }).toEqual({ ad, status: 400, code: 'DOVIZ_TAKIP_ONCESI_FAIZ', message: null });
+          for (const parca of ['15.05.2026', 'Türk Lirası', 'takip gününden önce', 'işlemiş faiz']) expect(message).toContain(parca);
+        }
+        expect(JSON.stringify((await get(`/uyap-export/validate/${caseId}`)).body.errors)).toContain('Takip gününden önce işleyen döviz faizi');
+        expect(await records(caseId)).toHaveLength(0);
+      });
+
+      it('belge gününe kadar tutar yazan, başlangıç günü de basan kayıtlı şablon aynı nedenle durur; gün basmayan şablon çıkar', async () => {
+        const caseId = await mkCase('a', FILED, [early()], form);
+        const sablon = async (key: string, templateContent: string) =>
+          (await db.documentTemplate.create({ data: { code: `B1_${key}_${suffix}`, name: 'Sentetik', title: 'Sentetik', category: 'HACIZ_MUZEKKERESI', templateContent } as never })).code;
+        const kodlar = [await sablon('GUNLU', 'Faiz başlangıcı: {{interestStartDate}}'), await sablon('GUNSUZ', 'Dosya: {{fileNumber}}')];
+        try {
+          const [gunlu, gunsuz] = [await get(`/documents/case/${caseId}/generate/${kodlar[0]}`), await get(`/documents/case/${caseId}/generate/${kodlar[1]}`)];
+          expect([codeOf(gunlu), gunsuz.status]).toEqual([{ status: 400, code: 'DOVIZ_TAKIP_ONCESI_FAIZ' }, 200]);
+        } finally {
+          await db.documentTemplate.deleteMany({ where: { code: { in: kodlar } } });
+        }
+      });
+
+      it('takip gününden başlayan faiz, ayrı kayıtlı işlemiş faiz, faizsiz alacak, dövizde kalan talep ve vade kuru bu nedenle durmaz', async () => {
+        const kapali = async (items: ItemInput[], extra: Record<string, unknown>) => {
+          const id = await mkCase('a', FILED, items, extra);
+          return [codeOf(await takip(id)), codeOf(await order(id)), codeOf(await get(`/documents/case/${id}/payment-order`))];
+        };
+        const cikar = Array(3).fill({ status: 200, code: undefined });
+        expect(await kapali([early({ start: FILED })], form)).toEqual(cikar);
+        expect(await kapali([early(), recorded('INTEREST', 22.43)], { ...form, fxTlEquivalent: 42_175.24 })).toEqual(cikar);
+        expect(await kapali([recorded('PRINCIPAL', 1_000)], form)).toEqual(cikar);
+        expect(await kapali([{ ...item(), start: '2026-08-05' }], FX)).toEqual(cikar);
+        expect(await kapali([early({ start: '2026-08-05', due: '2026-08-05' })], { ...FX, fxClaimForm: 'VADE_KURU', exchangeDate: day('2026-08-05') })).toEqual(cikar);
+      });
+    });
+
     it('taslakta kur kaydı yoktur: karşılığın yeri noktayla boş bırakılmaz', async () => {
       for (const format of ['word', 'pdf'] as const) {
         const res = await post(`/template-engine/takip-talebi/${format}`, draft({ type: 'CONTRACTUAL', rate: 9 }, FILED, 'USD')).responseType('blob');
