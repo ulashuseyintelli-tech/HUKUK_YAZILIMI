@@ -32,6 +32,7 @@ import {
 } from '@nestjs/common';
 import { Type } from 'class-transformer';
 import { Allow, IsBoolean, IsDefined, IsEnum, IsInt, IsNotEmpty, IsOptional, IsString, ValidateNested } from 'class-validator';
+import { readCaseDebtMetrics } from './case-debt-metrics';
 import { CasePolicyEngine } from './case-policy-engine.service';
 import { DecisionLoggerService } from './decision-logger';
 import { ActionCode } from './types/action-code.enum';
@@ -43,6 +44,7 @@ import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/vi
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CaseViewScoped } from '../case/case-view-scope.guard';
+import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 
 // ============================================
@@ -144,6 +146,8 @@ export class PolicyEngineController {
     private readonly decisionLogger: DecisionLoggerService,
     private readonly prisma: PrismaService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
+    // Eksikse borca dayanan öneri üretilmez ve nedeni yazılır.
+    @Optional() private readonly caseBalance?: CaseBalanceService,
   ) {}
 
   /**
@@ -220,7 +224,8 @@ export class PolicyEngineController {
   /**
    * GET /api/policy-engine/cases/:caseId/next-actions
    *
-   * Dosya için önerilen aksiyonları döndürür.
+   * Dosya için önerilen aksiyonları döndürür. Borç hesaplanamadıysa ya da kişinin mali izni yoksa borca dayanan öneri
+   * verilmez; nedeni `meta.debtUnavailableReason`dadır.
    */
   @Get('cases/:caseId/next-actions')
   @CaseViewScoped() // F02 P3 tarama S5–S7: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı / yok 404)
@@ -228,6 +233,7 @@ export class PolicyEngineController {
     @CurrentUser('tenantId') tenantId: string,
     @Param('caseId') caseId: string,
     @Query() query: NextActionsQueryDto,
+    @CurrentUser('id') actorUserId?: string,
   ) {
     await this.assertCaseInTenant(tenantId, caseId);
     this.logger.log(`getNextActions for case ${caseId}`);
@@ -242,11 +248,13 @@ export class PolicyEngineController {
           }
         : undefined;
 
+    const debt = await readCaseDebtMetrics(this.prisma, this.caseBalance, { tenantId, caseId, actorUserId });
     const recommendations = await this.cpe.getNextActions(
       tenantId,
       caseId,
       query.scope,
       context,
+      debt.metrics,
     );
 
     return {
@@ -255,6 +263,7 @@ export class PolicyEngineController {
       meta: {
         count: recommendations.length,
         scope: query.scope || 'ALL',
+        ...(debt.unavailableReason ? { debtUnavailableReason: debt.unavailableReason } : {}),
       },
     };
   }

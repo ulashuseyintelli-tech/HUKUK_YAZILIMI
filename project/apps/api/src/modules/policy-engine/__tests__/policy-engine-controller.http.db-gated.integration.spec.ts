@@ -104,7 +104,7 @@ describeDb("PolicyEngineController — dosya uçları (gerçek HTTP + PostgreSQL
 
     const next = await send("get", w.c.c4, "next-actions", w.u.link);
     expect(next.status).toBe(200);
-    expect(next.body).toEqual({ success: true, data: expect.any(Array), meta: { count: next.body.data.length, scope: "ALL" } });
+    expect(next.body).toEqual({ success: true, data: expect.any(Array), meta: { count: next.body.data.length, scope: "ALL", debtUnavailableReason: expect.stringMatching(/görme izniniz olmadığı için/) } });
 
     const history = await send("get", w.c.c4, "decision-history", w.u.link);
     expect(history.status).toBe(200);

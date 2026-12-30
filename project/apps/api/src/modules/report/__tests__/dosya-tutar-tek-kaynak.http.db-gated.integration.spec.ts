@@ -23,6 +23,8 @@ import { ClientModule } from '../../client/client.module';
 import { CollectionModule } from '../../collection/collection.module';
 import { DocumentModule } from '../../document/document.module';
 import { InterestEngineModule } from '../../interest-engine/interest-engine.module';
+import { FactStoreService } from '../../policy-engine/fact-store';
+import { PolicyEngineModule } from '../../policy-engine/policy-engine.module';
 import { SummaryEngineModule } from '../../summary-engine/summary-engine.module';
 import { extractPdfText } from '../../template-engine/__tests__/pdf-text-extract';
 import { TemplateEngineModule } from '../../template-engine/template-engine.module';
@@ -92,7 +94,7 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
 
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url: url! } } });
-    app = await buildScopeApp(() => db, [BalanceDisplayShadowDiffModule, CaseModule, ClaimItemModule, ClientModule, CollectionModule, InterestEngineModule, SummaryEngineModule, ReportModule, DocumentModule, TemplateEngineModule]);
+    app = await buildScopeApp(() => db, [BalanceDisplayShadowDiffModule, CaseModule, ClaimItemModule, ClientModule, CollectionModule, InterestEngineModule, PolicyEngineModule, SummaryEngineModule, ReportModule, DocumentModule, TemplateEngineModule]);
     bugun = turkeyToday();
     await db.tenant.create({ data: { id: tenantId, name: tenantId, slug: tenantId } });
     const officeId = (await db.office.create({ data: { tenantId, name: 'Sentetik büro' } })).id;
@@ -255,6 +257,57 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     }
   });
 
+  /** Kural motorunun önerileri: kapatma önerisi var mı, borç hesaplanamadıysa nedeni. */
+  async function kuralMotoru(caseId: string, kim = userId) {
+    const r = await al(`/policy-engine/cases/${caseId}/next-actions`).set('x-test-user-id', kim);
+    expect(r.status).toBe(200);
+    return { kapat: r.body.data.some((x: { actionCode: string }) => x.actionCode === 'FINALIZE_CASE'), neden: r.body.meta.debtUnavailableReason, govde: r.body };
+  }
+  const tamOdeme: Odeme = { tutar: 36_500, gun: TAKIP, mahsup: true };
+
+  it('kural motoru kapatmayı yalnız motorun kalan borcu sıfırsa önerir; asıl alacak eksi tahsilat kapatma nedeni değildir', async () => {
+    const odenen = (await dosyaKur({ ad: 'tam ödenen', kalemler: [{ tutar: 36_500, ek: yasal }], odeme: tamOdeme, hesaplanir: true }, 93)).caseId;
+    expect((await govde(`/collections/check-completion/${odenen}`)).canClose).toBe(true);
+    expect(await kuralMotoru(odenen)).toMatchObject({ kapat: true, neden: undefined });
+
+    // Masraf ödenmedi: olgu deposunda eski "borç = tahsilat" kaydı dursa da kapatma önerilmez
+    const masrafli = (await dosyaKur({ ad: 'masrafı kalan', kalemler: [{ tutar: 36_500, ek: yasal }, { ...masraf, tutar: 777.43 }], odeme: tamOdeme, hesaplanir: true }, 94)).caseId;
+    await app.get(FactStoreService, { strict: false }).writeFacts(masrafli, { 'case.total_debt_amount': 36_500, 'case.collected_amount': 36_500 } as never);
+    expect((await govde(`/collections/check-completion/${masrafli}`)).remainingDebt).toBeGreaterThan(0);
+    expect(await kuralMotoru(masrafli)).toMatchObject({ kapat: false, neden: undefined });
+
+    // Dosya parasındaki borç bitti, sonradan eklenen döviz alacağı duruyor (iki para birimli dosyaya ödeme girişi zaten reddedilir)
+    const ikiPara = (await dosyaKur({ ad: 'iki paralı', dosya: { fxClaimForm: 'FIILI_ODEME_KURU' }, kalemler: [{ tutar: 36_500, ek: yasal }], odeme: tamOdeme, hesaplanir: true }, 95)).caseId;
+    expect((await kuralMotoru(ikiPara)).kapat).toBe(true);
+    await db.claimItem.create({ data: { tenantId, caseId: ikiPara, itemType: 'PRINCIPAL', status: 'ACTIVE', originalAmount: 1_111, demandedAmount: 1_111, amount: 1_111, currency: 'USD', description: 'Döviz alacağı', liableDebtorIds: [], interestAccrualStatus: 'ACCRUES', ...usd } as never });
+    expect(await kuralMotoru(ikiPara)).toMatchObject({ kapat: false, neden: undefined });
+  });
+
+  it.each<[string, Ornek, RegExp]>([
+    ['hesap durduysa', { ad: 'duran', kalemler: [{ tutar: 36_500, ek: { ...yasal, interestStartDate: gun('2020-01-01') } }], odeme: { tutar: 36_500, gun: '2026-10-01', mahsup: false }, hesaplanir: false }, /oran tablosunda oran yok/],
+    ['tahsilat mahsup bekliyorsa', { ad: 'bekleyen', kalemler: [{ tutar: 36_500, ek: yasal }], odeme: { tutar: 40_000, gun: '2026-10-01', mahsup: false }, hesaplanir: true }, /[Mm]ahsubu bekleyen/],
+  ])('kural motoru %s karar üretmez ve nedenini yazar', async (_ad, ornek, neden) => {
+    const { caseId } = await dosyaKur(ornek, 96 + (ornek.hesaplanir ? 1 : 0));
+    await app.get(FactStoreService, { strict: false }).writeFacts(caseId, { 'case.total_debt_amount': 36_500, 'case.collected_amount': 36_500 } as never);
+    const sonuc = await kuralMotoru(caseId);
+    expect([sonuc.kapat, sonuc.neden]).toEqual([false, expect.stringMatching(neden)]);
+  });
+
+  it('mali izni olmayan kişiye kural motoru ödenmiş ve ödenmemiş dosyada aynı yanıtı verir', async () => {
+    const izinsiz = (await db.user.create({ data: { tenantId, email: `izinsiz-${ek}@example.test`, name: 'Sentetik', surname: 'İzinsiz', role: 'ADMIN' } })).id;
+    const kalemler: Kalem[] = [{ tutar: 36_500, ek: yasal }];
+    const odenmemis = (await dosyaKur({ ad: 'ödenmemiş', kalemler, hesaplanir: true }, 98)).caseId;
+    const odenmis = (await dosyaKur({ ad: 'ödenmiş', kalemler, odeme: tamOdeme, hesaplanir: true }, 99)).caseId;
+    expect((await kuralMotoru(odenmis)).kapat).toBe(true); // ölçü duyarlıdır
+    const [once, sonra] = [await kuralMotoru(odenmemis, izinsiz), await kuralMotoru(odenmis, izinsiz)];
+    expect(sonra.govde).toEqual(once.govde);
+    expect([sonra.kapat, sonra.neden]).toEqual([false, expect.stringMatching(/görme izniniz olmadığı için/)]);
+    for (const yol of [`/cases/${odenmis}/finance-summary`, `/interest-engine/case/${odenmis}/balance`, `/interest-engine/case/${odenmis}/balance/display`, `/reports/case-debt/${odenmis}`, `/reports/interest/${odenmis}`]) {
+      const r = await al(yol).set('x-test-user-id', izinsiz);
+      expect([yol, r.status, r.body.code]).toEqual([yol, 403, 'CLIENT_FINANCE_SCOPE_DENIED']);
+    }
+  });
+
   const tlyeCevrilen = { fxClaimForm: 'TAKIP_TARIHI_KURU', exchangeDate: gun(TAKIP), fxRate: 40, fxRateType: 'EFEKTIF_SATIS', fxRateSource: 'Sentetik kur' };
   it("Türk Lirasına çevrilen döviz alacağında raporlar 'asıl alacak kayıtlı değil' demez; çevrildiğini ve tutarın yerini yazar", async () => {
     const { caseId } = await dosyaKur({ ad: 'çevrilen', paraBirimi: 'USD', dosya: tlyeCevrilen, kalemler: [{ tutar: 777.43, paraBirimi: 'USD', ek: yasal }], hesaplanir: false }, 91);
@@ -294,6 +347,9 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     expect(ozetMotoru.unavailableReason).toMatch(/ayrımı doğrulanamadı/);
     expect(etki.unavailableReason).toMatch(/ayrımı doğrulanamadı/);
     expect(ozetMotoru.alternativeScenarios.filter((x: { amount: number | null }) => x.amount !== null)).toEqual([]);
+
+    const oneriler = await kuralMotoru(caseId);
+    expect([oneriler.kapat, oneriler.neden]).toEqual([false, expect.stringMatching(/ayrımı doğrulanamadı/)]);
 
     // Hesap motorunun kendi uçları da aynı kurala uyar: tutar boştur, neden yazılıdır; boş tutar sıfır yazılmaz
     const ham = await govde(`/interest-engine/case/${caseId}/balance?asOfDate=${bugun}`);
