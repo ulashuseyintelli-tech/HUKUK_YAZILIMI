@@ -143,7 +143,13 @@ describeDb('22-A — ticari / temerrüt faizi kodu doğrulanmadan çıktı yok (
   ])('%s: takip talebi de UYAP dosyası da hiçbir yoldan çıkmaz', async (_ad, data, items, instrument, ad, kod = KOD) => {
     const id = await seedCase(data, items, instrument);
     expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), kod));
-    if (kod === KOD) expect(json(await send(talepYollari(id)[0])).message).toContain(`${ad} isteniyor`);
+    if (kod === KOD) {
+      const { message } = json(await send(talepYollari(id)[0]));
+      expect(message).toContain(`${ad} isteniyor`);
+      // Avans ve TTK 1530 kodu resmî listede doğrulandı; durdurma owner onayını bekler, yeni kod dosyası beklenmez
+      expect(message).toContain('UYAP kodu resmî listede doğrulandı; ancak kodun kullanılması henüz onaylanmadığı için');
+      expect(message).not.toContain('yüklendiğinde');
+    }
 
     const uyap: Path[] = [['indir', 'GET', `/uyap-export/download/${id}`], ['XML', 'GET', `/uyap/xml/case/${id}`], ['XML indir', 'GET', `/uyap/xml/case/${id}/download`], ['eski XML', 'GET', `/documents/case/${id}/uyap-xml`]];
     for (const path of uyap) expect({ yol: path[0], durum: (await send(path)).status }).toEqual({ yol: path[0], durum: 400 });
@@ -156,6 +162,12 @@ describeDb('22-A — ticari / temerrüt faizi kodu doğrulanmadan çıktı yok (
     // Kod kapısı faiz isteği yazmayan ödeme emri metnini durdurmaz; oranı aranamayan tür durdurur. Kimlik erişim izi oluşmaz
     expect(await sonuc(emirYollari(id))).toEqual(hepsi(emirYollari(id), kod === KOD ? 'ÜRETİLDİ' : kod));
     expect(await prisma.documentArtifact.count({ where: { caseId: id } })).toBe(0);
+  });
+
+  it('kodu gerçekten doğrulanmamış tür (sabit oranlı ticari) kendi nedenini söyler', async () => {
+    const { message } = json(await send(talepYollari(await seedCase({}, [{ interestType: 'SABIT', interestTypeCode: 'COMMERCIAL_FIXED' }]))[0]));
+    expect(message).toContain('sabit oranlı ticari faiz isteniyor. Bu faizin UYAP kodu doğrulanmadığı için');
+    expect(message).not.toMatch(/resmî listede doğrulandı|yüklendiğinde/);
   });
 
   // Tür tahmin edilmez: çek / senet dosyasında kimsenin seçmediği tür ne ticari ne kanuni sayılır
