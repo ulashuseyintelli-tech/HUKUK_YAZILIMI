@@ -22,6 +22,7 @@ import { AttorneyFeeBasis } from "../../claim-item/attorney-fee-basis";
 import { FX_CLAIM_FORMS, FX_RATE_TYPES, type FxClaimForm, type FxRateType } from "../fx-claim/fx-claim";
 import { IsClaimDescription } from "../../claim-item/claim-description.validator";
 import { IsKurusAmount } from "../../claim-item/claim-amount.validator";
+import { ClaimRateRowDto } from "../../claim-item/dto/claim-item.dto";
 
 export enum CaseType {
   GENERAL_EXECUTION = "GENERAL_EXECUTION",
@@ -739,6 +740,19 @@ export class OpeningLiabilitySelectionDto {
   basisNote?: string;
 }
 
+/** Kalemin sözleşme oranı dönemleri; dosya sayfasındaki oran çizelgesiyle aynı satır ve kural. */
+export class OpeningRateScheduleDto {
+  @IsInt()
+  @Min(0)
+  dueIndex: number;
+
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => ClaimRateRowDto)
+  rows: ClaimRateRowDto[];
+}
+
 export class OpeningClaimDeclarationsDto {
   @IsOptional()
   @IsArray()
@@ -753,6 +767,13 @@ export class OpeningClaimDeclarationsDto {
   @ValidateNested({ each: true })
   @Type(() => OpeningLiabilitySelectionDto)
   liabilitySelections?: OpeningLiabilitySelectionDto[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => OpeningRateScheduleDto)
+  rateSchedules?: OpeningRateScheduleDto[];
 }
 
 export class OpeningClaimRequestsDto extends OpeningClaimDeclarationsDto {

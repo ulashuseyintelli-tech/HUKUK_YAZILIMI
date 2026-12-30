@@ -7,11 +7,13 @@
 //  - Ön seçili değer YOKTUR. Yazılım ilamdan, borçlu rolünden ya da borçlu sayısından sonuç çıkarmaz; girilmeyen bilgi
 //    gönderilmez ve "belirlenmedi" kalır.
 //  - Vekâlet ücreti kaynağı ve ilam bilgisi açılışta kaleme yazılır. "Faiz işler" beyanı ve sorumluluk seçimi kaleme
-//    YAZILMAZ; dosya oluşturulduktan sonra ikinci kişinin onayına gider ve onaylanana kadar hesaba girmez.
+//    YAZILMAZ; sözleşme oranının dönemleriyle birlikte dosya oluşturulduktan sonra ikinci kişinin onayına gider ve onaylanana kadar hesaba girmez.
 //  - İstemci pay / tavan HESAPLAMAZ ve doğrulama kuralı tanımlamaz: önizleme ve girdi hataları sunucudan gelir.
 //  - Alan anlamları sonradan düzenlemeyle aynıdır (etiketler `claim-item-labels.ts`; kodlar API şemasıyla aynı).
 
 import type { AttorneyFeeBasis, InterestStartDateProvenanceCode } from "@/components/claim-item/claim-item-labels";
+import { parseRateRows, type ClaimRateRow, type RateRowForm } from "@/lib/claim-rate-records";
+import { isUserRateInterestType } from "@/lib/interest-type-resolver";
 import { ATTORNEY_FEE_BASIS_LABELS, OPENING_LIABILITY_KIND_LABELS, PROVENANCE_WITHOUT_START_DATE } from "@/components/claim-item/claim-item-labels";
 
 export type OpeningLiabilityMode = "JOINT_AND_SEVERAL" | "PROPORTIONAL" | "CAPPED";
@@ -143,6 +145,9 @@ export interface OpeningInterestAccrualDraft {
 export interface OpeningDueDeclaration {
   interestAccrual?: OpeningInterestAccrualDraft;
   liabilitySelection?: OpeningLiabilitySelectionDraft;
+  rateSchedule?: ClaimRateRow[];
+  /** Yazılan oran dönemleri hatalı: gönderim bu nedenle durur, dönem sessizce düşmez. */
+  rateScheduleError?: string;
 }
 
 export interface OpeningDueFields {
@@ -171,7 +176,7 @@ const decimalText = (value: string): string => value.trim().replace(",", ".");
  * `interestIsNone`: kalemde "faiz yok" seçili mi (faizsiz kalemde "faiz işler" beyanı gönderilmez).
  */
 export function buildOpeningDueFields(
-  item: { kalemTuru?: unknown; acilisBeyani?: unknown; ilamBilgileri?: { mahkemeAdi?: string; esasNo?: string; kararNo?: string; ilamTarihi?: string; kesinlesmeTarihi?: string } | null },
+  item: { kalemTuru?: unknown; acilisBeyani?: unknown; takipOncesiFaiz?: unknown; takipSonrasiFaiz?: unknown; currency?: unknown; oranCizelgesi?: RateRowForm[] | null; ilamBilgileri?: { mahkemeAdi?: string; esasNo?: string; kararNo?: string; ilamTarihi?: string; kesinlesmeTarihi?: string } | null },
   context: { debtorIds: readonly string[]; interestIsNone: boolean },
 ): OpeningDueFields {
   const declaration = normalizeOpeningClaimDeclaration(item?.acilisBeyani);
@@ -227,7 +232,12 @@ export function buildOpeningDueFields(
       ...(liability.basisNote.trim() ? { basisNote: liability.basisNote.trim() } : {}),
     };
   }
-  if (opening.interestAccrual || opening.liabilitySelection) out.opening = opening;
+  if (item?.oranCizelgesi?.length && !context.interestIsNone && [item.takipOncesiFaiz, item.takipSonrasiFaiz].some((tur) => isUserRateInterestType(tur as string))) {
+    const parsed = parseRateRows(item.oranCizelgesi, typeof item.currency === "string" && item.currency ? item.currency : "TRY");
+    if ("error" in parsed) opening.rateScheduleError = parsed.error;
+    else opening.rateSchedule = parsed.rows;
+  }
+  if (Object.keys(opening).length > 0) out.opening = opening;
   return out;
 }
 
@@ -292,6 +302,7 @@ export function listedItemOpeningChips(
 export interface OpeningClaimDeclarationsPayload {
   interestAccruals?: Array<{ dueIndex: number } & OpeningInterestAccrualDraft>;
   liabilitySelections?: Array<{ dueIndex: number } & OpeningLiabilitySelectionDraft>;
+  rateSchedules?: Array<{ dueIndex: number; rows: ClaimRateRow[] }>;
 }
 
 /**
@@ -304,17 +315,27 @@ export function buildOpeningClaimRequests(
 ): OpeningClaimDeclarationsPayload | null {
   const interestAccruals: NonNullable<OpeningClaimDeclarationsPayload["interestAccruals"]> = [];
   const liabilitySelections: NonNullable<OpeningClaimDeclarationsPayload["liabilitySelections"]> = [];
+  const rateSchedules: NonNullable<OpeningClaimDeclarationsPayload["rateSchedules"]> = [];
   dues
     .filter((due) => due.amount && Number.parseFloat(String(due.amount)) > 0)
     .forEach((due, dueIndex) => {
       if (due.opening?.interestAccrual) interestAccruals.push({ dueIndex, ...due.opening.interestAccrual });
+      if (due.opening?.rateSchedule) rateSchedules.push({ dueIndex, rows: due.opening.rateSchedule });
       if (due.opening?.liabilitySelection) liabilitySelections.push({ dueIndex, ...due.opening.liabilitySelection });
     });
-  if (interestAccruals.length === 0 && liabilitySelections.length === 0) return null;
+  if (interestAccruals.length === 0 && liabilitySelections.length === 0 && rateSchedules.length === 0) return null;
   return {
     ...(interestAccruals.length > 0 ? { interestAccruals } : {}),
     ...(liabilitySelections.length > 0 ? { liabilitySelections } : {}),
+    ...(rateSchedules.length > 0 ? { rateSchedules } : {}),
   };
+}
+
+/** Hatalı yazılmış oran dönemi varsa kalem sırasıyla nedeni; yoksa null. */
+export function openingRateScheduleError(dues: ReadonlyArray<{ amount?: string | number; opening?: OpeningDueDeclaration }>): string | null {
+  const sent = dues.filter((due) => due.amount && Number.parseFloat(String(due.amount)) > 0);
+  const index = sent.findIndex((due) => due.opening?.rateScheduleError);
+  return index < 0 ? null : `${index + 1}. kalemin oran dönemleri: ${sent[index].opening!.rateScheduleError}`;
 }
 
 // ── Sunucu yanıtları ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -340,6 +361,7 @@ export interface OpeningClaimPreviewDTO {
       /** Kalem asıl alacak sınıfında mı (sunucu sınıflar). Asıl alacakta faiz hesabı faiz durumu alanına bağlı değildir. */
       anaparaKalemi?: boolean;
       onayBekleyecekBeyan: { durum: "ACCRUES"; faizTuruKodu: string | null; baslangic: string | null; dayanak: string } | null;
+      onayBekleyecekOranlar?: ClaimRateRow[];
     };
     sorumluluk: {
       acilisTuru: "BELIRLENMEDI";
@@ -360,6 +382,7 @@ export interface OpeningClaimPreviewDTO {
   }>;
   onayaGidecekFaizBeyaniSayisi: number;
   onayaGidecekSorumlulukSecimiSayisi: number;
+  onayaGidecekOranCizelgesiSayisi?: number;
   hatalar: OpeningClaimPreviewErrorDTO[];
   uygulanabilir: boolean;
   onizlemeOzeti: string;
@@ -372,6 +395,7 @@ export interface OpeningClaimRequestsOutcomeDTO {
   previewHash: string;
   faizBeyanlari: Array<{ dueIndex: number; claimItemId: string | null; status: "REQUESTED" | "REJECTED" | "SKIPPED"; approvalRequestId?: string; errorCode?: string; message?: string }>;
   sorumlulukSecimi: { status: "REQUESTED" | "REJECTED" | "SKIPPED"; kalemSayisi: number; approvalRequestId?: string; errorCode?: string; message?: string } | null;
+  oranCizelgeleri?: Array<{ dueIndex: number; claimItemId: string | null; status: "REQUESTED"; approvalRequestId?: string }>;
   tamami: boolean;
   onaySirasiNotu: string | null;
   aciklama: string;
@@ -388,6 +412,7 @@ export function describeOpeningClaimRequestsOutcome(outcome: OpeningClaimRequest
   const requestedInterest = outcome.faizBeyanlari.filter((row) => row.status === "REQUESTED").length;
   const failedInterest = outcome.faizBeyanlari.filter((row) => row.status !== "REQUESTED");
   if (requestedInterest > 0) lines.push(`${requestedInterest} kalem için "faiz işler" beyanı onaya gönderildi.`);
+  if (outcome.oranCizelgeleri?.length) lines.push(`${outcome.oranCizelgeleri.length} kalemin oran dönemleri onaya gönderildi; onaylanana kadar hesap kalemin tek oranıyla yapılır.`);
   if (outcome.sorumlulukSecimi?.status === "REQUESTED") {
     lines.push(`${outcome.sorumlulukSecimi.kalemSayisi} kalem için borçlu sorumluluğu seçimi onaya gönderildi.`);
   }

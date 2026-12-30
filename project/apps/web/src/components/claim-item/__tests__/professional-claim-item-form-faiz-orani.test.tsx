@@ -143,7 +143,7 @@ describe("oran dönemden döneme değişiyor (T-12)", () => {
     expect(faizIstekleri().every((b) => b.fixedRate === 42.5)).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Dönem ekle" }));
     await waitFor(() => expect(screen.getByTestId("kalem-hesap-faiz-hesaplanamadi").textContent).toContain("Oran dönemleri: 1. satır: oran türünü seçin."), { timeout: 4000 });
-    expect(screen.getByTestId("oran-donemleri").textContent).toContain("Oran çizelgesi'ni onaya gönderin");
+    expect(screen.getByTestId("oran-donemleri").textContent).toContain("ikinci kişinin onayına gider");
   });
 });
 

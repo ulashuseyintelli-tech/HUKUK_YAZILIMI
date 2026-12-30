@@ -71,6 +71,25 @@ describe('Açılış kalem beyanları — beyan yokken hiçbir sonuç çıkarıl
     expect(preview.borcluDagilimi[0].kalemler.map((satir) => satir.dueIndex)).toEqual([0]);
   });
 
+  it('oran dönemleri dosya sayfasındaki çizelgeyle aynı kuralla denetlenir; hatalı dönem sessizce düşmez, özete girer', () => {
+    const akdi = { type: 'PRINCIPAL', amount: 1000, interestType: 'AKDI', interestTypeCode: 'CONTRACTUAL', interestRate: 40 } as unknown as OpeningDueInput;
+    const faizsiz = { ...akdi, interestAccrualStatus: 'NO_INTEREST' } as unknown as OpeningDueInput;
+    const satir = (validFrom: string, validTo: string | null, annualRatePercent = 40) => ({ kind: 'AKDI', validFrom, validTo, annualRatePercent, sourceReference: 'Sentetik sözleşme m. 5' });
+    const tamam = evaluate({ rateSchedules: [{ dueIndex: 0, rows: [satir('2026-07-01', null, 50), satir('2026-01-01', '2026-06-30')] }] }, [akdi]);
+    expect(tamam.preview).toMatchObject({ uygulanabilir: true, onayaGidecekOranCizelgesiSayisi: 1 });
+    expect(tamam.preview.kalemler[0].faiz.onayBekleyecekOranlar?.map((row) => [row.validFrom, row.annualRatePercent])).toEqual([['2026-01-01', 40], ['2026-07-01', 50]]);
+    expect(tamam.plan.rateSchedules[0].rows).toHaveLength(2);
+    expect(tamam.preview.onizlemeOzeti).not.toBe(evaluate(undefined, [akdi]).preview.onizlemeOzeti);
+    expect(hasOpeningClaimRequests({ rateSchedules: [{ dueIndex: 0, rows: [] }] })).toBe(true);
+
+    const hatali = (rows: unknown[], dues = [akdi], dueIndex = 0) => kodlar(evaluate({ rateSchedules: [{ dueIndex, rows }] }, dues));
+    expect(hatali([satir('2026-01-01', '2026-07-01'), satir('2026-07-01', null)])).toEqual(['RATE_SCHEDULE_INVALID']); // çakışan gün
+    expect(hatali([{ ...satir('2026-01-01', null), sourceReference: '' }])).toEqual(['RATE_SCHEDULE_INVALID']);
+    expect(hatali([])).toEqual(['RATE_SCHEDULE_INVALID']);
+    expect(hatali([satir('2026-01-01', null)], [faizsiz])).toEqual(['RATE_SCHEDULE_WITHOUT_INTEREST']);
+    expect(hatali([satir('2026-01-01', null)], [akdi], 7)).toEqual(['DUE_INDEX_INVALID']);
+  });
+
   it('hasOpeningClaimRequests: boş blok beyan sayılmaz', () => {
     expect(hasOpeningClaimRequests(undefined)).toBe(false);
     expect(hasOpeningClaimRequests({ interestAccruals: [], liabilitySelections: [] })).toBe(false);

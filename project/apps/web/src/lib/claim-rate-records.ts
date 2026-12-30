@@ -12,9 +12,9 @@ export const CLAIM_RATE_KIND_LABELS: Record<ClaimRateKind, string> = {
   DOVIZ_BANKA: "Banka yazısı (döviz mevduatı)",
 };
 
-/** Sihirbazda yazılan oran dönemleri yalnız ön izlemede kullanılır; açılan dosyaya ayrıca onayla yazılır. */
+/** Çek / senet kaydıyla açılan kalemde açılış beyanı gönderilmez: yazılan oran dönemleri de onaya gitmez, bu söylenir. */
 export const OPENING_RATE_SCHEDULE_REMINDER =
-  "Yazdığınız oran dönemleri dosyaya kaydedilmedi. Dosyada Alacak Kalemleri (Kanonik) bölümünden Oran çizelgesi'ni açıp dönemleri onaya gönderin; onaylanana kadar hesap kalemin tek oranıyla yapılır.";
+  "Çek ya da senet kaydıyla açılan kalemde yazdığınız oran dönemleri onaya gönderilmedi. Dosyada Alacak Kalemleri (Kanonik) bölümünden Oran çizelgesi'ni açıp dönemleri onaya gönderin; onaylanana kadar hesap kalemin tek oranıyla yapılır.";
 
 export interface ClaimRateRow {
   kind: ClaimRateKind;

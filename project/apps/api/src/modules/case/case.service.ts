@@ -158,7 +158,7 @@ import { loadCaseLiabilityContext } from "../claim-liability/claim-liability.rea
 import { buildClaimLiabilityState, withholdUnverifiedClaimLiability } from "../claim-liability/claim-liability.read-model";
 import { isClaimLiabilitySelectionEnabled } from "../claim-liability/claim-liability.flag";
 import { CaseOpeningClaimRequestsService, type OpeningClaimRequestsOutcome } from "./case-opening-claim-requests.service";
-import { rebindOpeningClaimPlan, type OpeningClaimPlan } from "./opening-claim-requests";
+import { hasOpeningClaimRequests, rebindOpeningClaimPlan, type OpeningClaimPlan } from "./opening-claim-requests";
 import {
   assertCollectionPublicUpdateAllowed,
   collectionDeleteDisabled,
@@ -1012,8 +1012,7 @@ export class CaseService {
    */
   private assertOpeningClaimRequestsAdmissible(dto: CreateCaseDto, historicalImport: boolean): OpeningClaimPlan | null {
     const requests = dto.openingClaimRequests;
-    const hasDeclarations = (requests?.interestAccruals?.length ?? 0) > 0 || (requests?.liabilitySelections?.length ?? 0) > 0;
-    if (!hasDeclarations) return null;
+    if (!hasOpeningClaimRequests(requests)) return null;
     if (historicalImport) {
       throw new BadRequestException({
         code: "OPENING_CLAIM_REQUESTS_NOT_SUPPORTED",

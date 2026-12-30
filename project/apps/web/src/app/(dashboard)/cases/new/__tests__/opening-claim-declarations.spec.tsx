@@ -265,17 +265,44 @@ describe('Sihirbaz — açılış kalem beyanları', () => {
     expect(await screen.findByRole('button', { name: MODAL_BUTTON })).toBeTruthy();
   });
 
-  it('T-12: ön izlemede yazılan oran dönemleri isteğe girmez; dosya açılınca kaydedilmediği söylenir', async () => {
+  const AKDI_DONEM = { kind: 'AKDI', validFrom: '2026-01-01', validTo: '', annualRatePercent: '40,5', sourceReference: 'Sentetik sözleşme' };
+  const AKDI = { takipOncesiFaiz: 'AKDI', takipSonrasiFaiz: 'AKDI', faizOrani: 40 };
+
+  it('T-12: sihirbazda yazılan oran dönemleri gösterilen önizlemenin özetiyle onaya gider; sonucu söylenir', async () => {
     routeApi();
     seedDraft(false);
-    patchDraft(1, { oranCizelgesi: [{ kind: 'AKDI', validFrom: '2026-01-01', validTo: '', annualRatePercent: '40', sourceReference: 'Sentetik' }] });
-    mocked.previewCaseOpeningClaims.mockResolvedValue(serverPreview());
-    mocked.createCase.mockResolvedValue({ id: 'case-new' });
+    patchDraft(1, { ...AKDI, oranCizelgesi: [AKDI_DONEM] });
+    const rows = [{ kind: 'AKDI', validFrom: '2026-01-01', validTo: null, annualRatePercent: 40.5, sourceReference: 'Sentetik sözleşme' }];
+    const preview = serverPreview({ onayaGidecekOranCizelgesiSayisi: 1 });
+    Object.assign(preview.kalemler[1].faiz, { onayBekleyecekOranlar: rows });
+    mocked.previewCaseOpeningClaims.mockResolvedValue(preview);
+    mocked.createCase.mockResolvedValue({
+      id: 'case-new',
+      openingClaimRequests: {
+        requested: true, previewHash: 'sunucu-ozeti-1', faizBeyanlari: [], sorumlulukSecimi: null, tamami: true, onaySirasiNotu: null, aciklama: '',
+        oranCizelgeleri: [{ dueIndex: 1, claimItemId: 'ci-1', status: 'REQUESTED', approvalRequestId: 'a-1' }],
+      },
+    });
     render(<NewCasePage />);
+    expect((await screen.findByTestId('opening-preview-pending-rate')).textContent).toContain('01.01.2026 – sürüyor: %40,5');
     await clickCreate();
     fireEvent.click(await screen.findByRole('button', { name: MODAL_BUTTON }));
-    await vi.waitFor(() => expect(alertSpy).toHaveBeenCalledWith(expect.stringContaining('Yazdığınız oran dönemleri dosyaya kaydedilmedi')));
-    expect(JSON.stringify(mocked.createCase.mock.calls[0][0])).not.toContain('oranCizelgesi');
+    await vi.waitFor(() => expect(alertSpy).toHaveBeenCalledWith(expect.stringContaining('1 kalemin oran dönemleri onaya gönderildi')));
+    const payload = mocked.createCase.mock.calls[0][0];
+    expect(payload.openingClaimRequests).toEqual({ rateSchedules: [{ dueIndex: 1, rows }], previewHash: 'sunucu-ozeti-1' });
+    expect(JSON.stringify(payload.dues)).not.toMatch(/oranCizelgesi|rateSchedule/);
+    expect(alertSpy).not.toHaveBeenCalledWith(expect.stringContaining('onaya gönderilmedi'));
+  });
+
+  it('T-12: hatalı oran dönemi sessizce düşmez; dosya açılmaz ve neden yazılır', async () => {
+    routeApi();
+    seedDraft(false);
+    patchDraft(1, { ...AKDI, oranCizelgesi: [{ ...AKDI_DONEM, sourceReference: '' }] });
+    mocked.previewCaseOpeningClaims.mockResolvedValue(serverPreview());
+    render(<NewCasePage />);
+    await clickCreate();
+    expect((await screen.findAllByText(/2\. kalemin oran dönemleri: 1\. satır: kaynağı yazın/)).length).toBeGreaterThan(0);
+    expect(mocked.createCase).not.toHaveBeenCalled();
   });
 
   it('beyanlı açılış: kaleme yazılacak alanlar due gövdesinde; faiz beyanı + seçim ayrı blokta ve gösterilen önizlemenin özetiyle', async () => {

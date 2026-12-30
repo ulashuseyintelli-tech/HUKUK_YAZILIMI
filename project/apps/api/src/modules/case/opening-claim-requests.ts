@@ -3,6 +3,7 @@ import { InterestStartDateProvenance } from '@prisma/client';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
 import { validateInterestAccrualState } from '../claim-item/interest-accrual-policy';
 import { normalizeInterestWriteIntent } from '../claim-item/interest-write-admission';
+import { parseClaimRateSchedule, type ClaimRateRow } from '../interest-engine/calc-prep/claim-rate-records';
 import { classifyClaimItemType } from '../interest-engine/classification/claim-item-classifier';
 import {
   EMPTY_ATTRIBUTION,
@@ -21,16 +22,17 @@ import { mapDueTypeToClaimItemType } from './due-to-claim-item.mapper';
 /**
  * DOSYA AÇILIŞINDA KALEM BEYANLARI — saf doğrulama ve önizleme (veritabanı erişimi YOK).
  *
- * Kapsam: yeni dosya açılırken kullanıcının kalem bazında AÇIKÇA girdiği iki beyan:
+ * Kapsam: yeni dosya açılırken kullanıcının kalem bazında AÇIKÇA girdiği beyanlar:
  *  - "faiz işler" beyanı (başlangıç tarihi + başlangıcın dayanağı),
- *  - borçlu sorumluluğu seçimi (müteselsil / paylı / tutarla sınırlı).
+ *  - borçlu sorumluluğu seçimi (müteselsil / paylı / tutarla sınırlı),
+ *  - sözleşme oranının dönemleri (oran çizelgesi: dönem, oran, yazılı kaynak).
  *
  * İlkeler:
  *  - Açılış bu iki bilgiyi kaleme DOĞRUDAN YAZMAZ. Kalem bugünkü gibi oluşur (faiz durumu "belirlenmedi" ya da kayıtlı
  *    faizsiz; sorumluluk seçimi yok = "belirlenmedi"). Beyanlar, dosya kaydı tamamlandıktan sonra MEVCUT yüksek etkili
  *    kalem değişikliği onayına talep olarak gider (aynı işlem kodu, aynı iki kişi kuralı); onaylanana kadar hesaba girmez.
  *  - Alan kuralları sonradan düzenlemeyle AYNIDIR: faiz için `validateInterestAccrualState`, sorumluluk için
- *    `normalizeSelectionDraft`. Burada yeni hukuki kural tanımlanmaz.
+ *    `normalizeSelectionDraft`, oran çizelgesi için `parseClaimRateSchedule`. Burada yeni hukuki kural tanımlanmaz.
  *  - Yazılım ilam metninden, borçlu rolünden ya da borçlu sayısından sonuç çıkarmaz; ön seçili değer yoktur. Beyan
  *    verilmeyen kalem "belirlenmedi" kalır; eksik bilgi sıfır ya da kesin sayılmaz.
  *  - Önizleme hiçbir kayıt oluşturmaz. Borçlu rakamları toplanarak dosya borcu üretilmez.
@@ -59,9 +61,15 @@ export interface OpeningLiabilitySelectionInput {
   readonly basisNote?: string | null;
 }
 
+export interface OpeningRateScheduleInput {
+  readonly dueIndex: number;
+  readonly rows?: readonly object[] | null;
+}
+
 export interface OpeningClaimRequestsInput {
   readonly interestAccruals?: readonly OpeningInterestAccrualInput[] | null;
   readonly liabilitySelections?: readonly OpeningLiabilitySelectionInput[] | null;
+  readonly rateSchedules?: readonly OpeningRateScheduleInput[] | null;
 }
 
 export type OpeningDueInput = Pick<
@@ -120,6 +128,8 @@ export interface OpeningClaimPreviewItem {
       readonly baslangic: string | null;
       readonly dayanak: string;
     } | null;
+    /** Onaya gidecek oran dönemleri; onaylanana kadar hesap kalemin tek oranıyla yapılır. Yazılmadıysa alan yoktur. */
+    readonly onayBekleyecekOranlar?: readonly ClaimRateRow[];
   };
   readonly sorumluluk: {
     /** Dosya açılışında kalem seçimsiz oluşur. */
@@ -162,6 +172,7 @@ export interface OpeningClaimPreview {
   readonly borcluDagilimi: readonly OpeningClaimPreviewDebtor[];
   readonly onayaGidecekFaizBeyaniSayisi: number;
   readonly onayaGidecekSorumlulukSecimiSayisi: number;
+  readonly onayaGidecekOranCizelgesiSayisi: number;
   readonly hatalar: readonly OpeningClaimPreviewError[];
   readonly uygulanabilir: boolean;
   /** Gösterilen girdinin özeti; dosya açılış isteği bu özetle gönderilir, girdi değiştiyse açılış reddedilir. */
@@ -171,7 +182,7 @@ export interface OpeningClaimPreview {
 
 export const OPENING_CLAIM_PREVIEW_NOTES = Object.freeze({
   onay:
-    'Faiz işler beyanı ve borçlu sorumluluğu seçimi dosya açılışında kaleme yazılmaz; dosyayla AYNI işlemde ikinci kişinin onayına gönderilir (talep açılamazsa dosya da oluşturulmaz). Onaylanana kadar faiz "belirlenmedi", sorumluluk "belirlenmedi" görünür ve hesaplara girmez.',
+    'Faiz işler beyanı, oran dönemleri ve borçlu sorumluluğu seçimi dosya açılışında kaleme yazılmaz; dosyayla AYNI işlemde ikinci kişinin onayına gönderilir (talep açılamazsa dosya da oluşturulmaz). Onaylanana kadar faiz "belirlenmedi", sorumluluk "belirlenmedi" görünür ve hesaplara girmez.',
   kullaniciTercihi:
     'Bu bilgiler kullanıcı beyanıdır. Yazılım ilam metninden, borçlu rolünden ya da borçlu sayısından faiz ya da sorumluluk sonucu çıkarmaz.',
   toplam:
@@ -221,6 +232,7 @@ export interface OpeningClaimPlan {
       readonly unlimited: boolean;
     }>;
   }>;
+  readonly rateSchedules: ReadonlyArray<{ readonly dueIndex: number; readonly rows: readonly ClaimRateRow[] }>;
 }
 
 /** Plandaki kişi başvurularını (`kimlik-ref:…`) kayıtlı borçlu kimliğine çevirir; önizleme özeti gösterilen girdinin özeti olarak kalır. */
@@ -369,6 +381,31 @@ export function evaluateOpeningClaimRequests(input: {
     }
   }
 
+  // ── Oran dönemleri ──────────────────────────────────────────────────────────────────────────────────────────────
+  const scheduleByDue = new Map<number, readonly ClaimRateRow[]>();
+  for (const schedule of input.requests?.rateSchedules ?? []) {
+    const index = schedule?.dueIndex;
+    const fail = (kod: string, mesaj: string, dueIndex: number | null = index) => errors.push({ kod, alan: 'FAIZ', dueIndex, debtorId: null, mesaj });
+    if (!validIndex(index, dues.length)) {
+      fail('DUE_INDEX_INVALID', 'Oran dönemleri geçerli bir alacak kalemine bağlı değil.', null);
+    } else if (scheduleByDue.has(index)) {
+      fail('DUE_INDEX_DUPLICATE', 'Aynı kalem için birden çok oran çizelgesi gönderilemez.');
+    } else if (itemTypes[index] === null) {
+      fail('DUE_HAS_NO_CLAIM_ITEM', 'Bu satırdan alacak kalemi üretilmez; oran dönemi yazılamaz.');
+    } else if (dues[index].interestAccrualStatus === 'NO_INTEREST' || (!dues[index].interestTypeCode && !dues[index].interestType)) {
+      fail('RATE_SCHEDULE_WITHOUT_INTEREST', 'Oran dönemi yazılan kalemde faiz istenmiyor ya da faiz türü seçilmemiş.');
+    } else {
+      try {
+        // Dosya sayfasındaki oran çizelgesiyle AYNI kural; kanonik satırlar onaya gider
+        const rows = parseClaimRateSchedule(schedule.rows, currency);
+        if (rows.length === 0) fail('RATE_SCHEDULE_INVALID', 'Oran çizelgesinde satır yok.');
+        else scheduleByDue.set(index, rows);
+      } catch (error) {
+        fail('RATE_SCHEDULE_INVALID', `Oran dönemleri: ${messageOf(error)}`);
+      }
+    }
+  }
+
   // ── Sorumluluk seçimleri ────────────────────────────────────────────────────────────────────────────────────────
   const selectionByDue = new Map<number, NormalizedSelection>();
   for (const draft of input.requests?.liabilitySelections ?? []) {
@@ -499,6 +536,7 @@ export function evaluateOpeningClaimRequests(input: {
         onayBekleyecekBeyan: accrual
           ? { durum: 'ACCRUES', faizTuruKodu: accrual.interestTypeCode, baslangic: accrual.interestStartDate, dayanak: accrual.interestStartDateProvenance }
           : null,
+        ...(scheduleByDue.has(index) ? { onayBekleyecekOranlar: scheduleByDue.get(index) } : {}),
       },
       sorumluluk: { acilisTuru: 'BELIRLENMEDI', onayBekleyecekSecim: pending },
     });
@@ -560,6 +598,7 @@ export function evaluateOpeningClaimRequests(input: {
           unlimited: party.unlimited,
         })),
       })),
+    rateSchedules: [...scheduleByDue.entries()].sort(([a], [b]) => a - b).map(([dueIndex, rows]) => ({ dueIndex, rows })),
   };
 
   // Özet, kullanıcıya GÖSTERİLEN girdiyi bağlar: kalem türü / tutarı / faiz kaydı, borçlular ve doğrulanmış beyanlar.
@@ -579,6 +618,7 @@ export function evaluateOpeningClaimRequests(input: {
     debtorIds,
     interestAccruals: plan.interestAccruals,
     liabilitySelections: plan.liabilitySelections,
+    ...(plan.rateSchedules.length > 0 ? { rateSchedules: plan.rateSchedules } : {}),
     errorCount: errors.length,
   });
 
@@ -591,6 +631,7 @@ export function evaluateOpeningClaimRequests(input: {
       borcluDagilimi,
       onayaGidecekFaizBeyaniSayisi: plan.interestAccruals.length,
       onayaGidecekSorumlulukSecimiSayisi: plan.liabilitySelections.length,
+      onayaGidecekOranCizelgesiSayisi: plan.rateSchedules.length,
       hatalar: errors,
       uygulanabilir: errors.length === 0,
       onizlemeOzeti,
@@ -602,5 +643,5 @@ export function evaluateOpeningClaimRequests(input: {
 
 /** Açılış isteğinde beyan var mı (boş blok "beyan yok" sayılır). */
 export function hasOpeningClaimRequests(requests: OpeningClaimRequestsInput | null | undefined): boolean {
-  return (requests?.interestAccruals?.length ?? 0) > 0 || (requests?.liabilitySelections?.length ?? 0) > 0;
+  return (requests?.interestAccruals?.length ?? 0) > 0 || (requests?.liabilitySelections?.length ?? 0) > 0 || (requests?.rateSchedules?.length ?? 0) > 0;
 }

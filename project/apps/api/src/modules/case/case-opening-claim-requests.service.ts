@@ -40,6 +40,8 @@ export interface OpeningClaimRequestsOutcome {
   readonly previewHash: string;
   readonly faizBeyanlari: readonly OpeningInterestAccrualOutcome[];
   readonly sorumlulukSecimi: OpeningLiabilitySelectionOutcome | null;
+  /** Oran dönemleri; aynı kalemin faiz beyanıyla birlikte tek talepte gider. Yazılmadıysa alan yoktur. */
+  readonly oranCizelgeleri?: readonly OpeningInterestAccrualOutcome[];
   /** Her zaman `true`: talepler dosyayla aynı işlemde açılır; biri açılamazsa dosya da oluşmaz. */
   readonly tamami: true;
   /** Onay sırası artık sonucu değiştirmez; alan geriye uyum için durur ve her zaman `null`dır. */
@@ -104,6 +106,7 @@ export function describeOpeningClaimRequestRejection(error: unknown): { errorCod
  *   bayrağında istek bütün olarak reddedilir; dosya, taraf ve kalem HİÇ oluşmaz (kısmi kayıt yok).
  * - Talepler dosya commit edildikten SONRA, mevcut yollarla açılır:
  *     faiz işler beyanı  → `ClaimItemService.updateFromUser` (yüksek etkili kalem güncellemesi; iki kişi onayı),
+ *     oran dönemleri     → aynı yol; aynı kalemde faiz beyanı da varsa tek talepte birleşir (iki talep birbirini bayatlatırdı),
  *     sorumluluk seçimi  → `ClaimLiabilitySelectionService.preview` + `request` (aynı işlem kodu; iki kişi onayı).
  *   Yeni yazma yolu, yeni yetki ya da paralel onay mekanizması YOKTUR; mevcut yetki kapıları atlanmaz. Kapının reddi
  *   dosya açılışını geri almaz: sonuç yanıtta ve denetim kaydında raporlanır, kullanıcı aynı beyanı dosyanın kalem
@@ -201,29 +204,35 @@ export class CaseOpeningClaimRequestsService {
     const { tenantId, userId, caseId, plan, claimItemIdByDueIndex } = input;
 
     const faizBeyanlari: OpeningInterestAccrualOutcome[] = [];
-    for (const accrual of plan.interestAccruals) {
-      const claimItemId = claimItemIdByDueIndex[accrual.dueIndex] ?? null;
+    const oranCizelgeleri: OpeningInterestAccrualOutcome[] = [];
+    const interestDueIndexes = [...new Set([...plan.interestAccruals, ...plan.rateSchedules].map((row) => row.dueIndex))].sort((a, b) => a - b);
+    for (const dueIndex of interestDueIndexes) {
+      const accrual = plan.interestAccruals.find((row) => row.dueIndex === dueIndex);
+      const schedule = plan.rateSchedules.find((row) => row.dueIndex === dueIndex);
+      const claimItemId = claimItemIdByDueIndex[dueIndex] ?? null;
       if (!claimItemId) {
-        throw openingRequestsNotOpened('CLAIM_ITEM_NOT_CREATED', 'Faiz beyanı yapılan satır için alacak kalemi oluşmadı.', accrual.dueIndex);
+        throw openingRequestsNotOpened('CLAIM_ITEM_NOT_CREATED', 'Faiz beyanı yapılan satır için alacak kalemi oluşmadı.', dueIndex);
       }
       if (!this.claimItems) {
-        throw openingRequestsNotOpened('CLAIM_ITEM_SERVICE_UNAVAILABLE', 'Kalem güncelleme servisi bu ortamda bağlı değil.', accrual.dueIndex);
+        throw openingRequestsNotOpened('CLAIM_ITEM_SERVICE_UNAVAILABLE', 'Kalem güncelleme servisi bu ortamda bağlı değil.', dueIndex);
       }
       // Sonradan düzenlemeyle AYNI yol: yüksek etkili alan → onay kaydı; kalem onaylanana kadar değişmez.
       const patch = {
-        interestAccrualStatus: 'ACCRUES',
-        interestStartDateProvenance: accrual.interestStartDateProvenance,
-        ...(accrual.interestStartDate ? { interestStartDate: accrual.interestStartDate } : {}),
+        ...(accrual ? { interestAccrualStatus: 'ACCRUES', interestStartDateProvenance: accrual.interestStartDateProvenance } : {}),
+        ...(accrual?.interestStartDate ? { interestStartDate: accrual.interestStartDate } : {}),
+        ...(schedule ? { interestRateSchedule: schedule.rows } : {}),
       } as unknown as UpdateClaimItemDto;
-      const result = await this.rethrowAsNotOpened(accrual.dueIndex, () => this.claimItems!.updateFromUser(tenantId, userId, claimItemId, patch, tx));
+      const result = await this.rethrowAsNotOpened(dueIndex, () => this.claimItems!.updateFromUser(tenantId, userId, claimItemId, patch, tx));
       if (!result.approvalRequired || !result.approvalRequestId) {
         throw openingRequestsNotOpened(
           'APPROVAL_NOT_REQUIRED_UNEXPECTED',
           'Faiz beyanı onay gerektiren işlem olarak sınıflandırılamadı.',
-          accrual.dueIndex,
+          dueIndex,
         );
       }
-      faizBeyanlari.push({ dueIndex: accrual.dueIndex, claimItemId, status: 'REQUESTED', approvalRequestId: result.approvalRequestId });
+      const row = { dueIndex, claimItemId, status: 'REQUESTED' as const, approvalRequestId: result.approvalRequestId };
+      if (accrual) faizBeyanlari.push(row);
+      if (schedule) oranCizelgeleri.push(row);
     }
 
     let sorumlulukSecimi: OpeningLiabilitySelectionOutcome | null = null;
@@ -236,6 +245,7 @@ export class CaseOpeningClaimRequestsService {
       previewHash: plan.previewHash,
       faizBeyanlari,
       sorumlulukSecimi,
+      ...(oranCizelgeleri.length > 0 ? { oranCizelgeleri } : {}),
       tamami: true,
       onaySirasiNotu: null,
       aciklama: OPENING_CLAIM_PREVIEW_NOTES.onay,
@@ -257,6 +267,7 @@ export class CaseOpeningClaimRequestsService {
             claimItemId: row.claimItemId,
             approvalRequestId: row.approvalRequestId ?? null,
           })),
+          ...(oranCizelgeleri.length > 0 ? { oranCizelgeleri: oranCizelgeleri.map(({ dueIndex, claimItemId, approvalRequestId }) => ({ dueIndex, claimItemId, approvalRequestId: approvalRequestId ?? null })) } : {}),
           sorumlulukSecimi: sorumlulukSecimi
             ? { kalemSayisi: sorumlulukSecimi.kalemSayisi, approvalRequestId: sorumlulukSecimi.approvalRequestId ?? null }
             : null,

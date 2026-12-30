@@ -332,7 +332,7 @@ interface AlacakKalemi {
   takipOncesiFaiz: string;
   takipSonrasiFaiz: string;
   faizOrani: number | null;
-  /** Dönemden döneme değişen sözleşme oranı; yalnız ön izlemede kullanılır, açılış isteğine girmez. */
+  /** Dönemden döneme değişen sözleşme oranı; dosya açılışında onaya gider (case-opening-claims.ts). */
   oranCizelgesi?: RateRowForm[];
   faizsizGerekce: string;
   hesaplanmisFaiz: boolean;
@@ -1812,7 +1812,7 @@ export function ProfessionalClaimItemForm({
             <details className="mt-1.5" open={(kalem.oranCizelgesi?.length ?? 0) > 0 || undefined} data-testid="oran-donemleri">
               <summary className="cursor-pointer text-[10px] text-blue-700">Oran dönemden döneme değişiyor</summary>
               <div className="mt-1 space-y-2">
-                <p className="text-[10px] text-gray-600">Bu dönemler yalnız ön izlemede kullanılır. {(kalem.oranCizelgesi?.length ?? 0) > 0 && "Dosya açılınca Alacak Kalemleri (Kanonik) bölümünden Oran çizelgesi'ni onaya gönderin; o zamana kadar dosya hesabı yukarıdaki tek oranla yapılır."}</p>
+                <p className="text-[10px] text-gray-600">Dosya açılınca bu dönemler ikinci kişinin onayına gider; onaylanana kadar dosya hesabı yukarıdaki tek oranla yapılır.</p>
                 <RateScheduleRows rows={kalem.oranCizelgesi ?? []} currency="TRY" onChange={(oranCizelgesi) => setKalem(prev => ({ ...prev, oranCizelgesi }))} />
               </div>
             </details>

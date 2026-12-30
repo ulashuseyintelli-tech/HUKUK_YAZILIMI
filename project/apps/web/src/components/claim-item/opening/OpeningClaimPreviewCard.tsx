@@ -8,6 +8,7 @@ import {
   OPENING_LIABILITY_KIND_LABELS,
   humanizeClaimItemName,
 } from "../claim-item-labels";
+import { CLAIM_RATE_KIND_LABELS } from "@/lib/claim-rate-records";
 import type { OpeningClaimPreviewDTO } from "@/lib/case-opening-claims";
 
 /**
@@ -156,6 +157,12 @@ export function OpeningClaimPreviewCard({
                             {INTEREST_START_PROVENANCE_LABELS[beyan.dayanak] ?? beyan.dayanak}
                           </span>
                         )}
+                        {kalem.faiz.onayBekleyecekOranlar?.map((oran) => (
+                          <span key={`${oran.kind}-${oran.validFrom}`} data-testid="opening-preview-pending-rate" className="block text-[11px] text-amber-800">
+                            Onay bekleyecek oran: {CLAIM_RATE_KIND_LABELS[oran.kind]}, {day(oran.validFrom)} – {oran.validTo ? day(oran.validTo) : "sürüyor"}: %
+                            {String(oran.annualRatePercent).replace(".", ",")}
+                          </span>
+                        ))}
                       </td>
                       <td className="px-2 py-1.5">
                         <span>Açılışta: {OPENING_LIABILITY_KIND_LABELS.BELIRLENMEDI}</span>
@@ -234,7 +241,7 @@ export function OpeningClaimPreviewCard({
             </p>
           )}
 
-          {(preview.onayaGidecekFaizBeyaniSayisi > 0 || preview.onayaGidecekSorumlulukSecimiSayisi > 0) && (
+          {(preview.onayaGidecekFaizBeyaniSayisi > 0 || preview.onayaGidecekSorumlulukSecimiSayisi > 0 || (preview.onayaGidecekOranCizelgesiSayisi ?? 0) > 0) && (
             <p data-testid="opening-preview-approval-note" className="rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] leading-snug text-amber-900">
               {preview.aciklamalar.onay}
               {preview.onayaGidecekFaizBeyaniSayisi > 0 && preview.onayaGidecekSorumlulukSecimiSayisi > 0 ? ` ${preview.aciklamalar.onaySirasi}` : ""}

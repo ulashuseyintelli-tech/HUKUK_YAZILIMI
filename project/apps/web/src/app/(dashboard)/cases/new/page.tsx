@@ -17,6 +17,7 @@ import {
   buildOpeningDueFields,
   describeOpeningClaimRequestsOutcome,
   formatOpeningClaimCreateError,
+  openingRateScheduleError,
   listedItemOpeningChips,
   OPENING_DECLARATION_NOT_SENT_LABEL,
   type OpeningClaimPreviewDTO,
@@ -711,6 +712,8 @@ export default function NewCasePage() {
    * Engel varsa okunur metin, yoksa null. Beyan yoksa kapı uygulanmaz (açılış bugünkü gibidir).
    */
   const openingPreviewGate = (duesList: DueItem[]): string | null => {
+    const rateError = openingRateScheduleError(duesList);
+    if (rateError) return rateError;
     const declarations = buildOpeningClaimRequests(duesList);
     if (!declarations) return null;
     const key = JSON.stringify(buildOpeningPreviewRequest(duesList, caseData.currency, openingDebtorIds));
@@ -2077,7 +2080,8 @@ export default function NewCasePage() {
       const limitationMessage = await linkLimitationWarnings(response.id, [...claimDraftItems.map((item) => item.raw), editingItemIndex === null && Number(claimFormBuffer?.bakiyeTutar) > 0 ? claimFormBuffer : null]); // düzenlenip kaydedilmemiş kopya dosyaya girmez
       if (limitationMessage) alert(limitationMessage);
       const formdaCizelge = editingItemIndex === null && Number(claimFormBuffer?.bakiyeTutar) > 0 && claimFormBuffer?.oranCizelgesi?.length > 0;
-      if (formdaCizelge || claimDraftItems.some((item) => item.raw?.oranCizelgesi?.length > 0)) alert(OPENING_RATE_SCHEDULE_REMINDER);
+      const cizelgeSayisi = claimDraftItems.filter((item) => item.raw?.oranCizelgesi?.length > 0).length + (formdaCizelge ? 1 : 0);
+      if (cizelgeSayisi > (openingDeclarations?.rateSchedules?.length ?? 0)) alert(OPENING_RATE_SCHEDULE_REMINDER);
       if (selectedForm) recordUsage(selectedForm.code);
       // Başarılı kayıt sonrası taslağı temizle
       clearCaseWizardDraftState({ tenantId: wizardTenantId, userId: wizardUserId });

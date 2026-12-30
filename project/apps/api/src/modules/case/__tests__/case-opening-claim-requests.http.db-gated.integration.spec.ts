@@ -902,6 +902,38 @@ describeWithDisposableDb('Dosya açılışında kalem beyanları — POST /cases
     expect(await rows(f.tenantId)).toEqual(EMPTY);
   });
 
+  it('sihirbazda yazılan oran dönemleri açılışla onaya gider; onaydan önce kaleme yazılmaz, aynı kalemin faiz beyanıyla tek taleptir', async () => {
+    const f = await fixture('oran');
+    const akdi = { ...yargilama, interestType: undefined, interestTypeCode: 'CONTRACTUAL', interestRate: 40 };
+    const donemler = [
+      { kind: 'AKDI', validFrom: '2025-01-01', validTo: '2025-12-31', annualRatePercent: 40, sourceReference: 'Sentetik sözleşme m. 5' },
+      { kind: 'AKDI', validFrom: '2026-01-01', annualRatePercent: 50.5, sourceReference: 'Sentetik ek protokol' },
+    ];
+    const requests = { interestAccruals: [faizIsler(1)], rateSchedules: [{ dueIndex: 1, rows: donemler }] };
+    const dues = [vekalet, akdi];
+    const previewed = await previewOpening(f, dues, requests);
+    expect(previewed.body).toMatchObject({ uygulanabilir: true, onayaGidecekOranCizelgesiSayisi: 1 });
+
+    // Gösterilenden farklı dönemle açılış yapılamaz
+    const degisen = { ...requests, rateSchedules: [{ dueIndex: 1, rows: [{ ...donemler[0], annualRatePercent: 41 }, donemler[1]] }] };
+    expect((await openCase(f, caseBody(f, 'O0', dues, { ...degisen, previewHash: previewed.body.onizlemeOzeti }))).body.code).toBe('OPENING_CLAIM_PREVIEW_STALE');
+    expect(await rows(f.tenantId)).toEqual(EMPTY);
+
+    const opened = await openCase(f, caseBody(f, 'O', dues, { ...requests, previewHash: previewed.body.onizlemeOzeti }));
+    expect(opened.status).toBe(201);
+    const outcome = opened.body.openingClaimRequests;
+    expect(outcome.oranCizelgeleri).toEqual([expect.objectContaining({ dueIndex: 1, status: 'REQUESTED' })]);
+    expect(outcome.faizBeyanlari[0].approvalRequestId).toBe(outcome.oranCizelgeleri[0].approvalRequestId);
+    const [pending, ...others] = await pendingRequests(f.tenantId);
+    expect(others).toEqual([]);
+    expect((pending.savedIntent as any).proposedPatch).toMatchObject({ interestAccrualStatus: 'ACCRUES', interestRateSchedule: [{ validFrom: '2025-01-01', annualRatePercent: 40 }, { validFrom: '2026-01-01', annualRatePercent: 50.5 }] });
+    const item = () => prisma.claimItem.findUniqueOrThrow({ where: { id: outcome.oranCizelgeleri[0].claimItemId } });
+    expect((await item()).interestRateSchedule).toBeNull();
+
+    await approvals.approve(pending.id, f.approver);
+    expect((await item()).interestRateSchedule).toMatchObject([{ validFrom: '2025-01-01', annualRatePercent: 40 }, { validFrom: '2026-01-01', annualRatePercent: 50.5 }]);
+  });
+
   it('seçim bayrağı kapalı: seçim içeren açılış 409 ve hiçbir kayıt yok; yalnız faiz beyanı içeren açılış çalışır', async () => {
     const f = await fixture('bayrak');
     process.env[FLAG] = 'false';
