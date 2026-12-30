@@ -20,7 +20,7 @@ import { turkeyCalendarDate, turkeyToday } from '../../common/turkey-calendar';
 // G4a: sınıflandırma TEK OTORİTE (ikinci kopya yok). mapItemTypeToAncillary + masraf/fer'i kuralı buradan.
 import { mapItemTypeToAncillary as classifierMapAncillary, isCostItemType } from '../interest-engine/classification/claim-item-classifier';
 import { ClaimItemService } from '../claim-item/claim-item.service';
-import { debtUnavailableReason, readCaseDebt, type ReportOtherCurrency } from '../report/report-interest';
+import { debtUnavailableReason, readCaseDebt, UNVERIFIED_SPLIT_REASON, type ReportOtherCurrency } from '../report/report-interest';
 import { PayerLiabilityScopeError, scopeItemsToPayer } from '../claim-item/payer-liability-scope';
 import { buildCapacityViewItems, fromKurus, toKurus } from '../claim-liability/claim-liability.domain';
 import {
@@ -330,14 +330,17 @@ export class SummaryEngineService implements OnModuleInit {
     const day = asOfDate?.toISOString().slice(0, 10) ?? turkeyToday();
     const record = await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { currency: true } });
     const { interest, others } = await readCaseDebt(this.caseBalance, tenantId, caseId, record?.currency || 'TRY', day);
-    const unavailableReason = debtUnavailableReason(interest);
+    // YR-4 (soru 19-A): ayrımı doğrulanamayan mahsuptan kalan borç kesin değer olarak dönmez (borç raporu ve kapakla aynı)
+    const verified = await this.caseAllocationVerified(tenantId, caseId);
+    const unavailableReason = debtUnavailableReason(interest) ?? (verified ? undefined : UNVERIFIED_SPLIT_REASON);
     const summary = await this.buildSummary(tenantId, caseId, asOfDate, {
       pre_interest_line: interest.available ? Math.round((interest.total - interest.sinceFiling) * 100) / 100 : null,
       post_filing_interest_line: interest.available ? interest.sinceFiling : null,
       total_gross_debt_line: interest.available ? interest.totals?.totalClaim ?? null : null,
-      final_balance_line: interest.available ? interest.totals?.remainingDebt ?? null : null,
+      final_balance_line: verified && interest.available ? interest.totals?.remainingDebt ?? null : null,
     }, true);
-    return { ...summary, otherCurrencies: others, ...(unavailableReason ? { unavailableReason } : {}) };
+    const otherCurrencies = verified ? others : others.map((row) => ({ ...row, remainingDebt: null, reason: row.reason ?? UNVERIFIED_SPLIT_REASON }));
+    return { ...summary, otherCurrencies, ...(unavailableReason ? { unavailableReason } : {}) };
   }
 
   /**
@@ -666,6 +669,7 @@ export class SummaryEngineService implements OnModuleInit {
    * <remarks>
    * Çağrıldığı yerler:
    * - CollectionService.allocationVerified() → dosya borç raporu, kapak hesabı, borçlu bakiyesi
+   * - calculateSummary() → GET /summary-engine/case/:caseId
    * </remarks>
    */
   async caseAllocationVerified(tenantId: string, caseId: string): Promise<boolean> {

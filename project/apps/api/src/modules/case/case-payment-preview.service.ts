@@ -7,7 +7,8 @@ import { PrismaService } from "../../prisma/prisma.service";
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
 import { SummaryEngineService } from "../summary-engine/summary-engine.service";
 import { isExternalRealizedReceipt } from "../collection/collection.service";
-import { debtUnavailableReason, readCaseDebt } from "../report/report-interest";
+import { debtUnavailableReason, readCaseDebt, UNVERIFIED_SPLIT_REASON } from "../report/report-interest";
+import { caseAllocationVerified } from "../interest-engine/orchestration/collection-split-check";
 import { toTurkeyCalendarDay, turkeyToday } from "../../common/turkey-calendar";
 import {
   PaymentPreviewLiabilityDto,
@@ -421,7 +422,14 @@ export class CasePaymentPreviewService {
     try {
       const { interest, others } = await readCaseDebt(this.caseBalanceService, tenantId, caseId, currency, asOfDate);
       const remaining = interest.available ? interest.totals?.remainingDebt ?? null : null;
-      if (remaining !== null) return { amount: roundMoney(maxMoney(ZERO, toDecimal(remaining))) };
+      if (remaining !== null) {
+        // YR-4 (soru 19-A): ayrımı doğrulanamayan mahsuptan kalan borç kesin değer olarak dönmez (borç raporu ve kapakla aynı)
+        if (await caseAllocationVerified(this.prisma, this.caseBalanceService, { tenantId, caseId })) {
+          return { amount: roundMoney(maxMoney(ZERO, toDecimal(remaining))) };
+        }
+        warnings.push("CURRENT_BALANCE_UNAVAILABLE");
+        return { amount: null, reason: UNVERIFIED_SPLIT_REASON };
+      }
       // Başka para birimindeki borç bu para biriminin borcu sayılmaz
       if (others.some((row) => row.remainingDebt !== null)) warnings.push("CURRENT_BALANCE_CURRENCY_NOT_COMPUTED");
       warnings.push(this.caseBalanceService ? "CURRENT_BALANCE_UNAVAILABLE" : "CURRENT_BALANCE_SERVICE_UNAVAILABLE");

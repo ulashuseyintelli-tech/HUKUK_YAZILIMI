@@ -156,7 +156,7 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     return {
       ozet, etki,
       satirlar: [
-        ['hesap özeti, motor paneli', motor.toplamBorc, motor.kalanBorc, motor.gerekceler.join(' ')],
+        ['hesap özeti, motor paneli', motor?.toplamBorc ?? null, motor?.kalanBorc ?? null, (motor ?? ozet.motorHesabi).gerekceler.join(' ')],
         // Harç tarifesi TL olduğu için dövizli dosyada bu alanlar zaten tek sayı olarak gösterilmez: boş ve nedeni yazılı
         ['hesap özeti, düz alanlar', tekParaBirimi ? ozet.toplamBorc : 'yok', tekParaBirimi ? ozet.kalanBorc : 'yok', ozet.hesaplanamamaNedeni],
         ['kapak hesabı', kapak.totalClaim, kapak.remainingDebt, kapak.unavailableReason],
@@ -252,6 +252,24 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
       expect(satir).toBeTruthy();
       expect([yol, borcAlanlari(satir).filter(([, tutar]) => !izinli.includes(tutar))]).toEqual([yol, []]);
     }
+  });
+
+  it('tahsilatın anapara / faiz ayrımı doğrulanamıyorsa hiçbir uç kalan borç yazmaz ve nedenini söyler (soru 19-A)', async () => {
+    const { caseId, paraBirimi } = await dosyaKur({ ad: 'ayrımı bozulan', kalemler: [{ tutar: 36_500, ek: yasal }], odeme: { tutar: 5_000, gun: TAKIP, mahsup: true }, hesaplanir: true }, 90);
+    // Faiz başlangıcı sonradan öne alındı: kayıtlı mahsup o günkü işlemiş faizi karşılamamış olur
+    await db.claimItem.updateMany({ where: { tenantId, caseId, itemType: 'PRINCIPAL' }, data: { interestStartDate: gun('2026-07-01') } });
+
+    const rapor = await govde(`/reports/case-debt/${caseId}?calculationDate=${bugun}`);
+    expect(rapor.claimDetails.totalClaim).toBeGreaterThan(36_500); // hesap durmadı; yalnız ayrım doğrulanmıyor
+    expect([rapor.collectionDetails.allocationVerified, rapor.balance.remainingDebt]).toEqual([false, null]);
+    const { etki, satirlar } = await tutarlar(caseId, paraBirimi);
+    expect(satirlar.map(([uc, , kalan]) => [uc, kalan])).toEqual(satirlar.map(([uc]) => [uc, null]));
+    expect(satirlar.filter(([, , , neden]) => !String(neden ?? '').trim()).map(([uc]) => uc)).toEqual([]);
+    expect(etki.projectedOutstandingAmount).toBeNull();
+    const ozetMotoru = await govde(`/summary-engine/case/${caseId}`);
+    expect(ozetMotoru.unavailableReason).toMatch(/ayrımı doğrulanamadı/);
+    expect(etki.unavailableReason).toMatch(/ayrımı doğrulanamadı/);
+    expect(ozetMotoru.alternativeScenarios.filter((x: { amount: number | null }) => x.amount !== null)).toEqual([]);
   });
 });
 

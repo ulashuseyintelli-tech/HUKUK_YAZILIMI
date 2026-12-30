@@ -61,6 +61,8 @@ function makePrisma(overrides: Record<string, any> = {}) {
         },
       ]),
     },
+    // Mahsup edilmiş tahsilatı olmayan dosya: anapara / faiz ayrımı doğrulanmış sayılır (YR-4)
+    collection: { ...models.collection, findMany: jest.fn(async () => []) },
     // Seçimlik sorumluluk: etkin seçim yok → mahsup kapsamı mevcut kuralla çözülür.
     claimItemLiabilitySet: { findMany: jest.fn(async () => []) },
     claimItem: {

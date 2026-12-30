@@ -73,7 +73,8 @@ export async function measureCollectionSplit(db: Prisma.TransactionClient, balan
  *
  * <remarks>
  * Çağrıldığı yerler:
- * - SummaryEngineService.caseAllocationVerified() → dosya borç raporu, kapak hesabı, borçlu bakiyesi
+ * - SummaryEngineService.caseAllocationVerified() → dosya borç raporu, kapak hesabı, borçlu bakiyesi, özet motoru
+ * - CasePaymentPreviewService.readCurrentOutstanding() → ödeme ön izlemesi
  * </remarks>
  */
 export async function caseAllocationVerified(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, scope: { tenantId: string; caseId: string }): Promise<boolean> {

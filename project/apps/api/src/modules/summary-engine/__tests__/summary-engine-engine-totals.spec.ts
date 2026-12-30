@@ -10,7 +10,7 @@ const engineRow = {
   },
 };
 async function service(currencyResults: unknown[] | null, extraItems: unknown[] = []) {
-  const prisma = { case: { findFirst: jest.fn(async () => ({ currency: 'TRY', claimItems: [item('PRINCIPAL', 1000, 7), ...extraItems], ledgerEntries: [] })) } };
+  const prisma = { case: { findFirst: jest.fn(async () => ({ currency: 'TRY', claimItems: [item('PRINCIPAL', 1000, 7), ...extraItems], ledgerEntries: [] })) }, collection: { findMany: jest.fn(async () => []) } }; // mahsup edilmiş tahsilat yok: ayrım doğrulanmış sayılır
   const balance = currencyResults && { computeCaseBalance: jest.fn(async () => ({ asOfDate: '2026-12-28', currencyResults, feeProjection: { groups: [] }, diagnostics: { fatal: [], perCurrency: [], assembler: [] } })) };
   const summary = new SummaryEngineService(prisma as never, {} as never, undefined, (balance ?? undefined) as never);
   await summary.onModuleInit();
