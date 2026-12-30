@@ -137,7 +137,7 @@ export class CasePaymentPreviewService {
     if (CLOSED_FOR_COLLECTION.has(String(caseRow.caseStatus || "").toUpperCase())) {
       blockingReasons.push("CASE_CLOSED_FOR_COLLECTION");
     }
-    // Kayıt yolunun reddi (aynı işlev, aynı metin). Uymayan tutar borçla karşılaştırılmaz ve dağıtılmış gibi gösterilmez.
+    // Kayıt yolunun reddi (aynı işlev, aynı metin). Kaydedilmeyen ödeme borcu değiştirmez ve dağıtılmış gibi gösterilmez.
     const activeItems = await this.prisma.claimItem.findMany({
       where: { tenantId, caseId, status: ClaimItemStatus.ACTIVE },
       select: { currency: true },
@@ -149,6 +149,11 @@ export class CasePaymentPreviewService {
     });
     if (refusal) {
       const paymentAmount = moneyToNumber(amount);
+      // Kalan borç yalnız ödeme dosyanın para birimindeyse gösterilir; başka para birimindeki tutarla karşılaştırılmaz.
+      const outstanding = refusal.collectionCurrency === refusal.caseCurrency
+        ? await this.readCurrentOutstanding(tenantId, caseId, currency, asOfDate, warnings)
+        : { amount: null, reason: "Ödeme dosyanın para biriminde olmadığı için kalan borçla karşılaştırılmadı." };
+      const remaining = outstanding.amount && moneyToNumber(outstanding.amount);
       return {
         nonPersistent: true,
         caseId,
@@ -168,12 +173,12 @@ export class CasePaymentPreviewService {
           warnings,
         },
         balanceImpact: {
-          currentOutstandingAmount: null,
+          currentOutstandingAmount: remaining,
           paymentAmount,
-          appliedAmount: null,
-          overpaymentAmount: null,
-          projectedOutstandingAmount: null,
-          unavailableReason: "Ödeme kaydedilemeyeceği için borca etkisi hesaplanmadı.",
+          appliedAmount: 0,
+          overpaymentAmount: 0,
+          projectedOutstandingAmount: remaining,
+          ...(outstanding.reason ? { unavailableReason: outstanding.reason } : {}),
         },
         distributionPreview: { source: "UNKNOWN", status: "BLOCKED", totalAmount: paymentAmount, requiresClientSelection: false, lines: [] },
       };

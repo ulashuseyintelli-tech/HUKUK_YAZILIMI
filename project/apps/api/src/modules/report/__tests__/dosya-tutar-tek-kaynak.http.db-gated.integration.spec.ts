@@ -148,10 +148,13 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     expect([200, 201]).toContain(on.status);
     const etki = on.body.balanceImpact;
     // Örneklerde bugüne kadar işlemiş faiz kalemlerde karşılanmıyor: yeni ödeme bekletilir (YR-4), borçtan düşülmez
-    expect(on.body.acceptance.warnings).toContain('ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED');
+    // Kalemleri birden çok para biriminde olan dosyada kayıt ödemeyi reddeder; önizleme aynı nedeni söyler
+    const karisik = (await db.claimItem.findMany({ where: { caseId, status: 'ACTIVE' }, distinct: ['currency'] })).length > 1;
+    if (karisik) expect(on.body.acceptance).toMatchObject({ wouldAccept: false, blockingReasons: ['COLLECTION_CURRENCY_MISMATCH'] });
+    else expect(on.body.acceptance.warnings).toContain('ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED');
     const tekParaBirimi = ozet.paraBirimiDurumu.durum === 'TEK_PARA_BIRIMI_TL';
     return {
-      ozet, etki,
+      ozet, etki, karisik,
       satirlar: [
         ['hesap özeti, motor paneli', motor?.toplamBorc ?? null, motor?.kalanBorc ?? null, (motor ?? ozet.motorHesabi).gerekceler.join(' ')],
         // Harç tarifesi TL olduğu için dövizli dosyada bu alanlar zaten tek sayı olarak gösterilmez: boş ve nedeni yazılı
@@ -176,7 +179,7 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
       expect(kalan).toBeCloseTo(toplam - (ornek.odeme?.mahsup ? ornek.odeme.tutar : 0), 2);
     }
 
-    const { ozet, etki, satirlar } = await tutarlar(caseId, paraBirimi);
+    const { ozet, etki, karisik, satirlar } = await tutarlar(caseId, paraBirimi);
     expect(satirlar.map(([uc, t, k]) => [uc, t, k])).toEqual(satirlar.map(([uc, t, k]) => [uc, t === 'yok' ? 'yok' : toplam, k === 'yok' ? 'yok' : kalan]));
     if (!ornek.hesaplanir) {
       expect(satirlar.filter(([, , , neden]) => !String(neden ?? '').trim()).map(([uc]) => uc)).toEqual([]);
@@ -189,7 +192,7 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
         // Takip gününde işlemiş faiz yoktur: ödeme mahsup edilir ve kalan borç ödeme kadar azalır
         const ilkGun = (await gonder(`/cases/${caseId}/payment-preview`, { amount: 10, currency: paraBirimi, paymentDate: TAKIP })).body;
         const ilkKalan = (await govde(`/reports/case-debt/${caseId}?calculationDate=${TAKIP}`)).balance.remainingDebt;
-        expect(ilkGun.balanceImpact).toMatchObject({ currentOutstandingAmount: ilkKalan, appliedAmount: 10, projectedOutstandingAmount: iki(ilkKalan - 10) });
+        expect(ilkGun.balanceImpact).toMatchObject({ currentOutstandingAmount: ilkKalan, appliedAmount: karisik ? 0 : 10, projectedOutstandingAmount: karisik ? ilkKalan : iki(ilkKalan - 10) });
       }
       if (ozet.paraBirimiDurumu.durum !== 'TEK_PARA_BIRIMI_TL') {
         expect([ozet.toplamBorc, ozet.sonBorc, ozet.kalanBorc]).toEqual([null, null, null]);

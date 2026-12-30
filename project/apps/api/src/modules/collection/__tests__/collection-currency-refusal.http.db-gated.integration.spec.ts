@@ -6,7 +6,7 @@ jest.mock('pdf-poppler', () => ({
 }));
 
 import { INestApplication } from '@nestjs/common';
-import { PrismaClient } from '@prisma/client';
+import { Currency, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { INTEREST_FREE, seedClaimItem } from '../../../../test/interest-claim-seeds';
 import { buildScopeApp, createScopeWorld, scopeHttp, type ScopeWorld } from '../../../../test/p3-scope-world';
@@ -50,7 +50,7 @@ describeDb('Para birimi uymayan ödeme: önizleme ve kayıt aynı nedeni söyler
     await db.caseLawyer.create({ data: { caseId: w.c.c1, lawyerId: w.lawyer.resp } });
   });
 
-  const setCase = (currency: string, fxClaimForm: string | null = null) =>
+  const setCase = (currency: Currency, fxClaimForm: string | null = null) =>
     db.case.update({ where: { id: w.c.c1 }, data: { currency, fxClaimForm: fxClaimForm as never } });
   const item = (currency: string, amount = 1000) =>
     seedClaimItem(db, { tenantId: w.tA, caseId: w.c.c1 }, 'PRINCIPAL', amount, { currency, ...INTEREST_FREE });
@@ -68,7 +68,7 @@ describeDb('Para birimi uymayan ödeme: önizleme ve kayıt aynı nedeni söyler
     await db.icrabotTimelineEntry.count({ where: { tenantId: w.tA, type: 'PAYMENT_RECEIVED' } }),
   ];
 
-  it.each<[string, string, string | null, string | undefined, string, RegExp]>([
+  it.each<[string, Currency, string | null, string | undefined, string, RegExp]>([
     ['fiilî ödeme kuru seçili USD dosyada TL ödeme', 'USD', 'FIILI_ODEME_KURU', 'TRY', 'USD', /USD.*TRY.*kaydedilmedi.*dövize çevirip/s],
     ['takip kuru seçili USD dosyada TL ödeme', 'USD', 'TAKIP_TARIHI_KURU', 'TRY', 'USD', /USD.*TRY.*kaydedilmedi/s],
     ['USD dosyada EUR ödeme', 'USD', 'FIILI_ODEME_KURU', 'EUR', 'USD', /USD.*EUR.*kaydedilmedi/s],
@@ -84,7 +84,7 @@ describeDb('Para birimi uymayan ödeme: önizleme ve kayıt aynı nedeni söyler
     expect(seen.status).toBe(201);
     expect(seen.body.acceptance).toMatchObject({ wouldAccept: false, blockingReasons: ['COLLECTION_CURRENCY_MISMATCH'] });
     // Uymayan ödeme borçla karşılaştırılmaz, dağıtılmış gibi de gösterilmez
-    expect(seen.body.balanceImpact).toMatchObject({ currentOutstandingAmount: null, appliedAmount: null, overpaymentAmount: null, projectedOutstandingAmount: null });
+    expect(seen.body.balanceImpact).toMatchObject({ currentOutstandingAmount: null, appliedAmount: 0, overpaymentAmount: 0, projectedOutstandingAmount: null });
     expect(seen.body.distributionPreview).toMatchObject({ status: 'BLOCKED', lines: [] });
 
     const refused = await collect(payment);
