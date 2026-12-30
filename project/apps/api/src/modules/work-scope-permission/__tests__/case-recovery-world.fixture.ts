@@ -26,7 +26,7 @@ export class CaseRecoveryWorld extends ClientFinanceWorld {
     this.own = await this.rich('TA', [this.a], 'NO_INTEREST');
   }
 
-  async rich(tag: string, clients: string[], interestAccrualStatus: 'UNKNOWN' | 'NO_INTEREST'): Promise<RecoveryCase> {
+  async rich(tag: string, clients: string[], interestAccrualStatus: 'UNKNOWN' | 'NO_INTEREST' | 'ACCRUES'): Promise<RecoveryCase> {
     const { db, tenantId, suffix } = this;
     const by = { tenantId, createdById: this.admin.userId };
     const office = await db.executionOffice.create({ data: { tenantId, name: `Sentetik ${tag} İcra`, city: 'Ankara' } });
@@ -45,6 +45,7 @@ export class CaseRecoveryWorld extends ClientFinanceWorld {
       data: {
         tenantId, caseId: id, itemType: 'PRINCIPAL', originalAmount: D(60000), demandedAmount: D(60000), amount: D(60000), currency: 'TRY', dueDate: new Date('2026-01-05'), description: 'Sentetik alacak', interestAccrualStatus,
         ...(interestAccrualStatus === 'NO_INTEREST' ? { noInterestReason: 'Sentetik karar', noInterestConfirmedById: this.second.userId, noInterestConfirmedAt: new Date('2026-03-02') } : {}),
+        ...(interestAccrualStatus === 'ACCRUES' ? { interestType: 'YASAL', interestTypeCode: 'LEGAL_3095', interestStartDate: new Date('2026-03-02'), interestStartDateProvenance: 'MANUAL_LAWYER_CONFIRMED' } : {}),
       } as never,
     });
     const third = await db.thirdParty.create({ data: { tenantId, caseDebtorId, type: 'BANKA', name: 'Sentetik Banka', address: 'Sentetik adres' } });

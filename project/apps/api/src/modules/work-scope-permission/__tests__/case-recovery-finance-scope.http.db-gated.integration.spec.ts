@@ -9,6 +9,7 @@ jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('PDF bu
 import { PrismaClient } from '@prisma/client';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { sentetikOranSatirlari } from '../../../../test/sentetik-oran-satirlari';
 import { CaseRecoveryWorld, NOISE, RECOVERY_WORD, RecoveryCase } from './case-recovery-world.fixture';
 import { Person } from './client-finance-world.fixture';
 
@@ -106,7 +107,7 @@ dbDescribe('Soru 61 — borçludan tahsilat müvekkil mali iznine bağlıdır (g
     for (const target of [empty, w.only, w.shared]) for (const path of [
       `/cases/${target.id}/collections`, `/cases/${target.id}/finance-summary`, `/cases/${target.id}/calculation-summary`, `/cases/${target.id}/debtor-balances`,
       `/cases/${target.id}/claim-liability`, `/cases/${target.id}/claim-liability/history`, `/collections/case/${target.id}`, `/collections/cover/${target.id}`,
-      `/collections/check-completion/${target.id}`, `/collections/summary?caseId=${target.id}`, `/reports/case-debt/${target.id}`,
+      `/collections/check-completion/${target.id}`, `/collections/summary?caseId=${target.id}`, `/reports/case-debt/${target.id}`, `/reports/interest/${target.id}`,
       `/reports/collection-history?caseId=${target.id}`, `/interest-engine/case/${target.id}/balance`, `/interest-engine/case/${target.id}/balance/display`,
       `/interest-engine/case/${target.id}/balance/display/shadow-diff`, `/balance-compare/case/${target.id}`, `/summary-engine/case/${target.id}`,
       `/automation/cases/${target.id}/context`, `/risk/case/${target.id}/latest`, `/risk/case/${target.id}/history`, `/ai/case/${target.id}/suggest`, `/ai/case/${target.id}/predict`,
@@ -114,6 +115,22 @@ dbDescribe('Soru 61 — borçludan tahsilat müvekkil mali iznine bağlıdır (g
       const res = await w.get(who, path);
       expect([path, res.status, res.body.code]).toEqual([path, ...DENIED]);
     }
+  });
+
+  it('faiz işleyen dosyada takip günündeki tahsilat, izinsiz kişinin hiçbir okuma yanıtını değiştirmez; faiz raporunu izinli kişi görür', async () => {
+    await sentetikOranSatirlari(db, w.tenantId);
+    const target = await w.rich('TFAIZ', [w.b], 'ACCRUES');
+    const report = async (who: Person) => { const res = await w.get(who, `/reports/interest/${target.id}`); return [res.status, res.body.code ?? res.body.data.periods.map((row: { principal: number }) => row.principal)]; };
+    expect(await report(w.second)).toEqual([200, [60000]]);
+    const urls = w.caseUrls(target, w.b);
+    await w.snapshot(w.admin, urls);
+    const before = await w.snapshot(w.admin, urls);
+    const paid = await call(w.second, 'post', `/cases/${target.id}/collections`, { idempotencyKey: `f-${target.id}`, amount: 7777.43, type: 'TAHSILAT', channel: 'BANKA', date: '2026-03-02', description: RECOVERY_WORD });
+    expect(paid.status).toBe(201);
+    expect(await report(w.second)).toEqual([200, [52222.57]]); // ölçü duyarlıdır: rapor tahsilatı düşer
+    const after = await w.snapshot(w.admin, urls);
+    expect(urls.filter(({ route, url: path }) => !NOISE.test(route) && before.get(path) !== after.get(path)).map(({ url: path }) => path)).toEqual([]);
+    for (const who of [w.admin, w.partner]) expect(await report(who)).toEqual(DENIED);
   });
 
   it('karma yanıtlar sıfır ya da "kayıt yok" demez: alan boştur ve gizlendiği yazar', async () => {

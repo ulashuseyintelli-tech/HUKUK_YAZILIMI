@@ -251,6 +251,7 @@ export class ReportController {
 
   // Faiz Raporu
   @Get('interest/:caseId')
+  @ClientFinanceScoped('case', 'caseId') // soru 61 (A): dönemlerin anaparası tahsilat düşülmüş tutardır
   @CaseViewScoped() // K-EK-09: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   async getInterestReport(
     @CurrentUser('tenantId') tenantId: string,
