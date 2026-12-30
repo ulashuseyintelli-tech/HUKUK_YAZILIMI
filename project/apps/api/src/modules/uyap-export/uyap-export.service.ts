@@ -4,7 +4,8 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { UyapXmlBuilderService } from './uyap-xml-builder.service';
-import { DEFAULT_INTEREST_BLOCK_MESSAGE, UYAP_MAPPED_INTEREST_TYPES, UyapCaseMapperService, exportNeedsInstrumentData, instrumentDataUnavailableError } from './uyap-case-mapper.service';
+import { DEFAULT_INTEREST_BLOCK_MESSAGE, UYAP_MAPPED_INTEREST_TYPES, UyapCaseMapperService } from './uyap-case-mapper.service';
+import { exportNeedsInstrumentData, INSTRUMENT_DATA_MESSAGE, instrumentDataUnavailableError } from '../template-engine/uyap-instrument-gate';
 import { UyapDocumentService } from './uyap-document.service';
 import { ExportResultDto } from './dto/uyap-export.dto';
 import { DueCanonicalViewUnsafeError, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
@@ -16,9 +17,6 @@ import { compareInterestClaims, dueLines, interestDifferenceMessage, type Intere
 import { NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
 import { unwrittenClaimMessage } from '../template-engine/unwritten-dues';
-
-const INSTRUMENT_DATA_MESSAGE =
-  'Bu dosyada çek / senet kaydı var; bu dışa aktarım çek / senet bilgilerini yazamadığı için UYAP dosyası oluşturulmadı. Takip talebini dosya sayfasından alın.';
 
 export interface CaseExportValidation {
   isValid: boolean;

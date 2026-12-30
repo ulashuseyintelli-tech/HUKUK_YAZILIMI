@@ -3,7 +3,8 @@ import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { DueCanonicalViewUnsafeError, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
-import { exportNeedsInstrumentData, UYAP_MAPPED_INTEREST_TYPES } from '../uyap-export/uyap-case-mapper.service';
+import { UYAP_MAPPED_INTEREST_TYPES } from '../uyap-export/uyap-case-mapper.service';
+import { exportNeedsInstrumentData } from './uyap-instrument-gate';
 import { findCaseOutputBlock } from './case-output-boundary';
 import {
   claimItemLines, compareInterestClaims, dueLines, interestDifferenceMessage, UYAP_VALUE_NOT_RECORDED, type InterestDifference, type TakipTalebiInterestClaim,
@@ -72,7 +73,7 @@ export class TakipUyapDisputeService {
   private async compare(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim): Promise<{ farklar: InterestDifference[]; eksik: boolean }> {
     const row = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
-      select: { type: true, subType: true, currency: true, principalAmount: true, interestType: true, interestRate: true, claimItems: true, dues: true, caseInstruments: { select: { id: true } } },
+      select: { type: true, subType: true, proceedingType: true, currency: true, principalAmount: true, interestType: true, interestRate: true, claimItems: true, dues: true, caseInstruments: { select: { id: true } } },
     });
     if (!row || (await findCaseOutputBlock(this.prisma, caseId, tenantId))) return { farklar: [], eksik: true };
 

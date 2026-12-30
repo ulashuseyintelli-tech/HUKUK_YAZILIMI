@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Optional } from '@nestjs/common';
+import { exportNeedsInstrumentData, instrumentDataUnavailableError } from '../template-engine/uyap-instrument-gate';
 import { PrismaService } from '@/prisma/prisma.service';
 import { overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
 import { interestCodeUnverifiedMessage } from '../template-engine/interest-code-gate';
@@ -90,24 +91,6 @@ function mapTakipTuru(type: CaseType, subType: string | null): UyapTakipTuru {
   if (typeStr.includes('IFLAS')) return 'IFLAS';
 
   return 'GENEL_HACIZ';
-}
-
-/** Kambiyo senedi verisi gerektiren dosya: bu dışa aktarım o veriyi yazamadığından dosyada üretilmez. */
-export function instrumentDataUnavailableError(): BadRequestException {
-  return new BadRequestException({
-    code: 'LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE',
-    message: 'Legacy UYAP export yolu kambiyo enstrüman verisini güvenli biçimde üretemiyor',
-  });
-}
-
-export function exportNeedsInstrumentData(caseData: {
-  type: CaseType; subType: string | null; caseInstruments: readonly unknown[]; claimItems: ReadonlyArray<Pick<ClaimItem, 'instrumentId' | 'sourceDocumentType'>>;
-}): boolean {
-  return (
-    mapTakipTuru(caseData.type, caseData.subType).startsWith('KAMBIYO_') ||
-    caseData.caseInstruments.length > 0 ||
-    caseData.claimItems.some((item) => Boolean(item.instrumentId) || item.sourceDocumentType === 'CEK' || item.sourceDocumentType === 'SENET')
-  );
 }
 
 @Injectable()

@@ -9,6 +9,7 @@ import { mixedInterestPendingError } from '../template-engine/split-interest-sen
 import { claimItemLines, compareInterestClaims, interestDay, interestDifferenceMessage, lacksUyapRate } from '../template-engine/takip-talebi-interest-parity';
 import { isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
+import { exportNeedsInstrumentData, instrumentDataUnavailableError } from '../template-engine/uyap-instrument-gate';
 import { resolveClientAddress } from '../client/client-address-resolver';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { protectCaseDocumentClients, xmlCommentText } from '../client/client-document-identity';
@@ -788,6 +789,7 @@ export class UyapXmlService {
           } 
         },
         claimItems: true,
+        caseInstruments: { select: { id: true } },
         formType: true,
         mahiyetTipi: true,
       },
@@ -801,6 +803,8 @@ export class UyapXmlService {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
     }
     await assertCaseOutputAllowed(this.prisma, caseId, tenantId); // YR-1: kimlik erişim izinden ÖNCE
+    // Senet kaydı bu XML'e yazılamaz; dosya senetsiz ve genel haciz mahiyetiyle (1007) üretilmez, hiçbir yolda gönderilmez.
+    if (exportNeedsInstrumentData(caseRecord)) throw instrumentDataUnavailableError();
     // İptal / feragat edilmiş ve sanal kalem takip talebine girmez; bu çıktıya da girmez, dosyadaki eski tutara da düşülmez
     const claimItems = (caseRecord.claimItems ?? []).filter(isTemplateEligibleClaimItem);
     if (caseRecord.claimItems?.length && claimItems.length === 0) {

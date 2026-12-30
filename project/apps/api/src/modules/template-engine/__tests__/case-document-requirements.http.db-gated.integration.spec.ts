@@ -624,18 +624,27 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
       });
     });
 
-    it('türü belirsiz ya da karışık kambiyo dosyası kapı dışındaki uçlardan da çıkmaz; türü belli dosya çıkar', async () => {
+    it('türü belirsiz ya da karışık kambiyo dosyası kapı dışındaki uçlardan da çıkmaz; türü belli dosyada UYAP çıktıları senet bilgisini yazamadığı için durur, ötekiler çıkar', async () => {
       const cek = { instrumentType: 'CEK', serialNo: 'S-1', amount: 1000, currency: 'TRY', issueDate: new Date('2026-01-02') };
       const kambiyo = { proceedingType: 'CAMBIO' };
       await expectOutsideRejected(await seedCase(kambiyo), 'belge türü (çek / senet) belirlenemedi');
       await expectOutsideRejected(await seedCase(kambiyo, { instruments: [cek, { ...cek, instrumentType: 'BONO', serialNo: 'S-2' }] }), 'belge türü (çek / senet) belirlenemedi');
-      for (const instrumentType of ['CEK', 'BONO']) {
-        const [disaAktarim, ...digerleri] = outsidePaths(await seedCase(kambiyo, { items: [FAIZSIZ], instruments: [{ ...cek, instrumentType }] }));
-        await expectProduced(digerleri);
-        // Eski dışa aktarım senet kaydı olan dosyada bundan bağımsız, önceden var olan korumayla durur
-        await expectRejected([disaAktarim], 'LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE', []);
+      // UYAP çıktıları çek / senedi yazamaz; yazmadan üretmek kambiyo dosyasını senetsiz, genel haciz mahiyetiyle göndermek olurdu.
+      const dosyalar = [
+        ...(await Promise.all(['CEK', 'SENET', 'BONO', 'POLICE'].map((instrumentType) => seedCase(kambiyo, { items: [FAIZSIZ], instruments: [{ ...cek, instrumentType }] })))),
+        await seedCase({ ...kambiyo, type: 'BOND' }, { items: [FAIZSIZ] }), // senet kaydı hiç girilmemiş kambiyo takibi
+        await seedCase({ proceedingType: 'GENERAL_EXECUTION' }, { items: [FAIZSIZ], instruments: [cek] }), // çeke dayanan genel haciz
+      ];
+      for (const caseId of dosyalar) {
+        const yollar = outsidePaths(caseId);
+        const uyap = yollar.filter(([ad]) => ad.startsWith('UYAP '));
+        expect(uyap).toHaveLength(3);
+        await expectRejected(uyap, 'LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE', ['çek / senet bilgilerini yazamadığı için UYAP dosyası oluşturulmadı', 'dosya sayfasından']);
+        await expectProduced(yollar.filter((yol) => !uyap.includes(yol)));
+        const gonderim = await post(`/uyap/xml/submit/${caseId}`);
+        expect(gonderim.body).not.toMatchObject({ success: true });
+        expect((await get(`/uyap-export/validate/${caseId}`)).body.isValid).toBe(false);
       }
-      await expectProduced(outsidePaths(await seedCase({ ...kambiyo, type: 'BOND' }, { items: [FAIZSIZ] })));
     });
   });
 
