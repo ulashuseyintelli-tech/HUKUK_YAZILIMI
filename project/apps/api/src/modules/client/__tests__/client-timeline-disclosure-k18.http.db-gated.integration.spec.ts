@@ -131,7 +131,10 @@ describeDb("FINAL-R03 F09 K18 — Etkinlik sekmesinde mali bildirim olayları (g
       expect(Object.keys(item).sort()).toEqual(["caseId", "eventType", "id", "occurredAt", "source", "status", "summary", "title"]);
       expect(item).toMatchObject({ source: SOURCE, title: "Mali bildirim" });
     }
-    expect(JSON.stringify(body)).not.toMatch(/gizli|7431|5218|TRY|@example|reason|amount/i);
+    // Rastgele kimlikte "try" ya da "7431" geçebilir; kimlikler bilinen kayıtlarındır, geri kalan her alan aranır.
+    for (const item of body.data) expect([typeof item.id, item.caseId]).toEqual(["string", w.c.c4]);
+    expect(JSON.stringify(body, (key, value) => (key === "id" || key === "caseId" ? undefined : value))).not.toMatch(/gizli|7431|5218|TRY|@example|reason|amount/i);
+    expect(JSON.stringify(body)).not.toMatch(/gizli|@example|reason|amount/i);
     expect(new Set(body.data.map((item: any) => item.id)).size).toBe(body.data.length);
     expect(body.data.find((item: any) => item.status === "SEND_CLOSED").summary).toBe("Mali bildirimin gönderimi kapatıldı.");
   });

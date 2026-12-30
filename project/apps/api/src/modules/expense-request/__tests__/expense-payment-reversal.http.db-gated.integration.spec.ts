@@ -227,7 +227,7 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
   it('actorless and foreign-tenant direct service entries cannot bypass the gate', async () => {
     const before = await snapshot();
     const contexts: Array<[string, string | undefined]> = [[tenantId, undefined], [foreignTenant, actorId]];
-    for (const [tenant, actor] of contexts) await expect(active.reversePaymentForActor(tenant, requestId, paymentId, reason, actor as any)).rejects.toMatchObject({ status: 403 });
+    for (const [tenant, actor] of contexts) await expect(active.reversePaymentForActor(tenant, requestId, paymentId, reason, actor as any)).rejects.toMatchObject({ status: 404, message: 'Masraf talebi bulunamadı' }); // var olmayan taleple aynı yanıt
     expect(await snapshot()).toEqual(before);
   });
   it.each(['credit-missing', 'credit-amount', 'credit-currency', 'account-currency', 'journal-missing', 'journal-currency', 'journal-line-client', 'journal-line-amount', 'blank-currency', 'cancelled'] as const)('rejects inconsistent %s without writes', async kind => {
