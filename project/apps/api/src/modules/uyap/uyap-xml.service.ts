@@ -8,7 +8,7 @@ import { withScheduleRates } from '../template-engine/uyap-line-rates';
 import { assertClaimFullyWritten } from '../template-engine/unwritten-dues';
 import { interestRateUnverifiedError, interestOutsideError, interestUndecidedError, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
 import { mixedInterestPendingError } from '../template-engine/split-interest-sentence';
-import { compareInterestClaims, interestDifferenceMessage, writtenXmlLines } from '../template-engine/takip-talebi-interest-parity';
+import { compareInterestClaims, hasItemDemands, interestDifferenceMessage, writtenXmlLines } from '../template-engine/takip-talebi-interest-parity';
 import { isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE, resolveProceedingSelection } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
 import { dueSyncSourceDueId } from '../case/due-canonical-overlay';
@@ -329,7 +329,7 @@ export class UyapXmlService {
     const claim = await this.templateEngine.getTakipTalebiInterestClaim(caseRecord.id, tenantId, actorUserId);
     if (claim.outsideItems) throw interestOutsideError();
     if (claim.undecided?.length) throw interestUndecidedError(claim.undecided); // soru 69-A
-    if (claim.demanded && claim.rate === null) throw interestRateUnverifiedError(); // soru 6-A
+    if (claim.demanded && claim.rate === null && !hasItemDemands(claim)) throw interestRateUnverifiedError(); // soru 6-A
     assertInterestCodesVerified(claim.unverifiedCodes ?? []); // soru 22-A
     const differences = compareInterestClaims(claim, await withScheduleRates(this.rateProvider, tenantId, filingDayOf(caseRecord.caseDate ?? caseRecord.startDate), writtenXmlLines(caseRecord, interestStartOf)));
     const { farklar, engel } = await this.templateEngine.settleTakipUyap(caseRecord.id, tenantId, claim); // soru 23-A: fark kaydedilir, iki belge birlikte durur

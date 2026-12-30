@@ -12,7 +12,7 @@ import { requireFilingInterest } from '../template-engine/filing-claims';
 import { interestCodeUnverifiedMessage } from '../template-engine/interest-code-gate';
 import { INTEREST_OUTSIDE_MESSAGE, INTEREST_RATE_UNVERIFIED_MESSAGE, interestUndecidedMessage } from '../template-engine/interest-rate-gate';
 import { MIXED_INTEREST_PENDING_MESSAGE } from '../template-engine/split-interest-sentence';
-import { compareInterestClaims, interestDifferenceMessage, type InterestDifference, type TakipTalebiInterestClaim } from '../template-engine/takip-talebi-interest-parity';
+import { compareInterestClaims, hasItemDemands, interestDifferenceMessage, type InterestDifference, type TakipTalebiInterestClaim } from '../template-engine/takip-talebi-interest-parity';
 import { NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
 import { unwrittenClaimMessage } from '../template-engine/unwritten-dues';
@@ -230,7 +230,7 @@ export class UyapExportService {
     }
     if (claim && rows && this.templateEngine) {
       const undecided = claim.undecided ?? []; // soru 69-A
-      const rateUnverified = undecided.length === 0 && claim.demanded && claim.rate === null; // soru 6-A: oran yokken fark listesi anlamsızdır
+      const rateUnverified = undecided.length === 0 && claim.demanded && claim.rate === null && !hasItemDemands(claim); // soru 6-A: oran yokken fark listesi anlamsızdır
       const unverifiedCodes = claim.unverifiedCodes ?? []; // soru 22-A: kod doğrulanmadan iki çıktı da durur
       if (claim.outsideItems) errors.push(INTEREST_OUTSIDE_MESSAGE);
       if (undecided.length > 0) errors.push(interestUndecidedMessage(undecided));

@@ -10,7 +10,7 @@ import { RateProviderService } from '../interest-engine/rates/rate-provider.serv
 import { findCaseOutputBlock } from './case-output-boundary';
 import { filingInterestStartOf } from './filing-claims';
 import {
-  amountLabel, compareInterestClaims, dueLines, interestDifferenceMessage, writtenXmlLines, type InterestDifference, type TakipTalebiInterestClaim, type UyapInterestLine,
+  amountLabel, compareInterestClaims, dueLines, hasItemDemands, interestDifferenceMessage, writtenXmlLines, type InterestDifference, type TakipTalebiInterestClaim, type UyapInterestLine,
 } from './takip-talebi-interest-parity';
 import { isTemplateEligibleClaimItem } from './template-case-classification';
 import { exportNeedsInstrumentData } from './uyap-instrument-gate';
@@ -103,7 +103,7 @@ export class TakipUyapDisputeService {
       found.push(...compareInterestClaims(claim, await withRates(writtenXmlLines({ ...row, claimItems: items }, filingInterestStartOf(row)))));
     }
     // Oran doğrulanmadan (soru 6-A) oran farkı anlamsızdır; faiz isteyen belge zaten durur
-    const relevant = claim.demanded && claim.rate === null ? found.filter((d) => d.alan !== 'faiz oranı') : found;
+    const relevant = claim.demanded && claim.rate === null && !hasItemDemands(claim) ? found.filter((d) => d.alan !== 'faiz oranı') : found;
     return { farklar: relevant.filter((d, index) => relevant.findIndex((other) => keyOf(other) === keyOf(d)) === index), eksik };
   }
 

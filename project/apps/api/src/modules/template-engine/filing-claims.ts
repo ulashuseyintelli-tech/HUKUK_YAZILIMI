@@ -30,7 +30,7 @@ import {
 import type { FilingEngine } from './filing-output-gates';
 import { fxStatementOf, isConvertingForm, isForeignCurrency } from './fx-claim-output';
 import { itemDemandsInterest } from './interest-rate-gate';
-import { claimedInterestStart, resolveTemplateInterest, type TemplateInterestInfo } from './template-interest-info';
+import { claimedInterestStart, itemInterestDemands, resolveTemplateInterest, type TemplateInterestInfo } from './template-interest-info';
 
 export interface FilingClaimItem {
   type: string;
@@ -312,7 +312,8 @@ export async function filingInterestOf(
   if (!kind || info.accrual !== 'ACCRUES') return info;
   const dueDates = new Map(records.map((item) => [item.id, toISO(item.dueDate) ?? undefined]));
   const own = items.map((item) => ({ ...item, dueDate: dueDates.get(item.claimItemId) }));
-  return { ...info, ...claimedInterestStart(own, filingDate, claimsInterestBeforeFiling(kind, records), !hasRecordedInterestBeforeFiling(records)) };
+  const started = { ...info, ...claimedInterestStart(own, filingDate, claimsInterestBeforeFiling(kind, records), !hasRecordedInterestBeforeFiling(records)) };
+  return { ...started, itemDemands: itemInterestDemands(started, own, filingDate) };
 }
 
 const TL_TYPES: ReadonlySet<InterestTypeCode> = new Set([InterestTypeCode.LEGAL_3095, InterestTypeCode.COMMERCIAL_AVANS_3095_2_2, InterestTypeCode.TTK_1530]);

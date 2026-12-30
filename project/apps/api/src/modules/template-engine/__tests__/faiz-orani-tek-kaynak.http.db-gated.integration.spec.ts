@@ -53,7 +53,6 @@ const describeDb = TEST_DB_URL ? describe : describe.skip;
 const REJECTION_CODE = 'INTEREST_RATE_UNAVAILABLE';
 /** Web ekranının üç düğmesinin gönderdiği gövdeler; web testi (taslak-belge-tek-govde) ekranı bu dosyayla karşılaştırır. */
 const webDraftBodies = JSON.parse(readFileSync(join(__dirname, 'fixtures/web-taslak-govdeleri.json'), 'utf8')) as Record<string, { word: any; pdf: any; xml: any }>;
-const NOT_COMPARABLE = 'FARKLI_FAIZLER_KARSILASTIRILAMIYOR';
 /** Faiz yazamayan eski UYAP XML ucu, faiz istenen dosyada hiç üretmez. */
 const NO_INTEREST_XML = 'UYAP_TAKIP_TALEBI_FAIZ_FARKI';
 const STORED_TEMPLATE = 'SABLON_FAIZ_BOLUMU_YAZILAMIYOR';
@@ -185,13 +184,13 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
   /** Sözleşme faizli kalem e-Takip yolunda, karşılaştırmadan önce kendi nedeniyle durur (UYAP kodu doğrulanmadı). */
   const YAZILAMAYAN_KALEM = 'UYAP_NUMERIC_INTEREST_PROJECTION_FAILED';
 
-  /** Kalemlerin türü, oranı ya da başlangıcı farklıysa takip talebi UYAP dosyasıyla karşılaştırılamaz; ikisi de durur (soru 23-A). */
-  const expectNotComparable = async (caseId: string, eTakipKodu = NOT_COMPARABLE) => {
-    for (const path of [`/template-engine/takip-talebi/case/${caseId}`, `/uyap/xml/case/${caseId}`, `/uyap-export/download/${caseId}`]) {
-      const res = await get(path);
-      const code = path.startsWith('/uyap/xml') ? eTakipKodu : NOT_COMPARABLE;
-      expect({ path, status: res.status, code: res.body.code ?? res.body.error }).toEqual({ path, status: 400, code });
-    }
+  /** Kalemlerin türü, oranı ya da başlangıcı farklı: takip talebi her tutarı kendi günü ve oranıyla yazar; UYAP uçları kendi nedeniyle kapalıdır (dışa aktarım nedenleri kodsuz listeler; GO-06H, 2). */
+  const expectPerItem = async (caseId: string, clause: string, uyap: { xml: string; aktarim: string | undefined } = { xml: KAPI, aktarim: KAPI }) => {
+    const claim = await get(`/template-engine/takip-talebi/case/${caseId}`);
+    expect({ status: claim.status, code: claim.body.code }).toEqual({ status: 200, code: undefined });
+    expect(claim.body.content).toContain(clause);
+    const codes = await Promise.all([`/uyap/xml/case/${caseId}`, `/uyap-export/download/${caseId}`].map(async (path) => { const res = await get(path); return [res.status, res.body.code ?? res.body.error]; }));
+    expect(codes).toEqual([[400, uyap.xml], [400, uyap.aktarim]]);
   };
 
   /** Hesap motorunun, dosya için `onDate` gününde kullandığı oran satırı. */
@@ -364,9 +363,9 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       expect((await engineRate(caseId, '2026-08-15', '2026-09-30')).rate).toBeCloseTo(0.365, 10);
     });
 
-    it('oranı farklı iki asıl alacak: tek oran uydurulmaz, belge durur', async () => {
+    it('oranı farklı iki asıl alacak: tek oran uydurulmaz, her tutar kendi oranıyla yazılır', async () => {
       const caseId = await mkCase('a', '2026-08-15', [legal({ amount: 10_000 }), { amount: 5_000, code: 'CONTRACTUAL', rate: 36.5 }]);
-      await expectNotComparable(caseId, YAZILAMAYAN_KALEM);
+      await expectPerItem(caseId, '10.000,00 TL için YILLIK %31,00 (YASAL) değişen oranlarda; 5.000,00 TL için YILLIK %36,50 (SÖZLEŞME) sabit oranda', { xml: YAZILAMAYAN_KALEM, aktarim: undefined });
     });
 
     it.each([
@@ -464,7 +463,8 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       expect((await outputs(await mkDueCase('2026-08-15', [{ amount: 10_000 }]))).udf).toMatchObject({ rate: 31, rateId: rateIds.legal31 });
       const caseId = await mkDueCase('2026-08-15', [{ amount: 10_000 }, { amount: 5_000, interestTypeCode: 'CONTRACTUAL', interestRate: 36.5 }]);
       const res = await get(`/template-engine/takip-talebi/case/${caseId}`);
-      expect({ status: res.status, code: res.body.code }).toEqual({ status: 400, code: NOT_COMPARABLE });
+      expect(res.status).toBe(200); // her tutar kendi oranıyla (GO-06H, 2)
+      expect(res.body.content).toContain('10.000,00 TL için YILLIK %31,00 (YASAL) değişen oranlarda; 5.000,00 TL için YILLIK %36,50 (SÖZLEŞME) sabit oranda');
     });
 
     it('sözleşme faizi seçilmiş ama oran yazılmamışsa ya da tür desteklenmiyorsa belge durur', async () => {
@@ -682,7 +682,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
         await expectClause(single, '27.12.2024 tarihinden');
         await expectLetters(single, 36_500 + 36.5 * daysFrom('2024-12-27'));
         const two = await mkCase('a', '2025-01-01', [note({ start: '2024-12-27' }), note({ amount: 3_650 })], SENET);
-        await expectNotComparable(two, YAZILAMAYAN_KALEM);
+        await expectPerItem(two, '36.500,00 TL için 27.12.2024, 3.650,00 TL için 22.12.2024 tarihinden itibaren', { xml: YAZILAMAYAN_KALEM, aktarim: 'LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE' });
         await expectLetters(two, 40_150 + 36.5 * daysFrom('2024-12-27') + 3.65 * daysFrom('2024-12-22'));
         const filing = await mkCase('a', '2025-01-01', [note({ start: '2025-01-01' })], SENET);
         await expectClause(filing, 'takip tarihinden');
@@ -886,8 +886,8 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
         expect(engine.totalInterest).toBeCloseTo(3_565 + more.length * 240, 2); // 115 gün × 31 TL; kayıtlı takip öncesi faiz bakiyede bir kez
       });
 
-      it('biri takipten sonra başlayan iki taksitte tek gün uydurulmaz: başlangıçlar farklı, çıktılar durur', async () => {
-        await expectNotComparable(await mkCase('a', '2026-07-01', [legal(), legal({ amount: 3_650, start: '2026-09-01' })]));
+      it('biri takipten sonra başlayan iki taksitte tek gün uydurulmaz: her tutar kendi günüyle yazılır', async () => {
+        await expectPerItem(await mkCase('a', '2026-07-01', [legal(), legal({ amount: 3_650, start: '2026-09-01' })]), '36.500,00 TL için 01.07.2026, 3.650,00 TL için 01.09.2026 tarihinden itibaren');
       });
 
       it('eski dosyada (yalnız Due) da dışa aktarım faizi takip gününden ister', async () => {
@@ -1013,7 +1013,9 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
           await oldDue(caseId, 20_000);
           await oldDue(caseId, 16_500, { type: 'KIRA', interestType: 'TICARI' });
           await mkDue(caseId, 700, 'NAFAKA'); // kanonik kalemi olmayan tür yine Due'dan yazılır
-          await expectNotComparable(caseId);
+          // Bağlı kalemi olmayan nafaka satırı belgeye giremediğinden takip talebi, eşlenemeyen satırlar yüzünden UYAP çıktısı durur
+          const codes = await Promise.all([`/template-engine/takip-talebi/case/${caseId}`, `/uyap/xml/case/${caseId}`, `/uyap-export/download/${caseId}`].map(async (path) => { const res = await get(path); return [res.status, res.body.code]; }));
+          expect(codes).toEqual([[400, 'ALACAK_SATIRI_BELGEYE_GIRMIYOR'], [400, 'ALACAK_SATIRI_BELGEYE_GIRMIYOR'], [400, undefined]]); // dışa aktarım nedenleri kodsuz listeler
         });
 
         it.each<[string, string, string, string, Record<string, unknown>]>([
@@ -1240,8 +1242,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       ['yalnız vekâlet ücreti', () => [legal({ itemType: 'ATTORNEY_FEE' })]], ['başlangıcı farklı iki kalem', () => [legal(), legal({ start: '2026-07-20' })]],
     ])('faiz istenen dosyada sabit faiz cümleli kayıtlı takip talebi şablonu basılmaz (soru 55-A) — %s', async (_name, items) => {
       const res = await generate(await mkCase('a', '2026-08-15', items()), 'claim');
-      // Günleri farklı kalemde takip talebi / UYAP karşılaştırması şablondan önce durur
-      expect({ status: res.status, code: res.body.code, content: res.body.content }).toEqual({ status: 400, code: _name.startsWith('başlangıcı farklı') ? NOT_COMPARABLE : STORED_TEMPLATE, content: undefined });
+      expect({ status: res.status, code: res.body.code, content: res.body.content }).toEqual({ status: 400, code: STORED_TEMPLATE, content: undefined });
     });
 
     it.each<[string, ItemInput[], Record<string, unknown>]>([

@@ -554,14 +554,15 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
     expect([...uyap.matchAll(/alacakKalemTutar="([\d.]+)"/g)].map(([, amount]) => Number(amount))).toEqual(items);
     expect(faizBaslangiclari(uyap)).toEqual([start]); // yalnız asıl alacak; işlemiş faize ayrıca faiz yazılmaz
     expect((await get(`/uyap-export/validate/${caseId}`)).body.errors).toEqual([KAPI_ILETISI]); // öteki denetimlerde neden yok
-    // Karşılaştırma burada GERÇEK kodla koşar: tür, başlangıç ve kalem aynıdır. Kanuni faizin oranı kaleme yazılmadığı için kalan tek
-    // fark orandır ve bugün takip talebini de durdurur (soru 23-A); UYAP yüzü oranı takip talebinden farklı YAZMAZ, boş bırakır.
+    // Karşılaştırma burada GERÇEK kodla koşar: tür, başlangıç ve kalem aynıdır; kaleme yazılmayan kanuni faiz oranını iki taraf da
+    // aynı doğrulanmış tablodan okur (GO-06H, 1). Fark kalmaz, takip talebi çıkar.
     const compare = jest.mocked(compareInterestClaims);
     compare.mockClear();
     compare.mockImplementation(jest.requireActual('../takip-talebi-interest-parity').compareInterestClaims);
     try {
-      expect(codeOf(await takip(caseId))).toEqual({ status: 400, code: 'TAKIP_UYAP_FARKI' }); // denetim hiç çağrılmadan
-      expect((await get(`/uyap-export/validate/${caseId}`)).body.farklar).toEqual([{ alan: 'faiz oranı', takipTalebi: 'yıllık %31', uyap: 'kayıtlı değil' }]);
+      expect((await takip(caseId)).status).toBe(200); // denetim hiç çağrılmadan
+      expect(compare).toHaveBeenCalled();
+      expect((await get(`/uyap-export/validate/${caseId}`)).body.errors).toEqual([KAPI_ILETISI]);
     } finally {
       compare.mockImplementation(() => []);
     }

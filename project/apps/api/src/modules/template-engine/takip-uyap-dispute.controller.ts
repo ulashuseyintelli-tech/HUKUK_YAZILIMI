@@ -6,6 +6,7 @@ import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CaseViewScopeGuard } from '../case/case-view-scope.guard';
 import { interestCodeUnverifiedMessage } from './interest-code-gate';
 import { INTEREST_RATE_UNVERIFIED_MESSAGE } from './interest-rate-gate';
+import { hasItemDemands } from './takip-talebi-interest-parity';
 import { DISPUTE_CHOICES, TakipUyapDisputeService, type DisputeChoice } from './takip-uyap-dispute.service';
 import { TemplateEngineService } from './template-engine.service';
 
@@ -47,7 +48,7 @@ export class TakipUyapDisputeController {
       return { durum: 'KARSILASTIRILAMADI' as const, neden: error.message, farklar: [], imza: '', karar: null, kararVerebilir: false, engeller: [] };
     }
     const engeller = [
-      ...(claim.demanded && claim.rate === null ? [INTEREST_RATE_UNVERIFIED_MESSAGE] : []),
+      ...(claim.demanded && claim.rate === null && !hasItemDemands(claim) ? [INTEREST_RATE_UNVERIFIED_MESSAGE] : []),
       ...(claim.unverifiedCodes?.length ? [interestCodeUnverifiedMessage(claim.unverifiedCodes)] : []),
     ];
     return { ...(await this.dispute.view(caseId, tenantId, claim, userId)), engeller };

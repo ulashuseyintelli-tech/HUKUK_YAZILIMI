@@ -55,7 +55,7 @@ import { assertInterestCodesVerified, unverifiedInterestCodes } from './interest
 import { mixedInterestPendingError, splitInterestDemand, splitInterestSentenceApproved, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
 import { assertCheckPenaltyRecorded, hasCheckPenaltyItem, withoutFixedCheckPenalty } from './kambiyo-text-gate';
 import { assertClaimFullyWritten, findUnwrittenClaim, type UnwrittenClaim } from './unwritten-dues';
-import { interestDay, takipTalebiItems, type InterestDifference, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
+import { interestDay, takipTalebiItems, type InterestDifference, type ItemDemand, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
 import { interestAmountsVerified } from './verified-interest-rate';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
@@ -70,6 +70,7 @@ import { CalculationRecordService } from '../interest-engine/calculation-record/
 import { addDays } from '../interest-engine/segments/day-count-calculator';
 import { InterestRateUnavailableError, stopWithoutRate } from '../interest-engine/rates/interest-rate-unavailable';
 import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
+import type { InterestTypeCode } from '../interest-engine/types/domain.types';
 import {
   draftInterestResolution,
   INTEREST_NOT_RESOLVED,
@@ -78,6 +79,8 @@ import {
   interestStatement,
   resolveTemplateInterest,
   type TemplateInterestInfo,
+  itemDemandsWritable,
+  type ItemInterestDemand,
 } from './template-interest-info';
 import { resolveClientAddress } from '../client/client-address-resolver';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
@@ -140,7 +143,7 @@ export const INTEREST_CONTRADICTORY_MESSAGE =
 /** Fark kapısı dosya düzeyinde tek tür, tek oran ve tek başlangıç karşılaştırır; ayrı ayrı istenen faiz tahminle eşlenmez. */
 export const INTEREST_NOT_COMPARABLE_CODE = 'FARKLI_FAIZLER_KARSILASTIRILAMIYOR';
 export const INTEREST_NOT_COMPARABLE_MESSAGE =
-  'Dosyada alacak kalemlerine farklı faiz türü, oranı ya da başlangıç günü isteniyor. Takip talebi ile UYAP dosyası bu durumda kalem kalem karşılaştırılamadığı için ikisi de üretilmedi.';
+  'Dosyada alacak kalemlerine hem farklı faiz oranı hem farklı başlangıç günü isteniyor ve tutarlar kalemleri birbirinden ayırmıyor. Takip talebinin cümlesi hangi günün hangi orana ait olduğunu yazamadığı için takip talebi de UYAP dosyası da üretilmedi. Kalemleri ayrı tutarlarla yazın.';
 
 // pdfmake için dinamik import kullanacağız
 let PdfPrinter: any = null;
@@ -274,6 +277,8 @@ export interface TemplateData {
   draftIdentityNotice?: string;
   /** `demanded: false`: faiz istenmiyor; belgede faiz isteği, türü ve oranı yer almaz. Taslakta istemci gönderir, belgede sunucu yazar. */
   interestInfo: TemplateInterestInfo & { demanded?: boolean };
+  /** Kalemlerin faizi farklıysa her birinin türü, oranı ve başlangıcı; yalnız UYAP karşılaştırmasında, belgeye ve özetine girmez. */
+  itemDemands?: ItemInterestDemand[];
   /** Faiz istenip istenmediği yazılmamış yan alacakların tür adları (soru 69-A); takip talebi ve UYAP çıktısı durur. */
   undecidedInterest?: string[];
   /** Faizi yazılı nafaka satırı kalem kaydı olmadığından belgeye girmiyor; takip talebi ve UYAP çıktısı durur. */
@@ -736,6 +741,7 @@ export class TemplateEngineService {
     // Soru 6-A: kimlik erişim izinden ÖNCE. Dilekçe ve karşılıksız çek şikâyeti faiz oranı basmaz: oran aranmaz.
     const printsInterest = document !== undefined && printsInterestDemand(document.type, document.format);
     let interestInfo: TemplateData['interestInfo'] = INTEREST_NOT_RESOLVED;
+    let itemDemands: ItemInterestDemand[] | undefined;
     // Hesap motorunun takip günü sonucu: oran motorun satırından yazılır, motor duruyorsa belge de durur (T-04, T-07)
     let engine: Awaited<ReturnType<typeof readFilingEngine>> = null;
     if (document || purpose === 'CASE') {
@@ -748,7 +754,10 @@ export class TemplateEngineService {
       if (interestDemanded || printsInterest) engine = await readFilingEngine(this.caseBalance, tenantId, caseRecord, claims, { prisma: this.prisma, actorUserId: actorUserId ?? document?.actorUserId ?? identityAccess?.actorUserId });
       // Oran yalnız hesap motorunun kaynağından: takip gününü kapsayan DOĞRULANMIŞ satır yoksa belge durur (ödeme / icra emri dahil)
       const resolve = () => filingInterestOf(this.prisma, this.rateProvider, tenantId, caseRecord, { filingDate, totals }, selection.kind, engine);
-      if (interestDemanded || printsInterest) interestInfo = await (document ? stopWithoutRate(resolve) : this.withoutRate(resolve));
+      if (interestDemanded || printsInterest) {
+        const { itemDemands: perItem, ...resolved } = await (document ? stopWithoutRate(resolve) : this.withoutRate(resolve));
+        [interestInfo, itemDemands] = [resolved, perItem];
+      }
       if (!interestDemanded) interestInfo = interestInfo.accrual === 'ACCRUES' ? interestInfo : { ...NO_INTEREST_DEMAND, ...(interestInfo.statement ? { statement: interestInfo.statement } : {}) };
     }
     if (printsInterest) {
@@ -756,7 +765,7 @@ export class TemplateEngineService {
         // Soru 22-A: ticari / temerrüt faizinin UYAP kodu doğrulanana kadar takip talebi de çıkmaz
         assertInterestCodesVerified(this.unverifiedCodesOf(interestDemanded, interestInfo, demandItems));
         // Soru 23-A: UYAP dosyasıyla fark varsa takip talebi de çıkmaz
-        await this.dispute?.assertSettled(caseId, tenantId, this.interestClaimOf(caseRecord, { interestInfo, filingDate, totals }, interestDemanded));
+        await this.dispute?.assertSettled(caseId, tenantId, this.interestClaimOf(caseRecord, { interestInfo, itemDemands, filingDate, totals }, interestDemanded));
       }
       // Soru 53-A: faizli ve faizsiz kalem ayrı cümle ister; metni onaylanana kadar belge bekler. XML / UDF tek faiz bölümü taşır.
       // Fark kapısından SONRA: UYAP ile fark, karma dosyada da kaydedilir ve önce o giderilir.
@@ -887,6 +896,7 @@ export class TemplateEngineService {
       claimItems, 
       totals,
       interestInfo,
+      ...(itemDemands ? { itemDemands } : {}),
       ...(fxClaim ? { fxClaim } : {}),
       ...(calculationRecordId ? { calculationRecordId } : {}),
       ...(outputStop ? { outputStop } : {}),
@@ -967,7 +977,7 @@ export class TemplateEngineService {
   /// </remarks>
   private interestClaimOf(
     record: { claimItems?: any[] | null; dues?: any[] | null },
-    { interestInfo: info, filingDate, totals }: Pick<TemplateData, 'interestInfo' | 'filingDate' | 'totals'>,
+    { interestInfo: info, itemDemands, filingDate, totals }: Pick<TemplateData, 'interestInfo' | 'itemDemands' | 'filingDate' | 'totals'>,
     demanded: boolean,
     incomplete = false,
   ): TakipTalebiInterestClaim {
@@ -977,21 +987,27 @@ export class TemplateEngineService {
     const source = info.components?.length === 1 ? info.components[0] : info;
     const starts =
       info.startsFrom === 'VADE' ? demanding.map((row) => interestDay(row.dueDate)) : info.startsFrom === 'DATES' ? (info.startDates ?? []).map(({ date }) => date) : [filingDate || null];
-    if (!incomplete && demanded && ((info.components?.length ?? 0) > 1 || new Set(starts).size > 1)) {
+    if (!incomplete && demanded && !itemDemandsWritable(info)) {
       throw new BadRequestException({ code: INTEREST_NOT_COMPARABLE_CODE, message: INTEREST_NOT_COMPARABLE_MESSAGE });
     }
     const code = source.interestTypeCode;
-    const written = only(demanding.map((row) => row.interestType as string | null));
-    const mapped = written ? tryMapInterestTypeString(written) : null;
+    const nameOf = (own: InterestTypeCode, written: string | null | undefined) => {
+      const mapped = written ? tryMapInterestTypeString(written) : null;
+      return mapped?.ok && mapped.code === own ? written! : (EXPECTED_LEGACY_MIRROR[own] ?? own);
+    };
+    const demandOf = (row: any): ItemDemand | undefined => {
+      const own = demanded ? itemDemands?.find(({ claimItemId }) => claimItemId === row.id) : undefined;
+      return own && { type: nameOf(own.interestTypeCode, row.interestType), rate: own.rate, startDate: own.startDate };
+    };
     return {
       demanded,
-      type: mapped?.ok && mapped.code === code ? written! : code ? (EXPECTED_LEGACY_MIRROR[code] ?? code) : info.type,
+      type: code ? nameOf(code, only(demanding.map((row) => row.interestType as string | null))) : info.type,
       rate: source.rate ?? null,
       startDate: only(starts) ?? null,
       currency: totals.currency,
       principal: totals.principal,
       sideTotal: totals.total - totals.principal,
-      ...takipTalebiItems(record),
+      ...takipTalebiItems(record, demandOf),
     };
   }
 
@@ -2584,8 +2600,8 @@ Borclu: ............................    Yediemin: ..............................
     <RateDate>${escapeXml(data.interestInfo.rateDate)}</RateDate>` : ''}
     <Description>${escapeXml(data.interestInfo.description)}</Description>${data.interestInfo.statement?.trim() ? `
     <Statement>${escapeXml(data.interestInfo.statement.trim())}</Statement>` : ''}${data.interestInfo.startsFrom ? `
-    <StartsFrom>${escapeXml(data.interestInfo.startsFrom)}</StartsFrom>` : ''}${(data.interestInfo.startDates ?? []).map((s) => `
-    <StartDate>${escapeXml(s.date)}</StartDate>`).join('')}
+    <StartsFrom>${escapeXml(data.interestInfo.startsFrom)}</StartsFrom>` : ''}${(data.interestInfo.startDates ?? []).map((s, _i, all) => `
+    <StartDate${all.some(({ date }) => date !== all[0].date) ? ` amount="${s.amount.toFixed(2)}" currency="${escapeXml(s.currency)}"` : ''}>${escapeXml(s.date)}</StartDate>`).join('')}
     <VariableRate>${escapeXml(String(data.interestInfo.variableRate))}</VariableRate>${(data.interestInfo.components ?? []).map((c) => `
     <Component>
       <Amount>${escapeXml(String(c.amount))}</Amount>

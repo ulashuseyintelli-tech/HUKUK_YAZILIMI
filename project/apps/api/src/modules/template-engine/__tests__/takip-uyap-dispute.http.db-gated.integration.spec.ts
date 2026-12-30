@@ -286,6 +286,49 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     expect(await durum(id)).toMatchObject({ durum: 'FARK_YOK', farklar: [] });
   });
 
+  // Faizi kalemden kaleme değişen dosya kalem kalem karşılaştırılır (GO-06H, 2)
+  const ONAYLI = (gun: string) => ({ interestRate: null, interestStartDate: new Date(gun), interestStartDateProvenance: 'MANUAL_LAWYER_CONFIRMED' });
+  const ikiGunlu = (ikinci: Kalem = {}) => seedCase([
+    { ortak: { ...KANUNI, interestRate: null, interestStartDate: new Date('2026-01-10') }, kalem: ONAYLI('2026-01-10') },
+    { ortak: { ...KANUNI, interestRate: null, interestStartDate: new Date('2026-01-20'), amount: 61.17 }, kalem: { ...ONAYLI('2026-01-20'), ...ikinci } },
+  ]);
+
+  it('vadeleri farklı iki kalem: takip talebi her tutarı kendi günüyle yazar ve bütün biçimlerde çıkar', async () => {
+    const id = await ikiGunlu();
+    const talep = talepYollari(id).filter(([ad]) => ad !== 'kayıtlı şablon');
+    expect(await sonuc(talep)).toEqual(hepsi(talep, 'ÜRETİLDİ'));
+    expect(await sonuc(uyapYollari(id))).toEqual(hepsi(uyapYollari(id), KAPI));
+    expect(json(await send(talepYollari(id)[0])).content).toContain('777,43 TL için 10.01.2026, 61,17 TL için 20.01.2026 tarihinden itibaren asıl alacağa');
+    const xml = ((await send(['', 'GET', `/template-engine/case/${id}/xml?type=takip-talebi`])).body as Buffer).toString('utf8');
+    expect(xml.match(/<StartDate.*<\/StartDate>/g)).toEqual(['<StartDate amount="777.43" currency="TRY">2026-01-10</StartDate>', '<StartDate amount="61.17" currency="TRY">2026-01-20</StartDate>']);
+    const udf = json(await send(['', 'GET', `/template-engine/case/${id}/udf?type=takip-talebi`]));
+    expect(JSON.stringify(udf)).not.toContain('itemDemands');
+    const uyap = await uyapMetni(id);
+    expect([uyap.includes('2026-01-10'), uyap.includes('2026-01-20')]).toEqual([true, true]);
+    expect(await durum(id)).toMatchObject({ durum: 'FARK_YOK', farklar: [], engeller: [] });
+  });
+
+  it.each<[string, (lines: any[]) => any[], string[]]>([
+    ['iki kalemin günleri yer değiştirirse (toplamlar ve gün kümesi aynı kalır)', ([a, b]) => [{ ...a, interestStartDate: b.interestStartDate }, { ...b, interestStartDate: a.interestStartDate }], ['faiz başlangıç günü', 'faiz başlangıç günü']],
+    ['ikinci kalemin türü değişirse', ([a, b]) => [a, { ...b, interestType: 'AVANS' }], ['faiz türü', 'faiz oranı']],
+    ['ikinci kalemin oranı değişirse', ([a, b]) => [a, { ...b, interestRate: 24.5 }], ['faiz oranı']],
+    ['ikinci kalemin faizi düşerse', ([a, b]) => [a, { ...b, interestType: null, interestRate: null, interestStartDate: null }], ['faiz bilgisi']],
+    ['tutar bir kalemden ötekine kayarsa', ([a, b]) => [{ ...a, amount: 777.42 }, { ...b, amount: 61.18 }], ['kalem tutarı', 'kalem tutarı']],
+  ])('vadeleri farklı kalemlerde UYAP satırlarında %s ikisi de durur', async (_ad, degistir, alanlar) => {
+    const id = await ikiGunlu();
+    const asil = (TakipUyapDisputeService.prototype as any).exportLines;
+    const casus = jest.spyOn(TakipUyapDisputeService.prototype as any, 'exportLines').mockImplementation(function (this: unknown, ...args: unknown[]) {
+      const sonucu = asil.apply(this, args);
+      return { ...sonucu, lines: degistir([...sonucu.lines].sort((a, b) => b.amount - a.amount)) };
+    });
+    try {
+      await ikisiDeDurur(id, FARK);
+      expect(json(await send(talepYollari(id)[0])).farklar.map((f: { alan: string }) => f.alan)).toEqual(alanlar);
+    } finally {
+      casus.mockRestore();
+    }
+  });
+
   it.each<[string, Parameters<typeof seedCase>[0], Record<string, unknown>, string]>([
     ['tutar', [{ due: { amount: 700.01 }, bagli: false }], {}, 'faiz uygulanan tutar'],
   ])('%s farkı takip talebini de durdurur', async (_ad, rows, data, alan) => {

@@ -101,3 +101,28 @@ describe('Karma dosya (soru 53-A): kalem kalem ve para birimiyle karşılaştır
     expect(fields([same[0], same[1], line('c', false, 777.43, true, { interestType: 'AVANS', interestRate: 1, interestStartDate: '2026-01-10' })])).toEqual(['faiz türü', 'faiz oranı', 'faiz başlangıç günü']);
   });
 });
+
+describe('Faizi kalemden kaleme değişen dosya: her kalem kendi türü, oranı ve günüyle karşılaştırılır (GO-06H, 2)', () => {
+  const kalem = (ref: string, amount: number, demand: { type: string; rate: number; startDate: string }) => ({ ref, label: 'Asıl Alacak', principal: true, amount, currency: 'TRY', interest: true, demand });
+  const satir = (ref: string | undefined, amount: number, interestType: string, interestRate: number | null, interestStartDate: string): UyapInterestLine => ({ ref, principal: true, amount, currency: 'TRY', interestType, interestRate, interestStartDate });
+  const A = { type: 'YASAL', rate: 24, startDate: '2026-01-10' };
+  const B = { type: 'TICARI', rate: 39.75, startDate: '2026-01-20' };
+  const claim = (b = 61.17) => ({ demanded: true, type: 'KARMA', rate: null, startDate: null, currency: 'TRY', principal: 100 + b, items: [kalem('a', 100, A), kalem('b', b, B)] });
+  const farklar = (lines: UyapInterestLine[], b?: number) => compareInterestClaims(claim(b), lines).map((d) => [d.alan, d.takipTalebi, d.uyap]);
+  const a = satir('a', 100, 'YASAL', 24, '2026-01-10');
+  const b = satir('b', 61.17, 'TICARI', 39.75, '2026-01-20');
+
+  it('aynıysa fark yok; bağsız satır ayırt eden tutarıyla eşlenir', () => {
+    expect(farklar([b, a])).toEqual([]);
+    expect(farklar([{ ...b, ref: undefined }, { ...a, ref: undefined }])).toEqual([]);
+  });
+  it('tür, oran ve gün yer değiştirirse kalem adıyla söylenir', () => {
+    expect(farklar([{ ...a, interestStartDate: '2026-01-20' }, b])).toEqual([['faiz başlangıç günü', 'Asıl Alacak 100,00 TRY: 10.01.2026', '20.01.2026']]);
+    expect(farklar([{ ...a, interestType: 'TICARI', interestRate: 39.75 }, { ...b, interestType: 'YASAL', interestRate: 24 }]).map(([alan]) => alan)).toEqual(['faiz türü', 'faiz oranı', 'faiz türü', 'faiz oranı']);
+    expect(farklar([a, { ...b, interestRate: null }])).toEqual([['faiz oranı', 'Asıl Alacak 61,17 TRY: yıllık %39,75', 'kayıtlı değil']]);
+  });
+  it('aynı tutarlı ve bağsız satırda hangi faizin hangi kaleme ait olduğu tahmin edilmez', () => {
+    expect(farklar([{ ...a, ref: undefined }, { ...b, amount: 100, ref: undefined }], 100).map(([alan]) => alan)).toEqual(['kalem eşleşmesi']);
+    expect(farklar([a, { ...b, amount: 100 }], 100)).toEqual([]);
+  });
+});
