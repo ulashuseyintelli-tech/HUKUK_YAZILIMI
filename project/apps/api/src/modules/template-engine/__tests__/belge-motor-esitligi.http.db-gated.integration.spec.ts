@@ -179,7 +179,6 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await db.$connect();
-    delete process.env.OFFICE_CLIENT_FINANCE_SCOPE; // yeni mali test, kapsam kuralı açık koşar
     app = await buildScopeApp(() => db, [CaseModule, CollectionModule, InterestEngineModule, TemplateEngineModule, PdfModule, ReportModule, DocumentModule, UyapModule, UyapExportModule]);
     for (const k of ['a', 'b', 'c'] as const) {
       const tenantId = t[k];
