@@ -488,8 +488,8 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
     compare.mockClear();
     compare.mockImplementation(jest.requireActual('../takip-talebi-interest-parity').compareInterestClaims);
     try {
+      expect(codeOf(await takip(caseId))).toEqual({ status: 400, code: 'TAKIP_UYAP_FARKI' }); // denetim hiç çağrılmadan
       expect((await get(`/uyap-export/validate/${caseId}`)).body.farklar).toEqual([{ alan: 'faiz oranı', takipTalebi: 'yıllık %31', uyap: 'kayıtlı değil' }]);
-      expect(codeOf(await takip(caseId)).status).toBe(400);
     } finally {
       compare.mockImplementation(() => []);
     }
