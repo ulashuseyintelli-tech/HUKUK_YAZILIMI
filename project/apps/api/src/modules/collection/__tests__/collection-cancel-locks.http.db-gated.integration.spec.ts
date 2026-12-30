@@ -20,7 +20,6 @@ run('Tahsilat iptalinin kilit sırası (gerçek PostgreSQL)', () => {
   type Line = { type: string; amount: number; client?: number; expenseRequestId?: string };
 
   beforeAll(async () => {
-    delete process.env.OFFICE_CLIENT_FINANCE_SCOPE;
     await w.start();
   });
   afterAll(async () => { await w.stop(); await db.$disconnect(); });
