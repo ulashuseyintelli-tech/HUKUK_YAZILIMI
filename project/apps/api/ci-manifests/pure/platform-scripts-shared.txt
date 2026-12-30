@@ -368,6 +368,7 @@ src/modules/template-engine/__tests__/template-engine-multi-instrument.spec.ts
 src/modules/template-engine/__tests__/template-engine-passive-policy.spec.ts
 # K3-L Faz 2 (owner GO 2026-09-29 §5): şablon seçimi takip yolu + belge türü, kalem filtresi/toplamlar, çok borçlu,
 # rol/unvan, DocumentArtifact + denetim, istemci önizlemesi TASLAK; controller PII-log statik guard'ı.
+src/modules/template-engine/__tests__/template-leftover-marks.spec.ts
 src/modules/template-engine/__tests__/template-engine-proceeding-selection.spec.ts
 src/modules/template-engine/__tests__/template-engine-controller-no-pii-log.static.spec.ts
 # F02-D-2 dilim 2 (30.10.2026): template-engine VIEWER saf uretim POST bekcisi (controller + servis kaynagi; DB/HTTP yok)

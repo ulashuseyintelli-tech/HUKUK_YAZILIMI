@@ -1231,8 +1231,11 @@ export class TemplateEngineService {
       content = content.replace(DEMAND_LINE, () => (demand ? `\n\n${demand}` : ''));
     }
     content = this.replaceVariables(content, data);
-    content = this.processLoops(content, data);
-    return content.replace(FX_MARK, () => fxLines.join('\n'));
+    content = this.processLoops(content, data).replace(FX_MARK, () => fxLines.join('\n'));
+    if (/\{\{|\}\}/.test(content)) {
+      throw new BadRequestException({ code: 'SABLON_ALANI_BOS_KALDI', message: 'Belgede doldurulamayan alan kaldı. Belge hazırlanmadı; bu durumu yazılım destek kişisine bildirin.' });
+    }
+    return content;
   }
 
   private replaceVariables(content: string, data: TemplateData): string {
@@ -1253,7 +1256,14 @@ export class TemplateEngineService {
       content = content.replace(/\{\{creditor\.taxNo\}\}/g, data.creditors[0].taxNo || '');
       content = content.replace(/\{\{creditor\.address\}\}/g, data.creditors[0].address || '');
     }
-    if (data.lawyers.length > 0) {
+    const clear = (prefix: string) => { content = content.replace(new RegExp(`\\{\\{${prefix}\\.[a-zA-Z]+\\}\\}`, 'g'), ''); };
+    if (data.creditors.length === 0) clear('creditor');
+    if (data.debtors.length === 0) clear('debtor');
+    if (!data.lawyers[0]?.name) {
+      // Vekil yoksa vekil satırı ve imza yerindeki vekil adı hiç basılmaz
+      content = content.replace(/\n?\nVEKILI +: Av\. \{\{lawyer\.name\}\}/g, '').replace(/^ *\{\{lawyer\.name\}\}\n/gm, '');
+      clear('lawyer');
+    } else {
       // Şablon unvanı kendisi yazıyorsa ('Av.{{lawyer.name}}' / 'Av. {{lawyer.name}}') çift unvan üretilmez
       content = content.replace(/Av\.( ?)\{\{lawyer\.name\}\}/g, (_m: string, sep: string) => formatLawyerTitled(data.lawyers[0].name, sep));
       content = content.replace(/\{\{lawyer\.name\}\}/g, data.lawyers[0].name);
@@ -1302,6 +1312,8 @@ export class TemplateEngineService {
       content = content.replace(/\{\{leaseInfo\.yearlyRent\}\}/g, data.leaseInfo.yearlyRent || '');
       content = content.replace(/\{\{leaseInfo\.contractType\}\}/g, data.leaseInfo.contractType || '');
       content = content.replace(/\{\{leaseInfo\.propertyAddress\}\}/g, data.leaseInfo.propertyAddress || '');
+    } else {
+      content = content.replace(/^.*\{\{leaseInfo\.[a-zA-Z]+\}\}.*\n/gm, ''); // kira bilgisi yoksa satırları basılmaz
     }
     // Takip yolu
     const executionPathLabels: Record<string, string> = {
@@ -1437,17 +1449,17 @@ export class TemplateEngineService {
     } else {
       content = content.replace(/\{\{#if creditor\.taxNo\}\}[\s\S]*?\{\{\/if\}\}/g, '');
     }
-    if (data.lawyers.length > 0 && data.lawyers[0].name) {
-      content = content.replace(/\{\{#if lawyer\.name\}\}([\s\S]*?)\{\{\/if\}\}/g, '$1');
-    } else {
-      content = content.replace(/\{\{#if lawyer\.name\}\}[\s\S]*?\{\{\/if\}\}/g, '');
-    }
-    // bankInfo kontrolü - bankName ve iban varsa
+    // bankInfo kontrolü - bankName ve iban varsa. Vekil koşulunun İÇİNDE durur: önce iç koşul çözülür, yoksa dıştaki ilk kapanışta kesilir
     const hasBankInfo = data.lawyers.length > 0 && data.lawyers[0].bankName && data.lawyers[0].iban;
     if (hasBankInfo) {
       content = content.replace(/\{\{#if lawyer\.bankInfo\}\}([\s\S]*?)\{\{\/if\}\}/g, '$1');
     } else {
       content = content.replace(/\{\{#if lawyer\.bankInfo\}\}[\s\S]*?\{\{\/if\}\}/g, '');
+    }
+    if (data.lawyers.length > 0 && data.lawyers[0].name) {
+      content = content.replace(/\{\{#if lawyer\.name\}\}([\s\S]*?)\{\{\/if\}\}/g, '$1');
+    } else {
+      content = content.replace(/\{\{#if lawyer\.name\}\}[\s\S]*?\{\{\/if\}\}/g, '');
     }
     return content;
   }
