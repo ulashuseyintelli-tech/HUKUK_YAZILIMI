@@ -2499,7 +2499,7 @@ export default function CaseDetailPage() {
                   onClick={() => handleDownloadDocument('xml')} 
                   disabled={downloadingDoc === 'xml'}
                   className="p-2 hover:bg-green-50 rounded text-green-700" 
-                  title="XML İndir"
+                  title="XML İndir (UYAP dosyası değildir)"
                 >
                   {downloadingDoc === 'xml' ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
                 </button>

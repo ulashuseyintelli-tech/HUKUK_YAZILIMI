@@ -59,6 +59,7 @@ async function govdeler(kalemTuru: string, caseType: string) {
   await screen.findByText("SON BORÇ", {}, { timeout: 4000 });
   fireEvent.click(screen.getByRole("button", { name: "Word" }));
   fireEvent.click(screen.getByTestId("taslak-belge-pdf"));
+  expect(screen.getByTestId("taslak-belge-xml").title).toBe("XML (UYAP dosyası değildir)");
   fireEvent.click(screen.getByTestId("taslak-belge-xml"));
   await waitFor(() => expect(api.downloadTakipTalebiXml).toHaveBeenCalledTimes(1));
   const [word, pdf, xml] = [api.downloadTakipTalebiWord, api.downloadTakipTalebiPdf, api.downloadTakipTalebiXml].map((fn) => vi.mocked(fn).mock.calls[0][0] as any);

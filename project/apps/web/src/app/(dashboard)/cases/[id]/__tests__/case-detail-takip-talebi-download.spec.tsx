@@ -106,7 +106,7 @@ describe('UB-6 — dosya başlığı takip talebi indirme düğmeleri', () => {
   it.each([
     ['PDF İndir', 'downloadPdfFromCase'],
     ['Word İndir', 'downloadWordFromCase'],
-    ['XML İndir', 'downloadXmlFromCase'],
+    ['XML İndir (UYAP dosyası değildir)', 'downloadXmlFromCase'],
   ])('%s → API istemcisinin %s yardımcısı (takip talebi) çağrılır; eski /template-engine/cases/ adresine istek gitmez', async (title, helper) => {
     const alert = vi.spyOn(window, 'alert').mockImplementation(() => undefined);
     renderPage();

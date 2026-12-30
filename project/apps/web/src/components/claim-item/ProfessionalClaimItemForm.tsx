@@ -2550,7 +2550,7 @@ export function ProfessionalClaimItemForm({
                     type="button"
                     onClick={() => taslakBelgeIndir("XML")}
                     disabled={taslakBelgeEngelli}
-                    title={taslakBelgeEngelli ? TASLAK_BELGE_ENGEL_MESAJI : undefined}
+                    title={taslakBelgeEngelli ? TASLAK_BELGE_ENGEL_MESAJI : "XML (UYAP dosyası değildir)"}
                     data-testid="taslak-belge-xml"
                     className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 bg-green-600 text-white rounded hover:bg-green-700 text-[10px] disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-gray-400"
                   >
