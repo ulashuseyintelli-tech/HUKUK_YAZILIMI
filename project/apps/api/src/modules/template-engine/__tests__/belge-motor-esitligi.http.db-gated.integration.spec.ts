@@ -265,6 +265,52 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
     });
   });
 
+  describe('kalan borç yazan belge mali izne bağlıdır; ret tahsilatın varlığını söylemez (soru 61-A)', () => {
+    it('izinsiz kişi tahsilatı olan ve olmayan dosyada aynı yanıtı alır; hesap saklanmaz', async () => {
+      const { id } = await db.user.create({ data: { tenantId: t.a, email: `bm-izinsiz-${suffix}@example.test`, name: 'Sentetik', surname: 'İzinsiz', role: 'ADMIN' } });
+      const { code: letterTemplate } = await db.documentTemplate.create({ data: { code: `BMOTOR_YAZI_${suffix}`, name: 'Sentetik', title: 'Sentetik', category: 'DIGER', templateContent: 'Kalan {{total}} {{currency}}' } as never });
+      const without = await mkCase('a', FILED, [legal()]);
+      const held = await mkCase('a', FILED, [legal()]);
+      await collect(held, 777.43, '2026-09-10');
+      const applied = await mkCase('a', FILED, [legal()]);
+      await collect(applied, 777.43, FILED);
+      const as = async (req: request.Test) => { const res = await req.set('x-test-user-id', id); return { status: res.status, body: jsonOf(res) }; };
+      for (const caseId of [without, held, applied]) {
+        for (const name of LETTERS) expect({ name, ...(await as(letter(caseId, name))) }).toMatchObject({ name, status: 403, body: { code: 'CLIENT_FINANCE_SCOPE_DENIED' } });
+        expect(await as(get(`/documents/case/${caseId}/generate/${letterTemplate}`))).toMatchObject({ status: 403, body: { code: 'CLIENT_FINANCE_SCOPE_DENIED' } });
+        expect((await as(letter(caseId, 'ihbarname-89-2'))).status).toBe(201); // tutar basmaz
+        expect(await records(caseId)).toHaveLength(0);
+      }
+      expect((await get(`/documents/case/${without}/generate/${letterTemplate}`)).body.content).toContain(tl((await engine(without)).totals!.remainingDebt!));
+      await db.documentTemplate.delete({ where: { code: letterTemplate } });
+    });
+
+    it('takipten önceki ödeme yüzünden duran takip belgesinin iletisi ödemeyi söylemez; hesap özeti nedeni koduyla verir', async () => {
+      const caseId = await mkCase('a', FILED, [legal(), recorded('INTEREST', 500)]);
+      await collect(caseId, 777.43, '2026-08-01');
+      for (const res of [await takip(caseId), await order(caseId), await get(`/documents/case/${caseId}/payment-order`)]) {
+        expect(codeOf(res)).toEqual({ status: 400, code: REJECTION_CODE });
+        expect(jsonOf(res).message).toBe('Belge üretilmedi: Faiz hesaplanamadı. Ayrıntı için dosyanın hesap özetine bakın.');
+      }
+      expect(String((await get(`/documents/case/${caseId}/preview-data`)).body.amounts.interestUnavailableReason)).not.toMatch(/ödeme|tahsilat/i);
+      const { motorHesabi } = (await get(`/cases/${caseId}/calculation-summary?asOfDate=${TODAY}`)).body;
+      // Tahsilat mahsup edilmeden bekletildiğinden özetin nedeni odur
+      expect(motorHesabi.nedenler).toEqual([{ kod: 'PAYMENT_SPLIT_UNVERIFIED', metin: motorHesabi.gerekceler[0] }]);
+    });
+
+    it('satılacak mal yazılmadan satış talebi nedeniyle durur, sunucu hatası vermez', async () => {
+      const caseId = await mkCase('a', FILED, [legal()]);
+      expect(codeOf(await post(`/documents/case/${caseId}/sale-request`, {}))).toEqual({ status: 400, code: 'SATILACAK_MAL_EKSIK' });
+      expect((await post(`/documents/case/${caseId}/seizure-notice`, { targetType: 'BANK' })).status).toBe(201);
+    });
+
+    it('saklanan hesapta belgeyi üreten kişi yazar', async () => {
+      const caseId = await mkCase('a', FILED, [legal()]);
+      await letter(caseId, 'seizure-notice');
+      expect((await records(caseId)).map((row) => row.createdById)).toEqual([admin.a]);
+    });
+  });
+
   describe('takip talebi faizi motorla aynı başlangıçtan ister (T-05, K-23)', () => {
     it('dayanağı seçilmiş takip öncesi başlangıç kendi günüyle yazılır; haciz yazısı aynı günden hesaplar', async () => {
       const caseId = await mkCase('a', FILED, [legal({ start: '2026-07-01' })]);

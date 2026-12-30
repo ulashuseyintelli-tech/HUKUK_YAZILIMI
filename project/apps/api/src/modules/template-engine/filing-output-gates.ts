@@ -10,6 +10,7 @@ import { toClaimItemInput, toISO } from '../interest-engine/orchestration/claim-
 import { INTEREST_RATE_UNAVAILABLE_CODE } from '../interest-engine/rates/interest-rate-unavailable';
 import { InterestTypeCode } from '../interest-engine/types/domain.types';
 import { reportInterestOf } from '../report/report-interest';
+import { buildEngineAccount, PAYMENT_REASON_CODES } from '../interest-engine/engine-account/engine-account';
 import { filingRecordsOf, hasRecordedInterestBeforeFiling, type FilingClaims } from './filing-claims';
 import { isConvertingForm, isForeignCurrency, readFxClaimOutput, type FxClaimOutput } from './fx-claim-output';
 import { itemDemandsInterest } from './interest-rate-gate';
@@ -70,6 +71,8 @@ export async function readFilingEngine(
   return { stop: engineStopReason(balance, totals.currency, caseRecord.fxClaimForm), rates };
 }
 
+const SEE_ACCOUNT_SUMMARY = 'Faiz hesaplanamadı. Ayrıntı için dosyanın hesap özetine bakın.';
+
 function engineStopReason(balance: CaseBalanceResult, currency: string, fxClaimForm: unknown): string | null {
   const unresolved = (balance.unsimulatedPrincipals ?? []).some((item) => item.currency === currency && item.kind === 'UNRESOLVED');
   // Türk Lirasına çevrilen talebin sonucu TL satırındadır; çevrilemediyse neden döviz satırında yazar
@@ -77,7 +80,10 @@ function engineStopReason(balance: CaseBalanceResult, currency: string, fxClaimF
   const row = balance.currencyResults.find((item) => item.currency === target);
   if (row?.interestStartsAfterAsOf && !unresolved) return null; // takipten sonra başlayacak faiz hesabı durdurmaz
   const interest = reportInterestOf(balance, target);
-  return interest.available ? null : interest.reason;
+  if (interest.available) return null;
+  // Takip belgesi mali izin aramaz: takipten önceki ödemenin varlığı ret metninden anlaşılmaz (soru 61-A)
+  const codes = buildEngineAccount({ balance }).paraBirimleri.find((item) => item.paraBirimi === target)?.nedenler.map((item) => item.kod) ?? [];
+  return codes.some((code) => PAYMENT_REASON_CODES.has(code)) ? SEE_ACCOUNT_SUMMARY : interest.reason;
 }
 
 export interface FilingOutputInput {

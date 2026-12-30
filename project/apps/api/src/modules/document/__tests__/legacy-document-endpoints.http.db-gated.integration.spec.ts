@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as request from 'supertest';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -100,6 +101,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     clientId = (
       await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890' } as never })
     ).id;
+    await grantClientFinance(prisma, tenantId, adminId, clientId); // kalan borç yazan yazılar mali izin ister (soru 61-A)
     debtorId = (await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik Borçlu Ltd.' } as never })).id;
     await prisma.debtorAddress.create({ data: { debtorId, street: 'Sentetik Sokak No:1', city: 'İstanbul', fullText: 'Sentetik Sokak No:1 İstanbul' } });
   });
@@ -222,10 +224,15 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     const USD = { currency: 'USD', ...FAIZSIZ };
 
     it('dolar dosyada hiçbir uç TL işareti basmaz; dış dosyanın tutarı kendi para birimiyle yazılır', async () => {
-      const caseId = await seedCase({ currency: 'USD', fxClaimForm: 'FIILI_ODEME_KURU' }, [{ ...USD, itemType: 'PRINCIPAL' }]);
+      const KUR = { fxRateType: 'EFEKTIF_SATIS', fxRate: 40, exchangeDate: new Date('2026-02-01'), fxRateSource: 'Sentetik bülten', fxTlEquivalent: 40_000 };
+      const caseId = await seedCase({ currency: 'USD', fxClaimForm: 'FIILI_ODEME_KURU', ...KUR }, [{ ...USD, itemType: 'PRINCIPAL' }]);
       const out = await run(legacy(caseId));
       for (const [ad, r] of Object.entries(out)) expect({ ad, status: r.status, tl: /₺|TRY/.test(r.text), dolar: r.text.includes('$1.000,00') }).toEqual({ ad, status: 200, tl: false, dolar: true });
       expect(out['alacak haczi'].text).toContain('€500,00');
+      expect(out['ödeme emri'].text).toContain('Türk Lirası karşılığı: 40.000,00 TL');
+      // Kur bilgisi yazılmamış dövizli dosyada ödeme emri karşılıksız basılmaz, nedeniyle durur (H-05)
+      const kursuz = await seedCase({ currency: 'USD', fxClaimForm: 'FIILI_ODEME_KURU' }, [{ ...USD, itemType: 'PRINCIPAL' }]);
+      expect(await codes({ emir: () => get(`/documents/case/${kursuz}/payment-order`) })).toEqual({ emir: 'DOVIZ_TALEP_BILGISI_EKSIK' });
     });
 
     it.each([['XX'], ['TL'], [5]])('dış dosyanın para birimi tanınmıyorsa belge nedeniyle durur: %j', async (claimCurrency) => {

@@ -1,6 +1,7 @@
 import { assertCaseOutputAllowed, findIlamRecordWarning, hasPendingInterestDeclaration } from '../template-engine/case-output-boundary';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
 import { assertActiveClaim, resolveDocumentAmounts } from './document-amounts';
 import { CalculationRecordService } from '../interest-engine/calculation-record/calculation-record.service';
 import { keepAmountsCalculation, readCaseDocumentAmounts, type CaseDocumentAmounts } from './case-document-amounts';
@@ -243,6 +244,7 @@ export class DocumentTemplateService {
     tenantId?: string,
     identityAccess?: CaseDocumentIdentityAccess,
     template?: StoredTemplate,
+    actorUserId?: string,
   ): Promise<TemplateVariables> {
     // CLIENT-SEC-H2B: fail-closed (CLIENT-SEC-H1 S2 / template-engine.service.ts::getCaseData'nın
     // aynı deseni, document.service.ts::prepareDocumentData ile tutarlı). Opsiyonel-tenantId
@@ -279,6 +281,12 @@ export class DocumentTemplateService {
       throw new NotFoundException('Dosya bulunamadı');
     }
 
+    // Soru 61-A: belge gününün borcu tahsilattan hesaplanır; izin hesaptan ÖNCE aranır ki ret, tahsilat olsun olmasın aynı kalsın
+    const cutoff = !template || isCaseProceedingTemplate(template) ? 'TAKIP_GUNU' : 'BELGE_GUNU';
+    if (template && cutoff === 'BELGE_GUNU' && printsAmounts(template.templateContent)) {
+      await assertClientFinanceVisible(this.prisma, tenantId, actorUserId, { cases: { id: caseId } });
+    }
+
     const debtor = caseData.debtors[0]?.debtor;
     if (!debtor) {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
@@ -293,7 +301,7 @@ export class DocumentTemplateService {
       { prisma: this.prisma, rates: this.rateProvider, caseBalance: this.caseBalance },
       tenantId,
       caseRecord,
-      !template || isCaseProceedingTemplate(template) ? 'TAKIP_GUNU' : 'BELGE_GUNU',
+      cutoff,
     );
     if (template) {
       assertAmountsFit(template.templateContent, amounts);
@@ -307,7 +315,7 @@ export class DocumentTemplateService {
       throw templateNotSuitable('şablon tek faiz başlangıç günü yazıyor, dosyada kalemlerin faizi farklı günlerde başlıyor.');
     }
     if (template && printsAmounts(template.templateContent)) {
-      await keepAmountsCalculation({ prisma: this.prisma, records: this.calculationRecords }, { tenantId, caseId, amac: `SABLON:${template.code}`, actorUserId: identityAccess?.actorUserId ?? undefined }, amounts);
+      await keepAmountsCalculation({ prisma: this.prisma, records: this.calculationRecords }, { tenantId, caseId, amac: `SABLON:${template.code}`, actorUserId: actorUserId ?? identityAccess?.actorUserId ?? undefined }, amounts);
     }
     const interestStart = startDays.length === 1 ? startDays[0] : undefined;
     const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(
@@ -466,7 +474,7 @@ export class DocumentTemplateService {
     }
     const printsIdentity = template.templateContent.includes('creditor.identityNo');
     const variables = await this.prepareVariablesFromCase(
-      caseId, tenantId, printsIdentity ? { actorUserId, document: templateCode, format: 'TEXT' } : undefined, template,
+      caseId, tenantId, printsIdentity ? { actorUserId, document: templateCode, format: 'TEXT' } : undefined, template, actorUserId,
     );
     if (outputStop) throw new BadRequestException(outputStop);
     // Buraya yalnız faiz istenmeyen dosya gelir: şablondaki sabit faiz sözü çıkar (soru 55-A)

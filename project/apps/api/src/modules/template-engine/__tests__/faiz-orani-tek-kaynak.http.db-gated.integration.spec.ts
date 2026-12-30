@@ -1156,6 +1156,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       // Numaralı müvekkil: üretilmeyen belge kimlik erişim izi de bırakmaz
       const client = await db.client.create({ data: { tenantId: t.a, type: 'INDIVIDUAL', name: 'Sentetik', displayName: 'Sentetik', tckn: '10000000146' } as never });
       await db.case.update({ where: { id: caseId }, data: { clientId: client.id } });
+      await grantClientFinance(db, t.a, admin.a, client.id); // kalan borç yazan belge bütün müvekkillerin mali iznini ister (soru 61-A)
       const before = await counts('a');
       expect((await get(`/documents/case/${caseId}/uyap-xml`)).body).toMatchObject({ code: NO_INTEREST_XML });
       for (const path of ['payment-order']) {

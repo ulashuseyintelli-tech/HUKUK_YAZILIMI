@@ -13,6 +13,7 @@ import * as AdmZip from 'adm-zip';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { buildScopeApp, scopeFlag } from '../../../../test/p3-scope-world';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { AuditModule } from '../../audit/audit.module';
 import { AuditService } from '../../audit/audit.service';
@@ -337,6 +338,7 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
       { name: 'numarasız şablon', path: (i) => `/documents/case/${i.plain}/generate/${i.noNumberTemplate}` },
       { ...post('/documents/case/:id/sale-request', () => ({ assetDetails: {} })), name: 'satış talebi' },
     ];
+    await grantClientFinance(prisma, tenantId, users.unassigned, person, company); // satış talebi kalan borcu yazar (soru 61-A)
     for (const route of silent) {
       const text = await document('unassigned', route);
       expect({ route: route.name, leaked: NUMBERS.test(text), notice: text.includes(stripWhitespace(NOT_ALLOWED)) }).toEqual({ route: route.name, leaked: false, notice: false });

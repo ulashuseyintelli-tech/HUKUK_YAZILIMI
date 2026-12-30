@@ -68,6 +68,7 @@ export class DocumentController {
     @Param("caseId") caseId: string,
     @Body() body: { targetType: string; targetDetails: any },
     @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
     @Res() res: Response
   ) {
     const pdf = await this.documentService.generateSeizureNotice(
@@ -75,6 +76,7 @@ export class DocumentController {
       body.targetType,
       body.targetDetails,
       tenantId,
+      userId,
     );
     res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
@@ -95,12 +97,14 @@ export class DocumentController {
     @Param("caseId") caseId: string,
     @Body() body: { assetDetails: any },
     @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
     @Res() res: Response
   ) {
     const pdf = await this.documentService.generateSaleRequest(
       caseId,
       body.assetDetails,
       tenantId,
+      userId,
     );
     res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
@@ -271,9 +275,10 @@ export class DocumentController {
       address?: string;
     },
     @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
     @Res() res: Response
   ) {
-    const pdf = await this.documentService.generateIhbarname89_1(caseId, body, tenantId);
+    const pdf = await this.documentService.generateIhbarname89_1(caseId, body, tenantId, userId);
     res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
       "Content-Disposition",
@@ -328,9 +333,10 @@ export class DocumentController {
       secondIhbarnameDate: string;
     },
     @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
     @Res() res: Response
   ) {
-    const pdf = await this.documentService.generateIhbarname89_3(caseId, body, tenantId);
+    const pdf = await this.documentService.generateIhbarname89_3(caseId, body, tenantId, userId);
     res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
       "Content-Disposition",
@@ -356,9 +362,10 @@ export class DocumentController {
       claimCurrency?: string;
     },
     @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
     @Res() res: Response
   ) {
-    const pdf = await this.documentService.generateAlacakHacziTalebi(caseId, body, tenantId);
+    const pdf = await this.documentService.generateAlacakHacziTalebi(caseId, body, tenantId, userId);
     res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
       "Content-Disposition",
