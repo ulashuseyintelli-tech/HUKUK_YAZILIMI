@@ -48,21 +48,24 @@ function KayitPenceresi({ item, kalemAdi, onClose, onRequested, baslik, aciklama
   children: ReactNode;
 }) {
   const id = useId();
-  const [hata, setHata] = useState<string | null>(null);
+  // Hata, yazıldığı andaki bilgiye bağlıdır: neden giderilince (sunucu reddinde bilgi değişince) kendiliğinden kalkar.
+  const [hata, setHata] = useState<{ metin: string; bilgi: string } | null>(null);
   const [gonderiliyor, setGonderiliyor] = useState(false);
   const gonder = async () => {
     const yuk = govde();
-    if (typeof yuk === "string") return setHata(yuk);
+    if (typeof yuk === "string") return setHata({ metin: yuk, bilgi: yuk });
     setGonderiliyor(true);
     setHata(null);
     try {
       await api.put(`/claim-items/${item.id}`, yuk);
       onRequested(`${kalemAdi}: ${baslik.toLocaleLowerCase("tr-TR")} onaya gönderildi. İkinci kişi onaylayana kadar hesap değişmez.`);
     } catch (error) {
-      setHata(toActionErrorMessage(error, "Onaya gönderilemedi. Girdiğiniz bilgi duruyor; yeniden deneyin."));
+      setHata({ metin: toActionErrorMessage(error, "Onaya gönderilemedi. Girdiğiniz bilgi duruyor; yeniden deneyin."), bilgi: JSON.stringify(yuk) });
       setGonderiliyor(false);
     }
   };
+  const simdi = hata && govde();
+  const gorunenHata = hata && (typeof simdi === "string" ? simdi : JSON.stringify(simdi)) === hata.bilgi ? hata.metin : null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-4">
       <div
@@ -78,7 +81,7 @@ function KayitPenceresi({ item, kalemAdi, onClose, onRequested, baslik, aciklama
         </div>
         <div className="space-y-3 overflow-y-auto px-6 py-4">{children}</div>
         <div className="border-t px-6 py-3">
-          {hata && <p role="alert" className="mb-2 text-xs text-red-700">{hata}</p>}
+          {gorunenHata && <p role="alert" className="mb-2 text-xs text-red-700">{gorunenHata}</p>}
           <div className="flex justify-end gap-2">
             <button type="button" onClick={onClose} disabled={gonderiliyor} className="rounded-lg border px-4 py-2 text-sm">Vazgeç</button>
             <button type="button" onClick={gonder} disabled={gonderiliyor} className="rounded-lg bg-primary px-4 py-2 text-sm text-white disabled:opacity-50">

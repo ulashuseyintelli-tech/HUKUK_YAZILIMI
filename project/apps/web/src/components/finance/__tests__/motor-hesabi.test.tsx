@@ -111,6 +111,19 @@ describe("Hesap Özeti: motor hesabı", () => {
     expect(panel).not.toHaveTextContent(/(^|[^0-9.,])0,00/);
   });
 
+  it("duran dosyada tahsilat yoksa 'hesaplanamadı' değil 'tahsilat yok' yazar; tahsilat varsa ya da bekliyorsa hesaplanamadı kalır", async () => {
+    for (const [ek, metin] of [
+      [{ toplamTahsilat: 0 }, "tahsilat yok"],
+      [{ toplamTahsilat: 50 }, "hesaplanamadı"],
+      [{ toplamTahsilat: 0, mahsubuBekleyenTahsilat: 50 }, "hesaplanamadı"],
+      [{ toplamTahsilat: undefined }, "hesaplanamadı"],
+    ] as const) {
+      await ac(durdu, ek as Partial<CaseCalculationResult>);
+      expect(screen.getByTestId("motor-borcaSayilanTahsilat-TRY")).toHaveTextContent(metin);
+      cleanup();
+    }
+  });
+
   const talepEdilenIslemisFaiz = {
     hesabaDahil: false as const, gerekce: "TALEP_EDILEN_ISLEMIS_FAIZ_HESAPLAMAYA_DAHIL_DEGIL" as const, toplamParaBirimiBazinda: { TRY: 250 },
     kalemler: [{ claimItemId: "i1", kalemTuru: "PRE_INTEREST", paraBirimi: "TRY", tutar: 250 }],

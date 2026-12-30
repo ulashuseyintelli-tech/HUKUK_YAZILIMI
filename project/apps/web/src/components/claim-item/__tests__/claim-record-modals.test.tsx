@@ -143,6 +143,55 @@ describe("kalemin günü", () => {
   });
 });
 
+describe("eski hata (üç pencere)", () => {
+  const yok = () => expect(screen.queryByRole("alert")).toBeNull();
+
+  it("kalemin günü: alan düzeltilince hata kalkar; ilgisiz alan değişince durur", async () => {
+    await ac("masraf", "Kalemin günü");
+    gonder();
+    await hata("Kalemin gününü yazın.");
+    yaz(/^Dayanak/, "Sentetik makbuz 7");
+    await hata("Kalemin gününü yazın.");
+    yaz("Gün", "2026-02-03");
+    yok();
+  });
+
+  it("oran çizelgesi: eksik dönem eklenince ve oran türü seçilince hata kalkar", async () => {
+    await ac("tl", "Oran çizelgesi");
+    gonder();
+    await hata("En az bir dönem ekleyin.");
+    fireEvent.click(screen.getByRole("button", { name: "Dönem ekle" }));
+    yok();
+    gonder();
+    await hata("1. satır: oran türünü seçin.");
+    yaz("Oran türü", "AKDI");
+    yok();
+  });
+
+  it("ödeme kuru: kur günü düzeltilince hata kalkar", async () => {
+    m.getCaseCollections.mockResolvedValue([odeme("p1", "TRY")]);
+    await ac("usd", "Ödeme kuru");
+    await screen.findByTestId("odeme-kuru-0");
+    yaz("1 USD kaç TL", "40");
+    yaz("Kur günü", "2026-03-05");
+    gonder();
+    await hata("kur günü ödeme gününden sonra olamaz");
+    yaz("Kur günü", "2026-03-04");
+    yok();
+  });
+
+  it("sunucunun ret nedeni bilgi değişene kadar durur", async () => {
+    m.put.mockRejectedValue({ response: { status: 400, data: { message: "Sentetik ret nedeni" } } });
+    await ac("masraf", "Kalemin günü");
+    yaz("Gün", "2026-02-03");
+    yaz(/^Dayanak/, "Sentetik makbuz 7");
+    gonder();
+    await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
+    yaz("Gün", "2026-02-04");
+    yok();
+  });
+});
+
 describe("vekâlet ücretinde faiz seçimi (H-04)", () => {
   const durum = () => screen.getByTestId("claim-item-interest-accrual-status-select") as HTMLSelectElement;
   const kaydet = () => fireEvent.click(screen.getByRole("button", { name: "Onaya Gönder" }));

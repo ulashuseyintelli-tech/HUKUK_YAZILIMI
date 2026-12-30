@@ -81,9 +81,9 @@ function Gerekceler({ baslik, satirlar }: { baslik: string; satirlar: MotorNeden
 
 /**
  * Faiz motorunun dosya hesabı: faiz, masraf, tahsilat, toplam ve kalan borç, dönem dökümü. Hesap sunucudadır.
- * Motor sonuç vermediyse tutar yerine "hesaplanamadı" ve gerekçesi yazılır.
+ * Motor sonuç vermediyse tutar yerine "hesaplanamadı" ve gerekçesi yazılır. `tahsilatYok`: dosyada (bekleyen dahil) hiç tahsilat yok.
  */
-export function MotorHesabiPanel({ hesap }: { hesap: MotorHesabi }) {
+export function MotorHesabiPanel({ hesap, tahsilatYok = false }: { hesap: MotorHesabi; tahsilatYok?: boolean }) {
   return (
     <div data-testid="motor-hesabi" className="space-y-3">
       <Gerekceler baslik="Hesap yapılamadı" satirlar={hesap.nedenler ?? metinler(hesap.gerekceler)} />
@@ -114,7 +114,7 @@ export function MotorHesabiPanel({ hesap }: { hesap: MotorHesabi }) {
             {satir("takipSonrasiFaiz", "Takip sonrası faiz", pb.takipSonrasiFaiz, faizYok)}
             {satir("masrafVeFeri", "Kayıtlı masraf ve yan alacaklar", pb.masrafVeFeri)}
             {satir("toplamBorc", "Toplam borç", pb.toplamBorc, undefined, "mt-1 rounded border-t-2 border-blue-400 bg-blue-100 px-2 py-1.5 font-bold text-blue-900")}
-            {satir("borcaSayilanTahsilat", "Borca sayılan tahsilat", pb.borcaSayilanTahsilat)}
+            {satir("borcaSayilanTahsilat", "Borca sayılan tahsilat", pb.borcaSayilanTahsilat, tahsilatYok ? "tahsilat yok" : undefined)}
             {pb.cevrilenOdemeler?.map((o) => (
               <p key={o.odemeId} className="break-words py-0.5 pl-3 text-[11px] text-gray-600">
                 {formatDate(o.gun)} günlü {tutarYaz(o.paraBirimi)(o.tutar)} ödeme {yaz(o.karsilik)} sayıldı. Kur {o.kur.toLocaleString("tr-TR", { maximumFractionDigits: 6 })} ({formatDate(o.kurGunu)}, {o.kaynak}).

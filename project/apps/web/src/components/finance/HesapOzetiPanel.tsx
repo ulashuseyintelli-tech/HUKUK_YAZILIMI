@@ -344,7 +344,7 @@ export function HesapOzetiPanel({
         {hesap.motorHesabi ? (
           <>
             {faizTutariVar && hesap.faizOranlariDogrulandi !== true && <UnverifiedInterestNotice className="my-1 text-[10px]" />}
-            <MotorHesabiPanel hesap={hesap.motorHesabi} />
+            <MotorHesabiPanel hesap={hesap.motorHesabi} tahsilatYok={hesap.toplamTahsilat === 0 && !Number(hesap.mahsubuBekleyenTahsilat ?? 0)} />
             <CheckPenaltyInfo summary={hesap.tazminatDurumu} />
             <ClaimedInterestInfo info={hesapDisiKayitliFaiz(hesap.talepEdilenIslemisFaiz, hesap.motorHesabi)} />
             {Number(hesap.mahsubuBekleyenTahsilat ?? 0) > 0 && (
