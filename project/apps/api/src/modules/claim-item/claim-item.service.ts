@@ -1228,6 +1228,14 @@ export class ClaimItemService {
       noInterestReason: patch.noInterestReason as string | null | undefined,
     });
 
+    // Oranı resmî tablodan okunan türde kalemde oran saklanmaz; yazılan oran sessizce düşmez
+    if (normalized.mode === 'VARIABLE' && actorUserId && patch.interestRate != null) {
+      throw new BadRequestException({
+        code: 'FAIZ_ORANI_KAYDEDILEMEZ',
+        message: 'Yazdığınız faiz oranı kaydedilmedi: bu faiz türünün oranı resmî oran tablosundan okunur, alacak kaleminde saklanmaz. Oranı boş bırakın ya da sözleşme / sabit oranlı bir tür seçin.',
+      });
+    }
+
     let result: ClaimItemPatch;
     if (normalized.mode === 'OMITTED') {
       if (patch.interestAccrualStatus === 'UNKNOWN') {

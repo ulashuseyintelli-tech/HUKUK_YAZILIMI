@@ -291,6 +291,14 @@ describeWithDisposableDb('ClaimItem user interest accrual update — HTTP + gate
     expect(await prisma.officeApprovalRequest.count({ where: { tenantId: f.tenantId } })).toBe(0);
   });
 
+  it('ret: değişken oranlı türde yazılan oran sessizce düşmez; 400 döner, talep oluşmaz', async () => {
+    const f = await fixture('oran');
+    const res = await put(f, { interestRate: 31 });
+    expect([res.status, res.body.code]).toEqual([400, 'FAIZ_ORANI_KAYDEDILEMEZ']);
+    expect(res.body.message).toContain('kaydedilmedi');
+    expect(await prisma.officeApprovalRequest.count({ where: { tenantId: f.tenantId } })).toBe(0);
+  });
+
   it('ret: talep sahibi kendi faiz talebini onaylayamaz; kalem değişmez', async () => {
     const f = await fixture('self');
     const before = await prisma.claimItem.findUniqueOrThrow({ where: { id: f.claimItemId } });

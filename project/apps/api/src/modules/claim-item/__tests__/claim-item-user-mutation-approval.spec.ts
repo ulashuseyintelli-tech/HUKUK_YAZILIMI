@@ -400,10 +400,11 @@ describe('OWN-29-D ClaimItemService user mutation gate', () => {
   it('rich code high-impact olur ve variable rate null-normalize edilir', async () => {
     const { svc, officeApproval } = makeSvc();
 
-    await svc.updateFromUser('t1', 'requester-u', 'ci-1', {
-      interestTypeCode: 'COMMERCIAL_AVANS_3095_2_2',
-      interestRate: 99,
-    } as any);
+    // Yazılan oran sessizce düşürülmez, reddedilir; oransız istek null oranla onaya gider
+    await expect(svc.updateFromUser('t1', 'requester-u', 'ci-1', { interestTypeCode: 'COMMERCIAL_AVANS_3095_2_2', interestRate: 99 } as any))
+      .rejects.toMatchObject({ response: { code: 'FAIZ_ORANI_KAYDEDILEMEZ' } });
+    expect(officeApproval.createPendingRequest).not.toHaveBeenCalled();
+    await svc.updateFromUser('t1', 'requester-u', 'ci-1', { interestTypeCode: 'COMMERCIAL_AVANS_3095_2_2' } as any);
 
     expect(officeApproval.createPendingRequest).toHaveBeenCalledWith(expect.objectContaining({
       savedIntent: expect.objectContaining({
