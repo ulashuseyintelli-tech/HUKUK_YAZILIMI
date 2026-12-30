@@ -2931,7 +2931,7 @@ export default function CasesPage() {
                             className="flex items-center gap-2 px-3 py-2 text-sm hover:bg-green-50 w-full text-left text-green-600"
                           >
                             <FileText className="h-4 w-4" />
-                            {processingIds.includes(`${c.id}-xml`) ? 'İndiriliyor...' : 'XML (.xml)'}
+                            {processingIds.includes(`${c.id}-xml`) ? 'İndiriliyor...' : 'XML (.xml, UYAP dosyası değildir)'}
                           </button>
                           {/* Tek takibi liste olarak (Excel/PDF) indir - /export-import/cases ids filtresi */}
                           <div className="px-3 py-1.5 text-xs text-muted-foreground font-medium">

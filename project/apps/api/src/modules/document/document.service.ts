@@ -37,7 +37,7 @@ const DOCUMENT_TYPES = [
   { code: "IHBARNAME_89_2", name: "89/2 Haciz İhbarnamesi", description: "İkinci haciz ihbarnamesi (İİK m. 89/2)", interestCutoff: "BELGE_GUNU" },
   { code: "IHBARNAME_89_3", name: "89/3 Haciz İhbarnamesi", description: "Üçüncü haciz ihbarnamesi (İİK m. 89/3)", interestCutoff: "BELGE_GUNU" },
   { code: "ALACAK_HACZI_TALEBI", name: "Alacak Haczi Talebi", description: "Dosya haczi / alacak haczi talebi", interestCutoff: "BELGE_GUNU" },
-  { code: "UYAP_XML", name: "UYAP XML", description: "UYAP entegrasyon dosyası", interestCutoff: "TAKIP_GUNU" },
+  { code: "UYAP_XML", name: "UYAP XML", description: "Şu an verilmiyor; seçince nedeni yazılır", interestCutoff: "TAKIP_GUNU" },
 ] as const satisfies ReadonlyArray<{ code: string; name: string; description: string; interestCutoff: InterestCutoff }>;
 
 type DocumentTypeCode = (typeof DOCUMENT_TYPES)[number]["code"];

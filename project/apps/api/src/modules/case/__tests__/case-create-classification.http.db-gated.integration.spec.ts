@@ -167,10 +167,11 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
 
   const postCase = (userId: string, payload: object) =>
     request(app.getHttpServer()).post('/cases').set('x-test-user-id', userId).send(payload);
-  /** Takip talebinin istediği faiz senet kalemine de yazılır (onaylı kalem düzeltmesinin sonucu); yazılmazsa iki belge de durur (soru 23-A). */
+  /** Takip talebinin istediği faiz senet kalemine de yazılır (onaylı kalem düzeltmesinin sonucu); yazılmazsa iki belge de durur (soru 23-A). Çekte ibraz günü de yazılır (T-04). */
   const faiziKalemeYaz = async (caseId: string) => {
     await prisma.case.update({ where: { id: caseId }, data: { startDate: new Date('2026-02-01'), caseDate: new Date('2026-02-01') } });
     await prisma.claimItem.updateMany({ where: { caseId }, data: { interestType: 'YASAL', interestRate: 24, interestStartDate: new Date('2026-02-01') } });
+    await prisma.caseInstrument.updateMany({ where: { caseId, instrumentType: 'CEK' }, data: { presentmentDate: new Date('2026-02-01') } });
   };
   const getDoc = (userId: string, path: string) => request(app.getHttpServer()).get(path).set('x-test-user-id', userId);
 
@@ -249,6 +250,11 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
     });
 
     await faiziKalemeYaz(row.id);
+    // Çekin ibraz günü yoksa faiz hesabı durur, takip talebi de aynı nedenle çıkmaz (T-04)
+    await prisma.caseInstrument.updateMany({ where: { caseId: row.id }, data: { presentmentDate: null } });
+    const eksik = await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`);
+    expect([eksik.status, eksik.body.code, eksik.body.message]).toEqual([400, 'INTEREST_RATE_UNAVAILABLE', expect.stringContaining('çekin ibraz günü kayıtlı değil')]);
+    await prisma.caseInstrument.updateMany({ where: { caseId: row.id }, data: { presentmentDate: new Date('2026-02-01') } });
     const before = await tenantRowCounts(f.tenantId);
     const talep = await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`);
     expect({ status: talep.status, code: talep.body.code, message: talep.body.message }).toEqual({ status: 200 });
