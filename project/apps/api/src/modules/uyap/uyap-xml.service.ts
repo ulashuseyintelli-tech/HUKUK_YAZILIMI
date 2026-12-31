@@ -6,7 +6,7 @@ import { filingDayOf } from '../interest-engine/orchestration/claim-item-input';
 import { assertInterestCodesVerified } from '../template-engine/interest-code-gate';
 import { withScheduleRates } from '../template-engine/uyap-line-rates';
 import { assertClaimFullyWritten } from '../template-engine/unwritten-dues';
-import { interestRateUnverifiedError, interestOutsideError, interestUndecidedError, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
+import { interestRateUnverifiedError, interestOutsideError, interestUndecidedError, isAccruedInterestPeriod, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
 import { mixedInterestPendingError } from '../template-engine/split-interest-sentence';
 import { compareInterestClaims, hasItemDemands, interestDifferenceMessage, writtenXmlLines } from '../template-engine/takip-talebi-interest-parity';
 import { isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE, resolveProceedingSelection } from '../template-engine/template-case-classification';
@@ -344,6 +344,7 @@ export class UyapXmlService {
   }
 
   private projectClaimItemInterest(claimItem: any, interestStartOf?: FilingInterestStart): UyapCheckFaiz | undefined {
+    if (isAccruedInterestPeriod({ ...claimItem, type: claimItem.itemType })) return undefined;
     // Talepte istenen başlangıç takip talebinin kuralındandır; dayanağı takip tarihi olan kalemde gün takip günüdür
     const interestStart = interestStartOf?.(claimItem) ?? claimItem.interestStartDate ?? null;
     const result = resolveDormantNumericInterestProjection({

@@ -10,6 +10,7 @@ import { mapDueTypeToClaimItemType } from '../case/due-to-claim-item.mapper';
 import { tryMapInterestTypeString } from '../interest-engine/mapping/interest-type-bridge';
 import { INTEREST_TYPE_NAMES } from '../interest-engine/rates/interest-rate-unavailable';
 import { filingInterestStartOf, type FilingInterestStart } from '../template-engine/filing-claims';
+import { isAccruedInterestPeriod } from '../template-engine/interest-rate-gate';
 import { getClaimItemTypeLabel, isTemplateEligibleClaimItem, templateTotalsBucket } from '../template-engine/template-case-classification';
 import { EXPECTED_LEGACY_MIRROR } from '../uyap/numeric-interest-projection.adapter';
 
@@ -63,7 +64,7 @@ const rowOfItem = (item: ClaimItem): ExportedClaimRow => ({
 /** Due satırında bulunmayan faiz bilgisi. */
 const interestStateOf = (item: ClaimItem) => ({
   interestStartDateProvenance: item.interestStartDateProvenance,
-  noInterest: item.interestAccrualStatus === 'NO_INTEREST',
+  noInterest: item.interestAccrualStatus === 'NO_INTEREST' || isAccruedInterestPeriod({ ...item, type: item.itemType }),
 });
 
 /** Satırın kayıtlı faiz türünün kanonik kodu; tanınmayan ad ham kalır, tür yazılı değilse null. */
@@ -141,7 +142,7 @@ export function exportedClaimRows<T extends Due>(view: DueCanonicalView<T>, clai
   const unlinkedItems = itemRows.filter((_row, index) => !view.sources.has(dueSyncSourceDueId(items[index].metadata) ?? ''));
   const dues: (ExportedClaimRow & { id: string })[] = view.dues.map((due) => {
     const bound = claimItems.find((item) => item.id === view.sources.get(due.id)?.claimItemId);
-    return withStart({ ...due, ...(bound ? interestStateOf(bound) : { noInterest: due.accruesInterest === false }) });
+    return withStart({ ...due, ...(bound ? interestStateOf(bound) : { noInterest: due.accruesInterest === false || isAccruedInterestPeriod(due) }) });
   });
   // Kanonik kalemi olmayan tür (nafaka) karşılaştırmaya girmez
   const canonical = dues.filter((due) => mapDueTypeToClaimItemType(due.type as never));

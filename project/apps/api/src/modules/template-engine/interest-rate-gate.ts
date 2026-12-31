@@ -56,6 +56,17 @@ export function itemDemandsInterest(item: InterestDemandItem): boolean {
   return item.interestAccrualStatus === 'ACCRUES' || Boolean(item.interestType || item.interestTypeCode) || isPrincipalClaimType(item.type);
 }
 
+/**
+ * İşlemiş faiz satırında yazılı gün, tutarın ait olduğu dönemdir; o tutara yeniden faiz istendiği anlamına gelmez. Tür, oran ya da
+ * "faiz işler" kaydı varsa ne istendiği belirsizdir: satır faizsiz sayılmaz.
+ */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - exportedClaimRows() (UYAP dışa aktarımı), claimItemLines() ve dueLines() (takip talebi karşılaştırması), UyapXmlService.projectClaimItemInterest()
+/// </remarks>
+export const isAccruedInterestPeriod = (item: InterestDemandItem): boolean =>
+  isInterestClaimType(item.type) && item.interestRate == null && !itemDemandsInterest(item);
+
 export function isInterestDemanded(items: readonly InterestDemandItem[]): boolean {
   return items.some(itemDemandsInterest);
 }

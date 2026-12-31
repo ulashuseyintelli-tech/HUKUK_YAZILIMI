@@ -1,7 +1,7 @@
 import type { Due } from '@prisma/client';
 import { EXPECTED_LEGACY_MIRROR } from '../uyap/numeric-interest-projection.adapter';
 import { dueSyncSourceDueId } from '../case/due-canonical-overlay';
-import { itemDemandsInterest } from './interest-rate-gate';
+import { isAccruedInterestPeriod, itemDemandsInterest } from './interest-rate-gate';
 import { splitInterestDemand } from './split-interest-sentence';
 import { getClaimItemTypeLabel, isPrincipalClaimType, isTemplateEligibleClaimItem } from './template-case-classification';
 import type { UnwrittenClaim } from './unwritten-dues';
@@ -271,7 +271,7 @@ export function dueLines(dues: ReadonlyArray<Pick<Due, 'id' | 'type' | 'amount' 
     currency: due.currency,
     interestType: due.interestType,
     interestRate: interestRateOf(due.interestRate),
-    interestStartDate: interestDay(due.interestStartDate),
+    interestStartDate: isAccruedInterestPeriod(due) ? null : interestDay(due.interestStartDate),
   }));
 }
 
@@ -305,6 +305,6 @@ export function claimItemLines(caseRecord: { claimItems?: any[] | null; principa
     currency: item.currency ?? null,
     interestType: item.interestType ?? EXPECTED_LEGACY_MIRROR[item.interestTypeCode as keyof typeof EXPECTED_LEGACY_MIRROR] ?? item.interestTypeCode ?? null,
     interestRate: interestRateOf(item.interestRate),
-    interestStartDate: interestDay(item.interestStartDate),
+    interestStartDate: isAccruedInterestPeriod({ ...item, type: item.itemType ?? 'PRINCIPAL' }) ? null : interestDay(item.interestStartDate),
   }));
 }

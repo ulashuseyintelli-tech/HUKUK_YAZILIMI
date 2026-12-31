@@ -216,6 +216,19 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     expect(await kayitlar(id)).toHaveLength(0);
   });
 
+  it('işlemiş faiz satırında yazılı dönem yeni faiz isteği sayılmaz, takip talebi çıkar; satırda faiz oranı yazılıysa ikisi de durur', async () => {
+    const donem = { type: 'INTEREST', amount: 61.17, interestStartDate: new Date('2026-01-10') };
+    const olagan = { ortak: { ...KANUNI, interestRate: null } };
+    for (const interestAccrualStatus of ['UNKNOWN', 'NO_INTEREST']) {
+      const id = await seedCase([olagan, { ortak: donem, kalem: { interestAccrualStatus } }]);
+      const talep = talepYollari(id).filter(([ad]) => ad !== 'kayıtlı şablon');
+      expect({ interestAccrualStatus, ...(await sonuc(talep)) }).toEqual({ interestAccrualStatus, ...hepsi(talep, 'ÜRETİLDİ') });
+      expect(await sonuc(uyapYollari(id))).toEqual(hepsi(uyapYollari(id), KAPI));
+      expect(await durum(id)).toMatchObject({ durum: 'FARK_YOK', farklar: [] });
+    }
+    await ikisiDeDurur(await seedCase([olagan, { ortak: { ...donem, interestRate: 9 }, kalem: { interestAccrualStatus: 'UNKNOWN' } }]), FARK);
+  });
+
   it('oran doğrulanmamışsa olağan dosya yine durur', async () => {
     const id = await seedCase([{ ortak: { ...KANUNI, interestRate: null } }]);
     await prisma.rateSchedule.updateMany({ where: { tenant: { tenantId }, interestType: 'LEGAL_3095' }, data: { status: 'TASLAK' } });

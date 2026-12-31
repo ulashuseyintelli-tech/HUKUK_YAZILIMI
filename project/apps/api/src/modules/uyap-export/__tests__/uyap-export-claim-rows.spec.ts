@@ -4,6 +4,8 @@
  */
 import { ClaimItemType } from '@prisma/client';
 import { exportedClaims, missingInterestErrors, missingInterestWarnings, unwritableInterestErrors } from '../uyap-export-claim-rows';
+import { exportInterestLines } from '../uyap-case-mapper.service';
+import { claimItemLines } from '../../template-engine/takip-talebi-interest-parity';
 
 const due = (id: string, amount: number, extra: object = {}) => ({ id, type: 'PRINCIPAL', amount, currency: 'TRY', description: id, ...extra });
 const item = (id: string, amount: number, extra: object = {}) => ({ id, itemType: 'PRINCIPAL', status: 'ACTIVE', amount, currency: 'TRY', description: id, metadata: null, ...extra });
@@ -88,6 +90,26 @@ describe('exportedClaims', () => {
     expect(engeller([], [item('asil', 1, { interestType: 'YASAL', interestStartDate: new Date('2026-07-01') }), item('x', 1, { itemType: 'EXPENSE', ...faizsiz })])).toEqual(celiski);
     // İşlemiş faiz satırının günleri faizin dönemidir, faiz isteği değildir
     expect(engeller([], [item('asil', 1, { interestType: 'YASAL', interestStartDate: new Date('2026-07-01') }), item('x', 1, { itemType: 'PRE_INTEREST', ...faizsiz })])).toEqual([]);
+  });
+
+  it('işlemiş faiz satırının dönemi faiz isteği sayılmaz; tür, oran ya da "faiz işler" yazılıysa sayılmaya devam eder', () => {
+    const asil = { interestType: 'YASAL', interestStartDate: new Date('2026-07-01') };
+    const donem = { interestStartDate: new Date('2026-06-01'), interestAccrualStatus: 'UNKNOWN' };
+    const satirlar = (dues: object[], items: object[]) => exportInterestLines(exportedClaims({ id: 'c', caseDate: new Date('2026-07-01'), dues, claimItems: items } as never));
+    const xml = (extra: object) => claimItemLines({ claimItems: [{ id: 'x', itemType: 'INTEREST', amount: 7, currency: 'TRY', ...donem, ...extra }] })[0];
+    const faizsiz = { interestType: null, interestRate: null, interestStartDate: null };
+    for (const itemType of ['INTEREST', 'PRE_INTEREST', 'POST_INTEREST']) {
+      expect(satirlar([], [item('asil', 100, asil), item('x', 7, { itemType, ...donem })]).map((line) => line.interestStartDate)).toEqual(['2026-07-01', null]);
+    }
+    expect(satirlar([due('d1', 100, asil), due('d2', 7, { type: 'INTEREST', interestStartDate: donem.interestStartDate })], [])[1]).toMatchObject(faizsiz);
+    expect(xml({})).toMatchObject(faizsiz);
+    expect(xml({ interestAccrualStatus: 'NO_INTEREST' })).toMatchObject(faizsiz);
+    for (const istek of [{ interestType: 'YASAL' }, { interestRate: 9 }, { interestAccrualStatus: 'ACCRUES' }]) {
+      expect(xml(istek).interestStartDate).toBe('2026-06-01');
+      expect(satirlar([], [item('asil', 100, asil), item('x', 7, { itemType: 'INTEREST', ...donem, ...istek })])[1].interestStartDate).not.toBeNull();
+    }
+    // Masraf satırının günü dönem değildir: davranışı değişmez
+    expect(satirlar([], [item('asil', 100, asil), item('x', 7, { itemType: 'EXPENSE', ...donem })])[1].interestStartDate).not.toBeNull();
   });
 
   it('türü zengin kodda kayıtlı ama yazılamayan faiz "kayıtlı değil" diye bildirilmez; gerçekten eksik olan gün ayrıca söylenir', () => {
