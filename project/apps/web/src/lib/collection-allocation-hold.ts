@@ -8,11 +8,16 @@
 import { recordCurrencyCode, sharedRecordCurrency } from "./record-currency-display";
 
 export interface AllocationHoldAwareCollection {
-  allocationHold?: { status?: string | null; holdReason?: string | null } | null;
+  allocationHold?: { status?: string | null; holdReason?: string | null; ratePending?: boolean } | null;
 }
 
 export function isAllocationHeldCollection(collection: AllocationHoldAwareCollection | null | undefined): boolean {
   return collection?.allocationHold?.status === "HELD";
+}
+
+/** S7-A: döviz alacağına yapılan Türk Lirası ödeme, ödeme günü kuru yazılmadığı için bekliyor. */
+export function isPaymentRatePendingCollection(collection: AllocationHoldAwareCollection | null | undefined): boolean {
+  return isAllocationHeldCollection(collection) && collection?.allocationHold?.ratePending === true;
 }
 
 export interface CollectionFinanceItemLike {

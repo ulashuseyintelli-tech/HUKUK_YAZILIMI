@@ -27,6 +27,8 @@ interface DashboardStats {
   activeCases: number;
   closedCases: number;
   totalCollection: number | null;
+  /** Türk Lirası dışındaki tahsilatlar; toplama eklenmez. */
+  otherCollections?: { currency: string; amount: number }[];
   /** Soru 61: toplamın bir parçası görüntüleyene kapalı; toplam null gelir. */
   recoveryHidden?: boolean;
   byTakipTuru: { takipTuru: string; count: number }[];
@@ -438,7 +440,12 @@ export default function ReportsPage() {
                       {dashboardStats.recoveryHidden ? (
                         <p className="text-xs text-gray-600">Toplam gösterilmiyor: bazı dosyaların tahsilat bilgisi, müvekkilin mali bilgisini görme izniniz olmadığı için size kapalı.</p>
                       ) : (
-                      <p className="text-2xl font-bold">{Number(dashboardStats.totalCollection).toLocaleString("tr-TR")} ₺</p>
+                      <>
+                        <p className="text-2xl font-bold">{Number(dashboardStats.totalCollection).toLocaleString("tr-TR")} ₺</p>
+                        {(dashboardStats.otherCollections ?? []).map((row) => (
+                          <p key={row.currency} className="text-sm font-medium">{Number(row.amount).toLocaleString("tr-TR")} {row.currency}</p>
+                        ))}
+                      </>
                       )}
                     </div>
                   </div>

@@ -250,6 +250,13 @@ describe("K3-L D1 — mahsubu bekleyen tahsilat gösterimi", () => {
       expect(row.textContent).toContain("1.500,00");
     });
 
+    it("S7-A: döviz dosyasında kuru bekleyen TL ödeme kendi para biriminde yazılır, dövizle toplanmaz", async () => {
+      apiMock.get.mockResolvedValue({ data: { data: report({ allocationHeldAmount: 0, allocationHeldCount: 2, allocationHeldByCurrency: [{ currency: "TRY", amount: 777.43 }, { currency: "USD", amount: 12 }] }) } });
+      await load();
+      const row = await screen.findByTestId("case-debt-allocation-held");
+      expect(row.textContent).toMatch(/₺777,43 \+ \$12,00/);
+    });
+
     it("YR-4: ayrımı doğrulanamayan mahsupta kalan tutarlar rakam yerine 'Doğrulanamadı' yazar, nedeni sade Türkçe görünür", async () => {
       const data = report({ allocationVerified: false, byType: null });
       const balance = { remainingDebt: null, remainingPrincipal: null, remainingInterest: null, remainingExpense: null, remainingFee: null, remainingAttorneyFee: null };

@@ -48,6 +48,8 @@ interface CaseDebtReportData {
     /** K3-L: mahsubu bekletilen tahsilat — totalCollected / remainingDebt içinde DEĞİL */
     allocationHeldAmount?: number;
     allocationHeldCount?: number;
+    /** Bekleyen tutarların para birimi başına dökümü; farklı para birimleri toplanmaz */
+    allocationHeldByCurrency?: Array<{ currency: string; amount: number }>;
   };
   balance: {
     remainingDebt: number | null;
@@ -269,7 +271,7 @@ export function CaseDebtReport() {
                   <span>Tahsilat Sayısı</span>
                   <span>{report.collectionDetails.collectionCount}</span>
                 </div>
-                {Number(report.collectionDetails.allocationHeldAmount ?? 0) > 0 && (
+                {(report.collectionDetails.allocationHeldByCurrency?.length || Number(report.collectionDetails.allocationHeldAmount ?? 0) > 0) && (
                   <div className="flex justify-between text-sm text-amber-800" data-testid="case-debt-allocation-held">
                     <span>
                       Mahsubu bekleyen tahsilat
@@ -277,7 +279,9 @@ export function CaseDebtReport() {
                       {" — borçtan düşülmedi"}
                     </span>
                     <span className="font-medium">
-                      {formatCurrency(Number(report.collectionDetails.allocationHeldAmount), report.claimDetails.currency)}
+                      {report.collectionDetails.allocationHeldByCurrency?.length
+                        ? report.collectionDetails.allocationHeldByCurrency.map((held) => formatCurrency(Number(held.amount), held.currency)).join(" + ")
+                        : formatCurrency(Number(report.collectionDetails.allocationHeldAmount), report.claimDetails.currency)}
                     </span>
                   </div>
                 )}

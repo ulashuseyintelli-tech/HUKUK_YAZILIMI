@@ -9,6 +9,8 @@ import { useGuardedAction } from "@/components/guarded-edge/use-guarded-action";
 import { turkeyToday } from "@/lib/turkey-calendar";
 import { DebtDesignationFields, EMPTY_DESIGNATION, designatableDebts, designationPayload, designationProblem, type DesignatableDebt } from "./DebtDesignationFields";
 import { recordCurrencyCode } from "@/lib/record-currency-display";
+import { isPaymentRatePendingCollection } from "@/lib/collection-allocation-hold";
+import { PaymentRateBox } from "./PaymentRateBox";
 
 const COLLECTION_TYPES = [
   { value: "TAHSILAT", label: "Tahsilat" },
@@ -56,6 +58,10 @@ const PREVIEW_WARNING_LABELS: Record<string, string> = {
     "Tahsilat kaydedilecek; alacakların ödeme sırası kurulamadığı için tahsilatın tamamı mahsup bekletilecek.",
   ALLOCATION_HELD_DESIGNATED_DEBT_NOT_LIABLE:
     "Tahsilat kaydedilecek; seçilen alacaktan bu borçlu sorumlu olmadığı için tahsilatın tamamı mahsup bekletilecek.",
+  ALLOCATION_HELD_PAYMENT_RATE_PENDING:
+    "Tahsilat kaydedilecek; ödeme günü kuru yazılana kadar borçtan düşülmez, dosya hesabı ve borç belgeleri durur. Kuru, kayıttan sonra ödemeyi açıp yazabilirsiniz.",
+  ALLOCATION_HELD_EARLIER_PAYMENT_RATE_PENDING:
+    "Tahsilat kaydedilecek; dosyada daha önceki bir Türk Lirası ödemenin kuru yazılmadığı için tahsilatın tamamı mahsup bekletilecek. Önce o ödemenin kurunu yazın.",
   PAYMENT_DAY_RATE_REQUIRED_AFTER_RECORDING:
     "Bu dosyada döviz alacağı Türk Lirasına çevrildi. Dövizle alınan ödemenin kuru bu dosyada henüz yazılamıyor: ödeme kaydedilirse kalan borç hesaplanamaz ve borç yazan belgeler çıkmaz. Ödeme iptal edilirse hesap geri gelir.",
   ALLOCATION_PLAN_UNAVAILABLE:
@@ -100,6 +106,8 @@ interface CollectionModalProps {
   debtors?: CollectionModalDebtorOption[];
   /** Dosyanın para birimi: YENİ tahsilatta seçimin varsayılanı (kilit değil; düzenlemede kaydın kendi değeri geçerlidir) */
   defaultCurrency?: string | null;
+  /** Dosyanın Döviz Talebi bölümünde seçili kur türü (S7-A: ödeme günü kuru aynı türden yazılır) */
+  caseRateType?: string | null;
   /** Dosyanın alacak kalemleri: birden çok asıl alacak varsa ödemenin sayılacağı alacak seçilebilir (TBK 101) */
   claimItems?: DesignatableDebt[];
 }
@@ -110,7 +118,7 @@ const isForwardingOfficeChannel = (channel: string) => channel === "ICRA_DAIRESI
 /** Para birimi seçim alanında sabit duran seçenekler */
 const LISTED_CURRENCIES = ["TRY", "USD", "EUR", "GBP"];
 
-export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess, debtors = [], defaultCurrency, claimItems }: CollectionModalProps) {
+export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess, debtors = [], defaultCurrency, caseRateType, claimItems }: CollectionModalProps) {
   // Tahsilat para birimi dosya para birimine eşit olmalıdır (RCV-COL-CURRENCY-BOUNDARY-01; sunucu aksi halde 400 döner):
   // yeni tahsilat dosyanın para birimiyle açılır. Alan boşsa şema varsayılanı (TRY) — eski çağrı önceki gibi davranır.
   const newCollectionCurrency = recordCurrencyCode(defaultCurrency);
@@ -447,6 +455,17 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
               </button>
             </div>
           )}
+          {collection?.id && (collection.fxConversion || isPaymentRatePendingCollection(collection)) && (
+            <PaymentRateBox
+              key={collection.id}
+              caseId={caseId}
+              collection={collection}
+              caseCurrency={defaultCurrency}
+              caseRateType={caseRateType}
+              debtors={payerOptions}
+              onSaved={() => { onSuccess(); onClose(); }}
+            />
+          )}
           {isPostedCollection && !isCancelledCollection && (
             <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
               Bu tahsilat muhasebe/posting etkisi içeriyor; iptal sonrası manuel muhasebe takibi gerekebilir.
@@ -739,9 +758,11 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
                   <p className="mt-1 text-amber-800" data-testid="collection-preview-distribution-blocked">
                     {previewResult.acceptance.blockingReasons.includes("COLLECTION_CURRENCY_MISMATCH")
                       ? "Ödeme kaydedilemeyeceği için dağıtım yapılmaz."
+                      : previewResult.acceptance.warnings.includes("ALLOCATION_HELD_PAYMENT_RATE_PENDING")
+                      ? "Ödeme günü kuru yazılıp ödeme borca sayıldıktan sonra dağıtım yapılabilir."
                       : previewResult.acceptance.warnings.includes("ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED")
                       ? "Mahsup bekletileceği için dağıtım önerilmez; işleyen faizin alacak kalemlerinde karşılandığı doğrulanınca bekletilen tahsilat mahsup edilebilir."
-                      : previewResult.acceptance.warnings.some((code) => code === "ALLOCATION_HELD_SECURITY_ORDER_UNKNOWN" || code === "ALLOCATION_HELD_DEBT_ORDER_NOT_COMPUTABLE" || code === "ALLOCATION_HELD_DESIGNATED_DEBT_NOT_LIABLE")
+                      : previewResult.acceptance.warnings.some((code) => code === "ALLOCATION_HELD_SECURITY_ORDER_UNKNOWN" || code === "ALLOCATION_HELD_DEBT_ORDER_NOT_COMPUTABLE" || code === "ALLOCATION_HELD_EARLIER_PAYMENT_RATE_PENDING" || code === "ALLOCATION_HELD_DESIGNATED_DEBT_NOT_LIABLE")
                       ? "Mahsup bekletileceği için dağıtım önerilmez; nedeni yukarıda yazılıdır."
                       : previewResult.remainder?.handling === "ALLOCATION_HELD"
                       ? "Mahsup bekletileceği için dağıtım önerilmez; ödeme mevcut kurallarla mahsup edilebilen tutarı aştığı için mahsup yapılmaz. Alacak kalemleri ya da sorumluluk seçimi güncellenip tutar mahsup edilebilir olduğunda bekletilen tahsilat tamamlanabilir."

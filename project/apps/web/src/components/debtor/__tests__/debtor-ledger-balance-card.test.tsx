@@ -95,6 +95,16 @@ describe("DebtorLedgerBalanceCard (K3-L)", () => {
     expect(held.textContent).not.toMatch(/ACCRUED_INTEREST/);
   });
 
+  it("S7-A: kuru bekleyen TL ödemede yanlış düğme yoktur; kurun nerede yazılacağı söylenir", async () => {
+    getCaseDebtorLedgerBalances.mockResolvedValue({
+      ...result,
+      mahsubuBekleyenTahsilatlar: [{ collectionId: "col-h", tutar: 777.43, paraBirimi: "TRY", sebep: "PAYMENT_RATE_PENDING" }],
+    });
+    render(<DebtorLedgerBalanceCard caseId="case-1" caseDebtorId="cd-k" />);
+    expect((await screen.findByTestId("debtor-ledger-held")).textContent).toMatch(/777,43 TRY — ödeme günü kuru yazılmadı.*Ödemeler bölümünde/);
+    expect(screen.queryByTestId("debtor-ledger-complete-hold")).toBeNull();
+  });
+
   it("K3-L tamamlama: 'Bu borçlu hesabına mahsup et' AÇIK borçlu kimliğiyle sunucuya gider; sonuç sonrası bakiye yeniden okunur", async () => {
     completeCollectionAllocation.mockResolvedValue({
       collectionId: "col-h",

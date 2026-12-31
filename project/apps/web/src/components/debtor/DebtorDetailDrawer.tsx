@@ -992,6 +992,8 @@ function DebtorFinancialSummaryCard({
 }) {
   const currencyBreakdown = summary?.currencyBreakdown ?? [];
   const hasCollections = Boolean(summary && summary.collectionCount > 0);
+  // Farklı para birimleri tek sayıda toplanmaz: birden çok para biriminde yalnız aşağıdaki döküm gösterilir
+  const singleCurrency = currencyBreakdown.length > 1 ? null : currencyBreakdown[0]?.currency;
 
   return (
     <section aria-label="Borclu finans ozeti" className="bg-blue-50 border border-blue-100 rounded-lg p-2 space-y-2">
@@ -1008,19 +1010,21 @@ function DebtorFinancialSummaryCard({
         <p className="text-xs text-blue-700">Bu borcluya bagli tahsilat kaydi yok.</p>
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-1.5">
-            <FinancialMetric label="Onayli tahsilat" value={formatFinancialAmount(summary?.totalConfirmedCollected)} />
-            <FinancialMetric label="Bekleyen" value={formatFinancialAmount(summary?.totalPendingAmount)} />
-            <FinancialMetric label="Iptal" value={formatFinancialAmount(summary?.totalCancelledAmount)} />
-            <FinancialMetric label="Iade" value={formatFinancialAmount(summary?.totalRefundedAmount)} />
+          {singleCurrency !== null && (
+          <div className="grid grid-cols-2 gap-1.5" data-testid="debtor-financial-totals">
+            <FinancialMetric label="Onayli tahsilat" value={formatFinancialAmount(summary?.totalConfirmedCollected, singleCurrency)} />
+            <FinancialMetric label="Bekleyen" value={formatFinancialAmount(summary?.totalPendingAmount, singleCurrency)} />
+            <FinancialMetric label="Iptal" value={formatFinancialAmount(summary?.totalCancelledAmount, singleCurrency)} />
+            <FinancialMetric label="Iade" value={formatFinancialAmount(summary?.totalRefundedAmount, singleCurrency)} />
           </div>
-          {Number(summary?.totalAllocationHeldAmount ?? 0) > 0 && (
+          )}
+          {singleCurrency !== null && Number(summary?.totalAllocationHeldAmount ?? 0) > 0 && (
             <div
               data-testid="debtor-financial-allocation-held"
               className="flex items-center justify-between rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-900"
             >
               <span>Mahsubu bekleyen (borctan dusulmedi)</span>
-              <span className="font-medium">{formatFinancialAmount(summary?.totalAllocationHeldAmount)}</span>
+              <span className="font-medium">{formatFinancialAmount(summary?.totalAllocationHeldAmount, singleCurrency)}</span>
             </div>
           )}
           <div className="flex items-center justify-between text-[11px] text-blue-800">

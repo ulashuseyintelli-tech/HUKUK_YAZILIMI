@@ -840,7 +840,12 @@ class ApiClient {
   async completeCollectionAllocation(
     caseId: string,
     collectionId: string,
-    data: { caseDebtorId: string; confirmationToken?: string },
+    data: {
+      caseDebtorId?: string;
+      /** S7-A: döviz alacağına yapılan Türk Lirası ödemenin ödeme günü kuru */
+      paymentRate?: { rate: number; rateDate: string; rateType: string; source: string; noRateOnPaymentDay: boolean };
+      confirmationToken?: string;
+    },
   ) {
     return this.request<CollectionAllocationCompletionDTO>(
       `/cases/${caseId}/collections/${collectionId}/allocation/complete`,
@@ -4649,7 +4654,9 @@ export interface DashboardStats {
   totalCases: number;
   activeCases: number;
   closedCases: number;
+  /** Yalnız Türk Lirası; öteki para birimleri otherCollections içindedir. */
   totalCollection: number;
+  otherCollections?: Array<{ currency: string; amount: number }>;
   byTakipTuru: Array<{ takipTuru: string; count: number }>;
 }
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { isAllocationHeldCollection } from "@/lib/collection-allocation-hold";
+import { isAllocationHeldCollection, isPaymentRatePendingCollection } from "@/lib/collection-allocation-hold";
 import { deriveFinanceSourceStatus, financeSourceContextKey } from "@/lib/operation-deck-finance-sources";
 import { isClientFinanceDenied, RECOVERY_HIDDEN_REASON } from "@/lib/recovery-scope";
 import { FxClaimCard } from "@/components/case/FxClaimCard";
@@ -3348,7 +3348,9 @@ export default function CaseDetailPage() {
                             : posted
                               ? 'Dağıtım kesinleşti'
                               : allocationHeld
-                                ? 'Mahsubu bekliyor (borçtan düşülmedi)'
+                                ? isPaymentRatePendingCollection(col)
+                                  ? 'Ödeme günü kuru bekliyor (borçtan düşülmedi)'
+                                  : 'Mahsubu bekliyor (borçtan düşülmedi)'
                                 : status === 'CONFIRMED'
                                 ? 'Onaylandı'
                                 : status === 'PENDING'
@@ -4879,6 +4881,7 @@ export default function CaseDetailPage() {
           onSuccess={refreshCollectionDependentViews}
           debtors={caseData.debtors || []}
           defaultCurrency={caseData.currency}
+          caseRateType={caseData.fxRateType}
           claimItems={caseData.claimItems}
         />
       )}
