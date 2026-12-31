@@ -823,11 +823,12 @@ export class ReportService {
       throw new NotFoundException('Dosya bulunamadı');
     }
 
-    const principalAmount = Number(caseData.principalAmount || 0);
     const currency = caseData.currency || 'TRY';
     // K3-L KP-11: bitiş (hesap) tarihi verilmezse Türkiye takvimine göre bugün
     const to = endDate ? reportDay(endDate) : turkeyTodayAsUtcMidnight().toISOString().slice(0, 10);
     const interest = await readCaseInterest(this.caseBalance, tenantId, caseId, currency, to);
+    // Ana para borç raporuyla aynı kaynaktan: hesap motoru; hesap yoksa dosya satırı
+    const principalAmount = (interest.available ? interest.totals?.principal : undefined) ?? Number(caseData.principalAmount || 0);
 
     // Dönem: istenen gün, ama faizin motorda işlemeye başladığı günden önce değil
     const requested = startDate ? reportDay(startDate) : null;

@@ -27,6 +27,13 @@ it('MT-1: kayıtlı takip öncesi faiz faiz raporunun toplamına girer ve ayrıc
   expect((await service.getInterestReport('t1', 'c1', '2025-01-09', '2025-01-29')).interestDetails).toMatchObject({ calculatedAmount: 200, recordedInterest: 0 });
 });
 
+it('faiz raporunun ana parası borç raporuyla aynıdır; dosya satırındaki eski tutar yazılmaz', async () => {
+  const service = reports({ items: [principal('a', 777.43, '2025-01-01')] }); // dosya satırında 10.000 yazıyor
+  const debt = await service.getCaseDebtReport('t1', 'c1', '2025-01-29');
+  const interest = await service.getInterestReport('t1', 'c1', undefined, '2025-01-29');
+  expect([debt.claimDetails.principalAmount, interest.caseInfo.principalAmount]).toEqual([777.43, 777.43]);
+});
+
 it('MT-6 / T-03: masraf, vekâlet ve kalan borç motorla aynıdır; tahsilat önce onlara sayılır', async () => {
   const items = [asil, feri('v', 'ATTORNEY_FEE', 5_000), feri('m', 'EXPENSE', 200), feri('h', 'FEE', 100), feri('t', 'CHECK_PENALTY', 50)];
   const report = await reports({ items, payments: [payment('o1', '2025-01-11', 5_310)] }, [{ id: 'x', amount: 5_310, currency: 'TRY', date: day('2025-01-11') }]).getCaseDebtReport('t1', 'c1', '2025-01-21');
