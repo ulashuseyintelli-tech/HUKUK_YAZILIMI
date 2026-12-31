@@ -176,6 +176,40 @@ export function resolvePaymentOrderPath(source: PaymentOrderSource, selection: P
   throw unclear('Dosyada iflas yolu seçilmiş ama adi iflas mı kambiyo iflas mı olduğu yazılmamış; ödeme süresi buna göre değiştiği için belge üretilmedi. Takip türünü seçip yeniden deneyin.');
 }
 
+export const EXECUTION_PATH_UNCLEAR_CODE = 'TAKIP_YOLU_BELIRSIZ';
+const EXECUTION_PATH_LABELS: Readonly<Record<string, string>> = {
+  HACIZ: 'HACİZ', HACIZ_TAHLIYE: 'HACİZ, TAHLİYE', TAHLIYE: 'TAHLİYE', IFLAS: 'İFLAS', REHIN: 'REHİN', IPOTEK: 'İPOTEK',
+};
+/** Takip talebinin 9. maddesinde yazan ad (metin, PDF ve Word aynı adı basar). */
+export const executionPathLabel = (path: string | null | undefined): string => EXECUTION_PATH_LABELS[path || 'HACIZ'] ?? String(path);
+
+/**
+ * Takip talebinin 9. maddesine ("hangi takip yolunu seçtiği") yazılacak yol; ödeme emrinin süresiyle aynı kayıtlardan okunur.
+ * `Case.executionPath` seçilmediğinde HACIZ yazılı kalır: takip türü ya da form rehin, ipotek yahut iflas diyorsa o esas alınır,
+ * kayıtlar çelişiyorsa belge durur.
+ */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - TemplateEngineService.getCaseData() (dosyadan belge), resolveDraftInterest() (dosyasız takip talebi taslağı)
+/// </remarks>
+export function filingExecutionPath(source: PaymentOrderSource): string {
+  const recorded = upper(source.executionPath) || 'HACIZ';
+  const marks = specialMarks(source);
+  const pledge = (['TASINIR_REHNI', 'IPOTEK'] as const).filter((mark) => marks.has(mark));
+  const isPledge = pledge.length > 0 || marks.has('REHIN');
+  const isBankruptcy = marks.has('IFLAS') || marks.has('IFLAS_ADI') || marks.has('IFLAS_KAMBIYO');
+  if (!isPledge && !isBankruptcy) return recorded;
+  const kambiyo = Boolean(source.formType?.isKambiyo) || selectedLabels(source).some((label) => KAMBIYO_LABELS.has(label));
+  if ((isPledge && (isBankruptcy || pledge.length > 1 || kambiyo)) || recorded.includes('TAHLIYE')) {
+    throw new BadRequestException({
+      code: EXECUTION_PATH_UNCLEAR_CODE,
+      message: 'Dosyadaki takip türü, takip yolu ve form birbiriyle uyuşmuyor; takip talebine hangi takip yolunun yazılacağı belirlenemediği için belge üretilmedi. Takip türünü ve takip yolunu düzeltip yeniden deneyin.',
+    });
+  }
+  if (isBankruptcy) return 'IFLAS';
+  return pledge[0] === 'IPOTEK' ? 'IPOTEK' : 'REHIN';
+}
+
 /**
  * İcra emri metni para alacağı ilamına göre yazılıdır (m. 32, 7 gün). Rehin, ipotek ve iflas yolunun icra emri metni yoktur
  * (ör. ipotekte süre 30 gündür, m. 149); bu dosyada icra emri çıkmaz.
@@ -192,17 +226,62 @@ export function assertExecutionOrderPeriodKnown(source: PaymentOrderSource): voi
   });
 }
 
-/** Kayıtlı ödeme emri şablonunda, dosyanın takip yoluna ait olmayan bir gün sayısı yazıyorsa belge durur. */
+const NUMBER_WORDS: Readonly<Record<string, number>> = {
+  bir: 1, iki: 2, üç: 3, dört: 4, beş: 5, altı: 6, yedi: 7, sekiz: 8, dokuz: 9, on: 10, yirmi: 20, otuz: 30, kırk: 40, elli: 50, altmış: 60, yetmiş: 70, seksen: 80, doksan: 90, yüz: 100,
+  uc: 3, dort: 4, bes: 5, alti: 6, kirk: 40, altmis: 60, yetmis: 70, yuz: 100, // Türkçe harfsiz yazılış
+};
+const WORD = `(?:${Object.keys(NUMBER_WORDS).sort((a, b) => b.length - a.length).join('|')})`;
+const NUMBER = String.raw`(?:[\d§¤][\d§¤.,/-]*|(?<!\p{L})${WORD}(?:\s*${WORD})*(?!\p{L}))`;
+const LONGER = String.raw`(?:hafta|ay|saat)\p{L}*\s+(?:i[çc]inde|zarf[ıi]nda|s[üu]re\p{L}*)`;
+/** Sayı (rakam, yazı ya da yer tutucu), isteğe bağlı ayraç içi, isteğe bağlı "iş / takvim" ve birim. */
+const PERIOD = new RegExp(String.raw`(${NUMBER})?\s*-?\s*(?:\(([^)]*)\)\s*)?(i[şs]\s+|takvim\s+)?(gün(?:ü)?|${LONGER})`, 'gu');
+/** "01.02.2026 günü": süre değil tarih. */
+const isDate = (number: string | undefined, unit: string): boolean => unit === 'günü' && /^(?:\d+[./-]\d+[./-]\d+|¤)$/.test(number ?? '');
+const ENTITIES: Readonly<Record<string, string>> = { uuml: 'ü', ccedil: 'ç', ouml: 'ö', Uuml: 'Ü', Ccedil: 'Ç', Ouml: 'Ö' };
+
+/** Şablonun okunan metni: HTML işareti ve varlığı arkasına saklanan sayı da görünür. */
+const readable = (content: string): string =>
+  content.replace(/<\/?(?:b|i|u|em|strong|span|font|sup|sub|small|mark)\b[^>]*>/gi, '').replace(/<[^>]*>/g, ' ')
+    .replace(/&#x([\da-f]{1,5});/gi, (_m, hex: string) => String.fromCodePoint(parseInt(hex, 16))).replace(/&#(\d{1,6});/g, (_m, code: string) => String.fromCodePoint(Number(code)))
+    .replace(/&(\w+);/g, (_m, name: string) => ENTITIES[name] ?? ' ')
+    .replace(/[\u00ad\u200b-\u200f\u2060\ufeff]/g, '').normalize('NFKC').toLocaleLowerCase('tr-TR').replace(/gun/g, 'gün');
+
+const numberOf = (text: string): number | null => {
+  if (/^\d+$/.test(text)) return Number(text);
+  const words = text.match(new RegExp(WORD, 'gu')) ?? [];
+  return words.length > 0 && words.join('') === text.replace(/\s+/g, '') ? words.reduce((sum, word) => sum + NUMBER_WORDS[word], 0) : null;
+};
+
+/** Şablonda yasal sürenin yazılacağı yer tutucular; değeri dosyanın takip yolundan gelir. */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - DocumentTemplateService.generateDocument()
+/// </remarks>
+export const paymentOrderPeriodVariables = (path: PaymentOrderPath): { paymentDays: string; objectionDays: string } =>
+  ({ paymentDays: String(PAYMENT_ORDER_PERIODS[path].payment), objectionDays: String(PAYMENT_ORDER_PERIODS[path].objection) });
+export const PERIOD_PLACEHOLDER = /\{\{\s*(?:paymentDays|objectionDays)\b/;
+
+/**
+ * Kayıtlı ödeme emri şablonunun süresi dosyanın takip yoluna uymuyorsa ya da okunamıyorsa belge durur. Ödeme ve itiraz süresi farklı olan
+ * yolda elle yazılmış sayının hangi süreye ait olduğu metinden doğrulanamaz; orada süre yalnız yer tutucudan yazılır.
+ */
 /// <remarks>
 /// Çağrıldığı yerler:
 ///  - DocumentTemplateService.generateDocument()
 /// </remarks>
 export function assertStoredPeriodsMatch(templateContent: string, path: PaymentOrderPath): void {
   const { payment, objection } = PAYMENT_ORDER_PERIODS[path];
-  const written = [...templateContent.matchAll(/(\d+)\s*(?:\([^)\d]*\)\s*)?g[üÜuU]n/gi)].map((match) => Number(match[1]));
-  if (written.every((days) => days === payment || days === objection) && (!isSpecialPaymentOrderPath(path) || written.length > 0)) return;
+  // § yasal sürenin yer tutucusudur; ¤ başka yer tutucudur, basacağı sayı bilinmez
+  const text = readable(templateContent.replace(/\{\{\s*(?:paymentDays|objectionDays)\s*\}\}/g, '§').replace(/\{\{([^}]*)\}\}/g, (_m, inner: string) => (inner.includes('?') ? ` ${inner} ¤` : '¤')));
+  const periods = [...text.matchAll(PERIOD)].filter(([, number, inside, , unit]) => !isDate(number, unit) && (number || (inside && numberOf(inside.trim()) !== null)));
+  const ok = periods.every(([, number, inside, dayKind, unit]) => {
+    const inDays = unit.startsWith('gün') && !/^i/.test(dayKind ?? '');
+    if (number === '§' && inside === undefined && inDays) return true;
+    return inDays && payment === objection && [number, inside].every((part) => part === undefined || numberOf(part.trim()) === payment);
+  });
+  if (ok && (!isSpecialPaymentOrderPath(path) || periods.length > 0)) return;
   throw new BadRequestException({
     code: 'SABLON_SURESI_UYUSMUYOR',
-    message: `Kayıtlı ödeme emri şablonundaki süre bu dosyanın takip yoluna uymuyor (ödeme ${payment} gün, itiraz ${objection} gün). Belge üretilmedi; ödeme emrini dosya sayfasından alın.`,
+    message: `Kayıtlı ödeme emri şablonundaki süre bu dosyanın takip yoluna uymuyor ya da doğrulanamıyor (ödeme ${payment} gün, itiraz ${objection} gün). Belge üretilmedi; ödeme emrini dosya sayfasından alın ya da şablonda süreyi elle yazmak yerine {{paymentDays}} ve {{objectionDays}} alanlarını kullanın.`,
   });
 }

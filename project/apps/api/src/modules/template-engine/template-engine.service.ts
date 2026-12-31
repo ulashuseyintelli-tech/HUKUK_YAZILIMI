@@ -33,7 +33,7 @@ import {
   type CourtInfo,
   draftPaymentOrderSource,
 } from './case-document-requirements';
-import { isSpecialPaymentOrderPath, PAYMENT_ORDER_PERIODS, paymentOrderNoticeText, resolvePaymentOrderPath, SPECIAL_PATH_TITLES, type PaymentOrderPath, type SpecialPaymentOrderPath } from './payment-order-notice';
+import { executionPathLabel, filingExecutionPath, isSpecialPaymentOrderPath, PAYMENT_ORDER_PERIODS, paymentOrderNoticeText, resolvePaymentOrderPath, SPECIAL_PATH_TITLES, type PaymentOrderPath, type SpecialPaymentOrderPath } from './payment-order-notice';
 import { hasPendingInterestDeclaration } from './case-output-boundary';
 import {
   interestRateUnverifiedError,
@@ -743,6 +743,7 @@ export class TemplateEngineService {
     if (paymentOrderPath && isSpecialPaymentOrderPath(paymentOrderPath) && ['XML', 'UDF'].includes(document!.format)) {
       throw new BadRequestException({ code: 'ODEME_EMRI_BELGE_KODU_YOK', message: 'Rehin, ipotek ve iflas yolundaki ödeme emrinin bu biçimdeki belge kodu doğrulanmadı; belge üretilmedi. Metin, PDF ya da Word biçimini alın.' });
     }
+    const executionPath = documentType ? filingExecutionPath(classificationSource) : caseRecord.executionPath || 'HACIZ';
     if (documentType && hasClaimItemRecords && rows.length === 0) {
       throw new BadRequestException({ code: NO_ACTIVE_CLAIM_CODE, message: NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE });
     }
@@ -813,7 +814,7 @@ export class TemplateEngineService {
 
     // Rehin/İpotek bilgilerini çek
     let collateralInfo: TemplateData['collateralInfo'] = undefined;
-    if (caseRecord.executionPath === 'REHIN' || caseRecord.hasCollateral) {
+    if (executionPath === 'REHIN' || executionPath === 'IPOTEK' || caseRecord.hasCollateral) {
       const collateral = await (this.prisma as any).caseCollateral.findFirst({ where: { caseId } });
       if (collateral) {
         collateralInfo = {
@@ -926,7 +927,7 @@ export class TemplateEngineService {
       ...(unwrittenClaim ? { unwrittenClaim } : {}),
       caseType: caseRecord.type || 'ILAMSIZ', 
       subCategory: caseRecord.subCategory || 'GENEL', 
-      executionPath: caseRecord.executionPath || 'HACIZ',
+      executionPath,
       ...this.selectionFields(selection),
       ...(paymentOrderPath ? { paymentOrderPath } : {}),
       leaseInfo,
@@ -1251,7 +1252,8 @@ export class TemplateEngineService {
     // Soru 22-A: UYAP kodu doğrulanmamış faizi isteyen takip talebi taslağı da çıkmaz (ödeme / icra emri taslağı bu kararı beklemez)
     if (documentType === 'takip-talebi') assertInterestCodesVerified(this.unverifiedCodesOf(demanded, interestInfo, []));
     if (documentType === 'takip-talebi' && format === 'TEXT' && proceedingSelection!.kind === 'KAMBIYO_CEK') assertCheckPenaltyRecorded(claimItems, draft.draftPenaltyNotice);
-    return { ...draft, interestInfo };
+    if (documentType !== 'takip-talebi') return { ...draft, interestInfo };
+    return { ...draft, interestInfo, executionPath: filingExecutionPath(draftPaymentOrderSource(data)) };
   }
 
   /** Toplamın altına yazılan döviz satırları; TL dosyada ve dilekçede boştur. */
@@ -1355,14 +1357,7 @@ export class TemplateEngineService {
       content = content.replace(/^.*\{\{leaseInfo\.[a-zA-Z]+\}\}.*\n/gm, ''); // kira bilgisi yoksa satırları basılmaz
     }
     // Takip yolu
-    const executionPathLabels: Record<string, string> = {
-      'HACIZ': 'HACİZ',
-      'HACIZ_TAHLIYE': 'HACİZ, TAHLİYE',
-      'TAHLIYE': 'TAHLİYE',
-      'IFLAS': 'İFLAS',
-      'REHIN': 'REHİN',
-    };
-    content = content.replace(/\{\{executionPath\}\}/g, executionPathLabels[data.executionPath] || data.executionPath);
+    content = content.replace(/\{\{executionPath\}\}/g, executionPathLabel(data.executionPath));
     
     // Çek/Senet (instrument) bilgileri
     if (data.instrumentInfo) {
@@ -2815,14 +2810,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
     }
     
     // Takip yolu
-    const executionPathLabels: Record<string, string> = {
-      'HACIZ': 'HACİZ',
-      'HACIZ_TAHLIYE': 'HACİZ, TAHLİYE',
-      'TAHLIYE': 'TAHLİYE',
-      'IFLAS': 'İFLAS',
-      'REHIN': 'REHİN',
-    };
-    const executionPath = executionPathLabels[data.executionPath] || data.executionPath || 'HACİZ';
+    const executionPath = executionPathLabel(data.executionPath);
 
     const docDefinition: TDocumentDefinitions = {
       content: [
@@ -3193,14 +3181,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
     }
     
     // Takip yolu
-    const executionPathLabels: Record<string, string> = {
-      'HACIZ': 'HACİZ',
-      'HACIZ_TAHLIYE': 'HACİZ, TAHLİYE',
-      'TAHLIYE': 'TAHLİYE',
-      'IFLAS': 'İFLAS',
-      'REHIN': 'REHİN',
-    };
-    const executionPath = executionPathLabels[data.executionPath] || data.executionPath || 'HACİZ';
+    const executionPath = executionPathLabel(data.executionPath);
 
     // Metni satırlara bölerek Paragraph dizisi oluştur
     const textToParagraphs = (text: string, fontSize: number = 16): Paragraph[] => {

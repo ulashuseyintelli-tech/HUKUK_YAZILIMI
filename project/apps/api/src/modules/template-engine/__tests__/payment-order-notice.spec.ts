@@ -1,6 +1,6 @@
 import { TemplateService } from '../../document/template.service';
 import { assertCaseDocumentRequirements, assertClientDraftRequirements } from '../case-document-requirements';
-import { assertStoredPeriodsMatch, paymentOrderNoticeText, resolvePaymentOrderPath, type PaymentOrderPath, type PaymentOrderSource } from '../payment-order-notice';
+import { assertStoredPeriodsMatch, filingExecutionPath, paymentOrderNoticeText, resolvePaymentOrderPath, type PaymentOrderPath, type PaymentOrderSource } from '../payment-order-notice';
 import { resolveProceedingSelection } from '../template-case-classification';
 import { TemplateEngineService, type TemplateData } from '../template-engine.service';
 import { sentetikOran } from './sentetik-oran';
@@ -89,5 +89,54 @@ describe('ödeme emri süreleri', () => {
     expect(nedeni(() => assertStoredPeriodsMatch('Süre yazmayan şablon', 'IPOTEK'))).toBe('SABLON_SURESI_UYUSMUYOR');
     expect(nedeni(() => assertStoredPeriodsMatch('7 (yedi) gün içinde', 'ILAMSIZ'))).toBeUndefined();
     expect(nedeni(() => assertStoredPeriodsMatch('Süre yazmayan şablon', 'ILAMSIZ'))).toBeUndefined();
+  });
+
+  it.each<[string, PaymentOrderPath, string | undefined]>([
+    ['<b>10</b> gün içinde ödeyin', 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'],
+    ['ON (10) GÜN içinde ödeyin', 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'],
+    ['on gün içinde ödeyin', 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'],
+    ['ON BEŞ GÜN içinde ödeyin', 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'],
+    ['10&nbsp;gün içinde ödeyin', 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'],
+    ['10 g&uuml;n içinde ödeyin', 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'],
+    ['7 iş günü içinde ödeyin', 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'],
+    ['7 (on) gün içinde ödeyin', 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'],
+    ['5-7 gün içinde ödeyin', 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'],
+    ['{{fileNumber}} gün içinde ödeyin', 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'],
+    ['1<b>7</b> gün içinde ödeyin', 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'],
+    ["{{subCategory ? '10' : '7'}} gün içinde ödeyin", 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'],
+    ['BES GUN ICINDE odeyin', 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'],
+    ['{{date}} günü düzenlendi, son gün ve 01.02.2026 günü dahil; {{paymentDays}} gün içinde ödeyin', 'ILAMSIZ', undefined],
+    ['iki hafta içinde ödeyin', 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'],
+    ['yedi gün içinde ödeyin; takip günündeki kur ve ödeme günü aynıdır', 'ILAMSIZ', undefined],
+    ['<b>7</b>&nbsp;GÜN içinde ödeyin', 'IFLAS_ADI', undefined],
+    // Ödeme ve itiraz süresi farklı yolda elle yazılmış sayının hangi süre olduğu metinden doğrulanamaz
+    ['5 gün içinde ödeyin, 10 gün içinde itiraz edin', 'KAMBIYO', 'SABLON_SURESI_UYUSMUYOR'],
+    ['7 gün içinde ödeyin', 'IPOTEK', 'SABLON_SURESI_UYUSMUYOR'],
+    ['{{paymentDays}} gün içinde ödeyin, 10 gün içinde itiraz edin', 'KAMBIYO', 'SABLON_SURESI_UYUSMUYOR'],
+    ['{{paymentDays}} gün içinde ödeyin, {{objectionDays}} gün içinde itiraz edin', 'KAMBIYO', undefined],
+    ['{{paymentDays}} gün içinde ödeyin, {{objectionDays}} gün içinde itiraz edin', 'IPOTEK', undefined],
+  ])('kayıtlı şablon "%s" (%s): %s', (metin, path, code) => expect(nedeni(() => assertStoredPeriodsMatch(metin, path))).toBe(code));
+
+  it.each<[string, PaymentOrderSource, string]>([
+    ['yalnız takip türünden taşınır rehni', { takipTuruCode: 'REHIN_TASINIR', executionPath: 'HACIZ' }, 'REHIN'],
+    ['yalnız takip türünden ipotek', { proceedingType: 'MORTGAGE', executionPath: 'HACIZ' }, 'IPOTEK'],
+    ['yalnız formdan ipotek', { formType: { code: 'FORM_9', procedureType: 'IPOTEK' }, executionPath: 'HACIZ' }, 'IPOTEK'],
+    ['yalnız takip türünden iflas', { proceedingType: 'BANKRUPTCY', executionPath: 'HACIZ' }, 'IFLAS'],
+    ['türü yazılmamış rehin', { proceedingType: 'PLEDGE', executionPath: 'HACIZ' }, 'REHIN'],
+    ['haciz', { takipTuruCode: 'ILAMSIZ_GENEL', executionPath: 'HACIZ' }, 'HACIZ'],
+    ['tahliye', { takipTuruCode: 'ILAMSIZ_GENEL', executionPath: 'TAHLIYE' }, 'TAHLIYE'],
+    ['yol yazılmamış', { takipTuruCode: 'ILAMSIZ_GENEL' }, 'HACIZ'],
+  ])('takip talebinin 9. maddesi: %s', (_ad, source, yol) => expect(filingExecutionPath(source)).toBe(yol));
+  it.each<[string, PaymentOrderSource]>([
+    ['rehin ile iflas', { takipTuruCode: 'REHIN_TASINIR', executionPath: 'IFLAS' }],
+    ['ipotek ile taşınır rehni', { takipTuruCode: 'REHIN_TASINIR', executionPath: 'IPOTEK' }],
+    ['ipotek ile kambiyo', { takipTuruCode: 'KAMBIYO_CEK', executionPath: 'IPOTEK' }],
+    ['ipotek ile tahliye', { proceedingType: 'MORTGAGE', executionPath: 'TAHLIYE' }],
+  ])('takip yolu çelişiyorsa takip talebi durur: %s', (_ad, source) => expect(nedeni(() => filingExecutionPath(source))).toBe('TAKIP_YOLU_BELIRSIZ'));
+
+  it('dosyasız takip talebi taslağı da 9. maddeye takip türünün yolunu yazar', async () => {
+    const taslak = await motor.resolveDraftInterest(veri({ caseType: 'REHIN_TASINMAZ', executionPath: 'HACIZ' }), 'buro', 'takip-talebi', 'TEXT');
+    expect(taslak.executionPath).toBe('IPOTEK');
+    expect(motor.generateTakipTalebi(taslak).content).toMatch(/İPOTEK/);
   });
 });

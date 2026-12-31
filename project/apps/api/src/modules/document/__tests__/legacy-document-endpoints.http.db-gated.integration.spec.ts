@@ -9,6 +9,7 @@ import { ConfigModule } from '@nestjs/config';
 import { AuthGuard } from '@nestjs/passport';
 import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
+import * as AdmZip from 'adm-zip';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -259,6 +260,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
   it('rehin, ipotek ve iflas dosyasında ödeme emri o yolun süresini yazar; türü belirsizse, icra emrinde ve süresi uymayan kayıtlı şablonda belge durur', async () => {
     const emir = (caseId: string) => ({ pdf: () => get(`/documents/case/${caseId}/payment-order`), metin: () => get(`/template-engine/odeme-emri/case/${caseId}`), xml: () => get(`/template-engine/case/${caseId}/xml?type=odeme-emri`) });
     const sablon = await template('ODEME_EMRI_SURE', 'ODEME_EMRI', 'İşbu ödeme emrinin tebliğinden itibaren 10 GÜN içinde ödeyin.');
+    const yerTutuculu = await template('ODEME_EMRI_YER_TUTUCU', 'ODEME_EMRI', '{{paymentDays}} GÜN içinde ödeyin; {{objectionDays}} GÜN içinde itiraz edin.');
     for (const [data, gunler] of [
       [{ proceedingType: 'MORTGAGE' }, [30, 7]], [{ executionPath: 'IPOTEK' }, [30, 7]], [{ executionPath: 'IFLAS' }, [7]],
       [{ proceedingType: 'BANKRUPTCY', bankruptcyType: 'CAMBIO', executionPath: 'IFLAS' }, [5]],
@@ -271,6 +273,18 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
         expect(text).not.toMatch(/hapis|mal beyan/i);
       }
       expect(await codes({ sablon: () => get(`/documents/case/${caseId}/generate/${sablon}`) })).toEqual({ sablon: 'SABLON_SURESI_UYUSMUYOR' });
+      const dolan = (await get(`/documents/case/${caseId}/generate/${yerTutuculu}`).expect(200)).body.content;
+      expect(dolan).toBe(`${gunler[0]} GÜN içinde ödeyin; ${gunler[1] ?? gunler[0]} GÜN içinde itiraz edin.`);
+
+      // Takip talebinin 9. maddesi aynı kayıttan: rehin / ipotek / iflas dosyasında "HACİZ" yazmaz
+      const yol = gunler[0] === 30 ? 'İPOTEK' : 'İFLAS';
+      const talep = await run({ metin: () => get(`/template-engine/takip-talebi/case/${caseId}`), pdf: () => get(`/template-engine/case/${caseId}/pdf`) });
+      const word = await get(`/template-engine/case/${caseId}/word`).responseType('blob');
+      talep.word = { status: word.status, text: new AdmZip(word.body as Buffer).readAsText('word/document.xml').replace(/<[^>]*>/g, ' ') };
+      for (const [ad, { status, text }] of Object.entries(talep)) {
+        const madde9 = /9-Alacaklının.{0,45}?seçtiği\P{L}*(\p{L}+)/su.exec(ad === 'metin' ? text.replace(/\\n/g, ' ') : text)?.[1];
+        expect({ data, ad, status, madde9 }).toEqual({ data, ad, status: 200, madde9: yol });
+      }
     }
     for (const data of [{ executionPath: 'REHIN' }, { proceedingType: 'PLEDGE' }, { proceedingType: 'BANKRUPTCY' }, { proceedingType: 'PUBLIC_RECEIVABLE' }]) {
       const caseId = await seedCase(data, [FAIZSIZ]);

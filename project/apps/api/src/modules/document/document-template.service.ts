@@ -1,4 +1,4 @@
-import { assertStoredPeriodsMatch } from '../template-engine/payment-order-notice';
+import { assertStoredPeriodsMatch, paymentOrderPeriodVariables, PERIOD_PLACEHOLDER } from '../template-engine/payment-order-notice';
 import { assertCaseOutputAllowed, findIlamRecordWarning, hasPendingInterestDeclaration, readPaymentOrderPath } from '../template-engine/case-output-boundary';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -24,6 +24,9 @@ export interface TemplateVariables {
   fileNumber?: string;
   date?: string;
   caseType?: string;
+  /** Ödeme emrinin yasal süreleri (gün); yalnız ödeme emri şablonunda dolar. */
+  paymentDays?: string;
+  objectionDays?: string;
   
   // İcra Dairesi
   executionOffice?: {
@@ -472,11 +475,15 @@ export class DocumentTemplateService {
     // YR-1: takip talebi / ödeme emri / icra emri şablonları ilam bölümü taşımaz; öteki şablonlar etkilenmez
     const isProceeding = isCaseProceedingTemplate(template);
     let outputStop: { code: string; message: string } | null = null;
+    let periods: Pick<TemplateVariables, 'paymentDays' | 'objectionDays'> | undefined;
     if (isProceeding) {
       await assertCaseOutputAllowed(this.prisma, caseId, tenantId);
       if (String(template.category) === 'ODEME_EMRI' || template.code.includes('ODEME_EMRI')) {
         const path = await readPaymentOrderPath(this.prisma, caseId, tenantId);
-        if (path) assertStoredPeriodsMatch(template.templateContent, path);
+        if (path) {
+          assertStoredPeriodsMatch(template.templateContent, path);
+          periods = paymentOrderPeriodVariables(path);
+        }
       }
       // Soru 22-A / 23-A: kayıtlı takip talebi şablonu da takip talebidir; ödeme / icra emri faiz isteği yazmaz
       if (tenantId && isTakipTalebiTemplate(template)) {
@@ -484,10 +491,14 @@ export class DocumentTemplateService {
         outputStop = await this.templateEngine.readTakipOutputStop(caseId, tenantId, actorUserId);
       }
     }
+    if (!periods && PERIOD_PLACEHOLDER.test(template.templateContent)) throw templateNotSuitable('ödeme ve itiraz süresi alanları yalnız ödeme emri şablonunda kullanılabilir.');
     const printsIdentity = template.templateContent.includes('creditor.identityNo');
-    const variables = await this.prepareVariablesFromCase(
-      caseId, tenantId, printsIdentity ? { actorUserId, document: templateCode, format: 'TEXT' } : undefined, template, actorUserId,
-    );
+    const variables: TemplateVariables = {
+      ...(await this.prepareVariablesFromCase(
+        caseId, tenantId, printsIdentity ? { actorUserId, document: templateCode, format: 'TEXT' } : undefined, template, actorUserId,
+      )),
+      ...periods,
+    };
     if (outputStop) throw new BadRequestException(outputStop);
     // Buraya yalnız faiz istenmeyen dosya gelir: şablondaki sabit faiz sözü çıkar (soru 55-A)
     const storedContent = printsInterestDemand(template) ? withoutStoredInterestWording(template.templateContent) : template.templateContent;
