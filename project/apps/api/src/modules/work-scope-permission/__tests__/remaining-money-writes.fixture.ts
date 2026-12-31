@@ -173,10 +173,13 @@ export class RemainingMoneyWrites {
     'büronun karşıladığı masraf': { table: 'ExpenseRequest', refused: 403, prepare: async () => this.send('post', '/expense-requests', this.expense({ paidByLawyer: true })) },
     'paketten masraf talebi': {
       table: 'ExpenseRequest', refused: 403, prepare: async () => this.send('post', '/expense-requests/from-package', this.expense({
-        packageCode: 'TEBLIGAT', items: [{ itemCode: 'TEBLIGAT_GIDERI', label: 'Sentetik gider', suggestedAmount: 91.17, finalAmount: 91.17 }],
+        packageCode: 'TEBLIGAT', items: [{ itemCode: 'TEBLIGAT_GIDERI', label: 'Sentetik gider', suggestedAmount: 300, finalAmount: 91.17 }],
       })),
     },
-    'açılış masraf seti': { table: 'ExpenseRequest', refused: 403, prepare: async () => this.send('post', `/expense-requests/case/${this.c.caseId}/opening`, { clientId: this.c.a }) },
+    'açılış masraf seti': { table: 'ExpenseRequest', refused: 403, prepare: async () => {
+      await this.db.case.update({ where: { id: this.c.caseId }, data: { principalAmount: 10_000 } }); // açılış seti asıl alacak ister
+      return this.send('post', `/expense-requests/case/${this.c.caseId}/opening`, { clientId: this.c.a });
+    } },
     'aşama masraf seti': {
       table: 'ExpenseRequest', refused: 403,
       prepare: async () => this.send('post', `/expense-requests/case/${this.c.caseId}/stage/RE_NOTIFICATION`, { clientId: this.c.b, idempotencyKey: `asama-${randomUUID()}` }),
