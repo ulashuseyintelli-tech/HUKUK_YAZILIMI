@@ -3,7 +3,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { DEFAULT_INTEREST_BLOCK_MESSAGE, exportInterestLines, UYAP_MAPPED_INTEREST_TYPES } from './uyap-case-mapper.service';
-import { exportedClaims, missingInterestErrors, missingInterestWarnings, unwritableInterestErrors, type ExportedClaimRow } from './uyap-export-claim-rows';
+import { exportedClaims, missingInterestErrors, missingInterestWarnings, rateNotWrittenWarnings, unwritableInterestErrors, type ExportedClaimRow } from './uyap-export-claim-rows';
 import { ExportResultDto, ExportStop } from './dto/uyap-export.dto';
 import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
 import { filingDayOf } from '../interest-engine/orchestration/claim-item-input';
@@ -208,7 +208,7 @@ export class UyapExportService {
     let rows: ExportedClaimRow[] | null = null;
     try {
       rows = exportedClaims({ ...caseData, dues: caseData.dues ?? [], claimItems: caseData.claimItems ?? [] });
-      warnings.push(...missingInterestWarnings(rows));
+      warnings.push(...missingInterestWarnings(rows), ...rateNotWrittenWarnings(rows));
     } catch (error) {
       stopWith(error);
     }

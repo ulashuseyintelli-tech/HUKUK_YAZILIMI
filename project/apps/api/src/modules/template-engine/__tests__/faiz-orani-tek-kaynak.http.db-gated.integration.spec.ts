@@ -33,6 +33,7 @@ import { InterestEngineModule } from '../../interest-engine/interest-engine.modu
 import { PdfModule } from '../../pdf/pdf.module';
 import { ReportModule } from '../../report/report.module';
 import { UyapModule } from '../../uyap/uyap.module';
+import { RATE_NOT_WRITTEN_NOTE } from '../../uyap-export/uyap-export-claim-rows';
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { TemplateEngineModule } from '../template-engine.module';
 import { extractPdfText, readableDocumentText, stripWhitespace } from './pdf-text-extract';
@@ -813,6 +814,11 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
     });
 
     describe('dosya ekranındaki UYAP dışa aktarımı', () => {
+      /** Kaydın faizine ilişkin uyarılar. Faizli her dosyada çıkan "oran yazılmaz" bilgisi (B-4) kayıt uyarısı değildir; varlığı burada ayrıca aranır. */
+      const faizUyarilari = (warnings: string[]) => {
+        expect(warnings).toContain(RATE_NOT_WRITTEN_NOTE);
+        return warnings.filter((w) => w.includes('faiz') && w !== RATE_NOT_WRITTEN_NOTE);
+      };
       /** Dosyanın kendi engeli yok (uç yalnız genel kapıda durur); yazılacak satırlar iç veriden okunur. */
       const claimText = async (caseId: string, beklenen: { code?: string; engeller: unknown[] } = { code: KAPI, engeller: [] }) => {
         const res = await get(`/uyap-export/download/${caseId}`);
@@ -958,7 +964,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
         else expect(await claimText(caseId)).toContain(`Asıl alacak: ${tl(36_500)} TRY (2026-07-01 tarihinden itibaren Adi Kanuni Faiz`);
         expect(await eTakipStarts(caseId, senet ? SENET_ENGELI.code : undefined)).toEqual(['2026-07-01']);
         const { errors, warnings } = (await get(`/uyap-export/validate/${caseId}`)).body;
-        expect({ errors, faiz: warnings.filter((w: string) => w.includes('faiz')) }).toEqual({ errors: [...(senet ? SENET_ENGELI.engeller : []), KAPI_ILETISI], faiz: [] });
+        expect({ errors, faiz: faizUyarilari(warnings) }).toEqual({ errors: [...(senet ? SENET_ENGELI.engeller : []), KAPI_ILETISI], faiz: [] });
         const engine = (await get(`/interest-engine/case/${caseId}/balance?asOfDate=2026-12-25`)).body.currencyResults[0].result;
         expect({ start: engine.segments[0].periodStart, interest: engine.totalInterest }).toEqual({ start: '2026-07-01', interest: 5_277 });
       });
@@ -983,7 +989,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
         }
         // Faiz istenmeyen kalem ve faizi yazılan kalem uyarı üretmez
         const quiet = await mkCase('a', '2026-07-01', [legal(), recorded('INTEREST', 240)]);
-        expect((await get(`/uyap-export/validate/${quiet}`)).body.warnings.filter((w: string) => w.includes('faiz'))).toEqual([]);
+        expect(faizUyarilari((await get(`/uyap-export/validate/${quiet}`)).body.warnings)).toEqual([]);
         // Türü yazılı ama "faiz işlemez" işaretli eski kayıt çelişkilidir: takip talebi de dışa aktarım da durur, faizsiz sayılmaz
         const off = await mkCase('a', '2026-07-01', []);
         await db.due.create({ data: { caseId: off, type: 'PRINCIPAL', amount: 36_500, currency: 'TRY', dueDate: day('2026-06-21'), description: 'Asıl alacak', interestType: 'YASAL', interestStartDate: day('2026-07-01'), accruesInterest: false } as never });
@@ -1051,7 +1057,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
           const { errors, warnings } = (await get(`/uyap-export/validate/${caseId}`)).body;
           // Tür de gün de kalemde yazılıysa eski kayda başvurulmaz; uyarı da çıkmaz
           const faiz = 'interestType' in recordedOnItem ? [] : [expect.stringContaining('eski alacak kaydındaki faiz esas alındı')];
-          expect({ errors, faiz: warnings.filter((w: string) => w.includes('faiz')) }).toEqual({ errors: [KAPI_ILETISI], faiz });
+          expect({ errors, faiz: faizUyarilari(warnings) }).toEqual({ errors: [KAPI_ILETISI], faiz });
         });
 
         it('bir kalemin faizi eski kayıttan farklı, ötekininki hiç yazılmamışsa kayıtlı faiz düşürülmez: çıktı nedeniyle durur', async () => {
@@ -1073,7 +1079,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
           const text = await claimText(caseId, { engeller: [expect.stringContaining('Asıl Alacak (2 satır)')] });
           expect(text.match(/Eski kayıt: /g)).toHaveLength(2);
           expect(exportStarts(text)).toEqual(['2026-07-01', '2026-07-01']);
-          expect((await get(`/uyap-export/validate/${caseId}`)).body.warnings.filter((w: string) => w.includes('faiz'))).toEqual([]);
+          expect(faizUyarilari((await get(`/uyap-export/validate/${caseId}`)).body.warnings)).toEqual([]);
         });
       });
 

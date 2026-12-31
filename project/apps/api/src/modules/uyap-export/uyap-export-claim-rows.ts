@@ -201,6 +201,17 @@ export function missingInterestWarnings(rows: readonly ExportedClaimRow[]): stri
   return warnings;
 }
 
+export const RATE_NOT_WRITTEN_NOTE = 'Bu çıktı biçimi faiz oranını yazmaz; yalnız faizin türünü ve başlangıç gününü taşır. Oranı UYAP’a girerken takip talebinden kontrol edin.';
+/**
+ * Karşılaştırma eksik oranı doğrulanmış tablodan tamamlar, ama çıktıda oran alanı yoktur: aynı sayılan oranın dosyaya yazılmadığı söylenir.
+ */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - UyapExportService.validateCaseForExport()
+/// </remarks>
+export const rateNotWrittenWarnings = (rows: readonly ExportedClaimRow[]): string[] =>
+  rows.some((row) => !row.noInterest && interestNameOf(row)) ? [RATE_NOT_WRITTEN_NOTE] : [];
+
 /** Satırın faiz türünün adı; yalnız ayrıntılı kod yazılıysa takip talebinin kullandığı adla (`interestClaimOf` ile aynı kural). */
 /// <remarks>
 /// Çağrıldığı yerler: exportInterestLines(), knownInterestNameOf()
