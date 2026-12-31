@@ -5,7 +5,9 @@ import { lockWork } from "../office-lifecycle/lifecycle-locks";
 import { assertCardOfficeInTx, lockManagerScopeInTx, assertManagerContinuityInTx } from '../person-availability/manager-continuity';
 import { Injectable, Optional, NotFoundException, ConflictException, ForbiddenException, BadRequestException } from "@nestjs/common";
 import { randomUUID } from 'node:crypto';
-import { assertFinanceAccountManageable, LAWYER_AUTHORITY_FIELDS } from '../work-scope-permission/finance-authority-protection';
+import {
+  assertApprovalIdentityManageable, assertFinanceAccountManageable, recordApprovalIdentityReplacedInTx, LAWYER_AUTHORITY_FIELDS,
+} from '../work-scope-permission/finance-authority-protection';
 import { revokePersonAccessInTx } from '../person-availability/revoke-person-access';
 import { runDeparture } from '../office-lifecycle/departure-transaction';
 import { assertLegacyWorkClearedInTx } from '../office-lifecycle/legacy-deactivation';
@@ -615,6 +617,7 @@ export class LawyerService {
     const lawyer = needsPrivilegeAudit || tcknChanged || barChanged || revokeFor || authorityChanged
       ? await this.prisma.$transaction(async (tx) => {
           if (authorityChanged) await assertFinanceAccountManageable(tx, tenantId, actor?.userId, existing.userId);
+          if (tcknChanged) await assertApprovalIdentityManageable(tx, tenantId, actor?.userId, existing.userId, existing.tckn, mergedTckn);
           const demoting = existing.lawyerRank === "PARTNER" && privilegedChangedFields.includes("lawyerRank");
           if (demoting) await lockManagerScopeInTx(tx, tenantId);
           if (tcknChanged || barChanged || revokeFor) {
@@ -657,6 +660,7 @@ export class LawyerService {
               ORDER BY "id" FOR UPDATE`;
             await revokeApprovalDelegationsInTx(tx, tenantId, revokeFor, actor.userId);
           }
+          if (tcknChanged) await recordApprovalIdentityReplacedInTx(this.audit, tx, tenantId, actor?.userId, existing.userId, existing.tckn, mergedTckn);
           // K1-4b: delegation kaydi MEVCUT eylem ve MEVCUT metadata bicimiyle, TEK kez yazilir (ham PII yok, from/to bool).
           if (delegationChange) {
             await this.audit.logInTransaction(tx, {

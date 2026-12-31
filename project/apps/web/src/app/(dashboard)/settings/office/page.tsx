@@ -205,6 +205,9 @@ function managerContinuityMessage(code?: string): string | undefined {
   if (code === "FINANCE_AUTHORITY_ACCOUNT_PROTECTED") {
     return "Bu kişi mali yetki taşıyor. Rütbe, görev, izin, TCKN ve hesap durumunu yalnız büronun mali yetki sahibi değiştirebilir. Hiçbir değişiklik kaydedilmedi.";
   }
+  if (code === "APPROVAL_IDENTITY_PROTECTED") {
+    return "Giriş hesabı olan kişinin TCKN bilgisi mali onayda iki ayrı kişi şartını belirler; yalnız büronun mali yetki sahibi değiştirebilir. Hiçbir değişiklik kaydedilmedi.";
+  }
   if (code === "FINANCE_MANAGER_ACCOUNT_PROTECTED") {
     return "Bu kişi büronun mali yetki sahibi; hesabı ekrandan kapatılamaz. Kayıt değişmedi.";
   }

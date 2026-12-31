@@ -46,6 +46,7 @@ import {
   APPROVAL_IDENTITY_UNPROVEN,
   approvalIdentityUnprovenMessage,
   findUnresolvedApprovalParties,
+  hasReplacedApprovalIdentity,
   isSameApprovalIdentity,
   isUsableApproverCard,
   resolveApprovalIdentityCandidates,
@@ -965,6 +966,12 @@ export class OfficeApprovalService {
       }
     }
     await this.assertNotSelfApproval(req, approverUserId, tx);
+    // Kişi ayrılığı okunduktan SONRA bakılır: arada kesinleşen kimlik değişikliğinin izi de görünür. Ret ve revizyon açıktır.
+    if ((next === OfficeApprovalStatus.APPROVED || next === OfficeApprovalStatus.APPROVED_WITH_CHANGES)
+      && await hasReplacedApprovalIdentity(tx, req.tenantId, [req.requesterUserId, approverUserId], req.createdAt)) {
+      throw approvalRefusal(409, 'OFFICE_APPROVAL_IDENTITY_CHANGED',
+        'Talep açıldıktan sonra talep edenin ya da karar verenin TCKN bilgisi değişti; bu talep onaylanamaz. Talebi reddedin, işlem yeniden istensin.');
+    }
     if (isDelegable(req)) {
       await this.assertApprovalDecisionRoleAllowed(approverUserId, tx);
       if (!grant && !(await this.isApproverEligible(approverUserId, req.tenantId, tx))) {

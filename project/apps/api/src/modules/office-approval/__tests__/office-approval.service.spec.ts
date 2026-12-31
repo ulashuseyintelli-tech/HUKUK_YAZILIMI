@@ -71,6 +71,7 @@ const make = (opts: {
     approvalDelegation: { findMany: jest.fn().mockResolvedValue([]) },
     // Soru 51-B: mali onayı yalnız iki kişi verebilir; burada karar veren ve talep eden bu iki kişidir. Rütbe ve öz-onay kuralları ayrıca aranır.
     // Soru 17-B: ikisinin de dosyanın tek müvekkilinde mali görme izni vardır.
+    auditLog: { findFirst: jest.fn(async () => null) }, // talepten sonra kimlik değişikliği izi yok
     permissionGrant: fakeFinanceGrants({ tenantId: TENANT, views: { [APPROVER]: ['client-1'], [REQUESTER]: ['client-1'] }, manager: APPROVER, second: REQUESTER }),
     case: { count: jest.fn(caseCount) },
     ...Object.fromEntries(['collectionDisposition', 'collection', 'claimItem'].map((table) =>
