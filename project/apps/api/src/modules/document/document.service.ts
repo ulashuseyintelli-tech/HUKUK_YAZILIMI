@@ -9,7 +9,10 @@ import { PrismaService } from "../../prisma/prisma.service";
 import { assertClientFinanceVisible } from "../work-scope-permission/client-finance-scope";
 import { assertActiveClaim, resolveDocumentAmounts } from "./document-amounts";
 import { keepAmountsCalculation, readCaseDocumentAmounts, type InterestCutoff } from "./case-document-amounts";
-import { TemplateService, DocumentData } from "./template.service";
+import { TemplateService, DocumentData, DocumentParty } from "./template.service";
+import { addressRows } from "@/common/f03-read-fields";
+import { effectiveDebtorAddress } from "../debtor/address-verification-basis";
+import { debtorIdentityColumns, fullAddressLine, pickDocumentDebtor } from "../template-engine/document-party";
 import { findUnwrittenClaim, unwrittenClaimMessage } from "../template-engine/unwritten-dues";
 import { TDocumentDefinitions } from "pdfmake/interfaces";
 import { resolveClientAddress } from "../client/client-address-resolver";
@@ -45,6 +48,9 @@ const DOCUMENT_TYPES = [
   { code: "ALACAK_HACZI_TALEBI", name: "Alacak Haczi Talebi", description: "Dosya haczi / alacak haczi talebi", interestCutoff: "BELGE_GUNU" },
   { code: "UYAP_XML", name: "UYAP XML", description: "Şu an verilmiyor; seçince nedeni yazılır", interestCutoff: "TAKIP_GUNU" },
 ] as const satisfies ReadonlyArray<{ code: string; name: string; description: string; interestCutoff: InterestCutoff }>;
+
+/** Tek borçluya ilişkin belgenin hangi borçlu için istendiği. */
+export interface DocumentTarget { caseDebtorId?: string; thirdPartyId?: string }
 
 type DocumentTypeCode = (typeof DOCUMENT_TYPES)[number]["code"];
 const interestCutoffOf = (code: DocumentTypeCode): InterestCutoff => DOCUMENT_TYPES.find((type) => type.code === code)!.interestCutoff;
@@ -165,7 +171,7 @@ export class DocumentService {
   /// </remarks>
   // Y-60 (16-A): `identityAccess` yalnız alacaklı numarasını basan belgede verilir; verilmezse numara maskeli kalır.
   // `printed`: üretilecek belge; faiz ya da toplam bilinemiyorsa durulur. Verilmezse (önizleme) takip talebinin tutarları döner.
-  async prepareDocumentData(caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess, printed?: DocumentTypeCode, actorUserId?: string): Promise<PreparedDocumentData> {
+  async prepareDocumentData(caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess, printed?: DocumentTypeCode, actorUserId?: string, caseDebtorId?: string): Promise<PreparedDocumentData> {
     // CLIENT-SEC-H2B: fail-closed (CLIENT-SEC-H1 S2 / template-engine.service.ts::getCaseData'nın
     // aynı deseni). Opsiyonel-tenantId fail-open fallback KALDIRILDI; tüm production çağıranlar
     // zaten zorunlu tenantId geçiriyor (doğrulandı) — bu yalnız gelecekteki bir çağıran unutursa
@@ -187,11 +193,17 @@ export class DocumentService {
             },
           },
         },
+        // Ödeme emri dosyanın bütün alacaklılarını yazar
+        caseClients: {
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          include: { client: { include: { addresses: { where: { isCurrent: true }, orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }] } } } },
+        },
         debtors: {
           where: { lifecycleStatus: 'ACTIVE' },
-          include: { debtor: true },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          include: { debtor: { include: { debtorAddresses: addressRows(true) } }, selectedAddress: addressRows(true) },
         },
-        lawyers: { include: { lawyer: true } },
+        lawyers: { include: { lawyer: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
         formType: true,
         takipTuru: { select: { code: true } },
         collections: true,
@@ -209,10 +221,11 @@ export class DocumentService {
       await assertClientFinanceVisible(this.prisma, tenantId, actorUserId, { cases: { id: caseId } });
     }
 
-    const debtor = caseData.debtors[0]?.debtor;
-    if (!debtor) {
+    if (caseData.debtors.length === 0) {
       throw new BadRequestException("Operasyonel çıktı için aktif borçlu bulunmuyor");
     }
+    // Ödeme emri bütün borçluları yazar; öteki belgeler tek borçluya ilişkindir. Önizleme borçlu seçimi istemez
+    const caseDebtor = !printed || printed === "PAYMENT_ORDER" ? caseData.debtors[0] : pickDocumentDebtor(caseData.debtors, caseDebtorId);
     const lawyer = caseData.lawyers[0]?.lawyer;
     const claimItems = await this.prisma.claimItem.findMany({ where: { caseId, tenantId } });
     if (printed && printed !== "IHBARNAME_89_2") await this.assertClaimsPrintable(tenantId, caseData, claimItems); // 89/2 tutar basmaz
@@ -230,13 +243,35 @@ export class DocumentService {
       await keepAmountsCalculation({ prisma: this.prisma, records: this.calculationRecords }, { tenantId, caseId, amac: printed === "PAYMENT_ORDER" ? "ODEME_EMRI" : printed, actorUserId: actorUserId ?? identityAccess?.actorUserId ?? undefined }, amounts);
     }
 
-    const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(
-      this.prisma, this.auditService, tenantId, caseId, caseData.client ? [caseData.client] : [],
+    const linked = (caseData.caseClients ?? []).flatMap(({ client }) => (client ? [client] : []));
+    const creditorRows = linked.length > 0 ? linked : caseData.client ? [caseData.client] : [];
+    const { clients: creditorClients, notice: identityNotice } = await protectCaseDocumentClients(
+      this.prisma, this.auditService, tenantId, caseId, creditorRows,
       (client) => [effectiveClientIdentityNo(client)], identityAccess,
     );
 
+    // K-EK-20: birleşik kimlik etkin türden; şirkete dönmüş kayıtta eski TCKN basılmaz. Adres ortak resolveClientAddress() ile: yapısal
+    // ClientAddress satırı (isCurrent, isPrimary önce) kazanır, yoksa eski düz kolona açıkça düşer (I07; §49.6 D05 Stage 1).
+    const creditors: DocumentParty[] = creditorRows.map((client, index) => ({
+      name: client.name || client.displayName || "Alacaklı",
+      identityNo: effectiveClientIdentityNo(creditorClients[index]) || undefined,
+      address: resolveClientAddress(client).line || undefined,
+    }));
+    if (creditors.length === 0) creditors.push({ name: "Alacaklı" });
+    // Adres, takip talebiyle aynı kuraldan: kayıtlı adres satırı; hiç satırı olmayan eski kayıtta borçlunun kendi alanı
+    const debtorParty = (row: (typeof caseData.debtors)[number]): DocumentParty => {
+      const address = effectiveDebtorAddress<any>(row as any, row.debtor.debtorAddresses).address;
+      const { identityNo, taxNo } = debtorIdentityColumns(row.debtor);
+      return {
+        name: row.debtor.name || "Borçlu",
+        identityNo: taxNo ?? identityNo,
+        address: (address ? fullAddressLine({ address: address.street, district: address.district, city: address.city }) : row.debtor.debtorAddresses?.length ? "" : (row.debtor.addresses as any)?.primary) || undefined,
+      };
+    };
+
     return {
       fileNumber: caseData.fileNumber,
+      executionFileNumber: caseData.executionFileNumber || undefined,
       executionOffice: caseData.executionOffice?.name || (caseData.metadata as any)?.executionOffice as string,
       // İcra Dairesi Detay Bilgileri
       executionOfficeDetails: caseData.executionOffice ? {
@@ -247,31 +282,12 @@ export class DocumentService {
         branchName: caseData.executionOffice.branchName || undefined,
         iban: caseData.executionOffice.iban || undefined,
       } : undefined,
-      creditor: {
-        name: caseData.client?.name || "Alacaklı",
-        // K-EK-20: birleşik kimlik etkin türden; şirkete dönmüş kayıtta eski TCKN basılmaz.
-        identityNo: (creditorClient && effectiveClientIdentityNo(creditorClient)) || undefined,
-        // CLIENT-DOCUMENT-ADDRESS-OUTPUT-DEFECT-R01 (kök neden düzeltmesi) →
-        // CLIENT-ARC-07-OFFICIAL-CONSUMER-ADAPTER-I07 (kaynak-otorite retarget'ı, owner GO):
-        // artık ORTAK `resolveClientAddress()` kullanılır — yapısal ClientAddress satırı
-        // varsa (isCurrent=true, isPrimary önce) O KAZANIR; yoksa legacy flat kolona
-        // (`Client.address/city/district/region/postalCode`) AÇIKÇA düşer. Legacy yazım
-        // yolu DURDURULMADI (§49.6 D05 Stage 1); bu yalnız OKUMA kaynağını değiştirir.
-        address: resolveClientAddress({
-          address: caseData.client?.address,
-          city: caseData.client?.city,
-          district: caseData.client?.district,
-          region: caseData.client?.region,
-          postalCode: caseData.client?.postalCode,
-          addresses: (caseData.client as any)?.addresses,
-        }).line || undefined,
-      },
+      // Tek satırlık belgelerde alacaklıların adı yan yana yazılır
+      creditor: { ...creditors[0], name: creditors.map(({ name }) => name).join(", ") },
       ...(identityNotice ? { identityNotice } : {}),
-      debtor: {
-        name: debtor?.name || "Borçlu",
-        identityNo: debtor?.identityNo || undefined,
-        address: (debtor?.addresses as any)?.primary,
-      },
+      creditors,
+      debtor: debtorParty(caseDebtor),
+      debtors: caseData.debtors.map(debtorParty),
       lawyer: lawyer
         ? {
             name: `${lawyer.name} ${lawyer.surname}`,
@@ -322,9 +338,21 @@ export class DocumentService {
    * <remarks>Çağrıldığı yerler: ödeme emri, haciz müzekkeresi, satış talebi, UYAP XML, 89/1-2-3, alacak haczi talebi.</remarks>
    */
   private async printableDocumentData(
-    code: DocumentTypeCode, caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess, actorUserId?: string,
+    code: DocumentTypeCode, caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess, actorUserId?: string, target?: DocumentTarget,
   ): Promise<DocumentData> {
-    return (await this.prepareDocumentData(caseId, tenantId, identityAccess, code, actorUserId)) as DocumentData;
+    const caseDebtorId = await this.documentDebtorId(caseId, tenantId, target);
+    return (await this.prepareDocumentData(caseId, tenantId, identityAccess, code, actorUserId, caseDebtorId)) as DocumentData;
+  }
+
+  /** Belgenin borçlusu: kayıtlı üçüncü kişi verilmişse onun bağlı olduğu borçlu, yoksa istekte seçilen borçlu. */
+  /// <remarks>Çağrıldığı yerler: DocumentService.printableDocumentData().</remarks>
+  private async documentDebtorId(caseId: string, tenantId?: string, target?: DocumentTarget): Promise<string | undefined> {
+    if (isText(target?.thirdPartyId) && tenantId) {
+      const row = await this.prisma.thirdParty.findFirst({ where: { id: target.thirdPartyId, tenantId, caseDebtor: { caseId } }, select: { caseDebtorId: true } });
+      if (!row) throw new BadRequestException({ code: "UCUNCU_KISI_KAYDI_GEREKLI", message: "Seçilen üçüncü kişi bu dosyada kayıtlı değil; belge üretilmedi." });
+      return row.caseDebtorId;
+    }
+    return isText(target?.caseDebtorId) ? target.caseDebtorId : undefined;
   }
 
   // Ödeme emri PDF oluştur
@@ -357,10 +385,11 @@ export class DocumentService {
     targetDetails: any,
     tenantId?: string,
     actorUserId?: string,
+    target?: DocumentTarget,
   ): Promise<Buffer> {
     assertSeizureTarget(targetType, targetDetails);
     // Bütün haciz müzekkerelerinin kesim günü aynıdır; hedef türü (banka, araç, taşınmaz, maaş) tutarı değiştirmez
-    const data = await this.printableDocumentData("SEIZURE_BANK", caseId, tenantId, undefined, actorUserId);
+    const data = await this.printableDocumentData("SEIZURE_BANK", caseId, tenantId, undefined, actorUserId, target);
     const docDefinition = this.templateService.getSeizureNoticeTemplate(
       data,
       targetType,
@@ -374,12 +403,12 @@ export class DocumentService {
   /// Çağrıldığı yerler:
   /// - DocumentController.getSaleRequest() → POST /documents/case/:caseId/sale-request (satış talebi PDF)
   /// </remarks>
-  async generateSaleRequest(caseId: string, assetDetails: any, tenantId?: string, actorUserId?: string): Promise<Buffer> {
+  async generateSaleRequest(caseId: string, assetDetails: any, tenantId?: string, actorUserId?: string, target?: DocumentTarget): Promise<Buffer> {
     // Belgeye yalnız `items` satırları yazılır; başka alanda gelen bilgi sessizce düşmesin
     if (!Array.isArray(assetDetails?.items) || assetDetails.items.length === 0 || !assetDetails.items.every(isText)) {
       throw new BadRequestException({ code: "SATILACAK_MAL_EKSIK", message: "Satışı istenen hacizli mal yazılmadığı için satış talebi üretilmedi." });
     }
-    const data = await this.printableDocumentData("SALE_REQUEST", caseId, tenantId, undefined, actorUserId);
+    const data = await this.printableDocumentData("SALE_REQUEST", caseId, tenantId, undefined, actorUserId, target);
     const docDefinition = this.templateService.getSaleRequestTemplate(data, assetDetails);
     return this.generatePdf(docDefinition);
   }
@@ -461,12 +490,12 @@ export class DocumentService {
       type: "BANKA" | "ISVEREN" | "KIRACI" | "DIGER";
       identityNo?: string;
       address?: string;
-    },
+    } & DocumentTarget,
     tenantId?: string,
     actorUserId?: string,
   ): Promise<Buffer> {
     assertThirdPartyName(thirdPartyDetails);
-    const data = await this.printableDocumentData("IHBARNAME_89_1", caseId, tenantId, undefined, actorUserId);
+    const data = await this.printableDocumentData("IHBARNAME_89_1", caseId, tenantId, undefined, actorUserId, thirdPartyDetails);
     await assertTextsApproved(this.prisma, tenantId, ["IHBARNAME_89_1"]);
     const docDefinition = this.templateService.getIhbarname89_1Template(data, thirdPartyDetails);
     return this.generatePdf(docDefinition);
@@ -491,7 +520,7 @@ export class DocumentService {
   ): Promise<Buffer> {
     assertThirdPartyName(thirdPartyDetails);
     assertPreviousNoticeDates(thirdPartyDetails.firstIhbarnameDate);
-    const data = await this.printableDocumentData("IHBARNAME_89_2", caseId, tenantId);
+    const data = await this.printableDocumentData("IHBARNAME_89_2", caseId, tenantId, undefined, undefined, thirdPartyDetails);
     await assertTextsApproved(this.prisma, tenantId, ["IHBARNAME_89_2"]);
     const recorded = await this.servedThirdParty(caseId, thirdPartyDetails.thirdPartyId, "89_2", tenantId);
     const docDefinition = this.templateService.getIhbarname89_2Template(data, { ...thirdPartyDetails, ...recorded });
@@ -519,7 +548,7 @@ export class DocumentService {
   ): Promise<Buffer> {
     assertThirdPartyName(thirdPartyDetails);
     assertPreviousNoticeDates(thirdPartyDetails.firstIhbarnameDate, { value: thirdPartyDetails.secondIhbarnameDate });
-    const data = await this.printableDocumentData("IHBARNAME_89_3", caseId, tenantId, undefined, actorUserId);
+    const data = await this.printableDocumentData("IHBARNAME_89_3", caseId, tenantId, undefined, actorUserId, thirdPartyDetails);
     await assertTextsApproved(this.prisma, tenantId, ["IHBARNAME_89_3"]);
     const recorded = await this.servedThirdParty(caseId, thirdPartyDetails.thirdPartyId, "89_3", tenantId);
     const docDefinition = this.templateService.getIhbarname89_3Template(data, { ...thirdPartyDetails, ...recorded });
@@ -562,13 +591,13 @@ export class DocumentService {
       claimAmount: number;
       /** Öteki dosyadaki alacağın para birimi; boşsa TRY. */
       claimCurrency?: string;
-    },
+    } & DocumentTarget,
     tenantId?: string,
     actorUserId?: string,
   ): Promise<Buffer> {
     assertExternalCaseDetails(externalCaseDetails);
     const claimCurrency = externalClaimCurrency(externalCaseDetails?.claimCurrency);
-    const data = await this.printableDocumentData("ALACAK_HACZI_TALEBI", caseId, tenantId, undefined, actorUserId);
+    const data = await this.printableDocumentData("ALACAK_HACZI_TALEBI", caseId, tenantId, undefined, actorUserId, externalCaseDetails);
     const docDefinition = this.templateService.getAlacakHacziTalebiTemplate(data, { ...externalCaseDetails, claimCurrency });
     return this.generatePdf(docDefinition);
   }

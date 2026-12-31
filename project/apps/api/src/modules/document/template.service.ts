@@ -1,10 +1,20 @@
 import { Injectable } from "@nestjs/common";
 import { TDocumentDefinitions, Content } from "pdfmake/interfaces";
 import { isSpecialPaymentOrderPath, PAYMENT_ORDER_FORM_NUMBERS, paymentOrderNotice, SPECIAL_PATH_TITLES, type PaymentOrderPath } from "../template-engine/payment-order-notice";
+import { BLANK_EXECUTION_NUMBER } from "../template-engine/document-party";
 import { garnishmentNotice, garnishmentStatute, type GarnishmentNoticeStage } from "../template-engine/official-notice-texts";
 
+export interface DocumentParty {
+  name: string;
+  identityNo?: string;
+  address?: string;
+}
+
 export interface DocumentData {
+  /** Büro dosya numarası; belgeye basılmaz. */
   fileNumber: string;
+  /** İcra dosya numarası; yoksa belgede boş yer bırakılır. */
+  executionFileNumber?: string;
   executionOffice?: string;
   // İcra Dairesi Detay Bilgileri
   executionOfficeDetails?: {
@@ -22,11 +32,11 @@ export interface DocumentData {
   };
   /** Y-60: alacaklı numarası maskeli yazıldıysa nedeni. */
   identityNotice?: string;
-  debtor: {
-    name: string;
-    identityNo?: string;
-    address?: string;
-  };
+  /** Tek borçluya ilişkin belgenin borçlusu. */
+  debtor: DocumentParty;
+  /** Ödeme emrinde bütün alacaklılar ve borçlular; verilmezse yukarıdakiler basılır. */
+  creditors?: DocumentParty[];
+  debtors?: DocumentParty[];
   lawyer?: {
     name: string;
     barNumber?: string;
@@ -62,7 +72,7 @@ export class TemplateService {
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
         { text: "\n" },
-        { text: `Dosya No: ${data.fileNumber}`, style: "subheader" },
+        { text: `Dosya No: ${data.executionFileNumber || BLANK_EXECUTION_NUMBER}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
         { text: "\n\n" },
         { text: "ÖDEME EMRİ", style: "title", alignment: "center" },
@@ -75,9 +85,11 @@ export class TemplateService {
           table: {
             widths: ["30%", "70%"],
             body: [
-              ["Ad Soyad / Unvan:", data.creditor.name],
-              ["TC/Vergi No:", data.creditor.identityNo || "-"],
-              ["Adres:", data.creditor.address || "-"],
+              ...(data.creditors ?? [data.creditor]).flatMap((party) => [
+                ["Ad Soyad / Unvan:", party.name],
+                ["TC/Vergi No:", party.identityNo || "-"],
+                ["Adres:", party.address || "-"],
+              ]),
             ],
           },
           layout: "noBorders",
@@ -91,9 +103,11 @@ export class TemplateService {
           table: {
             widths: ["30%", "70%"],
             body: [
-              ["Ad Soyad / Unvan:", data.debtor.name],
-              ["TC/Vergi No:", data.debtor.identityNo || "-"],
-              ["Adres:", data.debtor.address || "-"],
+              ...(data.debtors ?? [data.debtor]).flatMap((party) => [
+                ["Ad Soyad / Unvan:", party.name],
+                ["TC/Vergi No:", party.identityNo || "-"],
+                ["Adres:", party.address || "-"],
+              ]),
             ],
           },
           layout: "noBorders",
@@ -143,8 +157,10 @@ export class TemplateService {
         ] : []),
         { text: "\n\n" },
 
-        // İmza
+        // İmza (sayfa sonunda bölünmez)
         {
+          unbreakable: true,
+          stack: [{
           columns: [
             { text: "" },
             {
@@ -155,6 +171,7 @@ export class TemplateService {
               alignment: "center",
             },
           ],
+          }],
         },
       ],
       styles: {
@@ -203,7 +220,7 @@ export class TemplateService {
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
         { text: "\n" },
-        { text: `Dosya No: ${data.fileNumber}`, style: "subheader" },
+        { text: `Dosya No: ${data.executionFileNumber || BLANK_EXECUTION_NUMBER}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
         { text: "\n\n" },
         { text: "HACİZ MÜZEKKERESİ", style: "title", alignment: "center" },
@@ -254,8 +271,10 @@ export class TemplateService {
         ] : []),
         { text: "\n\n" },
 
-        // İmza
+        // İmza (sayfa sonunda bölünmez)
         {
+          unbreakable: true,
+          stack: [{
           columns: [
             { text: "" },
             {
@@ -263,6 +282,7 @@ export class TemplateService {
               alignment: "center",
             },
           ],
+          }],
         },
       ],
       styles: {
@@ -284,7 +304,7 @@ export class TemplateService {
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
         { text: "\n" },
-        { text: `Dosya No: ${data.fileNumber}`, style: "subheader" },
+        { text: `Dosya No: ${data.executionFileNumber || BLANK_EXECUTION_NUMBER}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
         { text: "\n\n" },
         { text: "SATIŞ TALEBİ", style: "title", alignment: "center" },
@@ -308,8 +328,10 @@ export class TemplateService {
         { text: "Gereğini saygılarımla arz ederim.", margin: [0, 20, 0, 0] },
         { text: "\n\n" },
 
-        // İmza
+        // İmza (sayfa sonunda bölünmez)
         {
+          unbreakable: true,
+          stack: [{
           columns: [
             { text: "" },
             {
@@ -320,6 +342,7 @@ export class TemplateService {
               alignment: "center",
             },
           ],
+          }],
         },
       ],
       styles: {
@@ -380,7 +403,7 @@ export class TemplateService {
       content: [
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
-        { text: `Dosya No: ${data.fileNumber}`, style: "subheader" },
+        { text: `Dosya No: ${data.executionFileNumber || BLANK_EXECUTION_NUMBER}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
         { text: "\n" },
         { text: "BİRİNCİ HACİZ İHBARNAMESİ (89/1)", style: "title", alignment: "center" },
@@ -489,7 +512,7 @@ export class TemplateService {
       content: [
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
-        { text: `Dosya No: ${data.fileNumber}`, style: "subheader" },
+        { text: `Dosya No: ${data.executionFileNumber || BLANK_EXECUTION_NUMBER}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
         { text: "\n" },
         { text: "İKİNCİ HACİZ İHBARNAMESİ (89/2)", style: "title", alignment: "center" },
@@ -573,7 +596,7 @@ export class TemplateService {
       content: [
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
-        { text: `Dosya No: ${data.fileNumber}`, style: "subheader" },
+        { text: `Dosya No: ${data.executionFileNumber || BLANK_EXECUTION_NUMBER}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
         { text: "\n" },
         { text: "ÜÇÜNCÜ HACİZ İHBARNAMESİ (89/3)", style: "title", alignment: "center" },
@@ -659,7 +682,7 @@ export class TemplateService {
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
         { text: "\n" },
-        { text: `Dosya No: ${data.fileNumber}`, style: "subheader" },
+        { text: `Dosya No: ${data.executionFileNumber || BLANK_EXECUTION_NUMBER}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
         { text: "\n\n" },
         { text: "ALACAK HACZİ TALEBİ", style: "title", alignment: "center" },
@@ -759,8 +782,10 @@ export class TemplateService {
         { text: "Gereğini saygılarımla arz ederim.", margin: [0, 10, 0, 0] },
         { text: "\n\n" },
 
-        // İmza
+        // İmza (sayfa sonunda bölünmez)
         {
+          unbreakable: true,
+          stack: [{
           columns: [
             { text: "" },
             {
@@ -771,6 +796,7 @@ export class TemplateService {
               alignment: "center",
             },
           ],
+          }],
         },
       ],
       styles: {

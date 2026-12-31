@@ -8,7 +8,7 @@ import { GARNISHMENT_NOTICE_PERIODS } from '../legal-deadline/legal-period-rule-
  * Tebliğ günü kayıtlı değilse süre başlamamış sayılır ve sonraki ihbarname üretilmez.
  */
 export type NoticeStage = '89_1' | '89_2' | '89_3';
-export type NoticeRecord = { readonly [K in `ihbarname${NoticeStage}_${'date' | 'served_on'}`]?: Date | string | null };
+export type NoticeRecord = { readonly [K in `ihbarname${NoticeStage}_${'date' | 'served_on'}`]?: Date | string | null } & { readonly responseDate?: Date | string | null };
 
 const DAYS: Record<NoticeStage, number> = { '89_1': GARNISHMENT_NOTICE_PERIODS.first, '89_2': GARNISHMENT_NOTICE_PERIODS.second, '89_3': GARNISHMENT_NOTICE_PERIODS.third };
 export const NEXT_NOTICE: Record<NoticeStage, NoticeStage | null> = { '89_1': '89_2', '89_2': '89_3', '89_3': null };
@@ -39,10 +39,11 @@ export function noticePeriod(record: NoticeRecord, stage: NoticeStage): NoticePe
   return { lastDay: lastDay.toISOString().slice(0, 10), daysLeft: Math.round((lastDay.getTime() - today.getTime()) / 86_400_000), holidayNote };
 }
 
-export interface NoticeBlock { readonly code: 'IHBARNAME_TARIHI_EKSIK' | 'TEBLIG_GUNU_EKSIK' | 'IHBARNAME_SURESI_DOLMADI'; readonly message: string }
+export interface NoticeBlock { readonly code: 'IHBARNAME_TARIHI_EKSIK' | 'TEBLIG_GUNU_EKSIK' | 'IHBARNAME_SURESI_DOLMADI' | 'IHBARNAMEYE_CEVAP_VAR'; readonly message: string }
 
 /**
  * Bu aşamanın ihbarnamesini engelleyen neden: önceki ihbarnamenin tarihi ya da tebliğ günü yok, ya da süresi dolmadı. Engel yoksa null.
+ * Üçüncü kişi önceki ihbarnameye süresinde cevap vermişse sonraki ihbarname çıkmaz (İİK m. 89/3: "itiraz etmezse").
  * Süre, bu aşamanın kayıtlı ihbarname gününe (yoksa bugüne) göre dolmuş olmalıdır.
  *
  * <remarks>
@@ -58,6 +59,10 @@ export function previousNoticeBlock(record: NoticeRecord, stage: NoticeStage): N
     }
     const period = noticePeriod(record, previous);
     if (!period) return { code: 'TEBLIG_GUNU_EKSIK', message: `${noticeName(previous)} tebliğ günü girilmemiş: süre başlamadı, ${name} hazırlanamaz.` };
+    const answered = dayOf(record.responseDate);
+    if (answered && answered <= period.lastDay) {
+      return { code: 'IHBARNAMEYE_CEVAP_VAR', message: `Üçüncü kişi ${noticeName(previous)} ihbarnamesine süresinde, ${showDay(new Date(answered))} günü cevap vermiş: ${name} hazırlanamaz. Cevabı değerlendirin.` };
+    }
     const day = noticeDayOf(record, NEXT_NOTICE[previous]!) ?? turkeyToday();
     if (day <= period.lastDay) {
       return { code: 'IHBARNAME_SURESI_DOLMADI', message: `${noticeName(previous)} süresi ${showDay(new Date(period.lastDay))} günü bitiyor: ${name} bu gün geçmeden hazırlanamaz.${period.holidayNote ? ` ${period.holidayNote}` : ''}` };

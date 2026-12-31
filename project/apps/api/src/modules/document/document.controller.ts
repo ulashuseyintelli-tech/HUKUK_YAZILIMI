@@ -11,7 +11,7 @@ import {
   Query,
 } from "@nestjs/common";
 import { Response } from "express";
-import { DocumentService } from "./document.service";
+import { DocumentService, type DocumentTarget } from "./document.service";
 import { DocumentTemplateService, isCaseProceedingTemplate } from "./document-template.service";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
@@ -66,7 +66,7 @@ export class DocumentController {
   @Post("case/:caseId/seizure-notice")
   async getSeizureNotice(
     @Param("caseId") caseId: string,
-    @Body() body: { targetType: string; targetDetails: any },
+    @Body() body: { targetType: string; targetDetails: any } & DocumentTarget,
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") userId: string,
     @Res() res: Response
@@ -77,6 +77,7 @@ export class DocumentController {
       body.targetDetails,
       tenantId,
       userId,
+      body,
     );
     res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
@@ -95,7 +96,7 @@ export class DocumentController {
   @Post("case/:caseId/sale-request")
   async getSaleRequest(
     @Param("caseId") caseId: string,
-    @Body() body: { assetDetails: any },
+    @Body() body: { assetDetails: any } & DocumentTarget,
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") userId: string,
     @Res() res: Response
@@ -105,6 +106,7 @@ export class DocumentController {
       body.assetDetails,
       tenantId,
       userId,
+      body,
     );
     res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
@@ -275,7 +277,7 @@ export class DocumentController {
       type: "BANKA" | "ISVEREN" | "KIRACI" | "DIGER";
       identityNo?: string;
       address?: string;
-    },
+    } & DocumentTarget,
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") userId: string,
     @Res() res: Response
@@ -364,7 +366,7 @@ export class DocumentController {
       counterpartyName: string;
       claimAmount: number;
       claimCurrency?: string;
-    },
+    } & DocumentTarget,
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") userId: string,
     @Res() res: Response

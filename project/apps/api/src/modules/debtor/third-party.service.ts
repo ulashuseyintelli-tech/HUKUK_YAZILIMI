@@ -253,6 +253,17 @@ export class ThirdPartyService {
     // EKLENMEZ (diğer operasyonel write'lar bloklu; bkz. update/delete/recordIhbarname/sendNext).
 
     // Update the latest ihbarname status to CEVAP_ALINDI
+    const refuse = (message: string) => new BadRequestException({ code: "CEVAP_GUNU_GECERSIZ", message });
+    const responseDay = toTurkeyCalendarDay(dto.responseDate);
+    if (!responseDay) throw refuse("Cevap günü takvimde yok.");
+    if (responseDay > turkeyToday()) throw refuse("Cevap günü ileri tarihli olamaz.");
+    // Cevap ilk ihbarnameye de verilmiş olabilir: ilk ihbarnamenin tebliğ (yoksa düzenlenme) gününden önce olamaz
+    const firstStage = (["89_1", "89_2", "89_3"] as const).find((stage) => noticeDayOf(thirdParty, stage));
+    const earliest = firstStage && (servedDayOf(thirdParty, firstStage) ?? noticeDayOf(thirdParty, firstStage));
+    if (firstStage && earliest && responseDay < earliest) {
+      throw refuse(`Cevap günü (${showDay(new Date(responseDay))}), ${noticeName(firstStage)} ihbarnamesinin ${servedDayOf(thirdParty, firstStage) ? "tebliğ" : "düzenlenme"} gününden (${showDay(new Date(earliest))}) önce olamaz.`);
+    }
+
     const updateData: any = {
       responseDate: new Date(dto.responseDate),
       responseContent: dto.responseContent,
