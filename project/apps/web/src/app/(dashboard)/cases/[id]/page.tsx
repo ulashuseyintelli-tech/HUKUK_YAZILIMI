@@ -3170,14 +3170,14 @@ export default function CaseDetailPage() {
         </div>
 
         {/* ALT İÇERİK - 2 Panel */}
-        <div className="flex flex-col md:flex-row gap-3 p-3 min-h-[900px]">
+        <div className="flex flex-col xl:flex-row gap-3 p-3 min-h-[900px]">
           {/* SOL - Finans + Notlar */}
-          <div className="w-full min-w-0 md:w-auto md:flex-1 flex flex-col overflow-hidden gap-3">
+          <div className="w-full min-w-0 xl:w-auto xl:flex-1 flex flex-col overflow-hidden gap-3">
             <UnownedExpenseSection caseId={caseData.id} />
             <ManualJournalSection caseId={caseData.id} />
             {/* Finans Paneli - 2 Sütun */}
             <div className="bg-white border border-[#E5E7EB] rounded-lg shadow-[0_1px_2px_rgba(0,0,0,0.04)] p-3">
-              <div className="flex gap-4">
+              <div className="flex flex-col sm:flex-row gap-4">
                 {/* Sol Sütun - Alacak Kalemleri */}
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between mb-2">
@@ -3830,7 +3830,7 @@ export default function CaseDetailPage() {
           </div>
 
           {/* SAĞ - Hesap Özeti */}
-          <div className="w-full order-first md:order-none md:w-80 md:flex-shrink-0 md:sticky md:top-4 space-y-3">
+          <div className="w-full order-first xl:order-none xl:w-80 xl:flex-shrink-0 xl:sticky xl:top-4 space-y-3">
             <HesapOzetiPanel
               caseId={caseData.id}
               debtorCount={caseData.debtors?.length || 1}

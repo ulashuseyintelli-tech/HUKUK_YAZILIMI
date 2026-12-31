@@ -11,20 +11,33 @@ const classAfter = (marker: string, from = 0) => {
 
 describe("dosya sayfası dar ekran düzeni", () => {
   it("alt içerik dar ekranda tek sütundur; geniş ekranda iki sütun kalır", () => {
-    expect(classAfter("ALT İÇERİK - 2 Panel")).toEqual(expect.arrayContaining(["flex", "flex-col", "md:flex-row"]));
+    expect(classAfter("ALT İÇERİK - 2 Panel")).toEqual(expect.arrayContaining(["flex", "flex-col", "xl:flex-row"]));
   });
 
   it("Hesap Özeti dar ekranda tam endir ve üsttedir; 320 px sabit en ve yapışkanlık yalnız geniş ekrandadır", () => {
     const summary = classAfter("SAĞ - Hesap Özeti");
-    expect(summary).toEqual(expect.arrayContaining(["w-full", "order-first", "md:order-none", "md:w-80", "md:flex-shrink-0", "md:sticky"]));
+    expect(summary).toEqual(expect.arrayContaining(["w-full", "order-first", "xl:order-none", "xl:w-80", "xl:flex-shrink-0", "xl:sticky"]));
     for (const fixed of ["w-80", "sticky", "flex-shrink-0"]) expect(summary).not.toContain(fixed);
   });
 
   it("Zamanaşımı, Tebligat ve Finans'ı taşıyan sütun dar ekranda tam endir", () => {
     const main = classAfter("SOL - Finans + Notlar");
-    expect(main).toEqual(expect.arrayContaining(["w-full", "min-w-0", "md:w-auto", "md:flex-1"]));
+    expect(main).toEqual(expect.arrayContaining(["w-full", "min-w-0", "xl:w-auto", "xl:flex-1"]));
     const column = source.slice(source.indexOf("SOL - Finans + Notlar"), source.indexOf("SAĞ - Hesap Özeti"));
     for (const part of ["<CaseLimitationWarnings", "<TebligatCard", "<OperationDeck"]) expect(column).toContain(part);
+  });
+
+  it("768 px tablette sütunlar yan yana dizilmez: orta sütun kalem düğmelerini gösterecek kadar geniş kalır (D09-2)", () => {
+    for (const marker of ["ALT İÇERİK - 2 Panel", "SOL - Finans + Notlar", "SAĞ - Hesap Özeti"]) {
+      expect(classAfter(marker).filter((name) => /^(sm|md|lg):/.test(name))).toEqual([]);
+    }
+    expect(classAfter('<div className="flex', source.indexOf("Finans Paneli - 2 Sütun"))).toEqual(expect.arrayContaining(["flex-col", "sm:flex-row"]));
+  });
+
+  it("alacak kalemi satırı dar ekranda alta geçer; düğmeler satırın dışına taşmaz (D09-2)", () => {
+    const panel = readFileSync("src/components/claim-item/ClaimItemPanel.tsx", "utf8");
+    expect(panel).toContain('className="p-4 hover:bg-gray-50 flex flex-wrap items-center justify-between gap-3"');
+    expect(panel).toContain('className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2"');
   });
 
   it("Dosya Tarafları dar ekranda tek sütuna iner", () => {

@@ -613,13 +613,13 @@ export function ClaimItemPanel({
             const Icon = typeInfo.icon;
             const interestLabel = getInterestReadDisplayLabel(item);
             return (
-              <div key={item.id} className="p-4 hover:bg-gray-50 flex items-center justify-between">
-                <div className="flex items-center gap-4">
+              <div key={item.id} className="p-4 hover:bg-gray-50 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex min-w-0 max-w-full flex-1 basis-64 items-center gap-4">
                   <div className={`p-2 rounded-lg ${typeInfo.color}`}>
                     <Icon className="h-5 w-5" />
                   </div>
-                  <div>
-                    <div className="flex items-center gap-2">
+                  <div className="min-w-0 break-words">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium">{typeInfo.label}</span>
                       {item.itemType === "ATTORNEY_FEE" && (
                         <span
@@ -664,7 +664,7 @@ export function ClaimItemPanel({
                     <p className="text-sm text-muted-foreground">
                       {item.description || item.referenceNo || "-"}
                     </p>
-                    <div className="flex items-center gap-3 mt-1">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
                       {item.dueDate && (
                         <span className="text-xs text-gray-500">
                           Vade: {new Date(item.dueDate).toLocaleDateString("tr-TR")}
@@ -713,7 +713,7 @@ export function ClaimItemPanel({
                     </div>
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center justify-end gap-2">
+                <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
                   <span className="text-lg font-bold">
                     {formatCurrency(item.amount, item.currency)}
                   </span>
