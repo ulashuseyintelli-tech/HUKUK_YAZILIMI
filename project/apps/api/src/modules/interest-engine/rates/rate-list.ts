@@ -20,12 +20,25 @@ const METHOD_NAMES: Readonly<Record<string, string>> = {
   [RATE_VERIFICATION_METHOD.OFFICIAL_PAGE]: 'Resmî sayfada görüldü',
   [RATE_VERIFICATION_METHOD.DERIVED]: 'TCMB oranından kanundaki dönem kuralıyla hesaplandı',
   [RATE_VERIFICATION_METHOD.EVDS]: 'TCMB veri servisinden kanundaki dönem kuralıyla hesaplandı',
+  [RATE_VERIFICATION_METHOD.PAGE_CHECK]: 'TCMB sayfası otomatik okundu, kanundaki dönem kuralıyla hesaplandı',
+  [RATE_VERIFICATION_METHOD.PAGE_READ]: 'Resmî sayfadaki ilan otomatik okundu',
 };
+
+/** Listenin hesap satırına eklediği onay ve sürüm bilgisi. */
+export interface RateListInputRow extends StoredRateRow {
+  calculationMethod: string | null;
+  sourceDocumentId: string | null;
+  /** Onaylayanın adı soyadı; onay kaydı yoksa null. */
+  approvedBy: string | null;
+  approvedAt: string | null;
+  previousRateId: string | null;
+  changeReason: string | null;
+}
 
 export type RateListStatus =
   /** Hesapta kullanılır. */
   | 'KULLANILIR'
-  /** Bitiş tarihi ya da resmî kaynak doğrulaması yok; hesaba girmez. */
+  /** Bitiş tarihi, resmî kaynak doğrulaması ya da onayı yok; hesaba girmez. */
   | 'DOGRULANMAMIS'
   /** Yerine doğrulanmış satır yazıldı; hesaba girmez. */
   | 'YERINE_GECILDI';
@@ -44,6 +57,16 @@ export interface RateListRow {
   gazetteNumber: string | null;
   verifiedAt: string | null;
   verificationMethod: string | null;
+  /** Değerin nasıl bulunduğu (kod; metni ekranda). */
+  calculationMethod: string | null;
+  sourceDocumentId: string | null;
+  approvedBy: string | null;
+  approvedAt: string | null;
+  /** Kaydın yazıldığı an. */
+  recordedAt: string;
+  /** Yerine geçtiği satır; aynı listede durur. */
+  previousRateId: string | null;
+  changeReason: string | null;
 }
 
 export interface RateHistoryRow {
@@ -66,7 +89,7 @@ export interface RateListType {
   history: RateHistoryRow[];
 }
 
-export function buildRateList(stored: readonly StoredRateRow[], history: ReadonlyArray<RateHistoryRow & { interestType: string }>, today: string): RateListType[] {
+export function buildRateList(stored: readonly RateListInputRow[], history: ReadonlyArray<RateHistoryRow & { interestType: string }>, today: string): RateListType[] {
   const types = [...new Set<string>([...ALWAYS_LISTED, ...stored.map((row) => row.interestType)])];
   return types.map((interestType) => {
     const rows = stored.filter((row) => row.interestType === interestType);
@@ -88,6 +111,13 @@ export function buildRateList(stored: readonly StoredRateRow[], history: Readonl
         gazetteNumber: row.gazetteNumber,
         verifiedAt: row.verifiedAt,
         verificationMethod: row.verificationMethod ? METHOD_NAMES[row.verificationMethod] ?? 'Diğer' : null,
+        calculationMethod: row.calculationMethod,
+        sourceDocumentId: row.sourceDocumentId,
+        approvedBy: row.approvedBy,
+        approvedAt: row.approvedAt,
+        recordedAt: row.createdAt,
+        previousRateId: row.previousRateId,
+        changeReason: row.changeReason,
       })),
       startsOn: usable.reduce<string | null>((first, row) => (first && first <= row.validFrom ? first : row.validFrom), null),
       warnings: warningsOf(interestType, rows, usable, current, today),
@@ -96,7 +126,7 @@ export function buildRateList(stored: readonly StoredRateRow[], history: Readonl
   });
 }
 
-/** Son satır 31 Aralık'ta bitiyorsa yeni yılın satırı neden hemen yazılamaz (yalnız TCMB oranından türetilen türler). */
+/** Son satır 31 Aralık'ta bitiyorsa yeni yılın satırının nasıl geleceği (yalnız TCMB oranından türetilen türler). */
 const newYearNote = (interestType: string, lastDay: string): string =>
   interestType !== InterestTypeCode.TTK_1530 && lastDay.endsWith('-12-31') ? ` ${newYearRateNote(Number(lastDay.slice(0, 4)) + 1)}` : '';
 
@@ -107,9 +137,9 @@ function warningsOf(interestType: string, rows: StoredRateRow[], usable: StoredR
     warnings.push(missingRateAdvice(interestType));
   } else if (!current) {
     const last = started[started.length - 1];
-    warnings.push(`Bugün geçerli, doğrulanmış oran yok${last ? `; son oran ${trDay(last.validTo!)} gününde bitti` : ''}. Bu türde faiz hesaplanmaz, faize dayanan belge üretilmez.${last ? newYearNote(interestType, last.validTo!) : ''}`);
+    warnings.push(`Bugün geçerli, onaylı oran yok${last ? `; son oran ${trDay(last.validTo!)} gününde bitti` : ''}. Bu türde faiz hesaplanmaz, faize dayanan belge üretilmez.${last ? newYearNote(interestType, last.validTo!) : ''}`);
   } else if (current.validTo! <= addIsoDays(today, NEXT_PERIOD_NOTICE_DAYS) && !rateRowOn(addIsoDays(current.validTo!, 1), usable)) {
-    warnings.push(`Oran ${trDay(current.validTo!)} gününde bitiyor. Yeni dönemin resmî oranı görülüp eklenmezse ertesi günden sonrası için faiz hesaplanmaz.${newYearNote(interestType, current.validTo!)}`);
+    warnings.push(`Oran ${trDay(current.validTo!)} gününde bitiyor. Yeni dönemin resmî oranı onaylanmazsa ertesi günden sonrası için faiz hesaplanmaz.${newYearNote(interestType, current.validTo!)}`);
   }
   if (started.length > 0) {
     // Oranı doğrulanmış ama bu büroya hiç yazılmamış eski dönem de eksiktir
@@ -121,6 +151,6 @@ function warningsOf(interestType: string, rows: StoredRateRow[], usable: StoredR
     }
   }
   const unverified = rows.filter((row) => row.status !== RATE_STATUS.SUPERSEDED && !isUsableRateRow(row)).length;
-  if (unverified > 0) warnings.push(`${unverified} eski satırın bitiş tarihi ya da resmî kaynak doğrulaması yok; bu satırlar hesaba girmez.`);
+  if (unverified > 0) warnings.push(`${unverified} satırın bitiş tarihi, resmî kaynak doğrulaması ya da onayı yok; bu satırlar hesaba girmez.`);
   return warnings;
 }

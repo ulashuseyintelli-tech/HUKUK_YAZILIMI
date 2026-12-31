@@ -95,7 +95,7 @@ describe('RateProviderService — validTo DAHİL sorgu (başlangıç günü bite
   it('prisma: bitiş süzgeci seçim kuralından SONRA uygulanır; başlangıç günü biten satır döner, daha önce biten ve eski satır dönmez', async () => {
     const stored = (id: string, from: string, to: string | null, extra: object = {}) => ({
       id, interestType: L, validFrom: new Date(from), validTo: to ? new Date(to) : null, annualRate: 0.24, source: 'TCMB', versionHash: id,
-      createdAt: new Date('2026-01-01'), status: 'DOGRULANDI', verifiedAt: new Date('2026-01-01'), sourceUrl: 'https://example.test/oran', ...extra,
+      createdAt: new Date('2026-01-01'), status: 'DOGRULANDI', verifiedAt: new Date('2026-01-01'), sourceUrl: 'https://example.test/oran', approvedById: 'sentetik', ...extra,
     });
     const findMany = jest.fn().mockResolvedValue([
       stored('uzun-eski', '2006-01-01', '2030-12-31'), stored('bitmis', '2026-01-01', '2026-01-30'),

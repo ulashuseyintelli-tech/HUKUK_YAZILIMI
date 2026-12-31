@@ -7,6 +7,7 @@ import { parseArgs, runRateTool } from '../../../../../scripts/seed-interest-rat
 import { resolveTestDatabaseUrl } from '../../../../../test/test-db-env';
 import { RateScheduleService, type VerifiedRateInput } from '../../rate-schedule.service';
 import { InterestTypeCode } from '../../types/domain.types';
+import { minimumRecoveryCandidates } from '../rate-candidates';
 import { RateProviderService } from '../rate-provider.service';
 import { verifiedRateCatalog } from '../verified-rate-catalog';
 
@@ -27,7 +28,7 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
   const catalog = verifiedRateCatalog(LEGAL);
   const last = catalog[catalog.length - 1];
   const input = (p: Partial<VerifiedRateInput> = {}): VerifiedRateInput => ({ ...last, ...p });
-  const ctx = { actor: 'test' };
+  const ctx = { actor: 'test', approvedById: 'sentetik-onaylayan' };
   const day = (iso: string) => new Date(`${iso}T00:00:00Z`);
 
   const newOffice = async () => {
@@ -44,11 +45,12 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
   const history = (id = officeId) => db.rateScheduleHistory.findMany({ where: { tenantId: id }, orderBy: { createdAt: 'asc' } });
   const tool = async (...argv: string[]) => {
     const lines: string[] = [];
-    const writes = argv.some((arg) => arg === '--yaz' || arg === '--duzelt');
+    const writes = argv.includes('--aday-hazirla');
     const extra = writes ? [...(argv.some((arg) => arg.startsWith('--gerekce')) ? [] : ['--gerekce=Sentetik yükleme']), '--yapan=Sentetik Kişi'] : [];
     const total = await runRateTool(db, parseArgs([...argv, ...extra]), (line) => lines.push(line));
     return { ...total, text: lines.join('\n') };
   };
+  const pending = (id = officeId) => db.rateProposal.findMany({ where: { tenantId: id, status: 'BEKLIYOR' }, orderBy: [{ kind: 'asc' }, { validFrom: 'asc' }] });
   const rateOn = (date: string, interestType = LEGAL) =>
     new RateProviderService(db as never).requireRateOnDate({ tenantId, interestType, date }).then((r) => r.annualRate, (e) => e.reason);
 
@@ -67,7 +69,7 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
 
   it('eklenen satır kaynağı ve doğrulamasıyla saklanır, geçmişe yazılır, hesaba girer', async () => {
     await service.addRate(input(), officeId, ctx);
-    expect(await rows()).toMatchObject([{ status: 'DOGRULANDI', sourceUrl: last.sourceUrl, gazetteNumber: last.gazetteNumber, verifiedAt: day('2026-12-27'), createdBy: 'test' }]);
+    expect(await rows()).toMatchObject([{ status: 'DOGRULANDI', sourceUrl: last.sourceUrl, gazetteNumber: last.gazetteNumber, verifiedAt: day('2026-12-27'), createdBy: 'test', approvedById: 'sentetik-onaylayan', approvedAt: expect.any(Date), calculationMethod: 'REESKONT_YUZDE_80' }]);
     expect(await history()).toMatchObject([{ action: 'EKLENDI', actor: 'test', relatedRateId: null, validFrom: day('2026-07-31'), validTo: day('2026-12-31') }]);
     expect(await rateOn('2026-12-31')).toBe(0.31);
     expect(await rateOn('2027-01-01')).toBe('RATE_NOT_FOUND');
@@ -79,9 +81,15 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
     ['yüzde olarak girilmiş', { annualRate: 31 }],
     ['sıfır', { annualRate: 0 }],
     ['doğrulama tarihi yok', { verifiedAt: '' }],
+    ['hesaplama yöntemi yok', { calculationMethod: '' }],
     ['kaynağı resmî değil', { sourceUrl: 'https://tcmb.gov.tr.example.test/oran' }],
   ])('%s satır yazılmaz', async (_name, change) => {
     await expect(service.addRate(input(change), officeId, ctx)).rejects.toMatchObject({ reason: 'RATE_INVALID' });
+    expect(await rows()).toEqual([]);
+  });
+
+  it('onaylayanı olmayan satır yazılmaz', async () => {
+    await expect(service.addRate(input(), officeId, { actor: 'test', approvedById: '' })).rejects.toMatchObject({ reason: 'RATE_INVALID' });
     expect(await rows()).toEqual([]);
   });
 
@@ -125,7 +133,8 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
       const before = await rows();
       const total = await db.rateSchedule.count();
       const report = await tool();
-      expect(report).toMatchObject({ added: 0, superseded: 0 });
+      expect(report).toMatchObject({ prepared: 0 });
+      expect(await pending()).toEqual([]);
       expect(report.text).toContain('Yalnız fark raporu; hiçbir şey yazılmaz.');
       expect(report.text).toMatch(/17\.09\.2025 – bitiş yok {2}%42,25 {2}oranı doğrulanmış orandan farklı \(%44,25, %39,75\)/);
       expect(await rows()).toEqual(before);
@@ -133,60 +142,44 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
       expect(await history()).toEqual([]);
     });
 
-    it('--yaz yalnız seçilen büroya, yalnız eksik dönemi ekler; eski satıra ve örttüğü döneme dokunmaz; yinelenince eklemez', async () => {
+    it('--aday-hazirla yalnız seçilen büroya, eksik ve yanlış dönemler için ADAY yazar; oran tablosu değişmez, yinelenince eklemez', async () => {
       const other = await newOffice();
       await newOffice();
       const old = await legacy(AVANS, '2025-09-17', 0.4225);
-      const first = await tool('--yaz', `--tenant-slug=${tenantId}`, '--only=COMMERCIAL_AVANS_3095_2_2');
-      expect(first).toMatchObject({ added: verifiedRateCatalog(AVANS).length - 2, superseded: 0 });
-      expect((await rows()).find((r) => r.id === old.id)).toEqual(old);
-      expect(await rateOn('2025-03-01', AVANS)).toBe(0.4925);
-      expect(await rateOn('2026-03-01', AVANS)).toBe('RATE_NOT_FOUND');
-      expect(await rows(other.officeId)).toEqual([]);
-      expect((await tool('--yaz', `--tenant-slug=${tenantId}`, '--only=COMMERCIAL_AVANS_3095_2_2')).added).toBe(0);
-    });
-
-    it('--duzelt eski satırı aynen saklayıp yerine geçildi diye işaretler, yeni satırları ekler, geçmişe yazar', async () => {
-      const old = await legacy(AVANS, '2025-09-17', 0.4225);
-      const result = await tool('--duzelt', '--gerekce=Resmî tabloyla karşılaştırma', `--tenant-slug=${tenantId}`, '--only=COMMERCIAL_AVANS_3095_2_2');
-      expect(result).toMatchObject({ added: 2, superseded: 1 });
-      const kept = (await rows()).find((r) => r.id === old.id)!;
-      expect(kept).toEqual({ ...old, status: 'YERINE_GECILDI', supersededById: expect.any(String) });
-      expect(await rateOn('2026-03-01', AVANS)).toBe(0.3975);
-      // Geçmişte iki yönde de gidilir: eski satır → yeni satır, yeni satır → yerine geçtiği eski satır
-      const entries = await history();
-      const [superseded] = entries.filter((h) => h.action === 'YERINE_GECILDI');
-      expect(superseded).toMatchObject({ rateId: old.id, relatedRateId: kept.supersededById });
-      expect(entries.filter((h) => h.action === 'EKLENDI').map((h) => h.relatedRateId)).toEqual([old.id, old.id]);
-      expect(entries.map((h) => [h.action, h.reason, Number(h.annualRate)]).sort()).toEqual([
-        ['EKLENDI', 'Resmî tabloyla karşılaştırma', 0.3975], ['EKLENDI', 'Resmî tabloyla karşılaştırma', 0.4425], ['YERINE_GECILDI', 'Resmî tabloyla karşılaştırma', 0.4225],
+      const args = ['--aday-hazirla', '--gerekce=Resmî tabloyla karşılaştırma', `--tenant-slug=${tenantId}`, '--only=COMMERCIAL_AVANS_3095_2_2'];
+      expect((await tool(...args)).prepared).toBe(verifiedRateCatalog(AVANS).length);
+      expect(await rows()).toEqual([old]);
+      expect(await history()).toEqual([]);
+      expect(await rateOn('2025-03-01', AVANS)).toBe('RATE_NOT_FOUND'); // onaysız aday hesaba girmez
+      expect((await pending()).slice(-2)).toMatchObject([
+        { validFrom: day('2025-07-01'), previousVersionId: old.id, origin: 'KAYITLI_TARIHCE', preparedReason: 'Resmî tabloyla karşılaştırma', preparedBy: 'seed-interest-rates: Sentetik Kişi' },
+        { validFrom: day('2026-01-01'), previousVersionId: old.id },
       ]);
-      expect((await tool(`--tenant-slug=${tenantId}`, '--only=COMMERCIAL_AVANS_3095_2_2')).text).toContain('sorunlu eski satır: 0');
+      expect(await pending(other.officeId)).toEqual([]);
+      expect((await tool(...args)).prepared).toBe(0);
     });
 
-    it('üç tür birlikte yazılınca bütün katalog yüklenir, rapor temizlenir', async () => {
-      const size = [LEGAL, AVANS, InterestTypeCode.TTK_1530 as const].reduce((n, type) => n + verifiedRateCatalog(type as never).length, 0);
-      expect((await tool('--yaz', `--tenant-slug=${tenantId}`)).added).toBe(size);
-      expect(await rateOn('2005-03-01')).toBe(0.38);
-      expect(await rateOn('2024-03-01', InterestTypeCode.TTK_1530)).toBe(0.48);
-      expect(await rateOn('2004-12-31')).toBe('RATE_NOT_FOUND');
+    it('dört tür birlikte hazırlanınca bütün katalog aday olur; oran satırı yazılmaz', async () => {
+      const size = [LEGAL, AVANS, InterestTypeCode.TTK_1530 as const].reduce((n, type) => n + verifiedRateCatalog(type as never).length, 0) + minimumRecoveryCandidates().length;
+      expect((await tool('--aday-hazirla', `--tenant-slug=${tenantId}`)).prepared).toBe(size);
+      expect(await rows()).toEqual([]);
     });
 
-    it('elle doğrulanmış gözlem dosyasıyla yeni dönem eklenir', async () => {
+    it('elle doğrulanmış gözlem dosyasıyla yeni dönemin adayı hazırlanır; 31 Aralık yeter', async () => {
       const dir = mkdtempSync(join(tmpdir(), 'oran-gozlem-'));
       jest.useFakeTimers({ now: new Date('2027-01-11T09:00:00Z'), doNotFake: ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
       try {
-        await tool('--yaz', `--tenant-slug=${tenantId}`, '--only=LEGAL_3095');
+        await tool('--aday-hazirla', `--tenant-slug=${tenantId}`, '--only=LEGAL_3095');
         const file = join(dir, 'gozlem.json');
         const seen = (day: string) => writeFileSync(file, JSON.stringify({ sayfa: { adres: 'https://www.tcmb.gov.tr/oran', sha256: 'a'.repeat(64), gorulmeTarihi: day }, gorulenSonGun: day }));
+        seen('2026-12-30');
+        const args = ['--aday-hazirla', `--tenant-slug=${tenantId}`, '--only=LEGAL_3095', `--gozlem-dosyasi=${file}`];
+        expect((await tool(...args)).prepared).toBe(0);
         seen('2026-12-31');
-        const early = await tool('--yaz', `--tenant-slug=${tenantId}`, '--only=LEGAL_3095', `--gozlem-dosyasi=${file}`);
-        expect(early.added).toBe(0);
-        expect(early.text).toContain('10 Ocak');
-        seen('2027-01-10');
-        expect((await tool('--yaz', `--tenant-slug=${tenantId}`, '--only=LEGAL_3095', `--gozlem-dosyasi=${file}`)).added).toBe(1);
-        expect(await rateOn('2027-01-05')).toBe(0.294);
-        expect(await rateOn('2027-07-01')).toBe('RATE_NOT_FOUND');
+        expect((await tool(...args)).prepared).toBe(1);
+        expect((await pending()).pop()).toMatchObject({ validFrom: day('2027-01-01'), validTo: day('2027-06-30'), sourceDocumentId: null });
+        expect(Number((await pending()).pop()!.annualRate)).toBe(0.294);
+        expect(await rateOn('2027-01-05')).toBe('RATE_NOT_FOUND');
       } finally {
         jest.useRealTimers();
         rmSync(dir, { recursive: true, force: true });
@@ -194,12 +187,13 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
     });
 
     it.each([
-      [['--yaz'], 'büro açıkça seçilmelidir'],
-      [['--yaz', '--tenant-slug=a', '--butun-burolar'], 'birlikte verilemez'],
-      [['--duzelt', '--tenant-slug=a'], '--gerekce'],
-      [['--yaz', '--tenant-slug=a', '--yapan=x'], '--gerekce'],
-      [['--yaz', '--tenant-slug=a', '--gerekce=x'], '--yapan'],
-      [['--duzelt', '--tenant-slug=a', '--gerekce=x'], '--yapan'],
+      [['--aday-hazirla'], 'büro açıkça seçilmelidir'],
+      [['--aday-hazirla', '--tenant-slug=a', '--butun-burolar'], 'birlikte verilemez'],
+      [['--aday-hazirla', '--tenant-slug=a', '--yapan=x'], '--gerekce'],
+      [['--aday-hazirla', '--tenant-slug=a', '--gerekce=x'], '--yapan'],
+      // Eski yazma seçenekleri kalktı: oran yalnız onayla yazılır
+      [['--yaz', '--tenant-slug=a', '--gerekce=x', '--yapan=x'], 'Bilinmeyen seçenek'],
+      [['--duzelt', '--tenant-slug=a', '--gerekce=x', '--yapan=x'], 'Bilinmeyen seçenek'],
       [['--onyl=LEGAL_3095'], 'Bilinmeyen seçenek'],
       [['--only=YOK'], 'Bilinmeyen oran türü'],
     ])('%j reddedilir', (argv, message) => {
@@ -207,23 +201,19 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
     });
 
     it('ayırıcı ve seçeneksiz çağrı yazma açmaz', () => {
-      expect(parseArgs(['--'])).toMatchObject({ write: false, correct: false, allOffices: false });
+      expect(parseArgs(['--'])).toMatchObject({ prepare: false, allOffices: false });
     });
 
-    it('yazan kişi ve gerekçe geçmişe yazılır; askıdaki büroya yazılmaz, atlandığı söylenir', async () => {
-      await tool('--yaz', `--tenant-slug=${tenantId}`, '--only=LEGAL_3095');
-      const [entry] = await history();
-      expect(entry).toMatchObject({ reason: 'Sentetik yükleme', actor: 'seed-interest-rates: Sentetik Kişi' });
-      await newOffice();
+    it('askıdaki büroya aday yazılmaz, atlandığı söylenir', async () => {
       await db.tenant.update({ where: { id: tenantId }, data: { lifecycle: 'SUSPENDED' } });
-      const report = await tool('--yaz', `--tenant-slug=${tenantId}`, '--only=LEGAL_3095');
-      expect(report.added).toBe(0);
-      expect(report.text).toContain('büro etkin değil; yazılmadı');
-      expect(await rows()).toEqual([]);
+      const report = await tool('--aday-hazirla', `--tenant-slug=${tenantId}`, '--only=LEGAL_3095');
+      expect(report.prepared).toBe(0);
+      expect(report.text).toContain('büro etkin değil; aday hazırlanmadı');
+      expect(await pending()).toEqual([]);
     });
 
     it('olmayan kiracı hatadır', async () => {
-      await expect(tool('--yaz', '--tenant-slug=yok-boyle-kiraci')).rejects.toThrow('Kiracı bulunamadı');
+      await expect(tool('--aday-hazirla', '--tenant-slug=yok-boyle-kiraci')).rejects.toThrow('Kiracı bulunamadı');
     });
   });
 });

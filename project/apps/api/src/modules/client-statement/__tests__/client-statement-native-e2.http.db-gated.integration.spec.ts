@@ -462,7 +462,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
     expect(await rates.getRatesForPeriod(options)).toEqual([]); // primes the legacy cache
     const context = { office: { findUnique: jest.fn().mockResolvedValue({ id: 'office-test' }) }, rateSchedule: { findMany: jest.fn().mockResolvedValue([
       { id: 'rate-test', interestType: 'LEGAL_3095', annualRate: new Prisma.Decimal('0.24'), validFrom: new Date('2026-01-01'), validTo: new Date('2026-12-31'), versionHash: 'test', source: 'test', createdAt: new Date('2026-01-01'),
-        status: 'DOGRULANDI', verifiedAt: new Date('2026-01-01'), sourceUrl: 'https://example.test/oran' },
+        status: 'DOGRULANDI', verifiedAt: new Date('2026-01-01'), sourceUrl: 'https://example.test/oran', approvedById: 'sentetik' },
     ]) } };
     const result = await rates.getRatesForPeriodInTransaction(options, context as any);
     expect(rootDb.office.findUnique).toHaveBeenCalledTimes(1); expect(context.office.findUnique).toHaveBeenCalledTimes(1); expect(context.rateSchedule.findMany).toHaveBeenCalledTimes(1);

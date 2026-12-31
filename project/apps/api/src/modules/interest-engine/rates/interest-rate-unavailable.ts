@@ -54,7 +54,7 @@ export const isUnsupportedDepositRate = (interestType?: string | null): boolean 
 export const missingRateAdvice = (interestType?: string | null): string =>
   isUnsupportedDepositRate(interestType)
     ? `Bu faiz türü şu anda desteklenmiyor: ${unsupportedInterestReason(interestType!)}`
-    : 'Oranın resmî kaynaktan tabloya eklenmesi için sistem yöneticinize başvurun, sonra yeniden deneyin.';
+    : 'Oranı büronun mali yetki sahibi, resmî kaynak belgesiyle onaylamalıdır (Ayarlar > Faiz Oranları); sonra yeniden deneyin.';
 
 export interface InterestRateUnavailableContext {
   interestType?: InterestTypeCode | null;

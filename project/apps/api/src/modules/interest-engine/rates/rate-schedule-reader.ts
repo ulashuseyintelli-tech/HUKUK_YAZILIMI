@@ -4,7 +4,7 @@ import { isUsableRateRow, ratePeriods, addIsoDays } from './rate-selection';
 /** Hesabın okuduğu sütunlar: kısıtlı rolün okuma hakkı bu listeyle ölçülür. */
 export const RATE_ROW_SELECT = {
   id: true, interestType: true, validFrom: true, validTo: true, annualRate: true, source: true, sourceRef: true, versionHash: true,
-  createdAt: true, createdBy: true, sourceUrl: true, gazetteDate: true, gazetteNumber: true, verifiedAt: true, verificationMethod: true, status: true,
+  createdAt: true, createdBy: true, sourceUrl: true, gazetteDate: true, gazetteNumber: true, verifiedAt: true, verificationMethod: true, status: true, approvedById: true,
 } as const;
 
 export interface StoredRateRow {
@@ -24,6 +24,8 @@ export interface StoredRateRow {
   verifiedAt: string | null;
   verificationMethod: string | null;
   status: string | null;
+  /** Boşsa satır onaylanmamıştır, hesaba girmez. */
+  approvedById: string | null;
 }
 
 const isoDay = (date: Date | null | undefined): string | null => date?.toISOString().slice(0, 10) ?? null;
@@ -45,11 +47,12 @@ export const toStoredRateRow = (r: Prisma.RateScheduleGetPayload<{ select: typeo
   verifiedAt: isoDay(r.verifiedAt),
   verificationMethod: r.verificationMethod ?? null,
   status: r.status ?? null,
+  approvedById: r.approvedById ?? null,
 });
 
 type RateReader = { rateSchedule: Pick<Prisma.TransactionClient['rateSchedule'], 'findMany'> };
 
-/** Büronun bu türdeki, `through` gününe kadar başlayan ve hesaba girebilen (doğrulanmış + kapalı) satırları; başlangıca göre artan. */
+/** Büronun bu türdeki, `through` gününe kadar başlayan ve hesaba girebilen (doğrulanmış + onaylı + kapalı) satırları; başlangıca göre artan. */
 export async function readUsableRates(db: RateReader, officeId: string, interestType: string, through?: string): Promise<StoredRateRow[]> {
   const rows = await db.rateSchedule.findMany({
     where: { tenantId: officeId, interestType, ...(through ? { validFrom: { lte: new Date(through) } } : {}) },

@@ -199,7 +199,7 @@ describe('döviz alacağında TL oranı uygulanmaz (gerçek oran sağlayıcı; b
   const stored = () => {
     const row = (interestType: string, rate: number) => ({
       id: interestType, interestType, annualRate: rate, validFrom: d('2026-01-01'), validTo: d('2026-12-31'), versionHash: 'h', source: 'TCMB', createdAt: d('2026-01-01'),
-      status: 'DOGRULANDI', verifiedAt: d('2026-01-01'), sourceUrl: 'https://example.test/oran',
+      status: 'DOGRULANDI', verifiedAt: d('2026-01-01'), sourceUrl: 'https://example.test/oran', approvedById: 'sentetik',
     });
     const all = [row('LEGAL_3095', 0.31), row('MEVDUAT_USD_BANKALARCA', 0.05)];
     return new RateProviderService({

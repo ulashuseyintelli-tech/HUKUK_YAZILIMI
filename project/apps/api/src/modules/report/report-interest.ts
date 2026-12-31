@@ -60,7 +60,7 @@ export interface ReportOtherCurrency {
   reason?: string;
 }
 
-const RATE_MISSING = 'Faiz hesaplanamadı: faiz döneminin tamamı için büronun oran tablosunda oran yok. Oranın resmî kaynaktan tabloya eklenmesi için sistem yöneticinize başvurun.';
+const RATE_MISSING = 'Faiz hesaplanamadı: faiz döneminin tamamı için büronun oran tablosunda oran yok. Oranı büronun mali yetki sahibi, resmî kaynak belgesiyle onaylamalıdır (Ayarlar > Faiz Oranları).';
 const DAY_MS = 86_400_000;
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 const percent = (rate: number): number => Number(rateToPercent(rate).toFixed(4));

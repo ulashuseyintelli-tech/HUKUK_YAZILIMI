@@ -9,7 +9,7 @@ const day = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
 const row = (id: string, from: string, to: string | null, rate: number) => ({
   id, interestType: LEGAL, validFrom: day(from), validTo: to ? day(to) : null, annualRate: new Prisma.Decimal(rate),
   source: 'TCMB', versionHash: id, createdAt: day('2026-01-01'),
-  status: 'DOGRULANDI' as string | null, verifiedAt: day('2026-01-01'), sourceUrl: 'https://example.test/oran',
+  status: 'DOGRULANDI' as string | null, verifiedAt: day('2026-01-01'), sourceUrl: 'https://example.test/oran', approvedById: 'sentetik' as string | null,
 });
 
 /** `findMany` süzgecini uygular; belge yolunun veritabanı koşulu burada da geçerlidir. */

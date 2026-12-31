@@ -3,7 +3,8 @@
  *
  * Kaynak: https://www.tcmb.gov.tr/wps/wcm/connect/TR/TCMB+TR/Main+Menu/Temel+Faaliyetler/Para+Politikasi/Reeskont+ve+Avans+Faiz+Oranlari
  * Sayfa SHA-256: 59e5bdbb1677640e81db4ffb713f8e519a2458bc31bae75d705a32b140fe0f4f (24.12.2026 22:42 UTC;
- * 27.12.2026'da yeniden görüldü, özet aynı). `gazette`: tebliğin Resmî Gazete günü ve sayısı.
+ * 27.12.2026 ve 31.12.2026 07:56 UTC'de yeniden görüldü, özet aynı). 17.12.2026 satırı tebliğ metninden de okundu:
+ * https://www.resmigazete.gov.tr/eskiler/2026/12/20261217-4.pdf (reeskont 36,75, avans 37,75; yayım günü yürürlükte). `gazette`: tebliğin Resmî Gazete günü ve sayısı.
  * 2004 öncesi satırlar yalnız sayfada görüldü, tebliğ metni açılmadı; bu yüzden tabloya alınmadı.
  *
  * YALNIZ VERİ: `derive3095RateRows` girdisidir (rates/verified-rate-catalog.ts) ve eşitlemede TCMB yanıtını denetler. Yeni TCMB kararı SONA eklenir, eski satır değişmez;

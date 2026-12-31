@@ -10,6 +10,8 @@ import { RateSyncService } from './rate-sync.service';
 // cek-tazminat.service: çağıranı yok → DI'dan çıkarıldı; dosya yalnız characterization testi için durur.
 import { InterestEngineController } from './interest-engine.controller';
 import { RateListController } from './rates/rate-list.controller';
+import { RateProposalController } from './rates/rate-proposal.controller';
+import { RateProposalService } from './rates/rate-proposal.service';
 
 // New services from refactored architecture
 import { RateProviderService } from './rates/rate-provider.service';
@@ -71,7 +73,7 @@ const AuditServiceProvider = {
 
 @Module({
   imports: [CaseViewScopeModule, PrismaModule, ScheduleModule.forRoot(SCHEDULE_OPTIONS)],
-  controllers: [InterestEngineController, RateListController],
+  controllers: [InterestEngineController, RateListController, RateProposalController],
   providers: [
     // Legacy services (deprecated, kept for backward compatibility)
     InterestEngineService,
@@ -79,6 +81,7 @@ const AuditServiceProvider = {
     // PaymentAllocationService KALDIRILDI (de-fang): ölü + ESKİ faiz-önce sıra (P-0 ihlali);
     //   kanonik = AllocationEngineService + TBK100AllocatorService. Dosya yalnız characterization için durur.
     InterestAuditLogService,
+    RateProposalService,
     RateSyncService,
     
     // New architecture services

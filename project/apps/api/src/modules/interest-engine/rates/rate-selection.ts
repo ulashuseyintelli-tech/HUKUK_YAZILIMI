@@ -1,8 +1,8 @@
 /**
  * Oran satırı seçiminin TEK kuralı (saf işlevler; veritabanı okumaz).
  *
- * 1. Kayıtlı satır hesaba yalnız doğrulanmış ve [başlangıç, bitiş] kapalıysa girer (`isUsableRateRow`). Açık uçlu ya da
- *    doğrulama bilgisi olmayan eski satır hiç yokmuş gibi davranılır.
+ * 1. Kayıtlı satır hesaba yalnız doğrulanmış, ONAYLANMIŞ ve [başlangıç, bitiş] kapalıysa girer (`isUsableRateRow`). Açık uçlu,
+ *    doğrulaması ya da onaylayanı olmayan satır hiç yokmuş gibi davranılır (S3-B, S29).
  * 2. Bir günün satırı, o gün ya da daha önce başlayanların EN GEÇ başlayanıdır (`rateRowOn`). O satırın süresi dolmuşsa o
  *    gün için oran YOKTUR; daha eski, daha uzun süreli satıra düşülmez. İki uç da dahildir.
  *
@@ -40,12 +40,13 @@ export function addIsoDays(isoDate: string, days: number): string {
 export function isUsableRateRow(row: {
   status: string | null;
   verifiedAt: unknown;
+  approvedById: string | null;
   sourceUrl: string | null;
   validFrom: string;
   validTo: string | null;
   annualRate: number;
 }): boolean {
-  return row.status === RATE_STATUS.VERIFIED && !!row.verifiedAt && !!row.sourceUrl
+  return row.status === RATE_STATUS.VERIFIED && !!row.verifiedAt && !!row.approvedById && !!row.sourceUrl
     && row.validTo != null && row.validTo >= row.validFrom && row.annualRate > 0;
 }
 

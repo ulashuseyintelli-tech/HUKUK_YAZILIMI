@@ -70,7 +70,7 @@ describeWithDisposableDb('faiz referansı — HTTP + PostgreSQL', () => {
     await prisma.rateSchedule.createMany({
       data: KATALOG.map((r, i) => ({
         tenantId: officeId, interestType: r.interestType, validFrom: day(r.validFrom), validTo: day(r.validTo), annualRate: r.annualRate, source: r.source, sourceRef: r.sourceRef,
-        sourceUrl: r.sourceUrl, verifiedAt: day('2026-12-27'), verificationMethod: r.verificationMethod, status: 'DOGRULANDI', versionHash: `${suffix}-${i}`,
+        sourceUrl: r.sourceUrl, verifiedAt: day('2026-12-27'), verificationMethod: r.verificationMethod, status: 'DOGRULANDI', approvedById: 'sentetik', versionHash: `${suffix}-${i}`,
       })),
     });
   });

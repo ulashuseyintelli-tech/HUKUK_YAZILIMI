@@ -455,6 +455,7 @@ src/modules/interest-engine/rates/__tests__/required-rate.spec.ts
 src/modules/interest-engine/rates/__tests__/rate-selection.spec.ts
 src/modules/interest-engine/rates/__tests__/verified-rate-catalog.spec.ts
 src/modules/interest-engine/rates/__tests__/rate-list.spec.ts
+src/modules/interest-engine/rates/__tests__/official-rate-pages.spec.ts
 # Owner karari R8-4: oran yukleme betigi derleme ciktisina ve kurulum / acilis yoluna girmez.
 src/modules/interest-engine/rates/__tests__/rate-seed-not-released.static.spec.ts
 # Secimlik kalem bazli borclu sorumlulugu (karar gunlugu 2026-11-15, DEBTOR-OD07-CLAIM-LIABILITY-SELECTION-SA01): saf alan modulu - pay yuvarlama, atif cozumleme, tur / kapasite, izdusum, reddedilen girdiler, borclu bakiyesi ek alanlari.
