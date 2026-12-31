@@ -68,7 +68,8 @@ describeDb("K-EK-09 — raporlar ve sayaçlar dosya görünüm kapsamında (ger�
         const between = (lo: number, hi: number) => scores.filter((s) => s >= lo && s < hi).length;
         return {
           totalCases: scores.length,
-          averageRiskScore: scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : 0,
+          averageRiskScore: scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : null, // S30: puan yoksa 0 ortalama yazılmaz
+          notCalculated: 0,
           distribution: { low: between(0, 25), medium: between(25, 50), high: between(50, 75), critical: between(75, 101) },
         };
       },
