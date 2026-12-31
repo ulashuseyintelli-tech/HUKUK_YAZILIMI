@@ -2,9 +2,12 @@ import * as path from "path";
 
 /**
  * S37: iki eski içe aktarma betiği tabloyu silip yeniden yazar. Dosya okunamadığında ya da içinden
- * yazılacak kayıt çıkmadığında hiçbir kayıt silinmemelidir.
+ * yazılacak kayıt çıkmadığında hiçbir kayıt silinmemelidir. Silme ile yazma tek işlemdir: yazma yarıda
+ * kalırsa silme de geri alınır, tablo eksik kalmaz.
  */
 const calls: string[] = [];
+/** Tek `$transaction` içinde yapılan çağrılar. */
+const transactions: string[][] = [];
 const readExcelFile = jest.fn();
 
 jest.mock("@prisma/client", () => {
@@ -12,17 +15,28 @@ jest.mock("@prisma/client", () => {
     new Proxy(
       {},
       {
-        get: (_target, method: string) => async () => {
-          calls.push(`${name}.${method}`);
-          if (method === "deleteMany") return { count: 3 };
-          if (method === "findFirst") return { id: "t1" };
-          return method === "count" ? 0 : [];
-        },
+        // Prisma çağrısı gibi tembeldir: beklenene ya da işleme verilene kadar çalışmaz
+        get: (_target, method: string) => () => ({
+          call: `${name}.${method}`,
+          then(resolve: (value: unknown) => void) {
+            calls.push(`${name}.${method}`);
+            resolve(["deleteMany", "createMany"].includes(method) ? { count: 3 } : method === "findFirst" ? { id: "t1" } : method === "count" ? 0 : []);
+          },
+        }),
       },
     );
   const models = { court: model("court"), executionOffice: model("executionOffice"), tenant: model("tenant") };
   return {
-    PrismaClient: jest.fn(() => ({ ...models, $disconnect: async () => void calls.push("disconnect") })),
+    PrismaClient: jest.fn(() => ({
+      ...models,
+      $transaction: async (operations: Array<PromiseLike<unknown> & { call: string }>) => {
+        transactions.push(operations.map((operation) => operation.call));
+        const results: unknown[] = [];
+        for (const operation of operations) results.push(await operation);
+        return results;
+      },
+      $disconnect: async () => void calls.push("disconnect"),
+    })),
   };
 });
 jest.mock("../../../scripts/lib/excel-reader", () => ({ readExcelFile: (file: string) => readExcelFile(file) }));
@@ -37,11 +51,12 @@ const HEADER = ["Birim ID", "Birim Adı", "Organizasyon Kodu"];
 
 describe.each([
   ["import-courts.ts", "court", [1, "Batman 1. Asliye Hukuk Mahkemesi", "1.04"], "court.createMany"],
-  ["reset-and-import.ts", "executionOffice", [2, "Batman İcra Dairesi", "1.04"], "executionOffice.create"],
+  ["reset-and-import.ts", "executionOffice", [2, "Batman İcra Dairesi", "1.04"], "executionOffice.createMany"],
 ])("%s", (script, model, row, write) => {
   let exitCode: typeof process.exitCode;
   beforeEach(() => {
     calls.length = 0;
+    transactions.length = 0;
     readExcelFile.mockReset();
     exitCode = process.exitCode;
     jest.spyOn(console, "log").mockImplementation(() => undefined);
@@ -64,6 +79,17 @@ describe.each([
     await run(script);
     expect(calls).not.toContain(`${model}.deleteMany`);
     expect(process.exitCode).toBe(1);
+  });
+
+  it("silme ile bütün yazmalar tek işlemdedir; işlem dışında silen ya da yazan çağrı yoktur", async () => {
+    readExcelFile.mockResolvedValue(book([HEADER, ...Array.from({ length: 250 }, () => row)]));
+    await run(script);
+    expect(transactions).toHaveLength(1);
+    const [first, ...rest] = transactions[0];
+    expect(first).toBe(`${model}.deleteMany`);
+    expect(rest.length).toBeGreaterThan(0);
+    expect(new Set(rest)).toEqual(new Set([write]));
+    expect(calls.filter((call) => call === `${model}.deleteMany` || call === write)).toHaveLength(transactions[0].length);
   });
 
   it("kayıt varsa önce siler, sonra yazar", async () => {

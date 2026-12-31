@@ -46,10 +46,6 @@ async function main() {
     throw new Error('Dosyada icra dairesi bulunamadı; mevcut kayıtlar silinmedi.');
   }
 
-  // Mevcut icra dairelerini sil (dosya okunup kayıtlar hazırlandıktan sonra)
-  const deleted = await prisma.executionOffice.deleteMany({});
-  console.log(`${deleted.count} mevcut kayıt silindi.`);
-  
   // Default tenant'ı bul
   let tenant = await prisma.tenant.findFirst();
   if (!tenant) {
@@ -59,26 +55,13 @@ async function main() {
   }
   console.log('Tenant:', tenant.id);
   
-  // Veritabanına ekle
-  let created = 0;
-  for (const unit of allUnits) {
-    try {
-      await prisma.executionOffice.create({
-        data: {
-          tenantId: tenant.id,
-          name: unit.name,
-          city: unit.city,
-          uyapCode: unit.uyapCode,
-          isActive: unit.isActive
-        }
-      });
-      created++;
-    } catch (err: any) {
-      console.error(`Hata (${unit.uyapCode}): ${err.message}`);
-    }
-  }
-  
-  console.log(`${created} icra dairesi eklendi.`);
+  // Silme ve yazma tek işlemdir (dosya okunup kayıtlar hazırlandıktan sonra): biri düşerse eski kayıtlar durur
+  const { id: tenantId } = tenant;
+  const [deleted, created] = await prisma.$transaction([
+    prisma.executionOffice.deleteMany({}),
+    prisma.executionOffice.createMany({ data: allUnits.map((unit) => ({ ...unit, tenantId })) }),
+  ]);
+  console.log(`${deleted.count} mevcut kayıt silindi, ${created.count} icra dairesi eklendi.`);
   
   // Örnek kayıtları göster
   const samples = await prisma.executionOffice.findMany({

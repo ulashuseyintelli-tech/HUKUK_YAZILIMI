@@ -102,29 +102,15 @@ async function importCourts() {
     throw new Error('Dosyada mahkeme bulunamadı; mevcut kayıtlar silinmedi.');
   }
 
-  // Mevcut mahkemeleri sil (dosya okunup kayıtlar hazırlandıktan sonra)
-  console.log('Mevcut mahkemeler siliniyor...');
-  const deleteResult = await prisma.court.deleteMany({
-    where: { tenantId: TENANT_ID }
-  });
-  console.log(`${deleteResult.count} kayıt silindi.`);
-  
-  // Batch insert
+  // Silme ve yazma tek işlemdir (dosya okunup kayıtlar hazırlandıktan sonra): biri düşerse eski kayıtlar durur
   const batchSize = 100;
-  let inserted = 0;
-  
-  for (let i = 0; i < courts.length; i += batchSize) {
-    const batch = courts.slice(i, i + batchSize);
-    await prisma.court.createMany({
-      data: batch,
-      skipDuplicates: true,
-    });
-    inserted += batch.length;
-    if (inserted % 500 === 0 || inserted === courts.length) {
-      console.log(`İlerleme: ${inserted}/${courts.length}`);
-    }
-  }
-  
+  const [deleted, ...inserted] = await prisma.$transaction([
+    prisma.court.deleteMany({ where: { tenantId: TENANT_ID } }),
+    ...Array.from({ length: Math.ceil(courts.length / batchSize) }, (_, index) =>
+      prisma.court.createMany({ data: courts.slice(index * batchSize, (index + 1) * batchSize), skipDuplicates: true })),
+  ]);
+  console.log(`${deleted.count} kayıt silindi, ${inserted.reduce((sum, batch) => sum + batch.count, 0)} kayıt yazıldı.`);
+
   console.log('\n=== Import Tamamlandı ===');
   
   // İstatistikler
