@@ -4,6 +4,7 @@ import { AuditService } from '../audit/audit.service';
 import { isAdvanceActor } from '../case-balance/balance-ledger-owner';
 import { financeManagerId, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
 import { TariffData, TariffService } from './tariff.service';
+import { turkeyToday } from '../../common/turkey-calendar';
 
 export interface TariffChangeActor {
   readonly id: string;
@@ -81,7 +82,7 @@ export class TariffChangeService {
     const reason = await this.admit(actor, year, basis);
     const previous = this.tariffs.versionOnDisk(year);
     if (previous === null) throw refuse.missing();
-    if (year <= new Date().getFullYear()) throw refuse.inUse();
+    if (year <= Number(turkeyToday().slice(0, 4))) throw refuse.inUse();
     await this.apply(actor, 'TARIFF_RETIRE', year, previous, null, reason, () => this.tariffs.deleteTariff(year, previous));
   }
 

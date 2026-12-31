@@ -363,8 +363,13 @@ describe('FeeEngineService Integration', () => {
     });
 
     it('getCurrentTariffYear() mevcut yılı dönmeli', () => {
-      const year = service.getCurrentTariffYear();
-      expect(year).toBe(new Date().getFullYear());
+      const turkiyeYili = Number(new Intl.DateTimeFormat('en', { timeZone: 'Europe/Istanbul', year: 'numeric' }).format(new Date()));
+      expect(service.getCurrentTariffYear()).toBe(turkiyeYili);
+    });
+
+    it.each([['2026-12-31T20:59:59.000Z', 2026], ['2026-12-31T21:00:00.000Z', 2027]])('%s anında tarife yılı Türkiye takvimine göre %s', (an, yil) => {
+      jest.useFakeTimers({ now: new Date(an), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval'] });
+      try { expect(service.getCurrentTariffYear()).toBe(yil); } finally { jest.useRealTimers(); }
     });
   });
 });

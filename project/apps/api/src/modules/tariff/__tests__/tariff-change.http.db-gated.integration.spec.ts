@@ -22,7 +22,8 @@ const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error('Tarife değişikliği testi CI ortamında onaylı bir TEST_DATABASE_URL ister.');
 const describeDb = TEST_DB_URL ? describe : describe.skip;
 
-const NOW = new Date().getFullYear();
+/** Kural Türkiye takvimine bakar; sunucu saati UTC olsa da yıl aynı çıkmalı. */
+const NOW = Number(new Intl.DateTimeFormat('en', { timeZone: 'Europe/Istanbul', year: 'numeric' }).format(new Date()));
 const NEXT = NOW + 1;
 const BASIS = 'Sentetik Resmî Gazete 1';
 const tariff = (year: number, amount: number, version = 3) => ({
