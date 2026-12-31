@@ -104,6 +104,52 @@ describeAdvanceDb('S34 (A) — müvekkil onayı iletisi avukat onayı ister', ()
     clean(message.body, approval);
   });
 
+  it.each([
+    ['iptal', 'cancel', {}, 'CANCELLED', []],
+    ['süre dolumu', 'expire', {}, 'EXPIRED', []],
+    ['ret kararı', 'decision', { decision: 'REJECT' }, 'REJECTED', ['Onay Kararınız Kaydedildi']],
+    ['onay kararı', 'decision', { decision: 'APPROVE' }, 'APPROVED', ['Onay Kararınız Kaydedildi']],
+  ])('%s sonrası bekleyen "Onayınız Gerekiyor" iletisi düşer ve gönderilemez', async (_name, path, body, status, left) => {
+    const approval = await request(clerk);
+    await t.http.post(clerk, `/client-approvals/${approval.id}/send`, {});
+    const [message] = await held();
+    expect(message.subject).toBe('Onayınız Gerekiyor');
+    const closed = await t.http.post(clerk, `/client-approvals/${approval.id}/${path}`, body);
+    expect([closed.status, closed.body.status]).toEqual([201, status]);
+    const refused = await approve(message); // önceden açılmış ekrandaki düğme
+    expect([refused.status, refused.body.code, sendMail.mock.calls.length]).toEqual([409, 'HELD_MESSAGE_REQUEST_CLOSED', 0]);
+    expect((await held()).map((row) => row.subject)).toEqual(left);
+    expect((await t.db.clientNotification.findUniqueOrThrow({ where: { id: message.id } })).status).toBe('CANCELLED');
+    // Genel yeniden gönderim de geri çekilmiş satırı canlandırmaz.
+    await t.http.post(t.w.adminId, '/client-notifications/resend', {
+      clientId: t.a, caseId: t.w.caseId, templateCode: 'APPROVAL_REQUEST', type: 'CLIENT_APPROVAL', refType: 'ClientApprovalRequest', refId: approval.id, force: true, tokens: { clientName: 'B', officeName: 'B' },
+    });
+    expect(sendMail).not.toHaveBeenCalled();
+    if (!left.length) return;
+    expect((await approve((await held())[0])).status).toBe(201);
+    expect(sendMail.mock.calls.map(([mail]) => mail.subject)).toEqual(left);
+  });
+
+  it('kuraldan önce iptal edilmiş talebin kuyrukta kalmış iletisi de listelenmez ve gönderilmez', async () => {
+    const approval = await request(clerk);
+    await t.http.post(clerk, `/client-approvals/${approval.id}/send`, {});
+    const [message] = await held();
+    await t.db.clientApprovalRequest.update({ where: { id: approval.id }, data: { status: 'CANCELLED' } });
+    expect(await held()).toEqual([]);
+    const refused = await approve(message);
+    expect([refused.status, refused.body.code, sendMail.mock.calls.length]).toEqual([409, 'HELD_MESSAGE_REQUEST_CLOSED', 0]);
+  });
+
+  it('iptal ile gönderim aynı anda gelirse sonuç tutarlıdır: ya ileti gitmiştir ya geri çekilmiştir', async () => {
+    const approval = await request(clerk);
+    await t.http.post(clerk, `/client-approvals/${approval.id}/send`, {});
+    const [message] = await held();
+    const [sent, cancelled] = await Promise.all([approve(message), t.http.post(clerk, `/client-approvals/${approval.id}/cancel`, {})]);
+    expect(cancelled.status).toBe(201);
+    const row = await t.db.clientNotification.findUniqueOrThrow({ where: { id: message.id } });
+    expect([[201, 1, 'SENT'], [409, 0, 'CANCELLED']]).toContainEqual([sent.status, sendMail.mock.calls.length, row.status]);
+  });
+
   it('avukatın kendi gönderdiği onay talebi hemen gider; büroda kayıtlı eski metin yerine tutarsız metin kullanılır', async () => {
     const approval = await request(t.w.adminId);
     expect((await t.http.post(t.w.adminId, `/client-approvals/${approval.id}/send`, {})).status).toBe(201);

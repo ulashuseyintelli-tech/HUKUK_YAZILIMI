@@ -1,6 +1,7 @@
 import { assertClientObjectScope, clientObjectScope } from '../client/client-object-scope';
 import { assertOwnedObjectClientScope } from '../client/client-owned-object-scope';
 import { refuseOutOfScopeFinanceRecord } from '../work-scope-permission/client-finance-scope';
+import { approvalRequestMessageKey, CLIENT_APPROVAL_MESSAGE_TYPE } from '../work-scope-permission/notification-finance-scope';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import {
@@ -294,6 +295,8 @@ export class ClientApprovalService {
 
   /**
    * Ortak geçiş: tenant-sahipli kaydı bul, terminal/izin kontrolü, atomik update + event.
+   *
+   * <remarks>Çağrıldığı yerler: send, decision, cancel, expire. Son üçü bekleyen "Onayınız Gerekiyor" iletisini aynı işlemde geri çeker.</remarks>
    */
   private async transition(
     tenantId: string,
@@ -349,6 +352,7 @@ export class ClientApprovalService {
         byUserId: userId,
         note: opts.note,
       });
+      if (existing.status === ClientApprovalStatus.SENT) await this.withdrawPendingRequestMessage(tx, tenantId, id);
       return updated;
     });
   }
@@ -369,6 +373,21 @@ export class ClientApprovalService {
         reasonCode: 'CLIENT_APPROVAL_CLIENT_INACTIVE',
       });
     }
+  }
+
+  /**
+   * S34 (A) — kapanan talebin (karar, iptal, süre dolumu) avukat onayı bekleyen ya da kesin gönderilememiş "Onayınız Gerekiyor" iletisi
+   * artık gönderilemez. Gönderimi başlamış (`PENDING`) ve gönderilmiş satıra dokunulmaz; sonuç iletisi ayrı satırdır.
+   *
+   * <remarks>Çağrıldığı yer: transition. Kilit sırası talep satırı → bildirim satırıdır (HeldClientMessageService.send ile aynı).</remarks>
+   */
+  private async withdrawPendingRequestMessage(tx: Prisma.TransactionClient, tenantId: string, id: string): Promise<void> {
+    await tx.clientNotification.updateMany({
+      where: {
+        tenantId, type: CLIENT_APPROVAL_MESSAGE_TYPE, status: { in: ['QUEUED', 'FAILED'] }, dedupeKey: approvalRequestMessageKey(id),
+      },
+      data: { status: 'CANCELLED', errorMessage: null },
+    });
   }
 
   private async writeEvent(

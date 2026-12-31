@@ -31,6 +31,7 @@ const mockPrisma: any = {
     findMany: jest.fn(),
   },
   clientApprovalEvent: { create: jest.fn() },
+  clientNotification: { updateMany: jest.fn(async () => ({ count: 0 })) },
   $queryRaw: jest.fn(async () => []),
   $transaction: jest.fn((fn: any) => fn(mockPrisma)),
 };

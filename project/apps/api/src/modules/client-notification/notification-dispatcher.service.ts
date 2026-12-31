@@ -1,5 +1,5 @@
 import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
-import { assertFinanceMessageLawyer, assertFinanceTextLawyer, isClientApprovalMessage, isFinanceMessageLawyer, isFinanceNotification, isLawyerApprovedMessage } from '../work-scope-permission/notification-finance-scope';
+import { APPROVAL_REQUEST_TEMPLATE, assertFinanceMessageLawyer, assertFinanceTextLawyer, isClientApprovalMessage, isFinanceMessageLawyer, isFinanceNotification, isLawyerApprovedMessage } from '../work-scope-permission/notification-finance-scope';
 import { assertCaseStatusNotificationComplete } from './case-status-notification';
 import { TEMPLATE_FIELDS_NOT_ALLOWED, fieldFreeTemplate, financeSafeTemplate } from '../message-template/message-template-defaults';
 import { assertClientObjectScope } from '../client/client-object-scope';
@@ -274,6 +274,12 @@ export class NotificationDispatcherService {
       throw new ForbiddenException({ code: 'STATEMENT_SEND_DOMAIN_REQUIRED' });
     }
     if (template) await assertFinanceTextLawyer(this.prisma, tenantId, userId, template.subject, template.body);
+    // Kapanmış (karar verilmiş, iptal edilmiş, süresi dolmuş) onay talebinin "Onayınız Gerekiyor" iletisi yeniden gönderilmez.
+    if (input.templateCode === APPROVAL_REQUEST_TEMPLATE && !(await this.prisma.clientApprovalRequest.findFirst({
+      where: { id: String(input.refId ?? ''), tenantId, clientId: input.clientId, status: 'SENT' }, select: { id: true },
+    }))) {
+      throw new ConflictException({ code: 'APPROVAL_REQUEST_CLOSED', message: 'İleti gönderilmedi. Onay talebi kapanmış ya da bulunamadı; müvekkilden artık onay istenmez.' });
+    }
     return this.resend(tenantId, userId, input);
   }
 

@@ -164,6 +164,7 @@ function Pill({ tone, icon: Icon, label }: { tone: Tone; icon: any; label: strin
 function DeliveryStatusPill({ status }: { status: string }) {
   if (status === 'SENT' || status === 'DELIVERED') return <Pill tone="green" icon={CheckCircle2} label="Gönderildi" />;
   if (status === 'FAILED') return <Pill tone="red" icon={XCircle} label="Başarısız" />;
+  if (status === 'CANCELLED') return <Pill tone="gray" icon={XCircle} label="İptal edildi" />;
   return <Pill tone="gray" icon={Clock} label="Bekliyor" />;
 }
 
