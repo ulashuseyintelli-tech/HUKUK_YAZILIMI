@@ -826,7 +826,7 @@ export class ClientFinancialDisclosureApprovalService {
         await this.assertDecisionRoleAllowed(tx, input.contentApproverUserId);
         await this.assertApproverEligible(tx, input.contentApproverUserId, version.tenantId);
         await assertFinanceDecisionInTx(tx, version.tenantId, input.contentApproverUserId);
-        await assertFinanceExecutionInTx(tx, version.tenantId, [version.officeApprovedById]);
+        await assertFinanceExecutionInTx(tx, version.tenantId, [{ userId: version.officeApprovedById, decidedAt: version.officeApprovedAt }]);
         // Tercih 4: anlık görüntü + işlem anındaki kaynak.
         await this.assertSnapshotAndSourceCurrent(tx, version);
 

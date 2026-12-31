@@ -14,9 +14,14 @@ import { maskIdentity } from '../../common/pii-mask.util';
 import { effectiveClientIdentityNo } from '../client/client-effective-identity';
 import { readOnlyRefusal } from '../../common/f03-read.guard';
 import { CLIENT_FINANCE_KEY_PREFIX, clientIdOfFinanceKey } from './client-finance-scope';
+import { readFinanceGrantReport, type FinanceGrantReport } from './finance-grant-report';
 import {
+  financeManagerId,
   SECOND_FINANCE_APPROVER_KEY, areProvenDistinctPeople, assertFinanceManager, lockFinanceAuthorityInTx, readFinanceAuthority,
 } from './second-finance-approver';
+import {
+  readFinanceAuthorityHistory, recordSecondApproverChangeInTx, reopenSupersededFinanceApprovalsInTx, type FinanceAuthorityHistory,
+} from './finance-authority-change';
 import {
   CASE_TASK_CREATE_KEY,
   WORK_SCOPE_EFFECTS,
@@ -241,28 +246,49 @@ export class WorkScopePermissionService {
     };
   }
 
+  /** S17 (owner 31.12.2026) — etkin mali izinler ve eski mali işaretler; salt okunur. Caller: controller GET finance-grants (yalnız mali yetki sahibi). */
+  async financeGrantReport(tenantId: string, actorUserId: string): Promise<FinanceGrantReport> {
+    return readFinanceGrantReport(this.prisma, tenantId, actorUserId);
+  }
+
+  /** S39 (owner 31.12.2026) — bakan kişi mali yetki sahibi mi; sahip kurulmuş mu. Kimlik açılmaz. Caller: controller GET finance-manager (ADMIN, güncel DB rolü). */
+  async financeManager(tenantId: string, actorUserId: string): Promise<{ canManage: boolean; managerAssigned: boolean }> {
+    await this.assertAdmin(this.prisma, tenantId, actorUserId);
+    const managerUserId = await financeManagerId(this.prisma, tenantId);
+    return { canManage: managerUserId === actorUserId, managerAssigned: managerUserId !== null };
+  }
+
+  /** S2 (owner 31.12.2026) — mali yetki geçmişi: kim, ne zaman, kime, hangi gerekçeyle. Caller: controller GET finance-authority-history (ADMIN, güncel DB rolü). */
+  async financeAuthorityHistory(tenantId: string, actorUserId: string): Promise<FinanceAuthorityHistory> {
+    await this.assertAdmin(this.prisma, tenantId, actorUserId);
+    return readFinanceAuthorityHistory(this.prisma, tenantId);
+  }
+
   /**
+   * İkinci mali yetkili (S2) ayrıca: gerekçe zorunlu; başka biri görevdeyken yalnız `replaceExisting: true` ile, tek işlemde değiştirilir.
    * Caller: controller POST. Durum ATAMA semantiği: aynı anahtarın etkin bütün grant'leri (ALLOW ve DENY) süresi geçmiş yapılır,
    * sonra istenen etki tek satır olarak yazılır — ekranda tek seçim (varsayılan / büro geneli / açık ret) tek gerçek.
    */
   async grant(tenantId: string, actorUserId: string, body: unknown) {
-    const input = this.input(body, ['personType', 'personId', 'key', 'effect', 'validUntil', 'reason']);
+    const input = this.input(body, ['personType', 'personId', 'key', 'effect', 'validUntil', 'reason', 'replaceExisting']);
     const person = this.personRef(input);
     const key = this.key(input.key);
     const effect = this.effect(input.effect);
     if (key === SECOND_FINANCE_APPROVER_KEY && effect !== 'ALLOW') throw new BadRequestException('İkinci mali yetkili yalnız belirlenir ya da geri alınır');
-    const reason = this.reason(input.reason);
+    const second = key === SECOND_FINANCE_APPROVER_KEY;
+    const reason = this.reasonFor(key, input.reason);
+    if (input.replaceExisting !== undefined && (!second || typeof input.replaceExisting !== 'boolean')) throw new BadRequestException('İzin girdisi geçersiz');
     // Girdi doğrulaması transaction AÇILMADAN önce (geçersiz girdi hiçbir kilit/sorgu üretmez).
     const validUntil = input.validUntil === undefined || input.validUntil === null ? null : this.date(input.validUntil, 'validUntil');
     if (validUntil && validUntil <= new Date()) throw new BadRequestException('İzin bitişi mevcut zamandan sonra olmalıdır');
     return this.prisma.$transaction(async (tx) => {
       const subjectUserId = await this.lockAndResolve(tx, tenantId, actorUserId, person, true, key);
-      if (key === SECOND_FINANCE_APPROVER_KEY) await this.assertSecondApproverAssignable(tx, tenantId, actorUserId, subjectUserId);
+      const replaced = second ? await this.assertSecondApproverAssignable(tx, tenantId, actorUserId, subjectUserId, input.replaceExisting === true) : [];
       const clientId = clientIdOfFinanceKey(key);
       if (clientId && !(await tx.client.findFirst({ where: { id: clientId, tenantId }, select: { id: true } }))) throw new NotFoundException('Müvekkil bulunamadı');
       const now = new Date();
       const expired = await tx.permissionGrant.updateMany({
-        where: { tenantId, subjectUserId, permissionKey: key, scope: PermissionGrantScope.GLOBAL, OR: [{ validUntil: null }, { validUntil: { gt: now } }] },
+        where: { tenantId, subjectUserId: replaced.length ? { in: [subjectUserId, ...replaced] } : subjectUserId, permissionKey: key, scope: PermissionGrantScope.GLOBAL, OR: [{ validUntil: null }, { validUntil: { gt: now } }] },
         data: { validUntil: now },
       });
       const grant = await tx.permissionGrant.create({
@@ -277,7 +303,12 @@ export class WorkScopePermissionService {
         newValues: { subjectUserId, personType: person.personType, personId: person.personId, permissionKey: key, effect, scope: 'GLOBAL', validFrom: now.toISOString(), validUntil: validUntil?.toISOString() ?? null, supersededCount: expired.count },
         description: 'Work-scope view-all permission set',
       });
-      return { ...person, subjectUserId, key, effect, validUntil: validUntil?.toISOString() ?? null, supersededCount: expired.count, grantId: grant.id };
+      const reopenedApprovals = second ? await reopenSupersededFinanceApprovalsInTx(tx, this.audit, tenantId, actorUserId) : 0;
+      if (second) await recordSecondApproverChangeInTx(tx, { tenantId, actorUserId, reason: reason!, at: now, reopenedApprovals, removed: replaced, assigned: subjectUserId });
+      return {
+        ...person, subjectUserId, key, effect, validUntil: validUntil?.toISOString() ?? null, supersededCount: expired.count, grantId: grant.id,
+        ...(second ? { reopenedApprovals } : {}),
+      };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
@@ -286,7 +317,8 @@ export class WorkScopePermissionService {
     const input = this.input(body, ['personType', 'personId', 'key', 'reason']);
     const person = this.personRef(input);
     const key = this.key(input.key);
-    const reason = this.reason(input.reason);
+    const second = key === SECOND_FINANCE_APPROVER_KEY;
+    const reason = this.reasonFor(key, input.reason);
     return this.prisma.$transaction(async (tx) => {
       // Pasif hesabın izni de geri alınabilir (granting=false).
       const subjectUserId = await this.lockAndResolve(tx, tenantId, actorUserId, person, false, key);
@@ -303,7 +335,11 @@ export class WorkScopePermissionService {
         description: 'Work-scope view-all permission reverted to default scope',
         metadata: { reasonPresent: reason !== null, reasonLength: reason?.length ?? 0, reasonHash: reason === null ? null : createHash('sha256').update(reason).digest('hex') },
       });
-      return { ...person, subjectUserId, key, revoked: result.count };
+      // Kaydı olmayan kişide "geri alma" yazım yapmaz: geçmişe olmayan bir görevden alma girmez.
+      const ended = second && before.some((r) => r.effect === PermissionGrantEffect.ALLOW);
+      const reopenedApprovals = ended ? await reopenSupersededFinanceApprovalsInTx(tx, this.audit, tenantId, actorUserId) : 0;
+      if (ended) await recordSecondApproverChangeInTx(tx, { tenantId, actorUserId, reason: reason!, at: now, reopenedApprovals, removed: [subjectUserId] });
+      return { ...person, subjectUserId, key, revoked: result.count, ...(second ? { reopenedApprovals } : {}) };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
@@ -370,9 +406,10 @@ export class WorkScopePermissionService {
   }
 
   /**
-   * Soru 51 (B): ikinci mali yetkili, mali yetki sahibinden kanıtlı biçimde AYRI bir kişidir ve büroda bir tanedir. Var olan, önce açıkça geri alınır.
+   * Soru 51 (B): ikinci mali yetkili, mali yetki sahibinden kanıtlı biçimde AYRI bir kişidir ve büroda bir tanedir. Var olan yalnız açık
+   * `replaceExisting` isteğiyle aynı işlemde değiştirilir (S2); değiştirilecek hesapları döndürür.
    */
-  private async assertSecondApproverAssignable(tx: Prisma.TransactionClient, tenantId: string, managerUserId: string, subjectUserId: string): Promise<void> {
+  private async assertSecondApproverAssignable(tx: Prisma.TransactionClient, tenantId: string, managerUserId: string, subjectUserId: string, replaceExisting: boolean): Promise<string[]> {
     if (!(await areProvenDistinctPeople(tx, tenantId, managerUserId, subjectUserId))) {
       throw new ConflictException({
         code: 'SECOND_FINANCE_APPROVER_NOT_INDEPENDENT',
@@ -380,16 +417,21 @@ export class WorkScopePermissionService {
       });
     }
     const now = new Date();
-    const other = await tx.permissionGrant.findFirst({
+    const current = await tx.permissionGrant.findMany({
       where: {
         tenantId, permissionKey: SECOND_FINANCE_APPROVER_KEY, scope: PermissionGrantScope.GLOBAL, effect: PermissionGrantEffect.ALLOW,
-        subjectUserId: { not: subjectUserId }, OR: [{ validUntil: null }, { validUntil: { gt: now } }],
+        OR: [{ validUntil: null }, { validUntil: { gt: now } }],
       },
-      select: { id: true },
+      select: { subjectUserId: true },
     });
-    if (other) {
-      throw new ConflictException({ code: 'SECOND_FINANCE_APPROVER_EXISTS', message: 'Büroda ikinci mali yetkili zaten belirli. Önce onun yetkisini kendi kartından geri alın.' });
+    const holders = [...new Set(current.map((row) => row.subjectUserId))];
+    if (holders.includes(subjectUserId)) {
+      throw new ConflictException({ code: 'SECOND_FINANCE_APPROVER_UNCHANGED', message: 'Bu kişi zaten ikinci mali yetkili olarak kayıtlı.' });
     }
+    if (holders.length && !replaceExisting) {
+      throw new ConflictException({ code: 'SECOND_FINANCE_APPROVER_EXISTS', message: 'Büroda ikinci mali yetkili zaten belirli. Yerine bu kişiyi getirmek için değiştirme işlemini kullanın.' });
+    }
+    return holders;
   }
 
   /** Callers: grant/revoke. Danışma kilidi + sıralı kullanıcı kilitleri; ADMIN rolü AYNI tx'te DB'den okunur; kişi kartı → bağlı hesap. */
@@ -460,6 +502,19 @@ export class WorkScopePermissionService {
     if (value === undefined || value === null) return null;
     if (typeof value !== 'string') throw new BadRequestException('İzin gerekçesi metin olmalıdır');
     return value;
+  }
+
+  /** Mali yetki gerekçesiz değişmez: ikinci mali yetkili (S2) ve müvekkil mali izni (S17). Öteki izinlerde gerekçe isteğe bağlıdır. */
+  private reasonFor(key: ManagedPermissionKey, value: unknown): string | null {
+    const second = key === SECOND_FINANCE_APPROVER_KEY;
+    if (!second && !clientIdOfFinanceKey(key)) return this.reason(value);
+    const reason = this.reason(value)?.trim();
+    if (!reason) throw new BadRequestException({
+      code: 'FINANCE_AUTHORITY_REASON_REQUIRED',
+      message: second ? 'İkinci mali yetkiliyi belirlemek, değiştirmek ya da görevden almak için gerekçe yazın.' : 'Müvekkil mali iznini vermek, değiştirmek ya da geri almak için gerekçe yazın.',
+    });
+    if (reason.length > 1000) throw new BadRequestException({ code: 'FINANCE_AUTHORITY_REASON_TOO_LONG', message: 'Gerekçe en çok 1000 karakter olabilir.' });
+    return reason;
   }
 
   private date(value: unknown, field: string): Date {

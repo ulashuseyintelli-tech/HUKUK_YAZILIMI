@@ -94,13 +94,15 @@ describe('F03 kısıtlı profil — yazma izin matrisi ile rotaların karşıla�
     expect(Object.keys(F03_WRITE_ROUTES).filter((key) => key.startsWith('DELETE '))).toEqual([]);
   });
 
-  it('politikada bekleyen ek hak iki tablodadır: belge hesap kaydı (yalnız okuma ve ekleme) ve görev açma izni; politika listesinde yoktur', () => {
-    expect(Object.keys(F03_PENDING_DB_WRITE_RIGHTS)).toEqual(['InterestCalculationRecord', 'PermissionGrant']);
+  it('politikada bekleyen ek hak üç tablodadır: belge hesap kaydı ve mali yetki geçmişi (yalnız okuma ve ekleme), izin satırı; politika listesinde yoktur', () => {
+    expect(Object.keys(F03_PENDING_DB_WRITE_RIGHTS)).toEqual(['InterestCalculationRecord', 'PermissionGrant', 'FinanceAuthorityChange']);
     expect(Object.keys(F03_DB_WRITE_RIGHTS).filter((table) => table in F03_PENDING_DB_WRITE_RIGHTS)).toEqual([]);
-    const model = Prisma.dmmf.datamodel.models.find((item) => item.name === 'InterestCalculationRecord')!;
-    const all = model.fields.filter((field) => field.kind !== 'object').map((field) => field.name).sort();
-    const { SELECT, INSERT: added, ...rest } = F03_PENDING_DB_WRITE_RIGHTS.InterestCalculationRecord;
-    expect([[...SELECT!].sort(), [...(added as readonly string[])].sort(), rest]).toEqual([all, all, {}]);
+    for (const table of ['InterestCalculationRecord', 'FinanceAuthorityChange']) {
+      const model = Prisma.dmmf.datamodel.models.find((item) => item.name === table)!;
+      const all = model.fields.filter((field) => field.kind !== 'object').map((field) => field.name).sort();
+      const { SELECT, INSERT: added, ...rest } = F03_PENDING_DB_WRITE_RIGHTS[table];
+      expect([[...SELECT!].sort(), [...(added as readonly string[])].sort(), rest]).toEqual([all, all, {}]);
+    }
   });
 
   it('görev açma izninin ek hakkı iki uçtadır ve satırın kimliğini değiştirmez', () => {

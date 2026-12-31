@@ -67,6 +67,7 @@ src/modules/office/__tests__/office-settings-security.spec.ts
 src/modules/work-scope-permission/__tests__/client-finance-rule-always-on.spec.ts
 src/modules/work-scope-permission/__tests__/client-finance-route-inventory.static.spec.ts
 src/modules/work-scope-permission/__tests__/client-finance-scope.spec.ts
+src/modules/work-scope-permission/__tests__/finance-authority-change.spec.ts
 src/modules/work-scope-permission/__tests__/work-scope-permission.service.spec.ts
 src/modules/work-scope-permission/__tests__/work-scope-permission-expire-allow-o5b.spec.ts
 src/scripts/__tests__/office-cap02-identity-binding-dry-run.core.spec.ts

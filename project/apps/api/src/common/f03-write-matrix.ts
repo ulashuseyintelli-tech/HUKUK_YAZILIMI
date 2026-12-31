@@ -22,6 +22,8 @@ const CALCULATION_RECORD = [
   'ruleVersion', 'status', 'tenantId',
 ] as const;
 
+const FINANCE_AUTHORITY_CHANGE = ['action', 'actorUserId', 'createdAt', 'id', 'permissionKey', 'reason', 'reopenedApprovals', 'subjectUserId', 'tenantId'] as const;
+
 /** `true` = tablonun her sütunu. Listede olmayan tabloya yazılamaz. */
 export const F03_DB_WRITE_RIGHTS: Readonly<Record<string, F03TableRights>> = {
   AuditLog: { INSERT: true },
@@ -92,6 +94,8 @@ export const F03_PENDING_DB_WRITE_RIGHTS: Readonly<Record<string, F03TableRights
     ],
     UPDATE: ['updatedAt', 'validUntil'],
   },
+  // S2 (owner 31.12.2026): ikinci mali yetkilinin geçmişi. Yalnız eklenir; UPDATE / DELETE hakkı istenmez.
+  FinanceAuthorityChange: { SELECT: FINANCE_AUTHORITY_CHANGE, INSERT: FINANCE_AUTHORITY_CHANGE },
 };
 
 export type F03WriteRoute = Readonly<{
@@ -143,8 +147,8 @@ export const F03_WRITE_ROUTES: Readonly<Record<string, F03WriteRoute>> = {
 
   // Owner kararı 27.12.2026, soru 5-B ve 17-B: yalnız dosyaya bağlı görev açma ve müvekkil mali bilgisini görme izinleri (büro geneli
   // görünüm izinlerini servis F03_READ_ONLY ile reddeder).
-  'POST /office/view-all-permissions': { writes: ['PermissionGrant:INSERT', 'PermissionGrant:UPDATE', AUDIT], basis: PENDING },
-  'POST /office/view-all-permissions/revoke': { writes: ['PermissionGrant:UPDATE', AUDIT], basis: PENDING },
+  'POST /office/view-all-permissions': { writes: ['PermissionGrant:INSERT', 'PermissionGrant:UPDATE', 'FinanceAuthorityChange:INSERT', AUDIT], basis: PENDING },
+  'POST /office/view-all-permissions/revoke': { writes: ['PermissionGrant:UPDATE', 'FinanceAuthorityChange:INSERT', AUDIT], basis: PENDING },
 
   'POST /reporting-lines/assign': { writes: REPORTING, basis: MEASURED },
   'POST /reporting-lines/end': { writes: ['ReportingLine:UPDATE', AUDIT], basis: MEASURED },

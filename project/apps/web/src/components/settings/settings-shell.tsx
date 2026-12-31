@@ -190,6 +190,7 @@ export function WorkbenchHeader({
   description,
   dirty,
   saving,
+  locked,
   onSave,
   onReset,
   status,
@@ -198,6 +199,8 @@ export function WorkbenchHeader({
   description?: string;
   dirty?: boolean;
   saving?: boolean;
+  /** Bu kişi bölümü değiştiremez: Kaydet kapalıdır; nedeni bölüm kendisi yazar. */
+  locked?: boolean;
   onSave: () => void;
   onReset?: () => void;
   status?: { ok: boolean; msg: string } | null;
@@ -226,7 +229,7 @@ export function WorkbenchHeader({
         )}
         <button
           onClick={onSave}
-          disabled={saving}
+          disabled={saving || locked}
           className="text-[12px] px-3.5 py-1.5 rounded-md bg-primary text-white hover:bg-primary/90 disabled:opacity-50 whitespace-nowrap"
         >
           {saving ? "..." : "Kaydet"}

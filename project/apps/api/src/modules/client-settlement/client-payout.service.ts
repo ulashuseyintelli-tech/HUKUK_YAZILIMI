@@ -467,7 +467,7 @@ export class ClientPayoutService {
             });
           }
           // Soru 51 (B): kayıtlı onayı veren hâlâ mali yetki sahibi ya da ikinci mali yetkili olmalıdır.
-          await assertFinanceExecutionInTx(tx, tenantId, [approval.approverUserId]);
+          await assertFinanceExecutionInTx(tx, tenantId, [{ userId: approval.approverUserId, decidedAt: approval.decidedAt }]);
           // S34 / B2: kişisi kanıtlanamayan taraf ayrı kişi sayılmaz. Kayıtlı ödemenin tekrarı yukarıda yanıtlanmıştır.
           const unproven = await findUnresolvedApprovalParties(tx, tenantId, [
             { party: 'REQUESTER', userId: approval.requesterUserId },

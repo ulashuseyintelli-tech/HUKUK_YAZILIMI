@@ -70,6 +70,8 @@ const VERSION_SELECT = {
   officeApprovalRequestId: true,
   officeApprovedById: true,
   contentApprovedById: true,
+  officeApprovedAt: true,
+  contentApprovedAt: true,
   notificationContent: true,
   notificationContentHash: true,
   approvedRecipientEmail: true,
@@ -96,6 +98,8 @@ type LoadedVersion = {
   officeApprovalRequestId: string | null;
   officeApprovedById: string | null;
   contentApprovedById: string | null;
+  officeApprovedAt: Date | null;
+  contentApprovedAt: Date | null;
   notificationContent: string | null;
   notificationContentHash: string | null;
   approvedRecipientEmail: string | null;
@@ -994,7 +998,9 @@ export class ClientFinancialDisclosurePublicationService {
       throw new ClientFinancialDisclosurePublicationAuthorizationError('DISCLOSURE_PUBLICATION_IDENTITY_UNPROVEN');
     }
     // Soru 51 (B): iki onayı da verenler hâlâ mali yetki sahibi / ikinci mali yetkili olmalıdır; yetki geri alındıysa e-posta gitmez.
-    await assertFinanceExecutionInTx(tx, version.tenantId, [version.officeApprovedById, version.contentApprovedById]);
+    await assertFinanceExecutionInTx(tx, version.tenantId, [
+      { userId: version.officeApprovedById, decidedAt: version.officeApprovedAt }, { userId: version.contentApprovedById, decidedAt: version.contentApprovedAt },
+    ]);
   }
 
   /**

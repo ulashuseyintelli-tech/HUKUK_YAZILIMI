@@ -75,6 +75,7 @@ const build = (opts: Opts = {}) => {
       updateMany: jest.fn(async () => { calls.push('USER_UPDATE'); return { count: opts.userUpdateCount ?? 1 }; }),
     },
     permissionGrant: {
+      findFirst: jest.fn().mockResolvedValue(null), // ikinci mali yetkili değil
       findMany: jest.fn(async ({ where }: any) => {
         if (where.id) return allow.filter((g) => where.id.in.includes(g.id));
         return where.effect === 'ALLOW' ? allow : DENY;

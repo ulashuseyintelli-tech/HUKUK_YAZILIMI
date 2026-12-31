@@ -21,6 +21,7 @@
  * F05 toplu okumasından (`readApprovalPeople().independent()`) farkı: orada talep edeni olmayan `'system'` talebi yoktur ve
  * görünüm kapsamı (kural 5) uygulanmaz. Kanıt kuralı ikisinde aynıdır (`provenApprovalPersonKey`).
  *  6. Owner kararı 27.12.2026, soru 51 (B): yalnız mali yetki sahibi ve ikinci mali yetkili sayılır; ikinci yetkili yoksa sayı 0'dır.
+ *  7. Owner kararı 31.12.2026, S2: ikinci mali yetkili personel ise (`staffApproverId`) kural 1'e bakılmadan onaycıdır.
  *
  * KİŞİSEL VERİ: sayım yalnız SAYI üretir; aday hesapların kimliği, adı ya da TCKN'si bu dosyadan dışarı çıkmaz.
  */
@@ -82,9 +83,9 @@ export const DISTRIBUTION_APPROVER_ACCOUNT_SELECT = {
   staffMember: { select: { tenantId: true, tckn: true } },
 } satisfies Prisma.UserSelect;
 
-/** Kural 1 + 2: dağıtım kararını verebilen (yazma yasağı olmayan) doğrudan büro onaycısı hesaplar. */
-const distributionApprovers = (accounts: readonly DistributionApproverAccount[], tenantId: string) =>
-  accounts.filter((account) => !isOfficeWriteDeniedForRole(account.role) && isDirectOfficeApprover(account, tenantId));
+/** Kural 1 + 2 + 7: dağıtım kararını verebilen (yazma yasağı olmayan) doğrudan büro onaycısı hesaplar. */
+const distributionApprovers = (accounts: readonly DistributionApproverAccount[], tenantId: string, staffApproverId?: string | null) =>
+  accounts.filter((account) => !isOfficeWriteDeniedForRole(account.role) && (isDirectOfficeApprover(account, tenantId) || account.id === staffApproverId));
 
 /** Onaycı hesabının kanıtlı kişi anahtarı; yoksa karar veremez ve sayılmaz. */
 const approverIdentity = (account: DistributionApproverAccount, tenantId: string) => provenApprovalPersonKey(account, tenantId) ?? undefined;
@@ -115,9 +116,10 @@ const requesterIdentitiesOf = (byId: ReadonlyMap<string, DistributionApproverAcc
 export function independentDistributionApproverCounter(
   accounts: readonly DistributionApproverAccount[],
   tenantId: string,
+  staffApproverId?: string | null,
 ): (requesterId: string | null, canSee?: (approverId: string) => boolean) => number | null {
   const byId = new Map(accounts.map((account) => [account.id, account]));
-  const approvers = distributionApprovers(accounts, tenantId).map((account) => ({ id: account.id, identity: approverIdentity(account, tenantId) }));
+  const approvers = distributionApprovers(accounts, tenantId, staffApproverId).map((account) => ({ id: account.id, identity: approverIdentity(account, tenantId) }));
 
   return (requesterId, canSee = () => true) => {
     if (!isRequesterProven(byId, requesterId, tenantId)) return null;
@@ -146,8 +148,9 @@ export function distributionDecisionAllowance(
   accounts: readonly DistributionApproverAccount[],
   tenantId: string,
   actorUserId: string | undefined,
+  staffApproverId?: string | null,
 ): (requesterId: string | null, canSee?: (approverId: string) => boolean) => boolean {
-  const actor = distributionApprovers(accounts, tenantId).find((account) => account.id === actorUserId);
+  const actor = distributionApprovers(accounts, tenantId, staffApproverId).find((account) => account.id === actorUserId);
   if (!actor) return () => false;
   const byId = new Map(accounts.map((account) => [account.id, account]));
   const self = { id: actor.id, identity: approverIdentity(actor, tenantId) };
@@ -208,6 +211,8 @@ export async function attachDistributionDecisionView<T extends DecisionRow>(
     approverCountAvailable: boolean;
     /** Kural 6: mali kararı verebilecek kişiler. Boş küme = ikinci mali yetkili yok; kimse karar veremez. */
     financeApprovers: ReadonlySet<string>;
+    /** Kural 7. */
+    staffApproverId?: string | null;
     actorUserId?: string;
     visibleTo?: (approverId: string, requestIds: readonly string[]) => Promise<ReadonlySet<string>>;
   },
@@ -223,14 +228,15 @@ export async function attachDistributionDecisionView<T extends DecisionRow>(
   let canDecideFor: ((row: T) => boolean) | null = null;
   let readableNotes: ReadonlySet<string> = new Set();
   if ((awaiting.length || othersRejected.length) && options.approverCountAvailable) {
+    const { staffApproverId } = options;
     const requesterIds = [...new Set(awaiting.map((row) => row.createdById).filter((id) => id !== options.systemRequesterId))];
     const accounts = await db.user.findMany({
-      where: { tenantId, OR: [{ id: { in: requesterIds } }, { isActive: true, lawyer: { isNot: null } }] },
+      where: { tenantId, OR: [{ id: { in: [...requesterIds, ...(staffApproverId ? [staffApproverId] : [])] } }, { isActive: true, lawyer: { isNot: null } }] },
       select: DISTRIBUTION_APPROVER_ACCOUNT_SELECT,
     });
-    const count = independentDistributionApproverCounter(accounts, tenantId);
-    const allowed = distributionDecisionAllowance(accounts, tenantId, options.actorUserId);
-    const approvers = distributionApprovers(accounts, tenantId);
+    const count = independentDistributionApproverCounter(accounts, tenantId, staffApproverId);
+    const allowed = distributionDecisionAllowance(accounts, tenantId, options.actorUserId, staffApproverId);
+    const approvers = distributionApprovers(accounts, tenantId, staffApproverId);
     const { visibleTo } = options;
     const awaitingIds = awaiting.map((row) => row.id);
     const visible = visibleTo && awaitingIds.length > 0 && new Map(

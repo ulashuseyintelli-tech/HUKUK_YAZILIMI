@@ -104,7 +104,7 @@ function buildPrisma(opts: { disp?: any; col?: any; validCaseClients?: any[]; li
       // açık (post edilmemiş) başka dağıtımların aynı talebe ayırdığı tutar — varsayılan: ayrılmış tutar yok
       groupBy: jest.fn().mockResolvedValue(opts.reservations ?? []),
     },
-    officeApprovalRequest: { findFirst: jest.fn().mockResolvedValue(opts.approval === undefined ? { status: 'APPROVED', approverUserId: 'u-onay' } : opts.approval) },
+    officeApprovalRequest: { findFirst: jest.fn().mockResolvedValue(opts.approval === undefined ? { status: 'APPROVED', approverUserId: 'u-onay', decidedAt: new Date() } : opts.approval) },
     user: { findUnique: jest.fn().mockResolvedValue(opts.user === undefined ? DEFAULT_ELIGIBLE_USER : opts.user) },
     $transaction: jest.fn().mockImplementation(async (cb: any) => cb(tx)),
   };
@@ -118,6 +118,7 @@ function buildPrisma(opts: { disp?: any; col?: any; validCaseClients?: any[]; li
   withFakeFinance(tx, { tenantId: 't1', manager: 'u-sahip', second: 'u-onay', views: Object.fromEntries(['u1', 'u2', 'u3', 'u9', 'u-prep', 'u-muhasebe', 'u-lawyer'].map((id) => [id, ['client-A']])) },
     [{ id: 'case1', tenantId: 't1', clientId: 'client-A' }]);
   // Dağıtım ekranının mesaj kapsamı aynı izni işlemden önce okur.
+  Object.assign(prisma.user, { findFirst: (tx as any).user.findFirst });
   Object.assign(prisma, { permissionGrant: (tx as any).permissionGrant, case: (tx as any).case, $queryRaw: jest.fn().mockResolvedValue([]) });
   return { prisma, tx };
 }

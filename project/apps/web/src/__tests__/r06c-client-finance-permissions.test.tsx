@@ -9,7 +9,7 @@ import { api } from '@/lib/api';
 let role: 'ADMIN' | 'USER' = 'ADMIN';
 vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ user: { id: 'u1', tenantId: 't1', role }, loading: false }) }));
 vi.mock('@/lib/api', () => ({
-  api: { getWorkScopePermissions: vi.fn(), setWorkScopePermission: vi.fn(), revokeWorkScopePermission: vi.fn(), getPermissionClients: vi.fn() },
+  api: { getWorkScopePermissions: vi.fn(), setWorkScopePermission: vi.fn(), revokeWorkScopePermission: vi.fn(), getPermissionClients: vi.fn(), getFinanceAuthorityHistory: vi.fn() },
 }));
 const mocked = vi.mocked(api);
 const PERSON = { personType: 'lawyer' as const, personId: 'l1' };
@@ -65,8 +65,15 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
     fireEvent.change(box.getByLabelText('Müvekkil ara'), { target: { value: 'Örnek' } });
     fireEvent.click(box.getByRole('button', { name: 'Ara' }));
     expect(await box.findByRole('button', { name: 'İzni kaydet' })).toBeDisabled();
+    fireEvent.click(await box.findByLabelText('Örnek Müvekkil A (şu an: Mali bilgileri görür)'));
+    // Gerekçe yazılmadan ne kaydedilir ne geri alınır.
+    for (const name of ['İzni kaydet', 'Örnek Müvekkil A iznini geri al', 'Örnek Müvekkil B iznini geri al']) expect(box.getByRole('button', { name })).toBeDisabled();
+    fireEvent.change(box.getByLabelText('Neden'), { target: { value: '   ' } });
+    expect(box.getByRole('button', { name: 'Örnek Müvekkil A iznini geri al' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Neden'), { target: { value: 'Sentetik neden' } });
     fireEvent.click(box.getByRole('button', { name: 'Örnek Müvekkil A iznini geri al' }));
-    await waitFor(() => expect(mocked.revokeWorkScopePermission).toHaveBeenCalledWith({ ...PERSON, key: 'office.client_finance.view:c1' }));
+    await waitFor(() => expect(mocked.revokeWorkScopePermission).toHaveBeenCalledWith({ ...PERSON, key: 'office.client_finance.view:c1', reason: 'Sentetik neden' }));
+    await waitFor(() => expect(box.getByLabelText('Neden')).toHaveValue(''));
     expect(mocked.setWorkScopePermission).not.toHaveBeenCalled();
   });
 
@@ -80,9 +87,10 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
     fireEvent.click(await box.findByLabelText('Görünen müvekkilleri seç (2)'));
     expect(box.getByLabelText(/Örnek Müvekkil C \(şu an/)).not.toBeChecked();
     expect(box.getByText(/sonradan eklenen müvekkilleri kapsamaz/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Neden'), { target: { value: 'Sentetik neden' } });
     fireEvent.click(box.getByRole('button', { name: '2 müvekkil için izni kaydet' }));
     await waitFor(() => expect(mocked.setWorkScopePermission).toHaveBeenCalledTimes(2));
-    expect(mocked.setWorkScopePermission.mock.calls.map(([body]) => body)).toEqual(['c1', 'c2'].map((id) => ({ ...PERSON, key: `office.client_finance.view:${id}`, effect: 'ALLOW' })));
+    expect(mocked.setWorkScopePermission.mock.calls.map(([body]) => body)).toEqual(['c1', 'c2'].map((id) => ({ ...PERSON, key: `office.client_finance.view:${id}`, effect: 'ALLOW', reason: 'Sentetik neden' })));
   });
 
   it('toplu kayıtta ilk redde durur; kaçının kaydedildiğini yazar, kalanlar işaretli kalır', async () => {
@@ -94,6 +102,7 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
     fireEvent.click(box().getByRole('button', { name: 'Ara' }));
     fireEvent.click(await screen.findByLabelText('Görünen müvekkilleri seç (2)'));
     mocked.getWorkScopePermissions.mockResolvedValue(state([{ clientId: 'c1', clientName: 'Örnek Müvekkil A', effect: 'ALLOW', validUntil: null }]));
+    fireEvent.change(screen.getByLabelText('Neden'), { target: { value: 'Sentetik neden' } });
     fireEvent.click(screen.getByRole('button', { name: '2 müvekkil için izni kaydet' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/2 müvekkilden 1 tanesinin izni kaydedildi.*Örnek Müvekkil B.*Müvekkil bulunamadı/);
     expect(mocked.setWorkScopePermission).toHaveBeenCalledTimes(2);
@@ -108,6 +117,7 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
     fireEvent.change(box.getByLabelText('Müvekkil ara'), { target: { value: 'Örnek' } });
     fireEvent.click(box.getByRole('button', { name: 'Ara' }));
     fireEvent.click(await box.findByLabelText('Örnek Müvekkil A'));
+    fireEvent.change(screen.getByLabelText('Neden'), { target: { value: 'Sentetik neden' } });
     fireEvent.click(box.getByRole('button', { name: 'İzni kaydet' }));
     expect(await box.findByRole('alert')).toHaveTextContent('Bu işlem için yönetici hesabı gerekir.');
     expect(box.getByText(/Hiçbir müvekkil için izin verilmemiş/)).toBeInTheDocument();
@@ -152,6 +162,7 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
     fireEvent.click(box.getByRole('button', { name: 'Ara' }));
     fireEvent.click(await screen.findByLabelText('Görünen müvekkilleri seç (2)'));
     mocked.getWorkScopePermissions.mockRejectedValue(down);
+    fireEvent.change(screen.getByLabelText('Neden'), { target: { value: 'Sentetik neden' } });
     fireEvent.click(screen.getByRole('button', { name: '2 müvekkil için izni kaydet' }));
     expect(await screen.findByText(/2 müvekkilden 1 tanesinin izni kaydedildi/)).toBeInTheDocument();
     expect(screen.getByLabelText('Örnek Müvekkil B')).toBeChecked();
@@ -219,8 +230,14 @@ describe('Soru 51 (B) — mali yetki sahibi ve ikinci mali yetkili', () => {
     Object.values(mocked).forEach((fn) => fn.mockReset());
     mocked.setWorkScopePermission.mockResolvedValue({} as never);
     mocked.revokeWorkScopePermission.mockResolvedValue({} as never);
+    mocked.getFinanceAuthorityHistory.mockResolvedValue({ items: [], managers: [] });
   });
   afterEach(cleanup);
+  const writeReason = async (text: string) => {
+    const input = await screen.findByLabelText('Gerekçe (zorunlu)');
+    await waitFor(() => expect(input).toBeEnabled());
+    fireEvent.change(input, { target: { value: text } });
+  };
 
   it.each([
     ['yönetici, mali yetki sahibi değil', authority({ canManage: false }), /yalnız büronun mali yetki sahibi verebilir/],
@@ -245,21 +262,40 @@ describe('Soru 51 (B) — mali yetki sahibi ve ikinci mali yetkili', () => {
     mocked.getWorkScopePermissions.mockResolvedValue(state([]));
     show();
     const button = await screen.findByRole('button', { name: 'Bu kişiyi ikinci mali yetkili yap' });
-    await waitFor(() => expect(button).toBeEnabled());
+    await writeReason('   ');
+    expect(button).toBeDisabled(); // gerekçesiz atama yok
+    await writeReason(' Sentetik atama ');
+    expect(button).toBeEnabled();
     mocked.getWorkScopePermissions.mockResolvedValue(state([], true, authority({}, { assigned: true, isPerson: true, recorded: true })));
     fireEvent.click(button);
-    await waitFor(() => expect(mocked.setWorkScopePermission).toHaveBeenCalledWith({ ...PERSON, key: 'office.finance.second_approver', effect: 'ALLOW' }));
+    await waitFor(() => expect(mocked.setWorkScopePermission).toHaveBeenCalledWith({ ...PERSON, key: 'office.finance.second_approver', effect: 'ALLOW', reason: 'Sentetik atama' }));
     expect(await screen.findByText('Bu kişi büronun ikinci mali yetkilisidir.')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'İkinci mali yetkiyi geri al' }));
-    await waitFor(() => expect(mocked.revokeWorkScopePermission).toHaveBeenCalledWith({ ...PERSON, key: 'office.finance.second_approver' }));
+    const remove = screen.getByRole('button', { name: 'İkinci mali yetkiyi geri al' });
+    expect(remove).toBeDisabled(); // önceki gerekçe yeni işleme taşınmaz
+    mocked.revokeWorkScopePermission.mockResolvedValue({ reopenedApprovals: 2 } as never);
+    await writeReason('Sentetik ayrılma');
+    fireEvent.click(remove);
+    await waitFor(() => expect(mocked.revokeWorkScopePermission).toHaveBeenCalledWith({ ...PERSON, key: 'office.finance.second_approver', reason: 'Sentetik ayrılma' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('2 onay geçersizleşti ve yeniden onaya döndü');
   });
 
-  it('başka bir kişi ikinci mali yetkiliyse bu kişiye verilemez; geçersizleşmiş izin geri alınabilir', async () => {
+  it('başka bir kişi ikinci mali yetkiliyse açık değiştirme düğmesi çıkar, yalnız mali yetki sahibine; geçersizleşmiş izin geri alınabilir', async () => {
     mocked.getWorkScopePermissions.mockResolvedValue(state([], true, authority({}, { assigned: true })));
     const first = show();
     expect((await secondSection()).getByText(/başka bir kişidir/)).toBeInTheDocument();
-    expect((await secondSection()).queryByRole('button')).toBeNull();
+    expect((await secondSection()).queryByRole('button', { name: 'Bu kişiyi ikinci mali yetkili yap' })).toBeNull();
+    const replace = (await secondSection()).getByRole('button', { name: 'İkinci mali yetkiliyi bu kişiyle değiştir' });
+    expect(replace).toBeDisabled();
+    await writeReason('Sentetik değişiklik');
+    fireEvent.click(replace);
+    await waitFor(() => expect(mocked.setWorkScopePermission).toHaveBeenCalledWith({ ...PERSON, key: 'office.finance.second_approver', effect: 'ALLOW', reason: 'Sentetik değişiklik', replaceExisting: true }));
     first.unmount();
+    mocked.getWorkScopePermissions.mockResolvedValue(state([], true, authority({ canManage: false }, { assigned: true })));
+    const other = show();
+    expect((await secondSection()).getByText(/başka bir kişidir/)).toBeInTheDocument();
+    expect((await secondSection()).queryByRole('button')).toBeNull();
+    expect((await secondSection()).queryByLabelText('Gerekçe (zorunlu)')).toBeNull();
+    other.unmount();
     mocked.getWorkScopePermissions.mockResolvedValue(state([], true, authority({}, { recorded: true })));
     show();
     expect((await secondSection()).getByText(/şu anda geçerli değil/)).toBeInTheDocument();
@@ -271,8 +307,53 @@ describe('Soru 51 (B) — mali yetki sahibi ve ikinci mali yetkili', () => {
     mocked.setWorkScopePermission.mockRejectedValue(Object.assign(new Error('409'), { status: 409, body: { message: 'İkinci mali yetkili, mali yetki sahibinden ayrı bir kişi olmalıdır.' } }));
     show();
     const button = await screen.findByRole('button', { name: 'Bu kişiyi ikinci mali yetkili yap' });
-    await waitFor(() => expect(button).toBeEnabled());
+    await writeReason('Sentetik atama');
     fireEvent.click(button);
     expect(await (await secondSection()).findByRole('alert')).toHaveTextContent('ayrı bir kişi olmalıdır');
+    expect(screen.getByLabelText('Gerekçe (zorunlu)')).toHaveValue('Sentetik atama'); // retten sonra yazılan kaybolmaz
+  });
+
+  it('geçerliliği bozulmuş eski yetkili varsa sunucunun reddi değiştirme düğmesini açar', async () => {
+    mocked.getWorkScopePermissions.mockResolvedValue(state([]));
+    mocked.setWorkScopePermission.mockRejectedValueOnce(Object.assign(new Error('409'), { status: 409, body: { code: 'SECOND_FINANCE_APPROVER_EXISTS', message: 'Büroda ikinci mali yetkili zaten belirli.' } }));
+    show();
+    await writeReason('Sentetik atama');
+    fireEvent.click(await screen.findByRole('button', { name: 'Bu kişiyi ikinci mali yetkili yap' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'İkinci mali yetkiliyi bu kişiyle değiştir' }));
+    await waitFor(() => expect(mocked.setWorkScopePermission).toHaveBeenLastCalledWith({ ...PERSON, key: 'office.finance.second_approver', effect: 'ALLOW', reason: 'Sentetik atama', replaceExisting: true }));
+  });
+
+  it('geçmiş açılınca okunur: kişi, işlem, gerekçe, işlemi yapan; okunamazsa boş liste gibi gösterilmez', async () => {
+    mocked.getWorkScopePermissions.mockResolvedValue(state([]));
+    mocked.getFinanceAuthorityHistory.mockResolvedValue({
+      items: [
+        { id: 'h2', action: 'REMOVED', personName: 'Örnek Kişi B', actorName: 'Örnek Kişi A', reason: 'Görev değişikliği', reopenedApprovals: 1, at: '2026-12-31T09:00:00.000Z' },
+        { id: 'h1', action: 'ASSIGNED', personName: 'Örnek Kişi B', actorName: 'Örnek Kişi A', reason: 'İlk atama', reopenedApprovals: 0, at: '2026-12-30T09:00:00.000Z' },
+      ],
+      managers: [{ id: 'm1', personName: 'Örnek Kişi A', reason: null, from: '2026-12-29T09:00:00.000Z', until: null }],
+    });
+    const first = show();
+    await secondSection();
+    expect(mocked.getFinanceAuthorityHistory).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByText('Mali yetki geçmişi'));
+    const list = within(await screen.findByRole('list', { name: 'Mali yetki geçmişi' }));
+    expect(list.getAllByRole('listitem').map((row) => row.textContent)).toEqual([
+      expect.stringMatching(/Örnek Kişi B ikinci mali yetkilikten alındı.*Gerekçe: Görev değişikliği.*İşlemi yapan: Örnek Kişi A.*1 onay geçersizleşti/),
+      expect.stringMatching(/Örnek Kişi B ikinci mali yetkili yapıldı.*Gerekçe: İlk atama/),
+      expect.stringMatching(/Örnek Kişi A mali yetki sahibi.*kurulum adımıyla/),
+    ]);
+    first.unmount();
+    mocked.getFinanceAuthorityHistory.mockRejectedValue(new Error('500'));
+    show();
+    fireEvent.click(await screen.findByText('Mali yetki geçmişi'));
+    expect(await screen.findByText('Mali yetki geçmişi okunamadı.')).toBeInTheDocument();
+  });
+
+  it('personel kartında sınırı yazar: mali iletiyi avukat onaylar; yönetici yetkisi doğmaz', async () => {
+    mocked.getWorkScopePermissions.mockResolvedValue(state([]));
+    render(<WorkScopePermissionCard personType="staff" personId="s1" formDirty={false} />);
+    const box = await secondSection();
+    expect(box.getByText(/Personel ikinci mali yetkili.*müvekkile giden mali iletileri onaylayamaz/)).toBeInTheDocument();
+    expect(box.getByText(/sistem yöneticiliği vermez/)).toBeInTheDocument();
   });
 });

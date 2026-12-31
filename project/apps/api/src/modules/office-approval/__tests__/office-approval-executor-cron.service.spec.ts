@@ -29,10 +29,11 @@ const mk = (over: any = {}) => {
   };
   const prisma: any = {
     officeApprovalRequest: { findMany: jest.fn().mockResolvedValue([]) },
+    permissionGrant: { findMany: jest.fn().mockResolvedValue([]) }, // süresi dolan mali yetki taraması
     ...(over.prisma || {}),
   };
   const errorReporter: any = { report: jest.fn().mockResolvedValue(undefined) };
-  const svc = new OfficeApprovalExecutorCronService(prisma, executor, errorReporter);
+  const svc = new OfficeApprovalExecutorCronService(prisma, executor, errorReporter, { logInTransaction: jest.fn() } as never);
   return { svc, executor, prisma };
 };
 // findMany'i 3 pass için ayrı döndüren yardımcı (1=RUNNING reconcile, 2=NOT_RUN scan, 3=FAILED retry).

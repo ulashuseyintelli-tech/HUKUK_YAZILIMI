@@ -5,6 +5,7 @@ import { refresh } from "./lifecycle-locks";
 import { Prisma } from "@prisma/client";
 import type { PrismaService } from "../../prisma/prisma.service";
 import { revokeDistributionAccessInTx } from "../task/assignment-pool-lifecycle";
+import { assertSecondApproverClosable } from "../work-scope-permission/finance-authority-protection";
 import { lockFinanceAuthorityInTx } from "../work-scope-permission/second-finance-approver";
 
 type Departure = Parameters<typeof revokeDistributionAccessInTx>[1];
@@ -29,6 +30,8 @@ export async function runDeparture<T>(
   try {
     return await db.$transaction(async tx => {
       await lockFinanceAuthorityInTx(tx, input.tenantId, "CHANGE");
+      // S39 (owner 31.12.2026): ikinci mali yetkilinin hesabını yalnız mali yetki sahibi kapatır. Hesap bağını çağıran kilit altında yeniden doğrular.
+      await assertSecondApproverClosable(tx, input.tenantId, input.actorUserId, input.userId);
       let missingOffice = false;
       try {
         await revokeDistributionAccessInTx(tx, input);

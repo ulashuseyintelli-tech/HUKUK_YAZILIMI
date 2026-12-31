@@ -28,8 +28,8 @@ dbDescribe('Soru 51 (B) — mali yetki sahibi (gerçek AppModule + HTTP + Postgr
 
   const PATH = '/office/view-all-permissions';
   const body = (card: Person, key: unknown, extra: object = {}) => ({ personType: 'lawyer', personId: card.lawyerId, key, ...extra });
-  const grant = (who: Person, card: Person, key: unknown, extra: object = {}) => w.post(who, PATH, body(card, key, { effect: 'ALLOW', ...extra }));
-  const revoke = (who: Person, card: Person, key: unknown) => w.post(who, `${PATH}/revoke`, body(card, key));
+  const grant = (who: Person, card: Person, key: unknown, extra: object = {}) => w.post(who, PATH, body(card, key, { effect: 'ALLOW', reason: 'Sentetik gerekçe', ...extra }));
+  const revoke = (who: Person, card: Person, key: unknown) => w.post(who, `${PATH}/revoke`, body(card, key, { reason: 'Sentetik gerekçe' }));
   const outcome = (res: { status: number; body: { code?: string } }) => [res.status, res.body.code];
   const DENIED = [403, 'CLIENT_FINANCE_MANAGER_REQUIRED'];
   /** Büronun bütün izin satırları, değişiklik karşılaştırması için. */

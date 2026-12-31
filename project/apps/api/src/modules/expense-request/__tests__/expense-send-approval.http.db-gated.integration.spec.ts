@@ -38,6 +38,7 @@ import { ExpenseNotificationService } from '../expense-notification.service';
 import { ExpenseGateService } from '../expense-gate.service';
 import { ExpenseViewService } from '../expense-view.service';
 import { ExpenseCalculatorService } from '../expense-calculator.service';
+import { reopenSupersededFinanceApprovalsInTx } from '../../work-scope-permission/finance-authority-change';
 import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
@@ -321,6 +322,22 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
       expect(await requestApproval(expenseId)).not.toBe(approvalId);
       await expectNotSent(expenseId, before);
     });
+  });
+
+  it('S2: yetkisi kalkan onaycının onayı geçersizleşip yeniden verilince gönderim yalnız yeni onaya dayanır ve bir kez çıkar', async () => {
+    const id = await makeExpense(), approvalId = await approved(id), before = attempts;
+    const authority = { tenantId, subjectUserId: ids.APPROVER, permissionKey: 'office.client_finance.manage' };
+    await db.permissionGrant.updateMany({ where: authority, data: { validFrom: new Date() } });
+    try {
+      expect((await send(id)).status).toBeGreaterThanOrEqual(400);
+      await db.$transaction((tx) => reopenSupersededFinanceApprovalsInTx(tx, audit, tenantId, ids.APPROVER));
+      expect((await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: approvalId } })).status).toBe('PENDING_APPROVAL');
+      expect((await send(id)).body.approvalRequired).toBe(true);
+      expect(attempts).toBe(before);
+      expect((await approve(approvalId)).status).toBe(201);
+      expect((await send(id)).body.success).toBe(true);
+      expect(attempts - before).toBe(1);
+    } finally { await db.permissionGrant.updateMany({ where: authority, data: { validFrom: new Date('2020-01-01T00:00:00Z') } }); }
   });
 
   it('independent approval sends once; duplicate and concurrent transport calls have one SMTP delivery, audit and task', async () => {

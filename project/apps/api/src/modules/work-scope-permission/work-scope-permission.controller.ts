@@ -30,7 +30,25 @@ export class WorkScopePermissionController {
     return this.permissions.listClients(req.user.tenantId, req.user.id, { search, page });
   }
 
-  /** Caller: kişi kartı (ADMIN). Gövde: { personType, personId, key, effect: ALLOW|DENY, validUntil?, reason? } — durum atama. */
+  /** Caller: Büro Ayarları › Mali izinler raporu (S17; yalnız mali yetki sahibi, salt okunur). GET /office/view-all-permissions/finance-grants */
+  @Get('finance-grants')
+  financeGrantReport(@Req() req: AuthRequest) {
+    return this.permissions.financeGrantReport(req.user.tenantId, req.user.id);
+  }
+
+  /** Caller: Büro Ayarları › SMTP ve SMS bölümleri (S39; ADMIN): gönderim ayarı bu kişiye açık mı. GET /office/view-all-permissions/finance-manager */
+  @Get('finance-manager')
+  financeManager(@Req() req: AuthRequest) {
+    return this.permissions.financeManager(req.user.tenantId, req.user.id);
+  }
+
+  /** Caller: kişi kartı "İkinci mali yetkili" bölümü (ADMIN). GET /office/view-all-permissions/finance-authority-history */
+  @Get('finance-authority-history')
+  financeAuthorityHistory(@Req() req: AuthRequest) {
+    return this.permissions.financeAuthorityHistory(req.user.tenantId, req.user.id);
+  }
+
+  /** Caller: kişi kartı (ADMIN). Gövde: { personType, personId, key, effect: ALLOW|DENY, validUntil?, reason?, replaceExisting? } — durum atama. */
   @Post()
   grant(@Req() req: AuthRequest, @Body() body: unknown) {
     return this.permissions.grant(req.user.tenantId, req.user.id, body);

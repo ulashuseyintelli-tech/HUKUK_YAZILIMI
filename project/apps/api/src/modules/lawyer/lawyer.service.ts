@@ -5,6 +5,7 @@ import { lockWork } from "../office-lifecycle/lifecycle-locks";
 import { assertCardOfficeInTx, lockManagerScopeInTx, assertManagerContinuityInTx } from '../person-availability/manager-continuity';
 import { Injectable, Optional, NotFoundException, ConflictException, ForbiddenException, BadRequestException } from "@nestjs/common";
 import { randomUUID } from 'node:crypto';
+import { assertFinanceAccountManageable, LAWYER_AUTHORITY_FIELDS } from '../work-scope-permission/finance-authority-protection';
 import { revokePersonAccessInTx } from '../person-availability/revoke-person-access';
 import { runDeparture } from '../office-lifecycle/departure-transaction';
 import { assertLegacyWorkClearedInTx } from '../office-lifecycle/legacy-deactivation';
@@ -606,8 +607,14 @@ export class LawyerService {
       }
       throw error;
     });
-    const lawyer = needsPrivilegeAudit || tcknChanged || barChanged || revokeFor
+    // S39 (owner 31.12.2026): mali yetkilinin yetki alanlarını yalnız mali yetki sahibi değiştirir; değişmeyen alan ret nedeni değildir.
+    const written = writeData as Record<string, unknown>;
+    const stored = existing as Record<string, unknown>;
+    const authorityChanged = !!existing.userId && LAWYER_AUTHORITY_FIELDS.some((key) =>
+      written[key] !== undefined && canonicalJson(data[key] || null) !== canonicalJson(stored[key] || null));
+    const lawyer = needsPrivilegeAudit || tcknChanged || barChanged || revokeFor || authorityChanged
       ? await this.prisma.$transaction(async (tx) => {
+          if (authorityChanged) await assertFinanceAccountManageable(tx, tenantId, actor?.userId, existing.userId);
           const demoting = existing.lawyerRank === "PARTNER" && privilegedChangedFields.includes("lawyerRank");
           if (demoting) await lockManagerScopeInTx(tx, tenantId);
           if (tcknChanged || barChanged || revokeFor) {

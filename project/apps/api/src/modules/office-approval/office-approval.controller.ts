@@ -72,6 +72,8 @@ export class OfficeApprovalController {
     const genericEligible = await this.service.isApproverEligible(actorUserId, tenantId);
     const payout = !genericEligible && await this.service.isPayoutApproverEligible(actorUserId, tenantId);
     const delegated = !genericEligible && await this.service.hasDelegatedInbox(actorUserId, tenantId);
+    const staffSecond = !genericEligible && !payout && !delegated && await this.service.staffSecondApproverInbox(tenantId, actorUserId, parseStatus(status));
+    if (staffSecond) return { success: true, data: await this.withRequesterNames(tenantId, staffSecond, actorUserId) };
     if (!genericEligible && !payout && !delegated) throw approvalRefusal(403, 'OFFICE_APPROVAL_NOT_ELIGIBLE', 'Yetkiniz yok');
     if (delegated) {
       const { rows, availability } = await this.service.delegatedInbox(tenantId, actorUserId, payout, parseStatus(status));
@@ -110,9 +112,9 @@ export class OfficeApprovalController {
   ) {
     const req = await this.service.getForReader(id, tenantId, actorUserId); // çapraz-tenant ya da görülemeyen dosya → 404
     const isRequester = req.requesterUserId === actorUserId;
-    const direct = isRequester ? false : req.actionCode === ActionCode.CLIENT_PAYOUT_POST
+    const direct = !isRequester && ((req.actionCode === ActionCode.CLIENT_PAYOUT_POST
       ? await this.service.isPayoutApproverEligible(actorUserId, tenantId)
-      : await this.service.isApproverEligible(actorUserId, tenantId);
+      : await this.service.isApproverEligible(actorUserId, tenantId)) || await this.service.isStaffSecondApproverFor(req, actorUserId));
     const projection = !isRequester && !direct && req.status === OfficeApprovalStatus.PENDING_APPROVAL
       ? await this.service.approvalAvailability([req], actorUserId) : undefined;
     const eligible = direct || projection?.get(req.id)?.viaDelegation === true;

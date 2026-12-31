@@ -39,7 +39,7 @@ dbDescribe('F03 kısıtlı profil — müvekkil mali görme izni', () => {
 
   it('mali yetki sahibi izni verir ve geri alır; yalnız o müvekkil açılır', async () => {
     await w.appoint(w.admin);
-    const body = { personType: 'lawyer', personId: w.partner.lawyerId, key: FINANCE_KEY(w.a) };
+    const body = { personType: 'lawyer', personId: w.partner.lawyerId, key: FINANCE_KEY(w.a), reason: 'Sentetik gerekçe' };
     const given = await w.post(w.admin, '/office/view-all-permissions', { ...body, effect: 'ALLOW' });
     expect([given.status, given.body.code]).toEqual([201, undefined]);
     expect(lines((await w.sweep(w.partner)).leaks)).toEqual([]);

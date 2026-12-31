@@ -235,8 +235,9 @@ describeWithDisposableDb('K4-1 — genel onay kararı ile yetki iptali gerçek P
     ).toBe(0);
   }
 
+  // S39 (owner 31.12.2026): onaylayan ikinci mali yetkilidir; yetki alanını yalnız mali yetki sahibi (ortak) değiştirebilir.
   const revokeDelegation = (s: Seed) =>
-    lawyers.update(s.tenantId, s.approver.lawyerId, { canApproveOfficeActions: false } as never, { userId: s.admin.userId, role: 'ADMIN' } as never);
+    lawyers.update(s.tenantId, s.approver.lawyerId, { canApproveOfficeActions: false } as never, { userId: s.partner.userId, role: 'USER' } as never);
 
   describe('meşru kararlar çalışır', () => {
     it('approve: delege avukat onaylar → APPROVED, ClaimItem faiz değişikliği uygulanır', async () => {
