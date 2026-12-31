@@ -162,8 +162,8 @@ describe('buildCaseInstrumentData', () => {
 
   it('ibraz günü saatli ya da olağan dışı yazılsa da Türkiye takvimindeki gün denetlenir ve o gün yazılır', () => {
     const cek = (presentmentDate: string) => input({ type: OcrInstrumentInputType.CEK, presentmentDate, presentmentSource: dayanak });
-    for (const ileri of ['2026-03-01T23:30:00-05:00', '2026-03-01T22:30:00.000Z', '+2099-01-01']) expect([ileri, caseInstrumentRejectionReason(cek(ileri), '2026-03-01')]).toEqual([ileri, 'PRESENTMENT_DAY_IN_FUTURE']);
-    expect(caseInstrumentRejectionReason(cek('2026-02-30'), '2026-03-01')).toBe('PRESENTMENT_DAY_INVALID');
+    for (const ileri of ['2026-03-01T23:30:00-05:00', '2026-03-01T22:30:00.000Z']) expect([ileri, caseInstrumentRejectionReason(cek(ileri), '2026-03-01')]).toEqual([ileri, 'PRESENTMENT_DAY_IN_FUTURE']);
+    for (const olmayan of ['2026-02-30', '+2099-01-01']) expect([olmayan, caseInstrumentRejectionReason(cek(olmayan), '2026-03-01')]).toEqual([olmayan, 'PRESENTMENT_DAY_INVALID']);
     expect(caseInstrumentRejectionReason(cek('2026-02-28T22:30:00.000Z'), '2026-03-01')).toBeNull();
     expect(buildCaseInstrumentData('t1', 'c1', cek('2026-02-28T22:30:00.000Z'), InstrumentType.CEK).presentmentDate).toEqual(new Date('2026-03-01'));
   });

@@ -52,6 +52,9 @@ describeDb('çek / senet yazımı: denetim ve iz (gerçek HTTP + PostgreSQL)', (
     ['boş seri no', { serialNo: '  ' }], ['sayı seri no', { serialNo: 5 }], ['nesne banka', { bankName: { a: 1 } }], ['liste not', { notes: ['a'] }],
     ['metin protesto', { isProtested: 'evet' }], ['metin ciranta', { endorsers: 'a' }], ['nesne aval', { avals: { a: 1 } }],
     ['bilinmeyen alan', { bilinmeyen: 'a' }],
+    ...['+012026-01-01', '-000001-01-01', '12026-01-01', '1', '2026', '2026-01', '0000-01-01', '01.02.2026', '9999-12-31T23:00:00Z'].flatMap((value): [string, object][] => [
+      [`düzenleme günü ${value}`, { issueDate: value }], [`vade ${value}`, { maturityDate: value }],
+    ]),
   ];
   it.each(INVALID)('%s: oluşturma ve düzeltme 400; kayıt ve iz değişmez', async (_name, body) => {
     const created = await send('post', '', { ...base(), ...body });

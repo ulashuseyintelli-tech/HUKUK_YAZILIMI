@@ -28,6 +28,9 @@ const DAY_PARTS = new Intl.DateTimeFormat('en-US', {
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
+/** Rakam ya da işaretle başlayan girdi YYYY-AA-GG ile başlamalıdır: `new Date` '1', '2026', '01.02.2026' ve '+012026-01-01' değerlerini de kabul eder. */
+const isDayLikeButNotIso = (value: string): boolean => /^[\d+-]/.test(value) && (!ISO_DAY.test(value.slice(0, 10)) || value.startsWith('0000'));
+
 const isExistingDay = (day: string): boolean => {
   const probe = new Date(`${day}T00:00:00.000Z`);
   return !Number.isNaN(probe.getTime()) && probe.toISOString().slice(0, 10) === day;
@@ -55,17 +58,20 @@ export function turkeyToday(now: Date = new Date()): string {
 /**
  * Hesap tarihi girdisini güne indirger. Takvim günü (YYYY-MM-DD) olduğu gibi kalır (geçerli gün olmalı); saat içeren
  * girdi, ANIN Türkiye takvimindeki gününe çevrilir (ör. `2026-10-01T01:30:00+03:00` → `2026-10-01`; UTC günü
- * `2026-09-30` olurdu). Çözülemeyen girdi → null.
+ * `2026-09-30` olurdu). Çözülemeyen, günü eksik ya da yılı dört haneli olmayan girdi → null.
  */
 export function toTurkeyCalendarDay(value: string): string | null {
   const trimmed = value.trim();
+  if (isDayLikeButNotIso(trimmed)) return null;
   if (ISO_DAY.test(trimmed)) {
     return isExistingDay(trimmed) ? trimmed : null;
   }
   // Saatli girdide de olmayan gün (2026-02-30T…) ileri kaydırılmaz
   if (ISO_DAY.test(trimmed.slice(0, 10)) && !isExistingDay(trimmed.slice(0, 10))) return null;
   const parsed = new Date(trimmed);
-  return Number.isNaN(parsed.getTime()) ? null : turkeyCalendarDate(parsed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const day = turkeyCalendarDate(parsed);
+  return ISO_DAY.test(day) ? day : null; // gün çevirisi yılı 10000'e taşıyabilir
 }
 
 /** Türkiye takvimi gününün UTC gece yarısı anı — tarih alanlarının mevcut `new Date('YYYY-MM-DD')` temsiliyle aynı. */
