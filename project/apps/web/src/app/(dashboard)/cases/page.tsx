@@ -3213,10 +3213,7 @@ export default function CasesPage() {
       <BulkDocumentGenerator
         selectedCaseIds={selectedCases}
         isOpen={showBulkDocModal}
-        onClose={() => {
-          setShowBulkDocModal(false);
-          setSelectedCases([]);
-        }}
+        onClose={() => setShowBulkDocModal(false)}
       />
 
       {/* Click outside to close action menu */}
