@@ -26,6 +26,7 @@ const CURRENCIES = [
   { value: "EUR", label: "EUR" },
 ];
 
+// Alan adları sunucunun kaydettiği sütunlardır; sunucu tanımadığı alanı reddeder. Ciranta ve aval, kambiyo zinciri panelinden yazılır.
 const emptyForm = {
   instrumentType: "CEK" as InstrumentType,
   serialNo: "",
@@ -34,20 +35,12 @@ const emptyForm = {
   amount: "",
   currency: "TRY",
   bankName: "",
-  branchName: "",
+  bankBranch: "",
   accountNo: "",
-  checkNo: "",
   drawerName: "",
-  drawerIdentityNo: "",
-  endorserName: "",
-  endorserIdentityNo: "",
-  issuerName: "",
-  issuerIdentityNo: "",
-  issuerAddress: "",
+  drawerIdentity: "",
   payeeName: "",
-  payeeIdentityNo: "",
-  guarantorName: "",
-  guarantorIdentityNo: "",
+  payeeIdentity: "",
   protestDate: "",
   protestNo: "",
   notes: "",
@@ -84,7 +77,7 @@ export function InstrumentForm({ caseId, instrumentType, onTotalChange }: Instru
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.serialNo || !form.maturityDate || !form.amount) return;
+    if (!form.serialNo || !form.issueDate || !form.maturityDate || !form.amount) return;
 
     setSaving(true);
     try {
@@ -103,7 +96,9 @@ export function InstrumentForm({ caseId, instrumentType, onTotalChange }: Instru
       await loadInstruments();
       resetForm();
     } catch (err: any) {
-      alert(err.message || "Kayit sirasinda hata olustu");
+      // Sunucu birden çok alan için neden bildirebilir; hepsi ayrı satırda gösterilir.
+      const reasons = err?.body?.message;
+      alert((Array.isArray(reasons) ? reasons.join("\n") : reasons || err?.message) || "Kayıt sırasında hata oluştu");
     } finally {
       setSaving(false);
     }
@@ -118,20 +113,12 @@ export function InstrumentForm({ caseId, instrumentType, onTotalChange }: Instru
       amount: instrument.amount.toString(),
       currency: instrument.currency,
       bankName: instrument.bankName || "",
-      branchName: instrument.branchName || "",
+      bankBranch: instrument.bankBranch || "",
       accountNo: instrument.accountNo || "",
-      checkNo: instrument.checkNo || "",
       drawerName: instrument.drawerName || "",
-      drawerIdentityNo: instrument.drawerIdentityNo || "",
-      endorserName: instrument.endorserName || "",
-      endorserIdentityNo: instrument.endorserIdentityNo || "",
-      issuerName: instrument.issuerName || "",
-      issuerIdentityNo: instrument.issuerIdentityNo || "",
-      issuerAddress: instrument.issuerAddress || "",
+      drawerIdentity: instrument.drawerIdentity || "",
       payeeName: instrument.payeeName || "",
-      payeeIdentityNo: instrument.payeeIdentityNo || "",
-      guarantorName: instrument.guarantorName || "",
-      guarantorIdentityNo: instrument.guarantorIdentityNo || "",
+      payeeIdentity: instrument.payeeIdentity || "",
       protestDate: instrument.protestDate?.split("T")[0] || "",
       protestNo: instrument.protestNo || "",
       notes: instrument.notes || "",
@@ -282,12 +269,14 @@ export function InstrumentForm({ caseId, instrumentType, onTotalChange }: Instru
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-gray-600 mb-1">Duzenleme Tarihi</label>
+              <label className="block text-xs font-medium text-gray-600 mb-1">Duzenleme Tarihi *</label>
               <input
                 type="date"
                 value={form.issueDate}
                 onChange={(e) => setForm({ ...form, issueDate: e.target.value })}
                 className="w-full px-2 py-1.5 text-sm border rounded"
+                aria-label="Düzenleme tarihi"
+                required
               />
             </div>
             <div>
@@ -308,6 +297,7 @@ export function InstrumentForm({ caseId, instrumentType, onTotalChange }: Instru
               <input
                 type="number"
                 step="0.01"
+                min="0.01"
                 value={form.amount}
                 onChange={(e) => setForm({ ...form, amount: e.target.value })}
                 className="w-full px-2 py-1.5 text-sm border rounded"
@@ -365,8 +355,8 @@ export function InstrumentForm({ caseId, instrumentType, onTotalChange }: Instru
                   <label className="block text-xs font-medium text-gray-600 mb-1">Sube</label>
                   <input
                     type="text"
-                    value={form.branchName}
-                    onChange={(e) => setForm({ ...form, branchName: e.target.value })}
+                    value={form.bankBranch}
+                    onChange={(e) => setForm({ ...form, bankBranch: e.target.value })}
                     className="w-full px-2 py-1.5 text-sm border rounded"
                   />
                 </div>
@@ -376,15 +366,6 @@ export function InstrumentForm({ caseId, instrumentType, onTotalChange }: Instru
                     type="text"
                     value={form.accountNo}
                     onChange={(e) => setForm({ ...form, accountNo: e.target.value })}
-                    className="w-full px-2 py-1.5 text-sm border rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">Cek No</label>
-                  <input
-                    type="text"
-                    value={form.checkNo}
-                    onChange={(e) => setForm({ ...form, checkNo: e.target.value })}
                     className="w-full px-2 py-1.5 text-sm border rounded"
                   />
                 </div>
@@ -403,26 +384,8 @@ export function InstrumentForm({ caseId, instrumentType, onTotalChange }: Instru
                   <label className="block text-xs font-medium text-gray-600 mb-1">Kesideci TC/VKN</label>
                   <input
                     type="text"
-                    value={form.drawerIdentityNo}
-                    onChange={(e) => setForm({ ...form, drawerIdentityNo: e.target.value })}
-                    className="w-full px-2 py-1.5 text-sm border rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">Ciranta Adi</label>
-                  <input
-                    type="text"
-                    value={form.endorserName}
-                    onChange={(e) => setForm({ ...form, endorserName: e.target.value })}
-                    className="w-full px-2 py-1.5 text-sm border rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">Ciranta TC/VKN</label>
-                  <input
-                    type="text"
-                    value={form.endorserIdentityNo}
-                    onChange={(e) => setForm({ ...form, endorserIdentityNo: e.target.value })}
+                    value={form.drawerIdentity}
+                    onChange={(e) => setForm({ ...form, drawerIdentity: e.target.value })}
                     className="w-full px-2 py-1.5 text-sm border rounded"
                   />
                 </div>
@@ -436,29 +399,20 @@ export function InstrumentForm({ caseId, instrumentType, onTotalChange }: Instru
               <h5 className="text-xs font-medium text-gray-500 mb-2">Senet Bilgileri</h5>
               <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">Borclu Adi</label>
+                  <label className="block text-xs font-medium text-gray-600 mb-1">{form.instrumentType === "POLICE" ? "Keşideci Adı" : "Borçlu Adı"}</label>
                   <input
                     type="text"
-                    value={form.issuerName}
-                    onChange={(e) => setForm({ ...form, issuerName: e.target.value })}
+                    value={form.drawerName}
+                    onChange={(e) => setForm({ ...form, drawerName: e.target.value })}
                     className="w-full px-2 py-1.5 text-sm border rounded"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">Borclu TC/VKN</label>
+                  <label className="block text-xs font-medium text-gray-600 mb-1">{form.instrumentType === "POLICE" ? "Keşideci TC/VKN" : "Borçlu TC/VKN"}</label>
                   <input
                     type="text"
-                    value={form.issuerIdentityNo}
-                    onChange={(e) => setForm({ ...form, issuerIdentityNo: e.target.value })}
-                    className="w-full px-2 py-1.5 text-sm border rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">Borclu Adresi</label>
-                  <input
-                    type="text"
-                    value={form.issuerAddress}
-                    onChange={(e) => setForm({ ...form, issuerAddress: e.target.value })}
+                    value={form.drawerIdentity}
+                    onChange={(e) => setForm({ ...form, drawerIdentity: e.target.value })}
                     className="w-full px-2 py-1.5 text-sm border rounded"
                   />
                 </div>
@@ -477,26 +431,8 @@ export function InstrumentForm({ caseId, instrumentType, onTotalChange }: Instru
                   <label className="block text-xs font-medium text-gray-600 mb-1">Alacakli TC/VKN</label>
                   <input
                     type="text"
-                    value={form.payeeIdentityNo}
-                    onChange={(e) => setForm({ ...form, payeeIdentityNo: e.target.value })}
-                    className="w-full px-2 py-1.5 text-sm border rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">Kefil Adi</label>
-                  <input
-                    type="text"
-                    value={form.guarantorName}
-                    onChange={(e) => setForm({ ...form, guarantorName: e.target.value })}
-                    className="w-full px-2 py-1.5 text-sm border rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">Kefil TC/VKN</label>
-                  <input
-                    type="text"
-                    value={form.guarantorIdentityNo}
-                    onChange={(e) => setForm({ ...form, guarantorIdentityNo: e.target.value })}
+                    value={form.payeeIdentity}
+                    onChange={(e) => setForm({ ...form, payeeIdentity: e.target.value })}
                     className="w-full px-2 py-1.5 text-sm border rounded"
                   />
                 </div>
