@@ -5,6 +5,8 @@
  *
  * Buraya elle hak EKLENMEZ: yeni sütun ya politikaya girer ya da kısıtlı profilin okuduğu yollar onu açık `select` ile dışarıda bırakır.
  */
+import { F03_RATE_READ_ADDITION } from '../f03-release-rights';
+
 /** Tablo düzeyinde okunanlar: sonradan eklenen sütun da okunur. */
 const WHOLE = [
   'AddressAuditLog', 'AddressTask', 'AuditLog', 'CalendarEvent', 'Case', 'CaseClient', 'CaseDebtor', 'CaseGroup', 'CaseInstrument',
@@ -182,21 +184,8 @@ export const F03_TEST_ROLE_READS: Readonly<Record<string, true | readonly string
     .filter(([, columns]) => columns === true || columns.length > 0),
 );
 
-/**
- * Doğrulanmış oran tablosunun istediği EK okuma hakkı (R06 faiz). Politika 07'de YOKTUR: `F03_DB_READ_RIGHTS`'a ve özetine
- * girmez; politika eki owner kararı bekler. Verilmeden bu sürüm kısıtlı kurulumda değişken oranlı hesabı 403 ile durdurur. Yalnız
- * SELECT; yazma hakkı yoktur.
- */
-export const F03_RATE_READ_ADDITION: Readonly<Record<string, readonly string[]>> = {
-  rate_schedule: [
-    'approvedAt', 'approvedById', 'calculationMethod', 'changeReason', 'gazetteDate', 'gazetteNumber', 'previousRateId', 'sourceDocumentId', 'sourceUrl', 'status', 'verificationMethod',
-    'verifiedAt',
-  ],
-  // Onaylı asgari giderim tutarları (GET /interest-rates/minimum-recovery). Aday hazırlama, onay ve belge indirme bu profilde kapalıdır.
-  rate_proposal: ['amount', 'createdAt', 'decidedAt', 'decidedById', 'decisionReason', 'id', 'kind', 'previousVersionId', 'sourceDocumentId', 'sourceRef', 'sourceUrl', 'status', 'tenantId', 'validFrom', 'validTo'],
-  // `id` ekranda gösterilmez; Prisma birincil anahtarı kendiliğinden okur.
-  rate_schedule_history: ['action', 'annualRate', 'createdAt', 'id', 'interestType', 'reason', 'tenantId', 'validFrom', 'validTo'],
-};
+/** Politika eki: `f03-release-rights.ts`teki tek listeden. */
+export { F03_RATE_READ_ADDITION };
 
 /**
  * Test rolünün oran motoru için okuduğu sütunlar: politikanın `rate_schedule` sütunları ve onay bekleyen ek. Sütun düzeyindedir; sonradan

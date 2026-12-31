@@ -39,8 +39,8 @@ export class ReportController {
   ) {
     const scope = await this.caseFilter(tenantId, userId);
     const stats = await this.service.getDashboardStats(tenantId, ...scope);
-    // Soru 61 (A): tek toplamın ayrılamayan parçası izinsizse toplam gösterilmez (sıfır da yazılmaz).
-    const data = (await recoveryTotalHidden(this.prisma, tenantId, userId, scope[0])) ? { ...stats, totalCollection: null, ...RECOVERY_HIDDEN } : stats;
+    // Soru 61 (A): tek toplamın ayrılamayan parçası izinsizse toplam gösterilmez (sıfır da yazılmaz); dövizli toplamlar da aynı kuraldadır.
+    const data = (await recoveryTotalHidden(this.prisma, tenantId, userId, scope[0])) ? { ...stats, totalCollection: null, otherCollections: undefined, ...RECOVERY_HIDDEN } : stats;
     // WP-4d-2: Phase 2 warn-only — response AYNEN döner; ek olarak diagnostic audit (best-effort, block YOK).
     await this.warnOnlyAudit.recordWouldDeny('reports.dashboard', {
       tenantId,

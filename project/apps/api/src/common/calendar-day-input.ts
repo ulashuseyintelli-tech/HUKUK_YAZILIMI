@@ -10,6 +10,7 @@ import { toTurkeyCalendarDay } from './turkey-calendar';
  * - calendarDayInput() → hesap ve faiz uçlarının isteğe bağlı gün parametresi
  * - CaseBalanceService.computeCaseBalance()
  * - ClientStatementService.parsePeriod(), ClientStatementNativeService.period()
+ * - ExchangeRateController.getHistoricalRate()
  * </remarks>
  */
 export function requireCalendarDay(value: unknown): string {

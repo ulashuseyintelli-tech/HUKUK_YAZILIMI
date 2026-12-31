@@ -1,4 +1,5 @@
 import { Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
+import { requireCalendarDay } from '../../common/calendar-day-input';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { ExchangeRateService, ExchangeRate } from './exchange-rate.service';
@@ -50,10 +51,7 @@ export class ExchangeRateController {
     @Query('currency') currency: string,
     @Query('date') date: string,
   ): Promise<ExchangeRate | { error: string }> {
-    const rate = await this.exchangeRateService.getHistoricalRate(
-      currency?.toUpperCase() || 'USD',
-      new Date(date),
-    );
+    const rate = await this.exchangeRateService.getHistoricalRate(currency?.toUpperCase() || 'USD', new Date(requireCalendarDay(date)));
     if (!rate) {
       return { error: `Gecmis kur bulunamadi: ${currency} - ${date}` };
     }

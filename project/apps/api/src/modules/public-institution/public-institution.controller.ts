@@ -1,6 +1,14 @@
-import { Controller, Get, Param, Query } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Param, Query } from '@nestjs/common';
 import { PublicInstitutionService } from './public-institution.service';
 import { PublicInstitutionCategory } from '@prisma/client';
+
+/// <remarks>Çağrıldığı yerler: PublicInstitutionController.search(), findByCategory(), findByCity().</remarks>
+function rowLimit(value: string | undefined, standard: number): number {
+  if (value === undefined || value === '') return standard;
+  const limit = Number(value);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new BadRequestException('Kayıt sayısı 1 ile 1000 arasında bir tam sayı olmalıdır.');
+  return limit;
+}
 
 @Controller('public-institutions')
 export class PublicInstitutionController {
@@ -9,7 +17,7 @@ export class PublicInstitutionController {
   // GET /api/public-institutions/search?q=maliye
   @Get('search')
   async search(@Query('q') query: string, @Query('limit') limit?: string) {
-    return this.service.search(query, limit ? parseInt(limit) : 20);
+    return this.service.search(query, rowLimit(limit, 20));
   }
 
   // GET /api/public-institutions/categories
@@ -30,7 +38,8 @@ export class PublicInstitutionController {
     @Param('category') category: PublicInstitutionCategory,
     @Query('limit') limit?: string,
   ) {
-    return this.service.findByCategory(category, limit ? parseInt(limit) : 100);
+    if (!Object.values(PublicInstitutionCategory).includes(category)) throw new BadRequestException('Kurum türü tanınmıyor.');
+    return this.service.findByCategory(category, rowLimit(limit, 100));
   }
 
   // GET /api/public-institutions/by-city/İstanbul
@@ -39,7 +48,7 @@ export class PublicInstitutionController {
     @Param('city') city: string,
     @Query('limit') limit?: string,
   ) {
-    return this.service.findByCity(city, limit ? parseInt(limit) : 100);
+    return this.service.findByCity(city, rowLimit(limit, 100));
   }
 
   // GET /api/public-institutions/detsis/123456

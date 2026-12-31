@@ -233,6 +233,7 @@ src/modules/case-balance/__tests__/f03-balance-read.spec.ts
 src/common/f03-read-guard-wiring.spec.ts
 # K-EK-12: kisitli profilde varsayilan ret (belgeli izin matrisi <-> gercek rotalar; HTTP sirasi).
 src/common/f03-write-matrix.spec.ts
+src/common/f03-release-rights.spec.ts
 src/common/f03-write-matrix.http.spec.ts
 # K-EK-13: kisitli profil, veritabanindaki f03_guard islevi olmadan acilmaz ve nedenini yazar.
 src/common/f03-startup-check.spec.ts
@@ -591,6 +592,8 @@ src/modules/address-task/utils/address-normalizer.spec.ts
 src/modules/ai/ai-document-interest-amount.spec.ts
 src/modules/ai/ai-document-download-content-safety.http.spec.ts
 src/modules/ai/ai.controller.batch-suggest.spec.ts
+# Rota taramasında 500 dönen uçlar: hatalı girdi 400, olmayan kural 404 (gerçek HTTP; servisler taklit).
+src/common/__tests__/bad-input-not-500.http.spec.ts
 src/modules/ai/ai.service.collection-status.spec.ts
 src/modules/ai/ai.service.engine-remaining.spec.ts
 src/modules/automation/__tests__/automation.service.spec.ts
