@@ -4,7 +4,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { interestCodeUnverifiedMessage } from '../template-engine/interest-code-gate';
 import { interestDay, interestRateOf, type UyapInterestLine } from '../template-engine/takip-talebi-interest-parity';
 import { isPrincipalClaimType } from '../template-engine/template-case-classification';
-import { exportedClaims, interestNameOf, knownInterestNameOf, WRITABLE_INTEREST_TYPES, type ExportedClaimRow } from './uyap-export-claim-rows';
+import { exportedClaims, interestConflictError, interestNameOf, knownInterestNameOf, WRITABLE_INTEREST_TYPES, type ExportedClaimRow } from './uyap-export-claim-rows';
 import { UYAP_FAIZ_KODLARI, type UyapFaizKodu } from '../../config/uyap-resmi-kod-listesi';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { protectCaseDocumentClients } from '../client/client-document-identity';
@@ -88,6 +88,8 @@ export function exportInterestLines(rows: readonly ExportedClaimRow[]): UyapInte
 
 /** Faiz bilgisi eksik satır faizsiz yazılmaz (owner talimatı 27.12.2026: faiz talebi hiçbir yolda sessizce düşmez). */
 export const UYAP_INTEREST_INCOMPLETE_CODE = 'FAIZ_BILGISI_EKSIK';
+/** Takip talebinin aynı durumdaki koduyla (INTEREST_CONTRADICTORY_CODE) aynı ad. */
+export const UYAP_INTEREST_CONFLICT_CODE = 'FAIZ_KAYDI_CELISKILI';
 /**
  * CaseType ve subType'ı UYAP TakipTuru'na dönüştür
  */
@@ -410,6 +412,9 @@ export class UyapCaseMapperService {
         tutar: Number(due.amount),
         paraBirimi: this.mapCurrency(due.currency),
       };
+
+      const celiski = interestConflictError(due);
+      if (celiski) throw new BadRequestException({ code: UYAP_INTEREST_CONFLICT_CODE, message: `${celiski} UYAP dosyası oluşturulmadı.` });
 
       const faizTuru = knownInterestNameOf(due);
       // Dayanağı takip tarihi olan kalemde gün takip günüdür: eksik sayılmaz

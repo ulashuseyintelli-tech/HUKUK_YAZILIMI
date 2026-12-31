@@ -26,6 +26,7 @@ import { AllowViewerReadOnlyPost } from '../auth/guards/viewer-write-deny.guard'
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { CaseBalanceService, CaseBalanceResult } from './orchestration/case-balance.service';
 import { CaseBalanceDisplay, toCaseBalanceDisplay } from './orchestration/case-balance-display';
+import { readVerifiedCaseBalance } from './orchestration/collection-split-check';
 import { InterestEngineService, PreviewSegment, PreviewWarning } from './interest-engine.service';
 import { CalculationRecordService } from './calculation-record/calculation-record.service';
 import { InterestEngineMetricsService } from './metrics/interest-engine-metrics.service';
@@ -96,7 +97,7 @@ export class InterestEngineController {
     private readonly caseBalance: CaseBalanceService,
     private readonly records: CalculationRecordService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
-    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (eksikse kapalı).
+    // Müvekkil mali izni ve tahsilat ayrımı denetimi okuması; test modülleri sağlamayabilir (eksikse kapalı).
     @Optional() private readonly prisma?: PrismaService,
   ) {}
 
@@ -129,7 +130,7 @@ export class InterestEngineController {
   ): Promise<CaseBalanceResult> {
     // K3-L KP-11: varsayılan hesap tarihi Türkiye takvimine göre bugün (UTC günü değil)
     const date = calendarDayInput(asOfDate) ?? turkeyToday();
-    return this.caseBalance.computeCaseBalance(tenantId, caseId, date);
+    return readVerifiedCaseBalance(this.prisma, this.caseBalance, { tenantId, caseId }, date);
   }
 
   /**
@@ -153,7 +154,7 @@ export class InterestEngineController {
   ): Promise<CaseBalanceDisplay> {
     // K3-L KP-11: varsayılan hesap tarihi Türkiye takvimine göre bugün (UTC günü değil)
     const date = calendarDayInput(asOfDate) ?? turkeyToday();
-    const balance = await this.caseBalance.computeCaseBalance(tenantId, caseId, date);
+    const balance = await readVerifiedCaseBalance(this.prisma, this.caseBalance, { tenantId, caseId }, date);
     return toCaseBalanceDisplay({ tenantId, caseId, balance });
   }
 

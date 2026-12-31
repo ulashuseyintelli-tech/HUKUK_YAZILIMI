@@ -4,6 +4,7 @@ import { CaseBalanceService } from '../interest-engine/orchestration/case-balanc
 import type { CaseBalanceResult } from '../interest-engine/orchestration/case-balance.service';
 import { buildCanonicalSummaryShadowStatusRows } from '../interest-engine/orchestration/canonical-summary-rows';
 import { toCaseBalanceDisplay } from '../interest-engine/orchestration/case-balance-display';
+import { withholdUnverifiedSplit } from '../interest-engine/orchestration/collection-split-check';
 import type {
   CaseBalanceDisplay,
   BalanceDisplayBucket,
@@ -849,7 +850,9 @@ export class BalanceDisplayShadowDiffService {
     const shadowCompareStartedAt = Date.now();
 
     const legacy = legacyOutcome.ok ? legacyOutcome.value : undefined;
-    const balance: CaseBalanceResult | undefined = balanceOutcome.ok ? balanceOutcome.value : undefined;
+    const computed: CaseBalanceResult | undefined = balanceOutcome.ok ? balanceOutcome.value : undefined;
+    // Soru 19-A: tahsilat ayrımı doğrulanamayan dosyada motorun tutarı bu raporda da verilmez
+    const balance = computed && legacy?.tahsilatAyrimiDogrulandi === false ? withholdUnverifiedSplit(caseId, computed) : computed;
     const display = balance ? toCaseBalanceDisplay({ tenantId, caseId, balance, generatedAt }) : undefined;
 
     const legacyDiag = legacyDiagnostics(legacy, legacyOutcome.ok ? undefined : legacyOutcome.message);

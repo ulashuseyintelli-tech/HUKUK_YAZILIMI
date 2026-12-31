@@ -6806,7 +6806,10 @@ export interface CaseFinanceSummaryDTO {
   currency: string;
   totalDues: number;
   totalCollections: number;
-  balance: number;
+  /** Bugünkü kalan borç (borç raporuyla aynı hesap). null: hesaplanamadı, 0 değildir; neden unavailableReason'dadır. */
+  balance: number | null;
+  unavailableReason?: string;
+  otherCurrencies: Array<{ currency: string; totalClaim: number | null; remainingDebt: number | null; reason?: string }>;
   duesByType: Array<{ type: DueType; amount: number; count: number }>;
   collectionsByChannel: Array<{ channel: CollectionChannel; amount: number; count: number }>;
 }

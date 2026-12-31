@@ -108,8 +108,7 @@ export function otherCurrenciesOf(balance: CaseBalanceResult, currency: string):
   }));
 }
 
-/** YR-4: ayrımı doğrulanamayan tahsilat varken kalan borç yazılmaz (kapak hesabı, yapay zekâ istemi). */
-export const UNVERIFIED_SPLIT_REASON = 'Tahsilatın anapara / faiz ayrımı doğrulanamadı; kalan borç gösterilmiyor.';
+export { UNVERIFIED_SPLIT_REASON } from '../interest-engine/orchestration/collection-split-check';
 
 /** Toplam ve kalan borç yazılamıyorsa nedeni. Faiz bilinse de tutarı ya da para birimi eksik kalem toplamı boş bırakabilir. */
 export function debtUnavailableReason(interest: ReportInterest): string | undefined {
@@ -152,6 +151,11 @@ export function reportInterestOf(balance: CaseBalanceResult, currency: string): 
   }
   if (balance.diagnostics.perCurrency.some((d) => d.currency === currency && d.code === 'RATE_COVERAGE_MISSING')) {
     return { available: false, reason: RATE_MISSING };
+  }
+  if (!row && currency !== 'TRY' && balance.diagnostics.perCurrency.some((d) => d.code === 'FX_CLAIM_CONVERTED')) {
+    const converted = reportInterestOf(balance, 'TRY');
+    const outcome = converted.available ? 'Faiz ve borç Türk Lirası üzerinden hesaplandı; tutarlar dosya borç raporunun "TRY borcu" bölümündedir.' : converted.reason;
+    return { available: false, reason: `Bu dosyada ${currency} üzerinden faiz hesaplanmaz: alacak, seçilen talep biçimine göre Türk Lirasına çevrildi. ${outcome}` };
   }
   if (!row || row.skippedReason === 'NO_BUCKETS' || row.skippedReason === 'NO_PRINCIPAL_BASIS') {
     return { available: false, reason: 'Faiz hesaplanamadı: dosyada bu para biriminde faiz işleyecek asıl alacak kalemi kayıtlı değil.' };

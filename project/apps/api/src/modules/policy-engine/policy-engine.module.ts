@@ -13,6 +13,7 @@ import { RuleEngineService } from './rule-engine';
 import { CpeRequiredGuard } from './decorators/cpe-required.guard';
 import { DeprecatedUsageTrackerService } from './deprecated-usage-tracker.service';
 import { CaseViewScopeModule } from '../case/case-view-scope.module';
+import { InterestEngineModule } from '../interest-engine/interest-engine.module';
 
 /**
  * Case Policy Engine Module
@@ -37,6 +38,7 @@ import { CaseViewScopeModule } from '../case/case-view-scope.module';
 @Module({
   imports: [
     CaseViewScopeModule, // F02 P3 tarama: dosya kapısı
+    InterestEngineModule, // kalan borcun tek kaynağı (CaseBalanceService)
     PrismaModule,
     ScheduleModule.forRoot(SCHEDULE_OPTIONS),
   ],

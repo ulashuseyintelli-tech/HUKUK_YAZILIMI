@@ -318,10 +318,10 @@ export const COLLECTED_AMOUNT_REFERENCE_MANIFEST_V1: ReadonlyArray<{
     rationale: 'Approval audit snapshot only.',
   },
   {
-    path: 'src/modules/policy-engine/case-policy-engine.service.ts',
+    path: 'src/modules/policy-engine/case-debt-metrics.ts',
     classification: 'OUTSIDE_CLAIM_ITEM_CACHE',
     access: 'NON_CLAIM_ITEM',
-    rationale: 'Collection-derived policy metric.',
+    rationale: 'Policy metric read from the canonical case balance.',
   },
   {
     path: 'src/modules/policy-engine/fact-store/fact-store.service.ts',

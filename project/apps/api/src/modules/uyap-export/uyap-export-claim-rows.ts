@@ -231,13 +231,32 @@ export function unwritableInterestErrors(rows: readonly ExportedClaimRow[]): str
 }
 
 /**
+ * "Faiz işlemez" kayıtlı satırda faiz bilgisi de yazılıysa hangisinin doğru olduğu bilinemez: satır faizsiz sayılmaz, çıktı durur.
+ * İşlemiş faiz satırının günleri faizin dönemidir; faiz isteği değildir.
+ *
+ * <remarks>Çağrıldığı yerler: missingInterestErrors(); UyapCaseMapperService.mapDuesToAlacakKalemleri() → XML satırları.</remarks>
+ */
+export function interestConflictError(row: ExportedClaimRow): string | null {
+  if (!row.noInterest || templateTotalsBucket(row.type) === 'interest') return null;
+  const written = [
+    row.interestType || row.interestTypeCode ? 'faiz türü' : '',
+    row.interestRate !== null && row.interestRate !== undefined ? 'faiz oranı' : '',
+    row.interestStartDate || row.interestStartDateProvenance ? 'faiz başlangıç günü' : '',
+  ].filter(Boolean);
+  if (written.length === 0) return null;
+  const fields = written.length > 1 ? `${written.slice(0, -1).join(', ')} ve ${written[written.length - 1]}` : written[0];
+  return `Alacak kalemi "${row.description || getClaimItemTypeLabel(row.type)}": "faiz işlemez" kayıtlı ama ${fields} da yazılı. Faiz istenip istenmediği belirsiz; kalemin faiz durumunu ya da faiz bilgisini düzeltin.`;
+}
+
+/**
  * Takip talebinin üzerine faiz istediği ama faizi UYAP dosyasına yazılamayan satırlar: faiz isteği uyarıyla düşürülmez,
- * nedeniyle durur (owner talimatı 27.12.2026).
+ * nedeniyle durur (owner talimatı 27.12.2026). Faiz kaydı kendi içinde çelişen her satır da bildirilir.
  *
  * <remarks>Çağrıldığı yerler: UyapExportService.validateCaseForExport().</remarks>
  */
 export function missingInterestErrors(rows: readonly ExportedClaimRow[]): string[] {
-  return rows.filter(claimsInterestOn(rows)).flatMap((row) => {
+  const conflicts = rows.map(interestConflictError).filter((error): error is string => error !== null);
+  return [...conflicts, ...rows.filter(claimsInterestOn(rows)).flatMap((row) => {
     const known = knownInterestNameOf(row);
     if (row.noInterest || (known && row.interestStart)) return [];
     const name = `Alacak kalemi "${row.description || getClaimItemTypeLabel(row.type)}"`;
@@ -247,5 +266,5 @@ export function missingInterestErrors(rows: readonly ExportedClaimRow[]): string
     }
     const missing = [known ? '' : 'faiz türü', row.interestStart ? '' : 'faiz başlangıç günü'].filter(Boolean).join(' ve ');
     return [`${name}: ${missing} kayıtlı değil. Kalemin faiz bilgisini tamamlayın.`];
-  });
+  })];
 }

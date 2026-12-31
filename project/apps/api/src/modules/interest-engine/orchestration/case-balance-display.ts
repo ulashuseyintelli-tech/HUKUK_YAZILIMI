@@ -1059,10 +1059,10 @@ export function toCaseBalanceDisplay(input: ToCaseBalanceDisplayInput): CaseBala
   const status: 'OK' | 'UNAVAILABLE' = readiness.blockers.length > 0 ? 'UNAVAILABLE' : 'OK';
 
   const currencies: CaseBalanceDisplayCurrency[] = (balance.currencyResults ?? []).map((cr) => {
-    // Anaparasız satırda (NO_PRINCIPAL_BASIS) da faiz ve kalan BİLİNMİYOR → null (0 değil)
+    // Anaparasız satırda (NO_PRINCIPAL_BASIS) ve doğrulanamayan tahsilat ayrımında da faiz ve kalan BİLİNMİYOR → null (0 değil)
     const principalNotSimulated =
       cr.skippedReason === 'INTEREST_UNRESOLVED' || cr.skippedReason === 'NON_ACCRUING_NOT_SIMULATED'
-      || cr.skippedReason === 'NO_PRINCIPAL_BASIS';
+      || cr.skippedReason === 'NO_PRINCIPAL_BASIS' || cr.skippedReason === 'COLLECTION_SPLIT_UNVERIFIED';
     return {
     currency: cr.currency,
     grossPrincipal: round2(cr.grossPrincipal),
