@@ -65,6 +65,8 @@ export interface ClaimItemInput {
   rateSchedule?: ClaimBucket['rateSchedule'];
   /** TTK m.1530 koşul kaydı. */
   ttk1530?: ClaimBucket['ttk1530'];
+  /** Avukatın kayıtlı faiz seçimi. */
+  interestChoice?: ClaimBucket['interestChoice'];
   /** İlam fer'isine yasal faizden başka tür yazan hüküm fıkrası. */
   judgmentInterestSource?: string | null;
   /** Farklı para birimindeki ödemelerin bu alacağa çevrim kayıtları. */
@@ -684,6 +686,7 @@ function buildPrincipalBucket(
     ...(item.interestEndDate ? { endDate: item.interestEndDate } : {}),
     ...(item.rateSchedule?.length ? { rateSchedule: item.rateSchedule } : {}),
     ...(item.ttk1530 ? { ttk1530: item.ttk1530 } : {}),
+    ...(item.interestChoice ? { interestChoice: item.interestChoice } : {}),
   };
 
   // E-G2b WIRING: requiresFixedRate ise interestRate(%) → fixedRate(0-1)

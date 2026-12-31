@@ -9,6 +9,7 @@ import {
   CLAIM_ITEM_TYPE_LABELS,
   INTEREST_ACCRUAL_STATUS_LABELS,
   INTEREST_START_PROVENANCE_LABELS,
+  INTEREST_CHOICE_LABELS,
   TTK1530_BASIS_LABELS,
   TTK1530_SUBJECT_LABELS,
   humanizeClaimItemName,
@@ -25,7 +26,7 @@ const unsupported = (): ApprovalSummaryResult => ({ kind: "unsafe", fields: [], 
 
 class UnknownValue extends Error {}
 
-type Kind = "text" | "date" | "number" | "status" | "provenance" | "attorneyFeeBasis" | "interestTypeCode" | "interestType" | "confirmer" | "rateSchedule" | "conversions" | "ttk1530";
+type Kind = "text" | "date" | "number" | "status" | "provenance" | "attorneyFeeBasis" | "interestTypeCode" | "interestType" | "confirmer" | "rateSchedule" | "conversions" | "ttk1530" | "interestChoice";
 
 /** Özetlenebilen alanlar (sıra = gösterim sırası). Listede olmayan alan → unsafe. */
 const FIELDS: { key: string; label: string; kind: Kind }[] = [
@@ -40,6 +41,7 @@ const FIELDS: { key: string; label: string; kind: Kind }[] = [
   { key: "interestRateSchedule", label: "Oran çizelgesi", kind: "rateSchedule" },
   { key: "paymentConversions", label: "Ödeme kuru", kind: "conversions" },
   { key: "ttk1530Terms", label: "TTK 1530 koşulları", kind: "ttk1530" },
+  { key: "interestChoice", label: "Avukatın faiz seçimi", kind: "interestChoice" },
   { key: "judgmentInterestSource", label: "Yasal faizden başka türün ilamdaki yeri", kind: "text" },
   { key: "noInterestReason", label: "Faiz işlememe gerekçesi", kind: "text" },
   { key: "noInterestConfirmedById", label: "Faizsizliği teyit eden", kind: "confirmer" },
@@ -95,6 +97,30 @@ function ttk1530Text(value: unknown): string {
   return `İki taraf da ticari işletme; alacaklı borcunu yerine getirdi; konu: ${subject}; ${basis}: ${trDay(value.basisDate)} (${value.sourceReference})`;
 }
 
+/** Avukatın faiz seçimi; onaylayan karşılaştırılan tutarları, beyanı, gerekçeyi ve dayanağı görür. Beklenmeyen biçim → unsafe. */
+function interestChoiceText(value: unknown): string {
+  if (!isRecord(value) || !Array.isArray(value.compared)) throw new UnknownValue();
+  const label = (code: unknown): string => {
+    const text = INTEREST_CHOICE_LABELS[String(code)];
+    if (!text) throw new UnknownValue();
+    return text;
+  };
+  if (typeof value.reason !== "string" || typeof value.sourceReference !== "string" || !value.reason.trim() || !value.sourceReference.trim()) throw new UnknownValue();
+  const compared = value.compared.map((row) => {
+    if (!isRecord(row)) throw new UnknownValue();
+    return `${label(row.code)} ${row.interest === null ? "hesaplanamadı" : `${trNumber(row.interest)} TL`}`;
+  });
+  const rateKind = value.rateKind == null ? "" : RATE_KIND_LABELS[String(value.rateKind)];
+  if (rateKind === undefined) throw new UnknownValue();
+  return [
+    `${label(value.chosen)} seçildi`,
+    `${trDay(value.asOfDate)} gününe kadar faiz: ${compared.join(", ")}`,
+    ...(typeof value.bothMerchants === "boolean" ? [value.bothMerchants ? "iş iki tarafın da ticari işletmesiyle ilgili" : "iş iki tarafın ticari işi değil"] : []),
+    ...(rateKind ? [`yazılı oran: ${rateKind}`] : []),
+    `gerekçe: ${value.reason} (${value.sourceReference})`,
+  ].join("; ");
+}
+
 /** Karşılaştırma anahtarı: aynı anlamdaki iki değer aynı anahtarı verir (ör. tarih saat kısmı, "24" ile 24). */
 function comparable(kind: Kind, value: unknown): string {
   if (isEmpty(value)) return "";
@@ -106,6 +132,7 @@ function comparable(kind: Kind, value: unknown): string {
   }
   if (kind === "rateSchedule" || kind === "conversions") return recordRows(kind, value);
   if (kind === "ttk1530") return ttk1530Text(value);
+  if (kind === "interestChoice") return interestChoiceText(value);
   if (typeof value !== "string") throw new UnknownValue();
   return value;
 }
@@ -154,6 +181,8 @@ function display(kind: Kind, value: unknown): string {
       return recordRows(kind, value);
     case "ttk1530":
       return ttk1530Text(value);
+    case "interestChoice":
+      return interestChoiceText(value);
     case "confirmer":
       // Sunucu bu alanı talep edenin hesabıyla doldurur (faizsizlik beyanı); kimlik gösterilmez.
       return "Talep eden";

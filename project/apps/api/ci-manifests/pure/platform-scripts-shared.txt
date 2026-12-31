@@ -836,6 +836,7 @@ src/modules/interest-engine/orchestration/__tests__/r06f-negotiable-instrument.s
 src/modules/interest-engine/orchestration/__tests__/r06f-recorded-interest.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06f-rate-schedule.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06i-akdi-donem.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06i-faiz-secimi.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06i-kanuni-faiz-gecis.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06i-ttk1530-kosul.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06f-scenarios.spec.ts

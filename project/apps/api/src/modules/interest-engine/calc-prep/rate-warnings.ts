@@ -17,6 +17,7 @@ import { rateToPercent, requiresFixedRate } from '@shared/types';
 import type { RateEntry } from '../rates/rate-entry.entity';
 import { InterestTypeCode, type ClaimBucket } from '../types/domain.types';
 import { midYearRateChange } from './claim-rate-records';
+import { contractRates, writtenRateDeclared } from './interest-choice';
 import { rateAppliesToCurrency } from '../rates/rate-provider.service';
 import { rateRowOn } from '../rates/rate-selection';
 import { accrualPeriodOf, buildRateLine, closedContractPeriod } from './rate-coverage';
@@ -25,7 +26,7 @@ export interface RateWarning {
   claimItemId: string;
   currency: string;
   code: 'CONTRACT_RATE_ABOVE_LIMIT' | 'CONTRACT_RATE_LIMIT_NOT_CHECKED' | 'TTK_1530_BELOW_AVANS' | 'TTK_1530_NATURE_UNCONFIRMED' | 'BANK_RATE_CHANGED_MID_YEAR'
-    | 'CONTRACT_DEFAULT_RATE_NOT_APPLIED' | 'CONTRACT_RATE_NOT_APPLIED' | 'CONTRACT_RATE_FLOOR_AFTER_PERIOD' | 'CONTRACT_RATE_BELOW_LEGAL' | 'FX_TYPE_NAME_MISMATCH' | 'LEGAL_RATE_TRANSITION';
+    | 'CONTRACT_DEFAULT_RATE_NOT_APPLIED' | 'CONTRACT_RATE_NOT_APPLIED' | 'CONTRACT_RATE_FLOOR_AFTER_PERIOD' | 'CONTRACT_RATE_BELOW_LEGAL' | 'FX_TYPE_NAME_MISMATCH' | 'LEGAL_RATE_TRANSITION' | 'INTEREST_CHOICE_RECORDED';
   message: string;
 }
 
@@ -38,14 +39,8 @@ export interface ComparisonNeed {
 
 const percent = (rate: number): string => `%${Number(rateToPercent(rate).toFixed(4)).toString().replace('.', ',')}`;
 const trDate = (iso: string): string => iso.split('-').reverse().join('.');
-/** Formda yazılan tek oranın akdi faiz mi temerrüt faizi mi olduğu kayıtlı değildir (`TEK`). */
-const contractRates = (bucket: ClaimBucket): Array<{ kind: 'AKDI' | 'TEMERRUT' | 'TEK'; annualRate: number }> => {
-  const rows = (bucket.rateSchedule ?? []).flatMap((row) => (row.kind === 'DOVIZ_BANKA' ? [] : [{ kind: row.kind, annualRate: row.annualRate }]));
-  if (rows.length > 0) return rows;
-  return requiresFixedRate(bucket.interestType) && bucket.fixedRate !== undefined ? [{ kind: 'TEK', annualRate: bucket.fixedRate }] : [];
-};
 const LIMIT_NOTE =
-  'İş ticari değilse sınır uygulanır; kredi kartı borcunda bu sınırlar yerine 5464 sayılı Kanun m.26 geçerlidir. Oran kendiliğinden düşürülmedi, avukat incelemesi gerekir.';
+  'İş ticari değilse sınır uygulanır; kredi kartı borcunda bu sınırlar yerine 5464 sayılı Kanun m.26 geçerlidir. Oran kendiliğinden düşürülmedi; alacak kalemindeki "Faiz karşılaştırması" iki tutarı gösterir ve gerekçeli seçim ister.';
 /** 7589 sayılı Kanun m.10 ve m.26: 3095 m.1'in yeni hâli yayım gününde yürürlüğe girdi (RG 31.07.2026, 33326). */
 export const LEGAL_RATE_CHANGE_DAY = '2026-07-31';
 const TRANSITION_NOTE =
@@ -122,7 +117,9 @@ export function rateWarnings(
 
     if (bucket.interestType === InterestTypeCode.LEGAL_3095 && start < LEGAL_RATE_CHANGE_DAY && end > LEGAL_RATE_CHANGE_DAY) add('LEGAL_RATE_TRANSITION', TRANSITION_NOTE);
 
-    const agreed = contractRates(bucket);
+    // Tek oranın türü avukat seçiminde yazılıysa sınır o türe göre ölçülür
+    const rateKind = bucket.interestChoice?.rateKind;
+    const agreed = contractRates(bucket).map((row) => (row.kind === 'TEK' && rateKind ? { ...row, kind: rateKind } : row));
     const legalRates = comparison.filter((rate) => rate.interestType === InterestTypeCode.LEGAL_3095);
     const defaults = agreed.filter((row) => row.kind === 'TEMERRUT').map((row) => row.annualRate);
     if (defaults.length > 0 && !requiresFixedRate(bucket.interestType)) {
@@ -150,7 +147,9 @@ export function rateWarnings(
         add('CONTRACT_RATE_BELOW_LEGAL', `Yazılı sözleşme oranı (${percent(lower.own.annualRate)}) ${trDate(lower.day)} gününde kanuni faiz oranının (${percent(lower.legal.annualRate)}) altında ve ayrı bir temerrüt oranı yazılı değil. Bu oran temerrüt için kararlaştırılmadıysa kanuni faiz istenebilir; oran değiştirilmedi.`);
       }
     }
-    if (agreed.length > 0) {
+    if (agreed.length > 0 && writtenRateDeclared(bucket)) {
+      add('INTEREST_CHOICE_RECORDED', 'Sözleşme oranı, işin iki tarafın da ticari işletmesiyle ilgili olduğu beyanına dayanan avukat seçimiyle uygulandı (TTK m.8/1). Türk Borçlar Kanunu m.88 ve m.120 sınırının ticari işte de uygulandığını söyleyen Yargıtay kararı vardır (6. HD, 25.02.2015, E. 2015/1512, K. 2015/1793).');
+    } else if (agreed.length > 0) {
       const day = bornOn(bucket.id) ?? bucket.startDate;
       const legal = rateRowOn(day, legalRates);
       if (!legal) {
@@ -187,7 +186,11 @@ export function rateWarnings(
         const other = rateRowOn(day, avans);
         return own && other && own.annualRate < other.annualRate;
       });
-      if (lower) add('TTK_1530_BELOW_AVANS', `TTK m.1530 oranı ${trDate(lower)} gününden itibaren avans faizi oranının altında; avans faizi istenmesi alacaklı lehine olabilir.`);
+      if (lower && bucket.interestChoice?.chosen === 'TTK_1530') {
+        add('INTEREST_CHOICE_RECORDED', `TTK m.1530 oranı ${trDate(lower)} gününden itibaren avans faizi oranının altında; avukat TTK m.1530 oranını gerekçesiyle seçti.`);
+      } else if (lower) {
+        add('TTK_1530_BELOW_AVANS', `TTK m.1530 oranı ${trDate(lower)} gününden itibaren avans faizi oranının altında; avans faizi istenmesi alacaklı lehine olabilir. Alacak kalemindeki "Faiz karşılaştırması" iki tutarı ve farkı gösterir.`);
+      }
     }
   }
   return out;

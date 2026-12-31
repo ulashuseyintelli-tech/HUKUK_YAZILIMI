@@ -58,6 +58,17 @@ describe("kalem alanı değişikliği özeti", () => {
     expect(projectClaimItemUpdate(intent({ ttk1530Terms: { ...terms, creditorPerformed: false } }), {}).kind).toBe("unsafe");
   });
 
+  it("avukatın faiz seçimi tutarlar, beyan, gerekçe ve dayanakla yazılır; bilinmeyen seçim özetlenmez", () => {
+    const choice = {
+      kind: "TBK_SINIR", chosen: "SINIR_ORANI", reason: "Sentetik gerekçe metni", sourceReference: "Sözleşme m.7", bothMerchants: false, rateKind: "TEMERRUT", maxRatePercent: 48,
+      asOfDate: "2025-07-01", compared: [{ code: "YAZILI_ORAN", interest: 60000 }, { code: "SINIR_ORANI", interest: null }], decidedById: "u1", decidedAt: "2025-07-01T09:00:00.000Z",
+    };
+    expect(values(projectClaimItemUpdate(intent({ interestChoice: choice }), {}))).toMatchObject({
+      "Avukatın faiz seçimi": "Boş → Kanuni sınırdaki oran seçildi; 01.07.2025 gününe kadar faiz: Sözleşmedeki yazılı oran 60000 TL, Kanuni sınırdaki oran hesaplanamadı; iş iki tarafın ticari işi değil; yazılı oran: Temerrüt faizi; gerekçe: Sentetik gerekçe metni (Sözleşme m.7)",
+    });
+    expect(projectClaimItemUpdate(intent({ interestChoice: { ...choice, chosen: "BASKA" } }), {}).kind).toBe("unsafe");
+  });
+
   it("ilam faizinin dayanağı önce → sonra yazılır", () => {
     expect(values(projectClaimItemUpdate(intent({ judgmentInterestSource: "Sentetik ilam fıkra 3" }), {}))).toMatchObject({
       "Yasal faizden başka türün ilamdaki yeri": "Boş → Sentetik ilam fıkra 3",

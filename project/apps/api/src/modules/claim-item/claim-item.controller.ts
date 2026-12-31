@@ -9,12 +9,14 @@ import {
   Optional,
   Param,
   Query,
+  ServiceUnavailableException,
   UseGuards,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { caseRecoveryHidden, hideClaimRecovery } from '../work-scope-permission/case-recovery-scope';
 import { toTurkeyCalendarDay } from '../../common/turkey-calendar';
 import { calendarDayInput } from '../../common/calendar-day-input';
+import { ClaimInterestChoiceService } from './claim-interest-choice.service';
 import { ClaimItemService } from './claim-item.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
@@ -46,6 +48,7 @@ export class ClaimItemController {
     private readonly service: ClaimItemService,
     // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (eksikse kapalı).
     @Optional() private readonly prisma?: PrismaService,
+    @Optional() private readonly interestChoice?: ClaimInterestChoiceService,
   ) {}
 
   // Alacak kalemi oluştur
@@ -86,6 +89,15 @@ export class ClaimItemController {
     return { success: true, data: (await caseRecoveryHidden(this.prisma, tenantId, actorUserId, data?.caseId)) ? hideClaimRecovery(data) : data };
   }
 
+
+  // S23: iki faiz hesabı ve farkı; yalnız hesaplar, hiçbir şey yazmaz.
+  @Get(':id/interest-alternatives')
+  @ClientFinanceScoped('claimItem', 'id') // hesap tahsilatı düşer; müvekkil mali izni ister
+  @CaseViewScopedByObject('claimItem', 'id')
+  async interestAlternatives(@CurrentUser('tenantId') tenantId: string, @Param('id') id: string, @Query('asOfDate') asOfDate?: string) {
+    if (!this.interestChoice) throw new ServiceUnavailableException('Faiz hesabı şu anda yapılamıyor.');
+    return { success: true, data: await this.interestChoice.alternatives(tenantId, id, calendarDayInput(asOfDate)) };
+  }
 
   // Alacak kalemi güncelle
   @Put(':id')

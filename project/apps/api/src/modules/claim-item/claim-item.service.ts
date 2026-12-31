@@ -57,6 +57,7 @@ import {
 } from './claim-item-lifecycle-contract';
 import { throwClaimItemFormationContextRequired } from './claim-item-formation-containment';
 import { buildClaimSummaryCurrencyStatus, sumClaimSummaryTotals } from './claim-summary-currency';
+import { ClaimInterestChoiceService } from './claim-interest-choice.service';
 import { CekAutoGenerateFormationService } from './formation-cek/cek-auto-generate-formation.service';
 import { caseRecoveryHidden, DEMANDED_CLAIM_STATUSES, hideClaimRecovery, isDemandedClaim } from '../work-scope-permission/case-recovery-scope';
 import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
@@ -86,6 +87,7 @@ export class ClaimItemService {
     @Optional() private claimItemWriterRouter?: ClaimItemWriterRouterService,
     @Optional() private domainEventIngest?: DomainEventIngestService,
     @Optional() private cekFormation?: CekAutoGenerateFormationService,
+    @Optional() private interestChoice?: ClaimInterestChoiceService,
   ) {}
 
   // ==================== CRUD İŞLEMLERİ ====================
@@ -321,6 +323,15 @@ export class ClaimItemService {
     if (!database) await assertClientFinanceVisible(this.prisma, tenantId, actorUserId, { cases: { id: existing.caseId } });
     assertInvoiceClaimItemTypeTransitionAllowed(existing, dto.itemType);
     this.assertUpdateInvariants(existing, dto);
+    if ('interestChoice' in patch) {
+      if (database || !this.interestChoice) throw new BadRequestException('Faiz seçimi yalnız açılmış dosyanın alacak kaleminde yapılır.');
+      // Tür, oran ve karşılaştırılan tutarlar sunucuda türetilir; emredici sınırı aşan seçim burada reddedilir.
+      const derived = await this.interestChoice.derivePatch(tenantId, actorUserId, existing, patch);
+      for (const key of Object.keys(patch)) delete patch[key];
+      Object.assign(patch, derived);
+    } else if (existing.interestChoice && this.interestChoice) {
+      await this.interestChoice.assertMandatoryLimit(tenantId, existing, patch);
+    }
     await this.normalizeRateRecords(tenantId, existing, patch, database);
     normalizeFeeDay(patch, patch.itemType ?? existing.itemType, turkeyCalendarDate(new Date()));
     await this.assertNoActiveLiabilitySelectionForLegacyPatch(tenantId, id, patch, database);
@@ -1494,6 +1505,7 @@ export class ClaimItemService {
       paymentConversions: item.paymentConversions ?? null,
       // Yalnız doluysa: bu alan eklenmeden önce açılmış taleplerin görüntüsü aynı kalır
       ...(item.ttk1530Terms == null ? {} : { ttk1530Terms: item.ttk1530Terms }),
+      ...(item.interestChoice == null ? {} : { interestChoice: item.interestChoice }),
       ...(item.judgmentInterestSource == null ? {} : { judgmentInterestSource: item.judgmentInterestSource }),
       issueDate: this.toSnapshotDate(item.issueDate),
       issueDateSource: issueDateSourceOf(item.metadata),

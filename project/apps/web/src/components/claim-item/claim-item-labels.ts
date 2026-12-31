@@ -105,6 +105,14 @@ export const OPENING_LIABILITY_KIND_LABELS: Record<string, string> = {
   TUTARLA_SINIRLI: "Tutarla sınırlı",
 };
 
+/** Avukatın seçebileceği faiz hesapları (sunucu: interest-choice.ts). */
+export const INTEREST_CHOICE_LABELS: Record<string, string> = {
+  TTK_1530: "TTK m.1530 geç ödeme faizi",
+  AVANS: "Avans faizi",
+  YAZILI_ORAN: "Sözleşmedeki yazılı oran",
+  SINIR_ORANI: "Kanuni sınırdaki oran",
+};
+
 /** TTK m.1530 koşul kaydındaki seçimler (sunucu: ttk1530-terms.ts). */
 export const TTK1530_SUBJECT_LABELS: Record<string, string> = { MAL: "Mal", HIZMET: "Hizmet", ESER: "Eser" };
 export const TTK1530_BASIS_LABELS: Record<string, string> = {

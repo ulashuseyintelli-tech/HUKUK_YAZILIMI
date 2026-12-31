@@ -266,6 +266,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /claim-items", "KAPILI", ""],
     ["GET /claim-items/case/:caseId", "KAPILI", ""],
     ["GET /claim-items/:id", "KAPILI", ""],
+    ["GET /claim-items/:id/interest-alternatives", "KAPILI", ""],
     ["POST /claim-items/auto-generate", "KAPILI", ""],
     ["POST /claim-items/calculate-interest", "DOSYA_DISI", "saf hesap"],
     ["POST /claim-items/cek-formation/preview", "DOSYA_DISI", "saf hesap"],

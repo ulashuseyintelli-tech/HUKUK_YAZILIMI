@@ -31,6 +31,7 @@ const DOVIZ = bolum(CASE_SECTIONS.DOVIZ);
 const ORAN_CIZELGESI: ReasonGuide = { metin: "Alacak Kalemleri, Oran çizelgesi: dönemi, oranı ve kaynağını yazın.", hedef: KALEMLER };
 const ILAM_FAIZI: ReasonGuide = { metin: "Alacak Kalemleri, Düzenle: yasal faizi seçin. İlam bu kaleme açıkça başka tür yazıyorsa İlam faizi alanına hükümdeki yerini yazın.", hedef: KALEMLER };
 const TTK1530_KOSULLARI: ReasonGuide = { metin: "Alacak Kalemleri, TTK 1530 koşulları: tarafları, tedariki, ifayı ve ödeme gününü yazın. Koşullar yoksa başka bir faiz türü seçin.", hedef: KALEMLER };
+const FAIZ_SECIMI: ReasonGuide = { metin: "Alacak Kalemleri, Faiz karşılaştırması: iki hesabı karşılaştırıp gerekçesiyle seçin.", hedef: KALEMLER };
 const EKSIK_ORAN: ReasonGuide = { metin: "Sözleşme oranında eksik dönemi Alacak Kalemleri, Oran çizelgesi alanına yazın. Resmî oran eksikse büronun mali yetki sahibi Ayarlar > Faiz Oranları ekranında onaylar.", hedef: KALEMLER };
 const ODEME_KURU: ReasonGuide = { metin: "Alacak Kalemleri, Ödeme kuru: ödemenin kur gününü, kuru ve kaynağını yazın.", hedef: KALEMLER };
 const KALEM_GUNU: ReasonGuide = { metin: "Alacak Kalemleri, Kalemin günü: masrafın ya da yan alacağın gününü ve dayanağını yazın.", hedef: KALEMLER };
@@ -54,6 +55,7 @@ const BY_CODE: Readonly<Record<string, ReasonGuide | null>> = {
   CONTRACT_RATE_PERIODS_OVERLAP: ORAN_CIZELGESI,
   JUDGMENT_FEE_TYPE_UNCONFIRMED: ILAM_FAIZI,
   TTK1530_TERMS_MISSING: TTK1530_KOSULLARI,
+  CONTRACT_RATE_OVER_MANDATORY_LIMIT: FAIZ_SECIMI,
   RATE_COVERAGE_MISSING: EKSIK_ORAN,
   PAYMENT_CONVERSION_REQUIRED: ODEME_KURU,
   FEE_DAY_MISSING: KALEM_GUNU,
@@ -121,6 +123,7 @@ const BY_TEXT: ReadonlyArray<[RegExp, ReasonGuide]> = [
   [/döviz alacağının faiz oranı ve yazılı kaynağı|temerrüt faizinin dönemleri çakışıyor/, ORAN_CIZELGESI],
   [/yasal faizden başka/, ILAM_FAIZI],
   [/TTK m\.1530 (faizinin )?koşulları/, TTK1530_KOSULLARI],
+  [/Faiz karşılaştırması/, FAIZ_SECIMI],
   [/bir bölümü için oran kayıtlı değil/, EKSIK_ORAN],
   [/ödeme günü kuru/, ODEME_KURU],
   [/(yan alacağın|kalemin) günü yazılmamış/, KALEM_GUNU],

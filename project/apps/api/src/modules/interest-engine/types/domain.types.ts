@@ -120,6 +120,16 @@ export const ClaimBucketSchema = z.object({
       sourceReference: z.string().min(1),
     })
     .optional(),
+  /** Avukatın kayıtlı faiz seçimi. Kural: calc-prep/interest-choice.ts. */
+  interestChoice: z
+    .object({
+      kind: z.enum(['TTK1530_AVANS', 'TBK_SINIR']),
+      chosen: z.enum(['TTK_1530', 'AVANS', 'YAZILI_ORAN', 'SINIR_ORANI']),
+      bothMerchants: z.boolean().nullable(),
+      rateKind: z.enum(['AKDI', 'TEMERRUT']).nullable(),
+      maxRatePercent: z.number().nullable(),
+    })
+    .optional(),
   // Strategy selection hint
   claimType: z.string().optional(), // e.g., 'CEK', 'BONO', 'POLICE', 'KIRA', etc.
   // PR-X1: cost-inclusive balance — masraf (costs) ve fer'i (ancillaries) slotları.

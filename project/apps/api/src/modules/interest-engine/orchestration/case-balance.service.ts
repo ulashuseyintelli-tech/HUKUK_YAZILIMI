@@ -24,6 +24,7 @@ import { ClaimItemStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { RateProviderService, rateAppliesToCurrency } from '../rates/rate-provider.service';
 import { InterestRateUnavailableError } from '../rates/interest-rate-unavailable';
+import { rateRowOn } from '../rates/rate-selection';
 import { InterestEngineService } from '../interest-engine.service';
 import { assembleClaimBuckets } from '../assembler/claim-bucket-assembler';
 import type { AssemblerDiagnostic, ClaimBucketAssemblyResult, ClaimItemInput, PrincipalCarryItem } from '../assembler/claim-bucket-assembler';
@@ -57,6 +58,7 @@ import { judgmentFeeTypeUnconfirmed, judgmentItemWarnings, needsFinality } from 
 import { checkPrincipalRecords } from './principal-record-check';
 import { splitRecordedInterest } from './recorded-interest';
 import { applyPaymentConversions, type ConvertedPaymentSource } from './payment-conversion';
+import { mandatoryLimitStop } from '../calc-prep/interest-choice';
 import { comparisonNeeds, contractPeriodOverlap, overlapMessage, rateWarnings } from '../calc-prep/rate-warnings';
 import { toEntityRate } from '../rates/to-entity-rate';
 import { RateEntry, RateSourceType } from '../rates/rate-entry.entity';
@@ -473,6 +475,7 @@ export class CaseBalanceService {
    * - BalanceShadowCompareService.compare() → summary-engine vs computeBalance read-only gözlem
    * - CaseService.getCalculationSummary() → GET /cases/:id/calculation-summary (canonicalShadow + additive compatibility adapter)
    * - assessAccruedInterestCoverage() → YR-4 mahsup kararı; `excludeCollectionId` ölçülen ödemenin kendisini dışarıda bırakır
+   * - ClaimInterestChoiceService → `itemOverrides`: aynı dosyanın bir kalemi başka tür / oranla (yazılmadan) hesaplanır (S23)
    * - ClientStatementService.loadAccruedInterest() / collectNativeClientLevel() → informational interest; E2 passes its source transaction
    * </remarks>
    */
@@ -481,13 +484,13 @@ export class CaseBalanceService {
     caseId: string,
     requestedDay: string,
     readContext?: Prisma.TransactionClient,
-    options: { excludeCollectionId?: string } = {},
+    options: { excludeCollectionId?: string; itemOverrides?: ReadonlyMap<string, Partial<ClaimItemInput>> } = {},
   ): Promise<CaseBalanceResult> {
     const asOfDate = requireCalendarDay(requestedDay);
     // Alacak, tahsilat ve oranlar tek okuma anından gelir; arada değişen kayıt eski ve yeni haliyle karışmaz.
     // Çağıranın kendi işlemi varsa onun okuma anı geçerlidir.
     if (!readContext && this.prisma.$transaction) {
-      return this.prisma.$transaction((tx) => this.computeCaseBalance(tenantId, caseId, asOfDate, tx), {
+      return this.prisma.$transaction((tx) => this.computeCaseBalance(tenantId, caseId, asOfDate, tx, options), {
         isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 15_000, timeout: 30_000,
       });
     }
@@ -570,7 +573,7 @@ export class CaseBalanceService {
     }));
 
     // 3. Assemble (G4a)
-    const itemInputs = claimItems.map((ci) => toClaimItemInput(ci, policyHoldClaimItemIds));
+    const itemInputs = claimItems.map((ci) => ({ ...toClaimItemInput(ci, policyHoldClaimItemIds), ...options.itemOverrides?.get(ci.id) }));
     const assembled = assembleClaimBuckets(itemInputs, {
       interestType: caseRow.interestType ?? null,
       interestStartDate: toISO(caseRow.interestStartDate),
@@ -947,6 +950,23 @@ export class CaseBalanceService {
         const comparison: RateEntry[] = [];
         for (const need of comparisonNeeds(group.buckets, bornOn, asOfDate)) {
           comparison.push(...(await this.fetchRates({ ...need, currency: 'TRY', tenantId }, readContext)));
+        }
+        const legalRates = comparison.filter((row) => row.interestType === InterestTypeCode.LEGAL_3095);
+        const overLimit = group.buckets.flatMap((bucket) => {
+          const message = mandatoryLimitStop(bucket, rateRowOn(bornOn(bucket.id) ?? bucket.startDate, legalRates)?.annualRate ?? null);
+          return message ? [{ bucket, message }] : [];
+        });
+        if (overLimit.length > 0) {
+          for (const { bucket, message } of overLimit) {
+            perCurrency.push({ currency: group.currency, code: 'CONTRACT_RATE_OVER_MANDATORY_LIMIT', message: `Kalem ${bucket.id}: ${message}` });
+          }
+          const stopped = new Set(overLimit.map(({ bucket }) => bucket.id));
+          currencyResults.push({
+            currency: group.currency, result: null, skippedReason: 'INTEREST_UNRESOLVED',
+            grossPrincipal: principalSum(group.buckets.filter((bucket) => !stopped.has(bucket.id))),
+            unsimulatedPrincipal: principalSum(group.buckets.filter((bucket) => stopped.has(bucket.id))),
+          });
+          continue;
         }
         warnings.push(...rateWarnings(group.buckets, rates, comparison, bornOn, asOfDate));
         const request: CalculationRequest = {

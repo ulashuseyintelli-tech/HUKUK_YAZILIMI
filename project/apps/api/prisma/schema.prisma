@@ -6475,6 +6475,8 @@ model ClaimItem {
   paymentConversions   Json?
   // TTK m.1530 faizinin koşul kaydı (tek nesne). Biçim ve kural: interest-engine/calc-prep/ttk1530-terms.ts. Aynı onaylı yol.
   ttk1530Terms         Json?
+  // Avukatın iki faiz hesabı arasındaki gerekçeli seçimi (S23). Biçim ve kural: interest-engine/calc-prep/interest-choice.ts. Aynı onaylı yol.
+  interestChoice       Json?
   // İlam vekâlet ücreti / yargılama giderine yasal faizden başka tür yazan hüküm fıkrası. Boşsa o türle hesap yapılmaz.
   judgmentInterestSource String?
 

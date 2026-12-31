@@ -14,6 +14,7 @@ import { InterestTypeCode } from '@prisma/client';
 import type { ClaimSummaryCurrencyStatus, ClaimSummaryTotals } from '../claim-summary-currency';
 import { AttorneyFeeBasis } from '../attorney-fee-basis';
 import { CLAIM_RATE_KINDS, type ClaimRateKind } from '../../interest-engine/calc-prep/claim-rate-records';
+import { CONTRACT_RATE_KINDS, INTEREST_CHOICES, type ContractRateKind, type InterestChoiceCode } from '../../interest-engine/calc-prep/interest-choice';
 import { TTK1530_BASES, TTK1530_SUBJECTS } from '../../interest-engine/calc-prep/ttk1530-terms';
 import { IsKurusAmount } from '../claim-amount.validator';
 import { IsClaimDescription } from '../claim-description.validator';
@@ -247,6 +248,28 @@ export class Ttk1530TermsDto {
   sourceReference: string;
 }
 
+// İki faiz hesabı arasındaki gerekçeli seçim (S23). Tür / oran alanlarını sunucu türetir; istemci tutar gönderemez.
+export class InterestChoiceDto {
+  @IsIn(INTEREST_CHOICES)
+  chosen: InterestChoiceCode;
+
+  @IsString()
+  reason: string;
+
+  @IsString()
+  sourceReference: string;
+
+  /** Yalnız TBK sınırında: iş iki tarafın da ticari işletmesiyle ilgili mi. */
+  @IsOptional()
+  @IsBoolean()
+  bothMerchants?: boolean;
+
+  /** Yalnız kalemin tek oranı varsa: bu oran akdi faiz mi temerrüt faizi mi. */
+  @IsOptional()
+  @IsIn(CONTRACT_RATE_KINDS)
+  rateKind?: ContractRateKind;
+}
+
 // Alacak Kalemi Güncelleme DTO
 export class UpdateClaimItemDto {
   @IsOptional()
@@ -319,6 +342,12 @@ export class UpdateClaimItemDto {
   @ValidateNested()
   @Type(() => Ttk1530TermsDto)
   ttk1530Terms?: Ttk1530TermsDto | null;
+
+  // İki faiz hesabı arasındaki gerekçeli seçim; tek başına gönderilir. Onaya gider.
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => InterestChoiceDto)
+  interestChoice?: InterestChoiceDto;
 
   // İlam fer'isine yasal faizden başka tür yazan hüküm fıkrası; boş metin kaydı kaldırır. Onaya gider.
   @IsOptional()

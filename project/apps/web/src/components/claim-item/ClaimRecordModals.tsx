@@ -37,11 +37,13 @@ export interface ClaimRecordItem {
   paymentConversions?: StoredPaymentConversion[] | null;
   ttk1530Terms?: StoredTtk1530Terms | null;
   judgmentInterestSource?: string | null;
+  /** Avukatın kayıtlı faiz seçimi (S23). */
+  interestChoice?: { chosen: string; reason: string } | null;
   issueDate?: string | null;
   metadata?: { issueDateSource?: unknown } | null;
 }
 
-interface ModalProps {
+export interface ModalProps {
   item: ClaimRecordItem;
   /** Pencere başlığında görünen kalem adı. */
   kalemAdi: string;
@@ -53,7 +55,7 @@ interface ModalProps {
 const ALAN = "w-full rounded border px-2 py-1.5 text-xs";
 
 /** Ortak pencere: gönderir, sunucunun ret nedenini yazar. Kayıt ikinci kişinin onayıyla değişir. */
-function KayitPenceresi({ item, kalemAdi, onClose, onRequested, baslik, aciklama, govde, children }: ModalProps & {
+export function KayitPenceresi({ item, kalemAdi, onClose, onRequested, baslik, aciklama, govde, children }: ModalProps & {
   baslik: string;
   aciklama: string;
   /** İstek gövdesi ya da kullanıcıya yazılacak hata. */

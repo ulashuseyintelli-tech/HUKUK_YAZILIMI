@@ -1,0 +1,240 @@
+import { BadRequestException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
+import { InterestTypeCode, rateToPercent, requiresFixedRate } from '@shared/types';
+import { turkeyCalendarDate } from '../../common/turkey-calendar';
+import { PrismaService } from '../../prisma/prisma.service';
+import type { ClaimItemInput } from '../interest-engine/assembler/claim-bucket-assembler';
+import { ClaimRateRecordError, parseClaimRateSchedule, reference, toBucketRateSchedule, type ClaimRateRow } from '../interest-engine/calc-prep/claim-rate-records';
+import {
+  CONTRACT_RATE_KINDS,
+  LIMIT_FACTOR,
+  choiceReason,
+  exceededLimits,
+  parseInterestChoice,
+  percentText,
+  type ContractRateKind,
+  type ExceededLimit,
+  type InterestChoice,
+  type InterestChoiceCode,
+} from '../interest-engine/calc-prep/interest-choice';
+import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
+import { filingDayOf, toISO, toNum } from '../interest-engine/orchestration/claim-item-input';
+import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
+import { mapPersistedInterestTypeCode } from '../interest-engine/mapping/interest-type-bridge';
+import type { InterestChoiceDto } from './dto/claim-item.dto';
+
+export interface InterestAlternative {
+  code: InterestChoiceCode;
+  /** Yalnız SINIR_ORANI: hangi sınır (tek oranlı kalemde avukat söyler). */
+  rateKind: ContractRateKind | null;
+  /** Yalnız TBK sınırında: uygulanacak en yüksek yazılı oran (yüzde). */
+  ratePercent: number | null;
+  /** Kalemin hesap gününe kadarki faizi; hesaplanamadıysa null. */
+  interest: number | null;
+}
+
+export interface InterestAlternatives {
+  kind: InterestChoice['kind'] | null;
+  asOfDate: string;
+  /** Karşılaştırma yoksa sade nedeni. */
+  reason: string | null;
+  /** Kalemin tek oranının akdi mi temerrüt faizi mi olduğu sorulacak mı. */
+  rateKindRequired: boolean;
+  alternatives: InterestAlternative[];
+  /** En yüksek ile en düşük faiz arasındaki fark; biri hesaplanamadıysa null. */
+  difference: number | null;
+}
+
+interface Plan {
+  kind: InterestChoice['kind'];
+  options: Array<Omit<InterestAlternative, 'interest'> & { override: Partial<ClaimItemInput>; patch: Record<string, unknown> }>;
+  rateKindRequired: boolean;
+  maxRatePercent: number | null;
+  /** TBK sınırı: söylenen türe göre aşım. */
+  exceeded: (kind: ContractRateKind | null) => ExceededLimit[];
+}
+
+const percentOf = (rate: number): number => Number(rateToPercent(rate).toFixed(6));
+const limitError = (over: ExceededLimit): BadRequestException =>
+  new BadRequestException({
+    code: 'EMREDICI_SINIR_ASILAMAZ',
+    message: `Yazılı ${LIMIT_FACTOR[over.kind].label} faiz oranı Türk Borçlar Kanunu ${LIMIT_FACTOR[over.kind].article} sınırını (${percentText(over.limit)}) aşıyor. İş iki tarafın da ticari işletmesiyle ilgili olmadığından bu oran yazılamaz.`,
+  });
+const kurus = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100;
+
+/**
+ * S23-A: iki faiz hesabını ve farkını gösterir, avukatın gerekçeli seçimini denetleyip yazılacak alanlara çevirir. Kural:
+ * interest-engine/calc-prep/interest-choice.ts. Hiçbir şey yazmaz; yazım iki kişi onayından geçer.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - ClaimItemController.interestAlternatives() → GET /claim-items/:id/interest-alternatives
+ * - ClaimItemService.updateFromUser() → PUT /claim-items/:id (`interestChoice`)
+ * </remarks>
+ */
+@Injectable()
+export class ClaimInterestChoiceService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly moduleRef: ModuleRef,
+  ) {}
+
+  /** Hesap motoru çalışma anında bulunur (ClaimItemModule, InterestEngineModule'ü içe aktarmaz); yoksa karşılaştırma ve seçim kapalıdır. */
+  private engine(): { balance: CaseBalanceService; rates: RateProviderService } {
+    try {
+      return { balance: this.moduleRef.get(CaseBalanceService, { strict: false }), rates: this.moduleRef.get(RateProviderService, { strict: false }) };
+    } catch {
+      throw new ServiceUnavailableException('Faiz hesabı şu anda yapılamıyor; seçim kaydedilmedi.');
+    }
+  }
+
+  async alternatives(tenantId: string, claimItemId: string, asOfDate = turkeyCalendarDate(new Date())): Promise<InterestAlternatives> {
+    const item = await this.prisma.claimItem.findFirst({ where: { id: claimItemId, tenantId } });
+    if (!item) throw new NotFoundException('Alacak kalemi bulunamadı');
+    const plan = await this.plan(tenantId, item);
+    if (typeof plan === 'string') return { kind: null, asOfDate, reason: plan, rateKindRequired: false, alternatives: [], difference: null };
+    const alternatives: InterestAlternative[] = [];
+    for (const { override, patch: _patch, ...option } of plan.options) {
+      alternatives.push({ ...option, interest: await this.interestOf(tenantId, item, asOfDate, override) });
+    }
+    const amounts = alternatives.map((row) => row.interest);
+    return {
+      kind: plan.kind,
+      asOfDate,
+      reason: null,
+      rateKindRequired: plan.rateKindRequired,
+      alternatives,
+      difference: amounts.some((amount) => amount === null) ? null : kurus(Math.max(...(amounts as number[])) - Math.min(...(amounts as number[]))),
+    };
+  }
+
+  /** Seçimi denetler ve onay talebine yazılacak alanları döner. Seçim başka değişiklikle birlikte gönderilemez. */
+  async derivePatch(tenantId: string, actorUserId: string, item: any, patch: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (Object.keys(patch).length !== 1) throw new BadRequestException('Faiz seçimi başka bir değişiklikle birlikte gönderilemez.');
+    const input = patch.interestChoice as InterestChoiceDto | null;
+    if (!input) throw new BadRequestException('Faiz seçimi boş olamaz.');
+    let reason: string;
+    let sourceReference: string;
+    try {
+      reason = choiceReason(input.reason);
+      sourceReference = reference(input.sourceReference);
+    } catch (error) {
+      if (error instanceof ClaimRateRecordError) throw new BadRequestException(error.message);
+      throw error;
+    }
+    const plan = await this.plan(tenantId, item);
+    if (typeof plan === 'string') throw new BadRequestException(plan);
+    const limit = plan.kind === 'TBK_SINIR';
+    const rateKind = limit && plan.rateKindRequired ? (input.rateKind ?? null) : null;
+    if (limit && typeof input.bothMerchants !== 'boolean') {
+      throw new BadRequestException('İşin iki tarafın da ticari işletmesiyle ilgili olup olmadığını belirtin.');
+    }
+    if (limit && plan.rateKindRequired && !rateKind) throw new BadRequestException('Yazılı oranın akdi faiz mi temerrüt faizi mi olduğunu belirtin.');
+    if (input.chosen === 'YAZILI_ORAN' && limit && !input.bothMerchants) {
+      const [over] = plan.exceeded(rateKind);
+      if (over) throw limitError(over);
+    }
+    const chosen = plan.options.find((option) => option.code === input.chosen && (option.code !== 'SINIR_ORANI' || option.rateKind === rateKind));
+    if (!chosen) throw new BadRequestException('Seçilen hesap bu alacak kaleminde yok.');
+    const now = new Date();
+    const asOfDate = turkeyCalendarDate(now);
+    const { alternatives } = await this.alternatives(tenantId, item.id, asOfDate);
+    const choice: InterestChoice = {
+      kind: plan.kind,
+      chosen: chosen.code,
+      reason,
+      sourceReference,
+      bothMerchants: limit ? (input.bothMerchants as boolean) : null,
+      rateKind,
+      maxRatePercent: limit ? chosen.ratePercent : null,
+      asOfDate,
+      compared: alternatives.filter((row) => !row.rateKind || row.rateKind === rateKind).map(({ code, interest }) => ({ code, interest })),
+      decidedById: actorUserId,
+      decidedAt: now.toISOString(),
+    };
+    return { ...chosen.patch, interestChoice: choice };
+  }
+
+  /**
+   * İşin iki tarafın ticari işi olmadığı kaydedilmiş kalemde oran, sonraki olağan değişiklikle de emredici sınırın üstüne
+   * çıkarılamaz.
+   *
+   * <remarks>Çağrıldığı yerler: ClaimItemService.updateFromUser() → PUT /claim-items/:id</remarks>
+   */
+  async assertMandatoryLimit(tenantId: string, item: any, patch: Record<string, unknown>): Promise<void> {
+    const choice = parseInterestChoice(item.interestChoice);
+    if (choice?.kind !== 'TBK_SINIR' || choice.bothMerchants) return;
+    if (!['interestTypeCode', 'interestType', 'interestRate', 'interestRateSchedule', 'issueDate', 'interestStartDate'].some((field) => field in patch)) return;
+    const plan = await this.plan(tenantId, { ...item, ...patch });
+    const over = typeof plan === 'string' ? undefined : plan.exceeded(choice.rateKind)[0];
+    if (over) throw limitError(over);
+  }
+
+  /** Kalemde karşılaştırılacak iki hesap ya da neden olmadığı. */
+  private async plan(tenantId: string, item: any): Promise<Plan | string> {
+    if (item.currency !== 'TRY') return 'Bu karşılaştırma yalnız Türk Lirası alacakta yapılır.';
+    if (item.interestAccrualStatus !== 'ACCRUES' || !item.interestTypeCode) return 'Kalemde işleyen bir faiz seçilmemiş.';
+    const code = mapPersistedInterestTypeCode(item.interestTypeCode) as InterestTypeCode;
+
+    if (code === InterestTypeCode.TTK_1530 || (code === InterestTypeCode.COMMERCIAL_AVANS_3095_2_2 && item.ttk1530Terms != null)) {
+      if (item.ttk1530Terms == null) return 'Önce TTK 1530 koşullarını kaydedin.';
+      const option = (choice: 'TTK_1530' | 'AVANS', type: InterestTypeCode) => ({
+        code: choice, rateKind: null, ratePercent: null, override: { interestTypeCode: type, interestType: null }, patch: { interestTypeCode: type },
+      });
+      return {
+        kind: 'TTK1530_AVANS', rateKindRequired: false, maxRatePercent: null, exceeded: () => [],
+        options: [option('TTK_1530', InterestTypeCode.TTK_1530), option('AVANS', InterestTypeCode.COMMERCIAL_AVANS_3095_2_2)],
+      };
+    }
+
+    if (!requiresFixedRate(code)) return 'Bu kalemde karşılaştırılacak ikinci bir faiz hesabı yok.';
+    const rows = parseClaimRateSchedule(item.interestRateSchedule, item.currency);
+    const single = rows.length === 0;
+    const fixed = toNum(item.interestRate);
+    const source = { interestType: code, rateSchedule: toBucketRateSchedule(rows), ...(single && fixed ? { fixedRate: fixed / 100 } : {}) };
+    const caseRow = await this.prisma.case.findFirst({ where: { id: item.caseId, tenantId }, select: { caseDate: true } });
+    const born = toISO(item.issueDate) ?? toISO(item.interestStartDate)
+      ?? (item.interestStartDateProvenance === 'ENFORCEMENT_PROCEEDING_DATE' ? filingDayOf(caseRow?.caseDate) : null);
+    if (!born) return 'Faiz başlangıç günü yazılı olmadığından sözleşme oranının sınırı ölçülemedi.';
+    const [legal] = (await this.engine().rates.getRatesForPeriod({ tenantId, interestType: InterestTypeCode.LEGAL_3095, startDate: born, endDate: born, currency: 'TRY' }))
+      .filter((row) => row.validFrom <= born && (!row.validTo || row.validTo >= born));
+    if (!legal) return 'Alacağın doğduğu günün kanuni oranı kayıtlı olmadığından sözleşme oranının sınırı ölçülemedi.';
+    const exceeded = (kind: ContractRateKind | null) => exceededLimits(source, legal.annualRate, kind);
+    if (exceeded('AKDI').length === 0) return 'Sözleşme oranı Türk Borçlar Kanunu m.88 ve m.120 sınırlarını aşmıyor; ikinci hesap yok.';
+
+    const limitPercent = (kind: ContractRateKind): number => percentOf(legal.annualRate * LIMIT_FACTOR[kind].factor);
+    const highest = Math.max(single ? (fixed as number) : 0, ...rows.filter((row) => row.kind !== 'DOVIZ_BANKA').map((row) => row.annualRatePercent));
+    const declared = (chosen: InterestChoiceCode, rateKind: ContractRateKind | null, maxRatePercent: number) =>
+      ({ kind: 'TBK_SINIR' as const, chosen, bothMerchants: true, rateKind, maxRatePercent });
+    const options: Plan['options'] = [
+      { code: 'YAZILI_ORAN', rateKind: null, ratePercent: highest, override: { interestChoice: declared('YAZILI_ORAN', null, highest) }, patch: {} },
+    ];
+    if (single) {
+      for (const kind of CONTRACT_RATE_KINDS.filter((candidate) => exceeded(candidate).length > 0)) {
+        const rate = limitPercent(kind);
+        options.push({
+          code: 'SINIR_ORANI', rateKind: kind, ratePercent: rate,
+          override: { interestRate: rate, interestChoice: declared('SINIR_ORANI', kind, rate) }, patch: { interestRate: rate },
+        });
+      }
+    } else {
+      const capped = rows.map((row): ClaimRateRow => (row.kind === 'AKDI' || row.kind === 'TEMERRUT'
+        ? { ...row, annualRatePercent: Math.min(row.annualRatePercent, limitPercent(row.kind)) } : row));
+      const rate = Math.max(...capped.map((row) => row.annualRatePercent));
+      options.push({
+        code: 'SINIR_ORANI', rateKind: null, ratePercent: rate,
+        override: { rateSchedule: toBucketRateSchedule(capped), interestChoice: declared('SINIR_ORANI', null, rate) }, patch: { interestRateSchedule: capped },
+      });
+    }
+    return { kind: 'TBK_SINIR', options, rateKindRequired: single, maxRatePercent: highest, exceeded };
+  }
+
+  /** Dosya hesabı, yalnız bu kalemin faizi değiştirilerek; ödemeler ve öbür kalemler aynıdır. */
+  private async interestOf(tenantId: string, item: { id: string; caseId: string; currency: string }, asOfDate: string, override: Partial<ClaimItemInput>): Promise<number | null> {
+    const result = await this.engine().balance.computeCaseBalance(tenantId, item.caseId, asOfDate, undefined, { itemOverrides: new Map([[item.id, override]]) });
+    const row = result.currencyResults.find((entry) => entry.currency === item.currency)?.result;
+    if (!row) return null;
+    const segments = row.segments.filter((segment) => segment.claimBucketId === item.id);
+    return segments.length === 0 ? null : kurus(segments.reduce((sum, segment) => sum + segment.segmentInterest, 0));
+  }
+}

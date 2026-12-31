@@ -99,6 +99,7 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
   "claim-item/claim-item.controller.ts": {
     "GET /claim-items/case/:caseId": "ICERDE",
     "GET /claim-items/:id": "ICERDE",
+    "GET /claim-items/:id/interest-alternatives": "DEKORATOR",
     "GET /claim-items/case/:caseId/summary": "ICERDE",
     "POST /claim-items/case/:caseId/validate": "ICERDE",
     "PUT /claim-items/:id": "claim-item/claim-item.service.ts::updateFromUser",

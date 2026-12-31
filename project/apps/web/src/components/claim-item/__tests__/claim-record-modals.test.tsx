@@ -19,6 +19,7 @@ const ITEMS = [
   { id: "usd", itemType: "PRINCIPAL", amount: 1000, currency: "USD", description: "Sentetik dolar alacağı", interestAccrualStatus: "UNKNOWN" },
   { id: "tl", itemType: "PRINCIPAL", amount: 777.43, currency: "TRY", description: "Sentetik lira alacağı", interestAccrualStatus: "UNKNOWN" },
   { id: "ttk", itemType: "PRINCIPAL", amount: 777.43, currency: "TRY", description: "Sentetik tedarik alacağı", interestAccrualStatus: "ACCRUES", interestTypeCode: "TTK_1530" },
+  { id: "sozlesme", itemType: "PRINCIPAL", amount: 777.43, currency: "TRY", description: "Sentetik sözleşme alacağı", interestAccrualStatus: "ACCRUES", interestTypeCode: "CONTRACTUAL", interestRate: 60 },
   { id: "masraf", itemType: "EXPENSE", amount: 777.43, currency: "TRY", description: "Sentetik masraf", interestAccrualStatus: "NO_INTEREST", noInterestConfirmedById: null },
   { id: "vu", itemType: "ATTORNEY_FEE", amount: 777.43, currency: "TRY", description: "Sentetik vekâlet ücreti", interestAccrualStatus: "NO_INTEREST", noInterestConfirmedById: null, attorneyFeeBasis: null },
   { id: "ilam", itemType: "ATTORNEY_FEE", amount: 777.43, currency: "TRY", description: "Sentetik ilam ücreti", interestAccrualStatus: "ACCRUES", attorneyFeeBasis: "JUDGMENT_AWARDED", interestTypeCode: "COMMERCIAL_AVANS_3095_2_2" },
@@ -115,6 +116,71 @@ describe("TTK 1530 koşulları", () => {
     await waitFor(() => expect(m.put).toHaveBeenCalledWith("/claim-items/ttk", {
       ttk1530Terms: { commercialEnterprises: true, creditorPerformed: true, subject: "HIZMET", basis: "FATURA", basisDate: "2025-01-05", sourceReference: "Sentetik fatura 7" },
     }));
+  });
+});
+
+describe("faiz karşılaştırması (S23)", () => {
+  const cevap = (data: Record<string, unknown>) =>
+    m.get.mockImplementation((url: string) => Promise.resolve({ data: { data: url.endsWith("/interest-alternatives") ? data : url.endsWith("/summary") ? null : ITEMS } }));
+  const hesap = (code: string, interest: number | null, rateKind: string | null = null, ratePercent: number | null = null) => ({ code, interest, rateKind, ratePercent });
+  const TTK = { kind: "TTK1530_AVANS", asOfDate: "2025-01-01", reason: null, rateKindRequired: false, alternatives: [hesap("TTK_1530", 24197.26), hesap("AVANS", 26087.67)], difference: 1890.41 };
+  const SINIR = {
+    kind: "TBK_SINIR", asOfDate: "2025-07-01", reason: null, rateKindRequired: true, difference: 24000,
+    alternatives: [hesap("YAZILI_ORAN", 60000, null, 60), hesap("SINIR_ORANI", 36000, "AKDI", 36), hesap("SINIR_ORANI", 48000, "TEMERRUT", 48)],
+  };
+
+  it("iki tutarı ve farkı gösterir; hesap, gerekçe ve dayanak olmadan göndermez", async () => {
+    cevap(TTK);
+    await ac("ttk", "Faiz karşılaştırması");
+    expect(await screen.findByText("24.197,26 TL")).toBeInTheDocument();
+    expect(screen.getByText("26.087,67 TL")).toBeInTheDocument();
+    expect(screen.getByText("1.890,41 TL")).toBeInTheDocument();
+    gonder();
+    await hata("Uygulanacak hesabı seçin.");
+    fireEvent.click(screen.getByLabelText(/^Avans faizi/));
+    gonder();
+    await hata("gerekçesini yazın");
+    yaz("Gerekçe", "Avans faizi alacaklı lehine");
+    gonder();
+    await hata("Dayanağı yazın");
+    yaz(/^Dayanak/, "Sözleşme m.4");
+    gonder();
+    await waitFor(() => expect(m.put).toHaveBeenCalledWith("/claim-items/ttk", {
+      interestChoice: { chosen: "AVANS", reason: "Avans faizi alacaklı lehine", sourceReference: "Sözleşme m.4" },
+    }));
+  });
+
+  it("sınırı aşan oranda ticari iş sorulur; sunucunun emredici sınır reddi pencerede yazılır", async () => {
+    cevap(SINIR);
+    await ac("sozlesme", "Faiz karşılaştırması");
+    fireEvent.click(await screen.findByLabelText(/^Sözleşmedeki yazılı oran/));
+    gonder();
+    await hata("ticari işletmesiyle ilgili olup olmadığını");
+    yaz(/ticari işletmesiyle ilgili mi/, "HAYIR");
+    expect(screen.getByText(/sınırı aşan yazılı oran seçilemez/)).toBeInTheDocument();
+    yaz("Yazılı oranın türü", "TEMERRUT");
+    yaz("Gerekçe", "Sentetik uzun gerekçe");
+    yaz(/^Dayanak/, "Sözleşme m.7");
+    m.put.mockRejectedValueOnce({ response: { status: 400, data: { message: "Yazılı temerrüt faiz oranı sınırı aşıyor." } } });
+    gonder();
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("sınırı aşıyor"));
+    fireEvent.click(screen.getByLabelText(/temerrüt faizi, TBK m\.120/));
+    gonder();
+    await waitFor(() => expect(m.put).toHaveBeenLastCalledWith("/claim-items/sozlesme", {
+      interestChoice: { chosen: "SINIR_ORANI", reason: "Sentetik uzun gerekçe", sourceReference: "Sözleşme m.7", bothMerchants: false, rateKind: "TEMERRUT" },
+    }));
+  });
+
+  it("hesaplanamayan tutar sıfır gösterilmez; ikinci hesap yoksa nedeni yazılır; öbür türlerde düğme yoktur", async () => {
+    cevap({ ...TTK, difference: null, alternatives: [hesap("TTK_1530", null), hesap("AVANS", 777.43)] });
+    await ac("ttk", "Faiz karşılaştırması");
+    expect(await screen.findAllByText("Hesaplanamadı")).toHaveLength(2);
+    const satir = screen.getByText("Sentetik lira alacağı").closest("div.p-4") as HTMLElement;
+    expect(within(satir).queryByRole("button", { name: "Faiz karşılaştırması" })).toBeNull();
+    cleanup();
+    cevap({ kind: null, asOfDate: "2025-01-01", reason: "Önce TTK 1530 koşullarını kaydedin.", rateKindRequired: false, alternatives: [], difference: null });
+    await ac("ttk", "Faiz karşılaştırması");
+    expect(await screen.findByText("Önce TTK 1530 koşullarını kaydedin.")).toBeInTheDocument();
   });
 });
 
