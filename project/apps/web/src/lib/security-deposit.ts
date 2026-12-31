@@ -34,7 +34,13 @@ export async function listSecurityDeposits(caseId: string): Promise<SecurityDepo
   return rows;
 }
 
-const DEPOSIT_TEXT = /tem[ıi]nat|teh[ıi]r[^a-z0-9]*[ıi]?[^a-z0-9]*[ıi]cra|depo\s+ed[ıi]l/i;
+// Sunucudaki kuralın aynısı: apps/api/src/modules/case-security-deposit/security-deposit-text.ts
+const DEPOSIT_TEXT = /teminat|tehir[^a-z0-9]*i?[^a-z0-9]*icra|geri[^a-z0-9]*birakil|depozit|(?<![a-z0-9])depo(?:[^a-z0-9]*edil|(?![a-z0-9]|[^a-z0-9]*kira))/;
+const mentionsDeposit = (text: string): boolean => {
+  const plain = text.normalize("NFKD").replace(/[\p{M}\p{Cf}]/gu, "").toLowerCase().replace(/ı/g, "i");
+  const spelled = plain.replace(/(?<![a-z0-9])([a-z])[^a-z0-9]+(?=[a-z](?![a-z0-9]))/g, "$1");
+  return [plain, spelled, plain.replace(/[^a-z0-9\s]/g, "")].some((form) => DEPOSIT_TEXT.test(form));
+};
 
 /**
  * Tahsilat metni teminattan söz ediyorsa kişiye sorar. Dönen değer isteğe eklenir; null = kişi vazgeçti, istek gönderilmez.
@@ -43,7 +49,7 @@ const DEPOSIT_TEXT = /tem[ıi]nat|teh[ıi]r[^a-z0-9]*[ıi]?[^a-z0-9]*[ıi]cra|de
  * <remarks>Çağrıldığı yerler: CollectionModal (Yeni Ödeme), BankPanel (hareket eşleştirme), ThirdPartyPanel (haricî dosya tahsilatı).</remarks>
  */
 export function confirmNotSecurityDeposit(...texts: Array<string | null | undefined>): { confirmedNotSecurityDeposit?: true } | null {
-  if (!texts.some((text) => text && DEPOSIT_TEXT.test(text.normalize("NFKD").replace(/\p{M}/gu, "")))) return {};
+  if (!texts.some((text) => text && mentionsDeposit(text))) return {};
   return window.confirm(
     "Açıklama teminattan ya da depo edilen paradan söz ediyor. Teminat ödeme sayılmaz ve borçtan düşülmez; dosyanın Teminatlar bölümüne kaydedilir.\n\nBu para teminat DEĞİL, borca yapılan gerçek bir ödeme mi? Onaylarsanız ödeme olarak kaydedilir ve borçtan düşülür.",
   ) ? { confirmedNotSecurityDeposit: true } : null;
