@@ -1,0 +1,332 @@
+// CaseModule grafiği `pdf-poppler`'ı yükler; paket Linux'ta yükleme anında process.exit(1) verir (CI emsali).
+jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('pdf-poppler is stubbed in unit tests'); } }));
+
+import { PrismaClient } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { AccountingLedgerDryRunService } from '../../client-settlement/accounting-ledger-dry-run.service';
+import { CaseBalanceService } from '../../interest-engine/orchestration/case-balance.service';
+import { ClientStatementService } from '../../client-statement/client-statement.service';
+import { CancelFile, CollectionCancelWorld } from './collection-cancel-world.fixture';
+
+/**
+ * Tahsilat iptalinin ARDINDAN gelen işler: yeniden kayıt, müvekkilin iade ettiği ödeme, mahsup, kapanış ve banka hareketi. Bütün mali
+ * işlemler ürünün kendi uçlarından geçer; tutarlar elle hesaplanmıştır ve bütün kayıtlar sentetiktir.
+ */
+const url = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !url) throw new Error('İptal sonrası işler testi CI içinde tek kullanımlık TEST_DATABASE_URL ister.');
+
+(url ? describe : describe.skip)('tahsilat iptali sonrası', () => {
+  jest.setTimeout(300_000);
+  const db = new PrismaClient({ datasources: { db: { url } } });
+  const w = new CollectionCancelWorld(db, url as string);
+  beforeAll(async () => { await w.start(); });
+  afterAll(async () => { await w.stop(); await db.$disconnect(); });
+
+  const sum = (res: any) => [res.status, res.body?.code ?? null];
+  const pay = (f: CancelFile, amount: number, extra: object = {}) => w.post(w.admin, `/cases/${f.caseId}/collections`, {
+    idempotencyKey: randomUUID(), amount, currency: 'TRY', type: 'TAHSILAT', channel: 'BANKA', date: '2026-11-10', ...extra,
+  });
+  const reenter = (f: CancelFile, id: string, extra: object = {}) => w.post(w.admin, `/cases/${f.caseId}/collections/${id}/reentry`, { reason: 'Sentetik yeniden kayıt', ...extra });
+  const change = (f: CancelFile, status: string) => w.post(w.admin, `/case-status/${f.caseId}/change`, { status, reason: 'Sentetik kapanış' });
+  const statusOf = async (f: CancelFile) => (await db.case.findUniqueOrThrow({ where: { id: f.caseId } })).caseStatus;
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  /** Hesap başına borç eksi alacak. */
+  const books = async (f: CancelFile) => {
+    const net: Record<string, number> = {};
+    for (const row of await db.accountingJournalLine.findMany({ where: { caseId: f.caseId } })) {
+      net[row.accountCode] = Math.round(((net[row.accountCode] ?? 0) + Number(row.amount) * (row.direction === 'DEBIT' ? 1 : -1)) * 100) / 100;
+    }
+    return net;
+  };
+  const payout = async (f: CancelFile, amount: string) => {
+    const dto = { caseId: f.caseId, caseClientId: f.links[0], amount, currency: 'TRY', idempotencyKey: randomUUID() };
+    const asked = await w.post(w.admin, '/client-payouts/request', dto);
+    if (!asked.body?.data?.approvalRequestId) return asked;
+    await w.approve(asked.body.data.approvalRequestId);
+    return w.post(w.admin, `/client-payouts/${asked.body.data.approvalRequestId}/finalize`, dto);
+  };
+  const paid = async (f: CancelFile, amount: string) => { const res = await payout(f, amount); expect([res.status, res.body.message]).toEqual([201, undefined]); };
+  const distribute = async (f: CancelFile, collectionId: string, amount: string) => {
+    await w.drain();
+    const held = await db.collectionDisposition.findFirstOrThrow({ where: { collectionId } });
+    for (const [who, step, body] of [[w.admin, 'recommend', { lines: [{ type: 'CLIENT_PAYABLE', amount, caseClientId: f.links[0] }] }], [w.second, 'approve', {}], [w.admin, 'post', {}]] as const) {
+      const res = await w.post(who, `/collection-dispositions/${held.id}/${step}`, body);
+      expect([step, res.status, res.body.message]).toEqual([step, 201, undefined]);
+    }
+  };
+  const outstanding = async (f: CancelFile) => {
+    const res = await w.get(w.admin, `/collection-dispositions/case/${f.caseId}/outstanding?caseClientId=${f.links[0]}&currency=TRY`);
+    return Number((res.body.data ?? res.body).outstanding);
+  };
+  const offset = async (f: CancelFile, amount: string) => {
+    const expenseRequestId = await w.expense(f, Number(amount));
+    const res = await w.post(w.admin, '/client-offsets', {
+      clientId: f.clients[0], currency: 'TRY', payableCaseId: f.caseId, payableCaseClientId: f.links[0], expenseCaseId: f.caseId, expenseRequestId, amount, idempotencyKey: randomUUID(),
+    });
+    expect([res.status, res.body.message]).toEqual([201, undefined]);
+    return expenseRequestId;
+  };
+  const offsetsOf = async (f: CancelFile) => (await db.clientOffset.findMany({ where: { payableCaseId: f.caseId }, orderBy: { createdAt: 'asc' } })).map((row) => [row.kind, Number(row.amount)]);
+  const refundRow = (f: CancelFile) => db.clientPayoutManualReversal.findFirstOrThrow({ where: { caseId: f.caseId } });
+  const closeRow = async (f: CancelFile, body: object) => w.post(w.admin, `/client-payout-manual-reversals/${(await refundRow(f)).id}/close`, body);
+  const refunded = async (f: CancelFile) => {
+    const res = await closeRow(f, { closureMethod: 'REFUND', closureNote: 'Sentetik iade', evidenceRef: await w.evidence(f.caseId) });
+    expect([res.status, res.body.message]).toEqual([201, undefined]);
+  };
+
+  describe('yeniden kayıt', () => {
+    it.each(['CLIENT_PAYABLE', 'CONTRACTUAL_FEE_WITHHELD'])('dağıtılmış ama ödenmemiş tahsilat (%s) kuyruk işlendikten sonra yeniden kaydedilir', async (type) => {
+      const f = await w.file();
+      const d = await w.distributed(f, 777.43, type);
+      await w.cancel(d.collectionId);
+      const early = await reenter(f, d.collectionId);
+      expect(sum(early)).toEqual([409, 'COLLECTION_REENTRY_DISTRIBUTION_NOT_REVERSED']);
+      await w.drain();
+      const again = await reenter(f, d.collectionId);
+      expect([again.status, again.body.message]).toEqual([201, undefined]);
+      expect(sum(await reenter(f, d.collectionId))).toEqual([409, 'COLLECTION_ALREADY_REENTERED']);
+      expect((await books(f)).CASH_CLEARING).toBe(777.43);
+    });
+
+    it('müvekkile ödenmiş para geri alınmadan yeniden kayıt kapalıdır', async () => {
+      const f = await w.file();
+      const d = await w.distributed(f, 777.43, 'CLIENT_PAYABLE');
+      await paid(f, '100.43');
+      await w.cancel(d.collectionId);
+      expect(sum(await reenter(f, d.collectionId))).toEqual([409, 'COLLECTION_REENTRY_DISTRIBUTION_NOT_REVERSED']);
+      await w.drain();
+      expect(sum(await reenter(f, d.collectionId))).toEqual([409, 'COLLECTION_REENTRY_DISTRIBUTION_NOT_REVERSED']);
+      await refunded(f);
+      expect((await reenter(f, d.collectionId)).status).toBe(201);
+    });
+
+    it('iade takibi açılmamış ödeme payı varken yeniden kayıt kapalı kalır', async () => {
+      const f = await w.file();
+      const d = await w.distributed(f, 777.43, 'CLIENT_PAYABLE');
+      await paid(f, '100.43');
+      await w.cancel(d.collectionId);
+      await w.drain();
+      await db.clientPayoutManualReversal.deleteMany({ where: { caseId: f.caseId } });
+      expect(sum(await reenter(f, d.collectionId))).toEqual([409, 'COLLECTION_REENTRY_DISTRIBUTION_NOT_REVERSED']);
+    });
+  });
+
+  describe('müvekkilin iade ettiği ödeme', () => {
+    const refundedFile = async () => {
+      const f = await w.file();
+      const d = await w.distributed(f, 777.43, 'CLIENT_PAYABLE');
+      await paid(f, '100.43');
+      await w.cancel(d.collectionId);
+      await w.drain();
+      return { f, d };
+    };
+
+    it('iade yevmiyeye girer, müvekkilin borcu kapanır ve yeniden kaydedilen tahsilatın tamamı ödenebilir', async () => {
+      const { f, d } = await refundedFile();
+      expect(await outstanding(f)).toBe(-100.43);
+      await refunded(f);
+      expect(await outstanding(f)).toBe(0);
+      expect(await books(f)).toMatchObject({ CASH_CLEARING: 0, CLIENT_PAYABLE: 0 });
+      const again = await reenter(f, d.collectionId);
+      await distribute(f, again.body.id, '777.43');
+      expect(await outstanding(f)).toBe(777.43);
+      await paid(f, '777.43');
+      expect(await books(f)).toMatchObject({ CASH_CLEARING: 0, CLIENT_PAYABLE: 0 });
+      expect((await db.clientPayoutAllocation.findMany({ where: { collectionId: again.body.id } })).map((row) => Number(row.amount))).toEqual([777.43]);
+    });
+
+    it('özet, hareketler ve ekstre iadeyi aynı tutarla gösterir', async () => {
+      const { f } = await refundedFile();
+      await refunded(f);
+      const summary = (await w.get(w.admin, `/clients/${f.clients[0]}/accounting/summary?currency=TRY`)).body;
+      const text = JSON.stringify(summary);
+      expect(text).toContain('"payableNet":"0"');
+      const moves = (await w.get(w.admin, `/clients/${f.clients[0]}/accounting/movements?currency=TRY&pageSize=100`)).body;
+      const items = (moves.data ?? moves).items as any[];
+      expect(items.filter((row) => row.sourceType === 'CLIENT_PAYOUT').map((row) => [row.clientEffect, Number(row.amount)]).sort()).toEqual([['DECREASE_CLIENT_PAYABLE', 100.43], ['INCREASE_CLIENT_PAYABLE', 100.43]]);
+      // Dosya ve müvekkil ekstresi: ödeme borç, iade alacak satırıdır ve kapanış sıfırdır
+      const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+      const statements = new ClientStatementService(db as never, { log: async () => undefined, logInTransaction: async () => undefined } as never, (w as any).app.get(CaseBalanceService, { strict: false }));
+      for (const collected of [
+        await (statements as any).collectClientLevel(w.tenantId, f.clients[0], new Date(`${day(-2)}T00:00:00Z`), new Date(`${day(2)}T00:00:00Z`)),
+        await (statements as any).collect(w.tenantId, f.caseId, f.clients[0], new Date(`${day(-2)}T00:00:00Z`), new Date(`${day(2)}T00:00:00Z`), false, f.links[0]),
+      ]) {
+        expect(collected.lines.filter((line: any) => /^ClientPayout/.test(line.refType)).map((line: any) => [line.refType, Number(line.debit), Number(line.credit)])).toEqual([['ClientPayout', 100.43, 0], ['ClientPayoutRefund', 0, 100.43]]);
+        expect(Number(collected.closing)).toBe(0);
+      }
+      const later = await (statements as any).collectClientLevel(w.tenantId, f.clients[0], new Date(`${day(3)}T00:00:00Z`), new Date(`${day(4)}T00:00:00Z`));
+      expect(Number(later.opening)).toBe(0);
+      const dryRun = await new AccountingLedgerDryRunService(db as never).buildReport(w.tenantId, { caseId: f.caseId });
+      expect(dryRun.entries.filter((entry) => entry.sourceType === 'CLIENT_PAYOUT')).toHaveLength(2);
+      expect(dryRun.journalComparison).toMatchObject({ compared: true, mismatchedIdempotencyKeys: [], missingExpectedIdempotencyKeys: [] });
+      expect(dryRun.journalComparison.unexpectedPersistedIdempotencyKeys.filter((key) => key.includes(':CLIENT_PAYOUT:'))).toEqual([]);
+    });
+
+    it('iade dayanak evraksız kapanmaz; başka dosyanın evrakı kabul edilmez ve iki kez kapanmaz', async () => {
+      const { f } = await refundedFile();
+      expect((await closeRow(f, { closureMethod: 'REFUND', closureNote: 'Sentetik iade' })).status).toBe(400);
+      expect((await closeRow(f, { closureMethod: 'REFUND', evidenceRef: 'serbest metin' })).status).toBe(400);
+      expect((await closeRow(f, { closureMethod: 'REFUND', evidenceRef: await w.evidence((await w.file()).caseId) })).status).toBe(400);
+      expect((await refundRow(f)).status).toBe('OPEN');
+      const evidenceRef = await w.evidence(f.caseId);
+      const both = await Promise.all([1, 2].map(() => closeRow(f, { closureMethod: 'REFUND', evidenceRef })));
+      expect(both.map((res) => res.status).sort()).toEqual([201, 409]);
+      expect(await db.accountingJournalEntry.count({ where: { sourceType: 'CLIENT_PAYOUT', sourceAction: 'refunded', caseId: f.caseId } })).toBe(1);
+      expect(await outstanding(f)).toBe(0);
+    });
+
+    it('sonraki ödemeden düşülecek (mahsup) iade borcu olarak kalır; yevmiyeye para girişi yazılmaz', async () => {
+      const { f } = await refundedFile();
+      expect((await closeRow(f, { closureMethod: 'OFFSET', closureNote: 'Sonraki ödemeden düşülecek' })).status).toBe(201);
+      expect(await outstanding(f)).toBe(-100.43);
+      expect(await books(f)).toMatchObject({ CASH_CLEARING: -100.43, CLIENT_PAYABLE: 100.43 });
+    });
+  });
+
+  describe('müvekkil mahsubu', () => {
+    it('dayanağı kalmayan mahsup iptalle birlikte geri alınır: masraf yeniden açılır, defter sıfırlanır', async () => {
+      const f = await w.file();
+      const d = await w.distributed(f, 777.43, 'CLIENT_PAYABLE');
+      await offset(f, '500.43');
+      await w.cancel(d.collectionId);
+      expect(await offsetsOf(f)).toEqual([['APPLY', 500.43], ['REVERSAL', 500.43]]);
+      expect(await outstanding(f)).toBe(0);
+      expect(await books(f)).toMatchObject({ CLIENT_PAYABLE: 0, CASH_CLEARING: 0 });
+      await w.drain();
+      expect(await offsetsOf(f)).toHaveLength(2);
+      expect((await reenter(f, d.collectionId)).status).toBe(201);
+    });
+
+    it('ödeme ile mahsup birlikteyse yalnız mahsup geri alınır; ödeme iade takibinde kalır', async () => {
+      const f = await w.file();
+      const d = await w.distributed(f, 777.43, 'CLIENT_PAYABLE');
+      await offset(f, '500.43');
+      await paid(f, '100.43');
+      await w.cancel(d.collectionId);
+      await w.drain();
+      expect(await offsetsOf(f)).toEqual([['APPLY', 500.43], ['REVERSAL', 500.43]]);
+      expect(await outstanding(f)).toBe(-100.43);
+      await refunded(f);
+      expect(await outstanding(f)).toBe(0);
+    });
+
+    it('başka tahsilatın karşıladığı mahsuba dokunulmaz', async () => {
+      const f = await w.file();
+      const d = await w.distributed(f, 777.43, 'CLIENT_PAYABLE');
+      await w.distributed(f, 600, 'CLIENT_PAYABLE');
+      await offset(f, '500.43');
+      await w.cancel(d.collectionId);
+      expect(await offsetsOf(f)).toEqual([['APPLY', 500.43]]);
+      expect(await outstanding(f)).toBe(99.57);
+    });
+  });
+
+  describe('kapalı dosya', () => {
+    const closed = async () => {
+      const f = await w.file();
+      await change(f, 'DERDEST');
+      const id = (await pay(f, 90000)).body.id as string;
+      return { f, id };
+    };
+
+    it('kapalı dosyada iptal istenemez; dosya kapanmadan açılan iptal onaylanamaz', async () => {
+      const { f, id } = await closed();
+      const approval = (await change(f, 'INFAZ')).body.approval.requestId;
+      expect((await w.approve(approval)).status).toBe(201);
+      expect(await statusOf(f)).toBe('INFAZ');
+      const refused = await w.post(w.admin, `/collections/${id}/cancel`, { cancelReason: 'Sentetik iptal' });
+      expect(sum(refused)).toEqual([409, 'COLLECTION_CANCEL_CASE_CLOSED']);
+      expect(refused.body.message).toMatch(/yeniden aç/);
+      // İptal talebi dosya kapanmadan önce açılmış gibi: onay anında da aynı engel
+      await db.case.update({ where: { id: f.caseId }, data: { caseStatus: 'DERDEST' } });
+      const ask = await w.requestCancel(id);
+      await db.case.update({ where: { id: f.caseId }, data: { caseStatus: 'INFAZ' } });
+      expect((await w.approve(ask)).status).toBe(409);
+      expect((await db.collection.findUniqueOrThrow({ where: { id } })).status).toBe('CONFIRMED');
+    });
+
+    it('avans hesabında açıklanamayan fark varken dosya kapanmaz', async () => {
+      const { f } = await closed();
+      const account = await db.caseBalance.create({ data: { tenantId: w.tenantId, caseId: f.caseId, balance: 4700, currency: 'TRY' } as never });
+      await db.balanceLedger.create({ data: { tenantId: w.tenantId, caseBalanceId: account.id, type: 'CREDIT', amount: 5000, currency: 'TRY', source: 'topup', createdById: w.admin.userId } as never });
+      const refused = await change(f, 'INFAZ');
+      expect(sum(refused)).toEqual([409, 'CASE_CLOSE_FINANCE_BLOCKED']);
+      expect(refused.body.message).toMatch(/avans/i);
+      expect((await w.get(w.admin, `/collections/check-completion/${f.caseId}`)).body.canClose ?? false).toBe(false);
+      await db.caseBalance.update({ where: { id: account.id }, data: { balance: 5000 } });
+      expect((await change(f, 'INFAZ')).body.approval?.requestId).toBeTruthy();
+    });
+
+    it('kapanış onayı ile aynı anda gelen tahsilat kapalı dosyaya yazılmaz', async () => {
+      const { f } = await closed();
+      const approval = (await change(f, 'HITAM')).body.approval.requestId;
+      let late: any;
+      await db.$transaction(async (tx) => {
+        // Mahsup kilidi dışarıdan tutulur: yalnız iki işlemin sırasını belirler, kayıt yazmaz.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${f.caseId}, 0))`;
+        late = pay(f, 777.43).then((res: any) => res);
+        await wait(2000);
+        expect((await w.approve(approval)).status).toBe(201);
+      }, { timeout: 60_000 });
+      expect((await late).status).toBe(400);
+      expect(await statusOf(f)).toBe('HITAM');
+      expect(await db.collection.count({ where: { caseId: f.caseId, status: 'CONFIRMED' } })).toBe(1);
+    });
+  });
+
+  it('banka hareketi: iptal edilen tahsilata yeniden eşleştirme "başarılı" demez; yeniden kayıt hareketi yeni tahsilata taşır', async () => {
+    const f = await w.file();
+    const at = new Date('2026-11-10T09:30:00.000Z');
+    const account = await db.bankAccount.create({ data: { tenantId: w.tenantId, bankCode: '0001', bankName: 'Sentetik Banka', iban: `TR00${randomUUID().replace(/-/g, '').slice(0, 20)}`, ownerType: 'TENANT', ownerName: 'Sentetik Büro' } });
+    const proof = await db.bankSettlementEvidence.create({ data: { tenantId: w.tenantId, idempotencyKey: randomUUID(), source: 'SETTLEMENT_VERIFIER', actorId: 'sentetik-aktor', outcome: 'SETTLED', evidenceReference: 'sentetik', evidenceHash: 'a'.repeat(64), observedAt: at, recordedAt: new Date() } as never });
+    const move = await db.bankTransaction.create({ data: { tenantId: w.tenantId, bankAccountId: account.id, transactionDate: new Date('2026-11-10T00:00:00Z'), amount: 777.43, transactionType: 'INCOMING', candidateStatus: 'SETTLED', externalSettledAt: at, settlementEvidenceId: proof.id, counterpartyName: 'Sentetik Gönderen', bankReferenceId: randomUUID() } as never });
+    const match = () => w.post(w.admin, `/bank/transactions/${move.id}/match`, { caseId: f.caseId });
+    expect((await match()).status).toBe(201);
+    const id = (await db.bankTransaction.findUniqueOrThrow({ where: { id: move.id } })).matchedCollectionId as string;
+    await distribute(f, id, '777.43');
+    await w.cancel(id);
+    const refused = await match();
+    expect(sum(refused)).toEqual([409, 'BANK_TRANSACTION_COLLECTION_CANCELLED']);
+    expect(refused.body.message).toMatch(/yeniden kaydet/i);
+    await w.drain();
+    const again = await reenter(f, id);
+    expect(again.status).toBe(201);
+    expect((await db.bankTransaction.findUniqueOrThrow({ where: { id: move.id } })).matchedCollectionId).toBe(again.body.id);
+    expect((await match()).status).toBe(201);
+  });
+
+  it('teminat: yeniden kayıt teminatın bağını taşır; iptal edilmiş tahsilata bağlı teminat yeni ödemeye bağlanabilir', async () => {
+    const deposit = async (f: CancelFile) => (await w.post(w.admin, `/cases/${f.caseId}/security-deposits`, {
+      basis: 'STAY_OF_EXECUTION', form: 'CASH', amount: 5000, currency: 'TRY', depositedAt: '2026-10-01', depositorName: 'Sentetik', heldBy: 'Sentetik İcra',
+    })).body.id as string;
+    const close = (f: CancelFile, id: string, collectionId: string) => w.post(w.admin, `/cases/${f.caseId}/security-deposits/${id}/close`, { outcome: 'PAID_TO_CREDITOR', closedAt: '2026-11-11', reason: 'Sentetik ödeme', collectionId });
+    const linked = async (id: string) => (await db.caseSecurityDeposit.findUniqueOrThrow({ where: { id } })).collectionId;
+
+    const f = await w.file();
+    const id = await deposit(f);
+    const first = (await pay(f, 777.43)).body.id;
+    expect((await close(f, id, first)).status).toBe(201);
+    expect((await close(f, id, (await pay(f, 100.43)).body.id)).status).toBe(409); // ödemesi duran teminatın bağı değişmez
+    await w.cancel(first);
+    const again = await reenter(f, first);
+    expect(await linked(id)).toBe(again.body.id);
+    await w.cancel(again.body.id);
+    const other = (await pay(f, 777.43)).body.id;
+    expect((await close(f, id, other)).status).toBe(201);
+    expect(await linked(id)).toBe(other);
+  });
+
+  it('dağıtım satırları bozuk ya da türü tanınmıyorsa istek 400 ile durur', async () => {
+    const f = await w.file();
+    await pay(f, 777.43);
+    await w.drain();
+    const held = await db.collectionDisposition.findFirstOrThrow({ where: { caseId: f.caseId } });
+    const line = { type: 'CLIENT_PAYABLE', amount: '777.43', caseClientId: f.links[0] };
+    for (const lines of [[{ ...line, type: 'YOK' }], 'x', { 0: line }, [null], ['x'], [{ ...line, type: undefined }]]) {
+      const res = await w.post(w.admin, `/collection-dispositions/${held.id}/recommend`, { lines });
+      expect([JSON.stringify(lines), res.status]).toEqual([JSON.stringify(lines), 400]);
+    }
+    expect((await w.post(w.admin, `/collection-dispositions/${held.id}/recommend`, { lines: [line] })).status).toBe(201);
+  });
+});
