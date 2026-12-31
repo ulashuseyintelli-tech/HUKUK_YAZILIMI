@@ -484,6 +484,8 @@ export class ClientStatementService {
       where: { tenantId, clientId, caseId: null, status: status ?? ClientStatementStatus.ACTIVE },
       orderBy: { createdAt: 'desc' },
     });
+    // F03 kısıtlı profilin teslim defterinde okuma hakkı yok; liste eskisi gibi açılır, onay işareti yazılmaz
+    if (f03.limited) return statements;
     // S34 (A): hiç gönderilmemiş, avukat onayı bekleyen aylık ekstre listede işaretlenir; yönetici olmayan yetkili avukat da buradan onaylar.
     const held = await this.prisma.clientStatementDeliveryLedger?.findMany({
       where: { tenantId, clientId, ...HELD_DELIVERY, lastError: { in: HELD_DELIVERY_REASONS }, statementId: { in: statements.map(({ id }) => id) } }, select: { statementId: true },
