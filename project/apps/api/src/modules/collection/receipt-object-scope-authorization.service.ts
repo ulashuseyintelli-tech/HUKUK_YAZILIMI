@@ -27,6 +27,8 @@ export const RECEIPT_AUTHORIZATION_SURFACES = {
   CASE_COLLECTIONS: 'POST /cases/:id/collections',
   BANK_MATCH: 'POST /bank/transactions/:id/match',
   EXTERNAL_CASE_COLLECTION: 'POST /external-cases/:id/collection',
+  /** S32-A: iptal edilmiş tahsilatın gerekçeli yeniden kaydı. */
+  REENTER_COLLECTION: 'POST /cases/:id/collections/:collectionId/reentry',
   /** K3-L: bekletilen mahsubun tamamlanması (mali işlem; tahsilat kaydıyla aynı L2 kapısı). */
   COMPLETE_HELD_ALLOCATION: 'POST /cases/:id/collections/:collectionId/allocation/complete',
 } as const;

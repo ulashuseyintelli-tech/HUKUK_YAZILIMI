@@ -99,8 +99,9 @@ import {
 } from "./collection-cancel-executor";
 import { hasPendingCollectionVoid, PENDING_VOID_REASON } from "./collection-pending-void";
 import { resolveCanonicalCollectionReceiptCommand } from "./collection-receipt-command";
-import { holdExternalCaseForReceiptInTx } from "../debtor/external-case-receipts";
+import { holdExternalCaseForReceiptInTx, reprojectExternalCaseAfterReentryInTx } from "../debtor/external-case-receipts";
 import { assertDesignatedDebt, readDebtDesignation } from './debt-designation';
+import { readReenterableCollectionInTx, readReentryReason, reentryCommandOf, COLLECTION_REENTRY_CODE } from './collection-reentry';
 import {
   assertCollectionSemanticReplay,
   buildCollectionSemanticCommandEvidence,
@@ -1168,6 +1169,8 @@ export class CollectionService {
     userId?: string,
     requestContext: CollectionRequestContext = {},
     transactionClient?: Prisma.TransactionClient,
+    /** S32-A: yalnız reenterCancelled() verir; istek gövdesinden gelmez. */
+    reentry?: { replacesCollectionId: string; reentryReason: string },
   ) {
     const traceSeed = createCollectionMutationTrace(
       requestContext.correlationId,
@@ -1366,6 +1369,7 @@ export class CollectionService {
             designationBasis: designation.basis,
             designationNoticeDate: designation.noticeDate ? new Date(`${designation.noticeDate}T00:00:00.000Z`) : null,
           } : {}),
+          ...(reentry ?? {}),
           status: CollectionStatus.CONFIRMED,
           confirmedAt,
           idempotencyKey: dto.idempotencyKey,
@@ -1676,6 +1680,7 @@ export class CollectionService {
           allocationHoldId,
           designatedClaimItemId: designation?.claimItemId,
           designationBasis: designation?.basis,
+          replacesCollectionId: reentry?.replacesCollectionId,
         },
       });
 
@@ -1839,6 +1844,62 @@ export class CollectionService {
       },
       orderBy: { date: "desc" },
     });
+  }
+
+  /**
+   * S32-A: iptal edilmiş tahsilatı (haricî dosya makbuzu ve banka hareketi dahil) aynı bilgilerle, gerekçeyle ve bir kez yeniden
+   * kaydeder. Yeni kayıt iptal edilene bağlıdır; mahsup, yevmiye, ödeme olayı ve denetim izi olağan kayıt yolundan (create) yazılır.
+   *
+   * <remarks>Çağrıldığı yerler: CaseController.reenterCollection() → POST /cases/:id/collections/:collectionId/reentry.</remarks>
+   */
+  async reenterCancelled(
+    tenantId: string,
+    input: { caseId: string; collectionId: string; reason: unknown; confirmedNotSecurityDeposit?: boolean },
+    actorUserId: string,
+    correlationId?: string,
+  ) {
+    const reason = readReentryReason(input.reason);
+    try {
+      const created = await this.prisma.$transaction(async (tx) => {
+        await assertClientFinanceVisibleInTx(tx, tenantId, actorUserId, { cases: { id: input.caseId } });
+        await tx.$executeRaw`
+          /* COL-LOCK-001: canonical allocation lock */
+          SELECT pg_advisory_xact_lock(hashtextextended(${input.caseId}, 0))
+        `;
+        const cancelled = await readReenterableCollectionInTx(tx, { tenantId, caseId: input.caseId, collectionId: input.collectionId });
+        const payer = cancelled.caseDebtorId ? await tx.caseDebtor.findFirst({ where: { id: cancelled.caseDebtorId }, select: { lifecycleStatus: true } }) : null;
+        const collection = await this.create(
+          tenantId,
+          reentryCommandOf(cancelled, { reason, confirmedNotSecurityDeposit: input.confirmedNotSecurityDeposit, payerIsPassive: payer?.lifecycleStatus === 'PASSIVE' }),
+          actorUserId,
+          { correlationId, causationId: `collection-reentry:${cancelled.id}`, producer: 'COLLECTION_REENTRY', actor: { type: 'HUMAN', userId: actorUserId } },
+          tx,
+          { replacesCollectionId: cancelled.id, reentryReason: reason },
+        );
+        if (cancelled.sourceType === CollectionSource.EXTERNAL_CASE && cancelled.sourceId) {
+          await reprojectExternalCaseAfterReentryInTx(tx, this.auditService, {
+            tenantId, caseId: input.caseId, collectionId: collection.id, sourceId: cancelled.sourceId, amount: Number(cancelled.amount), actorUserId,
+          });
+        }
+        if (cancelled.sourceType === CollectionSource.BANK_INTEGRATION) {
+          const moved = await tx.bankTransaction.updateMany({
+            where: { tenantId, id: cancelled.sourceId ?? '', isMatched: true, matchedCaseId: input.caseId, matchedCollectionId: cancelled.id },
+            data: { matchedCollectionId: collection.id, matchedAt: new Date(), matchedById: actorUserId },
+          });
+          if (moved.count !== 1) {
+            throw new ConflictException({ code: 'BANK_TRANSACTION_MATCH_INCOMPLETE', message: 'Tahsilat yeniden kaydedilmedi: banka hareketi artık bu tahsilatla eşleşmiyor.' });
+          }
+        }
+        return collection;
+      });
+      return this.findById(tenantId, created.id);
+    } catch (error) {
+      // Eşzamanlı ikinci istek kilidi beklerken ilki tamamlandıysa tekil dizin son savunmadır
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException({ code: COLLECTION_REENTRY_CODE.ALREADY_REENTERED, message: 'Tahsilat yeniden kaydedilmedi: aynı makbuz zaten kayıtlı.' });
+      }
+      throw error;
+    }
   }
 
   /// <remarks>

@@ -880,6 +880,41 @@ export class CaseController {
   }
 
   /**
+   * S32-A — iptal edilmiş tahsilatı gerekçeyle yeniden kaydet (tahsilat kaydıyla aynı RECORD_COLLECTION L2 kapısı)
+   * POST /cases/:id/collections/:collectionId/reentry
+   */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
+  @Post(":id/collections/:collectionId/reentry")
+  async reenterCollection(
+    @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
+    @Param("id") id: string,
+    @Param("collectionId") collectionId: string,
+    @Body() body: { reason?: string; confirmedNotSecurityDeposit?: boolean; confirmationToken?: string },
+    @Req() req: any,
+  ) {
+    const receiptAuthorization = this.requireReceiptAuthorization();
+    const confirmedNotSecurityDeposit = body?.confirmedNotSecurityDeposit === true;
+    const authorization = await receiptAuthorization.authorize({
+      tenantId,
+      actorUserId: userId,
+      caseId: id,
+      surface: RECEIPT_AUTHORIZATION_SURFACES.REENTER_COLLECTION,
+      payload: { caseId: id, collectionId, reason: body?.reason, ...(confirmedNotSecurityDeposit ? { confirmedNotSecurityDeposit } : {}) },
+      confirmationToken: body?.confirmationToken,
+    });
+    if (authorization.kind === 'ENVELOPE') return authorization.envelope;
+
+    return this.caseService.reenterCollection(
+      tenantId,
+      { caseId: id, collectionId, reason: body?.reason, confirmedNotSecurityDeposit },
+      userId,
+      getRequestId(req),
+    );
+  }
+
+  /**
    * K3-L — bekletilen mahsubu tamamla (hesabına ödeme yapılan borçlu girilir)
    * POST /cases/:id/collections/:collectionId/allocation/complete
    * Tahsilat kaydıyla AYNI RECORD_COLLECTION L2 kapısı (üye → ALLOW; üye değil → onay zarfı). Yetki, transaction

@@ -57,7 +57,7 @@ function externalReceiptIdentity(externalCaseId: string, dto: ExternalCaseReceip
 function cancelledReceiptRejection(): ConflictException {
   return new ConflictException({
     code: "EXTERNAL_RECEIPT_CANCELLED",
-    message: "Bu tahsilat bu dosyaya daha önce girilmiş ve iptal edilmiş; yeniden kaydedilmedi.",
+    message: "Bu tahsilat bu dosyaya daha önce girilmiş ve iptal edilmiş; yeniden kaydedilmedi. Para gerçekten alındıysa ana dosyanın Ödemeler listesinde iptal edilen tahsilatı açıp gerekçe yazarak yeniden kaydedin.",
   });
 }
 

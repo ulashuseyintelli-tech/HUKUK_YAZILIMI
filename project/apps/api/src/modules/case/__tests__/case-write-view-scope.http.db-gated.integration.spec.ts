@@ -195,6 +195,7 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
     { name: "POST /cases/:id/collections", verb: "post", path: (t) => `/cases/${t.caseId}/collections`, body: receipt, ...finance },
     { name: "PATCH /cases/:id/collections/:collectionId", verb: "patch", path: (t) => `/cases/${t.caseId}/collections/${t.collectionId}`, body: () => ({ notes: "EK09" }), ok: 200, nested: true },
     { name: "POST /cases/:id/collections/:collectionId/cancel", verb: "post", path: (t) => `/cases/${t.caseId}/collections/${t.confirmedId}/cancel`, body: () => ({ reason: "EK09" }), ok: 201, nested: true },
+    { name: "POST /cases/:id/collections/:collectionId/reentry", verb: "post", path: (t) => `/cases/${t.caseId}/collections/${t.confirmedId}/reentry`, body: () => ({ reason: "EK09" }), ...finance, ok: 409, nested: true },
     { name: "POST /cases/:id/collections/:collectionId/allocation/complete", verb: "post", path: (t) => `/cases/${t.caseId}/collections/${t.confirmedId}/allocation/complete`, body: (t) => ({ caseDebtorId: t.caseDebtorId }), ...finance, ok: 409, nested: true },
     { name: "DELETE /cases/:id/collections/:collectionId", verb: "delete", path: (t) => `/cases/${t.caseId}/collections/${t.collectionId}`, ok: 409, nested: true },
     { name: "POST /case-status/:caseId/change", verb: "post", path: (t) => `/case-status/${t.caseId}/change`, body: () => ({ status: "SULH", reason: "EK09" }), ok: 201 },

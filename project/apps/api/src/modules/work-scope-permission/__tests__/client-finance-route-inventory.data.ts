@@ -94,6 +94,7 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
     "POST /cases/:id/collections": "DEKORATOR",
     "PATCH /cases/:id/collections/:collectionId": "DEKORATOR",
     "POST /cases/:id/collections/:collectionId/cancel": "DEKORATOR",
+    "POST /cases/:id/collections/:collectionId/reentry": "DEKORATOR",
     "POST /cases/:id/collections/:collectionId/allocation/complete": "DEKORATOR",
     "DELETE /cases/:id/collections/:collectionId": "DEKORATOR",
     "GET /cases/:id/finance-summary": "DEKORATOR",

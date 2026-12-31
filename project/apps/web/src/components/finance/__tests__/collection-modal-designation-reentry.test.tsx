@@ -84,3 +84,42 @@ describe("ödemenin sayılacağı alacak (TBK 101)", () => {
     await waitFor(() => expect(api.previewCasePayment.mock.calls[0][1]).toMatchObject({ designatedClaimItemId: "a2" }));
   });
 });
+
+describe("iptal edilmiş tahsilatın yeniden kaydı (S32-A)", () => {
+  const cancelled = (over: object = {}) => ({ id: "eski", status: "CANCELLED", type: "TAHSILAT", channel: "BANKA", amount: 777.43, currency: "TRY", date: "2026-10-01", ...over });
+  const button = () => screen.getByRole("button", { name: "Yeniden kaydet" });
+
+  it("gerekçe yazılmadan düğme kapalıdır; gerekçeyle yeniden kaydeder", async () => {
+    const { onSuccess, onClose } = open({ collection: cancelled() });
+    expect(button()).toBeDisabled();
+    set("Yeniden kayıt gerekçesi", "  Sentetik gerekçe ");
+    fireEvent.click(button());
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(api.reenterCollection).toHaveBeenCalledWith("case-1", "eski", { reason: "Sentetik gerekçe", confirmationToken: undefined });
+    expect(onSuccess).toHaveBeenCalled();
+  });
+
+  it("daha önce yeniden kaydedilmişse düğme yerine bunu yazar; iptal edilmemişte hiç yoktur", () => {
+    open({ collection: cancelled({ replacedBy: { id: "yeni" } }) });
+    expect(screen.getByText(/Bu tahsilat yeniden kaydedildi/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Yeniden kaydet" })).toBeNull();
+  });
+
+  it("sunucu reddederse nedeni gösterir, pencere açık kalır", async () => {
+    api.reenterCollection.mockRejectedValue(new Error("Tahsilat yeniden kaydedilmedi: iptalin ters kaydı tamamlanmamış."));
+    const { onClose } = open({ collection: cancelled() });
+    set("Yeniden kayıt gerekçesi", "Sentetik");
+    fireEvent.click(button());
+    await waitFor(() => expect(alerts).toHaveBeenCalledWith("Tahsilat yeniden kaydedilmedi: iptalin ters kaydı tamamlanmamış."));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("açıklaması teminatsa sorar; vazgeçilirse istek gitmez", () => {
+    confirms.mockReturnValue(false);
+    open({ collection: cancelled({ description: "İcra teminatı" }) });
+    set("Yeniden kayıt gerekçesi", "Sentetik");
+    fireEvent.click(button());
+    expect(confirms).toHaveBeenCalledTimes(1);
+    expect(api.reenterCollection).not.toHaveBeenCalled();
+  });
+});

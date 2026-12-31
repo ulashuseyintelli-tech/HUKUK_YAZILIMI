@@ -5957,6 +5957,8 @@ export class CaseService {
         case: { select: { id: true, fileNumber: true } },
         // K3-L: mahsup durumu — liste "mahsubu bekliyor" işaretini buradan gösterir (toplama girmez)
         allocationHold: { select: { status: true, holdReason: true } },
+        // S32-A: iptal edilmiş tahsilat bir kez yeniden kaydedilir; ekran düğmeyi buna göre gösterir
+        replacedBy: { select: { id: true } },
       },
     });
 
@@ -6176,6 +6178,15 @@ export class CaseService {
       });
       return updated;
     });
+  }
+
+  /**
+   * S32-A: iptal edilmiş tahsilatın yeniden kaydı.
+   *
+   * <remarks>Çağrıldığı yerler: CaseController.reenterCollection() → POST /cases/:id/collections/:collectionId/reentry.</remarks>
+   */
+  async reenterCollection(tenantId: string, input: Parameters<CollectionService['reenterCancelled']>[1], actorUserId: string, correlationId?: string) {
+    return this.collectionService.reenterCancelled(tenantId, input, actorUserId, correlationId);
   }
 
   /// <remarks>

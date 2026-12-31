@@ -3720,6 +3720,16 @@ class ApiClient {
   }
 
   /**
+   * S32-A: iptal edilmiş tahsilatı gerekçeyle yeniden kaydet
+   */
+  async reenterCollection(caseId: string, collectionId: string, data: { reason: string; confirmedNotSecurityDeposit?: true; confirmationToken?: string }) {
+    return this.request<CollectionDTO>(`/cases/${caseId}/collections/${collectionId}/reentry`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  /**
    * Tahsilat sil
    */
   async deleteCollection(caseId: string, collectionId: string) {
@@ -6316,6 +6326,8 @@ export interface CollectionDTO {
   status: CollectionStatus;
   cancelledAt?: string;
   cancelReason?: string;
+  /** S32-A: iptal edilmiş tahsilatın yeniden kaydı */
+  replacedBy?: { id: string } | null;
   accountingDispositionStatus?: CollectionDispositionStatus;
   accountingPostedAt?: string;
   manualReversalRequiredAt?: string;

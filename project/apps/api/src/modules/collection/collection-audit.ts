@@ -18,7 +18,8 @@ export type CollectionCommandProducer =
   | 'BANK_TRANSACTION_MATCH'
   | 'EXTERNAL_CASE_RECEIPT'
   | 'COLLECTION_SERVICE_COMPATIBILITY'
-  | 'COLLECTION_ALLOCATION_COMPLETION';
+  | 'COLLECTION_ALLOCATION_COMPLETION'
+  | 'COLLECTION_REENTRY';
 
 export interface CollectionRequestContext {
   correlationId?: string;
@@ -56,6 +57,8 @@ export interface CollectionAuditEvidence {
   /** S22-A: ödemenin sayılacağı alacak ve dayanağı (TBK 101). */
   designatedClaimItemId?: string;
   designationBasis?: string;
+  /** S32-A: yeniden kaydedilen iptal edilmiş tahsilat; gerekçe tahsilat satırındadır. */
+  replacesCollectionId?: string;
 }
 
 export function createCollectionMutationTrace(
@@ -121,6 +124,7 @@ export async function logCollectionMutationInTransaction(
     onBehalfCaseDebtorId: evidence.onBehalfCaseDebtorId,
     designatedClaimItemId: evidence.designatedClaimItemId,
     designationBasis: evidence.designationBasis,
+    replacesCollectionId: evidence.replacesCollectionId,
   });
 
   await auditService.logInTransaction(tx, {

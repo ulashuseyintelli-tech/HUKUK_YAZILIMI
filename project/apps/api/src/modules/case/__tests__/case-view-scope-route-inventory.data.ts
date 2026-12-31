@@ -246,6 +246,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /cases/:id/collections", "KAPILI", ""],
     ["POST /cases/:id/collections", "KAPILI", ""],
     ["POST /cases/:id/collections/:collectionId/cancel", "KAPILI", ""],
+    ["POST /cases/:id/collections/:collectionId/reentry", "KAPILI", ""],
     ["POST /cases/:id/collections/:collectionId/allocation/complete", "KAPILI", ""],
     ["GET /cases/:id/finance-summary", "KAPILI", ""],
     ["GET /cases/:id/calculation-summary", "KAPILI", ""],

@@ -123,6 +123,8 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
   const [payerName, setPayerName] = useState<string>("");
   const [forwardingOfficeName, setForwardingOfficeName] = useState<string>("");
   const [designation, setDesignation] = useState(EMPTY_DESIGNATION);
+  const [reentryReason, setReentryReason] = useState("");
+  const [reentering, setReentering] = useState(false);
   const [loading, setLoading] = useState(false);
   const [canceling, setCanceling] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -177,6 +179,7 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
       setPayerName("");
       setForwardingOfficeName("");
       setDesignation(EMPTY_DESIGNATION);
+      setReentryReason("");
     }
   }, [isOpen, collection?.id]);
 
@@ -347,6 +350,33 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
       setCanceling(false);
     }
   };
+
+  /** S32-A: iptal edilmiş tahsilatın aynı bilgilerle, gerekçeli yeniden kaydı. */
+  const handleReentry = async () => {
+    const reason = reentryReason.trim();
+    if (!reason) return;
+    const notDeposit = confirmNotSecurityDeposit(collection.description, collection.notes);
+    if (!notDeposit) return;
+
+    setReentering(true);
+    try {
+      const result = await runGuarded((confirmation) =>
+        api.reenterCollection(caseId, collection.id, { reason, ...notDeposit, confirmationToken: confirmation?.token }),
+      );
+      if (result.status === "cancelled") return;
+      if (result.status === "approval_pending") {
+        alert(result.envelope.message || "İşlem onay talebine yönlendirildi; tahsilat henüz yeniden kaydedilmedi.");
+        return;
+      }
+      onSuccess();
+      onClose();
+    } catch (error: any) {
+      console.error("Yeniden kayıt hatası:", error);
+      alert(error?.message || "Tahsilat yeniden kaydedilemedi.");
+    } finally {
+      setReentering(false);
+    }
+  };
   if (!isOpen) return null;
 
   return (
@@ -392,6 +422,29 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
                 {collection?.cancelledAt ? ` (${new Date(collection.cancelledAt).toLocaleString("tr-TR")})` : ""}
               </p>
               {collection?.cancelReason && <p className="mt-1">Sebep: {collection.cancelReason}</p>}
+              {collection?.replacedBy && <p className="mt-1">Bu tahsilat yeniden kaydedildi; yeni kayıt ödeme listesindedir.</p>}
+            </div>
+          )}
+          {isCancelledCollection && !collection?.replacedBy && (
+            <div className="rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-700 space-y-2">
+              <label htmlFor="collection-reentry-reason" className="block font-medium">Yeniden kayıt gerekçesi</label>
+              <input
+                id="collection-reentry-reason"
+                type="text"
+                maxLength={500}
+                value={reentryReason}
+                onChange={(e) => setReentryReason(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg"
+              />
+              <p>Para gerçekten alındıysa tahsilat aynı tutar, gün ve kaynakla yeniden kaydedilir ve borçtan düşülür. İptal kaydı durur.</p>
+              <button
+                type="button"
+                onClick={handleReentry}
+                disabled={reentering || !reentryReason.trim()}
+                className="px-3 py-1.5 text-sm bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50"
+              >
+                Yeniden kaydet
+              </button>
             </div>
           )}
           {isPostedCollection && !isCancelledCollection && (
