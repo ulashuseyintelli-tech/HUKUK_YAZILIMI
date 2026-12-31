@@ -34,6 +34,7 @@ import {
 import { clearPasswordChangeAttempts, takePasswordChangeAttempt } from "./portal-password-change-limit";
 import { ACTIVE_TENANT_LIFECYCLE, isLoginableLifecycle } from "../tenant/tenant-lifecycle";
 import { CLIENT_REACTIVATION_UNAVAILABLE } from "../client-notification/inactive-client";
+import { assertFinanceTextLawyer } from "../work-scope-permission/notification-finance-scope";
 import { clientFinanceHiddenInTx, PORTAL_ACCESS_FINANCE_DENIED } from "../work-scope-permission/second-finance-approver";
 
 /**
@@ -1493,6 +1494,7 @@ export class PortalService {
       if (!doc || !scope || !isPortalRowVisible(scope, doc.caseId)) throw new NotFoundException("Belge bulunamadı");
       assertPortalClientHasCase(scope, "Belgeyi karara bağlamak");
       if (doc.status !== "PENDING") throw new ConflictException("Bu belge daha önce incelenmiş");
+      await assertFinanceTextLawyer(tx, tenantId, userId, publicReason); // S34 (A): gerekçe müvekkile gider; iç not gitmez
       const recipient = await tx.client.findFirst({ where: { id: doc.clientId, tenantId }, select: { id: true } });
       if (!recipient) throw new NotFoundException("Belge bulunamadı");
       await tx.portalDocument.update({ where: { id: documentId }, data: {
@@ -1608,6 +1610,8 @@ export class PortalService {
     const caseRef = await this.resolveCaseReference(caseId, { actor: "office", clientId, tenantId });
     // Kullanıcının görevli olmadığı dosya, geçersiz dosya referansından ayırt edilemez.
     if (caseRef !== undefined && !access.caseIds.includes(caseRef)) throw new BadRequestException(PORTAL_CASE_REFERENCE_INVALID);
+    // S34 (A): kural kanal ayırmaz; para ya da mali işlem anlatan portal iletisini de avukat gönderir.
+    await assertFinanceTextLawyer(this.prisma, tenantId, userId, content);
     const message = await this.prisma.$transaction(async (tx) => {
       const state = await lockClientPortalState(tx, tenantId, clientId);
       // Görev, yukarıdaki denetimden sonra geri alınmış olabilir: ilk yazımdan önce aynı işlemde yinelenir.

@@ -9,6 +9,7 @@ import { reportCronJobFailure } from "../../common/cron-failure-reporting";
 import { runWithOverlapGuard } from "../../common/scheduler-overlap-guard";
 import { IntegrationErrorReporter } from "../error-log/integration-error-reporter";
 import { ACTIVE_TENANT_WHERE } from "../tenant/tenant-lifecycle";
+import { assertFinanceTextLawyer, describesFinance } from "../work-scope-permission/notification-finance-scope";
 import { UpsertSpecialDayDto, validateSpecialDayInput } from "./dto/upsert-special-day.dto";
 
 /**
@@ -91,9 +92,10 @@ export class GreetingService {
   }
 
 
-  /** Caller: GreetingController.upsertSpecialDay. Global days remain read-only here. */
-  async upsertSpecialDay(tenantId: string, input: UpsertSpecialDayDto) {
+  /** Caller: GreetingController.upsertSpecialDay. Global days remain read-only here. S34 (A): mali metni yalnız avukat kaydeder. */
+  async upsertSpecialDay(tenantId: string, userId: string, input: UpsertSpecialDayDto) {
     const data = await validateSpecialDayInput(input);
+    await assertFinanceTextLawyer(this.prisma, tenantId, userId, data.name, data.greetingMessage, data.smsMessage);
     const fields = {
       name: data.name, type: data.type, month: data.month, day: data.day,
       isVariable: data.isVariable, year: data.year,
@@ -260,6 +262,8 @@ export class GreetingService {
     if (specialDayId) {
       specialDay = await this.prisma.specialDay.findFirst({ where: { id: specialDayId, OR: [{ tenantId }, { tenantId: null }] } });
       if (!specialDay) throw new NotFoundException('Özel gün bulunamadı');
+      // S34 (A): kuraldan önce kaydedilmiş metin de ölçülür. Kanal hakkı ayrılmadan önce; müvekkil adı ölçüye girmez.
+      await assertFinanceTextLawyer(this.prisma, tenantId, userId, specialDay.name, specialDay.greetingMessage, specialDay.smsMessage);
     }
 
     const { subject, message, smsMessage } = this.createGreetingMessage(type, client, specialDay);
@@ -394,8 +398,12 @@ export class GreetingService {
             await send(client.id, "POA_ANNIVERSARY", client.greetingChannel || "EMAIL");
           }
 
-          // Bayram/özel gün tebrikleri
+          // Bayram/özel gün tebrikleri. S34 (A): mali metin kendiliğinden gönderilmez; avukat elle gönderir. Atlanan gün ötekileri ve damgayı durdurmaz.
           for (const specialDay of greetings.specialDays) {
+            if (describesFinance(specialDay.name, specialDay.greetingMessage, specialDay.smsMessage)) {
+              this.logger.warn(`Tenant ${tenant.id}: özel gün ${specialDay.id} mali metin içeriyor; otomatik gönderilmedi`);
+              continue;
+            }
             for (const client of greetings.holidayClients) {
               const type = specialDay.type === "MEMORIAL" ? "MEMORIAL" : "HOLIDAY";
               await send(client.id, type, client.greetingChannel || "EMAIL", specialDay.id);
