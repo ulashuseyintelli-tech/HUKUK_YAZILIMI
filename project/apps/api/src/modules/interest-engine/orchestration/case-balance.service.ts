@@ -612,7 +612,7 @@ export class CaseBalanceService {
     // Önceki dönem ayrı kalemle istenmişse alacağın kendi başlangıcı takip günü yazılmış olabilir; faiz kaydın gününde başlamıştır
     const bearing = assembled.buckets.filter((bucket) => !bucket.nonAccruing).map((bucket) => ({ id: bucket.id, currency: bucket.currency, start: bucket.ibrazTarihi || bucket.startDate }));
     const recordedStart = new Map(bearing.map(({ id, currency, start }) => [id, recordedInterestStart(
-      itemInputs.filter((item) => classifyCurrency(item.currency).currency === currency), bearing.filter((other) => other.currency === currency), filingDay, start,
+      itemInputs.filter((item) => classifyCurrency(item.currency).currency === currency), bearing.filter((other) => other.currency === currency), filingDay, start, itemInputs.find((item) => item.id === id)?.itemType ?? 'PRINCIPAL',
     )]));
     const asm = carryUnsupportedTypes(assembled, recordedStart);
 
@@ -1028,7 +1028,7 @@ export class CaseBalanceService {
         }
         const legalRates = comparison.filter((row) => row.interestType === InterestTypeCode.LEGAL_3095);
         const overLimit = group.buckets.flatMap((bucket) => {
-          const message = mandatoryLimitStop(bucket, rateRowOn(bornOn(bucket.id) ?? bucket.startDate, legalRates)?.annualRate ?? null, ownerUnknown(bucket.id)?.unknown ?? null);
+          const message = mandatoryLimitStop(bucket, rateRowOn(bornOn(bucket.id) ?? bucket.startDate, legalRates)?.annualRate ?? null, ownerUnknown(bucket.id));
           return message ? [{ bucket, message }] : [];
         });
         if (overLimit.length > 0) {

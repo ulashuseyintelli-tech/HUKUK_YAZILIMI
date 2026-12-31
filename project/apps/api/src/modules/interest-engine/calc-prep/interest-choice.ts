@@ -126,21 +126,32 @@ export function exceedsCheckedLimit(bucket: RateSource, choice: Pick<InterestCho
 
 /**
  * İş iki tarafın ticari işi değil diye kaydedilmiş alacakta emredici sınırı aşan oran işletilmez. Seçim hiç yapılmadıysa hesap
- * sürer ve uyarı yazılır (`CONTRACT_RATE_ABOVE_LIMIT`). Ölçü günü bilinmiyorsa (`unknown`) seçimin denetlediği oran aşılamaz.
+ * sürer ve uyarı yazılır (`CONTRACT_RATE_ABOVE_LIMIT`). Ölçü günü kesin değilse (`undecided`):
+ * - iş ticari değilse seçimin denetlediği oran aşılamaz (U-MALI-1, DOG-1);
+ * - ticari iş beyan edilmişse sınır emredici değildir ve belirsizlik hesabı durdurmaz (KAP-1). Kaydın gününde başlayan başka alacak
+ *   varken (`sameDayClaim`) sınır alacağın kendi başlangıcından ölçülür ve yeni seçim yapılabilir; hiç ölçülemiyorsa hesap
+ *   `CONTRACT_RATE_LIMIT_NOT_CHECKED` uyarısıyla sürer, çünkü yeni seçim de yapılamaz.
+ *
+ * Yazım denetimi (assertMandatoryLimit) ve karşılaştırma (plan) aynı ayrımı yapar.
  */
-export function mandatoryLimitStop(bucket: ClaimBucket, legalRate: number | null, unknown: string | null = null): string | null {
+export function mandatoryLimitStop(bucket: ClaimBucket, legalRate: number | null, undecided: { unknown: string; sameDayClaim?: true } | null = null): string | null {
   const choice = bucket.interestChoice;
   if (bucket.nonAccruing || choice?.kind !== 'TBK_SINIR' || writtenRateDeclared(bucket)) return null;
   if (!requiresFixedRate(bucket.interestType)) return null;
-  if (unknown !== null && exceedsCheckedLimit(bucket, choice)) {
-    return `Yazılı sözleşme oranı, kayıtlı faiz seçiminde denetlenen orandan (${percentText(percentToRate(choice.maxRatePercent ?? 0))}) yüksek ve sınır yeniden ölçülemedi: ${unknown}`;
+  const unmeasured = undecided && !undecided.sameDayClaim ? undecided.unknown : null;
+  if (choice.bothMerchants && unmeasured) return null;
+  if (!choice.bothMerchants && undecided && exceedsCheckedLimit(bucket, choice)) {
+    return `Yazılı sözleşme oranı, kayıtlı faiz seçiminde denetlenen orandan (${percentText(percentToRate(choice.maxRatePercent ?? 0))}) yüksek ve sınır yeniden ölçülemedi: ${undecided.unknown} ${LOWER_TO_CHECKED}`;
   }
   if (legalRate === null) return null;
   const [over] = exceededLimits(bucket, legalRate, choice.rateKind);
   if (!over) return null;
   const { article, label } = LIMIT_FACTOR[over.kind];
   return `Yazılı ${label} faiz oranı (${percentText(over.highest)}) Türk Borçlar Kanunu ${article} sınırını (${percentText(over.limit)}) aşıyor ve bu oranı kapsayan bir seçim kayıtlı değil. ` +
-    'Alacak kaleminde "Faiz karşılaştırması" ile yeniden seçim yapın.';
+    (unmeasured ? `Oranı en çok ${percentText(over.limit)} yazın. ${unmeasured}` : 'Alacak kaleminde "Faiz karşılaştırması" ile yeniden seçim yapın.');
 }
+
+/** Ölçü günü kesin değilken, ticari olmayan işte denetlenen oranı aşan kalemin her zaman yazılabilen çıkışı. */
+export const LOWER_TO_CHECKED = 'Oranı seçimde denetlenen orana indirin.';
 
 export const percentText = (rate: number): string => `%${Number(rateToPercent(rate).toFixed(4)).toString().replace('.', ',')}`;

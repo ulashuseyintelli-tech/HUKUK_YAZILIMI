@@ -334,6 +334,81 @@ describe('S23-A: emredici sınır (TBK m.88 / m.120)', () => {
         });
       });
 
+      describe('KAP-1: iki tarafın ticari işi beyan edilmiş kalemde ölçü günü belirsizleşirse yazma, hesap ve karşılaştırma aynı kuralı söyler', () => {
+        const saved = (over: Record<string, unknown> = {}) => ({ chosen: 'SINIR_ORANI', reason: 'Sentetik gerekçe metni', sourceReference: 'Sentetik m.7', bothMerchants: true, rateKind: 'AKDI', maxRatePercent: 13.5, asOfDate: '2025-07-01', compared: [], decidedById: 'u1', decidedAt: '2025-07-01T00:00:00.000Z', ...over });
+        const sameDay = principal('s2', 100.43, START, {});
+        const otherDay = principal('s2', 100.43, FROM_FILING, { interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE' });
+        const write = (item: Record<string, unknown>, others: Array<Record<string, unknown>>, patch: Record<string, unknown>) =>
+          service({ items: [item, ...others], caseRow: FILING }).assertMandatoryLimit('t1', item, patch);
+        const total = (got: Awaited<ReturnType<typeof read>>) => got.currencyResults[0].result?.totalInterest;
+
+        it('kaydın gününde başlayan ikinci alacak varken sınırın içindeki artış yazılır ve seçim yapılmamış kalemle aynı tutarla hesaplanır', async () => {
+          await expect(write(late(13.5, { interestChoice: saved() }), [sameDay, recorded], { interestRate: 20 })).resolves.toBeUndefined();
+          const items = [late(20, { interestChoice: saved() }), sameDay, recorded];
+          const got = await read(items);
+          expect(total(got)).toBeGreaterThan(0);
+          expect(total(got)).toBe(total(await read([late(20), sameDay, recorded])));
+          expect(codes(got)).not.toContain('CONTRACT_RATE_OVER_MANDATORY_LIMIT');
+          expect(await choices(items)).toMatchObject({ kind: null, reason: expect.stringContaining('sınırlarını aşmıyor') });
+        });
+
+        it.each([['sınır oranı', saved(), 40, 'AKDI'], ['yazılı oran', saved({ chosen: 'YAZILI_ORAN', rateKind: 'TEMERRUT', maxRatePercent: 40 }), 50, 'TEMERRUT']])('%s seçilmiş kalemde artış sınırı aşarsa hesap yeni seçim ister; o seçim yapılabilir ve hesabı açar', async (_ad, interestChoice, percent, rateKind) => {
+          const item = late(percent, { interestChoice });
+          const stopped = await read([item, sameDay, recorded]);
+          expect(stopped.currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
+          expect(stopped.diagnostics.perCurrency.map((d) => d.message).join()).toContain('yeniden seçim yapın');
+          const patch = await service({ items: [item, sameDay, recorded], caseRow: FILING }).derivePatch('t1', 'u1', item, { interestChoice: { ...REASON, chosen: 'YAZILI_ORAN', bothMerchants: true, rateKind } });
+          expect(total(await read([{ ...item, ...patch }, sameDay, recorded]))).toBe(total(await read([late(percent), sameDay, recorded])));
+        });
+
+        it.each([20, 45])('kaydın sahibi hiç belli değilken %%%s hesaplanır ve sınırın ölçülemediği hem hesapta hem karşılaştırmada yazar', async (percent) => {
+          await expect(write(late(13.5, { interestChoice: saved() }), [otherDay, recorded], { interestRate: percent })).resolves.toBeUndefined();
+          const items = [late(percent, { interestChoice: saved() }), otherDay, recorded];
+          const got = await read(items);
+          expect(total(got)).toBeGreaterThan(0);
+          expect(total(got)).toBe(total(await read([late(percent), otherDay, recorded])));
+          expect(notChecked(got)).toContain('ölçülemedi');
+          expect(await choices(items)).toMatchObject({ kind: null, reason: expect.stringContaining('ölçülemedi') });
+        });
+
+        it('ölçü günü belliyse kapsanmayan artış yine yeni seçim ister', async () => {
+          const got = await read([late(20, { interestChoice: saved() }), recorded]);
+          expect(got.currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
+          expect(await choices([late(20, { interestChoice: saved() }), recorded])).toMatchObject({ kind: 'TBK_SINIR' });
+        });
+
+        it('ticari iş değilse hesap, asıl alacakta yazılabilen çıkışları söyler', async () => {
+          const item = late(20, { interestChoice: saved({ bothMerchants: false }) });
+          for (const other of [sameDay, otherDay]) {
+            const text = (await read([item, other, recorded])).diagnostics.perCurrency.map((d) => d.message).join();
+            const reason = (await choices([item, other, recorded])).reason;
+            expect(text).toContain('Oranı seçimde denetlenen orana indirin');
+            for (const message of [text, reason]) {
+              expect(message).toContain('faizin gerçekten başladığı günü yazın');
+              expect(message).not.toContain('düzenleme gün');
+            }
+            await expect(write(item, [other, recorded], { interestRate: 13.5 })).resolves.toBeUndefined();
+            expect((await read([{ ...item, interestRate: 13.5 }, other, recorded])).currencyResults[0].result).not.toBeNull();
+          }
+        });
+
+        it('ticari iş değil ve sahibi belirsizken başlangıç, yazılı oranın sınırı aştığı güne alınamaz; hesap yeni seçim önermez', async () => {
+          const interestChoice = saved({ bothMerchants: false, maxRatePercent: 36 });
+          const moved = { interestStartDate: day('2024-05-15'), interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE' };
+          await expect(write(late(36, { interestChoice }), [otherDay, recorded], moved)).rejects.toMatchObject({ response: { code: 'EMREDICI_SINIR_ASILAMAZ' } });
+          const got = await read([late(36, { interestChoice, ...moved }), otherDay, { ...recorded, interestEndDate: day('2024-05-01') }]);
+          const text = got.diagnostics.perCurrency.map((d) => d.message).join();
+          expect(got.currencyResults[0].result).toBeNull();
+          expect(text).toContain('Oranı en çok %13,5 yazın');
+          expect(text).not.toContain('yeniden seçim yapın');
+        });
+
+        it('günü yazılabilen yan alacakta düzenleme günü çıkışı söylenir', async () => {
+          const cost = late(20, { itemType: 'EXPENSE', interestChoice: saved({ bothMerchants: false }) });
+          expect((await choices([cost, sameDay, recorded])).reason).toContain('kalemin gününü');
+        });
+      });
+
       it('U-MALI-4: başka alacağın faizi kayıttan önce başlamışsa kayıt bu alacağın olabilir; sınırın ölçülemediği söylenir', async () => {
         const early = principal('s0', 1_111.43, '2024-01-10', {});
         for (const row of [recorded, { ...recorded, interestStartDate: null }]) {

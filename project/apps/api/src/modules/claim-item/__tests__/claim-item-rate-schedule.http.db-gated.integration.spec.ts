@@ -11,6 +11,7 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { InterestEngineModule } from '../../interest-engine/interest-engine.module';
+import { CaseBalanceService } from '../../interest-engine/orchestration/case-balance.service';
 import { ClaimItemModule } from '../claim-item.module';
 
 /**
@@ -185,8 +186,8 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
       });
     };
 
-    it('faiz takip gününden, önceki dönem işlemiş faiz kalemiyle istenmişse sınır kaydın başladığı günün oranıyla ölçülür', async () => {
-      const f = await fixture('islemis', { ...contract, amount: 177_777.43, originalAmount: 177_777.43, demandedAmount: 177_777.43, interestRate: 20, interestStartDate: day('2025-06-01'), interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE' });
+    it.each([false, true])('faiz takip gününden, önceki dönem işlemiş faiz kalemiyle istenmişse sınır kaydın başladığı günün oranıyla ölçülür (iki taraf tacir: %s)', async (bothMerchants) => {
+      const f = await fixture(`islemis-${bothMerchants}`, { ...contract, amount: 177_777.43, originalAmount: 177_777.43, demandedAmount: 177_777.43, interestRate: 20, interestStartDate: day('2025-06-01'), interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE' });
       await prisma.case.update({ where: { id: f.caseId }, data: { caseDate: day('2025-06-01') } });
       await legalRate(f.tenantId);
       const office = await prisma.office.findFirstOrThrow({ where: { tenantId: f.tenantId } });
@@ -209,7 +210,7 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
       expect(got.body.data.alternatives.map((a: any) => a.interest)).toEqual([2_922.37, 1_972.6, 2_630.13]);
 
       // DOG-1: sınır seçildikten sonra kaydın gününde başlayan ikinci alacak eklenmesi yazılı sınırı gevşetmez
-      const chosen = await approve(f, { interestChoice: { ...reasoned, chosen: 'SINIR_ORANI', bothMerchants: false, rateKind: 'AKDI' } });
+      const chosen = await approve(f, { interestChoice: { ...reasoned, chosen: 'SINIR_ORANI', bothMerchants, rateKind: 'AKDI' } });
       expect(Number(chosen.after.interestRate)).toBe(13.5);
       await prisma.claimItem.create({
         data: {
@@ -217,6 +218,24 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
           interestAccrualStatus: 'ACCRUES', interestTypeCode: 'LEGAL_3095', interestStartDate: day('2023-03-17'), interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE',
         },
       });
+      if (bothMerchants) {
+        // KAP-1: ticari iş beyanında sınır uygulanmaz; yazılan artış hesaplanır, sınır aşılırsa istenen yeni seçim yapılabilir
+        const totals = async () => {
+          const got = (await app.get(CaseBalanceService).computeCaseBalance(f.tenantId, f.caseId, '2025-07-01')).currencyResults[0];
+          return [got.skippedReason ?? null, got.result?.totalInterest ?? null];
+        };
+        // Yalnız bu kalemin faizi artar: 177.777,43 × 30 / 365 × (%20 − %13,5) = 2.922,37 − 1.972,60
+        const before = (await totals())[1] as number;
+        expect(Number((await approve(f, { interestRate: 20 })).after.interestRate)).toBe(20);
+        const [skipped, after] = await totals();
+        expect([skipped, Math.round(((after as number) - before) * 100) / 100]).toEqual([null, 949.77]);
+        expect((await read(f)).body.data).toMatchObject({ kind: null, reason: expect.stringContaining('sınırlarını aşmıyor') });
+        await approve(f, { interestRate: 40 });
+        expect(await totals()).toEqual(['INTEREST_UNRESOLVED', null]);
+        await approve(f, { interestChoice: { ...reasoned, chosen: 'YAZILI_ORAN', bothMerchants: true, rateKind: 'AKDI' } });
+        expect((await totals())[0]).toBeNull();
+        return;
+      }
       const opened = await requests(f.tenantId);
       for (const interestRate of [20, 36]) {
         const raised = await put(f, { interestRate });

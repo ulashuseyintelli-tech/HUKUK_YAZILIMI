@@ -176,7 +176,8 @@ export function splitRecordedInterest(input: {
  * sınır gevşemez ve TL mevduatın yıl dönümü denetlenmiş sayılmaz (DOG-1, DOG-2). İptal edilen kayıt sayılmaz; feragat edilen
  * sayılır, çünkü o dönemde de faiz işlemiştir.
  *
- * `principals`: aynı para biriminde, faiz istenen asıl alacaklar (`own` alacağı dahil).
+ * `principals`: aynı para biriminde, faiz istenen asıl alacaklar (`own` alacağı dahil). `ownItemType`: günü yazılamayan kaleme
+ * (asıl alacak, faiz) metin "kalemin gününü yazın" demez; ürün o yazımı kabul etmez (KAP-1).
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -189,6 +190,7 @@ export function recordedInterestStart(
   principals: ReadonlyArray<{ start: string | null }>,
   filingDay: string | null,
   own: string | null,
+  ownItemType: string,
 ): RecordedStart | null {
   const ownCovers = (from: string | null): boolean => !!own && (from ? own <= from : !!filingDay && own < filingDay);
   const starts = records
@@ -197,7 +199,7 @@ export function recordedInterestStart(
     .filter((from) => !ownCovers(from));
   if (starts.length === 0) return null;
   const dated = starts.filter((from): from is string => !!from).sort();
-  const unknown = (cause: string) => ({ cause, unknown: `${cause} ${MEASURE_DAY_NOTE}` });
+  const unknown = (cause: string) => ({ cause, unknown: `${cause} ${MEASURE_DAY_NOTE}${TYPES_WITHOUT_FEE_DAY.has(ownItemType) ? '' : ' Kayıt bu kalemin değilse kalemin gününü yazın.'}` });
   if (dated.length < starts.length) return unknown('işlemiş faiz kaydının başlangıç günü yazılı değil.');
   const ownerless = (from: string) => unknown(`${trDate(from)} gününde başlayan işlemiş faiz kaydının hangi asıl alacağa ait olduğu yazılı değil.`);
   const open = dated.filter((from) => !principals.some(({ start }) => start === from));
@@ -208,7 +210,10 @@ export function recordedInterestStart(
 /** `sameDayClaim`: kaydın gününde başlayan başka alacak var; kayıt büyük olasılıkla onundur ama yazılı değildir. */
 export type RecordedStart = { day: string } | { unknown: string; cause: string; sameDayClaim?: true };
 type RecordedInterestRow = Pick<ClaimItemInput, 'itemType' | 'isVirtual' | 'demandedAmount' | 'amount' | 'interestStartDate'> & { status: string };
-const MEASURE_DAY_NOTE = 'Faiz borcunun doğduğu gün, dolayısıyla sınırın hangi günün kanuni oranıyla ölçüleceği bilinmiyor. Alacak kaleminde faiz başlangıcına faizin gerçekten başladığı günü yazın; işlemiş faiz kaydı durdukça o dönem yeniden hesaplanmaz. Kayıt bu alacağın değilse alacağın düzenleme gününü yazın.';
+const MEASURE_DAY_NOTE = 'Faiz borcunun doğduğu gün, dolayısıyla sınırın hangi günün kanuni oranıyla ölçüleceği bilinmiyor. Alacak kaleminde faiz başlangıcına faizin gerçekten başladığı günü yazın; işlemiş faiz kaydı durdukça o dönem yeniden hesaplanmaz.';
+
+/** Kendi günü (`issueDate`) sonradan yazılamayan türler; yazım denetimi: claim-item-fee-day.ts. */
+export const TYPES_WITHOUT_FEE_DAY: ReadonlySet<string> = new Set(['PRINCIPAL', 'INTEREST', 'PRE_INTEREST', 'POST_INTEREST']);
 
 /** Kayıtların kapsamadığı dönemler; başı yazılmamış kayıt alacağın başlangıcından, sonu yazılmamış kayıt takip gününe kadar sayılır. */
 function gapsOf(claimed: readonly ClaimItemInput[], first: string, filingDay: string): Array<{ from: string; to: string }> {

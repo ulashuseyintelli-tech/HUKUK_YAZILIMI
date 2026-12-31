@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { ClaimItemType } from './dto/claim-item.dto';
+import { TYPES_WITHOUT_FEE_DAY } from '../interest-engine/orchestration/recorded-interest';
 
 /**
  * Masraf / yan alacağın günü ve dayanağı. Gün `ClaimItem.issueDate`, dayanak `ClaimItem.metadata.issueDateSource` alanında
@@ -11,13 +11,6 @@ import { ClaimItemType } from './dto/claim-item.dto';
  * - OfficeApprovalDomainSyncService.applyClaimItemUpdateOrDelete() → onaylanan değişikliğin yazımı
  * </remarks>
  */
-const TYPES_WITHOUT_FEE_DAY: ReadonlySet<string> = new Set([
-  ClaimItemType.PRINCIPAL,
-  ClaimItemType.INTEREST,
-  ClaimItemType.PRE_INTEREST,
-  ClaimItemType.POST_INTEREST,
-]);
-
 /** Günü ve dayanağı denetler, yamada kanonik biçime çevirir. Alanlar yamada yoksa hiçbir şey yapmaz. */
 export function normalizeFeeDay(patch: Record<string, unknown>, itemType: unknown, today: string): void {
   if (!('issueDate' in patch) && !('issueDateSource' in patch)) return;
