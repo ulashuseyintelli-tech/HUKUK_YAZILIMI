@@ -71,7 +71,7 @@ export class UyapExportService {
   /// - UyapExportController.downloadBatch() → POST /uyap-export/batch/download (indirme isteği)
   /// </remarks>
   async exportBatchCases(
-    caseIds: string[],
+    requestedIds: string[],
     tenantId: string,
     _batchName?: string,
     _includeDocuments = false,
@@ -80,11 +80,11 @@ export class UyapExportService {
   ): Promise<ExportResultDto> {
     // K-EK-09: dosya kimlikleri GÖVDEDEN gelir ve güvenilmezdir. Biri bile aktörün kapsamında değilse (ya da yoksa) bütün istek
     // aynı 404'ü alır; kaç dosyanın gizli olduğu söylenmez, XML üretilmez. Bayrak kapalı → ek sorgu yok, bugünkü 400 sürer.
+    const caseIds = [...new Set(requestedIds)]; // aynı dosya iki kez seçilmişse bir kez işlenir
     const visibleCase = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
     if (visibleCase) {
-      const requested = [...new Set(caseIds)];
-      const visible = await this.prisma.case.count({ where: { AND: [visibleCase], id: { in: requested } } });
-      if (visible !== requested.length) throw new NotFoundException('Dosya bulunamadı');
+      const visible = await this.prisma.case.count({ where: { AND: [visibleCase], id: { in: caseIds } } });
+      if (visible !== caseIds.length) throw new NotFoundException('Dosya bulunamadı');
     }
 
     // Tüm case'lerin tenant'a ait olduğunu kontrol et

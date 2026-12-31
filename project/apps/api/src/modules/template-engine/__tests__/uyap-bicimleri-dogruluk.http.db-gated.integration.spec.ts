@@ -1,0 +1,210 @@
+jest.mock('pdf-poppler', () => ({
+  convert: async () => {
+    throw new Error('pdf-poppler is stubbed in unit tests');
+  },
+}));
+
+import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { AuthGuard } from '@nestjs/passport';
+import { Test } from '@nestjs/testing';
+import { PrismaClient } from '@prisma/client';
+import * as AdmZip from 'adm-zip';
+import { randomUUID } from 'node:crypto';
+import * as request from 'supertest';
+import { create } from 'xmlbuilder2';
+import { metinOnayla } from '../../../../test/belge-metni-onayi';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { StorageModule } from '../../../common/storage/storage.module';
+import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { CaseModule } from '../../case/case.module';
+import { DocumentModule } from '../../document/document.module';
+import { ErrorLogModule } from '../../error-log/error-log.module';
+import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
+import { KAPI, KAPI_ILETISI } from '../../uyap/__tests__/uyap-ic-veri';
+import { UyapExportModule } from '../../uyap-export/uyap-export.module';
+import { UyapModule } from '../../uyap/uyap.module';
+import { TemplateEngineModule } from '../template-engine.module';
+
+/** D08 denetimi: XML / UDF çıktıları ile UYAP uçlarının içeriği, nedeni ve girdi denetimi. Gerçek HTTP + PostgreSQL, sentetik veri. */
+const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !TEST_DB_URL) throw new Error('UYAP-BICIMLERI DB gate blocked: CI requires an approved TEST_DATABASE_URL.');
+const describeDb = TEST_DB_URL ? describe : describe.skip;
+const TAKIP = new Date('2026-02-01');
+
+describeDb('UYAP biçimleri: içerik, neden ve girdi denetimi (HTTP + DB)', () => {
+  jest.setTimeout(300_000);
+  const suffix = randomUUID().slice(0, 8);
+  const tenantId = `test-ci-uyapb-${suffix}`;
+  let prisma: PrismaClient;
+  let app: INestApplication;
+  let adminId: string;
+  let clientId: string;
+  let debtorId: string;
+  let sequence = 0;
+
+  beforeAll(async () => {
+    prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
+    const identity: CanActivate = {
+      async canActivate(context: ExecutionContext) {
+        const req = context.switchToHttp().getRequest();
+        req.user = await prisma.user.findUnique({ where: { id: String(req.headers['x-test-user-id'] ?? '') }, include: { tenant: true } });
+        if (!req.user) throw new UnauthorizedException();
+        return true;
+      },
+    };
+    const moduleRef = await Test.createTestingModule({
+      imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), StorageModule, ErrorLogModule, MetricsRegistryModule, CaseModule, TemplateEngineModule, UyapExportModule, UyapModule, DocumentModule],
+    }).overrideGuard(JwtAuthGuard).useValue(identity).overrideGuard(AuthGuard('jwt')).useValue(identity).compile();
+    app = moduleRef.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+    await app.init();
+    await prisma.tenant.create({ data: { id: tenantId, name: 'CI UYAPB', slug: tenantId } });
+    await sentetikOranSatirlari(prisma, tenantId);
+    adminId = (await prisma.user.create({ data: { tenantId, email: `uyapb-${suffix}@example.test`, name: 'Sentetik', surname: 'Yönetici', role: 'ADMIN' } })).id;
+    await metinOnayla(prisma, tenantId, adminId);
+    clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890' } as never })).id;
+    debtorId = (await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik Borçlu Ltd.' } as never })).id;
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    await prisma.auditLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
+    await sentetikOranSil(prisma, [tenantId]);
+    await prisma.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
+    await prisma.$disconnect();
+  });
+
+  const get = (path: string) => request(app.getHttpServer()).get(path).set('x-test-user-id', adminId);
+  const post = (path: string, body: object = {}) => request(app.getHttpServer()).post(path).set('x-test-user-id', adminId).send(body);
+  const metin = (res: { body: unknown }) => (res.body as Buffer).toString('utf8');
+
+  interface Kalem { amount: number; tur?: string; faizBasi?: string; aciklama?: string }
+  /** Olağan dosya: kalem ile eski satır (Due) aynı değeri taşır ve birbirine bağlıdır. */
+  async function dosya(kalemler: Kalem[], borclu = debtorId): Promise<string> {
+    const { id: caseId } = await prisma.case.create({
+      data: {
+        tenantId, fileNumber: `UYB-${suffix}-${++sequence}`, type: 'GENERAL_EXECUTION', proceedingType: 'GENERAL_EXECUTION', currency: 'TRY', clientId,
+        startDate: TAKIP, caseDate: TAKIP, interestType: 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' },
+      } as never,
+    });
+    await prisma.caseClient.create({ data: { caseId, clientId } });
+    await prisma.caseDebtor.create({ data: { caseId, debtorId: borclu } });
+    for (const { amount, tur = 'PRINCIPAL', faizBasi, aciklama = 'Sentetik kalem' } of kalemler) {
+      const gun = faizBasi ? new Date(faizBasi) : null;
+      const faiz = { interestType: gun ? 'YASAL' : null, interestTypeCode: gun ? 'LEGAL_3095' : null, interestStartDate: gun };
+      const ortak = { currency: 'TRY', description: aciklama, dueDate: gun ?? TAKIP, amount };
+      const due = await prisma.due.create({ data: { caseId, type: tur, ...ortak, ...faiz, accruesInterest: Boolean(gun) } as never });
+      await prisma.claimItem.create({
+        data: {
+          tenantId, caseId, itemType: tur, originalAmount: amount, demandedAmount: amount, status: 'ACTIVE', ...ortak, ...faiz, metadata: { dueSync: { sourceDueId: due.id } },
+          ...(gun ? { interestAccrualStatus: 'ACCRUES', interestStartDateProvenance: 'MANUAL_LAWYER_CONFIRMED' }
+            : { interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Sentetik gerekçe', noInterestConfirmedById: adminId, noInterestConfirmedAt: TAKIP }),
+        } as never,
+      });
+    }
+    return caseId;
+  }
+  const udf = async (id: string, type = 'takip-talebi') => {
+    const res = await get(`/template-engine/case/${id}/udf?type=${type}`);
+    expect({ durum: res.status, kod: res.body.code }).toEqual({ durum: 200, kod: undefined });
+    const bolum = (ad: string) => res.body.content.sections.find((s: { type: string }) => s.type === ad)?.data;
+    return { kalemler: bolum('CLAIMS').claimItems as Array<Record<string, any>>, toplam: bolum('CLAIMS').totals, faiz: bolum('INTEREST')?.interestInfo };
+  };
+
+  it('D08-01: kayıtta görünmeyen kontrol karakteri Word ve XML dosyasını bozmaz', async () => {
+    const res = await post('/debtors', { type: 'COMPANY', forceCreate: true, companyName: 'Sentetik\u0001 Bozuk\u000bUnvan Ltd' });
+    expect(res.status).toBe(201);
+    const bozuk = (res.body.debtor ?? res.body.data ?? res.body).id;
+    const id = await dosya([{ amount: 777.43, aciklama: 'Sentetik\u0002 fatura\ufffe' }], bozuk);
+    for (const type of ['takip-talebi', 'odeme-emri']) {
+      const word = await get(`/template-engine/case/${id}/word?type=${type}`).responseType('blob');
+      const kayitliWord = await post(`/template-engine/cases/${id}/documents/docx?type=${type}`).responseType('blob');
+      const xml = await get(`/template-engine/case/${id}/xml?type=${type}`).responseType('blob');
+      const kayitliXml = await post(`/template-engine/cases/${id}/documents/xml?type=${type}`).responseType('blob');
+      const govde = (r: { body: unknown }) => new AdmZip(r.body as Buffer).getEntry('word/document.xml')!.getData().toString('utf8');
+      for (const [ad, text] of Object.entries({ word: govde(word), kayitliWord: govde(kayitliWord), xml: metin(xml), kayitliXml: metin(kayitliXml) })) {
+        // eslint-disable-next-line no-control-regex
+        expect({ type, ad, gecerli: Boolean(create(text).root()), bozuk: /[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/.test(text), unvan: text.includes('Sentetik Bozuk Unvan Ltd') })
+          .toEqual({ type, ad, gecerli: true, bozuk: false, unvan: true });
+      }
+    }
+  });
+
+  it('D08-02: işlemiş faiz ayrı satırsa UDF ve XML asıl alacağın faizini takip gününden yazar', async () => {
+    const id = await dosya([{ amount: 10_000, faizBasi: '2025-06-01' }]);
+    for (const type of ['takip-talebi', 'odeme-emri']) {
+      const { kalemler, toplam, faiz } = await udf(id, type);
+      expect(kalemler.map(({ type: tur, interestStartDate }) => [tur, interestStartDate])).toEqual([['PRINCIPAL', '2026-02-01'], ['INTEREST', undefined]]);
+      expect(toplam.interest).toBeGreaterThan(0);
+      expect(faiz).toMatchObject({ accrual: 'ACCRUES', startDate: '2026-02-01' });
+      const xml = metin(await get(`/template-engine/case/${id}/xml?type=${type}`).responseType('blob'));
+      expect(xml.match(/<InterestStartDate>.*?<\/InterestStartDate>/g)).toEqual(['<InterestStartDate>2026-02-01</InterestStartDate>']);
+      expect(xml.match(/<StartDate[^>]*>.*?<\/StartDate>/g)).toEqual(['<StartDate>2026-02-01</StartDate>']);
+      expect(xml).not.toContain('2025-06-01</InterestStartDate>');
+    }
+  });
+
+  it('D08-02: işlemiş faiz önceden kalem olarak yazılmışsa da aynı dönem ikinci kez istenmez; takipten sonraki gün korunur', async () => {
+    const kayitli = await dosya([{ amount: 10_000, faizBasi: '2025-06-01' }, { amount: 777.43, tur: 'INTEREST' }]);
+    expect((await udf(kayitli)).kalemler.map(({ type, amount, interestStartDate }) => [type, amount, interestStartDate])).toEqual([['PRINCIPAL', 10_000, '2026-02-01'], ['INTEREST', 777.43, undefined]]);
+
+    const sonraki = await dosya([{ amount: 1_000, faizBasi: '2026-03-15' }]);
+    const { kalemler, faiz } = await udf(sonraki);
+    expect([kalemler[0].interestStartDate, faiz.startDates]).toEqual(['2026-03-15', [{ amount: 1_000, currency: 'TRY', date: '2026-03-15' }]]);
+  });
+
+  it('D08-03: .udf dosyası verilmez; faiz dosyasının kendi engeli önce söylenir, iz ve hesap kaydı kalmaz', async () => {
+    const id = await dosya([{ amount: 777.43, faizBasi: '2026-02-01' }]);
+    for (const type of ['takip-talebi', 'odeme-emri']) {
+      const res = await get(`/template-engine/case/${id}/udf/download?type=${type}`);
+      expect({ durum: res.status, kod: res.body.code, ileti: res.body.message, ek: res.headers['content-disposition'] }).toEqual({ durum: 400, kod: KAPI, ileti: KAPI_ILETISI, ek: undefined });
+    }
+    expect(await prisma.interestCalculationRecord.count({ where: { tenantId, caseId: id } })).toBe(0);
+    expect(await prisma.auditLog.count({ where: { tenantId, entityId: id } })).toBe(0);
+    expect((await get(`/template-engine/case/${await dosya([])}/udf/download`)).body.code).not.toBe(KAPI);
+    expect((await get('/template-engine/case/olmayan-dosya/udf/download')).status).toBe(404);
+  });
+
+  it('D08-04: metinleri onaylı karma dosyada neden onay değil, UYAP biçiminin ayrımı taşıyamamasıdır', async () => {
+    const id = await dosya([{ amount: 1_000, faizBasi: '2026-02-01' }, { amount: 2_000 }]);
+    expect((await get(`/template-engine/takip-talebi/case/${id}`)).status).toBe(200);
+    for (const path of [`/template-engine/case/${id}/udf`, `/template-engine/case/${id}/xml`, `/uyap/xml/case/${id}`, `/uyap/xml/case/${id}/download`]) {
+      const { status, body } = await get(path);
+      expect({ path, status, kod: body.code, onay: /onaylanmad/.test(body.message), bicim: /UYAP biçimi/.test(body.message) }).toEqual({ path, status: 400, kod: 'KARMA_FAIZ_UYAP_BICIMI', onay: false, bicim: true });
+    }
+    expect((await get(`/uyap-export/validate/${id}`)).body.errors).toEqual([expect.stringMatching(/UYAP biçimi/), KAPI_ILETISI]);
+  });
+
+  it('D08-05: eski UYAP XML ucu, faiz istemeyen dosyada faiz farkından söz etmez', async () => {
+    const faizsiz = await get(`/documents/case/${await dosya([{ amount: 777.43 }])}/uyap-xml`);
+    expect([faizsiz.status, faizsiz.body.code, faizsiz.body.message]).toEqual([400, KAPI, KAPI_ILETISI]);
+    const faizli = await get(`/documents/case/${await dosya([{ amount: 777.43, faizBasi: '2026-02-01' }])}/uyap-xml`);
+    expect([faizli.status, faizli.body.code]).toEqual([400, 'UYAP_TAKIP_TALEBI_FAIZ_FARKI']);
+  });
+
+  it('D08-06: geçersiz girdi 400 ve açıklamayla döner', async () => {
+    for (const body of [{}, { xml: 5 }, { xml: '  ' }, { xml: null }]) {
+      const res = await post('/uyap/xml/validate', body);
+      expect({ body, durum: res.status, ileti: String(res.body.message) }).toEqual({ body, durum: 400, ileti: expect.stringMatching(/XML metni/) });
+    }
+    expect((await post('/uyap/xml/validate', { xml: '<x/>' })).status).toBe(201);
+    for (const limit of ['abc', '-1', '0', '1.5', '10x', '1001']) {
+      const res = await get(`/uyap-export/exportable?limit=${limit}`);
+      expect({ limit, durum: res.status, ileti: String(res.body.message) }).toEqual({ limit, durum: 400, ileti: expect.stringMatching(/1 ile 1000/) });
+    }
+    expect((await get('/uyap-export/exportable?limit=1')).body.cases).toHaveLength(1);
+    expect((await get('/uyap-export/exportable')).status).toBe(200);
+  });
+
+  it('D08-07: toplu istekte aynı dosya iki kez seçilirse bir kez işlenir; olmayan dosya yine söylenir', async () => {
+    const id = await dosya([{ amount: 777.43 }]);
+    const tek = await post('/uyap-export/batch', { caseIds: [id] });
+    const iki = await post('/uyap-export/batch', { caseIds: [id, id] });
+    expect([iki.status, iki.body]).toEqual([tek.status, tek.body]);
+    const indir = await post('/uyap-export/batch/download', { caseIds: [id, id] });
+    expect([indir.status, indir.body.code]).toEqual([400, KAPI]);
+    expect((await post('/uyap-export/batch', { caseIds: [id, id, 'olmayan'] })).body.message).toBe('1 dosya bulunamadı veya erişim yetkiniz yok');
+  });
+});
