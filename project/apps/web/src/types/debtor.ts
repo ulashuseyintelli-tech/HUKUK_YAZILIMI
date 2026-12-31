@@ -240,6 +240,9 @@ export interface ThirdParty {
   ihbarname89_2_status?: string;
   ihbarname89_3_date?: string;
   ihbarname89_3_status?: string;
+  ihbarname89_1_served_on?: string | null;
+  ihbarname89_2_served_on?: string | null;
+  ihbarname89_3_served_on?: string | null;
   responseDate?: string;
   responseContent?: string;
 }

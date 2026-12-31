@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as request from 'supertest';
 import { metinOnayla } from '../../../../test/belge-metni-onayi';
+import { tebligliUcuncuKisi, ucuncuKisiNo } from '../../../../test/tebligli-ucuncu-kisi';
 import { paymentOrderNoticeText } from '../../template-engine/payment-order-notice';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { extractPdfText, readableDocumentText } from '../../template-engine/__tests__/pdf-text-extract';
@@ -137,7 +138,8 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       } as never,
     });
     await prisma.caseClient.create({ data: { caseId, clientId } });
-    await prisma.caseDebtor.create({ data: { caseId, debtorId } });
+    const { id: caseDebtorId } = await prisma.caseDebtor.create({ data: { caseId, debtorId } });
+    await tebligliUcuncuKisi(prisma, tenantId, caseId, caseDebtorId);
     for (const item of items) {
       await prisma.claimItem.create({
         data: {
@@ -169,11 +171,11 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     haciz: () => post(`/documents/case/${caseId}/seizure-notice`, { targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' } }),
     'satış talebi': () => post(`/documents/case/${caseId}/sale-request`, { assetDetails: { items: ['Sentetik hacizli mal'] } }),
     '89/1': () => post(`/documents/case/${caseId}/ihbarname-89-1`, thirdParty),
-    '89/3': () => post(`/documents/case/${caseId}/ihbarname-89-3`, thirdParty),
+    '89/3': () => post(`/documents/case/${caseId}/ihbarname-89-3`, { ...thirdParty, thirdPartyId: ucuncuKisiNo(caseId) }),
     'alacak haczi': () => post(`/documents/case/${caseId}/alacak-haczi-talebi`, { externalOffice: 'Sentetik İcra', externalCaseNo: '2026/1', counterpartyName: 'Sentetik', claimAmount: 500, claimCurrency: 'EUR' }),
   });
   /** 89/2 tutar basmaz; tutara bağlı nedenlerle durmaz. */
-  const second = (caseId: string, thirdParty: object = UCUNCU) => ({ '89/2': () => post(`/documents/case/${caseId}/ihbarname-89-2`, thirdParty) });
+  const second = (caseId: string, thirdParty: object = UCUNCU) => ({ '89/2': () => post(`/documents/case/${caseId}/ihbarname-89-2`, { ...thirdParty, thirdPartyId: ucuncuKisiNo(caseId) }) });
   async function run(calls: Record<string, () => request.Test>) {
     const out: Record<string, { status: number; code?: string; text: string }> = {};
     for (const [name, send] of Object.entries(calls)) {

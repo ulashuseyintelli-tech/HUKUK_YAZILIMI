@@ -43,7 +43,7 @@ const ThirdPartyTypeIcons: Record<ThirdPartyType, React.ElementType> = {
 interface IhbarnameStatus {
   currentStage: "NONE" | "89_1" | "89_2" | "89_3" | "COMPLETED";
   currentStatus: string | null;
-  nextAction: "SEND_89_1" | "SEND_89_2" | "SEND_89_3" | "WAIT_RESPONSE" | "COMPLETED" | null;
+  nextAction: "SEND_89_1" | "SEND_89_2" | "SEND_89_3" | "ENTER_SERVICE_DAY" | "WAIT_RESPONSE" | "COMPLETED" | null;
   daysRemaining: number | null;
   canProceed: boolean;
   message: string;
@@ -67,6 +67,10 @@ interface ThirdParty {
   ihbarname89_2_status?: string;
   ihbarname89_3_date?: string;
   ihbarname89_3_status?: string;
+  /** Muhataba tebliğ günü; süre yalnız bundan sayılır (İİK m. 89). */
+  ihbarname89_1_served_on?: string | null;
+  ihbarname89_2_served_on?: string | null;
+  ihbarname89_3_served_on?: string | null;
   responseDate?: string;
   responseContent?: string;
   ihbarnameStatus?: IhbarnameStatus;
@@ -122,6 +126,50 @@ const missingNoticeDates = (tp: ThirdParty, stage: string): string[] => [
   ...((stage === "89_2" || stage === "89_3") && !tp.ihbarname89_1_date ? ["89/1"] : []),
   ...(stage === "89_3" && !tp.ihbarname89_2_date ? ["89/2"] : []),
 ];
+
+type NoticeStage = "89_1" | "89_2" | "89_3";
+/** Türkiye takviminde bugün; tebliğ günü ileri tarihli olamaz. */
+const today = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Istanbul" });
+
+/**
+ * İhbarnamenin muhataba tebliğ günü. Süre bu günden sayılır; girilmeden sonraki ihbarname hazırlanmaz.
+ * /// <remarks>Çağrıldığı yerler: ThirdPartyPanel (89 sekmesi, gönderilmiş her ihbarname)</remarks>
+ */
+function ServiceDayField({ tp, stage, onSaved }: { tp: ThirdParty; stage: NoticeStage; onSaved: () => Promise<void> }) {
+  const recorded = tp[`ihbarname${stage}_served_on`]?.slice(0, 10) ?? "";
+  const [day, setDay] = useState(recorded);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const name = stage.replace("_", "/");
+  useEffect(() => setDay(recorded), [recorded]);
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      await api.post(`/third-parties/${tp.id}/ihbarname`, { ihbarnameType: stage, servedOn: day || null });
+      await onSaved();
+    } catch (err: any) {
+      setError(err.message || "Tebliğ günü kaydedilemedi");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs">
+      <label className="flex items-center gap-2">
+        {name} tebliğ günü
+        <input type="date" value={day} max={today()} onChange={(e) => setDay(e.target.value)} className="rounded border px-2 py-1" />
+      </label>
+      <button type="button" onClick={save} disabled={saving || day === recorded} className="rounded border px-2 py-1 hover:bg-gray-50 disabled:opacity-50">
+        {saving ? "Kaydediliyor..." : "Kaydet"}
+      </button>
+      {!recorded && <span className="text-amber-700">Tebliğ günü girilmedi; süre başlamadı.</span>}
+      {error && <span role="alert" className="text-red-700">{error}</span>}
+    </div>
+  );
+}
 
 /** S44: yasal metni onaysız ihbarname üretilmez; sunucu da durdurur. */
 const isTextPending = (tp: ThirdParty): boolean => Boolean(tp.noticeText && tp.noticeText.approval !== "ONAYLI");
@@ -307,6 +355,7 @@ interface OcrExternalCaseResult {
         address: tp.address || "",
         type: tp.type,
         identityNo: tp.identityNo,
+        thirdPartyId: tp.id,
       };
 
       if (stage === "89_2" || stage === "89_3") {
@@ -571,11 +620,20 @@ interface OcrExternalCaseResult {
                   </div>
                 </div>
 
+                {/* Tebliğ günleri: süre bunlardan sayılır */}
+                {(["89_1", "89_2", "89_3"] as const).some((stage) => tp[`ihbarname${stage}_date`]) && (
+                  <div className="mb-3 space-y-1">
+                    {(["89_1", "89_2", "89_3"] as const).filter((stage) => tp[`ihbarname${stage}_date`]).map((stage) => (
+                      <ServiceDayField key={stage} tp={tp} stage={stage} onSaved={loadThirdParties} />
+                    ))}
+                  </div>
+                )}
+
                 {/* Durum Mesajı ve Aksiyon */}
                 {status && (
                   <div className="flex items-center justify-between pt-2 border-t">
                     <div className="flex items-center gap-2 text-sm">
-                      {status.nextAction === "WAIT_RESPONSE" ? (
+                      {status.nextAction === "WAIT_RESPONSE" || status.nextAction === "ENTER_SERVICE_DAY" ? (
                         <>
                           <Clock className="h-4 w-4 text-amber-500" />
                           <span className="text-amber-700">{status.message}</span>

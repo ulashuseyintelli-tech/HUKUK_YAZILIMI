@@ -10,6 +10,7 @@ import { TebligatService } from '../tebligat/tebligat.service'; // PR-S2: teblig
 import { DueType } from '@prisma/client';
 import { IntegrationErrorReporter } from '../error-log/integration-error-reporter'; // PR-3
 import { CaseDebtorLifecycleGuardService } from '../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service'; // P1-I13 (R02-B): NO-NEW-WORK-FOR-PASSIVE
+import { noticeName, previousNoticeBlock, servedLongEnough } from '../debtor/garnishment-notice-period'; // 89 süresi tebliğ gününden
 import { SCHEDULER_TIMEZONE } from '../../common/scheduler-timezone';
 // C15 PR-4A: cross-tenant taramalar QUERY-LEVEL olarak ACTIVE tenant'a daraltılır;
 // "önce hepsini çek sonra ele" YAPILMAZ. Yalnız SEÇİM engellenir — backfill/catch-up
@@ -543,17 +544,14 @@ export class SchedulerService {
       this.logger.log('⏰ 89 İhbarname süre kontrolü başladı...');
 
       try {
-        const sevenDaysAgo = new Date();
-        sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-
-        // 89/1 süresi dolan (89/2 gönderilmemiş)
+        // 89/1 süresi dolan (89/2 gönderilmemiş). Süre tebliğ gününden sayılır; tebliğ günü olmayan kayıt seçilmez (İİK m. 89)
         const result89_1 = await runBatched(
           (args) =>
             this.db.thirdParty.findMany({
               where: {
                 // ThirdParty'de tenant İLİŞKİSİ yok (yalnız skaler); yol: caseDebtor.case.tenant
                 caseDebtor: { case: { tenant: ACTIVE_TENANT_WHERE } },
-                ihbarname89_1_date: { lte: sevenDaysAgo },
+                ihbarname89_1_served_on: servedLongEnough('89_1'),
                 ihbarname89_2_date: null,
                 responseDate: null,
               },
@@ -567,7 +565,7 @@ export class SchedulerService {
               },
               ...args,
             }),
-          (tp) => this.createIhbarnameReminderTask(tp, '89/2'),
+          (tp) => this.createIhbarnameReminderTask(tp, '89_2'),
         );
 
         // 89/2 süresi dolan (89/3 gönderilmemiş)
@@ -576,7 +574,7 @@ export class SchedulerService {
             this.db.thirdParty.findMany({
               where: {
                 caseDebtor: { case: { tenant: ACTIVE_TENANT_WHERE } },
-                ihbarname89_2_date: { lte: sevenDaysAgo },
+                ihbarname89_2_served_on: servedLongEnough('89_2'),
                 ihbarname89_3_date: null,
                 responseDate: null,
               },
@@ -590,7 +588,7 @@ export class SchedulerService {
               },
               ...args,
             }),
-          (tp) => this.createIhbarnameReminderTask(tp, '89/3'),
+          (tp) => this.createIhbarnameReminderTask(tp, '89_3'),
         );
 
         // Toplam sonuçları birleştir ve raporla
@@ -615,11 +613,14 @@ export class SchedulerService {
   }
 
   /**
-   * İhbarname hatırlatma task'ı oluştur
+   * İhbarname hatırlatma task'ı oluştur. Önceki ihbarnamenin tebliğ günü yoksa ya da süresi (tatil uzaması dahil) dolmadıysa görev açılmaz.
+   *
+   * <remarks>Çağrıldığı yerler: checkIhbarnameDeadlines().</remarks>
    */
-  private async createIhbarnameReminderTask(thirdParty: any, nextIhbarname: string) {
+  private async createIhbarnameReminderTask(thirdParty: any, stage: '89_2' | '89_3') {
     const caseData = thirdParty.caseDebtor?.case;
-    if (!caseData) return;
+    if (!caseData || previousNoticeBlock(thirdParty, stage)) return;
+    const nextIhbarname = noticeName(stage);
 
     // P1-I13 (R02-B, owner "NO-NEW-WORK-FOR-PASSIVE"): passive CaseDebtor için yeni
     // hatırlatma task'ı üretilmez — canlı guard kontrolü (ACT-08 boolean, throw etmeyen;
@@ -791,15 +792,18 @@ export class SchedulerService {
         },
       }),
       // 89 ihbarname süresi dolanlar
-      this.db.thirdParty.count({
+      this.db.thirdParty.findMany({
         where: {
           tenantId,
+          responseDate: null,
+          ihbarname89_3_date: null,
           OR: [
-            { ihbarname89_1_date: { lte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) }, ihbarname89_2_date: null, responseDate: null },
-            { ihbarname89_2_date: { lte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) }, ihbarname89_3_date: null, responseDate: null },
+            { ihbarname89_1_served_on: servedLongEnough('89_1'), ihbarname89_2_date: null },
+            { ihbarname89_2_served_on: servedLongEnough('89_2') },
           ],
         },
-      }),
+        select: { ihbarname89_1_date: true, ihbarname89_1_served_on: true, ihbarname89_2_date: true, ihbarname89_2_served_on: true },
+      }).then((rows) => rows.filter((row) => !previousNoticeBlock(row, row.ihbarname89_2_date ? '89_3' : '89_2')).length),
       // Bekleyen dış dosyalar
       this.db.externalCase.count({
         where: {

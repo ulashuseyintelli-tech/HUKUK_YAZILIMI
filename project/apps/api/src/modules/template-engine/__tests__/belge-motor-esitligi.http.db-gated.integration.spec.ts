@@ -18,6 +18,7 @@ import * as AdmZip from 'adm-zip';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { SABIT_METINLER, metinOnayla } from '../../../../test/belge-metni-onayi';
+import { tebligliUcuncuKisi, ucuncuKisiNo } from '../../../../test/tebligli-ucuncu-kisi';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
@@ -125,7 +126,8 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
     }
     await db.caseClient.create({ data: { caseId: created.id, clientId: parties[k].clientId } as never });
     await db.caseLawyer.create({ data: { caseId: created.id, lawyerId: parties[k].lawyerId } as never });
-    await db.caseDebtor.create({ data: { caseId: created.id, debtorId: parties[k].debtorId, role: 'ASIL_BORCLU' } as never });
+    const { id: caseDebtorId } = await db.caseDebtor.create({ data: { caseId: created.id, debtorId: parties[k].debtorId, role: 'ASIL_BORCLU' } as never });
+    await tebligliUcuncuKisi(db, t[k], created.id, caseDebtorId);
     for (const item of items) {
       const amount = item.amount ?? 36_500;
       await db.claimItem.create({
@@ -237,7 +239,7 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
   const LETTERS = ['seizure-notice', 'sale-request', 'ihbarname-89-1', 'ihbarname-89-3', 'alacak-haczi-talebi'];
   const letter = (caseId: string, name: string) => post(`/documents/case/${caseId}/${name}`, {
     targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' }, assetDetails: { items: ['Sentetik hacizli mal'] }, name: 'Sentetik Banka', type: 'BANKA', firstIhbarnameDate: '2026-01-01', secondIhbarnameDate: '2026-01-15',
-    externalOffice: 'Sentetik Daire', externalCaseNo: '2026/1', counterpartyName: 'Sentetik', claimAmount: 1,
+    externalOffice: 'Sentetik Daire', externalCaseNo: '2026/1', counterpartyName: 'Sentetik', claimAmount: 1, thirdPartyId: ucuncuKisiNo(caseId),
   });
   const documentText = (res: { text?: string; body: unknown }): string => (Buffer.isBuffer(res.body) ? readableDocumentText(res.body) : String(res.text));
   const records = (caseId: string) => db.interestCalculationRecord.findMany({ where: { caseId }, orderBy: { createdAt: 'asc' } });

@@ -24,7 +24,7 @@ describe("ThirdPartyPanel 89 ihbarname isteği", () => {
     render(<ThirdPartyPanel caseDebtorId="cd-1" debtorName="Test Borçlu" caseId="c1" />);
     fireEvent.click(await screen.findByText(/89_2 Belgesi/));
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ name: "Sentetik Banka", address: "Sentetik Sokak", type: "BANKA", firstIhbarnameDate: "01.02.2026" });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ name: "Sentetik Banka", address: "Sentetik Sokak", type: "BANKA", thirdPartyId: "tp-1", firstIhbarnameDate: "01.02.2026" });
   });
 
   it("belgedeki yasal metin onay bekliyorsa nedeni belge düğmesinin yanında yazar (S44)", async () => {
@@ -46,6 +46,29 @@ describe("ThirdPartyPanel 89 ihbarname isteği", () => {
     render(<ThirdPartyPanel caseDebtorId="cd-1" debtorName="Test Borçlu" caseId="c1" />);
     expect(await screen.findByRole("button", { name: /89_1 Belgesi/ })).toBeEnabled();
     expect(screen.queryByRole("note")).toBeNull();
+  });
+
+  it("tebliğ günü yoksa nedeni yazar, gün girilip kaydedilince sunucuya gider; sunucunun reddi alanın yanında görünür", async () => {
+    const message = "89/1 tebliğ günü girilmemiş: süre başlamadı, 89/2 hazırlanamaz.";
+    const tp = { id: "tp-1", type: "BANKA", name: "Sentetik Banka", ihbarname89_1_date: "2026-02-01T00:00:00.000Z", ihbarname89_1_served_on: null as string | null, ihbarnameStatus: { currentStage: "89_1", nextAction: "ENTER_SERVICE_DAY", canProceed: false, message } };
+    vi.mocked(api.get).mockImplementation((endpoint: string) =>
+      Promise.resolve({ data: endpoint.includes("/third-parties/with-status") ? [{ ...tp }] : [] }) as never,
+    );
+    vi.mocked(api.post).mockRejectedValueOnce(new Error("89/1 tebliğ günü ihbarname gününden önce olamaz."));
+    render(<ThirdPartyPanel caseDebtorId="cd-1" debtorName="Test Borçlu" caseId="c1" />);
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByText(/89\/2 Gönder/)).toBeNull();
+    const kaydet = screen.getByRole("button", { name: "Kaydet" });
+    expect(kaydet).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("89/1 tebliğ günü"), { target: { value: "2026-01-31" } });
+    fireEvent.click(kaydet);
+    expect(await screen.findByRole("alert")).toHaveTextContent("önce olamaz");
+    vi.mocked(api.post).mockImplementationOnce((async () => { tp.ihbarname89_1_served_on = "2026-02-03T00:00:00.000Z"; return { data: {} }; }) as never);
+    fireEvent.change(screen.getByLabelText("89/1 tebliğ günü"), { target: { value: "2026-02-03" } });
+    fireEvent.click(kaydet);
+    await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/third-parties/tp-1/ihbarname", { ihbarnameType: "89_1", servedOn: "2026-02-03" }));
+    await waitFor(() => expect(screen.queryByText(/süre başlamadı\.$/)).toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("önceki ihbarnamenin tarihi yoksa düğme kapalıdır ve hangisinin eksik olduğu yazar (69-A)", async () => {

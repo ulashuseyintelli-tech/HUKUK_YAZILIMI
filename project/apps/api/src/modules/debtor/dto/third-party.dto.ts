@@ -103,8 +103,15 @@ export class RecordIhbarnameDto {
   @IsEnum(["89_1", "89_2", "89_3"])
   ihbarnameType: "89_1" | "89_2" | "89_3";
 
+  /** İhbarnamenin günü; yalnız tebliğ günü yazılıyorsa gönderilmez. */
   @IsDateString()
-  date: string;
+  @IsOptional()
+  date?: string;
+
+  /** Muhataba tebliğ günü; null kaydı siler. Süre bundan sayılır. */
+  @IsDateString()
+  @IsOptional()
+  servedOn?: string | null;
 
   @IsEnum(IhbarnameStatus)
   @IsOptional()

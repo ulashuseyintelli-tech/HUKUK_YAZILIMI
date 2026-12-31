@@ -86,7 +86,7 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
       uq[k] = (await db.uyapQuery.create({ data: { tenantId, caseDebtorId: cd[k], queryType: "SGK", queryCode: "AB", requestedBy: userOf(k), errorMessage: mark("UYAP", k) } as never })).id;
       il[k] = (await db.institutionLetter.create({ data: { tenantId, caseDebtorId: cd[k], institution: "SGK", letterType: "ADRES", subject: mark("YAZI", k), body: "x" } as never })).id;
       aq[k] = (await db.assetQuery.create({ data: { tenantId, caseDebtorId: cd[k], queryType: "VEHICLE", requestedBy: userOf(k), errorMessage: mark("MALV", k) } as never })).id;
-      tp[k] = (await db.thirdParty.create({ data: { tenantId, caseDebtorId: cd[k], type: "BANKA", name: mark("UCUNCU", k), address: "x", ihbarname89_1_date: past, ihbarname89_1_status: "GONDERILDI" } as never })).id;
+      tp[k] = (await db.thirdParty.create({ data: { tenantId, caseDebtorId: cd[k], type: "BANKA", name: mark("UCUNCU", k), address: "x", ihbarname89_1_date: past, ihbarname89_1_served_on: past, ihbarname89_1_status: "TEBLIG_EDILDI" } as never })).id;
       await db.externalCase.create({ data: { tenantId, caseDebtorId: cd[k], externalOffice: "Ankara 1. İcra", externalCaseNo: mark("DIS", k), counterpartyName: "x", claimAmount: 10 } as never });
       await db.addressTask.create({ data: { tenantId, caseId: w.c[k], debtorId: d[k], taskType: "DOC_EXTRACT_DEBTOR_ADDRESSES", status: "WAITING_EXTERNAL", dueAt: past, title: mark("ADRGOREV", k) } as never });
       await db.addressAuditLog.create({ data: { tenantId, caseId: w.c[k], debtorId: d[k], action: "NOTE", showInNotes: true, noteText: mark("ADRNOT", k) } as never });

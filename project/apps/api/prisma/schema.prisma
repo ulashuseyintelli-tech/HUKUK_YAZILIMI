@@ -2206,6 +2206,10 @@ model ThirdParty {
   ihbarname89_2_status String?
   ihbarname89_3_date   DateTime?
   ihbarname89_3_status String?
+  /// Muhataba tebliğ günü (takvim günü). Süre yalnız bundan sayılır (İİK m. 89); boşsa süre başlamamıştır.
+  ihbarname89_1_served_on DateTime? @db.Date
+  ihbarname89_2_served_on DateTime? @db.Date
+  ihbarname89_3_served_on DateTime? @db.Date
 
   // Cevap
   responseDate    DateTime?

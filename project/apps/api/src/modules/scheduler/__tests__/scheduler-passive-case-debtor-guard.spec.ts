@@ -37,6 +37,8 @@ describe('P1-I13 (R02-B) SchedulerService — passive CaseDebtor için yeni iş 
 
   const thirdParty = (overrides: Record<string, unknown> = {}) => ({
     name: 'Banka A.Ş.',
+    ihbarname89_1_date: new Date('2026-01-05'),
+    ihbarname89_1_served_on: new Date('2026-01-07'),
     caseDebtor: {
       debtorId: 'debtor-1',
       debtor: { name: 'Borçlu Adı' },
@@ -96,10 +98,20 @@ describe('P1-I13 (R02-B) SchedulerService — passive CaseDebtor için yeni iş 
 
   // --- createIhbarnameReminderTask (doğrudan çağrı) ---
 
+  it.each<[string, Record<string, unknown>]>([
+    ['tebliğ günü girilmemiş', { ihbarname89_1_served_on: null }],
+    ['süre daha dolmamış', { ihbarname89_1_date: new Date(), ihbarname89_1_served_on: new Date() }],
+  ])('89/1: %s → 89/2 görevi açılmaz (İİK m. 89)', async (_neden, alanlar) => {
+    const { svc, prisma } = build();
+    await (svc as any).createIhbarnameReminderTask(thirdParty(alanlar), '89_2');
+    expect(prisma.task.create).not.toHaveBeenCalled();
+  });
+
+
   it('1) ACTIVE CaseDebtor için ihbarname hatırlatma task\'ı oluşturulur', async () => {
     const { svc, prisma } = build();
 
-    await (svc as any).createIhbarnameReminderTask(thirdParty(), '89/2');
+    await (svc as any).createIhbarnameReminderTask(thirdParty(), '89_2');
 
     expect(prisma.task.create).toHaveBeenCalledTimes(1);
   });
@@ -107,7 +119,7 @@ describe('P1-I13 (R02-B) SchedulerService — passive CaseDebtor için yeni iş 
   it('2) PASSIVE CaseDebtor için ihbarname hatırlatma task\'ı oluşturulmaz; dedup kontrolüne (task.findFirst) dahi ulaşılmaz', async () => {
     const { svc, prisma } = build({ caseDebtor: buildCaseDebtor({ lifecycleStatus: CaseDebtorLifecycleStatus.PASSIVE }) });
 
-    await (svc as any).createIhbarnameReminderTask(thirdParty(), '89/2');
+    await (svc as any).createIhbarnameReminderTask(thirdParty(), '89_2');
 
     expect(prisma.task.findFirst).not.toHaveBeenCalled();
     expect(prisma.task.create).not.toHaveBeenCalled();
@@ -116,7 +128,7 @@ describe('P1-I13 (R02-B) SchedulerService — passive CaseDebtor için yeni iş 
   it('3) CaseDebtor tamamen bulunamazsa fail-closed davranır: task oluşturulmaz (ACT-08 not-found=pasif-eşdeğeri)', async () => {
     const { svc, prisma } = build({ caseDebtor: null });
 
-    await (svc as any).createIhbarnameReminderTask(thirdParty(), '89/2');
+    await (svc as any).createIhbarnameReminderTask(thirdParty(), '89_2');
 
     expect(prisma.task.create).not.toHaveBeenCalled();
   });
@@ -124,7 +136,7 @@ describe('P1-I13 (R02-B) SchedulerService — passive CaseDebtor için yeni iş 
   it('4) cross-tenant CaseDebtor için task oluşturulmaz (tenant sınırı ihlal edilmez)', async () => {
     const { svc, prisma } = build({ caseDebtor: buildCaseDebtor({ case: { tenantId: 'tenant-2' } }) });
 
-    await (svc as any).createIhbarnameReminderTask(thirdParty(), '89/2');
+    await (svc as any).createIhbarnameReminderTask(thirdParty(), '89_2');
 
     expect(prisma.task.create).not.toHaveBeenCalled();
   });
@@ -132,12 +144,12 @@ describe('P1-I13 (R02-B) SchedulerService — passive CaseDebtor için yeni iş 
   it('5) guard her çağrıda CANLI sorgu yapar: PASSIVE iken atlanır, REAKTIVE EDİLİNCE aynı kayıt için task oluşturulur (stale snapshot YOK)', async () => {
     const { svc, prisma, caseDebtorFixture } = build({ caseDebtor: buildCaseDebtor({ lifecycleStatus: CaseDebtorLifecycleStatus.PASSIVE }) });
 
-    await (svc as any).createIhbarnameReminderTask(thirdParty(), '89/2');
+    await (svc as any).createIhbarnameReminderTask(thirdParty(), '89_2');
     expect(prisma.task.create).not.toHaveBeenCalled();
 
     caseDebtorFixture.lifecycleStatus = CaseDebtorLifecycleStatus.ACTIVE;
 
-    await (svc as any).createIhbarnameReminderTask(thirdParty(), '89/2');
+    await (svc as any).createIhbarnameReminderTask(thirdParty(), '89_2');
     expect(prisma.task.create).toHaveBeenCalledTimes(1);
   });
 
@@ -145,7 +157,7 @@ describe('P1-I13 (R02-B) SchedulerService — passive CaseDebtor için yeni iş 
     const { svc, prisma } = build();
     prisma.task.findFirst.mockResolvedValueOnce({ id: 'existing-task' });
 
-    await (svc as any).createIhbarnameReminderTask(thirdParty(), '89/2');
+    await (svc as any).createIhbarnameReminderTask(thirdParty(), '89_2');
 
     expect(prisma.task.create).not.toHaveBeenCalled();
   });
@@ -222,7 +234,7 @@ describe('P1-I13 (R02-B) SchedulerService — passive CaseDebtor için yeni iş 
   it('11) PASSIVE atlanması sırasında task.update/delete gibi tanımsız hiçbir delege çağrılmaz (mevcut task\'lar dokunulmadan kalır)', async () => {
     const { svc } = build({ caseDebtor: buildCaseDebtor({ lifecycleStatus: CaseDebtorLifecycleStatus.PASSIVE }) });
 
-    await expect((svc as any).createIhbarnameReminderTask(thirdParty(), '89/2')).resolves.toBeUndefined();
+    await expect((svc as any).createIhbarnameReminderTask(thirdParty(), '89_2')).resolves.toBeUndefined();
     await expect((svc as any).createExternalCaseFollowupTask(externalCase())).resolves.toBeUndefined();
   });
 
@@ -232,15 +244,15 @@ describe('P1-I13 (R02-B) SchedulerService — passive CaseDebtor için yeni iş 
       .mockResolvedValueOnce(null) // 1. tick: henüz yok
       .mockResolvedValueOnce({ id: 'created-on-first-tick' }); // 2. tick: artık var
 
-    await (svc as any).createIhbarnameReminderTask(thirdParty(), '89/2');
-    await (svc as any).createIhbarnameReminderTask(thirdParty(), '89/2');
+    await (svc as any).createIhbarnameReminderTask(thirdParty(), '89_2');
+    await (svc as any).createIhbarnameReminderTask(thirdParty(), '89_2');
 
     expect(prisma.task.create).toHaveBeenCalledTimes(1);
   });
 
   it('13) doğrudan private metod çağrısı ile tam cron giriş noktası (checkIhbarnameDeadlines) PASSIVE için AYNI sonucu verir', async () => {
     const direct = build({ caseDebtor: buildCaseDebtor({ lifecycleStatus: CaseDebtorLifecycleStatus.PASSIVE }) });
-    await (direct.svc as any).createIhbarnameReminderTask(thirdParty(), '89/2');
+    await (direct.svc as any).createIhbarnameReminderTask(thirdParty(), '89_2');
     expect(direct.prisma.task.create).not.toHaveBeenCalled();
 
     const viaCron = build({ caseDebtor: buildCaseDebtor({ lifecycleStatus: CaseDebtorLifecycleStatus.PASSIVE }) });

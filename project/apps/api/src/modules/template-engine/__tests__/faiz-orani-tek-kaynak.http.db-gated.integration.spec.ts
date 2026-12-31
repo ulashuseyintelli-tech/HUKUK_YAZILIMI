@@ -23,6 +23,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as request from 'supertest';
 import { DEGISKEN_METINLER, SABIT_METINLER, metinOnayiniGeriAl, metinOnayla } from '../../../../test/belge-metni-onayi';
+import { tebligliUcuncuKisi, ucuncuKisiNo } from '../../../../test/tebligli-ucuncu-kisi';
 import type { DocumentTextKey } from '../document-text-registry';
 import { paymentOrderNoticeText } from '../payment-order-notice';
 import { grantClientFinance } from '../../../../test/finance-access';
@@ -137,7 +138,8 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
     }
     await db.caseClient.create({ data: { caseId: created.id, clientId: parties[k].clientId } as never });
     await db.caseLawyer.create({ data: { caseId: created.id, lawyerId: parties[k].lawyerId } as never });
-    await db.caseDebtor.create({ data: { caseId: created.id, debtorId: parties[k].debtorId, role: 'ASIL_BORCLU' } as never });
+    const { id: caseDebtorId } = await db.caseDebtor.create({ data: { caseId: created.id, debtorId: parties[k].debtorId, role: 'ASIL_BORCLU' } as never });
+    await tebligliUcuncuKisi(db, t[k], created.id, caseDebtorId);
     for (const item of items) {
       const amount = item.amount ?? 36_500;
       await db.claimItem.create({
@@ -579,7 +581,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
     const LETTERS = ['seizure-notice', 'sale-request', 'ihbarname-89-1', 'ihbarname-89-2', 'ihbarname-89-3', 'alacak-haczi-talebi'];
     const letter = (caseId: string, name: string, k: T = 'a', extra: object = {}) => post(`/documents/case/${caseId}/${name}`, {
       targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' }, assetDetails: { items: ['Sentetik hacizli mal'] }, name: 'Sentetik Banka', type: 'BANKA', firstIhbarnameDate: '2026-01-01', secondIhbarnameDate: '2026-01-15',
-      externalOffice: 'Sentetik Daire', externalCaseNo: '2026/1', counterpartyName: 'Sentetik', claimAmount: 1, ...extra,
+      externalOffice: 'Sentetik Daire', externalCaseNo: '2026/1', counterpartyName: 'Sentetik', claimAmount: 1, thirdPartyId: ucuncuKisiNo(caseId), ...extra,
     }, k);
 
     /** Tutar basan belgeler; 89/2 tutar basmaz, tutar yüzünden durmaz. */

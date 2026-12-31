@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as request from 'supertest';
 import { SABIT_METINLER, metinOnayiniGeriAl, metinOnayla } from '../../../../test/belge-metni-onayi';
+import { tebligliUcuncuKisi, ucuncuKisiNo } from '../../../../test/tebligli-ucuncu-kisi';
 import { appointFinanceManager, grantClientFinance } from '../../../../test/finance-access';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
 import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
@@ -97,7 +98,8 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
     }
     if (senet) await db.caseInstrument.create({ data: { tenantId, caseId: created.id, instrumentType: senet, serialNo: 'SNT-1', issueDate: day('2026-07-05'), maturityDate: day('2026-08-05'), amount: items[0].amount, currency: 'TRY' } as never });
     await db.caseClient.create({ data: { caseId: created.id, clientId } as never });
-    await db.caseDebtor.create({ data: { caseId: created.id, debtorId, role: 'ASIL_BORCLU' } as never });
+    const { id: caseDebtorId } = await db.caseDebtor.create({ data: { caseId: created.id, debtorId, role: 'ASIL_BORCLU' } as never });
+    await tebligliUcuncuKisi(db, tenantId, created.id, caseDebtorId);
     for (const { amount, ad, code = 'LEGAL_3095', rate, start = FILED, end, schedule, itemType = 'PRINCIPAL', faizsiz } of items) {
       await db.claimItem.create({
         data: {
@@ -220,7 +222,7 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
         ...belge(id, 'odeme-emri'), eski: () => get(`/documents/case/${id}/payment-order`), 'kayıtlı şablon': () => get(`/documents/case/${id}/generate/${code}`),
         'hazır metin': () => post('/ai/document/template/ODEME_EMRI', { variables: { dosyaNo: '1', alacakli: 'A', borclu: 'B', anaPara: '777,43', faiz: '0', toplam: '777,43', date: '01.12.2026', takipYolu: 'ILAMSIZ_GENEL' } }),
       };
-      const ihbar = Object.fromEntries([1, 2, 3].map((n) => [n, { ihbarname: () => post(`/documents/case/${id}/ihbarname-89-${n}`, UCUNCU) }]));
+      const ihbar = Object.fromEntries([1, 2, 3].map((n) => [n, { ihbarname: () => post(`/documents/case/${id}/ihbarname-89-${n}`, { ...UCUNCU, thirdPartyId: ucuncuKisiNo(id) }) }]));
       const once = await kayitliDosya();
       expect(await sonuc(emir)).toEqual(hepsi(emir, ['ODEME_EMRI_ILAMSIZ']));
       for (const n of [1, 2, 3]) expect(await sonuc(ihbar[n])).toEqual({ ihbarname: [`IHBARNAME_89_${n}`] });

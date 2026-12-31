@@ -31,7 +31,9 @@ import {
 } from "./external-case-status-transition.service";
 import { ExternalCaseStatusAuthorityService } from "./external-case-status-authority.service";
 import { EXTERNAL_CASE_HAS_FINANCIAL_MOVEMENT, externalCaseReceiptsWhere } from "./external-case-receipts";
-import { GARNISHMENT_NOTICE_PERIODS } from "../legal-deadline/legal-period-rule-matrix"; // 89 süreleri tek tablodan
+import { toTurkeyCalendarDay, turkeyToday } from "@/common/turkey-calendar";
+import { showDay } from "../legal-deadline/execution-period";
+import { NEXT_NOTICE, noticeDayOf, noticeName, noticePeriod, previousNoticeBlock, servedDayOf, servedLongEnough, type NoticeStage } from "./garnishment-notice-period"; // 89 süreleri tek yerden, tebliğ gününden
 import { readApprovedTexts } from "../template-engine/document-text-approval";
 import { officialTextNotice } from "../template-engine/official-notice-texts";
 
@@ -181,6 +183,12 @@ export class ThirdPartyService {
 
   // ==================== İHBARNAME TRACKING ====================
 
+  /**
+   * İhbarname ve tebliğ gününü kaydeder. Süre yalnız tebliğ gününden sayılır (İİK m. 89): sonraki ihbarname, önceki tebliğ edilmeden ve
+   * süresi dolmadan kaydedilmez; tebliğ günü ihbarname gününden önce ya da ileri tarihli olamaz.
+   *
+   * <remarks>Çağrıldığı yerler: ThirdPartyController.recordIhbarname() → POST /third-parties/:id/ihbarname (89 paneli, tebliğ günü).</remarks>
+   */
   async recordIhbarname(tenantId: string, thirdPartyId: string, dto: RecordIhbarnameDto) {
     const thirdParty = await this.prisma.thirdParty.findFirst({
       where: { id: thirdPartyId, tenantId },
@@ -193,12 +201,37 @@ export class ThirdPartyService {
     // Gate-2: pasif CaseDebtor üzerinde operasyonel write engellenir (tarihsel read serbest).
     await this.caseDebtorLifecycleGuard.assertActiveByCaseDebtorId(tenantId, thirdParty.caseDebtorId);
 
-    const updateData: any = {};
-    const dateField = `ihbarname${dto.ihbarnameType}_date`;
-    const statusField = `ihbarname${dto.ihbarnameType}_status`;
+    const stage = dto.ihbarnameType;
+    const name = noticeName(stage);
+    const refuse = (message: string, code = "TEBLIG_GUNU_GECERSIZ") => new BadRequestException({ code, message });
+    if (!dto.date && dto.servedOn === undefined) throw refuse("İhbarname günü ya da tebliğ günü yazın.");
 
-    updateData[dateField] = new Date(dto.date);
-    updateData[statusField] = dto.status || "GONDERILDI";
+    const updateData: Prisma.ThirdPartyUpdateInput = {};
+    const servedOn = dto.servedOn ? toTurkeyCalendarDay(dto.servedOn) : null;
+    if (dto.servedOn && !servedOn) throw refuse(`${name} tebliğ günü takvimde yok.`);
+    const next = {
+      ...thirdParty,
+      ...(dto.date ? { [`ihbarname${stage}_date`]: new Date(dto.date) } : {}),
+      ...(dto.servedOn !== undefined ? { [`ihbarname${stage}_served_on`]: servedOn && new Date(`${servedOn}T00:00:00.000Z`) } : {}),
+    };
+    const noticeDay = noticeDayOf(next, stage);
+    if (!noticeDay) throw refuse(`${name} ihbarnamesinin tarihi girilmeden tebliğ günü kaydedilmez.`, "IHBARNAME_TARIHI_EKSIK");
+    const block = dto.date ? previousNoticeBlock(next, stage) : null;
+    if (block) throw new BadRequestException(block);
+    const served = servedDayOf(next, stage);
+    if (served && served > turkeyToday()) throw refuse(`${name} tebliğ günü ileri tarihli olamaz.`);
+    if (served && served < noticeDay) throw refuse(`${name} tebliğ günü (${showDay(new Date(served))}) ihbarname gününden (${showDay(new Date(noticeDay))}) önce olamaz.`);
+    const later = NEXT_NOTICE[stage];
+    const laterDay = later && noticeDayOf(next, later);
+    if (later && laterDay && !served && servedDayOf(thirdParty, stage)) throw refuse(`${noticeName(later)} kaydedilmiş: ${name} tebliğ günü silinemez, yalnız düzeltilir.`);
+    if (later && laterDay && served && served > laterDay) throw refuse(`${name} tebliğ günü, ${noticeName(later)} ihbarnamesinin gününden sonra olamaz.`);
+    if (dto.status === "TEBLIG_EDILDI" && !served) throw refuse(`${name} tebliğ edildi denmesi için tebliğ gününü yazın.`, "TEBLIG_GUNU_EKSIK");
+
+    if (dto.date) Object.assign(updateData, { [`ihbarname${stage}_date`]: next[`ihbarname${stage}_date`] });
+    if (dto.servedOn !== undefined) Object.assign(updateData, { [`ihbarname${stage}_served_on`]: next[`ihbarname${stage}_served_on`] });
+    // Cevap geldikten sonra girilen tebliğ günü "cevap alındı" durumunu geri almaz
+    const answered = thirdParty[`ihbarname${stage}_status`] === "CEVAP_ALINDI" && !dto.date;
+    Object.assign(updateData, { [`ihbarname${stage}_status`]: dto.status ?? (answered ? "CEVAP_ALINDI" : served ? "TEBLIG_EDILDI" : "GONDERILDI") });
 
     return this.prisma.thirdParty.update({
       where: { id: thirdPartyId },
@@ -242,32 +275,21 @@ export class ThirdPartyService {
 
   // ==================== OVERDUE ALERTS ====================
 
+  /**
+   * Süresi dolmuş, cevap gelmemiş ihbarnameler. Süre tebliğ gününden sayılır; tebliğ günü olmayan kayıt gecikmiş sayılmaz.
+   *
+   * <remarks>Çağrıldığı yerler: ThirdPartyController.getOverdueIhbarnames() → GET /third-parties/overdue.</remarks>
+   */
   async getOverdueIhbarnames(tenantId: string, caseFilter?: Prisma.CaseWhereInput) {
-    const sentBefore = (days: number) => {
-      const day = new Date();
-      day.setDate(day.getDate() - days);
-      return day;
-    };
-    const { first, second, third } = GARNISHMENT_NOTICE_PERIODS;
-
     const overdueThirdParties = await this.prisma.thirdParty.findMany({
       where: {
         tenantId,
         ...(caseFilter ? { caseDebtor: { case: caseFilter } } : {}), // F02 P3 tarama S4: okuma ucu, bayrak açıkken
         responseDate: null,
         OR: [
-          {
-            ihbarname89_1_date: { lte: sentBefore(first) },
-            ihbarname89_1_status: { in: ["GONDERILDI", "TEBLIG_EDILDI"] },
-          },
-          {
-            ihbarname89_2_date: { lte: sentBefore(second) },
-            ihbarname89_2_status: { in: ["GONDERILDI", "TEBLIG_EDILDI"] },
-          },
-          {
-            ihbarname89_3_date: { lte: sentBefore(third) },
-            ihbarname89_3_status: { in: ["GONDERILDI", "TEBLIG_EDILDI"] },
-          },
+          { ihbarname89_1_served_on: servedLongEnough("89_1"), ihbarname89_2_date: null, ihbarname89_3_date: null },
+          { ihbarname89_2_served_on: servedLongEnough("89_2"), ihbarname89_3_date: null },
+          { ihbarname89_3_served_on: servedLongEnough("89_3") },
         ],
       },
       include: {
@@ -280,45 +302,35 @@ export class ThirdPartyService {
       },
     });
 
-    return overdueThirdParties.map((tp) => ({
-      ...tp,
-      daysOverdue: this.calculateDaysOverdue(tp),
-    }));
+    return overdueThirdParties
+      .map((tp) => ({ ...tp, daysOverdue: this.calculateDaysOverdue(tp) }))
+      .filter(({ daysOverdue }) => daysOverdue > 0);
   }
 
   private calculateDaysOverdue(thirdParty: any): number {
-    const now = new Date();
-    const { first, second, third } = GARNISHMENT_NOTICE_PERIODS;
-    const [latestDate, days] = thirdParty.ihbarname89_3_date
-      ? [thirdParty.ihbarname89_3_date, third]
-      : thirdParty.ihbarname89_2_date
-        ? [thirdParty.ihbarname89_2_date, second]
-        : [thirdParty.ihbarname89_1_date, first];
+    const stage = this.latestStage(thirdParty);
+    return Math.max(0, -((stage && noticePeriod(thirdParty, stage)?.daysLeft) ?? 0));
+  }
 
-    if (!latestDate) return 0;
-
-    const deadline = new Date(latestDate);
-    deadline.setDate(deadline.getDate() + days);
-
-    const diffTime = now.getTime() - deadline.getTime();
-    return Math.max(0, Math.ceil(diffTime / (1000 * 60 * 60 * 24)));
+  private latestStage(thirdParty: any): NoticeStage | null {
+    return (["89_3", "89_2", "89_1"] as const).find((stage) => thirdParty[`ihbarname${stage}_date`]) ?? null;
   }
 
   // ==================== 89 İHBARNAME ZİNCİRİ OTOMASYONU ====================
 
   /**
-   * Üçüncü şahıs için mevcut durumu ve sonraki adımı belirle
+   * Üçüncü şahıs için mevcut durumu ve sonraki adımı belirle. Süre tebliğ gününden sayılır; tebliğ günü yoksa sonraki adım açılmaz.
+   *
+   * <remarks>Çağrıldığı yerler: getThirdPartiesWithStatus(), sendNextIhbarname(), getIhbarnameSummary().</remarks>
    */
   getIhbarnameStatus(thirdParty: any): {
     currentStage: "NONE" | "89_1" | "89_2" | "89_3" | "COMPLETED";
     currentStatus: string | null;
-    nextAction: "SEND_89_1" | "SEND_89_2" | "SEND_89_3" | "WAIT_RESPONSE" | "COMPLETED" | null;
+    nextAction: "SEND_89_1" | "SEND_89_2" | "SEND_89_3" | "ENTER_SERVICE_DAY" | "WAIT_RESPONSE" | "COMPLETED" | null;
     daysRemaining: number | null;
     canProceed: boolean;
     message: string;
   } {
-    const now = new Date();
-    
     // Cevap alındıysa tamamlandı
     if (thirdParty.responseDate) {
       return {
@@ -331,57 +343,27 @@ export class ThirdPartyService {
       };
     }
 
-    // 89/3 gönderilmişse
-    if (thirdParty.ihbarname89_3_date) {
-      const deadline = new Date(thirdParty.ihbarname89_3_date);
-      deadline.setDate(deadline.getDate() + GARNISHMENT_NOTICE_PERIODS.third);
-      const daysRemaining = Math.ceil((deadline.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
-      
+    const stage = this.latestStage(thirdParty);
+    if (stage) {
+      const name = noticeName(stage);
+      const next = NEXT_NOTICE[stage];
+      const base = { currentStage: stage, currentStatus: thirdParty[`ihbarname${stage}_status`] ?? null };
+      const period = noticePeriod(thirdParty, stage);
+      if (!period) {
+        return { ...base, nextAction: "ENTER_SERVICE_DAY", daysRemaining: null, canProceed: false, message: `${name} tebliğ günü girilmemiş: süre başlamadı${next ? `, ${noticeName(next)} hazırlanamaz` : ""}.` };
+      }
+      const note = period.holidayNote ? ` ${period.holidayNote}` : "";
+      if (period.daysLeft >= 0) {
+        return {
+          ...base, nextAction: "WAIT_RESPONSE", daysRemaining: period.daysLeft, canProceed: false,
+          message: `${name} cevap bekleniyor (${period.daysLeft === 0 ? "bugün son gün" : `${period.daysLeft} gün kaldı`}).${note}`,
+        };
+      }
+      const block = next && previousNoticeBlock(thirdParty, next);
+      if (block) return { ...base, nextAction: "ENTER_SERVICE_DAY", daysRemaining: null, canProceed: false, message: block.message };
       return {
-        currentStage: "89_3",
-        currentStatus: thirdParty.ihbarname89_3_status,
-        nextAction: daysRemaining <= 0 ? "COMPLETED" : "WAIT_RESPONSE",
-        daysRemaining: Math.max(0, daysRemaining),
-        canProceed: false,
-        message: daysRemaining <= 0 
-          ? "89/3 süresi doldu - Haciz işlemi başlatılabilir" 
-          : `89/3 cevap bekleniyor (${daysRemaining} gün kaldı)`,
-      };
-    }
-
-    // 89/2 gönderilmişse
-    if (thirdParty.ihbarname89_2_date) {
-      const deadline = new Date(thirdParty.ihbarname89_2_date);
-      deadline.setDate(deadline.getDate() + GARNISHMENT_NOTICE_PERIODS.second);
-      const daysRemaining = Math.ceil((deadline.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
-      
-      return {
-        currentStage: "89_2",
-        currentStatus: thirdParty.ihbarname89_2_status,
-        nextAction: daysRemaining <= 0 ? "SEND_89_3" : "WAIT_RESPONSE",
-        daysRemaining: Math.max(0, daysRemaining),
-        canProceed: daysRemaining <= 0,
-        message: daysRemaining <= 0 
-          ? "89/2 süresi doldu - 89/3 gönderilebilir" 
-          : `89/2 cevap bekleniyor (${daysRemaining} gün kaldı)`,
-      };
-    }
-
-    // 89/1 gönderilmişse
-    if (thirdParty.ihbarname89_1_date) {
-      const deadline = new Date(thirdParty.ihbarname89_1_date);
-      deadline.setDate(deadline.getDate() + GARNISHMENT_NOTICE_PERIODS.first);
-      const daysRemaining = Math.ceil((deadline.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
-      
-      return {
-        currentStage: "89_1",
-        currentStatus: thirdParty.ihbarname89_1_status,
-        nextAction: daysRemaining <= 0 ? "SEND_89_2" : "WAIT_RESPONSE",
-        daysRemaining: Math.max(0, daysRemaining),
-        canProceed: daysRemaining <= 0,
-        message: daysRemaining <= 0 
-          ? "89/1 süresi doldu - 89/2 gönderilebilir" 
-          : `89/1 cevap bekleniyor (${daysRemaining} gün kaldı)`,
+        ...base, nextAction: next ? `SEND_${next as "89_2" | "89_3"}` : "COMPLETED", daysRemaining: 0, canProceed: next !== null,
+        message: (next ? `${name} süresi doldu - ${noticeName(next)} gönderilebilir.` : "89/3 süresi doldu - Haciz işlemi başlatılabilir.") + note,
       };
     }
 
@@ -527,6 +509,8 @@ export class ThirdPartyService {
       pending89_2: 0,
       pending89_3: 0,
       waitingResponse: 0,
+      /** Tebliğ günü girilmediği için süresi başlamamış ihbarname sayısı */
+      missingServiceDay: 0,
       completed: 0,
       overdueCount: 0,
       debtors: [] as any[],
@@ -547,9 +531,8 @@ export class ThirdPartyService {
           summary.completed++;
         } else if (status.nextAction === "WAIT_RESPONSE") {
           summary.waitingResponse++;
-          if (status.daysRemaining !== null && status.daysRemaining <= 0) {
-            summary.overdueCount++;
-          }
+        } else if (status.nextAction === "ENTER_SERVICE_DAY") {
+          summary.missingServiceDay++;
         } else if (status.nextAction === "SEND_89_1") {
           summary.pending89_1++;
         } else if (status.nextAction === "SEND_89_2") {
@@ -557,6 +540,8 @@ export class ThirdPartyService {
         } else if (status.nextAction === "SEND_89_3") {
           summary.pending89_3++;
         }
+
+        if (status.currentStage !== "COMPLETED" && this.calculateDaysOverdue(tp) > 0) summary.overdueCount++;
 
         debtorSummary.thirdParties.push({
           id: tp.id,

@@ -1,3 +1,5 @@
+import { previousNoticeBlock } from "../debtor/garnishment-notice-period";
+import { calendarDay, showDay } from "../legal-deadline/execution-period";
 import { assertCaseOutputAllowed, readPaymentOrderPath, readPaymentOrderPledge, hasPendingInterestDeclaration } from '../template-engine/case-output-boundary';
 import { interestDeclarationPendingError, interestUndecidedError, isInterestDemanded, itemDemandsInterest, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
 import { isPrincipalClaimType, isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
@@ -483,6 +485,7 @@ export class DocumentService {
       identityNo?: string;
       address?: string;
       firstIhbarnameDate: string;
+      thirdPartyId?: string;
     },
     tenantId?: string,
   ): Promise<Buffer> {
@@ -490,7 +493,8 @@ export class DocumentService {
     assertPreviousNoticeDates(thirdPartyDetails.firstIhbarnameDate);
     const data = await this.printableDocumentData("IHBARNAME_89_2", caseId, tenantId);
     await assertTextsApproved(this.prisma, tenantId, ["IHBARNAME_89_2"]);
-    const docDefinition = this.templateService.getIhbarname89_2Template(data, thirdPartyDetails);
+    const recorded = await this.servedThirdParty(caseId, thirdPartyDetails.thirdPartyId, "89_2", tenantId);
+    const docDefinition = this.templateService.getIhbarname89_2Template(data, { ...thirdPartyDetails, ...recorded });
     return this.generatePdf(docDefinition);
   }
 
@@ -508,6 +512,7 @@ export class DocumentService {
       address?: string;
       firstIhbarnameDate: string;
       secondIhbarnameDate: string;
+      thirdPartyId?: string;
     },
     tenantId?: string,
     actorUserId?: string,
@@ -516,8 +521,31 @@ export class DocumentService {
     assertPreviousNoticeDates(thirdPartyDetails.firstIhbarnameDate, { value: thirdPartyDetails.secondIhbarnameDate });
     const data = await this.printableDocumentData("IHBARNAME_89_3", caseId, tenantId, undefined, actorUserId);
     await assertTextsApproved(this.prisma, tenantId, ["IHBARNAME_89_3"]);
-    const docDefinition = this.templateService.getIhbarname89_3Template(data, thirdPartyDetails);
+    const recorded = await this.servedThirdParty(caseId, thirdPartyDetails.thirdPartyId, "89_3", tenantId);
+    const docDefinition = this.templateService.getIhbarname89_3Template(data, { ...thirdPartyDetails, ...recorded });
     return this.generatePdf(docDefinition);
+  }
+
+  /**
+   * 89/2 ve 89/3 belgesinin dayandığı üçüncü kişi kaydı: önceki ihbarname tebliğ edilmiş ve süresi dolmuş olmalıdır (İİK m. 89). Muhatap ve
+   * önceki ihbarname günleri istekten değil kayıttan basılır.
+   *
+   * <remarks>Çağrıldığı yerler: generateIhbarname89_2(), generateIhbarname89_3().</remarks>
+   */
+  private async servedThirdParty(caseId: string, thirdPartyId: string | undefined, stage: "89_2" | "89_3", tenantId?: string) {
+    const record = tenantId && typeof thirdPartyId === "string" && thirdPartyId
+      ? await this.prisma.thirdParty.findFirst({ where: { id: thirdPartyId, tenantId, caseDebtor: { caseId } } })
+      : null;
+    if (!record) {
+      throw new BadRequestException({ code: "UCUNCU_KISI_KAYDI_GEREKLI", message: "Bu ihbarname, borçlunun sayfasında kayıtlı üçüncü kişi için üretilir: önceki ihbarnamenin tebliğ günü oradan okunur." });
+    }
+    const block = previousNoticeBlock(record, stage);
+    if (block) throw new BadRequestException(block);
+    const day = (value: Date | null) => (value ? showDay(calendarDay(value)) : "");
+    return {
+      name: record.name, identityNo: record.identityNo ?? undefined, address: record.address || undefined,
+      firstIhbarnameDate: day(record.ihbarname89_1_date), secondIhbarnameDate: day(record.ihbarname89_2_date),
+    };
   }
 
   // Alacak Haczi Talebi (Dosya Haczi) PDF oluştur

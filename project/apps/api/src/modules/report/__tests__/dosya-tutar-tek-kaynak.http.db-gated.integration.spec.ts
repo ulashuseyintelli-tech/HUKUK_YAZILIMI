@@ -14,6 +14,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import * as request from 'supertest';
 import { SABIT_METINLER, metinOnayla } from '../../../../test/belge-metni-onayi';
+import { tebligliUcuncuKisi, ucuncuKisiNo } from '../../../../test/tebligli-ucuncu-kisi';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
 import { SENTETIK_DOGRULAMA, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
@@ -132,6 +133,7 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     await db.caseClient.create({ data: { caseId, clientId } as never });
     await db.caseLawyer.create({ data: { caseId, lawyerId } as never });
     const caseDebtorId = (await db.caseDebtor.create({ data: { caseId, debtorId, role: 'ASIL_BORCLU' } as never })).id;
+    await tebligliUcuncuKisi(db, tenantId, caseId, caseDebtorId);
     for (const k of o.kalemler) {
       await db.claimItem.create({ data: {
         tenantId, caseId, itemType: k.tur ?? 'PRINCIPAL', status: 'ACTIVE', originalAmount: k.tutar, demandedAmount: k.tutar, amount: k.tutar, currency: k.paraBirimi ?? 'TRY',
@@ -241,9 +243,9 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     for (const [ad, yol] of [['takip talebi', `/template-engine/takip-talebi/case/${caseId}`], ['Word', `/template-engine/case/${caseId}/word`], ['XML', `/template-engine/case/${caseId}/xml`], ['ödeme emri', `/documents/case/${caseId}/payment-order`], ['UYAP dosyası', `/documents/case/${caseId}/uyap-xml`]]) {
       belgeler[ad] = belgeTutari(await al(yol).responseType('blob'), takipBelgesi);
     }
-    for (const [ad, yol, istek] of GUN_BELGELERI) belgeler[ad] = belgeTutari(await gonder(`/documents/case/${caseId}/${yol}`, istek).responseType('blob'), tekToplam ? kalan : null);
+    for (const [ad, yol, istek] of GUN_BELGELERI) belgeler[ad] = belgeTutari(await gonder(`/documents/case/${caseId}/${yol}`, { ...istek, thirdPartyId: ucuncuKisiNo(caseId) }).responseType('blob'), tekToplam ? kalan : null);
     // 89/2 tutar basmaz: bilinen borcu da, hesabın durduğunu da sessizce yanlış yazamaz
-    const ikinci = await gonder(`/documents/case/${caseId}/ihbarname-89-2`, UCUNCU).responseType('blob');
+    const ikinci = await gonder(`/documents/case/${caseId}/ihbarname-89-2`, { ...UCUNCU, thirdPartyId: ucuncuKisiNo(caseId) }).responseType('blob');
     expect(ikinci.status).toBe(201);
     if (kalan !== null) expect(belgeTutari(ikinci, kalan)).toMatch(/^tutar yok/);
     // Faiz isteyen dosyada /documents UYAP dosyası her zaman durur: biçim faizin türünü, oranını ve gününü yazamıyor
@@ -486,7 +488,7 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
       };
       for (const yol of ['takip-talebi/case/:id', 'case/:id/word', 'case/:id/pdf', 'case/:id/xml']) await ekle(yol, al(`/template-engine/${yol.replace(':id', caseId)}`));
       await ekle('ödeme emri', al(`/documents/case/${caseId}/payment-order`));
-      for (const [ad, yol, istek] of GUN_BELGELERI) await ekle(ad, gonder(`/documents/case/${caseId}/${yol}`, istek));
+      for (const [ad, yol, istek] of GUN_BELGELERI) await ekle(ad, gonder(`/documents/case/${caseId}/${yol}`, { ...istek, thirdPartyId: ucuncuKisiNo(caseId) }));
       return sonuc;
     };
     // Ölçü duyarlıdır: eski ödeme yokken hepsi üretilir
