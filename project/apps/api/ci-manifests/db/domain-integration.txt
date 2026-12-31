@@ -344,6 +344,7 @@ src/modules/client-statement/__tests__/client-statement-case-ownership.http.db-g
 src/modules/client-statement/__tests__/client-statement-line-order.http.db-gated.integration.spec.ts
 # YR-4b: tahsilatın anapara / faiz ayrımı doğrulanamayan ekstre üretilmez, indirilmez, gönderilmez
 src/modules/client-statement/__tests__/client-statement-collection-split.http.db-gated.integration.spec.ts
+src/modules/client-statement/__tests__/client-statement-shared-case-finance.http.db-gated.integration.spec.ts
 #
 #   DEBTOR-LIFECYCLE-ADJACENT-CI-COVERAGE-RECONCILIATION-P1-I11 (R02-E, MAP_NOW)
 #     collection-cancel-reversal.db-gated.integration.spec.ts: already follows the
@@ -612,6 +613,8 @@ src/modules/client-settlement/__tests__/client-accounting-shared-advance.http.db
 #   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 5 testin 3'u duser.
 src/modules/case-balance/__tests__/expense-actual-notification.http.db-gated.integration.spec.ts
 src/modules/case-balance/__tests__/finance-message-lawyer-approval.http.db-gated.integration.spec.ts
+src/modules/client-notification/__tests__/free-text-finance-lawyer.http.db-gated.integration.spec.ts
+src/modules/client-notification/__tests__/client-message-channels-finance-lawyer.http.db-gated.integration.spec.ts
 src/modules/case-balance/__tests__/held-client-message.http.db-gated.integration.spec.ts
 # R06b A3: UYAP hazirligi odeyen muvekkil belirsizse (ortak dosya, muvekkilsiz dosya) ya da avans TL degilse hazir demez, nedenini yazar; gonderim yapmaz.
 #   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 6 testin 6'si duser.
@@ -724,6 +727,7 @@ src/modules/client/__tests__/client-deactivation-portal.http.db-gated.integratio
 src/modules/client-approval/__tests__/client-approval-ledger-read.http.db-gated.integration.spec.ts
 # F08 R03 PR-3: onay kaydi + form baglantisi — pasif muvekkil, kopmus iliski, konu bagi (gercek PostgreSQL)
 src/modules/client-approval/__tests__/client-approval-intake-active-f08.db-gated.integration.spec.ts
+src/modules/client-approval/__tests__/client-approval-lawyer-hold.http.db-gated.integration.spec.ts
 src/modules/client-settlement/__tests__/client-payout-approval-window.http.db-gated.integration.spec.ts
 src/modules/client-settlement/__tests__/shared-case-client-separation.http.db-gated.integration.spec.ts
 # F02 P3 taramasi (09.11.2026) — kiraci siniri: GET /address-discovery/uyap-query/debtor/:caseDebtorId/suggestions

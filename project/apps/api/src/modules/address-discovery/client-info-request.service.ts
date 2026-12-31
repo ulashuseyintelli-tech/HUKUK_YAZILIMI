@@ -19,6 +19,7 @@ import { ClientIntakeFieldCategory, type Prisma } from '@prisma/client';
 import { presentInfoRequest, redactInfoRequestRecord, type InfoRequestReader } from './client-info-request-redaction';
 import { RECIPIENT_NOT_REGISTERED, registeredInfoRequestRecipient } from './client-info-request-recipient';
 import { maskEmail } from '../../common/pii-mask.util';
+import { assertFinanceTextLawyer } from '../work-scope-permission/notification-finance-scope';
 import { CreateClientInfoRequestDto } from './dto/client-info-request.dto';
 import {
   ClientInfoEmailData,
@@ -534,6 +535,13 @@ export class ClientInfoRequestService {
       }
     } else if (caseData.debtors.length > 0) {
       debtor = caseData.debtors[0].debtor;
+    }
+
+    // S34 (A): elle yazılan konu ve metin de müvekkile gider. Borçlunun kendi adı (ör. "... Faktoring", "... Ödeme A.Ş.") mali anlatım sayılmaz.
+    if (actorUserId) {
+      const names = caseData.debtors.map((row) => row.debtor.name).filter((name): name is string => !!name?.trim());
+      const own = [dto.emailSubject, dto.emailBody].map((text) => names.reduce((rest, name) => rest?.split(name).join(' '), text));
+      await assertFinanceTextLawyer(tx, tenantId, actorUserId, ...own);
     }
 
     // F08 R03 PR-2 (§3.5): varsayılan alıcı kanonik çözümleyiciden gelir (birincil e-posta satırı →

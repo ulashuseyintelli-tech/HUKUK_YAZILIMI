@@ -138,7 +138,8 @@ export function ratePeriods(rows: ReadonlyArray<{ from: string; rate: number }>)
   return out;
 }
 
-const SEE_ACCOUNT_SUMMARY = 'Faiz hesaplanamadı. Ayrıntı için dosyanın hesap özetine bakın.';
+/** Mali izni olmayan kişiye her hesap engelinde yazılan TEK cümle: nedeni (faiz, ödeme, mahsup) söylemez, yanlış neden de göstermez. */
+const SEE_ACCOUNT_SUMMARY = 'Dosyanın tutar hesabı tamamlanamadı. Ayrıntı için dosyanın hesap özetine bakın.';
 
 function engineStopReason(balance: CaseBalanceResult, currency: string, fxClaimForm: unknown): string | null {
   const unresolved = (balance.unsimulatedPrincipals ?? []).some((item) => item.currency === currency && item.kind === 'UNRESOLVED');

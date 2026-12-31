@@ -10,7 +10,7 @@ import { actionRefusalText, readRefusalText } from './read-refusal';
 const dateTime = (value: string) => new Date(value).toLocaleString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 /**
- * Owner kararı 27.12.2026, soru 15 (A) ve S34 (A) — hazırlanıp kendiliğinden gönderilmeyen masraf ve ödeme iletileri; tek müvekkilli dosya dahil. Sorumlu avukat bu sayfadaki
+ * Owner kararı 27.12.2026, soru 15 (A) ve S34 (A) — hazırlanıp kendiliğinden gönderilmeyen masraf ve ödeme iletileri ile avukat olmayan kişinin gönderdiği onay iletileri; tek müvekkilli dosya dahil. Sorumlu avukat bu sayfadaki
  * müvekkilin iletisini önizler, açıkça onaylar ve tek tek gönderir; toplu gönderim yoktur. Bekleyen ileti yoksa bölüm görünmez.
  */
 export function HeldClientMessagesSection({ caseId, clientId }: { caseId: string; clientId: string }) {

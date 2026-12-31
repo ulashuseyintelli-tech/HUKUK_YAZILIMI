@@ -8,6 +8,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
 import { assertStatementExpensesVisible } from '../client-settlement/expense-visibility';
+import { assertClientStatementCasesVisible } from '../work-scope-permission/client-finance-scope';
 import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 import { ClientStatementNativeService } from './client-statement-native.service';
 import { ClientStatementNativeMonthlyService } from './client-statement-native-monthly.service';
@@ -38,12 +39,13 @@ export class ClientStatementNativeController {
   }
 
   /** Kimliğiyle yazılan set. Bulunamayan / kapsam dışı set burada karara bağlanmaz: servis kendi 404'ünü verir ve hiçbir şey yazmaz. */
-  private async assertSetExpensesVisible(req: NativeRequest, id: string): Promise<void> {
+  private async assertSetExpensesVisible(req: NativeRequest, id: string): Promise<string | undefined> {
     const set = await this.native.get(req.user.tenantId, id, this.actor(req)).catch(error => {
       if (error instanceof NotFoundException) return null;
       throw error;
     });
     if (set) await this.assertExpensesVisible(req, set.clientId);
+    return set?.clientId;
   }
 
   /** Caller: nativeStatementApi.create -> POST /client-statement-sets/client/:clientId. */
@@ -51,6 +53,7 @@ export class ClientStatementNativeController {
   async create(@Req() req: NativeRequest, @Param('clientId') clientId: string, @Body() dto: NativeStatementPeriodDto) {
     await this.native.assertClientVisible(req.user.tenantId, clientId, this.actor(req));
     await this.assertExpensesVisible(req, clientId);
+    await assertClientStatementCasesVisible(this.prisma, req.user.tenantId, req.user.id, clientId);
     return this.native.create(req.user.tenantId, clientId, this.actor(req), dto);
   }
 
@@ -88,7 +91,8 @@ export class ClientStatementNativeController {
   @Post(':id/supersede')
   @ClientFinanceScoped('clientStatementNativeSet', 'id')
   async supersede(@Req() req: NativeRequest, @Param('id') id: string) {
-    await this.assertSetExpensesVisible(req, id);
+    const clientId = await this.assertSetExpensesVisible(req, id);
+    if (clientId) await assertClientStatementCasesVisible(this.prisma, req.user.tenantId, req.user.id, clientId);
     return this.native.supersede(req.user.tenantId, id, this.actor(req));
   }
 

@@ -32,13 +32,90 @@ const LAWYER_APPROVED_CODES: readonly string[] = [...LAWYER_APPROVED_MESSAGE_TYP
 export const isLawyerApprovedMessage = (...codes: (string | null | undefined)[]): boolean => codes.some((code) => !!code && LAWYER_APPROVED_CODES.includes(code));
 
 /**
+ * S34 (A) — müvekkil onayı iletisi (talep ve sonuç): avukatın kendi gönderdiği hemen gider, avukat olmayanınki hazırlanır ve dosyanın sorumlu
+ * avukatının onayını bekler. Yukarıdaki listede değildir: bekleyen satırı türünden değil `metadata.manualSendOnly` işaretinden tanınır.
+ */
+export const CLIENT_APPROVAL_MESSAGE_TYPE = 'CLIENT_APPROVAL';
+/** Müvekkilden karar isteyen ileti; yalnız talep hâlâ "gönderildi" durumundaysa anlamlıdır. */
+export const APPROVAL_REQUEST_TEMPLATE = 'APPROVAL_REQUEST';
+/** O iletinin tekil anahtarı (`NotificationDispatcherService.buildDedupeKey` ile aynı biçim). Caller: ClientApprovalService (kapanan talebin iletisini geri çekme). */
+export const approvalRequestMessageKey = (requestId: string): string => `${APPROVAL_REQUEST_TEMPLATE}:ClientApprovalRequest:${requestId}:1`;
+/** Caller: NotificationDispatcherService.dispatch */
+export const isClientApprovalMessage = (...codes: string[]): boolean => codes.some((code) => [CLIENT_APPROVAL_MESSAGE_TYPE, 'APPROVAL_REQUEST', 'APPROVAL_RESULT'].includes(code));
+
+/** Etkin hesap ve etkin avukat kartı. Callers: assertFinanceMessageLawyer; NotificationDispatcherService.dispatch (müvekkil onayı iletisi). */
+export async function isFinanceMessageLawyer(db: Pick<Prisma.TransactionClient, 'user'>, tenantId: string, userId: string): Promise<boolean> {
+  return !!(await db.user.findFirst({ where: { id: userId, tenantId, isActive: true, lawyer: { tenantId, isActive: true } }, select: { id: true } }));
+}
+
+/**
  * S34 (A) — elle yazılıp gönderilen mali iletinin onayı, gönderenin avukat olmasıdır: etkin hesap ve etkin avukat kartı ister.
  * Callers: ClientNotificationService.sendEmailForActor / sendSmsForActor; NotificationDispatcherService.resendForActor.
  */
-export async function assertFinanceMessageLawyer(db: Pick<Prisma.TransactionClient, 'user'>, tenantId: string, userId: string): Promise<void> {
-  const lawyer = await db.user.findFirst({ where: { id: userId, tenantId, isActive: true, lawyer: { tenantId, isActive: true } }, select: { id: true } });
-  if (lawyer) return;
-  throw new ForbiddenException({ code: 'FINANCE_MESSAGE_LAWYER_REQUIRED', message: 'Mali ileti avukat onayı olmadan gönderilmez. İletiyi büronun avukatı göndermelidir.' });
+export async function assertFinanceMessageLawyer(db: Pick<Prisma.TransactionClient, 'user'>, tenantId: string, userId: string, reason = 'Mali ileti avukat onayı olmadan gönderilmez.'): Promise<void> {
+  if (await isFinanceMessageLawyer(db, tenantId, userId)) return;
+  throw new ForbiddenException({ code: 'FINANCE_MESSAGE_LAWYER_REQUIRED', message: `${reason} İletiyi büronun avukatı göndermelidir.` });
+}
+
+/** Sayının ardında para olmayan birim: bunlarla yazılan sayı tutar sayılmaz. */
+const NOT_MONEY_UNIT = String.raw`(?!\s*(?:sayili|no|nolu|numara|adet|sayfa|kisi|kez|defa|tane|yil|gun|m2|metre|km|esas|karar|e\.|k\.|tesekkur))`;
+const NUMBER_WORD = String.raw`(?<![a-z])(?:bir|iki|uc|dort|bes|alti|yedi|sekiz|dokuz|on|yirmi|otuz|kirk|elli|altmis|yetmis|seksen|doksan|yuz|bin|bucuk)`;
+/** Paranın el değiştirdiğini anlatan eylemler; tek başına değil, hesap / alacak / sayı yanında aranır. */
+const TRANSFER = String.raw`(?:yat(?:t|ir|iy|ac|mis)|gonder|aktar|ulas|gec(?:ti|ec|iyor|mis|ir)|gel(?:di|ec|iyor|mis)|al(?:dik|di|indi|iyoruz)|kes(?:ti|il)|cek(?:ti|il))`;
+const ACCOUNT = String.raw`(?<!(?:portal|kullanici|uyelik|uye|posta|giris)\s)hesab[a-z]*(?:a|dan)(?![a-z])`;
+
+/** Tutar biçimleri: para birimli (ekli) sayı, kuruşlu sayı, binlik ayraçlı sayı, sözcükle yazılmış bin / milyon, aktarım eylemli büyük sayı. */
+const MONEY_AMOUNT = new RegExp([
+  String.raw`\d[.,]*\s*(?:tl|t\.\s?l|try|usd|eur|gbp|chf|lira|dolar|avro|sterlin|kurus)`, String.raw`\d\s*[₺$€£]`, String.raw`[₺$€£]\s*\d`, '[₺€£]',
+  String.raw`(?<![\d.,])\d{1,3}(?:\.?\d{3})*,\d{2}(?!\d)`,
+  String.raw`(?<![\d.,/:-])(?<!(?<![a-z])(?:no|numarasi|sayisi|sicil|parsel|ada)\s?:?\s?)\d{1,3}(?:\.\d{3})+(?![\d/]|[.,]\d)${NOT_MONEY_UNIT}`,
+  String.raw`(?:${NUMBER_WORD}|\d)\s*bin(?:i|e|den|in|lik|er)?(?![a-z])${NOT_MONEY_UNIT}`,
+  String.raw`(?<![a-z])mily(?:on|ar)(?!larca)`,
+  String.raw`${NUMBER_WORD}\s*dolar`,
+  String.raw`(?<![\d.,/:-])(?!(?:19|20)\d\d(?!\d))\d{4,}${NOT_MONEY_UNIT}\s+(?:\S+\s+){0,2}${TRANSFER}`,
+].join('|'));
+
+/** Sözcük başları (Türkçe harfsiz). `borçlu`, yer adları (Borçka, Ödemiş), `yatırım` ve "süre dolar" eylemi mali değildir. */
+const MONEY_WORD = new RegExp([
+  String.raw`(?<![a-z])(?:tahsil|ode(?:me|n|d|y|r|s|t)|oduyo|odemis(?=ti|siniz|tir|iz(?![a-z])|ler(?![a-z]))|borc(?!lu|ka)|bakiye|masraf|avans|ekstre|faiz|iban(?![a-z])|mahsu[pb]|makbuz|dekont|havale|virman|eft(?![a-z])|kdv(?![a-z])|harc|ucret|fatura|taksit|teminat|tutar(?!li)|yatir(?!im)|pesinat|kapora|hakedis|naki[td]|nakd[ei]|komisyon(?!u|\s+(?:karar|baskan|uye))|lira|avro|euro|sterlin|kurus|(?:tl|usd|eur|gbp)(?![a-z])|dolar(?=[a-z])(?!sa|ken|mis|di|ak)|dolar\s+(?:kur|cins|hesa|olarak|bazin|uzerin|karsilig)|para(?:sal|yi|ya|yla|si[a-z]*|n(?:i|in|iz[a-z]*)|m(?:i|iz[a-z]*)?|dan|da|lar[a-z]*|lik|li|siz)?(?![a-z]))`,
+  String.raw`borclu(?:lar)?\s+(?:\S+\s+){0,3}odemis\s*(?:[.,;!?]|$)`,
+  String.raw`(?<![a-z])(?:banka(?:niz)?|dosya)\s+hesa[bp]|(?<![a-z])hesap\s+ozet`,
+  String.raw`(?<![a-z])${ACCOUNT}\s+(?:\S+\s+){0,3}${TRANSFER}`, String.raw`(?<![a-z])${TRANSFER}[a-z]*\s+(?:\S+\s+){0,2}${ACCOUNT}`,
+  String.raw`(?<![a-z])alaca[gk](?!li)[a-z]*\s+(?:\S+\s+)?(?:yari|tamam|kism|kalan|bolum)`,
+  String.raw`(?<![a-z])alacag[a-z]*\s+${TRANSFER}`, String.raw`(?<![a-z])alacag(?:iniz|imiz|i)(?:i|in|dan)\s+(?:\S+\s+){0,2}${TRANSFER}`,
+].join('|'));
+
+/** Biçim etiketi, kaçış dizisi, görünmez karakter ve Türkçe harf farkı aramayı atlatmasın. */
+const plainText = (text: string): string => text
+  .replace(/&#(x[0-9a-f]+|\d+);/gi, (all, code: string) => { const point = Number(/^x/i.test(code) ? `0${code}` : code); return point <= 0x10ffff ? String.fromCodePoint(point) : all; })
+  .replace(/&nbsp;/gi, ' ').replace(/&([a-z])(?:uml|cedil|circ|breve|dot);/gi, '$1')
+  .normalize('NFKD').replace(/[\u0300-\u036f\u00ad\u200b-\u200d\u2060\ufeff]/g, '')
+  .replace(/ı/g, 'i').toLowerCase();
+
+/**
+ * S34 (A) — türü mali olmayan iletinin metni para ya da mali işlem anlatıyor mu? Sözcük ve tutar biçimi arar; kuşkulu metni mali sayar.
+ * Bu sözcükler ve biçimler geçmeden kurulmuş dolaylı anlatımı ("beklediğiniz sonuç bugün geldi" gibi) tanımaz.
+ */
+export const describesFinance = (...texts: (string | null | undefined)[]): boolean =>
+  texts.some((text) => !!text && ['', ' '].some((gap) => { // etiket sözcüğü bölebilir ya da iki sözcüğü ayırabilir
+    const plain = plainText(text.replace(/<[^>]*>/g, gap));
+    return MONEY_AMOUNT.test(plain) || MONEY_WORD.test(plain);
+  }));
+
+/**
+ * Serbest metinli ileti: metni mali ise gönderen avukat olmalıdır.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - ClientNotificationService.sendEmailForActor / sendSmsForActor / sendBulkEmailForActor (müvekkil alıcılar)
+ * - NotificationDispatcherService.dispatch (mali olmayan türde şablonun metni) / resendForActor (şablon ve çağıranın yazdığı alan değerleri)
+ * - PortalService.sendMessageFromOffice / reviewDocument (müvekkile görünen ret gerekçesi)
+ * - GreetingService.upsertSpecialDay / sendGreeting
+ * - ClientInfoRequestService (elle yazılan konu ve metin)
+ * </remarks>
+ */
+export async function assertFinanceTextLawyer(db: Pick<Prisma.TransactionClient, 'user'>, tenantId: string, userId: string, ...texts: (string | null | undefined)[]): Promise<void> {
+  if (describesFinance(...texts)) await assertFinanceMessageLawyer(db, tenantId, userId, 'İletinin konusu ya da metni para ya da mali işlem anlatıyor; avukat onayı olmadan gönderilmez.');
 }
 
 /** Konu, gövde ve hata metni bu kişiye verilebilir mi? */

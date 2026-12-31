@@ -96,26 +96,33 @@ const FINANCE_TEXTS = {
   COLLECTION_INFO: { subject: 'Tahsilat Bilgilendirmesi', body: `${HELLO}adınıza yürütülen işlemlerde bir tahsilat kaydedilmiştir. ${DETAILS}${SIGNATURE}` },
   PAYMENT_INFO: { subject: 'Ödeme Bilgilendirmesi', body: `${HELLO}ödemeniz alınmıştır. ${DETAILS}${SIGNATURE}` },
   STATEMENT_READY: { subject: 'Hesap Ekstreniz Hazır', body: `${HELLO}{{periodStart}} - {{periodEnd}} dönemine ait hesap ekstreniz hazırlanmıştır. ${DETAILS}${SIGNATURE}` },
+  CLIENT_APPROVAL: { subject: 'Onayınız Gerekiyor', body: `${HELLO}büromuzda yürütülen bir işlem için onayınız gerekmektedir. Ayrıntılar için büromuzla iletişime geçebilir, onayınızı büromuza iletebilirsiniz.${SIGNATURE}` },
 } satisfies Partial<Record<MessageTemplateCategory, TemplateText>>;
+
+/** Müvekkil onayının sonucu: kategorisi taleple aynıdır, metni kodundan seçilir. İşlemin adı ve karar yazmaz. */
+const APPROVAL_RESULT_TEXT: TemplateText & { subject: string } = {
+  subject: 'Onay Kararınız Kaydedildi', body: `${HELLO}büromuzda yürütülen bir işlem için bildirdiğiniz karar kaydedilmiştir. Ayrıntılar için büromuzla iletişime geçebilirsiniz.${SIGNATURE}`,
+};
 
 /** Mali şablon kategorileri (S34-A: elle gönderimde avukat ister). Çağrıldığı yer: ClientNotificationService */
 export const FINANCE_TEMPLATE_CATEGORIES = Object.keys(FINANCE_TEXTS) as MessageTemplateCategory[];
 
 /**
- * Soru 15 (A) / S34 (A) — avukat onayı bekleyen masraf ve ödeme bildiriminin sabit metni; değişen tek yer büronun kayıtlı adıdır.
+ * Soru 15 (A) / S34 (A) — avukat onayı bekleyen masraf ve ödeme bildirimi ile müvekkil onayı iletisinin sabit metni; değişen tek yer büronun kayıtlı adıdır.
  *
  * @remarks Çağrıldığı yer: HeldClientMessageService
  */
-export const heldFinanceNotice = (type: string, officeName: string): TemplateText => {
-  const text = type === 'PAYMENT_INFO' ? FINANCE_TEXTS.PAYMENT_INFO : FINANCE_TEXTS.EXPENSE_ACTUAL;
+export const heldFinanceNotice = (type: string, officeName: string, templateCode?: string): TemplateText => {
+  const text = type === 'CLIENT_APPROVAL' ? (templateCode === 'APPROVAL_RESULT' ? APPROVAL_RESULT_TEXT : FINANCE_TEXTS.CLIENT_APPROVAL)
+    : type === 'PAYMENT_INFO' ? FINANCE_TEXTS.PAYMENT_INFO : FINANCE_TEXTS.EXPENSE_ACTUAL;
   return { subject: text.subject, body: text.body.replace('{{officeName}}', () => officeName) };
 };
 
 /** Kategorisi değiştirilmiş mali şablon kodundan tanınır. */
-const FINANCE_CODES: Record<string, string> = { EXPENSE_ACTUAL_POSTED: 'EXPENSE_ACTUAL', PARTIAL_PAYMENT_BALANCE: 'PAYMENT_INFO', PAYMENT_RECEIVED: 'PAYMENT_INFO' };
+const FINANCE_CODES: Record<string, string> = { EXPENSE_ACTUAL_POSTED: 'EXPENSE_ACTUAL', PARTIAL_PAYMENT_BALANCE: 'PAYMENT_INFO', PAYMENT_RECEIVED: 'PAYMENT_INFO', APPROVAL_REQUEST: 'CLIENT_APPROVAL' };
 
 /** Değeri dosya numarası ya da tutar olan (ya da onları taşıyabilen) alanlar. */
-const FILE_OR_AMOUNT_FIELD = /\{\{\s*(?:caseFileNumber|executionFileNumber|caseFileSuffix|fileReferenceClause|paymentReference|items|description|amount|totalAmount|paidAmount|remainingAmount|collectionAmount|settlementClause|openingBalance|closingBalance|closingBalanceLine)\s*\}\}/;
+const FILE_OR_AMOUNT_FIELD = /\{\{\s*(?:caseFileNumber|executionFileNumber|caseFileSuffix|fileReferenceClause|paymentReference|subjectLabel|items|description|amount|totalAmount|paidAmount|remainingAmount|collectionAmount|settlementClause|openingBalance|closingBalance|closingBalanceLine)\s*\}\}/;
 
 /**
  * Soru 15 (A) — mali şablonda dosya numarası ya da tutar alanı varsa gönderilen (ve önizlenen) metin programın yukarıdaki metnidir;
@@ -126,7 +133,7 @@ const FILE_OR_AMOUNT_FIELD = /\{\{\s*(?:caseFileNumber|executionFileNumber|caseF
  */
 export function financeSafeTemplate<T extends { subject?: string | null; body: string }>(code: string, category: string | null | undefined, template: T): T {
   const key = [category, FINANCE_CODES[code], code].find((name): name is keyof typeof FINANCE_TEXTS => !!name && Object.prototype.hasOwnProperty.call(FINANCE_TEXTS, name));
-  const safe = key && FINANCE_TEXTS[key];
+  const safe = code === 'APPROVAL_RESULT' ? APPROVAL_RESULT_TEXT : key && FINANCE_TEXTS[key];
   return safe && FILE_OR_AMOUNT_FIELD.test(`${template.subject ?? ''}\n${template.body}`) ? { ...template, ...safe } : template;
 }
 
@@ -243,33 +250,14 @@ Saygılarımızla,
         name: 'Müvekkil İşlem Onayı Talebi',
         category: 'CLIENT_APPROVAL' as MessageTemplateCategory,
         channel: 'EMAIL' as MessageTemplateChannel,
-        subject: '{{caseFileNumber}} - Onayınız Gerekiyor',
-        body: `Sayın {{clientName}},
-
-{{executionFileNumber}} sayılı dosyada aşağıdaki işlem için onayınızı rica ederiz:
-
-{{subjectLabel}}
-
-Onayınızı bürumuza iletebilirsiniz.
-
-Saygılarımızla,
-{{officeName}}`,
+        ...FINANCE_TEXTS.CLIENT_APPROVAL,
       },
       {
         code: 'APPROVAL_RESULT',
         name: 'Onay Sonucu Teyidi',
         category: 'CLIENT_APPROVAL' as MessageTemplateCategory,
         channel: 'EMAIL' as MessageTemplateChannel,
-        subject: '{{caseFileNumber}} - Onay Sonucu',
-        body: `Sayın {{clientName}},
-
-{{executionFileNumber}} sayılı dosyadaki şu işlem için kararınız kaydedilmiştir:
-
-İşlem: {{subjectLabel}}
-Karar: {{decision}}
-
-Saygılarımızla,
-{{officeName}}`,
+        ...APPROVAL_RESULT_TEXT,
       },
       {
         code: 'STATEMENT_READY',

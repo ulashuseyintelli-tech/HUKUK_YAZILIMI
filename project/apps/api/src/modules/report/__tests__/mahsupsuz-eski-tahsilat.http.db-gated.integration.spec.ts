@@ -201,13 +201,15 @@ dbDescribe('S50-A: mahsup kaydı olmayan eski tahsilat hesabı ve borç belgeler
     expect((await govde(`/collections/cover/${caseId}`)).remainingDebt).toBeNull();
   });
 
-  it('mali izni olmayan kişiye belge reddi eski ödemenin varlığını söylemez', async () => {
-    const { caseId } = await dosya();
+  it('mali izni olmayan kişiye belge reddi eski ödemenin varlığını söylemez; faizsiz dosyada neden olarak faiz de gösterilmez', async () => {
+   for (const faizsiz of [false, true]) {
+    const { caseId } = await dosya({ faizsiz });
     await eskiTahsilat(caseId);
     const metinler = [await belge(al(`/template-engine/takip-talebi/case/${caseId}`, izinsiz)), await belge(al(`/documents/case/${caseId}/payment-order`, izinsiz))];
     for (const metin of metinler) {
       expect(metin).not.toBe('üretildi');
-      expect(metin).not.toMatch(/tahsilat|ödeme var|mahsup/i);
+      expect(metin).not.toMatch(/tahsilat|ödeme var|mahsup|faiz/i);
     }
+   }
   });
 });

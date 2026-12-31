@@ -1,5 +1,5 @@
 import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
-import { assertFinanceMessageLawyer, isFinanceNotification, isLawyerApprovedMessage } from '../work-scope-permission/notification-finance-scope';
+import { APPROVAL_REQUEST_TEMPLATE, assertFinanceMessageLawyer, assertFinanceTextLawyer, isClientApprovalMessage, isFinanceMessageLawyer, isFinanceNotification, isLawyerApprovedMessage } from '../work-scope-permission/notification-finance-scope';
 import { assertCaseStatusNotificationComplete } from './case-status-notification';
 import { TEMPLATE_FIELDS_NOT_ALLOWED, fieldFreeTemplate, financeSafeTemplate } from '../message-template/message-template-defaults';
 import { assertClientObjectScope } from '../client/client-object-scope';
@@ -88,7 +88,7 @@ export class NotificationDispatcherService {
    * <remarks>
    * Çağrıldığı yerler:
    * - ExpenseNotificationService.sendExpenseRequest/sendReminder; ExpenseRequestService.recordPayment
-   * - ClientApprovalService; ClientStatementService; ClientStatementNotificationDeliveryAdapter
+   * - ClientApprovalService (avukat olmayan kişide gönderilmez, onay bekler); ClientStatementService; ClientStatementNotificationDeliveryAdapter
    * - ClientService; ClientIntakeLinkService; resendForActor (HTTP resend adapter)
    * </remarks>
    */
@@ -100,7 +100,9 @@ export class NotificationDispatcherService {
 
     try {
       // S34 (A): bu iletiler buradan gönderilmez. Metin sabittir ve onay ekranında kurulur; tutar ve dosya alanları kayda da yazılmaz.
-      if (isLawyerApprovedMessage(input.type, input.templateCode)) {
+      // Müvekkil onayı iletisini avukat kendisi gönderebilir; avukat olmayanınki aynı kuyrukta bekler.
+      if (isLawyerApprovedMessage(input.type, input.templateCode)
+        || (isClientApprovalMessage(input.type, input.templateCode) && !(await isFinanceMessageLawyer(this.prisma, tenantId, userId)))) {
         const { notificationId } = await this.prisma.$transaction((tx) => this.clientNotification.enqueueEmailIntentInTransaction(tx, tenantId, userId, {
           clientId: input.clientId, caseId: input.caseId, type: input.type, dedupeKey, templateCode: input.templateCode, tokens: {}, manualSendOnly: true,
         }));
@@ -115,6 +117,8 @@ export class NotificationDispatcherService {
       const source = financeSafeTemplate(input.templateCode, template.category, original); // soru 15-A
       // Büro şablonundaki bilinmeyen alan, metin değiştirilse de gönderimi durdurur (düzeltilmesi gereken hata gizlenmez).
       if (source !== original) this.messageTemplate.renderTemplate(original, input.tokens);
+      // S34 (A): mali olmayan türün büroda değiştirilmiş metni para anlatıyorsa gönderen avukat olmalıdır. Alan değerleri (ad, dosya no) ölçülmez.
+      if (!isExpense && !isFinanceNotification(input.type, input.templateCode)) await assertFinanceTextLawyer(this.prisma, tenantId, userId, source.subject, source.body);
       const { subject, body } = this.messageTemplate.renderTemplate(
         input.amountCurrency ? withAmountCurrency(source, input.amountCurrency) : source,
         input.tokens,
@@ -256,6 +260,7 @@ export class NotificationDispatcherService {
       await assertClientFinanceVisible(this.prisma, tenantId, userId, { clientIds: [input.clientId] });
       await assertFinanceMessageLawyer(this.prisma, tenantId, userId); // S34 (A)
     }
+    await assertFinanceTextLawyer(this.prisma, tenantId, userId, ...Object.values((input.tokens ?? {}) as Record<string, unknown>).map(String));
     assertCaseStatusNotificationComplete(input.templateCode, input.caseId, input.tokens as Record<string, unknown>);
     // Etiketleri nötr ama kategorisi ekstre olan özel kodlu şablon da aynı kapıdadır. Kapsam
     // denetiminden SONRA okunur (kapsam dışı aktöre şablon bilgisi sızmaz). Şablon yoksa ret
@@ -267,6 +272,13 @@ export class NotificationDispatcherService {
     });
     if (template?.category === 'STATEMENT_READY') {
       throw new ForbiddenException({ code: 'STATEMENT_SEND_DOMAIN_REQUIRED' });
+    }
+    if (template) await assertFinanceTextLawyer(this.prisma, tenantId, userId, template.subject, template.body);
+    // Kapanmış (karar verilmiş, iptal edilmiş, süresi dolmuş) onay talebinin "Onayınız Gerekiyor" iletisi yeniden gönderilmez.
+    if (input.templateCode === APPROVAL_REQUEST_TEMPLATE && !(await this.prisma.clientApprovalRequest.findFirst({
+      where: { id: String(input.refId ?? ''), tenantId, clientId: input.clientId, status: 'SENT' }, select: { id: true },
+    }))) {
+      throw new ConflictException({ code: 'APPROVAL_REQUEST_CLOSED', message: 'İleti gönderilmedi. Onay talebi kapanmış ya da bulunamadı; müvekkilden artık onay istenmez.' });
     }
     return this.resend(tenantId, userId, input);
   }

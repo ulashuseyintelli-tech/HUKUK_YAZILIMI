@@ -8,7 +8,7 @@ import { isOutboundMessagingDisabled, OUTBOUND_MESSAGING_DISABLED } from '../not
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
 import { financeClientIds } from '../work-scope-permission/client-finance-scope';
-import { LAWYER_APPROVED_MESSAGE_TYPES } from '../work-scope-permission/notification-finance-scope';
+import { APPROVAL_REQUEST_TEMPLATE, CLIENT_APPROVAL_MESSAGE_TYPE, LAWYER_APPROVED_MESSAGE_TYPES } from '../work-scope-permission/notification-finance-scope';
 import { clientEmailRecipient } from './client-email-recipient';
 import { ClientNotificationService } from './client-notification.service';
 import { CLIENT_INACTIVE } from './inactive-client';
@@ -47,6 +47,7 @@ const NO_RECIPIENT = { code: 'HELD_MESSAGE_RECIPIENT_MISSING', message: 'İleti 
 const NO_OFFICE_NAME = { code: 'HELD_MESSAGE_OFFICE_NAME_MISSING', message: 'İleti gönderilmedi. Büronun kayıtlı adı boş; önce Büro Ayarları’ndan büro adını kaydedin.' } as const;
 const UNCERTAIN = { code: 'HELD_MESSAGE_UNCERTAIN', message: 'İleti yeniden gönderilmedi. Önceki gönderimin sonucu belli değil; müvekkile ulaşmış olabilir. Müvekkile telefonla sorun.' } as const;
 const ALREADY_SENT = { code: 'HELD_MESSAGE_ALREADY_SENT', message: 'Bu ileti daha önce gönderilmiş; ikinci kez gönderilmedi.' } as const;
+const REQUEST_CLOSED = { code: 'HELD_MESSAGE_REQUEST_CLOSED', message: 'İleti gönderilmedi. Onay talebi kapanmış (karar verilmiş, iptal edilmiş ya da süresi dolmuş); müvekkilden artık onay istenmez.' } as const;
 const CHANGED = { code: 'HELD_MESSAGE_CHANGED', message: 'İleti gönderilmedi. Önizlemeden sonra alıcı adresi ya da metin değişti; yeniden önizleyip onaylayın.' } as const;
 
 type Db = Prisma.TransactionClient;
@@ -55,7 +56,9 @@ type Db = Prisma.TransactionClient;
  * Owner kararı 27.12.2026, soru 15 (A) ve S34 (A) — masraf ve ödeme bildirimi dosyada bir ya da birden çok müvekkil olsun kendiliğinden
  * gitmez; dosyanın sorumlu avukatı tek tek onaylayıp gönderir. Kuraldan önce yazılmış gönderilmemiş satır da aynı listededir.
  *
- * - Alıcı seçilmez, değiştirilemez: masrafın yazıldığı ya da ödemenin alındığı müvekkildir. Metin sabittir; dosya numarası, tutar ve öteki müvekkil yazmaz,
+ * - Avukat olmayan kişinin gönderdiği müvekkil onayı iletisi (talep / sonuç) de burada bekler; avukatın kendi gönderdiği bu listeye girmez.
+ * - "Onayınız Gerekiyor" iletisi yalnız talep hâlâ gönderilmiş durumdayken geçerlidir; talep kapanınca listeden düşer ve gönderilemez.
+ * - Alıcı seçilmez, değiştirilemez: masrafın yazıldığı, ödemenin alındığı ya da onayı istenen müvekkildir. Metin sabittir; dosya numarası, tutar ve öteki müvekkil yazmaz,
  *   imza büronun kayıtlı adıdır.
  * - Müvekkilin mali iznini taşımayan kişi (sorumlu avukat dahil) iletiyi listede göremez; kimliğiyle denerse var olmayanla aynı yanıtı alır.
  * - Önizlemenin özeti ve açık onay şarttır. Kapılar kilit altında yeniden okunur; aynı ileti iki kez gönderilmez.
@@ -82,6 +85,7 @@ export class HeldClientMessageService {
     const messages: HeldClientMessage[] = [];
     for (const row of rows) {
       if (!['QUEUED', 'FAILED', 'PENDING'].includes(row.status)) continue;
+      if (row.status !== 'PENDING' && (await this.isRequestClosed(this.prisma, tenantId, row))) continue;
       const { client, recipient, refusal, subject, body, contentHash } = await this.compose(this.prisma, tenantId, caseId, row);
       messages.push({
         id: row.id, clientId: row.clientId, clientName: client.displayName || client.name || [client.firstName, client.lastName].filter(Boolean).join(' ') || 'Müvekkil',
@@ -105,9 +109,12 @@ export class HeldClientMessageService {
       if (isOutboundMessagingDisabled()) throw new ServiceUnavailableException(OUTBOUND_MESSAGING_DISABLED);
       // Bildirim gönderiminin ortak kilidi (ClientNotificationService.claim*): eşzamanlı ikinci istek ilkinin sonucunu görür.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`client-notification-dispatch|${tenantId}|${seen.dedupeKey}`}, 0))`;
+      // Talep satırı bildirimden ÖNCE kilitlenir: iptal / karar ya bu gönderimin alınmasını bekler ya da burada görülür.
+      const closed = await this.isRequestClosed(tx, tenantId, seen, true);
       const row = await find();
       if (!row) throw new NotFoundException(NOT_FOUND);
       if (row.status === 'PENDING') throw new ConflictException(UNCERTAIN);
+      if (row.status === 'CANCELLED' || (closed && row.status !== 'SENT')) throw new ConflictException(REQUEST_CLOSED);
       if (row.status !== 'QUEUED' && row.status !== 'FAILED') throw new ConflictException(ALREADY_SENT);
       const message = await this.compose(tx, tenantId, caseId, row);
       if (message.refusal) throw new ConflictException(message.refusal);
@@ -132,17 +139,31 @@ export class HeldClientMessageService {
     }));
   }
 
+  /**
+   * İleti "Onayınız Gerekiyor" ise ve talebi artık gönderilmiş durumda değilse true; talebi bulunamayan ileti de kapalı sayılır.
+   * <remarks>Çağrıldığı yerler: list; send (`lock`: talep satırı işlem bitene kadar tutulur).</remarks>
+   */
+  private async isRequestClosed(db: Db, tenantId: string, row: { dedupeKey: string | null; metadata: Prisma.JsonValue }, lock = false): Promise<boolean> {
+    if ((row.metadata as { templateCode?: string } | null)?.templateCode !== APPROVAL_REQUEST_TEMPLATE) return false;
+    const [, , id = ''] = row.dedupeKey?.split(':') ?? []; // `buildDedupeKey`: şablon:tür:kimlik:sıra
+    if (lock) await db.$queryRaw`SELECT "id" FROM "ClientApprovalRequest" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR SHARE`;
+    return !(await db.clientApprovalRequest.findFirst({ where: { id, tenantId, status: 'SENT' }, select: { id: true } }));
+  }
+
   /** Yalnız mali izni olunan müvekkillerin iletileri; gizlenen satırın sayısı da bildirilmez. */
   private async heldRows(db: Db, { tenantId, userId }: HeldMessageActor, caseId: string) {
     const ids = await financeClientIds(db, tenantId, userId);
     return db.clientNotification.findMany({
-      where: { tenantId, caseId, channel: 'EMAIL', type: { in: [...LAWYER_APPROVED_MESSAGE_TYPES] }, clientId: { in: ids } },
+      where: {
+        tenantId, caseId, channel: 'EMAIL', clientId: { in: ids },
+        OR: [{ type: { in: [...LAWYER_APPROVED_MESSAGE_TYPES] } }, { type: CLIENT_APPROVAL_MESSAGE_TYPE, metadata: { path: ['manualSendOnly'], equals: true } }],
+      },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      select: { id: true, clientId: true, status: true, type: true, dedupeKey: true, createdAt: true },
+      select: { id: true, clientId: true, status: true, type: true, dedupeKey: true, createdAt: true, metadata: true },
     });
   }
 
-  private async compose(db: Db, tenantId: string, caseId: string, row: { id: string; clientId: string; type: string }) {
+  private async compose(db: Db, tenantId: string, caseId: string, row: { id: string; clientId: string; type: string; metadata: Prisma.JsonValue }) {
     const client = await db.client.findFirstOrThrow({
       where: { id: row.clientId, tenantId },
       select: { displayName: true, name: true, firstName: true, lastName: true, email: true, isActive: true, contacts: { select: { type: true, isPrimary: true, value: true } } },
@@ -151,7 +172,7 @@ export class HeldClientMessageService {
     const officeName = office?.name?.trim() ?? '';
     const linked = await db.caseClient.findFirst({ where: { caseId, clientId: row.clientId }, select: { id: true } });
     const recipient = clientEmailRecipient(client);
-    const text = heldFinanceNotice(row.type, officeName);
+    const text = heldFinanceNotice(row.type, officeName, (row.metadata as { templateCode?: string } | null)?.templateCode);
     return {
       client, recipient, ...text,
       refusal: !linked ? DETACHED : client.isActive === false ? CLIENT_INACTIVE : !recipient ? NO_RECIPIENT : !officeName ? NO_OFFICE_NAME : null,
