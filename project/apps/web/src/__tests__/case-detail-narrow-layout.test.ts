@@ -48,6 +48,17 @@ describe("dosya sayfası dar ekran düzeni", () => {
     expect(steps).toMatch(/89 İhbarname Timeline[^\n]*\n\s*<div className="[^"]*flex-wrap/);
   });
 
+  it("taraf sütunları ve kişi türü düğmeleri dar ekranda yazıyı kırpmaz (D09-Y9)", () => {
+    expect(readFileSync("src/components/debtor/DebtorsSummaryBar.tsx", "utf8")).toContain('className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px]"');
+    const history = readFileSync("src/components/case/responsibility-history-panel.tsx", "utf8");
+    const select = history.slice(history.indexOf('id="rhist-type"'));
+    expect(/className="([^"]*)"/.exec(select)![1].split(" ")).toEqual(expect.arrayContaining(["w-full", "min-w-0"]));
+    const panel = readFileSync("src/components/debtor/ThirdPartyPanel.tsx", "utf8");
+    expect(panel).not.toContain('"grid grid-cols-5');
+    expect(panel.match(/"grid grid-cols-2 sm:grid-cols-5 gap-2"/g)).toHaveLength(2);
+    expect(source).toContain("<ClaimItemPanel\n                    caseId={caseData.id}\n                    fxClaimForm={caseData.fxClaimForm}");
+  });
+
   it("Dosya Tarafları dar ekranda tek sütuna iner", () => {
     const at = source.indexOf("DOSYA TARAFLARI - Yatay 3 Sütun");
     expect(classAfter('<div className="grid', at)).toEqual(expect.arrayContaining(["grid-cols-1", "md:grid-cols-3"]));

@@ -144,7 +144,7 @@ export function ResponsibilityHistoryPanel({ caseId, reloadToken }: { caseId: st
 
       {/* WP-1d-4c-3: tür + tarih aralığı filtreleri (mevcut endpoint parametreleri). */}
       <div className="px-2 py-1.5 border-b border-slate-100 flex flex-wrap items-end gap-2">
-        <div className="flex flex-col gap-0.5">
+        <div className="flex min-w-0 max-w-full flex-col gap-0.5">
           <label className="text-[9px] text-gray-500" htmlFor="rhist-type">
             Değişiklik türü
           </label>
@@ -153,7 +153,7 @@ export function ResponsibilityHistoryPanel({ caseId, reloadToken }: { caseId: st
             aria-label="Değişiklik türü filtresi"
             value={typeFilter}
             onChange={(e) => setTypeFilter(e.target.value as TypeFilter)}
-            className="rounded border border-gray-300 px-1.5 py-1 text-[10px] outline-none focus:border-primary"
+            className="w-full min-w-0 rounded border border-gray-300 px-1.5 py-1 text-[10px] outline-none focus:border-primary"
           >
             <option value="all">Tüm değişiklikler</option>
             <option value="operationOwner">{HISTORY_CHANGE_TYPE_LABEL.operationOwner}</option>
