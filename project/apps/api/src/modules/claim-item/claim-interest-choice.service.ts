@@ -10,6 +10,7 @@ import {
   LIMIT_FACTOR,
   choiceReason,
   exceededLimits,
+  exceedsCheckedLimit,
   parseInterestChoice,
   percentText,
   type ContractRateKind,
@@ -61,6 +62,14 @@ const limitError = (over: ExceededLimit): BadRequestException =>
     code: 'EMREDICI_SINIR_ASILAMAZ',
     message: `Yazılı ${LIMIT_FACTOR[over.kind].label} faiz oranı Türk Borçlar Kanunu ${LIMIT_FACTOR[over.kind].article} sınırını (${percentText(over.limit)}) aşıyor. İş iki tarafın da ticari işletmesiyle ilgili olmadığından bu oran yazılamaz.`,
   });
+/** Kalemin yazılı sözleşme oranları: çizelge varsa çizelge, yoksa tek oran. */
+const writtenRatesOf = (item: any) => {
+  const rows = parseClaimRateSchedule(item.interestRateSchedule, item.currency);
+  const single = rows.length === 0;
+  const fixed = toNum(item.interestRate);
+  const interestType = mapPersistedInterestTypeCode(item.interestTypeCode) as InterestTypeCode;
+  return { rows, single, fixed, source: { interestType, rateSchedule: toBucketRateSchedule(rows), ...(single && fixed ? { fixedRate: fixed / 100 } : {}) } };
+};
 const kurus = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100;
 
 /**
@@ -158,7 +167,8 @@ export class ClaimInterestChoiceService {
 
   /**
    * İşin iki tarafın ticari işi olmadığı kaydedilmiş kalemde oran, sonraki olağan değişiklikle de emredici sınırın üstüne
-   * çıkarılamaz.
+   * çıkarılamaz. Sınırın ölçü günü sonradan belirsizleşmişse (ikinci alacak eklendi, işlemiş faiz kaydının günü silindi) seçimin
+   * denetlediği orandan yükseği de yazılamaz; belirsizlik sınırı gevşetmez.
    *
    * <remarks>Çağrıldığı yerler: ClaimItemService.updateFromUser() → PUT /claim-items/:id</remarks>
    */
@@ -166,9 +176,44 @@ export class ClaimInterestChoiceService {
     const choice = parseInterestChoice(item.interestChoice);
     if (choice?.kind !== 'TBK_SINIR' || choice.bothMerchants) return;
     if (!['interestTypeCode', 'interestType', 'interestRate', 'interestRateSchedule', 'issueDate', 'interestStartDate'].some((field) => field in patch)) return;
-    const plan = await this.plan(tenantId, { ...item, ...patch }, true);
-    const over = typeof plan === 'string' ? undefined : plan.exceeded(choice.rateKind)[0];
+    const next = { ...item, ...patch };
+    if (next.currency !== 'TRY' || !next.interestTypeCode) return;
+    let written: ReturnType<typeof writtenRatesOf>;
+    try {
+      written = writtenRatesOf(next);
+    } catch (error) {
+      if (error instanceof ClaimRateRecordError) throw new BadRequestException(error.message);
+      throw error;
+    }
+    if (!requiresFixedRate(written.source.interestType)) return;
+    const measured = await this.legalRateAtBirth(tenantId, next);
+    if ('unknown' in measured) {
+      if (!exceedsCheckedLimit(written.source, choice, writtenRatesOf(item).source)) return;
+      throw new BadRequestException({
+        code: 'EMREDICI_SINIR_ASILAMAZ',
+        message: `Oran, kayıtlı faiz seçiminde denetlenen orandan (${percentText((choice.maxRatePercent ?? 0) / 100)}) yüksek yazılamaz; iş iki tarafın da ticari işletmesiyle ilgili değil ve Türk Borçlar Kanunu m.88 / m.120 sınırı yeniden ölçülemedi: ${measured.unknown}`,
+      });
+    }
+    const [over] = exceededLimits(written.source, measured.legalRate, choice.rateKind);
     if (over) throw limitError(over);
+  }
+
+  /**
+   * Alacağın doğduğu günün kanuni oranı; gün ya da oran bilinmiyorsa nedeni.
+   *
+   * <remarks>Çağrıldığı yerler: ClaimInterestChoiceService.plan(), assertMandatoryLimit()</remarks>
+   */
+  private async legalRateAtBirth(tenantId: string, item: any): Promise<{ legalRate: number } | { unknown: string }> {
+    const caseRow = await this.prisma.case.findFirst({ where: { id: item.caseId, tenantId }, select: { caseDate: true } });
+    const filingDay = filingDayOf(caseRow?.caseDate);
+    const issued = toISO(item.issueDate);
+    const recorded = issued ? null : await this.recordedStart(tenantId, item, filingDay);
+    if (recorded && 'unknown' in recorded) return { unknown: recorded.unknown };
+    const born = issued ?? recorded?.day ?? this.ownStart(item, filingDay);
+    if (!born) return { unknown: 'faiz başlangıç günü yazılı değil.' };
+    const [legal] = (await this.engine().rates.getRatesForPeriod({ tenantId, interestType: InterestTypeCode.LEGAL_3095, startDate: born, endDate: born, currency: 'TRY' }))
+      .filter((row) => row.validFrom <= born && (!row.validTo || row.validTo >= born));
+    return legal ? { legalRate: legal.annualRate } : { unknown: 'alacağın doğduğu günün kanuni oranı kayıtlı değil.' };
   }
 
   /**
@@ -184,6 +229,7 @@ export class ClaimInterestChoiceService {
       rows.map((row) => ({ itemType: row.itemType, isVirtual: row.isVirtual, status: row.status, amount: toNum(row.amount) ?? 0, demandedAmount: toNum(row.demandedAmount), interestStartDate: toISO(row.interestStartDate) })),
       principals.map((row) => ({ start: this.ownStart(row, filingDay) })),
       filingDay,
+      this.ownStart(item, filingDay),
     );
   }
 
@@ -191,11 +237,8 @@ export class ClaimInterestChoiceService {
     return toISO(item.interestStartDate) ?? (item.interestStartDateProvenance === 'ENFORCEMENT_PROCEEDING_DATE' ? filingDay : null);
   }
 
-  /**
-   * Kalemde karşılaştırılacak iki hesap ya da neden olmadığı. `keepOwnDay`: ölçü günü belirsizse kalemin kendi başlangıcı
-   * kullanılır; yazılı seçimden sonraki oran denetimi belirsizlik yüzünden gevşemez.
-   */
-  private async plan(tenantId: string, item: any, keepOwnDay = false): Promise<Plan | string> {
+  /** Kalemde karşılaştırılacak iki hesap ya da neden olmadığı. */
+  private async plan(tenantId: string, item: any): Promise<Plan | string> {
     if (item.currency !== 'TRY') return 'Bu karşılaştırma yalnız Türk Lirası alacakta yapılır.';
     if (item.interestAccrualStatus !== 'ACCRUES' || !item.interestTypeCode) return 'Kalemde işleyen bir faiz seçilmemiş.';
     const code = mapPersistedInterestTypeCode(item.interestTypeCode) as InterestTypeCode;
@@ -212,24 +255,14 @@ export class ClaimInterestChoiceService {
     }
 
     if (!requiresFixedRate(code)) return 'Bu kalemde karşılaştırılacak ikinci bir faiz hesabı yok.';
-    const rows = parseClaimRateSchedule(item.interestRateSchedule, item.currency);
-    const single = rows.length === 0;
-    const fixed = toNum(item.interestRate);
-    const source = { interestType: code, rateSchedule: toBucketRateSchedule(rows), ...(single && fixed ? { fixedRate: fixed / 100 } : {}) };
-    const caseRow = await this.prisma.case.findFirst({ where: { id: item.caseId, tenantId }, select: { caseDate: true } });
-    const filingDay = filingDayOf(caseRow?.caseDate);
-    const issued = toISO(item.issueDate);
-    const recorded = issued ? null : await this.recordedStart(tenantId, item, filingDay);
-    if (recorded && 'unknown' in recorded && !keepOwnDay) return `Sözleşme oranının sınırı ölçülemedi: ${recorded.unknown}`;
-    const born = issued ?? (recorded && 'day' in recorded ? recorded.day : this.ownStart(item, filingDay));
-    if (!born) return 'Faiz başlangıç günü yazılı olmadığından sözleşme oranının sınırı ölçülemedi.';
-    const [legal] = (await this.engine().rates.getRatesForPeriod({ tenantId, interestType: InterestTypeCode.LEGAL_3095, startDate: born, endDate: born, currency: 'TRY' }))
-      .filter((row) => row.validFrom <= born && (!row.validTo || row.validTo >= born));
-    if (!legal) return 'Alacağın doğduğu günün kanuni oranı kayıtlı olmadığından sözleşme oranının sınırı ölçülemedi.';
-    const exceeded = (kind: ContractRateKind | null) => exceededLimits(source, legal.annualRate, kind);
+    const { rows, single, fixed, source } = writtenRatesOf(item);
+    const measured = await this.legalRateAtBirth(tenantId, item);
+    if ('unknown' in measured) return `Sözleşme oranının sınırı ölçülemedi: ${measured.unknown}`;
+    const { legalRate } = measured;
+    const exceeded = (kind: ContractRateKind | null) => exceededLimits(source, legalRate, kind);
     if (exceeded('AKDI').length === 0) return 'Sözleşme oranı Türk Borçlar Kanunu m.88 ve m.120 sınırlarını aşmıyor; ikinci hesap yok.';
 
-    const limitPercent = (kind: ContractRateKind): number => percentOf(legal.annualRate * LIMIT_FACTOR[kind].factor);
+    const limitPercent = (kind: ContractRateKind): number => percentOf(legalRate * LIMIT_FACTOR[kind].factor);
     const highest = Math.max(single ? (fixed as number) : 0, ...rows.filter((row) => !isBankRate(row.kind)).map((row) => row.annualRatePercent));
     const declared = (chosen: InterestChoiceCode, rateKind: ContractRateKind | null, maxRatePercent: number) =>
       ({ kind: 'TBK_SINIR' as const, chosen, bothMerchants: true, rateKind, maxRatePercent });

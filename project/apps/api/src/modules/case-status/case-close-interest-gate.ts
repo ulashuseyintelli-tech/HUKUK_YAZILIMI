@@ -53,7 +53,7 @@ export async function closeReviewReason(db: Prisma.TransactionClient, balances: 
 }
 
 /** Eski `Case.status` alanında dosyayı kapatan değerler. */
-const LEGACY_CLOSED: ReadonlySet<string> = new Set(['CLOSED', 'ARCHIVED']);
+export const LEGACY_CLOSED: ReadonlySet<string> = new Set(['CLOSED', 'ARCHIVED']);
 
 /**
  * İşlemiş faizi yazılmamış mı? Mahsubu bu nedenle bekletilen tahsilat ya da bugüne kadar işleyip kalemlerde karşılanmayan / hesaplanamayan

@@ -168,11 +168,13 @@ export function splitRecordedInterest(input: {
 }
 
 /**
- * İşlemiş faiz kaydı, asıl alacakların yazılı başlangıcından önce başlıyorsa faiz borcunun doğduğu gün: `day`. Kaydın hangi
- * alacağa ait olduğu ya da başlangıcı belli değilse `unknown` (nedeni). Başlangıcı bir asıl alacakla açıklanan kayıt sonuç
- * değiştirmez (null). İptal edilen kayıt sayılmaz; feragat edilen sayılır, çünkü o dönemde de faiz işlemiştir.
+ * İşlemiş faiz kaydı, alacağın yazılı başlangıcından (`own`) önce başlıyorsa faiz borcunun doğduğu gün: `day`. Kaydın hangi
+ * alacağa ait olduğu ya da başlangıcı belli değilse `unknown` (gösterilecek metin) ve `cause` (yalnız nedeni). Alacağın kendi
+ * başlangıcı kaydın gününde ya da ondan önceyse, veya kayıt tam başka bir alacağın başladığı günde başlıyorsa sonuç değişmez
+ * (null). Başka alacağın daha erken başlaması kaydı açıklamaz: kayıt bu alacağın da olabilir. İptal edilen kayıt sayılmaz;
+ * feragat edilen sayılır, çünkü o dönemde de faiz işlemiştir.
  *
- * `principals`: aynı para biriminde, faiz istenen asıl alacaklar. Başlangıcı bilinmeyen alacak kaydı açıklamaz.
+ * `principals`: aynı para biriminde, faiz istenen asıl alacaklar (`own` alacağı dahil).
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -184,22 +186,25 @@ export function recordedInterestStart(
   records: readonly RecordedInterestRow[],
   principals: ReadonlyArray<{ start: string | null }>,
   filingDay: string | null,
-): { day: string } | { unknown: string } | null {
+  own: string | null,
+): RecordedStart | null {
   const explained = (from: string | null): boolean =>
-    principals.some(({ start }) => !!start && (from ? start <= from : !!filingDay && start < filingDay));
+    from ? (!!own && own <= from) || principals.some(({ start }) => start === from) : !!own && !!filingDay && own < filingDay;
   const starts = records
     .filter((row) => (row.itemType === 'INTEREST' || row.itemType === 'PRE_INTEREST') && !row.isVirtual && row.status !== 'CANCELLED' && (row.demandedAmount ?? row.amount) > 0)
     .map((row) => row.interestStartDate ?? null)
     .filter((from) => !explained(from));
   if (starts.length === 0) return null;
   const dated = starts.filter((from): from is string => !!from).sort();
-  if (dated.length < starts.length) return { unknown: `işlemiş faiz kaydının başlangıç günü yazılı değil. ${MEASURE_DAY_NOTE}` };
-  if (principals.length > 1) return { unknown: `${trDate(dated[0])} gününde başlayan işlemiş faiz kaydının hangi asıl alacağa ait olduğu yazılı değil. ${MEASURE_DAY_NOTE}` };
+  const unknown = (cause: string) => ({ cause, unknown: `${cause} ${MEASURE_DAY_NOTE}` });
+  if (dated.length < starts.length) return unknown('işlemiş faiz kaydının başlangıç günü yazılı değil.');
+  if (principals.length > 1) return unknown(`${trDate(dated[0])} gününde başlayan işlemiş faiz kaydının hangi asıl alacağa ait olduğu yazılı değil.`);
   return { day: dated[0] };
 }
 
+export type RecordedStart = { day: string } | { unknown: string; cause: string };
 type RecordedInterestRow = Pick<ClaimItemInput, 'itemType' | 'isVirtual' | 'demandedAmount' | 'amount' | 'interestStartDate'> & { status: string };
-const MEASURE_DAY_NOTE = 'Faiz borcunun doğduğu gün, dolayısıyla sınırın hangi günün kanuni oranıyla ölçüleceği bilinmiyor. Alacak kaleminde faiz başlangıcına faizin gerçekten başladığı günü yazın; işlemiş faiz kaydı durdukça o dönem yeniden hesaplanmaz.';
+const MEASURE_DAY_NOTE = 'Faiz borcunun doğduğu gün, dolayısıyla sınırın hangi günün kanuni oranıyla ölçüleceği bilinmiyor. Alacak kaleminde faiz başlangıcına faizin gerçekten başladığı günü yazın; işlemiş faiz kaydı durdukça o dönem yeniden hesaplanmaz. Kayıt bu alacağın değilse alacağın düzenleme gününü yazın.';
 
 /** Kayıtların kapsamadığı dönemler; başı yazılmamış kayıt alacağın başlangıcından, sonu yazılmamış kayıt takip gününe kadar sayılır. */
 function gapsOf(claimed: readonly ClaimItemInput[], first: string, filingDay: string): Array<{ from: string; to: string }> {

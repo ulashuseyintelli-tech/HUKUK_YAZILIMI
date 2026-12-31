@@ -17,7 +17,7 @@
  * - toClaimItemInput() → kayıtlı seçimin okunması
  * </remarks>
  */
-import { rateToPercent, requiresFixedRate } from '@shared/types';
+import { percentToRate, rateToPercent, requiresFixedRate } from '@shared/types';
 import type { ClaimBucket } from '../types/domain.types';
 import { ClaimRateRecordError, day, record, reference } from './claim-rate-records';
 
@@ -110,13 +110,32 @@ export const writtenRateDeclared = (bucket: Pick<ClaimBucket, 'interestChoice'> 
 };
 
 /**
- * İş iki tarafın ticari işi değil diye kaydedilmiş alacakta emredici sınırı aşan oran işletilmez. Seçim hiç yapılmadıysa hesap
- * sürer ve uyarı yazılır (`CONTRACT_RATE_ABOVE_LIMIT`).
+ * Sınırın ölçü günü bilinmezken oran, seçimin denetlediği sınırı aşıyor mu? Seçimdeki en yüksek oran, seçim gününde sınırın
+ * içinde bulunmuştur; kanuni oranın en az ne olduğu ondan geri hesaplanır. `checked`: değişiklikten önceki, denetlenmiş oranlar
+ * (çizelgede akdi ve temerrüt satırının ayrı sınırı için).
+ *
+ * <remarks>Çağrıldığı yerler: mandatoryLimitStop(), ClaimInterestChoiceService.assertMandatoryLimit().</remarks>
  */
-export function mandatoryLimitStop(bucket: ClaimBucket, legalRate: number | null): string | null {
+export function exceedsCheckedLimit(bucket: RateSource, choice: Pick<InterestChoice, 'rateKind' | 'maxRatePercent'>, checked: RateSource = bucket): boolean {
+  const highest = percentToRate(choice.maxRatePercent ?? 0);
+  const legalFloor = choice.rateKind
+    ? highest / LIMIT_FACTOR[choice.rateKind].factor
+    : Math.max(highest / LIMIT_FACTOR.TEMERRUT.factor, ...contractRates(checked).flatMap(({ kind, annualRate }) => (kind === 'TEK' ? [] : [Math.min(annualRate, highest) / LIMIT_FACTOR[kind].factor])));
+  return exceededLimits(bucket, legalFloor, choice.rateKind).length > 0;
+}
+
+/**
+ * İş iki tarafın ticari işi değil diye kaydedilmiş alacakta emredici sınırı aşan oran işletilmez. Seçim hiç yapılmadıysa hesap
+ * sürer ve uyarı yazılır (`CONTRACT_RATE_ABOVE_LIMIT`). Ölçü günü bilinmiyorsa (`unknown`) seçimin denetlediği oran aşılamaz.
+ */
+export function mandatoryLimitStop(bucket: ClaimBucket, legalRate: number | null, unknown: string | null = null): string | null {
   const choice = bucket.interestChoice;
   if (bucket.nonAccruing || choice?.kind !== 'TBK_SINIR' || writtenRateDeclared(bucket)) return null;
-  if (legalRate === null || !requiresFixedRate(bucket.interestType)) return null;
+  if (!requiresFixedRate(bucket.interestType)) return null;
+  if (unknown !== null && exceedsCheckedLimit(bucket, choice)) {
+    return `Yazılı sözleşme oranı, kayıtlı faiz seçiminde denetlenen orandan (${percentText(percentToRate(choice.maxRatePercent ?? 0))}) yüksek ve sınır yeniden ölçülemedi: ${unknown}`;
+  }
+  if (legalRate === null) return null;
   const [over] = exceededLimits(bucket, legalRate, choice.rateKind);
   if (!over) return null;
   const { article, label } = LIMIT_FACTOR[over.kind];

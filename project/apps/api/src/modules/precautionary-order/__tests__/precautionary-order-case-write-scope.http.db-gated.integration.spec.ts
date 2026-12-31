@@ -156,8 +156,11 @@ describeDb("K-EK-09 — ihtiyati haciz kararı ve masrafı yazım uçları dosya
         // Takipte istenen masrafın alacak kalemi AYNI dosyada doğar.
         expect(await db.claimItem.findMany({ where: { sourceProcessId: id }, select: { caseId: true } })).toEqual([{ caseId: w.c[k] }]);
         const statuses = [];
-        for (const res of [await run(actor, ORDER_OPS[0], id), await run(actor, ORDER_OPS[1], id), await run(actor, ORDER_OPS[2], id), await run(actor, COST_OPS[0], cost.body.id)]) statuses.push(res.status);
+        for (const res of [await run(actor, ORDER_OPS[0], id), await run(actor, ORDER_OPS[1], id), await run(actor, ORDER_OPS[2], id), await send(actor, "put", `${ORDERS}/costs/${cost.body.id}`, { description: "değişti" })]) statuses.push(res.status);
         expect([k, statuses]).toEqual([k, [200, 201, 201, 200]]);
+        // Takipte istenen masrafın tutarı alacak kaleminden ayrı değişmez (U-MALI-3)
+        const amount = await run(actor, COST_OPS[0], cost.body.id);
+        expect([k, amount.status, amount.body.code]).toEqual([k, 409, "PRECAUTIONARY_COST_CLAIM_MISMATCH"]);
       }
     });
 

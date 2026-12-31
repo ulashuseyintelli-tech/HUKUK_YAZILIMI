@@ -61,7 +61,7 @@ import { decideFxClaims, fxStopCarry, preFilingFxInterestBucket, toTry, toTryBuc
 import { checkInstrumentClaims, checkInstrumentFeeStarts } from './negotiable-instrument-rules';
 import { judgmentFeeTypeUnconfirmed, judgmentItemWarnings, needsFinality } from './judgment-item-warnings';
 import { checkPrincipalRecords } from './principal-record-check';
-import { recordedInterestStart, splitRecordedInterest } from './recorded-interest';
+import { recordedInterestStart, splitRecordedInterest, type RecordedStart } from './recorded-interest';
 import { applyPaymentConversions, type ConvertedPaymentSource } from './payment-conversion';
 import { mandatoryLimitStop } from '../calc-prep/interest-choice';
 import { comparisonNeeds, contractPeriodOverlap, overlapMessage, rateWarnings } from '../calc-prep/rate-warnings';
@@ -97,17 +97,17 @@ const uncoveredReason = (bucket: { interestType: InterestTypeCode; currency: str
  * Kovanın türü faiz türü listesinde "hesaplanmıyor" ise nedeni (K-19): oran tablosunda satır bulunsa da hesaplanmaz. Tek
  * istisna, türün para birimindeki alacağa kaynağıyla yazılmış banka yazısı oranıdır (3095 m.4/a).
  */
-const unsupportedReasonOf = (bucket: ClaimBucket): string | null => {
+const unsupportedReasonOf = (bucket: ClaimBucket, recorded: RecordedStart | null = null): string | null => {
   const bankRate = isTlDeposit(bucket.interestType) ? 'MEVDUAT_BANKA' : 'DOVIZ_BANKA';
   if (bucket.nonAccruing) return null;
   return rateAppliesToCurrency(bucket.interestType, bucket.currency) && bucket.rateSchedule?.some((row) => row.kind === bankRate)
-    ? depositPeriodStop(bucket)
+    ? depositPeriodStop(bucket, recorded)
     : unsupportedInterestReason(bucket.interestType);
 };
 
 /** Hesaplanmayan türdeki anapara, faizi çözülemeyen anapara olarak taşınır; ön izleme ile dosya hesabı aynı nedenle durur. */
-function carryUnsupportedTypes(asm: ClaimBucketAssemblyResult): ClaimBucketAssemblyResult {
-  const unsupported = asm.buckets.filter((bucket) => unsupportedReasonOf(bucket));
+function carryUnsupportedTypes(asm: ClaimBucketAssemblyResult, recordedStart: ReadonlyMap<string, RecordedStart | null>): ClaimBucketAssemblyResult {
+  const unsupported = asm.buckets.filter((bucket) => unsupportedReasonOf(bucket, recordedStart.get(bucket.id)));
   if (unsupported.length === 0) return asm;
   return {
     ...asm,
@@ -608,7 +608,13 @@ export class CaseBalanceService {
       interestTypeSource: readCaseInterestTypeSource((caseRow as { metadata?: unknown }).metadata),
       typeChoiceRequired: caseInterestTypeChoiceRequired(caseRow),
     });
-    const asm = carryUnsupportedTypes(assembled);
+    const filingDay = filingDayOf(caseRow.caseDate);
+    // Önceki dönem ayrı kalemle istenmişse alacağın kendi başlangıcı takip günü yazılmış olabilir; faiz kaydın gününde başlamıştır
+    const bearing = assembled.buckets.filter((bucket) => !bucket.nonAccruing).map((bucket) => ({ id: bucket.id, currency: bucket.currency, start: bucket.ibrazTarihi || bucket.startDate }));
+    const recordedStart = new Map(bearing.map(({ id, currency, start }) => [id, recordedInterestStart(
+      itemInputs.filter((item) => classifyCurrency(item.currency).currency === currency), bearing.filter((other) => other.currency === currency), filingDay, start,
+    )]));
+    const asm = carryUnsupportedTypes(assembled, recordedStart);
 
     // 4. Payments (G4b-1)
     const pay = mapPayments(
@@ -677,7 +683,6 @@ export class CaseBalanceService {
     // değişmez, çıkarılan ödemeler ayrı bilgi olarak raporlanır.
     const inputById = new Map(itemInputs.map((input) => [input.id, input] as [string, ClaimItemInput]));
     const now = new Date().toISOString();
-    const filingDay = filingDayOf(caseRow.caseDate);
     const scoped = pay.payments.filter((payment) => payment.date <= asOfDate);
     // Döviz alacağın talep biçimi: dövizde kalır, Türk Lirasına çevrilir ya da hesap durur
     const fx = decideFxClaims({
@@ -787,13 +792,6 @@ export class CaseBalanceService {
     const instrumentStarts = new Set([...instruments.confirmedStarts, ...(noteCase ? finalPrincipals.filter((bucket) => bucket.startDate === inputById.get(bucket.id)?.dueDate).map((bucket) => bucket.id) : [])]);
     // Kayıtlı faiz ayrılırken başlangıç takip gününe alınır; sınır ve yıllık dönem faizin asıl başladığı günden ölçülür
     const original = new Map(finalPrincipals.map((bucket) => [bucket.id, bucket]));
-    // Önceki dönem ayrı kalemle istenmişse alacağın kendi başlangıcı takip günü yazılmış olabilir; faiz kaydın gününde başlamıştır
-    const bearing = finalPrincipals.filter((bucket) => !bucket.nonAccruing);
-    const recordedStart = new Map(bearing.map((bucket) => [bucket.id, recordedInterestStart(
-      itemInputs.filter((item) => classifyCurrency(item.currency).currency === bucket.currency),
-      bearing.filter((other) => other.currency === bucket.currency).map((other) => ({ start: other.ibrazTarihi || other.startDate })),
-      filingDay,
-    )]));
     // Kayıtlı takip öncesi faiz ayrı kalemdir; motor o dönemi yeniden hesaplamaz
     const split = splitRecordedInterest({ items: itemInputs, principals: finalPrincipals, payments: paymentsInScope, filingDay, asOfDate, instrumentStarts });
     principalCarry.push(...split.carry);
@@ -935,7 +933,7 @@ export class CaseBalanceService {
     // 6. Her currency grubu için computeBalance
     const currencyResults: CaseBalanceCurrencyResult[] = [];
     const perCurrency: CaseBalancePerCurrencyDiagnostic[] = assembled.buckets.flatMap((bucket) => {
-      const reason = unsupportedReasonOf(bucket);
+      const reason = unsupportedReasonOf(bucket, recordedStart.get(bucket.id));
       return reason ? [{ currency: classifyCurrency(bucket.currency).currency, code: 'UNSUPPORTED_INTEREST_TYPE', message: `Kalem ${bucket.id}: ${reason}` }] : [];
     });
     // K3-L TK-2: faiz dönemi kendi türündeki oranlarla kapsanmayan kovalar (faiz bilinmiyor; sıfır sayılmaz)
@@ -1022,13 +1020,14 @@ export class CaseBalanceService {
         const startedOn = (id: string): string | null => earlier(id) ?? (original.get(id)?.ibrazTarihi || original.get(id)?.startDate || null);
         const bornOn = (id: string): string | null => inputById.get(id)?.issueDate ?? earlier(id) ?? original.get(id)?.startDate ?? null;
         const bornUnknown = (id: string): string | null => { const found = recordedStart.get(id); return !inputById.get(id)?.issueDate && found && 'unknown' in found ? found.unknown : null; };
+        const startUnknown = (id: string): string | null => { const found = recordedStart.get(id); return found && 'cause' in found ? found.cause : null; };
         const comparison: RateEntry[] = [];
         for (const need of comparisonNeeds(group.buckets, bornOn, asOfDate)) {
           comparison.push(...(await this.fetchRates({ ...need, currency: 'TRY', tenantId }, readContext)));
         }
         const legalRates = comparison.filter((row) => row.interestType === InterestTypeCode.LEGAL_3095);
         const overLimit = group.buckets.flatMap((bucket) => {
-          const message = mandatoryLimitStop(bucket, rateRowOn(bornOn(bucket.id) ?? bucket.startDate, legalRates)?.annualRate ?? null);
+          const message = mandatoryLimitStop(bucket, rateRowOn(bornOn(bucket.id) ?? bucket.startDate, legalRates)?.annualRate ?? null, bornUnknown(bucket.id));
           return message ? [{ bucket, message }] : [];
         });
         if (overLimit.length > 0) {
@@ -1043,7 +1042,7 @@ export class CaseBalanceService {
           });
           continue;
         }
-        warnings.push(...rateWarnings(group.buckets, rates, comparison, { bornOn, bornUnknown, startedOn }, asOfDate));
+        warnings.push(...rateWarnings(group.buckets, rates, comparison, { bornOn, bornUnknown, startedOn, startUnknown }, asOfDate));
         const request: CalculationRequest = {
           caseId,
           claimBuckets: group.buckets,
