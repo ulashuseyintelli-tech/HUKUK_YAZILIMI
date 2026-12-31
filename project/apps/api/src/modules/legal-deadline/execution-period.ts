@@ -67,11 +67,27 @@ const startsAtNoon = (day: Date) => iso(day).slice(5) === "10-28" || RELIGIOUS_H
 
 export const showDay = (day: Date): string => iso(day).split("-").reverse().join(".");
 
+const isFullWorkday = (day: Date) => !officialHolidayOf(day) && day.getUTCDay() !== SATURDAY && !startsAtNoon(day);
+
+/** Sayılan son günden geriye doğru ilk tam iş günü. Süre içinde böyle gün yoksa ya da yılın bayram günleri kayıtlı değilse null; gün uydurulmaz. */
+function safeDayOf(firstDay: Date, counted: Date): Date | null {
+  for (let day = counted; day >= firstDay; day = addCalendarDays(day, -1)) {
+    if (!KNOWN_YEARS.has(iso(day).slice(0, 4))) return null;
+    if (isFullWorkday(day)) return day;
+  }
+  return null;
+}
+
 export interface ExecutionPeriod {
   /** Sürenin ilk hesap günü: tebliğ gününün ertesi. */
   firstDay: Date;
   /** Sürenin son günü; resmî tatile rastlıyorsa tatili izleyen gün. */
   lastDay: Date;
+  /**
+   * Büro içi güvenli işlem günü (owner talimatı 31.12.2026, S35-A): sürenin tatille uzadığı varsayılmadan, son tam iş günü. Yalnız iç
+   * planlama uyarısıdır; kanuni son günün (`lastDay`) yerine geçmez, kayıtlı süreye yazılmaz. Belirlenemiyorsa null.
+   */
+  safeDay: Date | null;
   /** Son günün tatile rastlaması ya da doğrulanamayan durum; yoksa null. */
   holidayNote: string | null;
 }
@@ -89,5 +105,6 @@ export function executionPeriod(serviceDay: Date, days: number): ExecutionPeriod
   if (startsAtNoon(lastDay)) notes.push(`${showDay(lastDay)} günü tatil 13.00'te başlar; sürenin uzayıp uzamadığını avukat belirlesin.`);
   const year = iso(counted).slice(0, 4);
   if (!KNOWN_YEARS.has(year)) notes.push(`${year} yılının dinî bayram günleri programda kayıtlı değil; son günün bayrama rastlayıp rastlamadığını kontrol edin.`);
-  return { firstDay: addCalendarDays(serviceDay, 1), lastDay, holidayNote: notes.join(" ") || null };
+  const firstDay = addCalendarDays(serviceDay, 1);
+  return { firstDay, lastDay, safeDay: safeDayOf(firstDay, counted), holidayNote: notes.join(" ") || null };
 }

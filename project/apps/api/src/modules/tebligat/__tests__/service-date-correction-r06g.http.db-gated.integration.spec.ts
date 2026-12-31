@@ -59,7 +59,7 @@ describeDb("R06g — evrakta tebliğ tarihi düzeltmesi (soru 71)", () => {
     const id = await delivered(t);
     expect(isoDay((await t.deadline(id))?.dueDate)).toBe("2026-12-22");
     const { status, body } = await t.correct(id, { deliveredDate: "2026-12-14", reason });
-    expect([status, body.message]).toEqual([201, expect.stringContaining("Tebliğ günü 14.12.2026, ilk hesap günü 15.12.2026, itiraz için son gün 21.12.2026.")]);
+    expect([status, body.message]).toEqual([201, expect.stringContaining("Tebliğ günü 14.12.2026, ilk hesap günü 15.12.2026, itiraz için kanuni son gün 21.12.2026.")]);
     expect(body).toMatchObject({ cardFollowed: true, serviceTerm: { status: "OK", serviceDay: "2026-12-14", lastDay: "2026-12-21" } });
     expect(isoDay((await t.row(id)).deliveredAt)).toBe("2026-12-14");
     expect(await t.stored()).toMatchObject({ serviceStatus: "DELIVERED", deliveredAt: utcDay("2026-12-14") });

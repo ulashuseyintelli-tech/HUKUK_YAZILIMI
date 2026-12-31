@@ -1,6 +1,6 @@
 "use client";
 
-import { lastDayLabel, showDay } from "@/components/tebligat/service-days";
+import { lastDayLabel, SAFE_DAY_LABEL, showDay } from "@/components/tebligat/service-days";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
@@ -688,6 +688,9 @@ export default function CaseDetailV2Page() {
                         <span role="status" className="px-2 py-0.5 bg-red-100 text-red-700 text-[10px] rounded" title={d.serviceTerm.text}>
                           Süre hesaplanamadı, mazbatayı inceleyin
                         </span>
+                      )}
+                      {d.serviceTerm?.safeDay && (
+                        <span className="px-2 py-0.5 bg-slate-100 text-slate-700 text-[10px] rounded">{SAFE_DAY_LABEL} {showDay(d.serviceTerm.safeDay)}</span>
                       )}
                       {d.serviceTerm?.lastDay && (
                         <span className="px-2 py-0.5 bg-blue-50 text-blue-700 text-[10px] rounded">{lastDayLabel(d.serviceTerm)} {showDay(d.serviceTerm.lastDay)}</span>

@@ -52,7 +52,7 @@ describeDb("R06g — kapıya yapıştırma günü ve sonuç tarihleri", () => {
         const id = await t.send(mernis ? t.toMernis : {});
         const response = await t.result(id, LEFT);
         expect(response.status).toBe(201);
-        expect(response.body.message).toContain("Tebliğ günü 08.09.2026, ilk hesap günü 09.09.2026, itiraz için son gün 15.09.2026.");
+        expect(response.body.message).toContain("Tebliğ günü 08.09.2026, ilk hesap günü 09.09.2026, itiraz için kanuni son gün 15.09.2026.");
         const row = await t.row(id);
         expect([row.tk21Type, ...[row.muhtarlikDate, row.ilanDate, row.pttResultDate, row.tebligSayilmaDate].map(isoDay)]).toEqual([regime, "2026-09-07", "2026-09-08", "2026-09-14", "2026-09-08"]);
         expect(isoDay((await t.stored()).deliveredAt)).toBe("2026-09-08");
@@ -125,7 +125,7 @@ describeDb("R06g — kapıya yapıştırma günü ve sonuç tarihleri", () => {
       const t = await world();
       const id = await t.send();
       const { body } = await t.result(id, { pttResult: "MUHTARLIGA_BIRAKILDI", tk21Type: "TK_20", tk20CompletionMode: "NOTICE_POSTED", tk20CompletionDate: "2026-09-01", muhtarlikDate: "2026-08-31" });
-      expect(body.message).toContain("Tebliğ günü 16.09.2026, ilk hesap günü 17.09.2026, itiraz için son gün 23.09.2026.");
+      expect(body.message).toContain("Tebliğ günü 16.09.2026, ilk hesap günü 17.09.2026, itiraz için kanuni son gün 23.09.2026.");
       const row = await t.row(id);
       expect([isoDay(row.ilanDate), isoDay(row.muhtarlikDate), isoDay(row.tebligSayilmaDate)]).toEqual(["2026-09-01", "2026-08-31", "2026-09-16"]);
       expect(isoDay((await t.stored()).deliveredAt)).toBe("2026-09-16");
@@ -139,7 +139,7 @@ describeDb("R06g — kapıya yapıştırma günü ve sonuç tarihleri", () => {
       const id = await t.send();
       const { body, status } = await t.result(id, { pttResult: "MUHTARLIGA_BIRAKILDI", tk21Type: "TK_20", tk20CompletionMode: "DELIVERED_TO_AUTHORIZED_PERSON", tk20CompletionDate: "2026-09-01", substituteRecipientBasis: "ARTICLE_16" });
       expect(status).toBe(201);
-      expect(body.message).toContain("Tebliğ günü 01.09.2026, ilk hesap günü 02.09.2026, itiraz için son gün 08.09.2026.");
+      expect(body.message).toContain("Tebliğ günü 01.09.2026, ilk hesap günü 02.09.2026, itiraz için kanuni son gün 08.09.2026.");
       const row = await t.row(id);
       expect([row.ilanDate, row.muhtarlikDate, isoDay(row.tebligSayilmaDate)]).toEqual([null, null, "2026-09-01"]);
       expect(isoDay((await t.stored()).deliveredAt)).toBe("2026-09-01");

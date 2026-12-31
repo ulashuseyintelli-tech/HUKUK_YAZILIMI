@@ -4408,7 +4408,10 @@ export interface ServiceTermDTO {
   status: 'OK' | 'DAY_ONLY' | 'REVIEW';
   serviceDay: string | null;
   firstDay: string | null;
+  /** Kanuni son gün */
   lastDay: string | null;
+  /** Büro içi güvenli işlem günü; kanuni son günün yerine geçmez. Belirlenemediyse null. */
+  safeDay?: string | null;
   /** Son gün itiraz süresinin mi; ilamlı takipte itiraz değildir. */
   objection?: boolean;
   holidayNote: string | null;

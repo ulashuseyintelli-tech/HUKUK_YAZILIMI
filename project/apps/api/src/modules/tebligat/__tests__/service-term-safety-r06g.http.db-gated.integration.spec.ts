@@ -295,9 +295,9 @@ describeDb("R06g — çelişkili ya da dayanağı belirsiz evrakta kesin son gü
 
   it("itiraz süresinin son günü 'itiraz için son gün' diye söylenir; itirazı olmayan takipte itiraz denmez", async () => {
     for (const [file, objection, text, last] of [
-      [{}, true, "itiraz için son gün 15.09.2026", "2026-09-15"],
-      [{ proceedingType: "CAMBIO" }, true, "itiraz için son gün 14.09.2026", "2026-09-14"],
-      [{ proceedingType: "JUDGMENT_ENFORCEMENT", judgmentExecutionType: "MONEY_OR_SECURITY" }, false, ", son gün 15.09.2026", "2026-09-15"],
+      [{}, true, "itiraz için kanuni son gün 15.09.2026", "2026-09-15"],
+      [{ proceedingType: "CAMBIO" }, true, "itiraz için kanuni son gün 14.09.2026", "2026-09-14"],
+      [{ proceedingType: "JUDGMENT_ENFORCEMENT", judgmentExecutionType: "MONEY_OR_SECURITY" }, false, ", kanuni son gün 15.09.2026", "2026-09-15"],
     ] as const) {
       const t = await world(false, { file });
       const id = await t.send();

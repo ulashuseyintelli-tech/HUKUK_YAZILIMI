@@ -24,7 +24,10 @@ export interface ServiceTerm {
   status: "OK" | "DAY_ONLY" | "REVIEW";
   serviceDay: string | null;
   firstDay: string | null;
+  /** Kanuni son gün; büro içi güvenli işlem günü bunun yerine geçmez. */
   lastDay: string | null;
+  /** Yalnız OK iken: büro içi güvenli işlem günü (S35-A). Belirlenemiyorsa null. */
+  safeDay?: string | null;
   /** Son gün itiraz süresinindir; kuralında itiraz olmayan takipte (ilamlı) kuralın öteki süresidir. */
   objection: boolean;
   holidayNote: string | null;
@@ -145,10 +148,11 @@ export async function noticeTerm(db: TermDb, periods: Periods, tenantId: string,
   const term = await periods.termFor(tenantId, row.caseId, legal);
   if (!term) return review(`Tebliğ günü ${show(serviceDay)}, ancak bu takip türünün süresi programda kayıtlı değil.`, row.id, serviceDay);
   const objection = term.objectionDays != null;
-  const days = `Tebliğ günü ${showDay(legal)}, ilk hesap günü ${showDay(term.firstDay)}, ${objection ? "itiraz için " : ""}son gün ${showDay(term.lastDay)}.`;
+  const days = `Tebliğ günü ${showDay(legal)}, ilk hesap günü ${showDay(term.firstDay)}, ${objection ? "itiraz için " : ""}kanuni son gün ${showDay(term.lastDay)}.`;
+  const safe = term.safeDay ? `Büro içi güvenli işlem günü ${showDay(term.safeDay)}.` : "Büro içi güvenli işlem günü belirlenemedi; işlemi son güne bırakmayın.";
   return {
-    status: "OK", serviceDay, firstDay: iso(term.firstDay), lastDay: iso(term.lastDay), objection, holidayNote: term.holidayNote, tebligatId: row.id,
-    text: term.holidayNote ? `${days} ${term.holidayNote}` : days,
+    status: "OK", serviceDay, firstDay: iso(term.firstDay), lastDay: iso(term.lastDay), safeDay: term.safeDay ? iso(term.safeDay) : null, objection, holidayNote: term.holidayNote, tebligatId: row.id,
+    text: [days, term.holidayNote, safe].filter(Boolean).join(" "),
   };
 }
 

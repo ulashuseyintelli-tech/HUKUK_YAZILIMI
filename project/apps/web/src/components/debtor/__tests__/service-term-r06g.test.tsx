@@ -41,22 +41,34 @@ describe("borçlu kartı", () => {
   };
 
   it.each([
-    ["2026-12-18T09:00:00.000Z", "3 gün kaldı"],
-    ["2026-12-20T21:30:00.000Z", "Bugün son gün"], // Türkiye saatiyle 21.12 00:30
-    ["2026-12-23T09:00:00.000Z", "Son gün geçti"],
+    ["2026-12-18T09:00:00.000Z", "Kanuni son güne 3 gün kaldı"],
+    ["2026-12-20T21:30:00.000Z", "Bugün kanuni son gün"], // Türkiye saatiyle 21.12 00:30
+    ["2026-12-23T09:00:00.000Z", "Kanuni son gün geçti"],
   ])("geri sayım evrakın son gününden (%s: %s); süre dolunca da kesinleşti denmez", async (now, label) => {
     vi.setSystemTime(new Date(now));
     const box = await open({ serviceTerm: TERM });
     expect(box.getByText(label)).toBeInTheDocument();
-    expect(box.getByText(/İlk hesap günü 15\.12\.2026, son gün 21\.12\.2026/)).toBeInTheDocument();
+    expect(box.getByText(/İlk hesap günü 15\.12\.2026, kanuni son gün 21\.12\.2026/)).toBeInTheDocument();
     expect(box.queryByText(/Kesinleşti(?!r)|Kesinleşme:/)).toBeNull();
   });
 
   it("itiraz süresinde son günün itiraz için olduğu yazar (T7)", async () => {
-    expect((await open({ serviceTerm: { ...TERM, objection: true } })).getByText(/İlk hesap günü 15\.12\.2026, itiraz için son gün 21\.12\.2026/)).toBeInTheDocument();
+    expect((await open({ serviceTerm: { ...TERM, objection: true } })).getByText(/İlk hesap günü 15\.12\.2026, itiraz için kanuni son gün 21\.12\.2026/)).toBeInTheDocument();
     cleanup();
     render(<DebtorRow debtor={debtor({ serviceTerm: { ...TERM, objection: true } }) as never} />);
-    expect(screen.getByTitle(/İtiraz için son gün: 21\.12\.2026/)).toBeInTheDocument();
+    expect(screen.getByTitle(/İtiraz için kanuni son gün: 21\.12\.2026/)).toBeInTheDocument();
+  });
+
+  it("büro içi güvenli işlem günü kanuni son günden ayrı görünür; geçince uyarır, kanuni gün değişmez (S35-A)", async () => {
+    vi.setSystemTime(new Date("2026-12-21T09:00:00.000Z"));
+    const box = await open({ serviceTerm: { ...TERM, safeDay: "2026-12-18" } });
+    expect(box.getByText(/Büro içi güvenli işlem günü: 18\.12\.2026 \(geçti, işlemi bekletmeyin\)/)).toBeInTheDocument();
+    expect(box.getByText("Bugün kanuni son gün")).toBeInTheDocument();
+    cleanup();
+    render(<DebtorRow debtor={debtor({ serviceTerm: { ...TERM, safeDay: "2026-12-18" } }) as never} />);
+    expect(screen.getByTitle(/Büro içi güvenli işlem günü: 18\.12\.2026\s+Kanuni son gün: 21\.12\.2026/)).toBeInTheDocument();
+    cleanup();
+    expect((await open({ serviceTerm: { ...TERM, safeDay: null } })).getByText("Büro içi güvenli işlem günü: belirlenemedi")).toBeInTheDocument();
   });
 
   it("süre belirlenemiyorsa tahmini gün yerine inceleme uyarısı çıkar", async () => {
@@ -81,7 +93,7 @@ describe("borçlu satırı", () => {
 
   it("rozet son günü evraktan yazar; eski tahmini kesinleşme günü gelse de Kesinleşti demez", () => {
     render(<DebtorRow debtor={debtor({ serviceTerm: TERM, finalizationDate: "2026-01-01T00:00:00.000Z" }) as never} />);
-    expect(screen.getByTitle(/Son gün: 21\.12\.2026/)).toBeInTheDocument();
+    expect(screen.getByTitle(/Kanuni son gün: 21\.12\.2026/)).toBeInTheDocument();
     expect(screen.queryByText(/Kesinleşti/)).toBeNull();
   });
 });

@@ -32,7 +32,9 @@ const isoDay = (value: string | Date) => new Date(value).toLocaleDateString("en-
 export const showDay = (value: string) => (/^\d{4}-\d{2}-\d{2}/.test(value) ? isoDay(value).split("-").reverse().join(".") : value);
 const inputDay = (value: string | null | undefined) => (value ? isoDay(value) : "");
 
-export const lastDayLabel = (term: Pick<ServiceTermDTO, "objection">) => (term.objection ? "İtiraz için son gün" : "Son gün");
+/** S35-A: erken gün büronun iç planlamasıdır; kanuni son günden ayrı satırda ve ayrı adla gösterilir. */
+export const SAFE_DAY_LABEL = "Büro içi güvenli işlem günü";
+export const lastDayLabel = (term: Pick<ServiceTermDTO, "objection">) => (term.objection ? "İtiraz için kanuni son gün" : "Kanuni son gün");
 
 const isElectronic = (channel: string) => channel === "UETS" || channel === "KEP";
 /** Posta sonucu girilmeyen kanallar: tebliğ günü doğrudan evraka yazılır. */
@@ -202,6 +204,7 @@ export function NoticeDays({ notice, results }: { notice: NoticeRow; results: Re
     ...(irregular ? ([["Beyan edilen öğrenme günü", irregular.declaredDay]] as typeof rows) : []),
     ...(served || muhtar ? ([["Hukuki tebliğ günü", term?.serviceDay, "Belirlenemedi"]] as typeof rows) : []),
     ...(term?.firstDay ? ([["Sürenin ilk günü", term.firstDay]] as typeof rows) : []),
+    ...(term?.lastDay && term.safeDay !== undefined ? ([[SAFE_DAY_LABEL, term.safeDay, "Belirlenemedi"]] as typeof rows) : []),
     ...(term?.lastDay ? ([[lastDayLabel(term), term.lastDay]] as typeof rows) : []),
   ];
   return (
@@ -421,11 +424,17 @@ export function ServiceTermBox({ term }: { term: ServiceTermDTO }) {
   if (term.status === "REVIEW") return <p role="status" className="rounded border border-red-200 bg-red-50 p-2 text-xs text-red-700">{term.text}</p>;
   if (term.status === "DAY_ONLY" || !term.firstDay || !term.lastDay) return <p className="text-xs text-gray-600">{term.text}</p>;
   const left = Math.round((Date.parse(term.lastDay) - Date.parse(isoDay(new Date()))) / DAY_MS);
-  const color = left < 0 ? "bg-slate-500" : left <= 2 ? "bg-red-500" : left <= 5 ? "bg-amber-500" : "bg-blue-500";
+  const safeDayPassed = !!term.safeDay && term.safeDay < isoDay(new Date());
+  const color = left < 0 ? "bg-slate-500" : left <= 2 || safeDayPassed ? "bg-red-500" : left <= 5 ? "bg-amber-500" : "bg-blue-500";
   return (
     <div className="space-y-1 rounded border border-amber-200 bg-amber-50 p-1.5 text-xs text-gray-700">
-      <span className={`inline-block rounded px-2 py-0.5 font-bold text-white ${color}`}>{left < 0 ? "Son gün geçti" : left === 0 ? "Bugün son gün" : `${left} gün kaldı`}</span>
-      <p>İlk hesap günü {showDay(term.firstDay)}, {term.objection ? "itiraz için " : ""}son gün {showDay(term.lastDay)}.</p>
+      <span className={`inline-block rounded px-2 py-0.5 font-bold text-white ${color}`}>{left < 0 ? "Kanuni son gün geçti" : left === 0 ? "Bugün kanuni son gün" : `Kanuni son güne ${left} gün kaldı`}</span>
+      <p>İlk hesap günü {showDay(term.firstDay)}, {term.objection ? "itiraz için " : ""}kanuni son gün {showDay(term.lastDay)}.</p>
+      {term.safeDay !== undefined && (
+        <p className={safeDayPassed ? "font-medium text-red-700" : "font-medium"}>
+          {SAFE_DAY_LABEL}: {term.safeDay ? showDay(term.safeDay) : "belirlenemedi"}{safeDayPassed && left >= 0 ? " (geçti, işlemi bekletmeyin)" : ""}
+        </p>
+      )}
       {term.holidayNote && <p>{term.holidayNote}</p>}
       <p className="text-gray-500">Süre evrakın tebliğ gününden hesaplanır; dolması kesinleşme değildir.</p>
     </div>
