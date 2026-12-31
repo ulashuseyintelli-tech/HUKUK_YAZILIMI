@@ -2,7 +2,6 @@ import {
   IsString,
   IsOptional,
   IsEnum,
-  IsDateString,
   IsNumber,
   IsArray,
   IsBoolean,
@@ -10,6 +9,7 @@ import {
   ValidateNested,
   Min, MaxLength } from 'class-validator';
 import { Type } from "class-transformer";
+import { IsIsoCalendarDay } from "../../../common/calendar-day.validator";
 import type { DebtDesignation } from "../debt-designation";
 
 // Tahsilat Türü
@@ -115,11 +115,11 @@ export class CreateCollectionDto {
   @IsEnum(CollectionChannel)
   channel?: CollectionChannel;
 
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay('Tahsilat tarihi')
   date: string;
 
   @IsOptional()
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay('Valör tarihi')
   valueDate?: string;
 
   @IsOptional()
@@ -191,7 +191,7 @@ export class UpdateCollectionDto {
   amount?: number;
 
   @IsOptional()
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay('Tahsilat tarihi')
   date?: string;
 
   @IsOptional()

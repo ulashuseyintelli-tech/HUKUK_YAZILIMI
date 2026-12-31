@@ -92,9 +92,27 @@ const plainText = (text: string): string => text
   .normalize('NFKD').replace(/[\u0300-\u036f\u00ad\u200b-\u200d\u2060\ufeff]/g, '')
   .replace(/ı/g, 'i').toLowerCase();
 
-/** Etiketin biçim öznitelikleri renk ve ölçü taşır ("16,24"); tutar sanılmasın. */
+/** Biçim değerindeki ölçü, renk ve hareket eğrisi. Birimi olmayan sayı yalnız satır yüksekliği, saydamlık ve esneklikte ölçüdür. */
+const LAYOUT_VALUE = new RegExp([
+  String.raw`(?:rgba?|hsla?)\(\s*\d{1,3}(?:\.\d+)?(?:deg)?(?:\s*[,\s]\s*\d{1,3}(?:\.\d+)?%?){2}(?:\s*[,/]\s*[\d.]+%?)?\s*\)`,
+  String.raw`cubic-bezier\((?:\s*-?\d?\.?\d+\s*,?){4}\)`,
+  String.raw`(?<![\w.,])-?\d*\.?\d+(?:px|pt|pc|r?em|ex|ch|cm|mm|in|v[hw]|vmin|vmax|deg|m?s|fr|%)(?![\w%])`,
+  String.raw`(?:(?:line-height|opacity|flex-grow|flex-shrink)\s*:|/)\s*[0-2]?\.?\d+(?=\s*(?:[;!"']|$|\s[a-z]))`,
+  String.raw`(?<![\w-])mso-para-`, // Word'ün paragraf ölçüsü
+].join('|'), 'gi');
+/** Sınıf adı olarak yaygın, para sözcüğüne benzeyen kısaltmalar ("top-left", "paragraph"). */
+const LAYOUT_CLASS = /(?<=^|\s)(?:tl|para)(?=\s|$)/g;
+
+/**
+ * Etiketin `style` ve `class` değerinden yalnız biçim parçaları ("16,24", "0.875rem", "tl") çıkarılır; kalan yazı taranır. Değerin tamamı
+ * atılsaydı biçim gibi yazılmış tutar, metni etiketiyle gösteren portalda avukat denetiminden geçerdi.
+ */
 const withoutLayout = (text: string): string =>
-  text.replace(/<[a-z][^<>]*>/gi, (tag) => tag.replace(/\s(?:style|class|width|height)\s*=\s*(?:"[^"]*"|'[^']*')/gi, ''));
+  text.replace(/<[a-z][^<>]*>/gi, (tag, at: number) => tag.replace(/(\s(?:style|class)\s*=\s*)("[^"]*"|'[^']*')/gi, (_all, name: string, quoted: string) => {
+    const value = quoted.slice(1, -1);
+    if (/style/i.test(name)) return `${name}"${value.replace(LAYOUT_VALUE, ' ')}"`;
+    return /\d\s*$/.test(text.slice(0, at)) ? `${name} ${value}` : `${name}"${value.replace(LAYOUT_CLASS, '')}"`; // "500 <x class="tl">" tutardır
+  }));
 
 /** `<` ile onu izleyen ilk `>` arasını `gap` ile değiştirir. Tek geçişte tarar: kapanmamış çok sayıda `<` süreyi büyütmez. */
 export const withoutTags = (text: string, gap: string): string => {

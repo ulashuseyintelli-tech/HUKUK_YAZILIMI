@@ -31,7 +31,7 @@ import {
 } from "./external-case-status-transition.service";
 import { ExternalCaseStatusAuthorityService } from "./external-case-status-authority.service";
 import { EXTERNAL_CASE_HAS_FINANCIAL_MOVEMENT, externalCaseReceiptsWhere } from "./external-case-receipts";
-import { toTurkeyCalendarDay, turkeyCalendarDate, turkeyToday } from "@/common/turkey-calendar";
+import { toTurkeyCalendarDay, turkeyCalendarDate, turkeyToday, turkeyTodayAsUtcMidnight } from "@/common/turkey-calendar";
 import { calendarDay, showDay } from "../legal-deadline/execution-period";
 import { answeredStage, earlyNoticeWarning, lateResponseNote, NEXT_NOTICE, noticeDayOf, noticeName, noticePeriod, previousNoticeBlock, servedDayOf, servedLongEnough, timelyAnswerStage, type NoticeStage } from "./garnishment-notice-period"; // 89 süreleri tek yerden, tebliğ gününden
 import { calendarApprovalNote, unapprovedCalendarYears } from "../owner-confirmation/calendar-review";
@@ -894,7 +894,7 @@ export class ThirdPartyService {
     });
     const collectionDate = dto.date
       ? new Date(dto.date)
-      : existingReceipt?.date || startOfCurrentUtcDay();
+      : existingReceipt?.date || turkeyTodayAsUtcMidnight();
     // K3-L kaynak kimlikleri (üçü AYRI, birbirine dönüşmez): gönderen = ExternalCase.counterpartyName (3. kişi),
     // ileten icra dairesi = ExternalCase.externalOffice, hesabına ödeme yapılan borçlu = ExternalCase.caseDebtorId
     // (alacak haczi bu borçlunun alacağı üzerinde kurulur). Tekrar isteğinde alanlar KALICI kayıttan türetilir
@@ -1040,7 +1040,3 @@ export class ThirdPartyService {
   }
 }
 
-function startOfCurrentUtcDay(): Date {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-}

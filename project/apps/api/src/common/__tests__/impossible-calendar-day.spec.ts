@@ -10,8 +10,9 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { PaymentPreviewRequestDto } from '../../modules/case/dto/payment-preview.dto';
 import { CreateCaseDto } from '../../modules/case/dto/case.dto';
-import { CreateClaimItemDto, UpdateClaimItemDto } from '../../modules/claim-item/dto/claim-item.dto';
-import { CreateCollectionDto } from '../../modules/collection/dto/collection.dto';
+import { AutoGenerateClaimItemsDto, ClaimRateRowDto, CreateClaimItemDto, PaymentConversionDto, Ttk1530TermsDto, UpdateClaimItemDto } from '../../modules/claim-item/dto/claim-item.dto';
+import { CreateCollectionDto, UpdateCollectionDto } from '../../modules/collection/dto/collection.dto';
+import { CloseSecurityDepositDto, CreateSecurityDepositDto } from '../../modules/case-security-deposit/case-security-deposit.dto';
 import { BadRequestException } from '@nestjs/common';
 import { BalanceDisplayShadowDiffController } from '../../modules/balance-display-shadow-diff/balance-display-shadow-diff.controller';
 import { BalanceShadowCompareController } from '../../modules/balance-shadow-compare/balance-shadow-compare.controller';
@@ -104,5 +105,18 @@ describe('kayda giren günler takvimde olmalı', () => {
   ] as Array<[new () => object, string]>)('%p %s', (Dto, field) => {
     for (const day of ['2026-02-30', '2026-02-30T10:00:00.000Z', '2026-04-31']) expect({ day, invalid: invalid(Dto, field, day) }).toEqual({ day, invalid: true });
     for (const day of ['2028-02-29', '2026-03-02T00:00:00.000Z', '2026-03-02T00:00:00+03:00']) expect({ day, invalid: invalid(Dto, field, day) }).toEqual({ day, invalid: false });
+  });
+
+  // Kur gününde saati fx-claim.ts geri çevirir; dönüştürmek o kuralı atlatırdı
+  const AS_WRITTEN = ['exchangeDate'];
+  // V-1: günü yazan gövdelerde eksik ya da ISO dışı gün geçmez; saatli gün Türkiye gününe iner
+  it.each([
+    [CreateCollectionDto, 'date'], [CreateCollectionDto, 'valueDate'], [UpdateCollectionDto, 'date'], [CreateSecurityDepositDto, 'depositedAt'], [CloseSecurityDepositDto, 'closedAt'],
+    [CreateCaseDto, 'startDate'], [CreateCaseDto, 'exchangeDate'], [CreateClaimItemDto, 'dueDate'], [CreateClaimItemDto, 'issueDate'], [CreateClaimItemDto, 'interestStartDate'], [UpdateClaimItemDto, 'dueDate'], [UpdateClaimItemDto, 'interestEndDate'],
+    [AutoGenerateClaimItemsDto, 'issueDate'], [ClaimRateRowDto, 'validFrom'], [PaymentConversionDto, 'rateDate'], [Ttk1530TermsDto, 'basisDate'],
+  ] as Array<[new () => object, string]>)('%p %s: tam gün', (Dto, field) => {
+    for (const day of ['2026', '2026-01', '20260115', '2026-W03', '2026-015', '01.02.2026', 'Jan 15 2026', '1', 5, ['2026-01-15'], {}]) expect({ day, invalid: invalid(Dto, field, day as string) }).toEqual({ day, invalid: true });
+    const read = (value: unknown) => (plainToInstance(Dto, { [field]: value }) as Record<string, unknown>)[field];
+    expect([read('2026-01-15'), read('2026-01-15T12:00:00.000Z'), read('2026-01-01T23:30:00Z'), read(null)]).toEqual(AS_WRITTEN.includes(field) ? ['2026-01-15', '2026-01-15T12:00:00.000Z', '2026-01-01T23:30:00Z', null] : ['2026-01-15', '2026-01-15', '2026-01-02', null]);
   });
 });

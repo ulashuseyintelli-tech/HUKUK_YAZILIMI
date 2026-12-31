@@ -329,6 +329,7 @@ describeWithDisposableDb('ClaimItem user interest accrual update — HTTP + gate
 
     expect(proposedPatch).toEqual({
       ...body,
+      ...('interestStartDate' in body ? { interestStartDate: '2026-01-15' } : {}), // saatli girdi Türkiye gününe iner
       ...expectedType,
       interestRate: null,
       noInterestReason: null,
@@ -362,6 +363,7 @@ describeWithDisposableDb('ClaimItem user interest accrual update — HTTP + gate
     // Saklanan niyet (kullanıcı + normalizasyon) — sunucu-türetimli zaman damgası yok.
     expect(proposedPatch).toEqual({
       ...ACCRUES_BODY,
+      interestStartDate: '2026-01-15', // saatli girdi Türkiye gününe iner
       interestTypeCode: 'LEGAL_3095',
       interestType: 'YASAL',
       interestRate: null,

@@ -32,6 +32,7 @@ import {
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
+import { requireIsoCalendarDay } from "../../common/calendar-day.validator";
 import { getRequestId } from "../../common/request-id.middleware";
 import {
   RECEIPT_AUTHORIZATION_SURFACES,
@@ -272,7 +273,9 @@ export class ThirdPartyController {
     @Body() dto: ExternalCaseReceiptInput,
     @Req() req: any,
   ) {
-    const { confirmationToken, ...receiptInput } = dto;
+    const { confirmationToken, ...input } = dto;
+    // V-1: gövde satır içi tiptir, doğrulayıcıdan geçmez. Gün yazılmadıysa servis bugünü yazar.
+    const receiptInput = { ...input, ...(input.date ? { date: requireIsoCalendarDay(input.date, "Tahsilat tarihi") } : {}) };
     const caseId = await this.receiptAuthorization.resolveExternalCaseId({
       tenantId,
       externalCaseId: id,

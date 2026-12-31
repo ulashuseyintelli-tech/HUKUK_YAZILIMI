@@ -23,7 +23,7 @@ import { AttorneyFeeBasis } from "../../claim-item/attorney-fee-basis";
 import { FX_CLAIM_FORMS, FX_RATE_TYPES, type FxClaimForm, type FxRateType } from "../fx-claim/fx-claim";
 import { IsClaimDescription } from "../../claim-item/claim-description.validator";
 import { IsKurusAmount } from "../../claim-item/claim-amount.validator";
-import { IsIsoCalendarDay } from "../../../common/calendar-day.validator";
+import { IsIsoCalendarDay, IsIsoCalendarDayAsWritten } from "../../../common/calendar-day.validator";
 import { ClaimRateRowDto, Ttk1530TermsDto } from "../../claim-item/dto/claim-item.dto";
 
 export enum CaseType {
@@ -956,7 +956,7 @@ export class CreateCaseDto {
   interestDescription?: string;
 
   // Döviz Alacağı Bilgileri
-  @IsIsoCalendarDay()
+  @IsIsoCalendarDayAsWritten()
   @IsOptional()
   exchangeDate?: string;
 
@@ -1228,7 +1228,7 @@ export class UpdateCaseDto {
   caseDate?: string;
 
   // Döviz talebi: null alanı boşaltır (belirlenmedi)
-  @IsIsoCalendarDay()
+  @IsIsoCalendarDayAsWritten()
   @IsOptional()
   exchangeDate?: string | null;
 
