@@ -159,7 +159,7 @@ export async function assertClientFinanceVisible(
  *
  * <remarks>
  * Çağrıldığı yerler:
- * - ClientStatementController.createClientLevel / supersede (genel ekstre)
+ * - ClientStatementController.createClientLevel / supersede / listByClient (genel ekstre)
  * - ClientStatementNativeController.create / supersede (para birimi başına ekstre)
  * </remarks>
  */

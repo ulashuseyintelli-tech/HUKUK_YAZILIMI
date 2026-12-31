@@ -103,6 +103,10 @@ dbDescribe('Soru 61 — genel ekstrenin yanıtı ortak dosyadaki tahsilatı söy
       const full = await outcomes(w.second); // ölçü duyarlıdır: bütün ilgililerde izinli kişi nedeni görür
       expect(full.paid).toEqual([['RECONCILIATION_REQUIRED', 'statement-collection-split-unverified']]);
       expect(full.unpaid[0][0]).not.toBe('RECONCILIATION_REQUIRED');
+      // Z-5: koşunun yazdığı ekstre tahsilatsız ikizde vardır, ötekinde yoktur; liste bunu yalnız bütün ilgililerde izinli kişiye söyler.
+      const listOf = async (who: Person, id: string) => { const res = await w.get(who, `/client-statements/client/${id}`); return [res.status, res.body.code ?? res.body.length]; };
+      expect([await listOf(w.second, paid), await listOf(w.second, unpaid)]).toEqual([[200, 0], [200, 1]]);
+      expect([await listOf(w.partner, paid), await listOf(w.partner, unpaid), await listOf(w.partner, solo)]).toEqual([DENIED, DENIED, [200, 1]]);
     } finally {
       if (saved === undefined) delete process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY; else process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY = saved;
     }
