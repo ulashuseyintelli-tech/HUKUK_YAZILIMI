@@ -107,7 +107,7 @@ dbDescribe('Soru 61 — borçludan tahsilat müvekkil mali iznine bağlıdır (g
     for (const target of [empty, w.only, w.shared]) for (const path of [
       `/cases/${target.id}/collections`, `/cases/${target.id}/finance-summary`, `/cases/${target.id}/calculation-summary`, `/cases/${target.id}/debtor-balances`,
       `/cases/${target.id}/claim-liability`, `/cases/${target.id}/claim-liability/history`, `/collections/case/${target.id}`, `/collections/cover/${target.id}`,
-      `/collections/check-completion/${target.id}`, `/collections/summary?caseId=${target.id}`, `/reports/case-debt/${target.id}`, `/reports/interest/${target.id}`,
+      `/collections/check-completion/${target.id}`, `/collections/summary?caseId=${target.id}`, `/reports/case-debt/${target.id}`, `/reports/debt-change/${target.id}?from=2020-01-01`, `/reports/interest/${target.id}`,
       `/reports/collection-history?caseId=${target.id}`, `/interest-engine/case/${target.id}/balance`, `/interest-engine/case/${target.id}/balance/display`,
       `/interest-engine/case/${target.id}/balance/display/shadow-diff`, `/balance-compare/case/${target.id}`, `/summary-engine/case/${target.id}`,
       `/automation/cases/${target.id}/context`, `/risk/case/${target.id}/latest`, `/risk/case/${target.id}/history`, `/ai/case/${target.id}/suggest`, `/ai/case/${target.id}/predict`,

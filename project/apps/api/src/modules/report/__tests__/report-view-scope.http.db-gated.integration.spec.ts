@@ -127,6 +127,7 @@ describeDb("K-EK-09 — raporlar ve sayaçlar dosya görünüm kapsamında (ger�
   const PROBE_NAMES = Object.keys(PROBES);
   const SINGLE_CASE: Array<[string, (id: string) => string]> = [
     ["GET /reports/case-debt/:caseId", (id) => `/reports/case-debt/${id}`],
+    ["GET /reports/debt-change/:caseId", (id) => `/reports/debt-change/${id}?from=2026-01-01`],
     ["GET /reports/interest/:caseId", (id) => `/reports/interest/${id}`],
   ];
 

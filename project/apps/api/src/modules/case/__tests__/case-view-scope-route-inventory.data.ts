@@ -965,6 +965,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /reports/risk-summary", "KAPILI_ICERDE", "this.caseFilter("],
     ["GET /reports/export/cases", "KAPILI_ICERDE", "this.caseFilter("],
     ["GET /reports/case-debt/:caseId", "KAPILI", ""],
+    ["GET /reports/debt-change/:caseId", "KAPILI", ""],
     ["GET /reports/interest/:caseId", "KAPILI", ""],
     ["GET /reports/collection-history", "KAPILI_ICERDE", "this.caseFilter("],
     ["GET /reports/collection-summary", "KAPILI_ICERDE", "this.caseFilter("],

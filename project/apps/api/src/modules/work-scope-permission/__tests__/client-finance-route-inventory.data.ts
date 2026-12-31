@@ -341,6 +341,7 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
     "GET /reports/risk": "ICERDE",
     "GET /reports/group/:groupId": "ICERDE",
     "GET /reports/case-debt/:caseId": "DEKORATOR",
+    "GET /reports/debt-change/:caseId": "DEKORATOR",
     "GET /reports/interest/:caseId": "DEKORATOR",
     "GET /reports/collection-history": "ICERDE",
     "GET /reports/collection-summary": "ICERDE",

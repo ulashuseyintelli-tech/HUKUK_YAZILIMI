@@ -1,15 +1,19 @@
 import { interestAmountsVerified } from '../template-engine/verified-interest-rate';
 import { Prisma } from '@prisma/client';
 import { genericExportCaseScope, genericExportClientNames } from '../export-import/generic-export-access';
-import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { CollectionService } from "../collection/collection.service";
 import { readActiveAllocationHoldSummary } from "../collection/collection-allocation-hold";
 import { collectionReportCurrency, resolveCollectionReportScope } from '../collection/collection-report-currency';
-import { turkeyTodayAsUtcMidnight } from '../../common/turkey-calendar';
+import { turkeyToday, turkeyTodayAsUtcMidnight } from '../../common/turkey-calendar';
 import { roleRefusal } from '../../common/f03-role-refusal';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
-import { interestRatesVerified } from '../interest-engine/engine-account/load-engine-account';
+import { interestRatesVerified, loadEngineAccount } from '../interest-engine/engine-account/load-engine-account';
+import { filingDayOf } from '../interest-engine/orchestration/claim-item-input';
+import { caseAllocationVerified, withholdUnverifiedSplit } from '../interest-engine/orchestration/collection-split-check';
+import { etiket } from '../case/case-calculation-summary.principal-legacy';
+import { explainDebtChange, type DebtChange, type DebtDay } from './debt-change';
 import { averageRate, dailyInterest, interestPeriods, readCaseDebt, readCaseInterest, recordedInterestOf, reportDay } from './report-interest';
 import { ValidationGateService } from "../validation-gate/validation-gate.service"; // D4e-8: pre-haciz risk teşhisi
 import { readWorkDistribution } from './work-distribution';
@@ -749,6 +753,36 @@ export class ReportService {
       calculationDate: calcDate.toISOString(),
       generatedAt: new Date().toISOString(),
     };
+  }
+
+  /**
+   * İki gün arasındaki borç farkının kalem kalem açıklaması. Gün verilmezse takip gününden bugüne: takip talebindeki tutarla bugünkü belgelerin
+   * (haciz, 89 ihbarnamesi) tutarı arasındaki fark. İki hesap tek okuma anından gelir.
+   */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - ReportController.getDebtChange() → GET /reports/debt-change/:caseId
+  /// </remarks>
+  async getDebtChange(tenantId: string, caseId: string, from?: string, to?: string): Promise<{ caseInfo: { id: string; fileNumber: string | null } } & DebtChange> {
+    const { caseBalance } = this;
+    const row = await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { id: true, fileNumber: true, caseDate: true } });
+    if (!row) throw new NotFoundException('Dosya bulunamadı');
+    if (!caseBalance) throw new BadRequestException('Borç hesabı şu anda yapılamıyor.');
+    const ilkGun = from ? reportDay(from) : filingDayOf(row.caseDate);
+    const sonGun = to ? reportDay(to) : turkeyToday();
+    if (!ilkGun) throw new BadRequestException('Dosyanın takip günü kayıtlı değil; karşılaştırılacak ilk günü seçin.');
+    if (ilkGun >= sonGun) throw new BadRequestException('İlk gün son günden önce olmalıdır.');
+
+    return this.prisma.$transaction(async (tx) => {
+      const verified = await caseAllocationVerified(tx, caseBalance, { tenantId, caseId });
+      const read = async (day: string): Promise<DebtDay> => {
+        const measured = await caseBalance.computeCaseBalance(tenantId, caseId, day, tx);
+        const balance = verified ? measured : withholdUnverifiedSplit(caseId, measured);
+        return { balance, account: await loadEngineAccount(tx as unknown as PrismaService, { tenantId, caseId, balance }) };
+      };
+      const items = await tx.claimItem.findMany({ where: { tenantId, caseId }, select: { id: true, itemType: true, description: true, attorneyFeeBasis: true } });
+      return { caseInfo: { id: row.id, fileNumber: row.fileNumber }, ...explainDebtChange(await read(ilkGun), await read(sonGun), new Map(items.map((item) => [item.id, etiket(item)]))) };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 15_000, timeout: 60_000 });
   }
 
   // 11. Faiz Raporu
