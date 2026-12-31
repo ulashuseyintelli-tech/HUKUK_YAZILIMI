@@ -305,6 +305,14 @@ export interface CaseBalanceBlockedOverpaymentDiagnostic {
   createdAt?: string;
 }
 
+/** Takip kuruyla Türk Lirasına çevrilen alacağın takip gününe kadar işlemiş döviz faizi; TL karşılığı sonuca kayıtlı faiz olarak girer. */
+export interface CaseBalanceFxInterest {
+  claimItemId: string;
+  currency: string;
+  amount: number;
+  periods: Array<{ from: string; to: string; rate: number }>;
+}
+
 export interface CaseBalanceResult {
   asOfDate: string;
   source: PaymentSource;
@@ -344,6 +352,8 @@ export interface CaseBalanceResult {
   recordedInterestItems?: CaseBalanceRecordedInterestItem[];
   /** Anaparasız dosya: para birimi bazında kaynak tutar dökümü (yalnız dolu iken yazılır; bkz. NO_PRINCIPAL_BASIS). */
   principalFreeBasis?: CaseBalancePrincipalFreeBasis[];
+  /** Takip kuruyla çevrilen alacakta takip öncesi döviz faizi, dövizin kendisiyle (yalnız dolu iken yazılır). */
+  fxInterestBeforeFiling?: CaseBalanceFxInterest[];
 }
 
 /**
@@ -780,6 +790,7 @@ export class CaseBalanceService {
     warnings.push(...split.warnings);
     // Takip ya da vade kuru: kayıtlı faiz ayrıldıktan sonra asıl alacak ve kayıtlı döviz faizi Türk Lirasına çevrilir
     const convertedInterest = new Map<string, ClaimBucket>();
+    const fxInterest: CaseBalanceFxInterest[] = [];
     if (fx.plan) {
       const { plan } = fx;
       const own = <T extends { claimItemId: string; currency: string }>(row: T): T => (converts(row.claimItemId) ? { ...row, currency: 'TRY' } : row);
@@ -788,6 +799,7 @@ export class CaseBalanceService {
       split.principals.splice(0, split.principals.length, ...outcome.principals);
       principalCarry.push(...outcome.carry);
       warnings.push(...outcome.warnings);
+      fxInterest.push(...outcome.fxInterest);
       split.recorded.splice(0, split.recorded.length, ...split.recorded.map((bucket) => {
         if (bucket.currency !== plan.currency) return bucket;
         const target = { ...bucket, amount: toTry(bucket.amount, plan.rate), currency: 'TRY' as const, metadata: { source: `${String(bucket.metadata?.source ?? '')}; ${bucket.amount} ${bucket.currency}, ${plan.rateText}` } };
@@ -1198,6 +1210,7 @@ export class CaseBalanceService {
         ? { recordedInterestItems: toClaimedInterestItems(includedInterest).map(({ claimItemId, itemType, amount, currency }) => ({ claimItemId, itemType, amount, currency })) }
         : {}),
       ...(principalFreeBasis.length > 0 ? { principalFreeBasis } : {}),
+      ...(fxInterest.length > 0 ? { fxInterestBeforeFiling: fxInterest } : {}),
     };
   }
 
@@ -1315,8 +1328,8 @@ export class CaseBalanceService {
     plan: FxConversionPlan,
     now: string,
     readContext?: Prisma.TransactionClient,
-  ): Promise<{ principals: ClaimBucket[]; interest: ClaimBucket[]; carry: PrincipalCarryItem[]; warnings: ComponentWarning[] }> {
-    const out = { principals: [] as ClaimBucket[], interest: [] as ClaimBucket[], carry: [] as PrincipalCarryItem[], warnings: [] as ComponentWarning[] };
+  ): Promise<{ principals: ClaimBucket[]; interest: ClaimBucket[]; fxInterest: CaseBalanceFxInterest[]; carry: PrincipalCarryItem[]; warnings: ComponentWarning[] }> {
+    const out = { principals: [] as ClaimBucket[], interest: [] as ClaimBucket[], fxInterest: [] as CaseBalanceFxInterest[], carry: [] as PrincipalCarryItem[], warnings: [] as ComponentWarning[] };
     for (const bucket of principals) {
       if (!plan.tlTypes.has(bucket.id)) {
         out.principals.push(bucket);
@@ -1340,7 +1353,11 @@ export class CaseBalanceService {
           rates, now, DEFAULT_INTERPRETATION_PROFILE_ID,
         );
         interest = result.totalInterest;
-        if (interest > 0) out.interest.push(preFilingFxInterestBucket(bucket, interest, plan));
+        if (interest > 0) {
+          out.interest.push(preFilingFxInterestBucket(bucket, interest, plan));
+          const periods = result.segments.filter(({ days }) => days > 0).map(({ periodStart, periodEnd, rate }) => ({ from: periodStart, to: periodEnd, rate }));
+          out.fxInterest.push({ claimItemId: bucket.id, currency: bucket.currency, amount: interest, periods });
+        }
       }
       const converted = toTryBucket(bucket, plan);
       out.principals.push(converted);

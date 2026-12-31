@@ -8,6 +8,7 @@ import { DEFAULT_CASE_INTEREST_DESCRIPTION } from '../../common/case-interest-ty
 import { FX_CLAIM_FORM_OPTIONS, FX_CLAIM_FORMS, FX_RATE_TYPES, fxClaimSentence, legacyFxClaimSentence, type FxClaimForm, type FxRateType } from '../case/fx-claim/fx-claim';
 import { toISO } from '../interest-engine/orchestration/claim-item-input';
 import { toTry } from '../interest-engine/orchestration/fx-claim-conversion';
+import { templateTotalsBucket } from './template-case-classification';
 
 export const FX_OUTPUT_MISSING_CODE = 'DOVIZ_TALEP_BILGISI_EKSIK';
 export const FX_OUTPUT_MISMATCH_CODE = 'DOVIZ_TALEP_BILGISI_CELISKILI';
@@ -74,8 +75,9 @@ export function readFxClaimOutput(
   const expected = toTry(totals.total, rate);
   // Kalem kalem yuvarlanan karşılık kuruş farkı verebilir
   if (Math.abs(expected - tlEquivalent) > 0.01 * Math.max(1, claims.claimItems.length) + 1e-6) {
+    const withInterest = claims.claimItems.some(({ type }) => templateTotalsBucket(type) === 'interest');
     throw mismatch(
-      `kayıtlı Türk Lirası karşılığı (${trNumber(tlEquivalent, 2, 2)} TL) talep toplamının kayıtlı kurla bulunan tutarı (${trNumber(expected, 2, 2)} TL) değil. Kuru ya da karşılığı düzeltin.`,
+      `kayıtlı Türk Lirası karşılığı (${trNumber(tlEquivalent, 2, 2)} TL) talep toplamının${withInterest ? ' (takip gününe kadar işlemiş faiz dahil)' : ''} kayıtlı kurla bulunan tutarı (${trNumber(expected, 2, 2)} TL) değil. Kuru ya da karşılığı düzeltin.`,
     );
   }
   return {

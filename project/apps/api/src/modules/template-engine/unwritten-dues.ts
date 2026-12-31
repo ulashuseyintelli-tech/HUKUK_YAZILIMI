@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { dueSyncSourceDueId, DUE_OVERLAY_EXCLUDED_ITEM_STATUSES } from '../case/due-canonical-overlay';
 import { mapDueTypeToClaimItemType } from '../case/due-to-claim-item.mapper';
 import type { DueType } from '../case/dto/case.dto';
+import { CARD_CLAIM_CONFLICT_CODE, cardClaimConflict, type CaseCard } from './card-claim-conflict';
 import { interestDay } from './takip-talebi-interest-parity';
 import { getClaimItemTypeLabel, isPrincipalClaimType, isTemplateEligibleClaimItem } from './template-case-classification';
 
@@ -46,6 +47,8 @@ export interface UnwrittenClaim {
   readonly uncertain: boolean;
   /** Dosya kartındaki asıl alacak tutarı hiçbir satırda ve kalemde yok; tutar güncel olmayabileceğinden belgeye yazılmaz. */
   readonly cardPrincipal: boolean;
+  /** Dosya kartı ile alacak kayıtlarının çelişkisi (soru 28-A). */
+  readonly cardConflict?: string;
 }
 
 /**
@@ -69,7 +72,14 @@ function omitsCardPrincipal(dues: readonly DueRow[], claimItems: readonly ItemRo
 /// Çağrıldığı yerler:
 ///  - TemplateEngineService.getCaseData() (takip belgeleri, dilekçeler ve UYAP karşılaştırması), resolveDocumentAmounts() (eski belge uçları)
 /// </remarks>
-export function findUnwrittenClaim(dues: readonly DueRow[], claimItems: readonly ItemRow[], cardAmount: unknown): UnwrittenClaim | undefined {
+export function findUnwrittenClaim(dues: readonly DueRow[], claimItems: readonly ItemRow[], card: CaseCard): UnwrittenClaim | undefined {
+  const unwritten = unwrittenRecords(dues, claimItems, card.principalAmount);
+  const cardConflict = cardClaimConflict(card, dues, claimItems);
+  if (!cardConflict) return unwritten;
+  return { ...(unwritten ?? { rows: [], uncertain: false, cardPrincipal: false }), cardConflict };
+}
+
+function unwrittenRecords(dues: readonly DueRow[], claimItems: readonly ItemRow[], cardAmount: unknown): UnwrittenClaim | undefined {
   const cardPrincipal = omitsCardPrincipal(dues, claimItems, cardAmount);
   if (claimItems.length === 0) return cardPrincipal ? { rows: [], uncertain: false, cardPrincipal } : undefined;
   const settled = new Set<string>();
@@ -109,7 +119,7 @@ const CARD_PRINCIPAL_MESSAGE =
   'Dosya kartında asıl alacak tutarı yazılı, ama dosyanın alacak satırlarında ve kalemlerinde asıl alacak yok. Kart tutarı güncel olmayabileceği için belgeye kendiliğinden yazılmadı; asıl alacaksız belge de üretilmedi. Asıl alacağı tutarı ve vadesiyle alacak kalemi olarak ekleyin.';
 
 export function unwrittenClaimMessage(claim: UnwrittenClaim): string {
-  return [...(claim.cardPrincipal ? [CARD_PRINCIPAL_MESSAGE] : []), ...(claim.rows.length > 0 ? [unwrittenRowsMessage(claim)] : [])].join(' ');
+  return [...(claim.cardPrincipal ? [CARD_PRINCIPAL_MESSAGE] : []), ...(claim.rows.length > 0 ? [unwrittenRowsMessage(claim)] : []), ...(claim.cardConflict ? [`${claim.cardConflict} Hangisinin doğru olduğu bilinmediğinden belge üretilmedi.`] : [])].join(' ');
 }
 
 function unwrittenRowsMessage({ rows, uncertain }: UnwrittenClaim): string {
@@ -117,5 +127,7 @@ function unwrittenRowsMessage({ rows, uncertain }: UnwrittenClaim): string {
 }
 
 export function assertClaimFullyWritten(claim: UnwrittenClaim | undefined): void {
-  if (claim) throw new BadRequestException({ code: claim.cardPrincipal ? UNWRITTEN_CARD_PRINCIPAL_CODE : UNWRITTEN_DUES_CODE, message: unwrittenClaimMessage(claim), kalemler: [...claim.rows] });
+  if (!claim) return;
+  const code = claim.cardPrincipal ? UNWRITTEN_CARD_PRINCIPAL_CODE : claim.rows.length > 0 ? UNWRITTEN_DUES_CODE : CARD_CLAIM_CONFLICT_CODE;
+  throw new BadRequestException({ code, message: unwrittenClaimMessage(claim), kalemler: [...claim.rows] });
 }

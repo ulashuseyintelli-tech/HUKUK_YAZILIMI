@@ -6,6 +6,7 @@ import { toActionErrorMessage } from "@/lib/action-error";
 import { FileText, Calculator, Loader2, Download, Search } from "lucide-react";
 import { UnverifiedInterestNotice } from "@/components/interest/UnverifiedInterestNotice";
 import { turkeyToday } from "@/lib/turkey-calendar";
+import { DebtChangePanel } from "@/components/finance/DebtChangePanel";
 import { formatReportAmount as formatCurrency, reportInterestTypeLabel } from "./report-interest-display";
 
 interface CaseDebtReportData {
@@ -356,6 +357,10 @@ export function CaseDebtReport() {
               </div>
             </div>
           ))}
+
+          <div className="bg-white rounded-xl border p-6">
+            <DebtChangePanel caseId={report.caseInfo.id} until={report.calculationDate.slice(0, 10)} />
+          </div>
         </div>
       )}
     </div>

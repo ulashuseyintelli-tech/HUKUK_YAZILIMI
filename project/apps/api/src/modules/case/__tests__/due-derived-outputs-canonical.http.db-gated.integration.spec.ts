@@ -19,6 +19,7 @@ import { DocumentTemplateService } from '../../document/document-template.servic
 import { DocumentService } from '../../document/document.service';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { ExpenseRequestService } from '../../expense-request/expense-request.service';
+import { CaseBalanceService } from '../../interest-engine/orchestration/case-balance.service';
 import { RateProviderService } from '../../interest-engine/rates/rate-provider.service';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
@@ -217,7 +218,7 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
     const db = prisma as never;
     const uyap = await new UyapCaseMapperService(db).mapCaseToTakipTalebi(f.caseId, f.tenantId);
     const belge = await new DocumentService(db, undefined as never, undefined, undefined, rates()).prepareDocumentData(f.caseId, f.tenantId);
-    const sablon = await new DocumentTemplateService(db, undefined, undefined, rates()).prepareVariablesFromCase(f.caseId, f.tenantId);
+    const sablon = await new DocumentTemplateService(db, undefined, app.get(CaseBalanceService, { strict: false }), rates()).prepareVariablesFromCase(f.caseId, f.tenantId);
     const portal = await new PortalService(db, undefined as never, undefined as never, undefined as never, undefined as never, undefined as never)
       .getCaseDetail(f.caseId, f.clientId, f.tenantId);
     const byType = Object.fromEntries((finance.body.duesByType as Array<{ type: string; amount: number }>).map((row) => [row.type, row.amount]));
@@ -291,7 +292,7 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
     );
     expect(out.uyap48_4).not.toContain(tl(30000));
     expect(out.belge).toMatchObject({ principal: 100000, expenses: 500 });
-    expect(out.sablon).toEqual({ principal: tl(100000), expenses: tl(500), total: tl(100500) });
+    expect(out.sablon).toEqual({ principal: tl(100000), expenses: tl(500), total: tl(103228.77) }); // takip gününe kadar 100.000 × %12 × 83 / 365 = 2.728,77 işlemiş faiz (soru 13-A)
     expect(out.portal[f.asilDueId]).toEqual({ amount: 100000, dueDate: '2025-07-01', interestStartDate: '2025-03-10' });
     expect(out.portal[f.nafakaDueId]).toEqual({ amount: 700, dueDate: '2025-07-05', interestStartDate: null });
     expect(await pesinHarc(f)).toBe(500); // 100.000 × %0,5 — onay öncesi tutarla 150 çıkardı

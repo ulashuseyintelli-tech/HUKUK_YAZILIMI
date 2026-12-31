@@ -1,39 +1,49 @@
 import { BadRequestException } from '@nestjs/common';
-import type { InterestDemandItem } from './interest-rate-gate';
+import { UYAP_INTEREST_CROSSWALK } from '../../config/uyap-interest-crosswalk';
+import type { InterestTypeCode } from '../interest-engine/types/domain.types';
+import type { DocumentFormat, InterestDemandItem } from './interest-rate-gate';
 
 /**
- * UYAP kodu doğrulanmamış faiz istenen dosyada takip talebi de UYAP dosyası da üretilmez (owner kararı 27.12.2026, soru 22-A:
- * "güncel resmî kod dosyası gelene kadar"). SAF kurallar.
+ * UYAP kodu doğrulanmamış faiz istenen dosyada UYAP'a yüklenecek dosya (XML, UDF, dışa aktarım) üretilmez. Metin, Word ve PDF
+ * faizi adıyla yazar, kod taşımaz: öteki bütün mali ve hukuki denetimlerden geçen dosyada üretilir (owner kararı 31.12.2026, soru
+ * 10-B; önceki 22-A kararında bu belgeler de duruyordu). SAF kurallar.
  *
  * DURUM: owner'ın indirmeye izin verdiği resmî pakette (11.12.2026, KodluBilgilerData.xml) avans faizi FAIZT00007 "Reeskont Avans" ve
  * TTK m. 1530 faizi FAIZT00017 "TTK.1530. Madde Temerrüt Faizi" adıyla bulundu; koşul bu iki tür için gerçekleştiğinden kod
- * gerekçesiyle durmazlar. Adın birebir denetimi `config/uyap-interest-crosswalk.ts` (`verifiedOfficially`) içindedir. Temerrüt ve sabit
- * oranlı ticari faiz burada; sözleşme, mevduat ve kredi kartı faizi karşılaştırmada (kod listesinde olmayan tür) ya da hesap
- * motorunda (tanınmayan tür) durur. UYAP'a yüklenecek dosyanın genel kapısı (`uyap-file-gate`) ayrıdır ve kapalıdır.
+ * gerekçesiyle durmazlar. Adın birebir denetimi `config/uyap-interest-crosswalk.ts` (`verifiedOfficially`) içindedir ve
+ * doğrulanmamış türler o tablodan okunur: buraya ikinci bir liste yazılmaz, kod tahmin edilmez (soru 9-A). UYAP'a yüklenecek dosyanın genel kapısı (`uyap-file-gate`) ayrıdır ve kapalıdır.
  */
 export const INTEREST_CODE_UNVERIFIED_CODE = 'FAIZ_KODU_DOGRULANMADI';
 
 const UNVERIFIED_TYPES: Readonly<Record<string, string>> = { TEMERRUT: 'temerrüt faizi' };
-const UNVERIFIED_TYPE_CODES: Readonly<Record<string, string>> = { COMMERCIAL_FIXED: 'sabit oranlı ticari faiz' };
+const typeCodeName = (code: string): string =>
+  code === 'COMMERCIAL_FIXED' ? 'sabit oranlı ticari faiz' : code === 'CONTRACTUAL' ? 'sözleşme faizi' : code.startsWith('MEVDUAT') ? 'mevduat faizi' : 'bu türde faiz';
+
+/** Türün UYAP kodu doğrulanmadı mı? */
+export const isUyapCodeUnverified = (code: string | null | undefined): boolean =>
+  UYAP_INTEREST_CROSSWALK[code as InterestTypeCode]?.faizt.verification === 'UNVERIFIED';
+
+/** UYAP'a yüklenen biçim mi? Kod eksikliği yalnız bunları durdurur. */
+export const isUyapFileFormat = (format: DocumentFormat | undefined): boolean => format === 'XML' || format === 'UDF';
 
 /** Dosyada istenen faizlerden kodu doğrulanmamış olanların adı (boş dizi: kapı açık). */
 export function unverifiedInterestCodes(demanded: boolean, documentInterestType: string, items: readonly InterestDemandItem[]): string[] {
   if (!demanded) return [];
-  const labels = [UNVERIFIED_TYPES[documentInterestType]];
+  const labels: Array<string | undefined> = [UNVERIFIED_TYPES[documentInterestType]];
   for (const item of items) {
     if (item.interestAccrualStatus === 'NO_INTEREST') continue;
-    labels.push(UNVERIFIED_TYPES[item.interestType ?? ''], UNVERIFIED_TYPE_CODES[item.interestTypeCode ?? '']);
+    labels.push(UNVERIFIED_TYPES[item.interestType ?? ''], isUyapCodeUnverified(item.interestTypeCode) ? typeCodeName(item.interestTypeCode!) : undefined);
   }
-  return [...new Set(labels.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'tr'));
+  return [...new Set(labels.filter((label): label is string => Boolean(label)))].sort((a, b) => a.localeCompare(b, 'tr'));
 }
 
 export function interestCodeUnverifiedMessage(labels: readonly string[]): string {
-  return `Dosyada ${labels.join(' ve ')} isteniyor. Bu faizin UYAP kodu doğrulanmadığı için takip talebi de UYAP dosyası da üretilmedi. Dosyada yapılacak bir düzeltme beklenmiyor.`;
+  return `Dosyada ${labels.join(' ve ')} isteniyor. Bu faizin UYAP kodu doğrulanmadığı için UYAP'a yüklenecek dosya (XML, UDF) üretilmez. Başka engel yoksa takip talebi ve ödeme emri Word ve PDF olarak alınabilir.`;
 }
 
 /// <remarks>
 /// Çağrıldığı yerler:
-///  - TemplateEngineService.getCaseData() (takip talebinin her biçimi, XML / UDF), resolveDraftInterest() (dosyasız taslak)
+///  - TemplateEngineService.getCaseData() (yalnız XML / UDF), resolveDraftInterest() (dosyasız taslağın XML / UDF'i)
 ///  - UyapXmlService.assertInterestMatchesTakipTalebi(), DocumentService.generateUyapXml()
 ///  - UyapExportService.validateCaseForExport() aynı iletiyi hata listesine yazar
 /// </remarks>

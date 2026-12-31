@@ -17,6 +17,8 @@ interface AmountSource {
   readonly id: string;
   readonly currency?: string | null;
   readonly principalAmount?: unknown;
+  readonly interestType?: string | null;
+  readonly metadata?: unknown;
   readonly dues?: readonly DueRow[] | null;
 }
 
@@ -63,7 +65,7 @@ export function resolveDocumentAmounts(source: AmountSource, claimItems: readonl
     /** Takip belgesine girecek alacak yok: kalem kaydı var ama hepsi elenmiş (UYAP kuralıyla aynı). */
     noActiveClaim: hasClaimItemRecords && eligible.length === 0,
     /** Kayıtlı olduğu hâlde tutara girmeyen alacak. */
-    unwrittenClaim: findUnwrittenClaim(source.dues ?? [], claimItems, source.principalAmount),
+    unwrittenClaim: findUnwrittenClaim(source.dues ?? [], claimItems, source),
   };
 }
 

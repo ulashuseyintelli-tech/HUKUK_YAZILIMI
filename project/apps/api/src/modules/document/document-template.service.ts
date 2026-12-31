@@ -485,9 +485,9 @@ export class DocumentTemplateService {
           periods = paymentOrderPeriodVariables(path);
         }
       }
-      // Soru 22-A / 23-A: kayıtlı takip talebi şablonu da takip talebidir; ödeme / icra emri faiz isteği yazmaz
-      if (tenantId && isTakipTalebiTemplate(template)) {
-        if (!this.templateEngine) throw new BadRequestException('UYAP dosyasıyla karşılaştırma yapılamadı; takip talebi oluşturulmadı.');
+      // Soru 23-A ve 12-A: kayıtlı takip talebi, ödeme emri ve icra emri şablonu da dosyanın takip belgeleriyle birlikte durur
+      if (tenantId) {
+        if (!this.templateEngine) throw new BadRequestException('Takip talebi ve UYAP dosyasıyla karşılaştırma yapılamadı; belge oluşturulmadı.');
         outputStop = await this.templateEngine.readTakipOutputStop(caseId, tenantId, actorUserId);
       }
     }

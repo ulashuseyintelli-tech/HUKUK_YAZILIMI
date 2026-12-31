@@ -33,6 +33,8 @@ import { sentetikOran } from './sentetik-oran';
 
 // Soru 6-A: bu dosyanın konusu faiz oranı değildir; doğrulanmış oran satırı sentetik kaynaktan gelir. Kapalı durum: interest-rate-unverified spec'i.
 // Ölçülen para birimi ve toplamdır. Faizli + faizsiz kalemli dosyanın durması (53-A) mixed-interest-demand testindedir.
+// UYAP kodu doğrulanmamış faizde XML / UDF'in durması (soru 10-B) interest-code-unverified testindedir.
+jest.mock('../interest-code-gate', () => ({ ...jest.requireActual('../interest-code-gate'), unverifiedInterestCodes: () => [] }));
 jest.mock('../split-interest-sentence', () => ({ ...jest.requireActual('../split-interest-sentence'), splitInterestDemand: () => null }));
 
 const FILE_LABEL = (paraBirimi: string): TemplateTotalsLabel => ({ paraBirimi, kaynak: 'DOSYA_PARA_BIRIMI' });
@@ -505,7 +507,8 @@ describe('ret kapısı atlanamaz — statik tarama', () => {
     };
     const names = direct.map(({ no }) => methodOf(no)).sort();
     // Kapı yöntemi kendisi + karşılıksız çek şikayeti (tutar basmaz: yalnız çek tutarı) + faiz karşılaştırması (belge üretmez)
-    expect(names).toEqual(['generateKarsiliksizCekSikayetFromCase', 'getCaseDataForOfficialTotals', 'getTakipTalebiInterestClaim']);
+    // + onay bekleyen metnin ön izlemesi: aynı takip belgesi amacıyla çağırır, toplam kapısı getCaseData içindedir
+    expect(names).toEqual(['generateApprovalPreview', 'generateKarsiliksizCekSikayetFromCase', 'getCaseDataForOfficialTotals', 'getTakipTalebiInterestClaim']);
     expect(
       (source.match(/getCaseDataForOfficialTotals\(caseId, tenantId, ('(takip-talebi|odeme-emri|icra-emri|PETITION)'|this\.knownDocumentType\(documentType\))[,)]/g) ?? []).length,
     ).toBe(12); // + paymentOrderDemandOf: eski ödeme emri PDF'inin faiz isteği

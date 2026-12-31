@@ -978,6 +978,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /reports/risk-summary", "KAPILI_ICERDE", "this.caseFilter("],
     ["GET /reports/export/cases", "KAPILI_ICERDE", "this.caseFilter("],
     ["GET /reports/case-debt/:caseId", "KAPILI", ""],
+    ["GET /reports/debt-change/:caseId", "KAPILI", ""],
     ["GET /reports/interest/:caseId", "KAPILI", ""],
     ["GET /reports/collection-history", "KAPILI_ICERDE", "this.caseFilter("],
     ["GET /reports/collection-summary", "KAPILI_ICERDE", "this.caseFilter("],
@@ -1065,6 +1066,11 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /tebligat/uets-status/:uetsNo", "DOSYA_DISI", "dış sistem sorgusu (DB okumaz)"],
     ["GET /tebligat/electronic-channel/:tcVkn", "DOSYA_DISI", "dış sistem sorgusu (DB okumaz)"],
     ["PUT /tebligat/:id", "KAPILI", ""],
+  ],
+  "template-engine/document-text.controller.ts": [
+    ["GET /document-texts", "DOSYA_DISI", "büronun belge metinleri; örnekler sentetik, dosya kimliği almaz"],
+    ["POST /document-texts/:anahtar/karar", "DOSYA_DISI", "metin onayı; yalnız büronun mali yetki sahibi, dosya kimliği almaz"],
+    ["GET /template-engine/case/:caseId/onay-taslagi", "KAPILI", ""],
   ],
   "template-engine/takip-uyap-dispute.controller.ts": [
     ["GET /template-engine/cases/:caseId/uyap-farki", "KAPILI", ""],

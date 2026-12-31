@@ -9,6 +9,7 @@ import { INTEREST_RATE_UNVERIFIED_MESSAGE } from './interest-rate-gate';
 import { hasItemDemands } from './takip-talebi-interest-parity';
 import { DISPUTE_CHOICES, TakipUyapDisputeService, type DisputeChoice } from './takip-uyap-dispute.service';
 import { TemplateEngineService } from './template-engine.service';
+import { unwrittenClaimMessage } from './unwritten-dues';
 
 class DisputeDecisionDto {
   @IsIn(DISPUTE_CHOICES)
@@ -47,11 +48,14 @@ export class TakipUyapDisputeController {
       if (!(error instanceof BadRequestException)) throw error;
       return { durum: 'KARSILASTIRILAMADI' as const, neden: error.message, farklar: [], imza: '', karar: null, cozulemezNeden: null, kararVerebilir: false, engeller: [] };
     }
+    const rateMissing = claim.demanded && claim.rate === null && !hasItemDemands(claim);
     const engeller = [
-      ...(claim.demanded && claim.rate === null && !hasItemDemands(claim) ? [claim.rateStop ?? INTEREST_RATE_UNVERIFIED_MESSAGE] : []),
+      ...(claim.unwrittenClaim ? [unwrittenClaimMessage(claim.unwrittenClaim)] : []), // soru 28-A: kart / kalem çelişkisi de burada
+      // Oran yoksa hesap da durur; kullanıcıya tek, ayrıntılı neden söylenir
+      ...(rateMissing ? [claim.rateStop ?? INTEREST_RATE_UNVERIFIED_MESSAGE] : claim.belgeEngeli ? [claim.belgeEngeli.message] : []),
       ...(claim.unverifiedCodes?.length ? [interestCodeUnverifiedMessage(claim.unverifiedCodes)] : []),
     ];
-    return { ...(await this.dispute.view(caseId, tenantId, claim, userId)), engeller };
+    return { ...(await this.dispute.view(caseId, tenantId, claim, userId)), engeller: [...new Set(engeller)] };
   }
 
   @UseGuards(CaseViewScopeGuard)

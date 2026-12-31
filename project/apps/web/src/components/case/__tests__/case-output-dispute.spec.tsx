@@ -24,9 +24,10 @@ describe("Takip talebi / UYAP farkı kartı", () => {
   it("fark varken kapalı başlıkta da uyarır, iki değeri yan yana gösterir", async () => {
     mocked.get.mockResolvedValue({ data: view() });
     render(<CaseOutputDisputeCard caseId="c1" />);
-    expect(await screen.findByText("İki belge de duruyor")).toBeInTheDocument();
+    expect(await screen.findByText("Takip belgeleri duruyor")).toBeInTheDocument();
     await ac();
     for (const text of [FARK.alan, FARK.takipTalebi, FARK.uyap]) expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.getByText(/aynı alacağı yazan ödeme ve icra emri de oluşturulmaz/)).toBeInTheDocument();
     expect(mocked.get).toHaveBeenCalledWith("/template-engine/cases/c1/uyap-farki");
   });
 
@@ -44,7 +45,16 @@ describe("Takip talebi / UYAP farkı kartı", () => {
     await waitFor(() => expect(mocked.post).toHaveBeenCalledWith("/template-engine/cases/c1/uyap-farki/karar", { karar: "TAKIP_TALEBI_DOGRU", gerekce: "Masraf faizsiz istenecek.", imza: "imza-1" }));
     expect(await screen.findByText(/Belgeler fark giderilince açılır/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Kararı yaz" })).toBeNull();
-    expect(screen.getByText("İki belge de duruyor")).toBeInTheDocument();
+    expect(screen.getByText("Takip belgeleri duruyor")).toBeInTheDocument();
+  });
+
+  it("fark yokken belge engeli varsa kapalı başlıkta uyarır, açılınca nedeni yazar (soru 28)", async () => {
+    const engel = "Dosya kartında asıl alacak 900,00 TL, alacak kayıtlarında 777,43 TL yazılı.";
+    mocked.get.mockResolvedValue({ data: view({ durum: "FARK_YOK", farklar: [], engeller: [engel] }) });
+    render(<CaseOutputDisputeCard caseId="c1" />);
+    expect(await screen.findByText("Belge engeli var")).toBeInTheDocument();
+    await ac();
+    expect(screen.getByText(engel)).toBeInTheDocument();
   });
 
   it("avukat olmayan kullanıcıya form değil neden gösterilir", async () => {

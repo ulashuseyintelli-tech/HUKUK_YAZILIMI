@@ -249,6 +249,19 @@ export class ReportController {
     return { success: true, data };
   }
 
+  // İki gün arasındaki borç değişimi; gün verilmezse takip gününden bugüne
+  @Get('debt-change/:caseId')
+  @ClientFinanceScoped('case', 'caseId') // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
+  @CaseViewScoped() // K-EK-09: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı / yok 404)
+  async getDebtChange(
+    @CurrentUser('tenantId') tenantId: string,
+    @Param('caseId') caseId: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return { success: true, data: await this.service.getDebtChange(tenantId, caseId, from, to) };
+  }
+
   // Faiz Raporu
   @Get('interest/:caseId')
   @ClientFinanceScoped('case', 'caseId') // soru 61 (A): dönemlerin anaparası tahsilat düşülmüş tutardır

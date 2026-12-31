@@ -10,14 +10,14 @@ import { RateProviderService } from '../interest-engine/rates/rate-provider.serv
 import { findCaseOutputBlock } from './case-output-boundary';
 import { filingInterestStartOf } from './filing-claims';
 import {
-  amountLabel, compareInterestClaims, dueLines, hasItemDemands, interestDifferenceMessage, undecidableReason, writtenXmlLines, type InterestDifference, type TakipTalebiInterestClaim, type UyapInterestLine,
+  amountLabel, compareInterestClaims, dueLines, hasItemDemands, interestDifferenceMessage, isMissingCodeOnly, undecidableReason, writtenXmlLines, type InterestDifference, type TakipTalebiInterestClaim, type UyapInterestLine,
 } from './takip-talebi-interest-parity';
 import { isTemplateEligibleClaimItem } from './template-case-classification';
 import { exportNeedsInstrumentData } from './uyap-instrument-gate';
 import { withScheduleRates } from './uyap-line-rates';
 
 /**
- * Takip talebi ile UYAP dosyası farklıysa ikisi de durur; belge ancak fark giderilmiş VE avukat gerekçeli karar yazmışsa açılır.
+ * Takip talebi ile UYAP dosyası farklıysa ikisi de durur; aynı alacağı yazan ödeme ve icra emri de birlikte durur (soru 12-A); belge ancak fark giderilmiş VE avukat gerekçeli karar yazmışsa açılır.
  * Karar tek başına farklı belgeyi açmaz (owner kararı 27.12.2026, soru 23-A).
  *
  * Tespit, karar ve kapanış denetim kaydına yalnız eklenir; satır değişmez, tutar ya da faiz düzeltilmez. Aynı dosyada durum
@@ -32,7 +32,7 @@ const RESOLVED = `${DISPUTE_ACTION_PREFIX}GIDERILDI`;
 export const DISPUTE_REASON_MIN = 10;
 
 const DECISION_PENDING_MESSAGE =
-  'Bu dosyada takip talebi ile UYAP dosyası farklıydı. Fark giderilmiş ama avukat kararı yazılmamış; karar yazılana kadar ikisi de oluşturulmaz. ' +
+  'Bu dosyada takip talebi ile UYAP dosyası farklıydı. Fark giderilmiş ama avukat kararı yazılmamış; karar yazılana kadar ikisi de, ödeme ve icra emri de oluşturulmaz. ' +
   'Avukat, dosya sayfasındaki "Takip talebi ve UYAP farkı" bölümünde gerekçesini yazmalıdır.';
 
 export const DISPUTE_CHOICES = ['TAKIP_TALEBI_DOGRU', 'UYAP_DOGRU', 'IKISI_DE_DUZELTILECEK'] as const;
@@ -84,7 +84,8 @@ export class TakipUyapDisputeService {
     if (!row || (await findCaseOutputBlock(this.prisma, caseId, tenantId))) return { farklar: [], eksik: true };
 
     const found: InterestDifference[] = [];
-    const withRates = (lines: UyapInterestLine[]) => withScheduleRates(this.rates, tenantId, filingDayOf(row.caseDate ?? row.startDate), lines);
+    const withRates = (lines: UyapInterestLine[]) => withScheduleRates(this.rates, tenantId, filingDayOf(row.caseDate ?? row.startDate), claim.onTlEquivalent ? lines.map((line) => ({ ...line, currency: 'TRY' })) : lines)
+        .then((rated) => rated.map((line, index) => ({ ...line, currency: lines[index].currency })));
     let eksik = exportNeedsInstrumentData(row);
     if (!eksik) {
       const { lines, durdu } = this.exportLines(row);
@@ -102,8 +103,10 @@ export class TakipUyapDisputeService {
     if (items.length > 0 || legacyWithoutInterest) {
       found.push(...compareInterestClaims(claim, await withRates(writtenXmlLines({ ...row, claimItems: items }, filingInterestStartOf(row)))));
     }
+    // Yalnız kod eksikse Word / PDF çıkar, UYAP dosyası kendi kapısında durur (soru 10-B): eksik kod fark diye kaydedilmez
+    const recorded = found.filter((d) => !isMissingCodeOnly(d));
     // Oran doğrulanmadan (soru 6-A) oran farkı anlamsızdır; faiz isteyen belge zaten durur
-    const relevant = claim.demanded && claim.rate === null && !hasItemDemands(claim) ? found.filter((d) => d.alan !== 'faiz oranı') : found;
+    const relevant = claim.demanded && claim.rate === null && !hasItemDemands(claim) ? recorded.filter((d) => d.alan !== 'faiz oranı') : recorded;
     return { farklar: relevant.filter((d, index) => relevant.findIndex((other) => keyOf(other) === keyOf(d)) === index), eksik };
   }
 
@@ -149,7 +152,7 @@ export class TakipUyapDisputeService {
 
   /// <remarks>
   /// Çağrıldığı yerler:
-  ///  - TemplateEngineService.getCaseData() (takip talebinin her biçimi; faiz isteği yazan XML / UDF)
+  ///  - TemplateEngineService.getCaseData() (takip talebi, ödeme ve icra emrinin her biçimi)
   ///  - TemplateEngineService.assertTakipUyapSettled() → UyapXmlService, DocumentService.generateUyapXml(), DocumentTemplateService.generateDocument()
   /// </remarks>
   async assertSettled(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim): Promise<void> {
@@ -217,11 +220,12 @@ export class TakipUyapDisputeService {
       .map((row) => ({ ...row, meta: (row.metadata ?? {}) as { sira?: number; farklar?: InterestDifference[]; karar?: DisputeChoice; gerekce?: string } }))
       .sort((a, b) => (a.meta.sira ?? 0) - (b.meta.sira ?? 0));
     for (const { action, meta, userName, createdAt } of rows) {
+      const farklar = (meta.farklar ?? []).filter((d) => !isMissingCodeOnly(d)); // eski kayıt: kod eksiği karar bekletmez (soru 10-B)
       if (action === RESOLVED) open = null;
-      else if (action === DETECTED) open = { farklar: meta.farklar ?? [], karar: null };
+      else if (action === DETECTED) open = farklar.length > 0 || !meta.farklar?.length ? { farklar, karar: null } : open;
       else {
         open = {
-          farklar: meta.farklar ?? [],
+          farklar,
           karar: { karar: meta.karar!, gerekce: meta.gerekce ?? '', kararVeren: userName, tarih: createdAt.toISOString() },
         };
       }

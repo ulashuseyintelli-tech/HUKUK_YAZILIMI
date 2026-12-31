@@ -160,6 +160,9 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["POST /poa/:id/dismissal-documents/:recordId/decision", "MUVEKKIL_KAPSAMI", `${POA}::decideDismissal`],
     ["DELETE /poa/:id/file", "MUVEKKIL_KAPSAMI", `${POA}::deleteFile`],
   ],
+  "template-engine/document-text.controller.ts": [
+    ["POST /document-texts/:anahtar/karar", "DOSYA_DISI", "belge metni onayı; müvekkil ya da dosya kimliği almaz"],
+  ],
   "template-engine/takip-uyap-dispute.controller.ts": [
     ["POST /template-engine/cases/:caseId/uyap-farki/karar", "KAPILI", ""],
   ],

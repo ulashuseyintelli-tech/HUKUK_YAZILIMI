@@ -1,0 +1,52 @@
+import { DOCUMENT_TEXT_KEYS, documentText, documentTextDigest, type DocumentTextKey } from '../document-text-registry';
+import { isTextApproved, readApprovedTexts } from '../document-text-approval';
+import { documentTextSample } from '../document-text-samples';
+import { agreedPeriodsOf } from '../filing-output-gates';
+
+const BUGUNKU: Record<DocumentTextKey, [surum: string, ozet: string]> = {
+  FAIZ_KARMA: ['2026-12-31.1', '9c741d2ca5334153'],
+  FAIZ_VADELERI_FARKLI: ['2026-12-31.1', '744377d577bc427a'],
+  FAIZ_KALEM_KALEM: ['2026-12-31.1', 'db71af655d4d3bf9'],
+  FAIZ_BITIS_GUNU: ['2026-12-31.1', '0c25d0c86ca51122'],
+  FAIZ_DONEMLI_ORAN: ['2026-12-31.1', 'f40e9752e9b3ee09'],
+  FAIZ_ORAN_DONEMLERI: ['2026-12-31.1', '18d9c9e4366e1a2a'],
+  DOVIZ_TL_IKI_DONEM: ['2026-12-31.1', '079258ec18ff39fa'],
+};
+
+/** Belge metinlerinin kaydı (owner kararları 31.12.2026, sorular 6-B, 11, 19-A, 43). */
+describe('belge metni kaydı', () => {
+  // Metni değiştiren sürümü de artırır ve bu satırı yeniler; verilmiş onay kendiliğinden düşer
+  it.each(DOCUMENT_TEXT_KEYS.map((key) => [key]))('%s: harf değişirse sürüm de değişir', (key) => {
+    expect({ surum: documentText(key).version, ozet: documentTextDigest(key).slice(0, 16) }).toEqual({ surum: BUGUNKU[key][0], ozet: BUGUNKU[key][1] });
+  });
+
+  it('onay yalnız aynı sürüm ve özetin son olayı ONAY ise geçerlidir', async () => {
+    const good = { textKey: 'FAIZ_KARMA', version: documentText('FAIZ_KARMA').version, digest: documentTextDigest('FAIZ_KARMA'), decision: 'ONAY', createdAt: new Date() };
+    expect(isTextApproved(good, 'FAIZ_KARMA')).toBe(true);
+    for (const bad of [undefined, { ...good, decision: 'GERI_ALMA' }, { ...good, version: 'x' }, { ...good, digest: 'x' }]) expect(isTextApproved(bad, 'FAIZ_KARMA')).toBe(false);
+    const events = [{ ...good, decision: 'GERI_ALMA' }, good];
+    expect((await readApprovedTexts({ documentTextApproval: { findMany: async () => events } } as never, 'b')).size).toBe(0);
+    expect([...(await readApprovedTexts({ documentTextApproval: { findMany: async () => [...events].reverse() } } as never, 'b'))]).toEqual(['FAIZ_KARMA']);
+  });
+
+  it.each([
+    ['FAIZ_KARMA', 'yalnız 777,43 TL tutarındaki kısmına (Asıl Alacak) takip tarihinden itibaren'],
+    ['FAIZ_VADELERI_FARKLI', '777,43 TL için 01.04.2026, 61,17 TL için 05.05.2026 tarihinden itibaren'],
+    ['FAIZ_KALEM_KALEM', '2) 61,17 TL (B sözleşmesi) için 01.04.2026 tarihinden itibaren YILLIK %30,00 (SÖZLEŞME) sabit oranda faiz. 12,34 TL (Masraf) için faiz istenmemektedir.'],
+    ['FAIZ_BITIS_GUNU', '2) 61,17 TL (B faturası) için 15.02.2026 tarihinden sonra faiz istenmemektedir'],
+    ['FAIZ_DONEMLI_ORAN', 'YILLIK 10.03.2026 gününden itibaren %30,00, 01.07.2026 gününden itibaren %36,00 (SÖZLEŞME) faiz'],
+    ['FAIZ_ORAN_DONEMLERI', '01.11.2025 gününden itibaren %9,00, 01.01.2026 gününden itibaren %24,00'],
+    ['DOVIZ_TL_IKI_DONEM', 'Takip gününden sonra döviz faizi istenmemekte'],
+  ] as const)('%s: ekrandaki örnek belgeyi basan işlevden çıkar', (key, part) => expect(documentTextSample(key)).toContain(part));
+
+  it('sözleşme oranı çizelgesi yalnız tek nitelikte, takip gününü kapsayan, kesintisiz ve açık uçluysa cümleye yazılabilir', () => {
+    const row = (kind: string, validFrom: string, validTo: string | null, annualRatePercent: number) => ({ kind, currency: 'TRY', validFrom, validTo, annualRatePercent, sourceReference: 'Sentetik sözleşme m.1' });
+    const of = (...interestRateSchedule: object[]) => agreedPeriodsOf({ id: 'k', itemType: 'PRINCIPAL', amount: 777.43, currency: 'TRY', interestTypeCode: 'CONTRACTUAL', interestRateSchedule }, '2026-03-10');
+    const first = row('AKDI', '2026-01-01', '2026-06-30', 30);
+    expect(of(first, row('AKDI', '2026-07-01', null, 36))).toEqual({ writable: true, periods: [{ from: '2026-03-10', rate: 30 }, { from: '2026-07-01', rate: 36 }] });
+    expect(of(first, row('AKDI', '2026-07-15', null, 36))?.writable).toBe(false);
+    expect(of(first, row('AKDI', '2026-07-01', '2027-01-01', 36))?.writable).toBe(false);
+    expect(of(first, row('TEMERRUT', '2026-07-01', null, 36))?.writable).toBe(false);
+    expect(of(row('AKDI', '2026-04-01', '2026-06-30', 30), row('AKDI', '2026-07-01', null, 36))?.writable).toBe(false);
+  });
+});

@@ -574,7 +574,7 @@ export class TemplateEngineController {
   ): Promise<UdfDocument> {
     assertClientDraftRequirements(dto, 'takip-talebi');
     // Oran ÖNCE çözülür: bulunamazsa belge durur ve numaraya erişim izi yazılmaz
-    const data = await this.draftClientIdentity.checkTypedNumbers(await this.templateEngineService.resolveDraftInterest(dto as TemplateData, tenantId), { tenantId, userId, format: 'UDF', caseId: dto.identityCaseId });
+    const data = await this.draftClientIdentity.checkTypedNumbers(await this.templateEngineService.resolveDraftInterest(dto as TemplateData, tenantId, 'takip-talebi', 'UDF'), { tenantId, userId, format: 'UDF', caseId: dto.identityCaseId });
     return this.templateEngineService.generateTakipTalebiUdf(data);
   }
 
@@ -638,7 +638,7 @@ export class TemplateEngineController {
   ): Promise<void> {
     assertClientDraftRequirements(dto, 'takip-talebi');
     // Oran ÖNCE çözülür: bulunamazsa belge durur ve numaraya erişim izi yazılmaz
-    const data = await this.draftClientIdentity.resolve(await this.templateEngineService.resolveDraftInterest(dto as TemplateData, tenantId), { tenantId, userId, format: 'XML', caseId: dto.identityCaseId });
+    const data = await this.draftClientIdentity.resolve(await this.templateEngineService.resolveDraftInterest(dto as TemplateData, tenantId, 'takip-talebi', 'XML'), { tenantId, userId, format: 'XML', caseId: dto.identityCaseId });
     const xmlContent = this.templateEngineService.generateTakipTalebiXml(data);
     
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');

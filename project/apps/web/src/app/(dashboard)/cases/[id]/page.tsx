@@ -99,6 +99,7 @@ import { CaseLimitationWarnings } from "@/components/case/CaseLimitationWarnings
 import { CaseBasisDocumentCard } from "@/components/case/CaseBasisDocumentCard";
 import { CASE_SECTIONS } from "@/lib/engine-reason-guide";
 import { CaseOutputDisputeCard } from "@/components/case/CaseOutputDisputeCard";
+import { PendingTextPreview } from "@/components/case/PendingTextPreview";
 import { ResponsiblePersonPicker } from "@/components/case/responsible-person-picker";
 import {
   getBalanceShadowDisplayDate,
@@ -3461,6 +3462,7 @@ export default function CaseDetailPage() {
             <CaseLimitationWarnings caseId={caseData.id} />
             <div id={CASE_SECTIONS.BELGE}><CaseBasisDocumentCard caseId={caseData.id} /></div>
             <CaseOutputDisputeCard caseId={caseData.id} />
+            <PendingTextPreview key={caseData.id} caseId={caseData.id} />
             <PreHacizRiskCard caseId={caseData.id} />
 
             {/* Operasyon Masası - Accordion Paneller */}

@@ -29,6 +29,7 @@ import { useCaseCalculation, formatTL, formatDate, CaseCalculationResult, CheckP
 import { useBalanceShadowDiff } from "@/hooks/useBalanceShadowDiff";
 import { turkeyToday } from "@/lib/turkey-calendar";
 import { MotorHesabiPanel, type MotorHesabi } from "./MotorHesabiPanel";
+import { DebtChangePanel } from "./DebtChangePanel";
 import { OpeningExpenseNotice } from "@/components/expense/OpeningExpenseNotice";
 import {
   buildGuardedPrimaryCalculationResult,
@@ -345,6 +346,7 @@ export function HesapOzetiPanel({
           <>
             {faizTutariVar && hesap.faizOranlariDogrulandi !== true && <UnverifiedInterestNotice className="my-1 text-[10px]" />}
             <MotorHesabiPanel hesap={hesap.motorHesabi} tahsilatYok={hesap.toplamTahsilat === 0 && !Number(hesap.mahsubuBekleyenTahsilat ?? 0)} />
+            {caseId && <DebtChangePanel caseId={caseId} until={hesap.motorHesabi.hesapGunu} />}
             <CheckPenaltyInfo summary={hesap.tazminatDurumu} />
             <ClaimedInterestInfo info={hesapDisiKayitliFaiz(hesap.talepEdilenIslemisFaiz, hesap.motorHesabi)} />
             {Number(hesap.mahsubuBekleyenTahsilat ?? 0) > 0 && (

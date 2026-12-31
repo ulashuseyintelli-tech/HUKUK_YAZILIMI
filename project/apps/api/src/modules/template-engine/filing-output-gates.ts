@@ -7,7 +7,7 @@ import { rateToPercent, requiresFixedRate } from '@shared/types';
 import { roleRefusal } from '../../common/f03-role-refusal';
 import type { PrismaService } from '../../prisma/prisma.service';
 import { addDays } from '../interest-engine/segments/day-count-calculator';
-import type { CaseBalanceResult, CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
+import type { CaseBalanceFxInterest, CaseBalanceResult, CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { toClaimItemInput, toISO } from '../interest-engine/orchestration/claim-item-input';
 import { INTEREST_RATE_UNAVAILABLE_CODE } from '../interest-engine/rates/interest-rate-unavailable';
 import { hasUnledgeredCollection, UNLEDGERED_COLLECTION_REASON } from '../interest-engine/orchestration/unledgered-collections';
@@ -17,8 +17,11 @@ import { InterestTypeCode } from '../interest-engine/types/domain.types';
 import { reportInterestOf } from '../report/report-interest';
 import { buildEngineAccount, PAYMENT_REASON_CODES } from '../interest-engine/engine-account/engine-account';
 import { isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
+import type { DocumentTextKey } from './document-text-registry';
+import { pendingTexts, type RatePeriod } from './interest-text-plan';
 import { filingRecordsOf, hasRecordedInterestBeforeFiling, type FilingClaims } from './filing-claims';
 import { isConvertingForm, isForeignCurrency, readFxClaimOutput, type FxClaimOutput } from './fx-claim-output';
+import { accruedBeforeFiling, type AccruedBeforeFiling } from './accrued-interest';
 import { itemDemandsInterest } from './interest-rate-gate';
 import { interestCodeOf } from './uyap-line-rates';
 import { isPrincipalClaimType, isTemplateEligibleClaimItem, templateTotalsBucket, type ProceedingKind } from './template-case-classification';
@@ -35,16 +38,22 @@ export interface FilingEngine {
   /** Motorun hesap yapamama nedeni; yoksa null. */
   stop: string | null;
   rates: ReadonlyMap<string, FilingDayRate>;
-  /** Takip gününden önce oranı değişen kalemin dönemleri (kayıt kimliğiyle). */
-  ratesBeforeFiling?: ReadonlyMap<string, readonly RatePeriod[]>;
+  /** Asıl alacak kalemlerinin takip gününe kadar işlemiş faizi (kayıt kimliğiyle); tutar okunamıyorsa null. */
+  accrued?: ReadonlyMap<string, AccruedBeforeFiling> | null;
+  /** Yan alacakların faizi de okunarak aynı tutarlar; yalnız faizi ayrı ayrı yazılan dosyada kullanılır. */
+  accruedWithSides?: ReadonlyMap<string, AccruedBeforeFiling> | null;
+  /** Masraf / yan alacak kalemlerinin takip günü oranı. */
+  sideRates?: ReadonlyMap<string, FilingDayRate>;
+  /** Kaydı eksik olduğu için motorun faiz işletmediği yan alacaklar. */
+  sideInterestMissing?: ReadonlySet<string>;
+  /** Takip gününe kadar uygulanan oranlar (yıllık yüzde), kalem başına ve oranın değiştiği günlerle. */
+  periods?: ReadonlyMap<string, readonly RatePeriod[]>;
+  /** Takip kuruyla çevrilen alacağın takip öncesi döviz faizi. */
+  fxInterest?: readonly CaseBalanceFxInterest[];
 }
 
-interface RatePeriod {
-  readonly from: string;
-  readonly rate: number;
-}
-
-const stopError = (code: string, message: string): BadRequestException => new BadRequestException({ code, message: `Belge üretilmedi: ${message}` });
+const stopError = (code: string, message: string, texts: readonly DocumentTextKey[] = []): BadRequestException =>
+  new BadRequestException({ code, message: `Belge üretilmedi: ${message}`, ...(texts.length > 0 ? pendingTexts(texts) : {}) });
 const trDate = (iso: string): string => iso.split('-').reverse().join('.');
 
 /** Hesap motoru bu dosyanın faizini hesaplamıyorsa takip belgesinin nedeni. */
@@ -92,29 +101,41 @@ export async function readFilingEngine(
     return { stop: 'Faiz hesaplanamadı: faiz oranı tablosu bu kullanım kipinde kapalı.', rates: new Map() };
   }
   const rates = new Map<string, FilingDayRate>();
-  const periods = new Map<string, RatePeriod[]>();
+  const sideRates = new Map<string, FilingDayRate>();
+  const segments = new Map<string, Array<{ from: string; rate: number }>>();
+  const sideInterestMissing = new Set<string>();
   for (const { result } of balance.currencyResults) {
+    for (const warning of result?.policyWarnings ?? []) {
+      const id = (warning.evidence as { claimItemId?: unknown } | undefined)?.claimItemId;
+      if (warning.code === 'FEE_INTEREST_BASIS_MISSING' && typeof id === 'string') sideInterestMissing.add(id);
+    }
     for (const segment of result?.segments ?? []) {
-      if (!(segment.days > 0) || (segment.component ?? 'PRINCIPAL') !== 'PRINCIPAL' || segment.periodStart > filingDate) continue;
-      const known = periods.get(segment.claimBucketId) ?? [];
-      periods.set(segment.claimBucketId, [...known, { from: segment.periodStart, rate: segment.rate }]);
-      if (filingDate < segment.periodEnd) rates.set(segment.claimBucketId, { rate: segment.rate, rateId: segment.rateId, rateSource: segment.rateSource });
+      if (!(segment.days > 0) || segment.periodStart > filingDate) continue;
+      if (segment.periodStart < filingDate) segments.set(segment.claimBucketId, [...(segments.get(segment.claimBucketId) ?? []), { from: segment.periodStart, rate: segment.rate }]);
+      const target = (segment.component ?? 'PRINCIPAL') === 'PRINCIPAL' ? rates : sideRates;
+      if (filingDate < segment.periodEnd) target.set(segment.claimBucketId, { rate: segment.rate, rateId: segment.rateId, rateSource: segment.rateSource });
     }
   }
   let stop = engineStopReason(balance, totals.currency, caseRecord.fxClaimForm);
   // Genel metin yalnız ödeme nedeninde yazılsaydı ödemenin varlığını söylerdi: mali izni olmayan kişiye her neden aynı yazılır (soru 61-A)
   if (stop && (await isClientFinanceHidden(reader.prisma, tenantId, reader.actorUserId, { cases: { id: caseRecord.id } }))) stop = SEE_ACCOUNT_SUMMARY;
-  return { stop, rates, ratesBeforeFiling: changedRates(periods) };
+  return {
+    stop, rates, sideRates, sideInterestMissing,
+    accrued: accruedBeforeFiling(balance, filingDate),
+    accruedWithSides: accruedBeforeFiling(balance, filingDate, true),
+    periods: new Map([...segments].map(([id, rows]) => [id, ratePeriods(rows)])),
+    ...(balance.fxInterestBeforeFiling ? { fxInterest: balance.fxInterestBeforeFiling } : {}),
+  };
 }
 
-/** Oranı değişmeyen kalem çıkar; art arda aynı oranlı dönemler birleşir. */
-function changedRates(periods: ReadonlyMap<string, readonly RatePeriod[]>): Map<string, RatePeriod[]> {
-  const changed = new Map<string, RatePeriod[]>();
-  for (const [id, rows] of periods) {
-    const merged = [...rows].sort((a, b) => a.from.localeCompare(b.from)).filter((row, i, all) => i === 0 || row.rate !== all[i - 1].rate);
-    if (merged.length > 1) changed.set(id, merged);
+/** Ardışık dönemler; oranı değişmeyen dönem yeniden yazılmaz. Kesir oran yüzdeye çevrilir. */
+export function ratePeriods(rows: ReadonlyArray<{ from: string; rate: number }>): RatePeriod[] {
+  const out: RatePeriod[] = [];
+  for (const row of [...rows].sort((a, b) => a.from.localeCompare(b.from))) {
+    const rate = Number(rateToPercent(row.rate).toFixed(4));
+    if (out[out.length - 1]?.rate !== rate) out.push({ from: row.from, rate });
   }
-  return changed;
+  return out;
 }
 
 const SEE_ACCOUNT_SUMMARY = 'Faiz hesaplanamadı. Ayrıntı için dosyanın hesap özetine bakın.';
@@ -143,6 +164,8 @@ export interface FilingOutputInput {
   /** Belge faiz isteğini yazıyor mu (takip talebi, XML, UDF, UYAP)? */
   printsInterest: boolean;
   engine: FilingEngine | null;
+  /** Bu belgede basılabilecek onaylı metinler; verilmezse onay bekleyen metin isteyen belge durur. */
+  texts?: ReadonlySet<DocumentTextKey>;
 }
 
 /**
@@ -160,12 +183,11 @@ export function assertFilingOutput(input: FilingOutputInput): FxClaimOutput | nu
   assertNoDroppedInterest(caseRecord, records);
   const principalDueDates = records.filter((item: any) => isPrincipalClaimType(typeOf(item))).map((item: any) => toISO(item.dueDate));
   const fx = readFxClaimOutput(caseRecord, claims, principalDueDates);
-  if (demanded) assertNoFxInterestBeforeFiling(input.interestInfo);
+  if (demanded) assertNoFxInterestBeforeFiling(input.interestInfo, input.texts);
   if (demanded && printsInterest) {
-    assertWritableInterest(records.filter((item: any) => itemDemandsInterest({ ...item, type: typeOf(item) })), claims.filingDate);
+    assertWritableInterest(records.filter((item: any) => itemDemandsInterest({ ...item, type: typeOf(item) })), claims.filingDate, input.texts);
     assertStatementMatchesType(input.interestInfo);
     if (kind) assertEarlyStartConfirmed(caseRecord, claims.filingDate, kind);
-    if (input.interestInfo?.startsFrom) assertSingleRateBeforeFiling(records, engine);
   }
   if (demanded && engine?.stop) throw engineStopError(engine.stop);
   return fx;
@@ -178,21 +200,33 @@ export function assertFilingOutput(input: FilingOutputInput): FxClaimOutput | nu
  * <remarks>Çağrıldığı yerler: assertFilingOutput(); TemplateEngineService.getCaseData() (UYAP farkı kapısından önce, asıl neden söylensin diye);
  * DocumentTemplateService.prepareVariablesFromCase() (başlangıç günü basan şablon).</remarks>
  */
-export function assertNoFxInterestBeforeFiling(info: Pick<TemplateInterestInfo, 'fxInterestBeforeFiling'> | undefined): void {
-  if (!info?.fxInterestBeforeFiling) return;
+export function assertNoFxInterestBeforeFiling(info: Pick<TemplateInterestInfo, 'fxInterestBeforeFiling'> | undefined, texts?: ReadonlySet<DocumentTextKey>): void {
+  if (!info?.fxInterestBeforeFiling || texts?.has('DOVIZ_TL_IKI_DONEM')) return;
   throw stopError('DOVIZ_TAKIP_ONCESI_FAIZ',
-    `alacak takip günündeki kurla Türk Lirasına çevriliyor, faizi ise ${trDate(info.fxInterestBeforeFiling)} gününden, yani takip gününden önce başlıyor. Takip gününden önce işleyen döviz faizi ile sonraki Türk Lirası faizini ayrı yazan cümle henüz yok; belge önceki süreye de Türk Lirası faizi istemiş olurdu. Takip gününe kadar işlemiş faizi ayrı alacak kalemi olarak eklerseniz faiz takip gününden istenir.`);
+    `alacak takip günündeki kurla Türk Lirasına çevriliyor, faizi ise ${trDate(info.fxInterestBeforeFiling)} gününden, yani takip gününden önce başlıyor. Takip gününden önce işleyen döviz faizi ile sonraki Türk Lirası faizini ayrı yazan cümle henüz onaylanmadı; belge önceki süreye de Türk Lirası faizi istemiş olurdu. Takip gününe kadar işlemiş faizi ayrı alacak kalemi olarak eklerseniz faiz takip gününden istenir.`, ['DOVIZ_TL_IKI_DONEM']);
+}
+
+/**
+ * Takip kuruyla Türk Lirasına çevrilen alacağın faizi Türk Lirasınadır; UYAP satırı ise döviz kalemini ve onun faiz türünü taşır. Bu ayrım
+ * UYAP biçimine yazılamadığından dosya üretilmez; metin, Word ve PDF bundan etkilenmez.
+ *
+ * <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData() → XML / UDF ve UYAP yollarının (dışa aktarım, XML) engeli.</remarks>
+ */
+export function assertNoTlInterestInUyapFile(info: Pick<TemplateInterestInfo, 'onTlEquivalent'>): void {
+  if (!info.onTlEquivalent) return;
+  throw stopError('DOVIZ_TL_FAIZI_UYAP',
+    "döviz alacağı takip günündeki kurla Türk Lirasına çevriliyor ve faizi Türk Lirası karşılığına isteniyor; UYAP dosyası bu ayrımı taşımıyor. Takip talebi metin, Word ve PDF olarak alınabilir.");
 }
 
 const percent = (rate: number): string => `%${Number(rate.toFixed(4)).toString().replace('.', ',')}`;
 
 /**
  * Oranı doğrulanmış tablodan gelen türde (yasal, avans…) kaleme elle başka bir oran yazılmışsa hangisinin istendiği belirsizdir. Takip
- * talebi UYAP karşılaştırmasında zaten durur; ödeme ve icra emri de tablodaki oranla sessizce çıkmaz. Sözleşme / sabit oran kayıttan gelir.
+ * talebi, ödeme ve icra emri tablodaki oranla sessizce çıkmaz. Sözleşme / sabit oran kayıttan gelir.
  *
  * <remarks>
  * Çağrıldığı yerler:
- * - TemplateEngineService.getCaseData() → ödeme emri, icra emri (bütün biçimler)
+ * - TemplateEngineService.getCaseData() → takip talebi, ödeme emri, icra emri (bütün biçimler)
  * - readCaseDocumentAmounts() → /documents ödeme emri ve önizleme
  * </remarks>
  */
@@ -230,37 +264,53 @@ function assertNoDroppedInterest(caseRecord: any, records: any[]): void {
 }
 
 /** Talep cümlesi tek oran ve yalnız başlangıç günü yazar: bitiş günü ya da dönemli oran varsa hesaptan farklı bir istek yazılırdı. */
-function assertWritableInterest(items: any[], filingDate: string): void {
+function assertWritableInterest(items: any[], filingDate: string, texts?: ReadonlySet<DocumentTextKey>): void {
   for (const item of items) {
     const name = item.description || 'Alacak kalemi';
     const end = toISO(item.interestEndDate);
-    if (end) {
+    if (end && !texts?.has('FAIZ_BITIS_GUNU')) {
       throw stopError('FAIZ_BITIS_GUNU_YAZILAMIYOR',
-        `"${name}" kaleminin faizi ${trDate(end)} gününde bitiyor; talep cümlesi yalnız başlangıç gününü yazdığından faiz süresiz istenmiş olurdu. Bitiş gününü yazan cümle avukat onayı bekliyor.`);
+        `"${name}" kaleminin faizi ${trDate(end)} gününde bitiyor; talep cümlesi yalnız başlangıç gününü yazdığından faiz süresiz istenmiş olurdu. Bitiş gününü yazan cümle avukat onayı bekliyor.`, ['FAIZ_KALEM_KALEM', 'FAIZ_BITIS_GUNU']);
     }
+    // Akdi dönem kapanınca başka bir faiz türü işler: sözleşme oranı cümlesi bu geçişi yazmaz, metin onaylansa da belge durur
     const input = item.interestRateSchedule ? toClaimItemInput(item, new Set()) : null;
     const period = input && closedContractPeriod({ currency: item.currency ?? 'TRY', interestType: input.interestTypeCode as InterestTypeCode, rateSchedule: input.rateSchedule }).find((row) => (row.validTo as string) >= filingDate);
     if (period) {
       throw stopError('DONEMLI_ORAN_YAZILAMIYOR',
         `"${name}" kaleminde akdi faiz ${trDate(period.validTo as string)} gününde bitiyor, sonra başka bir faiz türü işliyor; talep cümlesi tek oran yazıyor. Dönemli oranı yazan cümle avukat onayı bekliyor.`);
     }
-    const rates = (input?.rateSchedule ?? []).filter((row) => !isBankRate(row.kind) && (!row.validTo || row.validTo >= filingDate));
-    if (new Set(rates.map((row) => row.annualRate)).size > 1) {
+    const agreed = agreedPeriodsOf(item, filingDate);
+    if (agreed && agreed.periods.length > 1 && texts?.has('FAIZ_DONEMLI_ORAN') && !agreed.writable) {
       throw stopError('DONEMLI_ORAN_YAZILAMIYOR',
-        `"${name}" kaleminin sözleşme oranı takipten sonra değişiyor; talep cümlesi tek oran yazıyor. Dönemli oranı yazan cümle avukat onayı bekliyor.`);
+        `"${name}" kaleminin sözleşme oranı takipten sonra değişiyor ama çizelge cümleye yazılamıyor: dönemler takip gününden başlayıp kesintisiz sürmeli, son dönemin bitişi boş olmalı ve akdi faiz ile temerrüt faizi birlikte yazılmamalı.`);
+    }
+    if (agreed && agreed.periods.length > 1 && !texts?.has('FAIZ_DONEMLI_ORAN')) {
+      throw stopError('DONEMLI_ORAN_YAZILAMIYOR',
+        `"${name}" kaleminin sözleşme oranı takipten sonra değişiyor; talep cümlesi tek oran yazıyor. Dönemli oranı yazan cümle avukat onayı bekliyor.`, ['FAIZ_KALEM_KALEM', 'FAIZ_DONEMLI_ORAN']);
     }
   }
 }
 
-/** Faiz takipten önceki bir günden isteniyorsa cümledeki tek oran o günden itibaren istenmiş olur; oran arada değişmişse hesaptan farklıdır. */
-function assertSingleRateBeforeFiling(items: any[], engine: FilingEngine | null): void {
-  for (const item of items) {
-    const periods = engine?.ratesBeforeFiling?.get(item.id);
-    if (!periods) continue;
-    const list = periods.map(({ from, rate }) => `${trDate(from)} gününden yıllık %${Number((rate * 100).toFixed(4)).toString().replace('.', ',')}`).join('; ');
-    throw stopError('TAKIP_ONCESI_ORAN_DEGISIYOR',
-      `"${item.description || 'Alacak kalemi'}" kaleminin faiz oranı takipten önce değişiyor (${list}); talep cümlesi ise tek oran yazıyor. Dönemleri yazan cümle avukat onayı bekliyor. Takip gününe kadar işlemiş faizi ayrı kalem olarak eklerseniz faiz takip gününden istenir.`);
-  }
+/** Çizelge oranı yalnız sözleşme / sabit faiz türünde tek başına uygulanır; öteki türde motor onu tablo oranıyla karşılaştırır. */
+function contractType(item: any): boolean {
+  const code = interestCodeOf(String(item.interestTypeCode ?? item.interestType ?? ''));
+  return Boolean(code && requiresFixedRate(code));
+}
+
+/**
+ * Takip gününden sonra geçerli sözleşme oranları; çizelge yoksa null. `writable`: dönemler tek nitelikte, takip gününü kapsıyor,
+ * kesintisiz ve son dönem açık uçlu; değilse "şu günden itibaren" cümlesi çizelgede olmayan bir oran istemiş olurdu.
+ */
+export function agreedPeriodsOf(item: any, filingDate: string): { periods: RatePeriod[]; writable: boolean } | null {
+  const rows = ((item.interestRateSchedule ? toClaimItemInput(item, new Set()).rateSchedule : null) ?? [])
+    .filter((row) => !isBankRate(row.kind) && (!row.validTo || row.validTo >= filingDate))
+    .sort((a, b) => a.validFrom.localeCompare(b.validFrom));
+  if (rows.length === 0) return null;
+  const joined = rows.every((row, index) => (index === 0 ? row.validFrom <= filingDate : rows[index - 1].validTo != null && addDays(rows[index - 1].validTo!, 1) === row.validFrom));
+  return {
+    periods: ratePeriods(rows.map((row) => ({ from: row.validFrom < filingDate ? filingDate : row.validFrom, rate: row.annualRate }))),
+    writable: contractType(item) && new Set(rows.map(({ kind }) => kind)).size === 1 && joined && !rows[rows.length - 1].validTo,
+  };
 }
 
 /** Avukatın kayıtlı cümlesi (yalnız dövizli dosyada basılır) seçilen faiz türünden başka bir tür söylüyorsa hangisinin istendiği belirsizdir. */

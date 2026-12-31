@@ -107,12 +107,14 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
   const FAIZSIZ = { interestType: null, interestRate: null, interestStartDate: null };
   const KANUNI = { interestType: 'YASAL', interestRate: 24, interestStartDate: GUN };
   type Kalem = Record<string, any>;
+  /** Kartın faiz türü ilk asıl alacağın türüyle uyumludur; çelişen kart belgeyi durdurur (soru 28-A). */
+  const KART: Record<string, string> = { TICARI: 'TICARI', SABIT: 'SABIT', COMMERCIAL_AVANS_3095_2_2: 'TICARI', TTK_1530: 'TICARI', COMMERCIAL_FIXED: 'SABIT', CONTRACTUAL: 'SABIT' };
   /** `bagli`: kalem ile Due aynı kayda bağlıdır (olağan dosya); `due` / `kalem` yalnız o tarafta farklı değer yazar. */
   async function seedCase(rows: Array<{ ortak?: Kalem; due?: Kalem | null; kalem?: Kalem | null; bagli?: boolean }>, data: Record<string, unknown> = {}): Promise<string> {
     const { id: caseId } = await prisma.case.create({
       data: {
         tenantId, fileNumber: `FRK-${suffix}-${++sequence}`, type: 'GENERAL_EXECUTION', proceedingType: 'GENERAL_EXECUTION', currency: 'TRY', clientId,
-        startDate: GUN, caseDate: GUN, interestType: 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' }, ...data,
+        startDate: GUN, caseDate: GUN, interestType: KART[{ ...rows[0]?.ortak, ...rows[0]?.kalem }.interestTypeCode ?? { ...rows[0]?.ortak, ...rows[0]?.kalem }.interestType] ?? 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' }, ...data,
       } as never,
     });
     await prisma.caseClient.create({ data: { caseId, clientId } });
@@ -200,11 +202,11 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     expect(ret.message).toContain('ikisi de oluşturulmadı');
     expect((await kayitlar(id)).map((k) => k.action)).toEqual(['TAKIP_UYAP_FARKI_TESPIT']);
     expect(await prisma.documentArtifact.count({ where: { caseId: id } })).toBe(0);
-    // Ödeme emri fark nedeniyle değil, kaleme bağlı olmayan masraf satırı eksik kalacağı için durur; satır bağlanınca çıkar
+    // Soru 12-A: aynı alacağı yazan ödeme emri de aynı farkla durur; fark giderilince avukat kararını o da bekler
     const odemeEmri: Path = ['', 'GET', `/template-engine/odeme-emri/case/${id}`];
-    expect(json(await send(odemeEmri))).toMatchObject({ code: 'ALACAK_SATIRI_BELGEYE_GIRMIYOR', message: expect.stringContaining('Masraf (1 satır)') });
+    expect(json(await send(odemeEmri))).toMatchObject({ code: 'TAKIP_UYAP_FARKI', message: expect.stringContaining('yan alacak tutarı') });
     await masrafiDuzelt(id);
-    expect((await send(odemeEmri)).status).toBe(200);
+    expect(json(await send(odemeEmri))).toMatchObject({ code: 'TAKIP_UYAP_KARAR_BEKLIYOR' });
   });
 
   it('olağan yasal faizli dosya: oran kaleme yazılmadığı hâlde iki taraf aynı doğrulanmış tablodan okur, takip talebi çıkar', async () => {
@@ -286,7 +288,7 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
   });
 
   // Takip talebi artık kalemin kendi başlangıç gününü yazar (K-23): UYAP ile gün farkı doğmaz, dayanağı seçilmemiş gün ikisini de durdurur
-  it('takipten önceki faiz başlangıcı: dayanaksızsa ikisi de durur, dayanağı seçilince iki belge de aynı günü yazar', async () => {
+  it('takipten önceki faiz başlangıcı: dayanaksızsa ikisi de durur, dayanağı seçilince takip talebi o günden işlemiş faizi ayrı satır yazar', async () => {
     const id = await seedCase([{ ortak: { ...KANUNI, interestStartDate: new Date('2026-01-10') } }]);
     const talep = talepYollari(id).filter(([ad]) => ad !== 'kayıtlı şablon'); // kayıtlı şablon faiz istenen dosyada basılmaz (55-A)
     expect(await sonuc(talep)).toEqual(hepsi(talep, 'FAIZ_BASLANGICI_DAYANAKSIZ'));
@@ -294,7 +296,8 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     expect(json(await send(talepYollari(id)[0])).message).toContain('10.01.2026');
     await prisma.claimItem.updateMany({ where: { caseId: id }, data: { interestStartDateProvenance: 'MANUAL_LAWYER_CONFIRMED' } });
     expect(await sonuc(talep)).toEqual(hepsi(talep, 'ÜRETİLDİ'));
-    expect(json(await send(talepYollari(id)[0])).content).toContain('10.01.2026 tarihinden itibaren asıl alacağa');
+    const { content } = json(await send(talepYollari(id)[0])); // soru 13-A: 777,43 x %24 x 22 / 365
+    for (const parca of ['11,25 TL İşlemiş faiz (10.01.2026 - 01.02.2026)', '788,68 TL', 've takip tarihinden itibaren asıl alacağa']) expect(content).toContain(parca);
     expect(await uyapMetni(id)).toContain('2026-01-10');
     expect(await durum(id)).toMatchObject({ durum: 'FARK_YOK', farklar: [] });
   });
@@ -306,16 +309,18 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     { ortak: { ...KANUNI, interestRate: null, interestStartDate: new Date('2026-01-20'), amount: 61.17 }, kalem: { ...ONAYLI('2026-01-20'), ...ikinci } },
   ]);
 
-  it('vadeleri farklı iki kalem: takip talebi her tutarı kendi günüyle yazar ve bütün biçimlerde çıkar', async () => {
+  it('vadeleri farklı iki kalem: takip talebi her kalemin işlemiş faizini ayrı satır yazar ve bütün biçimlerde çıkar', async () => {
     const id = await ikiGunlu();
     const talep = talepYollari(id).filter(([ad]) => ad !== 'kayıtlı şablon');
     expect(await sonuc(talep)).toEqual(hepsi(talep, 'ÜRETİLDİ'));
     expect(await sonuc(uyapYollari(id))).toEqual(hepsi(uyapYollari(id), KAPI));
-    expect(json(await send(talepYollari(id)[0])).content).toContain('777,43 TL için 10.01.2026, 61,17 TL için 20.01.2026 tarihinden itibaren asıl alacağa');
+    const { content } = json(await send(talepYollari(id)[0]));
+    for (const parca of ['11,25 TL İşlemiş faiz (10.01.2026 - 01.02.2026)', '0,48 TL İşlemiş faiz (20.01.2026 - 01.02.2026)', '850,33 TL', 've takip tarihinden itibaren asıl alacağa']) expect(content).toContain(parca);
     const xml = ((await send(['', 'GET', `/template-engine/case/${id}/xml?type=takip-talebi`])).body as Buffer).toString('utf8');
-    expect(xml.match(/<StartDate.*<\/StartDate>/g)).toEqual(['<StartDate amount="777.43" currency="TRY">2026-01-10</StartDate>', '<StartDate amount="61.17" currency="TRY">2026-01-20</StartDate>']);
+    expect(xml.match(/<StartDate.*<\/StartDate>/g)).toBeNull();
+    expect(xml).toContain('<Total>850.33</Total>');
     const udf = json(await send(['', 'GET', `/template-engine/case/${id}/udf?type=takip-talebi`]));
-    expect(JSON.stringify(udf)).not.toContain('itemDemands');
+    expect(JSON.stringify(udf)).not.toMatch(/itemDemands|itemStarts/);
     const uyap = await uyapMetni(id);
     expect([uyap.includes('2026-01-10'), uyap.includes('2026-01-20')]).toEqual([true, true]);
     expect(await durum(id)).toMatchObject({ durum: 'FARK_YOK', farklar: [], engeller: [] });
@@ -475,7 +480,7 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
   });
 
   it('kararla giderilemeyen farkta karar istenmez ve yazılmaz; neden söylenir (B-4)', async () => {
-    const id = await seedCase([{ ortak: { ...KANUNI, interestType: null, interestRate: 36.5 }, kalem: { interestTypeCode: 'CONTRACTUAL', interestAccrualStatus: 'ACCRUES' } }]);
+    const id = await seedCase([{ ortak: KANUNI, due: { interestType: 'YOKSUN', interestRate: null, amount: 778.43 }, bagli: false }]);
     await ikisiDeDurur(id, FARK);
     const gorunum = await durum(id);
     expect(gorunum).toMatchObject({ durum: 'FARK_VAR', kararVerebilir: false, karar: null, cozulemezNeden: expect.stringContaining('avukat kararı yazılarak giderilemez') });
@@ -484,7 +489,7 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     expect([red.status, json(red).code]).toEqual([409, 'TAKIP_UYAP_KARARLA_COZULMEZ']);
     // Kayıt giderilebilir hâle gelince eski farkın kararı yazılabilir
     await prisma.claimItem.updateMany({ where: { caseId: id }, data: { interestType: 'YASAL', interestTypeCode: 'LEGAL_3095', interestRate: 24 } });
-    await prisma.due.updateMany({ where: { caseId: id }, data: { interestType: 'YASAL', interestRate: 24 } });
+    await prisma.due.updateMany({ where: { caseId: id }, data: { interestType: 'YASAL', interestRate: 24, amount: 777.43 } });
     expect(await durum(id)).toMatchObject({ durum: 'KARAR_BEKLIYOR', kararVerebilir: true, cozulemezNeden: null });
   });
 

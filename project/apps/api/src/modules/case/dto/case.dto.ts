@@ -1177,6 +1177,11 @@ export class UpdateCaseDto {
   @IsOptional()
   principalAmount?: number;
 
+  // Kart ile kalem çelişkisi kartta düzeltilebilsin (soru 28-A); gönderilen tür açık seçimdir
+  @IsEnum(InterestType)
+  @IsOptional()
+  interestType?: InterestType;
+
   @IsNumber()
   @IsOptional()
   interestRate?: number;

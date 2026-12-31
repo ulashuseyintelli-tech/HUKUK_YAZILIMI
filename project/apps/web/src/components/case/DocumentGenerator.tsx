@@ -16,6 +16,7 @@ import { api } from "@/lib/api";
 import { resolveApiBaseUrl } from "@/lib/api-base-url";
 import { reportClientError } from "@/lib/error-reporter";
 import { AddressWarningList } from "./AddressWarningList";
+import { PendingTextPreview } from "./PendingTextPreview";
 import { SavedCaseDocuments } from "./SavedCaseDocuments";
 
 interface DocumentTemplate {
@@ -54,6 +55,8 @@ export function DocumentGenerator({
   const [previewContent, setPreviewContent] = useState<string | null>(null);
   const [previewTitle, setPreviewTitle] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
+  /** Belge yalnız onay bekleyen metin yüzünden durdu: filigranlı taslağı görülebilir. */
+  const [textPending, setTextPending] = useState(false);
   const [documentStatus, setDocumentStatus] = useState<{
     canGenerate: boolean;
     missingFields: string[];
@@ -67,6 +70,7 @@ export function DocumentGenerator({
   }, [caseId]);
 
   const checkDocumentStatus = async () => {
+    setTextPending(false);
     try {
       const token = localStorage.getItem('token');
       // Basit bir test - takip talebi oluşturulabilir mi?
@@ -75,6 +79,7 @@ export function DocumentGenerator({
       });
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
+        if (errorData.onayBekleyenMetinler?.length) setTextPending(true);
         setDocumentStatus({
           canGenerate: false,
           missingFields: [errorData.message || 'Belge oluşturulamıyor'],
@@ -246,6 +251,7 @@ export function DocumentGenerator({
       });
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
+        if (errorData.onayBekleyenMetinler?.length) setTextPending(true);
         throw new Error(errorData.message || `PDF indirilemedi (${response.status})`);
       }
       const blob = await response.blob();
@@ -280,6 +286,7 @@ export function DocumentGenerator({
       });
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
+        if (errorData.onayBekleyenMetinler?.length) setTextPending(true);
         throw new Error(errorData.message || `Word indirilemedi (${response.status})`);
       }
       const blob = await response.blob();
@@ -314,6 +321,7 @@ export function DocumentGenerator({
       });
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
+        if (errorData.onayBekleyenMetinler?.length) setTextPending(true);
         throw new Error(errorData.message || `UDF oluşturulamadı (${response.status})`);
       }
       const blob = await response.blob();
@@ -405,6 +413,8 @@ export function DocumentGenerator({
       )}
 
       <AddressWarningList warnings={documentStatus.outputWarnings} />
+
+      {textPending && <PendingTextPreview key={caseId} caseId={caseId} initiallyOpen />}
 
       {error && !documentStatus.missingFields.includes(error) && (
         <div className="bg-red-50 text-red-700 p-3 rounded-lg mb-4 text-sm flex items-center gap-2">

@@ -1,17 +1,14 @@
 import { BadRequestException } from '@nestjs/common';
+import { DOCUMENT_TEXTS, fillText } from './document-text-registry';
 import { itemDemandsInterest, type InterestDemandItem } from './interest-rate-gate';
 import { getClaimItemTypeLabel, isInterestClaimType, isPrincipalClaimType } from './template-case-classification';
 
 /**
  * Faizli ve faizsiz kalemin ayrı hesabı ve ayrı cümlesi (owner kararı 27.12.2026, soru 53-A). SAF.
  *
- * Cümlenin SON METNİ onaylanmadı: `splitInterestSentenceApproved()` false kaldıkça karma dosyanın takip talebi ve UYAP çıktısı
- * üretilmez. YOLU AÇMAK: owner aşağıdaki metni onayladıktan sonra yalnız o işlev true döndürür. Program XML'i ve UDF tek faiz
- * bölümü taşıdığından karma dosyada onaydan sonra da kapalı kalır.
+ * Cümlenin metni kayıtlıdır (`document-text-registry`, FAIZ_KARMA) ve onaylanana kadar karma dosyanın takip talebi üretilmez. Program
+ * XML'i, UDF ve UYAP çıktısı tek faiz bölümü taşıdığından karma dosyada onaydan sonra da kapalı kalır.
  */
-export function splitInterestSentenceApproved(): boolean {
-  return false;
-}
 
 export const MIXED_INTEREST_PENDING_CODE = 'KARMA_FAIZ_METNI_ONAY_BEKLIYOR';
 export const MIXED_INTEREST_PENDING_MESSAGE =
@@ -30,8 +27,8 @@ export function mixedInterestPendingMessage(items: readonly InterestDemandItem[]
   return items.some((item) => !itemDemandsInterest(item) && !isInterestClaimType(item.type)) ? MIXED_INTEREST_PENDING_MESSAGE : SIDE_INTEREST_PENDING_MESSAGE;
 }
 
-export function mixedInterestPendingError(message: string = MIXED_INTEREST_PENDING_MESSAGE): BadRequestException {
-  return new BadRequestException({ code: MIXED_INTEREST_PENDING_CODE, message });
+export function mixedInterestPendingError(message: string = MIXED_INTEREST_PENDING_MESSAGE, extra: object = {}): BadRequestException {
+  return new BadRequestException({ code: MIXED_INTEREST_PENDING_CODE, message, ...extra });
 }
 
 export interface SplitInterestPart {
@@ -106,13 +103,13 @@ function splitSentence(
   split: SplitInterestDemand,
   money: (amount: number) => string,
 ): string {
-  const costs = penalty ? 'icra gideri, vek.ücr. ve %10 çek tazminatı ile' : 'icra gideri ve vek.ücr. ile';
+  const { parts } = DOCUMENT_TEXTS.FAIZ_KARMA;
   const rest =
     split.withoutInterest.amount > 0
-      ? ` Kalan ${money(split.withoutInterest.amount)} (${split.withoutInterest.labels.join(', ')}) için faiz istenmemektedir.`
+      ? fillText(parts.rest, { tutar: money(split.withoutInterest.amount), kalemler: split.withoutInterest.labels.join(', ') })
       : '';
-  return (
-    `${costs} tahsili${more}; yalnız ${money(split.withInterest.amount)} tutarındaki kısmına (${split.withInterest.labels.join(', ')}) ` +
-    `${start} tarihinden itibaren ${rate} faiz işletilmesi talebidir.${rest}`
-  );
+  const demand = fillText(parts.demand, {
+    giderler: penalty ? parts.costsWithPenalty : parts.costs, devam: more, tutar: money(split.withInterest.amount), kalemler: split.withInterest.labels.join(', '), baslangic: start, oran: rate,
+  });
+  return `${demand}${rest}`;
 }

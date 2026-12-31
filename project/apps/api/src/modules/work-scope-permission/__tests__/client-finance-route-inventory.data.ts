@@ -353,6 +353,7 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
     "GET /reports/risk": "ICERDE",
     "GET /reports/group/:groupId": "ICERDE",
     "GET /reports/case-debt/:caseId": "DEKORATOR",
+    "GET /reports/debt-change/:caseId": "DEKORATOR",
     "GET /reports/interest/:caseId": "DEKORATOR",
     "GET /reports/collection-history": "ICERDE",
     "GET /reports/collection-summary": "ICERDE",
@@ -919,6 +920,10 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
     "GET /tebligat/summary", "GET /tebligat/:id", "GET /tebligat/case/:caseId", "GET /tebligat/case-debtor/:caseDebtorId",
     "GET /tebligat/check-priority/:caseId", "GET /tebligat/recipient-options/:caseId", "GET /tebligat/pending-actions", "GET /tebligat/ptt-track/:barcodeNo", "GET /tebligat/uets-check/:tcVkn",
     "GET /tebligat/uets-status/:uetsNo", "GET /tebligat/electronic-channel/:tcVkn",
+  ],
+  "template-engine/document-text.controller.ts": [
+    "takip belgesi (alacak); metin listesi mali bilgi taşımaz",
+    "GET /document-texts", "GET /template-engine/case/:caseId/onay-taslagi",
   ],
   "template-engine/takip-uyap-dispute.controller.ts": [
     "takip belgesi (alacak)",

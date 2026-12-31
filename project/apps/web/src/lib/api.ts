@@ -1957,6 +1957,19 @@ class ApiClient {
   }
 
   /**
+   * Onay bekleyen belge metninin filigranlı taslağı; belge kaydı oluşmaz.
+   * /// <remarks>Çağrıldığı yerler: PendingTextPreview (dosya sayfası, belge ekranı)</remarks>
+   */
+  async downloadApprovalPreview(caseId: string, documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri', format: 'pdf' | 'docx'): Promise<Blob> {
+    const token = this.getToken();
+    const response = await fetch(`${this.getApiUrl()}/api/template-engine/case/${caseId}/onay-taslagi?type=${documentType}&format=${format}`, {
+      headers: { ...(token && { Authorization: `Bearer ${token}` }) },
+    });
+    if (!response.ok) throw buildApiHttpError(await readErrorBody(response), response.status, "Taslak alınamadı");
+    return response.blob();
+  }
+
+  /**
    * Case ID'den UDF oluştur (UYAP için)
    */
   async generateUdfFromCase(caseId: string, documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri' = 'takip-talebi'): Promise<UdfDocument> {

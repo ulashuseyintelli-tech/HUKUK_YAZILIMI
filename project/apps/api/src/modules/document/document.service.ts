@@ -19,6 +19,7 @@ import { fxClaimLines } from "../template-engine/fx-claim-output";
 import { getTemplatePdfFonts, TEMPLATE_PDF_FONT } from "../template-engine/template-pdf-fonts";
 import { CalculationRecordService } from "../interest-engine/calculation-record/calculation-record.service";
 import { TemplateEngineService } from "../template-engine/template-engine.service";
+import { assertPaymentOrderMatchesRequest } from "../template-engine/payment-order-parity";
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
 import { RateProviderService } from "../interest-engine/rates/rate-provider.service";
 
@@ -219,7 +220,7 @@ export class DocumentService {
       printed ? interestCutoffOf(printed) : "TAKIP_GUNU",
       actorUserId ?? identityAccess?.actorUserId,
     );
-    const unwrittenClaim = findUnwrittenClaim(caseData.dues ?? [], claimItems, caseData.principalAmount);
+    const unwrittenClaim = findUnwrittenClaim(caseData.dues ?? [], claimItems, caseData);
     // Üretilmeyecek belge kimlik erişim izi de bırakmasın diye alacaklı numarasından ÖNCE durulur
     if (printed && printed !== "IHBARNAME_89_2" && amounts.stop) throw amounts.stop.error; // 89/2 tutar basmaz
     if (printed && printed !== "IHBARNAME_89_2") {
@@ -334,9 +335,10 @@ export class DocumentService {
     if (!this.templateEngine) throw new BadRequestException("Takip talebindeki faiz isteği okunamadı; ödeme emri üretilmedi.");
     const path = await readPaymentOrderPath(this.prisma, caseId, tenantId);
     if (!path) throw new NotFoundException("Dosya bulunamadı");
-    const demand = await this.templateEngine.paymentOrderDemandOf(caseId, tenantId, actorUserId);
+    const request = await this.templateEngine.paymentOrderDemandOf(caseId, tenantId, actorUserId);
     const data = await this.printableDocumentData("PAYMENT_ORDER", caseId, tenantId, { actorUserId, document: 'ODEME_EMRI', format: 'PDF' });
-    const docDefinition = this.templateService.getPaymentOrderTemplate(data, path, demand);
+    assertPaymentOrderMatchesRequest(request.amounts, { ...data.amounts, interest: data.amounts.interest ?? null, expenses: data.amounts.expenses ?? 0 }); // soru 12-A
+    const docDefinition = this.templateService.getPaymentOrderTemplate(data, path, request.demand);
     return this.generatePdf(docDefinition);
   }
 

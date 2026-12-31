@@ -19,6 +19,7 @@ import {
   Globe,
   BarChart3,
   Calendar,
+  FileText,
   Percent,
   Shield,
   AlertTriangle,
@@ -69,6 +70,7 @@ const navigation: NavItem[] = [
   { name: "Raporlama Hiyerarşisi", href: "/settings/reporting-lines", icon: Users, disabled: false, adminOnly: true },
   { name: "Bildirim Merkezi", href: "/settings/notifications", icon: Bell, disabled: false },
   { name: "Faiz Oranları", href: "/settings/interest-rates", icon: Percent, disabled: false },
+  { name: "Belge Metinleri", href: "/settings/document-texts", icon: FileText, disabled: false },
   { name: "Büro Ayarları", href: "/settings/office", icon: Settings, disabled: false },
   { name: "İletişim Bilgileri", href: "/settings/office/contacts", icon: Settings, disabled: false },
 ];

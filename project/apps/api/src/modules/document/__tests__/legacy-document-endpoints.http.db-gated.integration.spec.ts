@@ -208,6 +208,12 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       ['işlemiş faiz tutarı kalemle girilmiş', ORANLI, [FAIZSIZ, ISLEMIS]],
     ])('%s: bugünkü gibi çıkar, faiz eklenmez', async (ad, data, items) => {
       const caseId = await seedCase(data, items);
+      if (items.includes(ISLEMIS)) {
+        // Soru 12-A: işlemiş faiz eski dosya satırlarında yoksa takip talebi durur; ödeme emri de tek başına çıkmaz
+        expect(await codes({ 'ödeme emri': legacy(caseId)['ödeme emri'] })).toEqual({ 'ödeme emri': 'TAKIP_UYAP_FARKI' });
+        await prisma.due.create({ data: { caseId, type: 'INTEREST', amount: 50, currency: 'TRY', dueDate: new Date('2026-02-01'), accruesInterest: false } as never });
+        await prisma.auditLog.deleteMany({ where: { tenantId, entityId: caseId } }); // fark kaydı ve avukat kararı kendi testinde ölçülür
+      }
       expect(await codes(legacy(caseId))).toEqual(each(legacy(caseId), 200));
       const interest = ad.startsWith('işlemiş') ? 50 : 0;
       expect(await amounts(caseId)).toMatchObject({ principal: 1000, interest, total: 1000 + interest });
@@ -447,11 +453,11 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       const sessiz = await template('TAKIP_TALEBI_SESSIZ', 'TAKIP_TALEBI', 'Tutar: {{principal}} TL');
       const digerTur = await template('SENTETIK_DILEKCE', 'DIGER', 'Alacağın 01.02.2026 tarihinden itibaren işleyecek yasal faizi ile birlikte tahsili');
       const emir = await template('ODEME_EMRI_SESSIZ', 'ODEME_EMRI', 'Asıl Alacak: {{principal}} TL\nİşlemiş Faiz: {{interest}} TL');
-      // Durumu yazılmamış asıl alacakta talep faizli, UYAP satırı faizsizdir: takip talebi şablonu önce farkla durur (soru 23-A)
+      // Durumu yazılmamış asıl alacakta talep faizli, UYAP satırı faizsizdir: takip talebi ve ödeme emri şablonu önce farkla durur (soru 23-A, 12-A)
       for (const [data, items, talep] of [[{}, [FAIZLI], KAPALI], [{}, [BELIRSIZ], 'TAKIP_UYAP_FARKI'], [{ principalAmount: 1000 }, [], KAPALI]] as Array<[object, object[], string]>) {
         const caseId = await seedCase({ ...data }, items as Array<Record<string, unknown>>);
         const calls = { kurulum: () => uret(caseId, kurulum), sessiz: () => uret(caseId, sessiz), digerTur: () => uret(caseId, digerTur), emir: () => uret(caseId, emir) };
-        expect(await codes(calls)).toEqual({ kurulum: talep, sessiz: talep, digerTur: KAPALI, emir: KAPALI });
+        expect(await codes(calls)).toEqual({ kurulum: talep, sessiz: talep, digerTur: KAPALI, emir: talep }); // emir: soru 12-A
       }
     });
 
