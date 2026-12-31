@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { checkDrawerIndex, type CheckDrawerRow } from './document-party';
 import { CLIENT_PENALTY_TYPES } from './template-case-classification';
 
 /**
@@ -23,11 +24,30 @@ export function assertDraftPenaltyWritten(items: ReadonlyArray<{ readonly type: 
   throw new BadRequestException({ code: CHECK_PENALTY_MISSING_CODE, message: `İstenen çek tazminatı taslağa yazılamadığı için metin üretilmedi. ${draftNotice}` });
 }
 
-/** Tazminat istenen dosyada ondan sorumlu olmayan bir borçlu (ciranta ya da keşideci dışındaki kişinin avalisti) da takip ediliyor mu? */
-/// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData().</remarks>
-export function needsPenaltyNote(items: ReadonlyArray<{ readonly type: string }>, debtors: ReadonlyArray<{ readonly debtorId: string; readonly role: string; readonly avalForDebtorId?: string | null }>): boolean {
+interface PenaltyDebtorRow extends CheckDrawerRow { readonly debtorId: string; readonly role: string; readonly avalForDebtorId?: string | null }
+interface PenaltyCheck { readonly drawerName?: string | null; readonly drawerIdentity?: string | null; readonly isBounced?: boolean | null }
+
+/**
+ * Tazminat istenen dosyada ondan sorumlu olmayan bir borçlu da takip ediliyor mu? Sorumlu olan yalnız çeki düzenleyen ile onun lehine aval
+ * verendir; ciranta, kefil, müşterek borçlu, lehdar ve düzenleyen olduğu belirlenemeyen borçlu değildir. Düzenleyen önce çekteki kayıttan,
+ * o belirlemiyorsa "keşideci" rolünden okunur; birden çok çekte borçlu hepsinden sorumlu olmalıdır. Tek borçlu asıl borçlu ya da
+ * keşideci olarak kayıtlıysa ayrım yapılacak kimse yoktur.
+ */
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData() ve resolveDraftInterest(), DocumentTemplateService.generateDocument().</remarks>
+export function needsPenaltyNote(items: ReadonlyArray<{ readonly type: string }>, debtors: readonly PenaltyDebtorRow[], checks: readonly PenaltyCheck[] = []): boolean {
   if (!hasCheckPenaltyItem(items)) return false;
-  const drawers = new Set(debtors.filter(({ role }) => role === 'KESIDECI').map(({ debtorId }) => debtorId));
-  const liable = new Set(debtors.filter((row) => row.role === 'KESIDECI' || (row.role === 'AVAL' && row.avalForDebtorId && drawers.has(row.avalForDebtorId))).map(({ debtorId }) => debtorId));
-  return debtors.some(({ role, debtorId }) => ['CIRANTA', 'AVAL'].includes(role) && !liable.has(debtorId));
+  if (debtors.length === 1 && ['KESIDECI', 'ASIL_BORCLU'].includes(debtors[0].role)) return false;
+  const byRole = debtors.filter(({ role }) => role === 'KESIDECI');
+  const bounced = checks.filter(({ isBounced }) => isBounced);
+  const penalised: readonly PenaltyCheck[] = bounced.length > 0 ? bounced : checks.length > 0 ? checks : [{}];
+  return penalised.some((check) => {
+    const index = checkDrawerIndex(debtors, check);
+    const drawers = new Set((index === null ? byRole : [debtors[index]]).map(({ debtorId }) => debtorId));
+    return debtors.some(({ debtorId, role, avalForDebtorId }) => !drawers.has(debtorId) && !(role === 'AVAL' && avalForDebtorId && drawers.has(avalForDebtorId)));
+  });
 }
+
+/** Çek tazminatının sorumlusunu yazamayan UYAP biçimi. */
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData() ve resolveDraftInterest().</remarks>
+export const penaltyUyapFormatError = (): BadRequestException =>
+  new BadRequestException({ code: 'CEK_TAZMINATI_UYAP_BICIMI_YOK', message: 'Çek tazminatı yalnız keşideci ile onun avalistinden istenebilir; bu biçim borçlular arasındaki ayrımı yazamıyor, belge üretilmedi. Metin, PDF ya da Word biçimini alın.' });

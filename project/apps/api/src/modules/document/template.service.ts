@@ -64,7 +64,7 @@ export interface DocumentData {
 @Injectable()
 export class TemplateService {
   // Ödeme Emri şablonu
-  getPaymentOrderTemplate(data: DocumentData, path: PaymentOrderPath = 'ILAMSIZ', demand = '', pledgeLines: readonly string[] = []): TDocumentDefinitions {
+  getPaymentOrderTemplate(data: DocumentData, path: PaymentOrderPath = 'ILAMSIZ', demand = '', pledgeLines: readonly string[] = [], heirs: ReadonlyArray<{ name: string; address: string }> = []): TDocumentDefinitions {
     const today = new Date().toLocaleDateString("tr-TR");
 
     return {
@@ -112,6 +112,11 @@ export class TemplateService {
           },
           layout: "noBorders",
         },
+        ...(heirs.length > 0 ? [
+          { text: "\n" },
+          { text: "MİRASÇILAR:", style: "label" }, // takip terekeye karşı (İİK m. 60/1, m. 58/2-2)
+          { table: { widths: ["30%", "70%"], body: heirs.flatMap(({ name, address }) => [["Ad Soyad:", name], ["Adres:", address]]) }, layout: "noBorders" },
+        ] : []),
         { text: "\n" },
 
         // Alacak bilgileri
@@ -135,43 +140,30 @@ export class TemplateService {
         ...(pledgeLines.length > 0 ? [{ text: "REHİN BİLGİSİ:", style: "label" }, ...pledgeLines.map((text) => ({ text }))] : []),
         { text: "\n\n" },
 
-        // Uyarı metni
-        { text: paymentOrderNotice(path).map((part) => ({ ...part })), style: "warning" },
-        { text: "\n\n" },
-
-        // İcra Dairesi Hesap Bilgileri
-        ...(data.executionOfficeDetails?.iban ? [
-          { text: "\n" },
-          { text: "İCRA DAİRESİ HESAP BİLGİLERİ:", style: "label" },
-          {
-            table: {
-              widths: ["30%", "70%"],
-              body: [
-                ...(data.executionOfficeDetails.bankName ? [["Banka:", `${data.executionOfficeDetails.bankName}${data.executionOfficeDetails.branchName ? ` - ${data.executionOfficeDetails.branchName}` : ''}`]] : []),
-                ...(data.executionOfficeDetails.iban ? [["IBAN:", data.executionOfficeDetails.iban]] : []),
-                ...(data.executionOfficeDetails.taxNumber ? [["Vergi No:", data.executionOfficeDetails.taxNumber]] : []),
-              ],
-            },
-            layout: "noBorders",
-          },
-        ] : []),
-        { text: "\n\n" },
-
-        // İmza (sayfa sonunda bölünmez)
+        // İhtar, daire hesabı ve imza tek parçadır: imza yeri son sayfaya metinsiz düşmez
         {
           unbreakable: true,
-          stack: [{
-          columns: [
-            { text: "" },
-            {
-              text: [
-                "İcra Müdürü\n\n\n",
-                "İmza - Mühür",
-              ],
-              alignment: "center",
-            },
+          stack: [
+            { text: paymentOrderNotice(path).map((part) => ({ ...part })), style: "warning" },
+            { text: "\n\n" },
+            ...(data.executionOfficeDetails?.iban ? [
+              { text: "\n" },
+              { text: "İCRA DAİRESİ HESAP BİLGİLERİ:", style: "label" },
+              {
+                table: {
+                  widths: ["30%", "70%"],
+                  body: [
+                    ...(data.executionOfficeDetails.bankName ? [["Banka:", `${data.executionOfficeDetails.bankName}${data.executionOfficeDetails.branchName ? ` - ${data.executionOfficeDetails.branchName}` : ''}`]] : []),
+                    ["IBAN:", data.executionOfficeDetails.iban],
+                    ...(data.executionOfficeDetails.taxNumber ? [["Vergi No:", data.executionOfficeDetails.taxNumber]] : []),
+                  ],
+                },
+                layout: "noBorders",
+              },
+            ] : []),
+            { text: "\n\n" },
+            { columns: [{ text: "" }, { text: ["İcra Müdürü\n\n\n", "İmza - Mühür"], alignment: "center" }] },
           ],
-          }],
         },
       ],
       styles: {

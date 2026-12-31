@@ -211,12 +211,14 @@ export class DocumentController {
     @Param("templateCode") templateCode: string,
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") userId: string,
+    @Query("caseDebtorId") caseDebtorId?: string, // haciz şablonunda belgenin ilgili olduğu borçlu
   ) {
     const content = await this.documentTemplateService.generateDocument(
       caseId,
       templateCode,
       tenantId,
       userId,
+      caseDebtorId,
     );
     const template =
       await this.documentTemplateService.findByCode(templateCode);

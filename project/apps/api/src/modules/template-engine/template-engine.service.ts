@@ -57,13 +57,14 @@ import {
 import { DISPUTE_DIFFERENCE_CODE, disputeMessage, TakipUyapDisputeService } from './takip-uyap-dispute.service';
 import { assertInterestCodesVerified, isUyapFileFormat, unverifiedInterestCodes } from './interest-code-gate';
 import { mixedInterestPendingError, mixedInterestPendingMessage, splitInterestDemand, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
-import { assertDraftPenaltyWritten, needsPenaltyNote } from './kambiyo-text-gate';
+import { assertDraftPenaltyWritten, hasCheckPenaltyItem, needsPenaltyNote, penaltyUyapFormatError } from './kambiyo-text-gate';
 import { assertClaimFullyWritten, findUnwrittenClaim, type UnwrittenClaim } from './unwritten-dues';
 import { interestDay, takipTalebiItems, type InterestDifference, type ItemDemand, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
 import { interestAmountsVerified } from './verified-interest-rate';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
 import { amountInWords } from './amount-in-words';
-import { BLANK_EXECUTION_NUMBER, checkDrawerIndex, debtorIdentityColumns, estateHeirsOf, executionOfficeTitle, fullAddressLine } from './document-party';
+import { companyAccusedWarning, companyDrawerComplaint, complaintCheckProblems, pickComplaintCheck } from './check-complaint-gate';
+import { BLANK_EXECUTION_NUMBER, checkDrawerIndex, debtorIdentityColumns, draftEstateError, estateHeirsOf, estateUyapFormatError, pickPetitionDebtors, executionOfficeTitle, fullAddressLine } from './document-party';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
@@ -198,6 +199,7 @@ export function extractEndorserNames(raw: unknown): string[] {
 }
 
 export interface TemplateInstrumentInfo {
+  id?: string;                  // Dosyadaki evrak kaydı (taslakta yok)
   type: 'CEK' | 'SENET' | 'BONO' | 'POLICE';
   serialNo?: string;            // Çek seri numarası
   instrumentNo?: string;        // Çek/Senet numarası
@@ -351,6 +353,8 @@ export interface GeneratedDocument {
   templateCode: string;
   /** Şablonun hangi takip yolu seçimine dayandığı; explicit=false → açık seçim yok (ilamsız varsayıldı) */
   selection?: ProceedingSelection;
+  /** Belge çıktı; kullanıcının göndermeden önce denetlemesi ya da tamamlaması gerekenler. */
+  warnings?: string[];
 }
 
 // UDF (UYAP Document Format) yapısı
@@ -736,6 +740,7 @@ export class TemplateEngineService {
       const amountText = amountInWords(Number(instrument.amount || 0), instrument.currency || 'TRY');
 
       return {
+        id: instrument.id,
         type: instrument.instrumentType || 'CEK',
         serialNo: instrument.serialNo,
         instrumentNo: instrument.serialNo, // kayıttaki tek numara alanı
@@ -776,10 +781,8 @@ export class TemplateEngineService {
     const printedSelection: ProceedingSelection =
       documentType === 'takip-talebi' && selection.kind === 'ILAMLI' && !courtInfo && mortgageDeedNature(pledges) ? { ...selection, kind: 'ILAMSIZ' } : selection;
     const executionPath = documentType ? filingExecutionPath(classificationSource) : caseRecord.executionPath || 'HACIZ';
-    const estateInfo = documentType === 'takip-talebi' ? estateHeirsOf(caseRecord.debtors, true) : undefined;
-    if (estateInfo && isUyapFileFormat(document!.format)) {
-      throw new BadRequestException({ code: 'TEREKE_UYAP_BICIMI_YOK', message: 'Takip terekeye karşı; mirasçıların bu biçimde nasıl yazılacağı doğrulanmadı, belge üretilmedi. Metin, PDF ya da Word biçimini alın.' });
-    }
+    const estateInfo = documentType ? estateHeirsOf(caseRecord.debtors, true) : undefined;
+    if (estateInfo && isUyapFileFormat(document!.format)) throw estateUyapFormatError();
     if (documentType && hasClaimItemRecords && rows.length === 0) {
       throw new BadRequestException({ code: NO_ACTIVE_CLAIM_CODE, message: NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE });
     }
@@ -879,7 +882,7 @@ export class TemplateEngineService {
       const missing = plan.required.filter((key) => !approved.has(key));
       if (missing.length > 0) throw textPendingError(missing);
     };
-    const penaltyNote = document && selection.kind === 'KAMBIYO_CEK' && needsPenaltyNote(claimItems, caseRecord.debtors) ? DOCUMENT_TEXTS.CEK_TAZMINATI_SORUMLUSU.parts.note : undefined;
+    const penaltyNote = document && needsPenaltyNote(claimItems, caseRecord.debtors, instrumentInfos.filter(({ type }) => type === 'CEK')) ? DOCUMENT_TEXTS.CEK_TAZMINATI_SORUMLUSU.parts.note : undefined;
     const fixedTexts: DocumentTextKey[] = [...(officialTextKey ? [officialTextKey] : []), ...(penaltyNote ? (['CEK_TAZMINATI_SORUMLUSU'] as const) : [])];
     const officialPending = fixedTexts.filter((key) => document!.preview || !approved.has(key));
     let fxClaim = document ? outputGates(printsInterest) : null;
@@ -887,9 +890,7 @@ export class TemplateEngineService {
     if (paymentOrderPath === 'KAMBIYO' && isUyapFileFormat(document!.format)) {
       throw new BadRequestException({ code: 'ODEME_EMRI_BELGE_KODU_YOK', message: 'Kambiyo yolundaki ödeme emrinin bu biçimdeki belge kodu doğrulanmadı; belge üretilmedi. Metin, PDF ya da Word biçimini alın.' });
     }
-    if (penaltyNote && isUyapFileFormat(document!.format)) {
-      throw new BadRequestException({ code: 'CEK_TAZMINATI_UYAP_BICIMI_YOK', message: 'Çek tazminatı yalnız keşideci ile onun avalistinden istenebilir; bu biçim borçlular arasındaki ayrımı yazamıyor, belge üretilmedi. Metin, PDF ya da Word biçimini alın.' });
-    }
+    if (penaltyNote && isUyapFileFormat(document!.format)) throw penaltyUyapFormatError();
     let writtenSplit = interestSplit;
     if (interestLines.length > 0) {
       const plan = filedInterestText({ filed, raw: { claims, interestInfo }, lines: interestLines, rows: filedRows, engine, split: interestSplit }, texts);
@@ -1305,15 +1306,15 @@ export class TemplateEngineService {
     return `Alacaklının takip talebindeki isteği: ${this.formatMoney(data.totals.total)} ${this.getCurrencySymbol(data.totals.currency)} ${text}`;
   }
 
-  /** Dosyanın ödeme emrine yazılacak faiz isteği ve takip talebinin tutarları; ödeme emrinin bütün kapılarından geçer. */
+  /** Dosyanın ödeme emrine yazılacak faiz isteği, takip talebinin tutarları ve terekede mirasçılar; ödeme emrinin bütün kapılarından geçer. */
   /// <remarks>
   /// Çağrıldığı yerler:
   /// - DocumentService.generatePaymentOrder() → GET /documents/case/:caseId/payment-order
   /// </remarks>
-  async paymentOrderDemandOf(caseId: string, tenantId?: string, actorUserId?: string): Promise<{ demand: string; amounts: PrintedClaimAmounts }> {
+  async paymentOrderDemandOf(caseId: string, tenantId?: string, actorUserId?: string): Promise<{ demand: string; amounts: PrintedClaimAmounts; heirs: Array<{ name: string; address: string }> }> {
     const data = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'odeme-emri', 'TEXT', undefined, actorUserId, true);
     const { currency, principal, interest, fees, total } = data.totals;
-    return { demand: [this.claimDemand(data), data.penaltyNote].filter(Boolean).join('\n\n'), amounts: { currency, principal, interest, expenses: fees, total } };
+    return { demand: [this.claimDemand(data), data.penaltyNote].filter(Boolean).join('\n\n'), amounts: { currency, principal, interest, expenses: fees, total }, heirs: data.estateInfo?.heirs ?? [] };
   }
 
   /** Karma dosyada faizli ve faizsiz kısım ayrı yazılır (soru 53-A); öteki dosyanın cümlesi aynen kalır. Ayrılamayan cümle basılmaz. */
@@ -1368,7 +1369,14 @@ export class TemplateEngineService {
    */
   async resolveDraftInterest(data: TemplateData, tenantId: string, documentType: CaseDocumentType = 'takip-talebi', format?: DocumentFormat): Promise<TemplateData> {
     const draft = this.normalizeClientDraft(data);
+    // Kayıtlı dosyanın tereke ve tazminat kapısı taslakta da geçerlidir (D04-Y09)
+    if (draft.debtors.some(({ type }) => String(type) === 'ESTATE')) throw isUyapFileFormat(format) ? estateUyapFormatError() : draftEstateError();
     const { totals, claimItems, proceedingSelection } = draft;
+    const checkDebtors = (data.cekFormationPreview?.debtors ?? []).map(({ tempId, role, avalForTempId }) => ({ debtorId: tempId, role, avalForDebtorId: avalForTempId }));
+    if (needsPenaltyNote(claimItems, checkDebtors) || (hasCheckPenaltyItem(claimItems) && checkDebtors.length < draft.debtors.length)) {
+      if (isUyapFileFormat(format)) throw penaltyUyapFormatError();
+      draft.penaltyNote = DOCUMENT_TEXTS.CEK_TAZMINATI_SORUMLUSU.parts.note;
+    }
     const demanded = data.interestInfo?.demanded !== false;
     const requested = demanded ? (data.interestInfo ?? {}) : { type: 'NO_INTEREST' };
     const interestInfo = await stopWithoutRate(async () => {
@@ -1400,6 +1408,7 @@ export class TemplateEngineService {
     return [
       ...(documentType === 'odeme-emri' ? [`ODEME_EMRI_${resolvePaymentOrderPath(draftPaymentOrderSource(data), selection)}` as const] : []),
       ...(documentType === 'icra-emri' ? [selection.kind === 'NAFAKA' ? ('ICRA_EMRI_NAFAKA' as const) : ('ICRA_EMRI_PARA' as const)] : []),
+      ...(data.penaltyNote ? (['CEK_TAZMINATI_SORUMLUSU'] as const) : []),
       ...(startsFrom === 'VADE' ? (['TASLAK_ISLEMIS_FAIZ'] as const) : []),
       ...(startsFrom === 'DATES' && new Set(startDates.map(({ date }) => date)).size > 1 ? (['FAIZ_VADELERI_FARKLI'] as const) : []),
     ];
@@ -1428,13 +1437,20 @@ export class TemplateEngineService {
     } else if (data.penaltyNote) {
       content = content.replace(/mahsup edilecektir\./, (end) => `${end} ${data.penaltyNote}`);
     }
+    if (data.penaltyNote && !content.includes(data.penaltyNote)) throw new BadRequestException({ code: 'SABLON_ALANI_BOS_KALDI', message: 'Belgede çek tazminatının kimden istendiğinin yazılacağı yer bulunamadı. Belge hazırlanmadı; bu durumu yazılım destek kişisine bildirin.' });
     content = this.replaceVariables(content, data);
     content = this.processLoops(content, data).replace(FX_MARK, () => fxLines.join('\n'));
     const pledge = data.collateralInfo?.lines ?? [];
     content = content.replace(PLEDGE_MARK, () => (pledge.length > 0 ? `\n\nREHİN BİLGİSİ   :\n${pledge.map((line) => `  ${line}`).join('\n')}` : ''));
     if (pledge.length > 0) content = content.replace(PLEDGE_HEADING, (_match, heading: string) => `${heading}\n\n${pledge.join('\n')}\n`);
     const heirs = data.estateInfo?.heirs ?? [];
-    if (heirs.length > 0) content = content.replace(/^(3-Takip terekeye [^\n]*:)\n/m, (_match, heading: string) => `${heading}\n\n${heirs.map(({ name, address }) => `${name}\n${address}`).join('\n\n')}\n`);
+    if (heirs.length > 0) {
+      const withoutHeirs = content;
+      content = content.replace(/^(3-Takip terekeye [^\n]*:)\n/m, (_match, heading: string) => `${heading}\n\n${heirs.map(({ name, address }) => `${name}\n${address}`).join('\n\n')}\n`);
+      // Ödeme ve icra emrinde ayrı madde yoktur: mirasçılar borçlunun hemen altına yazılır (İİK m. 60/1, m. 58/2-2)
+      if (content === withoutHeirs) content = content.replace(/^(?=(?:ALACAĞIN TUTARI|DAYANAK İLAM|NAFAKA ALACAĞI) +:)/m, () => `MİRASÇILAR      :\n${heirs.map(({ name, address }, index) => `  ${index + 1}. ${name}\n     Adres: ${address}`).join('\n')}\n\n`);
+      if (content === withoutHeirs) throw new BadRequestException({ code: 'SABLON_ALANI_BOS_KALDI', message: 'Belgede mirasçıların yazılacağı yer bulunamadı. Belge hazırlanmadı; bu durumu yazılım destek kişisine bildirin.' });
+    }
     if (/\{\{|\}\}/.test(content)) {
       throw new BadRequestException({ code: 'SABLON_ALANI_BOS_KALDI', message: 'Belgede doldurulamayan alan kaldı. Belge hazırlanmadı; bu durumu yazılım destek kişisine bildirin.' });
     }
@@ -3634,14 +3650,18 @@ NETİCE VE İSTEM : Yukarıda izah olunan ve re'sen dikkate alınacak nedenlerle
   /**
    * Karşılıksız Çek Şikayet Dilekçesi Oluştur
    */
-  generateKarsiliksizCekSikayet(data: TemplateData): GeneratedDocument {
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - TemplateEngineService.generateKarsiliksizCekSikayetFromCase()
+  /// </remarks>
+  generateKarsiliksizCekSikayet(data: TemplateData, drawerIsCompany = false): GeneratedDocument {
     const template = this.templates.get('KARSILIKSIZ_CEK_SIKAYET');
     if (!template) {
       throw new Error('Karşılıksız çek şikayet şablonu bulunamadı');
     }
     return {
       title: 'KARŞILIKSIZ ÇEK ŞİKAYET DİLEKÇESİ',
-      content: this.renderTemplate(template, data),
+      content: this.renderTemplate(drawerIsCompany ? { ...template, content: companyDrawerComplaint(template.content) } : template, data),
       format: 'text',
       templateCode: 'KARSILIKSIZ_CEK_SIKAYET'
     };
@@ -3657,11 +3677,12 @@ NETİCE VE İSTEM : Yukarıda izah olunan ve re'sen dikkate alınacak nedenlerle
   /// - TemplateEngineController.downloadKarsiliksizCekSikayet() → GET /template-engine/karsiliksiz-cek/case/:caseId/download
   /// - RelatedLawsuitsService.generateKarsiliksizCekSikayet() → ilgili dava şikayet dilekçesi üretimi
   /// </remarks>
-  async generateKarsiliksizCekSikayetFromCase(caseId: string, tenantId?: string, actorUserId?: string, format = 'TEXT'): Promise<GeneratedDocument> {
+  async generateKarsiliksizCekSikayetFromCase(caseId: string, tenantId?: string, actorUserId?: string, format = 'TEXT', instrumentId?: string): Promise<GeneratedDocument> {
     const caseData = await this.getCaseData(caseId, tenantId, { actorUserId, document: 'KARSILIKSIZ_CEK_SIKAYET', format });
     
     // Çek bilgisi kontrolü
-    if (!caseData.instrumentInfo || caseData.instrumentInfo.type !== 'CEK') {
+    const check = caseData.instrumentInfo?.type === 'CEK' ? pickComplaintCheck(caseData.instrumentInfos ?? [], instrumentId) : undefined;
+    if (!check) {
       // Y-1: iş kuralı reddi 500 değil 400'dür. Çek kaydı olduğu hâlde dilekçeye konu değilse "bulunamadı" denmez.
       const recordedChecks = await this.prisma.caseInstrument.count({ where: { caseId, instrumentType: 'CEK' } });
       throw new BadRequestException(
@@ -3671,32 +3692,36 @@ NETİCE VE İSTEM : Yukarıda izah olunan ve re'sen dikkate alınacak nedenlerle
       );
     }
     
-    const drawer = await this.complaintDrawerOf(caseId, tenantId!, caseData);
-    return this.withIdentityNotice(this.generateKarsiliksizCekSikayet({ ...caseData, debtors: [drawer] }), caseData);
+    const { drawer, isCompany, warnings } = await this.complaintDrawerOf(caseId, tenantId!, caseData.debtors, check);
+    const document = this.generateKarsiliksizCekSikayet({ ...caseData, instrumentInfo: check, instrumentInfos: [check], debtors: [drawer] }, isCompany);
+    return { ...this.withIdentityNotice(document, caseData), ...(warnings.length > 0 ? { warnings } : {}) };
   }
 
   /**
    * Şikâyet edilecek kişi çeki düzenleyendir (5941 s.K. m. 5): dosyanın ilk borçlusu sayılmaz. Suçun kurucu bilgileri (karşılıksızdır
-   * işlemi, dayanağı yazılı ibraz günü) ya da düzenleyen kayıtlı değilse dilekçe eksikleri söyleyerek durur.
+   * işlemi, dayanağı yazılı ve süresindeki ibraz günü) ya da düzenleyen kayıtlı değilse dilekçe eksikleri söyleyerek durur. Şirket çekinde sanık
+   * gerçek kişidir (m. 5/2); programda kayıtlı olmadığından yeri boş bırakılır ve kullanıcı uyarılır.
    */
   /// <remarks>Çağrıldığı yerler: TemplateEngineService.generateKarsiliksizCekSikayetFromCase().</remarks>
-  private async complaintDrawerOf(caseId: string, tenantId: string, { instrumentInfo: check, debtors }: TemplateData): Promise<TemplateData['debtors'][number]> {
+  private async complaintDrawerOf(caseId: string, tenantId: string, debtors: TemplateData['debtors'], check: TemplateInstrumentInfo): Promise<{ drawer: TemplateData['debtors'][number]; isCompany: boolean; warnings: string[] }> {
     const rows = await this.prisma.caseDebtor.findMany({
       where: { caseId, case: { tenantId }, lifecycleStatus: 'ACTIVE' },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], // getCaseData() ile aynı sıra
       select: { role: true, debtor: { select: { name: true, type: true, tckn: true, vkn: true, identityNo: true } } },
     });
-    const index = checkDrawerIndex(rows, check!);
+    const index = checkDrawerIndex(rows, check);
+    const problems = complaintCheckProblems(check);
     const missing = [
-      ...(check!.isBounced && check!.bounceDate ? [] : ['çek hakkında yapılan "karşılıksızdır işlemi" ve günü']),
-      ...(check!.presentationDate ? [] : ['çekin ibraz günü ve bu günün dayanağı']),
-      ...(check!.issueDate ? [] : ['çekin keşide günü']),
+      ...problems.missing,
       ...(index === null ? ['çeki düzenleyen kişi (borçlulardan hangisinin keşideci olduğu)'] : []),
+      ...(index !== null && rows[index].debtor.type === 'ESTATE' ? ['çeki düzenleyen kişi ölmüş (borçlu tereke olarak kayıtlı); ölen hakkında ceza şikâyeti hazırlanmaz'] : []),
     ];
     if (missing.length > 0) {
       throw new BadRequestException({ code: 'CEK_SIKAYETI_BILGISI_EKSIK', message: `Şikâyet dilekçesi hazırlanmadı. Dosyada eksik ya da çelişkili bilgi: ${missing.join('; ')}. Çek ve borçlu kaydını tamamlayıp yeniden deneyin.`, eksikler: missing });
     }
-    return debtors[index!];
+    const drawer = debtors[index!];
+    const isCompany = rows[index!].debtor.type !== 'INDIVIDUAL';
+    return { drawer, isCompany, warnings: [...(isCompany ? [companyAccusedWarning(drawer.name)] : []), ...problems.warnings] };
   }
 
   /**
@@ -3707,9 +3732,33 @@ NETİCE VE İSTEM : Yukarıda izah olunan ve re'sen dikkate alınacak nedenlerle
   /// - TemplateEngineController.downloadKarsiliksizCekSikayetWord() → GET /template-engine/karsiliksiz-cek/case/:caseId/word
   /// - RelatedLawsuitsService.generateKarsiliksizCekSikayetWord() → ilgili dava Word üretimi
   /// </remarks>
-  async generateKarsiliksizCekSikayetWord(caseId: string, tenantId?: string, actorUserId?: string): Promise<Buffer> {
-    const doc = await this.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, actorUserId, 'DOCX');
+  async generateKarsiliksizCekSikayetWord(caseId: string, tenantId?: string, actorUserId?: string, instrumentId?: string): Promise<Buffer> {
+    const doc = await this.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, actorUserId, 'DOCX', instrumentId);
     return this.textToWord(doc.content, doc.title);
+  }
+
+  // ==================== DİLEKÇELERİN TARAFLARI ====================
+
+  /** Dilekçenin borçlu tarafları; çok borçlu dosyada kullanıcının seçtikleri (D04-Y04). */
+  /// <remarks>
+  /// Çağrıldığı yerler: generateItirazinIptaliFromCase(), generateTasarrufunIptaliFromCase(), generateDolandiricilikSucDuyurusuFromCase()
+  /// </remarks>
+  private async petitionDebtorsOf(caseId: string, tenantId: string | undefined, debtors: TemplateData['debtors'], caseDebtorIds?: readonly string[]): Promise<TemplateData['debtors']> {
+    if (debtors.length < 2 && !caseDebtorIds?.length) return debtors;
+    const rows = await this.prisma.caseDebtor.findMany({
+      where: { caseId, case: { tenantId }, lifecycleStatus: 'ACTIVE' },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], // getCaseData() ile aynı sıra
+      select: { id: true, debtor: { select: { name: true } } },
+    });
+    return pickPetitionDebtors(rows, caseDebtorIds).map((index) => debtors[index]);
+  }
+
+  /** Dilekçe başlığındaki taraf bölümü: tek taraf numarasız, birden çoğu numaralı; her birinin adresi altında. */
+  /// <remarks>Çağrıldığı yerler: üç dilekçenin üreticisi.</remarks>
+  private petitionParties(parties: ReadonlyArray<{ name: string; address?: string }>, blankName: string, blankAddress: string, numbered = parties.length > 1): string {
+    const pad = ' '.repeat(18);
+    const rows = parties.length > 0 ? parties : [{ name: '', address: '' }];
+    return rows.map(({ name, address }, index) => (numbered ? `${index === 0 ? '' : pad}${index + 1}. ${name || blankName}\n${pad}   ${address || blankAddress}` : `${name || blankName}\n${pad}${address || blankAddress}`)).join('\n');
   }
 
   // ==================== İTİRAZIN İPTALİ DİLEKÇESİ ====================
@@ -3721,14 +3770,12 @@ NETİCE VE İSTEM : Yukarıda izah olunan ve re'sen dikkate alınacak nedenlerle
     return `
                               {{MAHKEME_ADI}}
 
-DAVACI          : {{DAVACI_ADI}}
-                  {{DAVACI_ADRES}}
+DAVACI          : {{DAVACI_TARAFI}}
                   
 VEKİLİ          : {{VEKIL_ADI}}
                   {{VEKIL_ADRES}}
                   
-DAVALI          : {{DAVALI_ADI}}
-                  {{DAVALI_ADRES}}
+DAVALI          : {{DAVALI_TARAFI}}
 
 KONU            : İtirazın iptali ve icra inkâr tazminatı talebidir.
 
@@ -3785,24 +3832,21 @@ karar verilmesini saygılarımızla arz ve talep ederiz. {{TARIH}}
   /// - TemplateEngineController.generateItirazinIptaliFromCase() → GET /template-engine/itirazin-iptali/case/:caseId
   /// - TemplateEngineController.previewItirazinIptali() → GET /template-engine/itirazin-iptali/case/:caseId/preview
   /// </remarks>
-  async generateItirazinIptaliFromCase(caseId: string, tenantId?: string): Promise<{ title: string; content: string }> {
+  async generateItirazinIptaliFromCase(caseId: string, tenantId?: string, caseDebtorIds?: readonly string[]): Promise<{ title: string; content: string }> {
     const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'PETITION', 'TEXT');
     
     const template = this.getItirazinIptaliTemplate();
     const today = new Date().toLocaleDateString('tr-TR');
     
-    const davaci = caseData.creditors[0];
-    const davali = caseData.debtors[0];
+    const davalilar = (await this.petitionDebtorsOf(caseId, tenantId, caseData.debtors, caseDebtorIds)).map((debtor) => ({ name: debtor.name, address: fullAddressLine(debtor) }));
     const vekil = caseData.lawyers[0];
     
     const content = template
       .replace('{{MAHKEME_ADI}}', () => `${caseData.executionOffice.city} ASLİYE HUKUK MAHKEMESİ'NE`)
-      .replace(/{{DAVACI_ADI}}/g, () => davaci?.name || '[DAVACI ADI]')
-      .replace('{{DAVACI_ADRES}}', () => davaci?.address || '[DAVACI ADRESİ]')
+      .replace('{{DAVACI_TARAFI}}', () => this.petitionParties(caseData.creditors, '[DAVACI ADI]', '[DAVACI ADRESİ]'))
       .replace(/{{VEKIL_ADI}}/g, () => vekil ? formatLawyerTitled(vekil.name, ' ') : '[VEKİL ADI]')
       .replace('{{VEKIL_ADRES}}', () => vekil?.address || '[VEKİL ADRESİ]')
-      .replace(/{{DAVALI_ADI}}/g, () => davali?.name || '[DAVALI ADI]')
-      .replace('{{DAVALI_ADRES}}', () => fullAddressLine(davali) || '[DAVALI ADRESİ]')
+      .replace('{{DAVALI_TARAFI}}', () => this.petitionParties(davalilar, '[DAVALI ADI]', '[DAVALI ADRESİ]'))
       .replace('{{DAVA_DEGERI}}', () => this.formatMoney(caseData.totals.total))
       .replace('{{ALACAK_TUTARI}}', () => this.formatMoney(caseData.totals.total))
       .replace(/{{ICRA_DAIRESI}}/g, () => caseData.executionOffice.name)
@@ -3824,8 +3868,8 @@ karar verilmesini saygılarımızla arz ve talep ederiz. {{TARIH}}
   /// Çağrıldığı yerler:
   /// - TemplateEngineController.downloadItirazinIptaliWord() → GET /template-engine/itirazin-iptali/case/:caseId/word
   /// </remarks>
-  async generateItirazinIptaliWord(caseId: string, tenantId?: string): Promise<Buffer> {
-    const doc = await this.generateItirazinIptaliFromCase(caseId, tenantId);
+  async generateItirazinIptaliWord(caseId: string, tenantId?: string, caseDebtorIds?: readonly string[]): Promise<Buffer> {
+    const doc = await this.generateItirazinIptaliFromCase(caseId, tenantId, caseDebtorIds);
     return this.textToWord(doc.content, doc.title);
   }
 
@@ -3839,16 +3883,14 @@ karar verilmesini saygılarımızla arz ve talep ederiz. {{TARIH}}
     return `
                               {{MAHKEME_ADI}}
 
-DAVACI          : {{DAVACI_ADI}}
-                  {{DAVACI_ADRES}}
+DAVACI          : {{DAVACI_TARAFI}}
                   
 VEKİLİ          : {{VEKIL_ADI}}
                   {{VEKIL_ADRES}}
                   
-DAVALILAR       : 1. {{DAVALI_1_ADI}} (Borçlu)
-                     {{DAVALI_1_ADRES}}
+DAVALILAR       : {{BORCLU_TARAFI}}
                   
-                  2. {{DAVALI_2_ADI}} (Tasarrufu Alan 3. Kişi)
+                  {{DAVALI_2_SIRA}}. {{DAVALI_2_ADI}} (Tasarrufu Alan 3. Kişi)
                      {{DAVALI_2_ADRES}}
 
 KONU            : Tasarrufun iptali talebidir. (İİK m. 277-284)
@@ -3906,24 +3948,23 @@ karar verilmesini saygılarımızla arz ve talep ederiz. {{TARIH}}
   /// - TemplateEngineController.generateTasarrufunIptaliFromCase() → GET /template-engine/tasarrufun-iptali/case/:caseId
   /// - TemplateEngineController.previewTasarrufunIptali() → GET /template-engine/tasarrufun-iptali/case/:caseId/preview
   /// </remarks>
-  async generateTasarrufunIptaliFromCase(caseId: string, tenantId?: string): Promise<{ title: string; content: string }> {
+  async generateTasarrufunIptaliFromCase(caseId: string, tenantId?: string, caseDebtorIds?: readonly string[]): Promise<{ title: string; content: string }> {
     const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'PETITION', 'TEXT');
     
     const template = this.getTasarrufunIptaliTemplate();
     const today = new Date().toLocaleDateString('tr-TR');
     
-    const davaci = caseData.creditors[0];
-    const davali1 = caseData.debtors[0];
+    const borclular = (await this.petitionDebtorsOf(caseId, tenantId, caseData.debtors, caseDebtorIds)).map((debtor) => ({ name: debtor.name, address: fullAddressLine(debtor) }));
     const vekil = caseData.lawyers[0];
     
     const content = template
       .replace('{{MAHKEME_ADI}}', () => `${caseData.executionOffice.city} ASLİYE HUKUK MAHKEMESİ'NE`)
-      .replace(/{{DAVACI_ADI}}/g, () => davaci?.name || '[DAVACI ADI]')
-      .replace('{{DAVACI_ADRES}}', () => davaci?.address || '[DAVACI ADRESİ]')
+      .replace('{{DAVACI_TARAFI}}', () => this.petitionParties(caseData.creditors, '[DAVACI ADI]', '[DAVACI ADRESİ]'))
       .replace(/{{VEKIL_ADI}}/g, () => vekil ? formatLawyerTitled(vekil.name, ' ') : '[VEKİL ADI]')
       .replace('{{VEKIL_ADRES}}', () => vekil?.address || '[VEKİL ADRESİ]')
-      .replace(/{{DAVALI_1_ADI}}/g, () => davali1?.name || '[BORÇLU ADI]')
-      .replace('{{DAVALI_1_ADRES}}', () => fullAddressLine(davali1) || '[BORÇLU ADRESİ]')
+      .replace('{{BORCLU_TARAFI}}', () => this.petitionParties(borclular.map(({ name, address }) => ({ name: `${name || '[BORÇLU ADI]'} (Borçlu)`, address })), '[BORÇLU ADI]', '[BORÇLU ADRESİ]', true))
+      .replace('{{DAVALI_2_SIRA}}', () => String(Math.max(borclular.length, 1) + 1))
+      .replace(/{{DAVALI_1_ADI}}/g, () => borclular.map(({ name }) => name).filter(Boolean).join(', ') || '[BORÇLU ADI]')
       .replace(/{{DAVALI_2_ADI}}/g, '[3. KİŞİ ADI]')
       .replace('{{DAVALI_2_ADRES}}', '[3. KİŞİ ADRESİ]')
       .replace(/{{DAVA_DEGERI}}/g, () => this.formatMoney(caseData.totals.total))
@@ -3947,8 +3988,8 @@ karar verilmesini saygılarımızla arz ve talep ederiz. {{TARIH}}
   /// Çağrıldığı yerler:
   /// - TemplateEngineController.downloadTasarrufunIptaliWord() → GET /template-engine/tasarrufun-iptali/case/:caseId/word
   /// </remarks>
-  async generateTasarrufunIptaliWord(caseId: string, tenantId?: string): Promise<Buffer> {
-    const doc = await this.generateTasarrufunIptaliFromCase(caseId, tenantId);
+  async generateTasarrufunIptaliWord(caseId: string, tenantId?: string, caseDebtorIds?: readonly string[]): Promise<Buffer> {
+    const doc = await this.generateTasarrufunIptaliFromCase(caseId, tenantId, caseDebtorIds);
     return this.textToWord(doc.content, doc.title);
   }
 
@@ -3961,14 +4002,12 @@ karar verilmesini saygılarımızla arz ve talep ederiz. {{TARIH}}
     return `
                     {{SAVCILIK_ADI}}
 
-ŞİKAYETÇİ       : {{SIKAYETCI_ADI}}
-                  {{SIKAYETCI_ADRES}}
+ŞİKAYETÇİ       : {{SIKAYETCI_TARAFI}}
                   
 VEKİLİ          : {{VEKIL_ADI}}
                   {{VEKIL_ADRES}}
                   
-ŞÜPHELİ         : {{SUPHELI_ADI}}
-                  {{SUPHELI_ADRES}}
+ŞÜPHELİ         : {{SUPHELI_TARAFI}}
 
 SUÇ             : Dolandırıcılık (TCK m. 157-158)
 
@@ -4020,24 +4059,22 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
   /// - TemplateEngineController.generateDolandiricilikFromCase() → GET /template-engine/dolandiricilik/case/:caseId
   /// - TemplateEngineController.previewDolandiricilik() → GET /template-engine/dolandiricilik/case/:caseId/preview
   /// </remarks>
-  async generateDolandiricilikSucDuyurusuFromCase(caseId: string, tenantId?: string): Promise<{ title: string; content: string }> {
+  async generateDolandiricilikSucDuyurusuFromCase(caseId: string, tenantId?: string, caseDebtorIds?: readonly string[]): Promise<{ title: string; content: string }> {
     const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'PETITION', 'TEXT');
     
     const template = this.getDolandiricilikSucDuyurusuTemplate();
     const today = new Date().toLocaleDateString('tr-TR');
     
-    const sikayetci = caseData.creditors[0];
-    const supheli = caseData.debtors[0];
+    const supheliler = (await this.petitionDebtorsOf(caseId, tenantId, caseData.debtors, caseDebtorIds)).map((debtor) => ({ name: debtor.name, address: fullAddressLine(debtor) }));
     const vekil = caseData.lawyers[0];
     
     const content = template
       .replace('{{SAVCILIK_ADI}}', () => `${caseData.executionOffice.city} CUMHURİYET BAŞSAVCILIĞI'NA`)
-      .replace(/{{SIKAYETCI_ADI}}/g, () => sikayetci?.name || '[ŞİKAYETÇİ ADI]')
-      .replace('{{SIKAYETCI_ADRES}}', () => sikayetci?.address || '[ŞİKAYETÇİ ADRESİ]')
+      .replace('{{SIKAYETCI_TARAFI}}', () => this.petitionParties(caseData.creditors, '[ŞİKAYETÇİ ADI]', '[ŞİKAYETÇİ ADRESİ]'))
       .replace(/{{VEKIL_ADI}}/g, () => vekil ? formatLawyerTitled(vekil.name, ' ') : '[VEKİL ADI]')
       .replace('{{VEKIL_ADRES}}', () => vekil?.address || '[VEKİL ADRESİ]')
-      .replace(/{{SUPHELI_ADI}}/g, () => supheli?.name || '[ŞÜPHELİ ADI]')
-      .replace('{{SUPHELI_ADRES}}', () => fullAddressLine(supheli) || '[ŞÜPHELİ ADRESİ]')
+      .replace('{{SUPHELI_TARAFI}}', () => this.petitionParties(supheliler, '[ŞÜPHELİ ADI]', '[ŞÜPHELİ ADRESİ]'))
+      .replace(/{{SUPHELI_ADI}}/g, () => supheliler.map(({ name }) => name).filter(Boolean).join(', ') || '[ŞÜPHELİ ADI]')
       .replace('{{SUC_TARIHI}}', '[SUÇ TARİHİ]')
       .replace(/{{ZARAR_TUTARI}}/g, () => this.formatMoney(caseData.totals.total))
       .replace('{{OLAY_OZETI}}', '[Olayın detaylı anlatımı]')
@@ -4056,8 +4093,8 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
   /// Çağrıldığı yerler:
   /// - TemplateEngineController.downloadDolandiricilikWord() → GET /template-engine/dolandiricilik/case/:caseId/word
   /// </remarks>
-  async generateDolandiricilikSucDuyurusuWord(caseId: string, tenantId?: string): Promise<Buffer> {
-    const doc = await this.generateDolandiricilikSucDuyurusuFromCase(caseId, tenantId);
+  async generateDolandiricilikSucDuyurusuWord(caseId: string, tenantId?: string, caseDebtorIds?: readonly string[]): Promise<Buffer> {
+    const doc = await this.generateDolandiricilikSucDuyurusuFromCase(caseId, tenantId, caseDebtorIds);
     return this.textToWord(doc.content, doc.title);
   }
 

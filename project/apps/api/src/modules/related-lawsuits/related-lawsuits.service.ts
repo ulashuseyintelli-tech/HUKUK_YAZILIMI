@@ -467,12 +467,13 @@ export class RelatedLawsuitsService implements OnModuleInit {
   /// - RelatedLawsuitsController.generateKarsiliksizCekSikayet() → GET /related-lawsuits/generate/karsiliksiz-cek/:caseId
   /// - RelatedLawsuitsController.previewKarsiliksizCekSikayet() → GET /related-lawsuits/generate/karsiliksiz-cek/:caseId/preview
   /// </remarks>
-  async generateKarsiliksizCekSikayet(caseId: string, tenantId: string, actorUserId: string): Promise<{
+  async generateKarsiliksizCekSikayet(caseId: string, tenantId: string, actorUserId: string, instrumentId?: string): Promise<{
     content: string;
     title: string;
     templateCode: string;
+    warnings?: string[];
   }> {
-    return this.templateEngine.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, actorUserId);
+    return this.templateEngine.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, actorUserId, 'TEXT', instrumentId);
   }
 
   /**
@@ -482,7 +483,7 @@ export class RelatedLawsuitsService implements OnModuleInit {
   /// Çağrıldığı yerler:
   /// - RelatedLawsuitsController.downloadKarsiliksizCekSikayetWord() → GET /related-lawsuits/generate/karsiliksiz-cek/:caseId/word
   /// </remarks>
-  async generateKarsiliksizCekSikayetWord(caseId: string, tenantId: string, actorUserId: string): Promise<Buffer> {
-    return this.templateEngine.generateKarsiliksizCekSikayetWord(caseId, tenantId, actorUserId);
+  async generateKarsiliksizCekSikayetWord(caseId: string, tenantId: string, actorUserId: string, instrumentId?: string): Promise<Buffer> {
+    return this.templateEngine.generateKarsiliksizCekSikayetWord(caseId, tenantId, actorUserId, instrumentId);
   }
 }

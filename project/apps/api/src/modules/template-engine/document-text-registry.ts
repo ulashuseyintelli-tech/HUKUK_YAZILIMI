@@ -141,7 +141,7 @@ export const DOCUMENT_TEXTS = define({
   CEK_TAZMINATI_SORUMLUSU: {
     version: '2026-12-31.1',
     title: 'Çek tazminatının kimden istendiği',
-    usedWhen: 'Çek tazminatı istenen dosyada ciranta ya da keşideci dışındaki bir kişinin avalisti de takip ediliyorsa; takip talebi ve ödeme emrinde',
+    usedWhen: 'Çek tazminatı istenen dosyada çeki düzenleyen ile onun avalisti dışında bir borçlu da (ciranta, kefil, müşterek borçlu, lehdar ya da düzenleyen olduğu belirlenemeyen borçlu) takip ediliyorsa; takip talebi ve ödeme emrinde',
     basis: 'TTK m. 783/3 ve m. 810; Yargıtay 12. HD, 2022/10853 E., 2023/3478 K.',
     parts: { note: 'Çek tazminatı yalnız çeki düzenleyen (keşideci) ile onun lehine aval veren borçludan istenmektedir; öteki borçlulardan istenmemektedir.' },
   },

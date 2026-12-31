@@ -11,8 +11,8 @@ import { assertActiveClaim, resolveDocumentAmounts } from "./document-amounts";
 import { keepAmountsCalculation, readCaseDocumentAmounts, type InterestCutoff } from "./case-document-amounts";
 import { TemplateService, DocumentData, DocumentParty } from "./template.service";
 import { addressRows } from "@/common/f03-read-fields";
-import { effectiveDebtorAddress } from "../debtor/address-verification-basis";
-import { debtorIdentityColumns, fullAddressLine, pickDocumentDebtor } from "../template-engine/document-party";
+import { debtorDocumentParty } from "./document-parties";
+import { pickDocumentDebtor } from "../template-engine/document-party";
 import { findUnwrittenClaim, unwrittenClaimMessage } from "../template-engine/unwritten-dues";
 import { TDocumentDefinitions } from "pdfmake/interfaces";
 import { resolveClientAddress } from "../client/client-address-resolver";
@@ -258,16 +258,6 @@ export class DocumentService {
       address: resolveClientAddress(client).line || undefined,
     }));
     if (creditors.length === 0) creditors.push({ name: "Alacaklı" });
-    // Adres, takip talebiyle aynı kuraldan: kayıtlı adres satırı; hiç satırı olmayan eski kayıtta borçlunun kendi alanı
-    const debtorParty = (row: (typeof caseData.debtors)[number]): DocumentParty => {
-      const address = effectiveDebtorAddress<any>(row as any, row.debtor.debtorAddresses).address;
-      const { identityNo, taxNo } = debtorIdentityColumns(row.debtor);
-      return {
-        name: row.debtor.name || "Borçlu",
-        identityNo: taxNo ?? identityNo,
-        address: (address ? fullAddressLine({ address: address.street, district: address.district, city: address.city }) : row.debtor.debtorAddresses?.length ? "" : (row.debtor.addresses as any)?.primary) || undefined,
-      };
-    };
 
     return {
       fileNumber: caseData.fileNumber,
@@ -286,8 +276,8 @@ export class DocumentService {
       creditor: { ...creditors[0], name: creditors.map(({ name }) => name).join(", ") },
       ...(identityNotice ? { identityNotice } : {}),
       creditors,
-      debtor: debtorParty(caseDebtor),
-      debtors: caseData.debtors.map(debtorParty),
+      debtor: debtorDocumentParty(caseDebtor),
+      debtors: caseData.debtors.map(debtorDocumentParty),
       lawyer: lawyer
         ? {
             name: `${lawyer.name} ${lawyer.surname}`,
@@ -370,7 +360,7 @@ export class DocumentService {
     const request = await this.templateEngine.paymentOrderDemandOf(caseId, tenantId, actorUserId);
     const data = await this.printableDocumentData("PAYMENT_ORDER", caseId, tenantId, { actorUserId, document: 'ODEME_EMRI', format: 'PDF' });
     assertPaymentOrderMatchesRequest(request.amounts, { ...data.amounts, interest: data.amounts.interest ?? null, expenses: data.amounts.expenses ?? 0 }); // soru 12-A
-    const docDefinition = this.templateService.getPaymentOrderTemplate(data, path, request.demand, pledge?.lines);
+    const docDefinition = this.templateService.getPaymentOrderTemplate(data, path, request.demand, pledge?.lines, request.heirs);
     return this.generatePdf(docDefinition);
   }
 

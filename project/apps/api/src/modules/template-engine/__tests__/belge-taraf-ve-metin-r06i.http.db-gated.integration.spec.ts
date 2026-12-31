@@ -3,6 +3,7 @@ import { INestApplication } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import * as AdmZip from 'adm-zip';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import * as request from 'supertest';
 import { metinOnayla } from '../../../../test/belge-metni-onayi';
 import { grantClientFinance } from '../../../../test/finance-access';
@@ -13,6 +14,7 @@ import { extractPdfText, readableDocumentText } from './pdf-text-extract';
 import { CaseModule } from '../../case/case.module';
 import { DebtorModule } from '../../debtor/debtor.module';
 import { DocumentModule } from '../../document/document.module';
+import { RelatedLawsuitsModule } from '../../related-lawsuits/related-lawsuits.module';
 import { TemplateEngineModule } from '../template-engine.module';
 
 /** Belgeler doğru kişiye, tam tarafla ve asıl nedenle çıkar (R06i, D04). Bütün veriler sentetiktir. */
@@ -72,13 +74,14 @@ const URL_ = resolveTestDatabaseUrl(process.env);
     const bk = async (k: string, ad: string, ek: object = {}) => { P[k] = (await db.debtor.create({ data: { tenantId, type: 'COMPANY', name: ad, ...ek } as never })).id; await db.debtorAddress.create({ data: { debtorId: P[k], street: `Gülşah Sokak No:1`, city: 'İstanbul', district: 'Üsküdar', fullText: 'Gülşah Sokak No:1' } as never }); };
     await bk('b1', 'BİRİNCİ Borçlu Ltd. Şti.', { vkn: '1112223334', identityNo: '1112223334' });
     await bk('b2', 'İKİNCİ Borçlu A.Ş.');
+    await bk('kisi', 'Sentetik Gerçek Kişi', { type: 'INDIVIDUAL' });
     await bk('dolar', 'Sentetik $& Ortakları $1 $$ Ltd.');
     await bk('tereke', 'Müteveffa Sentetik Kişi Terekesi', { type: 'ESTATE', deceasedName: 'Müteveffa Sentetik Kişi' });
     await db.estateHeir.create({ data: { debtorId: P.tereke, name: 'Mirasçı Şükriye Sentetik', address: 'Mirasçı Adresi 5', district: 'Bornova', city: 'İzmir' } as never });
     await bk('mirascisiz', 'Mirasçısız Sentetik Tereke', { type: 'ESTATE' });
     P.vekil = (await db.lawyer.create({ data: { tenantId, name: 'Çiğdem', surname: 'Örnekoğlu', barNumber: '12345', barCity: 'İzmir', address: 'Büro Adresi 1' } as never })).id;
     P.daire = (await db.executionOffice.create({ data: { tenantId, name: 'Sentetik 3. İcra Müdürlüğü', city: 'İzmir' } as never })).id;
-    app = await buildScopeApp(() => db, [CaseModule, TemplateEngineModule, DocumentModule, DebtorModule]);
+    app = await buildScopeApp(() => db, [CaseModule, TemplateEngineModule, DocumentModule, DebtorModule, RelatedLawsuitsModule]);
     app.useLogger(false);
   });
   afterAll(async () => { await app?.close(); await db?.$disconnect(); });
@@ -187,6 +190,7 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       expect(icerir((await eski(id)).metin, cumle)).toEqual([]);
       await db.documentTextApproval.create({ data: { ...(await db.documentTextApproval.findFirstOrThrow({ where: { tenantId, textKey: 'CEK_TAZMINATI_SORUMLUSU' } })), id: undefined, createdAt: undefined, decision: 'GERI_ALMA' } as never });
       for (const { code } of Object.values(await bicimler(id, 'takip-talebi'))) expect(code).toBe('FAIZ_METNI_ONAY_BEKLIYOR');
+      await metinOnayla(db, tenantId, admin, 'CEK_TAZMINATI_SORUMLUSU');
     });
   });
 
@@ -196,8 +200,8 @@ const URL_ = resolveTestDatabaseUrl(process.env);
     it('sanık çeki düzenleyendir; yalnız kayıtlı bilgi yazılır, tutar kendi para biriminde', async () => {
       const { id } = await dosya({ proceedingType: 'CAMBIO', currency: 'USD' }, [{ amount: 1234.5, currency: 'USD' }], { borclu: ['b1', 'b2'], senet: { ...cek, currency: 'USD' } });
       const { status, metin } = await sikayet(id);
-      expect({ status, sanik: /SANIK +: (.*)/.exec(metin)?.[1], keside: metin.includes('05.12.2025 keşide tarihli'), yazi: metin.includes('BinİkiyüzOtuzDört Amerikan Doları Elli Sent'), uydurma: /TANZİM EDİLDİĞİ|0,00 TRY|TRY lik|baskı tarihli|TCKN: \)|müvekkil şirket|Yargıtay/.test(metin) })
-        .toEqual({ status: 200, sanik: 'İKİNCİ Borçlu A.Ş.', keside: true, yazi: true, uydurma: false });
+      expect({ status, sanik: /SANIK +: \[TÜZEL KİŞİNİN .*\]\n +Çek hesabı sahibi tüzel kişi: İKİNCİ Borçlu A\.Ş\.\n/.test(metin), keside: metin.includes('05.12.2025 keşide tarihli'), yazi: metin.includes('BinİkiyüzOtuzDört Amerikan Doları Elli Sent'), uydurma: /TANZİM EDİLDİĞİ|0,00 TRY|TRY lik|baskı tarihli|TCKN: \)|müvekkil şirket|Yargıtay/.test(metin) })
+        .toEqual({ status: 200, sanik: true, keside: true, yazi: true, uydurma: false });
     });
     it.each([
       ['karşılıksız işlemi yok', { isBounced: false }, 'karşılıksızdır işlemi'], ['ibraz gününün dayanağı yok', { presentmentDateSource: null }, 'ibraz günü'], ['düzenleyen dosyada yok', { drawerName: 'Başka Sentetik Kişi' }, 'düzenleyen'],
@@ -239,5 +243,179 @@ const URL_ = resolveTestDatabaseUrl(process.env);
     expect(await yaz('2025-01-01')).toEqual([400, 'CEVAP_GUNU_GECERSIZ']);
     expect(await yaz('2030-01-01')).toEqual([400, 'CEVAP_GUNU_GECERSIZ']);
     expect((await yaz('2026-03-09'))[0]).toBe(201);
+  });
+
+  describe('kayıtlı şablon (D04-Y01)', () => {
+    const kod = (ad: string) => `${ad}_${s}`;
+    const uret = (id: string, ad: string, q = '') => oku(get(`/documents/case/${id}/generate/${kod(ad)}${q}`));
+    beforeAll(async () => {
+      const kaynak = readFileSync('prisma/seed-document-templates.ts', 'utf8');
+      for (const ad of ['TAKIP_TALEBI_GENEL', 'ODEME_EMRI_GENEL', 'HACIZ_BANKA', 'HACIZ_MAAS']) {
+        const [, category, templateContent] = new RegExp(`code: '${ad}'[\\s\\S]*?category: '([A-Z_]+)'[\\s\\S]*?templateContent: \`([\\s\\S]*?)\``).exec(kaynak)!;
+        await db.documentTemplate.create({ data: { code: kod(ad), name: ad, title: ad, category, templateContent, variables: [] } as never });
+      }
+    });
+
+    it('takip talebi ve ödeme emri bütün tarafları, borçlu adresini ve icra dosya numarasını yazar', async () => {
+      const { id } = await dosya({}, [{ amount: 777.43 }], { alacakli: ['a1', 'a2'], borclu: ['b1', 'b2'] });
+      for (const ad of ['TAKIP_TALEBI_GENEL', 'ODEME_EMRI_GENEL']) {
+        const { status, message, metin } = await uret(id, ad);
+        const [bas] = metin.split('ALACAĞIN');
+        expect({ ad, status, message, eksik: icerir(bas, 'BİRİNCİ Alacaklı A.Ş.', 'İKİNCİ Alacaklı Ltd. Şti.', 'BİRİNCİ Borçlu Ltd. Şti.', 'İKİNCİ Borçlu A.Ş.', '1112223334', 'DOSYA NO: 2026/43'), adres: metin.split('Gülşah Sokak No:1 / Üsküdar / İstanbul').length - 1, buro: metin.includes('BURO-') })
+          .toEqual({ ad, status: 200, message: '', eksik: [], adres: 2, buro: false });
+      }
+      const numarasiz = await dosya({ executionFileNumber: null }, [{ amount: 777.43 }]);
+      expect((await uret(numarasiz.id, 'TAKIP_TALEBI_GENEL')).metin).toContain('DOSYA NO: ....../......');
+    });
+
+    it('haciz müzekkeresi borçlu seçilmeden çıkmaz, seçilen borçluya yazılır', async () => {
+      const { id, cds } = await dosya({}, [{ amount: 777.43 }], { borclu: ['b1', 'b2'] });
+      for (const ad of ['HACIZ_BANKA', 'HACIZ_MAAS']) {
+        const yok = await get(`/documents/case/${id}/generate/${kod(ad)}`);
+        expect([yok.status, yok.body.code, yok.body.borclular]).toEqual([400, 'BORCLU_SECILMEDI', [{ id: cds[0], name: 'BİRİNCİ Borçlu Ltd. Şti.' }, { id: cds[1], name: 'İKİNCİ Borçlu A.Ş.' }]]);
+        const { status, metin } = await uret(id, ad, `?caseDebtorId=${cds[1]}`);
+        expect({ ad, status, eksik: icerir(metin, 'İKİNCİ Borçlu A.Ş.', '2026/43'), yanlis: metin.includes('BİRİNCİ Borçlu'), buro: metin.includes('BURO-') }).toEqual({ ad, status: 200, eksik: [], yanlis: false, buro: false });
+      }
+    });
+
+    it('şablonda yeri olmayan zorunlu bilgi (mirasçılar, tazminatın sorumlusu) varsa belge nedenini söyleyerek durur', async () => {
+      const tereke = await dosya({}, [{ amount: 777.43 }], { borclu: ['tereke'] });
+      const cekli = await dosya({ proceedingType: 'CAMBIO' }, [{ amount: 10000 }, { itemType: 'CHECK_PENALTY', amount: 1000, ad: 'Çek tazminatı' }], { borclu: [{ b: 'b1', role: 'KESIDECI' }, { b: 'b2', role: 'CIRANTA' }], senet: { instrumentType: 'CEK' } });
+      for (const [id, neden] of [[tereke.id, 'mirasçı'], [cekli.id, 'tazminat']]) {
+        const { code, message } = await uret(id, 'TAKIP_TALEBI_GENEL');
+        expect({ code, neden: message.includes(neden) ? neden : message }).toEqual({ code: 'DOCUMENT_TEMPLATE_NOT_SUITABLE', neden });
+      }
+    });
+  });
+
+  describe('çek tazminatının sorumlusu, bütün roller (D04-Y02)', () => {
+    const cumle = 'Çek tazminatı yalnız çeki düzenleyen (keşideci) ile onun lehine aval veren borçludan istenmektedir';
+    it.each([
+      ['KESIDECI', 'MUTESELSIL_KEFIL', null], ['KESIDECI', 'MUSETEREK_BORCLU', null], ['KESIDECI', 'LEHDAR', null], ['ASIL_BORCLU', 'ASIL_BORCLU', 'BİRİNCİ Borçlu Ltd. Şti.'],
+    ])('%s ile %s (çekteki düzenleyen: %s)', async (r1, r2, drawerName) => {
+      const { id } = await dosya({ proceedingType: 'CAMBIO' }, [{ amount: 10000 }, { itemType: 'CHECK_PENALTY', amount: 1000, ad: 'Çek tazminatı' }], { borclu: [{ b: 'b1', role: r1 }, { b: 'b2', role: r2 }], senet: { instrumentType: 'CEK', drawerName } });
+      for (const tur of ['takip-talebi', 'odeme-emri']) for (const [bicim, { status, metin, message }] of Object.entries(await bicimler(id, tur))) expect({ tur, bicim, status, message, eksik: icerir(metin, cumle) }).toEqual({ tur, bicim, status: 200, message: '', eksik: [] });
+      expect((await oku(get(`${T}/case/${id}/udf?type=takip-talebi`))).code).toBe('CEK_TAZMINATI_UYAP_BICIMI_YOK');
+    });
+  });
+
+  it('89/1 ihbarnamesine geç verilen cevap 89/3 ihbarnamesini engellemez (D04-Y03)', async () => {
+    const { id, cds } = await dosya({}, [{ amount: 777.43 }]);
+    const kisi = async (responseDate: string) => (await ucuncu(cds[0], { responseDate: day(responseDate) })).id;
+    const iste = (thirdPartyId: string) => oku(post(`/documents/case/${id}/ihbarname-89-3`, { name: 'Sentetik Banka', type: 'BANKA', firstIhbarnameDate: '02.03.2026', secondIhbarnameDate: '01.04.2026', thirdPartyId }));
+    const gec = await kisi('2026-03-25');
+    expect((await iste(gec)).status).toBe(201);
+    const sonraki = await post(`/third-parties/${gec}/send-next`);
+    expect([sonraki.status, sonraki.body.message ?? null, Boolean(sonraki.body.ihbarname89_3_date)]).toEqual([201, null, true]);
+    for (const suresinde of ['2026-03-09', '2026-04-08']) {
+      const thirdPartyId = await kisi(suresinde);
+      expect((await iste(thirdPartyId)).code).toBe('IHBARNAMEYE_CEVAP_VAR');
+      expect((await post(`/third-parties/${thirdPartyId}/send-next`)).status).toBe(400);
+    }
+  });
+
+  describe('dilekçelerde taraflar (D04-Y04)', () => {
+    it.each(['itirazin-iptali', 'tasarrufun-iptali', 'dolandiricilik'])('%s: bütün alacaklılar yazılır; çok borçluda kime karşı olduğu sorulur', async (yol) => {
+      const { id, cds } = await dosya({}, [{ amount: 777.43 }], { alacakli: ['a1', 'a2'], borclu: ['b1', 'b2'] });
+      const sor = await get(`${T}/${yol}/case/${id}`);
+      expect([sor.status, sor.body.code, sor.body.borclular?.length]).toEqual([400, 'BORCLU_SECILMEDI', 2]);
+      const biri = await oku(get(`${T}/${yol}/case/${id}?caseDebtorIds=${cds[1]}`));
+      expect({ status: biri.status, eksik: icerir(biri.metin, 'BİRİNCİ Alacaklı A.Ş.', 'İKİNCİ Alacaklı Ltd. Şti.', 'İkinci Cadde 22', 'İKİNCİ Borçlu A.Ş.'), yanlis: biri.metin.includes('BİRİNCİ Borçlu') }).toEqual({ status: 200, eksik: [], yanlis: false });
+      for (const uc of ['', '/word']) {
+        const hepsi = await oku(get(`${T}/${yol}/case/${id}${uc}?caseDebtorIds=${cds.join(',')}`));
+        expect({ uc, status: hepsi.status, eksik: icerir(hepsi.metin, 'BİRİNCİ Alacaklı A.Ş.', 'İKİNCİ Alacaklı Ltd. Şti.', 'BİRİNCİ Borçlu Ltd. Şti.', 'İKİNCİ Borçlu A.Ş.') }).toEqual({ uc, status: 200, eksik: [] });
+      }
+      const baska = await dosya({}, [{ amount: 5 }]);
+      expect((await oku(get(`${T}/${yol}/case/${id}?caseDebtorIds=${baska.cds[0]}`))).code).toBe('BORCLU_DOSYADA_YOK');
+    });
+  });
+
+  describe('karşılıksız çek şikâyeti, ikinci tur (D04-Y05, Y06, Y07)', () => {
+    const cek = { instrumentType: 'CEK', bankName: 'Sentetik Bank', bankBranch: 'Şube', drawerName: 'İKİNCİ Borçlu A.Ş.', isBounced: true, bounceDate: day('2025-12-12'), presentmentDate: day('2025-12-12'), presentmentDateSource: 'Sentetik banka yazısı' };
+    const cekli = async (ilk: object, ...digerleri: object[]) => {
+      const d = await dosya({ proceedingType: 'CAMBIO' }, [{ amount: 10000 }], { borclu: ['b1', 'b2', 'kisi'], senet: { ...cek, serialNo: 'CEK-A', ...ilk } });
+      for (const ek of digerleri) await db.caseInstrument.create({ data: { tenantId, caseId: d.id, amount: 5000, currency: 'TRY', issueDate: day('2025-12-05'), ...cek, serialNo: 'CEK-B', ...ek } as never });
+      return d;
+    };
+    const yollar = (id: string) => [`${T}/karsiliksiz-cek/case/${id}`, `/related-lawsuits/generate/karsiliksiz-cek/${id}`];
+
+    it('iki karşılıksız çekte hangisi olduğu sorulur, seçilen çek yazılır; ilk çek ödenmişse ikincisi esas alınır (Y05)', async () => {
+      const { id } = await cekli({}, { drawerName: 'Sentetik Gerçek Kişi' });
+      for (const yol of yollar(id)) {
+        const sor = await get(yol);
+        expect([sor.status, sor.body.code, sor.body.cekler?.map((c: { serialNo: string }) => c.serialNo)]).toEqual([400, 'CEK_SECILMEDI', ['CEK-A', 'CEK-B']]);
+        const { body, status } = await get(`${yol}?instrumentId=${sor.body.cekler[1].id}`);
+        const metin = (body.document ?? body).content;
+        expect({ status, a: metin.includes('CEK-A'), b: metin.includes('"CEK-B"'), tutar: metin.includes('5.000,00'), sanik: /SANIK +: (.*)/.exec(metin)?.[1] }).toEqual({ status: 200, a: false, b: true, tutar: true, sanik: 'Sentetik Gerçek Kişi' });
+        expect((await oku(get(`${yol}/word?instrumentId=${sor.body.cekler[1].id}`))).metin).toContain('CEK-B');
+      }
+      const ters = await cekli({ isBounced: false, bounceDate: null }, {});
+      const sonuc = await oku(get(yollar(ters.id)[0]));
+      expect([sonuc.status, sonuc.metin.includes('"CEK-B"')]).toEqual([200, true]);
+    });
+
+    it.each([
+      ['ibraz on ay sonra', { presentmentDate: day('2026-10-05'), bounceDate: day('2026-10-05') }, 'ibraz süresi'], ['ibraz keşide gününden önce', { presentmentDate: day('2025-12-01'), bounceDate: day('2025-12-01') }, 'düzenleme gününden önce'],
+      ['muhatap banka boş', { bankName: null, bankBranch: null }, 'muhatap banka'], ['karşılıksız işlemi ibrazdan önce', { bounceDate: day('2025-12-10') }, 'karşılıksızdır işlemi'],
+    ])('%s: dilekçe nedeniyle durur (Y06)', async (_ad, extra, neden) => {
+      const { code, message } = await oku(get(yollar((await cekli(extra)).id)[0]));
+      expect({ code, neden: message.includes(neden) ? neden : message }).toEqual({ code: 'CEK_SIKAYETI_BILGISI_EKSIK', neden });
+    });
+
+    it('on günü aşan ibrazda dilekçe sürenin çekin ödeneceği yere bağlı olduğunu bildirir (Y06)', async () => {
+      const uyari = async (extra: object) => (await get(yollar((await cekli({ drawerName: 'Sentetik Gerçek Kişi', ...extra })).id)[1])).body.document;
+      expect((await uyari({})).warnings).toBeUndefined();
+      expect((await uyari({ presentmentDate: day('2026-01-05'), bounceDate: day('2026-01-05') })).warnings).toEqual([expect.stringContaining('on gün')]);
+    });
+
+    it('şirket çekinde sanık şirket değil, yazılması istenen gerçek kişidir (Y07)', async () => {
+      const { body: { document } } = await get(yollar((await cekli({})).id)[1]);
+      expect(/SANIK +: (.*)/.exec(document.content)?.[1]).toContain('[');
+      expect({ sirketSanik: /(SANIK +: |Sanık )İKİNCİ Borçlu/.test(document.content), eksik: icerir(document.content, 'İKİNCİ Borçlu A.Ş.', '5941 sayılı Kanun m. 5/2'), uyari: document.warnings?.[0]?.includes('gerçek kişi') }).toEqual({ sirketSanik: false, eksik: [], uyari: true });
+      const gercek = await oku(get(yollar((await cekli({ drawerName: 'Sentetik Gerçek Kişi' })).id)[0]));
+      expect(/SANIK +: (.*)/.exec(gercek.metin)?.[1]).toBe('Sentetik Gerçek Kişi');
+    });
+  });
+
+  it('terekeye karşı ödeme emri mirasçıları yazar, UYAP biçiminde ve mirasçı kaydı yokken durur (D04-Y08)', async () => {
+    const { id } = await dosya({}, [{ amount: 777.43 }], { borclu: ['tereke'] });
+    for (const [bicim, { status, metin }] of Object.entries({ ...(await bicimler(id, 'odeme-emri')), eski: await eski(id) })) expect({ bicim, status, eksik: icerir(metin, 'Mirasçı Şükriye Sentetik', 'Mirasçı Adresi 5 / Bornova / İzmir') }).toEqual({ bicim, status: 200, eksik: [] });
+    for (const uc of ['udf', 'xml']) expect((await oku(get(`${T}/case/${id}/${uc}?type=odeme-emri`))).code).toBe('TEREKE_UYAP_BICIMI_YOK');
+    const yok = await dosya({}, [{ amount: 777.43 }], { borclu: ['mirascisiz'] });
+    for (const { code } of [...Object.values(await bicimler(yok.id, 'odeme-emri')), await eski(yok.id)]) expect(code).toBe('MIRASCI_BILGISI_EKSIK');
+  });
+
+  describe('dosyasız taslak (D04-Y09)', () => {
+    const taslak = (o: object) => ({
+      fileNumber: 'T-1', subCategory: 'GENEL', executionPath: 'HACIZ', caseType: 'GENERAL_EXECUTION', filingDate: '2026-02-01', executionOffice: { name: 'Sentetik 3. İcra Müdürlüğü', city: 'İzmir' }, creditors: [{ type: 'COMPANY', name: 'Taslak Alacaklı', address: 'Adres A' }], lawyers: [{ name: 'Çiğdem Örnekoğlu', barNumber: '1', barCity: 'İzmir' }],
+      debtors: [{ type: 'COMPANY', name: 'BİRİNCİ Taslak Borçlu', role: 'KESIDECI', address: 'Sok 1' }, { type: 'COMPANY', name: 'İKİNCİ Taslak Borçlu', role: 'CIRANTA', address: 'Sok 2' }], claimItems: [{ type: 'PRINCIPAL', description: 'Asıl', amount: 10000, currency: 'TRY' }], totals: { principal: 10000, interest: 0, fees: 0, total: 10000, currency: 'TRY' }, interestInfo: { type: 'NO_INTEREST', demanded: false }, ...o,
+    });
+    const iste = async (uc: string, govde: object) => ({ uc, ...(await oku(post(`${T}/takip-talebi${uc}`, govde))) });
+    const metinler = ['', '/pdf', '/word']; const uyap = ['/xml', '/udf'];
+
+    it('çek tazminatının kimden istendiği yazılır; UYAP biçimi durur', async () => {
+      const govde = taslak({ subCategory: 'CEK', caseType: 'CHECK', cekFormationPreview: { instruments: [{ amount: 10000, currency: 'TRY', isBounced: true, bounceDate: '2026-01-20' }], debtors: [{ tempId: 'd-1', role: 'KESIDECI' }, { tempId: 'd-2', role: 'CIRANTA' }] } });
+      for (const uc of metinler) { const { status, metin } = await iste(uc, govde); expect({ uc, ok: status < 300, eksik: icerir(metin, 'Çek tazminatı yalnız çeki düzenleyen (keşideci) ile onun lehine aval veren borçludan istenmektedir') }).toEqual({ uc, ok: true, eksik: [] }); }
+      for (const uc of uyap) expect((await iste(uc, govde)).code).toBe('CEK_TAZMINATI_UYAP_BICIMI_YOK');
+    });
+
+    it('terekeye karşı taslak, mirasçı bilgisi taşımadığı için hiçbir biçimde çıkmaz', async () => {
+      const govde = taslak({ debtors: [{ type: 'ESTATE', name: 'Sentetik Tereke', role: 'ASIL_BORCLU', address: 'Sok 1' }] });
+      for (const uc of metinler) expect(await iste(uc, govde)).toMatchObject({ uc, code: 'MIRASCI_BILGISI_EKSIK' });
+      for (const uc of uyap) expect(await iste(uc, govde)).toMatchObject({ uc, code: 'TEREKE_UYAP_BICIMI_YOK' });
+    });
+  });
+
+  it('eski ödeme emri çıktısında imza yeri ihtar metniyle aynı sayfadadır (D04-Y10)', async () => {
+    const senet = { instrumentType: 'CEK' };
+    const dosyalar = [
+      await dosya({}, [{ amount: 777.43 }], { alacakli: ['a1', 'a2'], borclu: ['b1', 'b2'] }),
+      await dosya({ proceedingType: 'CAMBIO' }, [{ amount: 10000 }, { itemType: 'CHECK_PENALTY', amount: 1000, ad: 'Çek tazminatı' }], { borclu: [{ b: 'b1', role: 'KESIDECI' }, { b: 'b2', role: 'CIRANTA' }], senet }),
+    ];
+    for (const { id } of dosyalar) {
+      const { pages } = extractPdfText((await get(`/documents/case/${id}/payment-order`).responseType('blob')).body as Buffer);
+      const son = pages.findIndex((sayfa) => sayfa.includes('İmza-Mühür'));
+      expect({ son, ihtar: pages.map((sayfa) => sayfa.includes('ihtarolunur')) }).toEqual({ son: pages.length - 1, ihtar: pages.map((_, sayfa) => sayfa === pages.length - 1) });
+    }
   });
 });

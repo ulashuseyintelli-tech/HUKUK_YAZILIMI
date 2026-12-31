@@ -54,11 +54,21 @@ export function executionOfficeTitle(office: { name?: string | null; city?: stri
 
 export interface EstateInfo { deceasedName: string; heirs: Array<{ name: string; address: string }> }
 
+/** Mirasçıların nasıl yazılacağı doğrulanmamış UYAP biçimi. */
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData() ve resolveDraftInterest().</remarks>
+export const estateUyapFormatError = (): BadRequestException =>
+  new BadRequestException({ code: 'TEREKE_UYAP_BICIMI_YOK', message: 'Takip terekeye karşı; mirasçıların bu biçimde nasıl yazılacağı doğrulanmadı, belge üretilmedi. Metin, PDF ya da Word biçimini alın.' });
+
+/** Kaydedilmemiş taslak mirasçı bilgisi taşımaz: terekeye karşı taslak, mirasçısız basılmak yerine durur. */
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.resolveDraftInterest().</remarks>
+export const draftEstateError = (): BadRequestException =>
+  new BadRequestException({ code: 'MIRASCI_BILGISI_EKSIK', message: 'Taslak üretilmedi: takip terekeye karşı ve kaydedilmemiş taslak mirasçıların adını ve adresini taşımaz. Mirasçıları borçlu kaydına girip dosyayı kaydedin, belgeyi dosyadan alın.' });
+
 /**
- * Terekeye karşı takipte mirasçılar (takip talebi 3. madde). Dosyada tereke borçlusu yoksa undefined; mirasçısı ya da adresi kayıtlı
+ * Terekeye karşı takipte mirasçılar (takip talebi 3. madde; ödeme ve icra emri aynı kayıtları taşır, İİK m. 60/1). Dosyada tereke borçlusu yoksa undefined; mirasçısı ya da adresi kayıtlı
  * değilse madde boş basılmaz, belge durur (İİK m. 58/2-2).
  *
- * <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData().</remarks>
+ * <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData() (takip talebi, ödeme emri, icra emri).</remarks>
  */
 export function estateHeirsOf(debtors: ReadonlyArray<any>, required: boolean): EstateInfo | undefined {
   const estates = debtors.map((row) => row.debtor).filter((debtor) => debtor?.type === 'ESTATE');
@@ -72,7 +82,7 @@ export function estateHeirsOf(debtors: ReadonlyArray<any>, required: boolean): E
   if (incomplete && required) {
     throw new BadRequestException({
       code: 'MIRASCI_BILGISI_EKSIK',
-      message: 'Belge üretilmedi: takip terekeye karşı; mirasçıların adı ve adresi takip talebinde yazılmak zorunda. Borçlu kaydında mirasçıları adresleriyle girin.',
+      message: 'Belge üretilmedi: takip terekeye karşı; mirasçıların adı ve adresi takip belgelerinde yazılmak zorunda. Borçlu kaydında mirasçıları adresleriyle girin.',
     });
   }
   return { deceasedName: estates.map((debtor) => debtor.deceasedName || debtor.name).filter(Boolean).join(', '), heirs };
@@ -82,18 +92,37 @@ export function estateHeirsOf(debtors: ReadonlyArray<any>, required: boolean): E
  * Tek borçluya ilişkin belgede (89 ihbarnamesi, haciz müzekkeresi, satış ve alacak haczi talebi) borçlu. Dosyada birden çok borçlu varken
  * hangisi olduğu bildirilmemişse ilki seçilmez, belge durur.
  *
- * <remarks>Çağrıldığı yerler: DocumentService.prepareDocumentData().</remarks>
+ * <remarks>Çağrıldığı yerler: DocumentService.prepareDocumentData(), DocumentTemplateService.prepareVariablesFromCase().</remarks>
  */
-export function pickDocumentDebtor<T extends { id: string }>(active: readonly T[], caseDebtorId?: string): T {
+export function pickDocumentDebtor<T extends { readonly id: string; readonly debtor?: { readonly name?: string | null } | null }>(active: readonly T[], caseDebtorId?: string): T {
   if (caseDebtorId) {
     const found = active.find(({ id }) => id === caseDebtorId);
     if (!found) throw new BadRequestException({ code: 'BORCLU_DOSYADA_YOK', message: 'Belge üretilmedi: seçilen borçlu bu dosyanın etkin borçlusu değil.' });
     return found;
   }
   if (active.length > 1) {
-    throw new BadRequestException({ code: 'BORCLU_SECILMEDI', message: 'Belge üretilmedi: dosyada birden çok borçlu var ve belgenin hangisi için istendiği bildirilmedi. Belgeyi ilgili borçlunun sayfasından alın.' });
+    throw new BadRequestException({ code: 'BORCLU_SECILMEDI', message: 'Belge üretilmedi: dosyada birden çok borçlu var ve belgenin hangisi için istendiği bildirilmedi. Borçluyu seçin ya da belgeyi ilgili borçlunun sayfasından alın.', borclular: debtorChoices(active) });
   }
   return active[0];
+}
+
+interface DebtorChoiceRow { readonly id: string; readonly debtor?: { readonly name?: string | null } | null }
+/** Ekranın seçim listesi. */
+const debtorChoices = (rows: readonly DebtorChoiceRow[]) => rows.map(({ id, debtor }) => ({ id, name: debtor?.name ?? '' }));
+
+/**
+ * Dava ve suç duyurusu dilekçesinin borçlu tarafları (dosyadaki sıralarıyla). Birden çok borçluda dilekçenin kime karşı olduğu (itiraz
+ * eden, tasarrufta bulunan, şikâyet edilen) dosyadan bilinemez: ilki seçilmez, sorulur; birden çoğu seçilebilir.
+ */
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.petitionDebtorsOf().</remarks>
+export function pickPetitionDebtors(active: readonly DebtorChoiceRow[], caseDebtorIds: readonly string[] = []): number[] {
+  if (caseDebtorIds.some((id) => !active.some((row) => row.id === id))) {
+    throw new BadRequestException({ code: 'BORCLU_DOSYADA_YOK', message: 'Dilekçe hazırlanmadı: seçilen borçlu bu dosyanın etkin borçlusu değil.' });
+  }
+  if (caseDebtorIds.length === 0 && active.length > 1) {
+    throw new BadRequestException({ code: 'BORCLU_SECILMEDI', message: 'Dilekçe hazırlanmadı: dosyada birden çok borçlu var ve dilekçenin kime ya da kimlere karşı olduğu bildirilmedi. Borçluyu ya da borçluları seçin.', borclular: debtorChoices(active) });
+  }
+  return active.flatMap(({ id }, index) => (caseDebtorIds.length === 0 || caseDebtorIds.includes(id) ? [index] : []));
 }
 
 const matchKey = (value: unknown) => String(value ?? '').toLocaleLowerCase('tr-TR').replace(/[^\p{L}\p{N}]/gu, '');

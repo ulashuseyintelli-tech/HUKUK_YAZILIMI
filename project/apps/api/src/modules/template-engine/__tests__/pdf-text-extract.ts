@@ -39,6 +39,8 @@ export interface PdfTextExtraction {
   pageWidth: number;
   /** words birleşimi (boşluksuz) */
   text: string;
+  /** Sayfa sayfa aynı metin (boşluksuz) */
+  pages: string[];
   fonts: PdfFontInfo[];
   pageCount: number;
   /** Gömülü TrueType yazı tipi dosyası (`/FontFile2`) sayısı */
@@ -152,11 +154,13 @@ export function extractPdfText(pdf: Buffer): PdfTextExtraction {
 
   const words: string[] = [];
   const placed: PlacedWord[] = [];
+  const pages: string[] = [];
   for (const o of objects) {
     if (!o.stream) continue;
     const content = o.stream.toString('latin1');
     if (!/\bBT\b/u.test(content) || !/\bTf\b/u.test(content)) continue; // yalnız metin içeren sayfa içerik akışları
     let current: { cmap: Map<number, string> | null; widths: Map<number, number> | null } | undefined;
+    const firstWord = words.length;
     let size = 0;
     let x = 0;
     // Tm: `1 0 0 1 x y Tm` (pdfmake her kelimeyi ayrı BT bloğunda konumlar) · Tf: `/F2 10 Tf` · TJ / Tj: metin
@@ -204,6 +208,7 @@ export function extractPdfText(pdf: Buffer): PdfTextExtraction {
         }
       }
     }
+    pages.push(stripWhitespace(words.slice(firstWord).join('')));
   }
 
   const infos = [...fontById.values()].map((f) => f.info);
@@ -213,6 +218,7 @@ export function extractPdfText(pdf: Buffer): PdfTextExtraction {
     placed,
     pageWidth: mediaBox ? Number(mediaBox[1]) : 0,
     text: stripWhitespace(words.join('')),
+    pages,
     fonts: infos,
     pageCount: (pdf.toString('latin1').match(/\/Type\s*\/Page(?![s\w])/gu) ?? []).length,
     embeddedFontFiles: (pdf.toString('latin1').match(/\/FontFile2\b/gu) ?? []).length,

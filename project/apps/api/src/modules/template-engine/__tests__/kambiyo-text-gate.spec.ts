@@ -25,6 +25,20 @@ describe('çek / senet takip talebinin sabit cümlesi', () => {
     expect(needsPenaltyNote([{ type: 'PRINCIPAL' }], [kesideci, ciranta])).toBe(false);
   });
 
+  it('sorumlu olmayan her rol sayılır; düzenleyen önce çekteki kayıttan okunur (D04-Y02)', () => {
+    const ceza = [{ type: 'CHECK_PENALTY' }];
+    const kisi = (debtorId: string, role: string, name = `Sentetik ${debtorId}`) => ({ debtorId, role, debtor: { name } });
+    const kesideci = kisi('k', 'KESIDECI');
+    for (const role of ['MUTESELSIL_KEFIL', 'ADI_KEFIL', 'MUSETEREK_BORCLU', 'LEHDAR', 'ASIL_BORCLU', 'MIRASCI']) expect([role, needsPenaltyNote(ceza, [kesideci, kisi('b', role)])]).toEqual([role, true]);
+    const iki = [kisi('a', 'ASIL_BORCLU'), kisi('b', 'ASIL_BORCLU')];
+    expect([needsPenaltyNote(ceza, iki), needsPenaltyNote(ceza, iki, [{ drawerName: 'Sentetik a' }])]).toEqual([true, true]);
+    expect([needsPenaltyNote(ceza, [iki[0]]), needsPenaltyNote(ceza, [kesideci], [{ drawerName: 'Başka yazım' }]), needsPenaltyNote(ceza, [kisi('c', 'CIRANTA')])]).toEqual([false, false, true]);
+    // iki keşideci, iki ayrı çek: her biri yalnız kendi çekinin tazminatından sorumludur; ödenmiş çek sayılmaz
+    const ikiKesideci = [kesideci, kisi('m', 'KESIDECI')];
+    const cekler = [{ drawerName: 'Sentetik k', isBounced: true }, { drawerName: 'Sentetik m', isBounced: true }];
+    expect([needsPenaltyNote(ceza, ikiKesideci), needsPenaltyNote(ceza, ikiKesideci, cekler), needsPenaltyNote(ceza, [kesideci, kisi('b', 'CIRANTA')], [{ ...cekler[0] }, { drawerName: 'Sentetik b', isBounced: false }])]).toEqual([false, true, true]);
+  });
+
   it('ayrılmış cümlede senedin başlangıcı "vade tarihi" kalır', () => {
     const text = 'senet alacağının icra gideri, vek.ücr. ve vade tarihinden itibaren asıl alacağa işleyecek değişen oranlarda ticari faizi ile tahsili talebidir.';
     expect(withSplitInterestSentence(text, { withInterest: { amount: 100, labels: ['Asıl Alacak'] }, withoutInterest: { amount: 50, labels: ['Masraf'] } }, (n) => `${n} TL`)).toContain(
