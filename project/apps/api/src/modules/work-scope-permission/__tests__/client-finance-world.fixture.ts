@@ -101,11 +101,19 @@ export class ClientFinanceWorld {
         await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = 'replica'`);
         for (const { table_name } of tables) await tx.$executeRawUnsafe(`DELETE FROM public."${table_name}" WHERE "tenantId" = $1`, tenantId);
         await tx.$executeRawUnsafe(`DELETE FROM public."Tenant" WHERE id = $1`, tenantId);
-        for (const [child, column, parent] of [
-          ['ExpensePayment', 'expenseRequestId', 'ExpenseRequest'], ['ExpenseAuditLog', 'expenseRequestId', 'ExpenseRequest'],
-          ['ExpenseRequestItem', 'expenseRequestId', 'ExpenseRequest'], ['CaseClient', 'caseId', 'Case'], ['CaseLawyer', 'caseId', 'Case'],
-          ['CollectionDispositionLine', 'dispositionId', 'CollectionDisposition'], ['ClientStatementLine', 'statementId', 'ClientStatement'],
-        ]) await tx.$executeRawUnsafe(`DELETE FROM public."${child}" c WHERE NOT EXISTS (SELECT 1 FROM public."${parent}" p WHERE p.id = c."${column}")`);
+        // Büro sütunu olmayan bağlı satırlar (ödeme, kalem, karar kaydı…): üst kaydı silinen gider; zincir bitene kadar yinelenir.
+        const links = await tx.$queryRaw<{ child: string; col: string; parent: string; key: string }[]>`
+          SELECT c.relname AS child, a.attname AS col, p.relname AS parent, k.attname AS key
+          FROM pg_constraint f JOIN pg_class c ON c.oid = f.conrelid JOIN pg_class p ON p.oid = f.confrelid
+          JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = f.conkey[1] JOIN pg_attribute k ON k.attrelid = p.oid AND k.attnum = f.confkey[1]
+          WHERE f.contype = 'f' AND f.connamespace = 'public'::regnamespace AND cardinality(f.conkey) = 1 AND f.confdeltype <> 'n'
+            AND NOT EXISTS (SELECT 1 FROM pg_attribute t WHERE t.attrelid = c.oid AND t.attname = 'tenantId' AND NOT t.attisdropped)
+          ORDER BY 1, 2`;
+        for (let removed = 1; removed > 0;) {
+          removed = 0;
+          for (const { child, col, parent, key } of links) removed += await tx.$executeRawUnsafe(
+            `DELETE FROM public."${child}" c WHERE c."${col}" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public."${parent}" p WHERE p."${key}" = c."${col}")`);
+        }
       });
     } finally {
       Socket.prototype.connect = this.connect;
