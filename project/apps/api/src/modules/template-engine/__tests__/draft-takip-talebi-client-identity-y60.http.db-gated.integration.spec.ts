@@ -118,7 +118,7 @@ describeWithDisposableDb('Y-60 — taslak takip talebinde müvekkil kimliği sun
   const body = (creditors: object[], identityCaseId: string | null = fileId) => ({
     ...(identityCaseId === null ? {} : { identityCaseId }),
     fileNumber: `Y60-${suffix}`,
-    filingDate: '01.10.2026',
+    filingDate: '2026-10-01',
     executionOffice: { name: 'Sentetik İcra Dairesi', city: 'Ankara' },
     creditors,
     lawyers: [{ name: 'Ada Vekil', barNumber: '1', barCity: 'Ankara' }],

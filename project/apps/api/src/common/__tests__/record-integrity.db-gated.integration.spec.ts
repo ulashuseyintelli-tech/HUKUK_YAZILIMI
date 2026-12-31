@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
 
 /**
- * 31.12.2026 kayıtlarının veritabanı kuralları (20261231190000): uygulamayı atlayan yazım da başka büroya ya da dosyaya bağlanamaz, kesinleşmiş
+ * 31.12.2026 kayıtlarının veritabanı kuralları (20261231190000, 20261231193000): uygulamayı atlayan yazım da başka büroya ya da dosyaya bağlanamaz, kesinleşmiş
  * kaydı değiştiremez. Her deneme ayrı işlemde yapılır ve geri alınır; bütün değerler sentetiktir.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
@@ -32,6 +32,9 @@ describeDb('Mali kayıtların veritabanı bütünlüğü (tek kullanımlık Post
     `INSERT INTO "Task"(id,"tenantId",title,"updatedAt") VALUES ('@gorA','@A','g',now())`,
     `UPDATE "Task" SET "caseId"='@dA' WHERE id='@gorA'`,
     `INSERT INTO "Tebligat"(id,"tenantId","caseId","tebligatType","addressType","addressText","recipientName",channel,"updatedAt") SELECT t,'@A',c,(enum_range(NULL::"TebligatType"))[1],(enum_range(NULL::"TebligatAddressType"))[1],'a','r',(enum_range(NULL::"TebligatChannel"))[1],now() FROM (VALUES ('@tebA','@dA'),('@tebA2','@dA2')) v(t,c)`,
+    `INSERT INTO "Debtor"(id,"tenantId",type,name,"updatedAt") SELECT '@bor','@A',(enum_range(NULL::"DebtorType"))[1],'b',now()`,
+    `INSERT INTO "CaseDebtor"(id,"caseId","debtorId",role,"updatedAt") SELECT k,c,'@bor',(enum_range(NULL::"DebtorRole"))[1],now() FROM (VALUES ('@cdA','@dA'),('@cdA2','@dA2')) v(k,c)`,
+    `INSERT INTO "ThirdParty"(id,"tenantId","caseDebtorId",type,name,address,"updatedAt") SELECT k,'@A',c,(enum_range(NULL::"ThirdPartyType"))[1],'u','a',now() FROM (VALUES ('@ucA','@cdA'),('@ucA2','@cdA2')) v(k,c)`,
     `INSERT INTO "rate_source_document"(id,"tenantId","fileName","mimeType",sha256,"sizeBytes",content,"addedBy") VALUES ('@bA','@oA','a','application/pdf','h',3,'abc','@uA'),('@bB','@oB','a','application/pdf','h',3,'abc','@uB')`,
   ];
   const deposit = (values: string) => `INSERT INTO "CaseSecurityDeposit"(id,"tenantId","caseId",basis,form,amount,currency,"depositedAt","depositorName","heldBy","createdById","updatedAt",status,"closedAt","closeReason","closedById","collectionId") VALUES ('@tem','@A',${values})`;
@@ -129,6 +132,8 @@ describeDb('Mali kayıtların veritabanı bütünlüğü (tek kullanımlık Post
     ['takvim teyidi: başka büronun kişisi', [`INSERT INTO "OwnerConfirmation"(id,"tenantId",subject,"contentHash",content,decision,"decidedById") VALUES ('@c','@A','CALENDAR:2027','h','{}','CONFIRMED','@uB')`], /user of the tenant/],
     ['görev uyarısı: başka büronun görevi', [`INSERT INTO "TaskServiceDateWarning"(id,"tenantId","taskId","tebligatId","previousDay","taskDueDate","createdById") VALUES ('@w','@B','@gorA','yok','2026-01-01',now(),'@uB')`], /same tenant/],
     ['görev uyarısı: aynı büronun başka dosyasındaki tebligat', [warning('@tebA2')], /same case/],
+    ['görev uyarısı: aynı büronun başka dosyasındaki 89 ihbarnamesi', [warning('THIRD_PARTY:@ucA2:89_1')], /same case/],
+    ['görev uyarısı: tanınmayan 89 aşaması', [warning('THIRD_PARTY:@ucA:89_4')], /same case/],
     ['oran: adaysız onaylı satır', [rate('@r1', '2026-01-01', '2026-06-30', null, 'AVANS', APPROVED)], /approved proposal/],
     ...([
       ['oranı', { annualRate: '0.99' }], ['başlangıcı', { validFrom: `'2025-12-31'` }], ['bitişi', { validTo: `'2030-12-31'` }], ['onaylayanı', { approvedById: `'@uB'` }], ['onay günü boş', { approvedAt: 'null' }],
@@ -171,6 +176,7 @@ describeDb('Mali kayıtların veritabanı bütünlüğü (tek kullanımlık Post
     ]],
     ['onaysız eski satır', [rate('@eski', '2026-01-01', '2026-06-30', null)]],
     ['aynı dosyanın tebligatına görev uyarısı', [warning('@tebA')]],
+    ['aynı dosyanın 89 ihbarnamesine görev uyarısı', [warning('THIRD_PARTY:@ucA:89_1')]],
     ['büro zararı', [loss('@uA', '@uA2')]],
     ['ardışık iki asgari giderim', [MINIMUM('@m1', '2026-01-01', '2026-12-31'), MINIMUM('@m2', '2027-01-01', '2027-12-31')]],
   ])('%s yazılabilir', async (_ad, sql) => {
