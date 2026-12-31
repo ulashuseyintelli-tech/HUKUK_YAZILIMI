@@ -294,6 +294,27 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     }
   });
 
+  it('S47: 6183 dosyasında ödeme emri hiçbir çıkış yolundan çıkmaz, iz ve belge kaydı bırakmaz', async () => {
+    const hazir = await template('ODEME_EMRI_HAZIR_6183', 'ODEME_EMRI', '{{paymentOrderNotice}}');
+    for (const data of [{ proceedingType: 'PUBLIC_RECEIVABLE' }, { proceedingType: 'PUBLIC_RECEIVABLE', executionPath: 'IPOTEK' }, { proceedingType: 'PUBLIC_RECEIVABLE', subType: 'ILAMSIZ' }]) {
+      const caseId = await seedCase(data, [FAIZSIZ]);
+      const tur = (yol: string) => () => get(`/template-engine/case/${caseId}/${yol}?type=odeme-emri`);
+      const yollar = {
+        metin: () => get(`/template-engine/odeme-emri/case/${caseId}`), 'eski PDF': () => get(`/documents/case/${caseId}/payment-order`), sablon: () => get(`/documents/case/${caseId}/generate/${hazir}`),
+        pdf: tur('pdf'), word: tur('word'), udf: tur('udf'), 'udf indirme': tur('udf/download'), xml: tur('xml'),
+        ...Object.fromEntries(['pdf', 'docx', 'xml'].map((bicim) => [`kayıtlı ${bicim}`, () => post(`/template-engine/cases/${caseId}/documents/${bicim}?type=odeme-emri`)])),
+      };
+      const sonuc = await run(yollar);
+      expect({ data, kod: Object.fromEntries(Object.entries(sonuc).map(([ad, r]) => [ad, r.code ?? r.status])) }).toEqual({ data, kod: each(yollar, 'ODEME_EMRI_SURESI_BELIRSIZ') });
+      for (const { text } of Object.values(sonuc)) expect(text).toContain('6183 sayılı Kanun kapsamındaki kamu alacağı takibinde ödeme emri üretimi kapalıdır');
+      expect(await codes({ icra: () => get(`/template-engine/icra-emri/case/${caseId}`) })).not.toEqual({ icra: 200 });
+      expect(await prisma.auditLog.count({ where: { tenantId, entityId: caseId } })).toBe(0);
+      expect(await prisma.documentArtifact.count({ where: { caseId } })).toBe(0);
+    }
+    const taslak = { caseType: 'PUBLIC_RECEIVABLE', subCategory: '' };
+    expect((await post('/template-engine/odeme-emri', taslak)).status).toBe(400);
+  });
+
   it('S46: hazır ihtar alanı dosyanın kendi yolunun paragrafını basar; ekrana metnin sürümü ve onay beklediği gider', async () => {
     const hazir = await template('ODEME_EMRI_HAZIR', 'ODEME_EMRI', '{{paymentOrderNotice}}');
     const elle = await template('ODEME_EMRI_ALANLI', 'ODEME_EMRI', '{{paymentDays}} GÜN içinde ödeyin; {{objectionDays}} GÜN içinde itiraz edin.');

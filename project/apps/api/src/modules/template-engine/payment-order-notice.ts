@@ -158,7 +158,7 @@ function specialMarks(source: PaymentOrderSource): Set<Mark> {
 export function resolvePaymentOrderPath(source: PaymentOrderSource, selection: Pick<ProceedingSelection, 'kind'>): PaymentOrderPath {
   const marks = specialMarks(source);
   if (marks.size === 0) return isKambiyoKind(selection.kind) ? 'KAMBIYO' : 'ILAMSIZ';
-  if (marks.has('KAMU_ALACAGI')) throw unclear('Kamu alacağı takibinde ödeme emrinin süreleri doğrulanamadığı için belge üretilmedi. Takip türünü kontrol edin.');
+  if (marks.has('KAMU_ALACAGI')) throw unclear('6183 sayılı Kanun kapsamındaki kamu alacağı takibinde ödeme emri üretimi kapalıdır; belge üretilmedi. Takip türü yanlış seçildiyse düzeltip yeniden deneyin.');
 
   const kambiyo = Boolean(source.formType?.isKambiyo) || selectedLabels(source).some((label) => KAMBIYO_LABELS.has(label));
   const general = selectedLabels(source).some((label) => GENERAL_LABELS.has(label));
@@ -227,10 +227,14 @@ export function filingExecutionPath(source: PaymentOrderSource): string {
 ///  - assertCaseDocumentRequirements()
 /// </remarks>
 export function assertExecutionOrderPeriodKnown(source: PaymentOrderSource): void {
-  if (specialMarks(source).size === 0) return;
+  const marks = specialMarks(source);
+  if (marks.size === 0) return;
+  if (marks.has('KAMU_ALACAGI')) {
+    throw new BadRequestException({ code: 'ICRA_EMRI_SURESI_BELIRSIZ', message: '6183 sayılı Kanun kapsamındaki kamu alacağı takibinde icra emri düzenlenmez; belge üretilmedi. Takip türü yanlış seçildiyse düzeltip yeniden deneyin.' });
+  }
   throw new BadRequestException({
     code: 'ICRA_EMRI_SURESI_BELIRSIZ',
-    message: 'Rehin, ipotek ve iflas yolundaki dosya için icra emri metni hazır değil; eldeki metin 7 günlük süre yazıyor ve bu yolda doğru olmayabilir. Belge üretilmedi.',
+    message: 'Rehin, ipotek ve iflas yolundaki dosya için icra emri metni hazır değil; eldeki metin yalnız para alacağı ilamına göre yazılı ve bu yolda süresi doğru olmayabilir. Belge üretilmedi.',
   });
 }
 

@@ -98,6 +98,18 @@ describe('S44: metin sürümü', () => {
   });
 });
 
+describe('S47: 6183 kapalıdır', () => {
+  it('kamu alacağı işareti hangi kayıtta olursa olsun ödeme emri yolu çözülmez, icra emri de çıkmaz; süre tablosunda günü yoktur', () => {
+    const kaynaklar: PaymentOrderSource[] = [{ proceedingType: 'PUBLIC_RECEIVABLE' }, { type: 'PUBLIC_RECEIVABLE' }, { subType: 'public_receivable' }, { takipTuruCode: 'PUBLIC_RECEIVABLE', executionPath: 'IPOTEK' }];
+    for (const kaynak of kaynaklar) {
+      for (const kind of ['ILAMSIZ', 'KAMBIYO_CEK'] as const) expect(() => resolvePaymentOrderPath(kaynak, { kind })).toThrow(/6183 .*ödeme emri üretimi kapalıdır/);
+      expect(() => assertExecutionOrderPeriodKnown(kaynak)).toThrow(/6183 .*icra emri düzenlenmez/);
+    }
+    expect(resolveLegalPeriodRule('PUBLIC_RECEIVABLE', null)?.performanceDays ?? null).toBeNull();
+    expect(resolveLegalPeriodRule('PUBLIC_RECEIVABLE', null)?.objectionDays ?? null).toBeNull();
+  });
+});
+
 describe('S46: süre merkezden gelir', () => {
   const kaynak = (yol: string) => readFileSync(join(__dirname, '../../../..', yol), 'utf8');
   const YOLLAR: PaymentOrderPath[] = ['ILAMSIZ', 'KAMBIYO', 'TASINIR_REHNI', 'IPOTEK', 'IFLAS_ADI', 'IFLAS_KAMBIYO'];
