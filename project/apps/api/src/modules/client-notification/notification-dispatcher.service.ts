@@ -117,6 +117,8 @@ export class NotificationDispatcherService {
       const source = financeSafeTemplate(input.templateCode, template.category, original); // soru 15-A
       // Büro şablonundaki bilinmeyen alan, metin değiştirilse de gönderimi durdurur (düzeltilmesi gereken hata gizlenmez).
       if (source !== original) this.messageTemplate.renderTemplate(original, input.tokens);
+      // S34 (A): mali olmayan türün büroda değiştirilmiş metni para anlatıyorsa gönderen avukat olmalıdır. Alan değerleri (ad, dosya no) ölçülmez.
+      if (!isExpense && !isFinanceNotification(input.type, input.templateCode)) await assertFinanceTextLawyer(this.prisma, tenantId, userId, source.subject, source.body);
       const { subject, body } = this.messageTemplate.renderTemplate(
         input.amountCurrency ? withAmountCurrency(source, input.amountCurrency) : source,
         input.tokens,
@@ -271,6 +273,7 @@ export class NotificationDispatcherService {
     if (template?.category === 'STATEMENT_READY') {
       throw new ForbiddenException({ code: 'STATEMENT_SEND_DOMAIN_REQUIRED' });
     }
+    if (template) await assertFinanceTextLawyer(this.prisma, tenantId, userId, template.subject, template.body);
     return this.resend(tenantId, userId, input);
   }
 

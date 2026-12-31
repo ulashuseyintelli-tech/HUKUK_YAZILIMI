@@ -67,6 +67,32 @@ describeAdvanceDb('S34 (A) — mali metinli serbest ileti avukat ister', () => {
     expect([sendMail.mock.calls.length, await written()]).toEqual([0, 0]);
   });
 
+  it('para birimi ek almış ya da hiç yazılmamış mali cümle de tekli e-posta, toplu e-posta ve SMS ile gitmez', async () => {
+    const texts = [
+      '5.000 liranız hesabınıza yatırıldı.', 'Hesabınıza 5.000 lirası yatırıldı.', '5.000 dolarınız hesabınıza geçti.', '250.000 liralık alacağınızın yarısı geldi.',
+      'Alacağınızın 12.500 lirasını borçludan aldık.', 'Size beş bin lirayı yarın yatırıyoruz.', 'Yarın 12.500 ödüyoruz.', 'Borçlu 45.000 yatırdı, hesabınıza geçecek.',
+    ];
+    const seen: unknown[] = [];
+    for (const text of texts) {
+      for (const res of [await single(clerk, 'DIGER', text), await bulk(clerk, text), await t.http.post(clerk, '/client-notifications/send-sms', { clientId: t.a, type: 'DIGER', body: text })]) seen.push([text, res.status, res.body.code]);
+    }
+    expect(seen).toEqual(texts.flatMap((text) => [0, 1, 2].map(() => [text, ...REFUSED])));
+    expect([sendMail.mock.calls.length, await written()]).toEqual([0, 0]);
+  });
+
+  it('mali olmayan şablonun bürodaki metni para anlatıyorsa avukat olmayan gönderemez, avukat gönderir', async () => {
+    const { tenantId, caseId } = t.w;
+    await t.db.messageTemplate.deleteMany({ where: { tenantId } });
+    await t.db.messageTemplate.create({ data: { tenantId, code: 'CASE_OPENED', name: 'Sentetik', category: 'CLIENT_INFO', channel: 'EMAIL', subject: 'Bilgi', body: '5.000 liranız hesabınıza yatırıldı.' } });
+    const send = (actor: string, refId: string) => t.http.post(actor, '/client-notifications/resend', {
+      clientId: t.a, caseId, templateCode: 'CASE_OPENED', type: 'CLIENT_INFO', refType: 'Case', refId, tokens: { clientName: 'B' },
+    });
+    const refused = await send(clerk, 'x1');
+    expect([refused.status, refused.body.code, sendMail.mock.calls.length, await written()]).toEqual([...REFUSED, 0, 0]);
+    const sent = await send(t.w.adminId, 'x2');
+    expect([sent.status, sent.body.status, sendMail.mock.calls.length]).toEqual([201, 'sent', 1]);
+  });
+
   it('mali olmayan metin avukat olmayan yöneticiden, mali metin avukattan gitmeyi sürdürür', async () => {
     expect((await single(clerk, 'DIGER', PLAIN)).status).toBe(201);
     expect((await bulk(clerk, PLAIN)).status).toBe(201);
