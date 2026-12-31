@@ -14,6 +14,7 @@ import { maskIdentity } from '../../common/pii-mask.util';
 import { effectiveClientIdentityNo } from '../client/client-effective-identity';
 import { readOnlyRefusal } from '../../common/f03-read.guard';
 import { CLIENT_FINANCE_KEY_PREFIX, clientIdOfFinanceKey } from './client-finance-scope';
+import { readFinanceGrantReport, type FinanceGrantReport } from './finance-grant-report';
 import {
   financeManagerId,
   SECOND_FINANCE_APPROVER_KEY, areProvenDistinctPeople, assertFinanceManager, lockFinanceAuthorityInTx, readFinanceAuthority,
@@ -243,6 +244,11 @@ export class WorkScopePermissionService {
         },
       },
     };
+  }
+
+  /** S17 (owner 31.12.2026) — etkin mali izinler ve eski mali işaretler; salt okunur. Caller: controller GET finance-grants (yalnız mali yetki sahibi). */
+  async financeGrantReport(tenantId: string, actorUserId: string): Promise<FinanceGrantReport> {
+    return readFinanceGrantReport(this.prisma, tenantId, actorUserId);
   }
 
   /** S39 (owner 31.12.2026) — bakan kişi mali yetki sahibi mi; sahip kurulmuş mu. Kimlik açılmaz. Caller: controller GET finance-manager (ADMIN, güncel DB rolü). */

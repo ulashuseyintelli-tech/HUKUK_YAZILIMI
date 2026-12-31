@@ -127,6 +127,15 @@ export interface FinanceAuthorityHistory {
   managers: Array<{ id: string; personName: string; reason: string | null; from: string; until: string | null }>;
 }
 
+/** S17 (owner 31.12.2026) — etkin mali izinler ve eski mali işaretler; yalnız mali yetki sahibi okur. */
+export interface FinanceGrantReport {
+  grants: Array<{
+    id: string; kind: "MANAGER" | "SECOND_APPROVER" | "CLIENT_VIEW"; effect: string; personName: string; accountActive: boolean; clientName: string | null;
+    grantedByName: string; byManager: boolean; reason: string | null; from: string; until: string | null;
+  }>;
+  legacy: Array<{ cardType: "LAWYER" | "STAFF"; cardId: string; personName: string; flags: string[]; caseCount: number | null }>;
+}
+
 /** F02-B-1: görev / masraf / (P3-D1) dosya "büro geneli görünüm" izin anahtarları (API: PermissionGrant GLOBAL). */
 export type WorkScopeViewAllKey = "office.tasks.view_all" | "office.expenses.view_all" | "office.cases.view_all";
 /** Kişi kartından yönetilen bütün izinler: üç görünüm izni + dosyaya bağlı görev açma (owner kararı 27.12.2026, soru 5). */
@@ -574,6 +583,10 @@ class ApiClient {
   /** S2 (owner 31.12.2026) — ikinci mali yetkilinin atanma / görevden alınma geçmişi ve mali yetki sahibi kayıtları (yalnız yönetici). */
   async getFinanceAuthorityHistory() {
     return this.request<FinanceAuthorityHistory>("/office/view-all-permissions/finance-authority-history");
+  }
+
+  async getFinanceGrantReport() {
+    return this.request<FinanceGrantReport>("/office/view-all-permissions/finance-grants");
   }
 
   async setWorkScopePermission(data: { personType: "lawyer" | "staff"; personId: string; key: ManagedPermissionKey; effect: "ALLOW" | "DENY"; validUntil?: string; reason?: string; replaceExisting?: true }) {

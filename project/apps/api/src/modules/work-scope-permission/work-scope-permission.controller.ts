@@ -30,6 +30,12 @@ export class WorkScopePermissionController {
     return this.permissions.listClients(req.user.tenantId, req.user.id, { search, page });
   }
 
+  /** Caller: Büro Ayarları › Mali izinler raporu (S17; yalnız mali yetki sahibi, salt okunur). GET /office/view-all-permissions/finance-grants */
+  @Get('finance-grants')
+  financeGrantReport(@Req() req: AuthRequest) {
+    return this.permissions.financeGrantReport(req.user.tenantId, req.user.id);
+  }
+
   /** Caller: Büro Ayarları › SMTP ve SMS bölümleri (S39; ADMIN): gönderim ayarı bu kişiye açık mı. GET /office/view-all-permissions/finance-manager */
   @Get('finance-manager')
   financeManager(@Req() req: AuthRequest) {
