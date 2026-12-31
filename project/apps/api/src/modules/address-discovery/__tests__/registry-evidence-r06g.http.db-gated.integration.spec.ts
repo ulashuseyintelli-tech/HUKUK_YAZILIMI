@@ -14,16 +14,17 @@ import { turkeyCalendarDate, turkeyToday } from "../../../common/turkey-calendar
 import { AuditModule } from "../../audit/audit.module";
 import { CaseModule } from "../../case/case.module";
 import { DebtorModule } from "../../debtor/debtor.module";
+import { contentHash } from "../../owner-confirmation/confirmation-record";
+import { confirmedRegistryRows, registryRowContent, registryRowSubject, type ReviewedRegistryRow } from "../../owner-confirmation/legal-review";
 import { AddressDiscoveryModule } from "../address-discovery.module";
 
 /**
  * Owner kararı 27.12.2026, soru 24-B: nüfus adres yanıtı (tablonun yalnız 1. ve 29. satırı) elverişlilik ve TK 21/2 kararı üretebilir;
- * satır teyitsizken kapalıdır, kaynak sistem adı ve sorgu tarihi yoksa uygulanmaz. Gerçek HTTP + PostgreSQL; veri sentetiktir.
+ * satır teyitsizken kapalıdır (S36: teyit yetkili kişinin ekrandan yazdığı kayıttır, ortam ayarı değildir), kaynak sistem adı ve sorgu tarihi yoksa uygulanmaz. Gerçek HTTP + PostgreSQL; veri sentetiktir.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error("Registry evidence (R06g) requires TEST_DATABASE_URL in CI.");
 const describeDb = TEST_DB_URL ? describe : describe.skip;
-const ROWS = "ADDRESS_REGISTRY_CONFIRMED_ROWS";
 const AKS = "Adres Kayıt Sistemi";
 
 describeDb("soru 24-B — nüfus adres yanıtından karar", () => {
@@ -34,7 +35,9 @@ describeDb("soru 24-B — nüfus adres yanıtından karar", () => {
   const flag = scopeFlag();
   const http = scopeHttp(() => app);
   const put = (path: string, body: object, user: string = w.u.link) => request(app.getHttpServer()).put(path).set("x-test-user-id", user).send(body);
-  const before = process.env[ROWS];
+  /** Teyit kaydı silinemez; son kayıt geçerlidir. */
+  const decide = (row: ReviewedRegistryRow, decision = "CONFIRMED", hash = contentHash(registryRowContent(row)), tenantId = w.tA) =>
+    db.ownerConfirmation.create({ data: { tenantId, subject: registryRowSubject(row), contentHash: hash, content: {}, decision, decidedById: w.u.link } });
   const daysAgo = (n: number) => turkeyCalendarDate(new Date(Date.now() - n * 86_400_000));
 
   let sequence = 0;
@@ -66,10 +69,8 @@ describeDb("soru 24-B — nüfus adres yanıtından karar", () => {
     w = await createScopeWorld(db, "adreskayit");
     flag.off();
   });
-  beforeEach(() => { process.env[ROWS] = "1,29"; });
+  beforeEach(async () => { await decide(1); await decide(29); });
   afterAll(async () => {
-    if (before === undefined) delete process.env[ROWS];
-    else process.env[ROWS] = before;
     flag.restore();
     await app?.close();
     await w?.cleanup(async (tenants) => {
@@ -83,9 +84,25 @@ describeDb("soru 24-B — nüfus adres yanıtından karar", () => {
     await db?.$disconnect();
   });
 
-  it.each([[undefined], [""], ["0"], ["29"], ["2,3"], ["hepsi"]])("varsayılan kapalı: ayar %j iken 1. satır karar üretmez, nedeni yazar; adres yine doğrulanır", async (setting) => {
-    if (setting === undefined) delete process.env[ROWS];
-    else process.env[ROWS] = setting;
+  it("teyit kaydı yokken, yalnız öteki satır ya da öteki büro teyitliyken ve eski ortam ayarı doluyken kapalıdır", async () => {
+    const setting = "ADDRESS_REGISTRY_CONFIRMED_ROWS";
+    process.env[setting] = "1,29";
+    try {
+      const fresh = (await db.tenant.create({ data: { id: `test-teyitsiz-${w.suffix}`, name: "Sentetik", slug: `test-teyitsiz-${w.suffix}` } })).id;
+      expect([...(await confirmedRegistryRows(db, fresh))]).toEqual([]);
+      await decide(29, "CONFIRMED", undefined, fresh);
+      expect([...(await confirmedRegistryRows(db, fresh))]).toEqual([29]);
+      await db.tenant.delete({ where: { id: fresh } });
+    } finally {
+      delete process.env[setting];
+    }
+  });
+
+  it.each([
+    ["teyit edilmedi", "REJECTED", undefined],
+    ["teyit eski metne ait", "CONFIRMED", "0".repeat(64)],
+  ])("%s: 1. satır karar üretmez, nedeni yazar; adres yine doğrulanır", async (_name, decision, hash) => {
+    await decide(1, decision, hash);
     const d = await debtor();
     const { id, res } = await answer(d.link, { addresses: [reported()], ...evidence() });
     expect([res.status, res.body.registryDecision]).toEqual([200, { applied: false, message: expect.stringMatching(/hukukçu teyidi/) }]);
@@ -115,7 +132,7 @@ describeDb("soru 24-B — nüfus adres yanıtından karar", () => {
     expect(address).toMatchObject({ type: "MERNIS", serviceEligibility: "ELIGIBLE", tk21_2Eligibility: "APPLICABLE" });
     expect(address.eligibilityBasis).toMatch(/29\. satır/);
     expect((await db.institutionLetter.findUniqueOrThrow({ where: { id } })).responseNotes).toContain(AKS);
-    process.env[ROWS] = "1";
+    await decide(29, "REJECTED");
     const closed = await debtor();
     const other = await letter(closed.link, { addresses: [written()], ...evidence() });
     expect([other.res.status, other.res.body.registryDecision.applied]).toEqual([200, false]);
@@ -212,7 +229,8 @@ describeDb("soru 24-B — nüfus adres yanıtından karar", () => {
       return [queries.find((q: any) => q.queryType === "NUFUS_ADRES").registryEvidence, queries.find((q: any) => q.queryType === "GSM").registryEvidence, letters[0].registryEvidence];
     };
     expect(await read()).toEqual([{ open: true, text: expect.any(String) }, undefined, { open: true, text: expect.any(String) }]);
-    delete process.env[ROWS];
+    await decide(1, "REJECTED");
+    await decide(29, "REJECTED");
     expect(await read()).toEqual([{ open: false, text: expect.stringMatching(/hukukçu teyidi/) }, undefined, { open: false, text: expect.stringMatching(/hukukçu teyidi/) }]);
   });
 });

@@ -3,6 +3,7 @@ import { AddressSource } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AddressNotice, inResponseTransaction, recordInstitutionAddress, UNKNOWN_CITY } from '../debtor/institution-address';
 import { letterResponseSubject, responseSubjectNotice } from './address-response-subject';
+import { confirmedRegistryRows } from '../owner-confirmation/legal-review';
 import { applyRegistryEvidence, letterRegistryRow, readRegistryEvidence, registryEvidenceNotice, registryEvidenceText } from './registry-evidence';
 import { CaseDebtorLifecycleGuardService } from '../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
 import {
@@ -239,12 +240,13 @@ export class InstitutionLetterService {
       orderBy: { createdAt: 'desc' },
     });
 
+    const confirmed = await confirmedRegistryRows(this.prisma, tenantId);
     return letters.map((letter: any) => ({
       ...letter,
       caseDebtorLifecycleStatus: letter.caseDebtor?.lifecycleStatus,
       caseDebtorLifecycleLabel: letter.caseDebtor?.lifecycleStatus,
       addressNotice: responseSubjectNotice(letterResponseSubject(letter.institution, letter.letterType, letter.caseDebtor?.debtor?.type)),
-      registryEvidence: registryEvidenceNotice(letterRegistryRow(letter.institution, letter.letterType, letter.caseDebtor?.debtor?.type)),
+      registryEvidence: registryEvidenceNotice(confirmed, letterRegistryRow(letter.institution, letter.letterType, letter.caseDebtor?.debtor?.type)),
     }));
   }
 
