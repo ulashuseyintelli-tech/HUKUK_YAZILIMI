@@ -107,12 +107,14 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
   const FAIZSIZ = { interestType: null, interestRate: null, interestStartDate: null };
   const KANUNI = { interestType: 'YASAL', interestRate: 24, interestStartDate: GUN };
   type Kalem = Record<string, any>;
+  /** Kartın faiz türü ilk asıl alacağın türüyle uyumludur; çelişen kart belgeyi durdurur (soru 28-A). */
+  const KART: Record<string, string> = { TICARI: 'TICARI', SABIT: 'SABIT', COMMERCIAL_AVANS_3095_2_2: 'TICARI', TTK_1530: 'TICARI', COMMERCIAL_FIXED: 'SABIT', CONTRACTUAL: 'SABIT' };
   /** `bagli`: kalem ile Due aynı kayda bağlıdır (olağan dosya); `due` / `kalem` yalnız o tarafta farklı değer yazar. */
   async function seedCase(rows: Array<{ ortak?: Kalem; due?: Kalem | null; kalem?: Kalem | null; bagli?: boolean }>, data: Record<string, unknown> = {}): Promise<string> {
     const { id: caseId } = await prisma.case.create({
       data: {
         tenantId, fileNumber: `FRK-${suffix}-${++sequence}`, type: 'GENERAL_EXECUTION', proceedingType: 'GENERAL_EXECUTION', currency: 'TRY', clientId,
-        startDate: GUN, caseDate: GUN, interestType: 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' }, ...data,
+        startDate: GUN, caseDate: GUN, interestType: KART[{ ...rows[0]?.ortak, ...rows[0]?.kalem }.interestTypeCode ?? { ...rows[0]?.ortak, ...rows[0]?.kalem }.interestType] ?? 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' }, ...data,
       } as never,
     });
     await prisma.caseClient.create({ data: { caseId, clientId } });

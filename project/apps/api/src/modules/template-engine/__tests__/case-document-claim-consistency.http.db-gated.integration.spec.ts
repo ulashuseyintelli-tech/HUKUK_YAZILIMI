@@ -234,6 +234,7 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
     });
   });
   describe('dosya kartındaki asıl alacak hiçbir satırda ve kalemde yoksa belge onu söylemeden dışarıda bırakmaz', () => {
+    const KART_CELISKILI = 'KART_KALEM_CELISKISI'; // soru 28-A
     const MASRAF = { type: 'EXPENSE', amount: 61.17, accruesInterest: false };
     const onizleme = async (id: string) => JSON.parse(govde(await iste(`/documents/case/${id}/preview-data`)));
 
@@ -286,9 +287,11 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
         ['yalnız kart', { principalAmount: 5000, interestType: 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } }, [], [], '5.000,00'],
         ['kart + masraf', { principalAmount: 5000 }, [MASRAF], [], KART_DISARIDA],
         ['kart + sıfır tutarlı asıl alacak + masraf', { principalAmount: 5000 }, [{ ...A, amount: 0 }, MASRAF], [], KART_DISARIDA],
-        ['kart + farklı asıl alacak satırı', { principalAmount: 5000 }, [A], [], '777,43'],
-        ['kart + kira', { principalAmount: 5000 }, [{ ...A, type: 'KIRA' }, MASRAF], [], '838,60'],
-        ['kart + kalem', { principalAmount: 5000 }, [], [{}], '777,43'],
+        ['kart + farklı asıl alacak satırı', { principalAmount: 5000 }, [A], [], KART_CELISKILI],
+        ['kart + aynı tutarlı asıl alacak satırı', { principalAmount: 777.43 }, [A], [], '777,43'],
+        ['kart + kira', { principalAmount: 5000 }, [{ ...A, type: 'KIRA' }, MASRAF], [], KART_CELISKILI],
+        ['kart + kalem', { principalAmount: 5000 }, [], [{}], KART_CELISKILI],
+        ['kart + aynı tutarlı kalem', { principalAmount: 777.43 }, [], [{}], '777,43'],
         ['kart + yalnız masraf kalemi', { principalAmount: 5000 }, [], [{ itemType: 'EXPENSE' }], KART_DISARIDA],
         ['kart + yalnız sanal asıl alacak', { principalAmount: 5000 }, [], [{ isVirtual: true }, { itemType: 'EXPENSE' }], KART_DISARIDA],
         ['kartsız faiz ve yan alacak', {}, [{ ...A, type: 'INTEREST', amount: 30 }, { ...A, type: 'TAZMINAT', amount: 40 }, MASRAF], [], '131,17'],
@@ -299,7 +302,7 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
         for (const k of kalemler) await kalem(id, k);
         const belge = await metin(id, 'odeme-emri');
         const { amounts, amountsWarning } = await onizleme(id);
-        if (beklenen === KART_DISARIDA) expect({ ad, belge, uyari: Boolean(amountsWarning) }).toEqual({ ad, belge: beklenen, uyari: true });
+        if ([KART_DISARIDA, KART_CELISKILI].includes(beklenen)) expect({ ad, belge, uyari: Boolean(amountsWarning) }).toEqual({ ad, belge: beklenen, uyari: true });
         else {
           expect({ ad, belge }).toEqual({ ad, belge: expect.stringContaining(beklenen) });
           expect({ ad, toplam: amounts.total.toLocaleString('tr-TR', { minimumFractionDigits: 2 }), uyari: amountsWarning }).toEqual({ ad, toplam: beklenen, uyari: undefined });

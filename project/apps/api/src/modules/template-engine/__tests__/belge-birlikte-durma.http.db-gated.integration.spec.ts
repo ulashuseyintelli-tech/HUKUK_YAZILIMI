@@ -248,6 +248,7 @@ describeDb('takip belgeleri birlikte çıkar, birlikte durur (HTTP + DB)', () =>
       const { message } = json(await get(talep(id)[0][1]));
       for (const parca of ['900,00', '777,43']) expect(message).toContain(parca);
       expect((await onizleme(id)).amountsWarning).toBe(message);
+      expect(json(await get(`/template-engine/cases/${id}/uyap-farki`)).engeller).toContain(message); // dosya sayfasındaki kart
       expect((await sonuc(uyap(id)))['UYAP XML']).not.toBe('ÜRETİLDİ');
       expect((await request(app.getHttpServer()).put(`/cases/${id}`).set('x-test-user-id', users.yonetici).send({ principalAmount: 777.43 })).status).toBe(200);
       expect(await sonuc(ikiBelge(id))).toEqual(hepsi(ikiBelge(id), 'ÜRETİLDİ'));
@@ -262,6 +263,11 @@ describeDb('takip belgeleri birlikte çıkar, birlikte durur (HTTP + DB)', () =>
     it('kartta açıkça seçilmiş faiz türünü hiçbir kalem istemiyorsa durur; seçim açık değilse kart esas alınmaz', async () => {
       const acik = await dosya([YASAL], { interestType: 'TICARI', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } });
       expect(await sonuc(ikiBelge(acik))).toEqual(hepsi(ikiBelge(acik), CELISKI));
+      const { message } = json(await get(talep(acik)[0][1]));
+      for (const parca of ['Ticari (avans) faiz', 'Yasal Faiz']) expect(message).toContain(parca);
+      expect((await request(app.getHttpServer()).put(`/cases/${acik}`).set('x-test-user-id', users.yonetici).send({ interestType: 'YASAL' })).status).toBe(200);
+      expect(await sonuc(ikiBelge(acik))).toEqual(hepsi(ikiBelge(acik), 'ÜRETİLDİ'));
+      expect((await db.case.findUniqueOrThrow({ where: { id: acik } })).metadata).toEqual({ interestTypeSource: 'REQUEST_EXPLICIT' });
       const varsayilan = await dosya([YASAL], { interestType: 'TICARI' });
       expect(await sonuc(ikiBelge(varsayilan))).toEqual(hepsi(ikiBelge(varsayilan), 'ÜRETİLDİ'));
     });

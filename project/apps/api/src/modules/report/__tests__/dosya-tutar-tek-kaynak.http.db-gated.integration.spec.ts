@@ -39,9 +39,8 @@ const TAKIP = '2026-09-01';
 
 type Kalem = { tutar: number; tur?: string; paraBirimi?: string; faizsiz?: boolean; ek?: Record<string, unknown> };
 /**
- * `takipBelgesiFarki`: BİLİNEN FARK. Faizi takipten önce başlatılmış fakat takip öncesi faiz kaydı olmayan dosyada belgeler
- * takip öncesi faizi istenmemiş sayar ve yalnız bu tutarı yazar; ekran ve rapor o faizi de hesaplar ya da oran yoksa durur (T-04, T-05).
- * Hangisinin doğru olduğu avukat kararıdır; karar uygulanınca alan kaldırılır.
+ * `takipBelgesiFarki`: oran bulunmadığı için hesabı duran dosyanın ön izlemesinde görünen kayıtlı tutar; belge aynı nedenle durur.
+ * Hesaplanabilen dosyada takip öncesi faiz belgeye ayrı kalem yazılır, belge ile rapor aynı tutardır (soru 13-A).
  */
 interface Ornek { ad: string; paraBirimi?: string; dosya?: Record<string, unknown>; kalemler: Kalem[]; odeme?: Odeme; hesaplanir: boolean; takipBelgesiFarki?: number; kapilar?: Kapilar }
 /** `mahsup` false: işlemiş faizi kalemlerde karşılanmayan ödeme bekletilir (YR-4), borçtan düşülmez. */
@@ -63,11 +62,11 @@ const ORNEKLER: Ornek[] = [
   { ad: 'masraflı, ödemesi bekletilen', kapilar: { ...KARMA, '89/1': 'INTEREST_RATE_UNAVAILABLE' }, kalemler: [{ tutar: 36_500, ek: yasal }, masraf], odeme: { tutar: 5_000, gun: '2026-10-01', mahsup: false }, hesaplanir: true },
   // İşlemiş faiz satırının dönemi yeni faiz isteği değildir: takip talebi çıkar ve tutarı öteki belgelerle aynıdır (C1)
   { ad: 'takip öncesi faizli', kalemler: [{ tutar: 36_500, ek: { ...yasal, interestStartDate: gun('2026-07-01') } }, { tur: 'PRE_INTEREST', tutar: 517.31, faizsiz: true, ek: { interestStartDate: gun('2026-07-01'), interestEndDate: gun(TAKIP) } }], hesaplanir: true },
-  { ad: 'döviz', kapilar: takipKapisi('TAKIP_UYAP_FARKI', 'DOVIZ_TALEP_BILGISI_EKSIK'), paraBirimi: 'USD', dosya: { fxClaimForm: 'FIILI_ODEME_KURU' }, kalemler: [{ tutar: 4_321, paraBirimi: 'USD', ek: usd }], hesaplanir: true },
+  { ad: 'döviz', kapilar: { ...takipKapisi('DOVIZ_TALEP_BILGISI_EKSIK'), XML: 'FAIZ_KODU_DOGRULANMADI' }, paraBirimi: 'USD', dosya: { fxClaimForm: 'FIILI_ODEME_KURU' }, kalemler: [{ tutar: 4_321, paraBirimi: 'USD', ek: usd }], hesaplanir: true },
   { ad: 'TL ve döviz birlikte', dosya: { fxClaimForm: 'FIILI_ODEME_KURU' }, kalemler: [{ tutar: 36_500, ek: yasal }, { tutar: 1_111, paraBirimi: 'USD', ek: usd }], hesaplanir: true },
   { ad: 'hesabı duran (faiz türü yok)', dosya: { metadata: {} , type: 'BOND', proceedingType: 'CAMBIO' }, kalemler: [{ tutar: 36_500, ek: { interestStartDate: gun(TAKIP), interestStartDateProvenance: 'MANUAL_LAWYER_CONFIRMED' } }, masraf], hesaplanir: false },
   { ad: 'hesabı duran ve ödemeli (oran yok)', kapilar: takipKapisi('INTEREST_RATE_UNAVAILABLE'), kalemler: [{ tutar: 36_500, ek: { ...yasal, interestStartDate: gun('2020-01-01') } }], odeme: { tutar: 5_000, gun: '2026-10-01', mahsup: false }, hesaplanir: false, takipBelgesiFarki: 36_500 },
-  { ad: 'faizi takipten önce başlayan, takip öncesi faiz kaydı olmayan', kalemler: [{ tutar: 36_500, ek: { ...yasal, interestStartDate: gun('2026-07-01') } }], hesaplanir: true, takipBelgesiFarki: 36_500 },
+  { ad: 'faizi takipten önce başlayan, takip öncesi faiz kaydı olmayan', kalemler: [{ tutar: 36_500, ek: { ...yasal, interestStartDate: gun('2026-07-01') } }], hesaplanir: true },
   { ad: 'iptal ve feragat edilmiş kalemli', kalemler: [{ tutar: 36_500, ek: yasal }, { tutar: 9_000, ek: { ...yasal, status: 'CANCELLED' } }, { tutar: 777.43, ek: { ...yasal, status: 'WAIVED' } }], hesaplanir: true },
 ];
 

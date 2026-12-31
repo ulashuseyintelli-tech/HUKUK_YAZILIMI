@@ -48,6 +48,15 @@ describe("Takip talebi / UYAP farkı kartı", () => {
     expect(screen.getByText("Takip belgeleri duruyor")).toBeInTheDocument();
   });
 
+  it("fark yokken belge engeli varsa kapalı başlıkta uyarır, açılınca nedeni yazar (soru 28)", async () => {
+    const engel = "Dosya kartında asıl alacak 900,00 TL, alacak kayıtlarında 777,43 TL yazılı.";
+    mocked.get.mockResolvedValue({ data: view({ durum: "FARK_YOK", farklar: [], engeller: [engel] }) });
+    render(<CaseOutputDisputeCard caseId="c1" />);
+    expect(await screen.findByText("Belge engeli var")).toBeInTheDocument();
+    await ac();
+    expect(screen.getByText(engel)).toBeInTheDocument();
+  });
+
   it("avukat olmayan kullanıcıya form değil neden gösterilir", async () => {
     mocked.get.mockResolvedValue({ data: view({ durum: "KARAR_BEKLIYOR", kararVerebilir: false }) });
     render(<CaseOutputDisputeCard caseId="c1" />);

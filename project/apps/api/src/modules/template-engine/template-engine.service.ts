@@ -661,7 +661,7 @@ export class TemplateEngineService {
     const demandItems = rows.map(demandItemOf);
     const undecidedInterest = undecidedInterestLabels(demandItems);
     const interestOutsideItems = hasClaimItemRecords && hasInterestOnlyInDues(caseRecord.dues ?? []);
-    const unwrittenClaim = findUnwrittenClaim(caseRecord.dues ?? [], caseRecord.claimItems ?? [], caseRecord.principalAmount);
+    const unwrittenClaim = findUnwrittenClaim(caseRecord.dues ?? [], caseRecord.claimItems ?? [], caseRecord);
     const interestSplit = splitInterestDemand(demandItems.map((item, index) => ({ ...item, amount: claimItems[index].amount })));
     // Kalemi olmayan eski dosyanın asıl alacağı: faizin istenmediğine dair kayıt yoktur
     let interestDemanded = isInterestDemanded(demandItems) || (rows.length === 0 && claimItems.length > 0);

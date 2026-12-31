@@ -220,7 +220,7 @@ export class DocumentService {
       printed ? interestCutoffOf(printed) : "TAKIP_GUNU",
       actorUserId ?? identityAccess?.actorUserId,
     );
-    const unwrittenClaim = findUnwrittenClaim(caseData.dues ?? [], claimItems, caseData.principalAmount);
+    const unwrittenClaim = findUnwrittenClaim(caseData.dues ?? [], claimItems, caseData);
     // Üretilmeyecek belge kimlik erişim izi de bırakmasın diye alacaklı numarasından ÖNCE durulur
     if (printed && printed !== "IHBARNAME_89_2" && amounts.stop) throw amounts.stop.error; // 89/2 tutar basmaz
     if (printed && printed !== "IHBARNAME_89_2") {

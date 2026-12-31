@@ -50,6 +50,13 @@ const executionPaths = [
   { value: "IPOTEK", label: "İpotek Yolu" },
 ];
 
+/** Dosya kartının faiz türleri; adlar dosya açılışındaki seçimle aynıdır. */
+const cardInterestTypes = [
+  { value: "YASAL", label: "Yasal faiz" },
+  { value: "TICARI", label: "Ticari (avans) faiz" },
+  { value: "SABIT", label: "Sabit / sözleşme oranı" },
+];
+
 export default function EditCasePage() {
   const router = useRouter();
   const params = useParams();
@@ -67,6 +74,9 @@ export default function EditCasePage() {
   const [executionOffices, setExecutionOffices] = useState<ExecutionOffice[]>([]);
   const [selectedCity, setSelectedCity] = useState("");
   const [savedOffice, setSavedOffice] = useState({ id: "", city: "" }); // Y-67: kayıtlı daire ve ili
+  // Soru 28-A: kart ile alacak kalemi çelişirse belge durur; kart buradan düzeltilir. Yalnız değişen alan gönderilir.
+  const [savedCard, setSavedCard] = useState({ principal: "", interestType: "" });
+  const [principal, setPrincipal] = useState("");
   const [officeError, setOfficeError] = useState<string | null>(null);
   const officeSelectRef = useRef<HTMLSelectElement>(null);
 
@@ -84,6 +94,9 @@ export default function EditCasePage() {
       
       const data = caseRes.data?.data || caseRes.data;
       setCaseData(data);
+      const cardPrincipal = data?.principalAmount == null ? "" : String(Number(data.principalAmount));
+      setSavedCard({ principal: cardPrincipal, interestType: data?.interestType ?? "" });
+      setPrincipal(cardPrincipal);
       setOriginalStatus(data?.caseStatus); // P3-2B-2: split için yüklenen statü referansı
       setExecutionOffices(officesRes.data?.data || []);
       
@@ -112,6 +125,13 @@ export default function EditCasePage() {
       return;
     }
 
+    const principalChanged = principal !== savedCard.principal;
+    if (principalChanged && !(Number(principal) > 0)) {
+      setNotice(null);
+      setError("Değişiklikler kaydedilmedi. Asıl alacak sıfırdan büyük bir tutar olmalı.");
+      return;
+    }
+
     let otherFieldsSaved = false; // K-EK-04: hata iletisi neyin kaydedildiğini söyler
     try {
       setSaving(true);
@@ -129,10 +149,13 @@ export default function EditCasePage() {
         executionOfficeId: caseData.executionOfficeId,
         startDate: caseData.startDate,
         notes: caseData.notes,
+        ...(principalChanged ? { principalAmount: Number(principal) } : {}),
+        ...(caseData.interestType && caseData.interestType !== savedCard.interestType ? { interestType: caseData.interestType } : {}),
         ...(statusChanged ? {} : { caseStatus: caseData.caseStatus }),
       });
       otherFieldsSaved = true;
       setSavedOffice({ id: caseData.executionOfficeId ?? "", city: selectedCity });
+      setSavedCard({ principal, interestType: caseData.interestType ?? "" });
 
       if (statusChanged && caseData.caseStatus) {
         // P3-2C-FE: kanonik statü değişimi guarded-edge consumer ile sarıldı. Flag OFF → run normal {ok}, modal açılmaz.
@@ -298,6 +321,44 @@ export default function EditCasePage() {
               >
                 {executionPaths.map(p => (
                   <option key={p.value} value={p.value}>{p.label}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* Kart alacak bilgisi */}
+        <div>
+          <h3 className="font-semibold mb-1">Dosya Kartındaki Alacak</h3>
+          <p className="mb-4 text-xs text-muted-foreground">
+            Bu alanlar alacak kalemlerini değiştirmez. Kart ile kalemler farklıysa takip belgeleri oluşturulmaz.
+          </p>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="card-principal" className="block text-sm font-medium mb-1">Asıl alacak (dosya kartı)</label>
+              <input
+                id="card-principal"
+                type="number"
+                step="0.01"
+                min="0"
+                value={principal}
+                onChange={(e) => setPrincipal(e.target.value)}
+                className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary"
+              />
+            </div>
+            <div>
+              <label htmlFor="card-interest-type" className="block text-sm font-medium mb-1">Faiz türü (dosya kartı)</label>
+              <select
+                id="card-interest-type"
+                value={caseData.interestType || ''}
+                onChange={(e) => updateField('interestType', e.target.value)}
+                className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary"
+              >
+                {!cardInterestTypes.some((t) => t.value === savedCard.interestType) && (
+                  <option value={savedCard.interestType}>{savedCard.interestType ? "Kayıtlı tür (değiştirilmedi)" : "Seçilmemiş"}</option>
+                )}
+                {cardInterestTypes.map((t) => (
+                  <option key={t.value} value={t.value}>{t.label}</option>
                 ))}
               </select>
             </div>

@@ -3806,6 +3806,15 @@ export class CaseService {
 
     // Takip yolu zorunlu kolondur: boş gönderilirse yazılmaz. Değişmeyen icra dairesi de yazılmaz (dosyanın UYAP kodu korunur).
     if (data.executionPath === null) delete data.executionPath;
+    // Kartın faiz türü (soru 28-A): değişmeyen değer yazılmaz; değişen değer kullanıcının açık seçimidir (KP-2)
+    const cardChanges: Record<string, unknown> = {};
+    if (data.interestType === null || data.interestType === existing.interestType) delete data.interestType;
+    if (data.interestType !== undefined) {
+      cardChanges.interestType = existing.interestType;
+      const metadata = (await this.prisma.case.findFirst({ where: { id, tenantId }, select: { metadata: true } }))?.metadata as Record<string, unknown> | null | undefined;
+      data.metadata = { ...(metadata ?? {}), interestTypeSource: caseInterestTypeSourceForCreate(data.interestType) };
+    }
+    if (data.principalAmount !== undefined && Number(data.principalAmount) !== Number(existing.principalAmount ?? 0)) cardChanges.principalAmount = existing.principalAmount;
     if (data.executionOfficeId === (existing as any)?.executionOfficeId) delete data.executionOfficeId;
 
     // CASE-UPDATE-FK-TENANT: courtId + executionOfficeId tenant ownership guard (cross-tenant/geçersiz → 400;
@@ -3883,7 +3892,7 @@ export class CaseService {
       entityId: id,
       userId, // WP-1c-2: user-driven CASE update → actor zorunlu
       // Döviz talebi borcu değiştirir: yeni değerin yanında önceki de yazılır
-      ...(changedFx.length > 0 ? { oldValues: Object.fromEntries(changedFx.map((key) => [key, (existing as any)[key] ?? null])) } : {}),
+      ...(changedFx.length > 0 || Object.keys(cardChanges).length > 0 ? { oldValues: { ...Object.fromEntries(changedFx.map((key) => [key, (existing as any)[key] ?? null])), ...cardChanges } } : {}),
       newValues: data,
       description: `Takip güncellendi: ${updated?.fileNumber}`,
     });

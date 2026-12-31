@@ -109,6 +109,8 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
     itemType?: string;
     status?: string;
   }
+  /** Kartın faiz türü ilk asıl alacağın türüyle uyumludur; çelişen kart belgeyi durdurur (soru 28-A). */
+  const KART: Record<string, string> = { TICARI: 'TICARI', SABIT: 'SABIT', COMMERCIAL_AVANS_3095_2_2: 'TICARI', TTK_1530: 'TICARI', COMMERCIAL_FIXED: 'SABIT', CONTRACTUAL: 'SABIT', OZEL: 'SABIT' };
   let seq = 0;
   const mkCase = async (
     k: T,
@@ -120,7 +122,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
     const created = await db.case.create({
       data: {
         tenantId: t[k], fileNumber: `FORAN-${seq}-${suffix}`, type: 'GENERAL_EXECUTION', currency: 'TRY',
-        interestType: 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' },
+        interestType: (extra.currency ? undefined : KART[String(items[0]?.code ?? items[0]?.type)]) ?? 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' },
         // Açılışın bugün yazdığı yüzdesiz açıklama: belgeleri birbirinden ayrıştırmamalı
         interestDescription: 'değişen oranlarda yasal faizi ile birlikte tahsili talebidir.',
         caseDate: day(caseDate), startDate: day(caseDate), ...extra,
@@ -442,7 +444,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
 
   describe('alacak kalemi kaydı olmayan eski dosya (yalnız dosya kalemi / Due)', () => {
     const mkDueCase = async (caseDate: string, dues: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}) => {
-      const caseId = await mkCase('a', caseDate, [], extra);
+      const caseId = await mkCase('a', caseDate, [], { interestType: KART[String(dues[0]?.interestTypeCode ?? dues[0]?.interestType)] ?? 'YASAL', ...extra });
       for (const due of dues) {
         await db.due.create({ data: { caseId, type: 'PRINCIPAL', amount: 36_500, dueDate: day(caseDate), ...due } as never });
       }
@@ -706,7 +708,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
         const single = await mkCase('a', '2025-01-01', [note({ start: '2024-12-27' })], SENET);
         await expectClause(single, '182,50 TL İşlemiş faiz (27.12.2024 - 01.01.2025)');
         await expectLetters(single, 36_500 + 36.5 * daysFrom('2024-12-27'));
-        const two = await mkCase('a', '2025-01-01', [note({ start: '2024-12-27' }), note({ amount: 3_650 })], SENET);
+        const two = await mkCase('a', '2025-01-01', [note({ start: '2024-12-27' }), note({ amount: 3_650 })], { ...SENET, principalAmount: 40_150 });
         await expectPerItem(two, ['182,50 TL İşlemiş faiz (27.12.2024 - 01.01.2025)', '36,50 TL İşlemiş faiz (22.12.2024 - 01.01.2025)', ' ve takip tarihinden itibaren'], { xml: YAZILAMAYAN_KALEM, aktarim: 'LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE' });
         await expectLetters(two, 40_150 + 36.5 * daysFrom('2024-12-27') + 3.65 * daysFrom('2024-12-22'));
         const filing = await mkCase('a', '2025-01-01', [note({ start: '2025-01-01' })], SENET);

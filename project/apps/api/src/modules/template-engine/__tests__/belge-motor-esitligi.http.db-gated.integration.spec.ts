@@ -100,6 +100,8 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
     itemType?: string;
     status?: string;
   }
+  /** Kartın faiz türü ilk asıl alacağın türüyle uyumludur; çelişen kart belgeyi durdurur (soru 28-A). */
+  const KART: Record<string, string> = { TICARI: 'TICARI', SABIT: 'SABIT', COMMERCIAL_AVANS_3095_2_2: 'TICARI', TTK_1530: 'TICARI', COMMERCIAL_FIXED: 'SABIT', CONTRACTUAL: 'SABIT' };
   let seq = 0;
   const mkCase = async (
     k: T,
@@ -111,7 +113,7 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
     const created = await db.case.create({
       data: {
         tenantId: t[k], fileNumber: `BMOTOR-${seq}-${suffix}`, type: 'GENERAL_EXECUTION', currency: 'TRY',
-        interestType: 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' },
+        interestType: (extra.currency ? undefined : KART[String(items[0]?.code ?? items[0]?.type)]) ?? 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' },
         // Açılışın bugün yazdığı yüzdesiz açıklama: belgeleri birbirinden ayrıştırmamalı
         interestDescription: 'değişen oranlarda yasal faizi ile birlikte tahsili talebidir.',
         caseDate: day(caseDate), startDate: day(caseDate), ...extra,

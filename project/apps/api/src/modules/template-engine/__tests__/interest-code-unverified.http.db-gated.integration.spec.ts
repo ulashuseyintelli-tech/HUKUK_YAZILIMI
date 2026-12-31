@@ -83,11 +83,13 @@ describeDb('22-A / 10-B — kodu doğrulanmamış faizde UYAP dosyası yok, Word
 
   const GUN = new Date('2026-02-01');
   type Kalem = Record<string, unknown>;
+  /** Kartın faiz türü ilk asıl alacağın türüyle uyumludur; çelişen kart belgeyi durdurur (soru 28-A). */
+  const KART: Record<string, string> = { TICARI: 'TICARI', SABIT: 'SABIT', COMMERCIAL_AVANS_3095_2_2: 'TICARI', TTK_1530: 'TICARI', COMMERCIAL_FIXED: 'SABIT', CONTRACTUAL: 'SABIT' };
   async function seedCase(data: Record<string, unknown>, items: Kalem[], instrument?: string): Promise<string> {
     const { id: caseId } = await prisma.case.create({
       data: {
         tenantId, fileNumber: `FKD-${suffix}-${++sequence}`, type: 'GENERAL_EXECUTION', proceedingType: 'GENERAL_EXECUTION', currency: 'TRY', clientId,
-        startDate: GUN, caseDate: GUN, interestType: 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' }, ...data,
+        startDate: GUN, caseDate: GUN, interestType: KART[String(items[0]?.interestTypeCode ?? items[0]?.interestType)] ?? 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' }, ...data,
       } as never,
     });
     await prisma.caseClient.create({ data: { caseId, clientId } });

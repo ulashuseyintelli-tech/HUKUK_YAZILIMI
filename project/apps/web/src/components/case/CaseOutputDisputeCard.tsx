@@ -18,7 +18,7 @@ interface DisputeView {
   kararVerebilir: boolean;
   /** Süren fark kararla ya da kayıt düzeltilerek giderilemiyorsa nedeni; o durumda karar istenmez. */
   cozulemezNeden?: string | null;
-  /** Fark olmasa da iki belgeyi durduran nedenler (doğrulanmamış faiz oranı / kodu). */
+  /** Fark olmasa da belgeleri durduran nedenler (faiz oranı / kodu, kart ile kalem çelişkisi, işlemiş faiz kalemi). */
   engeller: string[];
 }
 
@@ -89,6 +89,7 @@ export function CaseOutputDisputeCard({ caseId }: { caseId: string }) {
       <button type="button" onClick={() => { setOpen(!open); if (!open) void load(); }} aria-expanded={open} className="flex w-full items-center justify-between gap-2">
         <span className="font-semibold text-gray-700">Takip talebi ve UYAP farkı</span>
         {stopped && <span className="rounded bg-red-100 px-1.5 text-red-800">{data?.durum === "FARK_VAR" ? "Takip belgeleri duruyor" : "Avukat kararı bekleniyor"}</span>}
+        {!stopped && data && data.engeller.length > 0 && <span className="rounded bg-amber-100 px-1.5 text-amber-800">Belge engeli var</span>}
         <span className="text-[10px] text-blue-600">{open ? "Gizle" : "Göster"}</span>
       </button>
       {open && data && (
