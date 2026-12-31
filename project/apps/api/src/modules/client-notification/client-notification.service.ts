@@ -1,4 +1,4 @@
-import { assertFieldFreeUpdate, fieldFreeTemplate, financeSafeTemplate, isFieldFreeTemplate, TEMPLATE_FIELDS_NOT_ALLOWED_MESSAGE } from '../message-template/message-template-defaults';
+import { assertFieldFreeUpdate, FINANCE_TEMPLATE_CATEGORIES, fieldFreeTemplate, financeSafeTemplate, isFieldFreeTemplate, TEMPLATE_FIELDS_NOT_ALLOWED_MESSAGE } from '../message-template/message-template-defaults';
 import { limited } from '../../common/f03-boundary';
 import { buildMonthlyStatementDedupeKey, identifyMonthlyStatementPeriod } from '../client-statement/client-statement-monthly-period';
 import { assertClientObjectScope } from '../client/client-object-scope';
@@ -19,7 +19,7 @@ import { ExpenseSendApprovalService, type ExpenseSendContext } from './expense-s
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { isClientObjectInScope } from '../client/client-object-scope';
 import { CLIENT_FINANCE_HIDDEN_NOTICE, financeClientIds, isOfficeFinanceHidden } from '../work-scope-permission/client-finance-scope';
-import { isNotificationTextVisible, notificationFinanceWhere } from '../work-scope-permission/notification-finance-scope';
+import { assertFinanceMessageLawyer, isFinanceNotification, isNotificationTextVisible, notificationFinanceWhere } from '../work-scope-permission/notification-finance-scope';
 import { CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS, CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES, hasOtherPeriodDelivery, type StatementDeliveryGuard } from '../client-statement/client-statement-delivery-ledger.contract';
 
 const BULK_CLIENT_STATE_UNREADABLE_MESSAGE =
@@ -655,7 +655,15 @@ export class ClientNotificationService {
   /** @remarks Called by ClientNotificationController.sendEmail after its action gate; raw transport stays internal. */
   async sendEmailForActor(tenantId: string, userId: string, dto: SendEmailDto) {
     await assertClientObjectScope(this.prisma, tenantId, userId, dto.clientId, dto.caseId ?? undefined);
+    const template = dto.templateId ? await this.prisma.messageTemplate.findFirst({ where: { id: dto.templateId, tenantId }, select: { category: true } }) : null;
+    await this.assertLawyerForFinance(tenantId, userId, dto.type, template?.category);
     return this.sendEmail(tenantId, userId, await this.fieldFreeEmail(tenantId, dto));
+  }
+
+  /** S34 (A): mali türdeki ya da mali şablondan yazılan elle iletiyi yalnız avukat gönderir. MASRAF_ISTEK kendi yolunda reddedilir. */
+  private async assertLawyerForFinance(tenantId: string, userId: string, type: string, category?: (typeof FINANCE_TEMPLATE_CATEGORIES)[number]): Promise<void> {
+    const finance = isFinanceNotification(type) || (!!category && FINANCE_TEMPLATE_CATEGORIES.includes(category));
+    if (finance && type !== "MASRAF_ISTEK") await assertFinanceMessageLawyer(this.prisma, tenantId, userId);
   }
 
   /**
@@ -686,6 +694,7 @@ export class ClientNotificationService {
   /** @remarks Called by ClientNotificationController.sendSms after its action gate; raw transport stays internal. */
   async sendSmsForActor(tenantId: string, userId: string, dto: SendSmsDto) {
     await assertClientObjectScope(this.prisma, tenantId, userId, dto.clientId, dto.caseId ?? undefined);
+    await this.assertLawyerForFinance(tenantId, userId, dto.type);
     fieldFreeTemplate(dto.type, dto); // R06 / S29: genel bildirimde doldurulmamış alan gönderilmez
     return this.sendSms(tenantId, userId, dto);
   }
@@ -1188,6 +1197,7 @@ export class ClientNotificationService {
    * <remarks>
    * Çağrıldığı yerler:
    * - CaseBalanceService.postExpenseActual() → typed EXPENSE_ACTUAL posting tx'i (aynı transaction)
+   * - NotificationDispatcherService.dispatch() → avukat onayı bekleyen ödeme bildirimi (S34-A)
    * </remarks>
    */
   async enqueueEmailIntentInTransaction(
@@ -1216,7 +1226,8 @@ export class ClientNotificationService {
         type: params.type,
         // Nötr placeholder — PII/render İÇERMEZ; gerçek içerik claim anında render edilip yazılır.
         subject: "Bildirim kuyruğa alındı",
-        body: "Gerçekleşen masraf bildirimi kuyruğa alındı (henüz gönderilmedi).",
+        body: params.type === "PAYMENT_INFO" ? "Ödeme bildirimi avukat onayı bekliyor (henüz gönderilmedi)."
+          : "Gerçekleşen masraf bildirimi kuyruğa alındı (henüz gönderilmedi).",
         status: "QUEUED",
         sentById: userId,
         metadata: { intent: "EMAIL_TEMPLATE", templateCode: params.templateCode, tokens: params.tokens, ...(params.manualSendOnly ? { manualSendOnly: true } : {}) },

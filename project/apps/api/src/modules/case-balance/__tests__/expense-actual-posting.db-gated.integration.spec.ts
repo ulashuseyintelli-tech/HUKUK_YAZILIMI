@@ -7,7 +7,7 @@
  *  - commit → ledger 1 (typed) + intent 1 (QUEUED) + journal; rollback → hiçbiri yok
  *  - iki concurrent posting → ledger/intent EN FAZLA 1; replay → alreadyPosted
  *  - QUEUED concurrent claim → yalnız 1; PENDING/SENT tekrar gönderilmez; FAILED yalnız explicit reclaim
- *  - crash senaryosu: commit sonrası dispatch düşerse intent QUEUED kalır → drain güvenle işler
+ *  - commit sonrası intent QUEUED kalır; kuyruk işleme göndermez, sorumlu avukat onaylayınca gider (S34-A)
  *  - generic DEBIT/reversal → typed sınıflandırma + mail YOK
  *  - tenant izolasyonu: postingKey tenant-başına unique; içerik tr-TR + Office markası + raw ID yok
  *  - statement: aynı source TAM 1 EXPENSE_ACTUAL satırı (refId=ledgerId); retry satır üretmez
@@ -22,6 +22,7 @@ import { describeDb } from '../../../../test/describe-db';
 import { CaseBalanceService } from '../case-balance.service';
 import { ClientNotificationService } from '@/modules/client-notification/client-notification.service';
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
+import { HeldClientMessageService } from '@/modules/client-notification/held-client-message.service';
 import { MessageTemplateService } from '@/modules/message-template/message-template.service';
 import { ClientStatementService } from '@/modules/client-statement/client-statement.service';
 import { grantClientFinance } from '../../../../test/finance-access';
@@ -45,10 +46,14 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
   const messageTemplate = new MessageTemplateService(prisma as any);
   const clientNotification = new ClientNotificationService(prisma as any, officeStub);
   const dispatcher = new NotificationDispatcherService(prisma as any, clientNotification, messageTemplate);
-  const service = new CaseBalanceService(prisma as any, undefined as any, clientNotification, dispatcher);
-  // "Crash" simülasyonu: commit BAŞARILI, dispatch hiç koşamadan süreç düşer → intent QUEUED kalır.
-  const crashingDispatcher: any = { dispatchQueuedIntent: jest.fn().mockRejectedValue(new Error('simulated-crash')) };
-  const serviceCrash = new CaseBalanceService(prisma as any, undefined as any, clientNotification, crashingDispatcher);
+  const service = new CaseBalanceService(prisma as any, undefined as any, clientNotification);
+  // S34 (A): bildirim yalnız dosyanın sorumlu avukatının onayıyla gider.
+  const held = new HeldClientMessageService(prisma as any, clientNotification, {} as any);
+  const approveHeld = async (notificationId: string) => {
+    const actor = { tenantId, userId: actorId, role: 'ADMIN' };
+    const message = (await held.list(actor, caseId)).messages.find((row) => row.id === notificationId)!;
+    return held.send(actor, caseId, notificationId, message.contentHash);
+  };
 
   beforeAll(async () => {
     for (const [tid, name] of [[tenantId, 'B05B Tenant'], [tenantBId, 'B05B Tenant 2']] as const) {
@@ -80,6 +85,9 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
       },
     });
     ambiguousCaseId = ambiguous.id;
+    const lawyer = await prisma.lawyer.findFirstOrThrow({ where: { tenantId, userId: actorId } });
+    await prisma.caseLawyer.create({ data: { caseId, lawyerId: lawyer.id, isResponsible: true } });
+    await prisma.caseClient.create({ data: { caseId, clientId } }); // onay, müvekkilin dosyadaki bağını denetler
     // Mali izin açıkça verilir (owner kararı 27.12.2026, soru 51-B; R06g H1).
     for (const who of [actorId, 'user-b05b']) await grantClientFinance(prisma, tenantId, who, clientId, clientB.id);
     await prisma.caseClient.create({ data: { caseId: ambiguousCaseId, clientId } });
@@ -106,6 +114,7 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
       await prisma.balanceLedger.deleteMany({ where: { tenantId: tid } }).catch(() => undefined);
       await prisma.caseBalance.deleteMany({ where: { tenantId: tid } }).catch(() => undefined);
       await prisma.caseClient.deleteMany({ where: { case: { tenantId: tid } } }).catch(() => undefined);
+      await prisma.caseLawyer.deleteMany({ where: { case: { tenantId: tid } } }).catch(() => undefined);
       await prisma.case.deleteMany({ where: { tenantId: tid } }).catch(() => undefined);
       await prisma.client.deleteMany({ where: { tenantId: tid } }).catch(() => undefined);
       await prisma.messageTemplate.deleteMany({ where: { tenantId: tid } }).catch(() => undefined);
@@ -122,12 +131,14 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
     sendMail.mockResolvedValue({ messageId: 'sink-1' });
   });
 
-  it('E2E: posting → typed ledger + intent + journal AYNI commit; dispatch → SENT; içerikte büro adı var, tutar / dosya no / raw ID YOK', async () => {
+  it('E2E: posting → typed ledger + intent + journal AYNI commit; avukat onayı → SENT; içerikte büro adı var, tutar / dosya no / raw ID YOK', async () => {
     const pk = `e2e-${suffix}`;
     const result = await service.postExpenseActual(tenantId, caseId, { currency: 'TRY', amount: 1250, postingKey: pk, description: 'Bilirkişi ücreti' }, 'user-b05b');
 
     expect(result.success).toBe(true);
-    expect(result.notification).toEqual(expect.objectContaining({ outcome: 'QUEUED_AND_DISPATCHED', dispatchStatus: 'sent' }));
+    expect(result.notification).toEqual({ outcome: 'PREPARED_NOT_SENT', notificationId: expect.any(String) });
+    expect(sendMail).not.toHaveBeenCalled(); // S34 (A): onaydan önce hiçbir şey gitmez
+    await approveHeld((result.notification as any).notificationId);
 
     // Ledger: typed + posting idempotency alanları
     const ledger = await prisma.balanceLedger.findFirst({ where: { tenantId, postingKey: pk } });
@@ -169,7 +180,7 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
     const failingCN: any = {
       enqueueEmailIntentInTransaction: jest.fn().mockRejectedValue(new Error('intent-write-failure')),
     };
-    const failingService = new CaseBalanceService(prisma as any, undefined as any, failingCN, crashingDispatcher);
+    const failingService = new CaseBalanceService(prisma as any, undefined as any, failingCN);
     const before = await prisma.caseBalance.findUnique({ where: { caseId } });
 
     await expect(
@@ -207,10 +218,10 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
     expect(sendMail).not.toHaveBeenCalled();
   });
 
-  it('crash senaryosu: commit OK + dispatch düştü → intent QUEUED kalır → drain güvenle işler → SENT', async () => {
+  it('commit sonrası ileti QUEUED kalır; kuyruk işleme göndermez; avukat onayıyla SENT', async () => {
     const pk = `crash-${suffix}`;
-    const result = await serviceCrash.postExpenseActual(tenantId, caseId, { currency: 'TRY', amount: 200, postingKey: pk, description: 'Crash sonrası' }, 'user-b05b');
-    expect(result.notification).toEqual(expect.objectContaining({ outcome: 'QUEUED' }));
+    const result = await service.postExpenseActual(tenantId, caseId, { currency: 'TRY', amount: 200, postingKey: pk, description: 'Crash sonrası' }, 'user-b05b');
+    expect(result.notification).toEqual(expect.objectContaining({ outcome: 'PREPARED_NOT_SENT' }));
     const intentId = (result.notification as any).notificationId as string;
 
     let intent = await prisma.clientNotification.findUnique({ where: { id: intentId } });
@@ -218,7 +229,9 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
     expect(sendMail).not.toHaveBeenCalled(); // provider HİÇ çağrılmadı
 
     const summary = await dispatcher.drainQueuedNotifications(tenantId, 'user-b05b', 10);
-    expect(summary.sent).toBeGreaterThanOrEqual(1);
+    expect(summary).toEqual({ processed: 0, sent: 0, failed: 0, skipped: 0 });
+    expect(sendMail).not.toHaveBeenCalled();
+    await approveHeld(intentId);
     intent = await prisma.clientNotification.findUnique({ where: { id: intentId } });
     expect(intent?.status).toBe('SENT');
     expect(sendMail).toHaveBeenCalledTimes(1);
@@ -226,7 +239,7 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
 
   it('QUEUED concurrent claim → yalnız 1 CLAIMED; SENT/PENDING tekrar gönderilmez; FAILED yalnız explicit reclaim', async () => {
     const pk = `claim-${suffix}`;
-    const posted = await serviceCrash.postExpenseActual(tenantId, caseId, { currency: 'TRY', amount: 150, postingKey: pk }, 'user-b05b');
+    const posted = await service.postExpenseActual(tenantId, caseId, { currency: 'TRY', amount: 150, postingKey: pk }, 'user-b05b');
     const intentId = (posted.notification as any).notificationId as string;
 
     // İki eşzamanlı claim → tam 1 CLAIMED
@@ -338,13 +351,15 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
     sendMail.mockRejectedValue(Object.assign(new Error('550 mailbox unavailable'), { responseCode: 550 }));
     const rej = await service.postExpenseActual(tenantId, caseId, { currency: 'TRY', amount: 90, postingKey: pk1 }, 'user-b05b');
     const rejLedger = await prisma.balanceLedger.findFirst({ where: { tenantId, postingKey: pk1 }, select: { id: true } });
+    await approveHeld((rej.notification as any).notificationId).catch(() => undefined);
     const rejIntent = await prisma.clientNotification.findFirst({ where: { tenantId, dedupeKey: `EXPENSE_ACTUAL_POSTED:BalanceLedger:${rejLedger!.id}:1` } });
     expect(rejIntent?.status).toBe('FAILED'); // kesin red → FAILED (yalnız explicit reclaim)
     expect(rej.success).toBe(true); // finansal POSTED kayıt mail sonucundan bağımsız (outcome-6)
 
     const pk2 = `timeout-${suffix}`;
     sendMail.mockRejectedValue(Object.assign(new Error('connection timeout'), { code: 'ETIMEDOUT' }));
-    await service.postExpenseActual(tenantId, caseId, { currency: 'TRY', amount: 95, postingKey: pk2 }, 'user-b05b');
+    const uncertain = await service.postExpenseActual(tenantId, caseId, { currency: 'TRY', amount: 95, postingKey: pk2 }, 'user-b05b');
+    await approveHeld((uncertain.notification as any).notificationId).catch(() => undefined);
     const toLedger = await prisma.balanceLedger.findFirst({ where: { tenantId, postingKey: pk2 }, select: { id: true } });
     const toIntent = await prisma.clientNotification.findFirst({ where: { tenantId, dedupeKey: `EXPENSE_ACTUAL_POSTED:BalanceLedger:${toLedger!.id}:1` } });
     expect(toIntent?.status).toBe('PENDING'); // belirsiz → PENDING; otomatik resend YOK

@@ -4,7 +4,8 @@ import { useEffect, useState } from 'react';
 import { clientStatementApi } from '@/lib/api/client-statement';
 import { useKeyedSubmitLock } from '@/lib/use-submit-lock';
 import { actionRefusalText } from './read-refusal';
-import { blockedDeliveryText, MonthlyDeliveryReopenConfirm, outboundDisabledText, reopenOutcomeText } from './monthly-delivery-reopen';
+import { StatementPreview } from './StatementPreview';
+import { blockedDeliveryText, MonthlyDeliveryReopenConfirm, outboundDisabledText, reopenOutcomeText, StatementApprovalConfirm } from './monthly-delivery-reopen';
 
 export interface MonthlyDeliveryRow {
   statementId: string;
@@ -26,15 +27,14 @@ const LABELS: Record<string, string> = {
   NOT_STARTED: 'Gönderim başlamadan durdu — teslim kapalı', REOPEN_FAILED: 'Yeniden açılan gönderim başarısız — teslim kapalı',
   PERIOD_DELIVERY_EXISTS: 'Bu dönem için başka bir ekstrenin gönderim kaydı var — yeniden açılamaz',
 };
-/** K-EK-23: gönderim kapalıyken bekletilen teslim hiç denenmemiştir (0 deneme). Denenip durmuş teslimde sayaç en az 1'dir. */
+/** S34 (A) / K-EK-23: bekletilen teslim hiç denenmemiştir (0 deneme) ve avukat onayı ister. Denenip durmuş teslimde sayaç en az 1'dir. */
 const isHeld = (row: MonthlyDeliveryRow): boolean => row.state === 'NOT_STARTED' && row.attempts === 0;
-/** Satır, gönderim yeniden açıldıktan sonra da sonraki aylık koşuya kadar durur; "kapalı" yalnız şu an kapalıysa yazılır. */
+/** Hiç denenmemiş teslim adresi sonradan değişmiş olsa da ilk gönderimdir: sunucu açık avukat onayı ister. */
+const needsApproval = (row: MonthlyDeliveryRow): boolean => row.attempts === 0 && REOPENABLE.includes(row.state);
 const stateLabel = (row: MonthlyDeliveryRow, outboundDisabled?: boolean): string => {
   if (!isHeld(row)) return LABELS[row.state] ?? 'Durum doğrulanamadı';
-  if (outboundDisabled) return 'Gönderim kapalı, bekliyor — hiç denenmedi; gönderim açılınca bir kez denenir';
-  const held = 'Gönderim kapalıyken bekletildi, hiç denenmedi';
-  return outboundDisabled === undefined ? held
-    : `${held}; sonraki aylık koşuda bir kez denenir${row.canReopen ? ' ya da şimdi gönderebilirsiniz' : ''}`;
+  if (outboundDisabled) return 'Avukat onayı bekliyor — hiç gönderilmedi; gönderim şu an kapalı, açılınca onaylanabilir';
+  return `Avukat onayı bekliyor — hiç gönderilmedi${row.canReopen ? '; inceleyip onaylayabilirsiniz' : ''}`;
 };
 /** F07 K14: yalnız kesin gönderilmemiş (kapalı) teslim yeniden açılabilir; belirsiz ve gönderilmiş teslimde düğme hiç çıkmaz. */
 const REOPENABLE = ['RECIPIENT_CHANGED', 'EXHAUSTED', 'NOT_STARTED', 'REOPEN_FAILED'];
@@ -56,7 +56,7 @@ export function MonthlyStatementDeliveryRecovery({ rows, outboundDisabled, onRef
     await lock.run(`monthly-delivery:${row.statementId}`, async () => {
       setBusy(row.statementId); setMessage(null); setConfirming(null);
       try {
-        const result = await (reopen ? clientStatementApi.reopenMonthlyDelivery(row.statementId) : clientStatementApi.recoverMonthlyDelivery(row.statementId));
+        const result = await (reopen ? clientStatementApi.reopenMonthlyDelivery(row.statementId, ...(needsApproval(row) ? [true] : [])) : clientStatementApi.recoverMonthlyDelivery(row.statementId));
         const outcome = !result.enabled ? 'DISABLED' : result.target?.outcome;
         const text = outcome === 'SKIPPED_OUTBOUND_DISABLED' ? outboundDisabledText(isHeld(row))
           : reopen ? reopenOutcomeText(result)
@@ -76,7 +76,7 @@ export function MonthlyStatementDeliveryRecovery({ rows, outboundDisabled, onRef
   if (!rows) return <section aria-label="Aylık ekstre teslimleri"><p role="status">Aylık teslim durumu doğrulanamadı.</p></section>;
   return <section className="rounded-xl border bg-white p-4 space-y-3" aria-label="Aylık ekstre teslimleri">
     <h2 className="font-semibold">Aylık PDF teslimleri</h2>
-    <p className="text-xs text-gray-600">Belirsiz sonuçlar yeniden gönderilmez. Kapalı teslim kendiliğinden tekrarlanmaz; yalnız yetkili yeniden açabilir. Kayıtlı sağlayıcı kabulü, posta kutusuna teslim kanıtı değildir.</p>
+    <p className="text-xs text-gray-600">Aylık ekstre avukat onayı olmadan gönderilmez. Belirsiz sonuçlar yeniden gönderilmez. Kapalı teslim kendiliğinden tekrarlanmaz; yalnız yetkili yeniden açabilir. Kayıtlı sağlayıcı kabulü, posta kutusuna teslim kanıtı değildir.</p>
     {message && <p role="status" className="text-sm">{message}</p>}
     {!rows.length && <p className="text-sm text-gray-500">Aylık teslim kaydı yok.</p>}
     {rows.map(row => <div key={row.statementId} className="flex flex-wrap items-center justify-between gap-3 border-t pt-2 text-sm">
@@ -88,9 +88,14 @@ export function MonthlyStatementDeliveryRecovery({ rows, outboundDisabled, onRef
         {busy === row.statementId ? 'İşleniyor…' : 'Kanıtı uzlaştır'}
       </button>}
       {row.canReopen && REOPENABLE.includes(row.state) && confirming !== row.statementId && <button type="button" disabled={busy !== null} onClick={() => setConfirming(row.statementId)} className="rounded border px-3 py-1 disabled:opacity-50">
-        {busy === row.statementId ? 'İşleniyor…' : 'Yeniden aç ve gönder'}
+        {busy === row.statementId ? 'İşleniyor…' : needsApproval(row) ? 'İncele ve onayla' : 'Yeniden aç ve gönder'}
       </button>}
-      {row.canReopen && REOPENABLE.includes(row.state) && confirming === row.statementId && <MonthlyDeliveryReopenConfirm
+      {row.canReopen && REOPENABLE.includes(row.state) && confirming === row.statementId && needsApproval(row) && <StatementApprovalConfirm
+        subject={`${row.clientName || 'Müvekkil'} için ${row.periodKey} ekstresi`} busy={busy !== null} onConfirm={() => void recover(row, true)} onCancel={() => setConfirming(null)}>
+        {row.state === 'RECIPIENT_CHANGED' && <p>Müvekkilin e-posta adresi ekstre hazırlandıktan sonra değişti; önce müvekkil kartından doğrulayın.</p>}
+        <StatementPreview statementId={row.statementId} />
+      </StatementApprovalConfirm>}
+      {row.canReopen && REOPENABLE.includes(row.state) && confirming === row.statementId && !needsApproval(row) && <MonthlyDeliveryReopenConfirm
         subject={`${row.clientName || 'Müvekkil'} için ${row.periodKey} ekstresi`} recipientChanged={row.state === 'RECIPIENT_CHANGED'}
         busy={busy !== null} onConfirm={() => void recover(row, true)} onCancel={() => setConfirming(null)} />}
     </div>)}

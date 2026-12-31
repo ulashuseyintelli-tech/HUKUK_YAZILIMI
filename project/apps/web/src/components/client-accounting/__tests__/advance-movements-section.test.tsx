@@ -558,7 +558,7 @@ describe('Masraf avansı hareketleri', () => {
     await openForm();
     set('Hareket türü', 'expense-actual');
     expect(screen.queryByLabelText('Hareketin müvekkili')).not.toBeInTheDocument();
-    expect(screen.getByText(/bildirim e-postası gönderebilir/)).toBeInTheDocument();
+    expect(screen.getByText(/kendiliğinden gönderilmez, dosyanın sorumlu avukatı onaylayarak gönderir/)).toBeInTheDocument();
     for (const [bad, message] of [['', 'Tutar girin'], ['0', 'sıfırdan büyük'], ['1.250,50', 'Binlik ayraç kullanmadan'], ['-5', 'Geçerli bir tutar'], ['1,234', 'Binlik ayraç kullanmadan']]) {
       set(/Tutar/, bad);
       save();
@@ -584,7 +584,7 @@ describe('Masraf avansı hareketleri', () => {
       cleanup();
       return text;
     };
-    expect(await write({ outcome: 'PREPARED_NOT_SENT' })).toBe('Hareket kaydedildi. Müvekkile bildirim hazırlandı; dosyada birden çok müvekkil olduğu için gönderilmedi. Sorumlu avukat, o müvekkilin muhasebe sayfasındaki Bekleyen Müvekkil İletileri bölümünden önizleyip gönderebilir.');
+    expect(await write({ outcome: 'PREPARED_NOT_SENT' })).toBe('Hareket kaydedildi. Müvekkile bildirim hazırlandı, gönderilmedi: mali ileti avukat onayı olmadan çıkmaz. Sorumlu avukat, o müvekkilin muhasebe sayfasındaki Bekleyen Müvekkil İletileri bölümünden önizleyip gönderebilir.');
     expect(await write({ outcome: 'NOT_PREPARED', reason: 'CLIENT_INACTIVE' })).toBe('Hareket kaydedildi. Müvekkil pasif olduğu için bildirim hazırlanmadı.');
     expect(await write({ outcome: 'NOT_PREPARED', reason: 'RECIPIENT_MISSING' })).toBe('Hareket kaydedildi. Müvekkilin e-posta adresi olmadığı için bildirim hazırlanmadı.');
   });

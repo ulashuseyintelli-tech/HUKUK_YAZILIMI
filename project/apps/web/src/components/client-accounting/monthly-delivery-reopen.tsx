@@ -1,5 +1,7 @@
 'use client';
 
+import { useState } from 'react';
+
 /** Aylık teslim uçlarının (olağan tekrar + yeniden açma) ortak yanıtı. */
 export interface MonthlyDeliveryActionResult {
   enabled: boolean;
@@ -59,6 +61,28 @@ export function reopenOutcomeText(result: MonthlyDeliveryActionResult, currencyS
       ? 'Teslim kapalı değil; gönderim yapılmadı. Olağan tekrarı kullanın.'
       : 'İşlem yapılmadı; güncel teslim durumunu kontrol edin.';
   }
+}
+
+/**
+ * S34 (A) — aylık ekstre yetkili avukatın açık onayı olmadan gönderilmez. Belge ekranda incelenir; onay kutusu işaretlenmeden düğme açılmaz.
+ * Çağrıldığı yerler: MonthlyStatementDeliveryRecovery, ClientLevelStatementSection, NativeClientStatementSection.
+ */
+export function StatementApprovalConfirm({ subject, busy, onConfirm, onCancel, children }: {
+  subject: string; busy: boolean; onConfirm: () => void; onCancel: () => void; children?: React.ReactNode;
+}) {
+  const [confirmed, setConfirmed] = useState(false);
+  return <div role="group" aria-label="Avukat onayı" className="mt-2 w-full space-y-2 rounded border border-amber-300 bg-amber-50 p-3 text-sm">
+    <p>{subject} hiç gönderilmedi; avukat onayı bekliyor. Onaylarsanız müvekkil kartında kayıtlı e-posta adresine bir kez gönderilir.</p>
+    {children}
+    <label className="flex items-start gap-2">
+      <input type="checkbox" className="mt-1" checked={confirmed} disabled={busy} onChange={(e) => setConfirmed(e.target.checked)} />
+      <span>Belgeyi ve müvekkili kontrol ettim; gönderilmesini onaylıyorum.</span>
+    </label>
+    <div className="flex gap-2">
+      <button type="button" disabled={busy || !confirmed} onClick={onConfirm} className="rounded border bg-white px-3 py-1 disabled:opacity-50">Onayla ve gönder</button>
+      <button type="button" disabled={busy} onClick={onCancel} className="rounded px-3 py-1 underline disabled:opacity-50">Vazgeç</button>
+    </div>
+  </div>;
 }
 
 /** F07 K14 — gerçek e-posta çıkmadan önceki açık onay. Alıcı seçtirmez: adres daima müvekkilin kayıtlı güncel adresidir. */

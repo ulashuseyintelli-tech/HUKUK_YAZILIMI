@@ -24,6 +24,7 @@ import { ClientStatementNativeService } from '../client-statement-native.service
 import { ClientStatementNativeMonthlyService } from '../client-statement-native-monthly.service';
 import { ClientStatementNotificationDeliveryAdapter } from '../client-statement-notification-delivery.adapter';
 import { ClientStatementPrismaDeliveryLedgerAdapter } from '../client-statement-prisma-delivery-ledger.adapter';
+import { runAndApprove } from './approved-monthly-run';
 import { ClientStatementMonthlyDeliveryService, CLIENT_STATEMENT_DELIVERY_PORT, CLIENT_STATEMENT_DELIVERY_LEDGER_PORT } from '../client-statement-monthly-delivery.service';
 import { resolvePreviousMonthPeriod } from '../client-statement-monthly-period';
 import { grantClientFinance } from '../../../../test/finance-access';
@@ -133,8 +134,9 @@ describeDb('Pasif müvekkilin ilk aylık ekstresi (gerçek HTTP / atılabilir ve
   }
   const setActive = (f: { clientId: string }, isActive: boolean) => db.client.update({ where: { id: f.clientId }, data: { isActive } });
   const mailsTo = (f: Fixture) => mail.mock.calls.filter(([message]) => message.to === f.email).length;
-  const run = async (f: Fixture, at = now) => (await monthly.runMonthlyDelivery(at, { tenantId: tenant.tenantId, clientId: f.clientId })).targets;
-  const post = (path: string) => request(app.getHttpServer()).post(path).set('x-test-user-id', tenant.userId).send({});
+  /** S34 (A): koşu göndermez; onaya bıraktığı teslimi yetkili avukat onaylar (`run` ikisini birlikte yapar). */
+  const run = (f: Fixture, at = now) => runAndApprove({ db, monthly, native: app.get(ClientStatementNativeMonthlyService), ...tenant }, f.clientId, at);
+  const post = (path: string) => request(app.getHttpServer()).post(path).set('x-test-user-id', tenant.userId).send(path.endsWith('/run-now') ? {} : { confirmed: true });
   const makeDue = (f: Fixture) => db.clientStatementDeliveryLedger.updateMany({ where: { clientId: f.clientId, nextRetryAt: { not: null } }, data: { nextRetryAt: new Date(0) } });
   const makeNativeDue = (f: Fixture) => db.clientStatementNativeDelivery.updateMany({ where: { clientId: f.clientId, nextRetryAt: { not: null } }, data: { nextRetryAt: new Date(0) } });
   /** Müvekkil için oluşan bütün ekstre / set / teslim / bildirim / görev satırları ve bunların denetim kaydı. */
@@ -153,15 +155,15 @@ describeDb('Pasif müvekkilin ilk aylık ekstresi (gerçek HTTP / atılabilir ve
   }
   const NOTHING = { statements: [], sets: [], ledgers: [], nativeDeliveries: [], notifications: [], tasks: 0, audits: 0 };
 
-  it('soru 17-B: büroda hiç kimsenin mali görme izni yokken de aylık koşu durmaz; ekstre üretilir ve müvekkiline gider', async () => {
+  it('soru 17-B: büroda hiç kimsenin mali görme izni yokken de aylık koşu durmaz; ekstre üretilir ve onaya bırakılır', async () => {
     const f = await seed();
     await db.permissionGrant.deleteMany({ where: { tenantId: tenant.tenantId } });
-    expect(await run(f)).toMatchObject([{ outcome: 'DELIVERED' }]);
-    expect(mailsTo(f)).toBe(1);
+    expect((await monthly.runMonthlyDelivery(now, { tenantId: tenant.tenantId, clientId: f.clientId })).targets).toMatchObject([{ outcome: 'SKIPPED_AWAITING_APPROVAL', statementSource: 'GENERATED' }]);
+    expect(mailsTo(f)).toBe(0); // S34 (A): göndermek için o müvekkilde mali izinli avukatın onayı gerekir
   });
 
   describe('ilk aylık koşu: baştan pasif ile aktif karşı örnek', () => {
-    it.each([['elle başlatılan', 'http'], ['zamanlanmış', 'cron']])('%s koşu: aktif müvekkilin ekstresi bir kez gider; pasif müvekkil için hiçbir satır ve ileti oluşmaz', async (_ad, entry) => {
+    it.each([['elle başlatılan', 'http'], ['zamanlanmış', 'cron']])('%s koşu: aktif müvekkilin ekstresi hazırlanıp onaya bırakılır, onayla bir kez gider; pasif müvekkil için hiçbir satır ve ileti oluşmaz', async (_ad, entry) => {
       const active = await seed(), passive = await seed(false), activeUsd = await seed(true, true), passiveUsd = await seed(false, true);
       const all = jest.spyOn(monthly, 'runMonthlyDelivery');
 
@@ -170,7 +172,9 @@ describeDb('Pasif müvekkilin ilk aylık ekstresi (gerçek HTTP / atılabilir ve
 
       const { targets } = await all.mock.results[0].value as Awaited<ReturnType<typeof monthly.runMonthlyDelivery>>;
       const outcome = (f: Fixture) => targets.filter(t => t.clientId === f.clientId).map(t => t.outcome);
-      expect([active, activeUsd].map(outcome)).toEqual([['DELIVERED'], ['DELIVERED']]);
+      expect([active, activeUsd].map(outcome)).toEqual([['SKIPPED_AWAITING_APPROVAL'], ['SKIPPED_AWAITING_APPROVAL']]);
+      expect(mail).not.toHaveBeenCalled();
+      for (const f of [active, activeUsd]) expect(await run(f, new Date())).toMatchObject([{ outcome: 'DELIVERED' }]);
       expect([active, activeUsd].map(mailsTo)).toEqual([1, 1]);
       expect(await records(active)).toMatchObject({ statements: [{ status: 'ACTIVE', _count: { lines: 1 } }], sets: [], nativeDeliveries: [],
         ledgers: [{ status: 'SENT', attempts: 1, periodKey: period.periodKey }], notifications: [{ status: 'SENT' }] });
@@ -221,7 +225,7 @@ describeDb('Pasif müvekkilin ilk aylık ekstresi (gerçek HTTP / atılabilir ve
         await setActive(f, false);
         return created;
       });
-      expect(await run(f)).toMatchObject([{ outcome: 'FAILED', reason: 'ledger-claim-error' }]);
+      expect(await run(f)).toMatchObject([{ outcome: 'RECONCILIATION_REQUIRED', reason: 'delivery-evidence-unavailable' }]);
       expect(await records(f)).toMatchObject({ statements: [{ status: 'ACTIVE' }], ledgers: [], notifications: [] });
       await staysSilentWhilePassive(f);
       const id = await statementIdOf(f);

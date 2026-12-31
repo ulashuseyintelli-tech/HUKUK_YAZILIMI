@@ -90,9 +90,15 @@ describe('YR-4b — doğrulanamayan tahsilat ayrımı ekranda', () => {
 
   it.each([[0, /ekstreyi yenileyin/], [1, /yenilenemez/]])('para birimi başına teslim (%s deneme): neden ve yapılabilecek iş yazılır', async (attempts, text) => {
     native.list.mockResolvedValue([{ ...set, deliveries: [{ status: 'FAILED', attempts, nextRetryAt: null, sentAt: null }] }]);
-    native.retry.mockResolvedValue({ enabled: true, target });
+    native.retry.mockResolvedValue({ enabled: true, target }); native.reopen.mockResolvedValue({ enabled: true, target });
     show(<NativeClientStatementSection clientId="c1" />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Kayıtlı aylık teslimi uzlaştır / tekrar dene' }));
+    // S34 (A): hiç denenmemiş set yalnız avukat onayıyla denenir.
+    if (attempts) fireEvent.click(await screen.findByRole('button', { name: 'Kayıtlı aylık teslimi uzlaştır / tekrar dene' }));
+    else {
+      fireEvent.click(await screen.findByRole('button', { name: 'İncele ve onayla' }));
+      fireEvent.click(screen.getByRole('checkbox'));
+      fireEvent.click(screen.getByRole('button', { name: 'Onayla ve gönder' }));
+    }
     await waitFor(() => expect(status()).toMatch(/ayrımı doğrulanamadı/));
     expect(status()).toMatch(text);
     noCode();

@@ -3,17 +3,15 @@ import type { Prisma } from '@prisma/client';
 import { maskEmail } from '../../common/pii-mask.util';
 import { PrismaService } from '../../prisma/prisma.service';
 import { clientCaseObjectScope } from '../client/client-object-scope';
-import { heldExpenseNotice } from '../message-template/message-template-defaults';
+import { heldFinanceNotice } from '../message-template/message-template-defaults';
 import { isOutboundMessagingDisabled, OUTBOUND_MESSAGING_DISABLED } from '../notification/outbound-messaging-switch';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
 import { financeClientIds } from '../work-scope-permission/client-finance-scope';
+import { LAWYER_APPROVED_MESSAGE_TYPES } from '../work-scope-permission/notification-finance-scope';
 import { clientEmailRecipient } from './client-email-recipient';
 import { ClientNotificationService } from './client-notification.service';
 import { CLIENT_INACTIVE } from './inactive-client';
-
-/** Ortak dosyada hazırlanıp bekletilen bildirimin işareti (CaseBalanceService.postExpenseActual yazar). */
-export const isHeldForManualSend = (metadata: unknown): boolean => (metadata as { manualSendOnly?: unknown } | null)?.manualSendOnly === true;
 
 export interface HeldMessageActor { userId: string; tenantId: string; role?: string }
 export interface HeldClientMessage {
@@ -54,9 +52,10 @@ const CHANGED = { code: 'HELD_MESSAGE_CHANGED', message: 'İleti gönderilmedi. 
 type Db = Prisma.TransactionClient;
 
 /**
- * Owner kararı 27.12.2026, soru 15 (A) — ortak dosyada hazırlanıp bekletilen mali iletiyi dosyanın sorumlu avukatı tek tek gönderir.
+ * Owner kararı 27.12.2026, soru 15 (A) ve S34 (A) — masraf ve ödeme bildirimi dosyada bir ya da birden çok müvekkil olsun kendiliğinden
+ * gitmez; dosyanın sorumlu avukatı tek tek onaylayıp gönderir. Kuraldan önce yazılmış gönderilmemiş satır da aynı listededir.
  *
- * - Alıcı seçilmez, değiştirilemez: masrafın yazıldığı müvekkildir. Metin sabittir; dosya numarası, tutar ve öteki müvekkil yazmaz,
+ * - Alıcı seçilmez, değiştirilemez: masrafın yazıldığı ya da ödemenin alındığı müvekkildir. Metin sabittir; dosya numarası, tutar ve öteki müvekkil yazmaz,
  *   imza büronun kayıtlı adıdır.
  * - Müvekkilin mali iznini taşımayan kişi (sorumlu avukat dahil) iletiyi listede göremez; kimliğiyle denerse var olmayanla aynı yanıtı alır.
  * - Önizlemenin özeti ve açık onay şarttır. Kapılar kilit altında yeniden okunur; aynı ileti iki kez gönderilmez.
@@ -136,15 +135,14 @@ export class HeldClientMessageService {
   /** Yalnız mali izni olunan müvekkillerin iletileri; gizlenen satırın sayısı da bildirilmez. */
   private async heldRows(db: Db, { tenantId, userId }: HeldMessageActor, caseId: string) {
     const ids = await financeClientIds(db, tenantId, userId);
-    const rows = await db.clientNotification.findMany({
-      where: { tenantId, caseId, channel: 'EMAIL', type: 'MASRAF_GERCEKLESEN', clientId: { in: ids } },
+    return db.clientNotification.findMany({
+      where: { tenantId, caseId, channel: 'EMAIL', type: { in: [...LAWYER_APPROVED_MESSAGE_TYPES] }, clientId: { in: ids } },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      select: { id: true, clientId: true, status: true, type: true, dedupeKey: true, metadata: true, createdAt: true },
+      select: { id: true, clientId: true, status: true, type: true, dedupeKey: true, createdAt: true },
     });
-    return rows.filter((row) => isHeldForManualSend(row.metadata));
   }
 
-  private async compose(db: Db, tenantId: string, caseId: string, row: { id: string; clientId: string }) {
+  private async compose(db: Db, tenantId: string, caseId: string, row: { id: string; clientId: string; type: string }) {
     const client = await db.client.findFirstOrThrow({
       where: { id: row.clientId, tenantId },
       select: { displayName: true, name: true, firstName: true, lastName: true, email: true, isActive: true, contacts: { select: { type: true, isPrimary: true, value: true } } },
@@ -153,7 +151,7 @@ export class HeldClientMessageService {
     const officeName = office?.name?.trim() ?? '';
     const linked = await db.caseClient.findFirst({ where: { caseId, clientId: row.clientId }, select: { id: true } });
     const recipient = clientEmailRecipient(client);
-    const text = heldExpenseNotice(officeName);
+    const text = heldFinanceNotice(row.type, officeName);
     return {
       client, recipient, ...text,
       refusal: !linked ? DETACHED : client.isActive === false ? CLIENT_INACTIVE : !recipient ? NO_RECIPIENT : !officeName ? NO_OFFICE_NAME : null,

@@ -31,6 +31,7 @@ import { ClientStatementService } from '../client-statement.service';
 import { ClientStatementPdfService } from '../client-statement-pdf.service';
 import { ClientStatementNotificationDeliveryAdapter } from '../client-statement-notification-delivery.adapter';
 import { ClientStatementPrismaDeliveryLedgerAdapter } from '../client-statement-prisma-delivery-ledger.adapter';
+import { runAndApprove } from './approved-monthly-run';
 import { ClientStatementMonthlyDeliveryService, CLIENT_STATEMENT_DELIVERY_PORT, CLIENT_STATEMENT_DELIVERY_LEDGER_PORT } from '../client-statement-monthly-delivery.service';
 import { buildMonthlyStatementDedupeKey, resolvePreviousMonthPeriod } from '../client-statement-monthly-period';
 import { grantClientFinance } from '../../../../test/finance-access';
@@ -254,9 +255,8 @@ if (limited) {
     const after = await state(f); expect(after.notifications).toHaveLength(1); expect(after.ledger?.status).toBe('SENT'); expect(after.ledger?.attempts).toBe(1);
   });
 
-  const runFor = async (clientId: string) => (await monthly.runMonthlyDelivery(new Date(), {
-    tenantId: tenant.tenantId, clientId,
-  })).targets[0];
+  /** S34 (A): koşu göndermez; onaya bıraktığı teslimi yetkili avukat onaylar. */
+  const runFor = async (clientId: string) => (await runAndApprove({ db, monthly, ...tenant }, clientId, new Date()))[0];
 
   it.each(['stale', 'absent', 'second-period', 'stamped', 'orphan-notification', 'wrong-key'])(
     'the monthly run cannot reclaim %s evidence', async kind => {
@@ -331,8 +331,8 @@ if (limited) {
   it('the existing monthly run reuses its snapshot and reclaims the exact FAILED notification', async () => {
     const f = await seed({ notification: 'FAILED' });
     const before = await db.clientStatement.count({ where: { tenantId: tenant.tenantId, clientId: f.clientId } });
-    const result = await monthly.runMonthlyDelivery(new Date(), { tenantId: tenant.tenantId, clientId: f.clientId });
-    expect(result.targets[0].outcome).toBe('DELIVERED'); expect(result.targets[0].statementSource).toBe('REUSED');
+    const target = await runFor(f.clientId);
+    expect(target.outcome).toBe('DELIVERED'); expect(target.statementSource).toBe('REUSED');
     expect(mail).toHaveBeenCalledTimes(1); expect((await state(f)).notifications[0].id).toBe(f.notification!.id);
     expect(await db.clientStatement.count({ where: { tenantId: tenant.tenantId, clientId: f.clientId } })).toBe(before);
   });

@@ -10,7 +10,7 @@ import { actionRefusalText, readRefusalText } from './read-refusal';
 const dateTime = (value: string) => new Date(value).toLocaleString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 /**
- * Owner kararı 27.12.2026, soru 15 (A) — ortak dosyada hazırlanıp kendiliğinden gönderilmeyen mali iletiler. Sorumlu avukat bu sayfadaki
+ * Owner kararı 27.12.2026, soru 15 (A) ve S34 (A) — hazırlanıp kendiliğinden gönderilmeyen masraf ve ödeme iletileri; tek müvekkilli dosya dahil. Sorumlu avukat bu sayfadaki
  * müvekkilin iletisini önizler, açıkça onaylar ve tek tek gönderir; toplu gönderim yoktur. Bekleyen ileti yoksa bölüm görünmez.
  */
 export function HeldClientMessagesSection({ caseId, clientId }: { caseId: string; clientId: string }) {
@@ -28,7 +28,7 @@ export function HeldClientMessagesSection({ caseId, clientId }: { caseId: string
         <h2 className="mb-1 font-medium text-gray-900">Bekleyen Müvekkil İletileri</h2>
         {notice && <p role="status" className="mb-2 text-sm text-emerald-700">{notice}</p>}
         {query.isError && <p role="alert" className="text-sm text-red-600">{readRefusalText(query.error, 'Bekleyen iletiler yüklenemedi.')}</p>}
-        {messages.length > 0 && <p className="mb-2 text-xs text-gray-600">Dosyada birden çok müvekkil olduğu için bu iletiler kendiliğinden gönderilmez. Dosyanın sorumlu avukatı her birini önizleyip onaylayarak gönderir.</p>}
+        {messages.length > 0 && <p className="mb-2 text-xs text-gray-600">Mali iletiler avukat onayı olmadan gönderilmez. Dosyanın sorumlu avukatı her birini önizleyip onaylayarak gönderir.</p>}
         {messages.length > 0 && query.data?.blockedReason && <p role="note" className="mb-2 rounded border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900">{query.data.blockedReason}</p>}
         {messages.length > 0 && (
           <ul className="divide-y rounded-lg border">

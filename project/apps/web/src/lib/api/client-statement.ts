@@ -46,6 +46,8 @@ export interface ClientStatement {
   generatedById: string;
   createdAt: string;
   lines?: ClientStatementLine[]; // findOne (detay) içerir
+  /** Aylık ekstre üretildi, hiç gönderilmedi; yetkili avukatın onayını bekliyor (S34-A). Genel ekstre listesinde gelir. */
+  awaitingApproval?: true;
 }
 
 export interface CreateStatementInput {
@@ -101,9 +103,9 @@ export const clientStatementApi = {
     const response = await apiClient.post(`/client-statements/${encodeURIComponent(statementId)}/monthly-delivery/retry`);
     return response.data;
   },
-  /** F07 K14 — kapanan aylık teslimi yetkili yeniden açar: müvekkilin kayıtlı güncel adresine tek deneme; alıcı seçilemez. */
-  async reopenMonthlyDelivery(statementId: string): Promise<{ enabled: boolean; target: { outcome: string; reason?: string } | null }> {
-    const response = await apiClient.post(`/client-statements/${encodeURIComponent(statementId)}/monthly-delivery/reopen`);
+  /** F07 K14 — kapanan aylık teslimi yetkili yeniden açar: müvekkilin kayıtlı güncel adresine tek deneme; alıcı seçilemez. `confirmed`: avukat onayı (S34-A). */
+  async reopenMonthlyDelivery(statementId: string, confirmed = false): Promise<{ enabled: boolean; target: { outcome: string; reason?: string } | null }> {
+    const response = await apiClient.post(`/client-statements/${encodeURIComponent(statementId)}/monthly-delivery/reopen`, ...(confirmed ? [{ confirmed: true }] : []));
     return response.data;
   },
   /** Dosya bazlı liste (default ACTIVE). */

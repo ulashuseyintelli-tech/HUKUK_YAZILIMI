@@ -1,5 +1,6 @@
 import { requireCalendarDay } from '../../common/calendar-day-input';
 import * as f03 from '../../common/f03-read-fields';
+import { HELD_DELIVERY, HELD_DELIVERY_REASONS } from './client-statement-delivery-ledger.contract';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger, Optional } from '@nestjs/common';
 import { IntegrationErrorReporter } from '@/modules/error-log/integration-error-reporter';
 import { reportCronJobFailure } from '../../common/cron-failure-reporting';
@@ -477,11 +478,17 @@ export class ClientStatementService {
    * </remarks>
    */
   async listByClient(tenantId: string, clientId: string, status?: ClientStatementStatus) {
-    return this.prisma.clientStatement.findMany({
+    const statements = await this.prisma.clientStatement.findMany({
       ...(f03.limited ? { select: f03.clientStatement } : {}),
       where: { tenantId, clientId, caseId: null, status: status ?? ClientStatementStatus.ACTIVE },
       orderBy: { createdAt: 'desc' },
     });
+    // S34 (A): hiç gönderilmemiş, avukat onayı bekleyen aylık ekstre listede işaretlenir; yönetici olmayan yetkili avukat da buradan onaylar.
+    const held = await this.prisma.clientStatementDeliveryLedger?.findMany({
+      where: { tenantId, clientId, ...HELD_DELIVERY, lastError: { in: HELD_DELIVERY_REASONS }, statementId: { in: statements.map(({ id }) => id) } }, select: { statementId: true },
+    });
+    const awaiting = new Set(held?.map(({ statementId }) => statementId));
+    return statements.map((statement) => (awaiting.has(statement.id) ? { ...statement, awaitingApproval: true } : statement));
   }
 
   /**

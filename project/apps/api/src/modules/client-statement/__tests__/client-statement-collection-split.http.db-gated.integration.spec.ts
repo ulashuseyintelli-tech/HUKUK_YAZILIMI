@@ -301,7 +301,7 @@ describeDb('YR-4b — ekstrede tahsilatın anapara / faiz ayrımı doğrulanır'
   const run = async (clientId: string) => (await monthly.runMonthlyDelivery(RUN_AT, { tenantId: tenant.tenantId, clientId })).targets;
   const tasks = (clientId: string) => db.task.findMany({ where: { tenantId: tenant.tenantId, clientId }, select: { title: true, description: true, status: true } });
   const retry = async (path: string) => {
-    const res = await http('post', path);
+    const res = await http('post', path, { confirmed: true }); // S34 (A): gönderim avukatın açık onayıyla
     return [res.status, res.body.target?.outcome, res.body.target?.reason];
   };
 
@@ -319,7 +319,11 @@ describeDb('YR-4b — ekstrede tahsilatın anapara / faiz ayrımı doğrulanır'
     expect(task.description).toContain('GÖNDERİLMEDİ');
     for (const trace of [f.caseId, f.collectionId, '400', '1000', '@example.test']) expect(`${task.title} ${task.description}`).not.toContain(trace);
     await resplit(f.collectionId, RIGHT);
-    expect((await run(f.clientId))[0].outcome).toBe('DELIVERED');
+    // S34 (A): koşu üretir, avukat onaylayınca bir kez gider.
+    expect((await run(f.clientId))[0].outcome).toBe('SKIPPED_AWAITING_APPROVAL');
+    expect(mail).not.toHaveBeenCalled();
+    const { statementId } = await db.clientStatementDeliveryLedger.findFirstOrThrow({ where: { clientId: f.clientId } });
+    expect((await retry(`/client-statements/${statementId}/monthly-delivery/retry`))[1]).toBe('DELIVERED');
     expect(mail).toHaveBeenCalledTimes(1);
   });
 

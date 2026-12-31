@@ -98,15 +98,18 @@ const FINANCE_TEXTS = {
   STATEMENT_READY: { subject: 'Hesap Ekstreniz Hazır', body: `${HELLO}{{periodStart}} - {{periodEnd}} dönemine ait hesap ekstreniz hazırlanmıştır. ${DETAILS}${SIGNATURE}` },
 } satisfies Partial<Record<MessageTemplateCategory, TemplateText>>;
 
+/** Mali şablon kategorileri (S34-A: elle gönderimde avukat ister). Çağrıldığı yer: ClientNotificationService */
+export const FINANCE_TEMPLATE_CATEGORIES = Object.keys(FINANCE_TEXTS) as MessageTemplateCategory[];
+
 /**
- * Soru 15 (A) — ortak dosyada bekletilen masraf bildiriminin sabit metni; değişen tek yer büronun kayıtlı adıdır.
+ * Soru 15 (A) / S34 (A) — avukat onayı bekleyen masraf ve ödeme bildiriminin sabit metni; değişen tek yer büronun kayıtlı adıdır.
  *
  * @remarks Çağrıldığı yer: HeldClientMessageService
  */
-export const heldExpenseNotice = (officeName: string): TemplateText => ({
-  subject: FINANCE_TEXTS.EXPENSE_ACTUAL.subject,
-  body: FINANCE_TEXTS.EXPENSE_ACTUAL.body.replace('{{officeName}}', () => officeName),
-});
+export const heldFinanceNotice = (type: string, officeName: string): TemplateText => {
+  const text = type === 'PAYMENT_INFO' ? FINANCE_TEXTS.PAYMENT_INFO : FINANCE_TEXTS.EXPENSE_ACTUAL;
+  return { subject: text.subject, body: text.body.replace('{{officeName}}', () => officeName) };
+};
 
 /** Kategorisi değiştirilmiş mali şablon kodundan tanınır. */
 const FINANCE_CODES: Record<string, string> = { EXPENSE_ACTUAL_POSTED: 'EXPENSE_ACTUAL', PARTIAL_PAYMENT_BALANCE: 'PAYMENT_INFO', PAYMENT_RECEIVED: 'PAYMENT_INFO' };

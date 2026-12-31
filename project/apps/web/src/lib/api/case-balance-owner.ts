@@ -80,7 +80,7 @@ export interface AdvanceOwnership {
 
 /** Gerçekleşen masrafın müvekkile bildirimi (S12); masraf her durumda yazılmıştır. */
 export type ExpenseActualNotification =
-  | { outcome: 'QUEUED_AND_DISPATCHED' | 'QUEUED' | 'PREPARED_NOT_SENT' | 'ALREADY_POSTED_NO_NEW_INTENT' }
+  | { outcome: 'PREPARED_NOT_SENT' | 'ALREADY_POSTED_NO_NEW_INTENT' }
   | { outcome: 'NOT_PREPARED'; reason: 'CLIENT_INACTIVE' | 'RECIPIENT_MISSING' };
 
 const base = (caseId: string) => `/cases/${encodeURIComponent(caseId)}/balance`;

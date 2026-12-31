@@ -1,3 +1,4 @@
+import { ForbiddenException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 
 /**
@@ -20,6 +21,25 @@ export function notificationFinanceWhere(ids: string[]): Prisma.ClientNotificati
 
 /** Yeniden gönderim: tür ve şablon mali değilse izinsiz müvekkilde de serbesttir. */
 export const isFinanceNotification = (...codes: string[]): boolean => codes.some((code) => !(LISTED as readonly string[]).includes(code));
+
+/**
+ * S34 (A) — kendi onay yolu olan mali iletiler (gerçekleşen masraf, ödeme alındı): tek müvekkilli dosyada da yalnız dosyanın sorumlu
+ * avukatının onayıyla (`HeldClientMessageService`) çıkar. Hazırlayan, kuyruğu işleyen ve yeniden gönderen yollar bunları göndermez.
+ */
+export const LAWYER_APPROVED_MESSAGE_TYPES = ['MASRAF_GERCEKLESEN', 'PAYMENT_INFO'] as const;
+const LAWYER_APPROVED_CODES: readonly string[] = [...LAWYER_APPROVED_MESSAGE_TYPES, 'EXPENSE_ACTUAL_POSTED', 'PAYMENT_RECEIVED', 'PARTIAL_PAYMENT_BALANCE'];
+/** Tür, şablon kodu ya da şablon kategorisi. Callers: NotificationDispatcherService (dispatch, resendForActor, dispatchQueuedIntent, drainQueuedNotifications). */
+export const isLawyerApprovedMessage = (...codes: (string | null | undefined)[]): boolean => codes.some((code) => !!code && LAWYER_APPROVED_CODES.includes(code));
+
+/**
+ * S34 (A) — elle yazılıp gönderilen mali iletinin onayı, gönderenin avukat olmasıdır: etkin hesap ve etkin avukat kartı ister.
+ * Callers: ClientNotificationService.sendEmailForActor / sendSmsForActor; NotificationDispatcherService.resendForActor.
+ */
+export async function assertFinanceMessageLawyer(db: Pick<Prisma.TransactionClient, 'user'>, tenantId: string, userId: string): Promise<void> {
+  const lawyer = await db.user.findFirst({ where: { id: userId, tenantId, isActive: true, lawyer: { tenantId, isActive: true } }, select: { id: true } });
+  if (lawyer) return;
+  throw new ForbiddenException({ code: 'FINANCE_MESSAGE_LAWYER_REQUIRED', message: 'Mali ileti avukat onayı olmadan gönderilmez. İletiyi büronun avukatı göndermelidir.' });
+}
 
 /** Konu, gövde ve hata metni bu kişiye verilebilir mi? */
 export const isNotificationTextVisible = (ids: string[], row: { type: string; clientId: string }): boolean =>

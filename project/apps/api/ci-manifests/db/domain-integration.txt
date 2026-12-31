@@ -597,6 +597,7 @@ src/modules/client-settlement/__tests__/client-accounting-shared-advance.http.db
 # R06b S12: gerceklesen masraf bildiriminin alicisi masrafin muvekkilidir; ortak dosyada hazirlanir, kendiliginden gonderilmez; pasif / adressiz muvekkilde nedeni doner.
 #   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 5 testin 3'u duser.
 src/modules/case-balance/__tests__/expense-actual-notification.http.db-gated.integration.spec.ts
+src/modules/case-balance/__tests__/finance-message-lawyer-approval.http.db-gated.integration.spec.ts
 src/modules/case-balance/__tests__/held-client-message.http.db-gated.integration.spec.ts
 # R06b A3: UYAP hazirligi odeyen muvekkil belirsizse (ortak dosya, muvekkilsiz dosya) ya da avans TL degilse hazir demez, nedenini yazar; gonderim yapmaz.
 #   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 6 testin 6'si duser.
@@ -720,6 +721,7 @@ src/modules/client/__tests__/client-type-change-identity-r03.http.db-gated.integ
 src/modules/client/__tests__/client-bank-account-h13a.http.db-gated.integration.spec.ts
 src/modules/portal/__tests__/portal-email-uniqueness-a.http.db-gated.integration.spec.ts
 src/modules/client-statement/__tests__/client-statement-retry-clr07.http.db-gated.integration.spec.ts
+src/modules/client-statement/__tests__/client-statement-lawyer-approval.http.db-gated.integration.spec.ts
 # FINAL R05 S120 #14 / owner karari 3: pasif muvekkilin ilk aylik ekstresi — ayni kosuda aktif karsi ornek; uretim ile gonderim arasinda
 #     pasiflesme ve yeniden etkinlesme (gercek HTTP + PostgreSQL, sahte SMTP). TL ve dovizli set ayri ayri; taban kodla 17 testin 8'i DUSER.
 src/modules/client-statement/__tests__/client-statement-monthly-passive-client.http.db-gated.integration.spec.ts

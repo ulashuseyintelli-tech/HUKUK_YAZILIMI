@@ -21,12 +21,14 @@ import { ClientStatementController } from '../client-statement.controller';
 import { ClientStatementNativeController } from '../client-statement-native.controller';
 import { ClientStatementNativeService } from '../client-statement-native.service';
 import { ClientStatementNativeMonthlyService } from '../client-statement-native-monthly.service';
+import { runAndApprove } from './approved-monthly-run';
 import { ClientStatementMonthlyDeliveryService, CLIENT_STATEMENT_DELIVERY_LEDGER_PORT, CLIENT_STATEMENT_DELIVERY_PORT } from '../client-statement-monthly-delivery.service';
 import { ClientStatementPrismaDeliveryLedgerAdapter } from '../client-statement-prisma-delivery-ledger.adapter';
 import { ClientStatementNotificationDeliveryAdapter } from '../client-statement-notification-delivery.adapter';
 import { ClientStatementPdfService } from '../client-statement-pdf.service';
 import { buildMonthlyStatementDedupeKey, resolvePreviousMonthPeriod } from '../client-statement-monthly-period';
 import { nativeMonthlyDedupeKey, nativeMonthlyLockKey } from '../client-statement-native.contract';
+import { buildMonthlyStatementRenewalTask } from '../client-statement-monthly-renewal-trace';
 import * as interestRate from '../../template-engine/verified-interest-rate';
 import * as sharedInterest from '../client-statement-shared-interest';
 import { grantClientFinance } from '../../../../test/finance-access';
@@ -132,7 +134,7 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
     await db?.$disconnect();
   });
 
-  const post = (path: string, data: object = {}) => request(app.getHttpServer()).post(path).set('x-test-user-id', tenant.userId).send(data);
+  const post = (path: string, data: object = {}) => request(app.getHttpServer()).post(path).set('x-test-user-id', tenant.userId).send(path.includes('/monthly-delivery/') ? { confirmed: true, ...data } : data); // S34 (A): gönderim avukatın açık onayıyla
   const listed = async (clientId: string) => {
     const res = await request(app.getHttpServer()).get(`/client-statements/review/affected?clientId=${clientId}`).set('x-test-user-id', tenant.userId);
     expect(res.status).toBe(200);
@@ -260,10 +262,8 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
     });
   });
 
-  const run = async (clientId: string, now = RUN_AT) => {
-    const result = await monthly.runMonthlyDelivery(now, { tenantId: tenant.tenantId, clientId });
-    return result.targets;
-  };
+  /** S34 (A): koşu göndermez; onaya bıraktığı teslimi yetkili avukat onaylar (`run` ikisini birlikte yapar). */
+  const run = (clientId: string, now = RUN_AT) => runAndApprove({ db, monthly, native: app.get(ClientStatementNativeMonthlyService), ...tenant }, clientId, now);
   const tasks = (clientId: string) => db.task.findMany({ where: { tenantId: tenant.tenantId, clientId }, select: { dedupeKey: true, title: true, description: true, status: true } });
   const interestLines = (lines: { lineType: string }[]) => lines.filter((line) => line.lineType === 'INFORMATIONAL_ACCRUED_INTEREST').length;
 
@@ -395,11 +395,11 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
       expect(await db.clientStatementDeliveryLedger.count({ where: { statementId: id } })).toBe(1);
       await share(f.caseId);
       accrued.clear();
-      const held = (await run(f.clientId, NEXT_RUN_AT)).filter((target) => target.reason === RENEWAL);
-      expect(held.map((target) => target.outcome)).toEqual(['RECONCILIATION_REQUIRED']);
+      // S34 (A): sonraki ayın koşusu bekleyen dönemi hiç ele almaz; avukat onaylasa da eski belge gitmez.
+      expect((await run(f.clientId, NEXT_RUN_AT)).filter((target) => target.reason === RENEWAL)).toEqual([]);
+      expect(await recover('retry', id)).toEqual(['RECONCILIATION_REQUIRED', RENEWAL]);
       const sentKeys = (await db.clientNotification.findMany({ where: { clientId: f.clientId } })).map((n) => n.dedupeKey);
       expect(sentKeys).not.toContain(buildMonthlyStatementDedupeKey(id, period.periodKey));
-      expect(await tasks(f.clientId)).toHaveLength(1);
     });
 
     it('kanıtı "gönderildi" olan eski ekstre bugünkü gibi uzlaştırılır; yenilenmez, ikinci e-posta ve görev doğmaz', async () => {
@@ -471,8 +471,9 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
       expect((await run(f.clientId))[0].outcome).toBe('SKIPPED_OUTBOUND_DISABLED');
       delete process.env.OUTBOUND_MESSAGING_DISABLED;
       await share(f.caseId);
-      const held = (await run(f.clientId, NEXT_RUN_AT)).filter((target) => target.reason === RENEWAL);
-      expect(held.map((target) => target.outcome)).toEqual(['RECONCILIATION_REQUIRED']);
+      expect((await run(f.clientId, NEXT_RUN_AT)).filter((target) => target.reason === RENEWAL)).toEqual([]);
+      const approval = await post(`/client-statement-sets/${id}/monthly-delivery/retry`);
+      expect([approval.body.target?.outcome, approval.body.target?.reason]).toEqual(['RECONCILIATION_REQUIRED', RENEWAL]);
       expect(await db.clientNotification.count({ where: { dedupeKey: nativeMonthlyDedupeKey(tenant.tenantId, f.clientId, period.periodKey) } })).toBe(0);
       expect((await sets(f.clientId)).find((s) => s.id === id)?.status).toBe('ACTIVE');
     });
@@ -592,7 +593,7 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
       };
       const audits = async (setId: string) => (await db.auditLog.findMany({ where: { entityType: 'ClientStatementNativeSet', entityId: setId }, orderBy: { createdAt: 'asc' } }));
 
-      it('yetkili yeniler: eski belge aynen kalır, bekleyen teslim yeni sürüme geçer ve sonraki koşu yalnız yeni sürümü bir kez gönderir', async () => {
+      it('yetkili yeniler: eski belge aynen kalır, bekleyen teslim yeni sürüme geçer ve avukat onayı yalnız yeni sürümü bir kez gönderir', async () => {
         const f = await heldSet();
         await share(f.caseId);
         expect(await listed(f.clientId)).toEqual(SET_LISTED(f.id));
@@ -609,7 +610,9 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
         expect(await listed(f.clientId)).toEqual([]);
         expect(mail).not.toHaveBeenCalled(); // yenilemenin kendisi gönderim yapmaz
 
-        // Dönem geçmiş olsa da bekleyen teslim kaybolmaz: sonraki ayın koşusu yeni sürümü gönderir.
+        // Dönem geçmiş olsa da bekleyen teslim kaybolmaz: avukat onayı yeni sürümü gönderir, sonraki ayın koşusu ikinci kez göndermez.
+        const approval = await post(`/client-statement-sets/${fresh.id}/monthly-delivery/retry`);
+        expect(approval.body.target?.outcome).toBe('DELIVERED');
         for (let i = 0; i < 2; i += 1) await run(f.clientId, NEXT_RUN_AT);
         expect((await deliveries(f.clientId))[0]).toMatchObject({ setId: fresh.id, periodKey: period.periodKey, status: 'SENT', attempts: 1 });
         const sent = await db.clientNotification.findMany({ where: { dedupeKey: nativeMonthlyDedupeKey(tenant.tenantId, f.clientId, period.periodKey) } });
@@ -657,11 +660,12 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
         expect(mail).not.toHaveBeenCalled();
       });
 
-      it('önceki dönemin görevi, denenmemiş setin yenilenebildiğini söyler', async () => {
+      it('denenmemiş setin görevi yenilenebildiğini söyler; sonraki ayın koşusu bekleyen seti ele almaz (S34-A)', async () => {
         const f = await heldSet();
         await share(f.caseId);
-        expect((await run(f.clientId, NEXT_RUN_AT)).filter((target) => target.reason === RENEWAL)).toHaveLength(1);
-        const [task] = await tasks(f.clientId);
+        expect((await run(f.clientId, NEXT_RUN_AT)).filter((target) => target.reason === RENEWAL)).toEqual([]);
+        expect(await tasks(f.clientId)).toEqual([]);
+        const task = buildMonthlyStatementRenewalTask({ tenantId: tenant.tenantId, clientId: f.clientId, clientName: 'Sentetik', periodKey: period.periodKey });
         expect(task.description).toMatch(/hiç denenmemiş.*yenilen/);
         expect(task.description).toMatch(/denenmiş.*reddedilir/);
         expect((await post(`/client-statement-sets/${f.id}/supersede`)).status).toBe(201);
@@ -700,7 +704,7 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
         }, { timeout: 60_000 });
         return Promise.all(started);
       };
-      const deliver = (setId: string) => () => (app.get(ClientStatementNativeMonthlyService) as any).deliver(tenant.tenantId, setId, RUN_AT);
+      const deliver = (setId: string) => () => (app.get(ClientStatementNativeMonthlyService) as any).deliver(tenant.tenantId, setId, RUN_AT, { userId: tenant.userId, role: 'ADMIN' });
       const supersede = (setId: string) => () => post(`/client-statement-sets/${setId}/supersede`).then((res) => res);
       const voidSet = (setId: string) => () => post(`/client-statement-sets/${setId}/void`, { note: 'x' }).then((res) => res);
 

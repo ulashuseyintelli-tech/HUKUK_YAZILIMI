@@ -20,7 +20,7 @@ import { describeAdvanceDb, useAdvanceLimitWorld } from './client-advance-limit.
 
 /**
  * R06b S12 — gerçekleşen masraf bildiriminin alıcısı, masrafın deftere yazılan (seçilen ve dosyaya bağlı) müvekkilidir. Ortak dosyada
- * bildirim hazırlanır ama kendiliğinden gönderilmez. Pasif ya da e-posta adresi olmayan müvekkile bildirim hazırlanmaz, nedeni döner;
+ * da tek müvekkilli dosyada da (S34-A) bildirim hazırlanır ama kendiliğinden gönderilmez. Pasif ya da e-posta adresi olmayan müvekkile bildirim hazırlanmaz, nedeni döner;
  * masraf her durumda yazılır. Gerçek HTTP + tek kullanımlık PostgreSQL; kayıtlar sentetiktir, e-posta gönderilmez.
  */
 describeAdvanceDb('S12 — gerçekleşen masraf bildiriminin alıcısı', () => {
@@ -53,7 +53,7 @@ describeAdvanceDb('S12 — gerçekleşen masraf bildiriminin alıcısı', () => 
     expect(sendMail).not.toHaveBeenCalled();
   });
 
-  it('kuyruk kurtarma ucu ortak dosyanın hazırlanmış bildirimini göndermez; gönderilmeden kalmış olağan bildirimi yine gönderir', async () => {
+  it('kuyruk kurtarma ucu ortak dosyanın hazırlanmış bildirimini göndermez; gönderilmeden kalmış, kuraldan önceki işaretsiz bildirimi de (S34-A) göndermez', async () => {
     sendMail.mockResolvedValue({ messageId: 'sentetik', accepted: ['a@local.test'] });
     const smtp = jest.spyOn(t.app.get(OfficeService, { strict: false }), 'getFullSmtpSettings').mockResolvedValue({
       smtpHost: 'smtp.local.test', smtpPort: 587, smtpSecure: false, smtpUser: 's', smtpPass: 'p', smtpFromName: 'S', smtpFromEmail: 's@local.test',
@@ -75,15 +75,15 @@ describeAdvanceDb('S12 — gerçekleşen masraf bildiriminin alıcısı', () => 
       expect(sendMail).not.toHaveBeenCalled();
       expect((await notifications()).map((row) => row.status)).toEqual(['QUEUED']);
 
-      // Olağan bildirim commit sonrası düşmüş (kuyrukta kalmış): ondan eski bekletilen satır sınırı doldurmaz.
+      // Kuraldan önce yazılmış işaretsiz bildirim kuyrukta kalmış: o da sorumlu avukatın onayını bekler.
       const [{ metadata }] = await notifications();
       const { manualSendOnly: _held, ...usual } = metadata as Record<string, never>;
       const orphan = await t.db.clientNotification.create({
         data: { tenantId: t.w.tenantId, clientId: t.a, caseId: t.w.caseId, channel: 'EMAIL', type: 'MASRAF_GERCEKLESEN', subject: 'S', body: 'S', status: 'QUEUED', sentById: t.w.adminId, metadata: usual, dedupeKey: `EXPENSE_ACTUAL_POSTED:BalanceLedger:${randomUUID()}:1` },
       });
-      expect((await drain(1)).body).toEqual({ processed: 1, sent: 1, failed: 0, skipped: 0 });
-      expect(sendMail.mock.calls.map(([mail]) => mail.to)).toEqual(['a@local.test']);
-      expect(Object.fromEntries((await notifications()).map((row) => [row.id, row.status]))).toEqual({ [prepared.body.notification.notificationId]: 'QUEUED', [orphan.id]: 'SENT' });
+      expect((await drain(1)).body).toEqual({ processed: 0, sent: 0, failed: 0, skipped: 0 });
+      expect(sendMail).not.toHaveBeenCalled();
+      expect(Object.fromEntries((await notifications()).map((row) => [row.id, row.status]))).toEqual({ [prepared.body.notification.notificationId]: 'QUEUED', [orphan.id]: 'QUEUED' });
     } finally {
       smtp.mockRestore();
       await t.db.messageTemplate.deleteMany({ where: { tenantId: t.w.tenantId } });
@@ -149,13 +149,14 @@ describeAdvanceDb('S12 — gerçekleşen masraf bildiriminin alıcısı', () => 
     expect(await t.fileBalance()).toBe(1180);
   });
 
-  it('tek müvekkilli dosyada bugünkü gibi gönderim denenir', async () => {
+  it('S34 (A): tek müvekkilli dosyada da bildirim hazırlanır, gönderim denenmez', async () => {
     await t.credit(undefined, 500);
     await email(t.a, 'a@local.test');
     const res = await t.write('expense-actual', undefined, 50);
-    expect([res.status, res.body.notification.outcome]).toEqual([201, 'QUEUED_AND_DISPATCHED']);
+    expect([res.status, res.body.notification.outcome]).toEqual([201, 'PREPARED_NOT_SENT']);
     expect((await notifications()).map((row) => row.clientId)).toEqual([t.a]);
-    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(sendMail).not.toHaveBeenCalled();
   });
 
   it('dosyaya bağlı olmayan müvekkil alıcı olamaz: kayıt da bildirim de yok', async () => {
