@@ -60,6 +60,12 @@ export function itemDemandsInterest(item: InterestDemandItem): boolean {
  * İşlemiş faiz satırında yazılı gün, tutarın ait olduğu dönemdir; o tutara yeniden faiz istendiği anlamına gelmez. Tür, oran ya da
  * "faiz işler" kaydı varsa ne istendiği belirsizdir: satır faizsiz sayılmaz.
  */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - exportedClaims() satırları (UYAP dışa aktarımı)
+///  - claimItemLines(), dueLines() (takip talebi karşılaştırması)
+///  - UyapXmlService.projectClaimItemInterest()
+/// </remarks>
 export const isAccruedInterestPeriod = (item: InterestDemandItem): boolean =>
   isInterestClaimType(item.type) && item.interestRate == null && !itemDemandsInterest(item);
 

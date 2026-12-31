@@ -239,9 +239,25 @@ const PERIOD = new RegExp(String.raw`(${NUMBER})?\s*-?\s*(?:\(([^)]*)\)\s*)?(i[�
 const isDate = (number: string | undefined, unit: string): boolean => unit === 'günü' && /^(?:\d+[./-]\d+[./-]\d+|¤)$/.test(number ?? '');
 const ENTITIES: Readonly<Record<string, string>> = { uuml: 'ü', ccedil: 'ç', ouml: 'ö', Uuml: 'Ü', Ccedil: 'Ç', Ouml: 'Ö' };
 
+const INLINE_TAGS = new Set(['b', 'i', 'u', 'em', 'strong', 'span', 'font', 'sup', 'sub', 'small', 'mark']);
+/** HTML işaretlerini tek geçişte okur: satır içi işaret sayıyı bölmez (1<b>7</b> → 17), ötekiler boşluktur. Sonuç yalnız okunur, belgeye yazılmaz. */
+function withoutTags(content: string): string {
+  const parts: string[] = [];
+  let from = 0;
+  for (let open = content.indexOf('<'); open >= 0; open = content.indexOf('<', Math.max(from, open + 1))) {
+    if (!/[a-z/!?]/i.test(content[open + 1] ?? '')) continue; // "süre < 10 gün": işaret değil, metin
+    const close = content.indexOf('>', open);
+    if (close < 0) break;
+    const name = /^\/?([a-z][a-z\d]*)/i.exec(content.slice(open + 1, Math.min(close, open + 20)))?.[1].toLowerCase();
+    parts.push(content.slice(from, open), name && INLINE_TAGS.has(name) ? '' : ' ');
+    from = close + 1;
+  }
+  return parts.join('') + content.slice(from);
+}
+
 /** Şablonun okunan metni: HTML işareti ve varlığı arkasına saklanan sayı da görünür. */
 const readable = (content: string): string =>
-  content.replace(/<\/?(?:b|i|u|em|strong|span|font|sup|sub|small|mark)\b[^>]*>/gi, '').replace(/<[^>]*>/g, ' ')
+  withoutTags(content)
     .replace(/&#x([\da-f]{1,5});/gi, (_m, hex: string) => String.fromCodePoint(parseInt(hex, 16))).replace(/&#(\d{1,6});/g, (_m, code: string) => String.fromCodePoint(Number(code)))
     .replace(/&(\w+);/g, (_m, name: string) => ENTITIES[name] ?? ' ')
     .replace(/[\u00ad\u200b-\u200f\u2060\ufeff]/g, '').normalize('NFKC').toLocaleLowerCase('tr-TR').replace(/gun/g, 'gün');

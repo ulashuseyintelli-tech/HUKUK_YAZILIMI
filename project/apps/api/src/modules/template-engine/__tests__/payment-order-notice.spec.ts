@@ -103,6 +103,9 @@ describe('ödeme emri süreleri', () => {
     ['5-7 gün içinde ödeyin', 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'],
     ['{{fileNumber}} gün içinde ödeyin', 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'],
     ['1<b>7</b> gün içinde ödeyin', 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'],
+    ['süre < 10 gün içinde ödeyin <b>hemen</b>', 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'], // işaret olmayan "<" süreyi yutmaz
+    ['1<span style="x">7</span> gün içinde ödeyin', 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'],
+    ['<p class="b">7 gün</p><STRONG>7</STRONG> gün içinde ödeyin', 'ILAMSIZ', undefined],
     ["{{subCategory ? '10' : '7'}} gün içinde ödeyin", 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'],
     ['BES GUN ICINDE odeyin', 'ILAMSIZ', 'SABLON_SURESI_UYUSMUYOR'],
     ['{{date}} günü düzenlendi, son gün ve 01.02.2026 günü dahil; {{paymentDays}} gün içinde ödeyin', 'ILAMSIZ', undefined],
