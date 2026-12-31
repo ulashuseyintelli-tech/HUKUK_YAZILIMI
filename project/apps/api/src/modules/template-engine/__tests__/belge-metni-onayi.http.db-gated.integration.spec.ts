@@ -17,7 +17,7 @@ import { SABIT_METINLER, metinOnayiniGeriAl, metinOnayla } from '../../../../tes
 import { tebligliUcuncuKisi, ucuncuKisiNo } from '../../../../test/tebligli-ucuncu-kisi';
 import { appointFinanceManager, grantClientFinance } from '../../../../test/finance-access';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
-import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseModule } from '../../case/case.module';
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
@@ -70,7 +70,7 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
     await appointFinanceManager(db, other, user.baska);
     await grantClientFinance(db, tenantId, user.sahip, clientId);
     await grantClientFinance(db, tenantId, user.yonetici, clientId);
-    const rate = (interestType: string, annualRate: number, from: string, to: string | null) => db.rateSchedule.create({
+    const rate = (interestType: string, annualRate: number, from: string, to: string | null) => sentetikOranYaz(db, {
       data: { ...SENTETIK_DOGRULAMA, tenantId: officeId, interestType, annualRate, validFrom: day(from), validTo: to ? day(to) : SENTETIK_ORAN_SONU, source: 'TCMB', sourceRef: 'sentetik test orani', versionHash: `metin-${suffix}-${interestType}-${from}` },
     });
     await rate('LEGAL_3095', 0.24, '2024-06-01', '2026-07-30');

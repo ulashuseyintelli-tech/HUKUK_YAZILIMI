@@ -9,7 +9,7 @@ import * as request from 'supertest';
 import { approvedDueIdOf } from '../../../../test/due-create-approval-fixture';
 import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
-import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { ClaimItemModule } from '../../claim-item/claim-item.module';
@@ -119,7 +119,7 @@ describeWithDisposableDb('Due ekleme iki kişi onayına tabidir — HTTP + gerç
     await prisma.tenant.create({ data: { id: tenantId, name: `Due ekleme ${label}`, slug: tenantId } });
     const office = await prisma.office.create({ data: { tenantId, name: `Sentetik büro ${label}` } });
     officeIds.add(office.id);
-    await prisma.rateSchedule.create({
+    await sentetikOranYaz(prisma, {
       data: {
         ...SENTETIK_DOGRULAMA,
         tenantId: office.id,
@@ -379,7 +379,7 @@ describeWithDisposableDb('Due ekleme iki kişi onayına tabidir — HTTP + gerç
       expect((await onayla(await requestId(await post(f.duesPath, f.yetkili.userId, nafaka)))).status).toBe(201);
       const before = await rows(f);
       const kalem = `/claim-items/${before.claims[0].id}`;
-      for (const [body, code] of [[{ itemType: 'EXPENSE' }, 'NAFAKA_KALEM_TURU'], [{ dueDate: '2024-12-31' }, 'NAFAKA_VADESI_AYDAN_ONCE']] as const) {
+      for (const [body, code] of [[{ itemType: 'EXPENSE' }, 'NAFAKA_KALEM_TURU'], [{ dueDate: '2024-12-31' }, 'NAFAKA_VADESI_AYDAN_ONCE'], [{ dueDate: null }, 'NAFAKA_VADESI_GEREKLI']] as const) {
         const res = await http().put(kalem).set('x-test-user-id', f.yetkili.userId).send(body);
         expect([res.status, res.body.code]).toEqual([400, code]);
       }

@@ -34,7 +34,7 @@ import { randomUUID } from 'crypto';
 import { Test, TestingModule } from '@nestjs/testing';
 import { seedClaimItem } from '../../../../test/interest-claim-seeds';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
-import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { Adr014ShadowEvidenceRunnerModule } from '../../../scripts/adr014-shadow-evidence-runner.module';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -108,7 +108,7 @@ describeWithDisposableDb('ADR-014 temsili fikstürler — legacy ve canonical ay
     });
     // RateSchedule.tenantId → Office.id köprüsü (scenario-diagnostic-runner.seedLegalRate ile aynı).
     await prisma.office.create({ data: { id: tenantId, tenantId, name: 'ADR014 fikstur ofis' } });
-    await prisma.rateSchedule.create({
+    await sentetikOranYaz(prisma, {
       data: {
         ...SENTETIK_DOGRULAMA,
         tenantId,

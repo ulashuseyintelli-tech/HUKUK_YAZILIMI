@@ -11,7 +11,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
-import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../../test/sentetik-oran-satirlari';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../../test/sentetik-oran-satirlari';
 import { grantClientFinance } from '../../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../../test/test-db-env';
 import { StorageModule } from '../../../../common/storage/storage.module';
@@ -71,7 +71,7 @@ describeWithDisposableDb('Hesap kaydı — HTTP + PostgreSQL', () => {
     await grantClientFinance(prisma, tenantId, userId, clientId);
     await prisma.tenant.create({ data: { id: `${tenantId}-b`, name: 'CI CALCREC B', slug: `${tenantId}-b` } });
     otherUserId = (await prisma.user.create({ data: { tenantId: `${tenantId}-b`, role: 'ADMIN', email: `calcrec-b-${suffix}@example.test`, name: 'Sentetik', surname: 'Admin' } })).id;
-    await prisma.rateSchedule.createMany({
+    await sentetikOranYaz(prisma, {
       data: [
         { ...SENTETIK_DOGRULAMA, tenantId: officeId, interestType: 'LEGAL_3095', validFrom: day('2026-01-01'), validTo: day('2026-01-31'), annualRate: 0.365, source: 'MANUAL', sourceRef: 'Sentetik karar 1', versionHash: `a-${suffix}` },
         { ...SENTETIK_DOGRULAMA, tenantId: officeId, interestType: 'LEGAL_3095', validFrom: day('2026-02-01'), validTo: SENTETIK_ORAN_SONU, annualRate: 0.73, source: 'MANUAL', sourceRef: 'Sentetik karar 2', versionHash: `b-${suffix}` },

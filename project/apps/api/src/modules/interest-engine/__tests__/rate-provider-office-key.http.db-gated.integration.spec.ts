@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { buildScopeApp, scopeHttp } from "../../../../test/p3-scope-world";
 import { grantClientFinance } from "../../../../test/finance-access";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
-import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from "../../../../test/sentetik-oran-satirlari";
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from "../../../../test/sentetik-oran-satirlari";
 import { CaseModule } from "../../case/case.module";
 import { InterestEngineModule } from "../interest-engine.module";
 
@@ -46,7 +46,7 @@ describeDb("Oran deposu kimlik sınırı — Office.id ≠ Tenant.id (gerçek HT
 
   const mkRate = async (officeId: string, annualRate: number, validFrom: string, validTo: string | null) =>
     (
-      await db.rateSchedule.create({
+      await sentetikOranYaz(db, {
         data: {
           ...SENTETIK_DOGRULAMA,
           tenantId: officeId,

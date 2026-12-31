@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
 import { parseArgs, runRateTool } from '../../../../../scripts/seed-interest-rates';
+import { onayliAday, onayliOranSil } from '../../../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../../../test/test-db-env';
 import { RateScheduleService, type VerifiedRateInput } from '../../rate-schedule.service';
 import { InterestTypeCode } from '../../types/domain.types';
@@ -28,7 +29,9 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
   const catalog = verifiedRateCatalog(LEGAL);
   const last = catalog[catalog.length - 1];
   const input = (p: Partial<VerifiedRateInput> = {}): VerifiedRateInput => ({ ...last, ...p });
-  const ctx = { actor: 'test', approvedById: 'sentetik-onaylayan' };
+  let ctx: { actor: string; approvedById: string };
+  /** Oranın onaylı adayıyla birlikte yazılacak hâli. */
+  const approved = (rate: VerifiedRateInput) => onayliAday(db, officeId, rate, ctx.approvedById);
   const day = (iso: string) => new Date(`${iso}T00:00:00Z`);
 
   const newOffice = async () => {
@@ -36,6 +39,7 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
     tenants.push(tenantId);
     await db.tenant.create({ data: { id: tenantId, name: tenantId, slug: tenantId } });
     officeId = (await db.office.create({ data: { tenantId, name: 'Sentetik büro' } })).id;
+    ctx = { actor: 'test', approvedById: (await db.user.create({ data: { tenantId, email: `${tenantId}@example.test`, name: 'Sentetik', surname: 'Sahip', passwordHash: 'x' } as never })).id };
     return { tenantId, officeId };
   };
   /** Eski betiğin bıraktığı satır: açık uçlu, doğrulaması yok. */
@@ -62,14 +66,14 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
   beforeEach(newOffice);
   afterAll(async () => {
     // Geçmiş satırı silinemez (yalnız eklenir); yabancı anahtar taşımadığı için büro silinebilir
-    await db.rateSchedule.deleteMany({ where: { tenant: { tenantId: { in: tenants } } } });
+    await onayliOranSil(db, tenants);
     await db.tenant.deleteMany({ where: { id: { in: tenants } } });
     await db.$disconnect();
   });
 
   it('eklenen satır kaynağı ve doğrulamasıyla saklanır, geçmişe yazılır, hesaba girer', async () => {
-    await service.addRate(input(), officeId, ctx);
-    expect(await rows()).toMatchObject([{ status: 'DOGRULANDI', sourceUrl: last.sourceUrl, gazetteNumber: last.gazetteNumber, verifiedAt: day('2026-12-27'), createdBy: 'test', approvedById: 'sentetik-onaylayan', approvedAt: expect.any(Date), calculationMethod: 'REESKONT_YUZDE_80' }]);
+    await service.addRate(await approved(input()), officeId, ctx);
+    expect(await rows()).toMatchObject([{ status: 'DOGRULANDI', sourceUrl: last.sourceUrl, gazetteNumber: last.gazetteNumber, verifiedAt: day('2026-12-27'), createdBy: 'test', approvedById: ctx.approvedById, approvedAt: expect.any(Date), calculationMethod: 'REESKONT_YUZDE_80' }]);
     expect(await history()).toMatchObject([{ action: 'EKLENDI', actor: 'test', relatedRateId: null, validFrom: day('2026-07-31'), validTo: day('2026-12-31') }]);
     expect(await rateOn('2026-12-31')).toBe(0.31);
     expect(await rateOn('2027-01-01')).toBe('RATE_NOT_FOUND');
@@ -93,18 +97,24 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
     expect(await rows()).toEqual([]);
   });
 
+  it('onaylanmış adayı olmayan satır yazılmaz (S3-B, S29)', async () => {
+    await expect(service.addRate(input(), officeId, ctx)).rejects.toMatchObject({ reason: 'RATE_INVALID', message: expect.stringContaining('onaylanmış adaydan') });
+    expect(await rows()).toEqual([]);
+  });
+
   it('kayıtlı dönemle tek gün çakışma reddedilir; reddedilen toplu düzeltmenin hiçbir adımı kalmaz', async () => {
-    await service.addRate(input(), officeId, ctx);
+    await service.addRate(await approved(input()), officeId, ctx);
     const old = await legacy(LEGAL, '2006-01-01', 0.2);
-    await expect(service.addRate(input({ validFrom: '2026-12-31', validTo: '2027-06-30' }), officeId, ctx)).rejects.toMatchObject({ reason: 'RATE_OVERLAP' });
-    await expect(service.replaceRates([catalog[2], input()], [old.id], officeId, { ...ctx, reason: 'deneme' })).rejects.toMatchObject({ reason: 'RATE_OVERLAP' });
+    await expect(service.addRate(await approved(input({ validFrom: '2026-12-31', validTo: '2027-06-30' })), officeId, ctx)).rejects.toMatchObject({ reason: 'RATE_OVERLAP' });
+    await expect(service.replaceRates([await approved(catalog[2]), await approved(input())], [old.id], officeId, { ...ctx, reason: 'deneme' })).rejects.toMatchObject({ reason: 'RATE_OVERLAP' });
     expect(await rows()).toHaveLength(2);
     expect((await rows())[0]).toMatchObject({ id: old.id, status: null });
     expect(await history()).toHaveLength(1);
   });
 
   it('eşzamanlı iki aynı ekleme: biri yazılır, öteki çakışmayla reddedilir', async () => {
-    const results = await Promise.allSettled([1, 2, 3].map(() => service.addRate(input(), officeId, ctx)));
+    const rates = [await approved(input()), await approved(input()), await approved(input())];
+    const results = await Promise.allSettled(rates.map((rate) => service.addRate(rate, officeId, ctx)));
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     expect(results.filter((r) => r.status === 'rejected').map((r: any) => r.reason.reason)).toEqual(['RATE_OVERLAP', 'RATE_OVERLAP']);
     expect(await rows()).toHaveLength(1);
@@ -114,12 +124,12 @@ describeDb('rate_schedule yazma yolu ve yükleme betiği (tek kullanımlık Post
   it('başka büronun satırı düzeltilemez', async () => {
     const other = await legacy(LEGAL, '2024-06-01', 0.2);
     await newOffice();
-    await expect(service.replaceRates([input()], [other.id], officeId, { ...ctx, reason: 'deneme' })).rejects.toMatchObject({ reason: 'RATE_CHANGED' });
+    await expect(service.replaceRates([await approved(input())], [other.id], officeId, { ...ctx, reason: 'deneme' })).rejects.toMatchObject({ reason: 'RATE_CHANGED' });
     expect(await rows()).toEqual([]);
   });
 
   it('geçmiş satırı veritabanında da değiştirilemez ve silinemez', async () => {
-    await service.addRate(input(), officeId, ctx);
+    await service.addRate(await approved(input()), officeId, ctx);
     const [entry] = await history();
     await expect(db.rateScheduleHistory.update({ where: { id: entry.id }, data: { reason: 'x' } })).rejects.toThrow();
     await expect(db.rateScheduleHistory.delete({ where: { id: entry.id } })).rejects.toThrow();

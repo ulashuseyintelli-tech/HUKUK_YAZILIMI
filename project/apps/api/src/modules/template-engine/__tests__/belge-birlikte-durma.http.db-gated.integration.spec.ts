@@ -6,7 +6,7 @@ import * as request from 'supertest';
 import { metinOnayla } from '../../../../test/belge-metni-onayi';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
-import { SENTETIK_DOGRULAMA, sentetikOranSatirlari, sentetikOranSil, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
+import { SENTETIK_DOGRULAMA, sentetikOranSatirlari, sentetikOranSil, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseModule } from '../../case/case.module';
 import { DocumentModule } from '../../document/document.module';
@@ -44,7 +44,7 @@ describeDb('takip belgeleri birlikte çıkar, birlikte durur (HTTP + DB)', () =>
     const office = await db.office.findUniqueOrThrow({ where: { tenantId } });
     // Avans oranı takip gününden önce değişir: 16.01.2026
     for (const [annualRate, from, to] of [[0.4, '2020-01-01', '2026-01-16'], [0.3, '2026-01-16', null]] as const) {
-      await db.rateSchedule.create({ data: { ...SENTETIK_DOGRULAMA, tenantId: office.id, interestType: 'COMMERCIAL_AVANS_3095_2_2', annualRate, validFrom: day(from), validTo: to ? day(to) : SENTETIK_ORAN_SONU, source: 'TCMB', sourceRef: 'sentetik test orani', versionHash: `bb-${suffix}-${from}` } });
+      await sentetikOranYaz(db, { data: { ...SENTETIK_DOGRULAMA, tenantId: office.id, interestType: 'COMMERCIAL_AVANS_3095_2_2', annualRate, validFrom: day(from), validTo: to ? day(to) : SENTETIK_ORAN_SONU, source: 'TCMB', sourceRef: 'sentetik test orani', versionHash: `bb-${suffix}-${from}` } });
     }
     for (const [key, role] of [['yonetici', 'ADMIN'], ['avukat', 'ADMIN'], ['izinsiz', 'ADMIN']] as const) {
       users[key] = (await db.user.create({ data: { tenantId, email: `bb-${key}-${suffix}@example.test`, name: 'Sentetik', surname: key, role } })).id;

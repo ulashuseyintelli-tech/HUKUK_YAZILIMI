@@ -22,7 +22,7 @@ import { tebligliUcuncuKisi, ucuncuKisiNo } from '../../../../test/tebligli-ucun
 import { grantClientFinance } from '../../../../test/finance-access';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
-import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import { turkeyToday } from '../../../common/turkey-calendar';
 import { CaseBalanceService } from '../../interest-engine/orchestration/case-balance.service';
 import { reportInterestOf } from '../../report/report-interest';
@@ -73,7 +73,7 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
 
   const mkRate = async (interestType: string, annualRate: number, validFrom: string, validTo: string | null) =>
     (
-      await db.rateSchedule.create({
+      await sentetikOranYaz(db, {
         data: {
           ...SENTETIK_DOGRULAMA,
           tenantId: office.a, interestType, annualRate, validFrom: day(validFrom), validTo: validTo ? day(validTo) : SENTETIK_ORAN_SONU,

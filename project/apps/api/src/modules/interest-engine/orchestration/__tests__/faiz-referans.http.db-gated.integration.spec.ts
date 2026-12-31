@@ -12,6 +12,7 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { grantClientFinance } from '../../../../../test/finance-access';
+import { sentetikOranYaz } from '../../../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../../../test/test-db-env';
 import { StorageModule } from '../../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../../auth/guards/jwt-auth.guard';
@@ -67,7 +68,7 @@ describeWithDisposableDb('faiz referansı — HTTP + PostgreSQL', () => {
     // Soru 17-B: bakiyeyi okuyan kişinin müvekkil izni açıkça verilir.
     clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik müvekkil' } as never })).id;
     await grantClientFinance(prisma, tenantId, userId, clientId);
-    await prisma.rateSchedule.createMany({
+    await sentetikOranYaz(prisma, {
       data: KATALOG.map((r, i) => ({
         tenantId: officeId, interestType: r.interestType, validFrom: day(r.validFrom), validTo: day(r.validTo), annualRate: r.annualRate, source: r.source, sourceRef: r.sourceRef,
         sourceUrl: r.sourceUrl, verifiedAt: day('2026-12-27'), verificationMethod: r.verificationMethod, status: 'DOGRULANDI', approvedById: 'sentetik', versionHash: `${suffix}-${i}`,

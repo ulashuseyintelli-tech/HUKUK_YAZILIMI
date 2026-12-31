@@ -30,6 +30,8 @@ describeDb('Mali kayıtların veritabanı bütünlüğü (tek kullanımlık Post
     `INSERT INTO "ExpenseRequest"(id,"tenantId","caseId","clientId","totalAmount","createdById","updatedAt") VALUES ('@eA','@A','@dA','@mA',10,'@uA',now()),('@eB','@B','@dB','@mB',10,'@uB',now())`,
     `INSERT INTO "UnownedExpense"(id,"tenantId","caseId",amount,currency,"expenseDate",description,reason,"documentRef","approvalRequestId","createdById","approvedById") VALUES ('@gA','@A','@dA',10,'TRY','2026-12-01','a','b','c','@oa1','@uA','@uA2')`,
     `INSERT INTO "Task"(id,"tenantId",title,"updatedAt") VALUES ('@gorA','@A','g',now())`,
+    `UPDATE "Task" SET "caseId"='@dA' WHERE id='@gorA'`,
+    `INSERT INTO "Tebligat"(id,"tenantId","caseId","tebligatType","addressType","addressText","recipientName",channel,"updatedAt") SELECT t,'@A',c,(enum_range(NULL::"TebligatType"))[1],(enum_range(NULL::"TebligatAddressType"))[1],'a','r',(enum_range(NULL::"TebligatChannel"))[1],now() FROM (VALUES ('@tebA','@dA'),('@tebA2','@dA2')) v(t,c)`,
     `INSERT INTO "rate_source_document"(id,"tenantId","fileName","mimeType",sha256,"sizeBytes",content,"addedBy") VALUES ('@bA','@oA','a','application/pdf','h',3,'abc','@uA'),('@bB','@oB','a','application/pdf','h',3,'abc','@uB')`,
   ];
   const deposit = (values: string) => `INSERT INTO "CaseSecurityDeposit"(id,"tenantId","caseId",basis,form,amount,currency,"depositedAt","depositorName","heldBy","createdById","updatedAt",status,"closedAt","closeReason","closedById","collectionId") VALUES ('@tem','@A',${values})`;
@@ -41,8 +43,26 @@ describeDb('Mali kayıtların veritabanı bütünlüğü (tek kullanımlık Post
     const amount = kind === 'TTK_1530_ASGARI_GIDERIM';
     return `INSERT INTO "rate_proposal"(id,"tenantId",kind,"validFrom","validTo","annualRate",amount,source,"sourceRef","sourceUrl","verifiedAt","verificationMethod","calculationMethod",origin,"preparedBy","preparedReason","sourceDocumentId",status,"decidedById","decidedAt","decisionReason") VALUES ('${key}','@oA','${kind}','${from}','${to}',${amount ? 'null' : '0.2943'},${amount ? '1943.17' : 'null'},'s','r','u',now(),'v','c','ELLE','@uA','r','${doc}','${status}',${status === 'BEKLIYOR' ? 'null,null,null' : `'@uA',now(),'g'`})`;
   };
-  const rate = (key: string, from: string, to: string, proposalId: string | null, type = 'AVANS') =>
-    `INSERT INTO "rate_schedule"(id,"tenantId","interestType","validFrom","validTo","annualRate",source,"versionHash",status,"verifiedAt","sourceUrl","proposalId","approvedById") VALUES ('${key}','@oA','${type}','${from}','${to}',0.2943,'TCMB','h','DOGRULANDI',now(),'https://www.tcmb.gov.tr/x',${proposalId ? `'${proposalId}','@uA'` : 'null,null'})`;
+  /** Adayın bütün değerlerini taşıyan satır; `change` tek alanı bozar. Adaysız satır onaysızdır. */
+  const rate = (key: string, from: string, to: string, proposalId: string | null, type = 'AVANS', change: Record<string, string> = {}) => {
+    const row: Record<string, string> = {
+      id: `'${key}'`, tenantId: `'@oA'`, interestType: `'${type}'`, validFrom: `'${from}'`, validTo: `'${to}'`, annualRate: '0.2943', source: `'s'`, sourceRef: `'r'`, sourceUrl: `'u'`,
+      versionHash: `'h'`, status: `'DOGRULANDI'`, verifiedAt: 'now()', verificationMethod: `'v'`, calculationMethod: `'c'`,
+      ...(proposalId ? { proposalId: `'${proposalId}'`, sourceDocumentId: `'@bA'`, approvedById: `'@uA'`, approvedAt: 'now()' } : {}), ...change,
+    };
+    return `INSERT INTO "rate_schedule"(${Object.keys(row).map((name) => `"${name}"`).join(',')}) VALUES (${Object.values(row).join(',')})`;
+  };
+  /** Kuraldan önce yazılmış sayılan satır: tetik yalnız bu deyim için kapatılır. */
+  const old = (sql: string) => ['SET LOCAL session_replication_role = replica', sql, 'SET LOCAL session_replication_role = origin'];
+  const APPROVED = { approvedById: `'@uA'`, approvedAt: 'now()' };
+  /** Onaylı ilk yarı, ikinci adayın Ocak-Mart düzeltmesi: Nisan-Haziran eski oranla sürer. */
+  const CORRECTION = (change: Record<string, string> = {}) => [
+    ...RATE, proposal('@p2', 'AVANS', '2026-01-01', '2026-03-31'), `UPDATE "rate_schedule" SET status='YERINE_GECILDI' WHERE id='@r1'`,
+    rate('@r2', '2026-01-01', '2026-03-31', '@p2', 'AVANS', { previousRateId: `'@r1'` }), rate('@r3', '2026-04-01', '2026-06-30', '@p2', 'AVANS', { previousRateId: `'@r1'`, ...change }),
+  ];
+  const warning = (tebligatId: string) => `INSERT INTO "TaskServiceDateWarning"(id,"tenantId","taskId","tebligatId","previousDay","taskDueDate","createdById") VALUES ('@w','@A','@gorA','${tebligatId}','2026-01-01',now(),'@uA')`;
+  const loss = (creator: string, approver: string, reason = 'r', documentRef = 'd') =>
+    `INSERT INTO "OfficeLoss"(id,"tenantId","caseId",amount,currency,"differenceBefore",reason,"documentRef","approvalRequestId","createdById","approvedById") VALUES ('@z','@A','@dA',777.43,'TRY',-777.43,'${reason}','${documentRef}','@o','${creator}','${approver}')`;
   const RATE = [proposal('@p1', 'AVANS', '2026-01-01', '2026-06-30'), rate('@r1', '2026-01-01', '2026-06-30', '@p1')];
   const MINIMUM = (key: string, from: string, to: string) => proposal(key, 'TTK_1530_ASGARI_GIDERIM', from, to);
 
@@ -87,6 +107,9 @@ describeDb('Mali kayıtların veritabanı bütünlüğü (tek kullanımlık Post
     ['alacak seçimi: başka büronun kalemi', [`UPDATE "Collection" SET "designatedClaimItemId"='@kB',"designationBasis"='DEBTOR_NOTICE',"designationNoticeDate"='2026-01-01' WHERE id='@tA'`], /same case/],
     ['alacak seçimi: başka dosyanın kalemi', [`UPDATE "Collection" SET "designatedClaimItemId"='@kA2',"designationBasis"='DEBTOR_NOTICE',"designationNoticeDate"='2026-01-01' WHERE id='@tA'`], /same case/],
     ['alacak seçimi: makbuz numarası boşluk', [`UPDATE "Collection" SET "designatedClaimItemId"='@kA',"designationBasis"='RECEIPT',"receiptNo"='  ' WHERE id='@tA'`], /Collection_debt_designation_complete/],
+    ...[String.fromCharCode(9), String.fromCharCode(13, 10), String.fromCharCode(160), String.fromCharCode(8239)].map((blank): [string, string[], RegExp] =>
+      [`alacak seçimi: makbuz numarası görünmeyen karakter (${blank.charCodeAt(0)})`, [`UPDATE "Collection" SET "designatedClaimItemId"='@kA',"designationBasis"='RECEIPT',"receiptNo"='${blank}' WHERE id='@tA'`], /Collection_debt_designation_complete/]),
+    ['teminat: gerekçe yalnız sekme', [deposit(HELD.replace(/'HELD'.*/, `'RETURNED','2026-01-06','${String.fromCharCode(9)}','@uA',null`))], /CaseSecurityDeposit_values/],
     ['yeniden kayıt: iptal edilmemiş tahsilat', [`UPDATE "Collection" SET "replacesCollectionId"='@tA',"reentryReason"='r' WHERE id='@tAi'`], /cancelled collection/],
     ['yeniden kayıt: başka dosyanın iptali', [`UPDATE "Collection" SET "replacesCollectionId"='@tAi',"reentryReason"='r' WHERE id='@tA2'`], /cancelled collection/],
     ['kur: başka büronun defter satırı', [FX.replace('@lA', '@lB')], /same case/],
@@ -97,9 +120,29 @@ describeDb('Mali kayıtların veritabanı bütünlüğü (tek kullanımlık Post
     ['kur: iptal işaretini kaldırma', [FX, `UPDATE "CollectionFxConversion" SET "reversedAt"=now() WHERE id='@fx'`, `UPDATE "CollectionFxConversion" SET "reversedAt"=NULL WHERE id='@fx'`], /immutable/],
     ['aktarım: başka büronun gideri', [transfer(`'@akt','@B','@gA','OFFICE',null,'r','d','@o','@uB','@uA'`)], /same tenant/],
     ['aktarım: başka büronun masraf talebi', [transfer(`'@akt','@A','@gA','CLIENT','@eB','r','d','@o','@uA','@uA2'`)], /same tenant/],
+    ['aktarım: başka büronun onaylayanı', [transfer(`'@akt','@A','@gA','OFFICE',null,'r','d','@o','@uA','@uB'`)], /users of the tenant/],
+    ['aktarım: belge yalnız sekme', [transfer(`'@akt','@A','@gA','OFFICE',null,'r','${String.fromCharCode(9)}','@o','@uA','@uA2'`)], /reason and document/],
+    ['büro zararı: başka büronun onaylayanı', [loss('@uA', '@uB')], /users of the tenant/],
+    ['büro zararı: başka büronun hazırlayanı', [loss('@uB', '@uA')], /users of the tenant/],
+    ['büro zararı: gerekçe yalnız sekme', [loss('@uA', '@uA2', String.fromCharCode(9))], /reason and document/],
     ['yetki geçmişi: başka büronun kişisi', [`INSERT INTO "FinanceAuthorityChange"(id,"tenantId","permissionKey",action,"subjectUserId","actorUserId",reason) VALUES ('@f','@A','k','ASSIGNED','@uB','@uA','r')`], /users of the tenant/],
     ['takvim teyidi: başka büronun kişisi', [`INSERT INTO "OwnerConfirmation"(id,"tenantId",subject,"contentHash",content,decision,"decidedById") VALUES ('@c','@A','CALENDAR:2027','h','{}','CONFIRMED','@uB')`], /user of the tenant/],
     ['görev uyarısı: başka büronun görevi', [`INSERT INTO "TaskServiceDateWarning"(id,"tenantId","taskId","tebligatId","previousDay","taskDueDate","createdById") VALUES ('@w','@B','@gorA','yok','2026-01-01',now(),'@uB')`], /same tenant/],
+    ['görev uyarısı: aynı büronun başka dosyasındaki tebligat', [warning('@tebA2')], /same case/],
+    ['oran: adaysız onaylı satır', [rate('@r1', '2026-01-01', '2026-06-30', null, 'AVANS', APPROVED)], /approved proposal/],
+    ...([
+      ['oranı', { annualRate: '0.99' }], ['başlangıcı', { validFrom: `'2025-12-31'` }], ['bitişi', { validTo: `'2030-12-31'` }], ['onaylayanı', { approvedById: `'@uB'` }], ['onay günü boş', { approvedAt: 'null' }],
+      ['belgesi', { sourceDocumentId: `'@bB'` }], ['belgesi boş', { sourceDocumentId: 'null' }], ['kaynak adresi', { sourceUrl: `'x'` }], ['kaynağı', { sourceRef: `'x'` }], ['hesaplama yöntemi', { calculationMethod: `'x'` }],
+      ['doğrulama günü', { verifiedAt: `'2020-01-01'` }], ['bitişi yok', { validTo: 'null' }],
+    ] as Array<[string, Record<string, string>]>).map(([ad, change]): [string, string[], RegExp] =>
+      [`oran: adayından farklı satır (${ad})`, [RATE[0], rate('@r1', '2026-01-01', '2026-06-30', '@p1', 'AVANS', change)], /approved proposal/]),
+    ...([
+      ['oranı', { annualRate: '0.99' }], ['dönemi eski satırın dışında', { validTo: `'2026-07-01'` }], ['onaylayanı', { approvedById: `'@uA2'` }], ['belgesi', { sourceDocumentId: `'@bB'` }], ['önceki sürümü yok', { previousRateId: 'null' }],
+      ['dönemi yeni adayın içinde', { validFrom: `'2026-03-31'` }],
+    ] as Array<[string, Record<string, string>]>).map(([ad, change]): [string, string[], RegExp] => [`oran: düzeltmede kalan günler (${ad})`, CORRECTION(change), /approved proposal/]),
+    ['oran: yerine geçilmemiş satırın kalan günleri', CORRECTION().filter((sql) => !sql.startsWith('UPDATE') && !sql.includes(`'@r2'`)), /approved proposal/],
+    ['oran: adaysız eski onaylı satırla çakışma', [...old(rate('@eski', '2026-06-30', '2026-12-31', null, 'AVANS', APPROVED)), ...RATE], /cannot overlap/],
+    ['oran adayı: kararı başka büronun kişisi vermiş', [RATE[0].replace(`'ONAYLANDI','@uA'`, `'ONAYLANDI','@uB'`)], /decided by a user of the office/],
     ['oran: onayı eski satıra sonradan yazma', [rate('@eski', '2026-01-01', '2026-06-30', null), `UPDATE "rate_schedule" SET "approvedById"='@uA' WHERE id='@eski'`], /approval cannot be changed/],
     ['oran: karar bekleyen adaydan satır', [proposal('@p1', 'AVANS', '2026-01-01', '2026-06-30', '@bA', 'BEKLIYOR'), rate('@r1', '2026-01-01', '2026-06-30', '@p1')], /approved proposal/],
     ['oran: başka türün adayından satır', [RATE[0], rate('@r1', '2026-01-01', '2026-06-30', '@p1', 'YASAL')], /approved proposal/],
@@ -121,6 +164,14 @@ describeDb('Mali kayıtların veritabanı bütünlüğü (tek kullanımlık Post
     ['giderin aynı dosyanın masraf talebiyle aktarımı', [transfer(`'@akt','@A','@gA','CLIENT','@eA','r','d','@o','@uA','@uA2'`)]],
     ['ardışık iki onaylı oran dönemi', [...RATE, proposal('@p2', 'AVANS', '2026-07-01', '2026-12-31'), rate('@r2', '2026-07-01', '2026-12-31', '@p2')]],
     ['yerine geçilen oranla aynı dönemde yeni oran', [...RATE, `UPDATE "rate_schedule" SET status='YERINE_GECILDI' WHERE id='@r1'`, proposal('@p2', 'AVANS', '2026-01-01', '2026-06-30'), rate('@r2', '2026-01-01', '2026-06-30', '@p2')]],
+    ['düzeltmede kalan günlerin eski oranla sürmesi', CORRECTION()],
+    ['kuraldan önceki onaylı satırın kalan günleri', [
+      ...old(rate('@eski', '2026-01-01', '2026-12-31', null, 'AVANS', { ...APPROVED, annualRate: '0.4225', status: `'YERINE_GECILDI'`, calculationMethod: 'null' })),
+      ...RATE, rate('@r3', '2026-07-01', '2026-12-31', '@p1', 'AVANS', { annualRate: '0.4225', sourceDocumentId: 'null', calculationMethod: `'ONCEKI_SURUMDEN'`, previousRateId: `'@eski'` }),
+    ]],
+    ['onaysız eski satır', [rate('@eski', '2026-01-01', '2026-06-30', null)]],
+    ['aynı dosyanın tebligatına görev uyarısı', [warning('@tebA')]],
+    ['büro zararı', [loss('@uA', '@uA2')]],
     ['ardışık iki asgari giderim', [MINIMUM('@m1', '2026-01-01', '2026-12-31'), MINIMUM('@m2', '2027-01-01', '2027-12-31')]],
   ])('%s yazılabilir', async (_ad, sql) => {
     expect(await attempt(...sql)).toBe('KABUL');

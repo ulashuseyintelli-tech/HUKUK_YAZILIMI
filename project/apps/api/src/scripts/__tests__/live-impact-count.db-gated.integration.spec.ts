@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
+import { sentetikOranYaz } from '../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
 import { hasUnsettledReversal } from '../../modules/interest-engine/orchestration/accrued-interest-coverage';
 import { diffRateTable } from '../../modules/interest-engine/rates/rate-table-diff';
@@ -57,7 +58,7 @@ describeDb('canlı etki sayımı — sentetik kayıtla beklenen sayılar', () =>
 
   async function seedRates() {
     const row = (interestType: string, validFrom: string, validTo: string | null, annualRate: number, extra: object = {}) =>
-      db.rateSchedule.create({ data: { tenantId: officeId, interestType, validFrom: new Date(validFrom), validTo: validTo ? new Date(validTo) : null, annualRate, source: 'TCMB', versionHash: randomUUID(), ...extra } });
+      sentetikOranYaz(db, { data: { tenantId: officeId, interestType, validFrom: new Date(validFrom), validTo: validTo ? new Date(validTo) : null, annualRate, source: 'TCMB', versionHash: randomUUID(), ...extra } });
     const verified = { status: 'DOGRULANDI', verifiedAt: new Date('2026-12-27'), sourceUrl: 'https://example.test/oran', approvedById: 'sayim-onaylayan' };
     const A = InterestTypeCode.COMMERCIAL_AVANS_3095_2_2;
     const wrong = await row(A, '2024-01-01', '2024-06-30', 0.5); // resmî 44,25

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { appointFinanceManager } from '../../../../test/finance-access';
 import { ttk1530Page } from '../../../../test/official-rate-page-html';
-import { onayliOranSil, SENTETIK_DOGRULAMA } from '../../../../test/sentetik-oran-satirlari';
+import { onayliOranSil, SENTETIK_DOGRULAMA, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import { fetchWithTimeout } from '../../../common/fetch-with-timeout.util';
 import { RateScheduleService } from '../rate-schedule.service';
 import { RateSyncService } from '../rate-sync.service';
@@ -44,7 +44,7 @@ describeDb('RateSyncService — avans satırları dönem sonunda kapalı yazıl�
   const day = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
   /** `validTo` null = eski eşitlemenin bıraktığı açık uçlu, doğrulaması olmayan satır. */
   const store = (validFrom: string, validTo: string | null, annualRate: number, interestType = AVANS) =>
-    db.rateSchedule.create({
+    sentetikOranYaz(db, {
       data: { ...(validTo ? SENTETIK_DOGRULAMA : {}), tenantId: officeId, interestType, validFrom: day(validFrom), validTo: validTo ? day(validTo) : null, annualRate, source: 'TCMB', versionHash: randomUUID() },
     });
 

@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
-import { SENTETIK_DOGRULAMA, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
+import { SENTETIK_DOGRULAMA, sentetikOranSil, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { turkeyToday } from '../../../common/turkey-calendar';
 import { BalanceShadowCompareModule } from '../../balance-shadow-compare/balance-shadow-compare.module';
@@ -60,7 +60,7 @@ dbDescribe('S50-A: mahsup kaydı olmayan eski tahsilat hesabı ve borç belgeler
     [userId, izinsiz] = [await kisi('izinli'), await kisi('izinsiz')];
     debtorId = (await db.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik borçlu' } as never })).id;
     lawyerId = (await db.lawyer.create({ data: { tenantId, officeId, userId, lawyerRank: 'PARTNER', name: 'Sentetik', surname: 'Vekil', barNumber: '1', barCity: 'Ankara' } as never })).id;
-    await db.rateSchedule.create({ data: { ...SENTETIK_DOGRULAMA, tenantId: officeId, interestType: 'LEGAL_3095', annualRate: 0.31, validFrom: gun('2026-01-01'), validTo: gun('2099-12-31'), source: 'TCMB', sourceRef: 'sentetik', versionHash: `s50-${ek}` } as never });
+    await sentetikOranYaz(db, { data: { ...SENTETIK_DOGRULAMA, tenantId: officeId, interestType: 'LEGAL_3095', annualRate: 0.31, validFrom: gun('2026-01-01'), validTo: gun('2099-12-31'), source: 'TCMB', sourceRef: 'sentetik', versionHash: `s50-${ek}` } as never });
   });
   afterAll(async () => {
     await app?.close();

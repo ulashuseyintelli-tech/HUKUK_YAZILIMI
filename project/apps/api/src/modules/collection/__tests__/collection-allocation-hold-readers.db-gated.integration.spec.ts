@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { CaseViewScopeService } from '../../case/case-view-scope.service';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
-import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import { AccountingJournalWriterService } from '../../accounting-journal/accounting-journal.writer';
 import { AiService } from '../../ai/ai.service';
 import { AuditService } from '../../audit/audit.service';
@@ -112,7 +112,7 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
       // K3-L TK-2: faiz işleyen YASAL (LEGAL_3095) kalem oran verisi olmadan artık "faiz bilinmiyor" (INTEREST_UNRESOLVED)
       // sayılır — önceden oran yokken faiz sessizce 0'dı. Bu test bekletme davranışını sınar; oran açıkça tohumlanır.
       await prisma.office.create({ data: { id: tenantId, tenantId, name: `K3L D1 ${label}` } as never });
-      await prisma.rateSchedule.create({
+      await sentetikOranYaz(prisma, {
         data: {
           ...SENTETIK_DOGRULAMA,
           tenantId,
