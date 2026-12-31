@@ -1,7 +1,7 @@
 import { InstrumentType } from '@prisma/client';
 import { Transform, type TransformFnParams } from 'class-transformer';
 import { Allow, IsArray, IsBoolean, IsEnum, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateBy, ValidateIf } from 'class-validator';
-import { toTurkeyCalendarDay } from '../../../common/turkey-calendar';
+import { IsCalendarDay } from '../../../common/calendar-day.validator';
 import { Currency } from '../../case/dto/case.dto';
 import { IsKurusAmount } from '../../claim-item/claim-amount.validator';
 
@@ -11,14 +11,6 @@ const trimmed = ({ value }: TransformFnParams) => (typeof value === 'string' ? v
 /** Boş değer kayıtlı günü siler (vade, protesto, karşılıksız günü); dolu değer denetlenir. */
 const isFilled = (_: unknown, value: unknown) => value !== undefined && value !== null && value !== '';
 
-/** Takvimde olan gün. `new Date('2026-02-30')` sessizce ileri kaydığı için ayrıca bakılır. */
-const IsCalendarDay = (label: string) => ValidateBy({
-  name: 'isCalendarDay',
-  validator: {
-    validate: (value) => typeof value === 'string' && value.length <= 40 && toTurkeyCalendarDay(value) !== null,
-    defaultMessage: () => `${label} takvimde olan bir gün olmalı (YYYY-AA-GG).`,
-  },
-});
 /** Zincir ve aval içeriği nesne ya da listedir; biçimini zincir ekranı üretir. */
 const IsJsonStructure = () => ValidateBy({
   name: 'isJsonStructure', validator: { validate: (value) => typeof value === 'object', defaultMessage: () => 'Ciranta bilgisi geçerli değil.' },
