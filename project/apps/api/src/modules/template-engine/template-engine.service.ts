@@ -59,7 +59,7 @@ import { assertInterestCodesVerified, isUyapFileFormat, unverifiedInterestCodes 
 import { mixedInterestPendingError, mixedInterestPendingMessage, mixedInterestUyapStop, splitInterestDemand, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
 import { printableText, structuredClaimOf, withPrintableText } from './structured-output';
 import { uyapFileNotAvailableError } from '../uyap/uyap-file-gate';
-import { assertDraftPenaltyWritten, hasCheckPenaltyItem, needsPenaltyNote, penaltyUyapFormatError } from './kambiyo-text-gate';
+import { assertDraftPenaltyWritten, assertPenaltyHeirsClear, hasCheckPenaltyItem, needsPenaltyNote, penaltyUyapFormatError } from './kambiyo-text-gate';
 import { assertClaimFullyWritten, findUnwrittenClaim, type UnwrittenClaim } from './unwritten-dues';
 import { interestDay, takipTalebiItems, type InterestDifference, type ItemDemand, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
 import { interestAmountsVerified } from './verified-interest-rate';
@@ -898,7 +898,9 @@ export class TemplateEngineService {
       const missing = plan.required.filter((key) => !approved.has(key));
       if (missing.length > 0) throw textPendingError(missing);
     };
-    const penaltyNote = document && needsPenaltyNote(claimItems, caseRecord.debtors, instrumentInfos.filter(({ type }) => type === 'CEK')) ? DOCUMENT_TEXTS.CEK_TAZMINATI_SORUMLUSU.parts.note : undefined;
+    const penaltyChecks = instrumentInfos.filter(({ type }) => type === 'CEK');
+    if (document) assertPenaltyHeirsClear(claimItems, caseRecord.debtors, penaltyChecks);
+    const penaltyNote = document && needsPenaltyNote(claimItems, caseRecord.debtors, penaltyChecks) ? DOCUMENT_TEXTS.CEK_TAZMINATI_SORUMLUSU.parts.note : undefined;
     const fixedTexts: DocumentTextKey[] = [...(officialTextKey ? [officialTextKey] : []), ...(penaltyNote ? (['CEK_TAZMINATI_SORUMLUSU'] as const) : [])];
     const officialPending = fixedTexts.filter((key) => document!.preview || !approved.has(key));
     let fxClaim = document ? outputGates(printsInterest, await fxLines()) : null;
@@ -1408,6 +1410,7 @@ export class TemplateEngineService {
     if (draft.debtors.some(({ type }) => String(type) === 'ESTATE')) throw isUyapFileFormat(format) ? estateUyapFormatError() : draftEstateError();
     const { totals, claimItems, proceedingSelection } = draft;
     const checkDebtors = (data.cekFormationPreview?.debtors ?? []).map(({ tempId, role, avalForTempId }) => ({ debtorId: tempId, role, avalForDebtorId: avalForTempId }));
+    assertPenaltyHeirsClear(claimItems, checkDebtors);
     if (needsPenaltyNote(claimItems, checkDebtors) || (hasCheckPenaltyItem(claimItems) && checkDebtors.length < draft.debtors.length)) {
       if (isUyapFileFormat(format)) throw penaltyUyapFormatError();
       draft.penaltyNote = DOCUMENT_TEXTS.CEK_TAZMINATI_SORUMLUSU.parts.note;
@@ -3666,7 +3669,7 @@ NETİCE VE İSTEM : Yukarıda izah olunan ve re'sen dikkate alınacak nedenlerle
     const rows = await this.prisma.caseDebtor.findMany({
       where: { caseId, case: { tenantId }, lifecycleStatus: 'ACTIVE' },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], // getCaseData() ile aynı sıra
-      select: { role: true, debtor: { select: { name: true, type: true, tckn: true, vkn: true, identityNo: true } } },
+      select: { role: true, debtor: { select: { name: true, type: true, tckn: true, vkn: true, identityNo: true, deceasedName: true, deceasedTckn: true } } },
     });
     const index = checkDrawerIndex(rows, check);
     const problems = complaintCheckProblems(check);
