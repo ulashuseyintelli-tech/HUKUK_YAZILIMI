@@ -74,6 +74,40 @@ dbDescribe('Soru 61 — genel ekstrenin yanıtı ortak dosyadaki tahsilatı söy
     expect(seen.text).not.toMatch(/tahsil|mahsu[bp]|anapara|faiz/i);
   });
 
+  it('aylık koşunun yanıtı, ortak dosyada mahsupsuz tahsilat olsun olmasın yalnız bir müvekkilde izinli ortağa aynıdır', async () => {
+    const saved = process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY;
+    process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY = 'true';
+    try {
+      const client = async (name: string) => (await db.client.create({ data: { tenantId: w.tenantId, type: 'INDIVIDUAL', displayName: name, firstName: 'Sentetik', lastName: name, email: `${name.toLowerCase()}@example.test` } as never })).id;
+      const [paid, unpaid, solo] = [await client('Tahsilatli'), await client('Tahsilatsiz'), await client('Tekbasina')];
+      const target = await w.rich('TK1', [paid, w.b], 'NO_INTEREST');
+      await w.rich('TK2', [unpaid, w.b], 'NO_INTEREST');
+      await w.rich('TK3', [solo], 'NO_INTEREST');
+      for (const id of [paid, unpaid, solo]) { await w.allow(w.partner, id); await w.allow(w.second, id); }
+      const now = new Date();
+      await db.collection.create({ data: {
+        tenantId: w.tenantId, caseId: target.id, caseDebtorId: target.caseDebtorId, amount: new Prisma.Decimal(777.43), currency: 'TRY', type: 'TAHSILAT', channel: 'BANKA',
+        date: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 10)), idempotencyKey: `k-${target.id}`, status: 'CONFIRMED', confirmedAt: now,
+      } as never });
+      const outcomes = async (who: Person) => {
+        const run = await w.post(who, '/client-statements/monthly-delivery/run-now', {});
+        expect([run.status, run.body.result.enabled]).toEqual([201, true]);
+        const of = (id: string) => run.body.result.targets.filter((row: { clientId: string }) => row.clientId === id).map((row: { outcome: string; reason?: string }) => [row.outcome, row.reason ?? null]);
+        return { result: run.body.result, paid: of(paid), unpaid: of(unpaid), solo: of(solo) };
+      };
+      const limited = await outcomes(w.partner);
+      expect(limited.paid).toEqual(limited.unpaid);
+      expect(limited.paid).toEqual([]);
+      expect(limited.solo).toHaveLength(1); // yalnız kendi dosyası olan müvekkilin satırı kalır
+      expect([limited.result.incomplete, limited.result.reconciliationRequired, limited.result.scanned]).toEqual([true, 0, limited.result.targets.length]);
+      const full = await outcomes(w.second); // ölçü duyarlıdır: bütün ilgililerde izinli kişi nedeni görür
+      expect(full.paid).toEqual([['RECONCILIATION_REQUIRED', 'statement-collection-split-unverified']]);
+      expect(full.unpaid[0][0]).not.toBe('RECONCILIATION_REQUIRED');
+    } finally {
+      if (saved === undefined) delete process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY; else process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY = saved;
+    }
+  });
+
   it('dosyaları yalnız kendisinin olan müvekkilde izinli kişinin ekstresi etkilenmez', async () => {
     const { id: solo } = await db.client.create({ data: { tenantId: w.tenantId, type: 'INDIVIDUAL', displayName: 'Sentetik Yalnız', firstName: 'Sentetik', lastName: 'Yalnız' } as never });
     await w.rich('TS', [solo], 'NO_INTEREST');

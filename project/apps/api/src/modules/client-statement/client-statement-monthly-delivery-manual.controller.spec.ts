@@ -27,6 +27,7 @@ function makeController(opts: { eligible: boolean }) {
   const prisma = {
     permissionGrant: fakeFinanceGrants({ tenantId: ACTOR_TENANT, views: { [ACTOR_USER]: ['client-1'] } }),
     $queryRaw: jest.fn().mockResolvedValue([]), // bağı silinmiş pay yok
+    case: { count: jest.fn(async () => 0) }, // müvekkilin ortak dosyası yok
     client: { count: jest.fn(async ({ where }: { where: { id: { notIn: string[] } } }) => (where.id.notIn.includes('client-1') ? 0 : 1)) },
   };
   const controller = new ClientStatementController(

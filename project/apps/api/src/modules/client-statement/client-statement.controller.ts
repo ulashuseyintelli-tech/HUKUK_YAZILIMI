@@ -20,7 +20,7 @@ import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-sc
 import { assertStatementExpensesVisible } from '../client-settlement/expense-visibility';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
-import { assertClientFinanceVisible, assertClientStatementCasesVisible, financeClientIds, isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
+import { assertClientFinanceVisible, assertClientStatementCasesVisible, financeClientIds, isClientFinanceHidden, isClientStatementHidden } from '../work-scope-permission/client-finance-scope';
 
 interface AuthRequest extends Request {
   user: { id: string; tenantId: string; role: string };
@@ -95,7 +95,13 @@ export class ClientStatementController {
     const result = await this.monthlyDelivery.runMonthlyDelivery(new Date(), { tenantId: req.user.tenantId });
     // Soru 17 (B): koşu büronun işidir ve izinle daralmaz; müvekkil satırları yalnız izinli müvekkilde kişiye döner.
     const ids = await financeClientIds(this.prisma, req.user.tenantId, req.user.id);
-    const targets = result.targets.filter((target) => ids.includes(target.clientId));
+    // Soru 61 (A): genel ekstre müvekkilin bütün dosyalarını kapsar. Ortak dosyanın öteki müvekkilinde izin eksikse satır hiç dönmez; sonuç ve
+    // neden ("mahsupsuz tahsilat" / "dönem boş") o dosyadaki tahsilatın varlığını söylerdi.
+    const readable = new Set<string>();
+    for (const clientId of new Set(result.targets.map((target) => target.clientId).filter((id) => ids.includes(id)))) {
+      if (!(await isClientStatementHidden(this.prisma, req.user.tenantId, req.user.id, clientId))) readable.add(clientId);
+    }
+    const targets = result.targets.filter((target) => readable.has(target.clientId));
     // Sayaçlar da dönen satırlardandır: büro toplamı, gizli müvekkilin gönderimini fark olarak verirdi.
     const partial = {
       ...tallyMonthlyTargets(targets), scanned: new Set(targets.map((target) => target.clientId)).size, targets,

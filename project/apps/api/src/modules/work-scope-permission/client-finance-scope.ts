@@ -164,8 +164,12 @@ export async function assertClientFinanceVisible(
  * </remarks>
  */
 export async function assertClientStatementCasesVisible(db: Db | undefined, tenantId: string, userId: string, clientId: string): Promise<void> {
-  await assertClientFinanceVisible(db, tenantId, userId, { clientIds: [clientId], cases: { OR: [{ clientId }, { caseClients: { some: { clientId } } }] } });
+  if (await isClientStatementHidden(db, tenantId, userId, clientId)) throw new ForbiddenException(CLIENT_FINANCE_SCOPE_DENIED);
 }
+
+/** Aynı ölçü, ret yerine sonuç. Callers: assertClientStatementCasesVisible; ClientStatementController.runMonthlyDeliveryNow (aylık koşunun satırları). */
+export const isClientStatementHidden = (db: Db | undefined, tenantId: string, userId: string, clientId: string): Promise<boolean> =>
+  isClientFinanceHidden(db, tenantId, userId, { clientIds: [clientId], cases: { OR: [{ clientId }, { caseClients: { some: { clientId } } }] } });
 
 /**
  * Dosya / müvekkil kapsamı dışındaki mali kaydın yanıtı: var olmayan kayıtla AYNI. Uç kapısı (`ClientFinanceScopeGuard`) bulunamayan

@@ -290,8 +290,9 @@ dbDescribe('Soru 17 — müvekkil mali kaydının varlığını açan izler (ger
     try {
       await w.allow(w.partner, w.a);
       const partial = await run();
-      expect(partial.targets.map((target: { clientId: string }) => target.clientId)).toEqual([w.a]);
-      expect([partial.scanned, outcomes(partial), partial.incomplete]).toEqual([1, 1, true]);
+      // Soru 61 (A): A'nın B ile ortak dosyası var; satırın sonucu o dosyadaki tahsilatı söylerdi, bu yüzden satır hiç dönmez.
+      // Yalnız kendi dosyası olan müvekkilin satırının kaldığı client-statement-shared-case-finance testinde ölçülür.
+      expect([partial.targets, partial.scanned, outcomes(partial), partial.incomplete]).toEqual([[], 0, 0, true]);
       await w.revokeAll();
       const none = await run();
       expect([none.scanned, ...COUNTS.map((key) => none[key]), none.targets, none.incomplete]).toEqual([0, ...COUNTS.map(() => 0), [], true]);
