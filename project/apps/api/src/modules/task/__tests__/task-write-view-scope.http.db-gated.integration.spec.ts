@@ -88,6 +88,7 @@ describeDb("K-EK-09 — görev yazma kapsamı (gerçek HTTP + tek kullanımlık 
       name: "POST /tasks/:id/review", verb: "post", path: (id) => `/tasks/${id}/review`, body: () => ({ decision: "APPROVE" }), ok: 201, missing: notFound("Görev bulunamadı."),
       data: () => ({ status: "IN_PROGRESS", reviewRequired: true, reviewStatus: "AWAITING", reviewSubmittedAt: new Date(), reviewSubmittedByUserId: w.u.staff }),
     },
+    { name: "POST /tasks/:id/service-date-warnings/seen", verb: "post", path: (id) => `/tasks/${id}/service-date-warnings/seen`, body: () => ({ warningIds: ["yok"] }), ok: 201, missing: notFound("Görev bulunamadı.") },
     { name: "POST /tasks/:id/assign-from-pool", verb: "post", path: (id) => `/tasks/${id}/assign-from-pool`, body: () => ({ poolId, idempotencyKey: randomUUID() }), ok: 201, missing: POOL_NOT_FOUND },
   ];
   const named = WRITES.map((r) => [r.name, r] as const);

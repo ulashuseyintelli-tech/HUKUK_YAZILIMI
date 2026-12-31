@@ -697,6 +697,10 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
     "tebrik",
     "GET /greetings/special-days", "GET /greetings/today",
   ],
+  "owner-confirmation/owner-confirmation.controller.ts": [
+    "tatil takvimi onayı ve hukukçu incelemesi",
+    "GET /owner-confirmations",
+  ],
   "group/group.controller.ts": [
     "dosya grubu",
     "GET /groups", "GET /groups/:id", "GET /cases/:caseId/groups",
@@ -913,7 +917,7 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
   ],
   "task/task.controller.ts": [
     "görev yazımı; yanıt aynı karttan (projectTaskCards) süzülür",
-    "POST /tasks", "POST /tasks/:id/cancel", "POST /tasks/:id/review-requirement", "POST /tasks/:id/review", "PUT /tasks/:id", "DELETE /tasks/:id",
+    "POST /tasks", "POST /tasks/:id/cancel", "POST /tasks/:id/review-requirement", "POST /tasks/:id/review", "POST /tasks/:id/service-date-warnings/seen", "PUT /tasks/:id", "DELETE /tasks/:id",
   ],
   "tebligat/tebligat.controller.ts": [
     "tebligat",

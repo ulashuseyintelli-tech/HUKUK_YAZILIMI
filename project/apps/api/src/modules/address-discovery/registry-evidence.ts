@@ -5,12 +5,14 @@ import { toTurkeyCalendarDay, turkeyCalendarDate, turkeyToday } from '@/common/t
 import { recordAddressHistory } from '../debtor/address-edit';
 import { typeDerivedFields } from '../debtor/address-legal-rules';
 import { isInstitutionAddressSource } from '../debtor/address-verification-basis';
+import { confirmedRegistryRows } from '../owner-confirmation/legal-review';
 import { UNKNOWN_CITY } from '../debtor/institution-address';
 
 /**
  * Nüfus adres yanıtından elverişlilik ve TK 21/2 kararı (owner kararı 27.12.2026, soru 24-B; tek tanım yeri). Kurum yanıtları
  * tablosunun yalnız iki satırı bu yola girebilir: 1 (UYAP nüfus adres sorgusu) ve 29 (nüfus müdürlüğüne adres yazısı), ikisi de yalnız
- * gerçek kişi borçluda. Satır hukukçu teyidi gelene dek kapalıdır; öteki satırlar ayarla da açılamaz.
+ * gerçek kişi borçluda. Satır, yetkili kişi hukukçu incelemesini ekrandan "teyit ediyorum" diye kaydedene dek kapalıdır (S36); öteki
+ * satırlar açılamaz.
  */
 export type RegistryRow = 1 | 29;
 
@@ -19,10 +21,6 @@ export const uyapRegistryRow = (queryType: string, debtorType?: DebtorType): Reg
 
 export const letterRegistryRow = (institution: string, letterType: string, debtorType?: DebtorType): RegistryRow | undefined =>
   institution === 'NUFUS' && letterType === 'ADRES_SORGU' && debtorType === 'INDIVIDUAL' ? 29 : undefined;
-
-/** Hukukçunun teyit ettiği satırlar: "1", "29" ya da "1,29". Boş, eksik ya da başka değer kapalı demektir. */
-const isConfirmed = (row: RegistryRow): boolean =>
-  (process.env.ADDRESS_REGISTRY_CONFIRMED_ROWS ?? '').split(',').some((value) => value.trim() === String(row));
 
 export interface RegistryEvidence {
   /** Yanıtta yazan kaynak sistem */
@@ -41,9 +39,9 @@ const undecided = (reason: string): RegistryDecision => ({ applied: false, messa
 const CLOSED = 'bu yanıt türü için hukukçu teyidi henüz verilmedi';
 
 /** Yanıt girilmeden önce ekranda görünen açıklama; bu yola girmeyen yanıtta yok. */
-export const registryEvidenceNotice = (row?: RegistryRow): { open: boolean; text: string } | undefined => {
+export const registryEvidenceNotice = (confirmed: ReadonlySet<number>, row?: RegistryRow): { open: boolean; text: string } | undefined => {
   if (!row) return undefined;
-  const open = isConfirmed(row);
+  const open = confirmed.has(row);
   return {
     open,
     text: open
@@ -84,7 +82,7 @@ export async function applyRegistryEvidence(
   },
 ): Promise<RegistryDecision> {
   const { row, evidence, requestedAt, addresses } = input;
-  if (!isConfirmed(row)) return undecided(CLOSED);
+  if (!(await confirmedRegistryRows(tx, input.tenantId)).has(row)) return undecided(CLOSED);
   if (!evidence?.registrySource || !REGISTRY_NAMES.includes(foldField(evidence.registrySource))) return undecided('yanıtta kaynak sistem olarak Adres Kayıt Sistemi yazılı değil');
   const day = evidence.registryQueriedAt;
   if (!day) return undecided('yanıttaki sorgu tarihi girilmedi');

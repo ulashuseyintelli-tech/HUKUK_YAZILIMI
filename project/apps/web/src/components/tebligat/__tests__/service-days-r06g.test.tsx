@@ -134,6 +134,37 @@ describe.each(PANELS)("posta sonucu formu — %s (soru 57)", (_label, open) => {
   });
 });
 
+describe.each(PANELS)("muhatap incelemesi kapanmış, tebliğ günü yazılmamış evrak — %s (karar 26)", (_label, open) => {
+  const closed = (over: object = {}) => row({
+    status: "MUHTARLIGA_BIRAKILDI", pttResult: "MUHTARLIGA_BIRAKILDI", muhtarlikDate: day("2026-09-07"), tk21_2ReviewRequired: false,
+    metadata: { recipientReview: { kind: "PUBLIC_INSTITUTION", recipientName: "Sentetik Kurum", reason: "Yetkili birim" } }, ...over,
+  });
+  const button = () => screen.queryByRole("button", { name: /PTT Sonucu Gir/ });
+
+  it("posta sonucu yeniden girilebilir ve o evraka kaydolur", async () => {
+    const save = open(closed());
+    fireEvent.click(await screen.findByRole("button", { name: /PTT Sonucu Gir/ }));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "TASINMIS" } });
+    type(/^(Sonuç Tarihi|Tarih)/, "2026-09-14");
+    fireEvent.click(screen.getByRole("button", { name: /^Kaydet/ }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0][0]).toContain("t1");
+    expect(save.mock.calls[0][1]).toMatchObject({ pttResult: "TASINMIS", pttResultDate: "2026-09-14" });
+  });
+
+  it("tebliğ günü yazılı, incelemesiz, elektronik, iptal ve salt okunur evrakta düğme çıkmaz", async () => {
+    for (const over of [{ tk21Type: "TK_21_1", ilanDate: day("2026-09-08") }, { metadata: null }, { channel: "UETS" }, { status: "IPTAL" }]) {
+      open(closed(over));
+      await screen.findAllByText(/Sentetik/);
+      expect(button()).toBeNull();
+      cleanup();
+    }
+    open(closed(), true);
+    await screen.findAllByText(/Sentetik/);
+    expect(button()).toBeNull();
+  });
+});
+
 describe.each(PANELS)("evrakın günleri — %s", (_label, open) => {
   const days = async () => within(await screen.findByLabelText("Evrakın günleri"));
 
@@ -142,15 +173,22 @@ describe.each(PANELS)("evrakın günleri — %s", (_label, open) => {
     const box = await days();
     const value = (label: string) => box.getByText(label).nextElementSibling?.textContent;
     expect([
-      value("Muhtara / kolluğa bırakıldı"), value("Kapıya yapıştırıldı"), value("Posta sonucu"), value("Hukuki tebliğ günü"), value("Sürenin ilk günü"), value("Son gün"),
+      value("Muhtara / kolluğa bırakıldı"), value("Kapıya yapıştırıldı"), value("Posta sonucu"), value("Hukuki tebliğ günü"), value("Sürenin ilk günü"), value("Kanuni son gün"),
     ]).toEqual(["07.09.2026", "08.09.2026", "14.09.2026", "08.09.2026", "09.09.2026", "15.09.2026"]);
   });
 
-  it("itiraz süresinde son gün 'İtiraz için son gün' adıyla görünür (T7)", async () => {
+  it("itiraz süresinde son gün 'İtiraz için kanuni son gün' adıyla görünür (T7)", async () => {
     open({ ...TK21, serviceTerm: { ...TK21["serviceTerm" as never] as object, objection: true } });
     const box = await days();
-    expect(box.getByText("İtiraz için son gün").nextElementSibling).toHaveTextContent("15.09.2026");
-    expect(box.queryByText("Son gün")).toBeNull();
+    expect(box.getByText("İtiraz için kanuni son gün").nextElementSibling).toHaveTextContent("15.09.2026");
+    expect(box.queryByText("Kanuni son gün")).toBeNull();
+  });
+
+  it("büro içi güvenli işlem günü ile kanuni son gün iki ayrı satırdır (S35-A)", async () => {
+    open({ ...TK21, serviceTerm: { ...TK21["serviceTerm" as never] as object, safeDay: "2026-09-14" } });
+    const box = await days();
+    expect(box.getByText("Büro içi güvenli işlem günü").nextElementSibling).toHaveTextContent("14.09.2026");
+    expect(box.getByText("Kanuni son gün").nextElementSibling).toHaveTextContent("15.09.2026");
   });
 
   it("süre belirlenemiyorsa inceleme uyarısı çıkar, son gün gösterilmez (soru 27)", async () => {
@@ -159,7 +197,7 @@ describe.each(PANELS)("evrakın günleri — %s", (_label, open) => {
     expect(box.getByRole("status")).toHaveTextContent(REVIEW_TEXT);
     expect(box.getByText("Hukuki tebliğ günü").nextElementSibling).toHaveTextContent("Belirlenemedi");
     expect(box.getByText("Kapıya yapıştırıldı").nextElementSibling).toHaveTextContent("Yazılmamış");
-    expect(box.queryByText("Son gün")).toBeNull();
+    expect(box.queryByText("Kanuni son gün")).toBeNull();
   });
 
   it("son gün tatile rastlıyorsa ayrıca yazar (soru 27)", async () => {

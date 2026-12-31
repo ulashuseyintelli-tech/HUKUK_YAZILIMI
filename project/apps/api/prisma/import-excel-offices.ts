@@ -1,4 +1,4 @@
-import * as XLSX from 'xlsx';
+import { readExcelFile } from '../scripts/lib/excel-reader';
 import * as path from 'path';
 import { PrismaClient } from '@prisma/client';
 
@@ -91,10 +91,8 @@ function cleanBankName(bankName: string): string {
 
 async function importExcel(tenantId: string) {
   const filePath = path.join(__dirname, 'icra-daireleri.xlsx');
-  const workbook = XLSX.readFile(filePath);
-  const sheetName = workbook.SheetNames[0];
-  const sheet = workbook.Sheets[sheetName];
-  const data = XLSX.utils.sheet_to_json(sheet, { header: 1 }) as any[][];
+  const workbook = await readExcelFile(filePath);
+  const data = workbook.sheets[0].rows();
 
   console.log('📊 Excel okundu, toplam satır:', data.length);
 

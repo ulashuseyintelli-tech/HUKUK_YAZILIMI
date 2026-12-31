@@ -36,6 +36,25 @@ describe("Sürenin ilk ve son günü", () => {
     expect(period("2028-03-01").note).toContain("2028 yılının dinî bayram günleri programda kayıtlı değil");
   });
 
+  // Owner talimatı 31.12.2026, S35-A: erken gün büro içi güvenli işlem günüdür; kanuni son gün değişmez ve ayrıca gösterilir.
+  it.each([
+    ["son gün iş günüyse aynı gündür", "2026-09-08", "2026-09-15", "2026-09-15"],
+    ["pazara uzayan sürede önceki cuma", "2026-09-06", "2026-09-11", "2026-09-14"],
+    ["cumartesi biten sürede önceki cuma", "2026-09-05", "2026-09-11", "2026-09-12"],
+    ["28 Ekim yarım gündür, önceki tam gün", "2026-10-21", "2026-10-27", "2026-10-28"],
+    ["29 Ekim'e rastlayınca 28 Ekim de atlanır", "2026-10-22", "2026-10-27", "2026-10-30"],
+    ["arife atlanır: bayram ve öncesindeki yarım gün", "2026-03-13", "2026-03-18", "2026-03-23"],
+  ])("büro içi güvenli işlem günü: %s", (_name, service, safe, last) => {
+    const result = executionPeriod(day(service), 7);
+    expect([result.safeDay, result.lastDay]).toEqual([day(safe), day(last)]);
+  });
+
+  it("sürenin içinde tam iş günü yoksa ya da yılın bayramları kayıtlı değilse güvenli gün uydurulmaz", () => {
+    expect(executionPeriod(day("2026-05-26"), 3).safeDay).toBeNull();
+    expect(executionPeriod(day("2028-03-01"), 7).safeDay).toBeNull();
+    expect(executionPeriod(day("2027-12-29"), 7).safeDay).toBeNull();
+  });
+
   it("gece yarısından sonraki teslim anı Türkiye gününe iner", () => {
     expect(calendarDay(new Date("2026-09-07T21:30:00.000Z"))).toEqual(day("2026-09-08"));
     expect(officialHolidayOf(day("2026-07-15"))).toBe("Demokrasi ve Milli Birlik Günü");

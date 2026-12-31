@@ -4,7 +4,7 @@
  */
 
 import { PrismaClient } from '@prisma/client';
-import * as XLSX from 'xlsx';
+import { readExcelFile } from './lib/excel-reader';
 
 const prisma = new PrismaClient();
 
@@ -66,8 +66,8 @@ async function updateBankInfo() {
   console.log('İcra daireleri banka bilgileri güncelleme v2 başlıyor...');
 
   // Excel dosyasını oku
-  const workbook = XLSX.readFile(EXCEL_FILE_PATH);
-  const sheet = workbook.Sheets[workbook.SheetNames[0]];
+  const workbook = await readExcelFile(EXCEL_FILE_PATH);
+  const sheet = workbook.sheets[0];
   
   // Mevcut icra dairelerini al
   const existingOffices = await prisma.executionOffice.findMany({
@@ -103,25 +103,23 @@ async function updateBankInfo() {
   });
   
   // Excel'den verileri oku
-  const range = XLSX.utils.decode_range(sheet['!ref'] || 'A1');
-  
   let updated = 0;
   let notFound = 0;
   const matchedList: string[] = [];
   const notFoundList: string[] = [];
   
-  for (let r = 9; r <= range.e.r; r++) {
-    const nameCell = sheet[XLSX.utils.encode_cell({ r, c: 0 })];
-    const taxCell = sheet[XLSX.utils.encode_cell({ r, c: 1 })];
-    const ibanCell = sheet[XLSX.utils.encode_cell({ r, c: 2 })];
-    const branchNameCell = sheet[XLSX.utils.encode_cell({ r, c: 4 })];
+  for (let r = 9; r <= sheet.lastRow; r++) {
+    const nameCell = sheet.cell(r, 0);
+    const taxCell = sheet.cell(r, 1);
+    const ibanCell = sheet.cell(r, 2);
+    const branchNameCell = sheet.cell(r, 4);
     
-    if (!nameCell || !nameCell.v) continue;
+    if (!nameCell) continue;
     
-    const name = nameCell.v.toString().trim();
-    const taxNumber = taxCell?.v?.toString().trim();
-    const iban = ibanCell?.v?.toString().trim();
-    const branchName = branchNameCell?.v?.toString().trim();
+    const name = nameCell.toString().trim();
+    const taxNumber = taxCell?.toString().trim();
+    const iban = ibanCell?.toString().trim();
+    const branchName = branchNameCell?.toString().trim();
     
     const kw = extractKeywords(name);
     

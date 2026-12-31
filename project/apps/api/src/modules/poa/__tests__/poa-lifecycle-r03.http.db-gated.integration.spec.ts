@@ -209,8 +209,9 @@ describeDb("FINAL-R03 — vekâlet yaşam döngüsü (gerçek HTTP + PostgreSQL)
       const after = await state();
       const again = await cancelUnconfirmed(id);
       expect([again.status, again.body]).toEqual([200, { success: true }]);
-      expect(await state()).toEqual(after);
+      expect(await state()).toEqual({ ...after, audits: after.audits + 1 }); // vekâlet ve bağları değişmez; yalnız denemenin izi eklenir
       expect(await db.auditLog.count({ where: { tenantId: w.tA, action: "POA_REVOKE" } })).toBe(1);
+      expect(await db.auditLog.count({ where: { tenantId: w.tA, action: "POA_REVOKE_REPEATED", entityId: id } })).toBe(2); // S18, satır 86: iki sonraki deneme de izdedir
     });
 
     it("iptal sonrası vekâlet geçersiz okunur; kayıt ve bağlı dosya listesi tarihçede görünür kalır", async () => {

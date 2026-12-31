@@ -252,6 +252,14 @@ export const COLLECTED_AMOUNT_REFERENCE_MANIFEST_V1: ReadonlyArray<{
       + 'kalemin TL görünümünü kurar. Yazma YOK.',
   },
   {
+    path: 'src/scripts/live-impact-count.core.ts',
+    classification: 'RECONCILED_CACHE',
+    access: 'READ',
+    rationale:
+      'S14 / karar 70 etki sayımı (31.12.2026): kalemin tahsil edilen tutarını defterdeki dağılımla karşılaştıran sorgu metni; '
+      + 'salt okunur işlemde yalnız adet döndürür. Yazma YOK.',
+  },
+  {
     path: 'src/modules/claim-liability/claim-liability.reader.ts',
     classification: 'RECONCILED_CACHE',
     access: 'READ',

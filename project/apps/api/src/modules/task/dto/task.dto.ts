@@ -1,4 +1,4 @@
-import { IsUUID, IsString, IsOptional, IsEnum, IsDateString, IsInt, Min, Max, IsNotEmpty, MaxLength, IsBoolean, Matches, ValidateIf } from "class-validator";
+import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsUUID, IsString, IsOptional, IsEnum, IsDateString, IsInt, Min, Max, IsNotEmpty, MaxLength, IsBoolean, Matches, ValidateIf } from "class-validator";
 import { Transform, Type } from "class-transformer";
 
 export enum TaskStatus {
@@ -204,6 +204,15 @@ export class ReviewTaskDto {
   @IsOptional()
   @MaxLength(2000)
   note?: string;
+}
+
+/** POST /tasks/:id/service-date-warnings/seen — ekranda görülen uyarıların kimlikleri. */
+export class SeeServiceDateWarningsDto {
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  warningIds: string[];
 }
 
 export class UpdateTaskDto extends ManualAssignmentDto {

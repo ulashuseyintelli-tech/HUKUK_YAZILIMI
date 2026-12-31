@@ -9,7 +9,7 @@
  */
 
 import { PrismaClient } from '@prisma/client';
-import * as XLSX from 'xlsx';
+import { readExcelFile } from './lib/excel-reader';
 
 const prisma = new PrismaClient();
 
@@ -26,15 +26,14 @@ const cityNameFixes: Record<string, string> = {
 async function fixUyapCodes() {
   console.log('UYAP kodları düzeltme işlemi başlıyor...\n');
   
-  const workbook = XLSX.readFile(EXCEL_FILE_PATH);
-  console.log(`${workbook.SheetNames.length} il bulundu.`);
+  const workbook = await readExcelFile(EXCEL_FILE_PATH);
+  console.log(`${workbook.sheetNames.length} il bulundu.`);
   
   // Excel'den tüm birimleri oku
   const excelData: Map<string, { uyapCode: string; orgCode: string }> = new Map();
   
-  for (const sheetName of workbook.SheetNames) {
-    const sheet = workbook.Sheets[sheetName];
-    const data = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' }) as any[][];
+  for (const sheet of workbook.sheets) {
+    const data = sheet.rows({ emptyValue: '' });
     
     for (let i = 1; i < data.length; i++) {
       const row = data[i];

@@ -175,6 +175,22 @@ describe('K-EK-21 — e-posta sağlayıcısı süre sınırı (gerçek nodemaile
     expect((await timed(() => notifierOn(port).sendEmail('buro-1', 'alici@test.invalid', 'Konu', 'Gövde'))).value).toBe('FAILED');
   });
 
+  // R06i S18 (satır 19): "gönderilmedi" yalnız ileti sunucuya hiç verilmediyse söylenir. DATA yazıldığı andan sonra kopan
+  // bağlantıda ileti ulaşmış olabilir; sonuç belirsizdir ve kendiliğinden ikinci deneme yapılmaz.
+  it.each([
+    ['greeting', 'FAILED'], ['ehlo', 'FAILED'], ['auth', 'FAILED'], ['mail', 'FAILED'], ['rcpt', 'FAILED'], ['data', 'UNCERTAIN'], ['message', 'UNCERTAIN'],
+  ] as const)('bağlantı "%s" aşamasında koparsa sonuç %s; tek deneme, müvekkil satırı aynı kesinliği taşır', async (stage, expected) => {
+    const server = await serve({ delays: { [stage]: 'drop' } });
+    expect((await timed(() => notifierOn(server.port).sendEmail('buro-1', 'alici@test.invalid', 'Konu', 'Gövde'))).value).toBe(expected);
+    expect(server.connections()).toBe(1);
+    const client = notificationsOn(server.port);
+    await timed(() => client.send());
+    expect(client.row.status).toBe(expected === 'FAILED' ? 'FAILED' : 'PENDING');
+    expect([server.connections(), server.accepted.length]).toEqual([2, 0]);
+    // Sunucunun iletiyi bütünüyle aldığı tek aşama belirsiz sayılır: "gönderilmedi" denen hiçbir ileti sunucuya ulaşmamıştır
+    if (expected === 'FAILED') expect(server.received).toEqual([]);
+  }, 15_000);
+
   it('sunucunun geçici reddi (451): 503 + "tekrar deneyin"; kalıcı reddi (550): mevcut kesin ret davranışı', async () => {
     const temporary = await serve({ replies: { rcpt: '451 4.3.0 gecici olarak kabul edilmiyor' } });
     const first = notificationsOn(temporary.port);

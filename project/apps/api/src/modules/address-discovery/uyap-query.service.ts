@@ -3,6 +3,7 @@ import { AddressSource, Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AddressNotice, inResponseTransaction, recordInstitutionAddress, UNKNOWN_CITY } from '../debtor/institution-address';
 import { responseSubjectNotice, uyapResponseSubject } from './address-response-subject';
+import { confirmedRegistryRows } from '../owner-confirmation/legal-review';
 import { applyRegistryEvidence, readRegistryEvidence, registryEvidenceNotice, uyapRegistryRow } from './registry-evidence';
 import {
   CreateUyapQueryDto,
@@ -298,6 +299,7 @@ export class UyapQueryService {
       orderBy: LATEST_FIRST,
     });
 
+    const confirmed = await confirmedRegistryRows(this.prisma, tenantId);
     return queries.map((query: any) => ({
       ...query,
       // Türün son sorgusu sonuçlandıysa yenilenebilir (createQuery ile aynı kural)
@@ -305,7 +307,7 @@ export class UyapQueryService {
       caseDebtorLifecycleStatus: query.caseDebtor?.lifecycleStatus,
       caseDebtorLifecycleLabel: query.caseDebtor?.lifecycleStatus,
       addressNotice: responseSubjectNotice(uyapResponseSubject(query.queryType, query.caseDebtor?.debtor?.type)),
-      registryEvidence: registryEvidenceNotice(uyapRegistryRow(query.queryType, query.caseDebtor?.debtor?.type)),
+      registryEvidence: registryEvidenceNotice(confirmed, uyapRegistryRow(query.queryType, query.caseDebtor?.debtor?.type)),
     }));
   }
 

@@ -8,7 +8,8 @@ import { TASK_WRITE_EVENT } from "@/lib/task-write-event";
 
 type ReviewAlert = { id: string; title: string; reviewSubmittedAt: string; decisionNotice?: string };
 type LimitationAlert = { id: string; title: string; createdAt: string; mine: boolean };
-type AlertMeta = { calendarMissingYears?: number[]; calendarUnreadable?: boolean; halfDay?: boolean };
+type ServiceDateAlert = { id: string; title: string; text: string };
+type AlertMeta = { calendarMissingYears?: number[]; calendarUnapprovedYears?: number[]; calendarUnreadable?: boolean; halfDay?: boolean };
 
 /** R06 / S28: sürenin hangi eksik bilgiyle hesaplandığı; uyarı yine gösterilir. */
 function calendarNotes(meta: AlertMeta): string[] {
@@ -16,6 +17,9 @@ function calendarNotes(meta: AlertMeta): string[] {
   if (meta.calendarUnreadable) notes.push("Tatil takvimi okunamadı; süre yalnız hafta sonu ve tarihi sabit resmî tatillerle hesaplandı.");
   else if (meta.calendarMissingYears?.length) {
     notes.push(`Tatil takvimi eksik: ${meta.calendarMissingYears.join(", ")} yılının dinî bayram günleri tam girilmemiş. Uyarı bayram yüzünden erken çıkmış olabilir.`);
+  }
+  if (!meta.calendarUnreadable && meta.calendarUnapprovedYears?.length) {
+    notes.push(`Büronun ${meta.calendarUnapprovedYears.join(", ")} tatil takvimi henüz onaylanmadı; eklediği tatiller iş günü sayıldı, uyarı erken çıkmış olabilir.`);
   }
   if (meta.halfDay) notes.push("Aralıkta arife ya da 28 Ekim var; yarım iş günü sayıldı. Kalan yarım gün bir güne tamamlanır, bu yüzden uyarı erken çıkabilir.");
   return notes;
@@ -36,6 +40,7 @@ export function OverdueReviewAlerts() {
   const pathname = usePathname();
   const [alerts, setAlerts] = useState<ReviewAlert[]>([]);
   const [limitation, setLimitation] = useState<LimitationAlert[]>([]);
+  const [serviceDate, setServiceDate] = useState<ServiceDateAlert[]>([]);
   const [notes, setNotes] = useState<string[]>([]);
 
   useEffect(() => {
@@ -51,11 +56,12 @@ export function OverdueReviewAlerts() {
         again = false;
         lastReadAt = Date.now();
         try {
-          const res = await api.get<{ data?: ReviewAlert[]; limitation?: LimitationAlert[]; meta?: AlertMeta }>("/tasks/review-alerts");
+          const res = await api.get<{ data?: ReviewAlert[]; limitation?: LimitationAlert[]; serviceDate?: ServiceDateAlert[]; meta?: AlertMeta }>("/tasks/review-alerts");
           // Okuma sürerken yazım olduysa yanıt yazımdan önceye ait olabilir; ek okuma beklenir.
           if (current && !again) {
             setAlerts(Array.isArray(res?.data?.data) ? res.data.data : []);
             setLimitation(Array.isArray(res?.data?.limitation) ? res.data.limitation : []);
+            setServiceDate(Array.isArray(res?.data?.serviceDate) ? res.data.serviceDate : []);
             setNotes(calendarNotes(res?.data?.meta ?? {}));
           }
         } catch {
@@ -85,6 +91,7 @@ export function OverdueReviewAlerts() {
   return (
     <>
       <LimitationAlerts alerts={limitation} />
+      <ServiceDateAlerts alerts={serviceDate} />
       <ReviewAlerts alerts={alerts} notes={notes} />
     </>
   );
@@ -105,6 +112,24 @@ function LimitationAlerts({ alerts }: { alerts: LimitationAlert[] }) {
         ))}
       </ul>
       <p className="mt-1 text-xs">Kayıt dosya sayfasındaki &quot;Zamanaşımı uyarıları&quot; bölümünden girilir; &quot;gördüm&quot; demek yetmez.</p>
+    </section>
+  );
+}
+
+/** S35-A: tebliğ günü düzeltildi, atanan kişinin görevinin vadesi değişmedi. */
+function ServiceDateAlerts({ alerts }: { alerts: ServiceDateAlert[] }) {
+  if (!alerts.length) return null;
+  return (
+    <section role="status" data-testid="service-date-alerts" className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+      <p className="font-medium">Tebliğ günü değişen {alerts.length} görevinizin vadesini kontrol edin.</p>
+      <ul className="mt-1 max-h-40 space-y-1 overflow-auto">
+        {alerts.map(alert => (
+          <li key={alert.id}>
+            <Link href={"/tasks?taskId=" + encodeURIComponent(alert.id)} className="underline">{alert.title}</Link>
+            <p className="text-xs">{alert.text}</p>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }

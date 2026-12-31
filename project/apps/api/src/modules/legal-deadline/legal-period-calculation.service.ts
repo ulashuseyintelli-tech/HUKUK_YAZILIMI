@@ -3,6 +3,8 @@ import { NextActionType, ProceedingType } from "@prisma/client";
 import { LegalDeadlineService } from "./legal-deadline.service";
 import { ProceedingClassificationService } from "./proceeding-classification.service";
 import { calendarDay, executionPeriod, type ExecutionPeriod } from "./execution-period";
+import { PrismaService } from "@/prisma/prisma.service";
+import { unapprovedCalendarYears } from "../owner-confirmation/calendar-review";
 import { resolveLegalPeriodRule } from "./legal-period-rule-matrix";
 
 /**
@@ -62,6 +64,7 @@ export class LegalPeriodCalculationService {
   constructor(
     private legalDeadlineService: LegalDeadlineService,
     private proceedingClassificationService: ProceedingClassificationService,
+    private prisma?: PrismaService, // yalnız takvim onayı notu; uygulamada her zaman verilir
   ) {}
 
   async computeCanonicalLegalPeriod(
@@ -126,14 +129,18 @@ export class LegalPeriodCalculationService {
   /**
    * Hukuki tebliğ gününe göre sürenin ilk günü, son günü ve tatil notu; borçlu kartı, uyarı, görev ve kayıtlı süre buradan okur (owner
    * kararı 27.12.2026, soru 27 ve 71). Gün sayısı takip türü kuralından gelir: itiraz süresi, kuralda itiraz yoksa kuralın süresi. Kural
-   * yoksa ya da süreyi mahkeme / icra müdürü belirliyorsa null; tahmin üretilmez.
+   * yoksa ya da süreyi mahkeme / icra müdürü belirliyorsa null; tahmin üretilmez. Takvim onayı yoksa süre yine hesaplanır, `calendarNote`
+   * bunu söyler (owner talimatı 31.12.2026, S35-A).
    */
-  async termFor(tenantId: string, caseId: string, serviceDay: Date): Promise<(ExecutionPeriod & { objectionDays: number | null }) | null> {
+  async termFor(tenantId: string, caseId: string, serviceDay: Date): Promise<(ExecutionPeriod & { objectionDays: number | null; calendarNote: string | null }) | null> {
     const classification = await this.proceedingClassificationService.resolveProceedingClassification(tenantId, caseId);
     const rule = classification && resolveLegalPeriodRule(classification.proceedingType, classification.subTypeCode);
     if (!rule || rule.requiresCallerSuppliedPerformanceDays) return null;
     const days = rule.objectionDays ?? maxOf(rule.paymentDays, rule.vacateDays, rule.performanceDays, rule.complaintDays);
-    return { ...executionPeriod(calendarDay(serviceDay), days), objectionDays: rule.objectionDays };
+    const period = executionPeriod(calendarDay(serviceDay), days);
+    const waiting = this.prisma ? await unapprovedCalendarYears(this.prisma, tenantId, period.firstDay, period.lastDay) : [];
+    const calendarNote = waiting.length ? `${waiting.join(" ve ")} tatil takvimi henüz onaylanmadı; günler onay bekleyen listeyle hesaplandı.` : null;
+    return { ...period, objectionDays: rule.objectionDays, calendarNote };
   }
 
   /**

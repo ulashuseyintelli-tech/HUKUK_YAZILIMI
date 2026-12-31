@@ -41,6 +41,10 @@ it('R06 / S28: takvim eksikse uyarı yine görünür ve eksik yıl yazılır; ya
   view.rerender(<DashboardLayout>içerik</DashboardLayout>);
   await waitFor(() => expect(box).toHaveTextContent('Tatil takvimi okunamadı'));
   expect(box).not.toHaveTextContent('takvimi eksik');
+  meta({ calendarMissingYears: [], calendarUnapprovedYears: [2026] });
+  nav.path = '/clients';
+  view.rerender(<DashboardLayout>içerik</DashboardLayout>);
+  await waitFor(() => expect(box).toHaveTextContent('Büronun 2026 tatil takvimi henüz onaylanmadı'));
   meta({ calendarMissingYears: [] });
   nav.path = '/cases';
   view.rerender(<DashboardLayout>içerik</DashboardLayout>);
@@ -64,6 +68,17 @@ it('soru 30: kaydı girilmemiş zamanaşımı görevi kontrol uyarısından ayr�
   expect(box).toHaveTextContent('En az üç iş gündür aksiyon ya da avukat kararı kaydı girilmemiş 2 zamanaşımı görevi var');
   expect(screen.getByRole('link', { name: row.title }).closest('li')).toHaveTextContent('açıldı: 16.11.2026');
   expect(screen.getByRole('link', { name: 'İkinci' }).closest('li')).toHaveTextContent('yönetici olarak');
+  expect(screen.queryByTestId('overdue-review-alerts')).toBeNull();
+});
+
+it('S35-A: tebliğ günü değişen görev ayrı kutuda, görev bağlantısı ve iki günle yazılır', async () => {
+  const text = 'Tebliğ günü düzeltildi: 15.12.2026 yerine 14.12.2026. Bu görevin vadesi değişmedi; kontrol edin.';
+  get.mockResolvedValue({ data: { data: [], serviceDate: [{ id: 's1', title: 'Haciz talebi', text }] } });
+  render(<DashboardLayout>içerik</DashboardLayout>);
+  const box = await screen.findByTestId('service-date-alerts');
+  expect(box).toHaveTextContent('Tebliğ günü değişen 1 görevinizin vadesini kontrol edin');
+  expect(box).toHaveTextContent(text);
+  expect(screen.getByRole('link', { name: 'Haciz talebi' })).toHaveAttribute('href', '/tasks?taskId=s1');
   expect(screen.queryByTestId('overdue-review-alerts')).toBeNull();
 });
 

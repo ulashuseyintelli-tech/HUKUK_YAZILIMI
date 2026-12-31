@@ -311,6 +311,7 @@ model Tenant {
   // eleme yapacak; index o yüklem içindir. Tablo bugün küçük olduğu için normal
   // CREATE INDEX yeterlidir (CONCURRENTLY migration transaction'ında çalışamaz).
   @@index([lifecycle])
+  ownerConfirmations OwnerConfirmation[]
 }
 
 enum AccountType {
@@ -2410,6 +2411,7 @@ model Task {
   createdAt             DateTime            @default(now())
   updatedAt             DateTime            @updatedAt
 
+  serviceDateWarnings TaskServiceDateWarning[]
   // K2: eskalasyon geçmişi (append-only). Task = canlı durum; EscalationEvent = iz.
   escalationEvents         EscalationEvent[]
   // D-G3a: dosya görevi eskalasyon izleri (operasyonel EscalationEvent'ten AYRI, K-D1)
@@ -2428,6 +2430,46 @@ model Task {
   @@index([addressId])
   @@index([nextFollowUpAt])
   @@index([tenantId, reviewStatus])
+}
+
+// S35-A: tebliğ günü düzeltilince açık ve vadeli göreve yazılan uyarı. Görevin vadesi değişmez; vade sonradan değişirse uyarı düşer.
+model TaskServiceDateWarning {
+  id           String    @id @default(cuid())
+  tenantId     String
+  taskId       String
+  tebligatId   String
+  previousDay  DateTime  @db.Date
+  newDay       DateTime? @db.Date // null: yeni gün belirlenemedi
+  taskDueDate  DateTime // uyarı anındaki vade
+  createdById  String
+  createdAt    DateTime  @default(now())
+  resolvedAt   DateTime?
+  resolvedById String?
+  resolution   String? // SEEN | REPLACED | REVERTED
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, taskId, resolvedAt])
+  @@index([taskId])
+  @@index([tenantId, tebligatId])
+}
+
+// S35-A / S36: tatil takvimi onayı ve hukukçu incelemesi. Salt eklenir; geçerli karar konunun son satırıdır ve içerik özeti değişince düşer.
+model OwnerConfirmation {
+  id          String   @id @default(cuid())
+  sequence    Int      @default(autoincrement())
+  tenantId    String
+  subject     String // CALENDAR:<yıl> | OFFICE_CALENDAR:<yıl> | ADDRESS_REGISTRY_ROW:<satır> | JUDGMENT_FIELDS:<tür>
+  contentHash String
+  content     Json
+  decision    String // CONFIRMED | REJECTED
+  note        String?
+  decidedById String
+  decidedAt   DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, subject, sequence])
 }
 
 // 2b / KI-048: append-only manual cancellation facts; raw reason is domain data, not AuditLog metadata.

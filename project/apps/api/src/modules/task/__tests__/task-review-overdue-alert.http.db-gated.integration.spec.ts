@@ -14,6 +14,9 @@ import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { CASE_VIEW_SCOPE_FLAG } from "../../case/case-view-scope";
 import { CaseTaskEscalationService } from "../../escalation/case-task-escalation.service";
 import { TaskModule } from "../task.module";
+import { readOfficeCalendar } from "../../greeting/office-calendar-rows";
+import { officeCalendarContent, officeCalendarSubject } from "../../owner-confirmation/calendar-review";
+import { contentHash } from "../../owner-confirmation/confirmation-record";
 import { TaskService } from "../task.service";
 import { TASK_VIEW_SCOPE_FLAG } from "../task-view-scope";
 import { proveTestIdentities } from "../../office-approval/__tests__/synthetic-tckn.fixture";
@@ -188,14 +191,35 @@ describeDb("1-A — bakılmayan kontrol uyarısı", () => {
     expect((await events(id)).map(row => row.toValue)).toEqual([SUBMITTED.toISOString(), second.toISOString()]);
   });
 
+  /** Büronun o günkü takvimini yetkili kişi onaylamış gibi kaydeder; takvim değişince onay düşer. */
+  const approveCalendar = async (year = 2026) => {
+    const content = officeCalendarContent(await readOfficeCalendar(db, tenantId), year);
+    await db.ownerConfirmation.create({ data: { tenantId, subject: officeCalendarSubject(year), contentHash: contentHash(content), content: {}, decision: "CONFIRMED", decidedById: u.admin } });
+  };
+
+  it("S35-A: büronun girdiği bayram, yetkili kişi yılın takvimini onaylayana dek sayılmaz; takvim değişince onay düşer", async () => {
+    const id = await submitted("onaysiz");
+    const row = await db.specialDay.create({ data: { tenantId, name: "Sentetik onay bayramı", type: "RELIGIOUS", month: 11, day: 17, isVariable: true, year: 2026 } });
+    clock = DUE;
+    expect(await alertBody(u.admin)).toMatchObject({ data: [{ id }], meta: { calendarUnapprovedYears: [2026] } });
+    await approveCalendar();
+    expect((await alertBody(u.admin)).data).toEqual([]);
+    await engine().processOverdueReviewAlerts(DUE);
+    expect(await events(id)).toHaveLength(0);
+    await db.specialDay.update({ where: { id: row.id }, data: { name: "Sentetik değişen bayram" } });
+    expect(await alertBody(u.admin)).toMatchObject({ data: [{ id }], meta: { calendarUnapprovedYears: [2026] } });
+  });
+
   it("büronun tanımladığı dinî bayram günü iş günü sayılmaz; kapatılmış tanım ve anma günü etkilemez", async () => {
     const day = { tenantId, name: "Sentetik bayram", type: "RELIGIOUS", month: 11, day: 17, isVariable: true, year: 2026 };
     const id = await submitted("tatil");
     const row = await db.specialDay.create({ data: day });
+    await approveCalendar();
     await engine().processOverdueReviewAlerts(DUE);
     expect(await events(id)).toHaveLength(0);
     for (const data of [{ isActive: false }, { isActive: true, type: "MEMORIAL" }]) {
       await db.specialDay.update({ where: { id: row.id }, data });
+      await approveCalendar();
       await engine().processOverdueReviewAlerts(DUE);
       expect(await events(id)).toHaveLength(1);
       await db.taskHistoryEvent.deleteMany({ where: { taskId: id, eventType: "REVIEW_OVERDUE_ALERT" } });
@@ -272,6 +296,7 @@ describeDb("1-A — bakılmayan kontrol uyarısı", () => {
       clock = DUE;
       expect((await alertBody(u.admin)).meta.halfDay).toBe(false);
       await db.specialDay.create({ data: { tenantId, name: "Sentetik bayram", type: "RELIGIOUS", month: 11, day: 19, isVariable: true, year: 2026 } });
+      await approveCalendar();
       expect(await alertBody(u.admin)).toMatchObject({ data: [{ id }], meta: { halfDay: true } });
     });
 
@@ -289,6 +314,7 @@ describeDb("1-A — bakılmayan kontrol uyarısı", () => {
       const id = await submitted("sonradan");
       await engine().processOverdueReviewAlerts(DUE);
       await db.specialDay.create({ data: { tenantId, name: "Sentetik bayram", type: "RELIGIOUS", month: 11, day: 17, isVariable: true, year: 2026 } });
+      await approveCalendar();
       expect(await alerts(u.admin)).toEqual([id]);
     });
   });

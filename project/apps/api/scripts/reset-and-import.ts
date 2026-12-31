@@ -1,32 +1,19 @@
 import { PrismaClient } from '@prisma/client';
-import * as XLSX from 'xlsx';
+import { readExcelFile } from './lib/excel-reader';
 
 const prisma = new PrismaClient();
 const excelPath = 'C:\\Users\\ulas.htelli\\Desktop\\Ek-5_Birim_Kodlari_Tablosu.xlsx';
 
 async function main() {
-  // Mevcut icra dairelerini sil
-  const deleted = await prisma.executionOffice.deleteMany({});
-  console.log(`${deleted.count} mevcut kayıt silindi.`);
-  
-  // Default tenant'ı bul
-  let tenant = await prisma.tenant.findFirst();
-  if (!tenant) {
-    tenant = await prisma.tenant.create({
-      data: { name: 'Varsayılan Büro', slug: 'varsayilan' }
-    });
-  }
-  console.log('Tenant:', tenant.id);
-  
   // Excel'i oku
-  const workbook = XLSX.readFile(excelPath);
-  console.log(`${workbook.SheetNames.length} sayfa bulundu.`);
+  const workbook = await readExcelFile(excelPath);
+  console.log(`${workbook.sheetNames.length} sayfa bulundu.`);
   
   const allUnits: any[] = [];
   
-  workbook.SheetNames.forEach(sheetName => {
-    const sheet = workbook.Sheets[sheetName];
-    const data = XLSX.utils.sheet_to_json(sheet, { header: 1 }) as any[][];
+  workbook.sheets.forEach(sheet => {
+    const sheetName = sheet.name;
+    const data = sheet.rows();
     
     if (data.length === 0) return;
     
@@ -55,27 +42,26 @@ async function main() {
   });
   
   console.log(`${allUnits.length} icra dairesi bulundu.`);
-
-  // Veritabanına ekle
-  let created = 0;
-  for (const unit of allUnits) {
-    try {
-      await prisma.executionOffice.create({
-        data: {
-          tenantId: tenant.id,
-          name: unit.name,
-          city: unit.city,
-          uyapCode: unit.uyapCode,
-          isActive: unit.isActive
-        }
-      });
-      created++;
-    } catch (err: any) {
-      console.error(`Hata (${unit.uyapCode}): ${err.message}`);
-    }
+  if (allUnits.length === 0) {
+    throw new Error('Dosyada icra dairesi bulunamadı; mevcut kayıtlar silinmedi.');
   }
+
+  // Default tenant'ı bul
+  let tenant = await prisma.tenant.findFirst();
+  if (!tenant) {
+    tenant = await prisma.tenant.create({
+      data: { name: 'Varsayılan Büro', slug: 'varsayilan' }
+    });
+  }
+  console.log('Tenant:', tenant.id);
   
-  console.log(`${created} icra dairesi eklendi.`);
+  // Silme ve yazma tek işlemdir (dosya okunup kayıtlar hazırlandıktan sonra): biri düşerse eski kayıtlar durur
+  const { id: tenantId } = tenant;
+  const [deleted, created] = await prisma.$transaction([
+    prisma.executionOffice.deleteMany({}),
+    prisma.executionOffice.createMany({ data: allUnits.map((unit) => ({ ...unit, tenantId })) }),
+  ]);
+  console.log(`${deleted.count} mevcut kayıt silindi, ${created.count} icra dairesi eklendi.`);
   
   // Örnek kayıtları göster
   const samples = await prisma.executionOffice.findMany({
@@ -86,4 +72,7 @@ async function main() {
   samples.forEach(o => console.log(`  [${o.uyapCode}] ${o.name}`));
 }
 
-main().catch(console.error).finally(() => prisma.$disconnect());
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+}).finally(() => prisma.$disconnect());

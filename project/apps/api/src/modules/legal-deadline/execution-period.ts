@@ -63,15 +63,51 @@ export function officialHolidayOf(day: Date): string | null {
   return afterFriday && `${afterFriday} sonrasındaki cumartesi`;
 }
 
+/** Dinî bayram günleri kayıtlı yıllar; onaya yalnız bunlar sunulur. */
+export const OFFICIAL_CALENDAR_YEARS: readonly number[] = [...KNOWN_YEARS].map(Number).sort((a, b) => a - b);
+
+/**
+ * Yılın hesapta kullanılan resmî listesi (pazarlar hariç), gün sırasıyla; yıl kayıtlı değilse null.
+ *
+ * <remarks>Çağrıldığı yerler: calendarContent ve officeCalendarContent (takvim onayı ekranı).</remarks>
+ */
+export function officialCalendarOf(year: number): { day: string; name: string; half: boolean; religious: boolean }[] | null {
+  if (!KNOWN_YEARS.has(String(year))) return null;
+  const days: { day: string; name: string; half: boolean; religious: boolean }[] = [];
+  for (let day = at(`${year}-01-01`); day.getUTCFullYear() === year; day = addCalendarDays(day, 1)) {
+    const religious = RELIGIOUS_HOLIDAYS.some(({ first, days: length }) => iso(day) >= first && iso(day) < iso(addCalendarDays(at(first), length)));
+    const holiday = day.getUTCDay() === SUNDAY ? bayramOf(day) : officialHolidayOf(day);
+    if (holiday) days.push({ day: iso(day), name: holiday, half: false, religious });
+    else if (startsAtNoon(day)) days.push({ day: iso(day), name: iso(day).slice(5) === "10-28" ? "Cumhuriyet Bayramı başlangıcı" : "bayram arifesi", half: true, religious: false });
+  }
+  return days;
+}
+
 const startsAtNoon = (day: Date) => iso(day).slice(5) === "10-28" || RELIGIOUS_HOLIDAYS.some(({ first }) => iso(addCalendarDays(day, 1)) === first);
 
 export const showDay = (day: Date): string => iso(day).split("-").reverse().join(".");
+
+const isFullWorkday = (day: Date) => !officialHolidayOf(day) && day.getUTCDay() !== SATURDAY && !startsAtNoon(day);
+
+/** Sayılan son günden geriye doğru ilk tam iş günü. Süre içinde böyle gün yoksa ya da yılın bayram günleri kayıtlı değilse null; gün uydurulmaz. */
+function safeDayOf(firstDay: Date, counted: Date): Date | null {
+  for (let day = counted; day >= firstDay; day = addCalendarDays(day, -1)) {
+    if (!KNOWN_YEARS.has(iso(day).slice(0, 4))) return null;
+    if (isFullWorkday(day)) return day;
+  }
+  return null;
+}
 
 export interface ExecutionPeriod {
   /** Sürenin ilk hesap günü: tebliğ gününün ertesi. */
   firstDay: Date;
   /** Sürenin son günü; resmî tatile rastlıyorsa tatili izleyen gün. */
   lastDay: Date;
+  /**
+   * Büro içi güvenli işlem günü (owner talimatı 31.12.2026, S35-A): sürenin tatille uzadığı varsayılmadan, son tam iş günü. Yalnız iç
+   * planlama uyarısıdır; kanuni son günün (`lastDay`) yerine geçmez, kayıtlı süreye yazılmaz. Belirlenemiyorsa null.
+   */
+  safeDay: Date | null;
   /** Son günün tatile rastlaması ya da doğrulanamayan durum; yoksa null. */
   holidayNote: string | null;
 }
@@ -89,5 +125,6 @@ export function executionPeriod(serviceDay: Date, days: number): ExecutionPeriod
   if (startsAtNoon(lastDay)) notes.push(`${showDay(lastDay)} günü tatil 13.00'te başlar; sürenin uzayıp uzamadığını avukat belirlesin.`);
   const year = iso(counted).slice(0, 4);
   if (!KNOWN_YEARS.has(year)) notes.push(`${year} yılının dinî bayram günleri programda kayıtlı değil; son günün bayrama rastlayıp rastlamadığını kontrol edin.`);
-  return { firstDay: addCalendarDays(serviceDay, 1), lastDay, holidayNote: notes.join(" ") || null };
+  const firstDay = addCalendarDays(serviceDay, 1);
+  return { firstDay, lastDay, safeDay: safeDayOf(firstDay, counted), holidayNote: notes.join(" ") || null };
 }

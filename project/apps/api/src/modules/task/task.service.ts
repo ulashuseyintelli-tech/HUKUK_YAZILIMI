@@ -21,6 +21,8 @@ export function normalizeDueDate(value: string | null | undefined): Date | null 
 import { Prisma, type Task, TaskCategory as PrismaTaskCategory, TaskStatus as PrismaTaskStatus } from "@prisma/client";
 import { PrismaService } from "@/prisma/prisma.service";
 import { limited } from "../../common/f03-boundary";
+import { turkeyCalendarDate } from "../../common/turkey-calendar";
+import { approvedOfficeHolidays } from "../owner-confirmation/calendar-review";
 import { businessCalendarNotice, businessHolidayQuery, type BusinessHolidayRow } from "../greeting/business-calendar";
 import { fullBusinessDaysBetween } from "../greeting/turkey-business-days";
 import { assertLimitationTaskClosable, overdueLimitationTasks } from "./limitation-task";
@@ -59,6 +61,7 @@ import { TASK_VIEW_ALL_KEY, TASK_WRITE_HIDDEN_MESSAGE, isTaskViewScopeEnabled, t
 import { isCaseViewScopeEnabled, CASE_VIEW_ALL_KEY, caseViewWhereFor } from "../case/case-view-scope";
 import { isClientFinanceHidden } from "../work-scope-permission/client-finance-scope";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
+import { serviceDateWarningsOf, withServiceDateWarnings } from "./service-date-warning";
 import { projectTaskCards, taskProducerIds, visibleTaskCases } from "./task-card";
 
 /** TaskController.findAll → TaskService.findAll sorgu parametreleri (ListTasksQueryDto ile uyumlu). */
@@ -366,7 +369,7 @@ export class TaskService {
 
     const counts = summarizeTaskGroups(groups as TaskStatusGroup[]);
     return {
-      data: await projectTaskCards(this.prisma, tenantId, actorUserId, tasks, this.caseViewScope),
+      data: await withServiceDateWarnings(this.prisma, tenantId, await projectTaskCards(this.prisma, tenantId, actorUserId, tasks, this.caseViewScope)),
       meta: {
         total,
         page,
@@ -409,7 +412,7 @@ export class TaskService {
       throw new NotFoundException("Görev bulunamadı");
     }
 
-    const card = (await projectTaskCards(this.prisma, tenantId, actorUserId, [task], this.caseViewScope))[0];
+    const [card] = await withServiceDateWarnings(this.prisma, tenantId, await projectTaskCards(this.prisma, tenantId, actorUserId, [task], this.caseViewScope));
     // Y-80: oluşturma yanıtı yolda kaybolduysa oluşturan uyarıyı burada görür (ekran sonucu bu uçtan doğrular). Başkasına yazılmaz.
     if (task.createdById !== actorUserId || CLOSED_TASK_STATUSES.has(task.status)) return card;
     return { ...card, ...(await this.assigneeWarning(this.prisma, task)) };
@@ -420,17 +423,22 @@ export class TaskService {
    * İki iş günüdür kontrol bekleyen ve aktörün kontrol edebildiği görevler, en eski bekleyiş önce. Süre OKURKEN hesaplanır:
    * zamanlayıcının ya da genel görev yükseltme ayarının açık olması gerekmez. Zamanlayıcının bu bekleyiş için yazdığı olay
    * varsa uyarı takvim sonradan değişse de durur. Kendi ayarı `TASK_REVIEW_OVERDUE_ALERT_ENABLED`; yalnız "false" kapatır.
-   * Takvim eksikse ya da okunamıyorsa uyarı yine çıkar; eksik yıl ve yarım gün yanıtta bildirilir.
+   * Takvim eksikse ya da okunamıyorsa uyarı yine çıkar; eksik yıl ve yarım gün yanıtta bildirilir. Büronun girdiği tatiller yalnız yılın
+   * takvimi onaylıysa sayılır (S35-A); onaysız yıl da bildirilir.
    * `limitation`: üç iş gündür kaydı girilmemiş zamanaşımı görevleri (soru 30); kontrol uyarısının ayarından bağımsızdır.
    * Arife yarım iş günüdür (owner kararı 27.12.2026, soru 32); kalan yarım yukarı yuvarlanır, uyarı erken çıkar.
    */
   async reviewAlerts(tenantId: string, actorUserId: string, now: Date = new Date()) {
     let holidays: BusinessHolidayRow[] | null = null;
+    let recorded: BusinessHolidayRow[] = [];
+    let approvedYears = new Set<number>();
     let calendarUnreadable = false;
     const loadHolidays = async () => {
       if (holidays) return holidays;
       try {
-        holidays = await this.prisma.specialDay.findMany(businessHolidayQuery(tenantId));
+        const rows = await this.prisma.specialDay.findMany(businessHolidayQuery(tenantId));
+        const approved = await approvedOfficeHolidays(this.prisma, tenantId, rows);
+        [holidays, recorded, approvedYears] = [approved.rows, rows, approved.years];
       } catch {
         calendarUnreadable = true; // hafta sonu ve tarihi sabit resmî tatillerle hesaplanır
         holidays = [];
@@ -438,7 +446,8 @@ export class TaskService {
       return holidays;
     };
     const limitation = await this.limitationAlerts(tenantId, actorUserId, loadHolidays, now);
-    if (!isReviewOverdueAlertEnabled()) return { data: [], limitation, meta: { enabled: false, calendarMissingYears: [], calendarUnreadable, halfDay: false } };
+    const serviceDate = await this.serviceDateAlerts(tenantId, actorUserId);
+    if (!isReviewOverdueAlertEnabled()) return { data: [], limitation, serviceDate, meta: { enabled: false, calendarMissingYears: [], calendarUnapprovedYears: [], calendarUnreadable, halfDay: false } };
     const eventType = TASK_REVIEW_EVENT.OVERDUE_ALERT;
     const rows = await this.prisma.task.findMany({
       where: { tenantId, status: "IN_PROGRESS", reviewStatus: TASK_REVIEW_STATUS.AWAITING, reviewSubmittedAt: { not: null }, OR: [{ caseId: null }, { case: { tenantId } }] },
@@ -449,26 +458,68 @@ export class TaskService {
     const mine: Task[] = [];
     const decisionNotices = new Map<string, string>();
     const missingYears = new Set<number>();
+    const unapprovedYears = new Set<number>();
     let halfDay = false;
     for (const { historyEvents, ...task } of rows) {
       const submittedAt = task.reviewSubmittedAt!;
-      const recorded = historyEvents.some(event => event.toValue === submittedAt.toISOString());
-      if (!recorded && fullBusinessDaysBetween(submittedAt, now, calendar) < REVIEW_OVERDUE_BUSINESS_DAYS) continue;
+      const alerted = historyEvents.some(event => event.toValue === submittedAt.toISOString());
+      if (!alerted && fullBusinessDaysBetween(submittedAt, now, calendar) < REVIEW_OVERDUE_BUSINESS_DAYS) continue;
       if (!(await this.assignment.eligibleReviewerIds(this.prisma, tenantId, task, task.reviewSubmittedByUserId, actorUserId)).length) continue;
       mine.push(task);
       const unproven = await this.unprovenReviewParties(this.prisma, tenantId, task.reviewSubmittedByUserId, actorUserId);
       const decisionNotice = taskReviewIdentityNotice(unproven.includes("REQUESTER"), unproven.includes("APPROVER") ? "SELF_UNPROVEN" : null);
       if (decisionNotice) decisionNotices.set(task.id, decisionNotice);
-      const notice = businessCalendarNotice(submittedAt, now, calendar);
+      const notice = businessCalendarNotice(submittedAt, now, recorded);
       notice.missingYears.forEach(year => missingYears.add(year));
+      for (let year = Number(turkeyCalendarDate(submittedAt).slice(0, 4)); year <= Number(turkeyCalendarDate(now).slice(0, 4)); year++) {
+        if (recorded.length && !approvedYears.has(year)) unapprovedYears.add(year);
+      }
       halfDay ||= notice.halfDay;
     }
     const cards = await projectTaskCards(this.prisma, tenantId, actorUserId, mine, this.caseViewScope);
     return {
       data: cards.map(card => ({ id: card.id, title: card.title, reviewSubmittedAt: card.reviewSubmittedAt, decisionNotice: decisionNotices.get(card.id) })),
       limitation,
-      meta: { enabled: true, calendarMissingYears: [...missingYears].sort(), calendarUnreadable, halfDay },
+      serviceDate,
+      meta: { enabled: true, calendarMissingYears: [...missingYears].sort(), calendarUnapprovedYears: [...unapprovedYears].sort(), calendarUnreadable, halfDay },
     };
+  }
+
+  /** S35-A: aktöre atanmış, tebliğ günü düzeltildiği için vadesi kontrol edilecek görevler. */
+  private async serviceDateAlerts(tenantId: string, actorUserId: string) {
+    if (limited) return [];
+    const scope = await this.viewScopeWhere(tenantId, actorUserId);
+    const tasks = await this.prisma.task.findMany({
+      where: { tenantId, assigneeId: actorUserId, status: { in: ["PENDING", "IN_PROGRESS"] }, serviceDateWarnings: { some: { tenantId, resolvedAt: null } }, ...(scope ? { AND: [scope] } : {}) },
+      orderBy: [{ dueDate: "asc" }, { id: "asc" }],
+    });
+    const cards = await withServiceDateWarnings(this.prisma, tenantId, await projectTaskCards(this.prisma, tenantId, actorUserId, tasks, this.caseViewScope));
+    return cards.flatMap(({ id, title, serviceDateWarnings }) => (serviceDateWarnings ? [{ id, title, text: serviceDateWarnings.map((row) => row.text).join(" ") }] : []));
+  }
+
+  /**
+   * TaskController.serviceDateWarningsSeen → POST /tasks/:id/service-date-warnings/seen (S35-A). Yalnız ekranda görülen uyarılar kapanır; bu
+   * sırada yazılan yeni uyarı durur ve yanıtta döner. Görevin vadesi ve durumu değişmez.
+   */
+  async markServiceDateWarningsSeen(tenantId: string, id: string, userId: string, warningIds: string[]) {
+    this.assertCancellationIdentity(tenantId, id, userId);
+    if (!warningIds.length) throw new BadRequestException("Görülen uyarı belirtilmedi.");
+    const audit = this.requireHistoryAudit();
+    return this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "Task" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR UPDATE`;
+      const { task } = await this.cancellationContext(tx, tenantId, id, userId, true);
+      const { count } = await tx.taskServiceDateWarning.updateMany({
+        where: { tenantId, taskId: id, id: { in: warningIds }, resolvedAt: null },
+        data: { resolvedAt: new Date(), resolvedById: userId, resolution: "SEEN" },
+      });
+      if (count) {
+        await audit.logInTransaction(tx, {
+          tenantId, userId, action: "TASK_SERVICE_DATE_WARNING_SEEN", entityType: "TASK", entityId: id,
+          description: "Tebliğ günü değişikliği uyarısı kontrol edildi; görevin vadesi bu işlemle değişmedi.", metadata: { warningIds },
+        });
+      }
+      return { serviceDateWarnings: (await serviceDateWarningsOf(tx, tenantId, [task])).get(id) ?? [] };
+    });
   }
 
   /** Kaydı girilmemiş zamanaşımı görevleri: kural `overdueLimitationTasks`. Pasif hesap ve salt okuma rolü yönetici sayılmaz. */
