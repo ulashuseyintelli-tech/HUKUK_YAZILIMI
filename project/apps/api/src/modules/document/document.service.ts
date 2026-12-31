@@ -2,7 +2,7 @@ import { previousNoticeBlock } from "../debtor/garnishment-notice-period";
 import { calendarDay, showDay } from "../legal-deadline/execution-period";
 import { assertCaseOutputAllowed, readPaymentOrderPath, readPaymentOrderPledge, hasPendingInterestDeclaration } from '../template-engine/case-output-boundary';
 import { interestDeclarationPendingError, interestUndecidedError, isInterestDemanded, itemDemandsInterest, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
-import { isPrincipalClaimType, isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
+import { isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { Currency } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
@@ -434,9 +434,9 @@ export class DocumentService {
     const types = [...items.map((item) => item.itemType), ...(row.dues ?? []).map((due) => due.type)];
     if (types.length === 0 && !(Number(row.principalAmount) > 0)) throw new BadRequestException({ code: NO_CLAIM_CODE, message: NO_CLAIM_UYAP_MESSAGE }); // soru 69-A
     const undecided = undecidedInterestLabels(row.claimItems?.length ? items.map((item) => ({ ...item, type: item.itemType })) : (row.dues ?? []));
-    // Yalnız yan alacak içeren dosyada kalemin kendi faiz isteği aranır; asıl alacakta kural değişmedi
-    const demanded = isInterestDemanded(items.map((item) => ({ ...item, type: item.itemType })));
-    if (types.some(isPrincipalClaimType) || (types.length === 0 && Number(row.principalAmount) > 0) || demanded) {
+    // Kalem kaydı olmayan ve yalnız tutarı yazılı eski dosyada faiz isteği kayıttan okunamaz: istenmiş sayılır
+    const demanded = types.length === 0 || isInterestDemanded(row.claimItems?.length ? items.map((item) => ({ ...item, type: item.itemType })) : (row.dues ?? []));
+    if (demanded) {
       throw new BadRequestException({
         code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI',
         message: 'Bu çıktı faizin türünü, oranını ve başlangıç gününü yazamıyor; takip talebi ise bunları istiyor. UYAP dosyası oluşturulmadı; avukat takip talebini dosya sayfasından almalıdır.',
