@@ -336,12 +336,6 @@ describeDb('89 ihbarnamesi tebliğ günü (gerçek HTTP + PostgreSQL)', () => {
     expect(await gorevler()).toHaveLength(3);
   });
 
-  it('dış dosya takibinde aynı numara iki borçluda varsa iki görev açılır ve açıklama borçluyu yazar (D05-Y1)', async () => {
-    const { caseId } = await mkThird();
-    const ilk = await db.caseDebtor.findFirstOrThrow({ where: { caseId } });
-    const iki = await ikinciBorclu(caseId);
-    for (const caseDebtorId of [ilk.id, iki.cdId]) {
-      await db.externalCase.create({ data: { tenantId, caseDebtorId, externalCaseNo: '2026/777', externalOffice: 'Sentetik İcra', counterpartyName: 'Sentetik Karşı Taraf', claimAmount: 777.43, attachmentStatus: 'HACIZ_KONDU', attachedAt: new Date(once(60)) } as never });
   it('89 görevi gereksiz kalınca kart bunu söyler: süresinde cevap ve silinen üçüncü kişi; görev kendiliğinden kapanmaz (VB-3)', async () => {
     const gunler = { ihbarname89_1_date: new Date(once(100)), ihbarname89_1_served_on: new Date(once(90)) };
     const { caseId, id, name } = await mkThird(gunler);
@@ -375,6 +369,12 @@ describeDb('89 ihbarnamesi tebliğ günü (gerçek HTTP + PostgreSQL)', () => {
     expect((await notlar())[0]).toBeNull();
   });
 
+  it('dış dosya takibinde aynı numara iki borçluda varsa iki görev açılır ve açıklama borçluyu yazar (D05-Y1)', async () => {
+    const { caseId } = await mkThird();
+    const ilk = await db.caseDebtor.findFirstOrThrow({ where: { caseId } });
+    const iki = await ikinciBorclu(caseId);
+    for (const caseDebtorId of [ilk.id, iki.cdId]) {
+      await db.externalCase.create({ data: { tenantId, caseDebtorId, externalCaseNo: '2026/777', externalOffice: 'Sentetik İcra', counterpartyName: 'Sentetik Karşı Taraf', claimAmount: 777.43, attachmentStatus: 'HACIZ_KONDU', attachedAt: new Date(once(60)) } as never });
     }
     for (let kosu = 0; kosu < 2; kosu++) {
       await zamanlayici().checkExternalCaseFollowups();
