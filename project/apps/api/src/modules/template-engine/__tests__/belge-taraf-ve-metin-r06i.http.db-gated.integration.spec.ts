@@ -187,6 +187,27 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       expect([icerir(metin, 'ÖDEME EMRİ', 'BORÇLU', 'İşbu ödeme emrinin tebliğinden itibaren', 'Tebliğ Tarihi', 'İcra Müdürü'), /ODEME EMRI|Isbu|Icra Muduru/.test(metin)]).toEqual([[], false]);
     });
 
+    it('görünmeyen denetim karakteri /documents belgelerine geçmez (VB-4)', async () => {
+      const kirli = 'Bozuk\u0001Ad\u000bSon';
+      P.kirli = (await db.debtor.create({ data: { tenantId, type: 'COMPANY', name: `Sentetik ${kirli}` } as never })).id;
+      await db.debtorAddress.create({ data: { debtorId: P.kirli, street: `Sokak ${kirli}`, city: 'İzmir', fullText: 'x' } });
+      const { id, cds } = await dosya({}, [{ amount: 777.43, ad: `Kalem ${kirli}` }], { borclu: ['kirli'] });
+      const { id: thirdPartyId } = await ucuncu(cds[0], { name: `Banka ${kirli}` });
+      const kod = `VB4-${s}`;
+      await db.documentTemplate.create({ data: { code: kod, name: kod, title: kod, category: 'DIGER', templateContent: 'Borçlu: {{debtor.name}}', variables: [] } as never });
+      const belgeler = {
+        odemeEmri: await eski(id),
+        ihbarname: await oku(post(`/documents/case/${id}/ihbarname-89-3`, { name: 'x', type: 'BANKA', firstIhbarnameDate: '02.03.2026', secondIhbarnameDate: '01.04.2026', thirdPartyId })),
+        haciz: await oku(post(`/documents/case/${id}/seizure-notice`, { targetType: 'BANK', targetDetails: { bankName: `Banka ${kirli}` } })),
+        sablon: await oku(get(`/documents/case/${id}/generate/${kod}`)),
+      };
+      await db.documentTemplate.delete({ where: { code: kod } });
+      for (const [belge, { status, message, metin }] of Object.entries(belgeler)) {
+        // eslint-disable-next-line no-control-regex
+        expect({ belge, status, message, kontrol: /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(metin), temiz: duz(metin).includes('BozukAdSon') }).toEqual({ belge, status: expect.any(Number), message: '', kontrol: false, temiz: true });
+      }
+    });
+
     it('dilekçede tutar iki kuruş hanesiyle', async () => {
       const { id } = await dosya({}, [{ amount: 1234.5 }]);
       for (const yol of ['itirazin-iptali', 'tasarrufun-iptali', 'dolandiricilik']) expect({ yol, tutar: (await oku(get(`${T}/${yol}/case/${id}`))).metin.match(/1\.234,\d+ TL/)?.[0] }).toEqual({ yol, tutar: '1.234,50 TL' });

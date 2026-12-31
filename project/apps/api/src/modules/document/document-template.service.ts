@@ -24,6 +24,7 @@ import { isForeignCurrency } from '../template-engine/fx-claim-output';
 import { addressRows } from '../../common/f03-read-fields';
 import { BLANK_EXECUTION_NUMBER, pickDocumentDebtor } from '../template-engine/document-party';
 import { hasCheckPenaltyItem, needsPenaltyNote } from '../template-engine/kambiyo-text-gate';
+import { printableText } from '../template-engine/structured-output';
 import { isTemplateEligibleClaimItem } from '../template-engine/template-case-classification';
 import { debtorDocumentParty, repeatPartyBlocks, type PartyKey } from './document-parties';
 
@@ -239,7 +240,7 @@ export class DocumentTemplateService {
       return flatVariables[varName] || '';
     });
 
-    return result;
+    return printableText(result); // görünmeyen denetim karakteri belgeye geçmez
   }
 
   // Nested objeleri düzleştir

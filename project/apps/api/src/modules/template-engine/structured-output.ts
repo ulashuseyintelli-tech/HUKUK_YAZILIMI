@@ -10,14 +10,14 @@ const NOT_XML = /[\u0000-\u0008\u000e-\u001f\ufffe\uffff\ud800-\udfff]/gu;
  * Görünmeyen kontrol karakteri ayıklanmış metin: böyle bir karakter Word ve XML dosyasını açılamaz yapar. Word'den yapıştırılan satır
  * ve sayfa sonu (U+000B, U+000C) iki sözcüğü birleştirmesin diye boşluk olur.
  */
-/// <remarks>Çağrıldığı yerler: withPrintableText(); TemplateEngineService.textToWord().</remarks>
+/// <remarks>Çağrıldığı yerler: withPrintableText(); TemplateEngineService.textToWord(); DocumentTemplateService.renderTemplate().</remarks>
 export const printableText = (text: string): string => text.replace(/[\u000b\u000c]/g, ' ').replace(NOT_XML, '');
 
 /**
  * Belge verisindeki bütün metinler ayıklanmış olarak; kayıt değişmez. Taslağın tarafları istek doğrulamasından sınıf örneği olarak
  * gelir, onlar da ayıklanır; tarih, tutar (Decimal) ve ikili veri olduğu gibi kalır.
  */
-/// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData(), asDraft() → bütün belge biçimleri.</remarks>
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData(), asDraft() → bütün belge biçimleri; DocumentService.generatePdf() → /documents PDF'leri.</remarks>
 export function withPrintableText<T>(value: T): T {
   if (typeof value === 'string') return printableText(value) as T;
   if (Array.isArray(value)) return value.map((item) => withPrintableText(item)) as T;

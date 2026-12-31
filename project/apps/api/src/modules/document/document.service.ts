@@ -24,6 +24,7 @@ import { assertTextsApproved } from "../template-engine/document-text-approval";
 import { fxClaimLines } from "../template-engine/fx-claim-output";
 import { getTemplatePdfFonts, TEMPLATE_PDF_FONT } from "../template-engine/template-pdf-fonts";
 import { CalculationRecordService } from "../interest-engine/calculation-record/calculation-record.service";
+import { withPrintableText } from "../template-engine/structured-output";
 import { TemplateEngineService } from "../template-engine/template-engine.service";
 import { assertPaymentOrderMatchesRequest } from "../template-engine/payment-order-parity";
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
@@ -407,7 +408,8 @@ export class DocumentService {
   /// <remarks>
   /// Çağrıldığı yerler: ödeme emri, haciz müzekkeresi, satış talebi, 89/1-2-3 ve alacak haczi talebi üreticileri.
   /// </remarks>
-  private async generatePdf(docDefinition: TDocumentDefinitions): Promise<Buffer> {
+  private async generatePdf(definition: TDocumentDefinitions): Promise<Buffer> {
+    const docDefinition = withPrintableText(definition); // kayıttan ve istekten gelen görünmeyen karakter sayfada bozuk imge olur
     const pdfmake = await import("pdfmake");
     const PdfPrinter = (pdfmake as any).default || pdfmake;
     const document = new PdfPrinter(getTemplatePdfFonts()).createPdfKitDocument({
