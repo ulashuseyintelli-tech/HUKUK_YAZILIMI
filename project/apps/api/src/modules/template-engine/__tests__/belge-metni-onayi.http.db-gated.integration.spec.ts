@@ -381,7 +381,7 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
     {
       ad: 'S6-doviz-TL-iki-donem', items: [{ amount: 1_000, ad: 'İhracat faturası', start: '2026-05-15', schedule: USD }], extra: CEVRILEN,
       code: 'DOVIZ_TAKIP_ONCESI_FAIZ', bekleyen: ['DOVIZ_TL_IKI_DONEM'],
-      yazar: ['İşlemiş döviz faizi (15.05.2026 - 15.08.2026)', '9,20', '41.629,50 TL', 'asıl alacağın Türk Lirası karşılığına işleyecek (YILLIK %31,00 (YASAL) değişen oranlarda)', 'Takip gününden sonra döviz faizi istenmemekte'],
+      yazar: ['İşlemiş döviz faizi (15.05.2026 - 15.08.2026)', '9,20', '(1.000,00 USD asıl alacak için 15.05.2026 gününden itibaren', '41.629,50 TL', 'asıl alacağın Türk Lirası karşılığına işleyecek (YILLIK %31,00 (YASAL) değişen oranlarda)', 'Takip gününden sonra döviz faizi istenmemekte'],
     },
     {
       ad: 'S6-ilamli-doviz-TL', items: [{ amount: 1_000, ad: 'İlam alacağı', start: '2026-05-15', schedule: USD }], extra: { ...CEVRILEN, proceedingType: 'JUDGMENT_ENFORCEMENT' },

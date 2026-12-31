@@ -296,12 +296,12 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       expect(dolan).toBe(`${ipotek ? '\nREHİN BİLGİSİ:\nRehnedilen: Sentetik taşınmaz\nİpotek belgesi: 05.01.2025\n\n' : ''}${gunler[0]} GÜN içinde ödeyin; ${gunler[1] ?? gunler[0]} GÜN içinde itiraz edin. ${paymentOrderNoticeText(ipotek ? 'IPOTEK' : gunler[0] === 5 ? 'IFLAS_KAMBIYO' : 'IFLAS_ADI')}`);
 
       // Takip talebinin 9. maddesi aynı kayıttan: rehin / ipotek / iflas dosyasında "HACİZ" yazmaz
-      const yol = gunler[0] === 30 ? 'İPOTEK' : 'İFLAS';
+      const yol = gunler[0] === 30 ? 'İPOTEK' : gunler[0] === 5 ? 'KAMBİYO SENETLERİNE MAHSUS İFLAS YOLU' : 'İFLAS';
       const talep = await run({ metin: () => get(`/template-engine/takip-talebi/case/${caseId}`), pdf: () => get(`/template-engine/case/${caseId}/pdf`) });
       const word = await get(`/template-engine/case/${caseId}/word`).responseType('blob');
       talep.word = { status: word.status, text: new AdmZip(word.body as Buffer).readAsText('word/document.xml').replace(/<[^>]*>/g, ' ') };
       for (const [ad, { status, text }] of Object.entries(talep)) {
-        const madde9 = /9-Alacaklının.{0,45}?seçtiği\P{L}*(\p{L}+)/su.exec(ad === 'metin' ? text.replace(/\\n/g, ' ') : text)?.[1];
+        const madde9 = /9-Alacaklının.{0,45}?seçtiği\P{L}*(KAMBİYO SENETLERİNE MAHSUS \p{L}+ YOLU|\p{L}+)/su.exec(ad === 'metin' ? text.replace(/\\n/g, ' ') : text)?.[1];
         expect({ data, ad, status, madde9 }).toEqual({ data, ad, status: 200, madde9: yol });
       }
     }

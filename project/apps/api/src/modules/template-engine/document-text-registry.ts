@@ -110,7 +110,7 @@ export const DOCUMENT_TEXTS = define({
     },
   },
   DOVIZ_TL_IKI_DONEM: {
-    version: '2026-12-31.1',
+    version: '2027-01-01.1',
     title: 'Takipte Türk Lirasına çevrilen döviz alacağının iki faiz dönemi',
     usedWhen: 'Takip günü kuruyla çevrilen alacağın faizi takipten önce başlıyorsa',
     basis: 'Soru 6-B',
@@ -118,7 +118,7 @@ export const DOCUMENT_TEXTS = define({
       row: 'İşlemiş döviz faizi ({baslangic} - {takip})',
       statement:
         ' Takip gününe kadar işlemiş {tutar} döviz faizi ({liste}) ayrı alacak kalemi olarak yazılmış ve asıl alacakla birlikte takip günündeki kurla Türk Lirasına çevrilmiştir. Takip gününden sonra döviz faizi istenmemekte; yalnız asıl alacağın Türk Lirası karşılığına yukarıda yazılı faiz istenmektedir.',
-      item: '{tutar} için {donemler}',
+      item: '{anapara} asıl alacak için {donemler}',
       period: '{gun} gününden itibaren yıllık %{oran}',
       separator: ', ',
       itemSeparator: '; ',

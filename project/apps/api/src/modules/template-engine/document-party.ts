@@ -42,7 +42,7 @@ export function fullAddressLine(party: { address?: string | null; district?: str
 /**
  * Belge başlığındaki daire adı. Adı zaten "müdürlük" ya da "daire" taşıyan kayda yeniden eklenmez; ad ille başlıyorsa il yinelenmez.
  *
- * <remarks>Çağrıldığı yerler: TemplateEngineService.replaceVariables() (ödeme emri, icra emri, haciz tutanağı).</remarks>
+ * <remarks>Çağrıldığı yerler: TemplateEngineService.replaceVariables() (ödeme emri, icra emri, haciz tutanağı), DocumentService.prepareDocumentData().</remarks>
  */
 export function executionOfficeTitle(office: { name?: string | null; city?: string | null }): string {
   const fold = (value: string) => value.toLocaleLowerCase('tr-TR');
@@ -50,6 +50,21 @@ export function executionOfficeTitle(office: { name?: string | null; city?: stri
   const city = String(office.city ?? '').trim();
   const titled = !name || /müdürl|daire/.test(fold(name)) ? name : `${name} MÜDÜRLÜĞÜ`;
   return [city && !fold(titled).startsWith(fold(city)) ? city : '', titled].filter(Boolean).join(' ');
+}
+
+/** İcra dairesinin hesabı kayıtlı değilse basılan boş yer: satır sessizce düşmez. */
+const BLANK_BANK = '..............................';
+const BLANK_IBAN = 'TR................................';
+
+/**
+ * Borcun yatırılacağı icra dairesi hesabı (İİK m. 32, 60/2, 146, 149/b, 168/2, 171/2: "emirde yazılı olan" hesap). Kayıtta olmayan alan
+ * görünür boşluk olarak kalır.
+ *
+ * <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData(), replaceVariables(); TemplateService.officeAccountContent().</remarks>
+ */
+export function executionOfficeAccount(office?: { bankName?: string | null; branchName?: string | null; iban?: string | null } | null): { bank: string; iban: string } {
+  const [bank, branch, iban] = [office?.bankName, office?.branchName, office?.iban].map((value) => String(value ?? '').trim());
+  return { bank: bank ? [bank, branch].filter(Boolean).join(' - ') : BLANK_BANK, iban: iban || BLANK_IBAN };
 }
 
 export interface EstateInfo { deceasedName: string; heirs: Array<{ name: string; address: string }> }

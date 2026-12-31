@@ -208,7 +208,7 @@ describe('belge PDF — hukuki metin ve hesap DEĞİŞMEZ (belge tanımındaki m
     );
     expect(metin).toContain('17.000,00 TL Asıl Alacak (01.06.2026)');
     expect(metin).toContain('1.250,50 TL Işleyen faiz ve ödeme şekli (01.06.2026)');
-    expect(metin).toContain(': HACİZ');
+    expect(metin).toMatch(/^HACİZ$/m);
     expect(metin).toContain('Alacaklı veya Vekilinin İmzası');
   });
 

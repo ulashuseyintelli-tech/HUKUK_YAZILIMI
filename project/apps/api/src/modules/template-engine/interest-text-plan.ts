@@ -38,7 +38,10 @@ export interface InterestLine {
 
 export interface AccruedPeriods {
   readonly claimItemId: string;
+  /** `accrued`: faizin işlediği tutar; `fxAccrued`: işlemiş döviz faizinin tutarı. */
   readonly amount: number;
+  /** Yalnız `fxAccrued`: o faizin işlediği asıl alacak. */
+  readonly principal?: number;
   readonly currency: string;
   readonly label: string;
   readonly periods: readonly RatePeriod[];
@@ -149,7 +152,7 @@ function periodStatement(items: readonly AccruedPeriods[]): string {
 function fxStatement(items: readonly AccruedPeriods[]): string {
   const { parts } = DOCUMENT_TEXTS.DOVIZ_TL_IKI_DONEM;
   const total = Math.round(items.reduce((sum, item) => sum + item.amount * 100, 0)) / 100;
-  const list = items.map((item) => fillText(parts.item, { tutar: printAmount(item.amount, item.currency), donemler: periodText(parts, item.periods) }));
+  const list = items.map((item) => fillText(parts.item, { anapara: printAmount(item.principal ?? 0, item.currency), donemler: periodText(parts, item.periods) }));
   return fillText(parts.statement, { tutar: printAmount(total, items[0].currency), liste: list.join(parts.itemSeparator) });
 }
 
