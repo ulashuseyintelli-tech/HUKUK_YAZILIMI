@@ -15,6 +15,7 @@ import { diffRateTable } from './rates/rate-table-diff';
 import { RATE_ROW_SELECT, toStoredRateRow, type StoredRateRow } from './rates/rate-schedule-reader';
 import { addIsoDays, isUsableRateRow, RATE_STATUS, rateRowOn } from './rates/rate-selection';
 import { fetchWithTimeout } from '../../common/fetch-with-timeout.util';
+import { readLimitedBody, ResponseBodyTooLargeError } from '../../common/read-limited-body.util';
 import { SCHEDULER_TIMEZONE } from '../../common/scheduler-timezone';
 import { turkeyToday } from '../../common/turkey-calendar';
 import { reportCronJobFailure } from '../../common/cron-failure-reporting';
@@ -37,8 +38,9 @@ class TcmbSourceError extends Error {}
 
 const MANUAL_ENTRY = 'Bu kaynaktan oran adayı hazırlanamadı; yeni dönemin oranı Ayarlar > Faiz Oranları ekranında resmî belgesiyle elle girilip onaylanmalıdır.';
 const ACTOR = 'RateSyncService';
-/** Resmî sayfalar bugün 60 KB'ın altındadır. */
+/** Resmî sayfalar bugün 60 KB'ın altındadır. Sınır, gövde indirilirken işler. */
 const MAX_PAGE_BYTES = 2 * 1024 * 1024;
+const BODY_TIMEOUT_MS = 20_000;
 
 /** Okunan tarihçe, okunduğu yanıt (aday yazılırsa kaynak belgesi olur) ve elde ediliş yolu. */
 export interface TcmbReading {
@@ -304,8 +306,9 @@ export class RateSyncService {
       const response = await fetchWithTimeout(url, { headers: { Accept: 'text/html' }, redirect: 'manual' }, 20_000);
       if (response.status !== 200 || !/^text\/html\b/i.test(response.headers.get('content-type') ?? '')) throw new OfficialPageError(`resmî sayfa beklenen yanıtı vermedi (${response.status})`);
       if (Number(response.headers.get('content-length') ?? 0) > MAX_PAGE_BYTES) throw new OfficialPageError('resmî sayfanın yanıtı beklenenden büyük');
-      const content = Buffer.from(await response.arrayBuffer());
-      if (content.length > MAX_PAGE_BYTES) throw new OfficialPageError('resmî sayfanın yanıtı beklenenden büyük');
+      const content = await readLimitedBody(response, MAX_PAGE_BYTES, BODY_TIMEOUT_MS).catch((error) => {
+        throw error instanceof ResponseBodyTooLargeError ? new OfficialPageError('resmî sayfanın yanıtı beklenenden büyük') : error;
+      });
       return parse(content.toString('utf8'), { fileName, mimeType: 'text/html', content, addedBy: ACTOR, sourceUrl: url });
     } catch (error) {
       const reason = error instanceof OfficialPageError ? error.message : 'resmî sayfaya ulaşılamadı';
@@ -372,8 +375,8 @@ export class RateSyncService {
     const response = await fetchWithTimeout(url, { headers: { Accept: 'application/json' }, redirect: 'manual' }, 15_000);
     const redirected = response.redirected || (response.status >= 300 && response.status < 400);
     if (!response.ok && !redirected) throw new TcmbSourceError(`TCMB veri servisi hata döndürdü (${response.status}). ${MANUAL_ENTRY}`);
-    const body = redirected ? null : await response.json().catch(() => null);
-    if ( !Array.isArray(body?.items)) {
+    const body = redirected ? null : this.parseJson(await readLimitedBody(response, MAX_PAGE_BYTES, BODY_TIMEOUT_MS));
+    if (!Array.isArray(body?.items)) {
       throw new TcmbSourceError(`TCMB veri servisi veri yerine başka bir sayfa döndürdü; servis adresi değişmiş olabilir. ${MANUAL_ENTRY}`);
     }
     // Alan adının noktalı mı alt çizgili mi geldiği gerçek yanıtla ölçülmedi: ikisi de okunur
@@ -383,6 +386,15 @@ export class RateSyncService {
       if (/^\d{2}-\d{2}-\d{4}$/.test(item.Tarih ?? '') && value > 0) values.set(this.parseEvdsDate(item.Tarih!), value);
     }
     return values;
+  }
+
+  /** JSON olmayan gövde (web sayfası) null döner; nedeni çağıran yazar. Çağrıldığı yer: fetchSeries. */
+  private parseJson(content: Buffer): { items?: unknown } | null {
+    try {
+      return JSON.parse(content.toString('utf8'));
+    } catch {
+      return null;
+    }
   }
 
   /**
