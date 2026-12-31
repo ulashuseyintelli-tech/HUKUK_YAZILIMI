@@ -313,7 +313,16 @@ export class RateProposalService {
     return rows;
   }
 
+  /**
+   * `rows` başlangıç gününe göre sıralıdır. Birlikte seçilen tutarlar da birbiriyle çakışamaz; oranlarda aynı denetim RateScheduleService.write()'tadır.
+   *
+   * <remarks>Çağrıldığı yer: RateProposalService.approve()</remarks>
+   */
   private async supersedeAmounts(tx: Tx, rows: readonly RateProposal[]): Promise<void> {
+    const clash = rows.find((row, i) => rows.slice(0, i).some((earlier) => earlier.validTo >= row.validFrom));
+    if (clash) {
+      throw refuse('RATE_OVERLAP', `Onay verilmedi: ${trDay(isoDay(clash.validFrom))} – ${trDay(isoDay(clash.validTo))} dönemi için birden çok tutar seçildi. Aynı dönemde yalnız birini onaylayın, ötekini reddedin.`);
+    }
     for (const row of rows) {
       const active = await tx.rateProposal.findMany({
         where: { tenantId: row.tenantId, kind: row.kind, status: PROPOSAL_STATUS.APPROVED, validFrom: { lte: row.validTo }, validTo: { gte: row.validFrom } },
