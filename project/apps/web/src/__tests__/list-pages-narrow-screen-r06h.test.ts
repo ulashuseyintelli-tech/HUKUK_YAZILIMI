@@ -12,3 +12,10 @@ it.each([
   const source = readFileSync(resolve(__dirname, '../app/(dashboard)', page, 'page.tsx'), 'utf8').replace(/\r\n/g, '\n');
   expect(source).toMatch(new RegExp(`<div className="flex flex-wrap items-center justify-between gap-\\d[^"]*">\\s*(<div>\\s*)?<h1 [^>]*>(\\s*<Users [^>]*/>)?\\s*${title}`));
 });
+
+it('borçlu listesinin sayfalama satırı dar ekranda sarılır, "Sonraki" ve "Son" düğmeleri ekran dışında kalmaz', () => {
+  const source = readFileSync(resolve(__dirname, '../app/(dashboard)/debtors/page.tsx'), 'utf8').replace(/\r\n/g, '\n');
+  const footer = source.slice(source.indexOf('Sayfalama Footer'));
+  expect(footer).toMatch(/^[^<]*<div className="[^"]*flex flex-wrap[^"]*">/);
+  expect(footer).toMatch(/<div className="flex flex-wrap items-center gap-1">\s*<button\s+onClick={\(\) => setCurrentPage\(1\)}/);
+});

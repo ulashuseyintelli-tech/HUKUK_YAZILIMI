@@ -650,14 +650,14 @@ export default function DebtorsPage() {
           </div>
 
           {/* Sayfalama Footer */}
-          <div className="bg-gray-50 border-t px-4 py-3 flex items-center justify-between flex-shrink-0">
+          <div className="bg-gray-50 border-t px-4 py-3 flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
             <div className="text-sm text-gray-500">
               Toplam {total} kayıt • Sayfa {currentPage}/{totalPages || 1}
               <span className="ml-2 text-gray-400">
                 ({total === 0 ? 0 : startIndex + 1}-{startIndex + debtors.length} arası gösteriliyor)
               </span>
             </div>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               <button
                 onClick={() => setCurrentPage(1)}
                 disabled={currentPage === 1}
