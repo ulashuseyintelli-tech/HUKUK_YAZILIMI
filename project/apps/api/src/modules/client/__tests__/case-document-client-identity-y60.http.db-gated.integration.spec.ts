@@ -96,6 +96,9 @@ const UYAP_ROUTES: Route[] = [
   post('/uyap-export/batch/download', (ids) => ({ caseIds: [ids.plain] })),
 ];
 
+/** Şikâyet dilekçesinin kurucu bilgileri: işlem, günü ve dayanağı yazılı ibraz. */
+const KARSILIKSIZ = { isBounced: true, bounceDate: new Date('2026-01-02T00:00:00.000Z'), presentmentDate: new Date('2026-01-02T00:00:00.000Z'), presentmentDateSource: 'Sentetik banka şerhi' };
+
 describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek HTTP + PostgreSQL)', () => {
   jest.setTimeout(300_000);
   const suffix = randomUUID().slice(0, 8);
@@ -138,7 +141,7 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
         await prisma.caseClient.create({ data: { caseId, clientId, createdAt: new Date(Date.UTC(2026, 0, 1 + index)) } as never });
       }
       const debtor = await prisma.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu', firstName: 'Sentetik', lastName: 'Borçlu' } as never });
-      await prisma.caseDebtor.create({ data: { caseId, debtorId: debtor.id, role: 'ASIL_BORCLU' } as never });
+      await prisma.caseDebtor.create({ data: { caseId, debtorId: debtor.id, role: type === 'CHECK' ? 'KESIDECI' : 'ASIL_BORCLU' } as never });
       await prisma.claimItem.create({
         data: {
           tenantId, caseId, itemType: 'EXPENSE', originalAmount: 100, demandedAmount: 100, amount: 100, currency: 'TRY', dueDate: new Date('2026-01-05'),
@@ -159,7 +162,7 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
     });
     ids.check = await newCase('cek', 'CHECK');
     await prisma.caseInstrument.create({
-      data: { tenantId, caseId: ids.check, instrumentType: 'CEK', serialNo: 'S-1', amount: 100, currency: 'TRY', bankName: 'Sentetik Banka', issueDate: new Date('2026-01-01T00:00:00.000Z') } as never,
+      data: { tenantId, caseId: ids.check, instrumentType: 'CEK', serialNo: 'S-1', amount: 100, currency: 'TRY', bankName: 'Sentetik Banka', issueDate: new Date('2026-01-01T00:00:00.000Z'), ...KARSILIKSIZ } as never,
     });
     // VIEWER de iki dosyada görevlidir: reddi görevsizlikten değil rolden gelir.
     for (const key of ['assigned', 'viewer']) {
@@ -254,7 +257,7 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
   it('müvekkilin yalnız başka dosyasında görevli kişi hiçbir belgede tam numara almaz; ret izlenir', async () => {
     const target = { ...ids, plain: await newCase('baska-duz', 'GENERAL_EXECUTION'), check: await newCase('baska-cek', 'CHECK') };
     await prisma.caseInstrument.create({
-      data: { tenantId, caseId: target.check, instrumentType: 'CEK', serialNo: 'S-1', amount: 100, currency: 'TRY', bankName: 'Sentetik Banka', issueDate: new Date('2026-01-01T00:00:00.000Z') } as never,
+      data: { tenantId, caseId: target.check, instrumentType: 'CEK', serialNo: 'S-1', amount: 100, currency: 'TRY', bankName: 'Sentetik Banka', issueDate: new Date('2026-01-01T00:00:00.000Z'), ...KARSILIKSIZ } as never,
     });
     for (const route of ROUTES) {
       const text = await document('assigned', route, target);
@@ -272,11 +275,10 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
     const MASKED_PASSPORT = 'U12****78';
     /** Adında "takip talebi / XML / UDF / çek şikâyeti" geçen her belge şablon motorundan çıkar: yalnız TCKN / VKN sütununu basar. */
     const ENGINE = ROUTES.filter((route) => !/^(GET|POST) \/(documents|uyap|uyap-export)\//.test(route.name));
-    const FIRST_ONLY = ENGINE.filter((route) => !/xml|udf/.test(route.name));
     const casesFor = async (clients: string[]): Promise<Ids> => {
       const target = { ...ids, plain: await newCase(randomUUID().slice(0, 6), 'GENERAL_EXECUTION', clients), check: await newCase(randomUUID().slice(0, 6), 'CHECK', clients) };
       await prisma.caseInstrument.create({
-        data: { tenantId, caseId: target.check, instrumentType: 'CEK', serialNo: 'S-1', amount: 100, currency: 'TRY', bankName: 'Sentetik Banka', issueDate: new Date('2026-01-01T00:00:00.000Z') } as never,
+        data: { tenantId, caseId: target.check, instrumentType: 'CEK', serialNo: 'S-1', amount: 100, currency: 'TRY', bankName: 'Sentetik Banka', issueDate: new Date('2026-01-01T00:00:00.000Z'), ...KARSILIKSIZ } as never,
       });
       return target;
     };
@@ -312,12 +314,11 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
       expect([seen(text, new RegExp(PASSPORT)), text.includes(MASKED_PASSPORT)]).toEqual([{ notice: true, masked: true, leaked: false }, true]);
     });
 
-    it('yalnız ilk alacaklıyı basan belge ikinci alacaklının numarası için not taşımaz; hepsini basan XML / UDF taşır', async () => {
+    it('belge bütün alacaklıları basar: ikinci alacaklının numarası maskelenir ve not çıkar', async () => {
       const withoutNumber = await newClient({ type: 'INDIVIDUAL', name: 'Numarasız Kişi', displayName: 'Numarasız Kişi' });
       const target = await casesFor([withoutNumber, person]);
       for (const route of ENGINE) {
-        const printed = !FIRST_ONLY.includes(route);
-        expect({ route: route.name, ...seen(await document('unassigned', route, target), NUMBERS) }).toEqual({ route: route.name, notice: printed, masked: printed, leaked: false });
+        expect({ route: route.name, ...seen(await document('unassigned', route, target), NUMBERS) }).toEqual({ route: route.name, notice: true, masked: true, leaked: false });
       }
     });
   });

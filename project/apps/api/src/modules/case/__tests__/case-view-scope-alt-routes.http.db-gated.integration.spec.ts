@@ -62,7 +62,7 @@ describeDb("F02 P3 tarama S8 / S9 — alternatif belge ve ihtiyati haciz okuma y
     await db.case.updateMany({ where: { id: { in: [...A_CASE_KEYS, "b1"].map((k) => w.c[k as CaseKey]) } }, data: { type: "CHECK" } as never });
     for (const k of [...A_CASE_KEYS, "b1"] as CaseKey[]) {
       const debtor = await db.debtor.create({ data: { tenantId: k === "b1" ? w.tB : w.tA, type: "COMPANY", name: `BORCLU-${k}-${w.suffix}` } as never });
-      await db.caseDebtor.create({ data: { caseId: w.c[k], debtorId: debtor.id } as never });
+      await db.caseDebtor.create({ data: { caseId: w.c[k], debtorId: debtor.id, role: "KESIDECI" } as never });
       await db.caseInstrument.create({
         data: {
           tenantId: k === "b1" ? w.tB : w.tA,
@@ -73,7 +73,11 @@ describeDb("F02 P3 tarama S8 / S9 — alternatif belge ve ihtiyati haciz okuma y
           currency: "TRY",
           issueDate: new Date("2026-09-01T00:00:00.000Z"),
           bankName: "Test Bankası",
-          drawerName: `KESIDECI-${k}-${w.suffix}`,
+          drawerName: `BORCLU-${k}-${w.suffix}`,
+          isBounced: true,
+          bounceDate: new Date("2026-09-02T00:00:00.000Z"),
+          presentmentDate: new Date("2026-09-02T00:00:00.000Z"),
+          presentmentDateSource: "Sentetik banka şerhi",
         } as never,
       });
     }

@@ -6,6 +6,7 @@ jest.mock('pdf-poppler', () => ({
   },
 }));
 
+import { SABIT_METINLER, metinOnayla } from '../../../../test/belge-metni-onayi';
 import { CanActivate, ExecutionContext, INestApplication, ServiceUnavailableException, UnauthorizedException, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
@@ -118,6 +119,7 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
     const user = await prisma.user.create({
       data: { tenantId, email: `cls-${label}-${suffix}@example.test`, name: 'Cls', surname: 'Aktor', role: 'ADMIN' },
     });
+    await metinOnayla(prisma, tenantId, user.id, ...SABIT_METINLER); // resmî ihtar metni onaylı büro
     const debtor = await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: `CLS keşideci ${label}` } as never });
     const takipTuru = async (code: string, name: string) => (await prisma.lookupTakipTuru.create({ data: { tenantId, code, name } })).id;
     const lookups = {
@@ -263,9 +265,10 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
     await prisma.caseInstrument.updateMany({ where: { caseId: row.id }, data: { presentmentDate: new Date('2026-02-01'), presentmentDateSource: null } });
     expect((await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`)).body.message).toContain('dayanağı yazılmamış');
     await prisma.caseInstrument.updateMany({ where: { caseId: row.id }, data: { presentmentDate: new Date('2026-02-01'), presentmentDateSource: 'Sentetik banka şerhi' } });
-    // Metin biçimi çek tazminatını sabit sözle ister: kalemi kayıtlı değilse çıkmaz
+    // İstenmemiş çek tazminatı belgeyi durdurmaz ve metinde anılmaz (R06i)
     const tazminatsiz = await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`);
-    expect([tazminatsiz.status, tazminatsiz.body.code]).toEqual([400, 'CEK_TAZMINATI_KALEMI_YOK']);
+    expect(tazminatsiz.status).toBe(200);
+    expect(tazminatsiz.body.content).not.toMatch(/tazminat/i);
     await prisma.claimItem.create({
       data: {
         tenantId: f.tenantId, caseId: row.id, itemType: 'CHECK_PENALTY', originalAmount: 1500, demandedAmount: 1500, amount: 1500, currency: 'TRY',
@@ -286,7 +289,7 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
 
     const odemeEmri = await getDoc(f.userId, `/template-engine/odeme-emri/case/${row.id}`);
     expect(odemeEmri.status).toBe(200);
-    expect(odemeEmri.body.title).toBe('ODEME EMRI (ORNEK 10)');
+    expect(odemeEmri.body.title).toBe('ÖDEME EMRİ (ÖRNEK 10)');
     expect(odemeEmri.body.selection).toMatchObject({ kind: 'KAMBIYO_CEK', explicit: true });
     // GET belge uçları üretim kaydı / denetim yazmaz; mevcut kayıtlar değişmez
     expect(await tenantRowCounts(f.tenantId)).toEqual(before);
@@ -313,7 +316,7 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
     expect(talep.body.templateCode).toBe('ORNEK_1_ILAMSIZ');
     expect(talep.body.selection).toEqual({ kind: 'ILAMSIZ', basis: 'TAKIP_TURU', explicit: true, warnings: [] });
     const odemeEmri = await getDoc(f.userId, `/template-engine/odeme-emri/case/${row.id}`);
-    expect(odemeEmri.body.title).toBe('ODEME EMRI (ORNEK 7)');
+    expect({ title: odemeEmri.body.title, message: odemeEmri.body.message }).toEqual({ title: 'ÖDEME EMRİ (ÖRNEK 7)' });
   });
 
   it('SINIFLANDIRMA VERİLMEDİ (isteğe bağlı sözleşme): 201, alanlar NULL; belge kambiyo SEÇMEZ, seçimsizlik explicit=false + uyarıyla görünür', async () => {
