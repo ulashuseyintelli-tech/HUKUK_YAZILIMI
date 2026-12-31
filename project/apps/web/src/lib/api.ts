@@ -1,3 +1,4 @@
+import type { SecurityDeposit } from "./security-deposit";
 import type { InstrumentChain, ChainAnalysis } from "./instrument-chain";
 import type { CekFormationPreviewRequest, CekFormationPreviewResult } from "./check-penalty-formation";
 import type { CostPackageIncompleteSuggestion } from "./cost-package-suggestion";
@@ -3673,6 +3674,22 @@ class ApiClient {
   }
 
   /**
+   * Soru 25-A: dosyadaki teminatlar (ödeme sayılmaz).
+   * Çağrıldığı yerler: SecurityDepositPanel (dosya ekranı, Ödemeler sütununun altı)
+   */
+  async getSecurityDeposits(caseId: string) {
+    return this.request<SecurityDeposit[]>(`/cases/${caseId}/security-deposits`);
+  }
+
+  async createSecurityDeposit(caseId: string, data: object) {
+    return this.request<SecurityDeposit>(`/cases/${caseId}/security-deposits`, { method: 'POST', body: JSON.stringify(data) });
+  }
+
+  async closeSecurityDeposit(caseId: string, id: string, data: object) {
+    return this.request<SecurityDeposit>(`/cases/${caseId}/security-deposits/${id}/close`, { method: 'POST', body: JSON.stringify(data) });
+  }
+
+  /**
    * Tahsilat ekle
    */
   async createCollection(caseId: string, data: CreateCollectionDTO) {
@@ -6753,6 +6770,8 @@ export interface CreateCollectionDTO {
   // K3-L kaynak kimlikleri (borçlu kimliği DEĞİL): parayı gönderen / ödeyen adı; ileten icra dairesi.
   payerName?: string;
   forwardingOfficeName?: string;
+  // Soru 25-A: açıklamasında teminat geçen paranın teminat olmadığı onaylandı
+  confirmedNotSecurityDeposit?: true;
   // PR-1: guarded-edge CONFIRM_REQUIRED retry'ında backend'e geri verilen onay token'ı.
   // İlk denemede undefined; zarf gelirse kullanıcı onayı sonrası TEK retry'da dolu gider.
   confirmationToken?: string;

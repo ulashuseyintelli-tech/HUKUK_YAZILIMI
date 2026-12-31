@@ -6069,6 +6069,7 @@ export class CaseService {
       notes?: string;
       payerName?: string;
       forwardingOfficeName?: string;
+      confirmedNotSecurityDeposit?: boolean; // soru 25-A
     },
     userId?: string,
     correlationId?: string,
@@ -6098,6 +6099,7 @@ export class CaseService {
         notes: data.notes,
         ...(payerName ? { payerName } : {}),
         ...(forwardingOfficeName ? { forwardingOfficeName } : {}),
+        ...(data.confirmedNotSecurityDeposit === true ? { confirmedNotSecurityDeposit: true } : {}),
       } as any,
       userId,
     ] as const;

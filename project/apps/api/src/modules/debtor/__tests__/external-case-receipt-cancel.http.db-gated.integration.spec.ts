@@ -114,6 +114,18 @@ const CANCELLED_RECEIPT = [409, 'EXTERNAL_RECEIPT_CANCELLED', 'Bu tahsilat bu do
     expect((await receipts()).map(({ status }) => status)).toEqual(['CANCELLED', 'CONFIRMED']);
   });
 
+  it('soru 25-A: notunda teminat geçen haricî dosya parası onaylanmadan tahsilat olmaz; alınan tutar değişmez', async () => {
+    const id = await w.external(await w.file());
+    const before = await db.externalCase.findUniqueOrThrow({ where: { id } });
+    const enter = (body: object) => w.post(w.admin, `/external-cases/${id}/collection`, { amount: 300, date: '2026-11-10', notes: 'İcra teminatı', ...body });
+    const refused = await enter({});
+    expect([refused.status, refused.body.code]).toEqual([409, 'COLLECTION_LOOKS_LIKE_SECURITY_DEPOSIT']);
+    expect(await db.externalCase.findUniqueOrThrow({ where: { id } })).toEqual(before);
+    expect(await db.collection.count({ where: { sourceId: { startsWith: `${id}:` } } })).toBe(0);
+    expect((await enter({ confirmedNotSecurityDeposit: true })).status).toBe(201);
+    expect((await view(id))[0]).toBe(300);
+  });
+
   it('iptal ile yeni tahsilat aynı anda: tutar yalnız geçerli tahsilatların toplamıdır', async () => {
     for (let i = 0; i < 8; i++) {
       const id = await w.external(await w.file());

@@ -70,6 +70,7 @@ import { CaseInstrumentModule } from "./modules/case-instrument/case-instrument.
 import { CaseLeaseModule } from "./modules/case-lease/case-lease.module";
 import { CaseJudgmentModule } from "./modules/case-judgment/case-judgment.module";
 import { CaseCollateralModule } from "./modules/case-collateral/case-collateral.module";
+import { CaseSecurityDepositModule } from "./modules/case-security-deposit/case-security-deposit.module";
 import { ESignModule } from "./modules/esign/esign.module";
 import { BankModule } from "./modules/bank/bank.module";
 import { SummaryEngineModule } from "./modules/summary-engine/summary-engine.module";
@@ -236,6 +237,7 @@ function getConditionalImports(): Type<unknown>[] {
     CaseLeaseModule,
     CaseJudgmentModule,
     CaseCollateralModule,
+    CaseSecurityDepositModule,
     ESignModule,
     BankModule,
     SummaryEngineModule,

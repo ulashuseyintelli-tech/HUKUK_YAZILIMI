@@ -73,6 +73,7 @@ export async function caseHasFinancialMovement(db: Tx, tenantId: string, caseId:
     except === 'UNOWNED' ? 0 : db.unownedExpense.count({ where }),
     db.precautionaryCost.count({ where: { tenantId, precautionaryOrder: { caseId }, OR: [{ isPaid: true }, { paidAt: { not: null } }, { paidAmount: { gt: 0 } }] } }),
     db.precautionaryOrder.count({ where: { ...where, securityDepositPaidAt: { not: null } } }),
+    db.caseSecurityDeposit.count({ where }), // soru 25-A: teminat kaydı da korunur
   ]);
   return counts.some((count) => count > 0);
 }

@@ -204,6 +204,11 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["PUT /case-leases/:id", "KAPILI", ""],
     ["DELETE /case-leases/:id", "KAPILI", ""],
   ],
+  "case-security-deposit/case-security-deposit.controller.ts": [
+    ["GET /cases/:caseId/security-deposits", "KAPILI", ""],
+    ["POST /cases/:caseId/security-deposits", "KAPILI", ""],
+    ["POST /cases/:caseId/security-deposits/:id/close", "KAPILI", ""],
+  ],
   "case-status/case-status.controller.ts": [
     ["GET /case-status/list", "DOSYA_DISI", "sabit liste"],
     ["POST /case-status/:caseId/change", "KAPILI", ""],

@@ -222,6 +222,12 @@ export const COLLECTED_AMOUNT_REFERENCE_MANIFEST_V1: ReadonlyArray<{
     rationale: 'Confirmed Collection toplamından türetilir.',
   },
   {
+    path: 'src/modules/case-status/case-close-finance-block.ts',
+    classification: 'RECONCILED_CACHE',
+    access: 'READ',
+    rationale: 'Soru 49-A: kapatmadan önce tahsil edilen tutarı mahsup defteriyle karşılaştırır; tutmazsa kapatma durur. Yazma YOK.',
+  },
+  {
     path: 'src/modules/case/debtor-ledger-balance.ts',
     classification: 'DISPLAY_ONLY',
     access: 'READ',

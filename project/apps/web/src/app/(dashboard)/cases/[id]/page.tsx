@@ -72,7 +72,7 @@ import { UnownedExpenseSection } from "@/components/client-accounting/UnownedExp
 import { SendMessageModal } from "@/components/message/SendMessageModal";
 import { DebtorsSummaryBar, DebtorRow, ServiceStatusBadge, AlertBadge, DebtorDetailDrawer } from "@/components/debtor";
 import { UyapExportButton } from "@/components/uyap-export/UyapExportButton";
-import { DueModal, CollectionModal, HesapOzetiPanel, BalanceShadowDiffPanel } from "@/components/finance";
+import { DueModal, CollectionModal, SecurityDepositPanel, HesapOzetiPanel, BalanceShadowDiffPanel } from "@/components/finance";
 import { dueApprovalNotice, dueBlockNotice } from "@/components/finance/DueModal";
 import { OperationDeck } from "@/components/case-detail";
 import { IIK78_STATUTORY_INACTIVITY_DAYS } from "@/lib/iik78-inactivity";
@@ -3416,6 +3416,8 @@ export default function CaseDetailPage() {
                       <p className="text-[9px] text-gray-400 text-center py-2">Henüz ödeme yok</p>
                     )}
                   </div>
+                  {/* Soru 25-A: teminat ödeme değildir; ayrı listelenir */}
+                  {!recoveryDenied && <SecurityDepositPanel caseId={caseData.id} currency={caseData.currency} payments={collections} />}
                 </div>
               </div>
             </div>

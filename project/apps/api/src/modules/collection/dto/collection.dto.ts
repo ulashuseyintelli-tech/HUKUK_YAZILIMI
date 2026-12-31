@@ -5,6 +5,7 @@ import {
   IsDateString,
   IsNumber,
   IsArray,
+  IsBoolean,
   ValidateNested,
   Min, MaxLength } from 'class-validator';
 import { Type } from "class-transformer";
@@ -157,6 +158,11 @@ export class CreateCollectionDto {
   @IsString()
   @MaxLength(200)
   forwardingOfficeName?: string;
+
+  /** Soru 25-A: açıklamasında teminat geçen paranın teminat olmadığı kişi tarafından onaylandı */
+  @IsOptional()
+  @IsBoolean()
+  confirmedNotSecurityDeposit?: boolean;
 
   // Otomatik mahsup yapılsın mı?
   @IsOptional()

@@ -138,7 +138,8 @@ export function urunKaydi(s: ReferansSenaryo): UrunKaydi {
 
   const conversions = g.odemeler.flatMap((o, i) =>
     o.kur ? [{ paymentId: `o${i}`, paymentCurrency: o.para_birimi, rateDate: o.kur.gun, rate: Number(o.kur.deger), sourceReference: o.kur.kaynak }] : []);
-  out.payments = g.odemeler.map((o, i) => payment(`o${i}`, o.tarih, sutun(o.tutar), o.para_birimi));
+  // Soru 25-A: teminat ödeme kaydı değildir; ayrı teminat kaydına yazılır, motorun okuduğu ödemelere girmez
+  out.payments = g.odemeler.filter((o) => o.nitelik !== 'TEMINAT').map((o, i) => payment(`o${i}`, o.tarih, sutun(o.tutar), o.para_birimi));
 
   for (const k of g.kalemler) {
     const itemType = itemTypeOf(k);

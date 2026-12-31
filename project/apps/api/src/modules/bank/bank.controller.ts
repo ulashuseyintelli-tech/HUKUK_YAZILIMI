@@ -202,7 +202,7 @@ export class BankController {
     @CurrentUser('tenantId') tenantId: string,
     @Param('id') id: string,
     // K3-L: caseDebtorId = hesabına ödeme yapılan borçlu (isteğe bağlı); gönderen banka hareketindeki counterpartyName'dir.
-    @Body() body: { caseId: string; caseDebtorId?: string; confirmationToken?: string },
+    @Body() body: { caseId: string; caseDebtorId?: string; confirmationToken?: string; confirmedNotSecurityDeposit?: boolean },
     @CurrentUser('id') userId: string,
     @Req() req: any,
   ) {
@@ -212,6 +212,7 @@ export class BankController {
     // Satır içi gövde tipi class-validator'dan geçmez: string olmayan değer 400; AYNI normalize değer hem onay
     // jetonu bağlamasına hem servise verilir.
     const caseDebtorId = normalizeOptionalCaseDebtorId(body?.caseDebtorId);
+    const confirmedNotSecurityDeposit = body?.confirmedNotSecurityDeposit === true; // soru 25-A
     // K-EK-09: hareket aktörün göremediği bir dosyayla zaten eşleşmişse ya da görünmeyen müvekkilin hesabındaysa var olmayan
     // hareketle AYNI yanıt (aşağıdaki sınırın "hareket yok" gövdesi); eşleme çakışması (409) ve dosya kimliği eksikliği (400)
     // gizli hareketi ele vermez.
@@ -235,7 +236,7 @@ export class BankController {
       caseId,
       surface: RECEIPT_AUTHORIZATION_SURFACES.BANK_MATCH,
       // Onay jetonu borçlu alanına da bağlanır; alan yoksa eski bağlama hash'i korunur.
-      payload: { transactionId: id, caseId, ...(caseDebtorId ? { caseDebtorId } : {}) },
+      payload: { transactionId: id, caseId, ...(caseDebtorId ? { caseDebtorId } : {}), ...(confirmedNotSecurityDeposit ? { confirmedNotSecurityDeposit } : {}) },
       confirmationToken: body.confirmationToken,
     });
     if (authorization.kind === 'ENVELOPE') return authorization.envelope;
@@ -246,7 +247,7 @@ export class BankController {
       userId,
       tenantId,
       getRequestId(req),
-      caseDebtorId ? { caseDebtorId } : undefined,
+      caseDebtorId || confirmedNotSecurityDeposit ? { ...(caseDebtorId ? { caseDebtorId } : {}), ...(confirmedNotSecurityDeposit ? { confirmedNotSecurityDeposit } : {}) } : undefined,
     );
   }
 

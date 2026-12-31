@@ -61,6 +61,7 @@ import { DomainEventIngestService } from "../icrabot/domain-event-ingest";
 import { OccurredAtConfidence } from "../icrabot/domain-event-ingest/domain-event-ingest.types";
 import { SummaryEngineService } from "../summary-engine/summary-engine.service";
 import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
+import { assertNotSecurityDeposit } from '../case-security-deposit/security-deposit-text';
 import { closeFinanceBlock } from '../case-status/case-close-finance-block';
 import { hasUnledgeredCollection, UNLEDGERED_COLLECTION_REASON } from '../interest-engine/orchestration/unledgered-collections';
 import { turkeyTodayAsUtcMidnight } from "../../common/turkey-calendar";
@@ -1253,6 +1254,8 @@ export class CollectionService {
           "Kapalı dosyaya tahsilat eklenemez. Önce dosyayı yeniden açın (CASE_REOPENED)."
         );
       }
+
+      assertNotSecurityDeposit(dto); // soru 25-A: teminat kendiliğinden ödeme sayılmaz
 
       // ── RCV-COL-CURRENCY-BOUNDARY-01: ilk finansal write öncesi fail-closed ──
       // Ratifiye bir FX/conversion contract'ı yokken Collection, Case ve allocation

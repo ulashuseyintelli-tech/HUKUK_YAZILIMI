@@ -550,7 +550,7 @@ export class BankService {
     userId: string,
     tenantId: string,
     correlationId?: string,
-    options?: { caseDebtorId?: string },
+    options?: { caseDebtorId?: string; confirmedNotSecurityDeposit?: boolean },
   ) {
     if (!caseId?.trim()) {
       throw new BadRequestException({ code: 'BANK_RECEIPT_CASE_REQUIRED' });
@@ -610,6 +610,7 @@ export class BankService {
             receiptNo: transaction.referenceNo || undefined,
             ...(identity.caseDebtorId ? { caseDebtorId: identity.caseDebtorId } : {}),
             ...(identity.payerName ? { payerName: identity.payerName } : {}),
+            ...(options?.confirmedNotSecurityDeposit ? { confirmedNotSecurityDeposit: true } : {}), // soru 25-A
           } as any,
           userId,
         ] as const;

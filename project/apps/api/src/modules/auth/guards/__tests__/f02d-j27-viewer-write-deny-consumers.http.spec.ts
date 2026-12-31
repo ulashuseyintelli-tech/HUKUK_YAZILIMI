@@ -120,6 +120,8 @@ import { CaseJudgmentController } from '../../../case-judgment/case-judgment.con
 import { CaseJudgmentService } from '../../../case-judgment/case-judgment.service';
 import { CaseCollateralController } from '../../../case-collateral/case-collateral.controller';
 import { CaseCollateralService } from '../../../case-collateral/case-collateral.service';
+import { CaseSecurityDepositController } from '../../../case-security-deposit/case-security-deposit.controller';
+import { CaseSecurityDepositService } from '../../../case-security-deposit/case-security-deposit.service';
 import { CaseStatusController } from '../../../case-status/case-status.controller';
 import { CaseStatusService } from '../../../case-status/case-status.service';
 import { FinancialCaseCloseApprovalService } from '../../../case-status/financial-case-close-approval.service';
@@ -343,7 +345,7 @@ function stubService(name: string, results: Record<string, unknown> = {}): objec
 const CLASS_GUARDED = [
   ClientApprovalController, ClientStatementController, ClientIntelStatementController,
   DocumentController, TaskController,
-  CaseInstrumentController, CaseLeaseController, CaseJudgmentController, CaseCollateralController,
+  CaseInstrumentController, CaseLeaseController, CaseJudgmentController, CaseCollateralController, CaseSecurityDepositController,
   ClientLegalHoldController, ClientConsentController, ClientSpecialCategoryController, ClientKvkkRightsController,
   // R02: Codex şeridinden alınan consumer'lar
   PoaController, NotificationHistoryPermissionController, GreetingController,
@@ -450,6 +452,7 @@ describe('F02-D / J-27: VIEWER yazma reddi — consumer uygulaması (gerçek JWT
         { provide: CaseLeaseService, useValue: stubService('CaseLeaseService') },
         { provide: CaseJudgmentService, useValue: stubService('CaseJudgmentService') },
         { provide: CaseCollateralService, useValue: stubService('CaseCollateralService') },
+        { provide: CaseSecurityDepositService, useValue: stubService('CaseSecurityDepositService') },
         { provide: CaseStatusService, useValue: stubService('CaseStatusService') },
         { provide: FinancialCaseCloseApprovalService, useValue: stubService('FinancialCaseCloseApprovalService') },
         { provide: GuidedOpenObserveService, useValue: stubService('GuidedOpenObserveService') },

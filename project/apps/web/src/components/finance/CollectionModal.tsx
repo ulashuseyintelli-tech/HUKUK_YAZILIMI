@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { createIdempotencyKey } from '@/lib/idempotency-key';
 import { X, Loader2, XCircle, Eye } from "lucide-react";
 import { api, type PaymentPreviewResponseDTO } from "@/lib/api";
+import { confirmNotSecurityDeposit } from "@/lib/security-deposit";
 import { useGuardedAction } from "@/components/guarded-edge/use-guarded-action";
 import { turkeyToday } from "@/lib/turkey-calendar";
 import { recordCurrencyCode } from "@/lib/record-currency-display";
@@ -232,6 +233,9 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
     e.preventDefault();
     if (!form.amount || !form.type) return;
     if (isCancelledCollection) return;
+    // Soru 25-A: teminat ödeme olarak yazılmaz
+    const notDeposit = collection?.id ? {} : confirmNotSecurityDeposit(form.description);
+    if (!notDeposit) return;
 
     setLoading(true);
     try {
@@ -255,6 +259,7 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
             api.updateCollection(caseId, collection.id, data)
           : api.createCollection(caseId, {
               ...data,
+              ...notDeposit,
               // P0-1: create'te stabil idempotencyKey gönder (yoksa taze üret — güvenlik ağı).
               // Retry'da AYNI anahtar kullanılır → çift tahsilat oluşmaz.
               idempotencyKey: stableIdempotencyKey,

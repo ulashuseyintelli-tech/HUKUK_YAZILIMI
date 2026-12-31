@@ -778,6 +778,7 @@ export class CaseController {
       // K3-L Faz 1e: gönderen / ileten icra dairesi (borçlu kimliği DEĞİL)
       payerName?: string;
       forwardingOfficeName?: string;
+      confirmedNotSecurityDeposit?: boolean; // soru 25-A
       confirmationToken?: string;
     },
     @Req() req: any,

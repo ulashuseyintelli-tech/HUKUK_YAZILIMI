@@ -1795,6 +1795,7 @@ model Case {
 
   // CLIENT-P2-U03-TRACK-B-I01 (§35.5) — Financial Disclosure kökleri (additive).
   clientFinancialDisclosures ClientFinancialDisclosure[]
+  securityDeposits CaseSecurityDeposit[] // Soru 25-A
 
   @@unique([id, tenantId])
   @@unique([tenantId, id])
@@ -3060,6 +3061,7 @@ model Collection {
   clientPayoutAllocations     ClientPayoutAllocation[]
   clientPayoutManualReversals ClientPayoutManualReversal[]
   overpayment                 CollectionOverpayment?
+  securityDeposit             CaseSecurityDeposit? // Soru 25-A: alacaklıya ödenen teminatın kaynağı
   allocationHold              CollectionAllocationHold?
   legalApplicationBatches     LegalApplicationBatch[]
 
@@ -7298,6 +7300,55 @@ model CaseCollateral {
   @@index([tenantId])
   @@index([caseId])
   @@index([collateralType])
+}
+
+/// Soru 25-A: teminatın hangi sebeple yatırıldığı
+enum SecurityDepositBasis {
+  STAY_OF_EXECUTION // İcranın geri bırakılması (tehiri icra)
+  PRECAUTIONARY_ATTACHMENT // İhtiyati haciz / tedbir
+  OBJECTION_OR_LAWSUIT // İtiraz, şikâyet ya da dava
+  OTHER // Diğer
+}
+
+enum SecurityDepositForm {
+  CASH // Nakit
+  BANK_GUARANTEE_LETTER // Teminat mektubu
+  OTHER // Diğer
+}
+
+enum SecurityDepositStatus {
+  HELD // Teminat duruyor
+  RETURNED // Yatırana iade edildi
+  PAID_TO_CREDITOR // Alacaklıya ödendi (ayrıca yazılan tahsilata bağlı)
+  CANCELLED // Kayıt yanlış açılmış
+}
+
+/// Soru 25-A: dosyaya yatırılan teminat. ÖDEME DEĞİLDİR: hesap motoru, defter, mahsup, belge ve raporlar bu tabloyu okumaz.
+model CaseSecurityDeposit {
+  id            String                @id @default(cuid())
+  tenantId      String
+  caseId        String
+  case          Case                  @relation(fields: [caseId], references: [id], onDelete: Restrict)
+  basis         SecurityDepositBasis
+  form          SecurityDepositForm
+  amount        Decimal               @db.Decimal(15, 2)
+  currency      String
+  depositedAt   DateTime              @db.Date
+  depositorName String // Teminatı yatıran
+  heldBy        String // Yatırıldığı icra dairesi, mahkeme ya da banka
+  documentNo    String?
+  notes         String?
+  status        SecurityDepositStatus @default(HELD)
+  closedAt      DateTime?             @db.Date
+  closeReason   String?
+  closedById    String?
+  collectionId  String?               @unique
+  collection    Collection?           @relation(fields: [collectionId], references: [id], onDelete: Restrict)
+  createdById   String
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+
+  @@index([tenantId, caseId])
 }
 
 enum CollateralType {

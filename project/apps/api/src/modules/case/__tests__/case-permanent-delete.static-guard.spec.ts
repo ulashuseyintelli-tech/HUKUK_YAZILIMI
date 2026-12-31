@@ -11,7 +11,7 @@ import { PERMANENT_DELETE_SCOPE_DENIED } from '../case-permanent-delete';
 const SRC = join(__dirname, '..', '..', '..');
 const MODELS = [
   'case', 'client', 'debtor', 'caseClient', 'caseDebtor', 'caseDocument', 'portalDocument', 'due', 'claimItem', 'caseInstrument', 'caseJudgment', 'caseLease',
-  'caseCollateral', 'precautionaryOrder', 'precautionaryCost', 'expenseRequest', 'expenseRequestItem', 'expensePayment', 'expensePaymentReversal', 'collection',
+  'caseCollateral', 'caseSecurityDeposit', 'precautionaryOrder', 'precautionaryCost', 'expenseRequest', 'expenseRequestItem', 'expensePayment', 'expensePaymentReversal', 'collection',
   'collectionDisposition', 'collectionDispositionLine', 'ledgerEntry', 'ledgerAllocation', 'caseBalance', 'balanceLedger', 'balanceLedgerOwner', 'clientOffset',
   'clientPayout', 'clientPayoutManualReversal', 'accountingJournalEntry', 'accountingJournalLine', 'bankTransaction', 'clientStatement', 'clientStatementLine',
   'caseFeeAgreement', 'officeApprovalRequest', 'clientFinancialDisclosure', 'unownedExpense', 'advanceOffsetSplit', 'externalCase',

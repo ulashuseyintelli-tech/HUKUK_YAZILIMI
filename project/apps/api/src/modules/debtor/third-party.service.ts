@@ -39,6 +39,8 @@ export interface ExternalCaseReceiptInput {
   syncToMainCase?: boolean;
   idempotencyKey?: string;
   confirmationToken?: string;
+  /** Soru 25-A: notunda teminat geçen paranın teminat olmadığı onaylandı */
+  confirmedNotSecurityDeposit?: boolean;
 }
 
 function externalReceiptIdentity(externalCaseId: string, dto: ExternalCaseReceiptInput): string {
@@ -866,6 +868,7 @@ export class ThirdPartyService {
         sourceId,
         description: `[Alacak Haczi] ${externalCase.externalOffice} ${externalCase.externalCaseNo} - ${externalCase.counterpartyName}${dto.notes ? ` - ${dto.notes}` : ''}`,
         ...identityFields,
+        ...(dto.confirmedNotSecurityDeposit === true ? { confirmedNotSecurityDeposit: true } : {}), // soru 25-A
       },
       actorUserId,
       {

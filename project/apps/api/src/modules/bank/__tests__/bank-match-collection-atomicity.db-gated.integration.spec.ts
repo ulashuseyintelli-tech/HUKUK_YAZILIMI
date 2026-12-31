@@ -416,6 +416,19 @@ describeWithDisposableDb('W2.2D-3 bank match + Collection admission atomicity', 
     });
   });
 
+  it('soru 25-A: açıklaması teminat olan banka hareketi onaylanmadan tahsilat olmaz; hiçbir kayıt yazılmaz', async () => {
+    const fixture = await createFixture('teminat');
+    await prisma.bankTransaction.update({ where: { id: fixture.transactionId }, data: { description: 'TEHIRI ICRA TEMINATI' } });
+    const match = (options?: { confirmedNotSecurityDeposit: boolean }) =>
+      buildService(prisma).matchTransaction(fixture.transactionId, fixture.caseId, 'actor-1', fixture.tenantId, 'corr-teminat', options);
+    const before = await snapshot(fixture);
+    await expect(match()).rejects.toMatchObject({ response: { code: 'COLLECTION_LOOKS_LIKE_SECURITY_DEPOSIT' } });
+    expect(await snapshot(fixture)).toEqual(before);
+    const { collection } = await match({ confirmedNotSecurityDeposit: true });
+    // Eşleşmiş hareketin tekrarı beyansız da aynı kaydı döner
+    await expect(match()).resolves.toMatchObject({ collection: { id: collection.id } });
+  });
+
   it('same candidate cannot be redirected to a different target case', async () => {
     const fixture = await createFixture('target-conflict');
     const service = buildService(prisma);
