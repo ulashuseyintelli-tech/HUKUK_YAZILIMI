@@ -83,12 +83,15 @@ function noticeDayInput(value: string, stage: NoticeStage): Date {
 }
 
 /**
- * Dış dosyanın haciz tarihi: verilmemişse dokunulmaz, null ise silinir, takvimde olmayan gün kaydırılmaz.
+ * Dış dosyanın haciz tarihi: verilmemişse dokunulmaz, null ise silinir, takvimde olmayan gün kaydırılmaz, ileri gün kabul edilmez.
  * <remarks>Çağrıldığı yerler: ThirdPartyService.createExternalCase(), updateExternalCase().</remarks>
  */
 function attachmentDay(value: string | null | undefined): Date | null | undefined {
   if (!value) return value === null ? null : undefined;
-  if (!toTurkeyCalendarDay(value)) throw new BadRequestException({ code: "HACIZ_TARIHI_GECERSIZ", message: "Haciz tarihi takvimde yok." });
+  const refuse = (message: string) => new BadRequestException({ code: "HACIZ_TARIHI_GECERSIZ", message });
+  const day = toTurkeyCalendarDay(value);
+  if (!day) throw refuse("Haciz tarihi takvimde yok.");
+  if (day > turkeyToday()) throw refuse("Haciz tarihi ileri tarihli olamaz.");
   return new Date(value);
 }
 

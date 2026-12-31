@@ -282,6 +282,12 @@ describeDb('89 ihbarnamesi tebliğ günü (gerçek HTTP + PostgreSQL)', () => {
     expect((await yaz(undefined)).body.attachedAt).toBe(`${once(20)}T00:00:00.000Z`);
     expect((await yaz(null)).body.attachedAt).toBeNull();
     expect((await yaz('')).status).toBe(400);
+    // İleri tarihli haciz kaydedilmez; bugün kabul edilir (VB-5)
+    const ileri = await post(`/case-debtors/${cd.id}/external-cases`, { ...temel, externalCaseNo: '2024/3', attachedAt: once(-1) });
+    const duzeltme = await yaz(once(-1));
+    expect([ileri.status, ileri.body.code, duzeltme.status, duzeltme.body.code]).toEqual([400, 'HACIZ_TARIHI_GECERSIZ', 400, 'HACIZ_TARIHI_GECERSIZ']);
+    expect(await db.externalCase.count({ where: { caseDebtorId: cd.id, externalCaseNo: '2024/3' } })).toBe(0);
+    expect((await yaz(turkeyToday())).body.attachedAt).toBe(`${turkeyToday()}T00:00:00.000Z`);
   });
 
   it('zamanlayıcı ve gecikme listesi yalnız tebliğ gününden sayar', async () => {
