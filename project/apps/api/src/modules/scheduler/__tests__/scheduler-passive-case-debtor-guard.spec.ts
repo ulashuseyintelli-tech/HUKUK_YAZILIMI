@@ -162,6 +162,16 @@ describe('P1-I13 (R02-B) SchedulerService — passive CaseDebtor için yeni iş 
     expect(prisma.task.create).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['89 ihbarnamesi', (svc: any) => svc.createIhbarnameReminderTask(thirdParty(), '89_2'), '89/2 İhbarname Gönder - Banka A.Ş.'],
+    ['dış dosya takibi', (svc: any) => svc.createExternalCaseFollowupTask(externalCase()), 'Alacak Haczi Takip - EC-1'],
+  ])('%s: aranan görev açılacak görevle aynı başlıktadır ve üzerinde çalışılanı da kapsar (D05-11)', async (_ad, calistir, title) => {
+    const { svc, prisma } = build();
+    await calistir(svc);
+    expect(prisma.task.findFirst).toHaveBeenCalledWith({ where: { caseId: 'case-1', title, status: { in: ['PENDING', 'IN_PROGRESS'] } } });
+    expect(prisma.task.create.mock.calls[0][0].data.title).toBe(title);
+  });
+
   // --- createExternalCaseFollowupTask (doğrudan çağrı) ---
 
   it('7) ACTIVE CaseDebtor için dış dosya takip task\'ı oluşturulur', async () => {

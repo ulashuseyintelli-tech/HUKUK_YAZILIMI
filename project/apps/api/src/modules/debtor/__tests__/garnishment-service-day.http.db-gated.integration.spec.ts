@@ -164,6 +164,12 @@ describeDb('89 ihbarnamesi tebliğ günü (gerçek HTTP + PostgreSQL)', () => {
     await scheduler.checkIhbarnameDeadlines();
     const gorev = async ({ caseId }: { caseId: string }) => (await db.task.findMany({ where: { caseId } })).map((task) => task.title);
     expect([await gorev(tebligsiz), await gorev(yeni), await gorev(dolmus)]).toEqual([[], [], [`89/2 İhbarname Gönder - ${dolmus.name}`]]);
+    // Zamanlayıcı yeniden koşar: bekleyen de üzerinde çalışılan da ikinci kez açılmaz (D05-11)
+    await scheduler.checkIhbarnameDeadlines();
+    expect(await gorev(dolmus)).toHaveLength(1);
+    await db.task.updateMany({ where: { caseId: dolmus.caseId }, data: { status: 'IN_PROGRESS' } });
+    await scheduler.checkIhbarnameDeadlines();
+    expect(await gorev(dolmus)).toHaveLength(1);
     const { body } = await get('/third-parties/overdue');
     const liste = (body as { id: string }[]).map((row) => row.id);
     expect([tebligsiz.id, yeni.id, dolmus.id].map((id) => liste.includes(id))).toEqual([false, false, true]);

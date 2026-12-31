@@ -636,12 +636,13 @@ export class SchedulerService {
       return;
     }
 
-    // Aynı task zaten var mı kontrol et
+    // Bekleyen ya da üzerinde çalışılan aynı görev varsa ikincisi açılmaz
+    const title = `${nextIhbarname} İhbarname Gönder - ${thirdParty.name}`;
     const existingTask = await this.db.task.findFirst({
       where: {
         caseId: caseData.id,
-        title: { contains: `${nextIhbarname} - ${thirdParty.name}` },
-        status: 'PENDING',
+        title,
+        status: { in: ['PENDING', 'IN_PROGRESS'] },
       },
     });
 
@@ -653,7 +654,7 @@ export class SchedulerService {
         tenantId: caseData.tenantId,
         caseId: caseData.id,
         // G4a (A5 reversal): otomatik görev ATANMAMIŞ doğar (Dosya Sorumlusu DOER değil; assignee=doer sonradan manuel atanır).
-        title: `${nextIhbarname} İhbarname Gönder - ${thirdParty.name}`,
+        title,
         description: `${caseData.fileNumber} dosyasında ${thirdParty.caseDebtor?.debtor?.name || 'borçlu'} için ${thirdParty.name}'a ${nextIhbarname} haciz ihbarnamesi gönderilmeli. Önceki ihbarname süresi doldu.`,
         status: 'PENDING',
         priority: 'HIGH',
@@ -732,8 +733,8 @@ export class SchedulerService {
     const existingTask = await this.db.task.findFirst({
       where: {
         caseId: caseData.id,
-        title: { contains: `Alacak Haczi Takip - ${externalCase.externalCaseNo}` },
-        status: 'PENDING',
+        title: `Alacak Haczi Takip - ${externalCase.externalCaseNo}`,
+        status: { in: ['PENDING', 'IN_PROGRESS'] },
       },
     });
 
