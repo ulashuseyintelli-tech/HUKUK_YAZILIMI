@@ -7,7 +7,8 @@ import { resolveTestDatabaseUrl } from '../../../../../test/test-db-env';
 import { RateScheduleService } from '../../rate-schedule.service';
 import { InterestTypeCode } from '../../types/domain.types';
 import { InterestEngineModule } from '../../interest-engine.module';
-import { RATE_CHANGE_KEY, RATE_READ_KEY } from '../rate-table-permission';
+import { appointFinanceManager } from '../../../../../test/finance-access';
+import { RATE_READ_KEY } from '../rate-table-permission';
 import { verifiedRateCatalog } from '../verified-rate-catalog';
 
 /** Salt okunur oran listesi: gerçek HTTP + tek kullanımlık PostgreSQL. */
@@ -49,8 +50,8 @@ describeDb('GET /interest-rates (gerçek HTTP + tek kullanımlık PostgreSQL)', 
     const [own, other] = [await world(), await world()];
     const legal = verifiedRateCatalog(InterestTypeCode.LEGAL_3095);
     const service = new RateScheduleService(db as never);
-    await service.addRate(legal[legal.length - 1], own.officeId, { actor: 'test', reason: 'ilk yükleme' });
-    await service.addRate(legal[0], other.officeId, { actor: 'test' });
+    await service.addRate(legal[legal.length - 1], own.officeId, { actor: 'test', approvedById: own.admin, reason: 'ilk yükleme' });
+    await service.addRate(legal[0], other.officeId, { actor: 'test', approvedById: other.admin });
 
     const response = await list(own.user);
     expect(response.status).toBe(200);
@@ -58,16 +59,19 @@ describeDb('GET /interest-rates (gerçek HTTP + tek kullanımlık PostgreSQL)', 
     expect(type.rows).toEqual([expect.objectContaining({
       validFrom: '2026-07-31', validTo: '2026-12-31', annualRate: 0.31, status: 'KULLANILIR', verifiedAt: '2026-12-27', gazetteNumber: legal[legal.length - 1].gazetteNumber,
       sourceUrl: expect.stringContaining('tcmb.gov.tr'), verificationMethod: 'TCMB oranından kanundaki dönem kuralıyla hesaplandı',
+      calculationMethod: 'REESKONT_YUZDE_80', approvedBy: 'S ADMIN', approvedAt: expect.any(String), recordedAt: expect.any(String), changeReason: 'ilk yükleme', previousRateId: null,
     })]);
     expect(type.history).toEqual([expect.objectContaining({ action: 'EKLENDI', reason: 'ilk yükleme', annualRate: 0.31 })]);
     expect(response.text).not.toContain(other.officeId);
   });
 
-  it('değiştirme izni kimseye kendiliğinden verilmez (yönetici dahil); yalnız açık kayıtla görünür; okuma reddi ekranı kapatır', async () => {
+  it('değiştirme izni kimseye kendiliğinden verilmez (yönetici dahil); yalnız mali yetki sahibinde görünür; eski anahtar hak sağlamaz; okuma reddi ekranı kapatır', async () => {
     const w = await world();
     expect((await list(w.admin)).body.canChange).toBe(false);
     expect((await list(w.user)).body.canChange).toBe(false);
-    await grant(w.tenantId, w.user, RATE_CHANGE_KEY, 'ALLOW');
+    await grant(w.tenantId, w.user, 'interest.rates.change', 'ALLOW');
+    expect((await list(w.user)).body.canChange).toBe(false);
+    await appointFinanceManager(db, w.tenantId, w.user);
     expect((await list(w.user)).body.canChange).toBe(true);
     expect((await list(w.admin)).body.canChange).toBe(false);
     await grant(w.tenantId, w.user, RATE_READ_KEY, 'DENY');
@@ -76,9 +80,9 @@ describeDb('GET /interest-rates (gerçek HTTP + tek kullanımlık PostgreSQL)', 
     expect(denied.body.message).toContain('Faiz oranlarını görme izniniz kapatılmış');
   });
 
-  it('yazma ucu yoktur', async () => {
+  it('oran satırına doğrudan yazan uç yoktur', async () => {
     const w = await world();
-    await grant(w.tenantId, w.admin, RATE_CHANGE_KEY, 'ALLOW');
+    await appointFinanceManager(db, w.tenantId, w.admin);
     for (const method of ['post', 'put', 'patch', 'delete'] as const) {
       for (const path of ['/interest-rates', '/interest-rates/x', '/interest-engine/rates', '/interest-engine/rates/seed', '/interest-engine/rates/sync-tcmb']) {
         expect((await request(app.getHttpServer())[method](path).set('x-test-user-id', w.admin).send({})).status).toBe(404);

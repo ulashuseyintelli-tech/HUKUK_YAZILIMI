@@ -3,7 +3,8 @@ import { InterestStartDateProvenance } from '@prisma/client';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
 import { validateInterestAccrualState } from '../claim-item/interest-accrual-policy';
 import { normalizeInterestWriteIntent } from '../claim-item/interest-write-admission';
-import { parseClaimRateSchedule, type ClaimRateRow } from '../interest-engine/calc-prep/claim-rate-records';
+import { parseClaimRateSchedule, reference, type ClaimRateRow } from '../interest-engine/calc-prep/claim-rate-records';
+import { parseTtk1530Terms, type Ttk1530Terms } from '../interest-engine/calc-prep/ttk1530-terms';
 import { classifyClaimItemType } from '../interest-engine/classification/claim-item-classifier';
 import {
   EMPTY_ATTRIBUTION,
@@ -66,10 +67,18 @@ export interface OpeningRateScheduleInput {
   readonly rows?: readonly object[] | null;
 }
 
+/** Kalemin faiz türüne bağlı kaydı: TTK 1530 koşulları ya da ilamın yasal faizden başka türü yazdığı yer. */
+export interface OpeningInterestConditionInput {
+  readonly dueIndex: number;
+  readonly ttk1530Terms?: object | null;
+  readonly judgmentInterestSource?: string | null;
+}
+
 export interface OpeningClaimRequestsInput {
   readonly interestAccruals?: readonly OpeningInterestAccrualInput[] | null;
   readonly liabilitySelections?: readonly OpeningLiabilitySelectionInput[] | null;
   readonly rateSchedules?: readonly OpeningRateScheduleInput[] | null;
+  readonly interestConditions?: readonly OpeningInterestConditionInput[] | null;
 }
 
 export type OpeningDueInput = Pick<
@@ -130,6 +139,8 @@ export interface OpeningClaimPreviewItem {
     } | null;
     /** Onaya gidecek oran dönemleri; onaylanana kadar hesap kalemin tek oranıyla yapılır. Yazılmadıysa alan yoktur. */
     readonly onayBekleyecekOranlar?: readonly ClaimRateRow[];
+    /** Onaya gidecek TTK 1530 koşulu ya da ilam faiz kaynağı. Yazılmadıysa alan yoktur. */
+    readonly onayBekleyecekKosul?: 'TTK_1530' | 'ILAM_FAIZI';
   };
   readonly sorumluluk: {
     /** Dosya açılışında kalem seçimsiz oluşur. */
@@ -173,6 +184,8 @@ export interface OpeningClaimPreview {
   readonly onayaGidecekFaizBeyaniSayisi: number;
   readonly onayaGidecekSorumlulukSecimiSayisi: number;
   readonly onayaGidecekOranCizelgesiSayisi: number;
+  /** Yazılmadıysa alan yoktur. */
+  readonly onayaGidecekFaizKosuluSayisi?: number;
   readonly hatalar: readonly OpeningClaimPreviewError[];
   readonly uygulanabilir: boolean;
   /** Gösterilen girdinin özeti; dosya açılış isteği bu özetle gönderilir, girdi değiştiyse açılış reddedilir. */
@@ -233,7 +246,10 @@ export interface OpeningClaimPlan {
     }>;
   }>;
   readonly rateSchedules: ReadonlyArray<{ readonly dueIndex: number; readonly rows: readonly ClaimRateRow[] }>;
+  readonly interestConditions: ReadonlyArray<OpeningInterestCondition & { readonly dueIndex: number }>;
 }
+
+export type OpeningInterestCondition = { readonly ttk1530Terms: Ttk1530Terms } | { readonly judgmentInterestSource: string };
 
 /** Plandaki kişi başvurularını (`kimlik-ref:…`) kayıtlı borçlu kimliğine çevirir; önizleme özeti gösterilen girdinin özeti olarak kalır. */
 export function rebindOpeningClaimPlan(plan: OpeningClaimPlan, debtorIdByRef: ReadonlyMap<string, string>): OpeningClaimPlan {
@@ -406,6 +422,42 @@ export function evaluateOpeningClaimRequests(input: {
     }
   }
 
+  // ── Faiz türünün koşulları ──────────────────────────────────────────────────────────────────────────────────────
+  const conditionByDue = new Map<number, OpeningInterestCondition>();
+  for (const condition of input.requests?.interestConditions ?? []) {
+    const index = condition?.dueIndex;
+    const fail = (kod: string, mesaj: string, dueIndex: number | null = index) => errors.push({ kod, alan: 'FAIZ', dueIndex, debtorId: null, mesaj });
+    if (!validIndex(index, dues.length)) {
+      fail('DUE_INDEX_INVALID', 'Faiz koşulları geçerli bir alacak kalemine bağlı değil.', null);
+      continue;
+    }
+    if (conditionByDue.has(index)) {
+      fail('DUE_INDEX_DUPLICATE', 'Aynı kalem için birden çok faiz koşulu gönderilemez.');
+      continue;
+    }
+    const due = dues[index];
+    const hasType = due.interestAccrualStatus !== 'NO_INTEREST' && Boolean(due.interestTypeCode || due.interestType);
+    try {
+      if (condition.ttk1530Terms != null) {
+        if (!hasType || (due.interestTypeCode ?? due.interestType) !== 'TTK_1530') {
+          fail('INTEREST_CONDITION_TYPE_MISMATCH', 'TTK 1530 koşulları yalnız faiz türü TTK 1530 olan kaleme yazılır.');
+          continue;
+        }
+        const terms = parseTtk1530Terms(condition.ttk1530Terms);
+        if (terms) conditionByDue.set(index, { ttk1530Terms: terms });
+      } else {
+        const judgmentFee = itemTypes[index] === 'YARGILAMA_GIDERI' || (itemTypes[index] === 'ATTORNEY_FEE' && due.attorneyFeeBasis === 'JUDGMENT_AWARDED');
+        if (!hasType || !judgmentFee || due.interestTypeCode === 'LEGAL_3095') {
+          fail('INTEREST_CONDITION_TYPE_MISMATCH', 'İlamın faiz türünü yazdığı yer, yalnız yasal faizden başka tür seçilen ilam vekâlet ücretine ve yargılama giderine yazılır.');
+          continue;
+        }
+        conditionByDue.set(index, { judgmentInterestSource: reference(condition.judgmentInterestSource) });
+      }
+    } catch (error) {
+      fail('INTEREST_CONDITION_INVALID', `Faiz koşulları: ${messageOf(error)}`);
+    }
+  }
+
   // ── Sorumluluk seçimleri ────────────────────────────────────────────────────────────────────────────────────────
   const selectionByDue = new Map<number, NormalizedSelection>();
   for (const draft of input.requests?.liabilitySelections ?? []) {
@@ -537,6 +589,7 @@ export function evaluateOpeningClaimRequests(input: {
           ? { durum: 'ACCRUES', faizTuruKodu: accrual.interestTypeCode, baslangic: accrual.interestStartDate, dayanak: accrual.interestStartDateProvenance }
           : null,
         ...(scheduleByDue.has(index) ? { onayBekleyecekOranlar: scheduleByDue.get(index) } : {}),
+        ...(conditionByDue.has(index) ? { onayBekleyecekKosul: 'ttk1530Terms' in conditionByDue.get(index)! ? ('TTK_1530' as const) : ('ILAM_FAIZI' as const) } : {}),
       },
       sorumluluk: { acilisTuru: 'BELIRLENMEDI', onayBekleyecekSecim: pending },
     });
@@ -599,6 +652,7 @@ export function evaluateOpeningClaimRequests(input: {
         })),
       })),
     rateSchedules: [...scheduleByDue.entries()].sort(([a], [b]) => a - b).map(([dueIndex, rows]) => ({ dueIndex, rows })),
+    interestConditions: [...conditionByDue.entries()].sort(([a], [b]) => a - b).map(([dueIndex, condition]) => ({ dueIndex, ...condition })),
   };
 
   // Özet, kullanıcıya GÖSTERİLEN girdiyi bağlar: kalem türü / tutarı / faiz kaydı, borçlular ve doğrulanmış beyanlar.
@@ -619,6 +673,7 @@ export function evaluateOpeningClaimRequests(input: {
     interestAccruals: plan.interestAccruals,
     liabilitySelections: plan.liabilitySelections,
     ...(plan.rateSchedules.length > 0 ? { rateSchedules: plan.rateSchedules } : {}),
+    ...(plan.interestConditions.length > 0 ? { interestConditions: plan.interestConditions } : {}),
     errorCount: errors.length,
   });
 
@@ -632,6 +687,7 @@ export function evaluateOpeningClaimRequests(input: {
       onayaGidecekFaizBeyaniSayisi: plan.interestAccruals.length,
       onayaGidecekSorumlulukSecimiSayisi: plan.liabilitySelections.length,
       onayaGidecekOranCizelgesiSayisi: plan.rateSchedules.length,
+      ...(plan.interestConditions.length > 0 ? { onayaGidecekFaizKosuluSayisi: plan.interestConditions.length } : {}),
       hatalar: errors,
       uygulanabilir: errors.length === 0,
       onizlemeOzeti,
@@ -643,5 +699,5 @@ export function evaluateOpeningClaimRequests(input: {
 
 /** Açılış isteğinde beyan var mı (boş blok "beyan yok" sayılır). */
 export function hasOpeningClaimRequests(requests: OpeningClaimRequestsInput | null | undefined): boolean {
-  return (requests?.interestAccruals?.length ?? 0) > 0 || (requests?.liabilitySelections?.length ?? 0) > 0 || (requests?.rateSchedules?.length ?? 0) > 0;
+  return (requests?.interestAccruals?.length ?? 0) > 0 || (requests?.liabilitySelections?.length ?? 0) > 0 || (requests?.rateSchedules?.length ?? 0) > 0 || (requests?.interestConditions?.length ?? 0) > 0;
 }

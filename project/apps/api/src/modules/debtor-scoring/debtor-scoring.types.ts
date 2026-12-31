@@ -7,7 +7,7 @@
  * servis orkestrasyonu PR-2C'de gelir.
  *
  * Frozen kararlar: Case-level skor; polarite yüksek = KÖTÜ; ağırlıklar
- * 25/25/20/15/15; eksik veri = nötr puan + dataGaps + warnings (confidence alanı
+ * 25/25/20/15/15; borç hesaplanamadıysa skor YOK (S30-A); diğer eksik veri = nötr puan + dataGaps + warnings (confidence alanı
  * YOK); LEGAL_DEADLINE v1'de daima DATA_GAP; cross-case aggregate YOK.
  */
 
@@ -27,8 +27,8 @@ export interface FactorContribution {
   factorCode: FactorCode;
   /** Faktörün kullandığı ham girdi özeti — explainability için. */
   rawInput: Record<string, unknown>;
-  /** Bu faktörün skora kattığı puan (yüksek = riski ARTIRIR). */
-  points: number;
+  /** Bu faktörün skora kattığı puan (yüksek = riski ARTIRIR). Borç hesaplanamadıysa null (S30-A). */
+  points: number | null;
   /** Faktörün v1 ağırlığı (M1: 25/25/20/15/15; LEGAL_DEADLINE 0). */
   maxPoints: number;
   direction: FactorDirection;
@@ -37,7 +37,6 @@ export interface FactorContribution {
 
 export type InputSource =
   | "BALANCE_AUTHORITY"
-  | "CONFIRMED_FILTER_FALLBACK"
   | "CASE_DEBTOR_FIELDS"
   | "TEBLIGAT"
   | "CASE"
@@ -68,10 +67,10 @@ export interface DataGap {
 }
 
 export interface DebtorScoringResult {
-  /** 0-100, yüksek = KÖTÜ (D1). Clamp'lidir. */
-  score: number;
+  /** 0-100, yüksek = KÖTÜ (D1). Clamp'lidir. Borç hesaplanamadıysa null: puan uydurulmaz (S30-A). */
+  score: number | null;
   /** LOW 0-24 · MEDIUM 25-49 · HIGH 50-74 · CRITICAL 75-100. */
-  scoreBand: ScoreBand;
+  scoreBand: ScoreBand | null;
   /** Formül versiyonu — formül değişiminde artar; shadow ayrımının anahtarı. */
   calculationVersion: string;
   factorBreakdown: FactorContribution[];
@@ -115,8 +114,8 @@ export type WorkflowStageSignal =
   | "SUSPENDED";
 
 export interface ScoringFinancialInput {
-  source: "BALANCE_AUTHORITY" | "CONFIRMED_FILTER_FALLBACK" | "NOT_AVAILABLE";
-  /** Kanonik kalan borç (balance authority ya da fallback). Bilinmiyorsa null. */
+  source: "BALANCE_AUTHORITY" | "NOT_AVAILABLE";
+  /** Hesap motorunun kalan borcu. Bilinmiyorsa null. */
   outstandingTotal: number | null;
   /** Yalnız CONFIRMED / kanonik ödemeler toplamı. Bilinmiyorsa null. */
   confirmedPaidTotal: number | null;

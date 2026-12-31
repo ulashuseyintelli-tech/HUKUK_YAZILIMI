@@ -1,6 +1,15 @@
 import { AutomationService } from "./automation.service";
 import { withCaseOrderTransaction } from "../../common/__tests__/case-order-prisma.mock";
 
+/** Hesap motorunun borcu: 100.000 TL. Ödenen pay yalnız CONFIRMED tahsilattan gelir; motorun kendisi risk-score-uncomputed-debt testindedir. */
+jest.mock("../policy-engine/case-debt-metrics", () => ({
+  readComputedCaseDebt: jest.fn(async (db: any) => {
+    const row = (await db.case.findMany())[0];
+    const paid = (row.collections ?? []).filter((c: any) => c.status === "CONFIRMED").reduce((sum: number, c: any) => sum + c.amount, 0);
+    return { metrics: { totalDebtAmount: 100000, collectedAmount: paid, remainingDebt: 100000 - paid, collectionRate: paid / 1000 } };
+  }),
+}));
+
 /**
  * COLLECTION-STATUS-FILTER-HOTFIX — AutomationService.
  *

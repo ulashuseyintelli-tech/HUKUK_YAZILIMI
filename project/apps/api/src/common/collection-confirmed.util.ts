@@ -77,10 +77,8 @@ export function debtSideAmount(collection: ConvertibleCollection, caseCurrency: 
  */
 /// <remarks>
 /// Çağrıldığı yerler:
-///  - RiskService.calculateCollectionScore()
-///  - AutomationService.calculateRiskScore()
 ///  - FactStoreService.getComputedMetrics()
-///  - AiService.getRuleBasedPrediction()
+///  - WorkflowEngine.buildContext()
 /// </remarks>
 export function sumConfirmedInCaseCurrency<T extends CollectionStatusLike & ConvertibleCollection>(
   collections: readonly T[] | null | undefined,

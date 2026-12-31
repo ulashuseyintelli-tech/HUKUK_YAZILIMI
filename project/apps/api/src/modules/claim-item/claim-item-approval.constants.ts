@@ -31,6 +31,12 @@ export const CLAIM_ITEM_HIGH_IMPACT_USER_FIELDS = [
   // Kaynağı yazılı oran çizelgesi ve farklı para birimindeki ödemenin kuru: faizi / bakiyeyi değiştirir → onaylı yol.
   'interestRateSchedule',
   'paymentConversions',
+  // TTK m.1530 faizinin koşulları ve en erken başlangıcı: faizi değiştirir → onaylı yol.
+  'ttk1530Terms',
+  // Avukatın iki faiz hesabı arasındaki gerekçeli seçimi: faizi değiştirir → onaylı yol.
+  'interestChoice',
+  // İlam fer'isine yasal faizden başka tür yazan hüküm fıkrası: faizi değiştirir → onaylı yol.
+  'judgmentInterestSource',
   // Masraf / yan alacağın borca girdiği gün ve dayanağı: ödeme mahsubunu değiştirir → onaylı yol.
   'issueDate',
   'issueDateSource',

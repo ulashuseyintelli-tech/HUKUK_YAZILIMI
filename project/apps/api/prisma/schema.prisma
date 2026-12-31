@@ -6526,6 +6526,12 @@ model ClaimItem {
   // kur kaydı. Biçim ve kural: interest-engine/calc-prep/claim-rate-records.ts. Yazım yalnız onaylı kalem değişikliğiyle.
   interestRateSchedule Json?
   paymentConversions   Json?
+  // TTK m.1530 faizinin koşul kaydı (tek nesne). Biçim ve kural: interest-engine/calc-prep/ttk1530-terms.ts. Aynı onaylı yol.
+  ttk1530Terms         Json?
+  // Avukatın iki faiz hesabı arasındaki gerekçeli seçimi (S23). Biçim ve kural: interest-engine/calc-prep/interest-choice.ts. Aynı onaylı yol.
+  interestChoice       Json?
+  // İlam vekâlet ücreti / yargılama giderine yasal faizden başka tür yazan hüküm fıkrası. Boşsa o türle hesap yapılmaz.
+  judgmentInterestSource String?
 
   // Vekâlet ücretinin hukuki kaynağı (owner K1, 13.11.2026). YALNIZ itemType=ATTORNEY_FEE kalemde dolu olabilir
   // (DB CHECK kısıtı). NULL = bilinmiyor: açıklama / etiket / belge türünden ÇIKARIM yapılmaz, eski kayıtlar
@@ -9446,6 +9452,16 @@ model RateSchedule {
   status             String? // DOGRULANDI | YERINE_GECILDI
   supersededById     String? // Yerine geçen satır; eski satırın oranı ve dönemi değişmez
 
+  // S3-B, S29: satır yalnız onaylanmış adaydan yazılır. approvedById boşsa satır hesaba girmez (rates/rate-selection.ts).
+  // Onayla yazılan satırın değeri değiştirilemez, satır silinemez (veritabanı tetiği).
+  calculationMethod String? // RateCalculationMethod
+  sourceDocumentId  String? // RateSourceDocument.id
+  proposalId        String? // RateProposal.id
+  approvedById      String?
+  approvedAt        DateTime?
+  previousRateId    String? // Yerine geçtiği önceki sürüm
+  changeReason      String?
+
   tenant Office @relation(fields: [tenantId], references: [id])
 
   // Migration ayrıca kısmi tekil dizin kurar: (tenantId, interestType, validFrom) WHERE status = 'DOGRULANDI'
@@ -9477,6 +9493,61 @@ model RateScheduleHistory {
   @@index([tenantId, interestType, createdAt])
   @@index([rateId])
   @@map("rate_schedule_history")
+}
+
+// Resmî oranın kaynak belgesi; yalnız eklenir (veritabanı tetiği).
+model RateSourceDocument {
+  id        String   @id @default(cuid())
+  tenantId  String // Office.id
+  fileName  String
+  mimeType  String
+  sha256    String
+  sizeBytes Int
+  content   Bytes
+  sourceUrl String?
+  addedBy   String // kullanıcı kimliği ya da işlem adı
+  createdAt DateTime @default(now())
+
+  proposals RateProposal[]
+
+  @@unique([tenantId, sha256])
+  @@map("rate_source_document")
+}
+
+// Onay bekleyen ve karara bağlanmış resmî oran adayları. İçerik değişmez, satır silinmez (veritabanı tetiği).
+// Oran türlerinde onay rate_schedule'a yeni satır yazar; asgari giderimde onaylı adayın kendisi yürürlükteki sürümdür.
+model RateProposal {
+  id                 String    @id @default(cuid())
+  tenantId           String // Office.id
+  kind               String // InterestTypeCode ya da TTK_1530_ASGARI_GIDERIM
+  validFrom          DateTime
+  validTo            DateTime
+  annualRate         Decimal?  @db.Decimal(10, 6)
+  amount             Decimal?  @db.Decimal(18, 2) // TL; yalnız asgari giderim
+  source             String
+  sourceRef          String
+  sourceUrl          String
+  gazetteDate        DateTime?
+  gazetteNumber      String?
+  verifiedAt         DateTime
+  verificationMethod String
+  calculationMethod  String
+  sourceDocumentId   String?
+  previousVersionId  String? // Yerine geçeceği kayıt (oran satırı ya da onaylı tutar)
+  origin             String // ELLE | KAYITLI_TARIHCE | RESMI_KAYNAK_DENETIMI
+  preparedBy         String
+  preparedReason     String
+  createdAt          DateTime  @default(now())
+  status             String    @default("BEKLIYOR") // BEKLIYOR | ONAYLANDI | REDDEDILDI | GECERSIZ | YERINE_GECILDI
+  decidedById        String?
+  decidedAt          DateTime?
+  decisionReason     String?
+  supersededById     String?
+
+  sourceDocument RateSourceDocument? @relation(fields: [sourceDocumentId], references: [id])
+
+  @@index([tenantId, kind, status, validFrom])
+  @@map("rate_proposal")
 }
 
 // Faiz Hesaplama Logu

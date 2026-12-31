@@ -4,9 +4,11 @@
  * - TBK m.88 (akdi faiz, kanuni oranın bir buçuk katı) ve m.120 (temerrüt, iki katı): karşılaştırma borcun doğduğu gündeki
  *   kanuni orandır. Dosyada işin ticari olup olmadığı kayıtlı değildir; metin bunu açıkça söyler.
  * - TTK m.1530 oranı o gün geçerli avans oranının altındaysa ve alacağın niteliği doğrulanmalıysa.
- * - Yazılı akdi oran seçilen türün oranından düşük olduğu için uygulanmamışsa; akdi ve temerrüt dönemleri çakışıyorsa.
+ * - Yazılı akdi oran seçilen türün oranından düşük olduğu için uygulanmamışsa; akdi dönem bittikten sonra işleyen oran akdi
+ *   orandan düşükse (3095 m.2/3). Akdi ve temerrüt dönemlerinin çakışması hesabı durdurur (`contractPeriodOverlap`).
  * - Yazılı temerrüt oranı varken başka tür seçilmişse; temerrüt oranı yazılı değilken akdi oran o günkü kanuni oranın
  *   altındaysa; döviz alacağında TL faiz türünün adı seçilmişse.
+ * - Kanuni faiz 7589 sayılı Kanunun yürürlüğünü (31.07.2026) aşıyorsa geçiş istisnaları (3095 geçici m.1).
  * - Banka yazısı oranı faiz başlangıcından işleyen bir yıllık dönemin ortasında değişiyorsa (3095 m.4/a).
  *
  * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance() → motor çağrısından önce.</remarks>
@@ -15,15 +17,17 @@ import { rateToPercent, requiresFixedRate } from '@shared/types';
 import type { RateEntry } from '../rates/rate-entry.entity';
 import { InterestTypeCode, type ClaimBucket } from '../types/domain.types';
 import { midYearRateChange } from './claim-rate-records';
+import { contractRates, writtenRateDeclared } from './interest-choice';
+import { MAX_PAYMENT_TERM_DAYS, paymentTermDays } from './ttk1530-terms';
 import { rateAppliesToCurrency } from '../rates/rate-provider.service';
 import { rateRowOn } from '../rates/rate-selection';
-import { accrualPeriodOf, buildRateLine } from './rate-coverage';
+import { accrualPeriodOf, buildRateLine, closedContractPeriod } from './rate-coverage';
 
 export interface RateWarning {
   claimItemId: string;
   currency: string;
   code: 'CONTRACT_RATE_ABOVE_LIMIT' | 'CONTRACT_RATE_LIMIT_NOT_CHECKED' | 'TTK_1530_BELOW_AVANS' | 'TTK_1530_NATURE_UNCONFIRMED' | 'BANK_RATE_CHANGED_MID_YEAR'
-    | 'CONTRACT_DEFAULT_RATE_NOT_APPLIED' | 'CONTRACT_RATE_NOT_APPLIED' | 'CONTRACT_RATE_PERIODS_OVERLAP' | 'CONTRACT_RATE_BELOW_LEGAL' | 'FX_TYPE_NAME_MISMATCH';
+    | 'CONTRACT_DEFAULT_RATE_NOT_APPLIED' | 'CONTRACT_RATE_NOT_APPLIED' | 'CONTRACT_RATE_FLOOR_AFTER_PERIOD' | 'CONTRACT_RATE_BELOW_LEGAL' | 'FX_TYPE_NAME_MISMATCH' | 'LEGAL_RATE_TRANSITION' | 'TTK_1530_LONG_TERM' | 'INTEREST_CHOICE_RECORDED';
   message: string;
 }
 
@@ -36,14 +40,14 @@ export interface ComparisonNeed {
 
 const percent = (rate: number): string => `%${Number(rateToPercent(rate).toFixed(4)).toString().replace('.', ',')}`;
 const trDate = (iso: string): string => iso.split('-').reverse().join('.');
-/** Formda yazılan tek oranın akdi faiz mi temerrüt faizi mi olduğu kayıtlı değildir (`TEK`). */
-const contractRates = (bucket: ClaimBucket): Array<{ kind: 'AKDI' | 'TEMERRUT' | 'TEK'; annualRate: number }> => {
-  const rows = (bucket.rateSchedule ?? []).flatMap((row) => (row.kind === 'DOVIZ_BANKA' ? [] : [{ kind: row.kind, annualRate: row.annualRate }]));
-  if (rows.length > 0) return rows;
-  return requiresFixedRate(bucket.interestType) && bucket.fixedRate !== undefined ? [{ kind: 'TEK', annualRate: bucket.fixedRate }] : [];
-};
 const LIMIT_NOTE =
-  'İş ticari değilse sınır uygulanır; kredi kartı borcunda bu sınırlar yerine 5464 sayılı Kanun m.26 geçerlidir. Oran kendiliğinden düşürülmedi, avukat incelemesi gerekir.';
+  'İş ticari değilse sınır uygulanır; kredi kartı borcunda bu sınırlar yerine 5464 sayılı Kanun m.26 geçerlidir. Oran kendiliğinden düşürülmedi; alacak kalemindeki "Faiz karşılaştırması" iki tutarı gösterir ve gerekçeli seçim ister.';
+/** 7589 sayılı Kanun m.10 ve m.26: 3095 m.1'in yeni hâli yayım gününde yürürlüğe girdi (RG 31.07.2026, 33326). */
+export const LEGAL_RATE_CHANGE_DAY = '2026-07-31';
+const TRANSITION_NOTE =
+  'Kanuni faiz 31.07.2026 gününden önce eski, bu günden itibaren yeni oranla dönem dönem hesaplandı (7589 sayılı Kanun m.10 ve m.26; 3095 sayılı Kanun geçici m.1). ' +
+  'Alacak 31.07.2026 gününden önce anlaşmayla ödeme planına bağlandıysa anlaşma günündeki oran istenir; borçlu plana uymadıysa bu istisna kalkar. ' +
+  'Bu istisnanın 2026 değişikliğine uygulandığını gösteren bir karar bulunamadı. Dosyada ödeme planı ya da oranı ayrıca belirleyen sözleşme varsa oranı avukat belirlemelidir; hesap istisnayı kendiliğinden uygulamaz.';
 const checked = (bucket: ClaimBucket): boolean => !bucket.nonAccruing && bucket.currency === 'TRY';
 
 /** Sözleşme türünde temerrüt oranı ayrıca yazılı değilse akdi oran kanuni oranla karşılaştırılır. */
@@ -64,6 +68,28 @@ export function comparisonNeeds(buckets: readonly ClaimBucket[], bornOn: (id: st
     return needs;
   });
 }
+
+/**
+ * Bitişi yazılı akdi dönemin temerrüt dönemiyle çakıştığı ilk aralık (iki uç dahil); aynı güne iki oran yazılmıştır ve
+ * hangisinin geçerli olduğu bilinmez. Bitişi yazılmamış akdi satır çakışma sayılmaz: temerrüt başlayınca yerini temerrüt
+ * oranına bırakır.
+ *
+ * <remarks>Çağrıldığı yerler: checkPrincipalRecords(), CaseBalanceService.computeCaseBalance() (yan alacaklar).</remarks>
+ */
+export function contractPeriodOverlap(bucket: ClaimBucket, asOfDate: string): { from: string; to: string } | null {
+  if (bucket.nonAccruing || !requiresFixedRate(bucket.interestType)) return null;
+  const { start, end } = accrualPeriodOf(bucket, asOfDate);
+  const rows = bucket.rateSchedule ?? [];
+  const defaults = rows.filter((row) => row.kind === 'TEMERRUT');
+  return rows
+    .flatMap(({ kind, validFrom, validTo }) => (kind !== 'AKDI' || !validTo ? [] : defaults.map((row) => ({
+      from: [start, validFrom, row.validFrom].sort()[2], to: row.validTo && row.validTo < validTo ? row.validTo : validTo,
+    }))))
+    .find(({ from, to }) => from <= to && from < end) ?? null;
+}
+
+export const overlapMessage = ({ from, to }: { from: string; to: string }): string =>
+  `Akdi faiz ile temerrüt faizi dönemleri çakışıyor (${trDate(from)}–${trDate(to)}); aynı güne iki oran yazılmış. Temerrüt gününü ve oran çizelgesindeki satırların tarihlerini düzeltin.`;
 
 export function rateWarnings(
   buckets: readonly ClaimBucket[],
@@ -90,7 +116,11 @@ export function rateWarnings(
     }
     if (!checked(bucket)) continue;
 
-    const agreed = contractRates(bucket);
+    if (bucket.interestType === InterestTypeCode.LEGAL_3095 && start < LEGAL_RATE_CHANGE_DAY && end > LEGAL_RATE_CHANGE_DAY) add('LEGAL_RATE_TRANSITION', TRANSITION_NOTE);
+
+    // Tek oranın türü avukat seçiminde yazılıysa sınır o türe göre ölçülür
+    const rateKind = bucket.interestChoice?.rateKind;
+    const agreed = contractRates(bucket).map((row) => (row.kind === 'TEK' && rateKind ? { ...row, kind: rateKind } : row));
     const legalRates = comparison.filter((rate) => rate.interestType === InterestTypeCode.LEGAL_3095);
     const defaults = agreed.filter((row) => row.kind === 'TEMERRUT').map((row) => row.annualRate);
     if (defaults.length > 0 && !requiresFixedRate(bucket.interestType)) {
@@ -105,15 +135,10 @@ export function rateWarnings(
         add('CONTRACT_RATE_NOT_APPLIED', `Sözleşmede akdi faiz oranı yazılı (${percent(skipped.row.annualRate)}) ama ${trDate(skipped.day)} gününden itibaren seçilen türün daha yüksek oranı (${percent(skipped.piece.annualRate)}) uygulandı. Bu günler temerrütten önceyse faiz başlangıcını, türünü ve oranını kontrol edin; oran değiştirilmedi, avukat incelemesi gerekir.`);
       }
     }
-    if (requiresFixedRate(bucket.interestType)) {
-      const defaultRows = (bucket.rateSchedule ?? []).filter((row) => row.kind === 'TEMERRUT');
-      // Bitişi yazılmamış akdi satır çakışma sayılmaz: temerrüt başlayınca yerini temerrüt oranına bırakır
-      const [shared] = contractRows.flatMap(({ validFrom, validTo }) => (validTo === null || validTo === undefined ? [] : defaultRows.map((row) => ({
-        from: [start, validFrom, row.validFrom].sort()[2], to: row.validTo && row.validTo < validTo ? row.validTo : validTo,
-      })))).filter(({ from, to }) => from <= to && from < end);
-      if (shared) {
-        add('CONTRACT_RATE_PERIODS_OVERLAP', `Akdi faiz ile temerrüt faizi dönemleri çakışıyor (${trDate(shared.from)}–${trDate(shared.to)}). Bu günlerde yalnız temerrüt oranı uygulandı; temerrüt gününü ve satırların tarihlerini düzeltin.`);
-      }
+    const lastRow = [...closedContractPeriod(bucket)].sort((a, b) => a.validFrom.localeCompare(b.validFrom)).pop();
+    const below = lastRow && pieces.find((piece) => piece.from > (lastRow.validTo as string) && piece.annualRate < lastRow.annualRate);
+    if (lastRow && below) {
+      add('CONTRACT_RATE_FLOOR_AFTER_PERIOD', `Akdi faiz (${percent(lastRow.annualRate)}) ${trDate(lastRow.validTo as string)} gününde bitiyor; ${trDate(below.from)} gününden itibaren seçilen türün daha düşük oranı (${percent(below.annualRate)}) uygulandı. Sözleşmede ayrı temerrüt oranı yoksa temerrüt faizi akdi faizden az olamaz (3095 sayılı Kanun m.2/3); akdi oranın sürmesi isteniyorsa oran çizelgesinde bitiş gününü boş bırakın.`);
     }
     if (belowLegalChecked(bucket) && agreed.length > 0) {
       const cuts = [...new Set([...pieces.map((piece) => piece.from), ...legalRates.map((row) => row.validFrom).filter((from) => from > start && from < end)])].sort();
@@ -123,7 +148,9 @@ export function rateWarnings(
         add('CONTRACT_RATE_BELOW_LEGAL', `Yazılı sözleşme oranı (${percent(lower.own.annualRate)}) ${trDate(lower.day)} gününde kanuni faiz oranının (${percent(lower.legal.annualRate)}) altında ve ayrı bir temerrüt oranı yazılı değil. Bu oran temerrüt için kararlaştırılmadıysa kanuni faiz istenebilir; oran değiştirilmedi.`);
       }
     }
-    if (agreed.length > 0) {
+    if (agreed.length > 0 && writtenRateDeclared(bucket)) {
+      add('INTEREST_CHOICE_RECORDED', 'Sözleşme oranı, işin iki tarafın da ticari işletmesiyle ilgili olduğu beyanına dayanan avukat seçimiyle uygulandı (TTK m.8/1). Türk Borçlar Kanunu m.88 ve m.120 sınırının ticari işte de uygulandığını söyleyen Yargıtay kararı vardır (6. HD, 25.02.2015, E. 2015/1512, K. 2015/1793).');
+    } else if (agreed.length > 0) {
       const day = bornOn(bucket.id) ?? bucket.startDate;
       const legal = rateRowOn(day, legalRates);
       if (!legal) {
@@ -152,7 +179,13 @@ export function rateWarnings(
     }
 
     if (bucket.interestType === InterestTypeCode.TTK_1530) {
-      add('TTK_1530_NATURE_UNCONFIRMED', 'TTK m.1530 temerrüt faizi seçildi; alacağın bu maddeye giren mal ya da hizmet tedarikinden doğduğunu doğrulayın (hizmet ve eser sözleşmesinde uygulanması tartışmalıdır).');
+      if (bucket.ttk1530?.subject !== 'MAL') add('TTK_1530_NATURE_UNCONFIRMED', 'TTK m.1530 temerrüt faizi seçildi; alacağın bu maddeye giren mal ya da hizmet tedarikinden doğduğunu doğrulayın (hizmet ve eser sözleşmesinde uygulanması tartışmalıdır).');
+      const terms = bucket.ttk1530;
+      if (terms?.basis === 'ODEME_SURESI') {
+        const term = paymentTermDays(terms);
+        if (term === null) add('TTK_1530_LONG_TERM', 'Ödeme süresinin sayıldığı gün kayıtlı değil; altmış günlük sınır (TTK m.1530/5) denetlenemedi. TTK 1530 koşullarına fatura, teslim ya da kabul gününü yazın.');
+        else if (term > MAX_PAYMENT_TERM_DAYS) add('TTK_1530_LONG_TERM', `Ödeme süresi ${term} gün; altmış günü aşan süre, TTK m.1530/5 istisnasının koşulları beyan edildiği için uygulandı.`);
+      }
       const avans = comparison.filter((rate) => rate.interestType === InterestTypeCode.COMMERCIAL_AVANS_3095_2_2);
       const cuts = [...new Set([...pieces.map((piece) => piece.from), ...avans.map((row) => row.validFrom).filter((from) => from > start && from < end)])].sort();
       const lower = cuts.find((day) => {
@@ -160,7 +193,11 @@ export function rateWarnings(
         const other = rateRowOn(day, avans);
         return own && other && own.annualRate < other.annualRate;
       });
-      if (lower) add('TTK_1530_BELOW_AVANS', `TTK m.1530 oranı ${trDate(lower)} gününden itibaren avans faizi oranının altında; avans faizi istenmesi alacaklı lehine olabilir.`);
+      if (lower && bucket.interestChoice?.chosen === 'TTK_1530') {
+        add('INTEREST_CHOICE_RECORDED', `TTK m.1530 oranı ${trDate(lower)} gününden itibaren avans faizi oranının altında; avukat TTK m.1530 oranını gerekçesiyle seçti.`);
+      } else if (lower) {
+        add('TTK_1530_BELOW_AVANS', `TTK m.1530 oranı ${trDate(lower)} gününden itibaren avans faizi oranının altında; avans faizi istenmesi alacaklı lehine olabilir. Alacak kalemindeki "Faiz karşılaştırması" iki tutarı ve farkı gösterir.`);
+      }
     }
   }
   return out;

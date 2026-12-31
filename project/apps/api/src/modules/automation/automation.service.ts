@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, InternalServerErrorException, Logger, NotFoundException } from "@nestjs/common";
+import { ForbiddenException, Injectable, InternalServerErrorException, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { Cron, CronExpression } from "@nestjs/schedule";
 import { PrismaService } from "../../prisma/prisma.service";
 import { writeCaseInOrder } from "@/common/case-task-order";
@@ -7,7 +7,9 @@ import { WorkflowEngine } from "./workflow-engine.service";
 import { PoaExpiryDeliveryService } from "./poa-expiry-delivery.service";
 import { DebtorCrossCaseNotificationService } from "../debtor/debtor-cross-case-notification.service";
 import { CaseStatus, WorkflowStage, NotificationStatus, LegalCaseStatus, PoaStatus, Prisma } from "@prisma/client";
-import { filterConfirmedCollections, DEBT_SIDE_LEDGER, sumConfirmedInCaseCurrency } from "../../common/collection-confirmed.util";
+import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
+import { readComputedCaseDebt } from "../policy-engine/case-debt-metrics";
+import { filterConfirmedCollections } from "../../common/collection-confirmed.util";
 import { SCHEDULER_TIMEZONE } from "../../common/scheduler-timezone";
 import { reportCronJobFailure } from "../../common/cron-failure-reporting";
 import { runWithOverlapGuard } from "../../common/scheduler-overlap-guard";
@@ -39,7 +41,9 @@ export class AutomationService {
     private workflowEngine: WorkflowEngine,
     private poaExpiryDeliveryService: PoaExpiryDeliveryService,
     private debtorCrossCaseNotificationService: DebtorCrossCaseNotificationService,
-    private errorReporter: IntegrationErrorReporter
+    private errorReporter: IntegrationErrorReporter,
+    // Gece puanlamasının dayandığı borç; yoksa puan yazılmaz.
+    @Optional() private readonly caseBalance?: CaseBalanceService,
   ) {}
 
   // Her 5 dakikada bir çalışan ana kontrol döngüsü (C.20)
@@ -335,7 +339,7 @@ export class AutomationService {
         const activeCases = await this.prisma.case.findMany({
           where: { tenant: ACTIVE_TENANT_WHERE, status: CaseStatus.ACTIVE },
           include: {
-            collections: { include: { ledgerEntries: DEBT_SIDE_LEDGER } },
+            collections: true,
             debtors: {
               include: {
                 debtor: { include: { assets: true } },
@@ -345,19 +349,24 @@ export class AutomationService {
         });
 
         for (const caseData of activeCases) {
-          const riskScore = this.calculateRiskScore(caseData);
+          // S30-A: borç hesaplanamıyorsa puan boş yazılır (eski puan da kalmaz) ve rapor üretilmez.
+          const debt = await readComputedCaseDebt(this.prisma, this.caseBalance, { tenantId: caseData.tenantId, caseId: caseData.id });
+          const rate = debt.metrics.collectionRate;
+          const riskScore = rate === undefined ? null : this.calculateRiskScore(caseData, rate / 100);
 
           await writeCaseInOrder(this.prisma, [caseData.id], this.prisma.case.update({
             where: { id: caseData.id },
             data: { riskScore },
           }));
 
+          if (riskScore === null) continue;
+
           // Risk raporu oluştur
           await this.prisma.riskReport.create({
             data: {
               caseId: caseData.id,
               overallScore: riskScore,
-              collectionProb: this.calculateCollectionProbability(caseData),
+              collectionProb: Math.max(0, 100 - riskScore),
               recommendedAction: this.getRecommendedAction(riskScore),
               factors: this.getRiskFactors(caseData),
             },
@@ -376,7 +385,7 @@ export class AutomationService {
   }
 
   // Risk skoru hesaplama (0-100)
-  private calculateRiskScore(caseData: any): number {
+  private calculateRiskScore(caseData: any, collectionRate: number): number {
     let score = 50; // Başlangıç skoru
 
     // Borçlu varlıkları
@@ -387,13 +396,8 @@ export class AutomationService {
     if (totalAssets > 0) score -= 10;
     if (totalAssets > 3) score -= 10;
 
-    // Tahsilat durumu (yalnız CONFIRMED tahsilat sayılır)
-    const totalCollected = sumConfirmedInCaseCurrency(caseData.collections, caseData.currency);
-    const totalDebt = Number(caseData.principalAmount || 0);
-    if (totalDebt > 0 && totalCollected !== null) {
-      const collectionRate = totalCollected / totalDebt;
-      score -= Math.floor(collectionRate * 30);
-    }
+    // Tahsilat durumu: hesap motorunun toplam borcuna göre ödenen pay
+    score -= Math.floor(collectionRate * 30);
 
     // Dosya yaşı
     const daysSinceStart = Math.floor(
@@ -407,12 +411,6 @@ export class AutomationService {
     if (caseData.workflowStage === WorkflowStage.SEIZURE) score -= 5;
 
     return Math.max(0, Math.min(100, score));
-  }
-
-  // Tahsilat olasılığı hesaplama
-  private calculateCollectionProbability(caseData: any): number {
-    const riskScore = this.calculateRiskScore(caseData);
-    return Math.max(0, 100 - riskScore);
   }
 
   // Önerilen işlem

@@ -4,7 +4,7 @@ import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException,
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { OfficeApprovalExecutionStatus, OfficeApprovalStatus, PrismaClient } from '@prisma/client';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { approvedDueIdOf } from '../../../../test/due-create-approval-fixture';
 import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
@@ -504,6 +504,72 @@ describeWithDisposableDb('Due ekleme iki kişi onayına tabidir — HTTP + gerç
       // Kalem türünü değiştiren tür (asıl alacak → masraf) onay talebi AÇMAZ: mevcut 409 + kalem ekranı yönlendirmesi.
       const reaching = await patch(path, f.yetkili.userId, { type: 'EXPENSE' });
       expect([reaching.status, reaching.body.code]).toEqual([409, 'DUE_CHANGE_REQUIRES_CLAIM_ITEM_APPROVAL']);
+    });
+  });
+
+  describe('S26. TTK m.1530/7 asgari giderim — tutar onaylı ilandan, ayrı kalem', () => {
+    const YOL = (f: Fixture) => `${f.duesPath}/minimum-recovery`;
+    const KOSUL = { commercialEnterprises: true, creditorPerformed: true, subject: 'MAL', basis: 'ODEME_SURESI', basisDate: '2025-01-15', sourceReference: 'Sentetik sözleşme' };
+
+    async function alacak(f: Fixture, terms: unknown = KOSUL) {
+      return prisma.claimItem.create({
+        data: {
+          tenantId: f.tenantId, caseId: f.caseId, itemType: 'PRINCIPAL', amount: 1000, originalAmount: 1000, demandedAmount: 1000, currency: 'TRY', status: 'ACTIVE',
+          interestTypeCode: 'TTK_1530', interestAccrualStatus: 'ACCRUES', interestStartDate: new Date('2025-01-16T00:00:00.000Z'), interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE',
+          ...(terms ? { ttk1530Terms: terms as any } : {}),
+        } as never,
+      });
+    }
+    async function onayliTutar(f: Fixture, year: number, status = 'ONAYLANDI') {
+      const office = await prisma.office.findUniqueOrThrow({ where: { tenantId: f.tenantId } });
+      const icerik = Buffer.from(randomUUID());
+      const belge = await prisma.rateSourceDocument.create({
+        data: { tenantId: office.id, fileName: 'sentetik.pdf', mimeType: 'application/pdf', sha256: createHash('sha256').update(icerik).digest('hex'), sizeBytes: icerik.length, content: icerik, addedBy: f.onayci.userId },
+      });
+      await prisma.rateProposal.create({
+        data: {
+          sourceDocumentId: belge.id, tenantId: office.id, kind: 'TTK_1530_ASGARI_GIDERIM', validFrom: new Date(`${year}-01-01T00:00:00.000Z`), validTo: new Date(`${year}-12-31T00:00:00.000Z`), amount: '777.43',
+          source: 'RESMI_GAZETE', sourceRef: 'Sentetik ilan', sourceUrl: 'https://example.test/ilan', verifiedAt: new Date(), verificationMethod: 'Sentetik', calculationMethod: 'Sentetik',
+          origin: 'ELLE', preparedBy: f.onayci.userId, preparedReason: 'Sentetik', status, decidedById: f.onayci.userId, decidedAt: new Date(), decisionReason: 'Sentetik',
+        },
+      });
+    }
+
+    it('onaylı tutar ikinci kişinin onayıyla ayrı kalem olur; istemcinin tutarı kabul edilmez; ikinci kez istenmez', async () => {
+      const f = await fixture('giderim');
+      const claim = await alacak(f);
+      await onayliTutar(f, 2025);
+      expect((await post(YOL(f), f.yetkili.userId, { claimItemId: claim.id, year: 2025, amount: 9999 })).status).toBe(400);
+
+      const id = await requestId(await post(YOL(f), f.yetkili.userId, { claimItemId: claim.id, year: 2025 }));
+      expect((await rows(f)).dues).toHaveLength(0);
+      const pending = await post(YOL(f), f.yetkili.userId, { claimItemId: claim.id, year: 2025 });
+      expect([pending.status, pending.body.code]).toEqual([409, 'MINIMUM_RECOVERY_ALREADY_REQUESTED']);
+
+      await approvals.approve(id, f.onayci.userId);
+      const { dues, claims } = await rows(f);
+      expect(dues.map((due) => [due.type, Number(due.amount)])).toEqual([['TAZMINAT', 777.43]]);
+      expect(claims.filter((row) => row.id !== claim.id).map((row) => [row.itemType, Number(row.amount), row.currency, row.interestTypeCode])).toEqual([['PENALTY', 777.43, 'TRY', null]]);
+      expect((await post(YOL(f), f.yetkili.userId, { claimItemId: claim.id, year: 2025 })).body.message).toContain('zaten yazılmış');
+    });
+
+    it('onaysız tutar, koşulsuz alacak, gecikmeden önceki yıl ve yetkisiz hesap talep açamaz', async () => {
+      const f = await fixture('giderimret');
+      const claim = await alacak(f);
+      await onayliTutar(f, 2025, 'BEKLIYOR');
+      await onayliTutar(f, 2024);
+      const message = async (claimItemId: string, year: number) => {
+        const res = await post(YOL(f), f.yetkili.userId, { claimItemId, year });
+        expect(res.status).toBe(400);
+        return res.body.message as string;
+      };
+      expect(await message(claim.id, 2025)).toContain('Başka yılın tutarı kullanılmaz');
+      expect(await message(claim.id, 2024)).toContain('gecikmenin başladığı yıldan önce');
+      expect(await message((await alacak(f, null)).id, 2025)).toContain('koşulları onaylanmış');
+      for (const [userId, status] of [[f.izinsiz.userId, 403], [f.atanmamis.userId, 403], [f.izleyici.userId, 403], [f.yabanciUserId, 404]] as Array<[string, number]>) {
+        expect((await post(YOL(f), userId, { claimItemId: claim.id, year: 2025 })).status).toBe(status);
+      }
+      expect((await rows(f)).requests).toHaveLength(0);
     });
   });
 

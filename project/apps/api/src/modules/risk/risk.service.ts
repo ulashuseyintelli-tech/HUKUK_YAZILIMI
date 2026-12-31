@@ -1,7 +1,9 @@
-import { Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { Prisma, WorkflowStage } from "@prisma/client";
-import { filterConfirmedCollections, DEBT_SIDE_LEDGER, sumConfirmedInCaseCurrency } from "../../common/collection-confirmed.util";
+import { filterConfirmedCollections } from "../../common/collection-confirmed.util";
+import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
+import { readComputedCaseDebt } from "../policy-engine/case-debt-metrics";
 
 export interface RiskFactors {
   debtorAssetScore: number;      // Borçlu varlık skoru (0-25)
@@ -11,11 +13,13 @@ export interface RiskFactors {
   debtorBehaviorScore: number;   // Borçlu davranış skoru (0-15)
 }
 
+/** Borç hesaplanamadıysa (S30-A) puan, olasılık, düzey ve etkenler null döner; nedeni `unavailableReason` taşır. */
 export interface RiskAnalysis {
-  overallScore: number;          // 0-100 (düşük = iyi, yüksek = riskli)
-  collectionProbability: number; // Tahsilat olasılığı %
-  riskLevel: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
-  factors: RiskFactors;
+  overallScore: number | null;          // 0-100 (düşük = iyi, yüksek = riskli)
+  collectionProbability: number | null; // Tahsilat olasılığı %
+  riskLevel: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL" | null;
+  factors: RiskFactors | null;
+  unavailableReason?: string;
   recommendations: string[];
   suggestedActions: string[];
 }
@@ -24,14 +28,18 @@ export interface RiskAnalysis {
 export class RiskService {
   private readonly logger = new Logger(RiskService.name);
 
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    // Puanın dayanağı olan borç; yoksa puan üretilmez.
+    @Optional() private readonly caseBalance?: CaseBalanceService,
+  ) {}
 
   // Tam risk analizi yap
   async analyzeCase(tenantId: string, caseId: string): Promise<RiskAnalysis> {
     const caseData = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
       include: {
-        collections: { include: { ledgerEntries: DEBT_SIDE_LEDGER } },
+        collections: true,
         debtors: {
           include: {
             debtor: { include: { assets: true } },
@@ -45,7 +53,17 @@ export class RiskService {
 
     if (!caseData) throw new NotFoundException("Case not found");
 
-    const factors = this.calculateFactors(caseData);
+    // S30-A: borç hesaplanamıyorsa puan da rapor da üretilmez; asıl alacak ya da orta puan yerine konmaz.
+    const debt = await readComputedCaseDebt(this.prisma, this.caseBalance, { tenantId, caseId });
+    const collectionRate = debt.metrics.collectionRate;
+    if (collectionRate === undefined) {
+      return {
+        overallScore: null, collectionProbability: null, riskLevel: null, factors: null, recommendations: [], suggestedActions: [],
+        unavailableReason: `Risk puanı hesaplanamadı. ${debt.unavailableReason ?? "Dosyada oranlanabilecek bir borç yok."}`,
+      };
+    }
+
+    const factors = this.calculateFactors(caseData, collectionRate / 100);
     const overallScore = this.calculateOverallScore(factors);
     const collectionProbability = Math.max(0, 100 - overallScore);
     const riskLevel = this.getRiskLevel(overallScore);
@@ -76,10 +94,10 @@ export class RiskService {
   }
 
   // Risk faktörlerini hesapla
-  private calculateFactors(caseData: any): RiskFactors {
+  private calculateFactors(caseData: any, collectionRate: number): RiskFactors {
     return {
       debtorAssetScore: this.calculateAssetScore(caseData),
-      collectionHistoryScore: this.calculateCollectionScore(caseData),
+      collectionHistoryScore: this.calculateCollectionScore(collectionRate),
       caseAgeScore: this.calculateAgeScore(caseData),
       stageProgressScore: this.calculateStageScore(caseData),
       debtorBehaviorScore: this.calculateBehaviorScore(caseData),
@@ -109,14 +127,7 @@ export class RiskService {
   }
 
   // Tahsilat geçmişi skoru (0-25, düşük = iyi)
-  private calculateCollectionScore(caseData: any): number {
-    const totalDebt = Number(caseData.principalAmount || 0);
-    const totalCollected = sumConfirmedInCaseCurrency(caseData.collections, caseData.currency);
-
-    if (totalDebt === 0 || totalCollected === null) return 12; // Orta risk
-    
-    const collectionRate = totalCollected / totalDebt;
-    
+  private calculateCollectionScore(collectionRate: number): number {
     if (collectionRate >= 0.8) return 0;  // %80+ tahsilat = düşük risk
     if (collectionRate >= 0.5) return 8;  // %50-80 = orta-düşük
     if (collectionRate >= 0.2) return 15; // %20-50 = orta-yüksek
@@ -334,12 +345,13 @@ export class RiskService {
       select: { riskScore: true },
     });
     
-    const scores = cases.map((c) => c.riskScore || 50);
-    const avgScore = scores.reduce((a, b) => a + b, 0) / scores.length || 0;
+    // S30-A: puanı olmayan dosya 50 sayılmaz; ortalamaya ve dağılıma girmez, ayrıca sayılır.
+    const scores = cases.flatMap((c) => (c.riskScore === null ? [] : [c.riskScore]));
     
     return {
       totalCases: cases.length,
-      averageRiskScore: Math.round(avgScore),
+      averageRiskScore: scores.length > 0 ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : null,
+      notCalculated: cases.length - scores.length,
       distribution: {
         low: scores.filter((s) => s < 25).length,
         medium: scores.filter((s) => s >= 25 && s < 50).length,

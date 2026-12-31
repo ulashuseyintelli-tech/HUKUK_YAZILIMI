@@ -21,13 +21,12 @@ export interface FinancialInputResult {
  * BİLİNÇLİ OLARAK kullanılmaz (Bölüm 12.6'nın "servis-servise doğrudan" M7
  * kararına daha uygun, legacy-yolu tetiklemeyen daha hafif bir okuma).
  *
- * Güvensizse: yalnız CONFIRMED tahsilat + `Case.principalAmount` (açıkça
- * NON_AUTHORITATIVE ham deger) fallback'i. Hiçbir zaman Prisma write yapmaz.
+ * Güvensizse girdi NOT_AVAILABLE olur (S30-A): `Case.principalAmount` kalan borç yerine konmaz. Hiçbir zaman Prisma write yapmaz.
  *
  * K3-L TK-11 (REC-ALLOC-008: para birimleri arası toplam/dönüşüm YOK; eksik bağlam typed null):
  * kalan borç ve ödenen toplamı YALNIZ tek para biriminde üretilir. Birden çok para biriminde hesaplanmış sonuç,
  * hesaplanamamış (atlanmış) bir para birimi ya da dosya para biriminden farklı tahsilat varsa finansal girdi
- * NOT_AVAILABLE olur (skor motoru nötr puan verir); hiçbir toplam üretilmez.
+ * NOT_AVAILABLE olur (skor motoru puan üretmez); hiçbir toplam üretilmez.
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -45,7 +44,7 @@ export class FinancialInputAdapter {
   async build(tenantId: string, caseId: string, asOfDate: string): Promise<FinancialInputResult> {
     const caseRow = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
-      select: { principalAmount: true, currency: true },
+      select: { id: true },
     });
     if (!caseRow) {
       throw new NotFoundException("Case not found");
@@ -102,35 +101,8 @@ export class FinancialInputAdapter {
       };
     }
 
-    if (caseRow.principalAmount === null) {
-      warnings.push(
-        "FinancialInputAdapter: kanonik balance authority güvenli değil ve Case.principalAmount yok — finansal girdi kullanılamıyor",
-      );
-      return {
-        financial: { source: "NOT_AVAILABLE", outstandingTotal: null, confirmedPaidTotal },
-        warnings,
-      };
-    }
-
-    // K3-L TK-11: ham fallback (principalAmount − tahsilat) yalnız tahsilatlar dosya para biriminde ise
-    const caseCurrency = caseRow.currency ? String(caseRow.currency) : null;
-    if (paidCurrencies.size > 0 && (caseCurrency === null || !paidCurrencies.has(caseCurrency))) {
-      warnings.push(
-        "FinancialInputAdapter: tahsilat para birimi dosya para biriminden farklı — REC-ALLOC-008 gereği fallback toplamı üretilmez",
-      );
-      return {
-        financial: { source: "NOT_AVAILABLE", outstandingTotal: null, confirmedPaidTotal: null },
-        warnings,
-      };
-    }
-
-    warnings.push(
-      "FinancialInputAdapter: kanonik balance authority güvenli değil — Case.principalAmount (NON_AUTHORITATIVE ham değer) - CONFIRMED tahsilat fallback'i kullanıldı",
-    );
-    const outstandingTotal = Math.max(0, Number(caseRow.principalAmount) - confirmedPaidTotal);
-    return {
-      financial: { source: "CONFIRMED_FILTER_FALLBACK", outstandingTotal, confirmedPaidTotal },
-      warnings,
-    };
+    // S30-A: asıl alacaktan tahsilat düşülerek kalan borç üretilmez; hesap durduysa girdi yoktur.
+    warnings.push("FinancialInputAdapter: dosyanın borcu hesaplanamadı — finansal girdi kullanılamıyor");
+    return { financial: { source: "NOT_AVAILABLE", outstandingTotal: null, confirmedPaidTotal: null }, warnings };
   }
 }

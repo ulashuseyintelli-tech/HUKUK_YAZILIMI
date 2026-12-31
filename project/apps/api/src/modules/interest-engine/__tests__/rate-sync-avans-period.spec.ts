@@ -1,5 +1,7 @@
 import { fetchWithTimeout } from '../../../common/fetch-with-timeout.util';
+import { ttk1530Page } from '../../../../test/official-rate-page-html';
 import { RateSyncService } from '../rate-sync.service';
+import { TTK_1530_PAGE } from '../rates/ttk-1530-rate-table';
 import { TCMB_REESKONT_AVANS_HISTORY } from '../rates/tcmb-reeskont-avans';
 
 jest.mock('../../../common/fetch-with-timeout.util', () => ({ fetchWithTimeout: jest.fn() }));
@@ -8,16 +10,18 @@ jest.mock('../../../common/fetch-with-timeout.util', () => ({ fetchWithTimeout: 
 const AVANS = 'COMMERCIAL_AVANS_3095_2_2';
 const LEGAL = 'LEGAL_3095';
 
-describe('RateSyncService — oranlar dönem kuralıyla yazılır', () => {
+/** Bu dosya anahtarı tanımlı veri servisini sınar; sayfa okuması official-rate-check.db-gated testindedir. Yazılan her şey ADAYDIR (S3-B). */
+describe('RateSyncService — oran adayları dönem kuralıyla hazırlanır', () => {
   const previousKey = process.env.TCMB_EVDS_API_KEY;
-  const addRate = jest.fn();
+  const previousFlag = process.env.OFFICIAL_RATE_CHECK_ENABLED;
+  const prepare = jest.fn();
   const report = jest.fn();
   let rows: Array<Record<string, any>>;
   const day = (iso: string) => new Date(`${iso}T00:00:00Z`);
   const row = (interestType: string, validFrom: string, validTo: string | null, annualRate: number, verified = true) => ({
     id: `${interestType}-${validFrom}`, interestType, validFrom: day(validFrom), validTo: validTo ? day(validTo) : null, annualRate, source: 'TCMB', sourceRef: null,
     versionHash: 'h', createdAt: day('2026-01-01'), createdBy: null, gazetteDate: null, gazetteNumber: null, verificationMethod: null,
-    sourceUrl: verified ? 'https://www.tcmb.gov.tr' : null, verifiedAt: verified ? day('2026-12-27') : null, status: verified ? 'DOGRULANDI' : null,
+    sourceUrl: verified ? 'https://www.tcmb.gov.tr' : null, verifiedAt: verified ? day('2026-12-27') : null, status: verified ? 'DOGRULANDI' : null, approvedById: verified ? 'sentetik' : null,
   });
   /** [gün, avans]; reeskont her zaman bir puan altta (TCMB tarihçesindeki son satırlarla aynı). */
   type Item = [string, string | null];
@@ -36,20 +40,23 @@ describe('RateSyncService — oranlar dönem kuralıyla yazılır', () => {
   };
   const run = async (today: string, fetchImpl: unknown) => {
     jest.useFakeTimers({ now: new Date(`${today}T09:00:00Z`) });
-    (fetchWithTimeout as jest.Mock).mockReset().mockImplementation(fetchImpl as never);
+    (fetchWithTimeout as jest.Mock).mockReset().mockImplementation((async (url: string) => url === TTK_1530_PAGE
+      ? { status: 200, headers: new Headers({ 'content-type': 'text/html' }), arrayBuffer: async () => new TextEncoder().encode(ttk1530Page()).buffer } : (fetchImpl as (url: string) => unknown)(url)) as never);
     const service = new RateSyncService(
       { rateSchedule: { findMany: async ({ where }: any) => rows.filter((r) => r.interestType === where.interestType) }, office: { findUnique: async () => ({ tenantId: 'kiraci-1' }) } } as any,
-      { addRate } as any, { report } as any,
+      { prepare } as any, { report } as any,
     );
     await service.syncRatesForTenant('buro-1');
-    return addRate.mock.calls.map(([rate, officeId]) => [officeId, rate.interestType, rate.validFrom, rate.validTo, rate.annualRate]);
+    return prepare.mock.calls.flatMap(([officeId, candidates]) => candidates.filter((c: any) => [AVANS, LEGAL].includes(c.kind)).map((c: any) => [officeId, c.kind, c.validFrom, c.validTo, c.annualRate]));
   };
   const sync = (today: string, ...items: Item[]) => run(today, answer(items));
   const warning = (): string => { expect(report).toHaveBeenCalledTimes(1); return report.mock.calls[0][0].error.message; };
 
   beforeEach(() => {
     process.env.TCMB_EVDS_API_KEY = 'gizli-anahtar';
-    addRate.mockReset().mockImplementation(async (rate) => { rows.push(row(rate.interestType, rate.validFrom, rate.validTo, rate.annualRate)); });
+    process.env.OFFICIAL_RATE_CHECK_ENABLED = 'true';
+    // TTK adayları bu dosyanın konusu değildir: "zaten bekliyor" sayılır
+    prepare.mockReset().mockImplementation(async (_office, candidates) => candidates.filter((c: any) => [AVANS, LEGAL].includes(c.kind)).length);
     report.mockReset().mockResolvedValue(undefined);
     rows = [row(AVANS, '2026-01-01', '2026-12-31', 0.3975), row(LEGAL, '2026-07-31', '2026-12-31', 0.31)];
   });
@@ -57,38 +64,39 @@ describe('RateSyncService — oranlar dönem kuralıyla yazılır', () => {
   afterAll(() => {
     if (previousKey === undefined) delete process.env.TCMB_EVDS_API_KEY;
     else process.env.TCMB_EVDS_API_KEY = previousKey;
+    if (previousFlag === undefined) delete process.env.OFFICIAL_RATE_CHECK_ENABLED;
+    else process.env.OFFICIAL_RATE_CHECK_ENABLED = previousFlag;
   });
 
-  it('yıl içindeki değişiklik (17.12.2026) satır eklemez', async () => {
+  it('yıl içindeki değişiklik (17.12.2026) aday üretmez', async () => {
     expect(await sync('2026-12-18', ['20-12-2025', '39.75'], ['17-12-2026', '37.75'])).toEqual([]);
     expect(report).not.toHaveBeenCalled();
   });
 
-  it('31 Aralık gözlenince yeni yılın avans VE kanuni faiz satırı 1 Ocak\'tan başlar; gözlenmeden eklenmez, uyarı çıkar', async () => {
+  it('31 Aralık gözlenince yeni yılın avans VE kanuni faiz adayı 1 Ocak\'tan başlar; gözlenmeden aday yoktur, uyarı çıkar', async () => {
     expect(await sync('2027-01-02', ['20-12-2025', '39.75'], ['17-12-2026', '37.75'], ['30-12-2026', '37.75'], ['31-12-2026', null])).toEqual([]);
     expect(warning()).toMatch(/avans faizi oranı yok.*31\.12\.2026.*kanuni faiz oranı yok.*31\.12\.2026/s);
     report.mockClear();
+    prepare.mockClear();
     expect(await sync('2027-01-11', ['20-12-2025', '39.75'], ['17-12-2026', '37.75'], ['31-12-2026', '37.75'], ['11-01-2027', '37.75'])).toEqual([
       ['buro-1', AVANS, '2027-01-01', '2027-06-30', 0.3775],
       ['buro-1', LEGAL, '2027-01-01', '2027-06-30', 0.294],
     ]);
-    expect(report).not.toHaveBeenCalled();
+    // Aday oran değildir: onaylanana kadar bugünün oranı hâlâ yoktur
+    expect(warning()).toMatch(/^2 yeni resmî oran adayı onay bekliyor.*Onaylanmadan hesaba girmez\..*onaylı avans faizi oranı yok/s);
   });
 
-  it('31 Aralık oranı ocak başında geriye dönük düzeltilebilir (31.12.2021 örneği): 10 Ocak görülmeden satır yazılmaz, sonra düzeltilmiş oran yazılır', async () => {
+  it('31 Aralık görülür görülmez aday hazırlanır (10 Ocak beklenmez); oran ocakta düzeltilirse yeni değerle yeni aday çıkar', async () => {
     const known: Item[] = [['20-12-2025', '39.75'], ['17-12-2026', '37.75']];
-    expect(await sync('2027-01-01', ...known, ['31-12-2026', '37.75'])).toEqual([]);
-    expect(warning()).toContain('10.01.2027 gününe kadar görülmeden');
-    expect(await sync('2027-01-09', ...known, ['31-12-2026', '35.75'], ['09-01-2027', '35.75'])).toEqual([]);
-    expect(await sync('2027-01-10', ...known, ['31-12-2026', '35.75'], ['10-01-2027', '35.75'])).toEqual([
-      ['buro-1', AVANS, '2027-01-01', '2027-06-30', 0.3575],
-      ['buro-1', LEGAL, '2027-01-01', '2027-06-30', 0.278],
-    ]);
+    const half = (avans: number, legal: number) => [['buro-1', AVANS, '2027-01-01', '2027-06-30', avans], ['buro-1', LEGAL, '2027-01-01', '2027-06-30', legal]];
+    expect(await sync('2027-01-01', ...known, ['31-12-2026', '37.75'])).toEqual(half(0.3775, 0.294));
+    prepare.mockClear();
+    expect(await sync('2027-01-09', ...known, ['31-12-2026', '35.75'], ['09-01-2027', '35.75'])).toEqual(half(0.3575, 0.278));
   });
 
   it('dayanak günü iki seride de görülmeden satır yazılmaz: sonraki günün oranı onun yerine geçmez', async () => {
     expect(await sync('2027-02-10', ['20-12-2025', '39.75'], ['17-12-2026', '37.75'], ['30-12-2026', '37.75'], ['31-12-2026', null], ['04-01-2027', '35.75'], ['10-02-2027', '35.75'])).toEqual([]);
-    expect(warning()).toContain('Yeni satır için 31.12.2026 günkü TCMB oranı görülmelidir');
+    expect(warning()).toContain('Yeni satır için 31.12.2026 günkü TCMB oranı görülmeli ve onaylanmalıdır');
     report.mockClear();
     rows = [row(AVANS, '2027-01-01', '2027-06-30', 0.3775), row(LEGAL, '2027-01-01', '2027-06-30', 0.294)];
     expect(await sync('2027-07-05', ['31-12-2026', '37.75'], ['02-07-2027', '30.00'])).toEqual([]);
@@ -101,16 +109,18 @@ describe('RateSyncService — oranlar dönem kuralıyla yazılır', () => {
     expect(await sync('2027-07-01', ['31-12-2026', '37.75'], ['30-06-2027', '32.80'])).toEqual([
       ['buro-1', AVANS, '2027-07-01', '2027-12-31', 0.3775], ['buro-1', LEGAL, '2027-07-01', '2027-12-31', 0.294],
     ]);
-    addRate.mockClear();
+    prepare.mockClear();
     rows = [...half];
     expect(await sync('2027-07-01', ['31-12-2026', '37.75'], ['30-06-2027', '32.75'])).toEqual([
       ['buro-1', AVANS, '2027-07-01', '2027-12-31', 0.3275], ['buro-1', LEGAL, '2027-07-01', '2027-12-31', 0.254],
     ]);
   });
 
-  it('eski açık uçlu satırla örtüşen dönem yazılmaz, bildirilir', async () => {
+  it('eski açık uçlu satırla örtüşen dönem onay bekleyen aday olur ve bildirilir', async () => {
     rows = [row(AVANS, '2025-09-17', null, 0.4225, false), row(LEGAL, '2026-07-31', '2026-12-31', 0.31)];
-    expect(await sync('2026-12-18', ['20-12-2025', '39.75'], ['17-12-2026', '37.75'])).toEqual([]);
+    expect(await sync('2026-12-18', ['20-12-2025', '39.75'], ['17-12-2026', '37.75'])).toEqual([
+      ['buro-1', AVANS, '2026-01-01', '2026-06-30', 0.3975], ['buro-1', AVANS, '2026-07-01', '2026-12-31', 0.3975],
+    ]);
     expect(warning()).toMatch(/17\.09\.2025 gününden beri kayıtlı eski satırın \(%42,25\).*kullanılmıyor/);
   });
 
@@ -143,24 +153,30 @@ describe('RateSyncService — oranlar dönem kuralıyla yazılır', () => {
     expect(await run('2027-01-02', fetchImpl)).toEqual([]);
     const text = warning();
     expect(text).toMatch(reason);
-    expect(text).toContain('Oranlar otomatik güncellenmiyor');
-    expect(text).toContain('Yeni satır için 31.12.2026 günkü TCMB oranı görülmelidir');
+    expect(text).toContain('resmî belgesiyle elle girilip onaylanmalıdır');
+    expect(text).toContain('Yeni satır için 31.12.2026 günkü TCMB oranı görülmeli ve onaylanmalıdır');
     expect(JSON.stringify(report.mock.calls)).not.toMatch(/gizli-anahtar|https?:|<html>/);
     expect(report.mock.calls[0][0]).toMatchObject({ source: 'CRON', level: 'WARN', tenantId: 'kiraci-1', metadata: { reasonCode: 'RATE_NOT_FOUND' } });
   });
 
-  it('anahtar yoksa istek atılmaz, uyarı yazılır', async () => {
-    delete process.env.TCMB_EVDS_API_KEY;
-    expect(await sync('2026-12-27')).toEqual([]);
-    expect(fetchWithTimeout).not.toHaveBeenCalled();
-    expect(warning()).toMatch(/anahtarı tanımlı değil.*otomatik güncellenmiyor/);
+  it('denetim varsayılan kapalıdır: istek atılmaz, aday çıkmaz; bugünün oranı varsa uyarı da yoktur, yoksa yazılır', async () => {
+    for (const value of [undefined, 'false', '1']) {
+      if (value === undefined) delete process.env.OFFICIAL_RATE_CHECK_ENABLED;
+      else process.env.OFFICIAL_RATE_CHECK_ENABLED = value;
+      expect(await sync('2026-12-27', ['20-12-2025', '39.75'], ['17-12-2026', '37.75'])).toEqual([]);
+      expect(report).not.toHaveBeenCalled();
+      expect(await sync('2027-01-02', ['20-12-2025', '39.75'], ['17-12-2026', '37.75'], ['31-12-2026', '37.75'])).toEqual([]);
+      expect(warning()).toMatch(/onaylı avans faizi oranı yok.*onaylı kanuni faiz oranı yok/s);
+      expect(fetchWithTimeout).not.toHaveBeenCalled();
+      report.mockClear();
+    }
   });
 
   it('mevduat oranı yazılmaz; otomatik yüklenmediği bildirilir', async () => {
     const service = new RateSyncService(
-      { office: { findMany: async () => [{ id: 'buro-1' }], findUnique: async () => ({ tenantId: 'kiraci-1' }) } } as any, { addRate } as any, { report } as any);
+      { office: { findMany: async () => [{ id: 'buro-1' }], findUnique: async () => ({ tenantId: 'kiraci-1' }) } } as any, { prepare } as any, { report } as any);
     await service.syncMonthlyMevduatRates();
-    expect(addRate).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
     expect(warning()).toMatch(/mevduat faizi.*desteklenmiyor/);
   });
 });

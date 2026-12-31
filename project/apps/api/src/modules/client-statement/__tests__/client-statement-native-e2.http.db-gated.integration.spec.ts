@@ -362,7 +362,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
     for (const currency of ['TRY', 'USD']) await db.claimItem.create({ data: { tenantId: tenant.tenantId, caseId: f.caseId, itemType: 'PRINCIPAL',
       originalAmount: 1000, demandedAmount: 1000, amount: 1000, currency, interestTypeCode: 'CONTRACTUAL', interestRate: 10,
       ...(currency === 'TRY' ? {} : { interestRateSchedule: writtenRate(currency) }),
-      interestStartDate: new Date('2026-10-01T00:00:00Z'), interestAccrualStatus: 'ACCRUES', createdById: tenant.userId } });
+      interestStartDate: new Date('2026-10-01T00:00:00Z'), interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE', interestAccrualStatus: 'ACCRUES', createdById: tenant.userId } });
     const r = await create(f); expect(r.status).toBe(201); expect(r.body.documents.map((d: any) => d.currency)).toEqual(['TRY', 'USD']);
     const balance = await app.get(CaseBalanceService).computeCaseBalance(tenant.tenantId, f.caseId, period.periodEnd.toISOString().slice(0, 10));
     for (const doc of r.body.documents) {
@@ -381,7 +381,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
     await interestFreePrincipals(f.caseId);
     await db.claimItem.create({ data: { tenantId: tenant.tenantId, caseId: f.caseId, itemType: 'PRINCIPAL',
       originalAmount: 1000, demandedAmount: 1000, amount: 1000, currency: 'EUR', interestTypeCode: 'CONTRACTUAL', interestRate: 10, interestRateSchedule: writtenRate('EUR'),
-      interestStartDate: new Date('2026-10-01T00:00:00Z'), interestAccrualStatus: 'ACCRUES', createdById: tenant.userId } });
+      interestStartDate: new Date('2026-10-01T00:00:00Z'), interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE', interestAccrualStatus: 'ACCRUES', createdById: tenant.userId } });
     const informational = (set: any) => set.documents.flatMap((d: any) => d.render.lines.filter((l: any) => l.isInformational).map(() => d.currency));
     const affected = async () => {
       const r = await get(`/client-statements/review/affected?clientId=${f.clientId}`); expect(r.status).toBe(200);
@@ -410,7 +410,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
       await interestFreePrincipals(f.caseId);
       await db.claimItem.create({ data: { tenantId: tenant.tenantId, caseId: f.caseId, itemType: 'PRINCIPAL',
         originalAmount: 1000, demandedAmount: 1000, amount: 1000, currency: 'EUR', interestTypeCode: 'CONTRACTUAL', interestRate: 10, interestRateSchedule: writtenRate('EUR'),
-        interestStartDate: new Date('2026-10-01T00:00:00Z'), interestAccrualStatus: 'ACCRUES', createdById: tenant.userId } });
+        interestStartDate: new Date('2026-10-01T00:00:00Z'), interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE', interestAccrualStatus: 'ACCRUES', createdById: tenant.userId } });
       return f;
     };
     /** Kuraldan önce üretilmiş, faiz tutarı yazan set. */
@@ -468,7 +468,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
     expect(await rates.getRatesForPeriod(options)).toEqual([]); // primes the legacy cache
     const context = { office: { findUnique: jest.fn().mockResolvedValue({ id: 'office-test' }) }, rateSchedule: { findMany: jest.fn().mockResolvedValue([
       { id: 'rate-test', interestType: 'LEGAL_3095', annualRate: new Prisma.Decimal('0.24'), validFrom: new Date('2026-01-01'), validTo: new Date('2026-12-31'), versionHash: 'test', source: 'test', createdAt: new Date('2026-01-01'),
-        status: 'DOGRULANDI', verifiedAt: new Date('2026-01-01'), sourceUrl: 'https://example.test/oran' },
+        status: 'DOGRULANDI', verifiedAt: new Date('2026-01-01'), sourceUrl: 'https://example.test/oran', approvedById: 'sentetik' },
     ]) } };
     const result = await rates.getRatesForPeriodInTransaction(options, context as any);
     expect(rootDb.office.findUnique).toHaveBeenCalledTimes(1); expect(context.office.findUnique).toHaveBeenCalledTimes(1); expect(context.rateSchedule.findMany).toHaveBeenCalledTimes(1);

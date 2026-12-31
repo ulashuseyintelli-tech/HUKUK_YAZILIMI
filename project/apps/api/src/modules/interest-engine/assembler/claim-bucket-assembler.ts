@@ -31,7 +31,7 @@ import {
 } from '../mapping/interest-type-bridge';
 import { classifyClaimItemType } from '../classification/claim-item-classifier';
 import { requiresFixedRate, percentToRate } from '@shared/types';
-import type { PaymentConversionRow } from '../calc-prep/claim-rate-records';
+import { isBankRate, type PaymentConversionRow } from '../calc-prep/claim-rate-records';
 import { buildRateLine, hasContractSchedule } from '../calc-prep/rate-coverage';
 import { addDays } from '../segments/day-count-calculator';
 import { INTEREST_DAY_RULE } from '../calc-prep/day-rule';
@@ -63,6 +63,12 @@ export interface ClaimItemInput {
   isVirtual?: boolean;
   /** Kaleme bağlı, kaynağı yazılı oran çizelgesi (kesir). */
   rateSchedule?: ClaimBucket['rateSchedule'];
+  /** TTK m.1530 koşul kaydı. */
+  ttk1530?: ClaimBucket['ttk1530'];
+  /** Avukatın kayıtlı faiz seçimi. */
+  interestChoice?: ClaimBucket['interestChoice'];
+  /** İlam fer'isine yasal faizden başka tür yazan hüküm fıkrası. */
+  judgmentInterestSource?: string | null;
   /** Farklı para birimindeki ödemelerin bu alacağa çevrim kayıtları. */
   paymentConversions?: PaymentConversionRow[];
   /** Alacağın dayandığı çek / senet kaydı. */
@@ -208,7 +214,16 @@ export type PrincipalStopCode =
   | 'CHECK_START_BEFORE_PRESENTMENT'
   | 'NOTE_START_BEFORE_MATURITY'
   | 'INSTRUMENT_COMMISSION_LIMIT'
-  | 'CHECK_PENALTY_LIMIT';
+  | 'CHECK_PENALTY_LIMIT'
+  /** Akdi ve temerrüt oran satırları aynı günlere yazılmış (orchestration/principal-record-check.ts). */
+  | 'CONTRACT_RATE_PERIODS_OVERLAP'
+  // TTK m.1530 koşulları kayıtlı değil / başlangıç kanunun ilk gününden önce (ttk1530-terms)
+  | 'TTK1530_TERMS_MISSING'
+  | 'TTK1530_START_TOO_EARLY'
+  // İlam fer'isinde yasal faizden başka tür, ilamdaki dayanağı yazılmadan seçilmiş (judgment-item-warnings)
+  | 'JUDGMENT_FEE_TYPE_UNCONFIRMED'
+  /** Faiz takipten önce başlıyor; ne dayanağı ne kayıtlı işlemiş faiz var (orchestration/recorded-interest.ts). */
+  | 'PRE_FILING_START_UNCONFIRMED';
 
 export interface ClaimBucketAssemblyResult {
   buckets: ClaimBucket[];
@@ -562,7 +577,7 @@ export function resolvePrincipalInterest(
     const startDate = startDateOf(item, resolved, caseInterest) ?? undefined;
     if (!requiresFixedRate(interestTypeCode)) return { ...row, kind: 'VARIABLE', interestTypeCode, startDate };
     // Çizelge varsa belgeye takip günündeki sözleşme oranı yazılır
-    const agreed = (item.rateSchedule ?? []).filter((r) => r.kind !== 'DOVIZ_BANKA');
+    const agreed = (item.rateSchedule ?? []).filter((r) => !isBankRate(r.kind));
     const filingDay = caseInterest?.enforcementProceedingDate ?? startDate;
     const fixedRate = agreed.length > 0
       ? (filingDay && buildRateLine({ ...row, id: item.id, currency: 'TRY', startDate: filingDay, interestType: interestTypeCode, dayCountBasis: 365, rateSchedule: agreed }, [], filingDay, addDays(filingDay, 1)).pieces[0]?.annualRate) || null
@@ -677,6 +692,8 @@ function buildPrincipalBucket(
     ...(item.dueDate && item.dueDate !== resolvedStartDate ? { priorityDate: item.dueDate } : {}),
     ...(item.interestEndDate ? { endDate: item.interestEndDate } : {}),
     ...(item.rateSchedule?.length ? { rateSchedule: item.rateSchedule } : {}),
+    ...(item.ttk1530 ? { ttk1530: item.ttk1530 } : {}),
+    ...(item.interestChoice ? { interestChoice: item.interestChoice } : {}),
   };
 
   // E-G2b WIRING: requiresFixedRate ise interestRate(%) → fixedRate(0-1)

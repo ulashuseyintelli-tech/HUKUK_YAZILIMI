@@ -29,7 +29,10 @@ const TUTARLAR = bolum(CASE_SECTIONS.TUTARLAR);
 const DOVIZ = bolum(CASE_SECTIONS.DOVIZ);
 
 const ORAN_CIZELGESI: ReasonGuide = { metin: "Alacak Kalemleri, Oran çizelgesi: dönemi, oranı ve kaynağını yazın.", hedef: KALEMLER };
-const EKSIK_ORAN: ReasonGuide = { metin: "Sözleşme oranında eksik dönemi Alacak Kalemleri, Oran çizelgesi alanına yazın. Kanuni oran eksikse sistem yöneticinize başvurun.", hedef: KALEMLER };
+const ILAM_FAIZI: ReasonGuide = { metin: "Alacak Kalemleri, Düzenle: yasal faizi seçin. İlam bu kaleme açıkça başka tür yazıyorsa İlam faizi alanına hükümdeki yerini yazın.", hedef: KALEMLER };
+const TTK1530_KOSULLARI: ReasonGuide = { metin: "Alacak Kalemleri, TTK 1530 koşulları: tarafları, tedariki, ifayı ve ödeme gününü yazın. Koşullar yoksa başka bir faiz türü seçin.", hedef: KALEMLER };
+const FAIZ_SECIMI: ReasonGuide = { metin: "Alacak Kalemleri, Faiz karşılaştırması: iki hesabı karşılaştırıp gerekçesiyle seçin.", hedef: KALEMLER };
+const EKSIK_ORAN: ReasonGuide = { metin: "Sözleşme oranında eksik dönemi Alacak Kalemleri, Oran çizelgesi alanına yazın. Resmî oran eksikse büronun mali yetki sahibi Ayarlar > Faiz Oranları ekranında onaylar.", hedef: KALEMLER };
 const ODEME_KURU: ReasonGuide = { metin: "Alacak Kalemleri, Ödeme kuru: ödemenin kur gününü, kuru ve kaynağını yazın.", hedef: KALEMLER };
 /** S7-A: TL tahsilatın kuru alacak kaleminden değil, tahsilatın kendisinden yazılır. */
 const TAHSILAT_KURU: ReasonGuide = { metin: "Ödemeler bölümünde “Ödeme günü kuru bekliyor” yazan tahsilatı açıp kuru, gününü ve kaynağını yazın.", hedef: bolum(CASE_SECTIONS.ODEMELER) };
@@ -53,6 +56,10 @@ const YENILE: ReasonGuide = { metin: "Sayfayı yenileyip yeniden hesaplayın; s�
 /** Sunucunun durma nedeni kodu → yön. Yönü olmayan bilinen kod null'dur. */
 const BY_CODE: Readonly<Record<string, ReasonGuide | null>> = {
   FOREIGN_RATE_SOURCE_MISSING: ORAN_CIZELGESI,
+  CONTRACT_RATE_PERIODS_OVERLAP: ORAN_CIZELGESI,
+  JUDGMENT_FEE_TYPE_UNCONFIRMED: ILAM_FAIZI,
+  TTK1530_TERMS_MISSING: TTK1530_KOSULLARI,
+  CONTRACT_RATE_OVER_MANDATORY_LIMIT: FAIZ_SECIMI,
   RATE_COVERAGE_MISSING: EKSIK_ORAN,
   PAYMENT_CONVERSION_REQUIRED: ODEME_KURU,
   FEE_DAY_MISSING: KALEM_GUNU,
@@ -88,6 +95,8 @@ const BY_CODE: Readonly<Record<string, ReasonGuide | null>> = {
   CURRENCY_MISSING: ODEMELER,
   CURRENCY_UNSUPPORTED: ODEMELER,
   MISSING_START_DATE: FAIZ_GUNLERI,
+  PRE_FILING_START_UNCONFIRMED: FAIZ_GUNLERI,
+  TTK1530_START_TOO_EARLY: FAIZ_GUNLERI,
   INTEREST_END_BEFORE_START: FAIZ_GUNLERI,
   CHECK_START_BEFORE_PRESENTMENT: FAIZ_GUNLERI,
   NOTE_START_BEFORE_MATURITY: FAIZ_GUNLERI,
@@ -118,7 +127,10 @@ const BY_CODE: Readonly<Record<string, ReasonGuide | null>> = {
 /** Kodsuz uyarılar için cümle eşleşmesi. Sıra önemlidir: ilk eşleşen satır geçerlidir. */
 const BY_TEXT: ReadonlyArray<[RegExp, ReasonGuide]> = [
   [/ödeme günü kuru yazılmamış (Türk Lirası )?tahsilat/, TAHSILAT_KURU],
-  [/döviz alacağının faiz oranı ve yazılı kaynağı/, ORAN_CIZELGESI],
+  [/döviz alacağının faiz oranı ve yazılı kaynağı|temerrüt faizinin dönemleri çakışıyor/, ORAN_CIZELGESI],
+  [/yasal faizden başka/, ILAM_FAIZI],
+  [/TTK m\.1530 (faizinin )?koşulları/, TTK1530_KOSULLARI],
+  [/Faiz karşılaştırması/, FAIZ_SECIMI],
   [/bir bölümü için oran kayıtlı değil/, EKSIK_ORAN],
   [/mahsup kaydı olmayan eski tahsilat/, ESKI_TAHSILAT],
   [/ödeme günü kuru/, ODEME_KURU],
@@ -131,7 +143,7 @@ const BY_TEXT: ReadonlyArray<[RegExp, ReasonGuide]> = [
   [/hesap günü takip gününden önce|daha ileri bir hesap günü/, HESAP_GUNU],
   [/kayıtlı takip öncesi faiz|takip öncesi faiz kaydı|işlemiş faiz kaydına ayrıca faiz/, ONCEKI_FAIZ],
   [/Tahsilat iptal kayıtları|Para birimi (yazılmamış|desteklenmeyen) alacak ya da tahsilat/, ODEMELER],
-  [/faiz başlangıç günü|ibraz gününden önce başlatılmış|vadesinden önce başlatılmış|faiz bitiş günü|faiz başlangıcının dayanağı/, FAIZ_GUNLERI],
+  [/faiz başlangıç günü|izin verdiği ilk günden önce|ibraz gününden önce başlatılmış|vadesinden önce başlatılmış|faiz bitiş günü|faiz başlangıcının dayanağı/, FAIZ_GUNLERI],
   [/oran yazılmamış|sözleşme oranı/, FAIZ_ORANI],
   [/faiz türü|faiz istenmiyor|faiz ayarı|faiz işleyip işlemeyeceği|faizi politika onayı|faiz dayanağı belirlenmedi|faizi hesaplanamadı|Faiz istenmeyen asıl alacak|faizi hesaba katılmadı/, FAIZ_DURUMU],
   [/asıl alacak kalemi yok|hesaplanacak alacak kalemi yok|Alacağın para birimi/, KALEM_YOK],

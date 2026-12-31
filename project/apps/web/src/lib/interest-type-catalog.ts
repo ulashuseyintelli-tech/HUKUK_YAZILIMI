@@ -17,6 +17,8 @@ export interface InterestTypeCatalogItem {
   paraBirimleri: string[];
   oranKullanicidan: boolean;
   destekleniyor: boolean;
+  /** Oranı yalnız alacağın oran çizelgesine yazılan banka yazısından gelir. */
+  bankaYazisiyla?: boolean;
   neden?: string;
   uyari?: string;
 }
@@ -76,11 +78,12 @@ export function useInterestTypeCatalog(): { katalog: InterestTypeCatalog | null;
 /**
  * Seçim alanının seçenekleri: alacağın para birimine uygulanabilen, hesaplanan türler. Kayıtta duran ama bugün seçilemeyen
  * tür (`secili`) listede kalır ki alan başka bir türü gösterip kayıt sessizce değişmesin; yeniden seçilemez.
+ * `bankaYazisi`: oran çizelgesi yazılabilen ekranda (açılmış dosya) oranı banka yazısından gelen türler de seçilir.
  */
-export function interestTypeOptions(katalog: InterestTypeCatalog | null, currency: string, secili?: string | null): InterestTypeOption[] {
+export function interestTypeOptions(katalog: InterestTypeCatalog | null, currency: string, secili?: string | null, bankaYazisi = false): InterestTypeOption[] {
   const secenekler: InterestTypeOption[] = (katalog?.turler ?? [])
-    .filter((tur) => tur.destekleniyor && tur.paraBirimleri.includes(currency || "TRY"))
-    .map((tur) => ({ value: tur.formKodu, label: tur.ad }));
+    .filter((tur) => (tur.destekleniyor || (bankaYazisi && tur.bankaYazisiyla)) && tur.paraBirimleri.includes(currency || "TRY"))
+    .map((tur) => ({ value: tur.formKodu, label: tur.destekleniyor ? tur.ad : `${tur.ad} (oranı banka yazısından)` }));
   if (secili && secili !== "YOK" && !secenekler.some((s) => s.value === secili)) {
     const tur = katalog?.turler.find((t) => t.formKodu === secili);
     const ad = tur?.ad ?? INTEREST_TYPE_LABELS[secili as InterestTypeCode] ?? secili;

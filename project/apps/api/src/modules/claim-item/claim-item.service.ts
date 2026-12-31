@@ -39,7 +39,10 @@ import {
   assertInvoiceClaimItemTypeTransitionAllowed,
 } from './invoice-claim-item.policy';
 import { interestWriteData, normalizeInterestWriteIntent } from './interest-write-admission';
-import { ClaimRateRecordError, parseClaimRateSchedule, parsePaymentConversions } from '../interest-engine/calc-prep/claim-rate-records';
+import { ClaimRateRecordError, parseClaimRateSchedule, parsePaymentConversions, reference } from '../interest-engine/calc-prep/claim-rate-records';
+import { isTlDeposit } from '../interest-engine/calc-prep/rate-coverage';
+import type { InterestTypeCode } from '../interest-engine/types/domain.types';
+import { parseTtk1530Terms } from '../interest-engine/calc-prep/ttk1530-terms';
 import { turkeyCalendarDate } from '../../common/turkey-calendar';
 import { issueDateSourceOf, normalizeFeeDay } from './claim-item-fee-day';
 import { type ClaimItemWriteGateResult } from './claim-item-write-gate.service';
@@ -57,6 +60,7 @@ import {
 } from './claim-item-lifecycle-contract';
 import { throwClaimItemFormationContextRequired } from './claim-item-formation-containment';
 import { buildClaimSummaryCurrencyStatus, sumClaimSummaryTotals } from './claim-summary-currency';
+import { ClaimInterestChoiceService } from './claim-interest-choice.service';
 import { CekAutoGenerateFormationService } from './formation-cek/cek-auto-generate-formation.service';
 import { caseRecoveryHidden, DEMANDED_CLAIM_STATUSES, hideClaimRecovery, isDemandedClaim } from '../work-scope-permission/case-recovery-scope';
 import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
@@ -86,6 +90,7 @@ export class ClaimItemService {
     @Optional() private claimItemWriterRouter?: ClaimItemWriterRouterService,
     @Optional() private domainEventIngest?: DomainEventIngestService,
     @Optional() private cekFormation?: CekAutoGenerateFormationService,
+    @Optional() private interestChoice?: ClaimInterestChoiceService,
   ) {}
 
   // ==================== CRUD İŞLEMLERİ ====================
@@ -321,6 +326,15 @@ export class ClaimItemService {
     if (!database) await assertClientFinanceVisible(this.prisma, tenantId, actorUserId, { cases: { id: existing.caseId } });
     assertInvoiceClaimItemTypeTransitionAllowed(existing, dto.itemType);
     this.assertUpdateInvariants(existing, dto);
+    if ('interestChoice' in patch) {
+      if (database || !this.interestChoice) throw new BadRequestException('Faiz seçimi yalnız açılmış dosyanın alacak kaleminde yapılır.');
+      // Tür, oran ve karşılaştırılan tutarlar sunucuda türetilir; emredici sınırı aşan seçim burada reddedilir.
+      const derived = await this.interestChoice.derivePatch(tenantId, actorUserId, existing, patch);
+      for (const key of Object.keys(patch)) delete patch[key];
+      Object.assign(patch, derived);
+    } else if (existing.interestChoice && this.interestChoice) {
+      await this.interestChoice.assertMandatoryLimit(tenantId, existing, patch);
+    }
     await this.normalizeRateRecords(tenantId, existing, patch, database);
     normalizeFeeDay(patch, patch.itemType ?? existing.itemType, turkeyCalendarDate(new Date()));
     await this.assertNoActiveLiabilitySelectionForLegacyPatch(tenantId, id, patch, database);
@@ -1349,6 +1363,13 @@ export class ClaimItemService {
         const rows = parseClaimRateSchedule(patch.interestRateSchedule, currency);
         patch.interestRateSchedule = rows.length > 0 ? rows : null;
       }
+      if ('interestRateSchedule' in patch || 'interestTypeCode' in patch) {
+        const schedule = ('interestRateSchedule' in patch ? patch.interestRateSchedule : existing.interestRateSchedule) as Array<{ kind?: string }> | null;
+        const type = String(('interestTypeCode' in patch ? patch.interestTypeCode : existing.interestTypeCode) ?? '') as InterestTypeCode;
+        if (schedule?.length && schedule.some((row) => row.kind === 'MEVDUAT_BANKA') !== isTlDeposit(type)) {
+          throw new ClaimRateRecordError('TL mevduat banka yazısı yalnız TL mevduat faizi türünde yazılır ve o türde başka oran yazılmaz. Önce faiz türünü ya da oran çizelgesini düzeltin.');
+        }
+      }
       if ('paymentConversions' in patch) {
         const rows = parsePaymentConversions(patch.paymentConversions, currency);
         for (const row of rows) {
@@ -1365,6 +1386,10 @@ export class ClaimItemService {
         // Aynı ödeme bir satırda tahsilat, öbüründe defter kimliğiyle seçilmiş olabilir
         if (new Set(rows.map((row) => row.paymentId)).size !== rows.length) throw new ClaimRateRecordError('Aynı ödeme için birden çok kur yazılmış.');
         patch.paymentConversions = rows.length > 0 ? rows : null;
+      }
+      if ('ttk1530Terms' in patch) patch.ttk1530Terms = parseTtk1530Terms(patch.ttk1530Terms);
+      if ('judgmentInterestSource' in patch) {
+        patch.judgmentInterestSource = String(patch.judgmentInterestSource ?? '').trim() ? reference(patch.judgmentInterestSource) : null;
       }
     } catch (error) {
       if (error instanceof ClaimRateRecordError) throw new BadRequestException(error.message);
@@ -1491,6 +1516,10 @@ export class ClaimItemService {
       attorneyFeeBasis: item.attorneyFeeBasis ?? null,
       interestRateSchedule: item.interestRateSchedule ?? null,
       paymentConversions: item.paymentConversions ?? null,
+      // Yalnız doluysa: bu alan eklenmeden önce açılmış taleplerin görüntüsü aynı kalır
+      ...(item.ttk1530Terms == null ? {} : { ttk1530Terms: item.ttk1530Terms }),
+      ...(item.interestChoice == null ? {} : { interestChoice: item.interestChoice }),
+      ...(item.judgmentInterestSource == null ? {} : { judgmentInterestSource: item.judgmentInterestSource }),
       issueDate: this.toSnapshotDate(item.issueDate),
       issueDateSource: issueDateSourceOf(item.metadata),
       noInterestReason: item.noInterestReason ?? null,

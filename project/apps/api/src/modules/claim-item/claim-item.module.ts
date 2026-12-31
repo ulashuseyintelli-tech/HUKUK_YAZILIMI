@@ -4,6 +4,7 @@ import { ClaimItemController } from './claim-item.controller';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { ClaimEngineModule } from '../claim-engine/claim-engine.module';
 import { OfficeApprovalModule } from '../office-approval/office-approval.module';
+import { ClaimInterestChoiceService } from './claim-interest-choice.service';
 import { ClaimItemWriteGateService } from './claim-item-write-gate.service';
 import { ClaimItemWriterRouterService } from './claim-item-writer-router.service';
 import { DomainEventIngestModule } from '../icrabot/domain-event-ingest';
@@ -19,6 +20,7 @@ import { CaseViewScopeModule } from '../case/case-view-scope.module';
   controllers: [ClaimItemController],
   providers: [
     ClaimItemService,
+    ClaimInterestChoiceService,
     ClaimItemWriteGateService,
     ClaimItemWriterRouterService,
     // K3 PR-3: çek formation akışı; bayraklar varsayılan KAPALI (yalnız tam 'true' ile açılır).

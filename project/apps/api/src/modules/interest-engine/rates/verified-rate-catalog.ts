@@ -4,7 +4,9 @@
  *  - 31.07.2026 öncesi kanuni faiz ve TTK m.1530/7 kendi kaynaklı tablolarından gelir.
  * Dayanak günü (31 Aralık / 30 Haziran) görülmemiş dönem katalogda YOKTUR.
  *
- * <remarks>Çağrıldığı yerler: scripts/seed-interest-rates.ts; RateSyncService (`derivedVerifiedRates`).</remarks>
+ * Katalog yalnız ADAY kaynağıdır; satır, mali yetki sahibi onaylayınca yazılır (rate-proposal.service.ts).
+ *
+ * <remarks>Çağrıldığı yerler: RateProposalService (kayıtlı tarihçeden aday); scripts/seed-interest-rates.ts; RateSyncService.</remarks>
  */
 import { InterestTypeCode } from '../types/domain.types';
 import { RateSourceType } from './rate-entry.entity';
@@ -21,6 +23,17 @@ export const RATE_VERIFICATION_METHOD = {
   DERIVED: 'TCMB_GOZLEMINDEN_TURETILDI',
   /** TCMB veri servisinin yanıtından dönem kuralıyla hesaplandı. */
   EVDS: 'TCMB_VERI_SERVISINDEN_TURETILDI',
+  /** TCMB sayfasının otomatik okumasından dönem kuralıyla hesaplandı. */
+  PAGE_CHECK: 'TCMB_SAYFA_OKUMASINDAN_TURETILDI',
+  /** Resmî sayfadaki ilan otomatik okundu. */
+  PAGE_READ: 'RESMI_SAYFA_OTOMATIK_OKUNDU',
+} as const;
+
+/** Satırdaki değerin resmî kaynaktan nasıl elde edildiği. */
+export const RATE_CALCULATION_METHOD = {
+  PUBLISHED: 'ILAN_EDILEN_DEGER',
+  AVANS_PERIOD: 'AVANS_DONEM_KURALI',
+  REESKONT_80: 'REESKONT_YUZDE_80',
 } as const;
 
 export type VerifiedRateType = InterestTypeCode.LEGAL_3095 | InterestTypeCode.COMMERCIAL_AVANS_3095_2_2 | InterestTypeCode.TTK_1530;
@@ -47,6 +60,7 @@ export function derivedVerifiedRate(
     ...(change?.gazette ? { gazetteDate: change.gazette[0], gazetteNumber: change.gazette[1] } : {}),
     verifiedAt,
     verificationMethod,
+    calculationMethod: legal ? RATE_CALCULATION_METHOD.REESKONT_80 : RATE_CALCULATION_METHOD.AVANS_PERIOD,
   };
 }
 
@@ -80,6 +94,7 @@ export function verifiedRateCatalog(
       gazetteNumber: row.gazette[1],
       verifiedAt: observations.ttk1530VerifiedAt,
       verificationMethod: RATE_VERIFICATION_METHOD.OFFICIAL_PAGE,
+      calculationMethod: RATE_CALCULATION_METHOD.PUBLISHED,
     }));
   }
   const derived = derive3095RateRows(interestType, observations.history)
@@ -99,6 +114,7 @@ export function verifiedRateCatalog(
       gazetteNumber: row.gazette[1],
       verifiedAt: row.evidence[row.evidence.length - 1].retrievedAtUtc.slice(0, 10),
       verificationMethod: RATE_VERIFICATION_METHOD.OFFICIAL_PAGE,
+      calculationMethod: RATE_CALCULATION_METHOD.PUBLISHED,
     }));
   return [...fixed, ...derived];
 }

@@ -1244,9 +1244,10 @@ export class OfficeApprovalDomainSyncService {
     }
     // Açık null = "bilinmiyor"a dönüş (onaylı); alan yamada yoksa dokunulmaz.
     if (Object.prototype.hasOwnProperty.call(patch, 'attorneyFeeBasis')) data.attorneyFeeBasis = patch.attorneyFeeBasis ?? null;
-    for (const field of ['interestRateSchedule', 'paymentConversions'] as const) {
+    for (const field of ['interestRateSchedule', 'paymentConversions', 'ttk1530Terms', 'interestChoice'] as const) {
       if (Object.prototype.hasOwnProperty.call(patch, field)) data[field] = patch[field] ?? Prisma.DbNull;
     }
+    if (patch.judgmentInterestSource !== undefined) data.judgmentInterestSource = patch.judgmentInterestSource;
     if (patch.issueDate && patch.issueDateSource) {
       data.issueDate = new Date(String(patch.issueDate));
       data.metadata = { ...((currentMetadata as object | null) ?? {}), issueDateSource: patch.issueDateSource };
@@ -1294,6 +1295,9 @@ export class OfficeApprovalDomainSyncService {
       attorneyFeeBasis: item.attorneyFeeBasis ?? null,
       interestRateSchedule: item.interestRateSchedule ?? null,
       paymentConversions: item.paymentConversions ?? null,
+      ...(item.ttk1530Terms == null ? {} : { ttk1530Terms: item.ttk1530Terms }),
+      ...(item.interestChoice == null ? {} : { interestChoice: item.interestChoice }),
+      ...(item.judgmentInterestSource == null ? {} : { judgmentInterestSource: item.judgmentInterestSource }),
       issueDate: this.dateScalar(item.issueDate),
       issueDateSource: issueDateSourceOf(item.metadata),
       noInterestReason: item.noInterestReason ?? null,

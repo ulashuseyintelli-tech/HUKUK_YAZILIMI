@@ -90,6 +90,26 @@ describe('Açılış kalem beyanları — beyan yokken hiçbir sonuç çıkarıl
     expect(hatali([satir('2026-01-01', null)], [akdi], 7)).toEqual(['DUE_INDEX_INVALID']);
   });
 
+  it('faiz türünün koşulları dosya sayfasıyla aynı kuralla denetlenir, onaya gider ve özete girer', () => {
+    const ttk = { type: 'PRINCIPAL', amount: 777.43, interestTypeCode: 'TTK_1530' } as unknown as OpeningDueInput;
+    const avansli = { ...yargilama, interestType: undefined, interestTypeCode: 'COMMERCIAL_AVANS_3095_2_2' } as unknown as OpeningDueInput;
+    const terms = { commercialEnterprises: true, creditorPerformed: true, subject: 'MAL', basis: 'FATURA', basisDate: '2025-01-05', sourceReference: 'Sentetik fatura 7' };
+    const kosul = (interestConditions: unknown[], dues = [ttk, avansli]) => evaluate({ interestConditions }, dues);
+    const tamam = kosul([{ dueIndex: 0, ttk1530Terms: terms }, { dueIndex: 1, judgmentInterestSource: ' Sentetik ilam hüküm 3 ' }]);
+    expect(tamam.preview).toMatchObject({ uygulanabilir: true, onayaGidecekFaizKosuluSayisi: 2 });
+    expect(tamam.preview.kalemler.map((kalem) => kalem.faiz.onayBekleyecekKosul)).toEqual(['TTK_1530', 'ILAM_FAIZI']);
+    expect(tamam.plan.interestConditions).toEqual([{ dueIndex: 0, ttk1530Terms: terms }, { dueIndex: 1, judgmentInterestSource: 'Sentetik ilam hüküm 3' }]);
+    expect(tamam.preview.onizlemeOzeti).not.toBe(evaluate(undefined, [ttk, avansli]).preview.onizlemeOzeti);
+    expect(hasOpeningClaimRequests({ interestConditions: [{ dueIndex: 0 }] })).toBe(true);
+
+    expect(kodlar(kosul([{ dueIndex: 0, ttk1530Terms: { ...terms, creditorPerformed: false } }]))).toEqual(['INTEREST_CONDITION_INVALID']);
+    expect(kodlar(kosul([{ dueIndex: 1, ttk1530Terms: terms }]))).toEqual(['INTEREST_CONDITION_TYPE_MISMATCH']);
+    expect(kodlar(kosul([{ dueIndex: 0, judgmentInterestSource: 'Sentetik' }]))).toEqual(['INTEREST_CONDITION_TYPE_MISMATCH']);
+    expect(kodlar(kosul([{ dueIndex: 0, judgmentInterestSource: 'Sentetik' }], [vekalet]))).toEqual(['INTEREST_CONDITION_TYPE_MISMATCH']); // yasal faizde kaynak sorulmaz
+    expect(kodlar(kosul([{ dueIndex: 1, judgmentInterestSource: ' ' }]))).toEqual(['INTEREST_CONDITION_INVALID']);
+    expect(kodlar(kosul([{ dueIndex: 9, ttk1530Terms: terms }]))).toEqual(['DUE_INDEX_INVALID']);
+  });
+
   it('hasOpeningClaimRequests: boş blok beyan sayılmaz', () => {
     expect(hasOpeningClaimRequests(undefined)).toBe(false);
     expect(hasOpeningClaimRequests({ interestAccruals: [], liabilitySelections: [] })).toBe(false);

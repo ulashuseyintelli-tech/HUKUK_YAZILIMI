@@ -12,8 +12,9 @@
  *   kayıt o güne kadar bitmiyor) hesap durur; tahmin yapılmaz.
  * - İşlemiş faize ayrıca faiz istenmişse istem yok sayılmaz, hesap durur (TBK m.121).
  * - Başlangıcı takip gününe alınan alacağın mahsup sırası asıl başlangıcına göre kalır (`priorityDate`).
- * - Kayıt yoksa asıl alacağın yazılı başlangıcı geçerlidir. Takipten önceki başlangıcın dayanağı seçilmemişse hesap sürer,
- *   avukat incelemesi için uyarı verilir.
+ * - Kayıt yoksa asıl alacağın yazılı başlangıcı geçerlidir. Takipten önceki başlangıcın dayanağı seçilmemişse gün tahmin
+ *   edilmiş olur; hesap durur (faiz talimatı §3B, TAKIP_ONCESI-09). Takip belgeleri de aynı nedenle durur
+ *   (`assertEarlyStartConfirmed`). Başlangıcı senet ya da çek kaydından gelen alacakta dayanak o kayıttır.
  *
  * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance().</remarks>
  */
@@ -57,8 +58,10 @@ export function splitRecordedInterest(input: {
   payments: readonly Payment[];
   filingDay: string | null;
   asOfDate: string;
+  /** Başlangıcı çek / senet kaydından doğrulanan alacaklar. */
+  instrumentStarts?: ReadonlySet<string>;
 }): RecordedInterestSplit {
-  const { filingDay, asOfDate } = input;
+  const { filingDay, asOfDate, instrumentStarts } = input;
   const out: RecordedInterestSplit = { principals: [], recorded: [], carry: [], orphans: [], warnings: [] };
   const inputById = new Map(input.items.map((item) => [item.id, item] as [string, ClaimItemInput]));
   const allRecords = input.items.filter(
@@ -86,14 +89,17 @@ export function splitRecordedInterest(input: {
     const claimed = records.filter((item) => !NOT_CLAIMED.has(item.status));
 
     if (records.length === 0) {
-      out.principals.push(...principals);
       for (const bucket of principals) {
-        if (bucket.nonAccruing || !filingDay || bucket.startDate >= filingDay || inputById.get(bucket.id)?.interestStartDateProvenance) continue;
+        if (bucket.nonAccruing || !filingDay || startOf(bucket) >= filingDay || inputById.get(bucket.id)?.interestStartDateProvenance || instrumentStarts?.has(bucket.id)) {
+          out.principals.push(bucket);
+          continue;
+        }
+        out.carry.push({ claimItemId: bucket.id, amount: bucket.amount, currency, kind: 'UNRESOLVED', reasonCode: 'PRE_FILING_START_UNCONFIRMED' });
         out.warnings.push({
           claimItemId: bucket.id,
           currency,
           code: 'PRE_FILING_START_UNCONFIRMED',
-          message: `Faiz takip gününden önce, ${trDate(bucket.startDate)} gününden işletildi; bu başlangıcın dayanağı kayıtlı değil. Avukat incelemesi gerekir.`,
+          message: `Faiz takip gününden önce, ${trDate(startOf(bucket))} gününden isteniyor ama bu başlangıcın dayanağı kayıtlı değil; avukat incelemesi gerekir. Dayanağı seçin, önceki dönem istenmiyorsa faizi takip tarihinden başlatın.`,
         });
       }
       continue;

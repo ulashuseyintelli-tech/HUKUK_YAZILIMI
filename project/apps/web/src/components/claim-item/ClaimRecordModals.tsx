@@ -5,7 +5,8 @@ import { api, type CollectionDTO } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { isClientFinanceDenied, RECOVERY_HIDDEN_REASON } from "@/lib/recovery-scope";
 import { turkeyCalendarDate, turkeyToday } from "@/lib/turkey-calendar";
-import { decimalInput, parseRateRows, sourceMissing, toRateRowForm, trDay, type ClaimRateRow, type RateRowForm } from "@/lib/claim-rate-records";
+import { decimalInput, isTlDepositType, parseRateRows, sourceMissing, toRateRowForm, trDay, type ClaimRateRow, type RateRowForm } from "@/lib/claim-rate-records";
+import { type StoredTtk1530Terms, Ttk1530Fields, ttk1530FormOf, ttk1530Terms } from "./Ttk1530Fields";
 import { RateScheduleRows } from "./RateScheduleRows";
 
 /** Sunucudaki `paymentConversions` satırı; gün ve tutar sunucunun ödeme kaydından yazdığı bilgidir. */
@@ -22,13 +23,18 @@ export interface StoredPaymentConversion {
 export interface ClaimRecordItem {
   id: string;
   currency: string;
+  interestTypeCode?: string | null;
   interestRateSchedule?: ClaimRateRow[] | null;
   paymentConversions?: StoredPaymentConversion[] | null;
+  ttk1530Terms?: StoredTtk1530Terms | null;
+  judgmentInterestSource?: string | null;
+  /** Avukatın kayıtlı faiz seçimi (S23). */
+  interestChoice?: { chosen: string; reason: string } | null;
   issueDate?: string | null;
   metadata?: { issueDateSource?: unknown } | null;
 }
 
-interface ModalProps {
+export interface ModalProps {
   item: ClaimRecordItem;
   /** Pencere başlığında görünen kalem adı. */
   kalemAdi: string;
@@ -40,11 +46,13 @@ interface ModalProps {
 const ALAN = "w-full rounded border px-2 py-1.5 text-xs";
 
 /** Ortak pencere: gönderir, sunucunun ret nedenini yazar. Kayıt ikinci kişinin onayıyla değişir. */
-function KayitPenceresi({ item, kalemAdi, onClose, onRequested, baslik, aciklama, govde, children }: ModalProps & {
+export function KayitPenceresi({ item, kalemAdi, onClose, onRequested, baslik, aciklama, govde, gonderim, children }: ModalProps & {
   baslik: string;
   aciklama: string;
   /** İstek gövdesi ya da kullanıcıya yazılacak hata. */
   govde: () => Record<string, unknown> | string;
+  /** Verilmezse kalem güncelleme talebi gönderilir. */
+  gonderim?: (yuk: Record<string, unknown>) => Promise<unknown>;
   children: ReactNode;
 }) {
   const id = useId();
@@ -57,7 +65,7 @@ function KayitPenceresi({ item, kalemAdi, onClose, onRequested, baslik, aciklama
     setGonderiliyor(true);
     setHata(null);
     try {
-      await api.put(`/claim-items/${item.id}`, yuk);
+      await (gonderim ? gonderim(yuk) : api.put(`/claim-items/${item.id}`, yuk));
       onRequested(`${kalemAdi}: ${baslik.toLocaleLowerCase("tr-TR")} onaya gönderildi. İkinci kişi onaylayana kadar hesap değişmez.`);
     } catch (error) {
       setHata({ metin: toActionErrorMessage(error, "Onaya gönderilemedi. Girdiğiniz bilgi duruyor; yeniden deneyin."), bilgi: JSON.stringify(yuk) });
@@ -102,16 +110,18 @@ export function RateScheduleModal(props: ModalProps) {
     <KayitPenceresi
       {...props}
       baslik="Oran çizelgesi"
-      aciklama={item.currency === "TRY"
+      aciklama={isTlDepositType(item.interestTypeCode)
+        ? "Bankaların bir yıllık mevduata fiilen uyguladığı en yüksek oranı yazın. İlk satır faizin başladığı günde başlar, her satır bir yıl sürer; yıl dönümünde yeni oran ayrı satıra yazılır. Yazılmayan dönemde hesap durur."
+        : item.currency === "TRY"
         ? "Sözleşmedeki oran dönemden döneme değişiyorsa yazın. Dönemi olmayan günde hesap durur; tek oran o günlere uygulanmaz."
         : `${item.currency} alacağının faizi yalnız buradaki kaynağı yazılı oranlarla hesaplanır. Türk Lirası oranları uygulanmaz.`}
       govde={() => {
         if (rows.length === 0 && kayitli.length === 0) return "En az bir dönem ekleyin.";
-        const sonuc = parseRateRows(rows, item.currency);
+        const sonuc = parseRateRows(rows, item.currency, item.interestTypeCode);
         return "error" in sonuc ? sonuc.error : { interestRateSchedule: sonuc.rows };
       }}
     >
-      <RateScheduleRows rows={rows} currency={item.currency} onChange={setRows} />
+      <RateScheduleRows rows={rows} currency={item.currency} interestType={item.interestTypeCode} onChange={setRows} />
       {rows.length === 0 && kayitli.length > 0 && <p role="status" className="text-xs text-amber-800">Bütün dönemler kaldırıldı; onaylanırsa çizelge silinir.</p>}
     </KayitPenceresi>
   );
@@ -246,6 +256,47 @@ export function FeeDayModal(props: ModalProps) {
         Dayanak (makbuz, karar ya da belge)
         <input id={`${id}-dayanak`} maxLength={300} value={dayanak} onChange={(e) => setDayanak(e.target.value)} className={ALAN} />
       </label>
+    </KayitPenceresi>
+  );
+}
+
+export function Ttk1530Modal(props: ModalProps) {
+  const [form, setForm] = useState(() => ttk1530FormOf(props.item.ttk1530Terms));
+  return (
+    <KayitPenceresi
+      {...props}
+      baslik="TTK 1530 koşulları"
+      aciklama="Geç ödeme faizi yalnız iki ticari işletme arasındaki mal ya da hizmet tedarikinde, alacaklı kendi borcunu yerine getirmişse istenir. Koşullar kayıtlı değilse hesap durur."
+      govde={() => {
+        const kosullar = ttk1530Terms(form);
+        return typeof kosullar === "string" ? kosullar : { ttk1530Terms: kosullar };
+      }}
+    >
+      <Ttk1530Fields form={form} onChange={setForm} />
+    </KayitPenceresi>
+  );
+}
+
+export function JudgmentInterestModal(props: ModalProps) {
+  const id = useId();
+  const kayitli = props.item.judgmentInterestSource ?? "";
+  const [kaynak, setKaynak] = useState(kayitli);
+  return (
+    <KayitPenceresi
+      {...props}
+      baslik="İlam faizi"
+      aciklama="İlam vekâlet ücretine ve yargılama giderine yasal faiz işler. İlam bu kaleme açıkça başka bir faiz türü yazıyorsa hükümdeki yerini yazın; yazılmazsa hesap durur."
+      govde={() => {
+        if (kaynak.trim() === kayitli) return kayitli ? "Kayıtlı bilgiden farklı bir bilgi yazılmadı." : "Hükümdeki yeri yazın ya da kalemde yasal faizi seçin.";
+        if (kaynak.trim() && sourceMissing(kaynak)) return "Hükümdeki yeri en az üç karakterle yazın.";
+        return { judgmentInterestSource: kaynak.trim() };
+      }}
+    >
+      <label htmlFor={`${id}-kaynak`} className="block text-xs">
+        Hükümdeki yeri (karar tarihi, sayısı ve fıkrası)
+        <input id={`${id}-kaynak`} maxLength={300} value={kaynak} onChange={(e) => setKaynak(e.target.value)} className={ALAN} />
+      </label>
+      {!kaynak.trim() && kayitli && <p role="status" className="text-xs text-amber-800">Bilgi kaldırıldı; onaylanırsa bu türle hesap yapılmaz.</p>}
     </KayitPenceresi>
   );
 }

@@ -4,10 +4,13 @@ import { Test } from '@nestjs/testing';
 import { OfficeApprovalExecutionStatus, OfficeApprovalStatus, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
+import { ErrorLogModule } from '../../error-log/error-log.module';
+import { InterestEngineModule } from '../../interest-engine/interest-engine.module';
 import { ClaimItemModule } from '../claim-item.module';
 
 /**
@@ -42,12 +45,13 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
   let app: INestApplication;
   let approvals: OfficeApprovalService;
   const tenantIds = new Set<string>();
+  const officeIds = new Set<string>();
 
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await prisma.$connect();
     const moduleRef = await Test.createTestingModule({
-      imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), ClaimItemModule],
+      imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), ErrorLogModule, InterestEngineModule, ClaimItemModule],
     })
       .overrideGuard(JwtAuthGuard)
       .useValue(new DbUserIdentityGuard(() => prisma))
@@ -60,6 +64,7 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
 
   afterAll(async () => {
     await app?.close();
+    await prisma.rateSchedule.deleteMany({ where: { tenantId: { in: [...officeIds] } } }).catch(() => undefined);
     for (const tenantId of tenantIds) {
       await prisma.auditLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
       await prisma.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
@@ -93,7 +98,7 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
     await appointFinanceManager(prisma, tenantId, requesterUser.id);
     await appointSecondFinanceApprover(prisma, tenantId, approverUser.id);
     const legalCase = await prisma.case.create({
-      data: { tenantId, fileNumber: `CI-RS-${label}-${suffix}`, type: 'GENERAL_EXECUTION', currency: 'USD', clientId: client.id },
+      data: { tenantId, fileNumber: `CI-RS-${label}-${suffix}`, type: 'GENERAL_EXECUTION', currency: (itemSeed.currency as 'TRY') ?? 'USD', clientId: client.id },
     });
     await prisma.caseLawyer.create({
       data: { caseId: legalCase.id, lawyerId: requesterLawyer.id, casePermissions: { canEditFinance: true } },
@@ -123,6 +128,8 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
 
   const bankRow = { kind: 'DOVIZ_BANKA', validFrom: '2025-01-01', validTo: '2025-12-31', annualRatePercent: 3.65, sourceReference: 'Sentetik banka yazısı 1' };
 
+  const ttk = { commercialEnterprises: true, creditorPerformed: true, subject: 'MAL', basis: 'FATURA', basisDate: '2025-01-05', sourceReference: 'Sentetik fatura 7' };
+
   async function approve(f: Fixture, body: Record<string, unknown>) {
     const res = await put(f, body);
     expect([res.status, res.body.message]).toEqual([200, undefined]);
@@ -149,10 +156,98 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
     expect(removed.after.interestRateSchedule).toBeNull();
   });
 
+  it('TTK 1530 koşulları onaydan önce yazılmaz, onayla yazılır; null onayla kaldırır; önceki değer talepte kalır', async () => {
+    const f = await fixture('ttk');
+    const written = await approve(f, { ttk1530Terms: ttk });
+    expect(written.pending.ttk1530Terms).toBeNull();
+    // Alan boşken talep görüntüsüne girmez: bu alandan önce açılmış talepler geçerli kalır
+    expect('ttk1530Terms' in written.intent.currentSnapshot).toBe(false);
+    expect(written.after.ttk1530Terms).toEqual(ttk);
+    const removed = await approve(f, { ttk1530Terms: null });
+    expect(removed.intent.currentSnapshot.ttk1530Terms).toEqual(ttk);
+    expect(removed.after.ttk1530Terms).toBeNull();
+  });
+
+  describe('S23: iki faiz hesabı ve gerekçeli seçim', () => {
+    const day = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
+    const contract = { currency: 'TRY', interestAccrualStatus: 'ACCRUES', interestTypeCode: 'CONTRACTUAL', interestRate: 60, interestStartDate: day('2025-01-01'), interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE' };
+    const reasoned = { reason: 'Sentetik seçim gerekçesi', sourceReference: 'Sözleşme m.7' };
+    const read = (f: Fixture, userId = f.requesterUserId) =>
+      request(app.getHttpServer()).get(`/claim-items/${f.claimItemId}/interest-alternatives?asOfDate=2025-07-01`).set('x-test-user-id', userId);
+    const legalRate = async (tenantId: string) => {
+      const office = await prisma.office.findFirstOrThrow({ where: { tenantId } });
+      officeIds.add(office.id);
+      await prisma.rateSchedule.create({
+        data: {
+          ...SENTETIK_DOGRULAMA, tenantId: office.id, interestType: 'LEGAL_3095', annualRate: '0.240000', validFrom: day('2024-06-01'), validTo: SENTETIK_ORAN_SONU,
+          source: 'MANUAL', sourceRef: 'sentetik test oranı', versionHash: `secim-${randomUUID()}`,
+        },
+      });
+    };
+
+    it('iki hesap okunur, okuma yazmaz; sınırdaki oran iki kişi onayıyla yazılır; sonra sınır üstü oran yazılamaz', async () => {
+      const f = await fixture('secim', contract);
+      await legalRate(f.tenantId);
+      const before = await row(f.claimItemId);
+      const got = await read(f);
+      expect([got.status, got.body.message]).toEqual([200, undefined]);
+      expect(got.body.data).toMatchObject({ kind: 'TBK_SINIR', rateKindRequired: true });
+      expect(got.body.data.alternatives.map((a: any) => a.ratePercent)).toEqual([60, 36, 48]);
+      expect(await row(f.claimItemId)).toEqual(before);
+
+      const refused = await put(f, { interestChoice: { ...reasoned, chosen: 'YAZILI_ORAN', bothMerchants: false, rateKind: 'TEMERRUT' } });
+      expect([refused.status, refused.body.code, await requests(f.tenantId)]).toEqual([400, 'EMREDICI_SINIR_ASILAMAZ', 0]);
+
+      const written = await approve(f, { interestChoice: { ...reasoned, chosen: 'SINIR_ORANI', bothMerchants: false, rateKind: 'TEMERRUT' } });
+      expect([Number(written.pending.interestRate), written.pending.interestChoice]).toEqual([60, null]);
+      expect(written.intent.currentSnapshot.interestRate).toBeTruthy();
+      expect('interestChoice' in written.intent.currentSnapshot).toBe(false);
+      expect(Number(written.after.interestRate)).toBe(48);
+      expect(written.after.interestChoice).toMatchObject({ chosen: 'SINIR_ORANI', reason: reasoned.reason, decidedById: f.requesterUserId, compared: [{ code: 'YAZILI_ORAN' }, { code: 'SINIR_ORANI' }] });
+
+      const raised = await put(f, { interestRate: 60 });
+      expect([raised.status, raised.body.code]).toEqual([400, 'EMREDICI_SINIR_ASILAMAZ']);
+    });
+
+    it('istemci tutar ya da karar veren yazamaz; mali izni ya da kapsamı olmayan kişi hesabı okuyamaz', async () => {
+      const f = await fixture('secim-izin', contract);
+      const other = await fixture('secim-diger', contract);
+      const forged = await put(f, { interestChoice: { ...reasoned, chosen: 'SINIR_ORANI', bothMerchants: false, rateKind: 'AKDI', decidedById: 'baska' } });
+      expect(forged.status).toBe(400);
+      const outsider = await prisma.user.create({ data: { tenantId: f.tenantId, email: `rs-out-${randomUUID()}@example.test`, name: 'Out', surname: 'Sider', role: 'USER' } });
+      expect([403, 404]).toContain((await read(f, outsider.id)).status);
+      expect((await read(f, other.requesterUserId)).status).toBe(404);
+    });
+  });
+
+  it('S26: TL mevduat banka yazısı yalnız mevduat türünde yazılır; satır dururken tür değiştirilemez', async () => {
+    const deposit = { kind: 'MEVDUAT_BANKA', validFrom: '2025-01-01', validTo: '2025-12-31', annualRatePercent: 36.5, sourceReference: 'Sentetik banka yazısı 2' };
+    const f = await fixture('mevduat', {
+      currency: 'TRY', interestAccrualStatus: 'ACCRUES', interestTypeCode: 'LEGAL_3095', interestStartDate: new Date('2025-01-01T00:00:00.000Z'), interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE',
+    });
+    const refused = await put(f, { interestRateSchedule: [deposit] });
+    expect([refused.status, refused.body.message]).toEqual([400, expect.stringContaining('yalnız TL mevduat faizi türünde')]);
+    expect((await approve(f, { interestTypeCode: 'MEVDUAT_TL_BANKALARCA' })).after.interestTypeCode).toBe('MEVDUAT_TL_BANKALARCA');
+    expect((await put(f, { interestRateSchedule: [{ ...deposit, kind: 'AKDI' }] })).status).toBe(400);
+    expect((await approve(f, { interestRateSchedule: [deposit] })).after.interestRateSchedule).toEqual([{ ...deposit, currency: 'TRY' }]);
+    const back = await put(f, { interestTypeCode: 'LEGAL_3095' });
+    expect([back.status, await requests(f.tenantId)]).toEqual([400, 2]);
+  });
+
+  it('ilam faizinin dayanağı onayla yazılır, boş metin onayla kaldırır', async () => {
+    const f = await fixture('ilam', { itemType: 'ATTORNEY_FEE', attorneyFeeBasis: 'JUDGMENT_AWARDED' });
+    const written = await approve(f, { judgmentInterestSource: ' Sentetik ilam hüküm fıkrası 3 ' });
+    expect([written.pending.judgmentInterestSource, written.after.judgmentInterestSource]).toEqual([null, 'Sentetik ilam hüküm fıkrası 3']);
+    expect((await approve(f, { judgmentInterestSource: '' })).after.judgmentInterestSource).toBeNull();
+  });
+
   it.each([
+    ['ilam faizinin dayanağı çok kısa', { judgmentInterestSource: 'x' }, 'Yazılı kaynak'],
     ['kaynaksız', { interestRateSchedule: [{ ...bankRow, sourceReference: ' ' }] }, 'Yazılı kaynak'],
     ['bitişi yazılmamış banka yazısı', { interestRateSchedule: [{ ...bankRow, validTo: null }] }, 'bitiş günü'],
     ['çakışan dönem', { interestRateSchedule: [bankRow, { ...bankRow, validFrom: '2025-06-01' }] }, 'çakışıyor'],
+    ['TTK 1530: ifa onaylanmamış', { ttk1530Terms: { ...ttk, creditorPerformed: false } }, 'kendi borcunu yerine getirdiğini'],
+    ['TTK 1530: bilinmeyen dayanak', { ttk1530Terms: { ...ttk, basis: 'IHTAR' } }, 'basis'],
     ['bilinmeyen tür', { interestRateSchedule: [{ ...bankRow, kind: 'TCMB' }] }, 'kind'],
     ['dosyada olmayan ödeme', { paymentConversions: [{ paymentId: 'yok', paymentCurrency: 'TRY', rateDate: '2025-01-11', rate: 40, sourceReference: 'Sentetik bülten' }] }, 'bulunamadı'],
   ])('ret: %s → 400, talep oluşmaz', async (_name, body, text) => {

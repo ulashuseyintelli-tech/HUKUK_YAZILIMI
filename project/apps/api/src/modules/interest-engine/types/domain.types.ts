@@ -101,13 +101,34 @@ export const ClaimBucketSchema = z.object({
     .array(
       z.object({
         id: z.string().min(1),
-        kind: z.enum(['AKDI', 'TEMERRUT', 'DOVIZ_BANKA']),
+        kind: z.enum(['AKDI', 'TEMERRUT', 'DOVIZ_BANKA', 'MEVDUAT_BANKA']),
         validFrom: z.string().regex(isoDateRegex),
         validTo: z.string().regex(isoDateRegex).nullable().optional(),
         annualRate: z.number().positive(),
         source: z.string().min(1),
       }),
     )
+    .optional(),
+  /** TTK m.1530 koşul kaydı. Kural: calc-prep/ttk1530-terms.ts. */
+  ttk1530: z
+    .object({
+      commercialEnterprises: z.literal(true),
+      creditorPerformed: z.literal(true),
+      subject: z.enum(['MAL', 'HIZMET', 'ESER']),
+      basis: z.enum(['ODEME_SURESI', 'FATURA', 'TESLIM', 'KABUL']),
+      basisDate: z.string().regex(isoDateRegex),
+      sourceReference: z.string().min(1),
+    })
+    .optional(),
+  /** Avukatın kayıtlı faiz seçimi. Kural: calc-prep/interest-choice.ts. */
+  interestChoice: z
+    .object({
+      kind: z.enum(['TTK1530_AVANS', 'TBK_SINIR']),
+      chosen: z.enum(['TTK_1530', 'AVANS', 'YAZILI_ORAN', 'SINIR_ORANI']),
+      bothMerchants: z.boolean().nullable(),
+      rateKind: z.enum(['AKDI', 'TEMERRUT']).nullable(),
+      maxRatePercent: z.number().nullable(),
+    })
     .optional(),
   // Strategy selection hint
   claimType: z.string().optional(), // e.g., 'CEK', 'BONO', 'POLICE', 'KIRA', etc.

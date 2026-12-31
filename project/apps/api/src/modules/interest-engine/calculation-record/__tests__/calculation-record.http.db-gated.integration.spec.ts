@@ -93,7 +93,7 @@ describeWithDisposableDb('Hesap kaydı — HTTP + PostgreSQL', () => {
     const item = await prisma.claimItem.create({
       data: {
         tenantId, caseId: legalCase.id, itemType: 'PRINCIPAL', description: 'Sentetik fatura', amount: 1000, originalAmount: 1000, demandedAmount: 1000, currency: 'TRY',
-        interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestTypeCode: 'LEGAL_3095', interestStartDate: startDate ? day(startDate) : null,
+        interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestTypeCode: 'LEGAL_3095', interestStartDate: startDate ? day(startDate) : null, interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE',
       } as never,
     });
     return { caseId: legalCase.id, itemId: item.id };

@@ -40,7 +40,7 @@ describe("scoring-engine (PR-2A)", () => {
 
   it("2) faktör toplamı: score, factorBreakdown puanlarının toplamına eşittir", () => {
     const result = calculateScore(baseInput());
-    const sum = result.factorBreakdown.reduce((s, f) => s + f.points, 0);
+    const sum = result.factorBreakdown.reduce((s, f) => s + f.points!, 0);
     expect(result.score).toBe(sum);
     // Ağırlıklar (M1): 25/25/20/15/15 + LEGAL_DEADLINE 0
     const maxByFactor = Object.fromEntries(
@@ -104,7 +104,7 @@ describe("scoring-engine (PR-2A)", () => {
     expect(resolveScoreBand(100)).toBe("CRITICAL");
   });
 
-  it("5) DATA_GAP nötr puan üretir: finansal girdi yok → 12; tüm asset kanalları bilinmiyor → 12", () => {
+  it("5) finansal girdi yok → puan, skor ve bant YOK (S30-A); tüm asset kanalları bilinmiyor → 12", () => {
     const result = calculateScore(
       baseInput({
         financial: { source: "NOT_AVAILABLE", outstandingTotal: null, confirmedPaidTotal: null },
@@ -113,17 +113,18 @@ describe("scoring-engine (PR-2A)", () => {
     );
     const fin = result.factorBreakdown.find((f) => f.factorCode === "FIN_RECOVERY")!;
     const asset = result.factorBreakdown.find((f) => f.factorCode === "ASSET_COVERAGE")!;
-    expect(fin.points).toBe(12);
+    expect(fin.points).toBeNull();
+    expect([result.score, result.scoreBand]).toEqual([null, null]);
     expect(fin.direction).toBe("NEUTRAL");
     expect(asset.points).toBe(12);
     expect(result.dataGaps).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ code: "FINANCIAL_INPUT_UNAVAILABLE", factorCode: "FIN_RECOVERY", effect: "NEUTRALIZED" }),
+        expect.objectContaining({ code: "FINANCIAL_INPUT_UNAVAILABLE", factorCode: "FIN_RECOVERY", effect: "EXCLUDED" }),
         expect.objectContaining({ code: "ASSET_QUERY_NOT_RUN", factorCode: "ASSET_COVERAGE", effect: "NEUTRALIZED" }),
       ]),
     );
     // Eksik faktörler açıklamada görünür (warnings)
-    expect(result.warnings.join(" ")).toContain("FIN_RECOVERY nötr");
+    expect(result.warnings.join(" ")).toContain("Skor hesaplanamadı");
     expect(result.warnings.join(" ")).toContain("ASSET_COVERAGE nötr");
   });
 
@@ -139,13 +140,13 @@ describe("scoring-engine (PR-2A)", () => {
   it("6) warnings ve provenance korunur", () => {
     const result = calculateScore(
       baseInput({
-        financial: { source: "CONFIRMED_FILTER_FALLBACK", outstandingTotal: 80000, confirmedPaidTotal: 20000 },
+        financial: { source: "BALANCE_AUTHORITY", outstandingTotal: 80000, confirmedPaidTotal: 20000 },
         warnings: ["adapter: iptal/iade geçmişi mevcut"],
       }),
     );
     expect(result.warnings).toContain("adapter: iptal/iade geçmişi mevcut");
     expect(result.inputProvenance).toEqual({
-      financial: "CONFIRMED_FILTER_FALLBACK",
+      financial: "BALANCE_AUTHORITY",
       asset: "CASE_DEBTOR_FIELDS",
       service: "TEBLIGAT",
       legalDeadline: "NOT_AVAILABLE",
@@ -174,7 +175,7 @@ describe("scoring-engine (PR-2A)", () => {
         asset: { source: "CASE_DEBTOR_FIELDS", vehicle: "NO", realEstate: "YES", bank: "NO", sgkWage: "NO" },
       }),
     );
-    expect(withAsset.score).toBeLessThan(risky.score);
+    expect(withAsset.score).toBeLessThan(risky.score!);
 
     // Tek değişiklik: tahsilat %85 → skor DÜŞMELİ
     const withRecovery = calculateScore(
@@ -182,7 +183,7 @@ describe("scoring-engine (PR-2A)", () => {
         financial: { source: "BALANCE_AUTHORITY", outstandingTotal: 15000, confirmedPaidTotal: 85000 },
       }),
     );
-    expect(withRecovery.score).toBeLessThan(risky.score);
+    expect(withRecovery.score).toBeLessThan(risky.score!);
   });
 
   it("8b) erken-yaşam ayrımı: <30 gün + tahsilat yok → EARLY_LIFECYCLE gap işaretlenir", () => {
@@ -217,6 +218,6 @@ describe("scoring-engine (PR-2A)", () => {
     );
     const behaviorNI = notIntegrated.factorBreakdown.find((f) => f.factorCode === "BEHAVIOR")!;
     const behaviorRet = returned.factorBreakdown.find((f) => f.factorCode === "BEHAVIOR")!;
-    expect(behaviorRet.points).toBeGreaterThan(behaviorNI.points);
+    expect(behaviorRet.points).toBeGreaterThan(behaviorNI.points!);
   });
 });

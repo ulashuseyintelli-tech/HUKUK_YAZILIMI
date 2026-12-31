@@ -11,7 +11,8 @@ interface CaseSummaryCardProps {
   isAutomationEnabled: boolean;
   hasUyapWarning: boolean;
   uyapCode?: string;
-  riskScore?: number;
+  /** Borç hesaplanamadıysa boş: %0 yazılmaz (S30). */
+  riskScore?: number | null;
   lastAction?: string;
   nextAutoAction?: string;
   onFindUyapCode?: () => void;
@@ -46,7 +47,7 @@ export function CaseSummaryCard({
   isAutomationEnabled,
   hasUyapWarning,
   uyapCode,
-  riskScore = 0,
+  riskScore,
   lastAction,
   nextAutoAction,
   onFindUyapCode,
@@ -112,9 +113,13 @@ export function CaseSummaryCard({
           {/* Risk Skoru */}
           <div className="p-2 bg-gray-50 rounded-lg">
             <p className="text-xs text-muted-foreground">Tahsilat Riski</p>
-            <span className={`text-xs sm:text-sm font-bold px-1.5 py-0.5 rounded ${getRiskColor(riskScore)}`}>
-              %{riskScore}
-            </span>
+            {riskScore == null ? (
+              <span className="text-xs text-gray-600">Hesaplanamadı</span>
+            ) : (
+              <span className={`text-xs sm:text-sm font-bold px-1.5 py-0.5 rounded ${getRiskColor(riskScore)}`}>
+                %{riskScore}
+              </span>
+            )}
           </div>
 
           {/* Son İşlem */}

@@ -836,6 +836,11 @@ src/modules/interest-engine/orchestration/__tests__/r06f-legal-warnings.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06f-negotiable-instrument.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06f-recorded-interest.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06f-rate-schedule.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06i-akdi-donem.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06i-faiz-secimi.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06i-kanuni-faiz-gecis.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06i-tl-mevduat.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06i-ttk1530-kosul.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06f-scenarios.spec.ts
 src/modules/interest-engine/orchestration/__tests__/faiz-referans.spec.ts
 src/modules/interest-engine/orchestration/__tests__/r06f-principal-scope.spec.ts
@@ -875,6 +880,7 @@ src/modules/policy-engine/fact-store/__tests__/fact-store-archived.spec.ts
 src/modules/policy-engine/fact-store/fact-store.service.collection-status.spec.ts
 src/modules/policy-engine/state-machine/__tests__/state-machine.approve-expense.spec.ts
 src/modules/policy-engine/state-machine/__tests__/stage-name-mapping.spec.ts
+src/modules/risk/risk-score-uncomputed-debt.spec.ts
 src/modules/risk/risk.service.collection-status.spec.ts
 src/modules/summary-engine/__tests__/allocation-evidence-qualification.spec.ts
 src/modules/summary-engine/__tests__/allocation-representative-replay-adapter.spec.ts
@@ -1012,3 +1018,4 @@ src/modules/template-engine/__tests__/uyap-line-rates.spec.ts
 # F02-K1 baslatici dinleyici sozlesmesi (start-api / start-web / host pin): LISTENER sinifi + port + adres ailesi + sahip pid; sorgu hatasi BELIRSIZ;
 #   belirsizlik tek basina cocugu sonlandirmaz; kaynak = kurulu uclu. Gercek fonksiyonlar + gercek node cocugu, izole dizin; tek golge ham Windows sorgusu. pwsh yoksa DUSER.
 src/scripts/__tests__/ops-runtime-launcher-listener-contract.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06i-elle-oran-bandi.spec.ts

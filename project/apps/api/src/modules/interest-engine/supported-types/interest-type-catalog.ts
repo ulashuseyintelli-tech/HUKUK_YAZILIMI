@@ -33,6 +33,8 @@ export interface InterestTypeCatalogItem {
   /** Yıllık oranı avukat mı yazar? (yoksa oran tablosundan gelir) */
   oranKullanicidan: boolean;
   destekleniyor: boolean;
+  /** Oran tablosundan hesaplanmaz; kaynağı yazılı banka oranı alacağın oran çizelgesine onayla girilince hesaplanır. */
+  bankaYazisiyla?: true;
   /** Yalnız desteklenmeyen türde: neden. */
   neden?: string;
   /** Seçilince gösterilecek hukuki uyarı; seçimi engellemez. */
@@ -50,7 +52,7 @@ export interface UnsupportedInterestClaim {
 const FX_DEPOSIT_REASON =
   'TCMB\'nin yayımladığı mevduat listesi tek başına dayanak sayılmaz; oran ilgili devlet bankalarından sorulur ve temerrüt gününden başlayan birer yıllık dönemlere uygulanır. Banka yazısındaki oran alacağa bağlanmadan hesap yapılmaz. Yazılı bir sözleşme ya da ilam oranı varsa "Akdi Faiz (Sözleşme)" seçip oranı, dayanağıyla birlikte alacağa yazın.';
 const TRY_DEPOSIT_REASON =
-  'Bu faizin uygulandığı başlıca alacak olan kıdem tazminatında oran fesih gününde sabitlenir ve yılda bir yenilenir. Programdaki dönemsel oran hesabı bunu yapmaz; aylık değişen oranla hesap kabul edilmez. Hesabı ayrıca yapın.';
+  'Kıdem tazminatında ve işçi ücretinde istenen bu faizde oran, bankaların bir yıllık mevduata fiilen uyguladığı en yüksek orandır; kıdem tazminatında fesih gününde sabitlenir ve yılda bir yenilenir. Oran tablosundan hesaplanmaz. Bankadan aldığınız oranı alacağın Oran çizelgesine yıl dönümlerine göre yazın; onaylanınca hesaplanır.';
 
 export const INTEREST_TYPE_CATALOG: readonly InterestTypeCatalogItem[] = [
   {
@@ -95,7 +97,7 @@ export const INTEREST_TYPE_CATALOG: readonly InterestTypeCatalogItem[] = [
     oranKullanicidan: false,
     destekleniyor: true,
     uyari:
-      'Yargıtay 6. Hukuk Dairesi bu maddeyi yalnız mal tedarikine uyguluyor (E.2024/124 K.2025/524); hizmet ve eser işinde riskli. Bazı dönemlerde oranı avans faizinin altında kalır (2018, 2023 ve 2024 ikinci yarıları).',
+      'Yargıtay 6. Hukuk Dairesi bu maddeyi yalnız mal tedarikine uyguluyor (E.2024/124 K.2025/524); hizmet ve eser işinde riskli. Bazı dönemlerde oranı avans faizinin altında kalır (2018, 2023 ve 2024 ikinci yarıları). Koşullarını dosya açıldıktan sonra Alacak Kalemleri bölümünde kaydedin; kayıt yoksa hesap durur.',
   },
   {
     kod: InterestTypeCode.CONTRACTUAL,
@@ -112,11 +114,12 @@ export const INTEREST_TYPE_CATALOG: readonly InterestTypeCatalogItem[] = [
     kod: InterestTypeCode.MEVDUAT_TL_BANKALARCA,
     formKodu: 'BANKA_TL',
     ad: 'Bankalarca Uygulanan En Yüksek TL Mevduat Faizi',
-    aciklama: 'Kıdem tazminatında uygulanan faiz.',
-    dayanak: '1475 s.K. m.14',
+    aciklama: 'Kıdem tazminatında ve işçi ücretinde uygulanan faiz.',
+    dayanak: '1475 s.K. m.14; 4857 s.K. m.34',
     paraBirimleri: TRY_ONLY,
     oranKullanicidan: false,
     destekleniyor: false,
+    bankaYazisiyla: true as const,
     neden: TRY_DEPOSIT_REASON,
   },
   {
@@ -128,6 +131,7 @@ export const INTEREST_TYPE_CATALOG: readonly InterestTypeCatalogItem[] = [
     paraBirimleri: TRY_ONLY,
     oranKullanicidan: false,
     destekleniyor: false,
+    bankaYazisiyla: true as const,
     neden: TRY_DEPOSIT_REASON,
   },
   ...(
@@ -146,12 +150,12 @@ export const INTEREST_TYPE_CATALOG: readonly InterestTypeCatalogItem[] = [
     paraBirimleri: [para],
     oranKullanicidan: false,
     destekleniyor: false,
+    bankaYazisiyla: true as const,
     neden: FX_DEPOSIT_REASON,
   })),
 ];
 
 export const UNSUPPORTED_INTEREST_CLAIMS: readonly UnsupportedInterestClaim[] = [
-  { kod: 'ISCI_UCRETI', ad: 'İşçi ücretinde mevduat faizi', dayanak: '4857 s.K. m.34', neden: 'Programdaki dönemsel oran hesabı bu faiz için doğrulanmış bir oran tablosuna dayanmıyor. Hesabı ayrıca yapın.' },
   { kod: 'TIS_ISLETME_KREDISI', ad: 'Toplu iş sözleşmesi alacağında işletme kredisi faizi', dayanak: '6356 s.K. m.53/2', neden: 'Bankaların işletme kredisi oranı oran tablosunda yok.' },
   { kod: 'GECIKME_ZAMMI', ad: 'Kamu alacağında gecikme zammı ve tecil faizi', dayanak: '6183 s.K.', neden: 'Oran aylıktır ve ayrı bir gün hesabı kullanır; yıllık orana çevrilerek hesaplanmaz.' },
   { kod: 'SGK_GECIKME', ad: 'Sosyal güvenlik primi gecikme cezası ve zammı', dayanak: '5510 s.K. m.89', neden: 'Kendi oranı ve hesap yöntemi vardır; programda tanımlı değil.' },
@@ -168,7 +172,7 @@ export const UNSUPPORTED_INTEREST_CLAIMS: readonly UnsupportedInterestClaim[] = 
   { kod: 'BEDENSEL_ZARAR', ad: 'Bedensel zarar ve destekten yoksun kalma tazminatında iki dönemli faiz', dayanak: 'TBK m.55', neden: 'Zararın dönemlerine göre ayrı başlangıç günü tanımlanamıyor.' },
   { kod: 'IFLAS_KONKORDATO', ad: 'İflas ve konkordatoda faizin durması', dayanak: 'İİK m.195, m.196, m.294', neden: 'İflasın açılması ya da kesin mühlet hesabı kendiliğinden durdurmaz; hesap gününü siz seçin.' },
   { kod: 'CEK_BANKA_CEZASI', ad: 'Çekte bankanın gecikme cezası', dayanak: '5941 s.K. m.3/7', neden: 'Günlük binde üç üzerinden hesaplanan bir cezadır; faiz türü olarak tanımlı değil.' },
-  { kod: 'TTK_1530_GIDERIM', ad: 'TTK 1530 asgari giderim tutarı', dayanak: 'TTK m.1530/7', neden: 'Faiz değil, sabit tutardır; ayrı alacak kalemi olarak yazın.' },
+  { kod: 'TTK_1530_GIDERIM', ad: 'TTK 1530 asgari giderim tutarı', dayanak: 'TTK m.1530/7', neden: 'Faiz değil, sabit tutardır. Dosya açıldıktan ve koşulları onaylandıktan sonra alacağın Asgari giderim düğmesiyle ayrı kalem olarak istenir.' },
   { kod: 'BASIN_IS', ad: 'Basın iş alacağında geciken ücrete günlük fazla ödeme', dayanak: '5953 s.K. m.14', neden: 'Günlük fazla ödeme bir faiz türü değildir; programda tanımlı değil.' },
 ];
 

@@ -24,6 +24,7 @@ import { ClaimItemStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { RateProviderService, rateAppliesToCurrency } from '../rates/rate-provider.service';
 import { InterestRateUnavailableError } from '../rates/interest-rate-unavailable';
+import { rateRowOn } from '../rates/rate-selection';
 import { InterestEngineService } from '../interest-engine.service';
 import { assembleClaimBuckets } from '../assembler/claim-bucket-assembler';
 import type { AssemblerDiagnostic, ClaimBucketAssemblyResult, ClaimItemInput, PrincipalCarryItem } from '../assembler/claim-bucket-assembler';
@@ -39,7 +40,8 @@ import type { LedgerPaymentRow, CollectionRow, PaymentMapDiagnostic } from '../c
 import { classifyCurrency, groupByCurrency } from '../calc-prep/currency-grouper';
 import type { CurrencyGroupDiagnostic } from '../calc-prep/currency-grouper';
 import { deriveRateRequirements } from '../calc-prep/rate-requirements';
-import { accrualPeriodOf, findUncoveredRateBuckets } from '../calc-prep/rate-coverage';
+import { depositPeriodStop } from '../calc-prep/claim-rate-records';
+import { accrualPeriodOf, findUncoveredRateBuckets, isTlDeposit } from '../calc-prep/rate-coverage';
 import type { UncoveredRateBucket } from '../calc-prep/rate-coverage';
 import {
   computedPrincipalFreeInterest,
@@ -57,10 +59,12 @@ import { buildFeeBuckets, feeDayOf, type ComponentWarning, feeLabel } from './fe
 import type { FxClaimForm } from '../../case/fx-claim/fx-claim';
 import { decideFxClaims, fxStopCarry, preFilingFxInterestBucket, toTry, toTryBucket, type FxConversionPlan } from './fx-claim-conversion';
 import { checkInstrumentClaims } from './negotiable-instrument-rules';
-import { judgmentItemWarnings, needsFinality } from './judgment-item-warnings';
+import { judgmentFeeTypeUnconfirmed, judgmentItemWarnings, needsFinality } from './judgment-item-warnings';
+import { checkPrincipalRecords } from './principal-record-check';
 import { splitRecordedInterest } from './recorded-interest';
 import { applyPaymentConversions, type ConvertedPaymentSource } from './payment-conversion';
-import { comparisonNeeds, rateWarnings } from '../calc-prep/rate-warnings';
+import { mandatoryLimitStop } from '../calc-prep/interest-choice';
+import { comparisonNeeds, contractPeriodOverlap, overlapMessage, rateWarnings } from '../calc-prep/rate-warnings';
 import { toEntityRate } from '../rates/to-entity-rate';
 import { RateEntry, RateSourceType } from '../rates/rate-entry.entity';
 import {
@@ -93,10 +97,13 @@ const uncoveredReason = (bucket: { interestType: InterestTypeCode; currency: str
  * Kovanın türü faiz türü listesinde "hesaplanmıyor" ise nedeni (K-19): oran tablosunda satır bulunsa da hesaplanmaz. Tek
  * istisna, türün para birimindeki alacağa kaynağıyla yazılmış banka yazısı oranıdır (3095 m.4/a).
  */
-const unsupportedReasonOf = (bucket: ClaimBucket): string | null =>
-  bucket.nonAccruing || (rateAppliesToCurrency(bucket.interestType, bucket.currency) && bucket.rateSchedule?.some((row) => row.kind === 'DOVIZ_BANKA'))
-    ? null
+const unsupportedReasonOf = (bucket: ClaimBucket): string | null => {
+  const bankRate = isTlDeposit(bucket.interestType) ? 'MEVDUAT_BANKA' : 'DOVIZ_BANKA';
+  if (bucket.nonAccruing) return null;
+  return rateAppliesToCurrency(bucket.interestType, bucket.currency) && bucket.rateSchedule?.some((row) => row.kind === bankRate)
+    ? depositPeriodStop(bucket)
     : unsupportedInterestReason(bucket.interestType);
+};
 
 /** Hesaplanmayan türdeki anapara, faizi çözülemeyen anapara olarak taşınır; ön izleme ile dosya hesabı aynı nedenle durur. */
 function carryUnsupportedTypes(asm: ClaimBucketAssemblyResult): ClaimBucketAssemblyResult {
@@ -480,6 +487,7 @@ export class CaseBalanceService {
    * - BalanceShadowCompareService.compare() → summary-engine vs computeBalance read-only gözlem
    * - CaseService.getCalculationSummary() → GET /cases/:id/calculation-summary (canonicalShadow + additive compatibility adapter)
    * - assessAccruedInterestCoverage() → YR-4 mahsup kararı; `excludeCollectionId` ölçülen ödemenin kendisini dışarıda bırakır
+   * - ClaimInterestChoiceService → `itemOverrides`: aynı dosyanın bir kalemi başka tür / oranla (yazılmadan) hesaplanır (S23)
    * - ClientStatementService.loadAccruedInterest() / collectNativeClientLevel() → informational interest; E2 passes its source transaction
    * </remarks>
    */
@@ -488,13 +496,13 @@ export class CaseBalanceService {
     caseId: string,
     requestedDay: string,
     readContext?: Prisma.TransactionClient,
-    options: { excludeCollectionId?: string; /** Asıl alacakların mahsup vadesi satıra yazılır; dışarı verilen bakiyede yoktur. */ withDebtDue?: boolean } = {},
+    options: { excludeCollectionId?: string; /** Asıl alacakların mahsup vadesi satıra yazılır; dışarı verilen bakiyede yoktur. */ withDebtDue?: boolean; itemOverrides?: ReadonlyMap<string, Partial<ClaimItemInput>> } = {},
   ): Promise<CaseBalanceResult> {
     const asOfDate = requireCalendarDay(requestedDay);
     // Alacak, tahsilat ve oranlar tek okuma anından gelir; arada değişen kayıt eski ve yeni haliyle karışmaz.
     // Çağıranın kendi işlemi varsa onun okuma anı geçerlidir.
     if (!readContext && this.prisma.$transaction) {
-      return this.prisma.$transaction((tx) => this.computeCaseBalance(tenantId, caseId, asOfDate, tx), {
+      return this.prisma.$transaction((tx) => this.computeCaseBalance(tenantId, caseId, asOfDate, tx, options), {
         isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 15_000, timeout: 30_000,
       });
     }
@@ -581,7 +589,7 @@ export class CaseBalanceService {
     }));
 
     // 3. Assemble (G4a)
-    const itemInputs = claimItems.map((ci) => toClaimItemInput(ci, policyHoldClaimItemIds));
+    const itemInputs = claimItems.map((ci) => ({ ...toClaimItemInput(ci, policyHoldClaimItemIds), ...options.itemOverrides?.get(ci.id) }));
     const assembled = assembleClaimBuckets(itemInputs, {
       interestType: caseRow.interestType ?? null,
       interestStartDate: toISO(caseRow.interestStartDate),
@@ -735,7 +743,9 @@ export class CaseBalanceService {
     const instruments = checkInstrumentClaims(itemInputs, asm.buckets, instrumentRows.map((row) => ({
       id: row.id, instrumentType: row.instrumentType, maturityDate: toISO(row.maturityDate), presentmentDate: toISO(row.presentmentDate),
     })));
-    const warnings: ComponentWarning[] = [...conversion.warnings, ...fx.warnings, ...instruments.warnings];
+    // Oran çizelgesi kendi içinde çelişen alacak
+    const recordCheck = checkPrincipalRecords(asm.buckets, asOfDate);
+    const warnings: ComponentWarning[] = [...conversion.warnings, ...fx.warnings, ...instruments.warnings, ...recordCheck.warnings];
 
     // Kesinleşmeye bağlı başlangıç, kesinleşmiş ilam kaydı ister
     const finalizationDays = itemInputs.some(needsFinality)
@@ -744,7 +754,7 @@ export class CaseBalanceService {
     warnings.push(...judgmentItemWarnings(itemInputs, finalizationDays));
     const principalCarry: PrincipalCarryItem[] = [...asm.principalCarry];
     const finalPrincipals = asm.buckets.filter((bucket) => {
-      const stop = fx.stops.get(bucket.id) ?? instruments.stops.get(bucket.id);
+      const stop = fx.stops.get(bucket.id) ?? instruments.stops.get(bucket.id) ?? recordCheck.stops.get(bucket.id);
       if (stop) {
         principalCarry.push(fxStopCarry(bucket, stop));
         return false;
@@ -761,8 +771,11 @@ export class CaseBalanceService {
       return false;
     });
 
+    // Senet takibinde vadeden başlayan faizin dayanağı vadedir (takip belgesinin kuralıyla aynı: assertEarlyStartConfirmed)
+    const noteCase = caseRow.type === 'BOND' || ['SENET', 'KAMBIYO_SENET'].includes(caseRow.subCategory ?? '');
+    const instrumentStarts = new Set([...instruments.confirmedStarts, ...(noteCase ? finalPrincipals.filter((bucket) => bucket.startDate === inputById.get(bucket.id)?.dueDate).map((bucket) => bucket.id) : [])]);
     // Kayıtlı takip öncesi faiz ayrı kalemdir; motor o dönemi yeniden hesaplamaz
-    const split = splitRecordedInterest({ items: itemInputs, principals: finalPrincipals, payments: paymentsInScope, filingDay, asOfDate });
+    const split = splitRecordedInterest({ items: itemInputs, principals: finalPrincipals, payments: paymentsInScope, filingDay, asOfDate, instrumentStarts });
     principalCarry.push(...split.carry);
     warnings.push(...split.warnings);
     // Takip ya da vade kuru: kayıtlı faiz ayrıldıktan sonra asıl alacak ve kayıtlı döviz faizi Türk Lirasına çevrilir
@@ -824,6 +837,14 @@ export class CaseBalanceService {
       stoppedFees.push(...fees.undated);
       warnings.push(...fees.warnings);
       for (const bucket of fees.buckets) {
+        const overlap = contractPeriodOverlap(bucket, asOfDate);
+        if (overlap) {
+          stoppedFees.push({ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, kind: 'UNRESOLVED', reasonCode: 'CONTRACT_RATE_PERIODS_OVERLAP' });
+          warnings.push({ claimItemId: bucket.id, currency: bucket.currency, code: 'CONTRACT_RATE_PERIODS_OVERLAP', message: overlapMessage(overlap) });
+        }
+        if (judgmentFeeTypeUnconfirmed(inputById.get(bucket.id))) {
+          stoppedFees.push({ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, kind: 'UNRESOLVED', reasonCode: 'JUDGMENT_FEE_TYPE_UNCONFIRMED' });
+        }
         const reason = unsupportedReasonOf(bucket);
         if (!reason) continue;
         stoppedFees.push({ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, kind: 'UNRESOLVED', reasonCode: 'UNSUPPORTED_INTEREST_TYPE' });
@@ -977,6 +998,23 @@ export class CaseBalanceService {
         for (const need of comparisonNeeds(group.buckets, bornOn, asOfDate)) {
           comparison.push(...(await this.fetchRates({ ...need, currency: 'TRY', tenantId }, readContext)));
         }
+        const legalRates = comparison.filter((row) => row.interestType === InterestTypeCode.LEGAL_3095);
+        const overLimit = group.buckets.flatMap((bucket) => {
+          const message = mandatoryLimitStop(bucket, rateRowOn(bornOn(bucket.id) ?? bucket.startDate, legalRates)?.annualRate ?? null);
+          return message ? [{ bucket, message }] : [];
+        });
+        if (overLimit.length > 0) {
+          for (const { bucket, message } of overLimit) {
+            perCurrency.push({ currency: group.currency, code: 'CONTRACT_RATE_OVER_MANDATORY_LIMIT', message: `Kalem ${bucket.id}: ${message}` });
+          }
+          const stopped = new Set(overLimit.map(({ bucket }) => bucket.id));
+          currencyResults.push({
+            currency: group.currency, result: null, skippedReason: 'INTEREST_UNRESOLVED',
+            grossPrincipal: principalSum(group.buckets.filter((bucket) => !stopped.has(bucket.id))),
+            unsimulatedPrincipal: principalSum(group.buckets.filter((bucket) => stopped.has(bucket.id))),
+          });
+          continue;
+        }
         warnings.push(...rateWarnings(group.buckets, rates, comparison, bornOn, asOfDate));
         const request: CalculationRequest = {
           caseId,
@@ -1064,6 +1102,8 @@ export class CaseBalanceService {
               interestStartDateProvenance: input?.interestStartDateProvenance ?? null,
               interestPolicyHold: input?.interestPolicyHold ?? false,
               rateSchedule: input?.rateSchedule,
+              ttk1530: input?.ttk1530,
+              typeUnconfirmed: judgmentFeeTypeUnconfirmed(input),
             },
             asOfDate,
             filingDay,

@@ -110,6 +110,7 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
   "claim-item/claim-item.controller.ts": {
     "GET /claim-items/case/:caseId": "ICERDE",
     "GET /claim-items/:id": "ICERDE",
+    "GET /claim-items/:id/interest-alternatives": "DEKORATOR",
     "GET /claim-items/case/:caseId/summary": "ICERDE",
     "POST /claim-items/case/:caseId/validate": "ICERDE",
     "PUT /claim-items/:id": "claim-item/claim-item.service.ts::updateFromUser",
@@ -520,7 +521,7 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
     "GET /cases/:id/debtors/notifications", "PATCH /cases/:id/debtors/:caseDebtorId/notification", "GET /cases/:id/lawyers",
     "POST /cases/:id/lawyers", "DELETE /cases/:id/lawyers/:caseLawyerId", "PATCH /cases/:id/lawyers/:caseLawyerId", "GET /cases/:id/staff",
     "POST /cases/:id/staff", "DELETE /cases/:id/staff/:caseStaffId", "PATCH /cases/:id/staff/:caseStaffId", "GET /cases/:id/dues",
-    "POST /cases/:id/dues", "DELETE /cases/:id/dues/:dueId",
+    "POST /cases/:id/dues", "POST /cases/:id/dues/minimum-recovery", "DELETE /cases/:id/dues/:dueId",
   ],
   "claim-engine/claim-engine.controller.ts": [
     "alacak hesabı",
@@ -760,7 +761,11 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
   ],
   "interest-engine/rates/rate-list.controller.ts": [
     "büronun faiz oranı tablosu; dosya, müvekkil ve tahsilat verisi okumaz, kendi görme izni vardır",
-    "GET /interest-rates",
+    "GET /interest-rates", "GET /interest-rates/minimum-recovery",
+  ],
+  "interest-engine/rates/rate-proposal.controller.ts": [
+    "resmî faiz oranı adayları, onayı ve kaynak belgesi; dosya, müvekkil ve tahsilat verisi okumaz, yalnız mali yetki sahibi yazar",
+    "GET /interest-rates/proposals", "GET /interest-rates/documents/:id",
   ],
   "lawyer/lawyer.controller.ts": [
     "büro kişisi",

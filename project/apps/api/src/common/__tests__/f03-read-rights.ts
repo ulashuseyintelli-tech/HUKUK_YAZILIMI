@@ -188,7 +188,12 @@ export const F03_TEST_ROLE_READS: Readonly<Record<string, true | readonly string
  * SELECT; yazma hakkı yoktur.
  */
 export const F03_RATE_READ_ADDITION: Readonly<Record<string, readonly string[]>> = {
-  rate_schedule: ['gazetteDate', 'gazetteNumber', 'sourceUrl', 'status', 'verificationMethod', 'verifiedAt'],
+  rate_schedule: [
+    'approvedAt', 'approvedById', 'calculationMethod', 'changeReason', 'gazetteDate', 'gazetteNumber', 'previousRateId', 'sourceDocumentId', 'sourceUrl', 'status', 'verificationMethod',
+    'verifiedAt',
+  ],
+  // Onaylı asgari giderim tutarları (GET /interest-rates/minimum-recovery). Aday hazırlama, onay ve belge indirme bu profilde kapalıdır.
+  rate_proposal: ['amount', 'createdAt', 'decidedAt', 'decidedById', 'decisionReason', 'id', 'kind', 'previousVersionId', 'sourceDocumentId', 'sourceRef', 'sourceUrl', 'status', 'tenantId', 'validFrom', 'validTo'],
   // `id` ekranda gösterilmez; Prisma birincil anahtarı kendiliğinden okur.
   rate_schedule_history: ['action', 'annualRate', 'createdAt', 'id', 'interestType', 'reason', 'tenantId', 'validFrom', 'validTo'],
 };
@@ -200,6 +205,7 @@ export const F03_RATE_READ_ADDITION: Readonly<Record<string, readonly string[]>>
 export const F03_TEST_RATE_READS: Readonly<Record<string, readonly string[]>> = {
   rate_schedule: [...COLUMNS.rate_schedule, ...F03_RATE_READ_ADDITION.rate_schedule],
   rate_schedule_history: F03_RATE_READ_ADDITION.rate_schedule_history,
+  rate_proposal: F03_RATE_READ_ADDITION.rate_proposal,
 };
 
 /** Okunan tablolarda politikanın bilerek ya da henüz vermediği model sütunları. Bu tabloları `select`siz okuyan yol 403 alır. */
@@ -241,6 +247,9 @@ export const F03_CLOSED_READ_COLUMNS: Readonly<Record<string, readonly string[]>
     'updatedAt', 'website',
   ],
   UserInvite: ['invitedById', 'tokenHash', 'updatedAt'],
-  // R06 faiz sütunları; ilk altısı politika eki bekler (`F03_RATE_READ_ADDITION`).
-  rate_schedule: ['gazetteDate', 'gazetteNumber', 'sourceUrl', 'status', 'supersededById', 'verificationMethod', 'verifiedAt'],
+  // R06 faiz sütunları; `proposalId` ve `supersededById` dışındakiler politika eki bekler (`F03_RATE_READ_ADDITION`).
+  rate_schedule: [
+    'approvedAt', 'approvedById', 'calculationMethod', 'changeReason', 'gazetteDate', 'gazetteNumber', 'previousRateId', 'proposalId', 'sourceDocumentId', 'sourceUrl', 'status',
+    'supersededById', 'verificationMethod', 'verifiedAt',
+  ],
 };

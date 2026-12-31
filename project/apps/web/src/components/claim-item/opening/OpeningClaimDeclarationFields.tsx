@@ -63,6 +63,7 @@ export function OpeningClaimDeclarationFields({
   onIlamChange,
   debtors,
   interestIsNone,
+  asksInterestSource = false,
   unavailableReason = null,
   copySourceLabel = null,
   onCopyFromLast,
@@ -76,6 +77,8 @@ export function OpeningClaimDeclarationFields({
   debtors: ReadonlyArray<{ debtorId: string; name: string }>;
   /** Kalemde "faiz yok" seçili mi (faiz türü alanından). */
   interestIsNone: boolean;
+  /** İlam fer'isinde yasal faizden başka tür seçili: ilamın bunu yazdığı yer sorulur. */
+  asksInterestSource?: boolean;
   /** Dolu ise bu kalemde açılış beyanı alınamaz (ör. evrak kaydına yönlenen çek / senet); neden gösterilir. */
   unavailableReason?: string | null;
   /** Listede önceki kalem varsa beyanı oradan kopyalama düğmesi gösterilir (kullanıcının açık eylemi). */
@@ -248,6 +251,19 @@ export function OpeningClaimDeclarationFields({
                     </>
                   )}
                 </div>
+                {asksInterestSource && (
+                  <div className="mt-1">
+                    <label className={labelClass} htmlFor="opening-interest-source">İlamın bu faiz türünü yazdığı yer (karar tarihi, sayısı ve fıkrası)</label>
+                    <input
+                      id="opening-interest-source"
+                      maxLength={300}
+                      value={declaration.ilamFaizKaynagi ?? ""}
+                      onChange={(e) => update({ ilamFaizKaynagi: e.target.value })}
+                      className={inputClass}
+                    />
+                    <p className={hintClass}>İlam vekâlet ücretine ve yargılama giderine yasal faiz işler. İlam açıkça başka bir tür yazmıyorsa yasal faizi seçin; yeri yazılmazsa bu kalemin faizi hesaplanmaz.</p>
+                  </div>
+                )}
                 <p className={hintClass}>
                   {declaration.faizIsler
                     ? "Faiz türü yukarıdaki \"Uygulanacak Faiz\" alanından alınır. Bu beyan kaleme yazılmaz: dosya oluşturulduktan sonra ikinci kişinin onayına gider; onaylanana kadar kalemin faizi \"belirlenmedi\" görünür ve hesaplanmaz."

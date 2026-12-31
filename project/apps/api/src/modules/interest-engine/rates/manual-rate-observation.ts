@@ -6,10 +6,10 @@
  *   "sayfa": { "adres": "https://www.tcmb.gov.tr/...", "sha256": "<sayfanın özeti>", "gorulmeTarihi": "2027-01-11" },
  *   "gorulenSonGun": "2027-01-11",
  *   "degisiklikler": [{ "yururluk": "2027-01-01", "reeskont": 36.75, "avans": 37.75, "resmiGazete": { "tarih": "2027-01-01", "sayi": "00000" } }],
- *   "ttk1530": [{ "yil": 2027, "oran": 40, "adres": "https://www.resmigazete.gov.tr/...", "resmiGazete": { "tarih": "2027-01-02", "sayi": "00000" } }]
+ *   "ttk1530": [{ "yil": 2027, "oran": 40, "asgariGiderim": 1000, "adres": "https://www.resmigazete.gov.tr/...", "resmiGazete": { "tarih": "2027-01-02", "sayi": "00000" } }]
  * }
- * (Örnekteki sayılar yer tutucudur.) Yılbaşı satırı ancak `gorulenSonGun` 10 Ocak ya da sonrasıysa oluşur: 31 Aralık oranı ocak
- * başında geriye dönük düzeltilebilir (derive-3095-rates.ts `newYearRateSettledOn`). Sayfa o gün ya da sonrasında görülmelidir.
+ * (Örnekteki sayılar yer tutucudur.) Yılbaşı adayı `gorulenSonGun` 31 Aralık ya da sonrasıysa oluşur; oran sonradan geriye dönük
+ * düzeltilirse yeni aday hazırlanıp onaylanır.
  *
  * <remarks>Çağrıldığı yer: scripts/seed-interest-rates.ts --gozlem-dosyasi.</remarks>
  */
@@ -64,9 +64,10 @@ export function applyManualObservation(base: RateObservations, input: unknown, t
   const years = (file.ttk1530 ?? []).map((row: any): Ttk1530YearRate => {
     need(Number.isInteger(row?.yil) && row.yil === lastYear + 1 && `${row.yil}-01-01` <= today, 'TTK m.1530 yılları sırayla ve yıl başladıktan sonra eklenir.');
     need(isPercent(row.oran), 'TTK m.1530 oranı yüzde olarak gerekir.');
+    need(typeof row.asgariGiderim === 'number' && row.asgariGiderim > 0, 'TTK m.1530 asgari giderim tutarı TL olarak gerekir.');
     need(hostIs(row.adres, 'resmigazete.gov.tr'), 'TTK m.1530 tebliğinin Resmî Gazete adresi gerekir.');
     lastYear = row.yil;
-    return { year: row.yil, percent: row.oran, gazette: gazetteOf(row.resmiGazete), url: row.adres };
+    return { year: row.yil, percent: row.oran, minimumRecovery: row.asgariGiderim, gazette: gazetteOf(row.resmiGazete), url: row.adres };
   });
 
   return {

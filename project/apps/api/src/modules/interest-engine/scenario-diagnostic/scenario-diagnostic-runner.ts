@@ -156,6 +156,7 @@ async function seedLegalRate(
       // Hesaba yalnız doğrulanmış ve bitişi olan satır girer; tanı koşusunun oranı sentetiktir
       status: 'DOGRULANDI',
       verifiedAt: new Date('2020-01-01'),
+      approvedById: 'sentetik-senaryo',
       verificationMethod: 'SENTETIK_TANI',
       sourceUrl: 'https://example.test/sentetik-oran',
       source: 'MANUAL',

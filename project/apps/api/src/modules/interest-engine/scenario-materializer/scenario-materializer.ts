@@ -194,6 +194,7 @@ async function materializeInTransaction(
             }
           : {}),
         interestStartDate: new Date(bucket.startDate),
+        interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE',
         interestAccrualStatus: 'ACCRUES',
       },
     });

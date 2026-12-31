@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { InterestTypeCode } from '../../types/domain.types';
 import { LEGAL_3095_RATE_TABLE } from '../legal-3095-rate-table';
 import { applyManualObservation } from '../manual-rate-observation';
+import { minimumRecoveryCandidates } from '../rate-candidates';
 import { diffRateTable, supersededBy } from '../rate-table-diff';
 import type { StoredRateRow } from '../rate-schedule-reader';
 import { generateRateEntryHash } from '../rate-version-hash';
@@ -77,14 +78,23 @@ describe('elle doğrulanmış gözlem', () => {
     expect(values(TTK, seen)).toEqual(values(TTK)); // tebliği verilmeyen TTK yılı eklenmez
   });
 
-  it.each(['2026-12-30', '2026-12-31', '2027-01-09'])('görülen son gün %s ise (10 Ocak\'tan önce) 2027 satırı oluşmaz', (gorulenSonGun) => {
-    for (const type of [LEGAL, AVANS] as const) expect(values(type, apply(file({ gorulenSonGun })))).toEqual(values(type));
+  it('görülen son gün 30 Aralık ise 2027 adayı oluşmaz; 31 Aralık yeterlidir (10 Ocak beklenmez)', () => {
+    for (const type of [LEGAL, AVANS] as const) {
+      expect(values(type, apply(file({ gorulenSonGun: '2026-12-30' })))).toEqual(values(type));
+      for (const gorulenSonGun of ['2026-12-31', '2027-01-09']) expect(values(type, apply(file({ gorulenSonGun }))).slice(-1)).toEqual([['2027-01-01', '2027-06-30', type === LEGAL ? 0.294 : 0.3775]]);
+    }
+  });
+
+  it('asgari giderim tutarları TCMB sayfasındaki gibidir ve orandan ayrı adaydır', () => {
+    expect(minimumRecoveryCandidates().map((row) => [row.validFrom.slice(0, 4), row.amount, row.annualRate, row.kind])).toEqual([
+      95, 120, 120, 130, 150, 185, 245, 260, 385, 555, 800, 1310, 1475, 2020,
+    ].map((amount, i) => [String(2013 + i), amount, null, 'TTK_1530_ASGARI_GIDERIM']));
   });
 
   it('yeni TCMB değişikliği ve TTK yılı kaynağıyla eklenir', () => {
     const seen = apply(file({
       degisiklikler: [{ yururluk: '2026-12-31', reeskont: 30, avans: 31, resmiGazete: { tarih: '2026-12-31', sayi: '1' } }],
-      ttk1530: [{ yil: 2027, oran: 20, adres: 'https://www.resmigazete.gov.tr/x', resmiGazete: { tarih: '2027-01-02', sayi: '2' } }],
+      ttk1530: [{ yil: 2027, oran: 20, asgariGiderim: 777.43, adres: 'https://www.resmigazete.gov.tr/x', resmiGazete: { tarih: '2027-01-02', sayi: '2' } }],
     }));
     expect(values(LEGAL, seen).pop()).toEqual(['2027-01-01', '2027-06-30', 0.24]);
     expect(values(TTK, seen).pop()).toEqual(['2027-01-01', '2027-12-31', 0.2]);
@@ -96,7 +106,8 @@ describe('elle doğrulanmış gözlem', () => {
     ['gelecek gözlem', { gorulenSonGun: '2027-02-01' }],
     ['tarihçede görülmüş güne geriye dönük değişiklik', { degisiklikler: [{ yururluk: '2026-12-20', reeskont: 30, avans: 31, resmiGazete: { tarih: '2026-12-20', sayi: '1' } }] }],
     ['Resmî Gazete bilgisi olmayan değişiklik', { degisiklikler: [{ yururluk: '2027-01-02', reeskont: 30, avans: 31 }] }],
-    ['atlanmış TTK yılı', { ttk1530: [{ yil: 2028, oran: 20, adres: 'https://www.resmigazete.gov.tr/x', resmiGazete: { tarih: '2027-01-02', sayi: '2' } }] }],
+    ['asgari giderim tutarı verilmeyen TTK yılı', { ttk1530: [{ yil: 2027, oran: 20, adres: 'https://www.resmigazete.gov.tr/x', resmiGazete: { tarih: '2027-01-02', sayi: '2' } }] }],
+    ['atlanmış TTK yılı', { ttk1530: [{ yil: 2028, oran: 20, asgariGiderim: 777.43, adres: 'https://www.resmigazete.gov.tr/x', resmiGazete: { tarih: '2027-01-02', sayi: '2' } }] }],
   ])('%s kabul edilmez', (_name, extra) => {
     expect(() => apply(file(extra))).toThrow(/^Gözlem dosyası kabul edilmedi/);
   });
@@ -106,7 +117,7 @@ describe('fark raporu', () => {
   const stored = (validFrom: string, validTo: string | null, annualRate: number, verified = false): StoredRateRow => ({
     id: `${validFrom}-${validTo}`, interestType: AVANS, validFrom, validTo, annualRate, source: 'TCMB', sourceRef: null, versionHash: 'h', createdAt: '2026-01-01T00:00:00Z',
     createdBy: null, sourceUrl: verified ? 'https://www.tcmb.gov.tr' : null, gazetteDate: null, gazetteNumber: null, verifiedAt: verified ? '2026-12-27' : null,
-    verificationMethod: null, status: verified ? 'DOGRULANDI' : null,
+    verificationMethod: null, status: verified ? 'DOGRULANDI' : null, approvedById: verified ? 'sentetik' : null,
   });
   const catalog = verifiedRateCatalog(AVANS);
 

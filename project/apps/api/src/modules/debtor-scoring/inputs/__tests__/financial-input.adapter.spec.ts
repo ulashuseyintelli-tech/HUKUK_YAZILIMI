@@ -122,37 +122,16 @@ describe("FinancialInputAdapter", () => {
     expect(result.financial).toEqual({ source: "NOT_AVAILABLE", outstandingTotal: null, confirmedPaidTotal: null });
   });
 
-  it("3) unsafe balance + principalAmount var → CONFIRMED-only fallback + provenance/warning", async () => {
+  it("3) S30-A: borç hesaplanamadı + principalAmount var → asıl alacak kalan borç yerine KONMAZ", async () => {
     const prisma = makePrisma();
     prisma.case.findFirst.mockResolvedValue({ principalAmount: 100000, currency: "TRY" });
     prisma.collection.findMany.mockResolvedValue([{ amount: 20000, status: "CONFIRMED", currency: "TRY" }]);
-    const caseBalance = makeCaseBalance(unsafeBalanceResult());
-    const adapter = new FinancialInputAdapter(prisma, caseBalance);
+    const adapter = new FinancialInputAdapter(prisma, makeCaseBalance(unsafeBalanceResult()));
 
     const result = await adapter.build("tenant-A", "case-1", "2026-07-10");
 
-    expect(result.financial).toEqual({
-      source: "CONFIRMED_FILTER_FALLBACK",
-      outstandingTotal: 80000,
-      confirmedPaidTotal: 20000,
-    });
-    expect(result.warnings.join(" ")).toContain("NON_AUTHORITATIVE");
-  });
-
-  it("unsafe balance + principalAmount YOK → NOT_AVAILABLE (confirmedPaidTotal yine de gerçek değer taşır)", async () => {
-    const prisma = makePrisma();
-    prisma.case.findFirst.mockResolvedValue({ principalAmount: null, currency: "TRY" });
-    prisma.collection.findMany.mockResolvedValue([{ amount: 15000, status: "CONFIRMED", currency: "TRY" }]);
-    const caseBalance = makeCaseBalance(unsafeBalanceResult());
-    const adapter = new FinancialInputAdapter(prisma, caseBalance);
-
-    const result = await adapter.build("tenant-A", "case-1", "2026-07-10");
-
-    expect(result.financial).toEqual({
-      source: "NOT_AVAILABLE",
-      outstandingTotal: null,
-      confirmedPaidTotal: 15000,
-    });
+    expect(result.financial).toEqual({ source: "NOT_AVAILABLE", outstandingTotal: null, confirmedPaidTotal: null });
+    expect(result.warnings.join(" ")).toContain("borcu hesaplanamadı");
   });
 
   it("4) REGRESYON: PENDING/CANCELLED/REFUNDED confirmedPaidTotal'a dahil edilmez", async () => {
@@ -197,17 +176,5 @@ describe("FinancialInputAdapter", () => {
     expect(prisma.case.create).not.toHaveBeenCalled();
     expect(prisma.collection.create).not.toHaveBeenCalled();
     expect(prisma.collection.update).not.toHaveBeenCalled();
-  });
-
-  it("negatif outstanding clamp edilir (aşırı ödeme senaryosu)", async () => {
-    const prisma = makePrisma();
-    prisma.case.findFirst.mockResolvedValue({ principalAmount: 10000, currency: "TRY" });
-    prisma.collection.findMany.mockResolvedValue([{ amount: 50000, status: "CONFIRMED", currency: "TRY" }]);
-    const caseBalance = makeCaseBalance(unsafeBalanceResult());
-    const adapter = new FinancialInputAdapter(prisma, caseBalance);
-
-    const result = await adapter.build("tenant-A", "case-1", "2026-07-10");
-
-    expect(result.financial.outstandingTotal).toBe(0);
   });
 });

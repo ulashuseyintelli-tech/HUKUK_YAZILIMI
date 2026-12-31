@@ -19,7 +19,9 @@ import {
 import { interestTypeOptions, useInterestTypeCatalog } from "@/lib/interest-type-catalog";
 import { trDay } from "@/lib/claim-rate-records";
 import { CheckPresentmentDays } from "./CheckPresentmentDays";
-import { FeeDayModal, issueDateSourceOf, PaymentConversionModal, RateScheduleModal, type ClaimRecordItem } from "./ClaimRecordModals";
+import { FeeDayModal, issueDateSourceOf, JudgmentInterestModal, PaymentConversionModal, RateScheduleModal, Ttk1530Modal, type ClaimRecordItem } from "./ClaimRecordModals";
+import { InterestChoiceModal } from "./InterestChoiceModal";
+import { MinimumRecoveryModal } from "./MinimumRecoveryModal";
 import type { AnaparasizKalemDokumu } from "@/hooks/useCaseCalculation";
 import {
   ATTORNEY_FEE_BASIS_LABELS,
@@ -27,6 +29,7 @@ import {
   type AttorneyFeeBasis,
   CLAIM_ITEM_TYPE_LABELS,
   INTEREST_ACCRUAL_STATUS_LABELS,
+  INTEREST_CHOICE_LABELS,
   INTEREST_START_PROVENANCE_OPTIONS,
   PROVENANCE_WITHOUT_START_DATE,
   type InterestAccrualStatusCode,
@@ -202,6 +205,10 @@ const itemTypeLabels: Record<string, { label: string; icon: any; color: string }
   YARGILAMA_GIDERI: { label: L.YARGILAMA_GIDERI, icon: Scale, color: "text-orange-700 bg-orange-50" },
 };
 
+/** İki faiz hesabı karşılaştırılabilir mi: sözleşme oranı, TTK m.1530 ya da koşulu kayıtlı avans faizi (sunucu: claim-interest-choice.service). */
+const karsilastirilir = (item: ClaimItem): boolean =>
+  item.currency === "TRY" && item.interestAccrualStatus === "ACCRUES" &&
+  (["TTK_1530", "CONTRACTUAL", "COMMERCIAL_FIXED"].includes(item.interestTypeCode ?? "") || (item.interestTypeCode === "COMMERCIAL_AVANS_3095_2_2" && !!item.ttk1530Terms));
 const KAYIT_DUGMESI = "px-2 py-1 text-xs text-blue-600 hover:bg-blue-50 rounded-lg";
 
 interface Props {
@@ -245,7 +252,7 @@ export function ClaimItemPanel({
   };
   const [addType, setAddType] = useState<string>("");
   const [editItem, setEditItem] = useState<ClaimItem | null>(null); // PR-5c: metadata-edit modal hedefi
-  const [recordTarget, setRecordTarget] = useState<{ item: ClaimItem; tur: "ORAN" | "KUR" | "GUN" } | null>(null);
+  const [recordTarget, setRecordTarget] = useState<{ item: ClaimItem; tur: "ORAN" | "KUR" | "GUN" | "TTK1530" | "ILAM" | "SECIM" | "GIDERIM" } | null>(null);
   // Seçimlik borçlu sorumluluğu: kalem başına durum (sunucu hesabı). Okunamazsa etiket ve yazma girişi yoktur; nedeni yazılır (Y-22).
   const [liability, setLiability] = useState<ClaimLiabilityStateDTO | null>(null);
   const [liabilityUnreadable, setLiabilityUnreadable] = useState<string | null>(null);
@@ -662,6 +669,8 @@ export function ClaimItemPanel({
                       )}
                       {item.interestRateSchedule?.length ? <span className="text-xs text-gray-500">Oran çizelgesi: {item.interestRateSchedule.length} dönem</span> : null}
                       {item.paymentConversions?.length ? <span className="text-xs text-gray-500">Ödeme kuru: {item.paymentConversions.length} ödeme</span> : null}
+                      {item.ttk1530Terms && <span className="text-xs text-gray-500">TTK 1530 koşulları kayıtlı ({trDay(item.ttk1530Terms.basisDate)})</span>}
+                      {item.interestChoice && <span className="text-xs text-gray-500" title={item.interestChoice.reason}>Avukat seçimi: {INTEREST_CHOICE_LABELS[item.interestChoice.chosen] ?? "tanımsız"}</span>}
                       {interestLabel && (
                         <span className="text-xs text-green-600">
                           {item.interestRate != null ? `%${item.interestRate} ` : ''}{interestLabel}
@@ -719,6 +728,27 @@ export function ClaimItemPanel({
                       Ödeme kuru
                     </button>
                   ))}
+                  {metadataEdit && (item.itemType === "YARGILAMA_GIDERI" || (item.itemType === "ATTORNEY_FEE" && item.attorneyFeeBasis === "JUDGMENT_AWARDED"))
+                    && (item.judgmentInterestSource || (item.interestTypeCode && item.interestTypeCode !== "LEGAL_3095")) && (
+                    <button type="button" onClick={() => setRecordTarget({ item, tur: "ILAM" })} className={KAYIT_DUGMESI} title="Yasal faizden başka türün ilamdaki yerini yaz (onaya gider)">
+                      İlam faizi
+                    </button>
+                  )}
+                  {metadataEdit && item.interestTypeCode === "TTK_1530" && (
+                    <button type="button" onClick={() => setRecordTarget({ item, tur: "TTK1530" })} className={KAYIT_DUGMESI} title="Geç ödeme faizinin koşullarını yaz (onaya gider)">
+                      TTK 1530 koşulları
+                    </button>
+                  )}
+                  {metadataEdit && item.itemType === "PRINCIPAL" && item.interestTypeCode === "TTK_1530" && item.ttk1530Terms && (
+                    <button type="button" onClick={() => setRecordTarget({ item, tur: "GIDERIM" })} className={KAYIT_DUGMESI} title="TTK m.1530/7 sabit tutarını ayrı kalem olarak iste (onaya gider)">
+                      Asgari giderim
+                    </button>
+                  )}
+                  {metadataEdit && karsilastirilir(item) && (
+                    <button type="button" onClick={() => setRecordTarget({ item, tur: "SECIM" })} className={KAYIT_DUGMESI} title="İki faiz hesabını ve farkını gör, birini gerekçesiyle seç (onaya gider)">
+                      Faiz karşılaştırması
+                    </button>
+                  )}
                   {metadataEdit && (item.itemType === "PRINCIPAL" || item.interestAccrualStatus === "ACCRUES") && (
                     <button type="button" onClick={() => setRecordTarget({ item, tur: "ORAN" })} className={KAYIT_DUGMESI} title="Dönemlere göre faiz oranını yaz (onaya gider)">
                       Oran çizelgesi
@@ -914,6 +944,10 @@ export function ClaimItemPanel({
           onRequested: (mesaj: string) => { setRecordTarget(null); setApprovalNotice(mesaj); },
         };
         if (recordTarget.tur === "ORAN") return <RateScheduleModal {...ortak} />;
+        if (recordTarget.tur === "SECIM") return <InterestChoiceModal {...ortak} />;
+        if (recordTarget.tur === "GIDERIM") return <MinimumRecoveryModal {...ortak} caseId={caseId} />;
+        if (recordTarget.tur === "ILAM") return <JudgmentInterestModal {...ortak} />;
+        if (recordTarget.tur === "TTK1530") return <Ttk1530Modal {...ortak} />;
         if (recordTarget.tur === "KUR") return <PaymentConversionModal {...ortak} caseId={caseId} />;
         return <FeeDayModal {...ortak} />;
       })()}
@@ -1477,7 +1511,7 @@ function EditMetadataModal({
                 className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-primary"
               >
                 <option value="">Seçin…</option>
-                {interestTypeOptions(katalog, item.currency, form.interestType).map((o) => (
+                {interestTypeOptions(katalog, item.currency, form.interestType, true).map((o) => (
                   <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>
                 ))}
               </select>

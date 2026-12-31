@@ -74,12 +74,11 @@ describe('derive3095RateRows — 3095 md. 1 ve md. 2/2 dönem kuralı', () => {
     expect(at(legal, '2027-01-01')).toEqual([]);
   });
 
-  it('31 Aralık görülse de kaynak 10 Ocak\'a kadar görülmeden yeni yıl satırı yoktur (geriye dönük düzeltme penceresi)', () => {
-    for (const type of [AVANS, LEGAL] as const) {
-      for (const seen of ['2026-12-31', '2027-01-01', '2027-01-09']) {
-        expect(at(derive3095RateRows(type, { ...TCMB_REESKONT_AVANS_HISTORY, observedThrough: seen }), '2027-01-01')).toEqual([]);
-      }
-      expect(at(derive3095RateRows(type, { ...TCMB_REESKONT_AVANS_HISTORY, observedThrough: '2027-01-10' }), '2027-01-01')).toHaveLength(1);
+  it('31 Aralık görülür görülmez yeni yılın ilk yarısı türetilir: 10 Ocak beklenmez (S3-B); 30 Aralık yetmez', () => {
+    for (const [type, rate] of [[AVANS, 0.3775], [LEGAL, 0.294]] as const) {
+      const on = (seen: string) => at(derive3095RateRows(type, { ...TCMB_REESKONT_AVANS_HISTORY, observedThrough: seen }), '2027-01-01');
+      expect(on('2026-12-30')).toEqual([]);
+      for (const seen of ['2026-12-31', '2027-01-01', '2027-01-09', '2027-01-10']) expect(on(seen)).toEqual([rate]);
     }
   });
 

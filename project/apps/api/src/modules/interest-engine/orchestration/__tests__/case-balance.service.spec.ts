@@ -172,7 +172,7 @@ describe('CaseBalanceService (G4c-1)', () => {
         interestStartDate: null,
         caseDate: new Date('2025-03-01T00:00:00.000Z'),
       },
-      claimItems: [principal()],
+      claimItems: [principal({ interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE' })],
       rates: legalRate(),
     });
 
@@ -363,7 +363,7 @@ describe('CaseBalanceService (G4c-1)', () => {
       }];
       const { service, rateProvider, computeBalanceSpy } = setup({
         caseRow: { interestType: 'YASAL', interestStartDate: new Date('2024-01-01') },
-        claimItems: [principal({ interestTypeCode: code, interestType: null })],
+        claimItems: [principal({ interestTypeCode: code, interestType: null, ttk1530Terms: { commercialEnterprises: true, creditorPerformed: true, subject: 'MAL', basis: 'ODEME_SURESI', basisDate: '2024-12-31', sourceReference: 'Sentetik sözleşme m.3' } })],
         rates,
       });
 
@@ -468,9 +468,10 @@ describe('CaseBalanceService (G4c-1)', () => {
         caseDate: new Date('2025-03-01T00:00:00.000Z'),
       },
       claimItems: [
-        principal({ interestType: 'SABIT', interestRate: 12 }),
+        principal({ interestType: 'SABIT', interestRate: 12, interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE' }),
         principal({
           id: 'p-usd',
+          interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE',
           demandedAmount: 2000,
           amount: 2000,
           currency: 'USD',

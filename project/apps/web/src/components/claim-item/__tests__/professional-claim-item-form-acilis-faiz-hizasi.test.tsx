@@ -15,7 +15,7 @@
  * Form ve önizleme istemcileri GERÇEKTİR; yalnız ağ katmanı taklit edilir. Değerler SENTETİKTİR.
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { fireEvent, cleanup, render, screen } from "@testing-library/react";
 import { ProfessionalClaimItemForm } from "../ProfessionalClaimItemForm";
 import { apiClient } from "@/lib/api/client";
 import { emptyOpeningClaimDeclaration } from "@/lib/case-opening-claims";
@@ -161,5 +161,25 @@ describe("ProfessionalClaimItemForm — açılışta Hesap Özeti faiz hükmü s
     expect(row("Takip Öncesi Faiz")).toContain("400,00");
     expect(row("Takip Sonrası Faiz")).toContain("400,00");
     expect(row("TOPLAM BORÇ")).toContain("10.800,00");
+  });
+
+  it("TTK 1530 koşulları yalnız bu türde ve açılışta sorulur; yazılan değer formda kalır", async () => {
+    await goster(KALEM("FATURA", { takipOncesiFaiz: "TTK_1530", takipSonrasiFaiz: "TTK_1530" }), true);
+    const alan = screen.getByTestId("ttk1530-kosullari");
+    expect(alan.textContent).toContain("bu kalemin faizi hesaplanmaz");
+    fireEvent.click(screen.getByLabelText("Alacaklı kendi borcunu yerine getirdi"));
+    expect(screen.getByLabelText("Alacaklı kendi borcunu yerine getirdi")).toBeChecked();
+    cleanup();
+    await goster(KALEM("FATURA"), true);
+    expect(screen.queryByTestId("ttk1530-kosullari")).toBeNull();
+  });
+
+  it("ilam gideri yasal faizden başka türdeyse hükümdeki yer sorulur; yasal faizde sorulmaz", async () => {
+    await goster(KALEM("YARGILAMA_GIDERI", { acilisBeyani: FAIZ_ISLER, takipOncesiFaiz: "TICARI_DEGISEN", takipSonrasiFaiz: "TICARI_DEGISEN" }), true);
+    fireEvent.change(screen.getByLabelText(/^İlamın bu faiz türünü yazdığı yer/), { target: { value: "Sentetik hüküm 3" } });
+    expect(screen.getByLabelText(/^İlamın bu faiz türünü yazdığı yer/)).toHaveValue("Sentetik hüküm 3");
+    cleanup();
+    await goster(KALEM("YARGILAMA_GIDERI", { acilisBeyani: FAIZ_ISLER }), true);
+    expect(screen.queryByLabelText(/^İlamın bu faiz türünü yazdığı yer/)).toBeNull();
   });
 });

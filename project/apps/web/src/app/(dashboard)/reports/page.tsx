@@ -833,13 +833,15 @@ export default function ReportsPage() {
                       </div>
                       <div className="flex items-center gap-3">
                         <span className="text-sm" style={{ color: c.riskColor }}>{c.risk}</span>
-                        {c.recoveryHidden ? <span className="text-xs text-gray-500">puan gösterilmiyor</span> : (
+                        {c.recoveryHidden ? <span className="text-xs text-gray-500">puan gösterilmiyor</span> : c.riskScore == null ? (
+                          <span className="text-xs text-gray-600" title="Dosyanın borcu hesaplanamadığı için puan üretilmedi. Nedeni dosyanın hesap özetindedir.">Hesaplanamadı</span>
+                        ) : (
                         <span className={`px-2 py-1 rounded text-xs font-bold ${
-                          (c.riskScore || 0) >= 70 ? 'bg-red-100 text-red-700' :
-                          (c.riskScore || 0) >= 40 ? 'bg-yellow-100 text-yellow-700' :
+                          c.riskScore >= 70 ? 'bg-red-100 text-red-700' :
+                          c.riskScore >= 40 ? 'bg-yellow-100 text-yellow-700' :
                           'bg-green-100 text-green-700'
                         }`}>
-                          {c.riskScore || 0}
+                          {c.riskScore}
                         </span>
                         )}
                       </div>

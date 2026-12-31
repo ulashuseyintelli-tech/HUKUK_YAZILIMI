@@ -4756,7 +4756,8 @@ export interface RiskReport {
     id: string;
     fileNumber: string;
     principalAmount: number;
-    riskScore?: number;
+    /** Borç hesaplanamadıysa boştur; ekranda "Hesaplanamadı" yazılır (S30). */
+    riskScore?: number | null;
     risk?: string;
     riskColor?: string;
     asama?: string;
