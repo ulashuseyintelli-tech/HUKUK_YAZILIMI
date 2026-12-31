@@ -7,6 +7,7 @@ jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('PDF bu
 
 import { Prisma, PrismaClient } from '@prisma/client';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { buildMonthlyStatementSplitTask } from '../client-statement-monthly-split-trace';
 import { CaseRecoveryWorld, RecoveryCase } from '../../work-scope-permission/__tests__/case-recovery-world.fixture';
 import { Person } from '../../work-scope-permission/__tests__/client-finance-world.fixture';
 
@@ -63,6 +64,14 @@ dbDescribe('Soru 61 — genel ekstrenin yanıtı ortak dosyadaki tahsilatı söy
 
   it('iki müvekkilde de izinli ortak nedeni görür', async () => {
     for (const [name, [status, text]] of Object.entries(await answers(w.second))) expect([name, status, UNLEDGERED.test(text)]).toEqual([name, 409, true]);
+  });
+
+  it('aylık koşunun gönderilmeyen ekstre için açtığı görev, mali izni olmayan kişiye tahsilatın varlığını söylemez', async () => {
+    const task = buildMonthlyStatementSplitTask({ tenantId: w.tenantId, clientId: w.a, clientName: 'Sentetik Birinci', periodKey: '2026-08' });
+    const { id } = await db.task.create({ data: task });
+    const seen = await w.get(w.admin, `/tasks/${id}`);
+    expect([seen.status, seen.text.includes('Aylık ekstre gönderilmedi')]).toEqual([200, true]); // ölçü duyarlıdır: görev izinsiz yöneticiye açıktır
+    expect(seen.text).not.toMatch(/tahsil|mahsu[bp]|anapara|faiz/i);
   });
 
   it('dosyaları yalnız kendisinin olan müvekkilde izinli kişinin ekstresi etkilenmez', async () => {
