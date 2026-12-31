@@ -480,6 +480,25 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       for (const uc of uyap) expect((await iste(uc, govde)).code).toBe('CEK_TAZMINATI_UYAP_BICIMI_YOK');
     });
 
+    it('hesaplanamayan çek tazminatının nedenini XML ve UDF de PDF ve Word ile aynı cümleyle yazar (KAPANIS)', async () => {
+      const cekli = (o: object) => taslak({ subCategory: 'CEK', caseType: 'KAMBIYO', ...o });
+      const roller = (...r: string[]) => ({
+        debtors: r.map((role, i) => ({ type: 'INDIVIDUAL', name: `Taslak Borçlu ${i}`, role, address: 'Sok 1' })),
+        cekFormationPreview: { instruments: [{ amount: 10000, currency: 'TRY', isBounced: true, bounceDate: '2026-01-20' }], debtors: r.map((role, i) => ({ tempId: `d-${i}`, role })) },
+      });
+      const eksik = 'Çek tazminatı bu taslakta yer almaz: Hesaplanamadı — veri eksik: Çek alacağında borçlunun rolü keşideci, ciranta veya aval veren olmalıdır.';
+      const istemciSatiri = { claimItems: [{ type: 'PRINCIPAL', description: 'Asıl', amount: 10000, currency: 'TRY' }, { type: 'COMPENSATION', description: '', amount: 777.43, currency: 'TRY' }] };
+      for (const [ad, govde, neden] of [
+        ['yalnız mirasçı', cekli(roller('MIRASCI')), eksik],
+        ['keşideci ve mirasçı', cekli(roller('KESIDECI', 'MIRASCI')), eksik],
+        ['istemcinin tazminat satırı', cekli(istemciSatiri), 'Çek tazminatı bu taslakta yer almaz: kayıtlı alacak kalemi değildir'],
+        ['sunucu hesabı', cekli(roller('KESIDECI')), 'Çek tazminatı sunucu hesabıyla TASLAK olarak gösterilmiştir'],
+      ] as const) {
+        for (const uc of ['/pdf', '/word', ...uyap]) { const { status, metin } = await iste(uc, govde); expect({ ad, uc, status, eksik: icerir(metin, neden), kac: duz(metin).split(duz(neden)).length - 1 }).toEqual({ ad, uc, status: 201, eksik: [], kac: 1 }); }
+      }
+      for (const uc of uyap) expect((await iste(uc, cekli({}))).metin).not.toMatch(/tazminat/i);
+    });
+
     it('terekeye karşı taslak, mirasçı bilgisi taşımadığı için hiçbir biçimde çıkmaz', async () => {
       const govde = taslak({ debtors: [{ type: 'ESTATE', name: 'Sentetik Tereke', role: 'ASIL_BORCLU', address: 'Sok 1' }] });
       for (const uc of metinler) expect(await iste(uc, govde)).toMatchObject({ uc, code: 'MIRASCI_BILGISI_EKSIK' });
