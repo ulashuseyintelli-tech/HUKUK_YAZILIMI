@@ -48,3 +48,17 @@ it('görev bağlantısından açılan ayrıntıda da görünür', async () => {
   render(<TasksPage />);
   expect(await screen.findByTestId('task-service-date-warning')).toHaveTextContent(text);
 });
+
+it('gereksiz kalan 89 görevinde neden yazılır; düğmesi yoktur, kapsamı sınırlı görevde görünmez', async () => {
+  const noticeTaskNote = 'Üçüncü kişi 89/1 ihbarnamesine süresinde cevap vermiş: 89/2 hazırlanamaz. Bu görev artık gerekmeyebilir; kontrol edip kapatın.';
+  const gorev = { ...task, title: '89/2 İhbarname Gönder - Sentetik Banka', serviceDateWarnings: undefined, noticeTaskNote };
+  api.get.mockImplementation(async (path: string) => ({ data: path === '/tasks/t1' ? gorev : { data: path.startsWith('/tasks?') ? [gorev, { ...gorev, id: 't2', scopeRestricted: true }, { ...gorev, id: 't3', noticeTaskNote: undefined }] : [] } }));
+  render(<TasksPage />);
+  expect(await screen.findAllByTestId('notice-task-note')).toHaveLength(1);
+  expect(screen.getByTestId('notice-task-note')).toHaveTextContent(noticeTaskNote);
+  expect(screen.queryByTestId('task-service-date-warning')).toBeNull();
+  cleanup();
+  route.query = 'taskId=t1';
+  render(<TasksPage />);
+  expect(await screen.findByTestId('notice-task-note')).toHaveTextContent(noticeTaskNote);
+});

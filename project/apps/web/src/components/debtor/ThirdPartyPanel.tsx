@@ -1826,6 +1826,7 @@ function AddExternalCaseModal({ caseDebtorId, initialData, onClose, onSaved }: A
             <input
               type="date"
               value={formData.attachedAt}
+              max={turkeyToday()}
               onChange={(e) => setFormData({ ...formData, attachedAt: e.target.value })}
               className="w-full px-3 py-2 border rounded-lg focus:outline-none focus:border-indigo-500"
             />
@@ -1996,6 +1997,7 @@ function EditExternalCaseModal({ externalCase, onClose, onSaved }: EditExternalC
             <input
               type="date"
               value={formData.attachedAt}
+              max={turkeyToday()}
               onChange={(e) => setFormData({ ...formData, attachedAt: e.target.value })}
               className="w-full px-3 py-2 border rounded-lg focus:outline-none focus:border-indigo-500"
             />

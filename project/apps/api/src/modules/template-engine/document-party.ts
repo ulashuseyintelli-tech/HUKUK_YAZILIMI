@@ -91,7 +91,7 @@ export function estateHeirsOf(debtors: ReadonlyArray<any>, required: boolean): E
   const heirs = estates.flatMap((debtor) =>
     [...(debtor.estateHeirs ?? [])]
       .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || String(a.id).localeCompare(String(b.id)))
-      .map((heir) => ({ name: String(heir.name ?? '').trim(), address: fullAddressLine(heir) })),
+      .map((heir) => ({ name: String(heir.name ?? '').trim(), address: String(heir.address ?? '').trim() && fullAddressLine(heir) })), // yalnız il / ilçe adres değildir
   );
   const incomplete = estates.some((debtor) => !debtor.estateHeirs?.length) || heirs.some(({ name, address }) => !name || !address);
   if (incomplete && required) {
@@ -162,4 +162,18 @@ export function checkDrawerIndex(debtors: readonly CheckDrawerRow[], check: { dr
       : byRole;
   if (found.length !== 1) return null;
   return byRole.length > 0 && !byRole.includes(found[0]) ? null : found[0];
+}
+
+/**
+ * Çekte düzenleyen olarak bu borçludan BAŞKA biri mi yazılı? Kimlik numarası aynıysa adın yazımına bakılmaz; aynı türden (aynı uzunlukta)
+ * iki numara farklıysa kişi başkadır; numara karşılaştırılamıyorsa ad belirler. Çekte ya da borçluda bilgi yoksa false: bilinmiyor.
+ */
+/// <remarks>Çağrıldığı yerler: needsPenaltyNote() (kambiyo-text-gate.ts).</remarks>
+export function checkDrawnByAnother(debtor: CheckDrawerRow['debtor'], check: { drawerName?: string | null; drawerIdentity?: string | null }): boolean {
+  const digitsOf = (value?: string | null) => String(value ?? '').replace(/\D/g, '');
+  const digits = digitsOf(check.drawerIdentity);
+  const own = [debtor?.tckn, debtor?.vkn, debtor?.identityNo].map(digitsOf).filter((value) => value.length === digits.length);
+  if (digits && own.length > 0) return !own.includes(digits);
+  const [drawer, name] = [matchKey(check.drawerName), matchKey(debtor?.name)];
+  return Boolean(drawer && name && drawer !== name);
 }

@@ -159,6 +159,7 @@ describe("dış dosya (D09-Y1)", () => {
     yaz(no, "2024/98765");
     yaz(karsi, "Sentetik Karşı Borçlu");
     yaz(document.querySelector("form input[type=number]") as HTMLElement, "15777.43");
+    expect(tarih().max).toBe(turkeyToday()); // ileri tarihli haciz seçilemez (VB-5)
     if (gun) yaz(tarih(), gun);
     gonder();
     await waitFor(() => expect(m.post).toHaveBeenCalledWith("/case-debtors/cd-1/external-cases", {
@@ -179,6 +180,7 @@ describe("dış dosya (D09-Y1)", () => {
     await sekme();
     fireEvent.click(await screen.findByRole("button", { name: "Düzenle" }));
     expect(tarih()).toHaveValue(gorunen);
+    expect(tarih().max).toBe(turkeyToday());
     gonder();
     await waitFor(() => expect(m.put).toHaveBeenCalledWith("/external-cases/ec-1", expect.objectContaining({ claimAmount: 777.43, attachedAt: giden })));
   });

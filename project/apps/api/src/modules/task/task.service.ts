@@ -62,6 +62,7 @@ import { isCaseViewScopeEnabled, CASE_VIEW_ALL_KEY, caseViewWhereFor } from "../
 import { isClientFinanceHidden } from "../work-scope-permission/client-finance-scope";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
 import { serviceDateWarningsOf, withServiceDateWarnings } from "./service-date-warning";
+import { withNoticeTaskNotes } from "./notice-task-note";
 import { projectTaskCards, taskProducerIds, visibleTaskCases } from "./task-card";
 
 /** TaskController.findAll → TaskService.findAll sorgu parametreleri (ListTasksQueryDto ile uyumlu). */
@@ -369,7 +370,7 @@ export class TaskService {
 
     const counts = summarizeTaskGroups(groups as TaskStatusGroup[]);
     return {
-      data: await withServiceDateWarnings(this.prisma, tenantId, await projectTaskCards(this.prisma, tenantId, actorUserId, tasks, this.caseViewScope)),
+      data: await this.withWarnings(tenantId, await projectTaskCards(this.prisma, tenantId, actorUserId, tasks, this.caseViewScope)),
       meta: {
         total,
         page,
@@ -380,6 +381,11 @@ export class TaskService {
         awaitingReview: counts.awaitingReview,
       },
     };
+  }
+
+  /** Kartın uyarıları: düzeltilen tebliğ günü ve gereksiz kalan 89 görevi. Çağıranlar: findAll, findOneForActor. */
+  private async withWarnings(tenantId: string, cards: Awaited<ReturnType<typeof projectTaskCards>>) {
+    return withNoticeTaskNotes(this.prisma, tenantId, await withServiceDateWarnings(this.prisma, tenantId, cards));
   }
 
   // Yalnız update() kilit öncesi görüntüsü (K-EK-09: yazma kapsamıyla). Aktöre dönen tek görev findOneForActor üzerinden geçer.
@@ -412,7 +418,7 @@ export class TaskService {
       throw new NotFoundException("Görev bulunamadı");
     }
 
-    const [card] = await withServiceDateWarnings(this.prisma, tenantId, await projectTaskCards(this.prisma, tenantId, actorUserId, [task], this.caseViewScope));
+    const [card] = await this.withWarnings(tenantId, await projectTaskCards(this.prisma, tenantId, actorUserId, [task], this.caseViewScope));
     // Y-80: oluşturma yanıtı yolda kaybolduysa oluşturan uyarıyı burada görür (ekran sonucu bu uçtan doğrular). Başkasına yazılmaz.
     if (task.createdById !== actorUserId || CLOSED_TASK_STATUSES.has(task.status)) return card;
     return { ...card, ...(await this.assigneeWarning(this.prisma, task)) };
