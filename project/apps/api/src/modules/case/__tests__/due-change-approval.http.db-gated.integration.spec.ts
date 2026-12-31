@@ -613,12 +613,23 @@ describeWithDisposableDb('Due ekleme iki kişi onayına tabidir — HTTP + gerç
       const belge = await prisma.rateSourceDocument.create({
         data: { tenantId: office.id, fileName: 'sentetik.pdf', mimeType: 'application/pdf', sha256: createHash('sha256').update(icerik).digest('hex'), sizeBytes: icerik.length, content: icerik, addedBy: f.onayci.userId },
       });
-      await prisma.rateProposal.create({
-        data: {
-          sourceDocumentId: belge.id, tenantId: office.id, kind: 'TTK_1530_ASGARI_GIDERIM', validFrom: new Date(`${year}-01-01T00:00:00.000Z`), validTo: new Date(`${year}-12-31T00:00:00.000Z`), amount,
-          source: 'RESMI_GAZETE', sourceRef: 'Sentetik ilan', sourceUrl: 'https://example.test/ilan', verifiedAt: new Date(), verificationMethod: 'Sentetik', calculationMethod: 'Sentetik',
-          origin: 'ELLE', preparedBy: f.onayci.userId, preparedReason: 'Sentetik', status, decidedById: f.onayci.userId, decidedAt: new Date(), decisionReason: 'Sentetik',
-        },
+      // Aynı döneme iki onaylı tutar düşemez: önceki, onay yolundaki gibi (supersedeAmounts) aynı işlemde yerini yenisine bırakır.
+      const id = randomUUID();
+      const donem = { validFrom: new Date(`${year}-01-01T00:00:00.000Z`), validTo: new Date(`${year}-12-31T00:00:00.000Z`) };
+      await prisma.$transaction(async (tx) => {
+        if (status === 'ONAYLANDI') {
+          await tx.rateProposal.updateMany({
+            where: { tenantId: office.id, kind: 'TTK_1530_ASGARI_GIDERIM', status, validFrom: { lte: donem.validTo }, validTo: { gte: donem.validFrom } },
+            data: { status: 'YERINE_GECILDI', supersededById: id },
+          });
+        }
+        await tx.rateProposal.create({
+          data: {
+            id, sourceDocumentId: belge.id, tenantId: office.id, kind: 'TTK_1530_ASGARI_GIDERIM', ...donem, amount,
+            source: 'RESMI_GAZETE', sourceRef: 'Sentetik ilan', sourceUrl: 'https://example.test/ilan', verifiedAt: new Date(), verificationMethod: 'Sentetik', calculationMethod: 'Sentetik',
+            origin: 'ELLE', preparedBy: f.onayci.userId, preparedReason: 'Sentetik', status, decidedById: f.onayci.userId, decidedAt: new Date(), decisionReason: 'Sentetik',
+          },
+        });
       });
     }
 
