@@ -6,7 +6,7 @@
  */
 
 import { PrismaClient } from '@prisma/client';
-import * as XLSX from 'xlsx';
+import { readExcelFile } from './lib/excel-reader';
 
 const prisma = new PrismaClient();
 
@@ -61,21 +61,14 @@ function getCourtType(name: string): string {
 async function importCourts() {
   console.log('Mahkemeler import işlemi başlıyor...');
   
-  const workbook = XLSX.readFile(EXCEL_FILE_PATH);
-  console.log(`${workbook.SheetNames.length} il bulundu.`);
-  
-  // Mevcut mahkemeleri sil
-  console.log('Mevcut mahkemeler siliniyor...');
-  const deleteResult = await prisma.court.deleteMany({
-    where: { tenantId: TENANT_ID }
-  });
-  console.log(`${deleteResult.count} kayıt silindi.`);
+  const workbook = await readExcelFile(EXCEL_FILE_PATH);
+  console.log(`${workbook.sheetNames.length} il bulundu.`);
   
   const courts: any[] = [];
   
-  for (const sheetName of workbook.SheetNames) {
-    const sheet = workbook.Sheets[sheetName];
-    const data = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' }) as any[][];
+  for (const sheet of workbook.sheets) {
+    const sheetName = sheet.name;
+    const data = sheet.rows({ emptyValue: '' });
     
     // İl adını düzelt
     let city = sheetName.charAt(0).toUpperCase() + sheetName.slice(1);
@@ -105,6 +98,16 @@ async function importCourts() {
   }
 
   console.log(`${courts.length} mahkeme hazırlandı.`);
+  if (courts.length === 0) {
+    throw new Error('Dosyada mahkeme bulunamadı; mevcut kayıtlar silinmedi.');
+  }
+
+  // Mevcut mahkemeleri sil (dosya okunup kayıtlar hazırlandıktan sonra)
+  console.log('Mevcut mahkemeler siliniyor...');
+  const deleteResult = await prisma.court.deleteMany({
+    where: { tenantId: TENANT_ID }
+  });
+  console.log(`${deleteResult.count} kayıt silindi.`);
   
   // Batch insert
   const batchSize = 100;
@@ -154,5 +157,8 @@ async function importCourts() {
 }
 
 importCourts()
-  .catch(console.error)
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  })
   .finally(() => prisma.$disconnect());

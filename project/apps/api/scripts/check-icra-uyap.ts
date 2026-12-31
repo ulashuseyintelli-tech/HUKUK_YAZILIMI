@@ -1,5 +1,5 @@
 import { PrismaClient } from '@prisma/client';
-import * as XLSX from 'xlsx';
+import { readExcelFile, requireSheet } from './lib/excel-reader';
 
 const prisma = new PrismaClient();
 const TENANT_ID = 'cmj4m2jek0000mvu2om5rcjv2';
@@ -7,9 +7,8 @@ const EXCEL_FILE_PATH = 'C:\\Users\\ulas.htelli\\Desktop\\Ek-5_Birim_Kodlari_Tab
 
 async function check() {
   // Excel'den Batman icra dairelerini bul
-  const wb = XLSX.readFile(EXCEL_FILE_PATH);
-  const sheet = wb.Sheets['batman'];
-  const data = XLSX.utils.sheet_to_json(sheet, { header: 1 }) as any[][];
+  const wb = await readExcelFile(EXCEL_FILE_PATH);
+  const data = requireSheet(wb, 'batman').rows();
   
   console.log('=== Excel\'den Batman İcra Birimleri ===');
   for (let i = 1; i < data.length; i++) {
