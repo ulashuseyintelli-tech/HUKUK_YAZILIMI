@@ -57,6 +57,7 @@ import {
 import { disputeMessage, TakipUyapDisputeService } from './takip-uyap-dispute.service';
 import { assertInterestCodesVerified, isUyapFileFormat, unverifiedInterestCodes } from './interest-code-gate';
 import { mixedInterestPendingError, mixedInterestPendingMessage, splitInterestDemand, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
+import { printableText, withPrintableText } from './structured-output';
 import { assertCheckPenaltyRecorded, hasCheckPenaltyItem, withoutFixedCheckPenalty } from './kambiyo-text-gate';
 import { assertClaimFullyWritten, findUnwrittenClaim, type UnwrittenClaim } from './unwritten-dues';
 import { interestDay, takipTalebiItems, type InterestDifference, type ItemDemand, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
@@ -923,7 +924,7 @@ export class TemplateEngineService {
       (client, index) => (printsAllCreditors || index === 0 ? Object.values(effectiveClientIdentityColumns<any>(client)) : []), identityAccess,
     );
 
-    return {
+    return withPrintableText<TemplateData>({
       fileNumber: caseRecord.fileNumber,
       filingDate,
       executionNumber: caseRecord.executionNumber,
@@ -1013,7 +1014,7 @@ export class TemplateEngineService {
       instrumentInfo,
       instrumentInfos,
       collateralInfo,
-    };
+    });
   }
 
   /**
@@ -2441,7 +2442,7 @@ Borclu: ............................    Yediemin: ..............................
    * `isDraft` istemciden gelemez (DTO kabul etmez).
    */
   private asDraft(data: TemplateData): TemplateData {
-    return data.isDraft ? data : this.normalizeClientDraft(data);
+    return withPrintableText(data.isDraft ? data : this.normalizeClientDraft(data));
   }
 
   private resolveServerDraftPenalty(input?: CekFormationPreviewInput): ServerDraftPenalty | null {
@@ -3422,7 +3423,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
    */
   private async textToWord(content: string, title: string, preview = false): Promise<Buffer> {
     // Önce içeriği temizle - sondaki boşlukları kaldır ve ardışık boş satırları birleştir
-    const cleanedContent = content
+    const cleanedContent = printableText(content)
       .trim() // Baş ve sondaki boşlukları kaldır
       .replace(/\n{3,}/g, '\n\n'); // 3+ ardışık boş satırı 2'ye indir
     
@@ -3434,7 +3435,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
       new Paragraph({
         children: [
           new TextRun({
-            text: title,
+            text: printableText(title),
             bold: true,
             size: 28, // 14pt
             font: 'Courier New'
